@@ -8,7 +8,7 @@ import {PROMPT_BLOCKS, normalizePromptRules} from './prompt-rules.js';
 import { actorActions, normalizeVn, spriteRequest, castFiles, moveCastFiles } from './vn.js';
 import { currentModel } from './model-files.js';
 import { MomentStore } from './moments-store.js';
-import { isGoMusic, goUrl, goData, goSongs, goGroups, goCategories, goQrSession, goQrState, goLogins, goSongParams, readGoId, GO_PLATFORMS, GO_LOGINS, GO_LIMITS } from './go-music.js';
+import { isGoMusic, goUrl, goData, goErrorDetail, goItem, goSearchList, goSongs, goGroups, goCategories, goQrSession, goQrState, goLogins, goSongParams, readGoId, GO_PLATFORMS, GO_LOGINS, GO_LIMITS } from './go-music.js';
 import { MUSIC_LIMITS, normalizeMusic, normalizeSource, validateSource, readSearch, readGroups, paged, PAGE_WAYS, withPages, songKey, readLink, missingLink, trialOnly, asChina, playable, onTavern, isAudio, fill as fillSource, songRow, sameFile, lyricOwner, bestMatch, matchScore, pick as pickPath, GROUP_KINDS } from './music.js';
 import { AppStore } from './app-store.js';
 import { ASSISTANT_LIMITS, ASSISTANT_IMAGE_SLOT, normalizeAssistant, validateAssistantPatch, assistantId, assistantMessage, assistantMeta, assistantThoughts, assistantClip, assistantFirstTitle, assertAssistantThread, assistantSummary } from './assistant.js';
@@ -1687,13 +1687,13 @@ export class TTSBackend {
                 const text = gptPrompt({ prompt, characters: list.length ? characters : characters.map(({ image, ...c }) => c), refs: list });
                 return { text, blob: await gptGenerate({ fetch: this.imageFetch, settings: draw.gpt, key: this.gptKey, prompt: text, size: `${p.width}x${p.height}`, refs: list, signal }) };
             };
-            let made, sent = refs;
-            try { made = await paint(refs); }
+            let made, sent = refs.filter(r => r?.image).slice(0, GPT_MAX_REFS);
+            try { made = await paint(sent); }
             catch (error) {
                 // A relay without /images/edits: the 角色参考图 are left out (of this picture, and of the next ones while the
                 // page is open), not the picture. That answer drew nothing, so nothing is paid twice.
                 const missing = [404, 405, 501].includes(error?.status) || error?.status === 400 && /not (supported|implemented)|unsupported|invalid url|no route|不支持/i.test(error.message);
-                if (!roles || !refs.length || !missing) throw error;
+                if (!roles || !sent.length || !missing) throw error;
                 (this.gptNoEdits ??= new Set()).add((draw.gpt.url || '') + '|' + draw.gpt.model);
                 sent = [];
                 made = await paint(sent);
@@ -2040,8 +2040,15 @@ export class TTSBackend {
     }
     /** A web address read from the page, else (it does not allow pages to read it) through the tavern's own proxy. */
     async musicFetch(url, as = 'json') {
+        const failure = async (response, raw) => {
+            let detail = '';
+            if (as === 'go-json') {
+                try { detail = goErrorDetail(JSON.parse(raw ?? await response.text())); } catch { /* may be an HTML error page */ }
+            }
+            return Object.assign(Error([`HTTP ${response.status}`, detail].filter(Boolean).join(' · ')), { status: response.status });
+        };
         const read = async response => {
-            if (!response.ok) throw Object.assign(Error(`HTTP ${response.status}`), { status: response.status });
+            if (!response.ok) throw await failure(response);
             // Asked for a link and given the song itself: no need to download it here.
             if (as === 'link' && isAudio(response.headers?.get?.('content-type'))) { response.body?.cancel?.().catch?.(() => {}); return AUDIO; }
             const raw = await response.text();
@@ -2062,7 +2069,12 @@ export class TTSBackend {
             const proxied = await this.musicTransport('/proxy/' + encodeURIComponent(url), { credentials: 'same-origin' }).catch(() => null);
             if (!proxied) throw Error('连不上这个音源：网址不对，或者它不让网页直接读取，酒馆代理也连不上');
             if (noTavernProxy(await proxied.clone().text().catch(() => ''))) throw Error('连不上这个音源：它不让网页直接读取，这个酒馆没有转发功能（TauriTavern 这类 App 酒馆现在没有）');
-            if (!proxied.ok) { const said = await proxied.text().catch(() => ''); throw Error(/CORS proxy is disabled/i.test(said) ? '这个音源不让网页直接读取：可以在酒馆的 config.yaml 里把 enableCorsProxy 改成 true 再重启酒馆' : `音源回答 HTTP ${proxied.status}`); }
+            if (!proxied.ok) {
+                const said = await proxied.text().catch(() => '');
+                if (/CORS proxy is disabled/i.test(said)) throw Error('这个音源不让网页直接读取：可以在酒馆的 config.yaml 里把 enableCorsProxy 改成 true 再重启酒馆');
+                if (as === 'go-json') throw await failure(proxied, said);
+                throw Error(`音源回答 HTTP ${proxied.status}`);
+            }
             return read(proxied);
         }
         return read(direct);
@@ -2098,14 +2110,14 @@ export class TTSBackend {
                 // Go Music: one answer from all its platforms, taken in turns so the first ones are not all from one.
                 if (isGoMusic(s)) {
                     if (page > 0) return;
-                    const data = goData(await this.musicFetch(goUrl(s.base, 'music/search', { q: words, type: kind, sources: s.platforms })));
+                    const data = goData(await this.musicFetch(goUrl(s.base, 'music/search', { q: words, type: kind, sources: s.platforms }), 'go-json'));
                     if (key === 'search') {
                         const byPlatform = new Map();
-                        for (const song of goSongs(s, data?.songs)) byPlatform.set(song.platform, [...(byPlatform.get(song.platform) || []), song]);
+                        for (const song of goSongs(s, goSearchList(data, 'songs'))) byPlatform.set(song.platform, [...(byPlatform.get(song.platform) || []), song]);
                         const lanes = [...byPlatform.values()];
                         for (let i = 0; lanes.some(l => l.length > i) && songs.length < 150; i++) for (const lane of lanes) if (lane[i]) songs.push(lane[i]);
                     }
-                    else groups.push(...goGroups(s, kind === 'album' ? data?.albums : data?.playlists, kind));
+                    else groups.push(...goGroups(s, goSearchList(data, kind === 'album' ? 'albums' : 'playlists'), kind));
                     return;
                 }
                 const read = json => (key === 'search' ? readSearch(s, json) : readGroups(s, json, kind)).map(x => ({ ...x, sourceName: s.name }));
@@ -2145,7 +2157,7 @@ export class TTSBackend {
             const g = readGoId(id);
             if (!g || !['album', 'playlist'].includes(kind)) throw Error(`这个音源不能取${GROUP_KINDS[kind] || '专辑'}里的歌`);
             if (page > 0) return { songs: [], more: false };
-            const data = goData(await this.musicFetch(goUrl(s.base, kind === 'album' ? 'album/detail' : 'playlist/detail', { source: g.platform, id: g.id })));
+            const data = goData(await this.musicFetch(goUrl(s.base, kind === 'album' ? 'album/detail' : 'playlist/detail', { source: g.platform, id: g.id }), 'go-json'));
             return { songs: goSongs(s, (Array.isArray(data) ? data : []).map(x => ({ ...x, source: x?.source || g.platform })), GO_LIMITS.songs), more: false };
         }
         const template = GROUP_KINDS[kind] ? s[kind + 'Songs'] : '';
@@ -2312,25 +2324,38 @@ export class TTSBackend {
         return goGroups(s, goData(await this.musicFetch(goUrl(s.base, 'playlist/recommend', { sources: s.platforms }))), 'playlist');
     }
     /**
-     * A Go Music song to play: the backend is asked first whether this platform gives it at all (要会员, 没有版权,
-     * 下架); it does: its /stream plays it (the backend deals with the platform's referer). It does not: the same song
-     * on another platform (by name, singer and length), said in a note; none: why.
+     * Resolve the original link before playing through /stream, which handles the platform's referer.
+     * If the original lookup fails, /switch looks for the same song.
      */
     async goMusicLink(s, songId, hint = {}) {
         const song = readGoId(songId), here = globalThis.location?.protocol;
         if (!song) throw Error('这首歌的信息不全：重新搜一次再放');
         const params = goSongParams(song, hint), platform = GO_PLATFORMS[song.platform] || song.platform;
-        const given = await this.musicFetch(goUrl(s.base, 'music/url', params)).then(json => !!goData(json)?.url).catch(() => false);
-        if (given) return playable(goUrl(s.base, 'music/stream', params), here);
-        const other = await this.musicFetch(goUrl(s.base, 'music/switch', { name: hint.title || '', artist: hint.artist || '', source: song.platform, duration: song.duration || '' })).catch(() => null);
-        if (other?.id && other?.source) {
-            const out = playable(goUrl(s.base, 'music/stream', { id: String(other.id), source: other.source, name: other.name || hint.title || '', artist: other.artist || hint.artist || '', duration: other.duration || '' }), here);
-            // said when it plays (musicNote), like a 30-second preview is
-            (this.musicNotes ??= new Map()).set(out, `「${hint.title || other.name}」在${platform}放不了，换成了${GO_PLATFORMS[other.source] || other.source}的`);
-            if (this.musicNotes.size > 50) this.musicNotes.delete(this.musicNotes.keys().next().value);
-            return out;
+        let reason = '没有返回播放链接';
+        try {
+            const data = goData(await this.musicFetch(goUrl(s.base, 'music/url', params), 'go-json'));
+            if (typeof data?.url === 'string' && /^https?:\/\/\S+$/i.test(data.url.trim())) {
+                return playable(goUrl(s.base, 'music/stream', params), here);
+            }
+        } catch (error) { reason = error.message; }
+        let fallback = '别的平台也没找到能播放的版本';
+        if (String(params.name).trim()) {
+            try {
+                const other = goData(await this.musicFetch(goUrl(s.base, 'music/switch', { name: params.name, artist: params.artist, source: song.platform, duration: params.duration }), 'go-json'));
+                if (goItem(other)) {
+                    const match = goSongParams({ ...other, platform: other.source }, { title: other.name || params.name, artist: other.artist || params.artist });
+                    const out = playable(goUrl(s.base, 'music/stream', match), here);
+                    (this.musicNotes ??= new Map()).set(out, `「${params.name}」在${platform}放不了，换成了${GO_PLATFORMS[other.source] || other.source}的`);
+                    if (this.musicNotes.size > 50) this.musicNotes.delete(this.musicNotes.keys().next().value);
+                    return out;
+                }
+            } catch (error) {
+                if (error.status !== 404 || !/no (?:playable )?match$/i.test(error.message)) fallback = `换源失败（${error.message}）`;
+            }
+        } else {
+            fallback = '缺少歌名，无法换源';
         }
-        throw Error(`「${hint.title || '这首歌'}」在${platform}放不了（可能要会员、没有版权或者下架了），别的平台也没找到能放的`);
+        throw Error(`Go Music 未能获取${platform}的播放链接（${reason}）。${fallback}`);
     }
     /** The 歌单 (全部): songs without their files. */
     async listSongs() { this.assertOpen(); return (await this.music.list('song')).map(({ blob, ...row }) => row); }

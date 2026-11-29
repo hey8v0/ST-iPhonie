@@ -5,7 +5,10 @@ const query = text => String(text).replace(/([?&]([^=&#\s]+)=)([^&#\s]*)/g, (all
   return credentialField(name) ? prefix + '[已隐藏]' : all;
 });
 export function redactSecrets(text, keys = []) {
-  let out = String(text ?? '').replace(/\bBearer\s+[^\s"',}]+/gi, 'Bearer [已隐藏]');
+  let out = String(text ?? '')
+    .replace(/\bBearer\s+[^\s"',}]+/gi, 'Bearer [已隐藏]')
+    .replace(/\b((?:set-)?cookie\s*:)\s*[^\r\n]+/gi, '$1 [已隐藏]')
+    .replace(/\b((?:MUSIC_U|MUSIC_A|SESSDATA|qm_keyst|sessionid|__csrf)\s*=)\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^;,&\s"'}]+)/gi, '$1[已隐藏]');
   for (const key of keys.filter(k => typeof k === 'string' && k)) out = out.split(key).join('[已隐藏]').split(encodeURIComponent(key)).join('[已隐藏]');
   out = query(out);
   // Tavern proxy targets may encode the complete URL, including its query separators and parameter names.

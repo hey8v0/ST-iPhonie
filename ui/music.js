@@ -337,7 +337,7 @@ export function musicApp(ctx) {
       + groupTitle('搜哪些平台', help('都不选就按后端自己的默认平台搜。选了的话只搜这些，「发现」里的推荐和分类也只看这些平台。'))
       + `<div class="group pad"><div class="filter-row go-platforms" role="group" aria-label="搜哪些平台">${Object.entries(GO_PLATFORMS).map(([k, name]) => btn('go-platform', esc(name), '', `data-p="${k}" aria-pressed="${(d.platforms || []).includes(k)}"`)).join('')}</div></div>`
       + `<div class="actions">${btn('test-source', icon('search') + '用「晴天」试一试', 'secondary')}</div>`
-      + (test ? `<div class="group pad music-test">${test.error ? `<p class="hint">${esc(test.error)}</p>` : `<p class="hint">搜到 ${test.songs.length} 首${test.link ? '，第一首也能放' : ''}：</p>${test.songs.slice(0, 5).map(s => `<p class="music-test-row">${esc(label(s))} · ${esc(s.sourceName || '')}</p>`).join('')}${test.linkError ? `<p class="hint">放第一首时：${esc(test.linkError)}</p>` : ''}`}</div>` : '')
+      + (test ? `<div class="group pad music-test">${test.error ? `<p class="hint">${esc(test.error)}</p>` : `<p class="hint">搜到 ${test.songs.length} 首${test.link ? '，已取得第一首的播放链接' : ''}：</p>${test.songs.slice(0, 5).map(s => `<p class="music-test-row">${esc(label(s))} · ${esc(s.sourceName || '')}</p>`).join('')}${test.linkError ? `<p class="hint">${esc(test.linkError)}</p>` : ''}`}</div>` : '')
       + groupTitle('登录', help('会员歌、账号里的歌单要登录。「扫码」用那个平台的 App 扫；在手机上看时，点「存成图片」，再在 App 的扫一扫里从相册选它。「贴 Cookie」贴从网页版复制的整段 Cookie。登录都交给你自己的后端保存，小手机不存、也不显示。'))
       + `<div class="group">${goLoginMethods(L?.ways).map(loginRow).join('')}</div>`
       + (L?.error ? `<p class="hint">${esc(L.error)}</p>` : '')
@@ -461,6 +461,7 @@ export function musicApp(ctx) {
       if (wantedKind === 'song') results = [...results, ...(found.songs || [])]; else groups = [...groups, ...(found.groups || [])];
       more = !!found.more; searchErrors = found.errors || [];
       searchNote = found.unpaged?.length ? `${found.unpaged.map(n => `「${n}」`).join('、')}只给了第一页：搜索地址没写怎么翻页，插件试了几种常见的翻页写法也没取到更多。在音源设置里给搜索地址加上 {{offset}}（或 {{page}}）和 {{limit}}，就能接着翻。` : '';
+      if (!next && !searchErrors.length && !(wantedKind === 'song' ? results : groups).length) searchNote = '没有搜到结果。可以换个关键词再试。';
       if (!(kind === 'song' ? results : groups).length && !searchErrors.length) searchErrors = [{source: '搜索', message: '没有搜到'}];
     }
     catch (error) { if (mine === searchTicket && !v.disposed) { searchErrors = [{source: '搜索', message: error.message}]; more = false; } }
@@ -777,7 +778,9 @@ export function musicApp(ctx) {
             result = {songs: found.songs};
             const song = found.songs[0];
             if (song) { try { result.link = await api.musicLink(draft, song.id, {title: song.title, artist: song.artist}); } catch (error) { result.linkError = error.message; } }
-            if (!found.songs.length) result.error = '连上了，但没读出歌：检查「搜索结果列表在哪」「歌曲 ID 在哪」「歌名在哪」';
+            if (!found.songs.length) result.error = isGoMusic(draft)
+              ? 'Go Music 已响应，这次没有返回歌曲。可以在「搜哪些平台」里勾选另一个平台，再试一次。'
+              : '连上了，但没读出歌：检查「搜索结果列表在哪」「歌曲 ID 在哪」「歌名在哪」';
           } catch (error) { result = {error: error.message}; }
           if (!current()) return;
           test = result;

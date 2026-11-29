@@ -95,13 +95,27 @@ export function gptPrompt({prompt = '', characters = [], refs = []} = {}) {
   return lines.join('\n');
 }
 
+const GPT_NO_REFERENCE = '提示词引用了参考图，但这次没有可用的图片。请补上参考图，或把场景、画风和角色外貌写成可以直接生图的文字。';
+// Match instructions that depend on a supplied image. A picture of a reference sheet is a valid text-only prompt.
+function needsGptReference(prompt) {
+  return /\b(?:use|follow|match|refer to|see|based on|as in|like|from|shown in|in|of)\s+(?:(?:the|an?)\s+)?(?:attached|uploaded|provided|input)\s+(?:reference\s+)?(?:image|photo|picture)s?\b/i.test(prompt)
+    || /\b(?:use|follow|match|refer to|based on|as in|shown in)\s+(?:the\s+)?(?:reference\s+(?:image|photo|picture)s?|(?:image|photo|picture)\s*#?\d+)\b/i.test(prompt)
+    || /(?:照着|参照|参考|沿用|按(?:照)?|根据|使用|比照|见|以)\s*(?:上面(?:的)?|你上传的|上传的|附上的|提供的|原)?\s*(?:参考图|附图|上传图片|图\s*[1-9])|(?:参考图|附图|上传的图)(?:中|里)(?:的)?/.test(prompt);
+}
+
 /** Readable GPT error; status kept so the queue can retry a 429. */
-export function gptFailure(status, text, relay = false) {
+export function gptFailure(status, text, relay = false, referenceCount = 0) {
   let detail = '';
   try { const data = JSON.parse(text); detail = String(data?.error?.message || data?.message || data?.error || ''); } catch { detail = String(text || '').trim(); }
   detail = detail.replace(/\s+/g, ' ').slice(0, 240);
   const who = relay ? '中转' : 'OpenAI';
   const blocked = /moderation|safety|content policy|not allowed|rejected/i.test(detail);
+  if ([400, 422].includes(status) && /reference image|参考图/i.test(detail) && /did not include|missing|no image|not (?:provided|attached)|未(?:附|提供|上传)|缺少/i.test(detail)) {
+    const message = referenceCount
+      ? `已在改图请求中附上 ${referenceCount} 张图片，但${who}报告缺少参考图。请检查图片接口是否完整接收了附件。`
+      : `${who}报告缺少参考图。${GPT_NO_REFERENCE}`;
+    return Object.assign(Error(message), {status});
+  }
   const message = status === 401 ? `${who}拒绝了密钥（401）：请检查 GPT 生图的密钥`
     : status === 403 ? `${who}不允许这次请求（403）${detail ? '：' + detail : ''}。新账号用 gpt-image 可能要先在 OpenAI 后台完成组织验证`
     : status === 404 ? `${who}返回 404：地址不对，或者没有这个模型（${detail || '没有说明'}）`
@@ -214,6 +228,7 @@ export async function gptGenerate({fetch = globalThis.fetch, settings, key, prom
   if (!key) throw Error('还没有填写 GPT 生图的密钥');
   const base = settings.url || OPENAI_BASE, relay = base !== OPENAI_BASE;
   const pictures = (refs || []).filter(r => r?.image).slice(0, GPT_MAX_REFS);
+  if (!pictures.length && needsGptReference(prompt)) throw Error(GPT_NO_REFERENCE);
   if (pictures.length && !gptTakesRefs(settings.model)) throw Error(`${settings.model} 不能带参考图：在「参数」里换成 gpt-image 模型，或者去掉参考图`);
   // The tavern's proxy sends a body on as JSON: files do not survive it.
   if (pictures.length && proxyAddress(base)) throw Error('参考图要按文件上传，酒馆的转发（/proxy/ 开头的地址）只能转文字、带不了图：用参考图时，GPT 的接口地址要填直连的中转');
@@ -237,7 +252,7 @@ export async function gptGenerate({fetch = globalThis.fetch, settings, key, prom
     const {response_format: unknown, ...plain} = body;
     response = await post(plain); text = await read(response);
   }
-  if (!response.ok) throw gptFailure(response.status, text, relay);
+  if (!response.ok) throw gptFailure(response.status, text, relay, pictures.length);
   let data; try { data = JSON.parse(text); } catch { throw Error((relay ? '中转' : 'OpenAI') + '返回的内容不是图片数据'); }
   const item = data?.data?.[0];
   if (item?.b64_json) return base64Blob(item.b64_json, imageType(data.output_format));
