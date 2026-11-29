@@ -248,6 +248,7 @@ export interface DrawPositionGrid { type: 'none' | 'thirds' | 'golden' | 'grid';
 export interface DrawMaskLook { color: string; opacity: number; border: boolean; pattern: 'solid' | 'stripes' | 'dots' | 'crosshatch' | 'grid' | 'checker' | 'hearts'; }
 export interface DrawSettings {
     selectionDraw?: boolean;
+    storyNaiRef?: boolean;
     storyPaidSource?: string;
     /** 提示词片段, and their 分类 (groups as 画风 has them). */
     chunks: PromptChunk[]; chunkGroups: DrawStyleGroup[];
@@ -304,7 +305,7 @@ export interface VibeSettings { enabled: boolean; use: { kind: '' | 'group' | 'v
 export interface VibeSummary { id: string; name: string; thumb: string; strength: number; ie: number; image: boolean; keys: string[]; ready?: string[]; ies?: Record<string, number[]>; }
 /** The vibes a picture would use: encode = how many need encoding first (2 Anlas each), over = left out by the free-tier guard. */
 export interface VibePlan { on: boolean; model: boolean; used: Array<{ id: string; name: string; strength: number; encode: boolean }>; skipped: Array<{ name: string; why: 'missing' | 'model' | 'no-encoding' }>; over: number; encode: number; extra: number; }
-export interface DrawSettingsPatch { selectionDraw?: boolean; storyPaidSource?: string; mode?: 'separate' | 'inline'; strip?: boolean; chunks?: PromptChunk[]; stream?: boolean; autoDownload?: boolean; locks?: string[]; grid?: DrawGrid; positionGrid?: Partial<DrawPositionGrid>; maskLook?: Partial<DrawMaskLook>; enabled?: boolean; auto?: boolean; guard?: boolean; fold?: boolean; queue?: Partial<DrawQueueSettings>; params?: Partial<DrawParams>; activeStyle?: string; activePreset?: string; relay?: Partial<{ url: string; assumeOpus: boolean }>; vibe?: Partial<VibeSettings>; engine?: DrawEngine; gpt?: Partial<GptImageSettings>; comfy?: Partial<ComfySettings>; }
+export interface DrawSettingsPatch { storyNaiRef?: boolean; selectionDraw?: boolean; storyPaidSource?: string; mode?: 'separate' | 'inline' | 'manual'; strip?: boolean; chunks?: PromptChunk[]; stream?: boolean; autoDownload?: boolean; locks?: string[]; grid?: DrawGrid; positionGrid?: Partial<DrawPositionGrid>; maskLook?: Partial<DrawMaskLook>; enabled?: boolean; auto?: boolean; guard?: boolean; fold?: boolean; queue?: Partial<DrawQueueSettings>; params?: Partial<DrawParams>; activeStyle?: string; activePreset?: string; relay?: Partial<{ url: string; assumeOpus: boolean }>; vibe?: Partial<VibeSettings>; engine?: DrawEngine; gpt?: Partial<GptImageSettings>; comfy?: Partial<ComfySettings>; }
 /** gap: seconds between two NovelAI requests (0-60). retries: how often an "account busy" (429) is retried (0-10). */
 export interface DrawQueueSettings { gap: number; retries: number; cloud: CloudQueueSettings; }
 /** Shared queue service (cloud-queue/worker.js) that everyone using one NovelAI account joins with the same room code. */
@@ -578,7 +579,7 @@ export interface VoiceList {
     note: string;
 }
 
-export type PhoneApp = 'roles' | 'engines' | 'presets' | 'library' | 'gallery' | 'notes' | 'listen' | 'settings' | 'draw' | 'chat' | 'forum' | 'peek' | 'sounds' | 'assistant' | 'music' | 'picbook' | 'games' | 'paint' | 'vn' | 'logs' | 'indie' | 'ledger' | 'wardrobe' | 'generator' | 'bookshelf';
+export type PhoneApp = 'roles' | 'engines' | 'presets' | 'library' | 'gallery' | 'notes' | 'listen' | 'settings' | 'draw' | 'chat' | 'forum' | 'peek' | 'sounds' | 'assistant' | 'music' | 'picbook' | 'games' | 'paint' | 'vn' | 'logs' | 'indie' | 'ledger' | 'wardrobe' | 'generator' | 'bookshelf' | 'browser';
 export type BuiltinWallpaper = 'sky' | 'silver' | 'midnight' | 'rose' | 'sand' | 'aero' | 'fresh' | 'custom';
 /** Look of the whole phone: colours, cards, buttons and icons. Each skin also has a matching wallpaper of the same key. */
 export type PhoneSkin = 'sky' | 'aero' | 'fresh' | 'custom';

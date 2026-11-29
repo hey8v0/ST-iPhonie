@@ -316,7 +316,7 @@ export function rolesApp(ctx) {
       if (!voice) { ctx.notify('先填音色 ID', {error: true}); return; }
       if (fresh && isFavorite(engine, voice, entry.model)) { ctx.notify('这个音色已经在收藏夹里了', {error: true}); return; }
       const next = {...entry, engine, voice, model: favoriteModel(engine, entry.model), name: value('fav-name'), style: value('fav-style'), gender: value('fav-gender'), age: value('fav-age')};
-      if (fresh) list.push(next); else list[index] = next;
+      if (fresh) list.unshift(next); else list[index] = next;
       const saved = api.saveVoicePool(list);
       if (!saved.some(f => poolKey(f) === poolKey(next))) { ctx.notify('收藏夹已满，未能保存这个音色', {error: true}); return; }
       d.close(); ctx.notify(fresh ? '已收藏' : '已保存'); done();
@@ -326,7 +326,19 @@ export function rolesApp(ctx) {
   /** 从收藏夹选: the kept voices of this engine; one tapped goes into the role being edited. */
   function pickFavorite() {
     const target = current, list = favorites().filter(f => f.engine === target.engine);
-    const d = ctx.dialog('从收藏夹选', `<div class="group" data-engine="${target.engine}">${list.map((f, i) => `<button class="list-row" data-voice="${esc(f.voice)}" data-favorite-index="${i}"><span class="disc">${icon('heart', true)}</span><span><strong>${esc(f.name)}</strong><small>${esc([poolLine({...f, name: ''}), f.engine === 'custom' ? '接口：' + (api.readState().connections.custom.configs.presets.find(p => p.id === f.model)?.name || f.model || '默认') : ''].filter(Boolean).join(' · '))}</small><small class="mono">${esc(f.voice)}</small></span>${icon('next')}</button>`).join('')}</div>`);
+    const presets = api.readState().connections.custom.configs.presets;
+    const matchText = f => [f.name, f.style, f.voice, VOICE_GENDERS[f.gender], VOICE_AGES[f.age], f.engine === 'custom' ? presets.find(p => p.id === f.model)?.name || f.model : ''].filter(Boolean).join(' ').toLowerCase();
+    const renderRows = query => {
+      const q = query.trim().toLowerCase();
+      const rows = list.map((f, i) => [f, i]).filter(([f]) => !q || matchText(f).includes(q));
+      if (!rows.length) return '<p class="hint">没有匹配的音色。</p>';
+      return `<div class="group" data-engine="${target.engine}">${rows.map(([f, i]) => `<button class="list-row" data-voice="${esc(f.voice)}" data-favorite-index="${i}"><span class="disc">${icon('heart', true)}</span><span><strong>${esc(f.name)}</strong><small>${esc([poolLine({...f, name: ''}), f.engine === 'custom' ? '接口：' + (presets.find(p => p.id === f.model)?.name || f.model || '默认') : ''].filter(Boolean).join(' · '))}</small><small class="mono">${esc(f.voice)}</small></span>${icon('next')}</button>`).join('')}</div>`;
+    };
+    const d = ctx.dialog('从收藏夹选', `${list.length ? '<div class="field"><input class="search" type="search" data-fav-pick-search placeholder="搜索收藏的音色、备注或 ID" aria-label="搜索收藏的音色"></div>' : ''}<div data-fav-pick-list>${renderRows('')}</div>`);
+    d.body.addEventListener('input', e => {
+      if (!e.target.matches('[data-fav-pick-search]')) return;
+      d.body.querySelector('[data-fav-pick-list]').innerHTML = renderRows(e.target.value);
+    });
     d.body.addEventListener('click', e => {
       const b = e.target.closest('[data-voice]');
       if (!b) return;
@@ -339,13 +351,21 @@ export function rolesApp(ctx) {
       if (current === target) { render(); changed(); }
     });
   }
-  function poolSheet() {
+  function poolSheet(initialQuery = '') {
     // Each voice: a tap edits it; swiped left 改 / 删除; swiped right picked, to export or delete several.
-    const draw = () => { const pool = favorites(); return pool.length
-      ? `<div class="group" data-pool-list>${pool.map((v, i) => swipeRow(String(i), `<div class="list-row" data-engine="${v.engine}"><span style="flex:none">${plate(engines[v.engine])}</span><span style="flex:1;min-width:0"><strong>${esc(v.name)}</strong><small>${esc(poolLine({...v, name: ''}) || '没有备注')}</small><small class="mono">${esc(v.voice)}</small></span>${icon('next')}</div>`,
-        [{key: 'edit', label: '改', icon: 'edit'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}], {label: v.name})).join('')}</div>`
-      : '<p class="hint">还没有音色。在角色页「从列表选」里点 ♡ 收藏，或点右上角的「＋」填音色 ID。</p>'; };
+    let query = initialQuery;
+    const matchPool = v => [v.name, v.style, v.voice, engines[v.engine], VOICE_GENDERS[v.gender], VOICE_AGES[v.age]].filter(Boolean).join(' ').toLowerCase();
+    const draw = () => {
+      const pool = favorites();
+      if (!pool.length) return '<p class="hint">还没有音色。在角色页「从列表选」里点 ♡ 收藏，或点右上角的「＋」填音色 ID。</p>';
+      const q = query.trim().toLowerCase();
+      const rows = pool.map((v, i) => [v, i]).filter(([v]) => !q || matchPool(v).includes(q));
+      if (!rows.length) return '<p class="hint">没有匹配的音色。</p>';
+      return `<div class="group" data-pool-list>${rows.map(([v, i]) => swipeRow(String(i), `<div class="list-row" data-engine="${v.engine}"><span style="flex:none">${plate(engines[v.engine])}</span><span style="flex:1;min-width:0"><strong>${esc(v.name)}</strong><small>${esc(poolLine({...v, name: ''}) || '没有备注')}</small><small class="mono">${esc(v.voice)}</small></span>${icon('next')}</div>`,
+        [{key: 'edit', label: '改', icon: 'edit'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}], {label: v.name})).join('')}</div>`;
+    };
     const d = ctx.dialog('音色收藏夹', `<div class="row-heading fav-heading"><span>收藏的音色 ${help('收藏用得上的音色，名字和备注随便写。角色页填音色时点「从收藏夹选」；自动挑音色也先从这里挑（标了性别和年龄的更容易挑中）。\n\n可以导入别人分享的音色文件（ST-iPhonie 导出的，或 FishDialogue 的音色库 JSON）。文件里没写男女和年龄的，按名字和描述猜（少女、大叔、妈妈……），猜不出就留空。')}</span><span class="fav-tools"><label class="chip-button file-button">${icon('import')}导入<input type="file" data-pool-file accept=".json,application/json" aria-label="选择音色收藏文件"></label>${btn('pool-export', icon('download') + '导出', 'chip-button')}</span></div>
+      <div class="field" data-pool-search-wrap ${favorites().length ? '' : 'hidden'}><input class="search" type="search" data-pool-search value="${esc(query)}" placeholder="搜索音色、备注、引擎或 ID" aria-label="搜索音色收藏夹"></div>
       <div data-pool>${draw()}</div>`, {add: '添加音色'});
     let swipe = null;
     const exportVoices = pool => {
@@ -357,17 +377,17 @@ export function rolesApp(ctx) {
       const gone = new Set(indexes);
       api.saveVoicePool((api.getState().voicePool || []).filter((_, i) => !gone.has(i)));
       if (!current) render();
-      poolSheet();
+      poolSheet(query);
     };
     const mount = () => {
       swipe?.dispose(); swipe = null;
       const list = d.body.querySelector('[data-pool-list]');
       if (!list) return;
       swipe = mountSwipeList(list, {ctx,
-        onTap: id => { const index = Number(id); favoriteForm(favorites()[index], {index, done: () => { if (!current) render(); poolSheet(); }}); },
+        onTap: id => { const index = Number(id); favoriteForm(favorites()[index], {index, done: () => { if (!current) render(); poolSheet(query); }}); },
         onAction: (key, id) => {
           const index = Number(id);
-          if (key === 'edit') favoriteForm(favorites()[index], {index, done: () => { if (!current) render(); poolSheet(); }});
+          if (key === 'edit') favoriteForm(favorites()[index], {index, done: () => { if (!current) render(); poolSheet(query); }});
           else if (key === 'delete') dropVoices([index]).catch(error => ctx.notify(error.message, {error: true}));
         },
         bulk: [{key: 'export', label: '导出', icon: 'download'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}],
@@ -375,8 +395,21 @@ export function rolesApp(ctx) {
     };
     mount();
     d.onClose(() => swipe?.dispose());
-    d.overlay.addEventListener('click', e => { if (e.target.closest('[data-sheet-add]')) favoriteForm({engine: current?.engine || 'fish', voice: ''}, {done: () => { if (!current) render(); poolSheet(); }}); });
-    const redraw = () => { if (!d.live) return; d.body.querySelector('[data-pool]').innerHTML = draw(); mount(); if (!current) render(); };
+    d.overlay.addEventListener('click', e => { if (e.target.closest('[data-sheet-add]')) favoriteForm({engine: current?.engine || 'fish', voice: ''}, {done: () => { if (!current) render(); poolSheet(query); }}); });
+    const redraw = () => {
+      if (!d.live) return;
+      const wrap = d.body.querySelector('[data-pool-search-wrap]');
+      if (wrap) wrap.hidden = !favorites().length;
+      d.body.querySelector('[data-pool]').innerHTML = draw();
+      mount();
+      if (!current) render();
+    };
+    d.body.addEventListener('input', e => {
+      if (!e.target.matches('[data-pool-search]')) return;
+      query = e.target.value;
+      d.body.querySelector('[data-pool]').innerHTML = draw();
+      mount();
+    });
     // A pool file adds its voices (those already in the pool stay as they are).
     d.body.addEventListener('change', e => {
       if (!e.target.matches('[data-pool-file]')) return;
@@ -568,7 +601,7 @@ export function rolesApp(ctx) {
     const mine = tried && tried.id === (r.id || 'new');
     const tools = r.id ? `<div class="actions">${btn('role-ref-pick', r.ref ? '换一张' : '从相册选', 'secondary small')}${mine ? btn('role-ref-tried', '用试画这张', 'secondary small') : ''}${r.ref ? btn('role-ref-clear', '去掉', 'text-button small') : ''}</div>` : '<p class="hint">先保存角色，再放参考图。</p>';
     return field('参考图', `<div class="role-ref">${r.ref ? `<img src="${esc(r.ref.thumb)}" alt="${esc(r.name || '角色')}的参考图">` : ''}${tools}</div>`,
-      'GPT 画到这个人时，会照着这张图画脸、发型、身材和平常的衣服；画风、动作和场景还是按提示词。正文配图、聊天照片、朋友圈、查手机和绘本都会带上，没放图的人和以前一样。\n\n每多带一张图，GPT 画这张的费用就多一点。中转要支持改图接口（/images/edits），不支持时这张先不带参考图照常画；GPT 的地址是酒馆转发（/proxy/ 开头）或者模型是 dall-e-3 时也带不了。NovelAI 和 ComfyUI 不用这张图。\n\n图存在酒馆里：同一个酒馆的每台设备都能用，删掉相册里的原图它也还在。');
+      'GPT 画到这个人时，会照着这张图画脸、发型、身材和平常的衣服；画风、动作和场景还是按提示词。正文配图、聊天照片、朋友圈、查手机和绘本都会带上，没放图的人和以前一样。\n\n每多带一张图，GPT 画这张的费用就多一点。中转要支持改图接口（/images/edits），不支持时这张先不带参考图照常画；GPT 的地址是酒馆转发（/proxy/ 开头）或者模型是 dall-e-3 时也带不了。NovelAI 正文配图也可以用这张图。在「设置 → 正文 → 正文出图」开启「使用 NovelAI 角色参考图」，穿搭按剧情画。\n\n图存在酒馆里：同一个酒馆的每台设备都能用，删掉相册里的原图它也还在。');
   }
   async function putRef(el, blob) {
     const id = current?.id;

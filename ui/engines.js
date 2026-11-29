@@ -18,6 +18,7 @@ export function enginesApp(ctx) {
   // ComfyUI: what the last connection check found ({models, samplers, schedulers} or {error}), and the tavern's workflows.
   let comfyInfo = null, comfyRequest = 0;
   let gptList = [], gptStatus = '', gptRequest = 0;
+  let customVoiceQuery = '', customVoiceSwipe = null;
   // The wallet is a stack: the last card is the one in front. A tap on another card draws it to the front; a tap on
   // the front card opens it.
   // The cards come in three pockets: 图像 (the drawing engines), 语音 (the voice engines), 文字 (text and vector models).
@@ -340,12 +341,127 @@ export function enginesApp(ctx) {
     }
   }
 
+  const customVoiceSummary = row => [row.voice, row.ref_file ? '已传参考音频' : '', row.ref_text].filter(Boolean).join(' · ');
+  const customVoiceRowsHtml = rows => {
+    if (!rows.length) return '<p class="hint">还没有音色，点右上角「增加」添加。</p>';
+    const q = customVoiceQuery.trim().toLowerCase();
+    const matched = rows.map((row, i) => [row, i]).filter(([row]) => !q || [row.name, row.voice, row.ref_text, row.ref_lang, row.model1, row.model2].filter(Boolean).join(' ').toLowerCase().includes(q));
+    if (!matched.length) return '<p class="hint">没有匹配的音色。</p>';
+    return `<div class="group" data-custom-voice-list>${matched.map(([row, i]) => swipeRow(String(i),
+      `<div class="list-row"><span class="disc">${icon('wave')}</span><span style="flex:1;min-width:0"><strong>${esc(row.name || '未命名音色')}</strong><small class="mono">${esc(customVoiceSummary(row) || '点这里编辑')}</small></span>${icon('next')}</div>`,
+      [{key: 'edit', label: '改', icon: 'edit'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}],
+      {label: row.name || '未命名音色'})).join('')}</div>`;
+  };
+  function mountCustomVoiceSwipe() {
+    customVoiceSwipe?.dispose();
+    customVoiceSwipe = null;
+    if (engine !== 'custom') return;
+    const list = v.root.querySelector('[data-custom-voice-list]');
+    if (!list) return;
+    const dropCustomVoices = async indexes => {
+      if (!await ctx.confirm(indexes.length > 1 ? `删除这 ${indexes.length} 个音色？` : '删除这个音色？', '删除后会立即生效。')) return;
+      const gone = new Set(indexes), c = draft();
+      c.params.voices = (c.params.voices || []).filter((_, i) => !gone.has(i));
+      try { api.saveConnection('custom', {params: {voices: structuredClone(c.params.voices)}}); } catch {}
+      dirty = JSON.stringify(c) !== JSON.stringify(api.getState().connections.custom);
+      render();
+    };
+    customVoiceSwipe = mountSwipeList(list, {ctx,
+      onTap: id => openCustomVoiceEditor(Number(id)),
+      onAction: (key, id) => {
+        const index = Number(id);
+        if (key === 'edit') openCustomVoiceEditor(index);
+        else if (key === 'delete') dropCustomVoices([index]).catch(error => ctx.notify(error.message, {error: true}));
+      },
+      bulk: [{key: 'delete', label: '删除', icon: 'trash', danger: true}],
+      onBulk: (_key, ids) => dropCustomVoices(ids.map(Number))});
+  }
+  function openCustomVoiceEditor(index = -1) {
+    const c = draft(), schema = api.engineSchema('custom', c);
+    const f = customGroups(schema, c)[0].fields[0];
+    const fresh = index < 0;
+    if (fresh && (c.params.voices || []).length >= f.max) { ctx.notify(`最多保存 ${f.max} 个音色`, {error: true}); return; }
+    const row = fresh
+      ? Object.fromEntries(f.columns.map(col => [col.key, col.value ?? (col.type === 'boolean' ? false : col.type === 'number' ? col.min ?? 0 : '')]))
+      : structuredClone(c.params.voices[index]);
+    if (!row) return;
+    const tempConn = {...c, params: {...c.params, voices: [row]}};
+    const d = ctx.dialog(fresh ? '添加音色' : '编辑音色', `<div class="group pad">${f.columns.map(col => control(col, tempConn, 0, f)).join('')}</div>
+      <div class="actions">${fresh ? '' : btn('custom-voice-remove', icon('trash') + '删除', 'danger')}${btn('custom-voice-save', fresh ? '添加' : '保存', 'primary')}</div>`);
+    const customSet = api.customSetList().find(p => p.current)?.id || '';
+    const applyField = async el => {
+      const col = f.columns.find(x => x.key === el.dataset.column);
+      if (!col) return;
+      if (col.type === 'file') {
+        const file = el.files?.[0];
+        if (!file) return;
+        el.disabled = true;
+        const label = el.nextElementSibling;
+        if (label) label.textContent = '正在存……';
+        try {
+          const id = await api.reference(file, {wav: true});
+          if (!d.live || drafts.get('custom') !== c) { ctx.notify('参考音频已存好；设置已变化，请重新选择'); return; }
+          row[col.key] = id;
+          if (f.columns.some(x => x.key === 'name') && !String(row.name || '').trim()) {
+            row.name = file.name.replace(/\.[^.]+$/, '').trim().slice(0, 40) || '样本';
+            const nameBox = d.body.querySelector('[data-column=name]');
+            if (nameBox) nameBox.value = row.name;
+          }
+          const wrap = el.closest('.file-pick');
+          if (wrap) wrap.classList.add('done');
+          if (label) label.textContent = '✓ 已存好 · 点这里换一个';
+          ctx.notify('音频已存好，点底部按钮保存这条音色');
+        } finally { if (el.isConnected) el.disabled = false; }
+        return;
+      }
+      row[col.key] = readValue(el, col);
+      if (col.key === 'voice') {
+        const id = voiceFromLink(row.voice);
+        if (id !== row.voice) { row.voice = id; el.value = id; ctx.notify('取了音色页网址的最后一段：' + id); }
+      }
+    };
+    d.body.addEventListener('input', e => {
+      const el = e.target.closest('[data-param=voices]');
+      if (el && !['checkbox', 'file'].includes(el.type) && el.tagName !== 'SELECT') applyField(el);
+    });
+    d.body.addEventListener('change', e => {
+      const el = e.target.closest('[data-param=voices]');
+      if (el) applyField(el).catch(error => ctx.notify(error.message, {error: true}));
+    });
+    d.body.addEventListener('click', e => {
+      if (e.target.closest('[data-action=custom-voice-remove]')) {
+        if (drafts.get('custom') === c && index >= 0) {
+          c.params.voices.splice(index, 1);
+          try { if (api.customSetList().find(p => p.current)?.id === customSet) api.saveConnection('custom', {params: {voices: structuredClone(c.params.voices)}}); } catch {}
+          dirty = JSON.stringify(c) !== JSON.stringify(api.getState().connections.custom);
+          render();
+        }
+        d.close();
+        return;
+      }
+      if (!e.target.closest('[data-action=custom-voice-save]')) return;
+      if (drafts.get('custom') !== c) { d.close(); return; }
+      if (!Object.values(row).some(val => String(val ?? '').trim())) { ctx.notify('请先填写音色信息', {error: true}); return; }
+      const list = c.params.voices || (c.params.voices = []);
+      if (fresh) list.unshift(row); else list[index] = row;
+      let saved = false;
+      try { if (api.customSetList().find(p => p.current)?.id === customSet) { api.saveConnection('custom', {params: {voices: structuredClone(list)}}); saved = true; } } catch {}
+      dirty = JSON.stringify(c) !== JSON.stringify(api.getState().connections.custom);
+      render();
+      d.close();
+      ctx.notify(saved ? (fresh ? `已添加音色「${row.name || row.voice || '新音色'}」` : '已保存音色') : '已记下，请补全连接设置后点「保存配置」');
+    });
+  }
+
   function control(f, c, rowIndex = null, parent = null) {
     const value = rowIndex === null ? c.params[f.key] : c.params[parent.key][rowIndex][f.key];
     const reason = parent?.unavailable || f.unavailable || '';
     const attrs = `data-param="${esc(parent?.key || f.key)}" ${rowIndex !== null ? `data-row="${rowIndex}" data-column="${esc(f.key)}"` : ''} aria-label="${esc(f.label)}" ${reason ? 'disabled' : ''}`;
     const note = [f.help, reason, '官方字段：' + (parent ? parent.key + '.' : '') + f.key].filter(Boolean).join('\n');
     if (f.type === 'rows') {
+      if (engine === 'custom' && f.key === 'voices') {
+        return `<div class="parameter-field" aria-disabled="${!!reason}"><div class="row-heading"><span>${esc(f.label)}${value.length ? `（${value.length}）` : ''}${help(note)}</span>${btn('add-row', icon('add') + '增加', 'chip-button', `data-param-key="${esc(f.key)}" ${reason || value.length >= f.max ? 'disabled' : ''}`)}</div><div class="field" data-custom-voice-search-wrap ${value.length ? '' : 'hidden'}><input class="search" type="search" data-custom-voice-search value="${esc(customVoiceQuery)}" placeholder="搜索音色名字、ID 或参考文本" aria-label="搜索音色"></div><div data-custom-voice-box>${customVoiceRowsHtml(value)}</div></div>`;
+      }
       return `<div class="parameter-field" aria-disabled="${!!reason}"><div class="row-heading"><span>${esc(f.label)}${help(note)}</span>${btn('add-row', icon('add') + '增加', 'chip-button', `data-param-key="${esc(f.key)}" ${reason || value.length >= f.max ? 'disabled' : ''}`)}</div>${value.map((row, i) => `<div class="parameter-row">${f.columns.map(col => control(col, c, i, f)).join('')}${btn('remove-row', '删除这一条', 'text-button', `data-param-key="${esc(f.key)}" data-index="${i}" ${reason ? 'disabled' : ''}`)}</div>`).join('')}</div>`;
     }
     if (f.type === 'boolean') return `<div class="setting-row"><span>${esc(f.label)}${help(note)}</span><input type="checkbox" class="switch" ${attrs} ${value ? 'checked' : ''}></div>`;
@@ -496,6 +612,7 @@ export function enginesApp(ctx) {
       + (engine === 'custom' ? `<div class="actions">${btn('custom-test', icon('play', true) + '试一试', 'secondary')}</div><p class="hint" data-custom-test style="white-space:pre-line"></p>` : '')
       + `<div class="savebar"><span class="save-state" data-save-state>${dirty ? '未保存' : '已保存'}</span>${btn('save-connection', '保存配置', 'primary')}</div>`);
     paintFishCredits();
+    mountCustomVoiceSwipe();
   }
 
   const FOLDER_KEY = 'sttts.voiceFolder';
@@ -667,7 +784,7 @@ export function enginesApp(ctx) {
     if (song(id)) { render(); v.root.scrollTop = 0; return; }
     if (id === 'nai') { render(); v.root.scrollTop = 0; loadSubscription(false); return; }
     if (id === 'gpt' || id === 'comfy') { render(); v.root.scrollTop = 0; return; }
-    if (id === 'custom') { customAddress = null; customFound = null; customNote = ''; }
+    if (id === 'custom') { customAddress = null; customFound = null; customNote = ''; customVoiceQuery = ''; }
     if (!drafts.has(id)) drafts.set(id, structuredClone(api.getState().connections[id]));
     dirty = JSON.stringify(draft()) !== JSON.stringify(api.getState().connections[id]);
     render();
@@ -855,6 +972,11 @@ export function enginesApp(ctx) {
     changed();
     if (redraw && ['select', 'boolean'].includes(f.type)) render();
   }
+  v.on('input', '[data-custom-voice-search]', el => {
+    customVoiceQuery = el.value;
+    const box = v.root.querySelector('[data-custom-voice-box]');
+    if (box && engine === 'custom') { box.innerHTML = customVoiceRowsHtml(draft().params.voices || []); mountCustomVoiceSwipe(); }
+  });
   v.on('input', '[data-param]', el => { if (!['checkbox', 'file'].includes(el.type) && el.tagName !== 'SELECT') return updateParam(el, false); });
   v.on('change', '[data-param]', el => updateParam(el, true));
   // 从文件夹导入: the picked folder's file names → voices; saved at once, then roles named alike may take them.
@@ -1134,6 +1256,7 @@ export function enginesApp(ctx) {
         break;
       }
       case 'add-row': {
+        if (engine === 'custom' && el.dataset.paramKey === 'voices') { openCustomVoiceEditor(-1); break; }
         const f = api.engineSchema(engine, draft()).groups.flatMap(g => g.fields).find(x => x.key === el.dataset.paramKey);
         if (draft().params[f.key].length < f.max) draft().params[f.key].push(Object.fromEntries(f.columns.map(c => [c.key, c.value ?? (c.type === 'boolean' ? false : c.type === 'number' ? c.min ?? 0 : '')])));
         changed();
@@ -1174,6 +1297,8 @@ export function enginesApp(ctx) {
     await refresh();
   }
 
+  const baseDispose = v.dispose;
+  v.dispose = () => { customVoiceSwipe?.dispose(); customVoiceSwipe = null; baseDispose(); };
   render();
   v.onBalance = event => {
     if (!event.stale || !PRICED.includes(event.engine)) return;
