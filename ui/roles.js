@@ -1,7 +1,7 @@
 import {createView, esc, engines, btn, field, input, select, textArea, heading, help, groupTitle, plate, avatar, languageField, languageName, typedLanguages} from './common.js';
 import {swipeRow, mountSwipeList} from './swipe-list.js';
 import {layerSort} from './layer-sort.js';
-import {layerTree} from '../core/layers.js';
+import {layerTree, arrangeRows} from '../core/layers.js';
 import {lookTest} from '../core/draw.js';
 import {roleSpeechSpeed} from '../core/parameters.js';
 import {openCustomCatalog, modelPicker} from './custom-catalog.js';
@@ -332,7 +332,7 @@ export function rolesApp(ctx) {
       const q = query.trim().toLowerCase();
       const rows = list.map((f, i) => [f, i]).filter(([f]) => !q || matchText(f).includes(q));
       if (!rows.length) return '<p class="hint">没有匹配的音色。</p>';
-      return `<div class="group" data-engine="${target.engine}">${rows.map(([f, i]) => `<button class="list-row" data-voice="${esc(f.voice)}" data-favorite-index="${i}"><span class="disc">${icon('heart', true)}</span><span><strong>${esc(f.name)}</strong><small>${esc([poolLine({...f, name: ''}), f.engine === 'custom' ? '接口：' + (presets.find(p => p.id === f.model)?.name || f.model || '默认') : ''].filter(Boolean).join(' · '))}</small><small class="mono">${esc(f.voice)}</small></span>${icon('next')}</button>`).join('')}</div>`;
+      return `<div class="group" data-engine="${target.engine}">${rows.map(([f, i]) => `<button class="list-row" data-voice="${esc(f.voice)}" data-favorite-index="${i}"><span class="disc">${icon('heart', true)}</span><span><strong>${esc(f.name)}</strong><small>${esc([poolLine({...f, name: ''}), f.engine === 'custom' ? '接口：' + (presets.find(p => p.id === f.model)?.name || f.model || '默认') : ''].filter(Boolean).join(' · '))}</small><small class="mono">${esc(f.voice)}</small></span></button>`).join('')}</div>`;
     };
     const d = ctx.dialog('从收藏夹选', `${list.length ? '<div class="field"><input class="search" type="search" data-fav-pick-search placeholder="搜索收藏的音色、备注或 ID" aria-label="搜索收藏的音色"></div>' : ''}<div data-fav-pick-list>${renderRows('')}</div>`);
     d.body.addEventListener('input', e => {
@@ -352,19 +352,31 @@ export function rolesApp(ctx) {
     });
   }
   function poolSheet(initialQuery = '') {
-    // Each voice: a tap edits it; swiped left 改 / 删除; swiped right picked, to export or delete several.
+    // Each voice: a tap edits it; swiped left 试听 / 删除; swiped right picked, to group, export or delete; held to sort.
     let query = initialQuery;
+    const poolGroups = () => api.getState().voicePoolGroups || [];
+    const poolTree = () => layerTree(favorites(), poolGroups()).map(e => e.style ? {style: poolKey(e.style)} : {group: {...e.group}, styles: e.styles.map(poolKey)});
+    const poolGroupName = () => { const taken = new Set(poolGroups().map(g => g.name)); for (let n = 1; ; n++) { const name = n === 1 ? '新建组' : `新建组 ${n}`; if (!taken.has(name)) return name; } };
+    const poolKeysOf = ids => [...new Set(ids.flatMap(id => id.startsWith('g:') ? poolTree().find(e => e.group?.id === id.slice(2))?.styles || [] : [id]))];
     const matchPool = v => [v.name, v.style, v.voice, engines[v.engine], VOICE_GENDERS[v.gender], VOICE_AGES[v.age]].filter(Boolean).join(' ').toLowerCase();
+    const poolRowHtml = v => swipeRow(poolKey(v), `<div class="list-row" data-engine="${v.engine}"><span style="flex:none">${plate(engines[v.engine])}</span><span style="flex:1;min-width:0"><strong>${esc(v.name)}</strong><small>${esc(poolLine({...v, name: ''}) || '没有备注')}</small><small class="mono">${esc(v.voice)}</small></span></div>`,
+      [{key: 'audition', label: '试听', icon: 'play'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}], {label: v.name});
     const draw = () => {
       const pool = favorites();
       if (!pool.length) return '<p class="hint">还没有音色。在角色页「从列表选」里点 ♡ 收藏，或点右上角的「＋」填音色 ID。</p>';
       const q = query.trim().toLowerCase();
-      const rows = pool.map((v, i) => [v, i]).filter(([v]) => !q || matchPool(v).includes(q));
-      if (!rows.length) return '<p class="hint">没有匹配的音色。</p>';
-      return `<div class="group" data-pool-list>${rows.map(([v, i]) => swipeRow(String(i), `<div class="list-row" data-engine="${v.engine}"><span style="flex:none">${plate(engines[v.engine])}</span><span style="flex:1;min-width:0"><strong>${esc(v.name)}</strong><small>${esc(poolLine({...v, name: ''}) || '没有备注')}</small><small class="mono">${esc(v.voice)}</small></span>${icon('next')}</div>`,
-        [{key: 'edit', label: '改', icon: 'edit'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}], {label: v.name})).join('')}</div>`;
+      if (q) {
+        const rows = pool.filter(v => matchPool(v).includes(q));
+        if (!rows.length) return '<p class="hint">没有匹配的音色。</p>';
+        return `<div class="group style-list" data-pool-list>${rows.map(poolRowHtml).join('')}</div>`;
+      }
+      const items = layerTree(pool, poolGroups()).map(e => e.style
+        ? poolRowHtml(e.style)
+        : swipeRow('g:' + e.group.id, `<div class="list-row style-group-row" aria-expanded="${e.group.open}"><span class="style-group-chevron">${icon('chevron')}</span><span class="style-group-art">${icon('layers')}</span><span><strong data-group-name>${esc(e.group.name)}</strong><small>${e.styles.length} 个音色</small></span></div>`, GROUP_ACTIONS, {className: 'style-group', label: e.group.name})
+          + `<div class="style-group-body" data-group-body="${esc(e.group.id)}"${e.group.open ? '' : ' data-closed'}><div class="style-group-inner">${e.styles.map(poolRowHtml).join('')}</div></div>`).join('');
+      return `<div class="group style-list" data-pool-list>${items}</div>`;
     };
-    const d = ctx.dialog('音色收藏夹', `<div class="row-heading fav-heading"><span>收藏的音色 ${help('收藏用得上的音色，名字和备注随便写。角色页填音色时点「从收藏夹选」；自动挑音色也先从这里挑（标了性别和年龄的更容易挑中）。\n\n可以导入别人分享的音色文件（ST-iPhonie 导出的，或 FishDialogue 的音色库 JSON）。文件里没写男女和年龄的，按名字和描述猜（少女、大叔、妈妈……），猜不出就留空。')}</span><span class="fav-tools"><label class="chip-button file-button">${icon('import')}导入<input type="file" data-pool-file accept=".json,application/json" aria-label="选择音色收藏文件"></label>${btn('pool-export', icon('download') + '导出', 'chip-button')}</span></div>
+    const d = ctx.dialog('音色收藏夹', `<div class="row-heading fav-heading"><span>收藏的音色 ${help('收藏用得上的音色，名字和备注随便写。角色页填音色时点「从收藏夹选」；自动挑音色也先从这里挑（标了性别和年龄的更容易挑中）。\n\n点一下编辑，按住可以拖动排序或拖进分组；左滑试听或删除，右滑多选建组、导出或删除。\n\n可以导入别人分享的音色文件（ST-iPhonie 导出的，或 FishDialogue 的音色库 JSON）。文件里没写男女和年龄的，按名字和描述猜（少女、大叔、妈妈……），猜不出就留空。')}</span><span class="fav-tools"><label class="chip-button file-button">${icon('import')}导入<input type="file" data-pool-file accept=".json,application/json" aria-label="选择音色收藏文件"></label>${btn('pool-export', icon('download') + '导出', 'chip-button')}</span></div>
       <div class="field" data-pool-search-wrap ${favorites().length ? '' : 'hidden'}><input class="search" type="search" data-pool-search value="${esc(query)}" placeholder="搜索音色、备注、引擎或 ID" aria-label="搜索音色收藏夹"></div>
       <div data-pool>${draw()}</div>`, {add: '添加音色'});
     let swipe = null;
@@ -372,43 +384,76 @@ export function rolesApp(ctx) {
       if (!pool.length) { ctx.notify('收藏夹还是空的'); return Promise.resolve(); }
       return saveFile(ctx.doc, new Blob([poolFile(pool)], {type: 'application/json'}), '音色收藏夹.json').then(name => ctx.notify('已下载 ' + name));
     };
-    const dropVoices = async indexes => {
-      if (!await ctx.confirm(indexes.length > 1 ? `删除这 ${indexes.length} 个音色？` : '删除这个音色？', '只是从收藏夹拿掉，用着它的角色不受影响。')) return;
-      const gone = new Set(indexes);
-      api.saveVoicePool((api.getState().voicePool || []).filter((_, i) => !gone.has(i)));
+    const dropVoices = async keys => {
+      if (!await ctx.confirm(keys.length > 1 ? `删除这 ${keys.length} 个音色？` : '删除这个音色？', '只是从收藏夹拿掉，用着它的角色不受影响。')) return;
+      const gone = new Set(keys);
+      api.saveVoicePool(favorites().filter(v => !gone.has(poolKey(v))));
       if (!current) render();
       poolSheet(query);
     };
-    const mount = () => {
-      swipe?.dispose(); swipe = null;
-      const list = d.body.querySelector('[data-pool-list]');
-      if (!list) return;
-      swipe = mountSwipeList(list, {ctx,
-        onTap: id => { const index = Number(id); favoriteForm(favorites()[index], {index, done: () => { if (!current) render(); poolSheet(query); }}); },
-        onAction: (key, id) => {
-          const index = Number(id);
-          if (key === 'edit') favoriteForm(favorites()[index], {index, done: () => { if (!current) render(); poolSheet(query); }});
-          else if (key === 'delete') dropVoices([index]).catch(error => ctx.notify(error.message, {error: true}));
-        },
-        bulk: [{key: 'export', label: '导出', icon: 'download'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}],
-        onBulk: (key, ids) => { const indexes = ids.map(Number); return key === 'export' ? exportVoices(indexes.map(i => (api.getState().voicePool || [])[i]).filter(Boolean)) : dropVoices(indexes); }});
+    const commitPoolOrder = next => {
+      const keyed = favorites().map(v => ({...v, id: poolKey(v)}));
+      const [ordered, groups] = arrangeRows(keyed, next);
+      api.saveVoicePool(ordered.map(({id: _id, ...rest}) => rest), groups);
     };
-    mount();
-    d.onClose(() => swipe?.dispose());
-    d.overlay.addEventListener('click', e => { if (e.target.closest('[data-sheet-add]')) favoriteForm({engine: current?.engine || 'fish', voice: ''}, {done: () => { if (!current) render(); poolSheet(query); }}); });
-    const redraw = () => {
+    const paintPool = () => {
       if (!d.live) return;
       const wrap = d.body.querySelector('[data-pool-search-wrap]');
       if (wrap) wrap.hidden = !favorites().length;
       d.body.querySelector('[data-pool]').innerHTML = draw();
       mount();
-      if (!current) render();
     };
+    const mount = () => {
+      swipe?.dispose(); swipe = null;
+      const list = d.body.querySelector('[data-pool-list]');
+      if (!list) return;
+      const poolSort = layerSort({ctx, list, tree: poolTree, commit: commitPoolOrder, paint: paintPool, groupName: poolGroupName, scroller: () => d.body});
+      swipe = mountSwipeList(list, {ctx,
+        hint: '点一下编辑，按住可以拖动排序；左滑：试听、删除；右滑：多选、建组、导出；点组：展开或收起',
+        mouseHint: '点一下编辑，按住可以拖动排序；⋯ 或右键：试听、删除；Ctrl / ⌘ 点：多选、建组、导出；点组：展开或收起',
+        sort: {start: (row, point) => query.trim() ? null : poolSort.lift(row, point)},
+        onTap: id => {
+          if (id.startsWith('g:')) { poolSort.toggle(id.slice(2)); return; }
+          const pool = favorites(), index = pool.findIndex(v => poolKey(v) === id);
+          if (index >= 0) favoriteForm(pool[index], {index, done: () => { if (!current) render(); poolSheet(query); }});
+        },
+        onAction: async (key, id) => {
+          try {
+            if (id.startsWith('g:')) {
+              const gid = id.slice(2), entry = poolTree().find(e => e.group?.id === gid);
+              if (!entry) return;
+              if (key === 'rename') poolSort.rename(gid);
+              else if (key === 'ungroup') poolSort.arrange(poolTree().flatMap(e => e.group?.id === gid ? e.styles.map(style => ({style})) : [e]));
+              else if (key === 'delete' && await ctx.confirm(`删除组「${entry.group.name}」？`, `里面的 ${entry.styles.length} 个收藏音色会一起拿掉，用着它们的角色不受影响。只想拆开组，用「解散」。`)) {
+                const gone = new Set(entry.styles);
+                api.saveVoicePool(favorites().filter(v => !gone.has(poolKey(v))));
+                if (!current) render();
+                poolSheet(query);
+              }
+              return;
+            }
+            const item = favorites().find(v => poolKey(v) === id);
+            if (!item) return;
+            if (key === 'audition') await api.audition({name: item.name, engine: item.engine, voice: item.voice, model: item.model || ''});
+            else if (key === 'delete') await dropVoices([id]);
+          } catch (error) { ctx.notify(error.message, {error: true}); }
+        },
+        bulk: [{key: 'group', label: '建组', icon: 'layers'}, {key: 'export', label: '导出', icon: 'download'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}],
+        onBulk: (key, ids) => {
+          if (key === 'group') return poolSort.makeGroup(ids);
+          const keys = poolKeysOf(ids);
+          if (key === 'export') { const set = new Set(keys); return exportVoices(favorites().filter(v => set.has(poolKey(v)))); }
+          return dropVoices(keys);
+        }});
+    };
+    mount();
+    d.onClose(() => swipe?.dispose());
+    d.overlay.addEventListener('click', e => { if (e.target.closest('[data-sheet-add]')) favoriteForm({engine: current?.engine || 'fish', voice: ''}, {done: () => { if (!current) render(); poolSheet(query); }}); });
+    const redraw = () => { paintPool(); if (!current) render(); };
     d.body.addEventListener('input', e => {
       if (!e.target.matches('[data-pool-search]')) return;
       query = e.target.value;
-      d.body.querySelector('[data-pool]').innerHTML = draw();
-      mount();
+      paintPool();
     });
     // A pool file adds its voices (those already in the pool stay as they are).
     d.body.addEventListener('change', e => {

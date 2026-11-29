@@ -171,6 +171,7 @@ export interface Settings {
     general: GeneralSettings;
     /** 候选音色池 for 自动挑音色. */
     voicePool?: VoicePoolEntry[];
+    voicePoolGroups?: DrawStyleGroup[];
     selected: string;
     roleGroups: RoleGroup[];
     /** The roles from before there were groups have been sorted by card. */
@@ -650,7 +651,7 @@ export interface AudioMetadata {
 }
 export interface CachedAudio { key: string; at: number; bytes: number; metadata: AudioMetadata; }
 export interface CacheStats { count: number; bytes: number; /** The most it keeps before the oldest go. */ limit: number; available: boolean; }
-export interface VoicePoolEntry { engine: 'fish' | 'mini' | 'eleven' | 'mimo' | 'doubao' | 'custom'; voice: string; model: string; name: string; gender: 'female' | 'male' | ''; age: 'child' | 'young' | 'adult' | 'old' | ''; style: string; }
+export interface VoicePoolEntry { engine: 'fish' | 'mini' | 'eleven' | 'mimo' | 'doubao' | 'custom'; voice: string; model: string; name: string; gender: 'female' | 'male' | ''; age: 'child' | 'young' | 'adult' | 'old' | ''; style: string; group?: string; }
 export interface LibraryStats { bytes: number; limit: number; notes: number; photos: number; favorites: number; references: number; vibes: number; /** Bytes by kind: notes, photos, favorites, references, vibes, phone. */ sizes: Record<string, number>; }
 export type GeneratedPhotoSource = 'draw' | 'chat' | 'peek' | 'moments' | 'chatapp' | 'assistant' | 'book' | 'wardrobe' | 'plugin';
 export type LibraryCollection = 'favorites' | 'cache' | 'photos' | 'notes' | 'books';
@@ -728,7 +729,7 @@ export interface BackendFacade {
     vnSpriteRequest(name: string, options?: { appearance?: string; rule?: string; extra?: string; seed?: number }): { prompt: string; negative: string; characters: Array<{ prompt: string; negative: string; position: number }>; params: Record<string, unknown> };
     saveRoute(route: RouteInput, options?: {mergeIds?: string[]}): Route;
     /** 候选音色池: the voices 自动挑音色 picks from first. */
-    saveVoicePool(list: VoicePoolEntry[]): VoicePoolEntry[];
+    saveVoicePool(list: VoicePoolEntry[], groups?: DrawStyleGroup[] | null): VoicePoolEntry[];
     /** 自动挑音色 for one character again (in the tavern): resolves to the saved route, marked autoVoice. */
     autoPickVoice?(name: string): Promise<Route>;
     deleteRoute(id: string): Settings;

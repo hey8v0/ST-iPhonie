@@ -5,6 +5,8 @@ const TIERS = {0: '未订阅', 1: 'Tablet', 2: 'Scroll', 3: 'Opus'};
 import {fishAccount, fishAccountFacts} from './fish-account.js';
 import {icon, spark} from './icons.js';
 import {swipeRow, mountSwipeList} from './swipe-list.js';
+import {layerSort} from './layer-sort.js';
+import {layerTree, tidyGroups, arrangeRows} from '../core/layers.js';
 import {fly} from './carry.js';
 import {openCustomCatalog, modelPicker} from './custom-catalog.js';
 import {voiceModelControl, chooseVoiceModel} from './voice-model-picker.js';
@@ -341,53 +343,133 @@ export function enginesApp(ctx) {
     }
   }
 
+  const CUSTOM_VOICE_GROUP_ACTIONS = [{key: 'rename', label: '改名', icon: 'edit'}, {key: 'ungroup', label: '解散', icon: 'layers'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}];
+  const ensureCustomVoiceIds = c => {
+    const rows = c.params.voices || (c.params.voices = []);
+    for (const row of rows) if (!row.id) row.id = crypto.randomUUID();
+    return rows;
+  };
+  const customVoiceTree = (c = draft()) => {
+    const rows = ensureCustomVoiceIds(c);
+    return layerTree(rows, c.params.voiceGroups).map(e => e.style ? {style: e.style.id} : {group: {...e.group}, styles: e.styles.map(r => r.id)});
+  };
+  const customVoiceGroupName = (c = draft()) => {
+    const taken = new Set((c.params.voiceGroups || []).map(g => g.name));
+    for (let n = 1; ; n++) { const name = n === 1 ? '新建组' : `新建组 ${n}`; if (!taken.has(name)) return name; }
+  };
+  const customVoiceIdsOf = (ids, c = draft()) => [...new Set(ids.flatMap(id => id.startsWith('g:') ? customVoiceTree(c).find(e => e.group?.id === id.slice(2))?.styles || [] : [id]))];
+  const saveCustomVoicesNow = (c, customSet = api.customSetList().find(p => p.current)?.id || '') => {
+    [c.params.voices, c.params.voiceGroups] = tidyGroups(ensureCustomVoiceIds(c), c.params.voiceGroups);
+    let saved = false;
+    try {
+      if (api.customSetList().find(p => p.current)?.id === customSet) {
+        api.saveConnection('custom', {params: {voices: structuredClone(c.params.voices), voiceGroups: structuredClone(c.params.voiceGroups)}});
+        saved = true;
+      }
+    } catch {}
+    dirty = JSON.stringify(c) !== JSON.stringify(api.getState().connections.custom);
+    return saved;
+  };
   const customVoiceSummary = row => [row.voice, row.ref_file ? '已传参考音频' : '', row.ref_text].filter(Boolean).join(' · ');
-  const customVoiceRowsHtml = rows => {
+  const customVoiceRowHtml = row => {
+    const sub = customVoiceSummary(row);
+    return swipeRow(row.id,
+      `<div class="list-row"><span class="disc">${icon('wave')}</span><span style="flex:1;min-width:0"><strong>${esc(row.name || '未命名音色')}</strong>${sub ? `<small class="mono">${esc(sub)}</small>` : ''}</span></div>`,
+      [{key: 'audition', label: '试听', icon: 'play'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}],
+      {label: row.name || '未命名音色'});
+  };
+  const customVoiceRowsHtml = c => {
+    const rows = ensureCustomVoiceIds(c);
     if (!rows.length) return '<p class="hint">还没有音色，点右上角「增加」添加。</p>';
     const q = customVoiceQuery.trim().toLowerCase();
-    const matched = rows.map((row, i) => [row, i]).filter(([row]) => !q || [row.name, row.voice, row.ref_text, row.ref_lang, row.model1, row.model2].filter(Boolean).join(' ').toLowerCase().includes(q));
-    if (!matched.length) return '<p class="hint">没有匹配的音色。</p>';
-    return `<div class="group" data-custom-voice-list>${matched.map(([row, i]) => swipeRow(String(i),
-      `<div class="list-row"><span class="disc">${icon('wave')}</span><span style="flex:1;min-width:0"><strong>${esc(row.name || '未命名音色')}</strong><small class="mono">${esc(customVoiceSummary(row) || '点这里编辑')}</small></span>${icon('next')}</div>`,
-      [{key: 'edit', label: '改', icon: 'edit'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}],
-      {label: row.name || '未命名音色'})).join('')}</div>`;
+    if (q) {
+      const matched = rows.filter(row => [row.name, row.voice, row.ref_text, row.ref_lang, row.model1, row.model2].filter(Boolean).join(' ').toLowerCase().includes(q));
+      if (!matched.length) return '<p class="hint">没有匹配的音色。</p>';
+      return `<div class="group style-list" data-custom-voice-list>${matched.map(customVoiceRowHtml).join('')}</div>`;
+    }
+    const items = layerTree(rows, c.params.voiceGroups).map(e => e.style
+      ? customVoiceRowHtml(e.style)
+      : swipeRow('g:' + e.group.id, `<div class="list-row style-group-row" aria-expanded="${e.group.open}"><span class="style-group-chevron">${icon('chevron')}</span><span class="style-group-art">${icon('layers')}</span><span><strong data-group-name>${esc(e.group.name)}</strong><small>${e.styles.length} 个音色</small></span></div>`, CUSTOM_VOICE_GROUP_ACTIONS, {className: 'style-group', label: e.group.name})
+        + `<div class="style-group-body" data-group-body="${esc(e.group.id)}"${e.group.open ? '' : ' data-closed'}><div class="style-group-inner">${e.styles.map(customVoiceRowHtml).join('')}</div></div>`).join('');
+    return `<div class="group style-list" data-custom-voice-list>${items}</div>`;
   };
+  function paintCustomVoiceRows() {
+    const box = v.root.querySelector('[data-custom-voice-box]');
+    if (!box || engine !== 'custom') return;
+    box.innerHTML = customVoiceRowsHtml(draft());
+    mountCustomVoiceSwipe();
+  }
   function mountCustomVoiceSwipe() {
     customVoiceSwipe?.dispose();
     customVoiceSwipe = null;
     if (engine !== 'custom') return;
     const list = v.root.querySelector('[data-custom-voice-list]');
     if (!list) return;
-    const dropCustomVoices = async indexes => {
-      if (!await ctx.confirm(indexes.length > 1 ? `删除这 ${indexes.length} 个音色？` : '删除这个音色？', '删除后会立即生效。')) return;
-      const gone = new Set(indexes), c = draft();
-      c.params.voices = (c.params.voices || []).filter((_, i) => !gone.has(i));
-      try { api.saveConnection('custom', {params: {voices: structuredClone(c.params.voices)}}); } catch {}
-      dirty = JSON.stringify(c) !== JSON.stringify(api.getState().connections.custom);
+    const commitOrder = next => {
+      const c = draft();
+      [c.params.voices, c.params.voiceGroups] = arrangeRows(ensureCustomVoiceIds(c), next);
+      saveCustomVoicesNow(c);
+    };
+    const sort = layerSort({ctx, list, tree: () => customVoiceTree(), commit: commitOrder, paint: paintCustomVoiceRows, groupName: () => customVoiceGroupName(), scroller: () => v.root});
+    const dropCustomVoices = async ids => {
+      if (!await ctx.confirm(ids.length > 1 ? `删除这 ${ids.length} 个音色？` : '删除这个音色？', '删除后会立即生效。')) return;
+      const gone = new Set(ids), c = draft();
+      c.params.voices = ensureCustomVoiceIds(c).filter(row => !gone.has(row.id));
+      saveCustomVoicesNow(c);
       render();
     };
+    const auditionCustomVoice = async row => {
+      const voice = String(row?.name || row?.voice || '').trim();
+      if (!voice) { ctx.notify('先填音色名字或 ID 再试听', {error: true}); return; }
+      const setId = api.customSetList().find(p => p.current)?.id || '';
+      await api.audition({name: row.name || '试听', engine: 'custom', voice, model: setId});
+    };
     customVoiceSwipe = mountSwipeList(list, {ctx,
-      onTap: id => openCustomVoiceEditor(Number(id)),
-      onAction: (key, id) => {
-        const index = Number(id);
-        if (key === 'edit') openCustomVoiceEditor(index);
-        else if (key === 'delete') dropCustomVoices([index]).catch(error => ctx.notify(error.message, {error: true}));
+      hint: '点一下编辑，按住可以拖动排序；左滑：试听、删除；右滑：多选、建组；点组：展开或收起',
+      mouseHint: '点一下编辑，按住可以拖动排序；⋯ 或右键：试听、删除；Ctrl / ⌘ 点：多选、建组；点组：展开或收起',
+      sort: {start: (row, point) => customVoiceQuery.trim() ? null : sort.lift(row, point)},
+      onTap: id => { if (id.startsWith('g:')) sort.toggle(id.slice(2)); else openCustomVoiceEditor(id); },
+      onAction: async (key, id) => {
+        try {
+          if (id.startsWith('g:')) {
+            const gid = id.slice(2), entry = customVoiceTree().find(e => e.group?.id === gid);
+            if (!entry) return;
+            if (key === 'rename') sort.rename(gid);
+            else if (key === 'ungroup') sort.arrange(customVoiceTree().flatMap(e => e.group?.id === gid ? e.styles.map(style => ({style})) : [e]));
+            else if (key === 'delete' && await ctx.confirm(`删除组「${entry.group.name}」？`, `里面的 ${entry.styles.length} 个音色会一起删掉。只想拆开组，用「解散」。`)) {
+              const gone = new Set(entry.styles), c = draft();
+              c.params.voices = ensureCustomVoiceIds(c).filter(row => !gone.has(row.id));
+              saveCustomVoicesNow(c);
+              render();
+            }
+            return;
+          }
+          const row = ensureCustomVoiceIds(draft()).find(r => r.id === id);
+          if (!row) return;
+          if (key === 'audition') await auditionCustomVoice(row);
+          else if (key === 'delete') await dropCustomVoices([id]);
+        } catch (error) { ctx.notify(error.message, {error: true}); }
       },
-      bulk: [{key: 'delete', label: '删除', icon: 'trash', danger: true}],
-      onBulk: (_key, ids) => dropCustomVoices(ids.map(Number))});
+      bulk: [{key: 'group', label: '建组', icon: 'layers'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}],
+      onBulk: async (key, ids) => {
+        if (key === 'group') return sort.makeGroup(ids);
+        if (key === 'delete') return dropCustomVoices(customVoiceIdsOf(ids));
+      }});
   }
-  function openCustomVoiceEditor(index = -1) {
+  function openCustomVoiceEditor(voiceId = '') {
     const c = draft(), schema = api.engineSchema('custom', c);
     const f = customGroups(schema, c)[0].fields[0];
+    const rows = ensureCustomVoiceIds(c);
+    const index = voiceId ? rows.findIndex(r => r.id === voiceId) : -1;
     const fresh = index < 0;
-    if (fresh && (c.params.voices || []).length >= f.max) { ctx.notify(`最多保存 ${f.max} 个音色`, {error: true}); return; }
+    if (fresh && rows.length >= f.max) { ctx.notify(`最多保存 ${f.max} 个音色`, {error: true}); return; }
     const row = fresh
-      ? Object.fromEntries(f.columns.map(col => [col.key, col.value ?? (col.type === 'boolean' ? false : col.type === 'number' ? col.min ?? 0 : '')]))
-      : structuredClone(c.params.voices[index]);
+      ? {id: crypto.randomUUID(), ...Object.fromEntries(f.columns.map(col => [col.key, col.value ?? (col.type === 'boolean' ? false : col.type === 'number' ? col.min ?? 0 : '')]))}
+      : structuredClone(rows[index]);
     if (!row) return;
     const tempConn = {...c, params: {...c.params, voices: [row]}};
     const d = ctx.dialog(fresh ? '添加音色' : '编辑音色', `<div class="group pad">${f.columns.map(col => control(col, tempConn, 0, f)).join('')}</div>
-      <div class="actions">${fresh ? '' : btn('custom-voice-remove', icon('trash') + '删除', 'danger')}${btn('custom-voice-save', fresh ? '添加' : '保存', 'primary')}</div>`);
+      <div class="actions">${btn('custom-voice-save', fresh ? '添加' : '保存', 'primary')}</div>`);
     const customSet = api.customSetList().find(p => p.current)?.id || '';
     const applyField = async el => {
       const col = f.columns.find(x => x.key === el.dataset.column);
@@ -429,24 +511,12 @@ export function enginesApp(ctx) {
       if (el) applyField(el).catch(error => ctx.notify(error.message, {error: true}));
     });
     d.body.addEventListener('click', e => {
-      if (e.target.closest('[data-action=custom-voice-remove]')) {
-        if (drafts.get('custom') === c && index >= 0) {
-          c.params.voices.splice(index, 1);
-          try { if (api.customSetList().find(p => p.current)?.id === customSet) api.saveConnection('custom', {params: {voices: structuredClone(c.params.voices)}}); } catch {}
-          dirty = JSON.stringify(c) !== JSON.stringify(api.getState().connections.custom);
-          render();
-        }
-        d.close();
-        return;
-      }
       if (!e.target.closest('[data-action=custom-voice-save]')) return;
       if (drafts.get('custom') !== c) { d.close(); return; }
-      if (!Object.values(row).some(val => String(val ?? '').trim())) { ctx.notify('请先填写音色信息', {error: true}); return; }
-      const list = c.params.voices || (c.params.voices = []);
+      if (!f.columns.some(col => String(row[col.key] ?? '').trim())) { ctx.notify('请先填写音色信息', {error: true}); return; }
+      const list = ensureCustomVoiceIds(c);
       if (fresh) list.unshift(row); else list[index] = row;
-      let saved = false;
-      try { if (api.customSetList().find(p => p.current)?.id === customSet) { api.saveConnection('custom', {params: {voices: structuredClone(list)}}); saved = true; } } catch {}
-      dirty = JSON.stringify(c) !== JSON.stringify(api.getState().connections.custom);
+      const saved = saveCustomVoicesNow(c, customSet);
       render();
       d.close();
       ctx.notify(saved ? (fresh ? `已添加音色「${row.name || row.voice || '新音色'}」` : '已保存音色') : '已记下，请补全连接设置后点「保存配置」');
@@ -460,7 +530,7 @@ export function enginesApp(ctx) {
     const note = [f.help, reason, '官方字段：' + (parent ? parent.key + '.' : '') + f.key].filter(Boolean).join('\n');
     if (f.type === 'rows') {
       if (engine === 'custom' && f.key === 'voices') {
-        return `<div class="parameter-field" aria-disabled="${!!reason}"><div class="row-heading"><span>${esc(f.label)}${value.length ? `（${value.length}）` : ''}${help(note)}</span>${btn('add-row', icon('add') + '增加', 'chip-button', `data-param-key="${esc(f.key)}" ${reason || value.length >= f.max ? 'disabled' : ''}`)}</div><div class="field" data-custom-voice-search-wrap ${value.length ? '' : 'hidden'}><input class="search" type="search" data-custom-voice-search value="${esc(customVoiceQuery)}" placeholder="搜索音色名字、ID 或参考文本" aria-label="搜索音色"></div><div data-custom-voice-box>${customVoiceRowsHtml(value)}</div></div>`;
+        return `<div class="parameter-field" aria-disabled="${!!reason}"><div class="row-heading"><span>${esc(f.label)}${value.length ? `（${value.length}）` : ''}${help(note)}</span>${btn('add-row', icon('add') + '增加', 'chip-button', `data-param-key="${esc(f.key)}" ${reason || value.length >= f.max ? 'disabled' : ''}`)}</div><div class="field" data-custom-voice-search-wrap ${value.length ? '' : 'hidden'}><input class="search" type="search" data-custom-voice-search value="${esc(customVoiceQuery)}" placeholder="搜索音色名字、ID 或参考文本" aria-label="搜索音色"></div><div data-custom-voice-box>${customVoiceRowsHtml(c)}</div></div>`;
       }
       return `<div class="parameter-field" aria-disabled="${!!reason}"><div class="row-heading"><span>${esc(f.label)}${help(note)}</span>${btn('add-row', icon('add') + '增加', 'chip-button', `data-param-key="${esc(f.key)}" ${reason || value.length >= f.max ? 'disabled' : ''}`)}</div>${value.map((row, i) => `<div class="parameter-row">${f.columns.map(col => control(col, c, i, f)).join('')}${btn('remove-row', '删除这一条', 'text-button', `data-param-key="${esc(f.key)}" data-index="${i}" ${reason ? 'disabled' : ''}`)}</div>`).join('')}</div>`;
     }
@@ -974,8 +1044,7 @@ export function enginesApp(ctx) {
   }
   v.on('input', '[data-custom-voice-search]', el => {
     customVoiceQuery = el.value;
-    const box = v.root.querySelector('[data-custom-voice-box]');
-    if (box && engine === 'custom') { box.innerHTML = customVoiceRowsHtml(draft().params.voices || []); mountCustomVoiceSwipe(); }
+    paintCustomVoiceRows();
   });
   v.on('input', '[data-param]', el => { if (!['checkbox', 'file'].includes(el.type) && el.tagName !== 'SELECT') return updateParam(el, false); });
   v.on('change', '[data-param]', el => updateParam(el, true));
@@ -1256,7 +1325,7 @@ export function enginesApp(ctx) {
         break;
       }
       case 'add-row': {
-        if (engine === 'custom' && el.dataset.paramKey === 'voices') { openCustomVoiceEditor(-1); break; }
+        if (engine === 'custom' && el.dataset.paramKey === 'voices') { openCustomVoiceEditor(''); break; }
         const f = api.engineSchema(engine, draft()).groups.flatMap(g => g.fields).find(x => x.key === el.dataset.paramKey);
         if (draft().params[f.key].length < f.max) draft().params[f.key].push(Object.fromEntries(f.columns.map(c => [c.key, c.value ?? (c.type === 'boolean' ? false : c.type === 'number' ? c.min ?? 0 : '')])));
         changed();

@@ -21,7 +21,8 @@ export function normalizePool(list) {
     if (!engine || !voice || seen.has(key)) continue;
     seen.add(key);
     out.push({engine, voice, model: text(v.model, 120), name: text(v.name, 60) || voice.slice(0, 24),
-      gender: VOICE_GENDERS[v.gender] ? v.gender : '', age: VOICE_AGES[v.age] ? v.age : '', style: text(v.style, 120)});
+      gender: VOICE_GENDERS[v.gender] ? v.gender : '', age: VOICE_AGES[v.age] ? v.age : '', style: text(v.style, 120),
+      ...(text(v.group, 80) ? {group: text(v.group, 80)} : {})});
     if (out.length >= POOL_LIMIT) break;
   }
   return out;
