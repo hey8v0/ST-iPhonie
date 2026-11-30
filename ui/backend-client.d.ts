@@ -499,11 +499,11 @@ export interface MusicPlaylist { id: string; kind: 'playlist'; at: number; name:
 /** What plays now (the tavern page's player). */
 export interface MusicStatus { phase: 'idle' | 'loading' | 'playing' | 'paused' | 'error'; message: string; track: { title: string; artist: string; from: string; origin: string; id: string; source: string; songId: string } | null; position: number; duration: number; volume: number; queue: number; index: number; mode: 'order' | 'shuffle' | 'one'; from: string; lyric: string; lyricIndex: number; lyrics: { at: number; text: string }[]; }
 export type MusicTrack = Partial<MusicSong> & { title: string; artist?: string; from?: string };
-export interface WardrobeItem { shared?: boolean; collections?: string[]; cut?: string; age?: string; id: string; kind: 'wardrobe-item'; owner: string; name: string; category: string; description: string; photoId?: string; naiTags?: string; recognized: boolean; at: number; updatedAt: number; }
-export interface WardrobeSet { id: string; kind: 'wardrobe-set'; photoId?: string; tags?: string; recordedAt?: number; owner: string; name: string; description: string; items: string[]; at: number; updatedAt: number; }
+export interface WardrobeItem { shared?: boolean; collections?: string[]; cut?: string; age?: string; id: string; kind: 'wardrobe-item'; owner: string; name: string; category: string; description: string; photoId?: string; photoIds?: string[]; naiTags?: string; recognized: boolean; at: number; updatedAt: number; }
+export interface WardrobeSet { id: string; kind: 'wardrobe-set'; photoId?: string; photoIds?: string[]; tags?: string; recordedAt?: number; owner: string; name: string; description: string; items: string[]; at: number; updatedAt: number; }
 export interface WardrobePiece { name: string; category: string; description: string; tags?: string; itemId?: string; }
 export interface WardrobePackPreview { added: number; duplicate: number; conflicts: number; names: string[]; revision: string; }
-export interface WardrobeWear { id: string; kind: 'wardrobe-wear'; owner: string; text: string; from: 'phone' | 'story'; pending: boolean; at: number; items?: string[]; setId?: string; pieces?: WardrobePiece[]; layering?: string; }
+export interface WardrobeWear { id: string; kind: 'wardrobe-wear'; owner: string; text: string; from: 'phone' | 'story'; pending: boolean; at: number; items?: string[]; setId?: string; tags?: string; pieces?: WardrobePiece[]; layering?: string; }
 /** 小剧场 (core/generator.js): a script's line (旁白 lines are narration) or a card's HTML. */
 export interface TheaterLine { role: string; text: string; translation: string; emotion: string; narration?: boolean; }
 export interface Theater { id: string; kind: 'theater'; form: 'script' | 'card' | 'custom'; title: string; lines?: TheaterLine[]; html?: string; body?: string; source: 'story' | 'card'; wish: string; at: number; space?: string; save?: string; }
@@ -1285,11 +1285,11 @@ export interface BackendFacade {
     importWardrobePack(file: Blob, options?: {overwrite?: boolean; expected?: WardrobePackPreview}): Promise<{added:number; replaced:number}>;
     editWardrobeCategory(options: {old?:string; name?:string; remove?:boolean; deleteItems?:boolean; expectedCount?:number; order?:string[]}): Promise<string[]>;
     setWardrobeCandidate(owner: string, id: string, on: boolean): Promise<void>;
-    saveWardrobeItem(item: Partial<WardrobeItem> & { owner: string }): Promise<WardrobeItem>;
+    saveWardrobeItem(item: Partial<WardrobeItem> & { owner: string; keepNaiTags?: boolean }): Promise<WardrobeItem>;
     saveWardrobeSet(set: Partial<WardrobeSet> & ({id: string} | {owner: string; description: string})): Promise<WardrobeSet>;
     deleteWardrobe(ids: string[]): Promise<boolean>;
     /** 穿上 (from: 'phone', told to the next story reply once) or what the story changed (from: 'story'). */
-    setWardrobeWear(wear: { owner: string; text?: string; from?: 'phone' | 'story'; items?: string[]; setId?: string; pieces?: WardrobePiece[]; layering?: string; remove?: string }): Promise<WardrobeWear | null>;
+    setWardrobeWear(wear: { owner: string; text?: string; from?: 'phone' | 'story'; items?: string[]; setId?: string; tags?: string; pieces?: WardrobePiece[]; layering?: string; remove?: string }): Promise<WardrobeWear | null>;
     clearWardrobeWear(owner: string): Promise<boolean>;
     theaters(): Promise<Theater[]>;
     saveTheater(doc: Partial<Theater>): Promise<Theater>;
@@ -1414,7 +1414,7 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     /** New 朋友圈 posts from the characters (one model request). */
     momentsRefresh(): Promise<MomentPost[]>;
     /** 衣柜 (tavern side): a piece's photo recognized by a model that sees; an outfit put together; a 试穿图 drawn (code 'PAID' with prompt until allowPaid). */
-    wardrobeInspect?(options: {photoId?: string; blob?: Blob}): Promise<Pick<WardrobeItem, 'name' | 'category' | 'description'>>;
+    wardrobeInspect?(options: {photoId?: string; photoIds?: string[]; blob?: Blob; blobs?: Blob[]}): Promise<Pick<WardrobeItem, 'name' | 'category' | 'description'>>;
     wardrobeRecognizeBatch?(ids: string[]): Promise<string[]>;
     wardrobeRecognize(itemId: string, options?: {onlyEmpty?: boolean}): Promise<WardrobeItem>;
     wardrobeSuggest(options: { owner: string; mode?: 'closet' | 'free'; wish?: string; itemIds?: string[]; includeItems?: false }): Promise<string>;

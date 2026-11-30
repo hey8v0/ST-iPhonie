@@ -9,6 +9,7 @@ export const SHARED_OWNER = 'shared';
 export const WARDROBE_CATEGORIES = Object.freeze(['上衣', '下装', '外套', '连衣裙', '鞋', '配饰', '整套']);
 export const WARDROBE_LIMITS = Object.freeze({items: 600, sets: 200, name: 40, description: 1000, summary: 180, wear: 600, wish: 300, pool: 60, pieces: 12});
 export const WARDROBE_DRAW_MAX = 8;
+export const WARDROBE_PHOTO_MAX = 4;
 export const sameWardrobeDrawing = (a, b) => a.name === b.name && a.category === b.category && a.description === b.description;
 export const WARDROBE_KINDS = Object.freeze(['wardrobe-item', 'wardrobe-set', 'wardrobe-wear', 'wardrobe-categories', 'wardrobe-candidates', 'wardrobe-story']);
 /** Whose 衣柜: the user's own ('me') or a role's, by its name. */
@@ -39,16 +40,31 @@ export const clothing = values => (Array.isArray(values) ? values : []).slice(0,
 const time = (value, fallback) => Number.isFinite(value) && value > 0 ? value : fallback;
 const owner = value => /^(?:me|role:.{1,40})$/.test(String(value || '')) ? String(value) : '';
 const space = doc => ({...(doc?.space ? {space: String(doc.space).slice(0, 300)} : {}), ...(doc?.save ? {save: String(doc.save).slice(0, 400)} : {})});
+/** Photo ids kept on a wardrobe item or saved set (cover first, up to WARDROBE_PHOTO_MAX). */
+export function wardrobePhotos(doc) {
+  const raw = Array.isArray(doc?.photoIds) ? doc.photoIds : doc?.photoId ? [doc.photoId] : [];
+  return [...new Set(raw.map(id => clip(id, 200)).filter(Boolean))].slice(0, WARDROBE_PHOTO_MAX);
+}
+export function nextWardrobePhotos(row, patch) {
+  if ('photoIds' in (patch || {})) return wardrobePhotos({photoIds: patch.photoIds});
+  if ('photoId' in (patch || {})) {
+    const id = clip(patch.photoId, 200);
+    const rest = wardrobePhotos(row).slice(1).filter(x => x !== id);
+    return id ? [id, ...rest].slice(0, WARDROBE_PHOTO_MAX) : rest;
+  }
+  return wardrobePhotos(row);
+}
 
 /** A piece of clothing: from a photo (photoId, recognized or written by hand) or only words. */
 export function cleanItem(doc, now = Date.now()) {
   const who = doc?.owner === SHARED_OWNER ? SHARED_OWNER : owner(doc?.owner);
   if (!who) throw Error('这件衣服不知道是谁的');
-  const description = clip(doc?.description, WARDROBE_LIMITS.description), photoId = clip(doc?.photoId, 200);
+  const description = clip(doc?.description, WARDROBE_LIMITS.description), photos = wardrobePhotos(doc), photoId = photos[0] || '';
   if (!photoId && !description) throw Error('写一下这件衣服是什么样的');
   const id = /^wardrobe:item:[\w-]{4,80}$/.test(doc?.id) ? doc.id : 'wardrobe:item:' + (globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2));
   return {id, kind: 'wardrobe-item', owner: who, name: clip(doc?.name, WARDROBE_LIMITS.name) || (description ? description.slice(0, 12) : '衣物'),
-    category: categoryName(doc?.category), description, ...(photoId ? {photoId} : {}), ...(validClothingTags(doc?.naiTags) ? {naiTags: clip(doc.naiTags, 3000)} : {}),
+    category: categoryName(doc?.category), description, ...(photoId ? {photoId} : {}), ...(photos.length > 1 ? {photoIds: photos} : {}),
+    ...(validClothingTags(doc?.naiTags) ? {naiTags: clip(doc.naiTags, 3000)} : {}),
     ...(doc.shared || who === SHARED_OWNER ? {shared:true} : {}),
     collections: [...new Set((Array.isArray(doc.collections)?doc.collections:[]).map(x=>clip(x,32)).filter(Boolean))].slice(0,12),
     cut:['男装','女装','中性'].includes(doc.cut)?doc.cut:'', age:clip(doc.age,24),
@@ -61,7 +77,8 @@ export function cleanSet(doc, now = Date.now()) {
   if (!description) throw Error('这套衣服还没有描述');
   const id = /^wardrobe:set:[\w-]{4,80}$/.test(doc?.id) ? doc.id : 'wardrobe:set:' + (globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2));
   const items = [...new Set((Array.isArray(doc?.items) ? doc.items : []).filter(x => /^wardrobe:item:/.test(x)))].slice(0, 30);
-  return {id, kind: 'wardrobe-set', owner: who, name: clip(doc?.name, WARDROBE_LIMITS.name) || '一套搭配', description, items, ...(Number.isFinite(doc.recordedAt) && doc.recordedAt > 0 ? {recordedAt:doc.recordedAt} : {}), ...(validClothingTags(doc?.tags) ? {tags: clip(doc.tags, 6000)} : {}), ...(doc?.photoId ? {photoId: clip(doc.photoId, 200)} : {}), at: time(doc?.at, now), updatedAt: time(doc?.updatedAt, now), ...space(doc)};
+  const photos = wardrobePhotos(doc), photoId = photos[0] || '';
+  return {id, kind: 'wardrobe-set', owner: who, name: clip(doc?.name, WARDROBE_LIMITS.name) || '一套搭配', description, items, ...(Number.isFinite(doc.recordedAt) && doc.recordedAt > 0 ? {recordedAt:doc.recordedAt} : {}), ...(validClothingTags(doc?.tags) ? {tags: clip(doc.tags, 6000)} : {}), ...(photoId ? {photoId} : {}), ...(photos.length > 1 ? {photoIds: photos} : {}), at: time(doc?.at, now), updatedAt: time(doc?.updatedAt, now), ...space(doc)};
 }
 /**
  * What someone wears now: put on from the phone (pending until the next story reply has it) or changed by the story. One
@@ -75,15 +92,47 @@ export function cleanWear(doc, now = Date.now()) {
     pending: doc?.pending === true, at: time(doc?.at, now), updatedAt: time(doc?.updatedAt, now),
     ...(wardrobeRefs(doc.items).length ? {items: wardrobeRefs(doc.items)} : {}),
     ...(setId.test(doc.setId) ? {setId: doc.setId} : {}),
+    ...(validClothingTags(doc?.tags) ? {tags: clip(doc.tags, 6000)} : {}),
     ...(clothing(doc.pieces).length ? {pieces: clothing(doc.pieces)} : {}),
     ...(clip(doc.layering, 240) ? {layering: clip(doc.layering, 240)} : {}), ...space(doc)};
 }
+/** Explicit English drawing tags for what `who` is currently wearing (live from sets/items, deduped). */
+export function wornClothingTags(wardrobe, who) {
+  const wear = (wardrobe?.wears || []).find(w => w.owner === who);
+  if (!wear) return '';
+  const lists = [];
+  const set = wear.setId ? (wardrobe?.sets || []).find(s => s.id === wear.setId) : null;
+  if (set) {
+    if (validClothingTags(set.tags)) lists.push(set.tags);
+  } else if (validClothingTags(wear.tags)) {
+    lists.push(wear.tags);
+  }
+  const byId = new Map((wardrobe?.items || []).map(item => [item.id, item]));
+  for (const id of wear.items || []) {
+    const item = byId.get(id);
+    if (validClothingTags(item?.naiTags)) lists.push(item.naiTags);
+  }
+  for (const piece of wear.pieces || []) {
+    if (piece.itemId && byId.has(piece.itemId)) continue;
+    if (validClothingTags(piece.tags)) lists.push(piece.tags);
+  }
+  const seen = new Set(), out = [];
+  for (const tag of lists.flatMap(s => String(s || '').split(',')).map(t => t.trim()).filter(Boolean)) {
+    const key = tag.toLowerCase();
+    if (!seen.has(key)) { seen.add(key); out.push(tag); }
+  }
+  return out.join(', ');
+}
 
 // ---------- the model (the words are the 衣柜 block of 系统提示词, core/prompt-rule-defaults.js) ----------
-/** Recognizing a photo of clothes: only what is seen, as JSON. */
-export function recognizeRequest(image, prompts = {}, categories = WARDROBE_CATEGORIES) {
+/** Recognizing one or more photos of the same piece of clothes: only what is seen, as JSON. */
+export function recognizeRequest(images, prompts = {}, categories = WARDROBE_CATEGORIES) {
+  const list = (Array.isArray(images) ? images : [images]).filter(Boolean).slice(0, WARDROBE_PHOTO_MAX);
+  const intro = list.length > 1
+    ? `这是同一件衣服的 ${list.length} 张不同角度或细节照片（如正面、背面、细节），请综合所有照片完整识别这件衣服的特征。`
+    : '识别这张衣服的照片。';
   return [{role: 'system', content: promptText(prompts, 'wardrobe', 'recognize', {'分类': categories.join('|') || '留空'})},
-    {role: 'user', content: [{type: 'text', text: '识别这张衣服的照片。'}, {type: 'image_url', image_url: {url: image}}]}];
+    {role: 'user', content: [{type: 'text', text: intro}, ...list.map(url => ({type: 'image_url', image_url: {url}}))]}];
 }
 export const WARDROBE_RECOGNITION_BATCH = 4;
 export const WARDROBE_RECOGNITION_MAX = 8;

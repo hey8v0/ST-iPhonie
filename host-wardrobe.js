@@ -1,7 +1,7 @@
 // 衣柜, tavern side (core/wardrobe.js): a photo of clothes recognized by a model that sees, an outfit put together, a
 // 试穿图 drawn (paid only when the phone asked), what was put on told to the next story reply once, and the story's
 // hidden <outfit> lines followed (who wears what now), with no request of their own.
-import {recognizeRequest, parseRecognition, recognizeBatchRequest, parseRecognitionBatch, WARDROBE_RECOGNITION_MAX, suggestRequest, cleanOutfit, splitRequest, parseSplit, wearText, outfitRule, parseOutfits, ownerKey, ownerName, sameWardrobeDrawing, WARDROBE_DRAW_MAX, WARDROBE_LIMITS, detailedOutfitRule, detailedOutfits, applyDetailedOutfit, clothing} from './core/wardrobe.js';
+import {recognizeRequest, parseRecognition, recognizeBatchRequest, parseRecognitionBatch, WARDROBE_RECOGNITION_MAX, WARDROBE_PHOTO_MAX, wardrobePhotos, wornClothingTags, suggestRequest, cleanOutfit, splitRequest, parseSplit, wearText, outfitRule, parseOutfits, ownerKey, ownerName, sameWardrobeDrawing, WARDROBE_DRAW_MAX, WARDROBE_LIMITS, detailedOutfitRule, detailedOutfits, applyDetailedOutfit, clothing} from './core/wardrobe.js';
 import {genderOf, pictureInputs, photoPicture, descriptionTagsRequest, englishTagsAnswer, hasEnglishTags, tagTextAnswer} from './core/draw.js';
 import {findRoute} from './core/routes.js';
 import {plainStory} from './core/chat.js';
@@ -22,27 +22,41 @@ export function createWardrobeHost({context, settings, backend, notice = () => {
   const itemError = message => Object.assign(Error(message), {code: 'ITEM'});
   /** Describe a staged or saved photo without writing to the wardrobe. */
   async function categories() { return (await backend.wardrobe()).categories; }
-  async function inspect({photoId, blob} = {}) {
+  async function inspect({photoId, photoIds, blob, blobs} = {}) {
     const ctx = context();
     if (!await sees(ctx)) throw Error('现在的文字模型看不了图片：换一个能看图的模型，或者自己写描述');
-    const photo = blob || (photoId && (await backend.library.getPhoto(photoId))?.blob);
-    if (!photo) throw itemError('这张照片已经不在相册里了');
+    const list = [];
+    if (Array.isArray(blobs)) {
+      for (const b of blobs) if (b) list.push(b);
+    } else if (blob) {
+      list.push(blob);
+    }
+    const ids = Array.isArray(photoIds) ? photoIds : photoId ? [photoId] : [];
+    for (const id of ids) {
+      if (!id || list.length >= WARDROBE_PHOTO_MAX) break;
+      const got = (await backend.library.getPhoto(id))?.blob;
+      if (got) list.push(got);
+    }
+    const chosen = list.slice(0, WARDROBE_PHOTO_MAX);
+    if (!chosen.length) throw itemError('这张照片已经不在相册里了');
     const current = settings();
     const choices = await categories();
-    const got = parseRecognition(await ask(ctx, backend, current, recognizeRequest(await picture(photo), current.promptRules, choices), {label: '衣柜 · 识别', use: 'wardrobe'}), choices);
+    const urls = await Promise.all(chosen.map(item => picture(item)));
+    const got = parseRecognition(await ask(ctx, backend, current, recognizeRequest(urls.length === 1 ? urls[0] : urls, current.promptRules, choices), {label: '衣柜 · 识别', use: 'wardrobe'}), choices);
     if (!got.description) throw itemError('模型没说出这件衣服是什么样的：再试一次，或者自己写描述');
     return got;
   }
   async function recognize(itemId, {onlyEmpty = false} = {}) {
     const item = (await backend.wardrobe()).items.find(x => x.id === itemId);
-    if (!item?.photoId) throw itemError('这件衣服没有照片');
+    const photos = wardrobePhotos(item);
+    if (!photos.length) throw itemError('这件衣服没有照片');
     if (onlyEmpty && item.description) return item;
-    const got = await inspect({photoId: item.photoId});
+    const got = await inspect({photoIds: photos});
     return saveRecognition(item, got);
   }
   async function saveRecognition(item, got) {
     const latest = (await backend.wardrobe()).items.find(x => x.id === item.id);
-    if (!latest || latest.updatedAt !== item.updatedAt || latest.photoId !== item.photoId) throw itemError('识别时衣物已编辑或移除，结果没有写入');
+    if (!latest || latest.updatedAt !== item.updatedAt || JSON.stringify(wardrobePhotos(latest)) !== JSON.stringify(wardrobePhotos(item))) throw itemError('识别时衣物已编辑或移除，结果没有写入');
     return backend.saveWardrobeItem({...latest, name: got.name || latest.name, category: got.category || latest.category, description: got.description, ...(latest.shared && !latest.cut && got.cut ? {cut:got.cut} : {}), recognized: true});
   }
   async function recognizeBatch(ids) {
@@ -184,16 +198,27 @@ export function createWardrobeHost({context, settings, backend, notice = () => {
     return {available:key === storyKey(), enabled:on};
   }
   // What inject() needs at once (it cannot wait): the outfits put on and not yet told, and who has a 衣柜 here.
-  let cache = {pending: [], owners: [], loaded: false};
+  let cache = {pending: [], owners: [], wardrobe: {items: [], sets: [], wears: []}, loaded: false};
   function refresh() {
     Promise.resolve().then(() => backend.wardrobe()).then(w => {
       const known = new Set(['me', ...settings().routes.map(r => ownerKey(r.name))]);
       const owners = [...new Set([...w.items, ...w.sets, ...w.wears].map(d => d.owner))].filter(o => known.has(o));
-      cache = {pending: w.wears.filter(x => x.pending), owners, loaded: true};
+      cache = {pending: w.wears.filter(x => x.pending), owners, wardrobe: w, loaded: true};
     }).catch(() => {});
   }
   refresh();
-  backend.subscribe?.(event => { if (event?.type === 'wardrobe') refresh(); });
+  backend.subscribe?.(event => { if (event?.type === 'wardrobe' || event?.type === 'partition') refresh(); });
+  /** Explicit English drawing tags for everyone currently wearing tagged clothes/sets, keyed by role name. */
+  function clothingTags() {
+    if (!cache.loaded) refresh();
+    const user = userName(), out = Object.create(null);
+    for (const wear of cache.wardrobe?.wears || []) {
+      const tags = wornClothingTags(cache.wardrobe, wear.owner);
+      const name = ownerName(wear.owner, user);
+      if (tags && name) out[name] = tags;
+    }
+    return out;
+  }
   /**
    * For a story request: what was put on (told once — a real reply uses it up; a dry run or a quiet one does not) and,
    * while the 衣柜 is in use, the rule that has the story say when someone's clothes change.
@@ -338,5 +363,5 @@ export function createWardrobeHost({context, settings, backend, notice = () => {
     }
     return tags;
   }
-  return {inspect, recognize, recognizeBatch, suggest, saveOutfit, tryOn, drawItem, drawItems, storySettings, storyPlan, storyReplied, sees, present};
+  return {inspect, recognize, recognizeBatch, suggest, saveOutfit, tryOn, drawItem, drawItems, storySettings, storyPlan, storyReplied, clothingTags, sees, present};
 }

@@ -31,7 +31,7 @@ import { DRAWN_SOURCES, FAVORITES, ALBUM_LIMITS, albumName, albumsInOrder } from
 import { paintStore } from './paint-store.js';
 import { Ledger } from './ledger.js';
 import {writeWardrobePack, readWardrobePack, compareWardrobePack} from './wardrobe-pack.js';
-import { cleanItem, cleanSet, cleanWear, sameWardrobeDrawing, WARDROBE_LIMITS, WARDROBE_KINDS, CATEGORY_DOC, categoryName, wardrobeCategories, candidateRefs } from './wardrobe.js';
+import { cleanItem, cleanSet, cleanWear, sameWardrobeDrawing, WARDROBE_LIMITS, WARDROBE_KINDS, CATEGORY_DOC, categoryName, wardrobeCategories, candidateRefs, wardrobePhotos, nextWardrobePhotos } from './wardrobe.js';
 import { FishMcp } from './fish-mcp.js';
 import {fishTavernProxy} from './fish-transport.js';
 import {fishAudioProxy} from './fish-audio.js';
@@ -3104,7 +3104,7 @@ export class TTSBackend {
     /** Confirmed candidate ids only; recheck favourites and user albums before each batch. */
     async appPhotoIds() {
         const [wardrobe, books] = await Promise.all([this.apps.listFrom('wardrobe:'),this.bookshelf.list()]);
-        return new Set([...wardrobe.map(row => row.photoId),...books.flatMap(book => (book.illustrations || []).flatMap(pic => [pic.photoId, ...(pic.versions || []).map(version => version.photoId)]))].filter(Boolean));
+        return new Set([...wardrobe.flatMap(wardrobePhotos),...books.flatMap(book => (book.illustrations || []).flatMap(pic => [pic.photoId, ...(pic.versions || []).map(version => version.photoId)]))].filter(Boolean));
     }
     async unkeptPhotos() {
         this.assertOpen();
@@ -3262,12 +3262,17 @@ export class TTSBackend {
         const photos = [], docs = [], ids = new Set(items.map(item => item.id));
         try {
             for (const plan of selected) {
-                const {item, photo, prior, action} = plan, now = Date.now();
-                const created = photo ? await this.library.addPhoto({name:'衣柜-' + item.name, blob:photo}) : null;
-                if (created) photos.push(created.id);
+                const {item, photo, photos: packed, prior, action} = plan, now = Date.now();
+                const blobs = Array.isArray(packed) && packed.length ? packed : photo ? [photo] : [];
+                const createdIds = [];
+                for (const [idx, blob] of blobs.entries()) {
+                    const created = await this.library.addPhoto({name:'衣柜-' + item.name + (idx ? '-' + (idx + 1) : ''), blob});
+                    photos.push(created.id);
+                    createdIds.push(created.id);
+                }
                 const id = action === 'conflicts' || !ids.has(item.id) ? item.id : undefined;
                 const old = action === 'conflicts' ? prior : null;
-                docs.push(cleanItem({...item, id, owner:old?.owner || item.owner, space:old?.space, save:old?.save, at:old?.at || now, updatedAt:now, photoId:created?.id}));
+                docs.push(cleanItem({...item, id, owner:old?.owner || item.owner, space:old?.space, save:old?.save, at:old?.at || now, updatedAt:now, photoId:createdIds[0] || '', photoIds:createdIds}));
             }
             await this.appsMutate('wardrobe', () => this.apps.transformKinds(['wardrobe-item'], rows => {
                 const live = new Map(rows.map(row => [row.id, row]));
@@ -3348,9 +3353,15 @@ export class TTSBackend {
         const old = item?.id ? await this.apps.get(item.id) : null;
         if (old) return this.appsMutate('wardrobe', () => this.apps.change(old.id, row => {
             if (row.kind !== 'wardrobe-item') throw Error('这件单品已经不在衣柜里');
-            const doc = cleanItem({...row, ...item, id:row.id, at:row.at, space:row.space, save:row.save, updatedAt:Date.now()});
-            if (!sameWardrobeDrawing(doc, row)) { if (!item.naiTags || item.naiTags === row.naiTags) delete doc.naiTags; delete row.naiTags; }
+            const photos = nextWardrobePhotos(row, item);
+            const doc = cleanItem({...row, ...item, photoId: photos[0] || '', photoIds: photos, id:row.id, at:row.at, space:row.space, save:row.save, updatedAt:Date.now()});
+            if (!sameWardrobeDrawing(doc, row) && !item.keepNaiTags) {
+                if (!item.naiTags || item.naiTags === row.naiTags) delete doc.naiTags;
+                delete row.naiTags;
+            }
+            if (!doc.naiTags) delete row.naiTags;
             if (!doc.photoId) delete row.photoId;
+            if (!doc.photoIds) delete row.photoIds;
             if (!doc.shared) delete row.shared;
             Object.assign(row, doc);
         }));
@@ -3367,7 +3378,12 @@ export class TTSBackend {
                     throw Object.assign(Error('单品在出图期间已修改'), {code:'WARDROBE_CHANGED'});
                 }
                 if (naiTags) row.naiTags = naiTags.trim().slice(0, 3000);
-                if (photoId) row.photoId = photoId;
+                if (photoId) {
+                    const photos = nextWardrobePhotos(row, {photoId});
+                    row.photoId = photos[0];
+                    if (photos.length > 1) row.photoIds = photos;
+                    else delete row.photoIds;
+                }
                 row.updatedAt = Date.now();
             }));
         } catch (error) {
@@ -3380,9 +3396,12 @@ export class TTSBackend {
         this.assertOpen();
         if (set?.id) return this.appsMutate('wardrobe', () => this.apps.change(set.id, row => {
             if (row.kind !== 'wardrobe-set') throw Error('这套搭配已经不在了');
-            const saved = cleanSet({...row, ...set, id:row.id, owner:row.owner, at:row.at, space:row.space, save:row.save, updatedAt:Date.now()});
+            const photos = nextWardrobePhotos(row, set);
+            const saved = cleanSet({...row, ...set, photoId: photos[0] || '', photoIds: photos, id:row.id, owner:row.owner, at:row.at, space:row.space, save:row.save, updatedAt:Date.now()});
             Object.assign(row, saved);
             if (!saved.photoId) delete row.photoId;
+            if (!saved.photoIds) delete row.photoIds;
+            if (!saved.tags) delete row.tags;
         }));
         const doc = cleanSet({...this.spaceTag(), ...set, updatedAt:Date.now()});
         if ((await this.wardrobe(doc.owner)).sets.length >= WARDROBE_LIMITS.sets) throw Error(`一个人最多存 ${WARDROBE_LIMITS.sets} 套`);
@@ -3402,7 +3421,7 @@ export class TTSBackend {
     }
     /** What someone wears now: put on from the phone (told to the next story reply, once) or changed by the story. One a
      *  person here: what they wore before (here, also from another card while 分区 is off) is taken off. */
-    async setWardrobeWear({ owner, text, items, setId, pieces, layering, from = 'phone', remove }) {
+    async setWardrobeWear({ owner, text, items, setId, tags, pieces, layering, from = 'phone', remove }) {
         this.assertOpen();
         const here = this.here(), tag = this.spaceTag(), key = this.spaceKey();
         let saved, gone = [];
@@ -3415,9 +3434,10 @@ export class TTSBackend {
                 pieces = (current.pieces || []).filter(piece => piece.itemId !== remove);
                 text = pieces.map(piece => piece.description).join('；');
                 setId = undefined;
+                tags = undefined;
                 layering = '';
             }
-            saved = cleanWear({owner, text, items, setId, pieces, layering, from, pending:from !== 'story', ...tag, key});
+            saved = cleanWear({owner, text, items, setId, tags, pieces, layering, from, pending:from !== 'story', ...tag, key});
             if (!saved && !remove && !/^(?:me|role:.{1,40})$/.test(owner)) throw Error('先选一个角色');
             if (!saved && !remove && from !== 'story') throw Error('先写一下穿什么');
             gone = previous.filter(row => row.id !== saved?.id);
@@ -3739,6 +3759,18 @@ export class TTSBackend {
             return {...rest, ...(kept.length ? {imageVersions: kept} : {}), ...(current ? {photoId: current, state: 'done'} : {})};
         };
         if (snaps.length) await this.appsMutate('peek', () => this.apps.put(snaps.map(doc => ({ ...doc, photos: (doc.photos || []).map(strip), ...(doc.wallpaper ? { wallpaper: strip(doc.wallpaper) } : {}) }))));
+        const wardrobeRows = (await this.apps.listFrom('wardrobe:')).filter(row =>
+            (row.kind === 'wardrobe-item' || row.kind === 'wardrobe-set') && wardrobePhotos(row).some(id => gone.has(id)));
+        if (wardrobeRows.length) {
+            const now = Date.now();
+            await this.appsMutate('wardrobe', () => this.apps.put(wardrobeRows.map(row => {
+                const kept = wardrobePhotos(row).filter(id => !gone.has(id));
+                const copy = { ...row, updatedAt: now };
+                if (kept.length) copy.photoId = kept[0]; else delete copy.photoId;
+                if (kept.length > 1) copy.photoIds = kept; else delete copy.photoIds;
+                return copy;
+            })));
+        }
         const next = this.getState(), avatars = { ...next.chat.avatars };
         let changed = false;
         for (const [key, a] of Object.entries(avatars)) if (a.kind === 'photo' && gone.has(a.photoId)) { delete avatars[key]; changed = true; }
