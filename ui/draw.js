@@ -183,6 +183,7 @@ export function drawApp(ctx) {
     if (tab === 'refs' && e === 'comfy') tab = 'prompt';
     const shown = results[current];
     const main = shown ? await urlFor(shown.photoId) : '';
+    if (v.disposed || ticket !== epoch) return;
     const thumbs = await Promise.all(results.map(r => urlFor(r.photoId)));
     if (v.disposed || ticket !== epoch) return;
     const size = ALL_SIZES.find(([, , w, h]) => w === d.params.width && h === d.params.height)?.[0] || 'custom';
