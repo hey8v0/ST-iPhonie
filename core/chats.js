@@ -30,6 +30,7 @@
 // as a letter when they arrive.
 import {connectionLost, lostError, breath} from './idb.js';
 import {cleanBoard, BOARDS, BOARD_TYPES} from './board.js';
+import {normalizeWebPage, normalizeSearchTrace} from './web-share.js';
 
 export const CHAT_STORE_LIMITS = Object.freeze({messages: 1000, text: 4000, members: 20, fileText: 30000, versions: 10, held: 50});
 export const MUTE_DURATIONS = Object.freeze({'600000': '10 分钟', '3600000': '1 小时', '43200000': '12 小时', '86400000': '1 天', '0': '解除'});
@@ -40,7 +41,7 @@ export function lastRound(messages) {
   const list = Array.isArray(messages) ? messages : [], at = list.findLastIndex(m => m.from === 'me' && m.kind !== 'system');
   return {after: at >= 0 ? String(list[at].id) : '', round: list.slice(at + 1).filter(m => m.from !== 'me')};
 }
-const KINDS = ['text', 'voice', 'photo', 'sticker', 'system', 'redpacket', 'transfer', 'location', 'pat', 'dice', 'notice', 'recall', 'call', 'gift', 'song', 'file', 'forward', 'game', 'post', 'outfit', 'book', 'letter'];
+const KINDS = ['text', 'voice', 'photo', 'sticker', 'system', 'redpacket', 'transfer', 'location', 'pat', 'dice', 'notice', 'recall', 'call', 'gift', 'song', 'file', 'forward', 'game', 'post', 'outfit', 'book', 'letter', 'web'];
 /** 消息回应 (0.9.34): the emoji one can put on a message, one each person (the user's and the contacts'). */
 export const REACTIONS = Object.freeze(['❤️', '😂', '👍', '😮', '😢', '🎉']);
 const EMOJI = /\p{Extended_Pictographic}/u;
@@ -129,7 +130,7 @@ const CALL_STATES = ['answered', 'missed', 'declined', 'cancelled'];
 const spoken = (list, max, withFrom) => (Array.isArray(list) ? list : []).slice(-max).filter(l => l && String(l.text || l.translation || '').trim()).map(l => ({...(withFrom ? {from: clip(l.from, 40).trim() || 'me'} : {}), text: clip(l.text || l.translation, 1000), translation: clip(l.translation || l.text, 1000), emotion: clip(l.emotion || 'calm', 100)}));
 const STATES = {redpacket: ['sent', 'opened'], transfer: ['sent', 'accepted', 'returned'], gift: ['sent', 'accepted', 'returned']};
 /** The messages that can be edited: their words; a photo keeps its picture. */
-export const EDITABLE_KINDS = Object.freeze(['text', 'voice', 'photo']);
+export const EDITABLE_KINDS = Object.freeze(['text', 'voice', 'photo', 'web']);
 const requestsOf = list => (Array.isArray(list) ? list : []).filter(r => r && String(r.text || '').trim()).slice(-10).map(r => ({text: clip(r.text, 300).trim(), at: Number.isFinite(r.at) ? r.at : 0}));
 export const FRIEND_REASON_LIMIT = 200;
 export const RECORDING_LIMITS = Object.freeze({seconds: 60, bytes: 2 * 1024 * 1024});
@@ -163,6 +164,7 @@ export function messageWords(m) {
     case 'game': return [m.text, ...(m.game?.options || []), ...(m.game?.entries || []).map(e => e.text)].filter(Boolean).join(' ');
     case 'post': return [m.post?.title, m.post?.author, m.post?.text, m.post?.note].filter(Boolean).join(' ');
     case 'outfit': return [m.outfit?.name, m.outfit?.text, m.outfit?.note].filter(Boolean).join(' ');
+    case 'web': return [m.page?.title, m.page?.site, m.page?.note, m.page?.summary].filter(Boolean).join(' ');
     case 'book': return [m.book?.title, m.book?.subtitle].filter(Boolean).join(' ');
     case 'letter': return m.letter?.text || '';
     default: return '';
@@ -206,6 +208,7 @@ export function forwardLine(m) {
     case 'game': return `[${BOARD_TYPES.includes(m.game?.type) ? '小游戏' : '群游戏'}] ${m.text || ''}`;
     case 'post': return `[帖子] ${m.post?.title || String(m.post?.text || '').slice(0, 30)}${m.post?.note ? ' ' + m.post.note : ''}`;
     case 'outfit': return `[穿搭] ${m.outfit?.name || ''}${m.outfit?.note ? ' ' + m.outfit.note : ''}`;
+    case 'web': return `[${m.page?.mediaKind === 'video' ? '视频' : '网页'}] ${m.page?.title || m.page?.site || ''}${m.page?.note ? ' ' + m.page.note : ''}`;
     case 'book': return `[绘本] ${m.book?.title || ''}`;
     case 'letter': return `[信] ${String(m.letter?.text || '').slice(0, 60)}`;
     default: return m?.text || '';
@@ -300,6 +303,11 @@ function cleanMessage(m, id, at) {
     if (!out.outfit.text) throw fail('这身衣服还没有描述');
     out.text = out.outfit.name;
   }
+  if (kind === 'web') {
+    out.page = normalizeWebPage(m.page);
+    if (!out.page) throw fail('网页网址无效');
+    out.text = out.page.note || out.page.title || out.page.site;
+  }
   // 绘本 × 聊天 (0.9.40): a picture book sent to be read (its words go with it; its id opens it in the 绘本 App while it is there).
   if (kind === 'book') {
     const s = m.book && typeof m.book === 'object' ? m.book : {};
@@ -321,6 +329,10 @@ function cleanMessage(m, id, at) {
   // Sent by a story reply (正文联动手机): which reply (chat|message) and which version of it.
   if (typeof m.story === 'string' && m.story) { out.story = clip(m.story, 300); out.storyVer = clip(m.storyVer, 40); }
   if (out.story && out.kind === 'text' && typeof m.storyReceipt === 'string' && m.storyReceipt.startsWith('phone:')) out.storyReceipt = clip(m.storyReceipt,600);
+  if (m.searchTrace && from !== 'me') {
+    const trace = normalizeSearchTrace(m.searchTrace);
+    if (trace) out.searchTrace = trace;
+  }
   const textless = ['photo', 'system', 'redpacket', 'transfer', 'pat', 'dice', 'recall', 'call', 'gift', 'file'];
   if (!out.recording && !textless.includes(kind) && !out.text.trim()) throw fail('消息内容为空');
   return out;
@@ -340,6 +352,7 @@ function cleanAlts(a, makeId) {
 function indexedThread(row) {
   const photos = new Set(), stories = new Set();
   for (const list of [row.messages, ...(Array.isArray(row.alts?.versions) ? row.alts.versions : [])]) for (const m of Array.isArray(list) ? list : []) {
+    if (m?.kind === 'web') for (const id of [m.page?.coverId, m.page?.screenshotId]) if (typeof id === 'string' && id) photos.add(id);
     if (m?.kind === 'photo') for (const id of [m.photoId, ...(Array.isArray(m.imageVersions) ? m.imageVersions : [])]) if (typeof id === 'string' && id) photos.add(id);
   }
   for (const m of Array.isArray(row.messages) ? row.messages : []) if (typeof m?.story === 'string' && m.story) stories.add(m.story);
@@ -707,6 +720,13 @@ export class ChatStore {
             const row = req.result; let touched = false;
             if (row) {
               for (const messages of [row.messages, ...(Array.isArray(row.alts?.versions) ? row.alts.versions : [])]) for (const m of messages || []) {
+                if (m.kind === 'web' && m.page && (gone.has(m.page.coverId) || gone.has(m.page.screenshotId))) {
+                  if (gone.has(m.page.coverId)) m.page.coverId = '';
+                  if (gone.has(m.page.screenshotId)) m.page.screenshotId = '';
+                  m.updatedAt = Math.max(this.#now(), (m.updatedAt || m.at || 0) + 1);
+                  touched = true;
+                  continue;
+                }
                 if (m.kind !== 'photo' || ![m.photoId, ...(m.imageVersions || [])].some(id => gone.has(id))) continue;
                 const imageVersions = [...new Set([...(m.imageVersions || []), m.photoId].filter(id => id && !gone.has(id)))];
                 const photoId = gone.has(m.photoId) ? imageVersions.at(-1) || '' : m.photoId;
@@ -772,6 +792,11 @@ export class ChatStore {
       if ('text' in patch) {
         if (!EDITABLE_KINDS.includes(m.kind)) throw fail('这条消息不能编辑');
         const text = clip(patch.text, CHAT_STORE_LIMITS.text).trim();
+        if (m.kind === 'web') {
+          m.page.note = text.slice(0, 400);
+          m.text = m.page.note || m.page.title || m.page.site;
+          return;
+        }
         if (!text && m.kind !== 'photo' && !m.recording) throw fail('消息不能是空的');
         m.text = text;
         if (m.kind === 'voice' && 'translation' in patch) m.translation = clip(patch.translation, CHAT_STORE_LIMITS.text).trim();

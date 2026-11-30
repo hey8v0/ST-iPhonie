@@ -78,7 +78,9 @@ function place(position) {
  *  only what the people look like, and each person says which image is theirs (character.image). */
 export function gptPrompt({prompt = '', characters = [], refs = []} = {}) {
   const scene = plainTags(prompt), people = characters.map(c => ({tags: plainTags(c.prompt), where: place(c.position), image: c.image > 0 ? c.image : 0})).filter(c => c.tags || c.image);
-  const lines = ['Draw one illustration described by the Danbooru-style tags and short phrases below. Follow them closely; do not add text or captions to the picture.'];
+  const lines = [refs.length
+    ? 'Draw one illustration described by the Danbooru-style tags and short phrases below. Follow them closely; do not add text or captions to the picture.'
+    : 'Draw one illustration described by the Danbooru-style tags and short phrases below. Generate directly from the text description alone; follow it closely and do not add text or captions to the picture.'];
   if (refs.length && refs.every(r => r?.role)) {
     const each = 'keep their face, hair, eyes and build, and their clothes unless the text says otherwise. Take the scene, pose and art style from the text, not from';
     lines.push(refs.length === 1 ? `One reference image is attached (image 1). It shows what one of the characters looks like: ${each} the image.`
@@ -98,9 +100,11 @@ export function gptPrompt({prompt = '', characters = [], refs = []} = {}) {
 const GPT_NO_REFERENCE = '提示词引用了参考图，但这次没有可用的图片。请补上参考图，或把场景、画风和角色外貌写成可以直接生图的文字。';
 // Match instructions that depend on a supplied image. A picture of a reference sheet is a valid text-only prompt.
 function needsGptReference(prompt) {
-  return /\b(?:use|follow|match|refer to|see|based on|as in|like|from|shown in|in|of)\s+(?:(?:the|an?)\s+)?(?:attached|uploaded|provided|input)\s+(?:reference\s+)?(?:image|photo|picture)s?\b/i.test(prompt)
-    || /\b(?:use|follow|match|refer to|based on|as in|shown in)\s+(?:the\s+)?(?:reference\s+(?:image|photo|picture)s?|(?:image|photo|picture)\s*#?\d+)\b/i.test(prompt)
-    || /(?:照着|参照|参考|沿用|按(?:照)?|根据|使用|比照|见|以)\s*(?:上面(?:的)?|你上传的|上传的|附上的|提供的|原)?\s*(?:参考图|附图|上传图片|图\s*[1-9])|(?:参考图|附图|上传的图)(?:中|里)(?:的)?/.test(prompt);
+  const cleaned = String(prompt || '').replace(/\b(?:character\s+)?reference\s+sheets?\b/gi, '');
+  return /\b(?:attached|uploaded|provided|input|supplied)\s+(?:reference\s+)?(?:image|photo|picture)s?\b/i.test(cleaned)
+    || /\b(?:use|follow|match|matching|keep|preserve|preserving|refer(?:ring)?\s+to|see|based\s+on|as\s+in|like|from|shown\s+in|consistent\s+with|same\s+(?:as|face\s+as|look\s+as|character\s+as))\s+(?:(?:the|an?|this|that)\s+)?(?:reference\s+(?:image|photo|picture)s?|reference\b|(?:image|photo|picture)\s*#?\d+)\b/i.test(cleaned)
+    || /\bthe\s+reference\s+(?:image|photo|picture)s?\b/i.test(cleaned)
+    || /(?:照着|参照|参考|沿用|保持|按(?:照)?|根据|使用|比照|见|以)\s*(?:上面(?:的)?|你上传的|上传的|附上的|提供的|原)?\s*(?:参考图|附图|上传图片|图\s*[1-9])|(?:参考图|附图|上传的图)(?:中|里)(?:的)?/.test(cleaned);
 }
 
 /** Readable GPT error; status kept so the queue can retry a 429. */
@@ -110,9 +114,12 @@ export function gptFailure(status, text, relay = false, referenceCount = 0) {
   detail = detail.replace(/\s+/g, ' ').slice(0, 240);
   const who = relay ? '中转' : 'OpenAI';
   const blocked = /moderation|safety|content policy|not allowed|rejected/i.test(detail);
-  if ([400, 422].includes(status) && /reference image|参考图/i.test(detail) && /did not include|missing|no image|not (?:provided|attached)|未(?:附|提供|上传)|缺少/i.test(detail)) {
+  const missingRef = [400, 422].includes(status)
+    && /reference(?:\s+(?:image|photo|picture))?|参考图|附图/i.test(detail)
+    && /did not include|missing|no image|not (?:provided|attached)|please\s+(?:upload|attach|provide|send)|upload\s+(?:the|a)\s+reference|attach\s+(?:the|a)\s+image|未(?:附|提供|上传)|缺少|请(?:上传|提供|附上)/i.test(detail);
+  if (missingRef) {
     const message = referenceCount
-      ? `已在改图请求中附上 ${referenceCount} 张图片，但${who}报告缺少参考图。请检查图片接口是否完整接收了附件。`
+      ? `已在改图请求中附上 ${referenceCount} 张图片，但${who}报告缺少参考图（可能是当前中转的 /images/edits 接口未把上传图片传给模型，可尝试清空角色参考图或更换支持改图的中转）。`
       : `${who}报告缺少参考图。${GPT_NO_REFERENCE}`;
     return Object.assign(Error(message), {status});
   }

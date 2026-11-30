@@ -4,7 +4,7 @@ type ReadingSources = {userPersona?: boolean; persona: boolean; lore: boolean; s
 export type Engine = 'fish' | 'mini' | 'eleven' | 'mimo' | 'doubao' | 'custom';
 /** Keys cover the voice engines and NovelAI. */
 /** llm: the key of the phone's own text model (an OpenAI-compatible API). */
-export type KeyEngine = Engine | 'nai' | 'llm' | 'embed' | 'gpt' | 'stepfun' | 'lyria' | 'replicate';
+export type KeyEngine = Engine | 'nai' | 'llm' | 'embed' | 'gpt' | 'stepfun' | 'lyria' | 'replicate' | 'brave';
 /** What the drawing App and every picture use: NovelAI, a GPT image model, or the user's ComfyUI. */
 export type DrawEngine = 'nai' | 'gpt' | 'comfy';
 export type Theme = 'system' | 'light' | 'dark';
@@ -405,19 +405,50 @@ export interface MomentComment { id: string; from: string; to?: string; text: st
 export interface MomentPost { id: string; author: string; text: string; at: number; source: 'manual' | 'auto' | 'me'; photoId?: string; imageTags?: string; imageVersions?: string[]; imageState?: 'waiting' | 'done' | 'failed'; imageNote?: string; likes: string[]; comments: MomentComment[]; }
 /** 表情包: a picture on the web by name (the name is what the model writes). */
 export interface Sticker { name: string; url: string; }
+export interface WebPageShare {
+    url: string; title: string; site: string; author?: string; duration?: string; timepoint?: string;
+    summary?: string; text?: string; selection?: string; captions?: string; note?: string;
+    coverUrl?: string; coverId?: string; screenshotId?: string;
+    mediaKind?: 'video' | 'article' | 'page'; source?: 'user' | 'search';
+}
+export interface WebSearchSettings {
+    mode: 'off' | 'demand' | 'auto';
+    provider: 'auto' | 'tavily' | 'serper' | 'zai' | 'brave';
+    disabledThreads: string[];
+}
+export interface WebSearchTrace {
+    state: 'done' | 'partial' | 'empty' | 'limited' | 'failed' | 'cancelled';
+    queries: string[];
+    pages: Array<{ url: string; title: string; site: string; status: 'read' | 'listed' | 'failed' }>;
+    readCount: number;
+    error?: string;
+}
+export interface ParsedWebDocument {
+    url: string; title: string; site: string; author: string; summary: string; cover: string; icon: string;
+    media: { kind: 'bilibili' | 'youtube'; videoId: string; embedUrl: string; siteName: string } | null;
+    mediaKind: 'video' | 'article'; captions?: string;
+    blocks: Array<{ type: string; text?: string; src?: string; alt?: string; runs?: Array<{ text: string; href: string }> }>;
+    plainText: string;
+}
+export interface WebSearchResponse {
+    query: string; source: string;
+    results: Array<WebPageShare & { index: number }>;
+}
 export interface ChatSettings { /** 表情包 */ stickers?: Sticker[]; presets: ChatPreset[]; activePreset: string; contacts: Contact[]; voiceText: VoiceTextOptions; profile: ChatProfile; /** 特别关心 */ starred: string[];
     /** Avatar choices by name ('me' = the user); names not listed use the tavern's avatar, else the first letter. */
     avatars: Record<string, AvatarChoice>;
     /** One wallet for the whole phone. */
     wallet: Wallet;
     /** 逐条显示回复: an open chat shows a reply's messages one by one, after a typing bubble as long as each message. */
-    pace: boolean; }
+    pace: boolean;
+    /** 角色联网搜索设置 */
+    webSearch?: WebSearchSettings; }
 /** 零钱 and its 明细 (newest first), decorations bought ('bubble:aurora'), the user's own shop gifts, gifts taken from characters. */
 export interface Wallet { balance: number; ledger: Array<{ id: string; at: number; amount: number; kind: string; note: string; who: string }>; owned: string[]; gifts: ShopGift[]; received: Array<{ id: string; at: number; from: string; name: string; emoji: string; note: string }>; }
 export interface ShopGift { id: string; name: string; emoji: string; price: number; note: string; /** true for a gift the user added */ own?: boolean; }
 export type AvatarChoice = { kind: 'photo'; photoId: string } | { kind: 'text' };
 export interface ChatContact { name: string; source: 'role' | 'manual'; id?: string; voice: boolean; engine: Engine | 'none'; language: string; persona: string; }
-export type ChatKind = 'text' | 'voice' | 'photo' | 'sticker' | 'system' | 'redpacket' | 'transfer' | 'location' | 'pat' | 'dice' | 'notice' | 'recall' | 'call' | 'gift' | 'song' | 'file' | 'forward' | 'game' | 'post' | 'outfit' | 'book' | 'letter';
+export type ChatKind = 'text' | 'voice' | 'photo' | 'sticker' | 'system' | 'redpacket' | 'transfer' | 'location' | 'pat' | 'dice' | 'notice' | 'recall' | 'call' | 'gift' | 'song' | 'file' | 'forward' | 'game' | 'post' | 'outfit' | 'web' | 'book' | 'letter';
 /** 自定义气泡 (0.9.33): two CSS texts written against .bubble; worn as profile.bubble 'custom:<id>'. */
 export interface BubbleSet { id: string; name: string; me: string; them: string; at: number; }
 /** 合并转发: one line of a forwarded record. */
@@ -437,6 +468,8 @@ export interface ChatMessage {
     game?: ChatGame;
     post?: {id: string; title: string; author: string; text: string; note?: string};
     outfit?: {name: string; text: string; owner: string; photoId?: string; note?: string};
+    page?: WebPageShare;
+    searchTrace?: WebSearchTrace;
     book?: {id: string; title: string; subtitle: string; theme: string; spreads: number; coverId: string; text: string};
     letter?: {text: string; arriveAt: number; opened: boolean; answered: boolean};
     reactions?: Array<{from: string; emoji: string}>; readingPage?: string; story?: string; storyVer?: string;
@@ -666,7 +699,7 @@ export type BackendEvent =
     | { type: 'phone'; revision: number; preferences: PhonePreferences }
     | { type: 'draw'; revision: number; phase?: 'generating' | 'done' | 'error' | 'cancelled'; message?: string; subscription?: NovelAISubscription; queue?: DrawJob[]; /** Why the cloud queue could not be used, when it could not. */ cloud?: string }
     /** A chat changed; typing is set while a reply is being generated. threadId is null when a chat was created. */
-    | { type: 'chat'; revision: number; threadId: string | null; typing?: boolean; bring?: boolean; friend?: boolean; request?: boolean; held?: boolean; incoming?: {from: string; text: string; kind: string; count: number} }
+    | { type: 'chat'; revision: number; threadId: string | null; typing?: boolean; searchStatus?: string; bring?: boolean; friend?: boolean; request?: boolean; held?: boolean; incoming?: {from: string; text: string; kind: string; count: number} }
     | { type: 'albums' | 'looks' | 'logs' | 'paint' | 'ledger' | 'wardrobe' | 'theater' | 'partition' | 'references'; revision: number }
     | { type: 'forum' | 'peek'; revision: number; busy?: boolean }
     | { type: 'sounds'; revision: number; busy?: boolean; missing?: boolean }
@@ -1132,6 +1165,12 @@ export interface BackendFacade {
     naiProbe(): Promise<{ relay: boolean; draw: { ok: boolean; status: number; reason?: string; via?: 'proxy' }; subscription: { ok: true; tier: number } | { ok: false; status: number; message: string } }>;
     saveMoments(patch: Partial<Pick<MomentsSettings, 'auto' | 'every' | 'dailyMax' | 'images' | 'replyToMe'>>): MomentsSettings;
     saveForum(patch: Partial<{auto: boolean; every: number; dailyMax: number}>): {auto: boolean; every: number; dailyMax: number};
+    /** Fetches and parses a public webpage into Smart Reader blocks and video embed metadata. */
+    visitWeb(url: string, options?: { signal?: AbortSignal; timeoutMs?: number; withTranscript?: boolean }): Promise<ParsedWebDocument>;
+    /** Searches the web (default keyless browser search or optional configured search provider). */
+    searchWeb(query: string, options?: { provider?: string; signal?: AbortSignal; timeoutMs?: number }): Promise<WebSearchResponse>;
+    /** Fetches a public image/media asset via SillyTavern's SSRF-protected visit endpoint when direct loading fails. */
+    webAsset(url: string, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<Blob | null>;
     /** Newest first. */
     listMoments(): Promise<MomentPost[]>;
     getMoment(id: string): Promise<MomentPost | null>;
@@ -1189,6 +1228,7 @@ export interface BackendFacade {
         /** 状态和签名 (0.9.35): a person's own key → what they set (merged; null takes it away) */ statusOf?: Record<string, { status?: string; text?: string; signature?: string } | null>;
         /** 查手机 × 聊天 (0.9.35): a person's own key → when the user looked into their phone (null: told) */ peeked?: Record<string, { at: number; what?: string } | null>;
         /** 0.9.36: 自动回复; 拍一拍后缀 by a person's own key (null: none); the pets as a whole */ autoReply?: boolean; patOf?: Record<string, string | null>; pets?: unknown;
+        webSearch?: Partial<WebSearchSettings>;
         proactive?: { on?: boolean; every?: number; dailyMax?: number; /** 按现实时间主动找你 */ clock?: boolean } }): ChatSettings;
     /** 自定义气泡: a set new or changed (by id); a set taken away takes back whoever wore it. */
     saveBubbleSet(set: Partial<BubbleSet> & { me?: string; them?: string }): BubbleSet;

@@ -148,7 +148,7 @@ test('GPT checks explicit missing references before any request and attaches rea
     assert.match(init.body.get('prompt'), /One reference image is attached/);
     return gptImage();
   });
-  for (const prompt of ['watercolor, use the attached reference image', '按参考图描绘，阴天', 'blue sky, as in image 1']) {
+  for (const prompt of ['watercolor, use the attached reference image', 'matching the reference image', '保持参考图画风', '按参考图描绘，阴天', 'blue sky, as in image 1']) {
     await assert.rejects(engine.drawWithEngine('gpt', {...picture,prompt}), /没有可用的图片/);
   }
   assert.equal(called, 0);
@@ -166,6 +166,8 @@ test('GPT missing-reference responses report what was actually sent with no auto
   await assert.rejects(engine.drawWithEngine('gpt', picture), /报告缺少参考图.*没有可用的图片/);
   await assert.rejects(engine.drawWithEngine('gpt', {...picture,refs,roles:true}), /已在改图请求中附上 1 张图片/);
   assert.equal(calls, 2);
+  const uploadEngine = fakeGpt(async () => json({error:{message:"Please upload the reference image you'd like me to use, and I can proceed with the requested 2:3 portrait composition."}}, 400));
+  await assert.rejects(uploadEngine.drawWithEngine('gpt', {...picture,refs,roles:true}), /已在改图请求中附上 1 张图片.*images\/edits/);
 });
 
 test('GPT still falls back for a relay that explicitly lacks automatic character reference editing', async () => {

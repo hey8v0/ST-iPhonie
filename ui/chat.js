@@ -38,6 +38,7 @@ import {remindLabel} from '../core/remind.js';
 import {petLayer} from './chat-pets.js';
 import {petStrip} from './pet-sprites.js';
 import {PET_KINDS, PET_LIMITS, adoptPet} from '../core/pets.js';
+import {openWebSearchSettings, webSearchNote} from './web-share.js';
 export {preview};
 
 // Chat app, QQ style: 消息 (conversations, with search, 置顶 and 免打扰), 联系人 (特别关心, friends, groups, profile cards)
@@ -69,8 +70,8 @@ function timeLabel(m, prev) {
 }
 // Messages drawn as a centred line instead of a bubble.
 const LINE_KINDS = ['system', 'pat', 'notice', 'recall'];
-const quotable = m => ['text', 'voice', 'photo', 'location'].includes(m.kind);
-const quoteText = m => m.kind === 'voice' ? m.translation || m.text || '[语音]' : m.kind === 'photo' ? '[图片]' + (m.text ? ' ' + m.text : '') : m.kind === 'sticker' ? '[表情包] ' + m.text : m.kind === 'location' ? '[位置] ' + m.text : m.text;
+const quotable = m => ['text', 'voice', 'photo', 'location', 'web'].includes(m.kind);
+const quoteText = m => m.kind === 'voice' ? m.translation || m.text || '[语音]' : m.kind === 'photo' ? '[图片]' + (m.text ? ' ' + m.text : '') : m.kind === 'sticker' ? '[表情包] ' + m.text : m.kind === 'location' ? '[位置] ' + m.text : m.kind === 'web' ? `[${m.page?.mediaKind === 'video' ? '视频' : '网页'}] ${m.page?.title || m.page?.url || ''}` : m.text;
 const lineOf = m => ({role: m.from, emotion: m.emotion || 'calm', text: m.text, translation: m.translation || ''});
 const WAVE_HEIGHTS = [6, 12, 18, 10, 16, 22, 14, 8, 16, 20, 12, 7, 14, 10];
 // Dice pips on a 3×3 grid, by face.
@@ -111,7 +112,7 @@ export function chatApp(ctx) {
   }
   // failed: why a chat's last reply did not come (shown under it until the next try); unseen: messages come while the
   // chat was scrolled up; unreadMark: where the unread ones began when the chat was opened ({id, count, show}).
-  const failed = new Map();
+  const failed = new Map(), searchStatuses = new Map();
   let unseen = 0, tailId = null, unreadMark = null;
   const photoURLs = objectURLs(ctx.win), bubbleURLs = objectURLs(ctx.win), photoSizes = new Map(), recalled = new Map(), transcribed = new Set();
   // peeked: contacts' recalls the user has peeked at (here only: they are never told).
@@ -492,6 +493,11 @@ export function chatApp(ctx) {
       case 'book': return `<button class="share-card book-card" data-action="book-open" ${mid}>${m.book?.coverId ? `<img data-chat-photo="${esc(m.book.coverId)}"${bubbleURLs.get(m.book.coverId) ? ` src="${esc(bubbleURLs.get(m.book.coverId))}"` : ''} alt="">` : `<span class="book-ico" aria-hidden="true">${icon('book')}</span>`}<span class="share-text"><span class="share-kind">${icon('book')}绘本</span><strong>《${esc(m.book?.title || '')}》</strong>${m.book?.subtitle ? `<small>${esc(m.book.subtitle)}</small>` : ''}<em>${m.book?.spreads || 0} 个跨页</em></span></button>`;
       // 衣柜 × 聊天 (0.9.35): clothes shown, with a picture of one of the pieces when there is one.
       case 'outfit': return `<button class="share-card outfit-card" data-action="outfit-open" ${mid}>${m.outfit?.photoId ? `<img data-chat-photo="${esc(m.outfit.photoId)}"${bubbleURLs.get(m.outfit.photoId) ? ` src="${esc(bubbleURLs.get(m.outfit.photoId))}"` : ''} alt="">` : `<span class="outfit-ico" aria-hidden="true">${icon('hanger')}</span>`}<span class="share-text"><span class="share-kind">${icon('hanger')}穿搭</span><strong>${esc(m.outfit?.name || '')}</strong><small>${esc(String(m.outfit?.text || '').slice(0, 90))}</small></span></button>`;
+      case 'web': {
+        const p = m.page || {}, pic = p.coverId || p.screenshotId || '', isVideo = p.mediaKind === 'video';
+        const badge = `${p.site || '网页'}${isVideo ? ' · 视频' : p.source === 'search' ? ' · 搜索引用' : ''}`;
+        return `<button class="share-card web-card" data-action="web-open" ${mid}>${pic ? `<img data-chat-photo="${esc(pic)}"${bubbleURLs.get(pic) ? ` src="${esc(bubbleURLs.get(pic))}"` : ''} alt="">` : `<span class="web-ico" aria-hidden="true">${icon(isVideo ? 'play' : 'browser')}</span>`}<span class="share-text"><span class="share-kind">${icon(isVideo ? 'play' : 'browser')}${esc(badge)}</span><strong>${esc(p.title || p.url || '网页链接')}</strong>${p.summary ? `<small>${esc(p.summary.slice(0, 96))}</small>` : p.selection ? `<small>「${esc(p.selection.slice(0, 88))}」</small>` : `<small>${esc(p.url || '')}</small>`}</span></button>${p.note ? `<span class="chat-bubble share-note">${esc(p.note)}</span>` : ''}`;
+      }
       case 'call': return `<button class="call-msg${m.state === 'answered' ? '' : ' missed'}" data-action="call-log" ${mid}>${icon('phone', true)}<span>${esc(callSummary(m))}</span></button>`;
       default: return `<button class="chat-bubble" data-action="message" ${mid}>${atHTML(m.text)}</button>`;
     }
@@ -555,13 +561,28 @@ export function chatApp(ctx) {
     if (!api.drawReady?.()) return '';
     return `<button type="button" class="ph-note ph-draw" data-action="photo-draw" data-mid="${esc(m.id)}">${esc(m.imageState === 'failed' && m.imageNote ? m.imageNote + ' · ' : '')}画出来</button>`;
   }
+  function searchTraceHTML(trace) {
+    if (!trace) return '';
+    const readCount = trace.readCount || (trace.pages || []).filter(p => p.status === 'read').length;
+    const pageCount = (trace.pages || []).length;
+    const label = trace.state === 'cancelled' ? '联网搜索已停止'
+      : trace.state === 'failed' ? '联网搜索未成功'
+      : trace.state === 'limited' ? '联网搜索受限'
+      : trace.state === 'empty' || (!readCount && !pageCount) ? '已搜索 · 未找到匹配网页'
+      : readCount ? `已搜索 · 阅读了 ${readCount} 个网页`
+      : `已搜索 · 找到 ${pageCount} 条结果`;
+    const queries = (trace.queries || []).length ? `<div class="chat-web-trace-queries">搜索：${esc(trace.queries.join(' · '))}</div>` : '';
+    const pages = (trace.pages || []).map(p => `<button type="button" class="chat-web-trace-link" data-action="web-trace-open" data-url="${esc(p.url)}" data-title="${esc(p.title || p.site || p.url)}">${esc((p.status === 'read' ? '已读 · ' : '') + (p.title || p.site || p.url))}</button>`).join('');
+    const err = trace.error && ['failed', 'limited', 'partial'].includes(trace.state) ? `<div class="chat-web-trace-queries">${esc(trace.error)}</div>` : '';
+    return `<details class="chat-web-trace"><summary>${icon('search')}<span>${esc(label)}</span></summary><div class="chat-web-trace-body">${queries}${pages}${err}</div></details>`;
+  }
   function messageHTML(m, i, list) {
     const when = timeLabel(m, i <= drawn.from ? null : list[i - 1]), day = when ? `<div class="day">${esc(when)}</div>` : '';
     if (LINE_KINDS.includes(m.kind)) return day + lineHTML(m);
     const me = m.from === 'me', group = thread.type === 'group', picked = selecting?.has(m.id);
     const quoted = m.quote ? `<span class="m-quote">${esc(you(m.quote.from))}：${esc(m.quote.text)}</span>` : '';
     const bset = me ? bsets.mine : bsets.theirs(m.from);
-    return day + (picked && m.id === edges.first ? rangeBar('start') : '') + `<div class="msg${me ? ' me' : ''}${m.id === pace.fresh ? ' fresh' : ''}" data-engine="${me ? 'none' : engine(m.from)}" data-kind="${m.kind}" data-mid="${esc(m.id)}"${bset ? ` data-bset="${esc(bset)}"` : ''}${picked ? ' data-picked' : ''}>${selecting ? '<span class="pick" aria-hidden="true"></span>' : ''}${me ? `<span class="me-side">${myAvatar(34)}</span>` : `<span class="pat-target" data-pat="${esc(m.from)}" title="双击拍一拍">${avatar(m.from, engine(m.from), 34)}</span>`}<div class="m-body">${group && !me ? `<span class="m-name">${esc(groupName(m.from))}</span>` : ''}${bodyHTML(m)}${quoted}${reactsHTML(m)}</div></div>` + (picked && m.id === edges.last ? rangeBar('end') : '');
+    return day + (picked && m.id === edges.first ? rangeBar('start') : '') + `<div class="msg${me ? ' me' : ''}${m.id === pace.fresh ? ' fresh' : ''}" data-engine="${me ? 'none' : engine(m.from)}" data-kind="${m.kind}" data-mid="${esc(m.id)}"${bset ? ` data-bset="${esc(bset)}"` : ''}${picked ? ' data-picked' : ''}>${selecting ? '<span class="pick" aria-hidden="true"></span>' : ''}${me ? `<span class="me-side">${myAvatar(34)}</span>` : `<span class="pat-target" data-pat="${esc(m.from)}" title="双击拍一拍">${avatar(m.from, engine(m.from), 34)}</span>`}<div class="m-body">${group && !me ? `<span class="m-name">${esc(groupName(m.from))}</span>` : ''}${!me && m.searchTrace ? searchTraceHTML(m.searchTrace) : ''}${bodyHTML(m)}${quoted}${reactsHTML(m)}</div></div>` + (picked && m.id === edges.last ? rangeBar('end') : '');
   }
   /** 消息回应 under a message: each emoji once, how many put it, the user's own marked; a tap puts the user's on or off. */
   function reactsHTML(m) {
@@ -685,7 +706,10 @@ export function chatApp(ctx) {
     if (versions) rowsWanted.push({key: 'versions', html: `<div class="chat-versions" role="group" aria-label="这一轮回复的版本">${btn('version', '‹', 'icon-button', `data-to="${versions.shown - 1}" aria-label="上一个版本" ${versions.shown > 0 ? '' : 'disabled'}`)}<span>${versions.shown + 1} / ${versions.versions.length}</span>${btn('version', '›', 'icon-button', `data-to="${versions.shown + 1}" aria-label="下一个版本" ${versions.shown < versions.versions.length - 1 ? '' : 'disabled'}`)}</div>`});
     if (bring?.threadId === threadId) rowsWanted.push({key: 'bring', html: `<div class="sys">${icon('book')}${bring.count} 条消息会带进下一次正文 ${btn('cancel-bring', '取消', 'text-button')}</div>`});
     if (why) rowsWanted.push({key: 'failed', html: `<div class="sys chat-failed" role="alert">${icon('alert')}<span>没回复成功：${esc(why)}</span><small>点右下角的气泡再试一次</small></div>`});
-    if (typer !== null) rowsWanted.push({key: 'typing', html: `<div class="msg typing-row" data-engine="${typer ? engine(typer) : 'none'}">${avatar(typer || '…', typer ? engine(typer) : 'none', 34)}<div class="m-body"><div class="chat-bubble typing" aria-label="对方正在输入"><i></i><i></i><i></i></div></div></div>`});
+    if (typer !== null) {
+      const liveSearch = typing() ? searchStatuses.get(threadId) || '' : '';
+      rowsWanted.push({key: 'typing', html: `<div class="msg typing-row" data-engine="${typer ? engine(typer) : 'none'}">${avatar(typer || '…', typer ? engine(typer) : 'none', 34)}<div class="m-body">${liveSearch ? `<span class="m-name chat-search-live">${icon('search')}${esc(liveSearch)}</span>` : ''}<div class="chat-bubble typing" aria-label="${esc(liveSearch || '对方正在输入')}"><i></i><i></i><i></i></div></div></div>`});
+    }
     const look = profile();
     // 每个人的聊天背景: a private chat with someone who has one shows theirs.
     const own = group ? '' : api.getState().chat.bgOf?.[ownKey(thread.members[0])] || '', ownPhoto = own.startsWith('photo:') ? own.slice(6) : '';
@@ -1484,6 +1508,25 @@ export function chatApp(ctx) {
       <div class="actions">${btn('outfit-menu', '消息选项', 'secondary')}</div>`, {'outfit-menu': () => { d.close(); messageMenu(m); }});
     if (o.photoId) bubbleURL(o.photoId).then(url => { const img = d.body.querySelector('.outfit-photo'); if (img && url) img.src = url; }).catch(() => {});
   }
+  /** 浏览器 × 聊天: a shared webpage or video card; opens inside the Phone Browser, copies the link, or opens externally. */
+  function webSheet(m) {
+    const p = m.page || {}, isVideo = p.mediaKind === 'video', pic = p.coverId || p.screenshotId || '';
+    const d = sheet(p.title || (isVideo ? '视频分享' : '网页分享'), `${pic ? '<img class="outfit-photo" alt="">' : ''}
+      ${p.summary ? `<p class="help-copy">${esc(p.summary)}</p>` : ''}
+      ${p.selection ? `<p class="hint">摘录：「${esc(p.selection)}」</p>` : ''}
+      <p class="hint" style="word-break:break-all">${esc(p.url || '')}</p>
+      <div class="pick-list">
+        ${p.url && ctx.openBrowser ? `<button type="button" class="list-row" data-action="web-in-phone">${icon('browser')}<span><strong>在小手机浏览器打开</strong><small>${esc(p.site || '直接阅读或播放')}</small></span>${icon('next')}</button>` : ''}
+        ${p.url ? `<button type="button" class="list-row" data-action="web-copy">${icon('copy')}<span><strong>复制链接</strong></span></button>` : ''}
+        ${p.url ? `<a class="list-row" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${icon('share')}<span><strong>外部浏览器打开</strong></span>${icon('next')}</a>` : ''}
+        <button type="button" class="list-row" data-action="web-menu">${icon('more')}<span><strong>消息选项</strong><small>回应、引用、编辑附言、转发、删除</small></span>${icon('next')}</button>
+      </div>`, {
+      'web-in-phone': () => { d.close(); ctx.openBrowser?.(p.url, p.title); },
+      'web-copy': async () => { d.close(); ctx.notify(await copyText(ctx.win, p.url) ? '链接已复制' : '这个浏览器不让复制，可以手动复制'); },
+      'web-menu': () => { d.close(); messageMenu(m); }
+    });
+    if (pic) bubbleURL(pic).then(url => { const img = d.body.querySelector('.outfit-photo'); if (img && url) img.src = url; }).catch(() => {});
+  }
 
   // ---------- 聊天装扮 of one person (0.9.34): their bubbles (a set of 自定义气泡) and their background ----------
   const backgroundName = v => !v ? '' : v.startsWith('photo:') ? '相册照片' : BACKGROUNDS[v] || PREMIUM.background?.[v]?.[0] || v;
@@ -1971,7 +2014,7 @@ export function chatApp(ctx) {
   // ---------- Menus ----------
   function messageMenu(m) {
     const contact = m.from !== 'me', last = contact && thread.messages.at(-1)?.id === m.id;
-    const copyable = ['text', 'voice', 'location', 'photo'].includes(m.kind) && quoteText(m);
+    const copyable = ['text', 'voice', 'location', 'photo', 'web'].includes(m.kind) && (m.kind === 'web' ? m.page?.url : quoteText(m));
     const canRecall = !contact && !['redpacket', 'transfer', 'gift'].includes(m.kind);
     const id = threadId, voice = m.kind === 'voice', hasAudio = voice && !m.voiceDuration, open = voice && (voiceText().auto || transcribed.has(m.id));
     const mine = m.reactions?.find(r => r.from === 'me')?.emoji || '';
@@ -2005,7 +2048,7 @@ export function chatApp(ctx) {
       share: async () => { d.close(); const {blob, name} = await audioFile(); await shareFile(ctx.doc, blob, name); },
       quote: () => { d.close(); quote = {from: m.from, text: quoteText(m).slice(0, 200)}; panel = null; render(); },
       edit: () => { d.close(); editMessage(m); },
-      copy: async () => { d.close(); ctx.notify(await copyText(ctx.win, m.kind === 'voice' ? m.text : quoteText(m)) ? '已复制' : '这个浏览器不让复制，可以长按文字手动复制'); },
+      copy: async () => { d.close(); ctx.notify(await copyText(ctx.win, m.kind === 'voice' ? m.text : m.kind === 'web' ? m.page?.url || quoteText(m) : quoteText(m)) ? '已复制' : '这个浏览器不让复制，可以长按文字手动复制'); },
       recall: async () => {
         d.close();
         if (m.kind === 'text') recalled.set(m.id, m.text);
@@ -2018,17 +2061,17 @@ export function chatApp(ctx) {
     });
     // Over the bubble when it is on the page (not when opened from another sheet: a letter, a forwarded record…).
     const row = [...v.root.querySelectorAll('.msg[data-mid]')].find(el => el.dataset.mid === m.id);
-    popAt(d, row?.querySelector('.m-body > :not(.m-name):not(.m-reacts)') || row?.querySelector('.m-body'), {win: ctx.win, reduced: ctx.win.matchMedia?.('(prefers-reduced-motion: reduce)').matches});
+    popAt(d, row?.querySelector('.m-body > :not(.m-name):not(.m-reacts):not(.chat-web-trace)') || row?.querySelector('.m-body'), {win: ctx.win, reduced: ctx.win.matchMedia?.('(prefers-reduced-motion: reduce)').matches});
   }
   /** A message's words, the user's or a contact's: what the chat reads from here on. */
   function editMessage(m) {
-    const voice = m.kind === 'voice', photo = m.kind === 'photo';
-    const d = sheet(photo ? '编辑图片说明' : m.recording ? '编辑转写' : '编辑消息', `${field(m.recording ? '转写文字' : voice ? '说的话' : photo ? '图片说明' : '内容', textArea('edit-text', m.text, `rows="${voice ? 3 : 6}" maxlength="4000"`))}
+    const voice = m.kind === 'voice', photo = m.kind === 'photo', web = m.kind === 'web';
+    const d = sheet(web ? '编辑网页附言' : photo ? '编辑图片说明' : m.recording ? '编辑转写' : '编辑消息', `${field(web ? '附言' : m.recording ? '转写文字' : voice ? '说的话' : photo ? '图片说明' : '内容', textArea('edit-text', web ? m.page?.note || '' : m.text, `rows="${voice || web ? 3 : 6}" maxlength="${web ? 400 : 4000}"`))}
       ${voice && !m.recording && !m.voiceDuration ? field('译文', textArea('edit-translation', m.translation || '', 'rows="3" maxlength="4000"'), '改了说的话，下次播放会重新配音。') : ''}
       <div class="actions">${btn('edit-save', '保存', 'primary')}</div>`, {
       'edit-save': async () => {
         const text = value(d, 'edit-text');
-        if (!text && !photo && !m.recording) { ctx.notify('消息不能是空的'); return; }
+        if (!text && !photo && !web && !m.recording) { ctx.notify('消息不能是空的'); return; }
         await api.updateChatMessage(threadId, m.id, {text, ...(voice && !m.voiceDuration ? {translation: value(d, 'edit-translation')} : {})});
         d.close();
         ctx.notify('改好了');
@@ -2283,9 +2326,11 @@ export function chatApp(ctx) {
   }
   function chatSettingsSheet() {
     const row = (action, glyph, title, sub) => `<button type="button" class="list-row" data-action="${action}">${icon(glyph)}<span><strong>${title}</strong><small>${esc(sub)}</small></span>${icon('next')}</button>`;
+    const curId = mode === 'thread' ? threadId : '', curName = mode === 'thread' && thread ? (thread.type === 'group' ? thread.name : shown(thread.members[0] || thread.name)) : '';
     const d = sheet('聊天设置', '', {
       'cs-voice': () => voiceTextSheet({over: true}),
       'cs-calls': () => callsSheet({over: true}),
+      'cs-web': () => openWebSearchSettings(ctx, {threadId: curId, threadName: curName, over: true, onClose: () => paint()}),
       'cs-phone': () => bringSheet({onClose: () => { paint(); return render(); }, over: true, beforePick: () => d.close()}),
       'cs-pat': () => patSuffixSheet(() => paint(), {over: true}),
       'cs-reacts': () => reactionsSheet(() => paint()),
@@ -2295,7 +2340,7 @@ export function chatApp(ctx) {
       if (!d.live) return;
       const s = api.getState(), c = s.chat, v = voiceText();
       d.body.innerHTML = groupTitle('回复') + `<div class="group pad">${toggle('cs-auto', '自动回复', c.autoReply === true, '打开后，你发完消息停下几秒，对方会自己回，不用点右下角的气泡；连着发好几条也行，你停下来才回。想马上让 TA 回，照样点气泡。每次回复是一次文字模型请求。')}${toggle('cs-pace', '逐条显示回复', c.pace !== false, '对方的消息像真人打字一样一条条出来；关掉就一次全显示。')}</div>`
-        + groupTitle('更多') + `<div class="group">${row('cs-voice', 'book', '语音消息', `${{translation: '显示译文', original: '显示原文', both: '原文和译文'}[v.mode] || '显示译文'}${v.auto ? ' · 自动转文字' : ''}`)}${row('cs-calls', 'phone', '来电', s.calls?.auto ? '角色会自己打来' : '角色不会自己打来')}${row('cs-phone', 'chat', '正文和手机', storyLinkNote(s, knownThreads))}${row('cs-reacts', 'smile', '常用回应', (c.quickReactions || REACTIONS).join(' '))}${row('cs-pat', 'hand', '拍一拍后缀', profile().patSuffix ? `拍了拍你${profile().patSuffix}` : '还没有')}${row('cs-presets', 'edit', '聊天预设', '怎么回消息、朋友圈怎么发、电话里怎么说')}</div>`;
+        + groupTitle('更多') + `<div class="group">${row('cs-voice', 'book', '语音消息', `${{translation: '显示译文', original: '显示原文', both: '原文和译文'}[v.mode] || '显示译文'}${v.auto ? ' · 自动转文字' : ''}`)}${row('cs-calls', 'phone', '来电', s.calls?.auto ? '角色会自己打来' : '角色不会自己打来')}${row('cs-web', 'browser', '角色联网搜索', webSearchNote(c, curId))}${row('cs-phone', 'chat', '正文和手机', storyLinkNote(s, knownThreads))}${row('cs-reacts', 'smile', '常用回应', (c.quickReactions || REACTIONS).join(' '))}${row('cs-pat', 'hand', '拍一拍后缀', profile().patSuffix ? `拍了拍你${profile().patSuffix}` : '还没有')}${row('cs-presets', 'edit', '聊天预设', '怎么回消息、朋友圈怎么发、电话里怎么说')}</div>`;
     }
     paint();
     d.body.addEventListener('change', e => {
@@ -2870,6 +2915,8 @@ export function chatApp(ctx) {
       case 'board-again': { const g = find()?.game; if (g && BOARD_TYPES.includes(g.type)) await startBoard(g.type, g.first === 'me' ? g.them : 'me'); break; }
       case 'post-open': { const m = find(); if (m?.post?.id) ctx.openForumPost?.(m.post.id); else if (m) messageMenu(m); break; }
       case 'outfit-open': { const m = find(); if (m) outfitSheet(m); break; }
+      case 'web-open': { const m = find(); if (m) webSheet(m); break; }
+      case 'web-trace-open': { if (el.dataset.url) ctx.openBrowser?.(el.dataset.url, el.dataset.title || ''); break; }
       case 'book-open': { const m = find(); if (m?.book?.id) ctx.openBook?.(m.book.id); else if (m) messageMenu(m); break; }
       case 'watch-talk': requestReply(); break;
       case 'quote-off': quote = null; render(); break;
@@ -2995,7 +3042,7 @@ export function chatApp(ctx) {
     autoFor = null; pace.thread = null; pace.queue = []; pace.hidden.clear(); pace.timer = 0;
     mode = 'list'; tab = 'msgs'; threadId = thread = null; selecting = quote = panel = contactDraft = null;
     search = ''; searching = false; hits = jump = null; knownThreads = []; unreadTotal = freshMoments = 0;
-    drawn.thread = null; older = unreadMark = null; unseen = 0; left = null; rowCache.clear(); petsLayer.detach(); moments.dispose(); moments.only('');
+    drawn.thread = null; older = unreadMark = null; unseen = 0; left = null; rowCache.clear(); searchStatuses.clear(); petsLayer.detach(); moments.dispose(); moments.only('');
     v.root.classList.remove('chat-mode'); v.draw('');
     for (const d of [...dialogs]) d.close();
     return true;
@@ -3010,6 +3057,10 @@ export function chatApp(ctx) {
   /** The chat on screen (null on the lists). */
   v.showing = () => mode === 'thread' ? threadId : null;
   v.onChat = event => {
+    if (event.threadId) {
+      if (event.searchStatus) searchStatuses.set(event.threadId, event.searchStatus);
+      else if (event.typing === false || event.incoming) searchStatuses.delete(event.threadId);
+    }
     settingsPaint?.();
     if (mode === 'list' && tab !== 'moments') return event.typing !== undefined && !event.incoming ? undefined : render();
     if (mode === 'thread' && (!event.threadId || event.threadId === threadId)) {
