@@ -331,7 +331,10 @@ export async function readNovelAI(buffer, options) {
   const source = String(text.Source || '') + ' ' + String(text.Software || '');
   const model = MODEL_WORDS.find(([version, kind]) => version.test(source) && (!kind || kind.test(source)))?.[2];
   const num = v => Number.isFinite(Number(v)) ? Number(v) : undefined;
-  const params = Object.fromEntries(Object.entries({model: NAI_MODELS.includes(model) ? model : undefined, width: num(c.width), height: num(c.height), steps: num(c.steps), scale: num(c.scale),
+  const effort = model === 'nai-diffusion-5-full'
+    ? (/medium/i.test(source) || (num(c.steps) === 14 && c.cfg_rescale === undefined && c.tag_hint_uc_preset === 2) ? 'medium' : 'high')
+    : undefined;
+  const params = Object.fromEntries(Object.entries({model: NAI_MODELS.includes(model) ? model : undefined, effort, width: num(c.width), height: num(c.height), steps: num(c.steps), scale: num(c.scale),
     sampler: c.sampler, schedule: c.noise_schedule, cfgRescale: num(c.cfg_rescale), seed: num(c.seed),
     // What the settings had added is in the prompt already: read back, the presets start off so as not to add it twice.
     quality: 'none', ucPreset: 'none', decrisper: c.dynamic_thresholding === true ? true : undefined, variety: c.skip_cfg_above_sigma ? true : undefined,

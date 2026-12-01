@@ -585,7 +585,7 @@ export function wardrobeApp(ctx) {
       ${field('描述', textArea('description', old?.description || '', `rows="4" maxlength="${WARDROBE_LIMITS.description}" placeholder="颜色、款式、材质、图案……"`))}
       ${field('绘图 tag（选填）', textArea('naiTags', old?.naiTags || '', 'rows="2" maxlength="3000" placeholder="例如：black jacket, grey shirt, boots"'), '填英文标签。穿上后正文出图会自动带入当前穿着的服装 tag；留空则按正文提示词出图。')}
       <div class="actions">${canRecognize ? btn('item-recognize', old?.description ? '重新识别' : '识别衣物', 'secondary', initialPhotos.length ? '' : 'hidden') : ''}${btn('item-save', '保存', 'primary')}</div>
-      ${old ? `<div class="wardrobe-todo wardrobe-tags" data-nai-tags${hasEnglishTags(old.naiTags) ? '' : ' hidden'}>已存绘图标签 · NovelAI 可直接使用</div><div class="actions wardrobe-edit-more">${btn('item-draw', old.photoId ? '重画' : '画出来', 'secondary')}${btn('item-delete', icon('trash') + '拿出衣柜', 'text-button danger-text')}</div>` : ''}</div>`, {over:sharedCatalog});
+      ${old ? `<div class="actions wardrobe-edit-more">${btn('item-draw', old.photoId ? '重画' : '画出来', 'secondary')}${btn('item-delete', icon('trash') + '拿出衣柜', 'text-button danger-text')}</div>` : ''}</div>`, {over:sharedCatalog});
     d.body.querySelector('[data-field=shared]').onchange=e=>{d.body.querySelector('[data-sharing]').hidden=!e.target.checked;};
     const gallery = mountPhotoGallery(d, {
       initial: initialPhotos,
@@ -665,8 +665,6 @@ export function wardrobeApp(ctx) {
             try {
               await changed();
               const latest = all.items.find(item => item.id === old.id);
-              const hint = d.body.querySelector('[data-nai-tags]');
-              if (d.live && hint) hint.hidden = !hasEnglishTags(latest?.naiTags);
               const tagsBox = d.body.querySelector('[data-field=naiTags]');
               if (d.live && tagsBox && !tagsBox.value.trim() && latest?.naiTags) tagsBox.value = latest.naiTags;
             } catch { /* Keep the original drawing error. */ }

@@ -132,7 +132,8 @@ test('GPT uses text generation without adding imagery instructions when actual r
     assert.equal(init.headers['Content-Type'], 'application/json');
     const {prompt} = JSON.parse(init.body);
     assert.match(prompt, /character reference sheet/);
-    assert.doesNotMatch(prompt, /attached|person in image/);
+    assert.match(prompt, /with no text, no captions, and no watermark\./);
+    assert.doesNotMatch(prompt, /attached|person in image|to the picture|the picture/);
     return gptImage();
   });
   const made = await engine.drawWithEngine('gpt', {...picture, prompt:'watercolor character reference sheet', refs:[{label:'absent'}], characters:[{image:1,prompt:'blue eyes'}]});

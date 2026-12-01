@@ -19,7 +19,11 @@ import {openImageViewer} from '../image-viewer.js';
 import {pickPicture} from './draw-images.js';
 
 /** One line for a 画风's parameters: 「V4.5 Full · 28 步 · CFG 5 · k_euler_ancestral」. */
-export const paramLine = (p, names = {}) => [names[p.model] || p.model, `${p.steps} 步`, `CFG ${p.scale}`, p.sampler].join(' · ');
+export const paramLine = (p, names = {}) => {
+  const medium = p.model === 'nai-diffusion-5-full' && p.effort === 'medium';
+  const model = (names[p.model] || p.model) + (medium ? '（中）' : '');
+  return [model, `${medium ? 14 : p.steps} 步`, `CFG ${p.scale}`, medium ? 'k_euler_ancestral' : p.sampler].join(' · ');
+};
 
 const norm = s => String(s ?? '').normalize('NFKC').toLocaleLowerCase();
 const coverArt = s => `${icon('image')}${s.cover ? `<img src="${esc(s.cover.thumb)}" alt="" loading="lazy" decoding="async" draggable="false">` : ''}`;

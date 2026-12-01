@@ -71,7 +71,7 @@ function place(position) {
   if (!(position >= 0)) return '';
   const column = position % 5, row = Math.floor(position / 5);
   const x = ['far left', 'left', 'center', 'right', 'far right'][column], y = row < 2 ? 'upper part' : row > 2 ? 'lower part' : '';
-  return y ? `${x}, ${y} of the picture` : `${x} of the picture`;
+  return y ? `${x}, ${y} of the frame` : `${x} of the frame`;
 }
 /** One English request for GPT from the picture: scene tags, then each person's tags and place in the frame. Reference
  *  pictures go by their order (image 1, image 2 …), each with what the user wrote it is. 角色参考图 ({role: true}) show
@@ -79,8 +79,8 @@ function place(position) {
 export function gptPrompt({prompt = '', characters = [], refs = []} = {}) {
   const scene = plainTags(prompt), people = characters.map(c => ({tags: plainTags(c.prompt), where: place(c.position), image: c.image > 0 ? c.image : 0})).filter(c => c.tags || c.image);
   const lines = [refs.length
-    ? 'Draw one illustration described by the Danbooru-style tags and short phrases below. Follow them closely; do not add text or captions to the picture.'
-    : 'Draw one illustration described by the Danbooru-style tags and short phrases below. Generate directly from the text description alone; follow it closely and do not add text or captions to the picture.'];
+    ? 'Draw one illustration described by the Danbooru-style tags and short phrases below. Follow them closely, with no text, no captions, and no watermark.'
+    : 'Draw one illustration described by the Danbooru-style tags and short phrases below. Generate directly from the text description alone; follow it closely, with no text, no captions, and no watermark.'];
   if (refs.length && refs.every(r => r?.role)) {
     const each = 'keep their face, hair, eyes and build, and their clothes unless the text says otherwise. Take the scene, pose and art style from the text, not from';
     lines.push(refs.length === 1 ? `One reference image is attached (image 1). It shows what one of the characters looks like: ${each} the image.`
