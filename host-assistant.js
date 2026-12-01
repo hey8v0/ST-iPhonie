@@ -1,7 +1,7 @@
 // Independent conversations with the phone's text model. Nothing here writes to the tavern story or selects its preset.
 import {promptText} from './core/prompt-rules.js';
 import {ASSISTANT_IMAGE_SLOT, ASSISTANT_LIMITS, ASSISTANT_WANTS_MUSIC, assistantMusicRule, buildAssistantPrompt, normalizeAssistant, assistantHistory, assistantMeta, assistantReasoningFormat, assistantReasoningTimer, assistantThoughts, assistantWantsImage, assistantConfirmsImage, assistantDirectImage, assistantClip, assistantJoin, assistantFirstTitle, assistantTitleText} from './core/assistant.js';
-import {activeText, customRequest, streamText, responseMetadata, failure, replyText} from './core/llm.js';
+import {activeText, customRequest, tavernProfileRequest, streamText, responseMetadata, failure, replyText} from './core/llm.js';
 import {modelRules} from './core/state.js';
 import {promptPlan, dialogueContract} from './core/protocol.js';
 import {tavernAssistantPresets, buildTavernAssistantMessages} from './assistant-presets.js';
@@ -59,7 +59,8 @@ async function completionSnapshot(ctx, presetName, load = loadCompletionModule) 
 export async function requestAssistantText(ctx, backend, settings, messages, options = {}) {
   const prompt = messages.filter(m => typeof m.content !== 'string' || m.content.trim());
   const run = () => requestAssistantTextRaw(ctx, backend, settings, prompt, options);
-  const result = await (backend.requestLog ? backend.requestLog.run(options.label || '助手', {connection: activeText(settings.text).source, messages: prompt}, run) : run());
+  const current = activeText(settings.text);
+  const result = await (backend.requestLog ? backend.requestLog.run(options.label || '助手', {connection: current.source, ...(current.proxy ? {proxy: true} : {}), ...(current.profile ? {profile: current.profile} : {}), messages: prompt}, run) : run());
   backend.ledger?.text(options.use || 'assistant', prompt, typeof result === 'string' ? result : result?.text);
   return result;
 }
@@ -70,7 +71,9 @@ async function requestAssistantTextRaw(ctx, backend, settings, messages, {preset
     onProgress?.(content, {...meta, ...timer.metadata()});
   };
   if (text.source === 'custom') {
-    const result = await customRequest({text, key: backend.textKeys.get(text.id) || '', prompt: messages, signal, details, onProgress: progress, fetch: backend.textFetch || globalThis.fetch});
+    const result = text.profile
+      ? await tavernProfileRequest({context: ctx, text, prompt: messages, signal, details, onProgress: progress})
+      : await customRequest({text, key: backend.textKeys.get(text.id) || '', prompt: messages, signal, details, onProgress: progress, fetch: backend.textFetch || globalThis.fetch});
     if (details) Object.assign(result.meta, timer.metadata());
     return result;
   }

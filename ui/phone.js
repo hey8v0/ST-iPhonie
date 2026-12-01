@@ -24,6 +24,7 @@ import {inertController} from './inert.js';
 const LOADERS = {
   browser: () => import('./browser.js').then(m => m.browserApp),
   bookshelf: () => import('./bookshelf.js').then(m => m.bookshelfApp),
+  story: () => import('./story.js').then(m => m.storyApp),
   roles: () => import('./roles.js').then(m => m.rolesApp), engines: () => import('./engines.js').then(m => m.enginesApp),
   presets: () => import('./presets.js').then(m => m.presetsApp), library: () => import('./media-apps.js').then(m => m.libraryApp),
   gallery: () => import('./gallery.js').then(m => m.galleryApp), notes: () => import('./media-apps.js').then(m => m.notesApp),

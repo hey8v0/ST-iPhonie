@@ -54,7 +54,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
   // custom connection is tried. A model that failed with pictures and answered without them is not sent any again
   // until the page is reloaded.
   const blind = new Set();
-  const seeKey = ctx => { const t = activeText(settings().text); if (t.source === 'custom') return `custom:${t.id}:${t.model}`; let model = ''; try { model = ctx?.getChatCompletionModel?.() || ''; } catch { /* older tavern */ } return `tavern:${ctx?.chatCompletionSettings?.chat_completion_source || ''}:${model}`; };
+  const seeKey = ctx => { const t = activeText(settings().text); if (t.source === 'custom') return `custom:${t.id}:${t.profile || t.model}`; let model = ''; try { model = ctx?.getChatCompletionModel?.() || ''; } catch { /* older tavern */ } return `tavern:${ctx?.chatCompletionSettings?.chat_completion_source || ''}:${model}`; };
   async function sees(ctx = context()) {
     if (blind.has(seeKey(ctx))) return false;
     if (activeText(settings().text).source === 'custom') return true;

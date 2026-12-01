@@ -17,7 +17,7 @@ import { buildPeekRequest, cleanPeek, peekId } from './peek.js';
 import { languageCode } from './languages.js';
 import { normalizeMoments, buildMomentsRequest } from './moments.js';
 import { normalizeCalls, buildCallRequest } from './call.js';
-import { normalizeText, activeText, customRequest, listModels, streamText, asMessages, tavernTextRequest, answerRoom, TEXT_PRESET_ID } from './llm.js';
+import { normalizeText, activeText, customRequest, tavernProfileRequest, listModels, streamText, asMessages, tavernTextRequest, answerRoom, TEXT_PRESET_ID } from './llm.js';
 import { normalizeEmbed, embedReady, embedTexts } from './embed.js';
 import { bookId, emptyBook, cleanBook, removeNode, pruneBook } from './memory.js';
 import { normalizeMemoryBooks, normalizeAssistantThreads } from './data-transfer.js';
@@ -1176,7 +1176,7 @@ export class TTSBackend {
         const p = patch && typeof patch === 'object' ? patch : {};
         const text = normalizeText({ ...this.settings.text, ...Object.fromEntries(['source', 'active', 'presets'].filter(key => key in p).map(key => [key, clone(p[key])])) });
         const active = text.presets.find(x => x.id === text.active);
-        for (const key of ['name', 'url', 'model', 'temperature', 'maxTokens', 'thinking']) if (key in p) active[key] = p[key];
+        for (const key of ['name', 'url', 'model', 'temperature', 'maxTokens', 'thinking', 'stream', 'proxy', 'profile']) if (key in p) active[key] = p[key];
         return normalizeText(text);
     }
     saveText(patch) {
@@ -1194,14 +1194,18 @@ export class TTSBackend {
      */
     /** signal: the request is let go (停止回复). Kept out of the request log, which keeps copies of the request. */
     async generateText(context, { use = 'other', signal, ...request }) {
-        const result = await this.requestLog.run('文字模型', {source: this.settings.text.source, model: activeText(this.settings.text).model, ...request}, () => this.generateTextRaw(context, {...request, background: ['moments','forum'].includes(use)}, signal, use === 'chat'));
+        const current = activeText(this.settings.text);
+        const result = await this.requestLog.run('文字模型', {source: current.source, model: current.model, ...(current.proxy ? {proxy: true} : {}), ...(current.profile ? {profile: current.profile} : {}), ...request}, () => this.generateTextRaw(context, {...request, background: ['moments','forum'].includes(use)}, signal, use === 'chat'));
         const answer = typeof result === 'object' && result !== null ? String(result.text || '').trimEnd() + (/^(length|max_tokens|MAX_TOKENS)$/.test(result.meta?.finish || '') ? '（回复达到长度上限，末句可能未写完）' : '') : result;
         this.ledger.text(use, request.prompt, answer);
         return answer;
     }
     async generateTextRaw(context, request, signal, details = false) {
         const text = activeText(this.settings.text);
-        if (text.source === 'custom') return customRequest({ text, key: this.textKeys.get(text.id) || '', prompt: request.prompt, responseLength: request.responseLength, fetch: this.textFetch, signal, details });
+        if (text.source === 'custom') {
+            if (text.profile) return tavernProfileRequest({ context, text, prompt: request.prompt, responseLength: request.responseLength, signal, details });
+            return customRequest({ text, key: this.textKeys.get(text.id) || '', prompt: request.prompt, responseLength: request.responseLength, fetch: this.textFetch, signal, details });
+        }
         if (!context?.generateRaw) throw Error('当前酒馆版本不支持后台生成');
         const valid = this.spaceGuard(), visit = this.space;
         return (this.textTasks ||= new TextTasks()).run(() => this.generateTavernText(context, request), {signal, background: request.background === true, valid: () => !this.closed && this.space === visit && valid()});
@@ -1364,7 +1368,7 @@ export class TTSBackend {
         this.emit('memory', { threadId, reset: true, persisted: true });
     }
     /** Model ids of the custom API (also a free connection check). `draft`: options not saved yet. */
-    textModels(draft) { const text = activeText(this.textWith(draft)); return listModels({ text, key: this.textKeys.get(text.id) || '' }); }
+    textModels(draft) { const text = activeText(this.textWith(draft)); return listModels({ text, key: this.textKeys.get(text.id) || '', fetch: this.textFetch }); }
 
     // ---------- Drawing ----------
     assertImageIdle(action = '换生图引擎或账号连接') { this.assertOpen(); if (this.drawQueue.pending) throw Error(`还有图片正在生成或排队，请等完成或取消队列后再${action}`); }

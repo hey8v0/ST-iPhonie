@@ -6,7 +6,7 @@ import {withTimeout} from './request-timeout.js';
 // Several custom connections can be kept as presets (address, model, temperature, length), one of them in use.
 // Each preset's key lives with the other keys (core/keys.js, engine 'llm', one line per preset) and never appears in
 // settings, requests shown to the user, or error messages.
-import {proxyAddress} from './proxy-url.js';
+import {proxyAddress, noTavernProxy, unauthorizedBack} from './proxy-url.js';
 
 // idle: a streamed answer may go this long without sending anything (thinking counts as sending); whole: the longest
 // any request may take; timeout: an answer that is not streamed (it says nothing until it is done). Longer since 0.9.27
@@ -22,14 +22,19 @@ export function defaultText() {
 }
 export const TEXT_PRESET_ID = /^[\w-]{1,64}$/;
 const count = (value, [min, max], fallback, round = true) => { const n = round ? Math.round(Number(value)) : Number(value); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback; };
+const profileId = value => String(value || '').trim().slice(0, 120);
 function normalizePreset(value, index) {
   const base = defaultTextPreset();
+  const profile = profileId(value?.profile);
+  const proxy = !profile && value?.proxy === true;
   return {id: TEXT_PRESET_ID.test(String(value?.id || '')) ? String(value.id) : crypto.randomUUID(), name: String(value?.name || '').trim().slice(0, 40) || '接口 ' + (index + 1),
     url: String(value?.url || '').trim().slice(0, 500), model: String(value?.model || '').trim().slice(0, 200),
     temperature: Math.round(count(value?.temperature, TEXT_LIMITS.temperature, base.temperature, false) * 100) / 100, maxTokens: count(value?.maxTokens, TEXT_LIMITS.maxTokens, base.maxTokens),
     thinking: value?.thinking === 'off' ? 'off' : 'auto',
     // 流式: on unless turned off (some providers, Gemini behind some relays, cut a streamed answer short).
-    stream: value?.stream !== false};
+    stream: value?.stream !== false,
+    ...(proxy ? {proxy: true} : {}),
+    ...(profile ? {profile} : {})};
 }
 export function normalizeText(value) {
   const base = defaultText();
@@ -47,11 +52,13 @@ export function activeText(value) {
 }
 
 /** The API base: what the user typed without a trailing slash or a pasted /chat/completions or /models. */
-export function apiBase(url) {
+export function apiBase(url, proxy = false) {
   let base = String(url || '').trim().replace(/\/+$/, '');
   base = base.replace(/\/(chat\/completions|completions|models)$/i, '');
-  if (!proxyAddress(base) && !/^https?:\/\/[^\s/]+/i.test(base)) throw Error('请填写接口地址，例如 https://api.openai.com/v1');
-  return base;
+  if (proxyAddress(base)) return base;
+  if (!/^https?:\/\/[^\s/]+/i.test(base)) throw Error('请填写接口地址，例如 https://api.openai.com/v1');
+  if (!proxy) return base;
+  return proxyAddress('/proxy/' + base);
 }
 
 /** The messages to send: prompts are message lists already; a plain string becomes one user message. */
@@ -187,9 +194,12 @@ const thoughtOnly = finish => Error(finish === 'length'
 const ARK = /volces\.com|volcengine/i;
 const ARK_MODEL = '火山方舟没有模型列表：在「模型」里直接填推理接入点 ID（ep- 开头）或模型名（比如 doubao-seed-1-6-250615），在火山方舟控制台的「在线推理」或「开通管理」里能看到';
 export async function customRequest({text, key, prompt, responseLength, fetch: send = globalThis.fetch, signal, details = false, onProgress}) {
-  const base = apiBase(text.url), body = chatBody(text, prompt, responseLength);
+  const base = apiBase(text.url, text.proxy === true), viaProxy = base.startsWith('/proxy/'), body = chatBody(text, prompt, responseLength);
   const meta = {requestedModel: text.model};
   const finish = answer => details ? {text: answer, meta} : answer;
+  const checkProxyHtml = raw => {
+    if (viaProxy && noTavernProxy(raw)) throw Error('文字模型：当前酒馆没有代理转发功能（例如 TauriTavern），请改回「浏览器直连」');
+  };
   const post = async stream => {
     const idle = new AbortController();
     let timer = 0;
@@ -203,11 +213,13 @@ export async function customRequest({text, key, prompt, responseLength, fetch: s
     try {
       response = await send(base + '/chat/completions', {method: 'POST', headers: {'Content-Type': 'application/json', ...(key ? {Authorization: 'Bearer ' + key} : {})}, body: JSON.stringify({...body, stream}),
         signal: signals.length > 1 && AbortSignal.any ? AbortSignal.any(signals) : idle.signal});
+      if (viaProxy) response = unauthorizedBack(response);
     } catch (error) {
       clearTimeout(timer);
       if (error?.name === 'AbortError' || error?.name === 'TimeoutError') throw late();
+      if (viaProxy) throw Error('文字模型：经酒馆代理连不上这个接口。请确认酒馆正在运行、接口地址无误，且 config.yaml 里已开启 enableCorsProxy: true');
       if (ARK.test(base)) throw Error('文字模型：火山方舟没有回答。它在密钥不对、模型名不对、没开通这个模型时返回的错误浏览器读不到，看起来就像连不上：请检查密钥，以及「模型」填的是不是推理接入点 ID（ep- 开头）或开通了的模型名');
-      throw Error('文字模型：连不上这个接口。可能是地址写错了，或者这个接口不允许网页直接访问（CORS）');
+      throw Error('文字模型：连不上这个接口。可能是地址写错了，或者这个接口不允许网页直接访问（CORS），可以试试切换为「经酒馆后端代理」');
     }
     /** Reads the answer while the timer keeps watch; clears it whatever happens. */
     const read = async work => {
@@ -219,6 +231,7 @@ export async function customRequest({text, key, prompt, responseLength, fetch: s
   };
   /** A plain JSON answer: its text, or why there is none ('' when it is simply empty). */
   const fromJson = raw => {
+    checkProxyHtml(raw);
     let json;
     try { json = JSON.parse(raw); } catch { throw Error('文字模型：接口返回的不是 JSON，地址可能填错了'); }
     if (details) responseMetadata(json, meta);
@@ -235,6 +248,7 @@ export async function customRequest({text, key, prompt, responseLength, fetch: s
   if (!first) { /* below */ }
   else if (!first.response.ok) {
     const raw = await first.read(() => first.response.text());
+    checkProxyHtml(raw);
     // An API that refuses streaming: asked the ordinary way.
     if (!(first.response.status === 400 || first.response.status === 422) || !/stream/i.test(raw)) throw failure(first.response.status, raw, key);
   } else if (/json/i.test(first.response.headers?.get?.('content-type') || '')) {
@@ -253,15 +267,79 @@ export async function customRequest({text, key, prompt, responseLength, fetch: s
   // Nothing yet: once more without streaming.
   const second = await post(false);
   const raw = await second.read(() => second.response.text());
+  checkProxyHtml(raw);
   if (!second.response.ok) throw failure(second.response.status, raw, key);
   const reply = fromJson(raw);
   if (!reply) throw Error('文字模型：接口没有返回内容（流式请求和普通请求都试过了）');
   return finish(reply);
 }
 
+/**
+ * Calls a saved SillyTavern Connection Manager profile on the tavern backend, leaving the main story model untouched.
+ */
+export async function tavernProfileRequest({context, text, prompt, responseLength, signal, details = false, onProgress}) {
+  const svc = context?.ConnectionManagerRequestService;
+  if (!svc?.sendRequest) throw Error('文字模型：当前酒馆版本不支持连接配置（Connection Manager），请更新酒馆或改用「填写接口地址」');
+  const id = profileId(text?.profile);
+  if (!id) throw Error('请先在「引擎 → 文字模型」里选择一个酒馆连接配置');
+  let profile = null;
+  try { profile = svc.getProfile?.(id) || svc.getSupportedProfiles?.()?.find(p => p.id === id) || null; } catch { profile = null; }
+  if (!profile) throw Error('文字模型：找不到所选的酒馆连接配置，可能已在酒馆里删除，请到「引擎 → 文字模型」重新选择');
+  const messages = asMessages(prompt);
+  const maxTokens = answerRoom(responseLength, text.maxTokens) || 1200;
+  const quiet = text.thinking === 'off' ? {enable_thinking: false, thinking: {type: 'disabled'}} : {};
+  const override = {temperature: text.temperature, max_tokens: maxTokens, ...quiet};
+  const meta = {requestedModel: profile.model || text.model || profile.name || id};
+  const finish = answer => details ? {text: answer, meta} : answer;
+  const unwrap = error => {
+    if (signal?.aborted || error?.name === 'AbortError' || error?.cause?.name === 'AbortError') return Object.assign(Error('已停止'), {name: 'AbortError'});
+    const cause = error?.cause?.message || error?.message || String(error || '请求失败');
+    return Error('文字模型（酒馆连接配置）：' + cause.slice(0, 300));
+  };
+  let promptArg = messages;
+  try {
+    const apiMap = context.CONNECT_API_MAP?.[profile.api];
+    if (apiMap?.selected === 'textgenerationwebui' && typeof svc.constructPrompt === 'function') {
+      promptArg = svc.constructPrompt(messages, id);
+    }
+  } catch { /* fall back to message array */ }
+  const ask = async stream => {
+    const res = await svc.sendRequest(id, promptArg, maxTokens, {stream, signal, extractData: true, includePreset: false, includeInstruct: true}, override);
+    if (typeof res === 'function') {
+      let content = '', thought = false;
+      for await (const chunk of res()) {
+        if (signal?.aborted) throw Object.assign(Error('已停止'), {name: 'AbortError'});
+        if (typeof chunk?.text === 'string') content = chunk.text;
+        const reasoning = chunk?.state?.reasoning || chunk?.reasoning || '';
+        if (typeof reasoning === 'string' && reasoning) { thought = true; meta.reasoning = reasoning.slice(0, 100000); }
+        onProgress?.(content, meta);
+      }
+      return {content, thought};
+    }
+    const content = typeof res === 'string' ? res : typeof res?.content === 'string' ? res.content : '';
+    const reasoning = typeof res?.reasoning === 'string' ? res.reasoning : '';
+    if (reasoning) meta.reasoning = reasoning.slice(0, 100000);
+    return {content, thought: !!reasoning};
+  };
+  try {
+    if (text.stream !== false) {
+      const first = await ask(true);
+      if (first.content.trim()) return finish(first.content);
+      if (first.thought) throw thoughtOnly(meta.finish);
+    }
+    const second = await ask(false);
+    if (second.content.trim()) return finish(second.content);
+    if (second.thought) throw thoughtOnly(meta.finish);
+    throw Error('文字模型（酒馆连接配置）：模型没有返回内容');
+  } catch (error) {
+    if (/^文字模型|^已停止/.test(error?.message || '')) throw error;
+    throw unwrap(error);
+  }
+}
+
 /** Model ids the API lists (GET /models): for picking a model and checking the connection. Listing costs nothing. */
 export async function listModels({text, key, fetch: send = globalThis.fetch}) {
-  const base = apiBase(text.url);
+  const base = apiBase(text.url, text.proxy === true), viaProxy = base.startsWith('/proxy/');
   let response, raw;
   // Some APIs (火山方舟 among them) have no list of models: the model is written by hand then.
   // 火山方舟 has none to read: said at once, without asking.
@@ -270,12 +348,15 @@ export async function listModels({text, key, fetch: send = globalThis.fetch}) {
   try {
     await withTimeout(async signal => {
       response = await send(base + '/models', {signal, headers: key ? {Authorization: 'Bearer ' + key} : {}});
+      if (viaProxy) response = unauthorizedBack(response);
       raw = await response.text();
     }, 60000);
   } catch (error) {
     if (['AbortError', 'TimeoutError'].includes(error?.name)) throw Error('文字模型：读取模型列表等太久了，请稍后重试，或直接填写模型名');
-    throw Error('文字模型：连不上这个接口。可能是地址写错了，或者这个接口不允许网页直接访问（CORS）');
+    if (viaProxy) throw Error('文字模型：经酒馆代理连不上这个接口。请确认酒馆正在运行、接口地址无误，且 config.yaml 里已开启 enableCorsProxy: true');
+    throw Error('文字模型：连不上这个接口。可能是地址写错了，或者这个接口不允许网页直接访问（CORS），可以试试切换为「经酒馆后端代理」');
   }
+  if (viaProxy && noTavernProxy(raw)) throw Error('文字模型：当前酒馆没有代理转发功能（例如 TauriTavern），请改回「浏览器直连」');
   if (!response.ok && /CORS proxy is disabled/i.test(raw)) throw failure(response.status, raw, key);
   if (response.status === 404 || response.status === 405) throw Error('文字模型：' + byHand);
   if (!response.ok) throw failure(response.status, raw, key);

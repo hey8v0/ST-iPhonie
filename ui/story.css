@@ -1,0 +1,103 @@
+/* 剧情 App (ui/story.js): 原生小手机风格的剧情记忆工作台，严格复用语义变量，适配日夜与所有皮肤。 */
+.view[data-app=story]{display:flex;flex-direction:column;gap:12px}
+.view[data-app=story]>*{flex-shrink:0}
+.story-tabs{margin-bottom:2px}
+.story-tab-badge{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;margin-left:4px;padding:0 4px;border-radius:999px;background:var(--accent-btn);color:var(--on-accent);font-size:10px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+.segmented button[aria-selected=true] .story-tab-badge{background:var(--card);color:var(--accent-ink)}
+
+/* 冲突提示 & 新聊天 3 模式引导 */
+.story-alert,.story-hero,.story-banner{display:grid;gap:10px;padding:14px;border-radius:18px;background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow)}
+.story-alert{border-color:color-mix(in srgb,var(--danger,#d9485f) 45%,var(--line))}
+@supports not(color:color-mix(in srgb,#000,#fff)){.story-alert{border-color:var(--line)}}
+.story-alert-head,.story-hero-head,.story-banner-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.story-alert-head strong,.story-hero-head strong,.story-banner-head strong{display:inline-flex;align-items:center;gap:6px;font-size:15px;color:var(--ink);min-width:0}
+.story-alert-head .icon,.story-banner-head .icon{width:17px;height:17px;flex:none;color:var(--accent-ink)}
+.story-alert p,.story-hero p,.story-banner p{margin:0;font-size:13px;line-height:1.55;color:var(--ink2);overflow-wrap:anywhere}
+
+.story-mode-list{display:grid;gap:8px}
+.story-mode-card{display:grid;gap:4px;width:100%;min-height:58px;padding:12px 14px;border:1.5px solid var(--line);border-radius:16px;background:var(--card);color:var(--ink);text-align:left;cursor:pointer;transition:border-color .16s,background .16s,transform .15s}
+.story-mode-card:active{transform:scale(.985)}
+.story-mode-card[aria-pressed=true]{border-color:var(--accent-btn);background:var(--accent-soft)}
+.story-mode-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.story-mode-top strong{font-size:14.5px;color:var(--ink)}
+.story-mode-card small{font-size:12.5px;line-height:1.45;color:var(--ink2)}
+
+/* 徽章与状态 */
+.story-pill{display:inline-flex;align-items:center;gap:4px;min-height:22px;padding:2px 8px;border-radius:999px;background:var(--card2);color:var(--ink2);font-size:11px;font-weight:800;white-space:nowrap;flex:none}
+.story-pill.accent{background:var(--accent-soft);color:var(--accent-ink)}
+.story-pill.solid{background:var(--accent-btn);color:var(--on-accent)}
+.story-pill.warn{background:var(--accent-soft);color:var(--accent-ink)}
+.story-pill .icon{width:12px;height:12px;flex:none}
+
+/* 概览进度卡 */
+.story-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.story-metric{padding:9px 8px;border-radius:13px;background:var(--card2);text-align:center;min-width:0}
+.story-metric b{display:block;font-size:15px;font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.story-metric small{display:block;margin-top:2px;font-size:11px;color:var(--ink2)}
+.story-progress{height:7px;border-radius:999px;background:var(--card2);overflow:hidden}
+.story-progress>i{display:block;height:100%;border-radius:inherit;background:var(--accent-btn);transition:width .24s ease}
+.story-hero-acts{display:flex;flex-wrap:wrap;gap:8px}
+.story-hero-acts>button{flex:1 1 130px;min-height:44px}
+
+/* 浮动待办条（待审草稿 / 待裁决冲突） */
+.story-banner{background:var(--accent-soft);border-color:var(--line);box-shadow:none}
+.story-banner-acts{display:flex;flex-wrap:wrap;gap:8px}
+.story-banner-acts>button{min-height:40px;flex:1 1 110px}
+
+/* 工具按钮行与筛选条 */
+.story-action-bar{display:flex;flex-wrap:wrap;gap:8px}
+.story-action-bar>button{flex:1 1 calc(50% - 4px);min-height:42px;min-width:0;padding:8px 10px;font-size:13px;display:inline-flex;align-items:center;justify-content:center;gap:5px}
+.story-action-bar>button .icon{width:15px;height:15px;flex:none}
+
+.story-filters{display:flex;gap:6px;overflow-x:auto;margin:0 -16px;padding:0 16px 2px;scrollbar-width:none}
+.story-filters::-webkit-scrollbar{display:none}
+.story-filter{flex:none;display:inline-flex;align-items:center;gap:4px;min-height:34px;padding:0 12px;border-radius:999px;border:0;background:var(--card2);color:var(--ink2);font-size:12px;font-weight:800;white-space:nowrap;cursor:pointer;transition:background .15s,color .15s}
+.story-filter[aria-pressed=true]{background:var(--accent-btn);color:var(--on-accent)}
+
+.story-search-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:center}
+.story-search-row input{min-height:42px;min-width:0}
+.story-search-row button{min-height:42px;padding:0 14px;white-space:nowrap}
+
+/* 列表卡片（摘要 / 事实 / 召回） */
+.story-list{display:grid;gap:8px}
+.story-card{display:grid;gap:6px;width:100%;padding:12px 14px;border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--ink);text-align:left;cursor:pointer;transition:transform .14s,border-color .16s;min-width:0;box-sizing:border-box}
+.story-card:active{transform:scale(.99)}
+.story-card-head{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
+.story-card-title{font-size:14px;font-weight:800;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 110px}
+.story-card-body{margin:0;font-size:12.5px;line-height:1.5;color:var(--ink2);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.story-card-meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11.5px;color:var(--ink2)}
+
+/* 注入段明细行 */
+.story-section-row{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;min-height:46px;padding:10px 0;border:0;background:transparent;color:var(--ink);text-align:left;cursor:pointer}
+.story-section-row>span{min-width:0;flex:1}
+.story-section-row strong{display:block;font-size:14px;font-weight:700}
+.story-section-row small{display:block;margin-top:2px;font-size:12px;color:var(--ink2)}
+.story-section-val{flex:none;font-size:12.5px;font-weight:800;color:var(--accent-ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+
+/* 场景/脉络速览条 */
+.story-scene-box{display:grid;gap:4px;padding:10px 12px;border-radius:14px;background:var(--card2);font-size:12.5px;line-height:1.5;color:var(--ink2)}
+.story-scene-box strong{color:var(--ink)}
+
+/* 弹框内部辅助样式 */
+.story-sheet-stack{display:grid;gap:12px}
+.story-code-box{margin:0;padding:11px 12px;border-radius:14px;background:var(--card2);border:1px solid var(--line);font-size:12.5px;line-height:1.58;white-space:pre-wrap;overflow-wrap:anywhere;max-height:52vh;overflow-y:auto;color:var(--ink)}
+.story-draft-card,.story-conflict-card{display:grid;gap:8px;padding:12px;border-radius:15px;background:var(--card2);border:1px solid var(--line)}
+.story-draft-acts,.story-conflict-acts{display:flex;flex-wrap:wrap;gap:8px}
+.story-draft-acts>button,.story-conflict-acts>button{flex:1 1 90px;min-height:40px;font-size:13px}
+.story-conflict-diff{display:grid;gap:6px;font-size:12.5px;line-height:1.5}
+.story-conflict-diff>div{padding:8px 10px;border-radius:10px;background:var(--card)}
+.story-conflict-diff small{display:block;font-weight:800;color:var(--ink2);margin-bottom:2px}
+.story-details{border:1px solid var(--line);border-radius:14px;background:var(--card2);padding:0 12px}
+.story-details>summary{padding:12px 0;font-size:14px;font-weight:800;color:var(--ink);cursor:pointer;list-style:none;display:flex;align-items:center;justify-content:space-between}
+.story-details>summary::-webkit-details-marker{display:none}
+.story-details-body{display:grid;gap:10px;padding:0 0 12px}
+.story-field-lock{margin-left:6px;padding:1px 6px;border-radius:999px;background:var(--accent-soft);color:var(--accent-ink);font-size:10px;font-weight:800}
+.story-prompt-item{display:grid;gap:6px;padding:10px 12px;border-radius:13px;background:var(--card2);border:1px solid var(--line)}
+.story-prompt-item.is-story{border-color:var(--accent-btn)}
+.story-prompt-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:800;color:var(--ink2)}
+.story-prompt-text{margin:0;font-size:12px;line-height:1.52;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink);max-height:180px;overflow-y:auto}
+
+@media (max-width:340px){
+  .story-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .story-action-bar>button{flex:1 1 100%}
+}

@@ -15,7 +15,7 @@ import {cleanAddress, fromCurl} from '../core/custom-detect.js';
 
 export function enginesApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'engines'), drafts = new Map();
-  let engine = null, dirty = false, subscription = null, subscriptionError = '', subscriptionStatus = 0, textDraft = null, models = [], subscriptionLoad = 0;
+  let engine = null, dirty = false, subscription = null, subscriptionError = '', subscriptionStatus = 0, textDraft = null, textProfilePick = false, models = [], subscriptionLoad = 0;
   const voiceDirectories=new Map();
   // ComfyUI: what the last connection check found ({models, samplers, schedulers} or {error}), and the tavern's workflows.
   let comfyInfo = null, comfyRequest = 0;
@@ -112,13 +112,15 @@ export function enginesApp(ctx) {
     const comfy = id === 'comfy', saved = comfy ? !!st.draw.comfy.url : api.keyStatus(id), nai = id === 'nai', llm = id === 'llm', vector = id === 'embed', d = st.draw, fishSubscribed = id === 'fish' && !!api.fishSubscriptionStatus?.().connected;
     const em = vector ? (engine === 'embed' && embedDraft ? embedDraft : st.embed) : null;
     const name = nameOf(id), t = llm ? (engine === 'llm' && textDraft ? textDraft : st.text) : null, custom = t?.source === 'custom';
+    const activeTextPreset = llm && custom ? (t.presets.find(p => p.id === t.active) || t.presets[0]) : null;
+    const activeProfileInfo = activeTextPreset?.profile ? (api.tavernConnectionProfiles?.()?.profiles || []).find(p => p.id === activeTextPreset.profile) : null;
     const fields = song(id) ? [['MODEL', id === 'lyria' ? st.music.sing.lyriaModel : id === 'replicate' ? st.music.sing.replicateModel : 'StepAudio 3'], ['USE', '写歌']]
       : vector ? [['MODEL', em.model || '未填写'], ['MEMORY', em.enabled ? '语义检索' : '本地检索']]
       : id === 'gpt' ? [['MODEL', d.gpt.model], ['QUALITY', d.gpt.quality.toUpperCase()]]
       // A workflow that names its own model has nothing left to choose.
       : comfy ? [['MODEL', d.comfy.workflow && !d.comfy.workflow.includes('"%model%"') ? '工作流决定' : d.comfy.model ? d.comfy.model.replace(/\.[^.]*$/, '').slice(0, 18) : '未选'], ['WORKFLOW', d.comfy.workflows.find(p => p.id === d.comfy.activeWorkflow)?.name || '默认工作流']]
       : llm
-      ? [['SOURCE', custom ? 'CUSTOM API' : 'TAVERN'], ['MODEL', custom ? t.presets.find(p => p.id === t.active)?.model || '未填写' : '跟随酒馆']]
+      ? [['SOURCE', !custom ? 'TAVERN' : activeTextPreset?.profile ? 'TAVERN PROFILE' : activeTextPreset?.proxy ? 'CUSTOM · PROXY' : 'CUSTOM API'], ['MODEL', !custom ? '跟随酒馆' : activeTextPreset?.profile ? (activeProfileInfo?.model || activeProfileInfo?.name || '酒馆连接配置') : activeTextPreset?.model || '未填写']]
       : nai
       ? [['TIER', subscription ? TIERS[subscription.tier] || '未知' : '—'], ['ANLAS', subscription ? String(subscription.anlas) : '—']]
       : id === 'custom'
@@ -132,7 +134,7 @@ export function enginesApp(ctx) {
     const attrs = tag === 'button' ? `data-action="engine" data-engine="${id}" aria-label="${name}，${front ? '点一下打开' : '点一下抽到最前面'}"` : `data-engine="${id}"`;
     const dots = comfy ? '' : `•••• •••• •••• ${api.keyHint?.(id) || '••••'}`;
     const ownApi = id === 'custom' ? (st.connections.custom.params.url || '').replace(/^https?:\/\//, '') : '';
-    const number = fishSubscribed ? '已连接 Fish 账户 · 订阅积分' : id === 'custom' ? (ownApi || '还没填接口地址 · 点卡片去填写') : vector ? (em.enabled ? (saved ? dots : '未绑定密钥 · 本地接口可以不填') : '没开 · 记忆用本地检索') : comfy ? d.comfy.url.replace(/^https?:\/\//, '') : llm ? (custom ? (saved ? dots : '未绑定密钥 · 点卡片去填写') : '用酒馆当前连接的模型') : saved ? dots : '未绑定密钥 · 点卡片去填写';
+    const number = fishSubscribed ? '已连接 Fish 账户 · 订阅积分' : id === 'custom' ? (ownApi || '还没填接口地址 · 点卡片去填写') : vector ? (em.enabled ? (saved ? dots : '未绑定密钥 · 本地接口可以不填') : '没开 · 记忆用本地检索') : comfy ? d.comfy.url.replace(/^https?:\/\//, '') : llm ? (custom ? (activeTextPreset?.profile ? (activeProfileInfo ? `酒馆连接：${activeProfileInfo.name}` : '酒馆连接配置') : saved ? dots : '未绑定密钥 · 点卡片去填写') : '用酒馆当前连接的模型') : saved ? dots : '未绑定密钥 · 点卡片去填写';
     return `<${tag} class="bank-card${tag === 'div' ? ' detail-card' : ''}" ${attrs}>${spark()}
       <span class="card-top"><span class="card-name">${name}</span><span class="card-kind">${IMAGE.includes(id) ? 'IMAGE' : song(id) ? 'MUSIC' : llm ? 'TEXT' : vector ? 'VECTOR' : 'VOICE'}${icon('nfc')}</span></span>
       <span class="card-chip"></span>
@@ -801,23 +803,37 @@ export function enginesApp(ctx) {
         </div>`
       + `<div class="savebar"><span class="save-state" data-save-state>${dirty ? '未保存' : '已保存'}</span>${btn('save-embed', '保存', 'primary')}</div>`);
   }
-  /** 文字模型: the tavern's model, or an OpenAI-compatible API of the user's own. */
+  /** 文字模型: the tavern's model, or an OpenAI-compatible API / tavern connection profile of the user's own. */
   function renderText() {
     const all = textDraft, t = textPreset(), hint = api.textKeyHint?.(t.id) || '', saved = !!hint, custom = all.source === 'custom';
+    const tavernProfiles = api.tavernConnectionProfiles?.() || {available: false, profiles: []};
+    const mode = t.profile || textProfilePick ? 'profile' : t.proxy ? 'proxy' : 'direct';
+    const profileOptions = () => {
+      const list = tavernProfiles.profiles.map(p => [p.id, p.model ? `${p.name}（${p.model}）` : p.name]);
+      if (t.profile && !tavernProfiles.profiles.some(p => p.id === t.profile)) list.unshift([t.profile, '已删除的连接配置（请重选）']);
+      if (!t.profile) list.unshift(['', '请选择一个酒馆连接配置']);
+      return list;
+    };
+    const modeHelp = '· 填写接口地址（浏览器直连）：从当前浏览器直接请求你的 OpenAI 兼容接口。\n· 填写接口地址（经酒馆后端代理）：由酒馆后端（/proxy/）转发聊天与读取模型请求，可解决跨域（CORS）或手机访问电脑中转的问题；需要在酒馆 config.yaml 里把 enableCorsProxy 设为 true 并重启酒馆。\n· 使用酒馆连接配置（Connection Profile）：直接选用酒馆「API 连接 → 连接配置」里保存的其他模型，全程走酒馆后端，不影响正文主模型，也不必重复填密钥。\n\n三种方式都会将请求与回复完整记录在小手机「日志」中。';
     v.root.dataset.engine = 'llm';
     v.draw(heading('文字模型', custom && (saved || all.presets.length > 1) ? moreButton() : '', 'Text Card')
       + card('llm', 'div')
-      + groupTitle('谁来写手机里的字', help('手机里的字：聊天回复、朋友圈、来电，以及正文配图时挑画面。正文本身始终用酒馆的模型。\n酒馆主模型：和正文一样，用酒馆当前连接的模型，换了酒馆的模型手机也跟着换。\n自定义接口：用你自己的 OpenAI 兼容接口，不占用酒馆正在用的模型，正文和手机可以用不同的模型。插件直接从浏览器连接这个接口，不经过酒馆。'))
+      + groupTitle('谁来写手机里的字', help('手机里的字：聊天回复、朋友圈、来电，以及正文配图时挑画面。正文本身始终用酒馆的模型。\n酒馆主模型：和正文一样，用酒馆当前连接的模型，换了酒馆的模型手机也跟着换。\n自定义接口：用你自己的 OpenAI 兼容接口（可选浏览器直连或经酒馆后端代理），或直接选用酒馆里保存的其他「连接配置（Connection Profile）」，正文和手机可以用不同的模型。'))
       + `<div class="group pad"><div class="segmented" style="margin:0">${[['tavern', '酒馆主模型'], ['custom', '自定义接口']].map(([k, l]) => `<button type="button" data-action="text-source" data-source="${k}" aria-pressed="${all.source === k}">${l}</button>`).join('')}</div>
 </div>`
-      + (custom ? groupTitle('接口', help('可以存好几套自定义接口：地址、模型、密钥、温度、长度各一份，点一下切换正在用的那套。每套的密钥分开保存；删掉一套（右上角「⋯」），它的密钥也一起删掉。切换、新建、删除和改名都要点下面的「保存」才生效。'))
+      + (custom ? groupTitle('接口', help('可以存好几套自定义接口：连接方式、地址/配置、模型、密钥、温度、长度各一份，点一下切换正在用的那套。每套的密钥分开保存；删掉一套（右上角「⋯」），它的密钥也一起删掉。切换、新建、删除和改名都要点下面的「保存」才生效。'))
         + `<div class="group pad"><div class="text-presets">${all.presets.map(p => `<button type="button" class="combo-chip" data-action="text-preset" data-id="${esc(p.id)}" aria-pressed="${p.id === all.active}">${esc(p.name)}</button>`).join('')}${btn('text-new', icon('add'), 'chip-button', 'aria-label="新建一套接口"')}</div>
           ${field('名字', input('text-name', t.name, 'text', 'maxlength="40" autocomplete="off"'))}
-          ${field('接口地址', input('text-url', t.url, 'url', 'autocomplete="off" placeholder="https://api.openai.com/v1"'), '填到 /v1 为止，后面的 /chat/completions 不用写。OpenAI 格式的服务都可以：OpenAI、DeepSeek、OpenRouter、硅基流动、各种中转站。接口要允许网页直接访问（CORS），不然浏览器会拦下请求。')}
+          ${field('连接方式', select('text-mode', mode, [['direct', '填写接口地址（浏览器直连）'], ['proxy', '填写接口地址（经酒馆后端代理）'], ['profile', '使用酒馆连接配置（Connection Profile）']]), modeHelp)}
+          ${mode === 'profile'
+            ? (tavernProfiles.available && (tavernProfiles.profiles.length || t.profile)
+              ? field('酒馆连接配置', select('text-profile', t.profile || '', profileOptions()), '来自酒馆「API 连接 → 连接配置」。小手机会在后台通过所选配置向酒馆后端发请求，不会切走当前写正文的主模型。')
+              : `<p class="hint">${tavernProfiles.available ? '酒馆里还没有可用的连接配置：请先到酒馆顶部「API 连接 → 连接配置」新建并保存一套配置，再回到这里选择。' : '当前酒馆未启用「连接配置（Connection Manager）」扩展或版本不支持。可以在酒馆扩展管理里开启，或改用「经酒馆后端代理」。'}</p>`)
+            : `${field('接口地址', input('text-url', t.url, 'url', 'autocomplete="off" placeholder="https://api.openai.com/v1"'), '填到 /v1 为止，后面的 /chat/completions 不用写。OpenAI 格式的服务都可以：OpenAI、DeepSeek、OpenRouter、硅基流动、各种中转站。如果接口不允许网页直接访问（CORS），把上面的「连接方式」改成「经酒馆后端代理」即可。')}
           ${keyBox('API Key', saved && hint, '这个接口的密钥（本地模型可以不填）', '填完点一下别处就保存了。密钥只保存在当前浏览器和酒馆地址，不会写进设置或备份。')}
           ${field('模型', /volces\.com|volcengine/i.test(t.url || '') ? input('text-model', t.model, 'text', 'autocomplete="off" placeholder="推理接入点 ID（ep- 开头）或模型名"') : `<div class="music-selfhost">${input('text-model', t.model, 'text', 'autocomplete="off" placeholder="例如 gpt-4o-mini、deepseek-chat"')}${btn('text-models', icon('refresh') + '读取', 'secondary small')}</div>`, /volces\.com|volcengine/i.test(t.url || '') ? '火山方舟没有模型列表：直接填推理接入点 ID（ep- 开头）或开通了的模型名，在火山方舟控制台的「在线推理」或「开通管理」里能看到。' : '「读取」列出这个接口有哪些模型，点一个就选上。')}
           <div class="combo-menu model-list" data-model-list ${models.length ? '' : 'hidden'}>${models.map(m => `<button type="button" class="combo-chip" data-action="text-pick" data-model="${esc(m)}" aria-pressed="${m === t.model}">${esc(m)}</button>`).join('')}</div>
-          <p class="hint" data-text-status></p>
+          <p class="hint" data-text-status></p>`}
           ${field('温度', input('text-temperature', t.temperature, 'number', 'min="0" max="2" step="0.05"'), '越高越随性，越低越稳定。0.7–1 比较常用。')}
           ${field('流式', select('text-stream', t.stream === false ? 'off' : 'on', [['on', '流式（默认）'], ['off', '不用流式']]), '流式：回复一边写一边传回来，模型想得久、写得长也不会等到超时。\n\n不用流式：等整条写完一次给回来。有的模型或中转（比如一些 Gemini 的接口）流式传回来的回复会被截断、只剩一半，改成「不用流式」就好；一次最多等 5 分钟。')}
           ${field('思考', select('text-thinking', t.thinking || 'auto', [['auto', '按模型默认'], ['off', '关掉思考']]), '会先思考的模型（GLM、Qwen3、豆包、DeepSeek 思考版……）写手机里的字时可以关掉思考：快很多，也省钱，长度不会被思考用光。插件会发 enable_thinking: false 和 thinking: disabled，大多数接口认其中一个；接口报错不认识这些参数时改回「按模型默认」。')}
@@ -849,7 +865,7 @@ export function enginesApp(ctx) {
     resetGptModels();
     engine = id;
     if (!order.length || order.at(-1) !== id) order = [...order.filter(x => x !== id), id];
-    if (id === 'llm') { textDraft = structuredClone(api.getState().text); dirty = false; render(); v.root.scrollTop = 0; return; }
+    if (id === 'llm') { textDraft = structuredClone(api.getState().text); textProfilePick = false; dirty = false; render(); v.root.scrollTop = 0; return; }
     if (id === 'embed') { embedDraft = structuredClone(api.getState().embed); embedModels = []; dirty = false; render(); v.root.scrollTop = 0; return; }
     if (song(id)) { render(); v.root.scrollTop = 0; return; }
     if (id === 'nai') { render(); v.root.scrollTop = 0; loadSubscription(false); return; }
@@ -953,9 +969,28 @@ export function enginesApp(ctx) {
       return;
     }
     if (engine === 'llm') {
-      const key = el.dataset.field.replace(/^text-/, '');
+      const key = el.dataset.field.replace(/^text-/, ''), preset = textPreset();
+      if (key === 'mode') {
+        if (el.value === 'direct') { textProfilePick = false; delete preset.proxy; delete preset.profile; }
+        else if (el.value === 'proxy') { textProfilePick = false; preset.proxy = true; delete preset.profile; }
+        else if (el.value === 'profile') {
+          delete preset.proxy;
+          const list = api.tavernConnectionProfiles?.()?.profiles || [];
+          if (!preset.profile && list.length) preset.profile = list[0].id;
+          textProfilePick = !preset.profile;
+        }
+        models = []; changed(); render();
+        return;
+      }
+      if (key === 'profile') {
+        const val = el.value.trim();
+        if (val) { preset.profile = val; delete preset.proxy; textProfilePick = false; }
+        else { delete preset.profile; textProfilePick = true; }
+        changed(); render();
+        return;
+      }
       if (!['name', 'url', 'model', 'temperature', 'maxTokens', 'thinking', 'stream'].includes(key)) return;
-      textPreset()[key] = key === 'stream' ? el.value !== 'off' : ['temperature', 'maxTokens'].includes(key) ? Number(el.value) : el.value.trim();
+      preset[key] = key === 'stream' ? el.value !== 'off' : ['temperature', 'maxTokens'].includes(key) ? Number(el.value) : el.value.trim();
       changed();
       return;
     }
@@ -1126,22 +1161,26 @@ export function enginesApp(ctx) {
       case 'image-connections': await imageConnectionMenu(); break;
       case 'custom-sets': await customSetMenu(); break;
       case 'engine': if (frontOf(el.dataset.engine) === el.dataset.engine) { const from = el.getBoundingClientRect(); listScroll = v.root.scrollTop; edit(el.dataset.engine); lift(from); } else bringFront(el.dataset.engine); break;
-      case 'text-source': textDraft.source = el.dataset.source; changed(); dirty = true; render(); break;
-      case 'text-preset': if (textDraft.active !== el.dataset.id) { textDraft.active = el.dataset.id; models = []; changed(); dirty = true; render(); } break;
+      case 'text-source': textDraft.source = el.dataset.source; textProfilePick = false; changed(); dirty = true; render(); break;
+      case 'text-preset': if (textDraft.active !== el.dataset.id) { textDraft.active = el.dataset.id; textProfilePick = false; models = []; changed(); dirty = true; render(); } break;
       case 'text-new': {
         const id = crypto.randomUUID(), now = textPreset();
         textDraft.presets.push({id, name: '接口 ' + (textDraft.presets.length + 1), url: '', model: '', temperature: now.temperature, maxTokens: now.maxTokens, thinking: now.thinking || 'auto'});
-        textDraft.active = id; models = []; changed(); dirty = true; render();
+        textDraft.active = id; textProfilePick = false; models = []; changed(); dirty = true; render();
         v.root.querySelector('[data-field=text-name]')?.focus();
         break;
       }
       case 'text-delete': {
         const gone = textPreset();
         if (textDraft.presets.length < 2 || !await ctx.confirm('删除这套接口？', `「${gone.name}」和它的密钥会被删掉（点「保存」后生效），其他的保留。`)) break;
-        textDraft.presets = textDraft.presets.filter(p => p.id !== gone.id); textDraft.active = textDraft.presets[0].id; models = []; changed(); dirty = true; render();
+        textDraft.presets = textDraft.presets.filter(p => p.id !== gone.id); textDraft.active = textDraft.presets[0].id; textProfilePick = false; models = []; changed(); dirty = true; render();
         break;
       }
-      case 'save-text': { const typed = v.root.querySelector('[data-field=key]')?.value.trim(); if (typed) api.setTextKey(textDraft.active, typed); } api.saveText(textDraft); textDraft = structuredClone(api.getState().text); dirty = false; render(); ctx.notify('文字模型已保存'); break;
+      case 'save-text': {
+        if (textDraft.source === 'custom' && textProfilePick && !textPreset().profile) { ctx.notify('请先选择一个酒馆连接配置，或改用其他连接方式', {error: true}); break; }
+        const typed = v.root.querySelector('[data-field=key]')?.value.trim(); if (typed) api.setTextKey(textDraft.active, typed);
+        api.saveText(textDraft); textDraft = structuredClone(api.getState().text); textProfilePick = false; dirty = false; render(); ctx.notify('文字模型已保存'); break;
+      }
       case 'save-embed': {
         const typed = v.root.querySelector('[data-field=key]')?.value || '';
         if (typed.trim()) api.setKey('embed', typed);

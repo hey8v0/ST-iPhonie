@@ -9,6 +9,7 @@ const gear = (() => {
 
 const GLYPHS = {
   bookshelf: '<rect x="9" y="12" width="12" height="39" rx="2"/><rect x="25" y="8" width="12" height="43" rx="2"/><path d="m40 15 9-3 11 36-10 3z" fill="var(--tac)"/><path d="M6 55h54M13 21h4M29 17h4" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>',
+  story: '<rect x="8" y="21" width="48" height="33" rx="6"/><path d="M8 21 10 11a4 4 0 0 1 4-3h36a4 4 0 0 1 4 3l2 10z" fill="var(--tac)"/><path d="M18 8l-5 13M31 8l-5 13M44 8l-5 13" stroke="var(--t2)" stroke-width="3.2" stroke-linecap="round"/><path d="M16 32h22M16 40h30M16 47h16" stroke="var(--t2)" stroke-width="3" stroke-linecap="round"/>',
   indie: '<g transform="translate(0 -2)"><path d="M18 24h28c6 0 10 5 11 11l3 15c1 6-5 9-9 5l-9-9H22l-9 9c-4 4-10 1-9-5l3-15c1-6 5-11 11-11z"/><path d="M18 30v12M12 36h12" fill="none" stroke="var(--t2)" stroke-width="4" stroke-linecap="round"/><circle cx="43" cy="32" r="3" fill="var(--tac)"/><circle cx="50" cy="39" r="3" fill="var(--tac)"/><path d="m34 5 2.4 6.6L43 14l-6.6 2.4L34 23l-2.4-6.6L25 14l6.6-2.4z" fill="var(--tac)"/><path d="m16 8 1.2 3.8L21 13l-3.8 1.2L16 18l-1.2-3.8L11 13l3.8-1.2z"/></g>',
   logs: '<rect x="7" y="10" width="50" height="44" rx="7"/><path d="m17 23 8 7-8 7M32 39h14" fill="none" stroke="var(--t2)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="48" cy="19" r="3" fill="var(--tac)"/>',
   assistant: '<path d="M9 12h46v33H32L19 55V45H9z"/><path d="M23 26v5M41 26v5M27 36q5 4 10 0" fill="none" stroke="var(--t2)" stroke-width="3" stroke-linecap="round"/><path d="M48 5l2 5 5 2-5 2-2 5-2-5-5-2 5-2z" fill="var(--tac)"/>',
@@ -107,7 +108,8 @@ const LINES = {
   // 0.9.36: 写信 and letters, 群公告, 宠物 (an unknown name falls back to the star).
   mail: 'M4 6h16v12H4zM4 7l8 6 8-6', bell: 'M6 10a6 6 0 0 1 12 0v3l2 3H4l2-3zM10 20a2 2 0 0 0 4 0',
   paw: 'M12 12c-2.8 0-5 2.6-5 5 0 1.7 1.3 2.5 2.7 2.5 1 0 1.6-.5 2.3-.5s1.3.5 2.3.5c1.4 0 2.7-.8 2.7-2.5 0-2.4-2.2-5-5-5zM6.5 8.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3zM10 4.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3zM14 4.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3zM17.5 8.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3z',
-  hand: 'M8 13V6a1.5 1.5 0 0 1 3 0v5M11 11V4.5a1.5 1.5 0 0 1 3 0V11M14 11V6a1.5 1.5 0 0 1 3 0v7c0 4-2.5 7-6 7-2.4 0-4-1.2-5.3-3.2L4 13.5a1.5 1.5 0 0 1 2.4-1.8L8 13.5'
+  hand: 'M8 13V6a1.5 1.5 0 0 1 3 0v5M11 11V4.5a1.5 1.5 0 0 1 3 0V11M14 11V6a1.5 1.5 0 0 1 3 0v7c0 4-2.5 7-6 7-2.4 0-4-1.2-5.3-3.2L4 13.5a1.5 1.5 0 0 1 2.4-1.8L8 13.5',
+  story: 'M4 9h16v11H4zM4 9l2-5h12l2 5M9 4l-1.5 5M15 4l-1.5 5M8 14h8M8 17h5'
 };
 
 export function icon(key, filled = false) {

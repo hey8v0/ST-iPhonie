@@ -1,0 +1,2370 @@
+import { runChatSwitchFlow } from './core/story/core/chat-switch.js';
+import { createChatGate } from './core/story/core/chat-ready.js';
+import { captureChronicle } from './core/story/memory/story-state.js';
+import { getSummaryStatus, resolveSummaryGraph, summarySourceFloors } from './core/story/memory/summary-provenance.js';
+import { createSendTrim } from './core/story/features/send-trim.js';
+import { factsRecallHints } from './core/story/facts/recall.js';
+import { deriveSceneFrame } from './core/story/facts/scene-frame.js';
+import { createSummarySourceService } from './core/story/features/summary-source-service.js';
+import { createSharedInlineGenerationConfig, createSharedVectorConfig, isStateConfigNewerThanActive, markActiveConfigApplied, readActiveConfig, sharedConfigVersion, shouldBootstrapSharedConfig, shouldSyncActiveConfig } from './core/story/core/config-sync.js';
+import { persistChatState, persistGlobalSettings } from './core/story/core/persistence.js';
+import { installCompactStateSerializer } from './core/story/core/persisted-chat-state.js';
+import { createVectorSidecar } from './core/story/vector/sidecar.js';
+import { createSummaryRecoveryJournal } from './core/story/core/summary-recovery-journal.js';
+import { migrateGenerationPrompts, migrateInlineSummaryPrompt, migratePromptPresetTimelines, migrateTurnSummaryPrompt, migrateVectorQueryRewritePrompt } from './core/story/core/prompt-migrations.js';
+import { ensureObjectField, fillMissingDefaults, normalizeArrayFields } from './core/story/core/state-shape.js';
+import { memoryStrategies, normalizeWorkflowState, stageSourceModes, workflowModes } from './core/story/core/workflow-mode.js';
+import { migrateBuiltInInjectionDefaults, normalizeInjectionMemoryBody, normalizeLineEndings, renderInjectionTemplate } from './core/story/shared/injection-template.js';
+import { dedupeByHash, unique } from './core/story/shared/collections.js';
+import { migrateBuiltInStructuredPrompt, migrateEpicPromptTimeSpan, migrateStagePromptTimeSpan, renderGenerationPrompt, stripPostProcessNoise } from './core/story/shared/prompt-utils.js';
+import { countKeywordHits, extractAllTaggedBlocks, extractConfiguredTagBlocks, extractTaggedContent, filterTextByConfiguredTags, getHash, matchesAnyKeyword, parseList, parseTagRule, removeExactTextBlock, stripConfiguredTags, stripTableEditTags } from './core/story/shared/text.js';
+import { parseMissingSummaryBatchResult } from './core/story/summary/draft-parser.js';
+import { getMultiSummaryLabel, getNextMultiSummaryLevel, getSummaryKindLabel, getSummaryLevel } from './core/story/summary/levels.js';
+import { summaryMaterialBudget } from './core/story/summary/length-target.js';
+import { explainContextOverflow } from './core/story/summary/request-overflow.js';
+import { buildFloorMemoryIndex, createMemoryOrchestrationPlan } from './core/story/memory/floor-memory-index.js';
+import { formatSourceRange, getBlockSortKey, getFiniteMessageIds, getSourceEnd, getSourceMessageIdsFromBlocks, getSourceStart, getSummarySortKey, sortSummariesBySource } from './core/story/summary/source-metadata.js';
+import { defaultGenerationTargets, findTargetContinuityGaps, getSortedTargetBlocks, parseLooseNumberRange, partitionGenerationTargets, selectGenerationTargets } from './core/story/summary/target-selection.js';
+import { cosineSimilarity, createLocalEmbedding } from './core/story/vector/math.js';
+import { computeHybridRerankScore, selectHybridCandidates } from './core/story/vector/hybrid-retrieval.js';
+import { extractCustomModelIds, formatApiFailure, getCustomChatCompletionsUrl, getCustomEmbeddingsUrl, getCustomModelsUrl, getCustomRerankUrl, normalizeCustomApiBaseUrl } from './core/story/vector/provider-config.js';
+import { extractChatCompletionText, parseVectorQueryRewritePayload } from './core/story/vector/query-parser.js';
+import { compactEmbedding, getClippedVectorText, slimVectorMemoryForSave } from './core/story/vector/storage.js';
+import { createSummaryMemoryModel } from './core/story/features/summary-memory-model.js';
+import { createSummarySelectors } from './core/story/features/summary-selectors.js';
+import { createSummaryTaskQueue } from './core/story/features/summary-task-queue.js';
+import { createRequestCounts } from './core/story/features/request-counts.js';
+import { createVectorMemoryService } from './core/story/features/vector-memory-service.js';
+import { createThemeSchema } from './core/story/theme/theme-schema.js';
+import { createPresetRegistry } from './core/story/features/preset-registry.js';
+import { createInjectionService } from './core/story/features/injection-service.js';
+import { createArchiveController } from './core/story/features/archive-controller.js';
+import { createMemoryOrchestrator } from './core/story/features/memory-orchestrator.js';
+import { createVectorAutoRecall } from './core/story/features/vector-auto-recall.js';
+import { createTurnProcessingController } from './core/story/features/turn-processing-controller.js';
+import { shouldRunTurnProcessing } from './core/story/features/turn-trigger-policy.js';
+import { createGenerationClient } from './core/story/features/generation-client.js';
+import { createSummaryDraftService } from './core/story/features/summary-draft-service.js';
+import { createContentBlockService } from './core/story/features/content-block-service.js';
+import { createScanController } from './core/story/features/scan-controller.js';
+import { createSummaryGenerationController } from './core/story/features/summary-generation-controller.js';
+import { createSummaryBackfillController } from './core/story/features/summary-backfill-controller.js';
+import { createConfigurationService } from './core/story/features/configuration-service.js';
+import { createOverviewTokenManifest } from './core/story/features/overview-token-manifest.js';
+import { createWorkflowOverviewModel } from './core/story/features/workflow-overview-model.js';
+import { createFactsController } from './core/story/features/facts-controller.js';
+import { renderFactsSection } from './core/story/facts/injection.js';
+import { factFields, factFieldHints, factKindLabels, factKinds } from './core/story/facts/model.js';
+import { replayLedger } from './core/story/rp-core/ledger.js';
+import { applyDomainFact } from './core/story/rp-core/domain.js';
+import { currentInformation } from './core/story/rp-core/current-information.js';
+import { defaultFactsPrompt } from './core/story/facts/prompt.js';
+import { createGlobalSettingsService } from './core/story/core/global-settings-service.js';
+import { createChatStateService } from './core/story/core/chat-state-service.js';
+import { createDefaultConfiguration } from './core/story/config/defaults.js';
+import { roughTokens } from './core/ledger.js';
+
+export const STORY_STORAGE_KEY = 'bakemonoMemory';
+export const STORY_INJECTION_KEY = 'bakemono_memory';
+
+const PROMPT_TYPES = Object.freeze({ NONE: -1, IN_PROMPT: 0, IN_CHAT: 1, BEFORE_PROMPT: 2 });
+const PROMPT_ROLES = Object.freeze({ SYSTEM: 0, USER: 1, ASSISTANT: 2 });
+const RENDER_SCOPES = Object.freeze({
+  ALL: 'all',
+  OVERVIEW: 'overview',
+  SUMMARY: 'summary',
+  DRAFTS: 'drafts',
+  VECTOR: 'vector',
+  ARCHIVE: 'archive',
+  SCAN: 'scan',
+  TABLES: 'tables',
+  AUTOMATION: 'automation',
+  GENERATION: 'generation',
+  PROMPTS: 'prompts',
+  INJECTION: 'injection',
+  SETTINGS: 'settings',
+});
+
+const STORY_MODES = Object.freeze({
+  AUTO: 'auto',
+  TAGGED: 'tagged',
+  MANUAL: 'manual',
+});
+
+function createNoopQuery() {
+  const stub = {
+    length: 0,
+    val() { return ''; },
+    prop() { return false; },
+    attr() { return ''; },
+    text() { return stub; },
+    html() { return stub; },
+    empty() { return stub; },
+    append() { return stub; },
+    on() { return stub; },
+    off() { return stub; },
+    find() { return stub; },
+    closest() { return stub; },
+    toggle() { return stub; },
+    toggleClass() { return stub; },
+    addClass() { return stub; },
+    removeClass() { return stub; },
+    show() { return stub; },
+    hide() { return stub; },
+    each() { return stub; },
+    get() { return []; },
+  };
+  return () => stub;
+}
+
+const clone = value => structuredClone(value);
+
+function collectMessageIdsFromArgs(args) {
+  const out = [];
+  for (const arg of args || []) {
+    if (typeof arg === 'number' && Number.isFinite(arg)) out.push(arg);
+    else if (typeof arg === 'string' && /^\d+$/.test(arg.trim())) out.push(Number(arg.trim()));
+    else if (arg && typeof arg === 'object') {
+      for (const key of ['messageId', 'message_id', 'id', 'mesid']) {
+        if (Number.isFinite(Number(arg[key]))) out.push(Number(arg[key]));
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * 剧情 App（原「剧情剪辑台 / BakemonoMemory」内核）的 ST-iPhonie 宿主适配层。
+ *
+ * 约定：
+ * - 复用 `chat_metadata.bakemonoMemory`，老聊天无损自动接管；
+ * - 全新聊天默认不激活，零额外提示词与零后台消耗，直到用户在「剧情」App 里一键启用；
+ * - 若同时启用了独立版 BakemonoMemory，自动退让为只读防冲突模式，避免双重注入。
+ */
+export function createStoryHost({ context, backend, notice, fetchImpl = globalThis.fetch?.bind(globalThis), detectConflict } = {}) {
+  const getCtx = () => (typeof context === 'function' ? context() : context) || {};
+  const getChat = () => Array.isArray(getCtx().chat) ? getCtx().chat : [];
+  const getChatMetadata = () => getCtx().chatMetadata || null;
+  const getExtensionSettings = () => (getCtx().extensionSettings ||= {});
+  const noopQuery = createNoopQuery();
+
+  const isConflicted = () => typeof detectConflict === 'function'
+    ? !!detectConflict()
+    : typeof globalThis.bakemonoMemoryRecallInterceptor === 'function';
+
+  let isBusy = false;
+  let lastStatusText = '';
+  let emitTimer = null;
+  let metadataSaveTimer = null;
+  let foregroundResumeTimer = null;
+  let foregroundResumeWhenIdle = false;
+  let disposed = false;
+
+  const emitStory = (detail = {}) => {
+    if (disposed) return;
+    backend?.emit?.('story', { ...detail, at: Date.now() });
+  };
+  const scheduleEmit = (detail = {}) => {
+    if (disposed || emitTimer) return;
+    emitTimer = setTimeout(() => {
+      emitTimer = null;
+      emitStory(detail);
+    }, 30);
+  };
+
+  const toastrAdapter = {
+    info(message) {
+      lastStatusText = String(message || '');
+      scheduleEmit({ status: lastStatusText });
+      return null;
+    },
+    success(message) {
+      lastStatusText = String(message || '');
+      scheduleEmit({ status: lastStatusText });
+      return null;
+    },
+    warning(message) {
+      lastStatusText = String(message || '');
+      notice?.(`剧情：${lastStatusText}`);
+      scheduleEmit({ status: lastStatusText });
+      return null;
+    },
+    error(message) {
+      lastStatusText = String(message || '');
+      notice?.(`剧情：${lastStatusText}`);
+      scheduleEmit({ status: lastStatusText });
+      return null;
+    },
+    clear() {},
+    remove() {},
+  };
+
+  const themeSchema = createThemeSchema({ getHash });
+  const {
+    builtInCustomThemeDefinitions,
+    normalizeCustomThemePreset,
+    sanitizeCustomTheme,
+  } = themeSchema;
+
+  const {
+    blockTypes,
+    memoryRecordStatuses,
+    areaPresetScopes,
+    tableSchemaScopes,
+    turnProcessingModes,
+    inlinePromptKeys,
+    defaultInlineSummaryPrompt,
+    defaultInlineTablePrompt,
+    legacyInjectionTemplate,
+    defaultInjectionTemplate,
+    defaultTurnSummaryPrompt,
+    defaultMissingSummaryPrompt,
+    defaultTableEditPrompt,
+    defaultScanRules,
+    defaultClassificationRules,
+    defaultPreviewLayouts,
+    defaultStageGenerationPrompt,
+    defaultEpicGenerationPrompt,
+    defaultStoryGenerationPrompt,
+    defaultGenericStoryGenerationPrompt,
+    defaultGenericStageGenerationPrompt,
+    defaultGenericEpicGenerationPrompt,
+    defaultPromptPreset,
+    defaultGenericPromptPreset,
+    defaultAutomation,
+    defaultVectorQueryRewritePrompt,
+    defaultVectorMemory,
+    defaultState,
+  } = createDefaultConfiguration({
+    memoryStrategies,
+    workflowModes,
+    stageSourceModes,
+    extensionPromptRoles: PROMPT_ROLES,
+    defaultGenerationTargets,
+    injectionKey: STORY_INJECTION_KEY,
+  });
+
+  function getChatIdentity() {
+    const ctx = getCtx();
+    let resolvedChatId = ctx?.chatId;
+    if (!resolvedChatId && typeof ctx?.getCurrentChatId === 'function') {
+      try { resolvedChatId = ctx.getCurrentChatId(); } catch { resolvedChatId = ''; }
+    }
+    resolvedChatId = resolvedChatId || ctx?.chatMetadata?.integrity;
+    const chatId = String(resolvedChatId || '').trim();
+    if (!chatId) return '';
+    const scope = ctx?.groupId !== undefined && ctx?.groupId !== null && ctx?.groupId !== ''
+      ? `group:${ctx.groupId}`
+      : `character:${ctx?.characterId ?? ctx?.character?.avatar ?? ctx?.name2 ?? 'unknown'}`;
+    return `${scope}|chat:${chatId}`;
+  }
+
+  function hasOpenChat() {
+    const ctx = getCtx();
+    return Boolean(ctx?.chatMetadata && (getChatIdentity() || getChat().length > 0));
+  }
+
+  /**
+   * 仅检查当前聊天是否已激活「剧情」（不创建或写入任何 metadata）。
+   * - 老聊天只要已有 `chat_metadata.bakemonoMemory` 且未被手动停用，即自动接管；
+   * - 新聊天没有该字段时保持未激活，零提示词/零开销。
+   */
+  function isActivated() {
+    if (isConflicted()) return false;
+    const meta = getChatMetadata();
+    if (!meta || !hasOpenChat()) return false;
+    const existing = meta[STORY_STORAGE_KEY];
+    return Boolean(existing && typeof existing === 'object' && existing.disabledByUser !== true);
+  }
+
+  function hasExistingData() {
+    const meta = getChatMetadata();
+    const existing = meta?.[STORY_STORAGE_KEY];
+    return Boolean(existing && typeof existing === 'object');
+  }
+
+  function getRecoveryStorage() {
+    let local = null;
+    try { local = globalThis.localStorage; } catch { local = null; }
+    let account = null;
+    try { account = getCtx()?.accountStorage || null; } catch { account = null; }
+    const valid = value => value && typeof value.getItem === 'function' && typeof value.setItem === 'function' && typeof value.removeItem === 'function';
+    if (!valid(local)) return valid(account) ? account : null;
+    if (!valid(account)) return local;
+    return {
+      getItem(key) {
+        try {
+          const val = local.getItem(key);
+          if (val !== null && val !== undefined) return val;
+        } catch {}
+        return account.getItem(key);
+      },
+      setItem(key, value) {
+        try {
+          local.setItem(key, value);
+          account.removeItem(key);
+        } catch (error) {
+          const isQuota = error?.name === 'QuotaExceededError' || Number(error?.code) === 22 || Number(error?.code) === 1014;
+          if (isQuota) throw error;
+          try { local.removeItem(key); } catch {}
+          account.setItem(key, value);
+        }
+      },
+      removeItem(key) {
+        try { local.removeItem(key); } finally { account.removeItem(key); }
+      },
+      keys() {
+        return Array.from({ length: local.length }, (_, i) => local.key(i));
+      },
+    };
+  }
+
+  const chatGate = createChatGate({
+    getContext: getCtx,
+    getMetadata: getChatMetadata,
+    getChat,
+  });
+  const isChatReady = () => chatGate.isReady();
+
+  async function saveChatConditional() {
+    const owner = chatGate.token();
+    if (!owner) return false;
+    const ctx = getCtx();
+    try {
+      if (typeof ctx?.saveChat === 'function') {
+        await ctx.saveChat();
+        return true;
+      }
+      if (typeof ctx?.saveMetadata === 'function') {
+        await ctx.saveMetadata();
+        return true;
+      }
+      if (typeof ctx?.saveMetadataDebounced === 'function') {
+        ctx.saveMetadataDebounced();
+        return true;
+      }
+    } catch (error) {
+      console.error('[ST-iPhonie][Story] chat save failed', error);
+      return false;
+    }
+    return true;
+  }
+
+  function saveMetadataDebounced() {
+    clearTimeout(metadataSaveTimer);
+    const owner = chatGate.token();
+    if (!owner) {
+      metadataSaveTimer = null;
+      return;
+    }
+    const ctx = getCtx();
+    if (typeof ctx?.saveMetadataDebounced === 'function') {
+      ctx.saveMetadataDebounced();
+      return;
+    }
+    metadataSaveTimer = setTimeout(() => {
+      metadataSaveTimer = null;
+      if (!chatGate.sameAs(owner)) return;
+      void saveChatConditional();
+    }, 600);
+  }
+
+  async function hideChatMessageRange(start, end, unhide) {
+    if (!chatGate.isReady() || isConflicted()) return;
+    if (Number.isNaN(Number(start))) return;
+    const chatList = getChat();
+    const last = end ?? start;
+    for (let id = Number(start); id <= Number(last); id++) {
+      const msg = chatList[id];
+      if (!msg) continue;
+      msg.is_system = !unhide;
+      if (typeof document !== 'undefined') {
+        document.querySelector(`#chat .mes[mesid="${id}"]`)?.setAttribute('is_system', String(!unhide));
+      }
+    }
+    await saveChatConditional();
+    scheduleEmit({ scope: 'archive' });
+  }
+
+  const summaryRecoveryJournal = createSummaryRecoveryJournal({
+    getStorage: getRecoveryStorage,
+    getChatId: getChatIdentity,
+  });
+
+  function saveState(options = {}) {
+    if (!chatGate.isReady() || isConflicted()) {
+      return { status: 'not-ready', revision: 0 };
+    }
+    const meta = getChatMetadata();
+    const state = meta?.[STORY_STORAGE_KEY] || null;
+    if (!state) return { status: 'not-activated', revision: 0 };
+    try { captureChronicle(state, getChat()); } catch {}
+    const recovery = summaryRecoveryJournal.stage(state, getChat(), { messageIds: options.recoveryMessageIds || [] });
+    persistChatState(state, {
+      prepare: current => slimVectorMemoryForSave(current?.vectorMemory, defaultVectorMemory),
+      save: saveMetadataDebounced,
+    });
+    scheduleEmit({ scope: 'state' });
+    return recovery;
+  }
+
+  function saveGlobalSettings() {
+    persistGlobalSettings(() => getCtx()?.saveSettingsDebounced?.());
+  }
+
+  function setBusy(value) {
+    isBusy = !!value;
+    scheduleEmit({ busy: isBusy });
+    if (!isBusy && foregroundResumeWhenIdle) {
+      foregroundResumeWhenIdle = false;
+      scheduleForegroundResume('任务结束');
+    }
+  }
+
+  function renderWorkbenchScope(scope, message) {
+    if (message) lastStatusText = String(message);
+    scheduleEmit({ scope: scope || RENDER_SCOPES.ALL, status: lastStatusText });
+    return true;
+  }
+
+  function setExtensionPromptBridge(key, value, position, depth, scan, role) {
+    if (isConflicted()) return;
+    const ctx = getCtx();
+    if (typeof ctx?.setExtensionPrompt !== 'function') return;
+    ctx.setExtensionPrompt(key, value, position, depth, scan, role);
+  }
+
+  function clearAllStoryPrompts() {
+    if (isConflicted()) return;
+    const ctx = getCtx();
+    if (typeof ctx?.setExtensionPrompt !== 'function') return;
+    const keys = new Set([
+      STORY_INJECTION_KEY,
+      `${STORY_INJECTION_KEY}_facts`,
+      `${STORY_INJECTION_KEY}_rp`,
+      inlinePromptKeys.summary,
+      inlinePromptKeys.table,
+    ]);
+    for (const existing of Object.keys(ctx.extensionPrompts || {})) {
+      if (existing.startsWith(STORY_INJECTION_KEY)) keys.add(existing);
+    }
+    for (const key of keys) {
+      ctx.setExtensionPrompt(key, '', PROMPT_TYPES.NONE, 0, false, PROMPT_ROLES.SYSTEM);
+    }
+  }
+
+  // Always read the live extensionSettings object through a proxy so tests or tavern resets stay in sync.
+  const extensionSettingsProxy = new Proxy({}, {
+    get(_t, prop) { return getExtensionSettings()[prop]; },
+    set(_t, prop, value) { getExtensionSettings()[prop] = value; return true; },
+    has(_t, prop) { return prop in getExtensionSettings(); },
+    ownKeys() { return Reflect.ownKeys(getExtensionSettings()); },
+    getOwnPropertyDescriptor(_t, prop) { return Object.getOwnPropertyDescriptor(getExtensionSettings(), prop); },
+  });
+
+  const globalSettingsService = createGlobalSettingsService({
+    extensionSettings: extensionSettingsProxy,
+    storageKey: STORY_STORAGE_KEY,
+    sanitizeCustomTheme,
+    normalizeCustomThemePreset,
+    builtInCustomThemeDefinitions,
+    defaultPromptPreset,
+    defaultGenericPromptPreset,
+    migrateBuiltInInjectionDefaults,
+    legacyInjectionTemplate,
+    defaultInjectionTemplate,
+    defaultStoryGenerationPrompt,
+    defaultMissingSummaryPrompt,
+    migratePromptPresetTimelines,
+    defaultStageGenerationPrompt,
+    defaultEpicGenerationPrompt,
+    migrateStagePromptTimeSpan,
+    migrateEpicPromptTimeSpan,
+    defaultGenericStoryGenerationPrompt,
+    defaultGenericStageGenerationPrompt,
+    defaultGenericEpicGenerationPrompt,
+    createSharedVectorConfig,
+    createSharedInlineGenerationConfig,
+    areaPresetScopes,
+    tableSchemaScopes,
+    defaultTableEditPrompt,
+    defaultInlineSummaryPrompt,
+    defaultInlineTablePrompt,
+  });
+  const { ensureGlobalSettings } = globalSettingsService;
+
+  const presetRegistry = createPresetRegistry({
+    ensureGlobalSettings,
+    extensionSettings: extensionSettingsProxy,
+    storageKey: STORY_STORAGE_KEY,
+    saveGlobalSettings,
+    defaultPromptPreset,
+    defaultGenericPromptPreset,
+    defaultTableEditPrompt,
+    defaultInlineSummaryPrompt,
+    defaultInlineTablePrompt,
+    getHash,
+    readActiveConfig,
+    createSharedVectorConfig,
+    createSharedInlineGenerationConfig,
+    sharedConfigVersion,
+    markActiveConfigApplied,
+    shouldSyncActiveConfig,
+    applyPromptPresetToState: () => {},
+    saveState,
+  });
+  const {
+    applyGlobalActiveConfigToState,
+    getActiveGlobalConfig,
+    setActiveGlobalConfig,
+    syncGlobalActiveConfigToState,
+  } = presetRegistry;
+
+  const chatStateService = createChatStateService({
+    defaultState,
+    isChatReady,
+    getChatMetadata,
+    storageKey: STORY_STORAGE_KEY,
+    extensionSettings: extensionSettingsProxy,
+    getContext: getCtx,
+    getFallbackChat: getChat,
+    applyGlobalActiveConfigToState,
+    fillMissingDefaults,
+    migrateBuiltInInjectionDefaults,
+    legacyInjectionTemplate,
+    defaultInjectionTemplate,
+    migrateGenerationPrompts,
+    defaultStoryGenerationPrompt,
+    defaultGenericStoryGenerationPrompt,
+    defaultMissingSummaryPrompt,
+    defaultStageGenerationPrompt,
+    defaultGenericStageGenerationPrompt,
+    defaultEpicGenerationPrompt,
+    defaultGenericEpicGenerationPrompt,
+    migrateBuiltInStructuredPrompt,
+    migrateStagePromptTimeSpan,
+    migrateEpicPromptTimeSpan,
+    normalizeArrayFields,
+    getSummaryLevel,
+    blockTypes,
+    sortSummariesBySource,
+    normalizeInjectionMemoryBody,
+    renderInjectionContent: (...args) => injectionService.renderInjectionContent(...args),
+    saveState,
+    getFiniteMessageIds,
+    ensureObjectField,
+    normalizeWorkflowState,
+    defaultAutomation,
+    defaultGenerationTargets,
+    migrateTurnSummaryPrompt,
+    defaultTurnSummaryPrompt,
+    tableSchemaScopes,
+    ensureGlobalSettings,
+    migrateInlineSummaryPrompt,
+    defaultInlineSummaryPrompt,
+    defaultVectorMemory,
+    migrateVectorQueryRewritePrompt,
+    unique,
+    getActiveCoveredStageHashes: (...args) => summaryMemoryModel.getActiveCoveredStageHashes(...args),
+    getInjectionMemoryParts: (...args) => injectionService.getInjectionMemoryParts(...args),
+    installCompactStateSerializer,
+  });
+  const { ensureState, maxStoredScanPreviewItems } = chatStateService;
+
+  const getKindLabel = kind => getSummaryKindLabel(kind, blockTypes);
+
+  const contentBlockService = createContentBlockService({
+    documentRef: typeof document !== 'undefined' ? document : null,
+    getState: ensureState,
+    parseList,
+    stripConfiguredTags,
+    extractConfiguredTagBlocks,
+    parseTagRule,
+    matchesAnyKeyword,
+    blockTypes,
+    workflowModes,
+    stageSourceModes,
+    getBlockSortKey,
+  });
+  const {
+    classifyBlock,
+    extractConfiguredSegments,
+    getBlockPlainText,
+    getBlocksByType,
+    getBlockTitle,
+    getMessageVariantKey,
+    getSegmentSourceKind,
+    mergeBlocks,
+    shouldPersistScannedBlock,
+    stripHtml,
+    toPlainPreview,
+  } = contentBlockService;
+
+  const configurationService = createConfigurationService({
+    query: noopQuery,
+    getState: ensureState,
+    defaultScanRules,
+    defaultClassificationRules,
+    defaultPreviewLayouts,
+    defaultAutomation,
+    defaultStoryGenerationPrompt,
+    defaultMissingSummaryPrompt,
+    defaultStageGenerationPrompt,
+    defaultEpicGenerationPrompt,
+    defaultTurnSummaryPrompt,
+    defaultTableEditPrompt,
+    defaultInlineSummaryPrompt,
+    defaultInlineTablePrompt,
+    defaultInjectionTemplate,
+    defaultGenerationTargets,
+    defaultVectorMemory,
+    defaultState,
+    turnProcessingModes,
+    tableSchemaScopes,
+    extensionPromptRoles: PROMPT_ROLES,
+    memoryStrategies,
+    workflowModes,
+    stageSourceModes,
+    makePresetId: presetRegistry.makePresetId,
+    getStageSourceMode: (...args) => summarySelectors.getStageSourceMode(...args),
+    createSharedInlineGenerationConfig,
+    createSharedVectorConfig,
+    getActiveGlobalConfig,
+    setActiveGlobalConfig,
+    markActiveConfigApplied,
+    saveState,
+    ensureGlobalSettings,
+    extensionSettings: extensionSettingsProxy,
+    storageKey: STORY_STORAGE_KEY,
+    getContext: getCtx,
+    shouldBootstrapSharedConfig,
+    isStateConfigNewerThanActive,
+  });
+  const {
+    bootstrapSharedConfigurationFromCurrentChat,
+    getConfigPayloadFromState,
+    persistSharedConfigurationFromState,
+    recoverNewerSharedConfigurationFromState,
+  } = configurationService;
+
+  const scanController = createScanController({
+    getState: ensureState,
+    getContext: getCtx,
+    getFallbackChat: getChat,
+    extractConfiguredSegments,
+    getSegmentSourceKind,
+    getMessageVariantKey,
+    getHash,
+    classifyBlock,
+    getBlockTitle,
+    shouldPersistScannedBlock,
+    toPlainPreview,
+    mergeBlocks,
+    unique,
+    maxStoredScanPreviewItems,
+    saveState,
+    syncInjection: (...args) => injectionService.syncInjection(...args),
+    renderWorkbenchScope,
+    workbenchRenderScopes: RENDER_SCOPES,
+    query: noopQuery,
+    persistSharedConfigurationFromState,
+    confirmDanger: async () => true,
+    defaultScanRules,
+    defaultClassificationRules,
+    defaultPreviewLayouts,
+  });
+  const { scanBakemonoBlocks } = scanController;
+
+  const summarySources = createSummarySourceService({
+    getState: ensureState,
+    getChat,
+    getChatIdentity,
+  });
+
+  const summaryMemoryModel = createSummaryMemoryModel({
+    blockTypes,
+    memoryStrategies,
+    memoryRecordStatuses,
+    dedupeByHash,
+    getSummarySortKey,
+    getSummaryLevel,
+    getFiniteMessageIds,
+    unique,
+    getBlockTitle,
+    formatSourceRange,
+    getBlockSortKey,
+    getKindLabel,
+    getDefaultDraftTitle: (...args) => summaryDraftService.getDefaultDraftTitle(...args),
+    getSourceStart,
+  });
+  const {
+    getActiveCoveredStageHashes,
+    getActiveEpicMemoryBlocks,
+    getStageMemoryBlocks,
+    summaryToBlock,
+  } = summaryMemoryModel;
+
+  const summarySelectors = createSummarySelectors({
+    getState: ensureState,
+    getChat,
+    getBlocksByType,
+    blockTypes,
+    stageSourceModes,
+    workflowModes,
+    defaultAutomation,
+    dedupeByHash,
+    summaryToBlock,
+    getSortedTargetBlocks,
+  });
+  const {
+    getAutoStageTargets,
+    getStageSourceMode,
+    getStageMaterialOverview,
+    getStoryBlocks,
+    getStoryMaterialBlocks,
+    getUnsummarizedMultiSummaryBlocks,
+    getUnsummarizedStageBlocks,
+    getUnsummarizedStoryBlocks,
+  } = summarySelectors;
+
+  const sendTrim = createSendTrim({
+    ensureState,
+    getChat,
+    resolveSummaryGraph,
+    summarySourceFloors,
+    blockTypes,
+    parseList,
+    stripConfiguredTags,
+    extractConfiguredTagBlocks,
+  });
+
+  const requestCounts = createRequestCounts();
+
+  function hostContextTokens() {
+    const ctx = getCtx();
+    for (const name of ['getMaxContextTokens', 'getMaxContextSize']) {
+      try {
+        const value = typeof ctx?.[name] === 'function' ? Number(ctx[name]()) : 0;
+        if (value > 0) return value;
+      } catch {}
+    }
+    const maxCtx = Number(ctx?.maxContext || ctx?.chatCompletionSettings?.openai_max_context || 0);
+    return maxCtx > 0 ? maxCtx : 0;
+  }
+
+  function summaryMaterialChars() {
+    return summaryMaterialBudget(ensureState().automation?.apiProvider === 'custom' ? 0 : hostContextTokens());
+  }
+
+  // Bridge to ST-iPhonie's unified text engine (supports tavern main, custom direct, /proxy/, and Tavern Connection Profile, with full Logs & Ledger!).
+  async function generateViaPhone({ prompt, systemPrompt, signal }) {
+    const ctx = getCtx();
+    if (backend?.generateText) {
+      const messages = systemPrompt
+        ? [{ role: 'system', content: String(systemPrompt) }, { role: 'user', content: String(prompt || '') }]
+        : String(prompt || '');
+      return await backend.generateText(ctx, {
+        use: 'story',
+        prompt: messages,
+        plainText: true,
+        responseLength: 4000,
+        signal,
+      });
+    }
+    if (typeof ctx?.generateRaw === 'function') {
+      return await ctx.generateRaw({ prompt, systemPrompt });
+    }
+    throw new Error('当前环境没有可用的文字模型接口');
+  }
+
+  const generationClient = createGenerationClient({
+    recordRequest: requestCounts.record,
+    formatApiFailure,
+    ensureState,
+    generateRaw: generateViaPhone,
+    normalizeCustomApiBaseUrl,
+    getCustomChatCompletionsUrl,
+    defaultAutomation,
+    fetchImpl,
+    getTavernHeaders: () => getCtx()?.getRequestHeaders?.() || {},
+    readCustomApiFieldsFromUi: () => {},
+    toastr: toastrAdapter,
+    getCustomModelsUrl,
+    extractCustomModelIds,
+    renderCustomModelOptions: () => {},
+  });
+  const { callGenerationModel } = generationClient;
+
+  const phoneEmbedBridge = {
+    isReady: () => Boolean(backend?.embedReady?.()),
+    spaceKey: () => {
+      const cfg = backend?.settings?.embed || {};
+      return `${cfg.url || ''}|${cfg.model || ''}`;
+    },
+    embed: async texts => {
+      if (!backend?.embed) throw new Error('小手机向量模型未就绪');
+      return await backend.embed(texts);
+    },
+  };
+
+  const hasBrowserOrigin = typeof globalThis.location?.origin === 'string' && /^https?:\/\//i.test(globalThis.location.origin);
+  const vectorSidecar = hasBrowserOrigin ? createVectorSidecar({
+    getHeaders: () => getCtx()?.getRequestHeaders?.() || {},
+    getChatKey: getChatIdentity,
+    getHash,
+    fetchImpl,
+    warn: (...args) => console.warn(...args),
+  }) : null;
+
+  const vectorMemoryService = createVectorMemoryService({
+    recordRequest: requestCounts.record,
+    getSkippedFloorIds: () => sendTrim.skippedIds(),
+    getFactsHints: (state, text, options) => factsRecallHints(factsController.facts(state), text, options),
+    getSceneEntities: state => {
+      const frame = deriveSceneFrame({
+        chat: getChat(),
+        facts: factsController.facts(state),
+        userName: String(getCtx()?.name1 || '').trim(),
+        lookbackFloors: 6,
+      });
+      return [...(frame.presentNames || []), ...(frame.location ? [frame.location] : [])];
+    },
+    getStageMemoryBlocks,
+    vectorSidecar,
+    phoneEmbed: phoneEmbedBridge,
+    formatApiFailure,
+    defaultVectorMemory,
+    getState: ensureState,
+    normalizeLineEndings,
+    stripHtml,
+    parseList,
+    extractConfiguredTagBlocks,
+    stripConfiguredTags,
+    unique,
+    getContext: getCtx,
+    getFallbackChat: getChat,
+    toPlainPreview,
+    normalizeCustomApiBaseUrl,
+    getCustomChatCompletionsUrl,
+    extractChatCompletionText,
+    rewriteWithTavern: generateViaPhone,
+    parseVectorQueryRewritePayload,
+    getClippedVectorText,
+    computeHybridRerankScore,
+    getMessageVariantKey,
+    getHash,
+    getActiveCoveredStageHashes,
+    memoryStrategies,
+    getActiveEpicMemoryBlocks,
+    getFiniteMessageIds,
+    getSourceStart,
+    getSourceEnd,
+    getBlockTitle,
+    getKindLabel,
+    getBlockPlainText,
+    blockTypes,
+    saveState,
+    compactEmbedding,
+    createLocalEmbedding,
+    getCustomEmbeddingsUrl,
+    getCustomRerankUrl,
+    readVectorMemoryFieldsFromUi: () => {},
+    syncInjection: (...args) => injectionService.syncInjection(...args),
+    renderWorkbenchScope,
+    workbenchRenderScopes: RENDER_SCOPES,
+    toastr: toastrAdapter,
+    cosineSimilarity,
+    countKeywordHits,
+    selectHybridCandidates,
+    fetchImpl,
+  });
+  const {
+    buildVectorMemoryIndex,
+    getVectorQueryText,
+    getVectorSourceSignature,
+    markVectorIndexDirty,
+    renderVectorMemorySection,
+    retrieveVectorMemoryHits,
+    cancelVectorRecall,
+    clearVectorRecall,
+    scheduleVectorAutoIndex,
+  } = vectorMemoryService;
+
+  const archiveController = createArchiveController({
+    query: noopQuery,
+    getSendTrimSummary: (sources, state) => sendTrim.summary(sources, state),
+    getSkippedFloorIds: state => sendTrim.skippedIds(state),
+    getChat,
+    getContext: getCtx,
+    scanBakemonoBlocks,
+    ensureState,
+    blockTypes,
+    getFiniteMessageIds,
+    unique,
+    renderWorkbenchScope,
+    workbenchRenderScopes: RENDER_SCOPES,
+    toastr: toastrAdapter,
+    confirmDanger: async () => true,
+    hideChatMessageRange,
+    saveChatConditional,
+    saveState,
+    defaultState,
+    memoryStrategies,
+    confirm: async () => true,
+    logError: (...args) => console.error(...args),
+  });
+  const {
+    getActualHiddenMessageIds,
+    getAutoHideRecentPlan,
+    getSummaryCoveredMessageIds,
+    hideBeforeRecentMessages,
+    hideCoveredMessages,
+    parseMessageRangeInput,
+    restoreAutoHiddenMessages,
+    restoreHiddenMessages,
+    scheduleAutoHideRecent,
+    setMessageRangeHidden,
+  } = archiveController;
+
+  const injectionService = createInjectionService({
+    getChat,
+    ensureState,
+    getActiveEpicMemoryBlocks,
+    getMultiSummaryLabel,
+    getActiveCoveredStageHashes,
+    getStageMemoryBlocks,
+    memoryStrategies,
+    renderVectorMemorySection,
+    isRecallReady: (...args) => vectorMemoryService.isRecallReady(...args),
+    getSkippedFloorIds: state => sendTrim.skippedIds(state),
+    getUserName: () => String(getCtx()?.name1 || '').trim(),
+    renderFactsSection: (state, recentParts) => {
+      const enriched = recentParts && typeof recentParts === 'object'
+        ? {
+            ...recentParts,
+            unconsolidated: recentParts.unconsolidated ?? factsController.unconsolidatedSummaries(state, {
+              coveredHashes: recentParts.coveredHashes,
+              genericInjected: recentParts.genericInjected,
+            }),
+          }
+        : recentParts;
+      const result = renderFactsSection(factsController.facts(state), enriched, { budgetChars: factsController.injectionBudget(state).chars });
+      if (result?.plan && Number.isInteger(recentParts?.factsDepth)) result.plan.depth = recentParts.factsDepth;
+      factsController.noteInjection(state, result);
+      return result;
+    },
+    setExtensionPrompt: setExtensionPromptBridge,
+    injectionKey: STORY_INJECTION_KEY,
+    extensionPromptTypes: PROMPT_TYPES,
+    extensionPromptRoles: PROMPT_ROLES,
+    defaultState,
+    defaultInlineSummaryPrompt,
+    defaultInlineTablePrompt,
+    inlinePromptKeys,
+    defaultInjectionTemplate,
+    renderInjectionTemplate,
+  });
+  const {
+    getInjectionMemoryParts,
+    renderInjectionContent,
+    getStageOnDemandStatus,
+    renderInlinePrompt,
+    syncInjection,
+    syncInlineGenerationPrompts,
+    updateInjectionFromSummaries,
+  } = injectionService;
+
+  const overviewTokenManifest = createOverviewTokenManifest({
+    describeRequests: requestCounts.describe,
+    query: noopQuery,
+    getSendTrimSummary: (sources, state) => sendTrim.summary(sources, state),
+    getState: ensureState,
+    getHash,
+    countTokens: async value => {
+      const ctx = getCtx();
+      if (typeof ctx?.getTokenCountAsync === 'function') return await ctx.getTokenCountAsync(value, 0);
+      return roughTokens(value);
+    },
+    getInjectionMemoryParts,
+    renderInjectionContent,
+    renderInlinePrompt,
+    defaultInjectionTemplate,
+    defaultInlineSummaryPrompt,
+    defaultInlineTablePrompt,
+    getLastPromptUsage: async () => null,
+    getActiveTab: () => 'overview',
+    logWarning: (...args) => console.warn(...args),
+  });
+
+  const workflowOverviewModel = createWorkflowOverviewModel({
+    getState: ensureState,
+    getChat,
+    getContext: getCtx,
+    buildFloorMemoryIndex,
+    createMemoryOrchestrationPlan,
+    memoryStrategies,
+    workflowModes,
+    stageSourceModes,
+    getStageSourceMode,
+    getUnsummarizedStoryBlocks,
+    getIsBusy: () => isBusy,
+    isTaskQueueRunning: () => summaryTaskQueue.isRunning(),
+    logWarning: (...args) => console.warn(...args),
+  });
+  const {
+    getCurrentFloorMemoryIndex,
+    getMemoryOrchestrationPlan,
+    getOverviewHealth,
+    getOverviewRecommendation,
+    getWorkflowStatusText,
+  } = workflowOverviewModel;
+
+  const summaryGenerationController = createSummaryGenerationController({
+    getMaterialBudget: summaryMaterialChars,
+    getStageMaterialOverview,
+    summarySources,
+    getIsBusy: () => isBusy,
+    scanBlocks: options => scanBakemonoBlocks(options),
+    getState: ensureState,
+    getUnsummarizedStoryBlocks,
+    getAutoStageTargets,
+    getUnsummarizedStageBlocks,
+    getUnsummarizedMultiSummaryBlocks,
+    getStoryMaterialBlocks,
+    readGenerationTargetSettings: () => {},
+    promptGenerationTargetSelection: async (_kind, _count, _extra) => ensureState().generationTargets?.[_kind] || defaultGenerationTargets.stage,
+    selectGenerationTargets,
+    partitionGenerationTargets,
+    findTargetContinuityGaps,
+    getFloorMemoryIndex: state => workflowOverviewModel.getCurrentFloorMemoryIndex(state),
+    confirmGenerationTargets: async () => true,
+    getTargetSelectionLabel: (kind, config) => config?.mode === 'all' ? '全部未整理' : `按配置(${kind})`,
+    getStageSourceMode,
+    renderGenerationPrompt,
+    defaultStoryGenerationPrompt,
+    getSourceMessageIdsFromBlocks,
+    enqueueSummaryTask: (...args) => summaryTaskQueue.enqueueSummaryTask(...args),
+    processTaskQueue: (...args) => summaryTaskQueue.processTaskQueue(...args),
+    blockTypes,
+    defaultGenerationTargets,
+    getSourceStart,
+    getSourceEnd,
+    formatSourceRange,
+    getNextMultiSummaryLevel,
+    getMultiSummaryLabel,
+    unique,
+    renderWorkbenchScope,
+    workbenchRenderScopes: RENDER_SCOPES,
+    toastr: toastrAdapter,
+    confirmDanger: async () => true,
+    confirm: async () => true,
+  });
+  const {
+    buildEpicSystemPrompt,
+    buildStageSystemPrompt,
+    buildStoryUserPrompt,
+    generateEpicBatchTasks,
+    generateEpicDraft,
+    generateStageBatchTasks,
+    generateStageDraft,
+  } = summaryGenerationController;
+
+  const summaryBackfillController = createSummaryBackfillController({
+    summarySources,
+    query: noopQuery,
+    getIsBusy: () => isBusy,
+    getState: ensureState,
+    getContext: getCtx,
+    getFallbackChat: getChat,
+    parseList,
+    stripConfiguredTags,
+    extractConfiguredTagBlocks,
+    stripPostProcessNoise,
+    unique,
+    getHash,
+    getMessageVariantKey,
+    getFiniteMessageIds,
+    formatSourceRange,
+    getSourceStart,
+    getSourceEnd,
+    blockTypes,
+    defaultAutomation,
+    defaultMissingSummaryPrompt,
+    buildStoryUserPrompt,
+    buildStageSystemPrompt,
+    buildTurnReferenceSystemPrompt: (...args) => turnProcessingController.buildTurnReferenceSystemPrompt(...args),
+    createDraft: (...args) => summaryDraftService.createDraft(...args),
+    enqueueSummaryTask: (...args) => summaryTaskQueue.enqueueSummaryTask(...args),
+    parseMessageRangeInput,
+    saveState,
+    renderWorkbenchScope,
+    workbenchRenderScopes: RENDER_SCOPES,
+    toastr: toastrAdapter,
+    confirmDanger: async () => true,
+    confirm: async () => true,
+  });
+  const {
+    createMissingSummaryDraftFromBatchItem,
+    generateBackfillQueue,
+    generateMissingSummaryQueue,
+    messageHasConfiguredSummary,
+  } = summaryBackfillController;
+
+  const runDirectGeneration = async ({ task }) => {
+    setBusy(true);
+    try { return await task(); } finally { setBusy(false); }
+  };
+
+  const summaryDraftService = createSummaryDraftService({
+    summarySources,
+    getChat,
+    ensureState,
+    getHash,
+    getBlockTitle,
+    blockTypes,
+    messageHasConfiguredSummary,
+    toastr: toastrAdapter,
+    saveChatConditional,
+    scanBakemonoBlocks,
+    updateInjectionFromSummaries,
+    saveState,
+    renderWorkbenchScope,
+    workbenchRenderScopes: RENDER_SCOPES,
+    confirmDanger: async () => true,
+    getSummaryTaskQueue: () => summaryTaskQueue,
+    setBusy,
+    processTaskQueue: (...args) => summaryTaskQueue.processTaskQueue(...args),
+    getSourceStart,
+    getSourceEnd,
+    getSummaryLevel,
+    sortSummariesBySource,
+    unique,
+    mergeBlocks,
+    getKindLabel,
+    runGeneration: runDirectGeneration,
+    callGenerationModel,
+    buildEpicSystemPrompt,
+    buildStageSystemPrompt,
+    persistSharedConfigurationFromState,
+    getFiniteMessageIds,
+    formatSourceRange,
+    hideChatMessageRange,
+    markVectorIndexDirty,
+    parseList,
+    extractConfiguredSegments,
+    removeExactTextBlock,
+    confirm: async () => true,
+    onSummaryCommitted: summary => factsController.onSummaryCommitted(summary),
+    applyFactsDraft: (draftId, options) => factsController.applyDraft(draftId, options),
+  });
+  const {
+    commitAllMissingSummaryDrafts,
+    commitDraft,
+    commitMissingSummaryDraft,
+    createDraft,
+    deleteSavedSummary,
+    discardDraft,
+    findSavedSummaryByHash,
+    markAffectedAutoSummaryTransactions,
+    normalizeGeneratedBakemono,
+    recordAutoSummaryTransaction,
+    regenerateDraft,
+    removeMissingSummaryDraftsAndTasks,
+    rollbackAutoSummaryTransaction,
+    saveEditedSummary,
+    undoLastCommit,
+  } = summaryDraftService;
+
+  const turnProcessingController = createTurnProcessingController({
+    summarySources,
+    getContext: getCtx,
+    getChat,
+    getChatMetadata,
+    ensureState,
+    getHash,
+    blockTypes,
+    stripPostProcessNoise,
+    extractAllTaggedBlocks,
+    normalizeGeneratedBakemono,
+    createDraft,
+    defaultInlineSummaryPrompt,
+    commitDraft,
+    saveState,
+    formatSourceRange,
+    toastr: toastrAdapter,
+    stripTableEditTags,
+    updateInjectionFromSummaries,
+    saveChatConditional,
+    scheduleRenderAll: () => scheduleEmit({ scope: RENDER_SCOPES.ALL }),
+    syncInjection,
+    renderWorkbenchScope,
+    workbenchRenderScopes: RENDER_SCOPES,
+    getSourceMessageIdsFromBlocks,
+    renderGenerationPrompt,
+    defaultTurnSummaryPrompt,
+    getSourceStart,
+    stripHtml,
+    stripConfiguredTags,
+    filterTextByConfiguredTags,
+    parseList,
+    turnProcessingModes,
+    runGeneration: runDirectGeneration,
+    callGenerationModel,
+    extractTaggedContent,
+  });
+  const {
+    captureInlineGenerationFromLatestMessage,
+    findLatestAssistantTurn,
+    processLatestTurnSummary,
+    scheduleInlineGenerationCapture,
+  } = turnProcessingController;
+
+  const factsController = createFactsController({
+    getState: ensureState,
+    getContextTokens: hostContextTokens,
+    getUserName: () => String(getCtx()?.name1 || '').trim(),
+    getChat,
+    isChatReady,
+    summaryStatus: (state, item) => getSummaryStatus(state, item),
+    saveState,
+    enqueueSummaryTask: (...args) => summaryTaskQueue.enqueueSummaryTask(...args),
+    blockTypes,
+    getBlockPlainText,
+    toastr: toastrAdapter,
+    renderWorkbenchScope,
+    workbenchRenderScopes: RENDER_SCOPES,
+    syncInjection: () => syncInjection(),
+    confirm: async () => true,
+    persistSharedConfigurationFromState,
+    createDraft,
+    getLegacy: state => {
+      let projection = null;
+      try { projection = Array.isArray(state.rpCore?.facts) ? replayLedger(state.rpCore, applyDomainFact).projection : null; } catch { projection = null; }
+      return {
+        projection,
+        information: projection ? currentInformation(state.rpCore, {}) : [],
+        tables: state.tableDatabase?.tables || [],
+      };
+    },
+  });
+
+  const summaryTaskQueue = createSummaryTaskQueue({
+    explainFailure: (error, task) => explainContextOverflow(error?.message || String(error), task?.kind),
+    summarySources,
+    rebuildMissingTask: task => summaryBackfillController.rebuildMissingTask(task),
+    getTaskSourceSignature: task => task.kind === blockTypes.FACTS
+      ? factsController.sourceSignature(task)
+      : JSON.stringify((task.sourceMessageIds || []).map(id => [id, getChat()[id] ? getMessageVariantKey(getChat()[id]) : null, getHash(getChat()[id]?.mes || '')])),
+    getState: ensureState,
+    getHash,
+    getKindLabel,
+    saveState,
+    renderWorkbenchScope,
+    renderTaskQueueProgress: text => {
+      if (text) lastStatusText = String(text);
+      scheduleEmit({ scope: RENDER_SCOPES.DRAFTS, status: lastStatusText });
+    },
+    workbenchRenderScopes: RENDER_SCOPES,
+    getIsBusy: () => isBusy,
+    setBusy,
+    toastr: toastrAdapter,
+    callGenerationModel,
+    parseMissingSummaryBatchResult,
+    normalizeGeneratedBakemono,
+    createMissingSummaryDraftFromBatchItem,
+    createDraft,
+    commitDraft,
+    blockTypes,
+    defaultAutomation,
+    hideCoveredMessages,
+    recordAutoSummaryTransaction,
+    switchWorkbenchTab: () => true,
+    confirmDanger: async () => true,
+    historyState: { page: 1 },
+    resultHandlers: { [blockTypes.FACTS]: (...args) => factsController.handleTaskResult(...args) },
+  });
+
+  const memoryOrchestrator = createMemoryOrchestrator({
+    getUnsummarizedStageBlocks,
+    generateEpicDraft,
+    getSortedTargetBlocks,
+    getMaterialBudget: summaryMaterialChars,
+    noteFactsActivity: () => factsController.noteActivity(),
+    resumeFacts: () => factsController.resume(),
+    consolidateFacts: () => factsController.maybeRun({ trigger: 'auto' }),
+    isChatReady,
+    ensureState,
+    isBusy: () => isBusy,
+    scanBakemonoBlocks,
+    getUnsummarizedStoryBlocks,
+    getStageSourceMode,
+    getHash,
+    saveState,
+    defaultAutomation,
+    toastr: toastrAdapter,
+    renderWorkbenchScope,
+    workbenchRenderScopes: RENDER_SCOPES,
+    generateStageDraft,
+    turnProcessingModes,
+    processLatestTurnSummary,
+    getCurrentFloorMemoryIndex,
+    getMemoryOrchestrationPlan,
+    captureInlineGenerationFromLatestMessage,
+    scheduleInlineGenerationCapture,
+    scheduleAutoHideRecent,
+    markVectorIndexDirty,
+    scheduleVectorAutoIndex,
+    syncInjection,
+    scheduleRenderAll: () => scheduleEmit({ scope: RENDER_SCOPES.ALL }),
+    shouldRunTurnProcessing,
+  });
+  const { runMemoryOrchestrator } = memoryOrchestrator;
+
+  const vectorAutoRecall = createVectorAutoRecall({
+    getState: ensureState,
+    retrieve: retrieveVectorMemoryHits,
+    clear: clearVectorRecall,
+    cancelRecall: cancelVectorRecall,
+    syncInjection,
+    saveState,
+    refresh: () => scheduleEmit({ scope: RENDER_SCOPES.VECTOR }),
+  });
+
+  function detectMode(state) {
+    if (!state) return STORY_MODES.AUTO;
+    if (state.workflowMode === workflowModes.BAKEMONO || state.memoryStrategy === memoryStrategies.BAKEMONO) {
+      return STORY_MODES.TAGGED;
+    }
+    if (!state.turnSummary?.enabled && !state.inlineGeneration?.summaryEnabled && !state.automation?.autoSummary && !state.facts?.settings?.auto) {
+      return STORY_MODES.MANUAL;
+    }
+    return STORY_MODES.AUTO;
+  }
+
+  function applyModeToState(state, mode) {
+    if (mode === STORY_MODES.TAGGED) {
+      state.workflowMode = workflowModes.BAKEMONO;
+      state.memoryStrategy = memoryStrategies.BAKEMONO;
+      state.turnSummary = { ...state.turnSummary, enabled: false };
+      state.inlineGeneration = { ...state.inlineGeneration, summaryEnabled: false, tableEnabled: false };
+      state.automation = { ...state.automation, autoSummary: true };
+      state.injection = { ...state.injection, enabled: true };
+      state.sendTrim = { ...state.sendTrim, skipCovered: true, stripBlocks: true };
+      factsController.facts(state).settings.enabled = true;
+      factsController.facts(state).settings.auto = true;
+    } else if (mode === STORY_MODES.MANUAL) {
+      state.workflowMode = workflowModes.GENERIC;
+      state.memoryStrategy = memoryStrategies.GENERIC;
+      state.turnSummary = { ...state.turnSummary, enabled: false };
+      state.inlineGeneration = { ...state.inlineGeneration, summaryEnabled: false, tableEnabled: false };
+      state.automation = { ...state.automation, autoSummary: false, autoCommit: false };
+      state.injection = { ...state.injection, enabled: true };
+      factsController.facts(state).settings.enabled = true;
+      factsController.facts(state).settings.auto = false;
+      factsController.facts(state).settings.deepAuto = false;
+    } else {
+      state.workflowMode = workflowModes.GENERIC;
+      state.memoryStrategy = memoryStrategies.GENERIC;
+      state.turnSummary = { ...state.turnSummary, enabled: true, mode: turnProcessingModes.STANDALONE };
+      state.inlineGeneration = { ...state.inlineGeneration, summaryEnabled: false, tableEnabled: false };
+      state.automation = { ...state.automation, autoSummary: true, autoCommit: true };
+      state.injection = { ...state.injection, enabled: true };
+      state.sendTrim = { ...state.sendTrim, skipCovered: true, stripBlocks: true };
+      const f = factsController.facts(state);
+      f.settings.enabled = true;
+      f.settings.auto = true;
+      f.settings.deepAuto = true;
+      if (phoneEmbedBridge.isReady() && state.vectorMemory?.embeddingProvider === 'local') {
+        state.vectorMemory.embeddingProvider = 'phone';
+      }
+    }
+  }
+
+  function reconcileRecovery(state) {
+    if (!chatGate.isReady()) return { status: 'not-ready' };
+    const recovery = summaryRecoveryJournal.reconcile(state, getChat());
+    summaryTaskQueue.recoverInterruptedTasks(state);
+    if (['recovered', 'revision-only'].includes(recovery.status)) {
+      scanBakemonoBlocks({ persist: false, render: false });
+      updateInjectionFromSummaries();
+      saveState();
+      void saveChatConditional();
+    }
+    return recovery;
+  }
+
+  function scheduleForegroundResume(reason = '返回前台') {
+    clearTimeout(foregroundResumeTimer);
+    foregroundResumeTimer = setTimeout(async () => {
+      foregroundResumeTimer = null;
+      if (disposed || isConflicted() || !isActivated() || !chatGate.isReady()) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (isBusy) {
+        foregroundResumeWhenIdle = true;
+        return;
+      }
+      try {
+        const state = ensureState();
+        reconcileRecovery(state);
+        recoverNewerSharedConfigurationFromState(state);
+        syncGlobalActiveConfigToState(state);
+        await runMemoryOrchestrator('恢复前台', {
+          turnTrigger: 'assistant',
+          scheduleInlineCapture: true,
+          vectorDirtyReason: reason,
+          render: true,
+          activity: false,
+        });
+      } catch (error) {
+        console.warn('[ST-iPhonie][Story] foreground resume failed', error);
+      }
+    }, 500);
+  }
+
+  // ---- Lifecycle hooks wired by staging/extension/index.js ----
+
+  function initialize() {
+    chatGate.markLoadedIfSettled();
+    ensureGlobalSettings();
+    if (isConflicted()) return;
+    if (!isActivated()) {
+      clearAllStoryPrompts();
+      return;
+    }
+    const state = ensureState();
+    if (chatGate.isReady()) {
+      reconcileRecovery(state);
+      recoverNewerSharedConfigurationFromState(state);
+      bootstrapSharedConfigurationFromCurrentChat(state);
+      syncGlobalActiveConfigToState(state, { force: true });
+      syncInjection();
+      if (state.vectorMemory?.enabled) {
+        if (state.vectorMemory.lastIndexedSignature !== getVectorSourceSignature(state)) {
+          markVectorIndexDirty('初始化检测到聊天变更', state);
+        } else {
+          scheduleVectorAutoIndex('初始化');
+        }
+      }
+      scheduleAutoHideRecent('init');
+      vectorMemoryService.scheduleSidecarSave(state);
+    }
+  }
+
+  function chatChanged() {
+    chatGate.markLoaded();
+    if (isConflicted()) {
+      scheduleEmit({ scope: 'chat' });
+      return;
+    }
+    if (!chatGate.isReady() || !isActivated()) {
+      clearAllStoryPrompts();
+      scheduleEmit({ scope: 'chat' });
+      return;
+    }
+    return runChatSwitchFlow({
+      getState: ensureState,
+      syncConfig: state => {
+        recoverNewerSharedConfigurationFromState(state);
+        bootstrapSharedConfigurationFromCurrentChat(state);
+        return syncGlobalActiveConfigToState(state, { force: true });
+      },
+      recover: state => reconcileRecovery(state),
+      scheduleAutoHide: scheduleAutoHideRecent,
+      markVectorDirty: markVectorIndexDirty,
+      resumeFacts: () => factsController.resume(),
+      syncInjection,
+      scheduleRender: () => scheduleEmit({ scope: RENDER_SCOPES.ALL }),
+    });
+  }
+
+  function chatLoaded() {
+    if (!chatGate.isReady()) chatGate.markLoaded();
+    if (isConflicted() || !isActivated()) {
+      clearAllStoryPrompts();
+      scheduleEmit({ scope: 'chat' });
+      return;
+    }
+    scheduleForegroundResume('聊天已载入');
+  }
+
+  async function messageReceived() {
+    if (isConflicted() || !isActivated()) return;
+    await runMemoryOrchestrator('收到新回复', {
+      turnTrigger: 'assistant',
+      scheduleInlineCapture: true,
+      vectorDirtyReason: '收到新消息',
+      render: true,
+    });
+  }
+
+  async function messageSent() {
+    if (isConflicted() || !isActivated()) return;
+    const state = ensureState();
+    if (!shouldRunTurnProcessing(state.turnSummary, 'user')) return;
+    await runMemoryOrchestrator('开始新一轮', {
+      scan: false,
+      turnOnly: true,
+      turnTrigger: 'user',
+      render: true,
+    });
+  }
+
+  function messageChanged(eventType, args = []) {
+    if (isConflicted() || !isActivated()) return;
+    const eventIds = collectMessageIdsFromArgs(args);
+    const fallbackTurn = findLatestAssistantTurn();
+    const messageIds = eventIds.length ? eventIds : getFiniteMessageIds([fallbackTurn?.assistantMessage?.messageId]);
+    const label = eventType === 'MESSAGE_DELETED' ? '楼层已删除' : eventType === 'MESSAGE_SWIPED' ? '楼层已重 roll' : '楼层已编辑';
+    markAffectedAutoSummaryTransactions(messageIds, label);
+    scheduleAutoHideRecent('message changed');
+    if (eventType !== 'MESSAGE_DELETED') {
+      const state = ensureState();
+      state.inlineGeneration.lastProcessedMessageId = null;
+      state.inlineGeneration.lastProcessedSignature = '';
+      scheduleInlineGenerationCapture('消息更新');
+    }
+    markVectorIndexDirty('消息变更');
+    syncInjection();
+    scheduleEmit({ scope: RENDER_SCOPES.ALL });
+  }
+
+  async function intercept(coreChat, contextSize, abort, type) {
+    if (isConflicted() || !isActivated() || !chatGate.isReady()) return;
+    const state = ensureState();
+    requestCounts.begin(state, type);
+    try {
+      sendTrim.trim(coreChat, type);
+    } catch (error) {
+      console.warn('[ST-iPhonie][Story] sendTrim failed', error);
+    }
+    return await vectorAutoRecall.intercept(coreChat, contextSize, abort, type);
+  }
+
+  function generationStopped() {
+    if (isConflicted() || !isActivated()) return;
+    cancelVectorRecall();
+  }
+
+  function dispose() {
+    disposed = true;
+    clearTimeout(emitTimer); emitTimer = null;
+    clearTimeout(metadataSaveTimer); metadataSaveTimer = null;
+    clearTimeout(foregroundResumeTimer); foregroundResumeTimer = null;
+    cancelVectorRecall();
+    clearAllStoryPrompts();
+  }
+
+  // ---- Bridge actions for staging/extension/ui/story.js ----
+
+  function requireActive() {
+    if (isConflicted()) throw new Error('检测到独立版「剧情剪辑台」插件正在运行，请先在酒馆扩展管理里关闭它再刷新页面。');
+    if (!hasOpenChat()) throw new Error('请先在酒馆里打开一个聊天。');
+    chatGate.markLoadedIfSettled();
+    if (!isActivated()) throw new Error('当前聊天尚未启用剧情记忆，请先选择一个模式。');
+    return ensureState();
+  }
+
+  function buildSummariesSnapshot(state) {
+    const graph = resolveSummaryGraph(state);
+    const toRow = (item, kind) => {
+      const status = getSummaryStatus(state, item);
+      const ids = getFiniteMessageIds(item.sourceMessageIds || (Number.isFinite(item.messageId) ? [item.messageId] : []));
+      const covered = kind === blockTypes.STORY
+        ? graph.coveredStoryHashes.has(item.hash)
+        : kind === blockTypes.STAGE
+          ? graph.coveredStageHashes.has(item.hash)
+          : graph.coveredEpicHashes.has(item.hash);
+      return {
+        hash: item.hash,
+        kind,
+        level: getSummaryLevel(item),
+        kindLabel: kind === blockTypes.EPIC ? getMultiSummaryLabel(getSummaryLevel(item)) : getKindLabel(kind),
+        title: item.title || getBlockTitle(item.content || '', getKindLabel(kind)),
+        content: String(item.content || ''),
+        plain: toPlainPreview(getBlockPlainText(item.content || '') || stripHtml(item.content || ''), 240),
+        range: ids.length ? formatSourceRange(ids) : '',
+        sourceMessageIds: ids,
+        sourceStart: Number.isFinite(item.sourceStart) ? item.sourceStart : getSourceStart(ids),
+        sourceEnd: Number.isFinite(item.sourceEnd) ? item.sourceEnd : getSourceEnd(ids),
+        covered,
+        valid: status.valid !== false,
+        statusReason: status.reason || '',
+        createdAt: item.createdAt || '',
+        updatedAt: item.updatedAt || '',
+        sourceKind: item.sourceKind || item.metadata?.sourceKind || '',
+      };
+    };
+    const story = (state.storySummaries || []).map(item => toRow(item, blockTypes.STORY));
+    const scannedStory = getStoryBlocks(state)
+      .filter(block => !story.some(row => row.hash === block.hash))
+      .map(block => toRow(block, blockTypes.STORY));
+    const stage = (state.stageSummaries || []).map(item => toRow(item, blockTypes.STAGE));
+    const epic = (state.epicSummaries || []).map(item => toRow(item, blockTypes.EPIC));
+    return {
+      story: [...scannedStory, ...story].sort((a, b) => (a.sourceStart || 0) - (b.sourceStart || 0)),
+      stage: stage.sort((a, b) => (a.sourceStart || 0) - (b.sourceStart || 0)),
+      epic: epic.sort((a, b) => (a.sourceStart || 0) - (b.sourceStart || 0)),
+    };
+  }
+
+  function snapshot() {
+    const ctx = getCtx();
+    const chatOpen = hasOpenChat();
+    const chatName = String(ctx?.name2 || ctx?.characters?.[ctx?.characterId]?.name || (ctx?.groupId ? '群聊' : '') || '').trim();
+    const conflict = isConflicted();
+    if (conflict || !chatOpen) {
+      return {
+        conflict,
+        chatOpen,
+        chatName,
+        activated: false,
+        hasExistingData: hasExistingData(),
+        busy: isBusy,
+        status: lastStatusText,
+        phoneEmbedReady: phoneEmbedBridge.isReady(),
+      };
+    }
+    if (!isActivated()) {
+      return {
+        conflict: false,
+        chatOpen: true,
+        chatName,
+        activated: false,
+        hasExistingData: hasExistingData(),
+        messageCount: getChat().filter(m => m && !m.is_system).length,
+        busy: isBusy,
+        status: lastStatusText,
+        phoneEmbedReady: phoneEmbedBridge.isReady(),
+      };
+    }
+    chatGate.markLoadedIfSettled();
+    const state = ensureState();
+    const floorIndex = getCurrentFloorMemoryIndex(state);
+    const plan = getMemoryOrchestrationPlan(state, floorIndex);
+    const health = getOverviewHealth(state, floorIndex, plan);
+    const recommendation = getOverviewRecommendation(state, floorIndex, plan);
+    const sources = overviewTokenManifest.getOverviewInjectionSources(state);
+    const sections = [
+      { key: 'facts', label: '剧情事实', text: sources.facts || '' },
+      { key: 'memory', label: '阶段/多次总结', text: sources.memory || '' },
+      { key: 'summary', label: '近期剧情摘要', text: sources.summary || '' },
+      { key: 'vector', label: '向量召回', text: sources.vector || '' },
+      { key: 'time', label: '时间锚点', text: sources.time || '' },
+      { key: 'rule', label: '注入框架与规则', text: sources.rule || '' },
+    ].map(section => ({
+      ...section,
+      tokens: roughTokens(section.text),
+      chars: section.text.length,
+    }));
+    const totalTokens = sections.reduce((sum, s) => sum + s.tokens, 0);
+    const sendTrimInfo = sendTrim.summary(null, state);
+    const factsData = factsController.facts(state);
+    const lastFactsInj = factsController.lastInjection(state);
+    const injectedCardIds = new Set(lastFactsInj?.plan?.cards?.map(c => c.id) || lastFactsInj?.injectedIds || []);
+    const sceneFrame = deriveSceneFrame({
+      chat: getChat(),
+      facts: factsData,
+      userName: String(ctx?.name1 || '').trim(),
+      lookbackFloors: 6,
+    });
+    const summaries = buildSummariesSnapshot(state);
+    const hiddenIds = getActualHiddenMessageIds();
+    const coveredIds = getSummaryCoveredMessageIds(state);
+    const hidePlan = getAutoHideRecentPlan(state);
+    const vector = state.vectorMemory || defaultVectorMemory;
+    const vectorSources = vectorMemoryService.getVectorSourceMessages(state);
+    const drafts = (state.drafts || []).map(draft => ({
+      id: draft.id,
+      kind: draft.kind,
+      kindLabel: draft.kind === blockTypes.FACTS ? '剧情事实草案' : getKindLabel(draft.kind),
+      title: draft.title || draft.metadata?.label || getKindLabel(draft.kind),
+      content: String(draft.content || ''),
+      range: formatSourceRange(getFiniteMessageIds(draft.sourceMessageIds || [])),
+      trigger: draft.trigger || 'manual',
+      createdAt: draft.createdAt || '',
+      isMissing: draft.trigger === 'missing_summary' || draft.trigger === 'missing_summary_batch' || draft.metadata?.isMissingSummary === true,
+      isFacts: draft.kind === blockTypes.FACTS,
+    }));
+    const tasks = (state.taskQueue || []).slice(-30).map(task => ({
+      id: task.id,
+      kind: task.kind,
+      label: task.label || getKindLabel(task.kind),
+      status: task.status,
+      error: task.error || '',
+      updatedAt: task.updatedAt || '',
+    }));
+
+    const unsummarizedStoryCount = getUnsummarizedStoryBlocks().length;
+    const unsummarizedStageCount = getUnsummarizedStageBlocks().length;
+    const activeStoryCount = summaries.story.filter(row => !row.covered).length;
+
+    return {
+      conflict: false,
+      chatOpen: true,
+      chatName,
+      activated: true,
+      mode: detectMode(state),
+      busy: isBusy,
+      status: lastStatusText || getWorkflowStatusText(state, { story: activeStoryCount }, unsummarizedStoryCount),
+      phoneEmbedReady: phoneEmbedBridge.isReady(),
+      overview: {
+        health,
+        recommendation,
+        totalFloors: floorIndex.totalFloors || getChat().length,
+        assistantFloors: floorIndex.assistantFloors || 0,
+        coveredFloors: floorIndex.coveredFloors || 0,
+        missingFloors: floorIndex.missingFloors || 0,
+        missingFloorIds: (floorIndex.missingRecords || []).map(r => Number(r.id)).filter(Number.isFinite),
+        unsummarizedStoryCount,
+        unsummarizedStageCount,
+        totalTokens,
+        sections,
+        sendTrim: sendTrimInfo,
+        requestsText: requestCounts.describe(state),
+        stageOnDemand: getStageOnDemandStatus(state),
+        lastPromptAvailable: Boolean(getCtx()?.itemizedPrompts?.length),
+      },
+      summaries,
+      drafts,
+      queue: {
+        paused: !!state.taskQueuePaused,
+        running: summaryTaskQueue.isRunning(),
+        activeCount: (state.taskQueue || []).filter(t => ['queued', 'running'].includes(t.status)).length,
+        failedCount: (state.taskQueue || []).filter(t => ['failed', 'partial'].includes(t.status)).length,
+        tasks,
+      },
+      canUndoSummary: Boolean(state.history?.length),
+      archive: {
+        totalMessages: getChat().length,
+        hiddenCount: hiddenIds.length,
+        coveredCount: coveredIds.length,
+        autoHideEnabled: !!state.autoHideRecent?.enabled,
+        preserveRecent: state.autoHideRecent?.preserveRecent ?? defaultState.autoHideRecent.preserveRecent,
+        toHideCount: hidePlan?.toHide?.length || 0,
+        toRestoreCount: hidePlan?.toRestore?.length || 0,
+        sendTrimSkipCovered: state.sendTrim?.skipCovered === true,
+        sendTrimStripBlocks: state.sendTrim?.stripBlocks === true,
+        sendTrimKeepRecent: state.sendTrim?.keepRecent ?? defaultState.sendTrim?.keepRecent ?? 10,
+      },
+      facts: {
+        enabled: !!factsData.settings?.enabled,
+        auto: !!factsData.settings?.auto,
+        deepAuto: !!factsData.settings?.deepAuto,
+        review: !!factsData.settings?.review,
+        everySummaries: factsData.settings?.everySummaries ?? 6,
+        idleMinutes: factsData.settings?.idleMinutes ?? 10,
+        pendingCount: factsController.pendingSummaries(state).length,
+        pendingDeepCount: factsController.pendingDeepStages(state).length,
+        lastIntegratedFloor: factsData.lastIntegratedFloor ?? -1,
+        lastRunAt: factsData.lastRunAt || '',
+        budget: factsController.injectionBudget(state),
+        lastRequest: factsController.lastRequest(state),
+        reflection: factsData.reflection || {},
+        sceneFrame: {
+          location: sceneFrame.location || '',
+          presentNames: sceneFrame.presentNames || [],
+        },
+        kinds: factKinds.map(k => ({ id: k, label: factKindLabels[k], fields: factFields[k], hints: factFieldHints[k] })),
+        cards: (factsData.cards || []).map(card => ({
+          id: card.id,
+          kind: card.kind,
+          kindLabel: factKindLabels[card.kind] || card.kind,
+          name: card.name,
+          aliases: card.aliases || [],
+          triggers: card.triggers || [],
+          fields: card.fields || {},
+          userFields: card.userFields || [],
+          status: card.status || 'active',
+          pinned: !!card.pinned,
+          evidenceFloors: card.evidenceFloors || [],
+          updatedAt: card.updatedAt || '',
+          updatedBy: card.updatedBy || '',
+          injected: injectedCardIds.has(card.id),
+        })),
+        conflicts: factsController.openConflicts(state),
+        history: [...(factsData.history || [])].reverse().slice(0, 30),
+        canUndo: (factsData.history || []).some(item => !item.undone && item.trigger !== 'user'),
+        legacy: factsController.legacySummary(state),
+      },
+      vector: {
+        enabled: !!vector.enabled,
+        autoIndex: vector.autoIndex !== false,
+        autoRecall: vector.autoRecall !== false,
+        embeddingProvider: vector.embeddingProvider || 'local',
+        effectiveProvider: vector.embeddingProvider === 'phone'
+          ? (phoneEmbedBridge.isReady() ? 'phone' : 'local')
+          : (vector.embeddingProvider || 'local'),
+        queryMode: vector.queryMode || defaultVectorMemory.queryMode,
+        rerankEnabled: !!vector.rerankEnabled,
+        topK: vector.topK ?? defaultVectorMemory.topK,
+        maxInjectChars: vector.maxInjectChars ?? defaultVectorMemory.maxInjectChars,
+        minScore: vector.minScore ?? defaultVectorMemory.minScore,
+        keywordTriggers: vector.keywordTriggers || '',
+        dirty: !!vector.dirty,
+        dirtyReason: vector.dirtyReason || '',
+        indexing: vectorMemoryService.isVectorIndexing(),
+        progress: vectorMemoryService.getVectorIndexProgress(),
+        indexedCount: (vector.records || []).length,
+        sourceCount: vectorSources.length,
+        lastIndexAt: vector.lastIndexAt || '',
+        lastIndexError: vector.lastIndexError || '',
+        lastRecallAt: vector.lastRecallAt || '',
+        lastRecallQuery: vector.lastRecallQuery || '',
+        lastRewriteIntent: vector.lastRewriteIntent || '',
+        lastRecallSkippedReason: vector.lastRecallSkippedReason || '',
+        lastRecallHits: (vector.lastHits || vector.lastRecallHits || []).map(hit => ({
+          id: hit.id,
+          title: hit.title || `楼层 #${hit.messageId}`,
+          messageId: hit.messageId,
+          score: hit.rerankScore ?? hit.score ?? 0,
+          similarity: hit.similarity ?? 0,
+          preview: hit.preview || toPlainPreview(hit.text || '', 200),
+          text: hit.text || '',
+          matchedTerms: hit.matchedTerms || [],
+          matchedKeywords: hit.matchedKeywords || [],
+          decisionReason: hit.decisionReason || '',
+          recallTier: hit.recallTier || '',
+        })),
+      },
+      settings: {
+        workflowMode: state.workflowMode,
+        memoryStrategy: state.memoryStrategy,
+        scanRules: clone(state.scanRules || defaultScanRules),
+        turnSummary: clone(state.turnSummary || defaultState.turnSummary),
+        inlineGeneration: clone(state.inlineGeneration || defaultState.inlineGeneration),
+        automation: {
+          autoSummary: !!state.automation?.autoSummary,
+          autoCommit: !!state.automation?.autoCommit,
+          autoHideCovered: !!state.automation?.autoHideCovered,
+          triggerType: state.automation?.triggerType || 'floors',
+          floorInterval: state.automation?.floorInterval ?? 10,
+          charInterval: state.automation?.charInterval ?? 6000,
+          stageBatchSize: state.automation?.stageBatchSize ?? 10,
+          epicBatchSize: state.automation?.epicBatchSize ?? 5,
+          apiProvider: state.automation?.apiProvider || 'tavern',
+          customApi: {
+            baseUrl: state.automation?.customApi?.baseUrl || '',
+            model: state.automation?.customApi?.model || '',
+            hasKey: Boolean(state.automation?.customApi?.apiKey),
+            viaTavern: !!state.automation?.customApi?.viaTavern,
+            disableThinking: state.automation?.customApi?.disableThinking !== false,
+            temperature: state.automation?.customApi?.temperature ?? defaultAutomation.customApi.temperature,
+            maxTokens: state.automation?.customApi?.maxTokens ?? defaultAutomation.customApi.maxTokens,
+          },
+        },
+        injection: clone(state.injection || defaultState.injection),
+        sendTrim: clone(state.sendTrim || defaultState.sendTrim),
+        autoHideRecent: clone(state.autoHideRecent || defaultState.autoHideRecent),
+        generationPrompts: {
+          summaryLength: state.generationPrompts?.summaryLength || 'standard',
+          story: state.generationPrompts?.story || defaultStoryGenerationPrompt,
+          stage: state.generationPrompts?.stage || defaultStageGenerationPrompt,
+          epic: state.generationPrompts?.epic || defaultEpicGenerationPrompt,
+          facts: state.generationPrompts?.facts || defaultFactsPrompt,
+        },
+        facts: clone(factsData.settings),
+        vector: {
+          enabled: !!vector.enabled,
+          autoIndex: vector.autoIndex !== false,
+          autoRecall: vector.autoRecall !== false,
+          embeddingProvider: vector.embeddingProvider || 'local',
+          queryMode: vector.queryMode || defaultVectorMemory.queryMode,
+          rerankEnabled: !!vector.rerankEnabled,
+          topK: vector.topK ?? defaultVectorMemory.topK,
+          maxInjectChars: vector.maxInjectChars ?? defaultVectorMemory.maxInjectChars,
+          minScore: vector.minScore ?? defaultVectorMemory.minScore,
+          keywordTriggers: vector.keywordTriggers || '',
+          customApi: {
+            baseUrl: vector.customApi?.baseUrl || '',
+            model: vector.customApi?.model || '',
+            hasKey: Boolean(vector.customApi?.apiKey),
+          },
+          rerankCustomApi: {
+            baseUrl: vector.rerankCustomApi?.baseUrl || '',
+            model: vector.rerankCustomApi?.model || '',
+            hasKey: Boolean(vector.rerankCustomApi?.apiKey),
+          },
+        },
+      },
+    };
+  }
+
+  async function activate(mode = STORY_MODES.AUTO) {
+    if (isConflicted()) throw new Error('检测到独立版「剧情剪辑台」插件正在运行，请先关闭它并刷新页面。');
+    if (!hasOpenChat()) throw new Error('请先在酒馆里打开一个聊天。');
+    chatGate.markLoaded();
+    const state = ensureState();
+    delete state.disabledByUser;
+    applyModeToState(state, mode);
+    scanBakemonoBlocks({ persist: false, render: false });
+    syncInjection();
+    saveState();
+    persistSharedConfigurationFromState(state);
+    await saveChatConditional();
+    emitStory({ scope: RENDER_SCOPES.ALL, activated: true });
+    return snapshot();
+  }
+
+  async function applyMode(mode) {
+    const state = requireActive();
+    applyModeToState(state, mode);
+    scanBakemonoBlocks({ persist: false, render: false });
+    syncInjection();
+    saveState();
+    persistSharedConfigurationFromState(state);
+    await saveChatConditional();
+    emitStory({ scope: RENDER_SCOPES.ALL });
+    return snapshot();
+  }
+
+  async function disableForChat() {
+    const meta = getChatMetadata();
+    if (meta?.[STORY_STORAGE_KEY]) {
+      meta[STORY_STORAGE_KEY].disabledByUser = true;
+      cancelVectorRecall();
+      clearAllStoryPrompts();
+      saveMetadataDebounced();
+      await saveChatConditional();
+    }
+    emitStory({ scope: RENDER_SCOPES.ALL, activated: false });
+    return snapshot();
+  }
+
+  async function saveSettings(patch = {}) {
+    const state = requireActive();
+    let rescan = false;
+    let vectorDirty = false;
+    if (patch.workflowMode) { state.workflowMode = patch.workflowMode; rescan = true; }
+    if (patch.memoryStrategy) { state.memoryStrategy = patch.memoryStrategy; rescan = true; }
+    if (patch.scanRules && typeof patch.scanRules === 'object') {
+      state.scanRules = { ...state.scanRules, ...patch.scanRules };
+      rescan = true;
+    }
+    if (patch.turnSummary && typeof patch.turnSummary === 'object') {
+      state.turnSummary = { ...state.turnSummary, ...patch.turnSummary };
+    }
+    if (patch.inlineGeneration && typeof patch.inlineGeneration === 'object') {
+      state.inlineGeneration = { ...state.inlineGeneration, ...patch.inlineGeneration };
+    }
+    if (patch.automation && typeof patch.automation === 'object') {
+      const { customApi, ...rest } = patch.automation;
+      state.automation = { ...state.automation, ...rest };
+      if (customApi && typeof customApi === 'object') {
+        const nextCustom = { ...state.automation.customApi, ...customApi };
+        if (customApi.apiKey === undefined) nextCustom.apiKey = state.automation.customApi?.apiKey || '';
+        state.automation.customApi = nextCustom;
+      }
+    }
+    if (patch.injection && typeof patch.injection === 'object') {
+      state.injection = { ...state.injection, ...patch.injection };
+      vectorDirty = true;
+    }
+    if (patch.sendTrim && typeof patch.sendTrim === 'object') {
+      state.sendTrim = { ...state.sendTrim, ...patch.sendTrim };
+    }
+    if (patch.autoHideRecent && typeof patch.autoHideRecent === 'object') {
+      state.autoHideRecent = { ...state.autoHideRecent, ...patch.autoHideRecent };
+    }
+    if (patch.generationPrompts && typeof patch.generationPrompts === 'object') {
+      state.generationPrompts = { ...state.generationPrompts, ...patch.generationPrompts };
+    }
+    if (patch.facts && typeof patch.facts === 'object') {
+      factsController.updateSettings(patch.facts);
+    }
+    if (patch.vector && typeof patch.vector === 'object') {
+      const { customApi, rerankCustomApi, ...rest } = patch.vector;
+      state.vectorMemory = { ...state.vectorMemory, ...rest };
+      if (customApi && typeof customApi === 'object') {
+        const next = { ...state.vectorMemory.customApi, ...customApi };
+        if (customApi.apiKey === undefined) next.apiKey = state.vectorMemory.customApi?.apiKey || '';
+        state.vectorMemory.customApi = next;
+      }
+      if (rerankCustomApi && typeof rerankCustomApi === 'object') {
+        const next = { ...state.vectorMemory.rerankCustomApi, ...rerankCustomApi };
+        if (rerankCustomApi.apiKey === undefined) next.apiKey = state.vectorMemory.rerankCustomApi?.apiKey || '';
+        state.vectorMemory.rerankCustomApi = next;
+      }
+      vectorDirty = true;
+    }
+    if (rescan) scanBakemonoBlocks({ persist: false, render: false });
+    if (vectorDirty && state.vectorMemory?.enabled) markVectorIndexDirty('设置已变更', state);
+    syncInlineGenerationPrompts();
+    syncInjection();
+    saveState();
+    persistSharedConfigurationFromState(state);
+    await saveChatConditional();
+    emitStory({ scope: RENDER_SCOPES.ALL });
+    return snapshot();
+  }
+
+  async function scanNow() {
+    requireActive();
+    scanBakemonoBlocks({ persist: true, render: true });
+    syncInjection();
+    emitStory({ scope: RENDER_SCOPES.SUMMARY });
+    return snapshot();
+  }
+
+  async function waitQueueIdle() {
+    if (!summaryTaskQueue.isRunning()) {
+      await summaryTaskQueue.processTaskQueue();
+      return;
+    }
+    for (let i = 0; i < 600 && summaryTaskQueue.isRunning(); i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  }
+
+  async function generateSummary({ kind = 'stage', mode = 'all', batch = false, from, to, count } = {}) {
+    const state = requireActive();
+    const targetConfig = {
+      ...(state.generationTargets?.[kind] || defaultGenerationTargets[kind] || defaultGenerationTargets.stage),
+      mode: mode || 'all',
+      batch: !!batch,
+      ...(Number.isFinite(Number(count)) && Number(count) > 0 ? { count: Number(count) } : {}),
+      ...(from !== undefined && to !== undefined ? { mode: 'range', range: `${from}-${to}` } : {}),
+    };
+    if (kind === 'turn') {
+      await processLatestTurnSummary({ manual: true, force: true });
+    } else if (kind === 'epic') {
+      if (batch) await generateEpicBatchTasks({ targetConfig });
+      else await generateEpicDraft({ targetConfig });
+    } else {
+      if (batch) await generateStageBatchTasks({ targetConfig });
+      else await generateStageDraft({ targetConfig });
+    }
+    await waitQueueIdle();
+    emitStory({ scope: RENDER_SCOPES.SUMMARY });
+    return snapshot();
+  }
+
+  async function backfill({ mode = 'missing', range = '', batchSize = 5 } = {}) {
+    const state = requireActive();
+    const size = Math.max(1, Math.min(20, Number(batchSize) || 5));
+    state.automation.backfillBatchSize = size;
+    if (mode === 'backfill') {
+      await generateBackfillQueue({ rangeText: range, batchSize: size });
+    } else {
+      await generateMissingSummaryQueue({ rangeText: range, batchSize: size });
+    }
+    await waitQueueIdle();
+    emitStory({ scope: RENDER_SCOPES.SUMMARY });
+    return snapshot();
+  }
+
+  async function reviewDraft({ id, action, content } = {}) {
+    const state = requireActive();
+    if (action === 'applyAll') {
+      await commitAllMissingSummaryDrafts();
+      const remaining = [...(state.drafts || [])];
+      for (const draft of remaining) {
+        await commitDraft(draft.id);
+      }
+    } else if (action === 'discardAll') {
+      await removeMissingSummaryDraftsAndTasks();
+      for (const draft of [...(state.drafts || [])]) {
+        discardDraft(draft.id);
+      }
+    } else if (action === 'edit' && id) {
+      const draft = (state.drafts || []).find(item => item.id === id);
+      if (!draft) throw new Error('找不到这条草稿');
+      draft.content = String(content ?? '');
+      saveState();
+    } else if (action === 'apply' && id) {
+      const draft = (state.drafts || []).find(item => item.id === id);
+      if (!draft) throw new Error('找不到这条草稿');
+      if (content !== undefined) draft.content = String(content);
+      if (draft.trigger === 'missing_summary' || draft.trigger === 'missing_summary_batch' || draft.metadata?.isMissingSummary) {
+        await commitMissingSummaryDraft(draft.id);
+      } else {
+        await commitDraft(draft.id);
+      }
+    } else if (action === 'discard' && id) {
+      discardDraft(id);
+    } else if (action === 'regenerate' && id) {
+      await regenerateDraft(id);
+    }
+    emitStory({ scope: RENDER_SCOPES.DRAFTS });
+    return snapshot();
+  }
+
+  async function queueAction({ action, taskId } = {}) {
+    requireActive();
+    if (action === 'pause') summaryTaskQueue.pauseQueue();
+    else if (action === 'resume') await summaryTaskQueue.resumeQueue();
+    else if (action === 'stop') summaryTaskQueue.stopCurrentTask();
+    else if (action === 'retry' && taskId) await summaryTaskQueue.retryQueueTask(taskId);
+    else if (action === 'remove' && taskId) summaryTaskQueue.removeQueueTask(taskId);
+    else if (action === 'clearFinished') summaryTaskQueue.clearFinishedQueueTasks();
+    emitStory({ scope: RENDER_SCOPES.DRAFTS });
+    return snapshot();
+  }
+
+  async function editSummary({ hash, content } = {}) {
+    requireActive();
+    const found = findSavedSummaryByHash(hash);
+    if (!found) throw new Error('找不到这条已保存摘要');
+    await saveEditedSummary(hash, String(content ?? ''));
+    emitStory({ scope: RENDER_SCOPES.SUMMARY });
+    return snapshot();
+  }
+
+  async function deleteSummary({ hash } = {}) {
+    requireActive();
+    await deleteSavedSummary(hash, { confirmed: true });
+    emitStory({ scope: RENDER_SCOPES.SUMMARY });
+    return snapshot();
+  }
+
+  async function undoSummary() {
+    requireActive();
+    await undoLastCommit();
+    emitStory({ scope: RENDER_SCOPES.SUMMARY });
+    return snapshot();
+  }
+
+  async function hideFloors({ action, preserveRecent, range } = {}) {
+    const state = requireActive();
+    if (action === 'hideCovered') {
+      await hideCoveredMessages();
+    } else if (action === 'hideBeforeRecent') {
+      const keep = Math.max(0, Number(preserveRecent ?? state.autoHideRecent?.preserveRecent ?? 10));
+      state.autoHideRecent = { ...state.autoHideRecent, preserveRecent: keep };
+      await hideBeforeRecentMessages(keep);
+    } else if (action === 'restoreAll') {
+      await restoreHiddenMessages();
+    } else if (action === 'restoreAuto') {
+      await restoreAutoHiddenMessages();
+    } else if ((action === 'rangeHide' || action === 'rangeRestore') && range) {
+      const { ids } = parseMessageRangeInput(range);
+      if (!ids.length) throw new Error('请填写有效的楼层范围，例如 1-20');
+      const unhide = action === 'rangeRestore';
+      for (const id of ids) await hideChatMessageRange(id, id, unhide);
+      if (unhide) {
+        state.hiddenMessageIds = (state.hiddenMessageIds || []).filter(id => !ids.includes(id));
+        state.customHiddenMessageIds = (state.customHiddenMessageIds || []).filter(id => !ids.includes(id));
+      } else {
+        state.hiddenMessageIds = unique([...(state.hiddenMessageIds || []), ...ids]);
+        state.customHiddenMessageIds = unique([...(state.customHiddenMessageIds || []), ...ids]);
+      }
+      await saveChatConditional();
+      saveState();
+      scanBakemonoBlocks({ persist: false, render: false });
+    }
+    emitStory({ scope: RENDER_SCOPES.ARCHIVE });
+    return snapshot();
+  }
+
+  async function consolidateFacts({ deep = false } = {}) {
+    requireActive();
+    if (deep) await factsController.runDeepManual();
+    else await factsController.runManual();
+    await waitQueueIdle();
+    emitStory({ scope: RENDER_SCOPES.DRAFTS });
+    return snapshot();
+  }
+
+  async function saveFactCard(card = {}) {
+    requireActive();
+    if (card.id) {
+      factsController.saveCard(card.id, card);
+    } else {
+      factsController.addCard({ kind: 'person', ...card });
+    }
+    emitStory({ scope: RENDER_SCOPES.DRAFTS });
+    return snapshot();
+  }
+
+  async function deleteFactCard(id) {
+    requireActive();
+    factsController.deleteCard(id);
+    emitStory({ scope: RENDER_SCOPES.DRAFTS });
+    return snapshot();
+  }
+
+  async function mergeFactCards(targetId, sourceId) {
+    requireActive();
+    factsController.mergeInto(targetId, sourceId);
+    emitStory({ scope: RENDER_SCOPES.DRAFTS });
+    return snapshot();
+  }
+
+  async function resolveFactConflict(conflictId, choice) {
+    requireActive();
+    factsController.resolveConflict(conflictId, choice === 'accept' ? 'accept' : 'dismiss');
+    emitStory({ scope: RENDER_SCOPES.DRAFTS });
+    return snapshot();
+  }
+
+  async function undoFacts() {
+    requireActive();
+    await factsController.undoLast();
+    emitStory({ scope: RENDER_SCOPES.DRAFTS });
+    return snapshot();
+  }
+
+  function factCardHistory(cardId) {
+    const state = requireActive();
+    return factsController.cardHistory(cardId, state);
+  }
+
+  async function importLegacyFacts() {
+    requireActive();
+    await factsController.importLegacy();
+    emitStory({ scope: RENDER_SCOPES.DRAFTS });
+    return snapshot();
+  }
+
+  async function vectorIndex({ rebuild = false } = {}) {
+    const state = requireActive();
+    if (rebuild) {
+      state.vectorMemory.records = [];
+      state.vectorMemory.lastIndexedSignature = '';
+      state.vectorMemory.dirty = true;
+    }
+    await buildVectorMemoryIndex({ silent: false });
+    syncInjection();
+    emitStory({ scope: RENDER_SCOPES.VECTOR });
+    return snapshot();
+  }
+
+  async function vectorSearch(query = '') {
+    const state = requireActive();
+    const hits = await retrieveVectorMemoryHits(String(query || ''), state);
+    emitStory({ scope: RENDER_SCOPES.VECTOR });
+    return {
+      query: String(query || ''),
+      hits: (hits || []).map(hit => ({
+        id: hit.id,
+        title: hit.title || `楼层 #${hit.messageId}`,
+        messageId: hit.messageId,
+        score: hit.rerankScore ?? hit.score ?? 0,
+        similarity: hit.similarity ?? 0,
+        preview: hit.preview || toPlainPreview(hit.text || '', 220),
+        text: hit.text || '',
+        matchedTerms: hit.matchedTerms || [],
+        matchedKeywords: hit.matchedKeywords || [],
+        decisionReason: hit.decisionReason || '',
+      })),
+    };
+  }
+
+  function inspectPrompt() {
+    const state = requireActive();
+    const sources = overviewTokenManifest.getOverviewInjectionSources(state);
+    const items = [
+      { key: 'facts', label: '剧情事实', text: sources.facts || '' },
+      { key: 'memory', label: '阶段/多次总结', text: sources.memory || '' },
+      { key: 'summary', label: '近期剧情摘要', text: sources.summary || '' },
+      { key: 'vector', label: '向量召回', text: sources.vector || '' },
+      { key: 'time', label: '时间锚点', text: sources.time || '' },
+      { key: 'rule', label: '注入框架与规则', text: sources.rule || '' },
+    ].filter(item => item.text.trim()).map(item => ({
+      ...item,
+      tokens: roughTokens(item.text),
+      chars: item.text.length,
+    }));
+
+    const rawPrompts = getCtx()?.itemizedPrompts;
+    const lastEntry = Array.isArray(rawPrompts) && rawPrompts.length ? rawPrompts.at(-1) : null;
+    let lastMessages = [];
+    if (lastEntry) {
+      const raw = lastEntry.rawPrompt ?? lastEntry.prompt ?? lastEntry.messages;
+      if (Array.isArray(raw)) {
+        lastMessages = raw.map((msg, idx) => {
+          const text = typeof msg === 'string'
+            ? msg
+            : typeof msg?.content === 'string'
+              ? msg.content
+              : Array.isArray(msg?.content)
+                ? msg.content.map(p => (typeof p?.text === 'string' ? p.text : '')).join('')
+                : String(msg?.text ?? '');
+          return {
+            index: idx,
+            role: msg?.role || 'system',
+            text,
+            tokens: roughTokens(text),
+            fromStory: text.includes('剧情事实') || text.includes('记忆') || items.some(it => it.text.length >= 16 && text.includes(it.text.slice(0, 32))),
+          };
+        }).filter(m => m.text.trim());
+      } else if (typeof raw === 'string' && raw.trim()) {
+        lastMessages = [{ index: 0, role: 'prompt', text: raw, tokens: roughTokens(raw), fromStory: false }];
+      }
+    }
+
+    const totalInjectedTokens = items.reduce((sum, i) => sum + i.tokens, 0);
+    const totalLastTokens = lastMessages.reduce((sum, m) => sum + m.tokens, 0);
+    return {
+      injected: items,
+      totalInjectedTokens,
+      lastMessages,
+      totalLastTokens,
+      hasLastPrompt: lastMessages.length > 0,
+    };
+  }
+
+  function exportConfig() {
+    const state = requireActive();
+    return JSON.stringify(getConfigPayloadFromState(state), null, 2);
+  }
+
+  async function importConfig(jsonText) {
+    const state = requireActive();
+    let parsed;
+    try {
+      parsed = typeof jsonText === 'string' ? JSON.parse(jsonText) : jsonText;
+    } catch {
+      throw new Error('配置内容不是有效的 JSON 格式');
+    }
+    if (!parsed || typeof parsed !== 'object') throw new Error('配置格式不正确');
+    const patch = {};
+    for (const key of ['workflowMode', 'memoryStrategy', 'scanRules', 'turnSummary', 'inlineGeneration', 'automation', 'injection', 'sendTrim', 'autoHideRecent', 'generationPrompts']) {
+      if (parsed[key] !== undefined) patch[key] = parsed[key];
+    }
+    if (parsed.facts?.settings) patch.facts = parsed.facts.settings;
+    if (parsed.vectorMemory) patch.vector = parsed.vectorMemory;
+    return await saveSettings(patch);
+  }
+
+  return {
+    initialize,
+    isActivated,
+    isConflicted,
+    chatChanged,
+    chatLoaded,
+    messageReceived,
+    messageSent,
+    messageChanged,
+    generationStopped,
+    intercept,
+    foregroundResume: () => scheduleForegroundResume('返回前台'),
+    dispose,
+    snapshot,
+    activate,
+    applyMode,
+    disableForChat,
+    saveSettings,
+    scanNow,
+    generateSummary,
+    backfill,
+    reviewDraft,
+    queueAction,
+    editSummary,
+    deleteSummary,
+    undoSummary,
+    hideFloors,
+    consolidateFacts,
+    saveFactCard,
+    deleteFactCard,
+    mergeFactCards,
+    resolveFactConflict,
+    undoFacts,
+    factCardHistory,
+    importLegacyFacts,
+    vectorIndex,
+    vectorSearch,
+    inspectPrompt,
+    exportConfig,
+    importConfig,
+  };
+}
