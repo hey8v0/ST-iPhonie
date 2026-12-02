@@ -1,22 +1,13 @@
 // Renders search result lists, Smart Reader pages, and audio-capable video embeds inside the Phone Browser.
 import {btn, esc} from './common.js';
 import {icon} from './icons.js';
+import {objectURLs} from './object-urls.js';
 
 export function createReaderLifecycle(win) {
-  const urls = new Set();
+  const pool = objectURLs(win);
   return {
-    track(blob) {
-      if (!blob || typeof win?.URL?.createObjectURL !== 'function') return '';
-      const u = win.URL.createObjectURL(blob);
-      urls.add(u);
-      return u;
-    },
-    dispose() {
-      for (const u of urls) {
-        try { win?.URL?.revokeObjectURL?.(u); } catch {}
-      }
-      urls.clear();
-    },
+    track: blob => pool.track(blob),
+    dispose: () => pool.dispose(),
   };
 }
 

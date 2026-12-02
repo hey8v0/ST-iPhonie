@@ -15,6 +15,7 @@ import {openAlbum} from './album-viewer.js';
 import {selectedRange, underline, point, offsetAt} from './reading-range.js';
 import {readingArt} from './reading-art.js';
 import {paperTurn} from './reading-paper.js';
+import {objectURLs} from './object-urls.js';
 
 const ALL = '', RECENT = '\u0001recent', LOOSE = '\u0001loose';
 const IDLE = 120000;   // not reading any more after two minutes without a touch (0.9.52)
@@ -27,9 +28,9 @@ export function bookshelfApp(ctx) {
   let preferenceWrites = Promise.resolve();
   let picking = null, mark = new Set();              // 多选
   let session = null, activeAt = 0;                  // reading time (0.9.52)
-  const urls = new Set(), covers = new Map();
-  const url = blob => { const u = win.URL.createObjectURL(blob); urls.add(u); return u; };
-  const clearURLs = () => { for (const u of urls) win.URL.revokeObjectURL(u); urls.clear(); covers.clear(); };
+  const urls = objectURLs(win), covers = new Map();
+  const url = blob => urls.track(blob);
+  const clearURLs = () => { urls.clear(); covers.clear(); };
   const fail = error => ctx.notify(error.message, {error: true});
   const progress = b => Math.round(((b.position?.chapter || 0) + (b.position?.fraction || 0)) / Math.max(1, b.chapters.length) * 100);
   const $ = sel => (stage || v.root).querySelector(sel);

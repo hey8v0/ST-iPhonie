@@ -28,6 +28,7 @@ export function storyApp(ctx) {
   let tab = 'overview';
   let pickedMode = 'auto';
   let summaryFilter = 'all';
+  let summaryOrder = 'desc';
   let summaryQuery = '';
   let factKind = 'all';
   let factQuery = '';
@@ -221,6 +222,15 @@ export function storyApp(ctx) {
       if (!needle) return true;
       return `${row.title} ${row.plain} ${row.range} ${row.kindLabel}`.toLowerCase().includes(needle);
     });
+    const orderSign = summaryOrder === 'asc' ? 1 : -1;
+    const sorted = [...filtered].sort((a, b) => {
+      const endDiff = Number(a.sourceEnd ?? a.sourceStart ?? 0) - Number(b.sourceEnd ?? b.sourceStart ?? 0);
+      if (endDiff !== 0) return endDiff * orderSign;
+      const startDiff = Number(a.sourceStart ?? 0) - Number(b.sourceStart ?? 0);
+      if (startDiff !== 0) return startDiff * orderSign;
+      return String(a.updatedAt || a.createdAt || '').localeCompare(String(b.updatedAt || b.createdAt || '')) * orderSign;
+    });
+    const isDesc = summaryOrder === 'desc';
 
     return `<div class="story-stage">
       ${banner}
@@ -237,11 +247,12 @@ export function storyApp(ctx) {
 
       <div class="story-search-row">
         <input type="search" class="search" data-field="summary-search" aria-label="搜索摘要" placeholder="按标题、楼层或关键词筛选…" value="${esc(summaryQuery)}">
+        <button type="button" class="secondary story-sort-btn" data-action="summary-sort" aria-pressed="${isDesc}" aria-label="切换摘要排序：当前${isDesc ? '最新在前' : '最早在前'}" title="切换最新在前 / 最早在前">${icon(isDesc ? 'down' : 'up')}<span>${isDesc ? '最新' : '最早'}</span></button>
         ${s.canUndoSummary ? btn('undo-summary', '撤回', 'secondary') : ''}
       </div>
 
-      ${filtered.length ? `<div class="story-list">
-        ${filtered.map(row => `<button type="button" class="story-card" data-action="open-summary" data-hash="${esc(row.hash)}">
+      ${sorted.length ? `<div class="story-list">
+        ${sorted.map(row => `<button type="button" class="story-card" data-action="open-summary" data-hash="${esc(row.hash)}">
           <span class="story-card-head">
             <span class="story-pill ${row.kind === 'epic' ? 'solid' : row.kind === 'stage' ? 'accent' : ''}">${esc(row.kindLabel)}</span>
             <span class="story-card-title">${esc(row.title)}</span>
@@ -1508,6 +1519,7 @@ export function storyApp(ctx) {
   view.on('click', '[data-action="queue-resume"]', async () => { await ctx.api.storyQueueAction({ action: 'resume' }); refresh(); });
 
   view.on('click', '[data-action="summary-filter"]', el => { summaryFilter = el.dataset.value || 'all'; render(); });
+  view.on('click', '[data-action="summary-sort"]', () => { summaryOrder = summaryOrder === 'desc' ? 'asc' : 'desc'; render(); });
   view.on('input', '[data-field="summary-search"]', el => { summaryQuery = el.value; render(); });
   view.on('click', '[data-action="open-summary"]', el => openSummaryDetail(el.dataset.hash));
   view.on('click', '[data-action="undo-summary"]', async el => {

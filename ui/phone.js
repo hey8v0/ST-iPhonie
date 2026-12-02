@@ -40,6 +40,30 @@ const LOADERS = {
   generator: () => import('./generator.js').then(m => m.generatorApp)
 };
 const FACTORIES = {}, loading = {};
+// App-only stylesheets: omitted from index.html so first paint only waits on the 8 core shell sheets instead of 16.
+// Entries with beforeSkins=true are inserted right before skins.css to preserve skin override cascade order.
+const APP_STYLES = {
+  peek: ['peek-apps.css', true],
+  draw: ['draw-nai.css', true],
+  picbook: ['book.css', true],
+  wardrobe: ['wardrobe.css', true],
+  generator: ['generator.css', true],
+  bookshelf: ['bookshelf.css', false],
+  browser: ['browser.css', false],
+  story: ['story.css', false],
+};
+function ensureAppStyle(doc, name) {
+  const entry = APP_STYLES[name];
+  if (!entry || !doc?.head) return;
+  const [href, beforeSkins] = entry;
+  if (doc.head.querySelector(`link[rel="stylesheet"][href="${href}"]`)) return;
+  const link = doc.createElement('link');
+  link.rel = 'stylesheet';
+  link.href = href;
+  const anchor = beforeSkins ? doc.head.querySelector('link[rel="stylesheet"][href="skins.css"]') : null;
+  if (anchor) anchor.before(link);
+  else doc.head.append(link);
+}
 // After this long without its module, the phone says the tavern is slow (once a page, per app).
 export const SLOW_APP_MS = 8000;
 /** Says once, after ms, that what is waited for is still coming, if check() says it still is. Returns a cancel. */
@@ -389,6 +413,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   const iconOf = name => home.querySelector(`.app-icon[data-app="${name}"] .icon-tile`);
   function open(name, roleId, from = null) {
     if (!LOADERS[name]) return;
+    ensureAppStyle(doc, name);
     if (!FACTORIES[name]) {
       // Its module has not come yet (a tap in the first moment after the phone opened, or a tavern that answers slowly):
       // it comes, then the app opens, unless another was asked for meanwhile. The icon breathes until then; past a few
@@ -541,10 +566,12 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     let i = 0;
     const next = () => {
       // An app the user is waiting for goes first: on a slow tavern the files queue behind one another.
-      if (wanted && LOADERS[wanted] && !FACTORIES[wanted] && !disposed) { loadApp(wanted).catch(() => {}).finally(() => idle(next)); return; }
-      while (i < order.length && FACTORIES[order[i]]) i++;
+      if (wanted && LOADERS[wanted] && !FACTORIES[wanted] && !disposed) { ensureAppStyle(doc, wanted); loadApp(wanted).catch(() => {}).finally(() => idle(next)); return; }
+      while (i < order.length && FACTORIES[order[i]]) { ensureAppStyle(doc, order[i]); i++; }
       if (disposed || i >= order.length) return;
-      loadApp(order[i++]).catch(() => {}).finally(() => idle(next));
+      const nextApp = order[i++];
+      ensureAppStyle(doc, nextApp);
+      loadApp(nextApp).catch(() => {}).finally(() => idle(next));
     };
     idle(next);
   }

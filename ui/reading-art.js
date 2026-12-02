@@ -5,6 +5,7 @@ import {downloadAction} from '../download.js';
 import {editTags} from '../host-ask.js';
 import {viewerHeart} from './photo-heart.js';
 import {point} from './reading-range.js';
+import {objectURLs} from './object-urls.js';
 
 const sessions = new WeakMap();
 const artId = row => row.id || row.photoId;
@@ -14,19 +15,17 @@ export function readingArt(ctx, current, reflow) {
   const {api, win, doc} = ctx;
   if (!sessions.has(api)) sessions.set(api,{tasks:new Map(),listeners:new Set()});
   const {tasks,listeners} = sessions.get(api);
-  const mounts = new Map(), urls = new Map();
+  const mounts = new Map(), urls = objectURLs(win);
   let generation = 0, viewer, opening = 0;
   const notify = error => ctx.notify(error.message,{error:true});
   const broadcast = (bookId,rows) => { for (const fn of listeners) fn(bookId,rows); };
 
   function clear() {
     generation++; opening++; viewer?.close(); viewer=null;
-    for (const u of urls.values()) win.URL.revokeObjectURL(u);
     urls.clear(); mounts.clear();
   }
   function source(id,blob) {
-    if (!urls.has(id)) urls.set(id,win.URL.createObjectURL(blob));
-    return urls.get(id);
+    return urls.put(id, blob);
   }
   async function view(bookId,row,button) {
     const ticket=++opening;

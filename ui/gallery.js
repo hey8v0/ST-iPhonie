@@ -6,6 +6,7 @@ import {icon} from './icons.js';
 import {openAlbum} from './album-viewer.js';
 import {eachThumb, thumbBlob} from './thumbs.js';
 import {photoWall} from './photo-wall.js';
+import {objectURLs} from './object-urls.js';
 import {nudge} from './carry.js';
 import {canCopyPicture, copyPicture} from './draw-images.js';
 import {slideSelect} from './photo-select.js';
@@ -25,11 +26,11 @@ function batches(rows, bytes, files = Infinity) {
 }
 
 export function galleryApp(ctx) {
-  const {api, win} = ctx, v = createView(ctx, 'gallery'), urls = new Map();
+  const {api, win} = ctx, v = createView(ctx, 'gallery'), urls = objectURLs(win);
   // tab: 图库 or 相簿; place: inside a 相簿 ({kind: 'album', id}) or a source ({kind: 'source', key}); selecting: the photos
   // ticked (null when not choosing); shown: the ids in the grid, in order; viewer: the photo open full screen.
   let ownHeart = 0, epoch = 0, tab = 'all', place = null, selecting = null, shown = [], viewer = null, rows = [], byId = new Map(), sources = null, albums = [], hearts = new Set(), gestureAt = 0, drawn = '';
-  const urlFor = (id, blob) => { if (!urls.has(id)) urls.set(id, win.URL.createObjectURL(blob)); return urls.get(id); };
+  const urlFor = (id, blob) => urls.put(id, blob);
   const importButton = `<label class="chip-button file-button">${icon('import')}导入<input type="file" data-photo-files multiple accept="${IMPORT_TYPES}" aria-label="导入照片"></label>`;
   const photoFile = async id => { const photo = await api.getPhoto(id); if (!photo) throw Error('这张照片已经不在了'); return {source: photo.blob, name: photo.name}; };
 
@@ -42,7 +43,7 @@ export function galleryApp(ctx) {
     const known = new Set(byId.keys());
     albums = albumsInOrder(lists, known);
     hearts = new Set(albums.find(a => a.id === FAVORITES)?.photos || []);
-    for (const [id, url] of urls) if (!known.has(id)) { win.URL.revokeObjectURL(url); urls.delete(id); }
+    for (const id of urls.keys()) if (!known.has(id)) urls.revoke(id);
     if (selecting) selecting = new Set([...selecting].filter(id => known.has(id)));
   }
   const albumNow = () => place?.kind === 'album' ? albums.find(a => a.id === place.id) || (place.id === FAVORITES ? {id: FAVORITES, name: '收藏', photos: []} : null) : null;
@@ -375,7 +376,7 @@ export function galleryApp(ctx) {
   // A finger on the grid is not interrupted: what came meanwhile shows when it is lifted, with the next change.
   v.refresh = () => ownHeart || slide.active || lifted?.on ? undefined : render();
   const dispose = v.dispose;
-  v.dispose = () => { epoch++; viewer?.close(); wall.stop(); for (const url of urls.values()) win.URL.revokeObjectURL(url); urls.clear(); dispose(); };
+  v.dispose = () => { epoch++; viewer?.close(); wall.stop(); urls.dispose(); dispose(); };
   v.on('change', '[data-photo-files]', async el => {
     el.disabled = true;
     try {

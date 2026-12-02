@@ -11,6 +11,7 @@ import {themePicture} from '../core/thumbnail.js';
 import {cleanTheme} from '../core/theme-colors.js';
 import {LOOK_MOST, WALLPAPER_FIT, ICON_FIT, readLookFile, writeLookFile, exportLook, lookParts, lookPatch, wholeLook, wornLook, lookKept, defaultLookPatch} from '../core/looks.js';
 import {lookShot} from './look-shot.js';
+import {objectURLs} from './object-urls.js';
 
 const HELP = '把现在手机的配色、壁纸和图标存成一套，随时一点就换回来。也能导出成一个文件发给别人，对方在这里导入就是同一套。\n版本不一样也能用：图标是按 App 认的，不是按位置。对方这个版本没有的 App，图标先留着，更新插件后自动用上；主题里没做的 App 用默认图标。\n点开一个主题，配色、壁纸、图标三个按钮可以点掉：只换或者只导出其中几样。\n换主题前，没存过的样子会自动存一份，不会丢。\n存下来的图片会缩小，拍摄地点、出图参数这些不会带上。想自己做：解压导出的文件，把 icons 里的图换掉再压缩回 zip，里面的 README.txt 写了怎么命名。\n左滑一行能改名、导出和删除，右滑能多选。';
 const FILE_TYPES = '.zip,application/zip,application/x-zip-compressed,.json,application/json';
@@ -38,12 +39,12 @@ function notesOf(look) {
 }
 
 export function looksPage({ctx, v}) {
-  const {api, win, doc} = ctx;
-  let left = true, phone = null, list = [], urls = [], swipe = null;
+  const {api, win, doc} = ctx, urls = objectURLs(win);
+  let left = true, phone = null, list = [], swipe = null;
   const live = fn => (...args) => { if (!left) return fn(...args); };
   const newId = () => `looks:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
-  const urlOf = blob => { const url = win.URL.createObjectURL(blob); urls.push(url); return url; };
-  const letGo = () => { for (const url of urls) win.URL.revokeObjectURL(url); urls = []; };
+  const urlOf = blob => urls.track(blob);
+  const letGo = () => urls.clear();
   async function pluginVersion() {
     try { return (await (await win.fetch(new URL('../manifest.json', import.meta.url))).json())?.version || ''; } catch { return ''; }
   }

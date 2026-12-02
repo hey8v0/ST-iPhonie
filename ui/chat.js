@@ -1111,13 +1111,13 @@ export function chatApp(ctx) {
   // ---------- 自动回复 (0.9.36, off unless turned on in 聊天设置) ----------
   // A few seconds after the user's last message — and no typing since — the other side answers by itself. Asking for a
   // reply by hand (the bubble, a game) takes its place.
-  const AUTO_WAIT = 4000;
+  const autoWait = () => Number(ctx.win.__stAutoReplyMs) > 0 ? Number(ctx.win.__stAutoReplyMs) : 4000;
   let autoTimer = 0, autoFor = null, asks = 0;
   function scheduleAuto(id) {
     if (!live || api.getState().chat.autoReply !== true || !id) return;
     ctx.win.clearTimeout(autoTimer);
     autoFor = id;
-    autoTimer = ctx.win.setTimeout(() => { const target = autoFor; autoFor = null; if (target && api.getState().chat.autoReply === true && !api.chatTyping?.(target)) requestReply(target); }, AUTO_WAIT);
+    autoTimer = ctx.win.setTimeout(() => { const target = autoFor; autoFor = null; if (target && api.getState().chat.autoReply === true && !api.chatTyping?.(target)) requestReply(target); }, autoWait());
   }
   /** Typing again: the reply waits for the user to stop. */
   const holdAuto = () => { if (autoFor) scheduleAuto(autoFor); };

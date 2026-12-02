@@ -3,6 +3,7 @@
 // every frame and every touch, however few of them show; so are their small pictures, read when they come near and let go.
 import {esc} from './common.js';
 import {eachThumb} from './thumbs.js';
+import {objectURLs} from './object-urls.js';
 
 /** Tiles in a stretch, in whole rows so a long day goes on without a seam (phone.css .photo-piece works out its height). */
 const PIECE = 24;
@@ -14,11 +15,11 @@ const NEAR = 900;
  * gives the grid for [{label, rows}]; mount(scroller) goes with it, once that is on the page. Without html, mount leaves none.
  */
 export function photoWall({api, win, tile}) {
-  const urls = new Map();
+  const urls = objectURLs(win);
   let scroller = null, pieces = [], draft = null, where = new Map(), watcher = null;
   const put = (piece, id, blob) => {
-    if (!urls.has(id)) urls.set(id, win.URL.createObjectURL(blob));
-    for (const b of piece.el.children) if (b.dataset.id === id) { const img = b.querySelector('img'); if (img) img.src = urls.get(id); }
+    const src = urls.put(id, blob);
+    for (const b of piece.el.children) if (b.dataset.id === id) { const img = b.querySelector('img'); if (img) img.src = src; }
   };
   function fill(piece) {
     if (piece.live) return;
@@ -33,7 +34,7 @@ export function photoWall({api, win, tile}) {
     piece.live = false;
     piece.turn++;
     piece.el.textContent = '';
-    for (const {id} of piece.rows) if (urls.has(id)) { win.URL.revokeObjectURL(urls.get(id)); urls.delete(id); }
+    for (const {id} of piece.rows) urls.revoke(id);
   }
   function html(groups, classes = '') {
     draft = {pieces: [], where: new Map()};
@@ -67,7 +68,7 @@ export function photoWall({api, win, tile}) {
       for (const piece of pieces) watcher.observe(piece.el);
     } else pieces.forEach(fill);
     // The pictures of another page's stretches go.
-    for (const [id, url] of urls) if (!where.get(id)?.live) { win.URL.revokeObjectURL(url); urls.delete(id); }
+    for (const id of urls.keys()) if (!where.get(id)?.live) urls.revoke(id);
   }
   /** The tile of a photo, on the screen: its stretch comes if it was away, the page goes to it. Null when it is not in the grid. */
   function reveal(id) {
@@ -84,7 +85,6 @@ export function photoWall({api, win, tile}) {
     watcher?.disconnect();
     watcher = null;
     pieces.forEach(empty);
-    for (const url of urls.values()) win.URL.revokeObjectURL(url);
     urls.clear();
     pieces = [];
     where = new Map();
