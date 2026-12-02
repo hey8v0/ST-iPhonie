@@ -171,3 +171,16 @@
 .bs-chapter-search{flex-shrink:0}
 .bs-category-manager .sw-main{min-height:56px;padding:0 12px}
 .bs-category-manager .sw-more{display:grid;opacity:1;transform:none}
+
+.bs-quality-options{padding:10px;color:var(--ink)}
+.bs-quality-options summary{cursor:pointer;color:var(--accent-ink);padding:5px}
+.comic-compare{--split:50%;position:relative;height:min(62vh,640px);background:var(--card2);border-radius:16px;overflow:hidden}
+.comic-compare img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.comic-compare img:nth-child(2){clip-path:inset(0 0 0 var(--split))}
+.comic-compare i{position:absolute;top:0;bottom:0;left:var(--split);width:2px;background:var(--accent-ink);pointer-events:none}
+.comic-compare i:after{content:'↔';position:absolute;top:48%;left:50%;transform:translateX(-50%);background:var(--card);color:var(--ink);border-radius:12px;padding:3px 8px}
+.comic-compare input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;cursor:ew-resize}
+.comic-compare:focus-within{outline:2px solid var(--accent-ink)}
+@media(prefers-reduced-motion:no-preference){.comic-compare{animation:bs-compare-in .18s ease-out}@keyframes bs-compare-in{from{opacity:0;transform:translateY(4px)}}}
+
+:root[data-reading-full] .sheet.bs-reading-options{width:min(100%,38rem);margin-inline:auto}

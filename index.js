@@ -45,7 +45,7 @@ import { createBedtimeHost } from './host-bedtime.js';
 let bedtimeHost = null, stopChatClock = null;
 import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
-const RUNTIME_VERSION='1.0.39';
+const RUNTIME_VERSION='1.0.40';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -136,7 +136,8 @@ const voicePlan={wanted:()=>voiceOn()&&settings.general.voiceMode==='separate',h
 const soundsOn=()=>settings?.sounds?.enabled===true;
 // marks: the lines become marks now and waves after the card's regex and Markdown (waveMarks); lastRoles: their speakers.
 let lastRoles=[],lastInner=[];
-const phoneNote = text => renderPhoneNotes(text, context()?.powerUserSettings?.reasoning);
+const phoneNote = text => renderPhoneNotes(text, context()?.powerUserSettings?.reasoning,
+  settings?.chat?.proactive?.on && backend && /<(?:i?phone|iphonie)\b/i.test(text) ? {token:marker,known:new Set(backend.contacts().map(c=>c.name))} : null);
 function transform(text,marks=false,id){const hidden=settings?.general?.hideStoryWaves===true;const out=renderBgm(renderSounds(renderPictures(phoneNote(withoutOutfits(text)),marker,{passive:hidden,pictures:context()?.chat?.[id]?.extra?.sttts_pics||{}}),marker,!hidden&&soundsOn()),marker,!hidden&&settings?.music?.bgm&&settings.music.bgm!=='off');const p=parsed(out);lastRoles=p.lines.map(l=>l.role);
  // 心声 (its emotion says so, or the preset's marks wrap it) is shown in the story's italics, not as a quoted line.
  lastInner=withMarks(out,p.lines,settings.presets.find(x=>x.id===settings.activePreset)?.marks).map(l=>lineEffect(l)==='inner');
@@ -676,6 +677,30 @@ function click(event){if(!active)return;soundHost?.unlock();if(pictures?.click(e
   else notice('这段声波不在酒馆的消息里（可能被美化主题或别的插件搬动过），没法播放。可以关掉它们再刷新试试');return;}
  event.preventDefault();if(action==='settings')openPanel();else if(action==='stop')player.stop();else if(action==='toggle')player.toggle();
  else if(!mes||!currentMessage(id))notice('找不到这段声波所在的消息（可能被美化主题或别的插件改动过），请刷新页面再试');
+ else if(action==='phone-text'){
+   const sender=button.dataset.stttsSender, part=Number(button.dataset.stttsPart);
+   const capture=chats?.phoneTextTarget(id,part,sender);
+   if(!capture){notice('这条消息已变化，或没有可接收的私聊文字');return;}
+   const contacts=backend.contacts();
+   const choose=async()=>{
+     if(contacts.some(c=>c.name===sender))return sender;
+     const ctx=context();
+     if(!ctx.callGenericPopup)return window.prompt('添加并接收，或输入已有联系人名字',sender)?.trim();
+     const label=document.createElement('label'), select=document.createElement('select');
+     label.textContent='接收「'+sender+'」的文字消息';
+     select.append(new window.Option('添加「'+sender+'」并接收',sender));
+     for(const c of contacts)select.append(new window.Option('收到「'+c.name+'」的私聊',c.name));
+     label.append(select);
+     const result=await ctx.callGenericPopup(label,ctx.POPUP_TYPE.CONFIRM);
+     return result===ctx.POPUP_RESULT.AFFIRMATIVE?select.value:'';
+   };
+   choose().then(async name=>{
+     if(!name)return;
+     const thread=await capture(name);
+     if(!thread){notice('本条没有可接收的文字，或当前好友关系不允许接收');return;}
+     button.textContent='📱 '+sender+' · 已送达';pendingThread=thread;openPanel();frame?.contentWindow?.stTtsOpenThread?.();
+   }).catch(error=>notice(error.message));
+ }
  else if(action==='all')playMessage(id);else if(action==='line')playMessage(id,Number(owner.dataset.stttsLine));else if(action==='sound')soundHost?.tap(id,Number(owner.dataset.stttsSound)).catch(e=>notice(e.message));else if(action==='bgm')musicHost?.tap(id,Number(owner.dataset.stttsBgm)).catch(e=>notice('背景音乐：'+e.message));}
 const keyUnlock=()=>{if(active)soundHost?.unlock();};
 function mountEntry(){const mount=document.querySelector('#extensions_settings');if(!mount)return;const entry=document.createElement('div');entry.id='sttts-extension-entry';entry.innerHTML='<div class="inline-drawer"><div class="inline-drawer-toggle inline-drawer-header" id="sttts-entry-header" tabindex="0"><b>ST-iPhonie</b><div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div></div><div class="inline-drawer-content"><div class="sttts-entry-controls"><button type="button" id="sttts-all" class="menu_button">整条播放</button><button type="button" id="sttts-toggle" class="menu_button" disabled>暂停</button><button type="button" id="sttts-stop" class="menu_button" disabled>停止</button></div><span class="sttts-status" role="status">等待播放</span><button type="button" id="sttts-open" class="menu_button">打开小手机</button></div></div>';entry.querySelector('#sttts-all').addEventListener('click',playSelected);entry.querySelector('#sttts-toggle').addEventListener('click',()=>player.toggle());entry.querySelector('#sttts-stop').addEventListener('click',()=>player.stop());entry.querySelector('#sttts-open').addEventListener('click',()=>openPanel());entry.querySelector('#sttts-entry-header').addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();e.currentTarget.click();}});mount.append(entry);}

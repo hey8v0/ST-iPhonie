@@ -2908,11 +2908,11 @@ summary:has(.fold-note):after{margin-left:8px;flex-shrink:0}
 @supports not (color:color-mix(in srgb,#000,#fff)){.paint-fill-set{display:flex;flex-direction:column;gap:8px;width:100%;padding-top:10px;border-top:1px solid var(--ink)}}
 .paint-fill-set .segmented button{font-size:12.5px}
 /* 画画 全屏 (ui/paint.js): the picture fills the window, without the phone around it. */
-:root[data-paint-full] body{background:var(--page)}
-:root[data-paint-full] .stage{padding:0}
-:root[data-paint-full] .stage-bar,:root[data-paint-full] .power-key,:root[data-paint-full] .statusbar,:root[data-paint-full] .pull-tab,:root[data-paint-full] .island,:root[data-paint-full] .home-indicator,:root[data-paint-full] .app-nav{display:none!important}
-:root[data-paint-full] .device{width:100%;max-width:none;flex:1;aspect-ratio:auto;border-radius:0;padding:0;background:none!important;box-shadow:none!important}
-:root[data-paint-full] .screen{border-radius:0}
+:root:is([data-paint-full],[data-reading-full]) body{background:var(--page)}
+:root:is([data-paint-full],[data-reading-full]) .stage{padding:0}
+:root:is([data-paint-full],[data-reading-full]) .stage-bar,:root:is([data-paint-full],[data-reading-full]) .power-key,:root:is([data-paint-full],[data-reading-full]) .statusbar,:root:is([data-paint-full],[data-reading-full]) .pull-tab,:root:is([data-paint-full],[data-reading-full]) .island,:root:is([data-paint-full],[data-reading-full]) .home-indicator,:root:is([data-paint-full],[data-reading-full]) .app-nav{display:none!important}
+:root:is([data-paint-full],[data-reading-full]) .device{width:100%;max-width:none;flex:1;aspect-ratio:auto;border-radius:0;padding:0;background:none!important;box-shadow:none!important}
+:root:is([data-paint-full],[data-reading-full]) .screen{border-radius:0}
 /* 全屏: sheets open as small windows by their button (ui/paint.js popover), the picture still in sight. */
 :root[data-paint-full] .overlay.pop{display:block;padding:0;background:transparent;animation:none}
 :root[data-paint-full] .overlay.pop .sheet{position:absolute;border-radius:20px;box-shadow:0 14px 40px rgba(0,0,0,.28),0 0 0 1px color-mix(in srgb,var(--ink) 10%,transparent);animation:paint-pop-in .18s ease-out;transform-origin:50% 0}

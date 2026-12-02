@@ -22,7 +22,7 @@ const when = t => { const d = new Date(t), p = n => String(n).padStart(2, '0'); 
  * the photo was tapped (a rect); the picture grows out of it once it has loaded (ui/carry.js). to(id): where that
  * photo is in the grid (a rect), for a swipe down to put it back there.
  */
-export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from = null, to = null, onClose = () => {}, onPage = () => {}, onHold = null, preload = false, onPullDown = null}) {
+export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from = null, to = null, onClose = () => {}, onPage = () => {}, onHold = null, preload = false, onPullDown = null, onDisplay = null}) {
   const {doc, win} = ctx;
   let list = ids.slice(), at = Math.min(list.length - 1, Math.max(0, index)), closed = false, moving = false, chrome = true, info = false;
   const failed = new Set();
@@ -86,10 +86,10 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
       img.dataset.id = id || '';
       if (!id) { img.hidden = true; img.removeAttribute('src'); return; }
       const ready = urls.get(id);
-      if (ready) { img.src = ready; img.hidden = false; img.alt = names.get(id) || ''; }
+      if (ready) { img.src = ready; img.hidden = false; img.alt = names.get(id) || ''; if(slot===1) onDisplay?.(id,img); }
       else {
         img.hidden = true;
-        ensure(id).then(url => { if (url && img.dataset.id === id) { img.src = url; img.hidden = false; img.alt = names.get(id) || ''; if (id === list[at]) { title(); grown(img); describe(); } } }).catch(error => { if (!closed && id === list[at] && img.dataset.id === id && !failed.has(id)) { failed.add(id); ctx.notify(error.message || '这张照片暂时读不出来', {error: true}); } });
+        ensure(id).then(url => { if (url && img.dataset.id === id) { img.src = url; img.hidden = false; img.alt = names.get(id) || ''; if (id === list[at]) { title(); grown(img); describe(); if(slot===1) onDisplay?.(id,img); } } }).catch(error => { if (!closed && id === list[at] && img.dataset.id === id && !failed.has(id)) { failed.add(id); ctx.notify(error.message || '这张照片暂时读不出来', {error: true}); } });
       }
     });
     for (const [id, url] of urls) if (Math.abs(list.indexOf(id) - at) > 2) { win.URL.revokeObjectURL(url); urls.delete(id); }

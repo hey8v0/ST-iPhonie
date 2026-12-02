@@ -1,3 +1,4 @@
+import {phoneLineSender} from './core/phone-tags.js';
 // Phone chat, tavern side. Replies are generated separately from the story with the tavern's connected model
 // (generateRaw): the prompt carries the chat preset, each contact's persona or character card, the user's persona,
 // recent story messages and the chat history. Nothing is written into the story unless the user brings a chat
@@ -978,6 +979,22 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
    * What a story reply sent to the phone (<phone>) arrives, once per version of the reply: private messages (and
    * photos, money, calls, 朋友圈…) to each sender's chat, <phone group="…"> to that group. Returns how many arrived.
    */
+  function phoneTextTarget(index,partIndex,sender) {
+    const ctx=context(), message=ctx?.chat?.[index], guard=chatGuard(true);
+    const part=messagePhoneParts(ctx,message)[partIndex], swipe=message?.swipe_id;
+    if(!message || message.is_user || message.is_system || !part || part.group || !settings().chat.proactive?.on)return null;
+    const content=part.text;
+    function valid(){
+      const now=context()?.chat?.[index];
+      return guard() && now===message && now.swipe_id===swipe && messagePhoneParts(context(),now)[partIndex]?.text===content;
+    }
+    return async name=>{
+      if(!valid())throw Error('楼层或当前回复版本已变化');
+      const request={partIndex,sender,name,thread:'',valid};
+      await deliver(index,request);
+      return valid()?request.thread:'';
+    };
+  }
   function restoreLatestPhoneText() {
     const ctx = context(), messages = ctx?.chat || [];
     const index=messages.findLastIndex(m=>m && !m.is_user && !m.is_system && messagePhoneParts(ctx, m).length);
@@ -989,7 +1006,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     const message = ctx?.chat?.[index], signature = JSON.stringify(messagePhoneParts(ctx, message)), swipe = message?.swipe_id;
     const valid = () => {
       const current = context(), now = current?.chat?.[index];
-      return visit() && now && !now.is_user && !now.is_system && now.swipe_id === swipe &&
+      return (!restoreText?.valid || restoreText.valid()) && visit() && now && !now.is_user && !now.is_system && now.swipe_id === swipe &&
         (now === message || !!message?.send_date && now.send_date === message.send_date && now.name === message.name) && JSON.stringify(messagePhoneParts(current, now)) === signature;
     };
     const task = deliveryQueue.then(async () => {
@@ -1036,12 +1053,16 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     let sent = 0, handled = 0, restored = 0, incomplete = false; const arrivals = new Map();
     for (const [partIndex, part] of parts.entries()) {
       requireChat(valid);
+      const selected=typeof restoreText==='object'?restoreText:null;
+      if(selected && (partIndex!==selected.partIndex || part.group))continue;
       const first = part.group && threads.find(t => t.type === 'group' && t.name === part.group);
       const group = first && currentWindow(threads, first);
       if (part.group && !group) { phoneLog('找不到对应群聊：' + part.group); continue; }
-      const only = group ? new Set(group.members.filter(n => known.has(n))) : known;
+      const only = group ? new Set(group.members.filter(n => known.has(n))) : new Set(known);
+      if(selected)only.add(selected.sender);
       const kept = part.text.split(/\r?\n/).filter(line => {
-        const who = line.match(/^\s*(?:\*\*)?[[【]?([^\]】:：\n]{1,40}?)[\]】]?(?:\*\*)?\s*[:：]/)?.[1]?.trim();
+        const who = phoneLineSender(line);
+        if (selected) return who === selected.sender;
         if (who && !only.has(who)) { phoneLog('未接收未识别或不在群内的联系人：' + who); return false; } return true;
       }).join('\n');
       const items = parseChatReply(kept, {members: [...only].map(name => ({name, voice: false})), user: userName(), voiceFormat: '', voiceNames: [], stickers: stickersFor([...only])}).filter(onPhone);
@@ -1054,6 +1075,31 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
         let receipt = prefix + partIndex + ':' + token + ':' + occurrence, requestText = item.text || `我是${item.from}`;
         let threadId = '';
         try {
+          if(selected){
+            if(item.from!==selected.sender || item.kind!=='text')continue;
+            const existing=threads.find(t=>t.phoneReceipts?.includes(receipt));
+            if(!existing && !known.has(selected.name)){
+              if(selected.name!==item.from)throw Error('请选择已有联系人的准确名字');
+              if((backend.seen?.routes || s.routes || []).some(r=>r.name===item.from))backend.addRoleContact(item.from);
+              else backend.saveContact({name:item.from});
+              known.add(item.from);
+            }
+            const dest=existing || await dmWith(selected.name,valid);
+            requireChat(valid);
+            const thread=await backend.chats.get(dest.id);
+            requireChat(valid);
+            if(!thread || thread.blocked || thread.friend)continue;
+            const recovered={...item,from:thread.members[0],story,storyVer:ver};
+            if(thread.phoneReceipts?.includes(receipt)){
+              await backend.chatMutate(thread.id,()=>backend.chats.restoreStoryText(thread.id,recovered,receipt,occurrence));
+            } else if(legacy && thread.messages.some(m=>m.story===story && m.storyVer===ver && m.from===recovered.from && m.text===item.text)){
+              await backend.chats.append(thread.id,[],{receipt});
+            } else {
+              if(!await arrive(thread.id,[recovered],from,valid,receipt))continue;
+            }
+            selected.thread=thread.id;
+            continue;
+          }
           if (restoreText) {
             const current = group || currentDm(threads, item.from);
             const target = current && chatWindows(threads, current).find(t => t.phoneReceipts?.includes(receipt));
@@ -1063,6 +1109,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
             }
             continue;
           }
+          if (!group && item.kind==='text' && threads.some(t => t.members?.[0]!==item.from && t.phoneReceipts?.includes(receipt))) continue;
           const target = group || await dmWith(item.from, valid); requireChat(valid);
           threadId = target.id; const thread = await backend.chats.get(threadId); requireChat(valid);
           if (thread.friend?.by === 'me' && !thread.blocked) {
@@ -1449,7 +1496,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
 
   return {
     bubbleRewrite, drawRoleSticker, clockTick, startClock, remindTick, groupTalk, outfitChanged, peekLater, makeGroup, letterTick, loreTest,
-    readingReply, readingNote, reply, bring, bringPlan, tidyNotes, drawPhoto, storyPlan, storyReplied, deliver, restoreLatestPhoneText, phoneAfter, phoneAfterPlan, askFriend,
+    readingReply, readingNote, reply, bring, bringPlan, tidyNotes, drawPhoto, storyPlan, storyReplied, deliver, phoneTextTarget, restoreLatestPhoneText, phoneAfter, phoneAfterPlan, askFriend,
     reroll: threadId => reply(threadId, {reroll: true}),
     /** 停止回复: the reply being written for this chat is let go. */
     cancel: threadId => { stops.get(threadId)?.abort(); },
