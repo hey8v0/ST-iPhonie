@@ -887,6 +887,10 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       const cfg = backend?.settings?.embed || {};
       return `${cfg.url || ''}|${cfg.model || ''}`;
     },
+    endpoint: () => ({
+      baseUrl: String(backend?.settings?.embed?.url || '').trim(),
+      apiKey: String(backend?.embedKey || '').trim(),
+    }),
     embed: async texts => {
       if (!backend?.embed) throw new Error('小手机向量模型未就绪');
       return await backend.embed(texts);
@@ -1446,7 +1450,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       state.memoryStrategy = memoryStrategies.BAKEMONO;
       state.turnSummary = { ...state.turnSummary, enabled: false };
       state.inlineGeneration = { ...state.inlineGeneration, summaryEnabled: false, tableEnabled: false };
-      state.automation = { ...state.automation, autoSummary: true };
+      state.automation = { ...state.automation, enabled: true, autoSummary: true, mode: state.automation?.mode || 'draft' };
       state.injection = { ...state.injection, enabled: true };
       state.sendTrim = { ...state.sendTrim, skipCovered: true, stripBlocks: true };
       factsController.facts(state).settings.enabled = true;
@@ -1456,7 +1460,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       state.memoryStrategy = memoryStrategies.GENERIC;
       state.turnSummary = { ...state.turnSummary, enabled: false };
       state.inlineGeneration = { ...state.inlineGeneration, summaryEnabled: false, tableEnabled: false };
-      state.automation = { ...state.automation, autoSummary: false, autoCommit: false };
+      state.automation = { ...state.automation, enabled: false, autoSummary: false, autoCommit: false };
       state.injection = { ...state.injection, enabled: true };
       factsController.facts(state).settings.enabled = true;
       factsController.facts(state).settings.auto = false;
@@ -1466,7 +1470,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       state.memoryStrategy = memoryStrategies.GENERIC;
       state.turnSummary = { ...state.turnSummary, enabled: true, mode: turnProcessingModes.STANDALONE };
       state.inlineGeneration = { ...state.inlineGeneration, summaryEnabled: false, tableEnabled: false };
-      state.automation = { ...state.automation, autoSummary: true, autoCommit: true };
+      state.automation = { ...state.automation, enabled: true, autoSummary: true, autoCommit: true, mode: 'commit_hide' };
       state.injection = { ...state.injection, enabled: true };
       state.sendTrim = { ...state.sendTrim, skipCovered: true, stripBlocks: true };
       const f = factsController.facts(state);
@@ -1990,9 +1994,14 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         turnSummary: clone(state.turnSummary || defaultState.turnSummary),
         inlineGeneration: clone(state.inlineGeneration || defaultState.inlineGeneration),
         automation: {
-          autoSummary: !!state.automation?.autoSummary,
-          autoCommit: !!state.automation?.autoCommit,
+          enabled: Boolean(state.automation?.enabled ?? state.automation?.autoSummary),
+          autoSummary: Boolean(state.automation?.enabled ?? state.automation?.autoSummary),
+          mode: state.automation?.mode || (state.automation?.autoCommit ? 'commit_hide' : defaultAutomation.mode),
+          autoCommit: state.automation?.mode ? state.automation.mode === 'commit_hide' : !!state.automation?.autoCommit,
           autoHideCovered: !!state.automation?.autoHideCovered,
+          autoHidePreserveRecent: state.automation?.autoHidePreserveRecent ?? defaultAutomation.autoHidePreserveRecent,
+          epicEnabled: state.automation?.epicEnabled !== false,
+          epicAfterStages: state.automation?.epicAfterStages ?? defaultAutomation.epicAfterStages,
           triggerType: state.automation?.triggerType || 'floors',
           floorInterval: state.automation?.floorInterval ?? 10,
           charInterval: state.automation?.charInterval ?? 6000,
@@ -2026,6 +2035,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           autoRecall: vector.autoRecall !== false,
           embeddingProvider: vector.embeddingProvider || 'local',
           queryMode: vector.queryMode || defaultVectorMemory.queryMode,
+          queryRewriteProvider: vector.queryRewriteProvider || defaultVectorMemory.queryRewriteProvider,
           rerankEnabled: !!vector.rerankEnabled,
           topK: vector.topK ?? defaultVectorMemory.topK,
           maxInjectChars: vector.maxInjectChars ?? defaultVectorMemory.maxInjectChars,
@@ -2035,6 +2045,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
             baseUrl: vector.customApi?.baseUrl || '',
             model: vector.customApi?.model || '',
             hasKey: Boolean(vector.customApi?.apiKey),
+          },
+          queryCustomApi: {
+            baseUrl: vector.queryCustomApi?.baseUrl || '',
+            model: vector.queryCustomApi?.model || '',
+            hasKey: Boolean(vector.queryCustomApi?.apiKey),
           },
           rerankCustomApi: {
             baseUrl: vector.rerankCustomApi?.baseUrl || '',
@@ -2193,7 +2208,29 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     }
     if (patch.automation && typeof patch.automation === 'object') {
       const { customApi, ...rest } = patch.automation;
-      state.automation = { ...state.automation, ...rest };
+      const nextAuto = { ...state.automation, ...rest };
+      if ('enabled' in rest || 'autoSummary' in rest) {
+        const on = Boolean('enabled' in rest ? rest.enabled : rest.autoSummary);
+        nextAuto.enabled = on;
+        nextAuto.autoSummary = on;
+      }
+      if ('mode' in rest && ['remind', 'draft', 'commit_hide'].includes(rest.mode)) {
+        nextAuto.mode = rest.mode;
+        nextAuto.autoCommit = rest.mode === 'commit_hide';
+      } else if ('autoCommit' in rest) {
+        nextAuto.autoCommit = !!rest.autoCommit;
+        nextAuto.mode = rest.autoCommit ? 'commit_hide' : (nextAuto.mode === 'commit_hide' ? 'draft' : (nextAuto.mode || 'draft'));
+      }
+      if ('autoHidePreserveRecent' in rest) {
+        nextAuto.autoHidePreserveRecent = Math.max(0, Math.min(30, Math.round(Number(rest.autoHidePreserveRecent) || 0)));
+      }
+      if ('epicEnabled' in rest) {
+        nextAuto.epicEnabled = rest.epicEnabled !== false;
+      }
+      if ('epicAfterStages' in rest) {
+        nextAuto.epicAfterStages = Math.max(3, Math.min(50, Math.round(Number(rest.epicAfterStages) || defaultAutomation.epicAfterStages)));
+      }
+      state.automation = nextAuto;
       if (customApi && typeof customApi === 'object') {
         const nextCustom = { ...state.automation.customApi, ...customApi };
         if (customApi.apiKey === undefined) nextCustom.apiKey = state.automation.customApi?.apiKey || '';
@@ -2217,12 +2254,17 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       factsController.updateSettings(patch.facts);
     }
     if (patch.vector && typeof patch.vector === 'object') {
-      const { customApi, rerankCustomApi, ...rest } = patch.vector;
+      const { customApi, queryCustomApi, rerankCustomApi, ...rest } = patch.vector;
       state.vectorMemory = { ...state.vectorMemory, ...rest };
       if (customApi && typeof customApi === 'object') {
         const next = { ...state.vectorMemory.customApi, ...customApi };
         if (customApi.apiKey === undefined) next.apiKey = state.vectorMemory.customApi?.apiKey || '';
         state.vectorMemory.customApi = next;
+      }
+      if (queryCustomApi && typeof queryCustomApi === 'object') {
+        const next = { ...state.vectorMemory.queryCustomApi, ...queryCustomApi };
+        if (queryCustomApi.apiKey === undefined) next.apiKey = state.vectorMemory.queryCustomApi?.apiKey || '';
+        state.vectorMemory.queryCustomApi = next;
       }
       if (rerankCustomApi && typeof rerankCustomApi === 'object') {
         const next = { ...state.vectorMemory.rerankCustomApi, ...rerankCustomApi };
@@ -2382,9 +2424,14 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     if (kind === 'embedding') {
       fallbackUrl = state.vectorMemory?.customApi?.baseUrl || '';
       fallbackKey = state.vectorMemory?.customApi?.apiKey || '';
+    } else if (kind === 'queryRewrite') {
+      const pe = phoneEmbedBridge.endpoint?.() || {};
+      fallbackUrl = state.vectorMemory?.queryCustomApi?.baseUrl || state.vectorMemory?.customApi?.baseUrl || pe.baseUrl || '';
+      fallbackKey = state.vectorMemory?.queryCustomApi?.apiKey || state.vectorMemory?.customApi?.apiKey || pe.apiKey || '';
     } else if (kind === 'rerank') {
-      fallbackUrl = state.vectorMemory?.rerankCustomApi?.baseUrl || state.vectorMemory?.customApi?.baseUrl || '';
-      fallbackKey = state.vectorMemory?.rerankCustomApi?.apiKey || state.vectorMemory?.customApi?.apiKey || '';
+      const pe = phoneEmbedBridge.endpoint?.() || {};
+      fallbackUrl = state.vectorMemory?.rerankCustomApi?.baseUrl || state.vectorMemory?.customApi?.baseUrl || pe.baseUrl || '';
+      fallbackKey = state.vectorMemory?.rerankCustomApi?.apiKey || state.vectorMemory?.customApi?.apiKey || pe.apiKey || '';
     } else {
       fallbackUrl = state.automation?.customApi?.baseUrl || '';
       fallbackKey = state.automation?.customApi?.apiKey || '';

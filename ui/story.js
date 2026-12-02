@@ -1103,7 +1103,7 @@ export function storyApp(ctx) {
     const vec = st.vector || {};
     const prompts = st.generationPrompts || {};
     const presetsMeta = snap?.presets || { list: [], selectedId: '' };
-    const fetchedModels = { llm: [], embedding: [], rerank: [] };
+    const fetchedModels = { llm: [], embedding: [], queryRewrite: [], rerank: [] };
 
     const presetOptions = (presetsMeta.list || []).map(p => [p.id, `${p.name}${p.builtIn ? '（内置）' : ''}`]);
     const currentPresetId = presetsMeta.selectedId || presetOptions[0]?.[0] || '';
@@ -1113,14 +1113,21 @@ export function storyApp(ctx) {
       const chk = k => !!sheet.body.querySelector(`[data-field="${k}"]`)?.checked;
       const customKey = String(val('customKey') || '').trim();
       const vecKey = String(val('vecCustomKey') || '').trim();
+      const vecQueryKey = String(val('vecQueryKey') || '').trim();
+      const autoMode = ['remind', 'draft', 'commit_hide'].includes(val('autoMode')) ? val('autoMode') : 'draft';
       return {
         scanRules: { includeTags: val('includeTags'), excludeTags: val('excludeTags') },
         turnSummary: { enabled: chk('turnEnabled') },
         inlineGeneration: { summaryEnabled: chk('inlineSummary') },
         automation: {
+          enabled: chk('autoSummary'),
           autoSummary: chk('autoSummary'),
-          autoCommit: chk('autoCommit'),
+          mode: autoMode,
+          autoCommit: autoMode === 'commit_hide',
           floorInterval: Math.max(2, Number(val('floorInterval') || 10)),
+          autoHidePreserveRecent: Math.max(0, Number(val('autoHidePreserveRecent') ?? 2)),
+          epicEnabled: chk('epicEnabled'),
+          epicAfterStages: Math.max(3, Math.min(50, Number(val('epicAfterStages') || 6))),
           apiProvider: val('apiProvider') === 'custom' ? 'custom' : 'tavern',
           customApi: {
             baseUrl: String(val('customUrl') || '').trim(),
@@ -1153,6 +1160,7 @@ export function storyApp(ctx) {
         vector: {
           embeddingProvider: val('vecProvider') || 'local',
           queryMode: val('vecQueryMode') || 'off',
+          queryRewriteProvider: val('vecQueryProvider') === 'custom' ? 'custom' : 'tavern',
           topK: Math.max(1, Number(val('vecTopK') || 4)),
           maxInjectChars: Math.max(200, Number(val('vecMaxChars') || 1600)),
           keywordTriggers: String(val('vecKeywords') || ''),
@@ -1161,6 +1169,11 @@ export function storyApp(ctx) {
             baseUrl: String(val('vecCustomUrl') || '').trim(),
             model: String(val('vecCustomModel') || '').trim(),
             ...(vecKey ? { apiKey: vecKey } : {}),
+          },
+          queryCustomApi: {
+            baseUrl: String(val('vecQueryUrl') || '').trim(),
+            model: String(val('vecQueryModel') || '').trim(),
+            ...(vecQueryKey ? { apiKey: vecQueryKey } : {}),
           },
           rerankCustomApi: {
             model: String(val('vecRerankModel') || '').trim(),
@@ -1202,8 +1215,16 @@ export function storyApp(ctx) {
 
       <details class="story-details"><summary>自动总结与篇幅</summary><div class="story-details-body">
         ${toggle('autoSummary', '达到阈值自动触发阶段总结', !!auto.autoSummary)}
-        ${toggle('autoCommit', '自动保存总结（不进草稿箱）', !!auto.autoCommit)}
+        ${field('整理完怎么办', select('autoMode', auto.mode || (auto.autoCommit ? 'commit_hide' : 'draft'), [
+          ['remind', '仅提醒'],
+          ['draft', '生成草稿待确认'],
+          ['commit_hide', '直接保存并隐藏旧楼层'],
+        ]))}
         ${field('阶段总结触发楼数', input('floorInterval', auto.floorInterval ?? 10, 'number', 'min="2" max="100"'))}
+        ${field('隐藏时保留最近几楼', input('autoHidePreserveRecent', auto.autoHidePreserveRecent ?? 2, 'number', 'min="0" max="30"'))}
+        ${toggle('epicEnabled', '阶段总结攒多了合并成多次总结', auto.epicEnabled !== false)}
+        ${field('攒够几段就合并', input('epicAfterStages', auto.epicAfterStages ?? 6, 'number', 'min="3" max="50"'))}
+        <p class="story-preset-note">合并最早的几段，最近 2 段不动；跟随上面的方式只提醒或生成草稿等你确认（多次总结不会自动保存）。</p>
         ${field('阶段总结篇幅档位', select('summaryLength', prompts.summaryLength || 'standard', [['concise', '精简'], ['standard', '标准'], ['detailed', '详尽']]))}
       </div></details>
 
@@ -1231,6 +1252,17 @@ export function storyApp(ctx) {
           ['custom-openai', '独立自定义嵌入接口'],
         ]))}
         ${field('查询改写方式', select('vecQueryMode', vec.queryMode || 'off', [['off', '直接按最新发言查'], ['local', '本地关键词扩展'], ['llm', '模型改写检索句']]))}
+        <div class="story-details-body" data-vec-rewrite-box${vec.queryMode === 'llm' ? '' : ' hidden'}>
+          ${field('改写所用模型', select('vecQueryProvider', vec.queryRewriteProvider || 'tavern', [
+            ['tavern', '复用小手机「引擎 → 文字模型」'],
+            ['custom', '单独指定改写小模型（默认复用向量接口）'],
+          ]))}
+          <div class="story-details-body" data-vec-rewrite-custom${vec.queryRewriteProvider === 'custom' ? '' : ' hidden'}>
+            ${modelComboField('queryRewrite', 'vecQueryModel', '改写小模型名（地址和密钥留空则复用向量接口）', vec.queryCustomApi?.model || '')}
+            ${field('改写独立接口地址（留空复用向量接口）', input('vecQueryUrl', vec.queryCustomApi?.baseUrl || '', 'url', 'placeholder="留空则自动复用向量接口地址"'))}
+            ${field('改写独立密钥（留空复用向量接口）', input('vecQueryKey', '', 'password', `placeholder="${vec.queryCustomApi?.hasKey ? '已保存，留空不变' : '留空则自动复用向量接口密钥'}"`))}
+          </div>
+        </div>
         ${field('最多召回条数 (Top-K)', input('vecTopK', vec.topK ?? 4, 'number', 'min="1" max="20"'))}
         ${field('召回总字数上限', input('vecMaxChars', vec.maxInjectChars ?? 1600, 'number', 'min="200" max="12000"'))}
         ${field('自定义触发词', input('vecKeywords', vec.keywordTriggers || '', 'text', 'placeholder="逗号分隔"'))}
@@ -1294,6 +1326,18 @@ export function storyApp(ctx) {
       }
     });
 
+    d.body.addEventListener('change', e => {
+      const f = e.target.closest('[data-field]');
+      if (!f) return;
+      if (f.dataset.field === 'vecQueryMode') {
+        const box = d.body.querySelector('[data-vec-rewrite-box]');
+        if (box) box.hidden = f.value !== 'llm';
+      } else if (f.dataset.field === 'vecQueryProvider') {
+        const box = d.body.querySelector('[data-vec-rewrite-custom]');
+        if (box) box.hidden = f.value !== 'custom';
+      }
+    });
+
     d.body.addEventListener('click', async e => {
       const fetchBtn = e.target.closest('[data-fetch-models]');
       if (fetchBtn) {
@@ -1307,8 +1351,8 @@ export function storyApp(ctx) {
           return;
         }
         const read = k => String(d.body.querySelector(`[data-field="${k}"]`)?.value || '').trim();
-        const baseUrl = kind === 'llm' ? read('customUrl') : read('vecCustomUrl');
-        const apiKey = kind === 'llm' ? read('customKey') : read('vecCustomKey');
+        const baseUrl = kind === 'llm' ? read('customUrl') : kind === 'queryRewrite' ? (read('vecQueryUrl') || read('vecCustomUrl')) : read('vecCustomUrl');
+        const apiKey = kind === 'llm' ? read('customKey') : kind === 'queryRewrite' ? (read('vecQueryKey') || read('vecCustomKey')) : read('vecCustomKey');
         const viaTavern = kind === 'llm' && !!d.body.querySelector('[data-field="customViaTavern"]')?.checked;
         fetchBtn.classList.add('story-combo-loading');
         fetchBtn.disabled = true;

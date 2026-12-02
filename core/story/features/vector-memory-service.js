@@ -236,11 +236,14 @@ export function createVectorMemoryService({
         if (provider === 'custom') {
             const queryConfig = state.vectorMemory.queryCustomApi || {};
             const embeddingConfig = state.vectorMemory.customApi || {};
-            const baseUrl = normalizeCustomApiBaseUrl(queryConfig.baseUrl || embeddingConfig.baseUrl || '');
+            const phoneEndpoint = (state.vectorMemory.embeddingProvider === 'phone' || !embeddingConfig.baseUrl)
+                ? (phoneEmbed?.endpoint?.() || {})
+                : {};
+            const baseUrl = normalizeCustomApiBaseUrl(queryConfig.baseUrl || embeddingConfig.baseUrl || phoneEndpoint.baseUrl || '');
             const model = String(queryConfig.model || '').trim();
-            const apiKey = String(queryConfig.apiKey || embeddingConfig.apiKey || '').trim();
+            const apiKey = String(queryConfig.apiKey || embeddingConfig.apiKey || phoneEndpoint.apiKey || '').trim();
             if (!baseUrl || !model) {
-                throw new Error('查询重写需要聊天模型。请填写改写模型；接口地址和密钥可留空复用嵌入向量接口。');
+                throw new Error('查询重写需要聊天模型。请填写改写模型；接口地址和密钥可留空复用向量接口。');
             }
             const data = await runApiRequest({ url: getCustomChatCompletionsUrl(baseUrl), fetchImpl, timeoutMs: 120000, signal: options.signal,
                 onDispatch: () => recordRequest(state, 'rewrite'),
