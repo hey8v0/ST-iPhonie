@@ -210,7 +210,8 @@ export function todayPage(deps) {
         d.close();
         list = [w, ...list];
         edit(true); render(); refresh(); save();
-        root.scrollTo?.({top: 0, behavior: 'smooth'});
+        const reduced = win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+        root.scrollTo?.({top: 0, behavior: reduced ? 'auto' : 'smooth'});
         const el = grid.querySelector(`.tw[data-id="${w.id}"]`);
         nudge(win, el, [{transform: 'scale(.5)', opacity: 0}, {transform: 'scale(1)', opacity: 1}], {duration: 420, easing: 'bounce'});
       }
@@ -282,24 +283,34 @@ export function todayPage(deps) {
     }, HOLD)};
   });
   const cancelPress = () => { if (press) { win.clearTimeout(press.timer); press = null; } };
+  function snapshotDragLayout() {
+    if (!drag) return;
+    const el = drag.el;
+    drag.gridRect = grid.getBoundingClientRect();
+    drag.origin = {left: el.offsetLeft, top: el.offsetTop};
+    drag.peers = [...grid.querySelectorAll('.tw')].filter(o => o !== el).map(o => ({el: o, rect: o.getBoundingClientRect()}));
+  }
   function lift(e) {
     const el = drag.el, r = el.getBoundingClientRect();
     drag.live = true;
     drag.grab = {x: drag.x0 - r.left, y: drag.y0 - r.top};
+    snapshotDragLayout();
     el.classList.add('tw-lifted');
     try { el.setPointerCapture?.(e.pointerId); } catch { /* a pointer the browser no longer tracks */ }
   }
   function follow(x, y) {
-    const el = drag.el, g = grid.getBoundingClientRect();
+    const el = drag.el;
     // Over another widget: this one takes its place and the rest make room.
-    const hit = [...grid.querySelectorAll('.tw')].find(o => { if (o === el) return false; const r = o.getBoundingClientRect(); return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom; });
+    const hit = (drag.peers || []).find(({rect: r}) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)?.el || null;
     if (hit && hit !== drag.over) {
       const before = rects(), all = [...grid.children], after = all.indexOf(hit) > all.indexOf(el);
       grid.insertBefore(el, after ? hit.nextSibling : hit);
       settle(before, el);
+      snapshotDragLayout();
     }
-    drag.over = hit || null;
-    el.style.transform = `translate(${x - g.left - drag.grab.x - el.offsetLeft}px,${y - g.top - drag.grab.y - el.offsetTop}px) scale(1.05)`;
+    drag.over = hit;
+    const g = drag.gridRect || grid.getBoundingClientRect(), o = drag.origin || {left: el.offsetLeft, top: el.offsetTop};
+    el.style.transform = `translate(${x - g.left - drag.grab.x - o.left}px,${y - g.top - drag.grab.y - o.top}px) scale(1.05)`;
   }
   function drop() {
     const d = drag;

@@ -46,9 +46,29 @@ export function installMotion(win, mount, signal) {
   const reduced = win.matchMedia('(prefers-reduced-motion: reduce)'), hover = win.matchMedia('(hover: hover) and (pointer: fine)');
   // ---------- notes: folded, and opened in place ----------
   foldNotes(win.document, mount);
-  const watch = new win.MutationObserver(list => { for (const m of list) for (const n of m.addedNodes) if (n.nodeType === 1) { if (n.matches?.(NOTE)) foldNotes(win.document, n.parentElement || n); else foldNotes(win.document, n); } });
+  const SKIP_TAGS = new Set(['I', 'IMG', 'SVG', 'PATH', 'BR', 'HR', 'INPUT', 'BUTTON', 'AUDIO', 'VIDEO', 'CANVAS']);
+  const SKIP_CLS = ['ripple', 'spotlight', 'seg-pill', 'qq-tab-ink', 'fast-scroll'];
+  let noteQueue = null;
+  const flushNotes = () => {
+    const batch = noteQueue;
+    noteQueue = null;
+    if (!batch) return;
+    for (const root of batch) if (root.isConnected) foldNotes(win.document, root);
+  };
+  const watch = new win.MutationObserver(list => {
+    for (const m of list) {
+      for (const n of m.addedNodes) {
+        if (n.nodeType !== 1 || SKIP_TAGS.has(n.tagName)) continue;
+        if (n.classList && SKIP_CLS.some(c => n.classList.contains(c))) continue;
+        const target = n.matches?.(NOTE) ? (n.parentElement || n) : (n.firstElementChild ? n : null);
+        if (!target) continue;
+        if (!noteQueue) { noteQueue = new Set(); queueMicrotask(flushNotes); }
+        noteQueue.add(target);
+      }
+    }
+  });
   watch.observe(mount, {childList: true, subtree: true});
-  signal?.addEventListener?.('abort', () => watch.disconnect());
+  signal?.addEventListener?.('abort', () => { watch.disconnect(); noteQueue = null; });
   mount.addEventListener('click', e => {
     const chip = e.target.closest?.('.note-chip');
     if (!chip) return;

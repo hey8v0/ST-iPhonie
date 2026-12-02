@@ -45,7 +45,7 @@ import { createBedtimeHost } from './host-bedtime.js';
 let bedtimeHost = null, stopChatClock = null;
 import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
-const RUNTIME_VERSION='1.0.34';
+const RUNTIME_VERSION='1.0.35';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -371,11 +371,11 @@ function placePanel(){if(!panel)return;const float=!fullScreen();panel.classList
  const x=Math.min(Math.max(8,place.x??innerWidth-w-24),Math.max(8,innerWidth-w-8)),y=Math.min(Math.max(8,place.y??(innerHeight-h)/2),Math.max(8,innerHeight-h-8));
  Object.assign(panel.style,{width:w+'px',height:h+'px',left:Math.round(x)+'px',top:Math.round(y)+'px'});}
 /** Dragging from the phone's top bar (inside the frame), in screen coordinates so the moving frame does not matter. */
-function panelDrag(phase,sx,sy){if(!panel?.classList.contains('floating')||panelExpanded)return false;const r=panel.getBoundingClientRect();
- if(phase==='start')drag={sx,sy,x:r.left,y:r.top};
- else if(phase==='move'&&drag){place.x=drag.x+sx-drag.sx;place.y=drag.y+sy-drag.sy;placePanel();}
- else if(phase==='end'){drag=null;place.x=r.left;place.y=r.top;keepPlace();}
- else if(phase==='reset'){delete place.x;delete place.y;keepPlace();placePanel();}
+function panelDrag(phase,sx,sy){if(!panel?.classList.contains('floating')||panelExpanded)return false;
+ if(phase==='start'){const r=panel.getBoundingClientRect(),x=Number.isFinite(parseFloat(panel.style.left))?parseFloat(panel.style.left):r.left,y=Number.isFinite(parseFloat(panel.style.top))?parseFloat(panel.style.top):r.top,w=parseFloat(panel.style.width)||r.width,h=parseFloat(panel.style.height)||r.height;drag={sx,sy,x,y,w,h,dx:0,dy:0};}
+ else if(phase==='move'&&drag){const nx=Math.min(Math.max(8,drag.x+sx-drag.sx),Math.max(8,innerWidth-drag.w-8)),ny=Math.min(Math.max(8,drag.y+sy-drag.sy),Math.max(8,innerHeight-drag.h-8));drag.dx=Math.round(nx-drag.x);drag.dy=Math.round(ny-drag.y);panel.style.transform=`translate3d(${drag.dx}px,${drag.dy}px,0)`;}
+ else if(phase==='end'){if(drag){place.x=drag.x+drag.dx;place.y=drag.y+drag.dy;drag=null;panel.style.transform='';placePanel();keepPlace();}}
+ else if(phase==='reset'){drag=null;panel.style.transform='';delete place.x;delete place.y;keepPlace();placePanel();}
  return true;}
 function panelSize(){const order=['s','m','l'],next=order[(order.indexOf(place.size||'m')+1)%3],r=panel?.getBoundingClientRect();
  // Grows and shrinks around the top-right corner, so the phone does not jump away from where it was put.

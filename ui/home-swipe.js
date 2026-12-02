@@ -20,7 +20,8 @@ export function installHomeSwipe(pages, {signal} = {}) {
       let page = Math.round(d.left / w);
       if (!cancel && Math.abs(dx) > w * 0.15) page += dx < 0 ? 1 : -1;
       page = Math.max(0, Math.min(pages.children.length - 1, page));
-      pages.scrollTo({left: cancel ? d.left : page * w, behavior: cancel ? 'auto' : 'smooth'});
+      const reduced = win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+      pages.scrollTo({left: cancel ? d.left : page * w, behavior: cancel || reduced ? 'auto' : 'smooth'});
       draggedUntil = Date.now() + 350;
     }
     try { if (pages.hasPointerCapture?.(d.id)) pages.releasePointerCapture(d.id); } catch { /* already released */ }

@@ -181,7 +181,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   mount.addEventListener('click', e => {
     if (e.target.closest('[data-toast-close]')) { hideToast(); return; }
     if (toastTap && e.target.closest('.toast')) { const go = toastTap; hideToast(); run(go); }
-  });
+  }, {signal});
   function syncInert() {
     inert.set(home, !!active || locked || !!sheet);
     inert.set(frame, !active || locked || !!sheet);
@@ -269,13 +269,16 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
    */
   function leave(overlay, from = 0) {
     const panel = overlay.querySelector('.sheet');
-    // Only a plain bottom sheet: the control center has its own way out, a pop-over in 画画 sits where it was put.
-    if (motion.matches || overlay.className !== 'overlay' || typeof panel?.animate !== 'function') { overlay.remove(); return; }
+    const isBottom = overlay.className === 'overlay';
+    const isTop = overlay.classList.contains('top') && !overlay.classList.contains('pulling');
+    if (motion.matches || (!isBottom && !isTop) || typeof panel?.animate !== 'function') { overlay.remove(); return; }
     inert.set(overlay, true);
     overlay.classList.replace('overlay', 'overlay-out');
     const gone = () => { inert.set(overlay, false); overlay.remove(); }, h = panel.offsetHeight || 400;
-    overlay.animate([{opacity: 1}, {opacity: 0}], {duration: 240, easing: 'ease-in', fill: 'forwards'});
-    panel.animate([{transform: `translateY(${from}px)`}, {transform: `translateY(${Math.max(140, h * .55)}px)`}], {duration: 240, easing: 'cubic-bezier(.45,0,.8,.55)', fill: 'forwards'}).finished.then(gone, gone);
+    const dur = isTop ? 220 : 240;
+    overlay.animate([{opacity: 1}, {opacity: 0}], {duration: dur, easing: 'ease-in', fill: 'forwards'});
+    const targetY = isTop ? -Math.min(72, Math.max(40, h * .18)) : Math.max(140, h * .55);
+    panel.animate([{transform: `translateY(${from}px)`, opacity: 1}, {transform: `translateY(${targetY}px)`, opacity: isTop ? 0 : 1}], {duration: dur, easing: 'cubic-bezier(.45,0,.8,.55)', fill: 'forwards'}).finished.then(gone, gone);
     win.setTimeout(gone, 500);
   }
   /**
@@ -296,11 +299,12 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
         if (Math.abs(dy) < 6) return;
         if (dy < 0) { g = null; return; }
         g.on = true;
+        g.h = panel.offsetHeight || 400;
         try { head.setPointerCapture(e.pointerId); } catch { /* fine */ }
         panel.style.animation = 'none'; panel.style.transition = 'none';
       }
       g.dy = dy < 0 ? -Math.sqrt(-dy) * 2 : dy;
-      const h = panel.offsetHeight || 400;
+      const h = g.h || 400;
       panel.style.transform = `translateY(${g.dy}px)`;
       overlay.style.backgroundColor = `rgba(10,20,40,${(.36 * (1 - Math.min(1, Math.max(0, g.dy) / h))).toFixed(3)})`;
       if (e.timeStamp > g.last.t) { g.v = (e.clientY - g.last.y) / (e.timeStamp - g.last.t); g.last = {y: e.clientY, t: e.timeStamp}; }
@@ -310,7 +314,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
       const was = g;
       g = null;
       if (!was.on) return;
-      const h = panel.offsetHeight || 400, fresh = e.timeStamp - was.last.t < 90;
+      const h = was.h || panel.offsetHeight || 400, fresh = e.timeStamp - was.last.t < 90;
       if (e.type !== 'pointercancel' && (was.dy > h * .28 || (fresh && was.v > .55 && was.dy > 20))) { d.close(null, {from: was.dy}); return; }
       panel.style.transition = 'transform .5s cubic-bezier(.2,1.25,.3,1)';
       panel.style.transform = '';
@@ -619,8 +623,9 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     clock();
     renderWidgets();
   }
-  function renderWidgets() {
-    const playing = $('[data-widget=playing]'), cast = $('[data-widget=cast]');
+  function renderWidgets(only = null) {
+    const playing = (!only || only === 'playing') ? $('[data-widget=playing]') : null;
+    const cast = (!only || only === 'cast') ? $('[data-widget=cast]') : null;
     if (playing) {
       const line = playback.line, speaker = playback.speaker, on = ACTIVE_PHASES.includes(playback.phase) && speaker;
       playing.dataset.engine = on ? engineOf(speaker) : 'none';
@@ -814,7 +819,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     c.querySelector('.ic-avatar').innerHTML = on && state.speaker ? avatar(state.speaker, engineOf(state.speaker), 40) : '';
     if (!on || !state.speaker) closeCard();
     island.setAttribute('aria-label', on ? '查看 ' + state.speaker + ' 的播放状态' : '打开听取');
-    renderWidgets();
+    renderWidgets('playing');
     today?.paint(['playing']);
     for (const el of mount.querySelectorAll('[data-playing-speaker]')) el.textContent = state.speaker || '等待播放';
     for (const el of mount.querySelectorAll('[data-playing-message]')) el.textContent = state.line?.translation || state.message || '点击台词开始';
@@ -991,9 +996,10 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
       else if (g.kind === 'close' && dy < -8) pullTo(g.d, 1);
       else return true;
       g.pulling = true;
+      g.h = g.d.overlay.querySelector('.sheet')?.offsetHeight || 400;
     }
     if (!g.d.live) { gesture = null; return false; }
-    const h = g.d.overlay.querySelector('.sheet').offsetHeight || 400;
+    const h = g.h || 400;
     g.amount = g.kind === 'open' ? (dy + 30) / h : 1 + dy / h;
     pullTo(g.d, g.amount);
     return true;
@@ -1042,14 +1048,22 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   // A drag pages the desktop without selecting its labels or dragging images.
   installHomeSwipe($('.home-pages'),{signal});
   // How far 今天 is in (1: all of it): the wallpaper blurs and the dock and dots go, following the finger.
+  let lastHomePage = -1, lastTodayInto = '';
   $('.home-pages').addEventListener('scroll', e => {
     const w = e.target.clientWidth || 1, i = pageNow(), into = today ? Math.min(1, Math.max(0, 1 - e.target.scrollLeft / w)) : 0;
-    mount.querySelectorAll('.dots i').forEach((dot, k) => dot.toggleAttribute('data-on', k === i));
-    home.style.setProperty('--today', into.toFixed(3));
-    home.toggleAttribute('data-today', into > .5);
-    home.toggleAttribute('data-today-in', into > .002);
-    syncStill();
-    if (into < .2 && today?.editing) today.leave();
+    const intoStr = into.toFixed(3);
+    if (i !== lastHomePage) {
+      lastHomePage = i;
+      mount.querySelectorAll('.dots i').forEach((dot, k) => dot.toggleAttribute('data-on', k === i));
+    }
+    if (intoStr !== lastTodayInto) {
+      lastTodayInto = intoStr;
+      home.style.setProperty('--today', intoStr);
+      home.toggleAttribute('data-today', into > .5);
+      home.toggleAttribute('data-today-in', into > .002);
+      syncStill();
+      if (into < .2 && today?.editing) today.leave();
+    }
   }, {signal, passive: true});
   // Mouse and pen through pointer events; fingers through touch events, whose moves can be held back from scrolling.
   mount.addEventListener('pointerdown', e => { if (e.pointerType !== 'touch' && e.button === 0) gestureStart(e.target, e.clientX, e.clientY); }, {signal});
@@ -1121,15 +1135,32 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     if (event.type === 'settings') quietly(() => views.get('chat')?.onChat?.({}));
   });
 
-  // Unread chat messages, shown as a badge on the chat icon.
-  // New 朋友圈 posts and comments by others since the user last opened it.
+  // Unread chat messages & new 朋友圈 posts: patch the chat icon badge in place instead of rebuilding the whole home screen.
+  function updateChatBadge() {
+    const buttons = mount.querySelectorAll('.app-icon[data-app="chat"]');
+    if (!buttons.length) { renderHome(); return; }
+    const count = unread, dot = !unread && fresh;
+    const label = `${APPS.chat.name}${count ? `，${count} 条未读` : dot ? '，有新动态' : ''}`;
+    for (const button of buttons) {
+      button.setAttribute('aria-label', label);
+      let badge = button.querySelector('.app-badge');
+      if (!count && !dot) { badge?.remove(); continue; }
+      if (!badge) {
+        badge = doc.createElement('span');
+        const tile = button.querySelector('.icon-tile');
+        if (tile) tile.after(badge); else button.append(badge);
+      }
+      badge.className = count ? 'badge app-badge' : 'badge app-badge dot';
+      badge.textContent = count ? (count > 99 ? '99+' : String(count)) : '';
+    }
+  }
   function countMoments() {
     win.clearTimeout(freshTimer);
     freshTimer = win.setTimeout(() => run(async () => {
       const n = momentsNew(await api.listMoments(), momentsSeen(win));
       if (disposed || n === fresh) return;
       fresh = n;
-      renderHome();
+      updateChatBadge();
     }), 150);
   }
   function countUnread() {
@@ -1138,7 +1169,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
       const n = await api.chatUnread();
       if (disposed || n === unread) return;
       unread = n;
-      renderHome();
+      updateChatBadge();
     }), 120);
   }
 

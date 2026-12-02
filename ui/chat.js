@@ -2510,8 +2510,11 @@ export function chatApp(ctx) {
       // Down at the newest: nothing waits below. The first unread one in sight: the note pointing up goes.
       if (unseen && box.scrollHeight - box.scrollTop - box.clientHeight < 80) { unseen = 0; box.parentElement?.querySelector('.chat-jump-new')?.remove(); }
       if (unreadMark?.show) {
-        const first = [...box.querySelectorAll('.msg[data-mid]')].find(el => el.dataset.mid === unreadMark.id);
-        if (first && first.getBoundingClientRect().top >= box.getBoundingClientRect().top - 4) { unreadMark.show = false; box.parentElement?.querySelector('.chat-jump-unread')?.remove(); }
+        let first = unreadMark._el;
+        if (!first || !box.contains(first) || first.dataset.mid !== unreadMark.id) {
+          first = unreadMark._el = [...box.querySelectorAll('.msg[data-mid]')].find(el => el.dataset.mid === unreadMark.id) || null;
+        }
+        if (first && first.getBoundingClientRect().top >= box.getBoundingClientRect().top - 4) { unreadMark.show = false; unreadMark._el = null; box.parentElement?.querySelector('.chat-jump-unread')?.remove(); }
       }
     }
     if (!box.classList?.contains('tool-pages')) return;

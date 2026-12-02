@@ -344,8 +344,31 @@ export class TTSBackend {
         this.emit('games', { game });
         return true;
     }
+    /** Human-readable owner label for each tavern file referenced by vn.cast, vn.moves, draw.styles and routes. */
+    vnFileOwner(path) {
+        const owners = [];
+        const has = value => value && castFiles(value).includes(path);
+        for (const [name, entry] of Object.entries(this.settings.vn?.cast || {})) {
+            if (!has(entry)) continue;
+            const model = (entry?.models || []).find(m => has(m));
+            if (model) { const tag = model.title || model.file || ''; owners.push(`角色「${name}」的模型${tag ? `「${tag}」` : ''}`); continue; }
+            const outfit = (entry?.outfits || []).find(o => has(o));
+            if (outfit) { owners.push(`角色「${name}」形象「${outfit.label || '未命名'}」的立绘`); continue; }
+            owners.push(`角色「${name}」的${/user\/files\//.test(path) ? '模型' : '立绘'}`);
+        }
+        for (const move of Array.isArray(this.settings.vn?.moves) ? this.settings.vn.moves : Object.values(this.settings.vn?.moves || {})) {
+            if (has(move)) owners.push(`视觉小说动作「${move?.name || move?.label || '自定义动作'}」`);
+        }
+        for (const style of this.settings.draw?.styles || []) {
+            if (style?.cover && has(style.cover)) owners.push(`画风「${style.name || '未命名'}」的效果图`);
+        }
+        for (const route of this.settings.routes || []) {
+            if (route?.ref && has(route.ref)) owners.push(`角色「${route.name || '未命名'}」的参考图`);
+        }
+        return owners.length ? [...new Set(owners)].join('、') : `文件 ${path}`;
+    }
     /** A backup file of the chosen parts (core/backup.js BACKUP_PARTS). Keys and the account scope are never written. */
-    async exportBackup(parts = Object.keys(BACKUP_PARTS), version = '', { password = '' } = {}) {
+    async exportBackup(parts = Object.keys(BACKUP_PARTS), version = '', { password = '', skipMissing = false } = {}) {
         this.assertOpen();
         const want = [...new Set(parts)].filter(part => BACKUP_PARTS[part]);
         if (!want.length) throw Error('请至少选一项要备份的内容');
@@ -363,23 +386,32 @@ export class TTSBackend {
         const assistant = want.includes('assistant') ? await this.exportAssistantThreads() : null;
         // The 视觉小说's 立绘 and 模型 are files in the tavern; the settings only name them. A backup carries the files.
         let vnFiles = null;
+        const skipped = [];
         if (want.includes('vnFiles')) {
             const paths = castFiles([this.settings.vn.cast, this.settings.vn.moves, this.settings.draw.styles.map(s => s.cover || null), this.settings.routes.map(r => r.ref || null)]);
             if (paths.length && !this.syncFiles?.readPath) throw Error('要在酒馆里打开小手机，才能把视觉小说的立绘和模型放进备份（不要的话把这一项关掉）');
             vnFiles = [];
+            const missing = [];
             for (const path of paths) {
                 let blob;
-                try { blob = await this.syncFiles.readPath(path); } catch (error) { throw Error(`备份没有完成：读不到文件 ${path}（${message(error)}）`); }
-                if (!blob) throw Error(`备份没有完成：文件 ${path} 已不在酒馆里，请补回文件，或取消备份立绘和模型`);
+                try { blob = await this.syncFiles.readPath(path); } catch (error) { throw Error(`备份没有完成：读不到${this.vnFileOwner(path)}（${path}，${message(error)}）`); }
+                if (!blob) { missing.push({ path, owner: this.vnFileOwner(path) }); continue; }
                 vnFiles.push({ path, blob });
             }
+            if (missing.length && !skipMissing) {
+                const detail = missing.length === 1
+                    ? `${missing[0].owner}（${missing[0].path}）已不在酒馆里，请补回或清理该条目，或跳过缺失文件继续备份`
+                    : `有 ${missing.length} 个立绘或模型文件已不在酒馆里（${missing.slice(0, 3).map(m => m.owner).join('、')}${missing.length > 3 ? ' 等' : ''}），请补回或跳过缺失文件继续备份`;
+                throw Object.assign(Error(`备份没有完成：${detail}`), { code: 'MISSING_VN_FILES', missingFiles: missing });
+            }
+            skipped.push(...missing);
         }
         const rows = {};
         for (const part of want) if (ROW_PARTS.includes(part)) rows[part] = await this.partRows(part);
         if (want.includes('photos')) rows.albums = await this.partRows('albums');
         const blob = await writeBackup({ version, settings, library, chats, moments, keys, vibeGroups, memories, assistant, vnFiles, rows });
         const day = new Date(), pad = n => String(n).padStart(2, '0');
-        return { blob, name: `ST-iPhonie 备份 ${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}` };
+        return { blob, name: `ST-iPhonie 备份 ${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`, ...(skipped.length ? { skipped } : {}) };
     }
     /** What a backup file holds, to show before restoring. */
     async inspectBackup(file) {

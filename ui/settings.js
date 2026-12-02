@@ -585,8 +585,23 @@ export function settingsApp(ctx) {
       case 'make-backup':
         await v.busy(el, async () => {
           if (!passwordOk()) throw Error(backup.password.length < 6 ? '密码至少 6 位' : '两次输入的密码不一样');
-          const {blob, name} = await api.exportBackup([...backup.parts], {password: backup.parts.has('keys') ? backup.password : ''});
-          ctx.notify(`已下载 ${await saveFile(ctx.doc, blob, name)}（${size(blob.size)}）`);
+          const parts = [...backup.parts], password = backup.parts.has('keys') ? backup.password : '';
+          let out;
+          try {
+            out = await api.exportBackup(parts, {password});
+          } catch (error) {
+            if (error?.code !== 'MISSING_VN_FILES' || !error.missingFiles?.length) throw error;
+            const lines = error.missingFiles.slice(0, 6).map(item => `· ${item.owner}（${item.path}）`);
+            if (error.missingFiles.length > 6) lines.push(`· 等共 ${error.missingFiles.length} 个文件`);
+            const go = await ctx.confirm(
+              '部分立绘或模型已不在酒馆里',
+              `以下引用对应的文件已丢失：\n${lines.join('\n')}\n\n是否跳过这些缺失文件，把其余完好的立绘、模型和全部勾选数据打包进备份？`,
+            );
+            if (!go) return;
+            out = await api.exportBackup(parts, {password, skipMissing: true});
+          }
+          const skipNote = out.skipped?.length ? `，已跳过 ${out.skipped.length} 个缺失文件` : '';
+          ctx.notify(`已下载 ${await saveFile(ctx.doc, out.blob, out.name)}（${size(out.blob.size)}${skipNote}）`);
         });
         break;
       case 'restore-mode': restore.replace = el.dataset.value === 'replace'; await render(); break;

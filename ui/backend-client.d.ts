@@ -968,7 +968,7 @@ export interface BackendFacade {
     paintChanged(gone?: string[]): void;
     /** A backup file of the chosen parts, named for saving. Never contains keys. */
     /** parts may include 'keys', which needs `password` (at least 6 characters): the keys are sealed with it. */
-    exportBackup(parts: string[], version?: string, options?: { password?: string }): Promise<{ blob: Blob; name: string }>;
+    exportBackup(parts: string[], version?: string, options?: { password?: string; skipMissing?: boolean }): Promise<{ blob: Blob; name: string; skipped?: { path: string; owner: string }[] }>;
     /** What a backup file holds; rejects when it is not an ST-iPhonie backup. */
     inspectBackup(file: Blob): Promise<{ version: string; createdAt: number; summary: { settings: { roles: number; presets: number } | null; chats: number | null; memories: number | null; assistant: number | null; moments: number | null; notes: number | null; photos: number | null; favorites: number | null; vibes: { vibes: number; groups: number } | null; keys: number | null } }>;
     /** Restores the chosen parts; replace empties those kinds of data first. Returns how many of each came back. */
@@ -1316,7 +1316,7 @@ export interface LatestMessage { id: number; lines: ParsedDialogueLine[]; }
 /** Installed-panel API: facade plus actions that access the current SillyTavern chat. */
 export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     /** The installed bridge supplies its own version; the raw backend facade takes (parts, version, options). */
-    exportBackup(parts: string[], options?: {password?: string}): Promise<{blob: Blob; name: string}>;
+    exportBackup(parts: string[], options?: {password?: string; skipMissing?: boolean}): Promise<{blob: Blob; name: string; skipped?: {path: string; owner: string}[]}>;
     chatReroll(threadId: string): Promise<ChatThread>;
     chatCancel(threadId: string): void;
     callReplay(index: number): Promise<void>;

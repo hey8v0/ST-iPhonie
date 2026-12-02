@@ -516,24 +516,41 @@ export function assistantApp(ctx) {
     return `<article class="assistant-live" data-phase="${esc(phase)}"><span class="assistant-who">${icon('star')}助手${progress.rerollId ? ' · 重新生成' : progress.continueId ? ' · 接着写' : ''}${replyInfo({meta:{...meta,elapsedMs:elapsed}})}</span><div class="assistant-bubble">${reason || phase === 'thinking' ? `<details class="assistant-reasoning" data-group="live-${esc(progress.id)}"><summary>${label}</summary>${show && reason ? `<div class="assistant-prose">${prose(reason)}</div>` : ''}</details>` : ''}${phase === 'waiting' ? `<span role="status">${label}</span>` : phase === 'responding' ? `<span class="assistant-stream-status" role="status">正在回复 · ${(elapsed / 1000).toFixed(1)} 秒</span>` : ''}${body}</div></article>`;
   }
   function syncClock(running) {
-    if (running && !liveClock && active) liveClock = win.setInterval(() => { if (!v.disposed && active && mode === 'chat') drawLive(); }, 250);
+    if (running && !liveClock && active) liveClock = win.setInterval(() => { if (!v.disposed && active && mode === 'chat') drawLive(true); }, 250);
     if ((!running || !active) && liveClock) { win.clearInterval(liveClock); liveClock = null; }
   }
   /**
    * While a reply streams in, only its own bubble is drawn again; the conversation above it stays as it is. Drawing the
    * whole conversation at every step took longer the longer it was (about a second each time for 120 messages, many
-   * times a second). A long reply is drawn a little less often, as all its words are read again each time.
+   * times a second). Pure timer ticks only update the elapsed-seconds text without re-parsing Markdown.
    */
-  let liveAt = 0;
-  function drawLive() {
+  let liveAt = 0, liveSig = '';
+  function drawLive(fromClock = false) {
     // the bubble being written, or at first the 「正在准备回复」 it takes the place of
     const list = v.root.querySelector('.assistant-messages'), current = list?.querySelector(':scope > .assistant-live') || list?.querySelector(':scope > .assistant-wait');
     const progress = busy(threadId) && pending.get(threadId)?.kind !== 'save' ? api.assistantProgress?.(threadId) : null;
-    if (!current || !progress || renderedThreadId !== threadId || mode !== 'chat' || editing) return drawChat();
+    if (!current || !progress || renderedThreadId !== threadId || mode !== 'chat' || editing) { liveSig = ''; return drawChat(); }
     syncClock(true);
+    const sig = `${progress.id}|${progress.phase}|${String(progress.text || '').length}|${String(progress.reasoning || '').length}|${String(progress.status || '')}`;
+    if (fromClock && current.classList.contains('assistant-live') && sig === liveSig) {
+      const elapsed = Math.max(0, Date.now() - (progress.startedAt || Date.now()));
+      const seconds = (elapsed / 1000).toFixed(1);
+      if (progress.phase === 'responding') {
+        const st = current.querySelector('.assistant-stream-status');
+        if (st) st.textContent = `正在回复 · ${seconds} 秒`;
+      } else if (progress.phase === 'thinking') {
+        const sum = current.querySelector('.assistant-reasoning > summary');
+        if (sum) sum.textContent = `正在思考 · ${seconds} 秒`;
+      } else {
+        const st = current.querySelector('.assistant-bubble > [role="status"]');
+        if (st) st.textContent = `等待回复 · ${seconds} 秒`;
+      }
+      return;
+    }
     const now = Date.now();
     if (String(progress.text || '').length > 20000 && now - liveAt < 450 && current.dataset.phase === progress.phase) return;
     liveAt = now;
+    liveSig = sig;
     const template = ctx.doc.createElement('template'); template.innerHTML = liveHTML(progress);
     const fresh = template.content.firstElementChild;
     if (!fresh) return drawChat();
