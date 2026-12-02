@@ -32,7 +32,7 @@ const isObject = value => !!value && typeof value === 'object' && !Array.isArray
 const nameOf = fileName => words(String(fileName || '').replace(/\.[^.]*$/, '').replace(/^ST-iPhonie\s*主题\s*/i, '')) || '别人的主题';
 /** Where the theme is in a zip (one made by hand often has a folder around everything); null when there is none. */
 function rootOf(paths) {
-  for (const kind of [/^(.*\/)?theme\.json$/i, /^(.*\/)?icons\/[^/]+$/i, /^(.*\/)?wallpaper\.[a-z0-9]+$/i]) for (const path of paths) { const found = path.match(kind); if (found) return found[1] || ''; }
+  for (const kind of [/^(.*\/)?theme\.json$/i, /^(.*\/)?icons\/[^/]+$/i, /^(.*\/)?wallpaper(-night)?\.[a-z0-9]+$/i]) for (const path of paths) { const found = path.match(kind); if (found) return found[1] || ''; }
   return null;
 }
 
@@ -74,10 +74,13 @@ export async function readLookFile(bytes, {fileName = '', names = {}} = {}) {
     return read.get(path);
   };
   const clean = cleanTheme(m.customTheme), {theme: customTheme, fixed} = clean ? readableTheme(clean) : {theme: null, fixed: 0};
-  let wallpaper;
+  let wallpaper, wallpaperNight;
   const wallFile = typeof m.wallpaper?.file === 'string' ? m.wallpaper.file : inside.find(path => /^wallpaper\.[a-z0-9]+$/i.test(path));
   if (wallFile) { const blob = await picture(wallFile); if (blob) wallpaper = {blob}; }
   else if (PHONE_WALLPAPERS.includes(m.wallpaper?.key) && (m.wallpaper.key !== 'custom' || customTheme)) wallpaper = {key: m.wallpaper.key};
+  const nightFile = typeof m.wallpaperNight?.file === 'string' ? m.wallpaperNight.file : inside.find(path => /^wallpaper-night\.[a-z0-9]+$/i.test(path));
+  if (nightFile) { const blob = await picture(nightFile); if (blob) wallpaperNight = {blob}; }
+  else if (PHONE_WALLPAPERS.includes(m.wallpaperNight?.key) && (m.wallpaperNight.key !== 'custom' || customTheme)) wallpaperNight = {key: m.wallpaperNight.key};
   const icons = {};
   for (const [app, one] of Object.entries(isObject(m.icons) ? m.icons : {}).slice(0, 200)) {
     if (!APP_ID.test(app) || !isObject(one)) continue;
@@ -97,9 +100,9 @@ export async function readLookFile(bytes, {fileName = '', names = {}} = {}) {
   }
   const skin = PHONE_SKINS.includes(m.skin) ? m.skin : customTheme ? 'custom' : undefined;
   const iconStyle = ['color', 'glass', 'mono'].includes(m.iconStyle) ? m.iconStyle : undefined;
-  if (!skin && !wallpaper && !iconStyle && !Object.keys(icons).length) throw Error('这个主题里什么能用的都没有');
+  if (!skin && !wallpaper && !wallpaperNight && !iconStyle && !Object.keys(icons).length) throw Error('这个主题里什么能用的都没有');
   return {id: typeof m.id === 'string' && LOOK_ID.test(m.id) ? m.id : '', made: Number.isFinite(m.made) ? m.made : 0, name: words(m.name) || nameOf(fileName), author: words(m.author),
-    ...(skin ? {skin} : {}), ...(customTheme ? {customTheme} : {}), ...(wallpaper ? {wallpaper} : {}),
+    ...(skin ? {skin} : {}), ...(customTheme ? {customTheme} : {}), ...(wallpaper ? {wallpaper} : {}), ...(wallpaperNight ? {wallpaperNight} : {}),
     ...(iconStyle ? {iconStyle, monoHue: m.monoHue === 'theme' || (typeof m.monoHue === 'number' && m.monoHue >= 0 && m.monoHue <= 360) ? m.monoHue : null} : {}),
     icons, fixed, skipped};
 }
@@ -126,7 +129,7 @@ ${names.map(([id, name]) => `${id}  ${name}`).join('\n')}
 `;
 /** What a theme is, as theme.json holds it. */
 const manifest = (look, version) => ({app: 'ST-iPhonie', kind: 'look', format: LOOK_FORMAT, ...(version ? {madeWith: version} : {}), id: look.id, made: look.made, name: look.name, ...(look.author ? {author: look.author} : {}),
-  ...(look.skin ? {skin: look.skin} : {}), ...(look.customTheme ? {customTheme: look.customTheme} : {}), ...(look.wallpaper ? {wallpaper: look.wallpaper} : {}),
+  ...(look.skin ? {skin: look.skin} : {}), ...(look.customTheme ? {customTheme: look.customTheme} : {}), ...(look.wallpaper ? {wallpaper: look.wallpaper} : {}), ...(look.wallpaperNight ? {wallpaperNight: look.wallpaperNight} : {}),
   ...(look.iconStyle ? {iconStyle: look.iconStyle, monoHue: look.monoHue ?? null} : {}), icons: look.icons || {}});
 /** A theme's file. files: [{path, blob | bytes}] (stored as they are: pictures are compressed already). names: [[app id, 中文名]]. */
 export async function writeLookFile(look, files, {version = '', names = []} = {}) {
@@ -136,14 +139,15 @@ export async function writeLookFile(look, files, {version = '', names = []} = {}
   return writeZip(list);
 }
 /** Which parts a theme has. */
-export const lookParts = look => ({colors: !!look.skin, wallpaper: !!look.wallpaper, icons: !!look.iconStyle || Object.keys(look.icons || {}).length > 0});
-/** Its pictures as the phone shows them: {wallpaper: Blob | null, icons: {app: {blob, clear}}}. */
+export const lookParts = look => ({colors: !!look.skin, wallpaper: !!(look.wallpaper || look.wallpaperNight), icons: !!look.iconStyle || Object.keys(look.icons || {}).length > 0});
+/** Its pictures as the phone shows them: {wallpaper: Blob | null, wallpaperNight?: Blob | null, icons: {app: {blob, clear}}}. */
 export async function lookPictures(look) {
   const files = readZip(new Uint8Array(await look.blob.arrayBuffer()));
   const picture = async path => { const entry = files.get(path), data = entry && await entry.bytes(); return data ? new Blob([data], {type: pictureType(data)}) : null; };
   const icons = {};
   for (const [app, one] of Object.entries(look.icons || {})) if (one.file) { const blob = await picture(one.file); if (blob) icons[app] = {blob, clear: one.clear === true}; }
-  return {wallpaper: look.wallpaper?.file ? await picture(look.wallpaper.file) : null, icons};
+  const wallpaperNight = look.wallpaperNight?.file ? await picture(look.wallpaperNight.file) : null;
+  return {wallpaper: look.wallpaper?.file ? await picture(look.wallpaper.file) : null, ...(wallpaperNight ? {wallpaperNight} : {}), icons};
 }
 /** The small picture for the list, out of the file (a theme that came from another device arrives without one). */
 export async function lookThumb(look) {
@@ -158,10 +162,12 @@ export async function lookThumb(look) {
 export async function exportLook(look, parts, options = {}) {
   const files = readZip(new Uint8Array(await look.blob.arrayBuffer())), out = [];
   const wallpaper = parts.wallpaper && look.wallpaper && (look.wallpaper.key !== 'custom' || parts.colors) ? look.wallpaper : undefined, icons = parts.icons ? look.icons || {} : {};
+  const wallpaperNight = parts.wallpaper && look.wallpaperNight && (look.wallpaperNight.key !== 'custom' || parts.colors) ? look.wallpaperNight : undefined;
   if (wallpaper?.file && files.has(wallpaper.file)) out.push({path: wallpaper.file, bytes: await files.get(wallpaper.file).bytes()});
+  if (wallpaperNight?.file && files.has(wallpaperNight.file)) out.push({path: wallpaperNight.file, bytes: await files.get(wallpaperNight.file).bytes()});
   for (const one of Object.values(icons)) if (one.file && files.has(one.file)) out.push({path: one.file, bytes: await files.get(one.file).bytes()});
   const {skin, customTheme, iconStyle, monoHue, ...rest} = look;
-  const kept = {...rest, wallpaper, icons, ...(parts.colors ? {skin, customTheme} : {}), ...(parts.icons ? {iconStyle, monoHue} : {})};
+  const kept = {...rest, wallpaper, ...(wallpaperNight ? {wallpaperNight} : {wallpaperNight: undefined}), icons, ...(parts.colors ? {skin, customTheme} : {}), ...(parts.icons ? {iconStyle, monoHue} : {})};
   return writeLookFile(kept, out, options);
 }
 
@@ -172,10 +178,12 @@ export async function exportLook(look, parts, options = {}) {
 export function lookPatch(look, phone, parts = lookParts(look)) {
   const patch = {look: {id: look.id, at: look.made}}, has = lookParts(look), colors = parts.colors && has.colors && PHONE_SKINS.includes(look.skin);
   if (colors) { patch.skin = look.skin; if (look.customTheme) patch.customTheme = look.customTheme; }
-  const wall = parts.wallpaper && has.wallpaper && (look.wallpaper.file || (PHONE_WALLPAPERS.includes(look.wallpaper.key) && (look.wallpaper.key !== 'custom' || colors))) ? look.wallpaper : null;
+  const wall = parts.wallpaper && look.wallpaper && (look.wallpaper.file || (PHONE_WALLPAPERS.includes(look.wallpaper.key) && (look.wallpaper.key !== 'custom' || colors))) ? look.wallpaper : null;
+  const wallNight = parts.wallpaper && look.wallpaperNight && (look.wallpaperNight.file || (PHONE_WALLPAPERS.includes(look.wallpaperNight.key) && (look.wallpaperNight.key !== 'custom' || colors))) ? look.wallpaperNight : null;
   if (wall) patch.wallpaper = wall.file ? {kind: 'look', id: look.id} : {kind: 'builtin', key: wall.key};
   // As when a skin is chosen: it brings its own wallpaper, unless the wallpaper is a picture.
   else if (colors && phone.wallpaper?.kind === 'builtin') patch.wallpaper = {kind: 'builtin', key: look.skin};
+  if (parts.wallpaper && has.wallpaper && (wallNight || phone.wallpaperNight)) patch.wallpaperNight = wallNight ? (wallNight.file ? {kind: 'look', id: look.id} : {kind: 'builtin', key: wallNight.key}) : null;
   if (parts.icons && has.icons) {
     patch.icons = Object.fromEntries(Object.keys(phone.icons || {}).map(app => [app, null]));
     for (const [app, one] of Object.entries(look.icons || {})) {
@@ -188,7 +196,7 @@ export function lookPatch(look, phone, parts = lookParts(look)) {
   return patch;
 }
 const stable = value => Array.isArray(value) ? value.map(stable) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])])) : value;
-const seen = p => JSON.stringify(stable({skin: p.skin, colors: p.skin === 'custom' || p.wallpaper?.key === 'custom' ? cleanTheme(p.customTheme) : null, wallpaper: p.wallpaper, icons: p.icons || {}, iconStyle: p.iconStyle, monoHue: p.iconStyle === 'mono' ? p.monoHue ?? null : null}));
+const seen = p => JSON.stringify(stable({skin: p.skin, colors: p.skin === 'custom' || p.wallpaper?.key === 'custom' || p.wallpaperNight?.key === 'custom' ? cleanTheme(p.customTheme) : null, wallpaper: p.wallpaper, wallpaperNight: p.wallpaperNight || null, icons: p.icons || {}, iconStyle: p.iconStyle, monoHue: p.iconStyle === 'mono' ? p.monoHue ?? null : null}));
 /** Whether the phone shows this theme: putting it on would change nothing. */
 export function isLook(phone, look) {
   const {icons, ...patch} = lookPatch(look, phone), worn = {...phone, ...patch, icons: icons ? Object.fromEntries(Object.entries(icons).filter(([, one]) => one)) : phone.icons};
@@ -199,11 +207,11 @@ export const wholeLook = look => Object.values(lookParts(look)).every(Boolean);
 /** Of the themes kept, the one the phone is wearing: the one put on last if it still shows, or any that is all of it. */
 export const wornLook = (phone, list) => list.find(look => look.id === phone.look?.id && isLook(phone, look)) || list.find(look => wholeLook(look) && isLook(phone, look)) || null;
 /** Whether there is nothing of one's own in how the phone looks: a built-in theme and its default icons. */
-export const plainLook = phone => phone.skin !== 'custom' && phone.wallpaper?.kind === 'builtin' && !Object.keys(phone.icons || {}).length;
+export const plainLook = phone => phone.skin !== 'custom' && phone.wallpaper?.kind === 'builtin' && !phone.wallpaperNight && !Object.keys(phone.icons || {}).length;
 /** Whether nothing of how the phone looks is lost when something else goes on: there is nothing of one's own in it, or all of that is a theme kept. */
 export const lookKept = (phone, list) => plainLook(phone) || list.some(look => {
   const has = lookParts(look);
-  return isLook(phone, look) && (has.colors || phone.skin !== 'custom') && (has.wallpaper || phone.wallpaper?.kind === 'builtin') && (has.icons || !Object.keys(phone.icons || {}).length);
+  return isLook(phone, look) && (has.colors || phone.skin !== 'custom') && (has.wallpaper || (phone.wallpaper?.kind === 'builtin' && !phone.wallpaperNight)) && (has.icons || !Object.keys(phone.icons || {}).length);
 });
 /** The phone with nothing of one's own. */
-export const defaultLookPatch = phone => ({skin: 'sky', wallpaper: {kind: 'builtin', key: 'sky'}, icons: Object.fromEntries(Object.keys(phone.icons || {}).map(app => [app, null])), iconStyle: 'color', monoHue: null, look: null});
+export const defaultLookPatch = phone => ({skin: 'sky', wallpaper: {kind: 'builtin', key: 'sky'}, ...(phone.wallpaperNight ? {wallpaperNight: null} : {}), icons: Object.fromEntries(Object.keys(phone.icons || {}).map(app => [app, null])), iconStyle: 'color', monoHue: null, look: null});

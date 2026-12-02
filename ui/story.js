@@ -35,6 +35,7 @@ export function storyApp(ctx) {
   let vectorQuery = '';
   let vectorSearchHits = null;
   let snap = null;
+  let lastStageKey = '';
 
   function loadSnapshot() {
     try {
@@ -394,6 +395,9 @@ export function storyApp(ctx) {
 
   function render() {
     const s = snap || loadSnapshot();
+    const stageKey = s.conflict ? 'conflict' : !s.chatOpen ? 'closed' : !s.activated ? 'onboarding' : tab;
+    const entering = stageKey !== lastStageKey;
+    lastStageKey = stageKey;
     let body = '';
     if (s.conflict) {
       body = renderConflict();
@@ -404,6 +408,7 @@ export function storyApp(ctx) {
     } else {
       body = `${renderTabs(s)}${tab === 'summary' ? renderSummaryTab(s) : tab === 'facts' ? renderFactsTab(s) : tab === 'vector' ? renderVectorTab(s) : renderOverviewTab(s)}`;
     }
+    if (entering) body = body.replace('class="story-stage"', 'class="story-stage is-entering"');
     view.draw(`${renderHeader(s)}${body}`);
   }
 

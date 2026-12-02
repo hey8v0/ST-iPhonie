@@ -360,13 +360,21 @@ export function settingsApp(ctx) {
   }
 
   function renderAppearance() {
-    const d = appearance, choices = d.theme ? {custom: customWallpaper(d.theme, ctx.doc.documentElement.dataset.theme === 'dark'), ...wallpapers} : wallpapers;
+    const d = appearance, isNight = d.wallSide === 'night', cur = isNight ? d.wallpaperNight : d.wallpaper;
+    const choices = d.theme ? {custom: customWallpaper(d.theme, isNight), ...wallpapers} : wallpapers;
+    const nightStatus = !isNight || !cur ? ''
+      : cur.kind === 'photo' ? `<p class="hint">现在夜间用的是自己的照片。</p><div class="actions">${btn('night-wall-off', '与日间共用一张', 'secondary')}${btn('photo-delete', icon('trash') + '删除这张照片', 'danger')}</div>`
+      : cur.kind === 'look' ? `<p class="hint">现在夜间用的是「我的主题」里的夜间壁纸。</p><div class="actions">${btn('night-wall-off', '与日间共用一张', 'secondary')}</div>`
+      : `<p class="hint">现在夜间单独使用「${esc(choices[cur.key]?.name || cur.key)}」壁纸。</p><div class="actions">${btn('night-wall-off', '与日间共用一张', 'secondary')}</div>`;
     v.draw(heading('壁纸与图标', '', 'Appearance')
       + groupTitle('壁纸')
-      + `<div class="group pad"><div class="wallpaper-options">${Object.entries(choices).map(([key, w]) => `<button class="wallpaper-choice" data-action="wallpaper" data-key="${key}" aria-pressed="${d.wallpaper.kind === 'builtin' && d.wallpaper.key === key}"><span style="--p:${w.background};--ps:${w.size || 'auto'};--pp:${w.pos || 'center'}"></span>${w.name}</button>`).join('')}</div>
-        <label class="secondary file-button">${icon('image')}选择本地图片作壁纸<input type="file" data-personal-file="wallpaper" aria-label="选择本地壁纸" accept="${IMAGE_TYPES}"></label>
-        ${d.wallpaper.kind === 'photo' ? `<p class="hint">现在用的是自己的照片。</p><div class="actions">${btn('photo-off', '换回主题壁纸', 'secondary')}${btn('photo-delete', icon('trash') + '删除这张照片', 'danger')}</div>` : ''}
-        ${d.wallpaper.kind === 'look' ? `<p class="hint">现在用的是「我的主题」里的壁纸。</p><div class="actions">${btn('photo-off', '换回主题壁纸', 'secondary')}</div>` : ''}
+      + `<div class="group pad"><div class="segmented" role="group" aria-label="设置日间或夜间壁纸" style="margin:0 0 12px"><button type="button" data-action="wall-side" data-value="day" aria-pressed="${!isNight}">日间（默认）</button><button type="button" data-action="wall-side" data-value="night" aria-pressed="${isNight}">${d.wallpaperNight ? '夜间 · 已设' : '夜间（可选）'}</button></div>
+        ${isNight && !cur ? '<p class="hint" style="margin-top:0">当前未单独设置，夜间沿用日间壁纸。可从下方选一张夜间专用壁纸，日夜切换或跟随系统时自动更换。</p>' : ''}
+        <div class="wallpaper-options">${Object.entries(choices).map(([key, w]) => `<button class="wallpaper-choice" data-action="wallpaper" data-key="${key}" aria-pressed="${cur?.kind === 'builtin' && cur.key === key}"><span style="--p:${w.background};--ps:${w.size || 'auto'};--pp:${w.pos || 'center'}"></span>${w.name}</button>`).join('')}</div>
+        <label class="secondary file-button">${icon('image')}${isNight ? '选择本地图片作夜间壁纸' : '选择本地图片作壁纸'}<input type="file" data-personal-file="wallpaper" aria-label="${isNight ? '选择本地夜间壁纸' : '选择本地壁纸'}" accept="${IMAGE_TYPES}"></label>
+        ${!isNight && d.wallpaper.kind === 'photo' ? `<p class="hint">现在用的是自己的照片。</p><div class="actions">${btn('photo-off', '换回主题壁纸', 'secondary')}${btn('photo-delete', icon('trash') + '删除这张照片', 'danger')}</div>` : ''}
+        ${!isNight && d.wallpaper.kind === 'look' ? `<p class="hint">现在用的是「我的主题」里的壁纸。</p><div class="actions">${btn('photo-off', '换回主题壁纸', 'secondary')}</div>` : ''}
+        ${nightStatus}
         ${field('图标外观', select('iconStyle', d.iconStyle, [['color', '彩色'], ['glass', '玻璃'], ['mono', '单色']]))}${d.iconStyle === 'mono' ? monoTools(d) : ''}</div>`
       + groupTitle('应用图标')
       + `<div class="group">${Object.entries(APPS).map(([app, meta]) => `<div class="icon-settings-row"><strong>${meta.name}</strong>${select('glyph', d.icons[app]?.kind === 'glyph' ? d.icons[app].key : 'default', api.phoneCatalog.glyphs.map(key => [key, glyphName(key)]), `data-icon-app="${app}"`).replace('aria-label="glyph"', `aria-label="${meta.name}图标"`)}<label class="chip-button file-button">${d.icons[app]?.kind === 'photo' || d.icons[app]?.kind === 'look' ? '换图' : '用图片'}<input type="file" data-personal-file="icon" data-app="${app}" aria-label="${meta.name}图标图片" accept="${IMAGE_TYPES}"></label></div>`).join('')}</div>`
@@ -412,7 +420,7 @@ export function settingsApp(ctx) {
     const [phone, cache, library, storyThreads] = await Promise.all([api.getPhone(), api.cacheStats(), api.libraryStats().catch(() => null), api.listThreads()]);
     if (v.disposed || ticket !== epoch) return;
     const s = api.getState(), space = api.phoneSpace?.() || {};
-    const wallName = phone.wallpaper.kind === 'builtin' ? (phone.wallpaper.key === 'custom' ? '主题色' : wallpapers[phone.wallpaper.key]?.name) : phone.wallpaper.kind === 'look' ? '主题的壁纸' : '自己的照片';
+    const wallName = (phone.wallpaper.kind === 'builtin' ? (phone.wallpaper.key === 'custom' ? '主题色' : wallpapers[phone.wallpaper.key]?.name) : phone.wallpaper.kind === 'look' ? '主题的壁纸' : '自己的照片') + (phone.wallpaperNight ? ' · 日夜双壁纸' : '');
     const mine = phone.skin === 'custom' ? cleanTheme(phone.customTheme) : null, skinLook = key => key === 'custom' && phone.customTheme ? [phone.customTheme.day['accent-soft'], phone.customTheme.day.card, phone.customTheme.day['accent-btn'], phone.customTheme.pink] : skins[key].preview;
     const used = library ? size(library.bytes + (cache.available ? cache.bytes : 0)) : '';
     v.draw(heading('设置', '', 'Settings')
@@ -460,7 +468,7 @@ export function settingsApp(ctx) {
   /** What the 壁纸与图标 page changes, and what it only shows: the 主题色 wallpaper, the theme's hue. */
   function appearanceOf(p) {
     const theme = cleanTheme(p.customTheme);
-    return {wallpaper: p.wallpaper, icons: p.icons, iconStyle: p.iconStyle, monoHue: p.monoHue ?? null, theme: p.skin === 'custom' ? theme : null, themeHue: wheelHue(p.skin === 'custom' && theme ? theme.day['accent-btn'] : (skins[p.skin] || skins.sky).preview[2])};
+    return {wallpaper: p.wallpaper, wallpaperNight: p.wallpaperNight || null, wallSide: 'day', icons: p.icons, iconStyle: p.iconStyle, monoHue: p.monoHue ?? null, theme: p.skin === 'custom' ? theme : null, themeHue: wheelHue(p.skin === 'custom' && theme ? theme.day['accent-btn'] : (skins[p.skin] || skins.sky).preview[2])};
   }
   v.on('input', '[data-mono-hue-range]', el => {
     appearance.monoHue = Number(el.value);
@@ -523,8 +531,10 @@ export function settingsApp(ctx) {
     try {
       const photo = await api.addPhoto({name: file.name, blob: file});
       if (appearance !== target) return;
-      if (el.dataset.personalFile === 'wallpaper') target.wallpaper = {kind: 'photo', photoId: photo.id};
-      else target.icons[el.dataset.app] = {kind: 'photo', photoId: photo.id};
+      if (el.dataset.personalFile === 'wallpaper') {
+        if (target.wallSide === 'night') target.wallpaperNight = {kind: 'photo', photoId: photo.id};
+        else target.wallpaper = {kind: 'photo', photoId: photo.id};
+      } else target.icons[el.dataset.app] = {kind: 'photo', photoId: photo.id};
       await render();
     } finally { if (el.isConnected) { el.disabled = false; el.value = ''; } }
   });
@@ -558,25 +568,37 @@ export function settingsApp(ctx) {
         renderAppearance();
         break;
       }
-      case 'wallpaper': appearance.wallpaper = {kind: 'builtin', key: el.dataset.key}; await render(); break;
+      case 'wall-side': appearance.wallSide = el.dataset.value === 'night' ? 'night' : 'day'; renderAppearance(); break;
+      case 'wallpaper':
+        if (appearance.wallSide === 'night') appearance.wallpaperNight = {kind: 'builtin', key: el.dataset.key};
+        else appearance.wallpaper = {kind: 'builtin', key: el.dataset.key};
+        renderAppearance();
+        break;
+      case 'night-wall-off': appearance.wallpaperNight = null; renderAppearance(); break;
       // Stop using a photo: back to the skin's own wallpaper, which follows day and night.
       case 'builtin-wallpaper': { const p = await api.getPhone(); await api.savePhone({wallpaper: {kind: 'builtin', key: p.skin || 'sky'}}); await render(); ctx.notify('已换回主题壁纸'); break; }
       case 'photo-off': { const p = await api.getPhone(); appearance.wallpaper = {kind: 'builtin', key: p.skin || 'sky'}; await api.savePhone({wallpaper: appearance.wallpaper}); await render(); ctx.notify('已换回主题壁纸'); break; }
       case 'photo-delete': {
-        if (!await ctx.confirm('删除这张照片？', '照片会从相册删除，壁纸换回主题壁纸。')) break;
-        const target = appearance, removedPhoto = target.wallpaper.photoId;
+        const isNight = appearance.wallSide === 'night';
+        if (!await ctx.confirm('删除这张照片？', isNight ? '照片会从相册删除，夜间将改为沿用日间壁纸。' : '照片会从相册删除，壁纸换回主题壁纸。')) break;
+        const target = appearance, removedPhoto = isNight ? target.wallpaperNight?.photoId : target.wallpaper.photoId;
+        if (!removedPhoto) break;
         await api.deletePhoto(removedPhoto);
         if (appearance !== target) break;
         const p = await api.getPhone();
-        if (p.wallpaper.kind !== 'builtin' || p.wallpaper.key !== (p.skin || 'sky')) await api.savePhone({wallpaper: {kind: 'builtin', key: p.skin || 'sky'}});
+        if (!isNight && (p.wallpaper.kind !== 'builtin' || p.wallpaper.key !== (p.skin || 'sky'))) await api.savePhone({wallpaper: {kind: 'builtin', key: p.skin || 'sky'}});
         const now = await api.getPhone();
-        if (appearance) { appearance.wallpaper = appearanceOf(now).wallpaper; for (const [app, icon] of Object.entries(appearance.icons)) if (icon?.kind === 'photo' && icon.photoId === removedPhoto) delete appearance.icons[app]; }
+        if (appearance) {
+          appearance.wallpaper = appearanceOf(now).wallpaper;
+          appearance.wallpaperNight = appearanceOf(now).wallpaperNight;
+          for (const [app, icon] of Object.entries(appearance.icons)) if (icon?.kind === 'photo' && icon.photoId === removedPhoto) delete appearance.icons[app];
+        }
         await render();
         ctx.notify('照片已删除');
         break;
       }
       case 'cancel-appearance': appearance = null; await render(); break;
-      case 'save-appearance': await v.busy(el, async () => { const {theme, themeHue, ...look} = appearance; await api.savePhone(look); appearance = null; await render(); ctx.notify('外观已应用'); }); break;
+      case 'save-appearance': await v.busy(el, async () => { const {theme, themeHue, wallSide, ...look} = appearance; await api.savePhone(look); appearance = null; await render(); ctx.notify('外观已应用'); }); break;
       case 'storage': storage = true; await render(); v.root.scrollTop = 0; break;
       case 'self-check': case 'run-check': await runCheck(); break;
       case 'backup': backup = {parts: new Set(Object.keys(api.backupParts()).filter(part => part !== 'keys')), password: '', again: ''}; await render(); break;

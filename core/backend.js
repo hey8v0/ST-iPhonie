@@ -3114,7 +3114,7 @@ export class TTSBackend {
     /** A theme the phone is showing pictures of stays until another is put on. */
     async deleteLook(id) {
         const phone = await this.library.getPhone();
-        if ([phone.wallpaper, ...Object.values(phone.icons)].some(one => one?.kind === 'look' && one.id === id)) throw Error('手机现在正在用这个主题，先换一个再删');
+        if ([phone.wallpaper, phone.wallpaperNight, ...Object.values(phone.icons)].some(one => one?.kind === 'look' && one.id === id)) throw Error('手机现在正在用这个主题，先换一个再删');
         this.noteGone('looks', [id]);
         await this.appsMutate('looks', () => this.apps.remove(id));
         return true;
@@ -3146,7 +3146,7 @@ export class TTSBackend {
         this.assertOpen();
         const [photos,albums,phone]=await Promise.all([this.library.listPhotos(),this.listAlbums(),this.getPhone()]);
         const chat=this.settings.chat||{},shown=a=>a?.kind==='photo'?a.photoId:null;
-        const keep=new Set([...albums.flatMap(a=>a.photos||[]),shown(phone.wallpaper),...Object.values(phone.icons||{}).map(shown),...Object.values(chat.avatars||{}).map(shown),chat.profile?.backgroundPhoto].filter(Boolean));
+        const keep=new Set([...albums.flatMap(a=>a.photos||[]),shown(phone.wallpaper),shown(phone.wallpaperNight),...Object.values(phone.icons||{}).map(shown),...Object.values(chat.avatars||{}).map(shown),chat.profile?.backgroundPhoto].filter(Boolean));
         for (const id of await this.appPhotoIds()) keep.add(id);
         const rows=photos.filter(p=>!keep.has(p.id));
         return {photos:rows.map(({id,name,size})=>({id,name,size})),count:rows.length,bytes:rows.reduce((n,p)=>n+(p.size||0),0),kept:photos.length-rows.length};
@@ -3748,7 +3748,7 @@ export class TTSBackend {
         this.assertOpen();
         const phone = await this.getPhone(), chat = this.getState().chat || {};
         const shown = a => a?.kind === 'photo' ? a.photoId : null;
-        const used = new Set([shown(phone.wallpaper), ...Object.values(phone.icons || {}).map(shown), ...Object.values(chat.avatars || {}).map(shown), chat.profile?.backgroundPhoto].filter(Boolean));
+        const used = new Set([shown(phone.wallpaper), shown(phone.wallpaperNight), ...Object.values(phone.icons || {}).map(shown), ...Object.values(chat.avatars || {}).map(shown), chat.profile?.backgroundPhoto].filter(Boolean));
         const before = Date.now() - Math.max(0, Number(days) || 0) * 864e5;
         const rows = (await this.library.listPhotos()).filter(r => r.type === 'image/png' && !r.packed && r.packTried !== r.size && !used.has(r.id) && (!days || (r.createdAt || 0) <= before));
         return { photos: rows.map(({ id, name, size }) => ({ id, name, size })), count: rows.length, bytes: rows.reduce((n, r) => n + (r.size || 0), 0) };

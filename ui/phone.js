@@ -596,7 +596,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     doc.documentElement.dataset.skin = preferences?.skin || 'sky';
     paintTheme(doc, preferences?.skin === 'custom' ? customTheme(preferences) : null);
   }
-  function previewSide(side) { sidePreview = side; applyThemeMode(); }
+  function previewSide(side) { sidePreview = side; applyThemeMode(); if (preferences) run(() => appearance(preferences)); }
   /** The hue of 单色 icons, or null for grey: 'theme' goes with the colours in use. */
   function monoHue(phone) {
     if (phone.monoHue === 'theme') return wheelHue(phone.skin === 'custom' ? customTheme(phone).day['accent-btn'] : (skins[phone.skin] || skins.sky).preview[2]);
@@ -723,14 +723,15 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     today?.setList(phone.widgets);
     applyThemeMode();
     const dark = isDark();
-    const key = JSON.stringify([phone.wallpaper, phone.icons, phone.iconStyle, phone.monoHue, phone.skin, phone.skin === 'custom' || phone.wallpaper.key === 'custom' ? phone.customTheme : null, dark, phone.look?.at]);
+    const activeWall = (dark && phone.wallpaperNight) ? phone.wallpaperNight : phone.wallpaper;
+    const key = JSON.stringify([phone.wallpaper, phone.wallpaperNight || null, phone.icons, phone.iconStyle, phone.monoHue, phone.skin, phone.skin === 'custom' || activeWall.key === 'custom' ? phone.customTheme : null, dark, phone.look?.at]);
     const ticket = ++appearanceEpoch;
     if (key === appearanceKey) return;
     // The wallpaper is the photo itself; an icon, a few dozen pixels wide, the photo's small picture (ui/thumbs.js).
     const iconIds = [...new Set(Object.values(phone.icons).filter(x => x?.kind === 'photo').map(x => x.photoId))];
-    const [wall, ...pictures] = await Promise.all([phone.wallpaper.kind === 'photo' ? api.getPhoto(phone.wallpaper.photoId).then(r => r?.blob) : null, ...iconIds.map(id => thumbBlob(api, {id}))]);
+    const [wall, ...pictures] = await Promise.all([activeWall.kind === 'photo' ? api.getPhoto(activeWall.photoId).then(r => r?.blob) : null, ...iconIds.map(id => thumbBlob(api, {id}))]);
     // A theme's pictures are small already, and come out of its file together.
-    const lookIds = [...new Set([phone.wallpaper, ...Object.values(phone.icons)].filter(x => x?.kind === 'look').map(x => x.id))];
+    const lookIds = [...new Set([activeWall, ...Object.values(phone.icons)].filter(x => x?.kind === 'look').map(x => x.id))];
     const lookFiles = new Map(await Promise.all(lookIds.map(async id => [id, await api.lookFiles?.(id).catch(() => null)])));
     if (disposed || ticket !== appearanceEpoch) return;
     const clear = new Set((await Promise.all(iconIds.map(async (id, i) => pictures[i] && await seeThrough(pictures[i]) ? id : null))).filter(Boolean));
@@ -747,11 +748,13 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
       if (file.clear) clearIcons.add(lookIcon(one.id, app));
     }
     if (disposed || ticket !== appearanceEpoch) return;
-    const wallBlob = phone.wallpaper.kind === 'look' ? lookFiles.get(phone.wallpaper.id)?.wallpaper : wall;
+    const wallBlob = activeWall.kind === 'look'
+      ? (dark && phone.wallpaperNight ? lookFiles.get(activeWall.id)?.wallpaperNight : lookFiles.get(activeWall.id)?.wallpaper)
+      : wall;
     wallURL = wallBlob ? win.URL.createObjectURL(wallBlob) : '';
     const photo = wallURL || null;
     // A picture that is not there (its theme was deleted on another device): the theme's own wallpaper.
-    const wallKey = phone.wallpaper.key || phone.skin;
+    const wallKey = activeWall.key || phone.skin;
     const look = wallKey === 'custom' ? customWallpaper(customTheme(phone), dark) : wallpaperLook(wallKey, dark);
     const vars = photo
       ? {'--wall': `linear-gradient(#0000001f,#0000001f),url("${photo}")`, '--wall-size': 'cover', '--wall-pos': 'center', '--wall-ink': '#fff', '--label-halo': '#000'}
@@ -972,7 +975,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   // Pulled down from the top of the screen it follows the finger (or mouse) and stays open once pulled far enough;
   // pushed back up the same way it closes.
   function pullTo(d, amount) {
-    d.overlay.classList.add('pulling');
+    d.overlay.classList.add('pulled', 'pulling');
     d.overlay.classList.remove('settling');
     d.overlay.style.setProperty('--pull', String(Math.min(1, Math.max(0, amount))));
   }

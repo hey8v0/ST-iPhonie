@@ -45,7 +45,7 @@ import { createBedtimeHost } from './host-bedtime.js';
 let bedtimeHost = null, stopChatClock = null;
 import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
-const RUNTIME_VERSION='1.0.36';
+const RUNTIME_VERSION='1.0.37';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -361,11 +361,12 @@ const DESIGN_H=760,DESIGN_W=Math.round((DESIGN_H-54)*390/844+18);
 // Visual viewport changes (keyboard, browser UI, foreground restoration) do not always resize the layout viewport.
 // Leave pinch zoom to the browser instead of shrinking the phone to cancel the user's zoom.
 function panelBounds(){const v=globalThis.window?.visualViewport,use=v&&Math.abs((v.scale||1)-1)<.01&&v.width>0&&v.height>0;
- return use?{left:Math.max(0,v.offsetLeft||0),top:Math.max(0,v.offsetTop||0),width:v.width,height:v.height}:{left:0,top:0,width:innerWidth,height:innerHeight};}
+ return use?{left:Math.max(0,Math.round(v.offsetLeft||0)),top:Math.max(0,Math.round(v.offsetTop||0)),width:Math.round(v.width),height:Math.round(v.height)}:{left:0,top:0,width:Math.round(innerWidth),height:Math.round(innerHeight)};}
+function syncPanelVeil(on){document.documentElement?.classList?.toggle('sttts-phone-fullscreen',!!on);}
 // 画画 全屏: the floating phone opens up to the whole window (the phone inside drops its frame), until asked back.
 let panelExpanded=false;
 function panelFull(on){panelExpanded=!!on&&!!panel?.classList.contains('floating');placePanel();return panelExpanded;}
-function placePanel(){if(!panel)return;const float=!fullScreen();panel.classList.toggle('floating',float);if(!float)panelExpanded=false;panel.classList.toggle('expanded',panelExpanded);if(!float||panelExpanded){const b=panelBounds();for(const k of ['left','top','width','height'])panel.style[k]=b[k]+'px';if(frame)for(const k of ['width','height','transform'])frame.style.removeProperty(k);return;}
+function placePanel(){if(!panel)return;const float=!fullScreen();panel.classList.toggle('floating',float);if(!float)panelExpanded=false;panel.classList.toggle('expanded',panelExpanded);syncPanelVeil(panel.open&&!float);if(!float||panelExpanded){const b=panelBounds();for(const k of ['left','top','width','height']){const next=b[k]+'px';if(panel.style[k]!==next)panel.style[k]=next;}if(frame)for(const k of ['width','height','transform'])frame.style.removeProperty(k);return;}
  const [most,share]=PANEL_SIZES[place.size]||PANEL_SIZES.m,h=Math.round(Math.min(most,(innerHeight-16)*share)),scale=h/DESIGN_H,w=Math.round(DESIGN_W*scale);
  if(frame)Object.assign(frame.style,{width:DESIGN_W+'px',height:DESIGN_H+'px',transform:`scale(${scale})`});
  const x=Math.min(Math.max(8,place.x??innerWidth-w-24),Math.max(8,innerWidth-w-8)),y=Math.min(Math.max(8,place.y??(innerHeight-h)/2),Math.max(8,innerHeight-h-8));
@@ -395,7 +396,7 @@ function settlePanelLayout(){for(const id of panelLayoutTimers)clearTimeout(id);
 function watchPanelLayout(on){const w=globalThis.window,method=on?'addEventListener':'removeEventListener';if(on)panelViewport=w?.visualViewport;
  w?.[method]?.('resize',queuePanelLayout);for(const type of ['orientationchange','pageshow','focus'])w?.[method]?.(type,restorePanelLayout);
  document[method]('visibilitychange',restorePanelLayout);for(const type of ['resize','scroll'])panelViewport?.[method]?.(type,queuePanelLayout);
- if(!on){cancelAnimationFrame(panelLayoutRaf);panelLayoutRaf=0;for(const id of panelLayoutTimers)clearTimeout(id);panelLayoutTimers=[];panelViewport=null;}}
+ if(!on){syncPanelVeil(false);cancelAnimationFrame(panelLayoutRaf);panelLayoutRaf=0;for(const id of panelLayoutTimers)clearTimeout(id);panelLayoutTimers=[];panelViewport=null;}}
 // The phone's dialog and frame: made on the first opening, or a moment before it when the entry is brought out.
 function createPanel(){panel=document.createElement('dialog');
  // A modeless panel (as on browsers with native dialog), also on older WebViews without HTMLDialogElement.
@@ -406,7 +407,7 @@ function createPanel(){panel=document.createElement('dialog');
  panel.id='sttts-panel';panel.setAttribute('aria-label','ST-iPhonie');panel.setAttribute('role','dialog');frame=document.createElement('iframe');frame.title='ST-iPhonie';frame.allow='microphone; on-device-speech-recognition; fullscreen';frame.src=new URL('ui/index.html',base).href;
  // Made ahead and still closed: the phone is told it is not on screen yet, so opening it comes in the usual way.
  frame.addEventListener('load',()=>{try{listenTouches(frame.contentWindow);}catch{}if(!panel?.open)try{frame.contentWindow?.stTtsPanelVisibility?.(false);}catch{}});
- panel.append(frame);panel.addEventListener('close',()=>{bedtimeHost?.stop();setTimeout(syncBack,0);floating?.cover(false);frame?.contentWindow?.stTtsPanelVisibility?.(false);if(panelExpanded){panelExpanded=false;placePanel();}callIsland?.refresh();musicIsland?.refresh();voiceIsland?.refresh();});panel.addEventListener('cancel',()=>{if(['playing','generating'].includes(player.phase))player.toggle();});document.body.append(panel);}
+ panel.append(frame);panel.addEventListener('close',()=>{syncPanelVeil(false);bedtimeHost?.stop();setTimeout(syncBack,0);floating?.cover(false);frame?.contentWindow?.stTtsPanelVisibility?.(false);if(panelExpanded){panelExpanded=false;placePanel();}callIsland?.refresh();musicIsland?.refresh();voiceIsland?.refresh();});panel.addEventListener('cancel',()=>{if(['playing','generating'].includes(player.phase))player.toggle();});document.body.append(panel);}
 // The entry was brought out (its first tap): the phone is likely next, so its page loads now, once the entry has
 // moved and the page is idle, and the tap that opens it finds it ready (loading it then held the phone back ~0.5 s).
 function preparePanel(){if(panel||!active)return;const make=()=>{if(!panel&&active)createPanel();},idle=globalThis.requestIdleCallback;setTimeout(()=>idle?idle(make,{timeout:1500}):make(),450);}
@@ -415,7 +416,7 @@ function preparePanel(){if(panel||!active)return;const make=()=>{if(!panel&&acti
 // Saving to the tavern waits until the phone is up: done while it opened, it held up the first frames.
 // Older ST-TTS copies publish __stTtsPanelBridge (this one no longer does): both running doubles the waves and prompts.
 let oldCopyNoted=false;
-function openPanel(roleId,preserveView=false){setTimeout(()=>{callIsland?.refresh();msgIsland?.refresh();noteIsland?.refresh();musicIsland?.refresh();voiceIsland?.refresh();},0);floating?.setMode('docked');if(globalThis.__stTtsPanelBridge&&!oldCopyNoted){oldCopyNoted=true;notice('这个酒馆里还装着旧版「ST-TTS · 角色对白」，会和 ST-iPhonie 互相干扰：请在扩展管理里删除它，然后刷新页面');}if(settings?.sync?.enabled&&!panel?.open)setTimeout(()=>{const run=()=>backend?.syncNow().catch(()=>{}),idle=globalThis.requestIdleCallback;idle?idle(run,{timeout:1500}):run();},900);if(!panel)createPanel();if(!panel.open){placePanel();panel.show();if(!panel.classList.contains('floating')){floating?.cover(true);requestAnimationFrame(()=>{if(panel?.open)try{frame.focus({preventScroll:true});}catch{}});}frame.contentWindow?.stTtsPanelVisibility?.(true,{preserveView});settlePanelLayout();}armBack();if(roleId)frame.contentWindow?.stTtsOpenRole?.(roleId);}
+function openPanel(roleId,preserveView=false){setTimeout(()=>{callIsland?.refresh();msgIsland?.refresh();noteIsland?.refresh();musicIsland?.refresh();voiceIsland?.refresh();},0);floating?.setMode('docked');if(globalThis.__stTtsPanelBridge&&!oldCopyNoted){oldCopyNoted=true;notice('这个酒馆里还装着旧版「ST-TTS · 角色对白」，会和 ST-iPhonie 互相干扰：请在扩展管理里删除它，然后刷新页面');}if(settings?.sync?.enabled&&!panel?.open)setTimeout(()=>{const run=()=>backend?.syncNow().catch(()=>{}),idle=globalThis.requestIdleCallback;idle?idle(run,{timeout:1500}):run();},900);if(!panel)createPanel();if(!panel.open){placePanel();panel.show();syncPanelVeil(!panel.classList.contains('floating'));if(!panel.classList.contains('floating')){floating?.cover(true);requestAnimationFrame(()=>{if(panel?.open)try{frame.focus({preventScroll:true});}catch{}});}frame.contentWindow?.stTtsPanelVisibility?.(true,{preserveView});settlePanelLayout();}armBack();if(roleId)frame.contentWindow?.stTtsOpenRole?.(roleId);}
 // 手机上从屏幕边缘滑（浏览器的返回）: while something of ours is open over the tavern (the phone, the 视觉小说 stage,
 // a 大游戏, a picture or the 改提示词 box on the tavern page) a few history entries of ours lie on top, so the browser's
 // back (the edge swipe, Android's back) steps back inside it — the way Esc does, one layer at a time — and the tavern

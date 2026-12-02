@@ -331,6 +331,7 @@ export class LocalLibrary {
    if(phone){let changed=false;const next=structuredClone(phone);
     // The theme's own wallpaper comes back, not always 晴空.
     if(next.wallpaper.kind==='photo'&&next.wallpaper.photoId===id){next.wallpaper={kind:'builtin',key:PHONE_WALLPAPERS.includes(next.skin)?next.skin:'sky'};changed=true;}
+    if(next.wallpaperNight?.kind==='photo'&&next.wallpaperNight.photoId===id){delete next.wallpaperNight;changed=true;}
     for(const [app,icon] of Object.entries(next.icons))if(icon.kind==='photo'&&icon.photoId===id){delete next.icons[app];changed=true;}
     if(changed){next.updatedAt=this.#time();put('phone',next);}
    }
@@ -346,9 +347,9 @@ export class LocalLibrary {
  }
  async getFavorite(id){return publicRow(await this.#read('favorites',identifier(id)));}
  async deleteFavorite(id){return this.#remove('favorites',id);}
- async getPhone(){const row=await this.#read('phone','preferences');if(!row)return {...defaults(),widgets:normalizeWidgets()};const result={...defaults(),...publicRow(row)};delete result.id;delete result.createdAt;delete result.updatedAt;if(!PHONE_SKINS.includes(result.skin))result.skin='sky';if(result.wallpaper?.kind==='builtin'&&!PHONE_WALLPAPERS.includes(result.wallpaper.key))result.wallpaper=defaults().wallpaper;result.widgets=normalizeWidgets(result.widgets);return result;}
+ async getPhone(){const row=await this.#read('phone','preferences');if(!row)return {...defaults(),widgets:normalizeWidgets()};const result={...defaults(),...publicRow(row)};delete result.id;delete result.createdAt;delete result.updatedAt;if(!PHONE_SKINS.includes(result.skin))result.skin='sky';if(result.wallpaper?.kind==='builtin'&&!PHONE_WALLPAPERS.includes(result.wallpaper.key))result.wallpaper=defaults().wallpaper;if(result.wallpaperNight?.kind==='builtin'&&!PHONE_WALLPAPERS.includes(result.wallpaperNight.key))delete result.wallpaperNight;result.widgets=normalizeWidgets(result.widgets);return result;}
  async savePhone(patch){
-  fields(patch,['wallpaper','icons','iconStyle','skin','lockOnOpen','volume','widgets','monoHue','customTheme','look']);
+  fields(patch,['wallpaper','wallpaperNight','icons','iconStyle','skin','lockOnOpen','volume','widgets','monoHue','customTheme','look']);
   let clean;try{clean=structuredClone(patch);}catch{throw fail('手机设置包含无法保存的内容');}
   if('iconStyle'in clean&&!['color','glass','mono'].includes(clean.iconStyle))throw fail('图标样式无效');
   if('skin'in clean&&!PHONE_SKINS.includes(clean.skin))throw fail('主题风格无效');
@@ -359,11 +360,13 @@ export class LocalLibrary {
   if('volume'in clean&&(typeof clean.volume!=='number'||!Number.isFinite(clean.volume)||clean.volume<0||clean.volume>1))throw fail('音量必须在 0 到 1 之间');
   if('widgets'in clean){if(!Array.isArray(clean.widgets))throw fail('小组件列表无效');clean.widgets=normalizeWidgets(clean.widgets);}
   if('wallpaper'in clean)this.#appearance(clean.wallpaper,'wallpaper');
+  if('wallpaperNight'in clean&&clean.wallpaperNight!==null)this.#appearance(clean.wallpaperNight,'wallpaper');
   if('icons'in clean){iconFields(clean.icons);for(const value of Object.values(clean.icons))if(value!==null)this.#appearance(value,'icon');}
   return this.#mutate(({rows,put})=>{
    const existing=rows.phone.get('preferences'),now=this.#time(),next={...defaults(),...(existing?publicRow(existing):{}),...clean};
+   if(next.wallpaperNight===null)delete next.wallpaperNight;
    next.icons={...(existing?.icons||{})};for(const [key,value] of Object.entries(clean.icons||{})){if(value===null)delete next.icons[key];else next.icons[key]=value;}
-   for(const item of [next.wallpaper,...Object.values(next.icons)])if(item.kind==='photo'&&!rows.photos.has(item.photoId))throw fail('找不到这张图片，请重新选择','PHOTO_MISSING');
+   for(const item of [next.wallpaper,next.wallpaperNight,...Object.values(next.icons)])if(item?.kind==='photo'&&!rows.photos.has(item.photoId))throw fail('找不到这张图片，请重新选择','PHOTO_MISSING');
    const row={...next,id:'preferences',createdAt:existing?.createdAt??now,updatedAt:now};put('phone',row);
    const result={...next};delete result.id;delete result.createdAt;delete result.updatedAt;return result;
   },{phone:['preferences']});
@@ -404,7 +407,7 @@ export class LocalLibrary {
    const counts={};
    for(const [name,incoming] of Object.entries(clean)){if(name==='phone')continue;const list=replace&&merge?merge([...rows[name].values()].map(row=>publicRow(row)),name).map(row=>this.#backupRow(name,row)):incoming;const ids=new Set(list.map(row=>row.id));if(replace)for(const id of [...rows[name].keys()])if(!ids.has(id))remove(name,id);for(const row of list){put(name,row);}counts[name]=list.length;}
    const phone=clean.phone?.at(-1)||(replace&&clean.photos&&rows.phone.get('preferences'));
-   if(phone){const next={...publicRow(phone)};delete next.id;if(next.wallpaper.kind==='photo'&&!rows.photos.has(next.wallpaper.photoId))next.wallpaper=defaults().wallpaper;next.icons={...next.icons};for(const [app,icon] of Object.entries(next.icons))if(icon.kind==='photo'&&!rows.photos.has(icon.photoId))delete next.icons[app];put('phone',{...next,id:'preferences'});if(clean.phone)counts.phone=1;}
+   if(phone){const next={...publicRow(phone)};delete next.id;if(next.wallpaper.kind==='photo'&&!rows.photos.has(next.wallpaper.photoId))next.wallpaper=defaults().wallpaper;if(next.wallpaperNight?.kind==='photo'&&!rows.photos.has(next.wallpaperNight.photoId))delete next.wallpaperNight;next.icons={...next.icons};for(const [app,icon] of Object.entries(next.icons))if(icon.kind==='photo'&&!rows.photos.has(icon.photoId))delete next.icons[app];put('phone',{...next,id:'preferences'});if(clean.phone)counts.phone=1;}
    return counts;
   });
  }
@@ -416,9 +419,9 @@ export class LocalLibrary {
   if(name==='photos'||name==='references'){const media=name==='photos',blob=blobValue(row.blob,media?LIBRARY_LIMITS.photo:LIBRARY_LIMITS.reference,media?'图片':'参考音频',media?'image':'audio',row.name);return {id:identifier(row.id),name:string(row.name??(media?'图片':'reference.wav'),media?'图片名称':'音频名称',512,true),blob,type:blob.type,size:blob.size,...dates,...(media&&infoRows(row.info).length?{info:infoRows(row.info)}:{}),...(media&&packedMark(row.packed)?{packed:packedMark(row.packed)}:{}),...(media&&Number.isSafeInteger(row.packTried)&&row.packTried>0?{packTried:row.packTried}:{})};}
   if(name==='favorites'){if(!['fish','mini','eleven','mimo','doubao','custom'].includes(row.engine))throw fail('备份里的收藏语音引擎无效');const blob=blobValue(row.blob,LIBRARY_LIMITS.total,'音频','audio');return {id:identifier(row.id),requestKey:string(row.requestKey,'音频编号',512,true),role:string(row.role,'角色名',200,true),text:string(row.text,'原文',1_000_000,true),translation:string(row.translation??'','译文',1_000_000),engine:row.engine,model:string(row.model??'','模型',200),voice:string(row.voice??'','音色',512),blob,type:blob.type,size:blob.size,...dates};}
   if(name==='vibes'){if(!row.meta||typeof row.meta!=='object'||Array.isArray(row.meta))throw fail('备份里的 Vibe 信息无效');const blob=blobValue(row.blob,LIBRARY_LIMITS.vibe,'Vibe 文件','data');return {id:identifier(row.id),name:string(row.name,'Vibe 名字',80,true),meta:structuredClone(row.meta),blob,size:blob.size,...dates};}
-  const {wallpaper,icons,iconStyle,skin,lockOnOpen,volume,widgets,monoHue,customTheme,look}={...defaults(),...row};
-  this.#appearance(wallpaper,'wallpaper');iconFields(icons);for(const icon of Object.values(icons))this.#appearance(icon,'icon');
-  return {wallpaper,icons,iconStyle:['color','glass','mono'].includes(iconStyle)?iconStyle:'color',skin:PHONE_SKINS.includes(skin)?skin:'sky',lockOnOpen:lockOnOpen===true,volume:Number.isFinite(volume)?Math.min(1,Math.max(0,volume)):1,...(monoHue!==undefined&&validHue(monoHue)?{monoHue}:{}),...(cleanTheme(customTheme)?{customTheme:cleanTheme(customTheme)}:{}),...(look&&validLook(look)?{look}:{}),...(Array.isArray(widgets)?{widgets:normalizeWidgets(widgets)}:{}),...dates};
+  const {wallpaper,wallpaperNight,icons,iconStyle,skin,lockOnOpen,volume,widgets,monoHue,customTheme,look}={...defaults(),...row};
+  this.#appearance(wallpaper,'wallpaper');if(wallpaperNight!==undefined&&wallpaperNight!==null)this.#appearance(wallpaperNight,'wallpaper');iconFields(icons);for(const icon of Object.values(icons))this.#appearance(icon,'icon');
+  return {wallpaper,...(wallpaperNight?{wallpaperNight}:{}),icons,iconStyle:['color','glass','mono'].includes(iconStyle)?iconStyle:'color',skin:PHONE_SKINS.includes(skin)?skin:'sky',lockOnOpen:lockOnOpen===true,volume:Number.isFinite(volume)?Math.min(1,Math.max(0,volume)):1,...(monoHue!==undefined&&validHue(monoHue)?{monoHue}:{}),...(cleanTheme(customTheme)?{customTheme:cleanTheme(customTheme)}:{}),...(look&&validLook(look)?{look}:{}),...(Array.isArray(widgets)?{widgets:normalizeWidgets(widgets)}:{}),...dates};
  }
  async #room(){try{const n=await this.#limit();return Number.isFinite(n)&&n>0?n:LIBRARY_LIMITS.total;}catch{return LIBRARY_LIMITS.total;}}
  async stats(){

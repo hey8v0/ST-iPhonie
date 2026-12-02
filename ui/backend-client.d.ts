@@ -625,6 +625,7 @@ export interface PhoneWidget { id: string; kind: PhoneWidgetKind; size: 's' | 'm
 export interface PhonePreferences {
     widgets: PhoneWidget[];
     wallpaper: Wallpaper;
+    wallpaperNight?: Wallpaper | null;
     icons: Partial<Record<PhoneApp, AppIcon>>;
     iconStyle: 'color' | 'glass' | 'mono';
     /** The colour of 单色 icons; none: grey. */
@@ -1026,7 +1027,7 @@ export interface BackendFacade {
     saveLook(look: Record<string, any>): Promise<boolean>;
     renameLook(id: string, patch: {name: string; author?: string}): Promise<boolean>;
     deleteLook(id: string): Promise<boolean>;
-    lookFiles(id: string): Promise<{wallpaper: Blob | null; icons: Record<string, {blob: Blob; clear: boolean}>} | null>;
+    lookFiles(id: string): Promise<{wallpaper: Blob | null; wallpaperNight?: Blob | null; icons: Record<string, {blob: Blob; clear: boolean}>} | null>;
     libraryStats(): Promise<LibraryStats>;
     /** What this browser gives the site (quota, 0 when it does not say), the share for 本地资料 and for the voice cache, and whether it keeps them when space runs short. */
     storageBudget(): Promise<{ quota: number; library: number; voice: number; persisted: boolean }>;
