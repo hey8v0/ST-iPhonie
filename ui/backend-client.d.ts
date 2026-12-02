@@ -1493,12 +1493,17 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     storySources(): Array<{ key: string; name: string; chars: number; preview: string; picked: boolean; text?: string; position?: number; depth?: number; role?: number }>;
     /** 剧情 App (host-story.js): snapshot, activation, summaries, drafts, facts, vector recall, prompt inspection, settings. */
     storySnapshot?(): Record<string, any>;
-    storyActivate?(mode?: 'auto' | 'tagged' | 'manual'): Promise<Record<string, any>>;
+    storyActivate?(mode?: 'global' | 'auto' | 'tagged' | 'manual'): Promise<Record<string, any>>;
     storyApplyMode?(mode: 'auto' | 'tagged' | 'manual'): Promise<Record<string, any>>;
     storyDisable?(): Promise<Record<string, any>>;
     storySaveSettings?(patch: Record<string, any>): Promise<Record<string, any>>;
+    storySavePreset?(options: { id?: string; name?: string; asGlobal?: boolean }): Promise<Record<string, any>>;
+    storyApplyPreset?(options: { id: string; asGlobal?: boolean }): Promise<Record<string, any>>;
+    storyDeletePreset?(id: string): Promise<Record<string, any>>;
     storyScan?(): Promise<Record<string, any>>;
-    storyGenerate?(options?: { kind?: 'stage' | 'epic' | 'turn'; mode?: string; batch?: boolean; from?: number; to?: number; count?: number }): Promise<Record<string, any>>;
+    storyPreviewGeneration?(options?: { kind?: 'stage' | 'epic'; targetConfig?: Record<string, any> }): Record<string, any>;
+    storyGenerate?(options?: { kind?: 'stage' | 'epic' | 'turn'; targetConfig?: Record<string, any>; mode?: string; batch?: boolean; from?: number; to?: number; count?: number; range?: string; includeCovered?: boolean; validOnly?: boolean; sourceMode?: string }): Promise<Record<string, any>>;
+    storyFetchModels?(options?: { kind?: 'llm' | 'embedding' | 'rerank'; baseUrl?: string; apiKey?: string; viaTavern?: boolean }): Promise<{ models: string[]; recommended: string[]; notice: string }>;
     storyBackfill?(options?: { mode?: 'missing' | 'backfill'; range?: string; batchSize?: number }): Promise<Record<string, any>>;
     storyReviewDraft?(options: { id?: string; action: 'apply' | 'applyAll' | 'discard' | 'discardAll' | 'edit' | 'regenerate'; content?: string }): Promise<Record<string, any>>;
     storyQueueAction?(options: { action: 'pause' | 'resume' | 'stop' | 'retry' | 'remove' | 'clearFinished'; taskId?: string }): Promise<Record<string, any>>;

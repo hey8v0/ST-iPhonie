@@ -72,11 +72,14 @@ export function storyApp(ctx) {
     if (s.facts?.enabled && s.facts.pendingCount > 0) {
       return { action: 'consolidate-facts', label: `整理剧情事实（${s.facts.pendingCount} 条）` };
     }
+    if (s.overview?.unsummarizedStoryCount > 0) {
+      return { action: 'gen-stage', label: `整理阶段总结（${s.overview.unsummarizedStoryCount} 条）` };
+    }
     return { action: 'scan', label: '立即扫描当前聊天' };
   }
 
   function renderHeader(s) {
-    const infoText = '「剧情」直接接管当前酒馆聊天的长期记忆：分层摘要、人物与世界事实卡片、向量检索和旧楼层发送精简。数据保存在酒馆聊天元数据中，老聊天自动无损接管；新聊天默认不启用、不增加任何提示词。';
+    const infoText = '「剧情」直接接管当前酒馆聊天的长期记忆：分层摘要、人物与世界事实卡片、向量检索和旧楼层发送精简。设置默认全聊天通用；数据保存在酒馆聊天元数据中，老聊天自动无损接管，新聊天默认不启用、不增加任何提示词。';
     const actions = `${help(infoText)}${s?.activated ? `<button type="button" class="round-button" data-action="more" aria-label="更多操作">${icon('more')}</button>` : ''}`;
     return heading('剧情', actions, s?.chatName ? `Story · ${s.chatName}` : 'Story');
   }
@@ -92,19 +95,37 @@ export function storyApp(ctx) {
   function renderOnboarding(s) {
     const resumeNote = s.hasExistingData
       ? '<p>检测到这个聊天保留着之前的剧情记忆数据，重新启用后会完整恢复。</p>'
-      : `<p>当前聊天（${s.messageCount || 0} 条可见消息）尚未启用剧情记忆，零额外提示词。选一个顺手的模式即可开始：</p>`;
-    return `<div class="story-hero">
-      <div class="story-hero-head"><strong>为当前聊天开启剧情记忆</strong><span class="story-pill">${esc(s.chatName || '当前聊天')}</span></div>
+      : `<p>当前聊天（${s.messageCount || 0} 条可见消息）尚未启用剧情记忆，零额外提示词。</p>`;
+    const modeCardsHtml = `<div class="story-mode-list" role="radiogroup" aria-label="记忆运行模式">
+      ${MODES.map(m => `<button type="button" class="story-mode-card" data-action="pick-mode" data-value="${m.id}" aria-pressed="${pickedMode === m.id}">
+        <span class="story-mode-top"><strong>${esc(m.name)}</strong><span class="story-pill ${pickedMode === m.id ? 'solid' : 'accent'}">${esc(m.badge)}</span></span>
+        <small>${esc(m.desc)}</small>
+      </button>`).join('')}
+    </div>
+    <div class="story-hero-acts">
+      ${btn('activate', `按「${MODE_LABELS[pickedMode] || '省心全自动'}」启用`, s.hasGlobalConfig ? 'secondary' : 'primary')}
+    </div>`;
+
+    if (s.hasGlobalConfig) {
+      const presetHint = s.presets?.activeName ? `将直接复用全局配置「${esc(s.presets.activeName)}」，无需重新设置。` : '将直接复用已保存的全局配置，无需重新设置。';
+      return `<div class="story-hero story-stage">
+        <div class="story-hero-head"><strong>为当前聊天开启剧情记忆</strong><span class="story-pill" title="${esc(s.chatName || '当前聊天')}">${esc(s.chatName || '当前聊天')}</span></div>
+        ${resumeNote}
+        <p>${presetHint}</p>
+        <div class="story-hero-acts">
+          ${btn('activate-global', '按全局配置一键启用', 'primary')}
+        </div>
+        <details class="story-details" data-group="onboarding-modes">
+          <summary>或单独选一套运行模式</summary>
+          <div class="story-details-body">${modeCardsHtml}</div>
+        </details>
+      </div>`;
+    }
+
+    return `<div class="story-hero story-stage">
+      <div class="story-hero-head"><strong>为当前聊天开启剧情记忆</strong><span class="story-pill" title="${esc(s.chatName || '当前聊天')}">${esc(s.chatName || '当前聊天')}</span></div>
       ${resumeNote}
-      <div class="story-mode-list" role="radiogroup" aria-label="记忆运行模式">
-        ${MODES.map(m => `<button type="button" class="story-mode-card" data-action="pick-mode" data-value="${m.id}" aria-pressed="${pickedMode === m.id}">
-          <span class="story-mode-top"><strong>${esc(m.name)}</strong><span class="story-pill ${pickedMode === m.id ? 'solid' : 'accent'}">${esc(m.badge)}</span></span>
-          <small>${esc(m.desc)}</small>
-        </button>`).join('')}
-      </div>
-      <div class="story-hero-acts">
-        ${btn('activate', `按「${MODE_LABELS[pickedMode] || '省心全自动'}」启用`, 'primary')}
-      </div>
+      ${modeCardsHtml}
     </div>`;
   }
 
@@ -118,7 +139,7 @@ export function storyApp(ctx) {
       ['vector', '检索', ''],
     ];
     return `<div class="segmented story-tabs" role="tablist" aria-label="剧情工作区">
-      ${tabs.map(([id, label, badge]) => `<button type="button" role="tab" data-action="tab" data-value="${id}" aria-selected="${tab === id}">${label}${badge}</button>`).join('')}
+      ${tabs.map(([id, label, badge]) => `<button type="button" role="tab" data-action="tab" data-value="${id}" aria-pressed="${tab === id}" aria-selected="${tab === id}">${label}${badge}</button>`).join('')}
     </div>`;
   }
 
@@ -130,50 +151,40 @@ export function storyApp(ctx) {
     const primary = primaryRecommendationAction(s);
     const activeSections = (ov.sections || []).filter(sec => sec.chars > 0);
     const modeLabel = MODE_LABELS[s.mode] || '自定义模式';
+    const guideText = ov.recommendation?.copy || ov.health?.copy || s.status || '记忆已准备就绪，随新剧情自动更新。';
 
-    return `<div class="story-hero">
-      <div class="story-hero-head">
-        <strong>${esc(ov.health?.title || '剧情记忆运行中')}</strong>
-        <button type="button" class="story-pill accent" data-action="open-settings" title="切换模式或调整设置">${esc(modeLabel)}</button>
+    return `<div class="story-stage">
+      <div class="story-hero">
+        <div class="story-hero-head">
+          <strong>${esc(ov.health?.title || '剧情记忆运行中')}</strong>
+          <button type="button" class="story-pill accent" data-action="open-settings" title="切换模式或调整设置">${esc(modeLabel)}</button>
+        </div>
+        <div class="story-metrics">
+          <div class="story-metric"><b>${covered}/${total}</b><small>已覆盖楼层</small></div>
+          <div class="story-metric"><b>${(ov.totalTokens || 0).toLocaleString()}</b><small>预计注入 token</small></div>
+          <div class="story-metric"><b>${(s.facts?.cards || []).filter(c => c.status === 'active').length}</b><small>活跃事实卡</small></div>
+        </div>
+        <div class="story-progress" aria-label="楼层摘要覆盖率"><i style="width:${pct}%"></i></div>
+        <p>${esc(guideText)}</p>
+        <div class="story-hero-acts">
+          ${btn(primary.action, esc(primary.label), 'primary', s.busy ? 'disabled' : '')}
+          ${primary.action !== 'scan' ? btn('scan', '扫描正文', 'secondary', s.busy ? 'disabled' : '') : ''}
+        </div>
       </div>
-      <div class="story-metrics">
-        <div class="story-metric"><b>${covered}/${total}</b><small>已覆盖楼层</small></div>
-        <div class="story-metric"><b>${(ov.totalTokens || 0).toLocaleString()}</b><small>预计注入 token</small></div>
-        <div class="story-metric"><b>${(s.facts?.cards || []).filter(c => c.status === 'active').length}</b><small>活跃事实卡</small></div>
-      </div>
-      <div class="story-progress" aria-label="楼层摘要覆盖率"><i style="width:${pct}%"></i></div>
-      <p>${esc(ov.recommendation?.detail || ov.health?.detail || s.status || '记忆已准备就绪，随新剧情自动更新。')}</p>
-      <div class="story-hero-acts">
-        ${btn(primary.action, esc(primary.label), 'primary', s.busy ? 'disabled' : '')}
-        ${primary.action !== 'scan' ? btn('scan', '扫描正文', 'secondary', s.busy ? 'disabled' : '') : ''}
-      </div>
-    </div>
 
-    ${groupTitle('本轮注入内容', `<span class="story-pill">${s.settings?.injection?.enabled ? '注入已开' : '注入已关'}</span>`)}
-    <div class="group">
-      ${activeSections.length ? activeSections.map(sec => `<button type="button" class="story-section-row" data-action="preview-section" data-key="${esc(sec.key)}">
-        <span><strong>${esc(sec.label)}</strong><small>${esc(sec.text.slice(0, 68).replace(/\s+/g, ' '))}${sec.text.length > 68 ? '…' : ''}</small></span>
-        <span class="story-section-val">≈ ${sec.tokens.toLocaleString()} tok</span>
-      </button>`).join('') : '<div class="setting-row"><span class="switch-label">当前还没有可注入的记忆内容</span></div>'}
-      <button type="button" class="list-row" data-action="open-archive">
-        ${icon('layers')}
-        <span><strong>发送精简与楼层收纳</strong><small>${esc(ov.sendTrim?.text || (s.archive?.sendTrimSkipCovered ? '已打开发送精简' : '未开启发送精简'))} · 已隐藏 ${s.archive?.hiddenCount || 0} 楼</small></span>
-        ${icon('next')}
-      </button>
-    </div>
-
-    ${groupTitle('检查与工具')}
-    <div class="group">
-      <button type="button" class="list-row" data-action="open-inspector">
-        ${icon('eye')}
-        <span><strong>查看上一轮提示词</strong><small>${ov.lastPromptAvailable ? '可核对酒馆上一轮完整上下文与本插件注入段' : '查看当前已组装的注入段'}</small></span>
-        ${icon('next')}
-      </button>
-      <button type="button" class="list-row" data-action="open-settings">
-        ${icon('sliders')}
-        <span><strong>模式与详细设置</strong><small>${esc(ov.requestsText || '切换 3 种预设模式，或展开专业参数')}</small></span>
-        ${icon('next')}
-      </button>
+      ${groupTitle('本轮注入内容', `<span class="story-group-pills">
+        <button type="button" class="story-pill story-pill-btn ${s.archive?.sendTrimSkipCovered ? 'accent' : ''}" data-action="open-archive" title="管理发送精简与楼层收纳">${s.archive?.sendTrimSkipCovered ? '精简已开' : '精简未开'}${s.archive?.hiddenCount ? ` · 藏${s.archive.hiddenCount}楼` : ''}</button>
+        <span class="story-pill ${s.settings?.injection?.enabled ? 'accent' : ''}">${s.settings?.injection?.enabled ? '注入已开' : '注入已关'}</span>
+      </span>`)}
+      <div class="group">
+        ${activeSections.length ? activeSections.map(sec => `<button type="button" class="story-section-row" data-action="preview-section" data-key="${esc(sec.key)}">
+          <span class="story-section-head">
+            <strong>${esc(sec.label)}</strong>
+            <span class="story-section-right"><span class="story-section-val">≈ ${sec.tokens.toLocaleString()} tok</span>${icon('next')}</span>
+          </span>
+          <p class="story-section-preview">${esc(sec.preview || sec.text.slice(0, 96).replace(/\s+/g, ' '))}</p>
+        </button>`).join('') : '<div class="setting-row"><span class="switch-label">当前还没有可注入的记忆内容</span></div>'}
+      </div>
     </div>`;
   }
 
@@ -211,37 +222,39 @@ export function storyApp(ctx) {
       return `${row.title} ${row.plain} ${row.range} ${row.kindLabel}`.toLowerCase().includes(needle);
     });
 
-    return `${banner}
-    <div class="story-action-bar">
-      <button type="button" class="secondary" data-action="scan" ${s.busy ? 'disabled' : ''}>${icon('refresh')}<span>扫描正文</span></button>
-      <button type="button" class="secondary" data-action="gen-stage" ${s.busy ? 'disabled' : ''}>${icon('layers')}<span>生成阶段总结</span></button>
-      <button type="button" class="secondary" data-action="gen-epic" ${s.busy ? 'disabled' : ''}>${icon('book')}<span>生成多次总结</span></button>
-      <button type="button" class="secondary" data-action="open-backfill" ${s.busy ? 'disabled' : ''}>${icon('wand')}<span>补写旧聊天</span></button>
-    </div>
+    return `<div class="story-stage">
+      ${banner}
+      <div class="story-action-bar">
+        <button type="button" class="secondary" data-action="scan" ${s.busy ? 'disabled' : ''}>${icon('refresh')}<span>扫描正文</span></button>
+        <button type="button" class="secondary" data-action="gen-stage" ${s.busy ? 'disabled' : ''}>${icon('layers')}<span>生成阶段总结</span></button>
+        <button type="button" class="secondary" data-action="gen-epic" ${s.busy ? 'disabled' : ''}>${icon('book')}<span>生成多次总结</span></button>
+        <button type="button" class="secondary" data-action="open-backfill" ${s.busy ? 'disabled' : ''}>${icon('wand')}<span>补写旧聊天</span></button>
+      </div>
 
-    <div class="story-filters" role="group" aria-label="摘要层级筛选">
-      ${SUMMARY_LEVELS.map(([id, label]) => `<button type="button" class="story-filter" data-action="summary-filter" data-value="${id}" aria-pressed="${summaryFilter === id}">${esc(label)} ${counts[id] || 0}</button>`).join('')}
-    </div>
+      <div class="story-filters" role="group" aria-label="摘要层级筛选">
+        ${SUMMARY_LEVELS.map(([id, label]) => `<button type="button" class="story-filter" data-action="summary-filter" data-value="${id}" aria-pressed="${summaryFilter === id}">${esc(label)} ${counts[id] || 0}</button>`).join('')}
+      </div>
 
-    <div class="story-search-row">
-      <input type="search" data-field="summary-search" aria-label="搜索摘要" placeholder="按标题、楼层或关键词筛选…" value="${esc(summaryQuery)}">
-      ${s.canUndoSummary ? btn('undo-summary', '撤回', 'secondary') : ''}
-    </div>
+      <div class="story-search-row">
+        <input type="search" class="search" data-field="summary-search" aria-label="搜索摘要" placeholder="按标题、楼层或关键词筛选…" value="${esc(summaryQuery)}">
+        ${s.canUndoSummary ? btn('undo-summary', '撤回', 'secondary') : ''}
+      </div>
 
-    ${filtered.length ? `<div class="story-list">
-      ${filtered.map(row => `<button type="button" class="story-card" data-action="open-summary" data-hash="${esc(row.hash)}">
-        <span class="story-card-head">
-          <span class="story-pill ${row.kind === 'epic' ? 'solid' : row.kind === 'stage' ? 'accent' : ''}">${esc(row.kindLabel)}</span>
-          <span class="story-card-title">${esc(row.title)}</span>
-          ${row.covered ? '<span class="story-pill">已并入上级</span>' : ''}
-        </span>
-        <p class="story-card-body">${esc(row.plain || '（空内容）')}</p>
-        <span class="story-card-meta">
-          ${row.range ? `<span>楼层 ${esc(row.range)}</span>` : ''}
-          ${row.updatedAt || row.createdAt ? `<span>${esc(formatTime(row.updatedAt || row.createdAt))}</span>` : ''}
-        </span>
-      </button>`).join('')}
-    </div>` : empty('还没有匹配的摘要', summaryQuery ? '换个关键词试试，或切回「全部」查看。' : '点「扫描正文」读取已有标签，或用「补写旧聊天」批量补齐。', 'book')}`;
+      ${filtered.length ? `<div class="story-list">
+        ${filtered.map(row => `<button type="button" class="story-card" data-action="open-summary" data-hash="${esc(row.hash)}">
+          <span class="story-card-head">
+            <span class="story-pill ${row.kind === 'epic' ? 'solid' : row.kind === 'stage' ? 'accent' : ''}">${esc(row.kindLabel)}</span>
+            <span class="story-card-title">${esc(row.title)}</span>
+            ${row.covered ? '<span class="story-pill">已并入上级</span>' : ''}
+          </span>
+          <p class="story-card-body">${esc(row.plain || '（空内容）')}</p>
+          <span class="story-card-meta">
+            ${row.range ? `<span>${esc(row.range)}</span>` : ''}
+            ${row.updatedAt || row.createdAt ? `<span>${esc(formatTime(row.updatedAt || row.createdAt))}</span>` : ''}
+          </span>
+        </button>`).join('')}
+      </div>` : empty('还没有匹配的摘要', summaryQuery ? '换个关键词试试，或切回「全部」查看。' : '点「扫描正文」读取已有标签，或用「补写旧聊天」批量补齐。', 'book')}
+    </div>`;
   }
 
   function renderFactsTab(s) {
@@ -269,106 +282,103 @@ export function storyApp(ctx) {
       return `${card.name} ${(card.aliases || []).join(' ')} ${fieldsText}`.toLowerCase().includes(needle);
     });
 
-    return `${banner}
-    ${sceneStrip}
-    <div class="story-action-bar">
-      <button type="button" class="primary" data-action="consolidate-facts" ${s.busy ? 'disabled' : ''}>${icon('wand')}<span>整理事实${f.pendingCount ? `（${f.pendingCount}）` : ''}</span></button>
-      <button type="button" class="secondary" data-action="new-fact">${icon('plus')}<span>新建卡片</span></button>
-      ${cards.length ? `<button type="button" class="secondary" data-action="deep-facts" ${s.busy ? 'disabled' : ''}>${icon('layers')}<span>深度对账</span></button>` : ''}
-      <button type="button" class="secondary" data-action="open-facts-history">${icon('undo')}<span>变化与撤回</span></button>
-    </div>
+    return `<div class="story-stage">
+      ${banner}
+      ${sceneStrip}
+      <div class="story-action-bar">
+        <button type="button" class="primary" data-action="consolidate-facts" ${s.busy ? 'disabled' : ''}>${icon('wand')}<span>整理事实${f.pendingCount ? `（${f.pendingCount}）` : ''}</span></button>
+        <button type="button" class="secondary" data-action="new-fact">${icon('plus')}<span>新建卡片</span></button>
+        ${cards.length ? `<button type="button" class="secondary" data-action="deep-facts" ${s.busy ? 'disabled' : ''}>${icon('layers')}<span>深度对账</span></button>` : ''}
+        <button type="button" class="secondary" data-action="open-facts-history">${icon('undo')}<span>变化与撤回</span></button>
+      </div>
 
-    <div class="story-filters" role="group" aria-label="事实分类筛选">
-      ${kinds.map(k => {
-        const count = k.id === 'all' ? cards.length : cards.filter(c => c.kind === k.id).length;
-        return `<button type="button" class="story-filter" data-action="fact-kind" data-value="${esc(k.id)}" aria-pressed="${factKind === k.id}">${esc(k.label)} ${count}</button>`;
-      }).join('')}
-    </div>
+      <div class="story-filters" role="group" aria-label="事实分类筛选">
+        ${kinds.map(k => {
+          const count = k.id === 'all' ? cards.length : cards.filter(c => c.kind === k.id).length;
+          return `<button type="button" class="story-filter" data-action="fact-kind" data-value="${esc(k.id)}" aria-pressed="${factKind === k.id}">${esc(k.label)} ${count}</button>`;
+        }).join('')}
+      </div>
 
-    <div class="story-search-row">
-      <input type="search" data-field="fact-search" aria-label="搜索事实卡片" placeholder="按名字、别名或内容筛选…" value="${esc(factQuery)}">
-    </div>
+      <div class="story-search-row">
+        <input type="search" class="search" data-field="fact-search" aria-label="搜索事实卡片" placeholder="按名字、别名或内容筛选…" value="${esc(factQuery)}">
+      </div>
 
-    ${filtered.length ? `<div class="story-list">
-      ${filtered.map(card => {
-        const previewLines = Object.entries(card.fields || {})
-          .filter(([, val]) => String(val || '').trim())
-          .slice(0, 3)
-          .map(([k, val]) => `${k}：${String(val).trim()}`)
-          .join(' · ');
-        return `<button type="button" class="story-card" data-action="open-fact" data-id="${esc(card.id)}">
-          <span class="story-card-head">
-            <span class="story-pill">${esc(card.kindLabel)}</span>
-            <span class="story-card-title">${esc(card.name)}</span>
-            ${card.pinned ? '<span class="story-pill solid">置顶</span>' : card.injected ? '<span class="story-pill accent">本轮已注入</span>' : ''}
-            ${card.status === 'retired' ? '<span class="story-pill">已结束</span>' : ''}
-          </span>
-          <p class="story-card-body">${esc(previewLines || '（点击补充详细内容）')}</p>
-          <span class="story-card-meta">
-            ${card.aliases?.length ? `<span>别名：${esc(card.aliases.slice(0, 3).join(' / '))}</span>` : ''}
-            ${card.userFields?.length ? `<span>已手动锁定 ${card.userFields.length} 项</span>` : ''}
-          </span>
-        </button>`;
-      }).join('')}
-    </div>` : empty('还没有事实卡片', '点「整理事实」从已有摘要里自动提炼，或点「新建卡片」手动添加人物、线索与便签。', 'person')}`;
+      ${filtered.length ? `<div class="story-list">
+        ${filtered.map(card => {
+          const previewLines = Object.entries(card.fields || {})
+            .filter(([, val]) => String(val || '').trim())
+            .slice(0, 3)
+            .map(([k, val]) => `${k}：${String(val).trim()}`)
+            .join(' · ');
+          return `<button type="button" class="story-card" data-action="open-fact" data-id="${esc(card.id)}">
+            <span class="story-card-head">
+              <span class="story-pill">${esc(card.kindLabel)}</span>
+              <span class="story-card-title">${esc(card.name)}</span>
+              ${card.pinned ? '<span class="story-pill solid">置顶</span>' : card.injected ? '<span class="story-pill accent">本轮已注入</span>' : ''}
+              ${card.status === 'retired' ? '<span class="story-pill">已结束</span>' : ''}
+            </span>
+            <p class="story-card-body">${esc(previewLines || '（点击查看或补充详细内容）')}</p>
+            <span class="story-card-meta">
+              ${card.aliases?.length ? `<span>别名：${esc(card.aliases.slice(0, 3).join(' / '))}</span>` : ''}
+              ${card.userFields?.length ? `<span>已手动锁定 ${card.userFields.length} 项</span>` : ''}
+            </span>
+          </button>`;
+        }).join('')}
+      </div>` : empty('还没有事实卡片', '点「整理事实」从已有摘要里自动提炼，或点「新建卡片」手动添加人物、线索与便签。', 'person')}
+    </div>`;
   }
 
   function renderVectorTab(s) {
     const v = s.vector || {};
-    const providerLabel = v.effectiveProvider === 'phone'
-      ? '已自动复用小手机「引擎 → 向量模型」'
+    const providerTag = v.effectiveProvider === 'phone'
+      ? '小手机向量模型'
       : v.effectiveProvider === 'custom-openai'
-        ? '自定义嵌入向量接口'
-        : s.phoneEmbedReady
-          ? '本地轻量检索（可在设置中切换为复用小手机向量模型）'
-          : '本地轻量检索（无需额外接口；去引擎配向量模型可提升精度）';
+        ? '自定义嵌入接口'
+        : '本地轻量检索';
 
     const hits = vectorSearchHits !== null ? vectorSearchHits : (v.lastRecallHits || []);
     const showingSearch = vectorSearchHits !== null;
 
-    return `<div class="group">
-      ${toggle('vector-enabled', '启用向量记忆与自动召回', v.enabled, '发消息前自动检索旧剧情里与当下最相关的片段并注入上下文。')}
-      <button type="button" class="list-row" data-action="open-engines">
-        ${icon('sliders')}
-        <span><strong>当前检索后端</strong><small>${esc(providerLabel)}</small></span>
-        ${icon('next')}
-      </button>
-      <div class="setting-row">
-        <span class="switch-label">索引状态<small style="display:block;font-weight:500;color:var(--ink2)">${v.indexing ? `正在建索引：${v.progress?.done || 0} / ${v.progress?.total || 0}` : `已索引 ${v.indexedCount || 0} 段 · 来源 ${v.sourceCount || 0} 楼${v.dirty ? '（有新内容待刷新）' : ''}`}</small></span>
+    return `<div class="story-stage">
+      <div class="group">
+        ${toggle('vector-enabled', '启用向量记忆与自动召回', v.enabled, '发消息前自动检索旧剧情里与当下最相关的片段并注入上下文。')}
+        <div class="setting-row">
+          <span class="switch-label">索引状态<small style="display:block;font-weight:500;color:var(--ink2)">${v.indexing ? `正在建索引：${v.progress?.done || 0} / ${v.progress?.total || 0}` : `已索引 ${v.indexedCount || 0} 段 · 来源 ${v.sourceCount || 0} 楼 · ${providerTag}${v.dirty ? '（待刷新）' : ''}`}</small></span>
+        </div>
+        ${v.lastIndexError ? `<div class="setting-row"><span class="switch-label" style="color:var(--danger,#c43b52)">${esc(v.lastIndexError)}</span></div>` : ''}
       </div>
-      ${v.lastIndexError ? `<div class="setting-row"><span class="switch-label" style="color:var(--danger,#c43b52)">${esc(v.lastIndexError)}</span></div>` : ''}
-    </div>
 
-    <div class="story-action-bar">
-      <button type="button" class="primary" data-action="vector-index" ${s.busy || v.indexing ? 'disabled' : ''}>${icon('refresh')}<span>更新索引</span></button>
-      <button type="button" class="secondary" data-action="vector-rebuild" ${s.busy || v.indexing ? 'disabled' : ''}>${icon('layers')}<span>重建索引</span></button>
-    </div>
+      <div class="story-action-bar">
+        <button type="button" class="primary" data-action="vector-index" ${s.busy || v.indexing ? 'disabled' : ''}>${icon('refresh')}<span>更新索引</span></button>
+        <button type="button" class="secondary" data-action="vector-rebuild" ${s.busy || v.indexing ? 'disabled' : ''}>${icon('layers')}<span>重建索引</span></button>
+      </div>
 
-    ${groupTitle('试搜旧剧情')}
-    <div class="story-search-row">
-      <input type="search" data-field="vector-query" aria-label="试搜旧剧情" placeholder="输入关键词或一句话，测试能召回哪几段…" value="${esc(vectorQuery)}">
-      ${btn('vector-search', '搜索', 'primary', s.busy ? 'disabled' : '')}
-    </div>
+      ${groupTitle('试搜旧剧情')}
+      <div class="story-search-row">
+        <input type="search" class="search" data-field="vector-query" aria-label="试搜旧剧情" placeholder="输入关键词或一句话，测试能召回哪几段…" value="${esc(vectorQuery)}">
+        ${btn('vector-search', '搜索', 'primary', s.busy ? 'disabled' : '')}
+      </div>
 
-    ${groupTitle(showingSearch ? `试搜结果（${hits.length}）` : `上次自动召回（${hits.length}）`, showingSearch ? `<button type="button" class="text-button" data-action="vector-clear-search">回到上次召回</button>` : '')}
-    ${!showingSearch && (v.lastRewriteIntent || v.lastRecallSkippedReason) ? `<div class="story-scene-box">
-      ${v.lastRewriteIntent ? `<div><strong>检索意图</strong>：${esc(v.lastRewriteIntent)}</div>` : ''}
-      ${v.lastRecallSkippedReason ? `<div><strong>跳过说明</strong>：${esc(v.lastRecallSkippedReason)}</div>` : ''}
-    </div>` : ''}
+      ${groupTitle(showingSearch ? `试搜结果（${hits.length}）` : `上次自动召回（${hits.length}）`, showingSearch ? `<button type="button" class="text-button" data-action="vector-clear-search">回到上次召回</button>` : '')}
+      ${!showingSearch && (v.lastRewriteIntent || v.lastRecallSkippedReason) ? `<div class="story-scene-box">
+        ${v.lastRewriteIntent ? `<div><strong>检索意图</strong>：${esc(v.lastRewriteIntent)}</div>` : ''}
+        ${v.lastRecallSkippedReason ? `<div><strong>跳过说明</strong>：${esc(v.lastRecallSkippedReason)}</div>` : ''}
+      </div>` : ''}
 
-    ${hits.length ? `<div class="story-list">
-      ${hits.map((hit, idx) => `<button type="button" class="story-card" data-action="open-hit" data-index="${idx}">
-        <span class="story-card-head">
-          <span class="story-pill accent">${Number(hit.score || 0).toFixed(2)}</span>
-          <span class="story-card-title">${esc(hit.title || `楼层 #${hit.messageId}`)}</span>
-        </span>
-        <p class="story-card-body">${esc(hit.preview || hit.text || '')}</p>
-        <span class="story-card-meta">
-          ${hit.matchedKeywords?.length ? `<span>命中：${esc(hit.matchedKeywords.join('、'))}</span>` : ''}
-          ${hit.decisionReason ? `<span>${esc(hit.decisionReason)}</span>` : ''}
-        </span>
-      </button>`).join('')}
-    </div>` : empty(showingSearch ? '没有找到匹配的旧剧情' : '还没有召回记录', '打开开关并点「更新索引」后，就可以直接试搜或在发消息时自动召回。', 'search')}`;
+      ${hits.length ? `<div class="story-list">
+        ${hits.map((hit, idx) => `<button type="button" class="story-card" data-action="open-hit" data-index="${idx}">
+          <span class="story-card-head">
+            <span class="story-pill accent">${Number(hit.score || 0).toFixed(2)}</span>
+            <span class="story-card-title">${esc(hit.title || `楼层 #${hit.messageId}`)}</span>
+          </span>
+          <p class="story-card-body">${esc(hit.preview || hit.text || '')}</p>
+          <span class="story-card-meta">
+            ${hit.matchedKeywords?.length ? `<span>命中：${esc(hit.matchedKeywords.join('、'))}</span>` : ''}
+            ${hit.decisionReason ? `<span>${esc(hit.decisionReason)}</span>` : ''}
+          </span>
+        </button>`).join('')}
+      </div>` : empty(showingSearch ? '没有找到匹配的旧剧情' : '还没有召回记录', '打开开关并点「更新索引」后，就可以直接试搜或在发消息时自动召回。', 'search')}
+    </div>`;
   }
 
   function render() {
@@ -388,14 +398,36 @@ export function storyApp(ctx) {
 
   // ---- Dialogs ----
 
-  function openSheet(title, contentHtml, actions = []) {
+  function openSheet(title, contentHtml, actions = [], options = {}) {
     const actionsHtml = actions.length
-      ? `<div class="actions">${actions.map((a, i) => `<button type="button" class="${a.style || 'secondary'}" data-sheet-act="${i}">${esc(a.label)}</button>`).join('')}</div>`
+      ? `<div class="actions">${actions.map((a, i) => `<button type="button" class="${a.style || 'secondary'}" data-sheet-act="${i}" ${a.disabled ? 'disabled' : ''}>${esc(a.label)}</button>`).join('')}</div>`
       : '';
-    const d = ctx.dialog(title, `<div data-sheet-content>${contentHtml}</div>${actionsHtml}`);
+    const d = ctx.dialog(title, `<div data-sheet-content>${contentHtml}</div>${actionsHtml}`, options.dialogOptions || {});
+    if (typeof options.headerMore === 'function') {
+      const closeBtn = d.overlay.querySelector('[data-sheet-close]');
+      if (closeBtn) {
+        const moreBtn = ctx.doc.createElement('button');
+        moreBtn.type = 'button';
+        moreBtn.className = 'nav-button story-sheet-more';
+        moreBtn.dataset.sheetMore = 'true';
+        moreBtn.setAttribute('aria-label', options.headerMoreLabel || '更多操作');
+        moreBtn.innerHTML = icon('more');
+        moreBtn.addEventListener('click', async e => {
+          e.preventDefault();
+          try { await options.headerMore(d); } catch (error) { ctx.notify(error?.message || String(error), { error: true }); }
+        });
+        closeBtn.before(moreBtn);
+      }
+    }
     d.setContent = nextHtml => {
       const slot = d.body.querySelector('[data-sheet-content]');
       if (slot) slot.innerHTML = nextHtml;
+    };
+    d.setActionLabel = (index, label, disabled = false) => {
+      const btnEl = d.body.querySelector(`[data-sheet-act="${index}"]`);
+      if (!btnEl) return;
+      btnEl.textContent = label;
+      btnEl.disabled = !!disabled;
     };
     d.body.addEventListener('click', async e => {
       const actBtn = e.target.closest('[data-sheet-act]');
@@ -431,18 +463,24 @@ export function storyApp(ctx) {
       const messages = (data.lastMessages || []).filter(item => !q || `${item.role} ${item.text}`.toLowerCase().includes(q));
       return `<div class="story-sheet-stack">
         <div class="story-search-row">
-          <input type="search" data-inspector-search aria-label="搜索提示词" placeholder="在提示词里查找关键词…" value="${esc(keyword)}">
+          <input type="search" class="search" data-inspector-search aria-label="搜索提示词" placeholder="在提示词里查找关键词…" value="${esc(keyword)}">
         </div>
         <div class="story-scene-box">
           <div><strong>本插件预计注入</strong>：约 ${(data.totalInjectedTokens || 0).toLocaleString()} tokens（${(data.injected || []).length} 段）</div>
           ${data.hasLastPrompt ? `<div><strong>酒馆上一轮总上下文</strong>：约 ${(data.totalLastTokens || 0).toLocaleString()} tokens（${(data.lastMessages || []).length} 段）</div>` : '<div>还没有捕获到酒馆上一轮完整提示词，发一条新消息后即可查看。</div>'}
         </div>
-        ${injected.length ? `${groupTitle('本插件组装的注入段')}${injected.map(item => `<div class="story-prompt-item is-story">
-          <div class="story-prompt-head"><span>${esc(item.label)}</span><span>≈ ${item.tokens} tok</span></div>
+        ${injected.length ? `${groupTitle('本插件组装的注入段')}${injected.map((item, idx) => `<div class="story-prompt-item is-story">
+          <div class="story-prompt-head">
+            <span class="story-prompt-head-left"><span class="story-pill accent">${esc(item.label)}</span><span>≈ ${item.tokens} tok</span></span>
+            <button type="button" class="story-prompt-copy" data-copy-prompt="inj:${idx}">复制</button>
+          </div>
           <pre class="story-prompt-text">${esc(item.text)}</pre>
         </div>`).join('')}` : ''}
-        ${messages.length ? `${groupTitle('酒馆上一轮发送明细')}${messages.map(m => `<div class="story-prompt-item${m.fromStory ? ' is-story' : ''}">
-          <div class="story-prompt-head"><span>#${m.index + 1} · ${esc(m.role)}${m.fromStory ? ' · 含剧情记忆' : ''}</span><span>≈ ${m.tokens} tok</span></div>
+        ${messages.length ? `${groupTitle('酒馆上一轮发送明细')}${messages.map((m, idx) => `<div class="story-prompt-item${m.fromStory ? ' is-story' : ''}">
+          <div class="story-prompt-head">
+            <span class="story-prompt-head-left"><span>#${m.index + 1} · ${esc(m.role)}</span>${m.fromStory ? '<span class="story-pill accent">含剧情记忆</span>' : ''}<span>≈ ${m.tokens} tok</span></span>
+            <button type="button" class="story-prompt-copy" data-copy-prompt="msg:${idx}">复制</button>
+          </div>
           <pre class="story-prompt-text">${esc(m.text)}</pre>
         </div>`).join('')}` : ''}
       </div>`;
@@ -461,6 +499,181 @@ export function storyApp(ctx) {
         d.setContent(renderBody());
         const box = d.body.querySelector('[data-inspector-search]');
         if (box) { box.focus(); box.setSelectionRange(keyword.length, keyword.length); }
+      }
+    });
+    d.body.addEventListener('click', async e => {
+      const copyBtn = e.target.closest('[data-copy-prompt]');
+      if (!copyBtn) return;
+      const [part, idxStr] = copyBtn.dataset.copyPrompt.split(':');
+      const q = keyword.trim().toLowerCase();
+      const list = part === 'inj'
+        ? (data.injected || []).filter(item => !q || `${item.label} ${item.text}`.toLowerCase().includes(q))
+        : (data.lastMessages || []).filter(item => !q || `${item.role} ${item.text}`.toLowerCase().includes(q));
+      const picked = list[Number(idxStr)];
+      if (picked?.text) {
+        await copyText(ctx.win, picked.text);
+        ctx.notify('已复制该段内容');
+      }
+    });
+  }
+
+  function openGenerationDialog(kind = 'stage') {
+    const isEpic = kind === 'epic';
+    const title = isEpic ? '整理成多次总结' : '整理成阶段总结';
+    const initial = ctx.api.storyPreviewGeneration
+      ? ctx.api.storyPreviewGeneration({ kind })
+      : null;
+    if (!initial) {
+      ctx.api.storyGenerate({ kind }).then(() => { ctx.notify('总结任务已触发'); refresh(); });
+      return;
+    }
+    const cfg = {
+      mode: initial.config?.mode || 'all',
+      count: Number(initial.config?.count || (isEpic ? 5 : 10)),
+      range: String(initial.config?.range || ''),
+      batch: !!initial.config?.batch,
+      includeCovered: !!initial.config?.includeCovered,
+      validOnly: initial.config?.validOnly !== false,
+      sourceMode: initial.config?.sourceMode || 'auto',
+    };
+
+    let latestPreview = initial;
+    const computePreview = () => {
+      latestPreview = ctx.api.storyPreviewGeneration({ kind, targetConfig: cfg });
+      return latestPreview;
+    };
+
+    const renderBody = () => {
+      const pv = computePreview();
+      const warnLines = [];
+      if (pv.gaps?.length) warnLines.push(`所选范围中存在 ${pv.gaps.length} 个未摘要楼层（如第 ${pv.gaps.slice(0, 6).join('、')} 楼），建议先补写再总结。`);
+      if (pv.tooLong > 0) warnLines.push(`单次材料约 ${pv.tooLong.toLocaleString()} 字超出推荐长度，建议改用「分批」生成。`);
+
+      return `<div class="story-sheet-stack">
+        <div class="story-gen-summary">
+          <strong>${pv.count ? `${pv.count} 条材料${pv.range ? ` · ${esc(pv.range)}` : ''} · 约 ${pv.textLength.toLocaleString()} 字` : '当前条件下没有可总结的材料'}</strong>
+          <small>${pv.count ? `预计总结写到约 ${pv.targetChars.toLocaleString()} 字内 · 共 ${pv.requests} 次请求` : '可切换上方来源或勾选「重新整理（含已并入上级）」后再试。'}</small>
+        </div>
+        ${warnLines.length ? `<div class="story-gen-warn">${warnLines.map(w => `<div>${esc(w)}</div>`).join('')}</div>` : ''}
+
+        ${isEpic ? `<div class="story-gen-group">
+          ${groupTitle('总结来源')}
+          <div class="segmented" role="group" aria-label="多次总结来源">
+            ${[
+              ['auto', '自动'],
+              ['stage', `阶段总结 ${pv.sourceCounts?.stage ?? 0}`],
+              ['epic', `多次总结 ${pv.sourceCounts?.epic ?? 0}`],
+            ].map(([val, lbl]) => `<button type="button" data-gen-source="${val}" aria-pressed="${cfg.sourceMode === val}">${esc(lbl)}</button>`).join('')}
+          </div>
+        </div>` : ''}
+
+        <div class="story-gen-group">
+          ${groupTitle('用哪些材料')}
+          <label class="story-gen-option${cfg.mode === 'all' ? ' is-picked' : ''}">
+            <input type="radio" name="storyGenMode" value="all" ${cfg.mode === 'all' ? 'checked' : ''}>
+            <span>全部没整理的</span>
+            <span class="story-pill">${pv.availableTotal} 条</span>
+          </label>
+          <label class="story-gen-option${cfg.mode === 'oldest' ? ' is-picked' : ''}">
+            <input type="radio" name="storyGenMode" value="oldest" ${cfg.mode === 'oldest' ? 'checked' : ''}>
+            <span>最早的几条</span>
+            <input type="number" class="story-gen-inline" data-field="genCount" min="1" max="200" value="${esc(cfg.count)}" aria-label="最早条数">
+          </label>
+          <label class="story-gen-option${cfg.mode === 'range' ? ' is-picked' : ''}">
+            <input type="radio" name="storyGenMode" value="range" ${cfg.mode === 'range' ? 'checked' : ''}>
+            <span>指定楼层</span>
+            <input type="text" class="story-gen-inline-wide" data-field="genRange" value="${esc(cfg.range)}" placeholder="0-20, 35-50" aria-label="指定楼层范围">
+          </label>
+        </div>
+
+        <div class="story-gen-group">
+          ${groupTitle('生成几章')}
+          <label class="story-gen-option${!cfg.batch ? ' is-picked' : ''}">
+            <input type="radio" name="storyGenBatch" value="single" ${!cfg.batch ? 'checked' : ''}>
+            <span>合成一章</span>
+          </label>
+          <label class="story-gen-option${cfg.batch ? ' is-picked' : ''}">
+            <input type="radio" name="storyGenBatch" value="batch" ${cfg.batch ? 'checked' : ''}>
+            <span>分批，每章用</span>
+            <input type="number" class="story-gen-inline" data-field="genBatchCount" min="1" max="200" value="${esc(cfg.count)}" aria-label="每批条数">
+          </label>
+        </div>
+
+        <details class="story-details" data-gen-details="samples">
+          <summary>看材料开头（前 ${pv.samples?.length || 0} 条）</summary>
+          <div class="story-details-body">
+            ${pv.samples?.length ? pv.samples.map(sp => `<div class="story-gen-sample"><b>${esc(sp.where || '摘要')}</b><div>${esc(sp.text)}</div></div>`).join('') : '<div class="story-scene-box"><div>暂无预览样本。</div></div>'}
+          </div>
+        </details>
+
+        <details class="story-details" data-gen-details="more">
+          <summary>更多选项（重新整理 · 有效材料）</summary>
+          <div class="story-details-body">
+            ${toggle('genIncludeCovered', '重新整理（包含已并入上级的材料）', cfg.includeCovered)}
+            ${toggle('genValidOnly', '只选当前有效材料', cfg.validOnly)}
+          </div>
+        </details>
+
+        <p class="story-gen-note">生成完成后会先放入待确认草稿，核对无误即可一键应用到长期记忆。</p>
+      </div>`;
+    };
+
+    const actionLabel = () => latestPreview.count > 0 ? `生成（${latestPreview.requests} 次请求）` : '暂无可生成材料';
+    const d = openSheet(title, renderBody(), [
+      {
+        label: actionLabel(),
+        style: 'primary',
+        disabled: latestPreview.count <= 0,
+        onClick: async sheet => {
+          if (latestPreview.count <= 0) return;
+          sheet.close();
+          await ctx.api.storyGenerate({ kind, targetConfig: { ...cfg } });
+          ctx.notify(`${isEpic ? '多次总结' : '阶段总结'}任务已完成`);
+          refresh();
+        },
+      },
+      { label: '取消', style: 'secondary', onClick: sheet => sheet.close() },
+    ]);
+
+    const redraw = (refocusSelector = '') => {
+      const opened = [...d.body.querySelectorAll('details[open]')].map(el => el.dataset.genDetails);
+      d.setContent(renderBody());
+      for (const el of d.body.querySelectorAll('details[data-gen-details]')) {
+        if (opened.includes(el.dataset.genDetails)) el.open = true;
+      }
+      d.setActionLabel(0, actionLabel(), latestPreview.count <= 0);
+      if (refocusSelector) {
+        const el = d.body.querySelector(refocusSelector);
+        if (el) { el.focus(); try { el.setSelectionRange(el.value.length, el.value.length); } catch {} }
+      }
+    };
+
+    d.body.addEventListener('click', e => {
+      const srcBtn = e.target.closest('[data-gen-source]');
+      if (srcBtn) {
+        cfg.sourceMode = srcBtn.dataset.genSource;
+        redraw();
+      }
+    });
+    d.body.addEventListener('change', e => {
+      if (e.target.name === 'storyGenMode') { cfg.mode = e.target.value; redraw(); }
+      else if (e.target.name === 'storyGenBatch') { cfg.batch = e.target.value === 'batch'; redraw(); }
+      else if (e.target.matches('[data-field="genIncludeCovered"]')) { cfg.includeCovered = !!e.target.checked; redraw(); }
+      else if (e.target.matches('[data-field="genValidOnly"]')) { cfg.validOnly = !!e.target.checked; redraw(); }
+    });
+    d.body.addEventListener('input', e => {
+      if (e.target.matches('[data-field="genCount"]')) {
+        cfg.mode = 'oldest';
+        cfg.count = Math.max(1, Number(e.target.value || 1));
+        redraw('[data-field="genCount"]');
+      } else if (e.target.matches('[data-field="genBatchCount"]')) {
+        cfg.batch = true;
+        cfg.count = Math.max(1, Number(e.target.value || 1));
+        redraw('[data-field="genBatchCount"]');
+      } else if (e.target.matches('[data-field="genRange"]')) {
+        cfg.mode = 'range';
+        cfg.range = e.target.value;
+        redraw('[data-field="genRange"]');
       }
     });
   }
@@ -501,7 +714,7 @@ export function storyApp(ctx) {
             preserveRecent: Math.max(0, Number(read('preserveRecent')?.value || 10)),
           },
         });
-        ctx.notify('收纳设置已保存');
+        ctx.notify('收纳设置已保存并同步为全局配置');
         sheet.close();
         refresh();
       } },
@@ -612,30 +825,125 @@ export function storyApp(ctx) {
     const all = [...(snap?.summaries?.epic || []), ...(snap?.summaries?.stage || []), ...(snap?.summaries?.story || [])];
     const item = all.find(r => r.hash === hash);
     if (!item) return;
+    const readable = String(item.content || '').replace(/<\/?bakemono>/gi, '').trim() || item.plain || '（空内容）';
     openSheet(item.title || item.kindLabel, `<div class="story-sheet-stack">
       <div class="story-card-meta">
         <span class="story-pill accent">${esc(item.kindLabel)}</span>
-        ${item.range ? `<span>楼层 ${esc(item.range)}</span>` : ''}
+        ${item.range ? `<span>${esc(item.range)}</span>` : ''}
         ${item.covered ? '<span class="story-pill">已并入上级总结</span>' : ''}
+        ${item.updatedAt || item.createdAt ? `<span>${esc(formatTime(item.updatedAt || item.createdAt))}</span>` : ''}
+      </div>
+      <div class="story-summary-body">${esc(readable)}</div>
+    </div>`, [], {
+      headerMoreLabel: '摘要操作',
+      headerMore: async previewDialog => {
+        const choice = await menu(ctx, `${item.title || item.kindLabel} · 操作`, [
+          { key: 'edit', icon: 'edit', label: '编辑摘要', note: '修改这条摘要的正文内容' },
+          { key: 'copy', icon: 'copy', label: '复制正文', note: '复制到剪贴板' },
+          { key: 'delete', icon: 'trash', label: '删除摘要', note: '从已保存记忆中移除', danger: true },
+        ], { over: true });
+        if (!choice) return;
+        if (choice === 'edit') {
+          previewDialog.close();
+          openSummaryEditor(item);
+        } else if (choice === 'copy') {
+          await copyText(ctx.win, item.content || readable);
+          ctx.notify('已复制摘要内容');
+        } else if (choice === 'delete') {
+          if (!await ctx.confirm('删除这条摘要？', '删除后会从已保存记忆中移除，可在需要时重新补写。')) return;
+          await ctx.api.storyDeleteSummary({ hash });
+          ctx.notify('已删除摘要');
+          previewDialog.close();
+          refresh();
+        }
+      },
+    });
+  }
+
+  function openSummaryEditor(item) {
+    openSheet(`编辑 · ${item.title || item.kindLabel}`, `<div class="story-sheet-stack">
+      <div class="story-card-meta">
+        <span class="story-pill accent">${esc(item.kindLabel)}</span>
+        ${item.range ? `<span>${esc(item.range)}</span>` : ''}
       </div>
       ${field('摘要正文', textArea('summaryText', item.content, 'rows="10"'))}
     </div>`, [
       { label: '保存修改', style: 'primary', onClick: async sheet => {
         const text = sheet.body.querySelector('[data-field="summaryText"]')?.value ?? '';
-        await ctx.api.storyEditSummary({ hash, content: text });
+        await ctx.api.storyEditSummary({ hash: item.hash, content: text });
         ctx.notify('摘要已保存');
         sheet.close();
         refresh();
       } },
-      { label: '复制', style: 'secondary', onClick: async () => { await copyText(ctx.win, item.content); ctx.notify('已复制'); } },
-      { label: '删除', style: 'danger', onClick: async sheet => {
-        if (!await ctx.confirm('删除这条摘要？', '删除后会从已保存记忆中移除，可在需要时重新补写。')) return;
-        await ctx.api.storyDeleteSummary({ hash });
-        ctx.notify('已删除摘要');
-        sheet.close();
-        refresh();
-      } },
+      { label: '取消', style: 'secondary', onClick: sheet => sheet.close() },
     ]);
+  }
+
+  function openFactPreview(card) {
+    const kinds = snap?.facts?.kinds || [];
+    const meta = kinds.find(k => k.id === card.kind);
+    const fieldOrder = meta?.fields || Object.keys(card.fields || {});
+    const locked = new Set(card.userFields || []);
+    const entries = fieldOrder
+      .map(key => [key, String(card.fields?.[key] || '').trim()])
+      .filter(([, val]) => val);
+
+    const previewHtml = `<div class="story-fact-view">
+      <div class="story-fact-tags">
+        <span class="story-pill accent">${esc(card.kindLabel)}</span>
+        ${card.pinned ? '<span class="story-pill solid">置顶常驻</span>' : ''}
+        ${card.injected ? '<span class="story-pill accent">本轮已注入</span>' : ''}
+        ${card.status === 'retired' ? '<span class="story-pill">已结束</span>' : ''}
+      </div>
+      ${card.aliases?.length || card.triggers?.length ? `<div class="story-scene-box">
+        ${card.aliases?.length ? `<div><strong>别名</strong>：${esc(card.aliases.join('、'))}</div>` : ''}
+        ${card.triggers?.length ? `<div><strong>触发词</strong>：${esc(card.triggers.join('、'))}</div>` : ''}
+      </div>` : ''}
+      ${entries.length ? `<div class="story-fact-fields">
+        ${entries.map(([key, val]) => `<div class="story-fact-block">
+          <div class="story-fact-block-label"><span>${esc(key)}</span>${locked.has(key) ? '<span class="story-field-lock">手动锁定</span>' : ''}</div>
+          <p>${esc(val)}</p>
+        </div>`).join('')}
+      </div>` : '<div class="story-scene-box"><div>这张卡片还没有填写具体内容，点右上角「⋯ → 编辑卡片」即可补充。</div></div>'}
+      ${card.evidenceFloors?.length ? `<div class="story-card-meta"><span>来源楼层：第 ${esc(card.evidenceFloors.slice(-8).join('、'))} 楼</span></div>` : ''}
+    </div>`;
+
+    openSheet(card.name, previewHtml, [], {
+      headerMoreLabel: '卡片操作',
+      headerMore: async previewDialog => {
+        const choice = await menu(ctx, `${card.name} · 操作`, [
+          { key: 'edit', icon: 'edit', label: '编辑卡片', note: '修改名称、别名、字段或合并重复卡' },
+          { key: 'pin', icon: 'tack', label: card.pinned ? '取消置顶' : '置顶常驻', note: card.pinned ? '恢复按剧情相关性自动带入' : '每轮对话都强制注入这张卡片' },
+          { key: 'history', icon: 'clock', label: '查看变化经过', note: '浏览这张卡片历次修改记录' },
+          { key: 'status', icon: 'check', label: card.status === 'retired' ? '恢复为活跃' : '标记为已结束', note: card.status === 'retired' ? '重新参与剧情注入' : '归档保留，不再优先占用注入预算' },
+          { key: 'delete', icon: 'trash', label: '删除卡片', note: '从事实卡片列表中移除', danger: true },
+        ], { over: true });
+        if (!choice) return;
+        if (choice === 'edit') {
+          previewDialog.close();
+          openFactEditor(card);
+        } else if (choice === 'pin') {
+          await ctx.api.storySaveFactCard({ id: card.id, pinned: !card.pinned });
+          ctx.notify(card.pinned ? '已取消置顶' : '已置顶常驻');
+          previewDialog.close();
+          refresh();
+        } else if (choice === 'history') {
+          openCardHistory(card);
+        } else if (choice === 'status') {
+          const nextStatus = card.status === 'retired' ? 'active' : 'retired';
+          await ctx.api.storySaveFactCard({ id: card.id, status: nextStatus });
+          ctx.notify(nextStatus === 'retired' ? '已标记为已结束' : '已恢复为活跃');
+          previewDialog.close();
+          refresh();
+        } else if (choice === 'delete') {
+          if (!await ctx.confirm(`删除「${card.name}」？`, '删除后可在「变化与撤回」中查看记录。')) return;
+          await ctx.api.storyDeleteFactCard(card.id);
+          ctx.notify('卡片已删除');
+          previewDialog.close();
+          refresh();
+        }
+      },
+    });
   }
 
   function openFactEditor(existingCard = null) {
@@ -691,16 +999,7 @@ export function storyApp(ctx) {
         sheet.close();
         refresh();
       } },
-      ...(existingCard ? [
-        { label: '经过', style: 'secondary', onClick: () => openCardHistory(existingCard) },
-        { label: '删除', style: 'danger', onClick: async sheet => {
-          if (!await ctx.confirm(`删除「${existingCard.name}」？`, '删除后可在「变化与撤回」中查看记录。')) return;
-          await ctx.api.storyDeleteFactCard(existingCard.id);
-          ctx.notify('卡片已删除');
-          sheet.close();
-          refresh();
-        } },
-      ] : [{ label: '取消', style: 'secondary', onClick: sheet => sheet.close() }]),
+      { label: '取消', style: 'secondary', onClick: sheet => sheet.close() },
     ]);
     d.body.addEventListener('change', e => {
       if (e.target.matches('[data-field="cardKind"]')) {
@@ -727,7 +1026,7 @@ export function storyApp(ctx) {
       ${(entry.changes || []).map(ch => `<p style="margin:0;font-size:12.5px;color:var(--ink2)">${esc(ch.summary || ch.field || ch.op || '')}</p>`).join('')}
     </div>`).join('')}</div>` : '<div class="story-scene-box"><div>这张卡片还没有历史变更记录。</div></div>', [
       { label: '关闭', style: 'secondary', onClick: sheet => sheet.close() },
-    ]);
+    ], { dialogOptions: { over: true } });
   }
 
   function openConflictsDialog() {
@@ -771,6 +1070,15 @@ export function storyApp(ctx) {
     ]);
   }
 
+  function modelComboField(kind, fieldKey, label, value, placeholder = '可直接输入，或点右侧箭头拉取') {
+    return field(label, `<div class="combo" data-model-combo="${kind}">
+      <input data-field="${esc(fieldKey)}" data-model-input="${kind}" aria-label="${esc(label)}" type="text" value="${esc(value || '')}" placeholder="${esc(placeholder)}" autocomplete="off" spellcheck="false">
+      <button type="button" class="combo-open" data-fetch-models="${kind}" aria-expanded="false" aria-label="拉取模型列表">${icon('down')}</button>
+    </div>
+    <p class="story-combo-hint" data-model-status="${kind}" hidden></p>
+    <div class="combo-menu" data-model-menu="${kind}" hidden></div>`);
+  }
+
   function openSettingsDialog() {
     const st = snap?.settings || {};
     const auto = st.automation || {};
@@ -778,8 +1086,86 @@ export function storyApp(ctx) {
     const fs = st.facts || {};
     const vec = st.vector || {};
     const prompts = st.generationPrompts || {};
+    const presetsMeta = snap?.presets || { list: [], selectedId: '' };
+    const fetchedModels = { llm: [], embedding: [], rerank: [] };
+
+    const presetOptions = (presetsMeta.list || []).map(p => [p.id, `${p.name}${p.builtIn ? '（内置）' : ''}`]);
+    const currentPresetId = presetsMeta.selectedId || presetOptions[0]?.[0] || '';
+
+    const collectSettingsPatch = sheet => {
+      const val = k => sheet.body.querySelector(`[data-field="${k}"]`)?.value;
+      const chk = k => !!sheet.body.querySelector(`[data-field="${k}"]`)?.checked;
+      const customKey = String(val('customKey') || '').trim();
+      const vecKey = String(val('vecCustomKey') || '').trim();
+      return {
+        scanRules: { includeTags: val('includeTags'), excludeTags: val('excludeTags') },
+        turnSummary: { enabled: chk('turnEnabled') },
+        inlineGeneration: { summaryEnabled: chk('inlineSummary') },
+        automation: {
+          autoSummary: chk('autoSummary'),
+          autoCommit: chk('autoCommit'),
+          floorInterval: Math.max(2, Number(val('floorInterval') || 10)),
+          apiProvider: val('apiProvider') === 'custom' ? 'custom' : 'tavern',
+          customApi: {
+            baseUrl: String(val('customUrl') || '').trim(),
+            model: String(val('customModel') || '').trim(),
+            viaTavern: chk('customViaTavern'),
+            ...(customKey ? { apiKey: customKey } : {}),
+          },
+        },
+        injection: {
+          enabled: chk('injEnabled'),
+          depth: Math.max(0, Number(val('injDepth') || 1)),
+          role: Number(val('injRole') || 0),
+          template: val('injTemplate') || inj.template,
+        },
+        generationPrompts: {
+          summaryLength: val('summaryLength') || 'standard',
+          stage: val('promptStage') || prompts.stage,
+          epic: val('promptEpic') || prompts.epic,
+          facts: val('promptFacts') || prompts.facts,
+        },
+        facts: {
+          enabled: chk('factsEnabled'),
+          auto: chk('factsAuto'),
+          deepAuto: chk('factsDeepAuto'),
+          review: chk('factsReview'),
+          everySummaries: Math.max(1, Number(val('factsEvery') || 6)),
+          idleMinutes: Math.max(0, Number(val('factsIdle') || 0)),
+          injectReflection: chk('factsReflection'),
+        },
+        vector: {
+          embeddingProvider: val('vecProvider') || 'local',
+          queryMode: val('vecQueryMode') || 'off',
+          topK: Math.max(1, Number(val('vecTopK') || 4)),
+          maxInjectChars: Math.max(200, Number(val('vecMaxChars') || 1600)),
+          keywordTriggers: String(val('vecKeywords') || ''),
+          rerankEnabled: chk('vecRerank'),
+          customApi: {
+            baseUrl: String(val('vecCustomUrl') || '').trim(),
+            model: String(val('vecCustomModel') || '').trim(),
+            ...(vecKey ? { apiKey: vecKey } : {}),
+          },
+          rerankCustomApi: {
+            model: String(val('vecRerankModel') || '').trim(),
+          },
+        },
+      };
+    };
 
     const d = openSheet('模式与设置', `<div class="story-sheet-stack">
+      ${groupTitle('配置预设 · 全聊天通用')}
+      <div class="story-preset-box">
+        <p class="story-preset-note">在这里保存的设置或切换的预设，会自动作为<strong>全局通用配置</strong>同步给所有已启用的聊天（各聊天记录和事实卡片互不干扰）。</p>
+        ${presetOptions.length ? field('已保存预设', select('presetSelect', currentPresetId, presetOptions)) : ''}
+        <div class="story-preset-acts">
+          <button type="button" class="secondary" data-preset-act="apply">应用所选</button>
+          <button type="button" class="secondary" data-preset-act="save-new">存为新预设</button>
+          <button type="button" class="secondary" data-preset-act="update">更新当前</button>
+          <button type="button" class="secondary" data-preset-act="delete">删除</button>
+        </div>
+      </div>
+
       ${groupTitle('运行模式（点一下即可切换）')}
       <div class="story-mode-list">
         ${MODES.map(m => `<button type="button" class="story-mode-card" data-switch-mode="${m.id}" aria-pressed="${snap?.mode === m.id}">
@@ -791,27 +1177,27 @@ export function storyApp(ctx) {
         ${toggle('injEnabled', '启用剧情记忆注入', inj.enabled !== false)}
       </div>
 
-      <details class="story-details"><summary>扫描与摘要来源 ${icon('down')}</summary><div class="story-details-body">
+      <details class="story-details"><summary>扫描与摘要来源</summary><div class="story-details-body">
         ${field('读取标签（逗号分隔）', input('includeTags', st.scanRules?.includeTags || ''))}
         ${field('排除标签（逗号分隔）', input('excludeTags', st.scanRules?.excludeTags || ''))}
         ${toggle('turnEnabled', '启用每轮自动摘要', !!st.turnSummary?.enabled)}
         ${toggle('inlineSummary', '使用主模型随文输出摘要块', !!st.inlineGeneration?.summaryEnabled)}
       </div></details>
 
-      <details class="story-details"><summary>自动总结与篇幅 ${icon('down')}</summary><div class="story-details-body">
+      <details class="story-details"><summary>自动总结与篇幅</summary><div class="story-details-body">
         ${toggle('autoSummary', '达到阈值自动触发阶段总结', !!auto.autoSummary)}
         ${toggle('autoCommit', '自动保存总结（不进草稿箱）', !!auto.autoCommit)}
         ${field('阶段总结触发楼数', input('floorInterval', auto.floorInterval ?? 10, 'number', 'min="2" max="100"'))}
         ${field('阶段总结篇幅档位', select('summaryLength', prompts.summaryLength || 'standard', [['concise', '精简'], ['standard', '标准'], ['detailed', '详尽']]))}
       </div></details>
 
-      <details class="story-details"><summary>注入位置与精简 ${icon('down')}</summary><div class="story-details-body">
+      <details class="story-details"><summary>注入位置与精简</summary><div class="story-details-body">
         ${field('注入深度（0 为末尾）', input('injDepth', inj.depth ?? 1, 'number', 'min="0" max="999"'))}
         ${field('注入角色', select('injRole', inj.role ?? 0, [['0', 'System'], ['1', 'User'], ['2', 'Assistant']]))}
         ${field('注入模板（需保留 {{memory}}）', textArea('injTemplate', inj.template || '', 'rows="4"'))}
       </div></details>
 
-      <details class="story-details"><summary>剧情事实参数 ${icon('down')}</summary><div class="story-details-body">
+      <details class="story-details"><summary>剧情事实参数</summary><div class="story-details-body">
         ${toggle('factsEnabled', '启用剧情事实卡片', fs.enabled !== false)}
         ${toggle('factsAuto', '新摘要满 N 条自动整理', fs.auto !== false)}
         ${toggle('factsDeepAuto', '阶段总结后自动深度对账', fs.deepAuto !== false)}
@@ -822,7 +1208,7 @@ export function storyApp(ctx) {
         ${snap?.facts?.legacy?.available ? btn('import-legacy-facts', '导入旧版剧情状态/表格为卡片', 'secondary') : ''}
       </div></details>
 
-      <details class="story-details"><summary>向量检索与重排 ${icon('down')}</summary><div class="story-details-body">
+      <details class="story-details"><summary>向量检索与重排</summary><div class="story-details-body">
         ${field('向量嵌入后端', select('vecProvider', vec.embeddingProvider || 'local', [
           ['phone', `复用小手机向量模型${snap?.phoneEmbedReady ? '（已就绪）' : '（未配置则自动本地回退）'}`],
           ['local', '本地轻量检索（免配置）'],
@@ -833,21 +1219,21 @@ export function storyApp(ctx) {
         ${field('召回总字数上限', input('vecMaxChars', vec.maxInjectChars ?? 1600, 'number', 'min="200" max="12000"'))}
         ${field('自定义触发词', input('vecKeywords', vec.keywordTriggers || '', 'text', 'placeholder="逗号分隔"'))}
         ${field('独立嵌入接口地址（选自定义时填写）', input('vecCustomUrl', vec.customApi?.baseUrl || '', 'url', 'placeholder="https://.../v1"'))}
-        ${field('独立嵌入模型名', input('vecCustomModel', vec.customApi?.model || ''))}
         ${field('独立嵌入密钥（留空保持不变）', input('vecCustomKey', '', 'password', `placeholder="${vec.customApi?.hasKey ? '已保存，留空不变' : '可选'}"`))}
+        ${modelComboField('embedding', 'vecCustomModel', '独立嵌入模型名', vec.customApi?.model || '')}
         ${toggle('vecRerank', '启用 /v1/rerank 精排', !!vec.rerankEnabled)}
-        ${field('精排模型名', input('vecRerankModel', vec.rerankCustomApi?.model || ''))}
+        ${modelComboField('rerank', 'vecRerankModel', '精排模型名', vec.rerankCustomApi?.model || '')}
       </div></details>
 
-      <details class="story-details"><summary>提示词与独立模型覆盖 ${icon('down')}</summary><div class="story-details-body">
+      <details class="story-details"><summary>提示词与独立模型覆盖</summary><div class="story-details-body">
         ${field('总结与整理所用模型', select('apiProvider', auto.apiProvider || 'tavern', [
           ['tavern', '复用小手机「引擎 → 文字模型」（推荐）'],
           ['custom', '为剧情单独指定 OpenAI 兼容接口'],
         ]))}
         ${field('独立接口地址', input('customUrl', auto.customApi?.baseUrl || '', 'url', 'placeholder="https://.../v1"'))}
-        ${field('独立模型名', input('customModel', auto.customApi?.model || ''))}
         ${field('独立接口密钥（留空不变）', input('customKey', '', 'password', `placeholder="${auto.customApi?.hasKey ? '已保存，留空不变' : '可选'}"`))}
         ${toggle('customViaTavern', '独立接口经酒馆后端转发', !!auto.customApi?.viaTavern)}
+        ${modelComboField('llm', 'customModel', '独立模型名', auto.customApi?.model || '')}
         ${field('阶段总结提示词', textArea('promptStage', prompts.stage || '', 'rows="4"'))}
         ${field('多次总结提示词', textArea('promptEpic', prompts.epic || '', 'rows="4"'))}
         ${field('剧情事实提示词', textArea('promptFacts', prompts.facts || '', 'rows="4"'))}
@@ -859,77 +1245,129 @@ export function storyApp(ctx) {
       </div>
       <button type="button" class="danger" data-cfg="disable">在当前聊天停用「剧情」</button>
     </div>`, [
-      { label: '保存设置', style: 'primary', onClick: async sheet => {
-        const val = k => sheet.body.querySelector(`[data-field="${k}"]`)?.value;
-        const chk = k => !!sheet.body.querySelector(`[data-field="${k}"]`)?.checked;
-        const customKey = String(val('customKey') || '').trim();
-        const vecKey = String(val('vecCustomKey') || '').trim();
-        await ctx.api.storySaveSettings({
-          scanRules: { includeTags: val('includeTags'), excludeTags: val('excludeTags') },
-          turnSummary: { enabled: chk('turnEnabled') },
-          inlineGeneration: { summaryEnabled: chk('inlineSummary') },
-          automation: {
-            autoSummary: chk('autoSummary'),
-            autoCommit: chk('autoCommit'),
-            floorInterval: Math.max(2, Number(val('floorInterval') || 10)),
-            apiProvider: val('apiProvider') === 'custom' ? 'custom' : 'tavern',
-            customApi: {
-              baseUrl: String(val('customUrl') || '').trim(),
-              model: String(val('customModel') || '').trim(),
-              viaTavern: chk('customViaTavern'),
-              ...(customKey ? { apiKey: customKey } : {}),
-            },
-          },
-          injection: {
-            enabled: chk('injEnabled'),
-            depth: Math.max(0, Number(val('injDepth') || 1)),
-            role: Number(val('injRole') || 0),
-            template: val('injTemplate') || inj.template,
-          },
-          generationPrompts: {
-            summaryLength: val('summaryLength') || 'standard',
-            stage: val('promptStage') || prompts.stage,
-            epic: val('promptEpic') || prompts.epic,
-            facts: val('promptFacts') || prompts.facts,
-          },
-          facts: {
-            enabled: chk('factsEnabled'),
-            auto: chk('factsAuto'),
-            deepAuto: chk('factsDeepAuto'),
-            review: chk('factsReview'),
-            everySummaries: Math.max(1, Number(val('factsEvery') || 6)),
-            idleMinutes: Math.max(0, Number(val('factsIdle') || 0)),
-            injectReflection: chk('factsReflection'),
-          },
-          vector: {
-            embeddingProvider: val('vecProvider') || 'local',
-            queryMode: val('vecQueryMode') || 'off',
-            topK: Math.max(1, Number(val('vecTopK') || 4)),
-            maxInjectChars: Math.max(200, Number(val('vecMaxChars') || 1600)),
-            keywordTriggers: String(val('vecKeywords') || ''),
-            rerankEnabled: chk('vecRerank'),
-            customApi: {
-              baseUrl: String(val('vecCustomUrl') || '').trim(),
-              model: String(val('vecCustomModel') || '').trim(),
-              ...(vecKey ? { apiKey: vecKey } : {}),
-            },
-            rerankCustomApi: {
-              model: String(val('vecRerankModel') || '').trim(),
-            },
-          },
-        });
-        ctx.notify('剧情设置已保存');
+      { label: '保存为全局设置', style: 'primary', onClick: async sheet => {
+        await ctx.api.storySaveSettings(collectSettingsPatch(sheet));
+        ctx.notify('全局剧情设置已保存');
         sheet.close();
         refresh();
       } },
       { label: '关闭', style: 'secondary', onClick: sheet => sheet.close() },
     ]);
 
+    const renderModelMenu = (kind, filter = '') => {
+      const menuEl = d.body.querySelector(`[data-model-menu="${kind}"]`);
+      const inputEl = d.body.querySelector(`[data-model-input="${kind}"]`);
+      if (!menuEl || !inputEl) return;
+      const current = String(inputEl.value || '').trim();
+      const q = String(filter || '').trim().toLowerCase();
+      const list = (fetchedModels[kind] || []).filter(id => !q || id.toLowerCase().includes(q));
+      if (!list.length) {
+        menuEl.innerHTML = `<span class="story-combo-hint">${fetchedModels[kind]?.length ? '没有匹配的模型，可直接手输' : '暂无候选模型'}</span>`;
+        return;
+      }
+      menuEl.innerHTML = list.slice(0, 80).map(id => `<button type="button" class="combo-chip" data-pick-model="${kind}" data-model-id="${esc(id)}" aria-pressed="${current === id}">${esc(id)}</button>`).join('');
+    };
+
+    d.body.addEventListener('input', e => {
+      const modelInput = e.target.closest('[data-model-input]');
+      if (!modelInput) return;
+      const kind = modelInput.dataset.modelInput;
+      const menuEl = d.body.querySelector(`[data-model-menu="${kind}"]`);
+      if (menuEl && !menuEl.hidden && fetchedModels[kind]?.length) {
+        renderModelMenu(kind, modelInput.value);
+      }
+    });
+
     d.body.addEventListener('click', async e => {
+      const fetchBtn = e.target.closest('[data-fetch-models]');
+      if (fetchBtn) {
+        const kind = fetchBtn.dataset.fetchModels;
+        const menuEl = d.body.querySelector(`[data-model-menu="${kind}"]`);
+        const statusEl = d.body.querySelector(`[data-model-status="${kind}"]`);
+        const isOpen = fetchBtn.getAttribute('aria-expanded') === 'true';
+        if (isOpen && fetchedModels[kind]?.length) {
+          fetchBtn.setAttribute('aria-expanded', 'false');
+          if (menuEl) menuEl.hidden = true;
+          return;
+        }
+        const read = k => String(d.body.querySelector(`[data-field="${k}"]`)?.value || '').trim();
+        const baseUrl = kind === 'llm' ? read('customUrl') : read('vecCustomUrl');
+        const apiKey = kind === 'llm' ? read('customKey') : read('vecCustomKey');
+        const viaTavern = kind === 'llm' && !!d.body.querySelector('[data-field="customViaTavern"]')?.checked;
+        fetchBtn.classList.add('story-combo-loading');
+        fetchBtn.disabled = true;
+        if (statusEl) { statusEl.textContent = '正在拉取模型列表…'; statusEl.hidden = false; }
+        try {
+          const result = await ctx.api.storyFetchModels({ kind, baseUrl, apiKey, viaTavern });
+          fetchedModels[kind] = result?.recommended?.length ? result.recommended : (result?.models || []);
+          fetchBtn.setAttribute('aria-expanded', 'true');
+          if (menuEl) {
+            renderModelMenu(kind, '');
+            menuEl.hidden = false;
+          }
+          if (statusEl) { statusEl.textContent = result?.notice || `已拉取 ${fetchedModels[kind].length} 个模型，点击选择`; statusEl.hidden = false; }
+        } catch (error) {
+          if (statusEl) { statusEl.textContent = error?.message || '拉取模型失败'; statusEl.hidden = false; }
+          ctx.notify(error?.message || '拉取模型失败', { error: true });
+        } finally {
+          fetchBtn.classList.remove('story-combo-loading');
+          fetchBtn.disabled = false;
+        }
+        return;
+      }
+
+      const pickModelBtn = e.target.closest('[data-pick-model]');
+      if (pickModelBtn) {
+        const kind = pickModelBtn.dataset.pickModel;
+        const modelId = pickModelBtn.dataset.modelId;
+        const inputEl = d.body.querySelector(`[data-model-input="${kind}"]`);
+        const menuEl = d.body.querySelector(`[data-model-menu="${kind}"]`);
+        const openBtn = d.body.querySelector(`[data-fetch-models="${kind}"]`);
+        if (inputEl) inputEl.value = modelId;
+        if (menuEl) menuEl.hidden = true;
+        if (openBtn) openBtn.setAttribute('aria-expanded', 'false');
+        return;
+      }
+
+      const presetAct = e.target.closest('[data-preset-act]')?.dataset.presetAct;
+      if (presetAct) {
+        const selectedId = d.body.querySelector('[data-field="presetSelect"]')?.value || '';
+        try {
+          if (presetAct === 'apply') {
+            if (!selectedId) throw new Error('请先选择一套预设');
+            await ctx.api.storyApplyPreset({ id: selectedId, asGlobal: true });
+            ctx.notify('已切换配置预设并同步为全聊天通用');
+            d.close();
+            refresh();
+          } else if (presetAct === 'save-new') {
+            openSavePresetDialog(async () => {
+              await ctx.api.storySaveSettings(collectSettingsPatch(d));
+            }, () => { d.close(); });
+          } else if (presetAct === 'update') {
+            if (!selectedId) throw new Error('请先选择要更新的自定义预设');
+            await ctx.api.storySaveSettings(collectSettingsPatch(d));
+            await ctx.api.storySavePreset({ id: selectedId, asGlobal: true });
+            ctx.notify('已更新当前预设并同步为全局配置');
+            d.close();
+            refresh();
+          } else if (presetAct === 'delete') {
+            if (!selectedId) throw new Error('请先选择要删除的预设');
+            if (!await ctx.confirm('删除这套配置预设？', '只删除预设条目，不会影响已生成的剧情记忆。')) return;
+            await ctx.api.storyDeletePreset(selectedId);
+            ctx.notify('预设已删除');
+            d.close();
+            refresh();
+          }
+        } catch (error) {
+          ctx.notify(error?.message || String(error), { error: true });
+        }
+        return;
+      }
+
       const modeBtn = e.target.closest('[data-switch-mode]');
       if (modeBtn) {
         await ctx.api.storyApplyMode(modeBtn.dataset.switchMode);
-        ctx.notify(`已切换为「${MODE_LABELS[modeBtn.dataset.switchMode]}」`);
+        ctx.notify(`已切换为「${MODE_LABELS[modeBtn.dataset.switchMode]}」（全聊天通用）`);
         d.close();
         refresh();
         return;
@@ -958,6 +1396,26 @@ export function storyApp(ctx) {
     });
   }
 
+  function openSavePresetDialog(beforeSave, onSaved) {
+    openSheet('存为新配置预设', `<div class="story-sheet-stack">
+      ${field('预设名称', input('newPresetName', '', 'text', 'placeholder="例如：长篇古风全自动"'))}
+      ${toggle('newPresetGlobal', '同时设为全聊天通用的全局配置', true)}
+    </div>`, [
+      { label: '保存预设', style: 'primary', onClick: async sheet => {
+        const name = String(sheet.body.querySelector('[data-field="newPresetName"]')?.value || '').trim();
+        const asGlobal = !!sheet.body.querySelector('[data-field="newPresetGlobal"]')?.checked;
+        if (!name) { ctx.notify('请填写预设名称', { error: true }); return; }
+        if (typeof beforeSave === 'function') await beforeSave();
+        await ctx.api.storySavePreset({ name, asGlobal });
+        ctx.notify(`已保存预设「${name}」`);
+        sheet.close();
+        onSaved?.();
+        refresh();
+      } },
+      { label: '取消', style: 'secondary', onClick: sheet => sheet.close() },
+    ], { dialogOptions: { over: true } });
+  }
+
   function openImportConfigDialog() {
     openSheet('导入配置 JSON', `<div class="story-sheet-stack">
       ${field('粘贴之前导出的配置 JSON', textArea('importJson', '', 'rows="8" placeholder="{ ... }"'))}
@@ -965,12 +1423,12 @@ export function storyApp(ctx) {
       { label: '导入并生效', style: 'primary', onClick: async sheet => {
         const text = sheet.body.querySelector('[data-field="importJson"]')?.value || '';
         await ctx.api.storyImportConfig(text);
-        ctx.notify('配置已导入');
+        ctx.notify('配置已导入并同步为全局配置');
         sheet.close();
         refresh();
       } },
       { label: '取消', style: 'secondary', onClick: sheet => sheet.close() },
-    ]);
+    ], { dialogOptions: { over: true } });
   }
 
   // ---- View Event Bindings ----
@@ -978,6 +1436,14 @@ export function storyApp(ctx) {
   view.on('click', '[data-action="pick-mode"]', el => {
     pickedMode = el.dataset.value || 'auto';
     render();
+  });
+
+  view.on('click', '[data-action="activate-global"]', async el => {
+    await view.busy(el, async () => {
+      await ctx.api.storyActivate('global');
+      ctx.notify('已按全局通用配置开启「剧情」');
+      refresh();
+    });
   });
 
   view.on('click', '[data-action="activate"]', async el => {
@@ -995,7 +1461,7 @@ export function storyApp(ctx) {
 
   view.on('click', '[data-action="more"]', async () => {
     const choice = await menu(ctx, '剧情 · 更多', [
-      { key: 'settings', icon: 'sliders', label: '模式与设置', note: '切换 3 种模式或展开高级参数' },
+      { key: 'settings', icon: 'sliders', label: '模式与设置', note: '配置预设、模型拉取与全聊天通用设置' },
       { key: 'inspector', icon: 'eye', label: '查看上一轮提示词', note: '核对发给模型的记忆注入' },
       { key: 'archive', icon: 'layers', label: '发送精简与楼层收纳', note: '省 token 与隐藏已总结楼层' },
       { key: 'disable', icon: 'stop', label: '在当前聊天停用', note: '保留数据但停止注入与后台任务', danger: true },
@@ -1019,21 +1485,8 @@ export function storyApp(ctx) {
     });
   });
 
-  view.on('click', '[data-action="gen-stage"]', async el => {
-    await view.busy(el, async () => {
-      await ctx.api.storyGenerate({ kind: 'stage' });
-      ctx.notify('阶段总结任务已触发');
-      refresh();
-    });
-  });
-
-  view.on('click', '[data-action="gen-epic"]', async el => {
-    await view.busy(el, async () => {
-      await ctx.api.storyGenerate({ kind: 'epic' });
-      ctx.notify('多次总结任务已触发');
-      refresh();
-    });
-  });
+  view.on('click', '[data-action="gen-stage"]', () => openGenerationDialog('stage'));
+  view.on('click', '[data-action="gen-epic"]', () => openGenerationDialog('epic'));
 
   view.on('click', '[data-action="open-backfill"]', () => openBackfillDialog());
   view.on('click', '[data-action="open-drafts"]', () => openDraftsDialog());
@@ -1041,7 +1494,6 @@ export function storyApp(ctx) {
   view.on('click', '[data-action="open-archive"]', () => openArchiveDialog());
   view.on('click', '[data-action="open-inspector"]', () => openPromptInspector());
   view.on('click', '[data-action="open-settings"]', () => openSettingsDialog());
-  view.on('click', '[data-action="open-engines"]', () => ctx.open?.('engines'));
   view.on('click', '[data-action="preview-section"]', el => openSectionPreview(el.dataset.key));
 
   view.on('click', '[data-action="apply-all-drafts"]', async el => {
@@ -1071,7 +1523,7 @@ export function storyApp(ctx) {
   view.on('click', '[data-action="new-fact"]', () => openFactEditor(null));
   view.on('click', '[data-action="open-fact"]', el => {
     const card = (snap?.facts?.cards || []).find(c => c.id === el.dataset.id);
-    if (card) openFactEditor(card);
+    if (card) openFactPreview(card);
   });
   view.on('click', '[data-action="open-facts-history"]', () => openFactsHistoryDialog());
   view.on('click', '[data-action="consolidate-facts"]', async el => {

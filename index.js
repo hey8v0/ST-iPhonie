@@ -45,7 +45,7 @@ import { createBedtimeHost } from './host-bedtime.js';
 let bedtimeHost = null, stopChatClock = null;
 import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
-const RUNTIME_VERSION='1.0.33';
+const RUNTIME_VERSION='1.0.34';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -601,8 +601,13 @@ function connect(source){
   storyApplyMode:mode=>{check();return storyHost.applyMode(mode);},
   storyDisable:()=>{check();return storyHost.disableForChat();},
   storySaveSettings:patch=>{check();return storyHost.saveSettings(patch||{});},
+  storySavePreset:options=>{check();return storyHost.savePreset(options||{});},
+  storyApplyPreset:options=>{check();return storyHost.applyPreset(options||{});},
+  storyDeletePreset:id=>{check();return storyHost.deletePreset(String(id||''));},
   storyScan:()=>{check();return storyHost.scanNow();},
+  storyPreviewGeneration:options=>{check();return storyHost.previewGeneration(options||{});},
   storyGenerate:options=>{check();return storyHost.generateSummary(options||{});},
+  storyFetchModels:options=>{check();return storyHost.fetchModels(options||{});},
   storyBackfill:options=>{check();return storyHost.backfill(options||{});},
   storyReviewDraft:options=>{check();return storyHost.reviewDraft(options||{});},
   storyQueueAction:options=>{check();return storyHost.queueAction(options||{});},
@@ -690,7 +695,7 @@ async function enableInternal(){if(active || window.frameElement?.hasAttribute('
  hooked=true;}
  const subscribe=(name,fn)=>{if(!name)return;ctx.eventSource.on(name,fn);listeners.push([ctx.eventSource,name,fn]);};subscribe(ctx.eventTypes.GENERATION_STARTED,startStoryGeneration);subscribe(ctx.eventTypes.GENERATION_ENDED,()=>finishStoryGeneration());subscribe(ctx.eventTypes.GENERATION_STOPPED,()=>finishStoryGeneration(true));for(const event of ['MESSAGE_RECEIVED','CHARACTER_MESSAGE_RENDERED'])subscribe(ctx.eventTypes[event],pendingSpace);subscribe(ctx.eventTypes.GENERATION_AFTER_COMMANDS,async(type,options,dryRun)=>{await Promise.allSettled([memoryHost?.storyReady(),wardrobeHost?.storySettings()]);inject(type,options,dryRun);});
  // Each new story reply counts toward automatic 朋友圈 posts (off unless the user turns it on).
- subscribe(ctx.eventTypes.MESSAGE_RECEIVED,id=>{if(!vnHost?.showing)soundHost?.received(id??(context()?.chat||[]).length-1);tagSpeakers((context()?.chat||[]).slice(-1));if(settings.general.voiceMode!=='manual')prepareReply(id??(context()?.chat||[]).length-1,voiceAhead((context()?.chat||[]).slice(-1)));receiveStoryReply(id??(context()?.chat||[]).length-1);callHost?.storyReplied();wardrobeHost?.storyReplied(id??(context()?.chat||[]).length-1).catch(()=>{});storyHost?.messageReceived().catch(()=>{});});subscribe(ctx.eventTypes.MESSAGE_SENT,()=>{storyHost?.messageSent().catch(()=>{});});subscribe(ctx.eventTypes.CHAT_CHANGED,()=>{spaceChanged();storyHost?.chatChanged();});if(ctx.eventTypes.CHAT_LOADED)subscribe(ctx.eventTypes.CHAT_LOADED,()=>storyHost?.chatLoaded());spaceChanged();subscribe(ctx.eventTypes.CHAT_CHANGED,()=>soundHost?.chatChanged());soundHost.chatChanged();for(const event of ['MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],(...args)=>{if(event!=='MESSAGE_UPDATED')soundHost?.messageChanged(event==='MESSAGE_DELETED'?undefined:args[0]);storyHost?.messageChanged(event,args);});subscribe(ctx.eventTypes.GENERATION_STOPPED,()=>storyHost?.generationStopped());
+ subscribe(ctx.eventTypes.MESSAGE_RECEIVED,id=>{if(!vnHost?.showing)soundHost?.received(id??(context()?.chat||[]).length-1);tagSpeakers((context()?.chat||[]).slice(-1));if(settings.general.voiceMode!=='manual')prepareReply(id??(context()?.chat||[]).length-1,voiceAhead((context()?.chat||[]).slice(-1)));receiveStoryReply(id??(context()?.chat||[]).length-1);callHost?.storyReplied();wardrobeHost?.storyReplied(id??(context()?.chat||[]).length-1).catch(()=>{});storyHost?.messageReceived().catch(()=>{});});subscribe(ctx.eventTypes.MESSAGE_SENT,()=>{storyHost?.messageSent().catch(()=>{});});subscribe(ctx.eventTypes.CHAT_CHANGED,()=>{spaceChanged();storyHost?.chatChanged();});if(ctx.eventTypes.CHAT_LOADED)subscribe(ctx.eventTypes.CHAT_LOADED,()=>storyHost?.chatLoaded());spaceChanged();subscribe(ctx.eventTypes.CHAT_CHANGED,()=>soundHost?.chatChanged());soundHost.chatChanged();for(const event of ['MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],(...args)=>{if(event!=='MESSAGE_UPDATED')soundHost?.messageChanged(event==='MESSAGE_DELETED'?undefined:args[0]);storyHost?.messageChanged(event,args);});subscribe(ctx.eventTypes.GENERATION_STOPPED,()=>storyHost?.generationStopped());for(const event of ['CHAT_COMPLETION_PROMPT_READY','GENERATE_AFTER_COMBINE_PROMPTS'])if(ctx.eventTypes[event])subscribe(ctx.eventTypes[event],payload=>{if(payload&&!payload.dryRun)storyHost?.recordLastPrompt(payload);});
  // A message changed: what plays from a reply whose lines changed stops (the player's own check would at the next line);
  // an edit that left them (another plugin writing into the reply) and what plays from elsewhere (a call, a favourite) go on.
  for(const event of ['CHAT_CHANGED','MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],()=>{storyTools?.close();if(event==='CHAT_CHANGED'||player.phase!=='idle'&&!player.valid?.())player.stop('消息已变化');if(preparing&&(event==='CHAT_CHANGED'||(preparing.snap?!unchanged(preparing.snap):event!=='MESSAGE_EDITED')))preparing.abort();scheduleRender();});for(const event of ['CHARACTER_MESSAGE_RENDERED','MESSAGE_RECEIVED'])subscribe(ctx.eventTypes[event],scheduleRender);subscribe(ctx.eventTypes.CHAT_CHANGED,()=>vnHost?.close());for(const event of ['GENERATION_STOPPED','GENERATION_ENDED'])subscribe(ctx.eventTypes[event],()=>vnHost?.ended());subscribe(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED,id=>{const staged=!!vnHost?.showing;vnHost?.rendered(id);if(!staged){soundHost?.rendered(id);musicHost?.rendered(id);}processReceivedStoryReply(Number(id));});

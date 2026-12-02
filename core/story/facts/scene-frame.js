@@ -22,7 +22,7 @@ function splitNames(raw) {
         .trim();
     if (!cleaned || unknownValue.test(cleaned)) return [];
     return [...new Set(cleaned
-        .split(/[、,，/／·&\s]+/)
+        .split(/[、,，/／&\s]+/)
         .map(item => item.replace(/^[【\[（(「『]+|[】\]）)」』]+$/g, '').replace(/（[^）]*）|\([^)]*\)/g, '').trim())
         .filter(item => item.length >= 1 && item.length <= 24 && !unknownValue.test(item)))];
 }
@@ -214,9 +214,15 @@ export function deriveSceneFrame({ chat = [], summaries = [], facts = null, user
         addPresent(card.name);
     }
     // Also keep raw names from structured summary headers even before their person card is consolidated!
+    const norm = value => String(value || '').trim().toLowerCase().replace(/[\s·・•\-_.]/g, '');
     for (const rawName of stickyPeople) {
         const matchedCard = personCards.find(card => cardMatchesName(card, rawName));
         if (matchedCard) continue;
+        const rn = norm(rawName);
+        if (rn && presentNames.some(existing => {
+            const en = norm(existing);
+            return en === rn || (rn.length >= 2 && (en.includes(rn) || rn.includes(en)));
+        })) continue;
         const leftRe = rawName.length >= 2 ? new RegExp(`${escapeRegExp(rawName)}${departureVerb}`) : null;
         if (leftRe && leftRe.test(postSnapProse || latestProse)) continue;
         addPresent(rawName);
