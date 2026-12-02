@@ -103,6 +103,11 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   let wallURL = '';
   const stopDiagnostics = installDiagnostics(win, (...args) => api.reportDiagnostic?.(...args));
   signal.addEventListener('abort', stopDiagnostics, {once: true});
+  win.addEventListener('scroll', () => {
+    if (win.scrollX || win.scrollY) win.scrollTo?.(0, 0);
+    if (doc.documentElement.scrollTop) doc.documentElement.scrollTop = 0;
+    if (doc.documentElement.scrollLeft) doc.documentElement.scrollLeft = 0;
+  }, {signal});
   let today = null;
   const media = win.matchMedia('(prefers-color-scheme: dark)'), motion = win.matchMedia('(prefers-reduced-motion: reduce)');
   let panelVisible = true, active = null, locked = false, sheet = null, disposed = false, wanted = null;
@@ -723,7 +728,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     today?.setList(phone.widgets);
     applyThemeMode();
     const dark = isDark();
-    const activeWall = (dark && phone.wallpaperNight) ? phone.wallpaperNight : phone.wallpaper;
+    const activeWall = (dark && phone.wallpaperNight) || phone.wallpaper || {kind: 'builtin', key: 'sky'};
     const key = JSON.stringify([phone.wallpaper, phone.wallpaperNight || null, phone.icons, phone.iconStyle, phone.monoHue, phone.skin, phone.skin === 'custom' || activeWall.key === 'custom' ? phone.customTheme : null, dark, phone.look?.at]);
     const ticket = ++appearanceEpoch;
     if (key === appearanceKey) return;

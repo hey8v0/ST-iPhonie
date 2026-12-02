@@ -3,13 +3,12 @@
 /* ---------- Phone dialog ---------- */
 #sttts-panel{padding:0;border:0;border-radius:0;width:min(470px,98vw);height:min(940px,98dvh);max-width:100vw;max-height:100dvh;background:transparent;box-shadow:none;overflow:hidden}
 #sttts-panel:not([open]){display:none}
-/* Full screen the phone opens as a plain dialog (index.js openPanel), above the whole tavern page as a modal one was. */
-#sttts-panel:not(.floating){position:fixed;inset:auto;margin:0;box-sizing:border-box;min-width:0;min-height:0;max-width:none;max-height:none;transform:none;translate:none;rotate:none;scale:none;z-index:2147482000;background:#eef3fb}
-/* Lock outer tavern scroll and paint a full-bleed opaque backing while the full-screen mobile phone is open,
-   so soft-keyboard viewport animations never scroll the tavern underneath or flash the tavern page behind the phone. */
-html.sttts-phone-fullscreen,html.sttts-phone-fullscreen body{overflow:hidden!important;overscroll-behavior:none!important}
-html.sttts-phone-fullscreen::before{content:"";position:fixed;inset:-120px;z-index:2147481999;background:#eef3fb;pointer-events:auto;touch-action:none}
-@media (prefers-color-scheme:dark){#sttts-panel:not(.floating),html.sttts-phone-fullscreen::before{background:#0c1222}}
+/* Full screen the phone opens as a plain dialog (index.js openPanel), above the whole tavern page as a modal one was.
+   Its own 100vmax outer shadow paints the anti-peek backing in the same layer behind the iframe without touching html/body
+   stacking contexts or clipping fixed positioning when the soft keyboard animates. */
+#sttts-panel:not(.floating){position:fixed;inset:auto;margin:0;box-sizing:border-box;min-width:0;min-height:0;max-width:none;max-height:none;transform:none;translate:none;rotate:none;scale:none;z-index:2147482000;background:#eef3fb;box-shadow:0 0 0 100vmax #eef3fb;overscroll-behavior:none}
+@media (prefers-color-scheme:dark){#sttts-panel:not(.floating):not([data-theme="light"]){background:#0c1222;box-shadow:0 0 0 100vmax #0c1222}}
+#sttts-panel[data-theme="dark"]:not(.floating){background:#0c1222;box-shadow:0 0 0 100vmax #0c1222}
 #sttts-panel::backdrop{background:#0d103088;-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
 /* On a computer: a floating phone beside the story (index.js placePanel) */
 #sttts-panel.floating{position:fixed;inset:auto;margin:0;z-index:9000;max-width:none;max-height:none;filter:drop-shadow(0 22px 34px rgba(0,0,0,.38))}

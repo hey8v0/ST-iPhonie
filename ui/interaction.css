@@ -1,3 +1,6 @@
+/* Keep the phone iframe's root viewport locked so mobile soft-keyboard focus never scrolls html inside the frame. */
+html { overflow:hidden; overscroll-behavior:none }
+
 /* The symbol is decorative. Only the label takes the remaining space. */
 .field.catalog-input { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:8px }
 .field.catalog-input input { width:100%; min-width:0; margin:0 }
