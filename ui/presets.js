@@ -331,7 +331,7 @@ export function presetsApp(ctx) {
       ${draw ? `<div class="field"><span>用在哪个引擎${help('勾了哪个，用那个引擎画图时才把这条规则发给模型。都勾或都不勾就是三个都用。在绘图 App 顶上选用哪个画。')}</span><div class="use-row">${ENGINE_USES.map(([u, l]) => `<label class="use-chip"><input type="checkbox" data-engine-use="${u}" ${!e.engines?.length || e.engines.includes(u) ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></div>` : ''}
       ${chat ? `<div class="field"><span>用在${help('私聊、群聊、朋友圈、电话、论坛、查手机都是各自单独的一次请求。勾了哪几个，这条规则就在那几次请求里各出现一次。勾「正文」的话，写正文时也带上。')}</span><div class="use-row">${USES.map(([u, l]) => `<label class="use-chip"><input type="checkbox" data-use="${u}" ${(e.use || []).includes(u) ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div></div>` : ''}
       ${field(draw || chat ? '规则' : '提示词', textArea('text', e.text, 'class="code" rows="10"'), ruleHelp(e, draw, chat))}
-      ${!draw && !chat ? toggle('customInjection', '单独设置插入位置', !!e.injection) + (e.injection ? injection(e.injection, i) : '') : ''}
+      ${toggle('customInjection', '单独设置插入位置', !!e.injection) + (e.injection ? injection(e.injection, i) : '')}
       <div class="entry-tools">${btn('entry-up', icon('up') + '上移', 'text-button', i === 0 ? 'disabled' : '')}${btn('entry-down', icon('down') + '下移', 'text-button', i === current.entries.length - 1 ? 'disabled' : '')}${!draw && !chat && RULE_DEFAULTS[e.id] ? btn('entry-default', icon('refresh') + '恢复这一条', 'text-button') : ''}${btn('delete-entry', icon('trash') + '删除', 'text-button danger-text')}</div></div>`);
     let next = null;
     d.onClose(() => { render(); if (next !== null) openEntry(next); });

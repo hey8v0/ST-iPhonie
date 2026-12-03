@@ -153,7 +153,7 @@ export function normalizeChatPreset(p = {}) {
     injection: {...DEFAULT_INJECTION, ...p.injection, depth: count(p.injection?.depth, 0, 10000, DEFAULT_INJECTION.depth)},
     // 记忆: older chat written up in layers and searched (core/memory.js).
     memory: normalizeMemory(p.memory),
-    entries: entries.map(e => ({id: String(e.id || crypto.randomUUID()), title: text(e.title, 80), enabled: e.enabled !== false, text: text(e.text, 20000), use: ruleUse(e)}))
+    entries: entries.map(e => ({id: String(e.id || crypto.randomUUID()), title: text(e.title, 80), enabled: e.enabled !== false, text: text(e.text, 20000), use: ruleUse(e), ...(e.injection ? {injection: {...DEFAULT_INJECTION, ...e.injection, depth: count(e.injection?.depth, 0, 10000, DEFAULT_INJECTION.depth)}} : {})}))
   };
 }
 
@@ -464,8 +464,9 @@ export function phoneSection(reply, shortTags = false) {
 
 export function validateChatPreset(p) {
   if (!p?.name?.trim()) throw Error('请填写聊天预设名称');
-  const i = p.injection;
-  if (!['in_chat', 'in_prompt', 'before_prompt'].includes(i?.position) || !['system', 'user', 'assistant'].includes(i?.role)) throw Error('插入位置或身份无效');
+  for (const i of [p.injection, ...p.entries.map(e => e.injection).filter(Boolean)]) {
+    if (!['in_chat', 'in_prompt', 'before_prompt'].includes(i?.position) || !['system', 'user', 'assistant'].includes(i?.role)) throw Error('插入位置或身份无效');
+  }
   if (!p.entries.some(e => e.enabled && e.text.trim() && (e.use.includes('dm') || e.use.includes('group')))) throw Error('至少启用一条用在私聊或群聊的规则');
   if (!p.bring.includes('{{聊天记录}}')) throw Error('带进剧情的模板需要包含 {{聊天记录}}');
   return p;

@@ -856,9 +856,14 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     const s = settings(), friends = friendsPlan();
     if (!s.chat.proactive?.on || phoneAfter() || !phoneTurn()) return friends;
     refreshCuts();
-    let text = storyTextRule(activeChatPreset(s.chat), {shortTags:s.general?.shortTags, user: userName(), names: backend.contacts().map(c => c.name), groups: groupNames(), images: !!backend.drawReady?.(), ...lifeRules()}), limits = groupLimits();
+    const preset = activeChatPreset(s.chat);
+    let text = storyTextRule(preset, {shortTags:s.general?.shortTags, user: userName(), names: backend.contacts().map(c => c.name), groups: groupNames(), images: !!backend.drawReady?.(), ...lifeRules()}), limits = groupLimits();
     if (text && limits) text += '\n' + limits;
-    return [...(text ? [{key: 'sttts.entry.phone', text, position: 1, depth: 0, role: 0}] : []), ...friends];
+    const inj = preset.entries.find(e => e.enabled && e.text.trim() && e.use.includes('story') && e.injection)?.injection;
+    const pos = inj ? ({in_chat: 1, in_prompt: 0, before_prompt: 2}[inj.position] ?? 1) : 1;
+    const dep = inj ? Number(inj.depth ?? 0) : 0;
+    const rol = inj ? ({system: 0, user: 1, assistant: 2}[inj.role] ?? 0) : 0;
+    return [...(text ? [{key: 'sttts.entry.phone', text, position: pos, depth: dep, role: rol}] : []), ...friends];
   }
   const SENT_KEY = 'sttts.phoneSent', DAY_KEY = 'sttts.phoneDay';
   const hash = text => { let h = 0; for (const c of String(text)) h = (h * 31 + c.codePointAt(0)) | 0; return (h >>> 0).toString(36); };
