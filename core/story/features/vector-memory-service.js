@@ -138,11 +138,13 @@ export function createVectorMemoryService({
     }
     
     function getVectorSummaryTags(state = ensureState()) {
-        return parseList(state.vectorMemory.summaryTags || defaultVectorMemory.summaryTags);
+        const reserved = /^(content|thinking|think|reasoning|tableedit|tablethink|rpevents|rpstate)$/i;
+        return unique([...parseList(state.scanRules?.includeTags || ''), ...parseList(state.vectorMemory.summaryTags || defaultVectorMemory.summaryTags)].filter(tag => !reserved.test(tag)));
     }
     
     function extractVectorSummaryText(text, state = ensureState()) {
         const summaryTags = getVectorSummaryTags(state);
+        text = stripConfiguredTags(text, unique([...parseList(state.scanRules?.excludeTags || ''), ...parseList(state.vectorMemory.excludeTags || defaultVectorMemory.excludeTags)]));
         const source = /<rpEvents\b/i.test(String(text || '')) ? stripConfiguredTags(text, ['rpEvents']) : text;
         const blocks = extractConfiguredTagBlocks(source, summaryTags.length ? summaryTags : ['bakemono', 'summaryDraft'])
             .map(block => block.content)
@@ -166,7 +168,7 @@ export function createVectorMemoryService({
         const context = getContext();
         const sourceChat = context.chat || getFallbackChat?.() || [];
         const maxIndexedMessages = Math.max(0, Number(state.vectorMemory.maxIndexedMessages ?? defaultVectorMemory.maxIndexedMessages));
-        const rules = JSON.stringify([state.scanRules?.excludeTags, state.vectorMemory.excludeTags, state.vectorMemory.summaryTags]);
+        const rules = JSON.stringify([state.scanRules?.includeTags, state.scanRules?.excludeTags, state.vectorMemory.excludeTags, state.vectorMemory.summaryTags]);
         if (cachedSourceState !== state || cachedSourceRules !== rules) {
             cachedSourceState = state;
             cachedSourceRules = rules;
@@ -947,7 +949,7 @@ export function createVectorMemoryService({
     }
 
     function indexConfigurationKey(state) {
-        return JSON.stringify([getEmbeddingSpaceKey(state), state.scanRules?.excludeTags,
+        return JSON.stringify([getEmbeddingSpaceKey(state), state.scanRules?.includeTags, state.scanRules?.excludeTags,
             ...['enabled', 'summaryMaxChars', 'maxIndexedMessages', 'includeHidden', 'includeUser', 'excludeTags', 'summaryTags']
                 .map(key => state.vectorMemory[key] ?? defaultVectorMemory[key])]);
     }

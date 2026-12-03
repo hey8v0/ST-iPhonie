@@ -1,11 +1,13 @@
 // Anime4K v3.2 CNN x2 S (MIT, see the bundled original shader).
+import {models,upscale} from './comic-models.js';
 const surface = (w,h) => new OffscreenCanvas(w,h);
-let weights;
-async function model() {
-  if (!weights) {
-    const response = await fetch(new URL('./anime4k-x2-s.glsl', import.meta.url));
+let weights, loadedModel;
+async function model(name) {
+  if (!weights || loadedModel !== name) {
+    const response = await fetch(new URL(name==='denoise'?'./anime4k-denoise-x2-s.glsl':'./anime4k-x2-s.glsl', import.meta.url));
     if (!response.ok) throw Error('漫画超分模型读取失败');
     const source = await response.text();
+    loadedModel=name;
     weights = source.split('//!DESC').slice(1,-1).map(pass => ({
       taps: [...pass.matchAll(/mat4\(([^)]+)\) \* go_(\d)\(([^,]+), ([^)]+)\)/g)].map(m => ({
         matrix:m[1].split(',').map(Number), negative:m[2]==='1', x:Number(m[3]), y:Number(m[4])
@@ -120,15 +122,19 @@ self.onmessage=async({data:{blob,settings:s}})=>{
       const src=surface(w,h), ctx=src.getContext('2d',{willReadFrequently:true});ctx.drawImage(bitmap,0,0);
       const [x,y,width,height]=s.trim?bounds(ctx.getImageData(0,0,w,h).data,w,h):[0,0,w,h];
       const enhance=s.ai && !(s.skip && Math.min(width,height)>=1080 && s.noise<=1);
-      if(!enhance && width===w && height===h) { self.postMessage({blob,skipped:true});return; }
-      if(enhance && width*height>4000000) throw Error('本页超出超分尺寸上限，已保留原图');
+      if(!enhance && width===w && height===h) { self.postMessage({blob,skipped:true,hd:s.ai && !enhance});return; }
+      if(enhance && !models[s.model] && width*height>4000000) throw Error('本页超出超分尺寸上限，已保留原图');
+      if(enhance && models[s.model]){
+        const {blob,device}=await upscale(s.model,src,x,y,width,height,s.device!=='cpu',progress=>self.postMessage({progress}));
+        self.postMessage({blob,device:device+' · '+models[s.model].name,rect:[x,y,width,height],original:[w,h]});return;
+      }
       const output=surface(width*(enhance?2:1),height*(enhance?2:1)), out=output.getContext('2d');
       const pixels=ctx.getImageData(x,y,width,height);
       if(enhance) {denoise(pixels,s.noise); ctx.putImageData(pixels,x,y);}
       out.drawImage(src,x,y,width,height,0,0,output.width,output.height);
       let device='';
       if(enhance) {
-        const layers=await model(), base=out.getImageData(0,0,output.width,output.height);
+        const layers=await model(s.model), base=out.getImageData(0,0,output.width,output.height);
         let accelerated=false;
         if(s.device!=='cpu'){try{accelerated=gpu(pixels,layers,base);}catch{/* Use the same weights on CPU. */}}
         if(accelerated) device='GPU';

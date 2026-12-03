@@ -1207,8 +1207,8 @@ export function storyApp(ctx) {
       </div>
 
       <details class="story-details"><summary>扫描与摘要来源</summary><div class="story-details-body">
-        ${field('读取标签（逗号分隔）', input('includeTags', st.scanRules?.includeTags || ''))}
-        ${field('排除标签（逗号分隔）', input('excludeTags', st.scanRules?.excludeTags || ''))}
+        ${field('读取标签（摘要标签也用于向量索引）', input('includeTags', st.scanRules?.includeTags || ''))}
+        ${field('排除标签（扫描、摘要来源与索引共用）', input('excludeTags', st.scanRules?.excludeTags || ''))}
         ${toggle('turnEnabled', '启用每轮自动摘要', !!st.turnSummary?.enabled)}
         ${toggle('inlineSummary', '使用主模型随文输出摘要块', !!st.inlineGeneration?.summaryEnabled)}
       </div></details>
@@ -1220,7 +1220,7 @@ export function storyApp(ctx) {
           ['draft', '生成草稿待确认'],
           ['commit_hide', '直接保存并隐藏旧楼层'],
         ]))}
-        ${field('阶段总结触发楼数', input('floorInterval', auto.floorInterval ?? 10, 'number', 'min="2" max="100"'))}
+        ${field('阶段总结触发片段数（按所选来源累计）', input('floorInterval', auto.floorInterval ?? 10, 'number', 'min="2" max="100"'))}
         ${field('隐藏时保留最近几楼', input('autoHidePreserveRecent', auto.autoHidePreserveRecent ?? 2, 'number', 'min="0" max="30"'))}
         ${toggle('epicEnabled', '阶段总结攒多了合并成多次总结', auto.epicEnabled !== false)}
         ${field('攒够几段就合并', input('epicAfterStages', auto.epicAfterStages ?? 6, 'number', 'min="3" max="50"'))}
