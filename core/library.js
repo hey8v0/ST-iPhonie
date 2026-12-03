@@ -164,10 +164,14 @@ export class LocalLibrary {
   try{return await work(db);}
   catch(error){if(error?.code!=='STORAGE_LOST'||this.#closed)throw error;if(this.#db===db){try{db.close();}catch{}this.#db=null;}if(again){await breath();return this.#run(work,false);}throw error;}
  }
- async #read(name,id){
+ async #read(name,id,keysOnly=false){
   return this.#run(db=>new Promise((resolve,reject)=>{
    let tx,result;
-   try{tx=db.transaction(name,'readonly');const store=tx.objectStore(name);const req=id===undefined?store.index('scope').getAll(this.#scope):store.get(this.#key(id));req.onsuccess=()=>{result=req.result;};}
+   try{
+    tx=db.transaction(name,'readonly');const store=tx.objectStore(name);
+    const req=keysOnly?store.index('scope').getAllKeys(this.#scope):id===undefined?store.index('scope').getAll(this.#scope):store.get(this.#key(id));
+    req.onsuccess=()=>{result=req.result;};
+   }
    catch(e){reject(friendly(e));return;}
    tx.oncomplete=()=>resolve(result);
    tx.onabort=()=>reject(friendly(tx.error));tx.onerror=()=>{};
@@ -256,16 +260,23 @@ export class LocalLibrary {
  }
  async deleteBook(id){return this.#remove('books',id);}
  async listPhotos(){return this.#list('photos',true);}
+ async backupPhotoIds(){return (await this.#read('photos',undefined,true)).map(key=>key[1]);}
  /** info: how a drawn picture was made, [[label, value]] (shown under 参数 when it is opened). */
  async addPhoto(input){
   fields(input,['name','blob','info']);const name=string(input.name??'图片','图片名称',512,true),blob=blobValue(input.blob,LIBRARY_LIMITS.photo,'图片','image');
   const info=infoRows(input.info);
-  return this.#saveMedia('photos',{id:this.#makeId(),name,blob,info});
+  // A File picked by a WebView may refer to a temporary external file.
+  const owned=Object.prototype.toString.call(input.blob)==='[object File]'?new Blob([await blob.arrayBuffer()],{type:blob.type}):blob;
+  return this.#saveMedia('photos',{id:this.#makeId(),name,blob:owned,info});
  }
  async #saveMedia(store,{id,name,blob,info}){
   return this.#mutate(({rows,put})=>{const now=this.#time(),row={id,name,blob,type:blob.type,size:blob.size,...(info?.length?{info}:{}),createdAt:rows[store].get(id)?.createdAt??now,updatedAt:now};put(store,row);return publicRow(row);},{[store]:[id]});
  }
- async getPhoto(id){return publicRow(await this.#read('photos',identifier(id)));}
+ async getPhoto(id){
+  const row=await this.#read('photos',identifier(id));if(!row)return null;
+  // IndexedDB already returned a detached row. Keep the original Blob handle.
+  delete row.scope;delete row._bytes;return row;
+ }
  /** A photo's small picture for grids, {blob, w, h}, or null when none was made yet. */
  async getThumb(id){const row=await this.#read('thumbs',identifier(id));return row?{blob:new Blob([row.bytes],{type:row.type}),w:row.w,h:row.h}:null;}
  /** The small pictures of these photos, those made so far, read in one go: [{id, blob}]. */
