@@ -1,4 +1,5 @@
-import {models,install,installed,uninstall,hasGpuRuntime,installGpuRuntime} from './comic-models.js';
+import {clearPages} from './comic-page-cache.js';
+import {models,install,installed,uninstall} from './comic-models.js';
 import {comicQuality,compareComic} from './comic-quality.js';
 // 书架 (0.9.48; 0.9.49 shelves and categories; 0.9.52 the feel of a real bookshelf): books standing on wooden planks with
 // their boards and side rails, a 继续读 card that also says how long you read today, multi-select for putting several in
@@ -55,9 +56,10 @@ export function bookshelfApp(ctx) {
     endCompare=compareComic(ctx,shownPair.blob,shownPair.result.blob,album?.root||stage,!!shownPair.result.device,shownPair.result);
   }
   let full=false, nativeFull=false, processedURL='', shownPair=null, qualityTicket=0;
+  let liveFrame;
   function clearProcessed(){
+    liveFrame?.remove();liveFrame=null;
     endCompare?.();endCompare=null;qualityTicket++; shownPair=null;
-    if(processedURL) win.URL.revokeObjectURL(processedURL);
     processedURL='';
   }
   function setFull(value){
@@ -391,6 +393,7 @@ export function bookshelfApp(ctx) {
     const ids = [...mark]; if (!ids.length) return;
     if (!await ctx.confirm(`删除这 ${ids.length} 本书？`, '书、进度、书签、书摘和页边批注会从这台设备移除，空间也会释放。')) return;
     const gone = await api.deleteReadingBooks?.(ids) ?? 0;
+    if(gone)await clearPages(ids).catch(()=>{});
     picking = null; mark.clear(); await shelf();
     ctx.notify(`删掉了 ${gone} 本`);
   }
@@ -404,7 +407,7 @@ export function bookshelfApp(ctx) {
     if (key === 'shelf') { const answer = await askShelf(b.shelf || ''); if (answer) { await api.updateReadingBook(id, {shelf: answer.shelf}); await shelf(); } }
     if (key === 'stats') await statsSheet(b);
     if (key === 'reset') { await api.updateReadingBook(id, {position: {chapter: 0, fraction: 0}}); await shelf(); }
-    if (key === 'delete' && await ctx.confirm('删除这本书？', '书籍、进度、书签、书摘和页边批注会从这台设备移除。')) { await api.deleteReadingBook(id); await shelf(); }
+    if (key === 'delete' && await ctx.confirm('删除这本书？', '书籍、进度、书签、书摘和页边批注会从这台设备移除。')) { await api.deleteReadingBook(id); await clearPages([id]).catch(()=>{}); await shelf(); }
   }
   /** 阅读统计 (0.9.52): the last seven days, the total, and how long this book still takes. Reached from 书的「⋯」. */
   async function statsSheet(b) {
@@ -485,21 +488,36 @@ export function bookshelfApp(ctx) {
           + toggle('withStory','酒馆剧情',refs.story,'读取当前酒馆聊天的可见正文，按聊天预设的字数范围截取。')
           + toggle('withHistory','最近私聊',refs.history,'读取你和这位角色的手机私聊，条数跟随聊天预设。'))
         + group('页边批注',toggle('occasionalNotes','偶尔留评',s.occasionalNotes === true) + toggle('annotations','显示已留的批注',s.annotations));
-      const imageOptions=()=>target.type!=='comic'?'':group('漫画画面',
-        toggle('trim','自动去白边',s.trim===true)
-        +toggle('ai','本地 AI 超分',s.ai===true, s.mode==='scroll'?'上下滚动时仅裁切白边，切回左右翻页后增强。':'在设备上增强漫画。增强后长按可对比原图。')
-        +(book?.id===target.id ? '<span data-compare-action'+(shownPair?'':' hidden')+'>'+btn('compare-page','对比当前页','text-button')+'</span>' : '')
-        +(s.ai ? '<details class="bs-quality-options"><summary>增强设置 · <span data-quality-status>'+esc(quality.status)+'</span></summary>'
-          +field('处理方式',select('run',s.run||'current',[['current','仅当前页'],['auto','预处理下一页'],['manual','手动增强']]))
-          +field('超分模型',select('model',s.model||'standard',[['standard','Anime4K ×2'],['denoise','Anime4K 降噪 ×2'],...Object.entries(models).map(([id,m])=>[id,m.name])]))
-          +(models[s.model]?'<p>'+models[s.model].info+' · '+(models[s.model].size/1e6).toFixed(1)+' MB · 分块推理，大页自动限制输出尺寸。首次共用运行库 11.2 MB</p><button type="button" data-model-manage="'+s.model+'">管理下载</button>'+(win.navigator.gpu?'<button type="button" data-gpu-runtime hidden>下载 GPU 加速库（21.7 MB）</button>':''):'')
-          +field('降噪强度',input('noise',s.noise??1,'range','min="0" max="4" step="1"'))
-          +toggle('skip','跳过高清原图',s.skip!==false)
-          +field('计算设备',select('device',s.device||'gpu',[['gpu','优先 GPU'],['cpu','CPU 兼容模式']]))
-          +toggle('clean','自动清理增强缓存',s.clean!==false)
-          +field('缓存上限（MB）',select('limit',String(s.limit||64),['32','64','128','256'].map(n=>[n,n])))
-          +field('清理比例（%）',select('percent',String(s.percent||20),['10','20','40'].map(n=>[n,n])))
-          +'<small>本次阅读缓存 '+size(quality.bytes)+'</small>'+btn('clear-quality','清理缓存','text-button')+'</details>' : ''));
+      const imageOptions=()=>{
+        if(target.type!=='comic')return '';
+        const curModel=['hq','standard','span'].includes(s.model)?s.model:'hq';
+        const curRun=['auto','current','manual'].includes(s.run)?s.run:'auto';
+        const curDev=s.device==='cpu'?'cpu':'gpu';
+        return group('漫画画质',
+          toggle('ai','画质增强',s.ai===true,s.mode==='scroll'?'上下滚动模式下仅去白边，切回左右翻页自动增强。':'毫秒级本地 GPU 超分，长按漫画页可随时对比原图。')
+          +toggle('trim','自动去白边',s.trim===true)
+          +(s.ai?field('画质模式',select('model',curModel,[
+              ['hq','高清动漫 ×2（推荐 · 秒出）'],
+              ['standard','轻量极速 ×2'],
+              ['span','SPAN 精修 ×2（深度去噪 · 自动预载）'],
+            ]))
+            +field('预载方式',select('run',curRun,[
+              ['auto','自动预热后 2 页（翻页流畅）'],
+              ['current','仅处理当前页'],
+              ['manual','手动按需增强'],
+            ]))
+            +(curModel==='span'?'<p class="hint">首次使用会自动准备 SPAN 半精度模型（约 1.6 MB），配合 GPU 加速与本机缓存，预热后翻页秒出。</p>':'')
+            +'<div class="bs-quality-bar"><span class="bs-quality-status" data-quality-status>'+esc(quality.status)+'</span><div class="bs-quality-acts">'
+              +(book?.id===target.id?'<button type="button" class="chip-button" data-action="compare-page"'+(shownPair?'':' hidden')+'>对比原图</button>':'')
+              +(curModel==='span'?'<button type="button" class="chip-button" data-model-manage="span" hidden>删除模型</button>':'')
+              +'<button type="button" class="chip-button" data-action="clear-quality">清理缓存</button>'
+            +'</div></div>'
+            +'<details class="bs-quality-more"><summary>更多选项</summary><div class="bs-quality-more-body">'
+              +toggle('skip','跳过已足够清晰的原图',s.skip!==false)
+              +field('计算设备',select('device',curDev,[['gpu','GPU 优先（推荐）'],['cpu','CPU 兼容模式']]))
+              +field('本机缓存上限',select('limit',String(s.limit||64),[['32','32 MB'],['64','64 MB'],['128','128 MB'],['256','256 MB']]))
+            +'</div></details>':''));
+      };
       const reading = () => field('阅读设置适用范围',select('scope',s.scope||'global',[['global','全局默认'],['book','本书单独配置']]))+imageOptions()+ group('翻阅', field('阅读方式',select('mode',s.mode,[['pages','左右翻页'],['scroll','上下滚动']]))
         + (target.type === 'comic' ? toggle('rtl','从右往左翻',s.rtl) : s.mode === 'pages' ? field('翻页效果',select('effect',effectOf(s.effect),[['page','仿真翻页'],['slide','平滑滑动'],['none','直接翻页']])) : ''))
         + group('版面', (target.type === 'comic' ? '' : field('字号',input('size',s.size,'range','min="14" max="30" step="1"'))
@@ -509,20 +527,16 @@ export function bookshelfApp(ctx) {
           + field('纸张',select('theme',s.theme,[['auto','跟随手机'],['white','白纸'],['cream','米黄'],['green','护眼绿'],['night','夜间']])));
       d.body.innerHTML = `<div class="bs-options">${heading}<div class="bs-options-tabs" role="group" aria-label="设置分类">${tabs}</div>${tab === 'together' ? together() : reading()}</div>`;
       const manage=d.body.querySelector('[data-model-manage]');
-      const gpuButton=d.body.querySelector('[data-gpu-runtime]');
-      if(gpuButton)Promise.all([installed(s.model),hasGpuRuntime()]).then(([ok,ready])=>{gpuButton.hidden=!ok||ready;}).catch(()=>{});
-      if(manage)installed(manage.dataset.modelManage).then(ok=>{manage.textContent=ok?'已下载 · 删除模型':'下载模型';}).catch(()=>{manage.disabled=true;manage.textContent='当前环境无法保存模型';});
+      if(manage)installed(manage.dataset.modelManage).then(ok=>{manage.hidden=!ok;manage.textContent='删除模型';}).catch(()=>{manage.hidden=true;});
     };
     render();
     d.body.addEventListener('click', e => {
       if(e.target.closest('[data-action="compare-page"]') && shownPair){d.close();comparePage();}
-      const gpuButton=e.target.closest('[data-gpu-runtime]');
-      if(gpuButton){gpuButton.disabled=true;gpuButton.textContent='下载中…';installGpuRuntime().then(()=>{refreshReader=true;render();}).catch(fail).finally(()=>{gpuButton.disabled=false;gpuButton.textContent='下载 GPU 加速库（21.7 MB）';});}
       const manage=e.target.closest('[data-model-manage]');
       if(manage){const id=manage.dataset.modelManage;manage.disabled=true;
         (async()=>{if(await installed(id)){if(await ctx.confirm('删除模型','删除 '+models[id].name+' 的本地权重？')){quality.clear();await uninstall(id);}}else{manage.textContent='下载中…';await install(id);}
         refreshReader=true;render();})().catch(fail).finally(()=>{manage.disabled=false;});}
-      if(e.target.closest('[data-action="clear-quality"]')) {quality.clear();render();}
+      if(e.target.closest('[data-action="clear-quality"]')) {quality.clear();clearPages().then(()=>{ctx.notify('增强缓存已清理');render();}).catch(fail);}
       const button = e.target.closest('[data-options-tab]');
       if (button) { tab = button.dataset.optionsTab; render(); d.body.querySelector(`[data-options-tab="${tab}"]`).focus(); }
     });
@@ -536,7 +550,7 @@ export function bookshelfApp(ctx) {
       const patch = key === 'mate' ? {companion:value} : {settingsPatch:key==='scope'?{...readerSettings(target),scope:value}:{[key]:value}};
       if (key === 'mate') target.companion = value;
       else target.settings = {...target.settings,[key]:value};
-      if (key === 'mode' || key==='model' || key==='ai' || key==='scope') render();
+      if (key === 'mode' || key==='model' || key==='ai' || key==='scope' || key==='device') render();
       refreshReader ||= book?.id === id;
       preferenceWrites = preferenceWrites.then(async () => {
         const saved = await api.updateReadingBook(id, patch);
@@ -554,7 +568,7 @@ export function bookshelfApp(ctx) {
       const el=d.body.querySelector('[data-quality-status]');
       if(el)el.textContent=message;
       win.requestAnimationFrame(()=>{
-        const action=d.body.querySelector('[data-compare-action]');
+        const action=d.body.querySelector('[data-action="compare-page"]');
         if(action)action.hidden=!shownPair || book?.id!==target.id;
       });
     });
@@ -818,7 +832,7 @@ export function bookshelfApp(ctx) {
   }
   async function showChapter(index, fraction = 0, didTurn = false) {
     if (!reader || index < 0 || index >= book.chapters.length) return;
-    quality.stop(); clearProcessed(); resetPage(); detachSelection(); win.clearTimeout(noteTimer);
+    quality.cancel(); clearProcessed(); resetPage(); detachSelection(); win.clearTimeout(noteTimer);
     const token = ++epoch, a = album; album = null; a?.close(); resize?.disconnect(); clearURLs();
     content = null; blocks = [];
     book.position = {chapter: index, fraction}; const nextChapter = await reader.chapter(index); if (token !== epoch) return; chapter = nextChapter;
@@ -908,34 +922,51 @@ export function bookshelfApp(ctx) {
   }
   async function comic(index) {
     const owner = book.id, ids = book.chapters.map((_, i) => String(i)); if (book.settings.rtl) ids.reverse();
-    const source=reader, opts={noise:1,skip:true,...book.settings};
+    const source=reader, opts={model:'hq',run:'auto',noise:0,skip:true,...book.settings};
+    if(!['hq','standard','denoise','span'].includes(opts.model))opts.model='hq';
+    if(opts.device!=='cpu')opts.device='gpu';
     const original=async id=>source.image((await source.chapter(Number(id))).images[0]);
-    const process=async(id,ai,ticket,manual)=>{
+    const process=async(id,ai,ticket,manual,img)=>{
       const blob=await original(id);
       if(!blob || ticket!==qualityTicket || book?.id!==owner || reader!==source) return null;
       const skip=opts.skip && !manual;
       const key=JSON.stringify([owner,id,ai,opts.trim,opts.noise,skip,opts.device,opts.model]);
-      const result=await quality.process(key,blob,{...opts,ai,skip});
+      const result=await quality.process(key,blob,{...opts,ai,skip,persist:true},frame=>{
+        if(ticket!==qualityTicket || !img.isConnected || img.dataset.id!==id)return;
+        const preview=doc.createElement('canvas');preview.className='comic-live-frame';
+        preview.width=frame.width;preview.height=frame.height;
+        const renderer=preview.getContext('bitmaprenderer');
+        if(renderer)renderer.transferFromImageBitmap(frame);else preview.getContext('2d').drawImage(frame,0,0);
+        liveFrame?.remove();img.after(preview);liveFrame=preview;
+      });
       return {blob,result};
     };
+    let lastPage=Number(index),direction=1;
     async function display(id,img,manual=false){
+      liveFrame?.remove();liveFrame=null;
+      if(Number(id)!==lastPage)direction=Math.sign(Number(id)-lastPage);
+      lastPage=Number(id);
       endCompare?.();endCompare=null;
       const ticket=++qualityTicket;
       shownPair=null;
       const ai=opts.ai && (manual || opts.run!=='manual');
       if(!ai && !opts.trim)return;
       try{
-        const pair=await process(id,ai,ticket,manual);
+        const pair=await process(id,ai,ticket,manual,img);
         if(!pair || ticket!==qualityTicket || img.dataset.id!==id || !img.isConnected)return;
         if(!pair.result.skipped){
-          if(processedURL)win.URL.revokeObjectURL(processedURL);
-          processedURL=win.URL.createObjectURL(pair.result.blob);img.src=processedURL;shownPair=pair;
+          processedURL=quality.imageURL(pair.result.blob);img.src=processedURL;shownPair=pair;
+          const frame=liveFrame;if(frame)img.decode().catch(()=>{}).then(()=>{frame.remove();if(liveFrame===frame)liveFrame=null;});
         }
         if(manual && pair.result.skipped)ctx.notify('本页已按设置保留原图');
-        const next=Number(id)+1;
-        if(opts.run==='auto' && ai && next<ids.length && ticket===qualityTicket) {
-          const blob=await original(String(next));
-          if(ticket===qualityTicket && blob)await quality.process(JSON.stringify([owner,String(next),ai,opts.trim,opts.noise,opts.skip,opts.device,opts.model]),blob,{...opts,ai,preload:true});
+        if(opts.run==='auto' && ai && ticket===qualityTicket) {
+          for(const step of [1,2]){
+            const next=Number(id)+direction*step;
+            if(ticket!==qualityTicket || next<0 || next>=ids.length)break;
+            const blob=await original(String(next));
+            if(ticket!==qualityTicket || !blob)break;
+            await quality.process(JSON.stringify([owner,String(next),ai,opts.trim,opts.noise,opts.skip,opts.device,opts.model]),blob,{...opts,ai,preload:true,persist:true});
+          }
         }
       }catch(error){if(ticket===qualityTicket && error.message!=='已取消')fail(error);}
     }
