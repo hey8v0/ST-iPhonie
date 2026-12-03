@@ -977,9 +977,9 @@ export function bookshelfApp(ctx) {
       onHold: () => shownPair ? comparePage() : chatPanel('这一页漫画'), onClose: () => { if (album) { album = null; if (book?.settings.mode === 'scroll') showChapter(book.position.chapter, book.position.fraction).catch(fail); else shelf().catch(fail); } },
       actions: [{key:'full',icon:'expand',label:'全屏',labelOn:'退出全屏',on:()=>full,run:toggleFull},
         ...(opts.ai && opts.run==='manual'?[{key:'enhance',more:true,icon:'spark',label:'增强当前页',run:id=>display(id,album.root.querySelector('[data-slot="1"] img'),true)}]:[]),
-        ...(opts.trim||opts.ai?[{key:'compare',more:true,icon:'sliders',label:'对比原图',run:()=>shownPair?comparePage():ctx.notify(quality.status)}]:[]),
+        ...(opts.trim||opts.ai?[{key:'compare',icon:'sliders',label:'对比',run:()=>shownPair?comparePage():ctx.notify(quality.status)}]:[]),
         {key: 'toc',more:true, icon: 'book', label: '目录', run: contents}, {key: 'bookmark', more:true, icon: 'star', label: '书签', run: bookmark}, {key: 'chat', icon: 'chat', label: '一起看', run: () => chatPanel()}, {key: 'settings', icon: 'sliders', label: '设置', run: settings}]});
-    album.root.classList.add('reading-comic');album.root.setAttribute('aria-label', book.title); album.root.querySelector('[data-av=close]').setAttribute('aria-label', '返回书架');
+    album.root.classList.add('reading-comic');album.root.querySelector('.album-track').style.transform='';album.root.setAttribute('aria-label', book.title); album.root.querySelector('[data-av=close]').setAttribute('aria-label', '返回书架');
     const slider = doc.createElement('input'); slider.type = 'range'; slider.min = '0'; slider.max = String(book.chapters.length - 1); slider.value = String(index); slider.setAttribute('aria-label', '漫画进度'); slider.className = 'reading-comic-progress'; slider.onchange = () => showChapter(Number(slider.value)).catch(fail); album.root.querySelector('.album-bar').before(slider); paintRibbon(); showNotes();
   }
   async function turn(step) {

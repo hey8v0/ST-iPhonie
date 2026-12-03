@@ -93,7 +93,8 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
       }
     });
     for (const [id, url] of urls) if (Math.abs(list.indexOf(id) - at) > 2) { win.URL.revokeObjectURL(url); urls.delete(id); }
-    track.style.transform = `translateX(-${SLIDE}%)`;
+    track.classList.remove('dragging', 'settle');
+    track.style.transform = root.classList.contains('reading-comic') ? '' : `translateX(-${SLIDE}%)`;
     for (const img of slots) { img.style.transform = ''; img.style.transition = ''; }
     z = 1; zx = 0; zy = 0; root.removeAttribute('data-zoomed');
     title(); describe(); paintSwitches();
@@ -132,9 +133,9 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
     if (moving || next < 0 || next >= list.length) { settle(); return; }
     moving = true;
     track.classList.add('settle');
-    track.style.transform = `translateX(-${SLIDE * (1 + step)}%)`;
+    track.style.transform = root.classList.contains('reading-comic') ? `translateX(${-step * SLIDE}%)` : `translateX(-${SLIDE * (1 + step)}%)`;
     let done = false;
-    const finish = () => { if (done || closed) return; done = true; track.classList.remove('settle'); at = next; moving = false; fill(); };
+    const finish = () => { if (done || closed) return; done = true; track.classList.remove('settle', 'dragging'); at = next; moving = false; fill(); };
     track.addEventListener('transitionend', finish, {once: true});
     win.setTimeout(finish, 320);
   }
@@ -171,7 +172,12 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
     wheelTimer = win.setTimeout(release, 220);
   }, {passive: false});
 
-  function settle() { track.classList.add('settle'); track.style.transform = `translateX(-${SLIDE}%)`; win.setTimeout(() => track.classList.remove('settle'), 300); }
+  function settle() {
+    track.classList.add('settle');
+    const comic = root.classList.contains('reading-comic');
+    track.style.transform = comic ? 'translateX(0px)' : `translateX(-${SLIDE}%)`;
+    win.setTimeout(() => { track.classList.remove('settle', 'dragging'); if (comic && !moving) track.style.transform = ''; }, 300);
+  }
   function setChrome(on) { chrome = on; root.dataset.chrome = on ? 'on' : 'off'; }
   // ---------- Putting it away: a swipe down ----------
   /** The finger pulls the photo (not zoomed in): down, it shrinks and the black goes; up, or down to hide the details, it only gives a little. */
@@ -245,13 +251,15 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
     // Zoomed in: the finger moves the photo around instead of turning to the next one.
     if (drag.pan) { zx += e.clientX - drag.x; zy += e.clientY - drag.y; drag.x = e.clientX; drag.y = e.clientY; bound(); paint(); if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) > 10) drag.moved = true; return; }
     const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0;
-    if (!drag.side && !drag.lift && Math.hypot(dx, dy) > 8) { if (Math.abs(dx) > Math.abs(dy)) drag.side = true; else drag.lift = true; }
+    const deadzone = onHold ? 12 : 8;
+    if (!drag.side && !drag.lift && Math.hypot(dx, dy) > deadzone) { if (Math.abs(dx) > Math.abs(dy)) drag.side = true; else drag.lift = true; }
     if (drag.lift) { lift(dx, dy); return; }
     if (!drag.side) return;
     // Past the first or the last photo it only gives a little.
     const edge = (dx > 0 && at <= 0) || (dx < 0 && at >= list.length - 1);
     drag.dx = edge ? dx * 0.35 : dx;
-    track.style.transform = `translateX(calc(-${SLIDE}% + ${drag.dx}px))`;
+    track.classList.add('dragging');
+    track.style.transform = root.classList.contains('reading-comic') ? `translateX(${drag.dx}px)` : `translateX(calc(-${SLIDE}% + ${drag.dx}px))`;
   });
   const end = e => {
     const pinched = !!pinch;
@@ -332,8 +340,17 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
   let holdTimer = 0;
   if (onHold) {
     let start;
-    stage.addEventListener('pointerdown', e => { start = [e.clientX, e.clientY]; win.clearTimeout(holdTimer); if (pointers.size <= 1) holdTimer = win.setTimeout(() => onHold(list[at]), 600); });
-    stage.addEventListener('pointermove', e => { if (start && Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 10) win.clearTimeout(holdTimer); });
+    stage.addEventListener('pointerdown', e => {
+      start = [e.clientX, e.clientY];
+      win.clearTimeout(holdTimer);
+      if (pointers.size <= 1) holdTimer = win.setTimeout(() => {
+        if (drag?.lift) unlift();
+        if (drag?.side) settle();
+        drag = null;
+        onHold(list[at]);
+      }, 450);
+    });
+    stage.addEventListener('pointermove', e => { if (start && Math.hypot(e.clientX - start[0], e.clientY - start[1]) > 14) win.clearTimeout(holdTimer); });
     for (const name of ['pointerup','pointercancel']) stage.addEventListener(name, () => win.clearTimeout(holdTimer));
     stage.addEventListener('contextmenu', e => e.preventDefault());
   }
