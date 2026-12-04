@@ -45,7 +45,7 @@ import { createBedtimeHost } from './host-bedtime.js';
 let bedtimeHost = null, stopChatClock = null;
 import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
-const RUNTIME_VERSION='1.0.46';
+const RUNTIME_VERSION='1.0.47';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -367,11 +367,53 @@ function syncPanelTheme(){if(!panel?.dataset)return;const t=typeof settings!=='u
 // 画画 全屏: the floating phone opens up to the whole window (the phone inside drops its frame), until asked back.
 let panelExpanded=false;
 function panelFull(on){panelExpanded=!!on&&!!panel?.classList.contains('floating');placePanel();return panelExpanded;}
-function placePanel(){if(!panel)return;const float=!fullScreen();panel.classList.toggle('floating',float);if(!float)panelExpanded=false;panel.classList.toggle('expanded',panelExpanded);syncPanelTheme();if(!float||panelExpanded){if(!float&&panel.open&&(globalThis.window?.scrollX||globalThis.window?.scrollY))try{globalThis.window.scrollTo?.(0,0);}catch{}const b=panelBounds();for(const k of ['left','top','width','height']){const next=b[k]+'px';if(panel.style[k]!==next)panel.style[k]=next;}if(frame)for(const k of ['width','height','transform'])frame.style.removeProperty(k);return;}
- const [most,share]=PANEL_SIZES[place.size]||PANEL_SIZES.m,h=Math.round(Math.min(most,(innerHeight-16)*share)),scale=h/DESIGN_H,w=Math.round(DESIGN_W*scale);
- if(frame)Object.assign(frame.style,{width:DESIGN_W+'px',height:DESIGN_H+'px',transform:`scale(${scale})`});
- const x=Math.min(Math.max(8,place.x??innerWidth-w-24),Math.max(8,innerWidth-w-8)),y=Math.min(Math.max(8,place.y??(innerHeight-h)/2),Math.max(8,innerHeight-h-8));
- Object.assign(panel.style,{width:w+'px',height:h+'px',left:Math.round(x)+'px',top:Math.round(y)+'px'});}
+// A touch keyboard can shrink innerHeight as well as visualViewport on some tablet hosts.
+let floatingRest = null, floatingKeyboard = false;
+function floatingRoom(bounds) {
+ const touch = matchMedia('(pointer: coarse)').matches;
+ const width = Math.round(innerWidth), height = Math.round(innerHeight);
+ if (!touch) return {left:0, top:0, width, height, fitHeight:height};
+ let editing = false;
+ try {
+  editing = document.activeElement === frame && !!frame.contentDocument?.activeElement?.matches(
+   'textarea:not([readonly]), input:is([type=text],[type=search],[type=url],[type=email],[type=password],[type=tel],[type=number],:not([type])):not([readonly]), [contenteditable]:not([contenteditable=false])');
+ } catch { /* the iframe has not loaded yet */ }
+ if (floatingRest?.width !== width) { floatingRest = {width, height}; floatingKeyboard = false; }
+ const fullHeight = Math.max(height, bounds.height, floatingRest.height);
+ floatingKeyboard = (editing || floatingKeyboard) && fullHeight - bounds.height > 100;
+ if (!floatingKeyboard) floatingRest.height = height;
+ return floatingKeyboard ? {...bounds, fitHeight:fullHeight} : {left:0, top:0, width, height, fitHeight:height};
+}
+function placePanel() {
+ if (!panel) return;
+ const float = !fullScreen();
+ panel.classList.toggle('floating', float);
+ if (!float) panelExpanded = false;
+ panel.classList.toggle('expanded', panelExpanded);
+ syncPanelTheme();
+ const bounds = panelBounds();
+ if (!float || panelExpanded) {
+  if (!float && panel.open && (window.scrollX || window.scrollY)) try { window.scrollTo?.(0, 0); } catch {}
+  for (const k of ['left','top','width','height']) {
+   const next = bounds[k] + 'px';
+   if (panel.style[k] !== next) panel.style[k] = next;
+  }
+  if (frame) for (const k of ['width','height','transform']) frame.style.removeProperty(k);
+  return;
+ }
+ const room = floatingRoom(bounds);
+ const [most, share] = PANEL_SIZES[place.size] || PANEL_SIZES.m;
+ const fitted = Math.round(Math.min(most, (room.fitHeight - 16) * share));
+ const scale = fitted / DESIGN_H, w = Math.round(DESIGN_W * scale);
+ const h = Math.min(fitted, room.height - 16);
+ const x = Math.min(Math.max(room.left + 8, place.x ?? room.left + room.width - w - 24), Math.max(room.left + 8, room.left + room.width - w - 8));
+ const y = Math.min(Math.max(room.top + 8, place.y ?? room.top + (room.height - h) / 2), Math.max(room.top + 8, room.top + room.height - h - 8));
+ const set = (el, styles) => {
+  for (const [key, value] of Object.entries(styles)) if (el.style[key] !== value) el.style[key] = value;
+ };
+ if (frame) set(frame, {width:DESIGN_W + 'px', height:Math.round(h / scale) + 'px', transform:'scale(' + scale + ')'});
+ set(panel, {width:w + 'px', height:h + 'px', left:Math.round(x) + 'px', top:Math.round(y) + 'px'});
+}
 /** Dragging from the phone's top bar (inside the frame), in screen coordinates so the moving frame does not matter. */
 function panelDrag(phase,sx,sy){if(!panel?.classList.contains('floating')||panelExpanded)return false;
  if(phase==='start'){const r=panel.getBoundingClientRect(),x=Number.isFinite(parseFloat(panel.style.left))?parseFloat(panel.style.left):r.left,y=Number.isFinite(parseFloat(panel.style.top))?parseFloat(panel.style.top):r.top,w=parseFloat(panel.style.width)||r.width,h=parseFloat(panel.style.height)||r.height;drag={sx,sy,x,y,w,h,dx:0,dy:0};}

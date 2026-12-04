@@ -3,23 +3,47 @@
 // - on devices with a mouse, a soft light following the pointer over cards and widgets.
 // - the chosen button of a 分段 row: its fill slides over to the one tapped.
 // Entrance, press and idle animations are plain CSS (phone.css, "Motion").
-const RIPPLE = '.list-row,.conv,.control-tile,.segmented button,.qq-tabs button,.deco,.tool';
+const RIPPLE = '.list-row,.conv,.control-tile,.qq-tabs button,.deco,.tool';
 const SPOT = '.widget,.bank-card,.control-tile,.qq-card';
+
+const sliding = new WeakMap();
 
 /** A copy of the chosen button's fill, under the buttons, carried from where it was (from) to the new one (to). */
 export function slidePill(win, bar, to, from) {
   const box = bar.getBoundingClientRect(), end = to.getBoundingClientRect();
-  if (Math.abs(end.left - from.left) < 2 || !end.width) return;
+  sliding.get(bar)?.();
+  if (!end.width || !end.height || !from.width || !from.height || !box.width
+      || (Math.abs(end.left - from.left) < 2 && Math.abs(end.top - from.top) < 2)) return;
+  const scale = bar.offsetWidth ? box.width / bar.offsetWidth : 1;
   const look = win.getComputedStyle(to), pill = win.document.createElement('i');
   pill.className = 'seg-pill';
   pill.setAttribute('aria-hidden', 'true');
-  pill.style.cssText = `left:${end.left - box.left - bar.clientLeft}px;top:${end.top - box.top - bar.clientTop}px;width:${end.width}px;height:${end.height}px;background:${look.backgroundImage && look.backgroundImage !== 'none' ? look.backgroundImage : look.backgroundColor};box-shadow:${look.boxShadow};border-radius:${look.borderRadius}`;
+  Object.assign(pill.style, {
+    left: (end.left - box.left) / scale - bar.clientLeft + 'px',
+    top: (end.top - box.top) / scale - bar.clientTop + 'px',
+    width: end.width / scale + 'px',
+    height: end.height / scale + 'px',
+    background: look.backgroundImage && look.backgroundImage !== 'none' ? look.backgroundImage : look.backgroundColor,
+    boxShadow: look.boxShadow,
+    borderRadius: look.borderRadius
+  });
   to.classList.add('seg-arriving');
   bar.prepend(pill);
-  // The button takes its own fill back at once (its transition would show a flicker where the copy just was).
-  const done = () => { to.style.transition = 'none'; to.classList.remove('seg-arriving'); void to.offsetWidth; to.style.transition = ''; pill.remove(); };
-  pill.animate([{transform: `translateX(${from.left - end.left}px) scaleX(${from.width / end.width})`}, {transform: 'none'}],
-    {duration: 440, easing: 'cubic-bezier(.3,1.3,.4,1)'}).finished.then(done, done);
+
+  const dx = (from.left - end.left) / scale, dy = (from.top - end.top) / scale;
+  const animation = pill.animate([
+    {transform: 'translate(' + dx + 'px,' + dy + 'px) scale(' + from.width / end.width + ',' + from.height / end.height + ')'},
+    {transform: 'none'}
+  ], {duration: 210, easing: 'cubic-bezier(.22,.85,.25,1)', fill:'both'});
+  const finish = () => {
+    if (sliding.get(bar) !== stop) return;
+    sliding.delete(bar);
+    to.classList.remove('seg-arriving');
+    pill.remove();
+  };
+  const stop = () => { finish(); animation.cancel?.(); };
+  sliding.set(bar, stop);
+  animation.finished.then(finish, finish);
 }
 
 /** Long notes (how a thing works) fold into a small 「ⓘ 说明」: shown when asked for, not as walls of text. */
@@ -48,7 +72,7 @@ export function installMotion(win, mount, signal) {
   foldNotes(win.document, mount);
   const SKIP_TAGS = new Set(['I', 'IMG', 'SVG', 'PATH', 'BR', 'HR', 'INPUT', 'BUTTON', 'AUDIO', 'VIDEO', 'CANVAS']);
   const SKIP_CLS = ['ripple', 'spotlight', 'seg-pill', 'qq-tab-ink', 'fast-scroll'];
-  let noteQueue = null;
+  let noteQueue = null, pendingChoice = null;
   const flushNotes = () => {
     const batch = noteQueue;
     noteQueue = null;
@@ -56,6 +80,7 @@ export function installMotion(win, mount, signal) {
     for (const root of batch) if (root.isConnected) foldNotes(win.document, root);
   };
   const watch = new win.MutationObserver(list => {
+    pendingChoice?.();
     for (const m of list) {
       for (const n of m.addedNodes) {
         if (n.nodeType !== 1 || SKIP_TAGS.has(n.tagName)) continue;
@@ -67,8 +92,8 @@ export function installMotion(win, mount, signal) {
       }
     }
   });
-  watch.observe(mount, {childList: true, subtree: true});
-  signal?.addEventListener?.('abort', () => { watch.disconnect(); noteQueue = null; });
+  watch.observe(mount, {childList: true, subtree: true, attributes:true, attributeFilter:['aria-pressed']});
+  signal?.addEventListener?.('abort', () => { watch.disconnect(); noteQueue = pendingChoice = null; });
   mount.addEventListener('click', e => {
     const chip = e.target.closest?.('.note-chip');
     if (!chip) return;
@@ -88,14 +113,15 @@ export function installMotion(win, mount, signal) {
     const inside = [...fold.children].find(c => c !== summary);
     if (inside && /absolute|fixed/.test(win.getComputedStyle(inside).position)) return;
     e.preventDefault();
+    const from = fold.getBoundingClientRect().height;
+    const opening = fold._grow ? !fold._growOpening : !fold.open;
     fold._grow?.cancel();
-    const from = fold.offsetHeight, edge = fold.offsetHeight - fold.clientHeight;
-    const opening = !fold.open;
-    if (opening) fold.open = true;
+    fold._growOpening = opening;
+    fold.open = true;
+    const edge = fold.offsetHeight - fold.clientHeight;
     const to = opening ? fold.offsetHeight : summary.offsetHeight + edge;
     fold.style.overflow = 'hidden';
-    const grow = fold._grow = fold.animate({height: [`${from}px`, `${to}px`]}, {duration: opening ? 340 : 260, easing: opening ? 'cubic-bezier(.2,1.05,.3,1)' : 'cubic-bezier(.4,0,.2,1)'});
-    if (opening) for (const c of fold.children) if (c !== summary) c.animate([{opacity: 0, transform: 'translateY(-6px)'}, {opacity: 1, transform: 'none'}], {duration: 300, delay: 40, easing: 'ease-out', fill: 'backwards'});
+    const grow = fold._grow = fold.animate({height: [`${from}px`, `${to}px`]}, {duration: opening ? 210 : 155, easing: opening ? 'cubic-bezier(.2,1.05,.3,1)' : 'cubic-bezier(.4,0,.2,1)'});
     const end = () => { if (fold._grow !== grow) return; fold._grow = null; fold.style.overflow = ''; if (!opening) fold.open = false; };
     grow.finished.then(end, () => { if (fold._grow === grow) fold.style.overflow = ''; });
   }, {signal});
@@ -119,23 +145,32 @@ export function installMotion(win, mount, signal) {
     wave.addEventListener('animationend', () => wave.remove(), {once: true});
     win.setTimeout(() => wave.remove(), 900);
   }, {signal, passive: true});
-  // 分段: the chosen one's fill slides from the old button to the new one, also when the page is drawn anew in between
-  // (the same row of buttons is found again by their words).
-  const words = bar => [...bar.querySelectorAll('button')].map(b => b.textContent.trim()).join('|');
+  // React to the final aria-pressed state in the same paint, including when an app redraws the buttons.
+  const bars = '.segmented,.size-chips,.draw-count';
+  const buttons = bar => [...bar.querySelectorAll('button[aria-pressed]')];
+  const words = bar => buttons(bar).map(button => button.textContent.trim()).join('|');
   mount.addEventListener('click', e => {
-    const b = e.target.closest?.('.segmented button');
-    if (!b || reduced.matches || !mount.contains(b)) return;
-    const bar = b.closest('.segmented'), old = bar.querySelector('button[aria-pressed=true]');
-    if (!old || old === b || typeof bar.animate !== 'function') return;
-    const sig = words(bar), text = b.textContent.trim(), from = old.getBoundingClientRect();
-    let tries = 0;
-    const look = () => {
-      const now = [...mount.querySelectorAll('.segmented')].find(s => words(s) === sig);
-      const to = now && now.querySelector('button[aria-pressed=true]');
-      if (!to || to.textContent.trim() !== text) { if (++tries < 24) win.requestAnimationFrame(look); return; }
+    pendingChoice = null;
+    const button = e.target.closest?.('button[aria-pressed]');
+    const bar = button?.closest(bars);
+    if (!bar || button.disabled || reduced.matches || !mount.contains(bar)) return;
+    const choices = buttons(bar), old = choices.find(b => b.getAttribute('aria-pressed') === 'true');
+    if (!old || old === button || typeof bar.animate !== 'function') return;
+    const slot = choices.indexOf(button);
+    const scope = bar.closest('.view,.overlay') || mount;
+    const group = [...scope.querySelectorAll(bars)].indexOf(bar);
+    const sig = words(bar);
+    const from = (bar.querySelector('.seg-pill') || old).getBoundingClientRect();
+    const expires = win.performance.now() + 600;
+    pendingChoice = () => {
+      if (reduced.matches || win.performance.now() > expires) { pendingChoice = null; return; }
+      const now = bar.isConnected ? bar : scope.querySelectorAll(bars)[group];
+      const to = now && words(now) === sig && buttons(now)[slot];
+      if (!to || to.getAttribute('aria-pressed') !== 'true') return;
+      pendingChoice = null;
       slidePill(win, now, to, from);
     };
-    win.requestAnimationFrame(look);
+    queueMicrotask(() => pendingChoice?.());
   }, {signal, capture: true});
   let frame = 0, last = null;
   mount.addEventListener('pointermove', e => {

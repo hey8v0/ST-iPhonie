@@ -31,13 +31,25 @@ export function speechArguments(schema, {text, voice, model}) {
   assign(['text', 'input'], text);
   assign(['voice_id', 'reference_id', 'voice'], voice);
   const key = assign(['model', 'model_id'], model);
-  if (p[key].enum && !p[key].enum.includes(model)) throw Error('Fish 当前的订阅工具不支持这个模型，请选择 Drama 3');
+  // What the subscription may spend credits on is whatever Fish's own tool says, not a list we ship: a model Fish
+  // adds or retires is picked up by refreshing, with no release from us. With no enum published we cannot tell, and
+  // the request goes as asked rather than being refused on a guess.
+  if (p[key].enum && !p[key].enum.includes(model))
+    throw Error('Fish 订阅工具现在不支持模型「' + model + '」，它接受的是：' + p[key].enum.join('、') + '。请在 Fish 引擎里重新选择模型；本次没有生成，也没有改用 API 扣费');
   for (const name of schema.required || []) {
     if (Object.hasOwn(args, name)) continue;
     if (Object.hasOwn(p[name] || {}, 'default')) args[name] = p[name].default;
     else throw Error(`Fish 语音工具还需要「${name}」，本次没有生成或扣点`);
   }
   return args;
+}
+/** The models Fish's subscription tool declares, read from its own schema. `known` is false when Fish publishes no
+ *  list: then nothing is claimed about which models credits cover, and the API's list is not passed off as this one. */
+export function speechModelsOf(tools) {
+  const tool = (tools || []).find(t => t.name === 'text_to_speech'), p = tool?.inputSchema?.properties || {};
+  const key = ['model', 'model_id'].find(n => p[n]), field = key ? p[key] : null;
+  const list = Array.isArray(field?.enum) ? [...new Set(field.enum.filter(v => typeof v === 'string' && v))] : [];
+  return {known: list.length > 0, models: list, declared: typeof field?.default === 'string' ? field.default : '', key: key || ''};
 }
 export function audioLinks(result) {
   const links = [];
@@ -293,6 +305,28 @@ export class FishMcp {
     }
     await this.initialize(); return this.rpc('tools/call', {name, arguments: args}, signal);
   }
+  /** The models the subscription's own tool declares, as last read. Nothing is claimed when Fish publishes no list. */
+  speechModels() { return speechModelsOf(this.tools); }
+  /** Reads the tool list once if it has not been read yet (what is kept is used; Fish is not asked again). */
+  async loadSpeechModels() { await this.initialize(); return this.speechModels(); }
+  /**
+   * Reads Fish's tool list again from the service, for the account connected now. The kept list is dropped first, so
+   * a model Fish published since the last look is seen, and a list read for another account is never reused.
+   */
+  async refreshSpeechModels() {
+    const token = await this.access(), epoch = this.epoch;
+    const valid = () => epoch === this.epoch && this.credentials()?.access_token === token;
+    if (fishExternalHost(this.win)) {
+      this.native.catalog = null;
+      try { this.tools = await this.native.discover(token, valid); }
+      catch (error) { throw Error(fishSafeText(error.message || String(error), [token, this.credentials()?.refresh_token])); }
+      return this.speechModels();
+    }
+    this.ready = null; this.tools = null;
+    await this.initialize();
+    if (!valid()) throw Error('Fish 账户已切换，这次模型列表未显示');
+    return this.speechModels();
+  }
   async balance() { return (await this.credits()).detail; }
   invalidateCredits() { this.creditCache = null; }
   /** Reading credits is free. Coalesce concurrent card/menu reads, cache briefly, and never reuse another login's balance. */
@@ -315,7 +349,8 @@ export class FishMcp {
   async speak(request, signal) {
     await this.initialize();
     const body = request.official?.body || request.body, model = String(body.model || request.headers?.model || '').replace(/^fish-audio\//, '');
-    if (model !== 'drama-3') throw Error('订阅积分配音请将 Fish 模型设为 drama-3');
+    // No model is refused here: which ones the subscription covers is Fish's own tool schema (speechArguments checks
+    // it against what the tool declares), so a model Fish adds needs no release from us.
     const tool = this.tools.find(t => t.name === 'text_to_speech');
     const args = speechArguments(tool?.inputSchema, {text: body.input || body.text, voice: body.voice || body.reference_id, model});
     const c = this.credentials() || {}, epoch = this.epoch;

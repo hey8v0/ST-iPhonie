@@ -4,8 +4,8 @@
 .pp-foot{margin:12px 4px 0;text-align:center;color:var(--pp-sub);font-size:12px}
 .pp-head{margin:18px 4px 8px;font-size:13px;font-weight:600;color:var(--pp-sub)}
 .pp-switch{position:relative;flex-shrink:0;width:46px;height:28px;border-radius:14px;background:#e3e3e8;transition:background .2s}
-.pp-switch i{position:absolute;top:2px;left:2px;width:24px;height:24px;border-radius:50%;background:#fff;box-shadow:0 2px 5px rgba(0,0,0,.18)}
-.pp-switch.on{background:#34c759}.pp-switch.on i{left:20px}
+.pp-switch i{position:absolute;top:2px;left:2px;width:24px;height:24px;border-radius:50%;background:#fff;box-shadow:0 2px 5px rgba(0,0,0,.18);transition:transform .25s cubic-bezier(.3,1.4,.5,1)}
+.pp-switch.on{background:#34c759}.pp-switch.on i{transform:translateX(20px)}
 /* 电话 */
 .pp-calls{--pp-bg:#fff}
 .pp-seg{display:grid;grid-template-columns:1fr 1fr;padding:2px;margin:2px 30px 12px;border-radius:9px;background:rgba(118,118,128,.12);font-size:13px;font-weight:600;text-align:center}

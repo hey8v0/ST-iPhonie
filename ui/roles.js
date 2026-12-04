@@ -5,7 +5,7 @@ import {layerTree, arrangeRows} from '../core/layers.js';
 import {lookTest} from '../core/draw.js';
 import {roleSpeechSpeed} from '../core/parameters.js';
 import {openCustomCatalog, modelPicker} from './custom-catalog.js';
-import {voiceModelControl, chooseVoiceModel} from './voice-model-picker.js';
+import {voiceModelControl, chooseVoiceModel, readVoiceModelChoices} from './voice-model-picker.js';
 import {voiceFromLink, customSetOf, customParams, customSlots} from '../core/custom-voice.js';
 import {pickPicture} from './draw-images.js';
 import {VOICE_GENDERS, VOICE_AGES, poolLine, poolKey, readPoolFile, poolFile, guessVoice} from '../core/auto-voice.js';
@@ -539,8 +539,9 @@ export function rolesApp(ctx) {
       case 'choose-voice-model': {
         if (!current || current.engine === 'custom') break;
         const target = current, engine = target.engine, connection = api.getState().connections[engine];
-        const result = await api.voiceModels(engine, connection, false);
-        if (v.disposed || current !== target || target.engine !== engine) break;
+        const result = await v.busy(el, () => readVoiceModelChoices(api, engine, connection));
+        if (!result || v.disposed || current !== target || target.engine !== engine || api.getState().connections[engine]?.channel !== connection.channel) break;
+        if (result.note) ctx.notify(result.note);
         const picked = await chooseVoiceModel(ctx, result.models, target.model || '', '跟随引擎 · ' + connection.model);
         if (picked === null || v.disposed || current !== target || target.engine !== engine) break;
         target.model = picked;

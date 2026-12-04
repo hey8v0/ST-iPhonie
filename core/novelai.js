@@ -443,7 +443,9 @@ export function readSubscription(data = {}) {
     ...(Number(data.usage.timeUntilNextPercent) > 0 ? {nextPercentIn: Number(data.usage.timeUntilNextPercent)} : {})} : null;
   const unlimited = active && (tier === 3 || data.perks?.unlimitedImageGeneration === true);
   const anlas = typeof steps === 'number' ? steps : (Number(steps.fixedTrainingStepsLeft) || 0) + (Number(steps.purchasedTrainingSteps) || 0);
-  return {tier, active, unlimited, usage, anlas, checkedAt: Date.now()};
+  const expiresAt = Number(data.expiresAt) * 1000;
+  return {tier, active, unlimited, usage, anlas, checkedAt: Date.now(),
+    ...(expiresAt > 0 && Number.isFinite(new Date(expiresAt).getTime()) ? {expiresAt} : {})};
 }
 
 /** Readable error with the HTTP status kept on it (the queue retries 429). */

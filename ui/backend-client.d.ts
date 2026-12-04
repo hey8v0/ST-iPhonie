@@ -318,7 +318,7 @@ export interface DrawJob { key: string; label: string; state: 'waiting' | 'spaci
     /** While waiting in the cloud queue: people ahead, who is drawing, and the shared cooldown in ms. */
     cloud: { position: number; holder: string; cooldown: number } | null; }
 /** unlimited: an active Opus subscription (free small images). usage: the V5 allowance, when NovelAI reports it. */
-export interface NovelAISubscription { tier: number; active: boolean; unlimited: boolean; usage: { percent: number; negative: boolean; /** Bought on top, in percent. */ purchased?: number; /** Over 100%: it does not come back meanwhile. */ over?: boolean; /** Seconds until one percent more. */ nextPercentIn?: number } | null; anlas: number; checkedAt: number; }
+export interface NovelAISubscription { tier: number; active: boolean; /** Subscription end as Unix milliseconds. */ expiresAt?: number; unlimited: boolean; usage: { percent: number; negative: boolean; /** Bought on top, in percent. */ purchased?: number; /** Over 100%: it does not come back meanwhile. */ over?: boolean; /** Seconds until one percent more. */ nextPercentIn?: number } | null; anlas: number; checkedAt: number; }
 export interface DrawQuote { params: DrawParams; clamped: boolean; /** null when the subscription is unknown. */ free: boolean | null; guard: boolean; v5: boolean; usage: NovelAISubscription['usage'];
     /** The vibes this picture would use; vibeAnlas: what encoding them and vibes past four add (2 each). */
     vibes: VibePlan; vibeAnlas: number; /** 角色参考: Anlas they add; base: a base picture is used. */ referenceAnlas?: number; base?: boolean;
@@ -804,6 +804,13 @@ export interface BackendFacade {
     fishSubscriptionBalance(): Promise<string>;
     /** Subscription credits, not developer API dollars; null means the service returned no recognizable balance. */
     fishSubscriptionCredits(refresh?: boolean): Promise<{remaining: number | null; detail: string; checkedAt: number; account?: {package: number | null; extra: number | null; team: string; plan: string; cycleEndsAt: string; textLimit: number | null}}>;
+    /** The models Fish's own subscription tool declares, as last read. `known` is false when Fish publishes no list:
+     *  then nothing is claimed about which models credits cover, and the API's directory is not passed off as it. */
+    fishSpeechModels(): {known: boolean; models: string[]; declared: string; key: string};
+    /** Reads the tool list once if it has not been read yet. */
+    fishSpeechModelsLoad(): Promise<{known: boolean; models: string[]; declared: string; key: string}>;
+    /** Asks Fish again (the kept list is dropped first, and another account's list is never reused). */
+    fishSpeechModelsRefresh(): Promise<{known: boolean; models: string[]; declared: string; key: string}>;
     /** The last 4 characters of the saved key ('' when none is saved), to tell which key is in use. */
     keyHint(engine: KeyEngine): string;
     /** Several keys (Fish): how many, which one is in use (1-based) and how many were refused while this page is open. */

@@ -4,7 +4,7 @@ import {buildDoubaoRequest,doubaoAudio,DOUBAO_VOICES} from './doubao.js';
 import {proxyAddress, noTavernProxy, tavernLogin} from './proxy-url.js';
 import { validateKey, MULTI_KEY, keyTail, parseTextKeys } from './keys.js';
 import { languageCode } from './languages.js';
-import { TTSParameters as P, CUSTOM_NO_PROXY, FISH_PROXY_NOTE, FISH_NATIVE_REFS, FISH_API, FISH_TAURI_NOTE, FISH_PROXY_PAGE, DOUBAO_PROXY_NOTE, DOUBAO_DIRECT_NOTE, DOUBAO_RELAY_NOTE, DOUBAO_PROXY_PAGE, tauriTavern, setFishCompat, roleSpeechSpeed } from './parameters.js';
+import { TTSParameters as P, CUSTOM_NO_PROXY, FISH_PROXY_NOTE, FISH_NATIVE_REFS, FISH_API, FISH_TAURI_NOTE, FISH_PROXY_PAGE, FISH_CHANNEL_NOTE, DOUBAO_PROXY_NOTE, DOUBAO_DIRECT_NOTE, DOUBAO_RELAY_NOTE, DOUBAO_PROXY_PAGE, tauriTavern, setFishCompat, roleSpeechSpeed } from './parameters.js';
 import { speakable } from './voice-fx.js';
 import { buildCustomRequest, customInit, readCustomAnswer, customVoices, catalogOptions, catalogPage, gradioRoot, referenceFile, serviceSaid, usesId, customSetOf, customParams, CUSTOM_DEFAULT } from './custom-voice.js';
 import { unpacked, audioKind } from './audio-bytes.js';
@@ -76,7 +76,10 @@ export function buildRequest(engine,connection,route,line,references=new Map(),o
  }
  const transport=voiceTransport(engine,c.model);
  const url=new URL(request.url,globalThis.location?.href);for(const [k,v] of Object.entries(request.query||{}))url.searchParams.set(k,String(v));
- return {engine,transport,url:url.href,body:request.body,voice:route.voice,...(official?{official}:{}),...extra,format:engine==='mimo'?'wav':engine==='fish'?c.params.format:engine==='mini'?c.params['audio_setting.format']:c.params.output_format,sampleRate:engine==='mimo'?24000:engine==='fish'?c.params.sample_rate:engine==='mini'?c.params['audio_setting.sample_rate']:Number(c.params.output_format.split('_')[1]),channels:engine==='mini'?c.params['audio_setting.channel']:1};
+ // The channel a Fish line is paid through goes into the request, so the cache tells a subscription take from an API
+ // one (a cached take must not stand in for the other after the channel is switched) and synthesize() sends it the
+ // way it was built, whichever entry asked for it.
+ return {engine,transport,url:url.href,body:request.body,voice:route.voice,...(official?{official}:{}),...extra,...(engine==='fish'&&options.channel?{channel:options.channel}:{}),format:engine==='mimo'?'wav':engine==='fish'?c.params.format:engine==='mini'?c.params['audio_setting.format']:c.params.output_format,sampleRate:engine==='mimo'?24000:engine==='fish'?c.params.sample_rate:engine==='mini'?c.params['audio_setting.sample_rate']:Number(c.params.output_format.split('_')[1]),channels:engine==='mini'?c.params['audio_setting.channel']:1};
 }
 export function hexBytes(hex){if(typeof hex!=='string'||!hex.length||hex.length%2||!/^[\da-f]+$/i.test(hex))throw Error('返回的音频数据无效');return Uint8Array.from(hex.match(/../g),x=>parseInt(x,16));}
 export function wavePCM(bytes,rate=24000,channels=1){if(bytes.length%2||!Number.isFinite(rate)||rate<8000||rate>192000||![1,2].includes(channels))throw Error('PCM 音频参数无效');const out=new Uint8Array(44+bytes.length),v=new DataView(out.buffer),ascii=(p,s)=>[...s].forEach((x,i)=>v.setUint8(p+i,x.charCodeAt(0)));ascii(0,'RIFF');v.setUint32(4,36+bytes.length,true);ascii(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,channels,true);v.setUint32(24,rate,true);v.setUint32(28,rate*channels*2,true);v.setUint16(32,channels*2,true);v.setUint16(34,16,true);ascii(36,'data');v.setUint32(40,bytes.length,true);out.set(bytes,44);return out;}
@@ -187,7 +190,14 @@ export class Providers{
   * we sent, that field is dropped and the request is sent once more; the model is remembered so later lines skip it.
   */
  async synthesize(request,signal){
-  if(request.engine==='fish'&&this.fishMcp?.status().connected){const blob=await this.fishMcp.speak(request,signal);this.onSpend?.('fish');return blob;}
+  // Fish is paid for one of two ways, and the request says which: built for the subscription, it goes through Fish's
+  // own MCP tool; built for the API, it goes to the API or the relay — even while a Fish account stays connected, so
+  // that choosing API never costs subscription credits and choosing the subscription never costs API money. A
+  // channel that cannot be used is reported, never swapped for the other one.
+  if(request.engine==='fish'&&request.channel==='subscription'){
+   if(!this.fishMcp?.status().connected)throw Error(FISH_CHANNEL_NOTE);
+   const blob=await this.fishMcp.speak(request,signal);this.onSpend?.('fish');return blob;
+  }
   if(request.engine==='custom')return this.speakCustom(request,signal);
   if(request.engine==='eleven' && request.transport==='eleven-dialogue-ws'){
    const blob=await elevenTurboSpeech(request,this.currentKey('eleven'),signal);

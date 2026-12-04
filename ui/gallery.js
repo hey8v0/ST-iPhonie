@@ -368,7 +368,7 @@ export function galleryApp(ctx) {
   v.root.addEventListener('contextmenu', e => { if (lifted) e.preventDefault(); });
 
   v.back = () => {
-    if (viewer) { viewer.close(); return true; }
+    if (viewer) { viewer.requestClose(); return true; }
     if (selecting) { leaveChoosing(); return true; }
     if (place) { place = null; tab = 'albums'; render().catch(e => ctx.notify(e.message)); return true; }
     return false;

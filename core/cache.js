@@ -5,7 +5,14 @@ import {connectionLost} from './idb.js';
 const MAX_BYTES = 200 * 1024 * 1024;
 export async function requestHash(request) {
  // A Fish line is the same audio straight or through a relay: the address is left out, so switching keeps the cache.
- if (request?.engine === 'fish' && typeof request.url === 'string') { const {official, headers, viaTavern, ...rest} = request; request = {...rest, url: 'https://api.fish.audio/compat/v1/audio/speech', body: official?.body ?? request.body}; }
+ if (request?.engine === 'fish' && typeof request.url === 'string') {
+  const {official, headers, viaTavern, ...rest} = request;
+  // A take paid for with subscription credits is not the take paid for with the API, so the channel tells them apart:
+  // otherwise switching the channel would still play the audio made the other way, and hide what the new channel does.
+  // The API's own key is left exactly as it was, so audio already cached for it stays found.
+  if (rest.channel === 'api') delete rest.channel;
+  request = {...rest, url: 'https://api.fish.audio/compat/v1/audio/speech', body: official?.body ?? request.body};
+ }
  return sha256Hex(JSON.stringify(request));
 }
 // Version 2 keeps each line's size and time in a small store of its own ('meta', no audio in it) and each account's

@@ -342,8 +342,11 @@ export class DialoguePlayer {
   }
  }
  buildVoiceRequest(engine, connection, route, line) {
-  const fishSubscription = engine === 'fish' && this.providers.fishMcp?.status().connected;
-  return buildRequest(engine, connection, route, line, this.providers.references, {fishSubscription});
+  // Which way this Fish line is paid for: the channel the user chose, or (for a connection saved before the choice
+  // existed) the subscription while it is connected. Every entry — 正式配音, 试听, 提前生成, a role following the
+  // engine or naming its own model — is built here, so they all agree.
+  const channel = engine === 'fish' ? TTSParameters.fishChannel(connection, !!this.providers.fishMcp?.status().connected) : '';
+  return buildRequest(engine, connection, route, line, this.providers.references, {fishSubscription: channel === 'subscription', channel});
  }
  /** What a line asks its engine with its speaker's voice settings now, and the cache key of that (make() and retake()). */
  async requestOf(line, route, s) {

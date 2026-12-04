@@ -113,7 +113,7 @@ export function createView(ctx, name) {
     get disposed() { return disposed; },
     // Replaces the view content while keeping scroll position, open <details> groups and the scroll of inner lists
     // marked data-keep-scroll.
-    draw(html) {
+    draw(html, restore) {
       const y = root.scrollTop, doc = root.ownerDocument, active = root.contains(doc.activeElement) ? doc.activeElement : null;
       // The box being typed in stays the one with the cursor (a field saved when left redraws the page).
       const focus = active?.dataset.field ? `[data-field="${active.dataset.field}"]` : active?.dataset.param ? `[data-param="${active.dataset.param}"]` : '';
@@ -121,6 +121,7 @@ export function createView(ctx, name) {
       const inner = new Map([...root.querySelectorAll('[data-keep-scroll]')].map(el => [el.dataset.keepScroll, el.scrollTop]));
       const before = motionOn() ? measure() : null, title = before ? titleOf(root) : '';
       root.innerHTML = html;
+      restore?.(root);
       if (before) settleMotion(before, title);
       for (const el of root.querySelectorAll('details')) if (opened.includes(el.dataset.group)) el.open = true;
       for (const el of root.querySelectorAll('[data-keep-scroll]')) if (inner.has(el.dataset.keepScroll)) el.scrollTop = inner.get(el.dataset.keepScroll);

@@ -18,10 +18,22 @@ export function ttFishResult(value) {
   return result;
 }
 
+// TT answers servers.update() with {server, connectionChanged}; older builds answered the record itself. Reading the
+// wrapper as a record finds no `state`, which is not a paused connection — it is an unreadable answer. A record is
+// accepted only when it carries an id and a state we know; anything else is reported as an incompatible interface
+// rather than guessed at, because guessing here used to say "已暂停" for a connection that was running.
+const STATES = new Set(['active', 'paused']);
+export function ttServerRecord(value, what = '更新') {
+  const row = value && typeof value === 'object' && value.server && typeof value.server === 'object' ? value.server : value;
+  if (!row || typeof row !== 'object' || typeof row.id !== 'string' || !row.id || !STATES.has(row.state))
+    throw Error(`TT 的 MCP ${what}接口返回了无法识别的格式（没有服务器编号或状态），小手机无法确认连接是否启用；请更新 TT 到最新版本后重试`);
+  return row;
+}
+
 export class FishTtMcp {
   constructor({win, storage, scope = ''}) {
     this.win = win; this.storage = storage; this.key = 'sttts.fishNative.' + scope;
-    this.queue = Promise.resolve(); this.epoch = 0; this.abort = new AbortController(); this.catalog = null;
+    this.queue = Promise.resolve(); this.epoch = 0; this.abort = new AbortController(); this.catalog = null; this.synced = null;
   }
   enqueue(fn) {
     let tails = queues.get(this.win); if (!tails) { tails = new Map(); queues.set(this.win, tails); }
@@ -45,26 +57,39 @@ export class FishTtMcp {
   }
   async owned(api, record) {
     const {servers} = await api.servers.list(), row = servers.find(s => s.id === record.id);
-    if (row && (row.displayName !== record.name || row.endpoint !== ENDPOINT)) throw Error('小手机专用 MCP 连接已被修改；为保护现有配置，本次没有改动它，请先在 TT MCP 管理器检查');
-    return row;
+    if (!row) return null;
+    // A row we cannot read is not a paused row: say the interface is not one we understand.
+    const own = ttServerRecord(row, '列表');
+    if (own.displayName !== record.name || own.endpoint !== ENDPOINT) throw Error('小手机专用 MCP 连接已被修改；为保护现有配置，本次没有改动它，请先在 TT MCP 管理器检查');
+    return own;
   }
   async prepare(api, token, check) {
     check(); let record = this.record(), row = record && await this.owned(api, record); const created = !row; check();
     if (!row) {
       const name = 'ST-iPhonie · Fish 订阅 · ' + crypto.randomUUID().slice(0, 8);
-      row = await api.servers.create({displayName: name, endpoint: ENDPOINT, headers: {Authorization: 'Bearer ' + token}, protocolVersion: PROTOCOL_PREFERENCE});
+      row = ttServerRecord(await api.servers.create({displayName: name, endpoint: ENDPOINT, headers: {Authorization: 'Bearer ' + token}, protocolVersion: PROTOCOL_PREFERENCE}), '创建');
       record = {id: row.id, name};
       try {
         const storage = this.storage(); if (!storage) throw Error('无法保存 TT MCP 连接标识');
         storage.setItem(this.key, JSON.stringify(record));
       } catch (error) { await api.servers.remove(row.id); throw error; }
-      this.catalog = null; check();
+      this.catalog = null; this.synced = {id: row.id, token}; check();
     }
     // Only our own registration is updated. Refresh tokens never leave the browser.
-    if (row.headers?.Authorization !== 'Bearer ' + token || row.protocolVersion !== PROTOCOL_PREFERENCE) {
-      row = await api.servers.update({registrationId: row.id, displayName: record.name, endpoint: ENDPOINT, headers: {...row.headers, Authorization: 'Bearer ' + token}, protocolVersion: PROTOCOL_PREFERENCE});
+    // TT hands header values back only when secrets may be shown, so a null Authorization is a hidden value, not a
+    // lost credential: writing on every credit read and every line would rewrite the connection for nothing, and
+    // asking the user to reveal the secret is not ours to do. What we wrote for this registration and this token is
+    // remembered instead, so a refreshed token or another account writes again and an unchanged one does not.
+    const shown = row.headers?.Authorization, known = this.synced?.id === row.id && this.synced?.token === token;
+    const stale = row.protocolVersion !== PROTOCOL_PREFERENCE || (shown == null ? !known : shown !== 'Bearer ' + token);
+    if (stale) {
+      const answer = await api.servers.update({registrationId: row.id, displayName: record.name, endpoint: ENDPOINT, headers: {...row.headers, Authorization: 'Bearer ' + token}, protocolVersion: PROTOCOL_PREFERENCE});
+      row = ttServerRecord(answer, '更新');
+      this.synced = {id: row.id, token};
       this.catalog = null; check();
-    }
+    } else this.synced = {id: row.id, token};
+    // A connection the user paused is theirs: it is reported, never switched back on. Only one this call just made
+    // is enabled, which is what a first connection needs (TT creates every registration paused).
     if (row.state !== 'active') {
       if (!created) throw Error('TT 的小手机专用 MCP 连接已暂停，请在 TT MCP 管理器启用后再试');
       await api.servers.setState({registrationId: row.id, state: 'active'}); check();
@@ -103,7 +128,7 @@ export class FishTtMcp {
     });
   }
   disconnect() {
-    this.epoch++; this.abort.abort(); this.abort = new AbortController(); this.catalog = null;
+    this.epoch++; this.abort.abort(); this.abort = new AbortController(); this.catalog = null; this.synced = null;
     return this.enqueue(async () => {
       const record = this.record(); if (!record) return;
       const api = await this.api(), row = await this.owned(api, record);

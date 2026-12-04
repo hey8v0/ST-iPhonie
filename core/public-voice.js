@@ -1,6 +1,7 @@
 import {DialoguePlayer} from './player.js';
 import {findRoute} from './routes.js';
 import {buildRequest} from './providers.js';
+import {fishChannel as fishChannelOf} from './parameters.js';
 
 const aborted = () => Object.assign(Error('已取消配音'), {name: 'AbortError'});
 const waitFor = (promise, signal) => new Promise((resolve, reject) => {
@@ -23,7 +24,9 @@ export function publicVoice(backend, ask) {
       try {
         buildRequest(route.engine, s.connections[route.engine], {...route, language: route.language || s.general.defaultLanguage}, {role: route.name, text: '预览', emotion: ''}, backend.providers.references);
         // Custom services may be local and anonymous; their own template and provider validate authentication.
-        if (route.engine !== 'custom' && !backend.keyStatus(route.engine) && !(route.engine === 'fish' && backend.providers.fishMcp?.status().connected)) missing = '请先连接这个角色使用的语音引擎';
+        // Fish: ready when the channel this line would be paid through is the one that is set up.
+        const fishChannel = route.engine === 'fish' ? fishChannelOf(s.connections.fish, !!backend.providers.fishMcp?.status().connected) : '';
+        if (route.engine !== 'custom' && !backend.keyStatus(route.engine) && !(fishChannel === 'subscription')) missing = '请先连接这个角色使用的语音引擎';
       } catch (error) { missing = error.message; }
     }
     return {ready: !missing, missing, role: route?.name || String(name || ''), engine: route?.engine || ''};

@@ -1,11 +1,24 @@
 import {btn, esc, input, menu} from './common.js';
 import {icon} from './icons.js';
+import {TTSParameters} from '../core/parameters.js';
 
 // A text field for arbitrary model IDs and a separate phone-styled model picker.
 // Unlike <datalist>, opening the picker NEVER filters by the field's value.
-export function voiceModelControl(value, {follow = '', refresh = false} = {}) {
+export function voiceModelControl(value, {follow = ''} = {}) {
   const placeholder = follow ? `placeholder="跟随引擎 · ${esc(follow)}"` : '';
-  return `<div class="music-selfhost voice-model-combo">${input('model', value, 'text', `${placeholder} autocomplete="off" autocapitalize="off" spellcheck="false"`)}${btn('choose-voice-model', icon('down'), 'chip-button', 'aria-label="展开全部语音模型" aria-haspopup="dialog"')}${refresh ? btn('voice-model-refresh', icon('refresh') + '读取', 'secondary small') : ''}</div>`;
+  return `<div class="music-selfhost voice-model-combo">${input('model', value, 'text', `${placeholder} autocomplete="off" autocapitalize="off" spellcheck="false"`)}${btn('choose-voice-model', icon('down'), 'chip-button', 'aria-label="读取并选择语音模型" aria-haspopup="dialog"')}</div>`;
+}
+
+/** Load the current channel's model directory when its picker opens. */
+export async function readVoiceModelChoices(api, engine, connection) {
+  const fishConnected = engine === 'fish' && !!api.fishSubscriptionStatus?.().connected;
+  if (engine === 'fish' && TTSParameters.fishChannel(connection, fishConnected) === 'subscription') {
+    if (!fishConnected) throw Error('请先连接 Fish 订阅账户');
+    const speech = await api.fishSpeechModelsRefresh();
+    const ids = speech.known ? speech.models : [speech.declared].filter(Boolean);
+    return {models: ids.map(id => ({id})), note: speech.known ? '' : 'Fish 订阅接口未公布完整模型列表，可以手动填写模型 ID。'};
+  }
+  return api.voiceModels(engine, connection, true);
 }
 
 export const FOLLOW_MODEL = '__follow_engine__';

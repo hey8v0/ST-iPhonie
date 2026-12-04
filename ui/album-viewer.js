@@ -7,7 +7,7 @@
 import {icon} from './icons.js';
 import {esc} from './common.js';
 import {openImageViewer} from '../image-viewer.js';
-import {fly} from './carry.js';
+import {fly, moving as motionEnabled} from './carry.js';
 import {zoomPoint} from './album-zoom.js';
 
 const SLIDE = 100 / 3;
@@ -22,7 +22,7 @@ const when = t => { const d = new Date(t), p = n => String(n).padStart(2, '0'); 
  * the photo was tapped (a rect); the picture grows out of it once it has loaded (ui/carry.js). to(id): where that
  * photo is in the grid (a rect), for a swipe down to put it back there.
  */
-export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from = null, to = null, onClose = () => {}, onPage = () => {}, onHold = null, preload = false, onPullDown = null, onDisplay = null}) {
+export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from = null, to = null, onClose = () => {}, onPage = () => {}, onHold = null, preload = false, onPullDown = null, onDisplay = null, onRequestClose = null}) {
   const {doc, win} = ctx;
   let list = ids.slice(), at = Math.min(list.length - 1, Math.max(0, index)), closed = false, moving = false, chrome = true, info = false;
   const failed = new Set();
@@ -71,11 +71,12 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
     return url;
   }
   /** The first picture grows out of the tapped thumbnail, once, when it can be measured. */
-  let start = from;
+  let start = from, entryAnimation, leaving = false;
   function grown(img) {
     if (!start) return;
     const rect = start; start = null;
-    const go = () => fly(win, img, rect, {duration: 340, easing: 'soft'});
+    const id = img.dataset.id;
+    const go = () => { if (!closed && !leaving && img.dataset.id === id) entryAnimation = fly(win, img, rect, {duration: 275, easing: 'soft'}); };
     if (img.complete && img.naturalWidth) go(); else img.addEventListener('load', go, {once: true});
   }
   /** The three slides: the one before, this one, the one after; pictures further away are let go. */
@@ -192,9 +193,19 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
   }
   function unlift() { root.removeAttribute('data-pulling'); root.style.backgroundColor = ''; paint(true); }
   /** Swiped down: the photo goes back into its square in the grid (or drops away), then the album closes. */
+  const requestClose = () => onRequestClose ? onRequestClose() : (to && motionEnabled(win) ? dismiss() : close());
   function dismiss() {
+    if (closed || leaving) return;
+    leaving = true;
     const img = slots[1], target = to?.(list[at]);
+    // A picture that never loaded still goes back the way it came (it may be mid-flight, or simply not decoded yet):
+    // closing outright would make the pull-down feel like it dropped the page instead of putting it away.
     if (win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return close();
+    // Keep the visible pose even when returning before the opening flight finishes.
+    const current = win.getComputedStyle(img).transform;
+    entryAnimation?.cancel();
+    img.style.transition = 'none';
+    img.style.transform = current === 'none' ? '' : current;
     root.toggleAttribute('data-leaving', true);
     root.removeAttribute('data-pulling');
     root.style.backgroundColor = 'rgba(0,0,0,0)';
@@ -298,10 +309,10 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
   stage.addEventListener('pointerup', end);
   stage.addEventListener('pointercancel', end);
   const onKey = e => {
-    if (doc.querySelector('.sttts-viewer, .overlay')) return;
+    if (leaving || doc.querySelector('.sttts-viewer, .overlay')) return;
     if (e.key === 'ArrowLeft') { e.preventDefault(); go(-1); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); go(1); }
-    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (info) setInfo(false); else close(); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); if (info) setInfo(false); else requestClose(); }
   };
   doc.addEventListener('keydown', onKey, true);
   root.addEventListener('click', async e => {
@@ -309,7 +320,8 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
     if (!b) return;
     e.preventDefault();
     const v = b.dataset.av;
-    if (v === 'close') return close();
+    if (leaving) return;
+    if (v === 'close') return requestClose();
     if (v === 'prev') return go(-1);
     if (v === 'next') return go(1);
     if (v === 'zoom') return zoom();
@@ -357,6 +369,7 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
   function close() {
     if (closed) return;
     closed = true;
+    entryAnimation?.cancel();
     win.clearTimeout(tapTimer); win.clearTimeout(wheelTimer);
     win.clearTimeout(holdTimer);
     doc.removeEventListener('keydown', onKey, true);
@@ -367,5 +380,5 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
   }
   fill();
   root.querySelector('[data-av=close]').focus({preventScroll: true});
-  return {root, close, get index() { return at; }, get id() { return list[at]; }, get open() { return !closed; }, go};
+  return {root, close, requestClose, get index() { return at; }, get id() { return list[at]; }, get open() { return !closed; }, go};
 }

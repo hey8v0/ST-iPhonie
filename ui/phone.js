@@ -306,7 +306,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     const gone = () => { inert.set(overlay, false); overlay.remove(); }, h = panel.offsetHeight || 400;
     const dur = isTop ? 220 : 240;
     overlay.animate([{opacity: 1}, {opacity: 0}], {duration: dur, easing: 'ease-in', fill: 'forwards'});
-    const targetY = isTop ? -Math.min(72, Math.max(40, h * .18)) : Math.max(140, h * .55);
+    const targetY = isTop ? -Math.min(72, Math.max(40, h * .18)) : Math.max(from + 40, h + 24);
     panel.animate([{transform: `translateY(${from}px)`, opacity: 1}, {transform: `translateY(${targetY}px)`, opacity: isTop ? 0 : 1}], {duration: dur, easing: 'cubic-bezier(.45,0,.8,.55)', fill: 'forwards'}).finished.then(gone, gone);
     win.setTimeout(gone, 500);
   }
@@ -316,42 +316,64 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
    */
   function dragToClose(overlay, d) {
     const panel = overlay.querySelector('.sheet'), head = overlay.querySelector('.sheet-header');
-    let g = null;
-    head.addEventListener('pointerdown', e => {
-      if (e.button > 0 || overlay.className !== 'overlay' || e.target.closest('button,input,select,textarea,a')) return;
-      g = {id: e.pointerId, y: e.clientY, dy: 0, v: 0, last: {y: e.clientY, t: e.timeStamp}, on: false};
+    let g = null, frame = 0, shade;
+    const paint = () => {
+      frame = 0;
+      if (!g?.on || !d.live) return;
+      panel.style.transform = `translateY(${g.dy}px)`;
+      shade.style.opacity = String(1 - Math.min(1, Math.max(0, g.dy) / g.h));
+    };
+    panel.addEventListener('pointerdown', e => {
+      if (g || e.button > 0 || overlay.className !== 'overlay' || (e.target !== panel && !head.contains(e.target)) || e.target.closest('button,input,select,textarea,a')) return;
+      g = {id: e.pointerId, y: e.clientY, dy: 0, v: 0, lastY: e.clientY, lastTime: e.timeStamp, on: false};
+      try { panel.setPointerCapture(e.pointerId); } catch { /* synthetic pointer */ }
     });
-    head.addEventListener('pointermove', e => {
+    panel.addEventListener('pointermove', e => {
       if (!g || e.pointerId !== g.id) return;
       const dy = e.clientY - g.y;
       if (!g.on) {
-        if (Math.abs(dy) < 6) return;
-        if (dy < 0) { g = null; return; }
+        if (dy < 6) return;
         g.on = true;
         g.h = panel.offsetHeight || 400;
-        try { head.setPointerCapture(e.pointerId); } catch { /* fine */ }
-        panel.style.animation = 'none'; panel.style.transition = 'none';
+        // Continue from the displayed position when caught during a spring or entrance.
+        const transform = win.getComputedStyle(panel).transform;
+        g.base = transform === 'none' || !win.DOMMatrixReadOnly ? 0 : new win.DOMMatrixReadOnly(transform).m42;
+        if (!shade) {
+          shade = doc.createElement('div');
+          shade.className = 'sheet-drag-shade';
+          shade.style.backgroundColor = win.getComputedStyle(overlay).backgroundColor;
+          overlay.style.backgroundColor = 'transparent';
+          overlay.prepend(shade);
+        }
+        shade.style.transition = panel.style.transition = 'none';
+        panel.style.animation = 'none';
       }
-      g.dy = dy < 0 ? -Math.sqrt(-dy) * 2 : dy;
-      const h = g.h || 400;
-      panel.style.transform = `translateY(${g.dy}px)`;
-      overlay.style.backgroundColor = `rgba(10,20,40,${(.36 * (1 - Math.min(1, Math.max(0, g.dy) / h))).toFixed(3)})`;
-      if (e.timeStamp > g.last.t) { g.v = (e.clientY - g.last.y) / (e.timeStamp - g.last.t); g.last = {y: e.clientY, t: e.timeStamp}; }
+      g.dy = Math.max(0, dy + g.base);
+      if (e.timeStamp > g.lastTime) {
+        g.v = (e.clientY - g.lastY) / (e.timeStamp - g.lastTime);
+        g.lastY = e.clientY;
+        g.lastTime = e.timeStamp;
+      }
+      if (!frame) frame = win.requestAnimationFrame(paint);
     });
     const end = e => {
       if (!g || e.pointerId !== g.id) return;
+      if (frame) { win.cancelAnimationFrame(frame); paint(); }
       const was = g;
       g = null;
-      if (!was.on) return;
-      const h = was.h || panel.offsetHeight || 400, fresh = e.timeStamp - was.last.t < 90;
-      if (e.type !== 'pointercancel' && (was.dy > h * .28 || (fresh && was.v > .55 && was.dy > 20))) { d.close(null, {from: was.dy}); return; }
-      panel.style.transition = 'transform .5s cubic-bezier(.2,1.25,.3,1)';
+      if (!was.on || !d.live) return;
+      const fresh = e.timeStamp - was.lastTime < 90;
+      if (e.type === 'pointerup' && (was.dy > was.h * .28 || (fresh && was.v > .55 && was.dy > 20))) {
+        d.close(null, {from: was.dy});
+        return;
+      }
+      panel.style.transition = motion.matches ? 'none' : 'transform .26s cubic-bezier(.2,1.08,.3,1)';
+      shade.style.transition = motion.matches ? 'none' : 'opacity .22s ease-out';
       panel.style.transform = '';
-      overlay.style.backgroundColor = '';
-      win.setTimeout(() => { panel.style.transition = ''; }, 520);
+      shade.style.opacity = '1';
     };
-    head.addEventListener('pointerup', end);
-    head.addEventListener('pointercancel', end);
+    for (const name of ['pointerup','pointercancel','lostpointercapture']) panel.addEventListener(name, end);
+    d.onClose(() => { g = null; if (frame) win.cancelAnimationFrame(frame); });
   }
   function confirm(title, text = '', options = {}) {
     return new Promise(resolve => {

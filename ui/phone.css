@@ -198,6 +198,8 @@ button[aria-pressed=true] small,.primary small{color:inherit;opacity:.85}
 .app-icon.slot .app-label{opacity:.8}
 .slot-note{text-align:center;font-size:12px;font-weight:700;padding:14px 20px 0;opacity:.85}
 .dots{display:flex;gap:7px;justify-content:center;padding:8px 0 10px;flex-shrink:0}
+/* A width transition lays the row out again; with only a handful of dots that costs nothing, and scaleX would
+   stretch the dot over its neighbour (transform does not move the dots after it). Kept as width. */
 .dots i{width:7px;height:7px;border-radius:50%;background:currentColor;opacity:.3;transition:width .25s,opacity .25s}
 .dots i[data-on]{opacity:.9;width:18px;border-radius:4px}
 .phone-dock{margin:0 12px 24px;padding:12px 4px;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-radius:32px;flex-shrink:0;background:rgba(255,255,255,.36);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.55)}
@@ -342,7 +344,7 @@ button[aria-pressed=true] small,.primary small{color:inherit;opacity:.85}
 .setting-row>.switch-label>.info{vertical-align:middle;margin-left:6px}
 .setting-row small{font-weight:600}
 .switch{appearance:none;-webkit-appearance:none;width:50px;height:30px;border-radius:999px;background:var(--line);position:relative;flex-shrink:0;cursor:pointer;margin:0;transition:background .2s}
-.switch:after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;box-shadow:0 2px 4px rgba(0,0,0,.2);transition:transform .25s cubic-bezier(.3,1.4,.5,1)}
+.switch:after{content:"";position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;box-shadow:0 2px 4px rgba(0,0,0,.2);transition:transform .25s cubic-bezier(.3,1.4,.5,1),width .12s ease-out}
 .switch:checked{background:var(--e-btn,var(--accent-btn))}
 .switch:checked:after{transform:translateX(20px)}
 .info{width:22px;height:22px;min-width:22px;border-radius:50%;border:1.5px solid var(--ink2);color:var(--ink2);font:italic 700 12px Georgia,serif;display:inline-grid;place-items:center;position:relative;padding:0}
@@ -425,6 +427,8 @@ details>div{padding-bottom:10px}
 
 /* ---------- Sheets, toast, lock ---------- */
 .overlay,.overlay-out{position:absolute;inset:0;z-index:60;display:flex;align-items:flex-end;padding:10px 10px 22px;background:rgba(10,20,40,.36);animation:fade .2s}
+.sheet-drag-shade{position:absolute;inset:0;pointer-events:none}
+.sheet-drag-shade + .sheet{position:relative}
 .overlay-out,.overlay-out .sheet{animation:none;pointer-events:none}
 .overlay[data-over],.overlay-out[data-over]{background:rgba(10,20,40,.22)}
 .overlay.reading-chat-overlay,.overlay.reading-chat-overlay .sheet{animation:none}
@@ -1082,7 +1086,7 @@ details>div{padding-bottom:10px}
 .qq-tabs button:active .qq-tab-ico{transform:scale(.86);transition-duration:.08s}
 .cc-toggle .bubble{transition:transform .38s cubic-bezier(.3,1.7,.45,1),background .2s,color .2s}
 .cc-toggle:active .bubble{transform:scale(.88);transition-duration:.08s}
-.segmented button{transition:background .25s,color .25s,box-shadow .25s,transform .35s cubic-bezier(.3,1.7,.45,1)}
+.segmented button{transition:transform .35s cubic-bezier(.3,1.7,.45,1)}
 .segmented button:active{transform:scale(.95)}
 .switch:active:after{width:30px}
 .switch:checked:active:after{transform:translateX(14px)}
@@ -1664,8 +1668,10 @@ button.moment-note{color:var(--accent-ink);text-decoration:underline;text-underl
 .pp-blank svg{width:24px;height:24px;justify-self:center}
 .pp-blank em{font-style:normal;font-size:11px;line-height:1.35;color:#fff;text-shadow:0 1px 4px rgba(0,0,0,.25);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .pp-w-photo .pp-blank em{display:none}
-.pp-wait{position:absolute;inset:0;background:linear-gradient(110deg,transparent 30%,rgba(255,255,255,.55) 50%,transparent 70%) 0 0/200% 100%;animation:pp-shimmer 1.4s linear infinite}
-@keyframes pp-shimmer{to{background-position:-200% 0}}
+/* The light passes over on the compositor (translateX) rather than repainting a background every frame; .pp-shot clips it. */
+.pp-wait{position:absolute;inset:0;overflow:hidden}
+.pp-wait::after{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 30%,rgba(255,255,255,.55) 50%,transparent 70%);transform:translateX(-100%);animation:pp-shimmer 1.4s ease-in-out infinite}
+@keyframes pp-shimmer{to{transform:translateX(100%)}}
 .pp-viewer{--pp-bg:#000;color:#fff}
 .pp-viewer .pp-bar{background:rgba(20,20,20,.85);border-color:rgba(255,255,255,.08)}
 .pp-viewer .pp-bar>b{color:#fff}
@@ -3072,10 +3078,14 @@ summary:has(.fold-note):after{margin-left:8px;flex-shrink:0}
 @media (prefers-reduced-motion:reduce){.sw-main,.sw-act,.sw-check,.sw-check svg{transition:none}.sw-bar,.sw-chosen .sw-check{animation:none}}
 @media (prefers-reduced-motion:reduce){.view[data-app=gallery] .photo-grid button,.album-pick button,.album-card{transition:none}.select-bar,.album-more,.album-bar button.pop svg,.canvas-heart.pop svg{animation:none}}
 /* 分段: the fill carried from the old button to the new one (ui/motion.js); the buttons stay over it. */
-.segmented{position:relative}
-.segmented button{position:relative;z-index:1}
+.segmented,.size-chips,.draw-count{position:relative}
+.segmented button,.size-chips button,.draw-count button{position:relative;z-index:1}
+.size-chips{isolation:isolate}
+.size-chips button:not([aria-pressed=true]):not(:disabled){z-index:auto;background:transparent;box-shadow:none}
+.size-chips button:not([aria-pressed=true]):not(:disabled)::before{content:'';position:absolute;inset:0;z-index:-2;border-radius:inherit;background:var(--card);box-shadow:inset 0 0 0 2px var(--line);pointer-events:none}
+.size-chips>.seg-pill{z-index:-1}
 .seg-pill{position:absolute;z-index:0;pointer-events:none;transform-origin:left center}
-.segmented button.seg-arriving{background:transparent!important;border-color:transparent!important;box-shadow:none!important;transition:color .2s,transform .35s cubic-bezier(.3,1.7,.45,1)}
+.size-chips button.seg-arriving,.segmented button.seg-arriving,.draw-count button.seg-arriving{background:transparent!important;border-color:transparent!important;box-shadow:none!important}
 /* Decorated bubbles move only on the last few messages: dozens of moving bubbles would cost a phone every frame. The
    last six are marked by chat.js (data-recent): :nth-last-child() made the browser restyle every message whenever a row
    came or went at the end (the typing dots, each new message). */

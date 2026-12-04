@@ -2,14 +2,14 @@ import {SONG_KEYS, SING_NAMES, LYRIA_MODELS, REPLICATE_MODELS} from '../core/son
 import {createView, esc, engines, btn, field, input, select, textArea, toggle, heading, help, groupTitle, plate, menu} from './common.js';
 
 const TIERS = {0: '未订阅', 1: 'Tablet', 2: 'Scroll', 3: 'Opus'};
-import {fishAccount, fishAccountFacts} from './fish-account.js';
+import {fishAccount, fishAccountFacts, billingDate} from './fish-account.js';
 import {icon, spark} from './icons.js';
 import {swipeRow, mountSwipeList} from './swipe-list.js';
 import {layerSort} from './layer-sort.js';
 import {layerTree, tidyGroups, arrangeRows} from '../core/layers.js';
 import {fly} from './carry.js';
 import {openCustomCatalog, modelPicker} from './custom-catalog.js';
-import {voiceModelControl, chooseVoiceModel} from './voice-model-picker.js';
+import {voiceModelControl, chooseVoiceModel, readVoiceModelChoices} from './voice-model-picker.js';
 import {catalogDefaults, officialSpeechService, CUSTOM_TEMPLATES, voicesFromFolder, shortLanguage, customHint, customSlots, voiceFromLink} from '../core/custom-voice.js';
 import {cleanAddress, fromCurl} from '../core/custom-detect.js';
 
@@ -80,7 +80,7 @@ export function enginesApp(ctx) {
     return b.kind === 'characters' ? number(b.left) : '$' + b.credit.toFixed(2);
   };
   async function loadBalance(id, refresh = false) {
-    if (id === 'fish' && api.fishSubscriptionStatus?.().connected) return loadFishCredits(refresh);
+    if (id === 'fish' && fishChannelNow() === 'subscription') return loadFishCredits(refresh);
     if (!PRICED.includes(id) || !api.keyStatus(id)) return;
     const entry = balances.get(id) || {};
     balances.set(id, {...entry, loading: true});
@@ -109,7 +109,7 @@ export function enginesApp(ctx) {
   function card(id, tag = 'button') {
     // the settings once per card (each read is a copy of all of them)
     const st = api.getState();
-    const comfy = id === 'comfy', saved = comfy ? !!st.draw.comfy.url : api.keyStatus(id), nai = id === 'nai', llm = id === 'llm', vector = id === 'embed', d = st.draw, fishSubscribed = id === 'fish' && !!api.fishSubscriptionStatus?.().connected;
+    const comfy = id === 'comfy', saved = comfy ? !!st.draw.comfy.url : api.keyStatus(id), nai = id === 'nai', llm = id === 'llm', vector = id === 'embed', d = st.draw, fishSubscribed = id === 'fish' && fishChannelNow() === 'subscription';
     const em = vector ? (engine === 'embed' && embedDraft ? embedDraft : st.embed) : null;
     const name = nameOf(id), t = llm ? (engine === 'llm' && textDraft ? textDraft : st.text) : null, custom = t?.source === 'custom';
     const activeTextPreset = llm && custom ? (t.presets.find(p => p.id === t.active) || t.presets[0]) : null;
@@ -280,6 +280,7 @@ export function enginesApp(ctx) {
       + groupTitle('订阅', btn('refresh-subscription', icon('refresh') + '刷新', 'chip-button', saved ? '' : 'disabled'))
       + `<div class="group">
           <div class="setting-row"><span>档位</span><small>${subscription ? TIERS[subscription.tier] || '未知' : saved ? (relayNoSubscription() ? '中转不提供' : subscriptionError ? '读取失败' : '读取中') : '—'}</small></div>
+          <div class="setting-row"><span>订阅到期</span><small>${esc(billingDate(subscription?.expiresAt) || '—')}</small></div>
           <div class="setting-row"><span>Anlas 余额</span><strong>${subscription ? subscription.anlas : '—'}</strong></div>
           <div class="setting-row"><span>免费小图</span><small>${subscription ? (subscription.unlimited ? 'V4.5 及更早：无限（28 步、1024×1024 以内）' : subscription.active ? '仅 Opus 可用：每张图都会扣 Anlas' : '订阅未生效：每张图都会扣 Anlas') : '—'}</small></div>
           ${subscription?.unlimited ? `<div class="setting-row"><span>V5 免费额度</span><small>${subscription.usage ? (subscription.usage.negative || subscription.usage.percent < 2 ? `${subscription.usage.percent}% · 已用完，会扣 Anlas` : `还剩 ${subscription.usage.percent}%，会慢慢恢复`) : '未读到'}</small></div>` : ''}
@@ -632,7 +633,7 @@ export function enginesApp(ctx) {
     return {r, switched};
   }
   function balanceGroup() {
-    if (engine === 'fish' && api.fishSubscriptionStatus?.().connected) return '';
+    if (engine === 'fish' && fishChannelNow() === 'subscription') return '';
     if (!PRICED.includes(engine)) return '';
     const saved = api.keyStatus(engine), entry = balances.get(engine) || {}, b = entry.value;
     const state = !saved ? '填写密钥后可以查看' : entry.loading && !b ? '读取中' : entry.error && !b ? '读取失败' : '';
@@ -644,7 +645,7 @@ export function enginesApp(ctx) {
       rows = `<div class="setting-row"><span>档位</span><small>${esc(tier)}${status ? ' · ' + status : ''}</small></div>
         <div class="field balance-meter"><div class="meter-label"><span>本期已用</span><output>${number(b.used)} / ${number(b.limit)}</output></div><span class="meter-track" role="img" aria-label="已用 ${Math.round(ratio * 100)}%"><i style="width:${(ratio * 100).toFixed(1)}%"></i></span></div>
         <div class="setting-row"><span>剩余额度</span><strong>${number(b.left)}</strong></div>
-        <div class="setting-row"><span>下次重置</span><small>${b.resetAt ? new Date(b.resetAt).toLocaleString('zh-CN', {hour12: false}) : '—'}</small></div>`;
+        <div class="setting-row"><span>下次重置</span><small>${b.resetAt ? billingDate(b.resetAt) || '—' : '—'}</small></div>`;
     } else if (b?.kind === 'credit') {
       rows = `<div class="setting-row"><span>API 余额</span><strong>$${b.credit.toFixed(2)}</strong></div>
         <div class="setting-row"><span>免费额度</span><small>${b.free ? '还有' : '没有或已用完'}</small></div>`;
@@ -653,28 +654,46 @@ export function enginesApp(ctx) {
       + `<div class="group${b?.kind === 'characters' ? ' pad' : ''}">${rows}</div>${entry.error ? `<p class="error-copy hint">${esc(entry.error)}</p>` : ''}` + '</section>';
   }
 
+  /** Fish: which way lines are paid for, as the page sees it. A connection saved before the choice existed has none,
+   *  and keeps what it always did: the subscription while it is connected, the API otherwise. */
+  function fishChannelNow() {
+    const saved = api.getState().connections.fish?.channel, connected = !!api.fishSubscriptionStatus?.().connected;
+    return saved === 'api' || saved === 'subscription' ? saved : connected ? 'subscription' : 'api';
+  }
+  /** Fish: which way lines are paid for. Both may be set up at once; this says which one is used. */
+  function fishChannelRow() {
+    const connected = !!api.fishSubscriptionStatus?.().connected, hasKey = !!api.keyStatus('fish');
+    const chosen = ['api', 'subscription'].includes(api.getState().connections.fish?.channel);
+    const channel = fishChannelNow();
+    const note = !chosen
+      ? `还没有选过通道，按原来的方式：订阅账户连着就用订阅积分，没连就用 API。现在${connected ? '已连接订阅账户，用的是订阅积分' : hasKey ? '没有连接订阅账户，用的是 API' : '还没有可用的通道：连接订阅账户，或填写 API Key'}。`
+      : channel === 'subscription'
+        ? (connected ? '配音、试听都用 Fish 订阅账户的积分。' : '选的是订阅积分，但订阅账户还没有连接：请先连接，或改成 API。不会自动改用 API 扣费。')
+        : (hasKey ? '配音、试听都走 API 密钥（或中转），按 API 余额计费；订阅账户保持连接，不用解绑。' : '选的是 API，但还没有填写 API Key：请先填写，或改成订阅积分。');
+    return field('计费通道', select('fish-channel', channel, [['subscription', '网页订阅积分'], ['api', 'API（含中转）']]), note);
+  }
   function renderDetail() {
     const schema = api.engineSchema(engine, draft());
     drafts.set(engine, schema.connection);
     const c = draft(), saved = api.keyStatus(engine), fish = engine === 'fish' ? api.getState().connections.fish : null;
+    const fishSubscription = !!fish && fishChannelNow() === 'subscription';
     v.root.dataset.engine = engine;
     const tags = ['doubao', 'custom'].includes(engine) || engine === 'eleven' && !/^eleven_v[34]/.test(c.model) ? [] : engine === 'fish' && !['s1', 'drama-3'].includes(c.model) ? ['happy', 'whispers sweetly', 'slightly sad'] : schema.tags;
     const unsupported = schema.models.filter(m => !m.supported).map(m => m.id + '：' + m.reason).join('\n');
     v.draw(heading(engines[engine], moreButton(), 'Engine Card')
+      + (fish ? `<div class="group pad">${fishChannelRow()}</div>` : '')
       + card(engine, 'div')
-      + (engine === 'fish' ? fishAccount(api.fishSubscriptionStatus?.(), fishCredits) : '')
+      + (fishSubscription ? fishAccount(api.fishSubscriptionStatus?.(), fishCredits) : '')
       + groupTitle(engine === 'fish' ? '配音设置' : '连接')
       + `<div class="group pad">
           ${engine === 'custom' ? customSetRow() + customAddressRow() : ''}
-          ${engine === 'fish' && api.fishSubscriptionStatus?.().connected ? '<details data-group="fish-api"><summary>API 备用连接<small class="fold-note">当前使用订阅积分</small></summary><div class="fold-body">' : ''}
-          ${keyRows(engine)}
-          ${engine === 'custom' ? customKeyField(saved) : field(saved ? '再加一个密钥' : 'API Key', textArea('key', '', `rows="1" class="code key-paste" autocomplete="off" spellcheck="false" placeholder="${saved ? '粘贴新的密钥' : '粘贴密钥，多个就每行一个'}"`), '粘贴完点一下别处就保存了。可以保存多个账号的密钥，新加的排在后面，不用的可以单独删掉。先用排在前面的；某个密钥被拒（401、403）、额度用完（402）或请求太频繁（429）时，自动换下一个重试，这次打开页面里不再用它。想手动换，点那个密钥的「用这个」：马上改用它，并把它排到第一个，以后打开也先用它。\n\n密钥只保存在当前浏览器和酒馆地址，按账户分别保存。')}
-          ${engine === 'fish' && api.fishSubscriptionStatus?.().connected ? '</div></details>' : ''}
+          ${fishSubscription ? '' : keyRows(engine)}
+          ${fishSubscription ? '' : engine === 'custom' ? customKeyField(saved) : field(saved ? '再加一个密钥' : 'API Key', textArea('key', '', `rows="1" class="code key-paste" autocomplete="off" spellcheck="false" placeholder="${saved ? '粘贴新的密钥' : '粘贴密钥，多个就每行一个'}"`), '粘贴完点一下别处就保存了。可以保存多个账号的密钥，新加的排在后面，不用的可以单独删掉。先用排在前面的；某个密钥被拒（401、403）、额度用完（402）或请求太频繁（429）时，自动换下一个重试，这次打开页面里不再用它。想手动换，点那个密钥的「用这个」：马上改用它，并把它排到第一个，以后打开也先用它。\n\n密钥只保存在当前浏览器和酒馆地址，按账户分别保存。')}
           ${engine==='custom' && c.params.url ? (customSlots(c.params).has('model') ? modelPicker('custom-models','默认模型',c.params.cloudModel || '选择模型') : '') + btn('custom-voices','浏览音色','secondary small') : ''}
-          ${schema.models.length > 1 ? field('默认模型', voiceModelControl(c.model, {refresh:true}), [schema.modelNote,voiceDirectories.get(engine)?.note,'手动填写模型 ID，或点箭头查看全部模型。新模型若需要不同的 API 协议，还须更新插件适配。角色没有单独指定模型时使用这里的模型。'].filter(Boolean).join('\n\n')) : ''}
+          ${(fish || schema.models.length > 1) ? field('默认模型', voiceModelControl(c.model), [unsupported ? '这个通道不能保证用这些模型：\n' + unsupported : '', schema.modelNote, fishSubscription ? '' : voiceDirectories.get(engine)?.note, '手动填写模型 ID，或点箭头读取当前通道的模型。新模型若需要不同的 API 协议，还须更新插件适配。角色没有单独指定模型时使用这里的模型。'].filter(Boolean).join('\n\n')) : ''}
           ${engine === 'mini' ? field('服务区域', select('region', c.region, [['cn', '国内'], ['global', '国际'], ['uw', '国际 · 低延迟入口']])) : ''}
         </div>`
-      + (fish ? `<details data-group="fish-relay"><summary>中转<small class="fold-note">${fish.relay ? esc(fish.relay.replace(/^https?:\/\//, '')) : '直连 Fish Audio'}</small></summary><div class="fold-body">${fishRelay()}</div></details>` : '')
+      + (fish && !fishSubscription ? `<details data-group="fish-relay"><summary>中转<small class="fold-note">${fish.relay ? esc(fish.relay.replace(/^https?:\/\//, '')) : '直连 Fish Audio'}</small></summary><div class="fold-body">${fishRelay()}</div></details>` : '')
       + (engine === 'eleven' ? `<details data-group="eleven-relay"><summary>接口地址<small class="fold-note">${c.relay ? esc(c.relay.replace(/^https?:\/\//, '')) : '直连 ElevenLabs'}</small></summary><div class="fold-body">${field('兼容接口地址', input('eleven-relay', c.relay || '', 'url', 'placeholder="留空使用官方接口" autocomplete="off" spellcheck="false"'), '填写 ElevenLabs 官方格式兼容接口的根地址，密钥填该接口要求的密钥。配音、音色、余额和音效共用这个地址；不支持列表或余额时仍可手填音色 ID。')}</div></details>` : '')
       + (engine === 'custom' ? customServices() + (!c.params.url || /GPT-SoVITS/i.test(c.params.service || '') ? customImport() : '') : '')
       + balanceGroup()
@@ -876,10 +895,10 @@ export function enginesApp(ctx) {
     render();
     v.root.scrollTop = 0;
     // Fish: which models web pages may call now (drama-3 moves there once Fish adds it); drawn again when that changed.
-    if (id === 'fish') api.fishCatalog?.().then(changed => { if (changed && engine === 'fish') render(); }).catch(() => {});
-    if (['fish','eleven','mini','mimo','doubao'].includes(id)) refreshVoiceModels(id, false);
-    if (id === 'fish') { fishConnected = !!api.fishSubscriptionStatus?.().connected; if (fishConnected) loadFishCredits(); }
-    if (id === 'fish' && !api.fishSubscriptionStatus?.().connected) api.fishSubscriptionResume?.().then(status => {
+    if (id === 'fish' && fishChannelNow() === 'api') api.fishCatalog?.().then(changed => { if (changed && engine === 'fish') render(); }).catch(() => {});
+    if (['eleven','mini','mimo','doubao'].includes(id) || id === 'fish' && fishChannelNow() === 'api') refreshVoiceModels(id, false);
+    if (id === 'fish') { fishConnected = !!api.fishSubscriptionStatus?.().connected; if (fishConnected || fishChannelNow() === 'api') loadBalance('fish'); }
+    if (id === 'fish' && api.getState().connections.fish.channel !== 'api' && !api.fishSubscriptionStatus?.().connected) api.fishSubscriptionResume?.().then(status => {
       if (status?.connected && !v.disposed && engine === 'fish') fishLinked('Fish 订阅账户已连接（补上了刚才那次登录）');
     }).catch(() => {});
   }
@@ -898,12 +917,14 @@ export function enginesApp(ctx) {
   function fishLinked(note = 'Fish 订阅账户已连接') {
     if (v.disposed) return;
     fishConnected = true;
-    api.saveConnection('fish', {model: 'drama-3'}); drafts.delete('fish'); clearFishCredits();
+    // The model is left as the user has it: which models subscription credits cover is Fish's own list, and quietly
+    // swapping it would hide that the choice was made for them. An incompatible model is said so when it is used.
+    drafts.delete('fish'); clearFishCredits();
     if (engine === 'fish' || engine === null) render();
     loadFishCredits(true); ctx.notify(note);
   }
   const fishWake = async () => {
-    if (v.disposed || engine !== 'fish' || fishWaking) return;
+    if (v.disposed || engine !== 'fish' || fishWaking || api.getState().connections.fish.channel === 'api') return;
     const connected = !!api.fishSubscriptionStatus?.().connected;
     if (connected) {
       if (fishConnected === false) fishLinked();
@@ -1003,6 +1024,14 @@ export function enginesApp(ctx) {
     if (el.dataset.field === 'relay') { if (engine === 'nai') saveImageField({url: el.value}, el.value.trim() ? '中转地址已保存' : '已改回直连 NovelAI'); else return saveFishRelay(el.value); return; }
     if (el.dataset.field === 'eleven-relay') { api.saveConnection('eleven', {relay: el.value}); draft().relay = api.getState().connections.eleven.relay; balances.delete('eleven'); render(); ctx.notify(draft().relay ? 'ElevenLabs 接口地址已保存' : '已改回 ElevenLabs 官方接口'); return; }
     if (el.dataset.field === 'relayApi') { api.saveConnection('fish', {relayApi: el.value}); draft().relayApi = el.value; balances.delete('fish'); render(); return; }
+    if (el.dataset.field === 'fish-channel') {
+      // Saved at once, like the relay: which balance pays for the next line is not something to leave half-applied.
+      api.saveConnection('fish', {channel: el.value}); draft().channel = el.value; balances.delete('fish'); clearFishCredits();
+      render();
+      loadBalance('fish', true);
+      ctx.notify(el.value === 'subscription' ? '已改用网页订阅积分' : '已改用 API（含中转）');
+      return;
+    }
     draft()[el.dataset.field] = el.value; changed(); if(el.dataset.field==='model' && v.root.querySelector('[data-field=model]')?.tagName==='INPUT')return; render();
   });
   /** A key is saved when its box is left (several, one per line, on a voice engine). */
@@ -1034,12 +1063,12 @@ export function enginesApp(ctx) {
       image && {key: 'image-connections', icon: 'swap', label: '连接', note: '新建、切换、改名、删除保存的几组连接'},
       engine === 'custom' && {key: 'custom-sets', icon: 'swap', label: '几套接口', note: '新建、切换、改名、删除存着的几套接口'},
       engine === 'nai' && saved && {key: 'test-relay', icon: 'refresh', label: '测试连接', note: '发一个空请求试探出图接口，不出图、不扣 Anlas'},
-      voice && !['custom','doubao'].includes(engine) && {key: 'read-voices', icon: 'refresh', label: '测试连接', note: '读一次音色列表，看密钥能不能用'},
-      engine === 'fish' && api.getState().connections.fish.relay && saved && {key: 'test-fish-relay', icon: 'refresh', label: '测试中转', note: '看中转转发了哪些接口，格式不对会自动切换'},
+      voice && !['custom','doubao'].includes(engine) && !(engine === 'fish' && fishChannelNow() === 'subscription') && {key: 'read-voices', icon: 'refresh', label: '测试连接', note: '读一次音色列表，看密钥能不能用'},
+      engine === 'fish' && fishChannelNow() === 'api' && api.getState().connections.fish.relay && saved && {key: 'test-fish-relay', icon: 'refresh', label: '测试中转', note: '看中转转发了哪些接口，格式不对会自动切换'},
       engine === 'fish' && {key: 'references', icon: 'wave', label: '管理参考音频'},
       voice && {key: 'request-preview', icon: 'eye', label: '请求预览', note: '看看发给服务的请求长什么样'},
       engine === 'llm' && textDraft.presets.length > 1 && {key: 'text-delete', icon: 'trash', label: `删除「${textPreset().name}」这套接口`, danger: true},
-      saved && {key: 'clear-key', icon: 'trash', label: engine === 'custom' || engine === 'llm' ? '清除这套接口的密钥' : voice ? '清除全部密钥' : '清除密钥', danger: true}]);
+      saved && !(engine === 'fish' && fishChannelNow() === 'subscription') && {key: 'clear-key', icon: 'trash', label: engine === 'custom' || engine === 'llm' ? '清除这套接口的密钥' : voice ? '清除全部密钥' : '清除密钥', danger: true}]);
     if (picked) await act(picked, el);
   }
   const readValue = (el, f) => f.type === 'boolean' ? el.checked : f.type === 'number' ? (el.value === '' ? '' : Number(el.value)) : f.type === 'select' ? f.options.find(([key]) => String(key) === el.value)?.[0] : el.value;
@@ -1105,24 +1134,26 @@ export function enginesApp(ctx) {
       case 'choose-voice-model': {
         const id = engine, connection = draft();
         if (!id || !connection) break;
-        const rows = await api.voiceModels(id, api.getState().connections[id], false);
-        if (v.disposed || engine !== id || draft() !== connection) break;
-        voiceDirectories.set(id, rows);
+        const channel = id === 'fish' ? fishChannelNow() : '';
+        const valid = () => !v.disposed && engine === id && draft() === connection && (id !== 'fish' || channel === fishChannelNow());
+        const rows = await v.busy(el, () => readVoiceModelChoices(api, id, connection));
+        if (!rows || !valid()) break;
+        if (channel !== 'subscription') voiceDirectories.set(id, rows);
+        if (rows.note) ctx.notify(rows.note);
         const picked = await chooseVoiceModel(ctx, rows.models, connection.model);
-        if (picked === null || v.disposed || engine !== id || draft() !== connection) break;
+        if (picked === null || !valid()) break;
         connection.model = picked;
         changed();
         render();
         break;
       }
-      case 'voice-model-refresh': await v.busy(el,()=>refreshVoiceModels(engine,true)); break;
       case 'fish-refresh': await loadFishCredits(true); break;
       case 'fish-account-menu': {
         const key = await menu(ctx, '订阅连接', [{key:'fish-subscription',icon:'swap',label:'重新授权 / 切换团队'}, {key:'fish-diagnose',icon:'info',label:'连接诊断'}, {key:'fish-disconnect',icon:'close',label:'断开订阅账户',danger:true}]);
         if (key) await act(key, el);
         break;
       }
-      case 'fish-subscription': await api.fishSubscriptionConnect(); fishLinked('Fish 订阅账户已连接；角色若单独指定了模型，也需选择 drama-3'); break;
+      case 'fish-subscription': await api.fishSubscriptionConnect(); fishLinked(); break;
       case 'fish-diagnose': {
         const steps = api.fishSubscriptionTrace?.() || [], pad = n => String(n).padStart(2, '0');
         const labels = {'connect-start': '开始连接', 'pending-written': '已保存登录待办', 'callback-ok': '回调收到授权', 'callback-weak': '回调未找到完整待办', 'callback-error': '回调失败', 'callback-denied': '未获授权', 'callback-token-ok': '回调已存登录凭据', 'callback-token-fail': '回调交换失败', 'tavern-read': '酒馆读到授权', 'token-ok': '已存登录凭据', 'token-fail': '授权流程失败', resume: '继续之前的登录', 'resume-waiting': '仍在等待授权结果', 'manual-paste': '收到手动授权码', 'mcp-error': '订阅接口失败'};
