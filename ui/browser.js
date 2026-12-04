@@ -430,11 +430,12 @@ export function browserApp(ctx) {
 
     const bmList = content.querySelector('[data-home-bookmarks]');
     if (bmList) {
-      const dropBm = ids => {
-        const gone = new Set(ids.map(Number));
-        bookmarks = bookmarks.filter((_, i) => !gone.has(i));
+      const dropBm = async ids => {
+        const gone = new Set(ids.map(id => bookmarks[Number(id)]).filter(Boolean));
+        if (!gone.size || !await ctx.confirm(`删除 ${gone.size} 条书签？`, '这些网页会从收藏里移除。') || view.disposed) return;
+        bookmarks = bookmarks.filter(item => !gone.has(item));
         saveBookmarks();
-        renderHome();
+        if (onHome) renderHome();
       };
       homeBookmarkSwipe = mountSwipeList(bmList, {
         ctx,
@@ -442,7 +443,7 @@ export function browserApp(ctx) {
         onAction: (key, id) => {
           const idx = Number(id), item = bookmarks[idx];
           if (!item) return;
-          if (key === 'delete') dropBm([idx]);
+          if (key === 'delete') return dropBm([idx]);
           else if (key === 'edit') editBookmarkDialog(idx);
         },
         onBulk: (_k, ids) => dropBm(ids),
@@ -451,11 +452,12 @@ export function browserApp(ctx) {
 
     const recList = content.querySelector('[data-home-recent]');
     if (recList) {
-      const dropRec = ids => {
-        const gone = new Set(ids.map(Number));
-        recent = recent.filter((_, i) => !gone.has(i));
+      const dropRec = async ids => {
+        const gone = new Set(ids.map(id => recent[Number(id)]).filter(Boolean));
+        if (!gone.size || !await ctx.confirm(`删除 ${gone.size} 条浏览记录？`, '这些网页会从「最近打开」移除。') || view.disposed) return;
+        recent = recent.filter(item => !gone.has(item));
         writeJson(legacyRecentKey, recent);
-        renderHome();
+        if (onHome) renderHome();
       };
       homeRecentSwipe = mountSwipeList(recList, {
         ctx,

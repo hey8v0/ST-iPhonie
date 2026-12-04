@@ -552,9 +552,15 @@ export function rolesApp(ctx) {
       case 'add-role': create(); break;
       case 'role-filter': filter = filter === el.dataset.key ? '' : el.dataset.key; swipe?.done(); for (const b of v.root.querySelectorAll('[data-action=role-filter]')) b.setAttribute('aria-pressed', String(b.dataset.key === filter)); paintRows(); break;
       case 'role-try': await tryLook(el); break;
-      case 'role-ref-pick': { const blob = await pickPicture(ctx, api, '选一张参考图'); if (blob) await putRef(el, blob); break; }
+      case 'role-ref-pick': { const target = current, blob = await pickPicture(ctx, api, '选一张参考图'); if (blob && current === target && !v.disposed) await putRef(el, blob); break; }
       case 'role-ref-tried': if (tried?.blob) await putRef(el, tried.blob); break;
-      case 'role-ref-clear': if (current?.id) { api.clearRoleRef(current.id); delete current.ref; render(); ctx.notify('参考图去掉了'); } break;
+      case 'role-ref-clear': {
+        const target = current;
+        if (target?.id && await ctx.confirm('移除这张角色参考图？', '以后为这个角色出图时，将不会再用这张参考图。') && !v.disposed && current === target) {
+          api.clearRoleRef(target.id); delete target.ref; render(); ctx.notify('参考图去掉了');
+        }
+        break;
+      }
       case 'edit-role': edit(el.dataset.id); break;
       case 'route-engine':
         current = api.switchRouteEngine(current, el.dataset.engine);
@@ -650,10 +656,12 @@ export function rolesApp(ctx) {
       'GPT 画到这个人时，会照着这张图画脸、发型、身材和平常的衣服；画风、动作和场景还是按提示词。正文配图、聊天照片、朋友圈、查手机和绘本都会带上，没放图的人和以前一样。\n\n每多带一张图，GPT 画这张的费用就多一点。中转要支持改图接口（/images/edits），不支持时这张先不带参考图照常画；GPT 的地址是酒馆转发（/proxy/ 开头）或者模型是 dall-e-3 时也带不了。NovelAI 正文配图也可以用这张图。在「设置 → 正文 → 正文出图」开启「使用 NovelAI 角色参考图」，穿搭按剧情画。\n\n图存在酒馆里：同一个酒馆的每台设备都能用，删掉相册里的原图它也还在。');
   }
   async function putRef(el, blob) {
-    const id = current?.id;
+    const target = current, id = target?.id;
     if (!id) return;
     await v.busy(el, async () => {
       try {
+        if (target.ref && !await ctx.confirm('替换角色参考图？', '新图片会取代这个角色目前使用的参考图。')) return;
+        if (current !== target || v.disposed) return;
         const ref = await api.setRoleRef(id, blob);
         if (current?.id === id) { current.ref = ref; render(); }
         ctx.notify('参考图放好了');

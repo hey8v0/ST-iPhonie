@@ -878,7 +878,10 @@ export function drawApp(ctx) {
         case 'tool-cover': {
           // On the 画风 it was drawn with, whichever is in use now.
           const made = results[current]?.source?.styleId, target = state().styles.find(s => s.id === made) || style();
-          await api.setStyleCover(target.id, await shownBlob()); render(); ctx.notify(`已放到「${target.name}」的效果图`);
+          const blob = await shownBlob();
+          if (target.cover && !await ctx.confirm('替换画风效果图？', `这张图会取代「${target.name}」目前的效果图。`)) return true;
+          if (v.disposed) return true;
+          await api.setStyleCover(target.id, blob); render(); ctx.notify(`已放到「${target.name}」的效果图`);
           return true;
         }
         case 'tool-seed': { const r = results[current]; if (!(r?.seed >= 0)) { ctx.notify('这张图没有种子'); return true; } seed = r.seed; tab = 'params'; render(); ctx.notify(`种子换成 ${r.seed}`); return true; }

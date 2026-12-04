@@ -47,7 +47,10 @@ export function promptRulesSheet(ctx) {
       + `<p class="hint">{{名字}} 由插件填进去；{{#名字}}…{{/名字}} 有内容时才保留，{{^名字}}…{{/名字}} 没有时才保留。</p><p class="hint">${esc(block.fills)}</p></div>`
       + `<div class="actions"><button class="secondary" data-rule-back>返回</button><button class="secondary" data-rule-reset>恢复默认</button><button class="primary" data-rule-save>保存</button></div>`);
     d.body.querySelector('[data-rule-back]').onclick = list;
-    d.body.querySelector('[data-rule-reset]').onclick = () => { ctx.api.savePromptRule(id, id==='now'?{enabled:promptOn(ctx.api.getState().promptRules,'now')}:null); edit(id); };
+    d.body.querySelector('[data-rule-reset]').onclick = async () => {
+      if (!await ctx.confirm('恢复默认提示词？', '这条规则的自定义内容会被默认内容替换。', {over: true}) || !d.live) return;
+      ctx.api.savePromptRule(id, id==='now'?{enabled:promptOn(ctx.api.getState().promptRules,'now')}:null); edit(id);
+    };
     d.body.querySelector('[data-rule-save]').onclick = () => {
       // Only parts that differ from the shipped text are kept, so the others follow later updates.
       const parts = {};

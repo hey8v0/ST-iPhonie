@@ -202,7 +202,7 @@ export function openWebSearchSettings(ctx, {threadId = '', threadName = '', over
 
   paint();
 
-  d.body.addEventListener('click', e => {
+  d.body.addEventListener('click', async e => {
     const modeBtn = e.target.closest('[data-action=ws-mode]');
     if (modeBtn) {
       const ws = normalizeWebSearch(api.getState().chat.webSearch);
@@ -218,6 +218,7 @@ export function openWebSearchSettings(ctx, {threadId = '', threadName = '', over
       return;
     }
     if (e.target.closest('[data-action=ws-clear-brave]')) {
+      if (!await ctx.confirm('清除 Brave 搜索密钥？', '以后使用 Brave 搜索时需要重新填写密钥。', {over: true}) || !d.live) return;
       api.clearKey('brave');
       ctx.notify('已清除 Brave 密钥');
       paint();

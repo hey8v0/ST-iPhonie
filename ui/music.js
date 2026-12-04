@@ -637,7 +637,11 @@ export function musicApp(ctx) {
       case 'new-list': listDialog(); break;
       case 'list-menu': { const p = lists.find(x => x.id === shelf); if (p) listDialog(p); break; }
       case 'heard-save': try { await keepHeard(heard[i]); } catch (error) { ctx.notify(error.message, {error: true}); } break;
-      case 'heard-forget': await api.forgetHeard?.([heard[i].id]); render(); break;
+      case 'heard-forget': {
+        const song = heard[i];
+        if (song && await ctx.confirm(`移除「${song.title}」的点歌记录？`, '这首歌会从「正文点的歌」里移除。') && !v.disposed) { await api.forgetHeard?.([song.id]); render(); }
+        break;
+      }
       case 'heard-clear': if (await ctx.confirm('清空正文点的歌？', '只是清掉这个列表，歌单不受影响。')) { await api.clearHeard?.(); render(); } break;
       case 'music-mode': {
         const m = PLAY_MODES[(PLAY_MODES.indexOf(state().mode) + 1) % PLAY_MODES.length];
@@ -742,7 +746,11 @@ export function musicApp(ctx) {
       case 'discover-category': if (!discover) break; discover.category = el.dataset.c; discover.lists = null; render(); loadDiscover('category', {platform: discover.platform, category: discover.category}); break;
       case 'open-discover': { const g = discoverList()[i]; if (g) { group = {g, songs: [], page: 0, more: false, loading: false, error: ''}; mode = 'group'; loadGroup(); } break; }
       case 'bgm': api.saveMusic({bgm: el.dataset.mode}); renderSettings(); break;
-      case 'reset-rule': api.saveMusic({rule: DEFAULT_BGM_RULE}); renderSettings(); break;
+      case 'reset-rule':
+        if (await ctx.confirm('恢复默认点歌规则？', '你编辑过的规则会被默认规则替换。') && !v.disposed && mode === 'settings') {
+          api.saveMusic({rule: DEFAULT_BGM_RULE}); renderSettings();
+        }
+        break;
       case 'add-source': goAccount = {}; editing = {index: -1, draft: normalizeSource({name: '', search: '', url: ''}, state().sources.length)}; editing.draft.name = ''; test = null; mode = 'source'; render(); break;
       case 'edit-source': goAccount = {}; editing = {index: i, draft: structuredClone(state().sources[i])}; test = null; mode = 'source'; render(); break;
       case 'fill-template': {

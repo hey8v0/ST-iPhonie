@@ -139,7 +139,7 @@ export function chunkSheet({ctx, api, onPick}) {
   const draw = () => api.getState().draw;
   const d = ctx.dialog('提示词片段', `<div data-chunk-page="list"><div class="row-heading chunk-head"><strong>存好的片段 ${help('常用的一串词存起来，点一下放进提示词。在提示词框里打 @ 能按名字选；写成 !macro:名字! 也一样，片段里还可以放别的片段。\n\n发出去时才换成原文，所以改一个片段，用到它的地方都跟着变。随机语法 ||a|b|| 可以放在片段里。\n\n颜色是提示词框里它的底色。')}</strong>${btn('chunk-new', icon('add') + '新建', 'chip-button')}</div><p class="hint" data-chunk-none hidden>还没有片段。</p><div class="style-list" data-chunk-list></div></div><div data-chunk-page="edit" hidden></div>`);
   const list = d.body.querySelector('[data-chunk-list]'), listPage = d.body.querySelector('[data-chunk-page=list]'), editPage = d.body.querySelector('[data-chunk-page=edit]');
-  let editing = null, armed = false;
+  let editing = null;
   const save = chunks => api.saveDraw({chunks});
   const tree = () => chunkTree(draw()).map(e => e.style ? {style: e.style.id} : {group: {...e.group}, styles: e.styles.map(c => c.id)});
   const actions = [{key: 'edit', label: '改', icon: 'edit'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}];
@@ -155,7 +155,7 @@ export function chunkSheet({ctx, api, onPick}) {
   const groupName = () => { const taken = new Set((draw().chunkGroups || []).map(g => g.name)); for (let n = 1; ; n++) { const name = n === 1 ? '新建分类' : `新建分类 ${n}`; if (!taken.has(name)) return name; } };
   const {flip, arrange, toggle, rename, makeGroup, lift} = layerSort({ctx, list, tree, commit: next => api.arrangeChunks(next), paint, groupName});
   function open(chunk) {
-    editing = chunk ? {...chunk} : {id: '', name: '', text: '', color: ''}; armed = false;
+    editing = chunk ? {...chunk} : {id: '', name: '', text: '', color: ''};
     listPage.hidden = true; editPage.hidden = false;
     drawEditor();
   }
@@ -164,7 +164,7 @@ export function chunkSheet({ctx, api, onPick}) {
     editPage.innerHTML = `<div class="group pad">${field('名字', input('chunk-name', editing.name, 'text', 'maxlength="40" autocomplete="off"'))}
       ${field('内容', textArea('chunk-text', editing.text, 'rows="5" spellcheck="false" maxlength="8000" placeholder="一串 tag，或者随机语法 ||from above|from side||"'))}
       <div class="field"><span>颜色</span><div class="chunk-colors"><button type="button" data-chunk-color="" aria-pressed="${!editing.color}" aria-label="不要颜色"></button>${CHUNK_COLORS.map(color => `<button type="button" data-chunk-color="${color}" style="background:${color}" aria-pressed="${editing.color === color}" aria-label="颜色 ${color}"></button>`).join('')}</div></div>
-      <div class="actions">${btn('chunk-save', '保存', 'primary')}${btn('chunk-back', '返回', 'secondary')}${editing.id ? btn('chunk-delete', armed ? '再点一下删除' : icon('trash') + '删除', 'danger') : ''}</div></div>`;
+      <div class="actions">${btn('chunk-save', '保存', 'primary')}${btn('chunk-back', '返回', 'secondary')}${editing.id ? btn('chunk-delete', icon('trash') + '删除', 'danger') : ''}</div></div>`;
   }
   const remember = () => { editing.name = editPage.querySelector('[data-field=chunk-name]').value; editing.text = editPage.querySelector('[data-field=chunk-text]').value; };
   paint();
@@ -202,7 +202,7 @@ export function chunkSheet({ctx, api, onPick}) {
       save(draw().chunks.filter(c => !gone.has(c.id))); flip(paint);
     }});
   d.onClose?.(() => swipe.dispose());
-  d.body.addEventListener('click', e => {
+  d.body.addEventListener('click', async e => {
     const color = e.target.closest('[data-chunk-color]');
     if (color && editing) { remember(); editing.color = color.dataset.chunkColor; drawEditor(); return; }
     const action = e.target.closest('[data-action]')?.dataset.action;
@@ -219,9 +219,13 @@ export function chunkSheet({ctx, api, onPick}) {
           save(editing.id ? draw().chunks.map(c => c.id === editing.id ? row : c) : [...draw().chunks, {...row, id: crypto.randomUUID()}]);
           back(); break;
         }
-        case 'chunk-delete':
-          if (!armed) { remember(); armed = true; drawEditor(); break; }
-          save(draw().chunks.filter(c => c.id !== editing.id)); back(); break;
+        case 'chunk-delete': {
+          const target = editing;
+          if (await ctx.confirm('删除这个提示词片段？', '以后在片段列表里选不到它。', {over: true}) && d.live && editing === target) {
+            save(draw().chunks.filter(c => c.id !== target.id)); back();
+          }
+          break;
+        }
       }
     } catch (error) { ctx.notify(error.message, {error: true}); }
   });

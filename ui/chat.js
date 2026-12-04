@@ -1590,11 +1590,13 @@ export function chatApp(ctx) {
       redraw();
     };
     const swipe = mountSwipeList(stickerList, {ctx, bulk:[removeAction],
-      onAction:(_key, name) => {
-        try { remove([name]); } catch (error) { ctx.notify(error.message, {error:true}); }
+      onAction:async (_key, name) => {
+        try {
+          if (await ctx.confirm(`删除表情包「${name}」？`, '聊天里发过的还在。', {over: true}) && d.live) remove([name]);
+        } catch (error) { ctx.notify(error.message, {error:true}); }
       },
       onBulk:async (_key, names) => {
-        if (await ctx.confirm(`删除 ${names.length} 个表情包？`, '聊天里发过的还在。', {over:true})) remove(names);
+        if (await ctx.confirm(`删除 ${names.length} 个表情包？`, '聊天里发过的还在。', {over:true}) && d.live) remove(names);
       }});
     d.onClose(() => swipe.dispose());
     paintStickers(d.body);
@@ -1629,8 +1631,9 @@ export function chatApp(ctx) {
             const box = d.body.querySelector('[data-field=sticker-text]'), found = parseStickers(box.value);
             if (!found.length) throw Error('没认出表情包：要写成「名字」紧跟「http 开头的图片网址」');
             const before = new Set(list().map(s => s.name));
-            api.saveChatOptions({stickers: [...list(), ...found]});
             const fresh = found.filter(s => !before.has(s.name)).length;
+            if (fresh < found.length && (!await ctx.confirm('覆盖同名表情包？', `已有的 ${found.length - fresh} 个同名表情包会换成这次导入的图片。`, {over: true}) || !d.live)) break;
+            api.saveChatOptions({stickers: [...list(), ...found]});
             box.value = ''; redraw();
             ctx.notify(`导入了 ${found.length} 个表情包${found.length - fresh ? `（${found.length - fresh} 个同名的换成了新的）` : ''}`);
             break;
@@ -1784,7 +1787,7 @@ export function chatApp(ctx) {
       'gift-new': () => { d.close(); editGift(null); },
       'gift-edit': b => { d.close(); editGift(api.wallet().gifts.find(g => g.id === b.dataset.id)); },
       'gift-delete': async b => {
-        if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = '再点删除'; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = '删除'; } }, 3000); return; }
+        if (!await ctx.confirm('删除这份自制礼物？', '礼物会从商城的自制礼物列表移除。', {over: true}) || !d.live) return;
         api.deleteGift(b.dataset.id); draw();
       }
     });
@@ -2050,11 +2053,17 @@ export function chatApp(ctx) {
       edit: () => { d.close(); editMessage(m); },
       copy: async () => { d.close(); ctx.notify(await copyText(ctx.win, m.kind === 'voice' ? m.text : m.kind === 'web' ? m.page?.url || quoteText(m) : quoteText(m)) ? '已复制' : '这个浏览器不让复制，可以长按文字手动复制'); },
       recall: async () => {
+        const id = threadId;
+        if (!await ctx.confirm('撤回这条消息？', '原消息会换成一条撤回提示。', {over: true}) || !d.live || threadId !== id) return;
         d.close();
         if (m.kind === 'text') recalled.set(m.id, m.text);
-        await api.updateChatMessage(threadId, m.id, {recall: true});
+        await api.updateChatMessage(id, m.id, {recall: true});
       },
-      delete: async () => { d.close(); await api.deleteChatMessages(threadId, [m.id]); },
+      delete: async () => {
+        const id = threadId;
+        if (!await ctx.confirm('删除这条消息？', '这条消息会从当前聊天记录中移除。', {over: true}) || !d.live || threadId !== id) return;
+        d.close(); await api.deleteChatMessages(id, [m.id]);
+      },
       // Picking like 带进剧情: this one first, then tap others or drag the bars (到最早 / 到最新 take in all on that side).
       'pick-delete': () => { d.close(); selecting = new Set(LINE_KINDS.includes(m.kind) ? [] : [m.id]); pickFor = 'delete'; panel = null; quote = null; render(); },
       reroll: async () => { d.close(); await reroll(); }
@@ -2084,7 +2093,12 @@ export function chatApp(ctx) {
     if (api.chatReroll) return requestReply(threadId, true);
     const list = thread.messages, cut = list.findLastIndex(m => m.from === 'me' && m.kind !== 'system');
     const drop = list.slice(cut + 1).filter(m => m.from !== 'me').map(m => m.id);
-    if (drop.length) await api.deleteChatMessages(threadId, drop);
+    if (drop.length) {
+      const id = threadId;
+      if (!await ctx.confirm('重新回复这一轮？', '当前这一轮的旧回复会先从聊天记录中删除。') || threadId !== id || v.disposed) return;
+      await api.deleteChatMessages(id, drop);
+      if (threadId !== id || v.disposed) return;
+    }
     requestReply();
   }
   /** 发起私聊: one row per contact; 发起群聊 (group): tick who comes in, a name if wanted. */
@@ -2312,7 +2326,10 @@ export function chatApp(ctx) {
         if (list.length >= 6) { ctx.notify('最多 6 个：先点掉一个'); return; }
         api.saveChatOptions({quickReactions: [...list, emoji]}); paint();
       },
-      'qr-reset': () => { api.saveChatOptions({quickReactions: [...REACTIONS]}); paint(); }
+      'qr-reset': async () => {
+        if (!await ctx.confirm('恢复默认回应？', '你选过的常用回应会换成默认的 6 个。', {over: true}) || !d.live) return;
+        api.saveChatOptions({quickReactions: [...REACTIONS]}); paint();
+      }
     }, {over: true});
     function paint() {
       if (!d.live) return;

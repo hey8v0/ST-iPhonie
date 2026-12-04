@@ -63,7 +63,7 @@ export function gamesApp(ctx) {
         sounds.play(record || win ? 'win' : 'lose');
         const el = v.root.querySelector('[data-game-over]');
         if (!el) return;
-        el.innerHTML = `<div class="game-over-card"><strong>${record ? '新纪录！' : win ? '赢啦！' : '游戏结束'}</strong>${text ? `<p>${esc(text)}</p>` : ''}${score ? `<p class="game-over-score">${esc(scoreText(game, score))}</p>` : ''}<div class="actions">${goOn ? '<button type="button" class="secondary" data-action="game-go-on">接着玩</button>' : ''}<button type="button" class="primary" data-action="game-restart">再来一局</button></div></div>`;
+        el.innerHTML = `<div class="game-over-card"><strong>${record ? '新纪录！' : win ? '赢啦！' : '游戏结束'}</strong>${text ? `<p>${esc(text)}</p>` : ''}${score ? `<p class="game-over-score">${esc(scoreText(game, score))}</p>` : ''}<div class="actions">${goOn ? '<button type="button" class="secondary" data-action="game-go-on">接着玩</button>' : ''}<button type="button" class="primary" data-action="game-restart" data-game-replay>再来一局</button></div></div>`;
         el.hidden = false;
         if (record) { const b = v.root.querySelector('[data-game-best]'); if (b) b.textContent = scoreText(game, score); }
         best.keep(game.id, null);
@@ -90,7 +90,12 @@ export function gamesApp(ctx) {
 
   v.root.addEventListener('pointerdown', () => sounds.unlock(), {signal: keys.signal});
   v.on('click', '[data-game]', el => open(el.dataset.game));
-  v.on('click', '[data-action=game-restart]', () => restart());
+  v.on('click', '[data-action=game-restart]', async el => {
+    const current = play;
+    if (el.hasAttribute('data-game-replay') || await ctx.confirm('重新开始这局？', '这一局的进度会清除，最高纪录会保留。')) {
+      if (play === current && !v.disposed) restart();
+    }
+  });
   v.on('click', '[data-action=game-sound]', el => { sounds.on = !sounds.on; el.innerHTML = icon(sounds.on ? 'volume' : 'volumeOff'); el.setAttribute('aria-pressed', String(sounds.on)); if (sounds.on) sounds.play('tap'); });
   v.on('click', '[data-action=game-go-on]', () => { v.root.querySelector('[data-game-over]').hidden = true; paused = false; play?.resume?.(); });
   // Keys while the game is on screen (not while typing somewhere).

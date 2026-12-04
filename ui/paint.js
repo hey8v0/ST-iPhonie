@@ -464,7 +464,10 @@ export function paintApp(ctx) {
       const a = e.target.closest('[data-action]')?.dataset.action;
       const others = userBrushes(ctx.win).filter(x => x.id !== id);
       if (a === 'studio-save') { if (!keepBrushes([...others, cleanBrush(b)])) return; d.close(); ctx.notify('笔刷已保存'); brushSheet(kind); }
-      if (a === 'studio-reset') { if (!keepBrushes(others)) return; d.close(); ctx.notify('已恢复默认'); brushSheet(kind); }
+      if (a === 'studio-reset') {
+        if (!await ctx.confirm('恢复默认笔刷？', '这个笔刷的自定义设置会被清除。', {over: true}) || !d.live || !keepBrushes(others)) return;
+        d.close(); ctx.notify('已恢复默认'); brushSheet(kind);
+      }
       if (a === 'studio-delete') {
         if (!await ctx.confirm('删除这个笔刷？', '画好的画不受影响。') || !keepBrushes(others)) { studio(id, kind, b); return; }
         d.close(); for (const t of [tools.brush, tools.eraser, tools.smudge]) if (t.id === id) t.id = 'round'; keepTools(); brushSheet(kind);

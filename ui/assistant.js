@@ -945,7 +945,9 @@ export function assistantApp(ctx) {
       }
       case 'delete-entry': {
         const preset = settings?.source === 'builtin' && settings.presets.find(p => p.id === settings.activePreset); if (!preset) return;
-        preset.entries = preset.entries.filter(e => e.id !== el.dataset.entryId); drawSettings(); return;
+        const id = el.dataset.entryId, entry = preset.entries.find(e => e.id === id);
+        if (!entry || !await ctx.confirm(`删除「${entry.title || '未命名条目'}」？`, '完成并保存设置后，这条提示词会从当前预设移除。') || v.disposed || !settings?.presets.includes(preset)) return;
+        preset.entries = preset.entries.filter(e => e.id !== id); drawSettings(); return;
       }
       case 'settings': closePreviews(); settings = structuredClone(state()); mode = 'settings'; drawSettings(); return loadPresets();
       case 'reload-presets': return loadPresets();

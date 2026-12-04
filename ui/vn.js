@@ -168,7 +168,7 @@ export function vnApp(ctx) {
           const which=await menu(ctx,'恢复默认配置',[{key:'one',label:'仅这个角色'},{key:'all',label:'全局配置'}]);
           if(which && await ctx.confirm('恢复'+(which==='all'?'全局':name)+'默认配置？','移除这个范围的自定义项目，保留立绘文件。')) {
             if(which==='all') api.saveVn({globalActions:[]});
-            else {const s=state(),key=c.key||name;api.saveVn({cast:{...s.cast,[key]:{...s.cast[key],actions:[],hiddenActions:[]}}});}
+            else {const s=state(),key=castOf(name).key||name;api.saveVn({cast:{...s.cast,[key]:{...s.cast[key],actions:[],hiddenActions:[]}}});}
           }
           looks(name,outfit);return;
         }
@@ -504,7 +504,9 @@ export function vnApp(ctx) {
   v.on('click', '[data-action=vn-start]', el => start(el.dataset.from === 'first' || el.dataset.from === 'latest' ? el.dataset.from : Number(el.dataset.from)));
   v.on('click', '[data-action=vn-pick]', () => pick());
   v.on('click', '[data-action=vn-looks]', el => looks(el.dataset.name));
-  v.on('click', '[data-action=vn-rule-reset]', () => save({rule: SPRITE_RULE}));
+  v.on('click', '[data-action=vn-rule-reset]', async () => {
+    if (await ctx.confirm('恢复默认立绘规则？', '你修改过的立绘提示词会被默认规则替换。') && !v.disposed) save({rule: SPRITE_RULE});
+  });
   /** 不演的标签: added one at a time, each shown with its ×. */
   const narrationSkip = () => api.getState().narration?.skip || [];
   function addSkip() {

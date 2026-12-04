@@ -237,6 +237,9 @@ export function styleSheets({ctx, state, styleId, style, render, shownPicture = 
     };
     const changed = message => { if (message) ctx.notify(message); afterCover(); if (d.live !== false) paint(); render(); };
     const put = async blob => { await api.setStyleCover(which.id, blob); changed(`已放到「${now().name}」的效果图`); };
+    const replace = async blob => {
+      if (!now().cover || await ctx.confirm('替换画风效果图？', '新的图片会取代目前的效果图。', {over: true})) await put(blob);
+    };
     async function drawOne(allowPaid) {
       const el = d.body.querySelector('[data-action=cover-draw]'), label = el.innerHTML, input = styleSample(state(), now(), sample);
       el.disabled = true; el.textContent = '正在画…';
@@ -253,14 +256,21 @@ export function styleSheets({ctx, state, styleId, style, render, shownPicture = 
       try {
         if (el.matches('[data-cover-view]')) showCovers(now(), el, () => d.close());
         // The picker takes this sheet's place: when it is done the list is what is there, with the new picture.
-        else if (el.dataset.action === 'cover-pick') { const blob = await pickPicture(ctx, api, '选一张当效果图'); if (blob) await put(blob); }
-        else if (el.dataset.action === 'cover-shown') { el.disabled = true; try { await put(await shownPicture()); } finally { el.disabled = false; } }
-        else if (el.dataset.action === 'cover-clear') { api.clearStyleCover(which.id); changed('去掉了'); }
+        else if (el.dataset.action === 'cover-pick') { const blob = await pickPicture(ctx, api, '选一张当效果图'); if (blob) await replace(blob); }
+        else if (el.dataset.action === 'cover-shown') { el.disabled = true; try { await replace(await shownPicture()); } finally { el.disabled = false; } }
+        else if (el.dataset.action === 'cover-clear') {
+          if (await ctx.confirm('移除画风效果图？', '这个画风的预览效果图会被移除。画风设置会保留。', {over: true}) && d.live) { api.clearStyleCover(which.id); changed('去掉了'); }
+        }
         else if (el.dataset.action === 'cover-draw') {
           if (!api.drawReady()) throw Error(api.drawMissing());
-          if (api.drawQuote(styleSample(state(), now(), sample).params).free !== false) return await drawOne(false);
+          const replacing = !!now().cover;
+          if (api.drawQuote(styleSample(state(), now(), sample).params).free !== false) {
+            if (!replacing || await ctx.confirm('重新绘制画风效果图？', '生成的新图会取代目前的效果图。', {over: true})) await drawOne(false);
+            return;
+          }
           // The question takes this sheet's place too: it comes back for the drawing.
-          const ask = api.paidPrompt(), yes = await ctx.confirm(ask.title, ask.text);
+          const ask = api.paidPrompt();
+          const yes = await ctx.confirm(ask.title, replacing ? ask.text + '\n生成的新图会取代目前的效果图。' : ask.text);
           coverSheet(which, {drawing: yes});
         }
       } catch (error) { ctx.notify(error.message, {error: true}); }
@@ -322,7 +332,12 @@ export function coverFromAlbum(ctx, blob, words = '') {
     const el = e.target.closest('[data-cover-for]');
     if (!el || el.disabled) return;
     el.disabled = true;
-    try { await api.setStyleCover(el.dataset.coverFor, blob); ctx.notify(`已放到「${draw().styles.find(s => s.id === el.dataset.coverFor)?.name || '画风'}」的效果图`); d.close(); }
-    catch (error) { ctx.notify(error.message, {error: true}); el.disabled = false; }
+    try {
+      const target = draw().styles.find(s => s.id === el.dataset.coverFor);
+      if (!target || (target.cover && !await ctx.confirm('替换画风效果图？', `这张照片会取代「${target.name}」目前的效果图。`, {over: true})) || !d.live) return;
+      await api.setStyleCover(target.id, blob);
+      ctx.notify(`已放到「${target.name}」的效果图`); d.close();
+    } catch (error) { ctx.notify(error.message, {error: true}); }
+    finally { el.disabled = false; }
   });
 }

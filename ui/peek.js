@@ -129,19 +129,28 @@ export function peekApp(ctx) {
       }
       case 'peek-pick': { const s = await api.getPeek(who); if (s) pick(s); break; }
       case 'peek-look': {
-        if (!await api.getPeek(who)) { look(); break; }
+        const name = who, saved = await api.getPeek(name);
+        if (v.disposed || who !== name || busy()) break;
+        if (!saved) { look(); break; }
         const d = ctx.dialog('再看一次', `<p class="hint">都会调用一次模型。</p><div class="pick-list">
           <button class="list-row" data-look="keep">${icon('add')}<span><strong>接着上次看</strong><small>上次看到的都留着，只加上这段时间新多出来的聊天、搜索、照片，购物车换成现在的样子</small></span></button>
           <button class="list-row" data-look="new">${icon('refresh')}<span><strong>重新编一份</strong><small>现在看到的会被换掉</small></span></button></div>`);
-        d.body.addEventListener('click', e => {
+        d.body.addEventListener('click', async e => {
           const b = e.target.closest('[data-look]');
-          if (!b) return;
+          if (!b || !d.live) return;
+          const keep = b.dataset.look === 'keep';
+          if (!keep && !await ctx.confirm('重新编一份？', `新内容生成后会替换上次看到的 ${name} 的手机内容，包括聊天、搜索和照片。`, {over: true})) return;
+          if (!d.live || v.disposed || who !== name || busy()) return;
           d.close();
-          look(b.dataset.look === 'keep');
+          look(keep);
         });
         break;
       }
-      case 'peek-forget': if (await ctx.confirm('忘掉看到的？', `${who} 手机里的这些内容会删掉。`)) { await api.deletePeek(who); await render(); } break;
+      case 'peek-forget': {
+        const name = who;
+        if (await ctx.confirm('忘掉看到的？', `${name} 手机里的这些内容会删掉。`) && !v.disposed && who === name) { await api.deletePeek(name); await render(); }
+        break;
+      }
     }
   });
   render().catch(error => ctx.notify(error.message));

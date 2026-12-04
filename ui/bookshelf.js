@@ -536,13 +536,15 @@ export function bookshelfApp(ctx) {
       if(manage)installed(manage.dataset.modelManage).then(ok=>{manage.hidden=!ok;manage.textContent='删除模型';}).catch(()=>{manage.hidden=true;});
     };
     render();
-    d.body.addEventListener('click', e => {
+    d.body.addEventListener('click', async e => {
       if(e.target.closest('[data-action="compare-page"]') && shownPair){d.close();comparePage();}
       const manage=e.target.closest('[data-model-manage]');
       if(manage){const id=manage.dataset.modelManage;manage.disabled=true;
         (async()=>{if(await installed(id)){if(await ctx.confirm('删除模型','删除 '+models[id].name+' 的本地权重？')){quality.clear();await uninstall(id);}}else{manage.textContent='下载中…';await install(id);}
         refreshReader=true;render();})().catch(fail).finally(()=>{manage.disabled=false;});}
-      if(e.target.closest('[data-action="clear-quality"]')) {quality.clear();clearPages().then(()=>{ctx.notify('增强缓存已清理');render();}).catch(fail);}
+      if (e.target.closest('[data-action="clear-quality"]') && await ctx.confirm('清理漫画增强缓存？', '已增强的书页会从缓存删除，下次阅读时会重新处理。原书会保留。', {over: true}) && d.live) {
+        quality.clear(); clearPages().then(() => { ctx.notify('增强缓存已清理'); render(); }).catch(fail);
+      }
       const button = e.target.closest('[data-options-tab]');
       if (button) { tab = button.dataset.optionsTab; render(); d.body.querySelector(`[data-options-tab="${tab}"]`).focus(); }
     });

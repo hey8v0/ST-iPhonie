@@ -147,7 +147,9 @@ export async function sharedWardrobeMenu(ctx, all, visible, add) {
         + (preview.conflicts ? '<ul class="wardrobe-pack-conflicts">' + preview.names.map(name => '<li>' + esc(name) + '</li>').join('') + '</ul>'
           + field('冲突处理', select('mode', 'merge', [['merge','合并 · 保留现有衣物'],['overwrite','覆盖上面列出的冲突衣物']])) : '');
       await form(ctx, '预览衣柜包', fields, '导入', async get => {
-        const result = await ctx.api.importWardrobePack(file, {overwrite:get('mode') === 'overwrite', expected:preview});
+        const overwrite = get('mode') === 'overwrite';
+        if (overwrite && !await ctx.confirm('覆盖冲突的衣物？', `衣柜里这 ${preview.conflicts} 件同名衣物会被导入包里的版本替换。`, {over: true})) return;
+        const result = await ctx.api.importWardrobePack(file, {overwrite, expected:preview});
         ctx.notify('已新增 ' + result.added + ' 件，覆盖 ' + result.replaced + ' 件');
         return result;
       });

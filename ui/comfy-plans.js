@@ -22,14 +22,6 @@ export function comfyPlans(ctx, render) {
     </div>`;
   }
   function choose(id) { if (id !== comfy().activeWorkflow) api.selectComfyWorkflow(id); render(); }
-  /** Two taps for what cannot be undone: the first one asks on the button itself. */
-  const armed = new Set();
-  function twice(b, text) {
-    if (armed.has(b.dataset.action)) { armed.delete(b.dataset.action); return true; }
-    armed.add(b.dataset.action); b.dataset.label = b.innerHTML; b.textContent = text;
-    setTimeout(() => { armed.delete(b.dataset.action); if (b.isConnected) b.innerHTML = b.dataset.label; }, 3000);
-    return false;
-  }
   function manage() {
     panel?.close();
     const row = current(), builtIn = row.id === 'default';
@@ -82,7 +74,11 @@ export function comfyPlans(ctx, render) {
             const saved = api.saveComfyWorkflow({name, workflow, sourceWorkflow: row.sourceWorkflow || workflow, disabledLoras: row.disabledLoras, disabledNodes: row.disabledNodes, output: row.output, params: row});
             done('另存为「' + saved.name + '」并换成它'); break;
           }
-          case 'plan-delete': if (twice(b, '再点一下删除')) { api.deleteComfyWorkflow(row.id); done('已删除，换回默认工作流'); } break;
+          case 'plan-delete':
+            if (await ctx.confirm(`删除「${row.name}」方案？`, '这套方案的工作流和参数会被删除，并换回默认工作流。', {over: true}) && d.live) {
+              api.deleteComfyWorkflow(row.id); done('已删除，换回默认工作流');
+            }
+            break;
           case 'plan-comfy': {
             const [saved, recent] = await Promise.allSettled([api.comfySavedWorkflows(), api.comfyRecentRuns()]);
             if (!d.live) return;

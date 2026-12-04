@@ -7,6 +7,9 @@ dialog.stip-replace-dialog {
 .stip-replace-dialog::backdrop {background:#14192770}
 .stip-replace-dialog header {display:flex; align-items:center; justify-content:space-between; margin:0 0 12px; font-size:20px}
 .stip-replace-dialog header button {font:inherit; width:40px; height:40px; color:inherit; background:transparent; border:0}
+.stip-confirm-actions {display:flex; gap:8px; margin-top:16px}
+.stip-confirm-actions button {flex:1; min-height:44px; border:0; border-radius:22px; background:var(--line,#dee5ef); color:inherit; font:inherit; font-weight:600; cursor:pointer}
+.stip-confirm-actions [data-confirm=yes] {background:#225da9; color:#fff}
 @media(max-width:600px) {
   dialog.stip-replace-dialog {margin:auto auto max(6px,env(safe-area-inset-bottom)); width:calc(100% - 16px); max-width:none}
 }

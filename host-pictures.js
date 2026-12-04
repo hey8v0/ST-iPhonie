@@ -717,7 +717,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   async function remove(id, tag) {
     const message = context().chat[id], pic = shown(message, tag.hash);
     const others = pic ? pic.count - 1 : 0;
-    if (!pic || !globalThis.confirm(`删除这张图？图片文件也会从酒馆删除。${others ? `这个标签还有 ${others} 个别的版本。` : '之后可以点“重新生成”再画。'}`)) return false;
+    if (!pic || !await storyPickerContext(document, notice).confirm('删除这张图？', `图片文件也会从酒馆删除。${others ? `这个标签还有 ${others} 个别的版本。` : '之后可以点“重新生成”再画。'}`)) return false;
+    if (context().chat[id] !== message || shown(message, tag.hash)?.url !== pic.url) return false;
     await removeFile(pic.url);
     const list = versionsOf(stored(message, tag.hash)).filter((_, i) => i !== pic.index);
     keep(message, tag.hash, list, pic.index - 1);

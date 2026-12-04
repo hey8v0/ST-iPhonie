@@ -1424,9 +1424,10 @@ export function enginesApp(ctx) {
     };
     d.body.addEventListener('click', async e => {
       const el = e.target.closest('[data-delete-reference]');
-      if (!el) return;
+      if (!el || el.disabled) return;
       el.disabled = true;
       try {
+        if (!await ctx.confirm('删除这段参考音频？', '录音会从这台设备删除，使用它的引擎设置也会移除这段引用。', {over: true}) || !d.live) return;
         await api.deleteReference(el.dataset.deleteReference);
         for (const c of drafts.values()) if (c.params.references) c.params.references = c.params.references.filter(r => r.audio !== el.dataset.deleteReference);
         await refresh();

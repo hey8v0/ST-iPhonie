@@ -18,7 +18,20 @@ export function replacePicture(ctx,api,close,apply) {
 
 // The story viewer lives in the tavern document, outside the phone's dialog stack.
 export function storyPickerContext(doc,notify) {
-  return {doc,win:doc.defaultView,notify,dialog(title,html) {
+  return {doc,win:doc.defaultView,notify,confirm(title, text) {
+    return new Promise(resolve => {
+      let confirmed = false;
+      const d = this.dialog(title, '<p></p><div class="stip-confirm-actions"><button type="button" data-confirm="cancel" autofocus>取消</button><button type="button" data-confirm="yes">确认</button></div>');
+      d.body.querySelector('p').textContent = text;
+      d.onClose(() => resolve(confirmed));
+      d.body.addEventListener('click', event => {
+        const button = event.target.closest('[data-confirm]');
+        if (!button) return;
+        confirmed = button.dataset.confirm === 'yes';
+        d.close();
+      });
+    });
+  }, dialog(title,html) {
     if (!doc.querySelector('link[data-stip-replacement]')) {
       for (const file of ['replacement.css', 'fast-scroll.css']) {
         const css = doc.createElement('link');

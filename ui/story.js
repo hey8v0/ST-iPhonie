@@ -787,7 +787,7 @@ export function storyApp(ctx) {
     };
     const d = openSheet('草稿审核与任务队列', renderBody(), [
       ...(snap?.drafts?.length ? [{ label: '全部应用', style: 'primary', onClick: async sheet => { await ctx.api.storyReviewDraft({ action: 'applyAll' }); ctx.notify('已应用全部草稿'); sheet.close(); refresh(); } }] : []),
-      ...(snap?.queue?.tasks?.length ? [{ label: '清已完成', style: 'secondary', onClick: async sheet => { await ctx.api.storyQueueAction({ action: 'clearFinished' }); sheet.setContent(renderBody()); refresh(); } }] : []),
+      ...(snap?.queue?.tasks?.length ? [{ label: '清已完成', style: 'secondary', onClick: async sheet => { if (!await ctx.confirm('清理已完成任务？', '已完成的任务会从队列移除，已保存的剧情记忆会保留。', {over: true}) || !sheet.live) return; await ctx.api.storyQueueAction({ action: 'clearFinished' }); sheet.setContent(renderBody()); refresh(); } }] : []),
       { label: '关闭', style: 'secondary', onClick: sheet => sheet.close() },
     ]);
     d.body.addEventListener('click', async e => {
@@ -797,7 +797,11 @@ export function storyApp(ctx) {
         const id = card?.dataset.draftId;
         const content = card?.querySelector('[data-draft-text]')?.value;
         try {
-          await ctx.api.storyReviewDraft({ id, action: draftBtn.dataset.draftAct, content });
+          const action = draftBtn.dataset.draftAct;
+          if (action === 'discard' && !await ctx.confirm('丢弃这份剧情草稿？', '草稿和这次手动修改的内容都会移除。', {over: true})) return;
+          if (action === 'regenerate' && !await ctx.confirm('重新生成这份草稿？', '生成完成后会换掉当前草稿和这次修改。', {over: true})) return;
+          if (!d.live) return;
+          await ctx.api.storyReviewDraft({ id, action, content });
           ctx.notify('操作已完成');
           d.setContent(renderBody());
           refresh();
@@ -808,7 +812,9 @@ export function storyApp(ctx) {
       if (taskBtn) {
         const taskId = taskBtn.closest('[data-task-id]')?.dataset.taskId;
         try {
-          await ctx.api.storyQueueAction({ action: taskBtn.dataset.taskAct, taskId });
+          const action = taskBtn.dataset.taskAct;
+          if (action === 'remove' && (!await ctx.confirm('移除这条任务？', '这条任务会从队列移除，已保存的剧情记忆会保留。', {over: true}) || !d.live)) return;
+          await ctx.api.storyQueueAction({ action, taskId });
           d.setContent(renderBody());
           refresh();
         } catch (error) { ctx.notify(error.message, { error: true }); }
@@ -1405,6 +1411,7 @@ export function storyApp(ctx) {
             }, () => { d.close(); });
           } else if (presetAct === 'update') {
             if (!selectedId) throw new Error('请先选择要更新的自定义预设');
+            if (!await ctx.confirm('覆盖这套剧情预设？', '这套已保存的预设会换成现在的设置，并应用到使用全局配置的聊天。', {over: true}) || !d.live) return;
             await ctx.api.storySaveSettings(collectSettingsPatch(d));
             await ctx.api.storySavePreset({ id: selectedId, asGlobal: true });
             ctx.notify('已更新当前预设并同步为全局配置');
@@ -1482,6 +1489,7 @@ export function storyApp(ctx) {
     </div>`, [
       { label: '导入并生效', style: 'primary', onClick: async sheet => {
         const text = sheet.body.querySelector('[data-field="importJson"]')?.value || '';
+        if (!await ctx.confirm('导入并替换当前剧情配置？', '导入的设置会应用到使用全局配置的聊天。已有剧情记忆会保留。', {over: true}) || !sheet.live) return;
         await ctx.api.storyImportConfig(text);
         ctx.notify('配置已导入并同步为全局配置');
         sheet.close();
