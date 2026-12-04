@@ -418,7 +418,31 @@ export function phoneFormat({user = '我', names = [], groups = [], images = fal
     groups.length ? (after ? `几个人在一起聊、互相能看到的，只能发在群里：另起一段，第一行写「群：群名」，下面一样一行一件事；群名只能是：${groups.join('、')}。` : `几个人在一起聊、互相能看到的，只能发在群里：另写一段 <${phone} group="群名"></${phone}>；群名只能是：${groups.join('、')}。`) : '',
     `名字只能是：${list}。不要替${user}发，不写语音标签。这些只出现在${user}的手机上，不写进正文的叙述里。${after ? '正文里没有这样的事、也没人要发消息，就只写「无」。' : '没有这样的事就不写。'}`].filter(Boolean).join('\n');
 }
-const storyRules = (preset, user, list) => (preset?.entries || []).filter(e => e.enabled && e.text?.trim() && (e.use || []).includes('story')).map(e => fill(e.text, {'用户': user, '联系人': list, '对象': list}));
+function storyRules(preset, user, list) {
+  return (preset?.entries || [])
+    .filter(e => e.enabled && e.text?.trim() && (e.use || []).includes('story'))
+    .map(e => ({text: fill(e.text, {'用户': user, '联系人': list, '对象': list}), injection: e.injection}));
+}
+
+/** Register one prompt per destination, preserving preset order within each. The phone protocol and group limits
+ * belong to the story's default system slot. The preset-wide injection settings apply to bringing chat history. */
+export function storyPhonePlan(preset, options, limits = '') {
+  const {user = '我', names = []} = options;
+  const entries = storyRules(preset, user, names.join('、'));
+  if (!names.length || !entries.length) return [];
+  const slots = new Map();
+  function append(text, injection = {}) {
+    const position = {in_chat: 1, in_prompt: 0, before_prompt: 2}[injection.position] ?? 1;
+    const depth = injection.depth ?? 0;
+    const role = {system: 0, user: 1, assistant: 2}[injection.role] ?? 0;
+    const key = position === 1 && depth === 0 && role === 0 ? 'sttts.entry.phone' : `sttts.entry.phone.${position}.${depth}.${role}`;
+    if (!slots.has(key)) slots.set(key, {key, position, depth, role, parts: []});
+    slots.get(key).parts.push(text);
+  }
+  for (const entry of entries) append(entry.text, entry.injection);
+  append([phoneFormat(options), limits].filter(Boolean).join('\n'));
+  return Array.from(slots.values(), ({parts, ...slot}) => ({...slot, text: parts.join('\n\n')}));
+}
 /**
  * The rule for the story request: the chat preset's 正文 rules ({{用户}}, {{联系人}}), and how to write what happens
  * on the phone. '' when there is no rule or no one to send them.
@@ -426,13 +450,13 @@ const storyRules = (preset, user, list) => (preset?.entries || []).filter(e => e
 export function storyTextRule(preset, {user = '我', names = [], groups = [], images = false, status = false, make = false, shortTags = false} = {}) {
   const used = storyRules(preset, user, names.join('、'));
   if (!used.length || !names.length) return '';
-  return [...used, phoneFormat({user, names, groups, images, status, make, shortTags})].join('\n\n');
+  return [...used.map(entry => entry.text), phoneFormat({user, names, groups, images, status, make, shortTags})].join('\n\n');
 }
 /** The same for the request made after the reply (回复后单独配音/配图): it reads the story and writes the phone part. */
 export function phoneAfterRule(preset, {user = '我', names = [], groups = [], images = false, status = false, make = false} = {}) {
   const used = storyRules(preset, user, names.join('、'));
   if (!used.length || !names.length) return '';
-  return [...used, phoneFormat({user, names, groups, images, after: true, status, make})].join('\n\n');
+  return [...used.map(entry => entry.text), phoneFormat({user, names, groups, images, after: true, status, make})].join('\n\n');
 }
 /** A request made after the reply (its system and user messages) with the phone part asked for at the end. */
 export function withPhone(prompt, rule) {

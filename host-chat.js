@@ -6,7 +6,7 @@ import {phoneLineSender} from './core/phone-tags.js';
 import {roleStore, findRoute} from './core/routes.js';
 import {bubbleRequest, splitBubbleAnswer} from './core/bubble-css.js';
 import {currentDm, currentWindow, lastRound, chatWindows, LETTER_LIMITS, forwardLine, messageWords, canGroupSpeak} from './core/chats.js';
-import {exactBackground, buildChatRequest, parseChatReply, bringText, activeChatPreset, normalizeChatPreset, messageLine, scanTurns, cleanTagged,chatContacts, storyTextRule, phoneAfterRule, phoneParts, inSpace, STICKER_MOODS, contactStatus, letterRequest, letterText} from './core/chat.js';
+import {exactBackground, buildChatRequest, parseChatReply, bringText, activeChatPreset, normalizeChatPreset, messageLine, scanTurns, cleanTagged,chatContacts, storyPhonePlan, phoneAfterRule, phoneParts, inSpace, STICKER_MOODS, contactStatus, letterRequest, letterText} from './core/chat.js';
 import {worldInfoFor, loreTry, loreOptions} from './host-lore.js';
 import {pictureInputs, photoPicture, descriptionTagsRequest, englishTagsAnswer, hasEnglishTags, sizeFor} from './core/draw.js';
 import {readStoryLines, readStoryExact} from './story-exact.js';
@@ -857,13 +857,9 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     if (!s.chat.proactive?.on || phoneAfter() || !phoneTurn()) return friends;
     refreshCuts();
     const preset = activeChatPreset(s.chat);
-    let text = storyTextRule(preset, {shortTags:s.general?.shortTags, user: userName(), names: backend.contacts().map(c => c.name), groups: groupNames(), images: !!backend.drawReady?.(), ...lifeRules()}), limits = groupLimits();
-    if (text && limits) text += '\n' + limits;
-    const inj = preset.entries.find(e => e.enabled && e.text.trim() && e.use.includes('story') && e.injection)?.injection;
-    const pos = inj ? ({in_chat: 1, in_prompt: 0, before_prompt: 2}[inj.position] ?? 1) : 1;
-    const dep = inj ? Number(inj.depth ?? 0) : 0;
-    const rol = inj ? ({system: 0, user: 1, assistant: 2}[inj.role] ?? 0) : 0;
-    return [...(text ? [{key: 'sttts.entry.phone', text, position: pos, depth: dep, role: rol}] : []), ...friends];
+    const options = {shortTags: s.general?.shortTags, user: userName(), names: backend.contacts().map(c => c.name),
+      groups: groupNames(), images: !!backend.drawReady?.(), ...lifeRules()};
+    return [...storyPhonePlan(preset, options, groupLimits()), ...friends];
   }
   const SENT_KEY = 'sttts.phoneSent', DAY_KEY = 'sttts.phoneDay';
   const hash = text => { let h = 0; for (const c of String(text)) h = (h * 31 + c.codePointAt(0)) | 0; return (h >>> 0).toString(36); };
