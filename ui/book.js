@@ -59,6 +59,7 @@ export function bookApp(ctx) {
   }
   bookStyles(ctx.doc);
   const bedtime = bedtimeView(ctx, v);
+  v.pagePath = () => view === 'shelf' ? [] : view === 'bedtime' ? [view, ...bedtime.pagePath()] : [view];
 
   // ---------- pictures ----------
   const absolute = url => /^(https?:|data:|blob:|\/)/.test(url) ? url : '/' + url.replace(/^\.?\//, '');

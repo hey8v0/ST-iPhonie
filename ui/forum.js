@@ -20,6 +20,7 @@ const count = n => n >= 10000 ? (n / 10000).toFixed(1).replace(/\.0$/, '') + '�
 export function forumApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'forum');
   let open = '', epoch = 0, posts = [], roles = new Set();
+  v.pagePath = () => open ? [open] : [];
   const myName = () => api.readState().chat.profile?.name || api.userName?.() || '我';
   // 网名: everyone shows by their screen name on the board (the user's, set in 论坛 → … → 网名; characters' given or made up once).
   const net = () => api.readState().chat.netNames || {};
@@ -170,7 +171,7 @@ export function forumApp(ctx) {
 
   v.back = () => { if (!open) return false; open = ''; render(); return true; };
   /** A post shared into a chat, opened from there (gone since: the list). */
-  v.openPost = id => { open = String(id || ''); render().then(() => { v.root.scrollTop = 0; }).catch(() => {}); };
+  v.openPost = id => { open = String(id || ''); render().catch(() => {}); };
   v.refresh = () => render();
   v.on('click', '[data-action]', async el => {
     const post = posts.find(p => p.id === open);
@@ -179,7 +180,7 @@ export function forumApp(ctx) {
       case 'forum-new': newPost(); break;
       case 'forum-options': options(); break;
       case 'net-names': netNames(); break;
-      case 'open-post': open = el.dataset.id; await render(); v.root.scrollTop = 0; break;
+      case 'open-post': open = el.dataset.id; await render(); break;
       case 'forum-like': { const p = await api.getForumPost(open); if (p) { await api.likeForum(open, !p.liked); await render(); } break; }
       case 'forum-reply': replyTo(el.dataset.to || ''); break;
       case 'forum-my-reply': {

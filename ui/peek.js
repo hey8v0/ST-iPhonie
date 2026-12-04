@@ -21,6 +21,7 @@ function ago(at) {
 export function peekApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'peek');
   let who = '', epoch = 0, device = null, pickUp = false;
+  v.pagePath = () => who ? [who] : [];
   const busy = () => api.peekBusy?.();
   const face = (name, size) => avatar(name, ctx.engineOf(name), size);
 
@@ -120,9 +121,10 @@ export function peekApp(ctx) {
   v.on('click', '[data-action]', async el => {
     switch (el.dataset.action) {
       case 'peek-open': {
-        who = el.dataset.name; await render(); v.root.scrollTop = 0;
-        const s = await api.getPeek(who);
-        if (s && !busy()) pick(s);
+        const name = who = el.dataset.name;
+        await render();
+        const s = await api.getPeek(name);
+        if (s && who === name && !v.disposed && !busy()) pick(s);
         break;
       }
       case 'peek-pick': { const s = await api.getPeek(who); if (s) pick(s); break; }

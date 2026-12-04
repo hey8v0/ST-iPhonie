@@ -50,7 +50,7 @@ export function writePanel(ctx, {v, go}) {
   function newForm() {
     form = {...normalizeSongForm(api.getState().music.writing), about: '', who: '', instrumental: false};
     working = '';
-    go('write-form', true);
+    go('write-form');
   }
   const chipField = (key, label, placeholder, info = '') => field(label,
     `${input('write-' + key, form[key], 'text', `maxlength="${SONG_LIMITS.field}" placeholder="${esc(placeholder)}" autocomplete="off"`)}<div class="write-chips" role="group" aria-label="${esc(label)}">${CHOICES[key].map(o => `<button type="button" class="combo-chip" data-action="write-chip" data-key="${key}" data-value="${esc(o)}" aria-pressed="${parts(form[key]).includes(o)}">${esc(o)}</button>`).join('')}</div>`, info);
@@ -78,7 +78,7 @@ export function writePanel(ctx, {v, go}) {
     if (!row) throw Error('这首歌的草稿已经删掉了');
     draft = row; working = ''; undo = null; shownState = stateOf(row); starting = false;
     await readAround();
-    go('draft', true);
+    go('draft');
   }
   /** Who can sing it and the songs it became. */
   async function readAround() {

@@ -116,6 +116,7 @@ export function libraryApp(ctx) {
 export function notesApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'notes'), drafts = new Map(), bases = new Map();
   let current = null, epoch = 0;
+  v.pagePath = () => current ? ['note'] : [];
   const color = id => NOTE_COLORS[hash(id || 'new') % NOTE_COLORS.length];
   // 备忘录 × 聊天 (0.9.35): a note a contact wrote down for the user, reminded at its time.
   // On a card only when (it is narrow); on the note itself who wrote it down too.

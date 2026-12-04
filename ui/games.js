@@ -28,6 +28,7 @@ const scoreText = (game, n) => game.unit === '秒' ? `${n} 秒` : game.unit === 
 export function gamesApp(ctx) {
   const v = createView(ctx, 'games'), best = store(ctx.win, detail => ctx.api.reportDiagnostic?.('小游戏', detail, 'warn')), keys = new ctx.win.AbortController(), sounds = gameSounds(ctx.win);
   let game = null, play = null, paused = false;
+  v.pagePath = () => game ? [game.id] : [];
 
   function renderList() {
     v.draw(heading('小游戏', '', 'Arcade')

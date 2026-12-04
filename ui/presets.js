@@ -41,6 +41,7 @@ export function presetsApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'presets'), drafts = new Map();
   v.on('click', '[data-action=system-rules]', () => promptRulesSheet(ctx));
   let current = null, currentKind = 'tts', kind = 'tts';
+  v.pagePath = () => current ? [kind, 'editor'] : [kind];
   // Drafts changed since they were opened or saved: their bar says 未保存, also after the page is drawn again.
   const dirty = new Set(), draftKey = () => currentKind + ':' + (current?.id || 'new');
   const mark = () => { dirty.add(draftKey()); const el = v.root.querySelector('[data-save-state]'); if (el) el.textContent = '未保存'; };

@@ -168,6 +168,10 @@ export function settingsApp(ctx) {
     });
   }
   let appearance = null, check = null, backup = null, restore = null, storage = false, epoch = 0, subPage = null;
+  v.pagePath = () => {
+    const page = subPage || (appearance ? 'appearance' : check ? 'check' : backup ? 'backup' : restore ? 'restore' : storage ? 'storage' : null);
+    return page ? [page] : [];
+  };
   const themes = themeEditor({ctx, v});
   let looks = null;
   const glyphName = key => APPS[key]?.name || GLYPH_NAMES[key] || key;
@@ -550,15 +554,14 @@ export function settingsApp(ctx) {
         const p = await api.getPhone(), key = el.dataset.value, first = key === 'custom' && !p.customTheme, again = key === 'custom' && p.skin === 'custom';
         if (!again) await api.savePhone({skin: key, ...(first ? {customTheme: deriveTheme({name: '我的配色', ...THEME_PRESETS[0]})} : {}), ...(p.wallpaper.kind === 'builtin' ? {wallpaper: {kind: 'builtin', key}} : {})});
         // The first time there is nothing of one's own yet, and tapped again it can only mean this: to the colours.
-        if (first || again) { subPage = themes; await themes.start(); v.root.scrollTop = 0; } else await render();
+        if (first || again) { subPage = themes; await themes.start(); } else await render();
         break;
       }
-      case 'edit-theme': subPage = themes; await themes.start(); v.root.scrollTop = 0; break;
+      case 'edit-theme': subPage = themes; await themes.start(); break;
       case 'looks': {
         if (!looks) { const {looksPage} = await import('./looks.js'); looks = looksPage({ctx, v}); }
         subPage = looks;
         await looks.start();
-        v.root.scrollTop = 0;
         break;
       }
       case 'appearance': { const p = await api.getPhone(); appearance = appearanceOf(p); await render(); break; }
@@ -599,7 +602,7 @@ export function settingsApp(ctx) {
       }
       case 'cancel-appearance': appearance = null; await render(); break;
       case 'save-appearance': await v.busy(el, async () => { const {theme, themeHue, wallSide, ...look} = appearance; await api.savePhone(look); appearance = null; await render(); ctx.notify('外观已应用'); }); break;
-      case 'storage': storage = true; await render(); v.root.scrollTop = 0; break;
+      case 'storage': storage = true; await render(); break;
       case 'self-check': case 'run-check': await runCheck(); break;
       case 'backup': backup = {parts: new Set(Object.keys(api.backupParts()).filter(part => part !== 'keys')), password: '', again: ''}; await render(); break;
       case 'sync-clear': if (await ctx.confirm('删除酒馆里的那份？', '酒馆里存的聊天、相册、音乐、画画的作品这些都会删掉，别的设备再同步时就读不到了。这台设备上的内容不受影响；同步开着的话，之后会重新存一份。')) await clearTavernCopy(); break;

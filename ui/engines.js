@@ -681,11 +681,11 @@ export function enginesApp(ctx) {
     const tags = ['doubao', 'custom'].includes(engine) || engine === 'eleven' && !/^eleven_v[34]/.test(c.model) ? [] : engine === 'fish' && !['s1', 'drama-3'].includes(c.model) ? ['happy', 'whispers sweetly', 'slightly sad'] : schema.tags;
     const unsupported = schema.models.filter(m => !m.supported).map(m => m.id + '：' + m.reason).join('\n');
     v.draw(heading(engines[engine], moreButton(), 'Engine Card')
-      + (fish ? `<div class="group pad">${fishChannelRow()}</div>` : '')
       + card(engine, 'div')
-      + (fishSubscription ? fishAccount(api.fishSubscriptionStatus?.(), fishCredits) : '')
-      + groupTitle(engine === 'fish' ? '配音设置' : '连接')
+      + groupTitle(fish ? '配音设置' : '连接')
       + `<div class="group pad">
+          ${fish ? fishChannelRow() : ''}
+          ${fishSubscription ? fishAccount(api.fishSubscriptionStatus?.(), fishCredits) : ''}
           ${engine === 'custom' ? customSetRow() + customAddressRow() : ''}
           ${fishSubscription ? '' : keyRows(engine)}
           ${fishSubscription ? '' : engine === 'custom' ? customKeyField(saved) : field(saved ? '再加一个密钥' : 'API Key', textArea('key', '', `rows="1" class="code key-paste" autocomplete="off" spellcheck="false" placeholder="${saved ? '粘贴新的密钥' : '粘贴密钥，多个就每行一个'}"`), '粘贴完点一下别处就保存了。可以保存多个账号的密钥，新加的排在后面，不用的可以单独删掉。先用排在前面的；某个密钥被拒（401、403）、额度用完（402）或请求太频繁（429）时，自动换下一个重试，这次打开页面里不再用它。想手动换，点那个密钥的「用这个」：马上改用它，并把它排到第一个，以后打开也先用它。\n\n密钥只保存在当前浏览器和酒馆地址，按账户分别保存。')}

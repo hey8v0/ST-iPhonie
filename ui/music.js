@@ -59,6 +59,7 @@ const skippedText = r => r.skipped.slice(0, 40).map(s => `「${s.name}」${s.why
 export function musicApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'music');
   let mode = 'main', tab = 'library', songs = [], results = [], searchErrors = [], searchNote = '', query = '', searching = false, searchTicket = 0, epoch = 0, editing = null, showLyrics = false, test = null, sourceTest = 0;
+  v.pagePath = () => mode === 'main' ? [tab] : mode === 'source' ? [tab, 'settings', mode] : [tab, mode];
   // 正文点的歌; what the search looks for (单曲 / 专辑 / 歌手), the albums or artists found, the page, whether there is
   // more; an album or artist opened: {g, songs, page, more, loading, error}
   let heard = [], kind = 'song', groups = [], page = 0, more = false, group = null;
@@ -72,8 +73,7 @@ export function musicApp(ctx) {
   const addingLine = () => adding ? `<p class="hint music-adding" role="status" data-music-adding>${esc(addingText())}</p>`
     : addedNote && (addedNote.skipped.length || addedNote.error) ? `<p class="hint music-adding" role="status">${esc(addedText(addedNote) + (addedNote.error ? '：' + addedNote.error : ''))}${addedNote.skipped.length || addedNote.others ? help(skippedText(addedNote)) : ''}</p>` : '';
   const state = () => api.getState().music;
-  /** 写歌's pages come and go through this: where to be (top: from the start of the page). */
-  const go = (where, top = false) => { mode = where; if (where === 'main') tab = 'write'; render(); if (top) v.root.scrollTop = 0; };
+  const go = where => { mode = where; if (where === 'main') tab = 'write'; render(); };
   go.mode = () => mode;
   const writer = writePanel(ctx, {v, go});
   const now = () => { try { return api.musicStatus?.() || null; } catch { return null; } };

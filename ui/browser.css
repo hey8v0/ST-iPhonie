@@ -1,4 +1,5 @@
 .view[data-app=browser]{display:flex;flex-direction:column;padding:0;overflow:hidden;background:var(--bg)}
+.browser-home-heading{flex:none;padding:0 16px}
 .browser-toolbar{container-type:inline-size;flex:none;display:grid;gap:4px;padding:8px 12px 6px;background:var(--bg);border-bottom:1px solid var(--line);transition:margin-top .22s ease,opacity .18s ease}
 .view[data-app=browser][data-start] .browser-toolbar{border-bottom:0;padding-bottom:8px}
 .browser-address{display:grid;grid-template-columns:minmax(0,1fr) 40px;gap:6px;align-items:center}

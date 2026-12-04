@@ -201,7 +201,11 @@ export function bedtimeView(ctx, v) {
   const update = () => render();
   const off = api.subscribe?.(e => { if (e.type === 'bedtime') update(); });
   v.onBedtime = update;
-  return {open, back() {
+  return {open, pagePath() {
+    const path = library ? ['library'] : [];
+    if (playingId) path.push(playingId);
+    return path;
+  }, back() {
     if (playingId) { api.bedtimeStop(); return true; }
     if (library) { library = false; render(); return true; }
     return false;

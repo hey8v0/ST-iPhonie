@@ -1,7 +1,7 @@
 // Via-inspired Phone Browser App: unified across desktop & mobile, out-of-the-box real search,
 // anti-blank-screen Smart Reader, audio-capable video embeds, multi-tab management, bookmarks,
 // immersive auto-hiding toolbars, and one-tap webpage/video sharing to characters.
-import {btn, copyText, createView, esc, field, input, menu, toggle} from './common.js';
+import {btn, copyText, createView, esc, field, heading, input, menu, toggle} from './common.js';
 import {icon} from './icons.js';
 import {mountSwipeList, swipeRow} from './swipe-list.js';
 import {detectMediaEmbed} from '../core/web-client.js';
@@ -86,7 +86,6 @@ function createBlankTab(entry = null) {
     index: entry ? 0 : -1,
     mode: 'smart', // 'smart' | 'embed'
     desktop: false,
-    scrollTop: 0,
     cache: null, // cached parsed doc or search result for current entry
   };
 }
@@ -130,7 +129,6 @@ export function browserApp(ctx) {
         index: idx,
         mode: rawTab.mode === 'embed' ? 'embed' : 'smart',
         desktop: rawTab.desktop === true,
-        scrollTop: 0,
         cache: null,
       });
     }
@@ -148,11 +146,14 @@ export function browserApp(ctx) {
   let fullGeneration = 0;
   let homeRecentSwipe = null;
   let homeBookmarkSwipe = null;
+  let homeScroll = 0;
+  let displayedEntry = null;
   let lastScrollTop = 0;
   let lastImmersiveToggle = 0;
   const readerLifecycle = createReaderLifecycle(win);
 
   view.draw(`
+    <div class="browser-home-heading" hidden>${heading('浏览器', '', 'Browser')}</div>
     <div class="browser-toolbar">
       <form class="browser-address">
         <label class="browser-address-field">
@@ -182,6 +183,7 @@ export function browserApp(ctx) {
   `);
 
   const form = root.querySelector('.browser-address');
+  const homeHeading = root.querySelector('.browser-home-heading');
   const address = form.querySelector('input');
   const addressIcon = root.querySelector('[data-address-icon]');
   const clearBtn = root.querySelector('[data-action=clear-input]');
@@ -301,6 +303,7 @@ export function browserApp(ctx) {
     const entry = activeEntry();
     const loading = Boolean(loadingAbort);
     root.toggleAttribute('data-start', onHome);
+    homeHeading.hidden = !onHome;
     if (onHome && immersive) setImmersive(false);
     restorePill.hidden = onHome || !immersive;
     progress.hidden = !loading;
@@ -355,7 +358,21 @@ export function browserApp(ctx) {
     homeBookmarkSwipe?.dispose(); homeBookmarkSwipe = null;
   }
 
+  function rememberScroll() {
+    if (displayedEntry) displayedEntry.scrollTop = content.scrollTop;
+    if (content.firstElementChild?.classList.contains('browser-home-wrap')) homeScroll = content.scrollTop;
+    displayedEntry = null;
+  }
+
+  function restoreScroll(entry) {
+    displayedEntry = entry;
+    content.scrollTop = entry.scrollTop || 0;
+    lastScrollTop = content.scrollTop;
+  }
+
   function renderHome() {
+    rememberScroll();
+    if (loadingAbort) { loadSeq++; loadingAbort.abort(); loadingAbort = null; }
     disposeHomeSwipes();
     readerLifecycle.dispose();
     findBar.hidden = true;
@@ -409,6 +426,7 @@ export function browserApp(ctx) {
           : `<p class="browser-empty-hint">在上方输入想查的关键词或网址，回车即可浏览网页、看视频或把内容分享给角色。</p>`}
       </section>
     </div>`;
+    content.scrollTop = homeScroll;
 
     const bmList = content.querySelector('[data-home-bookmarks]');
     if (bmList) {
@@ -508,6 +526,7 @@ export function browserApp(ctx) {
 
     const seq = ++loadSeq;
     setStatus('');
+    rememberScroll();
     content.scrollTop = 0;
     lastScrollTop = 0;
 
@@ -546,6 +565,7 @@ export function browserApp(ctx) {
           onFullVideo: () => setFull(true, true),
         });
       }
+      restoreScroll(entry);
       persistSession();
       return;
     }
@@ -569,6 +589,7 @@ export function browserApp(ctx) {
           onOpen: (url, title) => navigateInTab({url, title}),
           onNewTab: (url, title) => { openInNewTab({url, title}, {background: true}); ctx.notify('已在后台新建标签页'); },
         });
+        restoreScroll(entry);
         persistSession();
         return;
       }
@@ -617,6 +638,7 @@ export function browserApp(ctx) {
         onSwitchEmbed: () => { tab.mode = 'embed'; loadActiveTab(); },
         onFullVideo: () => setFull(true, true),
       });
+      restoreScroll(entry);
       persistSession();
     } catch (error) {
       if (seq !== loadSeq || view.disposed) return;

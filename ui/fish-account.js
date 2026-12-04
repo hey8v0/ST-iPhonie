@@ -1,4 +1,4 @@
-import {esc, btn, groupTitle} from './common.js';
+import {esc, btn} from './common.js';
 import {icon} from './icons.js';
 // Keep the precision reported by the service. A calendar date by itself has no time zone or clock time.
 export function billingDate(value) {
@@ -19,7 +19,7 @@ export function fishAccountFacts(value) {
 }
 export function fishAccount(status, credits) {
   const connected = !!status?.connected;
-  return groupTitle('订阅账户') + `<section class="group pad fish-account">
+  return `<section class="fish-account" aria-label="订阅账户">
     <div class="fish-account-head"><span class="fish-account-icon">${icon('wave')}</span><div><strong>Fish 网页订阅</strong><small>${connected ? status.transport === 'tt-mcp' ? '通过 TT 内置 MCP' : '订阅积分已启用' : '连接后可用订阅积分配音'}</small></div><span class="fish-account-badge${connected ? ' on' : ''}">${connected ? '已连接' : '未连接'}</span></div>
     ${connected ? `<div data-fish-account-facts>${fishAccountFacts(credits?.value)}</div><p class="hint" data-fish-credit-note></p>` : '<p class="hint">在 Fish 官方页面授权并选择团队。</p>'}
     <div class="actions">${connected ? btn('fish-refresh',icon('refresh')+'刷新积分','secondary',credits?.loading?'disabled':'')+btn('fish-account-menu','管理连接','text-button') : btn('fish-subscription','连接 Fish 账户','primary')+btn('fish-diagnose','连接诊断','text-button')}</div>
