@@ -430,7 +430,7 @@ export function enginesApp(ctx) {
     customVoiceSwipe = mountSwipeList(list, {ctx,
       hint: '点一下编辑，按住可以拖动排序；左滑：试听、删除；右滑：多选、建组；点组：展开或收起',
       mouseHint: '点一下编辑，按住可以拖动排序；⋯ 或右键：试听、删除；Ctrl / ⌘ 点：多选、建组；点组：展开或收起',
-      sort: {start: (row, point) => customVoiceQuery.trim() ? null : sort.lift(row, point)},
+      sort: {start: (row, point, picked) => customVoiceQuery.trim() ? null : sort.lift(row, point, picked)},
       onTap: id => { if (id.startsWith('g:')) sort.toggle(id.slice(2)); else openCustomVoiceEditor(id); },
       onAction: async (key, id) => {
         try {

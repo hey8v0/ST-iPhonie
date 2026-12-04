@@ -30,7 +30,7 @@ export function swipeRow(id, inner, actions = [], {className = '', label = '', m
 /**
  * list: the element holding the rows. onAction(key, id, button): an action behind a row was tapped. onTap(id, event):
  * a row was tapped (not on a button of its own). bulk: [{key, label, icon, danger}] for the choosing bar;
- * onBulk(key, ids): one of them (choosing ends when it resolves). sort: {start(row, {x, y}) → {move(x, y), drop(), cancel()}
+ * onBulk(key, ids): one of them (choosing ends when it resolves). sort: {start(row, {x, y}, selectedIds?) → {move(x, y), drop(), cancel()}
  * | null}, called when a row has been held still; the session gets the moves until the finger is lifted.
  * ids(): every row's id, for a list that does not have all its rows on the page (row-window.js).
  * Returns {close(), done(), get chosen()}.
@@ -59,6 +59,7 @@ export function mountSwipeList(list, {ctx, onAction = () => {}, onTap = null, bu
   function openRow(row) { if (open && open !== row) close(); open = row; settle(row, -room(row)); }
 
   // ---------- choosing several ----------
+  const canSelect = !!sort || bulk.length > 0;
   const bar = doc.createElement('div');
   bar.className = 'sw-bar' + (bulk.length > 2 ? ' many' : ''); bar.setAttribute('role', 'toolbar'); bar.setAttribute('aria-label', '多选'); bar.hidden = true;
   bar.innerHTML = `<button type="button" class="sw-bar-all" data-sw-bulk="all">全选</button><span class="sw-count" aria-live="polite"></span><span class="sw-bar-gap"></span>`
@@ -98,14 +99,14 @@ export function mountSwipeList(list, {ctx, onAction = () => {}, onTap = null, bu
     if (deliberatePick) suppress = 0;
     const row = main.closest('.sw-row');
     const p = press = {id: e.pointerId, x: e.clientX, y: e.clientY, row, main, target: e.target, mode: '', start: open === row ? -room(row) : 0, at: Date.now(), vx: 0, last: {x: e.clientX, t: e.timeStamp || Date.now()}, crossed: false};
-    // Held still: the row lifts to be moved (not while rows are being picked, nor from an open row).
-    if (sort && !chosen && open !== row) p.timer = win.setTimeout(() => {
+    // Hold a selected row to carry the selection. With no selection, any closed row can be moved.
+    if (sort && (!chosen || chosen.has(row.dataset.swipe)) && open !== row) p.timer = win.setTimeout(() => {
       if (press !== p || p.mode) return;
-      const session = sort.start(row, {x: p.x, y: p.y});
+      const session = sort.start(row, {x: p.x, y: p.y}, chosen ? [...chosen] : undefined);
       if (!session) return;
       p.mode = 'drag'; p.session = session;
       close(); buzz();
-      try { main.setPointerCapture(p.id); } catch { /* fine */ }
+      try { list.setPointerCapture(p.id); } catch { /* fine */ }
     }, HOLD);
   });
   list.addEventListener('pointermove', e => {
@@ -125,7 +126,7 @@ export function mountSwipeList(list, {ctx, onAction = () => {}, onTap = null, bu
       else return;
     }
     const w = room(p.row), raw = p.start + dx;
-    const canPick = bulk.length > 0 && p.start === 0;
+    const canPick = canSelect && p.start === 0;
     let x = raw;
     if (raw < -w) x = -w - rubber(-w - raw, 40);
     else if (raw > 0) x = canPick ? rubber(raw, 110) : leftOnly ? 0 : rubber(raw, 24);
@@ -155,7 +156,7 @@ export function mountSwipeList(list, {ctx, onAction = () => {}, onTap = null, bu
     // For sortable drawing styles require deliberate net travel. A fast wobble on a tap must not enter selection.
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
     const pickGesture = deliberatePick ? dx >= PICK && dx > Math.abs(dy) * 1.4 : x > PICK || (v > .5 && x > 16);
-    if (bulk.length && p.start === 0 && pickGesture) { settle(p.row, 0); return pick(p.row.dataset.swipe); }
+    if (canSelect && p.start === 0 && pickGesture) { settle(p.row, 0); return pick(p.row.dataset.swipe); }
     if (deliberatePick && !p.start && Math.abs(dx) < 26 && Math.abs(dy) < 12) {
       settle(p.row, 0);
       suppress = 0;
@@ -180,7 +181,7 @@ export function mountSwipeList(list, {ctx, onAction = () => {}, onTap = null, bu
     const more = e.target.closest('.sw-more');
     if (more) { e.preventDefault(); e.stopPropagation(); if (chosen) return; if (open === row) close(); else { openRow(row); row.querySelector('.sw-act')?.focus({preventScroll: true}); } return; }
     // Ctrl / ⌘ / Shift and a click: picking rows, with a mouse.
-    if (bulk.length && (e.ctrlKey || e.metaKey || e.shiftKey) && !e.target.closest('.sw-act')) { e.preventDefault(); e.stopPropagation(); pick(row.dataset.swipe); return; }
+    if (canSelect && (e.ctrlKey || e.metaKey || e.shiftKey) && !e.target.closest('.sw-act')) { e.preventDefault(); e.stopPropagation(); pick(row.dataset.swipe); return; }
     const act = e.target.closest('.sw-act');
     if (act) { e.preventDefault(); e.stopPropagation(); const id = row.dataset.swipe; close(); onAction(act.dataset.swAct, id, act); return; }
     if (chosen) { e.preventDefault(); e.stopPropagation(); pick(row.dataset.swipe); return; }

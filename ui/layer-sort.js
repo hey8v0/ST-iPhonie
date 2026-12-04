@@ -21,7 +21,7 @@ export function layerSort({ctx, list, tree, commit, paint, groupName, scroller =
   const rowOf = id => rows().find(r => r.dataset.swipe === id) || null;
   const bodyOf = id => [...list.querySelectorAll('[data-group-body]')].find(b => b.dataset.groupBody === id) || null;
   /** Where each row is on screen now (moved aside or carried, as it is seen); null when it is out of sight in a shut group. */
-  const places = () => new Map(rows().map(r => [r.dataset.swipe, r.closest('[data-closed]') ? null : r.getBoundingClientRect().top]));
+  const places = () => new Map(rows().map(r => [r.dataset.swipe, r.closest('[data-closed], [hidden]') ? null : r.getBoundingClientRect().top]));
   /** Draws the list again: rows glide from where they were to where they are now, rows that come pop in. */
   function flip(change, before = places(), carried = '') {
     change();
@@ -84,34 +84,56 @@ export function layerSort({ctx, list, tree, commit, paint, groupName, scroller =
 
   // ---------- moving a row ----------
   /** Held still: the row lifts; the session follows the finger and puts the row down where it lets go. */
-  function lift(row, point) {
+  function lift(row, point, picked = [row.dataset.swipe]) {
+    const original = tree(), selected = new Set(picked);
+    const parent = row.closest('[data-group-body]')?.dataset.groupBody;
+    if (parent && selected.has('g:' + parent)) row = rowOf('g:' + parent) || row;
     const id = row.dataset.swipe, gid = id.startsWith('g:') ? id.slice(2) : '', main = row.querySelector('.sw-main');
+    const groups = new Map(original.filter(e => e.group).map(e => [e.group.id, e]));
+    const carried = [];
+    for (const entry of original) {
+      if (entry.group && selected.has('g:' + entry.group.id)) carried.push({head: entry.group.id});
+      else for (const style of entry.style ? [entry.style] : entry.styles) if (selected.has(style)) carried.push({style});
+    }
+    if (!carried.length) return null;
+    const wholeGroups = carried.some(x => x.head);
+    const movingRows = new Set(carried.map(x => x.head ? 'g:' + x.head : x.style));
     const box = scroller?.() || list.closest('.sheet-body') || list.parentElement, frame = box.getBoundingClientRect();
-    const closed = g => !!bodyOf(g)?.hasAttribute('data-closed');
+    const bodies = new Map([...list.querySelectorAll('[data-group-body]')].map(el => [el.dataset.groupBody, el]));
+    const closed = g => !!bodies.get(g)?.hasAttribute('data-closed');
     // A group is carried shut, its 画风 under it.
     const own = gid ? bodyOf(gid) : null, wasOpen = !!own && !own.hasAttribute('data-closed');
     if (wasOpen) { own.style.transition = 'none'; own.setAttribute('data-closed', ''); void own.offsetHeight; own.style.transition = ''; }
     const at = el => { const r = el.getBoundingClientRect(); return {top: r.top - frame.top + box.scrollTop, height: r.height}; };
+    const origin = at(row), hidden = [], allRows = rows();
+    for (const el of allRows) {
+      if (el === row || !movingRows.has(el.dataset.swipe)) continue;
+      const other = el.dataset.swipe;
+      for (const node of [el, other.startsWith('g:') ? bodies.get(other.slice(2)) : null]) {
+        if (node && !node.hidden) { node.hidden = true; hidden.push(node); }
+      }
+    }
     const self = at(row), from0 = row.closest('[data-group-body]')?.dataset.groupBody || '', items = [];
-    for (const r of rows()) {
-      if (r === row) continue;
+    for (const r of allRows) {
+      if (movingRows.has(r.dataset.swipe)) continue;
       const inGroup = r.closest('[data-group-body]')?.dataset.groupBody || '';
-      if (inGroup && (inGroup === gid || closed(inGroup))) continue;
+      if (inGroup && (movingRows.has('g:' + inGroup) || closed(inGroup))) continue;
       const rid = r.dataset.swipe, kind = rid.startsWith('g:') ? 'group' : 'style';
       items.push({el: r, kind, id: rid, group: kind === 'group' ? rid.slice(2) : inGroup, ...at(r), shift: 0});
     }
-    const from = items.filter(it => it.top < self.top).length, grab = point.y - frame.top + box.scrollTop - self.top;
+    const from = items.filter(it => it.top < self.top).length, grab = point.y - frame.top + box.scrollTop - origin.top;
     let last = point, k = from, group = from0, into = '', over = null, raf = 0, over0 = '';
     // The row itself follows the finger at once; its face lifts (and is set in for a group) on its own spring.
     list.classList.add('sorting');
     row.classList.add('lifted');
+    if (carried.length > 1) row.dataset.dragCount = String(carried.length);
     /** Where the row would land for the finger now: the others moved aside to make room. */
     function follow() {
       const top = last.y - frame.top + box.scrollTop - grab, middle = top + self.height / 2;
       let n = 0;
       while (n < items.length && items[n].top + items[n].height / 2 < middle) n++;
       into = '';
-      if (gid) {
+      if (wholeGroups) {
         // A group lands only between other rows and groups, before or after a group, not inside one.
         const inside = items[n]?.kind === 'style' && items[n].group;
         if (inside) {
@@ -164,30 +186,40 @@ export function layerSort({ctx, list, tree, commit, paint, groupName, scroller =
     /** The list after the move, in the shape of tree(). */
     function result() {
       const seq = items.map(it => it.kind === 'group' ? {head: it.group} : {style: it.id, group: it.group});
-      if (gid) seq.splice(k, 0, {head: gid});
-      else if (!into) seq.splice(k, 0, {style: id, group});
-      const groups = new Map(tree().filter(e => e.group).map(e => [e.group.id, e])), out = [], entries = new Map();
+      if (!into) seq.splice(k, 0, ...carried.map(x => x.head ? x : {...x, group}));
+      const out = [], entries = new Map();
       for (const x of seq) {
         if (x.head) {
-          const e = groups.get(x.head), whole = x.head === gid || closed(x.head);
-          const entry = {group: {...e.group, ...(x.head === gid ? {open: wasOpen} : {})}, styles: whole ? e.styles.filter(s => s !== id) : []};
+          const e = groups.get(x.head), moved = movingRows.has('g:' + x.head);
+          const styles = moved ? [...e.styles] : closed(x.head) ? e.styles.filter(s => !movingRows.has(s)) : [];
+          const entry = {group: {...e.group}, styles};
           out.push(entry); entries.set(x.head, entry);
         } else if (x.group && entries.has(x.group)) entries.get(x.group).styles.push(x.style);
         else out.push({style: x.style});
       }
-      if (into) entries.get(into)?.styles.push(id);
+      if (into) entries.get(into)?.styles.push(...carried.map(x => x.style));
       return out;
     }
     const stop = () => { win.cancelAnimationFrame(raf); raf = 0; over?.el.classList.remove('drop-into'); };
+    function clear() {
+      for (const it of items) it.el.style.transform = '';
+      row.style.transform = ''; main.style.transform = '';
+      row.classList.remove('lifted', 'into');
+      delete row.dataset.dragCount;
+      for (const node of hidden) node.hidden = false;
+      if (wasOpen) own.removeAttribute('data-closed');
+      list.classList.remove('sorting');
+    }
     follow();
     return {
       move(x, y) { last = {x, y}; follow(); if (!raf) raf = win.requestAnimationFrame(scroll); },
       drop() {
         stop();
+        if (last === point) { clear(); return; }
         const next = result(), same = JSON.stringify(next) === JSON.stringify(tree());
         const land = () => {
           const before = places();
-          list.classList.remove('sorting');
+          clear();
           flip(() => { if (!same) try { commit(next); } catch (error) { ctx.notify(error.message, {error: true}); } paint(); }, before, id);
         };
         // Onto a shut group: the row sinks into the group's row, which pops.
@@ -202,11 +234,7 @@ export function layerSort({ctx, list, tree, commit, paint, groupName, scroller =
       },
       cancel() {
         stop();
-        for (const it of items) it.el.style.transform = '';
-        row.style.transform = ''; main.style.transform = '';
-        row.classList.remove('lifted', 'into');
-        if (wasOpen) own.removeAttribute('data-closed');
-        win.setTimeout(() => list.classList.remove('sorting'), 280);
+        clear();
       },
     };
   }

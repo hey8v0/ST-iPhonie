@@ -140,7 +140,7 @@ export function styleSheets({ctx, state, styleId, style, render, shownPicture = 
     };
     const swipe = mountSwipeList(list, {ctx,
       deliberatePick: true,
-      sort: {start: (row, point) => query ? null : lift(row, point)},
+      sort: {start: (row, point, picked) => query ? null : lift(row, point, picked)},
       onTap: id => {
         try {
           if (id.startsWith('g:')) { toggle(id.slice(2)); return; }

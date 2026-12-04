@@ -2858,6 +2858,28 @@ summary:has(.fold-note):after{margin-left:8px;flex-shrink:0}
 .pl-list{display:flex;flex-direction:column;gap:6px}
 .pl-row{position:relative;border-radius:16px;overflow:hidden;background:var(--danger-soft)}
 .pl-row.dragging{z-index:3;box-shadow:0 12px 26px -10px rgba(0,0,0,.45);transition:none}
+.pl-row.drag-member{visibility:hidden}
+.pl-row.dragging[data-drag-count]{overflow:visible}
+.pl-row.dragging[data-drag-count] .pl-main{border-radius:inherit}
+.pl-row.dragging[data-drag-count] .pl-under{visibility:hidden}
+.pl-row.dragging[data-drag-count]::after,.sw-row.lifted[data-drag-count]::after{content:attr(data-drag-count);position:absolute;inset:5px 5px auto auto;display:grid;place-items:center;min-width:19px;height:19px;padding:0 4px;border-radius:999px;background:var(--accent-btn);color:var(--on-accent);font-size:11px;font-weight:700;pointer-events:none}
+/* A fixed-size edge under the moving face, so selecting more rows adds no moving layers. */
+.pl-row.dragging[data-drag-count] .pl-main::after,.sw-row.lifted[data-drag-count] .sw-main::after{
+  content:'';position:absolute;top:100%;inset-inline:9px;height:5px;box-sizing:border-box;
+  border:1px solid var(--line);border-top:0;border-radius:0 0 8px 8px;background:var(--card2);pointer-events:none
+}
+.pl-row.dragging[data-drag-count]:not([data-drag-count="2"]) .pl-main::after,.sw-row.lifted[data-drag-count]:not([data-drag-count="2"]) .sw-main::after{
+  box-shadow:0 4px 0 -1px var(--card2),0 5px 0 -1px var(--line)
+}
+@media (prefers-reduced-motion:no-preference){
+  .pl-row.dragging[data-drag-count] .pl-main::after,.sw-row.lifted[data-drag-count] .sw-main::after{animation:drag-edge-lift .16s cubic-bezier(.2,.8,.25,1) both}
+  @keyframes drag-edge-lift{from{opacity:0;transform:translateY(-3px) scaleX(.96)}to{opacity:1;transform:none}}
+}
+.pl-list [data-layer-drop="before"]{box-shadow:inset 0 2px var(--accent)}
+.pl-list [data-layer-drop="after"]{box-shadow:inset 0 -2px var(--accent)}
+.pl-list [data-layer-drop="inside"]{box-shadow:inset 0 0 0 2px var(--accent)}
+.pl-row[data-layer-drop="before"] .pl-main{box-shadow:inset 0 2px var(--accent)}
+.pl-row[data-layer-drop="after"] .pl-main{box-shadow:inset 0 -2px var(--accent)}
 .pl-under{position:absolute;inset:0 0 0 auto;display:flex}
 .pl-under button{width:56px;font-size:12.5px;font-weight:800;color:#fff;background:#8a93a6}
 .pl-under button:nth-child(2){background:#3a9cf0}

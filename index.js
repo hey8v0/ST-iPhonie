@@ -45,7 +45,7 @@ import { createBedtimeHost } from './host-bedtime.js';
 let bedtimeHost = null, stopChatClock = null;
 import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
-const RUNTIME_VERSION='1.0.49';
+const RUNTIME_VERSION='1.0.50';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -353,7 +353,11 @@ function unknown(name){if(isPlaceholderRole(name)){player.stop('请在台词中�
 // dragged by its top bar, comes in three sizes, and stays where it was left. On a phone it is full screen as before.
 // Sizes: a share of the window's height, at most this tall, so 小/中/大 differ on any screen.
 const PANEL_KEY='st-iphonie-panel',PANEL_SIZES={s:[600,.7],m:[740,.85],l:[880,1]},PANEL_NAMES={s:'小',m:'中',l:'大'};
-const fullScreen=()=>matchMedia('(pointer: coarse) and (max-width: 540px), (max-width: 360px)').matches;
+function appleTouch() {
+ const nav = globalThis.navigator;
+ return nav?.maxTouchPoints > 1 && /Mac|iPad|iPhone/i.test(`${nav.platform} ${nav.userAgent}`);
+}
+const fullScreen=()=>matchMedia('(pointer: coarse) and (max-width: 540px), (max-width: 360px)').matches || appleTouch() && innerWidth <= 540;
 let place=(()=>{try{return JSON.parse(localStorage.getItem(PANEL_KEY)||'null')||{};}catch{return {};}})(),drag=null;
 const keepPlace=()=>{try{localStorage.setItem(PANEL_KEY,JSON.stringify(place));}catch{}};
 // The phone inside is always laid out at one design size and scaled to the chosen size, so a small phone is the same
@@ -370,19 +374,24 @@ function panelFull(on){panelExpanded=!!on&&!!panel?.classList.contains('floating
 // A touch keyboard can shrink innerHeight as well as visualViewport on some tablet hosts.
 let floatingRest = null, floatingKeyboard = false;
 function floatingRoom(bounds) {
- const touch = matchMedia('(pointer: coarse)').matches;
+ const touch = matchMedia('(pointer: coarse)').matches || appleTouch();
  const width = Math.round(innerWidth), height = Math.round(innerHeight);
  if (!touch) return {left:0, top:0, width, height, fitHeight:height};
  let editing = false;
  try {
-  editing = document.activeElement === frame && !!frame.contentDocument?.activeElement?.matches(
+  const active = frame?.contentDocument?.activeElement;
+  editing = !!active?.matches(
    'textarea:not([readonly]), input:is([type=text],[type=search],[type=url],[type=email],[type=password],[type=tel],[type=number],:not([type])):not([readonly]), [contenteditable]:not([contenteditable=false])');
  } catch { /* the iframe has not loaded yet */ }
- if (floatingRest?.width !== width) { floatingRest = {width, height}; floatingKeyboard = false; }
- const fullHeight = Math.max(height, bounds.height, floatingRest.height);
- floatingKeyboard = (editing || floatingKeyboard) && fullHeight - bounds.height > 100;
- if (!floatingKeyboard) floatingRest.height = height;
- return floatingKeyboard ? {...bounds, fitHeight:fullHeight} : {left:0, top:0, width, height, fitHeight:height};
+ const visibleHeight = Math.min(height, bounds.height);
+ const layoutHeight = Math.max(height, bounds.height, document.documentElement?.clientHeight || 0);
+ if (!floatingRest || Math.abs(floatingRest.width - width) > 32) {
+  floatingRest = {width, height:layoutHeight}; floatingKeyboard = false;
+ }
+ const fullHeight = Math.max(layoutHeight, floatingRest.height);
+ floatingKeyboard = (editing || floatingKeyboard) && fullHeight - visibleHeight > (floatingKeyboard ? 34 : 65);
+ if (!editing && !floatingKeyboard) floatingRest = {width, height:layoutHeight};
+ return floatingKeyboard ? {...bounds, height:visibleHeight, fitHeight:fullHeight} : {left:0, top:0, width, height, fitHeight:editing ? fullHeight : height};
 }
 function placePanel() {
  if (!panel) return;

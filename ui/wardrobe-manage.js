@@ -80,8 +80,8 @@ async function manageCategories(ctx, parent) {
   }});
   paint();
   const swipe = mountSwipeList(list, {ctx, leftOnly:true,
-    hint:'左滑改名或删除，长按拖动排序。', mouseHint:'点行尾「⋯」改名或删除，按住拖动排序。',
-    sort:{start:(row, point) => working ? null : sort.lift(row, point)},
+    hint:'左滑改名或删除，右滑多选，长按拖动排序。', mouseHint:'点行尾「⋯」改名或删除，Ctrl / ⌘ 点多选，按住拖动排序。',
+    sort:{start:(row, point, picked) => working ? null : sort.lift(row, point, picked)},
     onAction:(action, id) => edit(() => {
       const name = id.slice(prefix.length);
       return action === 'rename' ? nameCategory(ctx, name, {over:true})

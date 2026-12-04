@@ -1,4 +1,4 @@
-import {createView, esc, engines, btn, field, input, select, textArea, heading, help, groupTitle, plate, avatar, languageField, languageName, typedLanguages} from './common.js';
+import {createView, esc, engines, btn, field, input, select, textArea, heading, help, groupTitle, plate, avatar, toggle, languageField, languageName, typedLanguages} from './common.js';
 import {swipeRow, mountSwipeList} from './swipe-list.js';
 import {layerSort} from './layer-sort.js';
 import {layerTree, arrangeRows} from '../core/layers.js';
@@ -139,7 +139,7 @@ export function rolesApp(ctx) {
     swipe = mountSwipeList(list, {ctx,
       hint: '点一下改，按住可以拖动排序；左滑：试听、改、删除；右滑：多选、建组、合并；点组：展开或收起',
       mouseHint: '点一下改，按住可以拖动排序；⋯ 或右键：试听、改、删除；Ctrl / ⌘ 点：多选、建组、合并；点组：展开或收起',
-      sort: {start: (row, point) => query || filter ? null : sort.lift(row, point)},
+      sort: {start: (row, point, picked) => query || filter ? null : sort.lift(row, point, picked)},
       onTap: id => { if (id.startsWith('g:')) sort.toggle(id.slice(2)); },
       onAction: async (key, id) => {
         try {
@@ -284,6 +284,7 @@ export function rolesApp(ctx) {
         </div></details>
         <details data-group="role-persona"><summary>角色资料<small class="fold-note">${r.persona?.trim() ? r.persona.trim().length + ' 字' : '没写（读角色卡）'}</small></summary><div class="fold-body">${field('角色资料', textArea('persona', r.persona || '', 'rows="4" maxlength="4000" placeholder="例如：Hina，17 岁，学生会会长，嘴硬心软，和小春是青梅竹马"'), '聊天、论坛、朋友圈、查手机和电话写这个人时用的资料：身份、性格、说话方式、和谁是什么关系。\n\n酒馆里有这个人的角色卡时，不写也会读角色卡；写了就用这里的。没出场过、也没有角色卡的人（比如只在别的卡里出现的），在这里写几句，模型就不用凭空猜了。世界书照常按名字去找，最近的剧情也一直会带上。')}</div></details>
         <details data-group="role-look"><summary>外貌 tag<small class="fold-note">${esc(r.appearance?.trim() ? r.appearance.trim().slice(0, 24) : '没写')}${r.negative?.trim() ? ' · 有固定负面' : ''}${r.ref ? ' · 有参考图' : ''}</small></summary><div class="fold-body">${field('外貌 tag', textArea('appearance', r.appearance || '', 'class="code" rows="3" placeholder="例如 1girl, long silver hair, blue eyes, slender"'), '这个角色入画时会自动补上这些 tag，让长相保持一致。写英文 danbooru tag，逗号分隔，只写不会变的特征：1girl 或 1boy、发型发色、瞳色、体型、显眼的特征；衣服、表情、动作让模型按剧情写。已有作品里的角色，把识别 tag 放最前，比如 hatsune miku (vocaloid)。\n\n新角色第一次入画时，模型写的外貌会自动填到这里，可以随时改。')}
+          ${toggle('storyAppearance', '外貌随剧情变化', r.storyAppearance === true, '默认关闭。开启后，正文配图会跟随剧情明确写出的发色、发长、发型、瞳色、体态和孕态变化。变化沿用在当前聊天的后续配图，角色页里保存的固定 tag 会保留。衣服和配饰仍在衣柜管理。漏掉变化时，可以重新规划对应的正文配图。固定参考图仍可能影响画出来的样子。')}
           ${field('固定负面', textArea('negative', r.negative || '', 'class="code" rows="2" maxlength="1000" placeholder="例如 glasses, short hair, freckles"'), '这个角色每次入画都不要出现的 tag，写总被画错的地方。\n\nNovelAI V4 以后这是这个人自己的负面；V3 和 ComfyUI 没有分人的负面，会合进整张图的。多人同框时，性别和人数类的词会自动去掉，不然会把别人也压掉。GPT 生图不读负面。')}
           <div class="actions role-try">${btn('role-try', icon('paint') + '试画一张', 'secondary')}${help('用现在写的外貌和负面、在用的画风画一张半身像，看看对不对，不用先保存。图也会存进相册。要扣 Anlas 或花钱时会先问。')}</div>
           ${tried && tried.id === (r.id || 'new') ? `<div class="role-tried"><img src="${esc(tried.url)}" alt="试画的图"></div>` : ''}
@@ -411,7 +412,7 @@ export function rolesApp(ctx) {
       swipe = mountSwipeList(list, {ctx,
         hint: '点一下编辑，按住可以拖动排序；左滑：试听、删除；右滑：多选、建组、导出；点组：展开或收起',
         mouseHint: '点一下编辑，按住可以拖动排序；⋯ 或右键：试听、删除；Ctrl / ⌘ 点：多选、建组、导出；点组：展开或收起',
-        sort: {start: (row, point) => query.trim() ? null : poolSort.lift(row, point)},
+        sort: {start: (row, point, picked) => query.trim() ? null : poolSort.lift(row, point, picked)},
         onTap: id => {
           if (id.startsWith('g:')) { poolSort.toggle(id.slice(2)); return; }
           const pool = favorites(), index = pool.findIndex(v => poolKey(v) === id);
@@ -504,7 +505,10 @@ export function rolesApp(ctx) {
   v.on('input', '[data-role-search]', el => { query = el.value; swipe?.done(); paintRows(); });
   const dispose = v.dispose;
   v.dispose = () => { swipe?.dispose(); swipe = null; if (tried) ctx.win.URL.revokeObjectURL(tried.url); dispose(); };
-  v.on('input', '[data-field]', el => {
+  v.on('change', '[data-field=storyAppearance]', el => {
+    if (current) { current.storyAppearance = el.checked; changed(); }
+  });
+  v.on('input', '[data-field]:not([type=checkbox])', el => {
     if (!current) return;
     current[el.dataset.field] = el.value;
     if (el.dataset.field === 'customModel') current.customModelSet=customSetOf(api.readState().connections.custom,current.model);

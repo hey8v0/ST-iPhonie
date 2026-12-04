@@ -8,7 +8,7 @@
 import {esc} from '../common.js';
 import {icon} from '../icons.js';
 import {popupSelect,bindPopupSelect} from '../popup-select.js';
-import {BLENDS, addLayer, duplicateLayer, removeLayer, moveLayerTo, setLayer, clearLayer, fillLayer, mergeDown, mergeLayers, groupLayers, setLayerGroup, ungroupLayers, undo, redo} from './engine.js';
+import {BLENDS, addLayer, duplicateLayer, removeLayer, moveLayersTo, setLayer, clearLayer, fillLayer, mergeDown, mergeLayers, groupLayers, setLayerGroup, ungroupLayers, undo, redo} from './engine.js';
 
 const HOLD = 320, DOUBLE = 260, SWIPE = 168;
 const letter = blend => BLENDS.find(b => b[0] === blend)?.[2] || 'N';
@@ -83,20 +83,81 @@ export function layersPanel({ctx, pic, changed, color}) {
   function startDrag(p) {
     p.mode = 'drag';
     ctx.win.clearTimeout(p.timer);
-    const rows = rowsShown(), box = p.row.getBoundingClientRect();
-    p.rows = rows; p.from = rows.indexOf(p.row); p.to = p.from; p.step = box.height + 6; p.scroll = scroller(); p.top = p.scroll?.scrollTop || 0;
+    ctx.win.clearTimeout(tapTimer);
+    const id = p.row.dataset.layer, box = p.row.getBoundingClientRect();
+    p.ids = selected.has(id) ? [...selected] : [id];
+    p.center = box.top + box.height / 2;
+    p.scroll = scroller();
+    p.top = p.scroll?.scrollTop || 0;
+    p.targets = [];
+    p.companions = [];
+    const stack = pic.layers;
+    for (const el of d.body.querySelectorAll('[data-layer], .pl-group-head')) {
+      const layer = el.dataset.layer;
+      if (layer && p.ids.includes(layer)) {
+        if (el !== p.row) { el.classList.add('drag-member'); p.companions.push(el); }
+        continue;
+      }
+      const group = el.dataset.layerGroup || '', rect = el.getBoundingClientRect();
+      if (group) {
+        const first = stack.findIndex(l => l.group === group), last = stack.findLastIndex(l => l.group === group);
+        p.targets.push({el, rect, group, first, at: last + 1, head: true});
+      } else {
+        const at = stack.findIndex(l => l.id === layer);
+        p.targets.push({el, rect, group: stack[at].group || '', at});
+      }
+    }
     p.row.classList.add('dragging');
-    for (const r of rows) if (r !== p.row) r.style.transition = 'transform .16s';
+    if (p.ids.length > 1) p.row.dataset.dragCount = String(p.ids.length);
     try { p.main.setPointerCapture(p.id); } catch { /* fine */ }
   }
-  function moveDrag(p, e) {
+  function moveDrag(p, e, autoScroll = true) {
     const s = p.scroll;
-    if (s) { const r = s.getBoundingClientRect(); if (e.clientY < r.top + 44) s.scrollTop -= 10; else if (e.clientY > r.bottom - 44) s.scrollTop += 10; }
-    const dy = e.clientY - p.y + ((s?.scrollTop || 0) - p.top);
-    p.row.style.transform = `translateY(${dy}px)`;
-    p.to = Math.max(0, Math.min(p.rows.length - 1, p.from + Math.round(dy / p.step)));
-    // The others make room where it would go.
-    p.rows.forEach((r, i) => { if (r === p.row) return; const shift = p.from < p.to && i > p.from && i <= p.to ? -p.step : p.from > p.to && i < p.from && i >= p.to ? p.step : 0; r.style.transform = shift ? `translateY(${shift}px)` : ''; });
+    if (autoScroll && s) {
+      const r = s.getBoundingClientRect();
+      if (e.clientY < r.top + 44) s.scrollTop -= 10;
+      else if (e.clientY > r.bottom - 44) s.scrollTop += 10;
+    }
+    const dy = e.clientY - p.y + ((s?.scrollTop || 0) - p.top), y = p.center + dy;
+    p.row.style.transform = `translate3d(0,${dy}px,0)`;
+    if (Math.abs(dy) < 8) {
+      p.mark?.el.removeAttribute('data-layer-drop');
+      p.mark = p.destination = null;
+      return;
+    }
+    const hit = p.targets.find(target => y <= target.rect.bottom + 3);
+    let target, edge, at, group;
+    if (!hit) {
+      target = p.targets.at(-1); edge = 'after'; at = 0; group = '';
+    } else {
+      target = hit;
+      const {top, height, bottom} = hit.rect;
+      const ratio = height ? (y - top) / height : (dy > 0 ? 1 : 0);
+      if (hit.head) {
+        const collapsed = pic.groups.find(g => g.id === hit.group)?.collapsed;
+        const enter = ratio >= .25 && (!collapsed || ratio <= .75);
+        edge = enter ? 'inside' : ratio < .25 ? 'before' : 'after';
+        at = edge === 'after' ? hit.first : hit.at;
+        group = enter ? hit.group : '';
+      } else {
+        edge = ratio < .5 ? 'before' : 'after';
+        at = hit.at + Number(edge === 'before');
+        group = y > bottom ? '' : hit.group;
+      }
+    }
+    if (p.mark?.el !== target?.el || p.edge !== edge) {
+      p.mark?.el.removeAttribute('data-layer-drop');
+      if (target) target.el.dataset.layerDrop = edge;
+      p.mark = target; p.edge = edge;
+    }
+    p.destination = target ? {at, group} : null;
+  }
+  function clearDrag(p) {
+    p.mark?.el.removeAttribute('data-layer-drop');
+    for (const row of p.companions || []) row.classList.remove('drag-member');
+    p.row.classList.remove('dragging', 'selecting');
+    delete p.row.dataset.dragCount;
+    p.row.style.transform = '';
   }
   function settleSwipe(p, open) {
     swiped = open ? p.row.dataset.layer : '';
@@ -109,7 +170,7 @@ export function layersPanel({ctx, pic, changed, color}) {
     }
   }
   const touches=new Map();let gesture=null;
-  function cancelPress(){if(!press)return;ctx.win.clearTimeout(press.timer);press.row.classList.remove('dragging');for(const row of rowsShown()){row.style.transform='';row.querySelector('.pl-main').style.transform='';}press=null;ctx.win.clearTimeout(tapTimer);}
+  function cancelPress(){if(!press)return;ctx.win.clearTimeout(press.timer);clearDrag(press);settleSwipe(press,swiped === press.row.dataset.layer);press=null;ctx.win.clearTimeout(tapTimer);}
   function multiDown(e,main){
     if(e.pointerType!=='touch')return false;e.preventDefault();
     touches.set(e.pointerId,{x:e.clientX,y:e.clientY,sx:e.clientX,sy:e.clientY,id:main.closest('[data-layer]').dataset.layer,at:Date.now()});
@@ -132,7 +193,7 @@ export function layersPanel({ctx, pic, changed, color}) {
   d.body.addEventListener('touchstart',e=>{if(touches.size>=2&&e.cancelable)e.preventDefault();},{passive:false});
   d.body.addEventListener('pointerdown', e => {
     const main = e.target.closest('.pl-main');
-    if (!main || e.target.closest('input, button') || main.closest('.pl-bg')) return;
+    if (!main || e.button > 0 || e.target.closest('input, button') || main.closest('.pl-bg')) return;
     if(multiDown(e,main)||press)return;
     const rowEl = main.closest('[data-layer]');
     press = {id: e.pointerId, x: e.clientX, y: e.clientY, at: Date.now(), row: rowEl, main, dx: 0, mode: '', handle: !!e.target.closest('.paint-layer-thumb'), start: swiped === rowEl.dataset.layer ? -SWIPE : 0};
@@ -171,16 +232,20 @@ export function layersPanel({ctx, pic, changed, color}) {
     ctx.win.clearTimeout(p.timer);
     p.row.classList.remove('selecting');
     const l = pic.layers.find(x => x.id === p.row.dataset.layer);
-    if(e.type==='pointercancel'){p.row.style.transform='';p.main.style.transform='';p.main.style.transition='';return;}
+    if (e.type === 'pointercancel') { clearDrag(p); settleSwipe(p, swiped === p.row.dataset.layer); return; }
     if (p.mode === 'swipe') {
       const flick = p.last && Date.now() - p.last.at < 80 ? p.last.vx : 0;
       if(p.start===0&&(e.clientX-p.x>45||flick>.35)){if(!selected.size)selected.add(pic.active);if(l.id!==pic.active&&selected.has(l.id))selected.delete(l.id);else selected.add(l.id);panel=null;swiped='';return draw();}
       return settleSwipe(p, flick < -.35 ? true : flick > .35 ? false : p.dx < -SWIPE / 2);
     }
     if (p.mode === 'drag') {
-      // Where it was let go, in the list as shown (top layer first).
-      if (p.to !== p.from) moveLayerTo(pic, l.id, pic.layers.findIndex(l=>l.id===p.rows[p.to].dataset.layer));
-      return done();
+      if (p.destination || Math.abs(e.clientY - p.y) > 4) moveDrag(p, e, false);
+      clearDrag(p);
+      if (p.destination && moveLayersTo(pic, p.ids, p.destination.at, p.destination.group)) {
+        panel = null; swiped = '';
+        return done();
+      }
+      return;
     }
     // A tap: a layer not in use is chosen; the one in use opens its options, unless a second tap renames it.
     if (swiped) { settleSwipe(p, false); return; }

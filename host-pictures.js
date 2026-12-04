@@ -1,7 +1,7 @@
 import {storyDrawSource, storyRefCandidates} from './core/draw.js';
 import {replacePicture,storyPickerContext} from './ui/replace-picture.js';
 import {replyBody, replyRevision} from './core/reply-revision.js';
-import {storyScope, mapStory, cleanBody, cleanSkip, NARRATION_BODY, NARRATION_SKIP} from './core/story-scope.js';
+import {storyScope, skippedRanges, mapStory, cleanBody, cleanSkip, NARRATION_BODY, NARRATION_SKIP} from './core/story-scope.js';
 // In-chat pictures: fills the placeholders left by <img>…</img> tags, generates them with NovelAI,
 // uploads the result to the tavern's image folder and remembers it on the message (message.extra.sttts_pics),
 // so every device that opens the chat sees the same picture.
@@ -36,7 +36,33 @@ const versionsOf = record => !record ? [] : Array.isArray(record.versions) ? rec
 let viewerLoad = null;
 const viewerCode = () => viewerLoad ||= import('./image-viewer.js').catch(error => { viewerLoad = null; throw error; });
 export function createPictureHost({context, redrawMessage = (id, message) => context().updateMessageBlock?.(id, message), settings, backend, marker, scheduleRender, openDraw, notice, voice = null, phone = null, speakers = () => [], voiced: lined = () => {}, wardrobeTags = () => null}) {
-  const inputsFor = (s, tag, text = '') => pictureInputs(s, tag, text, {wardrobeTags: wardrobeTags?.()});
+  const storyLooks = new WeakMap();
+  function appearanceEvents(message, text, skip) {
+    if (!text?.includes('外貌变化')) return [];
+    const cached = storyLooks.get(message);
+    if (cached?.text === text && cached.skip === skip) return cached.events;
+    const skipped = skippedRanges(text, skip, []);
+    const events = parsePictures(text).filter(tag => tag.spec?.appearanceChanges?.length &&
+      !skipped.some(([from, to]) => from < tag.start && tag.start < to));
+    storyLooks.set(message, {text, skip, events});
+    return events;
+  }
+  function inputsFor(s, tag, text = '', message = null) {
+    const appearanceChanges = [];
+    if (message && s.routes.some(r => r.storyAppearance === true)) {
+      const chat = context()?.chat || [], end = chat.indexOf(message), skip = s.narration?.skip;
+      for (let i = 0; i < end; i++) {
+        const earlier = chat[i];
+        if (!earlier || earlier.is_user || earlier.is_system) continue;
+        for (const event of appearanceEvents(earlier, earlier.mes, skip)) appearanceChanges.push(...event.spec.appearanceChanges);
+      }
+      for (const event of appearanceEvents(message, text, skip)) {
+        if (event.start >= tag.start) break;
+        appearanceChanges.push(...event.spec.appearanceChanges);
+      }
+    }
+    return pictureInputs(s, tag, text, {wardrobeTags: wardrobeTags?.(), appearanceChanges});
+  }
   const jobs = new Map(); // queue key -> {state: 'generating'|'error', message}
   const folds = new Map(); // `${id}:${hash}` -> true/false, this session's fold choice per picture
   // The latest single tap on a picture: {key, id, message, tag, was, at, rect, timer, done}. It folds or unfolds the
@@ -179,7 +205,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const ctx = context(), message = ctx.chat[id], key = jobKey(id, tag), swipe = message?.swipe_id;
     if (!message || preparingImages.has(key) || jobs.get(key)?.state === 'generating' || selectionJobs.has(message)) return;
     const source = storyDrawSource(settings().draw);
-    const inputs = prepared?.inputs ?? inputsFor(settings(), tag, message.mes), plan = prepared?.plan ?? storyReferences(message, tag, inputs);
+    const inputs = prepared?.inputs ?? inputsFor(settings(), tag, message.mes, message), plan = prepared?.plan ?? storyReferences(message, tag, inputs);
     const current = () => context().chat[id] === message && message.swipe_id === swipe && storyDrawSource(settings().draw) === source &&
       (!plan.refs.length || settings().draw.storyNaiRef === true) && (!valid || valid()) &&
       (permission !== 'free' || backend.drawQuote(inputs.params, {refs:plan.refs}).free === true);
@@ -471,7 +497,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       if (!valid()) break;
       if (s.draw.engine === 'nai') try { await backend.naiSubscription(); } catch { /* A relay may omit subscription details. */ }
       if (!valid() || stored(message,tag.hash) || jobs.has(jobKey(id,tag))) continue;
-      const inputs = inputsFor(settings(),tag,message.mes), params = inputs.params;
+      const inputs = inputsFor(settings(),tag,message.mes,message), params = inputs.params;
       const plan = storyReferences(message, tag, inputs);
       await plan.ready;
       if (!valid()) break;
@@ -513,7 +539,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const s = settings(), folded = folds.get(id + ':' + tag.hash) ?? s.draw.fold;
     const state = job?.state || (pic ? 'done' : record?.removed ? 'removed' : 'idle');
     const waiting = state === 'generating' ? queueText(key) : '';
-    const inputs = state === 'idle' && s.draw.enabled && backend.drawReady() ? inputsFor(s,tag,message.mes) : null;
+    const inputs = state === 'idle' && s.draw.enabled && backend.drawReady() ? inputsFor(s,tag,message.mes,message) : null;
     const plan = inputs ? storyReferences(message, tag, inputs) : noReferences;
     const quote = inputs && !plan.pending ? backend.drawQuote?.(inputs.params, {refs:plan.refs}) : null;
     const reason = state === 'idle' ? (!s.draw.enabled ? '正文出图没有开启' : !backend.drawReady() ? backend.drawMissing() : s.draw.mode === 'manual' ? '等待手动配图' : !s.draw.auto ? '自动出图已关闭' : s.draw.engine === 'gpt' ? 'GPT 生图每张都要花钱' : quote?.free === false || quote?.paid ? '这张图预计会扣点' : quote?.free === null ? '当前连接无法确认免费额度' : '这张图没有自动生成') : '';
@@ -605,7 +631,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (action === 'draw' || action === 'redo') {
       const approval = paidButtons.get(source), paidSource = approval?.source;
       if (settings().draw.mode !== 'manual' && paidSource && paidSource === storyDrawSource(settings().draw) &&
-          approval.plan === storyReferences(message, tag, inputsFor(settings(), tag, message.mes))) {
+          approval.plan === storyReferences(message, tag, inputsFor(settings(), tag, message.mes, message))) {
         const swipe = message.swipe_id;
         const valid = () => context().chat[id] === message && message.swipe_id === swipe && backend.drawReady() &&
           settings().draw.mode !== 'manual' && storyDrawSource(settings().draw) === paidSource && parsePictures(message.mes).some(t => t.hash === tag.hash);
@@ -613,7 +639,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       } else generate(id, tag, {interactive: true});
     }
     if (action === 'cancel') backend.drawQueue?.cancel?.(jobKey(id, tag));
-    if (action === 'open') openDraw({...inputsFor(settings(), tag, message.mes), tag: tag.prompt, seed: pic?.seed});
+    if (action === 'open') openDraw({...inputsFor(settings(), tag, message.mes, message), tag: tag.prompt, seed: pic?.seed});
     if (action === 'fold' || action === 'unfold') { folds.set(id + ':' + tag.hash, action === 'fold'); scheduleRender(); }
     if ((action === 'prev' || action === 'next') && pic) {
       keep(message, tag.hash, versionsOf(stored(message, tag.hash)), pic.index + (action === 'next' ? 1 : -1));
@@ -798,7 +824,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       const block=selectionBlock(state,reply);
       const addition='\n\n'+block+'\n', raw=snap.raw.slice(0,end)+addition+snap.raw.slice(end), tags=parsePictures(raw), tag=tags.find(t=>t.start===end+2);
       if(!tag)throw Error('这次提示词无法作为正文图片保存');
-      const inputs=inputsFor(settings(),tag,raw);
+      const inputs=inputsFor(settings(),tag,raw,message);
       const plan=storyReferences(message, tag, inputs);
       await plan.ready;
       const current=()=>valid() && storyDrawSource(settings().draw)===source && (!plan.key || settings().draw.storyNaiRef);
@@ -932,7 +958,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (!tags.length) { notice('这层楼的图片已经生成'); return false; }
     const shots = [];
     for (const tag of tags) {
-      const inputs = inputsFor(settings(), tag, raw), plan = storyReferences(message, tag, inputs);
+      const inputs = inputsFor(settings(), tag, raw, message), plan = storyReferences(message, tag, inputs);
       await plan.ready;
       if (!valid()) return false;
       shots.push({tag, inputs, plan});

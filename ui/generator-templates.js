@@ -45,7 +45,7 @@ export function generatorTemplates(ctx, current, use) {
       save(rows().filter(t => !ids.includes(t.id))); paint();
     };
     paint();
-    const swipe = mountSwipeList(list, {ctx, sort:{start:(r,p)=>sort.lift(r,p)},
+    const swipe = mountSwipeList(list, {ctx, sort:{start:sort.lift},
       bulk:[{key:'group',label:'建组',icon:'layers'},{key:'delete',label:'删除',icon:'trash',danger:true}],
       onBulk:async(key,ids)=>{if(key==='group') await sort.makeGroup(ids); else await remove(ids);},
       onTap:id=>{if(id.startsWith('g:'))return sort.toggle(id.slice(2));const t=rows().find(x=>x.id===id);if(t){use(structuredClone(t.form));d.close();}},

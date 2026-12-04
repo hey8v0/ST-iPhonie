@@ -1,5 +1,6 @@
 import {pictureTemplate} from './output-tags.js';
 import {storyScope} from './story-scope.js';
+import {applyStoryAppearance, readAppearanceChange, storyAppearanceRule} from './story-appearance.js';
 // Drawing settings, the LLM-facing drawing preset, and <img>…</img> picture blocks in chat text.
 //
 // Two kinds of preset live here:
@@ -558,7 +559,8 @@ function ruleText(settings, p, format, contract, only = null) {
   const engine = settings.draw?.engine || 'nai', entries = p.entries.filter(e => e.enabled && e.text.trim() && forEngine(e, engine));
   const budget = budgetText(settings, only);
   const gpt = engine === 'gpt' ? '把场景、画风和外貌写成可独立生图的描述。不要写「按参考图」「见附图」「照着图 1」等指令。实际参考图由插件在出图时附上。' : '';
-  return {entries, fill, tail: [fill(contract(count, settings.promptRules)), budget, gpt].filter(Boolean).join('\n\n')};
+  const appearance = storyAppearanceRule(settings.routes, only);
+  return {entries, fill, tail: [fill(contract(count, settings.promptRules)), budget, gpt, appearance].filter(Boolean).join('\n\n')};
 }
 /**
  * What the 助手 needs to write pictures the way this plugin draws them: the engine and 画风 in use, the user's own
@@ -771,7 +773,7 @@ export function fillUpRequest(prompt, {prompts = {}, line, people = [], used, le
 export function selectionRequest(settings, {text, nearby = '', only = null} = {}) {
   const names = settings.routes.filter(r => (r.appearance?.trim() || r.ref?.full) && !isPlaceholderRole(r.name) && (!only || only.includes(r.name))).map(r => r.name);
   return [
-    {role:'system', content:promptText(settings.promptRules, 'draw-prompt', 'selection', {'角色名单':names.join('、') || '无'})},
+    {role:'system', content:[promptText(settings.promptRules, 'draw-prompt', 'selection', {'角色名单':names.join('、') || '无'}), storyAppearanceRule(settings.routes, only)].filter(Boolean).join('\n\n')},
     {role:'user', content:promptText(settings.promptRules, 'draw-prompt', 'selectionAsk', {'选段':text, '前情':nearby})},
   ];
 }
@@ -798,6 +800,7 @@ export function selectionBlock(settings, answer) {
   return ['<' + tag + '>', spec?.size && '画幅：' + line(spec.size), '场景：' + line(scene),
     spec?.nl && '描述：' + line(spec.nl), spec?.primary && '主角：' + line(spec.primary),
     ...cast.map(c => '角色：' + [c.name, c.tags, c.nl, c.negative, c.position].map(column).join('｜')),
+    ...(spec?.appearanceChanges || []).map(c => '外貌变化：' + [c.name, c.trait, c.value].map(column).join('｜')),
     '</' + tag + '>'].filter(Boolean).join('\n');
 }
 
@@ -854,7 +857,7 @@ export function hashText(value) {
   return h.toString(36);
 }
 
-const FIELDS = {画幅: 'size', 尺寸: 'size', 场景: 'tags', 基础: 'tags', 描述: 'nl', 角色: 'cast', 人物: 'cast', 主角: 'primary', 新外貌: 'register', 登记: 'register', 位置: 'at'};
+const FIELDS = {画幅: 'size', 尺寸: 'size', 场景: 'tags', 基础: 'tags', 描述: 'nl', 角色: 'cast', 人物: 'cast', 主角: 'primary', 新外貌: 'register', 登记: 'register', 外貌变化: 'appearance', 位置: 'at'};
 const split = value => value.split(/[|｜]/).map(x => x.trim());
 /** Reads a block body; null when it has none of the field lines (an older one-line tag). */
 export function parseBlock(body) {
@@ -863,7 +866,7 @@ export function parseBlock(body) {
   for (const raw of String(body).split(/\r?\n/)) {
     // 「- 」「1. 」 in front of a line, 「角色1」「角色 2」 as its name.
     const line = raw.trim().replace(/^(?:[-*•·]|\d+[.、)）])\s*/, '');
-    const m = line.match(/^([^\s:：|｜\d]{2,3})\s*\d*\s*[:：]\s*(.*)$/);
+    const m = line.match(/^([^\s:：|｜\d]{2,4})\s*\d*\s*[:：]\s*(.*)$/);
     let key = m && FIELDS[m[1]], value = m ? m[2].trim() : '';
     // A person's line without the field name, under a 角色： (or 新外貌：) line of its own.
     if (!key && list && /[|｜]/.test(line)) { key = list; value = line; }
@@ -881,6 +884,10 @@ export function parseBlock(body) {
       if (name) spec.cast.push(c);
     }
     else if (key === 'register') { const [name, ...rest] = split(value); if (name && rest.join(', ').trim()) spec.register.push({name, appearance: rest.join(', ').trim()}); }
+    else if (key === 'appearance') {
+      const change = readAppearanceChange(...split(value));
+      if (change) (spec.appearanceChanges ??= []).push(change);
+    }
     else if (key !== 'at') spec[key] = spec[key] ? spec[key] + ', ' + value : value;
   }
   return found ? spec : null;
@@ -1188,11 +1195,21 @@ export function sizeFor(params, size) {
  * (fixed appearance from the 角色 App or the block's 新外貌 line, then this picture's tags and sentence).
  * names: the people in the picture. text: the message, used by older one-line tags that name nobody we know.
  */
-export function pictureInputs(settings, tag, text = '', {wardrobeTags = null} = {}) {
+export function pictureInputs(settings, tag, text = '', {wardrobeTags = null, appearanceChanges = []} = {}) {
   const draw = settings.draw, style = activeStyle(draw), spec = tag.spec;
   const sized = {...draw.params, ...sizeFor(draw.params, spec?.size)};
   const params = draw.guard ? guardParams(sized) : sized;
   const head = [style.artist, style.positive].map(x => (x || '').trim()).filter(Boolean);
+  const everyone = settings.routes.filter(r => !isPlaceholderRole(r.name));
+  const changes = new Map();
+  for (const change of [...appearanceChanges, ...(spec?.appearanceChanges || [])]) {
+    const role = roleNamed(everyone, change.name);
+    if (role?.storyAppearance !== true) continue;
+    if (!changes.has(role)) changes.set(role, []);
+    changes.get(role).push(change);
+  }
+  const look = (role, base, scene, negative) => role?.storyAppearance === true
+    ? applyStoryAppearance(base, scene, negative, changes.get(role) || []) : {base, scene, negative};
   const noHumans = words => /(?:^|,)\s*no humans\s*(?:,|$)/i.test(String(words || ''));
   const outfitFor = (name, role) => {
     if (!wardrobeTags || typeof wardrobeTags !== 'object') return '';
@@ -1204,10 +1221,12 @@ export function pictureInputs(settings, tag, text = '', {wardrobeTags = null} = 
   };
   if (!spec) {
     const roles = pictureRoles(settings, tag, text), skipOutfit = noHumans(tag.prompt);
-    return {prompt: [...head, tag.prompt].join(', '), negative: style.negative.trim(),
+    const scene = roles.length === 1 ? look(roles[0], roles[0].appearance, tag.prompt, '').scene : tag.prompt;
+    return {prompt: [...head, scene].join(', '), negative: style.negative.trim(),
       characters: roles.map(r => {
-        const worn = skipOutfit ? '' : outfitFor(r.name, r), base = r.appearance.trim();
-        return {prompt: worn ? mergeTags(base, worn) : base, negative: fixedNegative(r, roles.length > 1), position: -1};
+        const worn = skipOutfit ? '' : outfitFor(r.name, r);
+        const {base, negative} = look(r, r.appearance.trim(), '', fixedNegative(r, roles.length > 1));
+        return {prompt: worn ? mergeTags(base, worn) : base, negative, position: -1};
       }), names: roles.map(r => r.name), params, ...withRefs(roles)};
   }
   const roles = drawable(settings), skipOutfit = noHumans(spec.tags);
@@ -1215,10 +1234,12 @@ export function pictureInputs(settings, tag, text = '', {wardrobeTags = null} = 
   // names before it, so their looks are not lost.
   if (!spec.cast.length && peopleCount(spec.tags)) {
     const seen = pictureRoles(settings, {...tag, characters: [], prompt: spec.tags}, text);
-    if (seen.length) return {prompt: [...head, sceneTags(spec.tags, seen.length), spec.nl].filter(Boolean).join(', '), negative: style.negative.trim(),
+    const scene = seen.length === 1 ? look(seen[0], seen[0].appearance, spec.tags, '').scene : spec.tags;
+    if (seen.length) return {prompt: [...head, sceneTags(scene, seen.length), spec.nl].filter(Boolean).join(', '), negative: style.negative.trim(),
       characters: seen.map(r => {
-        const worn = skipOutfit ? '' : outfitFor(r.name, r), base = soloTags(r.appearance.trim());
-        return {prompt: worn ? mergeTags(base, worn) : base, negative: fixedNegative(r, seen.length > 1), position: -1};
+        const worn = skipOutfit ? '' : outfitFor(r.name, r);
+        const {base, negative} = look(r, soloTags(r.appearance.trim()), '', fixedNegative(r, seen.length > 1));
+        return {prompt: worn ? mergeTags(base, worn) : base, negative, position: -1};
       }), names: seen.map(r => r.name), params, ...withRefs(seen)};
   }
   const many = spec.cast.length > 1, taken = new Set();
@@ -1234,15 +1255,14 @@ export function pictureInputs(settings, tag, text = '', {wardrobeTags = null} = 
     taken.add(cell);
     return cell;
   };
-  const characters = spec.cast.map(c => {
-    const role = roleNamed(roles, c.name), fixed = role?.appearance || spec.register.find(x => sameName(x.name, c.name))?.appearance || '';
-    const worn = skipOutfit ? '' : outfitFor(c.name, role || roleNamed(settings.routes, c.name));
+  const cast = spec.cast.map(c => roleNamed(everyone, c.name));
+  const scene = cast.length === 1 ? look(cast[0], cast[0]?.appearance || '', spec.tags, '').scene : spec.tags;
+  const characters = spec.cast.map((c, i) => {
+    const role = cast[i], fixed = role?.appearance || spec.register.find(x => sameName(x.name, c.name))?.appearance || '';
+    const worn = skipOutfit ? '' : outfitFor(c.name, role);
     // 固定负面 first (a role can have one with no 外貌 yet), then what this picture asks. Gender and count tags would hit the others.
-    const unwanted = mergeTags((role || roleNamed(settings.routes, c.name))?.negative, c.negative);
-    return {prompt: [mergeTags(soloTags(fixed), worn, c.tags), c.nl].filter(Boolean).join(', '), negative: many ? mergeTags(withoutPeopleTags(unwanted), 'fused bodies') : unwanted, position: place(c.position)};
+    const {base, scene, negative} = look(role, soloTags(fixed), c.tags, mergeTags(role?.negative, c.negative));
+    return {prompt: [mergeTags(base, worn, scene), c.nl].filter(Boolean).join(', '), negative: many ? mergeTags(withoutPeopleTags(negative), 'fused bodies') : negative, position: place(c.position)};
   });
-  // A role with a 参考图 and no 外貌 yet is still found for it.
-  const everyone = settings.routes.filter(r => !isPlaceholderRole(r.name));
-  return {prompt: [...head, sceneTags(spec.tags, spec.cast.length), spec.nl].filter(Boolean).join(', '), negative: style.negative.trim(), characters, names: spec.cast.map(c => c.name), params,
-    ...withRefs(spec.cast.map(c => roleNamed(roles, c.name) || roleNamed(everyone, c.name)))};
+  return {prompt: [...head, sceneTags(scene, spec.cast.length), spec.nl].filter(Boolean).join(', '), negative: style.negative.trim(), characters, names: spec.cast.map(c => c.name), params, ...withRefs(cast)};
 }

@@ -280,9 +280,27 @@ export function moveLayer(pic, id, by) { const at = pic.layers.findIndex(l => l.
 export function moveLayerTo(pic, id, to) {
   const at = pic.layers.findIndex(l => l.id === id);
   if (at < 0 || to < 0 || to >= pic.layers.length || to === at) return false;
-  const before=stackState(pic), target=pic.layers[to], [layer]=pic.layers.splice(at,1);
-  layer.group=target.group||'';pic.layers.splice(to,0,layer);
-  pic.groups=pic.groups.filter(g=>pic.layers.some(l=>l.group===g.id));keepStack(pic,before);
+  return moveLayersTo(pic, [id], to + Number(to > at), pic.layers[to].group || '');
+}
+/** Move a stack in one history entry. At is a gap in the original stack (0 = below all layers). */
+export function moveLayersTo(pic, ids, at, group = '') {
+  if (pic.stroke || pic.float || !Number.isInteger(at) || at < 0 || at > pic.layers.length) return false;
+  if (group && !pic.groups.some(g => g.id === group)) return false;
+  const picked = new Set(ids), carried = pic.layers.filter(layer => picked.has(layer.id));
+  if (!carried.length || carried.length !== picked.size) return false;
+  const remaining = pic.layers.filter(layer => !picked.has(layer.id));
+  const index = pic.layers.slice(0, at).filter(layer => !picked.has(layer.id)).length;
+  const below = remaining[index - 1]?.group, above = remaining[index]?.group;
+  if (group && group !== below && group !== above && remaining.some(layer => layer.group === group)) return false;
+  if (!group && below && below === above) return false;
+  const next = [...remaining.slice(0, index), ...carried, ...remaining.slice(index)];
+  if (carried.every(layer => (layer.group || '') === group) && next.every((layer, i) => layer === pic.layers[i])) return false;
+  const before = stackState(pic);
+  for (const layer of carried) layer.group = group;
+  pic.layers = next;
+  const groups = new Set(next.map(layer => layer.group));
+  pic.groups = pic.groups.filter(g => groups.has(g.id));
+  keepStack(pic, before);
   return true;
 }
 /** Changes a layer's settings (name, opacity, blend, clip, alphaLock, locked, reference, visible), undoable. */

@@ -82,6 +82,7 @@ export interface Route {
     bindings: Partial<Record<Engine, VoiceBinding>>;
     /** Fixed appearance tags added when this character appears in a picture. */
     appearance?: string;
+    storyAppearance?: boolean;
     /** 固定负面: tags kept away from this character in every picture. */
     negative?: string;
     /** 参考图: what GPT draws this character from, two tavern files; changed only by setRoleRef / clearRoleRef. */

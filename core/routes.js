@@ -1,6 +1,7 @@
 const engines=['fish','mini','eleven','mimo','doubao','custom'];
 export function normalizeRoute(value) {
  const route = structuredClone(value);
+ if (route.storyAppearance !== true) delete route.storyAppearance;
  if (route.aliases !== undefined) {
   const list = cleanAliases(route.aliases, route.name);
   if (list.length) route.aliases = list;
