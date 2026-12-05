@@ -85,7 +85,7 @@ export function normalizeVoiceText(v = {}) {
 import {defaultWebSearch, normalizeWebSearch, pageContext} from './web-share.js';
 
 export function defaultChat() {
-  return {presets: [{...structuredClone(DEFAULT_PRESET), memory: normalizeMemory()}], activePreset: 'default', contacts: [], voiceText: {...DEFAULT_VOICE_TEXT}, profile: normalizeProfile(), starred: [], avatars: {}, partition: 'none', pace: true, wallet: defaultWallet(), stickers: [], proactive: normalizeProactive(), remarks: {}, netNames: {}, bubbleSets: [], bubbleOf: {}, roleStickers: {}, bgOf: {}, statusOf: {}, peeked: {}, autoReply: false, webSearch: defaultWebSearch(), patOf: {}, pets: normalizePets(), quickReactions: [...REACTIONS], netFace: 'initial'};
+  return {presets: [{...structuredClone(DEFAULT_PRESET), memory: normalizeMemory()}], activePreset: 'default', contacts: [], voiceText: {...DEFAULT_VOICE_TEXT}, profile: normalizeProfile(), starred: [], avatars: {}, partition: 'none', pace: true, wallet: defaultWallet(), stickers: [], proactive: normalizeProactive(), remarks: {}, netNames: {}, bubbleSets: [], bubbleOf: {}, roleStickers: {}, bgOf: {}, statusOf: {}, peeked: {}, autoReply: false, withCoReading: false, webSearch: defaultWebSearch(), patOf: {}, pets: normalizePets(), quickReactions: [...REACTIONS], netFace: 'initial'};
 }
 
 const text = (value, max) => String(value ?? '').slice(0, max);
@@ -312,7 +312,7 @@ export function normalizeChat(value) {
     // 状态和签名, 查手机 × 聊天 (0.9.35).
     statusOf: normalizeStatusOf(value.statusOf), peeked: normalizePeeked(value.peeked),
     // 0.9.36: 自动回复 (off unless turned on), 拍一拍后缀 of each person by their own key, 宠物.
-    autoReply: value.autoReply === true, webSearch: normalizeWebSearch(value.webSearch), patOf: normalizeNames(value.patOf, 20), pets: normalizePets(value.pets),
+    autoReply: value.autoReply === true, withCoReading: value.withCoReading === true, webSearch: normalizeWebSearch(value.webSearch), patOf: normalizeNames(value.patOf, 20), pets: normalizePets(value.pets),
     // 0.9.47: the six 回应 in a message's menu; how 网名 look on 论坛 (initial: the first character, own: a picture
     // the user set for that 网名 — kept in avatars under 'net:' + 网名 —, role: the person's own picture as before 0.9.43).
     quickReactions: normalizeQuickReactions(value.quickReactions), netFace: ['initial', 'own', 'role'].includes(value.netFace) ? value.netFace : 'initial'};

@@ -36,6 +36,30 @@ export function storyApp(ctx) {
   let vectorSearchHits = null;
   let snap = null;
   let lastStageKey = '';
+  // What each search box last showed, so typing only touches the list when it really changes.
+  const lastResults = { summary: '', facts: '' };
+  const searchFields = '[data-field="summary-search"],[data-field="fact-search"]';
+  let composing = false, refreshWaiting = false, resultsFade = null;
+  /**
+   * A search typed into: only the list under the box is drawn again, so the box itself — its text, its cursor and the
+   * input method's candidates — is never taken away. The list comes in as a whole with one very light fade.
+   */
+  function patchResults(kind) {
+    const s = snap || loadSnapshot();
+    const box = view.root.querySelector(`[data-story-results="${kind}"]`);
+    if (!box) { render(); return; }
+    const html = kind === 'summary' ? summaryListHTML(s) : factsListHTML(s);
+    if (html === lastResults[kind]) return;
+    lastResults[kind] = html;
+    const hadEmpty = !!box.querySelector('.empty');
+    box.innerHTML = html;
+    if (!hadEmpty) for (const el of box.querySelectorAll('.empty')) el.setAttribute('data-empty-enter', '');
+    if (!resultsFade && typeof box.animate === 'function' && !ctx.win.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      resultsFade = box.animate([{opacity: .88}, {opacity: 1}], {duration: 160, easing: 'cubic-bezier(.23,1,.32,1)'});
+      const release = () => { resultsFade = null; };
+      resultsFade.finished.then(release, release);
+    }
+  }
 
   function loadSnapshot() {
     try {
@@ -48,6 +72,12 @@ export function storyApp(ctx) {
 
   function refresh() {
     loadSnapshot();
+    const focused = ctx.doc.activeElement;
+    if (view.root.contains(focused) && focused.matches(searchFields)) {
+      refreshWaiting = true;
+      if (!composing && snap.chatOpen && snap.activated && !snap.conflict) patchResults(tab);
+      return;
+    }
     render();
   }
 
@@ -190,22 +220,8 @@ export function storyApp(ctx) {
     </div>`;
   }
 
-  function renderSummaryTab(s) {
-    const drafts = s.drafts || [];
-    const queue = s.queue || {};
-    const banner = (drafts.length || queue.activeCount || queue.failedCount) ? `<div class="story-banner">
-      <div class="story-banner-head">
-        <strong>${icon('edit')}<span>${drafts.length ? `有 ${drafts.length} 条待确认草稿` : queue.activeCount ? `队列处理中（${queue.activeCount} 项）` : `有 ${queue.failedCount} 项失败任务`}</span></strong>
-        ${queue.paused ? '<span class="story-pill">已暂停</span>' : queue.running ? '<span class="story-pill solid">运行中</span>' : ''}
-      </div>
-      <p>${drafts.length ? '审核后才会写入正式记忆，可逐条编辑、重生成或一键全部应用。' : '可在队列窗口查看进度、重试或清空已完成项。'}</p>
-      <div class="story-banner-acts">
-        ${btn('open-drafts', drafts.length ? `审核草稿（${drafts.length}）` : '查看队列', 'primary')}
-        ${drafts.length ? btn('apply-all-drafts', '全部应用', 'secondary', s.busy ? 'disabled' : '') : ''}
-        ${queue.running ? btn('queue-pause', '暂停', 'secondary') : queue.paused ? btn('queue-resume', '继续', 'secondary') : ''}
-      </div>
-    </div>` : '';
-
+  /** The summaries shown: the level filter, what is typed, and the order chosen. */
+  function summaryRows(s) {
     const allRows = [
       ...(s.summaries?.epic || []),
       ...(s.summaries?.stage || []),
@@ -231,7 +247,47 @@ export function storyApp(ctx) {
       if (startDiff !== 0) return startDiff * orderSign;
       return String(a.updatedAt || a.createdAt || '').localeCompare(String(b.updatedAt || b.createdAt || '')) * orderSign;
     });
+    return { counts, sorted };
+  }
+  /** The list of summaries (or what to do when none match): the only part of the page a search redraws. */
+  function summaryListHTML(s) {
+    const { sorted } = summaryRows(s);
+    return sorted.length ? `<div class="story-list">
+        ${sorted.map(row => `<button type="button" class="story-card" data-action="open-summary" data-hash="${esc(row.hash)}">
+          <span class="story-card-head">
+            <span class="story-pill ${row.kind === 'epic' ? 'solid' : row.kind === 'stage' ? 'accent' : ''}">${esc(row.kindLabel)}</span>
+            <span class="story-card-title">${esc(row.title)}</span>
+            ${row.covered ? '<span class="story-pill">已并入上级</span>' : ''}
+          </span>
+          <p class="story-card-body">${esc(row.plain || '（空内容）')}</p>
+          <span class="story-card-meta">
+            ${row.range ? `<span>${esc(row.range)}</span>` : ''}
+            ${row.updatedAt || row.createdAt ? `<span>${esc(formatTime(row.updatedAt || row.createdAt))}</span>` : ''}
+          </span>
+        </button>`).join('')}
+      </div>` : empty('还没有匹配的摘要', summaryQuery ? '换个关键词试试，或切回「全部」查看。' : '点「扫描正文」读取已有标签，或用「补写旧聊天」批量补齐。', 'book');
+  }
+
+  function renderSummaryTab(s) {
+    const drafts = s.drafts || [];
+    const queue = s.queue || {};
+    const banner = (drafts.length || queue.activeCount || queue.failedCount) ? `<div class="story-banner">
+      <div class="story-banner-head">
+        <strong>${icon('edit')}<span>${drafts.length ? `有 ${drafts.length} 条待确认草稿` : queue.activeCount ? `队列处理中（${queue.activeCount} 项）` : `有 ${queue.failedCount} 项失败任务`}</span></strong>
+        ${queue.paused ? '<span class="story-pill">已暂停</span>' : queue.running ? '<span class="story-pill solid">运行中</span>' : ''}
+      </div>
+      <p>${drafts.length ? '审核后才会写入正式记忆，可逐条编辑、重生成或一键全部应用。' : '可在队列窗口查看进度、重试或清空已完成项。'}</p>
+      <div class="story-banner-acts">
+        ${btn('open-drafts', drafts.length ? `审核草稿（${drafts.length}）` : '查看队列', 'primary')}
+        ${drafts.length ? btn('apply-all-drafts', '全部应用', 'secondary', s.busy ? 'disabled' : '') : ''}
+        ${queue.running ? btn('queue-pause', '暂停', 'secondary') : queue.paused ? btn('queue-resume', '继续', 'secondary') : ''}
+      </div>
+    </div>` : '';
+
+    const { counts } = summaryRows(s);
     const isDesc = summaryOrder === 'desc';
+    const list = summaryListHTML(s);
+    lastResults.summary = list;
 
     return `<div class="story-stage">
       ${banner}
@@ -252,21 +308,41 @@ export function storyApp(ctx) {
         ${s.canUndoSummary ? btn('undo-summary', '撤回', 'secondary') : ''}
       </div>
 
-      ${sorted.length ? `<div class="story-list">
-        ${sorted.map(row => `<button type="button" class="story-card" data-action="open-summary" data-hash="${esc(row.hash)}">
-          <span class="story-card-head">
-            <span class="story-pill ${row.kind === 'epic' ? 'solid' : row.kind === 'stage' ? 'accent' : ''}">${esc(row.kindLabel)}</span>
-            <span class="story-card-title">${esc(row.title)}</span>
-            ${row.covered ? '<span class="story-pill">已并入上级</span>' : ''}
-          </span>
-          <p class="story-card-body">${esc(row.plain || '（空内容）')}</p>
-          <span class="story-card-meta">
-            ${row.range ? `<span>${esc(row.range)}</span>` : ''}
-            ${row.updatedAt || row.createdAt ? `<span>${esc(formatTime(row.updatedAt || row.createdAt))}</span>` : ''}
-          </span>
-        </button>`).join('')}
-      </div>` : empty('还没有匹配的摘要', summaryQuery ? '换个关键词试试，或切回「全部」查看。' : '点「扫描正文」读取已有标签，或用「补写旧聊天」批量补齐。', 'book')}
+      <div class="story-results" data-story-results="summary">${list}</div>
     </div>`;
+  }
+  /** The fact cards the kind filter and what is typed leave: the list itself, as the page draws it. */
+  function factsListHTML(s) {
+    const cards = s.facts?.cards || [];
+    const needle = factQuery.trim().toLowerCase();
+    const filtered = cards.filter(card => {
+      if (factKind !== 'all' && card.kind !== factKind) return false;
+      if (!needle) return true;
+      const fieldsText = Object.values(card.fields || {}).join(' ');
+      return `${card.name} ${(card.aliases || []).join(' ')} ${fieldsText}`.toLowerCase().includes(needle);
+    });
+    return filtered.length ? `<div class="story-list">
+        ${filtered.map(card => {
+          const previewLines = Object.entries(card.fields || {})
+            .filter(([, val]) => String(val || '').trim())
+            .slice(0, 3)
+            .map(([k, val]) => `${k}：${String(val).trim()}`)
+            .join(' · ');
+          return `<button type="button" class="story-card" data-action="open-fact" data-id="${esc(card.id)}">
+            <span class="story-card-head">
+              <span class="story-pill">${esc(card.kindLabel)}</span>
+              <span class="story-card-title">${esc(card.name)}</span>
+              ${card.pinned ? '<span class="story-pill solid">置顶</span>' : card.injected ? '<span class="story-pill accent">本轮已注入</span>' : ''}
+              ${card.status === 'retired' ? '<span class="story-pill">已结束</span>' : ''}
+            </span>
+            <p class="story-card-body">${esc(previewLines || '（点击查看或补充详细内容）')}</p>
+            <span class="story-card-meta">
+              ${card.aliases?.length ? `<span>别名：${esc(card.aliases.slice(0, 3).join(' / '))}</span>` : ''}
+              ${card.userFields?.length ? `<span>已手动锁定 ${card.userFields.length} 项</span>` : ''}
+            </span>
+          </button>`;
+        }).join('')}
+      </div>` : empty('还没有事实卡片', '点「整理事实」从已有摘要里自动提炼，或点「新建卡片」手动添加人物、线索与便签。', 'person');
   }
 
   function renderFactsTab(s) {
@@ -286,13 +362,8 @@ export function storyApp(ctx) {
 
     const cards = f.cards || [];
     const kinds = [{ id: 'all', label: '全部' }, ...(f.kinds || [])];
-    const needle = factQuery.trim().toLowerCase();
-    const filtered = cards.filter(card => {
-      if (factKind !== 'all' && card.kind !== factKind) return false;
-      if (!needle) return true;
-      const fieldsText = Object.values(card.fields || {}).join(' ');
-      return `${card.name} ${(card.aliases || []).join(' ')} ${fieldsText}`.toLowerCase().includes(needle);
-    });
+    const list = factsListHTML(s);
+    lastResults.facts = list;
 
     return `<div class="story-stage">
       ${banner}
@@ -315,28 +386,7 @@ export function storyApp(ctx) {
         <input type="search" class="search" data-field="fact-search" aria-label="搜索事实卡片" placeholder="按名字、别名或内容筛选…" value="${esc(factQuery)}">
       </div>
 
-      ${filtered.length ? `<div class="story-list">
-        ${filtered.map(card => {
-          const previewLines = Object.entries(card.fields || {})
-            .filter(([, val]) => String(val || '').trim())
-            .slice(0, 3)
-            .map(([k, val]) => `${k}：${String(val).trim()}`)
-            .join(' · ');
-          return `<button type="button" class="story-card" data-action="open-fact" data-id="${esc(card.id)}">
-            <span class="story-card-head">
-              <span class="story-pill">${esc(card.kindLabel)}</span>
-              <span class="story-card-title">${esc(card.name)}</span>
-              ${card.pinned ? '<span class="story-pill solid">置顶</span>' : card.injected ? '<span class="story-pill accent">本轮已注入</span>' : ''}
-              ${card.status === 'retired' ? '<span class="story-pill">已结束</span>' : ''}
-            </span>
-            <p class="story-card-body">${esc(previewLines || '（点击查看或补充详细内容）')}</p>
-            <span class="story-card-meta">
-              ${card.aliases?.length ? `<span>别名：${esc(card.aliases.slice(0, 3).join(' / '))}</span>` : ''}
-              ${card.userFields?.length ? `<span>已手动锁定 ${card.userFields.length} 项</span>` : ''}
-            </span>
-          </button>`;
-        }).join('')}
-      </div>` : empty('还没有事实卡片', '点「整理事实」从已有摘要里自动提炼，或点「新建卡片」手动添加人物、线索与便签。', 'person')}
+      <div class="story-results" data-story-results="facts">${list}</div>
     </div>`;
   }
 
@@ -394,6 +444,8 @@ export function storyApp(ctx) {
   }
 
   function render() {
+    refreshWaiting = false;
+    composing = false;
     const s = snap || loadSnapshot();
     const stageKey = s.conflict ? 'conflict' : !s.chatOpen ? 'closed' : !s.activated ? 'onboarding' : tab;
     const entering = stageKey !== lastStageKey;
@@ -1577,7 +1629,19 @@ export function storyApp(ctx) {
 
   view.on('click', '[data-action="summary-filter"]', el => { summaryFilter = el.dataset.value || 'all'; render(); });
   view.on('click', '[data-action="summary-sort"]', () => { summaryOrder = summaryOrder === 'desc' ? 'asc' : 'desc'; render(); });
-  view.on('input', '[data-field="summary-search"]', el => { summaryQuery = el.value; render(); });
+  function searchInput(el) {
+    if (el.dataset.field === 'summary-search') { summaryQuery = el.value; patchResults('summary'); }
+    else { factQuery = el.value; patchResults('facts'); }
+  }
+  view.on('compositionstart', searchFields, () => { composing = true; });
+  view.on('compositionend', searchFields, el => { composing = false; searchInput(el); });
+  view.on('input', searchFields, (el, event) => { if (!composing && !event.isComposing) searchInput(el); });
+  view.on('focusout', searchFields, () => {
+    composing = false;
+    if (refreshWaiting) ctx.win.setTimeout(() => {
+      if (refreshWaiting && !view.disposed && !ctx.doc.activeElement?.matches(searchFields)) render();
+    });
+  });
   view.on('click', '[data-action="open-summary"]', el => openSummaryDetail(el.dataset.hash));
   view.on('click', '[data-action="undo-summary"]', async el => {
     await view.busy(el, async () => {
@@ -1588,7 +1652,6 @@ export function storyApp(ctx) {
   });
 
   view.on('click', '[data-action="fact-kind"]', el => { factKind = el.dataset.value || 'all'; render(); });
-  view.on('input', '[data-field="fact-search"]', el => { factQuery = el.value; render(); });
   view.on('click', '[data-action="new-fact"]', () => openFactEditor(null));
   view.on('click', '[data-action="open-fact"]', el => {
     const card = (snap?.facts?.cards || []).find(c => c.id === el.dataset.id);

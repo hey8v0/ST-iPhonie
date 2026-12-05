@@ -8,6 +8,7 @@
 import {heardTrack} from '../core/music.js';
 import {createView, esc, btn, field, input, textArea, toggle, heading, groupTitle, empty, help} from './common.js';
 import {icon} from './icons.js';
+import {morph, morphPoints} from './carry.js';
 import {writePanel} from './music-write.js';
 import {BGM_MODES, BGM_MODE_NAMES, DEFAULT_BGM_RULE, SELF_HOSTED, PLAY_MODES, PLAY_MODE_NAMES, GROUP_KINDS, MUSIC_LIMITS, normalizeSource, bestMatch} from '../core/music.js';
 import {sortPicked, lots, readPicked, lrcText} from '../core/music-files.js';
@@ -16,6 +17,10 @@ import {qrMatrix, qrSvg} from '../core/qr.js';
 import {saveFile} from '../download.js';
 
 const clock = s => !Number.isFinite(s) || s <= 0 ? '0:00' : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+// The play triangle split in two halves, and the two bars of pause: four points each, in the same order, so the one
+// can turn into the other by moving its points (the right half's tip is the same point twice).
+const PLAY_SHAPE = [[[7, 4.5], [12, 7.5], [12, 16.5], [7, 19.5]], [[12, 7.5], [19.5, 12], [19.5, 12], [12, 16.5]]];
+const PAUSE_SHAPE = [[[8, 5], [11, 5], [11, 19], [8, 19]], [[13, 5], [16, 5], [16, 19], [13, 19]]];
 const label = t => t ? (t.artist ? `${t.title} - ${t.artist}` : t.title) : '';
 const SOURCE_FIELDS = [
   ['name', '名字', '比如：我的音源'],
@@ -59,6 +64,9 @@ const skippedText = r => r.skipped.slice(0, 40).map(s => `「${s.name}」${s.why
 export function musicApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'music');
   let mode = 'main', tab = 'library', songs = [], results = [], searchErrors = [], searchNote = '', query = '', searching = false, searchTicket = 0, epoch = 0, editing = null, showLyrics = false, test = null, sourceTest = 0;
+  // 歌词跟随: true while the box keeps the line being sung in the middle. Scrolling it by hand stops that until
+  // 「回到当前歌词」 is tapped (a new song, or the lyrics opened again, follows from the start).
+  let follow = true, arrowFrame = 0;
   v.pagePath = () => mode === 'main' ? [tab] : mode === 'source' ? [tab, 'settings', mode] : [tab, mode];
   // 正文点的歌; what the search looks for (单曲 / 专辑 / 歌手), the albums or artists found, the page, whether there is
   // more; an album or artist opened: {g, songs, page, more, loading, error}
@@ -80,18 +88,54 @@ export function musicApp(ctx) {
 
   // 正在播放: built once per song (and when the lyrics view opens or closes), then only patched — redrawn every second,
   // the turning disc would start over each time.
-  const keyOf = s => s?.track ? JSON.stringify([s.track.title, s.track.artist, s.track.from, showLyrics, (s.lyrics || []).length]) : '';
+  const keyOf = s => s?.track ? JSON.stringify([s.track.id, s.track.title, s.track.artist, s.track.from, showLyrics, (s.lyrics || []).length]) : '';
   function nowPlaying() {
     const s = now(), t = s?.track;
     if (!t) return `<div class="music-now idle" data-now-key=""><span class="music-cover" aria-hidden="true">${icon('music')}</span><div class="music-now-text"><strong>没有在放歌</strong><small>点歌单或搜索结果里的歌开始放</small></div></div>`;
     const lines = s.lyrics || [];
-    const lyricView = `<div class="music-lyrics" data-music-lyrics>${lines.length ? lines.map((l, i) => `<button type="button" class="music-lyric" data-action="lyric-seek" data-i="${i}" data-at="${l.at}">${esc(l.text || '♪')}</button>`).join('') : `<p class="music-no-lyric">这首歌没有歌词${t.origin === 'file' ? '<br><small>在歌单里点这首歌的「⋯」可以贴 LRC 歌词</small>' : ''}</p>`}</div>`;
+    const lyricView = `<div class="music-lyrics-wrap"><div class="music-lyrics" data-music-lyrics>${lines.length ? lines.map((l, i) => `<button type="button" class="music-lyric" data-action="lyric-seek" data-i="${i}" data-at="${l.at}">${esc(l.text || '♪')}</button>`).join('') : `<p class="music-no-lyric">这首歌没有歌词${t.origin === 'file' ? '<br><small>在歌单里点这首歌的「⋯」可以贴 LRC 歌词</small>' : ''}</p>`}</div><button type="button" class="music-lyric-back" data-action="lyric-follow" aria-label="回到当前歌词" title="回到当前歌词" hidden>${icon('down')}</button></div>`;
     return `<div class="music-now${showLyrics ? ' lyric-view' : ''}" data-now-key="${esc(keyOf(s))}"><div class="music-now-top"><button type="button" class="music-cover" data-action="lyrics" aria-label="${showLyrics ? '收起歌词' : '看歌词'}" title="${showLyrics ? '收起歌词' : '点一下看歌词'}">${icon('music')}</button>
         <div class="music-now-text"><strong>${esc(t.title)}</strong><small>${esc(t.artist || (t.from === 'bgm' ? '背景音乐' : ''))}${t.from === 'bgm' ? ' · 正文点的歌' : ''}</small></div></div>
       ${showLyrics ? lyricView : `<button type="button" class="music-lyric-line" data-action="lyrics" data-music-line aria-label="看歌词"></button>`}
       <div class="music-progress"><span data-music-pos>0:00</span><input type="range" class="slider" min="0" max="1" value="0" data-music-seek aria-label="播放进度"><span data-music-dur>0:00</span></div>
       <div class="music-controls">${btn('music-mode', icon(MODE_ICON[state().mode] || 'repeat'), 'round-button music-mode', `aria-label="${PLAY_MODE_NAMES[state().mode] || '顺序播放'}（点一下换）" title="${PLAY_MODE_NAMES[state().mode] || '顺序播放'}"`)}${btn('music-prev', icon('prev', true), 'round-button', 'aria-label="上一首"')}${btn('music-toggle', '', 'music-main', 'aria-label="播放"')}${btn('music-next', icon('skip', true), 'round-button', 'aria-label="下一首"')}${btn('music-stop', icon('stop', true), 'round-button', 'aria-label="停止"')}</div>
       <p class="hint music-message" role="status" data-music-message hidden></p></div>`;
+  }
+  /**
+   * The play / pause button: the triangle and the two bars are the same two shapes, so it turns from one into the
+   * other in place instead of swapping two pictures. Tapping again while it is still turning carries on from the
+   * shape it has by then (carry.js morph), so a quick double tap reads as one movement.
+   */
+  function morphPlayPause(toggle, playing) {
+    const to = playing ? PAUSE_SHAPE : PLAY_SHAPE;
+    let paths = toggle.querySelectorAll('path');
+    if (paths.length !== 2) {
+      toggle.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path/><path/></svg>';
+      paths = toggle.querySelectorAll('path');
+      paths.forEach((p, i) => morphPoints(p, to[i]));
+      return;
+    }
+    paths.forEach((p, i) => { if (!morph(ctx.win, p, to[i])) morphPoints(p, to[i]); });
+  }
+  /** Brings the line being sung into the middle of the box; smooth when asked for and the browser allows it. */
+  function centerLine(box, cur, smooth) {
+    const top = box.scrollTop + cur.getBoundingClientRect().top - box.getBoundingClientRect().top - (box.clientHeight - cur.offsetHeight) / 2;
+    box.scrollTo({top: Math.max(0, top), behavior: smooth && !ctx.win.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'auto'});
+  }
+  function paintLyricArrow(box, cur, back) {
+    if (!back) return;
+    const b = !follow && cur ? box.getBoundingClientRect() : null;
+    const r = b && cur.getBoundingClientRect();
+    const dir = !r ? '' : r.bottom <= b.top + 2 ? 'up' : r.top >= b.bottom - 2 ? 'down' : '';
+    back.hidden = !dir;
+    if (dir && back.dataset.dir !== dir) { back.dataset.dir = dir; back.innerHTML = icon(dir); }
+  }
+  function lyricScrolled({currentTarget: box}) {
+    if (follow || arrowFrame) return;
+    arrowFrame = ctx.win.requestAnimationFrame(() => {
+      arrowFrame = 0;
+      if (box.isConnected) paintLyricArrow(box, box.querySelector('.now'), box.parentElement.querySelector('.music-lyric-back'));
+    });
   }
   /** The parts that change while a song plays: time, progress, play/pause, the lyric line, the message. */
   function paintNow() {
@@ -105,7 +149,7 @@ export function musicApp(ctx) {
     const seek = card.querySelector('[data-music-seek]');
     if (seek && ctx.doc.activeElement !== seek) { const max = String(Math.max(1, Math.round(s.duration))); if (seek.max !== max) seek.max = max; seek.value = String(Math.round(s.position)); }
     const toggle = card.querySelector('[data-action=music-toggle]');
-    if (toggle && toggle.dataset.on !== String(playing)) { toggle.dataset.on = String(playing); toggle.innerHTML = icon(playing ? 'pause' : 'play', true); toggle.setAttribute('aria-label', playing ? '暂停' : '播放'); }
+    if (toggle && toggle.dataset.on !== String(playing)) { toggle.dataset.on = String(playing); toggle.setAttribute('aria-label', playing ? '暂停' : '播放'); morphPlayPause(toggle, playing); }
     set('[data-music-line]', s.lyric || ((s.lyrics || []).length ? '♪' : '点这里看歌词'));
     const modeBtn = card.querySelector('[data-action=music-mode]'), m = state().mode || 'order';
     if (modeBtn && modeBtn.dataset.mode !== m) { modeBtn.dataset.mode = m; modeBtn.innerHTML = icon(MODE_ICON[m]); modeBtn.title = PLAY_MODE_NAMES[m]; modeBtn.setAttribute('aria-label', `${PLAY_MODE_NAMES[m]}（点一下换）`); }
@@ -115,13 +159,14 @@ export function musicApp(ctx) {
     if (box) {
       const old = box.querySelector('.now'), cur = box.querySelector(`[data-i="${s.lyricIndex}"]`);
       if (old !== cur) { old?.classList.remove('now'); cur?.classList.add('now'); }
+      if (box.onscroll !== lyricScrolled) box.onscroll = lyricScrolled;
+      const back = card.querySelector('[data-action=lyric-follow]');
       // The line being sung in the middle of the box (measured against the box itself: offsetTop counts from the card).
       // Also right after the lyrics open, when it is already marked.
-      if (cur && box.dataset.centered !== String(s.lyricIndex) && box.clientHeight) {
-        box.dataset.centered = String(s.lyricIndex);
-        const top = box.scrollTop + cur.getBoundingClientRect().top - box.getBoundingClientRect().top - (box.clientHeight - cur.offsetHeight) / 2;
-        box.scrollTo({top: Math.max(0, top), behavior: old && old !== cur && !ctx.win.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'auto'});
+      if (follow) {
+        if (cur && box.dataset.centered !== String(s.lyricIndex) && box.clientHeight) { box.dataset.centered = String(s.lyricIndex); centerLine(box, cur, !!old && old !== cur); }
       }
+      paintLyricArrow(box, cur, back);
     }
   }
   const where = (s, list) => list === 'results' || list === 'group' ? ' · ' + esc(s.sourceName || '') : list === 'heard' ? '' : s.origin === 'source' ? ' · ' + esc(state().sources.find(x => x.id === s.source)?.name || '音源') : ' · 本机';
@@ -206,7 +251,7 @@ export function musicApp(ctx) {
   function refreshNow() {
     const card = v.root.querySelector('.music-now');
     if (!card || mode !== 'main') return;
-    if (card.dataset.nowKey !== keyOf(now())) { const tpl = ctx.doc.createElement('template'); tpl.innerHTML = nowPlaying(); card.replaceWith(tpl.content.firstElementChild); }
+    if (card.dataset.nowKey !== keyOf(now())) { const tpl = ctx.doc.createElement('template'); tpl.innerHTML = nowPlaying(); card.replaceWith(tpl.content.firstElementChild); follow = true; }
     paintNow();
   }
 
@@ -596,6 +641,12 @@ export function musicApp(ctx) {
   v.on('change', '[data-field=src-base]', () => { if (editing && isGoMusic(editing.draft)) { readDraft(); renderSource(); } });
   // finding songs in a long 歌单 as one types (only its rows are drawn again, the box keeps its focus)
   v.on('input', '[data-music-filter]', el => { filter = el.value; limit = STEP; redrawRows(); });
+  // The lyrics scrolled by hand (wheel, a finger, the keys): following stops until 「回到当前歌词」 is tapped. Only
+  // what the reader does counts — the box's own scrollTo is not mistaken for it.
+  const stopFollow = () => { follow = false; };
+  v.on('wheel', '[data-music-lyrics]', stopFollow);
+  v.on('touchmove', '[data-music-lyrics]', stopFollow);
+  v.on('keydown', '[data-music-lyrics]', (el, event) => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) stopFollow(); });
   v.on('input', '[data-music-seek]', el => { const p = v.root.querySelector('[data-music-pos]'); if (p) p.textContent = clock(Number(el.value)); });
   v.on('change', '[data-music-volume]', el => { api.saveMusic({volume: Number(el.value) / 100}); renderSettings(); });
   v.on('change', '[data-source-on]', el => { const list = structuredClone(state().sources); list[Number(el.dataset.sourceOn)].enabled = el.checked; try { saveSources(list); } catch (error) { ctx.notify(error.message, {error: true}); renderSettings(); } });
@@ -658,8 +709,16 @@ export function musicApp(ctx) {
       case 'music-next': api.musicNext?.(); break;
       case 'music-prev': api.musicPrev?.(); break;
       case 'music-stop': api.musicStop?.(); break;
-      case 'lyrics': showLyrics = !showLyrics; refreshNow(); break;
+      case 'lyrics': showLyrics = !showLyrics; follow = true; refreshNow(); break;
       case 'lyric-seek': api.musicSeek?.(Number(el.dataset.at)); break;
+      // 「回到当前歌词」: the box goes back to the line being sung and follows it again.
+      case 'lyric-follow': {
+        follow = true;
+        const box = v.root.querySelector('[data-music-lyrics]'), cur = box?.querySelector('.now'), back = v.root.querySelector('[data-action=lyric-follow]');
+        if (back) back.hidden = true;
+        if (box && cur && box.clientHeight) { box.dataset.centered = cur.dataset.i; centerLine(box, cur, true); }
+        break;
+      }
       case 'save-song': {
         const s = (el.dataset.list === 'group' ? group.songs : results)[i];
         await keep([{title: s.title, artist: s.artist, source: s.source, songId: s.id}], `「${s.title}」`);

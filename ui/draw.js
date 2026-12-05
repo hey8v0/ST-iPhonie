@@ -247,17 +247,19 @@ export function drawApp(ctx) {
     if (tab === 'refs') body = refs.html();
     if (tab === 'lora') { body = plans.summary(comfy) + loras.html(comfy) + nodes.html(); nodes.load(); }
     const sub = e === 'gpt' ? d.gpt.model : e === 'comfy' ? '' : subscription ? `${TIERS[subscription.tier] || '订阅'} · ${subscription.anlas} Anlas` : keyed ? '读取中' : '';
-    const previousPicture = v.root.querySelector('.canvas-zoom img');
-    const keepPictureNode = previousPicture?.getAttribute('src') === main;
-    const streamingPicture = busy ? v.root.querySelector('.canvas-preview') : null;
-    const {width: canvasWidth, height: canvasHeight} = (main && shown?.params) || p;
+    const previousCanvas = v.root.querySelector('.canvas-zoom');
+    targetPicture = main;
+    if (!busy) { pendingPreview = null; previewTicket++; }
+    // The canvas keeps the shape of the picture being shown (not only once its address is ready), so a run of
+    // pictures coming in never changes the height of the preview.
+    const {width: canvasWidth, height: canvasHeight} = shown?.params || p;
     // (正文出图, how story replies get pictures, is set in 设置 → 正文 since 0.9.31: this app is its engines, 画风 and drawing.)
     v.draw(heading('绘图', keyed && sub ? `<span class="chip">${esc(sub)}</span>` : '', engineName(e))
       + `<div class="segmented draw-engines" role="group" aria-label="用哪个画">${api.drawCatalog.engines.map(k => `<button data-action="draw-engine" data-pick="${k}" aria-pressed="${k === e}">${esc(engineName(k))}</button>`).join('')}</div>`
       + (keyed ? '' : `<div class="banner">${icon('key')}<span>${esc(api.drawMissing())}。</span>${btn('go-key', '去填写', 'chip-button')}</div>`)
       + queueCard()
       + `<div class="draw-meta">${btn('pick-style', (style().cover ? `<img class="chip-cover" src="${esc(style().cover.thumb)}" alt="" draggable="false">` : icon('layers')) + esc(style().name) + icon('down'), 'chip-button')}${costChip(q)}${e === 'nai' ? `<label class="chip-button file-button read-png" title="从 NovelAI 画的 PNG 读回提示词、角色和参数">${icon('import')}读图<input type="file" data-read-png accept="image/png,image/jpeg,image/webp" aria-label="从 NovelAI 的图读参数" hidden></label>` : ''}</div>
-        <div class="canvas-card"><div class="canvas-main${main ? '' : ' empty'}" style="aspect-ratio:${canvasWidth}/${canvasHeight}">${main ? `<button type="button" class="canvas-zoom" data-action="zoom" aria-label="放大查看"><img${keepPictureNode ? '' : ` src="${esc(main)}"`} alt="生成的图片"></button><button type="button" class="canvas-heart" data-action="heart" aria-pressed="${hearts.has(shown?.photoId)}" aria-label="${hearts.has(shown?.photoId) ? '取消收藏' : '收藏'}">${icon('heart', hearts.has(shown?.photoId))}</button>` : `<span>${comfy && !(comfy.controls.includes('width') && comfy.controls.includes('height')) ? '尺寸由工作流决定' : `${p.width} × ${p.height}`}<br>还没有图</span>`}${busy ? `<span class="canvas-busy">${esc(engineName(e))} 正在画……</span>` : ''}</div>
+        <div class="canvas-card"><div class="canvas-main${main ? '' : ' empty'}" style="aspect-ratio:${canvasWidth}/${canvasHeight}">${main ? `<button type="button" class="canvas-zoom" data-action="zoom" aria-label="放大查看"></button><button type="button" class="canvas-heart" data-action="heart" aria-pressed="${hearts.has(shown?.photoId)}" aria-label="${hearts.has(shown?.photoId) ? '取消收藏' : '收藏'}">${icon('heart', hearts.has(shown?.photoId))}</button>` : `<span>${comfy && !(comfy.controls.includes('width') && comfy.controls.includes('height')) ? '尺寸由工作流决定' : `${p.width} × ${p.height}`}<br>还没有图</span>`}${busy ? `<span class="canvas-busy">${esc(engineName(e))} 正在画……</span>` : ''}</div>
           ${results.length ? `<div class="canvas-side" data-keep-scroll="results">${thumbs.map((url, i) => `<button class="thumb" data-action="thumb" data-index="${i}" aria-pressed="${i === current}" aria-label="第 ${i + 1} 张${pinned.has(results[i].photoId) ? '，已固定' : ''}"${pinned.has(results[i].photoId) ? ' data-pinned' : ''}${hearts.has(results[i].photoId) ? ' data-fav' : ''}>${url ? `<img src="${esc(url)}" alt="">` : ''}</button>`).join('')}</div>` : ''}</div>
         ${shown ? `<p class="hint canvas-meta">${[shown.tool ? (shown.prompt || '') : shown.params.model, `${shown.params.width}×${shown.params.height}`, shown.params.steps ? shown.params.steps + ' 步' : '', shown.seed >= 0 ? '种子 ' + shown.seed : ''].filter(Boolean).map(esc).join(' · ')}</p>` : ''}
         ${shown && main ? `<div class="draw-result-actions">${btn('pin-result', icon('tack') + (pinned.has(shown.photoId) ? '已固定' : '固定这张'), 'chip-button', `aria-pressed="${pinned.has(shown.photoId)}"`)}${pinned.size >= 2 ? btn('compare-results', icon('layers') + `对比 ${pinned.size} 张`, 'chip-button') : ''}</div>` : ''}
@@ -265,9 +267,12 @@ export function drawApp(ctx) {
         <div class="segmented draw-tabs">${tabs.map(([k, l]) => `<button data-action="tab" data-tab="${k}" aria-pressed="${k === tab}">${l}</button>`).join('')}</div>
         ${body}
         <div class="savebar"><div class="draw-count" role="group" aria-label="一次画几张">${[1, 2, 3, 4].map(k => `<button type="button" data-action="count" data-count="${k}" aria-pressed="${k === count}" aria-label="一次画 ${k} 张">${k}</button>`).join('')}<small>张</small></div>${btn('generate', busy ? '正在画……' : (q.free === false ? icon('alert') : icon('paint')) + (count > 1 ? `画 ${count} 张` : '生成') + (q.free === false ? (e === 'gpt' ? '（要花钱）' : '（会扣 Anlas）') : ''), 'primary', busy || !keyed || comfy?.missing ? 'disabled' : '')}</div>`, root => {
-      const image = root.querySelector('.canvas-zoom img');
-      if (image && keepPictureNode) image.replaceWith(previousPicture);
-      if (streamingPicture) root.querySelector('.canvas-main').append(streamingPicture);
+      const canvas = root.querySelector('.canvas-zoom');
+      if (canvas && previousCanvas) canvas.append(...previousCanvas.childNodes);
+      const changes = canvas && canvas.querySelector('.canvas-final')?.getAttribute('src') !== main;
+      if (previewImage && (busy || changes)) root.querySelector('.canvas-main').append(previewImage);
+      else if (!busy) discardPreview();
+      if (changes) bringPicture(main);
     });
     // A new picture goes on top of the column: show it.
     if (newest) { newest = false; const side = v.root.querySelector('.canvas-side'); if (side) side.scrollTop = 0; }
@@ -435,24 +440,98 @@ export function drawApp(ctx) {
     if (event.queue) { queue = event.queue; cloudError = event.cloud || ''; }
     if (event.subscription || event.queue || event.vibes && tab === 'vibe') render();
   };
-  /** 边画边看: the picture on its way, laid over the canvas until it is done. */
-  let previewUrl = '';
+  // Hold the displayed frame, one decode in flight and at most one newer frame.
+  let previewImage = null, pendingPreview = null, decodingPreview = false, previewTicket = 0;
+  let targetPicture = '', decodingPicture = null;
+  function decodeCanvasImage(image, url) {
+    if (typeof image.decode === 'function') {
+      image.src = url;
+      return image.decode();
+    }
+    return new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = reject;
+      image.src = url;
+    });
+  }
+  function discardPreview() {
+    pendingPreview = null;
+    previewTicket++;
+    if (previewImage) {
+      ctx.win.URL.revokeObjectURL(previewImage.src);
+      previewImage.remove();
+      previewImage = null;
+    }
+  }
   function showPreview(blob) {
-    const box = v.root.querySelector('.canvas-main');
-    if (!box) return;
-    let img = box.querySelector('.canvas-preview');
-    if (!img) { img = ctx.doc.createElement('img'); img.className = 'canvas-preview'; img.alt = ''; box.append(img); }
-    const url = ctx.win.URL.createObjectURL(blob);
-    img.src = url;
-    if (previewUrl) ctx.win.URL.revokeObjectURL(previewUrl);
-    previewUrl = url;
+    if (!busy || v.disposed) return;
+    pendingPreview = {blob, ticket: ++previewTicket};
+    if (!decodingPreview) decodePreview();
+  }
+  async function decodePreview() {
+    const {blob, ticket} = pendingPreview;
+    pendingPreview = null;
+    decodingPreview = true;
+    const url = ctx.win.URL.createObjectURL(blob), image = ctx.doc.createElement('img');
+    image.className = 'canvas-preview';
+    image.alt = '';
+    try {
+      await decodeCanvasImage(image, url);
+      const canvas = busy && !v.disposed && ticket === previewTicket && v.root.querySelector('.canvas-main');
+      if (canvas) {
+        if (previewImage) { ctx.win.URL.revokeObjectURL(previewImage.src); previewImage.remove(); }
+        previewImage = image;
+        canvas.append(image);
+      }
+    } catch { /* leave the last visible frame */ }
+    finally {
+      if (previewImage !== image) ctx.win.URL.revokeObjectURL(url);
+      decodingPreview = false;
+      if (pendingPreview && busy && !v.disposed) decodePreview();
+    }
+  }
+  /** Leave the last frame in place until the new picture can actually be drawn. */
+  async function bringPicture(url) {
+    if (decodingPicture?.url === url) return;
+    const task = {url};
+    decodingPicture = task;
+    const image = ctx.doc.createElement('img');
+    image.className = 'canvas-final';
+    image.alt = '生成的图片';
+    try {
+      await decodeCanvasImage(image, url);
+      if (v.disposed || targetPicture !== url || decodingPicture !== task) return;
+      const canvas = v.root.querySelector('.canvas-zoom');
+      if (!canvas) return;
+      const streamed = !busy && previewImage;
+      const previous = streamed || canvas.querySelector('.canvas-final');
+      if (streamed) { previewImage = null; discardPreview(); }
+      canvas.replaceChildren(image);
+      if (!previous || ctx.win.matchMedia?.('(prefers-reduced-motion: reduce)').matches || typeof image.animate !== 'function') {
+        if (streamed) { streamed.remove(); ctx.win.URL.revokeObjectURL(streamed.src); }
+        return;
+      }
+      previous.className = 'canvas-under';
+      previous.alt = '';
+      canvas.prepend(previous);
+      const fade = image.animate([{opacity: 0}, {opacity: 1}], {duration: 220, easing: 'cubic-bezier(.23,1,.32,1)'});
+      const finish = () => {
+        previous.remove();
+        if (streamed) ctx.win.URL.revokeObjectURL(streamed.src);
+      };
+      fade.finished.then(finish, finish);
+    } catch {
+      // The photo may be unreadable. The previously displayed frame is still in place.
+    } finally {
+      if (decodingPicture === task) decodingPicture = null;
+    }
   }
   const dispose = v.dispose;
   let viewer = null;
   v.back = () => { if (viewer?.open) { viewer.close(); return true; } return false; };
   v.leave = saveWorkspace;
   ctx.win.addEventListener('pagehide', saveWorkspace);
-  v.dispose = () => { saveWorkspace(); ctx.win.removeEventListener('pagehide', saveWorkspace); workspace.close(); epoch++; viewer?.close(); comfyRequest++; plans.dispose(); loras.dispose(); nodes.dispose(); words.dispose(); if (previewUrl) ctx.win.URL.revokeObjectURL(previewUrl); for (const url of urls.values()) ctx.win.URL.revokeObjectURL(url); urls.clear(); dispose(); };
+  v.dispose = () => { saveWorkspace(); ctx.win.removeEventListener('pagehide', saveWorkspace); workspace.close(); epoch++; viewer?.close(); comfyRequest++; plans.dispose(); loras.dispose(); nodes.dispose(); words.dispose(); discardPreview(); for (const url of urls.values()) ctx.win.URL.revokeObjectURL(url); urls.clear(); dispose(); };
   for (const type of ['click', 'input', 'change']) v.root.addEventListener(type, rememberWorkspace, true);
 
   v.on('input', '[data-field]', el => {

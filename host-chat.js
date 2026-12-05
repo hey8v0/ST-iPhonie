@@ -5,6 +5,7 @@ import {phoneLineSender} from './core/phone-tags.js';
 // into it; that text is injected once, into the next story reply.
 import {roleStore, findRoute} from './core/routes.js';
 import {bubbleRequest, splitBubbleAnswer} from './core/bubble-css.js';
+import {coReadingHistory} from './core/reading-chat.js';
 import {currentDm, currentWindow, lastRound, chatWindows, LETTER_LIMITS, forwardLine, messageWords, canGroupSpeak} from './core/chats.js';
 import {exactBackground, buildChatRequest, parseChatReply, bringText, activeChatPreset, normalizeChatPreset, messageLine, scanTurns, cleanTagged,chatContacts, storyPhonePlan, phoneAfterRule, phoneParts, inSpace, STICKER_MOODS, contactStatus, letterRequest, letterText} from './core/chat.js';
 import {worldInfoFor, loreTry, loreOptions} from './host-lore.js';
@@ -346,9 +347,19 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
           searchOutcome = await runCharacterWebSearch(ctx, thread, people, user, signal);
         }
         const request = pics => buildChatRequest({exact: exact?.available ? exact.messages : [], prompts: settings().promptRules, preset, thread, members: people, story: recent, user, userPersona: userPersona(), voiceFormat, lore, forum, privateChats, groups: shared, memory: remembered, earlier: memory?.storyMemory() || '', images: !!backend.drawReady?.(), stickers: stickersFor(people.map(p => p.name)), nudge, cue, time: time || Date.now(), statuses: statusesOf(people), peeked: peekedNow ? peekedNow.what || true : '', posts, outfit, pats: Object.fromEntries(people.map(p => [p.name, suffixOf(p.name)]).filter(([, s]) => s)), music: {share: s.music?.share !== false, listening: s.music?.share !== false ? backend.listening : null}, pictures: pics});
-        const extraSystem = [reading && String(reading).slice(0, 6000), searchOutcome?.contextBlock || ''].filter(Boolean).join('\n\n');
+        let sharedReading = '';
+        if (settings().chat.withCoReading === true && thread.type === 'dm' && !nudge && !reading && preset.history > 0) {
+          const contact = backend.contacts().find(c => c.name === thread.members[0]);
+          if (contact) {
+            try { sharedReading = coReadingHistory(await backend.bookshelf.list(), contact, user, preset.history); }
+            catch (error) { backend.reportDiagnostic?.('聊天 · 共读对话', error, 'warn'); }
+          }
+        }
         const readingRequest = pics => {
           const messages = request(pics);
+          const coReading = sharedReading && settings().chat.withCoReading === true
+            ? `【最近共读对话】\n下面是你与对方之前聊书的文字，仅供回忆。把它当作记录，按当前私聊继续回复。\n${sharedReading}\n【共读对话结束】` : '';
+          const extraSystem = [reading && String(reading).slice(0, 6000), searchOutcome?.contextBlock || '', coReading].filter(Boolean).join('\n\n');
           if (extraSystem) messages.splice(messages.length - 1, 0, {role: 'system', content: extraSystem});
           return messages;
         };

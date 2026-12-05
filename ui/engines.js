@@ -7,7 +7,7 @@ import {icon, spark} from './icons.js';
 import {swipeRow, mountSwipeList} from './swipe-list.js';
 import {layerSort} from './layer-sort.js';
 import {layerTree, tidyGroups, arrangeRows} from '../core/layers.js';
-import {fly} from './carry.js';
+import {fly, nudge} from './carry.js';
 import {openCustomCatalog, modelPicker} from './custom-catalog.js';
 import {voiceModelControl, chooseVoiceModel, readVoiceModelChoices} from './voice-model-picker.js';
 import {catalogDefaults, officialSpeechService, CUSTOM_TEMPLATES, voicesFromFolder, shortLanguage, customHint, customSlots, voiceFromLink} from '../core/custom-voice.js';
@@ -94,13 +94,30 @@ export function enginesApp(ctx) {
     }
   }
   const draft = () => drafts.get(engine);
-  const changed = () => { dirty = true; const e = v.root.querySelector('[data-save-state]'); if (e) e.textContent = '未保存'; };
+  function clearSaveMark() {
+    const mark = v.root.querySelector('[data-action=save-connection] .save-mark.saved');
+    if (!mark) return;
+    mark.classList.remove('saved');
+    for (const animation of mark.getAnimations?.() || []) animation.cancel();
+  }
+  const changed = () => {
+    dirty = true;
+    clearSaveMark();
+    const state = v.root.querySelector('[data-save-state]');
+    if (state) state.textContent = '未保存';
+  };
 
   /** The saved keys of a voice engine, one row each: never the key, only its last characters. */
   const keyRows = id => {
     const list = api.keyList?.(id) || [];
     if (!list.length) return '';
-    return `<div class="key-list">${list.map((k, i) => `<div class="key-row${k.current ? ' current' : ''}"><span class="key-no" aria-label="第 ${i + 1} 个">${i + 1}</span><span class="mono">•••• ${esc(k.tail)}</span>${k.current ? plate('正在用') : ''}${k.refused ? '<small class="error-copy">这次被拒</small>' : ''}${!k.current && list.length > 1 ? `<button class="text-button" data-action="use-key" data-index="${i}" aria-label="改用第 ${i + 1} 个密钥">用这个</button>` : ''}<button class="text-button" data-action="remove-key" data-index="${i}" aria-label="删除第 ${i + 1} 个密钥">删除</button></div>`).join('')}</div>`;
+    const counts = new Map();
+    for (const {tail} of list) counts.set(tail, (counts.get(tail) || 0) + 1);
+    return `<div class="key-list">${list.map((k, i) => {
+      // A masked suffix is only usable as a motion key when it identifies exactly one row.
+      const flip = counts.get(k.tail) === 1 ? ` data-flip="key:${esc(id)}:${esc(k.tail)}"` : '';
+      return `<div class="key-row${k.current ? ' current' : ''}"${flip}><span class="key-no" aria-label="第 ${i + 1} 个">${i + 1}</span><span class="mono">•••• ${esc(k.tail)}</span>${k.current ? plate('正在用') : ''}${k.refused ? '<small class="error-copy">这次被拒</small>' : ''}${!k.current && list.length > 1 ? `<button class="text-button" data-action="use-key" data-index="${i}" aria-label="改用第 ${i + 1} 个密钥">用这个</button>` : ''}<button class="text-button" data-action="remove-key" data-index="${i}" aria-label="删除第 ${i + 1} 个密钥">删除</button></div>`;
+    }).join('')}</div>`;
   };
   /** The text model preset being edited (the draft's active one). */
   const textPreset = () => textDraft.presets.find(p => p.id === textDraft.active) || textDraft.presets[0];
@@ -701,7 +718,7 @@ export function enginesApp(ctx) {
       + (engine === 'custom' ? customGroups(schema, c) : schema.groups).map((g, i) => `<details data-group="${engine}:${g.id}" ${i === 0 ? 'open' : ''}><summary>${esc(g.title)}</summary><div>${g.fields.map(f => control(f, c)).join('')}</div></details>`).join('')
       + (tags.length || schema.sounds?.length ? `<details data-group="tags"><summary>情绪与语气标签</summary><div><div class="tags">${tags.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div>${engine === 'mini' && c.model.startsWith('speech-2.8') ? '<div class="tags">' + ['laughs', 'chuckle', 'coughs', 'clear-throat', 'groans', 'breath', 'pant', 'inhale', 'exhale', 'gasps', 'sniffs', 'sighs', 'snorts', 'burps', 'lip-smacking', 'humming', 'hissing', 'emm', 'sneezes'].map(x => `<span class="tag">(${x})</span>`).join('') + '</div>' : ''}${schema.sounds?.length ? '<div class="tags">' + schema.sounds.map(x => `<span class="tag">(${esc(x)})</span>`).join('') + '</div>' : ''}<a href="${esc(schema.source)}" target="_blank" rel="noopener noreferrer">查看官方文档</a></div></details>` : '')
       + (engine === 'custom' ? `<div class="actions">${btn('custom-test', icon('play', true) + '试一试', 'secondary')}</div><p class="hint" data-custom-test style="white-space:pre-line"></p>` : '')
-      + `<div class="savebar"><span class="save-state" data-save-state>${dirty ? '未保存' : '已保存'}</span>${btn('save-connection', '保存配置', 'primary')}</div>`);
+      + `<div class="savebar"><span class="save-state" data-save-state>${dirty ? '未保存' : '已保存'}</span>${btn('save-connection', '<span class="save-mark" aria-hidden="true">' + icon('check') + '</span><span>保存配置</span>', 'primary')}</div>`);
     paintFishCredits();
     mountCustomVoiceSwipe();
   }
@@ -963,6 +980,10 @@ export function enginesApp(ctx) {
   if (api.keyStatus('nai')) loadSubscription(false);
 
   v.on('input', '[data-field]', el => {
+    if (el.matches('input[data-field=model]') && v.root.querySelector('[data-action=save-connection]')) {
+      const current = draft();
+      if (current && current.model !== el.value) { current.model = el.value; changed(); }
+    }
     if (engine !== 'gpt' || !['key', 'gpt-url'].includes(el.dataset.field)) return;
     resetGptModels(); updateGptModels();
   });
@@ -1128,8 +1149,8 @@ export function enginesApp(ctx) {
     const n = await matchRoles(voices);
     if (n) { render(); ctx.notify(`${n} 个角色换成了自己的接口`); }
   });
-  v.on('click', '[data-action]', el => act(el.dataset.action, el));
-  async function act(action, el) {
+  v.on('click', '[data-action]', (el, event) => act(el.dataset.action, el, event));
+  async function act(action, el, event) {
     switch (action) {
       case 'choose-voice-model': {
         const id = engine, connection = draft();
@@ -1292,9 +1313,14 @@ export function enginesApp(ctx) {
       }
       case 'save-connection': {
         // A key typed in the box is kept too: people expect the big button to save everything on the page.
+        clearSaveMark();
         const typed = v.root.querySelector('[data-field=key]')?.value || '';
         if (typed.trim()) { api.addKeys(engine, typed); balances.delete(engine); }
         api.saveConnection(engine, draft()); dirty = false; render(); ctx.notify(typed.trim() ? '密钥和引擎配置都已保存' : '引擎配置已保存');
+        // Saved: the tick in the button is drawn in, in the place the icon already held, so the words do not move.
+        // A failure is left to the usual error note (act()'s catch), which is why nothing is marked before this line.
+        const mark = v.root.querySelector('[data-action=save-connection] .save-mark');
+        if (mark) { mark.classList.add('saved'); nudge(ctx.win, mark, [{transform: 'scale(.4)', opacity: 0}, {transform: 'scale(1.18)', opacity: 1, offset: .6}, {transform: 'none', opacity: 1}], {duration: 420, easing: 'bounce'}); }
         if (typed.trim()) loadBalance(engine, true);
         break;
       }
@@ -1312,8 +1338,25 @@ export function enginesApp(ctx) {
       case 'use-key': {
         const index = Number(el.dataset.index), k = api.keyList(engine)[index];
         if (!k) break;
+        const moved = el.closest('.key-row')?.dataset.flip, byKeyboard = !event?.detail;
         api.useKey(engine, index); balances.delete(engine); render(); loadBalance(engine, true);
         ctx.notify(`已改用末尾 ${k.tail} 的密钥${index > 0 ? '，它排到了第一个，以后打开也先用它' : ''}`);
+        // The row that was tapped glides to the top (createView's FLIP moves it there, 「正在用」 and all), so with
+        // several keys the eye can stay on the one that was just picked instead of losing it in the redraw. The lift
+        // is a shadow layer of its own: the shadow never changes shape, only its opacity comes and goes.
+        const current = v.root.querySelector('.key-row.current');
+        const picked = moved && current?.dataset.flip === moved ? current : null;
+        if (picked) {
+          const veil = ctx.doc.createElement('i');
+          veil.className = 'key-lift';
+          veil.setAttribute('aria-hidden', 'true');
+          picked.append(veil);
+          picked.classList.add('lifting');
+          const settle = () => { picked.classList.remove('lifting'); veil.remove(); };
+          const lift = nudge(ctx.win, veil, [{opacity: 0}, {opacity: 1, offset: .22}, {opacity: 1, offset: .6}, {opacity: 0}], {duration: 520, easing: 'soft'});
+          if (lift) lift.finished.then(settle, settle); else settle();
+        }
+        if (byKeyboard && current) { current.tabIndex = -1; current.focus(); }
         break;
       }
       case 'remove-key': {

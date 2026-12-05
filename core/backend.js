@@ -2045,6 +2045,7 @@ export class TTSBackend {
         }
         // 0.9.36: autoReply (自动回复); patOf — 拍一拍后缀 {person's own key: words | '' | null}; pets — the whole of them.
         if (patch?.autoReply !== undefined) next.chat.autoReply = patch.autoReply === true;
+        if (patch?.withCoReading !== undefined) next.chat.withCoReading = patch.withCoReading === true;
         if (patch?.webSearch !== undefined) next.chat.webSearch = normalizeWebSearch(typeof patch.webSearch === 'boolean' ? patch.webSearch : { ...normalizeWebSearch(next.chat.webSearch), ...patch.webSearch });
         if (patch?.patOf && typeof patch.patOf === 'object') {
             const merged = { ...next.chat.patOf };

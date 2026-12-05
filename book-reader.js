@@ -48,6 +48,8 @@ const READER_CSS = `
 .bkr-slider{flex:1;min-width:60px;accent-color:#fff;height:28px;cursor:pointer}
 .bkr-hint{position:absolute;left:50%;bottom:72px;z-index:41;transform:translateX(-50%);padding:8px 14px;border-radius:16px;background:rgba(0,0,0,.66);color:#fff;font-size:13px;pointer-events:none;opacity:0;transition:opacity .3s;max-width:86%;text-align:center}
 .bkr-hint[data-on]{opacity:1}
+.bkr [data-retry]{position:relative;z-index:12;padding:6px 12px;border-radius:14px;background:rgba(0,0,0,.62);color:#fff;font-size:13px;font-weight:700;white-space:nowrap}
+.bkr [data-retry]:focus-visible{outline:2px solid #fff;outline-offset:2px}
 .bkr-fx{position:absolute;z-index:30;pointer-events:none;overflow:hidden}
 .bkr-fx .vn-fx{position:absolute;inset:0;width:100%;height:100%}
 @media (prefers-reduced-motion:reduce){.bkr-leaf,.bkr-one-leaf{transition:none}}
@@ -81,9 +83,9 @@ const ICON = {
  * phone, where Esc is its back). at: the sheet to open at. Returns {go, refresh, changed, at, reading, setReading,
  * destroy}.
  */
-export function mountBookReader({doc, root, book, picture, sprite = () => '', read = null, stop = () => {}, at = 0, two = true, onClose = null, onFull = null, onMenu = null, onPage = () => {}, notify = () => {}, draft = false, visible = () => true, sound = null, escape = true}) {
+export function mountBookReader({doc, root, book, picture, sprite = () => '', read = null, stop = () => {}, at = 0, two = true, onClose = null, onFull = null, onMenu = null, onPage = () => {}, notify = () => {}, draft = false, visible = () => true, sound = null, escape = true, onRetry = null}) {
   bookStyles(doc);
-  const win = doc.defaultView, keys = new win.AbortController(), urls = new Map(), waiting = new Map();
+  const win = doc.defaultView, keys = new win.AbortController(), urls = new Map(), failures = new Map(), waiting = new Map();
   const frame = f => win.requestAnimationFrame ? win.requestAnimationFrame(f) : win.setTimeout(f, 16);
   const el = doc.createElement('div');
   el.className = 'bkr';
@@ -121,6 +123,7 @@ export function mountBookReader({doc, root, book, picture, sprite = () => '', re
     t.innerHTML = viewMarkup(book, v, {url: urlOf, sprite, draft});
     const n = t.firstElementChild;
     if (cls) n.classList.add(cls);
+    if (onRetry) for (const cell of n.querySelectorAll('.bk-blank[data-bk-slot]')) addRetry(cell, v.sheet, Number(cell.dataset.bkSlot));
     return n;
   }
   /** Pictures of the view after `i` start loading (the turn is smoother). */
@@ -167,9 +170,13 @@ export function mountBookReader({doc, root, book, picture, sprite = () => '', re
     i = Math.max(0, Math.min(list.length - 1, i));
     heading = i;
     const turn = ++showTurn, v = list[i];
-    await Promise.all(picturesOf(v.sheet).map(want).filter(Boolean));
-    // A later turn asked for meanwhile: that one is shown.
-    if (gone || turn !== showTurn) return;
+    let pending = picturesOf(v.sheet).map(want).filter(Boolean);
+    do {
+      await Promise.all(pending);
+      if (gone || turn !== showTurn) return;
+      // A result can be saved while a page turn is waiting for its original pictures.
+      pending = picturesOf(v.sheet).map(want).filter(Boolean);
+    } while (pending.length);
     busy?.(); busy = null;
     const old = [...bookEl.querySelectorAll(':scope > .bkr-slot')], was = list[shown];
     const fresh = [slot(v)];
@@ -336,9 +343,9 @@ export function mountBookReader({doc, root, book, picture, sprite = () => '', re
   function quiet(on) { win.clearTimeout(quietTimer); el.toggleAttribute('data-quiet', on); }
   const later = () => { win.clearTimeout(quietTimer); quietTimer = win.setTimeout(() => quiet(true), 3200); };
   let down = null;
-  el.addEventListener('pointerdown', e => { if (e.target.closest('.bkr-bar,.bkr-foot')) return; down = {x: e.clientX, y: e.clientY, t: Date.now()}; });
+  el.addEventListener('pointerdown', e => { if (e.target.closest('.bkr-bar,.bkr-foot,[data-retry]')) return; down = {x: e.clientX, y: e.clientY, t: Date.now()}; });
   el.addEventListener('pointerup', e => {
-    if (!down || e.target.closest('.bkr-bar,.bkr-foot')) { down = null; return; }
+    if (!down || e.target.closest('.bkr-bar,.bkr-foot,[data-retry]')) { down = null; return; }
     const dx = e.clientX - down.x, dy = e.clientY - down.y;
     down = null;
     if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy)) { step(dx < 0 ? 1 : -1); return; }
@@ -351,6 +358,9 @@ export function mountBookReader({doc, root, book, picture, sprite = () => '', re
   let wheelAt = 0;
   el.addEventListener('wheel', e => { if (e.target.closest('.bkr-foot')) return; e.preventDefault(); const t = Date.now(); if (t - wheelAt < 450 || Math.abs(e.deltaY) < 8) return; wheelAt = t; step(e.deltaY > 0 ? 1 : -1); }, {passive: false});
   el.addEventListener('click', e => {
+    // A picture that did not come: the 补画 action already in the book, put on that cell.
+    const again = e.target.closest('[data-retry]');
+    if (again) { const [n, k] = again.dataset.retry.split(':').map(Number); onRetry?.(n, k); return; }
     const b = e.target.closest('[data-r]');
     if (!b) return;
     const r = b.dataset.r;
@@ -380,21 +390,85 @@ export function mountBookReader({doc, root, book, picture, sprite = () => '', re
   show(viewOf(Math.min(at, sheetCount(book) - 1)));
   quiet(false); later();
 
+  /** The book changed (a spread edited, a picture drawn): drawn again where it is (or at `sheet`). */
+  function redraw(next = book, sheet = null) {
+    book = next;
+    el.setAttribute('style', themeStyle(book.theme));
+    for (const [k, u] of [...urls]) if (!u) urls.delete(k);
+    const v = list[now()], keep = Math.min(sheet ?? v?.sheet ?? 0, sheetCount(book) - 1);
+    list = viewsOf(book, wide);
+    shown = -1; heading = -1;
+    return show(v && v.sheet === keep ? placeOf(v) : viewOf(keep), 0, {sounds: false});
+  }
+  function shownPage(v) {
+    return bookEl.querySelector(`:scope > .bkr-slot[data-sheet="${v.sheet}"] > .bk[data-part="${v.part}"]`);
+  }
+  function addRetry(cell, n, k) {
+    const key = `${n}:${k}`;
+    if (!failures.has(key) || cell.querySelector('[data-retry]')) return;
+    const button = doc.createElement('button');
+    button.type = 'button';
+    button.className = 'bk-retry';
+    button.dataset.retry = key;
+    button.textContent = '再画一次';
+    const why = failures.get(key);
+    if (why) button.title = why;
+    cell.append(button);
+  }
+  /** Update just the illustrated cell, using the slot number from the entire spread. */
+  async function painted(next, n, k) {
+    sync(next);
+    const retry = `${n}:${k}`;
+    failures.delete(retry);
+    const v = list[shown];
+    if (!v || (v.sheet !== n && !(n === 0 && sheetOf(book, v.sheet).kind === 'end'))) return;
+    const page = shownPage(v);
+    if (!page) return;
+    const selector = `[data-bk-slot="${k}"]`, cell = page.querySelector(selector);
+    // A first cover image has extra surrounding markup (shade and a full-bleed frame).
+    const firstCover = n === 0 && !cell?.matches('img');
+    if (!firstCover && !cell) return;
+    const affected = () => slotsOf(book, n)[k]?.picture;
+    const pictureKey = keyOf(affected());
+    await want(affected());
+    const bare = viewEl(v, '');
+    const fresh = bare.querySelector(`img${selector}`);
+    if (!fresh) return;
+    try { await fresh.decode?.(); } catch { return; }
+    if (gone || !page.isConnected || pictureKey !== keyOf(affected()) || failures.has(retry)) return;
+    if (firstCover) {
+      if (page.classList.contains('on')) bare.classList.add('on');
+      page.replaceWith(bare);
+      fitWords(bare);
+    } else if (cell.isConnected) cell.replaceWith(fresh);
+  }
+  function failed(n, k, why = '') {
+    if (!onRetry) return;
+    failures.set(`${n}:${k}`, why);
+    const v = list[shown];
+    if (v?.sheet !== n) return;
+    const cell = shownPage(v)?.querySelector(`.bk-blank[data-bk-slot="${k}"]`);
+    if (cell) addRetry(cell, n, k);
+  }
+  /** The book as it is now, with nothing drawn again (each picture drawn was swapped in place). */
+  function sync(next = book) {
+    const head = list[heading], seen = list[shown];
+    book = next;
+    list = viewsOf(book, wide);
+    heading = head ? placeOf(head) : -1; shown = seen ? placeOf(seen) : -1;
+    paintBar();
+    return null;
+  }
+
   return {
     get at() { return list[now()]?.sheet ?? 0; },
     get reading() { return reading; },
     go: sheet => go(viewOf(sheet)),
     setReading,
-    /** The book changed (a spread edited, a picture drawn): drawn again where it is (or at `sheet`). */
-    refresh(next = book, sheet = null) {
-      book = next;
-      el.setAttribute('style', themeStyle(book.theme));
-      for (const [k, u] of [...urls]) if (!u) urls.delete(k);
-      const v = list[now()], keep = Math.min(sheet ?? v?.sheet ?? 0, sheetCount(book) - 1);
-      list = viewsOf(book, wide);
-      shown = -1; heading = -1;
-      return show(v && v.sheet === keep ? placeOf(v) : viewOf(keep), 0, {sounds: false});
-    },
+    refresh: redraw,
+    painted,
+    failed,
+    sync,
     /** Sheet n changed (a picture drawn for it): drawn again when it is in front, else kept for when it comes. */
     changed(next, n) {
       const v = list[now()];

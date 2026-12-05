@@ -218,10 +218,29 @@ export function bookApp(ctx) {
   // ---------- making ----------
   function progress(title, done, total, note = '', preview = '') {
     if (view !== 'making') return;
-    v.draw(heading('正在做绘本', '', 'Making')
-      + `<div class="bk-progress">${preview ? `<img class="bk-preview" src="${esc(preview)}" alt="">` : ''}<b>${esc(title)}</b><div class="bk-bar"><i style="width:${total ? Math.round(done / total * 100) : 5}%"></i></div><small>${esc(note)}</small></div>
-        <p class="hint">做好的部分随时存着：中途停下，之后在书里点「⋯ → 补画缺的图」接着画。</p>
-        <div class="actions"><button type="button" class="secondary" data-action="bk-stop">停下</button></div>`);
+    const box = v.root.querySelector('.bk-progress');
+    if (!box) {
+      v.draw(heading('正在做绘本', '', 'Making')
+        + `<div class="bk-progress">${preview ? `<img class="bk-preview" src="${esc(preview)}" alt="">` : ''}<b>${esc(title)}</b><div class="bk-bar"><i style="width:${total ? Math.round(done / total * 100) : 5}%"></i></div><small>${esc(note)}</small></div>
+          <p class="hint">做好的部分随时存着：中途停下，之后在书里点「⋯ → 补画缺的图」接着画。</p>
+          <div class="actions"><button type="button" class="secondary" data-action="bk-stop">停下</button></div>`);
+      return;
+    }
+    // While it goes on, only the words and the bar are patched, and a picture is put in once it is decoded: the
+    // card keeps its shape and never flashes empty or jumps.
+    box.querySelector('b').textContent = title;
+    box.querySelector('.bk-bar i').style.width = (total ? Math.round(done / total * 100) : 5) + '%';
+    box.querySelector('small').textContent = note;
+    if (!preview) return;
+    const probe = new ctx.win.Image();
+    const show = () => {
+      let img = box.querySelector('.bk-preview');
+      if (!img) { img = ctx.doc.createElement('img'); img.className = 'bk-preview'; img.alt = ''; box.prepend(img); }
+      img.src = preview;
+    };
+    probe.onload = () => (typeof probe.decode === 'function' ? probe.decode().then(show, show) : show());
+    probe.onerror = () => {};
+    probe.src = preview;
   }
   /**
    * Spreads without the pictures they were planned with (只用正文的图 / 不要插图): the story's own pictures kept; a
@@ -334,7 +353,12 @@ export function bookApp(ctx) {
         const pic = await drawShot(item.sheet, item.k, {owner: await api.getBook(targetId)});
         done++;
         last = await picUrl(pic);
-      } catch (error) { failed++; why = error.message; if (error.code === 'PAID') break; }
+      } catch (error) {
+        failed++; why = error.message;
+        // The cell keeps its place and its size; the book's own 补画 action goes on it, so it can be tried again there.
+        if (book?.id === targetId) reader?.failed?.(item.sheet, item.k, error.message);
+        if (error.code === 'PAID') break;
+      }
     }
     if (failed) ctx.notify(`有 ${failed} 张图没画成${why ? `（${why}）` : ''}，之后可以在书里点「⋯ → 补画缺的图」再试`, {error: true});
     return done;
@@ -391,7 +415,7 @@ export function bookApp(ctx) {
     if (!latest || place(latest) !== expected) throw Error('绘本已改动，生成的图已保存在相册');
     Object.assign(slotOf(n, k, latest), s);
     const saved = await api.saveBook(latest, {preserveReaders: true});
-    if (book?.id === target.id) { book = saved; reader?.changed(book, n); }
+    if (book?.id === target.id) { book = saved; await reader?.painted(book, n, k); }
     return s.picture;
   }
 
@@ -406,7 +430,8 @@ export function bookApp(ctx) {
     v.draw('<div class="bk-reading" data-bk-host></div>');
     v.root.classList.add('book-mode');
     reader = mountBookReader({doc: ctx.doc, root: v.root.querySelector('[data-bk-host]'), book, picture: picUrl, sprite, read: (lines, onLine) => api.bookRead(lines, onLine), sound: api.bookSound ? (kind, name) => api.bookSound(kind, name) : null, stop: () => api.stop?.(), at, two: true, draft: true,
-      onClose: () => shelf(), onFull: api.bookStage ? n => full(n) : null, onMenu: n => sheetMenu(n), onPage: n => { at = n; }, notify: (text, error) => ctx.notify(text, {error}), visible: () => ctx.visible?.('picbook') !== false && !ctx.doc.querySelector('.overlay .sheet'), escape: false});
+      onClose: () => shelf(), onFull: api.bookStage ? n => full(n) : null, onMenu: n => sheetMenu(n), onPage: n => { at = n; }, notify: (text, error) => ctx.notify(text, {error}), visible: () => ctx.visible?.('picbook') !== false && !ctx.doc.querySelector('.overlay .sheet'), escape: false,
+      onRetry: (n, k) => redraw(n, k)});
   }
   async function full(n) {
     try { if (reader?.reading) reader.setReading(false); await api.bookStage(book.id, n); }
@@ -484,7 +509,7 @@ export function bookApp(ctx) {
     const k = await menu(ctx, title, [0, 1].map(k => ({key: String(k), icon: 'image', label: k ? '右边那张' : '左边那张', note: s.pictures[k]?.picture ? (s.pictures[k].prompt || '已有图').slice(0, 40) : '还没有图'})));
     return k == null ? null : Number(k);
   }
-  async function drawWithNote(all = false) { const targetId = book.id, me = {stop: false}; ctx.notify('开始画，画好一张放一张'); const n = await drawMissing(job = me, {all}); if (job === me) job = null; if (book?.id === targetId) await reader?.refresh(book); if (n) ctx.notify(`画好了 ${n} 张`); }
+  async function drawWithNote(all = false) { const targetId = book.id, me = {stop: false}; ctx.notify('开始画，画好一张放一张'); const n = await drawMissing(job = me, {all}); if (job === me) job = null; if (book?.id === targetId) reader?.sync(book); if (n) ctx.notify(`画好了 ${n} 张`); }
   function pickBlob() {
     return new Promise(resolve => import('./draw-images.js').then(m => m.pickPicture(ctx, api, '给这一面选一张图')).then(resolve, () => resolve(null)));
   }
@@ -639,7 +664,7 @@ export function bookApp(ctx) {
           slotOf(n, k, owner).people = d.body.querySelector('[data-bk-people]').checked;
           slotOf(n, k, owner).who = [...d.body.querySelectorAll('[data-bk-who][aria-pressed=true]')].map(x => x.dataset.bkWho).slice(0, BOOK_LIMIT.who);
           await drawShot(n, k, {owner, prompt: d.body.querySelector('[data-bk-prompt]').value.trim()});
-          d.close(); if (book?.id === owner.id) await reader?.refresh(book);
+          d.close();
         } catch (error) { b.disabled = false; b.textContent = '再试一次'; ctx.notify(error.message, {error: true}); }
       });
     });

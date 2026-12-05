@@ -388,6 +388,13 @@ button[aria-pressed=true] small,.primary small{color:inherit;opacity:.85}
 .savebar>button{flex:1}
 .savebar>.primary{flex:1.6}
 .save-state{font-size:12px;font-weight:700;color:var(--ink2);min-width:42px}
+/* 保存配置: the tick has its own place in the button from the start, so the words beside it never move when it is
+   drawn in. It is kept out of sight (not out of the layout) until the save has gone through. */
+.save-mark{display:inline-grid;place-items:center;width:20px;flex:none;opacity:0}
+.save-mark svg{width:20px;height:20px;stroke-width:2.6}
+.save-mark.saved{opacity:1}
+/* Pressed: the button gives a little and comes back past rest, so a save feels like it landed. */
+.savebar .primary:active:not(:disabled){transform:translateY(3px) scale(.975)}
 .segmented{display:flex;gap:4px;padding:4px;margin:0 0 16px;background:var(--card);border-radius:999px;box-shadow:inset 0 0 0 2px var(--line)}
 .segmented button{flex:1;min-width:0;min-height:38px;border-radius:999px;font-size:13px;font-weight:800;color:var(--ink2)}
 .segmented button[aria-pressed=true]{background:var(--e-btn,var(--accent-btn));color:var(--e-on,var(--on-accent));box-shadow:0 3px 0 color-mix(in srgb,var(--e-btn,var(--accent-btn)) 65%,#000)}
@@ -430,7 +437,10 @@ details>div{padding-bottom:10px}
 .tags{display:flex;flex-wrap:wrap;gap:6px;padding:4px 0 8px}
 .tag{background:var(--card2);border-radius:999px;padding:4px 10px;font-size:12px;font-weight:700}
 .code-preview{font:12px/1.7 "JetBrains Mono",ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto;margin:8px 0;padding:12px;background:var(--card);border-radius:14px}
+/* Play the entrance when the view enters an empty state, not on every search redraw. */
 .empty{text-align:center;padding:40px 16px;color:var(--ink2)}
+.empty[data-empty-enter]{animation:rise-in .34s var(--spring-soft) both}
+.empty[data-empty-enter] p{animation:rise-in .34s var(--spring-soft) .07s both}
 .empty svg{width:46px;height:46px;margin:0 auto 16px;color:var(--accent)}
 .empty h2{font-size:18px;font-weight:900;color:var(--ink);margin-bottom:8px}
 .empty p{font-size:13px;line-height:1.7}
@@ -629,6 +639,16 @@ details>div{padding-bottom:10px}
 .setting-row>.key-state{text-align:right;justify-content:flex-end}
 .key-list{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin:2px 0 12px}
 .key-row{display:flex;align-items:center;gap:8px;min-width:0;min-height:40px;padding:6px 4px 6px 8px;border-radius:12px;background:var(--card2);font-size:13px}
+/* The key row on its way to the top (点「用这个」) travels above the rows it passes, not under them. */
+.key-row{position:relative}
+.key-row.lifting{z-index:2}
+/* Its lift is a layer of its own: the shadow keeps one shape and only its opacity comes and goes. */
+.key-lift{position:absolute;inset:0;border-radius:inherit;pointer-events:none;opacity:0;box-shadow:inset 0 0 0 1.5px var(--e,var(--accent)),0 10px 22px -10px rgba(0,0,0,.45)}
+/* Picked with the keyboard: the focus stays on that row, so it shows where it is. */
+.key-row:focus-visible{outline:2px solid var(--e,var(--accent));outline-offset:2px}
+/* 「正在用」 lands with the row it is on: it comes in as the row settles instead of popping. */
+.key-row.lifting .plate{animation:key-plate-in .32s cubic-bezier(.23,1,.32,1) both}
+@keyframes key-plate-in{from{opacity:0}to{opacity:1}}
 .key-no{flex:0 0 22px;height:22px;border-radius:50%;display:grid;place-items:center;background:var(--e-soft,var(--accent-soft));color:var(--e-ink,var(--accent-ink));font-size:12px;font-weight:800}
 .key-row .text-button{flex-shrink:0;padding-inline:8px}
 .key-row .mono{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -872,6 +892,8 @@ details>div{padding-bottom:10px}
 /* Tap-to-zoom wrappers around pictures */
 .photo-zoom,.canvas-zoom{display:block;width:100%;height:100%;padding:0;cursor:zoom-in;border-radius:inherit}
 .canvas-zoom img{width:100%;height:100%;object-fit:contain;display:block}
+.canvas-zoom .canvas-under{position:absolute;inset:0;pointer-events:none}
+.canvas-zoom .canvas-final{position:relative}
 .photo-zoom{height:auto}
 
 /* ---------- Chat ---------- */
@@ -1105,7 +1127,8 @@ details>div{padding-bottom:10px}
 .cc-toggle .bubble{transition:transform .38s cubic-bezier(.3,1.7,.45,1),background .2s,color .2s}
 .cc-toggle:active .bubble{transform:scale(.88);transition-duration:.08s}
 .segmented button{transition:transform .35s cubic-bezier(.3,1.7,.45,1)}
-.segmented button:active{transform:scale(.95)}
+/* Pressed in quickly, released on the spring — the same hand as the rows and tiles above. */
+.segmented button:active{transform:scale(.95);transition-duration:.08s}
 .switch:active:after{width:30px}
 .switch:checked:active:after{transform:translateX(14px)}
 /* Ripple (ui/motion.js) */
@@ -2592,13 +2615,14 @@ button.aui-card:active{transform:scale(.98)}
 .music-now-text small{color:var(--ink2);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .music-progress{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:8px;font-size:11px;color:var(--ink2);font-variant-numeric:tabular-nums}
 .music-controls{display:flex;justify-content:center;align-items:center;gap:12px}
-.music-main{width:54px;height:54px;border:0;border-radius:50%;background:var(--accent-btn);color:var(--on-accent);display:grid;place-items:center;box-shadow:0 4px 0 color-mix(in srgb,var(--accent-btn) 65%,#000)}
-@supports not (color:color-mix(in srgb,#000,#fff)){.music-main{width:54px;height:54px;border:0;border-radius:50%;background:var(--accent-btn);color:var(--on-accent);display:grid;place-items:center;box-shadow:0 4px 0 var(--accent-btn)}}
+.music-main{width:54px;height:54px;border:0;border-radius:50%;background:var(--accent-btn);color:var(--on-accent);display:grid;place-items:center;box-shadow:0 4px 0 color-mix(in srgb,var(--accent-btn) 65%,#000);transition:transform .34s var(--spring),box-shadow .12s}
+@supports not (color:color-mix(in srgb,#000,#fff)){.music-main{width:54px;height:54px;border:0;border-radius:50%;background:var(--accent-btn);color:var(--on-accent);display:grid;place-items:center;box-shadow:0 4px 0 var(--accent-btn);transition:transform .34s var(--spring),box-shadow .12s}}
 .music-main svg{width:24px;height:24px}
-.music-main:active{transform:translateY(2px);box-shadow:0 2px 0 color-mix(in srgb,var(--accent-btn) 65%,#000)}
-@supports not (color:color-mix(in srgb,#000,#fff)){.music-main:active{transform:translateY(2px);box-shadow:0 2px 0 var(--accent-btn)}}
+/* Pressed: the round button draws in a little under the finger (it is held, not thrown), and springs back on release. */
+.music-main:active{transform:translateY(2px) scale(.94);box-shadow:0 2px 0 color-mix(in srgb,var(--accent-btn) 65%,#000);transition-duration:.09s}
+@supports not (color:color-mix(in srgb,#000,#fff)){.music-main:active{transform:translateY(2px) scale(.94);box-shadow:0 2px 0 var(--accent-btn);transition-duration:.09s}}
 .music-lyric-line{border:0;background:transparent;color:var(--accent-ink);font:inherit;font-weight:700;font-size:14px;text-align:center;padding:4px;cursor:pointer;min-height:1.5em}
-.music-lyrics{max-height:180px;overflow-y:auto;text-align:center;scroll-behavior:smooth;-webkit-mask-image:linear-gradient(transparent,#000 20%,#000 80%,transparent);mask-image:linear-gradient(transparent,#000 20%,#000 80%,transparent)}
+.music-lyrics{max-height:180px;overflow-y:auto;text-align:center;-webkit-mask-image:linear-gradient(transparent,#000 20%,#000 80%,transparent);mask-image:linear-gradient(transparent,#000 20%,#000 80%,transparent)}
 .music-lyrics p{margin:6px 0;font-size:13px;color:var(--ink2);transition:color .3s,transform .3s}
 .music-lyrics p.now{color:var(--ink);font-weight:800;transform:scale(1.06)}
 .music-message{margin:0;text-align:center}
@@ -2667,11 +2691,21 @@ button.aui-card:active{transform:scale(.98)}
 .music-lyrics .music-lyric{display:block;width:100%;margin:2px 0;padding:4px 6px;border:0;border-radius:10px;background:transparent;color:var(--ink2);font:inherit;font-size:13px;line-height:1.5;text-align:center;cursor:pointer;transition:color .3s,transform .3s,background-color .2s}
 .music-lyrics .music-lyric:hover{background:color-mix(in srgb,var(--accent) 10%,transparent)}
 @supports not (color:color-mix(in srgb,#000,#fff)){.music-lyrics .music-lyric:hover{background:var(--accent-soft)}}
-.music-lyrics .music-lyric.now{color:var(--ink);font-weight:800;transform:scale(1.06)}
+/* The line being sung is marked by colour and a little size, not by weight: a bolder weight makes the words wider, so
+   every line change laid the lyrics out again and the list shook while it scrolled. */
+.music-lyrics .music-lyric.now{color:var(--ink);transform:scale(1.06)}
 .music-no-lyric{color:var(--ink2);font-size:13px;line-height:1.6}
 .music-no-lyric small{font-size:11.5px}
 @media (prefers-reduced-motion:reduce){.music-now .music-cover::before,.music-tile-disc::before{animation:none}}
 .music-lyrics{overflow-x:hidden}
+/* 歌词跟随: scrolled away by hand, following stops and only an arrow shows which way the line being sung is. */
+.music-lyrics-wrap{position:relative}
+.music-lyric-back{position:absolute;left:50%;z-index:3;display:grid;place-items:center;width:32px;height:32px;margin:0;padding:0;border:0;border-radius:50%;background:var(--card);color:var(--accent-ink);box-shadow:0 2px 10px rgba(0,0,0,.18);cursor:pointer;transform:translateX(-50%)}
+.music-lyric-back[data-dir=up]{top:4px}
+.music-lyric-back[data-dir=down],.music-lyric-back:not([data-dir]){bottom:4px}
+.music-lyric-back[hidden]{display:none}
+.music-lyric-back::after{content:'';position:absolute;inset:-8px}
+.music-lyric-back svg{width:18px;height:18px;stroke-width:2.6}
 .music-selfhost{display:flex;gap:8px;align-items:center}.music-selfhost input{flex:1;min-width:0}.music-selfhost button{flex:none;white-space:nowrap}
 .music-selfhost textarea.custom-box{flex:1;min-width:0;resize:none;field-sizing:content;min-height:0;max-height:8.5em;overflow-y:auto}
 .custom-steps{margin:4px 0 0;padding:0 8px 0 2.2em;font-size:12px;line-height:1.6;color:var(--ink2)}

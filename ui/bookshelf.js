@@ -11,7 +11,7 @@ import {icon} from './icons.js';
 import {openBook, bookImports, bookFileAccept, readerDefaults, annotationDue, naturalCompare, seriesOf, effectOf,
   normalizeStats, addReadingTime, todaySeconds, weekSeconds, readingLeft, span,
   normalizeHighlights, toggleHighlight, normalizeAnnotations} from '../core/bookshelf.js';
-import {readingSend, readingSources, readingContext} from '../core/reading-chat.js';
+import {readingSend, readingSources, readingContext, readingThreadsKey} from '../core/reading-chat.js';
 import {swipeRow, mountSwipeList} from './swipe-list.js';
 import {openReadingThreads} from './reading-threads.js';
 import {openAlbum} from './album-viewer.js';
@@ -731,7 +731,7 @@ export function bookshelfApp(ctx) {
     if (!book?.companion) { await pickCompanion(book); if (!book?.companion) return; }
     const target=book, source=reader, companion=target.companion;
     const contact=api.chatContacts().find(c=>c.name===companion);
-    const key='readingThreads:'+JSON.stringify([contact?.id || '',companion]);
+    const key=readingThreadsKey(companion, contact?.id);
     await openReadingThreads(ctx,{book:target,key,companion,quote,visible,openSettings:()=>bookOptions(target.id,'together',{over:true}), async respond(messages,view,memoryText){
       const blob=target.type==='comic' ? await source.image((await source.chapter(view.chapter)).images[0]) : null;
       if(target.type==='comic' && !blob) throw Error('未读到这页漫画，可以重试');

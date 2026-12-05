@@ -184,3 +184,66 @@ export function nudge(win, el, frames, {duration = 420, easing = 'bounce', fill 
   if (!moving(win) || !el) return null;
   try { return el.animate(frames, {duration, easing: curve(win, easing), fill}); } catch { return null; }
 }
+const pathShapes = new WeakMap();
+function drawPoints(el, points) {
+  el.setAttribute('d', 'M' + points.map(([x, y]) => x.toFixed(2) + ' ' + y.toFixed(2)).join('L') + 'Z');
+}
+/**
+ * A shape turning into another in place, by moving its own points: `el` (a <path>) goes from the points it has now
+ * to `to`, along a spring. Tapping again while it is still turning carries on from the shape and the speed it has by
+ * then, so a play button pressed twice quickly turns round from where it is instead of jumping back to the start.
+ * points: [[x, y], …] in the path's own units; `to` needs the same count, in the same order.
+ * Returns {finished, cancel()} or null when nothing moves (then the caller draws `to` itself).
+ */
+export function morph(win, el, to, {response = .3, damping = .86, duration = 380} = {}) {
+  if (!el) return null;
+  const previous = pathShapes.get(el);
+  previous?.cancel?.();
+  const preference = win.matchMedia?.('(prefers-reduced-motion: reduce)');
+  const from = previous?.points;
+  if (preference?.matches || typeof win.requestAnimationFrame !== 'function' || !to?.length || from?.length !== to.length) return null;
+  if (from.every(([x, y], i) => x === to[i][0] && y === to[i][1])) return null;
+  const rates = to.map((p, i) => {
+    const span = [p[0] - from[i][0], p[1] - from[i][1]], d = span[0] * span[0] + span[1] * span[1];
+    const speed = previous.speed?.[i];
+    return d > .0001 && speed ? (speed[0] * span[0] + speed[1] * span[1]) / d : 0;
+  });
+  const started = win.performance.now();
+  let frame, lastAt = started, resolve;
+  const finished = new Promise(done => { resolve = done; });
+  const state = {points: from, speed: previous.speed, cancel: () => finish(false)};
+  pathShapes.set(el, state);
+  const at = t => from.map((p, i) => {
+    const o = spring(t, {response, damping, velocity: rates[i]});
+    return [p[0] + (to[i][0] - p[0]) * o, p[1] + (to[i][1] - p[1]) * o];
+  });
+  function finish(completed) {
+    if (!state.cancel) return;
+    state.cancel = null;
+    win.cancelAnimationFrame(frame);
+    if (completed) { state.points = to; state.speed = null; drawPoints(el, to); }
+    resolve(completed);
+  }
+  function step(now) {
+    if (!state.cancel) return;
+    if (el.isConnected === false) { finish(false); return; }
+    if (now - started >= duration || preference?.matches) { finish(true); return; }
+    const dt = (now - lastAt) / 1000;
+    if (dt > 0) {
+      const points = at((now - started) / 1000);
+      state.speed = points.map(([x, y], i) => [(x - state.points[i][0]) / dt, (y - state.points[i][1]) / dt]);
+      state.points = points;
+      lastAt = now;
+      drawPoints(el, points);
+    }
+    frame = win.requestAnimationFrame(step);
+  }
+  frame = win.requestAnimationFrame(step);
+  return {finished, cancel: state.cancel};
+}
+/** A path's points as morph() wants them; also the place a morph starts from when nothing has moved yet. */
+export function morphPoints(el, points) {
+  pathShapes.get(el)?.cancel?.();
+  pathShapes.set(el, {points, speed: null});
+  drawPoints(el, points);
+}

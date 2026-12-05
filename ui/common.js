@@ -136,7 +136,9 @@ export function createView(ctx, name) {
       // The box being typed in stays the one with the cursor (a field saved when left redraws the page).
       const focus = active?.dataset.field ? `[data-field="${active.dataset.field}"]` : active?.dataset.param ? `[data-param="${active.dataset.param}"]` : '';
       const before = motionOn() ? measure() : null, title = before ? titleOf(root) : '';
+      const wasEmpty = samePage && root.querySelector('.empty');
       root.innerHTML = html;
+      if (!wasEmpty) for (const empty of root.querySelectorAll('.empty')) empty.setAttribute('data-empty-enter', '');
       restore?.(root);
       if (before) settleMotion(before, title);
       if (saved) {

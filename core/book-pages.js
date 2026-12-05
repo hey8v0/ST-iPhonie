@@ -109,8 +109,8 @@ const FRAMES = ['plain', 'round', 'arch'];
  */
 export function viewMarkup(book, view, {url = () => '', sprite = () => '', draft = false} = {}) {
   const sheet = sheetOf(book, view.sheet), t = themeOf(book.theme), part = view.part || 'all';
-  const blank = s => `<div class="bk-blank">${SKETCH}${draft && (s?.prompt || s?.wanted) ? '<small>这张图还没画</small>' : ''}</div>`;
-  const img = (s, cls = '') => { const u = s?.picture ? url(s.picture) : ''; return u ? `<img class="bk-img${cls ? ' ' + cls : ''}" src="${esc(u)}" alt="" draggable="false">` : blank(s); };
+  const blank = (s, k = 0) => `<div class="bk-blank" data-bk-slot="${k}">${SKETCH}${draft && (s?.prompt || s?.wanted) ? '<small>这张图还没画</small>' : ''}</div>`;
+  const img = (s, cls = '', k = 0) => { const u = s?.picture ? url(s.picture) : ''; return u ? `<img class="bk-img${cls ? ' ' + cls : ''}" data-bk-slot="${k}" src="${esc(u)}" alt="" draggable="false">` : blank(s, k); };
   const attrs = (kind, layout, extra = '') => `class="bk" data-kind="${kind}" data-layout="${layout}" data-part="${part}" data-theme="${esc(book.theme)}"${darkPaper(book.theme) ? ' data-dark' : ''}${extra} style="${themeStyle(book.theme)}"`;
 
   if (sheet.kind === 'cover') {
@@ -122,7 +122,7 @@ export function viewMarkup(book, view, {url = () => '', sprite = () => '', draft
   }
   if (sheet.kind === 'end') {
     const pic = book.cover.picture && url(book.cover.picture);
-    return `<article ${attrs('end', 'end')}><div class="bk-end">${pic ? `<div class="bk-end-pic"><img class="bk-img" src="${esc(pic)}" alt="" draggable="false"></div>` : ''}
+    return `<article ${attrs('end', 'end')}><div class="bk-end">${pic ? `<div class="bk-end-pic"><img class="bk-img" data-bk-slot="0" src="${esc(pic)}" alt="" draggable="false"></div>` : ''}
       <strong class="bk-fin">${book.theme === 'scifi' || book.theme === 'mystery' ? 'THE END' : '完'}</strong>${book.ending ? `<p class="bk-ending">${esc(book.ending)}</p>` : ''}</div>${book.theme === 'ancient' ? '<i class="bk-seal">终</i>' : ''}</article>`;
   }
 
@@ -153,11 +153,11 @@ export function viewMarkup(book, view, {url = () => '', sprite = () => '', draft
       }
       case 'pair': {
         const k = side === 'left' ? 0 : 1;
-        return `<figure class="bk-snap">${img(s.pictures[k])}</figure>${block(ks).replace('class="bk-words', 'class="bk-words bk-under')}`;
+        return `<figure class="bk-snap">${img(s.pictures[k], '', k)}</figure>${block(ks).replace('class="bk-words', 'class="bk-words bk-under')}`;
       }
       case 'cast': {
         const head = side === 'left' ? `<h3 class="bk-head bk-people-head">${esc(s.heading || '这本书里的人')}</h3>` : '';
-        return `${head}<div class="bk-people" data-n="${ks.length}">${ks.map(k => { const c = s.cast[k]; return `<figure class="bk-person"><div class="bk-face">${img(c)}</div><figcaption><b>${esc(c.name)}</b>${c.line ? `<span data-k="${k}">${esc(c.line)}</span>` : `<span data-k="${k}" hidden></span>`}</figcaption></figure>`; }).join('')}</div>`;
+        return `${head}<div class="bk-people" data-n="${ks.length}">${ks.map(k => { const c = s.cast[k]; return `<figure class="bk-person"><div class="bk-face">${img(c, '', k)}</div><figcaption><b>${esc(c.name)}</b>${c.line ? `<span data-k="${k}">${esc(c.line)}</span>` : `<span data-k="${k}" hidden></span>`}</figcaption></figure>`; }).join('')}</div>`;
       }
       default: return block(ks);
     }
