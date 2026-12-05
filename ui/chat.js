@@ -99,6 +99,27 @@ export function chatApp(ctx) {
   let mode = 'list', tab = 'msgs', search = '', searching = false, profileOf = '', threadId = null, thread = null, selecting = null, pickFor = 'bring', contactDraft = null, epoch = 0, stick = false;
   let unreadTotal = 0, freshMoments = 0;
   let panel = null, quote = null;
+  const distanceFromEnd = list => list.scrollHeight - list.scrollTop - list.clientHeight;
+  let sizedList = null, listHeight = 0;
+  const listResize = typeof ctx.win.ResizeObserver === 'function' ? new ctx.win.ResizeObserver(([{target}]) => {
+    if (target !== sizedList || !target.isConnected) return;
+    const height = target.clientHeight;
+    if (!height || height === listHeight) return;
+    // Compare with the previous viewport height. After the keyboard shrinks it, the same
+    // scroll position already appears to be far from the end.
+    if (listHeight) {
+      const end = target.scrollHeight;
+      if (end - target.scrollTop - listHeight <= 2) target.scrollTop = end;
+    }
+    listHeight = height;
+  }) : null;
+  function watchMessageList(list) {
+    if (!listResize || list === sizedList) return;
+    listResize.disconnect();
+    sizedList = list;
+    listHeight = list?.clientHeight ?? 0;
+    if (list) listResize.observe(list);
+  }
   const drafts = new Map(), live = typeof api.chatReply === 'function';
   // 草稿: what was typed and not sent stays with its chat in this browser, over a reload or the phone closed and opened.
   const scope = api.getState().scope || 'local', draftKey = id => `st-iphonie-chat-draft:${scope}:${id}`;
@@ -665,7 +686,7 @@ export function chatApp(ctx) {
     // 旁观群 (0.9.35): the user is not in it. A private chat shows how the other one is now (状态, 0.9.35).
     const sub = group ? (thread.watch ? `${thread.members.length} 人 · 你不在群里` : `${thread.members.length} 人 · ${voiced} 人能发语音`) : '';
     const dmStatus = group ? null : contactStatus(api.getState().chat.statusOf?.[ownKey(thread.members[0])], {lastAt: thread.messages.findLast(m => m.from === thread.members[0])?.at || 0});
-    const bring = pendingBring(), scroller = v.root.querySelector('.msgs'), atBottom = !scroller || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
+    const bring = pendingBring(), scroller = v.root.querySelector('.msgs'), atBottom = !scroller || distanceFromEnd(scroller) < 80;
     const focused = ctx.doc.activeElement?.dataset?.field === 'draft' && v.root.contains(ctx.doc.activeElement);
     track(thread.messages);
     const list = thread.messages.filter(m => !pace.hidden.has(m.id)), waiting = pace.queue[0];
@@ -730,6 +751,7 @@ export function chatApp(ctx) {
         : !group && thread.blocked ? '' : thread.watch ? watchBarHTML() : composerHTML()}
     </div>`, rowsWanted);
     const msgs = v.root.querySelector('.msgs');
+    watchMessageList(msgs);
     if (scene) syncMotion(v.root, ctx.win);
     // The 表情 panel drawn with the page: its categories and the sections not drawn yet (0.9.47).
     const composer = v.root.querySelector('.composer-wrap');
@@ -869,7 +891,7 @@ export function chatApp(ctx) {
   function syncPanel() {
     const wrap = v.root.querySelector('.composer-wrap');
     if (!wrap) return;
-    const msgs = v.root.querySelector('.msgs'), atBottom = msgs && msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 80;
+    const msgs = v.root.querySelector('.msgs'), atBottom = msgs && distanceFromEnd(msgs) < 80;
     const old = wrap.querySelector('.chat-panel');
     old?.remove();
     if (panel) {
@@ -1074,13 +1096,13 @@ export function chatApp(ctx) {
     syncSpace();
     conversationSwipe?.dispose();conversationSwipe=null;
     const ticket = ++epoch;
-    if (api.phoneSpace?.().pending) { v.root.classList.remove('chat-mode', 'qq-mode'); return v.draw(empty('正在等待酒馆聊天', '聊天标识尚未就绪，暂不显示其他聊天的内容。加载完成后会自动跟随；若仍未恢复，请重新打开这段酒馆聊天。', 'chat')); }
+    if (api.phoneSpace?.().pending) { watchMessageList(null); v.root.classList.remove('chat-mode', 'qq-mode'); return v.draw(empty('正在等待酒馆聊天', '聊天标识尚未就绪，暂不显示其他聊天的内容。加载完成后会自动跟随；若仍未恢复，请重新打开这段酒馆聊天。', 'chat')); }
     if (shownMode === 'list' && mode !== 'list') left = {tab, top: v.root.scrollTop};
     const back = shownMode !== 'list' && mode === 'list' && left?.tab === tab ? left.top : null;
     shownMode = mode;
     v.root.classList.toggle('chat-mode', mode === 'thread');
     v.root.classList.toggle('qq-mode', mode === 'list');
-    if (mode !== 'thread') { petsLayer.detach();  }
+    if (mode !== 'thread') { watchMessageList(null); petsLayer.detach(); }
     if (mode === 'thread') return renderThread(ticket, again);
     if (mode === 'profile') return renderProfile(ticket);
     if (mode === 'me') return renderMe();
@@ -3063,7 +3085,7 @@ export function chatApp(ctx) {
     mode = 'list'; tab = 'msgs'; threadId = thread = null; selecting = quote = panel = contactDraft = null;
     search = ''; searching = false; hits = jump = null; knownThreads = []; unreadTotal = freshMoments = 0;
     drawn.thread = null; older = unreadMark = null; unseen = 0; left = null; rowCache.clear(); searchStatuses.clear(); petsLayer.detach(); moments.dispose(); moments.only('');
-    v.root.classList.remove('chat-mode'); v.draw('');
+    watchMessageList(null); v.root.classList.remove('chat-mode'); v.draw('');
     for (const d of [...dialogs]) d.close();
     return true;
   }
@@ -3095,7 +3117,7 @@ export function chatApp(ctx) {
   /** 动态, from the tavern page's 动态小窗. */
   v.showMoments = () => { mode = 'list'; tab = 'moments'; threadId = null; search = ''; moments.only(''); v.root.scrollTop = 0; render(); };
   const dispose = v.dispose;
-  v.dispose = () => { recordingSheet?.close(); stopRecordingPlayback(); conversationSwipe?.dispose(); stopSpace?.(); ctx.win.clearTimeout(hitTimer); ctx.win.clearTimeout(autoTimer); ctx.win.clearTimeout(pace.timer); moments.dispose(); photoURLs.dispose(); bubbleURLs.dispose(); dispose(); };
+  v.dispose = () => { watchMessageList(null); recordingSheet?.close(); stopRecordingPlayback(); conversationSwipe?.dispose(); stopSpace?.(); ctx.win.clearTimeout(hitTimer); ctx.win.clearTimeout(autoTimer); ctx.win.clearTimeout(pace.timer); moments.dispose(); photoURLs.dispose(); bubbleURLs.dispose(); dispose(); };
   render();
   return v;
 }

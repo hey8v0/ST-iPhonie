@@ -216,6 +216,21 @@ button[aria-pressed=true] small,.primary small{color:inherit;opacity:.85}
 .nav-button{width:44px;height:44px;display:grid;place-items:center;border-radius:50%;color:var(--accent-ink)}
 .nav-button svg{width:24px;height:24px}
 .app-content{flex:1;min-height:0;position:relative}
+/* A docked tablet keyboard can leave only a few hundred pixels above it. Keep the navigation
+   and input targets full size, and use the space reserved for decorative chrome for the app. */
+@media (max-height:440px){
+  :root[data-floating] .screen[data-view=app] :is(.statusbar,.island:not([data-active]),.home-indicator){display:none}
+  :root[data-floating] .screen[data-view=app] .island[data-active]{top:5px}
+  :root[data-floating] .app-nav{height:44px;padding-top:0}
+  :root[data-floating] .chat-thread .th-head{padding-block:2px 4px}
+  :root[data-floating] .chat-thread .msgs{padding-block:6px 8px}
+  :root[data-floating] .chat-thread .composer{padding-block:6px 8px}
+}
+@media (max-height:340px){
+  /* Keep the back and home buttons in the chat. The host's drag bar returns with the taller window. */
+  :root[data-floating] .stage:has(.screen[data-view=app] .view.chat-mode:not([hidden])){padding-bottom:4px}
+  :root[data-floating] .stage:has(.screen[data-view=app] .view.chat-mode:not([hidden])) > .stage-bar{display:none}
+}
 .view{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:0 16px 40px;scrollbar-width:none}
 .view::-webkit-scrollbar{display:none}
 /* Assistant keeps its composer in reach; generated HTML stays inside its own frame. */

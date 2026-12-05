@@ -141,8 +141,9 @@ export class FloatingPlayer {
       el.addEventListener('click', e => { e.stopPropagation(); this.activate(); }, opts);
     }
     this.root.addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); this.setMode('docked'); this.orb.focus({preventScroll: true}); } }, opts);
-    window.addEventListener('resize', () => this.place(), opts);
-    window.visualViewport?.addEventListener('resize', () => this.place(), opts);
+    const resize = () => this.queuePlacement();
+    window.addEventListener('resize', resize, opts);
+    window.visualViewport?.addEventListener('resize', resize, opts);
     document.addEventListener('visibilitychange', () => this.animate(), opts);
     this.place();
     this.applyTheme();
@@ -161,12 +162,21 @@ export class FloatingPlayer {
     const theme = this.theme();
     this.box.dataset.theme = theme === 'dark' || theme === 'system' && this.colorScheme.matches ? 'dark' : 'light';
   }
-  place() {
+  queuePlacement() {
+    this.viewportDirty = true;
+    if (this.covered || this.placeFrame) return;
+    this.placeFrame = requestAnimationFrame(() => {
+      this.placeFrame = 0;
+      if (!this.covered && this.viewportDirty) this.place();
+    });
+  }
+  place(reason) {
+    this.viewportDirty = false;
     this.measure();
     const form = phoneScreen() ? 'bar' : 'ball';
     if (form !== this.box.dataset.form) this.setForm(form);
     this.box.dataset.side = this.side;
-    if (this.barForm) { this.aim(this.drag?.moved ? 'follow' : 'glide'); return; }
+    if (this.barForm) { this.aim(reason || (this.drag?.moved ? 'follow' : 'glide')); return; }
     const height = window.visualViewport?.height || innerHeight;
     const top = 24 + this.y * Math.max(0, height - 136);
     this.root.style.top = Math.round(top) + 'px';
@@ -630,7 +640,11 @@ export class FloatingPlayer {
   /** The phone covers the screen (on a phone it opens full screen), or no longer does. */
   cover(on) {
     this.covered = !!on;
-    if (!on && this.backLater) { this.backLater = false; if (this.barForm) this.aim('back', ['x', 'h']); }
+    if (on) return;
+    const comingBack = this.backLater;
+    this.backLater = false;
+    if (this.viewportDirty) this.place(comingBack ? 'back' : undefined);
+    else if (comingBack && this.barForm) this.aim('back', ['x', 'h']);
   }
   // A bar left alone fades a little; anything that happens brings it back.
   restSoon() {
@@ -772,6 +786,7 @@ export class FloatingPlayer {
     this.worker?.terminate();
     for (const timer of [this.timer, this.restTimer, this.hintTimer, this.launchTimer]) clearTimeout(timer);
     cancelAnimationFrame(this.raf);
+    if (this.placeFrame) cancelAnimationFrame(this.placeFrame);
     this.root.remove();
   }
 }

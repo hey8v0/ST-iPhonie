@@ -103,11 +103,16 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   let wallURL = '';
   const stopDiagnostics = installDiagnostics(win, (...args) => api.reportDiagnostic?.(...args));
   signal.addEventListener('abort', stopDiagnostics, {once: true});
-  win.addEventListener('scroll', () => {
+  const typing = el => el?.isContentEditable || el?.tagName === 'TEXTAREA' || (el?.tagName === 'INPUT' && /^(text|search|url|email|password|tel|number)$/.test(el.type));
+  function resetRootScroll() {
+    const focused = doc.activeElement;
+    if (signal.aborted || typing(focused) && !focused.readOnly) return;
     if (win.scrollX || win.scrollY) win.scrollTo?.(0, 0);
     if (doc.documentElement.scrollTop) doc.documentElement.scrollTop = 0;
     if (doc.documentElement.scrollLeft) doc.documentElement.scrollLeft = 0;
-  }, {signal});
+  }
+  win.addEventListener('scroll', resetRootScroll, {signal, passive: true});
+  doc.addEventListener('focusout', e => { if (typing(e.target)) win.requestAnimationFrame(resetRootScroll); }, {signal});
   let today = null;
   const media = win.matchMedia('(prefers-color-scheme: dark)'), motion = win.matchMedia('(prefers-reduced-motion: reduce)');
   let panelVisible = true, active = null, locked = false, sheet = null, disposed = false, wanted = null;
@@ -411,6 +416,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   function floatingBar() {
     let float = false;
     try { float = !!api.panelFloating?.(); } catch { /* outside the tavern */ }
+    if (stageBar.hasAttribute('data-draggable') === float && doc.documentElement.hasAttribute('data-floating') === float) return;
     stageBar.toggleAttribute('data-draggable', float);
     doc.documentElement.toggleAttribute('data-floating', float);
     sizeButton.toggleAttribute('hidden', !float);
@@ -1136,7 +1142,6 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   mount.addEventListener('touchend', e => { const t = e.changedTouches[0]; if (t) gestureEnd(t.clientX, t.clientY); }, {signal});
   mount.addEventListener('touchcancel', () => gestureEnd(0, 0, true), {signal});
   // Words typed into a box are not getting around by keys (a phone's own keyboard sends keys too): animations stay.
-  const typing = el => el?.isContentEditable || el?.tagName === 'TEXTAREA' || (el?.tagName === 'INPUT' && /^(text|search|url|email|tel|password|number)$/.test(el.type));
   doc.addEventListener('keydown', e => {
     if (!typing(e.target) || e.key === 'Tab' || e.key === 'Escape') doc.documentElement.dataset.keyboard = 'true';
     if (e.key === 'Escape') {
