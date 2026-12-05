@@ -1,6 +1,6 @@
 import {popAt} from './msg-pop.js';
 import {readingMemory} from './reading-memory.js';
-import {esc, avatar, copyText, btn, menu, toggle} from './common.js';
+import {esc, avatar, copyText, btn, field, input, menu, toggle} from './common.js';
 import {mountSwipeList, swipeRow} from './swipe-list.js';
 import {pickReplacement} from './replacement-album.js';
 import {objectURLs} from './object-urls.js';
@@ -8,6 +8,8 @@ import {icon} from './icons.js';
 
 const writing = new Set();
 const room = () => ({id:crypto.randomUUID(), messages:[]});
+const roomName = (r, fallback) => r.label || r.messages[0]?.text || fallback;
+const nearEnd = log => log.scrollHeight - log.scrollTop - log.clientHeight <= 24;
 
 export async function openReadingThreads(ctx,{book,key,companion,quote,visible,respond,openSettings}) {
   const lock=JSON.stringify([book.id,key]);
@@ -28,19 +30,44 @@ export async function openReadingThreads(ctx,{book,key,companion,quote,visible,r
   const d=ctx.dialog('一起看','',{over:true});
   d.overlay.classList.add('reading-chat-overlay');
   const photos=objectURLs(ctx.win);
-  d.onClose(()=>photos.dispose());
-  let draft=quote?'「'+quote+'」\n':'';
+  // Drafts and positions are UI state for this browser session, keyed by the book, person and window.
+  const viewKey = 'st-iphonie-co-reading-view:' + lock;
+  let positions = new Map();
+  try { positions = new Map(JSON.parse(ctx.win.sessionStorage.getItem(viewKey) || '[]')); } catch { /* storage can be unavailable */ }
+  let shownId = '', draft = positions.get(active.id)?.draft || '';
+  if (quote) draft = ('「'+quote+'」\n'+draft).slice(0, 3000);
+  function remember(id, values) {
+    if (id) positions.set(id, {...positions.get(id), ...values});
+  }
+  function saveView() {
+    remember(active.id, {draft});
+    const log = d.body.querySelector('.reading-chat');
+    if (shownId && log?.clientHeight > 0) remember(shownId, {top: nearEnd(log) ? null : log.scrollTop});
+    const ids = new Set(state.rooms.map(r => r.id));
+    for (const id of positions.keys()) if (!ids.has(id)) positions.delete(id);
+    try { ctx.win.sessionStorage.setItem(viewKey, JSON.stringify([...positions])); } catch { /* storage can be unavailable */ }
+  }
+  function choose(next) {
+    if (!next || next.id === active.id) return;
+    remember(active.id, {draft});
+    active = next;
+    draft = positions.get(next.id)?.draft || '';
+  }
+  d.onClose(()=>{saveView();photos.dispose();});
   function paint(){
     if(!d.live)return;
     const locked=writing.has(lock);
     const last=active.messages.at(-1);
     d.body.classList.add('bs-chat-room');
-    const name=active.messages[0]?.text || '新会话';
+    const name=roomName(active, '新会话');
     const glyph=(key,label,image)=>btn(key,icon(image),'round-button','aria-label="'+label+'" title="'+label+'"');
     if (!d.body.querySelector('form')) d.body.innerHTML='<header class="bs-chat-head">'+avatar(companion,'none',38)+'<div class="bs-chat-name"><strong>'+esc(companion)+'</strong><small>'+esc(name)+'</small></div>'+glyph('options','更多','more')+'</header>'
       +'<div class="reading-chat" role="log"></div><form class="composer" data-reading-compose>'+btn('attach',icon('add'),'round-button plus','aria-label="添加图片附件"')+'<input class="field-in" aria-label="共读消息" placeholder="聊聊这一页…" maxlength="3000" enterkeyhint="send" autocomplete="off"><button class="round-button send" type="submit"></button></form>';
     d.body.querySelector('.bs-chat-name small').textContent=name;
     const log=d.body.querySelector('.reading-chat');
+    const switching = shownId !== active.id;
+    const atEnd = nearEnd(log);
+    if (switching) remember(shownId, {top: atEnd ? null : log.scrollTop});
     const keys=active.messages.map(m=>JSON.stringify([m.id,m.from,m.photoId,m.text]));
     let same=0;
     while(same<keys.length && log.children[same]?.dataset.rowKey===keys[same]) same++;
@@ -56,17 +83,20 @@ export async function openReadingThreads(ctx,{book,key,companion,quote,visible,r
       const id=img.dataset.chatPhoto;
       photos.load(id,async()=>(await ctx.api.getPhoto(id))?.blob).then(url=>{if(url && img.isConnected)img.src=url;}).catch(()=>{});
     }
-    input.value=draft;
+    if (input.value !== draft) input.value=draft;
     function label(){const writingText=!!draft.trim(), label=locked?'处理中':writingText?'发送':'让 TA 回复';
       submit.innerHTML=icon(writingText?'send':'bubble');submit.setAttribute('aria-label',label);submit.title=label;
       submit.classList.toggle('ask',!writingText);submit.disabled=locked || (!writingText && last?.from!=='me');}
     input.oninput=()=>{draft=input.value;label();};label();
+    log.onscroll=()=>{if (shownId && log.clientHeight > 0) remember(shownId, {top: nearEnd(log) ? null : log.scrollTop});};
     for(const el of d.body.querySelectorAll('button:not([type=submit])'))el.disabled=locked;
     input.readOnly=locked;
-    const list=d.body.querySelector('.reading-chat');list.scrollTop=list.scrollHeight;
+    if (switching) log.scrollTop = positions.get(active.id)?.top ?? log.scrollHeight;
+    else if (atEnd && same < keys.length) log.scrollTop = log.scrollHeight;
+    shownId = active.id;
   }
   async function change(action){
-    if(writing.has(lock))return;
+    if(writing.has(lock))return false;
     writing.add(lock); const before=structuredClone(state), originalDraft=draft;
     const hadFocus=d.body.querySelector('form input')===d.body.ownerDocument.activeElement;
     paint();
@@ -75,8 +105,14 @@ export async function openReadingThreads(ctx,{book,key,companion,quote,visible,r
       state.active=active.id;
       await ctx.api.updateReadingBook(book.id,{settingsPatch:{[key]:state}});
       book.settings={...book.settings,[key]:state};
-    }catch(error){state=before;active=state.rooms.find(r=>r.id===state.active)||state.rooms[0];draft=originalDraft;ctx.notify(error.message||String(error));}
-    finally{writing.delete(lock);paint();if(hadFocus && d.live)d.body.querySelector('form input')?.focus();}
+      return true;
+    }catch(error){state=before;active=state.rooms.find(r=>r.id===state.active)||state.rooms[0];draft=originalDraft;ctx.notify(error.message||String(error));return false;}
+    finally{
+      writing.delete(lock);
+      paint();
+      saveView();
+      if(hadFocus && d.live)d.body.querySelector('form input')?.focus({preventScroll:true});
+    }
   }
   async function generate(reroll){
     let end = active.messages.length;
@@ -102,13 +138,39 @@ export async function openReadingThreads(ctx,{book,key,companion,quote,visible,r
   });});
   function rooms(){
     const rows=state.rooms.map((r,i)=>{
-      const name=r.messages[0]?.text || '共读 '+(i+1);
+      const name=roomName(r, '共读 '+(i+1));
       const content='<div class="list-row">'+icon(r===active?'check':'bubble')+'<span><strong>'+esc(name)+'</strong><small>'+(r===active?'正在用 · ':'')+r.messages.length+' 条消息</small></span></div>';
-      return swipeRow(r.id,content,[{key:'delete',label:'删除',icon:'trash',danger:true}],{label:name});
+      return swipeRow(r.id,content,[{key:'rename',label:'改名',icon:'edit'},{key:'delete',label:'删除',icon:'trash',danger:true}],{label:name});
     });
     const pane=ctx.dialog('共读窗口','<div class="pick-list" data-reading-rooms>'+rows.join('')+'</div>',{over:true,add:'新建共读窗口'});
-    const select=selected=>{pane.close();change(()=>{if(active!==selected)draft='';active=selected;});};
-    pane.overlay.querySelector('[data-sheet-add]').onclick=()=>{pane.close();change(()=>{active=room();state.rooms.push(active);draft='';});};
+    const select=selected=>{pane.close();change(()=>choose(selected));};
+    pane.overlay.querySelector('[data-sheet-add]').onclick=()=>{pane.close();change(()=>{const next=room();state.rooms.push(next);choose(next);});};
+    function rename(id, row) {
+      const current = state.rooms.find(r=>r.id===id);
+      if (!current) return;
+      const title = ctx.dialog('窗口的名字', '<form data-reading-rename>'+field('名字',input('reading-window-label',current.label || '', 'text','maxlength="40" placeholder="比如：第一次读到这里"'))
+        +'<div class="actions"><button type="submit" class="primary">保存</button></div></form>',{over:true});
+      title.body.addEventListener('submit', async event=>{
+        event.preventDefault();
+        const submit = title.body.querySelector('[type=submit]');
+        if (submit.disabled) return;
+        const name = title.body.querySelector('input').value.trim().slice(0,40);
+        submit.disabled = true;
+        const ok = await change(()=>{
+          const target = state.rooms.find(r=>r.id===id);
+          if (name) target.label = name; else delete target.label;
+        });
+        if (!title.live) return;
+        if (!ok) { submit.disabled = false; return; }
+        if (pane.live) {
+          const index = state.rooms.findIndex(r=>r.id===id), label = roomName(state.rooms[index], '共读 '+(index+1));
+          row.querySelector('strong').textContent = label;
+          for (const action of row.querySelectorAll('.sw-act')) action.setAttribute('aria-label', action.textContent.trim()+' '+label);
+          row.querySelector('.sw-more')?.setAttribute('aria-label', '更多操作 '+label);
+        }
+        title.close();
+      });
+    }
     async function remove(ids){
       const title=ids.length===1?'删除这个共读窗口？':'删除选中的 '+ids.length+' 个共读窗口？';
       if(!await ctx.confirm(title,'选中窗口里的消息和记忆会一起移除。',{over:true}))return;
@@ -116,11 +178,11 @@ export async function openReadingThreads(ctx,{book,key,companion,quote,visible,r
       await change(()=>{
         state.rooms=state.rooms.filter(r=>!ids.includes(r.id));
         if(!state.rooms.length)state.rooms.push(room());
-        if(ids.includes(active.id)){active=state.rooms[0];draft='';}
+        if(ids.includes(active.id))choose(state.rooms[0]);
       });
     }
     const control=mountSwipeList(pane.body.querySelector('[data-reading-rooms]'),{ctx,
-      onTap:id=>select(state.rooms.find(r=>r.id===id)),onAction:(_,id)=>remove([id]),
+      onTap:id=>select(state.rooms.find(r=>r.id===id)),onAction:(key,id,button)=>key==='rename'?rename(id,button.closest('.sw-row')):remove([id]),
       bulk:[{key:'delete',label:'删除',icon:'trash',danger:true}],onBulk:(_,ids)=>remove(ids)
     });
     pane.onClose(()=>control.dispose());

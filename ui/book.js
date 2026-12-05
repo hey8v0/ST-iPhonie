@@ -216,31 +216,49 @@ export function bookApp(ctx) {
     };
   }
   // ---------- making ----------
-  function progress(title, done, total, note = '', preview = '') {
+  let progressPreview = null;
+  function progress(title, done, total, note = '', {drawing = false, preview = ''} = {}) {
     if (view !== 'making') return;
-    const box = v.root.querySelector('.bk-progress');
+    let box = v.root.querySelector('.bk-progress');
     if (!box) {
+      retireProgressPreview();
       v.draw(heading('正在做绘本', '', 'Making')
-        + `<div class="bk-progress">${preview ? `<img class="bk-preview" src="${esc(preview)}" alt="">` : ''}<b>${esc(title)}</b><div class="bk-bar"><i style="width:${total ? Math.round(done / total * 100) : 5}%"></i></div><small>${esc(note)}</small></div>
+        + `<div class="bk-progress">${drawing ? '<div class="bk-preview-slot" aria-hidden="true"></div>' : ''}<b></b><div class="bk-bar"><i></i></div><small></small></div>
           <p class="hint">做好的部分随时存着：中途停下，之后在书里点「⋯ → 补画缺的图」接着画。</p>
           <div class="actions"><button type="button" class="secondary" data-action="bk-stop">停下</button></div>`);
-      return;
+      box = v.root.querySelector('.bk-progress');
     }
-    // While it goes on, only the words and the bar are patched, and a picture is put in once it is decoded: the
-    // card keeps its shape and never flashes empty or jumps.
     box.querySelector('b').textContent = title;
     box.querySelector('.bk-bar i').style.width = (total ? Math.round(done / total * 100) : 5) + '%';
     box.querySelector('small').textContent = note;
-    if (!preview) return;
-    const probe = new ctx.win.Image();
-    const show = () => {
-      let img = box.querySelector('.bk-preview');
-      if (!img) { img = ctx.doc.createElement('img'); img.className = 'bk-preview'; img.alt = ''; box.prepend(img); }
-      img.src = preview;
+    const slot = box.querySelector('.bk-preview-slot');
+    if (!slot || !preview || progressPreview?.url === preview) return;
+    retireProgressPreview();
+    if (slot.firstElementChild?.getAttribute('src') === preview) return;
+    const image = ctx.doc.createElement('img');
+    image.className = 'bk-preview';
+    image.alt = '';
+    const pending = progressPreview = {url:preview, image};
+    const doneDecoding = ok => {
+      if (progressPreview !== pending) return;
+      progressPreview = null;
+      if (ok && !v.disposed && view === 'making' && slot.isConnected) slot.replaceChildren(image);
     };
-    probe.onload = () => (typeof probe.decode === 'function' ? probe.decode().then(show, show) : show());
-    probe.onerror = () => {};
-    probe.src = preview;
+    if (typeof image.decode === 'function') {
+      image.src = preview;
+      image.decode().then(()=>doneDecoding(true),()=>doneDecoding(false));
+    } else {
+      image.onload = () => doneDecoding(true);
+      image.onerror = () => doneDecoding(false);
+      image.src = preview;
+    }
+  }
+  function retireProgressPreview() {
+    if (!progressPreview) return;
+    const {image} = progressPreview;
+    progressPreview = null;
+    image.onload = image.onerror = null;
+    image.removeAttribute('src');
   }
   /**
    * Spreads without the pictures they were planned with (只用正文的图 / 不要插图): the story's own pictures kept; a
@@ -331,7 +349,7 @@ export function bookApp(ctx) {
     if (view !== 'review' || job) return;
     const id = book.id, me = job = {stop:false};
     view = 'making';
-    progress('准备画插图', 0, missingPictures(book, book.mode === 'story').length);
+    progress('准备画插图', 0, missingPictures(book, book.mode === 'story').length, '', {drawing:true});
     try { await drawMissing(me, {all:book.mode === 'story'}); }
     finally {
       if (job === me) job = null;
@@ -348,7 +366,7 @@ export function bookApp(ctx) {
     let done = 0, failed = 0, last = '', why = '';
     for (const item of todo) {
       if (me.stop || book?.id !== targetId) break;
-      if (view === 'making') progress('画插图', done, todo.length, `第 ${done + failed + 1} 张，共 ${todo.length} 张${item.sheet ? '' : '（封面）'}${failed ? `；${failed} 张没画成` : ''}`, last);
+      if (view === 'making') progress('画插图', done, todo.length, `第 ${done + failed + 1} 张，共 ${todo.length} 张${item.sheet ? '' : '（封面）'}${failed ? `；${failed} 张没画成` : ''}`, {drawing:true, preview:last});
       try {
         const pic = await drawShot(item.sheet, item.k, {owner: await api.getBook(targetId)});
         done++;
@@ -809,7 +827,7 @@ export function bookApp(ctx) {
   v.leave = () => { bedtime.leave(); if (reader?.reading) reader.setReading(false); };
   v.refresh = () => { if (view === 'shelf') shelf(); else if (view === 'bedtime') bedtime.open(); };
   const dispose = v.dispose;
-  v.dispose = () => { bedtime.dispose(); leaveReader(); if (job) job.stop = true; for (const u of photoUrls.values()) ctx.win.URL.revokeObjectURL(u); dispose(); };
+  v.dispose = () => { retireProgressPreview(); bedtime.dispose(); leaveReader(); if (job) job.stop = true; for (const u of photoUrls.values()) ctx.win.URL.revokeObjectURL(u); dispose(); };
   shelf();
   return v;
 }

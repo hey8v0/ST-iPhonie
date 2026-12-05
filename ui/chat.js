@@ -2375,19 +2375,44 @@ export function chatApp(ctx) {
       'cs-reacts': () => reactionsSheet(() => paint()),
       'cs-presets': () => { d.close(); ctx.open('presets'); ctx.showPresetKind?.('chat'); }
     });
+    let switches, subtitles;
     function paint() {
       if (!d.live) return;
       const s = api.getState(), c = s.chat, v = voiceText();
-      d.body.innerHTML = groupTitle('回复') + `<div class="group pad">${toggle('cs-auto', '自动回复', c.autoReply === true, '打开后，你发完消息停下几秒，对方会自己回，不用点右下角的气泡；连着发好几条也行，你停下来才回。想马上让 TA 回，照样点气泡。每次回复是一次文字模型请求。')}${toggle('cs-pace', '逐条显示回复', c.pace !== false, '对方的消息像真人打字一样一条条出来；关掉就一次全显示。')}</div>`
-        + groupTitle('回复时参考') + `<div class="group pad">${toggle('cs-reading', '最近共读对话', c.withCoReading === true, '开启后，角色在私聊回复时会参考你们最近在共读里聊过的文字。每本书只取当前共读窗口，条数跟随聊天预设。群聊、图片和书页内容不会一并读取。')}</div>`
-        + groupTitle('更多') + `<div class="group">${row('cs-voice', 'book', '语音消息', `${{translation: '显示译文', original: '显示原文', both: '原文和译文'}[v.mode] || '显示译文'}${v.auto ? ' · 自动转文字' : ''}`)}${row('cs-calls', 'phone', '来电', s.calls?.auto ? '角色会自己打来' : '角色不会自己打来')}${row('cs-web', 'browser', '角色联网搜索', webSearchNote(c, curId))}${row('cs-phone', 'chat', '正文和手机', storyLinkNote(s, knownThreads))}${row('cs-reacts', 'smile', '常用回应', (c.quickReactions || REACTIONS).join(' '))}${row('cs-pat', 'hand', '拍一拍后缀', profile().patSuffix ? `拍了拍你${profile().patSuffix}` : '还没有')}${row('cs-presets', 'edit', '聊天预设', '怎么回消息、朋友圈怎么发、电话里怎么说')}</div>`;
+      const checks = {'cs-auto': c.autoReply === true, 'cs-pace': c.pace !== false, 'cs-reading': c.withCoReading === true};
+      const items = [
+        ['cs-voice', 'book', '语音消息', `${{translation: '显示译文', original: '显示原文', both: '原文和译文'}[v.mode] || '显示译文'}${v.auto ? ' · 自动转文字' : ''}`],
+        ['cs-calls', 'phone', '来电', s.calls?.auto ? '角色会自己打来' : '角色不会自己打来'],
+        ['cs-web', 'browser', '角色联网搜索', webSearchNote(c, curId)],
+        ['cs-phone', 'chat', '正文和手机', storyLinkNote(s, knownThreads)],
+        ['cs-reacts', 'smile', '常用回应', (c.quickReactions || REACTIONS).join(' ')],
+        ['cs-pat', 'hand', '拍一拍后缀', profile().patSuffix ? `拍了拍你${profile().patSuffix}` : '还没有'],
+        ['cs-presets', 'edit', '聊天预设', '怎么回消息、朋友圈怎么发、电话里怎么说'],
+      ];
+      if (!switches) {
+        d.body.innerHTML = groupTitle('回复') + `<div class="group pad">${toggle('cs-auto', '自动回复', checks['cs-auto'], '打开后，你发完消息停下几秒，对方会自己回，不用点右下角的气泡；连着发好几条也行，你停下来才回。想马上让 TA 回，照样点气泡。每次回复是一次文字模型请求。')}${toggle('cs-pace', '逐条显示回复', checks['cs-pace'], '对方的消息像真人打字一样一条条出来；关掉就一次全显示。')}${toggle('cs-reading', '私聊参考共读对话', checks['cs-reading'], '开启后，角色回复私聊时，可以参考你们最近一起看书时聊过的内容。')}</div>`
+          + groupTitle('更多') + '<div class="group">' + items.map(args => row(...args)).join('') + '</div>';
+        switches = new Map(Array.from(d.body.querySelectorAll('input[data-field]'), el=>[el.dataset.field, el]));
+        subtitles = new Map(Array.from(d.body.querySelectorAll('button[data-action]'), el=>[el.dataset.action, el.querySelector('small')]));
+        return;
+      }
+      for (const [key,on] of Object.entries(checks)) {
+        const control = switches.get(key);
+        if (control.checked !== on) control.checked = on;
+      }
+      for (const [key,,,label] of items) {
+        const subtitle = subtitles.get(key);
+        if (subtitle.textContent !== label) subtitle.textContent = label;
+      }
     }
     paint();
     d.body.addEventListener('change', e => {
       const key = e.target.dataset.field;
-      if (key === 'cs-auto') api.saveChatOptions({autoReply: e.target.checked});
-      if (key === 'cs-pace') setPace(e.target.checked);
-      if (key === 'cs-reading') api.saveChatOptions({withCoReading: e.target.checked});
+      try {
+        if (key === 'cs-auto') api.saveChatOptions({autoReply: e.target.checked});
+        if (key === 'cs-pace') setPace(e.target.checked);
+        if (key === 'cs-reading') api.saveChatOptions({withCoReading: e.target.checked});
+      } catch (error) { ctx.notify(error.message, {error: true}); }
       paint();
     });
     // The sheets opened from here save settings: the chat app hears of it (onChat), and this sheet says it anew.

@@ -37,7 +37,8 @@ button.bk-range-preview{width:100%;border:1px solid var(--line);cursor:pointer}
 .bk-progress b{font-size:14px}
 .bk-progress small{color:var(--ink2);font-size:12px;line-height:1.5}
 /* The picture's box has a shape of its own, so the card keeps its height whatever the picture that comes in. */
-.bk-preview{justify-self:center;width:62%;aspect-ratio:4/3;max-height:240px;object-fit:contain;border-radius:10px;box-shadow:0 8px 20px -8px rgba(0,0,0,.45)}
+.bk-preview-slot{position:relative;justify-self:center;width:62%;aspect-ratio:4/3;max-height:240px}
+.bk-preview{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;border-radius:10px;box-shadow:0 8px 20px -8px rgba(0,0,0,.45)}
 .bk-bar{height:8px;border-radius:4px;background:var(--line);overflow:hidden}
 .bk-bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .3s}
 
