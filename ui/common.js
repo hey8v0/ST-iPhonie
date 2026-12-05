@@ -17,7 +17,7 @@ export const field = (label, control, info = '') => `<div class="field"><span>${
 export const input = (key, value = '', type = 'text', attrs = '') => `<input data-field="${esc(key)}" aria-label="${esc(key)}" type="${type}" value="${esc(value)}" ${attrs}>`;
 export const select = (key, value, choices, attrs = '') => `<span class="select"><select data-field="${esc(key)}" aria-label="${esc(key)}" ${attrs}>${choices.map(([v, t, disabled]) => `<option value="${esc(v)}" ${String(value) === String(v) ? 'selected' : ''} ${disabled ? 'disabled' : ''}>${esc(t)}</option>`).join('')}</select></span>`;
 export const textArea = (key, value, attrs = '') => `<textarea data-field="${esc(key)}" aria-label="${esc(key)}" ${/\brows=/.test(attrs) ? '' : 'rows="5" '}${attrs}>${esc(value)}</textarea>`;
-export const toggle = (key, label, value, info = '') => `<div class="setting-row"><span class="switch-label">${esc(label)}${info ? help(info) : ''}</span><input class="switch" aria-label="${esc(label)}" type="checkbox" data-field="${esc(key)}" ${value ? 'checked' : ''}></div>`;
+export const toggle = (key, label, value, info = '', {disabled = false} = {}) => `<div class="setting-row"><span class="switch-label">${esc(label)}${info ? help(info) : ''}</span><input class="switch" aria-label="${esc(label)}" type="checkbox" data-field="${esc(key)}" ${value ? 'checked' : ''}${disabled ? ' disabled' : ''}></div>`;
 export const empty = (title, detail = '', art = 'music') => `<div class="empty">${icon(art)}<h2>${esc(title)}</h2>${detail ? `<p>${esc(detail)}</p>` : ''}</div>`;
 
 // Page title: small English eyebrow, a big title with a marker underline, and optional actions.

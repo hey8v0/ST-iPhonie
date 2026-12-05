@@ -482,21 +482,62 @@ export async function comfyGenerate({fetch = globalThis.fetch, headers = {}, url
   if (!data?.data) throw Error('ComfyUI 没有返回图片（工作流里要有保存图片的节点）');
   return base64Blob(data.data, imageType(data.format));
 }
-/** Checks the connection and reads what the workflow can use: {models, samplers, schedulers}. */
-export async function comfyCatalog({fetch = globalThis.fetch, headers = {}, url}) {
-  const ping = await tavern(fetch, headers, 'ping', {url});
-  if (ping.status === 404) throw Error('这个酒馆没有 ComfyUI 转发接口（/api/sd/comfy），请更新酒馆');
-  if (!ping.ok) throw Error(comfyDown(url));
-  const read = async path => { const r = await tavern(fetch, headers, path, {url}); if (!r.ok) return []; try { return await r.json(); } catch { return []; } };
-  const [models, samplers, schedulers, vaes] = await Promise.all([read('models'), read('samplers'), read('schedulers'), read('vaes')]);
-  return {models: (Array.isArray(models) ? models : []).map(m => typeof m === 'string' ? {value: m, text: m, loader: 'checkpoint'} : {value: String(m.value), text: String(m.text || m.value), loader: loaderOf(m.text)}),
-    samplers: (Array.isArray(samplers) ? samplers : []).map(String), schedulers: (Array.isArray(schedulers) ? schedulers : []).map(String), vaes: (Array.isArray(vaes) ? vaes : []).map(String)};
+const comfyChoices = spec => Array.isArray(spec?.[0]) ? spec[0] : spec?.[1]?.options;
+
+/** Checks the connection and reads model files and the choices used by the workflow. */
+export async function comfyCatalog({fetch = globalThis.fetch, headers = {}, url, transport = 'tavern'}) {
+  const keys = ['models', 'samplers', 'schedulers', 'vaes'];
+  let lists = [], pingError;
+  const read = async path => {
+    try {
+      const response = await tavern(fetch, headers, path, {url});
+      const list = response.ok && await response.json();
+      return Array.isArray(list) ? list : null;
+    } catch { return null; }
+  };
+  try {
+    const ping = await tavern(fetch, headers, 'ping', {url});
+    if (ping.status === 404) throw Error('这个酒馆没有 ComfyUI 列表转发接口（/api/sd/comfy）');
+    if (!ping.ok) throw Error(comfyDown(url));
+    lists = await Promise.all(keys.map(read));
+  } catch (error) { pingError = error; }
+
+  let fallbackError;
+  if (keys.some((_, i) => !lists[i])) {
+    try {
+      const {data} = await comfyJson({fetch, url, transport, what: '出图选项', path: '/object_info'});
+      const choices = (node, field) => {
+        const names = comfyChoices(data?.[node]?.input?.required?.[field]);
+        return Array.isArray(names) ? names.filter(n => typeof n === 'string' && n) : null;
+      };
+      const models = [
+        [choices('CheckpointLoaderSimple', 'ckpt_name'), ''],
+        [choices('UNETLoader', 'unet_name'), 'UNet: '],
+        [choices('UnetLoaderGGUF', 'unet_name'), 'GGUF: '],
+      ];
+      // An installed loader with no files returns an empty list, which is different from a missing schema.
+      const native = [
+        models.some(([files]) => files) ? models.flatMap(([files, prefix]) => (files || []).map(value => ({value, text: prefix + value}))) : null,
+        choices('KSampler', 'sampler_name'), choices('KSampler', 'scheduler'), choices('VAELoader', 'vae_name'),
+      ];
+      lists = keys.map((_, i) => lists[i]?.length ? lists[i] : native[i] ?? lists[i]);
+    } catch (error) { fallbackError = error; }
+  }
+  const missing = ['模型', '采样器', '调度器'].filter((_, i) => !lists[i]);
+  if (missing.length === 3) {
+    throw Error([pingError?.message, fallbackError?.message].filter(Boolean).join('\n') || 'ComfyUI 没有返回出图选项，请检查地址是否指向 ComfyUI');
+  }
+  const [models, samplers, schedulers, vaes] = lists;
+  return {models: (models || []).filter(m => typeof m === 'string' || typeof m?.value === 'string')
+    .map(m => typeof m === 'string' ? {value: m, text: m, loader: 'checkpoint'} : {value: m.value, text: String(m.text || m.value), loader: loaderOf(m.text)}),
+    samplers: (samplers || []).map(String), schedulers: (schedulers || []).map(String), vaes: (vaes || []).map(String),
+    ...(missing.length ? {warning: `读不到${missing.join('、')}。${fallbackError?.message || '可以手填。'}`} : {})};
 }
 /** Native node metadata; no third-party manager. Direct mode never sends tavern headers or cookies. */
 export async function comfyLoras({fetch = globalThis.fetch, url, transport = 'tavern', signal}) {
   const data = await comfyNode({fetch, url, transport, signal, node: 'LoraLoader', what: 'LoRA 列表'});
   const spec = data?.LoraLoader?.input?.required?.lora_name;
-  const names = Array.isArray(spec?.[0]) ? spec[0] : spec?.[1]?.options;
+  const names = comfyChoices(spec);
   if (!Array.isArray(names) || names.some(n => typeof n !== 'string')) throw Error('ComfyUI 没有返回原生 LoraLoader 文件列表，请检查版本和节点是否正常');
   return [...new Set(names.filter(n => n && n.length <= 1000))].sort((a, b) => a.localeCompare(b));
 }
@@ -504,7 +545,10 @@ export async function comfyLoras({fetch = globalThis.fetch, url, transport = 'ta
 export async function comfyClips({fetch = globalThis.fetch, url, transport = 'tavern', signal}) {
   const data = await comfyNode({fetch, url, transport, signal, node: 'CLIPLoader', what: 'CLIP 列表'});
   const req = data?.CLIPLoader?.input?.required || {};
-  const list = spec => (Array.isArray(spec?.[0]) ? spec[0] : spec?.[1]?.options || []).filter(n => typeof n === 'string' && n && n.length <= 1000);
+  const list = spec => {
+    const names = comfyChoices(spec);
+    return Array.isArray(names) ? names.filter(n => typeof n === 'string' && n && n.length <= 1000) : [];
+  };
   return {clips: [...new Set(list(req.clip_name))].sort((a, b) => a.localeCompare(b)), types: [...new Set(list(req.type))]};
 }
 async function comfyNode({fetch, url, transport, signal, node, what}) {
@@ -570,7 +614,17 @@ export async function comfySpecs({fetch = globalThis.fetch, url, transport = 'ta
   if (!todo.length) return {specs, way: transport};
   const one = async (type, route) => { const read = await comfyJson({fetch, url, transport: route, signal, what: '节点信息', path: '/object_info/' + encodeURIComponent(type)}); if (read.data?.[type]) specs[type] = read.data[type]; return read.way; };
   // The first answer settles the route: a tavern without the proxy is asked once, not for every node.
-  const way = await one(todo.shift(), transport);
+  const first = todo.shift();
+  let way;
+  try { way = await one(first, transport); }
+  catch (error) {
+    if (signal?.aborted) throw error;
+    try {
+      const all = await comfyJson({fetch, url, transport, signal, what: '节点信息', path: '/object_info'});
+      for (const type of [first, ...todo]) if (all.data?.[type]) specs[type] = all.data[type];
+      return {specs, way: all.way};
+    } catch (fallback) { throw signal?.aborted ? fallback : error; }
+  }
   const worker = async () => { while (todo.length) { const type = todo.shift(); try { await one(type, way); } catch (error) { if (signal?.aborted) throw error; } } };
   await Promise.all([worker(), worker(), worker(), worker()]);
   return {specs, way};

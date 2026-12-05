@@ -45,7 +45,7 @@ import { createBedtimeHost } from './host-bedtime.js';
 let bedtimeHost = null, stopChatClock = null;
 import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
-const RUNTIME_VERSION='1.0.50';
+const RUNTIME_VERSION='1.0.51';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -357,7 +357,11 @@ function appleTouch() {
  const nav = globalThis.navigator;
  return nav?.maxTouchPoints > 1 && /Mac|iPad|iPhone/i.test(`${nav.platform} ${nav.userAgent}`);
 }
-const fullScreen=()=>matchMedia('(pointer: coarse) and (max-width: 540px), (max-width: 360px)').matches || appleTouch() && innerWidth <= 540;
+function iosTavern() {
+ const platform = globalThis.__TAURITAVERN_HOST__?.platform;
+ return platform ? platform === 'ios' : !!(globalThis.__TAURITAVERN__ || globalThis.__TAURI_RUNNING__) && appleTouch();
+}
+const fullScreen=()=>matchMedia('(pointer: coarse) and (max-width: 540px), (max-width: 360px)').matches || (appleTouch() || iosTavern()) && innerWidth <= 540;
 let place=(()=>{try{return JSON.parse(localStorage.getItem(PANEL_KEY)||'null')||{};}catch{return {};}})(),drag=null;
 const keepPlace=()=>{try{localStorage.setItem(PANEL_KEY,JSON.stringify(place));}catch{}};
 // The phone inside is always laid out at one design size and scaled to the chosen size, so a small phone is the same
@@ -371,19 +375,35 @@ function syncPanelTheme(){if(!panel?.dataset)return;const t=typeof settings!=='u
 // 画画 全屏: the floating phone opens up to the whole window (the phone inside drops its frame), until asked back.
 let panelExpanded=false;
 function panelFull(on){panelExpanded=!!on&&!!panel?.classList.contains('floating');placePanel();return panelExpanded;}
+// TT resizes the native WebView on docked keyboard changes. Its window background tracks the whole
+// native window, including on split-screen and Stage Manager. Older TT builds can use the screen size.
+function tavernWindowHeight(width) {
+ const style = document.getElementById?.('bg1')?.style;
+ const hostWidth = parseFloat(style?.getPropertyValue('--tt-window-width'));
+ const hostHeight = parseFloat(style?.getPropertyValue('--tt-window-height'));
+ if (Math.abs(hostWidth - width) <= 32 && hostHeight > 0) return hostHeight;
+ const win = globalThis.window, screen = win?.screen;
+ if (!(screen?.width > 0 && screen.height > 0)) return DESIGN_H;
+ const short = Math.min(screen.width, screen.height), long = Math.max(screen.width, screen.height);
+ const orientation = screen.orientation?.type;
+ const landscape = orientation ? orientation.startsWith('landscape')
+  : Number.isFinite(win.orientation) ? Math.abs(win.orientation) === 90
+  : screen.width > screen.height || width > short + 32;
+ return landscape ? short : long;
+}
 // A touch keyboard can shrink innerHeight as well as visualViewport on some tablet hosts.
 let floatingRest = null, floatingKeyboard = false;
 function floatingRoom(bounds) {
- const touch = matchMedia('(pointer: coarse)').matches || appleTouch();
  const width = Math.round(innerWidth), height = Math.round(innerHeight);
- if (!touch) return {left:0, top:0, width, height, fitHeight:height};
+ const visibleHeight = Math.min(height, bounds.height);
+ if (iosTavern()) return {...bounds, height:visibleHeight, fitHeight:tavernWindowHeight(width)};
+ if (!(matchMedia('(pointer: coarse)').matches || appleTouch())) return {left:0, top:0, width, height, fitHeight:height};
  let editing = false;
  try {
   const active = frame?.contentDocument?.activeElement;
   editing = !!active?.matches(
    'textarea:not([readonly]), input:is([type=text],[type=search],[type=url],[type=email],[type=password],[type=tel],[type=number],:not([type])):not([readonly]), [contenteditable]:not([contenteditable=false])');
  } catch { /* the iframe has not loaded yet */ }
- const visibleHeight = Math.min(height, bounds.height);
  const layoutHeight = Math.max(height, bounds.height, document.documentElement?.clientHeight || 0);
  if (!floatingRest || Math.abs(floatingRest.width - width) > 32) {
   floatingRest = {width, height:layoutHeight}; floatingKeyboard = false;
@@ -447,6 +467,7 @@ function settlePanelLayout(){for(const id of panelLayoutTimers)clearTimeout(id);
  panelLayoutTimers=[180,500].map(ms=>setTimeout(()=>idle?idle(check,{timeout:400}):check(),ms));}
 function watchPanelLayout(on){const w=globalThis.window,method=on?'addEventListener':'removeEventListener';if(on)panelViewport=w?.visualViewport;
  w?.[method]?.('resize',queuePanelLayout);for(const type of ['orientationchange','pageshow','focus'])w?.[method]?.(type,restorePanelLayout);
+ if(!on||iosTavern())w?.[method]?.('tt-window-changed',queuePanelLayout);
  document[method]('visibilitychange',restorePanelLayout);for(const type of ['resize','scroll'])panelViewport?.[method]?.(type,queuePanelLayout);
  if(!on){cancelAnimationFrame(panelLayoutRaf);panelLayoutRaf=0;for(const id of panelLayoutTimers)clearTimeout(id);panelLayoutTimers=[];panelViewport=null;}}
 // The phone's dialog and frame: made on the first opening, or a moment before it when the entry is brought out.

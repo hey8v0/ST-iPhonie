@@ -11,14 +11,46 @@ import {pngStealth} from '../core/png-stealth.js';
 
 export {pngText};
 
-/** A blob as a loaded <img> (its object URL is let go once it is drawn). */
-export function loadImage(win, blob) {
+function imageAt(win, src) {
   return new Promise((resolve, reject) => {
-    const url = win.URL.createObjectURL(blob), img = new win.Image();
-    img.onload = () => { win.URL.revokeObjectURL(url); resolve(img); };
-    img.onerror = () => { win.URL.revokeObjectURL(url); reject(Error('这张图打不开')); };
-    img.src = url;
+    const img = new win.Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(Error('图片解码失败'));
+    img.src = src;
   });
+}
+
+async function imageDataUrl(win, blob) {
+  const head = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+  const ascii = (start, end) => String.fromCharCode(...head.subarray(start, end));
+  const type = head[0] === 0x89 && ascii(1, 4) === 'PNG' ? 'image/png'
+    : head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff ? 'image/jpeg'
+    : ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP' ? 'image/webp'
+    : blob.type;
+  const data = type === blob.type ? blob : blob.slice(0, blob.size, type);
+  return new Promise((resolve, reject) => {
+    const reader = new win.FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.onabort = () => reject(Error('图片读取已中断'));
+    reader.readAsDataURL(data);
+  });
+}
+
+/** Prefer object URLs. WebViews that cannot open one can still decode the bytes directly. */
+export async function loadImage(win, blob) {
+  if (!blob?.size) throw Error('这张图是空文件，请重新选图');
+  let url;
+  try {
+    url = win.URL.createObjectURL(blob);
+    return await imageAt(win, url);
+  } catch {
+    // Some WebViews reject blob: URLs across the app's document and embedded phone.
+  } finally {
+    if (url) win.URL.revokeObjectURL(url);
+  }
+  try { return await imageAt(win, await imageDataUrl(win, blob)); }
+  catch { throw Error('这张图打不开，可能是文件损坏或当前浏览器不支持该格式。可以另存为 PNG 或 JPG 再试'); }
 }
 const base64Of = canvas => canvas.toDataURL('image/png').split(',')[1];
 function canvasOf(doc, width, height) { const c = doc.createElement('canvas'); c.width = width; c.height = height; return c; }

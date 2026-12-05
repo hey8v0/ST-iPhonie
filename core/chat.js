@@ -13,7 +13,7 @@ import {languageName} from './languages.js';
 import {normalizeMemory} from './memory.js';
 import {NARRATOR} from './narration.js';
 import {storyText, NARRATION_SKIP} from './story-scope.js';
-import {phoneTagSpans} from './phone-tags.js';
+import {phoneTagSpans, stripPhoneComments} from './phone-tags.js';
 import {normalizeBubbleSets, normalizeBubbleOf} from './bubble-css.js';
 import {BOARDS, BOARD_TYPES, boardText, cellName} from './board.js';
 import {ownerName} from './wardrobe.js';
@@ -954,7 +954,9 @@ export function exactBackground(exact = []) {
 }
 export function parseChatReply(reply, {members, user = '我', voiceFormat, voiceNames = [], stickers = [], strictNames = false}) {
   const names = members.map(m => m.name), out = [];
-  const body = String(reply || '').replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '').replace(/```[a-z]*\n?|```/g, '');
+  const body = stripPhoneComments(String(reply || ''))
+    .replace(/<(think|thinking|reasoning|thought|analysis)(?=[\s/>])[^<>]*?(?:\/\s*>|>[\s\S]*?(?:<\/\1\s*>|$))/gi, '')
+    .replace(/```[a-z]*\n?|```/g, '');
   for (const raw of body.split(/\r?\n/)) {
     if (out.length >= 30) break;
     if (!raw.trim()) continue;

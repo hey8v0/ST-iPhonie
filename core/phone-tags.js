@@ -2,6 +2,7 @@ import {escapeHTML} from './protocol.js';
 
 const THOUGHT = /^(?:think|thinking|reasoning|thought|analysis)$/;
 const PHONE_OPEN = /<(?:phone|iphonie)(?=[\s/>])/i;
+export const stripPhoneComments = text => text.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
 
 /** Offsets point into the original reply, including any reasoning or literal examples. */
 export function phoneTagSpans(text, reasoning) {
@@ -22,7 +23,7 @@ export function phoneTagSpans(text, reasoning) {
   for (let match; (match = tokens.exec(text));) {
     const [, , inlineCode, closing, rawName, attrs] = match;
     if (!rawName) {
-      if (!inlineCode) open = null;
+      if (!inlineCode && !match[0].startsWith('<!--')) open = null;
       continue;
     }
     const name = rawName.toLowerCase();
@@ -35,7 +36,7 @@ export function phoneTagSpans(text, reasoning) {
       if (!closing && !/\/\s*$/.test(attrs)) thought = name;
     } else if (closing) {
       if (open?.name === name && !attrs.trim()) {
-        blocks.push({start: open.start, end: tokens.lastIndex, group: open.group, text: text.slice(open.content, match.index).trim()});
+        blocks.push({start: open.start, end: tokens.lastIndex, group: open.group, text: stripPhoneComments(text.slice(open.content, match.index)).trim()});
       }
       open = null;
     } else if (!/\/\s*$/.test(attrs)) {

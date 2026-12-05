@@ -413,9 +413,13 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     try { float = !!api.panelFloating?.(); } catch { /* outside the tavern */ }
     stageBar.toggleAttribute('data-draggable', float);
     doc.documentElement.toggleAttribute('data-floating', float);
-    sizeButton.hidden = !float;
-    if (float) sizeButton.textContent = api.panelSizeName?.() || '中';
+    sizeButton.toggleAttribute('hidden', !float);
+    if (float) {
+      const size = api.panelSizeName?.() || '中';
+      if (sizeButton.textContent !== size) sizeButton.textContent = size;
+    }
   }
+  win.addEventListener('resize', floatingBar, {signal});
   stageBar.addEventListener('pointerdown', e => {
     if (e.button || e.target.closest('button') || !stageBar.hasAttribute('data-draggable')) return;
     e.preventDefault();
