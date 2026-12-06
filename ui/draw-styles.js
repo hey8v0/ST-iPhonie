@@ -36,7 +36,7 @@ const SAMPLE = '1girl, solo, smile, upper body, looking at viewer';
 /** state(): the drawing settings; styleId() / style(): the 画风 in use (its id / itself); render(): draws the app again;
  *  shownPicture(): the picture on show in the app as a Blob (a promise), or null when there is none; afterPaid(): a
  *  picture that cost something has been drawn. */
-export function styleSheets({ctx, state, styleId, style, render, shownPicture = () => null, afterPaid = () => {}}) {
+export function styleSheets({ctx, state, styleId, style, render, shownPicture = () => null, afterPaid = () => {}, openArtistLab = null}) {
   const {api} = ctx;
   // leaveList closes the list when it is what is open.
   let sample = SAMPLE, afterCover = () => {}, leaveList = () => {};
@@ -199,10 +199,12 @@ export function styleSheets({ctx, state, styleId, style, render, shownPicture = 
       if (!e.target.closest('[data-sheet-add]')) return;
       const add = ctx.dialog('添加画风', `<div class="pick-list">
         ${btn('create-style', icon('add') + '<span><strong>新建画风</strong></span>', 'list-row')}
+        ${openArtistLab && state().engine === 'nai' ? btn('artist-lab-style', icon('vial') + '<span><strong>用画师炼丹调一个</strong><small>随机组合画师串，挑喜欢的继续调配</small></span>', 'list-row') : ''}
         ${btn('import-pack', icon('download') + '<span><strong>导入画风包</strong></span>', 'list-row')}</div>`, {over:true});
       add.body.addEventListener('click', event => {
         const action = event.target.closest('[data-action]')?.dataset.action;
         if (action === 'import-pack') { add.close(); chooser.click(); return; }
+        if (action === 'artist-lab-style') { swipe.dispose(); add.close(); d.close(); openArtistLab?.(); return; }
         if (action !== 'create-style') return;
         try {
           const now = style(), created = api.saveStyle({name: '新画风 ' + (all().length + 1), artist: '', positive: now.positive, negative: now.negative});

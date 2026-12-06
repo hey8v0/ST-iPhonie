@@ -11,6 +11,7 @@ import {pickPicture} from './draw-images.js';
 import {VOICE_GENDERS, VOICE_AGES, poolLine, poolKey, readPoolFile, poolFile, guessVoice} from '../core/auto-voice.js';
 import {saveFile} from '../download.js';
 import {icon, halo} from './icons.js';
+import {activeAppearancePreset, syncActiveAppearancePreset, selectAppearancePreset, addAppearancePreset, renameAppearancePreset, deleteAppearancePreset} from '../core/routes.js';
 
 function barcode(seed) {
   let h = 0, bars = '';
@@ -283,7 +284,7 @@ export function rolesApp(ctx) {
           ${languageField('language', r.language || '', true, typedLanguages(api.getState()))}
         </div></details>
         <details data-group="role-persona"><summary>角色资料<small class="fold-note">${r.persona?.trim() ? r.persona.trim().length + ' 字' : '没写（读角色卡）'}</small></summary><div class="fold-body">${field('角色资料', textArea('persona', r.persona || '', 'rows="4" maxlength="4000" placeholder="例如：Hina，17 岁，学生会会长，嘴硬心软，和小春是青梅竹马"'), '聊天、论坛、朋友圈、查手机和电话写这个人时用的资料：身份、性格、说话方式、和谁是什么关系。\n\n酒馆里有这个人的角色卡时，不写也会读角色卡；写了就用这里的。没出场过、也没有角色卡的人（比如只在别的卡里出现的），在这里写几句，模型就不用凭空猜了。世界书照常按名字去找，最近的剧情也一直会带上。')}</div></details>
-        <details data-group="role-look"><summary>外貌 tag<small class="fold-note">${esc(r.appearance?.trim() ? r.appearance.trim().slice(0, 24) : '没写')}${r.negative?.trim() ? ' · 有固定负面' : ''}${r.ref ? ' · 有参考图' : ''}</small></summary><div class="fold-body">${field('外貌 tag', textArea('appearance', r.appearance || '', 'class="code" rows="3" placeholder="例如 1girl, long silver hair, blue eyes, slender"'), '这个角色入画时会自动补上这些 tag，让长相保持一致。写英文 danbooru tag，逗号分隔，只写不会变的特征：1girl 或 1boy、发型发色、瞳色、体型、显眼的特征；衣服、表情、动作让模型按剧情写。已有作品里的角色，把识别 tag 放最前，比如 hatsune miku (vocaloid)。\n\n新角色第一次入画时，模型写的外貌会自动填到这里，可以随时改。')}
+        <details data-group="role-look"><summary>外貌 tag<small class="fold-note">${esc((() => { const ap = activeAppearancePreset(r); const count = r.appearances?.length || 0; const head = ap ? `${ap.name}${count > 1 ? `（共 ${count} 套）` : ''}` : (r.appearance?.trim() ? r.appearance.trim().slice(0, 24) : '没写'); return head; })())}${r.negative?.trim() ? ' · 有固定负面' : ''}${r.ref ? ' · 有参考图' : ''}</small></summary><div class="fold-body">${appearancePresetsHTML(r)}<div class="field"><div class="row-heading"><span>外貌 tag${help('这个角色入画时会自动补上这些 tag，让长相保持一致。写英文 danbooru tag，逗号分隔，只写不会变的特征：1girl 或 1boy、发型发色、瞳色、体型、显眼的特征；衣服、表情、动作让模型按剧情写。已有作品里的角色，把识别 tag 放最前，比如 hatsune miku (vocaloid)。\n\n新角色第一次入画时，模型写的外貌会自动填到这里，可以随时改。')}</span>${!(Array.isArray(r.appearances) && r.appearances.length) ? btn('look-add', icon('add') + '存多套', 'text-button', 'style="font-size:12.5px;padding:4px 6px"') : ''}</div>${textArea('appearance', r.appearance || '', 'class="code" rows="3" placeholder="例如 1girl, long silver hair, blue eyes, slender"')}</div>
           ${toggle('storyAppearance', '外貌随剧情变化', r.storyAppearance === true, '默认关闭。开启后，正文配图会跟随剧情明确写出的发色、发长、发型、瞳色、体态和孕态变化。变化沿用在当前聊天的后续配图，角色页里保存的固定 tag 会保留。衣服和配饰仍在衣柜管理。漏掉变化时，可以重新规划对应的正文配图。固定参考图仍可能影响画出来的样子。')}
           ${field('固定负面', textArea('negative', r.negative || '', 'class="code" rows="2" maxlength="1000" placeholder="例如 glasses, short hair, freckles"'), '这个角色每次入画都不要出现的 tag，写总被画错的地方。\n\nNovelAI V4 以后这是这个人自己的负面；V3 和 ComfyUI 没有分人的负面，会合进整张图的。多人同框时，性别和人数类的词会自动去掉，不然会把别人也压掉。GPT 生图不读负面。')}
           <div class="actions role-try">${btn('role-try', icon('paint') + '试画一张', 'secondary')}${help('用现在写的外貌和负面、在用的画风画一张半身像，看看对不对，不用先保存。图也会存进相册。要扣 Anlas 或花钱时会先问。')}</div>
@@ -295,6 +296,84 @@ export function rolesApp(ctx) {
   }
 
   const render = () => current ? renderEditor() : renderList();
+  function appearancePresetsHTML(r) {
+    const presets = Array.isArray(r.appearances) ? r.appearances : [];
+    if (!presets.length) return '';
+    const active = activeAppearancePreset(r);
+    return `<div class="field" style="margin:0 0 8px">
+      <div class="row-heading">
+        <span>外貌方案<small style="color:var(--ink2);font-weight:600;margin-left:5px">${presets.length} 套</small></span>
+        <span style="display:inline-flex;align-items:center;gap:2px">${btn('look-add', icon('add') + '新增', 'text-button', 'style="font-size:12.5px;padding:4px 6px"')}${active ? btn('look-manage', icon('edit') + '管理', 'text-button', 'style="font-size:12.5px;padding:4px 6px"') : ''}</span>
+      </div>
+      <div class="grid-choices" role="group" aria-label="外貌方案">${presets.map(p => `<button type="button" data-action="look-pick" data-preset="${esc(p.id)}" aria-pressed="${active?.id === p.id}">${esc(p.name)}</button>`).join('')}</div>
+    </div>`;
+  }
+  function openAddLookDialog() {
+    if (!current) return;
+    const target = current;
+    const hasExisting = !!(String(target.appearance || '').trim() || String(target.negative || '').trim());
+    const firstTime = !(Array.isArray(target.appearances) && target.appearances.length);
+    let copyCurrent = hasExisting;
+    const d = ctx.dialog('新增外貌方案', `<div class="group pad">
+      ${field('方案名称', input('look-name', '', 'text', 'maxlength="40" placeholder="例如：短发造型、古风盘发、战损形态" autocomplete="off"'))}
+      ${hasExisting ? `<div class="field" style="margin:0"><span>初始内容</span><div class="segmented" style="margin:0"><button type="button" data-look-copy="true" aria-pressed="true">复制当前外貌再改</button><button type="button" data-look-copy="false" aria-pressed="false">空白开始</button></div></div>` : ''}
+      ${firstTime && hasExisting ? '<p class="hint" style="margin:8px 0 0;padding:0">现在写的外貌会自动保留为「默认外貌」，方便随时切回去。</p>' : ''}
+    </div>
+    <div class="actions">${btn('look-create', icon('add') + '新增并切换', 'primary')}</div>`);
+    const nameEl = d.body.querySelector('[data-field=look-name]');
+    nameEl?.focus({preventScroll: true});
+    d.body.addEventListener('click', e => {
+      const modeBtn = e.target.closest('[data-look-copy]');
+      if (modeBtn) {
+        copyCurrent = modeBtn.dataset.lookCopy === 'true';
+        for (const b of d.body.querySelectorAll('[data-look-copy]')) b.setAttribute('aria-pressed', String(b === modeBtn));
+        return;
+      }
+      if (!e.target.closest('[data-action=look-create]')) return;
+      if (v.disposed || current !== target) { d.close(); return; }
+      try {
+        const created = addAppearancePreset(target, {name: nameEl?.value || '', copyCurrent});
+        d.close();
+        render();
+        changed();
+        ctx.notify(`已新增并切换到「${created.name}」，记得点保存`);
+      } catch (err) {
+        ctx.notify(err.message, {error: true});
+      }
+    });
+  }
+  function openManageLookDialog() {
+    if (!current) return;
+    const target = current, active = activeAppearancePreset(target);
+    if (!active) return;
+    const d = ctx.dialog('外貌方案', `<div class="group pad">
+      ${field('方案名称', input('look-rename', active.name, 'text', 'maxlength="40" autocomplete="off"'))}
+    </div>
+    <div class="actions">${btn('look-delete', icon('trash') + '删除这套', 'danger')}${btn('look-rename-save', '保存名称', 'primary')}</div>`);
+    const nameEl = d.body.querySelector('[data-field=look-rename]');
+    d.body.addEventListener('click', async e => {
+      if (e.target.closest('[data-action=look-rename-save]')) {
+        if (v.disposed || current !== target) { d.close(); return; }
+        try {
+          renameAppearancePreset(target, active.id, nameEl?.value || '');
+          d.close();
+          render();
+          changed();
+          ctx.notify('外貌方案名称已更新，记得点保存');
+        } catch (err) { ctx.notify(err.message, {error: true}); }
+        return;
+      }
+      if (e.target.closest('[data-action=look-delete]')) {
+        if (!await ctx.confirm(`删除外貌方案「${active.name}」？`, '删除后这套外貌 tag 和对应负面会从这个角色移除。', {over: true})) return;
+        if (v.disposed || current !== target) { d.close(); return; }
+        deleteAppearancePreset(target, active.id);
+        d.close();
+        render();
+        changed();
+        ctx.notify('已删除该外貌方案，记得点保存');
+      }
+    });
+  }
   /**
    * One voice of the 收藏夹, new or kept: a name and a note of the user's own, and (for 自动挑音色) gender and age.
    * entry: {engine, voice, model, name, ...}; index: its place when it is already kept. done(saved) after saving.
@@ -511,6 +590,7 @@ export function rolesApp(ctx) {
   v.on('input', '[data-field]:not([type=checkbox])', el => {
     if (!current) return;
     current[el.dataset.field] = el.value;
+    if (el.dataset.field === 'appearance' || el.dataset.field === 'negative') syncActiveAppearancePreset(current);
     if (el.dataset.field === 'customModel') current.customModelSet=customSetOf(api.readState().connections.custom,current.model);
     if (el.dataset.field === 'voice') current.autoVoice = false;
     if (el.dataset.field === 'model') v.root.querySelector('[data-role-speed-label]').textContent = speedLabel(speedFor(current));
@@ -555,6 +635,14 @@ export function rolesApp(ctx) {
       }
       case 'add-role': create(); break;
       case 'role-filter': filter = filter === el.dataset.key ? '' : el.dataset.key; swipe?.done(); for (const b of v.root.querySelectorAll('[data-action=role-filter]')) b.setAttribute('aria-pressed', String(b.dataset.key === filter)); paintRows(); break;
+      case 'look-add': openAddLookDialog(); break;
+      case 'look-manage': openManageLookDialog(); break;
+      case 'look-pick': {
+        if (!current) break;
+        const picked = selectAppearancePreset(current, el.dataset.preset);
+        if (picked) { render(); changed(); ctx.notify(`已切换到「${picked.name}」，点保存生效`); }
+        break;
+      }
       case 'role-try': await tryLook(el); break;
       case 'role-ref-pick': { const target = current, blob = await pickPicture(ctx, api, '选一张参考图'); if (blob && current === target && !v.disposed) await putRef(el, blob); break; }
       case 'role-ref-tried': if (tried?.blob) await putRef(el, tried.blob); break;

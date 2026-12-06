@@ -44,7 +44,7 @@ const FACTORIES = {}, loading = {};
 // Entries with beforeSkins=true are inserted right before skins.css to preserve skin override cascade order.
 const APP_STYLES = {
   peek: ['peek-apps.css', true],
-  draw: ['draw-nai.css', true],
+  draw: [['draw-nai.css', true], ['draw-artist-lab.css', false]],
   picbook: ['book.css', true],
   wardrobe: ['wardrobe.css', true],
   generator: ['generator.css', true],
@@ -55,14 +55,16 @@ const APP_STYLES = {
 function ensureAppStyle(doc, name) {
   const entry = APP_STYLES[name];
   if (!entry || !doc?.head) return;
-  const [href, beforeSkins] = entry;
-  if (doc.head.querySelector(`link[rel="stylesheet"][href="${href}"]`)) return;
-  const link = doc.createElement('link');
-  link.rel = 'stylesheet';
-  link.href = href;
-  const anchor = beforeSkins ? doc.head.querySelector('link[rel="stylesheet"][href="skins.css"]') : null;
-  if (anchor) anchor.before(link);
-  else doc.head.append(link);
+  const sheets = Array.isArray(entry[0]) ? entry : [entry];
+  for (const [href, beforeSkins] of sheets) {
+    if (doc.head.querySelector(`link[rel="stylesheet"][href="${href}"]`)) continue;
+    const link = doc.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = href;
+    const anchor = beforeSkins ? doc.head.querySelector('link[rel="stylesheet"][href="skins.css"]') : null;
+    if (anchor) anchor.before(link);
+    else doc.head.append(link);
+  }
 }
 // After this long without its module, the phone says the tavern is slow (once a page, per app).
 export const SLOW_APP_MS = 8000;

@@ -753,6 +753,12 @@ export class TTSBackend {
         const keep = list.find(r => r.voice) || list[0], others = list.filter(r => r !== keep);
         keep.aliases = cleanAliases([...(keep.aliases || []), ...others.flatMap(r => [r.name, ...(r.aliases || [])])], keep.name);
         for (const key of ['appearance', 'negative', 'persona']) if (!keep[key]?.trim()) { const from = others.find(r => r[key]?.trim()); if (from) keep[key] = from[key]; }
+        const extraLooks = others.flatMap(r => Array.isArray(r.appearances) ? r.appearances : []);
+        if (extraLooks.length) {
+            const existing = Array.isArray(keep.appearances) ? keep.appearances : [];
+            const seen = new Set(existing.map(p => p.id));
+            keep.appearances = [...existing, ...extraLooks.filter(p => p?.id && !seen.has(p.id))].slice(0, 20);
+        }
         if (!keep.ref) { const from = others.find(r => r.ref); if (from) keep.ref = from.ref; }
         const refs = others.map(r => r.ref);
         keep.bindings = Object.assign({}, ...others.map(r => r.bindings), keep.bindings);

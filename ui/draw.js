@@ -20,6 +20,7 @@ import {gridPanel} from './draw-grid.js';
 import {drawWorkspace} from './draw-workspace.js';
 import {pixelSheet} from './draw-pixels.js';
 import {lockSliders} from './slider-lock.js';
+import {openArtistLab} from './draw-artist-lab.js';
 
 const SIZES = [['portrait', '竖图', 832, 1216], ['landscape', '横图', 1216, 832], ['square', '方图', 1024, 1024], ['tall', '大竖图', 1024, 1536]];
 /** The rest of NovelAI's sizes (small, large, wallpaper). */
@@ -258,7 +259,7 @@ export function drawApp(ctx) {
       + `<div class="segmented draw-engines" role="group" aria-label="用哪个画">${api.drawCatalog.engines.map(k => `<button data-action="draw-engine" data-pick="${k}" aria-pressed="${k === e}">${esc(engineName(k))}</button>`).join('')}</div>`
       + (keyed ? '' : `<div class="banner">${icon('key')}<span>${esc(api.drawMissing())}。</span>${btn('go-key', '去填写', 'chip-button')}</div>`)
       + queueCard()
-      + `<div class="draw-meta">${btn('pick-style', (style().cover ? `<img class="chip-cover" src="${esc(style().cover.thumb)}" alt="" draggable="false">` : icon('layers')) + esc(style().name) + icon('down'), 'chip-button')}${costChip(q)}${e === 'nai' ? `<label class="chip-button file-button read-png" title="从 NovelAI 画的 PNG 读回提示词、角色和参数">${icon('import')}读图<input type="file" data-read-png accept="image/png,image/jpeg,image/webp" aria-label="从 NovelAI 的图读参数" hidden></label>` : ''}</div>
+      + `<div class="draw-meta">${btn('pick-style', (style().cover ? `<img class="chip-cover" src="${esc(style().cover.thumb)}" alt="" draggable="false">` : icon('layers')) + `<span class="style-chip-name">${esc(style().name)}</span>` + icon('down'), 'chip-button')}${e === 'nai' ? btn('artist-lab', icon('vial') + '画师炼丹', 'chip-button artist-lab-btn') : ''}${costChip(q)}${e === 'nai' ? `<label class="chip-button file-button read-png" title="从 NovelAI 画的 PNG 读回提示词、角色和参数">${icon('import')}读图<input type="file" data-read-png accept="image/png,image/jpeg,image/webp" aria-label="从 NovelAI 的图读参数" hidden></label>` : ''}</div>
         <div class="canvas-card"><div class="canvas-main${main ? '' : ' empty'}" style="aspect-ratio:${canvasWidth}/${canvasHeight}">${main ? `<button type="button" class="canvas-zoom" data-action="zoom" aria-label="放大查看"></button><button type="button" class="canvas-heart" data-action="heart" aria-pressed="${hearts.has(shown?.photoId)}" aria-label="${hearts.has(shown?.photoId) ? '取消收藏' : '收藏'}">${icon('heart', hearts.has(shown?.photoId))}</button>` : `<span>${comfy && !(comfy.controls.includes('width') && comfy.controls.includes('height')) ? '尺寸由工作流决定' : `${p.width} × ${p.height}`}<br>还没有图</span>`}${busy ? `<span class="canvas-busy">${esc(engineName(e))} 正在画……</span>` : ''}</div>
           ${results.length ? `<div class="canvas-side" data-keep-scroll="results">${thumbs.map((url, i) => `<button class="thumb" data-action="thumb" data-index="${i}" aria-pressed="${i === current}" aria-label="第 ${i + 1} 张${pinned.has(results[i].photoId) ? '，已固定' : ''}"${pinned.has(results[i].photoId) ? ' data-pinned' : ''}${hearts.has(results[i].photoId) ? ' data-fav' : ''}>${url ? `<img src="${esc(url)}" alt="">` : ''}</button>`).join('')}</div>` : ''}</div>
         ${shown ? `<p class="hint canvas-meta">${[shown.tool ? (shown.prompt || '') : shown.params.model, `${shown.params.width}×${shown.params.height}`, shown.params.steps ? shown.params.steps + ' 步' : '', shown.seed >= 0 ? '种子 ' + shown.seed : ''].filter(Boolean).map(esc).join(' · ')}</p>` : ''}
@@ -727,6 +728,7 @@ export function drawApp(ctx) {
         });
         break;
       case 'pick-style': pickStyle(); break;
+      case 'artist-lab': launchArtistLab(); break;
       case 'count': count = Number(el.dataset.count) || 1; render(); break;
       case 'tools-toggle': toolsOpen = !toolsOpen; render(); break;
       case 'generate': await generate(); break;
@@ -1091,15 +1093,32 @@ export function drawApp(ctx) {
     const space = api.phoneSpace?.() || {}, here = r => !!space.key && ((space.members || []).includes(r.name) || !!r.cards?.includes(space.key)), all = api.getState().routes;
     const routes = [...all.filter(here), ...all.filter(r => !here(r))];
     const d = ctx.dialog('从角色里添加', routes.length
-      ? `${routes.length > 8 ? '<div class="field"><input class="search" type="search" data-pick-search placeholder="搜索名字" aria-label="搜索角色"></div>' : ''}<div class="group">${routes.map(r => `<button class="list-row" data-pick="${esc(r.id)}" data-name="${esc([r.name, ...(r.aliases || [])].join(' ').toLowerCase())}">${avatar(r.name, r.voice ? r.engine : 'none', 36)}<span><strong>${esc(r.name)}</strong><small>${esc(r.appearance?.trim() || '还没有填写外貌 tag')}</small></span>${icon('add')}</button>`).join('')}</div>`
+      ? `${routes.length > 8 ? '<div class="field"><input class="search" type="search" data-pick-search placeholder="搜索名字" aria-label="搜索角色"></div>' : ''}<div class="group">${routes.map(r => `<button class="list-row" data-pick="${esc(r.id)}" data-name="${esc([r.name, ...(r.aliases || [])].join(' ').toLowerCase())}">${avatar(r.name, r.voice ? r.engine : 'none', 36)}<span><strong>${esc(r.name)}${r.appearances?.length > 1 ? ` <small class="chip">${r.appearances.length} 套外貌</small>` : ''}</strong><small>${esc(r.appearance?.trim() || '还没有填写外貌 tag')}</small></span>${icon('add')}</button>`).join('')}</div>`
       : '<p class="hint">还没有角色。可以先在角色 App 里新增，并填写外貌 tag。</p>');
+    const addPicked = (r, look = null) => {
+      const appearance = look ? (look.appearance || '') : (r.appearance || '');
+      const neg = look ? (look.negative || '') : (r.negative || '');
+      characters.push({name: r.name, prompt: appearance, ...(neg ? {negative: neg} : {}), position: -1});
+      d.close();
+      render();
+    };
     d.body.addEventListener('click', e => {
       const b = e.target.closest('[data-pick]');
       if (!b) return;
       const r = routes.find(x => x.id === b.dataset.pick);
-      characters.push({name: r.name, prompt: r.appearance || '', ...(r.negative ? {negative: r.negative} : {}), position: -1});
-      d.close();
-      render();
+      if (!r) return;
+      if (Array.isArray(r.appearances) && r.appearances.length > 1) {
+        const sub = ctx.dialog(`选「${r.name}」的外貌`, `<div class="group">${r.appearances.map(p => `<button class="list-row" data-pick-look="${esc(p.id)}"><span><strong>${esc(p.name)}${r.activeAppearance === p.id ? '（当前）' : ''}</strong><small class="mono">${esc(p.appearance?.trim() || '空白外貌')}</small></span>${icon('add')}</button>`).join('')}</div>`, {over: true});
+        sub.body.addEventListener('click', ev => {
+          const item = ev.target.closest('[data-pick-look]');
+          if (!item) return;
+          const look = r.appearances.find(p => p.id === item.dataset.pickLook);
+          sub.close();
+          addPicked(r, look);
+        });
+        return;
+      }
+      addPicked(r);
     });
     d.body.addEventListener('input', e => {
       if (e.target.dataset?.pickSearch === undefined) return;
@@ -1108,8 +1127,19 @@ export function drawApp(ctx) {
     });
   }
 
+  const launchArtistLab = () => openArtistLab({
+    ctx,
+    api,
+    state,
+    style,
+    currentPrompt: () => prompt,
+    currentNegative: () => negative,
+    askPaid,
+    onStyleChanged: () => render(),
+    onAfterPaid: () => refreshSubscription(true),
+  });
   // 画风: ui/draw-styles.js.
-  const {pickStyle} = styleSheets({ctx, state, styleId, style, render, shownPicture: () => results[current] ? shownBlob() : null, afterPaid: () => refreshSubscription(true)});
+  const {pickStyle} = styleSheets({ctx, state, styleId, style, render, shownPicture: () => results[current] ? shownBlob() : null, afterPaid: () => refreshSubscription(true), openArtistLab: launchArtistLab});
   watchCovers(v.root);
 
   readHearts();

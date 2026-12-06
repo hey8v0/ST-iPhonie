@@ -1,0 +1,177 @@
+/* NovelAI 画师炼丹 (Artist String Lab) — scoped to .artist-lab-sheet & .artist-lab-btn.
+   Uses only semantic theme tokens so sky / fresh / aero / custom skins work in Day & Night. */
+
+/* Entry chip & long style-name truncation inside draw-meta */
+.draw-meta [data-action=pick-style]{max-width:100%;min-width:0}
+.draw-meta [data-action=pick-style] .style-chip-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.draw-meta [data-action=pick-style]>.icon,.draw-meta [data-action=pick-style]>.chip-cover{flex-shrink:0}
+.draw-meta .artist-lab-btn{display:inline-flex;align-items:center;gap:4px}
+.draw-meta .artist-lab-btn .icon{width:15px;height:15px}
+
+/* Taller workbench sheet keeping native block scroll inside .sheet-body */
+.overlay.artist-lab-sheet .sheet{max-height:90%}
+.overlay.artist-lab-sheet .sheet-body{padding-bottom:calc(18px + env(safe-area-inset-bottom,0px));overflow-x:hidden}
+.al-info-btn{flex-shrink:0}
+
+/* Sticky top 3-tab wrapper with opaque sheet background so scrolled cards never bleed above the pill */
+.al-tabs-wrap{position:sticky;top:-6px;z-index:4;background:var(--bg);padding:6px 0 10px;margin:-6px 0 6px}
+.al-tabs{margin:0}
+.al-tabs button{min-height:38px;padding:7px 4px;font-size:13px;white-space:nowrap}
+
+/* Sections — explicit minmax(0,1fr) prevents any child from pushing grid tracks past 100% width */
+.al-pane{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0;max-width:100%}
+.al-pane>*{min-width:0;max-width:100%;box-sizing:border-box}
+.al-summary{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 12px;border-radius:14px;background:var(--card2);font-size:12.5px;color:var(--ink2);line-height:1.45}
+.al-summary strong{color:var(--ink)}
+.al-summary .al-pill{margin-left:auto}
+
+/* Compact status pills */
+.al-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:700;line-height:1.4;white-space:nowrap;background:var(--card2);color:var(--ink2)}
+.al-pill .icon{width:12px;height:12px}
+.al-pill.is-verified{background:var(--custom-soft);color:var(--custom-ink)}
+.al-pill.is-suggestion{background:var(--mini-soft);color:var(--mini-ink)}
+.al-pill.is-missing{background:var(--danger-soft);color:var(--danger)}
+.al-pill.is-locked{background:var(--nai-soft);color:var(--nai-ink)}
+
+/* Import disclosure card built cleanly on ST-iPhonie's native details/.tool-fold */
+.al-import-fold{width:100%;max-width:100%;box-sizing:border-box;margin:0;padding:0 14px;border-radius:18px;border:1px solid var(--line);box-shadow:none;overflow:hidden}
+.al-import-fold>summary{display:flex;align-items:center;gap:8px;min-height:48px;padding:11px 0;font-size:14px;font-weight:800;color:var(--ink);min-width:0}
+.al-import-fold>summary>.icon:first-child{width:18px;height:18px;color:var(--accent-ink);flex:0 0 auto}
+.al-import-fold>summary>span{flex:0 0 auto;white-space:nowrap}
+.al-import-fold>summary>small{flex:1;min-width:0;font-weight:600;font-size:12px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:right;margin-right:4px}
+.al-import-fold[open]>summary>small{visibility:hidden}
+.al-import-body{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:10px 0 14px;border-top:1px solid var(--line);min-width:0}
+.al-import-body .field{min-width:0;max-width:100%}
+.al-import-body textarea,.al-import-body input{box-sizing:border-box;width:100%;max-width:100%;min-width:0}
+.al-import-body textarea{min-height:88px;font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.5}
+.al-import-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;min-width:0}
+.al-import-actions>*{min-width:0;width:100%;box-sizing:border-box;min-height:42px;justify-content:center}
+.al-import-actions>.primary{grid-column:1/-1}
+.al-file-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;white-space:nowrap}
+
+/* Verification & filter bar */
+.al-verify-box{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px 14px;border-radius:18px;background:var(--card);border:1px solid var(--line)}
+.al-verify-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.al-verify-head .primary,.al-verify-head .secondary{min-height:40px;padding:8px 13px;font-size:13px}
+.al-verify-meta{font-size:12px;color:var(--ink2);line-height:1.5}
+.al-quick-fixes{display:flex;flex-wrap:wrap;gap:6px}
+.al-quick-fixes .chip-button{min-height:36px;font-size:12px}
+
+.al-filter-row{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none;min-width:0}
+.al-filter-row::-webkit-scrollbar{display:none}
+.al-filter-chip{flex:none;display:inline-flex;align-items:center;gap:4px;min-height:36px;padding:6px 11px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink2);font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap}
+.al-filter-chip[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-ink);border-color:transparent}
+.al-filter-chip:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+/* Native phone search row */
+.al-search-row{display:flex;gap:8px;align-items:center;min-width:0}
+.al-search-row input.search{flex:1;min-width:0;box-sizing:border-box;font-size:14px;min-height:42px;padding:8px 13px}
+.al-search-row .select{flex:0 1 124px;min-width:92px}
+.al-search-row .select select{font-size:13px;min-height:42px;padding:8px 28px 8px 11px}
+
+/* Artist rows */
+.al-list{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+.al-row{display:grid;grid-template-columns:minmax(0,1fr);gap:7px;padding:10px 11px;border-radius:16px;background:var(--card);border:1px solid var(--line);transition:opacity .15s,border-color .15s;min-width:0}
+.al-row[data-off]{opacity:.56}
+.al-row[data-locked]{border-color:var(--nai)}
+.al-row-main{display:flex;align-items:center;gap:9px;min-width:0}
+.al-check{flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:10px;border:1.5px solid var(--line);background:var(--card2);color:transparent;cursor:pointer;padding:0}
+.al-check[aria-pressed=true]{background:var(--accent-btn);border-color:transparent;color:var(--on-accent)}
+.al-check .icon{width:16px;height:16px}
+.al-row-info{flex:1;min-width:0;display:grid;gap:4px}
+.al-row-name{font-size:13.5px;font-weight:700;color:var(--ink);overflow-wrap:anywhere;line-height:1.3}
+.al-row-meta{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.al-row-acts{flex:none;display:flex;align-items:center;gap:2px}
+.al-icon-btn{display:grid;place-items:center;width:36px;height:36px;border-radius:10px;border:0;background:transparent;color:var(--ink2);cursor:pointer;padding:0;box-shadow:none}
+.al-icon-btn:hover{background:var(--card2);color:var(--ink)}
+.al-icon-btn[aria-pressed=true]{background:var(--nai-soft);color:var(--nai-ink)}
+.al-icon-btn.is-del:hover{background:var(--danger-soft);color:var(--danger)}
+.al-icon-btn .icon{width:17px;height:17px}
+.al-icon-btn:focus-visible,.al-check:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+/* Inline suggestion candidates & quick confirm */
+.al-sugg-row{display:flex;flex-wrap:wrap;gap:6px;padding-left:43px;min-width:0}
+.al-sugg-btn{display:inline-flex;align-items:center;gap:4px;min-height:34px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--mini-soft);color:var(--mini-ink);font-size:11.5px;font-weight:700;cursor:pointer;max-width:100%}
+.al-sugg-btn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.al-sugg-btn small{opacity:.8;font-weight:600;flex-shrink:0}
+.al-confirm-btn{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);background:var(--card2);color:var(--ink2);font-size:11.5px;font-weight:700;cursor:pointer}
+.al-confirm-btn .icon{width:13px;height:13px}
+.al-confirm-btn:hover{background:var(--custom-soft);color:var(--custom-ink);border-color:transparent}
+.al-more-btn{width:100%;min-height:44px;justify-content:center}
+
+/* Roll / Formula configuration tab */
+.al-preview-card{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px 14px;border-radius:18px;background:var(--card);border:1px solid var(--line)}
+.al-preview-head{display:flex;align-items:center;gap:8px}
+.al-preview-head strong{flex:1;font-size:13.5px}
+.al-preview-code{margin:0;padding:10px 12px;border-radius:12px;background:var(--card2);color:var(--ink);font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.55;word-break:break-word;user-select:text;-webkit-user-select:text}
+.al-range-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;min-width:0}
+.al-num-pair{display:flex;align-items:center;gap:6px;min-width:0}
+.al-num-pair input[type=number]{width:100%;min-width:0;box-sizing:border-box;min-height:40px;text-align:center}
+.al-num-pair span{color:var(--ink2);font-size:12px;flex-shrink:0}
+.al-prompt-tools{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.al-prompt-tools .chip-button{min-height:34px;font-size:12px}
+.al-run-bar{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding-top:2px}
+.al-run-bar .primary,.al-run-bar .secondary{width:100%;min-height:46px;justify-content:center}
+
+/* Results & Recipe Remixing tab */
+.al-rounds{display:flex;align-items:center;gap:6px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none;min-width:0}
+.al-rounds::-webkit-scrollbar{display:none}
+.al-round-tab{flex:none;display:inline-flex;align-items:center;gap:5px;min-height:38px;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink2);font-size:12.5px;font-weight:700;cursor:pointer;white-space:nowrap}
+.al-round-tab[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-ink);border-color:transparent}
+.al-round-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--ink2);padding:0 2px}
+
+.al-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;min-width:0}
+.al-card{display:flex;flex-direction:column;border-radius:16px;background:var(--card);border:2px solid var(--line);overflow:hidden;min-width:0;transition:border-color .15s,box-shadow .15s}
+.al-card[data-liked]{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+.al-card-media{position:relative;aspect-ratio:3/4;background:var(--card2);overflow:hidden}
+.al-card-zoom{all:unset;position:absolute;inset:0;width:100%;height:100%;cursor:pointer;display:grid;place-items:center}
+.al-card-zoom img{width:100%;height:100%;object-fit:cover;display:block}
+.al-card-zoom:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.al-card-state{display:grid;place-items:center;gap:6px;padding:10px;text-align:center;font-size:12px;color:var(--ink2)}
+.al-card-state .icon{width:22px;height:22px;color:var(--accent-ink)}
+.al-card-state.is-error .icon{color:var(--danger)}
+.al-card-star{position:absolute;top:7px;right:7px;z-index:2;display:grid;place-items:center;width:36px;height:36px;border-radius:999px;border:0;background:rgba(15,20,38,.58);color:#fff;cursor:pointer;padding:0;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+.al-card-star[aria-pressed=true]{background:var(--accent-btn);color:var(--on-accent)}
+.al-card-star .icon{width:18px;height:18px}
+.al-card-star:focus-visible{outline:2px solid #fff;outline-offset:1px}
+.al-card-badge{position:absolute;left:7px;top:7px;z-index:2;padding:2px 7px;border-radius:999px;background:rgba(15,20,38,.58);color:#fff;font-size:10.5px;font-weight:700;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+
+.al-card-body{display:grid;gap:6px;padding:8px 9px 9px;min-width:0;flex:1;align-content:space-between}
+.al-tags{display:flex;flex-wrap:wrap;gap:4px;min-width:0;align-content:flex-start}
+.al-tag{display:inline-flex;align-items:baseline;gap:3px;max-width:100%;padding:2px 6px;border-radius:7px;background:var(--card2);color:var(--ink);font-size:11px;line-height:1.35}
+.al-tag span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:104px}
+.al-tag b{color:var(--accent-ink);font-size:10.5px;flex-shrink:0}
+.al-tag-more{display:inline-flex;align-items:center;padding:2px 7px;border-radius:7px;border:1px solid var(--line);background:transparent;color:var(--ink2);font-size:10.5px;font-weight:700;cursor:pointer;line-height:1.35}
+.al-tag-more:hover{background:var(--card2);color:var(--ink)}
+.al-card-acts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding-top:2px}
+.al-card-act{display:inline-flex;align-items:center;justify-content:center;gap:3px;min-height:34px;padding:4px 6px;border-radius:10px;border:1px solid var(--line);background:var(--card2);color:var(--ink);font-size:11.5px;font-weight:700;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.al-card-act .icon{width:13px;height:13px;flex-shrink:0}
+.al-card-act.is-primary{background:var(--accent-soft);color:var(--accent-ink);border-color:transparent}
+.al-card-act.is-saved{background:var(--custom-soft);color:var(--custom-ink);border-color:transparent}
+.al-card-act:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+/* Sticky recipe remixing panel */
+.al-breed-bar{position:sticky;bottom:0;z-index:3;display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px;border-radius:16px;background:var(--card);border:1.5px solid var(--accent);box-shadow:var(--shadow)}
+.al-breed-head{display:flex;align-items:center;gap:8px;font-size:13px}
+.al-breed-head strong{flex:1;color:var(--ink)}
+.al-breed-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.al-breed-btn{display:grid;gap:2px;justify-items:center;align-content:center;min-height:54px;padding:8px 5px;border-radius:12px;border:1px solid var(--line);background:var(--card2);color:var(--ink);text-align:center;cursor:pointer}
+.al-breed-btn.is-main{background:var(--accent-btn);color:var(--on-accent);border-color:transparent}
+.al-breed-btn b{font-size:12.5px;line-height:1.25}
+.al-breed-btn small{font-size:10.5px;opacity:.82;line-height:1.25}
+.al-breed-btn[disabled]{opacity:.45;cursor:default}
+.al-breed-btn:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+/* Narrow screen (320px) hardening */
+@media (max-width:350px){
+  .al-grid{gap:7px}
+  .al-card-body{padding:7px}
+  .al-breed-grid{grid-template-columns:minmax(0,1fr)}
+  .al-breed-btn{min-height:44px;display:flex;justify-content:space-between;align-items:center;padding:8px 12px;text-align:left}
+  .al-range-grid{grid-template-columns:minmax(0,1fr)}
+  .al-sugg-row{padding-left:0}
+}
+
+@media (prefers-reduced-motion:reduce){
+  .al-row,.al-card{transition:none}
+}

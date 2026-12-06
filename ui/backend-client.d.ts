@@ -82,6 +82,10 @@ export interface Route {
     bindings: Partial<Record<Engine, VoiceBinding>>;
     /** Fixed appearance tags added when this character appears in a picture. */
     appearance?: string;
+    /** Multiple saved appearance tag presets that the user can switch between. */
+    appearances?: Array<{ id: string; name: string; appearance: string; negative?: string }>;
+    /** Currently active preset id inside `appearances`. */
+    activeAppearance?: string;
     storyAppearance?: boolean;
     /** 固定负面: tags kept away from this character in every picture. */
     negative?: string;
