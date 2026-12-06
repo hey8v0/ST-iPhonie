@@ -1,5 +1,5 @@
 // NovelAI 画师炼丹 (Artist String Lab) workbench inside the Drawing app.
-// Three-tab flow: 画师库 (import + updatable Danbooru dict / NAI check) → 试炼台 (controlled random mix) → 试炼结果 (star + remix).
+// Three-tab flow: 画师库 (import + groups + Danbooru dict check) → 试炼台 (controlled random mix) → 试炼结果 (star + remix).
 
 import {
   DEFAULT_LAB_CONFIG,
@@ -26,8 +26,13 @@ const STORAGE_KEY = 'st-iphonie-artist-lab-v1';
 const WHITELIST_KEY = 'st-iphonie-artist-whitelist-v1';
 const DICT_URL_KEY = 'st-iphonie-artist-dict-url-v1';
 const DICT_DB_NAME = 'st-iphonie-artist-dict-v1';
+const STATE_DB_NAME = 'st-iphonie-artist-lab-store-v1';
 const MAX_ROUNDS = 12;
 const PAGE_STEP = 60;
+
+// Per-window in-memory mirror: survives closing/reopening the dialog immediately even if localStorage is full,
+// while staying isolated across test fixtures via WeakMap.
+const memoryStores = new WeakMap();
 
 const MODE_LABELS = {
   blind: '随机试炼',
@@ -51,50 +56,134 @@ const modelFamily = model => {
   return m || 'nai';
 };
 
-// ---------- Persistence Helpers ----------
+// ---------- Persistence Helpers (IndexedDB primary + WeakMap memory + localStorage mirror) ----------
 
-function readStore(win) {
-  try {
-    const raw = win?.localStorage?.getItem(STORAGE_KEY);
-    if (!raw) return {pool: [], config: {...DEFAULT_LAB_CONFIG}, rounds: []};
-    const data = JSON.parse(raw);
-    return {
-      pool: Array.isArray(data?.pool) ? data.pool : [],
-      config: {...DEFAULT_LAB_CONFIG, ...(data?.config || {})},
-      rounds: Array.isArray(data?.rounds) ? data.rounds.slice(-MAX_ROUNDS) : [],
-    };
-  } catch {
-    return {pool: [], config: {...DEFAULT_LAB_CONFIG}, rounds: []};
-  }
+function openStoreDb(win) {
+  const idb = win?.indexedDB;
+  if (!idb) return Promise.resolve(null);
+  return new Promise(resolve => {
+    try {
+      const req = idb.open(STATE_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('state')) db.createObjectStore('state');
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
 }
 
-function writeStore(win, data) {
+async function readIdbStore(win) {
+  const db = await openStoreDb(win);
+  if (!db) return null;
+  return new Promise(resolve => {
+    try {
+      const tx = db.transaction('state', 'readonly');
+      const req = tx.objectStore('state').get('main');
+      req.onsuccess = () => { db.close(); resolve(req.result || null); };
+      req.onerror = () => { db.close(); resolve(null); };
+    } catch {
+      db.close();
+      resolve(null);
+    }
+  });
+}
+
+async function writeIdbStore(win, payload) {
+  const db = await openStoreDb(win);
+  if (!db) return false;
+  return new Promise(resolve => {
+    try {
+      const tx = db.transaction('state', 'readwrite');
+      tx.objectStore('state').put(payload, 'main');
+      tx.oncomplete = () => { db.close(); resolve(true); };
+      tx.onerror = () => { db.close(); resolve(false); };
+    } catch {
+      db.close();
+      resolve(false);
+    }
+  });
+}
+
+function slimSnapshot(data, savedAt) {
+  const slimPool = (data.pool || []).map(a => ({
+    key: a.key,
+    name: a.name,
+    weightHint: a.weightHint ?? null,
+    group: a.group || '默认',
+    enabled: a.enabled !== false,
+    locked: !!a.locked,
+    status: a.status || 'unchecked',
+    count: Number(a.count) || 0,
+    canonical: a.canonical || '',
+    candidates: Array.isArray(a.candidates) ? a.candidates.slice(0, 3) : [],
+    checkedModel: a.checkedModel || '',
+  }));
+  const slimRounds = (data.rounds || []).slice(-MAX_ROUNDS).map(r => ({
+    id: r.id,
+    index: r.index,
+    mode: r.mode,
+    seed: r.seed,
+    prompt: r.prompt,
+    createdAt: r.createdAt,
+    cards: (r.cards || []).map(c => ({
+      id: c.id,
+      items: c.items,
+      text: c.text,
+      photoId: c.photoId || '',
+      seed: c.seed,
+      liked: !!c.liked,
+      savedStyleName: c.savedStyleName || '',
+      status: c.status === 'pending' || c.status === 'running' ? 'cancelled' : c.status,
+      error: c.error || '',
+    })),
+  }));
+  const customGroups = Array.isArray(data.customGroups)
+    ? [...new Set(data.customGroups.map(g => String(g || '').trim()).filter(Boolean))]
+    : [];
+  return {
+    savedAt,
+    pool: slimPool,
+    config: {...DEFAULT_LAB_CONFIG, ...(data.config || {})},
+    rounds: slimRounds,
+    customGroups,
+  };
+}
+
+function readSyncStore(win) {
+  const mem = win ? memoryStores.get(win) : null;
+  let ls = null;
   try {
-    const slimRounds = (data.rounds || []).slice(-MAX_ROUNDS).map(r => ({
-      id: r.id,
-      index: r.index,
-      mode: r.mode,
-      seed: r.seed,
-      prompt: r.prompt,
-      createdAt: r.createdAt,
-      cards: (r.cards || []).map(c => ({
-        id: c.id,
-        items: c.items,
-        text: c.text,
-        photoId: c.photoId || '',
-        seed: c.seed,
-        liked: !!c.liked,
-        savedStyleName: c.savedStyleName || '',
-        status: c.status === 'pending' || c.status === 'running' ? 'cancelled' : c.status,
-        error: c.error || '',
-      })),
-    }));
-    win?.localStorage?.setItem(STORAGE_KEY, JSON.stringify({
-      pool: data.pool || [],
-      config: data.config || DEFAULT_LAB_CONFIG,
-      rounds: slimRounds,
-    }));
-  } catch { /* storage quota or private mode */ }
+    const raw = win?.localStorage?.getItem(STORAGE_KEY);
+    if (raw) ls = JSON.parse(raw);
+  } catch { /* storage restricted or unavailable */ }
+
+  const pick = (mem && ls)
+    ? ((mem.savedAt || 0) >= (ls.savedAt || 0) ? mem : ls)
+    : (mem || ls);
+
+  return {
+    savedAt: Number(pick?.savedAt) || 0,
+    pool: Array.isArray(pick?.pool) ? structuredClone(pick.pool) : [],
+    config: {...DEFAULT_LAB_CONFIG, ...(pick?.config || {})},
+    rounds: Array.isArray(pick?.rounds) ? structuredClone(pick.rounds).slice(-MAX_ROUNDS) : [],
+    customGroups: Array.isArray(pick?.customGroups) ? [...pick.customGroups] : [],
+  };
+}
+
+function writeAllStores(win, data, savedAt) {
+  const snap = slimSnapshot(data, savedAt);
+  if (win) memoryStores.set(win, structuredClone(snap));
+  // Primary durable storage: IndexedDB (hundreds of MB, never hits SillyTavern's 5 MB localStorage cap).
+  writeIdbStore(win, snap).catch(() => {});
+  // Fast synchronous mirror in localStorage when space permits.
+  try {
+    win?.localStorage?.setItem(STORAGE_KEY, JSON.stringify(snap));
+  } catch { /* IndexedDB + memory still hold the full state */ }
+  return snap;
 }
 
 function readWhitelist(win) {
@@ -202,16 +291,15 @@ export function openArtistLab({
   onStyleChanged = () => {},
   onAfterPaid = () => {},
 }) {
-  const store = readStore(ctx.win);
+  const store = readSyncStore(ctx.win);
   const normalized = normalizeStoredPool(store.pool);
+  let savedAt = store.savedAt || 0;
   let pool = normalized.pool;
   let config = store.config;
   let rounds = store.rounds;
+  let customGroups = store.customGroups;
   let whitelist = readWhitelist(ctx.win);
-
-  if (normalized.changed) {
-    writeStore(ctx.win, {pool, config, rounds});
-  }
+  let dirty = false;
 
   // Prefill testPrompt from the drawing page when blank.
   if (!String(config.testPrompt || '').trim()) {
@@ -243,7 +331,13 @@ export function openArtistLab({
   const urls = new Map();
   let disposed = false;
 
-  const persist = () => writeStore(ctx.win, {pool, config, rounds});
+  const persist = () => {
+    dirty = true;
+    savedAt = Math.max(Date.now(), savedAt + 1);
+    writeAllStores(ctx.win, {pool, config, rounds, customGroups}, savedAt);
+  };
+  if (normalized.changed) persist();
+
   const makeAbort = () => {
     const AC = ctx.win.AbortController || globalThis.AbortController;
     return AC ? new AC() : {signal: {aborted: false}, abort() { this.signal.aborted = true; }};
@@ -262,6 +356,7 @@ export function openArtistLab({
 
   const groupsOf = () => {
     const set = new Set(['默认']);
+    for (const g of customGroups) if (g) set.add(g);
     for (const a of pool) if (a.group) set.add(a.group);
     return [...set];
   };
@@ -276,6 +371,19 @@ export function openArtistLab({
       else if (a.status === 'missing') missing++;
     }
     return {total: pool.length, enabled, locked, verified, suggestion, missing};
+  };
+
+  const filteredPool = () => {
+    const q = searchQuery.trim().toLowerCase();
+    return pool.filter(a => {
+      if (groupFilter && (a.group || '默认') !== groupFilter) return false;
+      if (statusFilter === 'verified' && a.status !== 'verified') return false;
+      if (statusFilter === 'suggestion' && a.status !== 'suggestion') return false;
+      if (statusFilter === 'missing' && a.status !== 'missing') return false;
+      if (statusFilter === 'locked' && !a.locked) return false;
+      if (q && !a.name.toLowerCase().includes(q) && !(a.canonical || '').toLowerCase().includes(q) && !(a.group || '').toLowerCase().includes(q)) return false;
+      return true;
+    });
   };
 
   const likedCards = () => {
@@ -294,6 +402,9 @@ export function openArtistLab({
     const map = new Map(pool.map(a => [a.key, a]));
     let added = 0, skipped = 0;
     for (const item of incoming) {
+      if (item.group && item.group !== '默认' && !customGroups.includes(item.group)) {
+        customGroups = [...customGroups, item.group];
+      }
       if (map.has(item.key)) {
         skipped++;
         const cur = map.get(item.key);
@@ -351,6 +462,28 @@ export function openArtistLab({
     urls.clear();
   });
 
+  // Hydrate asynchronously from IndexedDB (recovers full pool/rounds even when localStorage was full or cleared!).
+  readIdbStore(ctx.win).then(idbData => {
+    if (disposed || dirty || !idbData) return;
+    const idbTime = Number(idbData.savedAt) || 0;
+    const idbHasMore = (idbData.pool?.length || 0) > 0 && pool.length === 0;
+    if (idbTime <= savedAt && !idbHasMore) return;
+    const norm = normalizeStoredPool(idbData.pool || []);
+    savedAt = idbTime;
+    pool = norm.pool;
+    config = {...DEFAULT_LAB_CONFIG, ...(idbData.config || {})};
+    rounds = Array.isArray(idbData.rounds) ? idbData.rounds.slice(-MAX_ROUNDS) : [];
+    customGroups = Array.isArray(idbData.customGroups) ? [...idbData.customGroups] : [];
+    activeRoundId = rounds.length ? rounds[rounds.length - 1].id : '';
+    importOpen = pool.length === 0;
+    if (tab === 'pool' && pool.length && !importDraft) {
+      // Keep user on pool if they haven't moved, just show loaded artists.
+    }
+    previewRoll = pool.length ? rollArtistString(pool, config) : {items: [], text: ''};
+    if (ctx.win) memoryStores.set(ctx.win, slimSnapshot({pool, config, rounds, customGroups}, savedAt));
+    paint();
+  }).catch(() => {});
+
   // ---------- Render Helpers ----------
   function renderTabs() {
     return `<div class="al-tabs-wrap"><div class="segmented al-tabs" role="tablist" aria-label="画师炼丹分页">
@@ -363,16 +496,7 @@ export function openArtistLab({
   function renderPoolTab() {
     const c = countsOf();
     const groups = groupsOf();
-    const q = searchQuery.trim().toLowerCase();
-    const filtered = pool.filter(a => {
-      if (groupFilter && a.group !== groupFilter) return false;
-      if (statusFilter === 'verified' && a.status !== 'verified') return false;
-      if (statusFilter === 'suggestion' && a.status !== 'suggestion') return false;
-      if (statusFilter === 'missing' && a.status !== 'missing') return false;
-      if (statusFilter === 'locked' && !a.locked) return false;
-      if (q && !a.name.toLowerCase().includes(q) && !(a.canonical || '').toLowerCase().includes(q) && !(a.group || '').toLowerCase().includes(q)) return false;
-      return true;
-    });
+    const filtered = filteredPool();
     const shown = filtered.slice(0, visibleLimit);
     const remaining = Math.max(0, filtered.length - shown.length);
 
@@ -391,6 +515,12 @@ export function openArtistLab({
       ...(c.locked ? [['locked', `必带 ${c.locked}`]] : []),
     ];
 
+    const groupCounts = new Map();
+    for (const a of pool) {
+      const g = a.group || '默认';
+      groupCounts.set(g, (groupCounts.get(g) || 0) + 1);
+    }
+
     const pct = verifyProgress?.total ? Math.round((verifyProgress.done / verifyProgress.total) * 100) : 0;
 
     return `<div class="al-pane">
@@ -398,7 +528,7 @@ export function openArtistLab({
         <summary>${icon('import')}<span>导入画师名单</span><small>${c.total ? '展开添加更多' : '粘贴 / 文件 / 画风'}</small></summary>
         <div class="al-import-body">
           <div class="field" style="margin:0">
-            <span>粘贴画师名单（支持纯名字、artist:、权重语法、换行或逗号）</span>
+            <span>粘贴画师名单</span>
             <textarea data-al-draft placeholder="例如：&#10;ciloranko, ask (askzy)&#10;1.2::artist:wlop::&#10;{{mika pikazo}}" autocomplete="off" spellcheck="false">${esc(importDraft)}</textarea>
           </div>
           <div class="field" style="margin:0">
@@ -422,8 +552,8 @@ export function openArtistLab({
           ${!verifying && (c.verified > 0 || c.suggestion > 0 || c.missing > 0) ? btn('al-verify-all', icon('refresh') + '全部重查', 'chip-button') : ''}
           ${btn('al-pool-menu', icon('more') + '管理', 'chip-button')}
         </div>
-        ${verifying && verifyProgress ? `<div class="token-bar"><i style="width:${pct}%"></i></div>
-          <div class="al-verify-meta">正在查证 ${verifyProgress.done} / ${verifyProgress.total} · 已收录 ${verifyProgress.verified} · 待修正 ${verifyProgress.suggestion} · 未在词库 ${verifyProgress.missing}</div>`
+        ${verifying && verifyProgress ? `<div class="token-bar"><i data-al-verify-bar style="width:${pct}%"></i></div>
+          <div class="al-verify-meta" data-al-verify-meta>正在查证 ${verifyProgress.done} / ${verifyProgress.total} · 已收录 ${verifyProgress.verified} · 待修正 ${verifyProgress.suggestion} · 未在词库 ${verifyProgress.missing}</div>`
           : `<div class="al-verify-meta">共 <strong>${c.total}</strong> 位（已启用 ${c.enabled} · 必带 ${c.locked}）。核对内置 8.3 万 Danbooru 画师词库，点「管理 → 词库设置」可随时在线同步或导入新词库。</div>`}
         ${(c.suggestion > 0 || c.missing > 0) && !verifying ? `<div class="al-quick-fixes">
           ${c.suggestion > 0 ? btn('al-fix-all', icon('check') + `采用全部建议 (${c.suggestion})`, 'chip-button') : ''}
@@ -431,9 +561,14 @@ export function openArtistLab({
         </div>` : ''}
       </div>
 
-      ${(c.total > 6 || groups.length > 1) ? `<div class="al-search-row">
+      <div class="al-group-bar" role="group" aria-label="按分组筛选">
+        <button type="button" class="al-group-chip" data-al-group-pick="" aria-pressed="${!groupFilter}">全部分组</button>
+        ${groups.map(g => `<button type="button" class="al-group-chip" data-al-group-pick="${esc(g)}" aria-pressed="${groupFilter === g}">${esc(g)}${groupCounts.get(g) ? ` · ${groupCounts.get(g)}` : ''}</button>`).join('')}
+        <button type="button" class="al-group-chip is-add" data-action="al-manage-groups">${icon('sliders')}管理分组</button>
+      </div>
+
+      ${c.total > 6 ? `<div class="al-search-row">
         <input class="search" type="search" data-al-search value="${esc(searchQuery)}" placeholder="搜索画师名…" aria-label="搜索画师">
-        ${groups.length > 1 ? `<span class="select"><select data-al-group-filter aria-label="按分组筛选"><option value="">全部分组</option>${groups.map(g => `<option value="${esc(g)}"${groupFilter === g ? ' selected' : ''}>${esc(g)}</option>`).join('')}</select></span>` : ''}
       </div>` : ''}
 
       <div class="al-filter-row" role="group" aria-label="按状态筛选">
@@ -449,7 +584,7 @@ export function openArtistLab({
               <div class="al-row-meta">
                 ${statusBadge(a)}
                 ${a.locked ? `<span class="al-pill is-locked">${icon('tack')}必带</span>` : ''}
-                ${a.group && a.group !== '默认' ? `<span class="al-pill">${esc(a.group)}</span>` : ''}
+                <button type="button" class="al-pill is-group-btn" data-al-move-group="${esc(a.key)}" title="点此修改分组">${esc(a.group || '默认')}</button>
               </div>
             </div>
             <div class="al-row-acts">
@@ -469,7 +604,7 @@ export function openArtistLab({
   function renderRollTab() {
     const c = countsOf();
     const groups = groupsOf();
-    const activePool = pool.filter(a => a.enabled !== false && (!config.activeGroup || a.group === config.activeGroup) && (!config.onlyVerified || a.status === 'verified'));
+    const activePool = pool.filter(a => a.enabled !== false && (!config.activeGroup || (a.group || '默认') === config.activeGroup) && (!config.onlyVerified || a.status === 'verified'));
     const lockedCount = activePool.filter(a => a.locked).length;
     const drawState = state();
     const q = api.drawQuote(drawState.params);
@@ -598,7 +733,9 @@ export function openArtistLab({
           ? `<div class="al-card-state is-error">${icon('alert')}<span>${esc(card.error || '出图失败')}</span></div>`
           : card.status === 'cancelled'
             ? `<div class="al-card-state">${icon('stop')}<span>已停止</span></div>`
-            : `<div class="al-card-state">${icon('spin')}<span>${card.status === 'running' ? '正在绘制…' : '排队中…'}</span></div>`;
+            : card.status === 'running'
+              ? `<div class="al-card-state"><span class="al-spinner">${icon('spin')}</span><span>正在绘制…</span></div>`
+              : `<div class="al-card-state is-pending">${icon('clock')}<span>排队中…</span></div>`;
 
       const allItems = card.items || [];
       const isExpanded = expandedCards.has(card.id);
@@ -663,6 +800,125 @@ export function openArtistLab({
     d.body.innerHTML = renderTabs() + bodyHtml;
     d.body.scrollTop = prevScroll;
     if (tab === 'results') hydrateRoundImages(activeRound());
+  }
+
+  // ---------- Group Helpers ----------
+  function openManageGroupsDialog() {
+    const sub = ctx.dialog('管理分组', '', {over: true});
+    const renderSub = () => {
+      const counts = new Map();
+      for (const a of pool) {
+        const g = a.group || '默认';
+        counts.set(g, (counts.get(g) || 0) + 1);
+      }
+      const list = groupsOf().filter(g => g !== '默认');
+      sub.body.innerHTML = `<div class="group pad">
+        ${field('新建分组', `<div class="inline-row"><input type="text" data-al-new-group-name maxlength="24" placeholder="例如：厚涂、赛璐璐、平涂" autocomplete="off">${btn('al-create-group-ok', icon('add') + '新建', 'chip-button')}</div>`)}
+      </div>
+      <div class="group pad" style="margin-top:10px">
+        <div class="field" style="margin:0">
+          <span>自定义分组（${list.length}）</span>
+          ${list.length ? `<div class="al-list" style="margin-top:4px">${list.map(g => `<div class="al-row"><div class="al-row-main"><div class="al-row-info"><div class="al-row-name">${esc(g)}</div><div class="al-row-meta"><span class="al-pill">${counts.get(g) || 0} 位画师</span></div></div><div class="al-row-acts"><button type="button" class="al-icon-btn" data-al-rename-group="${esc(g)}" aria-label="重命名分组 ${esc(g)}" title="重命名">${icon('edit')}</button><button type="button" class="al-icon-btn is-del" data-al-delete-group="${esc(g)}" aria-label="删除分组 ${esc(g)}" title="删除分组">${icon('trash')}</button></div></div></div>`).join('')}</div>`
+            : '<p class="hint" style="margin:4px 0 0;padding:0">还没有自定义分组。删除分组时，里面的画师会自动移回「默认」，不会删掉画师。</p>'}
+        </div>
+      </div>`;
+    };
+    renderSub();
+
+    sub.body.addEventListener('click', async ev => {
+      if (ev.target.closest('[data-action=al-create-group-ok]')) {
+        const inp = sub.body.querySelector('[data-al-new-group-name]');
+        const name = String(inp?.value || '').trim().slice(0, 24);
+        if (!name) { ctx.notify('请填写分组名称'); return; }
+        if (name === '默认' || groupsOf().includes(name)) { ctx.notify('这个分组名已经存在'); return; }
+        customGroups = [...customGroups, name];
+        groupFilter = name;
+        importGroup = name;
+        persist();
+        paint();
+        renderSub();
+        ctx.notify(`已新建分组「${name}」`);
+        return;
+      }
+
+      const renBtn = ev.target.closest('[data-al-rename-group]');
+      if (renBtn) {
+        const oldName = renBtn.dataset.alRenameGroup;
+        const ren = ctx.dialog('重命名分组', `<div class="group pad">
+          ${field('新分组名', `<input type="text" data-al-rename-input value="${esc(oldName)}" maxlength="24" autocomplete="off">`)}
+        </div>
+        <div class="actions">${btn('al-rename-group-ok', '保存名称', 'primary')}</div>`, {over: true});
+        const inp = ren.body.querySelector('[data-al-rename-input]');
+        inp?.focus({preventScroll: true});
+        inp?.select?.();
+        ren.body.addEventListener('click', e2 => {
+          if (!e2.target.closest('[data-action=al-rename-group-ok]')) return;
+          const nextName = String(inp?.value || '').trim().slice(0, 24);
+          if (!nextName) { ctx.notify('请填写分组名称'); return; }
+          if (nextName === '默认') { ctx.notify('不能改成「默认」'); return; }
+          if (nextName !== oldName && groupsOf().includes(nextName)) { ctx.notify('这个分组名已经存在'); return; }
+          customGroups = [...new Set(customGroups.map(g => g === oldName ? nextName : g))];
+          if (!customGroups.includes(nextName)) customGroups.push(nextName);
+          for (const a of pool) if (a.group === oldName) a.group = nextName;
+          if (groupFilter === oldName) groupFilter = nextName;
+          if (importGroup === oldName) importGroup = nextName;
+          if (config.activeGroup === oldName) config.activeGroup = nextName;
+          previewRoll = rollArtistString(pool, config);
+          persist();
+          ren.close();
+          paint();
+          if (sub.live !== false) renderSub();
+          ctx.notify(`已改名为「${nextName}」`);
+        });
+        return;
+      }
+
+      const delBtn = ev.target.closest('[data-al-delete-group]');
+      if (delBtn) {
+        const target = delBtn.dataset.alDeleteGroup;
+        const members = pool.filter(a => a.group === target);
+        if (members.length && !await ctx.confirm(`删除分组「${target}」？`, `里面的 ${members.length} 位画师会移回「默认」，画师本身保留。`, {over: true})) return;
+        customGroups = customGroups.filter(g => g !== target);
+        for (const a of members) a.group = '默认';
+        if (groupFilter === target) groupFilter = '';
+        if (importGroup === target) importGroup = '默认';
+        if (config.activeGroup === target) config.activeGroup = '';
+        previewRoll = rollArtistString(pool, config);
+        persist();
+        paint();
+        if (sub.live !== false) renderSub();
+        ctx.notify(`已删除分组「${target}」`);
+      }
+    });
+  }
+
+  function openMoveGroupDialog(targets, title) {
+    const groups = groupsOf();
+    const sub = ctx.dialog(title, `<div class="pick-list">
+      ${groups.map(g => `<button type="button" class="list-row" data-al-pick-dest="${esc(g)}">${icon('layers')}<span><strong>${esc(g)}</strong></span></button>`).join('')}
+    </div>
+    <div class="group pad" style="margin-top:10px">
+      ${field('或新建一个分组并移入', `<div class="inline-row"><input type="text" data-al-dest-new maxlength="24" placeholder="新分组名称" autocomplete="off">${btn('al-dest-new-ok', '移入', 'chip-button')}</div>`)}
+    </div>`, {over: true});
+    const commitMove = dest => {
+      const clean = String(dest || '').trim().slice(0, 24) || '默认';
+      if (clean !== '默认' && !customGroups.includes(clean)) customGroups = [...customGroups, clean];
+      for (const item of targets) item.group = clean;
+      previewRoll = rollArtistString(pool, config);
+      persist();
+      sub.close();
+      paint();
+      ctx.notify(`已移到「${clean}」（${targets.length} 位）`);
+    };
+    sub.body.addEventListener('click', ev => {
+      const pick = ev.target.closest('[data-al-pick-dest]');
+      if (pick) { commitMove(pick.dataset.alPickDest); return; }
+      if (ev.target.closest('[data-action=al-dest-new-ok]')) {
+        const val = sub.body.querySelector('[data-al-dest-new]')?.value.trim();
+        if (!val) { ctx.notify('请填写新分组名称'); return; }
+        commitMove(val);
+      }
+    });
   }
 
   // ---------- Dictionary Settings Sub-sheet ----------
@@ -771,6 +1027,19 @@ export function openArtistLab({
     verifyProgress = {done: 0, total: pending.length, verified: 0, suggestion: 0, missing: 0, failed: 0};
     paint();
 
+    let lastProgressPaint = 0;
+    const updateVerifyBarInPlace = prog => {
+      if (disposed || tab !== 'pool') return;
+      const now = Date.now();
+      if (prog.done < prog.total && now - lastProgressPaint < 80) return;
+      lastProgressPaint = now;
+      const pct = prog.total ? Math.round((prog.done / prog.total) * 100) : 0;
+      const bar = d.body.querySelector('[data-al-verify-bar]');
+      const meta = d.body.querySelector('[data-al-verify-meta]');
+      if (bar) bar.style.width = `${pct}%`;
+      if (meta) meta.textContent = `正在查证 ${prog.done} / ${prog.total} · 已收录 ${prog.verified} · 待修正 ${prog.suggestion} · 未在词库 ${prog.missing}`;
+    };
+
     try {
       const localIndex = await getEffectiveIndex();
       if (disposed || verifyAbort.signal.aborted) return;
@@ -796,7 +1065,7 @@ export function openArtistLab({
         },
         onProgress: prog => {
           verifyProgress = prog;
-          if (!disposed && tab === 'pool') paint();
+          updateVerifyBarInPlace(prog);
         },
       });
       persist();
@@ -860,6 +1129,7 @@ export function openArtistLab({
         photoId: '',
         seed: roundSeed,
         liked: false,
+        savedStyleName: '',
         status: 'pending',
         error: '',
       });
@@ -1030,9 +1300,9 @@ export function openArtistLab({
         },
         {
           label: '存为画风',
-          run: async i => {
+          run: i => {
             const target = doneCards[i];
-            if (target) await saveCardAsStyle(target);
+            if (target) saveCardAsStyle(target);
           },
         },
       ],
@@ -1043,7 +1313,7 @@ export function openArtistLab({
   d.overlay.addEventListener('click', e => {
     if (!e.target.closest('[data-action=al-help]')) return;
     ctx.dialog('画师炼丹怎么玩', `<div class="group pad">
-      <p><b>1. 建画师库：</b>粘贴或导入名单（支持纯名字、artist: / artist 空格、单双冒号权重与 {{}} 语法），也可一键从已有画风提取，会自动过滤质量词。</p>
+      <p><b>1. 建画师库：</b>粘贴或导入名单（支持纯名字、artist: / artist 空格、单双冒号权重与 {{}} 语法），也可一键从已有画风提取，会自动过滤质量词；点每行分组胶囊或顶部分组条可随时整理分组。</p>
       <p><b>2. 免费查证（0 Anlas）：</b>核对内置 8.3 万 Danbooru 画师词库；在「管理 → 词库设置」里可随时在线同步最新词库或导入本地 CSV，也可以手动把新画师「标为有效」。</p>
       <p><b>3. 随机试炼：</b>锁定同轮相同种子，固定测试画面，逐张出图对比不同组合的画风差异；开启「总权重平衡」可防止权重全高炸图。</p>
       <p><b>4. 选优调配：</b>给喜欢的图点星标，选「融合重组」「微调权重」或「换入新画师」继续调配下一轮；满意后点「存画风」连效果图一起保存。</p>
@@ -1138,12 +1408,6 @@ export function openArtistLab({
       }
       return;
     }
-    if (el.matches('[data-al-group-filter]')) {
-      groupFilter = el.value;
-      visibleLimit = PAGE_STEP;
-      paint();
-      return;
-    }
     if (el.dataset.alCfg === 'activeGroup') {
       config.activeGroup = el.value;
       previewRoll = rollArtistString(pool, config);
@@ -1179,6 +1443,22 @@ export function openArtistLab({
       tab = tabBtn.dataset.alTab;
       if (tab === 'roll' && !previewRoll?.text && pool.length) previewRoll = rollArtistString(pool, config);
       paint();
+      return;
+    }
+
+    const groupPickBtn = e.target.closest('[data-al-group-pick]');
+    if (groupPickBtn) {
+      groupFilter = groupPickBtn.dataset.alGroupPick;
+      if (groupFilter) importGroup = groupFilter;
+      visibleLimit = PAGE_STEP;
+      paint();
+      return;
+    }
+
+    const moveGroupBtn = e.target.closest('[data-al-move-group]');
+    if (moveGroupBtn) {
+      const item = pool.find(a => a.key === moveGroupBtn.dataset.alMoveGroup);
+      if (item) openMoveGroupDialog([item], `移动「${item.name}」到分组`);
       return;
     }
 
@@ -1348,6 +1628,7 @@ export function openArtistLab({
     if (!action) return;
 
     switch (action) {
+      case 'al-manage-groups': openManageGroupsDialog(); break;
       case 'al-import-text': {
         const incoming = parseArtistInput(importDraft, {group: importGroup.trim() || '默认'});
         if (!incoming.length) { ctx.notify('请先粘贴至少一个画师名字或 tag'); return; }
@@ -1412,8 +1693,10 @@ export function openArtistLab({
         break;
       }
       case 'al-pool-menu': {
+        const shownList = filteredPool();
         const m = ctx.dialog('管理画师库', `<div class="pick-list">
           ${btn('al-dict-open', icon('refresh') + '<span><strong>词库设置</strong><small>在线同步最新 Danbooru 词库或导入 CSV</small></span>', 'list-row')}
+          ${shownList.length ? btn('al-batch-group', icon('layers') + `<span><strong>将当前 ${shownList.length} 位移到分组</strong><small>批量归类当前筛选出的画师</small></span>`, 'list-row') : ''}
           ${btn('al-enable-all', icon('check') + '<span><strong>全部启用</strong></span>', 'list-row')}
           ${btn('al-disable-all', icon('minus') + '<span><strong>全部停用</strong></span>', 'list-row')}
           ${btn('al-unlock-all', icon('unlock') + '<span><strong>取消全部必带</strong></span>', 'list-row')}
@@ -1424,6 +1707,7 @@ export function openArtistLab({
           if (!act) return;
           m.close();
           if (act === 'al-dict-open') { await openDictSheet(); return; }
+          if (act === 'al-batch-group') { openMoveGroupDialog(shownList, `将 ${shownList.length} 位画师移到分组`); return; }
           if (act === 'al-enable-all') pool.forEach(a => { a.enabled = true; });
           else if (act === 'al-disable-all') pool.forEach(a => { a.enabled = false; });
           else if (act === 'al-unlock-all') pool.forEach(a => { a.locked = false; });

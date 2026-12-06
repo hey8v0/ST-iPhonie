@@ -1,12 +1,21 @@
 /* NovelAI 画师炼丹 (Artist String Lab) — scoped to .artist-lab-sheet & .artist-lab-btn.
    Uses only semantic theme tokens so sky / fresh / aero / custom skins work in Day & Night. */
 
-/* Entry chip & long style-name truncation inside draw-meta */
-.draw-meta [data-action=pick-style]{max-width:100%;min-width:0}
+/* Compact heading chip stack & single-row draw-meta */
+.draw-head-chips{display:flex;flex-direction:column;align-items:flex-end;gap:4px;min-width:0}
+.draw-head-chips .chip{margin:0;white-space:nowrap}
+.draw-meta.draw-meta-single{flex-wrap:nowrap;align-items:center;gap:6px}
+.draw-meta [data-action=pick-style]{flex:1 1 auto;max-width:100%;min-width:0}
 .draw-meta [data-action=pick-style] .style-chip-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .draw-meta [data-action=pick-style]>.icon,.draw-meta [data-action=pick-style]>.chip-cover{flex-shrink:0}
-.draw-meta .artist-lab-btn{display:inline-flex;align-items:center;gap:4px}
+.draw-meta .artist-lab-btn{flex:none;display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
 .draw-meta .artist-lab-btn .icon{width:15px;height:15px}
+.draw-meta.draw-meta-single .read-png{flex:none;margin-left:0;white-space:nowrap}
+
+/* Single compact bar under the canvas combining info pill + pin/compare buttons */
+.draw-result-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:4px 0 10px;min-width:0}
+.draw-result-bar .canvas-meta,.draw-result-bar .hint-fold{margin:0;min-width:0}
+.draw-result-bar .draw-result-actions{margin:0;display:flex;align-items:center;gap:6px;flex-shrink:0}
 
 /* Taller workbench sheet keeping native block scroll inside .sheet-body */
 .overlay.artist-lab-sheet .sheet{max-height:90%}
@@ -32,6 +41,16 @@
 .al-pill.is-suggestion{background:var(--mini-soft);color:var(--mini-ink)}
 .al-pill.is-missing{background:var(--danger-soft);color:var(--danger)}
 .al-pill.is-locked{background:var(--nai-soft);color:var(--nai-ink)}
+.al-pill.is-group-btn{border:1px solid var(--line);cursor:pointer;font-family:inherit}
+.al-pill.is-group-btn:hover{background:var(--accent-soft);color:var(--accent-ink);border-color:transparent}
+
+/* Group switcher row inside pool tab */
+.al-group-bar{display:flex;align-items:center;gap:6px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none;min-width:0}
+.al-group-bar::-webkit-scrollbar{display:none}
+.al-group-chip{flex:none;display:inline-flex;align-items:center;gap:4px;min-height:34px;padding:5px 11px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink2);font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap}
+.al-group-chip[aria-pressed=true]{background:var(--nai-soft);color:var(--nai-ink);border-color:transparent}
+.al-group-chip.is-add{border-style:dashed;color:var(--accent-ink)}
+.al-group-chip .icon{width:13px;height:13px}
 
 /* Import disclosure card built cleanly on ST-iPhonie's native details/.tool-fold */
 .al-import-fold{width:100%;max-width:100%;box-sizing:border-box;margin:0;padding:0 14px;border-radius:18px;border:1px solid var(--line);box-shadow:none;overflow:hidden}
@@ -129,7 +148,10 @@
 .al-card-zoom:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .al-card-state{display:grid;place-items:center;gap:6px;padding:10px;text-align:center;font-size:12px;color:var(--ink2)}
 .al-card-state .icon{width:22px;height:22px;color:var(--accent-ink)}
+.al-card-state.is-pending .icon{color:var(--ink2);opacity:.75}
 .al-card-state.is-error .icon{color:var(--danger)}
+.al-spinner{display:inline-grid;place-items:center;animation:al-spin .85s linear infinite}
+@keyframes al-spin{to{transform:rotate(360deg)}}
 .al-card-star{position:absolute;top:7px;right:7px;z-index:2;display:grid;place-items:center;width:36px;height:36px;border-radius:999px;border:0;background:rgba(15,20,38,.58);color:#fff;cursor:pointer;padding:0;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
 .al-card-star[aria-pressed=true]{background:var(--accent-btn);color:var(--on-accent)}
 .al-card-star .icon{width:18px;height:18px}
@@ -174,4 +196,5 @@
 
 @media (prefers-reduced-motion:reduce){
   .al-row,.al-card{transition:none}
+  .al-spinner{animation:none}
 }
