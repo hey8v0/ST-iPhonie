@@ -5,6 +5,7 @@ import { createEmbeddingCache, getEmbeddingCacheKey } from '../vector/embedding-
 import { runApiRequest } from '../shared/request-policy.js';
 import { createBm25Index } from '../vector/bm25-index.js';
 import { groupRecallCandidates, markNamedRecords, recallLimits, selectRecallPlan } from '../vector/recall-plan.js';
+import { runStoryPpr } from '../vector/ppr-graph.js';
 import { vectorRuntimeFieldNames } from '../core/config-sync.js';
 import { isMemoryCurrent, activeStoryCoverage, summaryItems, storyTimeContext } from '../memory/story-state.js';
 import { isRpVectorRecord, removeRpVectorCache } from '../vector/source-policy.js';
@@ -63,6 +64,8 @@ export function createVectorMemoryService({
     getFactsKeywords = () => [],
     // Or both hints at once: { keywords, floors, causalFloors, causalLinks, named }.
     getFactsHints = null,
+    getFactsState = null,
+    getUserName = null,
     getSceneEntities = null,
     getStageMemoryBlocks = null,
     // The floors this round leaves out of what it sends (send-trim): the model does not see them, so recall may bring them.
@@ -516,6 +519,10 @@ export function createVectorMemoryService({
             matchedChunks: item.matchedChunks || 1,
             keywordHits: item.keywordHitsTotal || item.keywordHits || 0,
             lexicalScore: Number((item.lexicalScore || 0).toFixed(4)),
+            graphScore: Number((item.graphScore || 0).toFixed(4)),
+            graphHops: Number.isInteger(item.graphHops) ? item.graphHops : 0,
+            graphPath: Array.isArray(item.graphPath) ? item.graphPath.slice(0, 6) : [],
+            graphPathText: typeof item.graphPathText === 'string' ? item.graphPathText : '',
             matchedTerms: Array.isArray(item.matchedTerms) ? item.matchedTerms.slice(0, 8) : [],
             matchedPhrases: Array.isArray(item.matchedPhrases) ? item.matchedPhrases.slice(0, 8) : [],
             matchedKeywords: Array.isArray(item.matchedKeywords) ? item.matchedKeywords.slice(0, 8) : [],
@@ -1154,8 +1161,10 @@ export function createVectorMemoryService({
         // 剧情事实 hints & on-demand recall gate run locally before any query-rewrite / embedding / rerank API request.
         let factsKeywords = [], factsFloors = [], factsCausalFloors = [], factsCausalLinks = [], factsNamed = [];
         let recentUserLines = [];
+        let recentSeedText = String(explicitQuery || '').trim();
         try {
             const recent = getVectorQueryText(state, explicitQuery).split(/\n\n关键词提示：/)[0];
+            if (recent) recentSeedText = recent;
             const visibleCount = Math.max(0, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages));
             const { lines, before } = latestUserLines(getRecentRecallMessages(state, visibleCount + 3));
             recentUserLines = lines;
@@ -1243,6 +1252,32 @@ export function createVectorMemoryService({
         });
 
         markNamedRecords(scored, factsNamed);
+        if (state.vectorMemory.graphRecallEnabled !== false) {
+            try {
+                const factsState = getFactsState ? getFactsState(state) : state.facts;
+                if (factsState?.settings?.enabled !== false && Array.isArray(factsState?.cards) && factsState.cards.length) {
+                    const userName = String((getUserName ? getUserName(state) : getContext?.()?.name1) || '').trim();
+                    const pprMap = runStoryPpr({
+                        facts: factsState,
+                        records: scored,
+                        seedText: recentSeedText || queries.join('\n'),
+                        seedKeywords: keywords,
+                        causalLinks: factsCausalLinks,
+                        userName,
+                    });
+                    if (pprMap.size) {
+                        for (const item of scored) {
+                            const hit = pprMap.get(item.id);
+                            if (!hit) continue;
+                            item.graphScore = hit.graphScore;
+                            item.graphHops = hit.graphHops;
+                            item.graphPath = hit.graphPath;
+                            item.graphPathText = hit.graphPathText;
+                        }
+                    }
+                }
+            } catch (error) { console.warn('[BakemonoMemory] story PPR graph recall failed', error); }
+        }
         const preparedLexicalIndex = getLexicalIndex(state);
         const prepared = await preparedLexicalIndex.prepare(scored, {
             yieldToUi, isCurrent: () => isCurrent() && lexicalState === state,
@@ -1252,11 +1287,15 @@ export function createVectorMemoryService({
             if (configuration === indexConfigurationKey(state)) return deferSourceUpdate(state);
             return clearVectorRecall('词索引准备期间正文或配置发生变化，请刷新后重试。', state);
         }
+        const effectiveGraphWeight = state.vectorMemory.graphRecallEnabled === false
+            ? 0
+            : (state.vectorMemory.graphWeight ?? defaultVectorMemory.graphWeight ?? 0.24);
         let embeddingCandidates = selectHybridCandidates(scored, queries, keywords, {
             lexicalIndex: preparedLexicalIndex,
             embeddingThreshold,
             candidateCount: rerankCandidateCount,
             keywordBoost: state.vectorMemory.keywordBoost ?? defaultVectorMemory.keywordBoost,
+            graphWeight: effectiveGraphWeight,
         });
         if (!embeddingCandidates.length) {
             const contextWindowMessages = Math.max(0, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages));
@@ -1268,6 +1307,7 @@ export function createVectorMemoryService({
                     embeddingThreshold: 0,
                     candidateCount: rerankCandidateCount,
                     keywordBoost: state.vectorMemory.keywordBoost ?? defaultVectorMemory.keywordBoost,
+                    graphWeight: effectiveGraphWeight,
                 });
             }
         }

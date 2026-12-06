@@ -390,6 +390,25 @@ export function storyApp(ctx) {
     </div>`;
   }
 
+  function renderHitBreakdown(hit) {
+    const bits = [];
+    const sim = Number(hit?.similarity || 0);
+    const lex = Number(hit?.lexicalScore || 0);
+    const graph = Number(hit?.graphScore || 0);
+    if (sim > 0) bits.push(`<span class="story-score-chip">向量 ${sim.toFixed(2)}</span>`);
+    if (lex > 0) bits.push(`<span class="story-score-chip">词法 ${lex.toFixed(2)}</span>`);
+    if (graph > 0) bits.push(`<span class="story-score-chip is-graph">图谱 +${graph.toFixed(2)}</span>`);
+    return bits.length ? `<span class="story-score-chips">${bits.join('')}</span>` : '';
+  }
+
+  function renderGraphPath(hit, { detail = false } = {}) {
+    const pathText = String(hit?.graphPathText || '').trim();
+    if (!pathText) return '';
+    const hops = Number(hit?.graphHops || 0);
+    const prefix = detail && hops > 1 ? `${hops} 跳联想` : '联想路径';
+    return `<span class="story-graph-path${detail ? ' is-detail' : ''}">${icon('branch')}<span><strong>${prefix}</strong>：${esc(pathText)}</span></span>`;
+  }
+
   function renderVectorTab(s) {
     const v = s.vector || {};
     const providerTag = v.effectiveProvider === 'phone'
@@ -434,6 +453,8 @@ export function storyApp(ctx) {
             <span class="story-card-title">${esc(hit.title || `楼层 #${hit.messageId}`)}</span>
           </span>
           <p class="story-card-body">${esc(hit.preview || hit.text || '')}</p>
+          ${renderGraphPath(hit)}
+          ${renderHitBreakdown(hit)}
           <span class="story-card-meta">
             ${hit.matchedKeywords?.length ? `<span>命中：${esc(hit.matchedKeywords.join('、'))}</span>` : ''}
             ${hit.decisionReason ? `<span>${esc(hit.decisionReason)}</span>` : ''}
@@ -969,9 +990,10 @@ export function storyApp(ctx) {
         ${card.injected ? '<span class="story-pill accent">本轮已注入</span>' : ''}
         ${card.status === 'retired' ? '<span class="story-pill">已结束</span>' : ''}
       </div>
-      ${card.aliases?.length || card.triggers?.length ? `<div class="story-scene-box">
+      ${card.aliases?.length || card.triggers?.length || card.relations?.length ? `<div class="story-scene-box">
         ${card.aliases?.length ? `<div><strong>别名</strong>：${esc(card.aliases.join('、'))}</div>` : ''}
         ${card.triggers?.length ? `<div><strong>触发词</strong>：${esc(card.triggers.join('、'))}</div>` : ''}
+        ${card.relations?.length ? `<div><strong>关联</strong>：${esc(card.relations.map(r => `${r.rel || '关联'} → ${r.target}`).join('、'))}</div>` : ''}
       </div>` : ''}
       ${entries.length ? `<div class="story-fact-fields">
         ${entries.map(([key, val]) => `<div class="story-fact-block">
@@ -1034,6 +1056,7 @@ export function storyApp(ctx) {
         ${field('名称', input('cardName', existingCard?.name || '', 'text', 'placeholder="输入名字或标题"'))}
         ${field('别名（顿号或逗号分隔）', input('cardAliases', (existingCard?.aliases || []).join('、'), 'text', 'placeholder="小名、称号或外号"'))}
         ${field('触发词（提到这些词时自动带入）', input('cardTriggers', (existingCard?.triggers || []).join('、'), 'text', 'placeholder="可选"'))}
+        ${currentKind !== 'note' ? field('跨卡关联（格式 关系:卡名，顿号分隔，用于图谱联想）', input('cardRelations', (existingCard?.relations || []).map(r => `${r.rel || '关联'}:${r.target}`).join('、'), 'text', 'placeholder="例如：持有:青玉佩、签署:封锁令"')) : ''}
         ${(meta.fields || []).map(k => {
           const hint = meta.hints?.[k] || '';
           const lockTag = locked.has(k) ? '<span class="story-field-lock">手动锁定</span>' : '';
@@ -1059,12 +1082,15 @@ export function storyApp(ctx) {
         for (const el of sheet.body.querySelectorAll('[data-fact-field]')) {
           fields[el.dataset.factField] = el.value;
         }
+        const relInput = sheet.body.querySelector('[data-field="cardRelations"]');
+        const relations = relInput ? split(relInput.value) : undefined;
         await ctx.api.storySaveFactCard({
           ...(existingCard?.id ? { id: existingCard.id } : {}),
           kind: currentKind,
           name,
           aliases: split(sheet.body.querySelector('[data-field="cardAliases"]')?.value),
           triggers: split(sheet.body.querySelector('[data-field="cardTriggers"]')?.value),
+          ...(relations !== undefined ? { relations } : {}),
           fields,
           pinned: !!sheet.body.querySelector('[data-field="cardPinned"]')?.checked,
           status: sheet.body.querySelector('[data-field="cardEnded"]')?.checked ? 'retired' : 'active',
@@ -1222,6 +1248,7 @@ export function storyApp(ctx) {
           topK: Math.max(1, Number(val('vecTopK') || 4)),
           maxInjectChars: Math.max(200, Number(val('vecMaxChars') || 1600)),
           keywordTriggers: String(val('vecKeywords') || ''),
+          graphRecallEnabled: chk('vecGraphRecall'),
           rerankEnabled: chk('vecRerank'),
           customApi: {
             baseUrl: String(val('vecCustomUrl') || '').trim(),
@@ -1324,6 +1351,7 @@ export function storyApp(ctx) {
         ${field('最多召回条数 (Top-K)', input('vecTopK', vec.topK ?? 4, 'number', 'min="1" max="20"'))}
         ${field('召回总字数上限', input('vecMaxChars', vec.maxInjectChars ?? 1600, 'number', 'min="200" max="12000"'))}
         ${field('自定义触发词', input('vecKeywords', vec.keywordTriggers || '', 'text', 'placeholder="逗号分隔"'))}
+        ${toggle('vecGraphRecall', '启用图谱联想召回（PPR）', vec.graphRecallEnabled !== false, '复用剧情事实卡自动构建关联图谱，零额外模型开销。')}
         ${field('独立嵌入接口地址（选自定义时填写）', input('vecCustomUrl', vec.customApi?.baseUrl || '', 'url', 'placeholder="https://.../v1"'))}
         ${field('独立嵌入密钥（留空保持不变）', input('vecCustomKey', '', 'password', `placeholder="${vec.customApi?.hasKey ? '已保存，留空不变' : '可选'}"`))}
         ${modelComboField('embedding', 'vecCustomModel', '独立嵌入模型名', vec.customApi?.model || '')}
@@ -1710,9 +1738,11 @@ export function storyApp(ctx) {
     if (!hit) return;
     openSheet(hit.title || `楼层 #${hit.messageId}`, `<div class="story-sheet-stack">
       <div class="story-card-meta">
-        <span class="story-pill accent">相关度 ${Number(hit.score || 0).toFixed(3)}</span>
+        <span class="story-pill accent">综合分 ${Number(hit.score || 0).toFixed(3)}</span>
         ${hit.decisionReason ? `<span>${esc(hit.decisionReason)}</span>` : ''}
       </div>
+      ${renderHitBreakdown(hit)}
+      ${renderGraphPath(hit, { detail: true })}
       <pre class="story-code-box">${esc(hit.text || hit.preview || '')}</pre>
     </div>`, [
       { label: '复制片段', style: 'primary', onClick: async () => { await copyText(ctx.win, hit.text || hit.preview || ''); ctx.notify('已复制'); } },

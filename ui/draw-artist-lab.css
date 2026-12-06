@@ -17,6 +17,14 @@
 .draw-result-bar .canvas-meta,.draw-result-bar .hint-fold{margin:0;min-width:0}
 .draw-result-bar .draw-result-actions{margin:0;display:flex;align-items:center;gap:6px;flex-shrink:0}
 
+/* Character position fold: stack pad above horizontal action bar so auto-pos + guide select never overflow */
+.char-pos .char-pos-body{flex-direction:column;align-items:center;gap:10px}
+.char-pos .char-pos-body .pos-free{align-self:center;max-width:100%}
+.char-pos .char-pos-body .pos-tools{flex:none;width:100%;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.char-pos .char-pos-body .pos-tools .text-button{white-space:nowrap;min-height:38px;padding:6px 4px}
+.char-pos .char-pos-body .pos-guide{flex:0 1 auto;max-width:100%;flex-wrap:wrap}
+.char-pos .char-pos-body .pos-guide .select{max-width:100%}
+
 /* Taller workbench sheet keeping native block scroll inside .sheet-body */
 .overlay.artist-lab-sheet .sheet{max-height:90%}
 .overlay.artist-lab-sheet .sheet-body{padding-bottom:calc(18px + env(safe-area-inset-bottom,0px));overflow-x:hidden}

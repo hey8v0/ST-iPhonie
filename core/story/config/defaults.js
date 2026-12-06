@@ -669,6 +669,8 @@ export function createDefaultConfiguration({
         embeddingThreshold: 0.22,
         rerankThreshold: 0.45,
         keywordBoost: 0.18,
+        graphRecallEnabled: true,
+        graphWeight: 0.24,
         maxInjectChars: 2600,
         recallSafetyChars: 12000,
         summaryMaxChars: 520,

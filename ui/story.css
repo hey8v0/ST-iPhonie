@@ -78,6 +78,13 @@
 .story-card-title{font-size:14px;font-weight:800;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 110px}
 .story-card-body{margin:0;font-size:12.5px;line-height:1.52;color:var(--ink2);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
 .story-card-meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11.5px;color:var(--ink2);min-width:0}
+.story-score-chips{display:flex;flex-wrap:wrap;gap:5px;align-items:center;min-width:0}
+.story-score-chip{display:inline-flex;align-items:center;padding:2px 7px;border-radius:999px;background:var(--card2);color:var(--ink2);font-size:10.5px;font-weight:700;line-height:1.35;font-variant-numeric:tabular-nums;white-space:nowrap}
+.story-score-chip.is-graph{background:var(--accent-soft);color:var(--accent-ink)}
+.story-graph-path{display:flex;align-items:flex-start;gap:5px;padding:6px 9px;border-radius:10px;background:var(--accent-soft);color:var(--accent-ink);font-size:11.5px;line-height:1.45;min-width:0;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere}
+.story-graph-path .icon{width:13px;height:13px;flex:none;margin-top:2px}
+.story-graph-path strong{font-weight:800}
+.story-graph-path.is-detail{padding:9px 11px;border-radius:12px;font-size:12.5px}
 
 /* 概览「本轮注入内容」两段式整齐排版 */
 .story-section-row{display:grid;grid-template-columns:minmax(0,1fr);gap:5px;width:100%;min-height:54px;padding:12px 0;border:0;border-bottom:1px solid var(--line);background:transparent;color:var(--ink);text-align:left;cursor:pointer;min-width:0;box-sizing:border-box}

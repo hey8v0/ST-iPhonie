@@ -45,8 +45,10 @@ export function computeHybridRerankScore(record = {}, options = {}) {
     const semanticWeight = Math.max(0, Number(options.semanticWeight ?? 0.68));
     const lexicalWeight = Math.max(0, Number(options.lexicalWeight ?? 0.32));
     const keywordBoost = Math.max(0, Number(options.keywordBoost ?? 0.18));
+    const graphWeight = Math.max(0, Number(options.graphWeight ?? 0.24));
     const embeddingScore = Math.max(0, Math.min(1, Number(record.embeddingScore ?? record.similarity ?? 0)));
     const lexicalScore = Math.max(0, Math.min(1, Number(record.lexicalScore || 0)));
+    const graphScore = Math.max(0, Math.min(1, Number(record.graphScore || 0)));
     // A record 剧情事实 points at (factsHint) counts as one more keyword match.
     const keywordCount = (Array.isArray(record.matchedKeywords)
         ? record.matchedKeywords.length
@@ -56,11 +58,12 @@ export function computeHybridRerankScore(record = {}, options = {}) {
     const base = embeddingScore * semanticWeight
         + lexicalScore * lexicalWeight
         + keywordScore * keywordBoost;
+    const graphBonus = graphScore * graphWeight;
     const causalBonus = record.causalHit ? Math.max(0, Number(options.causalBoost ?? 0.08)) : 0;
-    const sceneBonus = base > 0.08 && Number(record.sceneEntityHits) > 0
+    const sceneBonus = (base + graphBonus) > 0.08 && Number(record.sceneEntityHits) > 0
         ? Math.min(0.06, Number(record.sceneEntityHits) * 0.03)
         : 0;
-    return Math.max(0, Math.min(1, base + causalBonus + sceneBonus));
+    return Math.max(0, Math.min(1, base + graphBonus + causalBonus + sceneBonus));
 }
 
 function rankOf(records = []) {
@@ -90,14 +93,24 @@ export function selectHybridCandidates(records = [], queries = [], keywordTerms 
         .sort((a, b) => Number(b.keywordHits || 0) - Number(a.keywordHits || 0)
             || Number(b.lexicalScore || 0) - Number(a.lexicalScore || 0))
         .slice(0, candidateCount);
+    const graphThreshold = Math.max(0, Number(options.graphThreshold ?? 0.14));
+    const graphRanked = enriched
+        .filter(record => Number(record.graphScore || 0) >= graphThreshold)
+        .slice()
+        .sort((a, b) => Number(b.graphScore || 0) - Number(a.graphScore || 0)
+            || Number(b.embeddingScore || 0) - Number(a.embeddingScore || 0)
+            || Number(b.messageId || 0) - Number(a.messageId || 0))
+        .slice(0, Math.min(candidateCount, 12));
     const vectorRanks = rankOf(vectorRanked);
     const lexicalRanks = rankOf(lexicalRanked);
     const keywordRanks = rankOf(keywordRanked);
+    const graphRanks = rankOf(graphRanked);
     // A record the line names (see markNamedRecords) is a candidate however little it looks like the query.
     const candidateIds = new Set([
         ...vectorRanked.map(record => record.id),
         ...lexicalRanked.map(record => record.id),
         ...keywordRanked.map(record => record.id),
+        ...graphRanked.map(record => record.id),
         ...enriched.filter(record => record.guaranteed).map(record => record.id),
     ]);
     return enriched
@@ -105,12 +118,14 @@ export function selectHybridCandidates(records = [], queries = [], keywordTerms 
         .map(record => {
             const hybridScore = computeHybridRerankScore(record, {
                 keywordBoost: options.keywordBoost,
+                graphWeight: options.graphWeight,
                 explicitKeywordCount,
             });
             const reciprocalRankScore = [
                 vectorRanks.get(record.id),
                 lexicalRanks.get(record.id),
                 keywordRanks.get(record.id),
+                graphRanks.get(record.id),
             ].filter(Boolean).reduce((sum, rank) => sum + 1 / (60 + rank), 0);
             return {
                 ...record,
@@ -118,6 +133,7 @@ export function selectHybridCandidates(records = [], queries = [], keywordTerms 
                 reciprocalRankScore,
                 vectorRank: vectorRanks.get(record.id) || 0,
                 lexicalRank: lexicalRanks.get(record.id) || 0,
+                graphRank: graphRanks.get(record.id) || 0,
             };
         })
         .sort((a, b) => Number(!!b.guaranteed) - Number(!!a.guaranteed)

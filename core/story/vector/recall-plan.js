@@ -104,8 +104,9 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         decisions.push(decision);
         const drop = reason => { decision.decisionReason = reason; };
         if (!isCurrent(group)) { drop('来源已变化'); continue; }
-        // A floor the line names and that has no summary comes with its body, or it would not come at all.
-        const closeEnough = !!group.bodyText && (group.rerankScore >= threshold || (!!group.guaranteed && !group.summaryText));
+        // A floor the line names (or strongly linked via PPR graph) and that has no summary comes with its body.
+        const strongGraphOnly = Number(group.graphScore || 0) >= 0.45 && !group.summaryText;
+        const closeEnough = !!group.bodyText && (group.rerankScore >= threshold || (!!group.guaranteed && !group.summaryText) || strongGraphOnly);
         const isChapter = !!group.isSavedSummary && ['stage', 'epic'].includes(group.summaryType);
         const strongChapter = isChapter && (group.rerankScore >= threshold || !!group.guaranteed);
         const options = [];
@@ -141,12 +142,15 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         if (!chosen) { drop(reason); continue; }
         const { hit } = chosen;
         hit.decisionReason = hit.recallTier === 'event' ? '这段总结本身够像'
-            : hit.recallTier === 'full' ? '够像，带正文'
+            : hit.recallTier === 'full' ? (strongGraphOnly && group.rerankScore < threshold ? '图谱联想命中，无摘要带正文' : '够像，带正文')
             : !group.bodyText ? (group.isSavedSummary || group.memoryHash ? '已存的总结' : '带摘要')
             : !closeEnough ? '没到带正文的程度，带摘要'
             : fulls >= maxFull ? `正文已满 ${maxFull} 条，带摘要`
             : '正文放不下或重复，带摘要';
         if (group.guaranteed) hit.decisionReason = `点名「${group.guaranteed}」，保底带上；${hit.decisionReason}`;
+        else if (Number(group.graphScore || 0) >= 0.25 && Number(group.embeddingScore ?? group.similarity ?? 0) < 0.22 && Number(group.lexicalScore || 0) < 0.1 && !hit.decisionReason.startsWith('图谱联想')) {
+            hit.decisionReason = `图谱联想命中；${hit.decisionReason}`;
+        }
         hit.preview = hit.text.slice(0, 220);
         seen.add(chosen.identity);
         used += chosen.cost;

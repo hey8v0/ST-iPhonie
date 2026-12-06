@@ -4,11 +4,22 @@
  */
 import { factFields, factKindLabels } from './model.js';
 
+const formatRelations = list => (Array.isArray(list) ? list : []).map(item => `${item.rel || '关联'}→${item.target}`).join('、');
+
 export function describeChange(change) {
-    if (change.created) return { verb: '新建', fields: factFields[change.kind].filter(key => change.after?.[key]).map(key => ({ key, before: '', after: change.after[key] })) };
+    if (change.created) {
+        const fields = factFields[change.kind].filter(key => change.after?.[key]).map(key => ({ key, before: '', after: change.after[key] }));
+        if (change.relationsAfter?.length) fields.push({ key: '关联', before: '', after: formatRelations(change.relationsAfter) });
+        return { verb: '新建', fields };
+    }
     if (change.statusAfter === 'retired' && change.statusBefore !== 'retired') return { verb: '结束', fields: [] };
     const fields = factFields[change.kind].filter(key => (change.before?.[key] || '') !== (change.after?.[key] || ''))
         .map(key => ({ key, before: change.before?.[key] || '', after: change.after?.[key] || '', compacted: !!change.compacted?.includes(key) }));
+    if (change.relationsAfter || change.relationsBefore) {
+        const beforeRel = formatRelations(change.relationsBefore);
+        const afterRel = formatRelations(change.relationsAfter);
+        if (beforeRel !== afterRel) fields.push({ key: '关联', before: beforeRel, after: afterRel, compacted: false });
+    }
     if (change.mergedFrom?.length) fields.unshift({ key: '并入', before: '', after: change.mergedFrom.map(card => card.name).join('、') });
     const verb = change.statusBefore === 'retired' ? '恢复' : change.mergedFrom?.length ? '合并' : '修改';
     return { verb, fields };

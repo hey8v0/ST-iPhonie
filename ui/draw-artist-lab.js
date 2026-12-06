@@ -1097,20 +1097,19 @@ export function openArtistLab({
     const batch = Math.max(1, Math.min(8, Number(config.batchSize) || 4));
     const drawState = state();
     const curStyle = style();
-    const q = api.drawQuote(drawState.params);
-    const paid = await askPaid(q, batch);
-    if (paid === false) return;
-
+    const lockSeed = config.lockSeed !== false;
     const scenePrompt = String(config.testPrompt || '').trim() || String(currentPrompt() || '').trim() || SAMPLE_TEST_PROMPT;
-    const roundSeed = config.lockSeed !== false
+    const roundSeed = lockSeed
       ? (Number.isInteger(Number(config.seed)) && Number(config.seed) >= 0 ? Number(config.seed) : Math.floor(Math.random() * 4294967295))
       : -1;
 
+    // Roll recipes BEFORE quoting/charging so locked-seed rounds can deduplicate identical recipes
+    // and never ask for or waste extra quotas/Anlas on duplicate (prompt + same seed) requests.
     const seenRecipes = new Set();
     const cards = [];
     for (let i = 0; i < batch; i++) {
       let rolled = null;
-      for (let attempt = 0; attempt < 8; attempt++) {
+      for (let attempt = 0; attempt < 12; attempt++) {
         const candidate = mode === 'blind'
           ? rollArtistString(pool, config)
           : breedArtistString(parents, pool, config, {mode});
@@ -1118,9 +1117,13 @@ export function openArtistLab({
         if (!seenRecipes.has(candidate.text)) break;
       }
       if (!rolled?.text) {
-        ctx.notify('可用画师数量不足，请检查筛选或分组设置', {error: true});
-        return;
+        if (!cards.length) {
+          ctx.notify('可用画师数量不足，请检查筛选或分组设置', {error: true});
+          return;
+        }
+        break;
       }
+      if (lockSeed && seenRecipes.has(rolled.text)) continue;
       seenRecipes.add(rolled.text);
       cards.push({
         id: `c-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1133,6 +1136,19 @@ export function openArtistLab({
         status: 'pending',
         error: '',
       });
+    }
+
+    if (!cards.length) {
+      ctx.notify('可用画师数量不足，请检查筛选或分组设置', {error: true});
+      return;
+    }
+
+    const q = api.drawQuote(drawState.params);
+    const paid = await askPaid(q, cards.length);
+    if (paid === false) return;
+
+    if (lockSeed && cards.length < batch) {
+      ctx.notify(`锁种子模式下可用不重复组合仅 ${cards.length} 种，已自动去重为画 ${cards.length} 张`);
     }
 
     const round = {
@@ -1415,22 +1431,23 @@ export function openArtistLab({
       paint();
       return;
     }
-    if (el.dataset.toggle === 'al-balance') {
+    const toggleKey = el.dataset.field || el.dataset.toggle;
+    if (toggleKey === 'al-balance') {
       config.balanceWeights = el.checked;
       previewRoll = rollArtistString(pool, config);
       persist();
       paint();
-    } else if (el.dataset.toggle === 'al-prefix') {
+    } else if (toggleKey === 'al-prefix') {
       config.usePrefix = el.checked;
       previewRoll = rollArtistString(pool, config);
       persist();
       paint();
-    } else if (el.dataset.toggle === 'al-only-verified') {
+    } else if (toggleKey === 'al-only-verified') {
       config.onlyVerified = el.checked;
       previewRoll = rollArtistString(pool, config);
       persist();
       paint();
-    } else if (el.dataset.toggle === 'al-lock-seed') {
+    } else if (toggleKey === 'al-lock-seed') {
       config.lockSeed = el.checked;
       persist();
       paint();
