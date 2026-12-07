@@ -27,7 +27,7 @@ export function createScanController({
     let cachedState = null;
     let cachedRules = '';
     let messageCache = [];
-    function scanBakemonoBlocks({ persist = true, render = persist } = {}) {
+    function scanBakemonoBlocks({ persist = true, render = persist, inject = true } = {}) {
         const state = getState();
         const scanned = [];
         const scannedForBlocks = [];
@@ -105,7 +105,7 @@ export function createScanController({
             saveState();
         }
 
-        syncInjection();
+        if (inject) syncInjection();
         if (render) {
             renderWorkbenchScope(workbenchRenderScopes.SCAN, `扫描完成：找到 ${scanned.length} 个可总结片段。`);
         }

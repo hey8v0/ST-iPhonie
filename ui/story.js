@@ -933,9 +933,9 @@ export function storyApp(ctx) {
       headerMoreLabel: '摘要操作',
       headerMore: async previewDialog => {
         const choice = await menu(ctx, `${item.title || item.kindLabel} · 操作`, [
-          { key: 'edit', icon: 'edit', label: '编辑摘要', note: '修改这条摘要的正文内容' },
+          ...(!item.fromFloor ? [{ key: 'edit', icon: 'edit', label: '编辑摘要', note: '修改这条摘要的正文内容' }] : []),
           { key: 'copy', icon: 'copy', label: '复制正文', note: '复制到剪贴板' },
-          { key: 'delete', icon: 'trash', label: '删除摘要', note: '从已保存记忆中移除', danger: true },
+          ...(!item.fromFloor ? [{ key: 'delete', icon: 'trash', label: '删除摘要', note: '从已保存记忆中移除', danger: true }] : []),
         ], { over: true });
         if (!choice) return;
         if (choice === 'edit') {
@@ -1293,7 +1293,7 @@ export function storyApp(ctx) {
 
       <details class="story-details"><summary>扫描与摘要来源</summary><div class="story-details-body">
         ${field('读取标签（摘要标签也用于向量索引）', input('includeTags', st.scanRules?.includeTags || ''))}
-        ${field('排除标签（扫描、摘要来源与索引共用）', input('excludeTags', st.scanRules?.excludeTags || ''))}
+        ${field('排除标签（扫描、摘要来源与索引共用）', input('excludeTags', st.scanRules?.excludeTags || ''), '这些标签会从扫描、摘要来源和向量索引中排除。需要读取的摘要标签请放在「读取标签」里。索引会自动把这些摘要从正文分离，并单独建立摘要条目。')}
         ${toggle('turnEnabled', '启用每轮自动摘要', !!st.turnSummary?.enabled)}
         ${toggle('inlineSummary', '使用主模型随文输出摘要块', !!st.inlineGeneration?.summaryEnabled)}
       </div></details>
@@ -1627,8 +1627,14 @@ export function storyApp(ctx) {
 
   view.on('click', '[data-action="scan"]', async el => {
     await view.busy(el, async () => {
-      await ctx.api.storyScan();
-      ctx.notify('已完成正文扫描');
+      const result = await ctx.api.storyScan();
+      const { counts, sorted } = summaryRows(result);
+      if (counts.all && !sorted.length) { summaryFilter = 'all'; summaryQuery = ''; }
+      const matches = result.scanMatchCount;
+      const rules = result.settings?.scanRules;
+      if (matches === 0 && rules?.mode !== 'full') ctx.notify(`未找到匹配的摘要标签 · ${rules?.includeTags || 'bakemono'}`);
+      else if (matches === 0) ctx.notify('未找到符合全文扫描规则的片段');
+      else ctx.notify(Number.isInteger(matches) ? `已扫描到 ${matches} 个片段` : '已完成正文扫描');
       refresh();
     });
   });

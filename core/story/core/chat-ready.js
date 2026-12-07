@@ -11,7 +11,7 @@
 export function createChatGate({ getContext, getMetadata, getChat } = {}) {
     let loaded = null;
 
-    const chatIdOf = context => String(context?.chatId ?? context?.getCurrentChatId?.() ?? '');
+    const chatIdOf = context => String(context?.chatId ?? '').trim() || String(context?.getCurrentChatId?.() ?? '').trim();
     const hasOwner = context => context?.characterId !== undefined && context?.characterId !== null || !!context?.groupId;
 
     function markLoaded() {

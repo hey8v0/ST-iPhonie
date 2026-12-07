@@ -806,7 +806,6 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     getAutoStageTargets,
     getStageSourceMode,
     getStageMaterialOverview,
-    getStoryBlocks,
     getStoryMaterialBlocks,
     getUnsummarizedMultiSummaryBlocks,
     getUnsummarizedStageBlocks,
@@ -1528,6 +1527,10 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   // ---- Lifecycle hooks wired by staging/extension/index.js ----
 
+  function scanLoadedSummaries() {
+    if (getChat().length) scanBakemonoBlocks({ persist: false, inject: false });
+  }
+
   function initialize() {
     chatGate.markLoadedIfSettled();
     ensureGlobalSettings();
@@ -1542,6 +1545,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       recoverNewerSharedConfigurationFromState(state);
       bootstrapSharedConfigurationFromCurrentChat(state);
       syncGlobalActiveConfigToState(state, { force: true });
+      scanLoadedSummaries();
       syncInjection();
       if (state.vectorMemory?.enabled) {
         if (state.vectorMemory.lastIndexedSignature !== getVectorSourceSignature(state)) {
@@ -1575,6 +1579,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         return syncGlobalActiveConfigToState(state, { force: true });
       },
       recover: state => reconcileRecovery(state),
+      scan: scanLoadedSummaries,
       scheduleAutoHide: scheduleAutoHideRecent,
       markVectorDirty: markVectorIndexDirty,
       resumeFacts: () => factsController.resume(),
@@ -1698,7 +1703,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   function buildSummariesSnapshot(state) {
     const graph = resolveSummaryGraph(state);
-    const toRow = (item, kind) => {
+    const toRow = (item, kind, fromFloor) => {
       const status = getSummaryStatus(state, item);
       const ids = getFiniteMessageIds(item.sourceMessageIds || (Number.isFinite(item.messageId) ? [item.messageId] : []));
       const covered = kind === blockTypes.STORY
@@ -1725,18 +1730,20 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         createdAt: item.createdAt || '',
         updatedAt: item.updatedAt || '',
         sourceKind: item.sourceKind || item.metadata?.sourceKind || '',
+        fromFloor,
       };
     };
-    const story = (state.storySummaries || []).map(item => toRow(item, blockTypes.STORY));
-    const scannedStory = getStoryBlocks(state)
-      .filter(block => !story.some(row => row.hash === block.hash))
-      .map(block => toRow(block, blockTypes.STORY));
-    const stage = (state.stageSummaries || []).map(item => toRow(item, blockTypes.STAGE));
-    const epic = (state.epicSummaries || []).map(item => toRow(item, blockTypes.EPIC));
+    const rows = (kind, saved) => {
+      const hashes = new Set(saved.map(item => item.hash));
+      return [
+        ...state.blocks.filter(block => block.type === kind && !hashes.has(block.hash)).map(block => toRow(block, kind, true)),
+        ...saved.map(item => toRow(item, kind, false)),
+      ].sort((a, b) => (a.sourceStart || 0) - (b.sourceStart || 0));
+    };
     return {
-      story: [...scannedStory, ...story].sort((a, b) => (a.sourceStart || 0) - (b.sourceStart || 0)),
-      stage: stage.sort((a, b) => (a.sourceStart || 0) - (b.sourceStart || 0)),
-      epic: epic.sort((a, b) => (a.sourceStart || 0) - (b.sourceStart || 0)),
+      story: rows(blockTypes.STORY, state.storySummaries || []),
+      stage: rows(blockTypes.STAGE, state.stageSummaries || []),
+      epic: rows(blockTypes.EPIC, state.epicSummaries || []),
     };
   }
 
@@ -2295,11 +2302,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   }
 
   async function scanNow() {
-    requireActive();
+    const state = requireActive();
+    if (!chatGate.isReady()) throw Error('聊天还在载入，载入完成后再扫描正文');
     scanBakemonoBlocks({ persist: true, render: true });
-    syncInjection();
     emitStory({ scope: RENDER_SCOPES.SUMMARY });
-    return snapshot();
+    return { ...snapshot(), scanMatchCount: state.lastScanMatchCount };
   }
 
   async function waitQueueIdle() {

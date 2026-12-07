@@ -62,11 +62,20 @@ return {...line,translation:head+joint+voiceOnly(line.text).trim(),text:head+joi
 /** Valid paired tags are independent of the preceding prose in free mode. */
 function freeLines(message) {
  const excluded=codeSpans(message), out=[];
- for(const m of message.matchAll(/<tts>([\s\S]{1,6000}?)<\/tts>/gi)) {
+ let opening=-1, contentStart=0;
+ for(const m of message.matchAll(/<\/?tts\b[^<>]*>/gi)) {
   if(out.length>=500)break;
-  const start=m.index,end=start+m[0].length;
-  if(excluded.some(([a,b])=>start<b&&end>a)||/<\/?tts\b/i.test(m[1]))continue;
-  const parts=m[1].replace(/｜/g,'|').split('|');if(parts.length<2||parts.length>3)continue;
+  const tag=m[0].toLowerCase();
+  if(tag[1]!=='/') {
+   // Start over at a new opening so a stray tag in the preface cannot swallow a complete line.
+   opening=tag==='<tts>'?m.index:-1;
+   contentStart=m.index+m[0].length;
+   continue;
+  }
+  const start=opening, end=m.index+m[0].length, length=m.index-contentStart;
+  opening=-1;
+  if(tag!=='</tts>'||start<0||length<1||length>6000||excluded.some(([a,b])=>start<b&&end>a))continue;
+  const parts=message.slice(contentStart,m.index).replace(/｜/g,'|').split('|');if(parts.length<2||parts.length>3)continue;
   const role=decodeText(parts[0]).trim(),emotion=parts.length===3?decodeText(parts[1]).trim():'',text=decodeText(parts.at(-1)).trim();
   if(!role||role.length>100||emotion.length>100||!text||isPlaceholderRole(role))continue;
   const before=message.slice(out.at(-1)?.end||0,start);
