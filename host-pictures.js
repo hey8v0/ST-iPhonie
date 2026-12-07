@@ -395,7 +395,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         pendingAnswers.delete(id);
         if (wantPictures && !wantVoice && !picturesAllowed()) return {skipped: true};
         stage(id, wantVoice ? (candidates ? '未匹配到正文台词：配音行有效，但在选定正文范围内找不到原句' : '模型返回中没有符合当前预设的配音行') : '未匹配到正文画面', {quoted,candidates,voiced: 0, pictured: 0}, 'warn');
-        throw Error(wantVoice ? '模型已返回，但这次没有匹配上正文台词，可用「给这层楼配音」重试；具体原因见日志' : '这次没有挑出画面，可以用「给这层楼生图」重试');
+        throw Error(wantVoice ? '模型已返回，但这次没有匹配上正文台词，可用「整楼生成语音」重试；具体原因见日志' : '这次没有挑出画面，可以用「给这层楼生图」重试');
       }
       // Re-read the whole current reply: ignored panels belong to other tools and are never replaced by our snapshot.
       if (!alreadyWritten) {
@@ -413,7 +413,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         const now = entry.revision.current();
         if (now?.mes === text) { now.mes = prior; if (Array.isArray(now.swipes) && now.swipes[swipe ?? 0] === text) now.swipes[swipe ?? 0] = prior; }
         stage(id, '台词已匹配但保存失败，已保留本次结果供补写', {message: error.message}, 'warn');
-        throw Error('配音结果已保留，但正文没保存成功；用「给这层楼配音」可重试补写：' + error.message);
+        throw Error('配音结果已保留，但正文没保存成功；用「整楼生成语音」可重试补写：' + error.message);
       }
       pendingAnswers.delete(id);
       stage(id, '已写入并保存正文', {quoted,candidates,voiced, pictured});
@@ -423,7 +423,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         if (sent && entry.phoneRule && phone?.wanted()) phone.deliver(id).catch(() => {});
         if (voiced) lined(id);
       }
-      if (wantVoice && !voiced) notice('画面已写入，台词这次没配上，可用「给这层楼配音」重试');
+      if (wantVoice && !voiced) notice('画面已写入，台词这次没配上，可用「整楼生成语音」重试');
       if (wantPictures && picturesAllowed() && !pictured) notice('台词已写入，画面这次没挑出，可用「给这层楼生图」重试');
       return {voiced, pictured, written: true};
     } finally { planning.delete(id); }

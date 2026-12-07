@@ -153,7 +153,7 @@ export function installMotion(win, mount, signal) {
     pendingChoice = null;
     const button = e.target.closest?.('button[aria-pressed]');
     const bar = button?.closest(bars);
-    if (!bar || button.disabled || reduced.matches || !mount.contains(bar)) return;
+    if (!bar || bar.hasAttribute('data-no-segment-motion') || button.disabled || reduced.matches || !mount.contains(bar)) return;
     const choices = buttons(bar), old = choices.find(b => b.getAttribute('aria-pressed') === 'true');
     if (!old || old === button || typeof bar.animate !== 'function') return;
     const slot = choices.indexOf(button);

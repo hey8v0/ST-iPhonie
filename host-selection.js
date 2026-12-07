@@ -1,6 +1,7 @@
 import {paragraphs} from './core/draw.js';
 import {blockRanges, cleanSkip, NARRATION_SKIP, NARRATION_BODY, storyScope} from './core/story-scope.js';
 import {icon} from './ui/icons.js';
+import {storyMessage, storyReply} from './core/outgoing.js';
 
 // Match rendered words to the original story, without guessing through a regex replacement.
 const compact = (doc, text) => {
@@ -29,19 +30,49 @@ function foldedTarget(doc, snap, panel, text, scope) {
   return matches.length===1 ? {snap,text,end:matches[0],context:''} : null;
 }
 
-export function selectedStoryTarget(doc, snap, range, scope = {}) {
+function storyRange(snap, range) {
   if (!snap || !range || range.collapsed) return null;
-  const element=node=>node?.nodeType===1?node:node?.parentElement;
-  const start=element(range.startContainer),end=element(range.endContainer),body=start?.closest('#chat .mes[mesid] .mes_text');
-  if (!body || !body.contains(end) || Number(body.closest('.mes').getAttribute('mesid'))!==snap.id) return null;
-  if (start.closest('button,input,textarea,[contenteditable=true],[data-sttts-pic]') || end.closest('button,input,textarea,[contenteditable=true],[data-sttts-pic]')) return null;
-  const text=range.toString().trim();if(!text || text.length>12000) return null;
-  const panel=start.closest('details');
-  if (panel!==end.closest('details')) return null;
-  if (panel) {
-    if (start.closest('summary') || end.closest('summary')) return null;
-    return foldedTarget(doc,snap,panel,text,scope);
-  }
+  const element = node => node?.nodeType === 1 ? node : node?.parentElement;
+  const start = element(range.startContainer), end = element(range.endContainer);
+  const body = start?.closest('#chat .mes[mesid] .mes_text');
+  if (!body || !body.contains(end) || Number(body.closest('.mes').getAttribute('mesid')) !== snap.id) return null;
+  const controls = 'button,input,textarea,[contenteditable=true],[data-sttts-pic],summary';
+  if (start.closest(controls) || end.closest(controls)) return null;
+  const panel = start.closest('details');
+  if (panel !== end.closest('details') || start.closest('details:not([open])') || end.closest('details:not([open])')) return null;
+  const text = range.toString().trim();
+  return text && text.length <= 12000 ? {start, end, panel, text} : null;
+}
+
+export function selectionMessage(ctx, id) {
+  const message = ctx.chat?.[id];
+  if (!storyMessage(message) || typeof message.mes !== 'string') return null;
+  const chat = ctx.getCurrentChatId?.() ?? ctx.chatId ?? ctx.chat_id;
+  const inGroup = ctx.groupId != null && ctx.groupId !== '';
+  const group = inGroup ? ctx.groups?.find(g => String(g.id) === String(ctx.groupId)) : null;
+  const card = ctx.characters?.[ctx.characterId];
+  const authorCard = inGroup && !message.is_user ? ctx.characters?.find(c => c.avatar && c.avatar === message.original_avatar) : null;
+  const character = inGroup ? (message.is_user ? group?.name || '群聊' : authorCard?.name || message.name || group?.name || '群聊')
+    : card?.name || ctx.name2 || (!message.is_user ? message.name : '') || '未知角色';
+  const characterId = inGroup ? (message.is_user ? `group:${ctx.groupId}` : authorCard?.avatar || character)
+    : card?.avatar || character;
+  const source = {chatId: String(chat ?? ''), character, characterId, messageId: id,
+    chat: String(chat ?? '').replace(/\.jsonl$/i, '') || group?.name || character,
+    sentAt: message.send_date};
+  return {message, chat, id, raw: message.mes, swipe: message.swipe_id, source};
+}
+
+export function validSelectionMessage(snap, now) {
+  return !!now && snap.chat === now.chat && snap.source.characterId === now.source.characterId
+    && snap.raw === now.raw && snap.swipe === now.swipe && (snap.message === now.message
+      || !!snap.source.sentAt && snap.source.sentAt === now.source.sentAt && snap.message.name === now.message.name);
+}
+
+export function selectedStoryTarget(doc, snap, range, scope = {}) {
+  const found = storyRange(snap, range);
+  if (!found) return null;
+  const {start, end, panel, text} = found;
+  if (panel) return foldedTarget(doc,snap,panel,text,scope);
   const masked=storyScope(snap.raw,scope).masked.replace(/<(?:i-tts|tts)(?=[\s/>])[^>]*>[\s\S]*?<\/(?:i-tts|tts)\s*>/gi, tag=>tag.replace(/[^\r\n]/g,' '));
   const needle=compact(doc,text);
   if (!needle) return null;
@@ -71,80 +102,128 @@ export function selectedStoryTarget(doc, snap, range, scope = {}) {
   return {snap,text,end:insertion,context:nearby.slice(0,4000)};
 }
 
-function drawButtonPosition(range, win) {
+function toolbarPosition(range, win, width) {
   const viewport=win.visualViewport;
   const left=viewport?.offsetLeft ?? 0, top=viewport?.offsetTop ?? 0;
   const right=left+(viewport?.width ?? win.innerWidth), bottom=top+(viewport?.height ?? win.innerHeight);
-  const size=40, margin=8, handleGap=24;
-  if (right-left<size+2*margin || bottom-top<size+2*margin) return null;
+  const height=52, margin=8, handleGap=24;
+  if (right-left<width+2*margin || bottom-top<height+2*margin) return null;
   const rects=Array.from(range.getClientRects?.() ?? []);
   if (!rects.length) rects.push(range.getBoundingClientRect?.());
   const visible=rects.filter(rect=>rect && rect.width>0 && rect.height>0
     && rect.right>left && rect.left<right && rect.bottom>top && rect.top<bottom);
   const last=visible.at(-1);
   if (!last) return null;
-  const x=Math.max(left+margin,Math.min(last.right-size/2,right-size-margin));
+  const x=Math.max(left+margin,Math.min(last.right-width/2,right-width-margin));
   const below=last.bottom+handleGap;
-  if (below+size<=bottom-margin) return {x,y:below};
+  if (below+height<=bottom-margin) return {x,y:below};
 
-  const y=Math.max(top+margin,Math.min((last.top+last.bottom-size)/2,bottom-size-margin));
+  const y=Math.max(top+margin,Math.min((last.top+last.bottom-height)/2,bottom-height-margin));
   // When the last line is near the keyboard or window edge, keep the button out of the selected text.
-  const clearSide=side=>visible.every(rect=>rect.bottom<=y || rect.top>=y+size
-    || rect.right<=side || rect.left>=side+size);
-  for (const side of [last.right+handleGap,last.left-margin-size]) {
-    if (side>=left+margin && side+size<=right-margin && clearSide(side)) return {x:side,y};
+  const clearSide=side=>visible.every(rect=>rect.bottom<=y || rect.top>=y+height
+    || rect.right<=side || rect.left>=side+width);
+  for (const side of [last.right+handleGap,last.left-margin-width]) {
+    if (side>=left+margin && side+width<=right-margin && clearSide(side)) return {x:side,y};
   }
-  const above=Math.min(...visible.map(rect=>rect.top))-handleGap-size;
+  const above=Math.min(...visible.map(rect=>rect.top))-handleGap-height;
   return above>=top+margin ? {x,y:above} : null;
 }
 
-export function createSelectionDraw({doc,hidden,message,valid,scope=()=>({}),draw,notice}) {
-  const win=doc.defaultView, viewport=win.visualViewport;
-  const requestFrame=win.requestAnimationFrame?.bind(win) ?? (callback=>win.setTimeout(callback,16));
-  const cancelFrame=win.cancelAnimationFrame?.bind(win) ?? win.clearTimeout.bind(win);
-  let target=null,button=null,frame=null,working=false,matchedRange=null;
-  function hide(){button?.remove();button=null;target=null;matchedRange=null;}
-  function capture(){
-    frame=null;
-    if(working || hidden() || typeof draw!=='function') {hide();return;}
-    const selection=doc.getSelection();if(!selection?.rangeCount || selection.isCollapsed){hide();return;}
-    const range=selection.getRangeAt(0);
-    const sameRange=matchedRange && range.startContainer===matchedRange.startContainer
-      && range.endContainer===matchedRange.endContainer && range.startOffset===matchedRange.startOffset
-      && range.endOffset===matchedRange.endOffset;
+export function createSelectionDraw({doc, hidden, drawEnabled = () => true, message, valid, scope = () => ({}), draw, collect, notice}) {
+  const win = doc.defaultView, viewport = win.visualViewport;
+  const requestFrame = win.requestAnimationFrame?.bind(win) ?? (callback => win.setTimeout(callback, 16));
+  const cancelFrame = win.cancelAnimationFrame?.bind(win) ?? win.clearTimeout.bind(win);
+  let target = null, toolbar = null, frame = null, working = '', matchedRange = null, disposed = false;
+  function closeToolbar() { toolbar?.remove(); toolbar = null; }
+  function hide() { closeToolbar(); target = null; matchedRange = null; }
+  const canDraw = snap => !hidden() && drawEnabled() && typeof draw === 'function' && (!snap.message || storyReply(snap.message));
+  function capture() {
+    frame = null;
+    if (working === 'draw') { hide(); return; }
+    const selection = doc.getSelection();
+    if (!selection?.rangeCount || selection.isCollapsed) { hide(); return; }
+    const range = selection.getRangeAt(0);
+    const sameRange = matchedRange && range.startContainer === matchedRange.startContainer
+      && range.endContainer === matchedRange.endContainer && range.startOffset === matchedRange.startOffset
+      && range.endOffset === matchedRange.endOffset;
     if (!sameRange || !valid(target.snap)) {
-      const node=range.startContainer.nodeType===1?range.startContainer:range.startContainer.parentElement;
-      const mes=node?.closest('#chat .mes[mesid]'),snap=mes && message(Number(mes.getAttribute('mesid')));
-      const next=selectedStoryTarget(doc,snap,range,scope());if(!next || !valid(next.snap)){hide();return;}
-      target=next;
-      matchedRange={startContainer:range.startContainer,endContainer:range.endContainer,
-        startOffset:range.startOffset,endOffset:range.endOffset};
+      const node = range.startContainer.nodeType === 1 ? range.startContainer : range.startContainer.parentElement;
+      const mes = node?.closest('#chat .mes[mesid]'), snap = mes && message(Number(mes.getAttribute('mesid')));
+      const picked = storyRange(snap, range);
+      if (!picked || !valid(snap)) { hide(); return; }
+      const text = selection.toString().trim();
+      target = {snap, text: text && text.length <= 12000 ? text : picked.text, draw: undefined, saved: false};
+      matchedRange = {startContainer: range.startContainer, endContainer: range.endContainer,
+        startOffset: range.startOffset, endOffset: range.endOffset};
     }
-    const position=drawButtonPosition(range,win);
-    if (!position) {button?.remove();button=null;return;}
-    if(!button){
-      button=doc.createElement('button');button.type='button';button.className='sttts-selection-draw';button.setAttribute('aria-label','为选中文字生图');button.innerHTML=icon('paint');
-      button.addEventListener('pointerdown',e=>e.preventDefault());
-      button.addEventListener('click',e=>{e.preventDefault();e.stopPropagation();activate();});doc.body.append(button);
+    if (canDraw(target.snap) && target.draw === undefined) target.draw = selectedStoryTarget(doc, target.snap, range, scope());
+    const options = [
+      ...(canDraw(target.snap) && target.draw ? [['draw', 'paint', '生图']] : []),
+      ...(typeof collect === 'function' ? [['collect', 'bookmark', target.saved ? '已收录' : '收录']] : [])
+    ];
+    const position = options.length && toolbarPosition(range, win, options.length * 52 + 8);
+    if (!position) { closeToolbar(); return; }
+    const signature = options.map(([, , label]) => label).join();
+    if (toolbar?.dataset.actions !== signature) {
+      closeToolbar();
+      toolbar = doc.createElement('div');
+      toolbar.className = 'sttts-selection-actions';
+      toolbar.dataset.actions = signature;
+      toolbar.setAttribute('role', 'group');
+      toolbar.setAttribute('aria-label', '正文选句');
+      for (const [action, glyph, label] of options) {
+        const button = doc.createElement('button');
+        button.type = 'button';
+        button.dataset.selection = action;
+        button.innerHTML = icon(glyph) + `<span>${label}</span>`;
+        button.disabled = action === 'collect' && target.saved;
+        button.addEventListener('pointerdown', event => event.preventDefault());
+        button.addEventListener('click', event => {
+          event.preventDefault(); event.stopPropagation();
+          if (action === 'draw') activate(target?.draw);
+          else save(target);
+        });
+        toolbar.append(button);
+      }
+      doc.body.append(toolbar);
     }
-    button.style.left=position.x+'px';
-    button.style.top=position.y+'px';
+    toolbar.style.left = position.x + 'px';
+    toolbar.style.top = position.y + 'px';
   }
-  function schedule(){if(frame===null)frame=requestFrame(capture);}
-  async function activate(selected=target){
-    if(!selected || working)return;
-    working=true;hide();
-    try{if(hidden() || !valid(selected.snap))throw Error('正文已经变化，请重新选择文字');await draw(selected);}
-    catch(error){notice(error.message);}
-    finally{working=false;}
+  function schedule() { if (!disposed && frame === null) frame = requestFrame(capture); }
+  async function activate(selected) {
+    if (!selected || working) return;
+    working = 'draw';
+    hide();
+    try {
+      if (!canDraw(selected.snap) || !valid(selected.snap)) throw Error('正文已经变化，请重新选择文字');
+      await draw(selected);
+    } catch (error) { notice(error.message); }
+    finally { working = ''; }
   }
-  const listeners=[[doc,'selectionchange'],[doc,'pointerup'],[doc,'touchend'],[win,'scroll',true],[win,'resize'],
-    [viewport,'scroll'],[viewport,'resize']];
-  for (const [source,event,capture] of listeners) source?.addEventListener(event,schedule,capture);
-  return {refresh(){if(target && (hidden()||!valid(target.snap)))hide();},forMessage(id){return target?.snap.id===id?target:null;},activate,
-    dispose(){
-      if (frame!==null) cancelFrame(frame);
+  async function save(selected) {
+    if (!selected || working || selected.saved) return;
+    working = 'collect';
+    try {
+      if (!valid(selected.snap)) throw Error('正文已经变化，请重新选择文字');
+      await collect(selected);
+      selected.saved = true;
+      schedule();
+    } catch (error) { notice(error.message); }
+    finally { working = ''; }
+  }
+  const listeners = [[doc, 'selectionchange'], [doc, 'pointerup'], [doc, 'touchend'], [win, 'scroll', true], [win, 'resize'],
+    [viewport, 'scroll'], [viewport, 'resize']];
+  for (const [source, event, capture] of listeners) source?.addEventListener(event, schedule, capture);
+  return {
+    refresh() { if (target) { if (valid(target.snap)) schedule(); else hide(); } },
+    forMessage(id) { return target?.snap.id === id && canDraw(target.snap) ? target.draw : null; },
+    activate,
+    dispose() {
+      disposed = true;
+      if (frame !== null) cancelFrame(frame);
       hide();
-      for (const [source,event,capture] of listeners) source?.removeEventListener(event,schedule,capture);
-    }};
+      for (const [source, event, capture] of listeners) source?.removeEventListener(event, schedule, capture);
+    }
+  };
 }

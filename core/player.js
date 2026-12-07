@@ -291,6 +291,7 @@ export class DialoguePlayer {
   this.index = 0;
   this.pending = null;
   this.settingsOverride = null;
+  this.onFailure = null;
   this.resumePhase = null;
   this.stepwise = false; this.boundary = false;
   this.skipped = [];
@@ -300,7 +301,7 @@ export class DialoguePlayer {
   this.emit('idle', message);
  }
  /** ahead: while a line plays, the next one is already being made (a call: no pause between its sentences). */
- start(lines, valid = () => true, settingsOverride = null, {ahead = false, stepwise = false, onStart} = {}) {
+ start(lines, valid = () => true, settingsOverride = null, {ahead = false, stepwise = false, onStart, startAt = 0, onFailure} = {}) {
   this.stop();
   this.settingsOverride = settingsOverride;
   this.lookahead = ahead;
@@ -309,8 +310,10 @@ export class DialoguePlayer {
   if (!lines.length) return;
   this.valid = valid;
   this.queue = lines.map(copyLine);
+  this.index = startAt;
+  this.onFailure = onFailure;
   this.controller = new AbortController();
-  this.line = this.queue[0];
+  this.line = this.queue[this.index];
   this.speaker = this.line.role || '';
   this.emit('generating', '准备播放');
   return this.unlockAndRun();
@@ -419,19 +422,20 @@ export class DialoguePlayer {
   * for are left out. Stops when `signal` is aborted or valid() turns false; a failure ends it (thrown). Returns how
   * many were made (not counting ones already in the cache).
   */
- async prepare(lines, { valid = () => true, signal, each = () => {} } = {}) {
-  let made = 0;
+ async prepare(lines, { valid = () => true, signal, each = () => {}, progress = () => {} } = {}) {
+  let made = 0, ready = 0, skipped = 0;
   for (const line of lines) {
    const s = this.settings();
    if (signal?.aborted || !valid() || !s.general.cacheEnabled) break;
    if (line.narration) continue;
    const route = findRoute(s.routes, line.role);
-   if (!route?.voice?.trim() && !(route?.engine === 'fish' && s.connections.fish.params.references.length) && !(route?.engine === 'mini' && s.connections.mini.params.timbre_weights.length)) continue;
+   if (!route?.voice?.trim() && !(route?.engine === 'fish' && s.connections.fish.params.references.length) && !(route?.engine === 'mini' && s.connections.mini.params.timbre_weights.length)) { progress({ready, skipped: ++skipped}); continue; }
    const done = await this.make(line, route, s, signal || new AbortController().signal, () => {}, () => !signal?.aborted && valid());
    if (!done) break;
    try { await this.sink.warm?.(done.blob); } catch { /* Playback reports unsupported audio when requested. */ }
    if (signal?.aborted || !valid()) break;
    if (!done.fromCache) { made++; each(line); }
+   progress({ready: ++ready, skipped});
   }
   return made;
  }
@@ -534,6 +538,8 @@ export class DialoguePlayer {
  }
  fail(epoch, signal, error) {
   if (!this.current(epoch) || signal.aborted) return;
+  if (this.valid()) this.onFailure?.(this.index, this.queue);
+  this.onFailure = null;
   this.queue = [];
   this.index = 0;
   this.pending = null;

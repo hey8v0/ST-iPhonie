@@ -655,8 +655,9 @@ export interface PhoneCatalog {
     readonly skins: readonly PhoneSkin[];
 }
 export interface LocalTimestamps { createdAt: number; updatedAt: number; }
-export interface Note extends LocalTimestamps { id: string; title: string; text: string; }
-export interface NoteInput { id?: string; title?: string; text?: string; }
+export interface NoteSource { chatId: string; chat: string; characterId: string; character: string; messageId: number; sentAt?: string | number; }
+export interface Note extends LocalTimestamps { id: string; title: string; text: string; source?: NoteSource; }
+export interface NoteInput { id?: string; title?: string; text?: string; source?: NoteSource; }
 export interface MediaMetadata extends LocalTimestamps {
     id: string;
     name: string;
@@ -1347,7 +1348,7 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     latest(): LatestMessage;
     /** Last selected story reply, falling back to the newest voiced reply. Revision changes with its chat/message/swipe.
      * Playback completion and stop keep the selection; editing, deleting or switching chats invalidates it. */
-    currentDialogue(): LatestMessage & { revision: number };
+    currentDialogue(): LatestMessage & { revision: number; resumeAt?: number };
     /** Readable story replies, newest first; tokens validate the chat/message/swipe when selecting. */
     listDialogueReplies(): Array<{id: number; token: string; name: string; count: number; preview: string}>;
     /** Selects without generating audio. A different reply stops the previous playback. */

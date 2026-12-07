@@ -701,6 +701,16 @@ details>div{padding-bottom:10px}
 .note-card:before{content:"";position:absolute;top:-8px;left:50%;width:48px;height:16px;transform:translateX(-50%) rotate(-3deg);background:rgba(255,255,255,.65);border-radius:3px}
 .note-card strong{font-size:15px;font-weight:900;overflow-wrap:anywhere}
 .note-card small{font-size:12.5px;color:inherit;opacity:.8;line-height:1.55;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.note-tabs{margin-bottom:16px}
+.note-excerpts>.note-excerpt{display:grid;width:100%;min-height:60px;gap:6px;padding:13px 16px;text-align:left;color:var(--ink);background:transparent}
+.note-excerpt+.note-excerpt{border-top:1px solid var(--line)}
+.note-excerpt>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere;white-space:pre-line;line-height:1.55}
+.note-excerpt small,.note-excerpt-detail dt,.note-excerpt-detail dd{color:var(--ink2);font-size:12px;overflow-wrap:anywhere}
+.note-excerpt-detail{padding:16px}
+.note-excerpt-detail blockquote{margin:0;padding-inline-start:12px;border-inline-start:2px solid var(--accent-ink);white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.75}
+.note-excerpt-detail dl{display:grid;gap:6px;margin:16px 0 0;padding-top:12px;border-top:1px solid var(--line)}
+.note-excerpt-detail dl>div{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px}
+.note-excerpt-detail dd{margin:0}
 /* 备忘录 × 聊天 (0.9.35): when a contact's note is reminded */
 .note-remind{display:inline-flex;align-items:center;gap:4px;align-self:flex-start;margin-top:auto;padding:3px 8px;border-radius:999px;background:rgba(255,255,255,.55);font-size:11.5px;font-style:normal;font-weight:800;color:#3a2e10}
 .note-remind>.icon{width:14px;height:14px}

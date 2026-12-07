@@ -147,7 +147,7 @@ export function todayPage(deps) {
     const hour = Math.floor(Date.now() / 3.6e6), small = list.every(w => w.kind !== 'photo' || w.size === 's'), turn = `${hour}|${small}|${albumTurn}`;
     const [threads, notes, photos, journalSnap] = await Promise.all([
       has('chat') ? safe(() => api.listThreads()) : null,
-      has('notes') ? safe(() => api.listNotes()) : null,
+      has('notes') ? safe(async () => (await api.listNotes()).filter(n => !n.source)) : null,
       has('photo') && turn !== pickedAt ? safe(() => api.listPhotos()) : null,
       has('journal') ? safe(() => api.journalSnapshot?.()) : null,
     ]);

@@ -113,9 +113,27 @@ export function libraryApp(ctx) {
   return v;
 }
 
+const NOTE_TIME = new Intl.DateTimeFormat('zh-CN', {year:'numeric', month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit'});
+const noteTime = value => {
+  if (value == null || value === '') return '';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? String(value) : NOTE_TIME.format(date);
+};
+function excerptGroups(rows) {
+  const groups = new Map();
+  for (const note of rows) {
+    const {character, characterId} = note.source;
+    const key = characterId || character;
+    if (!groups.has(key)) groups.set(key, {character, notes: []});
+    groups.get(key).notes.push(note);
+  }
+  return [...groups.values()].map(({character, notes}) => groupTitle(character || '未知角色')
+    + `<div class="group note-excerpts">${notes.map(note => `<button type="button" class="note-excerpt" data-action="open-excerpt" data-id="${esc(note.id)}">
+      <span>${esc(note.text)}</span><small>${esc(note.source.chat)} · ${esc(noteTime(note.createdAt))}</small></button>`).join('')}</div>`).join('');
+}
 export function notesApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'notes'), drafts = new Map(), bases = new Map();
-  let current = null, epoch = 0;
+  let current = null, epoch = 0, tab = 'notes', rows = [];
   v.pagePath = () => current ? ['note'] : [];
   const color = id => NOTE_COLORS[hash(id || 'new') % NOTE_COLORS.length];
   // 备忘录 × 聊天 (0.9.35): a note a contact wrote down for the user, reminded at its time.
@@ -123,6 +141,18 @@ export function notesApp(ctx) {
   const remindHTML = (n, full = false) => n.remind ? `<em class="note-remind${n.remind.done ? ' done' : ''}">${icon('clock')}${n.remind.done && !full ? '已提醒' : esc(remindLabel(n.remind.at))}${full && n.remind.from ? ' · ' + esc(n.remind.from) + '提醒' : ''}${full && n.remind.done ? ' · 已提醒' : ''}</em>` : '';
   async function render() {
     const ticket = ++epoch;
+    if (current?.source) {
+      const {source, text, createdAt} = current;
+      const sent = noteTime(source.sentAt);
+      v.draw(heading('收录', '', 'Excerpt') + `<article class="group note-excerpt-detail">
+        <blockquote>${esc(text)}</blockquote>
+        <dl><div><dt>角色</dt><dd>${esc(source.character || '未知角色')}</dd></div>
+        <div><dt>聊天</dt><dd>${esc(source.chat)} · 第 ${source.messageId} 楼</dd></div>
+        ${sent ? `<div><dt>原消息时间</dt><dd>${esc(sent)}</dd></div>` : ''}
+        <div><dt>收录时间</dt><dd>${esc(noteTime(createdAt))}</dd></div></dl></article>
+        <div class="actions">${btn('delete-note', icon('trash') + '删除收录', 'danger')}</div>`);
+      return;
+    }
     if (current) {
       v.draw(heading(current.id ? '备忘录' : '新备忘录', '', 'Memo')
         + remindHTML(current, true) + `<div class="note-paper" style="--nc:${color(current.id)}">${field('标题', input('title', current.title, 'text', 'maxlength="200" placeholder="标题"'))}${field('正文', textArea('text', current.text, 'rows="12" placeholder="写点什么…"'))}</div>
@@ -130,11 +160,18 @@ export function notesApp(ctx) {
           ${current.id ? `<div class="actions">${btn('delete-note', icon('trash') + '删除备忘录', 'danger')}</div>` : ''}`);
       return;
     }
-    const rows = await api.listNotes();
+    const listed = await api.listNotes();
     if (v.disposed || ticket !== epoch) return;
-    v.draw(heading('备忘录', btn('add-note', icon('add'), 'round-button', 'aria-label="新增备忘录"'), `Memo · ${rows.length}`) + (rows.length
-      ? `<div class="notes-grid">${rows.map((n, i) => `<button class="note-card" style="--nc:${color(n.id)};--r:${(hash(n.id) % 5 - 2) * .6}deg" data-action="edit-note" data-id="${esc(n.id)}"><strong>${esc(n.title || '未命名')}</strong><small>${esc(n.text.slice(0, 80) || '空白备忘录')}</small><small>${dateLabel(n.updatedAt)}</small>${remindHTML(n)}</button>`).join('')}</div>`
-      : empty('随手记下这一刻', '自己随手记；聊天里 TA 也会帮你记下要做的事，到时间在手机上提醒你。备忘录不会写进提示词。', 'edit')));
+    rows = listed;
+    const excerpts = rows.filter(n => n.source), notes = rows.filter(n => !n.source);
+    const tabs = `<div class="segmented note-tabs" data-no-segment-motion role="group" aria-label="备忘录分类">${[['notes', '备忘'], ['excerpts', '收录']].map(([key, label]) =>
+      btn('note-tab', label, '', `data-tab="${key}" aria-pressed="${key === tab}"`)).join('')}</div>`;
+    const add = btn('add-note', icon('add'), 'round-button', 'aria-label="新增备忘录"');
+    v.draw(heading('备忘录', tab === 'notes' ? add : '', 'Memo') + tabs + (tab === 'excerpts'
+      ? excerptGroups(excerpts) || empty('还没有收录', '在酒馆正文选中文字，点「收录」。', 'bookmark')
+      : notes.length
+        ? `<div class="notes-grid">${notes.map(n => `<button type="button" class="note-card" style="--nc:${color(n.id)};--r:${(hash(n.id) % 5 - 2) * .6}deg" data-action="edit-note" data-id="${esc(n.id)}"><strong>${esc(n.title || '未命名')}</strong><small>${esc(n.text.slice(0, 80) || '空白备忘录')}</small><small>${dateLabel(n.updatedAt)}</small>${remindHTML(n)}</button>`).join('')}</div>`
+        : empty('随手记下这一刻', '自己随手记；聊天里 TA 也会帮你记下要做的事，到时间在手机上提醒你。备忘录不会写进提示词。', 'edit')));
   }
   v.back = () => { if (!current) return false; current = null; render().catch(e => ctx.notify(e.message)); return true; };
   v.refresh = () => { if (!current) return render(); };
@@ -145,6 +182,19 @@ export function notesApp(ctx) {
   });
   v.on('click', '[data-action]', async el => {
     switch (el.dataset.action) {
+      case 'note-tab': {
+        if (tab === el.dataset.tab) break;
+        const focused = ctx.doc.activeElement === el;
+        tab = el.dataset.tab;
+        await render();
+        if (focused) v.root.querySelector('.note-tabs [aria-pressed="true"]')?.focus();
+        break;
+      }
+      case 'open-excerpt': {
+        const note = rows.find(n => n.id === el.dataset.id && n.source);
+        if (note) { current = note; await render(); }
+        break;
+      }
       case 'add-note': current = drafts.get('new') || {title: '', text: ''}; drafts.set('new', current); await render(); break;
       case 'edit-note': {
         const rows = await api.listNotes(), saved = rows.find(r => r.id === el.dataset.id);
@@ -167,7 +217,16 @@ export function notesApp(ctx) {
           ctx.notify('备忘录已保存');
         });
         break;
-      case 'delete-note': if (await ctx.confirm('删除这条备忘录？')) { await api.deleteNote(current.id); drafts.delete(current.id); current = null; await render(); } break;
+      case 'delete-note': {
+        const target = current;
+        if (!target?.id || !await ctx.confirm(target.source ? '删除这条收录？' : '删除这条备忘录？')) break;
+        await api.deleteNote(target.id);
+        drafts.delete(target.id);
+        bases.delete(target.id);
+        if (current === target) current = null;
+        if (!current) await render();
+        break;
+      }
     }
   });
   render().catch(e => ctx.notify(e.message));
@@ -178,7 +237,7 @@ export function listenApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'listen');
   let latest = {id: -1, lines: []}, epoch = 0, playbackRevision = 0, currentIndex = -1;
   const selected = () => api.currentDialogue?.() || api.latest();
-  const sameReply = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const sameReply = (a, b) => JSON.stringify({...a, resumeAt:undefined}) === JSON.stringify({...b, resumeAt:undefined});
   const ACTIVE = ['playing', 'paused', 'generating', 'waiting'];
   const indexOf = state => state.source !== 'dialogue' || !state.line ? -1 : latest.lines.findIndex((l, i) => l.role === state.line.role && l.text === state.line.text && (state.line.uiIndex === undefined || state.line.uiIndex === i));
 
@@ -191,7 +250,7 @@ export function listenApp(ctx) {
         <div class="actions" data-waiting hidden>${btn('configure', icon('mic') + '去给这个角色选音色', 'primary')}</div>
         <div class="transport">${btn('favorite', icon('heart'), '', 'aria-label="收藏这一句"')}${btn('download', icon('download'), '', 'aria-label="下载这一句"')}${btn('prev', icon('prev', true), '', 'aria-label="上一句"')}${btn('main-play', icon('play', true), 'main-play', 'aria-label="播放"')}${btn('next', icon('skip', true), '', 'aria-label="下一句"')}${btn('stop', icon('stop', true), '', 'aria-label="停止"')}</div>
         ${latest.lines.length
-          ? groupTitle(`回复 #${latest.id}`, `<span class="title-tools">${btn('export-all', icon('download') + '导出', 'chip-button', 'aria-label="导出整条：把这条回复的台词拼成一个音频文件"')}${btn('play-all', icon('play', true) + '整条播放', 'chip-button')}</span>`)
+          ? groupTitle(`回复 #${latest.id}`, `<span class="title-tools">${btn('export-all', icon('download') + '导出', 'chip-button', 'aria-label="导出整条：把这条回复的台词拼成一个音频文件"')}${btn('play-all', icon('play', true) + '<span>整楼播放</span>', 'chip-button')}</span>`)
             + `<div class="group">${latest.lines.map((l, i) => `<div class="dialogue-row" data-row="${i}" data-engine="${ctx.engineOf(l.role)}"><div><small>${esc(l.role)}</small><p>${esc(l.translation)}</p></div>${btn('play-line', wave, 'wave-button', `data-index="${i}" data-state="ungenerated" aria-label="朗读 ${esc(l.role)} 的台词"`)}</div>`).join('')}</div>`
           : empty('还没有可播放的台词')}`);
     v.onPlayback(api.status());
@@ -204,7 +263,9 @@ export function listenApp(ctx) {
   }
 
   v.onPlayback = state => {
-    if (!sameReply(selected(), latest)) { render().catch(e => ctx.notify(e.message)); return; }
+    const reply = selected();
+    if (!sameReply(reply, latest)) { render().catch(e => ctx.notify(e.message)); return; }
+    latest = reply;
     const revision = ++playbackRevision, on = ACTIVE.includes(state.phase);
     currentIndex = indexOf(state);
     for (const b of v.root.querySelectorAll('[data-action=play-line]')) {
@@ -227,6 +288,8 @@ export function listenApp(ctx) {
     if (q('[data-playback-message]')) q('[data-playback-message]').textContent = state.message || (currentIndex >= 0 ? `${currentIndex + 1} / ${latest.lines.length}` : '等待播放');
     const emotion = q('[data-emotion]');
     if (emotion) { emotion.hidden = !state.line?.emotion; emotion.textContent = state.line?.emotion || ''; }
+    const whole = q('[data-action=play-all] span');
+    if (whole) whole.textContent = reply.resumeAt === undefined ? '整楼播放' : reply.resumeAt < 0 ? '继续播放' : `从第 ${reply.resumeAt + 1} 句继续`;
     if (q('[data-waiting]')) q('[data-waiting]').hidden = state.phase !== 'waiting';
     const main = q('[data-action=main-play]');
     if (main) { main.innerHTML = icon(state.phase === 'playing' ? 'pause' : 'play', true); main.setAttribute('aria-label', state.phase === 'playing' ? '暂停' : '播放'); }
@@ -276,8 +339,8 @@ export function listenApp(ctx) {
       try { found.push((await api.audioFile({line})).blob); }
       catch (error) { if (/还没有生成/.test(error.message)) missing.push(line); else throw error; }
     }
-    if (!found.length) throw Error('这条回复的台词都还没生成语音：先点「整条播放」，生成完再导出');
-    if (missing.length && !await ctx.confirm(`有 ${missing.length} 句还没生成`, `只导出已经生成的 ${found.length} 句？想要完整的话，先点「整条播放」把每句都生成一遍，再导出。`)) return;
+    if (!found.length) throw Error('这条回复的台词都还没生成语音：先用楼层工具的「整楼生成语音」，生成完再导出');
+    if (missing.length && !await ctx.confirm(`有 ${missing.length} 句还没生成`, `只导出已经生成的 ${found.length} 句？想要完整的话，可以用楼层工具的「整楼生成语音」补齐后再导出。`)) return;
     const clips = [];
     for (const blob of found) clips.push(await decodeMono(ctx.win, blob));
     const roles = [...new Set(now.lines.map(l => l.role))].join('、');
@@ -302,7 +365,7 @@ export function listenApp(ctx) {
       case 'main-play': {
         const phase = api.status().phase;
         if (['playing', 'paused', 'generating'].includes(phase)) api.toggle();
-        else if (latest.lines.length) play(currentIndex > 0 ? currentIndex : undefined);
+        else if (latest.lines.length) play(latest.resumeAt === undefined && currentIndex > 0 ? currentIndex : undefined);
         break;
       }
       case 'prev': if (currentIndex > 0) play(currentIndex - 1); break;
