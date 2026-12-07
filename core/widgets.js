@@ -15,6 +15,7 @@ export const WIDGETS = Object.freeze({
   notes: {name: '备忘录', about: '最近写的备忘录。', sizes: ['s', 'm'], app: 'notes'},
   battery: {name: '电池', about: '这台设备的电量（浏览器提供的时候）。', sizes: ['s', 'm'], app: ''},
   wallet: {name: '零钱', about: '聊天 App 钱包里还有多少零钱。', sizes: ['s'], app: 'chat'},
+  journal: {name: '冒险手账', about: '当前地点、时间、好感度与进行中任务。点一下打开手账。', sizes: ['s', 'm'], app: 'journal'},
 });
 export const WIDGET_LIMIT = 24;
 /** What the 今天 page shows before the user changes anything. */

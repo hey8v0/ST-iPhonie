@@ -1,67 +1,805 @@
-/* 衣柜 (ui/wardrobe.js): whose 衣柜 as a row of faces, what they wear now, the clothes as cards of three a row; a tap
-   picks one (it sinks a little and is ticked) and the album's bar comes up with what to do with them. */
-.view[data-app=wardrobe]{display:flex;flex-direction:column}
+/* 衣柜 (ui/wardrobe.js) — Ground-Up Boutique Walk-In Atelier & Lookbook Closet Craft.
+   Preserves all functional selectors, multi-skin tokens (light/dark/fresh/aero/custom), and narrow-screen layouts. */
+
+.view[data-app=wardrobe]{
+  display:flex;
+  flex-direction:column;
+  --rod-hi:#f6e6cf;
+  --rod-mid:#d9b88e;
+  --rod-edge:#9f784f;
+  --hook-ink:#a7825a;
+}
+:root[data-skin=fresh] .view[data-app=wardrobe]{
+  --rod-hi:#f2e7d2;
+  --rod-mid:#ceb998;
+  --rod-edge:#947c5d;
+  --hook-ink:#9a8263;
+}
+:root[data-skin=aero] .view[data-app=wardrobe]{
+  --rod-hi:#e6f9fc;
+  --rod-mid:#9fd5e2;
+  --rod-edge:#5992a4;
+  --hook-ink:#5c94a6;
+}
+:root[data-theme=dark] .view[data-app=wardrobe]{
+  --rod-hi:#bda082;
+  --rod-mid:#82674e;
+  --rod-edge:#4e3a2b;
+  --hook-ink:#b7997a;
+}
+:root[data-skin=aero][data-theme=dark] .view[data-app=wardrobe]{
+  --rod-hi:#8fd0de;
+  --rod-mid:#5494a5;
+  --rod-edge:#28505d;
+  --hook-ink:#87c5d4;
+}
 .view[data-app=wardrobe]>*{flex-shrink:0}
-.wardrobe-owners{display:flex;gap:8px;overflow-x:auto;margin:0 -16px 12px;padding:4px 16px;scrollbar-width:none}
+
+/* ---------- 1. Atelier Dressing-Room Owner Strip ---------- */
+.wardrobe-owners{
+  display:flex;
+  gap:10px;
+  overflow-x:auto;
+  margin:0 -16px 12px;
+  padding:8px 16px 10px;
+  scrollbar-width:none;
+}
 .wardrobe-owners::-webkit-scrollbar{display:none}
-.wardrobe-owner{position:relative;flex:none;display:grid;justify-items:center;gap:5px;width:54px;font-size:11px;font-weight:800;color:var(--ink2)}
-.wardrobe-owner>span:not(.avatar){max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wardrobe-owner .avatar{transition:box-shadow .2s,transform .2s cubic-bezier(.3,1.4,.5,1)}
-.wardrobe-owner[aria-pressed=true]{color:var(--ink)}
-.wardrobe-owner[aria-pressed=true] .avatar{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--accent-btn);transform:scale(1.04)}
+.wardrobe-owner{
+  position:relative;
+  flex:none;
+  display:grid;
+  justify-items:center;
+  gap:6px;
+  width:58px;
+  font-size:11px;
+  font-weight:800;
+  color:var(--ink2);
+  transition:transform .2s cubic-bezier(.3,1.5,.5,1), color .2s ease;
+}
+.wardrobe-owner:active{transform:scale(.94)}
+.wardrobe-owner>span:not(.avatar){
+  max-width:100%;
+  padding:1px 6px;
+  border-radius:999px;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  transition:background .2s ease, color .2s ease;
+}
+.wardrobe-owner .avatar{
+  box-shadow:0 0 0 1.5px var(--line), 0 6px 14px -8px rgba(15,23,42,.32);
+  transition:box-shadow .24s ease, transform .24s cubic-bezier(.3,1.5,.5,1);
+}
+.wardrobe-owner[aria-pressed=true]{color:var(--accent-ink)}
+.wardrobe-owner[aria-pressed=true] .avatar{
+  box-shadow:0 0 0 2.5px var(--bg), 0 0 0 4.5px var(--accent-btn), 0 10px 18px -10px var(--accent);
+  transform:translateY(-1px) scale(1.05);
+}
+.wardrobe-owner[aria-pressed=true]>span:not(.avatar){
+  background:var(--accent-soft);
+  color:var(--accent-ink);
+}
 .wardrobe-all .avatar svg{width:20px;height:20px}
-/* 「全部 N」 stays at the row's right end, the faces passing under it: it is the way to everyone, never to be scrolled to. */
-.wardrobe-all{position:sticky;right:-16px;z-index:1;box-sizing:border-box;width:86px;margin:0 -16px;padding:0 16px;background:linear-gradient(90deg,transparent,var(--bg) 16px)}
-.wardrobe-people{display:grid;grid-template-columns:repeat(auto-fill,minmax(64px,1fr));gap:14px 4px;padding:2px 0 10px}
+/* 「全部 N」 stays pinned at the row's right end with soft fade. */
+.wardrobe-all{
+  position:sticky;
+  right:-16px;
+  z-index:1;
+  box-sizing:border-box;
+  width:88px;
+  margin:0 -16px;
+  padding:0 16px;
+  background:linear-gradient(90deg,transparent,var(--bg) 18px);
+}
+.wardrobe-people{
+  display:grid;
+  grid-template-columns:repeat(auto-fill,minmax(64px,1fr));
+  gap:14px 4px;
+  padding:2px 0 10px;
+}
 .wardrobe-people .wardrobe-owner{width:auto;min-width:0}
 .wardrobe-people .wardrobe-owner[hidden]{display:none}
-.wardrobe-dot{position:absolute;top:0;right:5px;width:10px;height:10px;border-radius:50%;background:var(--accent-btn);box-shadow:0 0 0 2px var(--bg)}
-.wardrobe-wear{display:flex;align-items:flex-start;gap:6px;margin:0 0 12px;padding:10px 6px 10px 14px;border-radius:18px;background:var(--card);box-shadow:var(--shadow)}
-.wardrobe-wear>div{flex:1;min-width:0}
-.wardrobe-wear small{display:block;font-size:11px;font-weight:800;color:var(--ink2)}
-.wardrobe-wear.pending small{color:var(--accent-ink)}
-.wardrobe-wear p{margin:3px 0 0;font-size:13px;line-height:1.5;color:var(--ink);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
-.wardrobe-wear .text-button{flex:none;min-height:32px;padding:4px 8px;font-size:13px}
+.wardrobe-dot{
+  position:absolute;
+  top:0;
+  right:6px;
+  width:10px;
+  height:10px;
+  border-radius:50%;
+  background:var(--accent-btn);
+  box-shadow:0 0 0 2px var(--bg), 0 0 8px var(--accent);
+}
+
+/* ---------- 2. Shared-Closet Boutique Drawer Entry ---------- */
 .wardrobe-shared-entry{margin-bottom:12px}
+.wardrobe-library-entry{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  margin-bottom:12px;
+}
+.wardrobe-library-entry>.secondary{
+  flex:1 1 auto;
+  display:flex;
+  align-items:center;
+  justify-content:flex-start;
+  gap:6px;
+  min-width:0;
+  min-height:46px;
+  overflow:hidden;
+  padding-inline:10px;
+  border-radius:16px;
+  background:linear-gradient(180deg, color-mix(in srgb, var(--card) 96%, #fff), var(--card));
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.55),
+    inset 0 0 0 1px var(--line),
+    0 8px 18px -14px rgba(15,23,42,.36);
+  transition:transform .18s cubic-bezier(.3,1.5,.5,1), box-shadow .2s ease;
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .wardrobe-library-entry>.secondary{background:var(--card)}
+}
+:root[data-theme=dark] .wardrobe-library-entry>.secondary{
+  background:var(--card);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07), inset 0 0 0 1px var(--line), 0 8px 18px -12px rgba(0,0,0,.55);
+}
+.wardrobe-library-entry>.secondary:active{transform:scale(.98)}
+.wardrobe-library-entry>.secondary>.icon{
+  flex:none;
+  width:24px;
+  height:24px;
+  padding:4px;
+  border-radius:8px;
+  background:var(--accent-soft);
+  color:var(--accent-ink);
+}
+.wardrobe-library-entry>.secondary>span{
+  flex:1 1 auto;
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  text-align:left;
+  font-weight:800;
+}
+.wardrobe-library-status{
+  flex:none;
+  display:inline-flex;
+  align-items:center;
+  gap:3px;
+  margin-inline-start:auto;
+  padding:3px 7px;
+  border-radius:999px;
+  background:var(--card2);
+  color:var(--ink2);
+  font-size:11px;
+  font-weight:800;
+  white-space:nowrap;
+  box-shadow:inset 0 0 0 1px var(--line);
+}
+.wardrobe-library-entry[data-enabled=true] .wardrobe-library-status{
+  background:var(--accent-btn);
+  color:var(--on-accent);
+  box-shadow:0 4px 10px -6px var(--accent-btn);
+}
+.wardrobe-library-status svg{width:13px;height:13px}
+.wardrobe-library-entry>.round-button{
+  flex:none;
+  width:46px;
+  height:46px;
+  min-width:46px;
+  border-radius:16px;
+  background:var(--card);
+  box-shadow:inset 0 0 0 1px var(--line), var(--shadow);
+}
+
+/* ---------- 3. Woven Garment Neck-Label (「正在穿」) ---------- */
+.wardrobe-wear{
+  position:relative;
+  display:flex;
+  align-items:flex-start;
+  gap:8px;
+  margin:0 0 12px;
+  padding:13px 10px 13px 18px;
+  border-radius:20px;
+  overflow:hidden;
+  background:
+    repeating-linear-gradient(-45deg, rgba(128,128,128,.032) 0 6px, transparent 6px 12px),
+    linear-gradient(155deg, color-mix(in srgb, var(--accent-soft) 45%, var(--card)), var(--card) 68%);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.5),
+    inset 0 0 0 1px var(--line),
+    0 10px 22px -16px rgba(15,23,42,.32);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .wardrobe-wear{
+    background:repeating-linear-gradient(-45deg, rgba(128,128,128,.032) 0 6px, transparent 6px 12px), var(--card);
+  }
+}
+:root[data-theme=dark] .wardrobe-wear{
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07), inset 0 0 0 1px var(--line), 0 12px 24px -14px rgba(0,0,0,.6);
+}
+/* Left woven fabric brand ribbon */
+.wardrobe-wear::before{
+  content:"";
+  position:absolute;
+  left:0;
+  top:0;
+  bottom:0;
+  width:6px;
+  background:linear-gradient(180deg, var(--accent), var(--accent-btn));
+}
+/* Stitched inner seam */
+.wardrobe-wear::after{
+  content:"";
+  position:absolute;
+  inset:5px 5px 5px 11px;
+  border-radius:14px;
+  border:1px dashed color-mix(in srgb, var(--accent) 26%, var(--line));
+  pointer-events:none;
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .wardrobe-wear::after{border-color:var(--line)}
+}
+.wardrobe-wear-body{flex:1;min-width:0;position:relative;z-index:1}
+.wardrobe-wear-top{
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:6px;
+}
+.wardrobe-wear-tag{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:1.5px 6px;
+  border-radius:6px;
+  background:var(--accent-soft);
+  color:var(--accent-ink);
+  font-size:9.5px;
+  font-weight:900;
+  letter-spacing:.1em;
+}
+.wardrobe-wear-tag i{
+  width:5px;
+  height:5px;
+  border-radius:50%;
+  background:var(--accent-btn);
+}
+.wardrobe-wear.pending .wardrobe-wear-tag i{
+  box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 32%, transparent);
+}
+.wardrobe-wear small{
+  display:block;
+  font-size:11px;
+  font-weight:800;
+  color:var(--ink2);
+}
+.wardrobe-wear.pending small{color:var(--accent-ink)}
+.wardrobe-wear p{
+  margin:5px 0 0;
+  font-size:13px;
+  line-height:1.55;
+  color:var(--ink);
+  display:-webkit-box;
+  -webkit-line-clamp:3;
+  -webkit-box-orient:vertical;
+  overflow:hidden;
+}
+.wardrobe-wear .wardrobe-wear-off{
+  position:relative;
+  z-index:1;
+  flex:none;
+  min-height:32px;
+  padding:4px 10px;
+  border-radius:999px;
+  background:var(--card2);
+  color:var(--ink2);
+  font-size:12px;
+  font-weight:800;
+  box-shadow:inset 0 0 0 1px var(--line);
+}
+.wardrobe-wear-actions{
+  display:flex;
+  flex-wrap:wrap;
+  gap:6px;
+  margin-top:8px;
+}
+.wardrobe-wear-actions .text-button{
+  min-height:32px;
+  padding:3px 10px;
+  border-radius:999px;
+  background:var(--accent-soft);
+  color:var(--accent-ink);
+  font-size:12px;
+  font-weight:800;
+}
+
+/* ---------- 4. Tabs, Refine & Rack Size-Divider Filters ---------- */
 .wardrobe-tabs,.wardrobe-mode{margin-bottom:12px}
-.wardrobe-filters{display:flex;gap:6px;overflow-x:auto;margin:0 -16px 10px;padding:0 16px;scrollbar-width:none}
+.wardrobe-refine{
+  margin-bottom:10px;
+  padding:0 12px;
+  border-radius:13px;
+  background:var(--card);
+  box-shadow:inset 0 0 0 1px var(--line);
+}
+.wardrobe-refine>summary{
+  min-height:38px;
+  padding:6px 0;
+  color:var(--ink2);
+  cursor:pointer;
+  font-size:13px;
+  font-weight:800;
+}
+
+/* Rack Size-Divider Tags */
+.wardrobe-filters{
+  display:flex;
+  gap:7px;
+  overflow-x:auto;
+  margin:0 -16px 10px;
+  padding:2px 16px 6px;
+  scrollbar-width:none;
+}
 .wardrobe-filters::-webkit-scrollbar{display:none}
-.wardrobe-filter{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:3px;white-space:nowrap;height:30px;padding:0 12px;border-radius:999px;font-size:12px;font-weight:800;background:var(--card2);color:var(--ink2);transition:background .15s,color .15s}
-.wardrobe-filter[aria-pressed=true]{background:var(--accent-btn);color:var(--on-accent)}
-.wardrobe-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 8px;margin:0 0 14px}
-.wardrobe-item{position:relative;display:grid;align-content:start;gap:4px;min-width:0;cursor:pointer;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
-.wardrobe-pic{border:0;padding:0;width:100%;position:relative;display:block;aspect-ratio:3/4;overflow:hidden;border-radius:14px;background:var(--card2);box-shadow:var(--shadow);transition:transform .24s cubic-bezier(.3,1.4,.5,1)}
-.wardrobe-pic img{width:100%;height:100%;object-fit:cover;display:block;pointer-events:none;-webkit-user-drag:none}
-.wardrobe-words{display:-webkit-box;-webkit-line-clamp:7;-webkit-box-orient:vertical;overflow:hidden;padding:10px 9px;font-size:11px;line-height:1.45;color:var(--ink2)}
-.wardrobe-item[data-selected=true] .wardrobe-pic{transform:scale(.9)}
-.wardrobe-check{position:absolute;top:5px;left:5px;width:24px;height:24px;border-radius:50%;display:none;pointer-events:none;place-items:center;border:2px solid #fff;background:rgba(0,0,0,.25);box-shadow:0 1px 4px rgba(0,0,0,.35);color:#fff;transition:background .15s}
+.wardrobe-filter{
+  position:relative;
+  flex:none;
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:5px;
+  white-space:nowrap;
+  height:32px;
+  padding:0 12px 0 10px;
+  border-radius:10px;
+  font-size:12px;
+  font-weight:800;
+  background:var(--card);
+  color:var(--ink2);
+  box-shadow:inset 0 0 0 1px var(--line), 0 3px 8px -6px rgba(15,23,42,.3);
+  transition:transform .18s cubic-bezier(.3,1.5,.5,1), background .18s ease, color .18s ease, box-shadow .18s ease;
+}
+/* Punched hang-tag eyelet hole on rack dividers */
+.wardrobe-filters .wardrobe-filter::before{
+  content:"";
+  flex:none;
+  width:5px;
+  height:5px;
+  border-radius:50%;
+  background:var(--bg);
+  box-shadow:inset 0 1px 1.5px rgba(0,0,0,.28), 0 0 0 1px var(--line);
+}
+.wardrobe-filter:active{transform:scale(.94)}
+.wardrobe-filter[aria-pressed=true]{
+  background:var(--accent-btn);
+  color:var(--on-accent);
+  box-shadow:0 7px 15px -9px var(--accent-btn);
+}
+.wardrobe-filters .wardrobe-filter[aria-pressed=true]::before{
+  background:var(--on-accent);
+  box-shadow:none;
+  opacity:.85;
+}
+
+/* ---------- 5. Walk-In Closet Hanging Rod & Hanger Cards ---------- */
+.wardrobe-rack{
+  position:relative;
+  margin:2px -6px 14px;
+  padding:8px 6px 4px;
+  border-radius:22px;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--card2) 68%, transparent) 0%, color-mix(in srgb, var(--card2) 22%, transparent) 92px, transparent 150px);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .wardrobe-rack{background:linear-gradient(180deg, var(--card2) 0%, transparent 130px)}
+}
+/* Cylindrical Brass / Oak / Aero Closet Hanging Rail */
+.wardrobe-rod{
+  position:relative;
+  z-index:2;
+  display:flex;
+  align-items:center;
+  height:14px;
+  padding:0 2px;
+}
+.wardrobe-rod-rail{
+  flex:1;
+  height:8px;
+  border-radius:999px;
+  background:linear-gradient(180deg, var(--rod-hi) 0%, var(--rod-mid) 52%, var(--rod-edge) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.72),
+    0 5px 10px -3px rgba(20,16,12,.32);
+}
+.wardrobe-rod-cap{
+  flex:none;
+  width:10px;
+  height:14px;
+  border-radius:4px;
+  background:linear-gradient(180deg, var(--rod-hi), var(--rod-edge));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.65), 0 3px 6px -2px rgba(0,0,0,.35);
+}
+
+.wardrobe-grid{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:14px 9px;
+  margin:-4px 0 8px;
+}
+.wardrobe-item,
+.wardrobe-catalog-item{
+  position:relative;
+  display:grid;
+  align-content:start;
+  gap:4px;
+  min-width:0;
+  cursor:pointer;
+  -webkit-tap-highlight-color:transparent;
+  -webkit-touch-callout:none;
+  -webkit-user-select:none;
+  user-select:none;
+  transition:transform .24s cubic-bezier(.23,.87,.24,1.08);
+}
+.wardrobe-item:active,
+.wardrobe-catalog-item:active{transform:translateY(1px) scale(.98)}
+
+/* Miniature sculpted coat-hanger hook above every garment card */
+.wardrobe-hook{
+  display:flex;
+  justify-content:center;
+  height:13px;
+  margin-bottom:-5px;
+  position:relative;
+  z-index:1;
+  color:var(--hook-ink);
+  pointer-events:none;
+}
+.wardrobe-hook-svg{
+  width:38px;
+  height:15px;
+  filter:drop-shadow(0 1px 1px rgba(0,0,0,.18));
+}
+
+/* Lookbook garment card with matte boutique frame & grommet eyelet */
+.wardrobe-pic{
+  border:0;
+  padding:4px;
+  width:100%;
+  position:relative;
+  display:block;
+  aspect-ratio:3/4;
+  overflow:hidden;
+  border-radius:15px;
+  background:var(--card);
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    0 10px 20px -12px rgba(15,23,42,.38);
+  transition:transform .26s cubic-bezier(.23,.87,.24,1.08), box-shadow .22s ease;
+}
+:root[data-theme=dark] .wardrobe-pic{
+  box-shadow:inset 0 0 0 1px var(--line), 0 12px 22px -12px rgba(0,0,0,.7);
+}
+/* Brass hang-tag eyelet hole at top-center */
+.wardrobe-pic::before{
+  content:"";
+  position:absolute;
+  left:50%;
+  top:7px;
+  z-index:2;
+  width:7px;
+  height:7px;
+  transform:translateX(-50%);
+  border-radius:50%;
+  pointer-events:none;
+  background:var(--bg);
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.32), 0 0 0 1.5px rgba(255,255,255,.8);
+}
+.wardrobe-pic img{
+  width:100%;
+  height:100%;
+  border-radius:11px;
+  object-fit:cover;
+  display:block;
+  background:var(--card2);
+  pointer-events:none;
+  -webkit-user-drag:none;
+}
+@media (hover:hover){
+  .wardrobe-item:hover .wardrobe-pic,
+  .wardrobe-catalog-item:hover .wardrobe-pic{
+    transform:translateY(-3px) rotate(-.6deg);
+    box-shadow:inset 0 0 0 1px var(--line), 0 14px 24px -12px rgba(15,23,42,.42);
+  }
+}
+
+/* Text-only garments styled as a tailor's linen fabric swatch tag */
+.wardrobe-item.text-only .wardrobe-pic,
+.wardrobe-catalog-item.text-only .wardrobe-pic{
+  padding:16px 8px 8px;
+  background:
+    repeating-linear-gradient(135deg, rgba(128,128,128,.04) 0 5px, transparent 5px 10px),
+    linear-gradient(180deg, color-mix(in srgb, var(--accent-soft) 36%, var(--card)), var(--card));
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .wardrobe-item.text-only .wardrobe-pic,
+  .wardrobe-catalog-item.text-only .wardrobe-pic{background:var(--card)}
+}
+.wardrobe-words{
+  display:-webkit-box;
+  -webkit-line-clamp:6;
+  -webkit-box-orient:vertical;
+  overflow:hidden;
+  padding:2px 1px;
+  font-size:11px;
+  line-height:1.5;
+  color:var(--ink2);
+  text-align:left;
+}
+
+/* Multi-select checked state */
+.wardrobe-item[data-selected=true] .wardrobe-pic,
+.wardrobe-catalog-item[data-selected=true] .wardrobe-pic{
+  transform:scale(.91);
+  box-shadow:0 0 0 2.5px var(--accent-btn), 0 10px 18px -10px var(--accent);
+}
+.wardrobe-check{
+  position:absolute;
+  top:7px;
+  left:7px;
+  z-index:3;
+  width:24px;
+  height:24px;
+  border-radius:50%;
+  display:none;
+  pointer-events:none;
+  place-items:center;
+  border:2px solid #fff;
+  background:rgba(0,0,0,.28);
+  box-shadow:0 2px 5px rgba(0,0,0,.35);
+  color:#fff;
+  transition:background .15s;
+}
 .wardrobe-grid[data-picking] .wardrobe-check{display:grid}
 .wardrobe-grid .wardrobe-pic{touch-action:pan-y;-webkit-touch-callout:none}
 .wardrobe-check svg{width:12px;height:12px;stroke-width:3.4;opacity:0}
 [data-item][data-selected=true] .wardrobe-check{opacity:1;background:var(--accent-btn)}
 [data-item][data-selected=true] .wardrobe-check svg{opacity:1}
-.wardrobe-name{background:transparent;text-align:start;padding:3px 2px;font-size:12px;font-weight:800;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.wardrobe-todo{margin-top:-3px;padding:0 2px;font-size:11px;font-weight:700;color:var(--accent-ink)}
-.wardrobe-scan{position:absolute;left:0;right:0;bottom:0;padding:18px 6px 7px;font-size:11px;font-weight:800;color:#fff;text-align:center;background:linear-gradient(transparent,rgba(0,0,0,.55));animation:wardrobe-scan 1.2s ease-in-out infinite alternate}
+
+.wardrobe-name{
+  background:transparent;
+  text-align:center;
+  padding:3px 3px 1px;
+  font-size:12px;
+  font-weight:800;
+  color:var(--ink);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.wardrobe-todo{
+  margin-top:-2px;
+  padding:0 2px;
+  text-align:center;
+  font-size:10.5px;
+  font-weight:700;
+  color:var(--accent-ink);
+}
+.wardrobe-scan{
+  position:absolute;
+  left:4px;
+  right:4px;
+  bottom:4px;
+  border-radius:0 0 11px 11px;
+  padding:18px 6px 7px;
+  font-size:11px;
+  font-weight:800;
+  color:#fff;
+  text-align:center;
+  background:linear-gradient(transparent,rgba(0,0,0,.62));
+  animation:wardrobe-scan 1.2s ease-in-out infinite alternate;
+}
 @keyframes wardrobe-scan{from{opacity:.5}}
+
+.wardrobe-worn{
+  justify-self:center;
+  display:inline-flex;
+  align-items:center;
+  width:max-content;
+  max-width:100%;
+  padding:2px 8px;
+  border-radius:999px;
+  background:var(--accent-soft);
+  color:var(--accent-ink);
+  font-size:10.5px;
+  font-weight:800;
+  line-height:1.45;
+  box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .wardrobe-worn{box-shadow:inset 0 0 0 1px var(--line)}
+}
+.wardrobe-set-main .wardrobe-worn{justify-self:start;margin:2px 0 0}
+
+/* ---------- 6. Outfit Atelier Studio & Polaroid Lookbook ---------- */
+.wardrobe-studio-card,
+.wardrobe-look-card{
+  position:relative;
+  margin:0 0 12px;
+  padding:14px;
+  border-radius:22px;
+  background:var(--card);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.5), inset 0 0 0 1px var(--line), var(--shadow);
+}
+:root[data-theme=dark] .wardrobe-studio-card,
+:root[data-theme=dark] .wardrobe-look-card{
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07), inset 0 0 0 1px var(--line), 0 12px 26px -14px rgba(0,0,0,.6);
+}
+.wardrobe-studio-card{
+  background:
+    radial-gradient(120% 80% at 15% 0%, color-mix(in srgb, var(--accent) 12%, transparent), transparent 65%),
+    var(--card);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .wardrobe-studio-card{background:var(--card)}
+}
+.wardrobe-studio-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  margin-bottom:10px;
+}
+.wardrobe-studio-badge{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  font-size:10px;
+  font-weight:900;
+  letter-spacing:.12em;
+  color:var(--accent-ink);
+}
+.wardrobe-studio-badge::before{
+  content:"";
+  width:7px;
+  height:7px;
+  border-radius:50%;
+  background:var(--accent-btn);
+  box-shadow:0 0 0 3px var(--accent-soft);
+}
+.wardrobe-studio-card .actions{margin:8px 0 0}
+.wardrobe-studio-card .actions .primary{
+  width:100%;
+  min-height:44px;
+  border-radius:15px;
+  gap:6px;
+}
 .view[data-app=wardrobe] textarea[data-field=wish]{min-height:64px}
-.wardrobe-source{margin:-8px 0 0;padding-top:0}
-.wardrobe-result-acts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-top:4px}
-.wardrobe-result-acts button{min-width:0;min-height:42px;padding:8px 4px;font-size:13px}
+.wardrobe-source{margin:-4px 0 6px;padding-top:0;font-size:12px}
+
+.wardrobe-result-acts{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:8px;
+  margin:8px 0 0;
+}
+.wardrobe-result-acts button{
+  min-width:0;
+  min-height:44px;
+  padding:8px 4px;
+  border-radius:14px;
+  font-size:13px;
+}
 .wardrobe-result-acts button:disabled{opacity:.45}
-.wardrobe-tryon{display:block;width:118px;aspect-ratio:3/4;overflow:hidden;margin:6px 0 4px;border-radius:14px;background:var(--card2);box-shadow:var(--shadow)}
-.wardrobe-tryon img{width:100%;height:100%;object-fit:cover;display:block}
-.wardrobe-sets .list-row{gap:6px;min-height:58px;padding:8px 0}
-.wardrobe-set-main{flex:1;min-width:0;display:grid;gap:2px;text-align:left}
-.wardrobe-set-main strong{font-size:14px}
-.wardrobe-set-main small{margin:0;color:var(--ink2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.wardrobe-sets .round-button{flex:none;width:34px;height:34px;box-shadow:none;background:transparent;color:var(--ink2)}
+
+/* Polaroid Try-On Snapshot with Washi Tape */
+.wardrobe-tryon-wrap{
+  display:flex;
+  justify-content:center;
+  padding:14px 0 4px;
+}
+.wardrobe-tryon{
+  position:relative;
+  display:block;
+  width:136px;
+  aspect-ratio:3/4;
+  padding:7px 7px 18px;
+  overflow:visible;
+  border-radius:7px;
+  background:var(--card);
+  box-shadow:inset 0 0 0 1px var(--line), 0 14px 28px -14px rgba(15,23,42,.45);
+  transform:rotate(-1.5deg);
+  transition:transform .24s cubic-bezier(.3,1.5,.5,1);
+}
+.wardrobe-tryon:active{transform:rotate(0deg) scale(.97)}
+.wardrobe-tape{
+  position:absolute;
+  top:-8px;
+  left:50%;
+  width:46px;
+  height:14px;
+  transform:translateX(-50%) rotate(2deg);
+  border-radius:2px;
+  background:color-mix(in srgb, var(--accent-soft) 82%, #fff);
+  box-shadow:0 1px 3px rgba(0,0,0,.14);
+  opacity:.92;
+  pointer-events:none;
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .wardrobe-tape{background:var(--accent-soft)}
+}
+.wardrobe-tryon img{
+  width:100%;
+  height:100%;
+  border-radius:4px;
+  object-fit:cover;
+  display:block;
+}
+
+/* Saved Lookbook Set Cards */
+.wardrobe-sets{
+  border-radius:20px;
+  box-shadow:inset 0 0 0 1px var(--line), var(--shadow);
+}
+.wardrobe-sets .list-row{
+  gap:10px;
+  min-height:66px;
+  padding:10px 6px 10px 10px;
+}
+.wardrobe-set-photo{
+  position:relative;
+  flex:0 0 52px;
+  width:52px;
+  height:62px;
+  padding:3px 3px 6px;
+  border:0;
+  border-radius:8px;
+  overflow:hidden;
+  background:var(--card);
+  box-shadow:inset 0 0 0 1px var(--line), 0 5px 12px -6px rgba(0,0,0,.35);
+}
+.wardrobe-set-photo img{
+  display:block;
+  width:100%;
+  height:100%;
+  border-radius:5px;
+  object-fit:cover;
+}
+.wardrobe-set-main{
+  flex:1;
+  min-width:0;
+  display:grid;
+  gap:3px;
+  text-align:left;
+}
+.wardrobe-set-main strong{font-size:14.5px}
+.wardrobe-set-main small{
+  margin:0;
+  color:var(--ink2);
+  font-size:12px;
+  line-height:1.45;
+  display:-webkit-box;
+  -webkit-line-clamp:2;
+  -webkit-box-orient:vertical;
+  overflow:hidden;
+}
+.wardrobe-sets .round-button{
+  flex:none;
+  width:36px;
+  height:36px;
+  box-shadow:none;
+  background:transparent;
+  color:var(--ink2);
+}
+
+/* ---------- 7. Shared Dialogs, Photo Gallery & Catalog ---------- */
 .wardrobe-add .list-row.file-button{display:flex}
 .wardrobe-edit-gallery{display:grid;justify-items:center;gap:8px;margin-bottom:6px}
-.wardrobe-edit-pic{position:relative;display:block;padding:0;border:0;width:104px;aspect-ratio:3/4;overflow:hidden;margin:0 auto;border-radius:14px;background:var(--card2);box-shadow:var(--shadow)}
-.wardrobe-edit-pic img{width:100%;height:100%;object-fit:cover;display:block}
+.wardrobe-edit-pic{position:relative;display:block;padding:4px;border:0;width:112px;aspect-ratio:3/4;overflow:hidden;margin:0 auto;border-radius:15px;background:var(--card);box-shadow:inset 0 0 0 1px var(--line), var(--shadow)}
+.wardrobe-edit-pic img{width:100%;height:100%;border-radius:11px;object-fit:cover;display:block}
 .wardrobe-edit-pic img:not([src]){visibility:hidden}
-.wardrobe-photo-count{position:absolute;right:5px;bottom:5px;padding:1px 6px;border-radius:999px;background:rgba(0,0,0,.58);color:#fff;font-size:10px;font-weight:800;line-height:1.5;pointer-events:none;font-variant-numeric:tabular-nums}
+.wardrobe-photo-count{position:absolute;right:8px;bottom:8px;padding:1px 6px;border-radius:999px;background:rgba(0,0,0,.62);color:#fff;font-size:10px;font-weight:800;line-height:1.5;pointer-events:none;font-variant-numeric:tabular-nums}
 .wardrobe-photo-thumbs{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;max-width:100%}
 .wardrobe-photo-thumb{position:relative;flex:none;width:46px;height:58px;padding:0;border:2px solid transparent;border-radius:10px;overflow:hidden;background:var(--card2);box-shadow:var(--shadow);transition:border-color .15s,transform .15s}
 .wardrobe-photo-thumb[aria-pressed=true]{border-color:var(--accent-btn);transform:scale(1.03)}
@@ -76,33 +814,38 @@
 .wardrobe-photo-empty-add{display:inline-flex;align-items:center;gap:6px;min-height:44px;padding:0 16px}
 .wardrobe-photo-empty-add svg{width:16px;height:16px}
 .wardrobe-cats{display:flex;flex-wrap:wrap;gap:6px}
+.wardrobe-cats .wardrobe-filter .icon{width:14px;height:14px;flex:none}
 .wardrobe-edit .wardrobe-edit-more{justify-content:center;margin-top:12px;gap:10px;flex-wrap:wrap}
 .wardrobe-edit-more button{min-width:0;min-height:44px}
-.wardrobe-catalog-item{display:grid;align-content:start;gap:4px;min-width:0;overflow-wrap:anywhere}
-.wardrobe-catalog-item strong{font-size:13px}
-.wardrobe-catalog-item small{font-size:11px;color:var(--ink2)}
+
+.wardrobe-catalog-item strong{font-size:12.5px}
+.wardrobe-catalog-item small{font-size:10.5px;color:var(--ink2)}
 .wardrobe-catalog-item[hidden],.group[data-section=prefs][hidden]{display:none}
-
-.wardrobe-catalog-label{display:grid;gap:4px;overflow-wrap:anywhere;text-align:start;background:transparent;padding:0;color:var(--ink)}
+.wardrobe-catalog-label{display:grid;gap:2px;overflow-wrap:anywhere;text-align:center;background:transparent;padding:2px 2px 0;color:var(--ink)}
 .wardrobe-edit .setting-row[hidden],.sheet-add[hidden]{display:none}
-
-.wardrobe-library-entry{display:flex;align-items:center;gap:8px;margin-bottom:14px}
-.wardrobe-refine{margin-bottom:12px}
-.wardrobe-refine>summary{padding:8px 0;color:var(--ink2);cursor:pointer;font-weight:700}
-
-.wardrobe-library-entry>.secondary{flex:1 1 auto;display:flex;align-items:center;justify-content:flex-start;gap:6px;min-width:0;overflow:hidden;padding-inline:12px}
-.wardrobe-library-entry>.secondary>.icon{flex:none}
-.wardrobe-library-entry>.secondary>span{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
-.wardrobe-library-status{flex:none;display:inline-flex;align-items:center;gap:3px;margin-inline-start:auto;padding:3px 7px;border-radius:999px;background:var(--card2);color:var(--ink2);font-size:11px;white-space:nowrap}
-.wardrobe-library-entry[data-enabled=true] .wardrobe-library-status{background:var(--accent-btn);color:var(--on-accent)}
-.wardrobe-library-status svg{width:13px;height:13px}
-
-.wardrobe-set-photo{position:relative;flex:0 0 48px;width:48px;height:54px;padding:0;border:0;border-radius:9px;overflow:hidden;background:var(--card2)}
-.wardrobe-set-photo img{display:block;width:100%;height:100%;object-fit:cover}
-
-.wardrobe-worn{justify-self:start;display:inline-block;width:max-content;max-width:100%;padding:2px 7px;border-radius:999px;background:var(--accent-soft);color:var(--accent-ink);font-size:11px;font-weight:800;line-height:1.5}
-.wardrobe-set-main .wardrobe-worn{margin:2px 0 0}
-.wardrobe-wear-actions{display:flex;flex-wrap:wrap;gap:2px 8px;margin-top:4px}
-.wardrobe-wear-actions .text-button{min-height:36px;padding:2px 0;color:var(--accent-ink)}
-.wardrobe-cats .wardrobe-filter .icon{width:14px;height:14px;flex:none}
 .wardrobe-pack-conflicts{max-height:10rem;overflow:auto;padding-inline-start:1.3rem}
+
+/* ---------- 8. Narrow Screen (320px Container Safety) ---------- */
+@media (max-width: 345px){
+  .wardrobe-grid{gap:12px 6px}
+  .wardrobe-pic{padding:3px;border-radius:12px}
+  .wardrobe-pic img{border-radius:9px}
+  .wardrobe-hook-svg{width:32px;height:13px}
+  .wardrobe-result-acts{gap:6px}
+  .wardrobe-result-acts button{font-size:12px}
+  .wardrobe-library-entry>.secondary{padding-inline:10px;gap:6px}
+}
+
+/* ---------- 9. Reduced Motion ---------- */
+@media (prefers-reduced-motion:reduce){
+  .wardrobe-owner,
+  .wardrobe-owner .avatar,
+  .wardrobe-owner>span:not(.avatar),
+  .wardrobe-library-entry>.secondary,
+  .wardrobe-filter,
+  .wardrobe-item,
+  .wardrobe-catalog-item,
+  .wardrobe-pic,
+  .wardrobe-tryon{transition:none!important}
+  .wardrobe-scan{animation:none!important}
+}

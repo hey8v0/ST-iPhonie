@@ -13,7 +13,7 @@ import {nudge, moving} from './carry.js';
 import {WIDGETS, SIZE_NAMES, normalizeWidgets, makeWidget} from '../core/widgets.js';
 import {yuan} from '../core/wallet.js';
 
-const KIND_ICONS = {calendar: 'calendar', clock: 'clock', playing: 'wave', chat: 'chat', cast: 'group', photo: 'image', notes: 'book', battery: 'battery', wallet: 'wallet'};
+const KIND_ICONS = {calendar: 'calendar', clock: 'clock', playing: 'wave', chat: 'chat', cast: 'group', photo: 'image', notes: 'book', battery: 'battery', wallet: 'wallet', journal: 'compass'};
 const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
 const HOLD = 500;
 
@@ -32,7 +32,7 @@ export function todayPage(deps) {
     <div class="today-foot"><button type="button" class="today-edit" data-today="edit">编辑</button></div>`;
   const grid = root.querySelector('.today-grid'), results = root.querySelector('.today-results'), search = root.querySelector('[data-today-search]');
   let list = normalizeWidgets(undefined), editing = false, drag = null, press = null, swallow = 0, ticket = 0, pending = false;
-  const data = {threads: [], notes: [], photo: null, photoKey: '', photoId: ''};
+  const data = {threads: [], notes: [], photo: null, photoKey: '', photoId: '', journal: null};
 
   // ---------- What each widget shows ----------
   const now = () => new Date();
@@ -100,7 +100,25 @@ export function todayPage(deps) {
     const w = api.wallet?.();
     return `<span class="tw-head"><span class="tw-eyebrow">零钱</span>${icon('wallet')}</span><b class="tw-big">¥${w ? esc(yuan(w.balance)) : '—'}</b><small class="tw-dim">聊天 App 钱包</small>`;
   }
-  const BODIES = {calendar: calendarBody, clock: clockBody, playing: playingBody, chat: chatBody, cast: castBody, photo: photoBody, notes: notesBody, battery: batteryBody, wallet: walletBody};
+  function journalBody(size) {
+    const j = data.journal;
+    const loc = j?.world?.location || '未知地点';
+    const topChar = (j?.characters || []).find(c => c.primaryMeter) || j?.characters?.[0] || null;
+    const activeQuests = (j?.quests || []).filter(q => q.status === 'active').length;
+    const head = `<span class="tw-head"><span class="tw-eyebrow">冒险手账</span>${icon('compass')}</span>`;
+    if (!j || !j.hasContent) return head + `<span class="tw-line">${esc(loc === '未知地点' ? '等待同步剧情' : loc)}</span><small class="tw-dim">${size === 'm' ? '自动同步 MVU 变量与剧情手账' : '点开查看手账'}</small>`;
+    if (size === 's') {
+      const sub = topChar?.primaryMeter ? `${topChar.name} · ${topChar.primaryMeter.display}` : j.world?.time || `任务 ${activeQuests}`;
+      return head + `<b class="tw-jn-loc">${esc(loc)}</b><small class="tw-dim">${esc(sub)}</small>`;
+    }
+    const meter = topChar?.primaryMeter;
+    const pct = meter ? Math.max(0, Math.min(100, Math.round(((meter.value - (meter.min ?? 0)) / Math.max(1, (meter.max ?? 100) - (meter.min ?? 0))) * 100))) : 0;
+    return head
+      + `<div class="tw-jn-row"><b class="tw-jn-loc">${esc(loc)}</b><small class="tw-dim">${esc([j.world?.time, j.world?.weather].filter(Boolean).join(' · ') || `任务 ${activeQuests}`)}</small></div>`
+      + (meter ? `<div class="tw-jn-bond"><span>${esc(topChar.name)} · ${esc(meter.label)} <b>${esc(meter.display)}</b></span><i class="tw-jn-bar"><em style="width:${pct}%"></em></i></div>`
+        : `<small class="tw-dim">${esc(activeQuests ? `进行中任务 ${activeQuests} 项` : `已收录人物 ${j.characters?.length || 0} · 物品 ${j.items?.length || 0}`)}</small>`);
+  }
+  const BODIES = {calendar: calendarBody, clock: clockBody, playing: playingBody, chat: chatBody, cast: castBody, photo: photoBody, notes: notesBody, battery: batteryBody, wallet: walletBody, journal: journalBody};
   const body = w => { try { return BODIES[w.kind](w.size); } catch { return `<span class="tw-line">${esc(WIDGETS[w.kind].name)}</span>`; } };
   const widgetHTML = w => `<div class="tw" data-id="${esc(w.id)}" data-kind="${w.kind}" data-size="${w.size}" role="button" tabindex="0" aria-label="${esc(WIDGETS[w.kind].name)}小组件"><div class="tw-body">${body(w)}</div><button type="button" class="tw-remove" data-today="remove" aria-label="移除「${esc(WIDGETS[w.kind].name)}」">−</button></div>`;
 
@@ -127,8 +145,14 @@ export function todayPage(deps) {
     const mine = ++ticket;
     const safe = p => Promise.resolve().then(p).catch(() => null);
     const hour = Math.floor(Date.now() / 3.6e6), small = list.every(w => w.kind !== 'photo' || w.size === 's'), turn = `${hour}|${small}|${albumTurn}`;
-    const [threads, notes, photos] = await Promise.all([has('chat') ? safe(() => api.listThreads()) : null, has('notes') ? safe(() => api.listNotes()) : null, has('photo') && turn !== pickedAt ? safe(() => api.listPhotos()) : null]);
+    const [threads, notes, photos, journalSnap] = await Promise.all([
+      has('chat') ? safe(() => api.listThreads()) : null,
+      has('notes') ? safe(() => api.listNotes()) : null,
+      has('photo') && turn !== pickedAt ? safe(() => api.listPhotos()) : null,
+      has('journal') ? safe(() => api.journalSnapshot?.()) : null,
+    ]);
     if (mine !== ticket) return;
+    if (journalSnap) data.journal = journalSnap;
     if (threads) data.threads = [...threads].sort((a, b) => (b.pinned - a.pinned) || ((b.last?.at || b.updatedAt || 0) - (a.last?.at || a.updatedAt || 0)));
     if (notes) data.notes = [...notes].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
     if (photos) {

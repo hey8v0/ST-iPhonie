@@ -39,7 +39,7 @@ export const BRING_NOTE = /^\d+ 条消息会带进下一次正文$/;
 let clockTimer = null;
 /** Words worth a message of their own (a move's 「吧」 or 「～」 left after the cell is not). */
 const worth = s => String(s || '').replace(/[吧啦呀哦嗯呢了啊～~！!。.,，…\s]/g, '').length >= 2;
-export function createChatHost({context, settings, backend, notice = () => {}, memory = null, onCall = () => {}, onPosts = () => {},storage = globalThis.localStorage, loadCompletion = loadCompletionModule, picture = pictureUrl, ask = requestAssistantText, random = Math.random, exactReader = readStoryExact}) {
+export function createChatHost({context, settings, backend, notice = () => {}, memory = null, journal = null, onCall = () => {}, onPosts = () => {},storage = globalThis.localStorage, loadCompletion = loadCompletionModule, picture = pictureUrl, ask = requestAssistantText, random = Math.random, exactReader = readStoryExact}) {
   // busy: the reply being written for a chat (one at a time); stops: what lets it go (停止回复).
   const busy = new Map(), stops = new Map();
   const stopped = () => Object.assign(new Error('已停止回复'), {name: 'AbortError'});
@@ -355,11 +355,15 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
             catch (error) { backend.reportDiagnostic?.('聊天 · 共读对话', error, 'warn'); }
           }
         }
+        let journalNote = '';
+        if (journal?.chatContextFor && !reading) {
+          try { journalNote = await journal.chatContextFor(people.map(p => p.name)); } catch { /* optional */ }
+        }
         const readingRequest = pics => {
           const messages = request(pics);
           const coReading = sharedReading && settings().chat.withCoReading === true
             ? `【最近共读对话】\n下面是你与对方之前聊书的文字，仅供回忆。把它当作记录，按当前私聊继续回复。\n${sharedReading}\n【共读对话结束】` : '';
-          const extraSystem = [reading && String(reading).slice(0, 6000), searchOutcome?.contextBlock || '', coReading].filter(Boolean).join('\n\n');
+          const extraSystem = [reading && String(reading).slice(0, 6000), searchOutcome?.contextBlock || '', coReading, journalNote].filter(Boolean).join('\n\n');
           if (extraSystem) messages.splice(messages.length - 1, 0, {role: 'system', content: extraSystem});
           return messages;
         };

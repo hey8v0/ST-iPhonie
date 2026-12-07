@@ -1,0 +1,630 @@
+// Multi-source fusion model for the Journal (手账) RPG HUD.
+// Combines: (1) Tavern MVU / prose status blocks, (2) Story App fact cards (optional),
+// (3) Role avatars, Visual Novel sprites & Wardrobe active wears, and (4) Independent Journal manual/extracted store.
+// Pure module: zero DOM, zero network.
+
+const normName = s => String(s || '').trim().toLowerCase().replace(/[\s「」『』“”"'·・,，。.、()（）【】[\]]+/g, '');
+const clip = (s, max = 260) => {
+  const t = String(s ?? '').replace(/\s+/g, ' ').trim();
+  return t.length > max ? t.slice(0, max) + '…' : t;
+};
+
+export const JOURNAL_ACTION_MAX = 3;
+
+export function emptyManualStore() {
+  return { version: 1, updatedAt: 0, extractedFloor: -1, world: { time: '', weather: '', location: '' }, items: [], quests: [], places: [], notes: {}, itemPhotos: {} };
+}
+
+export function normalizeManualStore(raw) {
+  const base = emptyManualStore();
+  if (!raw || typeof raw !== 'object') return base;
+  const cleanId = v => String(v || '').trim().slice(0, 64) || `j_${Math.random().toString(36).slice(2, 10)}`;
+  const items = Array.isArray(raw.items) ? raw.items.filter(x => x && String(x.name || '').trim()).slice(0, 80).map(x => ({
+    id: cleanId(x.id),
+    name: clip(x.name, 60),
+    count: Math.max(1, Math.min(9999, Math.round(Number(x.count) || 1))),
+    owner: clip(x.owner || 'me', 40) || 'me',
+    description: clip(x.description || '', 240),
+    from: x.from === 'extract' ? 'extract' : 'manual',
+    at: Number(x.at) || 0,
+  })) : [];
+  const quests = Array.isArray(raw.quests) ? raw.quests.filter(x => x && String(x.name || '').trim()).slice(0, 80).map(x => ({
+    id: cleanId(x.id),
+    name: clip(x.name, 80),
+    status: ['active', 'done', 'failed'].includes(x.status) ? x.status : 'active',
+    description: clip(x.description || '', 260),
+    deadline: clip(x.deadline || '', 40),
+    participants: Array.isArray(x.participants) ? x.participants.map(p => clip(p, 30)).filter(Boolean).slice(0, 8) : [],
+    from: x.from === 'extract' ? 'extract' : 'manual',
+    at: Number(x.at) || 0,
+  })) : [];
+  const places = Array.isArray(raw.places) ? raw.places.filter(x => x && String(x.name || '').trim()).slice(0, 60).map(x => ({
+    id: cleanId(x.id),
+    name: clip(x.name, 50),
+    description: clip(x.description || '', 220),
+    isCurrent: !!x.isCurrent,
+    people: Array.isArray(x.people) ? x.people.map(p => clip(p, 30)).filter(Boolean).slice(0, 8) : [],
+    from: x.from === 'extract' ? 'extract' : 'manual',
+    at: Number(x.at) || 0,
+  })) : [];
+  const notes = {};
+  if (raw.notes && typeof raw.notes === 'object') {
+    for (const [k, v] of Object.entries(raw.notes)) {
+      const name = clip(k, 40);
+      if (!name || !v || typeof v !== 'object') continue;
+      notes[name] = {
+        situation: clip(v.situation || '', 180),
+        attitude: clip(v.attitude || '', 120),
+        goal: clip(v.goal || '', 140),
+        secret: clip(v.secret || '', 160),
+        memo: clip(v.memo || '', 240),
+        from: v.from === 'extract' ? 'extract' : 'manual',
+      };
+    }
+  }
+  const itemPhotos = {};
+  if (raw.itemPhotos && typeof raw.itemPhotos === 'object') {
+    for (const [k, v] of Object.entries(raw.itemPhotos)) {
+      const key = normName(k), pid = clip(v, 80);
+      if (key && pid) itemPhotos[key] = pid;
+    }
+  }
+  return {
+    version: 1,
+    updatedAt: Number(raw.updatedAt) || 0,
+    extractedFloor: Number.isInteger(raw.extractedFloor) ? raw.extractedFloor : -1,
+    world: {
+      time: clip(raw.world?.time || '', 60),
+      weather: clip(raw.world?.weather || '', 40),
+      location: clip(raw.world?.location || '', 60),
+    },
+    items, quests, places, notes, itemPhotos,
+  };
+}
+
+function resolveVnSprite(name, vnCast = [], vnWear = {}) {
+  const key = normName(name);
+  if (!key || !Array.isArray(vnCast)) return '';
+  const entry = vnCast.find(c => normName(c?.name) === key || normName(c?.key) === key);
+  if (!entry) return '';
+  const wornId = vnWear?.[entry.name] || vnWear?.[entry.key] || '';
+  if (wornId && Array.isArray(entry.outfits)) {
+    const outfit = entry.outfits.find(o => o?.id === wornId);
+    const outfitSprite = outfit?.sprite || Object.values(outfit?.looks || {}).find(l => l?.sprite)?.sprite;
+    if (outfitSprite) return outfitSprite;
+  }
+  if (entry.sprite) return entry.sprite;
+  const firstLook = Object.values(entry.looks || {}).find(l => l?.sprite)?.sprite;
+  if (firstLook) return firstLook;
+  if (Array.isArray(entry.outfits)) {
+    for (const o of entry.outfits) {
+      const s = o?.sprite || Object.values(o?.looks || {}).find(l => l?.sprite)?.sprite;
+      if (s) return s;
+    }
+  }
+  return '';
+}
+
+function isUserName(name, userName) {
+  const n = normName(name);
+  if (!n) return false;
+  return n === 'me' || n === '我' || n === '主角' || n === '玩家' || (!!userName && n === normName(userName));
+}
+
+function questStatusFromText(raw) {
+  const s = String(raw || '');
+  if (/失效|失败|放弃|过期|failed|expired|abandoned/i.test(s)) return 'failed';
+  if (/已了|完成|已完成|达成|结束|done|completed|resolved/i.test(s)) return 'done';
+  return 'active';
+}
+
+/** Merges MVU, prose status, Story facts (optional), phone assets & manual entries into one clean RPG HUD snapshot. */
+export function buildJournalView({
+  mvu = null,
+  facts = [],
+  manual = null,
+  roles = [],
+  vnCast = [],
+  vnWear = {},
+  spriteOf = name => resolveVnSprite(name, vnCast, vnWear),
+  wears = [],
+  userName = '我',
+  cardName = '',
+  pendingActions = [],
+  totalFloors = 0,
+} = {}) {
+  const m = mvu?.hasData ? mvu : null;
+  const store = normalizeManualStore(manual);
+  const factCards = Array.isArray(facts) ? facts : [];
+  const roleList = Array.isArray(roles) ? roles : [];
+  const wearList = Array.isArray(wears) ? wears : [];
+
+  const sources = [];
+  if (m?.source === 'mvu') sources.push({ id: 'mvu', label: m.floor >= 0 ? `MVU · 第 ${m.floor + 1} 楼` : 'MVU 变量' });
+  else if (m?.source === 'status') sources.push({ id: 'status', label: m.floor >= 0 ? `状态栏 · 第 ${m.floor + 1} 楼` : '正文状态栏' });
+  if (factCards.length) sources.push({ id: 'story', label: `剧情 · ${factCards.length} 卡` });
+  if (store.items.length || store.quests.length || store.places.length || Object.keys(store.notes).length) {
+    sources.push({ id: 'manual', label: store.extractedFloor >= 0 ? `手账整理 · 第 ${store.extractedFloor + 1} 楼` : '手账记录' });
+  }
+
+  // World & Hero
+  const heroWear = wearList.find(w => w?.owner === 'me')?.text || m?.hero?.outfit || '';
+  const world = {
+    time: m?.world?.time || store.world.time || '',
+    weather: m?.world?.weather || store.world.weather || '',
+    location: m?.world?.location || store.world.location || '',
+    chapter: m?.world?.chapter || '',
+    extras: m?.world?.extras || [],
+  };
+  const hero = {
+    name: userName || '我',
+    wear: heroWear,
+    meters: m?.hero?.meters || [],
+    stats: m?.hero?.stats || [],
+    tags: m?.hero?.tags || [],
+  };
+
+  // Characters / Bonds
+  const charMap = new Map();
+  const ensureChar = name => {
+    const clean = clip(name, 40);
+    const key = normName(clean);
+    if (!key || isUserName(clean, userName)) return null;
+    if (!charMap.has(key)) {
+      const route = roleList.find(r => normName(r?.name) === key) || null;
+      const wear = wearList.find(w => w?.owner === `role:${clean}` || normName(String(w?.owner || '').replace(/^role:/, '')) === key)?.text || '';
+      charMap.set(key, {
+        id: key,
+        name: route?.name || clean,
+        engine: route?.voice ? route.engine : 'none',
+        sprite: spriteOf(route?.name || clean),
+        meters: [],
+        stats: [],
+        tags: [],
+        wear,
+        location: '',
+        mood: '',
+        relation: '',
+        situation: '',
+        facts: {},
+        relations: [],
+        evidenceFloors: [],
+        sources: new Set(),
+        present: false,
+      });
+    }
+    return charMap.get(key);
+  };
+
+  // Seed from MVU characters
+  for (const mc of (m?.characters || [])) {
+    const c = ensureChar(mc.name);
+    if (!c) continue;
+    c.sources.add(m.source || 'mvu');
+    c.meters.push(...(mc.meters || []));
+    c.stats.push(...(mc.stats || []));
+    c.tags.push(...(mc.tags || []));
+    if (mc.location) c.location = mc.location;
+    if (mc.outfit && !c.wear) c.wear = mc.outfit;
+    if (mc.mood) c.mood = mc.mood;
+    if (mc.relation) c.relation = mc.relation;
+    if (mc.note) c.facts['备注'] = mc.note;
+    if (mc.location && world.location && normName(mc.location) === normName(world.location)) c.present = true;
+  }
+
+  // Merge Story person & relationship cards
+  const relCards = [];
+  for (const card of factCards) {
+    if (!card || !card.name) continue;
+    if (card.kind === 'person') {
+      if (isUserName(card.name, userName)) {
+        if (!hero.tags.length && card.fields?.['处境']) hero.tags.push(clip(card.fields['处境'], 60));
+        continue;
+      }
+      const c = ensureChar(card.name);
+      if (!c) continue;
+      c.sources.add('story');
+      for (const [fk, fv] of Object.entries(card.fields || {})) {
+        if (fv && !c.facts[fk]) c.facts[fk] = String(fv);
+      }
+      if (!c.situation && card.fields?.['处境']) c.situation = String(card.fields['处境']);
+      if (Array.isArray(card.evidenceFloors)) c.evidenceFloors.push(...card.evidenceFloors);
+      for (const rel of (card.relations || [])) {
+        if (rel?.target && rel?.rel) c.relations.push({ target: rel.target, rel: rel.rel });
+      }
+    } else if (card.kind === 'relationship') {
+      relCards.push(card);
+    }
+  }
+  for (const rc of relCards) {
+    const pair = String(rc.fields?.['双方'] || rc.name || '');
+    const currentRel = String(rc.fields?.['当前关系'] || rc.fields?.['基础关系'] || '');
+    const attitude = String(rc.fields?.['态度'] || '');
+    for (const c of charMap.values()) {
+      if (!pair.includes(c.name)) continue;
+      if (isUserName(pair.replace(c.name, '').replace(/[与和及&×\-—·\s]/g, ''), userName) || pair.includes(userName) || pair.includes('我')) {
+        if (currentRel && !c.relation) c.relation = clip(currentRel, 36);
+        if (attitude && !c.facts['态度']) c.facts['态度'] = attitude;
+      } else {
+        const other = [...charMap.values()].find(o => o !== c && pair.includes(o.name));
+        if (other) c.relations.push({ target: other.name, rel: clip(currentRel || '关联', 24) });
+      }
+    }
+  }
+
+  // Merge independent journal notes/extracts for characters
+  for (const [name, note] of Object.entries(store.notes)) {
+    const c = ensureChar(name);
+    if (!c) continue;
+    c.sources.add(note.from || 'manual');
+    if (note.situation && !c.situation) c.situation = note.situation;
+    if (note.attitude && !c.relation) c.relation = note.attitude;
+    if (note.goal && !c.facts['目标']) c.facts['目标'] = note.goal;
+    if (note.secret && !c.facts['认知']) c.facts['认知'] = note.secret;
+    if (note.memo) c.facts['手账备注'] = note.memo;
+  }
+
+  // Ensure Tavern card main character & phone roles with sprites/wears still appear when no MVU/story yet
+  if (cardName && !isUserName(cardName, userName)) {
+    const c = ensureChar(cardName);
+    if (c && !c.sources.size) c.sources.add('card');
+  }
+  for (const r of roleList) {
+    if (!r?.name || isUserName(r.name, userName)) continue;
+    const key = normName(r.name);
+    if (charMap.has(key)) continue;
+    const hasAsset = !!spriteOf(r.name) || wearList.some(w => w?.owner === `role:${r.name}`);
+    if (hasAsset || charMap.size < 6) {
+      const c = ensureChar(r.name);
+      if (c && !c.sources.size) c.sources.add('role');
+    }
+  }
+
+  // Items / Bag
+  const itemMap = new Map();
+  const addItem = ({ id, name, count = 1, owner = 'me', description = '', significance = '', isNew = false, source = 'mvu', manualId = '', evidenceFloors = [] }) => {
+    const clean = clip(name, 60);
+    const key = normName(clean);
+    if (!key) return;
+    const ownerNorm = isUserName(owner, userName) ? 'me' : clip(owner, 40);
+    const existing = itemMap.get(key);
+    if (existing) {
+      if (count > existing.count) existing.count = count;
+      if (!existing.description && description) existing.description = description;
+      if (!existing.significance && significance) existing.significance = significance;
+      if (existing.owner === 'me' && ownerNorm && ownerNorm !== 'me' && source === 'mvu') existing.owner = ownerNorm;
+      if (isNew) existing.isNew = true;
+      if (manualId) existing.manualId = manualId;
+      existing.sources.add(source);
+      if (evidenceFloors.length) existing.evidenceFloors.push(...evidenceFloors);
+      return;
+    }
+    itemMap.set(key, {
+      id: id || key,
+      name: clean,
+      count: Math.max(1, Number(count) || 1),
+      owner: ownerNorm || 'me',
+      description: clip(description, 220),
+      significance: clip(significance, 160),
+      isNew: !!isNew,
+      manualId,
+      evidenceFloors: [...evidenceFloors],
+      sources: new Set([source]),
+    });
+  };
+  for (const it of (m?.items || [])) addItem({ ...it, source: m.source || 'mvu' });
+  for (const card of factCards.filter(c => c?.kind === 'item')) {
+    addItem({
+      name: card.name,
+      owner: card.fields?.['持有者'] || 'me',
+      description: card.fields?.['描述'] || '',
+      significance: card.fields?.['意义'] || '',
+      source: 'story',
+      evidenceFloors: card.evidenceFloors || [],
+    });
+  }
+  for (const it of store.items) addItem({ ...it, manualId: it.id, source: it.from || 'manual' });
+
+  // Quests / Threads
+  const questMap = new Map();
+  const addQuest = ({ id, name, status = 'active', description = '', deadline = '', cause = '', result = '', participants = [], source = 'mvu', manualId = '', evidenceFloors = [] }) => {
+    const clean = clip(name, 80);
+    const key = normName(clean);
+    if (!key) return;
+    const existing = questMap.get(key);
+    if (existing) {
+      if (!existing.description && description) existing.description = description;
+      if (!existing.deadline && deadline) existing.deadline = deadline;
+      if (!existing.cause && cause) existing.cause = cause;
+      if (!existing.result && result) existing.result = result;
+      existing.participants = [...new Set([...existing.participants, ...participants])];
+      if (manualId) existing.manualId = manualId;
+      existing.sources.add(source);
+      if (evidenceFloors.length) existing.evidenceFloors.push(...evidenceFloors);
+      return;
+    }
+    questMap.set(key, {
+      id: id || key,
+      name: clean,
+      status,
+      description: clip(description, 260),
+      deadline: clip(deadline, 40),
+      cause: clip(cause, 140),
+      result: clip(result, 140),
+      participants: participants.filter(Boolean),
+      manualId,
+      evidenceFloors: [...evidenceFloors],
+      sources: new Set([source]),
+    });
+  };
+  for (const q of (m?.quests || [])) addQuest({ ...q, source: m.source || 'mvu' });
+  for (const card of factCards.filter(c => c?.kind === 'thread')) {
+    const parts = String(card.fields?.['参与者'] || '').split(/[、,，;；\s]+/).map(s => s.trim()).filter(Boolean);
+    addQuest({
+      name: card.name,
+      status: questStatusFromText(card.fields?.['状态']),
+      description: card.fields?.['内容'] || '',
+      deadline: card.fields?.['期限'] || '',
+      cause: card.fields?.['起因'] || '',
+      result: card.fields?.['结果'] || '',
+      participants: parts,
+      source: 'story',
+      evidenceFloors: card.evidenceFloors || [],
+    });
+  }
+  for (const q of store.quests) addQuest({ ...q, manualId: q.id, source: q.from || 'manual' });
+
+  // Places / World
+  const placeMap = new Map();
+  const addPlace = ({ id, name, description = '', isCurrent = false, people = [], source = 'mvu', manualId = '', evidenceFloors = [] }) => {
+    const clean = clip(name, 50);
+    const key = normName(clean);
+    if (!key) return;
+    const cur = isCurrent || (!!world.location && normName(world.location) === key);
+    const existing = placeMap.get(key);
+    if (existing) {
+      if (!existing.description && description) existing.description = description;
+      if (cur) existing.isCurrent = true;
+      existing.people = [...new Set([...existing.people, ...people])];
+      if (manualId) existing.manualId = manualId;
+      existing.sources.add(source);
+      if (evidenceFloors.length) existing.evidenceFloors.push(...evidenceFloors);
+      return;
+    }
+    placeMap.set(key, {
+      id: id || key,
+      name: clean,
+      description: clip(description, 220),
+      isCurrent: cur,
+      people: people.filter(Boolean),
+      manualId,
+      evidenceFloors: [...evidenceFloors],
+      sources: new Set([source]),
+    });
+  };
+  for (const p of (m?.places || [])) addPlace({ ...p, source: m.source || 'mvu' });
+  for (const card of factCards.filter(c => c?.kind === 'place')) {
+    const people = String(card.fields?.['常在此处'] || '').split(/[、,，;；\s]+/).map(s => s.trim()).filter(Boolean);
+    addPlace({
+      name: card.name,
+      description: card.fields?.['描述'] || '',
+      people,
+      source: 'story',
+      evidenceFloors: card.evidenceFloors || [],
+    });
+  }
+  for (const p of store.places) addPlace({ ...p, manualId: p.id, source: p.from || 'manual' });
+  // Backfill characters currently at a known place
+  for (const c of charMap.values()) {
+    if (!c.location) continue;
+    const pk = normName(c.location);
+    if (!placeMap.has(pk)) addPlace({ name: c.location, people: [c.name], source: 'mvu' });
+    else if (!placeMap.get(pk).people.includes(c.name)) placeMap.get(pk).people.push(c.name);
+  }
+
+  // Finalize arrays & resolve cross-links on characters
+  const items = [...itemMap.values()].map(x => ({
+    ...x,
+    photoId: store.itemPhotos?.[normName(x.name)] || '',
+    sources: [...x.sources],
+    evidenceFloors: [...new Set(x.evidenceFloors)].sort((a, b) => b - a),
+  }));
+  const quests = [...questMap.values()].map(x => ({
+    ...x,
+    sources: [...x.sources],
+    evidenceFloors: [...new Set(x.evidenceFloors)].sort((a, b) => b - a),
+  })).sort((a, b) => ({ active: 0, done: 1, failed: 2 }[a.status] ?? 9) - ({ active: 0, done: 1, failed: 2 }[b.status] ?? 9));
+  const places = [...placeMap.values()].map(x => ({
+    ...x,
+    sources: [...x.sources],
+    evidenceFloors: [...new Set(x.evidenceFloors)].sort((a, b) => b - a),
+  })).sort((a, b) => Number(b.isCurrent) - Number(a.isCurrent));
+
+  const characters = [...charMap.values()].map(c => {
+    const uniqueRels = [];
+    const seenRel = new Set();
+    for (const r of c.relations) {
+      const k = `${normName(r.target)}:${r.rel}`;
+      if (seenRel.has(k)) continue;
+      seenRel.add(k);
+      const tk = normName(r.target);
+      const targetKind = charMap.has(tk) ? 'char' : itemMap.has(tk) ? 'item' : placeMap.has(tk) ? 'place' : '';
+      uniqueRels.push({ target: r.target, rel: r.rel, targetKind, targetId: targetKind ? tk : '' });
+    }
+    return {
+      ...c,
+      tags: [...new Set(c.tags)].slice(0, 6),
+      relations: uniqueRels.slice(0, 10),
+      sources: [...c.sources],
+      evidenceFloors: [...new Set(c.evidenceFloors)].sort((a, b) => b - a),
+      primaryMeter: c.meters[0] || null,
+    };
+  }).sort((a, b) => {
+    const score = x => (x.present ? 40 : 0) + (x.meters.length ? 30 : 0) + (x.sources.includes('mvu') || x.sources.includes('story') ? 15 : 0) + (x.sprite ? 5 : 0);
+    return score(b) - score(a);
+  });
+
+  const hasContent = !!(m || factCards.length || store.items.length || store.quests.length || store.places.length || Object.keys(store.notes).length);
+
+  return {
+    hasContent,
+    totalFloors,
+    userName: userName || '我',
+    sources,
+    world,
+    hero,
+    deltas: m?.deltas || [],
+    otherGroups: m?.otherGroups || [],
+    characters,
+    items,
+    quests,
+    places,
+    pendingActions: Array.isArray(pendingActions) ? pendingActions : [],
+  };
+}
+
+/** Compact RPG status snippet fed into phone chat replies so contacts stay aware of MVU affection, time & place. */
+export function journalChatContext(view, memberNames = []) {
+  if (!view || !view.hasContent) return '';
+  const parts = [];
+  const env = [
+    view.world?.time ? `时间：${view.world.time}` : '',
+    view.world?.weather ? `天气：${view.world.weather}` : '',
+    view.world?.location ? `地点：${view.world.location}` : '',
+  ].filter(Boolean);
+  if (env.length) parts.push(env.join(' · '));
+  const wanted = new Set((Array.isArray(memberNames) ? memberNames : []).map(normName).filter(Boolean));
+  const chars = (view.characters || []).filter(c => !wanted.size || wanted.has(normName(c.name))).slice(0, 4);
+  for (const c of chars) {
+    const bits = [];
+    if (c.primaryMeter) bits.push(`${c.primaryMeter.label} ${c.primaryMeter.display}`);
+    if (c.relation) bits.push(c.relation);
+    if (c.mood) bits.push(`情绪：${c.mood}`);
+    if (c.situation) bits.push(clip(c.situation, 48));
+    if (bits.length) parts.push(`${c.name}（${bits.join('，')}）`);
+  }
+  const activeQuests = (view.quests || []).filter(q => q.status === 'active').slice(0, 2);
+  if (activeQuests.length) parts.push(`进行中目标：${activeQuests.map(q => q.name).join('、')}`);
+  if (!parts.length) return '';
+  return `【当前手账状态 · 仅作背景参考】\n${parts.join('\n')}`;
+}
+
+/** Builds a lightweight radial constellation graph centered on `focusId` (hero or character). */
+export function buildBondGraph(view, focusId = '') {
+  if (!view) return { center: { id: 'me', kind: 'hero', label: '我', sub: '' }, nodes: [], edges: [] };
+  const chars = view.characters || [];
+  const focusChar = focusId && focusId !== 'me' ? chars.find(c => c.id === focusId) : null;
+  const center = focusChar
+    ? { id: focusChar.id, kind: 'char', label: focusChar.name, sub: focusChar.primaryMeter?.display || focusChar.relation || '', sprite: focusChar.sprite || '', engine: focusChar.engine || 'none' }
+    : { id: 'me', kind: 'hero', label: view.userName || '我', sub: view.world?.location || '主角', sprite: '', engine: 'none' };
+
+  const nodes = [], edges = [], seen = new Set([`${center.kind}:${center.id}`]);
+  const addNode = (node, rel) => {
+    const k = `${node.kind}:${node.id}`;
+    if (seen.has(k) || nodes.length >= 8) return;
+    seen.add(k);
+    nodes.push(node);
+    edges.push({ to: node.id, toKind: node.kind, rel: clip(rel || '', 12) });
+  };
+
+  if (!focusChar) {
+    for (const c of chars.slice(0, 6)) {
+      const label = c.relation || (c.primaryMeter ? `${c.primaryMeter.label} ${c.primaryMeter.value}` : c.present ? '在场' : '同行');
+      addNode({ id: c.id, kind: 'char', label: c.name, sub: c.primaryMeter?.display || '', sprite: c.sprite || '', engine: c.engine || 'none' }, label);
+    }
+    if (view.world?.location) {
+      addNode({ id: normName(view.world.location), kind: 'place', label: view.world.location, sub: '当前所在' }, '身处');
+    }
+    for (const it of (view.items || []).filter(i => i.owner === 'me').slice(0, 2)) {
+      addNode({ id: it.id, kind: 'item', label: it.name, sub: it.count > 1 ? `×${it.count}` : '' }, '持有');
+    }
+  } else {
+    if (focusChar.relation || focusChar.primaryMeter) {
+      addNode({ id: 'me', kind: 'hero', label: view.userName || '我', sub: '主角' }, focusChar.relation || `${focusChar.primaryMeter.label} ${focusChar.primaryMeter.value}`);
+    }
+    for (const r of (focusChar.relations || [])) {
+      const targetKind = r.targetKind || 'other';
+      const targetChar = targetKind === 'char' ? chars.find(x => x.id === r.targetId) : null;
+      addNode({
+        id: r.targetId || normName(r.target),
+        kind: targetKind,
+        label: r.target,
+        sub: targetChar?.primaryMeter?.display || '',
+        sprite: targetChar?.sprite || '',
+        engine: targetChar?.engine || 'none',
+      }, r.rel);
+    }
+    if (focusChar.location) {
+      addNode({ id: normName(focusChar.location), kind: 'place', label: focusChar.location, sub: '所在' }, '位于');
+    }
+    for (const it of (view.items || []).filter(i => normName(i.owner) === normName(focusChar.name)).slice(0, 2)) {
+      addNode({ id: it.id, kind: 'item', label: it.name, sub: it.count > 1 ? `×${it.count}` : '' }, '持有');
+    }
+  }
+  return { center, nodes, edges };
+}
+
+/** One-shot system prompt injected into the next genuine story reply when the user queues actions from Journal. */
+export function journalActionPrompt(actions = [], userName = '我') {
+  const list = (Array.isArray(actions) ? actions : []).filter(a => a && a.label);
+  if (!list.length) return '';
+  const lines = list.map(a => {
+    const note = a.note ? `（${clip(a.note, 80)}）` : '';
+    if (a.kind === 'item') return `- ${userName}打算在接下来的互动中出示或使用「${clip(a.label, 60)}」${note}`;
+    if (a.kind === 'place') return `- ${userName}打算前往「${clip(a.label, 50)}」${note}`;
+    return `- ${userName}打算推进线索/任务「${clip(a.label, 80)}」${note}`;
+  });
+  return `【手账行动意向（仅本轮参考）】\n${lines.join('\n')}\n请自然地把以上行动融入本轮剧情发展，无需生硬复述本提示。`;
+}
+
+/** On-demand extraction prompt for users who don't use Story App and play non-MVU prose cards. */
+export function buildJournalExtractPrompt({ recentMessages = [], userName = '我', cardName = '' } = {}) {
+  const transcript = recentMessages.map(m => `[第 ${m.floor + 1} 楼 · ${m.speaker}] ${clip(m.text, 900)}`).join('\n\n');
+  return [
+    {
+      role: 'system',
+      content: [
+        '你是 RPG 手账整理助手。根据提供的最近剧情，提取当前客观状态并只输出一个合法 JSON 对象，不要输出任何额外说明或 Markdown 之外的废话。',
+        'JSON 结构如下（没有信息的数组留空 []，字符串留空 ""）：',
+        '{"world":{"time":"","weather":"","location":""},"characters":[{"name":"角色名","situation":"当前处境与位置","attitude":"对主角的关系或态度","goal":"当前目标","secret":"已知的秘密或误解"}],"items":[{"name":"物品名","count":1,"owner":"me 或持有者名","description":"简短描述"}],"quests":[{"name":"任务或未了线索","status":"active|done|failed","description":"内容","deadline":"期限"}],"places":[{"name":"地点名","description":"简短描述","isCurrent":false,"people":["常在角色"]}]}',
+        `注意：主角是「${userName}」，不要把主角放进 characters；物品如果是主角随身携带的，owner 填 "me"。只写正文里明确出现过的事实，绝不杜撰。`,
+      ].join('\n'),
+    },
+    {
+      role: 'user',
+      content: `角色卡：${cardName || '当前故事'}\n\n最近剧情：\n${transcript}`,
+    },
+  ];
+}
+
+export function parseJournalExtractReply(raw) {
+  const text = String(raw || '').trim();
+  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = (fenced ? fenced[1] : text).trim();
+  const start = candidate.indexOf('{'), end = candidate.lastIndexOf('}');
+  if (start < 0 || end <= start) throw Error('模型返回里没有找到可解析的 JSON，请重试');
+  let parsed;
+  try { parsed = JSON.parse(candidate.slice(start, end + 1)); }
+  catch { throw Error('手账整理返回的 JSON 格式有误，请重试'); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('手账整理结果格式无效');
+  const notes = {};
+  for (const c of (Array.isArray(parsed.characters) ? parsed.characters : [])) {
+    if (!c?.name) continue;
+    notes[clip(c.name, 40)] = {
+      situation: clip(c.situation || '', 180),
+      attitude: clip(c.attitude || '', 120),
+      goal: clip(c.goal || '', 140),
+      secret: clip(c.secret || '', 160),
+      memo: '',
+      from: 'extract',
+    };
+  }
+  return normalizeManualStore({
+    updatedAt: Date.now(),
+    world: parsed.world || {},
+    items: (Array.isArray(parsed.items) ? parsed.items : []).map(x => ({ ...x, from: 'extract', at: Date.now() })),
+    quests: (Array.isArray(parsed.quests) ? parsed.quests : []).map(x => ({ ...x, from: 'extract', at: Date.now() })),
+    places: (Array.isArray(parsed.places) ? parsed.places : []).map(x => ({ ...x, from: 'extract', at: Date.now() })),
+    notes,
+  });
+}

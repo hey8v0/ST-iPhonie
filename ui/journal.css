@@ -1,0 +1,1539 @@
+/* 手账 (ui/journal.js) — Ground-Up Portrait JRPG Game Menu & Character Showcase UI.
+   Scoped strictly to .view[data-app=journal].
+   Adapts natively to ST-iPhonie data-theme (light/dark) and data-skin (sky/fresh/aero/custom). */
+
+.view[data-app=journal]{
+  --jn-up:#2d9d62;
+  --jn-down:#d94b5b;
+  --jn-secret:#c9563c;
+  --jn-frame:color-mix(in srgb, var(--accent) 28%, var(--line));
+  --jn-glow:color-mix(in srgb, var(--accent) 22%, transparent);
+  display:flex;
+  flex-direction:column;
+  gap:11px;
+  padding-bottom:28px;
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=journal]{
+    --jn-frame:var(--line);
+    --jn-glow:var(--accent-soft);
+  }
+}
+:root[data-theme=dark] .view[data-app=journal]{
+  --jn-up:#64d89b;
+  --jn-down:#ff7b89;
+  --jn-secret:#ff8d70;
+}
+.view[data-app=journal]>*{flex-shrink:0}
+
+/* ---------- 1. Compact JRPG Top HUD Bar ---------- */
+.view[data-app=journal] .jn-hud-bar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  padding:8px 10px;
+  border-radius:18px;
+  background:
+    linear-gradient(125deg, color-mix(in srgb, var(--accent-soft) 52%, var(--card)), var(--card) 68%);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.55),
+    inset 0 0 0 1px var(--jn-frame),
+    0 8px 20px -14px rgba(15,23,42,.32);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=journal] .jn-hud-bar{background:var(--card)}
+}
+:root[data-theme=dark] .view[data-app=journal] .jn-hud-bar{
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08), inset 0 0 0 1px var(--jn-frame), 0 10px 22px -12px rgba(0,0,0,.6);
+}
+.view[data-app=journal] .jn-hud-brand{
+  display:flex;
+  align-items:center;
+  gap:9px;
+  min-width:0;
+  flex:1;
+}
+.view[data-app=journal] .jn-hud-act{
+  flex:none;
+  padding:5px 8px;
+  border-radius:10px;
+  background:var(--accent-btn);
+  color:var(--on-accent);
+  font-size:10px;
+  font-weight:900;
+  letter-spacing:.1em;
+  font-variant-numeric:tabular-nums;
+  box-shadow:0 4px 10px -6px var(--accent-btn);
+}
+.view[data-app=journal] .jn-hud-loc{
+  display:grid;
+  gap:1px;
+  min-width:0;
+}
+.view[data-app=journal] .jn-hud-chapter{
+  font-size:10px;
+  font-weight:800;
+  letter-spacing:.08em;
+  color:var(--ink2);
+  text-transform:uppercase;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.view[data-app=journal] .jn-hud-loc strong{
+  display:flex;
+  align-items:center;
+  gap:4px;
+  font-size:13.5px;
+  font-weight:800;
+  color:var(--ink);
+  min-width:0;
+}
+.view[data-app=journal] .jn-hud-loc strong svg{
+  width:13px;
+  height:13px;
+  flex:none;
+  color:var(--accent-ink);
+}
+.view[data-app=journal] .jn-hud-loc strong span{
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.view[data-app=journal] .jn-hud-loc strong em{
+  flex:none;
+  font-style:normal;
+  font-size:11px;
+  font-weight:700;
+  color:var(--ink2);
+  padding-left:3px;
+}
+.view[data-app=journal] .jn-hud-tools{
+  flex:none;
+  display:flex;
+  align-items:center;
+  gap:6px;
+}
+.view[data-app=journal] .jn-hud-tools .round-button{
+  width:34px;
+  height:34px;
+  min-width:34px;
+}
+
+/* ---------- 2. Numbered JRPG Menu Navigation Ribbon ---------- */
+.view[data-app=journal] .jn-game-nav{
+  display:grid;
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:6px;
+  padding:4px;
+  border-radius:16px;
+  background:color-mix(in srgb, var(--card2) 86%, transparent);
+  box-shadow:inset 0 0 0 1px var(--line);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=journal] .jn-game-nav{background:var(--card2)}
+}
+.view[data-app=journal] .jn-nav-btn{
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:1px;
+  min-height:44px;
+  padding:5px 4px;
+  border-radius:12px;
+  color:var(--ink2);
+  font-weight:800;
+  transition:transform .18s cubic-bezier(.3,1.5,.5,1), background .2s ease, color .2s ease, box-shadow .2s ease;
+}
+.view[data-app=journal] .jn-nav-btn em{
+  font-style:normal;
+  font-size:9px;
+  font-weight:900;
+  letter-spacing:.12em;
+  opacity:.62;
+  font-variant-numeric:tabular-nums;
+}
+.view[data-app=journal] .jn-nav-btn span{
+  font-size:12.5px;
+  line-height:1.2;
+}
+.view[data-app=journal] .jn-nav-btn:active{transform:scale(.95)}
+.view[data-app=journal] .jn-nav-btn[aria-pressed=true]{
+  background:var(--accent-btn);
+  color:var(--on-accent);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.32), 0 8px 16px -10px var(--accent-btn);
+}
+.view[data-app=journal] .jn-nav-btn[aria-pressed=true] em{opacity:.88}
+
+/* ---------- 3. Shared JRPG Micro-Components (Diamond Tags, Gauges, Pills, Orbit) ---------- */
+.view[data-app=journal] .jn-tag-diamond{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  font-size:9.5px;
+  font-weight:900;
+  letter-spacing:.12em;
+  color:var(--accent-ink);
+}
+.view[data-app=journal] .jn-tag-diamond i{
+  width:6px;
+  height:6px;
+  background:var(--accent-btn);
+  transform:rotate(45deg);
+  border-radius:1px;
+  box-shadow:0 0 8px var(--accent);
+}
+.view[data-app=journal] .jn-stage-orbit{
+  position:absolute;
+  left:50%;
+  top:46%;
+  width:170px;
+  height:170px;
+  transform:translate(-50%,-50%);
+  color:var(--accent);
+  opacity:.42;
+  pointer-events:none;
+}
+.view[data-app=journal] .jn-present-dot{
+  display:inline-block;
+  width:7px;
+  height:7px;
+  border-radius:50%;
+  background:var(--jn-up);
+  box-shadow:0 0 0 2.5px color-mix(in srgb, var(--jn-up) 25%, transparent);
+  flex:none;
+}
+.view[data-app=journal] .jn-pill{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:2.5px 8px;
+  border-radius:8px;
+  font-size:11px;
+  font-weight:700;
+  background:var(--card2);
+  color:var(--ink2);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--line) 75%, transparent);
+  max-width:100%;
+}
+.view[data-app=journal] .jn-pill svg{width:11px;height:11px;flex:none}
+.view[data-app=journal] .jn-pill.accent{background:var(--accent-soft);color:var(--accent-ink);box-shadow:none}
+.view[data-app=journal] .jn-pill.solid{background:var(--accent-btn);color:var(--on-accent);box-shadow:none}
+.view[data-app=journal] .jn-pill.danger{background:color-mix(in srgb, var(--jn-down) 15%, var(--card));color:var(--jn-down);box-shadow:none}
+
+/* Notched RPG Gauges */
+.view[data-app=journal] .jn-meters{display:grid;gap:7px}
+.view[data-app=journal] .jn-meter{display:grid;gap:3px}
+.view[data-app=journal] .jn-meter-top{
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:6px;
+  font-size:11.5px;
+  font-weight:800;
+}
+.view[data-app=journal] .jn-meter-label{color:var(--ink)}
+.view[data-app=journal] .jn-meter-val{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  color:var(--accent-ink);
+  font-variant-numeric:tabular-nums;
+}
+.view[data-app=journal] .jn-meter-diff{
+  padding:0 5px;
+  border-radius:6px;
+  font-size:10px;
+  font-weight:900;
+  background:color-mix(in srgb, var(--jn-up) 18%, var(--card));
+  color:var(--jn-up);
+}
+.view[data-app=journal] .jn-meter-diff.down{
+  background:color-mix(in srgb, var(--jn-down) 18%, var(--card));
+  color:var(--jn-down);
+}
+.view[data-app=journal] .jn-gauge{
+  position:relative;
+  height:8px;
+  border-radius:4px;
+  overflow:hidden;
+  background:color-mix(in srgb, var(--line) 65%, var(--card2));
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.15);
+}
+.view[data-app=journal] .jn-meter.mini .jn-gauge{height:7px}
+.view[data-app=journal] .jn-gauge-fill{
+  height:100%;
+  border-radius:4px;
+  background:linear-gradient(90deg, var(--accent-btn), var(--accent));
+  transition:width .38s cubic-bezier(.22,1,.36,1);
+}
+.view[data-app=journal] .jn-gauge::after{
+  content:"";
+  position:absolute;
+  inset:0;
+  background:repeating-linear-gradient(90deg, transparent 0 calc(20% - 1.5px), rgba(255,255,255,.34) calc(20% - 1.5px) 20%);
+  pointer-events:none;
+}
+.view[data-app=journal] .jn-meter-note{
+  font-size:10.5px;
+  color:var(--ink2);
+  line-height:1.35;
+}
+
+/* Pending Next-Turn Command Queue */
+.view[data-app=journal] .jn-pending{
+  padding:10px 12px;
+  border-radius:16px;
+  background:color-mix(in srgb, var(--accent-soft) 68%, var(--card));
+  box-shadow:inset 0 0 0 1.5px var(--accent-btn);
+  display:grid;
+  gap:6px;
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=journal] .jn-pending{background:var(--accent-soft)}
+}
+.view[data-app=journal] .jn-pending-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+}
+.view[data-app=journal] .jn-pending-title{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  font-size:12px;
+  font-weight:800;
+  color:var(--accent-ink);
+}
+.view[data-app=journal] .jn-pending-title svg{width:14px;height:14px}
+.view[data-app=journal] .jn-pending-chips{display:flex;flex-wrap:wrap;gap:6px}
+.view[data-app=journal] .jn-pending-chip{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  min-height:30px;
+  padding:4px 9px;
+  border-radius:9px;
+  background:var(--card);
+  color:var(--ink);
+  font-size:11.5px;
+  font-weight:700;
+  box-shadow:inset 0 0 0 1px var(--line);
+}
+.view[data-app=journal] .jn-pending-chip svg{width:12px;height:12px;color:var(--ink2)}
+.view[data-app=journal] .jn-pending-hint{font-size:11px;color:var(--ink2);line-height:1.45}
+
+/* ---------- 4. Screen 1: JRPG Camp Main Interface ---------- */
+.view[data-app=journal] .jn-camp-stage{
+  position:relative;
+  overflow:hidden;
+  border-radius:22px;
+  background:
+    radial-gradient(100% 85% at 22% 35%, var(--jn-glow), transparent 68%),
+    linear-gradient(165deg, color-mix(in srgb, var(--card) 94%, #fff), var(--card));
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.6),
+    inset 0 0 0 1px var(--jn-frame),
+    0 14px 30px -18px rgba(15,23,42,.38);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=journal] .jn-camp-stage{background:var(--card)}
+}
+:root[data-theme=dark] .view[data-app=journal] .jn-camp-stage{
+  background:
+    radial-gradient(100% 85% at 22% 35%, color-mix(in srgb, var(--accent) 24%, transparent), transparent 68%),
+    linear-gradient(165deg, color-mix(in srgb, var(--card) 92%, #fff 8%), var(--card));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08), inset 0 0 0 1px var(--jn-frame), 0 16px 32px -16px rgba(0,0,0,.65);
+}
+.view[data-app=journal] .jn-camp-stage::before{
+  content:"";
+  position:absolute;
+  inset:6px;
+  border-radius:16px;
+  border:1px solid color-mix(in srgb, var(--jn-frame) 45%, transparent);
+  pointer-events:none;
+}
+.view[data-app=journal] .jn-camp-stage>.spark{
+  position:absolute;
+  right:14px;
+  top:12px;
+  width:14px;
+  height:14px;
+  color:var(--accent);
+  opacity:.72;
+  pointer-events:none;
+}
+.view[data-app=journal] .jn-camp-split{
+  display:grid;
+  grid-template-columns:43% minmax(0,1fr);
+  min-height:208px;
+}
+.view[data-app=journal] .jn-camp-figure{
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:flex-end;
+  padding:12px 6px 10px;
+  overflow:hidden;
+  border-right:1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  background:linear-gradient(180deg, color-mix(in srgb, var(--accent-soft) 38%, transparent), color-mix(in srgb, var(--accent-soft) 12%, transparent));
+  text-align:center;
+}
+.view[data-app=journal] .jn-camp-figure.has-sprite{padding:8px 2px 0}
+.view[data-app=journal] .jn-camp-sprite{
+  position:relative;
+  z-index:1;
+  width:100%;
+  height:196px;
+  object-fit:contain;
+  object-position:bottom center;
+  filter:drop-shadow(0 8px 16px rgba(0,0,0,.22));
+  transition:transform .24s cubic-bezier(.3,1.4,.5,1);
+}
+.view[data-app=journal] .jn-camp-figure:active .jn-camp-sprite{transform:scale(.97)}
+.view[data-app=journal] .jn-camp-standee{
+  position:relative;
+  z-index:1;
+  padding:6px;
+  border-radius:50%;
+  background:var(--card);
+  box-shadow:0 0 0 2px var(--accent-soft), 0 10px 20px -10px var(--accent);
+  margin:auto 0 10px;
+}
+.view[data-app=journal] .jn-camp-plate{
+  position:relative;
+  z-index:2;
+  width:calc(100% - 14px);
+  margin:0 7px 8px;
+  padding:5px 8px;
+  border-radius:10px;
+  background:color-mix(in srgb, var(--card) 86%, transparent);
+  backdrop-filter:blur(8px);
+  -webkit-backdrop-filter:blur(8px);
+  box-shadow:inset 0 0 0 1px var(--jn-frame);
+  display:grid;
+  gap:1px;
+}
+.view[data-app=journal] .jn-camp-figure.has-sprite .jn-camp-plate{
+  position:absolute;
+  left:7px;
+  right:7px;
+  bottom:8px;
+  width:auto;
+  margin:0;
+}
+.view[data-app=journal] .jn-camp-plate strong{
+  font-size:12.5px;
+  font-weight:900;
+  color:var(--ink);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.view[data-app=journal] .jn-camp-plate small{
+  font-size:10px;
+  font-weight:800;
+  color:var(--accent-ink);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+
+.view[data-app=journal] .jn-camp-hud{
+  position:relative;
+  z-index:1;
+  display:flex;
+  flex-direction:column;
+  justify-content:center;
+  gap:9px;
+  padding:14px 13px 12px;
+  min-width:0;
+}
+.view[data-app=journal] .jn-camp-hero-head{
+  display:grid;
+  gap:2px;
+}
+.view[data-app=journal] .jn-camp-hero-head strong{
+  font-size:17px;
+  font-weight:900;
+  color:var(--ink);
+  line-height:1.2;
+}
+.view[data-app=journal] .jn-camp-stats{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:6px;
+}
+.view[data-app=journal] .jn-stat-chip{
+  padding:5px 8px;
+  border-radius:10px;
+  background:color-mix(in srgb, var(--card2) 86%, transparent);
+  box-shadow:inset 0 0 0 1px var(--line);
+  display:grid;
+  gap:1px;
+  min-width:0;
+}
+.view[data-app=journal] .jn-stat-chip small{
+  font-size:9.5px;
+  font-weight:800;
+  color:var(--ink2);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.view[data-app=journal] .jn-stat-chip b{
+  font-size:13px;
+  font-weight:900;
+  color:var(--ink);
+  font-variant-numeric:tabular-nums;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.view[data-app=journal] .jn-camp-wear{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  width:100%;
+  min-height:34px;
+  padding:5px 8px;
+  border-radius:10px;
+  background:color-mix(in srgb, var(--accent-soft) 45%, var(--card2));
+  color:var(--ink);
+  font-size:11.5px;
+  font-weight:700;
+  text-align:left;
+  box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, var(--line));
+}
+.view[data-app=journal] .jn-camp-wear svg{width:13px;height:13px;flex:none;color:var(--accent-ink)}
+.view[data-app=journal] .jn-camp-wear span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.view[data-app=journal] .jn-camp-extras{display:flex;flex-wrap:wrap;gap:4px}
+.view[data-app=journal] .jn-camp-foot{
+  display:flex;
+  flex-wrap:wrap;
+  gap:5px;
+  padding:8px 12px 10px;
+  border-top:1px dashed color-mix(in srgb, var(--line) 80%, transparent);
+  background:color-mix(in srgb, var(--card2) 48%, transparent);
+}
+
+/* Tactical Delta Log Strip */
+.view[data-app=journal] .jn-battle-log{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  padding:8px 11px;
+  border-radius:14px;
+  background:var(--card);
+  box-shadow:inset 0 0 0 1px var(--line), var(--shadow);
+}
+.view[data-app=journal] .jn-log-tag{
+  flex:none;
+  padding:3px 6px;
+  border-radius:6px;
+  background:var(--ink);
+  color:var(--card);
+  font-size:9px;
+  font-weight:900;
+  letter-spacing:.12em;
+}
+.view[data-app=journal] .jn-deltas{display:flex;flex-wrap:wrap;gap:5px;min-width:0}
+.view[data-app=journal] .jn-delta{
+  padding:2.5px 8px;
+  border-radius:8px;
+  font-size:11px;
+  font-weight:800;
+  background:var(--card2);
+  color:var(--ink);
+}
+.view[data-app=journal] .jn-delta.up{background:color-mix(in srgb, var(--jn-up) 16%, var(--card));color:var(--jn-up)}
+.view[data-app=journal] .jn-delta.down{background:color-mix(in srgb, var(--jn-down) 16%, var(--card));color:var(--jn-down)}
+
+/* Main Objective HUD Tracker */
+.view[data-app=journal] .jn-quest-tracker{
+  position:relative;
+  display:flex;
+  align-items:center;
+  gap:10px;
+  width:100%;
+  padding:11px 12px;
+  border-radius:16px;
+  text-align:left;
+  background:linear-gradient(135deg, color-mix(in srgb, var(--accent-soft) 62%, var(--card)), var(--card));
+  box-shadow:inset 3px 0 0 var(--accent-btn), inset 0 0 0 1px var(--jn-frame), var(--shadow);
+  transition:transform .18s cubic-bezier(.3,1.5,.5,1);
+}
+.view[data-app=journal] .jn-quest-tracker:active{transform:scale(.98)}
+.view[data-app=journal] .jn-quest-beacon{
+  flex:none;
+  width:10px;
+  height:10px;
+  transform:rotate(45deg);
+  border-radius:2px;
+  background:var(--accent-btn);
+  box-shadow:0 0 0 4px var(--accent-soft);
+}
+.view[data-app=journal] .jn-quest-tracker-body{
+  flex:1;
+  min-width:0;
+  display:grid;
+  gap:2px;
+}
+.view[data-app=journal] .jn-quest-tracker-eyebrow{
+  font-size:9.5px;
+  font-weight:900;
+  letter-spacing:.1em;
+  color:var(--accent-ink);
+}
+.view[data-app=journal] .jn-quest-tracker-body strong{
+  font-size:13.5px;
+  font-weight:800;
+  color:var(--ink);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.view[data-app=journal] .jn-quest-tracker-body small{
+  font-size:11.5px;
+  color:var(--ink2);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.view[data-app=journal] .jn-quest-tracker-count{
+  flex:none;
+  min-width:26px;
+  height:26px;
+  padding:0 6px;
+  border-radius:8px;
+  display:grid;
+  place-items:center;
+  background:var(--card);
+  color:var(--accent-ink);
+  font-size:11px;
+  font-weight:900;
+  box-shadow:inset 0 0 0 1px var(--line);
+}
+.view[data-app=journal] .jn-quest-tracker-count svg{width:14px;height:14px}
+
+/* 2x2 JRPG Command Menu Tiles */
+.view[data-app=journal] .jn-cmd-grid{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:9px;
+}
+.view[data-app=journal] .jn-cmd-tile{
+  position:relative;
+  display:grid;
+  align-content:start;
+  gap:4px;
+  padding:12px 12px 13px;
+  border-radius:18px;
+  text-align:left;
+  background:var(--card);
+  color:var(--ink);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.55), inset 0 0 0 1px var(--line), var(--shadow);
+  overflow:hidden;
+  transition:transform .2s cubic-bezier(.3,1.5,.5,1), box-shadow .2s ease;
+}
+:root[data-theme=dark] .view[data-app=journal] .jn-cmd-tile{
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07), inset 0 0 0 1px var(--line), 0 10px 22px -14px rgba(0,0,0,.6);
+}
+.view[data-app=journal] .jn-cmd-tile::after{
+  content:"";
+  position:absolute;
+  right:-12px;
+  bottom:-12px;
+  width:46px;
+  height:46px;
+  border-radius:50%;
+  background:var(--jn-glow);
+  pointer-events:none;
+}
+.view[data-app=journal] .jn-cmd-tile:active{
+  transform:scale(.96);
+  box-shadow:inset 0 0 0 1.5px var(--accent-btn), var(--shadow);
+}
+.view[data-app=journal] .jn-cmd-num{
+  font-size:9px;
+  font-weight:900;
+  letter-spacing:.12em;
+  color:var(--ink2);
+  opacity:.78;
+}
+.view[data-app=journal] .jn-cmd-icon{
+  position:absolute;
+  right:11px;
+  top:11px;
+  width:28px;
+  height:28px;
+  border-radius:9px;
+  display:grid;
+  place-items:center;
+  background:var(--accent-soft);
+  color:var(--accent-ink);
+}
+.view[data-app=journal] .jn-cmd-icon svg{width:15px;height:15px}
+.view[data-app=journal] .jn-cmd-tile strong{
+  font-size:15px;
+  font-weight:900;
+  margin-top:4px;
+}
+.view[data-app=journal] .jn-cmd-tile small{
+  font-size:11px;
+  color:var(--ink2);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+
+/* ---------- 5. Screen 2: JRPG Party Showcase (Left Sprite + Right Profile & Held Items) ---------- */
+.view[data-app=journal] .jn-party-topbar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+}
+.view[data-app=journal] .jn-view-switch{
+  display:inline-flex;
+  padding:3px;
+  border-radius:12px;
+  background:var(--card2);
+  box-shadow:inset 0 0 0 1px var(--line);
+}
+.view[data-app=journal] .jn-view-switch button{
+  min-height:32px;
+  padding:0 12px;
+  border-radius:9px;
+  font-size:12px;
+  font-weight:800;
+  color:var(--ink2);
+}
+.view[data-app=journal] .jn-view-switch button[aria-pressed=true]{
+  background:var(--card);
+  color:var(--accent-ink);
+  box-shadow:0 2px 6px rgba(0,0,0,.1);
+}
+.view[data-app=journal] .jn-portrait-toggle{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  min-height:36px;
+  padding:0 11px;
+  border-radius:11px;
+  background:var(--card);
+  color:var(--ink);
+  font-size:12px;
+  font-weight:800;
+  box-shadow:inset 0 0 0 1px var(--line);
+}
+.view[data-app=journal] .jn-portrait-toggle svg{width:14px;height:14px;color:var(--accent-ink)}
+
+/* Party Roster Selector Strip */
+.view[data-app=journal] .jn-party-roster{
+  display:flex;
+  gap:8px;
+  overflow-x:auto;
+  margin:0 -16px;
+  padding:4px 16px 6px;
+  scrollbar-width:none;
+}
+.view[data-app=journal] .jn-party-roster::-webkit-scrollbar{display:none}
+.view[data-app=journal] .jn-roster-tile{
+  position:relative;
+  flex:none;
+  width:68px;
+  padding:7px 5px 6px;
+  border-radius:15px;
+  display:grid;
+  justify-items:center;
+  gap:4px;
+  background:var(--card);
+  color:var(--ink2);
+  box-shadow:inset 0 0 0 1px var(--line), 0 4px 10px -8px rgba(15,23,42,.3);
+  transition:transform .2s cubic-bezier(.3,1.5,.5,1), box-shadow .2s ease, background .2s ease;
+}
+.view[data-app=journal] .jn-roster-tile:active{transform:scale(.94)}
+.view[data-app=journal] .jn-roster-tile[aria-pressed=true]{
+  transform:translateY(-2px);
+  background:color-mix(in srgb, var(--accent-soft) 55%, var(--card));
+  color:var(--accent-ink);
+  box-shadow:inset 0 0 0 2px var(--accent-btn), 0 10px 18px -12px var(--accent);
+}
+.view[data-app=journal] .jn-roster-pic{
+  width:42px;
+  height:42px;
+  border-radius:12px;
+  overflow:hidden;
+  display:grid;
+  place-items:center;
+  background:var(--card2);
+  box-shadow:inset 0 0 0 1px var(--line);
+}
+.view[data-app=journal] .jn-roster-pic img{
+  width:100%;
+  height:100%;
+  object-fit:cover;
+  object-position:top center;
+  display:block;
+}
+.view[data-app=journal] .jn-roster-tile .jn-present-dot{
+  position:absolute;
+  top:6px;
+  right:6px;
+}
+.view[data-app=journal] .jn-roster-name{
+  max-width:100%;
+  font-size:11px;
+  font-weight:800;
+  color:var(--ink);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.view[data-app=journal] .jn-roster-val{
+  display:inline-flex;
+  align-items:center;
+  gap:2px;
+  font-size:10px;
+  font-weight:900;
+  color:var(--accent-ink);
+  font-variant-numeric:tabular-nums;
+}
+.view[data-app=journal] .jn-roster-val svg{width:9px;height:9px}
+
+/* HERO SPLIT CHARACTER STAGE: Standing Portrait (Left) + Profile, Stats & Held Items (Right) */
+.view[data-app=journal] .jn-rpg-stage{
+  position:relative;
+  display:grid;
+  grid-template-columns:45% minmax(0,1fr);
+  min-height:294px;
+  border-radius:22px;
+  overflow:hidden;
+  background:
+    radial-gradient(95% 85% at 24% 40%, var(--jn-glow), transparent 68%),
+    var(--card);
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.55),
+    inset 0 0 0 1px var(--jn-frame),
+    0 16px 32px -18px rgba(15,23,42,.4);
+}
+:root[data-theme=dark] .view[data-app=journal] .jn-rpg-stage{
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08), inset 0 0 0 1px var(--jn-frame), 0 18px 34px -16px rgba(0,0,0,.68);
+}
+.view[data-app=journal] .jn-rpg-stage>.spark{
+  position:absolute;
+  left:10px;
+  top:10px;
+  z-index:3;
+  width:13px;
+  height:13px;
+  color:var(--accent);
+  opacity:.75;
+  pointer-events:none;
+}
+.view[data-app=journal] .jn-rpg-left{
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:flex-end;
+  overflow:hidden;
+  border-right:1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  background:
+    radial-gradient(circle at 50% 42%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 70%),
+    linear-gradient(180deg, color-mix(in srgb, var(--accent-soft) 42%, var(--card2)), var(--card2));
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=journal] .jn-rpg-left{background:var(--card2)}
+}
+.view[data-app=journal] .jn-standing-btn{
+  position:relative;
+  z-index:1;
+  width:100%;
+  height:100%;
+  min-height:260px;
+  display:flex;
+  align-items:flex-end;
+  justify-content:center;
+  padding:8px 2px 0;
+}
+.view[data-app=journal] .jn-standing-btn img{
+  width:100%;
+  height:100%;
+  min-height:260px;
+  max-height:360px;
+  object-fit:contain;
+  object-position:bottom center;
+  display:block;
+  filter:drop-shadow(0 10px 18px rgba(0,0,0,.24));
+  transition:transform .24s cubic-bezier(.3,1.4,.5,1);
+}
+.view[data-app=journal] .jn-standing-btn:active img{transform:scale(.97)}
+.view[data-app=journal] .jn-standee-avatar{
+  position:relative;
+  z-index:1;
+  margin:auto 0;
+  padding:7px;
+  border-radius:50%;
+  background:var(--card);
+  box-shadow:0 0 0 2.5px var(--accent-soft), 0 12px 24px -10px var(--accent);
+}
+.view[data-app=journal] .jn-standing-plate{
+  position:absolute;
+  left:7px;
+  right:7px;
+  bottom:8px;
+  z-index:2;
+  padding:6px 8px;
+  border-radius:11px;
+  background:color-mix(in srgb, var(--card) 86%, transparent);
+  backdrop-filter:blur(8px);
+  -webkit-backdrop-filter:blur(8px);
+  box-shadow:inset 0 0 0 1px var(--jn-frame);
+  display:grid;
+  gap:2px;
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=journal] .jn-standing-plate{background:var(--card)}
+}
+.view[data-app=journal] .jn-standing-name{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:4px;
+}
+.view[data-app=journal] .jn-standing-name strong{
+  font-size:14px;
+  font-weight:900;
+  color:var(--ink);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.view[data-app=journal] .jn-standing-role{
+  font-size:10.5px;
+  font-weight:800;
+  color:var(--accent-ink);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+
+/* Right Side of Character Stage: Affinity, Specs, Outfit & Held Items */
+.view[data-app=journal] .jn-rpg-right{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  padding:12px 11px;
+  min-width:0;
+}
+.view[data-app=journal] .jn-rpg-head-row{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+}
+.view[data-app=journal] .jn-expand-btn{
+  display:inline-flex;
+  align-items:center;
+  gap:2px;
+  padding:2px 7px;
+  border-radius:8px;
+  background:var(--card2);
+  color:var(--accent-ink);
+  font-size:10.5px;
+  font-weight:800;
+  box-shadow:inset 0 0 0 1px var(--line);
+}
+.view[data-app=journal] .jn-expand-btn svg{width:11px;height:11px}
+.view[data-app=journal] .jn-rpg-meta{display:flex;flex-wrap:wrap;gap:4px}
+
+/* Character Held & Linked Items Mini Inventory right next to the Sprite! */
+.view[data-app=journal] .jn-char-bag{
+  margin-top:auto;
+  padding:8px;
+  border-radius:13px;
+  background:color-mix(in srgb, var(--card2) 72%, transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--line) 85%, transparent);
+  display:grid;
+  gap:6px;
+}
+.view[data-app=journal] .jn-char-bag-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  font-size:10.5px;
+  font-weight:800;
+  color:var(--ink2);
+}
+.view[data-app=journal] .jn-char-bag-grid{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:5px;
+}
+.view[data-app=journal] .jn-mini-slot{
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:3px;
+  padding:6px 3px 5px;
+  border-radius:10px;
+  background:var(--card);
+  color:var(--ink);
+  text-align:center;
+  min-width:0;
+  box-shadow:inset 0 0 0 1px var(--line);
+  transition:transform .16s ease, box-shadow .16s ease;
+}
+.view[data-app=journal] .jn-mini-slot:active{transform:scale(.95);box-shadow:inset 0 0 0 1.5px var(--accent-btn)}
+.view[data-app=journal] .jn-mini-slot-art{
+  flex:none;
+  width:26px;
+  height:26px;
+  border-radius:7px;
+  overflow:hidden;
+  display:grid;
+  place-items:center;
+  background:var(--accent-soft);
+  color:var(--accent-ink);
+}
+.view[data-app=journal] .jn-mini-slot-art svg{width:14px;height:14px}
+.view[data-app=journal] .jn-mini-slot-art img{width:100%;height:100%;object-fit:cover}
+.view[data-app=journal] .jn-mini-name{
+  width:100%;
+  font-size:10px;
+  font-weight:800;
+  line-height:1.2;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.view[data-app=journal] .jn-mini-qty{
+  position:absolute;
+  right:4px;
+  top:2px;
+  font-style:normal;
+  font-size:9px;
+  font-weight:900;
+  color:var(--accent-ink);
+}
+.view[data-app=journal] .jn-mini-empty{
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:4px;
+  min-height:34px;
+  padding:4px 8px;
+  border-radius:9px;
+  border:1.5px dashed var(--line);
+  color:var(--ink2);
+  font-size:11px;
+  font-weight:700;
+}
+.view[data-app=journal] .jn-mini-empty svg{width:13px;height:13px}
+
+/* Quick Character Action Bar & Dossier */
+.view[data-app=journal] .jn-hero-acts{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:8px;
+}
+.view[data-app=journal] .jn-hero-acts button{
+  min-height:42px;
+  border-radius:14px;
+  font-size:13px;
+  gap:4px;
+}
+.view[data-app=journal] .jn-dossier{
+  padding:13px;
+  border-radius:18px;
+  background:var(--card);
+  box-shadow:inset 0 0 0 1px var(--line), var(--shadow);
+  display:grid;
+  gap:10px;
+}
+.view[data-app=journal] .jn-section-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+}
+.view[data-app=journal] .jn-section-head h3{
+  font-size:13px;
+  font-weight:900;
+  letter-spacing:.03em;
+  color:var(--ink);
+}
+.view[data-app=journal] .jn-src-tags{display:flex;gap:4px;flex-wrap:wrap}
+.view[data-app=journal] .jn-fact-rows{display:grid;gap:8px}
+.view[data-app=journal] .jn-fact-row{
+  padding:9px 11px;
+  border-radius:12px;
+  background:color-mix(in srgb, var(--card2) 78%, transparent);
+  box-shadow:inset 3px 0 0 color-mix(in srgb, var(--accent) 45%, var(--line));
+  display:grid;
+  gap:3px;
+}
+.view[data-app=journal] .jn-fact-row small{
+  font-size:10.5px;
+  font-weight:900;
+  color:var(--ink2);
+  letter-spacing:.04em;
+}
+.view[data-app=journal] .jn-fact-row p{
+  font-size:13px;
+  line-height:1.55;
+  color:var(--ink);
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+}
+.view[data-app=journal] .jn-fact-row.secret{
+  background:color-mix(in srgb, var(--jn-secret) 11%, var(--card));
+  box-shadow:inset 3px 0 0 var(--jn-secret), inset 0 0 0 1px color-mix(in srgb, var(--jn-secret) 26%, transparent);
+}
+.view[data-app=journal] .jn-fact-row.secret small{color:var(--jn-secret)}
+
+.view[data-app=journal] .jn-rel-chips{display:flex;flex-wrap:wrap;gap:6px}
+.view[data-app=journal] .jn-rel-chip{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  min-height:32px;
+  padding:4px 10px;
+  border-radius:10px;
+  background:var(--card2);
+  color:var(--ink);
+  font-size:12px;
+  font-weight:800;
+  box-shadow:inset 0 0 0 1px var(--line);
+}
+.view[data-app=journal] .jn-rel-chip em{
+  font-style:normal;
+  font-size:10.5px;
+  color:var(--accent-ink);
+  background:var(--accent-soft);
+  padding:1px 6px;
+  border-radius:6px;
+}
+
+/* Interactive Constellation Star-Orbit Graph */
+.view[data-app=journal] .jn-constellation{
+  padding:12px;
+  border-radius:20px;
+  background:
+    radial-gradient(circle at 50% 44%, var(--jn-glow), transparent 68%),
+    var(--card);
+  box-shadow:inset 0 0 0 1px var(--jn-frame), var(--shadow);
+  display:grid;
+  gap:10px;
+}
+.view[data-app=journal] .jn-graph-svg{width:100%;height:auto;display:block}
+.view[data-app=journal] .jn-graph-orbit{fill:none;stroke:var(--line);stroke-dasharray:3 5;stroke-width:1.2}
+.view[data-app=journal] .jn-graph-edge{stroke:var(--accent);stroke-opacity:.42;stroke-width:1.6}
+.view[data-app=journal] .jn-graph-rel-bg{fill:var(--card);stroke:var(--line);stroke-width:1}
+.view[data-app=journal] .jn-graph-rel-text{fill:var(--ink2);font-size:9px;font-weight:700;text-anchor:middle;dominant-baseline:central}
+.view[data-app=journal] .jn-graph-node{cursor:pointer}
+.view[data-app=journal] .jn-graph-circle{fill:var(--card2);stroke:var(--accent-btn);stroke-width:2}
+.view[data-app=journal] .jn-graph-node.is-center .jn-graph-circle{fill:var(--accent-btn);stroke:var(--card);stroke-width:3}
+.view[data-app=journal] .jn-graph-node.kind-item .jn-graph-circle{stroke:var(--jn-up)}
+.view[data-app=journal] .jn-graph-node.kind-place .jn-graph-circle{stroke:var(--jn-secret)}
+.view[data-app=journal] .jn-graph-label{fill:var(--ink);font-size:10px;font-weight:800;text-anchor:middle;dominant-baseline:central;pointer-events:none}
+.view[data-app=journal] .jn-graph-node.is-center .jn-graph-label{fill:var(--on-accent);font-size:11px}
+.view[data-app=journal] .jn-graph-sub{fill:var(--ink2);font-size:9px;font-weight:700;text-anchor:middle;pointer-events:none}
+.view[data-app=journal] .jn-graph-focus-bar{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none}
+.view[data-app=journal] .jn-graph-focus-bar::-webkit-scrollbar{display:none}
+
+/* ---------- 6. Screen 3: JRPG Relic Inspect & 4-Column Slot Bag ---------- */
+.view[data-app=journal] .jn-toolbar{display:flex;align-items:center;gap:8px}
+.view[data-app=journal] .jn-toolbar .search{flex:1;min-width:0}
+.view[data-app=journal] .jn-filters{
+  display:flex;
+  gap:6px;
+  overflow-x:auto;
+  margin:0 -16px;
+  padding:2px 16px;
+  scrollbar-width:none;
+}
+.view[data-app=journal] .jn-filters::-webkit-scrollbar{display:none}
+.view[data-app=journal] .jn-chip{
+  flex:none;
+  min-height:32px;
+  padding:0 11px;
+  border-radius:10px;
+  font-size:12px;
+  font-weight:800;
+  background:var(--card);
+  color:var(--ink2);
+  box-shadow:inset 0 0 0 1px var(--line);
+}
+.view[data-app=journal] .jn-chip[aria-pressed=true]{
+  background:var(--accent-btn);
+  color:var(--on-accent);
+  box-shadow:0 6px 12px -8px var(--accent-btn);
+}
+
+/* Featured Relic Inspect Pedestal */
+.view[data-app=journal] .jn-inspect{
+  position:relative;
+  padding:14px;
+  border-radius:20px;
+  background:
+    radial-gradient(90% 80% at 14% 20%, var(--jn-glow), transparent 66%),
+    var(--card);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.55), inset 0 0 0 1px var(--jn-frame), var(--shadow);
+  display:grid;
+  gap:10px;
+}
+:root[data-theme=dark] .view[data-app=journal] .jn-inspect{
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08), inset 0 0 0 1px var(--jn-frame), 0 14px 28px -16px rgba(0,0,0,.65);
+}
+.view[data-app=journal] .jn-inspect>.spark{
+  position:absolute;
+  right:12px;
+  top:12px;
+  width:13px;
+  height:13px;
+  color:var(--accent);
+  opacity:.72;
+  pointer-events:none;
+}
+.view[data-app=journal] .jn-inspect-head{
+  display:flex;
+  align-items:center;
+  gap:12px;
+}
+.view[data-app=journal] .jn-inspect-icon{
+  position:relative;
+  flex:none;
+  width:72px;
+  height:72px;
+  border-radius:16px;
+  overflow:hidden;
+  display:grid;
+  place-items:center;
+  background:
+    radial-gradient(circle at 50% 45%, var(--accent-soft), var(--card2) 78%);
+  color:var(--accent-ink);
+  box-shadow:inset 0 0 0 1.5px var(--jn-frame), 0 8px 18px -12px var(--accent);
+}
+.view[data-app=journal] .jn-inspect-icon svg{width:30px;height:30px}
+.view[data-app=journal] .jn-inspect-icon img{width:100%;height:100%;object-fit:cover;display:block}
+.view[data-app=journal] .jn-inspect-qty{
+  position:absolute;
+  right:4px;
+  bottom:4px;
+  padding:1px 5px;
+  border-radius:6px;
+  background:var(--ink);
+  color:var(--card);
+  font-size:10px;
+  font-weight:900;
+  font-variant-numeric:tabular-nums;
+}
+.view[data-app=journal] .jn-inspect-meta{
+  flex:1;
+  min-width:0;
+  display:grid;
+  gap:5px;
+}
+.view[data-app=journal] .jn-entry-title{
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:6px;
+}
+.view[data-app=journal] .jn-entry-title strong{
+  font-size:15.5px;
+  font-weight:900;
+  color:var(--ink);
+}
+.view[data-app=journal] .jn-pass-meta{display:flex;flex-wrap:wrap;gap:5px}
+.view[data-app=journal] .jn-entry-desc{
+  font-size:13px;
+  line-height:1.55;
+  color:var(--ink);
+}
+.view[data-app=journal] .jn-item-lore{
+  font-size:12px;
+  color:var(--accent-ink);
+  padding:6px 9px;
+  border-radius:10px;
+  background:color-mix(in srgb, var(--accent-soft) 45%, var(--card2));
+}
+.view[data-app=journal] .jn-entry-foot{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:6px;
+}
+.view[data-app=journal] .jn-act-btn{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  min-height:36px;
+  padding:0 11px;
+  border-radius:11px;
+  font-size:12px;
+  font-weight:800;
+  background:var(--card2);
+  color:var(--ink);
+  box-shadow:inset 0 0 0 1px var(--line);
+  transition:transform .16s ease, background .16s ease;
+}
+.view[data-app=journal] .jn-act-btn:active{transform:scale(.95)}
+.view[data-app=journal] .jn-act-btn svg{width:13px;height:13px}
+.view[data-app=journal] .jn-act-btn.primary-act{
+  background:var(--accent-btn);
+  color:var(--on-accent);
+  box-shadow:0 6px 14px -8px var(--accent-btn);
+}
+.view[data-app=journal] .jn-act-btn.queued{
+  background:var(--jn-up);
+  color:#fff;
+  box-shadow:0 6px 14px -8px var(--jn-up);
+}
+.view[data-app=journal] .jn-act-btn.danger{
+  color:var(--jn-down);
+}
+
+/* 4-Column Authentic RPG Inventory Grid */
+.view[data-app=journal] .jn-inv-grid{
+  display:grid;
+  grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:8px;
+  padding:10px;
+  border-radius:20px;
+  background:color-mix(in srgb, var(--card2) 72%, transparent);
+  box-shadow:inset 0 2px 6px rgba(0,0,0,.06), inset 0 0 0 1px var(--line);
+}
+.view[data-app=journal] .jn-slot{
+  position:relative;
+  aspect-ratio:1/1.08;
+  padding:6px 4px 5px;
+  border-radius:13px;
+  background:var(--card);
+  color:var(--ink);
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:4px;
+  box-shadow:inset 0 0 0 1px var(--line), 0 4px 10px -8px rgba(15,23,42,.35);
+  transition:transform .18s cubic-bezier(.3,1.5,.5,1), box-shadow .18s ease, background .18s ease;
+}
+.view[data-app=journal] .jn-slot:active{transform:scale(.93)}
+.view[data-app=journal] .jn-slot[aria-pressed=true]{
+  background:color-mix(in srgb, var(--accent-soft) 55%, var(--card));
+  box-shadow:inset 0 0 0 2px var(--accent-btn), 0 8px 18px -10px var(--accent);
+}
+.view[data-app=journal] .jn-slot-art{
+  width:38px;
+  height:38px;
+  border-radius:10px;
+  overflow:hidden;
+  display:grid;
+  place-items:center;
+  background:color-mix(in srgb, var(--accent-soft) 45%, var(--card2));
+  color:var(--accent-ink);
+}
+.view[data-app=journal] .jn-slot-art svg{width:20px;height:20px}
+.view[data-app=journal] .jn-slot-art img{width:100%;height:100%;object-fit:cover;display:block}
+.view[data-app=journal] .jn-slot-name{
+  width:100%;
+  font-size:10.5px;
+  font-weight:800;
+  text-align:center;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.view[data-app=journal] .jn-slot-qty{
+  position:absolute;
+  right:4px;
+  bottom:22px;
+  padding:0 4px;
+  border-radius:5px;
+  background:var(--ink);
+  color:var(--card);
+  font-size:9px;
+  font-weight:900;
+  font-variant-numeric:tabular-nums;
+}
+.view[data-app=journal] .jn-slot-flag{
+  position:absolute;
+  top:4px;
+  right:4px;
+  padding:1px 4px;
+  border-radius:5px;
+  background:var(--accent-btn);
+  color:var(--on-accent);
+  font-size:8.5px;
+  font-weight:900;
+}
+.view[data-app=journal] .jn-slot-empty{
+  aspect-ratio:1/1.08;
+  border-radius:13px;
+  border:1.5px dashed color-mix(in srgb, var(--line) 80%, transparent);
+  background:color-mix(in srgb, var(--card) 32%, transparent);
+}
+
+/* ---------- 7. Screen 4: RPG Bounty Board & Waypoint Trail ---------- */
+.view[data-app=journal] .jn-subtabs{
+  display:flex;
+  align-items:center;
+  gap:8px;
+}
+.view[data-app=journal] .jn-subtabs .segmented{flex:1;margin:0}
+.view[data-app=journal] .jn-item-list{display:grid;gap:10px}
+.view[data-app=journal] .jn-entry{
+  position:relative;
+  padding:13px;
+  border-radius:18px;
+  background:var(--card);
+  box-shadow:inset 0 0 0 1px var(--line), var(--shadow);
+  display:grid;
+  gap:8px;
+}
+.view[data-app=journal] .jn-entry.quest.is-active{
+  box-shadow:inset 3.5px 0 0 var(--accent-btn), inset 0 0 0 1px var(--jn-frame), var(--shadow);
+}
+.view[data-app=journal] .jn-entry.quest.is-done{opacity:.78}
+.view[data-app=journal] .jn-entry-top{
+  display:flex;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:8px;
+}
+.view[data-app=journal] .jn-quest-diamond{
+  width:8px;
+  height:8px;
+  transform:rotate(45deg);
+  border-radius:1.5px;
+  background:var(--accent-btn);
+  flex:none;
+}
+.view[data-app=journal] .jn-quest-diamond.is-done{background:var(--jn-up)}
+.view[data-app=journal] .jn-quest-diamond.is-failed{background:var(--jn-down)}
+.view[data-app=journal] .jn-entry-meta{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:5px;
+  font-size:12px;
+  color:var(--ink2);
+}
+.view[data-app=journal] .jn-stamp{
+  flex:none;
+  padding:2px 7px;
+  border-radius:6px;
+  border:1.5px solid var(--accent-btn);
+  color:var(--accent-ink);
+  font-size:9.5px;
+  font-weight:900;
+  letter-spacing:.1em;
+  transform:rotate(-5deg);
+}
+
+/* Vertical Waypoint Travel Map */
+.view[data-app=journal] .jn-trail{
+  position:relative;
+  display:grid;
+  gap:11px;
+  padding-left:22px;
+}
+.view[data-app=journal] .jn-trail::before{
+  content:"";
+  position:absolute;
+  left:7px;
+  top:18px;
+  bottom:18px;
+  width:2px;
+  background:repeating-linear-gradient(180deg, var(--accent) 0 5px, transparent 5px 10px);
+  opacity:.45;
+}
+.view[data-app=journal] .jn-entry.waypoint{position:relative}
+.view[data-app=journal] .jn-entry.waypoint.current{
+  background:linear-gradient(145deg, color-mix(in srgb, var(--accent-soft) 58%, var(--card)), var(--card));
+  box-shadow:inset 0 0 0 1.5px var(--accent-btn), var(--shadow);
+}
+.view[data-app=journal] .jn-trail-node{
+  position:absolute;
+  left:-21px;
+  top:18px;
+  width:14px;
+  height:14px;
+  border-radius:50%;
+  background:var(--card);
+  border:2.5px solid var(--line);
+}
+.view[data-app=journal] .jn-entry.waypoint.current .jn-trail-node{
+  background:var(--accent-btn);
+  border-color:var(--card);
+  box-shadow:0 0 0 4px var(--accent-soft);
+}
+
+/* Raw MVU Foldout & Empty Actions & Sprite Zoom */
+.view[data-app=journal] .jn-raw-fold{
+  border-radius:16px;
+  background:var(--card);
+  box-shadow:inset 0 0 0 1px var(--line);
+  overflow:hidden;
+}
+.view[data-app=journal] .jn-raw-fold>summary{
+  list-style:none;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  padding:11px 13px;
+  font-size:12.5px;
+  font-weight:800;
+  color:var(--ink2);
+  cursor:pointer;
+}
+.view[data-app=journal] .jn-raw-fold>summary svg{width:15px;height:15px}
+.view[data-app=journal] .jn-raw-body{padding:0 13px 12px;display:grid;gap:10px}
+.view[data-app=journal] .jn-raw-group h4{margin:0 0 4px;font-size:11.5px;font-weight:900;color:var(--accent-ink)}
+.view[data-app=journal] .jn-raw-row{
+  display:flex;
+  justify-content:space-between;
+  gap:8px;
+  padding:4px 0;
+  border-top:1px dashed var(--line);
+  font-size:12px;
+}
+.view[data-app=journal] .jn-empty-acts{display:grid;gap:8px;margin-top:4px}
+.jn-sprite-preview{display:block;width:100%;max-height:66vh;object-fit:contain;margin:0 auto;border-radius:14px}
+
+/* ---------- 8. Narrow Screen (320px Container Safety) ---------- */
+@media (max-width: 340px){
+  .view[data-app=journal] .jn-camp-split{grid-template-columns:41% minmax(0,1fr);min-height:192px}
+  .view[data-app=journal] .jn-camp-sprite{height:178px}
+  .view[data-app=journal] .jn-rpg-stage{grid-template-columns:42% minmax(0,1fr);min-height:268px}
+  .view[data-app=journal] .jn-standing-btn img{min-height:240px}
+  .view[data-app=journal] .jn-char-bag-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .view[data-app=journal] .jn-inv-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:8px}
+  .view[data-app=journal] .jn-hero-acts button{font-size:12px;padding:0 6px}
+  .view[data-app=journal] .jn-cmd-tile{padding:10px}
+}
+
+/* ---------- 9. Reduced Motion ---------- */
+@media (prefers-reduced-motion: reduce){
+  .view[data-app=journal] .jn-nav-btn,
+  .view[data-app=journal] .jn-gauge-fill,
+  .view[data-app=journal] .jn-camp-sprite,
+  .view[data-app=journal] .jn-quest-tracker,
+  .view[data-app=journal] .jn-cmd-tile,
+  .view[data-app=journal] .jn-roster-tile,
+  .view[data-app=journal] .jn-standing-btn img,
+  .view[data-app=journal] .jn-mini-slot,
+  .view[data-app=journal] .jn-act-btn,
+  .view[data-app=journal] .jn-slot{transition:none!important}
+}

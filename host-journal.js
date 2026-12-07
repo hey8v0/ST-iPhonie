@@ -1,0 +1,375 @@
+// Tavern-side host for the Journal (手账) RPG HUD app.
+// Reads MVU variables + prose status blocks + optional Story facts + VN sprites + Wardrobe wears,
+// manages per-chat independent manual/extracted entries, jumps to tavern floors, and injects queued actions once.
+
+import { extractMvuFromChat, parseMvuState } from './core/journal/mvu-parser.js';
+import {
+  JOURNAL_ACTION_MAX,
+  emptyManualStore,
+  normalizeManualStore,
+  buildJournalView,
+  journalActionPrompt,
+  journalChatContext,
+  buildJournalExtractPrompt,
+  parseJournalExtractReply,
+} from './core/journal/model.js';
+
+const META_KEY = 'stIphonieJournal';
+const CHAT_SYNC_KEY = 'st-iphonie-journal-chat-sync';
+const clip = (s, max = 100) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+const normItemKey = s => String(s || '').trim().toLowerCase().replace(/[\s「」『』“”"'·・,，。.、()（）【】[\]]+/g, '');
+
+export function createJournalHost({
+  context,
+  settings,
+  backend,
+  storyHost = () => null,
+  vnHost = () => null,
+  notice = () => {},
+} = {}) {
+  const pendingByChat = new Map();
+  const memoryManualByChat = new Map();
+  let extracting = false;
+  let disposed = false;
+  let chatSyncPref = (() => {
+    try { return globalThis.localStorage?.getItem?.(CHAT_SYNC_KEY) === '1'; }
+    catch { return false; }
+  })();
+
+  const ctxOf = () => { try { return context?.() || null; } catch { return null; } };
+  const userName = () => {
+    const c = ctxOf();
+    return String(c?.name1 || backend?.userName?.() || '我').trim() || '我';
+  };
+  const cardName = () => {
+    const c = ctxOf();
+    if (!c) return '';
+    if (c.groupId) return String(c.groups?.find?.(g => g.id === c.groupId)?.name || '').trim();
+    return String(c.name2 || c.characters?.[c.characterId]?.name || '').trim();
+  };
+  const chatKey = (c = ctxOf()) => {
+    if (!c) return 'default';
+    return String(c.getCurrentChatId?.() || c.chatId || c.chat_id || (c.groupId ? `group:${c.groupId}` : `card:${c.characterId ?? c.name2 ?? 'default'}`));
+  };
+  const emit = (detail = {}) => {
+    if (disposed) return;
+    try { backend?.emit?.('journal', detail); } catch { /* ignore */ }
+  };
+
+  function readManualStore() {
+    const c = ctxOf(), key = chatKey();
+    const meta = c?.chatMetadata?.[META_KEY];
+    if (meta && typeof meta === 'object') return normalizeManualStore(meta);
+    return normalizeManualStore(memoryManualByChat.get(key));
+  }
+
+  function writeManualStore(next) {
+    const normalized = normalizeManualStore(next);
+    const c = ctxOf(), key = chatKey();
+    memoryManualByChat.set(key, normalized);
+    if (c && typeof c.chatMetadata === 'object' && c.chatMetadata !== null) {
+      c.chatMetadata[META_KEY] = normalized;
+      try { (c.saveMetadataDebounced || c.saveMetadata)?.call(c)?.catch?.(() => {}); } catch { /* ignore */ }
+    }
+    return normalized;
+  }
+
+  function actionsFor(key = chatKey()) {
+    return [...(pendingByChat.get(key) || [])];
+  }
+
+  async function snapshot() {
+    const c = ctxOf(), key = chatKey(c);
+    const chat = Array.isArray(c?.chat) ? c.chat : [];
+    const roles = backend?.rolesHere?.() || settings?.()?.routes || [];
+    let storyFacts = [];
+    try {
+      const st = storyHost?.()?.snapshot?.();
+      if (st?.activated && Array.isArray(st.facts?.cards)) storyFacts = st.facts.cards;
+    } catch { /* Story App optional */ }
+
+    const knownNames = [
+      cardName(),
+      ...roles.map(r => r?.name).filter(Boolean),
+      ...storyFacts.filter(f => f?.kind === 'person').map(f => f.name),
+    ];
+
+    const extracted = extractMvuFromChat(chat, c?.chatMetadata || null);
+    const mvu = extracted.current
+      ? parseMvuState(extracted.current, extracted.previous, {
+        knownNames,
+        userName: userName(),
+        floor: extracted.floor,
+        source: extracted.source,
+      })
+      : null;
+
+    let wears = [];
+    try {
+      const w = await backend?.wardrobe?.();
+      if (Array.isArray(w?.wears)) wears = w.wears;
+    } catch { /* wardrobe optional */ }
+
+    if (disposed || chatKey() !== key) throw Error('当前聊天已切换，请重试');
+    const vn = vnHost?.();
+    const view = buildJournalView({
+      mvu,
+      facts: storyFacts,
+      manual: readManualStore(),
+      roles,
+      wears,
+      userName: userName(),
+      cardName: cardName(),
+      pendingActions: actionsFor(key),
+      totalFloors: chat.length,
+      spriteOf: name => vn?.bookSprite?.(name) || '',
+    });
+    return {...view, extracting, chatSync: chatSyncPref, chatKey: key};
+  }
+
+  function setChatSync(enabled) {
+    chatSyncPref = enabled === true;
+    try { globalThis.localStorage?.setItem?.(CHAT_SYNC_KEY, chatSyncPref ? '1' : '0'); } catch { /* ignore */ }
+    emit({ kind: 'prefs' });
+    return chatSyncPref;
+  }
+
+  async function chatContextFor(memberNames = []) {
+    if (!chatSyncPref || disposed) return '';
+    try {
+      const view = await snapshot();
+      return chatSyncPref && !disposed ? journalChatContext(view, memberNames) : '';
+    } catch { return ''; }
+  }
+
+  function setItemPhoto(itemName, photoId = '') {
+    const key = normItemKey(itemName);
+    if (!key) throw Error('请先选择物品');
+    const store = readManualStore();
+    if (photoId) store.itemPhotos[key] = clip(photoId, 80);
+    else delete store.itemPhotos[key];
+    store.updatedAt = Date.now();
+    writeManualStore(store);
+    emit({ kind: 'manual' });
+    return snapshot();
+  }
+
+  function setAction({ kind, label, note = '', remove = false } = {}) {
+    const cleanKind = ['item', 'place', 'quest'].includes(kind) ? kind : '';
+    const cleanLabel = clip(label, 80);
+    if (!cleanKind || !cleanLabel) return actionsFor();
+    const key = chatKey();
+    const id = `${cleanKind}:${cleanLabel.toLowerCase()}`;
+    const current = [...(pendingByChat.get(key) || [])];
+    const idx = current.findIndex(a => a.id === id);
+    if (remove) {
+      if (idx >= 0) current.splice(idx, 1);
+    } else if (idx >= 0) {
+      current[idx] = { id, kind: cleanKind, label: cleanLabel, note: clip(note, 100), at: Date.now() };
+    } else {
+      if (current.length >= JOURNAL_ACTION_MAX) current.shift();
+      current.push({ id, kind: cleanKind, label: cleanLabel, note: clip(note, 100), at: Date.now() });
+    }
+    if (current.length) pendingByChat.set(key, current);
+    else pendingByChat.delete(key);
+    emit({ kind: 'actions' });
+    return [...current];
+  }
+
+  function clearActions() {
+    pendingByChat.delete(chatKey());
+    emit({ kind: 'actions' });
+    return [];
+  }
+
+  /** One-shot injection hook called by index.js inject(type, options, dryRun). */
+  function storyPlan(type = '', dryRun = false) {
+    const key = chatKey();
+    const list = pendingByChat.get(key) || [];
+    if (!list.length) return [];
+    const text = journalActionPrompt(list, userName());
+    if (!text) return [];
+    if (type && !['quiet', 'impersonate'].includes(type) && !dryRun) {
+      const used = [...list];
+      pendingByChat.delete(key);
+      const summary = used.map(a => `${a.kind === 'item' ? '出示' : a.kind === 'place' ? '前往' : '推进'}「${a.label}」`).join('、');
+      try { notice(`手账行动已带进这次正文：${summary}`); } catch { /* ignore */ }
+      emit({ kind: 'actions' });
+    }
+    return [{ key: 'sttts.entry.journal', text, position: 1, depth: 1, role: 0 }];
+  }
+
+  function saveManual(payload = {}) {
+    const store = readManualStore();
+    const kind = payload.kind;
+    const now = Date.now();
+    const id = clip(payload.id || '', 64) || `jm_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    if (kind === 'item') {
+      const name = clip(payload.name, 60);
+      if (!name) throw Error('请填写物品名称');
+      const entry = {
+        id,
+        name,
+        count: Math.max(1, Math.min(9999, Math.round(Number(payload.count) || 1))),
+        owner: clip(payload.owner || 'me', 40) || 'me',
+        description: clip(payload.description || '', 240),
+        from: 'manual',
+        at: now,
+      };
+      const idx = store.items.findIndex(x => x.id === id);
+      if (idx >= 0) store.items[idx] = entry; else store.items.unshift(entry);
+    } else if (kind === 'quest') {
+      const name = clip(payload.name, 80);
+      if (!name) throw Error('请填写任务或线索标题');
+      const entry = {
+        id,
+        name,
+        status: ['active', 'done', 'failed'].includes(payload.status) ? payload.status : 'active',
+        description: clip(payload.description || '', 260),
+        deadline: clip(payload.deadline || '', 40),
+        participants: String(payload.participants || '').split(/[、,，;；\s]+/).map(s => s.trim()).filter(Boolean).slice(0, 8),
+        from: 'manual',
+        at: now,
+      };
+      const idx = store.quests.findIndex(x => x.id === id);
+      if (idx >= 0) store.quests[idx] = entry; else store.quests.unshift(entry);
+    } else if (kind === 'place') {
+      const name = clip(payload.name, 50);
+      if (!name) throw Error('请填写地点名称');
+      const isCurrent = !!payload.isCurrent;
+      if (isCurrent) {
+        for (const p of store.places) p.isCurrent = false;
+        store.world.location = name;
+      }
+      const entry = {
+        id,
+        name,
+        description: clip(payload.description || '', 220),
+        isCurrent,
+        people: String(payload.people || '').split(/[、,，;；\s]+/).map(s => s.trim()).filter(Boolean).slice(0, 8),
+        from: 'manual',
+        at: now,
+      };
+      const idx = store.places.findIndex(x => x.id === id);
+      if (idx >= 0) store.places[idx] = entry; else store.places.unshift(entry);
+    } else if (kind === 'note') {
+      const name = clip(payload.name, 40);
+      if (!name) throw Error('请填写角色名');
+      store.notes[name] = {
+        situation: clip(payload.situation || '', 180),
+        attitude: clip(payload.attitude || '', 120),
+        goal: clip(payload.goal || '', 140),
+        secret: clip(payload.secret || '', 160),
+        memo: clip(payload.memo || '', 240),
+        from: 'manual',
+      };
+    } else {
+      throw Error('未知的手账记录类型');
+    }
+    store.updatedAt = now;
+    writeManualStore(store);
+    emit({ kind: 'manual' });
+    return snapshot();
+  }
+
+  function deleteManual(kind, id) {
+    const store = readManualStore();
+    if (kind === 'item') store.items = store.items.filter(x => x.id !== id);
+    else if (kind === 'quest') store.quests = store.quests.filter(x => x.id !== id);
+    else if (kind === 'place') store.places = store.places.filter(x => x.id !== id);
+    else if (kind === 'note') delete store.notes[String(id || '')];
+    store.updatedAt = Date.now();
+    writeManualStore(store);
+    emit({ kind: 'manual' });
+    return snapshot();
+  }
+
+  async function extractFromStory() {
+    if (extracting) throw Error('正在整理手账，请稍候');
+    const c = ctxOf(), key = chatKey(c);
+    const chat = Array.isArray(c?.chat) ? c.chat : [];
+    const recent = [];
+    for (let i = Math.max(0, chat.length - 10); i < chat.length; i++) {
+      const m = chat[i];
+      if (!m || m.is_system || m.extra?.isHidden) continue;
+      const text = String(m.mes || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      recent.push({ floor: i, speaker: m.is_user ? userName() : String(m.name || cardName() || '角色'), text });
+    }
+    if (!recent.length) throw Error('当前聊天里还没有可供整理的正文');
+    extracting = true;
+    emit({ kind: 'extracting', extracting: true });
+    try {
+      const prompt = buildJournalExtractPrompt({ recentMessages: recent.slice(-8), userName: userName(), cardName: cardName() });
+      const answer = await backend.generateText(c, { use: 'journal', prompt, trimNames: false, responseLength: 2048 });
+      if (disposed || chatKey() !== key) throw Error('当前聊天已切换，请重试');
+      const parsed = parseJournalExtractReply(answer);
+      const prev = readManualStore();
+      // Preserve user-written manual entries while replacing older auto-extracted entries.
+      const merged = emptyManualStore();
+      merged.updatedAt = Date.now();
+      merged.extractedFloor = chat.length - 1;
+      merged.world = {
+        time: parsed.world.time || prev.world.time,
+        weather: parsed.world.weather || prev.world.weather,
+        location: parsed.world.location || prev.world.location,
+      };
+      merged.items = [...prev.items.filter(x => x.from === 'manual'), ...parsed.items];
+      merged.quests = [...prev.quests.filter(x => x.from === 'manual'), ...parsed.quests];
+      merged.places = [...prev.places.filter(x => x.from === 'manual'), ...parsed.places];
+      merged.notes = { ...parsed.notes };
+      merged.itemPhotos = { ...(prev.itemPhotos || {}) };
+      for (const [k, v] of Object.entries(prev.notes)) if (v?.from === 'manual') merged.notes[k] = v;
+      writeManualStore(merged);
+      notice('已根据最近正文更新手账');
+      return snapshot();
+    } finally {
+      extracting = false;
+      emit({ kind: 'extracting', extracting: false });
+    }
+  }
+
+  function jumpFloor(floor) {
+    const idx = Number(floor);
+    if (!Number.isInteger(idx) || idx < 0) return false;
+    try {
+      const el = globalThis.document?.querySelector?.(`#chat .mes[mesid="${idx}"]`);
+      if (!el) return false;
+      el.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      if (typeof el.animate === 'function') {
+        el.animate([
+          { boxShadow: '0 0 0 0 rgba(58,156,240,0)' },
+          { boxShadow: '0 0 0 3px rgba(58,156,240,.65)' },
+          { boxShadow: '0 0 0 0 rgba(58,156,240,0)' },
+        ], { duration: 1400, easing: 'ease-out' });
+      }
+      return true;
+    } catch { return false; }
+  }
+
+  function notifyStoryChanged() {
+    emit({ kind: 'story' });
+  }
+
+  function dispose() {
+    disposed = true;
+    pendingByChat.clear();
+    memoryManualByChat.clear();
+  }
+
+  return {
+    snapshot,
+    setAction,
+    clearActions,
+    storyPlan,
+    saveManual,
+    deleteManual,
+    setItemPhoto,
+    setChatSync,
+    chatContextFor,
+    extractFromStory,
+    jumpFloor,
+    notifyStoryChanged,
+    dispose,
+  };
+}

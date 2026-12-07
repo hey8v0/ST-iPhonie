@@ -15,6 +15,8 @@ import {nameCategory, wardrobeSettings, sharedWardrobeMenu} from './wardrobe-man
 import {mountSwipeList, swipeRow} from './swipe-list.js';
 
 const PHOTO_TYPES = 'image/png,image/jpeg,image/webp';
+const HANGER_HOOK_SVG = '<svg class="wardrobe-hook-svg" viewBox="0 0 40 16" fill="none" aria-hidden="true"><path d="M20 1.5C17.9 1.5 16.6 2.8 16.6 4.4C16.6 5.6 17.5 6.4 18.9 7L20 7.5V9.6M20 9.6L6.5 14.8M20 9.6L33.5 14.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const ROD_BAR = '<div class="wardrobe-rod" aria-hidden="true"><span class="wardrobe-rod-cap"></span><span class="wardrobe-rod-rail"></span><span class="wardrobe-rod-cap"></span></div>';
 const UNSORTED = '未分类';
 /** Pieces put in at once (each is a request to the model that sees). */
 const AT_ONCE = 30;
@@ -129,6 +131,7 @@ export function wardrobeApp(ctx) {
     '" aria-label="' + esc((picked.size ? '选择 ' : '查看 ') + x.name) + '"' + (picked.size ? ' aria-pressed="' + picked.has(x.id) + '"' : '') +
     '><span class="wardrobe-words">' + esc(x.description) + '</span><span class="wardrobe-check" aria-hidden="true">' + icon('check') + '</span></button>';
   const catalogTile = x => `<div class="wardrobe-catalog-item${x.photoId ? '' : ' text-only'}" data-item="${esc(x.id)}" data-selected="${picked.has(x.id)}">
+    <span class="wardrobe-hook" aria-hidden="true">${HANGER_HOOK_SVG}</span>
     ${x.photoId ? pictureButton(x) : textCard(x)}
     <button type="button" class="wardrobe-catalog-label" data-catalog-id="${esc(x.id)}"><strong>${esc(x.name)}</strong>
     <small>${esc([x.category, x.cut || '未标款式'].filter(Boolean).join(' · '))}</small></button>${badge(x.id)}</div>`;
@@ -147,7 +150,7 @@ export function wardrobeApp(ctx) {
       }
     }
     const groups = [...sections].sort(([a], [b]) => a && b ? a.localeCompare(b) : Number(!a) - Number(!b))
-      .map(([tag, clothes]) => `<section data-catalog-group="${esc(tag)}">${groupTitle((tag || '未分组') + ' · ' + clothes.length + ' 件')}<div class="wardrobe-grid"${picked.size ? ' data-picking' : ''}>${clothes.map(catalogTile).join('')}</div></section>`).join('');
+      .map(([tag, clothes]) => `<section class="wardrobe-rack-section" data-catalog-group="${esc(tag)}">${groupTitle((tag || '未分组') + ' · ' + clothes.length + ' 件')}<div class="wardrobe-rack">${ROD_BAR}<div class="wardrobe-grid"${picked.size ? ' data-picking' : ''}>${clothes.map(catalogTile).join('')}</div></div></section>`).join('');
     const tools = help('点 ⋯ 添加衣物或导入、导出衣柜包。点图查看和编辑，长按打开快捷菜单。衣物可同时属于多个风格分组。')
       + btn('catalog-menu', icon('more'), 'round-button', 'aria-label="通用衣柜操作" title="通用衣柜操作" aria-haspopup="dialog"');
     const tabs = ['', '女装', '男装', '中性'].map(cut => seg('catalog-cut', cut, cut || '全部', catalogCut)).join('');
@@ -213,13 +216,13 @@ export function wardrobeApp(ctx) {
     const state = wear.pending ? '下一次正文会写进去' : wear.from === 'story' ? '正文里换的' : '已经写进正文';
     const detailed = wear.from === 'story' && wear.pieces?.length;
     const hasTags = !!wornClothingTags(all, wear.owner);
-    return `<div class="wardrobe-wear${wear.pending ? ' pending' : ''}"><div><small>正在穿 · ${state}${hasTags ? ' · 出图带入服装 tag' : ''}</small><p>${esc(wear.text)}</p>
-      ${detailed ? `<div class="wardrobe-wear-actions">${btn('wear-detail', '查看穿搭', 'text-button')}${btn('wear-tryon', '画试穿图', 'text-button')}${btn('wear-save', '存成一套', 'text-button')}</div>` : ''}</div>${btn('wear-off', '脱下', 'text-button')}</div>`;
+    return `<div class="wardrobe-wear${wear.pending ? ' pending' : ''}"><div class="wardrobe-wear-body"><div class="wardrobe-wear-top"><span class="wardrobe-wear-tag" aria-hidden="true"><i></i>LOOK</span><small>正在穿 · ${state}${hasTags ? ' · 出图带入服装 tag' : ''}</small></div><p>${esc(wear.text)}</p>
+      ${detailed ? `<div class="wardrobe-wear-actions">${btn('wear-detail', '查看穿搭', 'text-button')}${btn('wear-tryon', '画试穿图', 'text-button')}${btn('wear-save', '存成一套', 'text-button')}</div>` : ''}</div>${btn('wear-off', '脱下', 'text-button wardrobe-wear-off')}</div>`;
   }
   function tile(x) {
     const busy = recognizing.has(x.id), id = esc(x.id), name = esc(x.name);
     const pic = x.photoId ? pictureButton(x, busy) : textCard(x);
-    return `<div class="wardrobe-item" data-flip="wardrobe:${id}" data-item="${id}" data-selected="${picked.has(x.id)}">${pic}
+    return `<div class="wardrobe-item${x.photoId ? '' : ' text-only'}" data-flip="wardrobe:${id}" data-item="${id}" data-selected="${picked.has(x.id)}"><span class="wardrobe-hook" aria-hidden="true">${HANGER_HOOK_SVG}</span>${pic}
       <button type="button" class="wardrobe-name" data-action="item-edit" data-id="${id}">${name}</button>${badge(x.id)}
       ${hasEnglishTags(x.naiTags) && !x.photoId ? '<span class="wardrobe-todo">已存绘图标签</span>' : x.description || busy ? '' : '<span class="wardrobe-todo">待写描述</span>'}</div>`;
   }
@@ -233,7 +236,7 @@ export function wardrobeApp(ctx) {
     const styleRefine = styleTags(list).length ? '<details class="wardrobe-refine" data-group="closet-filters" ' + (personalStyle ? 'open' : '') + '><summary>筛选' + (personalStyle ? ' · ' + esc(personalStyle) : '') + '</summary>' + styleSelect('closet-style', personalStyle, list) + '</details>' : '';
     const shown = list.filter(x => (filter === '' || (x.category || UNSORTED) === filter) && (!personalStyle || x.collections?.includes(personalStyle)));
     return styleRefine + (cats.length > 1 ? `<div class="wardrobe-filters" role="group" aria-label="按分类看" data-keep-scroll="filters">${[['', `全部 ${list.length}`], ...cats.map(c => [c, `${c} ${counts[c]}`])].map(([key, label]) => `<button type="button" class="wardrobe-filter" data-filter="${esc(key)}" aria-pressed="${key === filter}">${esc(label)}</button>`).join('')}</div>` : '')
-      + `<div class="wardrobe-grid"${picked.size ? ' data-picking' : ''}>${shown.map(tile).join('')}</div>` + (shown.length ? '' : empty('没有符合筛选的衣物', '', 'hanger'));
+      + (shown.length ? `<div class="wardrobe-rack">${ROD_BAR}<div class="wardrobe-grid"${picked.size ? ' data-picking' : ''}>${shown.map(tile).join('')}</div></div>` : empty('没有符合筛选的衣物', '', 'hanger'));
   }
   const act = (key, name, label, style = '') => `<button type="button" class="select-act${style}" data-action="${key}">${icon(name)}<span>${label}</span></button>`;
   const bar = () => `<div class="select-bar wardrobe-bar" role="toolbar" aria-label="选中的衣服"><div class="select-head"><span data-picked-count>已选 ${picked.size} 件</span>${btn('pick-clear', '清空', 'text-button')}</div><div class="select-acts">${catalogOpen ? act('pick-wear', 'hanger', '穿上') : act('pick-wear', 'hanger', '穿上') + act('pick-outfit', 'wand', '去搭配')}${api.wardrobeDrawItems ? act('pick-draw', 'paint', '批量出图') : ''}${act('pick-delete', 'trash', '拿出衣柜', ' select-danger')}</div></div>`;
@@ -250,7 +253,7 @@ export function wardrobeApp(ctx) {
     const refs = new Set(refsFor()), valid = validRefs(owner);
     const items = all.items.filter(x => refs.has(x.id) && valid.has(x.id));
     const sets = all.sets.filter(x => refs.has(x.id) && valid.has(x.id));
-    return groupTitle('备选') + (items.length ? '<div class="wardrobe-grid"' + (picked.size ? ' data-picking' : '') + '>' + items.map(tile).join('') + '</div>' : '')
+    return groupTitle('备选') + (items.length ? '<div class="wardrobe-rack">' + ROD_BAR + '<div class="wardrobe-grid"' + (picked.size ? ' data-picking' : '') + '>' + items.map(tile).join('') + '</div></div>' : '')
       + (sets.length ? '<div class="group wardrobe-sets">' + sets.map(setRow).join('') + '</div>' : '')
       + (!items.length && !sets.length ? '<p class="hint">长按衣物或打开搭配菜单，可以加入备选。</p>' : '')
       + (picked.size ? bar() : '');
@@ -258,12 +261,12 @@ export function wardrobeApp(ctx) {
   function outfit(list, sets) {
     const d = draft(), described = list.filter(x => x.description).length, chosen = list.filter(x => picked.has(x.id)).length, none = d.result.trim() ? '' : 'disabled';
     const source = d.mode !== 'closet' ? '' : `<p class="hint wardrobe-source">${chosen ? `用选中的 ${chosen} 件` : described ? `从衣柜的 ${described} 件里挑` : '衣柜里还没有写了描述的衣服'}</p>`;
-    const tryOn = d.photoId ? `<button type="button" class="wardrobe-tryon" data-action="tryon-open" aria-label="看试穿图"><img data-photo="${esc(d.photoId)}" alt=""${urls.get(d.photoId) ? ` src="${esc(urls.get(d.photoId))}"` : ''}></button>` : '';
-    return `<div class="segmented wardrobe-mode" role="group" aria-label="怎么搭">${seg('mode', 'closet', '从衣柜选', d.mode)}${seg('mode', 'free', '自由设计', d.mode)}</div>`
+    const tryOn = d.photoId ? `<div class="wardrobe-tryon-wrap"><button type="button" class="wardrobe-tryon" data-action="tryon-open" aria-label="看试穿图"><span class="wardrobe-tape" aria-hidden="true"></span><img data-photo="${esc(d.photoId)}" alt=""${urls.get(d.photoId) ? ` src="${esc(urls.get(d.photoId))}"` : ''}></button></div>` : '';
+    return `<div class="wardrobe-studio-card"><div class="wardrobe-studio-head"><span class="wardrobe-studio-badge">ATELIER · 造型台</span></div><div class="segmented wardrobe-mode" role="group" aria-label="怎么搭">${seg('mode', 'closet', '从衣柜选', d.mode)}${seg('mode', 'free', '自由设计', d.mode)}</div>`
       + field(d.mode === 'free' ? '想要什么样的' : '想要的风格（选填）', textArea('wish', d.wish, `rows="2" maxlength="${WARDROBE_LIMITS.wish}" placeholder="例如：入秋的日常装，温柔、轻便"`)) + source
-      + `<div class="actions">${btn('suggest', suggesting ? '搭配中…' : '搭一套', 'primary', suggesting ? 'disabled' : '')}</div>`
-      + field(`给${who()}的搭配`, textArea('result', d.result, `rows="4" maxlength="${WARDROBE_LIMITS.wear}" placeholder="搭好的在这里，也可以自己写"`))
-      + `<div class="actions wardrobe-result-acts">${btn('outfit-wear', '穿上这套', 'primary', none)}${btn('outfit-save', saving ? '存进衣柜…' : '存成一套', 'secondary', saving ? 'disabled' : none)}${btn('outfit-draw', drawing ? '在画…' : '试穿图', 'secondary', drawing ? 'disabled' : none)}</div>${tryOn}`
+      + `<div class="actions">${btn('suggest', icon('wand') + (suggesting ? '搭配中…' : '搭一套'), 'primary', suggesting ? 'disabled' : '')}</div></div>`
+      + `<div class="wardrobe-look-card">${field(`给${who()}的搭配`, textArea('result', d.result, `rows="4" maxlength="${WARDROBE_LIMITS.wear}" placeholder="搭好的在这里，也可以自己写"`))}`
+      + `<div class="actions wardrobe-result-acts">${btn('outfit-wear', '穿上这套', 'primary', none)}${btn('outfit-save', saving ? '存进衣柜…' : '存成一套', 'secondary', saving ? 'disabled' : none)}${btn('outfit-draw', drawing ? '在画…' : '试穿图', 'secondary', drawing ? 'disabled' : none)}</div>${tryOn}</div>`
       + candidates()
       + (sets.length ? groupTitle('存过的搭配') + `<div class="group wardrobe-sets">${sets.map(setRow).join('')}</div>` : '');
   }

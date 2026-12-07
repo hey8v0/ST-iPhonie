@@ -618,14 +618,14 @@ export interface VoiceList {
     note: string;
 }
 
-export type PhoneApp = 'roles' | 'engines' | 'presets' | 'library' | 'gallery' | 'notes' | 'listen' | 'settings' | 'draw' | 'chat' | 'forum' | 'peek' | 'sounds' | 'assistant' | 'music' | 'picbook' | 'games' | 'paint' | 'vn' | 'logs' | 'indie' | 'ledger' | 'wardrobe' | 'generator' | 'bookshelf' | 'browser' | 'story';
+export type PhoneApp = 'roles' | 'engines' | 'presets' | 'library' | 'gallery' | 'notes' | 'listen' | 'settings' | 'draw' | 'chat' | 'forum' | 'peek' | 'sounds' | 'assistant' | 'music' | 'picbook' | 'games' | 'paint' | 'vn' | 'logs' | 'indie' | 'ledger' | 'wardrobe' | 'generator' | 'bookshelf' | 'browser' | 'story' | 'journal';
 export type BuiltinWallpaper = 'sky' | 'silver' | 'midnight' | 'rose' | 'sand' | 'aero' | 'fresh' | 'custom';
 /** Look of the whole phone: colours, cards, buttons and icons. Each skin also has a matching wallpaper of the same key. */
 export type PhoneSkin = 'sky' | 'aero' | 'fresh' | 'custom';
 export type PhoneGlyph = 'default' | PhoneApp | 'wave' | 'book' | 'music' | 'camera' | 'sliders' | 'note' | 'person' | 'microphone' | 'star' | 'headphones';
 export type Wallpaper = { kind: 'builtin'; key: BuiltinWallpaper } | { kind: 'photo'; photoId: string } | { kind: 'look'; id: string };
 export type AppIcon = { kind: 'glyph'; key: PhoneGlyph } | { kind: 'photo'; photoId: string } | { kind: 'look'; id: string };
-export type PhoneWidgetKind = 'calendar' | 'clock' | 'playing' | 'chat' | 'cast' | 'photo' | 'notes' | 'battery' | 'wallet';
+export type PhoneWidgetKind = 'calendar' | 'clock' | 'playing' | 'chat' | 'cast' | 'photo' | 'notes' | 'battery' | 'wallet' | 'journal';
 export interface PhoneWidget { id: string; kind: PhoneWidgetKind; size: 's' | 'm' | 'l'; }
 export interface PhonePreferences {
     widgets: PhoneWidget[];
@@ -706,7 +706,7 @@ export type BackendEvent =
     | { type: 'draw'; revision: number; phase?: 'generating' | 'done' | 'error' | 'cancelled'; message?: string; subscription?: NovelAISubscription; queue?: DrawJob[]; /** Why the cloud queue could not be used, when it could not. */ cloud?: string }
     /** A chat changed; typing is set while a reply is being generated. threadId is null when a chat was created. */
     | { type: 'chat'; revision: number; threadId: string | null; typing?: boolean; searchStatus?: string; bring?: boolean; friend?: boolean; request?: boolean; held?: boolean; incoming?: {from: string; text: string; kind: string; count: number} }
-    | { type: 'albums' | 'looks' | 'logs' | 'paint' | 'ledger' | 'wardrobe' | 'theater' | 'partition' | 'references'; revision: number }
+    | { type: 'albums' | 'looks' | 'logs' | 'paint' | 'ledger' | 'wardrobe' | 'theater' | 'partition' | 'references' | 'journal'; revision: number }
     | { type: 'forum' | 'peek'; revision: number; busy?: boolean }
     | { type: 'sounds'; revision: number; busy?: boolean; missing?: boolean }
     | { type: 'moments'; revision: number; busy?: boolean; drawn?: boolean; kind?: string }
@@ -1537,6 +1537,16 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     storyInspectPrompt?(): Record<string, any>;
     storyExportConfig?(): string;
     storyImportConfig?(json: string): Promise<Record<string, any>>;
+    /** 手账 App (host-journal.js): RPG HUD snapshot, queued one-shot story actions, manual entries, on-demand extract & floor jump. */
+    journalSnapshot?(): Promise<Record<string, any>>;
+    journalSetAction?(options: { kind: 'item' | 'place' | 'quest'; label: string; note?: string; remove?: boolean }): Array<{ id: string; kind: 'item' | 'place' | 'quest'; label: string; note?: string; at?: number }>;
+    journalClearActions?(): Array<Record<string, any>>;
+    journalSaveManual?(payload: Record<string, any>): Promise<Record<string, any>>;
+    journalDeleteManual?(kind: string, id: string): Promise<Record<string, any>>;
+    journalSetItemPhoto?(itemName: string, photoId?: string): Promise<Record<string, any>>;
+    journalSetChatSync?(enabled?: boolean): boolean;
+    journalExtractFromStory?(): Promise<Record<string, any>>;
+    journalJumpFloor?(floor: number): boolean;
     peekBusy(): boolean;
     /** Draws one album photo of a character's phone with NovelAI; allowPaid when it would cost Anlas. */
     /** index 'wallpaper' draws the wallpaper. */

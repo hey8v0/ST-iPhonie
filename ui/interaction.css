@@ -146,3 +146,12 @@ button.bank-card, button.widget, button.packet, button.chat-photo.described { al
 button.widget > .widget-head, button.widget > .widget-line, button.widget > .who,
 button.packet > .pk-main, button.packet > .pk-foot,
 button.chat-photo.described > .ph-art, button.chat-photo.described > .ph-cap { width:100%; min-width:0 }
+
+/* Adventure Journal desktop widget */
+.tw-jn-loc { font-size:15px; font-weight:900; color:var(--ink); overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.tw-jn-row { display:flex; align-items:baseline; justify-content:space-between; gap:8px; min-width:0 }
+.tw-jn-bond { display:grid; gap:4px; font-size:12px; color:var(--ink2) }
+.tw-jn-bond span { display:flex; justify-content:space-between; gap:6px; overflow:hidden; white-space:nowrap }
+.tw-jn-bond b { color:var(--accent-ink); font-weight:900 }
+.tw-jn-bar { display:block; height:6px; border-radius:999px; background:var(--card2); overflow:hidden }
+.tw-jn-bar em { display:block; height:100%; border-radius:999px; background:var(--accent-btn); font-style:normal }

@@ -22,6 +22,48 @@ const clock = s => !Number.isFinite(s) || s <= 0 ? '0:00' : `${Math.floor(s / 60
 const PLAY_SHAPE = [[[7, 4.5], [12, 7.5], [12, 16.5], [7, 19.5]], [[12, 7.5], [19.5, 12], [19.5, 12], [12, 16.5]]];
 const PAUSE_SHAPE = [[[8, 5], [11, 5], [11, 19], [8, 19]], [[13, 5], [16, 5], [16, 19], [13, 19]]];
 const label = t => t ? (t.artist ? `${t.title} - ${t.artist}` : t.title) : '';
+const hashSeed = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619); return h >>> 0; };
+// Curated studio record-label palettes (deterministic per song, like Bookshelf's cloth spines)
+const VINYL_LABELS = [
+  ['#e86f51', '#b43c2e', '#ffd9c2'],
+  ['#4e7ab5', '#2a4a7f', '#cfe3ff'],
+  ['#4d9a7f', '#246651', '#c7f5e3'],
+  ['#d69445', '#995c1f', '#ffe8bc'],
+  ['#c96387', '#893356', '#ffd2e3'],
+  ['#7d68b8', '#4a3882', '#dfd7ff'],
+  ['#3c8fa1', '#1e5b6b', '#c6f1fa'],
+  ['#c2704e', '#7e3e27', '#ffe0cf']
+];
+const TAPE_BANDS = ['#d96459', '#4a83b8', '#4b9b78', '#d4943a', '#b8628b', '#7a68b4', '#3b909e'];
+const vinylStyle = t => {
+  const [a, b, ring] = VINYL_LABELS[hashSeed(`${t?.title || ''}|${t?.artist || ''}`) % VINYL_LABELS.length];
+  return `--vinyl-a:${a};--vinyl-b:${b};--vinyl-ring:${ring}`;
+};
+const tapeStyle = (name, all = false) => all ? '--tape-accent:var(--accent-btn)' : `--tape-accent:${TAPE_BANDS[hashSeed(name || '') % TAPE_BANDS.length]}`;
+const TONEARM_SVG = `<svg class="music-tonearm-svg" viewBox="0 0 72 132" fill="none" aria-hidden="true">
+  <defs>
+    <linearGradient id="stToneMetal" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#f2f4f8"/>
+      <stop offset="48%" stop-color="#b7beca"/>
+      <stop offset="100%" stop-color="#6b7280"/>
+    </linearGradient>
+    <linearGradient id="stToneHead" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3c414b"/>
+      <stop offset="100%" stop-color="#191c22"/>
+    </linearGradient>
+  </defs>
+  <rect x="44" y="2" width="12" height="14" rx="3" fill="url(#stToneHead)" stroke="rgba(255,255,255,.22)" stroke-width="1"/>
+  <circle cx="50" cy="24" r="11" fill="url(#stToneMetal)" stroke="rgba(0,0,0,.22)" stroke-width="1"/>
+  <circle cx="50" cy="24" r="4.2" fill="#2c3038"/>
+  <path d="M50 32 L50 72 C50 86 44 96 31 106 L25 111" stroke="url(#stToneMetal)" stroke-width="4.4" stroke-linecap="round"/>
+  <path d="M50 32 L50 72 C50 86 44 96 31 106 L25 111" stroke="rgba(255,255,255,.45)" stroke-width="1.2" stroke-linecap="round"/>
+  <g transform="translate(22 108) rotate(36)">
+    <rect x="-5.5" y="-3" width="11" height="19" rx="2.5" fill="url(#stToneHead)" stroke="rgba(255,255,255,.25)" stroke-width=".9"/>
+    <path d="M5.5 3 L10 5.5" stroke="url(#stToneMetal)" stroke-width="1.8" stroke-linecap="round"/>
+    <rect x="-2.4" y="13.5" width="4.8" height="3.2" rx="1" fill="#e86f51"/>
+  </g>
+</svg>`;
+const EQ_BARS = '<span class="music-eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>';
 const SOURCE_FIELDS = [
   ['name', '名字', '比如：我的音源'],
   ['search', '搜索地址', 'https://…?keyword={{query}}'],
@@ -91,13 +133,39 @@ export function musicApp(ctx) {
   const keyOf = s => s?.track ? JSON.stringify([s.track.id, s.track.title, s.track.artist, s.track.from, showLyrics, (s.lyrics || []).length]) : '';
   function nowPlaying() {
     const s = now(), t = s?.track;
-    if (!t) return `<div class="music-now idle" data-now-key=""><span class="music-cover" aria-hidden="true">${icon('music')}</span><div class="music-now-text"><strong>没有在放歌</strong><small>点歌单或搜索结果里的歌开始放</small></div></div>`;
+    if (!t) return `<div class="music-now idle" data-now-key="">
+      <div class="music-idle-deck" aria-hidden="true">
+        <span class="music-cover"><span class="vinyl-sheen"></span><span class="vinyl-label"><b>HI-FI</b><em>LP</em></span><span class="vinyl-spindle"></span></span>
+        <span class="music-idle-arm">${TONEARM_SVG}</span>
+      </div>
+      <div class="music-now-text">
+        <span class="music-deck-badge"><i class="music-led"></i>STANDBY · 33⅓ RPM</span>
+        <strong>没有在放歌</strong>
+        <small>点歌单、搜索或正文里的 ♪ 放上唱盘</small>
+      </div>
+    </div>`;
     const lines = s.lyrics || [];
+    const discStyle = vinylStyle(t);
+    const discMarkup = `<button type="button" class="music-cover" style="${discStyle}" data-action="lyrics" aria-label="${showLyrics ? '收起歌词' : '看歌词'}" title="${showLyrics ? '收起歌词' : '点一下看歌词'}"><span class="vinyl-sheen" aria-hidden="true"></span><span class="vinyl-label" aria-hidden="true"><b>SIDE A</b><em>33⅓</em></span><span class="vinyl-spindle" aria-hidden="true"></span></button>`;
     const lyricView = `<div class="music-lyrics-wrap"><div class="music-lyrics" data-music-lyrics data-keep-scroll="music-lyrics"${follow ? ' data-fast-scroll="off"' : ''}>${lines.length ? lines.map((l, i) => `<button type="button" class="music-lyric" data-action="lyric-seek" data-i="${i}" data-at="${l.at}">${esc(l.text || '♪')}</button>`).join('') : `<p class="music-no-lyric">这首歌没有歌词${t.origin === 'file' ? '<br><small>在歌单里点这首歌的「⋯」可以贴 LRC 歌词</small>' : ''}</p>`}</div><button type="button" class="music-lyric-back" data-action="lyric-follow" aria-label="回到当前歌词" title="回到当前歌词" hidden>${icon('down')}</button></div>`;
-    return `<div class="music-now${showLyrics ? ' lyric-view' : ''}" data-now-key="${esc(keyOf(s))}"><div class="music-now-top"><button type="button" class="music-cover" data-action="lyrics" aria-label="${showLyrics ? '收起歌词' : '看歌词'}" title="${showLyrics ? '收起歌词' : '点一下看歌词'}">${icon('music')}</button>
-        <div class="music-now-text"><strong>${esc(t.title)}</strong><small>${esc(t.artist || (t.from === 'bgm' ? '背景音乐' : ''))}${t.from === 'bgm' ? ' · 正文点的歌' : ''}</small></div></div>
-      ${showLyrics ? lyricView : `<button type="button" class="music-lyric-line" data-action="lyrics" data-music-line aria-label="看歌词"></button>`}
-      <div class="music-progress"><span data-music-pos>0:00</span><input type="range" class="slider" min="0" max="1" value="0" data-music-seek aria-label="播放进度"><span data-music-dur>0:00</span></div>
+    const topStage = showLyrics
+      ? `<div class="music-now-top">${discMarkup}
+          <div class="music-now-text"><strong>${esc(t.title)}</strong><small>${esc(t.artist || (t.from === 'bgm' ? '背景音乐' : ''))}${t.from === 'bgm' ? ' · 正文点的歌' : ''}</small></div>
+          <div class="music-top-side">${EQ_BARS}<button type="button" class="music-stage-chip" data-action="lyrics" aria-label="回到黑胶唱盘">唱盘</button></div>
+        </div>${lyricView}`
+      : `<div class="music-deck-bar">
+          <span class="music-deck-badge"><i class="music-led"></i><span data-music-deck-state>HI-FI · 33⅓</span></span>
+          <div class="music-deck-right">${EQ_BARS}<button type="button" class="music-stage-chip" data-action="lyrics" aria-label="展开舞台歌词">歌词</button></div>
+        </div>
+        <div class="music-deck-stage">
+          <div class="music-platter-aura" aria-hidden="true"></div>
+          <div class="music-platter-well">${discMarkup}</div>
+          <div class="music-tonearm-assembly" aria-hidden="true"><span class="music-tonearm-gimbal"></span><span class="music-tonearm-arm">${TONEARM_SVG}</span></div>
+        </div>
+        <div class="music-now-text music-now-centered"><strong>${esc(t.title)}</strong><small>${esc(t.artist || (t.from === 'bgm' ? '背景音乐' : ''))}${t.from === 'bgm' ? ' · 正文点的歌' : ''}</small></div>
+        <button type="button" class="music-lyric-line" data-action="lyrics" data-music-line aria-label="看歌词"></button>`;
+    return `<div class="music-now${showLyrics ? ' lyric-view' : ''}" data-now-key="${esc(keyOf(s))}">${topStage}
+      <div class="music-progress"><span data-music-pos>0:00</span><input type="range" class="slider" min="0" max="1" value="0" style="--prog:0%" data-music-seek aria-label="播放进度"><span data-music-dur>0:00</span></div>
       <div class="music-controls">${btn('music-mode', icon(MODE_ICON[state().mode] || 'repeat'), 'round-button music-mode', `aria-label="${PLAY_MODE_NAMES[state().mode] || '顺序播放'}（点一下换）" title="${PLAY_MODE_NAMES[state().mode] || '顺序播放'}"`)}${btn('music-prev', icon('prev', true), 'round-button', 'aria-label="上一首"')}${btn('music-toggle', '', 'music-main', 'aria-label="播放"')}${btn('music-next', icon('skip', true), 'round-button', 'aria-label="下一首"')}${btn('music-stop', icon('stop', true), 'round-button', 'aria-label="停止"')}</div>
       <p class="hint music-message" role="status" data-music-message hidden></p></div>`;
   }
@@ -143,11 +211,23 @@ export function musicApp(ctx) {
     if (!card || card.dataset.nowKey === undefined) return;
     const playing = s?.phase === 'playing';
     card.dataset.playing = playing ? '1' : '';
+    const activeId = s?.track?.id || '';
+    const activeKey = s?.track ? `${s.track.title || ''}\0${s.track.artist || ''}` : '';
+    for (const row of v.root.querySelectorAll('.music-row[data-song-key]')) {
+      const hit = !!s?.track && ((activeId && row.dataset.songId === activeId) || row.dataset.songKey === activeKey);
+      row.classList.toggle('is-playing', hit);
+      row.classList.toggle('is-playing-live', hit && playing);
+    }
     if (!s?.track) return;
     const set = (sel, text) => { const el = card.querySelector(sel); if (el && el.textContent !== text) el.textContent = text; };
+    set('[data-music-deck-state]', playing ? 'ON AIR · 33⅓' : 'PAUSED · 33⅓');
     set('[data-music-pos]', clock(s.position)); set('[data-music-dur]', clock(s.duration));
     const seek = card.querySelector('[data-music-seek]');
-    if (seek && ctx.doc.activeElement !== seek) { const max = String(Math.max(1, Math.round(s.duration))); if (seek.max !== max) seek.max = max; seek.value = String(Math.round(s.position)); }
+    if (seek && ctx.doc.activeElement !== seek) {
+      const maxNum = Math.max(1, Math.round(s.duration)), posNum = Math.min(maxNum, Math.max(0, Math.round(s.position)));
+      const max = String(maxNum); if (seek.max !== max) seek.max = max; seek.value = String(posNum);
+      seek.style.setProperty('--prog', `${((posNum / maxNum) * 100).toFixed(2)}%`);
+    }
     const toggle = card.querySelector('[data-action=music-toggle]');
     if (toggle && toggle.dataset.on !== String(playing)) { toggle.dataset.on = String(playing); toggle.setAttribute('aria-label', playing ? '暂停' : '播放'); morphPlayPause(toggle, playing); }
     set('[data-music-line]', s.lyric || ((s.lyrics || []).length ? '♪' : '点这里看歌词'));
@@ -172,7 +252,7 @@ export function musicApp(ctx) {
   }
   const where = (s, list) => list === 'results' || list === 'group' ? ' · ' + esc(s.sourceName || '') : list === 'heard' ? '' : s.origin === 'source' ? ' · ' + esc(state().sources.find(x => x.id === s.source)?.name || '音源') : ' · 本机';
   // (in 多选 a song of the 歌单 is ticked on and off instead of played)
-  const songRow = (s, i, list) => `<div class="list-row music-row${list === 'library' && picked?.has(s.id) ? ' picked' : ''}" data-list="${list}" data-i="${i}"><button type="button" class="music-row-main" data-action="play" data-list="${list}" data-i="${i}"${list === 'library' && picked ? ` aria-pressed="${picked.has(s.id)}"` : ''}><span><strong>${esc(s.title)}</strong><small>${esc(s.artist || '未知歌手')}${where(s, list)}</small></span></button>${
+  const songRow = (s, i, list) => `<div class="list-row music-row${list === 'library' && picked?.has(s.id) ? ' picked' : ''}" data-list="${list}" data-i="${i}" data-song-id="${esc(s.id || '')}" data-song-key="${esc((s.title || '') + '\0' + (s.artist || ''))}"><button type="button" class="music-row-main" data-action="play" data-list="${list}" data-i="${i}"${list === 'library' && picked ? ` aria-pressed="${picked.has(s.id)}"` : ''}><span class="music-track-slot" aria-hidden="true"><em class="music-track-num">${String(i + 1).padStart(2, '0')}</em><i class="music-row-eq"><b></b><b></b><b></b></i></span><span class="music-row-copy"><strong>${esc(s.title)}</strong><small>${esc(s.artist || '未知歌手')}${where(s, list)}</small></span></button>${
     list === 'library' && picked ? `<span class="music-check" aria-hidden="true">${picked.has(s.id) ? icon('check') : ''}</span>`
     : list === 'results' || list === 'group' ? btn('save-song', icon('add'), 'icon-button', `data-list="${list}" data-i="${i}" aria-label="加进歌单"`)
     : list === 'heard' ? btn('heard-save', icon('add'), 'icon-button', `data-i="${i}" aria-label="加进歌单"`) + btn('heard-forget', icon('trash'), 'icon-button', `data-i="${i}" aria-label="从正文点的歌里拿掉"`)
@@ -192,7 +272,7 @@ export function musicApp(ctx) {
         + `${btn('pick-add', '加到歌单', 'secondary small', none)}${here ? btn('pick-out', '拿掉', 'secondary small', none) : ''}${btn('pick-delete', '删除', 'danger small', none)}</div>` : '');
   }
   /** Draws the rows of the 歌单 again (the filter, more of them, ticks), keeping the rest of the page as it is. */
-  const redrawRows = () => { const box = v.root.querySelector('[data-music-list]'); if (box) box.innerHTML = libraryRows(); };
+  const redrawRows = () => { const box = v.root.querySelector('[data-music-list]'); if (box) { box.innerHTML = libraryRows(); paintNow(); } };
   /** The songs of the 正文点的歌 list as the player takes them (found on a source already, or to be looked up by name). */
   const heardTracks = () => heard.map(heardTrack);
 
@@ -226,7 +306,7 @@ export function musicApp(ctx) {
         + `<p class="music-caption">最新的在上面 · 同一首只记一次 · 最多 200 首 · 点 ＋ 加进歌单</p><div class="group">${heard.map((x, i) => songRow(x, i, 'heard')).join('')}</div>`
         : empty('正文还没有点过歌', '在「设置 → 背景音乐」打开点歌后，剧情每次挑的歌都会记在这里，可以再放、加进歌单。', 'music'))
       : tab === 'library'
-      ? `<div class="filter-row music-shelves" role="group" aria-label="歌单" data-keep-scroll="music-shelves">${btn('shelf', `全部 <small>${songs.length}</small>`, '', `data-shelf="" aria-pressed="${!mine}"`)}${lists.map(p => p === mine ? btn('list-menu', `${esc(p.name)} <small>${p.songs.filter(id => byId.has(id)).length}</small>${icon('more')}`, '', `data-shelf="${esc(p.id)}" aria-pressed="true" title="再点一下改名字或删掉"`) : btn('shelf', `${esc(p.name)} <small>${p.songs.filter(id => byId.has(id)).length}</small>`, '', `data-shelf="${esc(p.id)}" aria-pressed="false"`)).join('')}${btn('new-list', icon('add') + (lists.length ? '' : '新建歌单'), '', 'aria-label="新建歌单"')}</div>`
+      ? `<div class="filter-row music-shelves" role="group" aria-label="歌单" data-keep-scroll="music-shelves">${btn('shelf', `<span class="tape-strip" aria-hidden="true"><i class="tape-reels"></i></span><span class="tape-body"><b>全部</b> <small>${songs.length}</small></span>`, 'music-tape', `style="${tapeStyle('全部', true)}" data-shelf="" aria-pressed="${!mine}"`)}${lists.map(p => p === mine ? btn('list-menu', `<span class="tape-strip" aria-hidden="true"><i class="tape-reels"></i></span><span class="tape-body"><b>${esc(p.name)}</b> <small>${p.songs.filter(id => byId.has(id)).length}</small></span>${icon('more')}`, 'music-tape', `style="${tapeStyle(p.name)}" data-shelf="${esc(p.id)}" aria-pressed="true" title="再点一下改名字或删掉"`) : btn('shelf', `<span class="tape-strip" aria-hidden="true"><i class="tape-reels"></i></span><span class="tape-body"><b>${esc(p.name)}</b> <small>${p.songs.filter(id => byId.has(id)).length}</small></span>`, 'music-tape', `style="${tapeStyle(p.name)}" data-shelf="${esc(p.id)}" aria-pressed="false"`)).join('')}${btn('new-list', icon('add') + (lists.length ? '' : '新建歌单'), 'music-tape music-tape-new', 'aria-label="新建歌单"')}</div>`
         + `<div class="actions music-tools" style="margin-top:0"><label class="primary file-button">${icon('add')}添加本机的歌<input type="file" data-music-file multiple accept="${ACCEPT}" aria-label="选择音乐文件"${adding ? ' disabled' : ''}></label>${shown.length ? btn('play-all', icon('play', true) + '全部播放', 'secondary') + btn('play-mixed', icon('shuffle'), 'icon-button', 'aria-label="和正文点的歌一起放" title="和正文点的歌一起放"') : ''}</div>`
         + addingLine()
         + (shown.length ? `${shown.length > 1 ? `<div class="music-filter"><input type="search" data-music-filter value="${esc(filter)}" placeholder="在这 ${shown.length} 首里找" aria-label="在歌单里找歌">${btn(picked ? 'pick-done' : 'pick-start', picked ? '完成' : icon('check') + '多选', 'secondary small')}</div>` : ''}<div data-music-list>${libraryRows()}</div>`
@@ -484,7 +564,7 @@ export function musicApp(ctx) {
     const s = goOn();
     if (!s || query || results.length || searching || kind !== 'song') return '';
     if (!discover || discover.source !== s.id) { loadDiscover(); return '<p class="hint" role="status">正在看推荐的歌单……</p>'; }
-    const D = discover, rows = list => list?.length ? `<div class="group">${list.map((g, i) => `<div class="list-row music-row"><button type="button" class="music-row-main" data-action="open-discover" data-i="${i}"><span><strong>${esc(g.name)}</strong><small>${esc(groupNote(g))}</small></span></button>${icon('next')}</div>`).join('')}</div>` : '';
+    const D = discover, rows = list => list?.length ? `<div class="music-crate-grid">${list.map((g, i) => `<button type="button" class="music-crate-card" style="${vinylStyle({title: g.name, artist: g.artist})}" data-action="open-discover" data-i="${i}"><span class="music-crate-sleeve" aria-hidden="true"><i class="music-crate-disc"></i><span class="music-crate-cover">${icon('music')}</span></span><span class="music-crate-meta"><strong>${esc(g.name)}</strong><small>${esc(groupNote(g))}</small></span></button>`).join('')}</div>` : '';
     const cats = D.categories?.find(c => c.platform === D.platform);
     return groupTitle('发现 · ' + esc(s.name))
       + `<div class="segmented" role="group" aria-label="发现">${[['recommend', '推荐歌单'], ['category', '分类']].map(([k, l]) => `<button data-action="discover-view" data-view="${k}" aria-pressed="${D.view === k}">${l}</button>`).join('')}</div>`
@@ -653,7 +733,11 @@ export function musicApp(ctx) {
   v.on('wheel', '[data-music-lyrics]', stopFollow);
   v.on('touchmove', '[data-music-lyrics]', stopFollow);
   v.on('keydown', '[data-music-lyrics]', (el, event) => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) stopFollow(el); });
-  v.on('input', '[data-music-seek]', el => { const p = v.root.querySelector('[data-music-pos]'); if (p) p.textContent = clock(Number(el.value)); });
+  v.on('input', '[data-music-seek]', el => {
+    const p = v.root.querySelector('[data-music-pos]'); if (p) p.textContent = clock(Number(el.value));
+    const max = Math.max(1, Number(el.max) || 1);
+    el.style.setProperty('--prog', `${Math.min(100, Math.max(0, (Number(el.value) / max) * 100)).toFixed(2)}%`);
+  });
   v.on('change', '[data-music-volume]', el => { api.saveMusic({volume: Number(el.value) / 100}); renderSettings(); });
   v.on('change', '[data-source-on]', el => { const list = structuredClone(state().sources); list[Number(el.dataset.sourceOn)].enabled = el.checked; try { saveSources(list); } catch (error) { ctx.notify(error.message, {error: true}); renderSettings(); } });
   v.on('change', '[data-field=rule]', el => { api.saveMusic({rule: el.value || DEFAULT_BGM_RULE}); const note = el.closest('details')?.querySelector('.fold-note'); if (note) note.textContent = state().rule === DEFAULT_BGM_RULE ? '默认' : '改过'; ctx.notify('点歌规则保存好了'); });

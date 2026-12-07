@@ -25,6 +25,7 @@ const LOADERS = {
   browser: () => import('./browser.js').then(m => m.browserApp),
   bookshelf: () => import('./bookshelf.js').then(m => m.bookshelfApp),
   story: () => import('./story.js').then(m => m.storyApp),
+  journal: () => import('./journal.js').then(m => m.journalApp),
   roles: () => import('./roles.js').then(m => m.rolesApp), engines: () => import('./engines.js').then(m => m.enginesApp),
   presets: () => import('./presets.js').then(m => m.presetsApp), library: () => import('./media-apps.js').then(m => m.libraryApp),
   gallery: () => import('./gallery.js').then(m => m.galleryApp), notes: () => import('./media-apps.js').then(m => m.notesApp),
@@ -50,7 +51,9 @@ const APP_STYLES = {
   generator: ['generator.css', true],
   bookshelf: ['bookshelf.css', false],
   browser: ['browser.css', false],
+  music: ['music.css', false],
   story: ['story.css', false],
+  journal: ['journal.css', false],
 };
 function ensureAppStyle(doc, name) {
   const entry = APP_STYLES[name];
@@ -1171,7 +1174,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     }
     if (event.type === 'settings') { theme(); renderWidgets(); today?.paint(['cast', 'wallet']); animate(); wallMotion(); quietly(refreshAvatars); }
     if (event.type === 'phone') run(() => appearance(event.preferences));
-    if (['chat', 'library', 'space'].includes(event.type)) todayLater();
+    if (['chat', 'library', 'space', 'journal', 'story'].includes(event.type)) todayLater();
     if (event.type === 'library') {
       if (event.collection === 'photos') today?.albumChanged();
       const key = ({favorites: 'library', cache: 'library', photos: 'gallery', notes: 'notes', books: 'picbook'})[event.collection];

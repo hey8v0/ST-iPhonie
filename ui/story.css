@@ -117,7 +117,69 @@
 .story-details-body{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:0 0 14px;min-width:0}
 .story-field-lock{margin-left:6px;padding:1px 6px;border-radius:999px;background:var(--accent-soft);color:var(--accent-ink);font-size:10px;font-weight:800}
 
-/* 事实卡片简洁阅读预览 */
+/* ---------- Director Clapperboard & Memory Archive Cabinet Craft ---------- */
+.view[data-app=story] .story-hero{
+  position:relative;overflow:hidden;padding-top:24px;
+  background:radial-gradient(120% 70% at 92% 10%, var(--accent-soft), transparent 64%), var(--card);
+}
+/* Iconic clapperboard striped header echoing the Story desktop glyph */
+.view[data-app=story] .story-hero::before{
+  content:"";position:absolute;left:0;right:0;top:0;height:11px;
+  background:repeating-linear-gradient(-55deg, var(--accent-btn) 0 10px, var(--accent-soft) 10px 20px);
+  opacity:.82;pointer-events:none;
+  border-bottom:1px solid var(--line);
+}
+.view[data-app=story] .story-metric{
+  position:relative;border:1px solid var(--line);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.45);
+}
+.view[data-app=story] .story-progress{
+  position:relative;height:9px;
+  box-shadow:inset 0 1px 3px rgba(0,0,0,.12), inset 0 0 0 1px var(--line);
+}
+.view[data-app=story] .story-progress::after{
+  content:"";position:absolute;inset:0;pointer-events:none;
+  background:repeating-linear-gradient(90deg, transparent 0 calc(20% - 1px), rgba(255,255,255,.32) calc(20% - 1px) 20%);
+}
+
+/* Physical archive index-file cards */
+.view[data-app=story] .story-card{
+  position:relative;padding-left:17px;overflow:hidden;
+  box-shadow:0 6px 14px -12px rgba(0,0,0,.28);
+  transition:transform .2s cubic-bezier(.23,.87,.24,1.08),border-color .18s,box-shadow .18s;
+}
+.view[data-app=story] .story-card::before{
+  content:"";position:absolute;left:0;top:10px;bottom:10px;width:4px;border-radius:0 4px 4px 0;
+  background:var(--accent-soft);transition:background .18s ease,top .18s ease,bottom .18s ease;
+}
+@media (hover:hover){
+  .view[data-app=story] .story-card:hover{border-color:var(--accent);transform:translateY(-1.5px)}
+  .view[data-app=story] .story-card:hover::before{background:var(--accent-btn);top:0;bottom:0}
+}
+
+/* Director script-note box for scene frame */
+.view[data-app=story] .story-scene-box{
+  position:relative;padding-left:16px;
+  border:1px solid var(--line);
+  box-shadow:inset 3px 0 0 var(--accent-btn);
+}
+
+/* Detective-board PPR path callout */
+.view[data-app=story] .story-graph-path{
+  border:1px dashed var(--accent);
+  box-shadow:inset 3px 0 0 var(--accent-btn);
+}
+
+/* Filmstrip cue dot on「本轮注入内容」rows */
+.view[data-app=story] .story-section-head strong::before{
+  content:"";display:inline-block;width:7px;height:7px;margin-right:7px;border-radius:50%;
+  background:var(--accent-btn);vertical-align:1px;box-shadow:0 0 0 3px var(--accent-soft);
+}
+
+@media (prefers-reduced-motion:reduce){
+  .view[data-app=story] .story-card,
+  .view[data-app=story] .story-card::before{transition:none}
+}
 .story-fact-view{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
 .story-fact-tags{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
 .story-fact-fields{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}

@@ -1,0 +1,1092 @@
+/* 音乐 App — Ground-Up Hi-Fi Turntable, Stage Lyrics & Cassette Deck Craft.
+   Strictly scoped to .view[data-app=music] so protected phone.css stays untouched.
+   Follows ST-iPhonie data-theme (light/dark) and data-skin (sky/fresh/aero/custom) tokens. */
+
+/* ---------- 1. Turntable Chassis (.music-now) ---------- */
+.view[data-app=music] .music-now{
+  position:relative;
+  overflow:hidden;
+  margin:0 0 14px;
+  padding:14px 14px 16px;
+  border-radius:26px;
+  display:grid;
+  gap:11px;
+  min-width:0;
+  max-width:100%;
+  background:
+    radial-gradient(125% 85% at 50% 18%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 66%),
+    linear-gradient(180deg, color-mix(in srgb, var(--card) 96%, #fff), var(--card));
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.65),
+    inset 0 0 0 1px var(--line),
+    0 16px 34px -20px rgba(18,28,48,.32),
+    var(--shadow);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=music] .music-now{
+    background:radial-gradient(125% 85% at 50% 18%, var(--accent-soft), transparent 66%), var(--card);
+  }
+}
+:root[data-theme=dark] .view[data-app=music] .music-now{
+  background:
+    radial-gradient(115% 80% at 50% 18%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 68%),
+    linear-gradient(180deg, color-mix(in srgb, var(--card) 92%, #fff 8%), var(--card));
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.1),
+    inset 0 0 0 1px var(--line),
+    0 18px 36px -18px rgba(0,0,0,.65);
+}
+:root[data-skin=aero] .view[data-app=music] .music-now{
+  backdrop-filter:blur(14px);
+  -webkit-backdrop-filter:blur(14px);
+}
+/* Subtle inner chassis hairline bezel */
+.view[data-app=music] .music-now::before{
+  content:"";
+  position:absolute;
+  inset:6px;
+  border-radius:20px;
+  border:1px solid color-mix(in srgb, var(--line) 55%, rgba(255,255,255,.45));
+  pointer-events:none;
+}
+:root[data-theme=dark] .view[data-app=music] .music-now::before{
+  border-color:rgba(255,255,255,.07);
+}
+.view[data-app=music] .music-now > *{
+  min-width:0;
+  max-width:100%;
+}
+
+/* ---------- 2. Standby Idle Turntable (.music-now.idle) ---------- */
+.view[data-app=music] .music-now.idle{
+  display:flex;
+  align-items:center;
+  gap:14px;
+  padding:13px 16px;
+}
+.view[data-app=music] .music-idle-deck{
+  position:relative;
+  flex:none;
+  width:84px;
+  height:74px;
+  display:flex;
+  align-items:center;
+}
+.view[data-app=music] .music-now.idle .music-cover{
+  width:68px;
+  height:68px;
+  border-radius:50%;
+  box-shadow:
+    0 0 0 3px var(--card2),
+    0 0 0 4.5px var(--line),
+    0 8px 16px -10px rgba(0,0,0,.42);
+}
+.view[data-app=music] .music-now.idle .music-cover::before{
+  inset:0;
+  background:
+    repeating-radial-gradient(circle, #1c1f26 0 1.4px, #292d36 1.4px 2.1px, #15171c 2.1px 3.2px);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.12);
+}
+.view[data-app=music] .music-now.idle .vinyl-label{
+  width:28px;
+  height:28px;
+  padding:3px 0;
+  background:linear-gradient(135deg, var(--card2), var(--line));
+  color:var(--ink2);
+  box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.35);
+}
+.view[data-app=music] .music-now.idle .vinyl-label b,
+.view[data-app=music] .music-now.idle .vinyl-label em{
+  font-size:5.5px;
+  letter-spacing:.08em;
+}
+.view[data-app=music] .music-now.idle .vinyl-spindle{
+  width:6px;
+  height:6px;
+}
+.view[data-app=music] .music-idle-arm{
+  position:absolute;
+  right:-4px;
+  top:-2px;
+  width:38px;
+  height:70px;
+  transform-origin:26px 13px;
+  transform:rotate(-22deg);
+  opacity:.82;
+  pointer-events:none;
+}
+.view[data-app=music] .music-idle-arm .music-tonearm-svg{
+  width:100%;
+  height:100%;
+}
+.view[data-app=music] .music-now.idle .music-now-text{
+  gap:3px;
+}
+.view[data-app=music] .music-now.idle .music-now-text strong{
+  font-size:15px;
+}
+
+/* ---------- 3. Deck Telemetry Bar & Live EQ ---------- */
+.view[data-app=music] .music-deck-bar{
+  position:relative;
+  z-index:2;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  min-height:28px;
+}
+.view[data-app=music] .music-deck-badge{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  font-size:10px;
+  font-weight:800;
+  letter-spacing:.11em;
+  text-transform:uppercase;
+  color:var(--ink2);
+  font-variant-numeric:tabular-nums;
+}
+.view[data-app=music] .music-led{
+  width:7px;
+  height:7px;
+  border-radius:50%;
+  background:var(--line);
+  box-shadow:inset 0 1px 1px rgba(0,0,0,.25);
+  transition:background .3s ease, box-shadow .3s ease;
+}
+.view[data-app=music] .music-now[data-playing="1"] .music-led{
+  background:var(--accent-btn);
+  box-shadow:0 0 0 3px var(--accent-soft), 0 0 10px var(--accent);
+}
+.view[data-app=music] .music-deck-right,
+.view[data-app=music] .music-top-side{
+  display:inline-flex;
+  align-items:center;
+  gap:8px;
+  flex:none;
+}
+
+/* 5-bar Hi-Fi Equalizer Spectrum */
+.view[data-app=music] .music-eq{
+  display:inline-flex;
+  align-items:flex-end;
+  gap:2.5px;
+  height:14px;
+  padding:0 2px;
+}
+.view[data-app=music] .music-eq i{
+  display:block;
+  width:2.5px;
+  height:100%;
+  border-radius:999px;
+  background:var(--accent-btn);
+  opacity:.42;
+  transform-origin:bottom center;
+  transform:scaleY(.22);
+  transition:opacity .25s ease, transform .25s ease;
+}
+.view[data-app=music] .music-now[data-playing="1"] .music-eq i{
+  opacity:.92;
+  animation:music-eq-wave .9s ease-in-out infinite alternate;
+}
+.view[data-app=music] .music-now[data-playing="1"] .music-eq i:nth-child(1){animation-duration:.74s;animation-delay:-.12s}
+.view[data-app=music] .music-now[data-playing="1"] .music-eq i:nth-child(2){animation-duration:.58s;animation-delay:-.34s}
+.view[data-app=music] .music-now[data-playing="1"] .music-eq i:nth-child(3){animation-duration:.82s;animation-delay:-.05s}
+.view[data-app=music] .music-now[data-playing="1"] .music-eq i:nth-child(4){animation-duration:.64s;animation-delay:-.41s}
+.view[data-app=music] .music-now[data-playing="1"] .music-eq i:nth-child(5){animation-duration:.78s;animation-delay:-.22s}
+@keyframes music-eq-wave{
+  0%{transform:scaleY(.22)}
+  45%{transform:scaleY(.96)}
+  100%{transform:scaleY(.38)}
+}
+
+/* Stage mode toggle pill (歌词 / 唱盘) */
+.view[data-app=music] .music-stage-chip{
+  min-height:30px;
+  padding:0 11px;
+  border:0;
+  border-radius:999px;
+  background:var(--card2);
+  color:var(--accent-ink);
+  font:inherit;
+  font-size:11.5px;
+  font-weight:800;
+  letter-spacing:.03em;
+  box-shadow:inset 0 0 0 1px var(--line);
+  cursor:pointer;
+  transition:transform .18s cubic-bezier(.3,1.5,.5,1), background .2s ease;
+}
+.view[data-app=music] .music-stage-chip:active{
+  transform:scale(.93);
+  background:var(--accent-soft);
+}
+
+/* ---------- 4. Centerpiece Vinyl Platter & Articulated Tonearm ---------- */
+.view[data-app=music] .music-deck-stage{
+  position:relative;
+  height:166px;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  margin:-2px 0;
+  user-select:none;
+}
+.view[data-app=music] .music-platter-aura{
+  position:absolute;
+  width:196px;
+  height:196px;
+  border-radius:50%;
+  background:radial-gradient(circle, color-mix(in srgb, var(--accent) 28%, transparent) 0%, transparent 70%);
+  transform:translateX(-14px) scale(.92);
+  opacity:.32;
+  pointer-events:none;
+  transition:opacity .5s ease, transform .6s cubic-bezier(.22,1,.36,1);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=music] .music-platter-aura{
+    background:radial-gradient(circle, var(--accent-soft) 0%, transparent 70%);
+  }
+}
+.view[data-app=music] .music-now[data-playing="1"] .music-platter-aura{
+  opacity:.78;
+  transform:translateX(-14px) scale(1.06);
+  animation:music-aura-breathe 3.4s ease-in-out infinite;
+}
+@keyframes music-aura-breathe{
+  0%,100%{transform:translateX(-14px) scale(1.03);opacity:.66}
+  50%{transform:translateX(-14px) scale(1.1);opacity:.88}
+}
+
+/* Recessed brushed metallic platter cavity with stroboscopic speed rim */
+.view[data-app=music] .music-platter-well{
+  position:relative;
+  z-index:1;
+  width:148px;
+  height:148px;
+  border-radius:50%;
+  display:grid;
+  place-items:center;
+  transform:translateX(-16px);
+  background:
+    repeating-conic-gradient(
+      from 0deg,
+      rgba(255,255,255,.32) 0deg 2deg,
+      transparent 2deg 6deg
+    ),
+    radial-gradient(circle at 32% 28%, #d7dce4, #9aa2b0 58%, #6d7583);
+  box-shadow:
+    inset 0 2px 3px rgba(255,255,255,.45),
+    inset 0 -3px 6px rgba(0,0,0,.35),
+    0 12px 24px -12px rgba(15,23,42,.45),
+    0 0 0 3px var(--card2),
+    0 0 0 4px var(--line);
+}
+:root[data-theme=dark] .view[data-app=music] .music-platter-well{
+  background:
+    repeating-conic-gradient(
+      from 0deg,
+      rgba(255,255,255,.22) 0deg 2deg,
+      transparent 2deg 6deg
+    ),
+    radial-gradient(circle at 32% 28%, #474d59, #272b33 60%, #17191f);
+  box-shadow:
+    inset 0 1px 2px rgba(255,255,255,.16),
+    inset 0 -4px 8px rgba(0,0,0,.6),
+    0 16px 28px -12px rgba(0,0,0,.78),
+    0 0 0 3px var(--card2),
+    0 0 0 4px var(--line);
+}
+
+/* Real pressed vinyl disc */
+.view[data-app=music] .music-platter-well .music-cover{
+  position:relative;
+  width:132px;
+  height:132px;
+  border-radius:50%;
+  overflow:hidden;
+  box-shadow:
+    0 0 0 2px #0f1115,
+    0 8px 18px -6px rgba(0,0,0,.55);
+  transition:transform .2s cubic-bezier(.3,1.4,.5,1);
+}
+.view[data-app=music] .music-platter-well .music-cover:active{
+  transform:scale(.96);
+}
+.view[data-app=music] .music-cover::before{
+  content:"";
+  position:absolute;
+  inset:0;
+  z-index:0;
+  border-radius:50%;
+  background:
+    radial-gradient(circle, transparent 36%, rgba(255,255,255,.04) 37%, transparent 38%),
+    radial-gradient(circle, transparent 64%, rgba(255,255,255,.05) 65%, transparent 66%),
+    repeating-radial-gradient(circle, #181a20 0 1.4px, #232730 1.4px 2.1px, #111317 2.1px 3.3px);
+  box-shadow:inset 0 0 0 2px rgba(255,255,255,.08), inset 0 0 18px rgba(0,0,0,.65);
+  animation:music-spin 11s linear infinite;
+  animation-play-state:paused;
+}
+.view[data-app=music] .music-now[data-playing="1"] .music-cover::before{
+  animation-play-state:running;
+}
+
+/* Stationary anisotropic diagonal light sheen over spinning grooves */
+.view[data-app=music] .vinyl-sheen{
+  position:absolute;
+  inset:0;
+  z-index:1;
+  border-radius:50%;
+  pointer-events:none;
+  background:conic-gradient(
+    from 25deg,
+    transparent 0deg 26deg,
+    rgba(255,255,255,.22) 42deg,
+    rgba(255,255,255,.05) 58deg,
+    transparent 74deg 204deg,
+    rgba(255,255,255,.16) 222deg,
+    rgba(255,255,255,.04) 238deg,
+    transparent 254deg 360deg
+  );
+  mix-blend-mode:screen;
+}
+
+/* Printed colored studio record label (spins with the vinyl!) */
+.view[data-app=music] .vinyl-label{
+  position:relative;
+  z-index:2;
+  width:52px;
+  height:52px;
+  padding:8px 0;
+  box-sizing:border-box;
+  border-radius:50%;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:space-between;
+  color:#fff;
+  background:radial-gradient(circle at 30% 25%, var(--vinyl-a, var(--accent)), var(--vinyl-b, var(--accent-btn)));
+  box-shadow:
+    0 0 0 2px rgba(15,17,22,.82),
+    inset 0 0 0 3px rgba(255,255,255,.16),
+    inset 0 0 0 4.5px color-mix(in srgb, var(--vinyl-ring, #fff) 45%, transparent);
+  animation:music-spin 11s linear infinite;
+  animation-play-state:paused;
+  pointer-events:none;
+}
+.view[data-app=music] .music-now[data-playing="1"] .vinyl-label{
+  animation-play-state:running;
+}
+.view[data-app=music] .vinyl-label b,
+.view[data-app=music] .vinyl-label em{
+  font-style:normal;
+  font-size:6.5px;
+  font-weight:900;
+  letter-spacing:.1em;
+  opacity:.88;
+  line-height:1;
+}
+.view[data-app=music] .vinyl-label em{
+  font-size:6px;
+  opacity:.78;
+}
+
+/* Stationary machined steel center spindle pin */
+.view[data-app=music] .vinyl-spindle{
+  position:absolute;
+  left:50%;
+  top:50%;
+  z-index:3;
+  width:10px;
+  height:10px;
+  border-radius:50%;
+  transform:translate(-50%, -50%);
+  background:radial-gradient(circle at 35% 30%, #ffffff, #b6becb 65%, #555c68);
+  box-shadow:0 0 0 2px #14161b, 0 1px 3px rgba(0,0,0,.55);
+  pointer-events:none;
+}
+
+/* Articulated Tonearm Assembly */
+.view[data-app=music] .music-tonearm-assembly{
+  position:absolute;
+  left:50%;
+  top:4px;
+  z-index:4;
+  width:72px;
+  height:132px;
+  margin-left:38px;
+  pointer-events:none;
+}
+.view[data-app=music] .music-tonearm-gimbal{
+  position:absolute;
+  right:6px;
+  top:8px;
+  width:32px;
+  height:32px;
+  border-radius:50%;
+  background:radial-gradient(circle at 35% 30%, #eef2f6, #b7bfcc 62%, #7d8594);
+  box-shadow:
+    inset 0 1px 2px rgba(255,255,255,.75),
+    0 0 0 2px var(--card),
+    0 0 0 3px var(--line),
+    0 6px 12px -4px rgba(0,0,0,.35);
+}
+:root[data-theme=dark] .view[data-app=music] .music-tonearm-gimbal{
+  background:radial-gradient(circle at 35% 30%, #5e6573, #313640 65%, #1c1f26);
+}
+.view[data-app=music] .music-tonearm-arm{
+  position:absolute;
+  inset:0;
+  transform-origin:50px 24px;
+  transform:rotate(-24deg);
+  filter:drop-shadow(-3px 6px 6px rgba(0,0,0,.26));
+  transition:transform .64s cubic-bezier(.22, 1, .36, 1), filter .5s ease;
+}
+.view[data-app=music] .music-now[data-playing="1"] .music-tonearm-arm{
+  transform:rotate(8deg);
+  filter:drop-shadow(-2px 4px 4px rgba(0,0,0,.34));
+}
+.view[data-app=music] .music-tonearm-svg{
+  display:block;
+  width:72px;
+  height:132px;
+}
+
+/* ---------- 5. Track Plaque & Floating Stage Lyric Ribbon ---------- */
+.view[data-app=music] .music-now-centered{
+  text-align:center;
+  gap:2px;
+  padding:0 6px;
+}
+.view[data-app=music] .music-now-centered strong{
+  font-size:17px;
+  letter-spacing:-.01em;
+}
+.view[data-app=music] .music-now-centered small{
+  font-size:12px;
+}
+.view[data-app=music] .music-lyric-line{
+  position:relative;
+  display:block;
+  width:100%;
+  min-height:36px;
+  padding:8px 14px;
+  border-radius:14px;
+  background:color-mix(in srgb, var(--accent-soft) 58%, var(--card2));
+  color:var(--accent-ink);
+  font-size:13.5px;
+  font-weight:700;
+  line-height:1.4;
+  text-align:center;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, var(--line));
+  transition:transform .18s cubic-bezier(.3,1.5,.5,1), background .2s ease;
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=music] .music-lyric-line{
+    background:var(--accent-soft);
+    box-shadow:inset 0 0 0 1px var(--line);
+  }
+}
+.view[data-app=music] .music-lyric-line:active{
+  transform:scale(.98);
+}
+
+/* ---------- 6. Concert Stage Lyrics Mode (.music-now.lyric-view) ---------- */
+.view[data-app=music] .music-now.lyric-view{
+  gap:10px;
+}
+.view[data-app=music] .music-now.lyric-view .music-now-top{
+  display:flex;
+  align-items:center;
+  gap:11px;
+  min-width:0;
+}
+.view[data-app=music] .music-now.lyric-view .music-cover{
+  width:48px;
+  height:48px;
+  border-radius:50%;
+  overflow:hidden;
+  box-shadow:
+    0 0 0 2px var(--card),
+    0 0 0 3.5px var(--line),
+    0 6px 14px -6px rgba(0,0,0,.45);
+}
+.view[data-app=music] .music-now.lyric-view .vinyl-label{
+  width:20px;
+  height:20px;
+  padding:0;
+  box-shadow:0 0 0 1.5px rgba(15,17,22,.82);
+}
+.view[data-app=music] .music-now.lyric-view .vinyl-label b,
+.view[data-app=music] .music-now.lyric-view .vinyl-label em{display:none}
+.view[data-app=music] .music-now.lyric-view .vinyl-spindle{
+  width:5px;
+  height:5px;
+}
+.view[data-app=music] .music-now.lyric-view .music-now-text{
+  flex:1;
+  min-width:0;
+}
+.view[data-app=music] .music-now.lyric-view .music-now-text strong{
+  font-size:15px;
+}
+
+.view[data-app=music] .music-lyrics-wrap{
+  position:relative;
+  border-radius:18px;
+  overflow:hidden;
+  background:
+    radial-gradient(ellipse 90% 56% at 50% 50%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 72%),
+    color-mix(in srgb, var(--card2) 72%, transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--line) 75%, transparent);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=music] .music-lyrics-wrap{
+    background:radial-gradient(ellipse 90% 56% at 50% 50%, var(--accent-soft), transparent 72%), var(--card2);
+    box-shadow:inset 0 0 0 1px var(--line);
+  }
+}
+.view[data-app=music] .music-now.lyric-view .music-lyrics{
+  max-height:248px;
+  margin:0;
+  padding:46px 10px;
+  -webkit-mask-image:linear-gradient(transparent, #000 18%, #000 82%, transparent);
+  mask-image:linear-gradient(transparent, #000 18%, #000 82%, transparent);
+}
+.view[data-app=music] .music-lyrics .music-lyric{
+  padding:6px 12px;
+  margin:3px 0;
+  border-radius:12px;
+  font-size:13.5px;
+  line-height:1.55;
+  color:var(--ink2);
+  opacity:.52;
+  transition:transform .28s cubic-bezier(.22,1,.36,1), opacity .26s ease, color .26s ease, background-color .26s ease, box-shadow .26s ease;
+}
+.view[data-app=music] .music-lyrics .music-lyric.now{
+  opacity:1;
+  color:var(--ink);
+  transform:scale(1.045);
+  background:color-mix(in srgb, var(--card) 86%, transparent);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, var(--line)),
+    0 6px 18px -12px rgba(0,0,0,.35);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=music] .music-lyrics .music-lyric.now{
+    background:var(--card);
+    box-shadow:inset 0 0 0 1px var(--line);
+  }
+}
+.view[data-app=music] .music-lyric-back{
+  width:34px;
+  height:34px;
+  background:var(--card);
+  color:var(--accent-ink);
+  box-shadow:inset 0 0 0 1px var(--line), 0 6px 16px -6px rgba(0,0,0,.32);
+}
+
+/* ---------- 7. Custom Sculpted Scrubber & Transport Deck ---------- */
+.view[data-app=music] .music-progress{
+  display:grid;
+  grid-template-columns:36px 1fr 36px;
+  align-items:center;
+  gap:8px;
+  font-size:11px;
+  font-weight:700;
+  color:var(--ink2);
+  font-variant-numeric:tabular-nums;
+}
+.view[data-app=music] .music-progress span:last-child{
+  text-align:right;
+}
+.view[data-app=music] .music-progress input.slider{
+  -webkit-appearance:none;
+  appearance:none;
+  min-height:0;
+  height:6px;
+  padding:0;
+  margin:12px 0;
+  border:0;
+  border-radius:999px;
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.12);
+  background:linear-gradient(
+    90deg,
+    var(--accent-btn) 0%,
+    var(--accent-btn) var(--prog, 0%),
+    color-mix(in srgb, var(--line) 85%, transparent) var(--prog, 0%),
+    color-mix(in srgb, var(--line) 85%, transparent) 100%
+  );
+  outline:none;
+  cursor:pointer;
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=music] .music-progress input.slider{
+    background:linear-gradient(90deg, var(--accent-btn) var(--prog, 0%), var(--line) var(--prog, 0%));
+  }
+}
+.view[data-app=music] .music-progress input.slider::-webkit-slider-thumb{
+  -webkit-appearance:none;
+  appearance:none;
+  width:15px;
+  height:15px;
+  border-radius:50%;
+  background:var(--card);
+  border:3px solid var(--accent-btn);
+  box-shadow:0 2px 6px rgba(0,0,0,.26);
+  transition:transform .16s cubic-bezier(.3,1.5,.5,1);
+}
+.view[data-app=music] .music-progress input.slider:active::-webkit-slider-thumb{
+  transform:scale(1.22);
+}
+.view[data-app=music] .music-progress input.slider::-moz-range-thumb{
+  width:15px;
+  height:15px;
+  border-radius:50%;
+  background:var(--card);
+  border:3px solid var(--accent-btn);
+  box-shadow:0 2px 6px rgba(0,0,0,.26);
+}
+
+.view[data-app=music] .music-controls{
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:6px;
+  padding:6px 10px;
+  border-radius:999px;
+  background:color-mix(in srgb, var(--card2) 82%, transparent);
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.07), inset 0 0 0 1px color-mix(in srgb, var(--line) 65%, transparent);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=music] .music-controls{
+    background:var(--card2);
+    box-shadow:inset 0 0 0 1px var(--line);
+  }
+}
+.view[data-app=music] .music-controls .round-button{
+  width:40px;
+  height:40px;
+  min-width:40px;
+  border-radius:50%;
+  background:var(--card);
+  color:var(--ink);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.55), 0 3px 8px -4px rgba(0,0,0,.25);
+  transition:transform .18s cubic-bezier(.3,1.5,.5,1), background .2s ease;
+}
+:root[data-theme=dark] .view[data-app=music] .music-controls .round-button{
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08), 0 4px 10px -4px rgba(0,0,0,.55);
+}
+.view[data-app=music] .music-controls .round-button:active{
+  transform:scale(.9);
+  background:var(--accent-soft);
+}
+.view[data-app=music] .music-controls .music-main{
+  width:54px;
+  height:54px;
+  flex:none;
+  box-shadow:
+    inset 0 1.5px 0 rgba(255,255,255,.38),
+    0 4px 0 color-mix(in srgb, var(--accent-btn) 65%, #000),
+    0 12px 24px -10px var(--accent-btn);
+  transition:transform .24s cubic-bezier(.3,1.5,.5,1), box-shadow .2s ease;
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=music] .music-controls .music-main{
+    box-shadow:inset 0 1.5px 0 rgba(255,255,255,.38), 0 4px 0 var(--accent-btn);
+  }
+}
+.view[data-app=music] .music-now[data-playing="1"] .music-controls .music-main{
+  box-shadow:
+    inset 0 1.5px 0 rgba(255,255,255,.42),
+    0 4px 0 color-mix(in srgb, var(--accent-btn) 65%, #000),
+    0 0 0 4px var(--accent-soft),
+    0 14px 26px -10px var(--accent-btn);
+}
+.view[data-app=music] .music-controls .music-main:active{
+  transform:translateY(2px) scale(.94);
+}
+
+/* ---------- 8. Cassette Tape Playlist Rack (.music-shelves) ---------- */
+.view[data-app=music] .music-shelves{
+  display:flex;
+  align-items:stretch;
+  gap:9px;
+  margin:2px 0 10px;
+  padding:4px 2px 10px;
+}
+.view[data-app=music] .music-shelves button.music-tape{
+  position:relative;
+  flex:none;
+  display:flex;
+  flex-direction:column;
+  align-items:stretch;
+  justify-content:space-between;
+  min-width:86px;
+  max-width:154px;
+  min-height:52px;
+  padding:0;
+  border:0;
+  border-radius:13px;
+  overflow:hidden;
+  background:var(--card);
+  color:var(--ink);
+  box-shadow:
+    inset 0 0 0 1px var(--line),
+    0 5px 12px -9px rgba(15,23,42,.38);
+  transition:transform .22s cubic-bezier(.25,1.4,.5,1), box-shadow .22s ease, background .2s ease;
+}
+.view[data-app=music] .music-shelves button.music-tape:active{
+  transform:scale(.95);
+}
+/* Colored cassette sticker header + dual-reel window */
+.view[data-app=music] .music-tape .tape-strip{
+  position:relative;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  height:16px;
+  background:linear-gradient(180deg, color-mix(in srgb, var(--tape-accent, var(--accent-btn)) 88%, #fff 12%), var(--tape-accent, var(--accent-btn)));
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=music] .music-tape .tape-strip{
+    background:var(--tape-accent, var(--accent-btn));
+  }
+}
+.view[data-app=music] .music-tape .tape-reels{
+  position:relative;
+  display:block;
+  width:34px;
+  height:9px;
+  border-radius:999px;
+  background:rgba(15,18,24,.32);
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.35);
+}
+.view[data-app=music] .music-tape .tape-reels::before,
+.view[data-app=music] .music-tape .tape-reels::after{
+  content:"";
+  position:absolute;
+  top:1.5px;
+  width:6px;
+  height:6px;
+  border-radius:50%;
+  background:rgba(255,255,255,.85);
+  box-shadow:inset 0 0 0 1.5px rgba(15,18,24,.5);
+}
+.view[data-app=music] .music-tape .tape-reels::before{left:3px}
+.view[data-app=music] .music-tape .tape-reels::after{right:3px}
+
+/* Cassette label body */
+.view[data-app=music] .music-tape .tape-body{
+  display:flex;
+  align-items:baseline;
+  justify-content:space-between;
+  gap:6px;
+  padding:7px 10px 8px;
+  min-width:0;
+}
+.view[data-app=music] .music-tape .tape-body b{
+  font-size:12.5px;
+  font-weight:800;
+  color:var(--ink);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.view[data-app=music] .music-tape .tape-body small{
+  flex:none;
+  font-size:10.5px;
+  font-weight:800;
+  font-variant-numeric:tabular-nums;
+  color:var(--ink2);
+  opacity:.8;
+}
+.view[data-app=music] .music-tape > svg{
+  position:absolute;
+  right:5px;
+  top:1px;
+  width:14px;
+  height:14px;
+  color:#fff;
+  opacity:.9;
+}
+/* Active selected cassette pops up with accent rim */
+.view[data-app=music] .music-shelves button.music-tape[aria-pressed=true]{
+  transform:translateY(-2px);
+  background:color-mix(in srgb, var(--accent-soft) 55%, var(--card));
+  box-shadow:
+    inset 0 0 0 1.5px var(--accent-btn),
+    0 10px 20px -12px var(--accent);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=music] .music-shelves button.music-tape[aria-pressed=true]{
+    background:var(--accent-soft);
+    box-shadow:inset 0 0 0 1.5px var(--accent-btn);
+  }
+}
+.view[data-app=music] .music-shelves button.music-tape[aria-pressed=true] .tape-body b{
+  color:var(--accent-ink);
+}
+/* Blank cassette slot for + 新建歌单 */
+.view[data-app=music] .music-shelves button.music-tape-new{
+  min-width:52px;
+  padding:0 13px;
+  flex-direction:row;
+  align-items:center;
+  justify-content:center;
+  gap:4px;
+  background:transparent;
+  color:var(--ink2);
+  border:1.5px dashed var(--line);
+  box-shadow:none;
+  font-size:12.5px;
+  font-weight:700;
+}
+.view[data-app=music] .music-shelves button.music-tape-new > svg{
+  position:static;
+  color:currentColor;
+  width:16px;
+  height:16px;
+}
+
+/* ---------- 9. Action Dock & Vinyl Tracklist Rows ---------- */
+.view[data-app=music] .music-tools{
+  gap:8px;
+  margin-bottom:11px;
+}
+.view[data-app=music] .music-tools > .primary{
+  flex:1.28 1 0;
+  border-radius:16px;
+  box-shadow:
+    inset 0 1px 0 rgba(255,255,255,.32),
+    0 8px 18px -10px color-mix(in srgb, var(--accent-btn) 82%, transparent);
+}
+.view[data-app=music] .music-tools > .secondary{
+  border-radius:16px;
+  box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.view[data-app=music] .music-tools > .icon-button{
+  box-shadow:inset 0 0 0 1px var(--line), 0 4px 12px -8px rgba(15,23,42,.3);
+}
+
+.view[data-app=music] .group{
+  border-radius:20px;
+  box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--line) 80%, transparent), var(--shadow);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=music] .group{
+    box-shadow:inset 0 0 0 1px var(--line), var(--shadow);
+  }
+}
+
+/* Tracklist rows with index numbers & live playing equalizer */
+.view[data-app=music] .music-row{
+  position:relative;
+  transition:background .18s ease, transform .14s ease;
+}
+.view[data-app=music] .music-row:active{
+  transform:scale(.992);
+}
+.view[data-app=music] .music-row-main{
+  gap:11px;
+  padding:11px 6px 11px 12px;
+  min-height:54px;
+}
+.view[data-app=music] .music-track-slot{
+  position:relative;
+  flex:none;
+  width:26px;
+  height:26px;
+  border-radius:8px;
+  display:grid;
+  place-items:center;
+  background:color-mix(in srgb, var(--card2) 78%, transparent);
+  color:var(--ink2);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=music] .music-track-slot{background:var(--card2)}
+}
+.view[data-app=music] .music-track-num{
+  font-style:normal;
+  font-size:11px;
+  font-weight:800;
+  font-variant-numeric:tabular-nums;
+  opacity:.72;
+}
+.view[data-app=music] .music-row-eq{
+  display:none;
+  align-items:flex-end;
+  justify-content:center;
+  gap:2px;
+  height:12px;
+}
+.view[data-app=music] .music-row-eq b{
+  display:block;
+  width:2.5px;
+  height:100%;
+  border-radius:999px;
+  background:var(--accent-btn);
+  transform-origin:bottom center;
+  transform:scaleY(.35);
+}
+.view[data-app=music] .music-row.is-playing{
+  background:color-mix(in srgb, var(--accent-soft) 52%, transparent);
+  box-shadow:inset 3px 0 0 var(--accent-btn);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=music] .music-row.is-playing{
+    background:var(--accent-soft);
+    box-shadow:inset 3px 0 0 var(--accent-btn);
+  }
+}
+.view[data-app=music] .music-row.is-playing .music-track-slot{
+  background:var(--card);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--accent) 32%, var(--line));
+}
+.view[data-app=music] .music-row.is-playing .music-track-num{display:none}
+.view[data-app=music] .music-row.is-playing .music-row-eq{display:flex}
+.view[data-app=music] .music-row.is-playing .music-row-copy strong{
+  color:var(--accent-ink);
+}
+.view[data-app=music] .music-row.is-playing-live .music-row-eq b{
+  animation:music-eq-wave .72s ease-in-out infinite alternate;
+}
+.view[data-app=music] .music-row.is-playing-live .music-row-eq b:nth-child(2){
+  animation-duration:.54s;
+  animation-delay:-.24s;
+}
+.view[data-app=music] .music-row.is-playing-live .music-row-eq b:nth-child(3){
+  animation-duration:.66s;
+  animation-delay:-.12s;
+}
+.view[data-app=music] .music-row-copy{
+  display:grid;
+  gap:2px;
+  min-width:0;
+}
+
+/* ---------- 10. Discover Vinyl Record Crate (.music-crate-grid) ---------- */
+.view[data-app=music] .music-crate-grid{
+  display:grid;
+  grid-template-columns:repeat(2, minmax(0, 1fr));
+  gap:10px;
+  margin-top:8px;
+}
+.view[data-app=music] .music-crate-card{
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  align-items:stretch;
+  gap:9px;
+  padding:11px;
+  border:0;
+  border-radius:18px;
+  background:var(--card);
+  color:var(--ink);
+  font:inherit;
+  text-align:left;
+  cursor:pointer;
+  box-shadow:inset 0 0 0 1px var(--line), var(--shadow);
+  transition:transform .2s cubic-bezier(.3,1.5,.5,1), box-shadow .2s ease;
+}
+.view[data-app=music] .music-crate-card:active{
+  transform:scale(.96);
+}
+.view[data-app=music] .music-crate-sleeve{
+  position:relative;
+  display:block;
+  width:72px;
+  height:56px;
+}
+.view[data-app=music] .music-crate-disc{
+  position:absolute;
+  left:20px;
+  top:3px;
+  width:50px;
+  height:50px;
+  border-radius:50%;
+  background:
+    radial-gradient(circle, #e8ecf2 0 7%, #14161b 8% 12%, var(--vinyl-a, var(--accent)) 13% 31%, transparent 32%),
+    repeating-radial-gradient(circle, #181a20 0 1.4px, #272b35 1.4px 2.3px, #121419 2.3px 3.4px);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.1), 0 4px 10px -4px rgba(0,0,0,.48);
+  transition:transform .26s cubic-bezier(.22,1,.36,1);
+}
+.view[data-app=music] .music-crate-card:active .music-crate-disc{
+  transform:translateX(5px) rotate(18deg);
+}
+.view[data-app=music] .music-crate-cover{
+  position:relative;
+  z-index:1;
+  width:56px;
+  height:56px;
+  border-radius:11px;
+  display:grid;
+  place-items:center;
+  color:#fff;
+  background:linear-gradient(145deg, var(--vinyl-a, var(--accent)), var(--vinyl-b, var(--accent-btn)));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35), 2px 4px 10px -4px rgba(0,0,0,.35);
+}
+.view[data-app=music] .music-crate-cover svg{
+  width:22px;
+  height:22px;
+  opacity:.9;
+}
+.view[data-app=music] .music-crate-meta{
+  display:grid;
+  gap:2px;
+  min-width:0;
+}
+.view[data-app=music] .music-crate-meta strong{
+  font-size:13.5px;
+  line-height:1.35;
+  display:-webkit-box;
+  -webkit-line-clamp:2;
+  -webkit-box-orient:vertical;
+  overflow:hidden;
+}
+.view[data-app=music] .music-crate-meta small{
+  font-size:11px;
+  color:var(--ink2);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+
+/* ---------- 11. Narrow Screen (320px Container Safety) ---------- */
+@media (max-width: 345px){
+  .view[data-app=music] .music-now{padding:12px 11px 14px;border-radius:22px}
+  .view[data-app=music] .music-deck-stage{height:146px}
+  .view[data-app=music] .music-platter-well{width:130px;height:130px;transform:translateX(-14px)}
+  .view[data-app=music] .music-platter-well .music-cover{width:116px;height:116px}
+  .view[data-app=music] .vinyl-label{width:46px;height:46px}
+  .view[data-app=music] .music-tonearm-assembly{margin-left:30px;transform:scale(.88);transform-origin:top left}
+  .view[data-app=music] .music-controls{padding:5px 6px;gap:3px}
+  .view[data-app=music] .music-controls .round-button{width:36px;height:36px;min-width:36px}
+  .view[data-app=music] .music-controls .music-main{width:48px;height:48px}
+  .view[data-app=music] .music-shelves button.music-tape{min-width:78px;min-height:48px}
+  .view[data-app=music] .music-tools{gap:6px}
+  .view[data-app=music] .music-tools > .primary,
+  .view[data-app=music] .music-tools > .secondary{padding:0 8px;font-size:12.5px;gap:3px;white-space:nowrap}
+  .view[data-app=music] .music-crate-grid{gap:8px}
+}
+
+/* ---------- 12. Reduced Motion ---------- */
+@media (prefers-reduced-motion:reduce){
+  .view[data-app=music] .music-cover::before,
+  .view[data-app=music] .vinyl-label,
+  .view[data-app=music] .music-platter-aura,
+  .view[data-app=music] .music-eq i,
+  .view[data-app=music] .music-row.is-playing-live .music-row-eq b{animation:none!important}
+  .view[data-app=music] .music-tonearm-arm,
+  .view[data-app=music] .music-stage-chip,
+  .view[data-app=music] .music-lyric,
+  .view[data-app=music] .music-controls .round-button,
+  .view[data-app=music] .music-controls .music-main,
+  .view[data-app=music] .music-shelves button.music-tape,
+  .view[data-app=music] .music-row,
+  .view[data-app=music] .music-crate-card,
+  .view[data-app=music] .music-crate-disc{transition:none!important}
+}
