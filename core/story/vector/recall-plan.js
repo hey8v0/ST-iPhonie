@@ -1,4 +1,5 @@
 import { getMatchedPhrases } from './matched-phrases.js';
+import { normalizeLexicalText, tokenizeBm25Text } from './bm25-index.js';
 
 const score = item => Number(item.hybridScore ?? item.rerankScore ?? item.score ?? 0);
 const compare = (a, b) => Number(!!b.guaranteed) - Number(!!a.guaranteed) || score(b) - score(a)
@@ -8,8 +9,22 @@ const sourceKey = item => item.isSavedSummary || item.memoryHash
     ? `memory:${item.memoryHash || item.id}` : `floor:${item.messageId}`;
 const normalText = text => String(text || '').normalize('NFKC').replace(/\s+/g, ' ').trim();
 
-// The cards a line names (factsRecallHints): per card the closest sources among its floors are marked, so they come
-// back whatever the similarity says. Few on purpose: this makes sure the old story is there, it does not fill the slots.
+// A matched name, alias, or trigger (including its CJK bigrams) is still the same clue.
+const weakQueryPhrases = '那天 那晚 那夜 那次 当时 当初 上次 以前 曾经 为什么 是什么 怎么 突然 记得吗 还记得 时候'.split(' ');
+export function recallTextEvidence(query, hints = []) {
+    let topic = normalizeLexicalText(query);
+    const weak = [...new Set([...weakQueryPhrases, ...hints.map(normalizeLexicalText)])]
+        .filter(phrase => phrase.length >= 2 && topic.includes(phrase))
+        .sort((a, b) => b.length - a.length);
+    for (const phrase of weak) topic = topic.replaceAll(phrase, ' ');
+    const terms = new Set(tokenizeBm25Text(topic));
+    return {
+        hasTopic: terms.size > 0,
+        matches: record => record.matchedTerms?.some(term => terms.has(term)) || false,
+    };
+}
+
+// The closest sources for a named card enter the candidate list even with low similarity. Keep that boost bounded.
 export function markNamedRecords(records, named, { perCard = 2, total = 3 } = {}) {
     let left = Math.max(0, total);
     const taken = new Set();
@@ -55,6 +70,9 @@ export function groupRecallCandidates(candidates, records, bodies, limit, config
         const label = best.role === 'user' ? '用户' : best.isHidden ? '隐藏楼层' : '助手';
         return { ...best, sourceGroup: key, rerankScore: score(best), score: score(best), matchedText: best.text,
             matchedChunks: matches.length,
+            graphRelation: matches.some(record => record.graphRelation === true),
+            lexicalEvidence: matches.some(record => record.lexicalEvidence === true),
+            vectorEvidence: matches.some(record => record.vectorEvidence === true),
             bodyText, bodyTitle: `${label} #${best.messageId}`,
             bodyPhrases: bodyText ? getMatchedPhrases({ text: bodyText }, queries, []) : [],
             summaryText: String(summary?.text || best.summary || '').trim(),
@@ -104,9 +122,12 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         decisions.push(decision);
         const drop = reason => { decision.decisionReason = reason; };
         if (!isCurrent(group)) { drop('来源已变化'); continue; }
-        // A floor the line names (or strongly linked via PPR graph) and that has no summary comes with its body.
-        const strongGraphOnly = Number(group.graphScore || 0) >= 0.45 && !group.summaryText;
-        const closeEnough = !!group.bodyText && (group.rerankScore >= threshold || (!!group.guaranteed && !group.summaryText) || strongGraphOnly);
+        const fromHints = !!(group.guaranteed || group.factsHint || group.causalHit || group.graphScore > 0);
+        const textSupported = group.lexicalEvidence || group.vectorEvidence;
+        const weakOnly = fromHints && !group.graphRelation && !textSupported;
+        const closeEnough = !!group.bodyText && !weakOnly
+            && (group.rerankScore >= threshold || group.graphRelation
+                || (fromHints && textSupported && !group.summaryText));
         const isChapter = !!group.isSavedSummary && ['stage', 'epic'].includes(group.summaryType);
         const strongChapter = isChapter && (group.rerankScore >= threshold || !!group.guaranteed);
         const options = [];
@@ -120,6 +141,7 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
                 : !group.summaryText && !group.bodyText ? '没有可用内容'
                 : !group.summaryText && seen.has(`text:${normalText(group.bodyText)}`) ? '相同内容已经带上'
                 : group.summaryText ? `摘要已满 ${maxSummary} 条`
+                : weakOnly ? '仅有名称、出场或触发等线索，正文未带入'
                 : closeEnough ? `正文已满 ${maxFull} 条，这一楼没有摘要`
                 : '这一楼没有摘要，正文又不够像');
             continue;
@@ -142,12 +164,13 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         if (!chosen) { drop(reason); continue; }
         const { hit } = chosen;
         hit.decisionReason = hit.recallTier === 'event' ? '这段总结本身够像'
-            : hit.recallTier === 'full' ? (strongGraphOnly && group.rerankScore < threshold ? '图谱联想命中，无摘要带正文' : '够像，带正文')
+            : hit.recallTier === 'full' ? (group.graphRelation ? '明确关系路径支持，带正文' : '文本匹配支持，带正文')
             : !group.bodyText ? (group.isSavedSummary || group.memoryHash ? '已存的总结' : '带摘要')
+            : weakOnly ? '仅有名称、出场或触发等线索，带已有摘要'
             : !closeEnough ? '没到带正文的程度，带摘要'
             : fulls >= maxFull ? `正文已满 ${maxFull} 条，带摘要`
             : '正文放不下或重复，带摘要';
-        if (group.guaranteed) hit.decisionReason = `点名「${group.guaranteed}」，保底带上；${hit.decisionReason}`;
+        if (group.guaranteed) hit.decisionReason = `点名或触发「${group.guaranteed}」，列入候选；${hit.decisionReason}`;
         else if (Number(group.graphScore || 0) >= 0.25 && Number(group.embeddingScore ?? group.similarity ?? 0) < 0.22 && Number(group.lexicalScore || 0) < 0.1 && !hit.decisionReason.startsWith('图谱联想')) {
             hit.decisionReason = `图谱联想命中；${hit.decisionReason}`;
         }

@@ -4,7 +4,7 @@ import { planStageInjection } from '../memory/stage-on-demand.js';
 import { createEmbeddingCache, getEmbeddingCacheKey } from '../vector/embedding-cache.js';
 import { runApiRequest } from '../shared/request-policy.js';
 import { createBm25Index } from '../vector/bm25-index.js';
-import { groupRecallCandidates, markNamedRecords, recallLimits, selectRecallPlan } from '../vector/recall-plan.js';
+import { groupRecallCandidates, markNamedRecords, recallLimits, recallTextEvidence, selectRecallPlan } from '../vector/recall-plan.js';
 import { runStoryPpr } from '../vector/ppr-graph.js';
 import { vectorRuntimeFieldNames } from '../core/config-sync.js';
 import { isMemoryCurrent, activeStoryCoverage, summaryItems, storyTimeContext } from '../memory/story-state.js';
@@ -512,6 +512,11 @@ export function createVectorMemoryService({
             isSavedSummary: !!item.isSavedSummary,
             summaryType: item.summaryType || '',
             guaranteed: item.guaranteed || '',
+            factsHint: !!item.factsHint,
+            causalHit: !!item.causalHit,
+            graphRelation: item.graphRelation === true,
+            lexicalEvidence: item.lexicalEvidence === true,
+            vectorEvidence: item.vectorEvidence === true,
             title: item.title || `楼层 ${item.messageId}`,
             text: getClippedVectorText(item.text || item.summary || '', Number(options.textLimit || 480)),
             preview: toPlainPreview(item.preview || item.text || item.summary || '', Number(options.previewLimit || 220)),
@@ -1252,9 +1257,9 @@ export function createVectorMemoryService({
         });
 
         markNamedRecords(scored, factsNamed);
+        const factsState = getFactsState ? getFactsState(state) : state.facts;
         if (state.vectorMemory.graphRecallEnabled !== false) {
             try {
-                const factsState = getFactsState ? getFactsState(state) : state.facts;
                 if (factsState?.settings?.enabled !== false && Array.isArray(factsState?.cards) && factsState.cards.length) {
                     const userName = String((getUserName ? getUserName(state) : getContext?.()?.name1) || '').trim();
                     const pprMap = runStoryPpr({
@@ -1273,6 +1278,7 @@ export function createVectorMemoryService({
                             item.graphHops = hit.graphHops;
                             item.graphPath = hit.graphPath;
                             item.graphPathText = hit.graphPathText;
+                            item.graphRelation = hit.graphRelation;
                         }
                     }
                 }
@@ -1310,6 +1316,17 @@ export function createVectorMemoryService({
                     graphWeight: effectiveGraphWeight,
                 });
             }
+        }
+        const cardClues = (factsState?.cards || []).flatMap(card => [
+            ...(card.kind === 'person' ? [card.name, ...(card.aliases || [])] : []),
+            ...(card.triggers || []),
+        ]);
+        const evidenceQuery = String(explicitQuery || '').trim() || recentUserLines.join('\n') || recentSeedText;
+        const evidence = recallTextEvidence(evidenceQuery, [...factsKeywords, ...configuredTriggers, ...cardClues, ...sceneEntities]);
+        const semanticMinimum = Math.max(embeddingThreshold, limits.threshold, 0.32);
+        for (const candidate of embeddingCandidates) {
+            candidate.lexicalEvidence = evidence.matches(candidate);
+            candidate.vectorEvidence = evidence.hasTopic && candidate.embeddingScore >= semanticMinimum;
         }
         state.vectorMemory.lastEmbeddingCandidates = embeddingCandidates
             .slice(0, rerankCandidateCount)

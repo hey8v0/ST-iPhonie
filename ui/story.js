@@ -397,7 +397,7 @@ export function storyApp(ctx) {
     const graph = Number(hit?.graphScore || 0);
     if (sim > 0) bits.push(`<span class="story-score-chip">向量 ${sim.toFixed(2)}</span>`);
     if (lex > 0) bits.push(`<span class="story-score-chip">词法 ${lex.toFixed(2)}</span>`);
-    if (graph > 0) bits.push(`<span class="story-score-chip is-graph">图谱 +${graph.toFixed(2)}</span>`);
+    if (graph > 0) bits.push(`<span class="story-score-chip is-graph" title="图谱分是本轮候选排序的加分">图谱 +${graph.toFixed(2)}</span>`);
     return bits.length ? `<span class="story-score-chips">${bits.join('')}</span>` : '';
   }
 
@@ -1351,7 +1351,7 @@ export function storyApp(ctx) {
         ${field('最多召回条数 (Top-K)', input('vecTopK', vec.topK ?? 4, 'number', 'min="1" max="20"'))}
         ${field('召回总字数上限', input('vecMaxChars', vec.maxInjectChars ?? 1600, 'number', 'min="200" max="12000"'))}
         ${field('自定义触发词', input('vecKeywords', vec.keywordTriggers || '', 'text', 'placeholder="逗号分隔"'))}
-        ${toggle('vecGraphRecall', '启用图谱联想召回（PPR）', vec.graphRecallEnabled !== false, '复用剧情事实卡自动构建关联图谱，零额外模型开销。')}
+        ${toggle('vecGraphRecall', '启用图谱联想召回（PPR）', vec.graphRecallEnabled !== false, '复用剧情事实卡自动构建关联图谱，零额外模型开销。图谱分用于本轮排序。带入旧楼正文需有明确关系，或有词法、向量支持。')}
         ${field('独立嵌入接口地址（选自定义时填写）', input('vecCustomUrl', vec.customApi?.baseUrl || '', 'url', 'placeholder="https://.../v1"'))}
         ${field('独立嵌入密钥（留空保持不变）', input('vecCustomKey', '', 'password', `placeholder="${vec.customApi?.hasKey ? '已保存，留空不变' : '可选'}"`))}
         ${modelComboField('embedding', 'vecCustomModel', '独立嵌入模型名', vec.customApi?.model || '')}

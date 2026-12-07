@@ -314,7 +314,7 @@ function formatExplainPath(nodes, chain) {
 
 /**
  * Runs hub-penalized Personalized PageRank and extracts explainable best paths for each memory record.
- * Returns Map<recordId, { graphScore, rawPpr, graphHops, graphPath, graphPathText }>.
+ * Returns Map<recordId, { graphScore, rawPpr, graphHops, graphPath, graphPathText, graphRelation }>.
  */
 export function runStoryPpr({
     facts = null,
@@ -554,12 +554,21 @@ export function runStoryPpr({
         const chain = reconstructMemChain(mem.idx);
         const { path, pathText } = formatExplainPath(nodes, chain);
         const graphHops = chain.length > 1 ? chain.length - 1 : 0;
+        // A named relation must connect the seed to this memory. Shared appearances or mentions may
+        // locate the last card's source, but cannot bridge two cards or count as a relationship.
+        const terminal = chain.at(-1)?.viaEdge;
+        const pathEdges = chain.slice(1, -1);
+        const relation = edge => edge?.label && !GENERIC_EDGE_LABELS.has(edge.label);
+        const graphRelation = graphHops > 0 && nodes[chain[0].nodeIdx].type === 'entity'
+            && pathEdges.every(step => nodes[step.nodeIdx].type === 'entity' && relation(step.viaEdge))
+            && (relation(terminal) || (pathEdges.length > 0 && ['出场', '提及'].includes(terminal?.label)));
         results.set(mem.record.id, {
             graphScore,
             rawPpr: Number(raw.toFixed(5)),
             graphHops,
             graphPath: path,
             graphPathText: pathText,
+            graphRelation: !!graphRelation,
         });
     }
 
