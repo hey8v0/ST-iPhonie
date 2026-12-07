@@ -392,10 +392,17 @@ export function toneOf(text, emotion = '') {
   if (feel === 'happy') return 'bounce';
   return '';
 }
-/** lineFx and more for one line: {move, pose, camera, burst, tint, lines, cut, bars, tone, feel}; seed: the line itself. */
+const MARK_FOR = {
+  happy: 'note', angry: 'anger', sad: 'drop', surprised: 'surprise', shy: 'blush',
+  nervous: 'sweat', fearful: 'sweat', tired: 'sigh', confused: 'dots',
+  tender: 'heart', sulky: 'anger', worried: 'sweat', curious: 'dots', moved: 'heart',
+};
+/** lineFx and more for one line: {move, pose, camera, burst, tint, lines, mark, cut, bars, tone, feel, thought}; seed: the line itself. */
 export function lineStage(emotion, text = '', seed = '') {
   const base = visualEffects(emotion), feel = visualEmotion(emotion), s = STAGE[feel] || {}, tone = toneOf(text, emotion), k = hashOf(`${seed}|${text}`);
   const strong = tone === 'shout';
+  const trimmed = String(text || '').trim();
+  const thought = tone === 'whisper' && (/^[（(][\s\S]*[）)]$/.test(trimmed) || /内心|心想|暗想|默念|独白|thought|inner/i.test(String(emotion || '')));
   return {
     move: s.move ? pickOf(s.move, k) : base.move,
     pose: pickOf(s.pose, k >>> 3),
@@ -403,9 +410,10 @@ export function lineStage(emotion, text = '', seed = '') {
     burst: s.burst ? pickOf(s.burst, k >>> 9) : base.burst,
     tint: base.tint,
     lines: base.lines || (strong ? 'light' : ''),
+    mark: base.mark || MARK_FOR[feel] || '',
     cut: strong && (!!s.cut || /[！!]{2,}/.test(String(text))),
     bars: !!s.bars && (k >>> 12) % 3 !== 0,
-    tone, feel,
+    tone, feel, thought,
   };
 }
 
@@ -434,6 +442,8 @@ const WEATHER = [
   ['bubbles', /气泡|泡泡|水下|海底|潜入水|\bbubbles?|underwater/gi],
   ['wind', /狂风|大风|寒风|风呼啸|呼啸的风|一阵风|风很大|狂风大作|\bgust|\bwindy/gi],
   ['fireworks', /烟花|烟火|焰火|礼花|firework/gi],
+  ['feathers', /羽毛|白羽|落羽|飘羽|羽翼|\bfeathers?/gi],
+  ['aurora', /极光|星纱|流光溢彩|\baurora/gi],
   ['clear', /雨停|雨势渐歇|雨渐渐停|放晴|雪停|天晴了|雾散|雾气散去|风停了|走进屋|进了屋|回到室内|关上窗|\bindoors/gi],
 ];
 const GRADES = [
@@ -445,6 +455,7 @@ const GRADES = [
   ['cold', /阴天|乌云|阴沉沉|灰蒙蒙|阴冷|冷风|overcast/gi],
 ];
 const SKIP = /^[\s「『"“（(…—\-*#]*(?:而|直到|等到|到了)?((?:第二天|翌日|次日|隔天|第二日)(?:早上|清晨|一早|中午|下午|傍晚|晚上|夜里)?|(?:几|数|[一二三四五六七八九十两半]+)(?:天|日|周|个星期|星期|个月|年)(?:之)?后|那天(?:晚上|夜里)|当晚|当天晚上|深夜|半夜|清晨|黎明时分|黄昏时分|傍晚时分|午后|入夜(?:后)?)/;
+const PLACE_CUE = /(?:来到|踏入|抵达|步入|走进)(?:了)?([^\s，。！？；：、…「」『』“”"（）()\n]{0,10}?(?:城门|宅邸|书房|大厅|花园|庭院|酒馆|旅馆|客栈|咖啡馆|教堂|钟楼|港口|码头|灯塔|车站|月台|走廊|长廊|露台|屋顶|天台|山顶|森林|海边|海岸|湖畔|教室|图书馆|社团室|礼堂|广场|集市|宫殿|王座|神殿|废墟|古城|密室|地牢|病房|医院|街道|小巷|桥上|阁楼|卧室|客厅|厨房|餐厅|茶室))/;
 export function storyFx(text) {
   const t = String(text || ''), found = [];
   for (const [kind, re] of WEATHER) for (const m of t.matchAll(re)) found.push({kind, at: m.index});
@@ -456,6 +467,7 @@ export function storyFx(text) {
   kinds = kinds.slice(-2);
   let grade = '', at = -1;
   for (const [kind, re] of GRADES) for (const m of t.matchAll(re)) if (m.index > at) { at = m.index; grade = kind; }
+  const place = (PLACE_CUE.exec(t)?.[1] || '').replace(/^[那这的]+/, '').trim();
   return {
     weather: kinds.length ? kinds.join('+') : cleared ? 'clear' : '',
     flash: /闪电|雷声|雷鸣|惊雷|电光一闪|lightning|thunder/i.test(t) ? 'lightning' : /爆炸|轰的一声|轰然|巨响|炸开|explo/i.test(t) ? 'boom' : '',
@@ -467,6 +479,7 @@ export function storyFx(text) {
     rays: /阳光(?:洒|透过|穿过|照进|倾泻|铺满)|光柱|一束光|一道光(?!芒)|圣光|光芒(?:四射|万丈|洒)|曙光|晨光(?:洒|照)|sunbeam|god ?rays?/i.test(t),
     grade,
     skip: (SKIP.exec(t)?.[1] || '').replace(/[了，,。]$/, ''),
+    place: place.length >= 2 && place.length <= 12 ? place : '',
   };
 }
 /** Whether a CG fills the screen (cut a little at the edges) or is shown whole (its shape is far from the screen's). */

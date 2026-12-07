@@ -1,0 +1,310 @@
+// Cinema-grade stage & dialogue-box directing add-on for Visual Novel (vn-stage.js):
+// - 9 expressive animated SVG anime emote bubbles above/beside speakers (zero emoji)
+// - Emotion-reactive dialogue box rim, bevel sheen sweep, nameplate jewel & true soft breathing halo
+// - Tri-mode box morphing (Spoken Dialogue / Editorial Narration Ribbon / Inner Thought / Shout Impact)
+// - Pure GPU-composited kinetic typography + bottom scene progress hairline (zero blur/text-shadow repaints)
+// - GPU ambient speaker spotlight (zero per-frame sprite drop-shadow rasterization!) + two-shot blocking
+// - Cinematic top-left location/time chyron (.vn-chyron)
+// Kept in its own stylesheet (#sttts-vn-cinema-style) so vn-stage.js's baseline CSS stays untouched.
+
+const CINEMA_STYLE_ID = 'sttts-vn-cinema-style';
+
+const CINEMA_CSS = `
+/* GPU-friendly stage depth & ambient spotlight behind speaking actor (zero per-frame PNG drop-shadow blur!) */
+.sttts-vn[data-fx] .vn-actor{filter:none;will-change:transform}
+.sttts-vn[data-fx] .vn-actor[data-dim]{transform:translateX(-50%) scale(.965);filter:brightness(.62) saturate(.86)}
+.sttts-vn[data-lite] .vn-actor:not([data-talking]){animation:none}
+.vn-spot{position:absolute;inset:0;pointer-events:none;z-index:1;opacity:0;transition:opacity .55s ease;background:radial-gradient(ellipse 36% 62% at var(--vn-focus,50%) 52%,var(--vn-spot-color,rgba(255,220,190,.16)),transparent 72%)}
+.sttts-vn[data-fx][data-grade=night] .vn-spot{--vn-spot-color:rgba(145,190,255,.22);opacity:1}
+.sttts-vn[data-fx][data-grade=dusk] .vn-spot{--vn-spot-color:rgba(255,152,96,.24);opacity:1}
+.sttts-vn[data-fx][data-grade=dawn] .vn-spot{--vn-spot-color:rgba(255,204,148,.22);opacity:1}
+.sttts-vn[data-fx][data-grade=warm] .vn-spot{--vn-spot-color:rgba(255,192,102,.24);opacity:1}
+.sttts-vn[data-fx][data-grade=cold] .vn-spot{--vn-spot-color:rgba(148,210,238,.2);opacity:1}
+.sttts-vn[data-lite] .vn-spot{display:none}
+
+/* Two-shot blocking: intimacy glide & confrontation diagonal tension beam */
+.sttts-vn[data-fx][data-duo=close] .vn-actor[data-side=left]{transform:translateX(calc(-50% + 4.5%))}
+.sttts-vn[data-fx][data-duo=close] .vn-actor[data-side=right]{transform:translateX(calc(-50% - 4.5%))}
+.sttts-vn[data-fx][data-duo=close] .vn-actor[data-dim][data-side=left]{transform:translateX(calc(-50% + 4.5%)) scale(.97)}
+.sttts-vn[data-fx][data-duo=close] .vn-actor[data-dim][data-side=right]{transform:translateX(calc(-50% - 4.5%)) scale(.97)}
+.vn-clash{position:absolute;inset:0;pointer-events:none;z-index:3;opacity:0;background:linear-gradient(112deg,transparent 46.5%,rgba(255,255,255,.78) 49.6%,rgba(255,96,110,.65) 50.4%,transparent 53.5%);will-change:transform,opacity}
+.sttts-vn[data-fx] .vn-clash[data-on]{animation:vn-clash .72s cubic-bezier(.16,1,.3,1)}
+@keyframes vn-clash{0%{opacity:0;transform:scale(1.14) translateY(-3%)}18%{opacity:.92;transform:scale(1)}100%{opacity:0;transform:scale(.98) translateY(2%)}}
+
+/* === Dialogue Box Cinema Choreography (layout-contained & lightweight GPU compositing) === */
+.sttts-vn .vn-box{contain:layout style;transition:opacity .25s ease,transform .25s ease,border-color .22s ease;-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}
+.sttts-vn[data-lite] .vn-box{-webkit-backdrop-filter:none;backdrop-filter:none}
+/* Top bevel light sweep on line entry (pure transform/opacity) */
+.vn-box-sheen{position:absolute;inset:0;border-radius:inherit;pointer-events:none;overflow:hidden;z-index:0}
+.vn-box-sheen::before{content:'';position:absolute;top:0;left:0;width:44%;height:2px;background:linear-gradient(90deg,transparent,var(--vn-plate,#ff8fb1),rgba(255,255,255,.92),transparent);opacity:0;transform:translateX(-110%);will-change:transform,opacity}
+.sttts-vn[data-fx] .vn-box-sheen[data-on]::before{animation:vn-bevel-sweep .82s cubic-bezier(.22,1,.36,1)}
+@keyframes vn-bevel-sweep{0%{transform:translateX(-110%);opacity:0}18%{opacity:.95}100%{transform:translateX(260%);opacity:0}}
+
+/* Emotion-reactive box frames (subtle border & static inner wash — zero animated box-shadow repaints) */
+.sttts-vn[data-fx][data-feel=angry] .vn-box,
+.sttts-vn[data-fx][data-feel=sulky] .vn-box{border-color:rgba(255,82,102,.68);box-shadow:0 16px 38px rgba(0,0,0,.44),inset 0 -24px 32px -20px rgba(255,64,84,.4)}
+.sttts-vn[data-fx][data-feel=shy] .vn-box,
+.sttts-vn[data-fx][data-feel=tender] .vn-box,
+.sttts-vn[data-fx][data-feel=moved] .vn-box{border-color:rgba(255,152,192,.6);box-shadow:0 16px 38px rgba(0,0,0,.4),inset 0 0 28px rgba(255,144,188,.2)}
+.sttts-vn[data-fx][data-feel=happy] .vn-box{border-color:rgba(255,214,126,.58);box-shadow:0 16px 38px rgba(0,0,0,.38),inset 0 -18px 26px -18px rgba(255,204,112,.26)}
+.sttts-vn[data-fx][data-feel=sad] .vn-box,
+.sttts-vn[data-fx][data-feel=tired] .vn-box{border-color:rgba(132,168,236,.52);box-shadow:0 16px 38px rgba(0,0,0,.44),inset 0 -24px 32px -20px rgba(96,138,220,.3)}
+.sttts-vn[data-fx][data-feel=surprised] .vn-box{border-color:rgba(255,220,104,.74);box-shadow:0 16px 38px rgba(0,0,0,.42)}
+.sttts-vn[data-fx][data-feel=fearful] .vn-box,
+.sttts-vn[data-fx][data-feel=nervous] .vn-box{border-color:rgba(128,136,188,.52);box-shadow:0 16px 38px rgba(0,0,0,.52),inset 0 0 36px rgba(8,10,26,.4)}
+
+/* Signature nameplate: outer pill carries true soft breathing halo (opacity-only!), inner span has NO box-shadow */
+.sttts-vn .vn-name{isolation:isolate}
+.sttts-vn[data-fx] .vn-name::before{content:'';position:absolute;inset:-4px;border-radius:inherit;background:var(--vn-plate,#ff8fb1);filter:blur(11px);opacity:.22;pointer-events:none;z-index:-1;transition:opacity .35s ease;will-change:opacity}
+.sttts-vn[data-fx][data-voice=playing] .vn-name::before{animation:vn-plate-breathe 2.2s ease-in-out infinite}
+@keyframes vn-plate-breathe{0%,100%{opacity:.22}50%{opacity:.68}}
+.sttts-vn[data-lite] .vn-name::before{display:none}
+.sttts-vn .vn-name>span{position:relative;display:inline-flex;align-items:center;gap:7px;box-shadow:none;border:0}
+.sttts-vn[data-fx] .vn-name>span::before{content:'';width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.85;flex:none}
+.sttts-vn[data-fx][data-feel=angry] .vn-name>span::before,
+.sttts-vn[data-fx][data-feel=sulky] .vn-name>span::before{background:#ffe066}
+.sttts-vn[data-fx][data-feel=shy] .vn-name>span::before,
+.sttts-vn[data-fx][data-feel=tender] .vn-name>span::before{background:#ffd6e8}
+.sttts-vn[data-fx][data-feel=sad] .vn-name>span::before{background:#bfe0ff}
+
+/* Editorial Cinema Narration Ribbon (when no character speaks) */
+.sttts-vn[data-fx][data-narrate]:not([data-end]) .vn-box{border-radius:14px;border-left-color:transparent;border-right-color:transparent;border-top-color:var(--vn-plate,#ff8fb1);box-shadow:0 16px 36px rgba(0,0,0,.36)}
+.sttts-vn[data-fx][data-narrate]:not([data-end]) .vn-box::before{content:'◆';position:absolute;top:-8px;left:50%;transform:translateX(-50%);font-size:11px;line-height:1;color:var(--vn-plate,#ff8fb1);pointer-events:none;z-index:2}
+.sttts-vn[data-fx][data-narrate]:not([data-end]) .vn-text{letter-spacing:.025em}
+
+/* Inner-thought dialogue framing */
+.sttts-vn[data-thought] .vn-box{border-style:dashed;box-shadow:0 16px 38px rgba(0,0,0,.42),inset 0 0 26px rgba(196,216,255,.15)}
+.sttts-vn[data-thought] .vn-text{font-style:italic;opacity:.92;letter-spacing:.035em}
+.sttts-vn[data-thought] .vn-name{opacity:.82}
+
+/* Kinetic per-character choreography (strictly transform + opacity ONLY — zero text-shadow/blur repaints!) */
+.sttts-vn[data-fx][data-tone=tremble]:not([data-lite]) .vn-text .vn-ch.on{animation:vn-ch .2s ease-out both,vn-ch-shiver .24s linear 5;animation-delay:0s,calc(var(--vn-ci,0) * -47ms)}
+@keyframes vn-ch-shiver{0%,100%{transform:translate(0,0)}25%{transform:translate(-.7px,.5px)}50%{transform:translate(.7px,-.4px)}75%{transform:translate(-.4px,-.6px)}}
+
+/* Sleek bottom progress filament inside .vn-box (GPU transform: scaleX) */
+.vn-progress{position:absolute;left:18px;right:18px;bottom:6px;height:2px;border-radius:999px;background:rgba(255,255,255,.1);pointer-events:none;overflow:hidden;z-index:2;opacity:.75;transition:opacity .25s ease}
+.vn-progress i{display:block;height:100%;width:100%;border-radius:inherit;background:linear-gradient(90deg,var(--vn-plate,#ff8fb1),rgba(255,255,255,.9));transform-origin:0 50%;transform:scaleX(var(--vn-prog,0));transition:transform .34s cubic-bezier(.22,1,.36,1)}
+.sttts-vn[data-end] .vn-progress{opacity:0}
+
+/* Anime-grade SVG emote bubble positioned beside/above speaker's head */
+.vn-emote-layer{position:absolute;inset:0;pointer-events:none;z-index:4;overflow:hidden;contain:strict}
+.vn-emote{position:absolute;width:62px;height:62px;margin:-31px 0 0 -31px;transform-origin:50% 65%;will-change:transform,opacity}
+.vn-emote svg{display:block;width:100%;height:100%;overflow:visible}
+.vn-emote[data-mark=anger]{animation:vn-em-anger 1.45s cubic-bezier(.22,1,.36,1) forwards}
+.vn-emote[data-mark=surprise]{animation:vn-em-pop 1.3s cubic-bezier(.22,1.35,.36,1) forwards}
+.vn-emote[data-mark=sweat]{animation:vn-em-sweat 1.5s ease-out forwards}
+.vn-emote[data-mark=heart]{animation:vn-em-float 1.65s ease-out forwards}
+.vn-emote[data-mark=blush]{animation:vn-em-glow 1.6s ease-in-out forwards}
+.vn-emote[data-mark=note]{animation:vn-em-lilt 1.6s ease-out forwards}
+.vn-emote[data-mark=drop]{animation:vn-em-drop 1.55s ease-out forwards}
+.vn-emote[data-mark=dots]{animation:vn-em-dots 1.55s ease-out forwards}
+.vn-emote[data-mark=sigh]{animation:vn-em-sigh 1.6s ease-out forwards}
+@keyframes vn-em-anger{0%{opacity:0;transform:scale(.3) rotate(-14deg)}18%{opacity:1;transform:scale(1.18) rotate(5deg)}32%{transform:scale(.95) rotate(-4deg)}48%{transform:scale(1.12) rotate(3deg)}75%{opacity:1;transform:scale(1)}100%{opacity:0;transform:scale(.85) translateY(-6px)}}
+@keyframes vn-em-pop{0%{opacity:0;transform:scale(.2) translateY(14px)}22%{opacity:1;transform:scale(1.22) translateY(-6px)}38%{transform:scale(.96) translateY(0)}76%{opacity:1;transform:scale(1)}100%{opacity:0;transform:scale(.9) translateY(-8px)}}
+@keyframes vn-em-sweat{0%{opacity:0;transform:translateY(-14px) scale(.6)}20%{opacity:1;transform:translateY(0) scale(1.06)}78%{opacity:.95;transform:translateY(14px) scale(1)}100%{opacity:0;transform:translateY(22px) scale(.85)}}
+@keyframes vn-em-float{0%{opacity:0;transform:translateY(12px) scale(.45) rotate(-8deg)}22%{opacity:1;transform:translateY(-4px) scale(1.1) rotate(5deg)}65%{opacity:.95;transform:translateY(-20px) scale(1) rotate(-4deg)}100%{opacity:0;transform:translateY(-34px) scale(.9) rotate(4deg)}}
+@keyframes vn-em-glow{0%{opacity:0;transform:scale(.75)}28%{opacity:.95;transform:scale(1.04)}72%{opacity:.9;transform:scale(1)}100%{opacity:0;transform:scale(1.05)}}
+@keyframes vn-em-lilt{0%{opacity:0;transform:translate(0,10px) scale(.5) rotate(-12deg)}24%{opacity:1;transform:translate(5px,-4px) scale(1.08) rotate(8deg)}56%{opacity:1;transform:translate(-4px,-16px) scale(1) rotate(-6deg)}100%{opacity:0;transform:translate(6px,-30px) scale(.9) rotate(8deg)}}
+@keyframes vn-em-drop{0%{opacity:0;transform:translateY(-18px) scaleY(.5)}26%{opacity:.95;transform:translateY(2px) scaleY(1.04)}75%{opacity:.88;transform:translateY(10px) scaleY(1)}100%{opacity:0;transform:translateY(18px) scaleY(.95)}}
+@keyframes vn-em-dots{0%{opacity:0;transform:scale(.7) translateY(6px)}22%{opacity:1;transform:scale(1.04) translateY(0)}78%{opacity:1;transform:scale(1)}100%{opacity:0;transform:translateY(-6px)}}
+@keyframes vn-em-sigh{0%{opacity:0;transform:translate(-6px,4px) scale(.55)}25%{opacity:.92;transform:translate(6px,-2px) scale(1.02)}75%{opacity:.78;transform:translate(20px,-8px) scale(1.14)}100%{opacity:0;transform:translate(32px,-14px) scale(1.24)}}
+
+/* Cinematic top-left scene / location chyron (crisp dark glass, zero backdrop-filter readback) */
+.vn-chyron{position:absolute;top:max(18px,env(safe-area-inset-top,18px));left:max(18px,env(safe-area-inset-left,18px));z-index:5;pointer-events:none;display:flex;align-items:center;gap:10px;padding:7px 14px 7px 11px;border-radius:10px;background:rgba(12,14,26,.84);border:1px solid rgba(255,255,255,.16);color:#f7f5ff;opacity:0;transform:translateX(-16px);transition:opacity .4s ease,transform .4s cubic-bezier(.22,1,.36,1);max-width:min(76vw,340px);will-change:transform,opacity}
+.vn-chyron::before{content:'';width:3px;height:20px;border-radius:999px;background:var(--vn-plate,#ff8fb1);flex:none}
+.vn-chyron-text{display:flex;flex-direction:column;gap:1px;min-width:0}
+.vn-chyron small{font-size:10px;font-weight:800;letter-spacing:.14em;opacity:.7;text-transform:uppercase;line-height:1.2}
+.vn-chyron strong{font-size:13.5px;font-weight:800;letter-spacing:.06em;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.vn-chyron[data-on]{opacity:1;transform:translateX(0)}
+
+@media (max-width:600px){
+  .vn-emote{width:50px;height:50px;margin:-25px 0 0 -25px}
+  .vn-chyron{padding:6px 12px 6px 10px}
+  .vn-chyron strong{font-size:12.5px}
+}
+@media (prefers-reduced-motion:reduce){
+  .sttts-vn .vn-actor[data-dim],
+  .sttts-vn[data-duo] .vn-actor{transform:translateX(-50%) !important}
+  .vn-emote,.vn-clash,.vn-box-sheen::before,.vn-name::before{animation:none !important}
+  .vn-emote,.vn-clash{display:none !important}
+  .sttts-vn .vn-text .vn-ch{animation:none !important}
+  .vn-chyron,.vn-box,.vn-progress i,.vn-spot{transition:none}
+}
+`;
+
+const EMOTE_SVG = {
+  anger: `<svg viewBox="0 0 64 64" fill="none"><g stroke="#ff4558" stroke-width="5.2" stroke-linecap="round"><path d="M16 26c6 0 10-4 10-10"/><path d="M48 26c-6 0-10-4-10-10"/><path d="M16 38c6 0 10 4 10 10"/><path d="M48 38c-6 0-10 4-10 10"/></g><g stroke="#fff3f5" stroke-width="1.8" stroke-linecap="round"><path d="M16 26c6 0 10-4 10-10"/><path d="M48 26c-6 0-10-4-10-10"/><path d="M16 38c6 0 10 4 10 10"/><path d="M48 38c-6 0-10 4-10 10"/></g></svg>`,
+  surprise: `<svg viewBox="0 0 64 64" fill="none"><path d="M32 10l-3.6 25h7.2L32 10z" fill="#ffd84d" stroke="#8a4b00" stroke-width="2.4" stroke-linejoin="round"/><circle cx="32" cy="46" r="4.5" fill="#ffd84d" stroke="#8a4b00" stroke-width="2.4"/><g stroke="#fff2a6" stroke-width="2.8" stroke-linecap="round"><path d="M15 18l5 4"/><path d="M49 18l-5 4"/><path d="M12 31h6"/><path d="M46 31h6"/></g></svg>`,
+  sweat: `<svg viewBox="0 0 64 64" fill="none"><path d="M32 10C32 10 47 29 47 40a15 15 0 0 1-30 0c0-11 15-30 15-30z" fill="url(#vnSwG)" stroke="#ffffff" stroke-width="2.6" stroke-linejoin="round"/><path d="M26 37c0-4 2-8 5-12" stroke="#ffffff" stroke-width="3" stroke-linecap="round" opacity=".88"/><defs><linearGradient id="vnSwG" x1="32" y1="10" x2="32" y2="55" gradientUnits="userSpaceOnUse"><stop stop-color="#b8ebff"/><stop offset="1" stop-color="#4da8ff"/></linearGradient></defs></svg>`,
+  heart: `<svg viewBox="0 0 64 64" fill="none"><path d="M28 48S11 37.5 11 25.5A9.5 9.5 0 0 1 28 19.8a9.5 9.5 0 0 1 17 5.7C45 37.5 28 48 28 48z" fill="#ff6b98" stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/><path d="M47 24s-6.5-4-6.5-8.5a3.8 3.8 0 0 1 6.5-2.4 3.8 3.8 0 0 1 6.5 2.4C53.5 20 47 24 47 24z" fill="#ffadc8" stroke="#fff" stroke-width="1.8" stroke-linejoin="round"/></svg>`,
+  blush: `<svg viewBox="0 0 64 64" fill="none"><ellipse cx="32" cy="34" rx="22" ry="12" fill="rgba(255,130,170,.34)"/><g stroke="#ff6b98" stroke-width="3.2" stroke-linecap="round"><path d="M20 40l6-12"/><path d="M29 40l6-12"/><path d="M38 40l6-12"/></g></svg>`,
+  note: `<svg viewBox="0 0 64 64" fill="none"><path d="M26 44V18l22-5v25" stroke="#fff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M26 44V18l22-5v25" stroke="#ff9dc2" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/><ellipse cx="21" cy="45" rx="7" ry="5.2" fill="#ff9dc2" stroke="#fff" stroke-width="2.2"/><ellipse cx="43" cy="39" rx="7" ry="5.2" fill="#ff9dc2" stroke="#fff" stroke-width="2.2"/></svg>`,
+  drop: `<svg viewBox="0 0 64 64" fill="none"><g stroke="#7fa6ff" stroke-width="4.2" stroke-linecap="round"><path d="M18 14v28"/><path d="M28 10v36"/><path d="M38 14v32"/><path d="M48 18v24"/></g><g stroke="#dce8ff" stroke-width="1.5" stroke-linecap="round"><path d="M18 14v12"/><path d="M28 10v16"/><path d="M38 14v14"/></g></svg>`,
+  dots: `<svg viewBox="0 0 64 64" fill="none"><rect x="7" y="18" width="50" height="28" rx="14" fill="rgba(22,26,48,.84)" stroke="#ffffff" stroke-width="2.4"/><circle cx="21" cy="32" r="3.6" fill="#ffffff"/><circle cx="32" cy="32" r="3.6" fill="#ffffff"/><circle cx="43" cy="32" r="3.6" fill="#ffffff"/></svg>`,
+  sigh: `<svg viewBox="0 0 64 64" fill="none"><path d="M12 36c6-2 10-8 17-8 6 0 11 4 11 9s-4 9-10 9c-4 0-7-2-8-5" stroke="#e9f2ff" stroke-width="4.2" stroke-linecap="round"/><path d="M24 22c5-3 12-4 18-1 5 2 8 7 7 12" stroke="rgba(233,242,255,.75)" stroke-width="3.2" stroke-linecap="round"/></svg>`,
+};
+
+const CLOSE_FEELS = new Set(['shy', 'tender', 'moved']);
+const CLASH_FEELS = new Set(['angry']);
+
+export function createVnCinema({doc, win, root, stageEl, boxEl}) {
+  if (!doc.getElementById(CINEMA_STYLE_ID)) {
+    const style = doc.createElement('style');
+    style.id = CINEMA_STYLE_ID;
+    style.textContent = CINEMA_CSS;
+    doc.head.append(style);
+  }
+
+  const spotEl = doc.createElement('div');
+  spotEl.className = 'vn-spot';
+  spotEl.setAttribute('aria-hidden', 'true');
+
+  const emoteLayer = doc.createElement('div');
+  emoteLayer.className = 'vn-emote-layer';
+  emoteLayer.setAttribute('aria-hidden', 'true');
+
+  const clashEl = doc.createElement('div');
+  clashEl.className = 'vn-clash';
+  clashEl.setAttribute('aria-hidden', 'true');
+
+  const chyronEl = doc.createElement('div');
+  chyronEl.className = 'vn-chyron';
+  chyronEl.setAttribute('aria-hidden', 'true');
+  chyronEl.innerHTML = '<div class="vn-chyron-text"><small></small><strong></strong></div>';
+
+  const sheenEl = doc.createElement('div');
+  sheenEl.className = 'vn-box-sheen';
+  sheenEl.setAttribute('aria-hidden', 'true');
+
+  const progEl = doc.createElement('div');
+  progEl.className = 'vn-progress';
+  progEl.setAttribute('aria-hidden', 'true');
+  progEl.innerHTML = '<i></i>';
+
+  stageEl.prepend(spotEl);
+  stageEl.append(clashEl, emoteLayer);
+  root.append(chyronEl);
+  if (boxEl) {
+    boxEl.prepend(sheenEl);
+    boxEl.append(progEl);
+  }
+
+  let chyronTimer = 0, clashTimer = 0, duoTimer = 0, sheenTimer = 0, lastSpeaker = '', lastFeel = '', lastChyron = '';
+
+  function syncSides(actorsMap) {
+    const list = [...actorsMap.values()];
+    if (list.length === 2) {
+      list[0].el.dataset.side = 'left';
+      list[1].el.dataset.side = 'right';
+    } else {
+      for (const a of list) delete a.el.dataset.side;
+      delete root.dataset.duo;
+    }
+  }
+
+  function showEmote(mark, actor, box) {
+    if (!mark || !EMOTE_SVG[mark] || !root.hasAttribute('data-fx')) return;
+    emoteLayer.innerHTML = '';
+    const r = root.getBoundingClientRect();
+    let x = r.width ? r.width * 0.5 : 320;
+    let y = r.height ? r.height * 0.24 : 180;
+    if (actor && r.width) {
+      const a = actor.el.getBoundingClientRect();
+      const leftSide = (a.left + a.width / 2 - r.left) < r.width / 2;
+      x = (a.left - r.left) + a.width * (leftSide ? 0.72 : 0.28);
+      y = (a.top - r.top) + a.height * 0.14;
+    } else if (box && r.width) {
+      const b = box.getBoundingClientRect();
+      x = Math.min(r.width - 48, b.left - r.left + 120);
+      y = Math.max(48, b.top - r.top - 22);
+    }
+    const el = doc.createElement('div');
+    el.className = 'vn-emote';
+    el.dataset.mark = mark;
+    el.style.left = `${Math.max(42, Math.min((r.width || 640) - 42, x)).toFixed(1)}px`;
+    el.style.top = `${Math.max(44, Math.min((r.height || 480) - 120, y)).toFixed(1)}px`;
+    el.innerHTML = EMOTE_SVG[mark];
+    emoteLayer.append(el);
+    win.setTimeout(() => el.remove(), 1750);
+  }
+
+  function updateDuo(speakerName, feel, tone, actorsMap) {
+    syncSides(actorsMap);
+    if (!root.hasAttribute('data-fx') || actorsMap.size !== 2 || !speakerName) {
+      delete root.dataset.duo;
+      return;
+    }
+    const switched = !!lastSpeaker && lastSpeaker !== speakerName;
+    if (CLOSE_FEELS.has(feel) || tone === 'whisper') {
+      root.dataset.duo = 'close';
+      win.clearTimeout(duoTimer);
+      duoTimer = win.setTimeout(() => { delete root.dataset.duo; }, 5200);
+    } else if (switched && (CLASH_FEELS.has(feel) || tone === 'shout') && (CLASH_FEELS.has(lastFeel) || tone === 'shout')) {
+      delete root.dataset.duo;
+      clashEl.removeAttribute('data-on');
+      void clashEl.offsetWidth;
+      clashEl.setAttribute('data-on', '');
+      win.clearTimeout(clashTimer);
+      clashTimer = win.setTimeout(() => clashEl.removeAttribute('data-on'), 820);
+    } else if (!CLOSE_FEELS.has(feel)) {
+      delete root.dataset.duo;
+    }
+    lastSpeaker = speakerName;
+    lastFeel = feel || '';
+  }
+
+  function showChyron(label, sub = 'SCENE') {
+    const clean = String(label || '').trim();
+    if (!clean || clean === lastChyron || !root.hasAttribute('data-fx')) return;
+    lastChyron = clean;
+    chyronEl.querySelector('small').textContent = sub;
+    chyronEl.querySelector('strong').textContent = clean;
+    chyronEl.setAttribute('data-on', '');
+    win.clearTimeout(chyronTimer);
+    chyronTimer = win.setTimeout(() => chyronEl.removeAttribute('data-on'), 3400);
+  }
+
+  function setThought(on) {
+    root.toggleAttribute('data-thought', !!on);
+  }
+
+  function pulseBox() {
+    if (!root.hasAttribute('data-fx')) return;
+    sheenEl.removeAttribute('data-on');
+    void sheenEl.offsetWidth;
+    sheenEl.setAttribute('data-on', '');
+    win.clearTimeout(sheenTimer);
+    sheenTimer = win.setTimeout(() => sheenEl.removeAttribute('data-on'), 900);
+  }
+
+  function setProgress(ratio) {
+    const r = Math.max(0, Math.min(1, Number(ratio) || 0));
+    progEl.style.setProperty('--vn-prog', r.toFixed(3));
+  }
+
+  function clear() {
+    emoteLayer.innerHTML = '';
+    clashEl.removeAttribute('data-on');
+    chyronEl.removeAttribute('data-on');
+    sheenEl.removeAttribute('data-on');
+    delete root.dataset.duo;
+    root.removeAttribute('data-thought');
+    win.clearTimeout(chyronTimer);
+    win.clearTimeout(clashTimer);
+    win.clearTimeout(duoTimer);
+    win.clearTimeout(sheenTimer);
+  }
+
+  function dispose() {
+    clear();
+    spotEl.remove();
+    emoteLayer.remove();
+    clashEl.remove();
+    chyronEl.remove();
+    sheenEl.remove();
+    progEl.remove();
+  }
+
+  return {syncSides, showEmote, updateDuo, showChyron, setThought, pulseBox, setProgress, clear, dispose};
+}
+

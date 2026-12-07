@@ -54,6 +54,7 @@ const APP_STYLES = {
   music: ['music.css', false],
   story: ['story.css', false],
   journal: ['journal.css', false],
+  vn: ['vn.css', false],
 };
 function ensureAppStyle(doc, name) {
   const entry = APP_STYLES[name];

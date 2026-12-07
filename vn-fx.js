@@ -7,10 +7,48 @@
 const TAU = Math.PI * 2;
 const rand = (a, b) => a + Math.random() * (b - a);
 /** How many of each at 1920×1080 (fewer on a phone, a few more on a big screen); kinds that come and go have none. */
-const COUNT = {rain: 170, storm: 260, snow: 110, petals: 34, leaves: 26, stars: 90, fireflies: 26, embers: 42, fog: 8, dust: 70, sparkles: 46, bubbles: 40, wind: 24};
+const COUNT = {rain: 170, storm: 260, snow: 110, petals: 34, leaves: 26, feathers: 22, aurora: 4, stars: 90, fireflies: 26, embers: 42, fog: 8, dust: 70, sparkles: 46, bubbles: 40, wind: 24};
 /** Everything the sky can hold. */
 export const FX_KINDS = Object.freeze([...Object.keys(COUNT), 'shooting', 'fireworks']);
 const FIRE = [[255, 120, 140], [255, 200, 90], [130, 200, 255], [190, 140, 255], [140, 255, 170], [255, 160, 70]];
+const BOKEH_WEATHER = new Set(['petals', 'snow', 'fireflies', 'sparkles', 'feathers']);
+
+/** Build a jagged branched lightning bolt path across the upper sky. */
+function makeBolt(w, h) {
+  const segs = [];
+  const trace = (x0, y0, len, angle, depth) => {
+    let x = x0, y = y0;
+    const steps = depth === 0 ? 11 : 6;
+    for (let i = 0; i < steps; i++) {
+      const stepLen = (len / steps) * rand(0.75, 1.3);
+      const a = angle + rand(-0.48, 0.48);
+      const nx = x + Math.sin(a) * stepLen;
+      const ny = y + Math.cos(a) * stepLen;
+      segs.push({x0: x, y0: y, x1: nx, y1: ny, w: depth === 0 ? 2.6 - i * 0.14 : 1.15});
+      if (depth === 0 && i >= 2 && i <= 7 && Math.random() < 0.34) {
+        trace(nx, ny, len * rand(0.28, 0.48), angle + (Math.random() < 0.5 ? -0.58 : 0.58), 1);
+      }
+      x = nx; y = ny;
+    }
+  };
+  trace(rand(w * 0.16, w * 0.84), -8, rand(h * 0.45, h * 0.78), rand(-0.22, 0.22), 0);
+  return segs;
+}
+
+function drawBolt(g, segs, alpha) {
+  if (!segs?.length || alpha <= 0.02) return;
+  g.save();
+  g.globalCompositeOperation = 'lighter';
+  g.lineCap = 'round';
+  g.lineJoin = 'round';
+  // Outer violet-blue corona glow
+  g.strokeStyle = `rgba(175,205,255,${(alpha * 0.42).toFixed(3)})`;
+  for (const s of segs) { g.lineWidth = s.w * 4.4; g.beginPath(); g.moveTo(s.x0, s.y0); g.lineTo(s.x1, s.y1); g.stroke(); }
+  // Inner crisp white core
+  g.strokeStyle = `rgba(250,252,255,${Math.min(1, alpha * 1.1).toFixed(3)})`;
+  for (const s of segs) { g.lineWidth = Math.max(0.9, s.w); g.beginPath(); g.moveTo(s.x0, s.y0); g.lineTo(s.x1, s.y1); g.stroke(); }
+  g.restore();
+}
 
 const rainMake = (w, h, fill, heavy = false) => ({x: rand(-0.1 * w, 1.15 * w), y: fill ? rand(-h, h) : rand(-h * 0.3, -10), len: rand(heavy ? 20 : 14, heavy ? 36 : 28), v: rand(heavy ? 1250 : 950, heavy ? 1650 : 1350), a: rand(0.25, 0.55)});
 const KINDS = {
@@ -44,6 +82,48 @@ const KINDS = {
     move: (p, dt) => { p.t += dt * 1.8; p.x += (p.vx + Math.sin(p.t) * 30) * dt; p.y += p.vy * dt; p.r += p.vr * dt; },
     out: (p, w, h) => p.y - p.s > h || p.x - p.s > w,
     draw(g, p) { g.save(); g.translate(p.x, p.y); g.rotate(p.r); g.scale(1, Math.abs(Math.cos(p.t)) * 0.6 + 0.4); g.fillStyle = `hsla(${p.hue},72%,48%,.9)`; g.beginPath(); g.moveTo(-p.s, 0); g.quadraticCurveTo(0, -p.s * 0.7, p.s, 0); g.quadraticCurveTo(0, p.s * 0.7, -p.s, 0); g.fill(); g.restore(); },
+  },
+  feathers: {
+    // Ivory feathers drifting on lazy sinusoidal currents.
+    make: (w, h, fill) => ({x: rand(-0.15 * w, w * 1.1), y: fill ? rand(-h, h) : rand(-70, -16), s: rand(11, 20), vx: rand(10, 34), vy: rand(22, 52), r: rand(-0.6, 0.6), t: rand(0, TAU), sway: rand(26, 56)}),
+    move: (p, dt) => { p.t += dt * 1.5; p.x += (p.vx + Math.sin(p.t) * p.sway) * dt; p.y += p.vy * dt; p.r = Math.sin(p.t * 0.9) * 0.55; },
+    out: (p, w, h) => p.y - p.s * 2 > h || p.x - p.s * 2 > w * 1.2,
+    draw(g, p) {
+      g.save(); g.translate(p.x, p.y); g.rotate(p.r);
+      g.fillStyle = 'rgba(255,252,248,.88)';
+      g.beginPath();
+      g.moveTo(-p.s, 0);
+      g.bezierCurveTo(-p.s * 0.35, -p.s * 0.42, p.s * 0.55, -p.s * 0.34, p.s, -p.s * 0.05);
+      g.bezierCurveTo(p.s * 0.48, p.s * 0.28, -p.s * 0.3, p.s * 0.32, -p.s, 0);
+      g.fill();
+      g.strokeStyle = 'rgba(220,226,240,.65)'; g.lineWidth = 0.9;
+      g.beginPath(); g.moveTo(-p.s * 1.08, p.s * 0.03); g.quadraticCurveTo(0, -p.s * 0.06, p.s * 0.92, -p.s * 0.04); g.stroke();
+      g.restore();
+    },
+  },
+  aurora: {
+    // Sweeping northern lights curtains undulating softly across the upper sky.
+    make: (w, h) => ({x: rand(0.1 * w, 0.9 * w), y: rand(0.06 * h, 0.32 * h), spanW: rand(0.45 * w, 0.88 * w), spanH: rand(0.18 * h, 0.34 * h), t: rand(0, TAU), v: rand(0.28, 0.55), hue: rand(152, 268), life: 1}),
+    move: (p, dt, on) => { p.t += p.v * dt; if (!on) p.life -= dt * 0.35; },
+    out: p => p.life <= 0,
+    stays: true, light: true,
+    draw(g, p) {
+      const a = Math.max(0, (0.13 + Math.sin(p.t) * 0.05) * p.life);
+      const shift = Math.sin(p.t * 0.7) * 42;
+      const grd = g.createLinearGradient(p.x - p.spanW * 0.5, p.y, p.x + p.spanW * 0.5, p.y + p.spanH);
+      grd.addColorStop(0, `hsla(${p.hue},85%,62%,0)`);
+      grd.addColorStop(0.28, `hsla(${p.hue},88%,66%,${a.toFixed(3)})`);
+      grd.addColorStop(0.58, `hsla(${(p.hue + 48) % 360},82%,64%,${(a * 0.85).toFixed(3)})`);
+      grd.addColorStop(1, `hsla(${(p.hue + 90) % 360},80%,60%,0)`);
+      g.fillStyle = grd;
+      g.beginPath();
+      g.moveTo(p.x - p.spanW * 0.5, p.y + p.spanH);
+      g.bezierCurveTo(p.x - p.spanW * 0.2 + shift, p.y - p.spanH * 0.35, p.x + p.spanW * 0.2 - shift, p.y + p.spanH * 0.45, p.x + p.spanW * 0.5, p.y);
+      g.lineTo(p.x + p.spanW * 0.5, p.y + p.spanH * 1.15);
+      g.lineTo(p.x - p.spanW * 0.5, p.y + p.spanH * 1.15);
+      g.closePath();
+      g.fill();
+    },
   },
   stars: {
     // Stars stay where they are and twinkle; they go out one by one when the sky changes.
@@ -104,12 +184,33 @@ const KINDS = {
     drawAll(g, list) { g.lineWidth = 1.1; for (const p of list) { g.strokeStyle = `rgba(255,255,255,${p.a})`; g.beginPath(); g.moveTo(p.x - p.len, p.y); g.quadraticCurveTo(p.x - p.len / 2, p.y + p.bend, p.x, p.y); g.stroke(); } },
   },
   shooting: {
-    // Now and then a star falls across the upper sky.
-    make: (w, h) => { const left = Math.random() < 0.5; return {x: left ? rand(0, w * 0.5) : rand(w * 0.5, w), y: rand(0, h * 0.35), vx: (left ? 1 : -1) * rand(700, 1000), vy: rand(220, 380), t: 0, span: rand(0.6, 1.1), len: rand(90, 170)}; },
+    // Parallel meteor shower sweeping coherently from upper-right to lower-left (never crossing in opposite directions).
+    make: (w, h) => {
+      const speed = rand(680, 1020), angle = rand(0.36, 0.44);
+      return {
+        x: rand(w * 0.28, w * 1.12),
+        y: rand(-h * 0.04, h * 0.34),
+        vx: -Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        t: 0,
+        span: rand(0.58, 1.05),
+        len: rand(88, 168),
+      };
+    },
     move: (p, dt) => { p.t += dt; p.x += p.vx * dt; p.y += p.vy * dt; },
     out: p => p.t > p.span,
-    every: [1.8, 4.5], light: true,
-    draw(g, p) { const a = Math.sin(Math.PI * Math.min(1, p.t / p.span)), d = Math.hypot(p.vx, p.vy), ux = p.vx / d, uy = p.vy / d, grd = g.createLinearGradient(p.x, p.y, p.x - ux * p.len, p.y - uy * p.len); grd.addColorStop(0, `rgba(255,255,240,${a})`); grd.addColorStop(1, 'rgba(255,255,240,0)'); g.strokeStyle = grd; g.lineWidth = 2; g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(p.x - ux * p.len, p.y - uy * p.len); g.stroke(); },
+    every: [1.9, 4.6], light: true,
+    draw(g, p) {
+      const a = Math.sin(Math.PI * Math.min(1, p.t / p.span)), d = Math.hypot(p.vx, p.vy), ux = p.vx / d, uy = p.vy / d;
+      const grd = g.createLinearGradient(p.x, p.y, p.x - ux * p.len, p.y - uy * p.len);
+      grd.addColorStop(0, `rgba(255,254,244,${a.toFixed(3)})`);
+      grd.addColorStop(0.22, `rgba(218,236,255,${(a * 0.72).toFixed(3)})`);
+      grd.addColorStop(1, 'rgba(218,236,255,0)');
+      g.strokeStyle = grd; g.lineWidth = 1.9; g.lineCap = 'round';
+      g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(p.x - ux * p.len, p.y - uy * p.len); g.stroke();
+      g.fillStyle = `rgba(255,255,250,${Math.min(1, a * 1.15).toFixed(3)})`;
+      g.beginPath(); g.arc(p.x, p.y, 1.8, 0, TAU); g.fill();
+    },
   },
   fireworks: {
     // A rocket climbs with a little trail, bursts in a bloom of light into a ring of falling sparks that trail too.
@@ -179,18 +280,24 @@ export function createFx({doc, host, after = null, lite = false}) {
   canvas.className = 'vn-fx';
   canvas.setAttribute('aria-hidden', 'true');
   if (after?.after) after.after(canvas); else host.append(canvas);
-  let g = null, tried = false, raf = 0, w = 0, h = 0, dpr = 1, last = 0, active = new Set(), clock = {}, storm = 0, stormNext = 0;
-  let sky = [], bits = [];
+  let g = null, tried = false, raf = 0, w = 0, h = 0, dpr = 1, last = 0, active = new Set(), clock = {}, storm = 0, stormNext = 0, bolt = null;
+  let sky = [], bits = [], ripples = [], rippleClock = 0, bokehClock = 0;
+  const buckets = new Map();
   const ctx = () => { if (!tried) { tried = true; try { g = canvas.getContext('2d'); } catch { g = null; } } return g; };
-  const scale = () => Math.min(1.4, Math.max(0.45, (w * h) / (1920 * 1080))) * (lite ? 0.55 : 1);
+  const scale = () => Math.min(1.25, Math.max(0.42, (w * h) / (1920 * 1080))) * (lite ? 0.5 : 1);
   const sprites = new Map(), spriteOf = (color, kind) => { const key = color + kind; if (!sprites.has(key)) sprites.set(key, lightSprite(doc, color, kind)); return sprites.get(key); };
   function size() {
-    dpr = lite ? 1 : Math.min(2, win.devicePixelRatio || 1);
+    dpr = lite ? 1 : Math.min(1.5, win.devicePixelRatio || 1);
     w = host.clientWidth || win.innerWidth; h = host.clientHeight || win.innerHeight;
     canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
   }
+  const onVis = () => {
+    if (doc.hidden) { if (raf) { win.cancelAnimationFrame(raf); raf = 0; } }
+    else if (active.size || sky.length || bits.length || ripples.length || storm > 0) run();
+  };
+  doc.addEventListener?.('visibilitychange', onVis);
   function run() {
-    if (raf || !ctx()) return;
+    if (raf || doc.hidden || !ctx()) return;
     size();
     last = win.performance.now();
     raf = win.requestAnimationFrame(frame);
@@ -231,23 +338,73 @@ export function createFx({doc, host, after = null, lite = false}) {
       if (p.gone) continue;
       if (k.out(p, w, h)) { if (on && !k.stays && !k.every) sky[i] = {...k.make(w, h, false), kind: p.kind}; else p.gone = true; }
     }
-    sky = sky.filter(p => !p.gone).concat(born);
-    for (const kind of new Set(sky.map(p => p.kind))) {
-      const k = KINDS[kind], list = sky.filter(p => p.kind === kind);
+    let write = 0;
+    for (let i = 0; i < sky.length; i++) if (!sky[i].gone) sky[write++] = sky[i];
+    sky.length = write;
+    for (let i = 0; i < born.length; i++) sky.push(born[i]);
+    for (const list of buckets.values()) list.length = 0;
+    for (let i = 0; i < sky.length; i++) {
+      const p = sky[i];
+      let list = buckets.get(p.kind);
+      if (!list) { list = []; buckets.set(p.kind, list); }
+      list.push(p);
+    }
+    for (const [kind, list] of buckets) {
+      if (!list.length) continue;
+      const k = KINDS[kind];
       g.globalCompositeOperation = k.light ? 'lighter' : 'source-over';
       const img = k.sprite ? spriteOf(k.sprite === 'fog' ? 'fog' : 'white', k.sprite) : null, imgs = k.sprite === 'flare' ? {white: spriteOf('white', 'flare'), gold: spriteOf('gold', 'flare')} : null;
-      if (k.drawAll) k.drawAll(g, list); else for (const p of list) k.draw(g, p, img, imgs);
+      if (k.drawAll) k.drawAll(g, list); else for (let i = 0; i < list.length; i++) k.draw(g, list[i], img, imgs);
     }
     g.globalCompositeOperation = 'source-over';
-    // A storm's lightning: now and then the whole sky goes white for a moment, twice.
+    // Raindrop ground ripples when raining or storming (skipped on lite phones for locked 60fps)
+    const wet = !lite && (active.has('rain') || active.has('storm'));
+    if (wet) {
+      rippleClock -= dt;
+      if (rippleClock <= 0) {
+        ripples.push({x: rand(w * 0.06, w * 0.94), y: rand(h * 0.72, h * 0.97), r: 2, max: rand(12, 26), t: 0, span: rand(0.45, 0.75)});
+        rippleClock = active.has('storm') ? 0.065 : 0.12;
+      }
+    }
+    if (ripples.length) {
+      g.lineWidth = 1.1;
+      let rw = 0;
+      for (let i = 0; i < ripples.length; i++) {
+        const rp = ripples[i];
+        rp.t += dt;
+        const p = rp.t / rp.span;
+        if (p >= 1) continue;
+        ripples[rw++] = rp;
+        const rx = rp.r + (rp.max - rp.r) * p;
+        g.strokeStyle = `rgba(215,232,255,${((1 - p) * 0.34).toFixed(3)})`;
+        g.beginPath();
+        g.ellipse(rp.x, rp.y, rx, rx * 0.28, 0, 0, TAU);
+        g.stroke();
+      }
+      ripples.length = rw;
+    }
+    // Gentle atmospheric foreground bokeh for dreamy weather (desktop only for mobile battery/fps)
+    let dreamy = false;
+    if (!lite) for (const k of active) if (BOKEH_WEATHER.has(k)) { dreamy = true; break; }
+    if (dreamy && bits.length < 16) {
+      bokehClock -= dt;
+      if (bokehClock <= 0) {
+        const col = active.has('petals') ? 'pink' : active.has('fireflies') ? 'gold' : 'white';
+        bits.push({kind: 'bokeh', color: col, x: rand(0, w), y: rand(h * 0.12, h * 0.92), vx: rand(-14, 18), vy: rand(-16, -5), s: rand(22, 50), peak: rand(0.11, 0.24), life: 1, span: rand(3.2, 5.2), t: rand(0, TAU)});
+        bokehClock = rand(0.65, 1.25);
+      }
+    }
+    // A storm's lightning: jagged branched bolt + double sky flash.
     if (active.has('storm')) {
       stormNext -= dt;
-      if (stormNext <= 0) { storm = 1; stormNext = rand(5, 11); }
+      if (stormNext <= 0) { storm = 1; bolt = makeBolt(w, h); stormNext = rand(5, 11); }
     }
     if (storm > 0) {
       const flicker = storm > 0.7 ? 1 : storm > 0.55 ? 0.15 : storm > 0.4 ? 0.8 : storm * 0.6;
-      g.fillStyle = `rgba(235,240,255,${0.55 * flicker})`; g.fillRect(0, 0, w, h);
+      g.fillStyle = `rgba(235,240,255,${0.48 * flicker})`; g.fillRect(0, 0, w, h);
+      if (bolt) drawBolt(g, bolt, flicker);
       storm -= dt * 1.6;
+      if (storm <= 0) bolt = null;
     }
     // The light around the speaker: it grows in and fades out, added to what is under it.
     g.globalCompositeOperation = 'lighter';
@@ -264,7 +421,7 @@ export function createFx({doc, host, after = null, lite = false}) {
     }
     g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
     bits = bits.filter(b => b.life > 0);
-    if (active.size || sky.length || bits.length || storm > 0) raf = win.requestAnimationFrame(frame);
+    if (active.size || sky.length || bits.length || ripples.length || storm > 0) raf = win.requestAnimationFrame(frame);
     else { raf = 0; g.clearRect(0, 0, w, h); }
   }
 
@@ -290,7 +447,7 @@ export function createFx({doc, host, after = null, lite = false}) {
     },
     get current() { return [...active].join('+'); },
     /** A storm's lightning right now (the story names it). */
-    lightning() { if (!ctx()) return; if (!raf) size(); storm = 1; run(); },
+    lightning() { if (!ctx()) return; if (!raf) size(); storm = 1; bolt = makeBolt(w, h); run(); },
     /**
      * Light around a point (x, y in the stage's pixels): 'glints' (warm motes rising, a few glints among them), 'bokeh'
      * (soft out-of-focus lights drifting over the upper stage) or 'hearts' (small soft hearts floating up).
@@ -311,7 +468,7 @@ export function createFx({doc, host, after = null, lite = false}) {
     },
     resize() { if (raf) size(); },
     /** Everything at once (closing, effects turned off). */
-    clear() { active = new Set(); sky = []; bits = []; storm = 0; if (raf) { win.cancelAnimationFrame(raf); raf = 0; } g?.clearRect(0, 0, w, h); },
-    dispose() { this.clear(); canvas.remove(); },
+    clear() { active = new Set(); sky = []; bits = []; ripples = []; storm = 0; bolt = null; if (raf) { win.cancelAnimationFrame(raf); raf = 0; } g?.clearRect(0, 0, w, h); },
+    dispose() { doc.removeEventListener?.('visibilitychange', onVis); this.clear(); canvas.remove(); },
   };
 }

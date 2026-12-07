@@ -3,11 +3,42 @@
 // (3) Role avatars, Visual Novel sprites & Wardrobe active wears, and (4) Independent Journal manual/extracted store.
 // Pure module: zero DOM, zero network.
 
-const normName = s => String(s || '').trim().toLowerCase().replace(/[\s「」『』“”"'·・,，。.、()（）【】[\]]+/g, '');
+const normName = s => String(s || '').trim().toLowerCase().replace(/[\s「」『』“”"'·・•‧,，。.、()（）【】[\]]+/g, '');
 const clip = (s, max = 260) => {
   const t = String(s ?? '').replace(/\s+/g, ' ').trim();
   return t.length > max ? t.slice(0, max) + '…' : t;
 };
+
+/** Splits a character name into normalized tokens (e.g. "夏尔·凡多姆海恩" -> ["夏尔", "凡多姆海恩"]). */
+function nameTokens(raw) {
+  const cleaned = String(raw || '').trim()
+    .replace(/[（(][^）)]*[）)]/g, ' ')
+    .replace(/[「」『』“”"'【】[\]]+/g, ' ');
+  return cleaned.split(/[\s·・•‧\-—_,，/]+/).map(t => normName(t)).filter(Boolean);
+}
+
+/** True when a short given/surname unambiguously refers to a multi-part full name (or exact normalized match). */
+function isAliasMatch(aRaw, bRaw) {
+  const a = normName(aRaw), b = normName(bRaw);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const ta = nameTokens(aRaw), tb = nameTokens(bRaw);
+  if (!ta.length || !tb.length) return false;
+  if (ta.length === 1 && tb.length >= 2 && ta[0].length >= 2 && (tb[0] === ta[0] || tb[tb.length - 1] === ta[0])) return true;
+  if (tb.length === 1 && ta.length >= 2 && tb[0].length >= 2 && (ta[0] === tb[0] || ta[ta.length - 1] === tb[0])) return true;
+  return false;
+}
+
+/** Prefers the fuller display name when merging a short alias with a full name (e.g. "夏尔" + "夏尔·凡多姆海恩"). */
+function pickDisplayName(currentName, incomingName) {
+  const a = clip(currentName, 40), b = clip(incomingName, 40);
+  if (!a) return b;
+  if (!b) return a;
+  const ta = nameTokens(a), tb = nameTokens(b);
+  if (tb.length > ta.length) return b;
+  if (ta.length > tb.length) return a;
+  return b.length > a.length ? b : a;
+}
 
 export const JOURNAL_ACTION_MAX = 3;
 
@@ -85,7 +116,8 @@ export function normalizeManualStore(raw) {
 function resolveVnSprite(name, vnCast = [], vnWear = {}) {
   const key = normName(name);
   if (!key || !Array.isArray(vnCast)) return '';
-  const entry = vnCast.find(c => normName(c?.name) === key || normName(c?.key) === key);
+  const entry = vnCast.find(c => normName(c?.name) === key || normName(c?.key) === key)
+    || vnCast.find(c => isAliasMatch(name, c?.name) || isAliasMatch(name, c?.key));
   if (!entry) return '';
   const wornId = vnWear?.[entry.name] || vnWear?.[entry.key] || '';
   if (wornId && Array.isArray(entry.outfits)) {
@@ -128,6 +160,7 @@ export function buildJournalView({
   vnWear = {},
   spriteOf = name => resolveVnSprite(name, vnCast, vnWear),
   wears = [],
+  chatNames = [],
   userName = '我',
   cardName = '',
   pendingActions = [],
@@ -164,36 +197,90 @@ export function buildJournalView({
     tags: m?.hero?.tags || [],
   };
 
-  // Characters / Bonds
+  // Characters / Bonds (with smart short/full name alias merging — e.g. 夏尔 + 夏尔·凡多姆海恩)
   const charMap = new Map();
+  const findRole = candidate => roleList.find(r => normName(r?.name) === normName(candidate))
+    || roleList.find(r => isAliasMatch(candidate, r?.name))
+    || null;
+  const findWear = candidate => wearList.find(w => {
+    const owner = String(w?.owner || '').replace(/^role:/, '');
+    return owner && (normName(owner) === normName(candidate) || isAliasMatch(candidate, owner));
+  })?.text || '';
+  const lookupSprite = candidates => {
+    const tried = new Set();
+    for (const raw of candidates) {
+      const s = clip(raw, 40);
+      if (!s || tried.has(s)) continue;
+      tried.add(s);
+      const hit = spriteOf(s);
+      if (hit) return hit;
+      const first = nameTokens(s)[0];
+      if (first && first.length >= 2 && !tried.has(first)) {
+        tried.add(first);
+        const byFirst = spriteOf(first);
+        if (byFirst) return byFirst;
+      }
+    }
+    return '';
+  };
+  const findExistingChar = clean => {
+    const key = normName(clean);
+    if (charMap.has(key)) return charMap.get(key);
+    for (const c of charMap.values()) {
+      if (c.aliases.has(key)) return c;
+    }
+    const aliasHits = [];
+    for (const c of charMap.values()) {
+      if (isAliasMatch(clean, c.name) || [...c.aliasNames].some(al => isAliasMatch(clean, al))) {
+        aliasHits.push(c);
+      }
+    }
+    return aliasHits.length === 1 ? aliasHits[0] : null;
+  };
   const ensureChar = name => {
     const clean = clip(name, 40);
     const key = normName(clean);
     if (!key || isUserName(clean, userName)) return null;
-    if (!charMap.has(key)) {
-      const route = roleList.find(r => normName(r?.name) === key) || null;
-      const wear = wearList.find(w => w?.owner === `role:${clean}` || normName(String(w?.owner || '').replace(/^role:/, '')) === key)?.text || '';
-      charMap.set(key, {
-        id: key,
-        name: route?.name || clean,
-        engine: route?.voice ? route.engine : 'none',
-        sprite: spriteOf(route?.name || clean),
-        meters: [],
-        stats: [],
-        tags: [],
-        wear,
-        location: '',
-        mood: '',
-        relation: '',
-        situation: '',
-        facts: {},
-        relations: [],
-        evidenceFloors: [],
-        sources: new Set(),
-        present: false,
-      });
+    const existing = findExistingChar(clean);
+    if (existing) {
+      existing.aliases.add(key);
+      existing.aliasNames.add(clean);
+      existing.name = pickDisplayName(existing.name, clean);
+      if (existing.engine === 'none') {
+        const route = findRole(clean);
+        if (route?.voice) existing.engine = route.engine;
+      }
+      if (!existing.wear) existing.wear = findWear(clean);
+      if (!existing.sprite) existing.sprite = lookupSprite([existing.name, clean, ...existing.aliasNames]);
+      return existing;
     }
-    return charMap.get(key);
+    const route = findRole(clean);
+    const displayName = pickDisplayName(clean, route?.name || '');
+    const aliasNames = new Set([clean, displayName].filter(Boolean));
+    const aliases = new Set([...aliasNames].map(normName).filter(Boolean));
+    const entry = {
+      id: key,
+      name: displayName,
+      aliases,
+      aliasNames,
+      engine: route?.voice ? route.engine : 'none',
+      sprite: lookupSprite([displayName, clean, route?.name || '']),
+      meters: [],
+      stats: [],
+      tags: [],
+      wear: findWear(displayName) || findWear(clean),
+      location: '',
+      mood: '',
+      relation: '',
+      situation: '',
+      facts: {},
+      relations: [],
+      evidenceFloors: [],
+      sources: new Set(),
+      present: false,
+    };
+    charMap.set(key, entry);
+    return entry;
   };
 
   // Seed from MVU characters
@@ -240,13 +327,15 @@ export function buildJournalView({
     const pair = String(rc.fields?.['双方'] || rc.name || '');
     const currentRel = String(rc.fields?.['当前关系'] || rc.fields?.['基础关系'] || '');
     const attitude = String(rc.fields?.['态度'] || '');
+    const matchInPair = c => [...c.aliasNames].find(an => an && pair.includes(an)) || '';
     for (const c of charMap.values()) {
-      if (!pair.includes(c.name)) continue;
-      if (isUserName(pair.replace(c.name, '').replace(/[与和及&×\-—·\s]/g, ''), userName) || pair.includes(userName) || pair.includes('我')) {
+      const matchedName = matchInPair(c);
+      if (!matchedName) continue;
+      if (isUserName(pair.replace(matchedName, '').replace(/[与和及&×\-—·\s]/g, ''), userName) || pair.includes(userName) || pair.includes('我')) {
         if (currentRel && !c.relation) c.relation = clip(currentRel, 36);
         if (attitude && !c.facts['态度']) c.facts['态度'] = attitude;
       } else {
-        const other = [...charMap.values()].find(o => o !== c && pair.includes(o.name));
+        const other = [...charMap.values()].find(o => o !== c && matchInPair(o));
         if (other) c.relations.push({ target: other.name, rel: clip(currentRel || '关联', 24) });
       }
     }
@@ -264,19 +353,20 @@ export function buildJournalView({
     if (note.memo) c.facts['手账备注'] = note.memo;
   }
 
-  // Ensure Tavern card main character & phone roles with sprites/wears still appear when no MVU/story yet
-  if (cardName && !isUserName(cardName, userName)) {
-    const c = ensureChar(cardName);
-    if (c && !c.sources.size) c.sources.add('card');
+  // Seed from current chat speakers / mentioned roles (strictly scoped to THIS chat, never global VN cast)
+  const mentionedList = Array.isArray(chatNames) ? chatNames : [];
+  for (const raw of mentionedList) {
+    const c = ensureChar(raw);
+    if (c && !c.sources.size) c.sources.add('role');
   }
-  for (const r of roleList) {
-    if (!r?.name || isUserName(r.name, userName)) continue;
-    const key = normName(r.name);
-    if (charMap.has(key)) continue;
-    const hasAsset = !!spriteOf(r.name) || wearList.some(w => w?.owner === `role:${r.name}`);
-    if (hasAsset || charMap.size < 6) {
-      const c = ensureChar(r.name);
-      if (c && !c.sources.size) c.sources.add('role');
+  // Fallback: only seed the active card's main character when the chat has no characters yet
+  if (cardName && !isUserName(cardName, userName)) {
+    const existing = findExistingChar(cardName);
+    if (existing) {
+      ensureChar(cardName);
+    } else if (!charMap.size) {
+      const c = ensureChar(cardName);
+      if (c && !c.sources.size) c.sources.add('card');
     }
   }
 
@@ -286,7 +376,9 @@ export function buildJournalView({
     const clean = clip(name, 60);
     const key = normName(clean);
     if (!key) return;
-    const ownerNorm = isUserName(owner, userName) ? 'me' : clip(owner, 40);
+    const rawOwner = isUserName(owner, userName) ? 'me' : clip(owner, 40);
+    const ownerChar = rawOwner && rawOwner !== 'me' ? findExistingChar(rawOwner) : null;
+    const ownerNorm = ownerChar ? ownerChar.name : rawOwner;
     const existing = itemMap.get(key);
     if (existing) {
       if (count > existing.count) existing.count = count;
@@ -440,24 +532,42 @@ export function buildJournalView({
     evidenceFloors: [...new Set(x.evidenceFloors)].sort((a, b) => b - a),
   })).sort((a, b) => Number(b.isCurrent) - Number(a.isCurrent));
 
+  const dedupeByKey = list => {
+    const out = [], seen = new Set();
+    for (const entry of (list || [])) {
+      const k = normName(entry?.key || entry?.label || '');
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      out.push(entry);
+    }
+    return out;
+  };
   const characters = [...charMap.values()].map(c => {
+    const { aliases: _aliases, aliasNames: _aliasNames, ...plain } = c;
     const uniqueRels = [];
     const seenRel = new Set();
     for (const r of c.relations) {
-      const k = `${normName(r.target)}:${r.rel}`;
+      const resolvedChar = findExistingChar(r.target);
+      const targetName = resolvedChar ? resolvedChar.name : r.target;
+      const tk = resolvedChar ? resolvedChar.id : normName(r.target);
+      if (resolvedChar === c) continue;
+      const k = `${tk}:${r.rel}`;
       if (seenRel.has(k)) continue;
       seenRel.add(k);
-      const tk = normName(r.target);
-      const targetKind = charMap.has(tk) ? 'char' : itemMap.has(tk) ? 'item' : placeMap.has(tk) ? 'place' : '';
-      uniqueRels.push({ target: r.target, rel: r.rel, targetKind, targetId: targetKind ? tk : '' });
+      const targetKind = resolvedChar ? 'char' : itemMap.has(tk) ? 'item' : placeMap.has(tk) ? 'place' : '';
+      uniqueRels.push({ target: targetName, rel: r.rel, targetKind, targetId: targetKind ? tk : '' });
     }
+    const meters = dedupeByKey(c.meters);
+    const stats = dedupeByKey(c.stats);
     return {
-      ...c,
+      ...plain,
+      meters,
+      stats,
       tags: [...new Set(c.tags)].slice(0, 6),
       relations: uniqueRels.slice(0, 10),
       sources: [...c.sources],
       evidenceFloors: [...new Set(c.evidenceFloors)].sort((a, b) => b - a),
-      primaryMeter: c.meters[0] || null,
+      primaryMeter: meters[0] || null,
     };
   }).sort((a, b) => {
     const score = x => (x.present ? 40 : 0) + (x.meters.length ? 30 : 0) + (x.sources.includes('mvu') || x.sources.includes('story') ? 15 : 0) + (x.sprite ? 5 : 0);

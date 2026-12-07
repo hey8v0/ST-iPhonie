@@ -20,6 +20,7 @@ import {readingArt} from './reading-art.js';
 import {moving} from './carry.js';
 import {paperTurn} from './reading-paper.js';
 import {objectURLs} from './object-urls.js';
+import {openBookTheater} from './book-theater.js';
 
 const ALL = '', RECENT = '\u0001recent', LOOSE = '\u0001loose';
 const IDLE = 120000;   // not reading any more after two minutes without a touch (0.9.52)
@@ -29,7 +30,7 @@ export function bookshelfApp(ctx) {
   let books = [], book = null, reader = null, chapter = null, page = 0, pages = 1, epoch = 0, album = null, noteBusy = false, resize = null;
   let shelfLayout = null, coverObserver = null, pulledId;
   let shelfAnchor = null, readerFlight = null;
-  let stage = null, filter = ALL, importing = null, lastPosition = null;
+  let stage = null, filter = ALL, importing = null, lastPosition = null, theater = null;
   let preferenceWrites = Promise.resolve();
   let picking = null, mark = new Set();              // 多选
   let session = null, activeAt = 0;                  // reading time (0.9.52)
@@ -87,6 +88,7 @@ export function bookshelfApp(ctx) {
     const stats = book ? flushRead() : null;
     if (stats && book) api.updateReadingBook(book.id, {stats}).catch(() => {});
     lastPosition = null; epoch++; resize?.disconnect(); resize = null;
+    const th = theater; theater = null; th?.close({silent: true});
     const a = album; album = null; a?.close();
     stage?.remove(); stage = null;
     reader = null; chapter = null; content = null; blocks = []; clearURLs();
@@ -824,7 +826,49 @@ export function bookshelfApp(ctx) {
     layer.inert = true;
     flight.finished.then(() => { if (readerFlight === flight) close(); }, () => {});
   }
-  const STAGE_ACTIONS = {full:toggleFull,shelf: returnToShelf, settings: () => settings(), toc: () => contents(), bookmark: () => bookmark().catch(fail), chat: () => chatPanel()};
+  function chapterParasFromHtml(html) {
+    const parsed = new win.DOMParser().parseFromString(String(html || ''), 'text/html');
+    const nodes = [...parsed.body.children];
+    const list = (nodes.length ? nodes : [parsed.body]).map(el => String(el.textContent || '').trim()).filter(Boolean);
+    return list.length ? list : String(parsed.body.textContent || '').split(/\n+/).map(s => s.trim()).filter(Boolean);
+  }
+  async function launchTheater() {
+    if (!book || !reader || book.type === 'comic' || theater) return;
+    const hostEl = v.root.closest('.screen') || stage || v.root;
+    const startIdx = book.position.chapter || 0;
+    const curParas = blocks.length
+      ? blocks.map(el => String(el.textContent || '').trim()).filter(Boolean)
+      : chapterParasFromHtml(chapter?.html || '');
+    const startPara = Math.max(0, Math.min(Math.max(0, curParas.length - 1), visiblePara()));
+    const targetBookId = book.id;
+    theater = openBookTheater({
+      win, doc, host: hostEl, api,
+      bookTitle: book.title,
+      chapterIndex: startIdx,
+      chapterCount: book.chapters.length,
+      initialChapter: {title: book.chapters[startIdx]?.title || book.title, paras: curParas},
+      startPara,
+      isFull: () => full,
+      onToggleFull: toggleFull,
+      loadChapter: async idx => {
+        if (!reader || book?.id !== targetBookId || idx < 0 || idx >= book.chapters.length) return null;
+        const ch = await reader.chapter(idx);
+        return {title: book.chapters[idx]?.title || book.title, paras: chapterParasFromHtml(ch.html)};
+      },
+      onProgress: ({chapterIndex, fraction}) => {
+        if (!book || book.id !== targetBookId) return;
+        book.position = {chapter: chapterIndex, fraction};
+        api.updateReadingBook(targetBookId, {position: book.position, lastRead: Date.now()}).catch(() => {});
+      },
+      onExit: ({chapterIndex, fraction}) => {
+        theater = null;
+        if (!v.disposed && reader && book?.id === targetBookId) {
+          showChapter(chapterIndex, fraction).catch(fail);
+        }
+      },
+    });
+  }
+  const STAGE_ACTIONS = {full:toggleFull,shelf: returnToShelf, settings: () => settings(), toc: () => contents(), bookmark: () => bookmark().catch(fail), theater: () => launchTheater().catch(fail), chat: () => chatPanel()};
   function openStage(html) {
     if (!stage) {
       stage = doc.createElement('section');
@@ -868,10 +912,10 @@ export function bookshelfApp(ctx) {
     quality.cancel(); clearProcessed(); resetPage(); detachSelection(); win.clearTimeout(noteTimer);
     const token = ++epoch, a = album; album = null; a?.close(); resize?.disconnect(); clearURLs();
     content = null; blocks = [];
-    book.position = {chapter: index, fraction}; const nextChapter = await reader.chapter(index); if (token !== epoch) return; chapter = nextChapter;
+    book.position = {chapter: index, fraction}; const nextChapter = await reader.chapter(index); if (token !== epoch || !book) return; chapter = nextChapter;
     if (book.type === 'comic' && book.settings.mode === 'pages') { stage?.remove(); stage = null; content = null; blocks = []; await comic(index); return; }
     const s = book.settings, hidden = stage?.querySelector('.reading-reader')?.classList.contains('reading-hidden') ?? true;
-    openStage(`<section class="reading-reader${hidden ? ' reading-hidden' : ''}" data-paper="${esc(s.theme)}" data-mode="${esc(s.mode)}" data-effect="${esc(effectOf(s.effect))}" style="--read-size:${s.size}px;--read-line:${s.line};--read-margin:${s.margin}px;--read-font:${s.font}"><header class="reading-bar"><button data-action="shelf" aria-label="返回书架">${icon('back')}</button><span>${esc(book.title)}</span><button data-action="full" aria-label="切换全屏">${icon('expand')}</button><button data-action="settings" aria-label="阅读设置">${icon('sliders')}</button></header><div class="reading-page" tabindex="0"><article class="reading-content">${chapter.html}</article></div><div class="reading-folio" aria-hidden="true"><span data-folio-title>${esc(book.chapters[index]?.title || '')}</span><span data-folio-page></span></div><footer class="reading-bottom"><small data-reading-count></small><input aria-label="阅读进度" data-reading-progress type="range" min="0" max="100" step="0.01"><nav><button data-action="toc">${icon('book')}目录</button><button data-action="bookmark">${icon('star')}书签</button><button data-action="chat">${icon('chat')}一起看</button></nav></footer></section>`);
+    openStage(`<section class="reading-reader${hidden ? ' reading-hidden' : ''}" data-paper="${esc(s.theme)}" data-mode="${esc(s.mode)}" data-effect="${esc(effectOf(s.effect))}" style="--read-size:${s.size}px;--read-line:${s.line};--read-margin:${s.margin}px;--read-font:${s.font}"><header class="reading-bar"><button data-action="shelf" aria-label="返回书架">${icon('back')}</button><span>${esc(book.title)}</span><button data-action="full" aria-label="切换全屏">${icon('expand')}</button><button data-action="settings" aria-label="阅读设置">${icon('sliders')}</button></header><div class="reading-page" tabindex="0"><article class="reading-content">${chapter.html}</article></div><div class="reading-folio" aria-hidden="true"><span data-folio-title>${esc(book.chapters[index]?.title || '')}</span><span data-folio-page></span></div><footer class="reading-bottom"><small data-reading-count></small><input aria-label="阅读进度" data-reading-progress type="range" min="0" max="100" step="0.01"><nav><button data-action="toc">${icon('book')}目录</button><button data-action="bookmark">${icon('star')}书签</button>${book.type === 'comic' ? '' : `<button data-action="theater">${icon('spark')}剧场</button>`}<button data-action="chat">${icon('chat')}一起看</button></nav></footer></section>`);
     const pane = $('.reading-page'); content = $('.reading-content');
     // Each block gets its number: 书摘 and notes remember where they sit by it (0.9.52).
     blocks = [...content.children];
@@ -1097,7 +1141,7 @@ export function bookshelfApp(ctx) {
   v.on('click', '[data-more]', el => more(el.dataset.more).catch(fail));
   v.on('click', '[data-shelf]', el => { filter = el.dataset.shelf; shelf().catch(fail); });
   v.on('click', '[data-action]', el => ({import: importFiles, 'manage-categories':manageCategories, 'pick-start': () => { picking = 'pick'; mark.clear(); shelf().catch(fail); }, 'pick-done': () => { picking = null; mark.clear(); shelf().catch(fail); }, 'pick-shelf': shelfPicked, 'pick-delete': deletePicked, shelf: () => shelf().catch(fail)})[el.dataset.action]?.());
-  v.back = () => { if (!book && filter!==ALL && !picking) { filter=ALL; shelf().catch(fail); return true; } if (!book) return false; returnToShelf(); return true; }; v.refresh = () => { if (!book) shelf().catch(fail); }; v.edit = id => open(id).catch(fail);
+  v.back = () => { if (theater && !theater.closed) { theater.close(); return true; } if (!book && filter!==ALL && !picking) { filter=ALL; shelf().catch(fail); return true; } if (!book) return false; returnToShelf(); return true; }; v.refresh = () => { if (!book) shelf().catch(fail); }; v.edit = id => open(id).catch(fail);
   const dispose = v.dispose; v.dispose = () => { doc.removeEventListener('fullscreenchange',fullscreenChanged); leave(); art.dispose(); dispose(); };
   // A temporary system overlay hides the document without navigating away.
   v.suspend = () => {

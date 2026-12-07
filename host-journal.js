@@ -112,12 +112,36 @@ export function createJournalHost({
 
     if (disposed || chatKey() !== key) throw Error('当前聊天已切换，请重试');
     const vn = vnHost?.();
+    const recentSlice = chat.slice(-40);
+    const recentCorpus = recentSlice.map(m => String(m?.mes || '')).join('\n');
+    const chatNames = [];
+    const seenChatNames = new Set();
+    const pushChatName = raw => {
+      const n = String(raw || '').trim();
+      if (!n || seenChatNames.has(n)) return;
+      seenChatNames.add(n);
+      chatNames.push(n);
+    };
+    for (const msg of recentSlice) {
+      if (!msg || msg.is_system || msg.is_user) continue;
+      if (msg.name) pushChatName(msg.name);
+    }
+    for (const r of roles) {
+      const rn = String(r?.name || '').trim();
+      if (!rn) continue;
+      const firstToken = rn.split(/[\s·・•‧\-—_,，/]+/)[0];
+      if (recentCorpus.includes(rn) || (firstToken && firstToken.length >= 2 && recentCorpus.includes(firstToken))) {
+        pushChatName(rn);
+      }
+    }
+
     const view = buildJournalView({
       mvu,
       facts: storyFacts,
       manual: readManualStore(),
       roles,
       wears,
+      chatNames,
       userName: userName(),
       cardName: cardName(),
       pendingActions: actionsFor(key),

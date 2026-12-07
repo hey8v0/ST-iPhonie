@@ -31,6 +31,7 @@ const MAGNITUDES = [[.2, 0], [.4, 0], [.5, 0], [.6, 0], [.7, .1]];
 /** Recent pictures in the workspace, in addition to pictures pinned for comparison. */
 const MAX_RESULTS = 30;
 const MAX_PINS = 4;
+const BLANK_ON_OPEN_KEY = 'st-iphonie-draw-blank-open';
 const TIERS = {0: '未订阅', 1: 'Tablet', 2: 'Scroll', 3: 'Opus'};
 const POSITION = i => i < 0 ? '自动' : 'ABCDE'[i % 5] + (Math.floor(i / 5) + 1);
 /** A character's place as a cell of the 5×5 grid, whichever way it was set. */
@@ -48,6 +49,8 @@ export function drawApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'draw'), urls = new Map();
   let tab = 'prompt', idea = '', prompt = '', negative = '', characters = [], seed = -1, results = [], current = -1, newest = false, busy = false, subscription = null, epoch = 0;
   const workspace = drawWorkspace(ctx.win, api.getState().scope), pinned = new Set();
+  const blankOnOpen = () => { try { return ctx.win.localStorage?.getItem?.(BLANK_ON_OPEN_KEY) === '1'; } catch { return false; } };
+  const setBlankOnOpen = on => { try { if (on) ctx.win.localStorage?.setItem?.(BLANK_ON_OPEN_KEY, '1'); else ctx.win.localStorage?.removeItem?.(BLANK_ON_OPEN_KEY); } catch { /* ignore */ } };
   let workspaceReady = false, workspaceTouched = false, workspaceTimer = 0, workspaceDirty = false;
   /** 随机提示词: while it is there it is drawn instead of what is written; what is written stays. */
   let randomText = '', randomChars = null;
@@ -122,7 +125,8 @@ export function drawApp(ctx) {
   }
   const workspaceLoaded = workspace.read().then(async saved => {
     if (!saved || workspaceTouched || v.disposed) return;
-    const found = (await Promise.all(saved.results.map(async r => await api.getPhoto(r.photoId).catch(() => null) ? r : null))).filter(Boolean);
+    const keepPics = !blankOnOpen();
+    const found = keepPics ? (await Promise.all(saved.results.map(async r => await api.getPhoto(r.photoId).catch(() => null) ? r : null))).filter(Boolean) : [];
     if (workspaceTouched || v.disposed) return;
     ({tab, idea, prompt, negative, characters, seed, count, randomText, randomChars} = saved);
     results = found;
@@ -156,6 +160,61 @@ export function drawApp(ctx) {
       current = results.findIndex(r => r.photoId === id);
       d.close();
       render();
+    });
+  }
+
+  function openClearCanvasDialog() {
+    const keepPinnedCount = pinned.size > 0 && pinned.size < results.length ? pinned.size : 0;
+    const d = ctx.dialog('工作台画布', `<div class="draw-clear-sheet">
+      ${results.length ? `<div class="draw-clear-actions">
+        <button type="button" class="secondary" data-clear-op="all">${icon('trash')}清空工作台预览（共 ${results.length} 张）</button>
+        ${results.length > 1 ? `<button type="button" class="secondary" data-clear-op="current">${icon('close')}仅移出当前这张</button>` : ''}
+        ${keepPinnedCount ? `<button type="button" class="secondary" data-clear-op="unpinned">${icon('tack')}保留已固定的 ${keepPinnedCount} 张，清空其余</button>` : ''}
+      </div>` : ''}
+      <div class="group draw-clear-pref"><label class="setting-row"><span>重开绘图时保持空白画布</span><input class="switch" type="checkbox" data-blank-open${blankOnOpen() ? ' checked' : ''}></label></div>
+      <p class="hint" style="padding:0">仅清空当前工作台预览，不影响相册原图，也不清空提示词和参数。</p>
+    </div>`);
+    d.body.addEventListener('change', event => {
+      const box = event.target.closest?.('[data-blank-open]');
+      if (!box) return;
+      setBlankOnOpen(box.checked);
+      ctx.notify(box.checked ? '已开启：下次打开绘图将保持空白画布' : '已关闭：下次打开绘图会恢复上次生图');
+      render();
+    });
+    d.body.addEventListener('click', event => {
+      const op = event.target.closest?.('[data-clear-op]')?.dataset.clearOp;
+      if (!op) return;
+      if (op === 'all') {
+        results = [];
+        current = -1;
+        pinned.clear();
+        discardPreview();
+        rememberWorkspace();
+        saveWorkspace();
+        d.close();
+        render();
+        ctx.notify('已清空工作台预览，相册原图不受影响');
+      } else if (op === 'current') {
+        const gone = results[current]?.photoId;
+        if (gone) pinned.delete(gone);
+        results.splice(current, 1);
+        current = results.length ? Math.min(current, results.length - 1) : -1;
+        rememberWorkspace();
+        saveWorkspace();
+        d.close();
+        render();
+        ctx.notify('已从工作台移出当前图片');
+      } else if (op === 'unpinned') {
+        const activeId = results[current]?.photoId;
+        results = results.filter(r => pinned.has(r.photoId));
+        const nextIdx = results.findIndex(r => r.photoId === activeId);
+        current = results.length ? (nextIdx >= 0 ? nextIdx : 0) : -1;
+        rememberWorkspace();
+        saveWorkspace();
+        d.close();
+        render();
+        ctx.notify(`已保留固定的 ${results.length} 张`);
+      }
     });
   }
 
@@ -262,7 +321,7 @@ export function drawApp(ctx) {
       + (keyed ? '' : `<div class="banner">${icon('key')}<span>${esc(api.drawMissing())}。</span>${btn('go-key', '去填写', 'chip-button')}</div>`)
       + queueCard()
       + `<div class="draw-meta draw-meta-single">${btn('pick-style', (style().cover ? `<img class="chip-cover" src="${esc(style().cover.thumb)}" alt="" draggable="false">` : icon('layers')) + `<span class="style-chip-name">${esc(style().name)}</span>` + icon('down'), 'chip-button')}${e === 'nai' ? btn('artist-lab', icon('vial') + '炼丹', 'chip-button artist-lab-btn', 'title="画师炼丹"') : ''}${e === 'nai' ? `<label class="chip-button file-button read-png" title="从 NovelAI 画的 PNG 读回提示词、角色和参数">${icon('import')}读图<input type="file" data-read-png accept="image/png,image/jpeg,image/webp" aria-label="从 NovelAI 的图读参数" hidden></label>` : ''}</div>
-        <div class="canvas-card"><div class="canvas-main${main ? '' : ' empty'}" style="aspect-ratio:${canvasWidth}/${canvasHeight}">${main ? `<button type="button" class="canvas-zoom" data-action="zoom" aria-label="放大查看"></button><button type="button" class="canvas-heart" data-action="heart" aria-pressed="${hearts.has(shown?.photoId)}" aria-label="${hearts.has(shown?.photoId) ? '取消收藏' : '收藏'}">${icon('heart', hearts.has(shown?.photoId))}</button>` : `<span>${comfy && !(comfy.controls.includes('width') && comfy.controls.includes('height')) ? '尺寸由工作流决定' : `${p.width} × ${p.height}`}<br>还没有图</span>`}${busy ? `<span class="canvas-busy">${esc(engineName(e))} 正在画……</span>` : ''}</div>
+        <div class="canvas-card"><div class="canvas-main${main ? '' : ' empty'}" style="aspect-ratio:${canvasWidth}/${canvasHeight}">${main ? `<button type="button" class="canvas-zoom" data-action="zoom" aria-label="放大查看"></button><button type="button" class="canvas-clear" data-action="canvas-clear" aria-label="清空画布" title="清空画布">${icon('close')}</button><button type="button" class="canvas-heart" data-action="heart" aria-pressed="${hearts.has(shown?.photoId)}" aria-label="${hearts.has(shown?.photoId) ? '取消收藏' : '收藏'}">${icon('heart', hearts.has(shown?.photoId))}</button>` : `<div class="canvas-empty-copy"><span>${comfy && !(comfy.controls.includes('width') && comfy.controls.includes('height')) ? '尺寸由工作流决定' : `${p.width} × ${p.height}`}<br>还没有图</span>${blankOnOpen() ? `<button type="button" class="canvas-blank-pill" data-action="canvas-clear">重开时保持空白 · 设置</button>` : ''}</div>`}${busy ? `<span class="canvas-busy">${esc(engineName(e))} 正在画……</span>` : ''}</div>
           ${results.length ? `<div class="canvas-side" data-keep-scroll="results">${thumbs.map((url, i) => `<button class="thumb" data-action="thumb" data-index="${i}" aria-pressed="${i === current}" aria-label="第 ${i + 1} 张${pinned.has(results[i].photoId) ? '，已固定' : ''}"${pinned.has(results[i].photoId) ? ' data-pinned' : ''}${hearts.has(results[i].photoId) ? ' data-fav' : ''}>${url ? `<img src="${esc(url)}" alt="">` : ''}</button>`).join('')}</div>` : ''}</div>
         ${shown ? `<div class="draw-result-bar"><p class="hint canvas-meta">${[shown.tool ? (shown.prompt || '') : shown.params.model, `${shown.params.width}×${shown.params.height}`, shown.params.steps ? shown.params.steps + ' 步' : '', shown.seed >= 0 ? '种子 ' + shown.seed : ''].filter(Boolean).map(esc).join(' · ')}</p>${main ? `<div class="draw-result-actions">${btn('pin-result', icon('tack') + (pinned.has(shown.photoId) ? '已固定' : '固定这张'), 'chip-button', `aria-pressed="${pinned.has(shown.photoId)}"`)}${pinned.size >= 2 ? btn('compare-results', icon('layers') + `对比 ${pinned.size} 张`, 'chip-button') : ''}</div>` : ''}</div>` : ''}
         ${shown && e === 'nai' ? toolsHTML(keyed) : ''}
@@ -429,7 +488,20 @@ export function drawApp(ctx) {
     tab = 'prompt';
     render();
   };
-  v.refresh = () => { render(); refreshSubscription(); };
+  let leftDraw = false;
+  v.refresh = () => {
+    if (leftDraw && !busy && blankOnOpen() && results.length) {
+      results = [];
+      current = -1;
+      pinned.clear();
+      discardPreview();
+      rememberWorkspace();
+      saveWorkspace();
+    }
+    leftDraw = false;
+    render();
+    refreshSubscription();
+  };
   v.onDraw = event => {
     // A step of a picture: only its words change, nothing is redrawn under a finger.
     if (event.steps !== undefined || event.preview) {
@@ -531,7 +603,7 @@ export function drawApp(ctx) {
   const dispose = v.dispose;
   let viewer = null;
   v.back = () => { if (viewer?.open) { viewer.close(); return true; } return false; };
-  v.leave = saveWorkspace;
+  v.leave = () => { leftDraw = true; saveWorkspace(); };
   ctx.win.addEventListener('pagehide', saveWorkspace);
   v.dispose = () => { saveWorkspace(); ctx.win.removeEventListener('pagehide', saveWorkspace); workspace.close(); epoch++; viewer?.close(); comfyRequest++; plans.dispose(); loras.dispose(); nodes.dispose(); words.dispose(); discardPreview(); for (const url of urls.values()) ctx.win.URL.revokeObjectURL(url); urls.clear(); dispose(); };
   for (const type of ['click', 'input', 'change']) v.root.addEventListener(type, rememberWorkspace, true);
@@ -659,6 +731,7 @@ export function drawApp(ctx) {
         break;
       }
       case 'compare-results': await comparePictures(); break;
+      case 'canvas-clear': openClearCanvasDialog(); break;
       case 'heart': {
         const id = results[current]?.photoId;
         if (!id) break;

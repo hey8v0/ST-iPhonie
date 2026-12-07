@@ -1,0 +1,450 @@
+/* 视觉小说 (Visual Novel) — Pocket Theater Workbench UI
+   Uses ST-iPhonie semantic tokens for sky / fresh / aero / custom skins in Day & Night. */
+
+.view[data-app=vn]{
+  overflow-anchor:none;
+}
+
+.view[data-app=vn] .vn-hero{
+  position:relative;
+  margin:0 0 16px;
+  padding:16px 16px 15px;
+  border-radius:24px;
+  background:
+    radial-gradient(ellipse 75% 65% at 88% 8%,rgba(255,244,218,.34),transparent 60%),
+    radial-gradient(circle at 12% 92%,rgba(110,48,142,.38),transparent 54%),
+    linear-gradient(148deg,#f28b66 0%,#dc5a72 54%,#9e3c6b 100%);
+  color:#fff;
+  box-shadow:0 16px 30px -18px rgba(158,60,107,.75);
+  overflow:hidden;
+}
+.view[data-app=vn] .vn-hero::before{
+  content:'';
+  position:absolute;
+  inset:0;
+  pointer-events:none;
+  background:repeating-linear-gradient(90deg,rgba(255,255,255,.04) 0 1px,transparent 1px 22px);
+  mask-image:linear-gradient(180deg,rgba(0,0,0,.55),transparent 72%);
+  -webkit-mask-image:linear-gradient(180deg,rgba(0,0,0,.55),transparent 72%);
+}
+.view[data-app=vn] .vn-hero-top{
+  position:relative;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin-bottom:6px;
+}
+.view[data-app=vn] .vn-hero-title{
+  display:block;
+  margin:0;
+  font-size:21px;
+  font-weight:900;
+  letter-spacing:.22em;
+  text-shadow:0 2px 8px rgba(48,14,42,.32);
+}
+.view[data-app=vn] .vn-hero-badge{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  padding:3px 9px;
+  border-radius:999px;
+  background:rgba(255,255,255,.2);
+  border:1px solid rgba(255,255,255,.32);
+  font-size:11px;
+  font-weight:800;
+  letter-spacing:.04em;
+  color:#fff;
+  white-space:nowrap;
+  backdrop-filter:blur(6px);
+  -webkit-backdrop-filter:blur(6px);
+}
+.view[data-app=vn] .vn-hero-badge i{
+  width:6px;
+  height:6px;
+  border-radius:50%;
+  background:#fff4b8;
+  box-shadow:0 0 8px #fff4b8;
+}
+.view[data-app=vn] .vn-hero p{
+  position:relative;
+  margin:0 0 12px;
+  font-size:12.5px;
+  line-height:1.58;
+  font-weight:600;
+  color:rgba(255,255,255,.93);
+  text-shadow:0 1px 3px rgba(48,14,42,.22);
+}
+.view[data-app=vn] .vn-hero .actions{
+  position:relative;
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:8px;
+  margin:0;
+}
+.view[data-app=vn] .vn-hero .actions .primary,
+:root[data-skin] .view[data-app=vn] .vn-hero .actions .primary{
+  grid-column:1/-1;
+  min-height:44px;
+  background:#fff;
+  color:#c84359;
+  border:0;
+  box-shadow:0 8px 18px -10px rgba(80,18,36,.62);
+  text-shadow:none;
+}
+.view[data-app=vn] .vn-hero .actions .secondary,
+:root[data-skin] .view[data-app=vn] .vn-hero .actions .secondary{
+  min-height:40px;
+  background:rgba(255,255,255,.22);
+  color:#fff;
+  border:1px solid rgba(255,255,255,.46);
+  box-shadow:none;
+  text-shadow:none;
+}
+
+/* Cast dressing-room card */
+.view[data-app=vn] .vn-cast-card{
+  padding:4px 14px 2px;
+}
+.view[data-app=vn] .vn-cast-card > .hint{
+  padding:10px 0 6px;
+}
+.view[data-app=vn] .vn-cast-row{
+  min-height:58px;
+  padding:9px 0;
+  transition:opacity .15s ease;
+}
+.view[data-app=vn] .vn-cast-row:active{
+  opacity:.72;
+}
+.view[data-app=vn] .vn-sprite-thumb{
+  border:1px solid var(--line);
+}
+.view[data-app=vn] .vn-rule,
+:root[data-skin] .view[data-app=vn] .vn-rule{
+  background:transparent;
+  border:0;
+  border-top:1px solid var(--line);
+  border-radius:0;
+  box-shadow:none;
+  margin:4px 0 0;
+  padding:2px 0 6px;
+}
+.view[data-app=vn] .vn-rule summary{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  min-height:42px;
+  padding:6px 0;
+  font-size:13.5px;
+  color:var(--ink);
+  list-style:none;
+}
+.view[data-app=vn] .vn-rule summary::-webkit-details-marker{display:none}
+
+/* Slimmed 观感 section: Live Dialogue Box Preview + compact cards */
+.view[data-app=vn] .vn-look-card,
+.view[data-app=vn] .vn-pace-card{
+  display:grid;
+  gap:13px;
+  padding:14px;
+}
+.view[data-app=vn] .vn-look-card .field,
+.view[data-app=vn] .vn-pace-card .field{
+  margin:0;
+}
+
+/* Live mini Galgame dialogue preview with interactive performance mood pills */
+.view[data-app=vn] .vn-mini-stage{
+  position:relative;
+  border-radius:16px;
+  padding:10px 10px 11px;
+  overflow:hidden;
+  background:
+    radial-gradient(circle at 20% 24%,rgba(255,212,164,.34),transparent 42%),
+    radial-gradient(circle at 80% 18%,rgba(162,188,255,.32),transparent 44%),
+    linear-gradient(160deg,#232648 0%,#382e5c 52%,#5a3f65 100%);
+  box-shadow:inset 0 0 0 1px rgba(255,255,255,.14);
+  display:grid;
+  gap:14px;
+}
+.view[data-app=vn] .vn-mini-bar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px;
+  min-width:0;
+}
+.view[data-app=vn] .vn-mini-modes{
+  display:flex;
+  align-items:center;
+  gap:4px;
+  overflow-x:auto;
+  scrollbar-width:none;
+  min-width:0;
+}
+.view[data-app=vn] .vn-mini-modes::-webkit-scrollbar{display:none}
+.view[data-app=vn] .vn-mini-pill{
+  flex:none;
+  border:1px solid rgba(255,255,255,.22);
+  background:rgba(255,255,255,.1);
+  color:rgba(255,255,255,.82);
+  border-radius:999px;
+  padding:2px 8px;
+  min-height:24px;
+  font-size:10.5px;
+  font-weight:700;
+  cursor:pointer;
+  transition:background .15s ease,color .15s ease,border-color .15s ease;
+}
+.view[data-app=vn] .vn-mini-pill[aria-pressed=true]{
+  background:#fff;
+  color:#2b2348;
+  border-color:#fff;
+}
+.view[data-app=vn] .vn-mini-tag{
+  flex:none;
+  font-size:10px;
+  font-weight:800;
+  letter-spacing:.05em;
+  color:rgba(255,255,255,.78);
+  white-space:nowrap;
+}
+.view[data-app=vn] .vn-mini-box{
+  position:relative;
+  border-radius:12px;
+  padding:14px 12px 11px;
+  background:linear-gradient(180deg,var(--pv-box),var(--pv-box2));
+  color:var(--pv-ink);
+  border:1px solid var(--pv-line);
+  font-family:var(--pv-font,inherit);
+  box-shadow:0 8px 20px -10px rgba(0,0,0,.5);
+  transition:background .2s ease,color .2s ease,border-color .2s ease,box-shadow .25s ease;
+  overflow:visible;
+}
+.view[data-app=vn] .vn-mini-box[data-pv-feel=angry]{
+  border-color:rgba(255,82,98,.72);
+  box-shadow:0 8px 22px -10px rgba(0,0,0,.55),inset 0 -14px 20px -12px rgba(255,68,88,.42),0 0 0 1px rgba(255,82,98,.25);
+}
+.view[data-app=vn] .vn-mini-box[data-pv-feel=shy]{
+  border-color:rgba(255,152,190,.66);
+  box-shadow:0 8px 22px -10px rgba(0,0,0,.5),inset 0 0 22px rgba(255,144,186,.24);
+}
+.view[data-app=vn] .vn-mini-box[data-pv-thought]{
+  border-style:dashed;
+  border-color:rgba(196,214,255,.58);
+  box-shadow:0 8px 20px -10px rgba(0,0,0,.45),inset 0 0 20px rgba(180,204,255,.18);
+}
+.view[data-app=vn] .vn-mini-box[data-pv-thought] .vn-mini-line{
+  font-style:italic;
+  opacity:.88;
+}
+.view[data-app=vn] .vn-mini-box[data-pv-narrate]{
+  padding:11px 13px 12px;
+  border-left:0;
+  border-right:0;
+  border-radius:8px;
+  border-top:1px solid color-mix(in srgb,var(--pv-plate) 55%,transparent);
+  border-bottom:1px solid color-mix(in srgb,var(--pv-plate) 40%,transparent);
+}
+.view[data-app=vn] .vn-mini-box[data-pv-narrate]::before{
+  content:'◆';
+  position:absolute;
+  top:-7px;
+  left:50%;
+  transform:translateX(-50%);
+  font-size:8px;
+  line-height:1;
+  color:var(--pv-plate);
+  text-shadow:0 0 8px var(--pv-plate);
+}
+.view[data-app=vn] .vn-mini-box[data-pv-tone=shout] .vn-mini-line{
+  font-weight:900;
+  letter-spacing:.03em;
+}
+.view[data-app=vn] .vn-mini-plate{
+  position:absolute;
+  top:-10px;
+  left:10px;
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  padding:2px 9px 2px 7px;
+  border-radius:999px;
+  background:var(--pv-plate);
+  color:var(--pv-plate-ink);
+  font-size:10.5px;
+  font-weight:800;
+  line-height:1.4;
+  box-shadow:0 4px 10px -4px rgba(0,0,0,.45);
+}
+.view[data-app=vn] .vn-mini-plate i{
+  width:5px;
+  height:5px;
+  border-radius:50%;
+  background:currentColor;
+  opacity:.85;
+}
+.view[data-app=vn] .vn-mini-box[data-pv-feel=angry] .vn-mini-plate i{background:#ffe169;box-shadow:0 0 6px #ffe169}
+.view[data-app=vn] .vn-mini-box[data-pv-thought] .vn-mini-plate{opacity:.78;filter:saturate(.75)}
+.view[data-app=vn] .vn-mini-line{
+  margin:0;
+  font-size:var(--pv-fs,12.5px);
+  line-height:1.55;
+  font-weight:600;
+  letter-spacing:.01em;
+}
+.view[data-app=vn] .vn-mini-caret{
+  display:inline-block;
+  margin-left:3px;
+  color:var(--pv-plate);
+  font-size:10px;
+}
+.view[data-app=vn] .vn-mini-prog{
+  position:absolute;
+  left:12px;
+  right:12px;
+  bottom:3px;
+  height:2px;
+  border-radius:999px;
+  background:linear-gradient(90deg,var(--pv-plate) 0 64%,rgba(255,255,255,.14) 64%);
+  opacity:.72;
+}
+
+/* Symmetrical 3x2 swatch grid instead of uneven 4+2 */
+.view[data-app=vn] .vn-boxes{
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:7px;
+}
+.view[data-app=vn] .vn-box-pick{
+  min-height:54px;
+  padding:7px 5px;
+  border-radius:13px;
+  border:1.5px solid var(--line);
+  background:var(--card2);
+  gap:5px;
+  font-size:11.5px;
+  transition:border-color .15s ease,background .15s ease,transform .12s ease;
+}
+.view[data-app=vn] .vn-box-pick:active{transform:scale(.97)}
+.view[data-app=vn] .vn-box-pick i{
+  height:16px;
+  border-radius:6px;
+}
+.view[data-app=vn] .vn-box-pick[aria-pressed=true]{
+  border-color:var(--accent);
+  background:var(--accent-soft);
+  color:var(--accent-ink);
+}
+
+/* Inline slider header with live percentage */
+.view[data-app=vn] .vn-slider-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+}
+.view[data-app=vn] .vn-slider-head output{
+  font-size:12px;
+  font-weight:800;
+  color:var(--accent-ink);
+  font-variant-numeric:tabular-nums;
+}
+
+/* Clean toggle stack inside rhythm card */
+.view[data-app=vn] .vn-toggles{
+  border-top:1px solid var(--line);
+  margin:2px -14px -14px;
+  padding:2px 0 4px;
+}
+.view[data-app=vn] .vn-toggles .setting-row{
+  padding-left:14px;
+  padding-right:14px;
+}
+
+/* Collapsible Tag Filtering Drawer (keeps main screen super clean) */
+.view[data-app=vn] .vn-tags-fold{
+  margin:12px 0 14px;
+  border-radius:18px;
+  background:var(--card);
+  border:1px solid var(--line);
+  box-shadow:var(--shadow);
+  overflow:hidden;
+}
+.view[data-app=vn] .vn-tags-fold > summary{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  min-height:48px;
+  padding:10px 14px;
+  cursor:pointer;
+  font-size:14px;
+  font-weight:800;
+  color:var(--ink);
+  list-style:none;
+}
+.view[data-app=vn] .vn-tags-fold > summary > span:first-child{
+  flex:1;
+}
+.view[data-app=vn] .vn-tags-fold > summary::-webkit-details-marker{display:none}
+.view[data-app=vn] .vn-tags-meta{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  font-size:11.5px;
+  font-weight:700;
+  color:var(--ink2);
+  white-space:nowrap;
+}
+.view[data-app=vn] .vn-tags-badge{
+  padding:2px 8px;
+  border-radius:999px;
+  background:var(--card2);
+  color:var(--ink2);
+}
+.view[data-app=vn] .vn-tags-badge.has{
+  background:var(--accent-soft);
+  color:var(--accent-ink);
+}
+.view[data-app=vn] .vn-tags-body{
+  display:grid;
+  gap:12px;
+  padding:12px 14px 14px;
+  border-top:1px solid var(--line);
+}
+.view[data-app=vn] .vn-tags-body .field{
+  margin:0;
+}
+
+/* Compact keyboard/touch shortcuts card */
+.view[data-app=vn] .vn-keys{
+  margin:0 0 22px;
+  padding:10px 12px;
+  border-radius:14px;
+  background:var(--card2);
+  font-size:11.5px;
+  line-height:1.6;
+  color:var(--ink2);
+}
+
+/* Narrow screen (320px) hardening */
+@media (max-width:345px){
+  .view[data-app=vn] .vn-hero{padding:14px 13px 13px}
+  .view[data-app=vn] .vn-hero-title{font-size:19px;letter-spacing:.16em}
+  .view[data-app=vn] .vn-hero .actions{grid-template-columns:1fr}
+  .view[data-app=vn] .vn-boxes{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .view[data-app=vn] .vn-look-card,
+  .view[data-app=vn] .vn-pace-card{padding:12px}
+  .view[data-app=vn] .vn-toggles{margin:2px -12px -12px}
+  .view[data-app=vn] .vn-toggles .setting-row{padding-left:12px;padding-right:12px}
+}
+
+@media (prefers-reduced-motion:reduce){
+  .view[data-app=vn] .vn-box-pick,
+  .view[data-app=vn] .vn-mini-box,
+  .view[data-app=vn] .vn-tags-caret,
+  .view[data-app=vn] .vn-rule summary::after{
+    transition:none;
+  }
+}
