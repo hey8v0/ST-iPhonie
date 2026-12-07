@@ -136,3 +136,13 @@ button[aria-busy=true]::after { content:""; display:inline-block; box-sizing:bor
 [data-conversations] .sw-actions { clip-path:inset(0 0 0 calc(100% - var(--sw-p,0) * 100%)) }
 .segmented.voice-modes { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); margin:0 }
 .segmented.voice-modes button { white-space:normal; min-width:0; min-height:44px; text-wrap:balance; line-height:1.25 }
+
+/* WebKit/Safari UA stylesheet sets `button { align-items: flex-start }`, shrinking column-flex button children to fit-content. */
+button.bank-card, button.widget, button.packet, button.chat-photo.described { align-items:stretch }
+.bank-card .card-top, .bank-card .card-number, .bank-card .card-bottom { width:100%; min-width:0 }
+.bank-card .card-top { gap:8px }
+.bank-card .card-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.bank-card .card-kind { flex:none; white-space:nowrap }
+button.widget > .widget-head, button.widget > .widget-line, button.widget > .who,
+button.packet > .pk-main, button.packet > .pk-foot,
+button.chat-photo.described > .ph-art, button.chat-photo.described > .ph-cap { width:100%; min-width:0 }

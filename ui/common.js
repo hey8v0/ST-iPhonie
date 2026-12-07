@@ -66,6 +66,73 @@ const titleOf = root => root.querySelector('.page-heading h1')?.textContent || '
 /** A tap on something that goes back (the phone's back, a 返回 of the app's own) makes the next page come from the left. */
 const BACKWARD = '[data-action$=back],[data-action^=back],[aria-label^="返回"],.nav-back';
 
+const scrollSignature = el => `${el.tagName}|${el.getAttribute('role') || ''}|${el.getAttribute('aria-label') || ''}|${typeof el.className === 'string' ? el.className : ''}`;
+const FAST_SCROLL_SKIP_MS = 140;
+
+/** Snapshots vertical + horizontal scroll positions (and open <details>) inside a container before an innerHTML redraw. */
+export function captureScroll(container) {
+  const inner = new Map(), hScroll = new Map();
+  for (const el of container.querySelectorAll('[data-keep-scroll]')) {
+    inner.set(el.dataset.keepScroll, {top: el.scrollTop, left: el.scrollLeft});
+  }
+  const byTag = new Map();
+  for (const el of container.querySelectorAll('*')) {
+    if (!el.scrollLeft || el.hasAttribute('data-keep-scroll') || el.matches('input,textarea')) continue;
+    const sig = scrollSignature(el);
+    let list = byTag.get(sig);
+    if (!list) {
+      list = [...container.querySelectorAll(el.tagName)].filter(x => !x.hasAttribute('data-keep-scroll') && !x.matches('input,textarea') && scrollSignature(x) === sig);
+      byTag.set(sig, list);
+    }
+    const idx = list.indexOf(el);
+    if (idx >= 0) hScroll.set(`${sig}#${idx}`, el.scrollLeft);
+  }
+  return {
+    top: container.scrollTop,
+    opened: [...container.querySelectorAll('details[open]')].map(el => el.dataset.group),
+    inner,
+    hScroll,
+  };
+}
+
+/** Restores scroll positions captured by captureScroll without triggering a spurious fast-scroll popup. */
+export function restoreScroll(container, saved, {restoreTop = true, restoreDetails = true} = {}) {
+  const skipUntil = String(Date.now() + FAST_SCROLL_SKIP_MS);
+  if (saved) {
+    if (restoreDetails) {
+      for (const el of container.querySelectorAll('details')) if (saved.opened?.includes(el.dataset.group)) el.open = true;
+    }
+    for (const el of container.querySelectorAll('[data-keep-scroll]')) {
+      const pos = saved.inner?.get(el.dataset.keepScroll);
+      if (!pos) continue;
+      if (typeof pos === 'number') {
+        if (el.scrollTop !== pos) { el.dataset.fastScrollSkipUntil = skipUntil; el.scrollTop = pos; }
+      } else {
+        if (el.scrollTop !== pos.top) { el.dataset.fastScrollSkipUntil = skipUntil; el.scrollTop = pos.top; }
+        if (el.scrollLeft !== pos.left) el.scrollLeft = pos.left;
+      }
+    }
+    if (saved.hScroll?.size) {
+      const seen = new Map();
+      for (const el of container.querySelectorAll('*')) {
+        if (el.hasAttribute('data-keep-scroll') || el.matches('input,textarea')) continue;
+        const sig = scrollSignature(el);
+        const idx = seen.get(sig) || 0;
+        seen.set(sig, idx + 1);
+        const left = saved.hScroll.get(`${sig}#${idx}`);
+        if (left !== undefined && el.scrollLeft !== left) el.scrollLeft = left;
+      }
+    }
+  }
+  if (restoreTop) {
+    const nextTop = saved?.top ?? 0;
+    if (container.scrollTop !== nextTop) {
+      container.dataset.fastScrollSkipUntil = skipUntil;
+      container.scrollTop = nextTop;
+    }
+  }
+}
+
 export function createView(ctx, name) {
   const root = ctx.doc.createElement('section');
   root.className = 'view';
@@ -121,11 +188,7 @@ export function createView(ctx, name) {
       let shared = 0;
       while (shared < Math.min(path.length, drawnPath.length) && path[shared] === drawnPath[shared]) shared++;
       const samePage = shared === drawnPath.length && shared === path.length;
-      const position = {
-        top: root.scrollTop,
-        opened: [...root.querySelectorAll('details[open]')].map(el => el.dataset.group),
-        inner: new Map([...root.querySelectorAll('[data-keep-scroll]')].map(el => [el.dataset.keepScroll, el.scrollTop])),
-      };
+      const position = captureScroll(root);
       if (!samePage) {
         if (shared === drawnPath.length) parentPositions.set(shared, position);
         drawnPath = path;
@@ -141,11 +204,7 @@ export function createView(ctx, name) {
       if (!wasEmpty) for (const empty of root.querySelectorAll('.empty')) empty.setAttribute('data-empty-enter', '');
       restore?.(root);
       if (before) settleMotion(before, title);
-      if (saved) {
-        for (const el of root.querySelectorAll('details')) if (saved.opened.includes(el.dataset.group)) el.open = true;
-        for (const el of root.querySelectorAll('[data-keep-scroll]')) if (saved.inner.has(el.dataset.keepScroll)) el.scrollTop = saved.inner.get(el.dataset.keepScroll);
-      }
-      root.scrollTop = saved?.top ?? 0;
+      restoreScroll(root, saved);
       const again = focus && root.querySelector(focus);
       if (again && again !== doc.activeElement) { again.focus({preventScroll: true}); if (/^(text|url|search|password)$/.test(again.type) || again.tagName === 'TEXTAREA') try { again.setSelectionRange(again.value.length, again.value.length); } catch { /* not a text box */ } }
     },

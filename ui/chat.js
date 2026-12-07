@@ -759,7 +759,7 @@ export function chatApp(ctx) {
     const found = target >= 0 ? [...msgs.querySelectorAll('.msg[data-mid]')].find(el => el.dataset.mid === jump) : null;
     if (found) { msgs.scrollTop += found.getBoundingClientRect().top - msgs.getBoundingClientRect().top - msgs.clientHeight / 3; found.classList.remove('msg-found'); void found.offsetWidth; found.classList.add('msg-found'); }
     else if (older) msgs.scrollTop = msgs.scrollHeight - older.fromBottom;
-    else if (atBottom || stick) msgs.scrollTop = msgs.scrollHeight;
+    else if (atBottom || stick) { msgs.dataset.fastScrollSkipUntil = String(Date.now() + 140); msgs.scrollTop = msgs.scrollHeight; }
     stick = false; older = null; jump = null;
     pace.fresh = null;
     // Opened with unread messages above what shows: the note that goes up to where they begin.
@@ -835,13 +835,16 @@ export function chatApp(ctx) {
     template.innerHTML = html;
     const fresh = template.content.querySelector('.chat-thread'), freshBox = fresh?.querySelector('[data-field=draft]');
     const oldWrap = old?.querySelector(':scope > .msgs-wrap'), freshWrap = fresh?.querySelector(':scope > .msgs-wrap');
-    const inner = new Map([...v.root.querySelectorAll('[data-keep-scroll]')].map(el => [el.dataset.keepScroll, el.scrollTop]));
+    const inner = new Map([...v.root.querySelectorAll('[data-keep-scroll]')].map(el => [el.dataset.keepScroll, {top: el.scrollTop, left: el.scrollLeft}]));
     // Another chat, another page, or another scene behind the messages: drawn whole.
     if (!old || old.dataset.thread !== fresh.dataset.thread || old.parentElement !== v.root || !oldWrap || !freshWrap || oldWrap.dataset.bg !== freshWrap.dataset.bg) {
       rowCache.clear();
       v.draw(html);
       placeRows(v.root.querySelector('.msgs'), wanted);
-      for (const el of v.root.querySelectorAll('[data-keep-scroll]')) if (inner.has(el.dataset.keepScroll)) el.scrollTop = inner.get(el.dataset.keepScroll);
+      for (const el of v.root.querySelectorAll('[data-keep-scroll]')) {
+        const pos = inner.get(el.dataset.keepScroll);
+        if (pos) { el.scrollTop = pos.top; el.scrollLeft = pos.left; }
+      }
       return;
     }
     const y = v.root.scrollTop;
@@ -863,7 +866,10 @@ export function chatApp(ctx) {
     }
     keepAround(old, fresh, pairs);
     placeRows(oldWrap.querySelector('.msgs'), wanted);
-    for (const el of old.querySelectorAll('[data-keep-scroll]')) if (inner.has(el.dataset.keepScroll)) el.scrollTop = inner.get(el.dataset.keepScroll);
+    for (const el of old.querySelectorAll('[data-keep-scroll]')) {
+      const pos = inner.get(el.dataset.keepScroll);
+      if (pos) { el.scrollTop = pos.top; el.scrollLeft = pos.left; }
+    }
     v.root.scrollTop = y;
   }
   /** `parent` takes `from`'s children, except that `keep` stays where it is, in the place of `instead`. */
@@ -900,7 +906,7 @@ export function chatApp(ctx) {
       bindPicker(wrap, ctx.win); fillPicker(wrap, ctx.win); paintStickers(wrap);
     }
     wrap.querySelector('[data-action=panel]')?.setAttribute('aria-expanded', String(!!panel));
-    if (msgs && atBottom) msgs.scrollTop = msgs.scrollHeight;
+    if (msgs && atBottom) { msgs.dataset.fastScrollSkipUntil = String(Date.now() + 140); msgs.scrollTop = msgs.scrollHeight; }
   }
   let playingRecording = null, playTurn = 0, recordingSheet = null;
   function stopRecordingPlayback() {

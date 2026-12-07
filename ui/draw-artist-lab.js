@@ -18,7 +18,7 @@ import {
   rollArtistString,
   breedArtistString,
 } from '../core/artist-lab.js';
-import {esc, btn, field, toggle, empty} from './common.js';
+import {esc, btn, field, toggle, empty, captureScroll, restoreScroll} from './common.js';
 import {icon} from './icons.js';
 import {openImageViewer} from '../image-viewer.js';
 
@@ -795,10 +795,10 @@ export function openArtistLab({
 
   function paint() {
     if (disposed || d.live === false) return;
-    const prevScroll = d.body.scrollTop;
+    const saved = captureScroll(d.body);
     const bodyHtml = tab === 'pool' ? renderPoolTab() : tab === 'roll' ? renderRollTab() : renderResultsTab();
     d.body.innerHTML = renderTabs() + bodyHtml;
-    d.body.scrollTop = prevScroll;
+    restoreScroll(d.body, saved);
     if (tab === 'results') hydrateRoundImages(activeRound());
   }
 

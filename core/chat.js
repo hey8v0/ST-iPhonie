@@ -7,7 +7,7 @@ import {promptText, promptOn, promptTemplate, fillPrompt} from './prompt-rules.j
 import {songOf, listeningNote} from './music.js';
 import {normalizeWallet, defaultWallet, PREMIUM, guessEmoji, yuan} from './wallet.js';
 import {parseDialogue, isPlaceholderRole} from './protocol.js';
-import {money, oneEmoji, CHAIN_MODES, REACTIONS} from './chats.js';
+import {money, oneEmoji, CHAIN_MODES, REACTIONS, messageWords, forwardLine} from './chats.js';
 import {callSummary} from './call.js';
 import {languageName} from './languages.js';
 import {normalizeMemory} from './memory.js';
@@ -834,7 +834,63 @@ export function buildChatRequest({prompts = {}, preset, thread, members, story =
 
 const NAME_LINE = /^\s*(?:\*\*)?[[【]?([^\]】:：\n]{1,40}?)[\]】]?(?:\*\*)?\s*[:：]\s*(.*)$/;
 const unquote = s => s.trim().replace(/^[「“"『](.*)[」”"』]$/s, '$1').trim();
-const SPECIAL = /^\s*[[【]\s*(引用|发群公告|群公告|改群名|改群昵称|群昵称|改拍一拍后缀|拍一拍后缀|建群|拉群|改状态|状态|个性签名|改签名|签名|落子|下棋|悔棋|备忘录|记备忘|备忘|提醒|分享帖子|转发帖子|分享网页|转发网页|发网页|穿上|换上|表情回应|贴表情|回应|撤回|投票|接龙|认输|表情包|表情|收下礼物|退还礼物|礼物|送礼|图片|照片|位置|定位|红包|转账|拍一拍|领取红包|领取|收下|收款|退还|退回|朋友圈|发朋友圈|动态|配图|打电话|语音通话|来电|分享歌曲|分享音乐|分享歌|歌曲|音乐|私聊|私信|悄悄话|私发|删除好友|删好友|拉黑|通过好友申请|通过好友|同意好友|接受好友|拒绝好友申请|拒绝好友|发送好友申请|好友申请|申请好友|加好友)\s*([^\]】]*)[\]】]\s*(.*)$/;
+const SPECIAL = /^\s*[[【]\s*(引用|回复|发群公告|群公告|改群名|改群昵称|群昵称|改拍一拍后缀|拍一拍后缀|建群|拉群|改状态|状态|个性签名|改签名|签名|落子|下棋|悔棋|备忘录|记备忘|备忘|提醒|分享帖子|转发帖子|分享网页|转发网页|发网页|穿上|换上|表情回应|贴表情|回应|撤回|投票|接龙|认输|表情包|表情|收下礼物|退还礼物|礼物|送礼|图片|照片|位置|定位|红包|转账|拍一拍|领取红包|领取|收下|收款|退还|退回|朋友圈|发朋友圈|动态|配图|打电话|语音通话|来电|分享歌曲|分享音乐|分享歌|歌曲|音乐|私聊|私信|悄悄话|私发|删除好友|删好友|拉黑|通过好友申请|通过好友|同意好友|接受好友|拒绝好友申请|拒绝好友|发送好友申请|好友申请|申请好友|加好友)\s*((?:[^[\]【】\n]|\[[^[\]\n]*\]|【[^【】\n]*】)*)[\]】]\s*(.*)$/;
+// Transcript-style quote prefixes models often copy from chat history (「回复 名字：原话」回复的话 / 『引用 ...』回复的话).
+const QUOTE_PREFIX = /^\s*(?:「\s*(?:回复|引用)(?:\s+|[:：]\s*)((?:[^「」\n]|「[^「」\n]*」)+)」|『\s*(?:回复|引用)(?:\s+|[:：]\s*)((?:[^『』\n]|『[^『』\n]*』)+)』)\s*[:：]?\s*(.+)$/;
+const cleanQuoteFind = s => String(s || '').trim().replace(/^[:：]\s*/, '').replace(/^[「“"『]|[」”"』]$/g, '').trim().slice(0, 200);
+const SKIP_QUOTE_KINDS = new Set(['system', 'notice', 'recall', 'pat']);
+const MEDIA_QUOTE_PREFIX = /^\[(?:语音|图片|表情包|位置|音乐|分享歌曲|文件|红包|转账|礼物)\](?:（[^）]{1,20}）|\([^)]{1,20}\))?\s*/;
+const compactText = s => String(s || '').replace(/\s+/g, '');
+const trimQuoteEdges = s => String(s || '').trim().replace(/^[:：]\s*/, '').replace(/^[「“"『]|[」”"』]$/g, '').trim();
+const trimEllipsis = s => s.replace(/(?:\.{2,}|…+)$/, '').trim();
+
+/** Finds the latest quotable chat message matching `find` (tolerating speaker prefixes like 「用户名：原话」 or 「用户名 原话」). */
+export function findQuotedMessage(messages, find, {user = '', nicks = {}} = {}) {
+  const pool = (messages || []).filter(m => m && !SKIP_QUOTE_KINDS.has(m.kind));
+  const raw = trimQuoteEdges(find);
+  if (!raw) return pool.findLast(m => m.from === 'me') || null;
+  const haystacks = m => [compactText(messageWords(m)), compactText(forwardLine(m))];
+  const hasNeedle = (m, needle) => !!needle && haystacks(m).some(h => h.includes(needle));
+  const findBy = (text, who = null) => {
+    const clean = trimQuoteEdges(text);
+    const variants = [clean, clean.replace(MEDIA_QUOTE_PREFIX, '').trim()].filter(Boolean);
+    const match = (needle, sender) => pool.findLast(m => (!sender || m.from === sender) && hasNeedle(m, needle)) || null;
+    for (const v of variants) {
+      const full = compactText(v), short = compactText(trimEllipsis(v));
+      const hit = match(full, who) || (short && short !== full && short.length >= 2 ? match(short, who) : null);
+      if (hit) return hit;
+    }
+    return null;
+  };
+  const direct = findBy(raw);
+  if (direct) return direct;
+  const aliases = [];
+  for (const label of [user, '我', '你']) if (label) aliases.push([label, 'me']);
+  const seen = new Set();
+  for (const m of pool) {
+    if (!m.from || m.from === 'me' || seen.has(m.from)) continue;
+    seen.add(m.from);
+    aliases.push([m.from, m.from]);
+    if (nicks?.[m.from]) aliases.push([nicks[m.from], m.from]);
+  }
+  for (const [name, nick] of Object.entries(nicks || {})) if (nick && !seen.has(name)) aliases.push([nick, name]);
+  aliases.sort((a, b) => b[0].length - a[0].length);
+  const body = raw.replace(/^@/, '');
+  for (const [alias, who] of aliases) {
+    if (!body.startsWith(alias)) continue;
+    const sep = body.slice(alias.length).match(/^(?:\s*[:：]\s*|\s+)(.+)$/);
+    if (!sep) continue;
+    const rest = sep[1].trim();
+    const hit = findBy(rest, who) || findBy(rest);
+    if (hit) return hit;
+  }
+  const prefixed = raw.match(/^(?:@[^:\s：\n]{1,24}\s+|[^:：\n]{1,24}[:：]\s*)(.+)$/);
+  if (prefixed) {
+    const hit = findBy(prefixed[1].trim());
+    if (hit) return hit;
+  }
+  return null;
+}
 const LUCKY = ['6.66', '8.88', '5.20', '13.14', '16.80', '1.88'];
 // Drawing tags from what the model wrote: the English words (Chinese in them is left out), comma separated.
 const tagsOf = s => String(s).replace(/[一-鿿]+/g, ' ').split(/[,，]/).map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean).join(', ').slice(0, 600);
@@ -852,15 +908,22 @@ function postPicture(text) {
  */
 function special(from, content, {names, user, stickers = []}) {
   const m = content.match(SPECIAL);
-  if (!m) return null;
+  if (!m) {
+    const q = content.match(QUOTE_PREFIX);
+    if (!q) return null;
+    const rawFind = (q[1] ?? q[2] ?? '').trim();
+    const said = unquote(q[3] || '').replace(/<[^>]+>/g, '').trim();
+    return rawFind && rawFind.length <= 260 && said ? {from, kind: 'quote', find: cleanQuoteFind(rawFind), text: said.slice(0, 4000)} : null;
+  }
   const [, what, arg, rest] = m, text = unquote(rest || '').replace(/<[^>]+>/g, '');
   const all = (arg.trim() ? arg.trim() + (text ? '｜' + text : '') : text).trim();
   switch (what) {
-    // 引用 (0.9.36): 「[引用 那句话里的几个字] 回复的话」 — the host finds the line in the chat (one not found: just words).
-    case '引用': {
-      const [find, ...rest] = arg.trim() ? [arg.trim(), text] : text.split(/[|｜]/);
-      const said = (arg.trim() ? text : rest.join(' ')).trim();
-      return said ? {from, kind: 'quote', find: String(find || '').replace(/^[「“"]|[」”"]$/g, '').trim().slice(0, 60), text: said.slice(0, 4000)} : null;
+    // 引用 (0.9.36): 「[引用 那句话里的几个字] 回复的话」 (also accepts [回复 ...] / 「回复 ...」) — the host finds the line in the chat.
+    case '引用': case '回复': {
+      const hasArg = !!arg.trim();
+      const [find, ...rest] = hasArg ? [arg.trim(), text] : text.split(/[|｜]/);
+      const said = (hasArg ? text : rest.join(' ')).trim();
+      return said ? {from, kind: 'quote', find: cleanQuoteFind(find), text: said.slice(0, 4000)} : null;
     }
     // 群公告, 改群名, 群昵称 (0.9.36, groups): the host changes the group and leaves a line.
     case '发群公告': case '群公告': return all ? {from, kind: 'board', text: all.slice(0, 300)} : null;

@@ -7,7 +7,7 @@ import {roleStore, findRoute} from './core/routes.js';
 import {bubbleRequest, splitBubbleAnswer} from './core/bubble-css.js';
 import {coReadingHistory} from './core/reading-chat.js';
 import {currentDm, currentWindow, lastRound, chatWindows, LETTER_LIMITS, forwardLine, messageWords, canGroupSpeak} from './core/chats.js';
-import {exactBackground, buildChatRequest, parseChatReply, bringText, activeChatPreset, normalizeChatPreset, messageLine, scanTurns, cleanTagged,chatContacts, storyPhonePlan, phoneAfterRule, phoneParts, inSpace, STICKER_MOODS, contactStatus, letterRequest, letterText} from './core/chat.js';
+import {exactBackground, buildChatRequest, parseChatReply, findQuotedMessage, bringText, activeChatPreset, normalizeChatPreset, messageLine, scanTurns, cleanTagged,chatContacts, storyPhonePlan, phoneAfterRule, phoneParts, inSpace, STICKER_MOODS, contactStatus, letterRequest, letterText} from './core/chat.js';
 import {worldInfoFor, loreTry, loreOptions} from './host-lore.js';
 import {pictureInputs, photoPicture, descriptionTagsRequest, englishTagsAnswer, hasEnglishTags, sizeFor} from './core/draw.js';
 import {readStoryLines, readStoryExact} from './story-exact.js';
@@ -434,7 +434,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       : await backend.generateText(ctx,{use:'chat',prompt,trimNames:false,responseLength:4096});
     requireChat(valid);
     const items = parseChatReply(cleanTagged(result, preset.cleanTags), {members:people, user, voiceFormat:''});
-    const texts = items.filter(item => item.kind === 'text').map(item => item.text);
+    const texts = items.filter(item => item.kind === 'text' || item.kind === 'quote').map(item => item.text);
     if (!texts.length) throw Error('没有收到可显示的共读消息，可以重试');
     return texts.join('\n');
   }
@@ -495,7 +495,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       // 引用: the line they answer, found in the chat by its words (the latest one that has them; one said earlier in this
       // same reply too); not found, just words.
       if (item.kind === 'quote') {
-        const want = item.find.replace(/\s+/g, ''), target = [...latest.messages, ...out].findLast(m => !['system', 'notice', 'recall', 'pat'].includes(m.kind) && (!want || messageWords(m).replace(/\s+/g, '').includes(want)) && (want || m.from === 'me'));
+        const target = findQuotedMessage([...latest.messages, ...out], item.find, {user: userName(), nicks: latest.nicks});
         out.push({from: item.from, kind: 'text', text: item.text, ...(target ? {quote: {from: target.from, text: forwardLine(target).slice(0, 200)}} : {})});
         continue;
       }

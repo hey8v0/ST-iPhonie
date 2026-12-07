@@ -30,7 +30,7 @@ export function galleryApp(ctx) {
   // tab: 图库 or 相簿; place: inside a 相簿 ({kind: 'album', id}) or a source ({kind: 'source', key}); selecting: the photos
   // ticked (null when not choosing); shown: the ids in the grid, in order; viewer: the photo open full screen.
   let ownHeart = 0, epoch = 0, tab = 'all', place = null, selecting = null, shown = [], viewer = null, rows = [], byId = new Map(), sources = null, albums = [], hearts = new Set(), gestureAt = 0, drawn = '';
-  v.pagePath = () => place ? [tab, place] : [tab];
+  v.pagePath = () => place ? [place] : [];
   const urlFor = (id, blob) => urls.put(id, blob);
   const importButton = `<label class="chip-button file-button">${icon('import')}导入<input type="file" data-photo-files multiple accept="${IMPORT_TYPES}" aria-label="导入照片"></label>`;
   const photoFile = async id => { const photo = await api.getPhoto(id); if (!photo) throw Error('这张照片已经不在了'); return {source: photo.blob, name: photo.name}; };

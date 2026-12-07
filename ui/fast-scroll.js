@@ -94,6 +94,11 @@ export function installFastScroll(win, root, signal) {
   root.addEventListener('scroll', event => {
     const el = event.target;
     if (!(el instanceof win.HTMLElement) || el === root || (drag && el !== active)) return;
+    if (el.dataset.fastScroll === 'off') {
+      if (el === active && !drag) hide(false);
+      return;
+    }
+    if (el.dataset.fastScrollSkipUntil && Date.now() < Number(el.dataset.fastScrollSkipUntil)) return;
     if (el !== active) {
       if (el.matches('textarea,input,select') || el.isContentEditable
         || !longEnough(el.clientHeight, range(el)) || !overflow(win.getComputedStyle(el).overflowY)) return;

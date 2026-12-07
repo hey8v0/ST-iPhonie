@@ -86,13 +86,14 @@
 .wardrobe-catalog-label{display:grid;gap:4px;overflow-wrap:anywhere;text-align:start;background:transparent;padding:0;color:var(--ink)}
 .wardrobe-edit .setting-row[hidden],.sheet-add[hidden]{display:none}
 
-.wardrobe-library-entry{display:flex;align-items:center;gap:10px;margin-bottom:14px}
-.wardrobe-library-entry>.secondary{flex:1}
+.wardrobe-library-entry{display:flex;align-items:center;gap:8px;margin-bottom:14px}
 .wardrobe-refine{margin-bottom:12px}
 .wardrobe-refine>summary{padding:8px 0;color:var(--ink2);cursor:pointer;font-weight:700}
 
-.wardrobe-library-entry>.secondary{display:flex;align-items:center;justify-content:flex-start;gap:8px;min-width:0;padding-inline:14px}
-.wardrobe-library-status{display:inline-flex;align-items:center;gap:3px;margin-inline-start:auto;padding:3px 7px;border-radius:999px;background:var(--card2);color:var(--ink2);font-size:11px;white-space:nowrap}
+.wardrobe-library-entry>.secondary{flex:1 1 auto;display:flex;align-items:center;justify-content:flex-start;gap:6px;min-width:0;overflow:hidden;padding-inline:12px}
+.wardrobe-library-entry>.secondary>.icon{flex:none}
+.wardrobe-library-entry>.secondary>span{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.wardrobe-library-status{flex:none;display:inline-flex;align-items:center;gap:3px;margin-inline-start:auto;padding:3px 7px;border-radius:999px;background:var(--card2);color:var(--ink2);font-size:11px;white-space:nowrap}
 .wardrobe-library-entry[data-enabled=true] .wardrobe-library-status{background:var(--accent-btn);color:var(--on-accent)}
 .wardrobe-library-status svg{width:13px;height:13px}
 

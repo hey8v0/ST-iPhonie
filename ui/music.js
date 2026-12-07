@@ -66,8 +66,8 @@ export function musicApp(ctx) {
   let mode = 'main', tab = 'library', songs = [], results = [], searchErrors = [], searchNote = '', query = '', searching = false, searchTicket = 0, epoch = 0, editing = null, showLyrics = false, test = null, sourceTest = 0;
   // 歌词跟随: true while the box keeps the line being sung in the middle. Scrolling it by hand stops that until
   // 「回到当前歌词」 is tapped (a new song, or the lyrics opened again, follows from the start).
-  let follow = true, arrowFrame = 0;
-  v.pagePath = () => mode === 'main' ? [tab] : mode === 'source' ? [tab, 'settings', mode] : [tab, mode];
+  let follow = true, arrowFrame = 0, shelfScroll = 0;
+  v.pagePath = () => mode === 'main' ? [] : mode === 'source' ? ['settings', mode] : [mode];
   // 正文点的歌; what the search looks for (单曲 / 专辑 / 歌手), the albums or artists found, the page, whether there is
   // more; an album or artist opened: {g, songs, page, more, loading, error}
   let heard = [], kind = 'song', groups = [], page = 0, more = false, group = null;
@@ -93,7 +93,7 @@ export function musicApp(ctx) {
     const s = now(), t = s?.track;
     if (!t) return `<div class="music-now idle" data-now-key=""><span class="music-cover" aria-hidden="true">${icon('music')}</span><div class="music-now-text"><strong>没有在放歌</strong><small>点歌单或搜索结果里的歌开始放</small></div></div>`;
     const lines = s.lyrics || [];
-    const lyricView = `<div class="music-lyrics-wrap"><div class="music-lyrics" data-music-lyrics>${lines.length ? lines.map((l, i) => `<button type="button" class="music-lyric" data-action="lyric-seek" data-i="${i}" data-at="${l.at}">${esc(l.text || '♪')}</button>`).join('') : `<p class="music-no-lyric">这首歌没有歌词${t.origin === 'file' ? '<br><small>在歌单里点这首歌的「⋯」可以贴 LRC 歌词</small>' : ''}</p>`}</div><button type="button" class="music-lyric-back" data-action="lyric-follow" aria-label="回到当前歌词" title="回到当前歌词" hidden>${icon('down')}</button></div>`;
+    const lyricView = `<div class="music-lyrics-wrap"><div class="music-lyrics" data-music-lyrics data-keep-scroll="music-lyrics"${follow ? ' data-fast-scroll="off"' : ''}>${lines.length ? lines.map((l, i) => `<button type="button" class="music-lyric" data-action="lyric-seek" data-i="${i}" data-at="${l.at}">${esc(l.text || '♪')}</button>`).join('') : `<p class="music-no-lyric">这首歌没有歌词${t.origin === 'file' ? '<br><small>在歌单里点这首歌的「⋯」可以贴 LRC 歌词</small>' : ''}</p>`}</div><button type="button" class="music-lyric-back" data-action="lyric-follow" aria-label="回到当前歌词" title="回到当前歌词" hidden>${icon('down')}</button></div>`;
     return `<div class="music-now${showLyrics ? ' lyric-view' : ''}" data-now-key="${esc(keyOf(s))}"><div class="music-now-top"><button type="button" class="music-cover" data-action="lyrics" aria-label="${showLyrics ? '收起歌词' : '看歌词'}" title="${showLyrics ? '收起歌词' : '点一下看歌词'}">${icon('music')}</button>
         <div class="music-now-text"><strong>${esc(t.title)}</strong><small>${esc(t.artist || (t.from === 'bgm' ? '背景音乐' : ''))}${t.from === 'bgm' ? ' · 正文点的歌' : ''}</small></div></div>
       ${showLyrics ? lyricView : `<button type="button" class="music-lyric-line" data-action="lyrics" data-music-line aria-label="看歌词"></button>`}
@@ -164,6 +164,7 @@ export function musicApp(ctx) {
       // The line being sung in the middle of the box (measured against the box itself: offsetTop counts from the card).
       // Also right after the lyrics open, when it is already marked.
       if (follow) {
+        box.dataset.fastScroll = 'off';
         if (cur && box.dataset.centered !== String(s.lyricIndex) && box.clientHeight) { box.dataset.centered = String(s.lyricIndex); centerLine(box, cur, !!old && old !== cur); }
       }
       paintLyricArrow(box, cur, back);
@@ -225,7 +226,7 @@ export function musicApp(ctx) {
         + `<p class="music-caption">最新的在上面 · 同一首只记一次 · 最多 200 首 · 点 ＋ 加进歌单</p><div class="group">${heard.map((x, i) => songRow(x, i, 'heard')).join('')}</div>`
         : empty('正文还没有点过歌', '在「设置 → 背景音乐」打开点歌后，剧情每次挑的歌都会记在这里，可以再放、加进歌单。', 'music'))
       : tab === 'library'
-      ? `<div class="filter-row music-shelves" role="group" aria-label="歌单">${btn('shelf', `全部 <small>${songs.length}</small>`, '', `data-shelf="" aria-pressed="${!mine}"`)}${lists.map(p => p === mine ? btn('list-menu', `${esc(p.name)} <small>${p.songs.filter(id => byId.has(id)).length}</small>${icon('more')}`, '', `data-shelf="${esc(p.id)}" aria-pressed="true" title="再点一下改名字或删掉"`) : btn('shelf', `${esc(p.name)} <small>${p.songs.filter(id => byId.has(id)).length}</small>`, '', `data-shelf="${esc(p.id)}" aria-pressed="false"`)).join('')}${btn('new-list', icon('add') + (lists.length ? '' : '新建歌单'), '', 'aria-label="新建歌单"')}</div>`
+      ? `<div class="filter-row music-shelves" role="group" aria-label="歌单" data-keep-scroll="music-shelves">${btn('shelf', `全部 <small>${songs.length}</small>`, '', `data-shelf="" aria-pressed="${!mine}"`)}${lists.map(p => p === mine ? btn('list-menu', `${esc(p.name)} <small>${p.songs.filter(id => byId.has(id)).length}</small>${icon('more')}`, '', `data-shelf="${esc(p.id)}" aria-pressed="true" title="再点一下改名字或删掉"`) : btn('shelf', `${esc(p.name)} <small>${p.songs.filter(id => byId.has(id)).length}</small>`, '', `data-shelf="${esc(p.id)}" aria-pressed="false"`)).join('')}${btn('new-list', icon('add') + (lists.length ? '' : '新建歌单'), '', 'aria-label="新建歌单"')}</div>`
         + `<div class="actions music-tools" style="margin-top:0"><label class="primary file-button">${icon('add')}添加本机的歌<input type="file" data-music-file multiple accept="${ACCEPT}" aria-label="选择音乐文件"${adding ? ' disabled' : ''}></label>${shown.length ? btn('play-all', icon('play', true) + '全部播放', 'secondary') + btn('play-mixed', icon('shuffle'), 'icon-button', 'aria-label="和正文点的歌一起放" title="和正文点的歌一起放"') : ''}</div>`
         + addingLine()
         + (shown.length ? `${shown.length > 1 ? `<div class="music-filter"><input type="search" data-music-filter value="${esc(filter)}" placeholder="在这 ${shown.length} 首里找" aria-label="在歌单里找歌">${btn(picked ? 'pick-done' : 'pick-start', picked ? '完成' : icon('check') + '多选', 'secondary small')}</div>` : ''}<div data-music-list>${libraryRows()}</div>`
@@ -239,10 +240,15 @@ export function musicApp(ctx) {
         + (searching ? '<p class="hint" role="status">正在搜……</p>' : more && found.length ? `<div class="actions">${btn('more-results', '加载更多', 'secondary')}</div>` : '')
         + (searchNote && !searching ? `<p class="hint">${esc(searchNote)}</p>` : '')
         + discoverHTML();
+    const prevShelves = v.root.querySelector('.music-shelves');
+    if (prevShelves) shelfScroll = prevShelves.scrollLeft;
     v.draw(heading('音乐', btn('settings', icon('sliders'), 'round-button', 'aria-label="音乐设置"'), `Music · ${songs.length} 首`)
       + nowPlaying()
       + `<div class="segmented" role="group" aria-label="歌单、正文点的歌、搜索或写歌">${[['library', '歌单'], ['heard', '正文点的歌'], ['search', '搜索'], ['write', '写歌']].map(([k, l]) => `<button data-action="tab" data-tab="${k}" aria-pressed="${tab === k}">${l}</button>`).join('')}</div>`
-      + list);
+      + list, nextRoot => {
+      const nextShelves = nextRoot.querySelector('.music-shelves');
+      if (nextShelves && !prevShelves && shelfScroll) nextShelves.scrollLeft = shelfScroll;
+    });
     if (tab === 'write') writer.mountList(); else writer.dropList();
     paintNow();
   }
@@ -643,10 +649,10 @@ export function musicApp(ctx) {
   v.on('input', '[data-music-filter]', el => { filter = el.value; limit = STEP; redrawRows(); });
   // The lyrics scrolled by hand (wheel, a finger, the keys): following stops until 「回到当前歌词」 is tapped. Only
   // what the reader does counts — the box's own scrollTo is not mistaken for it.
-  const stopFollow = () => { follow = false; };
+  const stopFollow = el => { follow = false; el?.removeAttribute('data-fast-scroll'); };
   v.on('wheel', '[data-music-lyrics]', stopFollow);
   v.on('touchmove', '[data-music-lyrics]', stopFollow);
-  v.on('keydown', '[data-music-lyrics]', (el, event) => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) stopFollow(); });
+  v.on('keydown', '[data-music-lyrics]', (el, event) => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) stopFollow(el); });
   v.on('input', '[data-music-seek]', el => { const p = v.root.querySelector('[data-music-pos]'); if (p) p.textContent = clock(Number(el.value)); });
   v.on('change', '[data-music-volume]', el => { api.saveMusic({volume: Number(el.value) / 100}); renderSettings(); });
   v.on('change', '[data-source-on]', el => { const list = structuredClone(state().sources); list[Number(el.dataset.sourceOn)].enabled = el.checked; try { saveSources(list); } catch (error) { ctx.notify(error.message, {error: true}); renderSettings(); } });
@@ -715,6 +721,7 @@ export function musicApp(ctx) {
       case 'lyric-follow': {
         follow = true;
         const box = v.root.querySelector('[data-music-lyrics]'), cur = box?.querySelector('.now'), back = v.root.querySelector('[data-action=lyric-follow]');
+        if (box) box.dataset.fastScroll = 'off';
         if (back) back.hidden = true;
         if (box && cur && box.clientHeight) { box.dataset.centered = cur.dataset.i; centerLine(box, cur, true); }
         break;

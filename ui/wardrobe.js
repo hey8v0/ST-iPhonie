@@ -31,6 +31,7 @@ export function wardrobeApp(ctx) {
   let setSwipes = [];
   // owner: whose 衣柜 is open ('me' or 'role:<name>'); tab: 衣柜 or 搭配; picked: the pieces tapped (this owner's).
   let owner = 'me', tab = 'closet', filter = '', picked = new Set(), all = {items: [], sets: [], wears: [], categories:[...WARDROBE_CATEGORIES], candidates:[]}, turn = 0, soon = 0, suggesting = false, drawing = false, saving = false;
+  v.pagePath = () => catalogOpen ? ['catalog'] : [];
   const me = () => api.userName?.() || '我';
   const who = (key = owner) => ownerName(key, me());
   let personalStyle = '', catalogStyle = '';

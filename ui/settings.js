@@ -2,7 +2,7 @@ import {storyDrawSource} from '../core/draw.js';
 import {REFERENCE_ANLAS} from '../core/novelai.js';
 import {KEY_ENGINES} from '../core/keys.js';
 import {storyLinkSheet as openStoryPhone, storyLinkNote} from './story-phone.js';
-import {createView, esc, btn, field, input, select, textArea, toggle, heading, size, languageField, typedLanguages, groupTitle, help, copyText, bindCombos} from './common.js';
+import {createView, esc, btn, field, input, select, textArea, toggle, heading, size, languageField, typedLanguages, groupTitle, help, copyText, bindCombos, captureScroll, restoreScroll} from './common.js';
 import {buildReport} from '../core/diagnostics.js';
 import {saveFile, zipFiles} from '../download.js';
 import {browserSpeech, cleanSkip, cleanBody, NARRATION_RATES, NARRATOR} from '../core/narration.js';
@@ -55,6 +55,7 @@ export function settingsApp(ctx) {
     sheetCombos(d);
     const paint = () => {
       if (!d.live) return;
+      const saved = captureScroll(d.body);
       const s = api.getState(), g = s.general, on = g.voiceEnabled !== false;
       d.body.innerHTML = `<div class="group pad">${toggle('voiceEnabled', '正文语音', on, '关掉后，聊天请求里不再加入语音规则，模型只写普通对白；正文里已有的语音标签只显示中文译文，不显示声波；手机聊天里的联系人也只发文字。打开后恢复。')}
         ${on ? `${languageField('defaultLanguage', g.defaultLanguage, false, typedLanguages(s))}
@@ -63,6 +64,7 @@ export function settingsApp(ctx) {
           ${toggle('autoVoice', '自动挑音色', g.autoVoice === true, '大世界卡里角色多，可以打开这个：新角色第一次说话时，文字模型按 TA 在正文里的样子（角色卡、说过的话、剧情里的描写）挑一个音色填上，标「自动挑的」，不满意在角色 App 里换或重新挑。\n\n先从角色 App 的「音色收藏夹」里挑（标好男女、年龄的更容易挑中）；收藏夹里没有对得上的，再去引擎的音色库里搜（Fish 用公开音色库，MiniMax 用系统音色，ElevenLabs 用你账号里的音色）。挑一次会调用一两次文字模型。')}` : ''}</div>
         <div class="group pad">${toggle('stripVoice', '发给模型时去掉旧配音标签', g.stripVoice !== false, '不改变酒馆里的正文显示；只是之后每次请求模型时，旧回复里的每句台词只留中文译文，标签和原文不发，省上下文，也不用自己写正则。旧回复全部去掉：留着的那条会被模型当成模板照着学，情绪和句式越写越固定；格式靠每次注入的语音规则就够了。出图块在「正文出图」里另有同样的开关。')}
           ${on && g.voiceMode !== 'manual' && g.stripVoice !== false ? toggle('voiceExample', '保留最近一条做示范', g.voiceExample === true, '最新一条带台词的回复不去掉，原样发给模型当格式示范。模型老是忘了写配音标签时再打开；打开后它容易照着这条学，越写越像。') : ''}</div>`;
+      restoreScroll(d.body, saved);
     };
     paint();
     d.onClose(afterSheet);
@@ -91,6 +93,7 @@ export function settingsApp(ctx) {
     const d = ctx.dialog('正文出图', '');
     const paint = () => {
       if (!d.live) return;
+      const saved = captureScroll(d.body);
       const w = api.getState().draw, on = !!w.enabled, rules = w.presets.find(p => p.id === w.activePreset) || w.presets[0];
       d.body.innerHTML = `<div class="group pad">${toggle('drawEnabled', '正文出图', on, '开启后，按所选方式给正文配图。手动模式在点楼层工具后使用当前配图预设。用哪个引擎、什么画风在绘图 App 里选；免费档守卫在绘图 App 的「参数」里。')}
         ${on ? `<div class="field"><span>配图方式${help('单独配图：正文模型只管写故事；回复写完后，插件用同一个模型再单独请求一次，读这条回复、挑画面、写出图块，再把图插到对应的段落后面。出图规则不会挤占正文，张数和格式更稳，每条回复多一次请求。正文语音也选了「回复后单独配音」的话，配音和配图合成一次请求。\n\n正文里顺手写：把出图规则加进正文请求，模型写故事时顺手写出图块。只要一次请求，但规则较长，偶尔会影响正文或漏写。\n\n手动给楼层配图：选好要保留的回复后，点楼层的小手机工具 → 给这层楼配图，按当前规则挑画面并生成。')}</span><div class="segmented voice-modes">${[['inline', '正文里顺手写'], ['separate', '回复后单独配图'], ['manual', '手动给楼层配图']].map(([k, l]) => `<button type="button" data-action="draw-mode" data-value="${k}" aria-pressed="${w.mode === k}">${l}</button>`).join('')}</div>${w.mode === 'manual' ? '<small class="hint">选好回复后，点该楼层的小手机工具 → 给这层楼配图。生成或重刷回复时不会自动配图。</small>' : ''}${api.planLatestPictures ? `<div class="actions" style="margin:6px 0 0">${btn('draw-latest', icon('image') + '给最新回复配图', 'text-button')}</div>` : ''}</div>
@@ -101,6 +104,7 @@ export function settingsApp(ctx) {
         <div class="group pad">${toggle('selectionDraw', '划选文字生图', w.selectionDraw !== false, '在酒馆正文和书架的文字选择菜单中显示生图入口。')}
           ${toggle('drawFold', '正文图片默认收起', w.fold, '收起后正文里只留一个小缩略图，点开再看，手机上不占地方。每张图也可以单独收起或展开。')}
           ${toggle('drawStrip', '发给模型时去掉旧出图块', w.strip, '出图块留在聊天记录里（图片靠它显示），但之后每次请求模型时会把它们去掉，省下上下文。正文出图关着时也照样去掉。')}</div>`;
+      restoreScroll(d.body, saved);
     };
     paint();
     d.onClose(afterSheet);
@@ -133,6 +137,7 @@ export function settingsApp(ctx) {
     const d = ctx.dialog('整篇朗读', '');
     const paint = () => {
       if (!d.live) return;
+      const saved = captureScroll(d.body);
       const n = api.getState().narration, role = api.getState().routes.find(r => r.name === NARRATOR), voices = speech?.voices() || [];
       const chinese = voices.filter(x => /^(zh|cmn)/i.test(x.lang)), others = voices.filter(x => !/^(zh|cmn)/i.test(x.lang));
       d.body.innerHTML = `<div class="group pad">${toggle('nar-enabled', '整篇朗读', n.enabled, '点「整条」或「播放全部」时，台词之间的叙述也读出来：叙述用旁白的声音，台词还是各个角色的声音。单独点一句台词时只读那一句。\n\n叙述就是回复里台词以外的文字，不用再请求模型，不花模型的 token。')}
@@ -144,6 +149,7 @@ export function settingsApp(ctx) {
         : `<p class="hint">${role?.voice ? `用角色 App 里「旁白」的音色。` : '还没有「旁白」这个角色的音色：选好之前，叙述会跳过，只读台词。'}</p><div class="actions">${btn('nar-role', icon('wave') + (role ? '设置旁白的音色' : '新建「旁白」角色'), 'secondary')}</div>`}
         ${field('正文标签', input('nar-body', (n.body || []).join('、'), 'text', 'placeholder="content、正文"'), '回复用这些标签包着正文时（比如预设要求把正文写在 <content>…</content> 里），只读标签里面的，前后的状态栏、摘要、小剧场都不读。写标签名，用顿号或逗号隔开；回复里没有这些标签时照常读整条。清空就总是读整条。和视觉小说、单独配音、单独配图及小手机读取的剧情共用，不受整篇朗读开关影响。')}
         ${field('排除的内容', textArea('nar-skip', n.skip.join('、'), 'rows="3" placeholder="小剧场、状态栏"'), '写标签名，用顿号或逗号隔开：写「小剧场」，就会跳过 <小剧场>…</小剧场> 里的全部内容（里面的台词也不读）。代码块、注释、思考，以及小手机自己的出图、音效、音乐、手机消息标签，总是跳过。')}</div>`;
+      restoreScroll(d.body, saved);
     };
     paint();
     // System voices can arrive a moment later.
