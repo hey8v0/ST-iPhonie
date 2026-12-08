@@ -1,5 +1,17 @@
 import { btn, copyText, createView, empty, esc, field, groupTitle, heading, help, input, menu, select, textArea, toggle } from './common.js';
 import { icon } from './icons.js';
+import { buildPlaceTree, resolvePlaceHierarchy } from '../core/story/facts/model.js';
+import { buildSummaryTree, getSummaryLevelMeta } from '../core/story/summary/levels.js';
+
+const KIND_ICON = {
+  person: 'person',
+  relationship: 'chain',
+  place: 'pin',
+  item: 'bag',
+  thread: 'compass',
+  rule: 'book',
+  note: 'edit',
+};
 
 const MODES = [
   { id: 'auto', name: '省心全自动', badge: '推荐', desc: '每轮自动记录摘要、定期合并阶段总结并维护事实卡片，同时精简旧楼层发送。' },
@@ -29,9 +41,11 @@ export function storyApp(ctx) {
   let pickedMode = 'auto';
   let summaryFilter = 'all';
   let summaryOrder = 'desc';
+  let summaryViewMode = 'tree';
   let summaryQuery = '';
   let factKind = 'all';
   let factQuery = '';
+  let placeViewMode = 'tree';
   let vectorQuery = '';
   let vectorSearchHits = null;
   let snap = null;
@@ -165,13 +179,13 @@ export function storyApp(ctx) {
     const draftsBadge = s.drafts?.length ? `<span class="story-tab-badge">${s.drafts.length}</span>` : '';
     const conflictBadge = s.facts?.conflicts?.length ? `<span class="story-tab-badge">${s.facts.conflicts.length}</span>` : '';
     const tabs = [
-      ['overview', '概览', ''],
-      ['summary', '总结', draftsBadge],
-      ['facts', '事实', conflictBadge],
-      ['vector', '检索', ''],
+      ['overview', '概览', 'story', ''],
+      ['summary', '总结', 'layers', draftsBadge],
+      ['facts', '事实', 'book', conflictBadge],
+      ['vector', '检索', 'search', ''],
     ];
-    return `<div class="segmented story-tabs" role="tablist" aria-label="剧情工作区">
-      ${tabs.map(([id, label, badge]) => `<button type="button" role="tab" data-action="tab" data-value="${id}" aria-pressed="${tab === id}" aria-selected="${tab === id}">${label}${badge}</button>`).join('')}
+    return `<div class="segmented story-tabs story-console-tabs" role="tablist" aria-label="剧情工作区">
+      ${tabs.map(([id, label, glyph, badge]) => `<button type="button" role="tab" data-action="tab" data-value="${id}" aria-pressed="${tab === id}" aria-selected="${tab === id}">${icon(glyph)}<span>${label}</span>${badge}</button>`).join('')}
     </div>`;
   }
 
@@ -182,21 +196,28 @@ export function storyApp(ctx) {
     const pct = total > 0 ? Math.min(100, Math.round((covered / total) * 100)) : 0;
     const primary = primaryRecommendationAction(s);
     const activeSections = (ov.sections || []).filter(sec => sec.chars > 0);
+    const totalSecTokens = Math.max(1, activeSections.reduce((sum, sec) => sum + (Number(sec.tokens) || 0), 0));
     const modeLabel = MODE_LABELS[s.mode] || '自定义模式';
     const guideText = ov.recommendation?.copy || ov.health?.copy || s.status || '记忆已准备就绪，随新剧情自动更新。';
 
     return `<div class="story-stage">
-      <div class="story-hero">
+      <div class="story-hero story-slate">
+        <div class="story-slate-bar" aria-hidden="true">
+          <span class="story-slate-tag"><i class="story-rec-dot"></i>SCENE · 剧情剪辑台</span>
+          <span class="story-slate-take">COVER ${pct}%</span>
+        </div>
         <div class="story-hero-head">
           <strong>${esc(ov.health?.title || '剧情记忆运行中')}</strong>
           <button type="button" class="story-pill accent" data-action="open-settings" title="切换模式或调整设置">${esc(modeLabel)}</button>
         </div>
         <div class="story-metrics">
-          <div class="story-metric"><b>${covered}/${total}</b><small>已覆盖楼层</small></div>
-          <div class="story-metric"><b>${(ov.totalTokens || 0).toLocaleString()}</b><small>预计注入 token</small></div>
-          <div class="story-metric"><b>${(s.facts?.cards || []).filter(c => c.status === 'active').length}</b><small>活跃事实卡</small></div>
+          <div class="story-metric"><span class="story-metric-ico">${icon('layers')}</span><b>${covered}/${total}</b><small>已覆盖楼层</small></div>
+          <div class="story-metric"><span class="story-metric-ico">${icon('wave')}</span><b>${(ov.totalTokens || 0).toLocaleString()}</b><small>预计注入 token</small></div>
+          <div class="story-metric"><span class="story-metric-ico">${icon('book')}</span><b>${(s.facts?.cards || []).filter(c => c.status === 'active').length}</b><small>活跃事实卡</small></div>
         </div>
-        <div class="story-progress" aria-label="楼层摘要覆盖率"><i style="width:${pct}%"></i></div>
+        <div class="story-film-wrap">
+          <div class="story-progress story-film-track" aria-label="楼层摘要覆盖率"><i style="width:${pct}%"></i></div>
+        </div>
         <p>${esc(guideText)}</p>
         <div class="story-hero-acts">
           ${btn(primary.action, esc(primary.label), 'primary', s.busy ? 'disabled' : '')}
@@ -208,14 +229,18 @@ export function storyApp(ctx) {
         <button type="button" class="story-pill story-pill-btn ${s.archive?.sendTrimSkipCovered ? 'accent' : ''}" data-action="open-archive" title="管理发送精简与楼层收纳">${s.archive?.sendTrimSkipCovered ? '精简已开' : '精简未开'}${s.archive?.hiddenCount ? ` · 藏${s.archive.hiddenCount}楼` : ''}</button>
         <span class="story-pill ${s.settings?.injection?.enabled ? 'accent' : ''}">${s.settings?.injection?.enabled ? '注入已开' : '注入已关'}</span>
       </span>`)}
-      <div class="group">
-        ${activeSections.length ? activeSections.map(sec => `<button type="button" class="story-section-row" data-action="preview-section" data-key="${esc(sec.key)}">
-          <span class="story-section-head">
-            <strong>${esc(sec.label)}</strong>
-            <span class="story-section-right"><span class="story-section-val">≈ ${sec.tokens.toLocaleString()} tok</span>${icon('next')}</span>
-          </span>
-          <p class="story-section-preview">${esc(sec.preview || sec.text.slice(0, 96).replace(/\s+/g, ' '))}</p>
-        </button>`).join('') : '<div class="setting-row"><span class="switch-label">当前还没有可注入的记忆内容</span></div>'}
+      <div class="group story-track-rack">
+        ${activeSections.length ? activeSections.map((sec, idx) => {
+          const share = Math.max(8, Math.min(100, Math.round(((Number(sec.tokens) || 0) / totalSecTokens) * 100)));
+          return `<button type="button" class="story-section-row" data-action="preview-section" data-key="${esc(sec.key)}" data-track-idx="${idx % 4}">
+            <span class="story-section-head">
+              <strong>${esc(sec.label)}</strong>
+              <span class="story-section-right"><span class="story-section-val">≈ ${sec.tokens.toLocaleString()} tok</span>${icon('next')}</span>
+            </span>
+            <span class="story-track-bar" aria-hidden="true"><i style="width:${share}%"></i></span>
+            <p class="story-section-preview">${esc(sec.preview || sec.text.slice(0, 96).replace(/\s+/g, ' '))}</p>
+          </button>`;
+        }).join('') : '<div class="setting-row"><span class="switch-label">当前还没有可注入的记忆内容</span></div>'}
       </div>
     </div>`;
   }
@@ -234,10 +259,15 @@ export function storyApp(ctx) {
       epic: (s.summaries?.epic || []).length,
     };
     const needle = summaryQuery.trim().toLowerCase();
+    const matchLevel = row => {
+      if (summaryFilter === 'all') return true;
+      if (summaryFilter.startsWith('L')) return Number(row.level ?? 0) === Number(summaryFilter.slice(1));
+      return row.kind === summaryFilter;
+    };
     const filtered = allRows.filter(row => {
-      if (summaryFilter !== 'all' && row.kind !== summaryFilter) return false;
+      if (!matchLevel(row)) return false;
       if (!needle) return true;
-      return `${row.title} ${row.plain} ${row.range} ${row.kindLabel}`.toLowerCase().includes(needle);
+      return `${row.title} ${row.plain} ${row.range} ${row.kindLabel} L${row.level ?? 0}`.toLowerCase().includes(needle);
     });
     const orderSign = summaryOrder === 'asc' ? 1 : -1;
     const sorted = [...filtered].sort((a, b) => {
@@ -247,24 +277,93 @@ export function storyApp(ctx) {
       if (startDiff !== 0) return startDiff * orderSign;
       return String(a.updatedAt || a.createdAt || '').localeCompare(String(b.updatedAt || b.createdAt || '')) * orderSign;
     });
-    return { counts, sorted };
+    return { allRows, counts, sorted };
   }
+
+  /** Renders arbitrary-depth Summary Tree (L0 摘要 → L1 阶段 → L2 多次 → L3 长期总览 → L4+ 再总结…). */
+  function renderSummaryTreeHTML(s, filteredRows) {
+    const tree = buildSummaryTree(s.summaries || {}, { order: summaryOrder });
+    const needle = summaryQuery.trim().toLowerCase();
+    const keepHashes = new Set(filteredRows.map(r => r.hash));
+    const prune = nodes => nodes.map(node => {
+      const children = prune(node.children || []);
+      const selfKeep = keepHashes.has(node.row.hash);
+      if (!selfKeep && !children.length) return null;
+      return { ...node, children, matchedSelf: selfKeep };
+    }).filter(Boolean);
+    const visibleRoots = prune(tree.roots);
+    if (!visibleRoots.length) {
+      return empty('还没有匹配的摘要', needle ? '换个关键词试试，或切回「全部」查看。' : '点「扫描正文」读取已有标签，或用「补写旧聊天」批量补齐。', 'book');
+    }
+
+    const renderNode = node => {
+      const row = node.row;
+      const lvl = Math.max(0, Number(node.level || 0));
+      const lvlTier = Math.min(4, lvl);
+      const depthTier = Math.min(4, node.depth);
+      const meta = node.meta || getSummaryLevelMeta(lvl);
+      const childCount = node.children.length;
+      const hasChildren = childCount > 0;
+      const openByDefault = needle ? true : (node.depth === 0 && lvl >= 1);
+      const countBadge = hasChildren
+        ? `<span class="story-pill">${childCount} 段下级${node.descendantCount > childCount ? ` · 共${node.descendantCount}` : ''}</span>`
+        : (!row.covered && node.depth === 0 ? '<span class="story-pill accent">当前活跃</span>' : '');
+      const cardBtn = `<button type="button" class="story-sum-btn" data-action="open-summary" data-hash="${esc(row.hash)}">
+        <span class="story-sum-head">
+          <span class="story-lvl-badge" data-level="${lvlTier}">${esc(meta.badge)} · ${esc(row.kindLabel || meta.label)}</span>
+          <strong class="story-sum-title">${esc(row.title)}</strong>
+          ${countBadge}
+        </span>
+        <span class="story-sum-excerpt">${esc(row.plain || '（空内容）')}</span>
+        <span class="story-sum-meta">
+          ${row.range ? `<span class="story-frame-code">${esc(row.range)}</span>` : ''}
+          ${row.updatedAt || row.createdAt ? `<span>${esc(formatTime(row.updatedAt || row.createdAt))}</span>` : ''}
+        </span>
+      </button>`;
+
+      if (hasChildren) {
+        return `<details class="story-card story-sum-branch" data-level="${lvlTier}" data-depth="${depthTier}"${openByDefault ? ' open' : ''}>
+          <summary class="story-sum-summary">
+            <span class="story-sum-caret" aria-hidden="true">${icon('chevron')}</span>
+            ${cardBtn}
+          </summary>
+          <div class="story-sum-children">${node.children.map(renderNode).join('')}</div>
+        </details>`;
+      }
+      return `<div class="story-card story-sum-leaf" data-level="${lvlTier}" data-depth="${depthTier}">
+        <span class="story-sum-dot" data-level="${lvlTier}" aria-hidden="true"></span>
+        ${cardBtn}
+      </div>`;
+    };
+
+    return `<div class="story-list story-sum-tree" data-story-summary-tree>${visibleRoots.map(renderNode).join('')}</div>`;
+  }
+
   /** The list of summaries (or what to do when none match): the only part of the page a search redraws. */
   function summaryListHTML(s) {
     const { sorted } = summaryRows(s);
-    return sorted.length ? `<div class="story-list">
-        ${sorted.map(row => `<button type="button" class="story-card" data-action="open-summary" data-hash="${esc(row.hash)}">
-          <span class="story-card-head">
-            <span class="story-pill ${row.kind === 'epic' ? 'solid' : row.kind === 'stage' ? 'accent' : ''}">${esc(row.kindLabel)}</span>
-            <span class="story-card-title">${esc(row.title)}</span>
-            ${row.covered ? '<span class="story-pill">已并入上级</span>' : ''}
-          </span>
-          <p class="story-card-body">${esc(row.plain || '（空内容）')}</p>
-          <span class="story-card-meta">
-            ${row.range ? `<span>${esc(row.range)}</span>` : ''}
-            ${row.updatedAt || row.createdAt ? `<span>${esc(formatTime(row.updatedAt || row.createdAt))}</span>` : ''}
-          </span>
-        </button>`).join('')}
+    if (summaryViewMode === 'tree' && summaryFilter === 'all') {
+      return renderSummaryTreeHTML(s, sorted);
+    }
+    return sorted.length ? `<div class="story-list story-reel-list">
+        ${sorted.map(row => {
+          const lvl = Math.max(0, Number(row.level ?? 0));
+          const lvlTier = Math.min(4, lvl);
+          const meta = getSummaryLevelMeta(lvl);
+          return `<button type="button" class="story-card story-reel-card" data-reel-kind="${esc(row.kind)}" data-level="${lvlTier}" data-action="open-summary" data-hash="${esc(row.hash)}">
+            <span class="story-card-head">
+              <span class="story-lvl-badge" data-level="${lvlTier}">${esc(meta.badge)} · ${esc(row.kindLabel || meta.label)}</span>
+              <span class="story-card-title">${esc(row.title)}</span>
+              ${row.covered ? '<span class="story-pill">已并入上级</span>' : ''}
+            </span>
+            <p class="story-card-body">${esc(row.plain || '（空内容）')}</p>
+            <span class="story-card-meta">
+              ${row.range ? `<span class="story-frame-code">${esc(row.range)}</span>` : ''}
+              ${row.childHashes?.length ? `<span>汇总 ${row.childHashes.length} 段</span>` : ''}
+              ${row.updatedAt || row.createdAt ? `<span>${esc(formatTime(row.updatedAt || row.createdAt))}</span>` : ''}
+            </span>
+          </button>`;
+        }).join('')}
       </div>` : empty('还没有匹配的摘要', summaryQuery ? '换个关键词试试，或切回「全部」查看。' : '点「扫描正文」读取已有标签，或用「补写旧聊天」批量补齐。', 'book');
   }
 
@@ -285,16 +384,31 @@ export function storyApp(ctx) {
     </div>` : '';
 
     const { counts } = summaryRows(s);
+    const treeMeta = buildSummaryTree(s.summaries || {}, { order: summaryOrder });
     const isDesc = summaryOrder === 'desc';
+    const isTree = summaryViewMode === 'tree';
     const list = summaryListHTML(s);
     lastResults.summary = list;
 
+    const ladderHtml = treeMeta.levels.length ? `<div class="story-ladder" aria-label="摘要树层级结构">
+      <div class="story-ladder-head">
+        <span class="story-ladder-kicker">${icon('branch')}<span>摘要压缩树 · 最高 ${esc(getSummaryLevelMeta(treeMeta.maxLevel).badge)}</span></span>
+        <span class="story-ladder-hint">可逐级向上再总结</span>
+      </div>
+      <div class="story-ladder-chain">
+        ${treeMeta.levels.map((lv, idx) => `${idx > 0 ? '<span class="story-ladder-arrow" aria-hidden="true">›</span>' : ''}<button type="button" class="story-ladder-node" data-level="${Math.min(4, lv.level)}" data-action="summary-filter" data-value="${summaryFilter === `L${lv.level}` ? 'all' : `L${lv.level}`}" aria-pressed="${summaryFilter === `L${lv.level}`}">
+          <b>${esc(lv.badge)}</b><span>${esc(lv.short)} ${lv.count}</span>
+        </button>`).join('')}
+      </div>
+    </div>` : '';
+
     return `<div class="story-stage">
       ${banner}
+      ${ladderHtml}
       <div class="story-action-bar">
         <button type="button" class="secondary" data-action="scan" ${s.busy ? 'disabled' : ''}>${icon('refresh')}<span>扫描正文</span></button>
         <button type="button" class="secondary" data-action="gen-stage" ${s.busy ? 'disabled' : ''}>${icon('layers')}<span>生成阶段总结</span></button>
-        <button type="button" class="secondary" data-action="gen-epic" ${s.busy ? 'disabled' : ''}>${icon('book')}<span>生成多次总结</span></button>
+        <button type="button" class="secondary" data-action="gen-epic" ${s.busy ? 'disabled' : ''}>${icon('book')}<span>生成多次/再总结</span></button>
         <button type="button" class="secondary" data-action="open-backfill" ${s.busy ? 'disabled' : ''}>${icon('wand')}<span>补写旧聊天</span></button>
       </div>
 
@@ -303,7 +417,8 @@ export function storyApp(ctx) {
       </div>
 
       <div class="story-search-row">
-        <input type="search" class="search" data-field="summary-search" aria-label="搜索摘要" placeholder="按标题、楼层或关键词筛选…" value="${esc(summaryQuery)}">
+        <input type="search" class="search" data-field="summary-search" aria-label="搜索摘要" placeholder="按标题、楼层、层级或关键词筛选…" value="${esc(summaryQuery)}">
+        <button type="button" class="secondary story-sort-btn" data-action="summary-view-toggle" aria-pressed="${isTree}" title="切换摘要树与平铺列表">${icon(isTree ? 'branch' : 'grid')}<span>${isTree ? '摘要树' : '平铺'}</span></button>
         <button type="button" class="secondary story-sort-btn" data-action="summary-sort" aria-pressed="${isDesc}" aria-label="切换摘要排序：当前${isDesc ? '最新在前' : '最早在前'}" title="切换最新在前 / 最早在前">${icon(isDesc ? 'down' : 'up')}<span>${isDesc ? '最新' : '最早'}</span></button>
         ${s.canUndoSummary ? btn('undo-summary', '撤回', 'secondary') : ''}
       </div>
@@ -311,38 +426,295 @@ export function storyApp(ctx) {
       <div class="story-results" data-story-results="summary">${list}</div>
     </div>`;
   }
+  /** Renders arbitrary-depth recursive Place Atlas Tree (大地点 → 中地点 → 小地点 → …). */
+  function renderPlaceTreeHTML(allPlaceCards, filteredPlaceCards) {
+    const keepIds = new Set(filteredPlaceCards.map(c => c.id));
+    const tree = buildPlaceTree(allPlaceCards);
+    const prune = nodes => nodes.map(node => {
+      const children = prune(node.children || []);
+      const selfKeep = node.card && keepIds.has(node.card.id);
+      if (!selfKeep && !children.length) return null;
+      return { ...node, children };
+    }).filter(Boolean);
+    const visibleRoots = prune(tree);
+    if (!visibleRoots.length) return empty('还没有匹配的地点卡片', '点「新建卡片」创建大地点，或在任意地点上点「＋」逐层挂载子地点。', 'pin');
+
+    const renderNode = node => {
+      const depthTier = Math.min(4, node.depth);
+      const card = node.card;
+      const desc = card ? String(card.fields?.描述 || card.fields?.常在此处 || '').trim() : '';
+      const childCount = node.children.length;
+      const rowMain = card
+        ? `<button type="button" class="story-place-btn" data-action="open-fact" data-id="${esc(card.id)}">
+            <span class="story-place-pin" data-depth="${depthTier}">${icon('pin')}</span>
+            <span class="story-place-info">
+              <span class="story-place-title-row">
+                <strong>${esc(card.name)}</strong>
+                ${childCount ? `<span class="story-pill">${childCount} 处下级</span>` : ''}
+                ${card.pinned ? '<span class="story-pill solid">置顶</span>' : card.injected ? '<span class="story-pill accent">本轮注入</span>' : ''}
+                ${card.status === 'retired' ? '<span class="story-pill">已结束</span>' : ''}
+              </span>
+              ${desc ? `<small>${esc(desc)}</small>` : ''}
+            </span>
+          </button>`
+        : `<button type="button" class="story-place-btn is-virtual" data-action="create-virtual-place" data-place-name="${esc(node.name)}" data-parent-path="${esc(node.path.slice(0, -1).join(' → '))}">
+            <span class="story-place-pin is-virtual" data-depth="${depthTier}">${icon('pin')}</span>
+            <span class="story-place-info">
+              <span class="story-place-title-row">
+                <strong>${esc(node.name)}</strong>
+                <span class="story-pill">层级分组 · ${childCount} 处</span>
+              </span>
+              <small>点击为「${esc(node.name)}」补充地点说明卡</small>
+            </span>
+          </button>`;
+      const addChildBtn = `<button type="button" class="story-place-add" data-action="new-child-place" data-parent-path="${esc(node.path.join(' → '))}" aria-label="在${esc(node.name)}下新建子地点" title="在「${esc(node.name)}」下新建子地点">${icon('plus')}</button>`;
+
+      if (childCount > 0) {
+        return `<details class="story-place-branch" data-depth="${depthTier}" open>
+          <summary class="story-place-head">
+            <span class="story-place-caret" aria-hidden="true">${icon('chevron')}</span>
+            ${rowMain}
+            ${addChildBtn}
+          </summary>
+          <div class="story-place-children">${node.children.map(renderNode).join('')}</div>
+        </details>`;
+      }
+      return `<div class="story-place-leaf" data-depth="${depthTier}">
+        <span class="story-place-dot" aria-hidden="true"></span>
+        ${rowMain}
+        ${addChildBtn}
+      </div>`;
+    };
+
+    return `<div class="story-list story-place-tree" data-story-place-tree>${visibleRoots.map(renderNode).join('')}</div>`;
+  }
+
+  /** Splits a relationship's pair text ("夏尔 与 塞巴斯蒂安" / "A — B") into two clean actor chips. */
+  function parseRelationPair(card) {
+    const raw = String(card.fields?.双方 || card.name || '').trim();
+    const parts = raw.split(/\s*(?:与|和|跟|&|×|↔|⇄|—|–|-|\/|、)\s*/).map(s => s.trim()).filter(Boolean);
+    return parts.length >= 2 ? [parts[0], parts.slice(1).join(' / ')] : null;
+  }
+
+  /** Renders a fact card with a distinct visual archetype per kind so users tell kinds apart at a glance. */
+  function renderFactCardHTML(card, placeCards) {
+    const f = card.fields || {};
+    const statusPills = `${card.pinned ? '<span class="story-pill solid">置顶</span>' : card.injected ? '<span class="story-pill accent">已注入</span>' : ''}${card.status === 'retired' ? '<span class="story-pill">已结束</span>' : ''}`;
+    const footerMeta = (card.aliases?.length || card.userFields?.length) ? `<span class="story-card-meta">
+      ${card.aliases?.length ? `<span>别名：${esc(card.aliases.slice(0, 3).join(' / '))}</span>` : ''}
+      ${card.userFields?.length ? `<span>已锁定 ${card.userFields.length} 项</span>` : ''}
+    </span>` : '';
+
+    if (card.kind === 'person') {
+      const initial = Array.from(String(card.name || '?').trim())[0] || '?';
+      const situation = String(f.处境 || '').trim();
+      const extra = ['目标', '性格', '外貌', '持有', '认知']
+        .map(k => (String(f[k] || '').trim() ? `${k}：${String(f[k]).trim()}` : ''))
+        .filter(Boolean).slice(0, 2).join(' · ');
+      return `<button type="button" class="story-card story-dossier-card is-person" data-fact-kind="person" data-action="open-fact" data-id="${esc(card.id)}">
+        <span class="story-person-layout">
+          <span class="story-person-avatar" aria-hidden="true">${esc(initial)}</span>
+          <span class="story-person-main">
+            <span class="story-card-head">
+              <span class="story-card-title">${esc(card.name)}</span>
+              <span class="story-kind-badge" data-kind="person">${icon('person')}<span>${esc(card.kindLabel)}</span></span>
+              ${statusPills}
+            </span>
+            ${situation ? `<span class="story-person-status"><i aria-hidden="true"></i><span>${esc(situation)}</span></span>` : ''}
+            ${extra ? `<p class="story-card-body">${esc(extra)}</p>` : (!situation ? '<p class="story-card-body">（点击查看或补充人物档案）</p>' : '')}
+            ${footerMeta}
+          </span>
+        </span>
+      </button>`;
+    }
+
+    if (card.kind === 'relationship') {
+      const pair = parseRelationPair(card);
+      const currentRel = String(f.当前关系 || '').trim();
+      const baseRel = String(f.基础关系 || '').trim();
+      const attitude = String(f.态度 || '').trim();
+      return `<button type="button" class="story-card story-dossier-card is-relationship" data-fact-kind="relationship" data-action="open-fact" data-id="${esc(card.id)}">
+        <span class="story-card-head">
+          <span class="story-kind-badge" data-kind="relationship">${icon('chain')}<span>${esc(card.kindLabel)}</span></span>
+          ${baseRel ? `<span class="story-rel-base">${esc(baseRel)}</span>` : ''}
+          ${statusPills}
+        </span>
+        ${pair ? `<span class="story-rel-pair">
+          <span class="story-rel-actor">${esc(pair[0])}</span>
+          <span class="story-rel-link" aria-hidden="true">${icon('chain')}</span>
+          <span class="story-rel-actor">${esc(pair[1])}</span>
+        </span>` : `<span class="story-card-title">${esc(card.name)}</span>`}
+        ${currentRel ? `<span class="story-rel-state">${esc(currentRel)}</span>` : ''}
+        ${attitude ? `<p class="story-card-body">${esc(attitude)}</p>` : (!currentRel ? '<p class="story-card-body">（点击补充双方态度与关系变化）</p>' : '')}
+        ${footerMeta}
+      </button>`;
+    }
+
+    if (card.kind === 'place') {
+      const placeInfo = resolvePlaceHierarchy(card, placeCards);
+      const desc = String(f.描述 || '').trim();
+      const regulars = String(f.常在此处 || '').trim();
+      return `<button type="button" class="story-card story-dossier-card is-place" data-fact-kind="place" data-action="open-fact" data-id="${esc(card.id)}">
+        <span class="story-slot-layout">
+          <span class="story-place-tile" aria-hidden="true">${icon('pin')}</span>
+          <span class="story-slot-main">
+            <span class="story-card-head">
+              <span class="story-card-title">${esc(card.name)}</span>
+              <span class="story-kind-badge" data-kind="place">${icon('pin')}<span>${esc(card.kindLabel)}</span></span>
+              ${statusPills}
+            </span>
+            ${placeInfo?.parentPathText ? `<span class="story-place-crumb">${icon('pin')}<span>${esc(placeInfo.parentPathText)}</span></span>` : ''}
+            ${desc ? `<p class="story-card-body">${esc(desc)}</p>` : ''}
+            ${regulars ? `<span class="story-card-meta"><span>常在此处：${esc(regulars)}</span></span>` : ''}
+            ${footerMeta}
+          </span>
+        </span>
+      </button>`;
+    }
+
+    if (card.kind === 'item') {
+      const holder = String(f.持有者 || '').trim();
+      const detail = [f.描述, f.意义].map(v => String(v || '').trim()).filter(Boolean).join(' · ');
+      return `<button type="button" class="story-card story-dossier-card is-item" data-fact-kind="item" data-action="open-fact" data-id="${esc(card.id)}">
+        <span class="story-slot-layout">
+          <span class="story-item-slot" aria-hidden="true">${icon('bag')}</span>
+          <span class="story-slot-main">
+            <span class="story-card-head">
+              <span class="story-card-title">${esc(card.name)}</span>
+              <span class="story-kind-badge" data-kind="item">${icon('bag')}<span>${esc(card.kindLabel)}</span></span>
+              ${statusPills}
+            </span>
+            ${holder ? `<span class="story-item-holder">持有 · ${esc(holder)}</span>` : ''}
+            <p class="story-card-body">${esc(detail || '（点击补充物品特征与剧情意义）')}</p>
+            ${footerMeta}
+          </span>
+        </span>
+      </button>`;
+    }
+
+    if (card.kind === 'thread') {
+      const stateText = String(f.状态 || '').trim();
+      const isDone = /已了|失效|完成|结束|放弃|作废|取消/.test(stateText) || card.status === 'retired';
+      const deadline = String(f.期限 || '').trim();
+      const bodyText = [f.内容, f.参与者 ? `牵涉：${f.参与者}` : ''].map(v => String(v || '').trim()).filter(Boolean).join(' · ');
+      return `<button type="button" class="story-card story-dossier-card is-thread${isDone ? ' is-done' : ''}" data-fact-kind="thread" data-action="open-fact" data-id="${esc(card.id)}">
+        <span class="story-card-head">
+          <span class="story-thread-led${isDone ? ' is-done' : ''}" aria-hidden="true"></span>
+          <span class="story-card-title">${esc(card.name)}</span>
+          <span class="story-kind-badge" data-kind="thread">${icon('compass')}<span>${esc(stateText || card.kindLabel)}</span></span>
+          ${deadline ? `<span class="story-pill">限 · ${esc(deadline)}</span>` : ''}
+          ${statusPills}
+        </span>
+        <p class="story-card-body">${esc(bodyText || '（点击补充线索起因、进展与结果）')}</p>
+        ${footerMeta}
+      </button>`;
+    }
+
+    if (card.kind === 'rule') {
+      const scope = String(f.影响范围 || '').trim();
+      const bodyText = String(f.说明 || '').trim();
+      return `<button type="button" class="story-card story-dossier-card is-rule" data-fact-kind="rule" data-action="open-fact" data-id="${esc(card.id)}">
+        <span class="story-card-head">
+          <span class="story-kind-badge" data-kind="rule">${icon('book')}<span>${esc(card.kindLabel)}</span></span>
+          <span class="story-card-title">${esc(card.name)}</span>
+          ${scope ? `<span class="story-pill">${esc(scope)}</span>` : ''}
+          ${statusPills}
+        </span>
+        <p class="story-card-body">${esc(bodyText || '（点击补充世界观规则说明）')}</p>
+        ${footerMeta}
+      </button>`;
+    }
+
+    const noteBody = String(f.内容 || '').trim() || Object.entries(f).filter(([, val]) => String(val || '').trim()).map(([k, val]) => `${k}：${String(val).trim()}`).join(' · ');
+    return `<button type="button" class="story-card story-dossier-card is-note" data-fact-kind="${esc(card.kind)}" data-action="open-fact" data-id="${esc(card.id)}">
+      <span class="story-card-head">
+        <span class="story-kind-badge" data-kind="${esc(card.kind)}">${icon(KIND_ICON[card.kind] || 'edit')}<span>${esc(card.kindLabel)}</span></span>
+        <span class="story-card-title">${esc(card.name)}</span>
+        ${statusPills}
+      </span>
+      <p class="story-card-body">${esc(noteBody || '（点击查看或补充便签内容）')}</p>
+      ${footerMeta}
+    </button>`;
+  }
+
   /** The fact cards the kind filter and what is typed leave: the list itself, as the page draws it. */
   function factsListHTML(s) {
     const cards = s.facts?.cards || [];
+    const placeCards = cards.filter(c => c.kind === 'place');
     const needle = factQuery.trim().toLowerCase();
     const filtered = cards.filter(card => {
       if (factKind !== 'all' && card.kind !== factKind) return false;
       if (!needle) return true;
       const fieldsText = Object.values(card.fields || {}).join(' ');
-      return `${card.name} ${(card.aliases || []).join(' ')} ${fieldsText}`.toLowerCase().includes(needle);
+      const placePath = card.kind === 'place' ? resolvePlaceHierarchy(card, placeCards).pathText : '';
+      return `${card.name} ${(card.aliases || []).join(' ')} ${fieldsText} ${placePath}`.toLowerCase().includes(needle);
     });
+    if (factKind === 'place' && placeViewMode === 'tree') {
+      return renderPlaceTreeHTML(placeCards, filtered);
+    }
     return filtered.length ? `<div class="story-list">
-        ${filtered.map(card => {
-          const previewLines = Object.entries(card.fields || {})
-            .filter(([, val]) => String(val || '').trim())
-            .slice(0, 3)
-            .map(([k, val]) => `${k}：${String(val).trim()}`)
-            .join(' · ');
-          return `<button type="button" class="story-card" data-action="open-fact" data-id="${esc(card.id)}">
-            <span class="story-card-head">
-              <span class="story-pill">${esc(card.kindLabel)}</span>
-              <span class="story-card-title">${esc(card.name)}</span>
-              ${card.pinned ? '<span class="story-pill solid">置顶</span>' : card.injected ? '<span class="story-pill accent">本轮已注入</span>' : ''}
-              ${card.status === 'retired' ? '<span class="story-pill">已结束</span>' : ''}
-            </span>
-            <p class="story-card-body">${esc(previewLines || '（点击查看或补充详细内容）')}</p>
-            <span class="story-card-meta">
-              ${card.aliases?.length ? `<span>别名：${esc(card.aliases.slice(0, 3).join(' / '))}</span>` : ''}
-              ${card.userFields?.length ? `<span>已手动锁定 ${card.userFields.length} 项</span>` : ''}
-            </span>
-          </button>`;
-        }).join('')}
-      </div>` : empty('还没有事实卡片', '点「整理事实」从已有摘要里自动提炼，或点「新建卡片」手动添加人物、线索与便签。', 'person');
+        ${filtered.map(card => renderFactCardHTML(card, placeCards)).join('')}
+      </div>` : empty('还没有事实卡片', '点「整理事实」从已有摘要里自动提炼，或点「新建卡片」手动添加人物、地点、线索与便签。', 'person');
+  }
+
+  /** Renders the upgraded Live Scene Monitor Slate at the top of the Facts tab. */
+  function renderSceneSlateHTML(f) {
+    const cards = f.cards || [];
+    const sceneLoc = f.sceneFrame?.locationPath || f.sceneFrame?.location || '';
+    const presentNames = Array.isArray(f.sceneFrame?.presentNames) ? f.sceneFrame.presentNames.filter(Boolean) : [];
+    const mainline = String(f.reflection?.mainline || '').trim();
+    if (!sceneLoc && !presentNames.length && !mainline) return '';
+
+    const findCardByName = (kind, rawName) => {
+      const target = String(rawName || '').trim().toLowerCase();
+      if (!target) return null;
+      return cards.find(c => c.kind === kind && (
+        String(c.name || '').trim().toLowerCase() === target
+        || (c.aliases || []).some(a => String(a || '').trim().toLowerCase() === target)
+      )) || null;
+    };
+
+    const locSegments = sceneLoc ? sceneLoc.split(/\s*[›→>\/]\s*/).map(s => s.trim()).filter(Boolean) : [];
+    const matchedPlace = locSegments.length ? findCardByName('place', locSegments.at(-1)) : null;
+
+    const locRow = locSegments.length ? `<div class="story-scene-row">
+      <span class="story-scene-ico is-place" aria-hidden="true">${icon('pin')}</span>
+      <div class="story-scene-val">
+        <span class="story-scene-label">当前地点</span>
+        ${matchedPlace
+          ? `<button type="button" class="story-scene-loc-btn" data-action="open-fact" data-id="${esc(matchedPlace.id)}">${locSegments.map((seg, idx) => `${idx > 0 ? '<i class="story-scene-sep" aria-hidden="true">›</i>' : ''}<span>${esc(seg)}</span>`).join('')}</button>`
+          : `<span class="story-scene-loc-text">${locSegments.map((seg, idx) => `${idx > 0 ? '<i class="story-scene-sep" aria-hidden="true">›</i>' : ''}<span>${esc(seg)}</span>`).join('')}</span>`}
+      </div>
+    </div>` : '';
+
+    const castRow = presentNames.length ? `<div class="story-scene-row">
+      <span class="story-scene-ico is-person" aria-hidden="true">${icon('person')}</span>
+      <div class="story-scene-val">
+        <span class="story-scene-label">在场人物</span>
+        <div class="story-scene-cast">${presentNames.map(name => {
+          const hit = findCardByName('person', name);
+          const initial = Array.from(String(name))[0] || '?';
+          return hit
+            ? `<button type="button" class="story-scene-chip is-link" data-action="open-fact" data-id="${esc(hit.id)}"><i aria-hidden="true">${esc(initial)}</i><span>${esc(name)}</span></button>`
+            : `<span class="story-scene-chip"><i aria-hidden="true">${esc(initial)}</i><span>${esc(name)}</span></span>`;
+        }).join('')}</div>
+      </div>
+    </div>` : '';
+
+    const plotRow = mainline ? `<div class="story-scene-plot">
+      <span class="story-scene-label">${icon('story')}<span>主线脉络</span></span>
+      <p>${esc(mainline)}</p>
+    </div>` : '';
+
+    return `<section class="story-scene-slate" aria-label="当前场景监视卡">
+      <div class="story-scene-slate-head">
+        <span class="story-scene-kicker"><i class="story-rec-dot" aria-hidden="true"></i>LIVE SCENE · 当前场次</span>
+        ${presentNames.length ? `<span class="story-pill accent">${presentNames.length} 人在场</span>` : ''}
+      </div>
+      ${locRow}
+      ${castRow}
+      ${plotRow}
+    </section>`;
   }
 
   function renderFactsTab(s) {
@@ -354,11 +726,7 @@ export function storyApp(ctx) {
       <div class="story-banner-acts">${btn('open-conflicts', `处理冲突（${conflicts.length}）`, 'primary')}</div>
     </div>` : '';
 
-    const sceneBits = [];
-    if (f.sceneFrame?.location) sceneBits.push(`<strong>当前地点</strong>：${esc(f.sceneFrame.location)}`);
-    if (f.sceneFrame?.presentNames?.length) sceneBits.push(`<strong>在场人物</strong>：${esc(f.sceneFrame.presentNames.join('、'))}`);
-    if (f.reflection?.mainline) sceneBits.push(`<strong>主线脉络</strong>：${esc(f.reflection.mainline)}`);
-    const sceneStrip = sceneBits.length ? `<div class="story-scene-box">${sceneBits.map(line => `<div>${line}</div>`).join('')}</div>` : '';
+    const sceneStrip = renderSceneSlateHTML(f);
 
     const cards = f.cards || [];
     const kinds = [{ id: 'all', label: '全部' }, ...(f.kinds || [])];
@@ -378,12 +746,13 @@ export function storyApp(ctx) {
       <div class="story-filters" role="group" aria-label="事实分类筛选">
         ${kinds.map(k => {
           const count = k.id === 'all' ? cards.length : cards.filter(c => c.kind === k.id).length;
-          return `<button type="button" class="story-filter" data-action="fact-kind" data-value="${esc(k.id)}" aria-pressed="${factKind === k.id}">${esc(k.label)} ${count}</button>`;
+          return `<button type="button" class="story-filter" data-kind="${esc(k.id)}" data-action="fact-kind" data-value="${esc(k.id)}" aria-pressed="${factKind === k.id}">${k.id !== 'all' ? icon(KIND_ICON[k.id] || 'book') : ''}<span>${esc(k.label)} ${count}</span></button>`;
         }).join('')}
       </div>
 
       <div class="story-search-row">
-        <input type="search" class="search" data-field="fact-search" aria-label="搜索事实卡片" placeholder="按名字、别名或内容筛选…" value="${esc(factQuery)}">
+        <input type="search" class="search" data-field="fact-search" aria-label="搜索事实卡片" placeholder="${factKind === 'place' ? '搜索大/中/小任意层级地点…' : '按名字、别名或内容筛选…'}" value="${esc(factQuery)}">
+        ${factKind === 'place' ? `<button type="button" class="secondary story-sort-btn" data-action="place-view-toggle" aria-pressed="${placeViewMode === 'tree'}" title="切换层级树与平铺视图">${icon(placeViewMode === 'tree' ? 'branch' : 'grid')}<span>${placeViewMode === 'tree' ? '层级树' : '平铺'}</span></button>` : ''}
       </div>
 
       <div class="story-results" data-story-results="facts">${list}</div>
@@ -646,12 +1015,12 @@ export function storyApp(ctx) {
         ${warnLines.length ? `<div class="story-gen-warn">${warnLines.map(w => `<div>${esc(w)}</div>`).join('')}</div>` : ''}
 
         ${isEpic ? `<div class="story-gen-group">
-          ${groupTitle('总结来源')}
+          ${groupTitle('总结来源（可逐级往上再总结）')}
           <div class="segmented" role="group" aria-label="多次总结来源">
             ${[
               ['auto', '自动'],
               ['stage', `阶段总结 ${pv.sourceCounts?.stage ?? 0}`],
-              ['epic', `多次总结 ${pv.sourceCounts?.epic ?? 0}`],
+              ['epic', `多次再总结 ${pv.sourceCounts?.epic ?? 0}`],
             ].map(([val, lbl]) => `<button type="button" data-gen-source="${val}" aria-pressed="${cfg.sourceMode === val}">${esc(lbl)}</button>`).join('')}
           </div>
         </div>` : ''}
@@ -920,15 +1289,27 @@ export function storyApp(ctx) {
     const all = [...(snap?.summaries?.epic || []), ...(snap?.summaries?.stage || []), ...(snap?.summaries?.story || [])];
     const item = all.find(r => r.hash === hash);
     if (!item) return;
+    const lvl = Math.max(0, Number(item.level ?? 0));
+    const lvlMeta = getSummaryLevelMeta(lvl);
+    const parentItems = (item.parentHashes || []).map(h => all.find(r => r.hash === h)).filter(Boolean);
+    const childItems = (item.childHashes || []).map(h => all.find(r => r.hash === h)).filter(Boolean);
     const readable = String(item.content || '').replace(/<\/?bakemono>/gi, '').trim() || item.plain || '（空内容）';
-    openSheet(item.title || item.kindLabel, `<div class="story-sheet-stack">
+    const d = openSheet(item.title || item.kindLabel, `<div class="story-sheet-stack">
       <div class="story-card-meta">
-        <span class="story-pill accent">${esc(item.kindLabel)}</span>
-        ${item.range ? `<span>${esc(item.range)}</span>` : ''}
+        <span class="story-lvl-badge" data-level="${Math.min(4, lvl)}">${esc(lvlMeta.badge)} · ${esc(item.kindLabel || lvlMeta.label)}</span>
+        ${item.range ? `<span class="story-frame-code">${esc(item.range)}</span>` : ''}
         ${item.covered ? '<span class="story-pill">已并入上级总结</span>' : ''}
         ${item.updatedAt || item.createdAt ? `<span>${esc(formatTime(item.updatedAt || item.createdAt))}</span>` : ''}
       </div>
+      ${parentItems.length ? `<div class="story-fact-block">
+        <div class="story-fact-block-label"><span>所属上级总结</span></div>
+        <div class="story-subplace-chips">${parentItems.map(p => `<button type="button" class="story-subplace-chip" data-jump-summary="${esc(p.hash)}">${icon('layers')}<span>${esc(getSummaryLevelMeta(p.level ?? 0).badge)} · ${esc(p.title)}</span></button>`).join('')}</div>
+      </div>` : ''}
       <div class="story-summary-body">${esc(readable)}</div>
+      ${childItems.length ? `<div class="story-fact-block">
+        <div class="story-fact-block-label"><span>由以下 ${childItems.length} 段下级总结压缩而来</span></div>
+        <div class="story-subplace-chips">${childItems.map(ch => `<button type="button" class="story-subplace-chip" data-jump-summary="${esc(ch.hash)}">${icon('branch')}<span>${esc(getSummaryLevelMeta(ch.level ?? 0).badge)} · ${esc(ch.title)}${ch.range ? `（${esc(ch.range)}）` : ''}</span></button>`).join('')}</div>
+      </div>` : ''}
     </div>`, [], {
       headerMoreLabel: '摘要操作',
       headerMore: async previewDialog => {
@@ -952,6 +1333,12 @@ export function storyApp(ctx) {
           refresh();
         }
       },
+    });
+    d.body.addEventListener('click', e => {
+      const jump = e.target.closest('[data-jump-summary]');
+      if (!jump) return;
+      d.close();
+      openSummaryDetail(jump.dataset.jumpSummary);
     });
   }
 
@@ -979,17 +1366,23 @@ export function storyApp(ctx) {
     const meta = kinds.find(k => k.id === card.kind);
     const fieldOrder = meta?.fields || Object.keys(card.fields || {});
     const locked = new Set(card.userFields || []);
+    const allPlaceCards = (snap?.facts?.cards || []).filter(c => c.kind === 'place');
+    const placeInfo = card.kind === 'place' ? resolvePlaceHierarchy(card, allPlaceCards) : null;
+    const childPlaces = card.kind === 'place'
+      ? allPlaceCards.filter(other => other.id !== card.id && resolvePlaceHierarchy(other, allPlaceCards).ancestors.at(-1) === card.name)
+      : [];
     const entries = fieldOrder
       .map(key => [key, String(card.fields?.[key] || '').trim()])
       .filter(([, val]) => val);
 
     const previewHtml = `<div class="story-fact-view">
       <div class="story-fact-tags">
-        <span class="story-pill accent">${esc(card.kindLabel)}</span>
+        <span class="story-kind-badge" data-kind="${esc(card.kind)}">${icon(KIND_ICON[card.kind] || 'book')}<span>${esc(card.kindLabel)}</span></span>
         ${card.pinned ? '<span class="story-pill solid">置顶常驻</span>' : ''}
         ${card.injected ? '<span class="story-pill accent">本轮已注入</span>' : ''}
         ${card.status === 'retired' ? '<span class="story-pill">已结束</span>' : ''}
       </div>
+      ${placeInfo?.pathText ? `<div class="story-place-crumb is-detail">${icon('pin')}<span>${esc(placeInfo.pathText)}</span></div>` : ''}
       ${card.aliases?.length || card.triggers?.length || card.relations?.length ? `<div class="story-scene-box">
         ${card.aliases?.length ? `<div><strong>别名</strong>：${esc(card.aliases.join('、'))}</div>` : ''}
         ${card.triggers?.length ? `<div><strong>触发词</strong>：${esc(card.triggers.join('、'))}</div>` : ''}
@@ -1001,14 +1394,19 @@ export function storyApp(ctx) {
           <p>${esc(val)}</p>
         </div>`).join('')}
       </div>` : '<div class="story-scene-box"><div>这张卡片还没有填写具体内容，点右上角「⋯ → 编辑卡片」即可补充。</div></div>'}
+      ${childPlaces.length ? `<div class="story-fact-block">
+        <div class="story-fact-block-label"><span>下级地点（${childPlaces.length}）</span></div>
+        <div class="story-subplace-chips">${childPlaces.map(ch => `<button type="button" class="story-subplace-chip" data-jump-place="${esc(ch.id)}">${icon('pin')}<span>${esc(ch.name)}</span></button>`).join('')}</div>
+      </div>` : ''}
       ${card.evidenceFloors?.length ? `<div class="story-card-meta"><span>来源楼层：第 ${esc(card.evidenceFloors.slice(-8).join('、'))} 楼</span></div>` : ''}
     </div>`;
 
-    openSheet(card.name, previewHtml, [], {
+    const previewSheet = openSheet(card.name, previewHtml, [], {
       headerMoreLabel: '卡片操作',
       headerMore: async previewDialog => {
         const choice = await menu(ctx, `${card.name} · 操作`, [
           { key: 'edit', icon: 'edit', label: '编辑卡片', note: '修改名称、别名、字段或合并重复卡' },
+          ...(card.kind === 'place' ? [{ key: 'add-child', icon: 'plus', label: '新建下级子地点', note: `在「${card.name}」下继续细分地点层级` }] : []),
           { key: 'pin', icon: 'tack', label: card.pinned ? '取消置顶' : '置顶常驻', note: card.pinned ? '恢复按剧情相关性自动带入' : '每轮对话都强制注入这张卡片' },
           { key: 'history', icon: 'clock', label: '查看变化经过', note: '浏览这张卡片历次修改记录' },
           { key: 'status', icon: 'check', label: card.status === 'retired' ? '恢复为活跃' : '标记为已结束', note: card.status === 'retired' ? '重新参与剧情注入' : '归档保留，不再优先占用注入预算' },
@@ -1018,6 +1416,9 @@ export function storyApp(ctx) {
         if (choice === 'edit') {
           previewDialog.close();
           openFactEditor(card);
+        } else if (choice === 'add-child') {
+          previewDialog.close();
+          openFactEditor(null, { kind: 'place', parentPath: placeInfo?.chain?.join(' → ') || card.name });
         } else if (choice === 'pin') {
           await ctx.api.storySaveFactCard({ id: card.id, pinned: !card.pinned });
           ctx.notify(card.pinned ? '已取消置顶' : '已置顶常驻');
@@ -1040,27 +1441,40 @@ export function storyApp(ctx) {
         }
       },
     });
+    previewSheet.body.addEventListener('click', e => {
+      const jump = e.target.closest('[data-jump-place]');
+      if (!jump) return;
+      const target = (snap?.facts?.cards || []).find(c => c.id === jump.dataset.jumpPlace);
+      if (target) { previewSheet.close(); openFactPreview(target); }
+    });
   }
 
-  function openFactEditor(existingCard = null) {
+  function openFactEditor(existingCard = null, preset = null) {
     const kinds = snap?.facts?.kinds || [];
-    let currentKind = existingCard?.kind || (factKind !== 'all' ? factKind : 'person');
+    let currentKind = existingCard?.kind || preset?.kind || (factKind !== 'all' ? factKind : 'person');
     const getKindMeta = id => kinds.find(k => k.id === id) || kinds[0] || { id: 'person', label: '人物', fields: ['处境'], hints: {} };
 
     const buildForm = () => {
       const meta = getKindMeta(currentKind);
       const locked = new Set(existingCard?.userFields || []);
       const otherCards = (snap?.facts?.cards || []).filter(c => c.id !== existingCard?.id && c.kind === currentKind);
+      const allPlaces = (snap?.facts?.cards || []).filter(c => c.kind === 'place' && c.id !== existingCard?.id);
+      const initialName = existingCard?.name || preset?.name || '';
+      const fieldValue = k => existingCard?.fields?.[k] ?? (currentKind === 'place' && k === '所属' ? (preset?.parentPath || '') : '');
       return `<div class="story-sheet-stack">
         ${!existingCard ? field('卡片类型', select('cardKind', currentKind, kinds.map(k => [k.id, k.label]))) : ''}
-        ${field('名称', input('cardName', existingCard?.name || '', 'text', 'placeholder="输入名字或标题"'))}
+        ${field('名称', input('cardName', initialName, 'text', 'placeholder="输入名字或标题"'))}
+        ${currentKind === 'place' && allPlaces.length ? field('快捷选择已有上级地点（可选）', select('pickParentPlace', '', [['', '顶级大地点 / 手动填写多层路径…'], ...allPlaces.map(p => {
+          const chain = resolvePlaceHierarchy(p, allPlaces).chain.join(' → ');
+          return [chain || p.name, chain || p.name];
+        })])) : ''}
         ${field('别名（顿号或逗号分隔）', input('cardAliases', (existingCard?.aliases || []).join('、'), 'text', 'placeholder="小名、称号或外号"'))}
         ${field('触发词（提到这些词时自动带入）', input('cardTriggers', (existingCard?.triggers || []).join('、'), 'text', 'placeholder="可选"'))}
         ${currentKind !== 'note' ? field('跨卡关联（格式 关系:卡名，顿号分隔，用于图谱联想）', input('cardRelations', (existingCard?.relations || []).map(r => `${r.rel || '关联'}:${r.target}`).join('、'), 'text', 'placeholder="例如：持有:青玉佩、签署:封锁令"')) : ''}
         ${(meta.fields || []).map(k => {
           const hint = meta.hints?.[k] || '';
           const lockTag = locked.has(k) ? '<span class="story-field-lock">手动锁定</span>' : '';
-          return `<div class="field"><span>${esc(k)}${lockTag}</span><textarea data-fact-field="${esc(k)}" aria-label="${esc(k)}" rows="2" placeholder="${esc(hint)}">${esc(existingCard?.fields?.[k] || '')}</textarea></div>`;
+          return `<div class="field"><span>${esc(k)}${lockTag}</span><textarea data-fact-field="${esc(k)}" aria-label="${esc(k)}" rows="2" placeholder="${esc(hint)}">${esc(fieldValue(k))}</textarea></div>`;
         }).join('')}
         <div class="group">
           ${toggle('cardPinned', '置顶常驻（每轮必注入）', !!existingCard?.pinned)}
@@ -1073,7 +1487,7 @@ export function storyApp(ctx) {
       </div>`;
     };
 
-    const d = openSheet(existingCard ? `编辑 · ${existingCard.name}` : '新建事实卡片', buildForm(), [
+    const d = openSheet(existingCard ? `编辑 · ${existingCard.name}` : preset?.parentPath ? '新建下级地点' : '新建事实卡片', buildForm(), [
       { label: '保存', style: 'primary', onClick: async sheet => {
         const name = String(sheet.body.querySelector('[data-field="cardName"]')?.value || '').trim();
         if (!name) { ctx.notify('请填写卡片名称', { error: true }); return; }
@@ -1105,6 +1519,9 @@ export function storyApp(ctx) {
       if (e.target.matches('[data-field="cardKind"]')) {
         currentKind = e.target.value;
         d.setContent(buildForm());
+      } else if (e.target.matches('[data-field="pickParentPlace"]')) {
+        const parentInput = d.body.querySelector('[data-fact-field="所属"]');
+        if (parentInput && e.target.value) parentInput.value = e.target.value;
       }
     });
     d.body.addEventListener('click', async e => {
@@ -1662,6 +2079,11 @@ export function storyApp(ctx) {
   view.on('click', '[data-action="queue-resume"]', async () => { await ctx.api.storyQueueAction({ action: 'resume' }); refresh(); });
 
   view.on('click', '[data-action="summary-filter"]', el => { summaryFilter = el.dataset.value || 'all'; render(); });
+  view.on('click', '[data-action="summary-view-toggle"]', () => {
+    summaryViewMode = summaryViewMode === 'tree' ? 'flat' : 'tree';
+    if (summaryViewMode === 'tree') summaryFilter = 'all';
+    render();
+  });
   view.on('click', '[data-action="summary-sort"]', () => { summaryOrder = summaryOrder === 'desc' ? 'asc' : 'desc'; render(); });
   function searchInput(el) {
     if (el.dataset.field === 'summary-search') { summaryQuery = el.value; patchResults('summary'); }
@@ -1676,7 +2098,10 @@ export function storyApp(ctx) {
       if (refreshWaiting && !view.disposed && !ctx.doc.activeElement?.matches(searchFields)) render();
     });
   });
-  view.on('click', '[data-action="open-summary"]', el => openSummaryDetail(el.dataset.hash));
+  view.on('click', '[data-action="open-summary"]', (el, e) => {
+    if (el.closest('summary')) { e?.preventDefault?.(); e?.stopPropagation?.(); }
+    openSummaryDetail(el.dataset.hash);
+  });
   view.on('click', '[data-action="undo-summary"]', async el => {
     await view.busy(el, async () => {
       await ctx.api.storyUndoSummary();
@@ -1686,8 +2111,20 @@ export function storyApp(ctx) {
   });
 
   view.on('click', '[data-action="fact-kind"]', el => { factKind = el.dataset.value || 'all'; render(); });
+  view.on('click', '[data-action="place-view-toggle"]', () => { placeViewMode = placeViewMode === 'tree' ? 'flat' : 'tree'; render(); });
   view.on('click', '[data-action="new-fact"]', () => openFactEditor(null));
-  view.on('click', '[data-action="open-fact"]', el => {
+  view.on('click', '[data-action="new-child-place"]', (el, e) => {
+    e?.preventDefault?.();
+    e?.stopPropagation?.();
+    openFactEditor(null, { kind: 'place', parentPath: el.dataset.parentPath || '' });
+  });
+  view.on('click', '[data-action="create-virtual-place"]', (el, e) => {
+    e?.preventDefault?.();
+    e?.stopPropagation?.();
+    openFactEditor(null, { kind: 'place', name: el.dataset.placeName || '', parentPath: el.dataset.parentPath || '' });
+  });
+  view.on('click', '[data-action="open-fact"]', (el, e) => {
+    if (el.closest('summary')) { e?.preventDefault?.(); e?.stopPropagation?.(); }
     const card = (snap?.facts?.cards || []).find(c => c.id === el.dataset.id);
     if (card) openFactPreview(card);
   });

@@ -12,7 +12,7 @@ export const factKindLabels = Object.freeze({
 export const factFields = Object.freeze({
     person: ['处境', '目标', '认知', '持有', '偏好', '性格', '外貌', '备注'],
     relationship: ['双方', '当前关系', '态度', '基础关系'],
-    place: ['描述', '常在此处'],
+    place: ['所属', '描述', '常在此处'],
     item: ['持有者', '描述', '意义'],
     thread: ['内容', '状态', '起因', '结果', '参与者', '期限'],
     rule: ['说明', '影响范围'],
@@ -21,7 +21,7 @@ export const factFields = Object.freeze({
 export const factFieldHints = Object.freeze({
     person: { 处境: '当前位置、伤势、情绪、正在做什么', 目标: '想要什么、在追求什么、动机', 认知: '知晓的秘密、被隐瞒或误以为真的事', 持有: '随身或名下的重要物品', 偏好: '喜好、习惯、雷点禁忌与相处默契', 性格: '稳定的性格特征', 外貌: '外貌与衣着中稳定的部分', 备注: '说法、传闻、其他' },
     relationship: { 双方: '甲 与 乙', 当前关系: '现在的流动状态，如冷战中、秘密恋人', 态度: '甲对乙 / 乙对甲，分开写', 基础关系: '稳定身份，如继母与继子、同僚' },
-    place: { 描述: '是什么地方、现在的样子', 常在此处: '经常在这里的人' },
+    place: { 所属: '上级地点名或路径，可用 → 分隔任意层级，如 大梁 → 青丘城 → 城西街（顶级大地点留空）', 描述: '是什么地方、现在的样子', 常在此处: '经常在这里的人' },
     item: { 持有者: '现在在谁手上、放在哪', 描述: '是什么', 意义: '对剧情或人物的意义' },
     thread: { 内容: '约定、任务或伏笔是什么', 状态: '未了 / 已了 / 失效', 起因: '由哪件事或第几楼引发', 结果: '造成的后果或后续影响', 参与者: '牵涉的人', 期限: '何时之前' },
     rule: { 说明: '设定内容', 影响范围: '影响哪些人、地方或事' },
@@ -78,7 +78,7 @@ export function injectionBudget(settings = {}, contextTokens = 0) {
 export const factFieldLimits = Object.freeze({
     person: { 处境: 60, 目标: 60, 认知: 60, 持有: 40, 偏好: 50, 性格: 40, 外貌: 40, 备注: 120 },
     relationship: { 双方: 20, 当前关系: 40, 态度: 60, 基础关系: 20 },
-    place: { 描述: 60, 常在此处: 30 },
+    place: { 所属: 60, 描述: 60, 常在此处: 30 },
     item: { 持有者: 20, 描述: 40, 意义: 40 },
     thread: { 内容: 60, 状态: 20, 起因: 50, 结果: 50, 参与者: 30, 期限: 20 },
     rule: { 说明: 100, 影响范围: 30 },
@@ -390,7 +390,7 @@ export function pruneIntegrated(facts, knownHashes) {
 
 export function cardMatchesName(card, name) {
     const key = normalizeName(name);
-    return !!key && (normalizeName(card.name) === key || card.aliases.some(alias => normalizeName(alias) === key));
+    return !!key && (normalizeName(card?.name) === key || (card?.aliases || []).some(alias => normalizeName(alias) === key));
 }
 export function isUserPersonaCard(card, userName = '') {
     if (!card || card.kind !== 'person') return false;
@@ -935,4 +935,144 @@ export function countCardsByKind(cards) {
     const counts = Object.fromEntries(factKinds.map(kind => [kind, 0]));
     for (const card of cards) if (card.status === 'active') counts[card.kind] += 1;
     return counts;
+}
+
+const PLACE_SEP_RE = /\s*(?:→|->|›|>|\/|／|—|–|·|－|-)\s*/;
+
+/** Splits a place's `所属` parent path into an ordered root-to-immediate-parent list (supports arbitrary depth). */
+export function parsePlaceParentChain(raw) {
+    const source = String(raw || '').trim();
+    if (!source || /^(?:无|暂无|顶级|根节点|未知)$/.test(source)) return [];
+    const seen = new Set();
+    const out = [];
+    for (const part of source.split(PLACE_SEP_RE)) {
+        const clean = text(part, 80);
+        const key = normalizeName(clean);
+        if (!clean || !key || seen.has(key)) continue;
+        seen.add(key);
+        out.push(clean);
+    }
+    return out;
+}
+
+/**
+ * Resolves the full ancestor hierarchy for a `place` card across arbitrary nesting depth.
+ * Follows both explicit path segments (`大梁 → 青丘城 → 城西街`) and chained card-to-card `所属` links,
+ * safely breaking cycles.
+ */
+export function resolvePlaceHierarchy(card, allCards = []) {
+    if (!card || card.kind !== 'place') return { ancestors: [], ancestorCards: [], chain: [], pathText: '', parentPathText: '', depth: 0 };
+    const placeCards = (allCards || []).filter(item => item && item.kind === 'place');
+    const findPlace = name => placeCards.find(item => cardMatchesName(item, name)) || null;
+    const selfKey = normalizeName(card.name);
+    const visited = new Set([selfKey, ...(card.aliases || []).map(normalizeName).filter(Boolean)]);
+
+    const walk = targetCard => {
+        const rawSegments = parsePlaceParentChain(targetCard?.fields?.所属);
+        if (!rawSegments.length) return [];
+        const resolved = [];
+        for (let i = 0; i < rawSegments.length; i++) {
+            const seg = rawSegments[i];
+            const segKey = normalizeName(seg);
+            if (!segKey || visited.has(segKey)) continue;
+            const matched = findPlace(seg);
+            if (i === 0 && matched && !visited.has(normalizeName(matched.name))) {
+                visited.add(normalizeName(matched.name));
+                for (const al of matched.aliases || []) { const ak = normalizeName(al); if (ak) visited.add(ak); }
+                const higher = walk(matched);
+                resolved.push(...higher, { name: matched.name, card: matched });
+            } else {
+                visited.add(segKey);
+                if (matched) {
+                    visited.add(normalizeName(matched.name));
+                    resolved.push({ name: matched.name, card: matched });
+                } else {
+                    resolved.push({ name: seg, card: null });
+                }
+            }
+        }
+        return resolved;
+    };
+
+    const items = walk(card);
+    const dedup = [];
+    const seenKeys = new Set();
+    for (const item of items) {
+        const k = normalizeName(item.name);
+        if (!k || k === selfKey || seenKeys.has(k)) continue;
+        seenKeys.add(k);
+        dedup.push(item);
+    }
+    const ancestors = dedup.map(item => item.name);
+    const ancestorCards = dedup.map(item => item.card).filter(Boolean);
+    const chain = [...ancestors, card.name];
+    return {
+        ancestors,
+        ancestorCards,
+        chain,
+        pathText: chain.join(' › '),
+        parentPathText: ancestors.join(' › '),
+        depth: ancestors.length,
+    };
+}
+
+/**
+ * Builds an arbitrary-depth recursive location forest from `place` fact cards.
+ * Missing intermediate ancestors are represented as lightweight virtual folder nodes (`virtual: true`)
+ * so deeply nested places stay neatly grouped even before every parent gets its own card.
+ */
+export function buildPlaceTree(cards = []) {
+    const placeCards = (cards || []).filter(item => item && item.kind === 'place');
+    const roots = [];
+    const rootByKey = new Map();
+
+    const ensureChild = (list, map, name, depth, parentPath) => {
+        const key = normalizeName(name);
+        let node = map.get(key);
+        if (!node) {
+            const path = [...parentPath, name];
+            node = { key, name, card: null, virtual: true, depth, path, pathText: path.join(' › '), children: [], childMap: new Map(), totalCards: 0 };
+            map.set(key, node);
+            list.push(node);
+        }
+        return node;
+    };
+
+    // Place shallow cards first so canonical card names populate before deeper virtual nodes.
+    const enriched = placeCards.map(card => ({ card, hierarchy: resolvePlaceHierarchy(card, placeCards) }))
+        .sort((a, b) => a.hierarchy.depth - b.hierarchy.depth);
+
+    for (const { card, hierarchy } of enriched) {
+        let list = roots, map = rootByKey, parentPath = [];
+        for (let d = 0; d < hierarchy.ancestors.length; d++) {
+            const ancName = hierarchy.ancestors[d];
+            const folder = ensureChild(list, map, ancName, d, parentPath);
+            list = folder.children;
+            map = folder.childMap;
+            parentPath = folder.path;
+        }
+        const leaf = ensureChild(list, map, card.name, hierarchy.ancestors.length, parentPath);
+        leaf.name = card.name;
+        leaf.card = card;
+        leaf.virtual = false;
+    }
+
+    const finalize = nodes => {
+        for (const node of nodes) {
+            finalize(node.children);
+            node.totalCards = (node.card ? 1 : 0) + node.children.reduce((sum, ch) => sum + ch.totalCards, 0);
+            delete node.childMap;
+        }
+        nodes.sort((a, b) => {
+            const aPin = a.card?.pinned ? 1 : 0, bPin = b.card?.pinned ? 1 : 0;
+            if (aPin !== bPin) return bPin - aPin;
+            const aRet = a.card?.status === 'retired' ? 1 : 0, bRet = b.card?.status === 'retired' ? 1 : 0;
+            if (aRet !== bRet) return aRet - bRet;
+            const aBranch = a.children.length > 0 ? 1 : 0, bBranch = b.children.length > 0 ? 1 : 0;
+            if (aBranch !== bBranch) return bBranch - aBranch;
+            return b.totalCards - a.totalCards;
+        });
+    };
+    finalize(roots);
+    return roots;
 }

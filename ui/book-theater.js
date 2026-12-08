@@ -145,9 +145,12 @@ const SCENERY_SVG = `<svg class="bt-scenery-svg" viewBox="0 0 420 760" preserveA
 </svg>`;
 
 const CSS = `
-.bt-stage{position:absolute;inset:0;z-index:58;display:flex;flex-direction:column;overflow:hidden;background:#080912;color:#f5f1ea;font-family:"Songti SC","STSong","Noto Serif SC","PingFang SC",serif;user-select:none;-webkit-user-select:none;touch-action:manipulation;opacity:0;transition:opacity .32s ease}
+.bt-stage{position:absolute;inset:0;z-index:58;display:flex;flex-direction:column;overflow:hidden;background:#080912;color:#f5f1ea;font-family:"Songti SC","STSong","Noto Serif SC","PingFang SC",serif;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;touch-action:manipulation;opacity:0;transition:opacity .32s ease}
 .bt-stage[data-in]{opacity:1}
-.bt-stage *{box-sizing:border-box}
+.bt-stage *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+/* On mobile/lite devices, disable infinite SVG-internal animations and card sheen so full-screen SVG masks never force 60fps CPU raster or tap flashes */
+.bt-stage[data-lite] .bt-stars-a,.bt-stage[data-lite] .bt-stars-b,.bt-stage[data-lite] .bt-cloud-a,.bt-stage[data-lite] .bt-cloud-b,.bt-stage[data-lite] .bt-candle-glow,.bt-stage[data-lite] .bt-lanterns,.bt-stage[data-lite] .bt-sheen::after,.bt-stage[data-lite] .bt-crest::before{animation:none}
+.bt-stage[data-lite] .bt-sheen{display:none}
 
 /* === 12 Living Atmospheric Scenery Backdrops === */
 .bt-bg{position:absolute;inset:0;z-index:0;background:radial-gradient(ellipse 90% 62% at 72% 16%,#202c5e 0%,#0d1126 56%,#060710 100%);transition:background .9s ease}
@@ -362,10 +365,11 @@ const CSS = `
 .bt-card[data-side=left] .bt-plate-bar{left:14px}
 .bt-card[data-side=right] .bt-plate-bar{right:14px;flex-direction:row-reverse}
 .bt-crest{position:relative;flex:none;width:40px;height:40px;border-radius:50%;display:grid;place-items:center;background:radial-gradient(circle at 30% 26%,hsla(var(--bt-hue,342),80%,64%,.9),hsla(var(--bt-hue,342),56%,24%,.96));border:1.5px solid hsla(var(--bt-hue,342),90%,82%,.82);box-shadow:0 4px 14px rgba(0,0,0,.46),inset 0 0 0 2.5px rgba(10,12,24,.45);color:#fff;font:900 17px/1 "Songti SC","STSong","Noto Serif SC",serif;isolation:isolate}
-.bt-crest::before{content:'';position:absolute;inset:-6px;border-radius:50%;background:hsl(var(--bt-hue,342),84%,66%);filter:blur(10px);opacity:.38;z-index:-1;animation:bt-crest-pulse 2.4s ease-in-out infinite}
-@keyframes bt-crest-pulse{0%,100%{opacity:.22}50%{opacity:.6}}
+.bt-crest::before{content:'';position:absolute;inset:-10px;border-radius:50%;background:radial-gradient(circle,hsla(var(--bt-hue,342),86%,66%,.56) 0%,hsla(var(--bt-hue,342),80%,60%,.2) 48%,transparent 72%);opacity:.55;z-index:-1;animation:bt-crest-pulse 2.4s ease-in-out infinite}
+@keyframes bt-crest-pulse{0%,100%{opacity:.32}50%{opacity:.85}}
 .bt-speaker{display:inline-flex;align-items:center;gap:6px;padding:5px 12px 5px 9px;border-radius:999px;background:linear-gradient(135deg,rgba(16,19,36,.95),rgba(10,12,24,.94));border:1px solid hsla(var(--bt-hue,342),78%,74%,.58);box-shadow:0 6px 16px rgba(0,0,0,.45);color:hsl(var(--bt-hue,342),90%,88%);font:800 12.5px/1.2 "PingFang SC",system-ui,sans-serif;letter-spacing:.06em;white-space:nowrap;max-width:190px;overflow:hidden;text-overflow:ellipsis}
 .bt-speaker i{flex:none;width:6px;height:6px;border-radius:50%;background:hsl(var(--bt-hue,342),92%,76%)}
+.bt-part-pill{position:absolute;right:12px;bottom:8px;font:700 10.5px/1 "PingFang SC",system-ui,sans-serif;color:rgba(244,224,190,.54);letter-spacing:.06em;pointer-events:none}
 .bt-dir{display:block;margin:-2px 0 8px;font:500 12px/1.5 "PingFang SC",system-ui,sans-serif;font-style:italic;color:rgba(244,216,174,.76);letter-spacing:.04em}
 .bt-card[data-side=right] .bt-dir{text-align:right}
 .bt-emote{position:absolute;top:-48px;width:40px;height:40px;pointer-events:none;z-index:4;animation:bt-em-pop 1.5s cubic-bezier(.22,1.35,.36,1) forwards}
@@ -677,6 +681,7 @@ export function openBookTheater({
 
   const root = doc.createElement('section');
   root.className = 'bt-stage';
+  if (lite) root.setAttribute('data-lite', '');
   root.setAttribute('role', 'dialog');
   root.setAttribute('aria-modal', 'true');
   root.setAttribute('aria-label', `${bookTitle} · 文字剧场`);
@@ -942,7 +947,8 @@ export function openBookTheater({
       b.tone ? `data-tone="${b.tone}"` : '',
       `style="--bt-hue:${b.hue}"`,
     ].filter(Boolean).join(' ');
-    activeEl.innerHTML = `<article class="bt-card" ${attrs}>${eyebrow}${headHtml}<p class="bt-text"></p></article>`;
+    const partPill = b.partCount > 1 ? `<span class="bt-part-pill" aria-label="长台词第${b.partIndex}段，共${b.partCount}段">${b.partIndex}/${b.partCount}</span>` : '';
+    activeEl.innerHTML = `<article class="bt-card" ${attrs}>${eyebrow}${headHtml}<p class="bt-text"></p>${partPill}</article>`;
     const textEl = activeEl.querySelector('.bt-text');
 
     caf(typingRaf); typingRaf = 0;
@@ -972,7 +978,21 @@ export function openBookTheater({
           t += 0.22;
           return `<span class="bt-ch bt-q-sfx" data-sfx-style="${sfxStyle}" style="--bt-ci:${ci++}">${esc(segText)}</span>`;
         }
-        return pieces(segText).map(part => {
+        const raw = pieces(segText);
+        // On mobile/lite devices, group adjacent non-whitespace pieces in pairs to cut DOM nodes & style recalcs in half
+        const list = [];
+        if (lite) {
+          for (let k = 0; k < raw.length; k++) {
+            const cur = raw[k];
+            if (/^[\n \u3000]$/.test(cur)) { list.push(cur); continue; }
+            const nxt = raw[k + 1];
+            if (nxt && !/^[\n \u3000]$/.test(nxt) && !PAUSE[[...cur].pop()]) { list.push(cur + nxt); k++; }
+            else list.push(cur);
+          }
+        } else {
+          list.push(...raw);
+        }
+        return list.map(part => {
           if (/^[\n \u3000]$/.test(part)) return esc(part);
           when.push(t);
           const n = [...part].length, end = [...part].pop();

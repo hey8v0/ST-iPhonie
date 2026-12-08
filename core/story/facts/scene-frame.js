@@ -4,7 +4,7 @@
  * <bakemono> / structured summaries and the latest chat turns so silent characters in the room stay anchored
  * until the scene shifts or they leave. Pure: no DOM, no host, no persistence.
  */
-import { cardMatchesName, cardMentions, clip, isSentChatMessage, isUserPersonaCard } from './model.js';
+import { cardMatchesName, cardMentions, clip, isSentChatMessage, isUserPersonaCard, resolvePlaceHierarchy } from './model.js';
 
 const unknownValue = /^(?:未知|无|暂无|未说明|地点(?:\/状态)?|本[轮楼批]出现角色|在场角色|时间(?:\/时间跨度)?)$/;
 const departureVerb = '(?:先行|转身|起身|独自|已经|已|匆匆|推门|拂袖)?(?:离开|离去|走了|告别|告辞|退下|走出|前往|赶往|动身去|回房休息)';
@@ -229,10 +229,13 @@ export function deriveSceneFrame({ chat = [], summaries = [], facts = null, user
     }
 
     const placeCard = location ? placeCards.find(place => cardMatchesName(place, location) || location.includes(place.name) || place.name.includes(location)) || null : null;
+    const placeHierarchy = placeCard ? resolvePlaceHierarchy(placeCard, placeCards) : null;
+    const locationPath = placeHierarchy?.depth ? placeHierarchy.pathText : location;
 
     return {
         time,
         location,
+        locationPath,
         placeCardId: placeCard?.id || null,
         presentNames: presentNames.slice(0, 10),
         departedNames,
@@ -249,7 +252,7 @@ export function formatSceneFrameLine(frame) {
     if (!frame.location && !frame.time && !frame.immediateState) return '';
     const parts = [
         frame.time ? `时间 ${frame.time}` : '',
-        frame.location ? `地点 ${frame.location}` : '',
+        frame.locationPath || frame.location ? `地点 ${frame.locationPath || frame.location}` : '',
         frame.presentNames?.length ? `在场 ${frame.presentNames.join('、')}` : '',
         frame.immediateState ? `态势 ${frame.immediateState}` : '',
     ].filter(Boolean);

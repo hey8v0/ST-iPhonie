@@ -212,13 +212,13 @@ function hasSpeechEnding(clause) {
 }
 
 /** Epithets / descriptive role nouns kept intact as full character titles (e.g. 裂唇胖子, 古董店老板, 白胡子老头). */
-const EPITHET_SUFFIX = '(?:老板娘|大小姐|大少爷|老道士|小道士|老和尚|小和尚|店小二|老掌柜|黑衣人|白衣人|红衣人|青衣人|蒙面人|神秘人|陌生人|胖子|瘦子|矮子|瞎子|瘸子|疯子|傻子|哑巴|秃子|麻子|拐子|老头|老者|老人|老汉|老太婆|老太太|老太|大爷|大妈|大叔|大婶|阿姨|老板|掌柜|伙计|小二|师傅|师父|师兄|师姐|师弟|师妹|师太|师叔|师伯|道长|道士|和尚|尼姑|仙师|长老|掌门|宗主|教主|帮主|族长|村长|镇长|县令|大人|老爷|夫人|小姐|少爷|公子|姑娘|少女|少年|青年|中年|男人|女人|男子|女子|汉子|壮汉|大汉|书生|医生|大夫|护士|病人|警官|队长|将军|皇帝|皇上|太监|侍卫|士兵|管家|仆人|丫鬟|小孩|孩童|孩子|男孩|女孩|童子|鬼差|妖道|怪物|前辈|晚辈|大哥|二哥|三哥|大姐|店主|摊主|车夫|船夫|门卫|保安|老师|教授|校长|学生|同学|秘书|经理|总裁|侦探|凶手|犯人)';
+const EPITHET_SUFFIX = '(?:老板娘|大小姐|大少爷|老道士|小道士|老和尚|小和尚|店小二|老掌柜|黑衣人|白衣人|红衣人|青衣人|蒙面人|神秘人|陌生人|爸爸|妈妈|父亲|母亲|爷爷|奶奶|外公|外婆|哥哥|姐姐|弟弟|妹妹|叔叔|阿姨|伯伯|婶婶|舅舅|舅妈|姑姑|姑父|公公|婆婆|儿子|女儿|丈夫|妻子|老婆|老公|老爸|老妈|爹爹|娘亲|阿爹|阿娘|胖子|瘦子|矮子|瞎子|瘸子|疯子|傻子|哑巴|秃子|麻子|拐子|老头|老者|老人|老汉|老太婆|老太太|老太|大爷|大妈|大叔|大婶|老板|掌柜|伙计|小二|师傅|师父|师兄|师姐|师弟|师妹|师太|师叔|师伯|道长|道士|和尚|尼姑|仙师|长老|掌门|宗主|教主|帮主|族长|村长|镇长|县令|大人|老爷|夫人|小姐|少爷|公子|姑娘|少女|少年|青年|中年|男人|女人|男子|女子|汉子|壮汉|大汉|书生|医生|大夫|护士|病人|警官|队长|将军|皇帝|皇上|太监|侍卫|士兵|管家|仆人|丫鬟|小孩|孩童|孩子|男孩|女孩|童子|鬼差|妖道|怪物|前辈|晚辈|大哥|二哥|三哥|大姐|店主|摊主|车夫|船夫|门卫|保安|老师|教授|校长|学生|同学|秘书|经理|总裁|侦探|凶手|犯人)';
 const EPITHET_AT_START_RE = new RegExp(`^([\\u4e00-\\u9fff]{0,4}${EPITHET_SUFFIX})`);
 
 const LEAD_STRIP_RE = /^(?:而|但|但是|却|可是|不过|然而|于是|然后|接着|随后|随即|紧接着|此时|这时|这时候|这个时候|忽然|突然|猛地|猛然|刹那间|瞬间|片刻后|良久|半晌|顿了顿|闻言|见状|听罢|听完|听见这话|听到这里|一时间|一时|只见|只听|只觉|原来|其实|一旁的|身旁的|旁边的|对面的|面前的|身后的|门外的|窗边的|屋里的|一旁|身旁|旁边|对面|面前|身后|门外|窗边|那个|那位|这个|这位|一名|一个|一位|几名|几个|那|这)+/;
 
 /** Words/particles that mark the END of a Chinese subject and START of its predicate/modifier. */
-const PREDICATE_STOP_RE = /(?:表情|脸色|神色|面色|神情|眉头|眉心|眼睛|双眼|双目|目光|眼神|嘴角|嘴唇|脸上|面上|耳边|手中|手里|手上|怀里|心里|心中|心底|身子|身体|声音|嗓音|语气|口吻|腔调|话音|这话|此话|此言|这番话|话一出口|刚说完|一说完|说完|说罢|说毕|语毕|道罢|哈哈|嘿嘿|呵呵|嘻嘻|咯咯|哼哼|害羞|羞涩|脸红|愤怒|生气|恼怒|暴怒|开心|高兴|喜悦|欢喜|悲伤|难过|伤心|痛苦|惊讶|吃惊|震惊|惊愕|惊恐|害怕|恐惧|害怕|紧张|慌张|焦急|焦虑|担忧|担心|激动|兴奋|得意|无奈|尴尬|委屈|疑惑|困惑|迷茫|冷静|平静|严肃|郑重|认真|温柔|轻柔|冰冷|冷漠|讥讽|嘲讽|不屑|鄙夷|厌恶|疯狂|癫狂|崩溃|绝望|虚弱|疲惫|颓然|茫然|呆滞|木然|恍然|愕然|悚然|骇然|惨然|黯然|冷冷|淡淡|轻轻|微微|缓缓|慢慢|默默|静静|急忙|连忙|赶紧|立刻|马上|顿时|瞬间|不由|不禁|忍不住|异常|非常|十分|极为|极其|有些|有点|似乎|好像|仿佛|简直|根本|一边|一面|一听|一愣|一惊|一笑|一叹|一怔|转头|回头|转身|抬头|低头|仰头|抬起|低下|伸手|抬手|摆手|挥手|招手|点点头|摇摇头|咬牙|皱眉|挑眉|咧嘴|眯眼|眯着|睁开|闭眼|起身|站起|坐下|走来|走近|上前|退后|开口|张口|张嘴|摇着|拿着|握着|抓着|拉着|扯着|捂着|按着|指着|盯着|看着|望着|瞪着|瞥了|扫了|笑着|冷笑|苦笑|轻笑|大笑|微笑|叹气|叹息|叹了|深吸|冷哼|怒骂|笑骂|怒吼|咆哮|嘶吼|厉声|大喊|大叫|大吼|尖叫|惊叫|惊呼|低语|呢喃|喃喃|嘀咕|嘟囔|威胁|警告|提醒|嘱咐|吩咐|命令|质问|反问|追问|解释|补充|插嘴|打断|安慰|恳求|哀求|说道|问道|答道|回道|笑道|叹道|喝道|怒道|吼道|喊道|叫道|骂道|轻声|低声|冷声|沉声|柔声|朗声|高声|小声|大声|嘶声|沙哑|哽咽|颤声|恶狠狠|阴沉|阴森|幽幽|犹豫|连忙|接着|继续|顿了顿|的话|的地|的|地|得|了|着|过|用|把|被|向|朝|往|对|给|在|将|正|已|刚|忽|猛|也|又|再|还|却|才|就|便|都|只|竟|是|有|不|没|别|无|非|很|挺|太|更|最|真|想|要|能|会|可|该|听|见|闻|感|觉|道|说|问|答|喊|叫|吼|骂|笑|哭|叹|看|盯|望|瞪|指|拍|抓|拉|推|踹|踢|砸|挥|摆|摇|点|坐|站|走|跑|冲|退|进|出|来|去|倒|跪|蹲)/;
+const PREDICATE_STOP_RE = /(?:表情|脸色|神色|面色|神情|眉头|眉心|眉宇|眼睛|双眼|双目|目光|眼神|嘴角|嘴唇|脸上|面上|耳边|手中|手里|手上|怀里|心里|心中|心底|身子|身体|声音|嗓音|语气|口吻|腔调|话音|这话|此话|此言|这番话|话一出口|刚说完|一说完|说完|说罢|说毕|语毕|道罢|若有所思|漫不经心|不动声色|意味深长|不紧不慢|慢条斯理|轻描淡写|斩钉截铁|带着|含着|透着|满脸|一脸|面带|面露|哈哈|嘿嘿|呵呵|嘻嘻|咯咯|哼哼|害羞|羞涩|脸红|愤怒|生气|恼怒|暴怒|开心|高兴|喜悦|欢喜|悲伤|难过|伤心|痛苦|惊讶|吃惊|震惊|惊愕|惊恐|害怕|恐惧|害怕|紧张|慌张|焦急|焦虑|担忧|担心|激动|兴奋|得意|无奈|尴尬|委屈|疑惑|困惑|迷茫|冷静|平静|严肃|郑重|认真|温柔|轻柔|冰冷|冷漠|讥讽|嘲讽|不屑|鄙夷|厌恶|疯狂|癫狂|崩溃|绝望|虚弱|疲惫|颓然|茫然|呆滞|木然|恍然|愕然|悚然|骇然|惨然|黯然|冷冷|淡淡|轻轻|微微|缓缓|慢慢|默默|静静|急忙|连忙|赶紧|立刻|马上|顿时|瞬间|不由|不禁|忍不住|异常|非常|十分|极为|极其|有些|有点|似乎|好像|仿佛|简直|根本|一边|一面|一听|一愣|一惊|一笑|一叹|一怔|转头|回头|转身|抬头|低头|仰头|抬起|低下|伸手|抬手|摆手|挥手|招手|点点头|摇摇头|咬牙|皱眉|挑眉|咧嘴|眯眼|眯着|睁开|闭眼|起身|站起|坐下|走来|走近|上前|退后|开口|张口|张嘴|摇着|拿着|握着|抓着|拉着|扯着|捂着|按着|指着|盯着|看着|望着|瞪着|瞥了|扫了|笑着|冷笑|苦笑|轻笑|大笑|微笑|叹气|叹息|叹了|深吸|冷哼|怒骂|笑骂|怒吼|咆哮|嘶吼|厉声|大喊|大叫|大吼|尖叫|惊叫|惊呼|低语|呢喃|喃喃|嘀咕|嘟囔|威胁|警告|提醒|嘱咐|吩咐|命令|质问|反问|追问|解释|补充|插嘴|打断|安慰|恳求|哀求|说道|问道|答道|回道|笑道|叹道|喝道|怒道|吼道|喊道|叫道|骂道|轻声|低声|冷声|沉声|柔声|朗声|高声|小声|大声|嘶声|沙哑|哽咽|颤声|恶狠狠|阴沉|阴森|幽幽|犹豫|连忙|接着|继续|顿了顿|的话|的地|的|地|得|了|着|过|用|把|被|向|朝|往|对|给|在|将|正|已|刚|忽|猛|也|又|再|还|却|才|就|便|都|只|竟|是|有|不|没|别|无|非|很|挺|太|更|最|真|想|要|能|会|可|该|听|见|闻|感|觉|若|带|含|露|透|道|说|问|答|喊|叫|吼|骂|笑|哭|叹|看|盯|望|瞪|指|拍|抓|拉|推|踹|踢|砸|挥|摆|摇|点|坐|站|走|跑|冲|退|进|出|来|去|倒|跪|蹲)/;
 
 const BAD_SPEAKERS = new Set([
   '他', '她', '它', '我', '你', '您', '咱', '俺', '他们', '她们', '我们', '你们', '大家', '众人', '人们', '有人', '没人', '无人',
@@ -330,6 +330,52 @@ function extractSubjectFromClause(clause, knownCast = null, {onlyKnownOrEpithet 
   return validateSpeaker(candidate, knownCast);
 }
 
+const ABORTED_SPEECH_RE = /(?:刚要|正要|正想|正欲|想要|刚想|正准备|话到嘴边|欲言又止|刚张开嘴|刚张口)(?:开口|说话|说|问|答|解释|反驳|回话)?/;
+const INTERRUPTED_CUE_RE = /(?:阻止|打断|拦住|拦下|制止|捂住|按住|摆手|抬手|抬起(?:了)?(?:右|左)?手|挥手|没来得及|咽了回去)/;
+const FOCUS_SHIFT_RE = /^(?:(?:他|她|它|我|你)?(?:却|就|便|只|忽|突然|忽然|猛地|正好|刚好|立刻|马上|随即|紧接着|转身|回头|抬头|低头|抬眼)?(?:看到|看见|见到|见|望见|瞧见|发现|听见|听到|被))(.+)$/;
+const PASSIVE_ACTOR_RE = /(?:却被|就被|便被|忽被|突然被|猛地被|被)([\u4e00-\u9fffA-Za-z·・]{2,}.+)$/;
+const ACTIVE_ACTOR_VERB_RE = /(?:阻止|打断|拦住|拦下|制止|捂住|按住|抬起|抬手|摆手|挥手|伸手|伸出|摇了摇头|摇头|点点头|点头|冷笑|冷哼|轻笑|微笑|笑了笑|皱眉|皱起眉|瞪了|盯着|看向|望向|望着|看着|转过身|转身|回头|走来|走近|上前|站起|起身|坐下|拍了拍|拍拍|叹了口气|开口|说道|道)/;
+
+/** Extracts the active speaker from a pure action/interruption beat right before a quote. */
+function extractActionBeatSpeaker(lastSent, knownCast = null) {
+  const clauses = String(lastSent || '').split(/[，,、；;：:]+/).map(x => x.trim()).filter(Boolean);
+  if (!clauses.length) return {speaker: '', shifted: false};
+  const abortedFirst = ABORTED_SPEECH_RE.test(clauses[0]) && INTERRUPTED_CUE_RE.test(lastSent);
+
+  for (let i = clauses.length - 1; i >= 0; i--) {
+    const cl = clauses[i];
+    // 1. Focus-shift / perception entry (e.g. "就看到丹阳子抬起右手阻止了自己" / "只见老道士缓步走来")
+    const shift = FOCUS_SHIFT_RE.exec(cl);
+    if (shift) {
+      const tail = shift[1].trim();
+      const hasAction = ACTIVE_ACTOR_VERB_RE.test(tail);
+      const hit = extractSubjectFromClause(tail, knownCast, {onlyKnownOrEpithet: !hasAction});
+      if (hit) return {speaker: hit, shifted: true};
+    }
+    // 2. Mid-clause passive interrupter (e.g. "李火旺刚要开口却被丹阳子打断了")
+    const passive = PASSIVE_ACTOR_RE.exec(cl);
+    if (passive) {
+      const tail = passive[1].trim();
+      const hasAction = ACTIVE_ACTOR_VERB_RE.test(tail);
+      const hit = extractSubjectFromClause(tail, knownCast, {onlyKnownOrEpithet: !hasAction});
+      if (hit) return {speaker: hit, shifted: true};
+    }
+    // 3. New explicit subject in a later clause (e.g. "李火旺刚要开口，丹阳子抬手拦住了他")
+    if (i > 0) {
+      const hasAction = ACTIVE_ACTOR_VERB_RE.test(cl);
+      const hit = extractSubjectFromClause(cl, knownCast, {onlyKnownOrEpithet: !hasAction});
+      if (hit) return {speaker: hit, shifted: true};
+    }
+  }
+
+  // 4. Fall back to clause 0 subject ONLY if it was not an aborted/interrupted speech attempt
+  if (abortedFirst) return {speaker: '', shifted: false};
+  return {
+    speaker: extractSubjectFromClause(clauses[0] || '', knownCast, {onlyKnownOrEpithet: true}),
+    shifted: false,
+  };
+}
+
 /** Extracts speaker from text immediately before a quote (must end with a speech verb or colon, or be an explicit clause). */
 function extractSpeakerFromSpeechClause(text, knownCast = null, {requireSpeechVerb = true} = {}) {
   const s = String(text || '').trim();
@@ -341,10 +387,10 @@ function extractSpeakerFromSpeechClause(text, knownCast = null, {requireSpeechVe
   if (requireSpeechVerb && !hasExplicitSpeech) return '';
 
   const clauses = lastSent.split(/[，,、；;：:]+/).map(x => x.trim()).filter(Boolean);
-  // When there is NO explicit speech verb (pure action sentence before quote), ONLY inspect the
-  // grammatical subject of the first clause, and ONLY accept a known cast member or clear epithet!
+  // When there is NO explicit speech verb (pure action sentence before quote), respect focus shifts
+  // & interruptions (e.g. "李火旺刚要开口，就看到丹阳子抬起右手阻止了自己。" -> 丹阳子).
   if (!hasExplicitSpeech) {
-    return extractSubjectFromClause(clauses[0] || '', knownCast, {onlyKnownOrEpithet: true});
+    return extractActionBeatSpeaker(lastSent, knownCast).speaker;
   }
   for (let i = clauses.length - 1; i >= 0; i--) {
     const hit = extractSubjectFromClause(clauses[i], knownCast);
@@ -438,24 +484,47 @@ export function buildCastAliasMap(cast) {
   return aliases;
 }
 
-/** Splits a long narration block into readable 1–3 sentence storyboard beats (~90 chars target). */
+/** Splits a long narration or monologue block into readable 1–3 sentence storyboard beats (~90 chars target). */
 function splitNarration(text, max = 92) {
   const clean = String(text || '').replace(/\s+/g, ' ').trim();
   if (!clean) return [];
   if (clean.length <= max) return [clean];
-  const sentences = clean.match(/[^。！？!?…]+[。！？!?…]*[」』”"’）)]*/g) || [clean];
+  const sentences = clean.match(/[^。！？!?…；;]+[。！？!?…；;]*[」』”"’）)]*/g) || [clean];
   const out = [];
   let buf = '';
+  const flushLong = piece => {
+    if (piece.length <= max + 14) { out.push(piece.trim()); return; }
+    // Sub-split extra-long run-on sentences at commas/colons so a single box never fills the whole phone screen
+    const clauses = piece.match(/[^，,：:]+[，,：:]*/g) || [piece];
+    let sub = '';
+    for (const cl of clauses) {
+      if (sub && (sub.length + cl.length) > max) { out.push(sub.trim()); sub = cl; }
+      else sub += cl;
+    }
+    if (sub.trim()) out.push(sub.trim());
+  };
   for (const s of sentences) {
     if (buf && (buf.length + s.length) > max) {
-      out.push(buf.trim());
+      flushLong(buf);
       buf = s;
     } else {
       buf += s;
     }
   }
-  if (buf.trim()) out.push(buf.trim());
+  if (buf.trim()) flushLong(buf);
   return out;
+}
+
+/** Splits a long spoken quote into ~84-char pages while preserving opening/closing quote marks cleanly. */
+function splitDialogueQuote(fullQuote, max = 84) {
+  const raw = String(fullQuote || '').trim();
+  if (raw.length <= max + 12) return [raw];
+  const openQ = /^[「『“]/.test(raw) ? raw[0] : '';
+  const closeQ = /[」』”]$/.test(raw) ? raw.at(-1) : '';
+  const inner = (openQ && closeQ) ? raw.slice(1, -1).trim() : raw;
+  const parts = splitNarration(inner, max);
+  if (parts.length <= 1) return [raw];
+  return parts.map((chunk, idx) => `${idx === 0 ? openQ : ''}${chunk}${idx === parts.length - 1 ? closeQ : ''}`);
 }
 
 /** Short standalone dramatic beats rendered as full-screen Kinetic Display Typography. */
@@ -802,10 +871,12 @@ export function parseBookBeats(input, {chapterTitle = '', startPara = 0} = {}) {
           speaker = extractSpeakerFromSpeechClause(prevPara, knownCast, {requireSpeechVerb: false});
           emotionCtx += ' ' + prevPara.slice(-36);
         } else if (!hasSpeechEnding(prevPara) && prevPara.length <= 64) {
-          // Short preceding action beat introducing the speaker (e.g. "李火旺站起身，冷冷盯着他。")
-          const subj = extractSpeakerFromSpeechClause(prevPara, knownCast, {requireSpeechVerb: false});
-          if (subj && knownCast.has(subj)) {
-            speaker = subj;
+          // Short preceding action beat introducing the speaker (e.g. "李火旺站起身，冷冷盯着他。" or
+          // "李火旺刚要开口，就看到丹阳子抬起右手阻止了自己。" -> 丹阳子)
+          const lastSent = prevPara.split(/[。！？!?\n]+/).map(x => x.trim()).filter(Boolean).at(-1) || '';
+          const act = extractActionBeatSpeaker(lastSent, knownCast);
+          if (act.speaker && (act.shifted || knownCast.has(act.speaker))) {
+            speaker = act.speaker;
             emotionCtx += ' ' + prevPara.slice(-36);
           }
         }
@@ -829,22 +900,28 @@ export function parseBookBeats(input, {chapterTitle = '', startPara = 0} = {}) {
       const burst = BURST_FOR[contextEmotion] || '';
       const bars = BARS_FEELS.has(contextEmotion);
 
-      beats.push({
-        kind: impact ? 'impact' : thought ? 'thought' : 'dialogue',
-        text: tok.text,
-        speaker,
-        stageDir,
-        side,
-        hue: speaker ? speakerHue(speaker) : 38,
-        feel: contextEmotion,
-        tone,
-        mark,
-        burst,
-        bars,
-        fx,
-        sound: takeSound(inner),
-        paraIndex: pIdx,
-      });
+      const dlgPages = splitDialogueQuote(tok.text, 84);
+      const dlgSound = takeSound(inner);
+      for (let dIdx = 0; dIdx < dlgPages.length; dIdx++) {
+        beats.push({
+          kind: impact && dlgPages.length === 1 ? 'impact' : thought ? 'thought' : 'dialogue',
+          text: dlgPages[dIdx],
+          speaker,
+          stageDir: dIdx === 0 ? stageDir : '',
+          partIndex: dlgPages.length > 1 ? dIdx + 1 : 0,
+          partCount: dlgPages.length > 1 ? dlgPages.length : 0,
+          side,
+          hue: speaker ? speakerHue(speaker) : 38,
+          feel: contextEmotion,
+          tone,
+          mark: dIdx === 0 ? mark : '',
+          burst: dIdx === 0 ? burst : '',
+          bars,
+          fx: dIdx === 0 ? fx : {grade: fx.grade, weather: fx.weather},
+          sound: dIdx === 0 ? dlgSound : {ambience: '', sfx: ''},
+          paraIndex: pIdx,
+        });
+      }
     }
   }
   return beats;

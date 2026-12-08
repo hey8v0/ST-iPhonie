@@ -1705,17 +1705,27 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const graph = resolveSummaryGraph(state);
     const toRow = (item, kind, fromFloor) => {
       const status = getSummaryStatus(state, item);
+      const node = (item?.id && graph.byKey.get(item.id)) || graph.nodes.find(n => n.hash === item?.hash && n.type === kind);
       const ids = getFiniteMessageIds(item.sourceMessageIds || (Number.isFinite(item.messageId) ? [item.messageId] : []));
       const covered = kind === blockTypes.STORY
         ? graph.coveredStoryHashes.has(item.hash)
         : kind === blockTypes.STAGE
           ? graph.coveredStageHashes.has(item.hash)
           : graph.coveredEpicHashes.has(item.hash);
-      const kindLabel = kind === blockTypes.EPIC ? getMultiSummaryLabel(getSummaryLevel(item)) : getKindLabel(kind);
+      const level = getSummaryLevel(item);
+      const kindLabel = kind === blockTypes.EPIC ? getMultiSummaryLabel(level) : getKindLabel(kind);
+      const edgeChildHashes = node ? (graph.edges.get(node.key) || []).map(c => c.hash).filter(Boolean) : [];
+      const fallbackChildHashes = [...(item.sourceHashes || []), ...(item.sourceStageHashes || [])].filter(Boolean);
+      const childHashes = unique(edgeChildHashes.length ? edgeChildHashes : fallbackChildHashes);
+      const parentHashes = unique((node ? (graph.coveredBy.get(node.key) || []) : [])
+        .map(pk => graph.byKey.get(pk)?.hash)
+        .filter(Boolean));
       return {
+        id: item.id || '',
+        key: node?.key || item.id || `${kind}:${item.hash}`,
         hash: item.hash,
         kind,
-        level: getSummaryLevel(item),
+        level,
         kindLabel,
         title: cleanSummaryTitle(item.title || getBlockTitle(item.content || '', kindLabel), item.content || '', kindLabel),
         content: String(item.content || ''),
@@ -1725,6 +1735,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         sourceStart: Number.isFinite(item.sourceStart) ? item.sourceStart : getSourceStart(ids),
         sourceEnd: Number.isFinite(item.sourceEnd) ? item.sourceEnd : getSourceEnd(ids),
         covered,
+        childHashes,
+        parentHashes,
         valid: status.valid !== false,
         statusReason: status.reason || '',
         createdAt: item.createdAt || '',
@@ -1932,6 +1944,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         reflection: factsData.reflection || {},
         sceneFrame: {
           location: sceneFrame.location || '',
+          locationPath: sceneFrame.locationPath || '',
           presentNames: sceneFrame.presentNames || [],
         },
         kinds: factKinds.map(k => ({ id: k, label: factKindLabels[k], fields: factFields[k], hints: factFieldHints[k] })),

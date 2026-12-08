@@ -64,9 +64,9 @@
 .story-filter:active{transform:scale(.95)}
 .story-filter[aria-pressed=true]{background:var(--accent-btn);color:var(--on-accent)}
 
-.story-search-row{display:flex;align-items:center;gap:8px;min-width:0}
-.story-search-row input{flex:1 1 0;min-height:42px;min-width:0}
-.story-search-row button{min-height:42px;padding:0 13px;white-space:nowrap;flex:none}
+.story-search-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.story-search-row input{flex:1 1 140px;min-height:42px;min-width:0}
+.story-search-row button{min-height:42px;padding:0 12px;white-space:nowrap;flex:none}
 .story-sort-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;font-size:13px;font-weight:800}
 .story-sort-btn .icon{width:14px;height:14px;flex:none}
 
@@ -117,34 +117,64 @@
 .story-details-body{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:0 0 14px;min-width:0}
 .story-field-lock{margin-left:6px;padding:1px 6px;border-radius:999px;background:var(--accent-soft);color:var(--accent-ink);font-size:10px;font-weight:800}
 
-/* ---------- Director Clapperboard & Memory Archive Cabinet Craft ---------- */
+/* ---------- 「剧情剪辑台」Director Cutting Room & Multi-Level Place Atlas Craft ---------- */
+/* Tactile studio console tabs with glyph + active LED indicator */
+.view[data-app=story] .story-console-tabs{padding:4px;border-radius:16px;background:var(--card2);border:1px solid var(--line);box-shadow:inset 0 1px 2px rgba(0,0,0,.08)}
+.view[data-app=story] .story-console-tabs button{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:4px;min-height:38px;border-radius:12px;font-weight:800;font-size:12.5px}
+.view[data-app=story] .story-console-tabs button .icon{width:14px;height:14px;flex:none;opacity:.78}
+.view[data-app=story] .story-console-tabs button[aria-pressed=true] .icon{opacity:1}
+
+/* Director's Clapperboard Slate Hero */
 .view[data-app=story] .story-hero{
-  position:relative;overflow:hidden;padding-top:24px;
-  background:radial-gradient(120% 70% at 92% 10%, var(--accent-soft), transparent 64%), var(--card);
+  position:relative;overflow:hidden;padding-top:26px;
+  background:radial-gradient(120% 72% at 92% 10%, var(--accent-soft), transparent 64%), var(--card);
 }
-/* Iconic clapperboard striped header echoing the Story desktop glyph */
 .view[data-app=story] .story-hero::before{
-  content:"";position:absolute;left:0;right:0;top:0;height:11px;
-  background:repeating-linear-gradient(-55deg, var(--accent-btn) 0 10px, var(--accent-soft) 10px 20px);
-  opacity:.82;pointer-events:none;
-  border-bottom:1px solid var(--line);
+  content:"";position:absolute;left:0;right:0;top:0;height:12px;
+  background:repeating-linear-gradient(-55deg, var(--accent-btn) 0 11px, var(--card2) 11px 22px);
+  opacity:.9;pointer-events:none;
+  border-bottom:1.5px solid var(--line);
 }
+.story-slate-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:6px;border-bottom:1px dashed var(--line);font-size:10.5px;font-weight:800;letter-spacing:.08em;color:var(--ink2);font-variant-numeric:tabular-nums}
+.story-slate-tag{display:inline-flex;align-items:center;gap:6px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.story-rec-dot{width:7px;height:7px;border-radius:50%;background:var(--accent-btn);box-shadow:0 0 0 3px var(--accent-soft);flex:none;animation:story-rec-pulse 2.4s ease-in-out infinite}
+@keyframes story-rec-pulse{0%,100%{opacity:1}50%{opacity:.4}}
+.story-slate-take{padding:2px 7px;border-radius:6px;background:var(--card2);border:1px solid var(--line);color:var(--accent-ink);font-size:10px;letter-spacing:.06em;flex:none}
+
+/* Studio LCD Meter Counters */
 .view[data-app=story] .story-metric{
   position:relative;border:1px solid var(--line);
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.45);
+  background:linear-gradient(180deg,var(--card2),var(--bg));
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.08);
 }
+.story-metric-ico{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;margin:0 auto 3px;border-radius:7px;background:var(--accent-soft);color:var(--accent-ink)}
+.story-metric-ico .icon{width:12px;height:12px}
+
+/* 35mm Perforated Filmstrip Coverage Track */
+.story-film-wrap{padding:5px 6px;border-radius:11px;background:var(--card2);border:1px solid var(--line);box-shadow:inset 0 1px 3px rgba(0,0,0,.1)}
 .view[data-app=story] .story-progress{
-  position:relative;height:9px;
-  box-shadow:inset 0 1px 3px rgba(0,0,0,.12), inset 0 0 0 1px var(--line);
+  position:relative;height:11px;border-radius:6px;
+  background:var(--bg);
+  box-shadow:inset 0 1px 2px rgba(0,0,0,.12);
 }
 .view[data-app=story] .story-progress::after{
   content:"";position:absolute;inset:0;pointer-events:none;
-  background:repeating-linear-gradient(90deg, transparent 0 calc(20% - 1px), rgba(255,255,255,.32) calc(20% - 1px) 20%);
+  background:repeating-linear-gradient(90deg, transparent 0 14px, var(--card2) 14px 16px);
+  opacity:.72;
 }
 
-/* Physical archive index-file cards */
+/* Multi-track Timeline Mixer for「本轮注入内容」 */
+.story-track-rack{padding:4px 12px!important}
+.story-track-bar{display:block;height:4px;border-radius:999px;background:var(--card2);overflow:hidden;margin:1px 0}
+.story-track-bar>i{display:block;height:100%;border-radius:inherit;background:var(--accent-btn);opacity:.78;transition:width .3s ease}
+.view[data-app=story] .story-section-head strong::before{
+  content:"";display:inline-block;width:7px;height:7px;margin-right:7px;border-radius:50%;
+  background:var(--accent-btn);vertical-align:1px;box-shadow:0 0 0 3px var(--accent-soft);
+}
+
+/* 35mm Filmstrip Reel Cards (Summary Tab) */
 .view[data-app=story] .story-card{
-  position:relative;padding-left:17px;overflow:hidden;
+  position:relative;padding-left:18px;overflow:hidden;
   box-shadow:0 6px 14px -12px rgba(0,0,0,.28);
   transition:transform .2s cubic-bezier(.23,.87,.24,1.08),border-color .18s,box-shadow .18s;
 }
@@ -152,9 +182,237 @@
   content:"";position:absolute;left:0;top:10px;bottom:10px;width:4px;border-radius:0 4px 4px 0;
   background:var(--accent-soft);transition:background .18s ease,top .18s ease,bottom .18s ease;
 }
+.view[data-app=story] .story-reel-card{padding-left:24px}
+.view[data-app=story] .story-reel-card::before{
+  top:0;bottom:0;width:13px;border-radius:0;
+  background:repeating-linear-gradient(180deg, var(--card2) 0 4px, var(--line) 4px 10px, var(--card2) 10px 14px);
+  border-right:1px solid var(--line);
+}
+.view[data-app=story] .story-reel-card[data-reel-kind=epic]::before{
+  background:repeating-linear-gradient(180deg, var(--accent-btn) 0 4px, var(--accent-soft) 4px 10px, var(--accent-btn) 10px 14px);
+  opacity:.85;
+}
+.view[data-app=story] .story-reel-card[data-reel-kind=stage]::before{
+  background:repeating-linear-gradient(180deg, var(--accent-soft) 0 4px, var(--accent-btn) 4px 10px, var(--accent-soft) 10px 14px);
+  opacity:.65;
+}
+.story-frame-code{padding:1px 6px;border-radius:6px;background:var(--card2);border:1px solid var(--line);font-variant-numeric:tabular-nums;font-weight:700;font-size:11px;color:var(--ink)}
+
+/* Dossier Kind Badge & Filter Icons (Facts Tab) */
+.story-filter .icon{width:13px;height:13px;flex:none;opacity:.82}
+.story-kind-badge{display:inline-flex;align-items:center;gap:4px;min-height:22px;padding:2px 8px;border-radius:8px;background:var(--accent-soft);color:var(--accent-ink);font-size:11px;font-weight:800;white-space:nowrap;flex:none}
+.story-kind-badge .icon{width:12px;height:12px;flex:none}
+
+/* ---------- 无限层级摘要树 (L0 摘要 → L1 阶段 → L2 多次 → L3 总览 → L4+ 再总结) ---------- */
+.story-ladder{display:grid;gap:7px;padding:10px 12px;border-radius:16px;background:var(--card);border:1px solid var(--line);min-width:0;box-sizing:border-box}
+.story-ladder-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0;flex-wrap:wrap}
+.story-ladder-kicker{display:inline-flex;align-items:center;gap:5px;font-size:11.5px;font-weight:800;color:var(--ink);letter-spacing:.02em}
+.story-ladder-kicker .icon{width:13px;height:13px;color:var(--accent-ink);flex:none}
+.story-ladder-hint{font-size:11px;color:var(--ink2)}
+.story-ladder-chain{display:flex;align-items:center;gap:5px;overflow-x:auto;padding-bottom:2px;scrollbar-width:none}
+.story-ladder-chain::-webkit-scrollbar{display:none}
+.story-ladder-arrow{color:var(--ink2);font-size:13px;font-weight:800;opacity:.65;flex:none}
+.story-ladder-node{flex:none;display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:3px 9px;border-radius:999px;border:1px solid var(--line);background:var(--card2);color:var(--ink2);font-size:11.5px;font-weight:700;cursor:pointer;transition:transform .14s,background .15s,border-color .15s}
+.story-ladder-node:active{transform:scale(.95)}
+.story-ladder-node b{font-size:10.5px;font-weight:900;color:var(--accent-ink);font-variant-numeric:tabular-nums}
+.story-ladder-node[data-level="2"],.story-ladder-node[data-level="3"],.story-ladder-node[data-level="4"]{background:var(--accent-soft);border-color:var(--line);color:var(--accent-ink)}
+.story-ladder-node[aria-pressed=true]{background:var(--accent-btn);border-color:var(--accent-btn);color:var(--on-accent)}
+.story-ladder-node[aria-pressed=true] b{color:var(--on-accent)}
+
+.story-lvl-badge{display:inline-flex;align-items:center;gap:3px;min-height:21px;padding:1px 7px;border-radius:7px;background:var(--card2);border:1px solid var(--line);color:var(--ink2);font-size:10.5px;font-weight:800;white-space:nowrap;flex:none;font-variant-numeric:tabular-nums}
+.story-lvl-badge[data-level="1"]{background:var(--accent-soft);border-color:transparent;color:var(--accent-ink)}
+.story-lvl-badge[data-level="2"]{background:var(--accent-soft);border-color:var(--accent-btn);color:var(--accent-ink)}
+.story-lvl-badge[data-level="3"],.story-lvl-badge[data-level="4"]{background:var(--accent-btn);border-color:var(--accent-btn);color:var(--on-accent)}
+
+.story-sum-tree{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+.view[data-app=story] .story-sum-branch::before,.view[data-app=story] .story-sum-leaf::before{display:none}
+.view[data-app=story] .story-sum-branch{display:block;margin:0!important;padding:0!important;border-radius:16px!important;background:var(--card)!important;border:1px solid var(--line);box-shadow:var(--shadow)!important;overflow:hidden;min-width:0}
+.view[data-app=story] .story-sum-branch[data-level="2"],.view[data-app=story] .story-sum-branch[data-level="3"],.view[data-app=story] .story-sum-branch[data-level="4"]{box-shadow:inset 4px 0 0 var(--accent-btn),var(--shadow)!important}
+.view[data-app=story] .story-sum-branch[data-depth="1"],.view[data-app=story] .story-sum-branch[data-depth="2"],.view[data-app=story] .story-sum-branch[data-depth="3"],.view[data-app=story] .story-sum-branch[data-depth="4"]{border-radius:0!important;background:transparent!important;border:0;border-top:1px solid var(--line);box-shadow:none!important}
+.story-sum-summary{display:flex!important;align-items:flex-start;gap:4px;padding:8px 10px 8px 6px!important;min-height:46px;list-style:none;cursor:pointer;min-width:0}
+.story-sum-summary::-webkit-details-marker,.story-sum-summary::after{display:none!important;content:none!important}
+.story-sum-caret{display:inline-flex;align-items:center;justify-content:center;width:20px;height:24px;flex:none;margin-top:1px;color:var(--ink2);transition:transform .18s ease}
+.story-sum-caret .icon{width:13px;height:13px}
+.story-sum-branch[open]>.story-sum-summary>.story-sum-caret{transform:rotate(90deg);color:var(--accent-ink)}
+.story-sum-children{display:grid;grid-template-columns:minmax(0,1fr);gap:0;padding:0 0 4px 10px;margin-left:14px;border-left:1.5px dashed var(--line);min-width:0}
+.story-sum-branch[data-depth="2"]>.story-sum-children,.story-sum-branch[data-depth="3"]>.story-sum-children,.story-sum-branch[data-depth="4"]>.story-sum-children{padding-left:6px;margin-left:8px}
+.view[data-app=story] .story-sum-leaf{display:flex;align-items:flex-start;gap:6px;padding:8px 10px 8px 10px;min-height:44px;border-radius:15px;background:var(--card);border:1px solid var(--line);min-width:0}
+.view[data-app=story] .story-sum-children .story-sum-leaf{border-radius:0;background:transparent;border:0;border-top:1px solid var(--line);padding:7px 8px 7px 4px;box-shadow:none}
+.story-sum-dot{width:6px;height:6px;border-radius:50%;background:var(--line);flex:none;margin-top:9px}
+.story-sum-dot[data-level="0"]{background:var(--ink2);opacity:.45}
+.story-sum-dot[data-level="1"],.story-sum-dot[data-level="2"],.story-sum-dot[data-level="3"],.story-sum-dot[data-level="4"]{background:var(--accent-btn);opacity:.85}
+.story-sum-btn{flex:1 1 0;min-width:0;display:grid;gap:4px;padding:0;border:0;background:transparent;color:var(--ink);text-align:left;cursor:pointer;font-family:inherit}
+.story-sum-head{display:flex;align-items:center;flex-wrap:wrap;gap:5px;min-width:0}
+.story-sum-title{font-size:13.5px;font-weight:800;color:var(--ink);min-width:0;overflow-wrap:anywhere;line-height:1.35}
+.story-sum-excerpt{font-size:12px;line-height:1.48;color:var(--ink2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.story-sum-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:11px;color:var(--ink2)}
+
+/* ---------- 事实页「当前现场监视卡」 (Live Scene Monitor Slate) ---------- */
+.story-scene-slate{
+  position:relative;overflow:hidden;display:grid;grid-template-columns:minmax(0,1fr);gap:10px;
+  padding:12px 13px;border-radius:18px;
+  background:radial-gradient(125% 85% at 100% 0%, var(--accent-soft), transparent 62%), var(--card);
+  border:1px solid var(--line);box-shadow:var(--shadow);min-width:0;box-sizing:border-box;
+}
+.story-scene-slate::before{
+  content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--accent-btn);opacity:.9;
+}
+.story-scene-slate-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:7px;border-bottom:1px dashed var(--line);min-width:0}
+.story-scene-kicker{display:inline-flex;align-items:center;gap:6px;font-size:10.5px;font-weight:900;letter-spacing:.07em;color:var(--ink2);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.story-scene-row{display:flex;align-items:flex-start;gap:9px;min-width:0}
+.story-scene-ico{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:9px;background:var(--accent-soft);color:var(--accent-ink);flex:none;margin-top:1px}
+.story-scene-ico .icon{width:14px;height:14px}
+.story-scene-ico.is-place{background:color-mix(in srgb,#10a37f 15%,var(--card2));color:color-mix(in srgb,#0d8a6a 82%,var(--ink))}
+.story-scene-ico.is-person{background:color-mix(in srgb,#3b82f6 15%,var(--card2));color:color-mix(in srgb,#2563eb 80%,var(--ink))}
+.story-scene-val{flex:1 1 0;min-width:0;display:grid;gap:4px}
+.story-scene-label{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:800;color:var(--ink2);letter-spacing:.02em}
+.story-scene-label .icon{width:12px;height:12px;color:var(--accent-ink)}
+.story-scene-loc-btn,.story-scene-loc-text{display:inline-flex;align-items:center;flex-wrap:wrap;gap:3px;font-size:13.5px;font-weight:800;color:var(--ink);line-height:1.4;text-align:left;overflow-wrap:anywhere}
+.story-scene-loc-btn{padding:0;border:0;background:transparent;cursor:pointer;font-family:inherit;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}
+.story-scene-sep{font-style:normal;color:var(--ink2);opacity:.65;margin:0 2px}
+.story-scene-cast{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.story-scene-chip{display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:2px 9px 2px 4px;border-radius:999px;background:var(--card2);border:1px solid var(--line);color:var(--ink);font-size:12px;font-weight:700;font-family:inherit;max-width:100%}
+.story-scene-chip.is-link{cursor:pointer;transition:border-color .15s,background .15s,transform .14s}
+.story-scene-chip.is-link:active{transform:scale(.95)}
+.story-scene-chip>i{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:var(--accent-soft);color:var(--accent-ink);font-style:normal;font-size:10.5px;font-weight:900;flex:none}
+.story-scene-plot{display:grid;gap:4px;padding:9px 11px;border-radius:12px;background:var(--card2);border:1px solid var(--line);min-width:0}
+.story-scene-plot p{margin:0;font-size:12.5px;line-height:1.56;color:var(--ink);overflow-wrap:anywhere}
+
+/* ---------- 七类事实差异化档案卡 (Person / Relationship / Place / Item / Thread / Rule / Note) ---------- */
+.story-kind-badge[data-kind=person]{background:color-mix(in srgb,#3b82f6 14%,var(--card2));color:color-mix(in srgb,#2563eb 78%,var(--ink))}
+.story-kind-badge[data-kind=relationship]{background:color-mix(in srgb,#e15b7c 15%,var(--card2));color:color-mix(in srgb,#c83e63 80%,var(--ink))}
+.story-kind-badge[data-kind=place]{background:color-mix(in srgb,#10a37f 15%,var(--card2));color:color-mix(in srgb,#0c8566 80%,var(--ink))}
+.story-kind-badge[data-kind=item]{background:color-mix(in srgb,#d9822b 16%,var(--card2));color:color-mix(in srgb,#b86314 82%,var(--ink))}
+.story-kind-badge[data-kind=thread]{background:color-mix(in srgb,#8b5cf6 15%,var(--card2));color:color-mix(in srgb,#6d3fe0 80%,var(--ink))}
+.story-kind-badge[data-kind=rule]{background:color-mix(in srgb,#5b6ee1 15%,var(--card2));color:color-mix(in srgb,#4254c7 80%,var(--ink))}
+.story-kind-badge[data-kind=note]{background:color-mix(in srgb,#c7952c 17%,var(--card2));color:color-mix(in srgb,#9e7012 82%,var(--ink))}
+
+.view[data-app=story] .story-dossier-card{padding:12px 13px}
+.view[data-app=story] .story-dossier-card::before{display:none}
+
+/* 1. 人物卡：头像名片 + 处境高亮状态条 */
+.view[data-app=story] .story-dossier-card.is-person{
+  border-left:3.5px solid color-mix(in srgb,#3b82f6 62%,var(--line));
+}
+.story-person-layout,.story-slot-layout{display:flex;align-items:flex-start;gap:10px;min-width:0;width:100%}
+.story-person-main,.story-slot-main{flex:1 1 0;min-width:0;display:grid;gap:5px}
+.story-person-avatar{
+  display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:50%;flex:none;
+  background:linear-gradient(145deg,color-mix(in srgb,#3b82f6 22%,var(--card2)),color-mix(in srgb,#3b82f6 10%,var(--card)));
+  border:1.5px solid color-mix(in srgb,#3b82f6 38%,var(--line));
+  color:color-mix(in srgb,#2563eb 78%,var(--ink));font-size:15px;font-weight:900;
+}
+.story-person-status{
+  display:flex;align-items:flex-start;gap:6px;padding:5px 8px;border-radius:10px;
+  background:var(--card2);font-size:12px;line-height:1.46;color:var(--ink);overflow-wrap:anywhere;
+}
+.story-person-status>i{width:6px;height:6px;border-radius:50%;background:color-mix(in srgb,#3b82f6 78%,var(--accent-btn));flex:none;margin-top:6px}
+
+/* 2. 关系卡：双人羁绊连线胶囊 + 当前关系色带 */
+.view[data-app=story] .story-dossier-card.is-relationship{
+  border-left:3.5px solid color-mix(in srgb,#e15b7c 68%,var(--line));
+  background:linear-gradient(135deg,color-mix(in srgb,#e15b7c 6%,var(--card)),var(--card) 58%);
+}
+.story-rel-base{font-size:11.5px;font-weight:700;color:var(--ink2);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.story-rel-pair{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.story-rel-actor{display:inline-flex;align-items:center;min-height:26px;padding:2px 10px;border-radius:999px;background:var(--card2);border:1px solid var(--line);color:var(--ink);font-size:13px;font-weight:800;max-width:100%;overflow-wrap:anywhere}
+.story-rel-link{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:50%;background:color-mix(in srgb,#e15b7c 16%,var(--card2));color:color-mix(in srgb,#c83e63 82%,var(--ink));flex:none}
+.story-rel-link .icon{width:12px;height:12px}
+.story-rel-state{display:inline-block;padding:4px 9px;border-radius:9px;background:color-mix(in srgb,#e15b7c 10%,var(--card2));color:var(--ink);font-size:12px;font-weight:700;line-height:1.45;overflow-wrap:anywhere}
+
+/* 3. 地点卡：虚线坐标地标格 + 层级面包屑 */
+.view[data-app=story] .story-dossier-card.is-place{
+  border-left:3.5px solid color-mix(in srgb,#10a37f 66%,var(--line));
+}
+.story-place-tile{
+  display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:11px;flex:none;
+  background:color-mix(in srgb,#10a37f 13%,var(--card2));
+  border:1.5px dashed color-mix(in srgb,#10a37f 46%,var(--line));
+  color:color-mix(in srgb,#0c8566 80%,var(--ink));
+}
+.story-place-tile .icon{width:16px;height:16px}
+
+/* 4. 物品卡：内凹装备道具格 + 持有者徽章 */
+.view[data-app=story] .story-dossier-card.is-item{
+  border-left:3.5px solid color-mix(in srgb,#d9822b 68%,var(--line));
+}
+.story-item-slot{
+  display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:10px;flex:none;
+  background:linear-gradient(180deg,color-mix(in srgb,#d9822b 16%,var(--card2)),var(--bg));
+  border:1px solid color-mix(in srgb,#d9822b 42%,var(--line));
+  box-shadow:inset 0 1px 3px rgba(0,0,0,.12);
+  color:color-mix(in srgb,#b86314 82%,var(--ink));
+}
+.story-item-slot .icon{width:16px;height:16px}
+.story-item-holder{display:inline-flex;align-items:center;width:fit-content;max-width:100%;padding:2px 8px;border-radius:7px;background:color-mix(in srgb,#d9822b 12%,var(--card2));color:color-mix(in srgb,#b86314 82%,var(--ink));font-size:11.5px;font-weight:800;overflow-wrap:anywhere}
+
+/* 5. 线索/约定卡：任务状态灯 + 状态胶囊 */
+.view[data-app=story] .story-dossier-card.is-thread{
+  border-left:3.5px solid color-mix(in srgb,#8b5cf6 68%,var(--line));
+}
+.view[data-app=story] .story-dossier-card.is-thread.is-done{opacity:.76;border-left-color:var(--line)}
+.story-thread-led{width:9px;height:9px;border-radius:50%;background:color-mix(in srgb,#8b5cf6 85%,var(--accent-btn));box-shadow:0 0 0 3px color-mix(in srgb,#8b5cf6 20%,transparent);flex:none}
+.story-thread-led.is-done{background:var(--ink2);opacity:.45;box-shadow:none}
+
+/* 6. 设定/世界观卡：典籍双竖线书脊 */
+.view[data-app=story] .story-dossier-card.is-rule{
+  padding-left:16px;
+  border-left:3px solid color-mix(in srgb,#5b6ee1 70%,var(--line));
+  box-shadow:inset 3px 0 0 var(--card),inset 4.5px 0 0 color-mix(in srgb,#5b6ee1 35%,var(--line)),0 6px 14px -12px rgba(0,0,0,.28);
+}
+
+/* 7. 便签卡：手写便利贴虚线边 */
+.view[data-app=story] .story-dossier-card.is-note{
+  border-style:dashed;
+  border-color:color-mix(in srgb,#c7952c 52%,var(--line));
+  background:linear-gradient(180deg,color-mix(in srgb,#c7952c 7%,var(--card)),var(--card));
+}
+
+@supports not(color:color-mix(in srgb,#000,#fff)){
+  .story-scene-ico.is-place,.story-scene-ico.is-person,.story-kind-badge,.story-person-avatar,.story-rel-link,.story-place-tile,.story-item-slot,.story-item-holder{background:var(--accent-soft);color:var(--accent-ink);border-color:var(--line)}
+  .view[data-app=story] .story-dossier-card.is-person,.view[data-app=story] .story-dossier-card.is-relationship,.view[data-app=story] .story-dossier-card.is-place,.view[data-app=story] .story-dossier-card.is-item,.view[data-app=story] .story-dossier-card.is-thread,.view[data-app=story] .story-dossier-card.is-rule{border-left-color:var(--accent-btn)}
+}
+
+/* Arbitrary-Depth Hierarchical Place Atlas Tree (大地点 → 中地点 → 小地点 → …) */
+.story-place-crumb{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:8px;background:var(--card2);border:1px solid var(--line);color:var(--ink2);font-size:11.5px;font-weight:700;max-width:100%;overflow-wrap:anywhere;line-height:1.4}
+.story-place-crumb .icon{width:12px;height:12px;flex:none;color:var(--accent-ink)}
+.story-place-crumb.is-detail{display:flex;padding:8px 11px;border-radius:12px;background:var(--accent-soft);color:var(--accent-ink);font-size:12.5px}
+
+.story-place-tree{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+.story-place-branch{margin:0!important;padding:0!important;border-radius:16px!important;background:var(--card)!important;border:1px solid var(--line);box-shadow:var(--shadow)!important;overflow:hidden;min-width:0}
+.story-place-branch[data-depth="1"],.story-place-branch[data-depth="2"],.story-place-branch[data-depth="3"],.story-place-branch[data-depth="4"]{border-radius:0!important;background:transparent!important;border:0;border-top:1px solid var(--line);box-shadow:none!important}
+.story-place-head{display:flex!important;align-items:center;gap:4px;padding:6px 8px 6px 6px!important;min-height:44px;list-style:none;cursor:pointer;min-width:0}
+.story-place-head::-webkit-details-marker,.story-place-head::after{display:none!important;content:none!important}
+.story-place-caret{display:inline-flex;align-items:center;justify-content:center;width:20px;height:28px;flex:none;color:var(--ink2);transition:transform .18s ease}
+.story-place-caret .icon{width:13px;height:13px}
+.story-place-branch[open]>.story-place-head>.story-place-caret{transform:rotate(90deg);color:var(--accent-ink)}
+.story-place-children{display:grid;grid-template-columns:minmax(0,1fr);gap:0;padding:0 0 4px 10px;margin-left:12px;border-left:1.5px dashed var(--line);min-width:0}
+.story-place-branch[data-depth="3"]>.story-place-children,.story-place-branch[data-depth="4"]>.story-place-children{padding-left:6px;margin-left:6px}
+.story-place-leaf{display:flex;align-items:center;gap:4px;padding:6px 8px 6px 6px;min-height:44px;border-radius:14px;background:var(--card);border:1px solid var(--line);min-width:0}
+.story-place-children .story-place-leaf{border-radius:0;background:transparent;border:0;border-top:1px solid var(--line);padding:6px 8px 6px 4px}
+.story-place-dot{width:5px;height:5px;border-radius:50%;background:var(--accent-btn);opacity:.72;flex:none;margin:0 4px}
+.story-place-btn{flex:1 1 0;min-width:0;display:flex;align-items:flex-start;gap:7px;padding:3px 2px;border:0;background:transparent;color:var(--ink);text-align:left;cursor:pointer;font-family:inherit;min-height:36px}
+.story-place-btn.is-virtual strong{color:var(--ink2)}
+.story-place-pin{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:7px;background:var(--accent-soft);color:var(--accent-ink);flex:none;margin-top:1px}
+.story-place-pin[data-depth="0"]{background:var(--accent-btn);color:var(--on-accent)}
+.story-place-pin.is-virtual{background:var(--card2);border:1px dashed var(--line);color:var(--ink2)}
+.story-place-pin .icon{width:12px;height:12px}
+.story-place-info{flex:1 1 0;min-width:0;display:grid;gap:2px}
+.story-place-title-row{display:flex;align-items:center;flex-wrap:wrap;gap:4px;min-width:0}
+.story-place-title-row strong{font-size:13.5px;font-weight:800;color:var(--ink);overflow-wrap:anywhere}
+.story-place-info small{font-size:11.5px;line-height:1.42;color:var(--ink2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.story-place-add{position:relative;display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:9px;border:1px solid var(--line);background:var(--card2);color:var(--accent-ink);cursor:pointer;flex:none;transition:background .15s,transform .14s}
+.story-place-add::after{content:'';position:absolute;inset:-6px}
+.story-place-add:active{transform:scale(.92)}
+.story-place-add .icon{width:14px;height:14px}
+.story-subplace-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.story-subplace-chip{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--accent-ink);font-size:12px;font-weight:700;cursor:pointer}
+.story-subplace-chip .icon{width:12px;height:12px}
+
 @media (hover:hover){
   .view[data-app=story] .story-card:hover{border-color:var(--accent);transform:translateY(-1.5px)}
-  .view[data-app=story] .story-card:hover::before{background:var(--accent-btn);top:0;bottom:0}
+  .view[data-app=story] .story-card:not(.story-reel-card):hover::before{background:var(--accent-btn);top:0;bottom:0}
+  .story-place-add:hover{background:var(--accent-soft)}
 }
 
 /* Director script-note box for scene frame */
@@ -170,15 +428,18 @@
   box-shadow:inset 3px 0 0 var(--accent-btn);
 }
 
-/* Filmstrip cue dot on「本轮注入内容」rows */
-.view[data-app=story] .story-section-head strong::before{
-  content:"";display:inline-block;width:7px;height:7px;margin-right:7px;border-radius:50%;
-  background:var(--accent-btn);vertical-align:1px;box-shadow:0 0 0 3px var(--accent-soft);
+@media (max-width:340px){
+  .story-place-children,.story-sum-children{padding-left:8px;margin-left:8px}
+  .story-search-row{flex-wrap:wrap}
+  .story-search-row input{flex:1 1 160px}
+  .view[data-app=story] .story-console-tabs button{font-size:11.5px;gap:2px}
+  .view[data-app=story] .story-console-tabs button .icon{width:12px;height:12px}
 }
 
 @media (prefers-reduced-motion:reduce){
   .view[data-app=story] .story-card,
-  .view[data-app=story] .story-card::before{transition:none}
+  .view[data-app=story] .story-card::before,
+  .story-place-caret,.story-sum-caret,.story-ladder-node,.story-scene-chip,.story-track-bar>i,.story-rec-dot{transition:none;animation:none}
 }
 .story-fact-view{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
 .story-fact-tags{display:flex;flex-wrap:wrap;gap:6px;align-items:center}

@@ -9,7 +9,7 @@
  * When the budget runs out, the least relevant cards step down one rung at a time (one line → name only → left out),
  * the scene last. A card is never cut in the middle.
  */
-import { cardCausalFloors, cardEffectFloors, cardInvolvesPerson, cardMentions, cardTriggerHits, clip, describeCard, factFields, factKindLabels, injectionBudget, isOpenThread, isUserPersonaCard, latestFloor, normalizeName, storyOrder } from './model.js';
+import { cardCausalFloors, cardEffectFloors, cardInvolvesPerson, cardMentions, cardTriggerHits, clip, describeCard, factFields, factKindLabels, injectionBudget, isOpenThread, isUserPersonaCard, latestFloor, normalizeName, resolvePlaceHierarchy, storyOrder } from './model.js';
 import { formatSceneFrameLine } from './scene-frame.js';
 
 // The section goes near the latest message as a block of its own (it changes from round to round, and whatever follows
@@ -71,7 +71,7 @@ export function renderFactCardLine(card, { timeline = 2 } = {}) {
     return `${cardHead(card)}${body ? '：' + body : ''}`;
 }
 // One line of what is the case now; a card with none of those fields gives its first field instead.
-const shortFields = { person: ['处境', '目标', '认知'], relationship: ['当前关系'], place: ['常在此处'], item: ['持有者'], thread: ['状态', '起因', '结果', '参与者'], rule: ['说明'], note: ['内容'] };
+const shortFields = { person: ['处境', '目标', '认知'], relationship: ['当前关系'], place: ['所属', '常在此处'], item: ['持有者'], thread: ['状态', '起因', '结果', '参与者'], rule: ['说明'], note: ['内容'] };
 export function renderFactCardShort(card) {
     let keys = (shortFields[card.kind] || []).filter(key => card.fields[key]);
     if (!keys.length) { const first = factFields[card.kind].find(key => card.fields[key]); keys = first ? [first] : []; }
@@ -143,6 +143,15 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
         if (card.kind === 'thread' && [...(card.floors || []), ...cardCausalFloors(card), ...cardEffectFloors(card)].some(floor => recalledFloors.has(floor))) add(card, 'related', 'short', 1.2e4 + around);
         if (around) add(card, 'related', 'short', (active ? 1e4 : 5e3) + around);
         else if (trigWide) add(card, 'related', 'short', 8e3 + trigWide);
+    }
+    // Hierarchical places: when a sub-location is active in the scene, pull its ancestor place cards into related
+    // so the model always sees the full macro geographic context (大地点 → 中地点 → 小地点 → …).
+    for (const entry of [...entries.values()]) {
+        if (entry.card.kind !== 'place' || entry.tier !== 'scene') continue;
+        const { ancestorCards } = resolvePlaceHierarchy(entry.card, cards);
+        ancestorCards.forEach((anc, idx) => {
+            if (anc.status === 'active') add(anc, 'related', 'short', 3.4e4 - idx * 1000);
+        });
     }
     const ordered = [...entries.values()].sort((a, b) => b.priority - a.priority);
     const shownThreads = new Set(ordered.filter(entry => entry.card.kind === 'thread').map(entry => entry.card.id));

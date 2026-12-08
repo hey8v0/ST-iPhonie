@@ -17,6 +17,7 @@ export const defaultFactsPrompt = `你是剧情剪辑台的事实整理器。请
 - 难辨真假的矛盾不改字段，写 conflicts：{"name":"卡名","field":"字段","says":"说法"}。
 - 按名对应已有卡，换称呼进 aliases；不常直呼的设定线索物品可加 "triggers":["场景词"]。确认同体的代称马甲写 "merge":[{"into":"保留名","from":"旧名"}]；同名不同类分建卡，存疑写 conflicts（field 填“身份”）。
 - 重要跨卡关联（持有、签署、密谋、属于、藏于、约定等）可顺带记 "relations":[{"target":"对方卡名","rel":"关系词"}]（每卡至多 6 条，只写明确事实，取消关联把 rel 写 null）。
+- 地点卡（place）支持任意层级嵌套：若地点位于更大地点内，在 fields.所属 写上级地点名或路径（如 "青丘城" 或 "大梁 → 青丘城 → 城西街"），顶级大地点留空。
 - 死亡、了结、永久离场进 retired；已结束卡仅明确复活归来重启才进 revived。便签只读。
 - 伏笔约定任务记 thread（未了/已了/失效），可记起因与结果楼层，了结改状态勿删。
 - reflection 各一两句，没变留空：mainline 主线，arcs 弧线，tensions 信息差（揭开写 null）；推测标【推测】。
@@ -50,7 +51,7 @@ export const factsSystemPrompt = '你是剧情剪辑台的事实整理器。只�
 // Every default this prompt has had (hash:length of the text), the current one included. A chat or a saved configuration
 // keeps the text of its day; that is not a choice anyone made, so it reads as the current default and rule changes
 // reach it. A changed default goes on this list (tests/facts-request.test.mjs checks); the saved text is not rewritten.
-const stockFactsPrompts = new Set(['4f89005e:1189', '02c88bcf:1382', '61dd7e4f:1517', '3a6ad119:1481', '305999cd:1319', '3797ebcb:1255', 'a73972b8:1170', '90fbac11:1066', '413617db:677', '48a8f240:1301']);
+const stockFactsPrompts = new Set(['4f89005e:1189', '02c88bcf:1382', '61dd7e4f:1517', '3a6ad119:1481', '305999cd:1319', '3797ebcb:1255', 'a73972b8:1170', '90fbac11:1066', '413617db:677', '48a8f240:1301', '9d6a1f4a:1392']);
 const promptKey = value => { const source = String(value || '').replace(/\r\n/g, '\n').trim(); return `${getHash(source)}:${source.length}`; };
 export const isStockFactsPrompt = value => stockFactsPrompts.has(promptKey(value));
 export const effectiveFactsPrompt = saved => !String(saved || '').trim() || isStockFactsPrompt(saved) ? defaultFactsPrompt : String(saved);
@@ -164,7 +165,7 @@ export const defaultDeepFactsPrompt = `你是剧情剪辑台的全局记忆对�
 - 清退龙套与一次性杂物（retired）：早已离场、“最后提及”远早于当前楼层、且不牵涉任何未了线索的路人或一次性道具，把名字写进 retired（数据保留，以后点名仍能找回）；主要角色、重要关系与核心设定不要退场。
 - 消除时间腐败与精简（cards）：把卡片里残留的“昨天、明晚、三天前、正在做某动作”等过期字眼按当前进展修正或改成楼层锚点；已揭开的误解或隐情及时更新人物「认知」（彻底解除写 null）；标了"请精简"的字段压缩到字数内（留【】标记）；标了"用户填写"的字段不动。已在剧情里兑现或失效的未了线索，把状态改为 已了 或 失效。
 - 原文证据纠错：若下方附有「原文证据核查」，当摘要缩写导致人物认知、物品归属、现状或线索起因／结果与原文出入时，以原文片段为准纠错；若原文自身前后矛盾则写进 conflicts。
-- 补充触发词与关键关联（triggers / relations）：名字不常被直呼的设定、线索、物品，可补 2–4 个场景触发词；有明确跨卡归属、签署、密谋或因果关系的卡片，可补 "relations":[{"target":"对方卡名","rel":"关系词"}]。
+- 补充触发词与关键关联（triggers / relations）：名字不常被直呼的设定、线索、物品，可补 2–4 个场景触发词；有明确跨卡归属、签署、密谋或因果关系的卡片，可补 "relations":[{"target":"对方卡名","rel":"关系词"}]；零散子地点应在 fields.所属 中挂到对应上级地点下（支持任意层级路径）。
 - 场记反思（reflection）：各一两句，没变留空——mainline 当前主线，arcs 人物弧线变化，tensions 当前关键信息差（谁还被瞒着什么重要事；已揭开写 null）；推测标【推测】。便签（note）只读勿改。
 - 只输出一个 <factCards> JSON 块，不要解释或代码围栏。
 

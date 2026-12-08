@@ -50,19 +50,31 @@ function drawBolt(g, segs, alpha) {
   g.restore();
 }
 
-const rainMake = (w, h, fill, heavy = false) => ({x: rand(-0.1 * w, 1.15 * w), y: fill ? rand(-h, h) : rand(-h * 0.3, -10), len: rand(heavy ? 20 : 14, heavy ? 36 : 28), v: rand(heavy ? 1250 : 950, heavy ? 1650 : 1350), a: rand(0.25, 0.55)});
+// Rain falls diagonally leftward (0.16*h for rain, 0.28*h for storm), so spawn beyond the right edge by the full
+// horizontal drift across height `h` — otherwise tall portrait phones have a dry triangle in the bottom-right corner.
+const rainMake = (w, h, fill, heavy = false) => {
+  const slope = heavy ? 0.28 : 0.16;
+  const drift = h * slope;
+  return {
+    x: rand(-0.06 * w, w + drift + 48),
+    y: fill ? rand(-h * 0.2, h) : rand(-h * 0.28, -10),
+    len: rand(heavy ? 20 : 14, heavy ? 36 : 28),
+    v: rand(heavy ? 1250 : 950, heavy ? 1650 : 1350),
+    a: rand(0.25, 0.55),
+  };
+};
 const KINDS = {
   rain: {
     make: (w, h, fill) => rainMake(w, h, fill),
     move: (p, dt) => { p.y += p.v * dt; p.x -= p.v * 0.16 * dt; },
-    out: (p, w, h) => p.y - p.len > h,
+    out: (p, w, h) => p.y - p.len > h || p.x < -48,
     // All the drops in one path: one stroke a frame instead of one a drop.
     drawAll(g, list) { g.strokeStyle = 'rgba(200,218,255,.42)'; g.lineWidth = 1.2; g.beginPath(); for (const p of list) { g.moveTo(p.x, p.y); g.lineTo(p.x + p.len * 0.16, p.y - p.len); } g.stroke(); },
   },
   storm: {
     make: (w, h, fill) => rainMake(w, h, fill, true),
     move: (p, dt) => { p.y += p.v * dt; p.x -= p.v * 0.28 * dt; },
-    out: (p, w, h) => p.y - p.len > h,
+    out: (p, w, h) => p.y - p.len > h || p.x < -64,
     drawAll(g, list) { g.strokeStyle = 'rgba(190,206,240,.5)'; g.lineWidth = 1.4; g.beginPath(); for (const p of list) { g.moveTo(p.x, p.y); g.lineTo(p.x + p.len * 0.28, p.y - p.len); } g.stroke(); },
   },
   snow: {
