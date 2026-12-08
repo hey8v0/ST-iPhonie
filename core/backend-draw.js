@@ -76,9 +76,10 @@ class DrawSettings {
         const { row, copied } = ownScheme(c, '默认工作流 · LoRA');
         const add = change.add ? { ...change.add, source: change.add.source || pickLoraSource(row.workflow) } : undefined;
         if (add && !add.source) throw Error('这个工作流有好几条模型线路，请选一下 LoRA 接在哪里');
-        row.workflow = editLoras(row.workflow, { updates: change.updates || [], remove: change.remove, add });
+        row.workflow = editLoras(row.workflow, { updates: change.updates || [], enabled: change.enabled || {}, remove: change.remove, add });
         const off = new Set(row.disabledLoras || []);
-        for (const [id, on] of Object.entries(change.enabled || {})) { if (on) off.delete(id); else off.add(id); }
+        const managerIds = new Set(inspectLoras(row.workflow).nodes.filter(n => n.manager).map(n => n.id));
+        for (const [id, on] of Object.entries(change.enabled || {})) { if (managerIds.has(id)) continue; if (on) off.delete(id); else off.add(id); }
         if (change.remove !== undefined) off.delete(String(change.remove));
         row.disabledLoras = normalizeDisabledLoras(row.workflow, [...off]);
         activeLoraWorkflow(row.workflow, row.disabledLoras);
