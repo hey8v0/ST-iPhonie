@@ -1,3 +1,9 @@
+import { coversSummaryFloors, summaryFloorCoverage } from './source-metadata.js';
+
+export function isActiveSummary(row) {
+    return row.valid !== false && !row.covered;
+}
+
 export function getSummaryLevel(item) {
     const explicit = Number(item?.level ?? item?.metadata?.level);
     if (Number.isFinite(explicit)) return Math.max(0, explicit);
@@ -52,12 +58,14 @@ export function buildSummaryTree(summariesOrRows, { order = 'desc' } = {}) {
     const entries = allRows.map((row, idx) => {
         const level = getSummaryLevel(row);
         const key = String(row.key || row.id || `${row.kind || 'story'}:${row.hash || idx}`);
+        const coverage = summaryFloorCoverage(row);
         const entry = {
             key,
             row,
             level,
-            start: Number.isFinite(Number(row.sourceStart)) ? Number(row.sourceStart) : -1,
-            end: Number.isFinite(Number(row.sourceEnd)) ? Number(row.sourceEnd) : (Number.isFinite(Number(row.sourceStart)) ? Number(row.sourceStart) : -1),
+            coverage,
+            start: coverage?.start ?? -1,
+            end: coverage?.end ?? -1,
             parentKey: null,
             children: [],
         };
@@ -88,16 +96,18 @@ export function buildSummaryTree(summariesOrRows, { order = 'desc' } = {}) {
     }
 
     // 2. Legacy fallback: range containment ONLY when a child has no explicit parent and a higher node has no explicit childHashes
-    const legacyParents = entries.filter(e => e.level > 0 && !(e.row.childHashes?.length) && e.start >= 0 && e.end >= e.start);
+    const legacyParents = entries.filter(e => e.level > 0 && e.row.valid !== false && !e.row.childHashes?.length && e.coverage);
     if (legacyParents.length) {
         for (const child of entries) {
-            if (candidateParents.has(child.key)) continue;
-            if (child.start < 0 || child.end < child.start) continue;
+            if (candidateParents.has(child.key) || child.row.parentHashes?.length || !child.coverage) continue;
+            const listed = [];
+            const byRange = [];
             for (const parent of legacyParents) {
-                if (parent.level > child.level && parent.start <= child.start && parent.end >= child.end) {
-                    addParentCandidate(child, parent);
+                if (parent.level > child.level && coversSummaryFloors(parent.coverage, child.coverage)) {
+                    (parent.coverage.floors ? listed : byRange).push(parent);
                 }
             }
+            for (const parent of listed.length ? listed : byRange) addParentCandidate(child, parent);
         }
     }
 
@@ -180,7 +190,7 @@ export function buildSummaryTree(summariesOrRows, { order = 'desc' } = {}) {
         }
         const bucket = levelMap.get(e.level);
         bucket.count += 1;
-        if (!e.parentKey && !e.row.covered) bucket.activeCount += 1;
+        if (!e.parentKey && isActiveSummary(e.row)) bucket.activeCount += 1;
     }
     const levels = [...levelMap.values()].sort((a, b) => a.level - b.level);
     const maxLevel = levels.length ? levels.at(-1).level : 0;

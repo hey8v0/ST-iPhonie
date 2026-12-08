@@ -1,7 +1,7 @@
 import { btn, copyText, createView, empty, esc, field, groupTitle, heading, help, input, menu, select, textArea, toggle } from './common.js';
 import { icon } from './icons.js';
 import { buildPlaceTree, resolvePlaceHierarchy } from '../core/story/facts/model.js';
-import { buildSummaryTree, getSummaryLevelMeta } from '../core/story/summary/levels.js';
+import { buildSummaryTree, getSummaryLevelMeta, isActiveSummary } from '../core/story/summary/levels.js';
 
 const KIND_ICON = {
   person: 'person',
@@ -307,7 +307,7 @@ export function storyApp(ctx) {
       const openByDefault = needle ? true : (node.depth === 0 && lvl >= 1);
       const countBadge = hasChildren
         ? `<span class="story-pill">${childCount} 段下级${node.descendantCount > childCount ? ` · 共${node.descendantCount}` : ''}</span>`
-        : (!row.covered && node.depth === 0 ? '<span class="story-pill accent">当前活跃</span>' : '');
+        : (node.depth === 0 && isActiveSummary(row) ? '<span class="story-pill accent">当前活跃</span>' : '');
       const cardBtn = `<button type="button" class="story-sum-btn" data-action="open-summary" data-hash="${esc(row.hash)}">
         <span class="story-sum-head">
           <span class="story-lvl-badge" data-level="${lvlTier}">${esc(meta.badge)} · ${esc(row.kindLabel || meta.label)}</span>
@@ -1301,6 +1301,7 @@ export function storyApp(ctx) {
         ${item.covered ? '<span class="story-pill">已并入上级总结</span>' : ''}
         ${item.updatedAt || item.createdAt ? `<span>${esc(formatTime(item.updatedAt || item.createdAt))}</span>` : ''}
       </div>
+      ${item.valid === false && item.statusReason ? `<p>${esc(item.statusReason)}</p>` : ''}
       ${parentItems.length ? `<div class="story-fact-block">
         <div class="story-fact-block-label"><span>所属上级总结</span></div>
         <div class="story-subplace-chips">${parentItems.map(p => `<button type="button" class="story-subplace-chip" data-jump-summary="${esc(p.hash)}">${icon('layers')}<span>${esc(getSummaryLevelMeta(p.level ?? 0).badge)} · ${esc(p.title)}</span></button>`).join('')}</div>

@@ -1,5 +1,6 @@
 import { getMatchedPhrases } from './matched-phrases.js';
 import { normalizeLexicalText, tokenizeBm25Text } from './bm25-index.js';
+import { coversSummaryFloors, summaryFloorCoverage } from '../summary/source-metadata.js';
 
 const score = item => Number(item.hybridScore ?? item.rerankScore ?? item.score ?? 0);
 const compare = (a, b) => Number(!!b.guaranteed) - Number(!!a.guaranteed) || score(b) - score(a)
@@ -101,12 +102,12 @@ export function recallLimits(config = {}) {
     };
 }
 
-// The chapter a floor belongs to: the one that lists it, or holds it in its range; the narrowest if several do.
-function chapterOf(events, floor) {
-    const span = event => Number(event.sourceEnd) - Number(event.sourceStart);
-    const listed = events.filter(event => event.sourceMessageIds?.includes(floor));
-    const pool = listed.length ? listed : events.filter(event => floor >= Number(event.sourceStart) && floor <= Number(event.sourceEnd));
-    return pool.slice().sort((a, b) => span(a) - span(b))[0] || null;
+// Search chapters with explicit membership first, then legacy ranges. Prefer the narrowest match within each group.
+function chaptersBySpecificity(events) {
+    return events.map(event => ({ event, coverage: summaryFloorCoverage(event) }))
+        .filter(chapter => chapter.coverage)
+        .sort(({ coverage: a }, { coverage: b }) => Number(!!b.floors) - Number(!!a.floors)
+            || (a.end - a.start) - (b.end - b.start));
 }
 
 // Summaries and full texts have their own counts. Nothing is cut: an item that would push the injection over the
@@ -235,10 +236,12 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
             }
         }
     }
+    const chapterSources = hits.length && chapters < maxEvents ? chaptersBySpecificity(events) : [];
     for (const hit of [...hits]) {
         if (chapters >= maxEvents) break;
         if (hit.memoryHash || hit.isSavedSummary || !(hit.guaranteed || hit.rerankScore >= threshold)) continue;
-        const event = chapterOf(events, Number(hit.messageId));
+        const floor = summaryFloorCoverage({ sourceStart: hit.messageId, sourceEnd: hit.messageId });
+        const event = chapterSources.find(chapter => coversSummaryFloors(chapter.coverage, floor))?.event;
         if (!event) continue;
         const sourceGroup = `memory:${event.hash}`, identity = `${sourceGroup}:${normalText(event.text)}`;
         if (seen.has(identity) || seen.has(`text:${normalText(event.text)}`)) continue;

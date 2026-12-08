@@ -19,7 +19,7 @@ import { dedupeByHash, unique } from './core/story/shared/collections.js';
 import { migrateBuiltInStructuredPrompt, migrateEpicPromptTimeSpan, migrateStagePromptTimeSpan, renderGenerationPrompt, stripPostProcessNoise } from './core/story/shared/prompt-utils.js';
 import { countKeywordHits, extractAllTaggedBlocks, extractConfiguredTagBlocks, extractTaggedContent, filterTextByConfiguredTags, getHash, matchesAnyKeyword, parseList, parseTagRule, removeExactTextBlock, stripConfiguredTags, stripTableEditTags } from './core/story/shared/text.js';
 import { parseMissingSummaryBatchResult } from './core/story/summary/draft-parser.js';
-import { getMultiSummaryLabel, getNextMultiSummaryLevel, getSummaryKindLabel, getSummaryLevel } from './core/story/summary/levels.js';
+import { getMultiSummaryLabel, getNextMultiSummaryLevel, getSummaryKindLabel, getSummaryLevel, isActiveSummary } from './core/story/summary/levels.js';
 import { summaryLengthChars, summaryMaterialBudget } from './core/story/summary/length-target.js';
 import { inspectSummaryMaterials } from './core/story/summary/material-quality.js';
 import { explainContextOverflow } from './core/story/summary/request-overflow.js';
@@ -1871,7 +1871,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
     const unsummarizedStoryCount = getUnsummarizedStoryBlocks().length;
     const unsummarizedStageCount = getUnsummarizedStageBlocks().length;
-    const activeStoryCount = summaries.story.filter(row => !row.covered).length;
+    const activeStoryCount = summaries.story.filter(isActiveSummary).length;
 
     const missingFloorIds = (floorIndex.records || [])
       .filter(r => r.summaryState === 'missing')
