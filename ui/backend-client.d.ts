@@ -375,7 +375,8 @@ export interface SyncStatus { enabled: boolean; available: boolean; parts: Recor
 export interface TextPreset { id: string; name: string; url: string; model: string; temperature: number; maxTokens: number; /** 关掉思考 sends enable_thinking: false and thinking: disabled */ thinking?: 'auto' | 'off'; stream?: boolean; /** Route direct OpenAI-compatible requests through SillyTavern's /proxy/ endpoint. */ proxy?: boolean; /** Route requests through a saved SillyTavern Connection Manager profile id. */ profile?: string; }
 export interface TextSettings { source: 'tavern' | 'custom'; active: string; presets: TextPreset[]; }
 /** 向量模型: an OpenAI-compatible Embeddings API; off = 记忆 searches locally. */
-export interface EmbedSettings { enabled: boolean; url: string; model: string; }
+export interface EmbedLimits { maxTokens?: number; maxBatch?: number; totalTokens?: number; dimensions?: number; inputFormat?: 'string' | 'array'; protocol?: 'ollama'; }
+export interface EmbedSettings { enabled: boolean; url: string; model: string; limits?: EmbedLimits; }
 /** 记忆: batch = messages per 聊天摘要, stage = 摘要 per 阶段总结, epic = nodes per higher merge, recall = old pieces brought back, story = also into the story. */
 export interface MemoryOptions { enabled: boolean; batch: number; stage: number; epic: number; recall: number; story: boolean; /** extension prompt keys read as 更早的剧情 */ storyKeys: string[]; }
 /** A summary: level 0 聊天摘要, 1 阶段总结, 2+ 长期总览; coveredBy: the higher one it was merged into ('' = sent to the model). */
@@ -1154,7 +1155,7 @@ export interface BackendFacade {
     embedReady(): boolean;
     embedModels(draft?: Partial<EmbedSettings>): Promise<string[]>;
     /** Turns a test sentence into a vector; resolves with its size. */
-    embedTest(draft?: Partial<EmbedSettings>): Promise<number>;
+    embedTest(draft?: Partial<EmbedSettings> & { advanced?: boolean }): Promise<number>;
     /** The key of one text model preset (each preset keeps its own). */
     setTextKey(id: string, key: string): void;
     clearTextKey(id: string): void;

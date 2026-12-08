@@ -19,6 +19,7 @@ import { dedupeByHash, unique } from './core/story/shared/collections.js';
 import { migrateBuiltInStructuredPrompt, migrateEpicPromptTimeSpan, migrateStagePromptTimeSpan, renderGenerationPrompt, stripPostProcessNoise } from './core/story/shared/prompt-utils.js';
 import { countKeywordHits, extractAllTaggedBlocks, extractConfiguredTagBlocks, extractTaggedContent, filterTextByConfiguredTags, getHash, matchesAnyKeyword, parseList, parseTagRule, removeExactTextBlock, stripConfiguredTags, stripTableEditTags } from './core/story/shared/text.js';
 import { parseMissingSummaryBatchResult } from './core/story/summary/draft-parser.js';
+import { embedSpaceKey, normalizeEmbedLimits, rememberEmbeddingModels } from './core/embed.js';
 import { getMultiSummaryLabel, getNextMultiSummaryLevel, getSummaryKindLabel, getSummaryLevel, isActiveSummary } from './core/story/summary/levels.js';
 import { summaryLengthChars, summaryMaterialBudget } from './core/story/summary/length-target.js';
 import { inspectSummaryMaterials } from './core/story/summary/material-quality.js';
@@ -881,18 +882,19 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   const { callGenerationModel } = generationClient;
 
   const phoneEmbedBridge = {
+    logFailure: details => backend?.logEmbeddingFailure?.(details),
     isReady: () => Boolean(backend?.embedReady?.()),
     spaceKey: () => {
       const cfg = backend?.settings?.embed || {};
-      return `${cfg.url || ''}|${cfg.model || ''}`;
+      return embedSpaceKey(cfg);
     },
     endpoint: () => ({
       baseUrl: String(backend?.settings?.embed?.url || '').trim(),
       apiKey: String(backend?.embedKey || '').trim(),
     }),
-    embed: async texts => {
+    embed: async (texts, options) => {
       if (!backend?.embed) throw new Error('小手机向量模型未就绪');
-      return await backend.embed(texts);
+      return await backend.embed(texts, null, options);
     },
   };
 
@@ -2074,6 +2076,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           customApi: {
             baseUrl: vector.customApi?.baseUrl || '',
             model: vector.customApi?.model || '',
+            limits: normalizeEmbedLimits(vector.customApi?.limits),
             hasKey: Boolean(vector.customApi?.apiKey),
           },
           queryCustomApi: {
@@ -2288,6 +2291,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       state.vectorMemory = { ...state.vectorMemory, ...rest };
       if (customApi && typeof customApi === 'object') {
         const next = { ...state.vectorMemory.customApi, ...customApi };
+        if (customApi.limits !== undefined) next.limits = normalizeEmbedLimits(customApi.limits);
         if (customApi.apiKey === undefined) next.apiKey = state.vectorMemory.customApi?.apiKey || '';
         state.vectorMemory.customApi = next;
       }
@@ -2491,7 +2495,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           headers: { ...(resolvedKey ? { Authorization: `Bearer ${resolvedKey}` } : {}) },
         });
         if (!response.ok) throw new Error(formatApiFailure(response, '拉取模型失败'));
-        allModels = extractCustomModelIds(await response.json());
+        const payload = await response.json();
+        if (kind === 'embedding') rememberEmbeddingModels(getCustomEmbeddingsUrl(resolvedUrl), payload?.data || []);
+        allModels = extractCustomModelIds(payload);
       }
     }
     if (!allModels?.length) throw new Error('接口返回里没有找到模型 ID');
@@ -2707,11 +2713,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   async function vectorIndex({ rebuild = false } = {}) {
     const state = requireActive();
-    if (rebuild) {
-      state.vectorMemory.records = [];
-      state.vectorMemory.lastIndexedSignature = '';
-      state.vectorMemory.dirty = true;
-    }
+    if (rebuild) state.vectorMemory.dirty = true;
     await buildVectorMemoryIndex({ silent: false });
     syncInjection();
     emitStory({ scope: RENDER_SCOPES.VECTOR });

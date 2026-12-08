@@ -114,9 +114,10 @@ function chaptersBySpecificity(events) {
 // safety cap is left out whole (a full text first falls back to the floor's summary). A saved chapter (阶段或多次总结) is
 // long, so it comes only when it matches well, with a count of its own. `events`: the saved chapters not injected every
 // round; a floor that matches well, or that the line names, brings its chapter once.
-export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, events = [], causalLinks = [], causalPool = null } = {}) {
+export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, events = [], causalLinks = [], causalPool = null, requireEvidence = false } = {}) {
     const { maxSummary, maxFull, threshold, cap, maxEvents } = recallLimits(config);
     const hits = [], decisions = [], seen = new Set();
+    const expansionSeeds = new Set();
     let summaries = 0, fulls = 0, chapters = 0, causalExpanded = 0, used = heading.length;
     for (const group of groups) {
         const decision = { ...group, recallTier: 'dropped', decisionReason: '' };
@@ -125,12 +126,12 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         if (!isCurrent(group)) { drop('来源已变化'); continue; }
         const fromHints = !!(group.guaranteed || group.factsHint || group.causalHit || group.graphScore > 0);
         const textSupported = group.lexicalEvidence || group.vectorEvidence;
-        const weakOnly = fromHints && !group.graphRelation && !textSupported;
+        const weakOnly = (fromHints || requireEvidence) && !group.graphRelation && !textSupported;
         const closeEnough = !!group.bodyText && !weakOnly
             && (group.rerankScore >= threshold || group.graphRelation
                 || (fromHints && textSupported && !group.summaryText));
         const isChapter = !!group.isSavedSummary && ['stage', 'epic'].includes(group.summaryType);
-        const strongChapter = isChapter && (group.rerankScore >= threshold || !!group.guaranteed);
+        const strongChapter = isChapter && !weakOnly && (group.rerankScore >= threshold || !!group.guaranteed);
         const options = [];
         if (isChapter) { if (strongChapter && chapters < maxEvents) options.push('event'); }
         else {
@@ -180,12 +181,13 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         used += chosen.cost;
         decision.recallTier = hit.recallTier; decision.decisionReason = hit.decisionReason; decision.truncated = false;
         hits.push(hit);
+        if (!weakOnly) expansionSeeds.add(hit);
         if (hit.recallTier === 'full') fulls++; else if (hit.recallTier === 'event') chapters++; else summaries++;
     }
     // 2-hop causal expansion: when a recalled floor touches an event/effect floor of a card with causal origin floors,
     // pull in the causal origin floor's summary (or body when no summary exists and full slots allow) within safety cap.
     if (Array.isArray(causalLinks) && causalLinks.length && causalPool instanceof Map && (maxSummary > 0 || maxFull > 0)) {
-        const hitFloors = new Set(hits.filter(h => !h.memoryHash && !h.isSavedSummary && Number.isInteger(Number(h.messageId))).map(h => Number(h.messageId)));
+        const hitFloors = new Set(hits.filter(h => expansionSeeds.has(h) && !h.memoryHash && !h.isSavedSummary && Number.isInteger(Number(h.messageId))).map(h => Number(h.messageId)));
         for (const hitFloor of [...hitFloors]) {
             if (causalExpanded >= 2) break;
             for (const link of causalLinks) {
@@ -239,7 +241,7 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
     const chapterSources = hits.length && chapters < maxEvents ? chaptersBySpecificity(events) : [];
     for (const hit of [...hits]) {
         if (chapters >= maxEvents) break;
-        if (hit.memoryHash || hit.isSavedSummary || !(hit.guaranteed || hit.rerankScore >= threshold)) continue;
+        if (!expansionSeeds.has(hit) || hit.memoryHash || hit.isSavedSummary || !(hit.guaranteed || hit.rerankScore >= threshold)) continue;
         const floor = summaryFloorCoverage({ sourceStart: hit.messageId, sourceEnd: hit.messageId });
         const event = chapterSources.find(chapter => coversSummaryFloors(chapter.coverage, floor))?.event;
         if (!event) continue;

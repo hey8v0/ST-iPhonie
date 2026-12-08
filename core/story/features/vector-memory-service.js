@@ -1,3 +1,4 @@
+import { embedSpaceKey, embedTexts, normalizeEmbedLimits } from '../../embed.js';
 import { latestUserLines, splitRecallQueries } from '../vector/query-split.js';
 import { shouldSkipRoutineRecall } from '../vector/recall-gate.js';
 import { planStageInjection } from '../memory/stage-on-demand.js';
@@ -12,7 +13,7 @@ import { isRpVectorRecord, removeRpVectorCache } from '../vector/source-policy.j
 
 const sourceUpdatingMessage = '正文仍在更新，待稳定后自动刷新索引。';
 class VectorSourceChanged extends Error {}
-class BatchUnsupported extends Error {}
+
 
 export function createVectorMemoryService({
     defaultVectorMemory,
@@ -365,9 +366,9 @@ export function createVectorMemoryService({
             for (const query of queries) embeddings.push(await getEmbeddingForText(query, state, { signal }));
             return embeddings;
         }
-        const space = getEmbeddingSpaceKey(state);
+        const space = querySpaceKey(state);
         const assertCurrent = () => {
-            if (ensureState() !== state || getEmbeddingSpaceKey(state) !== space) throw new Error('聊天或向量配置已变化，请在当前聊天重试。');
+            if (ensureState() !== state || querySpaceKey(state) !== space) throw new Error('聊天或向量配置已变化，请在当前聊天重试。');
         };
         const items = [];
         for (const text of queries) {
@@ -411,9 +412,8 @@ export function createVectorMemoryService({
             .filter(messageId => !skipped.has(messageId)));
     }
     
-    function getVectorRecallSourceRecords(state = ensureState()) {
+    function getVectorRecallSourceRecords(state = ensureState(), records = state.vectorMemory.records || []) {
         removeRpVectorCache(state.vectorMemory);
-        const records = Array.isArray(state.vectorMemory.records) ? state.vectorMemory.records : [];
         const contextWindowMessages = Math.max(0, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages));
         if (state.vectorMemory.skipIfAllInContext === false || contextWindowMessages <= 0) {
             return records;
@@ -680,6 +680,7 @@ export function createVectorMemoryService({
                 await buildVectorMemoryIndex({ silent: true, reason });
             } catch (error) {
                 if (ensureState() !== state || pausedIndexStates.has(state) || configuration !== indexConfigurationKey(state)) return;
+                if (error.kind === 'dimension' && error.actualDimension) forceVectorRebuild.set(state, error.actualDimension);
                 state.vectorMemory.lastIndexError = '自动索引已暂停：上次请求未完成。请检查已保存配置后，点击“建立 / 刷新索引”重试。';
                 saveState();
                 renderWorkbenchScope(workbenchRenderScopes.VECTOR, state.vectorMemory.lastIndexError);
@@ -709,15 +710,19 @@ export function createVectorMemoryService({
     function getEmbeddingSpaceKey(state) {
         const config = state.vectorMemory;
         if (usesPhoneEmbedding(state)) {
-            return JSON.stringify(['embedding-native-v1', 'phone', phoneEmbed.spaceKey?.() || 'default',
+            return JSON.stringify(['embedding-native-v2', 'phone', phoneEmbed.spaceKey?.() || 'default',
                 'native' + (maxDimensions(config) ? ':' + maxDimensions(config) : '')]);
         }
         const effectiveProvider = config.embeddingProvider === 'phone' ? 'local' : (config.embeddingProvider || 'local');
-        return JSON.stringify(['embedding-native-v1', effectiveProvider,
-            effectiveProvider === 'custom-openai' ? getCustomEmbeddingsUrl(config.customApi?.baseUrl || 'http://unconfigured.invalid') : '',
-            config.customApi?.model || '', effectiveProvider === 'custom-openai' ? 'native' + (maxDimensions(config) ? ':' + maxDimensions(config) : '') : config.embeddingDimensions || defaultVectorMemory.embeddingDimensions]);
+        if (effectiveProvider === 'custom-openai') {
+            return JSON.stringify(['embedding-native-v2', effectiveProvider, embedSpaceKey(customEmbeddingConfig(config)), maxDimensions(config)]);
+        }
+        return JSON.stringify(['embedding-native-v1', effectiveProvider, '', config.customApi?.model || '', config.embeddingDimensions || defaultVectorMemory.embeddingDimensions]);
     }
 
+    const querySpaceKey = state => usesRemoteEmbedding(state)
+        ? JSON.stringify([getEmbeddingSpaceKey(state), 'query', state.vectorMemory.records?.[0]?.embedding?.length || 0])
+        : getEmbeddingSpaceKey(state);
     const maxDimensions = config => Math.max(0, Math.floor(Number(config?.embeddingMaxDimensions) || 0));
     // Keeps the first N values (the model's own shorter vector for Matryoshka-trained models); compactEmbedding
     // then normalises it again.
@@ -729,7 +734,7 @@ export function createVectorMemoryService({
     async function getEmbeddingForText(text, state = ensureState(), options = {}) {
         const source = String(text || '');
         const space = getEmbeddingSpaceKey(state);
-        const cacheKey = options.key || await getEmbeddingCacheKey(space, source);
+        const cacheKey = options.key || await getEmbeddingCacheKey(querySpaceKey(state), source);
         const assertCurrent = () => {
             if (options.signal?.aborted) throw new Error('索引已暂停，已完成片段可在下次继续使用。');
             if (ensureState() !== state || getEmbeddingSpaceKey(state) !== space || (options.space && options.space !== space)) throw new Error('聊天或向量配置已变化，请在当前聊天重试。');
@@ -745,8 +750,8 @@ export function createVectorMemoryService({
             assertCurrent();
             if (!embedding) {
                 const rawVec = usesPhoneEmbedding(state)
-                    ? (recordRequest(state, 'embedding'), validEmbedding((await phoneEmbed.embed([source]))?.[0]))
-                    : await fetchCustomEmbedding(source, state, options);
+                    ? (recordRequest(state, 'embedding'), validEmbedding((await phoneEmbed.embed([source], { signal: options.signal }))?.[0]))
+                    : validEmbedding((await fetchCustomEmbeddings([source], state, options))?.[0]);
                 embedding = compactEmbedding(capDimensions(rawVec, state.vectorMemory), dimensions);
                 assertCurrent();
                 try { await embeddingCache.put(cacheKey, embedding); } catch {}
@@ -762,44 +767,21 @@ export function createVectorMemoryService({
         return embedding;
     }
     
-    async function fetchCustomEmbedding(text, state = ensureState(), options = {}) {
-        const config = state.vectorMemory.customApi || {};
-        const baseUrl = normalizeCustomApiBaseUrl(config.baseUrl);
-        const apiKey = String(config.apiKey || '').trim();
-        const model = String(config.model || '').trim();
-        if (!baseUrl || !model) {
-            throw new Error('嵌入向量接口需要填写接口地址和模型。');
+    function customEmbeddingConfig(config) {
+        const api = config.customApi || {};
+        const limits = normalizeEmbedLimits(api.limits);
+        const base = String(api.baseUrl || '').trim();
+        let url = base;
+        if (base && limits.protocol !== 'ollama') {
+            try { url = getCustomEmbeddingsUrl(base); } catch { /* invalid draft is validated before sending */ }
         }
-        const cap = maxDimensions(state.vectorMemory), endpoint = baseUrl + '|' + model;
-        const request = dimensions => runApiRequest({ url: getCustomEmbeddingsUrl(baseUrl), fetchImpl,
-            onDispatch: () => recordRequest(state, 'embedding'),
-            signal: options.signal, timeoutMs: 120000,
-            formatError: response => formatApiFailure(response, '嵌入向量接口请求失败'),
-            init: {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
-            },
-            body: JSON.stringify({ model, input: text, ...(dimensions ? { dimensions } : {}) }),
-        } });
-        let data;
-        if (cap && !noDimensionsParameter.has(endpoint)) {
-            try { data = await request(cap); }
-            catch (error) {
-                if (options.signal?.aborted) throw error;
-                // Many endpoints do not know `dimensions`; the vector is then cut here instead.
-                noDimensionsParameter.add(endpoint);
-            }
-        }
-        data ??= await request(0);
-        if (Array.isArray(text)) {
-            // Rows may come back out of order; `index` says which input each belongs to.
-            const rows = Array.isArray(data?.data) ? [...data.data].sort((a, b) => (a?.index ?? 0) - (b?.index ?? 0)) : [];
-            if (rows.length !== text.length) throw new BatchUnsupported();
-            return rows.map(row => validEmbedding(row?.embedding));
-        }
-        return validEmbedding(data?.data?.[0]?.embedding);
+        return { url, model: String(api.model || '').trim(), limits };
+    }
+
+    function fetchCustomEmbeddings(texts, state, options) {
+        return embedTexts({ ...options, embed: customEmbeddingConfig(state.vectorMemory),
+            key: String(state.vectorMemory.customApi?.apiKey || '').trim(), texts, fetch: fetchImpl,
+            onDispatch: () => recordRequest(state, 'embedding'), onDiagnostic: phoneEmbed?.logFailure });
     }
 
     function validEmbedding(embedding) {
@@ -862,43 +844,41 @@ export function createVectorMemoryService({
         return scores;
     }
 
-    // Building an index used to send one request per text, one after another: thousands of floors took most of
-    // an hour. Texts now go EMBED_BATCH at a time (the OpenAI embeddings API takes a list). An endpoint that
-    // answers a list with the wrong number of rows, or refuses it, gets single texts for the rest of the session.
-    const EMBED_BATCH = 16, EMBED_BATCH_CHARS = 24000;
-    const singleOnlyEndpoints = new Set(), noDimensionsParameter = new Set();
-    async function embedMissing(items, state, { signal, onBatch, check }) {
-        const config = state.vectorMemory;
-        const endpoint = String(config.customApi?.baseUrl || '') + '|' + (config.customApi?.model || '');
-        const dimensions = Math.max(32, Number(config.embeddingDimensions || defaultVectorMemory.embeddingDimensions));
-        for (let start = 0; start < items.length;) {
-            let end = start + 1, chars = items[start].text.length;
-            while (end < items.length && end - start < EMBED_BATCH && chars + items[end].text.length <= EMBED_BATCH_CHARS) chars += items[end++].text.length;
-            const batch = items.slice(start, end);
-            let vectors = null;
-            if (usesPhoneEmbedding(state)) {
-                recordRequest(state, 'embedding');
-                const rows = await phoneEmbed.embed(batch.map(item => item.text));
-                vectors = rows.map(row => validEmbedding(row));
-            } else if (batch.length > 1 && !singleOnlyEndpoints.has(endpoint)) {
-                try { vectors = await fetchCustomEmbedding(batch.map(item => item.text), state, { signal }); }
-                catch (error) { if (signal?.aborted) throw error; singleOnlyEndpoints.add(endpoint); }
-            }
-            if (!vectors) {
-                vectors = [];
-                for (const item of batch) vectors.push(await fetchCustomEmbedding(item.text, state, { signal }));
-            }
-            // A reply for a model or chat that is no longer current must not reach the cache.
+    async function embedMissing(items, state, { signal, onBatch, check, reusable, expectedDimension }) {
+        if (!items.length) return;
+        const dimensions = Math.max(32, Number(state.vectorMemory.embeddingDimensions || defaultVectorMemory.embeddingDimensions));
+        let completed = 0, failed = 0, firstFailure;
+        const accept = async (index, row) => {
             check();
-            for (let i = 0; i < batch.length; i++) {
-                batch[i].embedding = compactEmbedding(capDimensions(vectors[i], config), dimensions);
-                try { await embeddingCache.put(batch[i].key, batch[i].embedding); } catch {}
-            }
-            start = end;
-            await onBatch(batch.length);
+            const item = items[index];
+            const embedding = compactEmbedding(capDimensions(validEmbedding(row), state.vectorMemory), dimensions);
+            if (expectedDimension && expectedDimension !== embedding.length)
+                throw Object.assign(new Error('向量维度已变化，请重建索引。'), { kind: 'dimension', actualDimension: embedding.length });
+            expectedDimension ||= embedding.length;
+            item.embedding = embedding;
+            reusable?.set(item.key, embedding);
+            vectorEmbeddingRuntimeCache.set(item.key, embedding);
+            pruneVectorRuntimeCache();
+            try { await embeddingCache.put(item.key, embedding); } catch {}
+            if (++completed % 8 === 0) await onBatch(8);
+        };
+        const options = { signal, collect: false, onItem: accept, onDispatch: () => recordRequest(state, 'embedding'), ...(reusable ? { onRejected: (_index, error) => {
+            failed++;
+            firstFailure ||= error;
+        } } : {}) };
+        const texts = items.map(item => item.text);
+        const rows = usesPhoneEmbedding(state)
+            ? await phoneEmbed.embed(texts, options)
+            : await fetchCustomEmbeddings(texts, state, options);
+        if (rows?.length && !completed && !failed) {
+            recordRequest(state, 'embedding');
+            for (let i = 0; i < items.length; i++) await accept(i, rows[i]);
         }
+        if (completed % 8) await onBatch(completed % 8);
+        if (failed) throw new Error(`有 ${failed} 段未能向量化。已保留剧情和原索引，成功片段可复用。${firstFailure.message}`);
     }
-    
+
+    const forceVectorRebuild = new WeakMap();
     async function buildVectorMemoryIndex({ silent = false } = {}) {
         const state = ensureState();
         if (waitsForSidecar(state)) {
@@ -942,6 +922,7 @@ export function createVectorMemoryService({
         })().catch(error => {
             if (controller.signal.aborted && pausedIndexStates.has(state) && ensureState() === state) return false;
             if (ensureState() === state && configuration === indexConfigurationKey(state) && !controller.signal.aborted) {
+                if (error.kind === 'dimension' && error.actualDimension) forceVectorRebuild.set(state, error.actualDimension);
                 state.vectorMemory.lastIndexError = '自动索引已暂停：上次请求未完成。请检查已保存配置后，点击“建立 / 刷新索引”重试。';
                 saveState();
             }
@@ -966,26 +947,8 @@ export function createVectorMemoryService({
                 .map(key => state.vectorMemory[key] ?? defaultVectorMemory[key])]);
     }
 
-    async function performIndexBuild({ silent = false, signal, reusable = new Map(), configuration } = {}) {
-        const state = ensureState();
-        const signature = getVectorSourceSignature(state);
-        const space = getEmbeddingSpaceKey(state);
-        if (silent && !state.vectorMemory.dirty && state.vectorMemory.lastIndexedSignature === signature) {
-            return state.vectorMemory.records || [];
-        }
+    function collectVectorRecords(state) {
         const records = [];
-        for (const [key, embedding] of (state.vectorMemory.records || [])
-            .filter(record => record.embeddingFormat === 'native-v1' && record.embeddingKey && Array.isArray(record.embedding) && record.embedding.length)
-            .map(record => [record.embeddingKey, record.embedding])) reusable.set(key, embedding);
-        let reused = 0;
-        const progress = { done: 0, total: 0 };
-        if (indexRun?.state === state) indexRun.progress = progress;
-        const current = message => { if (signal.aborted || ensureState() !== state || space !== getEmbeddingSpaceKey(state)) throw new Error(message); };
-        const report = async count => {
-            progress.done += count;
-            renderWorkbenchScope(workbenchRenderScopes.VECTOR, `索引处理中：${progress.done} / ${progress.total} 段，复用 ${reused} 段。`);
-            await yieldToUi();
-        };
         // Every record names its text first; the embeddings are filled in together below.
         const embeddingForRecord = text => ({ embedText: String(text || '') });
 
@@ -999,7 +962,7 @@ export function createVectorMemoryService({
             const variantKey = getMessageVariantKey(message);
             if (summaryContent) {
                 // The whole summary is what gets injected; only the embedding input is bounded.
-                const embedText = getClippedVectorText(summaryContent, Math.max(120, Number(state.vectorMemory.summaryMaxChars || defaultVectorMemory.summaryMaxChars)));
+                const embedText = usesRemoteEmbedding(state) ? summaryContent : getClippedVectorText(summaryContent, Math.max(120, Number(state.vectorMemory.summaryMaxChars || defaultVectorMemory.summaryMaxChars)));
                 records.push({
                     id: `vec-${getHash(`${messageId}|${variantKey}|summary|${summaryContent}`)}`,
                     kind: 'summary',
@@ -1011,7 +974,7 @@ export function createVectorMemoryService({
                     text: summaryContent,
                     summary: summaryContent,
                     preview: toPlainPreview(summaryContent, 180),
-                    ...await embeddingForRecord(embedText),
+                    ...embeddingForRecord(embedText),
                     createdAt: new Date().toISOString(),
                 });
             }
@@ -1026,7 +989,7 @@ export function createVectorMemoryService({
                 text: fullText,
                 summary: '',
                 preview: toPlainPreview(fullText, 180),
-                ...await embeddingForRecord(fullText),
+                ...embeddingForRecord(fullText),
                 createdAt: new Date().toISOString(),
             });
         }
@@ -1049,11 +1012,35 @@ export function createVectorMemoryService({
                 text: source.text,
                 summary: source.text,
                 preview: source.preview,
-                ...await embeddingForRecord(source.embedText),
+                ...embeddingForRecord(usesRemoteEmbedding(state) ? source.text : source.embedText),
                 createdAt: source.createdAt || new Date().toISOString(),
             });
         }
     
+        return records;
+    }
+
+    async function performIndexBuild({ silent = false, signal, reusable = new Map(), configuration } = {}) {
+        const state = ensureState();
+        const signature = getVectorSourceSignature(state);
+        const space = getEmbeddingSpaceKey(state);
+        if (silent && !state.vectorMemory.dirty && state.vectorMemory.lastIndexedSignature === signature) {
+            return state.vectorMemory.records || [];
+        }
+        const targetDimension = forceVectorRebuild.get(state);
+        for (const [key, embedding] of (state.vectorMemory.records || [])
+            .filter(record => record.embeddingFormat === 'native-v1' && record.embeddingKey && Array.isArray(record.embedding) && record.embedding.length)
+            .map(record => [record.embeddingKey, record.embedding])) reusable.set(key, embedding);
+        let reused = 0;
+        const progress = { done: 0, total: 0 };
+        if (indexRun?.state === state) indexRun.progress = progress;
+        const current = message => { if (signal.aborted || ensureState() !== state || space !== getEmbeddingSpaceKey(state)) throw new Error(message); };
+        const report = async count => {
+            progress.done += count;
+            renderWorkbenchScope(workbenchRenderScopes.VECTOR, `索引处理中：${progress.done} / ${progress.total} 段，复用 ${reused} 段。`);
+            await yieldToUi();
+        };
+        const records = collectVectorRecords(state);
         current('索引已暂停或聊天配置已切换，已完成片段会在继续时复用。');
         const keys = new Map();
         for (const record of records) {
@@ -1063,22 +1050,23 @@ export function createVectorMemoryService({
         const found = new Map(), missing = [];
         for (const [text, key] of keys) {
             let embedding = reusable.get(key);
-            if (embedding) { reused++; found.set(key, embedding); continue; }
+            if (embedding && (!targetDimension || embedding.length === targetDimension)) { reused++; found.set(key, embedding); continue; }
             embedding = vectorEmbeddingRuntimeCache.get(key);
-            if (!Array.isArray(embedding) && usesRemoteEmbedding(state)) { try { embedding = await embeddingCache.get(key); } catch {} }
-            if (Array.isArray(embedding)) found.set(key, embedding);
+            if ((!Array.isArray(embedding) || (targetDimension && embedding.length !== targetDimension)) && usesRemoteEmbedding(state)) { try { embedding = await embeddingCache.get(key); } catch {} }
+            if (Array.isArray(embedding) && (!targetDimension || embedding.length === targetDimension)) found.set(key, embedding);
             else if (usesRemoteEmbedding(state)) missing.push({ key, text });
             else found.set(key, await getEmbeddingForText(text, state, { key, signal, space }));
         }
         progress.total = keys.size;
         progress.done = keys.size - missing.length;
-        await embedMissing(missing, state, { signal, onBatch: report,
+        await embedMissing(missing, state, { signal, onBatch: report, reusable,
+            expectedDimension: targetDimension || found.values().next().value?.length,
             check: () => current('聊天或向量配置已变化，本次索引未替换原数据。') });
         for (const item of missing) found.set(item.key, item.embedding);
         let dimensions = 0;
         for (const record of records) {
             const key = keys.get(record.embedText), embedding = found.get(key);
-            if (dimensions && dimensions !== embedding.length) throw new Error('接口返回的向量维度发生变化，本次未替换原索引。');
+            if (dimensions && dimensions !== embedding.length) throw Object.assign(new Error('接口返回的向量维度发生变化，本次未替换原索引。'), { kind: 'dimension' });
             dimensions = embedding.length;
             reusable.set(key, embedding);
             vectorEmbeddingRuntimeCache.set(key, embedding);
@@ -1092,6 +1080,7 @@ export function createVectorMemoryService({
         }
         if (signature !== getVectorSourceSignature(state)) throw new VectorSourceChanged('正文或索引参数已变化');
         state.vectorMemory.records = records;
+        forceVectorRebuild.delete(state);
         if (indexRun?.state === state) indexRun.finished = true;
         state.vectorMemory.embeddingCache = {};
         state.vectorMemory.lastIndexAt = new Date().toISOString();
@@ -1128,24 +1117,27 @@ export function createVectorMemoryService({
         if (!state.vectorMemory?.enabled) {
             return clearVectorRecall('', state);
         }
+        let fallbackReason = '';
         if (state.vectorMemory.lastIndexedSignature !== getVectorSourceSignature(state)
-            && state.vectorMemory.autoIndex !== false && !pausedIndexStates.has(state)) {
+            && !state.vectorMemory.lastIndexError && state.vectorMemory.autoIndex !== false && !pausedIndexStates.has(state)) {
             clearTimer(vectorIndexTimer);
             try {
                 await buildVectorMemoryIndex({ silent: true });
                 if (!isCurrent()) return [];
             } catch (error) {
                 if (!isCurrent()) return [];
-                return clearVectorRecall(`召回前刷新索引失败：${error?.message || error}`, state);
+                if (!usesRemoteEmbedding(state)) return clearVectorRecall('召回前刷新索引失败。', state);
+                fallbackReason = '索引刷新失败，本轮使用本地关键词和关系召回。';
             }
         }
         const signature = getVectorSourceSignature(state);
         if (state.vectorMemory.lastIndexedSignature !== signature) {
-            if (state.vectorMemory.lastRecallSkippedReason === sourceUpdatingMessage) return [];
-            return clearVectorRecall('正文或向量配置已变化，请先建立/刷新索引，避免混用旧向量。', state);
+            if (!fallbackReason && state.vectorMemory.lastRecallSkippedReason === sourceUpdatingMessage) return [];
+            if (!usesRemoteEmbedding(state)) return clearVectorRecall('正文或向量配置已变化，请先建立/刷新索引，避免混用旧向量。', state);
+            fallbackReason ||= '向量索引待刷新，本轮使用本地关键词和关系召回。';
         }
         // The index matches what is there: a mark left over from before says nothing any more.
-        if (state.vectorMemory.dirty) {
+        if (!fallbackReason && state.vectorMemory.dirty) {
             state.vectorMemory.dirty = false;
             state.vectorMemory.dirtyReason = '';
         }
@@ -1154,11 +1146,11 @@ export function createVectorMemoryService({
         if (minAiMessages > 0 && getAssistantMessageCount() < minAiMessages) {
             return clearVectorRecall(`当前 AI 楼数少于 ${minAiMessages}，已跳过召回。`, state);
         }
-        if (!explicitQuery && shouldSkipVectorRecallForRecentWindow(state)) {
+        if (!explicitQuery && !fallbackReason && shouldSkipVectorRecallForRecentWindow(state)) {
             const contextWindowMessages = Math.max(0, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages));
             return clearVectorRecall(`已索引内容都还在可见最近 ${contextWindowMessages} 楼内，已跳过向量召回。`, state);
         }
-        const recallRecords = getVectorRecallSourceRecords(state);
+        const recallRecords = getVectorRecallSourceRecords(state, fallbackReason ? collectVectorRecords(state) : undefined);
         if (!recallRecords.length) {
             const contextWindowMessages = Math.max(0, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages));
             return clearVectorRecall(`可召回内容都还在可见最近 ${contextWindowMessages} 楼内，已跳过向量召回。`, state);
@@ -1199,7 +1191,8 @@ export function createVectorMemoryService({
         // Query preparation writes its diagnostics only into this request's draft.
         const requestState = { ...state, vectorMemory: JSON.parse(configKey) };
         try {
-            weighted = await prepareWeightedQueries(explicitQuery, requestState, { signal: controller.signal });
+            weighted = fallbackReason ? [{ text: getVectorQueryText(state, explicitQuery), weight: 1 }]
+                : await prepareWeightedQueries(explicitQuery, requestState, { signal: controller.signal });
         } catch (error) {
             if (!isCurrent()) return [];
             console.warn('[BakemonoMemory] vector query rewrite failed', error);
@@ -1213,18 +1206,22 @@ export function createVectorMemoryService({
 
         let queryEmbeddings = [];
         try {
-            queryEmbeddings = await getQueryEmbeddings(queries, state, { signal: controller.signal });
+            if (!fallbackReason) queryEmbeddings = await getQueryEmbeddings(queries, state, { signal: controller.signal });
         } catch (error) {
             if (!isCurrent()) return [];
-            return clearVectorRecall(`嵌入请求失败，本轮未使用旧召回：${error?.message || error}`, state);
+            if (error.kind === 'dimension' && error.actualDimension) forceVectorRebuild.set(state, error.actualDimension);
+            fallbackReason = '向量接口请求失败，本轮使用本地关键词和关系召回。';
         }
         if (!isCurrent()) return [];
         if (signature !== getVectorSourceSignature(state)) {
             if (configuration === indexConfigurationKey(state)) return deferSourceUpdate(state);
             return clearVectorRecall('召回期间正文或配置发生变化，请刷新索引后重试。', state);
         }
-        if (recallRecords.some(record => !Array.isArray(record.embedding) || queryEmbeddings.some(vector => vector.length !== record.embedding.length))) {
-            return clearVectorRecall('向量维度不一致，请刷新索引；本次未混用不同维度。', state);
+        if (queryEmbeddings.length && recallRecords.some(record => !Array.isArray(record.embedding) || queryEmbeddings.some(vector => vector.length !== record.embedding.length))) {
+            const newDimension = queryEmbeddings[0].length;
+            if (queryEmbeddings.every(vector => vector.length === newDimension)) forceVectorRebuild.set(state, newDimension);
+            queryEmbeddings = [];
+            fallbackReason = '向量维度不一致，请刷新索引。本轮使用本地关键词和关系召回。';
         }
         const inferredKeywords = requestState.vectorMemory.lastInferredKeywords || [];
         const keywords = unique([...configuredTriggers, ...inferredKeywords, ...factsKeywords]);
@@ -1298,12 +1295,13 @@ export function createVectorMemoryService({
             : (state.vectorMemory.graphWeight ?? defaultVectorMemory.graphWeight ?? 0.24);
         let embeddingCandidates = selectHybridCandidates(scored, queries, keywords, {
             lexicalIndex: preparedLexicalIndex,
-            embeddingThreshold,
+            embeddingThreshold: fallbackReason ? Infinity : embeddingThreshold,
+            ...(fallbackReason ? { semanticWeight: 0, lexicalWeight: 1 } : {}),
             candidateCount: rerankCandidateCount,
             keywordBoost: state.vectorMemory.keywordBoost ?? defaultVectorMemory.keywordBoost,
             graphWeight: effectiveGraphWeight,
         });
-        if (!embeddingCandidates.length) {
+        if (!embeddingCandidates.length && !fallbackReason) {
             const contextWindowMessages = Math.max(0, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages));
             const recentVisibleIds = getRecentVisibleConversationMessageIds(contextWindowMessages);
             const fallbackCandidates = scored.filter(item => item.isHidden || !recentVisibleIds.has(Number(item.messageId)));
@@ -1326,7 +1324,7 @@ export function createVectorMemoryService({
         const semanticMinimum = Math.max(embeddingThreshold, limits.threshold, 0.32);
         for (const candidate of embeddingCandidates) {
             candidate.lexicalEvidence = evidence.matches(candidate);
-            candidate.vectorEvidence = evidence.hasTopic && candidate.embeddingScore >= semanticMinimum;
+            candidate.vectorEvidence = !fallbackReason && evidence.hasTopic && candidate.embeddingScore >= semanticMinimum;
         }
         state.vectorMemory.lastEmbeddingCandidates = embeddingCandidates
             .slice(0, rerankCandidateCount)
@@ -1335,7 +1333,7 @@ export function createVectorMemoryService({
         let groups = groupRecallCandidates(embeddingCandidates, recallRecords, bodies, rerankCandidateCount, state.vectorMemory, queries);
 
         // Stage B (optional): Cross-encoder /v1/rerank API over top grouped candidates; falls back to Stage A on failure/timeout.
-        if (state.vectorMemory.rerankMode === 'api' && groups.length > 0) {
+        if (!fallbackReason && state.vectorMemory.rerankMode === 'api' && groups.length > 0) {
             const topN = Math.min(16, groups.length);
             const rerankQuery = String(explicitQuery || '').trim() || recentUserLines.join('\n').trim() || queries[0] || '';
             const docs = groups.slice(0, topN).map(group => getClippedVectorText(group.summaryText || group.bodyText || group.matchedText || group.text || '', 1200));
@@ -1406,10 +1404,10 @@ export function createVectorMemoryService({
         state.vectorMemory.lastInferredKeywords = inferredKeywords;
         state.vectorMemory.lastFactsKeywords = factsKeywords;
         state.vectorMemory.lastFactsFloors = factsFloors;
-        const plan = { groups, signature, causalLinks: factsCausalLinks, causalPool, lastHits: null };
+        const plan = { groups, signature, fallback: !!fallbackReason, causalLinks: factsCausalLinks, causalPool, lastHits: null };
         recallPlans.set(state, plan);
         applyRecallPlan(state, plan);
-        state.vectorMemory.lastRecallSkippedReason = state.vectorMemory.lastHits.length ? '' : '没有找到够像的内容。';
+        state.vectorMemory.lastRecallSkippedReason = fallbackReason || (state.vectorMemory.lastHits.length ? '' : '没有找到够像的内容。');
         return state.vectorMemory.lastHits;
         } finally {
             if (isCurrent()) {
@@ -1434,6 +1432,7 @@ export function createVectorMemoryService({
             events: getVectorSavedSummarySources(state).filter(source => source.type === blockTypes.STAGE),
             causalLinks: plan.causalLinks || [],
             causalPool: plan.causalPool || null,
+            requireEvidence: !!plan.fallback,
         });
         state.vectorMemory.lastRerankCandidates = result.decisions.map(item => serializeVectorRecallItem(item, {
             recallTier: item.recallTier, previewLimit: 260, textLimit: 520,
@@ -1469,7 +1468,7 @@ export function createVectorMemoryService({
         // Explicit clearing, chat cleanup or imported state must not resurrect a cached plan.
         if (plan && plan.outputKey !== recallOutputKey(hits)) { recallPlans.delete(state); plan = null; }
         if (!hits.length && !plan) return '';
-        if (!state.vectorMemory.records?.length) { clearVectorRecall('', state); return ''; }
+        if (!plan?.fallback && !state.vectorMemory.records?.length) { clearVectorRecall('', state); return ''; }
         const signature = getVectorSourceSignature(state);
         if ((plan?.signature || state.vectorMemory.lastIndexedSignature) !== signature) {
             clearVectorRecall('召回来源已变化，请刷新后重新召回。', state);
@@ -1521,7 +1520,6 @@ export function createVectorMemoryService({
         markVectorIndexDirty,
         scheduleVectorAutoIndex,
         getEmbeddingForText,
-        fetchCustomEmbedding,
         fetchCustomRerank,
         buildVectorMemoryIndex,
         pauseVectorIndex,

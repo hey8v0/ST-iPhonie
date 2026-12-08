@@ -2,6 +2,7 @@
 // gives the chat, call, 查手机, 朋友圈 and (when switched on) story requests what a chat remembers: the written-up
 // layers and the older messages that match what is being talked about now. Writing uses the 文字模型 and costs one
 // request per summary; searching is local unless a 向量模型 is set up.
+import {embedSpaceKey} from './core/embed.js';
 import {currentDm} from './core/chats.js';
 import {nextBatch, nextMerge, addNode, buildMemoryRequest, parseMemory, memoryText, chunks, recall, recallText, textKey, transcript, roots, storyMemoryText, unwritten, STORY_MEMORY} from './core/memory.js';
 import {activeChatPreset} from './core/chat.js';
@@ -70,8 +71,9 @@ export function createMemoryHost({context, settings, backend, notice = () => {}}
     const current = () => !closed && vectorRuns.get(threadId) === run;
     if (!backend.embedReady()) { if (status.get(threadId)?.vectorError) note(threadId, {vectorError: ''}); return null; }
     try {
-      const model = settings().embed.model + '@' + settings().embed.url;
-      const saved = await backend.memoryVectors(threadId), items = saved?.model === model ? {...saved.items} : {};
+      const model = embedSpaceKey(settings().embed || {});
+      const saved = await backend.memoryVectors(threadId);
+      const items = saved?.model === model && !status.get(threadId)?.vectorDimensionChanged ? {...saved.items} : {};
       const missing = [...new Set(pieces.map(p => textKey(p.text)))].filter(key => !items[key]), texts = new Map(pieces.map(p => [textKey(p.text), p.text]));
       if (missing.length) {
         const made = await backend.embed(missing.map(key => texts.get(key)));
@@ -79,10 +81,17 @@ export function createMemoryHost({context, settings, backend, notice = () => {}}
         // Only the pieces there still are.
         const keep = new Set(pieces.map(p => textKey(p.text)));
         for (const key of Object.keys(items)) if (!keep.has(key)) delete items[key];
-        await backend.memorySaveVectors(threadId, {model, items});
+        if (!current() || embedSpaceKey(settings().embed) !== model) return null;
       }
       const [q] = await backend.embed([query]);
-      if (current() && status.get(threadId)?.vectorError) note(threadId, {vectorError: ''});
+      if (!current() || embedSpaceKey(settings().embed) !== model) return null;
+      if (!q?.length || Object.values(items).some(vector => vector?.length !== q.length)) {
+        // Refresh the whole cached space on the next recall if the provider changed its output dimensions.
+        note(threadId, {vectorDimensionChanged: true});
+        throw Error('向量维度已变化，下次召回会刷新向量。');
+      }
+      if (missing.length) await backend.memorySaveVectors(threadId, { model, items });
+      if (status.get(threadId)?.vectorError) note(threadId, {vectorError: '', vectorDimensionChanged: false});
       return new Map([...Object.entries(items), ['query', q]]);
     } catch (error) {
       if (current()) note(threadId, {vectorError: error.message});

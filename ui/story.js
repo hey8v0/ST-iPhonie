@@ -1,3 +1,4 @@
+import { embedLimitFields, embedFormatChoices, embedProtocolChoices } from './embed-settings.js';
 import { btn, copyText, createView, empty, esc, field, groupTitle, heading, help, input, menu, select, textArea, toggle } from './common.js';
 import { icon } from './icons.js';
 import { buildPlaceTree, resolvePlaceHierarchy } from '../core/story/facts/model.js';
@@ -810,9 +811,9 @@ export function storyApp(ctx) {
       </div>
 
       ${groupTitle(showingSearch ? `试搜结果（${hits.length}）` : `上次自动召回（${hits.length}）`, showingSearch ? `<button type="button" class="text-button" data-action="vector-clear-search">回到上次召回</button>` : '')}
-      ${!showingSearch && (v.lastRewriteIntent || v.lastRecallSkippedReason) ? `<div class="story-scene-box">
-        ${v.lastRewriteIntent ? `<div><strong>检索意图</strong>：${esc(v.lastRewriteIntent)}</div>` : ''}
-        ${v.lastRecallSkippedReason ? `<div><strong>跳过说明</strong>：${esc(v.lastRecallSkippedReason)}</div>` : ''}
+      ${(v.lastRecallSkippedReason || (!showingSearch && v.lastRewriteIntent)) ? `<div class="story-scene-box">
+        ${!showingSearch && v.lastRewriteIntent ? `<div><strong>检索意图</strong>：${esc(v.lastRewriteIntent)}</div>` : ''}
+        ${v.lastRecallSkippedReason ? `<div><strong>召回状态</strong>：${esc(v.lastRecallSkippedReason)}</div>` : ''}
       </div>` : ''}
 
       ${hits.length ? `<div class="story-list">
@@ -1671,6 +1672,8 @@ export function storyApp(ctx) {
           customApi: {
             baseUrl: String(val('vecCustomUrl') || '').trim(),
             model: String(val('vecCustomModel') || '').trim(),
+            limits: Object.fromEntries([...embedLimitFields.map(([key]) => key), 'inputFormat', 'protocol']
+              .map(key => [key, val('vecLimit-' + key) || ''])),
             ...(vecKey ? { apiKey: vecKey } : {}),
           },
           queryCustomApi: {
@@ -1773,6 +1776,11 @@ export function storyApp(ctx) {
         ${field('独立嵌入接口地址（选自定义时填写）', input('vecCustomUrl', vec.customApi?.baseUrl || '', 'url', 'placeholder="https://.../v1"'))}
         ${field('独立嵌入密钥（留空保持不变）', input('vecCustomKey', '', 'password', `placeholder="${vec.customApi?.hasKey ? '已保存，留空不变' : '可选'}"`))}
         ${modelComboField('embedding', 'vecCustomModel', '独立嵌入模型名', vec.customApi?.model || '')}
+        <details class="story-details"><summary>独立嵌入兼容性</summary><div class="story-details-body">
+          ${embedLimitFields.map(([key, label]) => field(label, input('vecLimit-' + key, vec.customApi?.limits?.[key] || '', 'number', 'min="1" placeholder="自动"'))).join('')}
+          ${field('输入格式', select('vecLimit-inputFormat', vec.customApi?.limits?.inputFormat || '', embedFormatChoices))}
+          ${field('接口协议', select('vecLimit-protocol', vec.customApi?.limits?.protocol || '', embedProtocolChoices))}
+        </div></details>
         ${toggle('vecRerank', '启用 /v1/rerank 精排', !!vec.rerankEnabled)}
         ${modelComboField('rerank', 'vecRerankModel', '精排模型名', vec.rerankCustomApi?.model || '')}
       </div></details>

@@ -338,7 +338,7 @@ export async function tavernProfileRequest({context, text, prompt, responseLengt
 }
 
 /** Model ids the API lists (GET /models): for picking a model and checking the connection. Listing costs nothing. */
-export async function listModels({text, key, fetch: send = globalThis.fetch}) {
+export async function listModels({text, key, onModels, fetch: send = globalThis.fetch}) {
   const base = apiBase(text.url, text.proxy === true), viaProxy = base.startsWith('/proxy/');
   let response, raw;
   // Some APIs (火山方舟 among them) have no list of models: the model is written by hand then.
@@ -364,6 +364,7 @@ export async function listModels({text, key, fetch: send = globalThis.fetch}) {
   try { json = JSON.parse(raw); } catch { throw Error('文字模型：' + byHand); }
   const list = Array.isArray(json?.data) ? json.data : Array.isArray(json?.models) ? json.models : Array.isArray(json) ? json : [];
   if (!list.length) throw Error('文字模型：' + byHand);
+  onModels?.(list);
   return [...new Set(list.map(m => typeof m === 'string' ? m : m?.id || m?.name).filter(Boolean).map(String))].sort().slice(0, 500);
 }
 

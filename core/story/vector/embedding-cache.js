@@ -1,10 +1,11 @@
+import { sha256Hex, sha256Plain } from '../../hash.js';
+
 export async function getEmbeddingCacheKey(space, text) {
     const input = JSON.stringify([space, text]);
-    try { if (globalThis.crypto?.subtle) {
-        const bytes = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(input));
-        return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
-    } } catch {}
-    return input;
+    try { return await sha256Hex(input); }
+    catch {
+        return Array.from(sha256Plain(new TextEncoder().encode(input)), byte => byte.toString(16).padStart(2, '0')).join('');
+    }
 }
 
 export function createEmbeddingCache(options = {}) {

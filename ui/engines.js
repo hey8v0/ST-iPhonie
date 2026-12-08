@@ -1,3 +1,4 @@
+import { embedLimitFields, embedFormatChoices, embedProtocolChoices } from './embed-settings.js';
 import {SONG_KEYS, SING_NAMES, LYRIA_MODELS, REPLICATE_MODELS} from '../core/song-engines.js';
 import {createView, esc, engines, btn, field, input, select, textArea, toggle, heading, help, groupTitle, plate, menu} from './common.js';
 
@@ -837,6 +838,12 @@ export function enginesApp(ctx) {
           <div class="combo-menu model-list" data-model-list ${embedModels.length ? '' : 'hidden'}>${embedModels.map(m => `<button type="button" class="combo-chip" data-action="embed-pick" data-model="${esc(m)}" aria-pressed="${m === e.model}">${esc(m)}</button>`).join('')}</div>
           <p class="hint" data-text-status></p>
         </div>`
+      + groupTitle('高级兼容性') + `<div class="group pad">
+          ${embedLimitFields.map(([key, label]) => field(label, input('embed-limit-' + key, e.limits?.[key] || '', 'number', 'min="1" placeholder="自动"'))).join('')}
+          ${field('输入格式', select('embed-limit-inputFormat', e.limits?.inputFormat || '', embedFormatChoices))}
+          ${field('接口协议', select('embed-limit-protocol', e.limits?.protocol || '', embedProtocolChoices))}
+          ${btn('embed-test-advanced', '测试批量与长文本', 'secondary')}
+        </div>`
       + `<div class="savebar"><span class="save-state" data-save-state>${dirty ? '未保存' : '已保存'}</span>${btn('save-embed', '保存', 'primary')}</div>`);
   }
   /** 文字模型: the tavern's model, or an OpenAI-compatible API / tavern connection profile of the user's own. */
@@ -1005,6 +1012,11 @@ export function enginesApp(ctx) {
     if (['image-name', 'voice-folder'].includes(el.dataset.field) || /^custom-/.test(el.dataset.field)) return;
     if (engine === 'embed') {
       const key = el.dataset.field.replace(/^embed-/, '');
+      if (key.startsWith('limit-')) {
+        (embedDraft.limits ??= {})[key.slice(6)] = el.value.trim();
+        changed();
+        return;
+      }
       if (!['enabled', 'url', 'model'].includes(key)) return;
       embedDraft[key] = el.type === 'checkbox' ? el.checked : el.value.trim();
       changed();
@@ -1247,7 +1259,7 @@ export function enginesApp(ctx) {
         changed();
         break;
       }
-      case 'embed-models': case 'embed-test': {
+      case 'embed-models': case 'embed-test': case 'embed-test-advanced': {
         const status = () => v.root.querySelector('[data-text-status]'), typed = v.root.querySelector('[data-field=key]')?.value || '';
         if (typed.trim()) { api.setKey('embed', typed); }
         await v.busy(el, async () => {
@@ -1258,8 +1270,9 @@ export function enginesApp(ctx) {
               render();
               if (status()) status().textContent = embedModels.length ? `读到 ${all.length} 个模型${likely.length ? `，其中 ${likely.length} 个像 Embedding 模型` : ''}，点一个就能选上` : '连接成功，但这个接口没有列出模型，直接填写模型名就好';
             } else {
-              const size = await api.embedTest(embedDraft);
-              if (status()) status().textContent = `成功：这个模型把一句话变成了 ${size} 维的向量。记得点「保存」。`;
+              const advanced = el.dataset.action === 'embed-test-advanced';
+              const size = await api.embedTest({ ...embedDraft, advanced });
+              if (status()) status().textContent = advanced ? `样例均已处理，返回 ${size} 维向量。遇到接口限制时可能已分批或切分。` : `连接成功，返回 ${size} 维向量。记得保存。`;
             }
           } catch (error) { if (status()) status().textContent = error.message; }
         });

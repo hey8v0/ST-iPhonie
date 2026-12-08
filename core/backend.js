@@ -18,7 +18,7 @@ import { languageCode } from './languages.js';
 import { normalizeMoments, buildMomentsRequest } from './moments.js';
 import { normalizeCalls, buildCallRequest } from './call.js';
 import { normalizeText, activeText, customRequest, tavernProfileRequest, listModels, streamText, asMessages, tavernTextRequest, answerRoom, TEXT_PRESET_ID } from './llm.js';
-import { normalizeEmbed, embedReady, embedTexts } from './embed.js';
+import { normalizeEmbed, embedReady, embedTexts, rememberEmbeddingModels } from './embed.js';
 import { bookId, emptyBook, cleanBook, removeNode, pruneBook } from './memory.js';
 import { normalizeMemoryBooks, normalizeAssistantThreads } from './data-transfer.js';
 import { normalizeSync, runSync, removeSync, joinGone, SYNC_PARTS, photoFile, partFile } from './sync.js';
@@ -216,7 +216,7 @@ export class TTSBackend {
         this.imageFetch = this.requestLog.fetch(withProxyHeaders(imageFetch, tavernHeaders), '绘图接口');
         this.proxyFetch = this.requestLog.fetch(withProxyHeaders(imageFetch, tavernHeaders), '酒馆转发');
         this.textFetch = this.requestLog.fetch(withProxyHeaders((...args) => globalThis.fetch(...args), tavernHeaders), '文字模型接口');
-        this.embedFetch = this.requestLog.fetch(withProxyHeaders((...args) => globalThis.fetch(...args), tavernHeaders), '向量模型');
+        this.embedFetch = withProxyHeaders((...args) => globalThis.fetch(...args), tavernHeaders);
         this.songFetch = this.requestLog.fetch(withProxyHeaders(songFetch, tavernHeaders), '写歌接口');
         this.webFetch = this.requestLog.fetch(webFetch, '网页与搜索');
         this.songKeys = {};
@@ -1331,14 +1331,22 @@ export class TTSBackend {
         this.assertOpen();
         return fetchWebAsset(url, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal });
     }
-    async embed(texts, draft = null) {
-        const embed = draft ? normalizeEmbed({ ...this.settings.embed, ...draft, enabled: true }) : this.settings.embed, vectors = await embedTexts({ embed, key: this.embedKey, texts, fetch: this.embedFetch });
-        if (!draft) this.ledger.embed(texts);
-        return vectors;
+    async embed(texts, draft = null, options = {}) {
+        const embed = draft ? normalizeEmbed({ ...this.settings.embed, ...draft, enabled: true }) : this.settings.embed;
+        return embedTexts({ embed, key: this.embedKey, texts, fetch: this.embedFetch, ...options,
+            onDispatch: batch => {
+                if (!draft) this.ledger.embed(batch);
+                options.onDispatch?.();
+            },
+            onDiagnostic: details => this.logEmbeddingFailure(details) });
+    }
+    logEmbeddingFailure(details) {
+        const id = this.requestLog.add('向量模型', details, 'error');
+        this.requestLog.finish(id, { status: details.status, elapsedMs: details.elapsedMs }, true);
     }
     async embedModels(draft) {
         const url = normalizeEmbed({ ...this.settings.embed, ...(draft || {}) }).url;
-        try { return await listModels({ text: { url }, key: this.embedKey }); } catch (error) { throw Error(error.message.replace(/^文字模型/, '向量模型')); }
+        try { return await listModels({ text: { url }, key: this.embedKey, onModels: models => rememberEmbeddingModels(url, models) }); } catch (error) { throw Error(error.message.replace(/^文字模型/, '向量模型')); }
     }
     /** A chat's memory book (an empty one when nothing is written yet). */
     async exportChatMemories() { return normalizeMemoryBooks(await this.memoryStore.list('memory')); }
@@ -4269,7 +4277,11 @@ export class TTSBackend {
             memoryForget: threadId => this.memoryForget(threadId),
             saveEmbed: patch => this.saveEmbed(clone(patch)), embedReady: () => this.embedReady(), embedModels: draft => this.embedModels(clone(draft || {})),
             gptModels: () => this.gptModels(),
-            embedTest: async draft => { const [v] = await this.embed(['测试一下向量模型'], clone(draft || {})); return v.length; },
+            embedTest: async draft => {
+                const samples = draft?.advanced ? ['测试一下向量模型', '第二条公开测试文本', '用于测试的公开样例。Sample text. 日本語の例。'.repeat(36)] : ['测试一下向量模型'];
+                const vectors = await this.embed(samples, clone(draft || {}), { maxRequests: draft?.advanced ? 12 : 2 });
+                return vectors[0].length;
+            },
             appendChat: (id, messages, options) => { this.assertOpen(); return this.appendChat(id, clone(messages), clone(options || {})); },
             wardrobe: owner => this.wardrobe(String(owner || '')), exportWardrobePack: ids => this.exportWardrobePack(ids), previewWardrobePack: file => this.previewWardrobePack(file), importWardrobePack: (file, options) => this.importWardrobePack(file, clone(options || {})), editWardrobeCategory: options => this.editWardrobeCategory(clone(options || {})), setWardrobeCandidate: (owner, id, on) => this.setWardrobeCandidate(owner, id, on), saveWardrobeItem: item => this.saveWardrobeItem(clone(item)), saveWardrobeSet: set => this.saveWardrobeSet(clone(set)), deleteWardrobe: ids => this.deleteWardrobe([...(ids || [])]), setWardrobeWear: wear => this.setWardrobeWear(clone(wear || {})), clearWardrobeWear: owner => this.clearWardrobeWear(String(owner || '')), theaters: () => this.theaters(), saveTheater: doc => this.saveTheater(clone(doc)), deleteTheater: ids => this.deleteTheater([...(ids || [])]),
             unfriend: name => this.unfriend(name), refriend: threadId => this.refriend(threadId), blockContact: name => this.blockContact(name), blockedNames: () => this.blockedNames(), unblockContact: threadId => this.unblockContact(threadId), answerFriendRequest: (threadId, accept, options) => this.answerFriendRequest(threadId, accept, clone(options || {})),

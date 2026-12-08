@@ -117,6 +117,8 @@ export function selectHybridCandidates(records = [], queries = [], keywordTerms 
         .filter(record => candidateIds.has(record.id))
         .map(record => {
             const hybridScore = computeHybridRerankScore(record, {
+                semanticWeight: options.semanticWeight,
+                lexicalWeight: options.lexicalWeight,
                 keywordBoost: options.keywordBoost,
                 graphWeight: options.graphWeight,
                 explicitKeywordCount,
