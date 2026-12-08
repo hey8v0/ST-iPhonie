@@ -383,6 +383,20 @@ export function mapWorkflow(text, {prompt} = {}) {
 
 // ---------- every node, for the phone ----------
 const LORA_TYPES = new Set(['LoraLoader', 'LoraLoaderModelOnly']);
+export function summarizeComfyImport(text) {
+  const nodes = Object.values(graphOf(text)).filter(node => typeof node?.class_type === 'string');
+  const managers = nodes.filter(node => /\(LoraManager\)$|^Lora(?:Loader|TextLoader|Stacker)LM$/i.test(node.class_type));
+  const entries = managers.flatMap(node => {
+    const value = node.inputs?.loras;
+    return Array.isArray(value) ? value : Array.isArray(value?.__value__) ? value.__value__ : [];
+  });
+  return {
+    nodeCount: nodes.length,
+    standardLoraCount: nodes.filter(node => LORA_TYPES.has(node.class_type)).length,
+    hasLoraManager: managers.length > 0,
+    managerLoraCount: entries.filter(entry => typeof entry?.name === 'string' && entry.name.trim()).length,
+  };
+}
 const OUTPUT = /save|preview|comparer/i;
 const IMAGE_KEYS = /^(images?|image_\w+|pixels)$/;
 const consumers = (graph, id) => Object.entries(graph).flatMap(([other, n]) => Object.entries(n?.inputs || {}).filter(([, v]) => isLink(v) && String(v[0]) === id).map(([key, v]) => ({id: other, key, port: v[1]})));

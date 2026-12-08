@@ -3,6 +3,7 @@
 import {esc, btn, field, input, select, help, groupTitle} from './common.js';
 import {icon} from './icons.js';
 import {defaultWorkflow} from '../core/image-engines.js';
+import {summarizeComfyImport} from '../core/comfy-graph.js';
 
 const FILLS = {prompt: '提示词', negative_prompt: '反向', seed: '种子', width: '尺寸', steps: '步数', scale: 'CFG', sampler: '采样器', scheduler: '噪声调度', model: '模型', vae: 'VAE', clip: 'CLIP', clip_skip: 'CLIP Skip', denoise: '重绘幅度'};
 
@@ -30,7 +31,7 @@ export function comfyPlans(ctx, render) {
         <div class="actions">${builtIn ? '' : btn('plan-rename', '保存名字', 'primary')}${btn('plan-copy', icon('add') + '另存为新方案', builtIn ? 'primary' : 'secondary')}</div>
       </div>
       ${groupTitle('导入工作流', help('在 ComfyUI 里能画的工作流都可以，不用改它：小手机自己认出提示词、反向、种子、尺寸、步数、CFG、采样器和模型，第一张图和在 ComfyUI 里画的一样。原来的反向词留着。认错了就在「全部节点」里改。\n\n文件可以是：\n· ComfyUI 保存的工作流（.json）\n· 「导出 (API)」的 JSON\n· ComfyUI 画的原图（PNG、WebP，发到别处压缩过的不行）\n\n「从 ComfyUI 读取」要酒馆开 enableCorsProxy，或者 ComfyUI 加 --enable-cors-header。\n\n已经填了 %prompt% 的工作流按你填的来。每导入一次多一套方案，已有的保留。'))}
-      <div class="group pad"><div class="key-actions"><label class="file-pick"><input type="file" accept=".json,application/json,image/png,image/webp" data-comfy-file aria-label="导入工作流文件"><span>${icon('add')}导入文件</span></label>${btn('plan-comfy', '从 ComfyUI 读取', 'secondary')}${btn('plan-tavern', '从酒馆读取', 'secondary')}</div><div data-tavern-list></div></div>
+      <div class="group pad"><div class="key-actions"><label class="file-pick"><input type="file" accept=".json,application/json,image/png,image/webp" data-comfy-file aria-label="导入工作流文件 (API)"><span>${icon('add')}导入文件 (API)</span></label>${btn('plan-comfy', '从 ComfyUI 读取', 'secondary')}${btn('plan-tavern', '从酒馆读取', 'secondary')}</div><div data-tavern-list></div></div>
       ${builtIn ? '' : `<div class="actions">${btn('plan-delete', icon('trash') + '删除这套方案', 'danger')}</div>`}`);
     const done = text => { d.close(); render(); if (text) ctx.notify(text); };
     const imported = async (name, source) => {
@@ -43,8 +44,12 @@ export function comfyPlans(ctx, render) {
         d.body.querySelector('[data-tavern-list]').innerHTML = `<p class="hint">哪个是正向提示词？</p><div class="group">${plan.candidates.map((c, i) => `<button type="button" class="list-row" data-prompt-at="${i}"><span><strong>${esc(c.title)}</strong><small>${esc(c.text)}</small></span>${icon('next')}</button>`).join('')}</div>`;
         return;
       }
+      const {nodeCount, standardLoraCount, hasLoraManager, managerLoraCount} = summarizeComfyImport(plan.workflow);
       const saved = api.saveComfyWorkflow({name: String(name).replace(/\.(json|png|webp)$/i, '').trim().slice(0, 60) || '导入的方案', workflow: plan.workflow, sourceWorkflow: plan.workflow, params: plan.params});
-      done('已导入「' + saved.name + '」并换成它');
+      const details = [`${nodeCount} 个节点`];
+      if (standardLoraCount) details.push(`${standardLoraCount} 个标准 LoRA 节点`);
+      if (hasLoraManager) details.push(managerLoraCount ? `LoRA Manager 配置 ${managerLoraCount} 条` : '含 LoRA Manager 节点');
+      done(`已导入「${saved.name}」 · ${details.join(' · ')}`);
     };
     let pending = null, runs = [];
     const guard = task => Promise.resolve().then(task).catch(error => { if (d.live) ctx.notify(error.message, {error: true}); });

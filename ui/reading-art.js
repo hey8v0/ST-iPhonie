@@ -13,8 +13,8 @@ const versionsOf = row => row.versions || [{photoId:row.photoId}];
 
 export function readingArt(ctx, current, reflow) {
   const {api, win, doc} = ctx;
-  if (!sessions.has(api)) sessions.set(api,{tasks:new Map(),listeners:new Set()});
-  const {tasks,listeners} = sessions.get(api);
+  if (!sessions.has(api)) sessions.set(api,{tasks:new Map(),listeners:new Set(),removing:new Set()});
+  const {tasks,listeners,removing} = sessions.get(api);
   const mounts = new Map(), urls = objectURLs(win);
   let generation = 0, viewer, opening = 0;
   const notify = error => ctx.notify(error.message,{error:true});
@@ -31,7 +31,8 @@ export function readingArt(ctx, current, reflow) {
     const ticket=++opening;
     viewer?.close();
     const book=await api.getReadingBook(bookId);
-    row=book?.illustrations?.find(r=>artId(r)===artId(row)) || row;
+    row=book?.illustrations?.find(r=>artId(r)===artId(row));
+    if (!row) return;
     const list=(await Promise.all(versionsOf(row).map(async version => {
       const photo=await api.getPhoto(version.photoId);
       return photo?.blob ? {...version,photo} : null;
@@ -53,20 +54,40 @@ export function readingArt(ctx, current, reflow) {
         if (current()?.book.id===bookId) await draw(bookId,row,{prompt,people:version.people || [],legacy:!version.prompt,info});
       } catch(error) { notify(error); }
     };
+    const id=artId(row);
+    const remove = async () => {
+      if (removing.has(id)) return false;
+      const busy=tasks.get(id);
+      if (busy && !busy.failed) { ctx.notify('等这幅插图画完再移除'); return false; }
+      removing.add(id);
+      // The full-screen viewer sits above phone dialogs. Close it so the confirmation is reachable.
+      viewer?.close();
+      try {
+        if (!await ctx.confirm('从书中移除这幅插图？','这处图块和它的换图历史会从书中移除，相册里的图片会保留。')) return false;
+        const saved=await api.updateReadingBook(bookId,{removeIllustration:id});
+        tasks.delete(id);
+        broadcast(bookId,saved.illustrations);
+        ctx.notify('已从书中移除插图');
+      } catch(error) { notify(error); }
+      finally { removing.delete(id); }
+      return false;
+    };
     let picked=row.photoId;
     viewer=openImageViewer({doc,from:button, gallery:{items:list.map(v=>({src:source(v.photoId,v.photo.blob),alt:'书摘插图',info:v.photo.info})),
       index:Math.max(0,list.findIndex(v=>v.photoId===row.photoId)),
       onIndex:i=>{
-        const id=list[i].photoId;
-        if (id===picked) return;
-        picked=id;
-        api.updateReadingBook(bookId,{pickIllustration:{id:artId(row),photoId:id}}).then(saved=>broadcast(bookId,saved.illustrations),notify);
+        const photoId=list[i].photoId;
+        if (photoId===picked || removing.has(id)) return;
+        picked=photoId;
+        api.updateReadingBook(bookId,{pickIllustration:{id,photoId}}).then(saved=>{
+          if (!removing.has(id)) broadcast(bookId,saved.illustrations);
+        },notify);
       }},
       actions:[heart,downloadAction(doc,i=>({source:list[i].photo.blob,name:list[i].photo.name || '书摘插图'}),ctx.notify),
         {label:'重画',run:i=>redo(i,false)},{label:'改提示词再画',run:i=>redo(i,true)},replacePicture(ctx,api,()=>viewer.close(),async photoId=>{
-          const saved=await api.updateReadingBook(bookId,{illustration:{...row,id:artId(row),photoId,version:{photoId}}});
+          const saved=await api.updateReadingBook(bookId,{requireIllustration:true,illustration:{...row,id,photoId,version:{photoId}}});
           broadcast(bookId,saved.illustrations);
-        })]});
+        }),{label:'从书中移除',danger:true,run:remove}]});
   }
   function mount(bookId,row) {
     const id=artId(row), {blocks}=current(), p=blocks[row.para] && point(blocks[row.para],row.offset);
@@ -123,7 +144,7 @@ export function readingArt(ctx, current, reflow) {
   listeners.add(paint);
   async function draw(bookId,row,recipe) {
     const key=artId(row), old=tasks.get(key);
-    if (old && !old.failed) return;
+    if (removing.has(key) || (old && !old.failed)) return;
     const t={key,bookId,row,recipe,result:old?.result,message:'准备绘图…'};tasks.set(key,t);
     const status=message=>{t.message=message;broadcast(bookId);};
     let unsub;
@@ -149,7 +170,7 @@ export function readingArt(ctx, current, reflow) {
       });
       if (!t.result) t.result=await api.generateImage({...input,key,allowPaid:paid,name:'书摘插图'});
       status('正在保存…');
-      const saved=await api.updateReadingBook(bookId,{illustration:{id:key,chapter:row.chapter,para:row.para,offset:row.offset,text:row.text,
+      const saved=await api.updateReadingBook(bookId,{requireIllustration:!!row.photoId,illustration:{id:key,chapter:row.chapter,para:row.para,offset:row.offset,text:row.text,
         photoId:t.result.photoId,version:{photoId:t.result.photoId,prompt:legacy?'':prompt,people}}});
       tasks.delete(key);broadcast(bookId,saved.illustrations);
     } catch(error) {

@@ -306,6 +306,7 @@ export class BookshelfStore {
         const {version, ...pic} = structuredClone(patch.illustration);
         const images = row.illustrations ||= [];
         const previous = images.find(item => (item.id || item.photoId) === (pic.id || pic.photoId));
+        if (!previous && patch.requireIllustration) throw Error('这幅书摘插图已从书中移除');
         const versions = previous?.versions || (previous ? [{photoId:previous.photoId}] : []);
         if (!versions.some(v => v.photoId === pic.photoId)) versions.push({...version, photoId:pic.photoId});
         if (previous) Object.assign(previous,pic,{versions});
@@ -315,6 +316,9 @@ export class BookshelfStore {
         const {id,photoId} = patch.pickIllustration;
         const pic = row.illustrations?.find(item => (item.id || item.photoId) === id);
         if (pic?.versions?.some(v => v.photoId === photoId)) pic.photoId = photoId;
+      }
+      if (patch.removeIllustration && row.illustrations) {
+        row.illustrations = row.illustrations.filter(item => (item.id || item.photoId) !== patch.removeIllustration);
       }
       if (patch.position) row.position = readingPosition(patch.position, row.chapters.length);
       if ('stats' in patch) row.stats = normalizeStats(row.stats);
