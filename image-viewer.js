@@ -10,6 +10,8 @@
 const STYLE_ID = 'sttts-viewer-style';
 const CSS = `
 .sttts-viewer{position:fixed;top:0;left:0;width:100vw;height:100vh;height:100dvh;z-index:40000;background-color:rgba(8,10,20,.94);touch-action:none;user-select:none;-webkit-user-select:none;overscroll-behavior:contain;font:14px/1.4 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;color:#fff}
+.sttts-viewer[data-expanded]{background-color:#080a14}
+.sttts-viewer:fullscreen{width:100%;height:100%}
 .sttts-viewer img{position:absolute;left:0;top:0;max-width:none;max-height:none;transform-origin:0 0;will-change:transform;cursor:grab;-webkit-user-drag:none}
 .sttts-viewer[data-dragging] img{cursor:grabbing}
 .sttts-viewer-top{position:absolute;top:max(12px,env(safe-area-inset-top));left:12px;right:12px;display:flex;align-items:center;gap:8px;pointer-events:none}
@@ -60,7 +62,7 @@ const infoHTML = info => Array.isArray(info)
  * actions: [{label, danger?, run(index)}] extra buttons; `run` may return a promise; the viewer closes after an
  * action unless it returns false. label: words, or label(index) for words that follow the picture shown (收藏 / 已收藏).
  */
-export function openImageViewer({doc = document, src, alt = '', actions = [], from = null, info = null, gallery = null, caption = ''}) {
+export function openImageViewer({doc = document, src, alt = '', actions = [], from = null, info = null, gallery = null, caption = '', expand = null}) {
   actions = actions.filter(Boolean);
   const win = doc.defaultView;
   if (!doc.getElementById(STYLE_ID)) {
@@ -91,9 +93,26 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], fr
   const paintActions = () => actions.forEach((a, i) => { root.querySelector(`[data-action="${i}"]`).textContent = typeof a.label === 'function' ? a.label(index) : a.label; });
   paintActions();
   doc.body.append(root);
+  let expanded = false;
+  if (expand) {
+    try { expanded = expand(true) === true; } catch { /* stand-alone or detached phone */ }
+    root.toggleAttribute('data-expanded', expanded);
+  }
 
   let s = 1, tx = 0, ty = 0, fit = 1, base = 1, closed = false, opened = false, chrome = true, tapTimer = 0, wheelTimer = 0;
-  let start = from?.getBoundingClientRect?.();
+  let start = expand ? null : from?.getBoundingClientRect?.();
+  let nativeFull = false;
+  const fullscreenChanged = () => {
+    if (doc.fullscreenElement === root) nativeFull = true;
+    else if (nativeFull) close();
+  };
+  if (expand && !doc.fullscreenElement && doc.fullscreenEnabled && typeof root.requestFullscreen === 'function') {
+    doc.addEventListener('fullscreenchange', fullscreenChanged);
+    // Keep the containing phone expanded when Safari or a host WebView declines native fullscreen.
+    try { root.requestFullscreen()?.then(() => {
+      if (closed && doc.fullscreenElement === root) doc.exitFullscreen?.()?.catch(() => {});
+    }).catch(() => {}); } catch { /* the page-level view is already open */ }
+  }
   const first = index;
   const pointers = new Map();
   let gesture = null, lastTap = null;
@@ -180,7 +199,10 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], fr
     if (closed) return;
     closed = true;
     win.clearTimeout(tapTimer); win.clearTimeout(wheelTimer);
+    doc.removeEventListener('fullscreenchange', fullscreenChanged);
+    if (doc.fullscreenElement === root) doc.exitFullscreen?.()?.catch(() => {});
     root.remove();
+    if (expanded) try { expand(false); } catch { /* the phone was closed */ }
     win.removeEventListener('resize', onResize);
     doc.removeEventListener('keydown', onKey, true);
     if (focus?.isConnected) focus.focus?.({preventScroll: true});

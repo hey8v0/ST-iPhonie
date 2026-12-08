@@ -1575,7 +1575,7 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     panelSize(): string;
     panelSizeName(): string;
     /** 画画 全屏: the floating phone fills the whole window (true), or goes back; returns whether it is opened up. */
-    panelFull(on: boolean): boolean;
+    panelFull(on: boolean, source?: 'image'): boolean;
     /** 视觉小说: opens the stage over the tavern page, from the latest reply, the first message or a message id. */
     vnStart(from: 'latest' | 'first' | number): Promise<boolean>;
     /** 绘本 (host-book.js): the open chat; its story from `from` to `to` as steps (core/vn.js storySteps, whole lines); the text model's answer; a page read aloud (resolves when read; false: nothing on it can be read); a page's sound by line for an export (null: not keepable); whether the 旁白 can be read / kept. */

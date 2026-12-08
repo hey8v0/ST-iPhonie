@@ -11,6 +11,11 @@ import {fly, moving as motionEnabled} from './carry.js';
 import {zoomPoint} from './album-zoom.js';
 
 const SLIDE = 100 / 3;
+export function useWidePhotoViewer(nav) {
+  const ua = nav?.userAgent || '';
+  if (/iPad/i.test(ua) || (/Mac/i.test(nav?.platform || ua) && nav?.maxTouchPoints > 1 && !/iPhone|iPod/i.test(ua))) return true;
+  return !nav?.userAgentData?.mobile && !/iPhone|iPod|Mobile|Windows Phone/i.test(ua);
+}
 
 const bytes = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
 const when = t => { const d = new Date(t), p = n => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
@@ -24,6 +29,8 @@ const when = t => { const d = new Date(t), p = n => String(n).padStart(2, '0'); 
  */
 export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from = null, to = null, onClose = () => {}, onPage = () => {}, onHold = null, preload = false, onPullDown = null, onDisplay = null, onRequestClose = null}) {
   const {doc, win} = ctx;
+  const wideZoom = useWidePhotoViewer(win.navigator) && typeof ctx.api?.panelFull === 'function';
+  let zoomViewer = null;
   let list = ids.slice(), at = Math.min(list.length - 1, Math.max(0, index)), closed = false, moving = false, chrome = true, info = false;
   const failed = new Set();
   const urls = new Map(), names = new Map(), infos = new Map(), details = new Map();
@@ -36,7 +43,7 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
   root.setAttribute('aria-label', '照片');
   root.dataset.chrome = 'on';
   root.innerHTML = `<div class="album-stage"><div class="album-track">${[0, 1, 2].map(i => `<figure class="album-slide" data-slot="${i}"><img alt="" draggable="false" hidden></figure>`).join('')}</div></div>
-    <header class="album-top"><button type="button" class="album-round" data-av="close" aria-label="返回相册">${icon('back')}</button><span class="album-title"><b data-av-count aria-live="polite"></b><small data-av-name></small></span><button type="button" class="album-round" data-av="zoom" aria-label="放大查看">${icon('search')}</button></header>
+    <header class="album-top"><button type="button" class="album-round" data-av="close" aria-label="返回相册">${icon('back')}</button><span class="album-title"><b data-av-count aria-live="polite"></b><small data-av-name></small></span><button type="button" class="album-round" data-av="zoom" aria-label="${wideZoom ? '全屏查看' : '放大查看'}" title="${wideZoom ? '全屏查看' : '放大查看'}">${icon('search')}</button></header>
     <button type="button" class="album-arrow prev" data-av="prev" aria-label="上一张">${icon('back')}</button><button type="button" class="album-arrow next" data-av="next" aria-label="下一张">${icon('next')}</button>
     <footer class="album-bar">${onBar.filter(i => !actions[i].danger).map(actionButton).join('')}${behind.length ? `<button type="button" data-av="more" aria-expanded="false">${icon('more')}<span>更多</span></button>` : ''}${onBar.filter(i => actions[i].danger).map(actionButton).join('')}</footer>
     ${behind.length ? `<section class="album-more" aria-label="更多" hidden>${behind.map(actionButton).join('')}</section>` : ''}
@@ -226,7 +233,9 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
     const img = slots[1];
     if (!img.getAttribute('src')) return;
     // A drawn picture shows how it was made under 参数.
-    openImageViewer({doc, src: img.src, alt: img.alt, from: img, info: infos.get(img.dataset.id) || null});
+    zoomViewer?.close();
+    const expand = wideZoom ? on => ctx.api.panelFull(on, 'image') : null;
+    zoomViewer = openImageViewer({doc, src: img.src, alt: img.alt, from: img, info: infos.get(img.dataset.id) || null, expand});
   }
 
   // ---------- Swiping and tapping ----------
@@ -369,6 +378,7 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
   function close() {
     if (closed) return;
     closed = true;
+    zoomViewer?.close(); zoomViewer = null;
     entryAnimation?.cancel();
     win.clearTimeout(tapTimer); win.clearTimeout(wheelTimer);
     win.clearTimeout(holdTimer);

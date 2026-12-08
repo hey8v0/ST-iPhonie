@@ -47,7 +47,7 @@ let bedtimeHost = null, stopChatClock = null;
 import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
-const RUNTIME_VERSION='1.0.67';
+const RUNTIME_VERSION='1.0.68';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -467,8 +467,13 @@ function syncPanelTheme(){
  if(next)panel.dataset.theme=next;else delete panel.dataset.theme;
 }
 // 画画 全屏: the floating phone opens up to the whole window (the phone inside drops its frame), until asked back.
-let panelExpanded=false;
-function panelFull(on){panelExpanded=!!on&&!!panel?.classList.contains('floating');placePanel();return panelExpanded;}
+let panelExpanded=false, imageExpanded=false;
+function panelFull(on, source){
+ if(source==='image')imageExpanded=!!on&&!!panel?.open;
+ else panelExpanded=!!on&&!!panel?.classList.contains('floating');
+ placePanel();
+ return source==='image'?imageExpanded:panelExpanded;
+}
 // TT resizes the native WebView on docked keyboard changes. Its window background tracks the whole
 // native window, including on split-screen and Stage Manager. Older TT builds can use the screen size.
 function tavernWindowHeight(width) {
@@ -513,10 +518,10 @@ function placePanel() {
  const float = !fullScreen();
  panel.classList.toggle('floating', float);
  if (!float) panelExpanded = false;
- panel.classList.toggle('expanded', panelExpanded);
+ panel.classList.toggle('expanded', panelExpanded || imageExpanded);
  syncPanelTheme();
  const bounds = panelBounds();
- if (!float || panelExpanded) {
+ if (!float || panelExpanded || imageExpanded) {
   // The browser can briefly pan the layout viewport to keep the active editor in reach.
   // Fighting that pan while it is moving makes the keyboard and panel bounce.
   if (!float && panel.open && (window.scrollX || window.scrollY) && !panelEditing()) try { window.scrollTo?.(0, 0); } catch {}
@@ -541,7 +546,7 @@ function placePanel() {
  set(panel, {width:w + 'px', height:h + 'px', left:Math.round(x) + 'px', top:Math.round(y) + 'px'});
 }
 /** Dragging from the phone's top bar (inside the frame), in screen coordinates so the moving frame does not matter. */
-function panelDrag(phase,sx,sy){if(!panel?.classList.contains('floating')||panelExpanded)return false;
+function panelDrag(phase,sx,sy){if(!panel?.classList.contains('floating')||panelExpanded||imageExpanded)return false;
  if(phase==='start'){const r=panel.getBoundingClientRect(),x=Number.isFinite(parseFloat(panel.style.left))?parseFloat(panel.style.left):r.left,y=Number.isFinite(parseFloat(panel.style.top))?parseFloat(panel.style.top):r.top,w=parseFloat(panel.style.width)||r.width,h=parseFloat(panel.style.height)||r.height;drag={sx,sy,x,y,w,h,dx:0,dy:0};}
  else if(phase==='move'&&drag){const nx=Math.min(Math.max(8,drag.x+sx-drag.sx),Math.max(8,innerWidth-drag.w-8)),ny=Math.min(Math.max(8,drag.y+sy-drag.sy),Math.max(8,innerHeight-drag.h-8));drag.dx=Math.round(nx-drag.x);drag.dy=Math.round(ny-drag.y);panel.style.transform=`translate3d(${drag.dx}px,${drag.dy}px,0)`;}
  else if(phase==='end'){if(drag){place.x=drag.x+drag.dx;place.y=drag.y+drag.dy;drag=null;panel.style.transform='';placePanel();keepPlace();}}
@@ -584,7 +589,7 @@ function createPanel(){panel=document.createElement('dialog');
    if(!panel?.open)win.stTtsPanelVisibility?.(false);
   }catch{}
  });
- panel.append(frame);panel.addEventListener('close',()=>{bedtimeHost?.stop();setTimeout(syncBack,0);floating?.cover(false);frame?.contentWindow?.stTtsPanelVisibility?.(false);if(panelExpanded){panelExpanded=false;placePanel();}callIsland?.refresh();musicIsland?.refresh();voiceIsland?.refresh();});panel.addEventListener('cancel',()=>{if(['playing','generating'].includes(player.phase))player.toggle();});document.body.append(panel);}
+ panel.append(frame);panel.addEventListener('close',()=>{bedtimeHost?.stop();setTimeout(syncBack,0);floating?.cover(false);frame?.contentWindow?.stTtsPanelVisibility?.(false);if(panelExpanded||imageExpanded){panelExpanded=false;imageExpanded=false;placePanel();}callIsland?.refresh();musicIsland?.refresh();voiceIsland?.refresh();});panel.addEventListener('cancel',()=>{if(['playing','generating'].includes(player.phase))player.toggle();});document.body.append(panel);}
 // The entry was brought out (its first tap): the phone is likely next, so its page loads now, once the entry has
 // moved and the page is idle, and the tap that opens it finds it ready (loading it then held the phone back ~0.5 s).
 function preparePanel(){if(panel||!active)return;const make=()=>{if(!panel&&active)createPanel();},idle=globalThis.requestIdleCallback;setTimeout(()=>idle?idle(make,{timeout:1500}):make(),450);}
@@ -835,7 +840,7 @@ function connect(source){
   panelFloating:()=>{check();return !!panel?.classList.contains('floating');},
   panelDrag:(phase,sx,sy)=>{check();return panelDrag(phase,sx,sy);},
   panelSize:()=>{check();return panelSize();},
-  panelFull:on=>{check();return panelFull(on);},
+  panelFull:(on,source)=>{check();return panelFull(on,source);},
   panelSizeName:()=>{check();return PANEL_NAMES[place.size||'m'];},
   userName:()=>{check();return context()?.name1||'';},
   exportBackup:async(parts,options)=>{check();const manifest=await fetch(new URL('manifest.json',base)).then(r=>r.ok?r.json():null).catch(()=>null);return api.exportBackup(parts,manifest?.version||'',options);},
