@@ -182,12 +182,14 @@ export default {
           </div>
         </div>
         <div class="mc-land-hint">点按屏幕任意处跳跃 · 短按低跃 / 长按高跳</div>
+        <div class="mc-overlay" data-mc-overlay></div>
       </div>
       <button type="button" class="mc-jump-btn" data-mc-jump>按住跳跃<small>短按低跃 · 长按高跳 · 支持空格键</small></button>
     `;
     host.append(wrap);
 
     const stageEl = wrap.querySelector('[data-mc-stage]');
+    const overlayEl = wrap.querySelector('[data-mc-overlay]');
     const c = wrap.querySelector('[data-mc-canvas]');
     const g = c.getContext?.('2d') || null;
     if (g) g.imageSmoothingEnabled = false;
@@ -200,7 +202,8 @@ export default {
 
     let mode = 'endless';
     let landscape = false;
-    let over = false;
+    let phase = 'ready'; // 'ready' | 'playing' | 'over'
+    let lastEnd = null;
     let tSec = 0;
     let camX = 0;
     let speed = 138;
@@ -318,15 +321,38 @@ export default {
       banner = {text, sub, sec};
     }
 
+    function renderOverlay() {
+      if (phase === 'playing') {
+        overlayEl.hidden = true;
+        overlayEl.innerHTML = '';
+        return;
+      }
+      if (phase === 'ready') {
+        const desc = mode === 'story'
+          ? '五关闯关 · 3 颗生命 · 过半激活检查点'
+          : '无尽硬核 · 1 颗生命 · 集齐 3 星果加命';
+        overlayEl.innerHTML = `<div class="mc-card"><strong>星轨矿车</strong><p>${desc}</p><div class="mc-card-actions"><button type="button" class="mc-card-btn mc-card-primary" data-mc-start>开始游戏</button>${landscape ? '<button type="button" class="mc-card-btn" data-mc-land-exit>退出横屏</button>' : ''}</div></div>`;
+        overlayEl.hidden = false;
+        return;
+      }
+      const {record = false, winFlag = false, reason = ''} = lastEnd || {};
+      const title = record ? '新纪录！' : winFlag ? '硬核通关！' : '翻车了！';
+      const distText = `跑了 ${Math.floor(camX / 10)} 米`;
+      overlayEl.innerHTML = `<div class="mc-card"><strong>${title}</strong><p>${reason ? `${reason} · ` : ''}${distText}</p><p class="mc-card-score">${score} 分</p><div class="mc-card-actions"><button type="button" class="mc-card-btn mc-card-primary" data-mc-replay>再来一局</button>${landscape ? '<button type="button" class="mc-card-btn" data-mc-land-exit>退出横屏</button>' : ''}</div></div>`;
+      overlayEl.hidden = false;
+    }
+
     function finishGame(winFlag = false, reason = '') {
-      if (over) return;
-      over = true;
+      if (phase === 'over') return;
+      phase = 'over';
       cart.holding = false;
       jumpBtn.classList.remove('mc-down');
-      if (landscape) setLandscape(false);
       tick.stop();
       api.score(score);
-      api.over({score, win: winFlag, text: reason || `跑了 ${Math.floor(camX / 10)} 米 · 得分 ${score}`});
+      const record = !!api.over({score, win: winFlag, text: reason || `跑了 ${Math.floor(camX / 10)} 米 · 得分 ${score}`, inline: true});
+      lastEnd = {record, winFlag, reason};
+      draw();
+      renderOverlay();
     }
 
     function buildFreshStageFrom(startX) {
@@ -377,7 +403,7 @@ export default {
     }
 
     function pressJump() {
-      if (over) return;
+      if (phase !== 'playing') return;
       cart.holding = true;
       cart.buffer = BUFFER_MS;
       jumpBtn.classList.add('mc-down');
@@ -512,7 +538,7 @@ export default {
 
       // Check rail barriers & lava plumes
       for (const seg of segments) {
-        if (!over && seg.barriers.length) {
+        if (phase === 'playing' && seg.barriers.length) {
           for (let i = seg.barriers.length - 1; i >= 0; i--) {
             const bar = seg.barriers[i];
             const bx = seg.x + bar.offset;
@@ -531,7 +557,7 @@ export default {
             }
           }
         }
-        if (!over && seg.lavaPlume) {
+        if (phase === 'playing' && seg.lavaPlume) {
           const p = seg.lavaPlume;
           const lift = Math.max(0, Math.sin(tSec * p.speed + p.phase));
           if (lift > 0.15) {
@@ -557,7 +583,7 @@ export default {
         } else {
           h.y = h.baseY + Math.sin(tSec * 4.5 + h.phase) * 14;
         }
-        if (!over && Math.hypot(worldX - h.x, (cart.y + CART_H * 0.4) - h.y) < 12) {
+        if (phase === 'playing' && Math.hypot(worldX - h.x, (cart.y + CART_H * 0.4) - h.y) < 12) {
           if (shieldSec > 0) {
             hazards.splice(i, 1);
             api.sound?.('brick');
@@ -572,7 +598,7 @@ export default {
       }
 
       // Fell into abyss / lava
-      if (!over && cart.y > H + 12) {
+      if (phase === 'playing' && cart.y > H + 12) {
         respawnOrLose(b.lava ? '掉进了炽热熔岩！' : '矿车脱轨掉进深渊！');
       }
 
@@ -887,10 +913,13 @@ export default {
       stageEl.classList.toggle('mc-landscape', landscape);
       orientBtn.setAttribute('aria-pressed', String(landscape));
       orientBtn.querySelector('span').textContent = landscape ? '退出横屏' : '横屏掌机';
+      if (phase !== 'playing') renderOverlay();
     }
 
-    function restart() {
-      over = false;
+    function prepare({autoStart = false} = {}) {
+      tick.stop();
+      api.hideOver?.();
+      lastEnd = null;
       tSec = 0;
       score = 0;
       coinScore = 0;
@@ -905,9 +934,28 @@ export default {
       buildFreshStageFrom(0);
       api.score(0);
       syncHud();
-      showBanner(BIOMES[0].name, mode === 'story' ? '第 1 / 5 关 · 脆轨与碎石来袭' : '无尽硬核模式 · 一命冲分', 1.6);
-      draw();
-      tick.start();
+      if (autoStart) {
+        phase = 'playing';
+        showBanner(BIOMES[0].name, mode === 'story' ? '第 1 / 5 关 · 脆轨与碎石来袭' : '无尽硬核模式 · 一命冲分', 1.5);
+        renderOverlay();
+        draw();
+        tick.start();
+      } else {
+        phase = 'ready';
+        banner = {text: '', sub: '', sec: 0};
+        draw();
+        renderOverlay();
+      }
+    }
+
+    function startRun() {
+      if (phase === 'playing') return;
+      api.sound?.('tap');
+      prepare({autoStart: true});
+    }
+
+    function restart() {
+      prepare({autoStart: true});
     }
 
     wrap.addEventListener('click', e => {
@@ -916,7 +964,11 @@ export default {
         mode = mBtn.dataset.mcMode === 'story' ? 'story' : 'endless';
         for (const el of wrap.querySelectorAll('[data-mc-mode]')) el.setAttribute('aria-pressed', String(el.dataset.mcMode === mode));
         api.sound?.('tap');
-        restart();
+        prepare({autoStart: false});
+        return;
+      }
+      if (e.target.closest('[data-mc-start]') || e.target.closest('[data-mc-replay]')) {
+        startRun();
         return;
       }
       if (e.target.closest('[data-mc-orient]')) {
@@ -931,12 +983,13 @@ export default {
       }
       if (e.target.closest('[data-mc-land-restart]')) {
         api.sound?.('tap');
-        restart();
+        prepare({autoStart: true});
       }
     });
 
     const onDown = e => {
       if (e.target.closest('button:not([data-mc-jump])')) return;
+      if (phase !== 'playing') return;
       e.preventDefault();
       e.currentTarget.setPointerCapture?.(e.pointerId);
       pressJump();
@@ -949,7 +1002,7 @@ export default {
     jumpBtn.addEventListener('pointerup', onUp);
     jumpBtn.addEventListener('pointercancel', onUp);
 
-    restart();
+    prepare({autoStart: false});
 
     return {
       restart,
@@ -959,15 +1012,19 @@ export default {
         return true;
       },
       pause() {
-        if (over || !tick.running) return false;
+        if (phase !== 'playing' || !tick.running) return false;
         cart.holding = false;
         tick.stop();
       },
       resume() {
-        if (!over) tick.start();
+        if (phase === 'playing') tick.start();
       },
       key(e) {
         if (e.key === 'Escape' && landscape) { setLandscape(false); return true; }
+        if (phase !== 'playing' && (e.key === ' ' || e.key === 'Enter')) {
+          if (!e.repeat) startRun();
+          return true;
+        }
         if (e.key === ' ' || e.key === 'ArrowUp' || e.key === 'w' || e.key === 'W') {
           if (!e.repeat) pressJump();
           return true;

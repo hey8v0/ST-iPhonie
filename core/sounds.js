@@ -58,13 +58,40 @@ export function sfxPromptText(answer, limit = SFX_LIMITS.text) {
 }
 
 export function defaultSounds() {
-  return {enabled: false, ambienceVolume: 0.45, sfxVolume: 0.8, vary: true, tapOnly: false, generate: false, versions: 2, pack: true, packHidden: [], make: defaultSfx()};
+  return {enabled: false, ambienceVolume: 0.45, sfxVolume: 0.8, vary: true, tapOnly: false, generate: false, versions: 2, pack: true, packHidden: [], groups: [], groupOf: {}, order: [], make: defaultSfx()};
 }
 const unit = (value, fallback) => { const n = Number(value); return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : fallback; };
+function normalizeSoundGroups(raw) {
+  const seen = new Set(), out = [];
+  for (const g of Array.isArray(raw) ? raw : []) {
+    if (!g || typeof g !== 'object') continue;
+    const id = String(g.id || '').trim().slice(0, 48);
+    const name = String(g.name || '').trim().slice(0, 32);
+    const type = SOUND_KINDS.includes(g.type) ? g.type : 'sfx';
+    if (!id || !name || seen.has(id)) continue;
+    seen.add(id);
+    out.push({id, name, type, open: g.open !== false});
+    if (out.length >= 80) break;
+  }
+  return out;
+}
+function normalizeSoundGroupMap(raw, validIds) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const key = String(k || '').trim().slice(0, 40), gid = String(v || '').trim();
+    if (key && validIds.has(gid)) out[key] = gid;
+  }
+  return out;
+}
 export function normalizeSounds(value) {
   const base = defaultSounds();
   if (!value || typeof value !== 'object') return base;
   const versions = Math.round(Number(value.versions));
+  const groups = normalizeSoundGroups(value.groups);
+  const validIds = new Set(groups.map(g => g.id));
+  const groupOf = normalizeSoundGroupMap(value.groupOf, validIds);
+  const order = [...new Set((Array.isArray(value.order) ? value.order : []).map(x => String(x || '').trim().slice(0, 56)).filter(Boolean))].slice(0, 600);
   return {
     enabled: value.enabled === true,
     ambienceVolume: unit(value.ambienceVolume, base.ambienceVolume),
@@ -76,6 +103,9 @@ export function normalizeSounds(value) {
     versions: Number.isFinite(versions) ? Math.min(SOUND_LIMITS.versions[1], Math.max(SOUND_LIMITS.versions[0], versions)) : base.versions,
     pack: value.pack !== false,
     packHidden: [...new Set((Array.isArray(value.packHidden) ? value.packHidden : []).map(String).filter(id => id.startsWith('pack:')))].slice(0, 2000),
+    groups,
+    groupOf,
+    order,
     make: normalizeSfx(value.make)
   };
 }
@@ -259,4 +289,134 @@ export function readPack(value) {
     .filter(s => s.name && s.data);
   if (!sounds.length) throw Error('音效包里没有能用的声音');
   return {name: String(data.name ?? '').slice(0, 60), sounds};
+}
+
+// ---------- 声音分类与精准内置场景归类 ----------
+export const soundItemKey = (type, name) => `${type}|${soundName(name)}`;
+
+/** Exact 1-to-1 curated scene map for all 141 built-in pack names (44 ambience + 97 sfx). Custom sounds are never guessed. */
+export const BUILTIN_SOUND_SCENES = Object.freeze({
+  ambience: Object.freeze([
+    ['风雨自然', ['雨夜', '雷雨', '雨打窗', '小雨', '风声', '暴风雪', '雪地', '屋檐滴水', '秋风落叶', '草原微风']],
+    ['林海田园', ['夏夜虫鸣', '夏日蝉鸣', '海边', '森林', '清晨鸟鸣', '溪流', '洞穴', '海浪轻拍', '夜晚湖边', '竹林', '深海', '小船摇桨', '农场清晨']],
+    ['室内居家', ['篝火', '壁炉', '安静房间', '猫咪呼噜', '图书馆', '钟摆滴答', '外婆家厨房']],
+    ['城市与旅途', ['咖啡馆', '街道', '夜晚城市', '列车车厢', '地铁站', '教室', '办公室', '酒馆', '集市', '医院', '餐厅', '游乐园', '宇宙飞船', '夜车']],
+  ]),
+  sfx: Object.freeze([
+    ['门窗与室内', ['敲门', '开门', '关门', '摔门', '门吱呀', '门铃', '开关灯', '拉窗帘', '开窗', '钥匙', '锁门', '抽屉', '挪椅子', '衣柜', '躺到床上', '被子', '床吱呀', '时钟', '风铃', '钟声']],
+    ['脚步与身体', ['脚步', '高跟鞋', '跑步', '上楼梯', '拉链', '衣服摩擦', '亲吻', '心跳', '喘息', '叹气', '掌声', '人群笑声']],
+    ['饮食与器皿', ['倒水', '倒茶', '碰杯', '喝水', '开瓶', '放杯子', '餐具', '切菜', '煎炸', '水壶烧开', '吃东西', '淋浴', '水滴', '水花', '跳入水中']],
+    ['文具与数码', ['翻书', '合上书', '写字', '打字', '撕纸', '揉纸', '塑料袋', '手机震动', '消息提示', '电话铃', '相机快门', '划火柴', '打火机', '开伞']],
+    ['动物与自然', ['雷声', '树枝断裂', '狗叫', '猫叫', '乌鸦', '猫头鹰', '狼嚎', '青蛙', '蜜蜂', '鸟扑翅膀', '公鸡打鸣', '羊叫', '牛铃', '海鸥']],
+    ['交通与战斗', ['汽车开过', '刹车', '汽车喇叭', '船笛', '马车', '马蹄', '枪声', '拔剑', '刀剑碰撞', '拳击', '巴掌', '玻璃碎', '爆炸']],
+    ['奇幻与魔法', ['魔法', '金币', '仙子铃铛', '魔杖', '竖琴', '宝箱', '龙吼', '巫婆笑', '怪兽低吼']],
+  ]),
+});
+
+const SCENE_LOOKUP = (() => {
+  const m = new Map();
+  for (const type of SOUND_KINDS) {
+    for (const [scene, names] of BUILTIN_SOUND_SCENES[type]) {
+      for (const n of names) m.set(soundItemKey(type, n), scene);
+    }
+  }
+  return m;
+})();
+
+/** Build a layerSort-compatible tree ([{style: key} | {group: {id, name, type, open}, styles: [key]}]) for one kind. */
+export function buildSoundTree(keys, type, groups = [], groupOf = {}, order = []) {
+  const keySet = new Set(keys);
+  const rank = new Map(order.map((k, i) => [k, i]));
+  const typedGroups = groups.filter(g => g.type === type);
+  const byGroup = new Map(typedGroups.map(g => [g.id, []]));
+  const ungrouped = [];
+  for (const k of keys) {
+    const gid = groupOf[k];
+    if (gid && byGroup.has(gid)) byGroup.get(gid).push(k);
+    else ungrouped.push(k);
+  }
+  const sortKeys = list => list.sort((a, b) => {
+    const ra = rank.has(a) ? rank.get(a) : 1e9, rb = rank.has(b) ? rank.get(b) : 1e9;
+    return ra !== rb ? ra - rb : a.localeCompare(b, 'zh');
+  });
+  const entries = [];
+  for (const g of typedGroups) {
+    const members = sortKeys(byGroup.get(g.id));
+    if (members.length) entries.push({group: {...g}, styles: members, _token: 'g:' + g.id});
+  }
+  for (const k of sortKeys(ungrouped)) {
+    if (keySet.has(k)) entries.push({style: k, _token: k});
+  }
+  entries.sort((a, b) => {
+    const ra = rank.has(a._token) ? rank.get(a._token) : (a.group ? -1e6 : 1e9);
+    const rb = rank.has(b._token) ? rank.get(b._token) : (b.group ? -1e6 : 1e9);
+    if (ra !== rb) return ra - rb;
+    if (a.group && b.group) return typedGroups.findIndex(x => x.id === a.group.id) - typedGroups.findIndex(x => x.id === b.group.id);
+    return (a.style || '').localeCompare(b.style || '', 'zh');
+  });
+  return entries.map(({_token, ...rest}) => rest);
+}
+
+/** Commit a mutated layerSort tree for `type` back into `{groups, groupOf, order}` without touching the other type. */
+export function applySoundTree(nextTree, type, prevGroups = [], prevGroupOf = {}, prevOrder = []) {
+  const otherGroups = prevGroups.filter(g => g.type !== type);
+  const nextGroupOf = {...prevGroupOf};
+  const prefix = `${type}|`;
+  for (const k of Object.keys(nextGroupOf)) {
+    if (k.startsWith(prefix)) delete nextGroupOf[k];
+  }
+  const takenIds = new Set(otherGroups.map(g => g.id));
+  const nextTypedGroups = [];
+  const typeOrder = [];
+  let seq = 1;
+  const freshId = () => {
+    while (takenIds.has(`sg-${type}-${seq}`)) seq++;
+    const id = `sg-${type}-${seq++}`;
+    takenIds.add(id);
+    return id;
+  };
+  for (const entry of nextTree || []) {
+    if (entry.style) {
+      typeOrder.push(entry.style);
+    } else if (entry.group && Array.isArray(entry.styles) && entry.styles.length) {
+      const id = entry.group.id && !takenIds.has(entry.group.id) ? entry.group.id : freshId();
+      takenIds.add(id);
+      nextTypedGroups.push({id, name: String(entry.group.name || '新建组').trim().slice(0, 32) || '新建组', type, open: entry.group.open !== false});
+      typeOrder.push('g:' + id);
+      for (const k of entry.styles) {
+        nextGroupOf[k] = id;
+        typeOrder.push(k);
+      }
+    }
+  }
+  const otherGroupIds = new Set(otherGroups.map(g => 'g:' + g.id));
+  const preservedOrder = prevOrder.filter(tok => !tok.startsWith(prefix) && (!tok.startsWith('g:') || otherGroupIds.has(tok)));
+  return {groups: [...otherGroups, ...nextTypedGroups], groupOf: nextGroupOf, order: [...preservedOrder, ...typeOrder]};
+}
+
+/** Auto-categorize ONLY ungrouped sounds matching the exact 141 built-in pack names. Never touches already-grouped or unknown custom sounds. */
+export function autoGroupBuiltInSounds(allKeys, prevGroups = [], prevGroupOf = {}, prevOrder = []) {
+  const groups = prevGroups.map(g => ({...g}));
+  const groupOf = {...prevGroupOf};
+  const byKey = new Map(groups.map(g => [`${g.type}|${g.name}`, g]));
+  let addedCount = 0, createdGroups = 0;
+  for (const key of allKeys) {
+    if (groupOf[key]) continue;
+    const scene = SCENE_LOOKUP.get(key);
+    if (!scene) continue;
+    const type = key.startsWith('ambience|') ? 'ambience' : 'sfx';
+    const lookup = `${type}|${scene}`;
+    let g = byKey.get(lookup);
+    if (!g) {
+      let n = 1, id = `sg-${type}-scene-${n}`;
+      while (groups.some(x => x.id === id)) id = `sg-${type}-scene-${++n}`;
+      g = {id, name: scene, type, open: false};
+      groups.push(g);
+      byKey.set(lookup, g);
+      createdGroups++;
+    }
+    groupOf[key] = g.id;
+    addedCount++;
+  }
+  return {groups, groupOf, order: [...prevOrder], addedCount, createdGroups};
 }

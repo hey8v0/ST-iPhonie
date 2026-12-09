@@ -68,16 +68,19 @@ export function gamesApp(ctx) {
         }
       },
       /** The game ended: the score is offered as a best; the card says so. win: it was won (not lost). */
-      over: ({score = 0, win = false, text = '', goOn = false} = {}) => {
+      over: ({score = 0, win = false, text = '', goOn = false, inline = false} = {}) => {
         const record = best.offer(game.id, score, {lower: !!game.lower});
         sounds.play(record || win ? 'win' : 'lose');
         const el = v.root.querySelector('[data-game-over]');
-        if (!el) return;
-        el.innerHTML = `<div class="game-over-card"><strong>${record ? '新纪录！' : win ? '赢啦！' : '游戏结束'}</strong>${text ? `<p>${esc(text)}</p>` : ''}${score ? `<p class="game-over-score">${esc(scoreText(game, score))}</p>` : ''}<div class="actions">${goOn ? '<button type="button" class="secondary" data-action="game-go-on">接着玩</button>' : ''}<button type="button" class="primary" data-action="game-restart" data-game-replay>再来一局</button></div></div>`;
-        el.hidden = false;
+        if (el && !inline) {
+          el.innerHTML = `<div class="game-over-card"><strong>${record ? '新纪录！' : win ? '赢啦！' : '游戏结束'}</strong>${text ? `<p>${esc(text)}</p>` : ''}${score ? `<p class="game-over-score">${esc(scoreText(game, score))}</p>` : ''}<div class="actions">${goOn ? '<button type="button" class="secondary" data-action="game-go-on">接着玩</button>' : ''}<button type="button" class="primary" data-action="game-restart" data-game-replay>再来一局</button></div></div>`;
+          el.hidden = false;
+        }
         if (record) { const b = v.root.querySelector('[data-game-best]'); if (b) b.textContent = scoreText(game, score); }
         best.keep(game.id, null);
+        return record;
       },
+      hideOver: () => { const el = v.root.querySelector('[data-game-over]'); if (el) el.hidden = true; },
     }});
     // A game that runs by itself waits for 继续 when it was left off.
     if (saved && game.live) { paused = true; showPause('上一局还没玩完'); }

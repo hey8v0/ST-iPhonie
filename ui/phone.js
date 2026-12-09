@@ -57,6 +57,7 @@ const APP_STYLES = {
   ledger: ['ledger-book.css', false],
   vn: ['vn.css', false],
   games: ['games-extra.css', false],
+  sounds: ['sounds-deck.css', false],
 };
 function ensureAppStyle(doc, name) {
   const entry = APP_STYLES[name];

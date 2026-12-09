@@ -29,6 +29,18 @@
 .mc-stage.mc-landscape .mc-land-exit,.mc-stage.mc-landscape .mc-land-restart{display:inline-flex;align-items:center;gap:4px}
 .mc-land-hint{display:none;position:absolute;left:50%;bottom:10px;transform:translateX(-50%);padding:4px 10px;border-radius:999px;background:rgba(10,8,24,.62);color:rgba(255,255,255,.86);font:600 11px/1.2 inherit;pointer-events:none}
 .mc-stage.mc-landscape .mc-land-hint{display:block}
+.mc-overlay{position:absolute;inset:0;z-index:4;display:flex;align-items:center;justify-content:center;padding:12px;background:rgba(9,7,20,.68);backdrop-filter:blur(3px)}
+.mc-overlay[hidden]{display:none}
+.mc-card{width:min(280px,92%);padding:12px 14px;border-radius:14px;background:rgba(19,16,38,.94);border:1.5px solid rgba(116,192,252,.42);box-shadow:0 12px 28px rgba(0,0,0,.45);text-align:center;color:#f8f9fa;display:flex;flex-direction:column;align-items:center;gap:6px}
+.mc-card strong{font-size:16px;line-height:1.25;letter-spacing:.03em;color:#fff}
+.mc-card p{margin:0;font-size:12px;line-height:1.4;color:rgba(241,243,255,.84)}
+.mc-card-score{font:700 18px/1.1 ui-monospace,"Cascadia Mono",Consolas,monospace;color:#ffe066 !important}
+.mc-card-actions{display:flex;align-items:center;justify-content:center;gap:8px;margin-top:4px;flex-wrap:wrap;width:100%}
+.mc-card-btn{min-height:38px;padding:0 16px;border-radius:10px;border:1px solid rgba(255,255,255,.22);background:rgba(255,255,255,.1);color:#fff;font:700 13px/1 inherit;cursor:pointer}
+.mc-card-btn.mc-card-primary{background:linear-gradient(180deg,#38d9a9,#12b886);color:#06231a;border-color:transparent}
+.mc-stage.mc-landscape .mc-card{width:min(330px,84%);padding:16px 18px;gap:8px}
+.mc-stage.mc-landscape .mc-card strong{font-size:18px}
+.mc-stage.mc-landscape .mc-card-btn{min-height:42px;padding:0 20px;font-size:14px}
 
 .mc-jump-btn{width:100%;min-height:54px;border-radius:14px;border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));background:linear-gradient(180deg,color-mix(in srgb,var(--accent-btn,var(--accent)) 92%,#fff),var(--accent-btn,var(--accent)));color:var(--on-accent,#fff);font:700 15px/1 inherit;letter-spacing:.04em;cursor:pointer;box-shadow:0 4px 0 color-mix(in srgb,var(--accent-btn,var(--accent)) 68%,#000),0 8px 16px rgba(0,0,0,.14);transition:transform .06s,box-shadow .06s;touch-action:none}
 .mc-jump-btn:active,.mc-jump-btn.mc-down{transform:translateY(3px);box-shadow:0 1px 0 color-mix(in srgb,var(--accent-btn,var(--accent)) 68%,#000)}

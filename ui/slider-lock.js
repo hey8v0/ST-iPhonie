@@ -4,7 +4,7 @@ const THUMB = 46;
 const SLOP = 6;
 const STORE_KEY = 'stiphonie.draw.sliderLocks';
 const LOCK = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 12V8a4 4 0 0 0-8 0"/><path class="sl-latch" d="M8 8v3"/><rect class="sl-shell" x="5" y="10.5" width="14" height="10.5" rx="2.6"/><path class="sl-keyhole" d="M12 14.8v2.2"/></svg>';
-const KINDS = ['param', 'queue', 'comfy', 'refSlider', 'vnSlider', 'loraStrength', 'roleVolume'];
+const KINDS = ['param', 'queue', 'comfy', 'refSlider', 'vnSlider', 'loraStrength', 'roleVolume', 'soundVolume'];
 const MOVES = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'];
 const byWindow = new WeakMap();
 

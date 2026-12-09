@@ -15,13 +15,21 @@ const nameOf = value => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0,
  * open(app): the phone opened, at an app when one is named. ask(title, text): a yes or no from the user (the tavern's own
  * dialog). storage: where a card's suggestion is remembered as asked.
  */
-export function publicApi({pictures, backend, open = () => {}, ask = async () => false, storage = globalThis.localStorage}) {
+export function publicApi({pictures, backend, open = () => {}, ask = async () => false, storage = globalThis.localStorage, voicedFloors = () => []}) {
   let voice = null, api;
   const client = () => { if (!voice) { voice = publicVoice(backend, ask); voiceClients.set(api, voice); } return voice; };
   api = Object.freeze({
     // 2 (0.9.34): open and suggestContacts were added; what 1 had is as it was.
     // 3 (0.9.35): suggestRoles was added, and both take {debug} (ask again each time: for a card's author trying it).
-    apiVersion: 4,
+    // 4 (0.9.76): voiceStatus and synthesize were added.
+    // 5 (1.0.71): getVoicedFloors({from, to}) read-only query was added.
+    apiVersion: 5,
+    /** Read-only query: floor indices within [from, to] that belong to the story (including /hide floors) and have voiced lines. */
+    getVoicedFloors(range = {}) {
+      const r = range && typeof range === 'object' ? range : {};
+      const list = voicedFloors({from: r.from, to: r.to});
+      return Array.isArray(list) ? list.filter(n => Number.isInteger(n) && n >= 0) : [];
+    },
     /** Configured voice availability, without credentials or persona. No network request. */
     voiceStatus(role) { return client().status(role); },
     /** {role,text,emotion?,from?,signal?} -> {blob,role,engine,fromCache}. Never starts playback. */

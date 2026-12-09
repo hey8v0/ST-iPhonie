@@ -1,0 +1,90 @@
+/* Foley Mixer Deck + Cassette Sound Rack for 音效 App (ui/sounds.js).
+ * Follows semantic theme tokens (--bg, --card, --card2, --line, --ink, --ink2, --accent) for Day/Night/Skins. */
+
+/* ===== Top Mixer Console ===== */
+.sd-console{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:12px 13px;margin:0 0 12px;box-shadow:0 6px 18px rgba(0,0,0,.06);display:flex;flex-direction:column;gap:10px}
+:root[data-theme="dark"] .sd-console{box-shadow:0 8px 22px rgba(0,0,0,.28)}
+.sd-console-top{display:flex;align-items:center;justify-content:space-between;gap:8px;padding-bottom:8px;border-bottom:1px dashed var(--line)}
+.sd-console-brand{display:flex;flex-direction:column;gap:2px;min-width:0}
+.sd-kicker{font:700 10px/1 ui-monospace,"Cascadia Mono",Consolas,monospace;letter-spacing:.12em;text-transform:uppercase;color:var(--ink2)}
+.sd-console-top .setting-row{margin:0;padding:0;min-height:36px;border:0;background:transparent;width:auto;gap:8px;flex:none}
+
+/* Recessed VU OLED monitor */
+.sd-vu{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:12px;background:#131722;color:#edf2ff;border:1px solid rgba(255,255,255,.1);box-shadow:inset 0 2px 8px rgba(0,0,0,.45)}
+.sd-vu-main{display:flex;align-items:center;gap:9px;min-width:0;flex:1}
+.sd-led{width:9px;height:9px;border-radius:50%;flex:none;background:#6c757d;box-shadow:0 0 0 2px rgba(255,255,255,.08)}
+.sd-vu.sd-live .sd-led{background:#40c057;box-shadow:0 0 8px #40c057,0 0 0 2px rgba(64,192,87,.25)}
+.sd-vu.sd-wait .sd-led{background:#fcc419;box-shadow:0 0 8px #fcc419}
+.sd-vu-text{min-width:0;display:flex;flex-direction:column;gap:2px}
+.sd-vu-tag{font:700 9.5px/1 ui-monospace,"Cascadia Mono",Consolas,monospace;letter-spacing:.1em;color:rgba(237,242,255,.58)}
+.sd-vu.sd-live .sd-vu-tag{color:#69db7c}
+.sd-vu-text strong{font-size:13.5px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#fff}
+.sd-vu-text small{font-size:11px;color:rgba(237,242,255,.66);line-height:1.25}
+.sd-vu-bars{display:flex;align-items:flex-end;gap:2.5px;height:22px;padding:0 2px;flex:none}
+.sd-vu-bars i{display:block;width:3px;border-radius:2px;height:4px;background:rgba(255,255,255,.18);transition:height .18s}
+.sd-vu.sd-live .sd-vu-bars i{background:linear-gradient(180deg,#ffd43b,#51cf66);animation:sd-meter 1.1s ease-in-out infinite alternate}
+.sd-vu.sd-live .sd-vu-bars i:nth-child(2){animation-delay:.18s;height:14px}
+.sd-vu.sd-live .sd-vu-bars i:nth-child(3){animation-delay:.36s;height:19px}
+.sd-vu.sd-live .sd-vu-bars i:nth-child(4){animation-delay:.12s;height:12px}
+.sd-vu.sd-live .sd-vu-bars i:nth-child(5){animation-delay:.45s;height:17px}
+.sd-vu.sd-live .sd-vu-bars i:nth-child(6){animation-delay:.25s;height:9px}
+@keyframes sd-meter{0%{height:4px;opacity:.6}50%{height:19px;opacity:1}100%{height:8px;opacity:.75}}
+.sd-vu-stop{flex:none;display:inline-flex;align-items:center;gap:4px;min-height:34px;padding:0 10px;border-radius:9px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.1);color:#fff;font:600 12px/1 inherit;cursor:pointer}
+.sd-vu-stop svg{width:13px;height:13px}
+
+/* Dual channel faders with locked slider */
+.sd-faders{display:grid;grid-template-columns:1fr;gap:8px;padding:8px 10px;border-radius:12px;background:var(--card2);border:1px solid var(--line)}
+.sd-fader{margin:0 !important}
+.sd-fader-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:2px}
+.sd-ch{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:var(--ink)}
+.sd-ch-badge{font:700 10px/1 ui-monospace,"Cascadia Mono",Consolas,monospace;padding:2px 5px;border-radius:5px;background:color-mix(in srgb,var(--accent) 16%,var(--card));color:var(--accent-ink,var(--accent));letter-spacing:.05em}
+.sd-fader output{font:700 12px/1 ui-monospace,"Cascadia Mono",Consolas,monospace;color:var(--ink2)}
+.sd-fader-ticks{display:flex;justify-content:space-between;padding:0 22px;margin-top:-2px;font:600 9px/1 ui-monospace,"Cascadia Mono",Consolas,monospace;color:var(--ink2);opacity:.48;pointer-events:none}
+
+/* Collapsible console settings drawer */
+.sd-drawer{margin:0 0 12px;border-radius:14px;background:var(--card);border:1px solid var(--line)}
+.sd-drawer summary{padding:11px 13px;font-weight:600;font-size:13.5px}
+.sd-drawer .fold-body{padding:4px 12px 12px;display:flex;flex-direction:column;gap:4px}
+.sd-subhead{font:700 11px/1.2 inherit;color:var(--ink2);margin:8px 0 2px;padding-top:8px;border-top:1px solid var(--line)}
+
+/* ===== Cassette Rack Controls ===== */
+.sd-rack-head{display:flex;flex-direction:column;gap:8px;margin:0 0 10px}
+.sd-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:3px;border-radius:13px;background:var(--card2);border:1px solid var(--line)}
+.sd-tab{border:0;background:transparent;color:var(--ink2);font:700 13px/1 inherit;padding:9px 8px;border-radius:10px;cursor:pointer;min-height:38px;display:inline-flex;align-items:center;justify-content:center;gap:6px;transition:background .15s,color .15s,box-shadow .15s}
+.sd-tab small{font:700 11px/1 ui-monospace,"Cascadia Mono",Consolas,monospace;padding:2px 6px;border-radius:999px;background:color-mix(in srgb,var(--line) 70%,transparent);color:inherit}
+.sd-tab[aria-pressed="true"]{background:var(--card);color:var(--ink);box-shadow:0 2px 8px rgba(0,0,0,.08)}
+.sd-tab[aria-pressed="true"] small{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent-ink,var(--accent))}
+
+.sd-tools-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.sd-tools-row .file-button,.sd-tools-row button{min-height:36px;padding:6px 10px;font-size:12.5px}
+.sd-auto-btn{display:inline-flex;align-items:center;gap:5px;border:1px solid color-mix(in srgb,var(--accent) 40%,var(--line));background:color-mix(in srgb,var(--accent) 10%,var(--card));color:var(--accent-ink,var(--accent));border-radius:999px;font:600 12px/1 inherit;cursor:pointer}
+.sd-auto-btn svg{width:14px;height:14px}
+
+.sd-search-row{display:flex;flex-direction:column;gap:6px}
+.sd-filters{display:flex;gap:6px;flex-wrap:wrap}
+.sd-chip{border:1px solid var(--line);background:var(--card);color:var(--ink2);font:600 11.5px/1 inherit;padding:6px 10px;border-radius:999px;cursor:pointer;min-height:30px}
+.sd-chip[aria-pressed="true"]{background:var(--accent-btn,var(--accent));color:var(--on-accent,#fff);border-color:transparent}
+
+/* ===== Cassette Group & Sound Rows ===== */
+.sd-rack-list{margin-top:0 !important}
+.sd-group-row{position:relative;padding-left:14px !important}
+.sd-group-row::before{content:"";position:absolute;left:4px;top:9px;bottom:9px;width:4px;border-radius:4px;background:var(--sd-spine,var(--accent))}
+.sd-group-count{flex:0 0 auto !important;font:700 11px/1 ui-monospace,"Cascadia Mono",Consolas,monospace;padding:3px 8px;border-radius:999px;background:var(--card2);color:var(--ink2);margin-left:auto}
+
+.sd-item-row{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px 8px 8px;min-height:52px;box-sizing:border-box;background:transparent;border:0;color:var(--ink);text-align:left}
+.sd-play-btn{flex:none;width:38px;height:38px;border-radius:50%;border:1px solid color-mix(in srgb,var(--accent) 34%,var(--line));background:color-mix(in srgb,var(--accent) 12%,var(--card2));color:var(--accent-ink,var(--accent));display:grid;place-items:center;cursor:pointer;padding:0;transition:transform .1s,background .15s,color .15s}
+.sd-play-btn svg{width:15px;height:15px}
+.sd-play-btn:active{transform:scale(.92)}
+.sd-play-btn.sd-playing{background:var(--accent-btn,var(--accent));color:var(--on-accent,#fff);border-color:transparent;box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 24%,transparent)}
+.sd-item-body{flex:1;min-width:0;border:0;background:transparent;padding:4px 0;text-align:left;color:inherit;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:40px}
+.sd-item-text{min-width:0;display:flex;flex-direction:column;gap:3px}
+.sd-item-text strong{font-size:14px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
+.sd-item-meta{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:11.5px;color:var(--ink2)}
+.sd-badge{display:inline-flex;align-items:center;padding:1.5px 6px;border-radius:6px;background:var(--card2);border:1px solid var(--line);font-size:10.5px;color:var(--ink2)}
+.sd-item-body > svg{flex:none;width:16px;height:16px;color:var(--ink2);opacity:.7}
+
+.sd-hint{margin:6px 4px 0;font-size:11.5px;color:var(--ink2);line-height:1.45}
+
+@media (prefers-reduced-motion:reduce){
+  .sd-vu.sd-live .sd-vu-bars i{animation:none;height:12px}
+}
