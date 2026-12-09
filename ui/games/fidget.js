@@ -222,16 +222,26 @@ export default {
     }
 
     // ---- 3. Mechanical Switch Deck ----
+    const TOGGLE_DEFS = [
+      {label: '金属拨杆', style: 'toggle-metal'},
+      {label: '船型开关', style: 'toggle-rocker'},
+      {label: '航空拨片', style: 'toggle-flip'},
+    ];
+    const DIAL_DEFS = [
+      {label: '光圈环', style: 'dial-lens'},
+      {label: '保险箱', style: 'dial-safe'},
+      {label: '微动滚轮', style: 'dial-wheel'},
+    ];
     function renderSwitches(panel) {
       panel.innerHTML = `
         <div class="fg-deck" data-fg-deck>
           <button type="button" class="fg-key" data-sw="blue"><span>青轴</span><small>清脆段落</small></button>
           <button type="button" class="fg-key" data-sw="brown"><span>茶轴</span><small>柔和微段</small></button>
           <button type="button" class="fg-key" data-sw="red"><span>红轴</span><small>顺滑直上</small></button>
-          ${toggleStates.map((on, i) => `<button type="button" class="fg-key fg-toggle" data-fg-tog="${i}" aria-pressed="${on}"><span class="fg-lever"></span><small>拨动 ${i + 1}</small></button>`).join('')}
-          ${dialSteps.map((st, i) => `<button type="button" class="fg-key" data-fg-dial="${i}"><span class="fg-dial-dot" style="transform:rotate(${st * 45}deg) translateY(-10px)"></span><span>棘轮 ${i + 1}</span><small>${st} 格</small></button>`).join('')}
+          ${toggleStates.map((on, i) => `<button type="button" class="fg-key fg-toggle" data-fg-tog="${i}" aria-pressed="${on}"><span class="fg-lever"></span><small>${TOGGLE_DEFS[i].label}</small></button>`).join('')}
+          ${dialSteps.map((st, i) => `<button type="button" class="fg-key" data-fg-dial="${i}"><span class="fg-dial-dot" style="transform:rotate(${st * 45}deg) translateY(-10px)"></span><span>${DIAL_DEFS[i].label}</span><small>${st} 格</small></button>`).join('')}
         </div>
-        <small style="color:var(--ink2)">不同轴体与开关各有独立机械音色</small>
+        <small style="color:var(--ink2)">9 颗轴体、拨杆与旋钮各有独立拟真机械音色</small>
       `;
       const deck = panel.querySelector('[data-fg-deck]');
       const trigger = el => {
@@ -246,7 +256,7 @@ export default {
           const idx = Number(el.dataset.fgTog);
           toggleStates[idx] = !toggleStates[idx];
           el.setAttribute('aria-pressed', String(toggleStates[idx]));
-          api.sound?.('click', {style: 'toggle'});
+          api.sound?.('click', {style: TOGGLE_DEFS[idx]?.style || 'toggle-metal', on: toggleStates[idx]});
           addCount(1);
           return;
         }
@@ -255,7 +265,7 @@ export default {
           dialSteps[idx] = (dialSteps[idx] + 1) % 8;
           el.querySelector('.fg-dial-dot').style.transform = `rotate(${dialSteps[idx] * 45}deg) translateY(-10px)`;
           el.querySelector('small').textContent = `${dialSteps[idx]} 格`;
-          api.sound?.('click', {style: 'blue'});
+          api.sound?.('click', {style: DIAL_DEFS[idx]?.style || 'dial-lens', step: dialSteps[idx]});
           addCount(1);
         }
       };

@@ -69,11 +69,34 @@ export function gameSounds(win) {
       tone(a, {freq: base * 2.18, to: base * 1.9, type: 'sine', len: .055, level: .08});
       noise(a, {freq: 1450, len: .022, level: .16, q: 2.5});
     },
-    click: (a, {style = 'blue'} = {}) => {
+    click: (a, {style = 'blue', on = true, step = 0} = {}) => {
       if (style === 'brown') { noise(a, {freq: 1900, len: .026, level: .2, q: 2.1}); tone(a, {freq: 240, to: 130, type: 'triangle', len: .045, level: .09}); }
       else if (style === 'red') { noise(a, {freq: 900, len: .028, level: .16, q: 1.4}); tone(a, {freq: 170, to: 110, type: 'sine', len: .04, level: .08}); }
-      else if (style === 'toggle') { noise(a, {freq: 2900, len: .024, level: .28, q: 2.6}); tone(a, {freq: 640, to: 420, type: 'square', len: .03, level: .05}); }
-      else { noise(a, {freq: 3400, len: .022, level: .32, q: 2.8}); tone(a, {freq: 1120, to: 680, type: 'square', len: .025, level: .05}); tone(a, {freq: 240, to: 150, type: 'triangle', at: .012, len: .04, level: .07}); }
+      else if (style === 'toggle-metal' || style === 'toggle') {
+        const hi = on ? 880 : 560;
+        noise(a, {freq: on ? 3200 : 2200, len: .024, level: .3, q: 2.8});
+        tone(a, {freq: hi, to: hi * .62, type: 'square', len: .032, level: .055});
+        tone(a, {freq: on ? 280 : 190, to: 110, type: 'triangle', at: .008, len: .045, level: .09});
+      } else if (style === 'toggle-rocker') {
+        noise(a, {freq: on ? 1400 : 1050, len: .034, level: .26, q: 1.5});
+        tone(a, {freq: on ? 320 : 230, to: on ? 210 : 140, type: 'triangle', len: .055, level: .13});
+      } else if (style === 'toggle-flip') {
+        noise(a, {freq: 4200, len: .018, level: .28, q: 3.4});
+        tone(a, {freq: on ? 1680 : 1260, to: on ? 1960 : 980, type: 'sine', len: .065, level: .08});
+        tone(a, {freq: 420, to: 260, type: 'square', len: .022, level: .04});
+      } else if (style === 'dial-lens') {
+        const f = 1480 + (step % 8) * 75;
+        noise(a, {freq: 4600, len: .014, level: .22, q: 4.0});
+        tone(a, {freq: f, to: f * .82, type: 'triangle', len: .024, level: .065});
+      } else if (style === 'dial-safe') {
+        const zero = (step % 8) === 0;
+        noise(a, {freq: 820, len: .032, level: .26, q: 2.2});
+        tone(a, {freq: zero ? 520 : 210 + (step % 8) * 14, to: zero ? 780 : 135, type: 'triangle', len: zero ? .09 : .05, level: .13});
+        if (zero) tone(a, {freq: 1040, type: 'sine', at: .02, len: .11, level: .07});
+      } else if (style === 'dial-wheel') {
+        noise(a, {freq: 1150, len: .018, level: .18, q: 1.6});
+        tone(a, {freq: 290 + (step % 4) * 28, to: 185, type: 'sine', len: .03, level: .09});
+      } else { noise(a, {freq: 3400, len: .022, level: .32, q: 2.8}); tone(a, {freq: 1120, to: 680, type: 'square', len: .025, level: .05}); tone(a, {freq: 240, to: 150, type: 'triangle', at: .012, len: .04, level: .07}); }
     },
     squish: (a, {heavy = false} = {}) => {
       const lo = heavy ? 140 : 190, hi = heavy ? 310 : 410;

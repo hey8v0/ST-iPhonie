@@ -229,8 +229,11 @@ export default {
     let fruitCursorX = 340;
     let hazardTimer = 1.6;
 
+    let hudCache = {biome: '', hearts: '', fruits: '', dist: '', score: -1};
+    let hudAccum = 0;
+
     function spawnParticles(x, y, col, count = 6, spread = 80) {
-      for (let i = 0; i < count; i++) {
+      for (let i = 0; i < count && particles.length < 36; i++) {
         particles.push({
           x, y,
           vx: (Math.random() - 0.5) * spread - speed * 0.25,
@@ -308,13 +311,17 @@ export default {
       hazards = hazards.filter(h => h.x > cut && h.y < H + 30);
     }
 
-    function syncHud() {
+    function syncHud(force = false) {
       const b = BIOMES[stageIdx % BIOMES.length];
       const pct = Math.min(99, Math.floor(((camX - stageStartX) / b.length) * 100));
-      biomeEl.textContent = mode === 'story' ? `${stageIdx + 1}/5 ${b.name} ${pct}%` : b.name;
-      heartsEl.textContent = '♥'.repeat(Math.max(0, hearts)) || '×';
-      fruitsEl.textContent = '★'.repeat(Math.min(3, stageFruits)) + '☆'.repeat(Math.max(0, 3 - stageFruits));
-      distEl.textContent = `${Math.floor(camX / 10)}m`;
+      const nextBiome = mode === 'story' ? `${stageIdx + 1}/5 ${b.name} ${pct}%` : b.name;
+      const nextHearts = '♥'.repeat(Math.max(0, hearts)) || '×';
+      const nextFruits = '★'.repeat(Math.min(3, stageFruits)) + '☆'.repeat(Math.max(0, 3 - stageFruits));
+      const nextDist = `${Math.floor(camX / 10)}m`;
+      if (force || nextBiome !== hudCache.biome) { hudCache.biome = nextBiome; biomeEl.textContent = nextBiome; }
+      if (force || nextHearts !== hudCache.hearts) { hudCache.hearts = nextHearts; heartsEl.textContent = nextHearts; }
+      if (force || nextFruits !== hudCache.fruits) { hudCache.fruits = nextFruits; fruitsEl.textContent = nextFruits; }
+      if (force || nextDist !== hudCache.dist) { hudCache.dist = nextDist; distEl.textContent = nextDist; }
     }
 
     function showBanner(text, sub = '', sec = 1.5) {
@@ -635,18 +642,30 @@ export default {
         }
       }
 
-      // Particles & floats
-      for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 200 * dt; p.age += dt; }
-      particles = particles.filter(p => p.age < p.life);
-      for (const f of floats) { f.y -= 26 * dt; f.age += dt; }
-      floats = floats.filter(f => f.age < f.life);
+      // Compact particles & floats in-place (zero per-frame array allocation)
+      let pw = 0;
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 200 * dt; p.age += dt;
+        if (p.age < p.life) particles[pw++] = p;
+      }
+      particles.length = pw;
+      let fw = 0;
+      for (let i = 0; i < floats.length; i++) {
+        const f = floats[i];
+        f.y -= 26 * dt; f.age += dt;
+        if (f.age < f.life) floats[fw++] = f;
+      }
+      floats.length = fw;
 
       const newScore = Math.floor(camX / 4) + coinScore;
-      if (newScore !== score) {
-        score = newScore;
-        api.score(score);
+      score = newScore;
+      hudAccum += dt;
+      if (hudAccum >= 0.14) {
+        hudAccum = 0;
+        if (score !== hudCache.score) { hudCache.score = score; api.score(score); }
+        syncHud();
       }
-      syncHud();
       advanceBiomeIfNeeded();
       draw();
     });
@@ -657,11 +676,11 @@ export default {
       g.save();
       if (shakeSec > 0) g.translate(Math.round((Math.random() - 0.5) * 5), Math.round((Math.random() - 0.5) * 5));
 
-      const bands = 6;
-      for (let i = 0; i < bands; i++) {
-        g.fillStyle = i < 3 ? b.sky0 : b.sky1;
-        g.fillRect(0, Math.floor((H / bands) * i), W, Math.ceil(H / bands) + 1);
-      }
+      // Two-band sky fill
+      g.fillStyle = b.sky0;
+      g.fillRect(0, 0, W, Math.floor(H * 0.5));
+      g.fillStyle = b.sky1;
+      g.fillRect(0, Math.floor(H * 0.5), W, H - Math.floor(H * 0.5));
 
       // Twinkling background crystal/star pixels
       g.fillStyle = b.accent;
@@ -736,7 +755,6 @@ export default {
         if (sx <= W + 16 && sx + seg.len >= -16) {
           const sb = BIOMES[seg.biomeIdx % BIOMES.length];
           const shake = seg.crumble && seg.crumbleAt >= 0 && seg.dropped === 0 ? Math.round(Math.sin(tSec * 55) * 1.5) : 0;
-          const steps = Math.max(4, Math.ceil(seg.len / 8));
           if (!seg.crumble) {
             g.fillStyle = sb.wood;
             for (let px = 8; px < seg.len - 6; px += 28) {
@@ -744,18 +762,33 @@ export default {
               g.fillRect(sx + px, py + 4, 4, H - py);
             }
           }
-          for (let i = 0; i < steps; i++) {
-            const ox0 = (seg.len * i) / steps;
-            const ox1 = (seg.len * (i + 1)) / steps;
-            const y0 = Math.round(railYAt(seg, seg.x + ox0, tSec)) + shake;
-            const w0 = Math.ceil(ox1 - ox0) + 1;
-            g.fillStyle = seg.crumble ? '#b35c1e' : sb.wood;
-            g.fillRect(Math.round(sx + ox0), y0 + 2, w0, 4);
-            g.fillStyle = seg.crumble ? '#ffa94d' : seg.boost ? '#ffd43b' : sb.rail;
-            g.fillRect(Math.round(sx + ox0), y0, w0, 2);
-            if (i % 2 === 0) {
-              g.fillStyle = seg.crumble ? '#3b1808' : '#251a18';
-              g.fillRect(Math.round(sx + ox0) + 2, y0 + 3, 2, 2);
+          const railCol = seg.crumble ? '#ffa94d' : seg.boost ? '#ffd43b' : sb.rail;
+          const woodCol = seg.crumble ? '#b35c1e' : sb.wood;
+          const tieCol = seg.crumble ? '#3b1808' : '#251a18';
+          if (seg.slope === 0) {
+            // Fast path for flat rails: 2 fillRects + sparse ties instead of per-8px slices
+            const y0 = Math.round(railYAt(seg, seg.x, tSec)) + shake;
+            g.fillStyle = woodCol;
+            g.fillRect(sx, y0 + 2, seg.len, 4);
+            g.fillStyle = railCol;
+            g.fillRect(sx, y0, seg.len, 2);
+            g.fillStyle = tieCol;
+            for (let tx = 4; tx < seg.len - 2; tx += 14) g.fillRect(sx + tx, y0 + 3, 2, 2);
+          } else {
+            const steps = Math.max(4, Math.ceil(seg.len / 12));
+            for (let i = 0; i < steps; i++) {
+              const ox0 = (seg.len * i) / steps;
+              const ox1 = (seg.len * (i + 1)) / steps;
+              const y0 = Math.round(railYAt(seg, seg.x + ox0, tSec)) + shake;
+              const w0 = Math.ceil(ox1 - ox0) + 1;
+              g.fillStyle = woodCol;
+              g.fillRect(Math.round(sx + ox0), y0 + 2, w0, 4);
+              g.fillStyle = railCol;
+              g.fillRect(Math.round(sx + ox0), y0, w0, 2);
+              if (i % 2 === 0) {
+                g.fillStyle = tieCol;
+                g.fillRect(Math.round(sx + ox0) + 2, y0 + 3, 2, 2);
+              }
             }
           }
           for (const bar of seg.barriers) {

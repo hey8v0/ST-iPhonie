@@ -74,9 +74,19 @@ export default {
     stage.append(c);
 
     const pegs = buildPegs(9);
+    // Bucket pegs by row for O(1) collision culling instead of testing all 68 pegs per ball
+    const pegsByRow = Array.from({length: 9}, () => []);
+    for (const peg of pegs) pegsByRow[peg.row].push(peg);
+    const bgGrad = g ? (() => {
+      const grad = g.createLinearGradient(0, 0, 0, BOARD_H);
+      grad.addColorStop(0, '#13162b');
+      grad.addColorStop(1, '#1c1838');
+      return grad;
+    })() : null;
     const slotW = BOARD_W / SLOT_MULTS.length;
     const slotY = BOARD_H - 38;
     const pegR = 4.2, ballR = 6;
+    const minDist = pegR + ballR, minDist2 = minDist * minDist;
 
     let score = Number(saved?.score) || 0;
     let stock = Number.isInteger(saved?.stock) ? Math.max(0, saved.stock) : 30;
@@ -87,6 +97,7 @@ export default {
     let floats = [];
     let slotGlow = Array(SLOT_MULTS.length).fill(0);
     let burstTimers = [];
+    let lastChimeAt = 0;
 
     function syncBar() {
       ballsEl.textContent = String(stock);
@@ -94,6 +105,7 @@ export default {
     }
 
     function spawnBall(x) {
+      if (activeBalls.length >= 32) return;
       if (stock <= 0) {
         stock = 30;
         api.sound?.('match');
@@ -118,6 +130,8 @@ export default {
       const dt = Math.min(0.032, dtMs / 1000);
       const sub = 2;
       const sdt = dt / sub;
+      const nowMs = win.performance?.now?.() ?? Date.now();
+      const maxTrail = activeBalls.length > 10 ? 3 : 5;
 
       for (const peg of pegs) {
         if (peg.glow > 0) peg.glow = Math.max(0, peg.glow - dt * 3.2);
@@ -126,87 +140,109 @@ export default {
         if (slotGlow[i] > 0) slotGlow[i] = Math.max(0, slotGlow[i] - dt * 2.2);
       }
 
+      let scoreChanged = false;
       const nextBalls = [];
       for (const b of activeBalls) {
         for (let s = 0; s < sub; s++) {
           b.vy += 420 * sdt;
           b.x += b.vx * sdt;
           b.y += b.vy * sdt;
-          // Side walls
           if (b.x < ballR + 6) { b.x = ballR + 6; b.vx = Math.abs(b.vx) * 0.72 + 12; }
           if (b.x > BOARD_W - ballR - 6) { b.x = BOARD_W - ballR - 6; b.vx = -Math.abs(b.vx) * 0.72 - 12; }
-          // Peg collisions
-          const minDist = pegR + ballR;
-          for (const peg of pegs) {
-            const dx = b.x - peg.x, dy = b.y - peg.y;
-            const d2 = dx * dx + dy * dy;
-            if (d2 > 0.001 && d2 < minDist * minDist) {
-              const d = Math.sqrt(d2);
-              const nx = dx / d, ny = dy / d;
-              b.x = peg.x + nx * minDist;
-              b.y = peg.y + ny * minDist;
-              const dot = b.vx * nx + b.vy * ny;
-              if (dot < 0) {
-                b.vx = (b.vx - 1.66 * dot * nx) * 0.88 + (Math.random() - 0.5) * 28;
-                b.vy = (b.vy - 1.66 * dot * ny) * 0.82;
+          // Only test the 1-2 peg rows near b.y (topY = 48, rowGap = 25)
+          const rCenter = Math.round((b.y - 48) / 25);
+          const rLo = Math.max(0, rCenter - 1), rHi = Math.min(8, rCenter + 1);
+          for (let r = rLo; r <= rHi; r++) {
+            const rowPegs = pegsByRow[r];
+            for (let pi = 0; pi < rowPegs.length; pi++) {
+              const peg = rowPegs[pi];
+              const dx = b.x - peg.x, dy = b.y - peg.y;
+              const d2 = dx * dx + dy * dy;
+              if (d2 > 0.001 && d2 < minDist2) {
+                const d = Math.sqrt(d2);
+                const nx = dx / d, ny = dy / d;
+                b.x = peg.x + nx * minDist;
+                b.y = peg.y + ny * minDist;
+                const dot = b.vx * nx + b.vy * ny;
+                if (dot < 0) {
+                  b.vx = (b.vx - 1.66 * dot * nx) * 0.88 + (Math.random() - 0.5) * 28;
+                  b.vy = (b.vy - 1.66 * dot * ny) * 0.82;
+                }
+                if (peg.glow < 0.4 && nowMs - lastChimeAt >= 45) {
+                  lastChimeAt = nowMs;
+                  api.sound?.('chime', {step: peg.row + 2});
+                }
+                peg.glow = 1;
               }
-              if (peg.glow < 0.4) api.sound?.('chime', {step: peg.row + 2});
-              peg.glow = 1;
             }
           }
         }
         b.trail.push({x: b.x, y: b.y});
-        if (b.trail.length > 7) b.trail.shift();
+        while (b.trail.length > maxTrail) b.trail.shift();
 
-        // Landed in bottom slot
         if (b.y >= slotY + 12) {
           const idx = slotIndexFor(b.x);
           const {mult, points, bonusBalls} = slotReward(idx, luckyIdx);
           score += points;
           stock += bonusBalls;
           slotGlow[idx] = 1;
-          api.score(score);
-          api.sound?.('chime', {step: mult >= 5 ? 11 : mult >= 2 ? 8 : 4, big: mult >= 5});
-          for (let k = 0; k < (mult >= 5 ? 12 : 6); k++) {
+          scoreChanged = true;
+          if (nowMs - lastChimeAt >= 35 || mult >= 5) {
+            lastChimeAt = nowMs;
+            api.sound?.('chime', {step: mult >= 5 ? 11 : mult >= 2 ? 8 : 4, big: mult >= 5});
+          }
+          const burst = mult >= 5 ? 8 : 4;
+          for (let k = 0; k < burst && particles.length < 56; k++) {
             particles.push({
               x: b.x, y: slotY,
               vx: (Math.random() - 0.5) * 140,
               vy: -50 - Math.random() * 110,
               col: mult >= 5 ? '#ffd43b' : b.col,
-              age: 0, life: 0.55,
+              age: 0, life: 0.5,
             });
           }
-          floats.push({
-            x: idx * slotW + slotW / 2,
-            y: slotY - 6,
-            text: bonusBalls ? `+${points} (+${bonusBalls}球)` : `+${points}`,
-            col: mult >= 5 ? '#ffe066' : '#f8f9fa',
-            age: 0, life: 0.9,
-          });
-          syncBar();
+          if (floats.length < 16) {
+            floats.push({
+              x: idx * slotW + slotW / 2,
+              y: slotY - 6,
+              text: bonusBalls ? `+${points} (+${bonusBalls}球)` : `+${points}`,
+              col: mult >= 5 ? '#ffe066' : '#f8f9fa',
+              age: 0, life: 0.85,
+            });
+          }
         } else {
           nextBalls.push(b);
         }
       }
       activeBalls = nextBalls;
+      if (scoreChanged) {
+        api.score(score);
+        syncBar();
+      }
 
-      for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 260 * dt; p.age += dt; }
-      particles = particles.filter(p => p.age < p.life);
-      for (const f of floats) { f.y -= 28 * dt; f.age += dt; }
-      floats = floats.filter(f => f.age < f.life);
+      let pw = 0;
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 260 * dt; p.age += dt;
+        if (p.age < p.life) particles[pw++] = p;
+      }
+      particles.length = pw;
+      let fw = 0;
+      for (let i = 0; i < floats.length; i++) {
+        const f = floats[i];
+        f.y -= 28 * dt; f.age += dt;
+        if (f.age < f.life) floats[fw++] = f;
+      }
+      floats.length = fw;
 
       draw();
     });
 
     function draw() {
       if (!g) return;
-      const bg = g.createLinearGradient(0, 0, 0, BOARD_H);
-      bg.addColorStop(0, '#13162b');
-      bg.addColorStop(1, '#1c1838');
-      g.fillStyle = bg;
+      g.fillStyle = bgGrad || '#13162b';
       g.fillRect(0, 0, BOARD_W, BOARD_H);
 
-      // Subtle top drop guide bar
       g.fillStyle = 'rgba(255,255,255,0.06)';
       g.fillRect(10, 8, BOARD_W - 20, 22);
       g.fillStyle = 'rgba(255,255,255,0.45)';
@@ -214,14 +250,27 @@ export default {
       g.textAlign = 'center';
       g.fillText('点按此处投放星尘弹珠', BOARD_W / 2, 22);
 
-      // Pegs
-      for (const peg of pegs) {
-        if (peg.glow > 0) {
-          g.fillStyle = `rgba(180,225,255,${peg.glow * 0.42})`;
-          g.beginPath(); g.arc(peg.x, peg.y, pegR + 6 * peg.glow, 0, Math.PI * 2); g.fill();
+      // Batch idle pegs in one path, only draw halos for glowing pegs
+      g.fillStyle = '#c5d0f2';
+      g.beginPath();
+      for (let i = 0; i < pegs.length; i++) {
+        const peg = pegs[i];
+        if (peg.glow <= 0.2) {
+          g.moveTo(peg.x + pegR, peg.y);
+          g.arc(peg.x, peg.y, pegR, 0, Math.PI * 2);
         }
-        g.fillStyle = peg.glow > 0.2 ? '#fff3bf' : '#c5d0f2';
-        g.beginPath(); g.arc(peg.x, peg.y, pegR, 0, Math.PI * 2); g.fill();
+      }
+      g.fill();
+      for (let i = 0; i < pegs.length; i++) {
+        const peg = pegs[i];
+        if (peg.glow > 0.05) {
+          g.fillStyle = `rgba(180,225,255,${peg.glow * 0.36})`;
+          g.beginPath(); g.arc(peg.x, peg.y, pegR + 5 * peg.glow, 0, Math.PI * 2); g.fill();
+        }
+        if (peg.glow > 0.2) {
+          g.fillStyle = '#fff3bf';
+          g.beginPath(); g.arc(peg.x, peg.y, pegR, 0, Math.PI * 2); g.fill();
+        }
       }
 
       // Bottom multiplier slots
@@ -241,19 +290,24 @@ export default {
         g.fillText(`${mult}×`, sx + slotW / 2, slotY + 21);
       }
 
-      // Trails & balls
-      for (const b of activeBalls) {
-        for (let i = 0; i < b.trail.length; i++) {
-          const t = b.trail[i];
-          g.globalAlpha = ((i + 1) / b.trail.length) * 0.32;
-          g.fillStyle = b.col;
-          g.beginPath(); g.arc(t.x, t.y, ballR * 0.72, 0, Math.PI * 2); g.fill();
+      // Polyline trail + crisp ball
+      g.lineCap = 'round';
+      for (let bi = 0; bi < activeBalls.length; bi++) {
+        const b = activeBalls[bi];
+        if (b.trail.length > 1) {
+          g.globalAlpha = 0.28;
+          g.strokeStyle = b.col;
+          g.lineWidth = ballR * 1.1;
+          g.beginPath();
+          g.moveTo(b.trail[0].x, b.trail[0].y);
+          for (let i = 1; i < b.trail.length; i++) g.lineTo(b.trail[i].x, b.trail[i].y);
+          g.stroke();
+          g.globalAlpha = 1;
         }
-        g.globalAlpha = 1;
         g.fillStyle = b.col;
         g.beginPath(); g.arc(b.x, b.y, ballR, 0, Math.PI * 2); g.fill();
         g.fillStyle = 'rgba(255,255,255,0.75)';
-        g.beginPath(); g.arc(b.x - 2, b.y - 2, 2, 0, Math.PI * 2); g.fill();
+        g.fillRect(b.x - 3, b.y - 3, 2.5, 2.5);
       }
 
       // Particles & floating score labels

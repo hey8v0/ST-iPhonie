@@ -13,11 +13,11 @@
 .mc-canvas{display:block;width:100%;height:100%;image-rendering:pixelated;image-rendering:crisp-edges;touch-action:none}
 .mc-hud{position:absolute;inset:8px 10px auto;display:flex;align-items:center;justify-content:space-between;gap:8px;pointer-events:none;font:700 11px/1.2 ui-monospace,"Cascadia Mono",Consolas,monospace;color:#f7f4ff;text-shadow:0 1px 0 #090714,0 0 6px rgba(0,0,0,.65)}
 .mc-hud-left,.mc-hud-right{display:flex;align-items:center;gap:6px}
-.mc-pill{display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border-radius:6px;background:rgba(12,10,28,.66);border:1px solid rgba(255,255,255,.16);backdrop-filter:blur(4px)}
+.mc-pill{display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border-radius:6px;background:rgba(12,10,28,.82);border:1px solid rgba(255,255,255,.16)}
 .mc-hearts{letter-spacing:1px;color:#ff6b81}
 .mc-fruits{letter-spacing:1px;color:#ffd43b}
-.mc-land-exit{display:none;pointer-events:auto;border:1px solid rgba(255,255,255,.28);background:rgba(14,12,30,.78);color:#fff;font:600 12px/1 inherit;padding:6px 10px;border-radius:999px;cursor:pointer;min-height:32px}
-.mc-land-restart{display:none;pointer-events:auto;border:1px solid rgba(255,255,255,.24);background:rgba(14,12,30,.72);color:#ffe082;font:600 12px/1 inherit;padding:6px 10px;border-radius:999px;cursor:pointer;min-height:32px}
+.mc-land-exit{display:none;pointer-events:auto;border:1px solid rgba(255,255,255,.28);background:rgba(14,12,30,.88);color:#fff;font:600 12px/1 inherit;padding:6px 10px;border-radius:999px;cursor:pointer;min-height:32px}
+.mc-land-restart{display:none;pointer-events:auto;border:1px solid rgba(255,255,255,.24);background:rgba(14,12,30,.84);color:#ffe082;font:600 12px/1 inherit;padding:6px 10px;border-radius:999px;cursor:pointer;min-height:32px}
 
 /* Fullscreen handheld rotated landscape mode inside the phone iframe */
 .mc-stage.mc-landscape{position:fixed;z-index:80;left:50%;top:50%;width:100vh;height:100vw;width:100dvh;height:100dvw;max-width:none;aspect-ratio:auto;border-radius:0;border:0;transform:translate(-50%,-50%) rotate(90deg);background:#090714;box-shadow:none}
@@ -27,9 +27,9 @@
 .mc-stage.mc-landscape .mc-canvas{object-fit:contain;background:#090714}
 .mc-stage.mc-landscape .mc-hud{inset:10px 16px auto;font-size:12px}
 .mc-stage.mc-landscape .mc-land-exit,.mc-stage.mc-landscape .mc-land-restart{display:inline-flex;align-items:center;gap:4px}
-.mc-land-hint{display:none;position:absolute;left:50%;bottom:10px;transform:translateX(-50%);padding:4px 10px;border-radius:999px;background:rgba(10,8,24,.62);color:rgba(255,255,255,.86);font:600 11px/1.2 inherit;pointer-events:none}
+.mc-land-hint{display:none;position:absolute;left:50%;bottom:10px;transform:translateX(-50%);padding:4px 10px;border-radius:999px;background:rgba(10,8,24,.72);color:rgba(255,255,255,.86);font:600 11px/1.2 inherit;pointer-events:none}
 .mc-stage.mc-landscape .mc-land-hint{display:block}
-.mc-overlay{position:absolute;inset:0;z-index:4;display:flex;align-items:center;justify-content:center;padding:12px;background:rgba(9,7,20,.68);backdrop-filter:blur(3px)}
+.mc-overlay{position:absolute;inset:0;z-index:4;display:flex;align-items:center;justify-content:center;padding:12px;background:rgba(9,7,20,.76)}
 .mc-overlay[hidden]{display:none}
 .mc-card{width:min(280px,92%);padding:12px 14px;border-radius:14px;background:rgba(19,16,38,.94);border:1.5px solid rgba(116,192,252,.42);box-shadow:0 12px 28px rgba(0,0,0,.45);text-align:center;color:#f8f9fa;display:flex;flex-direction:column;align-items:center;gap:6px}
 .mc-card strong{font-size:16px;line-height:1.25;letter-spacing:.03em;color:#fff}

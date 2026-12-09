@@ -9,7 +9,13 @@ import {theaterMarkup} from './generator-render.js';
 import {saveFile} from '../download.js';
 import {OPENING_LENGTHS, PERSONA_LENGTHS, THEATER_LENGTHS} from '../core/generator.js';
 
-const TABS = [['opening', '开场白'], ['persona', '人设'], ['direction', '走向'], ['theater', '小剧场']];
+const TABS = [
+  ['opening', '开场白', 'file'],
+  ['persona', '人设', 'person'],
+  ['direction', '走向', 'compass'],
+  ['theater', '小剧场', 'book'],
+];
+const ROUTE_TAGS = ['A', 'B', 'C', 'D', 'E', 'F'];
 const HELP = '生成器写和正在玩的这张卡有关的东西：用小手机的文字模型和世界书，提示词在「预设 → 系统提示词」的「生成器」里能改。\n开场白：随机或指定情境，可以写好几版左右比较，「改一改」照你的一句话修改。写入聊天时，聊天里只有开场白就加成它的新一版（左右滑能换回原来的），已经聊过会先问你再加到最后；不会改角色卡。\n人设：写一份你在这个故事里的人设，能直接存成酒馆人设。\n走向：按最近的剧情想几个接下来可以怎么走，选一个，下一次正文就朝那里写（只这一次）。\n小剧场：一小段番外。剧本用角色的声音念出来（旁白跟着「整篇朗读」），或者做成一张卡片；自定义可以按完整指令写纯文字、Markdown 或 HTML。常用指令可以存模板。篇幅可不限定或自填目标字数，实际单次输出仍受模型与接口上限影响；写过的都留着。';
 const day = at => { const d = new Date(at); return `${d.getMonth() + 1}月${d.getDate()}日`; };
 
@@ -57,59 +63,112 @@ export function generatorApp(ctx) {
   function openingPage() {
     const c = card(), text = o.versions[o.at] || '', can = !!c.name && !c.group;
     const where = c.name ? `<p class="gen-for">写给「${esc(c.name)}」的第一条消息</p>` : `<p class="gen-for none">${c.group ? '群聊没有单独的角色卡：打开一张角色卡再写' : '先在酒馆里打开一张角色卡'}</p>`;
-    return where + segs('o-mode', [['random', '随机'], ['brief', '指定情境']], o.mode, '开场方式')
-      + (o.mode === 'brief' ? field('情境', textArea('o-brief', o.brief, 'rows="3" placeholder="例如：雨后的阁楼，桌上多出一封信……"')) : '')
-      + field('出场人物（选填）', input('o-focus', o.focus, 'text', 'placeholder="例如：三人同行，或由旁白开场"'))
-      + `<div class="field"><span>篇幅</span>${lengthFields('o', OPENING_LENGTHS, o)}</div>`
-      + `<div class="actions">${go('o-generate', o.versions.length ? '再写一版' : '生成开场白', 'opening')}</div>`
-      + (!o.versions.length ? '' : `<section class="gen-result">
+    return `<div class="gen-surface gen-surface-opening">
+        <div class="gen-platen" aria-hidden="true">
+          <span class="gen-roller"></span>
+          <span class="gen-ruler"><span>10</span><span>20</span><span>30</span><span>40</span><span>50</span></span>
+          <span class="gen-roller"></span>
+        </div>
+        <div class="gen-paper-pad">
+          <div class="gen-brief-head"><span class="gen-kicker">TYPEWRITER · 开场稿纸</span>${c.name ? `<span class="gen-pill">${c.messages ? `${c.messages} 条消息` : '全新对话'}</span>` : ''}</div>
+          ${where}
+          ${segs('o-mode', [['random', '随机'], ['brief', '指定情境']], o.mode, '开场方式')}
+          ${o.mode === 'brief' ? field('情境', textArea('o-brief', o.brief, 'rows="3" placeholder="例如：雨后的阁楼，桌上多出一封信……"')) : ''}
+          ${field('出场人物（选填）', input('o-focus', o.focus, 'text', 'placeholder="例如：三人同行，或由旁白开场"'))}
+          <div class="field"><span>篇幅</span>${lengthFields('o', OPENING_LENGTHS, o)}</div>
+          <div class="actions">${go('o-generate', o.versions.length ? '再写一版' : '生成开场白', 'opening')}</div>
+        </div>
+      </div>`
+      + (!o.versions.length ? '' : `<section class="gen-result gen-manuscript">
         <div class="gen-versions"><button type="button" class="round-button" data-action="o-prev" aria-label="上一版"${o.at ? '' : ' disabled'}>${icon('back')}</button><span>第 ${o.at + 1}/${o.versions.length} 版</span><button type="button" class="round-button" data-action="o-next" aria-label="下一版"${o.at < o.versions.length - 1 ? '' : ' disabled'}>${icon('next')}</button>${btn('o-copy', icon('copy') + '复制', 'text-button')}</div>
         ${textArea('o-text', text, 'rows="10" aria-label="开场白"')}
-        <div class="gen-revise">${input('o-wish', o.wish, 'text', 'placeholder="照这句改一改：比如 少一点旁白"')}${btn('o-revise', busy === 'opening' ? '在改…' : '改一改', 'secondary', busy ? 'disabled' : '')}</div>
+        <div class="gen-revise-box">
+          <span class="gen-kicker gen-kicker-red">RED PEN · 红笔批注修改</span>
+          <div class="gen-revise">${input('o-wish', o.wish, 'text', 'placeholder="照这句改一改：比如 少一点旁白"')}${btn('o-revise', busy === 'opening' ? '在改…' : '改一改', 'secondary', busy ? 'disabled' : '')}</div>
+        </div>
         <div class="actions">${btn('o-write', '写入聊天', 'primary', can ? '' : 'disabled')}</div>
         ${can ? `<p class="hint">${c.greetingOnly ? '会加成开场白的新一版，左右滑能换回原来的' : c.messages ? `聊天里已经有 ${c.messages} 条消息，写入前会先问你` : '会成为这段聊天的第一条消息'}</p>` : ''}</section>`);
   }
   function personaPage() {
-    return field('想要什么样的（选填）', textArea('p-wish', p.wish, 'rows="3" placeholder="例如：和 TA 青梅竹马的大学生，嘴硬心软"'))
-      + `<div class="field"><span>篇幅</span>${lengthFields('p', PERSONA_LENGTHS, p)}</div>`
-      + `<div class="actions">${go('p-generate', p.description ? '再写一版' : '生成人设', 'persona')}</div>`
-      + (!p.description ? '' : `<section class="gen-result">${field('名字', input('p-name', p.name, 'text', 'maxlength="40"'))}${field('人设', textArea('p-text', p.description, 'rows="10"'))}
+    const c = card();
+    return `<div class="gen-surface gen-surface-persona">
+        <div class="gen-folder-tab"><span>FILE · USER PERSONA</span><span class="gen-folder-no">${p.saved ? 'ARCHIVED' : 'NEW FILE'}</span></div>
+        <div class="gen-folder-body">
+          <div class="gen-dossier-banner">
+            <div class="gen-id-photo" aria-hidden="true">${icon('person')}</div>
+            <div class="gen-dossier-meta">
+              <span class="gen-kicker">CASTING DOSSIER</span>
+              <strong>${esc(p.name || '待建档主角')}</strong>
+              <small>${c.name ? `出演剧目：${esc(c.name)}` : '设定你在故事里的身份与性格'}</small>
+            </div>
+            <span class="gen-stamp${p.saved ? ' gen-stamp-on' : ''}">${p.saved ? '已入档' : '建档中'}</span>
+          </div>
+          ${field('想要什么样的（选填）', textArea('p-wish', p.wish, 'rows="3" placeholder="例如：和 TA 青梅竹马的大学生，嘴硬心软"'))}
+          <div class="field"><span>篇幅</span>${lengthFields('p', PERSONA_LENGTHS, p)}</div>
+          <div class="actions">${go('p-generate', p.description ? '再写一版' : '生成人设', 'persona')}</div>
+        </div>
+      </div>`
+      + (!p.description ? '' : `<section class="gen-result gen-dossier">
+        <div class="gen-dossier-head"><span class="gen-punch" aria-hidden="true"></span><span class="gen-kicker">ACTOR PROFILE · 人物履历</span><span class="gen-stamp${p.saved ? ' gen-stamp-on' : ''}">${p.saved ? '已入档' : '试稿'}</span></div>
+        ${field('名字', input('p-name', p.name, 'text', 'maxlength="40"'))}
+        ${field('人设', textArea('p-text', p.description, 'rows="10"'))}
         <div class="actions">${p.saved ? btn('p-use', '换上这个人设', 'primary') : btn('p-save', '存成酒馆人设', 'primary')}</div>
         ${p.saved ? `<p class="hint">已存成酒馆人设「${esc(p.saved.name)}」，酒馆的人设管理里也能选</p>` : ''}</section>`);
   }
   function directionPage() {
     const picked = x => !!steering && steering.text === x.text;
-    return (steering ? `<div class="gen-steer"><div><small>下一次正文会朝这里走</small><p>${esc(steering.title ? `${steering.title}——${steering.text}` : steering.text)}</p></div>${btn('d-cancel', '取消', 'text-button')}</div>` : '')
-      + field('想要（选填）', input('d-wish', d.wish, 'text', 'placeholder="例如：多一点日常，或者来点意外"'))
-      + `<div class="actions">${go('d-generate', d.list.length ? '换一批' : '想想接下来', 'direction')}</div>`
-      + (d.list.length ? `<div class="gen-directions">${d.list.map((x, i) => `<button type="button" class="gen-direction" data-action="d-pick" data-index="${i}" aria-pressed="${picked(x)}"><strong>${esc(x.title || `走向 ${i + 1}`)}</strong><span>${esc(x.text)}</span></button>`).join('')}</div>` : '')
-      + groupTitle('自己写一个') + `<div class="gen-revise">${input('d-own', d.own, 'text', 'maxlength="300" placeholder="比如：两个人在雨里吵了一架"')}${btn('d-use', '用这个', 'secondary')}</div>`;
+    return `<div class="gen-surface gen-surface-direction">
+        <div class="gen-slate-top">
+          <span class="gen-slate-stripes" aria-hidden="true"></span>
+          <div class="gen-slate-bar">
+            <span class="gen-kicker">DIRECTOR SLATE · 下一幕走向</span>
+            <span class="gen-slate-status${steering ? ' gen-slate-on' : ''}">${steering ? '● 已锁定走向' : '○ 待选定'}</span>
+          </div>
+        </div>
+        <div class="gen-slate-body">
+          ${steering ? `<div class="gen-steer"><span class="gen-cue-dot" aria-hidden="true"></span><div><small>下一次正文会朝这里走</small><p>${esc(steering.title ? `${steering.title}——${steering.text}` : steering.text)}</p></div>${btn('d-cancel', '取消', 'text-button')}</div>` : ''}
+          ${field('想要（选填）', input('d-wish', d.wish, 'text', 'placeholder="例如：多一点日常，或者来点意外"'))}
+          <div class="actions">${go('d-generate', d.list.length ? '换一批' : '想想接下来', 'direction')}</div>
+        </div>
+      </div>`
+      + (d.list.length ? `<div class="gen-directions">${d.list.map((x, i) => `<button type="button" class="gen-direction" data-action="d-pick" data-index="${i}" aria-pressed="${picked(x)}"><span class="gen-route-bar"><i class="gen-route-tag">ROUTE ${ROUTE_TAGS[i] || (i + 1)}</i>${picked(x) ? '<i class="gen-route-picked">已选定</i>' : ''}</span><strong>${esc(x.title || `走向 ${i + 1}`)}</strong><span>${esc(x.text)}</span></button>`).join('')}</div>` : '')
+      + `<div class="gen-own-note"><span class="gen-tape" aria-hidden="true"></span>${groupTitle('自己写一个')}<div class="gen-revise">${input('d-own', d.own, 'text', 'maxlength="300" placeholder="比如：两个人在雨里吵了一架"')}${btn('d-use', '用这个', 'secondary')}</div></div>`;
   }
   const lengthFields = (prefix, choices, value) => segs(prefix + '-length', choices, value.length, '篇幅') + (value.length === 'custom' ? field('目标字数', input(prefix + '-words', value.words || '', 'number', 'min="1" step="1" placeholder="例如：20000"')) : '');
   const lengthValue = value => { if(value.length !== 'custom') return value.length; const n=String(value.words || '').trim(); if(!/^[1-9]\d*$/.test(n)) throw Error('请填写目标字数'); return n; };
   const templates = generatorTemplates(ctx, () => ({...t}), form => {Object.assign(t,form);render();});
   function pieceView(x) {
-    if (x.form === 'card' || x.form === 'custom') return `<section class="gen-piece"><h3>${esc(x.title)}</h3><div class="gen-card-slot" data-card="${esc(x.id)}"></div></section>`;
-    return `<section class="gen-piece"><div class="gen-piece-head"><h3>${esc(x.title)}</h3>${btn('t-play', icon('play') + '念出来', 'secondary')}</div>
+    if (x.form === 'card' || x.form === 'custom') return `<section class="gen-piece gen-piece-frame"><div class="gen-piece-kicker">${x.form === 'custom' ? 'CUSTOM PLAYBILL · 自定义作品' : 'THEATER CARD · 剧场卡片'}</div><h3>${esc(x.title)}</h3><div class="gen-card-slot" data-card="${esc(x.id)}"></div></section>`;
+    return `<section class="gen-piece gen-piece-script"><div class="gen-piece-kicker">PLAYBILL · 番外台本</div><div class="gen-piece-head"><h3>${esc(x.title)}</h3>${btn('t-play', icon('play') + '念出来', 'secondary')}</div>
       <div class="gen-script">${x.lines.map(l => l.narration ? `<p class="gen-narration">${esc(l.translation || l.text)}</p>` : `<p class="gen-line"><b>${esc(l.role)}</b><span>${esc(l.translation || l.text)}</span></p>`).join('')}</div></section>`;
   }
   function theaterPage() {
     const piece = theaters.find(x => x.id === open);
-    return segs('t-kind', [['script', '念出来的剧本'], ['card', '做成卡片'], ['custom', '自定义']], t.kind, '形式')
-      + segs('t-source', [['story', '接着剧情'], ['card', '只用设定']], t.source, '从哪来')
-      + `<div class="gen-template-tools">${btn('t-templates', icon('layers') + '指令模板', 'chip-button')}</div>`
-      + field(t.kind === 'custom' ? '完整指令' : '想看什么（选填）', textArea('t-wish', t.wish, 'rows="6" placeholder="写下情境、格式、字数与其他要求；可直接粘贴完整指令"'))
-      + field('出场人物（选填）', input('t-focus', t.focus, 'text'))
-      + `<div class="field"><span>篇幅</span>${lengthFields('t', THEATER_LENGTHS, t)}</div>`
-      + `<div class="actions">${go('t-generate', '写一段', 'theater')}</div>`
+    return `<div class="gen-surface gen-surface-theater">
+        <div class="gen-marquee">
+          <div class="gen-bulbs" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <div class="gen-marquee-bar">
+            <span class="gen-marquee-title">MINI THEATER · 番外戏台</span>
+            <div class="gen-template-tools">${btn('t-templates', icon('layers') + '指令模板', 'chip-button')}</div>
+          </div>
+        </div>
+        <div class="gen-theater-box">
+          ${segs('t-kind', [['script', '念出来的剧本'], ['card', '做成卡片'], ['custom', '自定义']], t.kind, '形式')}
+          ${segs('t-source', [['story', '接着剧情'], ['card', '只用设定']], t.source, '从哪来')}
+          ${field(t.kind === 'custom' ? '完整指令' : '想看什么（选填）', textArea('t-wish', t.wish, 'rows="6" placeholder="写下情境、格式、字数与其他要求；可直接粘贴完整指令"'))}
+          ${field('出场人物（选填）', input('t-focus', t.focus, 'text'))}
+          <div class="field"><span>篇幅</span>${lengthFields('t', THEATER_LENGTHS, t)}</div>
+          <div class="actions">${go('t-generate', '写一段', 'theater')}</div>
+        </div>
+      </div>`
       + (piece ? pieceView(piece) : '')
-      + (theaters.length ? groupTitle('写过的小剧场') + `<div class="group gen-theaters">${theaters.map(x => `<div class="list-row gen-theater" data-id="${esc(x.id)}"><button type="button" class="gen-theater-main" data-action="t-open" data-id="${esc(x.id)}" aria-pressed="${x.id === open}"><strong>${esc(x.title)}</strong><small>${x.form === 'custom' ? '自定义' : x.form === 'card' ? '卡片' : '剧本'} · ${esc(day(x.at))}</small></button><button type="button" class="round-button" data-action="t-more" data-id="${esc(x.id)}" aria-label="${esc(x.title)} 的更多操作">${icon('more')}</button></div>`).join('')}</div>` : '');
+      + (theaters.length ? groupTitle('写过的小剧场', `<small>${theaters.length}</small>`) + `<div class="group gen-theaters">${theaters.map(x => `<div class="list-row gen-theater" data-id="${esc(x.id)}" data-form="${esc(x.form || 'script')}"><button type="button" class="gen-theater-main" data-action="t-open" data-id="${esc(x.id)}" aria-pressed="${x.id === open}"><strong>${esc(x.title)}</strong><small><i class="gen-form-tag">${x.form === 'custom' ? '自定义' : x.form === 'card' ? '卡片' : '剧本'}</i><span>${esc(day(x.at))}</span></small></button><button type="button" class="round-button" data-action="t-more" data-id="${esc(x.id)}" aria-label="${esc(x.title)} 的更多操作">${icon('more')}</button></div>`).join('')}</div>` : '');
   }
   function render() {
     if (v.disposed) return;
-    const name = card().name;
+    const c = card(), name = c.name;
     v.draw(heading('生成器', help(HELP) + btn('gen-settings', icon('sliders'), 'round-button', 'aria-label="生成器设置"'), name ? `Generator · ${name}` : 'Generator')
-      + `<div class="segmented gen-tabs" role="group" aria-label="写什么">${TABS.map(([key, label]) => seg('tab', key, label, tab)).join('')}</div>`
+      + `<div class="gen-tabs" role="group" aria-label="写什么">${TABS.map(([key, label, ic]) => `<button type="button" data-action="tab" data-value="${key}" aria-pressed="${key === tab}">${icon(ic)}<span>${esc(label)}</span></button>`).join('')}</div>`
       + ({opening: openingPage, persona: personaPage, direction: directionPage, theater: theaterPage})[tab]());
     mountCard();
   }

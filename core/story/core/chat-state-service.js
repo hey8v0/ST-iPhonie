@@ -3,7 +3,7 @@ import { computeChatAnchor, detachedChatState, resolveChatId, resolveChatScope }
 import { getHash } from '../shared/text.js';
 import { removeRpVectorCache } from '../vector/source-policy.js';
 import { migrateLegacyRuleDefaults } from '../config/legacy-rule-defaults.js';
-import { normalizeFacts } from '../facts/model.js';
+import { cardCausalFloors, cardMentions, normalizeFacts, undoFactsUpdate } from '../facts/model.js';
 
 export function ensureCurrentChatStateSlot({
     getChatMetadata,
@@ -95,28 +95,160 @@ export function createChatStateService({
         return structuredClone(defaultState);
     }
     
+    const messageAnchorOf = message => message && typeof message === 'object'
+        ? getHash(JSON.stringify([message.send_date || '', message.name || '', !!message.is_user]))
+        : '';
+
+    function collectSummaryFloors(item, state) {
+        if (!item) return [];
+        const out = [...getFiniteMessageIds(item.sourceMessageIds || [])];
+        if (item.messageId !== undefined && item.messageId !== null) {
+            const n = Number(item.messageId);
+            if (Number.isInteger(n)) out.push(n);
+        }
+        if (Array.isArray(item.provenance?.inputs)) {
+            for (const input of item.provenance.inputs) {
+                if (!input) continue;
+                const f = input.kind === 'legacy' ? input.ref?.floor : input.floor;
+                if (Number.isInteger(f)) out.push(f);
+            }
+        }
+        const linkRefs = item.hash ? state?.chronicle?.links?.[item.hash]?.refs : null;
+        if (Array.isArray(linkRefs)) {
+            for (const ref of linkRefs) {
+                if (Number.isInteger(ref?.floor)) out.push(ref.floor);
+            }
+        }
+        return out;
+    }
+
     function hasOutOfRangeData(state, maxId) {
         if (!Number.isInteger(maxId) || maxId < 0) return false;
         const beyond = id => Number.isInteger(Number(id)) && Number(id) < Number.MAX_SAFE_INTEGER && Number(id) > maxId;
         const listHasBeyond = list => Array.isArray(list) && list.some(item => {
             if (!item || item.carriedOver || item.metadata?.carriedOver) return false;
-            const ids = getFiniteMessageIds(item.sourceMessageIds || []);
-            if (ids.length) return ids.some(beyond);
-            return item.messageId !== undefined && item.messageId !== null && beyond(item.messageId);
+            return collectSummaryFloors(item, state).some(beyond);
         });
         if (listHasBeyond(state.blocks) || listHasBeyond(state.storySummaries) || listHasBeyond(state.stageSummaries) || listHasBeyond(state.epicSummaries)) return true;
         if ((state.hiddenMessageIds || []).some(beyond) || (state.customHiddenMessageIds || []).some(beyond)) return true;
         if ((state.vectorMemory?.records || []).some(r => beyond(r?.messageId))) return true;
+        if (beyond(state.turnSummary?.lastProcessedMessageId) || beyond(state.inlineGeneration?.lastProcessedMessageId)) return true;
         if (state.facts && typeof state.facts === 'object') {
             if (Number.isInteger(state.facts.lastIntegratedFloor) && state.facts.lastIntegratedFloor > maxId) return true;
+            for (const entry of state.facts.history || []) {
+                if (!entry || entry.undone || entry.trigger === 'user') continue;
+                if (beyond(entry.floorTo) || beyond(entry.floorFrom)) return true;
+                if ((entry.sources || []).some(s => beyond(s?.floorEnd))) return true;
+            }
             for (const card of state.facts.cards || []) {
                 if ((card.floors || []).some(beyond)) return true;
                 if (Object.values(card.asOf || {}).some(beyond)) return true;
                 if ((card.timeline || []).some(t => beyond(t?.floor))) return true;
+                if (cardCausalFloors(card).some(beyond)) return true;
             }
         }
         return false;
     }
+
+    /**
+     * Detects when a branched chat has diverged from its parent chat at some floor `<= maxId`
+     * (including branches that have already grown longer than the parent chat or were opened on an older plugin version).
+     */
+    function detectBranchDivergence(state, sourceChat, { isBranch = false } = {}) {
+        const divergedSummaryHashes = new Set();
+        if (!Array.isArray(sourceChat) || !sourceChat.length) {
+            return { diverged: false, cutoffFloor: -1, divergedSummaryHashes };
+        }
+        const maxId = sourceChat.length - 1;
+        let cutoffFloor = maxId;
+        let diverged = false;
+
+        // 1. Compare recorded chronicle.sources floor-by-floor against current messages (anchor = [send_date, name, is_user]).
+        // Editing message text in place preserves `anchor`; a different `anchor` with a timestamp proves a branch/replacement even without `main_chat`.
+        const prevSources = Array.isArray(state.chronicle?.sources) ? state.chronicle.sources : [];
+        if (prevSources.length > 1) {
+            const limit = Math.min(prevSources.length, sourceChat.length);
+            for (let i = 1; i < limit; i++) {
+                const prev = prevSources[i];
+                const msg = sourceChat[i];
+                if (!prev || !msg) continue;
+                const hasDate = Boolean(String(msg.send_date || '').trim());
+                const curAnchor = messageAnchorOf(msg);
+                const anchorDiff = !!(prev.anchor && curAnchor && prev.anchor !== curAnchor && (isBranch || hasDate));
+                const noDateRevDiff = isBranch && !hasDate && !!(prev.revision && prev.revision !== messageRevision(msg));
+                if (anchorDiff || noDateRevDiff) {
+                    diverged = true;
+                    cutoffFloor = Math.min(cutoffFloor, i - 1);
+                    break;
+                }
+            }
+        }
+
+        // 2. Check summary provenance & chronicle.links refs (works even after chronicle.sources was refreshed on an older version, or when Luker omits main_chat).
+        const sourceById = new Map(prevSources.filter(s => s?.id).map(s => [s.id, s]));
+        const markDiverged = (hash, floor) => {
+            diverged = true;
+            if (hash) divergedSummaryHashes.add(hash);
+            if (Number.isInteger(floor) && floor >= 0 && floor <= maxId) {
+                cutoffFloor = Math.min(cutoffFloor, floor - 1);
+            }
+        };
+        for (const list of [state.storySummaries, state.stageSummaries, state.epicSummaries]) {
+            for (const item of Array.isArray(list) ? list : []) {
+                if (!item || item.carriedOver || item.metadata?.carriedOver) continue;
+                for (const input of item.provenance?.inputs || []) {
+                    if (!input) continue;
+                    if (input.kind === 'legacy' && input.ref) {
+                        const f = input.ref.floor;
+                        if (Number.isInteger(f) && f > maxId && isBranch) markDiverged(item.hash, null);
+                        else if (Number.isInteger(f) && sourceChat[f] && input.ref.anchor && messageAnchorOf(sourceChat[f]) !== refAnchorOf(input.ref, sourceChat[f], isBranch)) {
+                            markDiverged(item.hash, f);
+                        }
+                    } else if (isBranch && (input.kind === 'body' || input.kind === 'tag')) {
+                        const f = input.floor;
+                        if (Number.isInteger(f) && f > maxId) {
+                            markDiverged(item.hash, null);
+                        } else if (Number.isInteger(f) && sourceChat[f] && sourceById.size > 0 && input.sourceId && !sourceById.has(input.sourceId)) {
+                            const curText = String(sourceChat[f].mes || '').trim();
+                            if (!input.revision || getHash(curText) !== input.revision) {
+                                markDiverged(item.hash, f);
+                            }
+                        }
+                    }
+                }
+                const linkRefs = item.hash ? state.chronicle?.links?.[item.hash]?.refs : null;
+                for (const ref of Array.isArray(linkRefs) ? linkRefs : []) {
+                    if (!ref || !Number.isInteger(ref.floor)) continue;
+                    if (ref.floor > maxId && isBranch) {
+                        markDiverged(item.hash, null);
+                    } else if (sourceChat[ref.floor]) {
+                        const hasDate = Boolean(String(sourceChat[ref.floor].send_date || '').trim());
+                        if (ref.anchor && (isBranch || hasDate) && messageAnchorOf(sourceChat[ref.floor]) !== ref.anchor) {
+                            markDiverged(item.hash, ref.floor);
+                        } else if (isBranch && sourceById.size > 0 && ref.id && !String(ref.id).startsWith('missing:') && !sourceById.has(ref.id)
+                            && ref.revision && messageRevision(sourceChat[ref.floor]) !== ref.revision) {
+                            markDiverged(item.hash, ref.floor);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Check scanned inline blocks whose text no longer exists in the branch floor at that index.
+        if (isBranch) {
+            for (const block of Array.isArray(state.blocks) ? state.blocks : []) {
+                if (!block || !Number.isInteger(block.messageId) || block.messageId > maxId || !sourceChat[block.messageId]) continue;
+                const snippet = String(block.content || '').trim().slice(0, 40);
+                if (snippet.length >= 12 && !String(sourceChat[block.messageId].mes || '').includes(snippet)) {
+                    markDiverged(block.hash, block.messageId);
+                }
+            }
+        }
+
+        cutoffFloor = Math.max(-1, Math.min(maxId, cutoffFloor));
+        return { diverged, cutoffFloor, divergedSummaryHashes };
+    }
+    const refAnchorOf = (ref, msg, isBranch) => (isBranch || Boolean(String(msg?.send_date || '').trim())) ? ref.anchor : messageAnchorOf(msg);
 
     function hasLegacyChronicleMismatch(state, sourceChat) {
         if (state?.carriedOver || !Array.isArray(sourceChat) || sourceChat.length < 2) return false;
@@ -201,19 +333,23 @@ export function createChatStateService({
         const chatLength = Array.isArray(sourceChat) ? sourceChat.length : 0;
         const previousLength = sanitizedChatLengths.get(state);
         const maxId = chatLength - 1;
-        const currentIntegrity = String(getChatMetadata?.()?.integrity || '').trim();
+        const rawMeta = getChatMetadata?.() || chatMetadata || null;
+        const currentIntegrity = String(rawMeta?.integrity || '').trim();
         const currentChatId = resolveChatId(context);
         const currentScope = resolveChatScope(context);
         const currentAnchor = computeChatAnchor(sourceChat);
+        const mainChat = String(rawMeta?.main_chat || '').trim();
+        const isMetadataBranch = !!(mainChat && (!currentChatId || mainChat !== currentChatId));
         const guard = state.chatGuard && typeof state.chatGuard === 'object' ? state.chatGuard : (state.chatGuard = {});
         const scopeMismatch = !!(currentScope && guard.ownerScope && guard.ownerScope !== currentScope);
         const anchorMismatch = !!(currentAnchor && guard.ownerAnchor && guard.ownerAnchor !== currentAnchor);
         const legacyMismatch = previousLength === undefined && !guard.ownerAnchor && hasLegacyChronicleMismatch(state, sourceChat);
         const foreignSave = scopeMismatch || anchorMismatch || legacyMismatch;
-        const branchedCopy = !foreignSave && (
+        const guardBranch = !foreignSave && (
             !!(currentIntegrity && guard.ownerIntegrity && guard.ownerIntegrity !== currentIntegrity)
             || !!(currentChatId && guard.ownerChatId && guard.ownerChatId !== currentChatId)
         );
+        const branchedCopy = !foreignSave && (guardBranch || isMetadataBranch);
         if (foreignSave) {
             const prunedCount = purgeForeignSaveData(state);
             state.chatGuard = {
@@ -230,7 +366,7 @@ export function createChatStateService({
             sanitizedChatLengths.set(state, chatLength);
             return;
         }
-        if (previousLength === chatLength && !branchedCopy) {
+        if (previousLength === chatLength && !guardBranch) {
             if (isChatReady?.() !== false) {
                 if (currentIntegrity && !guard.ownerIntegrity) guard.ownerIntegrity = currentIntegrity;
                 if (currentChatId && !guard.ownerChatId) guard.ownerChatId = currentChatId;
@@ -239,9 +375,15 @@ export function createChatStateService({
             }
             return;
         }
-        // Sanitize whenever the chat shrunk OR on first load of a branch/checkpoint copy whose stored floors exceed chatLength.
-        if (shouldSanitizeChatState(previousLength, chatLength) || (chatLength > 0 && hasOutOfRangeData(state, maxId))) {
-            sanitizeCurrentChatState(state, { branchedCopy });
+        const branchCheck = detectBranchDivergence(state, sourceChat, { isBranch: branchedCopy });
+        const effectiveMaxId = branchCheck.diverged ? branchCheck.cutoffFloor : maxId;
+        // Sanitize whenever the chat shrunk, on branch/checkpoint divergence, or when stored floors exceed effectiveMaxId.
+        if (shouldSanitizeChatState(previousLength, chatLength) || branchCheck.diverged || (chatLength > 0 && hasOutOfRangeData(state, effectiveMaxId))) {
+            sanitizeCurrentChatState(state, {
+                branchedCopy: branchedCopy || branchCheck.diverged,
+                cutoffFloor: effectiveMaxId,
+                divergedSummaryHashes: branchCheck.divergedSummaryHashes,
+            });
         }
         if (isChatReady?.() !== false) {
             if (currentIntegrity) guard.ownerIntegrity = currentIntegrity;
@@ -423,12 +565,37 @@ export function createChatStateService({
         return unique((Array.isArray(values) ? values : []).filter(hash => validHashes.has(hash)));
     }
     
-    function sanitizeCurrentChatState(state, { branchedCopy = false } = {}) {
+    function sanitizeCurrentChatState(state, { branchedCopy = false, cutoffFloor = null, divergedSummaryHashes = null } = {}) {
         const messageMap = getCurrentChatMessageMap();
         if (!messageMap) {
             return false;
         }
-        const maxId = messageMap.maxId;
+        const maxId = Number.isInteger(cutoffFloor) ? Math.min(messageMap.maxId, cutoffFloor) : messageMap.maxId;
+        const divergedSet = divergedSummaryHashes instanceof Set ? divergedSummaryHashes : new Set(divergedSummaryHashes || []);
+        const isWithinCutoff = messageId => {
+            const id = Number(messageId);
+            if (!Number.isFinite(id) || id >= Number.MAX_SAFE_INTEGER) return true;
+            return id <= maxId && messageMap.ids.has(id);
+        };
+        const isCurrentItem = item => {
+            if (!item) return false;
+            if (item.hash && divergedSet.has(item.hash)) return false;
+            const ids = getFiniteMessageIds(item.sourceMessageIds || []);
+            if (ids.length && !ids.every(isWithinCutoff)) return false;
+            if (item.messageId !== undefined && item.messageId !== null && !isWithinCutoff(item.messageId)) return false;
+            if (branchedCopy) {
+                const provFloors = collectSummaryFloors(item, state);
+                if (provFloors.length && !provFloors.every(isWithinCutoff)) return false;
+            }
+            return true;
+        };
+        const hasExplicitWithinCutoff = item => {
+            const ids = getFiniteMessageIds(item?.sourceMessageIds || []);
+            return ids.length > 0 && ids.every(isWithinCutoff);
+        };
+        const provenanceChildIdsOf = item => (Array.isArray(item?.provenance?.inputs) ? item.provenance.inputs : [])
+            .filter(input => input?.kind === 'summary' && input.id)
+            .map(input => input.id);
     
         let prunedCount = 0;
         const countPruned = (before, after) => {
@@ -442,35 +609,60 @@ export function createChatStateService({
         };
         const isCarried = item => !!(item?.carriedOver || item?.metadata?.carriedOver);
     
-        state.blocks = filterArray(state.blocks, block => hasCurrentSourceMessages(block, messageMap));
-        state.scanPreview = filterArray(state.scanPreview, item => hasCurrentSourceMessages(item, messageMap));
-        state.storySummaries = filterArray(state.storySummaries, summary => isCarried(summary) || ((!branchedCopy && (summary.provenance || state.chronicle?.links?.[summary.hash])) || hasCurrentSourceMessages(summary, messageMap)));
+        const isStrictlyFutureSummary = item => {
+            const floors = collectSummaryFloors(item, state);
+            return floors.length > 0 && floors.every(f => f > maxId);
+        };
+        const preserveProvenance = item => !branchedCopy && !isStrictlyFutureSummary(item) && (item.provenance || state.chronicle?.links?.[item.hash]);
+    
+        state.blocks = filterArray(state.blocks, block => isCurrentItem(block));
+        state.scanPreview = filterArray(state.scanPreview, item => isCurrentItem(item));
+        state.storySummaries = filterArray(state.storySummaries, summary =>
+            isCarried(summary) || preserveProvenance(summary) || isCurrentItem(summary)
+        );
         const validStoryHashes = new Set([
             ...state.blocks.map(block => block.hash).filter(Boolean),
             ...state.storySummaries.map(summary => summary.hash).filter(Boolean),
         ]);
+        const validStoryIds = new Set([
+            ...state.blocks.map(block => block.id).filter(Boolean),
+            ...state.storySummaries.map(summary => summary.id).filter(Boolean),
+        ]);
     
         state.stageSummaries = filterArray(state.stageSummaries, summary => {
             if (isCarried(summary)) return true;
-            if (!branchedCopy && (summary.provenance || state.chronicle?.links?.[summary.hash])) return true;
-            if (!hasCurrentSourceMessages(summary, messageMap)) {
+            if (preserveProvenance(summary)) return true;
+            if (!isCurrentItem(summary)) {
                 return false;
             }
-            if (hasExplicitCurrentSourceMessages(summary, messageMap)) {
+            if (branchedCopy) {
+                const childIds = provenanceChildIdsOf(summary);
+                if (childIds.length && !childIds.every(id => validStoryIds.has(id))) return false;
+            }
+            if (hasExplicitWithinCutoff(summary)) {
+                const sourceHashes = Array.isArray(summary.sourceHashes) ? summary.sourceHashes.filter(Boolean) : [];
+                if (branchedCopy && sourceHashes.length && sourceHashes.some(hash => divergedSet.has(hash))) return false;
                 return true;
             }
             const sourceHashes = Array.isArray(summary.sourceHashes) ? summary.sourceHashes.filter(Boolean) : [];
             return !sourceHashes.length || sourceHashes.every(hash => validStoryHashes.has(hash));
         });
         const validStageHashes = new Set(state.stageSummaries.map(summary => summary.hash).filter(Boolean));
+        const validStageIds = new Set(state.stageSummaries.map(summary => summary.id).filter(Boolean));
     
         state.epicSummaries = filterArray(state.epicSummaries, summary => {
             if (isCarried(summary)) return true;
-            if (!branchedCopy && (summary.provenance || state.chronicle?.links?.[summary.hash])) return true;
-            if (!hasCurrentSourceMessages(summary, messageMap)) {
+            if (preserveProvenance(summary)) return true;
+            if (!isCurrentItem(summary)) {
                 return false;
             }
-            if (hasExplicitCurrentSourceMessages(summary, messageMap)) {
+            if (branchedCopy) {
+                const childIds = provenanceChildIdsOf(summary);
+                if (childIds.length && !childIds.every(id => validStageIds.has(id) || validStoryIds.has(id))) return false;
+            }
+            if (hasExplicitWithinCutoff(summary)) {
+                const sourceStageHashes = Array.isArray(summary.sourceStageHashes) ? summary.sourceStageHashes.filter(Boolean) : [];
+                if (branchedCopy && sourceStageHashes.length && sourceStageHashes.some(hash => !validStageHashes.has(hash))) return false;
                 return true;
             }
             const sourceStageHashes = Array.isArray(summary.sourceStageHashes) ? summary.sourceStageHashes.filter(Boolean) : [];
@@ -490,12 +682,12 @@ export function createChatStateService({
     
         for (const key of ['hiddenMessageIds', 'customHiddenMessageIds']) {
             const previous = Array.isArray(state[key]) ? state[key] : [];
-            state[key] = unique(previous.filter(id => isCurrentMessageId(id, messageMap)));
+            state[key] = unique(previous.filter(id => isWithinCutoff(id)));
             countPruned(previous.length, state[key].length);
         }
         if (state.autoHideRecent && typeof state.autoHideRecent === 'object') {
             const previous = Array.isArray(state.autoHideRecent.managedMessageIds) ? state.autoHideRecent.managedMessageIds : [];
-            state.autoHideRecent.managedMessageIds = unique(previous.filter(id => isCurrentMessageId(id, messageMap)));
+            state.autoHideRecent.managedMessageIds = unique(previous.filter(id => isWithinCutoff(id)));
             countPruned(previous.length, state.autoHideRecent.managedMessageIds.length);
         }
         if (Array.isArray(state.autoSummaryTransactions)) {
@@ -503,18 +695,26 @@ export function createChatStateService({
             state.autoSummaryTransactions = previous
                 .map(transaction => ({
                     ...transaction,
-                    sourceMessageIds: unique(getFiniteMessageIds(transaction.sourceMessageIds || [])),
-                    hiddenMessageIds: unique(getFiniteMessageIds(transaction.hiddenMessageIds || []).filter(id => isCurrentMessageId(id, messageMap))),
+                    sourceMessageIds: unique(getFiniteMessageIds(transaction.sourceMessageIds || []).filter(id => isWithinCutoff(id))),
+                    hiddenMessageIds: unique(getFiniteMessageIds(transaction.hiddenMessageIds || []).filter(id => isWithinCutoff(id))),
                 }))
-                .filter(transaction => transaction.summaryHash && transaction.status !== 'rolled_back');
+                .filter(transaction => transaction.summaryHash && transaction.status !== 'rolled_back' && (!branchedCopy || validStoryHashes.has(transaction.summaryHash)));
             countPruned(previous.length, state.autoSummaryTransactions.length);
+        }
+        if (state.turnSummary && Number.isInteger(state.turnSummary.lastProcessedMessageId) && state.turnSummary.lastProcessedMessageId > maxId) {
+            state.turnSummary.lastProcessedMessageId = maxId >= 0 ? maxId : null;
+            state.turnSummary.lastProcessedSignature = '';
+            prunedCount += 1;
+        }
+        if (state.inlineGeneration && Number.isInteger(state.inlineGeneration.lastProcessedMessageId) && state.inlineGeneration.lastProcessedMessageId > maxId) {
+            state.inlineGeneration.lastProcessedMessageId = maxId >= 0 ? maxId : null;
+            prunedCount += 1;
         }
     
         if (state.vectorMemory && typeof state.vectorMemory === 'object') {
             const previousRecordCount = Array.isArray(state.vectorMemory.records) ? state.vectorMemory.records.length : 0;
-            state.vectorMemory.records = filterArray(state.vectorMemory.records, record => isAllowedVectorMessage(record?.messageId, record?.role, state, messageMap));
-            const previousHitCount = Array.isArray(state.vectorMemory.lastHits) ? state.vectorMemory.lastHits.length : 0;
-            state.vectorMemory.lastHits = filterArray(state.vectorMemory.lastHits, hit => isAllowedVectorMessage(hit?.messageId, hit?.role, state, messageMap));
+            state.vectorMemory.records = filterArray(state.vectorMemory.records, record => isWithinCutoff(record?.messageId) && isAllowedVectorMessage(record?.messageId, record?.role, state, messageMap));
+            state.vectorMemory.lastHits = filterArray(state.vectorMemory.lastHits, hit => isWithinCutoff(hit?.messageId) && isAllowedVectorMessage(hit?.messageId, hit?.role, state, messageMap));
             if (previousRecordCount !== state.vectorMemory.records.length) {
                 state.vectorMemory.dirty = true;
                 state.vectorMemory.dirtyReason = '当前聊天分支已清理越界索引';
@@ -524,26 +724,100 @@ export function createChatStateService({
     
         const validMemoryHashes = new Set([...validStoryHashes, ...validStageHashes, ...validEpicHashes]);
         state.memoryRecords = filterArray(state.memoryRecords, record => !record?.hash || validMemoryHashes.has(record.hash));
+        if (branchedCopy && state.chronicle && typeof state.chronicle === 'object') {
+            if (state.chronicle.links && typeof state.chronicle.links === 'object') {
+                for (const hash of Object.keys(state.chronicle.links)) {
+                    if (!validMemoryHashes.has(hash)) { delete state.chronicle.links[hash]; prunedCount += 1; }
+                }
+            }
+            if (Array.isArray(state.chronicle.sources) && state.chronicle.sources.length > Math.max(0, maxId + 1)) {
+                state.chronicle.sources = state.chronicle.sources.slice(0, Math.max(0, maxId + 1));
+                prunedCount += 1;
+            }
+        }
 
-        // Prune out-of-range 剧情事实 cards & reflection (e.g. SillyTavern branch/checkpoint copies that inherit future-floor facts).
+        // Rewind & prune out-of-range 剧情事实 cards, history & reflection (e.g. SillyTavern branch/checkpoint copies).
         if (state.facts && typeof state.facts === 'object' && Array.isArray(state.facts.cards)) {
             const facts = state.facts;
             const prevCardCount = facts.cards.length;
+            const hadFutureIntegration = Number.isInteger(facts.lastIntegratedFloor) && facts.lastIntegratedFloor > maxId;
+
+            // 1. Rewind facts.history entries that occurred after `maxId` or consumed pruned/diverged summaries,
+            // restoring pre-branch cards (and reflection) cleanly back to their exact branch-point values.
+            let rewoundHistory = 0;
+            const rewoundEntryIds = new Set();
+            const historyList = Array.isArray(facts.history) ? [...facts.history].reverse() : [];
+            for (const entry of historyList) {
+                if (!entry || entry.undone || entry.trigger === 'user') continue;
+                const beyondFloor = (Number.isInteger(entry.floorTo) && entry.floorTo > maxId)
+                    || (Number.isInteger(entry.floorFrom) && entry.floorFrom > maxId);
+                const badSource = (entry.sources || []).some(s =>
+                    (Number.isInteger(s?.floorEnd) && s.floorEnd > maxId)
+                    || (s?.hash && divergedSet.has(s.hash))
+                    || (branchedCopy && s?.hash && !validStoryHashes.has(s.hash))
+                );
+                const badStage = (entry.stageHash && !validStageHashes.has(entry.stageHash))
+                    || (Array.isArray(entry.deepStages) && entry.deepStages.some(h => !validStageHashes.has(h)));
+                if (beyondFloor || badSource || badStage) {
+                    if (undoFactsUpdate(facts, entry.id)) {
+                        rewoundHistory += 1;
+                        rewoundEntryIds.add(entry.id);
+                        prunedCount += 1;
+                    }
+                }
+            }
+            if (branchedCopy && rewoundEntryIds.size && Array.isArray(facts.history)) {
+                facts.history = facts.history.filter(entry => !rewoundEntryIds.has(entry?.id));
+            }
+
+            // 2. Fallback card-level sweep for legacy cards or entries beyond the 60-entry history cap.
+            const keptContextText = branchedCopy
+                ? [
+                    ...messageMap.sourceChat.slice(0, Math.max(0, maxId + 1)).map(m => String(m?.mes || '')),
+                    ...(state.storySummaries || []).map(s => String(s?.content || '')),
+                    ...(state.stageSummaries || []).map(s => String(s?.content || '')),
+                    ...(state.epicSummaries || []).map(s => String(s?.content || '')),
+                ].join('\n')
+                : '';
+            const hasAnyValidAutoSummary = (state.blocks || []).length > 0
+                || (state.storySummaries || []).some(s => !isCarried(s))
+                || (state.stageSummaries || []).some(s => !isCarried(s))
+                || (state.epicSummaries || []).some(s => !isCarried(s));
+
             const keptCards = [];
             for (const card of facts.cards) {
                 if (!card) continue;
                 const origFloors = Array.isArray(card.floors) ? card.floors.filter(Number.isInteger) : [];
                 const origAsOf = Object.values(card.asOf || {}).filter(Number.isInteger);
                 const origTimelineFloors = (card.timeline || []).map(item => item?.floor).filter(Number.isInteger);
-                const allOriginFloors = [...origFloors, ...origAsOf, ...origTimelineFloors];
+                const origCausalFloors = cardCausalFloors(card);
+                const allOriginFloors = [...origFloors, ...origAsOf, ...origTimelineFloors, ...origCausalFloors];
                 const isUserOwned = card.updatedBy === 'user' || card.kind === 'note' || card.carriedOver === true;
                 // Drop auto-extracted cards whose entire history only occurred in floors beyond this chat/branch.
                 if (!isUserOwned && allOriginFloors.length > 0 && allOriginFloors.every(f => f > maxId)) {
                     prunedCount += 1;
                     continue;
                 }
+                // Drop auto-extracted cards tied to a pruned stage summary when they have no surviving pre-branch floors.
+                if (!isUserOwned && card.sourceStage && !validStageHashes.has(card.sourceStage) && !allOriginFloors.some(f => f <= maxId)) {
+                    prunedCount += 1;
+                    continue;
+                }
+                // On a pruned branch, drop floorless auto-extracted cards (e.g. rule/place/relationship) that never appear in 0..maxId.
+                if (!isUserOwned && branchedCopy && allOriginFloors.length === 0 && (hadFutureIntegration || prunedCount > 0)) {
+                    const mentioned = keptContextText ? cardMentions(card, keptContextText) > 0 : false;
+                    if (!mentioned || (!hasAnyValidAutoSummary && !state.carriedOver && maxId <= 0)) {
+                        prunedCount += 1;
+                        continue;
+                    }
+                }
                 if (origFloors.some(f => f > maxId)) {
                     card.floors = origFloors.filter(f => f <= maxId);
+                    prunedCount += 1;
+                }
+                if (Array.isArray(card.causalFloors) && card.causalFloors.some(f => f > maxId)) {
+                    card.causalFloors = card.causalFloors.filter(f => f <= maxId);
+                    if (!card.causalFloors.length) delete card.causalFloors;
                     prunedCount += 1;
                 }
                 if (card.asOf && typeof card.asOf === 'object') {
@@ -558,8 +832,7 @@ export function createChatStateService({
                 keptCards.push(card);
             }
             facts.cards = keptCards;
-            const hadFutureIntegration = Number.isInteger(facts.lastIntegratedFloor) && facts.lastIntegratedFloor > maxId;
-            if (hadFutureIntegration) {
+            if (Number.isInteger(facts.lastIntegratedFloor) && facts.lastIntegratedFloor > maxId) {
                 facts.lastIntegratedFloor = maxId;
                 prunedCount += 1;
             }
@@ -584,9 +857,9 @@ export function createChatStateService({
                 facts.conflicts = facts.conflicts.filter(c => !c.cardId || keptIds.has(c.cardId));
                 countPruned(prev, facts.conflicts.length);
             }
-            // Clear stale future-floor reflection when branching/truncating past lastIntegratedFloor (unless intentionally carried over).
-            const allAutoPruned = prevCardCount > 0 && keptCards.filter(c => c.updatedBy !== 'user' && c.kind !== 'note').length === 0;
-            if ((allAutoPruned || (hadFutureIntegration && !state.carriedOver && (branchedCopy || prevCardCount > keptCards.length))) && facts.reflection) {
+            // Clear stale future-floor reflection when branching/truncating past lastIntegratedFloor (unless rewound cleanly or intentionally carried over).
+            const allAutoPruned = prevCardCount > 0 && keptCards.filter(c => c.updatedBy !== 'user' && c.kind !== 'note' && c.carriedOver !== true).length === 0;
+            if ((allAutoPruned || (hadFutureIntegration && rewoundHistory === 0 && !state.carriedOver && (branchedCopy || prevCardCount > keptCards.length))) && facts.reflection) {
                 const r = facts.reflection;
                 if (r.mainline || r.threads || r.arcs || r.tensions) {
                     facts.reflection = { mainline: '', threads: '', arcs: '', tensions: '', updatedAt: null };
@@ -600,7 +873,9 @@ export function createChatStateService({
                 ...(state.chatGuard || {}),
                 lastPrunedAt: new Date().toISOString(),
                 lastPrunedCount: prunedCount,
-                lastPrunedReason: '当前聊天缺少部分来源楼层，已清理继承的旧记忆与越界事实',
+                lastPrunedReason: branchedCopy
+                    ? '检测到分支分叉点，已自动回滚并清理来自原存档后续楼层的记忆与剧情事实'
+                    : '当前聊天缺少部分来源楼层，已清理继承的旧记忆与越界事实',
             };
             const parts = getInjectionMemoryParts(state);
             state.generatedMemory = parts.memory;

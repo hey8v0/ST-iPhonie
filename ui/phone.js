@@ -48,7 +48,7 @@ const APP_STYLES = {
   draw: [['draw-nai.css', true], ['draw-artist-lab.css', false]],
   picbook: ['book.css', true],
   wardrobe: ['wardrobe.css', true],
-  generator: ['generator.css', true],
+  generator: ['generator.css', false],
   bookshelf: ['bookshelf.css', false],
   browser: ['browser.css', false],
   music: ['music.css', false],

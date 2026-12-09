@@ -63,6 +63,12 @@ export function createJournalHost({
     try { backend?.emit?.('journal', detail); } catch { /* ignore */ }
   };
 
+  const floorAnchor = (chat, floor) => {
+    if (!Array.isArray(chat) || !Number.isInteger(floor) || floor < 0 || floor >= chat.length) return '';
+    const m = chat[floor];
+    return m && typeof m === 'object' ? computeChatAnchor([null, m]) : '';
+  };
+
   function readManualStore() {
     const c = ctxOf(), key = chatKey(c);
     const meta = c?.chatMetadata?.[META_KEY];
@@ -72,13 +78,23 @@ export function createJournalHost({
       : normalizeManualStore(memoryManualByChat.get(key));
     const currentScope = resolveChatScope(c);
     const currentChatId = resolveChatId(c);
+    const currentIntegrity = String(c?.chatMetadata?.integrity || '').trim();
     const currentAnchor = computeChatAnchor(c?.chat);
+    const mainChat = String(c?.chatMetadata?.main_chat || '').trim();
     const scopeMismatch = !!(rawMeta?.ownerScope && currentScope && rawMeta.ownerScope !== currentScope);
     const anchorMismatch = !!(rawMeta?.ownerAnchor && currentAnchor && rawMeta.ownerAnchor !== currentAnchor && !rawMeta.carriedOver);
     // Guard against SillyTavern/Luker cross-save or branch/checkpoint copies inheriting foreign or future-floor journal state.
     const chatLen = Array.isArray(c?.chat) ? c.chat.length : 0;
     const futureFloor = chatLen > 0 && Number.isInteger(store.extractedFloor) && store.extractedFloor >= chatLen;
-    if (scopeMismatch || anchorMismatch || futureFloor) {
+    const extractedAnchorNow = floorAnchor(c?.chat, store.extractedFloor);
+    const extractedAnchorMismatch = !!(rawMeta?.extractedFloorAnchor && extractedAnchorNow && rawMeta.extractedFloorAnchor !== extractedAnchorNow && !rawMeta.carriedOver);
+    const isBranchOwnerShift = !!(rawMeta && !rawMeta.carriedOver && (
+      (rawMeta.ownerChatId && currentChatId && rawMeta.ownerChatId !== currentChatId)
+      || (rawMeta.ownerIntegrity && currentIntegrity && rawMeta.ownerIntegrity !== currentIntegrity)
+      || (mainChat && (!currentChatId || mainChat !== currentChatId) && rawMeta.branchCleanedFor !== (currentChatId || mainChat))
+    ));
+    const branchNeedsReset = isBranchOwnerShift && store.extractedFloor >= 0 && (futureFloor || !rawMeta.extractedFloorAnchor || extractedAnchorMismatch);
+    if (scopeMismatch || anchorMismatch || futureFloor || extractedAnchorMismatch || branchNeedsReset) {
       if (scopeMismatch) {
         store.items = [];
         store.quests = [];
@@ -98,7 +114,10 @@ export function createJournalHost({
         ...store,
         ownerScope: currentScope,
         ownerChatId: currentChatId,
+        ownerIntegrity: currentIntegrity,
         ownerAnchor: currentAnchor,
+        extractedFloorAnchor: '',
+        ...(mainChat && (!currentChatId || mainChat !== currentChatId) ? { branchCleanedFor: currentChatId || mainChat } : {}),
       };
       memoryManualByChat.set(key, store);
       if (c && typeof c.chatMetadata === 'object' && c.chatMetadata !== null) {
@@ -112,13 +131,18 @@ export function createJournalHost({
   function writeManualStore(next) {
     const normalized = normalizeManualStore(next);
     const c = ctxOf(), key = chatKey(c);
+    const currentChatId = resolveChatId(c);
+    const mainChat = String(c?.chatMetadata?.main_chat || '').trim();
     memoryManualByChat.set(key, normalized);
     if (c && typeof c.chatMetadata === 'object' && c.chatMetadata !== null) {
       c.chatMetadata[META_KEY] = {
         ...normalized,
         ownerScope: resolveChatScope(c),
-        ownerChatId: resolveChatId(c),
+        ownerChatId: currentChatId,
+        ownerIntegrity: String(c?.chatMetadata?.integrity || '').trim(),
         ownerAnchor: computeChatAnchor(c?.chat),
+        extractedFloorAnchor: floorAnchor(c?.chat, normalized.extractedFloor),
+        ...(mainChat && (!currentChatId || mainChat !== currentChatId) ? { branchCleanedFor: currentChatId || mainChat } : {}),
       };
       try { (c.saveMetadataDebounced || c.saveMetadata)?.call(c)?.catch?.(() => {}); } catch { /* ignore */ }
     }
