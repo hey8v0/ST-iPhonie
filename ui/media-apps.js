@@ -1,4 +1,4 @@
-import {createView, esc, engines, btn, heading, empty, size, field, input, textArea, groupTitle, avatar, help} from './common.js';
+import {createView, esc, engines, btn, heading, empty, size, field, input, textArea, groupTitle, avatar, help, copyText} from './common.js';
 import {icon, wave, halo} from './icons.js';
 import {swipeRow, mountSwipeList} from './swipe-list.js';
 import {rowWindow} from './row-window.js';
@@ -119,38 +119,92 @@ const noteTime = value => {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? String(value) : NOTE_TIME.format(date);
 };
-function excerptGroups(rows) {
+const CLIP_TAPES = [
+  ['rgba(232,168,124,.50)', '#d98a5b'],
+  ['rgba(143,188,159,.48)', '#6fa384'],
+  ['rgba(154,179,219,.48)', '#6f92c7'],
+  ['rgba(224,158,176,.48)', '#cf7c95'],
+  ['rgba(196,174,224,.48)', '#9c7fc4'],
+];
+const CLIP_ROTS = ['-4.5deg', '3.5deg', '-2.2deg', '5deg', '-3.2deg'];
+const clipStyle = id => {
+  const h = hash(id || 'clip');
+  const [tape, edge] = CLIP_TAPES[h % CLIP_TAPES.length];
+  return `--clip-tape:${tape};--clip-edge:${edge};--tape-rot:${CLIP_ROTS[h % CLIP_ROTS.length]}`;
+};
+const excerptMatches = (note, needle) => {
+  if (!needle) return true;
+  const s = note.source || {};
+  const hay = `${note.text || ''} ${s.character || ''} ${s.chat || ''} 第${s.messageId ?? ''}楼 f.${s.messageId ?? ''}`.toLowerCase();
+  return hay.includes(needle);
+};
+function excerptGroups(rows, {query = '', collapsed = new Set()} = {}) {
+  const needle = query.trim().toLowerCase();
+  const filtered = needle ? rows.filter(n => excerptMatches(n, needle)) : rows;
+  if (!filtered.length) {
+    return needle ? empty('没有找到匹配的收录', '换个关键词试试，或清空搜索查看全部剪报。', 'search') : '';
+  }
   const groups = new Map();
-  for (const note of rows) {
+  for (const note of filtered) {
     const {character, characterId} = note.source;
-    const key = characterId || character;
-    if (!groups.has(key)) groups.set(key, {character, notes: []});
+    const key = String(characterId || character || 'unknown');
+    if (!groups.has(key)) groups.set(key, {key, character, notes: []});
     groups.get(key).notes.push(note);
   }
-  return [...groups.values()].map(({character, notes}) => groupTitle(character || '未知角色')
-    + `<div class="group note-excerpts">${notes.map(note => `<button type="button" class="note-excerpt" data-action="open-excerpt" data-id="${esc(note.id)}">
-      <span>${esc(note.text)}</span><small>${esc(note.source.chat)} · ${esc(noteTime(note.createdAt))}</small></button>`).join('')}</div>`).join('');
+  return [...groups.values()].map(({key, character, notes}) => {
+    const open = needle ? true : !collapsed.has(key);
+    return `<button type="button" class="note-clip-head" data-action="toggle-excerpt-group" data-group="${esc(key)}" aria-expanded="${open}">
+        <span class="note-clip-head-ico" aria-hidden="true">${icon('bookmark')}</span>
+        <span class="note-clip-head-text"><strong>${esc(character || '未知角色')}</strong><span class="note-clip-head-count">${notes.length} 段</span></span>
+        <span class="note-clip-chevron" aria-hidden="true">${icon('chevron')}</span>
+      </button>`
+      + `<div class="note-excerpts"${open ? '' : ' hidden'}>${notes.map(note => {
+        const floor = note.source?.messageId;
+        const floorBadge = Number.isInteger(Number(floor)) ? `<span class="note-clip-floor">#${floor}楼</span>` : '';
+        return `<button type="button" class="note-excerpt" style="${clipStyle(note.id)}" data-action="open-excerpt" data-id="${esc(note.id)}">
+          <span>${esc(note.text)}</span>
+          <small class="note-clip-foot"><span class="note-clip-origin">${floorBadge}<span class="note-clip-chat">${esc(note.source.chat || '未命名聊天')}</span></span><span class="note-clip-date">${esc(noteTime(note.createdAt))}</span></small>
+        </button>`;
+      }).join('')}</div>`;
+  }).join('');
 }
 export function notesApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'notes'), drafts = new Map(), bases = new Map();
-  let current = null, epoch = 0, tab = 'notes', rows = [];
+  let current = null, epoch = 0, tab = 'notes', rows = [], excerptQuery = '';
+  const collapsedGroups = new Set();
   v.pagePath = () => current ? ['note'] : [];
   const color = id => NOTE_COLORS[hash(id || 'new') % NOTE_COLORS.length];
   // 备忘录 × 聊天 (0.9.35): a note a contact wrote down for the user, reminded at its time.
   // On a card only when (it is narrow); on the note itself who wrote it down too.
   const remindHTML = (n, full = false) => n.remind ? `<em class="note-remind${n.remind.done ? ' done' : ''}">${icon('clock')}${n.remind.done && !full ? '已提醒' : esc(remindLabel(n.remind.at))}${full && n.remind.from ? ' · ' + esc(n.remind.from) + '提醒' : ''}${full && n.remind.done ? ' · 已提醒' : ''}</em>` : '';
+  function patchExcerptResults() {
+    const box = v.root.querySelector('[data-excerpt-results]');
+    if (!box) return;
+    const excerpts = rows.filter(n => n.source);
+    box.innerHTML = excerptGroups(excerpts, {query: excerptQuery, collapsed: collapsedGroups});
+    const clearBtn = v.root.querySelector('[data-action="clear-excerpt-search"]');
+    if (clearBtn) clearBtn.hidden = !excerptQuery;
+    const totalEl = v.root.querySelector('[data-excerpt-total]');
+    if (totalEl) {
+      const needle = excerptQuery.trim().toLowerCase();
+      const shown = needle ? excerpts.filter(n => excerptMatches(n, needle)).length : excerpts.length;
+      totalEl.textContent = needle ? `${shown}/${excerpts.length}` : `${excerpts.length} 条`;
+    }
+  }
   async function render() {
     const ticket = ++epoch;
     if (current?.source) {
       const {source, text, createdAt} = current;
       const sent = noteTime(source.sentAt);
-      v.draw(heading('收录', '', 'Excerpt') + `<article class="group note-excerpt-detail">
+      const floorText = Number.isInteger(Number(source.messageId)) ? `F.${String(source.messageId).padStart(3, '0')}` : 'CLIP';
+      v.draw(heading('收录', '', 'Excerpt') + `<article class="note-excerpt-detail" style="${clipStyle(current.id)}">
+        <div class="note-clip-detail-bar"><span class="note-clip-eyebrow">EXCERPT · 珍藏剪报</span><span class="note-clip-floor">${esc(floorText)}</span></div>
         <blockquote>${esc(text)}</blockquote>
         <dl><div><dt>角色</dt><dd>${esc(source.character || '未知角色')}</dd></div>
         <div><dt>聊天</dt><dd>${esc(source.chat)} · 第 ${source.messageId} 楼</dd></div>
         ${sent ? `<div><dt>原消息时间</dt><dd>${esc(sent)}</dd></div>` : ''}
         <div><dt>收录时间</dt><dd>${esc(noteTime(createdAt))}</dd></div></dl></article>
-        <div class="actions">${btn('delete-note', icon('trash') + '删除收录', 'danger')}</div>`);
+        <div class="actions note-excerpt-actions">${btn('copy-excerpt', icon('copy') + '复制摘录', 'primary')}${btn('delete-note', icon('trash') + '删除收录', 'danger')}</div>`);
       return;
     }
     if (current) {
@@ -167,15 +221,29 @@ export function notesApp(ctx) {
     const tabs = `<div class="segmented note-tabs" data-no-segment-motion role="group" aria-label="备忘录分类">${[['notes', '备忘'], ['excerpts', '收录']].map(([key, label]) =>
       btn('note-tab', label, '', `data-tab="${key}" aria-pressed="${key === tab}"`)).join('')}</div>`;
     const add = btn('add-note', icon('add'), 'round-button', 'aria-label="新增备忘录"');
+    const needle = excerptQuery.trim().toLowerCase();
+    const shownCount = needle ? excerpts.filter(n => excerptMatches(n, needle)).length : excerpts.length;
+    const excerptView = excerpts.length
+      ? `<div class="note-clip-toolbar">
+          <label class="note-clip-search">${icon('search')}<input type="search" data-excerpt-search value="${esc(excerptQuery)}" placeholder="搜索摘录、角色或聊天…" aria-label="搜索收录"><button type="button" class="note-clip-clear" data-action="clear-excerpt-search" aria-label="清空搜索"${excerptQuery ? '' : ' hidden'}>${icon('close')}</button></label>
+          <span class="note-clip-total" data-excerpt-total>${needle ? `${shownCount}/${excerpts.length}` : `${excerpts.length} 条`}</span>
+        </div>
+        <div data-excerpt-results>${excerptGroups(excerpts, {query: excerptQuery, collapsed: collapsedGroups})}</div>`
+      : empty('还没有收录', '在酒馆正文选中文字，点「收录」。', 'bookmark');
     v.draw(heading('备忘录', tab === 'notes' ? add : '', 'Memo') + tabs + (tab === 'excerpts'
-      ? excerptGroups(excerpts) || empty('还没有收录', '在酒馆正文选中文字，点「收录」。', 'bookmark')
+      ? excerptView
       : notes.length
         ? `<div class="notes-grid">${notes.map(n => `<button type="button" class="note-card" style="--nc:${color(n.id)};--r:${(hash(n.id) % 5 - 2) * .6}deg" data-action="edit-note" data-id="${esc(n.id)}"><strong>${esc(n.title || '未命名')}</strong><small>${esc(n.text.slice(0, 80) || '空白备忘录')}</small><small>${dateLabel(n.updatedAt)}</small>${remindHTML(n)}</button>`).join('')}</div>`
         : empty('随手记下这一刻', '自己随手记；聊天里 TA 也会帮你记下要做的事，到时间在手机上提醒你。备忘录不会写进提示词。', 'edit')));
   }
   v.back = () => { if (!current) return false; current = null; render().catch(e => ctx.notify(e.message)); return true; };
   v.refresh = () => { if (!current) return render(); };
+  v.on('input', '[data-excerpt-search]', el => {
+    excerptQuery = el.value;
+    patchExcerptResults();
+  });
   v.on('input', '[data-field]', el => {
+    if (!current) return;
     current[el.dataset.field] = el.value;
     const s = v.root.querySelector('[data-save-state]');
     if (s) s.textContent = '未保存';
@@ -190,9 +258,30 @@ export function notesApp(ctx) {
         if (focused) v.root.querySelector('.note-tabs [aria-pressed="true"]')?.focus();
         break;
       }
+      case 'toggle-excerpt-group': {
+        const key = el.dataset.group;
+        if (!key) break;
+        if (collapsedGroups.has(key)) collapsedGroups.delete(key);
+        else collapsedGroups.add(key);
+        patchExcerptResults();
+        break;
+      }
+      case 'clear-excerpt-search': {
+        excerptQuery = '';
+        const inputEl = v.root.querySelector('[data-excerpt-search]');
+        if (inputEl) { inputEl.value = ''; inputEl.focus(); }
+        patchExcerptResults();
+        break;
+      }
       case 'open-excerpt': {
         const note = rows.find(n => n.id === el.dataset.id && n.source);
         if (note) { current = note; await render(); }
+        break;
+      }
+      case 'copy-excerpt': {
+        if (!current?.text) break;
+        const ok = await copyText(ctx.win, current.text);
+        ctx.notify(ok ? '已复制摘录到剪贴板' : '复制失败，请手动长按选择文字', ok ? {} : {error: true});
         break;
       }
       case 'add-note': current = drafts.get('new') || {title: '', text: ''}; drafts.set('new', current); await render(); break;

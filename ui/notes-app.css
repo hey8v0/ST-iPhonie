@@ -1,0 +1,264 @@
+/* Scrapbook Clipping & Washi Tape styles for 备忘录 -> 收录 (ui/media-apps.js notesApp).
+ * Uses semantic tokens (--bg, --card, --card2, --line, --ink, --ink2, --accent-btn, --accent-ink, --accent-soft)
+ * so Day/Night, Fresh, Aero, and Custom themes stay cohesive without overriding phone.css. */
+
+/* ===== Search Bar ===== */
+.note-clip-toolbar{display:flex;align-items:center;gap:8px;margin:0 0 14px}
+.note-clip-search{flex:1;min-width:0;display:flex;align-items:center;gap:8px;min-height:42px;padding:0 12px;border-radius:999px;background:var(--card);border:1px solid var(--line);color:var(--ink2);box-shadow:0 2px 8px rgba(0,0,0,.04);transition:border-color .18s,box-shadow .18s}
+.note-clip-search:focus-within{border-color:var(--accent-ink);box-shadow:0 0 0 3px var(--accent-soft)}
+.note-clip-search > svg{flex:none;width:16px;height:16px;opacity:.75}
+.note-clip-search input{flex:1;min-width:0;min-height:0 !important;padding:6px 0 !important;border:0 !important;border-radius:0 !important;background:transparent !important;font:inherit;font-size:13.5px;color:var(--ink);outline:none;box-shadow:none !important}
+.note-clip-search input::placeholder{color:var(--ink2);opacity:.78}
+.note-clip-clear{flex:none;width:26px;height:26px;border:0;border-radius:50%;background:var(--card2);color:var(--ink2);display:grid;place-items:center;cursor:pointer;padding:0;position:relative}
+.note-clip-clear::after{content:"";position:absolute;inset:-8px}
+.note-clip-clear svg{width:13px;height:13px}
+.note-clip-total{flex:none;font:700 11px/1 ui-monospace,"Cascadia Mono",Consolas,monospace;padding:5px 9px;border-radius:999px;background:var(--card2);border:1px solid var(--line);color:var(--ink2);white-space:nowrap}
+
+/* ===== Collapsible Character Group Header ===== */
+.note-clip-head{width:100%;min-height:44px;margin:6px 0 8px;padding:8px 12px;border:1px dashed var(--line);border-radius:14px;background:var(--card);color:var(--ink);display:flex;align-items:center;gap:9px;text-align:left;cursor:pointer;transition:background .16s,border-color .16s,transform .12s}
+.note-clip-head:first-child{margin-top:0}
+.note-clip-head:active{transform:scale(.99)}
+.note-clip-head-ico{flex:none;width:28px;height:28px;border-radius:9px;background:var(--accent-soft);color:var(--accent-ink);display:grid;place-items:center}
+.note-clip-head-ico svg{width:15px;height:15px}
+.note-clip-head-text{flex:1;min-width:0;display:flex;align-items:baseline;gap:7px;flex-wrap:wrap}
+.note-clip-head-text strong{font-size:14.5px;font-weight:800;line-height:1.25;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.note-clip-head-count{font:700 11px/1 ui-monospace,"Cascadia Mono",Consolas,monospace;color:var(--ink2);padding:2px 7px;border-radius:999px;background:var(--card2)}
+.note-clip-chevron{flex:none;width:20px;height:20px;display:grid;place-items:center;color:var(--ink2);transition:transform .26s cubic-bezier(.2,1.5,.35,1)}
+.note-clip-chevron svg{width:15px;height:15px}
+.note-clip-head[aria-expanded="true"] .note-clip-chevron{transform:rotate(90deg)}
+
+/* ===== Scrapbook Clipping Stack ===== */
+.note-excerpts{display:grid;grid-template-columns:minmax(0,1fr);gap:14px;margin:4px 0 18px;padding:4px 0 2px;min-width:0;max-width:100%;background:transparent !important;border:0 !important;box-shadow:none !important;border-radius:0 !important}
+.note-excerpts[hidden]{display:none !important}
+
+.note-excerpts > .note-excerpt{
+  position:relative;
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  box-sizing:border-box;
+  width:100%;
+  min-width:0;
+  max-width:100%;
+  min-height:84px;
+  gap:10px;
+  padding:20px 16px 13px;
+  text-align:left;
+  color:var(--ink);
+  border-radius:10px;
+  border:1px solid var(--line);
+  background:
+    repeating-linear-gradient(transparent 0 25px,rgba(128,128,128,.06) 25px 26px),
+    var(--card);
+  box-shadow:0 4px 14px rgba(0,0,0,.06),0 1px 2px rgba(0,0,0,.04);
+  cursor:pointer;
+  overflow:visible;
+  transition:transform .16s cubic-bezier(.22,1,.36,1),box-shadow .18s;
+}
+:root[data-theme="dark"] .note-excerpts > .note-excerpt{
+  background:
+    repeating-linear-gradient(transparent 0 25px,rgba(255,255,255,.045) 25px 26px),
+    var(--card);
+  box-shadow:0 6px 18px rgba(0,0,0,.28),0 1px 2px rgba(0,0,0,.2);
+}
+.note-excerpt + .note-excerpt{border-top:1px solid var(--line)}
+.note-excerpts > .note-excerpt:hover{transform:translateY(-1px);box-shadow:0 7px 18px rgba(0,0,0,.09)}
+.note-excerpts > .note-excerpt:active{transform:scale(.988)}
+
+/* Translucent Washi Tape strip at top-right */
+.note-excerpts > .note-excerpt::before{
+  content:"";
+  position:absolute;
+  top:-7px;
+  right:16px;
+  width:56px;
+  height:14px;
+  border-radius:2px;
+  background:var(--clip-tape,rgba(232,168,124,.45));
+  background-image:linear-gradient(115deg,rgba(255,255,255,.28) 0%,rgba(255,255,255,.04) 48%,rgba(255,255,255,.22) 100%);
+  border:1px solid rgba(255,255,255,.22);
+  box-shadow:0 1px 3px rgba(0,0,0,.1);
+  transform:rotate(var(--tape-rot,-4deg));
+  pointer-events:none;
+}
+:root[data-theme="dark"] .note-excerpts > .note-excerpt::before{
+  border-color:rgba(255,255,255,.12);
+  box-shadow:0 2px 5px rgba(0,0,0,.3);
+}
+
+/* Soft decorative serif quote mark */
+.note-excerpts > .note-excerpt::after{
+  content:"“";
+  position:absolute;
+  top:4px;
+  left:12px;
+  font:700 32px/1 Georgia,"Songti SC","Noto Serif SC",serif;
+  color:var(--accent-ink);
+  opacity:.14;
+  pointer-events:none;
+}
+
+.note-excerpts > .note-excerpt > span{
+  position:relative;
+  z-index:1;
+  min-width:0;
+  font-size:14.2px;
+  line-height:1.68;
+  display:-webkit-box;
+  -webkit-box-orient:vertical;
+  -webkit-line-clamp:4;
+  overflow:hidden;
+  overflow-wrap:anywhere;
+  white-space:pre-line;
+  color:var(--ink);
+}
+
+.note-clip-foot{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:6px 8px;
+  flex-wrap:wrap;
+  min-width:0;
+  max-width:100%;
+  padding-top:8px;
+  border-top:1px dashed var(--line);
+  font-size:11.5px;
+  color:var(--ink2);
+}
+.note-clip-origin{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  flex:1 1 150px;
+  min-width:0;
+  max-width:100%;
+  overflow:hidden;
+}
+.note-clip-floor{
+  flex:none;
+  font:700 10.5px/1 ui-monospace,"Cascadia Mono",Consolas,monospace;
+  padding:2.5px 6px;
+  border-radius:5px;
+  background:var(--accent-soft);
+  color:var(--accent-ink);
+  letter-spacing:.02em;
+}
+.note-clip-chat{
+  flex:1 1 auto;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  min-width:0;
+}
+.note-clip-date{
+  flex:none;
+  font:600 11px/1 ui-monospace,"Cascadia Mono",Consolas,monospace;
+  opacity:.82;
+}
+
+/* ===== Collectible Scrapbook Detail Card ===== */
+.note-excerpt-detail{
+  position:relative;
+  box-sizing:border-box;
+  max-width:100%;
+  margin-top:12px;
+  padding:22px 18px 16px;
+  border-radius:10px 14px 14px 10px;
+  border:1px solid var(--line);
+  background:
+    repeating-linear-gradient(transparent 0 29px,rgba(128,128,128,.065) 29px 30px),
+    var(--card);
+  box-shadow:0 8px 24px rgba(0,0,0,.08);
+  overflow:visible;
+}
+:root[data-theme="dark"] .note-excerpt-detail{
+  background:
+    repeating-linear-gradient(transparent 0 29px,rgba(255,255,255,.045) 29px 30px),
+    var(--card);
+  box-shadow:0 10px 28px rgba(0,0,0,.34);
+}
+.note-excerpt-detail::before{
+  content:"";
+  position:absolute;
+  top:-9px;
+  left:50%;
+  width:78px;
+  height:18px;
+  margin-left:-39px;
+  border-radius:2px;
+  background:var(--clip-tape,rgba(232,168,124,.52));
+  background-image:linear-gradient(110deg,rgba(255,255,255,.3) 0%,rgba(255,255,255,.05) 50%,rgba(255,255,255,.22) 100%);
+  border:1px solid rgba(255,255,255,.24);
+  box-shadow:0 2px 4px rgba(0,0,0,.12);
+  transform:rotate(-1.8deg);
+  pointer-events:none;
+}
+.note-clip-detail-bar{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin-bottom:14px;
+}
+.note-clip-eyebrow{
+  font:700 10px/1 ui-monospace,"Cascadia Mono",Consolas,monospace;
+  letter-spacing:.12em;
+  text-transform:uppercase;
+  color:var(--ink2);
+  opacity:.82;
+}
+.note-excerpt-detail blockquote{
+  position:relative;
+  margin:0;
+  padding:4px 4px 6px 14px;
+  border-inline-start:3px solid var(--clip-edge,var(--accent-btn));
+  font-size:15.5px;
+  line-height:1.85;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  color:var(--ink);
+}
+.note-excerpt-detail dl{
+  position:relative;
+  display:grid;
+  gap:8px;
+  margin:18px 0 0;
+  padding-top:14px;
+  border-top:1.5px dashed var(--line);
+}
+.note-excerpt-detail dl > div{
+  display:grid;
+  grid-template-columns:72px minmax(0,1fr);
+  gap:10px;
+  align-items:baseline;
+}
+.note-excerpt-detail dt{
+  color:var(--ink2);
+  font-size:12px;
+  font-weight:700;
+}
+.note-excerpt-detail dd{
+  margin:0;
+  color:var(--ink);
+  font-size:12.5px;
+  overflow-wrap:anywhere;
+}
+.note-excerpt-actions{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:10px;
+  margin-top:14px;
+}
+.note-excerpt-actions button{
+  min-height:44px;
+  justify-content:center;
+}
+
+@media (max-width:340px){
+  .note-clip-toolbar{flex-wrap:wrap}
+  .note-excerpt-actions{grid-template-columns:1fr}
+  .note-excerpt-detail dl > div{grid-template-columns:64px minmax(0,1fr);gap:8px}
+}
+@media (prefers-reduced-motion:reduce){
+  .note-clip-head,.note-clip-chevron,.note-excerpts > .note-excerpt{transition:none}
+}

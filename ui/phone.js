@@ -65,6 +65,7 @@ const APP_STYLES = {
   assistant: ['assistant-app.css', 'phone'],
   engines: ['engines-app.css', 'phone'],
   paint: ['paint-app.css', 'phone'],
+  notes: ['notes-app.css', false],
 };
 function ensureAppStyle(doc, name) {
   const entry = APP_STYLES[name];

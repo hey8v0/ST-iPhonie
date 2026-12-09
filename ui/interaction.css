@@ -159,6 +159,12 @@ button.chat-photo.described > .ph-art, button.chat-photo.described > .ph-cap { w
 .tw-jn-bar { display:block; height:6px; border-radius:999px; background:var(--card2); overflow:hidden }
 .tw-jn-bar em { display:block; height:100%; border-radius:999px; background:var(--accent-btn); font-style:normal }
 
+/* Inline input + action button row shared across draw-styles, engines, assistant, music, voice-model-picker, and web-share. */
+.music-selfhost{display:flex;gap:8px;align-items:center}
+.music-selfhost input{flex:1;min-width:0}
+.music-selfhost button{flex:none;white-space:nowrap}
+.music-selfhost textarea.custom-box{flex:1;min-width:0;resize:none;field-sizing:content;min-height:0;max-height:8.5em;overflow-y:auto}
+
 /* Cross-app return breadcrumb pill on top nav back button */
 .nav-button.has-return{width:auto;min-width:44px;height:36px;padding:0 12px 0 8px;display:inline-flex;align-items:center;gap:3px;border-radius:999px;background:var(--accent-soft);border:1px solid var(--line);font:700 12.5px/1 inherit}
 .nav-button.has-return svg{width:18px;height:18px;flex:none}

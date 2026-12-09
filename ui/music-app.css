@@ -76,10 +76,6 @@
 .music-lyric-back[hidden]{display:none}
 .music-lyric-back::after{content:'';position:absolute;inset:-8px}
 .music-lyric-back svg{width:18px;height:18px;stroke-width:2.6}
-.music-selfhost{display:flex;gap:8px;align-items:center}
-.music-selfhost input{flex:1;min-width:0}
-.music-selfhost button{flex:none;white-space:nowrap}
-.music-selfhost textarea.custom-box{flex:1;min-width:0;resize:none;field-sizing:content;min-height:0;max-height:8.5em;overflow-y:auto}
 .music-shelves{gap:6px;padding-bottom:10px}
 .music-shelves button{min-height:34px;padding:0 13px;background:transparent;box-shadow:none;color:var(--ink2);transition:background .25s,color .25s,transform .2s cubic-bezier(.3,1.6,.5,1)}
 .music-shelves button[aria-pressed=true]{background:var(--accent-soft);box-shadow:none;color:var(--accent-ink)}
