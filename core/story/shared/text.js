@@ -54,22 +54,37 @@ function titleMatches(block, title) {
     return !title || readBlockTitle(block).toLowerCase().includes(title.toLowerCase());
 }
 
+const TAG_RE_CACHE = new Map();
+function tagPatterns(tagName) {
+    let entry = TAG_RE_CACHE.get(tagName);
+    if (entry) return entry;
+    const escapedTag = escapeRegExp(tagName);
+    entry = {
+        paired: new RegExp(`<${escapedTag}(?=\\s|>)[^>]*>[\\s\\S]*?<\\/${escapedTag}\\s*>`, 'gi'),
+        selfClosing: new RegExp(`<${escapedTag}(?=\\s|/?>)[^>]*\\/\\s*>`, 'gi'),
+        unpaired: new RegExp(`<\\/?${escapedTag}(?=\\s|/?>)[^>]*>`, 'gi'),
+        tagged: new RegExp(`<${tagName}[^>]*>([\\s\\S]*?)<\\/${tagName}>`, 'i'),
+        allTagged: new RegExp(`<${tagName}[^>]*>[\\s\\S]*?<\\/${tagName}>`, 'gi'),
+    };
+    if (TAG_RE_CACHE.size > 256) TAG_RE_CACHE.delete(TAG_RE_CACHE.keys().next().value);
+    TAG_RE_CACHE.set(tagName, entry);
+    return entry;
+}
+
 // `unpaired` also drops a leftover opening or closing tag, such as an HTML <img src="…"> that has no end tag.
 export function stripConfiguredTags(text, tags, { unpaired = false } = {}) {
     let result = String(text || '');
     for (const tag of tags) {
         const { name: tagName, title } = parseTagRule(tag);
         if (!tagName) continue;
-        const escapedTag = escapeRegExp(tagName);
-        const paired = new RegExp(`<${escapedTag}(?=\\s|>)[^>]*>[\\s\\S]*?<\\/${escapedTag}\\s*>`, 'gi');
+        const p = tagPatterns(tagName);
         // A titled rule removes only the blocks with that title; the other blocks of the tag stay whole.
         if (title) {
-            result = result.replace(paired, block => titleMatches(block, title) ? '' : block);
+            result = result.replace(p.paired, block => titleMatches(block, title) ? '' : block);
             continue;
         }
-        const selfClosing = new RegExp(`<${escapedTag}(?=\\s|/?>)[^>]*\\/\\s*>`, 'gi');
-        result = result.replace(paired, '').replace(selfClosing, '');
-        if (unpaired) result = result.replace(new RegExp(`<\\/?${escapedTag}(?=\\s|/?>)[^>]*>`, 'gi'), '');
+        result = result.replace(p.paired, '').replace(p.selfClosing, '');
+        if (unpaired) result = result.replace(p.unpaired, '');
     }
     return result;
 }
@@ -80,9 +95,8 @@ export function extractConfiguredTagBlocks(text, tags) {
     tags.forEach(tag => {
         const { name: tagName, title, key } = parseTagRule(tag);
         if (!tagName) return;
-        const escapedTag = escapeRegExp(tagName);
-        const pattern = new RegExp(`<${escapedTag}(?=\\s|>)[^>]*>[\\s\\S]*?<\\/${escapedTag}\\s*>`, 'gi');
-        const matches = (source.match(pattern) || []).filter(content => titleMatches(content, title));
+        const p = tagPatterns(tagName);
+        const matches = (source.match(p.paired) || []).filter(content => titleMatches(content, title));
         matches.forEach(content => {
             // The rule itself, so a later re-read (source checks) finds the same blocks in the same order.
             blocks.push({ content: content.trim(), matchedTag: key });
@@ -106,14 +120,12 @@ export function filterTextByConfiguredTags(text, options = {}) {
 }
 
 export function extractTaggedContent(text, tagName) {
-    const pattern = new RegExp(`<${tagName}[^>]*>([\\s\\S]*?)<\\/${tagName}>`, 'i');
-    const match = String(text || '').match(pattern);
+    const match = String(text || '').match(tagPatterns(tagName).tagged);
     return match ? match[1].trim() : '';
 }
 
 export function extractAllTaggedBlocks(text, tagName) {
-    const pattern = new RegExp(`<${tagName}[^>]*>[\\s\\S]*?<\\/${tagName}>`, 'gi');
-    return String(text || '').match(pattern) || [];
+    return String(text || '').match(tagPatterns(tagName).allTagged) || [];
 }
 
 export function removeExactTextBlock(text, block) {

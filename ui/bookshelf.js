@@ -1145,10 +1145,11 @@ export function bookshelfApp(ctx) {
   const dispose = v.dispose; v.dispose = () => { doc.removeEventListener('fullscreenchange',fullscreenChanged); leave(); art.dispose(); dispose(); };
   // A temporary system overlay hides the document without navigating away.
   v.suspend = () => {
+    theater?.pause?.();
     const stats=flushRead(); session=null;
     if(book && stats)api.updateReadingBook(book.id,{stats}).catch(fail);
   };
-  v.resume = () => { if(reader && book && !session){activeAt=Date.now();session={at:activeAt,overall:overall()};} };
+  v.resume = () => { theater?.resume?.(); if(reader && book && !session){activeAt=Date.now();session={at:activeAt,overall:overall()};} };
   v.leave = () => { leave(); book = null; };
   shelf().catch(fail);
   return v;

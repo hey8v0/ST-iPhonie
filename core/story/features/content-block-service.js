@@ -11,23 +11,21 @@ export function createContentBlockService({
     stageSourceModes,
     getBlockSortKey,
 }) {
+    const HTML_ENTITIES = { nbsp: ' ', lt: '<', gt: '>', quot: '"', apos: "'", amp: '&', mdash: '—', ndash: '–', hellip: '…', ldquo: '“', rdquo: '”' };
     function stripHtml(value) {
         const raw = String(value ?? '');
-        if (documentRef?.createElement) {
-            const template = documentRef.createElement('template');
-            template.innerHTML = raw;
-            return template.content.textContent || '';
-        }
+        if (!raw) return '';
+        if (!raw.includes('<') && !raw.includes('&')) return raw;
         return raw
             .replace(/<script[\s\S]*?<\/script>/gi, '')
             .replace(/<style[\s\S]*?<\/style>/gi, '')
             .replace(/<[^>]+>/g, '')
-            .replace(/&nbsp;/gi, ' ')
-            .replace(/&lt;/gi, '<')
-            .replace(/&gt;/gi, '>')
-            .replace(/&quot;/gi, '"')
-            .replace(/&#39;/gi, "'")
-            .replace(/&amp;/gi, '&');
+            .replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (m, dec, hex, name) => {
+                if (dec) { const cp = Number(dec); return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m; }
+                if (hex) { const cp = parseInt(hex, 16); return cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : m; }
+                const hit = HTML_ENTITIES[name.toLowerCase()];
+                return hit !== undefined ? hit : m;
+            });
     }
 
     function toPlainPreview(value, maxLength = 420) {
@@ -152,20 +150,25 @@ export function createContentBlockService({
             || [stageSourceModes.RAW, stageSourceModes.MIXED, stageSourceModes.AUTO].includes(state.stageSourceMode);
     }
 
-    function isPersistentMemoryBlock(block, state = getState()) {
-        const summaryHashes = new Set([
-            ...state.storySummaries,
-            ...state.stageSummaries,
-            ...state.epicSummaries,
+    function summaryHashSet(state = getState()) {
+        return new Set([
+            ...(state.storySummaries || []),
+            ...(state.stageSummaries || []),
+            ...(state.epicSummaries || []),
         ].map(summary => summary.hash));
+    }
+
+    function isPersistentMemoryBlock(block, state = getState(), summaryHashes = null) {
+        const hashes = summaryHashes || summaryHashSet(state);
         return !!block?.isGeneratedSummary
-            || summaryHashes.has(block?.hash)
+            || hashes.has(block?.hash)
             || (Number(block?.messageId) >= Number.MAX_SAFE_INTEGER && ((block?.sourceHashes || []).length || (block?.sourceStageHashes || []).length));
     }
 
     function mergeBlocks(existing, scanned, state = getState(), options = {}) {
         const scannedByHash = new Map(scanned.map(block => [block.hash, block]));
         const scannedByLegacyContent = new Map(scanned.map(block => [block.content, block]));
+        const summaryHashes = options.replaceScanned ? summaryHashSet(state) : null;
         const merged = [];
         const seen = new Set();
 
@@ -175,7 +178,7 @@ export function createContentBlockService({
                 merged.push({ ...block, ...fresh });
                 seen.add(block.hash);
                 seen.add(fresh.hash);
-            } else if (!options.replaceScanned || isPersistentMemoryBlock(block, state)) {
+            } else if (!options.replaceScanned || isPersistentMemoryBlock(block, state, summaryHashes)) {
                 merged.push(block);
                 seen.add(block.hash);
             }

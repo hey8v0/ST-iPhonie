@@ -1,4 +1,4 @@
-import {phoneLineSender} from './core/phone-tags.js';
+import {phoneLineSender, cleanPhoneLine} from './core/phone-tags.js';
 // Phone chat, tavern side. Replies are generated separately from the story with the tavern's connected model
 // (generateRaw): the prompt carries the chat preset, each contact's persona or character card, the user's persona,
 // recent story messages and the chat history. Nothing is written into the story unless the user brings a chat
@@ -1039,6 +1039,31 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     deliveryQueue = task.catch(error => phoneLog('接收失败，可重试：' + error.message));
     return task;
   }
+  const RECOVERABLE_PHONE_KINDS = new Set(['text', 'photo', 'voice', 'location', 'redpacket', 'transfer', 'gift', 'song', 'sticker', 'quote']);
+  const SENDER_REWRITE = /^(\s*(?:\*\*)?[[【]?)([^\]】:：\n]{1,40}?)([\]】]?(?:\*\*)?\s*[:：])(.*)$/;
+  const compactSender = s => String(s || '').replace(/[\s\u3000]+/g, '');
+  function resolveContactName(rawName, contacts = backend.contacts()) {
+    const raw = String(rawName || '').trim();
+    if (!raw) return '';
+    const known = new Set(contacts.map(c => c.name));
+    if (known.has(raw)) return raw;
+    const compactRaw = compactSender(raw);
+    if (!compactRaw) return '';
+    const byCompact = contacts.find(c => compactSender(c.name) === compactRaw);
+    if (byCompact) return byCompact.name;
+    const routes = backend.seen?.routes || settings().routes || [];
+    for (const r of routes) {
+      if (!r?.name || !known.has(r.name)) continue;
+      if ((r.aliases || []).some(a => a === raw || compactSender(a) === compactRaw)) return r.name;
+    }
+    const remarks = settings().chat?.remarks || {};
+    for (const [contactName, remark] of Object.entries(remarks)) {
+      if (!remark || !known.has(contactName)) continue;
+      if (remark === raw || compactSender(remark) === compactRaw) return contactName;
+    }
+    return '';
+  }
+  const dailyLimitNotified = new Set();
   async function deliverOne(index, valid, failed = () => {},restoreText=false) {
     const ctx = context(), s = settings(), m = ctx?.chat?.[index];
     if (!valid() || !s.chat.proactive?.on || !m || m.is_user || m.is_system) return 0;
@@ -1064,7 +1089,16 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     const ver = hash(parts.map(p => p.group + '|' + p.text).join('\n')), key = story + '|' + ver, from = {story, ver};
     const legacy = sentBefore(key);
     const resumed = hasReceipts(prefix);
-    if (!restoreText && !resumed && !phoneTurn()) { phoneLog('本轮未轮到手机消息，或已达到每日上限'); return 0; }
+    if (!restoreText && !resumed && !phoneTurn()) {
+      const limit = Number(s.chat.proactive?.dailyMax) || 0;
+      phoneLog('本轮未轮到手机消息，或已达到每日上限');
+      if (limit > 0 && today().n >= limit && !dailyLimitNotified.has(key)) {
+        dailyLimitNotified.add(key);
+        if (dailyLimitNotified.size > 60) dailyLimitNotified.delete(dailyLimitNotified.values().next().value);
+        notice(`正文里有手机消息，但今天已达每日上限（${limit} 次）未自动接收；可点正文里的「📱」手动收进聊天，或在「正文和手机」把每日上限改为 0（不限）`);
+      }
+      return 0;
+    }
     const contacts = backend.contacts(), known = new Set(contacts.map(c => c.name));
     let sent = 0, handled = 0, restored = 0, incomplete = false; const arrivals = new Map();
     for (const [partIndex, part] of parts.entries()) {
@@ -1075,24 +1109,40 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       const group = first && currentWindow(threads, first);
       if (part.group && !group) { phoneLog('找不到对应群聊：' + part.group); continue; }
       const only = group ? new Set(group.members.filter(n => known.has(n))) : new Set(known);
-      if(selected)only.add(selected.sender);
-      const kept = part.text.split(/\r?\n/).filter(line => {
-        const who = phoneLineSender(line);
-        if (selected) return who === selected.sender;
-        if (who && !only.has(who)) { phoneLog('未接收未识别或不在群内的联系人：' + who); return false; } return true;
-      }).join('\n');
+      const selectedTarget = selected ? (resolveContactName(selected.sender, contacts) === selected.name ? selected.name : selected.sender) : '';
+      if (selected) only.add(selectedTarget);
+      const kept = part.text.split(/\r?\n/).map(line => {
+        const cleaned = cleanPhoneLine(line);
+        const who = phoneLineSender(cleaned);
+        if (selected) {
+          if (who !== selected.sender) return null;
+          if (selectedTarget !== who) {
+            const mLine = cleaned.match(SENDER_REWRITE);
+            if (mLine) return `${selectedTarget}：${mLine[4]}`;
+          }
+          return cleaned;
+        }
+        if (!who) return cleaned;
+        const resolved = resolveContactName(who, contacts);
+        if (!resolved || !only.has(resolved)) { phoneLog('未接收未识别或不在群内的联系人：' + who); return null; }
+        if (resolved !== who) {
+          const mLine = cleaned.match(SENDER_REWRITE);
+          if (mLine) return `${resolved}：${mLine[4]}`;
+        }
+        return cleaned;
+      }).filter(Boolean).join('\n');
       const items = parseChatReply(kept, {members: [...only].map(name => ({name, voice: false})), user: userName(), voiceFormat: '', voiceNames: [], stickers: stickersFor([...only])}).filter(onPhone);
       if (!items.length) { phoneLog('手机标签中没有可识别的消息'); continue; }
       const occurrences = new Map();
       for (const item of items) {
         requireChat(valid);
-        if (!only.has(item.from) || (restoreText && item.kind!=='text')) continue;
+        if (!only.has(item.from) || (restoreText && !RECOVERABLE_PHONE_KINDS.has(item.kind))) continue;
         const token = await sha256Hex(JSON.stringify(item)), occurrence = occurrences.get(token) || 0; occurrences.set(token, occurrence + 1);
         let receipt = prefix + partIndex + ':' + token + ':' + occurrence, requestText = item.text || `我是${item.from}`;
         let threadId = '';
         try {
           if(selected){
-            if(item.from!==selected.sender || item.kind!=='text')continue;
+            if(item.from!==selectedTarget || !RECOVERABLE_PHONE_KINDS.has(item.kind))continue;
             const existing=threads.find(t=>t.phoneReceipts?.includes(receipt));
             if(!existing && !known.has(selected.name)){
               if(selected.name!==item.from)throw Error('请选择已有联系人的准确名字');
@@ -1107,8 +1157,8 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
             if(!thread || thread.blocked || thread.friend)continue;
             const recovered={...item,from:thread.members[0],story,storyVer:ver};
             if(thread.phoneReceipts?.includes(receipt)){
-              await backend.chatMutate(thread.id,()=>backend.chats.restoreStoryText(thread.id,recovered,receipt,occurrence));
-            } else if(legacy && thread.messages.some(m=>m.story===story && m.storyVer===ver && m.from===recovered.from && m.text===item.text)){
+              if(item.kind==='text')await backend.chatMutate(thread.id,()=>backend.chats.restoreStoryText(thread.id,recovered,receipt,occurrence));
+            } else if(legacy && item.kind==='text' && thread.messages.some(m=>m.story===story && m.storyVer===ver && m.from===recovered.from && m.text===item.text)){
               await backend.chats.append(thread.id,[],{receipt});
             } else {
               if(!await arrive(thread.id,[recovered],from,valid,receipt))continue;
@@ -1120,8 +1170,25 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
             const current = group || currentDm(threads, item.from);
             const target = current && chatWindows(threads, current).find(t => t.phoneReceipts?.includes(receipt));
             if (target) {
-              const saved=await backend.chatMutate(target.id,()=>backend.chats.restoreStoryText(target.id,{...item,story,storyVer:ver},receipt,occurrence));
-              if (saved) restored++;
+              if (item.kind === 'text') {
+                const saved=await backend.chatMutate(target.id,()=>backend.chats.restoreStoryText(target.id,{...item,story,storyVer:ver},receipt,occurrence));
+                if (saved) restored++;
+              }
+            } else if (!threads.some(t => t.phoneReceipts?.includes(receipt))) {
+              const dest = group || await dmWith(item.from, valid); requireChat(valid);
+              const thread = await backend.chats.get(dest.id); requireChat(valid);
+              if (thread && !thread.blocked && !thread.friend && canGroupSpeak(thread, item.from)) {
+                if (legacy && thread.messages.filter(m => m.story === story && m.storyVer === ver && m.from === item.from && m.kind === item.kind && m.text === (item.text || '') && (!item.amount || m.amount === item.amount)).length > occurrence) {
+                  await backend.chats.append(thread.id, [], {receipt});
+                } else {
+                  const arrived = await arrive(thread.id, [item], from, valid, receipt);
+                  if (arrived) {
+                    restored += arrived;
+                    const updated = await backend.chats.get(thread.id);
+                    if (updated) { const idx = threads.findIndex(t => t.id === updated.id); if (idx >= 0) threads[idx] = updated; else threads.push(updated); }
+                  }
+                }
+              }
             }
             continue;
           }
@@ -1512,7 +1579,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
 
   return {
     bubbleRewrite, drawRoleSticker, clockTick, startClock, remindTick, groupTalk, outfitChanged, peekLater, makeGroup, letterTick, loreTest,
-    readingReply, readingNote, reply, bring, bringPlan, tidyNotes, drawPhoto, storyPlan, storyReplied, deliver, phoneTextTarget, restoreLatestPhoneText, phoneAfter, phoneAfterPlan, askFriend,
+    readingReply, readingNote, reply, bring, bringPlan, tidyNotes, drawPhoto, storyPlan, storyReplied, deliver, phoneTextTarget, restoreLatestPhoneText, resolveContactName, phoneAfter, phoneAfterPlan, askFriend,
     reroll: threadId => reply(threadId, {reroll: true}),
     /** 停止回复: the reply being written for this chat is let go. */
     cancel: threadId => { stops.get(threadId)?.abort(); },

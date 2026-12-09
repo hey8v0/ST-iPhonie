@@ -192,9 +192,10 @@ export function extractMvuFromChat(chat = [], chatMetadata = null) {
     }
   }
   if (!current) {
-    for (let i = list.length - 1; i >= 0; i--) {
+    for (let i = list.length - 1, scanned = 0; i >= 0 && scanned < 40; i--) {
       const m = list[i];
       if (!m || m.is_user || m.is_system) continue;
+      scanned++;
       const parsed = parseProseStatusBlock(m.mes || '');
       if (!parsed) continue;
       if (!current) {

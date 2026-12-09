@@ -1,44 +1,28 @@
-import {replacePicture} from './replace-picture.js';
 import {objectURLs} from './object-urls.js';
-import {eraseBefore} from '../core/text-edit.js';
-import {currentDm, chatWindows, currentWindow, groupKey, EDITABLE_KINDS, lastRound, forwardLine, FRIEND_REASON_LIMIT, RECORDING_LIMITS, recordingFormat, REACTIONS, CHAIN_MODES, GAME_LIMITS} from '../core/chats.js';
+import {currentDm, chatWindows, currentWindow, groupKey, EDITABLE_KINDS, lastRound, FRIEND_REASON_LIMIT, RECORDING_LIMITS, recordingFormat, REACTIONS, CHAIN_MODES, GAME_LIMITS} from '../core/chats.js';
 import {eggOf, playEgg} from './chat-eggs.js';
 import {swipeRow, mountSwipeList} from './swipe-list.js';
 import {createView, esc, btn, field, input, textArea, select, toggle, heading, groupTitle, avatar, avatarPicture, empty, help, copyText, menu} from './common.js';
-import {songOf} from '../core/music.js';
 import {icon} from './icons.js';
 import {fly} from './carry.js';
-import {openImageViewer} from '../image-viewer.js';
-import {viewerHeart} from './photo-heart.js';
-import {editTags} from '../host-ask.js';
 import {saveFile, downloadAction, shareFile, canShareFiles} from '../download.js';
 import {momentsPanel, momentsNew, momentsSeen} from './moments.js';
-import {PROFILE_STATUS, BUBBLES, FRAMES, BACKGROUNDS, parseStickers, STICKER_MOODS, ROLE_STICKER_LIMIT, stickerName, contactStatus, statusText} from '../core/chat.js';
+import {PROFILE_STATUS, BUBBLES, FRAMES, BACKGROUNDS, contactStatus, statusText} from '../core/chat.js';
 import {BOARDS, BOARD_TYPES, cellsOf, cellName} from '../core/board.js';
 import {NARRATOR} from '../core/narration.js';
 import {wornSet} from '../core/bubble-css.js';
-import {syncBubbleCss, bubbleSetsSheet, bubblePreview} from './chat-bubbles.js';
-import {chatLongImage} from './chat-shot.js';
 import {callSummary} from '../core/call.js';
 import {preview, BLESSING, patText, noticeText, seconds} from './chat-preview.js';
 import {pendant} from './pendants.js';
-import {memorySheet} from './chat-memory.js';
-import {pictureInputs, photoTags, photoPicture} from '../core/draw.js';
 import {chatScene, sceneArt, sceneDark, syncMotion} from './chat-scenes.js';
 import {PREMIUM, yuan} from '../core/wallet.js';
-import {recordChatMessage} from './chat-recording.js';
-import {chatPictureSheet} from './chat-draw.js';
 import {fileTool, fileBody, showFile, filesToMessages} from './chat-files.js';
 import {previewBlob} from './thumbs.js';
-import {pickReplacement} from './replacement-album.js';
-import {storyLinkSheet, storyLinkNote} from './story-phone.js';
 import {pickerHTML, fillPicker, bindPicker, recentOf, useRecent, pickEmoji} from './emoji-picker.js';
 import {popAt} from './msg-pop.js';
 import {remindLabel} from '../core/remind.js';
 import {petLayer} from './chat-pets.js';
-import {petStrip} from './pet-sprites.js';
-import {PET_KINDS, PET_LIMITS, adoptPet} from '../core/pets.js';
-import {openWebSearchSettings, webSearchNote} from './web-share.js';
+import {eraseBefore} from '../core/text-edit.js';
 export {preview};
 
 // Chat app, QQ style: 消息 (conversations, with search, 置顶 and 免打扰), 联系人 (特别关心, friends, groups, profile cards)
@@ -152,9 +136,26 @@ export function chatApp(ctx) {
 
   // ---------- 宠物 (0.9.36): they live in the chats (ui/chat-pets.js) ----------
   const pets = () => api.getState().chat.pets || {list: [], show: true};
-  const petsLayer = petLayer({win: ctx.win, doc: ctx.doc, pets, onCard: id => petCard(id)});
+  const petsLayer = petLayer({win: ctx.win, doc: ctx.doc, pets, onCard: id => { commerceSheets().then(m => m.petCard(id)).catch(e => ctx.notify(e.message, {error: true})); }});
   const baseDispose = v.dispose.bind(v);
   v.dispose = () => { petsLayer.detach(); baseDispose(); };
+  // Lazy cold-path sheet loaders so opening Chat only parses the hot messaging surface.
+  let _stickerSheets = null, _commerceSheets = null, _extraSheets = null, _bubblesMod = null;
+  const bubblesMod = () => (_bubblesMod ||= import('./chat-bubbles.js'));
+  const stickerSheets = () => (_stickerSheets ||= import('./chat-stickers-sheets.js').then(m => m.createStickerSheets({
+    ctx, api, ownKey, shown, stickerImg, paintStickers, bubbleURL, syncPanel, isPanelStickers: () => panel === 'stickers'
+  })));
+  const commerceSheets = () => (_commerceSheets ||= import('./chat-commerce-sheets.js').then(m => m.createCommerceSheets({
+    ctx, api, sheet, value, ownKey, shown, you, engine, profile, pets, bubbleSets, bubbleLook, render,
+    getThread: () => thread, getThreadId: () => threadId, setStick: on => { stick = on; }
+  })));
+  const extraSheets = () => (_extraSheets ||= import('./chat-extra-sheets.js').then(m => m.createExtraSheets({
+    ctx, api, v, sheet, value, shown, groupName, myName, profile, voiceText, threadAvatar, stamp, post, render, open,
+    setSelecting: next => { selecting = next; }, pickedMessages, chatTitle, messageMenu, voiceTextSheet, callsSheet,
+    bringSheet, setPace, avatarSheet, bubbleURL, getThread: () => thread, getThreadId: () => threadId,
+    getMode: () => mode, getKnownThreads: () => knownThreads,
+    setSettingsPaint: (fn, expected) => { if (fn !== null || settingsPaint === expected) settingsPaint = fn; }
+  })));
 
   // ---------- The user (我) ----------
   const profile = () => api.readState().chat.profile;
@@ -235,7 +236,8 @@ export function chatApp(ctx) {
    * 带进剧情: 这一次 (pick messages for the next story reply, once) or 一直带着 (the story always knows this chat: its
    * memory and whatever is not written up yet). Both can be on; what is picked goes in word for word as well.
    */
-  function bringSheet({over = false, onClose = () => render(), beforePick = () => {}} = {}) {
+  async function bringSheet({over = false, onClose = () => render(), beforePick = () => {}} = {}) {
+    const {storyLinkSheet} = await import('./story-phone.js');
     return storyLinkSheet(ctx, {over, onClose, threadId: mode === 'thread' ? threadId : '', onPick: () => {
       beforePick(); selecting = new Set(); pickFor = 'bring'; panel = null; render();
     }});
@@ -463,7 +465,7 @@ export function chatApp(ctx) {
           render(); ctx.notify('买下并换上了');
         }
         if (action === 'me-bg-photo') { d.close(); await pickBackground(); }
-        if (action === 'me-custom') { d.close(); bubbleSetsSheet(ctx, api, {look: bubbleLook(), changed: () => render()}); }
+        if (action === 'me-custom') { d.close(); const {bubbleSetsSheet} = await bubblesMod(); bubbleSetsSheet(ctx, api, {look: bubbleLook(), changed: () => render()}); }
         if (action === 'me-bg-clear') { api.saveChatOptions({profile: {backgroundPhoto: ''}}); d.body.innerHTML = draw(); render(); }
       } catch (error) { ctx.notify(error.message, {error: true}); }
     });
@@ -719,7 +721,7 @@ export function chatApp(ctx) {
     const why = typer === null ? failed.get(threadId) : '';
     bsets = bubbleSetsFor(thread);
     const custom = !!bsets.mine || thread.members.some(n => bsets.theirs(n));
-    if (custom) syncBubbleCss(ctx.doc, bubbleSets());
+    if (custom) bubblesMod().then(({syncBubbleCss}) => { if (!v.disposed) syncBubbleCss(ctx.doc, bubbleSets()); }).catch(() => {});
     const rowsWanted = [];
     if (drawn.from) rowsWanted.push({key: 'older', html: `<button type="button" class="chat-older" data-action="older">${icon('back')}更早的 ${drawn.from} 条消息</button>`});
     if (list.length) list.slice(drawn.from).forEach((m, j) => rowsWanted.push({key: 'm:' + m.id, html: messageHTML(m, drawn.from + j, list)}));
@@ -996,6 +998,8 @@ export function chatApp(ctx) {
     }
     stopRecordingPlayback();
     api.stop?.();
+    const {recordChatMessage} = await import('./chat-recording.js');
+    if (!current()) return;
     const d = recordChatMessage(ctx, {send: async value => {
       if (!current()) throw Error('聊天已切换，请重新打开录音');
       await post([{from:'me', kind:'voice'}], {
@@ -1009,18 +1013,21 @@ export function chatApp(ctx) {
     d.onClose(() => { if (recordingSheet === d) recordingSheet = null; });
   }
   async function paintVoices() {
-    const status = api.status();
-    for (const el of v.root.querySelectorAll('.voice-msg[data-mid]')) {
-      const m = thread?.messages.find(x => x.id === el.dataset.mid);
-      if (!m) continue;
-      if (m.voiceDuration) continue;
-      if (m.recording) { paintRecording(el); continue; }
+    const status = api.status(), msgs = thread?.messages;
+    if (!msgs?.length) return;
+    const nodes = [...v.root.querySelectorAll('.voice-msg[data-mid]')];
+    if (!nodes.length) return;
+    const byId = new Map(msgs.map(x => [x.id, x]));
+    await Promise.all(nodes.map(async el => {
+      const m = byId.get(el.dataset.mid);
+      if (!m || m.voiceDuration) return;
+      if (m.recording) { paintRecording(el); return; }
       const on = ['playing', 'paused', 'generating'].includes(status.phase) && status.line?.text === m.text && status.line?.role === m.from;
       const state = on ? (status.phase === 'generating' ? 'generating' : 'playing') : await api.lineState(lineOf(m));
-      if (!el.isConnected) continue;
+      if (!el.isConnected) return;
       el.dataset.state = state;
       el.querySelector('.v-ico').innerHTML = state === 'generating' ? icon('spin') : icon(state === 'playing' ? 'pause' : 'play', true);
-    }
+    }));
   }
   async function photoViewer(message, img) {
     const id = threadId, mid = message.id;
@@ -1030,6 +1037,10 @@ export function chatApp(ctx) {
       if (photo) versions.push({photoId, photo, src: await photoURL(photoId)});
     }
     if (v.disposed || threadId !== id || !versions.length) return;
+    const [{openImageViewer}, {viewerHeart}, {replacePicture}, {editTags}, {pictureInputs, photoTags, photoPicture}] = await Promise.all([
+      import('../image-viewer.js'), import('./photo-heart.js'), import('./replace-picture.js'), import('../host-ask.js'), import('../core/draw.js')
+    ]);
+    if (v.disposed || threadId !== id) return;
     const current = async () => (await api.getThread(id))?.messages.find(m => m.id === mid);
     const request = m => {
       const names = [...api.getState().routes.map(r => r.name), api.userName?.() || myName()];
@@ -1043,7 +1054,6 @@ export function chatApp(ctx) {
       if (tags !== undefined) await api.updateChatMessage(id, mid, {imageTags: tags});
       await api.chatDrawPhoto(id, mid, paid);
     };
-    // 改提示词再画 the way the story's pictures are: 看中文, and saying in words how to change it.
     const rewrite = async () => {
       const m = await current(); if (!m) throw Error('这条消息已不存在');
       const tags = await editTags({doc: ctx.doc, text: m.imageTags || '', ask: (text, mode, wish) => api.tagText ? api.tagText(text, mode, wish) : Promise.reject(Error('看中文和改要在酒馆里用')),
@@ -1083,15 +1093,17 @@ export function chatApp(ctx) {
   }
   async function paintPhotos() {
     paintStickers();
-    // A photo seen before comes with the page, in the place it had: scrolled back up a chat, a new message would otherwise throw the page out of where it was.
-    for (const img of v.root.querySelectorAll('img[data-chat-photo]')) {
-      const id = img.dataset.chatPhoto, url = await bubbleURL(id);
-      if (!img.isConnected) continue;
-      if (!url) { img.closest('.chat-photo')?.classList.add('missing'); continue; }
-      if (img.getAttribute('src') === url) continue;
+    const imgs = [...v.root.querySelectorAll('img[data-chat-photo]')];
+    await Promise.all(imgs.map(async img => {
+      const id = img.dataset.chatPhoto, cached = bubbleURLs.get(id);
+      if (cached && img.getAttribute('src') === cached) return;
+      const url = cached || await bubbleURL(id);
+      if (!img.isConnected) return;
+      if (!url) { img.closest('.chat-photo')?.classList.add('missing'); return; }
+      if (img.getAttribute('src') === url) return;
       img.addEventListener('load', () => { if (img.offsetWidth && img.offsetHeight) photoSizes.set(id, `width:${img.offsetWidth}px;height:${img.offsetHeight}px`); }, {once: true});
       img.src = url;
-    }
+    }));
   }
 
   // Leaving a list (消息 or 联系人) for a chat, a profile or a form remembers where it was; coming back to the same tab puts it there again.
@@ -1219,6 +1231,8 @@ export function chatApp(ctx) {
   async function sendPhoto() {
     const id=threadId, space=spaceTurn;
     const current=()=>!v.disposed && mode==='thread' && threadId===id && spaceTurn===space;
+    const {pickReplacement} = await import('./replacement-album.js');
+    if (!current()) return;
     const selected=await pickReplacement(ctx,api,{title:'发送照片',accept:'image/png,image/jpeg,image/webp,image/avif,image/gif'});
     if(!selected || !current())return;
     const photo=typeof selected==='string'?await api.getPhoto(selected):selected;
@@ -1276,25 +1290,7 @@ export function chatApp(ctx) {
       }
     });
   }
-  /** 分享歌: what is playing, a song of the 歌单, or any song typed in; it shows as a card they can play too. */
-  async function shareSong() {
-    const playing = (() => { try { const t = api.musicStatus?.()?.track; return t?.title && t.from !== 'bgm' ? t : null; } catch { return null; } })();
-    const mine = (await api.listSongs?.().catch(() => []) || []).filter(x => x.title).slice(0, 60);
-    const name = s => s.artist ? `${s.title} - ${s.artist}` : s.title;
-    const row = (s, note = '') => `<button type="button" class="list-row" data-action="song-pick" data-title="${esc(s.title)}" data-artist="${esc(s.artist || '')}">${icon('music')}<span><strong>${esc(s.title)}</strong><small>${esc([s.artist, note].filter(Boolean).join(' · '))}</small></span></button>`;
-    const d = sheet('分享歌', `${field('歌', input('song', playing ? name(playing) : '', 'text', 'maxlength="200" placeholder="歌名 - 歌手，比如：晴天 - 周杰伦"'))}${field('想说的话', input('note', '', 'text', 'maxlength="200" placeholder="可以不写"'))}
-      <div class="actions">${btn('song-send', icon('send') + '发送', 'primary')}</div>
-      ${playing || mine.length ? `<div class="pick-list">${playing ? row(playing, '正在听') : ''}${mine.map(s => row(s)).join('')}</div>` : '<p class="hint">「音乐」里的歌单和正在听的歌会列在这里；也可以直接写歌名。</p>'}`, {
-      'song-pick': b => { const box = d.body.querySelector('[data-field=song]'); box.value = name({title: b.dataset.title, artist: b.dataset.artist}); box.focus(); },
-      'song-send': async () => {
-        const song = songOf(value(d, 'song'));
-        if (!song.title) throw Error('写一下歌名');
-        const text = value(d, 'note');
-        d.close();
-        await post([{from: 'me', kind: 'song', song, ...(text ? {text} : {})}]);
-      }
-    });
-  }
+  async function shareSong() { return (await extraSheets()).shareSong(); }
   /** A song written in a chat: played once it has been sung, else its page, to read and sing. False when its draft has gone. */
   async function openWritten(song) {
     const draft = await api.getSongDraft?.(song.draft).catch(() => null);
@@ -1331,25 +1327,6 @@ export function chatApp(ctx) {
     });
   }
   const rollDice = () => post([{from: 'me', kind: 'dice', text: String(1 + Math.floor(Math.random() * 6))}]);
-  /** 给表情包起名: the ones just brought in, each with its name in a box; 保存 keeps all the names at once. */
-  function nameStickers(names) {
-    const all = () => api.getState().chat.stickers || [], fresh = names.map(n => all().find(s => s.name === n)).filter(Boolean);
-    if (!fresh.length) return;
-    const d = ctx.dialog('给表情包起名', `<p class="help-copy">对方按名字挑着发，写清楚是什么表情，比如「开心」「委屈巴巴」。</p>
-      <div class="sticker-names">${fresh.map((s, i) => `<label class="sticker-name">${stickerImg(s)}<input type="text" data-sticker-name="${i}" value="${esc(s.name)}" maxlength="20" aria-label="第 ${i + 1} 个的名字"></label>`).join('')}</div>
-      <div class="actions">${btn('sticker-names-save', '保存', 'primary')}</div>`);
-    paintStickers(d.body);
-    d.body.addEventListener('click', e => {
-      if (!e.target.closest('[data-action=sticker-names-save]')) return;
-      const next = new Map(fresh.map((s, i) => [s.photoId, stickerName(d.body.querySelector(`[data-sticker-name="${i}"]`).value) || s.name]));
-      const others = all().filter(s => !next.has(s.photoId)), taken = new Set(others.map(s => s.name)), renamed = [];
-      for (const s of fresh) { let name = next.get(s.photoId), n = 2; while (taken.has(name)) name = stickerName(`${next.get(s.photoId)}${n++}`); taken.add(name); renamed.push({name, photoId: s.photoId}); }
-      try { api.saveChatOptions({stickers: [...others, ...renamed]}); } catch (error) { ctx.notify(error.message, {error: true}); return; }
-      d.close();
-      if (panel === 'stickers') syncPanel();
-      ctx.notify(`导入了 ${renamed.length} 个表情包`);
-    });
-  }
 
   // ---------- 群游戏 (0.9.34): cards in a group chat; the members play by the 群游戏 block of 系统提示词 ----------
   function gameHTML(m) {
@@ -1485,202 +1462,34 @@ export function chatApp(ctx) {
     await post([{from: 'me', kind: 'game', game: {type, them: thread.members[0], first, moves: []}}]);
     if (first !== 'me') requestReply();
   }
-  // ---------- 慢递信件 (0.9.36) ----------
-  const LETTER_SPANS = Object.freeze({day: ['明天', 1], three: ['三天后', 3], week: ['一周后', 7]});
-  /** A letter to the one of this private chat, and when it should get there; TA writes back when it arrives. */
-  function letterSheet() {
-    if (thread?.type !== 'dm') return;
-    const them = thread.members[0];
-    let span = 'day';
-    const d = sheet(`给${shown(them)}写信`, `<div class="letter-paper writing">${textArea('letter-text', '', `rows="10" maxlength="3000" placeholder="${esc(shown(them))}：\n\n……"`)}</div>
-      <div class="field"><span>什么时候寄到</span><div class="segmented" role="group" aria-label="什么时候寄到">${Object.entries(LETTER_SPANS).map(([k, [label]]) => `<button type="button" data-letter-span="${k}" aria-pressed="${k === span}">${label}</button>`).join('')}</div></div>
-      <div class="actions">${btn('letter-go', icon('mail') + '寄出', 'primary')}</div>`, {
-      'letter-go': async () => {
-        const text = value(d, 'letter-text');
-        if (!text) { ctx.notify('先写点什么'); return; }
-        d.close();
-        await post([{from: 'me', kind: 'letter', letter: {text, arriveAt: Date.now() + LETTER_SPANS[span][1] * 86_400_000}}]);
-        ctx.notify(`信寄出了，${LETTER_SPANS[span][0]}寄到。TA 收到会回信，回信也要过一阵才到。`);
-      }
-    });
-    d.body.addEventListener('click', e => {
-      const b = e.target.closest('[data-letter-span]');
-      if (!b) return;
-      span = b.dataset.letterSpan;
-      for (const x of d.body.querySelectorAll('[data-letter-span]')) x.setAttribute('aria-pressed', String(x === b));
-    });
-  }
-  /** A letter read: one that came is opened (the first time it unfolds). tid: its chat; partner: who it is with. */
-  async function letterView(m, {tid = threadId, partner = thread?.members[0], over = false} = {}) {
-    const l = m.letter || {}, mine = m.from === 'me', first = !mine && !l.opened;
-    if (first) await api.updateChatMessage(tid, m.id, {letter: {opened: true}}).catch(() => {});
-    const d = sheet(mine ? `寄给${shown(partner)}的信` : `${shown(m.from)}的来信`, `<div class="letter-paper${first ? ' unfolding' : ''}"><p class="lp-meta">${esc(new Date(m.at).toLocaleDateString('zh-CN'))}${mine ? (l.arriveAt > Date.now() ? ` 寄出 · ${esc(remindLabel(l.arriveAt))} 寄到` : ' 寄出 · 已送到') : ' 收到'}</p><div class="lp-text">${esc(l.text || '')}</div></div>
-      ${tid === threadId ? `<div class="actions">${btn('letter-menu', '消息选项', 'secondary')}</div>` : ''}`, {'letter-menu': () => { d.close(); messageMenu(m); }}, {over});
-  }
-  /** Every letter with someone (all of their private chats), the newest first, and the ones on their way to the user. */
-  async function lettersSheet(name) {
-    const threads = (await api.listThreads()).filter(t => t.type === 'dm' && t.members[0] === name), all = [];
-    for (const t of threads) for (const m of (await api.getThread(t.id))?.messages || []) if (m.kind === 'letter') all.push({m, tid: t.id});
-    all.sort((a, b) => b.m.at - a.m.at);
-    const coming = threads.flatMap(t => t.post || []).sort((a, b) => a.arriveAt - b.arriveAt);
-    const d = sheet(`和${shown(name)}的信`, (coming.length ? `<p class="hint letter-coming">${coming.map(c => `${esc(shown(name))}的回信在路上，${esc(remindLabel(c.arriveAt))} 寄到`).join('<br>')}</p>` : '')
-      + (all.length ? `<div class="group">${all.map(({m, tid}) => `<button type="button" class="list-row" data-action="letter-read" data-tid="${esc(tid)}" data-mid="${esc(m.id)}">${icon('mail')}<span><strong>${m.from === 'me' ? '寄出' : '收到'} · ${esc(stamp(m.at))}</strong><small>${esc(String(m.letter.text).replace(/\s+/g, ' ').slice(0, 30))}</small></span>${icon('next')}</button>`).join('')}</div>`
-        : `<p class="hint">还没有和 TA 通过信。在和 TA 的私聊里点「＋ → 写信」。</p>`), {
-      'letter-read': async b => { const x = all.find(a => a.m.id === b.dataset.mid); if (x) await letterView(x.m, {tid: x.tid, partner: name, over: true}); }
-    });
-  }
-  /** 衣柜 × 聊天 (0.9.35): clothes shown in a chat, all of it. */
-  function outfitSheet(m) {
-    const o = m.outfit || {}, owner = String(o.owner || '').replace(/^role:/, '');
-    const d = sheet(o.name || '穿搭', `${o.photoId ? '<img class="outfit-photo" alt="">' : ''}<p class="help-copy">${esc(o.text || '')}</p>${o.owner && o.owner !== 'me' ? `<p class="hint">给${esc(shown(owner))}搭的</p>` : ''}
-      <div class="actions">${btn('outfit-menu', '消息选项', 'secondary')}</div>`, {'outfit-menu': () => { d.close(); messageMenu(m); }});
-    if (o.photoId) bubbleURL(o.photoId).then(url => { const img = d.body.querySelector('.outfit-photo'); if (img && url) img.src = url; }).catch(() => {});
-  }
-  /** 浏览器 × 聊天: a shared webpage or video card; opens inside the Phone Browser, copies the link, or opens externally. */
-  function webSheet(m) {
-    const p = m.page || {}, isVideo = p.mediaKind === 'video', pic = p.coverId || p.screenshotId || '';
-    const d = sheet(p.title || (isVideo ? '视频分享' : '网页分享'), `${pic ? '<img class="outfit-photo" alt="">' : ''}
-      ${p.summary ? `<p class="help-copy">${esc(p.summary)}</p>` : ''}
-      ${p.selection ? `<p class="hint">摘录：「${esc(p.selection)}」</p>` : ''}
-      <p class="hint" style="word-break:break-all">${esc(p.url || '')}</p>
-      <div class="pick-list">
-        ${p.url && ctx.openBrowser ? `<button type="button" class="list-row" data-action="web-in-phone">${icon('browser')}<span><strong>在小手机浏览器打开</strong><small>${esc(p.site || '直接阅读或播放')}</small></span>${icon('next')}</button>` : ''}
-        ${p.url ? `<button type="button" class="list-row" data-action="web-copy">${icon('copy')}<span><strong>复制链接</strong></span></button>` : ''}
-        ${p.url ? `<a class="list-row" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${icon('share')}<span><strong>外部浏览器打开</strong></span>${icon('next')}</a>` : ''}
-        <button type="button" class="list-row" data-action="web-menu">${icon('more')}<span><strong>消息选项</strong><small>回应、引用、编辑附言、转发、删除</small></span>${icon('next')}</button>
-      </div>`, {
-      'web-in-phone': () => { d.close(); ctx.openBrowser?.(p.url, p.title); },
-      'web-copy': async () => { d.close(); ctx.notify(await copyText(ctx.win, p.url) ? '链接已复制' : '这个浏览器不让复制，可以手动复制'); },
-      'web-menu': () => { d.close(); messageMenu(m); }
-    });
-    if (pic) bubbleURL(pic).then(url => { const img = d.body.querySelector('.outfit-photo'); if (img && url) img.src = url; }).catch(() => {});
-  }
-
-  // ---------- 聊天装扮 of one person (0.9.34): their bubbles (a set of 自定义气泡) and their background ----------
+  // ---------- 慢递信件 / 穿搭 / 网页 / 装扮 / 表情包 / 红包 / 礼物 / 钱包 / 商城 / 合并转发 / 长图 (lazy-loaded) ----------
   const backgroundName = v => !v ? '' : v.startsWith('photo:') ? '相册照片' : BACKGROUNDS[v] || PREMIUM.background?.[v]?.[0] || v;
   function lookLine(name) {
     const chat = api.getState().chat, key = ownKey(name), set = bubbleSets().find(s => s.id === chat.bubbleOf?.[key]), bg = backgroundName(chat.bgOf?.[key]);
     return set || bg ? [set && `气泡：${set.name}`, bg && `背景：${bg}`].filter(Boolean).join(' · ') : '跟我的一样';
   }
-  function personLookSheet(name) {
-    const key = ownKey(name), look = bubbleLook();
-    const draw = () => {
-      const chat = api.getState().chat, sets = bubbleSets(), mine = chat.bubbleOf?.[key] || '', bg = chat.bgOf?.[key] || '', w = api.wallet();
-      syncBubbleCss(ctx.doc, sets);
-      const bgs = [...Object.entries(BACKGROUNDS), ...Object.entries(PREMIUM.background || {}).filter(([k]) => w.owned.includes('background:' + k)).map(([k, [l]]) => [k, l])];
-      return groupTitle('聊天气泡') + `<div class="group bubble-sets">${[`<button type="button" class="list-row bubble-set-main" data-look-bubble="" aria-pressed="${!mine}"><span class="bubble-set-name"><strong>跟我的一样</strong></span></button>`,
-        ...sets.map(s => `<button type="button" class="list-row bubble-set-main" data-look-bubble="${esc(s.id)}" aria-pressed="${mine === s.id}">${bubblePreview(s.id, look, {mini: true})}<span class="bubble-set-name"><strong>${esc(s.name)}</strong></span></button>`)].join('')}</div>`
-        + (sets.length ? '' : '<p class="hint">还没有自定义的气泡：在「我 → 个性装扮 → 聊天气泡 → 自定义」里做一套。</p>')
-        + groupTitle('聊天背景') + `<div class="deco-row"><button type="button" class="deco" data-look-bg="" data-background="" aria-pressed="${!bg}"><span class="deco-sample look-same" aria-hidden="true">${icon('person')}</span><span>跟我的一样</span></button>${bgs.map(([k, l]) => `<button type="button" class="deco" data-look-bg="${esc(k)}" data-background="${esc(k)}" aria-pressed="${bg === k}"><span class="deco-sample" aria-hidden="true">${sceneArt(k)}</span><span>${esc(l)}</span></button>`).join('')}<button type="button" class="deco" data-look-photo data-background="" aria-pressed="${bg.startsWith('photo:')}"><span class="deco-sample look-same" aria-hidden="true">${icon('image')}</span><span>相册照片</span></button></div>`;
-    };
-    const d = ctx.dialog(`和${shown(name)}聊天的装扮`, draw());
-    d.body.addEventListener('click', async e => {
-      const b = e.target.closest('[data-look-bubble], [data-look-bg], [data-look-photo]');
-      if (!b) return;
-      try {
-        if (b.hasAttribute('data-look-photo')) { d.close(); await pickPersonPhoto(name); return; }
-        if (b.hasAttribute('data-look-bubble')) api.saveChatOptions({bubbleOf: {[key]: b.dataset.lookBubble || null}});
-        else api.saveChatOptions({bgOf: {[key]: b.dataset.lookBg || null}});
-        d.body.innerHTML = draw();
-        render();
-      } catch (error) { ctx.notify(error.message, {error: true}); }
-    });
-  }
-  async function pickPersonPhoto(name) {
-    const id = await pickReplacement(ctx, api, {title:`选一张和${shown(name)}聊天的背景`, device:false});
-    if (!id) return;
-    api.saveChatOptions({bgOf: {[ownKey(name)]: 'photo:' + id}});
-    render();
-    personLookSheet(name);
-  }
-
-  // ---------- 表情包 ----------
-  /** A sticker's picture: an address on the web, or a photo of the album (painted with paintStickers). */
+  const ownStickers = name => api.getState().chat.roleStickers?.[ownKey(name)] || [];
   const stickerImg = s => s.photoId ? `<img data-sticker-photo="${esc(s.photoId)}"${photoURLs.get(s.photoId) ? ` src="${esc(photoURLs.get(s.photoId))}"` : ''} alt="" draggable="false">` : `<img src="${esc(s.url)}" alt="" loading="lazy" referrerpolicy="no-referrer" draggable="false">`;
-  /** Import (「名字URL, 名字URL」), look through, remove; the same text copies them out to share. */
-  function manageStickers() {
-    const list = () => api.getState().chat.stickers || [];
-    const removeAction = {key:'delete', icon:'trash', label:'删除', danger:true};
-    const rows = () => list().slice().reverse().map(s => swipeRow(s.name,
-      `<div class="sticker-row">${stickerImg(s)}<span><strong>${esc(s.name)}</strong><small>${esc(s.url || '从图片导入的，在相册「表情包」里')}</small></span></div>`,
-      [removeAction], {label:s.name})).join('') || '<p class="hint">还没有表情包。</p>';
-    const d = ctx.dialog('表情包', `<p class="help-copy">粘贴「名字+图片网址」，一个一行或用逗号隔开，比如：<br><code>开心https://…/a.gif, 委屈https://…/b.png</code><br>名字中间别有空格；同名的会换成新的。对方也会按名字从里面挑着发。</p>
-      ${field('导入', textArea('sticker-text', '', 'rows="4" placeholder="开心https://example.com/happy.gif, 生气https://example.com/angry.png"'))}
-      <div class="actions sticker-import-actions">${btn('sticker-import', icon('import') + '导入', 'primary')}${btn('sticker-copy', icon('copy') + '复制全部', 'secondary')}
-        <label class="secondary file-button">${icon('image')}<span>从图片导入</span><input type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple data-sticker-files hidden></label></div>
-      ${groupTitle('已有', `<small data-sticker-count>${list().length}</small>`)}<div class="sticker-manage" data-sticker-list>${rows()}</div>
-      <div class="actions">${btn('sticker-clear', icon('trash') + '清空表情包', 'danger')}</div>`);
-    const stickerList = d.body.querySelector('[data-sticker-list]');
-    const redraw = () => { stickerList.innerHTML = rows(); d.body.querySelector('[data-sticker-count]').textContent = list().length; paintStickers(d.body); if (panel === 'stickers') syncPanel(); };
-    const remove = names => {
-      const chosen = new Set(names);
-      api.saveChatOptions({stickers: list().filter(s => !chosen.has(s.name))});
-      redraw();
-    };
-    const swipe = mountSwipeList(stickerList, {ctx, bulk:[removeAction],
-      onAction:async (_key, name) => {
-        try {
-          if (await ctx.confirm(`删除表情包「${name}」？`, '聊天里发过的还在。', {over: true}) && d.live) remove([name]);
-        } catch (error) { ctx.notify(error.message, {error:true}); }
-      },
-      onBulk:async (_key, names) => {
-        if (await ctx.confirm(`删除 ${names.length} 个表情包？`, '聊天里发过的还在。', {over:true}) && d.live) remove(names);
-      }});
-    d.onClose(() => swipe.dispose());
-    paintStickers(d.body);
-    // 从图片导入: into the album (相簿「表情包」), each named after its file; then one page to name them all.
-    d.body.addEventListener('change', e => {
-      const box = e.target.closest('[data-sticker-files]'), files = [...(box?.files || [])];
-      if (!files.length) return;
-      box.value = '';
-      (async () => {
-        if (files.length > 60) ctx.notify('一次最多导入 60 张，先导入前 60 张');
-        const taken = new Set(list().map(s => s.name)), made = [];
-        for (const [i, file] of files.slice(0, 60).entries()) {
-          let name = stickerName(file.name.replace(/\.[^.]+$/, '')) || '表情', n = 2;
-          while (taken.has(name)) name = stickerName(`${name.replace(/\d+$/, '')}${n++}`);
-          taken.add(name);
-          const ext = /gif/.test(file.type) ? 'gif' : /png/.test(file.type) ? 'png' : /webp/.test(file.type) ? 'webp' : 'jpg';
-          const photo = await api.addPhoto({name: `表情包-我-${Date.now()}${i ? '-' + i : ''}.${ext}`, blob: file});
-          made.push({name, photoId: photo.id});
-        }
-        api.saveChatOptions({stickers: [...list(), ...made]});
-        redraw();
-        nameStickers(made.map(s => s.name));
-      })().catch(error => ctx.notify(error.message, {error: true}));
-    });
-    d.body.addEventListener('click', e => {
-      const b = e.target.closest('[data-action]');
-      if (!b) return;
-      e.preventDefault();
-      (async () => {
-        switch (b.dataset.action) {
-          case 'sticker-import': {
-            const box = d.body.querySelector('[data-field=sticker-text]'), found = parseStickers(box.value);
-            if (!found.length) throw Error('没认出表情包：要写成「名字」紧跟「http 开头的图片网址」');
-            const before = new Set(list().map(s => s.name));
-            const fresh = found.filter(s => !before.has(s.name)).length;
-            if (fresh < found.length && (!await ctx.confirm('覆盖同名表情包？', `已有的 ${found.length - fresh} 个同名表情包会换成这次导入的图片。`, {over: true}) || !d.live)) break;
-            api.saveChatOptions({stickers: [...list(), ...found]});
-            box.value = ''; redraw();
-            ctx.notify(`导入了 ${found.length} 个表情包${found.length - fresh ? `（${found.length - fresh} 个同名的换成了新的）` : ''}`);
-            break;
-          }
-          case 'sticker-copy': {
-            const web = list().filter(s => s.url);
-            if (!web.length) { ctx.notify(list().length ? '从图片导入的表情包在相册里，没有网址可以复制' : '还没有表情包'); break; }
-            await copyText(ctx.win, web.map(s => s.name + s.url).join(',\n'));
-            ctx.notify(web.length < list().length ? `已复制 ${web.length} 个（从图片导入的在相册里，没有网址）` : '已复制，可以发给别人导入');
-            break;
-          }
-          case 'sticker-clear':
-            if (!list().length || !await ctx.confirm('清空表情包？', `${list().length} 个表情包都会删除（聊天里发过的还在）。`, {over:true})) break;
-            swipe.done();
-            api.saveChatOptions({stickers: []}); redraw(); break;
-        }
-      })().catch(error => ctx.notify(error.message, {error: true}));
-    });
-  }
+  const letterSheet = () => extraSheets().then(m => m.letterSheet());
+  const letterView = (m, opts) => extraSheets().then(x => x.letterView(m, opts));
+  const lettersSheet = name => extraSheets().then(x => x.lettersSheet(name));
+  const outfitSheet = m => extraSheets().then(x => x.outfitSheet(m));
+  const webSheet = m => extraSheets().then(x => x.webSheet(m));
+  const personLookSheet = name => commerceSheets().then(x => x.personLookSheet(name));
+  const manageStickers = () => stickerSheets().then(x => x.manageStickers());
+  const roleStickersSheet = name => stickerSheets().then(x => x.roleStickersSheet(name));
+  const openPacket = m => commerceSheets().then(x => x.openPacket(m));
+  const openTransfer = m => commerceSheets().then(x => x.openTransfer(m));
+  const sendGift = () => commerceSheets().then(x => x.sendGift());
+  const openGift = m => commerceSheets().then(x => x.openGift(m));
+  const openWallet = () => commerceSheets().then(x => x.openWallet());
+  const openShop = start => commerceSheets().then(x => x.openShop(start));
+  const pickedMessages = () => thread.messages.filter(m => selecting?.has(m.id) && !LINE_KINDS.includes(m.kind));
+  const chatTitle = t => t.type === 'group' ? `群聊「${t.name}」` : `${myName()}和${shown(t.members[0])}`;
+  const forwardPicked = () => extraSheets().then(x => x.forwardPicked());
+  const forwardSheet = m => extraSheets().then(x => x.forwardSheet(m));
+  const longImage = () => extraSheets().then(x => x.longImage());
+
   function insertText(text) {
     const el = v.root.querySelector('[data-field=draft]');
     if (!el) return;
@@ -1698,348 +1507,6 @@ export function chatApp(ctx) {
     el.setSelectionRange(erased.caret, erased.caret);
     keepDraft(threadId, el.value);
     syncSend();
-  }
-
-  // ---------- Red packets and transfers ----------
-  function openPacket(m) {
-    const mine = m.from === 'me', opened = m.state === 'opened';
-    const status = opened ? (m.openedBy === 'me' ? '已存入零钱' : `${esc(you(m.openedBy))} 已领取`) : mine ? '等对方领取' : '';
-    const d = sheet(`${you(m.from)}的红包`, `<div class="packet-open${opened || mine ? ' shown' : ''}">${avatar(m.from === 'me' ? '我' : m.from, mine ? 'none' : engine(m.from), 54)}
-      <p class="po-from">${esc(mine ? '你发出的红包' : m.from + ' 发出的红包')}</p><p class="po-wish">${esc(m.text || BLESSING)}</p>
-      ${opened || mine ? `<p class="po-amount">¥${esc(m.amount)}</p><p class="po-state">${status}</p>` : btn('packet-open', '開', 'packet-coin', 'aria-label="拆开红包"')}</div>`, {
-      'packet-open': async () => {
-        d.close();
-        await api.takeSent(threadId, m.id, true);
-        ctx.notify(`领到 ¥${m.amount}，已存入零钱`);
-      }
-    });
-  }
-  function openTransfer(m) {
-    const mine = m.from === 'me', waiting = m.state === 'sent';
-    const state = {sent: mine ? '等对方收款' : '待你收款', accepted: mine ? '对方已收款' : '你已收款', returned: mine ? '对方已退还' : '你已退还'}[m.state];
-    const settle = next => async () => {
-      d.close();
-      await api.takeSent(threadId, m.id, next === 'accepted');
-      if (next === 'accepted') ctx.notify(`收下 ¥${m.amount}，已存入零钱`);
-    };
-    const d = sheet(mine ? '转账' : `${m.from}的转账`, `<div class="transfer-open"><span class="to-ico">${icon(waiting ? 'swap' : m.state === 'accepted' ? 'check' : 'undo')}</span><p class="po-state">${esc(state)}</p><p class="po-amount">¥${esc(m.amount)}</p>${m.text ? `<p class="po-wish">${esc(m.text)}</p>` : ''}</div>
-      ${!mine && waiting ? `<div class="actions">${btn('transfer-accept', '收款', 'primary')}</div><div class="actions">${btn('transfer-return', '退还', 'text-button')}</div>` : ''}`, {
-      'transfer-accept': settle('accepted'),
-      'transfer-return': settle('returned')
-    });
-  }
-
-  // ---------- 礼物 ----------
-  /** The user picks a gift from the shop, pays for it from the wallet and sends it; it can go into the story too. */
-  function sendGift() {
-    const w = api.wallet(), gifts = api.shopCatalog().gifts;
-    let picked = null;
-    const d = sheet(`送礼物给${thread.members[0]}`, `<p class="wallet-line">${icon('wallet')}零钱 ¥${esc(yuan(w.balance))}</p>
-      <div class="gift-grid">${gifts.map(g => `<button type="button" class="gift-item" data-action="gift-pick" data-id="${esc(g.id)}" aria-pressed="false"${g.price > w.balance ? ' data-short' : ''}><span class="gi-emoji" aria-hidden="true">${esc(g.emoji)}</span><strong>${esc(g.name)}</strong><small>¥${esc(yuan(g.price))}</small></button>`).join('')}</div>
-      ${field('附言', input('note', '', 'text', 'maxlength="60" placeholder="可以不写"'))}
-      ${toggle('bring', '带进剧情', false, '打开后，下一次正文回复会知道你送了这份礼物（和聊天里的「带进剧情」一样，用一次）。')}
-      <div class="actions">${btn('gift-send', icon('gift') + '买下并送出', 'primary')}</div>
-      <div class="actions">${btn('gift-shop', icon('shop') + '去商城加自己的礼物', 'text-button')}</div>`, {
-      'gift-pick': b => { picked = b.dataset.id; for (const x of d.body.querySelectorAll('.gift-item')) x.setAttribute('aria-pressed', String(x === b)); },
-      'gift-send': async () => {
-        if (!picked) throw Error('先选一件礼物');
-        const note = value(d, 'note'), bring = !!d.body.querySelector('[data-field=bring]')?.checked;
-        const saved = await api.sendPaid(threadId, {kind: 'gift', giftId: picked, text: note});
-        d.close();
-        stick = true;
-        const sent = saved?.messages?.findLast?.(m => m.from === 'me' && m.kind === 'gift');
-        if (bring && sent) await api.chatBring(threadId, [sent.id]);
-      },
-      'gift-shop': () => { d.close(); openShop('gifts'); }
-    });
-  }
-  function openGift(m) {
-    const mine = m.from === 'me', waiting = m.state === 'sent', g = m.gift || {};
-    const state = {sent: mine ? '等对方收下' : '要收下吗？', accepted: mine ? '对方收下了' : '你收下了', returned: mine ? '对方退还了，钱已退回零钱' : '你退还了'}[m.state] || '';
-    const d = sheet(mine ? '你送的礼物' : `${m.from}送的礼物`, `<div class="gift-open"><span class="go-emoji" aria-hidden="true">${esc(g.emoji || '🎁')}</span><p class="go-name">${esc(g.name)}</p>${mine && g.price ? `<p class="po-amount">¥${esc(yuan(g.price))}</p>` : ''}${m.text ? `<p class="po-wish">${esc(m.text)}</p>` : ''}<p class="po-state">${esc(state)}</p></div>
-      ${!mine && waiting ? `<div class="actions">${btn('gift-accept', '收下', 'primary')}</div><div class="actions">${btn('gift-return', '退还', 'text-button')}</div>` : ''}`, {
-      'gift-accept': async () => { d.close(); await api.takeSent(threadId, m.id, true); ctx.notify(`收下了「${g.name}」，在钱包的「收到的礼物」里`); },
-      'gift-return': async () => { d.close(); await api.takeSent(threadId, m.id, false); }
-    });
-  }
-
-  // ---------- 钱包 and 商城 ----------
-  const when = at => { if (!at) return ''; const t = new Date(at); return `${t.getMonth() + 1}月${t.getDate()}日 ${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`; };
-  function openWallet() {
-    const w = api.wallet(), kinds = api.shopCatalog().ledgerKinds;
-    const d = sheet('钱包', `<div class="wallet-card"><small>零钱</small><strong>¥${esc(yuan(w.balance))}</strong><span>领到的红包、收下的转账存进来；发红包、转账、买装扮和礼物从这里出。</span></div>
-      <div class="actions">${btn('wallet-shop', icon('shop') + '去商城', 'secondary')}</div>
-      ${groupTitle('收到的礼物')}${w.received.length ? `<div class="gift-grid received">${w.received.map(r => `<div class="gift-item"><span class="gi-emoji" aria-hidden="true">${esc(r.emoji)}</span><strong>${esc(r.name)}</strong><small>${esc(r.from)} 送的</small></div>`).join('')}</div>` : '<p class="hint">还没有收到礼物。角色送的礼物，点开收下就会放在这里。</p>'}
-      ${groupTitle('明细')}${w.ledger.length ? `<div class="group">${newest(w.ledger).slice(0, 5).map(e => ledgerRow(e, kinds)).join('')}${w.ledger.length > 5 ? `<button type="button" class="list-row" data-action="wallet-all"><span><strong>全部明细</strong><small>${w.ledger.length} 条，按月分开</small></span>${icon('next')}</button>` : ''}</div>` : '<p class="hint">还没有收支。</p>'}`, {
-      'wallet-shop': () => { d.close(); openShop(); },
-      'wallet-all': () => ledgerSheet(w.ledger, kinds)
-    });
-  }
-  // 明细 (0.9.47): the wallet shows the five newest; the whole list is by month, each with what came in and went out,
-  // drawn a few months at a time.
-  const newest = list => list.slice().sort((a, b) => (b.at || 0) - (a.at || 0));
-  const ledgerRow = (e, kinds) => `<div class="setting-row ledger-row"><span><strong>${esc(kinds[e.kind] || e.kind)}${e.who ? ' · ' + esc(e.who) : ''}</strong><small>${esc([e.note, when(e.at)].filter(Boolean).join(' · '))}</small></span><b class="${e.amount > 0 ? 'in' : 'out'}">${e.amount > 0 ? '+' : '−'}¥${esc(yuan(Math.abs(e.amount)))}</b></div>`;
-  function ledgerSheet(ledger, kinds) {
-    const months = [];
-    for (const e of newest(ledger)) {
-      const t = new Date(e.at || 0), key = `${t.getFullYear()}-${t.getMonth()}`;
-      let m = months.at(-1);
-      if (m?.key !== key) months.push(m = {key, title: t.getFullYear() === new Date().getFullYear() ? `${t.getMonth() + 1}月` : `${t.getFullYear()}年${t.getMonth() + 1}月`, list: [], inn: 0, out: 0});
-      m.list.push(e); if (e.amount > 0) m.inn += e.amount; else m.out -= e.amount;
-    }
-    let shown = 0;
-    const d = sheet('全部明细', '', {'ledger-more': () => draw()}, {over: true});
-    function draw() {
-      const next = [];
-      for (let n = 0; shown < months.length && (n < 40 || !next.length); shown++) { next.push(months[shown]); n += months[shown].list.length; }
-      d.body.querySelector('[data-action=ledger-more]')?.remove();
-      d.body.insertAdjacentHTML('beforeend', next.map(m => `<div class="ledger-month"><h3>${esc(m.title)}</h3><small>收入 ¥${esc(yuan(m.inn))} · 支出 ¥${esc(yuan(m.out))}</small></div><div class="group">${m.list.map(e => ledgerRow(e, kinds)).join('')}</div>`).join('')
-        + (shown < months.length ? btn('ledger-more', '看更早的', 'text-button') : ''));
-    }
-    draw();
-  }
-  /** A decoration as it looks: the same sample the 个性装扮 chips use. */
-  const decoSample = (kind, key) => `<span class="deco-sample" aria-hidden="true">${kind === 'frame' ? `<span class="me-av" data-frame="${esc(key)}" style="--s:36px"><span class="avatar none" style="--s:36px"></span>${pendant(key)}</span>` : kind === 'background' ? sceneArt(key) : ''}</span>`;
-  function openShop(start = 'decor') {
-    let tab = start;
-    const d = sheet('商城', '', {
-      'shop-tab': b => { tab = b.dataset.tab; draw(); },
-      // Two taps to buy: the first one asks, the second one pays.
-      'shop-buy': async b => {
-        if (!b.dataset.armed) { b.dataset.armed = '1'; b.textContent = '再点一下买下'; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = b.dataset.label; } }, 3000); return; }
-        await api.buyDecoration(b.dataset.kind, b.dataset.key);
-        ctx.notify('买下了，在「我」的个性装扮里换上');
-        draw();
-      },
-      'shop-wear': async b => { api.saveChatOptions({profile: {[b.dataset.kind]: b.dataset.key}}); ctx.notify('换上了'); draw(); render(); },
-      'gift-new': () => { d.close(); editGift(null); },
-      'gift-edit': b => { d.close(); editGift(api.wallet().gifts.find(g => g.id === b.dataset.id)); },
-      'gift-delete': async b => {
-        if (!await ctx.confirm('删除这份自制礼物？', '礼物会从商城的自制礼物列表移除。', {over: true}) || !d.live) return;
-        api.deleteGift(b.dataset.id); draw();
-      }
-    });
-    function draw() {
-      if (!d.live) return;
-      const w = api.wallet(), c = api.shopCatalog(), p = profile();
-      const decor = Object.entries(c.premium).map(([kind, items]) => groupTitle(c.kinds[kind]) + `<div class="shop-grid">${Object.entries(items).map(([key, [name, price]]) => {
-        const owned = w.owned.includes(kind + ':' + key), wearing = p[kind] === key, label = `¥${price} 买下`;
-        return `<div class="deco shop-deco premium" data-${kind}="${esc(key)}">${decoSample(kind, key)}<span>${esc(name)}</span>${owned ? (wearing ? '<small class="deco-price">使用中</small>' : btn('shop-wear', '换上', 'chip-button', `data-kind="${kind}" data-key="${esc(key)}"`)) : btn('shop-buy', label, 'chip-button', `data-kind="${kind}" data-key="${esc(key)}" data-label="${label}"${price > w.balance ? ' data-short' : ''}`)}</div>`;
-      }).join('')}</div>`).join('');
-      const gifts = `<div class="gift-grid">${c.gifts.map(g => `<div class="gift-item${g.own ? ' own' : ''}"><span class="gi-emoji" aria-hidden="true">${esc(g.emoji)}</span><strong>${esc(g.name)}</strong><small>¥${esc(yuan(g.price))}</small>${g.note ? `<small class="gi-note">${esc(g.note)}</small>` : ''}${g.own ? `<span class="gi-tools">${btn('gift-edit', '改', 'text-button', `data-id="${esc(g.id)}"`)}${btn('gift-delete', '删除', 'text-button', `data-id="${esc(g.id)}"`)}</span>` : ''}</div>`).join('')}</div>
-        <div class="actions">${btn('gift-new', icon('add') + '自定义礼物', 'secondary')}</div><p class="hint">送礼物：在私聊里点「+」→「礼物」。</p>`;
-      d.body.innerHTML = `<p class="wallet-line">${icon('wallet')}零钱 ¥${esc(yuan(w.balance))}</p><div class="segmented" style="margin:0 0 10px">${[['decor', '装扮'], ['gifts', '礼物']].map(([k, l]) => `<button data-action="shop-tab" data-tab="${k}" aria-pressed="${tab === k}">${l}</button>`).join('')}</div>${tab === 'gifts' ? gifts : decor}`;
-    }
-    draw();
-  }
-  /** A gift of the user's own: name, emoji, price and a line about it. */
-  function editGift(gift) {
-    const g = gift || {name: '', emoji: '🎁', price: 20, note: ''};
-    const d = sheet(gift ? '改礼物' : '自定义礼物', `${field('名字', input('gift-name', g.name, 'text', 'maxlength="20" placeholder="比如：手写贺卡、演唱会门票"'))}
-      ${field('图标', input('gift-emoji', g.emoji, 'text', 'maxlength="4" placeholder="一个表情，比如 🎫"'))}
-      ${field('价格（元）', input('gift-price', g.price, 'text', 'inputmode="decimal" maxlength="8"'))}
-      ${field('说明', input('gift-note', g.note, 'text', 'maxlength="60" placeholder="可以不写"'))}
-      <div class="actions">${btn('gift-save', '保存', 'primary')}</div>`, {
-      'gift-save': async () => {
-        const price = Number(value(d, 'gift-price').replace(/[¥￥,，\s元]/g, ''));
-        if (!Number.isFinite(price) || price < 0 || price > 99999) throw Error('价格填 0 到 99999');
-        api.saveGift({id: gift?.id, name: value(d, 'gift-name'), emoji: value(d, 'gift-emoji'), price, note: value(d, 'gift-note')});
-        d.close();
-        openShop('gifts');
-      }
-    });
-  }
-
-  // ---------- 角色专属表情包 (0.9.33): drawn for a role or picked from the album; only that role sends them ----------
-  const ownStickers = name => api.getState().chat.roleStickers?.[ownKey(name)] || [];
-  const keepStickers = (name, list) => api.saveChatOptions({roleStickers: {[ownKey(name)]: list}});
-  function roleStickersSheet(name) {
-    const draw = () => {
-      const list = ownStickers(name);
-      return (list.length ? `<div class="role-stickers">${list.map(s => `<button type="button" class="role-sticker" data-sticker="${esc(s.name)}" aria-label="${esc(s.name)}"><img data-chat-photo="${esc(s.photoId)}" alt="" draggable="false"><span>${esc(s.name)}</span></button>`).join('')}</div>`
-        : `<p class="hint">还没有。画好或挑好以后，和${esc(shown(name))}聊天时 TA 会自己发这些。</p>`)
-        + `<div class="actions">${btn('rs-draw', icon('paint') + '画一套', 'primary')}${btn('rs-album', icon('album') + '从相册加', 'secondary')}</div>`;
-    };
-    const d = ctx.dialog(`${shown(name)}的表情包`, draw());
-    const paint = () => { for (const img of d.body.querySelectorAll('img[data-chat-photo]')) bubbleURL(img.dataset.chatPhoto).then(url => { if (url && img.isConnected) img.src = url; }).catch(() => {}); };
-    paint();
-    d.body.addEventListener('click', async e => {
-      const tile = e.target.closest('[data-sticker]'), action = e.target.closest('[data-action]')?.dataset.action;
-      try {
-        if (action === 'rs-draw') { d.close(); await drawStickers(name); return; }
-        if (action === 'rs-album') { d.close(); await stickerFromAlbum(name); return; }
-        if (!tile) return;
-        const s = ownStickers(name).find(x => x.name === tile.dataset.sticker);
-        if (!s) return;
-        const key = await menu(ctx, s.name, [{key: 'rename', icon: 'edit', label: '改名'}, {key: 'remove', icon: 'trash', label: '拿掉', danger: true}]);
-        if (key === 'rename') await nameSticker(name, s.photoId, s.name);
-        else {
-          if (key === 'remove') { keepStickers(name, ownStickers(name).filter(x => x.name !== s.name)); ctx.notify('拿掉了，图片还在相册里'); }
-          roleStickersSheet(name);
-        }
-      } catch (error) { ctx.notify(error.message, {error: true}); }
-    });
-  }
-  /** 画一套: the moods picked (the first six they do not have yet), how they should look; one picture after another. */
-  async function drawStickers(name, draft = null) {
-    if (api.drawReady && !api.drawReady()) { ctx.notify(api.drawMissing?.() || '还没有设置绘图引擎', {error: true}); return; }
-    if (!api.drawRoleSticker) { ctx.notify('在酒馆里打开小手机时才能画', {error: true}); return; }
-    const have = new Set(ownStickers(name).map(s => s.name)), chosen = new Set(draft?.list || STICKER_MOODS.map(m => m[0]).filter(m => !have.has(m)).slice(0, 6));
-    const d = ctx.dialog(`给${shown(name)}画表情包`, `<div class="deco-row rs-moods">${STICKER_MOODS.map(([m]) => `<button type="button" class="status-chip" data-mood="${esc(m)}" aria-pressed="${chosen.has(m)}">${esc(m)}${have.has(m) ? '<small>已有</small>' : ''}</button>`).join('')}</div>
-      ${field('画成什么样（选填）', input('rs-wish', draft?.wish || '', 'text', 'maxlength="100" placeholder="比如：Q版、简笔画、厚涂"'))}
-      <p class="hint">按角色 App 里${esc(shown(name))}的外貌，用绘图引擎一张一张画。</p><div class="actions">${btn('rs-preview', '先试画一张', 'secondary', chosen.size ? '' : 'disabled')}${btn('rs-go', `开始画 ${chosen.size} 张`, 'primary', chosen.size ? '' : 'disabled')}</div>`);
-    const go = d.body.querySelector('[data-action=rs-go]');
-    const preview = d.body.querySelector('[data-action=rs-preview]');
-    d.body.addEventListener('click', e => {
-      const mood = e.target.closest('[data-mood]');
-      if (mood) {
-        if (chosen.has(mood.dataset.mood)) chosen.delete(mood.dataset.mood); else chosen.add(mood.dataset.mood);
-        mood.setAttribute('aria-pressed', String(chosen.has(mood.dataset.mood)));
-        go.disabled = preview.disabled = !chosen.size; go.textContent = `开始画 ${chosen.size} 张`;
-        return;
-      }
-      const action = e.target.closest('[data-action]')?.dataset.action;
-      if (!['rs-preview','rs-go'].includes(action) || !chosen.size) return;
-      // The sheet goes (a question about money would take its place anyway); how far it is shows on top.
-      const wish = d.body.querySelector('[data-field=rs-wish]').value.trim(), list = [...chosen];
-      d.close();
-      if (action === 'rs-preview') previewSticker(name, list, wish).catch(error => {
-        ctx.notify(error.message, {error:true});
-        drawStickers(name, {list,wish});
-      });
-      else drawBatch(name, list, wish);
-    });
-  }
-  async function previewSticker(name, list, wish) {
-    const [mood, ...rest] = list;
-    const options = {name, mood, wish, preview:true};
-    let sample;
-    ctx.notify('在试画「' + mood + '」…');
-    try { sample = await api.drawRoleSticker(options); }
-    catch (error) {
-      if (error.code !== 'PAID') throw error;
-      const ask = api.paidPrompt();
-      if (!await ctx.confirm(ask.title, ask.text + '\n这次先画 1 张。')) return drawStickers(name, {list,wish});
-      sample = await api.drawRoleSticker({...options, allowPaid:true});
-    }
-    const url = await bubbleURL(sample.photoId);
-    const d = ctx.dialog('试画 · ' + sample.name, (url ? '<img class="rs-preview-image" src="' + esc(url) + '" alt="' + esc(sample.name) + '">' : '')
-      + '<div class="actions">'
-      + btn('rs-edit','返回调整','secondary')
-      + btn('rs-keep','仅保存试画','secondary')
-      + (rest.length ? btn('rs-rest','继续画剩余 ' + rest.length + ' 张','primary') : '')
-      + '</div>');
-    d.body.addEventListener('click', event => {
-      const action = event.target.closest('[data-action]')?.dataset.action;
-      if (!['rs-edit','rs-keep','rs-rest'].includes(action)) return;
-      d.close();
-      if (action === 'rs-edit') return drawStickers(name, {list,wish});
-      const kept = ownStickers(name).filter(item => item.name !== sample.name);
-      keepStickers(name, [...kept, sample]);
-      if (action === 'rs-rest') return drawBatch(name, rest, wish, 1);
-      roleStickersSheet(name);
-    });
-  }
-  /** One picture after another; one that costs money only after a yes (asked once for them all). */
-  async function drawBatch(name, list, wish, kept = 0) {
-    let allowPaid = false, done = 0;
-    try {
-      for (const m of list) {
-        ctx.notify(`在画「${m}」（${done + 1}/${list.length}）…`);
-        for (;;) {
-          try { await api.drawRoleSticker({name, mood: m, wish, allowPaid}); break; }
-          catch (error) {
-            if (error.code !== 'PAID' || allowPaid) throw error;
-            const ask = api.paidPrompt();
-            if (!await ctx.confirm(ask.title, `${ask.text}\n这次画 ${list.length} 张。`)) { if (done || kept) roleStickersSheet(name); return; }
-            allowPaid = true;
-          }
-        }
-        done++;
-      }
-      ctx.notify(`画好了 ${done + kept} 张，${shown(name)}聊天时会自己发`);
-      roleStickersSheet(name);
-    } catch (error) {
-      ctx.notify(done ? `画好了 ${done} 张，后面的没画成：${error.message}` : error.message, {error: true});
-      if (done || kept) roleStickersSheet(name);
-    }
-  }
-  /** 从相册加: a photo of the album as one of theirs, with a name the model writes. */
-  async function stickerFromAlbum(name) {
-    const id = await pickReplacement(ctx, api, {title:`选一张当${shown(name)}的表情包`, device:false});
-    if (id) await nameSticker(name, id, '');
-  }
-  /** Its name: what the model writes to send it (short; one of the same name is replaced). */
-  async function nameSticker(name, photoId, old) {
-    const d = ctx.dialog(old ? '改名' : '起个名字', `${field('名字', input('rs-name', old, 'text', 'maxlength="20" placeholder="比如：开心、晚安、比心"'))}<p class="hint">聊天时模型按这个名字发它，写清楚是什么表情。</p><div class="actions">${btn('rs-save', '保存', 'primary')}</div>`);
-    d.body.addEventListener('click', e => {
-      if (!e.target.closest('[data-action=rs-save]')) return;
-      const label = stickerName(d.body.querySelector('[data-field=rs-name]').value);
-      if (!label) { ctx.notify('写个名字', {error: true}); return; }
-      const rest = ownStickers(name).filter(x => x.name !== old && x.name !== label);
-      if (!old && rest.length >= ROLE_STICKER_LIMIT) { ctx.notify(`一个人最多 ${ROLE_STICKER_LIMIT} 个表情包`, {error: true}); return; }
-      keepStickers(name, [...rest, {name: label, photoId}]);
-      d.close();
-      ctx.notify(old ? '改好了' : `加好了：「${label}」`);
-      roleStickersSheet(name);
-    });
-  }
-
-  // ---------- 合并转发 and 聊天长图 (0.9.33): what the multi-select does with the messages picked ----------
-  const pickedMessages = () => thread.messages.filter(m => selecting?.has(m.id) && !LINE_KINDS.includes(m.kind));
-  const chatTitle = t => t.type === 'group' ? `群聊「${t.name}」` : `${myName()}和${shown(t.members[0])}`;
-  /** 转发: to a chat in use or someone without one yet; it arrives there as one record, from the user. */
-  async function forwardPicked() {
-    const picked = pickedMessages();
-    if (!picked.length) return;
-    const threads = await api.listThreads(), away = new Set(threads.filter(t => t.type === 'dm' && (t.friend?.by === 'me' || t.blocked)).map(t => t.members[0]));
-    const recent = threads.filter(t => t.id !== threadId && currentWindow(threads, t)?.id === t.id && !(t.type === 'dm' && away.has(t.members[0])));
-    const others = api.chatContacts().filter(c => !away.has(c.name) && !threads.some(t => t.type === 'dm' && t.members[0] === c.name));
-    const row = (key, face, name, sub) => `<button type="button" class="list-row" data-forward="${esc(key)}">${face}<span><strong>${esc(name)}</strong>${sub ? `<small>${esc(sub)}</small>` : ''}</span></button>`;
-    const d = ctx.dialog(`转发 ${picked.length} 条消息`, (recent.length ? groupTitle('最近聊天') + `<div class="group">${recent.map(t => row('t:' + t.id, threadAvatar(t, 38), t.type === 'group' ? t.name : shown(t.members[0]), t.type === 'group' ? `${t.members.length} 人的群` : '')).join('')}</div>` : '')
-      + (others.length ? groupTitle('联系人') + `<div class="group">${others.map(c => row('c:' + c.name, avatar(c.name, c.engine, 38), shown(c.name), '')).join('')}</div>` : '')
-      + (recent.length || others.length ? '' : '<p class="hint">还没有别的聊天可以转发。</p>'));
-    d.body.addEventListener('click', async e => {
-      const key = e.target.closest('[data-forward]')?.dataset.forward;
-      if (!key) return;
-      d.close();
-      try {
-        const name = key.startsWith('c:') ? key.slice(2) : '', to = name ? (currentDm(await api.listThreads(), name) || await api.createThread({type: 'dm', members: [name]})) : threads.find(t => t.id === key.slice(2));
-        if (!to) return;
-        const toName = to.type === 'group' ? to.name : shown(to.members[0]);
-        if (!await ctx.confirm(`转发给${toName}？`, `${picked.length} 条消息会作为一条聊天记录发过去，${to.type === 'group' ? '群里的人' : 'TA'}能看到里面写了什么。`)) return;
-        const items = picked.map(m => ({from: m.from === 'me' ? myName() : shown(m.from), text: forwardLine(m)})).filter(i => i.text.trim());
-        await api.appendChat(to.id, [{from: 'me', kind: 'forward', title: `${chatTitle(thread)}的聊天记录`, items}], {read: true});
-        selecting = null;
-        render();
-        ctx.notify(`转发给了${toName}，点这里去看看`, {tap: () => open(to.id)});
-      } catch (error) { ctx.notify(error.message, {error: true}); }
-    });
-  }
-  /** A record forwarded here: every line of it. */
-  function forwardSheet(m) {
-    const d = sheet(m.title, `<div class="fwd-record">${(m.items || []).map(i => `<div class="fwd-item"><strong>${esc(i.from)}</strong><p>${esc(i.text)}</p></div>`).join('')}</div>
-      <div class="actions">${btn('fwd-menu', '消息选项', 'secondary')}</div>`, {'fwd-menu': () => { d.close(); messageMenu(m); }});
-  }
-  /** 长图: the picked messages as one picture of this chat as it looks; then to the album, shared or downloaded. */
-  async function longImage() {
-    const rows = [...v.root.querySelectorAll('.msgs > .msg[data-picked]')];
-    if (!rows.length) return;
-    // Drawing the picture holds the page for a few seconds on a phone: said first, and the note gets a frame to show.
-    ctx.notify(`正在拼 ${rows.length} 条消息的长图……`);
-    await new Promise(resolve => ctx.win.requestAnimationFrame(() => ctx.win.setTimeout(resolve, 0)));
-    const blob = await chatLongImage(ctx.doc, {thread: v.root.querySelector('.chat-thread'), rows, title: chatTitle(thread)});
-    selecting = null;
-    render();
-    const url = ctx.win.URL.createObjectURL(blob), stamp = new Date(), pad = n => String(n).padStart(2, '0');
-    const name = `聊天长图-${stamp.getFullYear()}${pad(stamp.getMonth() + 1)}${pad(stamp.getDate())}-${pad(stamp.getHours())}${pad(stamp.getMinutes())}${pad(stamp.getSeconds())}.png`;
-    const d = sheet('聊天长图', `<div class="shot-view"><img src="${esc(url)}" alt="聊天长图"></div>
-      <div class="actions">${btn('shot-album', icon('album') + '存到相册', 'primary')}${canShareFiles(ctx.win) ? btn('shot-share', icon('share') + '分享', 'secondary') : btn('shot-save', icon('download') + '下载', 'secondary')}</div>`, {
-      'shot-album': async () => { await api.addPhoto({name, blob}); d.close(); ctx.notify('存到相册了'); },
-      'shot-share': async () => { await shareFile(ctx.doc, blob, name); },
-      'shot-save': async () => { ctx.notify('已下载 ' + await saveFile(ctx.doc, blob, name)); }
-    });
-    d.onClose(() => ctx.win.URL.revokeObjectURL(url));
   }
 
   // ---------- Menus ----------
@@ -2237,6 +1704,7 @@ export function chatApp(ctx) {
   /** Picks an avatar for the user ('me') or a contact: an album photo, a new picture, the tavern's avatar, or text. */
   async function avatarSheet(key, {title = '', reset = '用酒馆的头像'} = {}) {
     const who = key === 'me' ? '我' : key, store = ownKey(key);
+    const {pickReplacement} = await import('./replacement-album.js');
     const selected = await pickReplacement(ctx, api, {
       title: title || `${who}的头像`, accept: 'image/*', selected: api.getState().chat.avatars?.[store]?.photoId,
       actions: [{value:'tavern', label:reset}, {value:'text', label:'只显示文字'}]
@@ -2268,238 +1736,19 @@ export function chatApp(ctx) {
       try { api.saveCalls({[key]: key === 'auto' || key === 'effect' ? e.target.checked : Number(e.target.value)}); d.body.querySelector('.calls-body').innerHTML = draw(); } catch (error) { ctx.notify(error.message); }
     });
   }
-  // ---------- Decorative companions: adoption and names ----------
-  const petFace = (p, size = 40) => `<span class="pet-face" style="--s:${size}px${petStrip(p.kind) ? `;background-image:url(&quot;${petStrip(p.kind)}&quot;)` : ''}" aria-hidden="true"></span>`;
+  // ---------- Decorative companions & 聊天设置 & 群设置 & 通话记录 (lazy-loaded) ----------
   function petsLine() { return pets().list.map(x => x.name).join('、') || '还没有宠物，领养一只吧'; }
-  function petsSheet() {
-    const d = sheet('我的宠物', '', {
-      'pet-adopt': () => adoptSheet(() => paint(), {over: true}),
-      'pet-card': x => petCard(x.dataset.id, () => paint(), {over: true})
-    });
-    function paint() {
-      if (!d.live) return;
-      const p = pets();
-      d.body.innerHTML = (p.list.length ? `<div class="group">${p.list.map(x => `<button type="button" class="list-row pet-row" data-action="pet-card" data-id="${esc(x.id)}">${petFace(x)}<span><strong>${esc(x.name)}</strong><small>${esc(PET_KINDS[x.kind].name)}</small></span>${icon('next')}</button>`).join('')}</div>`
-        : '<p class="hint">领养一只，让它陪你聊天：走走停停、玩小球，还会跑去看新消息。</p>')
-        + `<div class="actions">${p.list.length < PET_LIMITS.pets ? btn('pet-adopt', icon('add') + '领养', 'primary') : ''}</div>`
-        + `<div class="group pad">${toggle('pets-show', '在聊天里出现', p.show !== false, '点一下、双击或在身上来回摸摸，会有不同反应；也可以拖起来放到气泡上。它们会自己玩、贴贴、一起打盹。关掉后暂时藏起来。')}</div>`;
-    }
-    paint();
-    d.body.addEventListener('change', e => { if (e.target.dataset.field === 'pets-show') { api.saveChatOptions({pets: {...pets(), show: e.target.checked}}); paint(); } });
-  }
-  function adoptSheet(done = () => {}, {over = false} = {}) {
-    let kind = 'cat';
-    const d = sheet('领养', `<div class="pet-kinds" role="group" aria-label="领养哪一种">${Object.entries(PET_KINDS).map(([k, x]) => `<button type="button" class="pet-kind" data-pet-kind="${k}" aria-pressed="${k === kind}">${petFace({kind: k}, 56)}<span>${esc(x.name)}</span></button>`).join('')}</div>
-      ${field('名字', input('pet-name', '', 'text', `maxlength="${PET_LIMITS.name}" placeholder="比如：团子"`))}<div class="actions">${btn('pet-adopt-go', '带回家', 'primary')}</div>`, {
-      'pet-adopt-go': () => {
-        const p = pets();
-        if (p.list.length >= PET_LIMITS.pets) { ctx.notify(`最多养 ${PET_LIMITS.pets} 只`); return; }
-        const pet = adoptPet(kind, value(d, 'pet-name'));
-        api.saveChatOptions({pets: {...p, list: [...p.list, pet]}});
-        d.close();
-        ctx.notify(`${pet.name}到家了，去聊天里看看它`);
-        done();
-      }
-    }, {over});
-    d.body.addEventListener('click', e => {
-      const x = e.target.closest('[data-pet-kind]');
-      if (!x) return;
-      kind = x.dataset.petKind;
-      for (const y of d.body.querySelectorAll('[data-pet-kind]')) y.setAttribute('aria-pressed', String(y === x));
-    });
-  }
-  /** One companion: its name and adoption. */
-  function petCard(id, done = () => {}, {over = false} = {}) {
-    const find = () => pets().list.find(x => x.id === id);
-    if (!find()) return;
-    const d = sheet(find().name, '', {
-      'pet-rename': () => {
-        const r = sheet('改名字', `${field('名字', input('pet-rename', find()?.name || '', 'text', `maxlength="${PET_LIMITS.name}"`))}<div class="actions">${btn('pet-rename-go', '保存', 'primary')}</div>`, {
-          'pet-rename-go': () => { const name = value(r, 'pet-rename'), p = pets(); if (!name) return; api.saveChatOptions({pets: {...p, list: p.list.map(y => y.id === id ? {...y, name} : y)}}); r.close(); paint(); done(); }
-        }, {over: true});
-      },
-      'pet-release': async () => {
-        const pet = find();
-        if (!pet || !await ctx.confirm(`把${pet.name}送养？`, '送走就回不来了。')) return;
-        const p = pets();
-        api.saveChatOptions({pets: {...p, list: p.list.filter(y => y.id !== id)}});
-        d.close(); done();
-      }
-    }, {over});
-    function paint() {
-      const pet = find();
-      if (!d.live || !pet) return;
-      d.overlay.querySelector('.sheet-header h2').textContent = pet.name;
-      d.body.innerHTML = `<div class="pet-card">${petFace(pet, 80)}<p><strong>${esc(PET_KINDS[pet.kind].name)}</strong></p><p class="hint">点点、摸摸，或者拖起来玩。长按可以打开这张卡片。</p></div>`
-        + `<div class="actions">${btn('pet-rename', icon('edit') + '改名字', 'secondary')}${btn('pet-release', '送养', 'danger')}</div>`;
-    }
-    paint();
-  }
-  // ---------- 聊天设置 (0.9.36): every switch of how the chats go, in one sheet (「我」 and a chat's 「⋯」 open it) ----------
+  const petsSheet = () => commerceSheets().then(x => x.petsSheet());
   let settingsPaint = null;
   const settingsLine = () => { const c = api.getState().chat; return `自动回复${c.autoReply === true ? '开' : '关'} · 逐条显示${c.pace !== false ? '开' : '关'} · 语音、来电、正文和手机`; };
-  /** 逐条显示回复 on or off (off: what waits to show shows at once). */
   function setPace(on) {
     api.saveChatOptions({pace: on});
     if (!on) { ctx.win.clearTimeout(pace.timer); pace.timer = 0; pace.queue = []; pace.hidden.clear(); render(); }
   }
-  /** 常用回应 (0.9.47): the six 回应 a message's menu offers first. Tap one to take it off, 「＋」 for another. */
-  function reactionsSheet(done = () => {}) {
-    const d = sheet('常用回应', '', {
-      'qr-drop': async b => { const list = (api.getState().chat.quickReactions || REACTIONS).filter(e => e !== b.dataset.emoji); api.saveChatOptions({quickReactions: list.length ? list : REACTIONS}); paint(); },
-      'qr-add': async () => {
-        const emoji = await pickEmoji(ctx, {title: '加一个常用回应', over: true});
-        if (!emoji) return;
-        const list = (api.getState().chat.quickReactions || REACTIONS).filter(e => e !== emoji);
-        if (list.length >= 6) { ctx.notify('最多 6 个：先点掉一个'); return; }
-        api.saveChatOptions({quickReactions: [...list, emoji]}); paint();
-      },
-      'qr-reset': async () => {
-        if (!await ctx.confirm('恢复默认回应？', '你选过的常用回应会换成默认的 6 个。', {over: true}) || !d.live) return;
-        api.saveChatOptions({quickReactions: [...REACTIONS]}); paint();
-      }
-    }, {over: true});
-    function paint() {
-      if (!d.live) return;
-      const list = api.getState().chat.quickReactions || REACTIONS;
-      d.body.innerHTML = `<p class="hint" data-keep-hint>长按消息时最先看到的 6 个回应。点一个去掉，点「＋」从全部表情里挑。</p>
-        <div class="react-row qr-row">${list.map(e => `<button type="button" data-action="qr-drop" data-emoji="${esc(e)}" aria-label="去掉 ${esc(e)}">${esc(e)}</button>`).join('')}${list.length < 6 ? `<button type="button" class="react-more" data-action="qr-add" aria-label="加一个">${icon('add')}</button>` : ''}</div>
-        <div class="actions">${btn('qr-reset', '恢复默认', 'text-button')}</div>`;
-    }
-    paint();
-    d.onClose(() => done());
-  }
-  function chatSettingsSheet() {
-    const row = (action, glyph, title, sub) => `<button type="button" class="list-row" data-action="${action}">${icon(glyph)}<span><strong>${title}</strong><small>${esc(sub)}</small></span>${icon('next')}</button>`;
-    const curId = mode === 'thread' ? threadId : '', curName = mode === 'thread' && thread ? (thread.type === 'group' ? thread.name : shown(thread.members[0] || thread.name)) : '';
-    const d = sheet('聊天设置', '', {
-      'cs-voice': () => voiceTextSheet({over: true}),
-      'cs-calls': () => callsSheet({over: true}),
-      'cs-web': () => openWebSearchSettings(ctx, {threadId: curId, threadName: curName, over: true, onClose: () => paint()}),
-      'cs-phone': () => bringSheet({onClose: () => { paint(); return render(); }, over: true, beforePick: () => d.close()}),
-      'cs-pat': () => patSuffixSheet(() => paint(), {over: true}),
-      'cs-reacts': () => reactionsSheet(() => paint()),
-      'cs-presets': () => { d.close(); ctx.open('presets'); ctx.showPresetKind?.('chat'); }
-    });
-    let switches, subtitles;
-    function paint() {
-      if (!d.live) return;
-      const s = api.getState(), c = s.chat, v = voiceText();
-      const checks = {'cs-auto': c.autoReply === true, 'cs-pace': c.pace !== false, 'cs-reading': c.withCoReading === true};
-      const items = [
-        ['cs-voice', 'book', '语音消息', `${{translation: '显示译文', original: '显示原文', both: '原文和译文'}[v.mode] || '显示译文'}${v.auto ? ' · 自动转文字' : ''}`],
-        ['cs-calls', 'phone', '来电', s.calls?.auto ? '角色会自己打来' : '角色不会自己打来'],
-        ['cs-web', 'browser', '角色联网搜索', webSearchNote(c, curId)],
-        ['cs-phone', 'chat', '正文和手机', storyLinkNote(s, knownThreads)],
-        ['cs-reacts', 'smile', '常用回应', (c.quickReactions || REACTIONS).join(' ')],
-        ['cs-pat', 'hand', '拍一拍后缀', profile().patSuffix ? `拍了拍你${profile().patSuffix}` : '还没有'],
-        ['cs-presets', 'edit', '聊天预设', '怎么回消息、朋友圈怎么发、电话里怎么说'],
-      ];
-      if (!switches) {
-        d.body.innerHTML = groupTitle('回复') + `<div class="group pad">${toggle('cs-auto', '自动回复', checks['cs-auto'], '打开后，你发完消息停下几秒，对方会自己回，不用点右下角的气泡；连着发好几条也行，你停下来才回。想马上让 TA 回，照样点气泡。每次回复是一次文字模型请求。')}${toggle('cs-pace', '逐条显示回复', checks['cs-pace'], '对方的消息像真人打字一样一条条出来；关掉就一次全显示。')}${toggle('cs-reading', '私聊参考共读对话', checks['cs-reading'], '开启后，角色回复私聊时，可以参考你们最近一起看书时聊过的内容。')}</div>`
-          + groupTitle('更多') + '<div class="group">' + items.map(args => row(...args)).join('') + '</div>';
-        switches = new Map(Array.from(d.body.querySelectorAll('input[data-field]'), el=>[el.dataset.field, el]));
-        subtitles = new Map(Array.from(d.body.querySelectorAll('button[data-action]'), el=>[el.dataset.action, el.querySelector('small')]));
-        return;
-      }
-      for (const [key,on] of Object.entries(checks)) {
-        const control = switches.get(key);
-        if (control.checked !== on) control.checked = on;
-      }
-      for (const [key,,,label] of items) {
-        const subtitle = subtitles.get(key);
-        if (subtitle.textContent !== label) subtitle.textContent = label;
-      }
-    }
-    paint();
-    d.body.addEventListener('change', e => {
-      const key = e.target.dataset.field;
-      try {
-        if (key === 'cs-auto') api.saveChatOptions({autoReply: e.target.checked});
-        if (key === 'cs-pace') setPace(e.target.checked);
-        if (key === 'cs-reading') api.saveChatOptions({withCoReading: e.target.checked});
-      } catch (error) { ctx.notify(error.message, {error: true}); }
-      paint();
-    });
-    // The sheets opened from here save settings: the chat app hears of it (onChat), and this sheet says it anew.
-    settingsPaint = paint;
-    d.onClose?.(() => { if (settingsPaint === paint) settingsPaint = null; });
-  }
-  /** 拍一拍后缀: the user's own words after 「拍了拍你」. */
-  function patSuffixSheet(done = () => {}, options = {}) {
-    const now = profile().patSuffix || '';
-    const d = sheet('拍一拍后缀', `${field('后缀', input('pat-suffix', now, 'text', 'maxlength="20" placeholder="比如：的小脑袋"'))}<p class="hint" data-pat-preview>${esc(`凛拍了拍你${now || '的小脑袋'}`)}</p><div class="actions">${btn('pat-suffix-save', '保存', 'primary')}</div>`, {
-      'pat-suffix-save': () => { api.saveChatOptions({profile: {patSuffix: value(d, 'pat-suffix')}}); d.close(); ctx.notify('拍一拍后缀存好了'); done(); }
-    }, options);
-    d.body.addEventListener('input', e => { if (e.target.dataset.field === 'pat-suffix') d.body.querySelector('[data-pat-preview]').textContent = `凛拍了拍你${e.target.value.trim() || '的小脑袋'}`; });
-  }
-  /** 群设置 (0.9.36): the group's name, picture, 群公告 and the user's nickname in it. */
-  function groupMembersSheet(base, action) {
-    if (base.watch) return;
-    const names = action === 'invite' ? api.chatContacts().map(c => c.name).filter(n => !base.members.includes(n)) : base.members;
-    const title = {invite: '邀请好友', remove: '移出成员', silence: '禁言'}[action];
-    const d = sheet(title, `<div class="pick-list">${names.map(n => `<label class="setting-row"><span>${esc(shown(n))}</span><input class="switch" type="checkbox" data-member="${esc(n)}" aria-label="选择 ${esc(n)}"></label>`).join('') || '<p class="hint">没有可选的好友</p>'}</div>${action === 'silence' ? field('时长', select('mute-duration', 600000, [[600000, '10 分钟'], [3600000, '1 小时'], [43200000, '12 小时'], [86400000, '1 天'], [0, '解除']])) : ''}<div class="actions">${btn('manage-save', '确定', 'primary')}</div>`, {
-      'manage-save': async () => {
-        const chosen = [...d.body.querySelectorAll('[data-member]:checked')].map(e => e.dataset.member);
-        if (!chosen.length) { ctx.notify('请先选择好友'); return; }
-        if (action === 'remove' && !await ctx.confirm('移出这些成员？', chosen.join('、'))) return;
-        await api.updateThread(base.id, {manage: {action, names: chosen, ...(action === 'silence' ? {duration: Number(value(d, 'mute-duration'))} : {})}});
-        d.close(); await render();
-      }
-    });
-  }
-  function groupSettingsSheet() {
-    const base = thread, row = (action, glyph, title, sub) => `<button type="button" class="list-row" data-menu="${action}">${icon(glyph)}<span><strong>${title}</strong><small>${esc(sub)}</small></span>${icon('next')}</button>`;
-    const d = ctx.dialog('群设置', `<div class="pick-list">${row('rename', 'edit', '群名', base.name)}${row('group-avatar', 'image', '群头像', '从相册选一张或上传，也可以换回成员拼的头像')}${row('group-notice', 'bell', '群公告', base.notice?.text || '还没有')}${row('group-nick', 'person', '我在本群的昵称', base.nicks?.me || '用你自己的名字')}${base.watch ? '' : row('invite', 'add', '邀请好友', '从联系人中选择') + row('remove', 'trash', '移出成员', '选择后确认一次') + row('silence', 'mute', '禁言', '选择成员和时长，或解除禁言')}</div>`);
-    d.body.addEventListener('click', e => {
-      const action = e.target.closest('[data-menu]')?.dataset.menu;
-      if (!action) return;
-      d.close();
-      ctx.win.Promise.resolve().then(async () => {
-        if (['invite', 'remove', 'silence'].includes(action)) groupMembersSheet(base, action);
-        if (action === 'rename') {
-          const r = ctx.dialog('改群名', `${field('群名', input('rename', base.name, 'text', 'maxlength="40"'))}<div class="actions">${btn('rename-save', '保存', 'primary')}</div>`);
-          r.body.addEventListener('click', ev => { if (ev.target.closest('[data-action=rename-save]')) { const name = r.body.querySelector('[data-field=rename]').value; r.close(); api.listThreads().then(list => Promise.all(chatWindows(list, base).map(t => api.updateThread(t.id, {name})))).catch(err => ctx.notify(err.message)); } });
-        }
-        if (action === 'group-avatar') await avatarSheet('g:' + groupKey(base), {title: `${base.name} 的群头像`, reset: '用成员拼的头像'});
-        if (action === 'group-notice') noticeSheet(base, true);
-        if (action === 'group-nick') {
-          const r = sheet('我在本群的昵称', `${field('昵称', input('group-nick', base.nicks?.me || '', 'text', `maxlength="16" placeholder="${esc(myName())}"`))}<div class="actions">${btn('group-nick-save', '保存', 'primary')}</div>`, {
-            'group-nick-save': async () => { const nick = value(r, 'group-nick'); r.close(); await api.updateThread(base.id, {nicks: {me: nick || null}}); ctx.notify(nick ? `在这个群里叫「${nick}」` : '在这个群里用你自己的名字'); }
-          });
-        }
-      }).catch(error => ctx.notify(error.message));
-    });
-  }
-  /** 群公告: read it (and, from 群设置, write a new one: the group sees a line that it was posted). */
-  function noticeSheet(base, editing = false) {
-    const n = base.notice, by = n ? (n.by === 'me' ? '你' : groupName(n.by, base)) : '';
-    const d = sheet('群公告', editing
-      ? `${field('公告', textArea('notice-text', n?.text || '', 'rows="5" maxlength="300" placeholder="写给全群的话，会放在群聊最上面"'))}<div class="actions">${n ? btn('notice-clear', '撤下公告', 'secondary') : ''}${btn('notice-post', '发布', 'primary')}</div>`
-      : `<p class="help-copy notice-full">${esc(n?.text || '')}</p>${n ? `<p class="hint">${esc(by)}发布</p>` : ''}<div class="actions">${btn('notice-edit', '改公告', 'secondary')}</div>`, {
-      'notice-edit': () => { d.close(); noticeSheet(base, true); },
-      'notice-clear': async () => { d.close(); await api.updateThread(base.id, {notice: null}); },
-      'notice-post': async () => {
-        const text = value(d, 'notice-text');
-        if (!text) { ctx.notify('先写点公告内容'); return; }
-        d.close();
-        await api.updateThread(base.id, {notice: {text, by: 'me', at: Date.now()}});
-        await api.appendChat(base.id, [{from: 'me', kind: 'notice', target: 'me', text: `发布了群公告：${text}`}], {read: true});
-      }
-    });
-  }
-  /** 主动发消息: characters text the user from the story, and (if wanted) now and then on their own. */
-  /** A finished call: what was said, the voice message of a missed call, and calling back. */
-  function callLog(m) {
-    const name = m.from === 'me' ? thread.members[0] : m.from, who = l => l.from === 'me' ? '你' : l.from;
-    const said = m.lines?.length ? `<div class="call-log">${m.lines.map(l => `<p><b>${esc(who(l))}：</b>${esc(l.translation || l.text)}</p>`).join('')}</div>` : '';
-    const mail = m.voicemail?.length ? `<p class="help-copy"><b>语音留言：</b>${esc(m.voicemail.map(l => l.translation || l.text).join(' '))}</p>` : '';
-    const d = sheet(callSummary(m), `${said || mail ? '' : '<p class="help-copy">这通电话没有说话内容。</p>'}${mail}${said}
-      <div class="actions">${m.voicemail?.length && ctx.routeFor(name)?.voice ? btn('call-mail', icon('play', true) + '听留言', 'secondary') : ''}${api.callDial ? btn('call-back', icon('phone') + '回拨', 'primary') : ''}</div>`, {
-      'call-mail': () => api.speak(m.voicemail.map(l => ({role: name, text: l.text, translation: l.translation, emotion: l.emotion}))),
-      'call-back': async () => { d.close(); await api.callDial(name); }
-    });
-  }
+  const chatSettingsSheet = () => extraSheets().then(x => x.chatSettingsSheet());
+  const groupSettingsSheet = () => extraSheets().then(x => x.groupSettingsSheet());
+  const noticeSheet = (base, editing = false) => extraSheets().then(x => x.noticeSheet(base, editing));
+  const callLog = m => extraSheets().then(x => x.callLog(m));
   async function changeConversation(action,id){
     const t=(await api.listThreads()).find(row=>row.id===id);
     if(!t)return;
@@ -2527,6 +1776,7 @@ export function chatApp(ctx) {
     });
   }
   async function pickBackground() {
+    const {pickReplacement} = await import('./replacement-album.js');
     const id = await pickReplacement(ctx, api, {title:'选一张聊天背景', device:false});
     if (!id) return;
     api.saveChatOptions({profile: {backgroundPhoto: id}});
@@ -2566,7 +1816,7 @@ export function chatApp(ctx) {
         if (action === 'voice-text') voiceTextSheet();
         if (action === 'group-avatar') await avatarSheet('g:' + groupKey(thread), {title: `${thread.name} 的群头像`, reset: '用成员拼的头像'});
         if (action === 'pace') { const on = api.getState().chat.pace === false; setPace(on); ctx.notify(on ? '对方的消息会一条条出来' : '对方的消息会一次全显示'); }
-        if (action === 'memory') memorySheet(ctx, {threadId, title: thread.name});
+        if (action === 'memory') { const {memorySheet} = await import('./chat-memory.js'); memorySheet(ctx, {threadId, title: thread.name}); }
         if (action === 'windows') await windowsSheet(thread);
       }).catch(error => ctx.notify(error.message));
     });
@@ -2575,24 +1825,28 @@ export function chatApp(ctx) {
   v.on('input', '[data-field=draft]', (el, e) => { keepDraft(threadId, el.value); syncSend(); holdAuto(); atPicker(el, e); if (el.value.trim()) petsLayer.typing(true); });
   // The + panel's page dots follow the swipe (scroll does not bubble: heard on the way down); a chat scrolled up near
   // its top draws its earlier messages.
+  let scrollRaf = 0;
   v.root.addEventListener('scroll', e => {
     const box = e.target;
     if (box.classList?.contains('msgs')) {
       if (box.scrollTop < 240) showOlder();
-      // Down at the newest: nothing waits below. The first unread one in sight: the note pointing up goes.
       if (unseen && box.scrollHeight - box.scrollTop - box.clientHeight < 80) { unseen = 0; box.parentElement?.querySelector('.chat-jump-new')?.remove(); }
-      if (unreadMark?.show) {
-        let first = unreadMark._el;
-        if (!first || !box.contains(first) || first.dataset.mid !== unreadMark.id) {
-          first = unreadMark._el = [...box.querySelectorAll('.msg[data-mid]')].find(el => el.dataset.mid === unreadMark.id) || null;
-        }
-        if (first && first.getBoundingClientRect().top >= box.getBoundingClientRect().top - 4) { unreadMark.show = false; unreadMark._el = null; box.parentElement?.querySelector('.chat-jump-unread')?.remove(); }
+      if (unreadMark?.show && !scrollRaf) {
+        scrollRaf = ctx.win.requestAnimationFrame(() => {
+          scrollRaf = 0;
+          if (!unreadMark?.show || !box.isConnected) return;
+          let first = unreadMark._el;
+          if (!first || !box.contains(first) || first.dataset.mid !== unreadMark.id) {
+            first = unreadMark._el = [...box.querySelectorAll('.msg[data-mid]')].find(el => el.dataset.mid === unreadMark.id) || null;
+          }
+          if (first && first.getBoundingClientRect().top >= box.getBoundingClientRect().top - 4) { unreadMark.show = false; unreadMark._el = null; box.parentElement?.querySelector('.chat-jump-unread')?.remove(); }
+        });
       }
     }
     if (!box.classList?.contains('tool-pages')) return;
     const at = Math.round(box.scrollLeft / Math.max(1, box.clientWidth));
     for (const dot of box.parentElement.querySelectorAll('[data-action=tool-page]')) dot.setAttribute('aria-current', String(Number(dot.dataset.page) === at));
-  }, true);
+  }, {capture: true, passive: true});
   // While the input method is still putting a word together, the list waits for the word.
   v.on('input', '[data-field=chat-search]', (el, e) => { search = el.value; searching = true; if (!e.isComposing) render(); });
   v.on('compositionend', '[data-field=chat-search]', el => { search = el.value; searching = true; render(); });
@@ -2922,6 +2176,7 @@ export function chatApp(ctx) {
       case 'sticker': {
         const m = find(), img = el.querySelector('img');
         if (!m || !img?.src || el.classList.contains('broken')) { if (m) messageMenu(m); break; }
+        const {openImageViewer} = await import('../image-viewer.js');
         openImageViewer({doc: ctx.doc, src: img.src, alt: m.text, from: img, caption: m.text, actions: [{label: '消息选项', run: () => messageMenu(m)}]});
         break;
       }
@@ -2932,6 +2187,8 @@ export function chatApp(ctx) {
       case 'tool-draw': {
         panel = null; syncPanel();
         const id = threadId, space = spaceTurn;
+        const {chatPictureSheet} = await import('./chat-draw.js');
+        if (v.disposed || mode !== 'thread' || threadId !== id || spaceTurn !== space) break;
         chatPictureSheet(ctx, {
           name: myName(),
           current: () => !v.disposed && mode === 'thread' && threadId === id && spaceTurn === space && !thread?.watch && !thread?.blocked,
@@ -3117,7 +2374,7 @@ export function chatApp(ctx) {
     autoFor = null; pace.thread = null; pace.queue = []; pace.hidden.clear(); pace.timer = 0;
     mode = 'list'; tab = 'msgs'; threadId = thread = null; selecting = quote = panel = contactDraft = null;
     search = ''; searching = false; hits = jump = null; knownThreads = []; unreadTotal = freshMoments = 0;
-    drawn.thread = null; older = unreadMark = null; unseen = 0; left = null; rowCache.clear(); searchStatuses.clear(); petsLayer.detach(); moments.dispose(); moments.only('');
+    drawn.thread = null; older = unreadMark = null; unseen = 0; left = null; rowCache.clear(); searchStatuses.clear(); photoURLs.clear(); bubbleURLs.clear(); petsLayer.detach(); moments.dispose(); moments.only('');
     watchMessageList(null); v.root.classList.remove('chat-mode'); v.draw('');
     for (const d of [...dialogs]) d.close();
     return true;
@@ -3125,7 +2382,7 @@ export function chatApp(ctx) {
   const stopSpace = api.subscribe?.(event => {
     if (!v.disposed && ['space', 'partition', 'settings'].includes(event.type) && syncSpace()) Promise.resolve(render()).catch(error => ctx.notify(error.message));
   });
-  v.leave = () => { recordingSheet?.close(); stopRecordingPlayback(); };
+  v.leave = () => { recordingSheet?.close(); stopRecordingPlayback(); petsLayer.detach(); };
   v.refresh = () => render();
   v.onAvatars = () => render();
   v.openThread = open;

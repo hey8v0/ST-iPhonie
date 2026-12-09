@@ -100,10 +100,13 @@ export function createStoryTools({doc = document, hidden, selectionEnabled = () 
  }
  const listeners = [['click', click], ['pointerdown', down], ['pointermove', move], ['pointerup', cancel], ['pointercancel', cancel], ['contextmenu', context], ['keydown', key]];
  for (const [type, fn] of listeners) doc.addEventListener(type, fn, true);
- function buttons() {
+ function buttons(only = null) {
   selection.refresh();
   if (hidden() || !entry()) close();
-  for (const mes of doc.querySelectorAll('#chat .mes[mesid]')) {
+  const nodes = only
+   ? [...only].map(id => doc.querySelector(`#chat .mes[mesid="${id}"]`)).filter(Boolean)
+   : doc.querySelectorAll('#chat .mes[mesid]');
+  for (const mes of nodes) {
    const old = mes.querySelector('[data-sttts-tools]');
    if (hidden() || !entry() || !message(Number(mes.getAttribute('mesid')))) { old?.remove(); continue; }
    if (old) continue;

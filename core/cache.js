@@ -30,7 +30,7 @@ function readSum(s, scope, then) {
  };
 }
 export class AudioCache {
- constructor(scope, notify = () => {}, factory = globalThis.indexedDB, {limit = async () => MAX_BYTES, keep = () => {}} = {}) { Object.assign(this, { scope, notify, factory, limit, keep, epoch: 0, db: null, failed: false, closed: false }); }
+ constructor(scope, notify = () => {}, factory = globalThis.indexedDB, {limit = async () => MAX_BYTES, keep = () => {}} = {}) { Object.assign(this, { scope, notify, factory, limit, keep, epoch: 0, db: null, failed: false, closed: false, _keys: null, _keysLoad: null }); }
  async room() { try { const n = await this.limit(); return Number.isFinite(n) && n > 0 ? n : MAX_BYTES; } catch { return MAX_BYTES; } }
  async open() {
   if (this.failed || this.closed) return null;
@@ -60,7 +60,7 @@ export class AudioCache {
    };
    request.onsuccess = () => {
     if (settled || this.closed) { request.result.close(); if (!settled) { settled = true; resolve(null); } return; }
-    settled = true; const db = request.result; db.onversionchange = () => db.close(); db.onclose = () => { this.db = null; }; resolve(db);
+    settled = true; const db = request.result; db.onversionchange = () => db.close(); db.onclose = () => { this.db = null; this._keys = null; this._keysLoad = null; }; resolve(db);
    };
    request.onerror = () => fail(request.error);
    request.onblocked = () => fail(Error('缓存正在被另一个页面使用'));
@@ -85,13 +85,36 @@ export class AudioCache {
   }
  }
  id(key) { return this.scope + ':' + key; }
+ async _loadKeys() {
+  if (this._keys) return this._keys;
+  if (this._keysLoad) return this._keysLoad;
+  const epoch = this.epoch;
+  this._keysLoad = this.transaction('readonly', s => s.meta.index('scope').getAllKeys(this.scope))
+   .then(list => {
+    const set = new Set(Array.isArray(list) ? list : []);
+    if (!this.closed && epoch === this.epoch) this._keys = set;
+    return set;
+   })
+   .catch(() => null)
+   .finally(() => { this._keysLoad = null; });
+  return this._keysLoad;
+ }
  async getRecord(key) { try { return await this.transaction('readonly', s => s.audio.get(this.id(key))) || null; } catch { return null; } }
  async get(key) { const row = await this.getRecord(key); return row?.blob instanceof Blob && row.blob.size ? row.blob : null; }
- async has(key) { return Boolean(await this.get(key)); }
+ async has(key) {
+  if (this.failed || this.closed) return false;
+  const id = this.id(key);
+  if (this._keys) return this._keys.has(id);
+  const keys = await this._loadKeys();
+  if (keys) return keys.has(id);
+  try { return Boolean(await this.transaction('readonly', s => s.meta.getKey(id))); } catch { return false; }
+ }
  async put(key, blob, epoch = this.epoch, metadata = {}) {
   if (epoch !== this.epoch || !(blob instanceof Blob) || !blob.size) return;
   const max = await this.room(); this.keep();
   if (blob.size > max) return;
+  const evicted = [];
+  let saved = false;
   try { await this.transaction('readwrite', s => {
    if (epoch !== this.epoch) return;
    const id = this.id(key), row = { id, key, scope: this.scope, at: Date.now(), size: blob.size, metadata: structuredClone(metadata) };
@@ -100,7 +123,7 @@ export class AudioCache {
     was.onsuccess = () => {
      if (epoch !== this.epoch) return;
      let bytes = sum.bytes - (was.result?.size || 0) + blob.size, count = sum.count + (was.result ? 0 : 1);
-     const write = () => { s.audio.put({...row, blob}); s.meta.put(row); s.sums.put({scope: this.scope, bytes, count}); };
+     const write = () => { s.audio.put({...row, blob}); s.meta.put(row); s.sums.put({scope: this.scope, bytes, count}); saved = true; };
      if (bytes <= max) { write(); return; }
      // Over the limit: this account's oldest lines go, down to nine tenths of it, so the next ones need no clearing.
      const goal = max * .9, cursor = s.meta.index('at').openCursor();
@@ -108,12 +131,17 @@ export class AudioCache {
       const c = cursor.result;
       if (!c || bytes <= goal) { write(); return; }
       const old = c.value;
-      if (old.scope === this.scope && old.id !== id) { bytes -= old.size; count--; s.audio.delete(old.id); c.delete(); }
+      if (old.scope === this.scope && old.id !== id) { bytes -= old.size; count--; s.audio.delete(old.id); c.delete(); evicted.push(old.id); }
       c.continue();
      };
     };
    });
-  }); } catch { this.notify('语音已生成，但本机缓存未能保存'); }
+  });
+  if (saved && this._keys) {
+   for (const oldId of evicted) this._keys.delete(oldId);
+   this._keys.add(this.id(key));
+  }
+  } catch { this.notify('语音已生成，但本机缓存未能保存'); }
  }
  async list() {
   const rows = await this.transaction('readonly', s => s.meta.index('scope').getAll(this.scope)).catch(() => null);
@@ -134,6 +162,7 @@ export class AudioCache {
     s.meta.delete(id); s.sums.put({scope: this.scope, bytes: Math.max(0, sum.bytes - was.result.size), count: Math.max(0, sum.count - 1)});
    };
   }));
+  this._keys?.delete(this.id(key));
  }
  async clear() {
   this.epoch++; if(!await this.open()) throw Error('无法访问本机语音缓存');
@@ -141,10 +170,11 @@ export class AudioCache {
    const ids = s.meta.index('scope').getAllKeys(this.scope);
    ids.onsuccess = () => { for (const id of ids.result) { s.audio.delete(id); s.meta.delete(id); } s.sums.put({scope: this.scope, bytes: 0, count: 0}); };
   });
+  this._keys = new Set();
  }
  async close() {
   if (this.closed) return this.closing;
-  this.closed = true; this.epoch++;
+  this.closed = true; this.epoch++; this._keys = null; this._keysLoad = null;
   this.closing = (async () => { const db = await this.db; db?.close(); this.db = null; })();
   return this.closing;
  }

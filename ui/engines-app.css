@@ -1,0 +1,72 @@
+/* Lazy-loaded app styles extracted from phone.css (engines). Preserves R09-D legacy color-mix fallbacks. */
+.wallet{padding:2px 2px 8px}
+.card-pocket{position:relative;margin:4px 0 22px;padding:12px 12px 0;border-radius:30px;background:color-mix(in srgb,var(--e-soft) 55%,var(--card));box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--e) 22%,transparent),var(--shadow);transition:background .45s}
+@supports not (color:color-mix(in srgb,#000,#fff)){.card-pocket{position:relative;margin:4px 0 22px;padding:12px 12px 0;border-radius:30px;background:var(--e-soft);box-shadow:inset 0 0 0 1px rgba(0,0,0,.18),var(--shadow);transition:background .45s}}
+.pocket-head{display:flex;align-items:center;gap:10px;padding:0 4px 12px}
+.pocket-icon{flex-shrink:0;width:36px;height:36px;border-radius:12px;display:grid;place-items:center;background:var(--e-btn);color:var(--e-on);box-shadow:0 6px 12px -8px var(--e);transition:background .45s}
+.pocket-icon svg{width:20px;height:20px}
+.pocket-title{flex:1;min-width:0;display:grid;gap:1px}
+.pocket-title b{font-size:16.5px;font-weight:900;display:flex;align-items:baseline;gap:8px}
+.pocket-title b i{font-style:normal;font-size:9.5px;font-weight:900;letter-spacing:.18em;color:var(--e-ink);opacity:.75}
+.pocket-title small{font-size:12px;font-weight:600;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pocket-count{flex-shrink:0;padding:4px 10px;border-radius:999px;font:800 12px "JetBrains Mono",ui-monospace,Consolas,monospace;color:var(--e-ink);background:color-mix(in srgb,var(--e) 16%,var(--card))}
+@supports not (color:color-mix(in srgb,#000,#fff)){.pocket-count{flex-shrink:0;padding:4px 10px;border-radius:999px;font:800 12px"JetBrains Mono",ui-monospace,Consolas,monospace;color:var(--e-ink);background:var(--e-soft,var(--card2))}}
+.card-pocket .wallet{position:relative;z-index:1;padding:0 2px}
+.card-pocket .bank-card{padding-bottom:34px}
+.pocket-lip{position:relative;z-index:2;height:50px;margin:-30px -12px 0;border-radius:0 0 30px 30px;pointer-events:none;
+  background:linear-gradient(180deg,color-mix(in srgb,var(--e-soft) 40%,var(--card)),color-mix(in srgb,var(--e-soft) 70%,var(--card)));
+  box-shadow:0 -10px 16px -12px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.6);
+  -webkit-mask:radial-gradient(46px 18px at 50% 0,transparent 97%,#000);mask:radial-gradient(46px 18px at 50% 0,transparent 97%,#000);transition:background .45s}
+@supports not (color:color-mix(in srgb,#000,#fff)){.pocket-lip{position:relative;z-index:2;height:50px;margin:-30px -12px 0;border-radius:0 0 30px 30px;pointer-events:none;background:linear-gradient(180deg,var(--e-soft),var(--e-soft));box-shadow:0-10px 16px -12px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.6);-webkit-mask:radial-gradient(46px 18px at 50%0,transparent 97%,#000);mask:radial-gradient(46px 18px at 50%0,transparent 97%,#000);transition:background .45s}}
+.pocket-lip:before{content:"";position:absolute;left:18px;right:18px;top:12px;border-top:2px dashed color-mix(in srgb,var(--e) 45%,transparent);-webkit-mask:radial-gradient(56px 24px at 50% -12px,transparent 97%,#000);mask:radial-gradient(56px 24px at 50% -12px,transparent 97%,#000)}
+@supports not (color:color-mix(in srgb,#000,#fff)){.pocket-lip:before{content:"";position:absolute;left:18px;right:18px;top:12px;border-top:2px dashed var(--e);-webkit-mask:radial-gradient(56px 24px at 50% -12px,transparent 97%,#000);mask:radial-gradient(56px 24px at 50% -12px,transparent 97%,#000)}}
+:root[data-theme=dark] .pocket-lip{box-shadow:0 -10px 16px -12px rgba(0,0,0,.8),inset 0 1px 0 rgba(255,255,255,.08)}
+.card-pocket .wallet:after{content:"";position:absolute;left:-12px;right:-12px;bottom:10px;height:46px;pointer-events:none;
+  background:linear-gradient(180deg,transparent,color-mix(in srgb,var(--e) 18%,rgba(0,0,0,.16)) 56%,color-mix(in srgb,var(--e) 22%,rgba(0,0,0,.3)))}
+@supports not (color:color-mix(in srgb,#000,#fff)){.card-pocket .wallet:after{content:"";position:absolute;left:-12px;right:-12px;bottom:10px;height:46px;pointer-events:none;background:linear-gradient(180deg,transparent,rgba(0,0,0,.16) 56%,rgba(0,0,0,.3))}}
+:root[data-theme=dark] .card-pocket .wallet:after{background:linear-gradient(180deg,transparent,rgba(0,0,0,.38) 56%,rgba(0,0,0,.55))}
+:root:not([data-skin=aero]):not([data-skin=fresh]) .card-pocket{--grain:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .13 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background:var(--grain),radial-gradient(130% 70% at 50% 0,rgba(255,255,255,.45),transparent 70%),linear-gradient(180deg,color-mix(in srgb,var(--e) 14%,var(--card)),color-mix(in srgb,var(--e) 26%,var(--card)));
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--e) 32%,transparent),inset 0 2px 0 rgba(255,255,255,.6),0 2px 0 color-mix(in srgb,var(--e) 30%,transparent),0 20px 30px -20px color-mix(in srgb,var(--e) 75%,#000),var(--shadow)}
+@supports not (color:color-mix(in srgb,#000,#fff)){:root:not([data-skin=aero]):not([data-skin=fresh]) .card-pocket{--grain:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .13 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");background:var(--grain),radial-gradient(130% 70%at 50%0,rgba(255,255,255,.45),transparent 70%),linear-gradient(180deg,var(--e-soft,var(--card2)),var(--e-soft,var(--card2)));box-shadow:inset 0 0 0 1px rgba(0,0,0,.18),inset 0 2px 0 rgba(255,255,255,.6),0 2px 0 rgba(0,0,0,.18),0 20px 30px -20px var(--e),var(--shadow)}}
+:root:not([data-skin=aero]):not([data-skin=fresh]) .card-pocket:before{content:"";position:absolute;inset:6px;border-radius:24px;border:1.5px dashed color-mix(in srgb,var(--e) 42%,transparent);pointer-events:none}
+@supports not (color:color-mix(in srgb,#000,#fff)){:root:not([data-skin=aero]):not([data-skin=fresh]) .card-pocket:before{content:"";position:absolute;inset:6px;border-radius:24px;border:1.5px dashed var(--e);pointer-events:none}}
+:root:not([data-skin=aero]):not([data-skin=fresh]) .pocket-lip{height:56px;
+  background:var(--grain),radial-gradient(54px 25px at 50% 0,color-mix(in srgb,var(--e) 45%,transparent) 84%,transparent),linear-gradient(180deg,color-mix(in srgb,var(--e) 30%,var(--card)),color-mix(in srgb,var(--e) 42%,var(--card)) 70%,color-mix(in srgb,var(--e) 48%,var(--card)));
+  box-shadow:inset 0 2px 0 rgba(255,255,255,.7),inset 0 3px 0 color-mix(in srgb,var(--e) 30%,transparent),inset 0 8px 8px -6px rgba(255,255,255,.35),inset 0 -6px 10px -6px color-mix(in srgb,var(--e) 55%,#000)}
+@supports not (color:color-mix(in srgb,#000,#fff)){:root:not([data-skin=aero]):not([data-skin=fresh]) .pocket-lip{height:56px;background:var(--grain),radial-gradient(54px 25px at 50%0,var(--accent-soft) 84%,transparent),linear-gradient(180deg,var(--e-soft,var(--card2)),var(--e-soft,var(--card2)) 70%,var(--e-soft,var(--card2)));box-shadow:inset 0 2px 0 rgba(255,255,255,.7),inset 0 3px 0 rgba(0,0,0,.18),inset 0 8px 8px -6px rgba(255,255,255,.35),inset 0-6px 10px -6px var(--e)}}
+:root:not([data-skin=aero]):not([data-skin=fresh]) .pocket-lip:before{left:6px;right:6px;top:12px;bottom:6px;border:1.5px dashed color-mix(in srgb,var(--e) 55%,transparent);border-top-width:2px;border-radius:0 0 24px 24px;-webkit-mask:radial-gradient(56px 26px at 50% -12px,transparent 97%,#000);mask:radial-gradient(56px 26px at 50% -12px,transparent 97%,#000)}
+@supports not (color:color-mix(in srgb,#000,#fff)){:root:not([data-skin=aero]):not([data-skin=fresh]) .pocket-lip:before{left:6px;right:6px;top:12px;bottom:6px;border:1.5px dashed var(--e);border-top-width:2px;border-radius:0 0 24px 24px;-webkit-mask:radial-gradient(56px 26px at 50% -12px,transparent 97%,#000);mask:radial-gradient(56px 26px at 50% -12px,transparent 97%,#000)}}
+:root[data-theme=dark]:not([data-skin=aero]):not([data-skin=fresh]) .card-pocket{background:var(--grain),radial-gradient(130% 70% at 50% 0,rgba(255,255,255,.06),transparent 70%),linear-gradient(180deg,color-mix(in srgb,var(--e) 14%,var(--card)),color-mix(in srgb,var(--e) 24%,var(--card)));
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--e) 32%,transparent),inset 0 1px 0 rgba(255,255,255,.1),0 20px 30px -18px #000,var(--shadow)}
+@supports not (color:color-mix(in srgb,#000,#fff)){:root[data-theme=dark]:not([data-skin=aero]):not([data-skin=fresh]) .card-pocket{background:var(--grain),radial-gradient(130% 70%at 50%0,rgba(255,255,255,.06),transparent 70%),linear-gradient(180deg,var(--e-soft,var(--card2)),var(--e-soft,var(--card2)));box-shadow:inset 0 0 0 1px rgba(0,0,0,.18),inset 0 1px 0 rgba(255,255,255,.1),0 20px 30px -18px #000,var(--shadow)}}
+:root[data-theme=dark]:not([data-skin=aero]):not([data-skin=fresh]) .pocket-lip{background:var(--grain),radial-gradient(54px 25px at 50% 0,rgba(0,0,0,.45) 84%,transparent),linear-gradient(180deg,color-mix(in srgb,var(--e) 26%,var(--card)),color-mix(in srgb,var(--e) 18%,var(--card)));
+  box-shadow:inset 0 1.5px 0 rgba(255,255,255,.16),inset 0 -6px 10px -6px #000}
+@supports not (color:color-mix(in srgb,#000,#fff)){:root[data-theme=dark]:not([data-skin=aero]):not([data-skin=fresh]) .pocket-lip{background:var(--grain),radial-gradient(54px 25px at 50%0,rgba(0,0,0,.45) 84%,transparent),linear-gradient(180deg,var(--e-soft,var(--card2)),var(--e-soft,var(--card2)));box-shadow:inset 0 1.5px 0 rgba(255,255,255,.16),inset 0-6px 10px -6px #000}}
+.bank-card{position:relative;display:flex;flex-direction:column;width:100%;height:200px;padding:16px 20px;text-align:left;overflow:hidden;border-radius:24px;color:var(--e-on);background:radial-gradient(circle at 88% 120%,rgba(255,255,255,.25) 0 22%,transparent 22.5%),radial-gradient(circle at 100% 0,rgba(255,255,255,.19) 0 18%,transparent 18.5%),repeating-linear-gradient(-45deg,rgba(255,255,255,.08) 0 10px,transparent 10px 20px),linear-gradient(135deg,var(--e-btn),color-mix(in srgb,var(--e) 70%,#fff));box-shadow:0 -6px 18px -8px rgba(0,0,0,.25),0 12px 24px -12px var(--e)}
+@supports not (color:color-mix(in srgb,#000,#fff)){.bank-card{position:relative;display:flex;flex-direction:column;width:100%;height:200px;padding:16px 20px;text-align:left;overflow:hidden;border-radius:24px;color:var(--e-on);background:radial-gradient(circle at 88% 120%,rgba(255,255,255,.25)0 22%,transparent 22.5%),radial-gradient(circle at 100%0,rgba(255,255,255,.19)0 18%,transparent 18.5%),repeating-linear-gradient(-45deg,rgba(255,255,255,.08)0 10px,transparent 10px 20px),linear-gradient(135deg,var(--e-btn),var(--e));box-shadow:0-6px 18px -8px rgba(0,0,0,.25),0 12px 24px -12px var(--e)}}
+.wallet .bank-card+.bank-card{margin-top:-146px}
+.wallet .bank-card{transition:transform .55s cubic-bezier(.2,.9,.25,1.04),box-shadow .35s,filter .35s}
+.wallet .bank-card:not(:last-child){filter:saturate(.92) brightness(.97)}
+.wallet .bank-card:last-child{box-shadow:0 18px 36px -18px color-mix(in srgb,var(--e) 80%,#000)}
+@supports not (color:color-mix(in srgb,#000,#fff)){.wallet .bank-card:last-child{box-shadow:0 18px 36px -18px var(--e)}}
+@media (hover:hover){.wallet .bank-card:not(:last-child):hover{transform:translateY(-8px)}}
+.wallet .bank-card:active{transform:translateY(-6px) scale(.99)}
+.bank-card .spark{position:absolute;width:12px;height:12px;left:52%;top:22px;color:#fff;opacity:.85}
+@keyframes key-plate-in{from{opacity:0}to{opacity:1}}
+.bank-card .card-number.address{font-size:15px;letter-spacing:.04em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fish-account .fish-account-head{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+.fish-account-head>div{flex:1;min-width:0}
+.fish-account-head strong{display:block;font-size:16px}
+.fish-account-head small{display:block;color:var(--ink2);font-size:12px;margin-top:3px}
+.fish-account-icon{display:grid;place-items:center;width:40px;height:40px;border-radius:14px;background:var(--card2);color:var(--accent-ink)}
+.fish-account-badge{flex:none;border-radius:99px;padding:5px 9px;background:var(--card2);font-size:11px;font-weight:800;color:var(--ink2)}
+.fish-account-badge.on{background:var(--e-soft,var(--card2));color:var(--e-ink,var(--accent-ink))}
+.fish-account-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0;padding:12px;border-radius:16px;background:var(--card2)}
+.fish-account-facts div{min-width:0}
+.fish-account-facts dt{font-size:11px;color:var(--ink2)}
+.fish-account-facts dd{margin:3px 0 0;font-size:14px;font-weight:800;overflow-wrap:anywhere}
+.fish-account .actions{display:flex;gap:8px;margin:12px 0 4px}
+.fish-account .actions button{flex:1;min-width:0}
+.fish-account-help{margin-bottom:0}
+.fish-account-help summary{font-size:12px}

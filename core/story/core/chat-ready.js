@@ -41,24 +41,41 @@ export function resolveChatScope(context) {
     return charStable ? `character:${charStable}` : '';
 }
 
-/** Stable fingerprint of the first post-greeting turns (floors 1..2).
+function anchorEntry(chat, i) {
+    const m = chat?.[i];
+    if (!m || typeof m !== 'object') return null;
+    return [
+        i,
+        !!m.is_user,
+        String(m.name || '').trim(),
+        String(m.send_date || '').trim(),
+        String(m.mes || '').slice(0, 160),
+    ];
+}
+
+/** Stable fingerprint of the first post-greeting turn (floor 1).
  * Two saves of the same character share floor 0 (greeting) but diverge at floor 1;
- * a genuine branch/checkpoint of the same save keeps identical floors 1..2. */
+ * using only floor 1 keeps the anchor invariant as a brand-new chat grows from 2 → 3 → N floors. */
 export function computeChatAnchor(chat) {
     if (!Array.isArray(chat) || chat.length < 2) return '';
-    const sample = [];
-    for (let i = 1; i < Math.min(chat.length, 3); i++) {
-        const m = chat[i];
-        if (!m || typeof m !== 'object') continue;
-        sample.push([
-            i,
-            !!m.is_user,
-            String(m.name || '').trim(),
-            String(m.send_date || '').trim(),
-            String(m.mes || '').slice(0, 160),
-        ]);
-    }
-    return sample.length ? fnv1a(JSON.stringify(sample)) : '';
+    const first = anchorEntry(chat, 1);
+    return first ? fnv1a(JSON.stringify([first])) : '';
+}
+
+/** Legacy 1.0.70–1.0.72 two-floor anchor (floors 1..2) accepted during seamless upgrade so existing saves are never wiped. */
+export function computeLegacyTwoFloorAnchor(chat) {
+    if (!Array.isArray(chat) || chat.length < 3) return '';
+    const sample = [anchorEntry(chat, 1), anchorEntry(chat, 2)].filter(Boolean);
+    return sample.length === 2 ? fnv1a(JSON.stringify(sample)) : '';
+}
+
+export function anchorMatchesChat(savedAnchor, chat) {
+    if (!savedAnchor) return true;
+    const current = computeChatAnchor(chat);
+    if (!current) return true;
+    if (savedAnchor === current) return true;
+    const legacy = computeLegacyTwoFloorAnchor(chat);
+    return !!(legacy && savedAnchor === legacy);
 }
 
 export function createChatGate({ getContext, getMetadata, getChat } = {}) {

@@ -1,5 +1,5 @@
 import { ensureChronicle, messageRevision } from '../memory/story-state.js';
-import { computeChatAnchor, detachedChatState, resolveChatId, resolveChatScope } from './chat-ready.js';
+import { anchorMatchesChat, computeChatAnchor, detachedChatState, resolveChatId, resolveChatScope } from './chat-ready.js';
 import { getHash } from '../shared/text.js';
 import { removeRpVectorCache } from '../vector/source-policy.js';
 import { migrateLegacyRuleDefaults } from '../config/legacy-rule-defaults.js';
@@ -342,7 +342,7 @@ export function createChatStateService({
         const isMetadataBranch = !!(mainChat && (!currentChatId || mainChat !== currentChatId));
         const guard = state.chatGuard && typeof state.chatGuard === 'object' ? state.chatGuard : (state.chatGuard = {});
         const scopeMismatch = !!(currentScope && guard.ownerScope && guard.ownerScope !== currentScope);
-        const anchorMismatch = !!(currentAnchor && guard.ownerAnchor && guard.ownerAnchor !== currentAnchor);
+        const anchorMismatch = !!(currentAnchor && guard.ownerAnchor && !anchorMatchesChat(guard.ownerAnchor, sourceChat));
         const legacyMismatch = previousLength === undefined && !guard.ownerAnchor && hasLegacyChronicleMismatch(state, sourceChat);
         const foreignSave = scopeMismatch || anchorMismatch || legacyMismatch;
         const guardBranch = !foreignSave && (
@@ -371,7 +371,7 @@ export function createChatStateService({
                 if (currentIntegrity && !guard.ownerIntegrity) guard.ownerIntegrity = currentIntegrity;
                 if (currentChatId && !guard.ownerChatId) guard.ownerChatId = currentChatId;
                 if (currentScope && !guard.ownerScope) guard.ownerScope = currentScope;
-                if (currentAnchor && !guard.ownerAnchor) guard.ownerAnchor = currentAnchor;
+                if (currentAnchor && (!guard.ownerAnchor || guard.ownerAnchor !== currentAnchor)) guard.ownerAnchor = currentAnchor;
             }
             return;
         }
@@ -482,6 +482,16 @@ export function createChatStateService({
         // v1.32.0: tables are no longer written per turn; 剧情事实 records facts per stage instead.
         state.inlineGeneration.tableEnabled = false;
         if (state.turnSummary && ['table', 'both'].includes(state.turnSummary.processingMode)) state.turnSummary.processingMode = 'summary';
+        // Auto-heal legacy broken "省心全自动" states where turnSummary.enabled was true
+        // but auto/saveMode stayed false/'draft' (and an invalid `mode` key was stored).
+        if (state.turnSummary && state.turnSummary.enabled === true && state.turnSummary.auto !== true
+            && (Object.hasOwn(state.turnSummary, 'mode') || (state.workflowMode === 'generic' && state.automation?.autoCommit === true))) {
+            state.turnSummary.auto = true;
+            if (state.automation?.autoCommit === true && state.turnSummary.saveMode === 'draft') {
+                state.turnSummary.saveMode = 'commit';
+            }
+            delete state.turnSummary.mode;
+        }
         fillMissingDefaults(state.inlineGeneration, defaultState.inlineGeneration);
         migrateInlineSummaryPrompt(state.inlineGeneration, defaultInlineSummaryPrompt, migrateBuiltInStructuredPrompt);
         ensureObjectField(state, 'vectorMemory', defaultVectorMemory);

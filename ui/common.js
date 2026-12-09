@@ -69,6 +69,8 @@ const BACKWARD = '[data-action$=back],[data-action^=back],[aria-label^="返回"]
 const scrollSignature = el => `${el.tagName}|${el.getAttribute('role') || ''}|${el.getAttribute('aria-label') || ''}|${typeof el.className === 'string' ? el.className : ''}`;
 const FAST_SCROLL_SKIP_MS = 140;
 
+const HSCROLL_CANDIDATES = '.filter-row,.segmented,.tool-pages,.home-pages,.deco-row,.music-shelves,.bs-chips,.canvas-side,.story-tabs,.jn-tabs,.wd-tabs,.gen-tabs,.sd-tabs,.vibe-groups,[role="tablist"],[role="group"],[data-hscroll]';
+
 /** Snapshots vertical + horizontal scroll positions (and open <details>) inside a container before an innerHTML redraw. */
 export function captureScroll(container) {
   const inner = new Map(), hScroll = new Map();
@@ -76,12 +78,12 @@ export function captureScroll(container) {
     inner.set(el.dataset.keepScroll, {top: el.scrollTop, left: el.scrollLeft});
   }
   const byTag = new Map();
-  for (const el of container.querySelectorAll('*')) {
+  for (const el of container.querySelectorAll(HSCROLL_CANDIDATES)) {
     if (!el.scrollLeft || el.hasAttribute('data-keep-scroll') || el.matches('input,textarea')) continue;
     const sig = scrollSignature(el);
     let list = byTag.get(sig);
     if (!list) {
-      list = [...container.querySelectorAll(el.tagName)].filter(x => !x.hasAttribute('data-keep-scroll') && !x.matches('input,textarea') && scrollSignature(x) === sig);
+      list = [...container.querySelectorAll(HSCROLL_CANDIDATES)].filter(x => !x.hasAttribute('data-keep-scroll') && !x.matches('input,textarea') && scrollSignature(x) === sig);
       byTag.set(sig, list);
     }
     const idx = list.indexOf(el);
@@ -114,7 +116,7 @@ export function restoreScroll(container, saved, {restoreTop = true, restoreDetai
     }
     if (saved.hScroll?.size) {
       const seen = new Map();
-      for (const el of container.querySelectorAll('*')) {
+      for (const el of container.querySelectorAll(HSCROLL_CANDIDATES)) {
         if (el.hasAttribute('data-keep-scroll') || el.matches('input,textarea')) continue;
         const sig = scrollSignature(el);
         const idx = seen.get(sig) || 0;

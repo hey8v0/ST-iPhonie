@@ -132,23 +132,44 @@ export function petLayer({win, doc, pets, onCard = () => {}, storage = (() => { 
     found.push({y: floor(), floor: true});
     return found.filter(s => s.y + PET_PX >= feetBefore - 2 && s.y + PET_PX <= feet + 1).sort((a, b) => a.y - b.y)[0] || null;
   }
-  /** Scrolled: the ones on bubbles ride along; a bubble gone up out of sight, its rider holds on to the top edge. */
-  function follow() {
-    measure();
+  /** Scrolled: only re-measure bubbles that pets are actually sitting on (avoid querying all 60-500 bubbles per scroll tick). */
+  function follow(recheckBounds = false) {
+    if (!wrap) return;
+    let seated = null;
     for (const e of live.values()) {
-      if (!e.seat || ['held', 'hop', 'fall'].includes(e.state)) continue;
-      const at = seatAt(e);
-      if (at) { e.x = at.x; e.y = at.y; place(e); carry(e); continue; }
-      // Scrolled up out of sight: it holds on to the top edge. A bubble gone (deleted, or not found again): it drops.
-      const above = !!e.seat?.isConnected && !!wrap && e.seat.getBoundingClientRect().top - wrap.getBoundingClientRect().top < 0;
+      if (e.seat && !['held', 'hop', 'fall'].includes(e.state)) (seated ||= []).push(e);
+    }
+    if (!seated && !recheckBounds) return;
+    const wr = wrap.getBoundingClientRect();
+    geometry = {width: wrap.clientWidth, height: wrap.clientHeight, top: wr.top, left: wr.left};
+    if (!seated) return;
+    // Batch all DOM reads before any transform writes to prevent scroll layout thrashing.
+    const reads = seated.map(e => {
+      if (!e.seat.isConnected && e.seatMid && msgs) {
+        const again = [...msgs.querySelectorAll('.msg[data-mid]')].find(m => m.dataset.mid === e.seatMid)?.querySelector(BUBBLES);
+        if (again) e.seat = again;
+      }
+      return {e, connected: !!e.seat?.isConnected, r: e.seat?.isConnected ? e.seat.getBoundingClientRect() : null};
+    });
+    const maxY = floor() - 4, maxX = width() - PET_PX;
+    for (const {e, connected, r} of reads) {
+      const y = r ? r.top - wr.top - PET_PX + 5 : -9999;
+      if (connected && r && r.width && y >= -PET_PX / 2 && y <= maxY) {
+        e.x = Math.max(0, Math.min(maxX, r.left - wr.left + e.seatX));
+        e.y = y;
+        place(e);
+        carry(e);
+        continue;
+      }
+      const above = connected && r && r.top - wr.top < 0;
       e.seat = null;
+      measure();
       if (above && !reduced()) { cancel(e.next); setState(e, 'cling'); e.y = -6; setFrame(e, 'held'); place(e); }
       else fall(e);
-      for (const r of [riderOf(e)].filter(Boolean)) lower(r);
+      for (const rdr of [riderOf(e)].filter(Boolean)) lower(rdr);
     }
-    // Let go of the edge once the scrolling stops.
     cancel(scrolling);
-    scrolling = later(() => { for (const e of live.values()) if (e.state === 'cling') fall(e); }, 450);
+    scrolling = later(() => { measure(); for (const e of live.values()) if (e.state === 'cling') fall(e); }, 450);
   }
 
   // ---------- moving: one loop for all ----------
@@ -726,7 +747,7 @@ export function petLayer({win, doc, pets, onCard = () => {}, storage = (() => { 
     onVisible();
     if (win.ResizeObserver) {
       resize = new win.ResizeObserver(() => {
-        follow();
+        follow(true);
         for (const e of live.values()) if (onFloor(e)) { e.x = Math.min(e.x, width() - PET_PX); e.y = floor(); place(e); carry(e); }
       });
       resize.observe(wrap);

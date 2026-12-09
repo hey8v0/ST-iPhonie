@@ -48,8 +48,34 @@ export function phoneTagSpans(text, reasoning) {
   return blocks;
 }
 
+const SENDER_LINE = /^\s*(?:\*\*)?[[【]?([^\]】:：\n]{1,40}?)[\]】]?(?:\*\*)?\s*[:：]/;
+const BULLET_PREFIX = /^\s*(?:[-*•·▪▸–—]\s+|\d+[.)、]\s+)/;
+const QUOTE_WRAP = /^(?:「([\s\S]+)」|『([\s\S]+)』|“([\s\S]+)”|"([\s\S]+)")$/;
+const QUOTE_REF_HEAD = /^(?:回复|引用)(?:\s|[:：])/;
+
+/**
+ * Strips list bullets (`- `, `• `, `1. `) and full-line quote wrappers (`「名字：消息」`)
+ * that models often copy from prompt examples, ONLY when the unwrapped line is a `名字：内容` line.
+ */
+export function cleanPhoneLine(line) {
+  const raw = String(line ?? '');
+  let s = raw.trim();
+  if (!s) return raw;
+  const noBullet = s.replace(BULLET_PREFIX, '').trim();
+  const unwrap = text => {
+    const q = text.match(QUOTE_WRAP);
+    const inner = q ? (q[1] ?? q[2] ?? q[3] ?? q[4] ?? '').trim() : '';
+    return inner && !QUOTE_REF_HEAD.test(inner) ? inner : text;
+  };
+  const candidate = unwrap(noBullet);
+  if (candidate !== s && SENDER_LINE.test(candidate)) return candidate;
+  const unwrappedRaw = unwrap(s);
+  if (unwrappedRaw !== s && SENDER_LINE.test(unwrappedRaw)) return unwrappedRaw;
+  return raw;
+}
+
 export function phoneLineSender(line) {
-  return line.match(/^\s*(?:\*\*)?[[【]?([^\]】:：\n]{1,40}?)[\]】]?(?:\*\*)?\s*[:：]/)?.[1]?.trim();
+  return cleanPhoneLine(line).match(SENDER_LINE)?.[1]?.trim();
 }
 
 /** Replace only the recognized phone blocks. The rest stays byte-for-byte the same. */
@@ -64,8 +90,13 @@ export function renderPhoneNotes(value, reasoning, controls) {
     if (names.size) {
       const who = escapeHTML([...names].join('、'));
       const message = block.group ? `群「${escapeHTML(block.group)}」里 ${who} 说了话` : `${who} 给你发了消息`;
-      if(controls && !block.group) {
-        out += [...names].map(name => `<button type="button" class="sttts-phone-note" data-sttts-token="${controls.token}" data-sttts-action="phone-text" data-sttts-part="${part}" data-sttts-sender="${escapeHTML(name)}">📱 ${escapeHTML(name)} · ${controls.known.has(name)?'查看消息':'待接收'}</button>`).join(' ');
+      if (controls?.disabled) {
+        out += `<span class="sttts-phone-note" title="正文→手机未开启，消息未送进聊天">📱 ${message}（未开启正文→手机）</span>`;
+      } else if (controls && !block.group) {
+        out += [...names].map(name => {
+          const isKnown = typeof controls.resolve === 'function' ? !!controls.resolve(name) : !!controls.known?.has(name);
+          return `<button type="button" class="sttts-phone-note" data-sttts-token="${controls.token}" data-sttts-action="phone-text" data-sttts-part="${part}" data-sttts-sender="${escapeHTML(name)}">📱 ${escapeHTML(name)} · ${isKnown ? '查看消息' : '待接收'}</button>`;
+        }).join(' ');
       } else out += `<span class="sttts-phone-note">📱 ${message}</span>`;
     }
     at = block.end;

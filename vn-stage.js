@@ -536,21 +536,31 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
 
   // ---------- models ----------
   /** A character's model once it is ready (loading starts the first time it is asked for); null without one. */
+  const MAX_CACHED_MODELS = 4;
+  function pruneModels(keepName) {
+    if (modelOf.size <= MAX_CACHED_MODELS) return;
+    for (const [k, entry] of [...modelOf.entries()]) {
+      if (modelOf.size <= MAX_CACHED_MODELS) break;
+      if (k === keepName || actors.has(k)) continue;
+      entry.actor?.dispose?.();
+      modelOf.delete(k);
+    }
+  }
   function modelFor(name) {
     if (!name || !models?.has(name)) return null;
     let m = modelOf.get(name);
-    if (!m) {
-      modelOf.set(name, m = {actor: null});
-      Promise.resolve().then(() => models.load(name)).then(actor => {
-        if (closed) { actor.dispose(); return; }
-        m.actor = actor;
-        const on = actors.get(name);
-        // Ready while they stand there (as their 立绘) or speak: the model takes their place.
-        if (on) putModel(on, actor);
-        else if (step?.kind === 'say' && step.role === name && !alone) { enter(name, '', actor); spotlight(name); root.removeAttribute('data-face'); faceEl.innerHTML = ''; }
-        if (step?.kind === 'say' && step.role === name) actor.feel(step.emotion);
-      }).catch(() => { m.failed = true; });
-    }
+    if (m) { modelOf.delete(name); modelOf.set(name, m); return m.actor; }
+    modelOf.set(name, m = {actor: null});
+    pruneModels(name);
+    Promise.resolve().then(() => models.load(name)).then(actor => {
+      if (closed || modelOf.get(name) !== m) { actor.dispose(); return; }
+      m.actor = actor;
+      const on = actors.get(name);
+      // Ready while they stand there (as their 立绘) or speak: the model takes their place.
+      if (on) putModel(on, actor);
+      else if (step?.kind === 'say' && step.role === name && !alone) { enter(name, '', actor); spotlight(name); root.removeAttribute('data-face'); faceEl.innerHTML = ''; }
+      if (step?.kind === 'say' && step.role === name) actor.feel(step.emotion);
+    }).catch(() => { m.failed = true; });
     return m.actor;
   }
   function putModel(a, model) {
@@ -567,20 +577,25 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     return null;
   }
   /** The models on the stage move while it is open (and the page is seen). */
-  function play() { if (!loop && !closed) { lastFrame = 0; loop = win.requestAnimationFrame(frame); } }
+  function play() { if (!loop && !closed && !doc.hidden) { lastFrame = 0; loop = win.requestAnimationFrame(frame); } }
   function frame(now) {
     loop = 0;
     const on = [...actors.values()].filter(a => a.model);
-    if (closed || !on.length) return;
+    if (closed || doc.hidden || !on.length) return;
     const dt = lastFrame ? Math.min(.1, (now - lastFrame) / 1000) : 0;
     lastFrame = now;
-    if (!doc.hidden) for (const a of on) {
+    for (const a of on) {
       const speaking = a.el.hasAttribute('data-speaking');
       a.model.mouth(speaking ? mouthNow(now) : null);
       a.model.tick(dt, speaking);
     }
     loop = win.requestAnimationFrame(frame);
   }
+  const onStageVis = () => {
+    if (doc.hidden) { if (loop) { win.cancelAnimationFrame(loop); loop = 0; } }
+    else if (!closed && [...actors.values()].some(a => a.model)) play();
+  };
+  doc.addEventListener('visibilitychange', onStageVis);
 
   function spotlight(name) {
     for (const a of actors.values()) {
@@ -1017,6 +1032,54 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     close: () => close(), send: () => sendText(),
     replay: el => { const e = log[Number(el.dataset.i)]; if (e?.step) voice.play(e.step); },
   };
+  let vnGesture = null, vnSuppressClick = false, vnHoldTimer = 0, vnHoldingSkip = false;
+  const cancelVnHold = () => {
+    win.clearTimeout(vnHoldTimer); vnHoldTimer = 0;
+    if (vnHoldingSkip) { vnHoldingSkip = false; cinema.setHoldSkip(false); stopSkip(); }
+  };
+  root.addEventListener('pointerdown', e => {
+    if (e.button && e.button !== 0) return;
+    if (e.target.closest('[data-vn], .vn-input, .vn-log, .vn-more')) return;
+    if (!more.hidden || !logEl.hidden) return;
+    vnGesture = {x: e.clientX, y: e.clientY, moved: false};
+    vnSuppressClick = false;
+    cancelVnHold();
+    vnHoldTimer = win.setTimeout(() => {
+      if (!vnGesture || vnGesture.moved || closed || !logEl.hidden || !more.hidden) return;
+      vnHoldingSkip = true;
+      vnSuppressClick = true;
+      cinema.setHoldSkip(true);
+      startSkip();
+    }, 500);
+  });
+  root.addEventListener('pointermove', e => {
+    if (!vnGesture) return;
+    const dx = e.clientX - vnGesture.x, dy = e.clientY - vnGesture.y;
+    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+      vnGesture.moved = true;
+      if (vnHoldingSkip) cancelVnHold();
+      else { win.clearTimeout(vnHoldTimer); vnHoldTimer = 0; }
+    }
+    if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy) * 1.2) cinema.setSwipe(dx);
+  });
+  root.addEventListener('pointerup', e => {
+    const wasHold = vnHoldingSkip;
+    cancelVnHold();
+    cinema.setSwipe(0);
+    if (!vnGesture) return;
+    const dx = e.clientX - vnGesture.x, dy = e.clientY - vnGesture.y;
+    vnGesture = null;
+    if (wasHold) { vnSuppressClick = true; return; }
+    if (Math.abs(dx) > 46 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      vnSuppressClick = true;
+      if (dx > 0) back(); else advance();
+    } else if (Math.abs(dy) > 64 && Math.abs(dy) > Math.abs(dx) * 1.4 && logEl.hidden && more.hidden) {
+      vnSuppressClick = true;
+      if (dy < 0) openLog();
+      else setHidden(!hidden);
+    }
+  });
+  root.addEventListener('pointercancel', () => { cancelVnHold(); cinema.setSwipe(0); vnGesture = null; });
   root.addEventListener('click', e => {
     const b = e.target.closest('[data-vn]');
     if (b && root.contains(b)) {
@@ -1028,6 +1091,7 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     // A tap outside the ⋯ menu closes it first.
     if (!more.hidden) { setMore(false); return; }
     if (e.target.closest('.vn-input, .vn-log')) return;
+    if (vnSuppressClick) { vnSuppressClick = false; return; }
     advance();
   });
   let wheelAt = -Infinity;
@@ -1066,6 +1130,7 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
   function close() {
     if (closed) return;
     closed = true;
+    cancelVnHold();
     win.clearTimeout(autoTimer); win.clearTimeout(skipTimer); win.clearTimeout(titleTimer); win.cancelAnimationFrame(typing);
     voice.stop();
     fx.dispose();
@@ -1075,6 +1140,7 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     doc.removeEventListener('keydown', onKey, true);
     doc.removeEventListener('keyup', onKeyUp, true);
     doc.removeEventListener('fullscreenchange', onFull);
+    doc.removeEventListener('visibilitychange', onStageVis);
     win.removeEventListener('resize', onResize);
     if (doc.fullscreenElement === root) doc.exitFullscreen?.().catch?.(() => {});
     root.removeAttribute('data-in');

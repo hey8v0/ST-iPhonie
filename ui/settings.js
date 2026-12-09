@@ -14,6 +14,7 @@ import {cleanTheme, deriveTheme, wheelHue, THEME_PRESETS} from '../core/theme-co
 import {themeEditor} from './theme-editor.js';
 import {photoCleanup} from './photo-cleanup.js';
 import {menu} from './common.js';
+import {lockSliders} from './slider-lock.js';
 
 const MARKS = {ok: '✓', warn: '!', error: '✕', info: '·'};
 // the 大游戏 whose saves a backup can hold, by the game's id
@@ -179,8 +180,26 @@ export function settingsApp(ctx) {
     return page ? [page] : [];
   };
   const themes = themeEditor({ctx, v});
-  let looks = null;
+  let looks = null, guide = null;
   const glyphName = key => APPS[key]?.name || GLYPH_NAMES[key] || key;
+
+  function checkActionFor(item) {
+    if (!item || item.level === 'ok' || item.level === 'info') return '';
+    const text = `${item.label || ''} ${item.detail || ''}`;
+    if (/密钥|引擎|连接|接口|中转|ComfyUI|NovelAI|Fish|MiniMax|ElevenLabs|API/i.test(text)) {
+      return `<div class="actions" style="margin:6px 0 0;justify-content:flex-start">${btn('check-go', '去引擎检查', 'chip-button set-check-fix', 'data-target="engines"')}</div>`;
+    }
+    if (/音色|角色/.test(text)) {
+      return `<div class="actions" style="margin:6px 0 0;justify-content:flex-start">${btn('check-go', '去角色页', 'chip-button set-check-fix', 'data-target="roles"')}</div>`;
+    }
+    if (/缓存|存储|空间|配额/.test(text)) {
+      return `<div class="actions" style="margin:6px 0 0;justify-content:flex-start">${btn('check-go', '去存储空间', 'chip-button set-check-fix', 'data-target="storage"')}</div>`;
+    }
+    if (/楼层|新窗口|分支|integrity|剧情记忆/.test(text)) {
+      return `<div class="actions" style="margin:6px 0 0;justify-content:flex-start">${btn('check-go', '去剧情检查', 'chip-button set-check-fix', 'data-target="story"')}</div>`;
+    }
+    return '';
+  }
 
   // The self-check page: what core/diagnostics.js found, grouped, with the plain report to copy, save or send.
   function renderCheck() {
@@ -189,7 +208,7 @@ export function settingsApp(ctx) {
     const {sections, counts, text} = check.report, level = counts.error ? 'error' : counts.warn ? 'warn' : 'ok';
     v.draw(heading('自检', help('自检会看插件、酒馆、浏览器、密钥和最近一条回复有没有问题。出问题时可以把报告复制给帮你的人，报告里没有密钥。'), 'Self-check')
       + `<div class="check-summary" data-level="${level}"><strong>${counts.error ? `发现 ${counts.error} 个问题` : counts.warn ? `有 ${counts.warn} 条提醒` : '一切正常'}</strong><small>问题 ${counts.error} · 提醒 ${counts.warn} · 正常 ${counts.ok}</small></div>`
-      + sections.map(s => groupTitle(s.title) + `<div class="group pad">${s.items.map(i => `<div class="check-row" data-level="${i.level}"><span class="check-mark" aria-hidden="true">${MARKS[i.level]}</span><div><strong>${esc(i.label)}</strong>${i.detail ? `<small>${esc(i.detail)}</small>` : ''}</div></div>`).join('')}</div>`).join('')
+      + sections.map(s => groupTitle(s.title) + `<div class="group pad">${s.items.map(i => `<div class="check-row" data-level="${i.level}"><span class="check-mark" aria-hidden="true">${MARKS[i.level]}</span><div><strong>${esc(i.label)}</strong>${i.detail ? `<small>${esc(i.detail)}</small>` : ''}${checkActionFor(i)}</div></div>`).join('')}</div>`).join('')
       + `<div class="actions">${btn('copy-report', icon('copy') + '复制报告', 'primary')}${btn('save-report', icon('download') + '下载报告', 'secondary')}</div>`
       + `<div class="actions">${btn('run-check', icon('refresh') + '再查一次', 'secondary')}</div>`
       + `<details class="report-text"><summary>报告原文（复制不了时长按这里手动复制）</summary><textarea readonly rows="12" aria-label="报告原文">${esc(text)}</textarea></details>` + intro);
@@ -433,43 +452,59 @@ export function settingsApp(ctx) {
     const wallName = (phone.wallpaper.kind === 'builtin' ? (phone.wallpaper.key === 'custom' ? '主题色' : wallpapers[phone.wallpaper.key]?.name) : phone.wallpaper.kind === 'look' ? '主题的壁纸' : '自己的照片') + (phone.wallpaperNight ? ' · 日夜双壁纸' : '');
     const mine = phone.skin === 'custom' ? cleanTheme(phone.customTheme) : null, skinLook = key => key === 'custom' && phone.customTheme ? [phone.customTheme.day['accent-soft'], phone.customTheme.day.card, phone.customTheme.day['accent-btn'], phone.customTheme.pink] : skins[key].preview;
     const used = library ? size(library.bytes + (cache.available ? cache.bytes : 0)) : '';
+    const partLabel = space.key
+      ? `${space.name || '当前角色卡'}${s.chat.partition === 'card' ? ' · 按角色卡' : s.chat.partition === 'chat' ? ' · 按聊天' : ' · 未分开'}`
+      : ({card: '按角色卡分开', chat: '按聊天分开', none: '所有聊天共用'}[s.chat.partition] || '所有聊天共用');
+    const syncSt = api.syncStatus?.();
+    const heroSub = [partLabel, syncSt?.enabled ? '已开同步' : '', used ? `已用 ${used}` : ''].filter(Boolean).join(' · ');
+    const rowIco = name => `<span class="set-ico" aria-hidden="true">${icon(name)}</span>`;
+    const bentoTile = (action, icoName, title, note, on) => `<button type="button" class="set-tile" data-action="${action}" data-on="${!!on}"><span class="set-tile-top"><span class="set-tile-ico" aria-hidden="true">${icon(icoName)}</span><span class="set-tile-dot" aria-hidden="true"></span></span><span class="set-tile-body"><strong>${title}</strong><small>${esc(note)}</small></span></button>`;
+    const storyPhoneOn = Boolean(s.chat.proactive?.on || (storyThreads || []).some(t => t.story === true));
     v.draw(heading('设置', '', 'Settings')
+      + `<div class="set-hero">
+          <div class="set-hero-id"><span class="set-hero-badge" aria-hidden="true">${icon('sliders')}</span><div class="set-hero-text"><strong>ST-iPhonie</strong><small>${esc(heroSub)}</small></div></div>
+          <button type="button" class="set-check-pill" data-action="self-check">${icon('check')}<span>自检</span></button>
+        </div>`
       + groupTitle('外观')
       + `<div class="group pad">
           <div class="field"><span>主题风格</span><div class="skin-options">${Object.entries(skins).map(([key, s]) => `<button class="skin-choice" data-action="skin" data-value="${key}" aria-pressed="${(phone.skin || 'sky') === key}"><span style="background:${skinLook(key)[0]}"><b style="background:${skinLook(key)[3]}"></b><i style="background:${skinLook(key)[1]}"></i><i style="background:${skinLook(key)[2]}"></i></span>${s.name}</button>`).join('')}</div></div>
-          ${mine ? `<button class="list-row theme-edit-row" data-action="edit-theme"><span><strong>改配色</strong><small>${esc(mine.name || '我的配色')}</small></span><span class="theme-dots" aria-hidden="true">${[mine.day['accent-btn'], mine.pink, mine.day['accent-soft']].map(c => `<i style="background:${c}"></i>`).join('')}</span>${icon('next')}</button>` : ''}
+          ${mine ? `<button class="list-row theme-edit-row" data-action="edit-theme">${rowIco('paint')}<span><strong>改配色</strong><small>${esc(mine.name || '我的配色')}</small></span><span class="theme-dots" aria-hidden="true">${[mine.day['accent-btn'], mine.pink, mine.day['accent-soft']].map(c => `<i style="background:${c}"></i>`).join('')}</span>${icon('next')}</button>` : ''}
           <div class="field"><span>日夜</span><div class="segmented" style="margin:0">${[['system', '跟随系统'], ['light', '日间'], ['dark', '夜间']].map(([key, label]) => `<button data-action="theme" data-value="${key}" aria-pressed="${phone.theme === key}">${label}</button>`).join('')}</div></div>
-          <button class="list-row" data-action="appearance"><span><strong>壁纸与图标</strong><small>${wallName} · ${({color: '彩色', glass: '玻璃', mono: '单色'})[phone.iconStyle]}图标</small></span>${icon('next')}</button>
-          <button class="list-row" data-action="looks"><span><strong>我的主题</strong><small>配色、壁纸和图标存成一套，能发给别人</small></span>${icon('next')}</button>
+          <button class="list-row" data-action="appearance">${rowIco('image')}<span><strong>壁纸与图标</strong><small>${wallName} · ${({color: '彩色', glass: '玻璃', mono: '单色'})[phone.iconStyle]}图标</small></span>${icon('next')}</button>
+          <button class="list-row" data-action="looks">${rowIco('wand')}<span><strong>我的主题</strong><small>配色、壁纸和图标存成一套，能发给别人</small></span>${icon('next')}</button>
           ${toggle('wallpaperMotion', '动态壁纸', s.general.wallpaperMotion !== false, '内置壁纸会慢慢动起来：晴空飘云、夜里星星闪烁和流星、水感晴空的泡泡和夜里的极光、青草信笺的落叶和夜里的萤火虫、樱色的花瓣。用自己的照片当壁纸时不动；系统开启「减少动态效果」时也保持静止。控制中心里也能开关。')}
           ${toggle('lockOnOpen', '打开时显示锁屏', phone.lockOnOpen, '锁屏可随时跳过，是插件内的外观，不是手机安全锁。想看一眼锁屏，点控制中心里的「锁屏」。')}
         </div>`
       + groupTitle('正文')
-      // 正文语音 and 正文出图: each a row saying how it is set, with every switch of it in its sheet (0.9.31).
-      + `<div class="group pad"><button class="list-row" data-action="voice-sheet"><span><strong>正文语音</strong><small>${voiceNote(s)}</small></span>${icon('next')}</button>
-          <button class="list-row" data-action="draw-sheet"><span><strong>正文出图</strong><small>${drawNote(s)}</small></span>${icon('next')}</button>
-          ${s.general.voiceEnabled !== false ? `<button class="list-row" data-action="narration"><span><strong>整篇朗读</strong><small>${narrationNote(s)}</small></span>${icon('next')}</button>` : ''}
-          <button class="list-row" data-action="story-phone"><span><strong>正文和手机</strong><small>${storyLinkNote(s, storyThreads)}</small></span>${icon('next')}</button>
-          ${toggle('voiceIsland', '台词小窗', s.general.voiceIsland === true, '在酒馆页面上浮一个小窗，列出最新一条回复里的台词，点哪句念哪句（再点暂停），「整条」从头念到尾。正文里的声波点不到时（比如手机上在看视觉小说，立绘盖住了正文）、或者想按自己的节奏一句句听时打开。可以拖到不挡视线的地方；✕ 收起到下一条回复。')}
+      // 正文语音 / 正文出图 / 整篇朗读 / 正文和手机: 2×2 Bento status tiles, zero duplicate list rows.
+      + `<div class="set-bento">
+          ${bentoTile('voice-sheet', 'wave', '正文语音', voiceNote(s), s.general.voiceEnabled !== false)}
+          ${bentoTile('draw-sheet', 'image', '正文出图', drawNote(s), !!s.draw.enabled)}
+          ${s.general.voiceEnabled !== false ? bentoTile('narration', 'book', '整篇朗读', narrationNote(s), !!s.narration.enabled) : ''}
+          ${bentoTile('story-phone', 'chat', '正文和手机', storyLinkNote(s, storyThreads), storyPhoneOn)}
         </div>
-        <details data-group="voice-more"><summary>更多<small class="fold-note">输出标签、按钮、声波</small></summary><div class="fold-body">
+        <div class="group">${toggle('voiceIsland', '台词小窗', s.general.voiceIsland === true, '在酒馆页面上浮一个小窗，列出最新一条回复里的台词，点哪句念哪句（再点暂停），「整条」从头念到尾。正文里的声波点不到时（比如手机上在看视觉小说，立绘盖住了正文）、或者想按自己的节奏一句句听时打开。可以拖到不挡视线的地方；✕ 收起到下一条回复。')}</div>
+        <details data-group="voice-more"><summary>更多<small class="fold-note">输出标签、按钮、声波、音量</small></summary><div class="fold-body">
           ${toggle('shortTags', '使用小手机短标签', s.general.shortTags === true, '新输出使用 i-img、i-tts 和 iphonie。关闭可沿用 img、tts 和 phone。已有楼层始终兼容，自定义格式按预设输出。')}
           ${toggle('hideStoryWaves', '隐藏正文点击按钮', s.general.hideStoryWaves === true, '正文不插入声波、图片操作、音效和音乐按钮，已生成的图片仍显示。楼层工具栏也隐藏。可在小手机的「听取」里播放，在绘图和视觉小说 App 继续操作，适合与美化卡一起使用。')}
           ${toggle('storyTools', '楼层工具按钮', s.general.storyTools !== false, '每层回复右侧的工具按钮，可给这层楼生图、配音或打开视觉小说等。开启「隐藏正文点击按钮」时，楼层工具也会暂时停用。', {disabled: s.general.hideStoryWaves === true})}
           ${toggle('waveformEnabled', '声波动效', s.general.waveformEnabled, '台词旁和手机里的声波随真实音频跳动。系统开启减少动态效果时保持静止。\n\n正文声波的颜色跟随酒馆主题：\n· 虚线小点：这个角色还没配音（斜体色）\n· 淡色：还没生成（正文色）\n· 引号色：已生成，可以播放\n· 引号色加底色：正在播放\n· 下划线色：已经播放过')}
-          <div class="field"><div class="meter-label"><span>播放音量</span><output>${Math.round(phone.volume * 100)}%</output></div><input class="slider" type="range" data-field="volume" min="0" max="100" value="${Math.round(phone.volume * 100)}" aria-label="播放音量"></div>
+          <div class="field"><div class="meter-label"><span>播放音量</span><output>${Math.round(phone.volume * 100)}%</output></div><input class="slider" type="range" data-field="volume" data-setting-slider="volume" min="0" max="100" value="${Math.round(phone.volume * 100)}" aria-label="播放音量"></div>
         </div></details>`
       + groupTitle('手机')
       + `<div class="group">${toggle('floatingEnabled', '悬浮入口', s.general.floatingEnabled, '在酒馆里显示可以拖动的入口：电脑上是小球，手机上是贴在屏幕边的小方条。点一下展开，再点一次进入手机。')}
           <div class="setting-row"><span class="row-text"><strong>手机分开${help('按角色卡：每张角色卡（群聊是每个群）一部手机：聊天记录、朋友圈、论坛、查手机各管各的，换卡就换手机；联系人只有这张卡的角色、在这张卡剧情里说过话的角色，和在这张卡里手动加的联系人。「我」跟着酒馆给这张卡锁定的人设走。打开之前就有的聊天和动态没有归属，每张卡都看得到。\n\n按聊天：每个酒馆聊天一部手机。同一张卡开新聊天（重开一个轮回）就是一部新手机：聊天记录、拉黑、朋友圈、论坛、查手机和剧情里出场过的人都从头来，正文也不会再提上一个聊天里的拉黑；回到旧聊天，旧的都还在。只标了角色卡的旧内容，仍留在这张卡的第一个手机分区。想查看没有归属的旧记录，可切到「不分开」。\n\n改回不分开，所有东西又会一起显示。')}</strong><small>${space.key ? '现在是' + esc(space.name || '这张角色卡') + (s.chat.partition === 'card' ? ' 的手机' : s.chat.partition === 'chat' ? ' 这个聊天的手机' : '') : '没有打开角色卡'}</small></span><span class="select partition-select">${`<select data-field="partition" aria-label="手机分开">${[['none', '不分开'], ['card', '按角色卡'], ['chat', '按聊天']].map(([k, l]) => `<option value="${k}"${s.chat.partition === k ? ' selected' : ''}>${l}</option>`).join('')}</select>`}</span></div></div>`
       + groupTitle('资料')
       + `<div class="group">${syncRows()}
-          <button class="list-row" data-action="backup"><span><strong>备份到文件</strong><small>换设备或误删时能找回</small></span>${icon('next')}</button>
-          <label class="list-row file-button"><span><strong>从文件恢复</strong><small>选一个 ST-iPhonie 备份文件</small></span>${icon('next')}<input type="file" data-backup-file accept=".json,application/json" aria-label="选择备份文件"></label>
-          <button class="list-row" data-action="storage"><span><strong>存储空间</strong><small>${used ? '用了 ' + used + ' · ' : ''}语音缓存、清理</small></span>${icon('next')}</button></div>`
-      + groupTitle('帮助')
-      + `<div class="group"><button class="list-row" data-action="self-check"><span><strong>自检</strong><small>出问题时看看是哪里不对，可以把报告发给帮你的人</small></span>${icon('next')}</button>
-          <button class="list-row" data-action="about"><span><strong>关于 ST-iPhonie</strong></span>${icon('next')}</button></div>`);
+          <button class="list-row" data-action="backup">${rowIco('download')}<span><strong>备份到文件</strong><small>换设备或误删时能找回</small></span>${icon('next')}</button>
+          <label class="list-row file-button">${rowIco('upload')}<span><strong>从文件恢复</strong><small>选一个 ST-iPhonie 备份文件</small></span>${icon('next')}<input type="file" data-backup-file accept=".json,application/json" aria-label="选择备份文件"></label>
+          <button class="list-row" data-action="storage">${rowIco('layers')}<span><strong>存储空间</strong><small>${used ? '用了 ' + used + ' · ' : ''}语音缓存、清理</small></span>${icon('next')}</button></div>`
+      + groupTitle('关于')
+      + `<div class="group">
+          <button class="list-row" data-action="guide">${rowIco('book')}<span><strong>使用指南与教程</strong><small>新手上手 · 全功能图鉴 · 手势与排障</small></span>${icon('next')}</button>
+          <button class="list-row" data-action="about">${rowIco('file')}<span><strong>关于 ST-iPhonie</strong><small>版本与项目说明</small></span>${icon('next')}</button>
+        </div>`);
+    lockSliders(v.root, ctx.win);
   }
 
   v.back = () => { if (!appearance && !check && !backup && !restore && !storage && !subPage) return false; subPage?.leave(); subPage = null; appearance = check = backup = restore = null; storage = false; render().catch(e => ctx.notify(e.message)); return true; };
@@ -611,6 +646,12 @@ export function settingsApp(ctx) {
       case 'save-appearance': await v.busy(el, async () => { const {theme, themeHue, wallSide, ...look} = appearance; await api.savePhone(look); appearance = null; await render(); ctx.notify('外观已应用'); }); break;
       case 'storage': storage = true; await render(); break;
       case 'self-check': case 'run-check': await runCheck(); break;
+      case 'check-go': {
+        const target = el.dataset.target;
+        if (target === 'storage') { check = null; storage = true; await render(); }
+        else if (target) ctx.open(target, undefined, null, {returnTo: {app: 'settings', label: '自检'}});
+        break;
+      }
       case 'backup': backup = {parts: new Set(Object.keys(api.backupParts()).filter(part => part !== 'keys')), password: '', again: ''}; await render(); break;
       case 'sync-clear': if (await ctx.confirm('删除酒馆里的那份？', '酒馆里存的聊天、相册、音乐、画画的作品这些都会删掉，别的设备再同步时就读不到了。这台设备上的内容不受影响；同步开着的话，之后会重新存一份。')) await clearTavernCopy(); break;
       case 'sync-now': { const st = await api.syncNow(); const r = st.lastResult || {}; ctx.notify(r.pulled?.length || r.merged?.length ? '已读取别的设备的新内容' + (r.pushed?.length ? '，也保存了这里的改动' : '') : r.pushed?.length ? '已保存到酒馆' : '已经是最新的了'); await render(); break; }
@@ -681,7 +722,16 @@ export function settingsApp(ctx) {
       case 'clear-cache':
         if (await ctx.confirm('清理语音缓存？', '正在播放的音频会停止，收藏和其他资料会保留。')) { await v.busy(el, () => api.clearCache()); await render(); ctx.notify('语音缓存已清理'); }
         break;
-      case 'about': ctx.help('ST-iPhonie\n酒馆里的小手机：聊天、角色配音、听取、绘图（NovelAI、GPT 生图、ComfyUI）、收藏、相册和备忘录。\n\n密钥和本地资料保存在当前浏览器与酒馆地址。状态栏的信号和电量是装饰。语音只在你点击播放或试听后生成。'); break;
+      case 'guide': {
+        if (!guide) {
+          const {guidePage} = await import('./guide.js');
+          guide = guidePage({ctx, v, onSelfCheck: () => { subPage?.leave(); subPage = null; runCheck(); }});
+        }
+        subPage = guide;
+        await guide.start();
+        break;
+      }
+      case 'about': ctx.help('ST-iPhonie\n酒馆里的小手机：聊天与朋友圈、角色配音与听取、正文出图（NovelAI、GPT 生图、ComfyUI）、视觉小说、书架文字剧场、剧情摘要树与手账、音效混音台、绘本、音乐、衣柜与离线大小游戏。\n\n密钥和本地资料保存在当前浏览器与酒馆地址。状态栏的信号和电量是装饰。语音只在你点击播放或试听后生成。'); break;
     }
   });
   render().catch(e => ctx.notify(e.message));

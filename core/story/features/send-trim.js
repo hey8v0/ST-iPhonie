@@ -69,12 +69,18 @@ export function createSendTrim({ ensureState, getChat, resolveSummaryGraph, summ
         });
         if (!linedUp) return result;
         const skip = skippedIds(state, chat);
-        for (let index = coreChat.length - 1; index >= 0; index--) {
-            if (!skip.has(idOf(coreChat[index]))) continue;
-            result.skippedChars += String(coreChat[index].mes || '').length;
-            coreChat.splice(index, 1);
-            result.skipped++;
+        let write = 0;
+        for (let read = 0; read < coreChat.length; read++) {
+            const item = coreChat[read];
+            if (skip.has(idOf(item))) {
+                result.skippedChars += String(item.mes || '').length;
+                result.skipped++;
+                continue;
+            }
+            if (write !== read) coreChat[write] = item;
+            write++;
         }
+        coreChat.length = write;
         if (settings.strip && summariesSent(state)) {
             const covered = coveredFloors(state, chat);
             result.strippedChars = stripBlocks(coreChat, summaryTags(state), item => covered.has(idOf(item)));

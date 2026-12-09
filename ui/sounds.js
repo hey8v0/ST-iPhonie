@@ -23,12 +23,7 @@ const GROUP_ACTIONS = [
   {key: 'rename', label: '改名', icon: 'edit'},
   {key: 'ungroup', label: '解散', icon: 'layers'},
 ];
-const SPINE_COLORS = ['#339af0', '#20c997', '#f08c00', '#ae3ec9', '#fa5252', '#15aabf', '#82c91e', '#e64980'];
-const spineColor = name => {
-  let h = 0;
-  for (const ch of String(name || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return SPINE_COLORS[h % SPINE_COLORS.length];
-};
+const SOUND_HELP = '点播放键直接试听，点名字查看或编辑各个版本。\n\n整理与分组：\n· 手机：右滑多选建组 / 移出组 / 导出；长按条目上下拖拽进出分组；分组左滑改名或解散。\n· 电脑：Ctrl/⌘ 点击多选建组；按住拖拽排序；分组右键或点 ⋯ 改名或解散。';
 
 export function soundsApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'sounds');
@@ -118,11 +113,10 @@ export function soundsApp(ctx) {
     return tree.map(entry => {
       if (entry.style) return soundRowHTML(entry.style, map);
       const g = entry.group;
-      const head = `<div class="list-row style-group-row sd-group-row" style="--sd-spine:${spineColor(g.name)}" aria-expanded="${g.open}">
-        <span class="style-group-chevron">${icon('chevron')}</span>
+      const head = `<div class="list-row style-group-row sd-group-row" aria-expanded="${g.open}">
         <span class="style-group-art">${icon('layers')}</span>
         <span><strong data-group-name>${esc(g.name)}</strong><small>${entry.styles.length} 个声音</small></span>
-        <span class="sd-group-count">${entry.styles.length}</span>
+        <span class="style-group-chevron sd-group-chevron" aria-hidden="true">${icon('chevron')}</span>
       </div>`;
       const body = `<div class="style-group-body" data-group-body="${esc(g.id)}"${g.open ? '' : ' data-closed'}><div class="style-group-inner">${entry.styles.map(k => soundRowHTML(k, map)).join('')}</div></div>`;
       return swipeRow('g:' + g.id, head, GROUP_ACTIONS, {className: 'style-group', label: g.name}) + body;
@@ -156,8 +150,8 @@ export function soundsApp(ctx) {
     });
     swipe = mountSwipeList(listEl, {
       ctx,
-      hint: '点播放键直接试听，点名字看版本；右滑多选建组；按住拖动进出分组；分组左滑改名或解散',
-      mouseHint: '点播放键直接试听，点名字看版本；Ctrl/⌘ 点多选建组；按住拖动进出分组；分组右键改名或解散',
+      hint: '',
+      mouseHint: '',
       sort: {start: (row, point, picked) => (query || sourceFilter) ? null : sort.lift(row, point, picked)},
       onTap: id => { if (id.startsWith('g:')) sort.toggle(id.slice(2)); },
       onAction: async (key, id) => {
@@ -237,7 +231,7 @@ export function soundsApp(ctx) {
 
     swipe?.dispose(); swipe = null; sort = null;
     v.draw(
-      heading('音效', btn('sound-tools', icon('more'), 'round-button', 'aria-label="导入、导出音效包"'), `Foley Deck · ${ambMap.size + sfxMap.size} 组声音`)
+      heading('音效', `${help(SOUND_HELP)}${btn('sound-tools', icon('more'), 'round-button', 'aria-label="导入、导出音效包"')}`, `Foley Deck · ${ambMap.size + sfxMap.size} 组声音`)
       + `<div class="sd-console">
           <div class="sd-console-top">
             <div class="sd-console-brand"><span class="sd-kicker">FOLEY MIXER</span></div>
@@ -288,7 +282,7 @@ export function soundsApp(ctx) {
         </div>`
       + (rows.length
         ? (groupedByName(activeTab).size
-          ? `<div class="group style-list sd-rack-list" data-sound-list>${rackRowsHTML()}</div><p class="sd-hint">右滑多选建组 · 按住拖动进出分组 · 分组左滑改名或解散</p>`
+          ? `<div class="group style-list sd-rack-list" data-sound-list>${rackRowsHTML()}</div>`
           : empty(`还没有${KIND_NAMES[activeTab]}`, '点上方「添加声音」上传，或切到另一轨查看。', 'music'))
         : empty('声音库还是空的', '添加自己的声音文件（雨声、敲门声……起好名字），或者打开 ElevenLabs 生成。名字就是剧情里写的名字，同一个名字可以放好几个版本。', 'music'))
     );

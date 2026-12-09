@@ -1,0 +1,25 @@
+/* 角色编辑页补充样式 (ui/roles.js) — 关联工作区条 & 语速/音量统一滑块区 */
+
+.role-link-strip{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin:-2px 0 12px;padding:9px 11px;border-radius:14px;background:var(--card);border:1px solid var(--line)}
+.role-link-meta{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0;flex:1}
+.role-link-pill{display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:999px;background:var(--card2);color:var(--ink2);font:600 11.5px/1 inherit}
+.role-link-pill[data-ready="true"]{background:color-mix(in srgb,var(--accent-btn) 11%,var(--card2));color:var(--accent-ink)}
+.role-link-pill i{width:6px;height:6px;border-radius:50%;background:currentColor;opacity:.75;flex:none}
+.role-link-jumps{display:flex;align-items:center;gap:6px;flex:none}
+.role-jump-btn{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:5px 10px;border-radius:999px;border:1px solid color-mix(in srgb,var(--accent-btn) 24%,var(--line));background:color-mix(in srgb,var(--accent-btn) 8%,var(--card2));color:var(--accent-ink);font:700 12px/1 inherit;cursor:pointer;transition:transform .14s ease,background .15s ease}
+.role-jump-btn:active{transform:scale(.96)}
+.role-jump-btn svg{width:13px;height:13px;flex:none}
+
+.role-tune-block{display:flex;flex-direction:column;gap:4px}
+.role-tune-block + .role-tune-block{margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
+.role-tune-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px}
+.role-tune-foot .hint{margin:0;padding:0;font-size:11.5px}
+.role-tune-foot .text-button{margin-left:auto;min-height:28px;padding:2px 6px;font-size:12px}
+
+@media (max-width:340px){
+  .role-link-strip{flex-direction:column;align-items:stretch}
+  .role-link-jumps{justify-content:flex-end}
+}
+@media (prefers-reduced-motion:reduce){
+  .role-jump-btn{transition:none}
+}

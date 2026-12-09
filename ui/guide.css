@@ -1,0 +1,102 @@
+/* 使用指南与教程中心 (ui/guide.js) — Lazy-loaded subpage inside 设置 → 关于 */
+
+.guide-hero{display:flex;align-items:center;gap:11px;margin:0 0 12px;padding:13px 14px;border-radius:18px;background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow)}
+.guide-hero-ico{width:40px;height:40px;border-radius:13px;flex:none;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent-ink);border:1px solid var(--line)}
+.guide-hero-ico svg{width:20px;height:20px}
+.guide-hero-copy{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
+.guide-hero-copy strong{font-size:14.5px;font-weight:800;color:var(--ink);line-height:1.25}
+.guide-hero-copy small{font-size:12px;color:var(--ink2);line-height:1.45}
+
+.guide-search{position:relative;display:flex;align-items:center;margin:0 0 11px}
+.guide-search-ico{position:absolute;left:12px;display:grid;place-items:center;color:var(--ink2);pointer-events:none}
+.guide-search-ico svg{width:15px;height:15px}
+.guide-search input{width:100%;min-height:42px;padding:9px 38px 9px 36px;border-radius:14px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:500 13.5px/1.3 inherit;outline:none;transition:border-color .16s ease,box-shadow .16s ease}
+.guide-search input::placeholder{color:var(--ink2);opacity:.78}
+.guide-search input:focus{border-color:var(--accent-btn);box-shadow:0 0 0 3px var(--accent-soft)}
+.guide-search-clear{position:absolute;right:5px;width:34px;height:34px;border:0;border-radius:10px;background:transparent;color:var(--ink2);display:grid;place-items:center;cursor:pointer}
+.guide-search-clear svg{width:14px;height:14px}
+
+.guide-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin:0 0 14px;padding:4px;border-radius:14px;background:var(--card2);border:1px solid var(--line)}
+.guide-tab{min-height:38px;padding:6px 4px;border:0;border-radius:10px;background:transparent;color:var(--ink2);font:700 12.5px/1.2 inherit;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:background .16s ease,color .16s ease,box-shadow .16s ease}
+.guide-tab[aria-pressed=true]{background:var(--card);color:var(--ink);box-shadow:0 2px 8px rgba(0,0,0,.08)}
+
+.guide-search-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 2px 10px;font-size:12px;color:var(--ink2)}
+.guide-search-meta strong{color:var(--accent-ink);font-weight:800}
+
+.guide-stack{display:grid;gap:10px;margin:0 0 14px}
+
+/* Quickstart route cards */
+.guide-route{padding:14px;border-radius:18px;background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow);display:grid;gap:10px}
+.guide-route-top{display:flex;align-items:flex-start;gap:10px}
+.guide-badge-ico{width:34px;height:34px;border-radius:11px;flex:none;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent-ink)}
+.guide-badge-ico svg{width:17px;height:17px}
+.guide-route-head{min-width:0;flex:1;display:flex;flex-direction:column;gap:3px}
+.guide-eyebrow{font-size:11px;font-weight:800;letter-spacing:.04em;color:var(--accent-ink)}
+.guide-route-head strong{font-size:14.5px;font-weight:800;color:var(--ink);line-height:1.35}
+.guide-summary{margin:0;font-size:12.5px;line-height:1.58;color:var(--ink2)}
+.guide-steps{margin:0;padding:0;list-style:none;display:grid;gap:7px}
+.guide-steps li{display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border-radius:12px;background:var(--card2);font-size:12.5px;line-height:1.55;color:var(--ink)}
+.guide-step-num{flex:none;width:20px;height:20px;margin-top:1px;border-radius:999px;display:grid;place-items:center;background:var(--accent-btn);color:var(--on-accent);font-size:11px;font-weight:800}
+
+/* Action pill row inside cards */
+.guide-actions{display:flex;flex-wrap:wrap;gap:7px;padding-top:2px}
+.guide-go{display:inline-flex;align-items:center;gap:5px;min-height:36px;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:var(--accent-soft);color:var(--accent-ink);font:700 12px/1.2 inherit;cursor:pointer;transition:transform .12s ease,opacity .15s ease}
+.guide-go:active{transform:scale(.97)}
+.guide-go svg{width:13px;height:13px;flex:none}
+
+/* App Catalog Accordion (overrides global phone.css details box & ::after chevron cleanly) */
+.guide-group-note{margin:-6px 4px 8px;font-size:12px;color:var(--ink2);line-height:1.45}
+.guide-acc-list{border-radius:16px;background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow);overflow:hidden;margin:0 0 14px}
+details.guide-acc{margin:0;padding:0;border:0;border-bottom:1px solid var(--line);border-radius:0;background:transparent;box-shadow:none}
+details.guide-acc:last-child{border-bottom:0}
+details.guide-acc > summary{list-style:none;display:flex;align-items:center;gap:10px;min-height:54px;padding:10px 12px;cursor:pointer;-webkit-tap-highlight-color:transparent;background:transparent}
+details.guide-acc > summary::-webkit-details-marker,
+details.guide-acc > summary::after{display:none !important;content:none !important}
+.guide-acc-ico{width:32px;height:32px;border-radius:10px;flex:none;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent-ink)}
+.guide-acc-ico svg{width:16px;height:16px}
+.guide-app-glyph svg{width:20px;height:20px}
+.guide-acc-title{min-width:0;flex:1;display:flex;flex-direction:column;gap:2px}
+.guide-acc-title strong{font-size:13.5px;font-weight:800;color:var(--ink);line-height:1.25}
+.guide-acc-title small{font-size:11.5px;color:var(--ink2);line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.guide-acc-chev{flex:none;color:var(--ink2);display:grid;place-items:center;transition:transform .18s ease}
+.guide-acc-chev svg{width:14px;height:14px}
+.guide-acc[open] > summary .guide-acc-chev{transform:rotate(90deg)}
+.guide-acc-body{padding:0 12px 13px 54px;display:grid;gap:8px}
+.guide-acc-body p{margin:0;font-size:12.5px;line-height:1.6;color:var(--ink)}
+.guide-tip-box{padding:8px 10px;border-radius:11px;background:var(--card2);font-size:12px;line-height:1.55;color:var(--ink2)}
+.guide-tip-box strong{color:var(--accent-ink);font-weight:800;margin-right:4px}
+
+/* Gesture & Shortcut cards */
+.guide-tip-card{padding:13px 14px;border-radius:16px;background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow);display:grid;gap:7px}
+.guide-tip-head{display:flex;align-items:center;gap:9px}
+.guide-tip-head strong{font-size:13.5px;font-weight:800;color:var(--ink);line-height:1.3}
+.guide-tip-card p{margin:0;font-size:12.5px;line-height:1.6;color:var(--ink2)}
+.guide-tag{display:inline-flex;align-items:center;width:fit-content;max-width:100%;padding:4px 9px;border-radius:999px;background:var(--card2);color:var(--accent-ink);font-size:11px;font-weight:700;line-height:1.35}
+
+/* FAQ Accordion */
+.guide-faq-q{min-width:0;flex:1;font-size:13.5px;font-weight:700;color:var(--ink);line-height:1.4}
+.guide-faq-body{padding:0 13px 13px;display:grid;gap:9px}
+.guide-faq-body p{margin:0;font-size:12.5px;line-height:1.62;color:var(--ink2)}
+
+/* Footer banner */
+.guide-foot{padding:12px 13px;border-radius:16px;background:var(--card2);border:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:10px;margin:4px 0 8px}
+.guide-foot-copy{min-width:0;display:flex;flex-direction:column;gap:2px}
+.guide-foot-copy strong{font-size:13px;font-weight:800;color:var(--ink)}
+.guide-foot-copy small{font-size:11.5px;color:var(--ink2);line-height:1.4}
+
+.guide-empty{padding:26px 16px;border-radius:16px;background:var(--card);border:1px solid var(--line);text-align:center;display:grid;justify-items:center;gap:8px}
+.guide-empty strong{font-size:14px;color:var(--ink)}
+.guide-empty small{font-size:12px;color:var(--ink2);line-height:1.5}
+
+@media (max-width:340px){
+  .guide-hero{padding:11px 11px;gap:9px}
+  .guide-tabs{gap:3px;padding:3px}
+  .guide-tab{font-size:11.5px;padding:6px 2px}
+  .guide-route{padding:12px}
+  .guide-acc > summary{padding:9px 10px;gap:8px}
+  .guide-acc-body{padding:0 10px 12px 10px}
+  .guide-foot{flex-direction:column;align-items:stretch}
+}
+@media (prefers-reduced-motion:reduce){
+  .guide-search input,.guide-tab,.guide-go,.guide-acc-chev{transition:none}
+}

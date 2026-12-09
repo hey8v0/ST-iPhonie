@@ -15,8 +15,8 @@ const KIND_ICON = {
 };
 
 const MODES = [
-  { id: 'auto', name: '省心全自动', badge: '推荐', desc: '每轮自动记录摘要、定期合并阶段总结并维护事实卡片，同时精简旧楼层发送。' },
-  { id: 'tagged', name: '自带摘要块', badge: '兼容卡', desc: '直接扫描角色卡或预设输出里的 <bakemono> / 自定义标签摘要，不额外要求每轮改写。' },
+  { id: 'tagged', name: '自带摘要块', badge: '推荐', desc: '直接读取角色卡或预设自带的 <bakemono> / 自定义摘要块，省 Token、零每轮额外请求，自动汇总阶段总结与事实卡。' },
+  { id: 'auto', name: '省心全自动', badge: '每轮调模型', desc: '角色卡没有自带摘要块时用：每轮回复后自动调一次模型写摘要并保存，定期合并阶段总结、维护事实卡并精简旧楼层。' },
   { id: 'manual', name: '纯手动整理', badge: '零后台', desc: '平时不自动发请求，只在你点扫描、总结或整理按钮时才处理，完全可控。' },
 ];
 
@@ -39,7 +39,7 @@ const formatTime = value => {
 export function storyApp(ctx) {
   const view = createView(ctx, 'story');
   let tab = 'overview';
-  let pickedMode = 'auto';
+  let pickedMode = 'tagged';
   let summaryFilter = 'all';
   let summaryOrder = 'desc';
   let summaryViewMode = 'tree';
@@ -150,7 +150,7 @@ export function storyApp(ctx) {
       </button>`).join('')}
     </div>
     <div class="story-hero-acts">
-      ${btn('activate', `按「${MODE_LABELS[pickedMode] || '省心全自动'}」启用`, s.hasGlobalConfig ? 'secondary' : 'primary')}
+      ${btn('activate', `按「${MODE_LABELS[pickedMode] || '自带摘要块'}」启用`, s.hasGlobalConfig ? 'secondary' : 'primary')}
     </div>`;
 
     if (s.hasGlobalConfig) {
@@ -1620,7 +1620,11 @@ export function storyApp(ctx) {
       const autoMode = ['remind', 'draft', 'commit_hide'].includes(val('autoMode')) ? val('autoMode') : 'draft';
       return {
         scanRules: { includeTags: val('includeTags'), excludeTags: val('excludeTags') },
-        turnSummary: { enabled: chk('turnEnabled') },
+        turnSummary: {
+          enabled: chk('turnEnabled'),
+          auto: chk('turnEnabled'),
+          saveMode: autoMode === 'commit_hide' ? 'commit' : 'draft',
+        },
         inlineGeneration: { summaryEnabled: chk('inlineSummary') },
         automation: {
           enabled: chk('autoSummary'),

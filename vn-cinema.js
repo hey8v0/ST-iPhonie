@@ -117,6 +117,15 @@ const CINEMA_CSS = `
 .vn-chyron strong{font-size:13.5px;font-weight:800;letter-spacing:.06em;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .vn-chyron[data-on]{opacity:1;transform:translateX(0)}
 
+/* Touch gesture swipe edges + hold-to-skip pill + follow-finger box response */
+.vn-edge-l,.vn-edge-r{position:absolute;top:0;bottom:0;width:44px;z-index:5;pointer-events:none;opacity:0;transition:opacity .16s ease}
+.vn-edge-l{left:0;background:linear-gradient(90deg,rgba(255,220,185,.28),transparent)}
+.vn-edge-r{right:0;background:linear-gradient(270deg,rgba(255,220,185,.28),transparent)}
+.vn-edge-l[data-on],.vn-edge-r[data-on]{opacity:.88}
+.vn-hold-pill{position:absolute;top:max(18px,env(safe-area-inset-top,18px));left:50%;transform:translate(-50%,-8px);z-index:6;pointer-events:none;padding:5px 13px;border-radius:999px;background:rgba(16,18,32,.86);border:1px solid rgba(255,255,255,.22);color:#fff8ee;font:800 11.5px/1.2 "PingFang SC",system-ui,sans-serif;letter-spacing:.1em;opacity:0;transition:opacity .18s ease,transform .18s ease}
+.sttts-vn[data-hold-skip] .vn-hold-pill{opacity:1;transform:translate(-50%,0)}
+.sttts-vn[data-swiping] .vn-box{transition:none}
+
 @media (max-width:600px){
   .vn-emote{width:50px;height:50px;margin:-25px 0 0 -25px}
   .vn-chyron{padding:6px 12px 6px 10px}
@@ -128,7 +137,7 @@ const CINEMA_CSS = `
   .vn-emote,.vn-clash,.vn-box-sheen::before,.vn-name::before{animation:none !important}
   .vn-emote,.vn-clash{display:none !important}
   .sttts-vn .vn-text .vn-ch{animation:none !important}
-  .vn-chyron,.vn-box,.vn-progress i,.vn-spot{transition:none}
+  .vn-chyron,.vn-box,.vn-progress i,.vn-spot,.vn-edge-l,.vn-edge-r,.vn-hold-pill{transition:none}
 }
 `;
 
@@ -172,6 +181,19 @@ export function createVnCinema({doc, win, root, stageEl, boxEl}) {
   chyronEl.setAttribute('aria-hidden', 'true');
   chyronEl.innerHTML = '<div class="vn-chyron-text"><small></small><strong></strong></div>';
 
+  const edgeL = doc.createElement('div');
+  edgeL.className = 'vn-edge-l';
+  edgeL.setAttribute('aria-hidden', 'true');
+
+  const edgeR = doc.createElement('div');
+  edgeR.className = 'vn-edge-r';
+  edgeR.setAttribute('aria-hidden', 'true');
+
+  const holdPill = doc.createElement('div');
+  holdPill.className = 'vn-hold-pill';
+  holdPill.setAttribute('aria-hidden', 'true');
+  holdPill.textContent = '快进中';
+
   const sheenEl = doc.createElement('div');
   sheenEl.className = 'vn-box-sheen';
   sheenEl.setAttribute('aria-hidden', 'true');
@@ -183,7 +205,7 @@ export function createVnCinema({doc, win, root, stageEl, boxEl}) {
 
   stageEl.prepend(spotEl);
   stageEl.append(clashEl, emoteLayer);
-  root.append(chyronEl);
+  root.append(chyronEl, edgeL, edgeR, holdPill);
   if (boxEl) {
     boxEl.prepend(sheenEl);
     boxEl.append(progEl);
@@ -282,11 +304,32 @@ export function createVnCinema({doc, win, root, stageEl, boxEl}) {
     progEl.style.setProperty('--vn-prog', r.toFixed(3));
   }
 
+  function setSwipe(dx) {
+    if (!dx) {
+      root.removeAttribute('data-swiping');
+      if (boxEl) boxEl.style.transform = '';
+      edgeL.removeAttribute('data-on');
+      edgeR.removeAttribute('data-on');
+      return;
+    }
+    root.setAttribute('data-swiping', '');
+    const off = Math.max(-28, Math.min(28, dx * 0.3));
+    if (boxEl) boxEl.style.transform = `translateX(${off.toFixed(1)}px)`;
+    edgeL.toggleAttribute('data-on', dx > 24);
+    edgeR.toggleAttribute('data-on', dx < -24);
+  }
+
+  function setHoldSkip(on) {
+    root.toggleAttribute('data-hold-skip', !!on);
+  }
+
   function clear() {
     emoteLayer.innerHTML = '';
     clashEl.removeAttribute('data-on');
     chyronEl.removeAttribute('data-on');
     sheenEl.removeAttribute('data-on');
+    setSwipe(0);
+    setHoldSkip(false);
     delete root.dataset.duo;
     root.removeAttribute('data-thought');
     win.clearTimeout(chyronTimer);
@@ -301,10 +344,13 @@ export function createVnCinema({doc, win, root, stageEl, boxEl}) {
     emoteLayer.remove();
     clashEl.remove();
     chyronEl.remove();
+    edgeL.remove();
+    edgeR.remove();
+    holdPill.remove();
     sheenEl.remove();
     progEl.remove();
   }
 
-  return {syncSides, showEmote, updateDuo, showChyron, setThought, pulseBox, setProgress, clear, dispose};
+  return {syncSides, showEmote, updateDuo, showChyron, setThought, pulseBox, setProgress, setSwipe, setHoldSkip, clear, dispose};
 }
 

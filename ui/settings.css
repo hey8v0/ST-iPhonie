@@ -1,0 +1,48 @@
+/* 设置 (ui/settings.js) — Theme-harmonized device bar, 2×2 Bento story tiles & subtle micro-icon rows */
+
+.set-hero{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 14px;padding:12px 13px;border-radius:18px;background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow)}
+.set-hero-id{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
+.set-hero-badge{width:38px;height:38px;border-radius:12px;flex:none;display:grid;place-items:center;background:color-mix(in srgb,var(--accent-btn) 14%,var(--card2));color:var(--accent-ink);border:1px solid color-mix(in srgb,var(--accent-btn) 22%,var(--line))}
+.set-hero-badge svg{width:19px;height:19px}
+.set-hero-text{min-width:0;display:flex;flex-direction:column;gap:2px}
+.set-hero-text strong{font-size:14px;font-weight:800;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.set-hero-text small{font-size:11.5px;color:var(--ink2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.set-check-pill{flex:none;display:inline-flex;align-items:center;gap:5px;min-height:36px;padding:6px 11px;border-radius:999px;border:1px solid color-mix(in srgb,var(--accent-btn) 30%,var(--line));background:color-mix(in srgb,var(--accent-btn) 10%,var(--card2));color:var(--accent-ink);font:700 12px/1 inherit;cursor:pointer;transition:transform .14s ease,background .15s ease}
+.set-check-pill:active{transform:scale(.96)}
+.set-check-pill svg{width:14px;height:14px;flex:none}
+
+/* 2×2 Bento grid for 正文核心开关 */
+.set-bento{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:0 0 10px}
+.set-tile{position:relative;display:flex;flex-direction:column;align-items:flex-start;justify-content:space-between;gap:10px;min-height:94px;padding:12px 12px 11px;border-radius:16px;border:1px solid var(--line);background:var(--card);color:var(--ink);text-align:left;cursor:pointer;box-shadow:var(--shadow);transition:transform .15s cubic-bezier(.3,1.4,.5,1),border-color .16s ease,background .16s ease}
+.set-tile:active{transform:scale(.975)}
+.set-tile[data-on="true"]{background:color-mix(in srgb,var(--accent-btn) 7%,var(--card));border-color:color-mix(in srgb,var(--accent-btn) 34%,var(--line))}
+.set-tile-top{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.set-tile-ico{width:30px;height:30px;border-radius:10px;display:grid;place-items:center;background:color-mix(in srgb,var(--accent-btn) 12%,var(--card2));color:var(--accent-ink)}
+.set-tile[data-on="false"] .set-tile-ico{background:var(--card2);color:var(--ink2)}
+.set-tile-ico svg{width:16px;height:16px}
+.set-tile-dot{width:7px;height:7px;border-radius:50%;background:var(--line);flex:none}
+.set-tile[data-on="true"] .set-tile-dot{background:var(--accent-btn);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent-btn) 20%,transparent)}
+.set-tile-body{display:flex;flex-direction:column;gap:3px;width:100%;min-width:0}
+.set-tile-body strong{font-size:13.5px;font-weight:800;line-height:1.25;color:var(--ink)}
+.set-tile-body small{font-size:11.5px;line-height:1.35;color:var(--ink2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.set-bento > .set-tile:last-child:nth-child(odd){grid-column:1 / -1;min-height:76px}
+
+/* Restrained theme-harmonized micro-icon badges on list rows */
+.view[data-app=settings] .list-row .set-ico{width:30px;height:30px;border-radius:9px;flex:none;display:grid;place-items:center;background:color-mix(in srgb,var(--accent-btn) 11%,var(--card2));color:var(--accent-ink);margin-right:2px}
+.view[data-app=settings] .list-row .set-ico svg{width:15px;height:15px}
+.view[data-app=settings] .list-row > span:not(.set-ico):not(.theme-dots){flex:1;min-width:0}
+
+/* Actionable quick-fix chip inside 自检 items */
+.view[data-app=settings] .check-row{align-items:flex-start}
+.view[data-app=settings] .check-row > div{flex:1;min-width:0}
+.set-check-fix{margin-top:6px;min-height:30px;padding:4px 10px;font-size:12px}
+
+@media (max-width:340px){
+  .set-hero{padding:10px 11px;gap:8px}
+  .set-bento{gap:7px}
+  .set-tile{padding:10px;min-height:88px}
+  .set-tile-body strong{font-size:13px}
+}
+@media (prefers-reduced-motion:reduce){
+  .set-check-pill,.set-tile{transition:none}
+}

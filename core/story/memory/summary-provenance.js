@@ -18,10 +18,19 @@ export function invalidateSummaryGraph(state) { cache.delete(state); }
 const held = new WeakSet();
 export function holdSummaryGraph(state, hold) { if (hold) held.add(state); else held.delete(state); }
 export function summaryNodes(state) {
-    const nodes = Object.entries(kindKeys).flatMap(([type,key]) => (state[key] || []).map(item => ({...item,type,saved:true})));
+    const nodes = [];
+    const seen = new Set();
+    for (const [type, key] of Object.entries(kindKeys)) {
+        for (const item of state[key] || []) {
+            nodes.push({...item, type, saved: true});
+            if (item?.hash) seen.add(type + ':' + item.hash);
+        }
+    }
     for (const block of state.blocks || []) {
-        if (!block?.hash || block.isGeneratedSummary || nodes.some(n => n.hash === block.hash && n.type === block.type)) continue;
-        nodes.push({...block,type:block.type || 'story',saved:false});
+        const type = block?.type || 'story';
+        if (!block?.hash || block.isGeneratedSummary || seen.has(type + ':' + block.hash)) continue;
+        seen.add(type + ':' + block.hash);
+        nodes.push({...block, type, saved: false});
     }
     return nodes;
 }
@@ -66,9 +75,8 @@ function locateInput(state, input) {
     if (source && chats.get(state)?.[source.floor]) return source.floor;
     return recordedFloorReadsSame(state, input) ? input.floor : null;
 }
-function checkSource(state, input) {
-    const sources = state.chronicle?.sources || [];
-    const source = sources.find(s => s.id === input.sourceId);
+function checkSource(state, input, sourcesById = null) {
+    const source = sourcesById ? sourcesById.get(input.sourceId) : (state.chronicle?.sources || []).find(s => s.id === input.sourceId);
     const message = chats.get(state)?.[source?.floor];
     if (!source || !message) {
         if (recordedFloorReadsSame(state, input)) return ok();
@@ -86,6 +94,7 @@ export function resolveSummaryGraph(state) {
     const signature = getHash(JSON.stringify([nodes,state.chronicle?.sources,state.chronicle?.links,currentExcludes(state)]));
     if (cache.get(state)?.signature === signature) return cache.get(state);
     const byKey = new Map(), byHash = new Map();
+    const sourcesById = new Map((state.chronicle?.sources || []).map(s => [s.id, s]));
     for (const node of nodes) {
         // Type is part of legacy identity, until explicit repair assigns stable IDs.
         node.key = node.id || node.type+':'+node.hash;
@@ -125,7 +134,7 @@ export function resolveSummaryGraph(state) {
                                 || inputSignature(child.provenance || state.chronicle?.links?.[child.hash]?.binding) !== input.sourceSignature))
                                 childStatus = failure('source_changed','下层摘要输入版本已变化',[child.key]);
                         }
-                    } else if (['tag','body'].includes(input.kind)) childStatus = checkSource(state,input);
+                    } else if (['tag','body'].includes(input.kind)) childStatus = checkSource(state,input,sourcesById);
                     else if (input.kind === 'legacy') childStatus = checkLegacyRef(input.ref);
                     else childStatus = failure('source_unknown','来源类型无法核实');
                     if (!childStatus.valid && status.valid) status = {...failure(input.kind==='summary'?'child_stale':childStatus.code,
@@ -155,7 +164,7 @@ export function resolveSummaryGraph(state) {
         result.set(node.key,status); return status;
     };
     function checkLegacyRef(ref) {
-        const source=state.chronicle?.sources?.find(s=>s.id===ref.id);
+        const source = sourcesById.get(ref.id);
         if (!source) return failure('source_missing',refFloor(ref)+'来源缺失');
         if (source.ambiguous) return failure('ambiguous_identity',refFloor(ref)+'来源身份不唯一');
         if (source.floor !== ref.floor) return failure('source_changed',refFloor(ref)+'的原输入版本变化');

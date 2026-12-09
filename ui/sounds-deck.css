@@ -67,9 +67,8 @@
 
 /* ===== Cassette Group & Sound Rows ===== */
 .sd-rack-list{margin-top:0 !important}
-.sd-group-row{position:relative;padding-left:14px !important}
-.sd-group-row::before{content:"";position:absolute;left:4px;top:9px;bottom:9px;width:4px;border-radius:4px;background:var(--sd-spine,var(--accent))}
-.sd-group-count{flex:0 0 auto !important;font:700 11px/1 ui-monospace,"Cascadia Mono",Consolas,monospace;padding:3px 8px;border-radius:999px;background:var(--card2);color:var(--ink2);margin-left:auto}
+.sd-group-row{position:relative}
+.sd-group-chevron{margin-left:auto;margin-right:0;width:22px;height:22px}
 
 .sd-item-row{display:flex;align-items:center;gap:10px;width:100%;padding:8px 10px 8px 8px;min-height:52px;box-sizing:border-box;background:transparent;border:0;color:var(--ink);text-align:left}
 .sd-play-btn{flex:none;width:38px;height:38px;border-radius:50%;border:1px solid color-mix(in srgb,var(--accent) 34%,var(--line));background:color-mix(in srgb,var(--accent) 12%,var(--card2));color:var(--accent-ink,var(--accent));display:grid;place-items:center;cursor:pointer;padding:0;transition:transform .1s,background .15s,color .15s}
@@ -82,8 +81,6 @@
 .sd-item-meta{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:11.5px;color:var(--ink2)}
 .sd-badge{display:inline-flex;align-items:center;padding:1.5px 6px;border-radius:6px;background:var(--card2);border:1px solid var(--line);font-size:10.5px;color:var(--ink2)}
 .sd-item-body > svg{flex:none;width:16px;height:16px;color:var(--ink2);opacity:.7}
-
-.sd-hint{margin:6px 4px 0;font-size:11.5px;color:var(--ink2);line-height:1.45}
 
 @media (prefers-reduced-motion:reduce){
   .sd-vu.sd-live .sd-vu-bars i{animation:none;height:12px}

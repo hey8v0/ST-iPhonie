@@ -212,9 +212,9 @@ export function createSelectionDraw({doc, hidden, drawEnabled = () => true, mess
     } catch (error) { notice(error.message); }
     finally { working = ''; }
   }
-  const listeners = [[doc, 'selectionchange'], [doc, 'pointerup'], [doc, 'touchend'], [win, 'scroll', true], [win, 'resize'],
-    [viewport, 'scroll'], [viewport, 'resize']];
-  for (const [source, event, capture] of listeners) source?.addEventListener(event, schedule, capture);
+  const listeners = [[doc, 'selectionchange'], [doc, 'pointerup', {passive: true}], [doc, 'touchend', {passive: true}], [win, 'scroll', {capture: true, passive: true}], [win, 'resize', {passive: true}],
+    [viewport, 'scroll', {passive: true}], [viewport, 'resize', {passive: true}]];
+  for (const [source, event, opts] of listeners) source?.addEventListener(event, schedule, opts);
   return {
     refresh() { if (target) { if (valid(target.snap)) schedule(); else hide(); } },
     forMessage(id) { return target?.snap.id === id && canDraw(target.snap) ? target.draw : null; },
@@ -223,7 +223,7 @@ export function createSelectionDraw({doc, hidden, drawEnabled = () => true, mess
       disposed = true;
       if (frame !== null) cancelFrame(frame);
       hide();
-      for (const [source, event, capture] of listeners) source?.removeEventListener(event, schedule, capture);
+      for (const [source, event, opts] of listeners) source?.removeEventListener(event, schedule, opts);
     }
   };
 }

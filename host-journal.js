@@ -160,8 +160,13 @@ export function createJournalHost({
     const roles = spacePending ? [] : (backend?.rolesHere?.() || settings?.()?.routes || []);
     let storyFacts = [];
     try {
-      const st = storyHost?.()?.snapshot?.();
-      if (st?.activated && Array.isArray(st.facts?.cards)) storyFacts = st.facts.cards;
+      const host = storyHost?.();
+      if (typeof host?.getFactCards === 'function') {
+        storyFacts = host.getFactCards();
+      } else {
+        const st = host?.snapshot?.();
+        if (st?.activated && Array.isArray(st.facts?.cards)) storyFacts = st.facts.cards;
+      }
     } catch { /* Story App optional */ }
 
     const knownNames = [

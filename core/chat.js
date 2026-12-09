@@ -13,7 +13,7 @@ import {languageName} from './languages.js';
 import {normalizeMemory} from './memory.js';
 import {NARRATOR} from './narration.js';
 import {storyText, NARRATION_SKIP} from './story-scope.js';
-import {phoneTagSpans, stripPhoneComments} from './phone-tags.js';
+import {phoneTagSpans, stripPhoneComments, cleanPhoneLine} from './phone-tags.js';
 import {normalizeBubbleSets, normalizeBubbleOf} from './bubble-css.js';
 import {BOARDS, BOARD_TYPES, boardText, cellName} from './board.js';
 import {ownerName} from './wardrobe.js';
@@ -1023,8 +1023,12 @@ export function parseChatReply(reply, {members, user = '我', voiceFormat, voice
   for (const raw of body.split(/\r?\n/)) {
     if (out.length >= 30) break;
     if (!raw.trim()) continue;
-    const m = raw.match(NAME_LINE);
-    let from = null, content = raw;
+    const cleaned = cleanPhoneLine(raw);
+    const mc = cleaned !== raw ? cleaned.match(NAME_LINE) : null;
+    const mr = raw.match(NAME_LINE);
+    const useCleaned = !!(mc && (names.includes(mc[1].trim()) || mc[1].trim() === user || mc[1].trim() === '我'));
+    const m = useCleaned ? mc : mr;
+    let from = null, content = useCleaned ? cleaned : raw;
     if (m && names.includes(m[1].trim())) { from = m[1].trim(); content = m[2]; }
     else if (m && (m[1].trim() === user || m[1].trim() === '我')) continue;
     else if (m && strictNames) continue;

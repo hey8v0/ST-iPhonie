@@ -1,0 +1,326 @@
+// Lazy-loaded settings, group, forwarding, long-image, call-log, letter, song, outfit and web sheets for ui/chat.js.
+import {currentDm, chatWindows, currentWindow, groupKey, forwardLine, REACTIONS} from '../core/chats.js';
+import {esc, btn, field, input, textArea, select, toggle, groupTitle, avatar, copyText} from './common.js';
+import {songOf} from '../core/music.js';
+import {icon} from './icons.js';
+import {saveFile, shareFile, canShareFiles} from '../download.js';
+import {chatLongImage} from './chat-shot.js';
+import {callSummary} from '../core/call.js';
+import {storyLinkNote} from './story-phone.js';
+import {pickEmoji} from './emoji-picker.js';
+import {remindLabel} from '../core/remind.js';
+import {openWebSearchSettings, webSearchNote} from './web-share.js';
+
+const LETTER_SPANS = Object.freeze({day: ['明天', 1], three: ['三天后', 3], week: ['一周后', 7]});
+
+export function createExtraSheets(h) {
+  const {
+    ctx, api, v, sheet, value, shown, groupName, myName, profile, voiceText,
+    threadAvatar, stamp, post, render, open, setSelecting, pickedMessages, chatTitle,
+    messageMenu, voiceTextSheet, callsSheet, bringSheet, setPace, avatarSheet, bubbleURL,
+    getThread, getThreadId, getMode, getKnownThreads, setSettingsPaint
+  } = h;
+
+  async function shareSong() {
+    const playing = (() => { try { const t = api.musicStatus?.()?.track; return t?.title && t.from !== 'bgm' ? t : null; } catch { return null; } })();
+    const mine = (await api.listSongs?.().catch(() => []) || []).filter(x => x.title).slice(0, 60);
+    const name = s => s.artist ? `${s.title} - ${s.artist}` : s.title;
+    const row = (s, note = '') => `<button type="button" class="list-row" data-action="song-pick" data-title="${esc(s.title)}" data-artist="${esc(s.artist || '')}">${icon('music')}<span><strong>${esc(s.title)}</strong><small>${esc([s.artist, note].filter(Boolean).join(' · '))}</small></span></button>`;
+    const d = sheet('分享歌', `${field('歌', input('song', playing ? name(playing) : '', 'text', 'maxlength="200" placeholder="歌名 - 歌手，比如：晴天 - 周杰伦"'))}${field('想说的话', input('note', '', 'text', 'maxlength="200" placeholder="可以不写"'))}
+      <div class="actions">${btn('song-send', icon('send') + '发送', 'primary')}</div>
+      ${playing || mine.length ? `<div class="pick-list">${playing ? row(playing, '正在听') : ''}${mine.map(s => row(s)).join('')}</div>` : '<p class="hint">「音乐」里的歌单和正在听的歌会列在这里；也可以直接写歌名。</p>'}`, {
+      'song-pick': b => { const box = d.body.querySelector('[data-field=song]'); box.value = name({title: b.dataset.title, artist: b.dataset.artist}); box.focus(); },
+      'song-send': async () => {
+        const song = songOf(value(d, 'song'));
+        if (!song.title) throw Error('写一下歌名');
+        const text = value(d, 'note');
+        d.close();
+        await post([{from: 'me', kind: 'song', song, ...(text ? {text} : {})}]);
+      }
+    });
+  }
+
+  function letterSheet() {
+    const thread = getThread();
+    if (thread?.type !== 'dm') return;
+    const them = thread.members[0];
+    let span = 'day';
+    const d = sheet(`给${shown(them)}写信`, `<div class="letter-paper writing">${textArea('letter-text', '', `rows="10" maxlength="3000" placeholder="${esc(shown(them))}：\n\n……"`)}</div>
+      <div class="field"><span>什么时候寄到</span><div class="segmented" role="group" aria-label="什么时候寄到">${Object.entries(LETTER_SPANS).map(([k, [label]]) => `<button type="button" data-letter-span="${k}" aria-pressed="${k === span}">${label}</button>`).join('')}</div></div>
+      <div class="actions">${btn('letter-go', icon('mail') + '寄出', 'primary')}</div>`, {
+      'letter-go': async () => {
+        const text = value(d, 'letter-text');
+        if (!text) { ctx.notify('先写点什么'); return; }
+        d.close();
+        await post([{from: 'me', kind: 'letter', letter: {text, arriveAt: Date.now() + LETTER_SPANS[span][1] * 86_400_000}}]);
+        ctx.notify(`信寄出了，${LETTER_SPANS[span][0]}寄到。TA 收到会回信，回信也要过一阵才到。`);
+      }
+    });
+    d.body.addEventListener('click', e => {
+      const b = e.target.closest('[data-letter-span]');
+      if (!b) return;
+      span = b.dataset.letterSpan;
+      for (const x of d.body.querySelectorAll('[data-letter-span]')) x.setAttribute('aria-pressed', String(x === b));
+    });
+  }
+
+  async function letterView(m, {tid = getThreadId(), partner = getThread()?.members[0], over = false} = {}) {
+    const l = m.letter || {}, mine = m.from === 'me', first = !mine && !l.opened;
+    if (first) await api.updateChatMessage(tid, m.id, {letter: {opened: true}}).catch(() => {});
+    const d = sheet(mine ? `寄给${shown(partner)}的信` : `${shown(m.from)}的来信`, `<div class="letter-paper${first ? ' unfolding' : ''}"><p class="lp-meta">${esc(new Date(m.at).toLocaleDateString('zh-CN'))}${mine ? (l.arriveAt > Date.now() ? ` 寄出 · ${esc(remindLabel(l.arriveAt))} 寄到` : ' 寄出 · 已送到') : ' 收到'}</p><div class="lp-text">${esc(l.text || '')}</div></div>
+      ${tid === getThreadId() ? `<div class="actions">${btn('letter-menu', '消息选项', 'secondary')}</div>` : ''}`, {'letter-menu': () => { d.close(); messageMenu(m); }}, {over});
+  }
+
+  async function lettersSheet(name) {
+    const threads = (await api.listThreads()).filter(t => t.type === 'dm' && t.members[0] === name), all = [];
+    for (const t of threads) for (const m of (await api.getThread(t.id))?.messages || []) if (m.kind === 'letter') all.push({m, tid: t.id});
+    all.sort((a, b) => b.m.at - a.m.at);
+    const coming = threads.flatMap(t => t.post || []).sort((a, b) => a.arriveAt - b.arriveAt);
+    const d = sheet(`和${shown(name)}的信`, (coming.length ? `<p class="hint letter-coming">${coming.map(c => `${esc(shown(name))}的回信在路上，${esc(remindLabel(c.arriveAt))} 寄到`).join('<br>')}</p>` : '')
+      + (all.length ? `<div class="group">${all.map(({m, tid}) => `<button type="button" class="list-row" data-action="letter-read" data-tid="${esc(tid)}" data-mid="${esc(m.id)}">${icon('mail')}<span><strong>${m.from === 'me' ? '寄出' : '收到'} · ${esc(stamp(m.at))}</strong><small>${esc(String(m.letter.text).replace(/\s+/g, ' ').slice(0, 30))}</small></span>${icon('next')}</button>`).join('')}</div>`
+        : `<p class="hint">还没有和 TA 通过信。在和 TA 的私聊里点「＋ → 写信」。</p>`), {
+      'letter-read': async b => { const x = all.find(a => a.m.id === b.dataset.mid); if (x) await letterView(x.m, {tid: x.tid, partner: name, over: true}); }
+    });
+  }
+
+  function outfitSheet(m) {
+    const o = m.outfit || {}, owner = String(o.owner || '').replace(/^role:/, '');
+    const d = sheet(o.name || '穿搭', `${o.photoId ? '<img class="outfit-photo" alt="">' : ''}<p class="help-copy">${esc(o.text || '')}</p>${o.owner && o.owner !== 'me' ? `<p class="hint">给${esc(shown(owner))}搭的</p>` : ''}
+      <div class="actions">${btn('outfit-menu', '消息选项', 'secondary')}</div>`, {'outfit-menu': () => { d.close(); messageMenu(m); }});
+    if (o.photoId) bubbleURL(o.photoId).then(url => { const img = d.body.querySelector('.outfit-photo'); if (img && url) img.src = url; }).catch(() => {});
+  }
+
+  function webSheet(m) {
+    const p = m.page || {}, isVideo = p.mediaKind === 'video', pic = p.coverId || p.screenshotId || '';
+    const d = sheet(p.title || (isVideo ? '视频分享' : '网页分享'), `${pic ? '<img class="outfit-photo" alt="">' : ''}
+      ${p.summary ? `<p class="help-copy">${esc(p.summary)}</p>` : ''}
+      ${p.selection ? `<p class="hint">摘录：「${esc(p.selection)}」</p>` : ''}
+      <p class="hint" style="word-break:break-all">${esc(p.url || '')}</p>
+      <div class="pick-list">
+        ${p.url && ctx.openBrowser ? `<button type="button" class="list-row" data-action="web-in-phone">${icon('browser')}<span><strong>在小手机浏览器打开</strong><small>${esc(p.site || '直接阅读或播放')}</small></span>${icon('next')}</button>` : ''}
+        ${p.url ? `<button type="button" class="list-row" data-action="web-copy">${icon('copy')}<span><strong>复制链接</strong></span></button>` : ''}
+        ${p.url ? `<a class="list-row" href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">${icon('share')}<span><strong>外部浏览器打开</strong></span>${icon('next')}</a>` : ''}
+        <button type="button" class="list-row" data-action="web-menu">${icon('more')}<span><strong>消息选项</strong><small>回应、引用、编辑附言、转发、删除</small></span>${icon('next')}</button>
+      </div>`, {
+      'web-in-phone': () => { d.close(); ctx.openBrowser?.(p.url, p.title); },
+      'web-copy': async () => { d.close(); ctx.notify(await copyText(ctx.win, p.url) ? '链接已复制' : '这个浏览器不让复制，可以手动复制'); },
+      'web-menu': () => { d.close(); messageMenu(m); }
+    });
+    if (pic) bubbleURL(pic).then(url => { const img = d.body.querySelector('.outfit-photo'); if (img && url) img.src = url; }).catch(() => {});
+  }
+
+  async function forwardPicked() {
+    const thread = getThread(), threadId = getThreadId();
+    const picked = pickedMessages();
+    if (!picked.length) return;
+    const threads = await api.listThreads(), away = new Set(threads.filter(t => t.type === 'dm' && (t.friend?.by === 'me' || t.blocked)).map(t => t.members[0]));
+    const recent = threads.filter(t => t.id !== threadId && currentWindow(threads, t)?.id === t.id && !(t.type === 'dm' && away.has(t.members[0])));
+    const others = api.chatContacts().filter(c => !away.has(c.name) && !threads.some(t => t.type === 'dm' && t.members[0] === c.name));
+    const row = (key, face, name, sub) => `<button type="button" class="list-row" data-forward="${esc(key)}">${face}<span><strong>${esc(name)}</strong>${sub ? `<small>${esc(sub)}</small>` : ''}</span></button>`;
+    const d = ctx.dialog(`转发 ${picked.length} 条消息`, (recent.length ? groupTitle('最近聊天') + `<div class="group">${recent.map(t => row('t:' + t.id, threadAvatar(t, 38), t.type === 'group' ? t.name : shown(t.members[0]), t.type === 'group' ? `${t.members.length} 人的群` : '')).join('')}</div>` : '')
+      + (others.length ? groupTitle('联系人') + `<div class="group">${others.map(c => row('c:' + c.name, avatar(c.name, c.engine, 38), shown(c.name), '')).join('')}</div>` : '')
+      + (recent.length || others.length ? '' : '<p class="hint">还没有别的聊天可以转发。</p>'));
+    d.body.addEventListener('click', async e => {
+      const key = e.target.closest('[data-forward]')?.dataset.forward;
+      if (!key) return;
+      d.close();
+      try {
+        const name = key.startsWith('c:') ? key.slice(2) : '', to = name ? (currentDm(await api.listThreads(), name) || await api.createThread({type: 'dm', members: [name]})) : threads.find(t => t.id === key.slice(2));
+        if (!to) return;
+        const toName = to.type === 'group' ? to.name : shown(to.members[0]);
+        if (!await ctx.confirm(`转发给${toName}？`, `${picked.length} 条消息会作为一条聊天记录发过去，${to.type === 'group' ? '群里的人' : 'TA'}能看到里面写了什么。`)) return;
+        const items = picked.map(m => ({from: m.from === 'me' ? myName() : shown(m.from), text: forwardLine(m)})).filter(i => i.text.trim());
+        await api.appendChat(to.id, [{from: 'me', kind: 'forward', title: `${chatTitle(thread)}的聊天记录`, items}], {read: true});
+        setSelecting(null);
+        render();
+        ctx.notify(`转发给了${toName}，点这里去看看`, {tap: () => open(to.id)});
+      } catch (error) { ctx.notify(error.message, {error: true}); }
+    });
+  }
+
+  function forwardSheet(m) {
+    const d = sheet(m.title, `<div class="fwd-record">${(m.items || []).map(i => `<div class="fwd-item"><strong>${esc(i.from)}</strong><p>${esc(i.text)}</p></div>`).join('')}</div>
+      <div class="actions">${btn('fwd-menu', '消息选项', 'secondary')}</div>`, {'fwd-menu': () => { d.close(); messageMenu(m); }});
+  }
+
+  async function longImage() {
+    const thread = getThread();
+    const rows = [...v.root.querySelectorAll('.msgs > .msg[data-picked]')];
+    if (!rows.length) return;
+    ctx.notify(`正在拼 ${rows.length} 条消息的长图……`);
+    await new Promise(resolve => ctx.win.requestAnimationFrame(() => ctx.win.setTimeout(resolve, 0)));
+    const blob = await chatLongImage(ctx.doc, {thread: v.root.querySelector('.chat-thread'), rows, title: chatTitle(thread)});
+    setSelecting(null);
+    render();
+    const url = ctx.win.URL.createObjectURL(blob), stampDate = new Date(), pad = n => String(n).padStart(2, '0');
+    const name = `聊天长图-${stampDate.getFullYear()}${pad(stampDate.getMonth() + 1)}${pad(stampDate.getDate())}-${pad(stampDate.getHours())}${pad(stampDate.getMinutes())}${pad(stampDate.getSeconds())}.png`;
+    const d = sheet('聊天长图', `<div class="shot-view"><img src="${esc(url)}" alt="聊天长图"></div>
+      <div class="actions">${btn('shot-album', icon('album') + '存到相册', 'primary')}${canShareFiles(ctx.win) ? btn('shot-share', icon('share') + '分享', 'secondary') : btn('shot-save', icon('download') + '下载', 'secondary')}</div>`, {
+      'shot-album': async () => { await api.addPhoto({name, blob}); d.close(); ctx.notify('存到相册了'); },
+      'shot-share': async () => { await shareFile(ctx.doc, blob, name); },
+      'shot-save': async () => { ctx.notify('已下载 ' + await saveFile(ctx.doc, blob, name)); }
+    });
+    d.onClose(() => ctx.win.URL.revokeObjectURL(url));
+  }
+
+  function reactionsSheet(done = () => {}) {
+    const d = sheet('常用回应', '', {
+      'qr-drop': async b => { const list = (api.getState().chat.quickReactions || REACTIONS).filter(e => e !== b.dataset.emoji); api.saveChatOptions({quickReactions: list.length ? list : REACTIONS}); paint(); },
+      'qr-add': async () => {
+        const emoji = await pickEmoji(ctx, {title: '加一个常用回应', over: true});
+        if (!emoji) return;
+        const list = (api.getState().chat.quickReactions || REACTIONS).filter(e => e !== emoji);
+        if (list.length >= 6) { ctx.notify('最多 6 个：先点掉一个'); return; }
+        api.saveChatOptions({quickReactions: [...list, emoji]}); paint();
+      },
+      'qr-reset': async () => {
+        if (!await ctx.confirm('恢复默认回应？', '你选过的常用回应会换成默认的 6 个。', {over: true}) || !d.live) return;
+        api.saveChatOptions({quickReactions: [...REACTIONS]}); paint();
+      }
+    }, {over: true});
+    function paint() {
+      if (!d.live) return;
+      const list = api.getState().chat.quickReactions || REACTIONS;
+      d.body.innerHTML = `<p class="hint" data-keep-hint>长按消息时最先看到的 6 个回应。点一个去掉，点「＋」从全部表情里挑。</p>
+        <div class="react-row qr-row">${list.map(e => `<button type="button" data-action="qr-drop" data-emoji="${esc(e)}" aria-label="去掉 ${esc(e)}">${esc(e)}</button>`).join('')}${list.length < 6 ? `<button type="button" class="react-more" data-action="qr-add" aria-label="加一个">${icon('add')}</button>` : ''}</div>
+        <div class="actions">${btn('qr-reset', '恢复默认', 'text-button')}</div>`;
+    }
+    paint();
+    d.onClose(() => done());
+  }
+
+  function patSuffixSheet(done = () => {}, options = {}) {
+    const now = profile().patSuffix || '';
+    const d = sheet('拍一拍后缀', `${field('后缀', input('pat-suffix', now, 'text', 'maxlength="20" placeholder="比如：的小脑袋"'))}<p class="hint" data-pat-preview>${esc(`凛拍了拍你${now || '的小脑袋'}`)}</p><div class="actions">${btn('pat-suffix-save', '保存', 'primary')}</div>`, {
+      'pat-suffix-save': () => { api.saveChatOptions({profile: {patSuffix: value(d, 'pat-suffix')}}); d.close(); ctx.notify('拍一拍后缀存好了'); done(); }
+    }, options);
+    d.body.addEventListener('input', e => { if (e.target.dataset.field === 'pat-suffix') d.body.querySelector('[data-pat-preview]').textContent = `凛拍了拍你${e.target.value.trim() || '的小脑袋'}`; });
+  }
+
+  function chatSettingsSheet() {
+    const mode = getMode(), thread = getThread(), threadId = getThreadId();
+    const row = (action, glyph, title, sub) => `<button type="button" class="list-row" data-action="${action}">${icon(glyph)}<span><strong>${title}</strong><small>${esc(sub)}</small></span>${icon('next')}</button>`;
+    const curId = mode === 'thread' ? threadId : '', curName = mode === 'thread' && thread ? (thread.type === 'group' ? thread.name : shown(thread.members[0] || thread.name)) : '';
+    const d = sheet('聊天设置', '', {
+      'cs-voice': () => voiceTextSheet({over: true}),
+      'cs-calls': () => callsSheet({over: true}),
+      'cs-web': () => openWebSearchSettings(ctx, {threadId: curId, threadName: curName, over: true, onClose: () => paint()}),
+      'cs-phone': () => bringSheet({onClose: () => { paint(); return render(); }, over: true, beforePick: () => d.close()}),
+      'cs-pat': () => patSuffixSheet(() => paint(), {over: true}),
+      'cs-reacts': () => reactionsSheet(() => paint()),
+      'cs-presets': () => { d.close(); ctx.open('presets'); ctx.showPresetKind?.('chat'); }
+    });
+    let switches, subtitles;
+    function paint() {
+      if (!d.live) return;
+      const s = api.getState(), c = s.chat, vt = voiceText();
+      const checks = {'cs-auto': c.autoReply === true, 'cs-pace': c.pace !== false, 'cs-reading': c.withCoReading === true};
+      const items = [
+        ['cs-voice', 'book', '语音消息', `${{translation: '显示译文', original: '显示原文', both: '原文和译文'}[vt.mode] || '显示译文'}${vt.auto ? ' · 自动转文字' : ''}`],
+        ['cs-calls', 'phone', '来电', s.calls?.auto ? '角色会自己打来' : '角色不会自己打来'],
+        ['cs-web', 'browser', '角色联网搜索', webSearchNote(c, curId)],
+        ['cs-phone', 'chat', '正文和手机', storyLinkNote(s, getKnownThreads())],
+        ['cs-reacts', 'smile', '常用回应', (c.quickReactions || REACTIONS).join(' ')],
+        ['cs-pat', 'hand', '拍一拍后缀', profile().patSuffix ? `拍了拍你${profile().patSuffix}` : '还没有'],
+        ['cs-presets', 'edit', '聊天预设', '怎么回消息、朋友圈怎么发、电话里怎么说'],
+      ];
+      if (!switches) {
+        d.body.innerHTML = groupTitle('回复') + `<div class="group pad">${toggle('cs-auto', '自动回复', checks['cs-auto'], '打开后，你发完消息停下几秒，对方会自己回，不用点右下角的气泡；连着发好几条也行，你停下来才回。想马上让 TA 回，照样点气泡。每次回复是一次文字模型请求。')}${toggle('cs-pace', '逐条显示回复', checks['cs-pace'], '对方的消息像真人打字一样一条条出来；关掉就一次全显示。')}${toggle('cs-reading', '私聊参考共读对话', checks['cs-reading'], '开启后，角色回复私聊时，可以参考你们最近一起看书时聊过的内容。')}</div>`
+          + groupTitle('更多') + '<div class="group">' + items.map(args => row(...args)).join('') + '</div>';
+        switches = new Map(Array.from(d.body.querySelectorAll('input[data-field]'), el=>[el.dataset.field, el]));
+        subtitles = new Map(Array.from(d.body.querySelectorAll('button[data-action]'), el=>[el.dataset.action, el.querySelector('small')]));
+        return;
+      }
+      for (const [key,on] of Object.entries(checks)) {
+        const control = switches.get(key);
+        if (control.checked !== on) control.checked = on;
+      }
+      for (const [key,,,label] of items) {
+        const subtitle = subtitles.get(key);
+        if (subtitle.textContent !== label) subtitle.textContent = label;
+      }
+    }
+    paint();
+    d.body.addEventListener('change', e => {
+      const key = e.target.dataset.field;
+      try {
+        if (key === 'cs-auto') api.saveChatOptions({autoReply: e.target.checked});
+        if (key === 'cs-pace') setPace(e.target.checked);
+        if (key === 'cs-reading') api.saveChatOptions({withCoReading: e.target.checked});
+      } catch (error) { ctx.notify(error.message, {error: true}); }
+      paint();
+    });
+    setSettingsPaint(paint);
+    d.onClose?.(() => setSettingsPaint(null, paint));
+  }
+
+  function groupMembersSheet(base, action) {
+    if (base.watch) return;
+    const names = action === 'invite' ? api.chatContacts().map(c => c.name).filter(n => !base.members.includes(n)) : base.members;
+    const title = {invite: '邀请好友', remove: '移出成员', silence: '禁言'}[action];
+    const d = sheet(title, `<div class="pick-list">${names.map(n => `<label class="setting-row"><span>${esc(shown(n))}</span><input class="switch" type="checkbox" data-member="${esc(n)}" aria-label="选择 ${esc(n)}"></label>`).join('') || '<p class="hint">没有可选的好友</p>'}</div>${action === 'silence' ? field('时长', select('mute-duration', 600000, [[600000, '10 分钟'], [3600000, '1 小时'], [43200000, '12 小时'], [86400000, '1 天'], [0, '解除']])) : ''}<div class="actions">${btn('manage-save', '确定', 'primary')}</div>`, {
+      'manage-save': async () => {
+        const chosen = [...d.body.querySelectorAll('[data-member]:checked')].map(e => e.dataset.member);
+        if (!chosen.length) { ctx.notify('请先选择好友'); return; }
+        if (action === 'remove' && !await ctx.confirm('移出这些成员？', chosen.join('、'))) return;
+        await api.updateThread(base.id, {manage: {action, names: chosen, ...(action === 'silence' ? {duration: Number(value(d, 'mute-duration'))} : {})}});
+        d.close(); await render();
+      }
+    });
+  }
+
+  function noticeSheet(base, editing = false) {
+    const n = base.notice, by = n ? (n.by === 'me' ? '你' : groupName(n.by, base)) : '';
+    const d = sheet('群公告', editing
+      ? `${field('公告', textArea('notice-text', n?.text || '', 'rows="5" maxlength="300" placeholder="写给全群的话，会放在群聊最上面"'))}<div class="actions">${n ? btn('notice-clear', '撤下公告', 'secondary') : ''}${btn('notice-post', '发布', 'primary')}</div>`
+      : `<p class="help-copy notice-full">${esc(n?.text || '')}</p>${n ? `<p class="hint">${esc(by)}发布</p>` : ''}<div class="actions">${btn('notice-edit', '改公告', 'secondary')}</div>`, {
+      'notice-edit': () => { d.close(); noticeSheet(base, true); },
+      'notice-clear': async () => { d.close(); await api.updateThread(base.id, {notice: null}); },
+      'notice-post': async () => {
+        const text = value(d, 'notice-text');
+        if (!text) { ctx.notify('先写点公告内容'); return; }
+        d.close();
+        await api.updateThread(base.id, {notice: {text, by: 'me', at: Date.now()}});
+        await api.appendChat(base.id, [{from: 'me', kind: 'notice', target: 'me', text: `发布了群公告：${text}`}], {read: true});
+      }
+    });
+  }
+
+  function groupSettingsSheet() {
+    const base = getThread(), row = (action, glyph, title, sub) => `<button type="button" class="list-row" data-menu="${action}">${icon(glyph)}<span><strong>${title}</strong><small>${esc(sub)}</small></span>${icon('next')}</button>`;
+    const d = ctx.dialog('群设置', `<div class="pick-list">${row('rename', 'edit', '群名', base.name)}${row('group-avatar', 'image', '群头像', '从相册选一张或上传，也可以换回成员拼的头像')}${row('group-notice', 'bell', '群公告', base.notice?.text || '还没有')}${row('group-nick', 'person', '我在本群的昵称', base.nicks?.me || '用你自己的名字')}${base.watch ? '' : row('invite', 'add', '邀请好友', '从联系人中选择') + row('remove', 'trash', '移出成员', '选择后确认一次') + row('silence', 'mute', '禁言', '选择成员和时长，或解除禁言')}</div>`);
+    d.body.addEventListener('click', e => {
+      const action = e.target.closest('[data-menu]')?.dataset.menu;
+      if (!action) return;
+      d.close();
+      ctx.win.Promise.resolve().then(async () => {
+        if (['invite', 'remove', 'silence'].includes(action)) groupMembersSheet(base, action);
+        if (action === 'rename') {
+          const r = ctx.dialog('改群名', `${field('群名', input('rename', base.name, 'text', 'maxlength="40"'))}<div class="actions">${btn('rename-save', '保存', 'primary')}</div>`);
+          r.body.addEventListener('click', ev => { if (ev.target.closest('[data-action=rename-save]')) { const name = r.body.querySelector('[data-field=rename]').value; r.close(); api.listThreads().then(list => Promise.all(chatWindows(list, base).map(t => api.updateThread(t.id, {name})))).catch(err => ctx.notify(err.message)); } });
+        }
+        if (action === 'group-avatar') await avatarSheet('g:' + groupKey(base), {title: `${base.name} 的群头像`, reset: '用成员拼的头像'});
+        if (action === 'group-notice') noticeSheet(base, true);
+        if (action === 'group-nick') {
+          const r = sheet('我在本群的昵称', `${field('昵称', input('group-nick', base.nicks?.me || '', 'text', `maxlength="16" placeholder="${esc(myName())}"`))}<div class="actions">${btn('group-nick-save', '保存', 'primary')}</div>`, {
+            'group-nick-save': async () => { const nick = value(r, 'group-nick'); r.close(); await api.updateThread(base.id, {nicks: {me: nick || null}}); ctx.notify(nick ? `在这个群里叫「${nick}」` : '在这个群里用你自己的名字'); }
+          });
+        }
+      }).catch(error => ctx.notify(error.message));
+    });
+  }
+
+  function callLog(m) {
+    const thread = getThread();
+    const name = m.from === 'me' ? thread.members[0] : m.from, who = l => l.from === 'me' ? '你' : l.from;
+    const said = m.lines?.length ? `<div class="call-log">${m.lines.map(l => `<p><b>${esc(who(l))}：</b>${esc(l.translation || l.text)}</p>`).join('')}</div>` : '';
+    const mail = m.voicemail?.length ? `<p class="help-copy"><b>语音留言：</b>${esc(m.voicemail.map(l => l.translation || l.text).join(' '))}</p>` : '';
+    const d = sheet(callSummary(m), `${said || mail ? '' : '<p class="help-copy">这通电话没有说话内容。</p>'}${mail}${said}
+      <div class="actions">${m.voicemail?.length && ctx.routeFor(name)?.voice ? btn('call-mail', icon('play', true) + '听留言', 'secondary') : ''}${api.callDial ? btn('call-back', icon('phone') + '回拨', 'primary') : ''}</div>`, {
+      'call-mail': () => api.speak(m.voicemail.map(l => ({role: name, text: l.text, translation: l.translation, emotion: l.emotion}))),
+      'call-back': async () => { d.close(); await api.callDial(name); }
+    });
+  }
+
+  return {shareSong, letterSheet, letterView, lettersSheet, outfitSheet, webSheet, forwardPicked, forwardSheet, longImage, reactionsSheet, patSuffixSheet, chatSettingsSheet, groupMembersSheet, noticeSheet, groupSettingsSheet, callLog};
+}

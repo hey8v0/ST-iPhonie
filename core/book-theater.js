@@ -212,25 +212,54 @@ function hasSpeechEnding(clause) {
 }
 
 /** Epithets / descriptive role nouns kept intact as full character titles (e.g. 裂唇胖子, 古董店老板, 白胡子老头). */
-const EPITHET_SUFFIX = '(?:老板娘|大小姐|大少爷|老道士|小道士|老和尚|小和尚|店小二|老掌柜|黑衣人|白衣人|红衣人|青衣人|蒙面人|神秘人|陌生人|爸爸|妈妈|父亲|母亲|爷爷|奶奶|外公|外婆|哥哥|姐姐|弟弟|妹妹|叔叔|阿姨|伯伯|婶婶|舅舅|舅妈|姑姑|姑父|公公|婆婆|儿子|女儿|丈夫|妻子|老婆|老公|老爸|老妈|爹爹|娘亲|阿爹|阿娘|胖子|瘦子|矮子|瞎子|瘸子|疯子|傻子|哑巴|秃子|麻子|拐子|老头|老者|老人|老汉|老太婆|老太太|老太|大爷|大妈|大叔|大婶|老板|掌柜|伙计|小二|师傅|师父|师兄|师姐|师弟|师妹|师太|师叔|师伯|道长|道士|和尚|尼姑|仙师|长老|掌门|宗主|教主|帮主|族长|村长|镇长|县令|大人|老爷|夫人|小姐|少爷|公子|姑娘|少女|少年|青年|中年|男人|女人|男子|女子|汉子|壮汉|大汉|书生|医生|大夫|护士|病人|警官|队长|将军|皇帝|皇上|太监|侍卫|士兵|管家|仆人|丫鬟|小孩|孩童|孩子|男孩|女孩|童子|鬼差|妖道|怪物|前辈|晚辈|大哥|二哥|三哥|大姐|店主|摊主|车夫|船夫|门卫|保安|老师|教授|校长|学生|同学|秘书|经理|总裁|侦探|凶手|犯人)';
+const EPITHET_SUFFIX = '(?:老板娘|大小姐|大少爷|老道士|小道士|老和尚|小和尚|店小二|老掌柜|黑衣人|白衣人|红衣人|青衣人|蒙面人|神秘人|陌生人|大师兄|二师兄|小师弟|大师姐|小师妹|老头子|小姑娘|老妇人|老奶奶|年轻人|中年人|小伙子|店老板|服务员|售货员|护士长|主治医生|掌柜的|船老大|爸爸|妈妈|父亲|母亲|爷爷|奶奶|外公|外婆|哥哥|姐姐|弟弟|妹妹|叔叔|阿姨|伯伯|婶婶|舅舅|舅妈|姑姑|姑父|公公|婆婆|儿子|女儿|丈夫|妻子|老婆|老公|老爸|老妈|爹爹|娘亲|阿爹|阿娘|胖子|瘦子|矮子|瞎子|瘸子|疯子|傻子|哑巴|秃子|麻子|拐子|老头|老者|老人|老汉|老太婆|老太太|老太|大爷|大妈|大叔|大婶|老板|掌柜|伙计|小二|师傅|师父|师兄|师姐|师弟|师妹|师太|师叔|师伯|师祖|道长|道士|道爷|老道|和尚|老僧|高僧|尼姑|仙师|长老|掌门|宗主|教主|帮主|族长|村长|镇长|县令|执事|护法|堂主|镖头|捕快|衙役|大人|老爷|夫人|小姐|少爷|公子|姑娘|少女|少年|青年|中年|男人|女人|男子|女子|汉子|壮汉|大汉|书生|医生|大夫|护士|病人|病友|警官|警长|探长|法医|狱卒|队长|将军|皇帝|皇上|太监|侍卫|士兵|管家|仆人|丫鬟|小孩|孩童|孩子|男孩|女孩|童子|鬼差|妖道|怪物|前辈|晚辈|大哥|二哥|三哥|大姐|店主|摊主|车夫|船夫|门卫|保安|老师|教授|校长|学生|同学|秘书|经理|总裁|侦探|凶手|犯人|公主|王后|皇后|王子|国王|女侠|仙子|神父|修女|牧师|爵士|伯爵|公爵|男爵)';
 const EPITHET_AT_START_RE = new RegExp(`^([\\u4e00-\\u9fff]{0,4}${EPITHET_SUFFIX})`);
+const FEMALE_EPITHET_RE = /(?:老板娘|大小姐|妈妈|母亲|奶奶|外婆|姐姐|妹妹|阿姨|婶婶|舅妈|姑姑|婆婆|女儿|妻子|老婆|老妈|娘亲|阿娘|老太婆|老太太|老太|老妇人|老奶奶|大妈|大婶|小姑娘|姑娘|少女|小姐|夫人|女人|女子|尼姑|师姐|师妹|师太|大师姐|小师妹|丫鬟|护士|护士长|大姐|公主|王后|皇后|女侠|仙子|修女)$/;
+const MALE_EPITHET_RE = /(?:大少爷|老道士|小道士|老和尚|小和尚|爸爸|父亲|爷爷|外公|哥哥|弟弟|叔叔|伯伯|舅舅|姑父|公公|儿子|丈夫|老公|老爸|爹爹|阿爹|老头子|老头|老者|老人|老汉|大爷|大叔|小伙子|师父|师傅|师兄|师弟|师叔|师伯|大师兄|二师兄|小师弟|道长|道士|道爷|老道|和尚|老僧|高僧|少爷|公子|少年|男人|男子|汉子|壮汉|大汉|书生|皇帝|皇上|太监|老爷|大哥|二哥|三哥|王子|国王|神父|爵士|伯爵|公爵|男爵)$/;
+
+const COMPOUND_SURNAMES = /^(?:欧阳|司马|诸葛|上官|慕容|独孤|东方|南宫|西门|司徒|皇甫|令狐|端木|宇文|轩辕|公孙|长孙|夏侯|百里|呼延|闻人|赫连|尉迟|澹台|公冶|宗政|濮阳|淳于)/;
+const COMMON_SURNAMES = new Set('李王张刘陈杨赵黄周吴徐孙胡朱高林何郭马罗梁宋郑谢韩唐冯于董萧程曹袁邓许傅沈曾彭吕苏卢蒋蔡贾丁魏薛叶阎余潘杜戴夏钟汪田任姜范方石姚谭廖邹熊金陆郝孔白崔康毛邱秦江史顾侯邵孟龙万段雷钱汤尹黎易常武乔贺赖龚文庞樊兰殷施陶洪翟安颜倪严牛温芦季俞章鲁葛伍韦申尤毕聂丛焦向柳邢路岳齐沿梅莫庄辛管祝左涂谷祁时舒耿牟卜肖詹关苗凌费纪靳童欧甄裴曲成游阳席卫查屈鲍覃霍翁隋甘景薄单包柏宁柯阮桂闵解强柴华车冉房边辜吉饶刁瞿戚丘古米池滕晋苑邬臧畅宫褚廉简娄盖符奚穆党燕郎邸冀谈姬屠连郜晏栾郁商蒙计喻揭窦迟敖糜鄢冷卓花仇艾蓝巩稽井练仲乐虞卞封竺原官衣楚佟栗匡宗应台巫鞠桑荆谌银明沙伏岑习胥保蔺清澄丹楚洛黎温顾陆沈苏慕云萧叶林白墨南宫'.split(''));
+const FOREIGN_TRANSLIT_CHARS = /^[\u4e00-\u9fff·・]+$/;
+const FOREIGN_STRONG_CHAR_RE = /[塞巴斯蒂亚克莱奥黛维弗玛莉伊莎杰卡利姆尔洛格雷菲德查亨威尼索贝乔罗詹托马丁休米恩娜露凯诺卢昂费兰迈汤汉瑞特古拉帕瓦萨塔哈纳蒙伦沃霍莫狄珀薇]/g;
+/** Extracts a Western middle-dot full name (e.g. 夏尔·凡多姆海恩) stopping cleanly before any predicate/action verb. */
+function extractMiddleDotName(s) {
+  const m = /^([\u4e00-\u9fff]{1,6}[·・])([\u4e00-\u9fff]{2,10})/.exec(s);
+  if (!m) return '';
+  let tail = m[2];
+  const stop = PREDICATE_STOP_RE.exec(tail);
+  if (stop && stop.index >= 2) tail = tail.slice(0, stop.index);
+  const act = ACTION_SUBJECT_VERB_RE.exec(tail);
+  if (act && act.index >= 2) tail = tail.slice(0, act.index);
+  if (tail.length < 2 || tail.length > 7) return '';
+  return m[1] + tail;
+}
+function isForeignTranslit(s) {
+  if (!s || s.length < 3 || s.length > 8) return false;
+  if (/[·・A-Za-z]/.test(s)) return true;
+  if (!FOREIGN_TRANSLIT_CHARS.test(s)) return false;
+  const hits = s.match(FOREIGN_STRONG_CHAR_RE);
+  return !!hits && hits.length >= Math.max(2, Math.ceil(s.length * 0.65));
+}
 
 const LEAD_STRIP_RE = /^(?:而|但|但是|却|可是|不过|然而|于是|然后|接着|随后|随即|紧接着|此时|这时|这时候|这个时候|忽然|突然|猛地|猛然|刹那间|瞬间|片刻后|良久|半晌|顿了顿|闻言|见状|听罢|听完|听见这话|听到这里|一时间|一时|只见|只听|只觉|原来|其实|一旁的|身旁的|旁边的|对面的|面前的|身后的|门外的|窗边的|屋里的|一旁|身旁|旁边|对面|面前|身后|门外|窗边|那个|那位|这个|这位|一名|一个|一位|几名|几个|那|这)+/;
 
 /** Words/particles that mark the END of a Chinese subject and START of its predicate/modifier. */
-const PREDICATE_STOP_RE = /(?:表情|脸色|神色|面色|神情|眉头|眉心|眉宇|眼睛|双眼|双目|目光|眼神|嘴角|嘴唇|脸上|面上|耳边|手中|手里|手上|怀里|心里|心中|心底|身子|身体|声音|嗓音|语气|口吻|腔调|话音|这话|此话|此言|这番话|话一出口|刚说完|一说完|说完|说罢|说毕|语毕|道罢|若有所思|漫不经心|不动声色|意味深长|不紧不慢|慢条斯理|轻描淡写|斩钉截铁|带着|含着|透着|满脸|一脸|面带|面露|哈哈|嘿嘿|呵呵|嘻嘻|咯咯|哼哼|害羞|羞涩|脸红|愤怒|生气|恼怒|暴怒|开心|高兴|喜悦|欢喜|悲伤|难过|伤心|痛苦|惊讶|吃惊|震惊|惊愕|惊恐|害怕|恐惧|害怕|紧张|慌张|焦急|焦虑|担忧|担心|激动|兴奋|得意|无奈|尴尬|委屈|疑惑|困惑|迷茫|冷静|平静|严肃|郑重|认真|温柔|轻柔|冰冷|冷漠|讥讽|嘲讽|不屑|鄙夷|厌恶|疯狂|癫狂|崩溃|绝望|虚弱|疲惫|颓然|茫然|呆滞|木然|恍然|愕然|悚然|骇然|惨然|黯然|冷冷|淡淡|轻轻|微微|缓缓|慢慢|默默|静静|急忙|连忙|赶紧|立刻|马上|顿时|瞬间|不由|不禁|忍不住|异常|非常|十分|极为|极其|有些|有点|似乎|好像|仿佛|简直|根本|一边|一面|一听|一愣|一惊|一笑|一叹|一怔|转头|回头|转身|抬头|低头|仰头|抬起|低下|伸手|抬手|摆手|挥手|招手|点点头|摇摇头|咬牙|皱眉|挑眉|咧嘴|眯眼|眯着|睁开|闭眼|起身|站起|坐下|走来|走近|上前|退后|开口|张口|张嘴|摇着|拿着|握着|抓着|拉着|扯着|捂着|按着|指着|盯着|看着|望着|瞪着|瞥了|扫了|笑着|冷笑|苦笑|轻笑|大笑|微笑|叹气|叹息|叹了|深吸|冷哼|怒骂|笑骂|怒吼|咆哮|嘶吼|厉声|大喊|大叫|大吼|尖叫|惊叫|惊呼|低语|呢喃|喃喃|嘀咕|嘟囔|威胁|警告|提醒|嘱咐|吩咐|命令|质问|反问|追问|解释|补充|插嘴|打断|安慰|恳求|哀求|说道|问道|答道|回道|笑道|叹道|喝道|怒道|吼道|喊道|叫道|骂道|轻声|低声|冷声|沉声|柔声|朗声|高声|小声|大声|嘶声|沙哑|哽咽|颤声|恶狠狠|阴沉|阴森|幽幽|犹豫|连忙|接着|继续|顿了顿|的话|的地|的|地|得|了|着|过|用|把|被|向|朝|往|对|给|在|将|正|已|刚|忽|猛|也|又|再|还|却|才|就|便|都|只|竟|是|有|不|没|别|无|非|很|挺|太|更|最|真|想|要|能|会|可|该|听|见|闻|感|觉|若|带|含|露|透|道|说|问|答|喊|叫|吼|骂|笑|哭|叹|看|盯|望|瞪|指|拍|抓|拉|推|踹|踢|砸|挥|摆|摇|点|坐|站|走|跑|冲|退|进|出|来|去|倒|跪|蹲)/;
+const PREDICATE_STOP_RE = /(?:表情|脸色|神色|面色|神情|眉头|眉心|眉宇|眼睛|双眼|双目|目光|眼神|嘴角|嘴唇|脸上|面上|耳边|手中|手里|手上|怀里|心里|心中|心底|身子|身体|声音|嗓音|语气|口吻|腔调|话音|这话|此话|此言|这番话|话一出口|刚说完|一说完|说完|说罢|说毕|语毕|道罢|若有所思|漫不经心|不动声色|意味深长|不紧不慢|慢条斯理|轻描淡写|斩钉截铁|带着|含着|透着|满脸|一脸|面带|面露|哈哈|嘿嘿|呵呵|嘻嘻|咯咯|哼哼|害羞|羞涩|脸红|愤怒|生气|恼怒|暴怒|开心|高兴|喜悦|欢喜|悲伤|难过|伤心|痛苦|惊讶|吃惊|震惊|惊愕|惊恐|害怕|恐惧|紧张|慌张|焦急|焦虑|担忧|担心|激动|兴奋|得意|无奈|尴尬|委屈|疑惑|困惑|迷茫|冷静|平静|严肃|郑重|认真|温柔|轻柔|冰冷|冷漠|讥讽|嘲讽|不屑|鄙夷|厌恶|疯狂|癫狂|崩溃|绝望|虚弱|疲惫|颓然|茫然|呆滞|木然|恍然|愕然|悚然|骇然|惨然|黯然|冷冷|淡淡|轻轻|微微|缓缓|慢慢|默默|静静|急忙|连忙|赶紧|立刻|马上|顿时|瞬间|不由|不禁|忍不住|异常|非常|十分|极为|极其|有些|有点|似乎|好像|仿佛|简直|根本|一边|一面|一听|一愣|一惊|一笑|一叹|一怔|转头|回头|转身|抬头|低头|仰头|抬起|低下|伸手|抬手|摆手|挥手|招手|点点头|摇摇头|咬牙|皱眉|挑眉|咧嘴|眯眼|眯着|睁开|闭眼|起身|站起|坐下|走来|走近|上前|退后|开口|张口|张嘴|摇着|拿着|握着|抓着|拉着|扯着|捂着|按着|指着|盯着|看着|望着|瞪着|瞥了|扫了|笑着|冷笑|苦笑|轻笑|大笑|微笑|叹气|叹息|叹了|深吸|冷哼|怒骂|笑骂|怒吼|咆哮|嘶吼|厉声|大喊|大叫|大吼|尖叫|惊叫|惊呼|低语|呢喃|喃喃|嘀咕|嘟囔|威胁|警告|提醒|嘱咐|吩咐|命令|质问|反问|追问|解释|补充|插嘴|打断|安慰|恳求|哀求|说道|问道|答道|回道|笑道|叹道|喝道|怒道|吼道|喊道|叫道|骂道|轻声|低声|冷声|沉声|柔声|朗声|高声|小声|大声|嘶声|沙哑|哽咽|颤声|恶狠狠|阴沉|阴森|幽幽|犹豫|连忙|接着|继续|顿了顿|的话|的地|的|地|得|了|着|过|用|把|被|向|朝|往|对|给|在|将|正|已|刚|忽|猛|也|又|再|还|却|才|就|便|都|只|竟|是|有|不|没|别|无|非|很|挺|太|更|最|真|想|要|能|会|可|该|听|见|闻|感|觉|若|带|含|露|透|道|说|问|答|喊|叫|吼|骂|笑|哭|叹|看|盯|望|瞪|指|拍|抓|拉|推|踹|踢|砸|挥|摆|摇|点|坐|站|走|跑|冲|退|进|出|来|去|倒|跪|蹲|咬|端|抱|捏|擦|揉|抹|攥|拎|提|捧|递|接|掏|摸|碰|扶|挽|牵|扯|拽|甩|扔|掀|翻|敲|按|捂|挡|拦|躲|闪|跃|跳|跨|迈|踏|踩|趴|躺|靠|倚|眨|闭|睁|抿|撇|咧|扬|皱|拧|喘|咳|呛|咽|吐|喝|饮|吃)/;
 
 const BAD_SPEAKERS = new Set([
   '他', '她', '它', '我', '你', '您', '咱', '俺', '他们', '她们', '我们', '你们', '大家', '众人', '人们', '有人', '没人', '无人',
-  '声音', '嗓音', '话音', '语气', '口吻', '笑声', '哭声', '喊声', '叫声', '脚步', '影子', '身影', '人影', '背影', '全场',
+  '声音', '嗓音', '话音', '口音', '余音', '语气', '口吻', '笑声', '哭声', '喊声', '叫声', '脚步', '影子', '身影', '人影', '背影', '全场',
   '此时', '这时', '那时', '此刻', '刚才', '刚刚', '忽然', '突然', '接着', '随后', '然后', '于是', '只见', '只是', '其实',
   '不过', '然而', '但是', '可是', '虽然', '因为', '所以', '如果', '要是', '一边', '一面', '对方', '双方', '彼此', '自己',
   '别人', '他人', '旁人', '外人', '某人', '此人', '那人', '这人', '来人', '何人', '用那', '那道', '这道', '一道', '一声',
   '一阵', '一脸', '满脸', '眉头', '眼神', '目光', '脸色', '表情', '神色', '神情', '嘴角', '心中', '心里', '脑海', '耳边',
   '门口', '门外', '窗外', '屋里', '室内', '四周', '周围', '空气', '气氛', '世界', '天地', '时间', '瞬间', '片刻', '良久',
   '转身', '回头', '低头', '抬头', '微微', '轻轻', '缓缓', '慢慢', '冷冷', '淡淡', '终于', '已经', '竟然', '居然', '果然',
+  '回来', '出来', '进来', '起来', '下来', '上来', '过来', '原来', '本来', '后来', '未来', '从来', '向来', '一直', '一起', '一边',
   '什么', '怎么', '为何', '哪里', '多少', '几个', '一些', '一点', '有些', '有点', '所有', '一切', '整个', '全部', '其他',
-  '话语', '言语', '句子', '文字', '字迹', '纸条', '信纸', '牌匾', '招牌', '招牌上', '墙上', '门上',
+  '话语', '言语', '句子', '文字', '字迹', '纸条', '信纸', '牌匾', '招牌', '招牌上', '墙上', '门上', '现在', '目前', '当时',
+  '今天', '明天', '昨天', '今晚', '明早', '早上', '中午', '下午', '晚上', '深夜', '凌晨', '清晨', '黄昏', '傍晚', '半夜',
+  '里面', '外面', '上面', '下面', '前面', '后面', '左边', '右边', '中间', '旁边', '附近', '远处', '近处', '这里', '那里',
 ]);
 
 const PRONOUN_CHAR_RE = /[他她它我你您咱俺]/;
@@ -239,8 +268,9 @@ const ADVERBIAL_AFTER_RE = /^(?:地|的(?:地|继续|慢慢|缓缓|轻轻|悄悄
 const REDUPLICATED_ADVERB_RE = /(?:呵呵|哈哈|嘿嘿|嘻嘻|眯眯|悠悠|匆匆|冲冲|冰冰|森森|狠狠|生生|愣愣|勾勾|巍巍|溜溜|飘飘|悄悄|腾腾|洋洋|滋滋|巴巴|乎乎|呼呼|哄哄|喳喳|嚷嚷|喃喃|吞吞|吐吐|吾吾|糊糊|茫茫|沉沉|昏昏|惨惨|凄凄|楚楚|凛凛|兢兢|翼翼)$/;
 
 const BAD_START_CHAR = /^[用把被向朝对给从往在为让叫令使这那此其何谁哪每各某另别不没无非未已正刚将要会能可该竟却但而并或若虽因故就便才又再还也都只很太更最真挺越一二三四五六七八九十百千万几两半满整全所既自由以拿当见趁依]/;
-const BAD_END_CHAR = /[的地得了着过呢吗吧啊呀啦哦嗯哈哇哼道说问答喊叫吼骂笑哭叹看听想用那这里中上下前后旁边处声音话语气色情样状来去起下出进开合着]$/;
+const BAD_END_CHAR = /[的地得了着过呢吗吧啊呀啦哦嗯哈哇哼道说问答喊叫吼骂笑哭叹看听想用那这里中上下前后旁边处声话语气色情样状去起下出进开合着]$/;
 const BAD_INNER_CHAR = /[的地得了着过在把被向给和与及从到让叫不没用那这很太更最]/;
+const ACTION_SUBJECT_VERB_RE = /^(?:表情|脸色|神色|面色|神情|眉头|眼神|目光|嘴角|心里|心中|心底|微微|轻轻|缓缓|慢慢|冷冷|淡淡|默默|静静|急忙|连忙|赶紧|突然|忽然|立刻|马上|刚要|正要|不由|不禁|忍不住|一边|一面|一愣|一惊|一笑|一叹|转身|回头|转头|抬头|低头|抬起|抬手|伸手|摆手|挥手|皱眉|皱起|眯眼|眯着|睁开|闭上|起身|站起|站起来|坐下|走来|走近|走进|走出|走过去|上前|退后|冲过去|停下|拿起|端起|捧起|接过|递过|握紧|拔出|举起|拍了拍|拍拍|点点头|点了点头|摇摇头|摇了摇头|咬了咬|咬紧|咬牙|抿了抿|擦了擦|揉了揉|摸了摸|叹了口气|冷笑|轻笑|微笑|笑了笑|哈哈|冷哼|叹息|深吸|盯着|看着|望着|瞪着|看向|望向|瞥了|扫了|躬身|欠身|行礼|开口|张口|说道|问道|答道|回道|笑道|叹道|喝道|怒道|吼道|喊道|叫道|骂道|低声|轻声|沉声|冷声|大喊|怒吼|大叫|低语|呢喃|喃喃|嘀咕|嘟囔|说|问|答|喊|叫|笑|叹)/;
 
 function validateSpeaker(raw, knownCast = null) {
   let s = String(raw || '').trim();
@@ -256,15 +286,16 @@ function validateSpeaker(raw, knownCast = null) {
   // Full epithets (e.g. 裂唇胖子, 古董店老板, 白胡子老头) are always valid once cleaned
   const ep = EPITHET_AT_START_RE.exec(s);
   if (ep && ep[1] === s) {
-    if (BAD_START_CHAR.test(s)) return '';
+    if (BAD_START_CHAR.test(s) && !/^(?:大|二|三|小|老)/.test(s)) return '';
     return s;
   }
-  // Standard personal names are 2–4 Chinese chars (or Western transliterations with · up to 10 chars)
-  const isForeign = /[·・A-Za-z]/.test(s);
-  if (!isForeign && s.length > 4) return '';
+  // Standard Chinese personal names are 2–3 chars (4 chars only for compound surnames); foreign transliterations up to 12 chars
+  const isForeign = /[·・A-Za-z]/.test(s) || isForeignTranslit(s);
+  const maxChineseLen = COMPOUND_SURNAMES.test(s) ? 4 : 3;
+  if (!isForeign && s.length > maxChineseLen) return '';
   if (BAD_START_CHAR.test(s)) return '';
-  if (BAD_END_CHAR.test(s)) return '';
-  if (BAD_INNER_CHAR.test(s)) return '';
+  if (!isForeign && BAD_END_CHAR.test(s)) return '';
+  if (!isForeign && BAD_INNER_CHAR.test(s)) return '';
   return s;
 }
 
@@ -314,9 +345,39 @@ function extractSubjectFromClause(clause, knownCast = null, {onlyKnownOrEpithet 
 
   if (onlyKnownOrEpithet) return '';
 
-  // 3. Slice up to the earliest predicate/modifier boundary (at offset >= 2)
-  const head = s.slice(0, 14);
+  // 3. Check full Western middle-dot name, transliteration, compound surname, or common surname right before an action/speech verb
+  const head = s.slice(0, 18);
   if (head.length < 2) return '';
+  const dotName = extractMiddleDotName(head);
+  if (dotName) {
+    const hit = validateSpeaker(dotName, knownCast);
+    if (hit) return hit;
+  }
+  const foreignMatch = /^([\u4e00-\u9fff·・]{3,10})(?=[\u4e00-\u9fff])/.exec(head);
+  if (foreignMatch && isForeignTranslit(foreignMatch[1]) && ACTION_SUBJECT_VERB_RE.test(s.slice(foreignMatch[1].length))) {
+    const hit = validateSpeaker(foreignMatch[1], knownCast);
+    if (hit) return hit;
+  }
+  if (COMPOUND_SURNAMES.test(head)) {
+    for (const len of [4, 3]) {
+      const cand = head.slice(0, len);
+      if (cand.length === len && ACTION_SUBJECT_VERB_RE.test(s.slice(len))) {
+        const hit = validateSpeaker(cand, knownCast);
+        if (hit) return hit;
+      }
+    }
+  }
+  if (COMMON_SURNAMES.has(head[0])) {
+    for (const len of [3, 2]) {
+      const cand = head.slice(0, len);
+      if (cand.length === len && ACTION_SUBJECT_VERB_RE.test(s.slice(len)) && !ADVERBIAL_AFTER_RE.test(s.slice(len))) {
+        const hit = validateSpeaker(cand, knownCast);
+        if (hit) return hit;
+      }
+    }
+  }
+
+  // 4. Slice up to the earliest predicate/modifier boundary (at offset >= 2)
   const tail = head.slice(2);
   const stop = PREDICATE_STOP_RE.exec(tail);
   const candidate = stop ? head.slice(0, 2 + stop.index) : head;
@@ -339,7 +400,7 @@ const ACTIVE_ACTOR_VERB_RE = /(?:阻止|打断|拦住|拦下|制止|捂住|按�
 /** Extracts the active speaker from a pure action/interruption beat right before a quote. */
 function extractActionBeatSpeaker(lastSent, knownCast = null) {
   const clauses = String(lastSent || '').split(/[，,、；;：:]+/).map(x => x.trim()).filter(Boolean);
-  if (!clauses.length) return {speaker: '', shifted: false};
+  if (!clauses.length) return {speaker: '', shifted: false, aborted: false};
   const abortedFirst = ABORTED_SPEECH_RE.test(clauses[0]) && INTERRUPTED_CUE_RE.test(lastSent);
 
   for (let i = clauses.length - 1; i >= 0; i--) {
@@ -350,7 +411,7 @@ function extractActionBeatSpeaker(lastSent, knownCast = null) {
       const tail = shift[1].trim();
       const hasAction = ACTIVE_ACTOR_VERB_RE.test(tail);
       const hit = extractSubjectFromClause(tail, knownCast, {onlyKnownOrEpithet: !hasAction});
-      if (hit) return {speaker: hit, shifted: true};
+      if (hit) return {speaker: hit, shifted: true, aborted: false};
     }
     // 2. Mid-clause passive interrupter (e.g. "李火旺刚要开口却被丹阳子打断了")
     const passive = PASSIVE_ACTOR_RE.exec(cl);
@@ -358,21 +419,22 @@ function extractActionBeatSpeaker(lastSent, knownCast = null) {
       const tail = passive[1].trim();
       const hasAction = ACTIVE_ACTOR_VERB_RE.test(tail);
       const hit = extractSubjectFromClause(tail, knownCast, {onlyKnownOrEpithet: !hasAction});
-      if (hit) return {speaker: hit, shifted: true};
+      if (hit) return {speaker: hit, shifted: true, aborted: false};
     }
     // 3. New explicit subject in a later clause (e.g. "李火旺刚要开口，丹阳子抬手拦住了他")
     if (i > 0) {
       const hasAction = ACTIVE_ACTOR_VERB_RE.test(cl);
       const hit = extractSubjectFromClause(cl, knownCast, {onlyKnownOrEpithet: !hasAction});
-      if (hit) return {speaker: hit, shifted: true};
+      if (hit) return {speaker: hit, shifted: true, aborted: false};
     }
   }
 
   // 4. Fall back to clause 0 subject ONLY if it was not an aborted/interrupted speech attempt
-  if (abortedFirst) return {speaker: '', shifted: false};
+  if (abortedFirst) return {speaker: '', shifted: false, aborted: true};
   return {
     speaker: extractSubjectFromClause(clauses[0] || '', knownCast, {onlyKnownOrEpithet: true}),
     shifted: false,
+    aborted: false,
   };
 }
 
@@ -435,53 +497,273 @@ function isPostAttributionParagraph(para, knownCast = null) {
   return (hasSpeechEnding(t) && /[。！!]$/.test(t)) || POST_REACTION_RE.test(t.split(/[，,。！？]/)[0] || '');
 }
 
-/** Pass 1: Scan the chapter to build a high-confidence Cast Roster (full names & epithets). */
-export function discoverChapterCast(paras = []) {
-  const counts = new Map();
-  const bump = name => {
+/** Harvests high-confidence surname/foreign/epithet subjects from narration action clauses. */
+function harvestActionSubject(clause) {
+  let s = String(clause || '').trim();
+  if (!s || SUBORDINATE_CLAUSE_START_RE.test(s)) return {name: '', weight: 0};
+  let prev = '';
+  while (s && s !== prev) { prev = s; s = s.replace(LEAD_STRIP_RE, '').trim(); }
+  if (!s || SUBORDINATE_CLAUSE_START_RE.test(s)) return {name: '', weight: 0};
+  // 1. Full Western middle-dot name (e.g. 夏尔·凡多姆海恩, 塞巴斯蒂安·米卡利斯) -> unmistakable (+2)
+  const dm = extractMiddleDotName(s.slice(0, 18));
+  if (dm) {
+    const hit = validateSpeaker(dm);
+    if (hit) return {name: hit, weight: 2};
+  }
+  // 2. Full epithet followed by action verb -> strong signal (+2)
+  const ep = EPITHET_AT_START_RE.exec(s);
+  if (ep && ACTION_SUBJECT_VERB_RE.test(s.slice(ep[1].length))) {
+    const hit = validateSpeaker(ep[1]);
+    if (hit) return {name: hit, weight: 2};
+  }
+  // 3. Foreign transliteration name followed by action verb -> +1
+  const fm = /^([\u4e00-\u9fff·・]{3,10})(?=[\u4e00-\u9fff])/.exec(s.slice(0, 16));
+  if (fm && isForeignTranslit(fm[1]) && ACTION_SUBJECT_VERB_RE.test(s.slice(fm[1].length))) {
+    const hit = validateSpeaker(fm[1]);
+    if (hit) return {name: hit, weight: 1};
+  }
+  // 3. Compound surname (3–4 chars) or common surname (2–3 chars) followed by action verb -> +1
+  const head = s.slice(0, 12);
+  if (COMPOUND_SURNAMES.test(head)) {
+    for (const len of [4, 3]) {
+      const cand = head.slice(0, len);
+      if (cand.length === len && ACTION_SUBJECT_VERB_RE.test(s.slice(len))) {
+        const hit = validateSpeaker(cand);
+        if (hit) return {name: hit, weight: 1};
+      }
+    }
+  }
+  if (head.length >= 2 && COMMON_SURNAMES.has(head[0])) {
+    for (const len of [3, 2]) {
+      const cand = head.slice(0, len);
+      if (cand.length === len && ACTION_SUBJECT_VERB_RE.test(s.slice(len)) && !ADVERBIAL_AFTER_RE.test(s.slice(len))) {
+        const hit = validateSpeaker(cand);
+        if (hit) return {name: hit, weight: 1};
+      }
+    }
+  }
+  return {name: '', weight: 0};
+}
+
+/** Pass 1: Scan the chapter (plus optional cross-chapter bookCast) to build a high-confidence Cast Roster. */
+export function discoverChapterCast(paras = [], {bookCast = null, aliasMap = null} = {}) {
+  const weights = new Map();
+  const bump = (name, w = 3) => {
     if (!name) return;
-    counts.set(name, (counts.get(name) || 0) + 1);
+    weights.set(name, (weights.get(name) || 0) + w);
   };
+  if (bookCast) {
+    for (const n of bookCast) {
+      const clean = String(n || '').trim();
+      if (clean && !PRONOUN_CHAR_RE.test(clean) && !BAD_SPEAKERS.has(clean)) bump(clean, 3);
+    }
+  }
+  if (aliasMap) {
+    const entries = aliasMap instanceof Map ? [...aliasMap.entries()] : Object.entries(aliasMap);
+    for (const [from, to] of entries) {
+      if (from) bump(String(from).trim(), 3);
+      if (to) bump(String(to).trim(), 3);
+    }
+  }
   for (const para of paras) {
     const t = String(para || '').trim();
     if (!t) continue;
-    // Check explicit pre-quote and post-quote speech clauses
     const parts = t.split(QUOTE_SPLIT).filter(x => x && x.trim());
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i].trim();
-      if (/^[「『“]/.test(part) && /[」』”]$/.test(part)) {
-        if (i > 0) bump(extractSpeakerFromSpeechClause(parts[i - 1], null, {requireSpeechVerb: true}));
-        if (i + 1 < parts.length) bump(extractSpeakerAfterQuote(parts[i + 1], null));
+      const isQuote = /^[「『“]/.test(part) && /[」』”]$/.test(part);
+      if (isQuote) {
+        if (i > 0) bump(extractSpeakerFromSpeechClause(parts[i - 1], null, {requireSpeechVerb: true}), 3);
+        if (i + 1 < parts.length) bump(extractSpeakerAfterQuote(parts[i + 1], null), 3);
+        // Vocative at the opening of a quote (e.g. "丹阳子，……" or "白灵淼！") adds gentle weight (+1)
+        const inner = part.slice(1, -1).trim();
+        const vm = /^([\u4e00-\u9fff·・]{2,6})[，,！!？?：:]/.exec(inner);
+        if (vm && (COMMON_SURNAMES.has(vm[1][0]) || COMPOUND_SURNAMES.test(vm[1]) || isForeignTranslit(vm[1]) || EPITHET_AT_START_RE.test(vm[1]))) {
+          const vHit = validateSpeaker(vm[1]);
+          if (vHit) bump(vHit, 1);
+        }
+      } else {
+        // Narration action-subject harvesting across clauses
+        const sents = part.split(/[。！？!?\n]+/);
+        for (const sent of sents) {
+          const clauses = sent.split(/[，,、；;：:]+/);
+          for (const cl of clauses) {
+            const h = harvestActionSubject(cl);
+            if (h.name) bump(h.name, h.weight);
+          }
+        }
       }
     }
-    // Check standalone attribution / reaction lines
     if (/[：:]$/.test(t) || hasSpeechEnding(t)) {
-      bump(extractSpeakerFromSpeechClause(t, null, {requireSpeechVerb: false}));
+      bump(extractSpeakerFromSpeechClause(t, null, {requireSpeechVerb: false}), 3);
     }
     if (POST_REACTION_RE.test(t)) {
-      bump(extractSpeakerAfterQuote(t, null));
+      bump(extractSpeakerAfterQuote(t, null), 3);
     }
   }
   const cast = new Set();
-  for (const [name, n] of counts) {
-    if (n >= 1) cast.add(name);
+  for (const [name, w] of weights) {
+    if (w >= 2) cast.add(name);
   }
   return cast;
 }
 
 /**
- * Unifies unambiguous short epithets into their canonical full chapter name
- * (e.g. "胖子" -> "裂唇胖子", "女人" -> "歪嘴女人" when only one matching full epithet exists).
+ * Unifies unambiguous short aliases into their canonical full chapter name:
+ * - Short epithets: "胖子" -> "裂唇胖子", "老板" -> "古董店老板"
+ * - Given names of 3-char Chinese names: "火旺" -> "李火旺", "灵淼" -> "白灵淼"
+ * - Western first names before middle dot: "夏尔" -> "夏尔·凡多姆海恩"
+ * - Familiar 老/小 + surname: "老李" / "小李" -> "李火旺" (only when surname is unique in chapter)
+ * - Explicit user/book customAliases overrides.
  */
-export function buildCastAliasMap(cast) {
+export function buildCastAliasMap(cast, customAliases = null) {
   const names = [...(cast || [])];
   const aliases = new Map();
+  if (customAliases) {
+    const entries = customAliases instanceof Map ? [...customAliases.entries()] : Object.entries(customAliases);
+    for (const [from, to] of entries) {
+      if (from && to && from !== to) aliases.set(String(from).trim(), String(to).trim());
+    }
+  }
   for (const shortName of names) {
-    if (shortName.length < 2 || shortName.length > 3) continue;
-    const longer = names.filter(full => full.length > shortName.length && full.endsWith(shortName));
-    if (longer.length === 1) aliases.set(shortName, longer[0]);
+    if (aliases.has(shortName)) continue;
+    if (shortName.length < 2 || shortName.length > 6) continue;
+    // 1. Western middle-dot prefix match (e.g. "夏尔" -> "夏尔·凡多姆海恩", "塞巴斯蒂安" -> "塞巴斯蒂安·米卡利斯")
+    const dotLonger = names.filter(full => full.length > shortName.length + 1 && (full.startsWith(shortName + '·') || full.startsWith(shortName + '・')));
+    if (dotLonger.length === 1) { aliases.set(shortName, dotLonger[0]); continue; }
+    // 2. Suffix match for epithets ("胖子" -> "裂唇胖子") or given names ("火旺" -> "李火旺")
+    if (shortName.length <= 3) {
+      const longer = names.filter(full => full.length > shortName.length && full.endsWith(shortName) && !/[·・]/.test(full));
+      if (longer.length === 1) { aliases.set(shortName, longer[0]); continue; }
+    }
+    // 3. Familiar 老/小 + surname ("老李" / "小李" -> unique "李XX")
+    if (shortName.length === 2 && /^[老小阿]$/.test(shortName[0]) && COMMON_SURNAMES.has(shortName[1])) {
+      const fam = names.filter(full => full.length >= 2 && full.length <= 3 && full[0] === shortName[1] && full !== shortName && !EPITHET_AT_START_RE.test(full));
+      if (fam.length === 1) aliases.set(shortName, fam[0]);
+    }
+  }
+  // Flatten transitive alias chains safely (A -> B -> C becomes A -> C)
+  for (const [k, v] of aliases) {
+    let cur = v, hops = 0;
+    while (aliases.has(cur) && hops++ < 4) cur = aliases.get(cur);
+    if (cur !== k) aliases.set(k, cur);
   }
   return aliases;
+}
+
+/** Learns character gender hints ('f' | 'm') from epithets and same-sentence pronoun co-occurrence. */
+function discoverCastGenders(paras, cast, aliases) {
+  const canon = n => (n ? (aliases.get(n) || n) : '');
+  const votes = new Map();
+  const add = (name, g, w = 1) => {
+    const c = canon(name);
+    if (!c) return;
+    let rec = votes.get(c);
+    if (!rec) { rec = {m: 0, f: 0}; votes.set(c, rec); }
+    rec[g] += w;
+  };
+  for (const n of cast) {
+    if (FEMALE_EPITHET_RE.test(n)) add(n, 'f', 6);
+    else if (MALE_EPITHET_RE.test(n)) add(n, 'm', 6);
+  }
+  for (const para of paras) {
+    const plain = String(para || '').replace(QUOTE_SPLIT, ' ');
+    const sents = plain.split(/[。！？!?\n]+/);
+    for (const sent of sents) {
+      const clauses = sent.split(/[，,、；;：:]+/).map(x => x.trim()).filter(Boolean);
+      if (clauses.length < 2) continue;
+      const subj = extractSubjectFromClause(clauses[0], cast, {onlyKnownOrEpithet: true});
+      if (!subj) continue;
+      for (let i = 1; i < clauses.length; i++) {
+        let cl = clauses[i].replace(LEAD_STRIP_RE, '').trim();
+        if (/^她(?![们])/.test(cl)) { add(subj, 'f', 1); break; }
+        if (/^他(?![们])/.test(cl)) { add(subj, 'm', 1); break; }
+      }
+    }
+  }
+  const genders = new Map();
+  for (const [name, rec] of votes) {
+    if (rec.f >= 1 && rec.f >= rec.m * 2 + 1) genders.set(name, 'f');
+    else if (rec.m >= 1 && rec.m >= rec.f * 2 + 1) genders.set(name, 'm');
+  }
+  return genders;
+}
+
+/** Extracts an opening or closing vocative inside a quote (e.g. "丹阳子！你……" or "怎么了，白灵淼？"). */
+function extractQuoteVocative(inner, knownCast, castAliases) {
+  const s = String(inner || '').trim();
+  if (!s) return '';
+  const matchName = raw => {
+    if (!raw) return '';
+    if (castAliases.has(raw)) return castAliases.get(raw);
+    if (knownCast.has(raw)) return raw;
+    if (raw.length === 2) {
+      const hits = [];
+      for (const name of knownCast) {
+        if (name.length === 3 && name.endsWith(raw) && !/[·・]/.test(name)) hits.push(castAliases.get(name) || name);
+      }
+      const uniq = [...new Set(hits)];
+      if (uniq.length === 1) return uniq[0];
+    }
+    return '';
+  };
+  const openM = /^([\u4e00-\u9fffA-Za-z·・]{2,10})[，,！!？?：:、\s]/.exec(s);
+  if (openM) {
+    const h = matchName(openM[1]);
+    if (h) return h;
+  }
+  const closeM = /[，,、\s]([\u4e00-\u9fffA-Za-z·・]{2,10})[？?！!。…~～]*$/.exec(s);
+  if (closeM) {
+    const h = matchName(closeM[1]);
+    if (h) return h;
+  }
+  return '';
+}
+
+/** Resolves an explicit main-clause pronoun speech subject ("他冷笑道：" / "她轻声说：" / "对方叹道：") from scene context. */
+function resolvePronounSpeaker(clauseText, scene) {
+  const s = String(clauseText || '').trim();
+  if (!s) return '';
+  const sentences = s.split(/[。！？!?\n]+/).map(x => x.trim()).filter(Boolean);
+  const lastSent = sentences.at(-1) || '';
+  if (!lastSent) return '';
+  if (!hasSpeechEnding(lastSent) && !/[：:]$/.test(s)) return '';
+  const clauses = lastSent.split(/[，,、；;：:]+/).map(x => x.trim()).filter(Boolean);
+  if (!clauses.length) return '';
+  // Never resolve when the sentence opens with a subordinate perception/time clause ("当他缓缓睁开眼...", "见李火旺...")
+  if (SUBORDINATE_CLAUSE_START_RE.test(clauses[0])) return '';
+  for (let i = clauses.length - 1; i >= 0; i--) {
+    let cl = clauses[i];
+    if (SUBORDINATE_CLAUSE_START_RE.test(cl)) continue;
+    let prev = '';
+    while (cl && cl !== prev) { prev = cl; cl = cl.replace(LEAD_STRIP_RE, '').trim(); }
+    if (!cl) continue;
+    if (/^对方/.test(cl)) {
+      if (scene.duo.length >= 2) return scene.lastSpeaker === scene.duo[0] ? scene.duo[1] : scene.duo[0];
+      return '';
+    }
+    if (/^她(?![们])/.test(cl)) return scene.lastFemale || '';
+    if (/^他(?![们])/.test(cl)) {
+      if (scene.lastActor && scene.genders.get(scene.lastActor) !== 'f') return scene.lastActor;
+      if (scene.lastMale) return scene.lastMale;
+      const nonFemale = scene.actors.find(a => scene.genders.get(a) !== 'f');
+      return nonFemale || '';
+    }
+  }
+  return '';
+}
+
+/** Convenience helper to export canonical chapter cast names for cross-chapter continuity. */
+export function extractChapterCast(paras = [], opts = {}) {
+  const cast = discoverChapterCast(paras, opts);
+  const aliases = buildCastAliasMap(cast, opts.aliasMap);
+  const hidden = new Set(opts.hiddenNames || []);
+  const out = new Set();
+  for (const name of cast) {
+    const c = aliases.get(name) || name;
+    if (c && !hidden.has(c)) out.add(c);
+  }
+  return [...out];
 }
 
 /** Splits a long narration or monologue block into readable 1–3 sentence storyboard beats (~90 chars target). */
@@ -630,15 +912,21 @@ export function scanOpeningMood(paras = [], title = '') {
  * Converts a chapter's raw text or paragraph list into choreographed Literary Theater 3.0 beats.
  * Each beat carries: { kind, text, speaker, stageDir, side, hue, feel, tone, mark, burst, bars, fx, sound, paraIndex }
  */
-export function parseBookBeats(input, {chapterTitle = '', startPara = 0} = {}) {
+export function parseBookBeats(input, {chapterTitle = '', startPara = 0, bookCast = null, aliasMap = null, hiddenNames = null} = {}) {
   const rawParas = Array.isArray(input)
     ? input.map(s => String(s || '').trim()).filter(Boolean)
     : String(input || '').replace(/\r\n?/g, '\n').split(/\n+/).map(s => s.trim()).filter(Boolean);
 
-  // Pass 1: discover full cast names & epithets across the chapter and unify unambiguous short aliases
-  const knownCast = discoverChapterCast(rawParas);
-  const castAliases = buildCastAliasMap(knownCast);
-  const canonicalSpeaker = name => (name ? (castAliases.get(name) || name) : '');
+  // Pass 1: discover full cast names & epithets across the chapter (+ cross-chapter bookCast) and unify aliases
+  const knownCast = discoverChapterCast(rawParas, {bookCast, aliasMap});
+  const castAliases = buildCastAliasMap(knownCast, aliasMap);
+  const hiddenSet = new Set(hiddenNames || []);
+  const canonicalSpeaker = name => {
+    if (!name) return '';
+    const c = castAliases.get(name) || name;
+    return hiddenSet.has(c) ? '' : c;
+  };
+  const genders = discoverCastGenders(rawParas, knownCast, castAliases);
   const opening = scanOpeningMood(rawParas.slice(Math.max(0, startPara)), chapterTitle);
   const beats = [];
 
@@ -680,6 +968,58 @@ export function parseBookBeats(input, {chapterTitle = '', startPara = 0} = {}) {
     return s;
   };
 
+  // Active scene participant & dialogue turn-taking state (resets on time skip / place change / long narration)
+  const scene = {duo: [], actors: [], present: [], lastSpeaker: '', lastActor: '', lastMale: '', lastFemale: '', genders, narrGap: 0, bareStreak: 0};
+  const notePresent = name => {
+    const c = canonicalSpeaker(name);
+    if (!c) return;
+    scene.present = [c, ...scene.present.filter(x => x !== c)].slice(0, 4);
+  };
+  const noteActor = name => {
+    const c = canonicalSpeaker(name);
+    if (!c) return;
+    scene.lastActor = c;
+    scene.actors = [c, ...scene.actors.filter(x => x !== c)].slice(0, 4);
+    notePresent(c);
+    const g = genders.get(c);
+    if (g === 'f') scene.lastFemale = c;
+    else if (g === 'm') scene.lastMale = c;
+  };
+  const noteSpeaker = name => {
+    const c = canonicalSpeaker(name);
+    if (!c) {
+      // An unidentified speaker breaks two-party ping-pong certainty
+      scene.lastSpeaker = '';
+      scene.bareStreak = 0;
+      return;
+    }
+    noteActor(c);
+    scene.lastSpeaker = c;
+    scene.duo = [c, ...scene.duo.filter(x => x !== c)].slice(0, 2);
+    scene.narrGap = 0;
+  };
+  const resetSceneTurns = () => {
+    scene.duo = [];
+    scene.present = [];
+    scene.lastSpeaker = '';
+    scene.bareStreak = 0;
+  };
+  const scanNarrationActors = text => {
+    const t = String(text || '');
+    const sents = t.split(/[。！？!?\n]+/).map(x => x.trim()).filter(Boolean);
+    for (const sent of sents) {
+      const clauses = sent.split(/[，,、；;：:]+/).map(x => x.trim()).filter(Boolean);
+      for (const cl of clauses) {
+        const sub = extractSubjectFromClause(cl, knownCast, {onlyKnownOrEpithet: true});
+        if (sub) noteActor(sub);
+      }
+    }
+    // Also record known characters mentioned as objects/listeners in the scene (e.g. "转身看着白灵淼")
+    for (const name of knownCast) {
+      if (name.length >= 2 && t.includes(name)) notePresent(name);
+    }
+  };
+
   // Track which paragraphs were already consumed as post-attribution for a preceding dialogue paragraph
   const postAttrIndices = new Set();
   for (let p = 1; p < rawParas.length; p++) {
@@ -704,6 +1044,8 @@ export function parseBookBeats(input, {chapterTitle = '', startPara = 0} = {}) {
       return {ambience: '', sfx: ''};
     };
 
+    if (paraFx.skip || paraFx.place) resetSceneTurns();
+
     if (paraFx.skip && pIdx > startPara && para.length > paraFx.skip.length + 4) {
       beats.push({
         kind: 'skip',
@@ -725,6 +1067,7 @@ export function parseBookBeats(input, {chapterTitle = '', startPara = 0} = {}) {
 
     // Letter / note / inscription card detection
     if (LETTER_HINT.test(para) && para.length <= 220) {
+      scene.narrGap++;
       beats.push({
         kind: 'letter',
         text: para,
@@ -746,6 +1089,14 @@ export function parseBookBeats(input, {chapterTitle = '', startPara = 0} = {}) {
 
     const tokens = tokenizeParagraph(para, knownCast);
     let paraLastSpeaker = '';
+    const paraHasDialogue = tokens.some(t => t.type === 'dialogue');
+    if (!paraHasDialogue) {
+      scanNarrationActors(para);
+      if (!postAttrIndices.has(pIdx)) {
+        scene.narrGap++;
+        if (scene.narrGap >= 3) resetSceneTurns();
+      }
+    }
 
     for (let i = 0; i < tokens.length; i++) {
       const tok = tokens[i];
@@ -774,9 +1125,11 @@ export function parseBookBeats(input, {chapterTitle = '', startPara = 0} = {}) {
       if (tok.type === 'narrate') {
         const nextTok = tokens[i + 1];
         const prevTok = tokens[i - 1];
+        scanNarrationActors(tok.text);
         // Absorb ultra-short pure speaker intro right before a quote (e.g. "沈砚怒道：") into the dialogue card
         if (nextTok?.type === 'dialogue' && tok.text.length <= 16 && (/[：:]$/.test(tok.text) || hasSpeechEnding(tok.text))) {
-          const sp = extractSpeakerFromSpeechClause(tok.text, knownCast, {requireSpeechVerb: true});
+          const sp = extractSpeakerFromSpeechClause(tok.text, knownCast, {requireSpeechVerb: true})
+            || resolvePronounSpeaker(tok.text, scene);
           if (sp) {
             nextTok._preSpeaker = sp;
             nextTok._stageDir = extractStageDirection(tok.text, sp);
@@ -785,7 +1138,8 @@ export function parseBookBeats(input, {chapterTitle = '', startPara = 0} = {}) {
           }
         }
         // Absorb ultra-short pure post-tag right after a quote (e.g. "林渊轻声道。")
-        if (prevTok?.type === 'dialogue' && tok.text.length <= 14 && hasSpeechEnding(tok.text) && extractSpeakerAfterQuote(tok.text, knownCast)) {
+        if (prevTok?.type === 'dialogue' && tok.text.length <= 14 && hasSpeechEnding(tok.text)
+          && (extractSpeakerAfterQuote(tok.text, knownCast) || resolvePronounSpeaker(tok.text, scene))) {
           continue;
         }
 
@@ -836,17 +1190,21 @@ export function parseBookBeats(input, {chapterTitle = '', startPara = 0} = {}) {
       let speaker = tok._preSpeaker || '';
       let stageDir = tok._stageDir || '';
       let emotionCtx = tok._ctxText || '';
+      let inferred = false;
+      let prevAborted = false;
 
-      // 1. Same-paragraph preceding narration
+      // 1. Same-paragraph preceding narration (explicit cast/name first, then unambiguous main-clause pronoun)
       if (!speaker && prevTok?.type === 'narrate') {
         speaker = extractSpeakerFromSpeechClause(prevTok.text, knownCast, {requireSpeechVerb: true})
-          || extractSpeakerFromSpeechClause(prevTok.text, knownCast, {requireSpeechVerb: false});
+          || extractSpeakerFromSpeechClause(prevTok.text, knownCast, {requireSpeechVerb: false})
+          || resolvePronounSpeaker(prevTok.text, scene);
         emotionCtx += ' ' + prevTok.text.slice(-36);
       }
 
       // 2. Same-paragraph following narration (post-tag)
       if (!speaker && nextTok?.type === 'narrate') {
-        speaker = extractSpeakerAfterQuote(nextTok.text, knownCast);
+        speaker = extractSpeakerAfterQuote(nextTok.text, knownCast)
+          || resolvePronounSpeaker(nextTok.text, scene);
         if (speaker && !stageDir && nextTok.text.length <= 14 && hasSpeechEnding(nextTok.text)) {
           stageDir = extractStageDirection(nextTok.text.split(/[。！？]/)[0], speaker);
         }
@@ -854,7 +1212,6 @@ export function parseBookBeats(input, {chapterTitle = '', startPara = 0} = {}) {
       }
 
       // 3. Lookahead: Next paragraph is an explicit post-attribution or post-speech reaction for THIS quote!
-      //    (e.g. "裂唇胖子表情异常愤怒地威胁道。" or "李火旺这话一出，惊骇全场鸦雀无声。")
       //    Note: never copy nextPara into stageDir so we don't spoil or duplicate the next beat!
       if (!speaker && i === tokens.length - 1 && nextPara && !/^[「『“]/.test(nextPara)) {
         const nextSpeaker = extractSpeakerAfterQuote(nextPara, knownCast);
@@ -864,20 +1221,21 @@ export function parseBookBeats(input, {chapterTitle = '', startPara = 0} = {}) {
         }
       }
 
-      // 4. Lookbehind: Previous paragraph ended with a colon (：) or explicit intro — NEVER steal a paragraph
-      //    that was a post-attribution for an EARLIER quote (postAttrIndices)!
-      if (!speaker && i === 0 && prevPara && !postAttrIndices.has(pIdx - 1) && !/[」』”]$/.test(prevPara)) {
+      // 4. Lookbehind: Previous paragraph ended with a colon (：) or action beat — no 64-char paragraph cutoff!
+      //    Inspect the final sentence only, and NEVER steal a paragraph that was a post-attribution (postAttrIndices).
+      if (!speaker && i === 0 && !prevTok && prevPara && !postAttrIndices.has(pIdx - 1) && !/[」』”]$/.test(prevPara)) {
+        const lastSent = prevPara.split(/[。！？!?\n]+/).map(x => x.trim()).filter(Boolean).at(-1) || '';
         if (/[：:]$/.test(prevPara)) {
-          speaker = extractSpeakerFromSpeechClause(prevPara, knownCast, {requireSpeechVerb: false});
+          speaker = extractSpeakerFromSpeechClause(prevPara, knownCast, {requireSpeechVerb: false})
+            || resolvePronounSpeaker(prevPara, scene);
           emotionCtx += ' ' + prevPara.slice(-36);
-        } else if (!hasSpeechEnding(prevPara) && prevPara.length <= 64) {
-          // Short preceding action beat introducing the speaker (e.g. "李火旺站起身，冷冷盯着他。" or
-          // "李火旺刚要开口，就看到丹阳子抬起右手阻止了自己。" -> 丹阳子)
-          const lastSent = prevPara.split(/[。！？!?\n]+/).map(x => x.trim()).filter(Boolean).at(-1) || '';
+        } else if (!hasSpeechEnding(prevPara) && lastSent.length <= 84) {
           const act = extractActionBeatSpeaker(lastSent, knownCast);
-          if (act.speaker && (act.shifted || knownCast.has(act.speaker))) {
+          if (act.aborted) {
+            prevAborted = true;
+          } else if (act.speaker && (act.shifted || knownCast.has(act.speaker))) {
             speaker = act.speaker;
-            emotionCtx += ' ' + prevPara.slice(-36);
+            emotionCtx += ' ' + lastSent.slice(-36);
           }
         }
       }
@@ -885,8 +1243,37 @@ export function parseBookBeats(input, {chapterTitle = '', startPara = 0} = {}) {
       // 5. Multiple quotes inside the SAME paragraph from the same speaker
       if (!speaker && i > 0 && paraLastSpeaker) speaker = paraLastSpeaker;
 
+      // 6. Vocative-assisted & Two-Party Ping-Pong Turn-Taking for truly BARE dialogue paragraphs
+      //    (never fires if the author wrote an unrecognized intro in the same paragraph, or right after aborted speech)
+      const isBareQuotePara = tokens.length === 1 && !prevTok && !nextTok && !prevAborted;
+      if (!speaker && isBareQuotePara) {
+        const vocative = extractQuoteVocative(inner, knownCast, castAliases);
+        const activePair = scene.duo.length >= 2
+          ? scene.duo
+          : scene.lastSpeaker && scene.present.length === 2 && scene.present.includes(scene.lastSpeaker)
+            ? scene.present
+            : scene.actors.slice(0, 2);
+        if (vocative && activePair.length >= 2 && activePair.includes(vocative) && scene.narrGap <= 1) {
+          // If the line addresses B ("丹阳子！..." / "怎么了，白灵淼？"), the speaker is the other person A!
+          speaker = activePair[0] === vocative ? activePair[1] : activePair[0];
+          inferred = true;
+        } else if (activePair.length >= 2 && scene.lastSpeaker && activePair.includes(scene.lastSpeaker) && scene.narrGap <= 1 && scene.bareStreak < 8) {
+          const prevParaWasSubordinate = prevPara && !/[」』”]$/.test(prevPara) && SUBORDINATE_CLAUSE_START_RE.test(prevPara.trim());
+          if (!prevParaWasSubordinate) {
+            speaker = scene.lastSpeaker === activePair[0] ? activePair[1] : activePair[0];
+            inferred = true;
+          }
+        }
+      }
+
       speaker = canonicalSpeaker(speaker);
-      if (speaker) paraLastSpeaker = speaker;
+      if (speaker) {
+        paraLastSpeaker = speaker;
+        if (inferred) scene.bareStreak++;
+        else scene.bareStreak = 0;
+      }
+      noteSpeaker(speaker);
+
       const side = assignSide(speaker);
       const contextEmotion = visualEmotion(emotionCtx) || visualEmotion(inner);
       const tone = toneOf(inner, contextEmotion);
@@ -907,6 +1294,7 @@ export function parseBookBeats(input, {chapterTitle = '', startPara = 0} = {}) {
           kind: impact && dlgPages.length === 1 ? 'impact' : thought ? 'thought' : 'dialogue',
           text: dlgPages[dIdx],
           speaker,
+          inferred: inferred && !!speaker,
           stageDir: dIdx === 0 ? stageDir : '',
           partIndex: dlgPages.length > 1 ? dIdx + 1 : 0,
           partCount: dlgPages.length > 1 ? dlgPages.length : 0,
@@ -924,5 +1312,11 @@ export function parseBookBeats(input, {chapterTitle = '', startPara = 0} = {}) {
       }
     }
   }
+  const canonicalCast = new Set();
+  for (const name of knownCast) {
+    const c = canonicalSpeaker(name);
+    if (c) canonicalCast.add(c);
+  }
+  beats.cast = [...canonicalCast];
   return beats;
 }

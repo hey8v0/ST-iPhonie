@@ -68,6 +68,7 @@ export function createScanController({
                     sourceKind,
                     sourceIdentity: `${messageId}:${variantKey}:${segment.mode}:${segment.matchedTag}:${blockIndex}`,
                     isHidden: !!message?.is_system,
+                    _preview: toPlainPreview(content, 180),
                 };
                 return block;
                     }),
@@ -75,7 +76,7 @@ export function createScanController({
                 messageCache[messageId] = cached;
             }
             cached.blocks.forEach(block => {
-                const { content, hash, type, blockIndex, matchedTag, scanMode, sourceKind } = block;
+                const { hash, type, blockIndex, matchedTag, scanMode, sourceKind } = block;
                 scanned.push(block);
                 if (shouldPersistScannedBlock(block, state)) {
                     scannedForBlocks.push(block);
@@ -90,7 +91,7 @@ export function createScanController({
                     sourceKind,
                     title: block.title,
                     isHidden: !!message?.is_system,
-                    preview: toPlainPreview(content, 180),
+                    preview: block._preview ?? (block._preview = toPlainPreview(block.content, 180)),
                 });
             });
         });

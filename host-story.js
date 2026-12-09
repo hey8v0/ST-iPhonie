@@ -13,7 +13,7 @@ import { createVectorSidecar } from './core/story/vector/sidecar.js';
 import { createSummaryRecoveryJournal } from './core/story/core/summary-recovery-journal.js';
 import { migrateGenerationPrompts, migrateInlineSummaryPrompt, migratePromptPresetTimelines, migrateTurnSummaryPrompt, migrateVectorQueryRewritePrompt } from './core/story/core/prompt-migrations.js';
 import { ensureObjectField, fillMissingDefaults, normalizeArrayFields } from './core/story/core/state-shape.js';
-import { memoryStrategies, normalizeWorkflowState, stageSourceModes, workflowModes } from './core/story/core/workflow-mode.js';
+import { memoryStrategies, normalizeWorkflowState, outputModes, stageSourceModes, workflowModes } from './core/story/core/workflow-mode.js';
 import { migrateBuiltInInjectionDefaults, normalizeInjectionMemoryBody, normalizeLineEndings, renderInjectionTemplate } from './core/story/shared/injection-template.js';
 import { dedupeByHash, unique } from './core/story/shared/collections.js';
 import { migrateBuiltInStructuredPrompt, migrateEpicPromptTimeSpan, migrateStagePromptTimeSpan, renderGenerationPrompt, stripPostProcessNoise } from './core/story/shared/prompt-utils.js';
@@ -366,7 +366,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     }, 600);
   }
 
-  async function hideChatMessageRange(start, end, unhide) {
+  async function hideChatMessageRange(start, end, unhide, { save = true, emit = true } = {}) {
     if (!chatGate.isReady() || isConflicted()) return;
     if (Number.isNaN(Number(start))) return;
     const chatList = getChat();
@@ -379,8 +379,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         document.querySelector(`#chat .mes[mesid="${id}"]`)?.setAttribute('is_system', String(!unhide));
       }
     }
-    await saveChatConditional();
-    scheduleEmit({ scope: 'archive' });
+    if (save) await saveChatConditional();
+    if (emit) scheduleEmit({ scope: 'archive' });
   }
 
   const summaryRecoveryJournal = createSummaryRecoveryJournal({
@@ -519,6 +519,13 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         lastProcessedMessageId: target.turnSummary?.lastProcessedMessageId ?? null,
         lastProcessedSignature: target.turnSummary?.lastProcessedSignature ?? '',
       };
+      const sharedAutoCommit = config.automation?.autoCommit === true || config.automation?.mode === 'commit_hide';
+      if (target.turnSummary.enabled === true && target.turnSummary.auto !== true
+          && (Object.hasOwn(target.turnSummary, 'mode') || (target.workflowMode === workflowModes.GENERIC && sharedAutoCommit))) {
+        target.turnSummary.auto = true;
+        if (sharedAutoCommit && target.turnSummary.saveMode === 'draft') target.turnSummary.saveMode = 'commit';
+        delete target.turnSummary.mode;
+      }
     }
     if (config.inlineGeneration && typeof config.inlineGeneration === 'object') {
       target.inlineGeneration = mergeSharedInlineGenerationConfig(target.inlineGeneration, config.inlineGeneration, defaultState.inlineGeneration);
@@ -1201,9 +1208,25 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     messageHasConfiguredSummary,
   } = summaryBackfillController;
 
-  const runDirectGeneration = async ({ task }) => {
+  const runDirectGeneration = async (labelOrOptions, fn, doneLabel = '', scope = RENDER_SCOPES.ALL) => {
+    const task = typeof labelOrOptions === 'function'
+      ? labelOrOptions
+      : typeof fn === 'function'
+        ? fn
+        : labelOrOptions?.task;
+    const startText = typeof labelOrOptions === 'string' ? labelOrOptions : (labelOrOptions?.label || '');
+    const endText = typeof doneLabel === 'string' ? doneLabel : (labelOrOptions?.doneLabel || '');
+    const targetScope = scope || labelOrOptions?.scope || RENDER_SCOPES.ALL;
+    if (typeof task !== 'function') throw new Error('内部生成任务无效');
+    if (startText) renderWorkbenchScope(targetScope, startText);
     setBusy(true);
-    try { return await task(); } finally { setBusy(false); }
+    try {
+      const result = await task();
+      if (endText) renderWorkbenchScope(targetScope, endText);
+      return result;
+    } finally {
+      setBusy(false);
+    }
   };
 
   const summaryDraftService = createSummaryDraftService({
@@ -1421,6 +1444,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     syncInjection,
     scheduleRenderAll: () => scheduleEmit({ scope: RENDER_SCOPES.ALL }),
     shouldRunTurnProcessing,
+    onDeferredWhileBusy: () => { foregroundResumeWhenIdle = true; },
   });
   const { runMemoryOrchestrator } = memoryOrchestrator;
 
@@ -1435,7 +1459,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   });
 
   function detectMode(state) {
-    if (!state) return STORY_MODES.AUTO;
+    if (!state) return STORY_MODES.TAGGED;
     if (state.workflowMode === workflowModes.BAKEMONO || state.memoryStrategy === memoryStrategies.BAKEMONO) {
       return STORY_MODES.TAGGED;
     }
@@ -1449,7 +1473,10 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     if (mode === STORY_MODES.TAGGED) {
       state.workflowMode = workflowModes.BAKEMONO;
       state.memoryStrategy = memoryStrategies.BAKEMONO;
-      state.turnSummary = { ...state.turnSummary, enabled: false };
+      state.stageSourceMode = stageSourceModes.SUMMARIES;
+      state.outputMode = outputModes.BAKEMONO;
+      state.turnSummary = { ...state.turnSummary, enabled: false, auto: false };
+      delete state.turnSummary.mode;
       state.inlineGeneration = { ...state.inlineGeneration, summaryEnabled: false, tableEnabled: false };
       state.automation = { ...state.automation, enabled: true, autoSummary: true, mode: state.automation?.mode || 'draft' };
       state.injection = { ...state.injection, enabled: true };
@@ -1459,7 +1486,10 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     } else if (mode === STORY_MODES.MANUAL) {
       state.workflowMode = workflowModes.GENERIC;
       state.memoryStrategy = memoryStrategies.GENERIC;
-      state.turnSummary = { ...state.turnSummary, enabled: false };
+      state.stageSourceMode = stageSourceModes.BACKFILL;
+      state.outputMode = outputModes.PLAIN;
+      state.turnSummary = { ...state.turnSummary, enabled: false, auto: false };
+      delete state.turnSummary.mode;
       state.inlineGeneration = { ...state.inlineGeneration, summaryEnabled: false, tableEnabled: false };
       state.automation = { ...state.automation, enabled: false, autoSummary: false, autoCommit: false };
       state.injection = { ...state.injection, enabled: true };
@@ -1469,7 +1499,17 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     } else {
       state.workflowMode = workflowModes.GENERIC;
       state.memoryStrategy = memoryStrategies.GENERIC;
-      state.turnSummary = { ...state.turnSummary, enabled: true, mode: turnProcessingModes.STANDALONE };
+      state.stageSourceMode = stageSourceModes.BACKFILL;
+      state.outputMode = outputModes.PLAIN;
+      state.turnSummary = {
+        ...state.turnSummary,
+        enabled: true,
+        auto: true,
+        processingMode: turnProcessingModes.SUMMARY,
+        saveMode: 'commit',
+        lastRun: null,
+      };
+      delete state.turnSummary.mode;
       state.inlineGeneration = { ...state.inlineGeneration, summaryEnabled: false, tableEnabled: false };
       state.automation = { ...state.automation, enabled: true, autoSummary: true, autoCommit: true, mode: 'commit_hide' };
       state.injection = { ...state.injection, enabled: true };
@@ -1652,6 +1692,13 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       state.inlineGeneration.lastProcessedMessageId = null;
       state.inlineGeneration.lastProcessedSignature = '';
       scheduleInlineGenerationCapture('消息更新');
+      if (state.turnSummary) {
+        const lastId = Number(state.turnSummary.lastProcessedMessageId);
+        const lastRunId = Number(state.turnSummary.lastRun?.messageId);
+        if (messageIds.includes(lastId)) state.turnSummary.lastProcessedMessageId = null;
+        if (messageIds.includes(lastRunId) || !messageIds.length) state.turnSummary.lastRun = null;
+        if (state.turnSummary.enabled && state.turnSummary.auto) scheduleForegroundResume('消息更新');
+      }
     }
     markVectorIndexDirty('消息变更');
     syncInjection();
@@ -2125,7 +2172,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     };
   }
 
-  async function activate(mode = STORY_MODES.AUTO) {
+  async function activate(mode = STORY_MODES.TAGGED) {
     if (isConflicted()) throw new Error('检测到独立版「剧情剪辑台」插件正在运行，请先关闭它并刷新页面。');
     if (!hasOpenChat()) throw new Error('请先在酒馆里打开一个聊天。');
     chatGate.markLoaded();
@@ -2265,7 +2312,18 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       rescan = true;
     }
     if (patch.turnSummary && typeof patch.turnSummary === 'object') {
-      state.turnSummary = { ...state.turnSummary, ...patch.turnSummary };
+      const nextTurn = { ...state.turnSummary, ...patch.turnSummary };
+      if ('enabled' in patch.turnSummary && !('auto' in patch.turnSummary)) {
+        nextTurn.auto = Boolean(patch.turnSummary.enabled);
+      }
+      if (nextTurn.enabled && !('saveMode' in patch.turnSummary)) {
+        const willCommit = patch.automation?.mode === 'commit_hide'
+          || (patch.automation?.autoCommit === true)
+          || (!patch.automation && state.automation?.autoCommit === true);
+        if (willCommit) nextTurn.saveMode = 'commit';
+      }
+      delete nextTurn.mode;
+      state.turnSummary = nextTurn;
     }
     if (patch.inlineGeneration && typeof patch.inlineGeneration === 'object') {
       state.inlineGeneration = { ...state.inlineGeneration, ...patch.inlineGeneration };
@@ -2666,10 +2724,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       const { ids } = parseMessageRangeInput(range);
       if (!ids.length) throw new Error('请填写有效的楼层范围，例如 1-20');
       const unhide = action === 'rangeRestore';
-      for (const id of ids) await hideChatMessageRange(id, id, unhide);
+      for (const id of ids) await hideChatMessageRange(id, id, unhide, { save: false, emit: false });
+      const idSet = new Set(ids);
       if (unhide) {
-        state.hiddenMessageIds = (state.hiddenMessageIds || []).filter(id => !ids.includes(id));
-        state.customHiddenMessageIds = (state.customHiddenMessageIds || []).filter(id => !ids.includes(id));
+        state.hiddenMessageIds = (state.hiddenMessageIds || []).filter(id => !idSet.has(id));
+        state.customHiddenMessageIds = (state.customHiddenMessageIds || []).filter(id => !idSet.has(id));
       } else {
         state.hiddenMessageIds = unique([...(state.hiddenMessageIds || []), ...ids]);
         state.customHiddenMessageIds = unique([...(state.customHiddenMessageIds || []), ...ids]);
@@ -3108,6 +3167,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     foregroundResume: () => scheduleForegroundResume('返回前台'),
     dispose,
     snapshot,
+    getFactCards() {
+      if (!isActivated()) return [];
+      const state = getChatMetadata()?.[STORY_STORAGE_KEY];
+      return Array.isArray(state?.facts?.cards) ? state.facts.cards : [];
+    },
     activate,
     applyMode,
     disableForChat,

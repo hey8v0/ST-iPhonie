@@ -41,34 +41,45 @@ const LOADERS = {
   generator: () => import('./generator.js').then(m => m.generatorApp)
 };
 const FACTORIES = {}, loading = {};
-// App-only stylesheets: omitted from index.html so first paint only waits on the 8 core shell sheets instead of 16.
-// Entries with beforeSkins=true are inserted right before skins.css to preserve skin override cascade order.
+// App-only stylesheets: omitted from index.html so first paint only waits on the 6 core shell sheets.
+// Placement: 'phone' inserts right before aura.css (exact original phone.css slot), true inserts right before skins.css,
+// and false appends after fast-scroll.css.
 const APP_STYLES = {
-  peek: ['peek-apps.css', true],
-  draw: [['draw-nai.css', true], ['draw-artist-lab.css', false]],
-  picbook: ['book.css', true],
+  chat: [['chat-app.css', 'phone'], ['chat-plus.css', true], ['ledger.css', true]],
+  peek: [['peek-shell.css', 'phone'], ['peek-apps.css', true]],
+  draw: [['draw-app.css', 'phone'], ['draw-nai.css', true], ['draw-artist-lab.css', false]],
+  picbook: [['reading-app.css', 'phone'], ['book.css', true]],
   wardrobe: ['wardrobe.css', true],
   generator: ['generator.css', false],
-  bookshelf: ['bookshelf.css', false],
+  bookshelf: [['reading-app.css', 'phone'], ['chat-app.css', 'phone'], ['chat-plus.css', true], ['bookshelf.css', false]],
   browser: ['browser.css', false],
-  music: ['music.css', false],
+  music: [['music-app.css', 'phone'], ['music.css', false]],
   story: ['story.css', false],
   journal: ['journal.css', false],
-  ledger: ['ledger-book.css', false],
-  vn: ['vn.css', false],
-  games: ['games-extra.css', false],
-  sounds: ['sounds-deck.css', false],
+  ledger: [['ledger.css', true], ['ledger-book.css', false]],
+  vn: [['vn-app.css', 'phone'], ['vn.css', false]],
+  games: [['games-app.css', 'phone'], ['games-extra.css', false]],
+  sounds: [['sounds-app.css', 'phone'], ['sounds-deck.css', false]],
+  settings: ['settings.css', false],
+  roles: ['roles.css', false],
+  assistant: ['assistant-app.css', 'phone'],
+  engines: ['engines-app.css', 'phone'],
+  paint: ['paint-app.css', 'phone'],
 };
 function ensureAppStyle(doc, name) {
   const entry = APP_STYLES[name];
   if (!entry || !doc?.head) return;
   const sheets = Array.isArray(entry[0]) ? entry : [entry];
-  for (const [href, beforeSkins] of sheets) {
+  for (const [href, place] of sheets) {
     if (doc.head.querySelector(`link[rel="stylesheet"][href="${href}"]`)) continue;
     const link = doc.createElement('link');
     link.rel = 'stylesheet';
     link.href = href;
-    const anchor = beforeSkins ? doc.head.querySelector('link[rel="stylesheet"][href="skins.css"]') : null;
+    const anchor = place === 'phone'
+      ? doc.head.querySelector('link[rel="stylesheet"][href="aura.css"]') || doc.head.querySelector('link[rel="stylesheet"][href="skins.css"]')
+      : place === true
+        ? doc.head.querySelector('link[rel="stylesheet"][href="skins.css"]')
+        : null;
     if (anchor) anchor.before(link);
     else doc.head.append(link);
   }
@@ -147,7 +158,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
             <div class="home-foot"><div class="dots" aria-hidden="true"></div>
             <nav class="phone-dock" aria-label="常用应用"></nav></div>
           </main>
-          <section class="app-frame" hidden><div class="app-window"><header class="app-nav"><button class="nav-button" data-system="back" aria-label="返回">${icon('back')}</button><button class="nav-button" data-system="home" aria-label="返回桌面">${icon('home')}</button></header><div class="app-content"></div></div></section>
+          <section class="app-frame" hidden><div class="app-window"><header class="app-nav"><button class="nav-button" data-system="back" aria-label="返回">${icon('back')}<span class="nav-back-label" hidden></span></button><button class="nav-button" data-system="home" aria-label="返回桌面">${icon('home')}</button></header><div class="app-content"></div></div></section>
           <button class="home-indicator" data-system="home" aria-label="返回桌面"></button>
           <section class="lockscreen" role="dialog" aria-modal="true" aria-label="锁屏" hidden></section>
           <div class="toast" role="status" hidden></div>
@@ -454,10 +465,20 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   // An app grows out of what opened it (its icon, the island) and shrinks back into it, or into its icon, on the way
   // home, as on an iPhone (ui/carry.js launch); the home screen zooms past behind it. Turning round halfway (home
   // while it opens, or the icon again while it closes) carries on from where the window is. Without motion it just shows.
-  let carrying = [], openedFrom = null, launching = null;
+  let carrying = [], openedFrom = null, launching = null, returnStack = [];
+  function syncReturnCue() {
+    const btnEl = $('.app-nav [data-system=back]'), labelEl = btnEl?.querySelector('.nav-back-label');
+    if (!btnEl || !labelEl) return;
+    const top = returnStack.at(-1);
+    const show = Boolean(top && active && active !== top.app);
+    btnEl.classList.toggle('has-return', show);
+    labelEl.hidden = !show;
+    labelEl.textContent = show ? `返回${top.label || APPS[top.app]?.name || '上页'}` : '';
+    btnEl.setAttribute('aria-label', show ? `返回${top.label || APPS[top.app]?.name || '上页'}` : '返回');
+  }
   function stopCarry() { const o = launching ? {at: launching.openness(), speed: launching.speed()} : null; for (const a of carrying) a?.cancel(); carrying = []; launching = null; delete screen.dataset.carrying; return o; }
   const iconOf = name => home.querySelector(`.app-icon[data-app="${name}"] .icon-tile`);
-  function open(name, roleId, from = null) {
+  function open(name, roleId, from = null, opts = null) {
     if (!LOADERS[name]) return;
     ensureAppStyle(doc, name);
     if (!FACTORIES[name]) {
@@ -471,11 +492,19 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
         slowSaid.add(name);
         notify(`「${APPS[name]?.name || name}」还在下载：酒馆这会儿回得很慢（手机开了省电模式、酒馆在后台被限制时常见）。下载好了会自己打开。`);
       });
-      loadApp(name).then(() => { said(); mark?.removeAttribute?.('data-loading'); if (wanted !== name || disposed) return; wanted = null; open(name, roleId, from); },
+      loadApp(name).then(() => { said(); mark?.removeAttribute?.('data-loading'); if (wanted !== name || disposed) return; wanted = null; open(name, roleId, from, opts); },
         error => { said(); mark?.removeAttribute?.('data-loading'); if (wanted !== name || disposed) return; wanted = null; notify('这个 App 没有打开：' + (error?.message || '加载失败'), {error: true}); });
       return;
     }
     wanted = null;
+    if (opts?.returnTo?.app) {
+      const top = returnStack.at(-1);
+      if (!top || top.app !== opts.returnTo.app || top.roleId !== opts.returnTo.roleId) {
+        returnStack.push({app: opts.returnTo.app, roleId: opts.returnTo.roleId, label: opts.returnTo.label || APPS[opts.returnTo.app]?.name || ''});
+      }
+    } else if (!opts?.keepStack) {
+      returnStack = [];
+    }
     // Build before leaving the current app: a failed factory must not strand navigation half-open.
     let v = views.get(name);
     if (!v) {
@@ -507,11 +536,14 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
       openTimer = win.setTimeout(() => delete screen.dataset.opening, 600);
     }
     syncInert();
+    syncReturnCue();
     $('.app-nav [data-system=back]').focus({preventScroll: true});
     if (roleId && v.edit) v.edit(roleId);
     v.onPlayback?.(playback);
   }
   function showHome(immediate = false) {
+    returnStack = [];
+    syncReturnCue();
     hideFastScroll();
     closeSheets();
     if (sidePreview) previewSide(null);
@@ -572,6 +604,11 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     if (sheet) { sheet.close(null); return; }
     if (locked) { unlock(); return; }
     if (active && views.get(active)?.back?.()) return;
+    if (returnStack.length) {
+      const prev = returnStack.pop();
+      open(prev.app, prev.roleId, null, {keepStack: true});
+      return;
+    }
     showHome();
   }
   function lock() {
@@ -605,18 +642,18 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     if (FACTORIES[name]) { const v = views.get(name); if (v) fn(v); return; }
     loadApp(name).then(() => { const v = views.get(name); if (v && !disposed) fn(v); }, () => {});
   }
-  /** The other apps' modules, one by one in idle moments once the phone is up, so a tap opens them at once. */
+  /** Warm only the dock apps' JS modules in idle moments once the phone is up — avoids parsing all 28 apps and
+   *  injecting dozens of unused stylesheets into CSSOM on mobile devices. */
   function preloadApps() {
-    const order = [...new Set([...HOME.dock, ...HOME.pages.flat(), ...Object.keys(LOADERS)])].filter(n => LOADERS[n]);
-    const idle = fn => win.requestIdleCallback ? win.requestIdleCallback(fn, {timeout: 3000}) : win.setTimeout(fn, 150);
+    const order = [...new Set(HOME.dock)].filter(n => LOADERS[n]);
+    const idle = fn => win.requestIdleCallback ? win.requestIdleCallback(fn, {timeout: 3000}) : win.setTimeout(fn, 250);
     let i = 0;
     const next = () => {
       // An app the user is waiting for goes first: on a slow tavern the files queue behind one another.
       if (wanted && LOADERS[wanted] && !FACTORIES[wanted] && !disposed) { ensureAppStyle(doc, wanted); loadApp(wanted).catch(() => {}).finally(() => idle(next)); return; }
-      while (i < order.length && FACTORIES[order[i]]) { ensureAppStyle(doc, order[i]); i++; }
+      while (i < order.length && FACTORIES[order[i]]) i++;
       if (disposed || i >= order.length) return;
       const nextApp = order[i++];
-      ensureAppStyle(doc, nextApp);
       loadApp(nextApp).catch(() => {}).finally(() => idle(next));
     };
     idle(next);
@@ -624,10 +661,13 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
 
   // ---------- Clock and theme ----------
   let lastClock = '';
-  function clock() {
+  const TIME_FMT = new Intl.DateTimeFormat('zh-CN', {hour: '2-digit', minute: '2-digit', hour12: false});
+  const DATE_FMT = new Intl.DateTimeFormat('zh-CN', {month: 'long', day: 'numeric', weekday: 'long'});
+  function clock(force = false) {
+    if (!force && (!panelVisible || doc.hidden)) return;
     const now = new Date();
-    const time = now.toLocaleTimeString('zh-CN', {hour: '2-digit', minute: '2-digit', hour12: false});
-    const date = now.toLocaleDateString('zh-CN', {month: 'long', day: 'numeric', weekday: 'long'});
+    const time = TIME_FMT.format(now);
+    const date = DATE_FMT.format(now);
     for (const el of mount.querySelectorAll('[data-clock]')) el.textContent = el.dataset.clock === 'date' ? date : time;
     // The 今天 clock and calendar move on with the minute.
     if (time !== lastClock) { lastClock = time; today?.paint(['clock', 'calendar']); }
@@ -851,6 +891,8 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   // ---------- Playback ----------
   function animate() {
     win.cancelAnimationFrame(animation);
+    win.cancelAnimationFrame(homeScrollRaf); homeScrollRaf = 0;
+    armTouchMove(false);
     for (const bar of mount.querySelectorAll('.wave i,.visualizer i')) bar.style.removeProperty('transform');
     for (const el of mount.querySelectorAll('.portrait')) el.style.removeProperty('--level');
     if (disposed || !panelVisible || doc.hidden || motion.matches || playback.phase !== 'playing' || !api.getState().general.waveformEnabled) return;
@@ -1043,18 +1085,32 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   let gesture = null, pulledAt = 0;
   /** Where a drag may start: the top strip of the screen (the status bar; on a real phone, where it would be), the
    *  status icons, an open control center (to push it back up), or the lock screen (to swipe it away). */
-  function gestureStart(target, x, y) {
+  // Dynamic non-passive touchmove: attached ONLY while a top/lock gesture actually starts, so ordinary app scrolling
+  // stays 100% on the browser's compositor thread on mobile devices.
+  let touchMoveActive = false;
+  const onGestureTouchMove = e => {
+    const t = e.touches[0];
+    if (t && gesture && gestureMove(t.clientX, t.clientY) && e.cancelable) e.preventDefault();
+  };
+  const armTouchMove = on => {
+    if (on === touchMoveActive) return;
+    touchMoveActive = on;
+    if (on) mount.addEventListener('touchmove', onGestureTouchMove, {signal, passive: false});
+    else mount.removeEventListener('touchmove', onGestureTouchMove);
+  };
+  function gestureStart(target, x, y, touch = false) {
     gesture = null;
+    armTouchMove(false);
     if (disposed || !panelVisible) return;
-    if (locked && !sheet) { if (target.closest('.lockscreen')) gesture = {kind: 'unlock', x, y}; return; }
+    if (locked && !sheet) { if (target.closest('.lockscreen')) { gesture = {kind: 'unlock', x, y}; if (touch) armTouchMove(true); } return; }
     if (sheet?.control && target.closest('.overlay.top') && !target.closest('input,select,textarea')) {
       const body = target.closest('.sheet-body');
-      if (!body || body.scrollHeight <= body.clientHeight + 1) gesture = {kind: 'close', x, y, d: sheet};
+      if (!body || body.scrollHeight <= body.clientHeight + 1) { gesture = {kind: 'close', x, y, d: sheet}; if (touch) armTouchMove(true); }
       return;
     }
     if (sheet || locked || target.closest('.stage-bar')) return;
     const top = y - screen.getBoundingClientRect().top;
-    if (target.closest('.status-icons,.pull-tab') || top >= 0 && top < Math.max(34, $('.safe-probe').offsetHeight + 26)) gesture = {kind: 'open', x, y};
+    if (target.closest('.status-icons,.pull-tab') || top >= 0 && top < Math.max(34, $('.safe-probe').offsetHeight + 26)) { gesture = {kind: 'open', x, y}; if (touch) armTouchMove(true); }
   }
   /** Returns true while the drag is ours, so the page does not scroll under it. */
   function gestureMove(x, y) {
@@ -1081,6 +1137,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     return true;
   }
   function gestureEnd(x, y, cancelled = false) {
+    armTouchMove(false);
     const g = gesture;
     gesture = null;
     if (!g) return;
@@ -1124,32 +1181,37 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   // A drag pages the desktop without selecting its labels or dragging images.
   installHomeSwipe($('.home-pages'),{signal});
   // How far 今天 is in (1: all of it): the wallpaper blurs and the dock and dots go, following the finger.
-  let lastHomePage = -1, lastTodayInto = '';
+  let lastHomePage = -1, lastTodayInto = '', homeScrollRaf = 0;
   $('.home-pages').addEventListener('scroll', e => {
-    const w = e.target.clientWidth || 1, i = pageNow(), into = today ? Math.min(1, Math.max(0, 1 - e.target.scrollLeft / w)) : 0;
-    const intoStr = into.toFixed(3);
-    if (i !== lastHomePage) {
-      lastHomePage = i;
-      mount.querySelectorAll('.dots i').forEach((dot, k) => dot.toggleAttribute('data-on', k === i));
-    }
-    if (intoStr !== lastTodayInto) {
-      lastTodayInto = intoStr;
-      home.style.setProperty('--today', intoStr);
-      home.toggleAttribute('data-today', into > .5);
-      home.toggleAttribute('data-today-in', into > .002);
-      syncStill();
-      if (into < .2 && today?.editing) today.leave();
-    }
+    if (homeScrollRaf) return;
+    const box = e.target;
+    homeScrollRaf = win.requestAnimationFrame(() => {
+      homeScrollRaf = 0;
+      if (disposed) return;
+      const w = box.clientWidth || 1, i = pageNow(), into = today ? Math.min(1, Math.max(0, 1 - box.scrollLeft / w)) : 0;
+      const intoStr = into.toFixed(3);
+      if (i !== lastHomePage) {
+        lastHomePage = i;
+        mount.querySelectorAll('.dots i').forEach((dot, k) => dot.toggleAttribute('data-on', k === i));
+      }
+      if (intoStr !== lastTodayInto) {
+        lastTodayInto = intoStr;
+        home.style.setProperty('--today', intoStr);
+        home.toggleAttribute('data-today', into > .5);
+        home.toggleAttribute('data-today-in', into > .002);
+        syncStill();
+        if (into < .2 && today?.editing) today.leave();
+      }
+    });
   }, {signal, passive: true});
-  // Mouse and pen through pointer events; fingers through touch events, whose moves can be held back from scrolling.
-  mount.addEventListener('pointerdown', e => { if (e.pointerType !== 'touch' && e.button === 0) gestureStart(e.target, e.clientX, e.clientY); }, {signal});
+  // Mouse and pen through pointer events; fingers through touch events (non-passive touchmove only while a gesture is active).
+  mount.addEventListener('pointerdown', e => { if (e.pointerType !== 'touch' && e.button === 0) gestureStart(e.target, e.clientX, e.clientY, false); }, {signal});
   mount.addEventListener('pointermove', e => { if (e.pointerType !== 'touch' && gesture && gestureMove(e.clientX, e.clientY)) e.preventDefault(); }, {signal});
   mount.addEventListener('pointerup', e => { if (e.pointerType !== 'touch') gestureEnd(e.clientX, e.clientY); }, {signal});
   mount.addEventListener('pointercancel', e => { if (e.pointerType !== 'touch') gestureEnd(e.clientX, e.clientY, true); }, {signal});
-  mount.addEventListener('touchstart', e => { const t = e.touches[0]; if (e.touches.length === 1) gestureStart(e.target, t.clientX, t.clientY); else gestureEnd(0, 0, true); }, {signal, passive: true});
-  mount.addEventListener('touchmove', e => { const t = e.touches[0]; if (t && gesture && gestureMove(t.clientX, t.clientY) && e.cancelable) e.preventDefault(); }, {signal, passive: false});
-  mount.addEventListener('touchend', e => { const t = e.changedTouches[0]; if (t) gestureEnd(t.clientX, t.clientY); }, {signal});
-  mount.addEventListener('touchcancel', () => gestureEnd(0, 0, true), {signal});
+  mount.addEventListener('touchstart', e => { const t = e.touches[0]; if (e.touches.length === 1) gestureStart(e.target, t.clientX, t.clientY, true); else gestureEnd(0, 0, true); }, {signal, passive: true});
+  mount.addEventListener('touchend', e => { const t = e.changedTouches[0]; if (t) gestureEnd(t.clientX, t.clientY); }, {signal, passive: true});
+  mount.addEventListener('touchcancel', () => gestureEnd(0, 0, true), {signal, passive: true});
   // Words typed into a box are not getting around by keys (a phone's own keyboard sends keys too): animations stay.
   doc.addEventListener('keydown', e => {
     if (!typing(e.target) || e.key === 'Tab' || e.key === 'Escape') doc.documentElement.dataset.keyboard = 'true';
@@ -1294,7 +1356,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   win.stTtsPanelVisibility = (visible, {preserveView = false} = {}) => {
     const reopening = visible && !panelVisible;
     panelVisible = visible;
-    if (visible) { callState(); run(refreshAvatars); floatingBar(); }
+    if (visible) { clock(true); callState(); run(refreshAvatars); floatingBar(); }
     if (!visible) { closeSheets(); if (active) { const view = views.get(active); (view?.suspend || view?.leave)?.call(view); } }
     else if (takeDraw()) { /* opened from a chat picture */ }
     else if (takeThread()) { /* opened from a message card */ }
@@ -1324,6 +1386,8 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     win.clearTimeout(openTimer);
     win.clearTimeout(unreadTimer); win.clearTimeout(freshTimer);
     win.cancelAnimationFrame(animation);
+    win.cancelAnimationFrame(homeScrollRaf); homeScrollRaf = 0;
+    armTouchMove(false);
     win.stTtsOpenRole = previousOpenRole;
     win.stTtsOpenApp = previousOpenApp;
     win.stTtsPanelVisibility = previousVisibility;

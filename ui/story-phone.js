@@ -47,7 +47,7 @@ export function storyLinkSheet(ctx, {onClose = () => {}, over = false, threadId 
         button.disabled=true; button.setAttribute('aria-busy','true');
         try {
           const n=await api.restoreLatestPhoneText();
-          ctx.notify(n ? `已补回 ${n} 条聊天文字` : '这条回复没有可补回的已投递文字');
+          ctx.notify(n ? `已补收 ${n} 条手机消息` : '这条回复的手机消息都已在聊天里（或发送者不在联系人中）');
         } finally { button.disabled=false;button.removeAttribute('aria-busy'); }
       }
       if (action === 'bring-pick' && onPick) { d.close(); onPick(); }

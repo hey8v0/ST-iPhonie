@@ -36,7 +36,16 @@ const versionsOf = record => !record ? [] : Array.isArray(record.versions) ? rec
 let viewerLoad = null;
 const viewerCode = () => viewerLoad ||= import('./image-viewer.js').catch(error => { viewerLoad = null; throw error; });
 export function createPictureHost({context, redrawMessage = (id, message) => context().updateMessageBlock?.(id, message), settings, backend, marker, scheduleRender, openDraw, notice, voice = null, phone = null, speakers = () => [], voiced: lined = () => {}, wardrobeTags = () => null}) {
-  const storyLooks = new WeakMap();
+  const storyLooks = new WeakMap(), parsedPics = new WeakMap();
+  function messagePics(message) {
+    const raw = message?.mes || '';
+    if (!/(?:<|&lt;)(?:i-img|img)\b/i.test(raw)) return [];
+    const hit = parsedPics.get(message);
+    if (hit?.raw === raw) return hit.tags;
+    const tags = parsePictures(raw);
+    parsedPics.set(message, {raw, tags});
+    return tags;
+  }
   function appearanceEvents(message, text, skip) {
     if (!text?.includes('外貌变化')) return [];
     const cached = storyLooks.get(message);
@@ -88,10 +97,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   const saveSoon = () => (context().saveChatDebounced || context().saveChat)?.();
 
   // The queue changes often (positions, retry countdowns): redraw only messages with active picture jobs.
+  let hadActivePicJobs = false;
   backend.subscribe?.(event => {
     if (event.type !== 'draw' || !event.queue) return;
     const ids = [...jobs.keys()].map(k => Number(String(k).split(':').at(-2))).filter(Number.isInteger);
-    scheduleRender(ids.length ? ids : undefined);
+    if (ids.length) { hadActivePicJobs = true; scheduleRender(ids); }
+    else if (hadActivePicJobs) { hadActivePicJobs = false; scheduleRender(); }
   });
   // 收藏 in the viewer: which album photos have the heart, read when it opens. A picture of the story has its copy in the
   // album (generate), or gets one when it is first given the heart.
@@ -586,7 +597,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       if (!placeholders.length) continue;
       const id = Number(element.getAttribute('mesid')), message = context().chat[id];
       if (!message || !currentMessage(id)) continue;
-      const tags = parsePictures(message.mes);
+      const tags = messagePics(message);
       for (const el of placeholders) {
         if (el.dataset.stttsToken !== marker) continue;
         const tag = tags.find(t => t.hash === el.dataset.stttsHash);

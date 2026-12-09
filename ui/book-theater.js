@@ -271,10 +271,29 @@ const CSS = `
 .bt-stage[data-shake] .bt-shell{animation:bt-shake .36s linear}
 @keyframes bt-shake{0%,100%{transform:none}18%{transform:translate(-7px,3px)}40%{transform:translate(6px,-3px)}62%{transform:translate(-4px,2px)}82%{transform:translate(3px,-1px)}}
 
-/* Left-tap edge feedback ripple */
-.bt-edge-back{position:absolute;top:0;bottom:0;left:0;width:44px;z-index:5;pointer-events:none;background:linear-gradient(90deg,rgba(255,220,175,.28),transparent);opacity:0}
-.bt-edge-back[data-on]{animation:bt-edge .32s ease-out}
+/* Left/Right edge swipe feedback & speaker-tracking spotlight + clash tension beam + fast-forward badge */
+.bt-spot{position:absolute;inset:0;z-index:1;pointer-events:none;opacity:0;background:radial-gradient(ellipse 46% 52% at var(--bt-spot-x,50%) 52%,hsla(var(--bt-hue,38),82%,64%,.2),transparent 72%);transition:opacity .48s ease}
+.bt-stage[data-spot] .bt-spot{opacity:1}
+.bt-stage[data-lite] .bt-spot{opacity:.55}
+.bt-clash{position:absolute;inset:0;z-index:3;pointer-events:none;opacity:0;background:linear-gradient(114deg,transparent 46%,rgba(255,244,236,.72) 49.6%,rgba(255,88,108,.62) 50.5%,transparent 54%);will-change:transform,opacity}
+.bt-clash[data-on]{animation:bt-clash .68s cubic-bezier(.16,1,.3,1)}
+@keyframes bt-clash{0%{opacity:0;transform:scale(1.12) translateY(-3%)}18%{opacity:.88;transform:scale(1)}100%{opacity:0;transform:scale(.98) translateY(2%)}}
+.bt-edge-back,.bt-edge-next{position:absolute;top:0;bottom:0;width:44px;z-index:5;pointer-events:none;opacity:0;transition:opacity .16s ease}
+.bt-edge-back{left:0;background:linear-gradient(90deg,rgba(255,220,175,.3),transparent)}
+.bt-edge-next{right:0;background:linear-gradient(270deg,rgba(255,220,175,.3),transparent)}
+.bt-edge-back[data-on],.bt-edge-next[data-on]{animation:bt-edge .32s ease-out}
+.bt-edge-back[data-drag],.bt-edge-next[data-drag]{opacity:.85}
 @keyframes bt-edge{0%{opacity:1}100%{opacity:0}}
+.bt-ff-pill{position:absolute;top:max(82px,calc(env(safe-area-inset-top,0px) + 78px));left:50%;transform:translate(-50%,-6px);z-index:10;pointer-events:none;padding:5px 12px;border-radius:999px;background:rgba(240,194,123,.92);color:#1d1408;font:800 11.5px/1.2 "PingFang SC",system-ui,sans-serif;letter-spacing:.08em;opacity:0;transition:opacity .18s ease,transform .18s ease;box-shadow:0 6px 18px rgba(0,0,0,.38)}
+.bt-stage[data-full] .bt-ff-pill,.bt-stage[data-zen] .bt-ff-pill{top:24px}
+.bt-stage[data-ff] .bt-ff-pill{opacity:1;transform:translate(-50%,0)}
+.bt-stage[data-swiping] [data-bt-active]{will-change:transform}
+.bt-stage:not([data-swiping]) [data-bt-active]{transition:transform .22s cubic-bezier(.22,1,.36,1)}
+.bt-cast-chip{cursor:pointer;transition:transform .12s ease,background .16s ease}
+.bt-cast-chip:active{transform:scale(.96)}
+.bt-cast-chip[aria-pressed=true]{background:hsla(var(--bt-hue,342),82%,62%,.38);border-color:hsla(var(--bt-hue,342),92%,82%,.9);color:#fff}
+.bt-cast-editor{margin-top:4px;padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.12);display:grid;gap:8px}
+.bt-cast-editor small{font-size:11.5px;color:rgba(243,240,234,.72)}
 
 /* Top Cinema HUD */
 .bt-shell{position:relative;z-index:4;flex:1;display:flex;flex-direction:column;min-height:0}
@@ -462,8 +481,8 @@ const CSS = `
 .bt-log li b{display:inline-block;margin-right:6px;color:hsl(var(--bt-hue,38),78%,76%);font-family:"PingFang SC",system-ui,sans-serif;font-size:12px}
 
 @media (prefers-reduced-motion:reduce){
-  .bt-stage,.bt-bg,.bt-chyron,.bt-sfx-pill,.bt-prog-fill,.bt-bars::before,.bt-bars::after,.bt-scenery-svg{transition:none}
-  .bt-card,.bt-ch,.bt-lines,.bt-tint,.bt-flash,.bt-shell,.bt-emote,.bt-crest::before,.bt-stars-a,.bt-stars-b,.bt-cloud-a,.bt-cloud-b,.bt-candle-glow,.bt-lanterns,.bt-sheen::after,.bt-q-sfx{animation:none !important}
+  .bt-stage,.bt-bg,.bt-spot,.bt-chyron,.bt-sfx-pill,.bt-ff-pill,.bt-prog-fill,.bt-bars::before,.bt-bars::after,.bt-scenery-svg,[data-bt-active]{transition:none}
+  .bt-card,.bt-ch,.bt-lines,.bt-clash,.bt-tint,.bt-flash,.bt-shell,.bt-emote,.bt-crest::before,.bt-stars-a,.bt-stars-b,.bt-cloud-a,.bt-cloud-b,.bt-candle-glow,.bt-lanterns,.bt-sheen::after,.bt-q-sfx{animation:none !important}
   .bt-ch{opacity:1 !important}
 }
 `;
@@ -633,6 +652,8 @@ function createBookAudio(api, win) {
     unlock: () => ensureCtx(),
     setEnabled(on) { enabled = !!on; if (!enabled) stopAmbience(0.35); else ensureCtx(); },
     setTactile(on) { tactile = !!on; },
+    suspend() { try { audioCtx?.suspend?.(); } catch {} },
+    resume() { if (enabled && !disposed) try { audioCtx?.resume?.(); } catch {} },
     playAmbience,
     cue(sound, {ambienceOverride = 'auto', onSfx} = {}) {
       if (!enabled) return;
@@ -686,9 +707,10 @@ export function openBookTheater({
   root.setAttribute('aria-modal', 'true');
   root.setAttribute('aria-label', `${bookTitle} · 文字剧场`);
   root.tabIndex = -1;
-  root.innerHTML = `<div class="bt-bg"></div>${SCENERY_SVG}<div class="bt-rays"></div><div class="bt-lines"></div><div class="bt-tint"></div><div class="bt-flash"></div><div class="bt-bars"></div><div class="bt-edge-back"></div>
+  root.innerHTML = `<div class="bt-bg"></div>${SCENERY_SVG}<div class="bt-spot"></div><div class="bt-rays"></div><div class="bt-lines"></div><div class="bt-clash"></div><div class="bt-tint"></div><div class="bt-flash"></div><div class="bt-bars"></div><div class="bt-edge-back"></div><div class="bt-edge-next"></div>
     <div class="bt-chyron"><span></span></div>
     <div class="bt-sfx-pill"></div>
+    <div class="bt-ff-pill" aria-hidden="true">快进中</div>
     <button type="button" class="bt-zen-exit" data-bt="zen-exit" aria-label="显示控制栏">${icon('eye')}<span>显示栏位</span></button>
     <div class="bt-zen-prog"><i></i></div>
     <div class="bt-shell">
@@ -723,7 +745,7 @@ export function openBookTheater({
   const titleEl = $('[data-bt-title]'), envEl = $('[data-bt-env]'), countEl = $('[data-bt-count]');
   const progEl = $('.bt-prog-fill'), zenProgEl = $('.bt-zen-prog i'), logEl = $('.bt-log'), chyronEl = $('.bt-chyron');
   const sfxPillEl = $('.bt-sfx-pill'), consoleEl = $('.bt-console'), consoleBody = $('[data-bt-console-body]');
-  const prevBtn = $('[data-bt=prev]'), fullBtn = $('[data-bt=full]'), edgeBack = $('.bt-edge-back');
+  const prevBtn = $('[data-bt=prev]'), fullBtn = $('[data-bt=full]'), edgeBack = $('.bt-edge-back'), edgeNext = $('.bt-edge-next'), spotEl = $('.bt-spot'), clashEl = $('.bt-clash');
 
   const fx = reduced ? null : createFx({doc, host: root, after: scenerySvg, lite});
   const audio = createBookAudio(api, win);
@@ -752,16 +774,21 @@ export function openBookTheater({
   doc.addEventListener('fullscreenchange', onFsChange);
   syncLayout();
 
-  let curChapter = chapterIndex, curTitle = initialChapter?.title || bookTitle, totalParas = Math.max(1, (initialChapter?.paras || []).length);
-  const opening = scanOpeningMood((initialChapter?.paras || []).slice(Math.max(0, startPara)), curTitle);
-  let beats = parseBookBeats(initialChapter?.paras || [], {chapterTitle: curTitle, startPara});
-  if (!beats.length) beats = [{kind: 'narrate', text: '本章暂无可演出的文字内容。', speaker: '', stageDir: '', side: 'center', hue: 38, feel: '', tone: '', mark: '', burst: '', bars: false, fx: {}, sound: {}, paraIndex: 0}];
+  let curChapter = chapterIndex, curTitle = initialChapter?.title || bookTitle, curParas = initialChapter?.paras || [], totalParas = Math.max(1, curParas.length);
+  const bookCast = new Set(), customAliases = new Map(), hiddenNames = new Set();
+  const buildChapterBeats = (paras, title, fromPara = 0) => {
+    const out = parseBookBeats(paras || [], {chapterTitle: title, startPara: fromPara, bookCast, aliasMap: customAliases, hiddenNames});
+    for (const n of out.cast || []) bookCast.add(n);
+    return out.length ? out : [{kind: 'narrate', text: '本章暂无可演出的文字内容。', speaker: '', stageDir: '', side: 'center', hue: 38, feel: '', tone: '', mark: '', burst: '', bars: false, fx: {}, sound: {}, paraIndex: 0}];
+  };
+  const opening = scanOpeningMood(curParas.slice(Math.max(0, startPara)), curTitle);
+  let beats = buildChapterBeats(curParas, curTitle, startPara);
 
   let index = 0, typed = true, typingRaf = 0, spans = [], auto = false, autoTimer = 0, speedIdx = 2, fxEnabled = !reduced;
-  let backdropPref = 'auto', weatherPref = 'auto', ambiencePref = 'auto';
+  let backdropPref = 'auto', weatherPref = 'auto', ambiencePref = 'auto', editingCast = '';
   let curGrade = opening.grade, curWeather = opening.weather, curAmbience = opening.ambience;
-  let closed = false, loadingNext = false;
-  let chyronTimer = 0, sfxPillTimer = 0, flashTimer = 0, tintTimer = 0, linesTimer = 0, shakeTimer = 0, edgeTimer = 0;
+  let closed = false, loadingNext = false, lastSpokenName = '', lastSpokenIntense = false;
+  let chyronTimer = 0, sfxPillTimer = 0, flashTimer = 0, tintTimer = 0, linesTimer = 0, clashTimer = 0, shakeTimer = 0, edgeTimer = 0, ffHoldTimer = 0, ffStepTimer = 0;
 
   function applyStageOverrides() {
     const g = backdropPref === 'auto' ? (curGrade || 'night') : backdropPref;
@@ -834,21 +861,39 @@ export function openBookTheater({
 
   function castInChapter() {
     const seen = new Map();
-    for (let i = 0; i <= index && i < beats.length; i++) {
+    for (let i = 0; i < beats.length; i++) {
       const b = beats[i];
       if (b.speaker && !seen.has(b.speaker)) seen.set(b.speaker, b.hue);
     }
     return [...seen.entries()];
   }
 
+  function rebuildWithCastEdits() {
+    const curBeat = beats[index];
+    const curParaIdx = curBeat?.paraIndex ?? 0;
+    const curText = curBeat?.text || '';
+    const curKind = curBeat?.kind || '';
+    beats = buildChapterBeats(curParas, curTitle, curChapter === chapterIndex ? startPara : 0);
+    let nextIdx = beats.findIndex(b => b.paraIndex === curParaIdx && b.text === curText);
+    if (nextIdx < 0) nextIdx = beats.findIndex(b => b.paraIndex >= curParaIdx && (curKind === 'title' || b.kind !== 'title'));
+    renderBeat(nextIdx >= 0 ? nextIdx : Math.min(index, beats.length - 1), {quiet: true});
+    renderConsole();
+  }
+
   function renderConsole() {
     const cast = castInChapter();
+    if (editingCast && !cast.some(([n]) => n === editingCast)) editingCast = '';
+    const others = editingCast ? cast.filter(([n]) => n !== editingCast) : [];
+    const castEditor = editingCast
+      ? `<div class="bt-cast-editor"><small>调整「${esc(editingCast)}」的识别归属（整本书生效）：</small><div class="bt-pills">${others.slice(0, 8).map(([n]) => `<button type="button" class="bt-pill" data-bt-merge="${esc(n)}">归入「${esc(n)}」</button>`).join('')}<button type="button" class="bt-pill" data-bt="cast-hide">隐藏此名牌</button></div></div>`
+      : '';
+    const hasCustom = customAliases.size > 0 || hiddenNames.size > 0;
     consoleBody.innerHTML = `<div class="bt-console-head"><strong>文字剧场 · 导演台</strong><button type="button" data-bt="console-close">完成</button></div>
       <div class="bt-sec"><span>画面氛围（12 景别）</span><div class="bt-pills">${BACKDROPS.map(([k, l]) => `<button type="button" class="bt-pill" data-bt-bg="${k}" aria-pressed="${backdropPref === k}">${l}</button>`).join('')}</div></div>
       <div class="bt-sec"><span>天气粒子</span><div class="bt-pills">${WEATHERS.map(([k, l]) => `<button type="button" class="bt-pill" data-bt-weather="${k}" aria-pressed="${weatherPref === k}">${l}</button>`).join('')}</div></div>
       <div class="bt-sec"><span>环境底音（内置 350+ 音效库）</span><div class="bt-pills">${AMBIENCES.map(([k, l]) => `<button type="button" class="bt-pill" data-bt-amb="${k}" aria-pressed="${ambiencePref === k}">${l}</button>`).join('')}</div></div>
       <div class="bt-sec"><span>文字节奏与特效</span><div class="bt-pills">${SPEEDS.map((s, i) => `<button type="button" class="bt-pill" data-bt-speed="${i}" aria-pressed="${speedIdx === i}">${s.label}</button>`).join('')}<button type="button" class="bt-pill" data-bt="toggle-fx" aria-pressed="${fxEnabled}">视觉特效</button><button type="button" class="bt-pill" data-bt="toggle-tactile" aria-pressed="${audio.tactile}">翻页与冲击音</button><button type="button" class="bt-pill" data-bt="toggle-zen" aria-pressed="${zen}">隐藏上下栏（沉浸）</button></div></div>
-      ${cast.length ? `<div class="bt-sec"><span>本章已登场人物（${cast.length} 位）</span><div class="bt-pills">${cast.map(([name, hue]) => `<span class="bt-cast-chip" style="--bt-hue:${hue}"><i></i>${esc(name)}</span>`).join('')}</div></div>` : ''}`;
+      ${cast.length || hasCustom ? `<div class="bt-sec"><span>本章人物词表（${cast.length} 位 · 点名牌可合名或隐藏）</span><div class="bt-pills">${cast.map(([name, hue]) => `<button type="button" class="bt-cast-chip" data-bt-cast="${esc(name)}" aria-pressed="${editingCast === name}" style="--bt-hue:${hue}"><i></i>${esc(name)}</button>`).join('')}${hasCustom ? `<button type="button" class="bt-pill" data-bt="cast-reset">恢复默认词表</button>` : ''}</div>${castEditor}</div>` : ''}`;
   }
 
   function renderBeat(i, {quiet = false, fromBack = false} = {}) {
@@ -868,12 +913,25 @@ export function openBookTheater({
     const prevList = beats.slice(Math.max(0, index - 2), index).filter(x => x.kind !== 'title' && x.kind !== 'skip');
     histEl.innerHTML = prevList.map(p => `<div class="bt-prev" style="--bt-hue:${p.hue}">${p.speaker ? `<b>${esc(p.speaker)}</b>` : ''}${esc(p.text)}</div>`).join('');
 
-    // Apply scene atmosphere & weather
+    // Apply scene atmosphere, speaker spotlight & weather
     const bf = b.fx || {};
     if (bf.grade) curGrade = bf.grade;
     root.dataset.grade = backdropPref === 'auto' ? (curGrade || 'night') : backdropPref;
     root.toggleAttribute('data-memory', fxEnabled && !!bf.memory);
     root.toggleAttribute('data-bars', fxEnabled && !!b.bars);
+    if (spotEl) {
+      const hasSp = fxEnabled && b.kind === 'dialogue' && !!b.speaker;
+      root.toggleAttribute('data-spot', hasSp);
+      if (hasSp) {
+        spotEl.style.setProperty('--bt-hue', String(b.hue));
+        spotEl.style.setProperty('--bt-spot-x', b.side === 'right' ? '76%' : '24%');
+      }
+    }
+    const intenseNow = b.feel === 'angry' || b.tone === 'shout';
+    if (!quiet && fxEnabled && clashEl && b.kind === 'dialogue' && b.speaker && lastSpokenName && b.speaker !== lastSpokenName && intenseNow && lastSpokenIntense) {
+      pulse(clashEl, 'data-on', '', 720, t => { win.clearTimeout(clashTimer); clashTimer = t; });
+    }
+    if (b.kind === 'dialogue' && b.speaker) { lastSpokenName = b.speaker; lastSpokenIntense = intenseNow; }
     if (bf.rays && fxEnabled) root.setAttribute('data-rays', '');
     else if (b.kind === 'title' || b.kind === 'skip') root.removeAttribute('data-rays');
     if (bf.weather) curWeather = bf.weather === 'clear' ? '' : bf.weather;
@@ -1038,9 +1096,9 @@ export function openBookTheater({
       if (closed || !ch) return;
       curChapter++;
       curTitle = ch.title || bookTitle;
-      totalParas = Math.max(1, (ch.paras || []).length);
-      beats = parseBookBeats(ch.paras || [], {chapterTitle: curTitle, startPara: 0});
-      if (!beats.length) beats = [{kind: 'narrate', text: '本章暂无文字内容。', speaker: '', stageDir: '', side: 'center', hue: 38, feel: '', tone: '', mark: '', burst: '', bars: false, fx: {}, sound: {}, paraIndex: 0}];
+      curParas = ch.paras || [];
+      totalParas = Math.max(1, curParas.length);
+      beats = buildChapterBeats(curParas, curTitle, 0);
       renderBeat(0);
     } finally { loadingNext = false; }
   }
@@ -1085,9 +1143,16 @@ export function openBookTheater({
     ol.scrollTop = ol.scrollHeight;
   }
 
+  function stopFastForward() {
+    win.clearTimeout(ffHoldTimer); ffHoldTimer = 0;
+    win.clearInterval(ffStepTimer); ffStepTimer = 0;
+    root.removeAttribute('data-ff');
+  }
+
   function close({silent = false} = {}) {
     if (closed) return;
     closed = true;
+    stopFastForward();
     caf(typingRaf);
     win.clearTimeout(autoTimer);
     win.clearTimeout(chyronTimer);
@@ -1095,6 +1160,7 @@ export function openBookTheater({
     win.clearTimeout(flashTimer);
     win.clearTimeout(tintTimer);
     win.clearTimeout(linesTimer);
+    win.clearTimeout(clashTimer);
     win.clearTimeout(shakeTimer);
     win.clearTimeout(edgeTimer);
     resizeObs?.disconnect();
@@ -1107,19 +1173,73 @@ export function openBookTheater({
     if (!silent) onExit(pos);
   }
 
-  let swipeStart = null, suppressClick = false;
+  let swipeStart = null, suppressClick = false, fastForwarding = false;
   const viewport = $('[data-bt-tap]');
-  viewport.addEventListener('pointerdown', e => { swipeStart = {x: e.clientX, y: e.clientY}; suppressClick = false; });
+  const clearSwipeVisual = () => {
+    root.removeAttribute('data-swiping');
+    activeEl.style.transform = '';
+    edgeBack?.removeAttribute('data-drag');
+    edgeNext?.removeAttribute('data-drag');
+  };
+  viewport.addEventListener('pointerdown', e => {
+    if (e.button && e.button !== 0) return;
+    swipeStart = {x: e.clientX, y: e.clientY, moved: false};
+    suppressClick = false;
+    fastForwarding = false;
+    stopFastForward();
+    if (logEl.hidden && consoleEl.hidden) {
+      ffHoldTimer = win.setTimeout(() => {
+        if (!swipeStart || swipeStart.moved || closed) return;
+        fastForwarding = true;
+        suppressClick = true;
+        setAuto(false);
+        root.setAttribute('data-ff', '');
+        const step = () => {
+          if (closed || !fastForwarding) return;
+          if (!typed) finishTyping();
+          else if (index + 1 < beats.length) renderBeat(index + 1, {quiet: true});
+          else stopFastForward();
+        };
+        step();
+        ffStepTimer = win.setInterval(step, 260);
+      }, 480);
+    }
+  });
+  viewport.addEventListener('pointermove', e => {
+    if (!swipeStart) return;
+    const dx = e.clientX - swipeStart.x, dy = e.clientY - swipeStart.y;
+    if (Math.abs(dx) > 10 || Math.abs(dy) > 10) {
+      swipeStart.moved = true;
+      if (fastForwarding) { fastForwarding = false; stopFastForward(); }
+      else { win.clearTimeout(ffHoldTimer); ffHoldTimer = 0; }
+    }
+    if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+      root.setAttribute('data-swiping', '');
+      const offset = Math.max(-34, Math.min(34, dx * 0.34));
+      activeEl.style.transform = `translateX(${offset.toFixed(1)}px)`;
+      edgeBack?.toggleAttribute('data-drag', dx > 24 && index > 0);
+      edgeNext?.toggleAttribute('data-drag', dx < -24);
+    }
+  });
   viewport.addEventListener('pointerup', e => {
+    const wasFf = fastForwarding;
+    fastForwarding = false;
+    stopFastForward();
+    clearSwipeVisual();
     if (!swipeStart) return;
     const dx = e.clientX - swipeStart.x, dy = e.clientY - swipeStart.y;
     swipeStart = null;
+    if (wasFf) { suppressClick = true; return; }
     if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.2) {
       suppressClick = true;
-      if (dx > 0) prev(); else next();
+      if (dx > 0) prev();
+      else {
+        pulse(edgeNext, 'data-on', '', 320, t => { win.clearTimeout(edgeTimer); edgeTimer = t; });
+        next();
+      }
     }
   });
-  viewport.addEventListener('pointercancel', () => { swipeStart = null; });
+  viewport.addEventListener('pointercancel', () => { fastForwarding = false; stopFastForward(); swipeStart = null; clearSwipeVisual(); });
 
   root.addEventListener('click', e => {
     audio.unlock();
@@ -1131,6 +1251,15 @@ export function openBookTheater({
     if (aPick) { ambiencePref = aPick.dataset.btAmb; applyStageOverrides(); renderConsole(); return; }
     const spPick = e.target.closest('[data-bt-speed]');
     if (spPick) { speedIdx = Number(spPick.dataset.btSpeed) || 2; renderConsole(); return; }
+    const castPick = e.target.closest('[data-bt-cast]');
+    if (castPick) { editingCast = editingCast === castPick.dataset.btCast ? '' : castPick.dataset.btCast; renderConsole(); return; }
+    const mergePick = e.target.closest('[data-bt-merge]');
+    if (mergePick && editingCast) {
+      customAliases.set(editingCast, mergePick.dataset.btMerge);
+      editingCast = '';
+      rebuildWithCastEdits();
+      return;
+    }
 
     if (e.target === consoleEl) { consoleEl.hidden = true; return; }
 
@@ -1145,7 +1274,16 @@ export function openBookTheater({
       else if (act === 'full') toggleFull();
       else if (act === 'zen-exit') setZen(false);
       else if (act === 'toggle-zen') { setZen(!zen); consoleEl.hidden = true; }
-      else if (act === 'sound') {
+      else if (act === 'cast-hide' && editingCast) {
+        hiddenNames.add(editingCast);
+        editingCast = '';
+        rebuildWithCastEdits();
+      } else if (act === 'cast-reset') {
+        customAliases.clear();
+        hiddenNames.clear();
+        editingCast = '';
+        rebuildWithCastEdits();
+      } else if (act === 'sound') {
         audio.setEnabled(!audio.enabled);
         btnEl.setAttribute('aria-pressed', String(audio.enabled));
         envLabel();
@@ -1211,9 +1349,29 @@ export function openBookTheater({
   raf(() => root.setAttribute('data-in', ''));
   root.focus({preventScroll: true});
 
+  let paused = false;
+  function pause() {
+    if (closed || paused) return;
+    paused = true;
+    fastForwarding = false;
+    stopFastForward();
+    win.clearTimeout(autoTimer); autoTimer = 0;
+    caf(typingRaf); typingRaf = 0;
+    fx?.pause?.();
+    audio.suspend?.();
+  }
+  function resume() {
+    if (closed || !paused) return;
+    paused = false;
+    fx?.resume?.();
+    audio.resume?.();
+    if (!typed) finishTyping();
+    else planAuto();
+  }
+
   return {
     get closed() { return closed; },
     get state() { return {chapterIndex: curChapter, index, total: beats.length, beat: beats[index] || null, auto, sound: audio.enabled, full: Boolean(isFull()), zen, ambience: curAmbience, weather: curWeather, grade: curGrade, backdropPref, weatherPref, ambiencePref}; },
-    next, prev, encore, toggleFull, setZen, close,
+    next, prev, encore, toggleFull, setZen, pause, resume, close,
   };
 }

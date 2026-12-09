@@ -10,8 +10,9 @@
 @media (prefers-color-scheme:dark){#sttts-panel:not(.floating):not([data-theme="light"]){background:#0c1222;box-shadow:0 0 0 100vmax #0c1222}}
 #sttts-panel[data-theme="dark"]:not(.floating){background:#0c1222;box-shadow:0 0 0 100vmax #0c1222}
 #sttts-panel::backdrop{background:#0d103088;-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
-/* On a computer: a floating phone beside the story (index.js placePanel) */
-#sttts-panel.floating{position:fixed;inset:auto;margin:0;z-index:9000;max-width:none;max-height:none;filter:drop-shadow(0 22px 34px rgba(0,0,0,.38))}
+/* On a computer: a floating phone beside the story (index.js placePanel). The inner .device owns its box-shadow,
+   avoiding a full-iframe alpha-mask filter:drop-shadow pass on every animation frame. */
+#sttts-panel.floating{position:fixed;inset:auto;margin:0;z-index:9000;max-width:none;max-height:none}
 #sttts-panel.floating::backdrop{display:none}
 #sttts-panel.floating iframe{transform-origin:0 0;max-width:none}
 /* 画画 全屏: the floating phone opened up to the whole window (index.js panelFull) */

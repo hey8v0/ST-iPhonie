@@ -158,3 +158,21 @@ button.chat-photo.described > .ph-art, button.chat-photo.described > .ph-cap { w
 .tw-jn-bond b { color:var(--accent-ink); font-weight:900 }
 .tw-jn-bar { display:block; height:6px; border-radius:999px; background:var(--card2); overflow:hidden }
 .tw-jn-bar em { display:block; height:100%; border-radius:999px; background:var(--accent-btn); font-style:normal }
+
+/* Cross-app return breadcrumb pill on top nav back button */
+.nav-button.has-return{width:auto;min-width:44px;height:36px;padding:0 12px 0 8px;display:inline-flex;align-items:center;gap:3px;border-radius:999px;background:var(--accent-soft);border:1px solid var(--line);font:700 12.5px/1 inherit}
+.nav-button.has-return svg{width:18px;height:18px;flex:none}
+.nav-back-label{white-space:nowrap;max-width:120px;overflow:hidden;text-overflow:ellipsis}
+
+/* Mobile touch GPU smoothness: avoid continuous backdrop-filter readback over scrolling lists and animated wallpapers. */
+@media (pointer:coarse){
+  .qq-tabs,.select-bar,.sw-bar,.segmented.album-tabs{
+    -webkit-backdrop-filter:none;backdrop-filter:none;
+    background:var(--card);
+  }
+  .screen:not([data-still]) .home .widget,
+  .screen:not([data-still]) .home .icon-tile{
+    -webkit-backdrop-filter:none;backdrop-filter:none;
+  }
+  .screen:not([data-still]) .wm-band{filter:none}
+}

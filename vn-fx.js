@@ -55,11 +55,13 @@ function drawBolt(g, segs, alpha) {
 const rainMake = (w, h, fill, heavy = false) => {
   const slope = heavy ? 0.28 : 0.16;
   const drift = h * slope;
+  const near = Math.random() < 0.34;
   return {
     x: rand(-0.06 * w, w + drift + 48),
     y: fill ? rand(-h * 0.2, h) : rand(-h * 0.28, -10),
-    len: rand(heavy ? 20 : 14, heavy ? 36 : 28),
-    v: rand(heavy ? 1250 : 950, heavy ? 1650 : 1350),
+    len: rand(heavy ? (near ? 28 : 16) : (near ? 22 : 12), heavy ? (near ? 42 : 26) : (near ? 32 : 20)),
+    v: rand(heavy ? (near ? 1420 : 1080) : (near ? 1120 : 820), heavy ? (near ? 1780 : 1380) : (near ? 1460 : 1120)),
+    near,
     a: rand(0.25, 0.55),
   };
 };
@@ -68,20 +70,44 @@ const KINDS = {
     make: (w, h, fill) => rainMake(w, h, fill),
     move: (p, dt) => { p.y += p.v * dt; p.x -= p.v * 0.16 * dt; },
     out: (p, w, h) => p.y - p.len > h || p.x < -48,
-    // All the drops in one path: one stroke a frame instead of one a drop.
-    drawAll(g, list) { g.strokeStyle = 'rgba(200,218,255,.42)'; g.lineWidth = 1.2; g.beginPath(); for (const p of list) { g.moveTo(p.x, p.y); g.lineTo(p.x + p.len * 0.16, p.y - p.len); } g.stroke(); },
+    // Two parallax depth batches (far mist drops + near bright streaks) in just 2 strokes per frame.
+    drawAll(g, list) {
+      g.strokeStyle = 'rgba(186,208,248,.28)'; g.lineWidth = 0.95; g.beginPath();
+      for (const p of list) { if (!p.near) { g.moveTo(p.x, p.y); g.lineTo(p.x + p.len * 0.16, p.y - p.len); } }
+      g.stroke();
+      g.strokeStyle = 'rgba(218,232,255,.52)'; g.lineWidth = 1.45; g.beginPath();
+      for (const p of list) { if (p.near) { g.moveTo(p.x, p.y); g.lineTo(p.x + p.len * 0.16, p.y - p.len); } }
+      g.stroke();
+    },
   },
   storm: {
     make: (w, h, fill) => rainMake(w, h, fill, true),
     move: (p, dt) => { p.y += p.v * dt; p.x -= p.v * 0.28 * dt; },
     out: (p, w, h) => p.y - p.len > h || p.x < -64,
-    drawAll(g, list) { g.strokeStyle = 'rgba(190,206,240,.5)'; g.lineWidth = 1.4; g.beginPath(); for (const p of list) { g.moveTo(p.x, p.y); g.lineTo(p.x + p.len * 0.28, p.y - p.len); } g.stroke(); },
+    drawAll(g, list) {
+      g.strokeStyle = 'rgba(176,196,232,.34)'; g.lineWidth = 1.05; g.beginPath();
+      for (const p of list) { if (!p.near) { g.moveTo(p.x, p.y); g.lineTo(p.x + p.len * 0.28, p.y - p.len); } }
+      g.stroke();
+      g.strokeStyle = 'rgba(212,226,252,.6)'; g.lineWidth = 1.65; g.beginPath();
+      for (const p of list) { if (p.near) { g.moveTo(p.x, p.y); g.lineTo(p.x + p.len * 0.28, p.y - p.len); } }
+      g.stroke();
+    },
   },
   snow: {
-    make: (w, h, fill) => ({x: rand(0, w), y: fill ? rand(-h, h) : rand(-60, -6), r: rand(1.4, 4.2), v: rand(28, 80), t: rand(0, TAU), sway: rand(14, 40)}),
+    make: (w, h, fill) => {
+      const near = Math.random() < 0.32;
+      return {x: rand(0, w), y: fill ? rand(-h, h) : rand(-60, -6), r: near ? rand(2.8, 4.6) : rand(1.1, 2.5), v: near ? rand(52, 88) : rand(24, 50), t: rand(0, TAU), sway: near ? rand(24, 46) : rand(10, 26), near};
+    },
     move: (p, dt) => { p.t += dt * 1.3; p.y += p.v * dt; p.x += Math.sin(p.t) * p.sway * dt; },
     out: (p, w, h) => p.y - p.r > h,
-    drawAll(g, list) { g.fillStyle = 'rgba(255,255,255,.78)'; g.beginPath(); for (const p of list) { g.moveTo(p.x + p.r, p.y); g.arc(p.x, p.y, p.r, 0, TAU); } g.fill(); },
+    drawAll(g, list) {
+      g.fillStyle = 'rgba(235,244,255,.52)'; g.beginPath();
+      for (const p of list) { if (!p.near) { g.moveTo(p.x + p.r, p.y); g.arc(p.x, p.y, p.r, 0, TAU); } }
+      g.fill();
+      g.fillStyle = 'rgba(255,255,255,.86)'; g.beginPath();
+      for (const p of list) { if (p.near) { g.moveTo(p.x + p.r, p.y); g.arc(p.x, p.y, p.r, 0, TAU); } }
+      g.fill();
+    },
   },
   petals: {
     make: (w, h, fill) => ({x: rand(-0.2 * w, w), y: fill ? rand(-h, h) : rand(-60, -10), s: rand(5, 10), vx: rand(25, 70), vy: rand(40, 90), r: rand(0, TAU), vr: rand(-2, 2), t: rand(0, TAU), hue: rand(330, 350), light: rand(82, 92)}),
@@ -149,8 +175,8 @@ const KINDS = {
     make: (w, h) => ({x: rand(0, w), y: rand(h * 0.25, h), t: rand(0, TAU), vx: rand(-20, 20), vy: rand(-14, 14), r: rand(1.6, 3), life: 1}),
     move: (p, dt, on, w, h) => { p.t += dt * 2; p.x += (p.vx + Math.sin(p.t * 0.7) * 16) * dt; p.y += (p.vy + Math.cos(p.t * 0.5) * 12) * dt; if (p.x < 0 || p.x > w) p.vx *= -1; if (p.y < h * 0.15 || p.y > h) p.vy *= -1; if (!on) p.life -= dt * 0.6; },
     out: p => p.life <= 0,
-    stays: true, light: true,
-    draw(g, p) { const a = Math.max(0, (0.5 + Math.sin(p.t * 1.7) * 0.5) * p.life), grd = g.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r * 6); grd.addColorStop(0, `rgba(230,255,140,${a})`); grd.addColorStop(1, 'rgba(230,255,140,0)'); g.fillStyle = grd; g.beginPath(); g.arc(p.x, p.y, p.r * 6, 0, TAU); g.fill(); },
+    stays: true, light: true, sprite: 'firefly',
+    draw(g, p, img) { const a = Math.max(0, (0.5 + Math.sin(p.t * 1.7) * 0.5) * p.life), s = p.r * 6; if (img) { g.globalAlpha = a; g.drawImage(img, p.x - s, p.y - s, s * 2, s * 2); g.globalAlpha = 1; } else { g.fillStyle = `rgba(230,255,140,${a})`; g.beginPath(); g.arc(p.x, p.y, p.r * 2, 0, TAU); g.fill(); } },
   },
   embers: {
     make: (w, h, fill) => ({x: rand(0, w), y: fill ? rand(h * 0.3, h * 1.1) : h + rand(0, 40), r: rand(1, 2.6), vy: rand(40, 110), t: rand(0, TAU), top: rand(h * 0.15, h * 0.6)}),
@@ -245,7 +271,7 @@ const KINDS = {
 };
 
 /** Light, as small pictures drawn once and stamped (a gradient per particle per frame costs too much on a phone). */
-const LIGHT = {warm: [255, 222, 168], white: [255, 250, 240], pink: [255, 176, 206], gold: [255, 206, 120], fog: [236, 240, 246]};
+const LIGHT = {warm: [255, 222, 168], white: [255, 250, 240], pink: [255, 176, 206], gold: [255, 206, 120], fog: [236, 240, 246], firefly: [230, 255, 140]};
 function lightSprite(doc, color, kind) {
   const c = doc.createElement('canvas'), n = kind === 'fog' ? 128 : 64;
   c.width = c.height = n;
@@ -292,7 +318,7 @@ export function createFx({doc, host, after = null, lite = false}) {
   canvas.className = 'vn-fx';
   canvas.setAttribute('aria-hidden', 'true');
   if (after?.after) after.after(canvas); else host.append(canvas);
-  let g = null, tried = false, raf = 0, w = 0, h = 0, dpr = 1, last = 0, active = new Set(), clock = {}, storm = 0, stormNext = 0, bolt = null;
+  let g = null, tried = false, raf = 0, paused = false, w = 0, h = 0, dpr = 1, last = 0, active = new Set(), clock = {}, storm = 0, stormNext = 0, bolt = null;
   let sky = [], bits = [], ripples = [], rippleClock = 0, bokehClock = 0;
   const buckets = new Map();
   const ctx = () => { if (!tried) { tried = true; try { g = canvas.getContext('2d'); } catch { g = null; } } return g; };
@@ -304,12 +330,12 @@ export function createFx({doc, host, after = null, lite = false}) {
     canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
   }
   const onVis = () => {
-    if (doc.hidden) { if (raf) { win.cancelAnimationFrame(raf); raf = 0; } }
+    if (doc.hidden || paused) { if (raf) { win.cancelAnimationFrame(raf); raf = 0; } }
     else if (active.size || sky.length || bits.length || ripples.length || storm > 0) run();
   };
   doc.addEventListener?.('visibilitychange', onVis);
   function run() {
-    if (raf || doc.hidden || !ctx()) return;
+    if (raf || doc.hidden || paused || !ctx()) return;
     size();
     last = win.performance.now();
     raf = win.requestAnimationFrame(frame);
@@ -365,7 +391,7 @@ export function createFx({doc, host, after = null, lite = false}) {
       if (!list.length) continue;
       const k = KINDS[kind];
       g.globalCompositeOperation = k.light ? 'lighter' : 'source-over';
-      const img = k.sprite ? spriteOf(k.sprite === 'fog' ? 'fog' : 'white', k.sprite) : null, imgs = k.sprite === 'flare' ? {white: spriteOf('white', 'flare'), gold: spriteOf('gold', 'flare')} : null;
+      const img = k.sprite ? spriteOf(k.sprite === 'fog' ? 'fog' : k.sprite === 'firefly' ? 'firefly' : 'white', k.sprite === 'firefly' ? 'glow' : k.sprite) : null, imgs = k.sprite === 'flare' ? {white: spriteOf('white', 'flare'), gold: spriteOf('gold', 'flare')} : null;
       if (k.drawAll) k.drawAll(g, list); else for (let i = 0; i < list.length; i++) k.draw(g, list[i], img, imgs);
     }
     g.globalCompositeOperation = 'source-over';
@@ -432,9 +458,11 @@ export function createFx({doc, host, after = null, lite = false}) {
       else g.drawImage(sprite, b.x - s, b.y - s, s * 2, s * 2);
     }
     g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
-    bits = bits.filter(b => b.life > 0);
-    if (active.size || sky.length || bits.length || ripples.length || storm > 0) raf = win.requestAnimationFrame(frame);
-    else { raf = 0; g.clearRect(0, 0, w, h); }
+    let bw = 0;
+    for (let bi = 0; bi < bits.length; bi++) if (bits[bi].life > 0) bits[bw++] = bits[bi];
+    bits.length = bw;
+    if (!paused && !doc.hidden && (active.size || sky.length || bits.length || ripples.length || storm > 0)) raf = win.requestAnimationFrame(frame);
+    else { raf = 0; if (!paused && !doc.hidden) g.clearRect(0, 0, w, h); }
   }
 
   return {
@@ -479,6 +507,8 @@ export function createFx({doc, host, after = null, lite = false}) {
       run();
     },
     resize() { if (raf) size(); },
+    pause() { paused = true; if (raf) { win.cancelAnimationFrame(raf); raf = 0; } },
+    resume() { paused = false; if (!doc.hidden && (active.size || sky.length || bits.length || ripples.length || storm > 0)) run(); },
     /** Everything at once (closing, effects turned off). */
     clear() { active = new Set(); sky = []; bits = []; ripples = []; storm = 0; bolt = null; if (raf) { win.cancelAnimationFrame(raf); raf = 0; } g?.clearRect(0, 0, w, h); },
     dispose() { doc.removeEventListener?.('visibilitychange', onVis); this.clear(); canvas.remove(); },

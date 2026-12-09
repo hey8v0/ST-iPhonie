@@ -35,6 +35,7 @@ export function createMemoryOrchestrator({
     getSortedTargetBlocks = blocks => [...blocks],
     // How much material one 多次总结 request can carry, in characters (summary/length-target.js).
     getMaterialBudget = () => 13000,
+    onDeferredWhileBusy = () => {},
 } = {}) {
     const pendingAutoSummaries = new WeakSet();
     const pendingAutoEpics = new WeakSet();
@@ -45,7 +46,8 @@ export function createMemoryOrchestrator({
     async function maybeRunAutoEpic() {
         if (!isChatReady()) return;
         const state = ensureState();
-        if (!state.automation?.enabled || state.automation.epicEnabled === false || isBusy() || pendingAutoEpics.has(state)) return;
+        if (!state.automation?.enabled || state.automation.epicEnabled === false || pendingAutoEpics.has(state)) return;
+        if (isBusy()) { onDeferredWhileBusy('多次总结等待前序任务完成'); return; }
         const after = Math.max(3, Math.min(50, Math.round(Number(state.automation.epicAfterStages)) || 6));
         const stages = getSortedTargetBlocks(getUnsummarizedStageBlocks() || []);
         if (stages.length < after) return;
@@ -84,7 +86,11 @@ export function createMemoryOrchestrator({
     async function maybeRunAutoSummary() {
         if (!isChatReady()) return;
         const state = ensureState();
-        if (!state.automation.enabled || isBusy() || pendingAutoSummaries.has(state)) {
+        if (!state.automation.enabled || pendingAutoSummaries.has(state)) {
+            return;
+        }
+        if (isBusy()) {
+            onDeferredWhileBusy('阶段总结等待前序任务完成');
             return;
         }
 
@@ -132,7 +138,11 @@ export function createMemoryOrchestrator({
     // Per-turn work is the summary only; facts are consolidated per stage (see facts-controller).
     async function maybeRunTurnSummary() {
         const state = ensureState();
-        if (!state.turnSummary.auto || !state.turnSummary.enabled || isBusy()) {
+        if (!state.turnSummary.auto || !state.turnSummary.enabled) {
+            return;
+        }
+        if (isBusy()) {
+            onDeferredWhileBusy('每轮摘要等待前序任务完成');
             return;
         }
         await processLatestTurnSummary({ manual: false });

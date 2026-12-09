@@ -15,7 +15,7 @@ export function buildReport(f) {
   const copies = f.plugin?.copies || [];
   add('插件', [
     item('info', '版本', f.plugin?.version || '读不到'),
-    ...(f.plugin?.runtime?[item(f.plugin.version&&f.plugin.version!==f.plugin.runtime?'warn':'info','实际运行版本',f.plugin.runtime+(f.plugin.version&&f.plugin.version!==f.plugin.runtime?'；与已安装版本不同，请刷新酒馆后再检查':''))]:[]),
+    ...(f.plugin?.runtime?[item(f.plugin.version&&f.plugin.version!==f.plugin.runtime?'warn':'info','实际运行版本',f.plugin.runtime+(f.plugin.version&&f.plugin.version!==f.plugin.runtime?'；与已安装版本不同，请刷新酒馆后再检查（手机或套壳酒馆若重装仍如此，请强刷或清浏览器站点缓存）':''))]:[]),
     copies.length > 1
       ? item('error', `装了 ${copies.length} 份插件`, `同时加载了：${copies.join('、')}。只留一份，把其余的文件夹删掉后刷新页面。`)
       : f.plugin?.oldCopy
@@ -23,13 +23,34 @@ export function buildReport(f) {
         : item('ok', '只装了一份')
   ]);
 
+  const tv = f.tavern || {};
   add('酒馆', [
-    item('info', '版本', f.tavern?.version || '读不到'),
-    f.tavern?.mode === 'hook'
+    item('info', '版本', tv.version || '读不到'),
+    ...(tv.host === 'tauri' ? [item('info', '运行环境', 'TauriTavern（套壳酒馆，已启用独立视口与键盘适配）')] : []),
+    tv.mode === 'hook'
       ? item('ok', '显示方式', '消息格式钩子（1.19 及以上）')
       : item('ok', '显示方式', '兼容方式（1.13.2～1.18：酒馆画完回复后再画一次）'),
+    ...(tv.hasChatChanged === false ? [item('warn', '酒馆缺少切档事件', '当前酒馆分支没有公开 CHAT_CHANGED 事件（如部分改版 / Luker 酒馆）；小手机已启用静默切档兜底，切换存档后请稍候片刻再操作。')] : []),
+    ...(tv.hasIntegrity === false ? [item('warn', '当前聊天缺少 integrity 标识', '常见于 Luker 或较旧的酒馆分支；小手机会改用文件名与首楼指纹隔离存档，切档后如发现旧痕迹可到「剧情」检查。')] : []),
+    ...(tv.thRender ? [item('info', '检测到前端卡 / 内嵌渲染', '当前聊天区使用了前端渲染（如酒馆助手 / .TH-render）；图片与声波占位符已开启兼容还原。')] : []),
     ...(f.extensions?.length ? [item('info', '已加载的第三方插件', f.extensions.join('、'))] : [])
   ]);
+
+  const ch = f.chat;
+  if (ch?.open) {
+    const partNames = {card: '按角色卡分开', chat: '按聊天分开', none: '所有聊天共用'};
+    const chatItems = [
+      ch.spacePending
+        ? item('warn', '手机分区正在等待酒馆就绪', '尚未拿到当前聊天的独立标识，已暂缓读写以防串档；刷新页面或重新打开该聊天即可恢复。')
+        : item('ok', '手机分区', partNames[ch.partition] || '所有聊天共用'),
+      ...(ch.branch ? [item('info', '当前是分支存档', `分自「${ch.mainChat || '原聊天'}」，小手机会按分叉点隔离本分支的记忆与事实卡。`)] : []),
+      ...(ch.floors >= 500
+        ? [item('warn', `当前聊天已有 ${ch.floors} 楼`, '超长楼层会让酒馆和浏览器变慢；可在「剧情 → 右上角 ⋯ → 带着记忆开启新窗口」轻装续聊，原聊天会完整保留。')]
+        : [item('info', '当前楼层数', `${ch.floors} 楼${ch.hiddenReplies ? `（含 ${ch.hiddenReplies} 层已隐藏的 AI 回复，仍可正常配音与回听）` : ''}`)]),
+      ...(ch.storyConflicted ? [item('error', '剧情记忆插件冲突', '检测到同款记忆插件同时启用，小手机剧情模块已自动退回只读模式以防互相覆盖。')] : []),
+    ];
+    add('当前聊天与存档隔离', chatItems);
+  }
 
   const b = f.browser || {};
   const storage = b.storage?.quota ? b.storage.usage / b.storage.quota : null;
@@ -86,6 +107,7 @@ export function buildReport(f) {
       else if (!r.waves) items.push(item('error', '认出了台词，但正文里没有画出声波',
         r.iframes ? `这条消息里有 ${r.iframes} 个内嵌页面（前端卡或酒馆助手的界面），声波可能被放进去了，里面的点击传不到插件。` : '刷新页面试试；还不行就把这份报告发出来。'));
       else items.push(item('ok', `正文里画出了 ${r.waves} 个声波`));
+      if (r.framed) items.push(item('info', '声波已从前端卡中还原', '这条回复里有代码框或前端美化把声波包进了内嵌页面，小手机已自动移回可点击位置。'));
       if (r.stale) items.push(item('warn', `${r.stale} 个声波是刷新前画的`, '点一下会重新画好；经常出现的话，可能有插件缓存了旧的消息。'));
       if (r.covered) items.push(item('warn', '上次检测到声波遮挡',
         `上次检查时，一枚可见声波上方命中了 ${r.covered}。这是当时该位置的记录，不代表声波始终无法点击；打开其他面板也会出现，不能单凭它判断兼容故障。`));

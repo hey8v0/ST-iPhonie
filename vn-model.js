@@ -500,12 +500,13 @@ async function live2dBody(canvas, entry, bytes, light) {
       if (!info.blinks) { blinkAt -= dt; if (blinkAt <= 0) { blink += dt; if (blink > .16) { blink = 0; blinkAt = 2.2 + Math.random() * 3.8; } } }
       model.update(dt * 1000);
       // Drawn on the one renderer all Live2D models share, then copied onto this canvas.
+      // Grow the shared renderer lazily to the max active size so 2 differently-sized models never thrash r.resize() twice per frame.
       const r = shared.renderer;
       if (r.resolution !== R) r.resolution = R;
-      if (r.screen.width !== W || r.screen.height !== H) r.resize(W, H);
+      if (r.screen.width < W || r.screen.height < H) r.resize(Math.max(r.screen.width, W), Math.max(r.screen.height, H));
       r.render(stage);
       paint.clearRect(0, 0, canvas.width, canvas.height);
-      paint.drawImage(r.view, 0, 0, canvas.width, canvas.height);
+      paint.drawImage(r.view, 0, 0, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
     },
     dispose() { cubismModels.delete(core); model.destroy({children: true, texture: true, baseTexture: true}); shared.release(); free(); },
   };
