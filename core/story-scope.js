@@ -71,7 +71,7 @@ export function skippedRanges(raw, skip = NARRATION_SKIP, body = NARRATION_BODY)
   add(/\[([A-Za-z][\w-]*)_START\][\s\S]*?(?:\[\1_END\]|$)/g);
   // Thinking and the listed tags: to their end, or to the end of the reply when it was never closed; 「开头…结尾」
   // from its opening words to its closing ones.
-  for (const tag of ['think', 'thinking', 'reasoning', 'thought', 'analysis', 'style', 'script', ...new Set([...text.matchAll(/<([\w一-鿿:-]+)(?=[\s>/])/g)].map(m=>m[1]).filter(name=>/^(?:bakemono|summary\w*|memory|abstract|options?|choices?|branch\w*|table\w*|update\w*|var\w*|state\w*|status\w*|摘要|总结|选项)$/i.test(name))), ...cleanSkip(skip)]) {
+  for (const tag of ['think', 'thinking', 'reasoning', 'thought', 'analysis', 'style', 'script', ...new Set([...text.matchAll(/<([\w一-鿿:-]+)(?=[\s>/])/g)].map(m=>m[1]).filter(name=>/^(?:bakemono|summary\w*|memory|abstract|options?|choices?|branch\w*|table\w*|update\w*|var\w*|state\w*|status\w*|build|time|critique|grudge_board|parallel_world|turing_weather|userhave|sonnet|fiction_notice|math|whatneed|merge|改|女性生理|摘要|总结|选项)$/i.test(name))), ...cleanSkip(skip)]) {
     if (/^(?:phone|iphonie)$/i.test(tag)) continue;
     const marker = /^<!--(.*?)-->$/.exec(tag);
     if (marker) {

@@ -1,9 +1,36 @@
-// Native ComfyUI LoRA editing. All operations copy the API graph; custom nodes stay untouched.
+// ComfyUI LoRA editing. Native nodes can be rewired; supported LoRA Manager rows are edited in place without rewiring.
 const TYPES = new Set(['LoraLoader', 'LoraLoaderModelOnly']);
 const SOURCES = {CheckpointLoaderSimple: 2, CheckpointLoader: 2, LoraLoader: 2, LoraLoaderModelOnly: 1, UNETLoader: 1, UnetLoaderGGUF: 1};
 const portsFor = node => Object.hasOwn(SOURCES, node?.class_type) ? SOURCES[node.class_type] : 0;
 const link = v => Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && Number.isInteger(v[1]) && v[1] >= 0;
 const same = (a, b) => link(a) && a[0] === b[0] && a[1] === b[1];
+// Keep import statistics and the panel on the same recognition rules.
+export const isLoraManager = node => /\(LoraManager\)$|^Lora(?:Loader|TextLoader|Stacker)LM$/i.test(node?.class_type || '');
+export function managerLoraEntries(node) {
+  if (!isLoraManager(node)) return [];
+  const value = node.inputs?.loras;
+  return Array.isArray(value) ? value : Array.isArray(value?.__value__) ? value.__value__ : [];
+}
+const namedEntry = entry => typeof entry?.name === 'string' && !!entry.name.trim();
+const editableStrength = value => (typeof value === 'number' || (typeof value === 'string' && !!value.trim())) && Number.isFinite(Number(value)) && Math.abs(Number(value)) <= 100;
+function managerRows(graph) {
+  const rows = [];
+  for (const [nodeId, node] of Object.entries(graph)) {
+    managerLoraEntries(node).forEach((entry, index) => {
+      if (!namedEntry(entry)) return;
+      let id = '@lora-manager:' + JSON.stringify([nodeId, index]);
+      while (Object.hasOwn(graph, id)) id = '@' + id;
+      const loader = /^(?:LoraLoaderLM|Lora Loader \(LoraManager\))$/i.test(node.class_type);
+      const modelOnly = !link(node.inputs?.clip);
+      let reason = '';
+      if (!loader) reason = '此 LoRA Manager 节点暂仅支持查看，请在 ComfyUI 修改';
+      else if (!editableStrength(entry.strength) || (entry.clipStrength != null && !editableStrength(entry.clipStrength)) || (entry.active != null && typeof entry.active !== 'boolean')) reason = '此 LoRA 配置格式暂不支持安全编辑，请在 ComfyUI 修改';
+      else if (entry.curve === true || entry.curve?.enabled || entry.lbw) reason = '此 LoRA 含曲线或分块权重，请在 ComfyUI 修改';
+      rows.push({id, entry, modelOnly, reason});
+    });
+  }
+  return rows;
+}
 function graphOf(text) {
   const graph = JSON.parse(text);
   if (!graph || typeof graph !== 'object' || Array.isArray(graph)) throw Error('工作流格式不对');
@@ -84,11 +111,32 @@ export function inspectLoras(text) {
       if (used) sources.push({id, modelOnly: ports === 1, name: `${node._meta?.title || node.inputs?.lora_name || node.class_type} · #${id}`});
     }
   }
+  for (const {id, entry, modelOnly, reason} of managerRows(graph)) {
+    nodes.push({id, name: entry.name, strength_model: Number(entry.strength), strength_clip: Number(entry.clipStrength ?? entry.strength), modelOnly, manager: true, active: !!entry.active, reason: error || reason});
+  }
   return {nodes, sources, error};
 }
-export function editLoras(text, {updates = [], remove, add} = {}) {
+export function editLoras(text, {updates = [], enabled = {}, remove, add} = {}) {
   const graph = graphOf(text); acyclic(graph);
-  for (const patch of updates) updateNode(graph, String(patch.id), patch);
+  const manager = new Map(managerRows(graph).map(row => [row.id, row]));
+  for (const patch of updates) {
+    const row = manager.get(String(patch.id));
+    if (!row) { updateNode(graph, String(patch.id), patch); continue; }
+    if (row.reason) throw Error(row.reason);
+    if (Object.hasOwn(patch, 'lora_name')) throw Error('请在 ComfyUI 修改 LoRA Manager 文件名');
+    if (Object.hasOwn(patch, 'strength_model')) row.entry.strength = strength(patch.strength_model);
+    if (Object.hasOwn(patch, 'strength_clip')) {
+      if (row.modelOnly) throw Error('此 LoRA 没有 CLIP 输入');
+      row.entry.clipStrength = strength(patch.strength_clip);
+    }
+  }
+  for (const [id, on] of Object.entries(enabled)) {
+    const row = manager.get(id);
+    if (!row) continue; // Native toggles are stored separately by the backend.
+    if (row.reason) throw Error(row.reason);
+    if (typeof on !== 'boolean') throw Error('LoRA 开关设置无效');
+    row.entry.active = on;
+  }
   if (remove !== undefined) removeNode(graph, String(remove));
   if (add) {
     const source = String(add.source), ports = Object.hasOwn(graph, source) && portsFor(graph[source]);

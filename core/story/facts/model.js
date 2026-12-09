@@ -221,6 +221,7 @@ export function normalizeCard(value, index = 0) {
         ...(kind !== 'note' && normalizeRelations(value.relations, name, aliases).length
             ? { relations: normalizeRelations(value.relations, name, aliases) }
             : {}),
+        ...(value.carriedOver ? { carriedOver: true } : {}),
         // From which floor each current-state field (and `__status`) holds: the first floor of the batch that set it.
         // Material from before that floor cannot replace it (see applyFactsUpdate).
         asOf: Object.fromEntries(Object.entries(value.asOf && typeof value.asOf === 'object' ? value.asOf : {})

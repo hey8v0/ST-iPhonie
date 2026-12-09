@@ -257,9 +257,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     resolvedChatId = resolvedChatId || ctx?.chatMetadata?.integrity;
     const chatId = String(resolvedChatId || '').trim();
     if (!chatId) return '';
+    // Use stable avatar/file identity instead of array index `characterId` (which shifts when cards are added/deleted).
+    const charStable = ctx?.characters?.[ctx?.characterId]?.avatar || ctx?.character?.avatar || ctx?.name2 || ctx?.characterId || 'unknown';
     const scope = ctx?.groupId !== undefined && ctx?.groupId !== null && ctx?.groupId !== ''
       ? `group:${ctx.groupId}`
-      : `character:${ctx?.characterId ?? ctx?.character?.avatar ?? ctx?.name2 ?? 'unknown'}`;
+      : `character:${charStable}`;
     return `${scope}|chat:${chatId}`;
   }
 
@@ -393,6 +395,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   const summaryRecoveryJournal = createSummaryRecoveryJournal({
     getStorage: getRecoveryStorage,
     getChatId: getChatIdentity,
+    getChatIntegrity: () => String(getChatMetadata()?.integrity || '').trim(),
   });
 
   function saveState(options = {}) {
@@ -446,9 +449,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       STORY_INJECTION_KEY,
       `${STORY_INJECTION_KEY}_facts`,
       `${STORY_INJECTION_KEY}_rp`,
-      inlinePromptKeys.summary,
-      inlinePromptKeys.table,
-    ]);
+      inlinePromptKeys.RP_STATE,
+      inlinePromptKeys.SUMMARY,
+      inlinePromptKeys.TABLE,
+      'bakemono-rp-state-maintenance',
+    ].filter(Boolean));
     for (const existing of Object.keys(ctx.extensionPrompts || {})) {
       if (existing.startsWith(STORY_INJECTION_KEY)) keys.add(existing);
     }
@@ -1563,13 +1568,21 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   function chatChanged() {
     capturedLastPrompt = null;
+    // Immediately cancel timers, in-flight requests, and stale prompts from the previous chat to prevent cross-chat leakage.
+    clearTimeout(foregroundResumeTimer); foregroundResumeTimer = null;
+    clearTimeout(metadataSaveTimer); metadataSaveTimer = null;
+    foregroundResumeWhenIdle = false;
+    factsController.clearIdle?.();
+    summaryTaskQueue.resetRunning();
+    if (isBusy) setBusy(false);
+    cancelVectorRecall();
+    clearAllStoryPrompts();
     chatGate.markLoaded();
     if (isConflicted()) {
       scheduleEmit({ scope: 'chat' });
       return;
     }
     if (!chatGate.isReady() || !isActivated()) {
-      clearAllStoryPrompts();
       scheduleEmit({ scope: 'chat' });
       return;
     }
@@ -1642,7 +1655,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   }
 
   async function intercept(coreChat, contextSize, abort, type) {
-    if (isConflicted() || !isActivated() || !chatGate.isReady()) return;
+    if (isConflicted()) return;
+    if (!isActivated() || !chatGate.isReady()) {
+      clearAllStoryPrompts();
+      return;
+    }
     const state = ensureState();
     requestCounts.begin(state, type);
     try {
@@ -1732,7 +1749,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         title: cleanSummaryTitle(item.title || getBlockTitle(item.content || '', kindLabel), item.content || '', kindLabel),
         content: String(item.content || ''),
         plain: toPlainPreview(getBlockPlainText(item.content || '') || stripHtml(item.content || ''), 240),
-        range: ids.length ? formatSourceRange(ids) : '',
+        range: ids.length ? formatSourceRange(ids) : (item.carriedOver || item.metadata?.carriedOver ? '前情继承' : ''),
+        carriedOver: !!(item.carriedOver || item.metadata?.carriedOver),
         sourceMessageIds: ids,
         sourceStart: Number.isFinite(item.sourceStart) ? item.sourceStart : getSourceStart(ids),
         sourceEnd: Number.isFinite(item.sourceEnd) ? item.sourceEnd : getSourceEnd(ids),
@@ -1962,6 +1980,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           userFields: card.userFields || [],
           status: card.status || 'active',
           pinned: !!card.pinned,
+          carriedOver: !!card.carriedOver,
+          floors: card.floors || [],
           evidenceFloors: card.evidenceFloors || [],
           updatedAt: card.updatedAt || '',
           updatedBy: card.updatedBy || '',
@@ -2823,6 +2843,236 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return await saveSettings(patch);
   }
 
+  /**
+   * 带着当前聊天的浓缩长期记忆与事实卡片，为当前角色/群聊开启一个全新清爽的聊天窗口。
+   * 原聊天完整留在历史记录中，新窗口以干净的楼层基线承接前情，不会再因为几百上千楼卡顿。
+   */
+  async function carryOverToNewChat({
+    includeFacts = true,
+    includeSummaries = true,
+    includeJournal = true,
+    keepRecentMessages = 2,
+    uncoveredMode = 'carry',
+  } = {}) {
+    const state = requireActive();
+    const oldCtx = getCtx();
+    const oldIdentity = getChatIdentity();
+    const oldMeta = getChatMetadata();
+    const oldChat = [...getChat()];
+    const nowIso = new Date().toISOString();
+
+    // Always scan the current chat using the user's configured custom tags / rules so no custom summary blocks are missed.
+    scanBakemonoBlocks({ persist: false, render: false });
+
+    // Optional: consolidate uncovered recent summaries (including custom-tagged blocks) into stage summary before opening the new window.
+    let stagedBeforeCarry = 0;
+    const normalizedUncoveredMode = uncoveredMode === 'stage' ? 'stage' : 'carry';
+    if (includeSummaries && normalizedUncoveredMode === 'stage') {
+      const uncoveredBefore = getUnsummarizedStoryBlocks({ includeCovered: false });
+      if (uncoveredBefore.length > 0) {
+        const prevDraftIds = new Set((state.drafts || []).map(d => d.id));
+        const prevStageHashes = new Set((state.stageSummaries || []).map(s => s.hash));
+        const perBatch = Math.max(10, Number(state.generationTargets?.stage?.count || 10));
+        const targetConfig = {
+          mode: 'all',
+          batch: uncoveredBefore.length > perBatch,
+          count: perBatch,
+          includeCovered: false,
+          validOnly: true,
+        };
+        if (targetConfig.batch) await generateStageBatchTasks({ targetConfig });
+        else await generateStageDraft({ targetConfig });
+        await waitQueueIdle();
+        for (const draft of [...(state.drafts || [])]) {
+          if (!prevDraftIds.has(draft.id) && draft.kind === blockTypes.STAGE) {
+            await commitDraft(draft.id);
+          }
+        }
+        const addedStages = (state.stageSummaries || []).filter(s => s?.hash && !prevStageHashes.has(s.hash));
+        stagedBeforeCarry = addedStages.length;
+        if (!stagedBeforeCarry) {
+          throw new Error('阶段总结生成未完成，尚未开启新窗口（原聊天未受影响）。请检查文字模型配置后重试，或改选「一起原样带进新窗口」。');
+        }
+        saveState();
+        await saveChatConditional();
+      }
+    }
+
+    // 1. Snapshot clean, decoupled memory payload before leaving the old chat
+    const configPayload = getConfigPayloadFromState(state);
+    const carriedFacts = includeFacts ? (() => {
+      const f = clone(factsController.facts(state));
+      f.lastIntegratedFloor = -1;
+      f.integrated = {};
+      f.history = [];
+      f.conflicts = [];
+      f.doneStages = [];
+      f.deepDoneStages = [];
+      f.lastRunAt = null;
+      f.lastActivityAt = null;
+      f.cards = (f.cards || []).map(card => ({
+        ...card,
+        carriedOver: true,
+        floors: [],
+        asOf: {},
+        causalFloors: [],
+        timeline: (card.timeline || []).map(t => ({ ...t, floor: null, past: true })),
+      }));
+      return f;
+    })() : null;
+
+    const carriedSummaries = { story: [], stage: [], epic: [] };
+    if (includeSummaries) {
+      const makeCarried = (item, kind) => {
+        const level = getSummaryLevel({ ...item, type: kind });
+        const content = String(item.content || '').trim();
+        if (!content) return null;
+        const hash = getHash(`carry|${kind}|${level}|${item.hash || content}`);
+        return {
+          id: `carry-${hash}`,
+          hash,
+          type: kind,
+          level,
+          title: item.title || '',
+          content,
+          carriedOver: true,
+          sourceMessageIds: [],
+          sourceHashes: [],
+          sourceStageHashes: [],
+          sourceStart: 0,
+          sourceEnd: 0,
+          createdAt: item.createdAt || nowIso,
+          updatedAt: nowIso,
+          metadata: { ...(item.metadata || {}), carriedOver: true, level, sourceRange: '前情继承' },
+        };
+      };
+      const epics = (getActiveEpicMemoryBlocks(state) || []).map(item => makeCarried(item, blockTypes.EPIC)).filter(Boolean);
+      const coveredStages = getActiveCoveredStageHashes(state) || new Set();
+      const stages = (getStageMemoryBlocks(state) || [])
+        .filter(item => !coveredStages.has(item.hash))
+        .map(item => makeCarried(item, blockTypes.STAGE))
+        .filter(Boolean);
+      // Include ALL uncovered recent story summaries — both generated storySummaries and scanned custom-tag floor blocks.
+      const uncoveredStories = getUnsummarizedStoryBlocks({ includeCovered: false })
+        .filter(item => String(item?.content || '').trim())
+        .slice(-60);
+      const stories = uncoveredStories.map(item => makeCarried(item, blockTypes.STORY)).filter(Boolean);
+      carriedSummaries.epic = epics;
+      carriedSummaries.stage = stages;
+      carriedSummaries.story = stories;
+    }
+
+    const recentN = Math.max(0, Math.min(12, Math.round(Number(keepRecentMessages) || 0)));
+    const tailMessages = recentN > 0
+      ? oldChat
+          .filter(m => m && !m.is_system && String(m.mes || '').trim())
+          .slice(-recentN)
+          .map(m => ({
+            name: m.name,
+            is_user: !!m.is_user,
+            is_system: false,
+            send_date: m.send_date || nowIso,
+            mes: String(m.mes || ''),
+            extra: m.extra?.sttts_pics ? { sttts_pics: clone(m.extra.sttts_pics) } : {},
+          }))
+      : [];
+
+    const carriedJournal = includeJournal && oldMeta?.stIphonieJournal && typeof oldMeta.stIphonieJournal === 'object'
+      ? { ...clone(oldMeta.stIphonieJournal), extractedFloor: -1, updatedAt: Date.now() }
+      : null;
+
+    // 2. Ask SillyTavern to open a brand-new chat for the current character / group
+    const openNewChat = async () => {
+      if (typeof oldCtx?.doNewChat === 'function') {
+        await oldCtx.doNewChat({ deleteCurrentChat: false });
+        return true;
+      }
+      try {
+        const mod = await import('/script.js');
+        if (typeof mod?.doNewChat === 'function') {
+          await mod.doNewChat({ deleteCurrentChat: false });
+          return true;
+        }
+      } catch { /* fallback below */ }
+      if (typeof oldCtx?.executeSlashCommandsWithOptions === 'function') {
+        await oldCtx.executeSlashCommandsWithOptions('/newchat', { handleExecutionErrors: true });
+        return true;
+      }
+      if (typeof document !== 'undefined') {
+        const btnEl = document.querySelector('#option_start_new_chat');
+        if (btnEl) {
+          await new Promise(resolve => {
+            let done = false;
+            const finish = () => { if (!done) { done = true; resolve(); } };
+            const timer = setTimeout(finish, 2500);
+            const ev = oldCtx?.eventTypes?.CHAT_CHANGED;
+            const onChanged = () => { clearTimeout(timer); oldCtx?.eventSource?.removeListener?.(ev, onChanged); finish(); };
+            if (ev && oldCtx?.eventSource?.on) oldCtx.eventSource.on(ev, onChanged);
+            btnEl.click();
+          });
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const opened = await openNewChat();
+    if (!opened) throw new Error('当前酒馆版本不支持自动新建聊天，请先手动新建聊天后再试');
+
+    const newCtx = getCtx();
+    const newIdentity = getChatIdentity();
+    const newMeta = getChatMetadata();
+    if (!newMeta || (oldIdentity && newIdentity && newIdentity === oldIdentity && newMeta === oldMeta)) {
+      throw new Error('未能切换到新聊天窗口，原聊天内容未做任何改动');
+    }
+
+    // 3. Populate the brand-new chat with the clean carried-over memory
+    chatGate.markLoaded();
+    const nextState = ensureState();
+    delete nextState.disabledByUser;
+    applySharedConfigToState(configPayload, { state: nextState, skipScan: true });
+    nextState.carriedOver = true;
+    nextState.carriedFromChatId = oldIdentity;
+    nextState.carriedAt = nowIso;
+    nextState.epicSummaries = carriedSummaries.epic;
+    nextState.stageSummaries = carriedSummaries.stage;
+    nextState.storySummaries = carriedSummaries.story;
+    if (carriedFacts) nextState.facts = carriedFacts;
+    nextState.chatGuard = {
+      ...(nextState.chatGuard || {}),
+      ownerIntegrity: String(newMeta.integrity || '').trim(),
+      carriedAt: nowIso,
+    };
+
+    if (carriedJournal) {
+      newMeta.stIphonieJournal = carriedJournal;
+    }
+
+    // Optionally bring the last N turns into the new chat for seamless scene continuity
+    if (tailMessages.length && Array.isArray(newCtx?.chat)) {
+      if (newCtx.chat.length <= 1) newCtx.chat.splice(0, newCtx.chat.length, ...tailMessages);
+      else newCtx.chat.push(...tailMessages);
+      if (typeof newCtx.reloadCurrentChat === 'function') {
+        await saveChatConditional();
+        try { await newCtx.reloadCurrentChat(); } catch { /* ignore */ }
+      }
+    }
+
+    syncInjection();
+    saveState();
+    await saveChatConditional();
+    emitStory({ scope: RENDER_SCOPES.ALL, carriedOver: true });
+    return {
+      snapshot: snapshot(),
+      summaryCount: carriedSummaries.epic.length + carriedSummaries.stage.length + carriedSummaries.story.length,
+      stageCount: carriedSummaries.epic.length + carriedSummaries.stage.length,
+      uncoveredCarriedCount: carriedSummaries.story.length,
+      stagedBeforeCarry,
+      factCount: carriedFacts?.cards?.length || 0,
+      tailCount: tailMessages.length,
+    };
+  }
+
   return {
     initialize,
     isActivated,
@@ -2841,6 +3091,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     activate,
     applyMode,
     disableForChat,
+    carryOverToNewChat,
     saveSettings,
     savePreset,
     applyPreset,

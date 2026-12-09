@@ -820,9 +820,9 @@ export function insertPlanned(message, reply, scope = {}) {
   if (!paras.length) return {text: source, count: 0};
   // A model that thinks out loud may write sample blocks in its thinking: only the answer counts.
   const answer = String(reply ?? '').replace(/<(think|thinking|reasoning)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
-  const bodies = [...answer.matchAll(/<(i-img|img)(?=[\s>])[^<>]*>([^<]*)<\/\1\s*>/gi)].map(m => ({tag:m[1].toLowerCase(),body:m[2]}));
+  const bodies = [...answer.matchAll(/<(i-img|img)(?=[\s>])[^<>]*>((?:(?!<\/?(?:i-img|img)(?=[\s/>]))[\s\S])*?)<\/\1\s*>/gi)].map(m => ({tag:m[1].toLowerCase(),body:m[2]}));
   // Cut off at the length limit: the last block, without its unfinished line, when it is the only one.
-  const open = !bodies.length && answer.match(/<(i-img|img)(?=[\s>])[^<>]*>([^<]*)$/i);
+  const open = !bodies.length && answer.match(/<(i-img|img)(?=[\s>])[^<>]*>((?:(?!<\/?(?:i-img|img)(?=[\s/>]))[\s\S])*)$/i);
   if (open) bodies.push({tag:open[1].toLowerCase(),body:/\n\s*$/.test(open[2]) ? open[2] : open[2].replace(/\n[^\n]*$/, '')});
   for (const {tag,body:raw} of bodies) {
     const at = raw.match(/(?:^|\n)\s*位置\s*[:：]\s*P?\s*(\d+)/i);
@@ -845,7 +845,9 @@ export const withoutPictures = message => String(message).replace(IMG_BLOCK, m =
 // ---------- <img> blocks in chat text ----------
 // Current form: the block above. Earlier forms, still read so old replies keep their pictures:
 // <img>prompt|characters</img> and <img prompt="…" characters="…">.
-const PAIRED = /<(?<tag>i-img|img)(?=[\s/>])(?<attrs>[^<>]*)>(?<body>[^<]*)<\/\k<tag>\s*>/gi;
+const PAIRED = /<(?<tag>i-img|img)(?=[\s/>])(?<attrs>[^<>]*)>(?<body>(?:(?!(?:<\/?(?:i-img|img)(?=[\s/>])))[\s\S])*?)<\/\k<tag>\s*>/gi;
+const ESCAPED_PAIRED = /&lt;(?<tag>i-img|img)(?=[\s/&])(?<attrs>(?:(?!&gt;)[\s\S])*)&gt;(?<body>(?:(?!&lt;\/?(?:i-img|img)(?=[\s/&]))[\s\S])*?)&lt;\/\k<tag>\s*&gt;/gi;
+const FENCED_PAIRED = /```(?:img|i-img|xml|html)?[ \t]*\r?\n\s*<(?<tag>i-img|img)(?=[\s/>])(?<attrs>[^<>]*)>(?<body>(?:(?!(?:<\/?(?:i-img|img)(?=[\s/>])))[\s\S])*?)<\/\k<tag>\s*>\s*\r?\n```/gi;
 const SINGLE = /<(?:i-img|img)(?=[\s/>])([^<>]*?)\/?>/gi;
 const attribute = (source, name) => {
   const m = source.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|“([^”]*)”)`, 'i'));
@@ -900,12 +902,27 @@ export function parseBlock(body) {
 export function parsePictures(message) {
   message = String(message);
   const tags = [];
+  const pushPaired = (m, {decode = false} = {}) => {
+    const attrs = decode ? m.groups.attrs.replace(/&quot;/gi, '"').replace(/&#39;/g, "'").replace(/&amp;/gi, '&') : m.groups.attrs;
+    if (/\bsrc\s*=/i.test(attrs)) return;
+    const rawBody = decode ? m.groups.body.replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;/g, "'").replace(/&amp;/gi, '&') : m.groups.body;
+    // Never swallow huge non-picture HTML blocks (e.g. accidental unclosed <img> spanning a full reply).
+    if (rawBody.length > 6000) return;
+    const spec = parseBlock(rawBody);
+    if (spec) { tags.push({start: m.index, end: m.index + m[0].length, prompt: spec.tags, who: spec.cast.map(c => c.name).join(','), spec, body: rawBody.trim()}); return; }
+    // If body contains other HTML tags and is not a structured picture block, ignore it.
+    if (/<[a-z/]/i.test(rawBody)) return;
+    const [body, ...who] = rawBody.split(/[|｜]/);
+    tags.push({start: m.index, end: m.index + m[0].length, prompt: attribute(attrs, 'prompt') ?? body.trim(), who: attribute(attrs, 'characters') ?? who.join(',')});
+  };
+  for (const m of message.matchAll(FENCED_PAIRED)) pushPaired(m);
   for (const m of message.matchAll(PAIRED)) {
-    if (/\bsrc\s*=/i.test(m.groups.attrs)) continue;
-    const spec = parseBlock(m.groups.body);
-    if (spec) { tags.push({start: m.index, end: m.index + m[0].length, prompt: spec.tags, who: spec.cast.map(c => c.name).join(','), spec, body: m.groups.body.trim()}); continue; }
-    const [body, ...who] = m.groups.body.split(/[|｜]/);
-    tags.push({start: m.index, end: m.index + m[0].length, prompt: attribute(m.groups.attrs, 'prompt') ?? body.trim(), who: attribute(m.groups.attrs, 'characters') ?? who.join(',')});
+    if (tags.some(t => t.start <= m.index && m.index < t.end)) continue;
+    pushPaired(m);
+  }
+  for (const m of message.matchAll(ESCAPED_PAIRED)) {
+    if (tags.some(t => t.start <= m.index && m.index < t.end)) continue;
+    pushPaired(m, {decode: true});
   }
   for (const m of message.matchAll(SINGLE)) {
     if (tags.some(t => t.start <= m.index && m.index < t.end) || /\bsrc\s*=/i.test(m[1])) continue;

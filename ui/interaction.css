@@ -80,6 +80,9 @@ html { overflow:hidden; overscroll-behavior:none }
 .field.held .sl-face{transform:scale(.9);transition-duration:.08s}
 .field.locked .sl-art{--key:var(--ink2)}
 .field.locked .slider[data-lock]{cursor:pointer}
+.lora-row .field.lora-slider{margin:2px 0 0}
+.lora-row .field.lora-slider .meter-label{margin:0;font-size:12px}
+.lora-row.off .field.lora-slider{opacity:.5}
 /* A tap on the knob leaves the browser's own focus ring on the input (a wide blue box around the whole rail). The
    lock's knob is what was pressed, so the ring goes on the knob — and only for the keys, not for a tap. */
 .slider[data-lock]:focus{outline:none}

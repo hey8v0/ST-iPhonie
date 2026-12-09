@@ -1,6 +1,7 @@
 // What the plugin understands of a ComfyUI workflow, so that nobody has to edit one by hand: the forms a workflow comes
 // in (API JSON, the editor's own JSON, a picture ComfyUI saved), which node takes the prompt, the size, the steps…,
 // every node's values for the phone, and switching nodes off. Pure: no requests and no settings here.
+import {isLoraManager, managerLoraEntries} from './comfy-loras.js';
 export const isLink = v => Array.isArray(v) && v.length === 2 && (typeof v[0] === 'string' || typeof v[0] === 'number') && Number.isInteger(v[1]) && v[1] >= 0;
 const isGraph = data => !!data && typeof data === 'object' && !Array.isArray(data) && Object.values(data).some(n => n && typeof n === 'object' && typeof n.class_type === 'string');
 const graphOf = text => { const graph = typeof text === 'string' ? JSON.parse(text) : text; if (!graph || typeof graph !== 'object' || Array.isArray(graph)) throw Error('工作流格式不对'); return graph; };
@@ -385,11 +386,8 @@ export function mapWorkflow(text, {prompt} = {}) {
 const LORA_TYPES = new Set(['LoraLoader', 'LoraLoaderModelOnly']);
 export function summarizeComfyImport(text) {
   const nodes = Object.values(graphOf(text)).filter(node => typeof node?.class_type === 'string');
-  const managers = nodes.filter(node => /\(LoraManager\)$|^Lora(?:Loader|TextLoader|Stacker)LM$/i.test(node.class_type));
-  const entries = managers.flatMap(node => {
-    const value = node.inputs?.loras;
-    return Array.isArray(value) ? value : Array.isArray(value?.__value__) ? value.__value__ : [];
-  });
+  const managers = nodes.filter(isLoraManager);
+  const entries = managers.flatMap(managerLoraEntries);
   return {
     nodeCount: nodes.length,
     standardLoraCount: nodes.filter(node => LORA_TYPES.has(node.class_type)).length,

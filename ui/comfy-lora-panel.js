@@ -11,20 +11,20 @@ export function comfyLoraPanel({ctx, api, rerender}) {
   let names = [], loaded = false, request = 0, controller = null, disposed = false;
   function row(n, off) {
     const name = esc(shortLora(n.name));
-    if (n.reason) return `<div class="lora-row locked"><div class="lora-head"><strong title="${esc(n.name)}">${name}</strong></div><p class="hint error-copy">${esc(n.reason)}</p></div>`;
+    if (n.reason) return `<div class="lora-row locked"><div class="lora-head"><strong title="${esc(n.name)}">${name}</strong></div><p class="hint error-copy">${esc(n.reason)}${n.manager ? ` · ${off ? '未启用' : '已启用'} · 强度 ${esc(String(amount(n.strength_model)))}` : ''}</p></div>`;
     // −2 to 2 covers nearly every LoRA; a workflow's own stronger value widens the range instead of being cut down.
-    const slider = (key, label, value) => `<label class="lora-strength"><span>${label}</span><input class="slider" type="range" min="${Math.min(-2, Math.floor(amount(value)))}" max="${Math.max(2, Math.ceil(amount(value)))}" step="0.05" value="${amount(value)}" data-lora-strength="${key}" data-id="${esc(n.id)}" aria-label="${name} ${label}"${off ? ' disabled' : ''}><output>${amount(value)}</output></label>`;
+    const slider = (key, label, value) => `<div class="field lora-slider"><div class="meter-label"><span>${label}</span><output>${amount(value)}</output></div><input class="slider" type="range" min="${Math.min(-2, Math.floor(amount(value)))}" max="${Math.max(2, Math.ceil(amount(value)))}" step="0.05" value="${amount(value)}" data-lora-strength="${key}" data-id="${esc(n.id)}" aria-label="${name} ${label}"${off ? ' disabled' : ''}></div>`;
     return `<div class="lora-row${off ? ' off' : ''}">
-      <div class="lora-head"><input type="checkbox" class="switch" data-lora-toggle="${esc(n.id)}" ${off ? '' : 'checked'} aria-label="使用 ${name}"><strong title="${esc(n.name)}">${name}</strong>${btn('lora-remove', icon('trash'), 'text-button', `data-id="${esc(n.id)}" aria-label="从方案里移除 ${name}"`)}</div>
+      <div class="lora-head"><input type="checkbox" class="switch" data-lora-toggle="${esc(n.id)}" ${off ? '' : 'checked'} aria-label="使用 ${name}"><strong title="${esc(n.name)}">${name}</strong>${n.manager ? '<span class="hint">LoRA Manager</span>' : btn('lora-remove', icon('trash'), 'text-button', `data-id="${esc(n.id)}" aria-label="从方案里移除 ${name}"`)}</div>
       ${slider('strength_model', '强度', n.strength_model)}${n.modelOnly ? '' : slider('strength_clip', '文字', n.strength_clip)}
     </div>`;
   }
   function html(info) {
     if (!info) return '';
-    const off = new Set(info.disabled), using = info.nodes.filter(n => !off.has(n.id)).length;
+    const off = new Set(info.disabled), isOff = n => n.manager ? !n.active : off.has(n.id), using = info.nodes.filter(n => !isOff(n)).length;
     return groupTitle(`LoRA · ${using}/${info.nodes.length} 在用`, help('每行一个 LoRA。开关决定这次画不画进去，关掉的仍留在方案里；「强度」是对画面的影响，「文字」是对提示词理解的影响，1 是原样，0 是没有。改动马上保存进正在用的方案。'))
       + (info.error ? `<p class="hint error-copy">${esc(info.error)}</p>` : '')
-      + (info.nodes.length ? `<div class="group pad lora-list">${info.nodes.map(n => row(n, off.has(n.id))).join('')}</div>` : '<p class="hint">这套方案里还没有 LoRA。</p>')
+      + (info.nodes.length ? `<div class="group pad lora-list">${info.nodes.map(n => row(n, isOff(n))).join('')}</div>` : '<p class="hint">这套方案里还没有 LoRA。</p>')
       + `<div class="actions">${btn('lora-add', icon('add') + '添加 LoRA', 'secondary', info.error ? 'disabled' : '')}</div>`;
   }
   function done(result) {
@@ -96,6 +96,6 @@ export function comfyLoraPanel({ctx, api, rerender}) {
     if (el.matches('[data-lora-toggle]')) edit({enabled: {[el.dataset.loraToggle]: el.checked}});
     else if (el.matches('[data-lora-strength]')) edit({updates: [{id: el.dataset.id, [el.dataset.loraStrength]: Number(el.value)}]});
   }
-  const slide = el => { el.nextElementSibling.textContent = el.value; };
+  const slide = el => { const out = el.closest('.lora-slider,.lora-strength')?.querySelector('output'); if (out) out.textContent = el.value; };
   return {html, click, change, slide, dispose() { disposed = true; request++; controller?.abort(); }};
 }

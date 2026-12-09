@@ -49,7 +49,9 @@ export function createJournalHost({
   };
   const chatKey = (c = ctxOf()) => {
     if (!c) return 'default';
-    return String(c.getCurrentChatId?.() || c.chatId || c.chat_id || (c.groupId ? `group:${c.groupId}` : `card:${c.characterId ?? c.name2 ?? 'default'}`));
+    const base = String(c.getCurrentChatId?.() || c.chatId || c.chat_id || (c.groupId ? `group:${c.groupId}` : `card:${c.characters?.[c.characterId]?.avatar ?? c.characterId ?? c.name2 ?? 'default'}`));
+    const integrity = String(c.chatMetadata?.integrity || '').trim();
+    return integrity ? `${base}#${integrity}` : base;
   };
   const emit = (detail = {}) => {
     if (disposed) return;
@@ -57,10 +59,29 @@ export function createJournalHost({
   };
 
   function readManualStore() {
-    const c = ctxOf(), key = chatKey();
+    const c = ctxOf(), key = chatKey(c);
     const meta = c?.chatMetadata?.[META_KEY];
-    if (meta && typeof meta === 'object') return normalizeManualStore(meta);
-    return normalizeManualStore(memoryManualByChat.get(key));
+    const store = meta && typeof meta === 'object'
+      ? normalizeManualStore(meta)
+      : normalizeManualStore(memoryManualByChat.get(key));
+    // Guard against SillyTavern branch/checkpoint copies inheriting auto-extracted journal state from future floors.
+    const chatLen = Array.isArray(c?.chat) ? c.chat.length : 0;
+    if (chatLen > 0 && Number.isInteger(store.extractedFloor) && store.extractedFloor >= chatLen) {
+      store.items = store.items.filter(x => x?.from === 'manual');
+      store.quests = store.quests.filter(x => x?.from === 'manual');
+      store.places = store.places.filter(x => x?.from === 'manual');
+      for (const [k, v] of Object.entries(store.notes || {})) {
+        if (v?.from !== 'manual') delete store.notes[k];
+      }
+      store.world = { time: '', weather: '', location: '' };
+      store.extractedFloor = -1;
+      memoryManualByChat.set(key, store);
+      if (c && typeof c.chatMetadata === 'object' && c.chatMetadata !== null) {
+        c.chatMetadata[META_KEY] = store;
+        try { (c.saveMetadataDebounced || c.saveMetadata)?.call(c)?.catch?.(() => {}); } catch { /* ignore */ }
+      }
+    }
+    return store;
   }
 
   function writeManualStore(next) {
@@ -81,7 +102,8 @@ export function createJournalHost({
   async function snapshot() {
     const c = ctxOf(), key = chatKey(c);
     const chat = Array.isArray(c?.chat) ? c.chat : [];
-    const roles = backend?.rolesHere?.() || settings?.()?.routes || [];
+    const spacePending = !!backend?.here?.()?.pending;
+    const roles = spacePending ? [] : (backend?.rolesHere?.() || settings?.()?.routes || []);
     let storyFacts = [];
     try {
       const st = storyHost?.()?.snapshot?.();

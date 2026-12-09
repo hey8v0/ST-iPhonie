@@ -2005,6 +2005,72 @@ export function storyApp(ctx) {
     ], { dialogOptions: { over: true } });
   }
 
+  async function openCarryOverDialog() {
+    let s = snap || loadSnapshot();
+    try { s = await ctx.api.storyScan() || s; } catch { /* fall back to cached snapshot */ }
+    const epicCount = (s.summaries?.epic || []).length;
+    const stageCount = (s.summaries?.stage || []).length;
+    const uncoveredCount = Number(s.overview?.unsummarizedStoryCount || 0);
+    const factCount = (s.facts?.cards || []).filter(c => c.status !== 'retired').length;
+    const totalFloors = Number(s.overview?.totalFloors || 0);
+    const sheet = openSheet('带着记忆开启新窗口', `<div class="story-sheet-stack">
+      <div class="story-scene-box">
+        <div><strong>当前窗口</strong> ${help('原聊天会完整留在历史记录里不被删除；新窗口会继承选中的浓缩记忆与事实卡片，楼层轻装重开、告别卡顿。')}：共 ${totalFloors} 楼 · ${epicCount + stageCount} 段阶段/多次总结${uncoveredCount ? ` · ${uncoveredCount} 条未归档近期摘要` : ''} · ${factCount} 张活跃事实卡</div>
+      </div>
+      <div class="group">
+        ${toggle('coSummaries', '带入浓缩长期记忆（多次 / 阶段总结）', true, '把已整理好的前情摘要无损带进新窗口。')}
+        ${toggle('coFacts', '带入全部剧情事实与主线脉络', true, '保留人物、关系、地点树、物品、线索、设定与便签。')}
+        ${toggle('coJournal', '同步带入手账记录', true, '一并迁移当前聊天的手账物品、委托与地点。')}
+      </div>
+      ${uncoveredCount > 0 ? field(`未归入阶段总结的 ${uncoveredCount} 条近期摘要（含自定义摘要块）`, select('coUncovered', 'carry', [
+        ['carry', '一起原样带入（推荐，秒开）'],
+        ['stage', '先归并成阶段总结再开新窗口'],
+      ])) : ''}
+      ${field('顺带接续最近几条对话（0 = 从开场白开始）', select('coRecent', '2', [
+        ['0', '0 条（全新开场白，仅带入背景记忆）'],
+        ['2', '最近 2 条（1 轮对话，自然衔接当前场景）'],
+        ['4', '最近 4 条（2 轮对话）'],
+        ['6', '最近 6 条（3 轮对话）'],
+      ]))}
+    </div>`, [
+      { label: '开启新窗口', style: 'primary', onClick: async (dlg, btnEl) => {
+        const includeSummaries = !!dlg.body.querySelector('[data-field="coSummaries"]')?.checked;
+        const includeFacts = !!dlg.body.querySelector('[data-field="coFacts"]')?.checked;
+        const includeJournal = !!dlg.body.querySelector('[data-field="coJournal"]')?.checked;
+        const uncoveredMode = dlg.body.querySelector('[data-field="coUncovered"]')?.value || 'carry';
+        const keepRecentMessages = Number(dlg.body.querySelector('[data-field="coRecent"]')?.value || 0);
+        if (!includeSummaries && !includeFacts && !includeJournal && !keepRecentMessages) {
+          ctx.notify('请至少勾选一项要带入新窗口的内容', { error: true });
+          return;
+        }
+        const origLabel = btnEl?.textContent || '开启新窗口';
+        if (btnEl) {
+          btnEl.disabled = true;
+          btnEl.textContent = includeSummaries && uncoveredCount > 0 && uncoveredMode === 'stage' ? '正在归并阶段总结…' : '正在开启新窗口…';
+        }
+        try {
+          const res = await ctx.api.storyCarryOverNewChat({ includeSummaries, includeFacts, includeJournal, keepRecentMessages, uncoveredMode });
+          const parts = [];
+          if (res?.stagedBeforeCarry) parts.push(`先归并 ${res.stagedBeforeCarry} 段阶段总结`);
+          parts.push(`带入 ${res?.summaryCount || 0} 段总结`);
+          parts.push(`${res?.factCount || 0} 张事实卡`);
+          if (res?.tailCount) parts.push(`${res.tailCount} 条近期对话`);
+          ctx.notify(`已带着记忆开启新窗口（${parts.join('、')}）`);
+          dlg.close();
+          refresh();
+        } finally {
+          if (btnEl) { btnEl.disabled = false; btnEl.textContent = origLabel; }
+        }
+      } },
+      { label: '取消', style: 'secondary', onClick: dlg => dlg.close() },
+    ]);
+    const sumToggle = sheet?.body?.querySelector('[data-field="coSummaries"]');
+    const uncSelect = sheet?.body?.querySelector('[data-field="coUncovered"]');
+    if (sumToggle && uncSelect) {
+      sumToggle.addEventListener('change', () => { uncSelect.disabled = !sumToggle.checked; });
+    }
+  }
+
   // ---- View Event Bindings ----
 
   view.on('click', '[data-action="pick-mode"]', el => {
@@ -2035,12 +2101,14 @@ export function storyApp(ctx) {
 
   view.on('click', '[data-action="more"]', async () => {
     const choice = await menu(ctx, '剧情 · 更多', [
+      { key: 'carry-over', icon: 'branch', label: '带着记忆开启新窗口', note: '保留长期总结与事实卡片' },
       { key: 'settings', icon: 'sliders', label: '模式与设置', note: '配置预设、模型拉取与全聊天通用设置' },
       { key: 'inspector', icon: 'eye', label: '查看上一轮提示词', note: '核对发给模型的记忆注入' },
       { key: 'archive', icon: 'layers', label: '发送精简与楼层收纳', note: '省 token 与隐藏已总结楼层' },
       { key: 'disable', icon: 'stop', label: '在当前聊天停用', note: '保留数据但停止注入与后台任务', danger: true },
     ]);
-    if (choice === 'settings') openSettingsDialog();
+    if (choice === 'carry-over') openCarryOverDialog();
+    else if (choice === 'settings') openSettingsDialog();
     else if (choice === 'inspector') openPromptInspector();
     else if (choice === 'archive') openArchiveDialog();
     else if (choice === 'disable') {

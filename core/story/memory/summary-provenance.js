@@ -107,6 +107,9 @@ export function resolveSummaryGraph(state) {
         if (node.duplicate || (byHash.get(node.hash)?.length > 1 && !node.id)) {
             // Two records sharing one old identity: which one a parent meant is unknown, so neither is used.
             status = {...failure('ambiguous_identity','相同文字的多条记录共用了旧身份，请预览来源修复',[node.key]),hard:true};
+        } else if (node.carriedOver || node.metadata?.carriedOver) {
+            // Memory intentionally carried over from a previous chat window: valid without old floor files.
+            status = ok();
         } else if (provenance) {
             if (provenance.version !== 2 || !Array.isArray(provenance.inputs) || !provenance.inputs.length) status = failure('unknown_version','来源版本无法识别或缺少输入',[node.key]);
             else {

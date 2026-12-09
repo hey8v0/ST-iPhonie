@@ -169,6 +169,7 @@ export function createSummaryRecoveryJournal({
     storage = null,
     getStorage = null,
     getChatId = () => '',
+    getChatIntegrity = () => '',
     keyPrefix = 'bakemono-memory-summary-recovery-v1',
 } = {}) {
     const baselineSignatures = new WeakMap();
@@ -269,6 +270,7 @@ export function createSummaryRecoveryJournal({
                 schemaVersion: 1,
                 recoveryLevel,
                 chatIdHash: stableHash(String(getChatId?.() || '')),
+                chatIntegrity: String(getChatIntegrity?.() || '').trim(),
                 revision,
                 signature: stableValueHash({ state: selectedState, messagePatches }),
                 updatedAt: new Date().toISOString(),
@@ -316,6 +318,12 @@ export function createSummaryRecoveryJournal({
         if (!payload) {
             rememberBaseline(state);
             return { status: 'none', revision: Number(state?.persistenceRevision || 0) };
+        }
+        const currentIntegrity = String(getChatIntegrity?.() || '').trim();
+        const payloadIntegrity = String(payload.chatIntegrity || '').trim();
+        if (currentIntegrity && payloadIntegrity && currentIntegrity !== payloadIntegrity) {
+            rememberBaseline(state);
+            return { status: 'integrity-mismatch', revision: Number(state?.persistenceRevision || 0) };
         }
         const savedRevision = Math.max(0, Number(state?.persistenceRevision || 0));
         const pendingRevision = Math.max(0, Number(payload.revision || 0));

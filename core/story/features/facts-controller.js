@@ -682,7 +682,7 @@ export function createFactsController({
         return current.settings;
     }
 
-    return { facts, pendingSummaries, unconsolidatedSummaries, pendingDeepStages, enqueueBatch, runBatch, maybeRun, maybeRunDeep, noteActivity, resume, onSummaryCommitted, runManual, runDeepManual, handleTaskResult, previewUpdate, applyDraft, discardDraft,
+    return { facts, pendingSummaries, unconsolidatedSummaries, pendingDeepStages, enqueueBatch, runBatch, maybeRun, maybeRunDeep, noteActivity, resume, clearIdle, onSummaryCommitted, runManual, runDeepManual, handleTaskResult, previewUpdate, applyDraft, discardDraft,
         undoLast, updateSettings, saveCard, addCard, mergeInto, deleteCard, cardHistory, legacySummary, importLegacy, sourceSignature, blockedBatch, chatShorterThanProgress,
         openConflicts, resolveConflict, injectionBudget, noteInjection, lastInjection, lastRequest };
 }
