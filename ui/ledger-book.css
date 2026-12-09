@@ -1,0 +1,406 @@
+/* 账本 (ui/ledger.js): 实体装订记账本拟物皮肤，沿用小手机语义色变量，自动适配日夜模式与各套主题皮肤。 */
+
+.view[data-app=ledger] .ledger-book{
+  position:relative;
+  margin:4px 0 12px;
+  padding:14px 13px 16px 24px;
+  border-radius:10px 20px 20px 10px;
+  background:var(--card);
+  border:1px solid var(--line);
+  box-shadow:
+    inset 16px 0 0 color-mix(in srgb,var(--accent-btn) 11%,var(--card2)),
+    inset 17px 0 0 var(--line),
+    inset 20px 0 0 color-mix(in srgb,var(--accent-btn) 22%,transparent),
+    3px 4px 0 -1px var(--card2),
+    3px 4px 0 var(--line),
+    var(--shadow);
+  overflow:hidden;
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=ledger] .ledger-book{
+    box-shadow:inset 16px 0 0 var(--card2),inset 17px 0 0 var(--line),3px 4px 0 -1px var(--card2),3px 4px 0 var(--line),var(--shadow);
+  }
+}
+
+/* 左侧装订线孔与纸张微横纹 */
+.view[data-app=ledger] .ledger-book::before{
+  content:"";
+  position:absolute;
+  top:14px;
+  bottom:14px;
+  left:5px;
+  width:7px;
+  background-image:radial-gradient(circle,var(--bg) 2.2px,transparent 2.6px);
+  background-size:7px 26px;
+  background-repeat:repeat-y;
+  opacity:.85;
+  pointer-events:none;
+}
+
+/* 顶部缎带书签 */
+.view[data-app=ledger] .ledger-ribbon{
+  position:absolute;
+  top:0;
+  right:18px;
+  width:18px;
+  height:26px;
+  background:var(--accent-btn);
+  clip-path:polygon(0 0,100% 0,100% 100%,50% 74%,0 100%);
+  opacity:.9;
+  pointer-events:none;
+}
+
+/* 账页抬头 + 复古印章 */
+.view[data-app=ledger] .ledger-masthead{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  padding:2px 24px 10px 2px;
+  margin-bottom:12px;
+  border-bottom:2px double var(--line);
+}
+.view[data-app=ledger] .ledger-folio{
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+  min-width:0;
+}
+.view[data-app=ledger] .ledger-folio-kicker{
+  font-size:10.5px;
+  font-weight:800;
+  letter-spacing:.12em;
+  text-transform:uppercase;
+  color:var(--accent-ink,var(--accent-btn));
+}
+.view[data-app=ledger] .ledger-folio-date{
+  font-size:14px;
+  font-weight:800;
+  color:var(--ink);
+  font-variant-numeric:tabular-nums;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+.view[data-app=ledger] .ledger-folio-meta{
+  font-size:11.5px;
+  color:var(--ink2);
+  font-variant-numeric:tabular-nums;
+}
+
+/* 复古椭圆形核对印章 */
+.view[data-app=ledger] .ledger-stamp{
+  flex:none;
+  display:inline-flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  min-width:58px;
+  padding:4px 9px;
+  border-radius:999px;
+  border:1.5px solid var(--accent-btn);
+  color:var(--accent-ink,var(--accent-btn));
+  font-size:10.5px;
+  font-weight:800;
+  letter-spacing:.08em;
+  line-height:1.2;
+  transform:rotate(-6deg);
+  background:color-mix(in srgb,var(--accent-btn) 7%,transparent);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent-btn) 30%,transparent);
+  user-select:none;
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=ledger] .ledger-stamp{background:var(--accent-soft)}
+}
+.view[data-app=ledger] .ledger-stamp.is-blank{
+  border-style:dashed;
+  border-color:var(--line);
+  color:var(--ink2);
+  background:transparent;
+  box-shadow:none;
+}
+
+/* 顶部索引纸签切换：今天 / 按月 */
+.view[data-app=ledger] .ledger-period{
+  margin:0 0 12px;
+  padding:3px;
+  border-radius:12px;
+  background:var(--card2);
+  border:1px solid var(--line);
+}
+.view[data-app=ledger] .ledger-period button{
+  min-height:38px;
+  border-radius:9px;
+  font-weight:800;
+}
+
+/* 月份翻页眉条 */
+.view[data-app=ledger] .ledger-month{
+  padding:4px 6px;
+  margin:0 0 12px;
+  border-radius:12px;
+  background:var(--card2);
+  border:1px dashed var(--line);
+}
+.view[data-app=ledger] .ledger-month strong{
+  font-variant-numeric:tabular-nums;
+  letter-spacing:.04em;
+}
+.view[data-app=ledger] .ledger-month .round-button{
+  min-width:38px;
+  min-height:38px;
+}
+
+/* 四柱总账格 */
+.view[data-app=ledger] .ledger-tiles{
+  gap:8px;
+  margin-bottom:14px;
+}
+.view[data-app=ledger] .ledger-tile{
+  position:relative;
+  padding:11px 12px 11px 14px;
+  border-radius:12px;
+  background:var(--card2);
+  border:1px solid var(--line);
+  box-shadow:none;
+  overflow:hidden;
+}
+.view[data-app=ledger] .ledger-tile::before{
+  content:"";
+  position:absolute;
+  top:9px;
+  bottom:9px;
+  left:0;
+  width:3.5px;
+  border-radius:0 3px 3px 0;
+  background:var(--tile-tone,var(--accent-btn));
+}
+.view[data-app=ledger] .ledger-tile[data-kind=text]{--tile-tone:var(--accent-btn)}
+.view[data-app=ledger] .ledger-tile[data-kind=voice]{--tile-tone:#2f9e8f}
+.view[data-app=ledger] .ledger-tile[data-kind=image]{--tile-tone:#d9822b}
+.view[data-app=ledger] .ledger-tile[data-kind=anlas]{--tile-tone:#c94b63}
+.view[data-app=ledger] .ledger-tile small{
+  font-size:11.5px;
+  letter-spacing:.02em;
+}
+.view[data-app=ledger] .ledger-tile strong{
+  font-size:21px;
+  font-variant-numeric:tabular-nums;
+  letter-spacing:-.01em;
+}
+.view[data-app=ledger] button.ledger-tile{
+  cursor:pointer;
+}
+.view[data-app=ledger] button.ledger-tile::after{
+  content:"";
+  position:absolute;
+  top:0;
+  right:0;
+  width:0;
+  height:0;
+  border-style:solid;
+  border-width:0 12px 12px 0;
+  border-color:transparent transparent transparent transparent;
+  transition:border-color .15s;
+}
+.view[data-app=ledger] button.ledger-tile[aria-pressed=true]{
+  background:color-mix(in srgb,var(--tile-tone,var(--accent-btn)) 10%,var(--card));
+  border-color:var(--tile-tone,var(--accent-btn));
+  box-shadow:0 2px 10px -4px color-mix(in srgb,var(--tile-tone,var(--accent-btn)) 40%,transparent);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=ledger] button.ledger-tile[aria-pressed=true]{
+    background:var(--accent-soft);
+    box-shadow:inset 0 0 0 1.5px var(--accent-btn);
+  }
+}
+.view[data-app=ledger] button.ledger-tile[aria-pressed=true]::after{
+  border-color:transparent var(--tile-tone,var(--accent-btn)) transparent transparent;
+}
+
+/* 方格账纸每日趋势图 */
+.view[data-app=ledger] .ledger-chart{
+  margin-bottom:8px;
+  padding:12px 12px 10px;
+  border-radius:12px;
+  background:var(--card2);
+  border:1px solid var(--line);
+  box-shadow:none;
+}
+.view[data-app=ledger] .ledger-head{
+  padding-bottom:8px;
+  margin-bottom:8px;
+  border-bottom:1px dashed var(--line);
+}
+.view[data-app=ledger] .ledger-read{
+  font-variant-numeric:tabular-nums;
+}
+.view[data-app=ledger] .ledger-top{
+  padding:2px 7px;
+  border-radius:999px;
+  background:var(--card);
+  border:1px solid var(--line);
+  color:var(--ink2);
+  font-variant-numeric:tabular-nums;
+}
+.view[data-app=ledger] .ledger-plot{
+  height:108px;
+  background-image:repeating-linear-gradient(
+    to top,
+    transparent 0,
+    transparent 26px,
+    color-mix(in srgb,var(--line) 75%,transparent) 26px,
+    color-mix(in srgb,var(--line) 75%,transparent) 27px
+  );
+  border-bottom:1.5px solid var(--ink2);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=ledger] .ledger-plot{background-image:none}
+}
+.view[data-app=ledger] .ledger-col i{
+  border-radius:3px 3px 0 0;
+}
+.view[data-app=ledger] .ledger-col[data-on] i{
+  box-shadow:0 -2px 0 0 color-mix(in srgb,var(--accent-btn) 45%,transparent);
+}
+
+/* 每天的数字折页附表 */
+.view[data-app=ledger] .ledger-table{
+  margin:0 0 12px;
+  padding:2px 10px;
+  border-radius:10px;
+  background:var(--card2);
+  border:1px solid var(--line);
+}
+.view[data-app=ledger] .ledger-table summary{
+  padding:8px 2px;
+  font-size:12.5px;
+}
+.view[data-app=ledger] .ledger-table-row{
+  border-top:1px dashed var(--line);
+  font-size:12.5px;
+}
+
+/* 科目分栏记账横线页 */
+.view[data-app=ledger] .ledger-sections{
+  display:grid;
+  gap:12px;
+  margin-top:4px;
+}
+.view[data-app=ledger] .ledger-section .group-title{
+  display:flex;
+  align-items:center;
+  justify-content:flex-start;
+  gap:7px;
+  margin:0 0 6px;
+  padding:0 2px 5px;
+  border-bottom:1.5px solid var(--line);
+  font-size:12.5px;
+  font-weight:800;
+  letter-spacing:.04em;
+  color:var(--ink);
+}
+.view[data-app=ledger] .ledger-section .group-title::before{
+  content:"";
+  width:7px;
+  height:7px;
+  border-radius:2px;
+  background:var(--sec-tone,var(--accent-btn));
+  transform:rotate(45deg);
+  flex:none;
+}
+.view[data-app=ledger] .ledger-section[data-sec=text]{--sec-tone:var(--accent-btn)}
+.view[data-app=ledger] .ledger-section[data-sec=voice]{--sec-tone:#2f9e8f}
+.view[data-app=ledger] .ledger-section[data-sec=image]{--sec-tone:#d9822b}
+.view[data-app=ledger] .ledger-section[data-sec=other]{--sec-tone:#7c6ee6}
+
+.view[data-app=ledger] .ledger-section .group{
+  margin:0;
+  padding:2px 11px;
+  border-radius:12px;
+  background:var(--card2);
+  border:1px solid var(--line);
+  box-shadow:none;
+}
+.view[data-app=ledger] .ledger-row{
+  padding:10px 0;
+}
+.view[data-app=ledger] .ledger-row+.ledger-row{
+  border-top:1px dashed var(--line);
+}
+.view[data-app=ledger] .ledger-row-top{
+  align-items:baseline;
+  font-size:13.5px;
+}
+.view[data-app=ledger] .ledger-row-top b{
+  color:var(--ink);
+  font-variant-numeric:tabular-nums;
+}
+.view[data-app=ledger] .ledger-bar{
+  height:6px;
+  margin-top:6px;
+  border-radius:999px;
+  background:color-mix(in srgb,var(--sec-tone,var(--accent-btn)) 14%,var(--card));
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=ledger] .ledger-bar{background:var(--card)}
+}
+.view[data-app=ledger] .ledger-bar b{
+  border-radius:999px;
+  background:var(--sec-tone,var(--accent-btn));
+}
+.view[data-app=ledger] .ledger-row small{
+  margin-top:4px;
+  font-size:11.5px;
+  color:var(--ink2);
+  font-variant-numeric:tabular-nums;
+}
+
+/* 账页底脚合计划线 */
+.view[data-app=ledger] .ledger-footer{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  margin-top:14px;
+  padding-top:10px;
+  border-top:2px double var(--line);
+  font-size:11.5px;
+  color:var(--ink2);
+  font-variant-numeric:tabular-nums;
+}
+.view[data-app=ledger] .ledger-actions{
+  margin-top:0;
+  justify-content:flex-end;
+}
+.view[data-app=ledger] .ledger-actions .text-button{
+  min-height:36px;
+  padding:6px 10px;
+  font-size:12.5px;
+}
+
+/* 空账页融入纸页质感 */
+.view[data-app=ledger] .ledger-book .empty{
+  margin:6px 0 4px;
+  padding:22px 14px;
+  border-radius:12px;
+  border:1px dashed var(--line);
+  background:var(--card2);
+}
+
+/* 窄屏 320px 适配 */
+@media (max-width:348px){
+  .view[data-app=ledger] .ledger-book{
+    padding:12px 10px 14px 19px;
+    box-shadow:
+      inset 12px 0 0 color-mix(in srgb,var(--accent-btn) 11%,var(--card2)),
+      inset 13px 0 0 var(--line),
+      2px 3px 0 -1px var(--card2),
+      2px 3px 0 var(--line),
+      var(--shadow);
+  }
+  .view[data-app=ledger] .ledger-book::before{left:3px;width:6px}
+  .view[data-app=ledger] .ledger-masthead{padding-right:16px}
+  .view[data-app=ledger] .ledger-stamp{min-width:50px;padding:3px 7px;font-size:10px}
+  .view[data-app=ledger] .ledger-tile strong{font-size:19px}
+}

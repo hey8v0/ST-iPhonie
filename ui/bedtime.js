@@ -201,7 +201,7 @@ export function bedtimeView(ctx, v) {
   const update = () => render();
   const off = api.subscribe?.(e => { if (e.type === 'bedtime') update(); });
   v.onBedtime = update;
-  return {open, pagePath() {
+  return {open, resume() { if (active && !v.disposed) render(); }, pagePath() {
     const path = library ? ['library'] : [];
     if (playingId) path.push(playingId);
     return path;
@@ -209,5 +209,5 @@ export function bedtimeView(ctx, v) {
     if (playingId) { api.bedtimeStop(); return true; }
     if (library) { library = false; render(); return true; }
     return false;
-  }, leave() { active = false; api.bedtimeStop?.(); playingId = ''; swipes?.dispose(); swipes = null; v.root.classList.remove('bedtime-dark'); }, dispose() { if(active)api.bedtimeStop?.();active = false; swipes?.dispose(); off?.(); }};
+  }, leave() { if (active) api.bedtimeStop?.(); active = false; playingId = ''; swipes?.dispose(); swipes = null; v.root.classList.remove('bedtime-dark'); }, dispose() { if(active)api.bedtimeStop?.();active = false; swipes?.dispose(); off?.(); }};
 }

@@ -269,6 +269,13 @@
 .sttts-context-menu{position:fixed;z-index:2147483000;display:flex;flex-direction:column;width:max-content;min-width:0;max-width:calc(100vw - 16px);box-sizing:border-box;padding:5px;border:1px solid var(--SmartThemeBorderColor,rgba(128,128,128,.4));border-radius:10px;background:var(--SmartThemeBlurTintColor,#242424);color:var(--SmartThemeBodyColor,#eee);box-shadow:0 5px 20px #0003;-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);font:inherit}
 .sttts-context-menu button{width:auto;min-width:0;max-width:100%;box-sizing:border-box;margin:0;border:0;background:transparent;color:inherit;font:inherit;text-align:left;padding:10px 12px;min-height:40px;border-radius:6px;cursor:pointer;white-space:normal;overflow-wrap:anywhere}
 .sttts-context-menu button:hover,.sttts-context-menu button:focus-visible{background:var(--SmartThemeQuoteColor,#555);outline:1px solid var(--SmartThemeBorderColor,#888)}
+.sttts-context-menu.sttts-menu-grouped{width:min(286px,calc(100vw - 16px));padding:8px;gap:8px;border-radius:12px}
+.sttts-menu-section+.sttts-menu-section{padding-top:7px;border-top:1px solid var(--SmartThemeBorderColor,rgba(128,128,128,.28))}
+.sttts-menu-heading{font-size:11px;font-weight:700;letter-spacing:.04em;opacity:.68;padding:0 4px 5px}
+.sttts-menu-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+.sttts-context-menu.sttts-menu-grouped button{width:100%;padding:8px 9px;min-height:38px;border-radius:8px;text-align:center;font-size:13px;line-height:1.25;background:rgba(128,128,128,.12);border:1px solid transparent}
+.sttts-context-menu.sttts-menu-grouped button.sttts-menu-wide{grid-column:1 / -1}
+.sttts-context-menu.sttts-menu-grouped button.sttts-menu-primary{font-weight:700;border-color:var(--SmartThemeBorderColor,rgba(128,128,128,.36))}
 .sttts-tools-entry{background:transparent;border:0;color:inherit;font-size:inherit;cursor:pointer}
 
 /* The collapsed line moves only when its measured text exceeds the pill. */

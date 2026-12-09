@@ -1,5 +1,6 @@
-import { ensureChronicle } from '../memory/story-state.js';
-import { detachedChatState } from './chat-ready.js';
+import { ensureChronicle, messageRevision } from '../memory/story-state.js';
+import { computeChatAnchor, detachedChatState, resolveChatId, resolveChatScope } from './chat-ready.js';
+import { getHash } from '../shared/text.js';
 import { removeRpVectorCache } from '../vector/source-policy.js';
 import { migrateLegacyRuleDefaults } from '../config/legacy-rule-defaults.js';
 import { normalizeFacts } from '../facts/model.js';
@@ -117,6 +118,83 @@ export function createChatStateService({
         return false;
     }
 
+    function hasLegacyChronicleMismatch(state, sourceChat) {
+        if (state?.carriedOver || !Array.isArray(sourceChat) || sourceChat.length < 2) return false;
+        const prevSources = state?.chronicle?.sources;
+        if (!Array.isArray(prevSources) || prevSources.length < 2) return false;
+        const prevPostGreeting = prevSources.slice(1, Math.min(prevSources.length, 6)).filter(Boolean);
+        if (!prevPostGreeting.length) return false;
+        const currentAnchors = new Set();
+        const currentRevisions = new Set();
+        for (let i = 1; i < Math.min(sourceChat.length, 6); i++) {
+            const m = sourceChat[i];
+            if (!m) continue;
+            currentAnchors.add(getHash(JSON.stringify([m.send_date || '', m.name || '', !!m.is_user])));
+            currentRevisions.add(messageRevision(m));
+        }
+        if (!currentAnchors.size) return false;
+        const anyMatched = prevPostGreeting.some(src =>
+            (src.anchor && currentAnchors.has(src.anchor))
+            || (src.revision && currentRevisions.has(src.revision))
+        );
+        return !anyMatched;
+    }
+
+    function purgeForeignSaveData(state) {
+        const isCarried = item => !!(item?.carriedOver || item?.metadata?.carriedOver);
+        let prunedCount = 0;
+        const filterKeepCarried = arr => {
+            const src = Array.isArray(arr) ? arr : [];
+            const kept = src.filter(isCarried);
+            prunedCount += Math.max(0, src.length - kept.length);
+            return kept;
+        };
+        prunedCount += (state.blocks?.length || 0) + (state.scanPreview?.length || 0);
+        state.blocks = [];
+        state.scanPreview = [];
+        state.storySummaries = filterKeepCarried(state.storySummaries);
+        state.stageSummaries = filterKeepCarried(state.stageSummaries);
+        state.epicSummaries = filterKeepCarried(state.epicSummaries);
+        state.coveredBlockHashes = [];
+        state.coveredStageHashes = [...getActiveCoveredStageHashes(state)];
+        state.hiddenMessageIds = [];
+        state.customHiddenMessageIds = [];
+        if (state.autoHideRecent && typeof state.autoHideRecent === 'object') state.autoHideRecent.managedMessageIds = [];
+        state.autoSummaryTransactions = [];
+        state.drafts = [];
+        state.history = [];
+        state.taskQueue = [];
+        state.memoryRecords = [];
+        state.chronicle = null;
+        if (state.vectorMemory && typeof state.vectorMemory === 'object') {
+            prunedCount += (state.vectorMemory.records?.length || 0);
+            state.vectorMemory.records = [];
+            state.vectorMemory.lastHits = [];
+            state.vectorMemory.dirty = true;
+            state.vectorMemory.dirtyReason = '检测到跨档串入，已清空旧对话向量索引';
+            state.vectorMemory.lastIndexedSignature = '';
+        }
+        if (state.facts && typeof state.facts === 'object') {
+            const prevCards = Array.isArray(state.facts.cards) ? state.facts.cards : [];
+            const keptCards = prevCards.filter(c => c && c.carriedOver === true);
+            prunedCount += Math.max(0, prevCards.length - keptCards.length);
+            state.facts.cards = keptCards;
+            state.facts.lastIntegratedFloor = -1;
+            state.facts.integrated = {};
+            state.facts.doneStages = [];
+            state.facts.deepDoneStages = [];
+            state.facts.conflicts = [];
+            state.facts.history = [];
+            if (!state.carriedOver && state.facts.reflection) {
+                state.facts.reflection = { mainline: '', threads: '', arcs: '', tensions: '', updatedAt: null };
+            }
+        }
+        const parts = getInjectionMemoryParts(state);
+        state.generatedMemory = parts.memory;
+        state.injection.content = renderInjectionContent(state);
+        return prunedCount;
+    }
+
     function sanitizeChatStateWhenStructureChanges(state) {
         const context = getContext();
         const sourceChat = context.chat || getFallbackChat() || [];
@@ -124,17 +202,52 @@ export function createChatStateService({
         const previousLength = sanitizedChatLengths.get(state);
         const maxId = chatLength - 1;
         const currentIntegrity = String(getChatMetadata?.()?.integrity || '').trim();
+        const currentChatId = resolveChatId(context);
+        const currentScope = resolveChatScope(context);
+        const currentAnchor = computeChatAnchor(sourceChat);
         const guard = state.chatGuard && typeof state.chatGuard === 'object' ? state.chatGuard : (state.chatGuard = {});
-        const branchedCopy = !!(currentIntegrity && guard.ownerIntegrity && guard.ownerIntegrity !== currentIntegrity);
+        const scopeMismatch = !!(currentScope && guard.ownerScope && guard.ownerScope !== currentScope);
+        const anchorMismatch = !!(currentAnchor && guard.ownerAnchor && guard.ownerAnchor !== currentAnchor);
+        const legacyMismatch = previousLength === undefined && !guard.ownerAnchor && hasLegacyChronicleMismatch(state, sourceChat);
+        const foreignSave = scopeMismatch || anchorMismatch || legacyMismatch;
+        const branchedCopy = !foreignSave && (
+            !!(currentIntegrity && guard.ownerIntegrity && guard.ownerIntegrity !== currentIntegrity)
+            || !!(currentChatId && guard.ownerChatId && guard.ownerChatId !== currentChatId)
+        );
+        if (foreignSave) {
+            const prunedCount = purgeForeignSaveData(state);
+            state.chatGuard = {
+                ...(state.chatGuard || {}),
+                ownerIntegrity: currentIntegrity || '',
+                ownerChatId: currentChatId || '',
+                ownerScope: currentScope || '',
+                ownerAnchor: currentAnchor || '',
+                lastPrunedAt: new Date().toISOString(),
+                lastPrunedCount: prunedCount,
+                lastPrunedReason: '检测到当前聊天与旧存档不属于同一对话，已自动清理串入的旧记忆与剧情事实',
+            };
+            if (isChatReady?.() !== false) saveState();
+            sanitizedChatLengths.set(state, chatLength);
+            return;
+        }
         if (previousLength === chatLength && !branchedCopy) {
+            if (isChatReady?.() !== false) {
+                if (currentIntegrity && !guard.ownerIntegrity) guard.ownerIntegrity = currentIntegrity;
+                if (currentChatId && !guard.ownerChatId) guard.ownerChatId = currentChatId;
+                if (currentScope && !guard.ownerScope) guard.ownerScope = currentScope;
+                if (currentAnchor && !guard.ownerAnchor) guard.ownerAnchor = currentAnchor;
+            }
             return;
         }
         // Sanitize whenever the chat shrunk OR on first load of a branch/checkpoint copy whose stored floors exceed chatLength.
         if (shouldSanitizeChatState(previousLength, chatLength) || (chatLength > 0 && hasOutOfRangeData(state, maxId))) {
             sanitizeCurrentChatState(state, { branchedCopy });
         }
-        if (currentIntegrity && isChatReady?.() !== false) {
-            guard.ownerIntegrity = currentIntegrity;
+        if (isChatReady?.() !== false) {
+            if (currentIntegrity) guard.ownerIntegrity = currentIntegrity;
+            if (currentChatId) guard.ownerChatId = currentChatId;
+            if (currentScope) guard.ownerScope = currentScope;
+            if (currentAnchor) guard.ownerAnchor = currentAnchor;
         }
         sanitizedChatLengths.set(state, chatLength);
     }

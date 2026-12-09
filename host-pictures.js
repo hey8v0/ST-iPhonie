@@ -331,7 +331,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   }
   async function planReply(id, {voiced: wantVoice, pictured: wantPictures, force = false, phoned = false, revoice = false}) {
     const ctx = context(), s = settings(), original = ctx.chat[id];
-    if (!original || original.is_user || original.is_system || (!wantVoice && !wantPictures)) return {voiced: 0, pictured: 0};
+    if (!storyReply(original) || (!wantVoice && !wantPictures)) return {voiced: 0, pictured: 0};
     if (planning.has(id)) throw Error('这条回复正在处理，请稍后再试');
     planning.add(id);
     notice(wantVoice && wantPictures ? '正在给这条回复配音、挑画面……' : wantVoice ? '正在给这条回复配音……' : '正在给这条回复挑画面……');
@@ -914,7 +914,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const chat = context().chat;
     for (let id = chat.length - 1; id >= 0; id--) {
       const m = chat[id];
-      if (!m || m.is_user || m.is_system) continue;
+      if (!storyReply(m)) continue;
       if (settings().draw.mode === 'manual') return drawMessage(id);
       const done = await planPictures(id, {force: true});
       if (done) { registerAppearances(context().chat[id]); if (settings().draw.auto) await autoPictures(id); }
@@ -933,7 +933,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       if (done?.voiced) return done.voiced;
     }
     const m = context().chat[id];
-    if (!m || m.is_user || m.is_system) throw Error('这层楼不是角色的回复');
+    if (!storyReply(m)) throw Error('这层楼不是角色的回复');
     if (!voice) throw Error('配音没有开');
     // Strip only the working text; the live reply stays intact until a valid answer is committed.
     const {voiced, skipped} = await planReply(id, {voiced: true, pictured: false, revoice: !!voice.has(m.mes)});
@@ -945,7 +945,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const chat = context().chat;
     for (let id = chat.length - 1; id >= 0; id--) {
       const m = chat[id];
-      if (!m || m.is_user || m.is_system) continue;
+      if (!storyReply(m)) continue;
       return voiceMessage(id);
     }
     throw Error('聊天里还没有角色的回复');

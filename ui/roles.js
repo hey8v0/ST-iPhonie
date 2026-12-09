@@ -11,7 +11,8 @@ import {pickPicture} from './draw-images.js';
 import {VOICE_GENDERS, VOICE_AGES, poolLine, poolKey, readPoolFile, poolFile, guessVoice} from '../core/auto-voice.js';
 import {saveFile} from '../download.js';
 import {icon, halo} from './icons.js';
-import {activeAppearancePreset, syncActiveAppearancePreset, selectAppearancePreset, addAppearancePreset, renameAppearancePreset, deleteAppearancePreset} from '../core/routes.js';
+import {lockSliders} from './slider-lock.js';
+import {activeAppearancePreset, syncActiveAppearancePreset, selectAppearancePreset, addAppearancePreset, renameAppearancePreset, deleteAppearancePreset, roleVolume} from '../core/routes.js';
 
 function barcode(seed) {
   let h = 0, bars = '';
@@ -208,6 +209,8 @@ export function rolesApp(ctx) {
     fishSubscription: route.engine === 'fish' && api.fishSubscriptionStatus?.()?.connected === true
   });
   const speedLabel = speed => !speed ? '当前不可调' : speed.value === undefined ? '跟随引擎' : `${speed.value.toFixed(2)}×`;
+  const volumePercent = route => Math.round(roleVolume(route) * 100);
+  const tuneSummary = (route, connection) => `${speedLabel(speedFor(route, connection))} · ${volumePercent(route)}%`;
 
   function editSpeed() {
     const route = current, engine = route.engine, speed = speedFor(route);
@@ -240,7 +243,10 @@ export function rolesApp(ctx) {
       if (custom) binding.speed = value.valueAsNumber;
       else delete binding.speed;
       d.close();
-      v.root.querySelector('[data-role-speed-label]').textContent = speedLabel(speedFor(route));
+      const spEl = v.root.querySelector('[data-role-speed-label]');
+      if (spEl) spEl.textContent = speedLabel(speedFor(route));
+      const tuneEl = v.root.querySelector('[data-role-tune-label]');
+      if (tuneEl) tuneEl.textContent = tuneSummary(route);
       changed();
     });
   }
@@ -277,8 +283,15 @@ export function rolesApp(ctx) {
           ${mimo === 'design'
             ? field('音色描述', textArea('voice', r.voice, 'rows="3" placeholder="例如：二十岁出头的女生，声音清亮，带点慵懒，说话慢悠悠的"'), '用一到四句话描述：性别年龄、音色质感、情绪语气、语速节奏。不要写混响、回声这类后期效果，也不要写“普通”“正常”这种模糊的词。')
             : field(mimo === 'clone' ? '克隆样本' : r.engine === 'custom' ? '音色' : '音色 ID', input('voice', r.voice, 'text', `placeholder="${mimo === 'clone' ? '填克隆样本的名字，或从列表选择' : r.engine === 'custom' ? '音色的名字或者音色 ID，或从列表选择' : '粘贴音色 ID 或从列表选择'}" autocomplete="off"`), r.engine === 'custom' ? '「自己的接口」里添加过的音色写它的名字；没添加的，直接填服务认的音色 ID 就行（比如公益站音色页网址的最后一段，粘贴整个网址也可以）。服务列出了音色的，「从列表选」里都有。' : '')}
-          <button type="button" class="setting-row" data-action="role-speed" aria-haspopup="dialog" style="width:100%;border-top:1px solid var(--line)"><span>语速</span><span style="color:var(--ink2)"><small data-role-speed-label>${speedLabel(speedFor(r, c))}</small>${icon('next')}</span></button>
         </div>
+        <details data-group="role-voice-tune"><summary>语速与音量<small class="fold-note" data-role-tune-label>${esc(tuneSummary(r, c))}</small></summary><div class="fold-body">
+          <button type="button" class="setting-row" data-action="role-speed" aria-haspopup="dialog" style="width:100%;padding-inline:2px"><span>语速</span><span style="color:var(--ink2)"><small data-role-speed-label>${speedLabel(speedFor(r, c))}</small>${icon('next')}</span></button>
+          <div class="field" style="margin:8px 0 0;padding-top:8px;border-top:1px solid var(--line)">
+            <div class="meter-label"><span>单独音量${help('单独微调这个角色说话时的音量（20%–200%），乘在主音量上，不影响其他角色。比如某个音色天生偏响或偏轻时可以在这里拉平。')}</span><output data-role-volume-out>${volumePercent(r)}%</output></div>
+            <input class="slider" type="range" min="20" max="200" step="5" value="${volumePercent(r)}" data-role-volume="volume" data-id="${esc(r.id || 'new')}" aria-label="角色单独音量">
+          </div>
+          <div class="actions" style="margin:4px 0 0;justify-content:flex-end">${btn('role-volume-reset', '恢复 100%', 'text-button', volumePercent(r) === 100 ? 'hidden' : '')}</div>
+        </div></details>
         <details data-group="role-model"><summary>${modelTitle(r)}<small class="fold-note">${esc([modelNote(r), r.language ? languageName(r.language) : '跟随默认'].filter(Boolean).join(' · '))}</small></summary><div class="fold-body">
           ${modelField(r, c, schema)}
           ${languageField('language', r.language || '', true, typedLanguages(api.getState()))}
@@ -293,6 +306,7 @@ export function rolesApp(ctx) {
         <div class="savebar" data-engine="${r.engine}"><span class="save-state" data-save-state>草稿</span>${btn('audition', icon('play', true) + '试听', 'secondary')}${btn('save-role', '保存', 'primary')}</div>
         ${pending ? `<div class="actions" data-engine="${r.engine}">${btn('continue-role', '保存并继续朗读', 'primary')}</div>` : ''}
         ${r.id ? `<div class="actions">${btn('delete-role', icon('trash') + '删除角色配音', 'text-button danger-text')}</div>` : ''}`);
+    lockSliders(v.root, ctx.win);
   }
 
   const render = () => current ? renderEditor() : renderList();
@@ -614,12 +628,31 @@ export function rolesApp(ctx) {
     const n = v.root.querySelector('[data-id-voice]'); if (n) n.textContent = id;
     ctx.notify('取了音色页网址的最后一段：' + id);
   });
+  v.on('input', '[data-role-volume]', el => {
+    if (!current) return;
+    const pct = Math.max(20, Math.min(200, Math.round(Number(el.value) || 100)));
+    if (pct === 100) delete current.volume; else current.volume = Math.round(pct) / 100;
+    const out = v.root.querySelector('[data-role-volume-out]');
+    if (out) out.textContent = pct + '%';
+    const tuneEl = v.root.querySelector('[data-role-tune-label]');
+    if (tuneEl) tuneEl.textContent = tuneSummary(current);
+    const resetBtn = v.root.querySelector('[data-action=role-volume-reset]');
+    if (resetBtn) resetBtn.hidden = pct === 100;
+    changed();
+  });
   v.on('change', 'select[data-field]', el => { current[el.dataset.field] = el.value; changed(); if (el.dataset.field === 'model' && ['mimo','custom'].includes(current.engine)) render(); });
   // A 参考图 whose files are gone (another tavern, a backup without them) shows as none.
   v.root.addEventListener('error', e => { if (e.target.matches?.('.role-ref img')) e.target.remove(); }, true);
   v.on('click', '[data-action]', async el => {
     switch (el.dataset.action) {
       case 'role-speed': editSpeed(); break;
+      case 'role-volume-reset': {
+        if (!current) break;
+        delete current.volume;
+        const slider = v.root.querySelector('[data-role-volume]');
+        if (slider) { slider.value = '100'; slider.dispatchEvent(new ctx.win.Event('input', {bubbles: true})); }
+        break;
+      }
       case 'choose-voice-model': {
         if (!current || current.engine === 'custom') break;
         const target = current, engine = target.engine, connection = api.getState().connections[engine];

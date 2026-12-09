@@ -52,6 +52,40 @@ export function gameSounds(win) {
     boom: a => { noise(a, {freq: 140, len: .6, level: .7, q: .5}); tone(a, {freq: 90, to: 35, len: .5, level: .15}); },
     win: a => notes(a, [72, 76, 79, 84, 88], {type: 'triangle', gap: .08, len: .24, level: .1}),
     lose: a => notes(a, [67, 63, 60, 55], {type: 'triangle', gap: .12, len: .22, level: .09}),
+    // Minecart retro chiptune & decompression tactile foley
+    jump: a => tone(a, {freq: 250, to: 590, type: 'square', len: .11, level: .05}),
+    coin: a => notes(a, [83, 88], {type: 'square', gap: .045, len: .08, level: .045}),
+    star: a => notes(a, [76, 80, 83, 88, 92], {type: 'square', gap: .05, len: .11, level: .05}),
+    hurt: a => { noise(a, {freq: 420, len: .16, level: .32, q: .8}); tone(a, {freq: 210, to: 75, type: 'sawtooth', len: .2, level: .075}); },
+    pop: (a, {gold = false} = {}) => {
+      const f = gold ? 760 : 420 + Math.random() * 200;
+      noise(a, {freq: f * 2.4, len: .035, level: .26, q: 1.6});
+      tone(a, {freq: f, to: f * 1.9, type: 'sine', len: .055, level: .11});
+      if (gold) notes(a, [84, 88, 91], {type: 'triangle', gap: .04, len: .12, level: .07});
+    },
+    wood: (a, {pitch = 0} = {}) => {
+      const base = 360 * 2 ** (pitch / 12);
+      tone(a, {freq: base, to: base * .84, type: 'triangle', len: .11, level: .16});
+      tone(a, {freq: base * 2.18, to: base * 1.9, type: 'sine', len: .055, level: .08});
+      noise(a, {freq: 1450, len: .022, level: .16, q: 2.5});
+    },
+    click: (a, {style = 'blue'} = {}) => {
+      if (style === 'brown') { noise(a, {freq: 1900, len: .026, level: .2, q: 2.1}); tone(a, {freq: 240, to: 130, type: 'triangle', len: .045, level: .09}); }
+      else if (style === 'red') { noise(a, {freq: 900, len: .028, level: .16, q: 1.4}); tone(a, {freq: 170, to: 110, type: 'sine', len: .04, level: .08}); }
+      else if (style === 'toggle') { noise(a, {freq: 2900, len: .024, level: .28, q: 2.6}); tone(a, {freq: 640, to: 420, type: 'square', len: .03, level: .05}); }
+      else { noise(a, {freq: 3400, len: .022, level: .32, q: 2.8}); tone(a, {freq: 1120, to: 680, type: 'square', len: .025, level: .05}); tone(a, {freq: 240, to: 150, type: 'triangle', at: .012, len: .04, level: .07}); }
+    },
+    squish: (a, {heavy = false} = {}) => {
+      const lo = heavy ? 140 : 190, hi = heavy ? 310 : 410;
+      tone(a, {freq: lo, to: hi, type: 'sine', len: .11, level: .1});
+      tone(a, {freq: hi, to: lo * 1.15, type: 'sine', at: .08, len: .1, level: .07});
+    },
+    chime: (a, {step = 0, big = false} = {}) => {
+      const pent = [60, 62, 64, 67, 69, 72, 74, 76, 79, 81, 84, 86, 88];
+      const note = pent[Math.max(0, Math.min(pent.length - 1, Math.round(step)))];
+      tone(a, {freq: NOTE(note), type: 'sine', len: big ? .28 : .13, level: big ? .11 : .07});
+      if (big) tone(a, {freq: NOTE(note + 12), type: 'triangle', at: .035, len: .22, level: .06});
+    },
   };
   return {
     unlock() {

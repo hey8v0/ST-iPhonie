@@ -1,6 +1,6 @@
 import { buildRequest } from './providers.js';
 import { TTSParameters } from './parameters.js';
-import { findRoute } from './routes.js';
+import { findRoute, roleVolume } from './routes.js';
 import { requestHash } from './cache.js';
 import { effectChain, lineEffect } from './voice-fx.js';
 import { audioKind, unpacked, mp3FromFrame, undecodable } from './audio-bytes.js';
@@ -107,8 +107,8 @@ export class BrowserAudio {
   return this.volume;
  }
  getVolume() { return this.volume; }
- /** effect: 'phone' | 'inner' | '' (core/voice-fx.js), put between the line and the volume. */
- async play(blob, signal = new AbortController().signal, { effect = '', onStart } = {}) {
+ /** effect: 'phone' | 'inner' | '' (core/voice-fx.js), put between the line and the volume; gain: per-character multiplier (0.2–2). */
+ async play(blob, signal = new AbortController().signal, { effect = '', gain = 1, onStart } = {}) {
   signal.throwIfAborted();
   const ctx = this.context;
   if (!ctx || ctx.state !== 'running') throw Error('请再点一次播放，允许浏览器开启声音');
@@ -127,8 +127,10 @@ export class BrowserAudio {
   }
   check();
   if(ctx.state!=='running'&&!this.pausedByUser){let timer;try{await Promise.race([ctx.resume(),new Promise(resolve=>{timer=setTimeout(resolve,2000);})]);}catch{}finally{clearTimeout(timer);}check();if(ctx.state!=='running')throw Error('音频设备已暂停或被系统打断，请回到页面再点一次播放');}
+  const lineMultiplier = Number.isFinite(Number(gain)) ? Math.min(2.5, Math.max(0, Number(gain))) : 1;
   return new Promise((resolve, reject) => {
    const source = ctx.createBufferSource(), fx = effectChain(ctx, effect, this.gain);
+   const lineGain = Math.abs(lineMultiplier - 1) > 0.001 && typeof ctx.createGain === 'function' ? ctx.createGain() : null;
    let settled = false;
    const finish = error => {
     if (settled) return;
@@ -136,6 +138,7 @@ export class BrowserAudio {
     signal.removeEventListener('abort', abort);
     source.onended = null;
     try { source.disconnect(); } catch {}
+    if (lineGain) try { lineGain.disconnect(); } catch {}
     // An echo rings on a little after the line; stopped, it stops with it.
     if (fx) { if (error) fx.dispose(); else setTimeout(() => fx.dispose(), fx.tail * 1000 + 200); }
     if (this.source === source) this.source = null;
@@ -149,7 +152,14 @@ export class BrowserAudio {
    };
    try {
     source.buffer = buffer;
-    source.connect(fx ? fx.input : this.gain);
+    const target = fx ? fx.input : this.gain;
+    if (lineGain) {
+     lineGain.gain.value = lineMultiplier;
+     source.connect(lineGain);
+     lineGain.connect(target);
+    } else {
+     source.connect(target);
+    }
     this.source = source;
     this.finish = finish;
     source.onended = () => finish();
@@ -520,7 +530,7 @@ export class DialoguePlayer {
     if (this.lookahead) this.ahead = this.makeAhead(this.index + 1, signal);
     if (!await this.waitForResume(epoch)) return;
     this.emit('playing', '正在播放 · ' + line.role + (fromCache ? ' · 缓存' : ''));
-    await this.sink.play(blob, signal, { effect: lineEffect(line), onStart: this.onLineStart });
+    await this.sink.play(blob, signal, { effect: lineEffect(line), gain: roleVolume(route), onStart: this.onLineStart });
     if (!this.canContinue(epoch)) return;
     this.played.add(key);
     if (!await this.finishedLine(epoch)) return;

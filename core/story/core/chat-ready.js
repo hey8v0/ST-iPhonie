@@ -8,10 +8,63 @@
 // So a chat counts as ready when CHAT_CHANGED (or a settled start-up) recorded it, and since then neither the chat id,
 // the metadata object (1.13+ may swap it for a copy with the same integrity slug) nor a non-empty chat went away.
 // The integrity slug is only extra evidence: SillyTavern 1.12 does not write one.
+function fnv1a(text) {
+    const source = String(text || '');
+    let hash = 2166136261;
+    for (let i = 0; i < source.length; i++) {
+        hash ^= source.charCodeAt(i);
+        hash = Math.imul(hash, 16777619);
+    }
+    return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+export function resolveChatId(context) {
+    if (!context || typeof context !== 'object') return '';
+    if (typeof context.getCurrentChatId === 'function') {
+        try {
+            const live = String(context.getCurrentChatId() ?? '').trim();
+            if (live) return live;
+        } catch { /* fall back to property */ }
+    }
+    return String(context.chatId ?? context.chat_id ?? '').trim();
+}
+
+export function resolveChatScope(context) {
+    if (!context || typeof context !== 'object') return '';
+    if (context.groupId !== undefined && context.groupId !== null && context.groupId !== '') {
+        return `group:${context.groupId}`;
+    }
+    const charStable = context.characters?.[context.characterId]?.avatar
+        || context.character?.avatar
+        || context.name2
+        || (context.characterId !== undefined && context.characterId !== null ? String(context.characterId) : '');
+    return charStable ? `character:${charStable}` : '';
+}
+
+/** Stable fingerprint of the first post-greeting turns (floors 1..2).
+ * Two saves of the same character share floor 0 (greeting) but diverge at floor 1;
+ * a genuine branch/checkpoint of the same save keeps identical floors 1..2. */
+export function computeChatAnchor(chat) {
+    if (!Array.isArray(chat) || chat.length < 2) return '';
+    const sample = [];
+    for (let i = 1; i < Math.min(chat.length, 3); i++) {
+        const m = chat[i];
+        if (!m || typeof m !== 'object') continue;
+        sample.push([
+            i,
+            !!m.is_user,
+            String(m.name || '').trim(),
+            String(m.send_date || '').trim(),
+            String(m.mes || '').slice(0, 160),
+        ]);
+    }
+    return sample.length ? fnv1a(JSON.stringify(sample)) : '';
+}
+
 export function createChatGate({ getContext, getMetadata, getChat } = {}) {
     let loaded = null;
 
-    const chatIdOf = context => String(context?.chatId ?? '').trim() || String(context?.getCurrentChatId?.() ?? '').trim();
+    const chatIdOf = context => resolveChatId(context);
     const hasOwner = context => context?.characterId !== undefined && context?.characterId !== null || !!context?.groupId;
 
     function markLoaded() {
@@ -22,7 +75,15 @@ export function createChatGate({ getContext, getMetadata, getChat } = {}) {
             loaded = null;
             return false;
         }
-        loaded = { chatId, metadata, integrity: String(metadata.integrity || ''), hadMessages: (getChat?.()?.length || 0) > 0 };
+        const chat = getChat?.();
+        loaded = {
+            chatId,
+            scope: resolveChatScope(context),
+            metadata,
+            integrity: String(metadata.integrity || ''),
+            anchor: computeChatAnchor(chat),
+            hadMessages: (chat?.length || 0) > 0,
+        };
         return true;
     }
 
@@ -38,26 +99,52 @@ export function createChatGate({ getContext, getMetadata, getChat } = {}) {
         const context = getContext?.();
         const metadata = getMetadata?.();
         if (!hasOwner(context) || chatIdOf(context) !== loaded.chatId || !metadata || typeof metadata !== 'object') return false;
+        const scope = resolveChatScope(context);
+        if (loaded.scope && scope && scope !== loaded.scope) return false;
         if (metadata !== loaded.metadata) {
             if (!loaded.integrity || metadata.integrity !== loaded.integrity) return false;
             loaded.metadata = metadata;
         }
-        const length = getChat?.()?.length || 0;
+        const chat = getChat?.();
+        const length = chat?.length || 0;
         if (length > 0) loaded.hadMessages = true;
         else if (loaded.hadMessages) return false;
+        const anchor = computeChatAnchor(chat);
+        if (anchor) {
+            if (!loaded.anchor) loaded.anchor = anchor;
+            else if (anchor !== loaded.anchor) return false;
+        }
         return true;
+    }
+
+    /** True when a previously loaded chat silently changed in place (e.g. a fork/wrapper that omitted CHAT_CHANGED). */
+    function detectChatDrift() {
+        if (!loaded) return false;
+        const context = getContext?.();
+        const metadata = getMetadata?.();
+        if (!context || !hasOwner(context)) return false;
+        const chatId = chatIdOf(context);
+        const scope = resolveChatScope(context);
+        if (chatId && chatId !== loaded.chatId) return true;
+        if (loaded.scope && scope && scope !== loaded.scope) return true;
+        if (metadata && metadata !== loaded.metadata && (!loaded.integrity || metadata.integrity !== loaded.integrity)) return true;
+        const anchor = computeChatAnchor(getChat?.());
+        if (loaded.anchor && anchor && anchor !== loaded.anchor) return true;
+        return false;
     }
 
     // A delayed job remembers the chat it belongs to and checks it again before writing.
     function token() {
-        return isReady() ? { chatId: loaded.chatId, metadata: loaded.metadata, integrity: loaded.integrity } : null;
+        return isReady() ? { chatId: loaded.chatId, scope: loaded.scope, metadata: loaded.metadata, integrity: loaded.integrity, anchor: loaded.anchor } : null;
     }
     function sameAs(previous) {
         if (!previous || !isReady() || loaded.chatId !== previous.chatId) return false;
+        if (previous.scope && loaded.scope && loaded.scope !== previous.scope) return false;
+        if (previous.anchor && loaded.anchor && loaded.anchor !== previous.anchor) return false;
         return loaded.metadata === previous.metadata || (!!previous.integrity && previous.integrity === loaded.integrity);
     }
 
-    return { markLoaded, markLoadedIfSettled, isReady, token, sameAs, forget: () => { loaded = null; } };
+    return { markLoaded, markLoadedIfSettled, isReady, detectChatDrift, token, sameAs, forget: () => { loaded = null; } };
 }
 
 // The plugin's state lives in chat_metadata. While the chat is not ready, callers get a detached copy instead, so

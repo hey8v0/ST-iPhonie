@@ -123,9 +123,21 @@ export function deleteAppearancePreset(route, presetId) {
   return true;
 }
 
+/** Per-character playback volume multiplier (0.2–2.0, default 1). */
+export function roleVolume(route) {
+  const n = Number(route?.volume);
+  if (!Number.isFinite(n) || n < 0.2 || n > 2) return 1;
+  return Math.round(n * 100) / 100;
+}
+
 export function normalizeRoute(value) {
  const route = structuredClone(value);
  if (route.storyAppearance !== true) delete route.storyAppearance;
+ if (route.volume !== undefined) {
+  const n = Number(route.volume);
+  if (Number.isFinite(n) && n >= 0.2 && n <= 2 && Math.abs(n - 1) > 0.001) route.volume = Math.round(n * 100) / 100;
+  else delete route.volume;
+ }
  if (route.appearances !== undefined) {
   const presets = cleanAppearancePresets(route.appearances);
   if (presets.length) {

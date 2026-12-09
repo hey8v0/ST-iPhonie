@@ -1,0 +1,108 @@
+/* Extra styles for 星轨矿车 (pixel landscape minecart), 解压百宝箱 (fidget toys), and 星尘弹珠台 (Plinko). */
+
+/* ===== 星轨矿车 (Minecart) ===== */
+.mc-wrap{width:100%;display:flex;flex-direction:column;align-items:center;gap:10px;user-select:none;-webkit-user-select:none}
+.mc-top{width:100%;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.mc-modes{display:inline-flex;background:var(--card2);border:1px solid var(--line);border-radius:999px;padding:2px;gap:2px}
+.mc-mode{border:0;background:transparent;color:var(--ink2);font:600 12px/1 inherit;padding:7px 11px;border-radius:999px;cursor:pointer;min-height:32px;transition:background .15s,color .15s}
+.mc-mode[aria-pressed="true"]{background:var(--accent-btn,var(--accent));color:var(--on-accent,#fff)}
+.mc-orient{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:600 12px/1 inherit;padding:7px 11px;border-radius:999px;cursor:pointer;min-height:34px}
+.mc-orient svg{width:15px;height:15px}
+
+.mc-stage{position:relative;width:100%;aspect-ratio:16/9;border-radius:14px;overflow:hidden;background:#0d0b1a;border:2px solid color-mix(in srgb,var(--line) 80%,#4c3d7a);box-shadow:0 8px 22px rgba(8,6,20,.26);touch-action:none}
+.mc-canvas{display:block;width:100%;height:100%;image-rendering:pixelated;image-rendering:crisp-edges;touch-action:none}
+.mc-hud{position:absolute;inset:8px 10px auto;display:flex;align-items:center;justify-content:space-between;gap:8px;pointer-events:none;font:700 11px/1.2 ui-monospace,"Cascadia Mono",Consolas,monospace;color:#f7f4ff;text-shadow:0 1px 0 #090714,0 0 6px rgba(0,0,0,.65)}
+.mc-hud-left,.mc-hud-right{display:flex;align-items:center;gap:6px}
+.mc-pill{display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border-radius:6px;background:rgba(12,10,28,.66);border:1px solid rgba(255,255,255,.16);backdrop-filter:blur(4px)}
+.mc-hearts{letter-spacing:1px;color:#ff6b81}
+.mc-fruits{letter-spacing:1px;color:#ffd43b}
+.mc-land-exit{display:none;pointer-events:auto;border:1px solid rgba(255,255,255,.28);background:rgba(14,12,30,.78);color:#fff;font:600 12px/1 inherit;padding:6px 10px;border-radius:999px;cursor:pointer;min-height:32px}
+.mc-land-restart{display:none;pointer-events:auto;border:1px solid rgba(255,255,255,.24);background:rgba(14,12,30,.72);color:#ffe082;font:600 12px/1 inherit;padding:6px 10px;border-radius:999px;cursor:pointer;min-height:32px}
+
+/* Fullscreen handheld rotated landscape mode inside the phone iframe */
+.mc-stage.mc-landscape{position:fixed;z-index:80;left:50%;top:50%;width:100vh;height:100vw;width:100dvh;height:100dvw;max-width:none;aspect-ratio:auto;border-radius:0;border:0;transform:translate(-50%,-50%) rotate(90deg);background:#090714;box-shadow:none}
+@media (min-aspect-ratio:1/1){
+  .mc-stage.mc-landscape{width:100vw;height:100vh;width:100dvw;height:100dvh;transform:translate(-50%,-50%)}
+}
+.mc-stage.mc-landscape .mc-canvas{object-fit:contain;background:#090714}
+.mc-stage.mc-landscape .mc-hud{inset:10px 16px auto;font-size:12px}
+.mc-stage.mc-landscape .mc-land-exit,.mc-stage.mc-landscape .mc-land-restart{display:inline-flex;align-items:center;gap:4px}
+.mc-land-hint{display:none;position:absolute;left:50%;bottom:10px;transform:translateX(-50%);padding:4px 10px;border-radius:999px;background:rgba(10,8,24,.62);color:rgba(255,255,255,.86);font:600 11px/1.2 inherit;pointer-events:none}
+.mc-stage.mc-landscape .mc-land-hint{display:block}
+
+.mc-jump-btn{width:100%;min-height:54px;border-radius:14px;border:1px solid color-mix(in srgb,var(--accent) 45%,var(--line));background:linear-gradient(180deg,color-mix(in srgb,var(--accent-btn,var(--accent)) 92%,#fff),var(--accent-btn,var(--accent)));color:var(--on-accent,#fff);font:700 15px/1 inherit;letter-spacing:.04em;cursor:pointer;box-shadow:0 4px 0 color-mix(in srgb,var(--accent-btn,var(--accent)) 68%,#000),0 8px 16px rgba(0,0,0,.14);transition:transform .06s,box-shadow .06s;touch-action:none}
+.mc-jump-btn:active,.mc-jump-btn.mc-down{transform:translateY(3px);box-shadow:0 1px 0 color-mix(in srgb,var(--accent-btn,var(--accent)) 68%,#000)}
+.mc-jump-btn small{display:block;font:500 11px/1.2 inherit;color:inherit;opacity:.88;margin-top:3px;letter-spacing:0}
+
+/* ===== 解压百宝箱 (Fidget Box) ===== */
+.fg-wrap{width:100%;display:flex;flex-direction:column;gap:12px;user-select:none;-webkit-user-select:none}
+.fg-tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;background:var(--card2);padding:4px;border-radius:14px;border:1px solid var(--line)}
+.fg-tab{border:0;background:transparent;color:var(--ink2);font:600 12px/1.2 inherit;padding:9px 4px;border-radius:10px;cursor:pointer;min-height:38px;transition:background .15s,color .15s,box-shadow .15s}
+.fg-tab[aria-pressed="true"]{background:var(--card);color:var(--ink);box-shadow:0 2px 8px rgba(0,0,0,.09)}
+.fg-panel{width:100%;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;box-sizing:border-box;display:flex;flex-direction:column;align-items:center;gap:12px}
+
+/* 1. Bubble wrap */
+.fg-bwrap-head{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink2)}
+.fg-bgrid{width:100%;max-width:312px;display:grid;grid-template-columns:repeat(6,1fr);gap:8px;padding:10px;border-radius:14px;background:linear-gradient(155deg,color-mix(in srgb,var(--card2) 86%,#dbeeff),var(--card2));border:1px solid var(--line);touch-action:none}
+.fg-bub{position:relative;aspect-ratio:1/1;border-radius:50%;border:1px solid rgba(255,255,255,.55);background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.88) 0 18%,color-mix(in srgb,var(--accent) 28%,rgba(170,215,255,.55)) 55%,color-mix(in srgb,var(--accent) 44%,rgba(110,160,230,.55)) 100%);box-shadow:inset 0 -4px 8px rgba(0,0,0,.14),0 3px 6px rgba(0,0,0,.12);cursor:pointer;padding:0;transition:transform .09s cubic-bezier(.2,.9,.3,1.2),opacity .14s}
+.fg-bub::after{content:"";position:absolute;top:18%;left:22%;width:28%;height:18%;border-radius:50%;background:rgba(255,255,255,.78);transform:rotate(-24deg)}
+.fg-bub.fg-gold{background:radial-gradient(circle at 32% 28%,#fffbe6 0 20%,#ffd43b 58%,#f08c00 100%);border-color:rgba(255,236,153,.9);box-shadow:inset 0 -4px 8px rgba(160,80,0,.22),0 0 10px rgba(255,204,51,.55)}
+.fg-bub.fg-popped{transform:scale(.82);background:color-mix(in srgb,var(--card) 72%,var(--line));border-style:dashed;border-color:var(--line);box-shadow:inset 0 2px 5px rgba(0,0,0,.14);opacity:.58}
+.fg-bub.fg-popped::after{display:none}
+:root[data-theme="dark"] .fg-bgrid{background:linear-gradient(155deg,#1d2438,#151b2b)}
+:root[data-theme="dark"] .fg-bub{border-color:rgba(255,255,255,.22)}
+
+/* 2. Zen woodblock */
+.fg-wood-stage{position:relative;width:100%;min-height:206px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;overflow:hidden}
+.fg-wood-btn{position:relative;width:160px;height:132px;border:0;background:transparent;cursor:pointer;padding:0;display:grid;place-items:center;touch-action:manipulation;transition:transform .08s cubic-bezier(.2,1.2,.4,1)}
+.fg-wood-btn.fg-hit{transform:scale(.91) translateY(3px)}
+.fg-wood-svg{width:146px;height:120px;filter:drop-shadow(0 8px 14px rgba(0,0,0,.22))}
+.fg-wood-ring{position:absolute;width:130px;height:130px;border-radius:50%;border:2px solid color-mix(in srgb,var(--accent) 60%,#f5b855);opacity:0;pointer-events:none}
+.fg-wood-ring.fg-wave{animation:fg-ripple .55s ease-out forwards}
+@keyframes fg-ripple{0%{transform:scale(.68);opacity:.85}100%{transform:scale(1.55);opacity:0}}
+.fg-float{position:absolute;left:50%;top:36%;transform:translate(-50%,0);font:700 15px/1 inherit;color:var(--accent-ink,var(--accent));pointer-events:none;white-space:nowrap;animation:fg-rise .78s cubic-bezier(.16,.84,.44,1) forwards}
+@keyframes fg-rise{0%{opacity:0;transform:translate(-50%,8px) scale(.9)}20%{opacity:1}100%{opacity:0;transform:translate(-50%,-62px) scale(1.06)}}
+.fg-chips{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;width:100%}
+.fg-chip{border:1px solid var(--line);background:var(--card2);color:var(--ink2);font:600 12px/1 inherit;padding:7px 10px;border-radius:999px;cursor:pointer;min-height:32px}
+.fg-chip[aria-pressed="true"]{background:var(--accent-btn,var(--accent));color:var(--on-accent,#fff);border-color:transparent}
+.fg-wood-row{width:100%;display:flex;align-items:center;gap:8px}
+.fg-wood-input{flex:1;min-width:0;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--card2);color:var(--ink);font:inherit;font-size:13px}
+
+/* 3. Mechanical switch deck */
+.fg-deck{width:100%;max-width:310px;display:grid;grid-template-columns:repeat(3,1fr);gap:10px;padding:12px;border-radius:16px;background:var(--card2);border:1px solid var(--line)}
+.fg-key{position:relative;aspect-ratio:1/1;border-radius:12px;border:1px solid color-mix(in srgb,var(--line) 90%,#000);background:linear-gradient(180deg,var(--card),var(--card2));color:var(--ink);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;cursor:pointer;font:700 12px/1.1 inherit;box-shadow:0 5px 0 color-mix(in srgb,var(--line) 85%,#222),0 7px 12px rgba(0,0,0,.14);transition:transform .05s,box-shadow .05s;touch-action:manipulation}
+.fg-key small{font:500 10px/1 inherit;color:var(--ink2)}
+.fg-key:active,.fg-key.fg-pressed{transform:translateY(4px);box-shadow:0 1px 0 color-mix(in srgb,var(--line) 85%,#222)}
+.fg-key[data-sw="blue"]{border-top:3px solid #339af0}
+.fg-key[data-sw="brown"]{border-top:3px solid #d9822b}
+.fg-key[data-sw="red"]{border-top:3px solid #fa5252}
+.fg-key.fg-toggle{background:var(--card);box-shadow:inset 0 2px 6px rgba(0,0,0,.12)}
+.fg-lever{width:42px;height:22px;border-radius:999px;background:color-mix(in srgb,var(--line) 80%,#777);position:relative;transition:background .14s}
+.fg-lever::after{content:"";position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.28);transition:transform .14s cubic-bezier(.2,1.2,.4,1)}
+.fg-key.fg-toggle[aria-pressed="true"] .fg-lever{background:var(--accent-btn,var(--accent))}
+.fg-key.fg-toggle[aria-pressed="true"] .fg-lever::after{transform:translateX(20px)}
+.fg-dial-dot{width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 6px var(--accent)}
+
+/* 4. Squishy jelly */
+.fg-jelly-canvas{display:block;width:100% !important;max-width:300px;height:auto !important;aspect-ratio:280/210;border-radius:14px;background:radial-gradient(circle at 50% 42%,color-mix(in srgb,var(--card2) 70%,transparent),var(--card2));border:1px solid var(--line);touch-action:none;cursor:grab}
+.fg-jelly-canvas:active{cursor:grabbing}
+.fg-flavors{display:flex;flex-wrap:wrap;justify-content:center;gap:6px}
+.fg-flavor{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--card2);color:var(--ink);font:600 12px/1 inherit;padding:7px 10px;border-radius:999px;cursor:pointer;min-height:32px}
+.fg-flavor[aria-pressed="true"]{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 26%,transparent)}
+.fg-swatch{width:12px;height:12px;border-radius:50%;display:inline-block}
+
+/* ===== 星尘弹珠台 (Plinko) ===== */
+.pk-wrap{width:100%;display:flex;flex-direction:column;align-items:center;gap:10px;user-select:none;-webkit-user-select:none}
+.pk-bar{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink2)}
+.pk-balls{display:inline-flex;align-items:center;gap:6px;font:700 13px/1 inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);padding:6px 10px;border-radius:999px}
+.pk-stage{width:100%;display:flex;justify-content:center;border-radius:16px;overflow:hidden;border:1px solid var(--line);background:#101325;box-shadow:0 8px 22px rgba(0,0,0,.22);touch-action:none}
+.pk-canvas{display:block;width:100% !important;max-width:340px;height:auto !important;aspect-ratio:300/330;touch-action:none;cursor:pointer}
+.pk-actions{width:100%;display:grid;grid-template-columns:1fr 1fr auto;gap:8px}
+.pk-btn{min-height:44px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:700 13px/1 inherit;padding:0 12px;cursor:pointer;transition:transform .06s}
+.pk-btn:active{transform:scale(.97)}
+.pk-btn.pk-primary{background:var(--accent-btn,var(--accent));color:var(--on-accent,#fff);border-color:transparent}
+
+@media (prefers-reduced-motion:reduce){
+  .fg-wood-ring.fg-wave,.fg-float{animation:none}
+  .mc-jump-btn,.fg-bub,.fg-wood-btn,.fg-key,.fg-lever::after,.pk-btn{transition:none}
+}

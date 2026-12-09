@@ -54,7 +54,9 @@ const APP_STYLES = {
   music: ['music.css', false],
   story: ['story.css', false],
   journal: ['journal.css', false],
+  ledger: ['ledger-book.css', false],
   vn: ['vn.css', false],
+  games: ['games-extra.css', false],
 };
 function ensureAppStyle(doc, name) {
   const entry = APP_STYLES[name];
@@ -1292,7 +1294,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     const reopening = visible && !panelVisible;
     panelVisible = visible;
     if (visible) { callState(); run(refreshAvatars); floatingBar(); }
-    if (!visible) { closeSheets(); if (active) views.get(active)?.leave?.(); }
+    if (!visible) { closeSheets(); if (active) { const view = views.get(active); (view?.suspend || view?.leave)?.call(view); } }
     else if (takeDraw()) { /* opened from a chat picture */ }
     else if (takeThread()) { /* opened from a message card */ }
     else if (takeApp()) { /* opened from the music island */ }

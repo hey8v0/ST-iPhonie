@@ -20,9 +20,12 @@ import water from './games/water.js';
 import suika from './games/suika.js';
 import tower from './games/tower.js';
 import hop from './games/hop.js';
+import minecart from './games/minecart.js';
+import fidget from './games/fidget.js';
+import plinko from './games/plinko.js';
 
-// The ones the ads made famous first (三消叠叠乐, 挪车, 倒水 …), then the classics.
-export const GAMES = [stack3, parking, water, suika, tower, hop, g2048, snake, tetris, gomoku, mines, memory, slide, breakout];
+// Featured arcade & decompression games first, then casual hits and classics.
+export const GAMES = [minecart, fidget, plinko, stack3, parking, water, suika, tower, hop, g2048, snake, tetris, gomoku, mines, memory, slide, breakout];
 const scoreText = (game, n) => game.unit === '秒' ? `${n} 秒` : game.unit === '步' ? `${n} 步` : String(n);
 
 export function gamesApp(ctx) {
@@ -56,7 +59,14 @@ export function gamesApp(ctx) {
     play = game.make({doc: ctx.doc, win: ctx.win, host, saved, api: {
       /** A sound of the game (ui/games/sound.js), when sound is on. */
       sound: (name, options) => sounds.play(name, options),
-      score: n => { const el = v.root.querySelector('[data-game-score]'); if (el) el.textContent = scoreText(game, n); },
+      score: n => {
+        const el = v.root.querySelector('[data-game-score]');
+        if (el) el.textContent = scoreText(game, n);
+        if (game.continuous && best.offer(game.id, n, {lower: !!game.lower})) {
+          const b = v.root.querySelector('[data-game-best]');
+          if (b) b.textContent = scoreText(game, n);
+        }
+      },
       /** The game ended: the score is offered as a best; the card says so. win: it was won (not lost). */
       over: ({score = 0, win = false, text = '', goOn = false} = {}) => {
         const record = best.offer(game.id, score, {lower: !!game.lower});
@@ -107,7 +117,7 @@ export function gamesApp(ctx) {
   }, {signal: keys.signal});
   ctx.doc.addEventListener('keyup', e => { if (play && !paused) play.keyup?.(e); }, {signal: keys.signal});
 
-  v.back = () => { if (!game) return false; close(); renderList(); return true; };
+  v.back = () => { if (!game) return false; if (play?.back?.()) return true; close(); renderList(); return true; };
   v.leave = () => { if (play?.pause && play.pause() !== false && game?.live) { paused = true; showPause(); } persist(); };
   // After each move (a tap, a key) the game is kept, so a reload or another device-day goes on from here.
   const later = () => ctx.win.setTimeout(persist, 0);

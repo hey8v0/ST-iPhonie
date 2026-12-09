@@ -824,10 +824,12 @@ export function bookApp(ctx) {
   });
   v.root.addEventListener('error', e => { if (e.target?.tagName === 'IMG' && e.target.closest('.bk')) e.target.classList.add('bk-broken'); }, true);
   v.back = () => { if (view === 'bedtime' && bedtime.back()) return true; if (view === 'shelf') return false; if (view === 'making') { if (job) job.stop = true; return true; } shelf(); return true; };
+  v.suspend = () => { if (reader?.reading) reader.setReading(false); };
+  v.resume = () => { if (view === 'bedtime') bedtime.resume?.(); };
   v.leave = () => { bedtime.leave(); if (reader?.reading) reader.setReading(false); };
   v.refresh = () => { if (view === 'shelf') shelf(); else if (view === 'bedtime') bedtime.open(); };
   const dispose = v.dispose;
   v.dispose = () => { retireProgressPreview(); bedtime.dispose(); leaveReader(); if (job) job.stop = true; for (const u of photoUrls.values()) ctx.win.URL.revokeObjectURL(u); dispose(); };
-  shelf();
+  if (api.bedtimeStatus?.()?.playing) { view = 'bedtime'; bedtime.open(); } else shelf();
   return v;
 }

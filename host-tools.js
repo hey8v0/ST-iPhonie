@@ -7,19 +7,42 @@ export function createStoryTools({doc = document, hidden, selectionEnabled = () 
  const selection=createSelectionDraw({doc,hidden,drawEnabled:selectionEnabled,message:selectionMessage,valid:selectionValid,scope:narration,draw:actions.drawSelection,collect:actions.collectSelection,notice});
  function close() { menu?.remove(); menu = null; anchor = null; }
  function cancel() { if (hold) win.clearTimeout(hold.timer); hold = null; }
- function show(button, rows) {
-  close(); anchor = button;
-  menu = doc.createElement('div'); menu.className = 'sttts-context-menu'; menu.setAttribute('role', 'menu');
-  for (const [label, action] of rows) {
-   const item = doc.createElement('button'); item.type = 'button'; item.textContent = label; item.setAttribute('role', 'menuitem');
-   item.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); close(); Promise.resolve().then(action).catch(error => notice(error.message)); });
-   menu.append(item);
-  }
+ function makeItem(label, action, opts = {}) {
+  const item = doc.createElement('button');
+  item.type = 'button';
+  item.textContent = label;
+  item.setAttribute('role', 'menuitem');
+  if (opts.wide) item.classList.add('sttts-menu-wide');
+  if (opts.primary) item.classList.add('sttts-menu-primary');
+  item.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); close(); Promise.resolve().then(action).catch(error => notice(error.message)); });
+  return item;
+ }
+ function place(button) {
   doc.body.append(menu);
   const rect = button.getBoundingClientRect(), box = menu.getBoundingClientRect();
   const width = win.innerWidth, height = win.innerHeight;
   menu.style.left = Math.max(8, Math.min(rect.left, width - box.width - 8)) + 'px';
   menu.style.top = Math.max(8, Math.min(rect.bottom + 6, height - box.height - 8)) + 'px';
+ }
+ function show(button, rows) {
+  close(); anchor = button;
+  menu = doc.createElement('div'); menu.className = 'sttts-context-menu'; menu.setAttribute('role', 'menu');
+  for (const [label, action, opts] of rows) menu.append(makeItem(label, action, opts));
+  place(button);
+ }
+ function showGroups(button, groups) {
+  close(); anchor = button;
+  menu = doc.createElement('div'); menu.className = 'sttts-context-menu sttts-menu-grouped'; menu.setAttribute('role', 'menu');
+  for (const {title, rows} of groups) {
+   if (!rows.length) continue;
+   const sec = doc.createElement('div'); sec.className = 'sttts-menu-section'; sec.setAttribute('role', 'group'); sec.setAttribute('aria-label', title);
+   const head = doc.createElement('div'); head.className = 'sttts-menu-heading'; head.textContent = title; sec.append(head);
+   const grid = doc.createElement('div'); grid.className = 'sttts-menu-grid';
+   for (const [label, action, opts] of rows) grid.append(makeItem(label, action, opts));
+   sec.append(grid);
+   menu.append(sec);
+  }
+  place(button);
  }
  function scope(button) {
   const mes = button.closest('#chat .mes[mesid]');
@@ -40,21 +63,26 @@ export function createStoryTools({doc = document, hidden, selectionEnabled = () 
   event.preventDefault(); event.stopImmediatePropagation();
   if (anchor === button) return close();
   const snap = scope(button); if (!snap || hidden()) return;
-  // 给这层楼配音 (while 正文语音 is on): any reply's lines voiced again, not only the newest one's.
+  // Single-level categorized popover: zero submenu clicks, cleanly split into 画面与演出 and 语音与朗读.
   const selected = selectionEnabled() && selection.forMessage(snap.id);
   const voiceOn = actions.canVoice?.(), resume = voiceOn ? actions.resumeAt?.(snap.id) : undefined;
-  const more = checked(snap, () => show(button, [
-   ['台词小窗', checked(snap, () => actions.dialogue(snap.id))],
-   ['重新标注台词', checked(snap, () => actions.voice(snap.id))]
-  ]));
-  show(button, [
-   ...(selected ? [['给选中文字生图', () => selection.activate(selected)]] : []),
-   [actions.drawLabel?.() || '给这层楼生图', checked(snap, () => actions.draw(snap.id))],
-   ...(voiceOn ? [[actions.voiceLabel?.(snap.id) || '整楼生成语音', checked(snap, () => actions.generateVoice(snap.id))]] : []),
-   ['从这层看视觉小说', checked(snap, () => actions.vn(snap.id))],
-   voiceOn ? ['更多语音操作', more] : ['台词小窗', checked(snap, () => actions.dialogue(snap.id))],
-   actions.playing?.(snap.id) ? ['停止播放', () => actions.stop()]
-    : [resume === undefined ? '整楼播放' : resume < 0 ? '继续播放' : `从第 ${resume + 1} 句继续`, checked(snap, () => actions.play(snap.id))]
+  const playRow = actions.playing?.(snap.id)
+   ? ['停止播放', () => actions.stop(), {wide: true, primary: true}]
+   : [resume === undefined ? '整楼播放' : resume < 0 ? '继续播放' : `从第 ${resume + 1} 句继续`, checked(snap, () => actions.play(snap.id)), {wide: true, primary: true}];
+  showGroups(button, [
+   {title: '画面与演出', rows: [
+    ...(selected ? [['给选中文字生图', () => selection.activate(selected), {wide: true}]] : []),
+    [actions.drawLabel?.() || '给这层楼生图', checked(snap, () => actions.draw(snap.id))],
+    ['从这层看视觉小说', checked(snap, () => actions.vn(snap.id))],
+   ]},
+   {title: '语音与朗读', rows: [
+    ...(voiceOn ? [
+     [actions.voiceLabel?.(snap.id) || '整楼生成语音', checked(snap, () => actions.generateVoice(snap.id))],
+     ['重新标注台词', checked(snap, () => actions.voice(snap.id))],
+    ] : []),
+    ['台词小窗', checked(snap, () => actions.dialogue(snap.id)), voiceOn ? {wide: true} : {}],
+    playRow,
+   ]},
   ]);
  }
  function down(event) {

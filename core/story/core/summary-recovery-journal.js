@@ -170,6 +170,8 @@ export function createSummaryRecoveryJournal({
     getStorage = null,
     getChatId = () => '',
     getChatIntegrity = () => '',
+    getChatScope = () => '',
+    getChatAnchor = () => '',
     keyPrefix = 'bakemono-memory-summary-recovery-v1',
 } = {}) {
     const baselineSignatures = new WeakMap();
@@ -271,6 +273,8 @@ export function createSummaryRecoveryJournal({
                 recoveryLevel,
                 chatIdHash: stableHash(String(getChatId?.() || '')),
                 chatIntegrity: String(getChatIntegrity?.() || '').trim(),
+                chatScope: String(getChatScope?.() || '').trim(),
+                chatAnchor: String(getChatAnchor?.() || '').trim(),
                 revision,
                 signature: stableValueHash({ state: selectedState, messagePatches }),
                 updatedAt: new Date().toISOString(),
@@ -324,6 +328,18 @@ export function createSummaryRecoveryJournal({
         if (currentIntegrity && payloadIntegrity && currentIntegrity !== payloadIntegrity) {
             rememberBaseline(state);
             return { status: 'integrity-mismatch', revision: Number(state?.persistenceRevision || 0) };
+        }
+        const currentScope = String(getChatScope?.() || '').trim();
+        const payloadScope = String(payload.chatScope || '').trim();
+        if (currentScope && payloadScope && currentScope !== payloadScope) {
+            rememberBaseline(state);
+            return { status: 'scope-mismatch', revision: Number(state?.persistenceRevision || 0) };
+        }
+        const currentAnchor = String(getChatAnchor?.() || '').trim();
+        const payloadAnchor = String(payload.chatAnchor || '').trim();
+        if (currentAnchor && payloadAnchor && currentAnchor !== payloadAnchor) {
+            rememberBaseline(state);
+            return { status: 'anchor-mismatch', revision: Number(state?.persistenceRevision || 0) };
         }
         const savedRevision = Math.max(0, Number(state?.persistenceRevision || 0));
         const pendingRevision = Math.max(0, Number(payload.revision || 0));

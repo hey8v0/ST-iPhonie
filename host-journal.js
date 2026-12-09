@@ -2,6 +2,7 @@
 // Reads MVU variables + prose status blocks + optional Story facts + VN sprites + Wardrobe wears,
 // manages per-chat independent manual/extracted entries, jumps to tavern floors, and injects queued actions once.
 
+import { computeChatAnchor, resolveChatId, resolveChatScope } from './core/story/core/chat-ready.js';
 import { extractMvuFromChat, parseMvuState } from './core/journal/mvu-parser.js';
 import {
   JOURNAL_ACTION_MAX,
@@ -49,9 +50,13 @@ export function createJournalHost({
   };
   const chatKey = (c = ctxOf()) => {
     if (!c) return 'default';
-    const base = String(c.getCurrentChatId?.() || c.chatId || c.chat_id || (c.groupId ? `group:${c.groupId}` : `card:${c.characters?.[c.characterId]?.avatar ?? c.characterId ?? c.name2 ?? 'default'}`));
+    const liveId = resolveChatId(c);
+    const scope = resolveChatScope(c) || 'default';
+    const base = liveId ? `${scope}|${liveId}` : scope;
     const integrity = String(c.chatMetadata?.integrity || '').trim();
-    return integrity ? `${base}#${integrity}` : base;
+    const anchor = computeChatAnchor(c.chat);
+    const suffix = integrity || (!liveId ? anchor : '');
+    return suffix ? `${base}#${suffix}` : base;
   };
   const emit = (detail = {}) => {
     if (disposed) return;
@@ -61,23 +66,43 @@ export function createJournalHost({
   function readManualStore() {
     const c = ctxOf(), key = chatKey(c);
     const meta = c?.chatMetadata?.[META_KEY];
-    const store = meta && typeof meta === 'object'
-      ? normalizeManualStore(meta)
+    const rawMeta = meta && typeof meta === 'object' ? meta : null;
+    const store = rawMeta
+      ? normalizeManualStore(rawMeta)
       : normalizeManualStore(memoryManualByChat.get(key));
-    // Guard against SillyTavern branch/checkpoint copies inheriting auto-extracted journal state from future floors.
+    const currentScope = resolveChatScope(c);
+    const currentChatId = resolveChatId(c);
+    const currentAnchor = computeChatAnchor(c?.chat);
+    const scopeMismatch = !!(rawMeta?.ownerScope && currentScope && rawMeta.ownerScope !== currentScope);
+    const anchorMismatch = !!(rawMeta?.ownerAnchor && currentAnchor && rawMeta.ownerAnchor !== currentAnchor && !rawMeta.carriedOver);
+    // Guard against SillyTavern/Luker cross-save or branch/checkpoint copies inheriting foreign or future-floor journal state.
     const chatLen = Array.isArray(c?.chat) ? c.chat.length : 0;
-    if (chatLen > 0 && Number.isInteger(store.extractedFloor) && store.extractedFloor >= chatLen) {
-      store.items = store.items.filter(x => x?.from === 'manual');
-      store.quests = store.quests.filter(x => x?.from === 'manual');
-      store.places = store.places.filter(x => x?.from === 'manual');
-      for (const [k, v] of Object.entries(store.notes || {})) {
-        if (v?.from !== 'manual') delete store.notes[k];
+    const futureFloor = chatLen > 0 && Number.isInteger(store.extractedFloor) && store.extractedFloor >= chatLen;
+    if (scopeMismatch || anchorMismatch || futureFloor) {
+      if (scopeMismatch) {
+        store.items = [];
+        store.quests = [];
+        store.places = [];
+        store.notes = {};
+      } else {
+        store.items = store.items.filter(x => x?.from === 'manual');
+        store.quests = store.quests.filter(x => x?.from === 'manual');
+        store.places = store.places.filter(x => x?.from === 'manual');
+        for (const [k, v] of Object.entries(store.notes || {})) {
+          if (v?.from !== 'manual') delete store.notes[k];
+        }
       }
       store.world = { time: '', weather: '', location: '' };
       store.extractedFloor = -1;
+      const stamped = {
+        ...store,
+        ownerScope: currentScope,
+        ownerChatId: currentChatId,
+        ownerAnchor: currentAnchor,
+      };
       memoryManualByChat.set(key, store);
       if (c && typeof c.chatMetadata === 'object' && c.chatMetadata !== null) {
-        c.chatMetadata[META_KEY] = store;
+        c.chatMetadata[META_KEY] = stamped;
         try { (c.saveMetadataDebounced || c.saveMetadata)?.call(c)?.catch?.(() => {}); } catch { /* ignore */ }
       }
     }
@@ -86,10 +111,15 @@ export function createJournalHost({
 
   function writeManualStore(next) {
     const normalized = normalizeManualStore(next);
-    const c = ctxOf(), key = chatKey();
+    const c = ctxOf(), key = chatKey(c);
     memoryManualByChat.set(key, normalized);
     if (c && typeof c.chatMetadata === 'object' && c.chatMetadata !== null) {
-      c.chatMetadata[META_KEY] = normalized;
+      c.chatMetadata[META_KEY] = {
+        ...normalized,
+        ownerScope: resolveChatScope(c),
+        ownerChatId: resolveChatId(c),
+        ownerAnchor: computeChatAnchor(c?.chat),
+      };
       try { (c.saveMetadataDebounced || c.saveMetadata)?.call(c)?.catch?.(() => {}); } catch { /* ignore */ }
     }
     return normalized;

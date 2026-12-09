@@ -1,5 +1,5 @@
 import { runChatSwitchFlow } from './core/story/core/chat-switch.js';
-import { createChatGate } from './core/story/core/chat-ready.js';
+import { computeChatAnchor, createChatGate, resolveChatId, resolveChatScope } from './core/story/core/chat-ready.js';
 import { captureChronicle } from './core/story/memory/story-state.js';
 import { getSummaryStatus, resolveSummaryGraph, summarySourceFloors } from './core/story/memory/summary-provenance.js';
 import { createSendTrim } from './core/story/features/send-trim.js';
@@ -250,18 +250,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   function getChatIdentity() {
     const ctx = getCtx();
-    let resolvedChatId = ctx?.chatId;
-    if (!resolvedChatId && typeof ctx?.getCurrentChatId === 'function') {
-      try { resolvedChatId = ctx.getCurrentChatId(); } catch { resolvedChatId = ''; }
-    }
-    resolvedChatId = resolvedChatId || ctx?.chatMetadata?.integrity;
-    const chatId = String(resolvedChatId || '').trim();
+    const chatId = resolveChatId(ctx) || String(ctx?.chatMetadata?.integrity || '').trim();
     if (!chatId) return '';
-    // Use stable avatar/file identity instead of array index `characterId` (which shifts when cards are added/deleted).
-    const charStable = ctx?.characters?.[ctx?.characterId]?.avatar || ctx?.character?.avatar || ctx?.name2 || ctx?.characterId || 'unknown';
-    const scope = ctx?.groupId !== undefined && ctx?.groupId !== null && ctx?.groupId !== ''
-      ? `group:${ctx.groupId}`
-      : `character:${charStable}`;
+    const scope = resolveChatScope(ctx) || 'character:unknown';
     return `${scope}|chat:${chatId}`;
   }
 
@@ -396,6 +387,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     getStorage: getRecoveryStorage,
     getChatId: getChatIdentity,
     getChatIntegrity: () => String(getChatMetadata()?.integrity || '').trim(),
+    getChatScope: () => resolveChatScope(getCtx()),
+    getChatAnchor: () => computeChatAnchor(getChat()),
   });
 
   function saveState(options = {}) {
@@ -1613,7 +1606,16 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     scheduleForegroundResume('聊天已载入');
   }
 
+  function syncIfChatDrifted() {
+    if (chatGate.detectChatDrift()) {
+      chatChanged();
+      return true;
+    }
+    return false;
+  }
+
   async function messageReceived() {
+    syncIfChatDrifted();
     if (isConflicted() || !isActivated()) return;
     await runMemoryOrchestrator('收到新回复', {
       turnTrigger: 'assistant',
@@ -1624,6 +1626,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   }
 
   async function messageSent() {
+    syncIfChatDrifted();
     if (isConflicted() || !isActivated()) return;
     const state = ensureState();
     if (!shouldRunTurnProcessing(state.turnSummary, 'user')) return;
@@ -1636,6 +1639,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   }
 
   function messageChanged(eventType, args = []) {
+    syncIfChatDrifted();
     if (isConflicted() || !isActivated()) return;
     const eventIds = collectMessageIdsFromArgs(args);
     const fallbackTurn = findLatestAssistantTurn();
@@ -1656,11 +1660,16 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   async function intercept(coreChat, contextSize, abort, type) {
     if (isConflicted()) return;
+    syncIfChatDrifted();
     if (!isActivated() || !chatGate.isReady()) {
       clearAllStoryPrompts();
       return;
     }
+    const prevPruned = getChatMetadata()?.[STORY_STORAGE_KEY]?.chatGuard?.lastPrunedAt || null;
     const state = ensureState();
+    if (state.chatGuard?.lastPrunedAt && state.chatGuard.lastPrunedAt !== prevPruned) {
+      syncInjection();
+    }
     requestCounts.begin(state, type);
     try {
       sendTrim.trim(coreChat, type);
@@ -1691,6 +1700,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   function requireActive() {
     if (isConflicted()) throw new Error('检测到独立版「剧情剪辑台」插件正在运行，请先在酒馆扩展管理里关闭它再刷新页面。');
     if (!hasOpenChat()) throw new Error('请先在酒馆里打开一个聊天。');
+    syncIfChatDrifted();
     chatGate.markLoadedIfSettled();
     if (!isActivated()) throw new Error('当前聊天尚未启用剧情记忆，请先选择一个模式。');
     return ensureState();
@@ -1797,6 +1807,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   }
 
   function snapshot() {
+    syncIfChatDrifted();
     const ctx = getCtx();
     const chatOpen = hasOpenChat();
     const chatName = String(ctx?.name2 || ctx?.characters?.[ctx?.characterId]?.name || (ctx?.groupId ? '群聊' : '') || '').trim();
@@ -3041,11 +3052,20 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     nextState.chatGuard = {
       ...(nextState.chatGuard || {}),
       ownerIntegrity: String(newMeta.integrity || '').trim(),
+      ownerChatId: resolveChatId(newCtx),
+      ownerScope: resolveChatScope(newCtx),
+      ownerAnchor: computeChatAnchor(newCtx?.chat),
       carriedAt: nowIso,
     };
 
     if (carriedJournal) {
-      newMeta.stIphonieJournal = carriedJournal;
+      newMeta.stIphonieJournal = {
+        ...carriedJournal,
+        carriedOver: true,
+        ownerScope: resolveChatScope(newCtx),
+        ownerChatId: resolveChatId(newCtx),
+        ownerAnchor: computeChatAnchor(newCtx?.chat),
+      };
     }
 
     // Optionally bring the last N turns into the new chat for seamless scene continuity

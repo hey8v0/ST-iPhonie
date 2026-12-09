@@ -1,4 +1,5 @@
 import {storyText} from './story-scope.js';
+import {storyReply} from './outgoing.js';
 
 /** Exact included prose, without excluded panels. No quote/word normalization that could hide real edits. */
 export const replyBody = (raw, scope) => storyText(raw, scope).trim();
@@ -8,7 +9,7 @@ export function replyRevision(context, id, scope, visit = () => null) {
   const raw = message.mes, body = replyBody(raw, scope), swipe = message.swipe_id, date = message.send_date, name = message.name;
   const current = () => {
     const now = context(), current = now?.chat?.[id];
-    if (!current || current.is_user || current.is_system || (now?.getCurrentChatId?.() ?? now?.chatId) !== chat || visit() !== epoch || current.swipe_id !== swipe) return null;
+    if (!storyReply(current) || (now?.getCurrentChatId?.() ?? now?.chatId) !== chat || visit() !== epoch || current.swipe_id !== swipe) return null;
     // Formatting tools may replace a message with a copy. A stable persisted identity is required for that case.
     if (current !== message && !(date && current.send_date === date && current.name === name)) return null;
     return current;
