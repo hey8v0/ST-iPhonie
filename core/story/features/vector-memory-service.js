@@ -621,43 +621,85 @@ export function createVectorMemoryService({
         return sources;
     }
     
-    // The index may still be on its way from its own file; nothing decides "missing" before that has been tried once.
+    // The index may still be on its way from local IndexedDB or server sidecar files; nothing decides "missing" before that has been tried once.
     const sidecarTried = new WeakSet();
-    const hasSidecarData = pointer => Boolean(pointer?.path || (pointer?.parts && Object.keys(pointer.parts).length > 0));
-    const waitsForSidecar = state => !!vectorSidecar && !state.vectorMemory.records?.length && hasSidecarData(state.vectorMemory.sidecar);
+    const hasRemoteSidecarData = pointer => Boolean(pointer?.path || (pointer?.parts && Object.keys(pointer.parts).length > 0));
+    const hasLocalSidecarData = pointer => Boolean(pointer?.signature && pointer?.key);
+    const waitsForSidecar = state => !!vectorSidecar && !state.vectorMemory.records?.length
+        && (hasRemoteSidecarData(state.vectorMemory.sidecar) || hasLocalSidecarData(state.vectorMemory.localSidecar));
     async function whenRecordsReady(state = ensureState()) {
         if (!vectorSidecar) return false;
         sidecarTried.add(state.vectorMemory);
         return await vectorSidecar.load(state.vectorMemory);
     }
     let sidecarSaveTimer = null;
+    let sidecarDeferredTimer = null;
     function cancelVectorTimers() {
         clearTimer(vectorIndexTimer);
         vectorIndexTimer = null;
         clearTimer(sidecarSaveTimer);
         sidecarSaveTimer = null;
+        clearTimer(sidecarDeferredTimer);
+        sidecarDeferredTimer = null;
     }
-    function scheduleSidecarSave(state) {
-        if (!vectorSidecar) return;
-        clearTimer(sidecarSaveTimer);
-        sidecarSaveTimer = setTimer(async () => {
-            if (ensureState() !== state) return;
-            try {
-                if (await vectorSidecar.save(state.vectorMemory) && ensureState() === state) saveState();
-            } catch (error) {
-                // The records stay in the chat file until a later index can be written.
-                console.warn('[BakemonoMemory] vector index file could not be written', error);
+    async function runSidecarSave(state, { forceRemote = false, allowEmptyCleanup = false } = {}) {
+        if (!vectorSidecar || !state || ensureState() !== state) return null;
+        if (waitsForSidecar(state)) {
+            // Migrate legacy local-mode server files into IndexedDB once records finish loading, then clean up server files.
+            if (!usesRemoteEmbedding(state) && hasRemoteSidecarData(state.vectorMemory.sidecar) && !sidecarTried.has(state.vectorMemory)) {
+                void whenRecordsReady(state).then(() => {
+                    if (ensureState() === state) scheduleSidecarSave(state, { forceRemote, allowEmptyCleanup });
+                });
             }
-        }, 2000);
+            return null;
+        }
+        try {
+            const remoteEnabled = usesRemoteEmbedding(state);
+            const result = await vectorSidecar.save(state.vectorMemory, { remoteEnabled, forceRemote, allowEmptyCleanup });
+            if (ensureState() !== state) return result;
+            if (result?.changed) saveState();
+            if (result?.deferred && result.waitMs > 0 && remoteEnabled) {
+                clearTimer(sidecarDeferredTimer);
+                const delay = Math.min(Math.max(result.waitMs, 5000), 60 * 60 * 1000);
+                sidecarDeferredTimer = setTimer(() => {
+                    sidecarDeferredTimer = null;
+                    void runSidecarSave(state, { forceRemote: false });
+                }, delay);
+            }
+            return result;
+        } catch (error) {
+            // The records stay safe in local IndexedDB (or chat metadata fallback) until a later sync succeeds.
+            console.warn('[BakemonoMemory] vector index file could not be written', error);
+            return null;
+        }
+    }
+    function scheduleSidecarSave(state, { forceRemote = false, allowEmptyCleanup = false, delayMs = 2000 } = {}) {
+        if (!vectorSidecar || !state) return;
+        clearTimer(sidecarSaveTimer);
+        sidecarSaveTimer = setTimer(() => {
+            sidecarSaveTimer = null;
+            void runSidecarSave(state, { forceRemote, allowEmptyCleanup });
+        }, delayMs);
+    }
+    function flushSidecarSave(state = ensureState()) {
+        if (!vectorSidecar || !state || ensureState() !== state || waitsForSidecar(state)) return Promise.resolve(null);
+        if (!usesRemoteEmbedding(state)) return Promise.resolve(null);
+        const status = vectorSidecar.getPendingRemoteStatus?.(state.vectorMemory);
+        if (!status?.pending) return Promise.resolve(null);
+        clearTimer(sidecarSaveTimer);
+        sidecarSaveTimer = null;
+        clearTimer(sidecarDeferredTimer);
+        sidecarDeferredTimer = null;
+        return runSidecarSave(state, { forceRemote: true });
     }
 
     function markVectorIndexDirty(reason = 'changed', state = ensureState()) {
-        // Chats saved before 1.25.1 carry their vectors in the chat file; this moves them out (a no-op once moved).
-        scheduleSidecarSave(state);
         if (waitsForSidecar(state) && !sidecarTried.has(state.vectorMemory)) {
             void whenRecordsReady(state).then(() => { if (ensureState() === state) markVectorIndexDirty(reason, state); });
             return;
         }
+        // Migrate inline or legacy local-mode server vectors silently (no-op once up to date).
+        scheduleSidecarSave(state);
         if (state.vectorMemory.records?.length && state.vectorMemory.lastIndexedSignature === getVectorSourceSignature(state)) {
             if (state.vectorMemory.dirty) {
                 state.vectorMemory.dirty = false;
@@ -1098,8 +1140,16 @@ export function createVectorMemoryService({
         state.vectorMemory.dirtyReason = '';
         if (String(state.vectorMemory.lastRecallSkippedReason || '').startsWith('索引待刷新：')
             || state.vectorMemory.lastRecallSkippedReason === sourceUpdatingMessage) state.vectorMemory.lastRecallSkippedReason = '';
+        if (vectorSidecar?.saveLocal) {
+            try {
+                if (records.length) await vectorSidecar.saveLocal(state.vectorMemory);
+                else if (vectorSidecar.clear) await vectorSidecar.clear(state.vectorMemory);
+            } catch (error) {
+                console.warn('[BakemonoMemory] local vector cache could not be written', error);
+            }
+        }
         saveState();
-        scheduleSidecarSave(state);
+        scheduleSidecarSave(state, { forceRemote: !silent, allowEmptyCleanup: !records.length });
         syncInjection();
         renderWorkbenchScope(workbenchRenderScopes.VECTOR, silent ? '' : `向量索引完成：${records.length} 个片段，复用 ${reused} 个。`);
         if (!silent) {
@@ -1502,6 +1552,7 @@ export function createVectorMemoryService({
     return {
         whenRecordsReady,
         scheduleSidecarSave,
+        flushSidecarSave,
         cancelVectorRecall,
         cancelVectorTimers,
         pruneVectorRuntimeCache,

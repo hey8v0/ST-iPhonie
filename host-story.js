@@ -2472,7 +2472,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         dirtyReason: vector.dirtyReason || '',
         indexing: vectorMemoryService.isVectorIndexing(),
         progress: vectorMemoryService.getVectorIndexProgress(),
-        indexedCount: (vector.records || []).length,
+        indexedCount: (vector.records || []).length || Number(vector.localSidecar?.count || vector.sidecar?.count || 0),
         sourceCount: vectorSources.length,
         lastIndexAt: vector.lastIndexAt || '',
         lastIndexError: vector.lastIndexError || '',
@@ -2824,6 +2824,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     }
     if (rescan) scanBakemonoBlocks({ persist: false, render: false });
     if (vectorDirty && state.vectorMemory?.enabled) markVectorIndexDirty('设置已变更', state);
+    else if (vectorDirty) vectorMemoryService.scheduleSidecarSave(state);
     syncInlineGenerationPrompts();
     syncInjection();
     saveState();
@@ -3697,6 +3698,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     recordLastPrompt,
     intercept,
     foregroundResume: () => scheduleForegroundResume('返回前台'),
+    flushVectorSidecar: () => vectorMemoryService.flushSidecarSave?.(),
     dispose,
     snapshot,
     diagnostics: () => [...storyDiagnostics],

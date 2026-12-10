@@ -34,6 +34,8 @@ export const vectorRuntimeFieldNames = Object.freeze([
     'trimmedHitCount',
     'dirty',
     'dirtyReason',
+    'sidecar',
+    'localSidecar',
 ]);
 
 export const inlineGenerationRuntimeFieldNames = Object.freeze([

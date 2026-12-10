@@ -67,12 +67,27 @@ const APP_STYLES = {
   paint: ['paint-app.css', 'phone'],
   notes: ['notes-app.css', false],
 };
-function ensureAppStyle(doc, name) {
+const APP_STYLE_TIMEOUT_MS = 2500;
+const APP_STYLE_RETRY_MS = 2000;
+const APP_STYLE_STATE = new WeakMap();
+function ensureAppStyle(doc, name, win = doc?.defaultView) {
   const entry = APP_STYLES[name];
-  if (!entry || !doc?.head) return;
+  if (!entry || !doc?.head) return null;
   const sheets = Array.isArray(entry[0]) ? entry : [entry];
+  const liveSheets = Boolean(doc.head.querySelector('link[rel="stylesheet"][href="phone.css"]')?.sheet);
+  let state = APP_STYLE_STATE.get(doc);
+  if (!state) { state = new Map(); APP_STYLE_STATE.set(doc, state); }
+  const waiting = [];
+  const now = Date.now();
   for (const [href, place] of sheets) {
-    if (doc.head.querySelector(`link[rel="stylesheet"][href="${href}"]`)) continue;
+    const existing = doc.head.querySelector(`link[rel="stylesheet"][href="${href}"]`);
+    const record = state.get(href);
+    if (existing) {
+      if (!liveSheets || existing.sheet || record?.state === 'ready' || record?.state === 'timedout') continue;
+      if (record?.state === 'loading' && record.promise) { waiting.push(record.promise); continue; }
+      continue;
+    }
+    if (record?.state === 'failed' && now < record.retryAt) continue;
     const link = doc.createElement('link');
     link.rel = 'stylesheet';
     link.href = href;
@@ -83,7 +98,33 @@ function ensureAppStyle(doc, name) {
         : null;
     if (anchor) anchor.before(link);
     else doc.head.append(link);
+    if (!liveSheets || link.sheet) {
+      state.set(href, {state: 'ready'});
+      continue;
+    }
+    let settled = false;
+    const rec = {state: 'loading', promise: null, retryAt: 0};
+    rec.promise = new Promise(resolve => {
+      const done = nextState => {
+        if (settled) return;
+        settled = true;
+        if (timer) win?.clearTimeout?.(timer);
+        rec.state = nextState;
+        resolve();
+      };
+      const timer = win?.setTimeout?.(() => done('timedout'), APP_STYLE_TIMEOUT_MS);
+      link.addEventListener('load', () => { rec.state = 'ready'; done('ready'); }, {once: true});
+      link.addEventListener('error', () => {
+        rec.state = 'failed';
+        rec.retryAt = Date.now() + APP_STYLE_RETRY_MS;
+        link.remove();
+        done('failed');
+      }, {once: true});
+    });
+    state.set(href, rec);
+    waiting.push(rec.promise);
   }
+  return waiting.length ? Promise.all(waiting) : null;
 }
 // After this long without its module, the phone says the tavern is slow (once a page, per app).
 export const SLOW_APP_MS = 8000;
@@ -481,10 +522,10 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   const iconOf = name => home.querySelector(`.app-icon[data-app="${name}"] .icon-tile`);
   function open(name, roleId, from = null, opts = null) {
     if (!LOADERS[name]) return;
-    ensureAppStyle(doc, name);
-    if (!FACTORIES[name]) {
-      // Its module has not come yet (a tap in the first moment after the phone opened, or a tavern that answers slowly):
-      // it comes, then the app opens, unless another was asked for meanwhile. The icon breathes until then; past a few
+    const styleWait = ensureAppStyle(doc, name, win);
+    if (!FACTORIES[name] || styleWait) {
+      // Its module or stylesheet has not come yet (a tap in the first moment after the phone opened, or a tavern that answers slowly):
+      // wait for JS and CSS in parallel, then open the app, unless another was asked for meanwhile. The icon breathes until then; past a few
       // seconds the phone says why (a tavern held back by a phone's power saving answers every file slowly).
       wanted = name;
       const mark = from || iconOf(name);
@@ -493,7 +534,10 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
         slowSaid.add(name);
         notify(`「${APPS[name]?.name || name}」还在下载：酒馆这会儿回得很慢（手机开了省电模式、酒馆在后台被限制时常见）。下载好了会自己打开。`);
       });
-      loadApp(name).then(() => { said(); mark?.removeAttribute?.('data-loading'); if (wanted !== name || disposed) return; wanted = null; open(name, roleId, from, opts); },
+      const pending = [];
+      if (!FACTORIES[name]) pending.push(loadApp(name));
+      if (styleWait) pending.push(styleWait);
+      Promise.all(pending).then(() => { said(); mark?.removeAttribute?.('data-loading'); if (wanted !== name || disposed) return; wanted = null; open(name, roleId, from, opts); },
         error => { said(); mark?.removeAttribute?.('data-loading'); if (wanted !== name || disposed) return; wanted = null; notify('这个 App 没有打开：' + (error?.message || '加载失败'), {error: true}); });
       return;
     }
@@ -651,10 +695,11 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     let i = 0;
     const next = () => {
       // An app the user is waiting for goes first: on a slow tavern the files queue behind one another.
-      if (wanted && LOADERS[wanted] && !FACTORIES[wanted] && !disposed) { ensureAppStyle(doc, wanted); loadApp(wanted).catch(() => {}).finally(() => idle(next)); return; }
+      if (wanted && LOADERS[wanted] && !FACTORIES[wanted] && !disposed) { ensureAppStyle(doc, wanted, win); loadApp(wanted).catch(() => {}).finally(() => idle(next)); return; }
       while (i < order.length && FACTORIES[order[i]]) i++;
       if (disposed || i >= order.length) return;
       const nextApp = order[i++];
+      ensureAppStyle(doc, nextApp, win);
       loadApp(nextApp).catch(() => {}).finally(() => idle(next));
     };
     idle(next);

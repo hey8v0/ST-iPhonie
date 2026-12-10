@@ -1,11 +1,14 @@
-// The vector index lives in files on the tavern server (SillyTavern's user files), not in the chat file.
-// A chat file is rewritten on every message, so thousands of embeddings inside it made every save upload megabytes.
-// The index is split by floor range, one file per SIDECAR_FLOORS floors, so a new reply rewrites only the newest part.
-// The chat keeps a pointer: { signature, count, parts: { [range]: { path, signature, count } } }.
+// Vector index persistence:
+// 1. Writes immediately and silently to local IndexedDB so chat JSONL files stay tiny with zero server upload noise.
+// 2. Local hash embeddings never upload to SillyTavern's /api/files/upload (and clean up any legacy uploaded files).
+// 3. Remote API embeddings batch/throttle uploads to /api/files/upload (one file per SIDECAR_FLOORS floors) for cross-device
+//    reuse, and automatically delete obsolete single-file v1 or unused part files via /api/files/delete.
 import { encodeEmbedding, decodeEmbedding, vectorRecordsSignature as signatureOf } from './storage.js';
 
 export const vectorRecordsSignature = records => signatureOf(records);
 export const SIDECAR_FLOORS = 200;
+export const DEFAULT_REMOTE_MIN_DELTA = 20;
+export const DEFAULT_REMOTE_MIN_INTERVAL_MS = 15 * 60 * 1000;
 
 // SillyTavern accepts only letters, digits, '_', '-' and '.' in upload names.
 export function vectorSidecarName(chatKey, getHash, part = '') {
@@ -22,83 +25,461 @@ function toBase64(text) {
     return btoa(binary);
 }
 
-export function createVectorSidecar({ fetchImpl = (...args) => fetch(...args), getHeaders = () => ({}), getChatKey = () => '', getHash, warn = () => {} } = {}) {
+function normalizeServerPath(path) {
+    return String(path || '').replace(/\\/g, '/').replace(/^\/+/, '').trim();
+}
+
+export function collectRemoteSidecarPaths(pointer) {
+    if (!pointer || typeof pointer !== 'object') return [];
+    const seen = new Set();
+    const add = raw => {
+        const normalized = normalizeServerPath(raw);
+        if (normalized) seen.add(normalized);
+    };
+    if (pointer.path) add(pointer.path);
+    if (pointer.parts && typeof pointer.parts === 'object') {
+        for (const part of Object.values(pointer.parts)) add(part?.path);
+    }
+    return [...seen];
+}
+
+function encodeRecords(records = []) {
+    return records.map(record => ({
+        ...record,
+        embedding: typeof record.embedding === 'string' ? record.embedding : encodeEmbedding(record.embedding),
+    }));
+}
+
+function decodeRecords(records = []) {
+    return records.map(record => ({
+        ...record,
+        embedding: decodeEmbedding(record.embedding),
+    }));
+}
+
+function recordKeyMap(records = []) {
+    const map = new Map();
+    for (const record of records) {
+        if (!record?.id) continue;
+        map.set(String(record.id), `${record.hash || ''}:${record.embedding?.length || 0}`);
+    }
+    return map;
+}
+
+function countRecordChanges(records = [], baseline = null) {
+    if (!baseline || !baseline.size) return records.length;
+    const current = recordKeyMap(records);
+    let changes = 0;
+    for (const [id, sig] of current) {
+        if (baseline.get(id) !== sig) changes++;
+    }
+    for (const id of baseline.keys()) {
+        if (!current.has(id)) changes++;
+    }
+    return changes;
+}
+
+export function createLocalVectorStore(options = {}) {
+    const maxChats = Math.max(4, Number(options.maxChats || 64));
+    const dbName = String(options.dbName || 'bakemono-vector-sidecar-v1');
+    let indexedDB;
+    try { indexedDB = Object.hasOwn(options, 'indexedDB') ? options.indexedDB : globalThis.indexedDB; } catch {}
+    let connection = null;
+    let unavailable = false;
+
+    function open() {
+        if (!indexedDB || unavailable) return Promise.resolve(null);
+        if (!connection) connection = new Promise(resolve => {
+            let settled = false;
+            const finish = db => { if (!settled) { settled = true; clearTimeout(timer); resolve(db); } else db?.close(); };
+            const timer = setTimeout(() => { unavailable = true; finish(null); }, 1500);
+            try {
+                const request = indexedDB.open(dbName, 1);
+                request.onupgradeneeded = () => {
+                    const db = request.result;
+                    if (!db.objectStoreNames.contains('snapshots')) {
+                        const store = db.createObjectStore('snapshots', { keyPath: 'key' });
+                        store.createIndex('updatedAt', 'updatedAt');
+                    }
+                };
+                request.onsuccess = () => {
+                    request.result.onversionchange = () => { request.result.close(); unavailable = true; connection = null; };
+                    finish(request.result);
+                };
+                request.onerror = request.onblocked = () => { unavailable = true; finish(null); };
+            } catch { unavailable = true; finish(null); }
+        });
+        return connection;
+    }
+
+    async function transact(mode, operation) {
+        const db = await open();
+        if (!db) return null;
+        return new Promise(resolve => {
+            let result = null, settled = false, tx;
+            const finish = value => { if (!settled) { settled = true; clearTimeout(timer); resolve(value); } };
+            const timer = setTimeout(() => { unavailable = true; try { tx?.abort(); } catch {} finish(null); }, 2500);
+            try {
+                tx = db.transaction('snapshots', mode);
+                const request = operation(tx.objectStore('snapshots'));
+                if (request) request.onsuccess = () => { result = request.result; };
+                tx.oncomplete = () => finish(result ?? true);
+                tx.onabort = tx.onerror = () => finish(null);
+            } catch { finish(null); }
+        });
+    }
+
+    async function get(key) {
+        const cleanKey = String(key || '').trim();
+        if (!cleanKey) return null;
+        const row = await transact('readonly', store => store.get(cleanKey));
+        return row && typeof row === 'object' && Array.isArray(row.records) ? row : null;
+    }
+
+    async function put(key, payload) {
+        const cleanKey = String(key || '').trim();
+        if (!cleanKey) return false;
+        const ok = await transact('readwrite', store => {
+            store.put({ ...payload, key: cleanKey, updatedAt: Date.now() });
+            const count = store.count();
+            count.onsuccess = () => {
+                let excess = count.result - maxChats;
+                if (excess <= 0) return;
+                const cursor = store.index('updatedAt').openCursor();
+                cursor.onsuccess = () => {
+                    if (cursor.result && excess-- > 0) {
+                        if (cursor.result.primaryKey !== cleanKey) cursor.result.delete();
+                        cursor.result.continue();
+                    }
+                };
+            };
+        });
+        return ok !== null;
+    }
+
+    async function remove(key) {
+        const cleanKey = String(key || '').trim();
+        if (!cleanKey) return false;
+        const ok = await transact('readwrite', store => store.delete(cleanKey));
+        return ok !== null;
+    }
+
+    return { get, put, remove };
+}
+
+export function createVectorSidecar({
+    fetchImpl = (...args) => fetch(...args),
+    getHeaders = () => ({}),
+    getChatKey = () => '',
+    getHash,
+    warn = () => {},
+    indexedDB,
+    localStore = null,
+    remoteMinDelta = DEFAULT_REMOTE_MIN_DELTA,
+    remoteMinIntervalMs = DEFAULT_REMOTE_MIN_INTERVAL_MS,
+    now = () => Date.now(),
+} = {}) {
+    const store = localStore || createLocalVectorStore(indexedDB !== undefined ? { indexedDB } : {});
     const loading = new WeakMap();
+    const remoteBaselines = new WeakMap(); // vectorMemory -> Map<recordId, hash:dim>
+    const pendingSince = new WeakMap(); // vectorMemory -> timestamp ms of first unsynced remote change
 
     async function upload(name, payload) {
-        const response = await fetchImpl('/api/files/upload', { method: 'POST', headers: { ...getHeaders(), 'Content-Type': 'application/json' },
-            body: JSON.stringify({ name, data: toBase64(JSON.stringify(payload)) }) });
+        const response = await fetchImpl('/api/files/upload', {
+            method: 'POST',
+            headers: { ...getHeaders(), 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, data: toBase64(JSON.stringify(payload)) }),
+        });
         if (!response.ok) throw new Error(`向量索引文件没有写入（${response.status}）`);
         const { path } = await response.json();
         if (!path) throw new Error('向量索引文件没有返回位置');
         return String(path);
     }
 
-    async function save(vectorMemory) {
+    async function deletePaths(paths = []) {
+        const uniquePaths = [...new Set(paths.map(normalizeServerPath).filter(Boolean))];
+        let deleted = 0;
+        for (const path of uniquePaths) {
+            try {
+                const response = await fetchImpl('/api/files/delete', {
+                    method: 'POST',
+                    headers: { ...getHeaders(), 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ path }),
+                });
+                if (response?.ok || response?.status === 404) deleted++;
+            } catch (error) {
+                warn('[BakemonoMemory] old vector sidecar file could not be deleted', path, error);
+            }
+        }
+        return deleted;
+    }
+
+    async function saveLocal(vectorMemory) {
         const records = vectorMemory?.records || [];
-        if (!records.length) return null;
-        const chatKey = getChatKey();
-        if (!chatKey) return null;
+        if (!records.length) return { saved: false, changed: false, pointer: null };
+        const chatKey = String(vectorMemory.localSidecar?.key || getChatKey() || '').trim();
+        if (!chatKey) return { saved: false, changed: false, pointer: null };
         const signature = vectorRecordsSignature(records);
-        if (vectorMemory.sidecar?.signature === signature) return vectorMemory.sidecar;
+        if (vectorMemory.localSidecar?.signature === signature && vectorMemory.localSidecar?.key === chatKey) {
+            return { saved: true, changed: false, pointer: vectorMemory.localSidecar };
+        }
+        const ok = await store.put(chatKey, {
+            format: 'bakemono-vectors-local',
+            version: 1,
+            signature,
+            count: records.length,
+            records: encodeRecords(records),
+        });
+        if (!ok) return { saved: false, changed: false, pointer: null };
+        if (vectorRecordsSignature(vectorMemory.records || []) !== signature) {
+            return { saved: false, changed: false, pointer: null };
+        }
+        vectorMemory.localSidecar = {
+            key: chatKey,
+            signature,
+            count: records.length,
+            savedAt: new Date(now()).toISOString(),
+        };
+        return { saved: true, changed: true, pointer: vectorMemory.localSidecar };
+    }
+
+    function getPendingRemoteStatus(vectorMemory) {
+        const records = vectorMemory?.records || [];
+        if (!records.length) return { pending: false, changedCount: 0, waitMs: 0 };
+        const signature = vectorRecordsSignature(records);
+        if (vectorMemory.sidecar?.signature === signature) {
+            pendingSince.delete(vectorMemory);
+            return { pending: false, changedCount: 0, waitMs: 0 };
+        }
+        const baseline = remoteBaselines.get(vectorMemory) || null;
+        const changedCount = baseline
+            ? countRecordChanges(records, baseline)
+            : Math.abs(records.length - Number(vectorMemory.sidecar?.count || 0)) || records.length;
+        const firstPending = pendingSince.get(vectorMemory) || now();
+        if (!pendingSince.has(vectorMemory)) pendingSince.set(vectorMemory, firstPending);
+        const elapsed = Math.max(0, now() - firstPending);
+        const waitMs = Math.max(0, remoteMinIntervalMs - elapsed);
+        return {
+            pending: true,
+            changedCount,
+            due: changedCount >= remoteMinDelta || elapsed >= remoteMinIntervalMs,
+            waitMs,
+        };
+    }
+
+    async function cleanupRemote(vectorMemory) {
+        const paths = collectRemoteSidecarPaths(vectorMemory?.sidecar);
+        const hadPointer = Boolean(vectorMemory?.sidecar);
+        if (paths.length) await deletePaths(paths);
+        if (hadPointer) delete vectorMemory.sidecar;
+        remoteBaselines.delete(vectorMemory);
+        pendingSince.delete(vectorMemory);
+        return { removed: paths.length, changed: hadPointer || paths.length > 0 };
+    }
+
+    async function clear(vectorMemory) {
+        const localKey = String(vectorMemory?.localSidecar?.key || getChatKey() || '').trim();
+        let changed = false;
+        if (localKey) await store.remove(localKey);
+        if (vectorMemory?.localSidecar) {
+            delete vectorMemory.localSidecar;
+            changed = true;
+        }
+        const remote = await cleanupRemote(vectorMemory);
+        return { removed: remote.removed, changed: changed || remote.changed };
+    }
+
+    async function save(vectorMemory, { remoteEnabled = true, forceRemote = false, allowEmptyCleanup = false } = {}) {
+        const records = vectorMemory?.records || [];
+        if (!records.length) {
+            if (allowEmptyCleanup && (vectorMemory?.sidecar || vectorMemory?.localSidecar)) {
+                const cleaned = await clear(vectorMemory);
+                return { sidecar: null, localSidecar: null, uploaded: false, changed: cleaned.changed, cleanedRemote: cleaned.removed, waitMs: 0 };
+            }
+            return { sidecar: vectorMemory?.sidecar || null, localSidecar: vectorMemory?.localSidecar || null, uploaded: false, changed: false, cleanedRemote: 0, waitMs: 0 };
+        }
+        const chatKey = getChatKey();
+        if (!chatKey) return { sidecar: null, localSidecar: vectorMemory?.localSidecar || null, uploaded: false, changed: false, cleanedRemote: 0, waitMs: 0 };
+
+        const local = await saveLocal(vectorMemory);
+
+        // Local hash mode: never upload to /api/files/upload; remove any legacy remote sidecar files once local cache is safe.
+        if (!remoteEnabled) {
+            let cleanedRemote = 0;
+            let cleanedChanged = false;
+            if (vectorMemory.sidecar && local.saved) {
+                const cleaned = await cleanupRemote(vectorMemory);
+                cleanedRemote = cleaned.removed;
+                cleanedChanged = cleaned.changed;
+            }
+            return {
+                sidecar: vectorMemory.sidecar || null,
+                localSidecar: vectorMemory.localSidecar || null,
+                uploaded: false,
+                changed: local.changed || cleanedChanged,
+                cleanedRemote,
+                waitMs: 0,
+            };
+        }
+
+        const signature = vectorRecordsSignature(records);
+        if (vectorMemory.sidecar?.signature === signature) {
+            if (!remoteBaselines.has(vectorMemory)) remoteBaselines.set(vectorMemory, recordKeyMap(records));
+            pendingSince.delete(vectorMemory);
+            return { sidecar: vectorMemory.sidecar, localSidecar: vectorMemory.localSidecar || null, uploaded: false, changed: local.changed, cleanedRemote: 0, waitMs: 0 };
+        }
+
+        // If local IndexedDB is unavailable, fall back to uploading remotely so embeddings don't bloat the chat JSONL.
+        const mustUpload = forceRemote || !local.saved;
+        const status = getPendingRemoteStatus(vectorMemory);
+        if (!mustUpload && !status.due) {
+            return {
+                sidecar: vectorMemory.sidecar || null,
+                localSidecar: vectorMemory.localSidecar || null,
+                uploaded: false,
+                changed: local.changed,
+                cleanedRemote: 0,
+                deferred: true,
+                waitMs: status.waitMs,
+            };
+        }
+
         const groups = new Map();
         for (const record of records) {
             const key = partOf(record);
             if (!groups.has(key)) groups.set(key, []);
             groups.get(key).push(record);
         }
-        const previous = vectorMemory.sidecar?.parts || {}, parts = {};
+        const previousPointer = vectorMemory.sidecar || null;
+        const previous = previousPointer?.parts || {}, parts = {};
+        let uploadedCount = 0;
         for (const [key, list] of groups) {
-            if (getChatKey() !== chatKey) return null;
+            if (getChatKey() !== chatKey) return { sidecar: null, localSidecar: vectorMemory.localSidecar || null, uploaded: false, changed: local.changed, cleanedRemote: 0, waitMs: 0 };
             const partSignature = vectorRecordsSignature(list);
             if (previous[key]?.signature === partSignature) { parts[key] = previous[key]; continue; }
-            const path = await upload(vectorSidecarName(chatKey, getHash, key), { format: 'bakemono-vectors', version: 2, part: key, signature: partSignature,
-                records: list.map(record => ({ ...record, embedding: typeof record.embedding === 'string' ? record.embedding : encodeEmbedding(record.embedding) })) });
+            const path = await upload(vectorSidecarName(chatKey, getHash, key), {
+                format: 'bakemono-vectors',
+                version: 2,
+                part: key,
+                signature: partSignature,
+                records: encodeRecords(list),
+            });
             parts[key] = { path, signature: partSignature, count: list.length };
+            uploadedCount++;
         }
-        if (getChatKey() !== chatKey) return null;
-        // Only now the chat file may drop the records: the files hold exactly these.
-        if (vectorRecordsSignature(vectorMemory.records) !== signature) return null;
-        vectorMemory.sidecar = { signature, count: records.length, parts, savedAt: new Date().toISOString() };
-        return vectorMemory.sidecar;
+        if (getChatKey() !== chatKey) return { sidecar: null, localSidecar: vectorMemory.localSidecar || null, uploaded: false, changed: local.changed, cleanedRemote: 0, waitMs: 0 };
+        if (vectorRecordsSignature(vectorMemory.records || []) !== signature) {
+            return { sidecar: null, localSidecar: vectorMemory.localSidecar || null, uploaded: false, changed: local.changed, cleanedRemote: 0, waitMs: 0 };
+        }
+
+        // Delete any obsolete v1 single-file or removed/renamed part files no longer referenced by the new pointer.
+        const activePaths = new Set(Object.values(parts).map(p => normalizeServerPath(p?.path)).filter(Boolean));
+        const obsoletePaths = collectRemoteSidecarPaths(previousPointer).filter(p => !activePaths.has(p));
+
+        vectorMemory.sidecar = { signature, count: records.length, parts, savedAt: new Date(now()).toISOString() };
+        remoteBaselines.set(vectorMemory, recordKeyMap(records));
+        pendingSince.delete(vectorMemory);
+
+        let cleanedRemote = 0;
+        if (obsoletePaths.length) cleanedRemote = await deletePaths(obsoletePaths);
+
+        return {
+            sidecar: vectorMemory.sidecar,
+            localSidecar: vectorMemory.localSidecar || null,
+            uploaded: uploadedCount > 0,
+            changed: true,
+            cleanedRemote,
+            waitMs: 0,
+        };
     }
 
     async function fetchPart(path, signature) {
-        const url = '/' + String(path).replace(/\\/g, '/').replace(/^\/+/, '') + '?v=' + encodeURIComponent(signature);
+        const url = '/' + normalizeServerPath(path) + '?v=' + encodeURIComponent(signature);
         const response = await fetchImpl(url, { cache: 'no-store' });
         if (!response.ok) throw new Error(`向量索引文件读取失败（${response.status}）`);
         const payload = await response.json();
-        if (payload?.format !== 'bakemono-vectors' || payload.signature !== signature || !Array.isArray(payload.records)) throw new Error('向量索引文件与聊天记录不一致');
+        if (payload?.format !== 'bakemono-vectors' || payload.signature !== signature || !Array.isArray(payload.records)) {
+            throw new Error('向量索引文件与聊天记录不一致');
+        }
         return payload.records;
     }
 
-    // Fills vectorMemory.records from the files when the chat was saved without them. Resolves to true when loaded.
+    // Fills vectorMemory.records from local IndexedDB first, falling back to server sidecar files for cross-device continuity.
     function load(vectorMemory) {
-        const pointer = vectorMemory?.sidecar;
-        const parts = pointer?.parts ? Object.values(pointer.parts) : pointer?.path ? [{ path: pointer.path, signature: pointer.signature }] : [];
-        if (!parts.length || vectorMemory.records?.length) return Promise.resolve(false);
+        const localPointer = vectorMemory?.localSidecar;
+        const remotePointer = vectorMemory?.sidecar;
+        const parts = remotePointer?.parts
+            ? Object.values(remotePointer.parts)
+            : remotePointer?.path
+                ? [{ path: remotePointer.path, signature: remotePointer.signature }]
+                : [];
+        const hasLocal = Boolean(localPointer?.signature && (localPointer?.key || getChatKey()));
+        if ((!hasLocal && !parts.length) || vectorMemory?.records?.length) return Promise.resolve(false);
         if (loading.has(vectorMemory)) return loading.get(vectorMemory);
+
         const run = (async () => {
-            try {
-                const records = (await Promise.all(parts.map(part => fetchPart(part.path, part.signature)))).flat()
-                    .map(record => ({ ...record, embedding: decodeEmbedding(record.embedding) }));
-                // Split pointers are checked as a whole; a single file from 1.25.1 was already checked against its own signature.
-                if (pointer.parts && vectorRecordsSignature(records) !== pointer.signature) throw new Error('向量索引文件不完整');
-                if (vectorMemory.records?.length) return false;
-                vectorMemory.records = records;
-                return true;
-            } catch (error) {
-                warn('[BakemonoMemory] vector index file could not be loaded', error);
-                // Without the files the index has to be rebuilt; the pointer stays until a new index replaces it.
-                vectorMemory.dirty = true;
-                vectorMemory.dirtyReason = '这台设备读不到向量索引文件';
-                vectorMemory.lastIndexedSignature = '';
-                return false;
+            // 1. Try local IndexedDB first (zero HTTP requests, instant).
+            if (hasLocal) {
+                try {
+                    const row = await store.get(localPointer.key || getChatKey());
+                    if (row && Array.isArray(row.records) && row.signature === localPointer.signature) {
+                        const records = decodeRecords(row.records);
+                        if (vectorRecordsSignature(records) === localPointer.signature) {
+                            if (vectorMemory.records?.length) return false;
+                            vectorMemory.records = records;
+                            if (remotePointer?.signature === localPointer.signature) {
+                                remoteBaselines.set(vectorMemory, recordKeyMap(records));
+                            }
+                            return true;
+                        }
+                    }
+                } catch (error) {
+                    warn('[BakemonoMemory] local vector cache could not be read', error);
+                }
             }
+
+            // 2. Fall back to remote server sidecar files (e.g. opened on a second device or legacy save).
+            if (parts.length) {
+                try {
+                    const records = decodeRecords((await Promise.all(parts.map(part => fetchPart(part.path, part.signature)))).flat());
+                    if (remotePointer.parts && vectorRecordsSignature(records) !== remotePointer.signature) {
+                        throw new Error('向量索引文件不完整');
+                    }
+                    if (vectorMemory.records?.length) return false;
+                    vectorMemory.records = records;
+                    remoteBaselines.set(vectorMemory, recordKeyMap(records));
+                    // If another device had newer local-only records, mark dirty so only the delta gets re-indexed.
+                    if (localPointer?.signature && localPointer.signature !== remotePointer.signature) {
+                        vectorMemory.dirty = true;
+                        vectorMemory.dirtyReason = '检测到另一台设备的新增片段，正在补齐索引';
+                    }
+                    // Warm local IndexedDB quietly for faster future reloads on this device.
+                    const warmKey = String(localPointer?.key || getChatKey() || '').trim();
+                    if (warmKey) {
+                        void store.put(warmKey, {
+                            format: 'bakemono-vectors-local',
+                            version: 1,
+                            signature: remotePointer.signature,
+                            count: records.length,
+                            records: encodeRecords(records),
+                        }).catch(() => {});
+                    }
+                    return true;
+                } catch (error) {
+                    warn('[BakemonoMemory] vector index file could not be loaded', error);
+                }
+            }
+
+            // Neither local nor remote could be loaded -> rebuild seamlessly on next pass.
+            vectorMemory.dirty = true;
+            vectorMemory.dirtyReason = '这台设备读不到向量索引缓存';
+            vectorMemory.lastIndexedSignature = '';
+            return false;
         })();
+
         loading.set(vectorMemory, run);
         return run;
     }
 
-    return { save, load };
+    return { save, saveLocal, load, cleanupRemote, clear, getPendingRemoteStatus };
 }

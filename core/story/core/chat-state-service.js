@@ -372,6 +372,7 @@ export function createChatStateService({
             state.vectorMemory.records = [];
             state.vectorMemory.lastHits = [];
             delete state.vectorMemory.sidecar;
+            delete state.vectorMemory.localSidecar;
             state.vectorMemory.dirty = true;
             state.vectorMemory.dirtyReason = '检测到跨档串入，已清空旧对话向量索引';
             state.vectorMemory.lastIndexedSignature = '';

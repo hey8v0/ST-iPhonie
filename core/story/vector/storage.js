@@ -63,12 +63,16 @@ export function vectorRecordsSignature(records = []) {
 }
 
 export function serializeVectorMemory(vectorMemory) {
-    // Records already written to the index file stay out of the chat file.
-    if (vectorMemory.sidecar?.signature && (!vectorMemory.records?.length || vectorMemory.sidecar.signature === vectorRecordsSignature(vectorMemory.records))) {
+    // Records already stored in local IndexedDB or the tavern server sidecar stay out of the chat file.
+    const records = vectorMemory?.records || [];
+    const currentSignature = records.length ? vectorRecordsSignature(records) : '';
+    const hasRemoteMatch = Boolean(vectorMemory?.sidecar?.signature && (!records.length || vectorMemory.sidecar.signature === currentSignature));
+    const hasLocalMatch = Boolean(vectorMemory?.localSidecar?.signature && (!records.length || vectorMemory.localSidecar.signature === currentSignature));
+    if (hasRemoteMatch || hasLocalMatch) {
         return { ...vectorMemory, embeddingCache: {}, records: [] };
     }
     return { ...vectorMemory, embeddingCache: {},
-        records: (vectorMemory.records || []).map(record => ({
+        records: records.map(record => ({
             ...record, embedding: typeof record.embedding === 'string' ? record.embedding : encodeEmbedding(record.embedding),
         })),
     };
