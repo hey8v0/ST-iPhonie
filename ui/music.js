@@ -8,6 +8,7 @@
 import {heardTrack} from '../core/music.js';
 import {createView, esc, btn, field, input, select, textArea, toggle, heading, groupTitle, empty, help} from './common.js';
 import {icon} from './icons.js';
+import {lockSliders} from './slider-lock.js';
 import {morph, morphPoints} from './carry.js';
 import {writePanel} from './music-write.js';
 import {BGM_MODES, BGM_MODE_NAMES, DEFAULT_BGM_RULE, SELF_HOSTED, PLAY_MODES, PLAY_MODE_NAMES, GROUP_KINDS, MUSIC_LIMITS, normalizeSource, bestMatch} from '../core/music.js';
@@ -399,13 +400,14 @@ export function musicApp(ctx) {
       + `<div class="group pad"><div class="segmented" style="margin:0" role="group" aria-label="背景音乐">${BGM_MODES.map(k => `<button data-action="bgm" data-mode="${k}" aria-pressed="${s.bgm === k}">${BGM_MODE_NAMES[k]}</button>`).join('')}</div>${s.bgm !== 'off' ? `<div style="margin-top:10px">${field('背景音乐写入时机', select('bgmTagMode', s.bgmTagMode || 'inline', [['inline', '随正文一起写'], ['separate', '随回复后单独请求一起出']]), '随正文一起写：把点歌规则加进正文请求，一次生成。\n\n随回复后单独请求一起出：正文模型不带点歌规则，回复写完后再单独请求挑歌；若同时开了「回复后单独配音」「回复后单独配图」或「音效单独出」，会合并进同一次请求，不多发。')}</div>` : ''}
 </div>${s.bgm !== 'off' ? `<details data-group="music-rule"><summary>点歌规则 ${help('发给剧情模型的话。{{最近}} 会换成最近放过的歌（让它别重复），{{用户}} 换成你的名字。打开「点歌时参考我的歌单」时，会随机附上歌单里的一些歌当口味参考（不会让它老从歌单里选）。改完点一下别处就保存了。')}<small class="fold-note">${s.rule === DEFAULT_BGM_RULE ? '默认' : '改过'}</small></summary><div class="fold-body">${textArea('rule', s.rule, 'rows="9" aria-label="点歌规则"')}<div class="actions" style="margin:6px 0 0">${btn('reset-rule', icon('refresh') + '恢复默认', 'text-button')}</div></div></details>` : ''}`
       + groupTitle('播放')
-      + `<div class="group pad"><div class="field"><div class="meter-label"><span>音量</span><output>${Math.round(s.volume * 100)}%</output></div><input class="slider" type="range" min="0" max="100" step="5" value="${Math.round(s.volume * 100)}" data-music-volume aria-label="音量"></div>
+      + `<div class="group pad"><div class="field"><div class="meter-label"><span>音量</span><output>${Math.round(s.volume * 100)}%</output></div><input class="slider" type="range" min="0" max="100" step="5" value="${Math.round(s.volume * 100)}" data-music-volume="volume" aria-label="音量"></div>
         ${toggle('duck', '说台词时调小', s.duck, '朗读台词时音乐自动变小，念完恢复。')}
         ${s.bgm !== 'off' ? toggle('taste', '点歌时参考我的歌单', s.taste, '每次随机挑歌单里的一些歌给剧情模型当口味参考，让它选风格相近的别的歌，每次都换不一样的；关掉就完全不带歌单。') : ''}
         ${toggle('share', '角色会给你分享歌', s.share, '手机聊天里，角色偶尔会分享一首歌给你（一张歌曲卡片，点一下就放）；你自己放歌时，手机聊天里的角色也知道你在听什么（一起听；背景音乐不算，正文也不会知道，免得写进剧情）。')}</div>`
       + groupTitle('音源', help('插件不自带任何音源。音源是两个网址：一个用来搜歌（在放搜索词的地方写 {{query}}），一个用来取歌的播放链接（在放歌曲 ID 的地方写 {{id}}）；再告诉插件结果里列表、歌名、歌手、链接分别在哪（用点隔开的路径，比如 data.url）。\n\n音源不让网页直接读取时，会改用酒馆自带的代理（要在酒馆的 config.yaml 里把 enableCorsProxy 改成 true）。'))
       + `<div class="group">${s.sources.map((x, i) => `<div class="list-row music-source"><span><strong>${esc(x.name)}</strong><small>${esc((isGoMusic(x) ? 'Go Music · ' + x.base : x.search).replace(/^(Go Music · )?https?:\/\//, '$1').split('/')[0])}</small></span><input class="switch" type="checkbox" data-source-on="${i}" aria-label="启用 ${esc(x.name)}" ${x.enabled ? 'checked' : ''}>${btn('edit-source', icon('edit'), 'icon-button', `data-i="${i}" aria-label="编辑 ${esc(x.name)}"`)}</div>`).join('') || '<p class="hint" style="padding:12px 16px">还没有音源。</p>'}</div>
         <div class="actions">${btn('add-source', icon('add') + '添加音源', 'secondary')}</div>`);
+    lockSliders(v.root, ctx.win);
   }
   function renderSource() {
     if (isGoMusic(editing.draft)) return renderGoSource();
@@ -738,7 +740,8 @@ export function musicApp(ctx) {
     const max = Math.max(1, Number(el.max) || 1);
     el.style.setProperty('--prog', `${Math.min(100, Math.max(0, (Number(el.value) / max) * 100)).toFixed(2)}%`);
   });
-  v.on('change', '[data-music-volume]', el => { api.saveMusic({volume: Number(el.value) / 100}); renderSettings(); });
+  v.on('input', '[data-music-volume]', el => { const out = el.closest('.field')?.querySelector('output'); if (out) out.textContent = el.value + '%'; });
+  v.on('change', '[data-music-volume]', el => { api.saveMusic({volume: Number(el.value) / 100}); });
   v.on('change', '[data-source-on]', el => { const list = structuredClone(state().sources); list[Number(el.dataset.sourceOn)].enabled = el.checked; try { saveSources(list); } catch (error) { ctx.notify(error.message, {error: true}); renderSettings(); } });
   v.on('change', '[data-field=bgmTagMode]', el => { api.saveMusic({bgmTagMode: el.value}); ctx.notify(el.value === 'separate' ? '已设为回复后单独请求挑背景音乐（可与配音/音效合并一次出）' : '已设为随正文一起写背景音乐'); });
   v.on('change', '[data-field=rule]', el => { api.saveMusic({rule: el.value || DEFAULT_BGM_RULE}); const note = el.closest('details')?.querySelector('.fold-note'); if (note) note.textContent = state().rule === DEFAULT_BGM_RULE ? '默认' : '改过'; ctx.notify('点歌规则保存好了'); });

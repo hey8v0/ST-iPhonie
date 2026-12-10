@@ -244,7 +244,7 @@ function isForeignTranslit(s) {
 const LEAD_STRIP_RE = /^(?:而|但|但是|却|可是|不过|然而|于是|然后|接着|随后|随即|紧接着|此时|这时|这时候|这个时候|忽然|突然|猛地|猛然|刹那间|瞬间|片刻后|良久|半晌|顿了顿|闻言|见状|听罢|听完|听见这话|听到这里|一时间|一时|只见|只听|只觉|原来|其实|一旁的|身旁的|旁边的|对面的|面前的|身后的|门外的|窗边的|屋里的|一旁|身旁|旁边|对面|面前|身后|门外|窗边|那个|那位|这个|这位|一名|一个|一位|几名|几个|那|这)+/;
 
 /** Words/particles that mark the END of a Chinese subject and START of its predicate/modifier. */
-const PREDICATE_STOP_RE = /(?:表情|脸色|神色|面色|神情|眉头|眉心|眉宇|眼睛|双眼|双目|目光|眼神|嘴角|嘴唇|脸上|面上|耳边|手中|手里|手上|怀里|心里|心中|心底|身子|身体|声音|嗓音|语气|口吻|腔调|话音|这话|此话|此言|这番话|话一出口|刚说完|一说完|说完|说罢|说毕|语毕|道罢|若有所思|漫不经心|不动声色|意味深长|不紧不慢|慢条斯理|轻描淡写|斩钉截铁|带着|含着|透着|满脸|一脸|面带|面露|哈哈|嘿嘿|呵呵|嘻嘻|咯咯|哼哼|害羞|羞涩|脸红|愤怒|生气|恼怒|暴怒|开心|高兴|喜悦|欢喜|悲伤|难过|伤心|痛苦|惊讶|吃惊|震惊|惊愕|惊恐|害怕|恐惧|紧张|慌张|焦急|焦虑|担忧|担心|激动|兴奋|得意|无奈|尴尬|委屈|疑惑|困惑|迷茫|冷静|平静|严肃|郑重|认真|温柔|轻柔|冰冷|冷漠|讥讽|嘲讽|不屑|鄙夷|厌恶|疯狂|癫狂|崩溃|绝望|虚弱|疲惫|颓然|茫然|呆滞|木然|恍然|愕然|悚然|骇然|惨然|黯然|冷冷|淡淡|轻轻|微微|缓缓|慢慢|默默|静静|急忙|连忙|赶紧|立刻|马上|顿时|瞬间|不由|不禁|忍不住|异常|非常|十分|极为|极其|有些|有点|似乎|好像|仿佛|简直|根本|一边|一面|一听|一愣|一惊|一笑|一叹|一怔|转头|回头|转身|抬头|低头|仰头|抬起|低下|伸手|抬手|摆手|挥手|招手|点点头|摇摇头|咬牙|皱眉|挑眉|咧嘴|眯眼|眯着|睁开|闭眼|起身|站起|坐下|走来|走近|上前|退后|开口|张口|张嘴|摇着|拿着|握着|抓着|拉着|扯着|捂着|按着|指着|盯着|看着|望着|瞪着|瞥了|扫了|笑着|冷笑|苦笑|轻笑|大笑|微笑|叹气|叹息|叹了|深吸|冷哼|怒骂|笑骂|怒吼|咆哮|嘶吼|厉声|大喊|大叫|大吼|尖叫|惊叫|惊呼|低语|呢喃|喃喃|嘀咕|嘟囔|威胁|警告|提醒|嘱咐|吩咐|命令|质问|反问|追问|解释|补充|插嘴|打断|安慰|恳求|哀求|说道|问道|答道|回道|笑道|叹道|喝道|怒道|吼道|喊道|叫道|骂道|轻声|低声|冷声|沉声|柔声|朗声|高声|小声|大声|嘶声|沙哑|哽咽|颤声|恶狠狠|阴沉|阴森|幽幽|犹豫|连忙|接着|继续|顿了顿|的话|的地|的|地|得|了|着|过|用|把|被|向|朝|往|对|给|在|将|正|已|刚|忽|猛|也|又|再|还|却|才|就|便|都|只|竟|是|有|不|没|别|无|非|很|挺|太|更|最|真|想|要|能|会|可|该|听|见|闻|感|觉|若|带|含|露|透|道|说|问|答|喊|叫|吼|骂|笑|哭|叹|看|盯|望|瞪|指|拍|抓|拉|推|踹|踢|砸|挥|摆|摇|点|坐|站|走|跑|冲|退|进|出|来|去|倒|跪|蹲|咬|端|抱|捏|擦|揉|抹|攥|拎|提|捧|递|接|掏|摸|碰|扶|挽|牵|扯|拽|甩|扔|掀|翻|敲|按|捂|挡|拦|躲|闪|跃|跳|跨|迈|踏|踩|趴|躺|靠|倚|眨|闭|睁|抿|撇|咧|扬|皱|拧|喘|咳|呛|咽|吐|喝|饮|吃)/;
+const PREDICATE_STOP_RE = /(?:表情|脸色|神色|面色|神情|眉头|眉心|眉宇|眼睛|双眼|双目|目光|眼神|嘴角|嘴唇|脸上|面上|耳边|手中|手里|手上|怀里|心里|心中|心底|身子|身体|声音|嗓音|语气|口吻|腔调|话音|这话|此话|此言|这番话|话一出口|刚说完|一说完|说完|说罢|说毕|语毕|道罢|若有所思|漫不经心|不动声色|意味深长|不紧不慢|慢条斯理|轻描淡写|斩钉截铁|面无表情|带着|含着|透着|满脸|一脸|面带|面露|哈哈|嘿嘿|呵呵|嘻嘻|咯咯|哼哼|害羞|羞涩|脸红|愤怒|生气|恼怒|暴怒|开心|高兴|喜悦|欢喜|悲伤|难过|伤心|痛苦|惊讶|吃惊|震惊|惊愕|惊恐|害怕|恐惧|紧张|慌张|焦急|焦虑|担忧|担心|激动|兴奋|得意|无奈|尴尬|委屈|疑惑|困惑|迷茫|冷静|平静|严肃|郑重|认真|温柔|轻柔|冰冷|冷漠|讥讽|嘲讽|不屑|鄙夷|厌恶|疯狂|癫狂|崩溃|绝望|虚弱|疲惫|颓然|茫然|呆滞|木然|恍然|愕然|悚然|骇然|惨然|黯然|冷冷|淡淡|轻轻|微微|缓缓|慢慢|默默|静静|急忙|连忙|赶紧|立刻|马上|顿时|瞬间|不由|不禁|忍不住|异常|非常|十分|极为|极其|有些|有点|似乎|好像|仿佛|简直|根本|一边|一面|一听|一愣|一惊|一笑|一叹|一怔|转头|回头|转身|转过|回过|侧头|侧过|偏头|偏过|扭头|扭过|抬头|低头|仰头|抬起|低下|垂下|垂眸|抬眸|抬眼|伸手|抬手|摆手|挥手|招手|负手|背手|抱臂|叉腰|凑近|俯身|弯腰|点点头|摇摇头|咬牙|皱眉|挑眉|咧嘴|撇嘴|抿唇|勾起|扬起|挑起|轻扯|眯起|眯缝|眯了|眯眼|眯着|睁开|闭眼|闭上|起身|站起|站定|坐下|走来|走近|上前|退后|踱步|驻足|推开|拉开|放下|举起|抽出|收起|摸出|掏出|递出|递给|接过|抓起|握住|攥紧|按住|捂住|打量|环顾|沉默|沉吟|思索|清了清|咳了咳|松了口|吐了口|吸了口|咽了口|舔了|开口|张口|张嘴|摇着|拿着|握着|抓着|拉着|扯着|捂着|按着|指着|盯着|看着|望着|瞪着|瞥了|扫了|笑着|冷笑|苦笑|轻笑|大笑|微笑|叹气|叹息|叹了|深吸|冷哼|怒骂|笑骂|怒吼|咆哮|嘶吼|厉声|大喊|大叫|大吼|尖叫|惊叫|惊呼|低语|呢喃|喃喃|嘀咕|嘟囔|威胁|警告|提醒|嘱咐|吩咐|命令|质问|反问|追问|解释|补充|插嘴|打断|安慰|恳求|哀求|说道|问道|答道|回道|笑道|叹道|喝道|怒道|吼道|喊道|叫道|骂道|轻声|低声|冷声|沉声|柔声|朗声|高声|小声|大声|嘶声|沙哑|哽咽|颤声|恶狠狠|阴沉|阴森|幽幽|犹豫|连忙|接着|继续|顿了顿|的话|的地|的|地|得|了|着|过|用|把|被|向|朝|往|对|给|在|将|正|已|刚|忽|猛|也|又|再|还|却|才|就|便|都|只|竟|是|有|不|没|别|无|非|很|挺|太|更|最|真|想|要|能|会|可|该|听|见|闻|感|觉|若|带|含|露|透|道|说|问|答|喊|叫|吼|骂|笑|哭|叹|看|盯|望|瞪|眯|睨|瞥|瞧|瞅|瞄|指|拍|抓|拉|推|踹|踢|砸|挥|摆|摇|点|坐|站|走|跑|冲|退|进|出|来|去|倒|跪|蹲|咬|端|抱|捏|擦|揉|抹|攥|拎|提|捧|递|接|掏|摸|碰|扶|挽|牵|扯|拽|甩|扔|掀|翻|敲|按|捂|挡|拦|躲|闪|跃|跳|跨|迈|踏|踩|趴|躺|靠|倚|眨|闭|睁|抿|撇|咧|皱|拧|耸|跺|愣|怔|僵|颤|抖|舔|嚼|喘|咳|呛|咽|吐|喝|饮|吃)/;
 
 const BAD_SPEAKERS = new Set([
   '他', '她', '它', '我', '你', '您', '咱', '俺', '他们', '她们', '我们', '你们', '大家', '众人', '人们', '有人', '没人', '无人',
@@ -270,7 +270,7 @@ const REDUPLICATED_ADVERB_RE = /(?:呵呵|哈哈|嘿嘿|嘻嘻|眯眯|悠悠|匆
 const BAD_START_CHAR = /^[用把被向朝对给从往在为让叫令使这那此其何谁哪每各某另别不没无非未已正刚将要会能可该竟却但而并或若虽因故就便才又再还也都只很太更最真挺越一二三四五六七八九十百千万几两半满整全所既自由以拿当见趁依]/;
 const BAD_END_CHAR = /[的地得了着过呢吗吧啊呀啦哦嗯哈哇哼道说问答喊叫吼骂笑哭叹看听想用那这里中上下前后旁边处声话语气色情样状去起下出进开合着]$/;
 const BAD_INNER_CHAR = /[的地得了着过在把被向给和与及从到让叫不没用那这很太更最]/;
-const ACTION_SUBJECT_VERB_RE = /^(?:表情|脸色|神色|面色|神情|眉头|眼神|目光|嘴角|心里|心中|心底|微微|轻轻|缓缓|慢慢|冷冷|淡淡|默默|静静|急忙|连忙|赶紧|突然|忽然|立刻|马上|刚要|正要|不由|不禁|忍不住|一边|一面|一愣|一惊|一笑|一叹|转身|回头|转头|抬头|低头|抬起|抬手|伸手|摆手|挥手|皱眉|皱起|眯眼|眯着|睁开|闭上|起身|站起|站起来|坐下|走来|走近|走进|走出|走过去|上前|退后|冲过去|停下|拿起|端起|捧起|接过|递过|握紧|拔出|举起|拍了拍|拍拍|点点头|点了点头|摇摇头|摇了摇头|咬了咬|咬紧|咬牙|抿了抿|擦了擦|揉了揉|摸了摸|叹了口气|冷笑|轻笑|微笑|笑了笑|哈哈|冷哼|叹息|深吸|盯着|看着|望着|瞪着|看向|望向|瞥了|扫了|躬身|欠身|行礼|开口|张口|说道|问道|答道|回道|笑道|叹道|喝道|怒道|吼道|喊道|叫道|骂道|低声|轻声|沉声|冷声|大喊|怒吼|大叫|低语|呢喃|喃喃|嘀咕|嘟囔|说|问|答|喊|叫|笑|叹)/;
+const ACTION_SUBJECT_VERB_RE = /^(?:表情|脸色|神色|面色|神情|眉头|眼神|目光|嘴角|唇角|心里|心中|心底|面无表情|不动声色|微微|轻轻|缓缓|慢慢|冷冷|淡淡|默默|静静|急忙|连忙|赶紧|突然|忽然|立刻|马上|刚要|正要|不由|不禁|忍不住|一边|一面|一愣|一惊|一笑|一叹|转身|回头|转头|转过|回过|侧头|侧过|偏头|偏过|扭头|扭过|抬头|低头|仰头|抬起|低下|垂下|垂眸|抬眸|抬眼|抬手|伸手|摆手|挥手|负手|背手|抱臂|叉腰|凑近|俯身|弯腰|皱眉|皱起|挑眉|勾起|扬起|挑起|轻扯|撇嘴|抿唇|眯起|眯缝|眯了|眯眼|眯着|睁开|闭上|闭眼|起身|站起|站起来|站定|坐下|走来|走近|走进|走出|走过去|上前|退后|冲过去|停下|踱步|驻足|推开|拉开|放下|拿起|端起|捧起|接过|递出|递给|递过|握紧|握住|攥紧|按住|捂住|抓起|拔出|抽出|收起|摸出|掏出|举起|拍了拍|拍拍|点点头|点了点头|摇摇头|摇了摇头|咬了咬|咬紧|咬牙|抿了抿|擦了擦|揉了揉|摸了摸|清了清|咳了咳|松了口|吐了口|吸了口|咽了口|舔了|叹了口气|冷笑|轻笑|微笑|笑了笑|哈哈|冷哼|叹息|深吸|盯着|看着|望着|瞪着|看向|望向|瞥了|扫了|打量|环顾|沉默|沉吟|思索|躬身|欠身|行礼|开口|张口|说道|问道|答道|回道|笑道|叹道|喝道|怒道|吼道|喊道|叫道|骂道|低声|轻声|沉声|冷声|大喊|怒吼|大叫|低语|呢喃|喃喃|嘀咕|嘟囔|说|问|答|喊|叫|笑|叹)/;
 
 function validateSpeaker(raw, knownCast = null) {
   let s = String(raw || '').trim();
@@ -393,9 +393,12 @@ function extractSubjectFromClause(clause, knownCast = null, {onlyKnownOrEpithet 
 
 const ABORTED_SPEECH_RE = /(?:刚要|正要|正想|正欲|想要|刚想|正准备|话到嘴边|欲言又止|刚张开嘴|刚张口)(?:开口|说话|说|问|答|解释|反驳|回话)?/;
 const INTERRUPTED_CUE_RE = /(?:阻止|打断|拦住|拦下|制止|捂住|按住|摆手|抬手|抬起(?:了)?(?:右|左)?手|挥手|没来得及|咽了回去)/;
-const FOCUS_SHIFT_RE = /^(?:(?:他|她|它|我|你)?(?:却|就|便|只|忽|突然|忽然|猛地|正好|刚好|立刻|马上|随即|紧接着|转身|回头|抬头|低头|抬眼)?(?:看到|看见|见到|见|望见|瞧见|发现|听见|听到|被))(.+)$/;
+const FOCUS_SHIFT_RE = /^(?:(?:他|她|它|我|你)?(?:却|就|便|只|忽|突然|忽然|猛地|正好|刚好|立刻|马上|随即|紧接着|转身|回头|抬头|低头|抬眼)?(?:看到|看见|见到|见|望见|瞧见|发现|被))(.+)$/;
 const PASSIVE_ACTOR_RE = /(?:却被|就被|便被|忽被|突然被|猛地被|被)([\u4e00-\u9fffA-Za-z·・]{2,}.+)$/;
 const ACTIVE_ACTOR_VERB_RE = /(?:阻止|打断|拦住|拦下|制止|捂住|按住|抬起|抬手|摆手|挥手|伸手|伸出|摇了摇头|摇头|点点头|点头|冷笑|冷哼|轻笑|微笑|笑了笑|皱眉|皱起眉|瞪了|盯着|看向|望向|望着|看着|转过身|转身|回头|走来|走近|上前|站起|起身|坐下|拍了拍|拍拍|叹了口气|开口|说道|道)/;
+const PASSIVE_REACTION_ONLY_RE = /(?:浑身一颤|身子一颤|身体一僵|浑身一僵|脸色一白|脸色大变|脸色一沉|心中一惊|心里一惊|心头一震|吓得|惊得|愣了|愣住|怔住|呆住|后退|退了半步|咽了口唾沫|不敢作声|沉默不语)/;
+const CONTRAST_SPEAKER_LEAD_RE = /^(?:而|但|但是|却|可是|不过|倒是|反倒是|一旁的|身旁的|旁边的|对面的|身后的|门外的)/;
+const LISTENER_REACTION_RE = /(?:闻言|听罢|听完|听了这话|听了这番话|听到这话|听到这里|听见这话|听得这话|一听这话|一听|听了|听着这话)/;
 
 /** Extracts the active speaker from a pure action/interruption beat right before a quote. */
 function extractActionBeatSpeaker(lastSent, knownCast = null) {
@@ -405,13 +408,18 @@ function extractActionBeatSpeaker(lastSent, knownCast = null) {
 
   for (let i = clauses.length - 1; i >= 0; i--) {
     const cl = clauses[i];
+    // Skip pure passive shock/fear reactions (e.g. "李火旺浑身一颤" / "吓得后退两步") — not a speaker shift!
+    if (PASSIVE_REACTION_ONLY_RE.test(cl) && !hasSpeechEnding(cl)) continue;
     // 1. Focus-shift / perception entry (e.g. "就看到丹阳子抬起右手阻止了自己" / "只见老道士缓步走来")
+    //    Require an active verb on the observed actor (never shift on "听到丹阳子的声音")!
     const shift = FOCUS_SHIFT_RE.exec(cl);
     if (shift) {
       const tail = shift[1].trim();
       const hasAction = ACTIVE_ACTOR_VERB_RE.test(tail);
-      const hit = extractSubjectFromClause(tail, knownCast, {onlyKnownOrEpithet: !hasAction});
-      if (hit) return {speaker: hit, shifted: true, aborted: false};
+      if (hasAction && !/^[^，。！？]{1,8}的声音/.test(tail)) {
+        const hit = extractSubjectFromClause(tail, knownCast, {onlyKnownOrEpithet: false});
+        if (hit) return {speaker: hit, shifted: true, aborted: false};
+      }
     }
     // 2. Mid-clause passive interrupter (e.g. "李火旺刚要开口却被丹阳子打断了")
     const passive = PASSIVE_ACTOR_RE.exec(cl);
@@ -424,13 +432,18 @@ function extractActionBeatSpeaker(lastSent, knownCast = null) {
     // 3. New explicit subject in a later clause (e.g. "李火旺刚要开口，丹阳子抬手拦住了他")
     if (i > 0) {
       const hasAction = ACTIVE_ACTOR_VERB_RE.test(cl);
-      const hit = extractSubjectFromClause(cl, knownCast, {onlyKnownOrEpithet: !hasAction});
-      if (hit) return {speaker: hit, shifted: true, aborted: false};
+      if (hasAction) {
+        const hit = extractSubjectFromClause(cl, knownCast, {onlyKnownOrEpithet: false});
+        if (hit) return {speaker: hit, shifted: true, aborted: false};
+      }
     }
   }
 
-  // 4. Fall back to clause 0 subject ONLY if it was not an aborted/interrupted speech attempt
+  // 4. Fall back to clause 0 subject ONLY if it was not an aborted/interrupted speech attempt or passive reaction
   if (abortedFirst) return {speaker: '', shifted: false, aborted: true};
+  if (PASSIVE_REACTION_ONLY_RE.test(clauses[0]) && !hasSpeechEnding(clauses[0])) {
+    return {speaker: '', shifted: false, aborted: false};
+  }
   return {
     speaker: extractSubjectFromClause(clauses[0] || '', knownCast, {onlyKnownOrEpithet: true}),
     shifted: false,
@@ -454,11 +467,37 @@ function extractSpeakerFromSpeechClause(text, knownCast = null, {requireSpeechVe
   if (!hasExplicitSpeech) {
     return extractActionBeatSpeaker(lastSent, knownCast).speaker;
   }
-  for (let i = clauses.length - 1; i >= 0; i--) {
+  // 1. Check the final speech clause itself first (e.g. "..., 丹阳子冷笑道：")
+  const lastClause = clauses.at(-1) || '';
+  const directLast = extractSubjectFromClause(lastClause, knownCast);
+  if (directLast) return directLast;
+  // 2. If a later non-first clause explicitly pivots speaker with contrast/location lead ("..., 而丹阳子却皱眉，冷声道：")
+  for (let i = clauses.length - 2; i >= 1; i--) {
+    if (CONTRAST_SPEAKER_LEAD_RE.test(clauses[i])) {
+      const pivot = extractSubjectFromClause(clauses[i], knownCast);
+      if (pivot) return pivot;
+    }
+  }
+  // 3. Otherwise in Chinese syntax the sentence's primary subject is clause 0 ("李火旺刚想回答，白灵淼已经不见了，只得叹道：" -> 李火旺)
+  const firstHit = extractSubjectFromClause(clauses[0], knownCast);
+  if (firstHit) return firstHit;
+  // 4. Fallback: scan remaining intermediate clauses forward
+  for (let i = 1; i < clauses.length - 1; i++) {
     const hit = extractSubjectFromClause(clauses[i], knownCast);
     if (hit) return hit;
   }
   return '';
+}
+
+/** Extracts the LISTENER name when a paragraph opens with a hearing reaction (e.g. "丹阳子闻言脸色一沉..."). */
+function extractListenerReaction(para, knownCast = null) {
+  const s = String(para || '').trim();
+  if (!s) return '';
+  const firstClause = s.split(/[，,。！？!?；;：:\n]+/)[0]?.trim() || '';
+  if (!firstClause || !LISTENER_REACTION_RE.test(firstClause)) return '';
+  const beforeCue = firstClause.split(LISTENER_REACTION_RE)[0]?.trim() || '';
+  if (!beforeCue) return '';
+  return extractSubjectFromClause(beforeCue, knownCast, {onlyKnownOrEpithet: false});
 }
 
 const POST_REACTION_RE = /(?:这话一出|此话一出|此言一出|这番话一出|话音刚落|话音未落|话一出口|刚说完|一说完|说完|说罢|说毕|语毕|道罢|刚一开口|开口之后|话还没说完)/;
@@ -720,6 +759,23 @@ function extractQuoteVocative(inner, knownCast, castAliases) {
   return '';
 }
 
+const SAME_SPEAKER_CONTINUATION_RE = /(?:又|再|继续|接着|紧接着|补充|顿了顿|停顿|话音未落|话音刚落)/;
+
+/**
+ * If the next paragraph opens with an explicit speaker replying ("丹阳子冷笑一声，开口道：“就凭你？”")
+ * without same-speaker continuation words ("又/继续/接着"), returns that replier so bare ping-pong
+ * never misattributes the preceding bare quote to the person about to reply.
+ */
+function extractNextParaReplier(nextPara, knownCast) {
+  const s = String(nextPara || '').trim();
+  const qIdx = s.search(/[「『“]/);
+  if (qIdx <= 1) return '';
+  const lead = s.slice(0, qIdx).trim();
+  if (!lead || lead.length > 48 || SAME_SPEAKER_CONTINUATION_RE.test(lead)) return '';
+  return extractSpeakerFromSpeechClause(lead, knownCast, {requireSpeechVerb: true})
+    || extractSpeakerFromSpeechClause(lead, knownCast, {requireSpeechVerb: false});
+}
+
 /** Resolves an explicit main-clause pronoun speech subject ("他冷笑道：" / "她轻声说：" / "对方叹道：") from scene context. */
 function resolvePronounSpeaker(clauseText, scene) {
   const s = String(clauseText || '').trim();
@@ -912,7 +968,7 @@ export function scanOpeningMood(paras = [], title = '') {
  * Converts a chapter's raw text or paragraph list into choreographed Literary Theater 3.0 beats.
  * Each beat carries: { kind, text, speaker, stageDir, side, hue, feel, tone, mark, burst, bars, fx, sound, paraIndex }
  */
-export function parseBookBeats(input, {chapterTitle = '', startPara = 0, bookCast = null, aliasMap = null, hiddenNames = null} = {}) {
+export function parseBookBeats(input, {chapterTitle = '', startPara = 0, bookCast = null, aliasMap = null, hiddenNames = null, speakerOverrides = null} = {}) {
   const rawParas = Array.isArray(input)
     ? input.map(s => String(s || '').trim()).filter(Boolean)
     : String(input || '').replace(/\r\n?/g, '\n').split(/\n+/).map(s => s.trim()).filter(Boolean);
@@ -1088,7 +1144,7 @@ export function parseBookBeats(input, {chapterTitle = '', startPara = 0, bookCas
     }
 
     const tokens = tokenizeParagraph(para, knownCast);
-    let paraLastSpeaker = '';
+    let paraLastSpeaker = '', quoteSeq = 0;
     const paraHasDialogue = tokens.some(t => t.type === 'dialogue');
     if (!paraHasDialogue) {
       scanNarrationActors(para);
@@ -1181,87 +1237,109 @@ export function parseBookBeats(input, {chapterTitle = '', startPara = 0, bookCas
       }
 
       // === Spoken Dialogue Token ===
+      const quoteKey = `${pIdx}:${quoteSeq++}`;
       const inner = tok.inner;
       const prevTok = i > 0 ? tokens[i - 1] : null;
       const nextTok = i + 1 < tokens.length ? tokens[i + 1] : null;
       const prevPara = pIdx > 0 ? rawParas[pIdx - 1] : '';
       const nextPara = pIdx + 1 < rawParas.length ? rawParas[pIdx + 1] : '';
 
-      let speaker = tok._preSpeaker || '';
+      const overrideRaw = speakerOverrides instanceof Map ? speakerOverrides.get(quoteKey) : speakerOverrides?.[quoteKey];
+      const hasOverride = overrideRaw !== undefined;
+      let speaker = hasOverride ? (overrideRaw === '__none__' ? '' : String(overrideRaw || '').trim()) : (tok._preSpeaker || '');
       let stageDir = tok._stageDir || '';
       let emotionCtx = tok._ctxText || '';
       let inferred = false;
       let prevAborted = false;
 
-      // 1. Same-paragraph preceding narration (explicit cast/name first, then unambiguous main-clause pronoun)
-      if (!speaker && prevTok?.type === 'narrate') {
-        speaker = extractSpeakerFromSpeechClause(prevTok.text, knownCast, {requireSpeechVerb: true})
-          || extractSpeakerFromSpeechClause(prevTok.text, knownCast, {requireSpeechVerb: false})
-          || resolvePronounSpeaker(prevTok.text, scene);
-        emotionCtx += ' ' + prevTok.text.slice(-36);
-      }
-
-      // 2. Same-paragraph following narration (post-tag)
-      if (!speaker && nextTok?.type === 'narrate') {
-        speaker = extractSpeakerAfterQuote(nextTok.text, knownCast)
-          || resolvePronounSpeaker(nextTok.text, scene);
-        if (speaker && !stageDir && nextTok.text.length <= 14 && hasSpeechEnding(nextTok.text)) {
-          stageDir = extractStageDirection(nextTok.text.split(/[。！？]/)[0], speaker);
+      if (!hasOverride) {
+        // 1. Same-paragraph preceding narration (explicit cast/name first, then unambiguous main-clause pronoun)
+        if (!speaker && prevTok?.type === 'narrate') {
+          speaker = extractSpeakerFromSpeechClause(prevTok.text, knownCast, {requireSpeechVerb: true})
+            || extractSpeakerFromSpeechClause(prevTok.text, knownCast, {requireSpeechVerb: false})
+            || resolvePronounSpeaker(prevTok.text, scene);
+          emotionCtx += ' ' + prevTok.text.slice(-36);
         }
-        emotionCtx += ' ' + nextTok.text.slice(0, 32);
-      }
 
-      // 3. Lookahead: Next paragraph is an explicit post-attribution or post-speech reaction for THIS quote!
-      //    Note: never copy nextPara into stageDir so we don't spoil or duplicate the next beat!
-      if (!speaker && i === tokens.length - 1 && nextPara && !/^[「『“]/.test(nextPara)) {
-        const nextSpeaker = extractSpeakerAfterQuote(nextPara, knownCast);
-        if (nextSpeaker) {
-          speaker = nextSpeaker;
-          emotionCtx += ' ' + nextPara.slice(0, 36);
+        // 2. Same-paragraph following narration (post-tag)
+        if (!speaker && nextTok?.type === 'narrate') {
+          speaker = extractSpeakerAfterQuote(nextTok.text, knownCast)
+            || resolvePronounSpeaker(nextTok.text, scene);
+          if (speaker && !stageDir && nextTok.text.length <= 14 && hasSpeechEnding(nextTok.text)) {
+            stageDir = extractStageDirection(nextTok.text.split(/[。！？]/)[0], speaker);
+          }
+          emotionCtx += ' ' + nextTok.text.slice(0, 32);
         }
-      }
 
-      // 4. Lookbehind: Previous paragraph ended with a colon (：) or action beat — no 64-char paragraph cutoff!
-      //    Inspect the final sentence only, and NEVER steal a paragraph that was a post-attribution (postAttrIndices).
-      if (!speaker && i === 0 && !prevTok && prevPara && !postAttrIndices.has(pIdx - 1) && !/[」』”]$/.test(prevPara)) {
-        const lastSent = prevPara.split(/[。！？!?\n]+/).map(x => x.trim()).filter(Boolean).at(-1) || '';
-        if (/[：:]$/.test(prevPara)) {
-          speaker = extractSpeakerFromSpeechClause(prevPara, knownCast, {requireSpeechVerb: false})
-            || resolvePronounSpeaker(prevPara, scene);
-          emotionCtx += ' ' + prevPara.slice(-36);
-        } else if (!hasSpeechEnding(prevPara) && lastSent.length <= 84) {
-          const act = extractActionBeatSpeaker(lastSent, knownCast);
-          if (act.aborted) {
-            prevAborted = true;
-          } else if (act.speaker && (act.shifted || knownCast.has(act.speaker))) {
-            speaker = act.speaker;
-            emotionCtx += ' ' + lastSent.slice(-36);
+        // 3. Lookahead: Next paragraph is a PURE post-attribution or post-speech reaction for THIS quote!
+        //    CRITICAL: Never steal a paragraph that introduces its own quote/colon or opens with a listener reaction ("B闻言...").
+        const nextListener = (i === tokens.length - 1 && nextPara) ? canonicalSpeaker(extractListenerReaction(nextPara, knownCast)) : '';
+        if (!speaker && i === tokens.length - 1 && nextPara && !nextListener && !/[「『“]/.test(nextPara) && !/[：:]\s*$/.test(nextPara)) {
+          const nextSpeaker = extractSpeakerAfterQuote(nextPara, knownCast);
+          if (nextSpeaker) {
+            speaker = nextSpeaker;
+            emotionCtx += ' ' + nextPara.slice(0, 36);
           }
         }
-      }
 
-      // 5. Multiple quotes inside the SAME paragraph from the same speaker
-      if (!speaker && i > 0 && paraLastSpeaker) speaker = paraLastSpeaker;
+        // 4. Lookbehind: Previous paragraph ended with a colon (：) or action beat — no 64-char paragraph cutoff!
+        //    Inspect the final sentence only, and NEVER steal a paragraph that was a post-attribution (postAttrIndices).
+        if (!speaker && i === 0 && !prevTok && prevPara && !postAttrIndices.has(pIdx - 1) && !/[」』”]$/.test(prevPara)) {
+          const lastSent = prevPara.split(/[。！？!?\n]+/).map(x => x.trim()).filter(Boolean).at(-1) || '';
+          if (/[：:]$/.test(prevPara)) {
+            speaker = extractSpeakerFromSpeechClause(prevPara, knownCast, {requireSpeechVerb: false})
+              || resolvePronounSpeaker(prevPara, scene);
+            emotionCtx += ' ' + prevPara.slice(-36);
+          } else if (!hasSpeechEnding(prevPara) && lastSent.length <= 84) {
+            const act = extractActionBeatSpeaker(lastSent, knownCast);
+            if (act.aborted) {
+              prevAborted = true;
+            } else if (act.speaker && (act.shifted || knownCast.has(act.speaker))) {
+              speaker = act.speaker;
+              emotionCtx += ' ' + lastSent.slice(-36);
+            }
+          }
+        }
 
-      // 6. Vocative-assisted & Two-Party Ping-Pong Turn-Taking for truly BARE dialogue paragraphs
-      //    (never fires if the author wrote an unrecognized intro in the same paragraph, or right after aborted speech)
-      const isBareQuotePara = tokens.length === 1 && !prevTok && !nextTok && !prevAborted;
-      if (!speaker && isBareQuotePara) {
+        // 5. Multiple quotes inside the SAME paragraph from the same speaker
+        if (!speaker && i > 0 && paraLastSpeaker) speaker = paraLastSpeaker;
+
+        // 5.5 Self-Vocative & Listener-Reaction Veto!
+        //     A speaker NEVER opens their own line by calling their own name ("丹阳子，你..."), and if nextPara says
+        //     "B闻言...", B was the LISTENER of this line, never its speaker!
         const vocative = extractQuoteVocative(inner, knownCast, castAliases);
         const activePair = scene.duo.length >= 2
           ? scene.duo
           : scene.lastSpeaker && scene.present.length === 2 && scene.present.includes(scene.lastSpeaker)
             ? scene.present
             : scene.actors.slice(0, 2);
-        if (vocative && activePair.length >= 2 && activePair.includes(vocative) && scene.narrGap <= 1) {
-          // If the line addresses B ("丹阳子！..." / "怎么了，白灵淼？"), the speaker is the other person A!
-          speaker = activePair[0] === vocative ? activePair[1] : activePair[0];
-          inferred = true;
-        } else if (activePair.length >= 2 && scene.lastSpeaker && activePair.includes(scene.lastSpeaker) && scene.narrGap <= 1 && scene.bareStreak < 8) {
-          const prevParaWasSubordinate = prevPara && !/[」』”]$/.test(prevPara) && SUBORDINATE_CLAUSE_START_RE.test(prevPara.trim());
-          if (!prevParaWasSubordinate) {
-            speaker = scene.lastSpeaker === activePair[0] ? activePair[1] : activePair[0];
-            inferred = true;
+        const canonGuess = canonicalSpeaker(speaker);
+        const forbidden = new Set([vocative, nextListener].filter(Boolean));
+        if (canonGuess && forbidden.has(canonGuess)) {
+          speaker = '';
+          // If it's a clear 2-person scene and the vetoed name is one of them, resolve to the other!
+          if (activePair.length >= 2 && activePair.includes(canonGuess) && scene.narrGap <= 2) {
+            const other = activePair[0] === canonGuess ? activePair[1] : activePair[0];
+            if (other && !forbidden.has(other)) { speaker = other; inferred = true; }
+          }
+        }
+
+        // 6. Vocative / Listener-Reaction / Forward-Replier / Two-Party Ping-Pong Turn-Taking for bare dialogue paragraphs
+        const isBareQuotePara = tokens.length === 1 && !prevTok && !nextTok && !prevAborted;
+        if (!speaker && isBareQuotePara) {
+          const nextReplier = nextPara ? canonicalSpeaker(extractNextParaReplier(nextPara, knownCast)) : '';
+          const bareForbidden = new Set([...forbidden, nextReplier].filter(Boolean));
+          const excl = vocative || nextListener || nextReplier;
+          if (excl && activePair.length >= 2 && activePair.includes(excl) && scene.narrGap <= 2) {
+            const other = activePair[0] === excl ? activePair[1] : activePair[0];
+            if (other && !bareForbidden.has(other)) { speaker = other; inferred = true; }
+          } else if (activePair.length >= 2 && scene.lastSpeaker && activePair.includes(scene.lastSpeaker) && scene.narrGap <= 1 && scene.bareStreak < 8) {
+            const prevParaWasSubordinate = prevPara && !/[」』”]$/.test(prevPara) && SUBORDINATE_CLAUSE_START_RE.test(prevPara.trim());
+            const candidate = scene.lastSpeaker === activePair[0] ? activePair[1] : activePair[0];
+            if (!prevParaWasSubordinate && candidate && !bareForbidden.has(candidate)) {
+              speaker = candidate;
+              inferred = true;
+            }
           }
         }
       }
@@ -1308,6 +1386,7 @@ export function parseBookBeats(input, {chapterTitle = '', startPara = 0, bookCas
           fx: dIdx === 0 ? fx : {grade: fx.grade, weather: fx.weather},
           sound: dIdx === 0 ? dlgSound : {ambience: '', sfx: ''},
           paraIndex: pIdx,
+          quoteKey,
         });
       }
     }
@@ -1319,4 +1398,79 @@ export function parseBookBeats(input, {chapterTitle = '', startPara = 0, bookCas
   }
   beats.cast = [...canonicalCast];
   return beats;
+}
+
+// === Optional One-Tap AI Chapter Cast & Speaker Refinement ===
+/** Collects compact numbered spoken-dialogue slots from a chapter for optional LLM verification. */
+export function extractChapterDialogueSlots(paras = [], opts = {}) {
+  const beats = parseBookBeats(paras, {...opts, startPara: 0});
+  const rawParas = (paras || []).map(p => String(p || '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const seen = new Set(), slots = [];
+  for (const b of beats) {
+    if (b.kind !== 'dialogue' || !b.quoteKey || seen.has(b.quoteKey)) continue;
+    seen.add(b.quoteKey);
+    const pIdx = b.paraIndex;
+    const prev = pIdx > 0 ? rawParas[pIdx - 1].slice(-42) : '';
+    const cur = rawParas[pIdx] || b.text;
+    const next = pIdx + 1 < rawParas.length ? rawParas[pIdx + 1].slice(0, 38) : '';
+    slots.push({
+      index: slots.length + 1,
+      key: b.quoteKey,
+      quote: b.text.slice(0, 70),
+      context: [prev ? `上段：${prev}` : '', `本段：${cur.slice(0, 110)}`, next ? `下段：${next}` : ''].filter(Boolean).join(' | '),
+      localSpeaker: b.speaker || '',
+    });
+    if (slots.length >= 120) break;
+  }
+  return {slots, cast: beats.cast || []};
+}
+
+/** Builds a compact prompt asking the user's text model to verify every spoken line's speaker & merge aliases. */
+export function theaterCastPrompt({title = '', slots = [], cast = []} = {}) {
+  const system = [
+    '你是中文小说文字剧场的台词校对导演。你的唯一任务是准确标出本章每一句编号对白是谁说出口的，并把同一角色的不同称呼（如 胖子/裂唇胖子、师父/丹阳子、夏尔/夏尔·凡多姆海恩）合并成一个规范全称。',
+    '输出格式严格如下（不要解释、不要多余说明）：',
+    '1. 如需合并同一人的不同称呼，先写「【合名】」，每行写：别名 => 规范全称（没有可不写）。',
+    '2. 再写「【台词】」，每句按编号写一行：序号 => 说话人名字（若无法确定或只是心里默念/非人物对白，写：序号 => 无）。',
+    '注意：呼语是叫别人的名字（如“丹阳子，你……”说话人绝不是丹阳子）；“某人闻言/听罢”里的某人是听者不是前一句说话人；务必给出准确、前后统一的规范人物名。',
+  ].join('\n');
+  const lines = slots.map(s => `[${s.index}] ${s.context}${s.localSpeaker ? `（初判：${s.localSpeaker}）` : ''}`).join('\n');
+  const user = [
+    title ? `章节：${title}` : '',
+    cast.length ? `已知人物参考：${cast.slice(0, 24).join('、')}` : '',
+    '请校对以下对白的说话人：',
+    lines,
+  ].filter(Boolean).join('\n');
+  return [{role: 'system', content: system}, {role: 'user', content: user}];
+}
+
+/** Parses the LLM cast refinement reply into `{aliases, overrides, resolved}`. */
+export function parseTheaterCastReply(reply, slots = []) {
+  const byIndex = new Map((slots || []).map(s => [s.index, s.key]));
+  const aliases = {}, overrides = {};
+  let section = 'lines', resolved = 0;
+  for (const raw of String(reply || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (/^[【\[]合名[】\]]/.test(line)) { section = 'alias'; continue; }
+    if (/^[【\[]台词[】\]]/.test(line)) { section = 'lines'; continue; }
+    const m = line.match(/^(?:[-*•·]\s*)?\[?(\d+)\]?\s*(?:⇒|=>|→|➡|[:：])\s*(.+)$/);
+    if (m) {
+      const idx = Number(m[1]), key = byIndex.get(idx);
+      if (!key) continue;
+      const val = m[2].replace(/[（(][^）)]*[）)]$/g, '').trim().replace(/^["'“”「」]+|["'“”「」]+$/g, '').trim();
+      if (!val || /^(?:无|未知|旁白|无法确认|none|unknown)$/i.test(val)) overrides[key] = '__none__';
+      else overrides[key] = val.slice(0, 20);
+      resolved++;
+      continue;
+    }
+    if (section === 'alias') {
+      const am = line.match(/^(?:[-*•·]\s*)?(.+?)\s*(?:⇒|=>|→|➡|=)\s*(.+)$/);
+      if (am) {
+        const from = am[1].trim().slice(0, 20), to = am[2].trim().slice(0, 20);
+        if (from && to && from !== to) aliases[from] = to;
+      }
+    }
+  }
+  return {aliases, overrides, resolved};
 }

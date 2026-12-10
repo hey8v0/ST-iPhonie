@@ -303,3 +303,78 @@ button.gift-item[data-short]{opacity:.55}
 .chat-record-settings [data-model-status]{font-size:13px;color:var(--ink2)}
 .chat-record-settings [data-model-status]:empty{display:none}
 .chat-record-settings .actions{justify-content:flex-start}
+
+/* === Chat 2.0 Native Feel: Clustering, Spring Swipe, Double-Tap Reaction, Spotlight Pop, Jump Pill === */
+.msg[data-mid] .m-body{position:relative}
+.msg[data-mid]:not([data-swiping]) .m-body{transition:transform .34s cubic-bezier(.22,1.25,.36,1)}
+.msg[data-mid][data-swipe-ready]::after{background-color:var(--accent-btn);box-shadow:0 4px 12px rgba(24,42,80,.26);transform:scale(1.14)}
+.quote-bar{animation:chat-quote-in .22s cubic-bezier(.22,1.28,.36,1) both}
+@keyframes chat-quote-in{from{opacity:0;transform:translateY(6px) scale(.98)}to{opacity:1;transform:none}}
+
+/* Same-sender consecutive bubble clustering (iMessage / Telegram feel) */
+.msg[data-grp=first]>:is(.pat-target,.me-side),
+.msg[data-grp=mid]>:is(.pat-target,.me-side){visibility:hidden;pointer-events:none}
+.msg[data-grp=mid] .m-name,
+.msg[data-grp=last] .m-name{display:none}
+.msg[data-grp=mid],
+.msg[data-grp=last]{margin-top:-6px}
+.msg[data-grp=first]:not(.me):not([data-bset]) .chat-bubble{border-bottom-left-radius:8px}
+.msg[data-grp=mid]:not(.me):not([data-bset]) .chat-bubble{border-top-left-radius:8px;border-bottom-left-radius:8px}
+.msg[data-grp=last]:not(.me):not([data-bset]) .chat-bubble{border-top-left-radius:8px}
+.msg.me[data-grp=first]:not([data-bset]) .chat-bubble{border-bottom-right-radius:8px}
+.msg.me[data-grp=mid]:not([data-bset]) .chat-bubble{border-top-right-radius:8px;border-bottom-right-radius:8px}
+.msg.me[data-grp=last]:not([data-bset]) .chat-bubble{border-top-right-radius:8px}
+
+/* Double-tap quick reaction pop + jelly bounce on reaction chips */
+.chat-dbl-pop{position:absolute;top:-14px;left:50%;transform:translateX(-50%);font-size:28px;line-height:1;pointer-events:none;z-index:6;filter:drop-shadow(0 6px 12px rgba(0,0,0,.22));animation:chat-dbl-pop .64s cubic-bezier(.18,1.35,.32,1) forwards}
+@keyframes chat-dbl-pop{0%{opacity:0;transform:translate(-50%,14px) scale(.35) rotate(-10deg)}28%{opacity:1;transform:translate(-50%,-4px) scale(1.25) rotate(6deg)}55%{opacity:1;transform:translate(-50%,-12px) scale(.96) rotate(-3deg)}100%{opacity:0;transform:translate(-50%,-34px) scale(1.06) rotate(4deg)}}
+.m-react.just-popped{animation:chat-jelly .44s cubic-bezier(.22,1.5,.36,1)}
+@keyframes chat-jelly{0%{transform:scale(.62)}40%{transform:scale(1.22,0.88)}70%{transform:scale(.94,1.08)}100%{transform:scale(1)}}
+
+/* Spotlight long-press menu */
+.overlay.msg-pop.is-spotlight{background:rgba(10,16,32,.36)}
+[data-spot-hidden]{visibility:hidden !important}
+.msg-spot-host{position:absolute;z-index:1;pointer-events:none;transform-origin:center center}
+.msg-spot-host .msg{max-width:none;width:100%;margin:0}
+.msg-spot-host .chat-bubble,.msg-spot-host .chat-photo,.msg-spot-host .voice-msg,.msg-spot-host .chat-file,.msg-spot-host .packet,.msg-spot-host .gift-card{box-shadow:0 18px 36px rgba(0,0,0,.42),0 0 0 1.5px var(--accent-soft)}
+.overlay.msg-pop.is-spotlight .sheet{z-index:2}
+
+/* Scroll-to-bottom floating pill */
+.chat-jump-bottom{bottom:10px;left:50%;transform:translateX(-50%);min-height:36px;padding:6px 14px;border:1px solid var(--line);box-shadow:0 6px 18px rgba(15,28,58,.18);animation:chat-jump-in .22s cubic-bezier(.22,1.25,.36,1)}
+.chat-jump-new{min-height:36px;padding:6px 14px;background:var(--accent-btn);color:var(--on-accent);box-shadow:0 6px 18px rgba(15,28,58,.24);animation:chat-jump-in .22s cubic-bezier(.22,1.25,.36,1)}
+@keyframes chat-jump-in{from{opacity:0;transform:translate(-50%,10px) scale(.92)}to{opacity:1;transform:translate(-50%,0) scale(1)}}
+
+/* === Moments 2.0: Double-Tap Heart Burst, Like Sparkle Jelly, Pull-to-Refresh, Docked Comment Bar === */
+.moment-photo{position:relative}
+.moment-heart-burst{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none;z-index:3}
+.moment-heart-burst svg{width:76px;height:76px;filter:drop-shadow(0 8px 18px rgba(255,58,98,.46));animation:moment-heart-burst .74s cubic-bezier(.18,1.38,.32,1) forwards}
+@keyframes moment-heart-burst{0%{opacity:0;transform:scale(.22) rotate(-14deg)}26%{opacity:1;transform:scale(1.22) rotate(5deg)}48%{opacity:1;transform:scale(.95) rotate(-3deg)}72%{opacity:1;transform:scale(1.04) rotate(0deg)}100%{opacity:0;transform:scale(1.28) translateY(-10px)}}
+.moment-like-btn{position:relative;overflow:visible}
+.moment-like-btn.is-popping .icon{animation:moment-like-jelly .48s cubic-bezier(.2,1.55,.36,1)}
+.moment-like-btn.is-popping::after{content:"";position:absolute;inset:4px;border-radius:50%;border:2px solid var(--danger);pointer-events:none;animation:moment-like-ring .52s ease-out forwards}
+@keyframes moment-like-jelly{0%{transform:scale(.58)}38%{transform:scale(1.36,0.82)}68%{transform:scale(.92,1.12)}100%{transform:scale(1)}}
+@keyframes moment-like-ring{0%{opacity:.95;transform:scale(.55)}100%{opacity:0;transform:scale(1.95)}}
+
+/* Pull-to-Refresh rubber-band film ring */
+.moments-ptr{display:flex;align-items:center;justify-content:center;gap:8px;height:var(--ptr-h,0px);overflow:hidden;opacity:var(--ptr-p,0);color:var(--ink2);font-size:12px;font-weight:800;transition:height .24s cubic-bezier(.22,1,.36,1),opacity .2s ease}
+.moments-ptr[data-pulling]{transition:none}
+.moments-ptr[data-ready]{color:var(--accent-ink)}
+.moments-ptr .ptr-ring{width:22px;height:22px;flex:none;transform:rotate(calc(var(--ptr-p,0) * 260deg));transition:transform .08s linear}
+.moments-ptr[data-ready] .ptr-ring{color:var(--accent-btn)}
+
+/* Non-blocking docked quick-comment bar */
+.view.has-moment-dock .qq-page{padding-bottom:112px}
+.view.has-moment-dock .qq-tabs{display:none}
+.moment-dock.sheet{position:sticky;bottom:0;z-index:8;margin:0 -16px;padding:10px 12px calc(env(safe-area-inset-bottom,0px) + 14px);border-radius:20px 20px 0 0;background:var(--card);border-top:1px solid var(--line);box-shadow:0 -10px 28px rgba(10,20,44,.16);display:grid;gap:8px;width:auto;max-height:none;animation:moment-dock-in .22s cubic-bezier(.22,1.18,.36,1) both}
+.moment-dock-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 2px;font-size:12px;font-weight:800;color:var(--ink2)}
+.moment-dock-head span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.moment-dock-close{width:34px;height:34px;min-width:34px;min-height:34px;background:var(--card2);box-shadow:none}
+.moment-dock-close svg{width:16px;height:16px}
+.moment-dock-row{display:flex;align-items:center;gap:8px;min-width:0}
+.moment-dock-row .field-in{flex:1;min-width:0;min-height:44px;margin:0;padding:8px 14px;border-radius:999px;background:var(--card2);border:1.5px solid var(--line);color:var(--ink);font-size:15px}
+.moment-dock-send{flex:none;min-height:44px;padding:0 16px;border-radius:999px;white-space:nowrap}
+@keyframes moment-dock-in{from{opacity:0;transform:translateY(28px)}to{opacity:1;transform:none}}
+
+@media (prefers-reduced-motion:reduce){
+  .msg[data-mid]:not([data-swiping]) .m-body,.quote-bar,.chat-dbl-pop,.m-react.just-popped,.chat-jump-bottom,.chat-jump-new,.moment-heart-burst svg,.moment-like-btn.is-popping .icon,.moment-like-btn.is-popping::after,.moments-ptr,.moment-dock.sheet{animation:none !important;transition:none !important}
+}

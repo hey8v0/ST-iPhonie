@@ -843,6 +843,7 @@ export function bookshelfApp(ctx) {
     const targetBookId = book.id;
     theater = openBookTheater({
       win, doc, host: hostEl, api,
+      bookId: book.id,
       bookTitle: book.title,
       chapterIndex: startIdx,
       chapterCount: book.chapters.length,

@@ -80,6 +80,50 @@ const CINEMA_CSS = `
 /* Kinetic per-character choreography (strictly transform + opacity ONLY — zero text-shadow/blur repaints!) */
 .sttts-vn[data-fx][data-tone=tremble]:not([data-lite]) .vn-text .vn-ch.on{animation:vn-ch .2s ease-out both,vn-ch-shiver .24s linear 5;animation-delay:0s,calc(var(--vn-ci,0) * -47ms)}
 @keyframes vn-ch-shiver{0%,100%{transform:translate(0,0)}25%{transform:translate(-.7px,.5px)}50%{transform:translate(.7px,-.4px)}75%{transform:translate(-.4px,-.6px)}}
+.sttts-vn[data-fx][data-tone=shout] .vn-text .vn-ch.on{animation:vn-ch-punch .24s cubic-bezier(.16,1.35,.32,1) both}
+@keyframes vn-ch-punch{0%{opacity:0;transform:scale(1.18) translateY(2px)}100%{opacity:1;transform:scale(1) translateY(0)}}
+.sttts-vn[data-fx][data-tone=whisper] .vn-text .vn-ch.on{animation:vn-ch-whisper .38s ease-out both}
+@keyframes vn-ch-whisper{0%{opacity:0;transform:translateY(3.5px) scale(.97)}100%{opacity:.9;transform:translateY(0) scale(1)}}
+.sttts-vn[data-fx][data-tone=bounce] .vn-text .vn-ch.on{animation:vn-ch-hop .32s cubic-bezier(.22,1.4,.36,1) both}
+@keyframes vn-ch-hop{0%{opacity:0;transform:translateY(6px)}60%{opacity:1;transform:translateY(-2px)}100%{opacity:1;transform:translateY(0)}}
+.sttts-vn[data-fx][data-tone=slow] .vn-text .vn-ch.on{animation:vn-ch-slow .42s ease-out both}
+@keyframes vn-ch-slow{0%{opacity:0;transform:translateY(2px)}100%{opacity:1;transform:translateY(0)}}
+
+/* Live voice amplitude sync: drives real-time .vn-voice bars + nameplate halo + speaking actor buoyancy */
+.sttts-vn[data-fx][data-voice-live] .vn-voice i{animation:none !important;height:12px;transform-origin:50% 100%;transform:scaleY(var(--vn-b1,.3));transition:transform 60ms linear}
+.sttts-vn[data-fx][data-voice-live] .vn-voice i:nth-child(2){transform:scaleY(var(--vn-b2,.55))}
+.sttts-vn[data-fx][data-voice-live] .vn-voice i:nth-child(3){transform:scaleY(var(--vn-b3,.45))}
+.sttts-vn[data-fx][data-voice-live] .vn-voice i:nth-child(4){transform:scaleY(var(--vn-b4,.35))}
+.sttts-vn[data-fx][data-voice-live] .vn-name::before{animation:none !important;opacity:calc(.22 + var(--vn-amp,0) * .58)}
+.sttts-vn[data-fx][data-voice-live] .vn-actor[data-talking] img{transform:translateY(calc(var(--vn-amp,0) * -4.5px)) scale(calc(1 + var(--vn-amp,0) * .014));transition:transform 75ms ease-out}
+
+/* Static-sprite dynamic camera framing (pseudo-camera close-up push / wide confrontation pull) */
+.sttts-vn[data-fx] .vn-stage{transition:transform .95s cubic-bezier(.22,1,.36,1);transform-origin:var(--vn-focus,50%) 24%}
+.sttts-vn[data-fx][data-shot=closeup] .vn-stage{transform:scale(1.085) translateY(2.8%)}
+.sttts-vn[data-fx][data-shot=closeup][data-lite] .vn-stage{transform:scale(1.065) translateY(2%)}
+.sttts-vn[data-fx][data-shot=wide] .vn-stage{transform:scale(.985)}
+.vn-focus-veil{position:absolute;inset:0;pointer-events:none;z-index:2;opacity:0;transition:opacity .7s ease;background:radial-gradient(ellipse 52% 62% at var(--vn-focus,50%) 36%,transparent 48%,rgba(6,8,18,.48) 100%)}
+.sttts-vn[data-fx][data-shot=closeup]:not([data-lite]) .vn-focus-veil{opacity:1}
+
+/* Semantic Cinematic Transition Curtains (eyelid blink, diagonal wipe, camera shutter flash) */
+.vn-curtain{position:absolute;inset:0;pointer-events:none;z-index:7;overflow:hidden;opacity:0}
+.vn-curtain[data-kind]{opacity:1}
+.vn-curtain i,.vn-curtain b{position:absolute;display:block;pointer-events:none;will-change:transform,opacity}
+.vn-curtain .vn-lid-t,.vn-curtain .vn-lid-b{left:0;right:0;height:54%;background:#04050a;opacity:0}
+.vn-curtain .vn-lid-t{top:0;transform-origin:50% 0;box-shadow:0 24px 36px #04050a}
+.vn-curtain .vn-lid-b{bottom:0;transform-origin:50% 100%;box-shadow:0 -24px 36px #04050a}
+.vn-curtain[data-kind=eyelid-open] .vn-lid-t{animation:vn-lid-open 1.25s cubic-bezier(.22,1,.36,1) forwards}
+.vn-curtain[data-kind=eyelid-open] .vn-lid-b{animation:vn-lid-open 1.25s cubic-bezier(.22,1,.36,1) forwards}
+@keyframes vn-lid-open{0%{opacity:1;transform:scaleY(1.06)}24%{opacity:1;transform:scaleY(.62)}44%{opacity:1;transform:scaleY(.78)}100%{opacity:0;transform:scaleY(0)}}
+.vn-curtain[data-kind=eyelid-close] .vn-lid-t,
+.vn-curtain[data-kind=eyelid-close] .vn-lid-b{animation:vn-lid-close 1.45s cubic-bezier(.4,0,.2,1) forwards}
+@keyframes vn-lid-close{0%{opacity:0;transform:scaleY(0)}42%{opacity:1;transform:scaleY(1.08)}72%{opacity:1;transform:scaleY(1.08)}100%{opacity:0;transform:scaleY(0)}}
+.vn-curtain .vn-wipe{inset:-10% -25%;background:linear-gradient(104deg,transparent 0%,rgba(8,10,20,.96) 22%,rgba(240,196,130,.28) 49%,rgba(8,10,20,.96) 54%,transparent 82%);opacity:0}
+.vn-curtain[data-kind=wipe] .vn-wipe{animation:vn-wipe-sweep .92s cubic-bezier(.24,.88,.32,1) forwards}
+@keyframes vn-wipe-sweep{0%{opacity:0;transform:translateX(-105%)}15%{opacity:1}85%{opacity:1}100%{opacity:0;transform:translateX(105%)}}
+.vn-curtain .vn-shutter{inset:0;background:radial-gradient(ellipse at center,rgba(255,252,244,.95),rgba(255,244,220,.72) 55%,rgba(12,10,18,.9) 100%);opacity:0}
+.vn-curtain[data-kind=shutter] .vn-shutter{animation:vn-shutter-flash .78s cubic-bezier(.16,1,.3,1) forwards}
+@keyframes vn-shutter-flash{0%{opacity:0;transform:scale(1.06)}14%{opacity:.92;transform:scale(1)}46%{opacity:.34;transform:scale(1)}100%{opacity:0;transform:scale(.99)}}
 
 /* Sleek bottom progress filament inside .vn-box (GPU transform: scaleX) */
 .vn-progress{position:absolute;left:18px;right:18px;bottom:6px;height:2px;border-radius:999px;background:rgba(255,255,255,.1);pointer-events:none;overflow:hidden;z-index:2;opacity:.75;transition:opacity .25s ease}
@@ -134,8 +178,9 @@ const CINEMA_CSS = `
 @media (prefers-reduced-motion:reduce){
   .sttts-vn .vn-actor[data-dim],
   .sttts-vn[data-duo] .vn-actor{transform:translateX(-50%) !important}
-  .vn-emote,.vn-clash,.vn-box-sheen::before,.vn-name::before{animation:none !important}
-  .vn-emote,.vn-clash{display:none !important}
+  .vn-emote,.vn-clash,.vn-box-sheen::before,.vn-name::before,.vn-curtain i,.vn-curtain b{animation:none !important}
+  .vn-emote,.vn-clash,.vn-curtain,.vn-focus-veil{display:none !important}
+  .sttts-vn .vn-stage{transform:none !important;transition:none !important}
   .sttts-vn .vn-text .vn-ch{animation:none !important}
   .vn-chyron,.vn-box,.vn-progress i,.vn-spot,.vn-edge-l,.vn-edge-r,.vn-hold-pill{transition:none}
 }
@@ -167,6 +212,15 @@ export function createVnCinema({doc, win, root, stageEl, boxEl}) {
   const spotEl = doc.createElement('div');
   spotEl.className = 'vn-spot';
   spotEl.setAttribute('aria-hidden', 'true');
+
+  const veilEl = doc.createElement('div');
+  veilEl.className = 'vn-focus-veil';
+  veilEl.setAttribute('aria-hidden', 'true');
+
+  const curtainEl = doc.createElement('div');
+  curtainEl.className = 'vn-curtain';
+  curtainEl.setAttribute('aria-hidden', 'true');
+  curtainEl.innerHTML = '<i class="vn-lid-t"></i><i class="vn-lid-b"></i><b class="vn-wipe"></b><b class="vn-shutter"></b>';
 
   const emoteLayer = doc.createElement('div');
   emoteLayer.className = 'vn-emote-layer';
@@ -204,14 +258,16 @@ export function createVnCinema({doc, win, root, stageEl, boxEl}) {
   progEl.innerHTML = '<i></i>';
 
   stageEl.prepend(spotEl);
-  stageEl.append(clashEl, emoteLayer);
-  root.append(chyronEl, edgeL, edgeR, holdPill);
+  stageEl.append(veilEl, clashEl, emoteLayer);
+  root.append(curtainEl, chyronEl, edgeL, edgeR, holdPill);
   if (boxEl) {
     boxEl.prepend(sheenEl);
     boxEl.append(progEl);
   }
 
-  let chyronTimer = 0, clashTimer = 0, duoTimer = 0, sheenTimer = 0, lastSpeaker = '', lastFeel = '', lastChyron = '';
+  let chyronTimer = 0, clashTimer = 0, duoTimer = 0, sheenTimer = 0, curtainTimer = 0, shotTimer = 0;
+  let lastSpeaker = '', lastFeel = '', lastChyron = '', lastCurtainAt = 0;
+  let voiceRaf = 0, voiceAmp = 0, voiceGetter = null, voicePhase = 0;
 
   function syncSides(actorsMap) {
     const list = [...actorsMap.values()];
@@ -323,11 +379,76 @@ export function createVnCinema({doc, win, root, stageEl, boxEl}) {
     root.toggleAttribute('data-hold-skip', !!on);
   }
 
+  function playTransition(kind) {
+    if (!kind || !root.hasAttribute('data-fx')) return;
+    const now = Date.now();
+    if (now - lastCurtainAt < 900) return;
+    lastCurtainAt = now;
+    delete curtainEl.dataset.kind;
+    void curtainEl.offsetWidth;
+    curtainEl.dataset.kind = kind;
+    win.clearTimeout(curtainTimer);
+    const ms = kind === 'eyelid-close' ? 1500 : kind === 'eyelid-open' ? 1300 : kind === 'wipe' ? 960 : 820;
+    curtainTimer = win.setTimeout(() => { delete curtainEl.dataset.kind; }, ms);
+  }
+
+  function setShot(kind) {
+    win.clearTimeout(shotTimer);
+    if (!kind || !root.hasAttribute('data-fx')) {
+      delete root.dataset.shot;
+      return;
+    }
+    root.dataset.shot = kind;
+    shotTimer = win.setTimeout(() => { delete root.dataset.shot; }, 5600);
+  }
+
+  function stopVoiceSync() {
+    if (voiceRaf) { win.cancelAnimationFrame(voiceRaf); voiceRaf = 0; }
+    voiceGetter = null;
+    voiceAmp = 0;
+    root.removeAttribute('data-voice-live');
+    root.style.removeProperty('--vn-amp');
+  }
+
+  function syncVoice(active, getMouth) {
+    const reduced = !!win.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (!active || !getMouth || !root.hasAttribute('data-fx') || reduced || doc.hidden) {
+      stopVoiceSync();
+      return;
+    }
+    voiceGetter = getMouth;
+    root.setAttribute('data-voice-live', '');
+    if (voiceRaf) return;
+    const step = () => {
+      if (!voiceGetter || doc.hidden || !root.hasAttribute('data-fx')) { stopVoiceSync(); return; }
+      const rawObj = voiceGetter();
+      const raw = typeof rawObj === 'number' ? rawObj : Number(rawObj?.open ?? rawObj?.level ?? 0);
+      const target = Math.max(0, Math.min(1, Number.isFinite(raw) ? raw : 0));
+      voiceAmp += (target - voiceAmp) * (target > voiceAmp ? 0.45 : 0.22);
+      voicePhase += 0.34;
+      const base = Math.max(0.14, voiceAmp);
+      const b1 = Math.min(1.15, Math.max(0.18, base * (0.72 + 0.35 * Math.abs(Math.sin(voicePhase)))));
+      const b2 = Math.min(1.2, Math.max(0.22, base * (0.95 + 0.28 * Math.abs(Math.cos(voicePhase * 1.18)))));
+      const b3 = Math.min(1.18, Math.max(0.2, base * (0.86 + 0.32 * Math.abs(Math.sin(voicePhase * 0.86 + 1.1)))));
+      const b4 = Math.min(1.1, Math.max(0.16, base * (0.68 + 0.34 * Math.abs(Math.cos(voicePhase * 1.4 + .6)))));
+      root.style.setProperty('--vn-amp', voiceAmp.toFixed(3));
+      root.style.setProperty('--vn-b1', b1.toFixed(3));
+      root.style.setProperty('--vn-b2', b2.toFixed(3));
+      root.style.setProperty('--vn-b3', b3.toFixed(3));
+      root.style.setProperty('--vn-b4', b4.toFixed(3));
+      voiceRaf = win.requestAnimationFrame(step);
+    };
+    voiceRaf = win.requestAnimationFrame(step);
+  }
+
   function clear() {
     emoteLayer.innerHTML = '';
     clashEl.removeAttribute('data-on');
     chyronEl.removeAttribute('data-on');
     sheenEl.removeAttribute('data-on');
+    delete curtainEl.dataset.kind;
+    delete root.dataset.shot;
+    stopVoiceSync();
     setSwipe(0);
     setHoldSkip(false);
     delete root.dataset.duo;
@@ -336,11 +457,15 @@ export function createVnCinema({doc, win, root, stageEl, boxEl}) {
     win.clearTimeout(clashTimer);
     win.clearTimeout(duoTimer);
     win.clearTimeout(sheenTimer);
+    win.clearTimeout(curtainTimer);
+    win.clearTimeout(shotTimer);
   }
 
   function dispose() {
     clear();
     spotEl.remove();
+    veilEl.remove();
+    curtainEl.remove();
     emoteLayer.remove();
     clashEl.remove();
     chyronEl.remove();
@@ -351,6 +476,6 @@ export function createVnCinema({doc, win, root, stageEl, boxEl}) {
     progEl.remove();
   }
 
-  return {syncSides, showEmote, updateDuo, showChyron, setThought, pulseBox, setProgress, setSwipe, setHoldSkip, clear, dispose};
+  return {syncSides, showEmote, updateDuo, showChyron, setThought, pulseBox, setProgress, setSwipe, setHoldSkip, playTransition, setShot, syncVoice, clear, dispose};
 }
 

@@ -482,6 +482,31 @@ export function storyFx(text) {
     place: place.length >= 2 && place.length <= 12 ? place : '',
   };
 }
+
+const EYELID_OPEN_RE = /(?:睁开(?:了)?眼|缓缓睁眼|慢慢睁眼|醒来|苏醒|幽幽转醒|恢复(?:了)?意识|从昏迷中醒|睡醒)/;
+const EYELID_CLOSE_RE = /(?:闭上(?:了)?眼|合上(?:了)?眼|缓缓闭眼|沉沉睡去|陷入(?:了)?黑暗|陷入昏迷|昏睡过去)/;
+const SHUTTER_CUE_RE = /(?:快门|闪回|白光一闪|记忆如潮|刹那间想起|恍惚间|仿佛回到了|那一年|照片里|脑海(?:中|里)闪过)/;
+const WIPE_CUE_RE = /(?:推开(?:了)?(?:房|木|大|铁)?门|走出(?:了)?|迈入(?:了)?|踏出(?:了)?|转身离开|穿过(?:了)?|步出(?:了)?|换了个地方)/;
+const CLOSEUP_CTX_RE = /(?:凑近|贴近|靠近(?:了)?耳边|在耳边|俯身|俯下身|低头看着|逼近|捧起(?:了)?(?:的)?脸|轻轻抚摸|轻声细语|咬着耳朵|呼吸可闻|鼻尖相抵)/;
+
+/** Detects a semantic cinematic transition curtain for a narration/scene beat: 'eyelid-open' | 'eyelid-close' | 'shutter' | 'wipe' | ''. */
+export function transitionOf(text, fx = {}) {
+  const t = String(text || '');
+  if (!t) return '';
+  if (EYELID_OPEN_RE.test(t)) return 'eyelid-open';
+  if (EYELID_CLOSE_RE.test(t) || fx?.blackout) return 'eyelid-close';
+  if (SHUTTER_CUE_RE.test(t) || fx?.memory) return 'shutter';
+  if (fx?.place || WIPE_CUE_RE.test(t)) return 'wipe';
+  return '';
+}
+
+/** Detects dynamic framing ('closeup' | 'wide' | '') for static-sprite pseudo-camera blocking. */
+export function shotOf(feel, tone = '', context = '', actorCount = 1) {
+  const ctx = String(context || '');
+  if (tone === 'whisper' || ['shy', 'tender', 'moved'].includes(feel) || CLOSEUP_CTX_RE.test(ctx)) return 'closeup';
+  if (actorCount >= 2 && (tone === 'shout' || feel === 'angry')) return 'wide';
+  return '';
+}
 /** Whether a CG fills the screen (cut a little at the edges) or is shown whole (its shape is far from the screen's). */
 export function coverFits(iw, ih, sw, sh) {
   if (!(iw > 0 && ih > 0 && sw > 0 && sh > 0)) return true;

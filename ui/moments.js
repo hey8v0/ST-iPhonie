@@ -32,7 +32,11 @@ function ago(at) {
  */
 export function momentsPanel(ctx, {v, frame, me, visible}) {
   const {api} = ctx, urls = new Map(), shown = new Map(), sizes = new Map();
-  let epoch = 0, posts = [], author = '';
+  let epoch = 0, posts = [], author = '', justLikedId = '', justLikedAt = 0, burstId = '', burstAt = 0;
+  let lastPhotoTap = null, dockEl = null, dockKey = '';
+  const haptic = (ms = 12) => { try { if (ctx.win.navigator?.userActivation?.hasBeenActive !== false) ctx.win.navigator?.vibrate?.(ms); } catch { /* unsupported */ } };
+  const HEART_BURST_SVG = `<span class="moment-heart-burst" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none"><path d="M32 54S10 40.6 10 24.4A12.4 12.4 0 0 1 32 16.8a12.4 12.4 0 0 1 22 7.6C54 40.6 32 54 32 54Z" fill="#ff4d6d" stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/><g stroke="#ffd166" stroke-width="2.6" stroke-linecap="round"><path d="M32 4v5"/><path d="M12 10l4 4"/><path d="M52 10l-4 4"/><path d="M4 28h5"/><path d="M55 28h5"/><path d="M14 48l3-3"/><path d="M50 48l-3-3"/></g></svg></span>`;
+  const PTR_RING_SVG = `<svg class="ptr-ring" viewBox="0 0 28 28" fill="none" aria-hidden="true"><circle cx="14" cy="14" r="10.5" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3.4"/><circle cx="14" cy="14" r="4.2" stroke="currentColor" stroke-width="1.8"/><circle cx="14" cy="7.2" r="1.4" fill="currentColor"/><circle cx="14" cy="20.8" r="1.4" fill="currentColor"/><circle cx="7.2" cy="14" r="1.4" fill="currentColor"/><circle cx="20.8" cy="14" r="1.4" fill="currentColor"/></svg>`;
   const nameOf = who => who === 'me' ? me().name : who;
   const urlFor = async id => {
     if (urls.has(id)) return urls.get(id);
@@ -51,7 +55,8 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
   function picture(p) {
     // A picture seen before comes with the page, in the place it had: without it the page would be shorter for a moment and lose where it was.
     const size = sizes.get(p.photoId), url = shown.get(p.photoId);
-    if (p.photoId) return `<button type="button" class="moment-photo" data-action="view-photo" data-id="${esc(p.id)}"${size ? ` style="${size}"` : ''} aria-label="查看配图"><img data-photo="${esc(p.photoId)}"${url ? ` src="${esc(url)}"` : ''} alt="${esc(nameOf(p.author))} 的配图"></button>`;
+    const bursting = burstId === p.id && Date.now() - burstAt < 760;
+    if (p.photoId) return `<button type="button" class="moment-photo" data-action="view-photo" data-id="${esc(p.id)}"${size ? ` style="${size}"` : ''} aria-label="查看配图（双击点赞）"><img data-photo="${esc(p.photoId)}"${url ? ` src="${esc(url)}"` : ''} alt="${esc(nameOf(p.author))} 的配图">${bursting ? HEART_BURST_SVG : ''}</button>`;
     if (!p.imageTags) return p.imageRemoved ? '<p class="moment-note">配图已经从相册删掉了</p>' : '';
     if (p.imageState === 'waiting') {
       if (api.drawQueue?.().some(j => j.key === `moments:${p.id}`)) return '<p class="moment-note">配图正在画……</p>';
@@ -64,12 +69,13 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
   }
   function post(p) {
     const liked = p.likes.includes('me');
+    const likePop = liked && justLikedId === p.id && Date.now() - justLikedAt < 900;
     const social = p.likes.length || p.comments.length
       ? `<div class="moment-social">${p.likes.length ? `<p class="moment-likes">${icon('heart', true)}${esc(p.likes.map(nameOf).join('、'))}</p>` : ''}${p.comments.map(c => `<button type="button" class="moment-comment" data-action="${c.from === 'me' ? 'm-my-comment' : 'm-comment'}" data-id="${esc(p.id)}" data-comment="${esc(c.id)}" data-to="${esc(c.from)}"><b>${esc(nameOf(c.from))}</b>${c.to ? ` 回复 <b>${esc(nameOf(c.to))}</b>` : ''}：${esc(c.text)}</button>`).join('')}</div>`
       : '';
     return `<article class="moment" data-id="${esc(p.id)}"><button type="button" class="moment-av" data-action="m-author" data-name="${esc(p.author)}" aria-label="只看 ${esc(nameOf(p.author))} 的动态">${face(p.author, 42)}</button>
       <div class="moment-body"><strong class="moment-name">${esc(nameOf(p.author))}</strong>${p.text ? `<p class="moment-text">${esc(p.text)}</p>` : ''}${picture(p)}
-        <div class="moment-meta"><time>${ago(p.at)}${p.source === 'chat' ? ' · 聊天时发的' : ''}</time><span class="moment-tools">${btn('m-like', icon('heart', liked), 'text-button', `data-id="${esc(p.id)}" aria-pressed="${liked}" aria-label="${liked ? '取消点赞' : '点赞'}"`)}${btn('m-comment', icon('bubble'), 'text-button', `data-id="${esc(p.id)}" aria-label="评论"`)}${btn('m-post-menu', icon('more'), 'text-button', `data-id="${esc(p.id)}" aria-label="更多"`)}</span></div>
+        <div class="moment-meta"><time>${ago(p.at)}${p.source === 'chat' ? ' · 聊天时发的' : ''}</time><span class="moment-tools">${btn('m-like', icon('heart', liked), 'text-button moment-like-btn' + (likePop ? ' is-popping' : ''), `data-id="${esc(p.id)}" aria-pressed="${liked}" aria-label="${liked ? '取消点赞' : '点赞'}"`)}${btn('m-comment', icon('bubble'), 'text-button', `data-id="${esc(p.id)}" aria-label="评论"`)}${btn('m-post-menu', icon('more'), 'text-button', `data-id="${esc(p.id)}" aria-label="更多"`)}</span></div>
         ${social}</div></article>`;
   }
 
@@ -100,13 +106,18 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
     const busy = api.momentsBusy?.(), who = me();
     const tools = btn('m-refresh', icon('refresh'), 'round-button', `aria-label="刷新：让角色发新动态" ${busy ? 'disabled' : ''}`) + btn('m-new', icon('add'), 'round-button', 'aria-label="发动态"') + btn('m-options', icon('sliders'), 'round-button', 'aria-label="动态设置"');
     const scroll = v.root.scrollTop;
-    v.draw(frame(`<div class="qzone-cover">${aura('theme')}<span class="qzone-title">好友动态</span><span class="qzone-tools">${tools}</span><span class="qzone-me">${who.avatar(58)}<strong>${esc(who.name)}</strong></span></div>`
+    v.draw(frame(`<div class="moments-ptr" data-ptr aria-hidden="true">${PTR_RING_SVG}<span data-ptr-label>下拉刷新动态</span></div>`
+      + `<div class="qzone-cover">${aura('theme')}<span class="qzone-title">好友动态</span><span class="qzone-tools">${tools}</span><span class="qzone-me">${who.avatar(58)}<strong>${esc(who.name)}</strong></span></div>`
       + (author ? `<div class="banner">${icon('person')}<span>只看 ${esc(nameOf(author))} 的动态</span>${btn('m-all', '看全部', 'chip-button')}</div>` : '')
       + (busy ? '<p class="moments-busy" role="status">朋友们正在刷动态……</p>' : '')
       + (posts.length ? `<div class="moments-feed">${feed.html(posts)}</div>`
-        : empty(author ? `${nameOf(author)} 还没有发过动态` : '还没有动态', author ? '' : '点封面右上角的刷新，角色们就会发动态；也可以自己先发一条。每次刷新会调用一次酒馆当前的模型。', 'image'))));
+        : empty(author ? `${nameOf(author)} 还没有发过动态` : '还没有动态', author ? '' : '点封面右上角的刷新，或下拉页面，角色们就会发动态；也可以自己先发一条。每次刷新会调用一次酒馆当前的模型。', 'image'))));
     const box = v.root.querySelector('.moments-feed');
     if (box) feed.mount(box, v.root); else feed.stop();
+    if (dockEl && visible()) {
+      v.root.append(dockEl);
+      v.root.classList.add('has-moment-dock');
+    }
     v.root.scrollTop = scroll;
     // Seen only when it is on screen: the panel also redraws in the background when new posts arrive.
     if (visible()) { markSeen(ctx.win); ctx.momentsSeen?.(); }
@@ -158,19 +169,61 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
     }
     showPhoto();
   }
+  function closeDock() {
+    if (!dockEl) return;
+    dockEl.remove();
+    dockEl = null;
+    dockKey = '';
+    v.root.classList.remove('has-moment-dock');
+  }
   function commentOn(id, to = '') {
     const reply = to && to !== 'me';
-    const d = sheet(reply ? `回复 ${to}` : '评论', `${field('评论', textArea('text', '', `rows="3" maxlength="500" placeholder="${reply ? '回复 ' + esc(to) : '说点什么…'}"`))}<div class="actions">${btn('send-comment', icon('send') + '发送', 'primary')}</div>`, {
-      'send-comment': async () => {
-        const text = d.body.querySelector('[data-field=text]').value.trim();
-        if (!text) throw Error('写点什么再发送');
+    const key = `${id}|${reply ? to : ''}`;
+    if (dockEl && dockKey === key) {
+      dockEl.querySelector('[data-field=text]')?.focus({preventScroll: true});
+      return;
+    }
+    closeDock();
+    const targetPost = posts.find(p => p.id === id);
+    const bar = ctx.doc.createElement('form');
+    bar.className = 'moment-dock sheet';
+    bar.setAttribute('role', 'region');
+    bar.setAttribute('aria-label', reply ? `回复 ${to}` : '写评论');
+    bar.innerHTML = `<div class="moment-dock-head"><span>${reply ? `回复 ${esc(to)}` : `评论 ${esc(nameOf(targetPost?.author || ''))} 的动态`}</span><button type="button" class="round-button moment-dock-close" data-dock-close aria-label="收起评论栏">${icon('close')}</button></div>
+      <div class="moment-dock-row"><input class="field-in" type="text" data-field="text" maxlength="500" autocomplete="off" enterkeyhint="send" placeholder="${reply ? '回复 ' + esc(to) + '…' : '边看边聊，说点什么…'}" aria-label="评论内容"><button type="button" class="primary moment-dock-send" data-action="send-comment" aria-label="发送评论">${icon('send')}<span>发送</span></button></div>`;
+    const inputEl = bar.querySelector('[data-field=text]');
+    const sendBtn = bar.querySelector('[data-action=send-comment]');
+    const submitComment = async () => {
+      if (sendBtn.disabled) return;
+      const text = inputEl.value.trim();
+      if (!text) { ctx.notify('写点什么再发送', {error: true}); inputEl.focus({preventScroll: true}); return; }
+      sendBtn.disabled = true;
+      try {
         const {comment} = await api.commentMoment(id, {text, ...(reply ? {to} : {})});
-        d.close();
+        closeDock();
         if (replyOn() && api.momentsReply) background(api.momentsReply(id, comment.id));
         else render();
+      } catch (error) {
+        ctx.notify(error.message, {error: true});
+        if (bar.isConnected) sendBtn.disabled = false;
       }
+    };
+    bar.addEventListener('click', e => {
+      e.stopPropagation();
+      if (e.target.closest('[data-dock-close]')) { closeDock(); return; }
+      if (e.target.closest('[data-action=send-comment]')) { e.preventDefault(); submitComment(); }
     });
-    d.body.querySelector('textarea')?.focus();
+    bar.addEventListener('submit', e => { e.preventDefault(); e.stopPropagation(); submitComment(); });
+    bar.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { e.stopPropagation(); closeDock(); }
+    });
+    dockEl = bar;
+    dockKey = key;
+    v.root.append(bar);
+    v.root.classList.add('has-moment-dock');
+    const card = [...v.root.querySelectorAll('.moment[data-id]')].find(el => el.dataset.id === id);
+    card?.scrollIntoView?.({block: 'nearest', behavior: 'smooth'});
+    inputEl?.focus({preventScroll: true});
   }
   function options() {
     const m = api.getState().moments;
@@ -201,13 +254,43 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
       case 'm-options': options(); return true;
       case 'm-all': author = ''; await render(); return true;
       case 'm-author': author = el.dataset.name; await render(); return true;
-      case 'm-like': if (target) { await api.likeMoment(id, !target.likes.includes('me')); await render(); } return true;
+      case 'm-like': if (target) {
+        const nextOn = !target.likes.includes('me');
+        if (nextOn) { justLikedId = id; justLikedAt = Date.now(); haptic(10); }
+        await api.likeMoment(id, nextOn);
+        await render();
+      } return true;
       case 'm-comment': commentOn(id, el.dataset.to || ''); return true;
       case 'm-my-comment': if (await ctx.confirm('删除这条评论？')) { await api.deleteMomentComment(id, el.dataset.comment); await render(); } return true;
       case 'm-post-menu': if (await ctx.confirm('删除这条动态？', '点赞和评论会一起删除，配图还留在相册里。')) { await api.deleteMoment(id); await render(); } return true;
       case 'view-photo': {
         const img = el.querySelector('img');
-        if (img?.src && target) await viewPhoto(target, img);
+        if (!target) return true;
+        const now = Date.now();
+        if (lastPhotoTap && lastPhotoTap.id === id && now - lastPhotoTap.at < 280) {
+          ctx.win.clearTimeout(lastPhotoTap.timer);
+          lastPhotoTap = null;
+          burstId = id; burstAt = now;
+          justLikedId = id; justLikedAt = now;
+          haptic(12);
+          // Show celebratory heart burst immediately on the photo without opening full-size viewer
+          el.querySelector('.moment-heart-burst')?.remove();
+          el.insertAdjacentHTML('beforeend', HEART_BURST_SVG);
+          ctx.win.setTimeout(() => { if (burstAt === now) el.querySelector('.moment-heart-burst')?.remove(); }, 760);
+          if (!target.likes.includes('me')) {
+            await api.likeMoment(id, true);
+            await render();
+          }
+          return true;
+        }
+        if (lastPhotoTap) ctx.win.clearTimeout(lastPhotoTap.timer);
+        lastPhotoTap = {
+          id, at: now,
+          timer: ctx.win.setTimeout(() => {
+            lastPhotoTap = null;
+            if (!v.disposed && img?.src) viewPhoto(target, img);
+          }, 240),
+        };
         return true;
       }
       case 'draw-image': {
@@ -263,10 +346,73 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
           {label: '删除这版', danger: true, run: safe(async i => { if (!await ctx.confirm('删除这版配图？', versions.length > 1 ? '这条动态换成别的一版。' : '这条动态就没有配图了，之后可以再画。')) return false; await api.deletePhoto(versions[i].photoId); await render(); })}
         ] : []),replacePicture(ctx,api,()=>viewer.close(),async photoId=>{await api.momentsPickImage(post.id,photoId,true);await render();})].filter(Boolean)});
   }
+  // Pull-to-Refresh with rubber-band damping and rotating film ring at the top of the Moments feed.
+  let ptr = null;
+  const resetPtr = () => {
+    const el = v.root.querySelector('[data-ptr]');
+    if (el) {
+      el.removeAttribute('data-pulling');
+      el.removeAttribute('data-ready');
+      el.style.removeProperty('--ptr-h');
+      el.style.removeProperty('--ptr-p');
+    }
+    ptr = null;
+  };
+  const onPtrDown = e => {
+    if (!visible() || e.button > 0 || api.momentsBusy?.() || v.root.scrollTop > 2) return;
+    if (e.target.closest?.('.moment-dock, input, textarea')) return;
+    ptr = {x: e.clientX, y: e.clientY, dy: 0, on: false, ready: false};
+  };
+  const onPtrMove = e => {
+    if (!ptr) return;
+    if (!visible() || v.root.scrollTop > 2) { resetPtr(); return; }
+    const dx = e.clientX - ptr.x, dy = e.clientY - ptr.y;
+    if (!ptr.on) {
+      if (dy < 10 || dy < Math.abs(dx) * 1.25) { if (dy < -8) ptr = null; return; }
+      ptr.on = true;
+    }
+    const shown = dy <= 72 ? dy * 0.65 : 46.8 + (dy - 72) * 0.24;
+    const clamped = Math.max(0, Math.min(82, shown));
+    const ready = clamped >= 54;
+    if (ready && !ptr.ready) haptic(12);
+    ptr.ready = ready;
+    ptr.dy = clamped;
+    const el = v.root.querySelector('[data-ptr]');
+    if (el) {
+      el.setAttribute('data-pulling', '');
+      el.toggleAttribute('data-ready', ready);
+      el.style.setProperty('--ptr-h', `${clamped.toFixed(1)}px`);
+      el.style.setProperty('--ptr-p', Math.min(1, clamped / 54).toFixed(3));
+      const lbl = el.querySelector('[data-ptr-label]');
+      if (lbl) lbl.textContent = ready ? '松手让朋友们刷动态' : '下拉刷新动态';
+    }
+  };
+  const onPtrEnd = () => {
+    if (!ptr) return;
+    const fire = ptr.on && ptr.ready && !api.momentsBusy?.() && typeof api.momentsRefresh === 'function';
+    resetPtr();
+    if (fire) background(api.momentsRefresh(), made => `${[...new Set(made.map(p => p.author))].join('、')} 发了新动态`);
+  };
+  v.root.addEventListener('pointerdown', onPtrDown);
+  v.root.addEventListener('pointermove', onPtrMove);
+  v.root.addEventListener('pointerup', onPtrEnd);
+  v.root.addEventListener('pointercancel', onPtrEnd);
+
   return {
-    render, click,
+    render, click, closeDock,
     /** Shows one person's posts (their profile's 「TA 的动态」), or everyone's. */
-    only(name = '') { author = name; },
-    dispose() { epoch++; feed.stop(); for (const url of new Set([...urls.values(), ...shown.values()])) if (url) ctx.win.URL.revokeObjectURL(url); urls.clear(); shown.clear(); }
+    only(name = '') { closeDock(); author = name; },
+    dispose() {
+      epoch++;
+      if (lastPhotoTap) { ctx.win.clearTimeout(lastPhotoTap.timer); lastPhotoTap = null; }
+      closeDock();
+      v.root.removeEventListener('pointerdown', onPtrDown);
+      v.root.removeEventListener('pointermove', onPtrMove);
+      v.root.removeEventListener('pointerup', onPtrEnd);
+      v.root.removeEventListener('pointercancel', onPtrEnd);
+      feed.stop();
+      for (const url of new Set([...urls.values(), ...shown.values()])) if (url) ctx.win.URL.revokeObjectURL(url);
+      urls.clear(); shown.clear();
+    }
   };
 }

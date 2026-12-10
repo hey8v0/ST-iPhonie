@@ -118,7 +118,8 @@ export function chatApp(ctx) {
   // failed: why a chat's last reply did not come (shown under it until the next try); unseen: messages come while the
   // chat was scrolled up; unreadMark: where the unread ones began when the chat was opened ({id, count, show}).
   const failed = new Map(), searchStatuses = new Map();
-  let unseen = 0, tailId = null, unreadMark = null;
+  let unseen = 0, tailId = null, unreadMark = null, farUp = false, poppedReact = null;
+  const haptic = (ms = 12) => { try { if (ctx.win.navigator?.userActivation?.hasBeenActive !== false) ctx.win.navigator?.vibrate?.(ms); } catch { /* unsupported */ } };
   const photoURLs = objectURLs(ctx.win), bubbleURLs = objectURLs(ctx.win), photoSizes = new Map(), recalled = new Map(), transcribed = new Set();
   // peeked: contacts' recalls the user has peeked at (here only: they are never told).
   const peeked = new Set();
@@ -599,20 +600,30 @@ export function chatApp(ctx) {
     const err = trace.error && ['failed', 'limited', 'partial'].includes(trace.state) ? `<div class="chat-web-trace-queries">${esc(trace.error)}</div>` : '';
     return `<details class="chat-web-trace"><summary>${icon('search')}<span>${esc(label)}</span></summary><div class="chat-web-trace-body">${queries}${pages}${err}</div></details>`;
   }
+  function sameCluster(a, b) {
+    if (!a || !b || LINE_KINDS.includes(a.kind) || LINE_KINDS.includes(b.kind)) return false;
+    if (a.from !== b.from || a.reactions?.length) return false;
+    if (timeLabel(b, a)) return false;
+    return Math.abs((b.at || 0) - (a.at || 0)) <= 120000;
+  }
   function messageHTML(m, i, list) {
-    const when = timeLabel(m, i <= drawn.from ? null : list[i - 1]), day = when ? `<div class="day">${esc(when)}</div>` : '';
+    const prev = i <= drawn.from ? null : list[i - 1], next = i + 1 < list.length ? list[i + 1] : null;
+    const when = timeLabel(m, prev), day = when ? `<div class="day">${esc(when)}</div>` : '';
     if (LINE_KINDS.includes(m.kind)) return day + lineHTML(m);
     const me = m.from === 'me', group = thread.type === 'group', picked = selecting?.has(m.id);
+    const joinPrev = !selecting && sameCluster(prev, m), joinNext = !selecting && sameCluster(m, next);
+    const grp = joinPrev && joinNext ? 'mid' : joinPrev ? 'last' : joinNext ? 'first' : '';
     const quoted = m.quote ? `<span class="m-quote">${esc(you(m.quote.from))}：${esc(m.quote.text)}</span>` : '';
     const bset = me ? bsets.mine : bsets.theirs(m.from);
-    return day + (picked && m.id === edges.first ? rangeBar('start') : '') + `<div class="msg${me ? ' me' : ''}${m.id === pace.fresh ? ' fresh' : ''}" data-engine="${me ? 'none' : engine(m.from)}" data-kind="${m.kind}" data-mid="${esc(m.id)}"${bset ? ` data-bset="${esc(bset)}"` : ''}${picked ? ' data-picked' : ''}>${selecting ? '<span class="pick" aria-hidden="true"></span>' : ''}${me ? `<span class="me-side">${myAvatar(34)}</span>` : `<span class="pat-target" data-pat="${esc(m.from)}" title="双击拍一拍">${avatar(m.from, engine(m.from), 34)}</span>`}<div class="m-body">${group && !me ? `<span class="m-name">${esc(groupName(m.from))}</span>` : ''}${!me && m.searchTrace ? searchTraceHTML(m.searchTrace) : ''}${bodyHTML(m)}${quoted}${reactsHTML(m)}</div></div>` + (picked && m.id === edges.last ? rangeBar('end') : '');
+    return day + (picked && m.id === edges.first ? rangeBar('start') : '') + `<div class="msg${me ? ' me' : ''}${m.id === pace.fresh ? ' fresh' : ''}" data-engine="${me ? 'none' : engine(m.from)}" data-kind="${m.kind}" data-mid="${esc(m.id)}"${grp ? ` data-grp="${grp}"` : ''}${bset ? ` data-bset="${esc(bset)}"` : ''}${picked ? ' data-picked' : ''}>${selecting ? '<span class="pick" aria-hidden="true"></span>' : ''}${me ? `<span class="me-side">${myAvatar(34)}</span>` : `<span class="pat-target" data-pat="${esc(m.from)}" title="双击拍一拍">${avatar(m.from, engine(m.from), 34)}</span>`}<div class="m-body">${group && !me ? `<span class="m-name">${esc(groupName(m.from))}</span>` : ''}${!me && m.searchTrace ? searchTraceHTML(m.searchTrace) : ''}${bodyHTML(m)}${quoted}${reactsHTML(m)}</div></div>` + (picked && m.id === edges.last ? rangeBar('end') : '');
   }
   /** 消息回应 under a message: each emoji once, how many put it, the user's own marked; a tap puts the user's on or off. */
   function reactsHTML(m) {
     if (!m.reactions?.length) return '';
     const by = new Map();
     for (const r of m.reactions) by.set(r.emoji, [...(by.get(r.emoji) || []), r.from]);
-    return `<span class="m-reacts">${[...by].map(([emoji, who]) => `<button type="button" class="m-react${who.includes('me') ? ' mine' : ''}" data-action="react-chip" data-mid="${esc(m.id)}" data-emoji="${esc(emoji)}" title="${esc(who.map(n => n === 'me' ? myName() : shown(n)).join('、'))}" aria-label="${esc(emoji)} ${who.length}">${emoji}${who.length > 1 ? `<small>${who.length}</small>` : ''}</button>`).join('')}</span>`;
+    const popHit = poppedReact && poppedReact.mid === m.id && Date.now() - poppedReact.at < 1200 ? poppedReact.emoji : '';
+    return `<span class="m-reacts">${[...by].map(([emoji, who]) => `<button type="button" class="m-react${who.includes('me') ? ' mine' : ''}${who.includes('me') && popHit === emoji ? ' just-popped' : ''}" data-action="react-chip" data-mid="${esc(m.id)}" data-emoji="${esc(emoji)}" title="${esc(who.map(n => n === 'me' ? myName() : shown(n)).join('、'))}" aria-label="${esc(emoji)} ${who.length}">${emoji}${who.length > 1 ? `<small>${who.length}</small>` : ''}</button>`).join('')}</span>`;
   }
   function toolsHTML() {
     const group = thread.type === 'group';
@@ -675,7 +686,7 @@ export function chatApp(ctx) {
     if (drawn.thread !== threadId) {
       drawn = {thread: threadId, count: SHOWN, from: 0, first: null};
       // A chat opened: where its unread messages begin (a note offers to go up there when they are not on the screen).
-      unseen = 0; tailId = null; unreadMark = null;
+      unseen = 0; farUp = false; tailId = null; unreadMark = null;
       let left = thread.unread || 0;
       for (let k = thread.messages.length - 1; k >= 0 && left > 0; k--) {
         const m = thread.messages[k];
@@ -713,7 +724,7 @@ export function chatApp(ctx) {
       const from = list.findIndex(m => m.id === tailId);
       if (from >= 0) unseen += list.slice(from + 1).filter(m => m.from !== 'me' && !LINE_KINDS.includes(m.kind)).length;
     }
-    if (atBottom || stick) unseen = 0;
+    if (atBottom || stick) { unseen = 0; farUp = false; }
     tailId = tail;
     // 重新回复的版本: under the last round, while it is the last thing in the chat and nothing is being written.
     const alts = thread.alts, round = alts ? lastRound(thread.messages) : null;
@@ -794,9 +805,10 @@ export function chatApp(ctx) {
     const egg = fresh.map(m => eggOf(m.kind === 'voice' ? m.translation || m.text : m.kind === 'text' ? m.text : '')).find(Boolean);
     if (egg) { playEgg(v.root.querySelector('.msgs-wrap'), egg, ctx.win); petsLayer.cheer(); }
   }
-  /** The notes over the messages: 新消息 below (while scrolled up) and where the unread ones began (when opened). */
+  /** The notes over the messages: 新消息 / 回到底部 below (while scrolled up) and where the unread ones began (when opened). */
   function jumpChips() {
-    return (unseen ? `<button type="button" class="chat-jump chat-jump-new" data-action="jump-new">${icon('down')}<span>${unseen} 条新消息</span></button>` : '')
+    return (unseen ? `<button type="button" class="chat-jump chat-jump-new" data-action="jump-new">${icon('down')}<span>回到底部 · ${unseen} 条新消息</span></button>`
+      : farUp ? `<button type="button" class="chat-jump chat-jump-bottom" data-action="jump-bottom" aria-label="回到底部">${icon('down')}<span>回到底部</span></button>` : '')
       + (unreadMark?.show ? `<button type="button" class="chat-jump chat-jump-unread" data-action="jump-unread">${icon('up')}<span>${unreadMark.count} 条未读</span></button>` : '');
   }
   function syncChips() {
@@ -1830,7 +1842,12 @@ export function chatApp(ctx) {
     const box = e.target;
     if (box.classList?.contains('msgs')) {
       if (box.scrollTop < 240) showOlder();
-      if (unseen && box.scrollHeight - box.scrollTop - box.clientHeight < 80) { unseen = 0; box.parentElement?.querySelector('.chat-jump-new')?.remove(); }
+      const dist = distanceFromEnd(box);
+      if (unseen && dist < 80) { unseen = 0; farUp = false; syncChips(); }
+      else {
+        const nextFar = dist > 260;
+        if (nextFar !== farUp && !unseen) { farUp = nextFar; syncChips(); }
+      }
       if (unreadMark?.show && !scrollRaf) {
         scrollRaf = ctx.win.requestAnimationFrame(() => {
           scrollRaf = 0;
@@ -1923,8 +1940,34 @@ export function chatApp(ctx) {
     if (selecting.has(id)) selecting.delete(id); else selecting.add(id);
     render();
   });
-  // Double-tap an avatar to 拍一拍; long-press (or right-click) a message for its menu.
+  // Double-tap an avatar to 拍一拍; double-tap a bubble for instant quick-reaction (❤️) with spring pop!
+  let lastBubbleTap = null, lastBubbleReactAt = 0;
+  async function quickReactBubble(row) {
+    if (!row || selecting || thread?.watch) return;
+    if (Date.now() - lastBubbleReactAt < 320 || Date.now() - swipedAt < 350 || Date.now() - pressedAt < 450) return;
+    const mid = row.dataset.mid, m = thread?.messages.find(x => x.id === mid);
+    if (!m || LINE_KINDS.includes(m.kind)) return;
+    lastBubbleReactAt = Date.now();
+    const emoji = (api.getState().chat.quickReactions || REACTIONS)[0] || '❤️';
+    const had = m.reactions?.find(r => r.from === 'me')?.emoji === emoji;
+    haptic(10);
+    const body = row.querySelector('.m-body');
+    if (body && !had) {
+      const pop = ctx.doc.createElement('span');
+      pop.className = 'chat-dbl-pop';
+      pop.setAttribute('aria-hidden', 'true');
+      pop.textContent = emoji;
+      body.append(pop);
+      ctx.win.setTimeout(() => pop.remove(), 680);
+    }
+    poppedReact = had ? null : {mid, emoji, at: Date.now()};
+    await api.updateChatMessage(threadId, mid, {react: {from: 'me', emoji}});
+  }
   v.on('dblclick', '[data-pat]', el => { if (!selecting) return pat(el.dataset.pat); });
+  v.on('dblclick', '.msg[data-mid] .chat-bubble', (el, e) => {
+    if (e.target.closest?.('a, summary, .chat-web-trace, .m-react')) return;
+    quickReactBubble(el.closest('.msg[data-mid]'));
+  });
   // Long-press works the same on phones that do not send contextmenu (iOS): hold a message for half a second.
   v.on('pointerdown', '.msg[data-mid] .m-body', (el, e) => {
     if (selecting || e.button > 0) return;
@@ -1949,7 +1992,7 @@ export function chatApp(ctx) {
   v.root.addEventListener('click', e => { if (Date.now() - swipedAt < 350 && e.target.closest?.('.msg[data-mid]')) { e.preventDefault(); e.stopPropagation(); } }, true);
   v.on('pointerdown', '.msg[data-mid] .m-body', (el, e) => {
     if (selecting || e.button > 0 || thread?.watch) return;
-    swipe = {row: el.closest('.msg'), x: e.clientX, y: e.clientY, dx: 0, on: false};
+    swipe = {row: el.closest('.msg'), x: e.clientX, y: e.clientY, dx: 0, on: false, ready: false, target: e.target};
   });
   v.on('pointermove', '*', (el, e) => {
     if (!swipe) return;
@@ -1961,16 +2004,31 @@ export function chatApp(ctx) {
     }
     // Follows the finger to 64 px, then only a little more (rubber band).
     const pull = Math.min(0, dx), shown = pull > -64 ? pull : -64 + (pull + 64) * .25;
+    const ready = pull <= -52;
+    if (ready && !swipe.ready) haptic(12);
+    swipe.ready = ready;
     swipe.dx = pull;
     swipe.row.style.setProperty('--swipe', `${shown}px`);
     swipe.row.style.setProperty('--swipe-p', String(Math.min(1, -pull / 52)));
-    swipe.row.toggleAttribute('data-swipe-ready', pull <= -52);
+    swipe.row.toggleAttribute('data-swipe-ready', ready);
   });
-  const endSwipe = () => {
+  const endSwipe = (el, e) => {
     if (!swipe) return;
-    const {row, dx, on} = swipe;
+    const {row, dx, on, x, y, target} = swipe;
     swipe = null;
-    if (!on) return;
+    if (!on) {
+      // Touch/pointer fast double-tap detection on bubbles (instant response on mobile where dblclick lags).
+      if (e?.type === 'pointerup' && target?.closest?.('.chat-bubble') && !target.closest?.('a, summary, .chat-web-trace, .m-react') && Math.hypot((e.clientX ?? x) - x, (e.clientY ?? y) - y) < 14) {
+        const now = Date.now(), mid = row?.dataset?.mid;
+        if (lastBubbleTap && lastBubbleTap.mid === mid && now - lastBubbleTap.at < 280 && Math.hypot(x - lastBubbleTap.x, y - lastBubbleTap.y) < 28) {
+          lastBubbleTap = null;
+          quickReactBubble(row);
+        } else {
+          lastBubbleTap = {mid, at: now, x, y};
+        }
+      }
+      return;
+    }
     row.removeAttribute('data-swiping'); row.removeAttribute('data-swipe-ready');
     row.style.removeProperty('--swipe'); row.style.removeProperty('--swipe-p');
     pressedAt = swipedAt = Date.now();
@@ -2000,7 +2058,7 @@ export function chatApp(ctx) {
         if (tab !== el.dataset.tab) { v.root.dataset.switching = el.dataset.tab; ctx.win.clearTimeout(switchTimer); switchTimer = ctx.win.setTimeout(() => delete v.root.dataset.switching, 420); }
         // The tab lights up at once; the page follows when it is read.
         for (const b of v.root.querySelectorAll('.qq-tabs [data-tab]')) b.setAttribute('aria-pressed', String(b === el));
-        tab = el.dataset.tab; search = ''; if (tab === 'moments') moments.only(''); v.root.scrollTop = 0; render(); break;
+        tab = el.dataset.tab; search = ''; if (tab === 'moments') moments.only(''); else moments.closeDock?.(); v.root.scrollTop = 0; render(); break;
       }
       case 'open-hit': await open(el.dataset.id, el.dataset.mid); break;
       case 'open': {
@@ -2160,7 +2218,17 @@ export function chatApp(ctx) {
         try { await api.chatShowVersion(threadId, Number(el.dataset.to)); await render(); } finally { pace.instant = false; }
         break;
       }
-      case 'jump-new': unseen = 0; stick = true; render(); break;
+      case 'jump-new': unseen = 0; farUp = false; stick = true; render(); break;
+      case 'jump-bottom': {
+        farUp = false; syncChips();
+        const box = v.root.querySelector('.msgs');
+        if (box) {
+          const reduced = ctx.win.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+          if (!reduced && typeof box.scrollTo === 'function') box.scrollTo({top: box.scrollHeight, behavior: 'smooth'});
+          else box.scrollTop = box.scrollHeight;
+        }
+        break;
+      }
       case 'jump-unread': { const id = unreadMark?.id; if (unreadMark) unreadMark.show = false; jump = id || null; render(); break; }
       case 'panel': panel = panel ? null : 'tools'; syncPanel(); break;
       case 'panel-tools': panel = 'tools'; syncPanel(); break;
@@ -2211,7 +2279,12 @@ export function chatApp(ctx) {
       case 'letter-open': { const m = find(); if (m?.kind === 'letter') await letterView(m); break; }
       case 'letters': await lettersSheet(profileOf); break;
       // 消息回应 chips: the user's own on or off.
-      case 'react-chip': await api.updateChatMessage(threadId, el.dataset.mid, {react: {from: 'me', emoji: el.dataset.emoji}}); break;
+      case 'react-chip': {
+        haptic(8);
+        poppedReact = {mid: el.dataset.mid, emoji: el.dataset.emoji, at: Date.now()};
+        await api.updateChatMessage(threadId, el.dataset.mid, {react: {from: 'me', emoji: el.dataset.emoji}});
+        break;
+      }
       // A contact's recall: peeked at here (they never know).
       case 'peek': { const id = el.dataset.mid; if (peeked.has(id)) peeked.delete(id); else peeked.add(id); render(); break; }
       case 'game-vote': {
@@ -2374,7 +2447,7 @@ export function chatApp(ctx) {
     autoFor = null; pace.thread = null; pace.queue = []; pace.hidden.clear(); pace.timer = 0;
     mode = 'list'; tab = 'msgs'; threadId = thread = null; selecting = quote = panel = contactDraft = null;
     search = ''; searching = false; hits = jump = null; knownThreads = []; unreadTotal = freshMoments = 0;
-    drawn.thread = null; older = unreadMark = null; unseen = 0; left = null; rowCache.clear(); searchStatuses.clear(); photoURLs.clear(); bubbleURLs.clear(); petsLayer.detach(); moments.dispose(); moments.only('');
+    drawn.thread = null; older = unreadMark = null; unseen = 0; farUp = false; poppedReact = null; left = null; rowCache.clear(); searchStatuses.clear(); photoURLs.clear(); bubbleURLs.clear(); petsLayer.detach(); moments.dispose(); moments.only('');
     watchMessageList(null); v.root.classList.remove('chat-mode'); v.draw('');
     for (const d of [...dialogs]) d.close();
     return true;

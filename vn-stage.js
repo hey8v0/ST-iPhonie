@@ -17,7 +17,7 @@
 // the time of day, light rays, lightning, blows that land, glitches, heartbeats, blackouts, memories, and a card when
 // time has passed (第二天清晨). A new CG comes in one of several ways.
 // It brings its own styles, so it works on any theme. Steps come from core/vn.js; vn-host.js feeds them.
-import {VN_SPEEDS, VN_WAITS, lineStage, toneOf, storyFx, coverFits, hashOf} from './core/vn.js';
+import {VN_SPEEDS, VN_WAITS, lineStage, toneOf, storyFx, transitionOf, shotOf, coverFits, hashOf} from './core/vn.js';
 import {moveFor} from './core/model-moves.js';
 import {createFx} from './vn-fx.js';
 import {createVnCinema} from './vn-cinema.js';
@@ -592,8 +592,13 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     loop = win.requestAnimationFrame(frame);
   }
   const onStageVis = () => {
-    if (doc.hidden) { if (loop) { win.cancelAnimationFrame(loop); loop = 0; } }
-    else if (!closed && [...actors.values()].some(a => a.model)) play();
+    if (doc.hidden) {
+      if (loop) { win.cancelAnimationFrame(loop); loop = 0; }
+      cinema.syncVoice(false);
+    } else {
+      if (!closed && [...actors.values()].some(a => a.model)) play();
+      if (!closed && phase === 'playing') cinema.syncVoice(true, () => voice.mouth?.() ?? null);
+    }
   };
   doc.addEventListener('visibilitychange', onStageVis);
 
@@ -674,7 +679,7 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
    * A line acted from its 情绪 (one of several ways for that feeling, the same line always the same way) and from the
    * 动作 the story names around it (motion); the story between the lines brings the weather and the rest.
    */
-  function act(s, actor, motion = '') {
+  function act(s, actor, motion = '', prevSaid = '') {
     if (!fxOn()) { root.removeAttribute('data-bars'); cinema.clear(); return; }
     if (s.kind === 'say') {
       if (s.part) return;
@@ -682,7 +687,9 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
       const f = lineStage(s.emotion, s.text, `${lastId}:${s.line ?? lineNo}`);
       if (motion && actor && !actor.model) { move(motion, actor); if (!POSES.has(motion)) pose(actor, f.pose); }
       else { move(f.move, actor); if (!POSES.has(f.move)) pose(actor, f.pose); }
+      focusOn(actor);
       camera(f.camera, actor);
+      cinema.setShot(actor ? shotOf(f.feel, f.tone, prevSaid, actors.size) : '');
       rush(f.lines, actor);
       if (f.mark) cinema.showEmote(f.mark, actor, box);
       cinema.updateDuo(s.role, f.feel, f.tone, actors);
@@ -699,7 +706,10 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
       return;
     }
     cinema.setThought(false);
+    cinema.setShot('');
     const f = storyFx(s.text);
+    const curtain = transitionOf(s.text, f);
+    if (curtain) cinema.playTransition(curtain);
     root.toggleAttribute('data-memory', f.memory);
     if (f.flash === 'lightning') { blink('lightning'); replay(root, 'data-shake', '', 450); fx.lightning?.(); }
     if (f.flash === 'boom') { blink('boom'); replay(root, 'data-shake', 'big', 780); }
@@ -748,9 +758,9 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     }
     return out;
   }
-  // A pause after a mark (in characters' time), and the pace of each tone.
-  const PAUSE = {'，': 3.5, ',': 3.5, '、': 2.5, '；': 4, ';': 4, '：': 3, ':': 3, '。': 6, '.': 5, '！': 6, '!': 5, '？': 6, '?': 5, '…': 4, '—': 2.5, '～': 2, '~': 2};
-  const PACE = {shout: .6, whisper: 1.35, tremble: 1.1, slow: 1.45, bounce: .9};
+  // Semantic breathing pauses (in characters' time): ellipses breathe deliberately, em-dashes snap-halt, exclamations land crisply.
+  const PAUSE = {'，': 3.5, ',': 3.5, '、': 2.2, '；': 4.5, ';': 4.5, '：': 3.4, ':': 3.4, '。': 6.5, '.': 5.2, '！': 7.0, '!': 5.8, '？': 7.0, '?': 5.8, '…': 6.5, '—': 5.2, '～': 2.4, '~': 2.4};
+  const PACE = {shout: .56, whisper: 1.42, tremble: 1.16, slow: 1.52, bounce: .88};
   function type(text) {
     win.cancelAnimationFrame(typing);
     typed = false;
@@ -813,6 +823,7 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     const gesture = model && !s.part && !again ? models.move?.(name, {context: said, after: storyAfter(s), names: people()}) : null;
     // The same for a 立绘: the move it can do for a 动作 named around the line.
     const motion = say && !s.user && !model && !s.part && !again ? MOVE_2D[moveFor({context: said, after: storyAfter(s), name, names: people()})?.id] || '' : '';
+    const prevContext = said;
     if (say) said = ''; else said = (said + '\n' + s.text).slice(-400);
     // A new CG is seen alone for two pages; the next one who speaks with a 立绘 brings them back in front of it.
     if (!again && cg) cgPages++;
@@ -834,7 +845,7 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     if (!say) root.dataset.feel = '';
     // Time gone by, at the start of a message: a card first.
     if (!say && !again && fxOn() && !steps.slice(0, steps.indexOf(s)).some(x => x.kind === 'say' || x.kind === 'narrate')) { const gone = storyFx(s.text).skip; if (gone) card(gone); }
-    if (!again) act(s, actor, motion);
+    if (!again) act(s, actor, motion, prevContext);
     else cinema.setThought(say ? lineStage(s.emotion, s.text, `${lastId}:${s.line ?? lineNo}`).thought : false);
     if (!again && !skip && !s.imageOnly) cinema.pulseBox();
     const readable = steps.filter(x => x && (x.kind === 'say' || (x.kind === 'narrate' && !x.imageOnly)));
@@ -1157,7 +1168,13 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     get closed() { return closed; },
     close,
     /** The player's phase: the small wave on the box, and 自动 waits for a line's voice to end. */
-    status(value) { phase = value || 'idle'; root.dataset.voice = phase; talk(); if (auto && typed) planAuto(); },
+    status(value) {
+      phase = value || 'idle';
+      root.dataset.voice = phase;
+      talk();
+      cinema.syncVoice(phase === 'playing', () => voice.mouth?.() ?? null);
+      if (auto && typed) planAuto();
+    },
     /** New messages arrived (a reply was written): the story goes on from where it ended. */
     more() { if (closed) return; const was = waiting; waiting = false; if (ended || was) { ended = false; root.removeAttribute('data-end'); next(); } },
     /** The reply could not be written (stopped or failed): back to the box. */
