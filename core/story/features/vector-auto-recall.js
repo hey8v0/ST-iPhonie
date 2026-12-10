@@ -12,7 +12,7 @@ export function createVectorAutoRecall({ getState, retrieve, clear, cancelRecall
         if (!['normal', 'regenerate', 'swipe', 'continue', ''].includes(type)) return;
         cancel();
         const state = getState();
-        if (!state.vectorMemory?.enabled || state.injection?.enabled === false) {
+        if (!state.vectorMemory?.enabled || state.vectorMemory.autoRecall === false || state.injection?.enabled === false) {
             clear('', state); syncInjection(); return;
         }
         const run = { state, controller: new AbortController(), ownsRecall: () => true };

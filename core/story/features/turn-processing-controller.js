@@ -1,5 +1,6 @@
 import { storyTimeContext } from '../memory/story-state.js';
 import { firstUserFloor, openingFloors } from '../shared/opening.js';
+import { POST_REPLY_TAGS, stripPostReplyTags } from '../shared/text.js';
 
 export function createTurnProcessingController({
     getContext,
@@ -45,11 +46,12 @@ export function createTurnProcessingController({
         return [...new Set([
             ...parseList(state.scanRules?.excludeTags || ''),
             ...parseList(state.turnSummary?.excludeTags || ''),
+            ...POST_REPLY_TAGS,
         ])];
     }
 
     function stripExcludedTurnContent(value, state = ensureState(), options = {}) {
-        const filtered = filterTextByConfiguredTags(String(value || ''), {
+        const filtered = filterTextByConfiguredTags(stripPostReplyTags(String(value || '')), {
             includeTags: options.applyIncludeTags
                 ? parseList(state.turnSummary?.includeTags || '')
                 : [],
@@ -164,7 +166,8 @@ export function createTurnProcessingController({
         if (!text.trim()) {
             return false;
         }
-        const signature = getHash(`inline|${turn.assistantMessage.messageId}|${text}`);
+        const cleanText = stripPostReplyTags(text);
+        const signature = getHash(`inline|${turn.assistantMessage.messageId}|${cleanText}`);
         if (state.inlineGeneration.lastProcessedSignature === signature) {
             return capturedRp;
         }
@@ -173,10 +176,19 @@ export function createTurnProcessingController({
         let capturedSomething = capturedRp;
     
         if (state.inlineGeneration.summaryEnabled) {
+            const floorId = Number(turn.assistantMessage.messageId);
+            const existingHashes = new Set(
+                [...(state.storySummaries || []), ...(state.drafts || [])]
+                    .filter(item => (item?.sourceKind === 'inline' || item?.metadata?.sourceKind === 'inline')
+                        && (item.sourceMessageIds || []).some(id => Number(id) === floorId))
+                    .map(item => getHash(String(item.content || '').trim())),
+            );
             for (const content of extractAllTaggedBlocks(text, 'bakemono')) {
+                const normalized = normalizeGeneratedBakemono(content);
+                if (existingHashes.has(getHash(String(normalized || '').trim()))) continue;
                 const draft = createDraft({
                     kind: blockTypes.STORY,
-                    content: normalizeGeneratedBakemono(content),
+                    content: normalized,
                     sourceHashes: [],
                     sourceMessageIds,
                     prompt: state.inlineGeneration.summaryPrompt || defaultInlineSummaryPrompt,
@@ -188,8 +200,11 @@ export function createTurnProcessingController({
                         sourceSortKey: getSourceStart(sourceMessageIds),
                     },
                 });
-                await commitDraft(draft.id, draft.content, { silent: true });
-                capturedSomething = true;
+                const committed = await commitDraft(draft.id, draft.content, { silent: true });
+                if (committed) {
+                    existingHashes.add(getHash(String(normalized || '').trim()));
+                    capturedSomething = true;
+                }
             }
         }
     
@@ -207,9 +222,17 @@ export function createTurnProcessingController({
         return capturedSomething;
     }
     
+    function cancelInlineCapture() {
+        clearTimeout(inlineCaptureTimer);
+        inlineCaptureTimer = null;
+    }
+
     function scheduleInlineGenerationCapture(reason = '') {
+        const scheduledState = ensureState();
         clearTimeout(inlineCaptureTimer);
         inlineCaptureTimer = setTimeout(async () => {
+            inlineCaptureTimer = null;
+            if (ensureState() !== scheduledState) return;
             try {
                 const captured = await captureInlineGenerationFromLatestMessage();
                 if (!captured) {
@@ -363,7 +386,10 @@ export function createTurnProcessingController({
         }
         const turn = findLatestAssistantTurn();
         if (!turn) {
-            toastr.info('没有找到可处理的最新正文。');
+            if (options.manual) toastr.info('没有找到可处理的最新正文。');
+            return;
+        }
+        if (!options.manual && firstUserFloor(getContext().chat || getChat() || []) < 0) {
             return;
         }
         if (!options.manual && state.turnSummary.lastProcessedMessageId === turn.assistantMessage.messageId) {
@@ -391,7 +417,7 @@ export function createTurnProcessingController({
             if (inputSnapshot) return summarySources.validate(inputSnapshot, state);
             for (const input of sourceInputs) {
                 const message = getChat()[input.messageId];
-                const content = stripPostProcessNoise(filterTextByConfiguredTags(message?.mes || '', {
+                const content = stripPostProcessNoise(filterTextByConfiguredTags(stripPostReplyTags(message?.mes || ''), {
                     includeTags: input.sourceIncludeTags, excludeTags: input.sourceExcludeTags,
                 }));
                 if (!message || !!message.is_user !== input.isUser || content !== input.content
@@ -427,8 +453,12 @@ export function createTurnProcessingController({
                     sourceSortKey: getSourceStart(getSourceMessageIdsFromBlocks(blocks)),
                 },
             });
+            let committedSummary = null;
             if (state.turnSummary.saveMode === 'commit') {
-                await commitDraft(summaryDraft.id, summaryDraft.content, { silent: true });
+                committedSummary = await commitDraft(summaryDraft.id, summaryDraft.content, { silent: true });
+                if (!committedSummary) {
+                    throw new Error(summaryDraft.metadata?.inputError || '摘要自动保存未通过来源核验，已保留在草稿箱');
+                }
             }
     
     
@@ -459,5 +489,6 @@ export function createTurnProcessingController({
         getWorldInfoReferenceContext,
         processLatestTurnSummary,
         scheduleInlineGenerationCapture,
+        cancelInlineCapture,
     };
 }

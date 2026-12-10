@@ -143,6 +143,9 @@ export function storyApp(ctx) {
     const resumeNote = s.hasExistingData
       ? '<p>检测到这个聊天保留着之前的剧情记忆数据，重新启用后会完整恢复。</p>'
       : `<p>当前聊天（${s.messageCount || 0} 条可见消息）尚未启用剧情记忆，零额外提示词。</p>`;
+    const autoOpenPrefHtml = `<div class="group story-onboarding-pref">
+      ${toggle('onboardingAutoOpen', '以后新开聊天也自动开启', !!s.autoActivateNewChats, '开启后，换新角色卡或新开存档会自动沿用这套配置；在单个聊天里手动停用不会再被自动打开。')}
+    </div>`;
     const modeCardsHtml = `<div class="story-mode-list" role="radiogroup" aria-label="记忆运行模式">
       ${MODES.map(m => `<button type="button" class="story-mode-card" data-action="pick-mode" data-value="${m.id}" aria-pressed="${pickedMode === m.id}">
         <span class="story-mode-top"><strong>${esc(m.name)}</strong><span class="story-pill ${pickedMode === m.id ? 'solid' : 'accent'}">${esc(m.badge)}</span></span>
@@ -159,6 +162,7 @@ export function storyApp(ctx) {
         <div class="story-hero-head"><strong>为当前聊天开启剧情记忆</strong><span class="story-pill" title="${esc(s.chatName || '当前聊天')}">${esc(s.chatName || '当前聊天')}</span></div>
         ${resumeNote}
         <p>${presetHint}</p>
+        ${autoOpenPrefHtml}
         <div class="story-hero-acts">
           ${btn('activate-global', '按全局配置一键启用', 'primary')}
         </div>
@@ -172,6 +176,7 @@ export function storyApp(ctx) {
     return `<div class="story-hero story-stage">
       <div class="story-hero-head"><strong>为当前聊天开启剧情记忆</strong><span class="story-pill" title="${esc(s.chatName || '当前聊天')}">${esc(s.chatName || '当前聊天')}</span></div>
       ${resumeNote}
+      ${autoOpenPrefHtml}
       ${modeCardsHtml}
     </div>`;
   }
@@ -1201,13 +1206,19 @@ export function storyApp(ctx) {
       const s = loadSnapshot();
       const drafts = s.drafts || [];
       const tasks = s.queue?.tasks || [];
+      const pausedBanner = s.queue?.paused ? `<div class="story-scene-box">
+        <div><strong>任务队列已暂停</strong>：可核对下方提示后点击继续处理。</div>
+        <div class="story-draft-acts" style="margin-top:8px"><button type="button" class="primary" data-queue-resume="1">继续运行队列</button></div>
+      </div>` : '';
       return `<div class="story-sheet-stack">
+        ${pausedBanner}
         ${drafts.length ? drafts.map(dr => `<div class="story-draft-card" data-draft-id="${esc(dr.id)}">
           <div class="story-card-head">
             <span class="story-pill accent">${esc(dr.kindLabel)}</span>
             <span class="story-card-title">${esc(dr.title)}</span>
             ${dr.range ? `<span class="story-pill">${esc(dr.range)}</span>` : ''}
           </div>
+          ${dr.inputError ? `<p style="margin:0;font-size:12px;color:var(--danger,#c43b52)">${esc(dr.inputError)}</p>` : ''}
           <textarea data-draft-text rows="5" aria-label="编辑草稿内容">${esc(dr.content)}</textarea>
           <div class="story-draft-acts">
             <button type="button" class="primary" data-draft-act="apply">保存应用</button>
@@ -1229,11 +1240,31 @@ export function storyApp(ctx) {
       </div>`;
     };
     const d = openSheet('草稿审核与任务队列', renderBody(), [
-      ...(snap?.drafts?.length ? [{ label: '全部应用', style: 'primary', onClick: async sheet => { await ctx.api.storyReviewDraft({ action: 'applyAll' }); ctx.notify('已应用全部草稿'); sheet.close(); refresh(); } }] : []),
+      ...(snap?.drafts?.length ? [{ label: '全部应用', style: 'primary', onClick: async sheet => {
+        const res = await ctx.api.storyReviewDraft({ action: 'applyAll' });
+        const left = res?.drafts?.length || 0;
+        if (left > 0) {
+          ctx.notify(`部分草稿存在来源变更，剩余 ${left} 条请查看卡片提示`, { error: true });
+          sheet.setContent(renderBody());
+        } else {
+          ctx.notify('已应用全部草稿');
+          sheet.close();
+        }
+        refresh();
+      } }] : []),
       ...(snap?.queue?.tasks?.length ? [{ label: '清已完成', style: 'secondary', onClick: async sheet => { if (!await ctx.confirm('清理已完成任务？', '已完成的任务会从队列移除，已保存的剧情记忆会保留。', {over: true}) || !sheet.live) return; await ctx.api.storyQueueAction({ action: 'clearFinished' }); sheet.setContent(renderBody()); refresh(); } }] : []),
       { label: '关闭', style: 'secondary', onClick: sheet => sheet.close() },
     ]);
     d.body.addEventListener('click', async e => {
+      if (e.target.closest('[data-queue-resume]')) {
+        try {
+          await ctx.api.storyQueueAction({ action: 'resume' });
+          ctx.notify('任务队列已继续');
+          d.setContent(renderBody());
+          refresh();
+        } catch (error) { ctx.notify(error.message, { error: true }); }
+        return;
+      }
       const draftBtn = e.target.closest('[data-draft-act]');
       if (draftBtn) {
         const card = draftBtn.closest('[data-draft-id]');
@@ -1245,10 +1276,14 @@ export function storyApp(ctx) {
           if (action === 'regenerate' && !await ctx.confirm('重新生成这份草稿？', '生成完成后会换掉当前草稿和这次修改。', {over: true})) return;
           if (!d.live) return;
           await ctx.api.storyReviewDraft({ id, action, content });
-          ctx.notify('操作已完成');
+          ctx.notify(action === 'apply' ? '草稿已保存到长期记忆' : action === 'regenerate' ? '草稿已重新生成' : '操作已完成');
           d.setContent(renderBody());
           refresh();
-        } catch (error) { ctx.notify(error.message, { error: true }); }
+        } catch (error) {
+          if (d.live) d.setContent(renderBody());
+          refresh();
+          ctx.notify(error.message, { error: true });
+        }
         return;
       }
       const taskBtn = e.target.closest('[data-task-act]');
@@ -1619,6 +1654,7 @@ export function storyApp(ctx) {
       const vecQueryKey = String(val('vecQueryKey') || '').trim();
       const autoMode = ['remind', 'draft', 'commit_hide'].includes(val('autoMode')) ? val('autoMode') : 'draft';
       return {
+        autoActivateNewChats: chk('autoActivateNewChats'),
         scanRules: { includeTags: val('includeTags'), excludeTags: val('excludeTags') },
         turnSummary: {
           enabled: chk('turnEnabled'),
@@ -1650,7 +1686,7 @@ export function storyApp(ctx) {
           template: val('injTemplate') || inj.template,
         },
         generationPrompts: {
-          summaryLength: val('summaryLength') || 'standard',
+          summaryLength: val('summaryLength') || 'balanced',
           stage: val('promptStage') || prompts.stage,
           epic: val('promptEpic') || prompts.epic,
           facts: val('promptFacts') || prompts.facts,
@@ -1714,6 +1750,7 @@ export function storyApp(ctx) {
       </div>
       <div class="group">
         ${toggle('injEnabled', '启用剧情记忆注入', inj.enabled !== false)}
+        ${toggle('autoActivateNewChats', '以后新开聊天自动开启', !!snap?.autoActivateNewChats, '新角色卡或新开存档自动沿用全局配置开启；单独停用过的聊天保持停用。')}
       </div>
 
       <details class="story-details"><summary>扫描与摘要来源</summary><div class="story-details-body">
@@ -1735,7 +1772,7 @@ export function storyApp(ctx) {
         ${toggle('epicEnabled', '阶段总结攒多了合并成多次总结', auto.epicEnabled !== false)}
         ${field('攒够几段就合并', input('epicAfterStages', auto.epicAfterStages ?? 6, 'number', 'min="3" max="50"'))}
         <p class="story-preset-note">合并最早的几段，最近 2 段不动；跟随上面的方式只提醒或生成草稿等你确认（多次总结不会自动保存）。</p>
-        ${field('阶段总结篇幅档位', select('summaryLength', prompts.summaryLength || 'standard', [['concise', '精简'], ['standard', '标准'], ['detailed', '详尽']]))}
+        ${field('阶段总结篇幅档位', select('summaryLength', prompts.summaryLength === 'standard' ? 'balanced' : (prompts.summaryLength || 'balanced'), [['concise', '精简'], ['balanced', '标准'], ['detailed', '详尽']]))}
       </div></details>
 
       <details class="story-details"><summary>注入位置与精简</summary><div class="story-details-body">
@@ -1851,6 +1888,10 @@ export function storyApp(ctx) {
       } else if (f.dataset.field === 'vecQueryProvider') {
         const box = d.body.querySelector('[data-vec-rewrite-custom]');
         if (box) box.hidden = f.value !== 'custom';
+      } else if (f.dataset.field === 'autoActivateNewChats') {
+        ctx.api.storySaveSettings?.({ autoActivateNewChats: !!f.checked }).then(() => {
+          if (snap) snap.autoActivateNewChats = !!f.checked;
+        }).catch(() => {});
       }
     });
 
@@ -2082,9 +2123,22 @@ export function storyApp(ctx) {
     render();
   });
 
+  view.on('change', '[data-field="onboardingAutoOpen"]', async el => {
+    const enabled = !!el.checked;
+    try {
+      await ctx.api.storySaveSettings({ autoActivateNewChats: enabled });
+      if (snap) snap.autoActivateNewChats = enabled;
+      ctx.notify(enabled ? '已开启：以后新开聊天将自动启用剧情记忆' : '已关闭：新开聊天保持手动启用');
+    } catch (error) {
+      ctx.notify(error?.message || String(error), { error: true });
+    }
+  });
+
   view.on('click', '[data-action="activate-global"]', async el => {
     await view.busy(el, async () => {
-      await ctx.api.storyActivate('global');
+      const autoOpenEl = view.root.querySelector('[data-field="onboardingAutoOpen"]');
+      const payload = autoOpenEl ? { mode: 'global', autoActivateNewChats: !!autoOpenEl.checked } : 'global';
+      await ctx.api.storyActivate(payload);
       ctx.notify('已按全局通用配置开启「剧情」');
       refresh();
     });
@@ -2092,7 +2146,9 @@ export function storyApp(ctx) {
 
   view.on('click', '[data-action="activate"]', async el => {
     await view.busy(el, async () => {
-      await ctx.api.storyActivate(pickedMode);
+      const autoOpenEl = view.root.querySelector('[data-field="onboardingAutoOpen"]');
+      const payload = autoOpenEl ? { mode: pickedMode, autoActivateNewChats: !!autoOpenEl.checked } : pickedMode;
+      await ctx.api.storyActivate(payload);
       ctx.notify(`已开启「${MODE_LABELS[pickedMode] || '剧情记忆'}」`);
       refresh();
     });

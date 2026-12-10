@@ -17,7 +17,11 @@ export function createSendTrim({ ensureState, getChat, resolveSummaryGraph, summ
     // A covered floor, or its block, may go only when its summary reaches the model.
     const summariesSent = state => state.injection?.enabled !== false && (!state.injection?.template || String(state.injection.template).includes('{{memory}}'));
     // In 全文 mode the whole reply is the material; there is no block to cut.
-    const summaryTags = state => state.scanRules?.mode === 'full' ? [] : parseList(state.scanRules?.includeTags ?? 'bakemono');
+    const summaryTags = state => {
+        if (state.scanRules?.mode === 'full') return [];
+        const list = parseList(state.scanRules?.includeTags || 'bakemono');
+        return [...new Set([...list, 'bakemono'])];
+    };
 
     const coverage = new WeakMap();
     function coveredFloors(state, chat) {
@@ -61,7 +65,7 @@ export function createSendTrim({ ensureState, getChat, resolveSummaryGraph, summ
         if (!settings.skip && !settings.strip) return result;
         // The copy follows the visible messages in order; each item says where it was. Anything else (another extension
         // reshaped it, a tool message the host left out) stops this round's trim.
-        const visible = chat.map((message, id) => ({ message, id })).filter(({ message }) => message && (!message.is_system || Array.isArray(message.extra?.tool_invocations))).map(({ id }) => id);
+        const visible = chat.map((message, id) => ({ message, id })).filter(({ message }) => message && (!message.is_system || (Array.isArray(message.extra?.tool_invocations) && message.extra.tool_invocations.length > 0))).map(({ id }) => id);
         const idOf = item => visible[item?.index];
         const linedUp = coreChat.every(item => {
             const real = Number.isInteger(item?.index) ? chat[idOf(item)] : null;

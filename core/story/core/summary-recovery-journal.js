@@ -1,6 +1,7 @@
 const recoveryStateKeys = [
     'rpCore',
     'chronicle',
+    'facts',
     'storySummaries',
     'stageSummaries',
     'epicSummaries',
@@ -21,6 +22,7 @@ const recoveryStateKeys = [
 const essentialRecoveryStateKeys = new Set([
     'rpCore',
     'chronicle',
+    'facts',
     'storySummaries',
     'stageSummaries',
     'epicSummaries',
@@ -247,7 +249,18 @@ export function createSummaryRecoveryJournal({
         const currentRevision = Math.max(0, Number(state?.persistenceRevision || 0));
         const existing = read();
         if (Number(existing?.revision || 0) > currentRevision) {
-            return { status: 'pending-recovery', revision: Number(existing.revision) };
+            const curIntegrity = String(getChatIntegrity?.() || '').trim();
+            const exIntegrity = String(existing?.chatIntegrity || '').trim();
+            const curScope = String(getChatScope?.() || '').trim();
+            const exScope = String(existing?.chatScope || '').trim();
+            const curAnchor = String(getChatAnchor?.() || '').trim();
+            const exAnchor = String(existing?.chatAnchor || '').trim();
+            const foreignJournal = (curIntegrity && exIntegrity && curIntegrity !== exIntegrity)
+                || (!curIntegrity && !exIntegrity && ((curScope && exScope && curScope !== exScope) || (curAnchor && exAnchor && curAnchor !== exAnchor)));
+            // A stale/mismatched journal entry under the same key must not permanently deadlock future saves; overwrite it cleanly.
+            if (!foreignJournal) {
+                return { status: 'pending-recovery', revision: Number(existing.revision) };
+            }
         }
 
         const patchById = new Map((existing?.messagePatches || []).map(patch => [Number(patch.messageId), patch]));
@@ -325,19 +338,20 @@ export function createSummaryRecoveryJournal({
         }
         const currentIntegrity = String(getChatIntegrity?.() || '').trim();
         const payloadIntegrity = String(payload.chatIntegrity || '').trim();
+        const sameIntegrity = Boolean(currentIntegrity && payloadIntegrity && currentIntegrity === payloadIntegrity);
         if (currentIntegrity && payloadIntegrity && currentIntegrity !== payloadIntegrity) {
             rememberBaseline(state);
             return { status: 'integrity-mismatch', revision: Number(state?.persistenceRevision || 0) };
         }
         const currentScope = String(getChatScope?.() || '').trim();
         const payloadScope = String(payload.chatScope || '').trim();
-        if (currentScope && payloadScope && currentScope !== payloadScope) {
+        if (!sameIntegrity && currentScope && payloadScope && currentScope !== payloadScope) {
             rememberBaseline(state);
             return { status: 'scope-mismatch', revision: Number(state?.persistenceRevision || 0) };
         }
         const currentAnchor = String(getChatAnchor?.() || '').trim();
         const payloadAnchor = String(payload.chatAnchor || '').trim();
-        if (currentAnchor && payloadAnchor && currentAnchor !== payloadAnchor) {
+        if (!sameIntegrity && currentAnchor && payloadAnchor && currentAnchor !== payloadAnchor) {
             rememberBaseline(state);
             return { status: 'anchor-mismatch', revision: Number(state?.persistenceRevision || 0) };
         }

@@ -44,7 +44,7 @@ export function createSummarySelectors({
         const saved = state.storySummaries.map(summary => ({ ...summaryToBlock(summary), type: blockTypes.STORY }));
         const summaryLikeScanned = scanned.filter(block => !isRawSourceBlock(block));
         const rawScanned = scanned.filter(isRawSourceBlock);
-        if (mode === stageSourceModes.BACKFILL) return dedupeByHash(saved);
+        if (mode === stageSourceModes.BACKFILL) return dedupeByHash([...saved, ...summaryLikeScanned]);
         if (mode === stageSourceModes.RAW) return dedupeByHash(rawScanned);
         if (mode === stageSourceModes.MIXED) return dedupeByHash([...summaryLikeScanned, ...saved, ...rawScanned]);
         if (mode === stageSourceModes.AUTO) {

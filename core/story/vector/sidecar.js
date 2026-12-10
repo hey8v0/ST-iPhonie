@@ -37,6 +37,8 @@ export function createVectorSidecar({ fetchImpl = (...args) => fetch(...args), g
     async function save(vectorMemory) {
         const records = vectorMemory?.records || [];
         if (!records.length) return null;
+        const chatKey = getChatKey();
+        if (!chatKey) return null;
         const signature = vectorRecordsSignature(records);
         if (vectorMemory.sidecar?.signature === signature) return vectorMemory.sidecar;
         const groups = new Map();
@@ -47,12 +49,14 @@ export function createVectorSidecar({ fetchImpl = (...args) => fetch(...args), g
         }
         const previous = vectorMemory.sidecar?.parts || {}, parts = {};
         for (const [key, list] of groups) {
+            if (getChatKey() !== chatKey) return null;
             const partSignature = vectorRecordsSignature(list);
             if (previous[key]?.signature === partSignature) { parts[key] = previous[key]; continue; }
-            const path = await upload(vectorSidecarName(getChatKey(), getHash, key), { format: 'bakemono-vectors', version: 2, part: key, signature: partSignature,
+            const path = await upload(vectorSidecarName(chatKey, getHash, key), { format: 'bakemono-vectors', version: 2, part: key, signature: partSignature,
                 records: list.map(record => ({ ...record, embedding: typeof record.embedding === 'string' ? record.embedding : encodeEmbedding(record.embedding) })) });
             parts[key] = { path, signature: partSignature, count: list.length };
         }
+        if (getChatKey() !== chatKey) return null;
         // Only now the chat file may drop the records: the files hold exactly these.
         if (vectorRecordsSignature(vectorMemory.records) !== signature) return null;
         vectorMemory.sidecar = { signature, count: records.length, parts, savedAt: new Date().toISOString() };

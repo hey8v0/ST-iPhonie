@@ -16,7 +16,7 @@ export function createSummarySourceService({getState,getChat,getChatIdentity=()=
         try{return fn();}finally{if(held.state)holdSummaryGraph(held.state,false);held=null;}
     }
     function capture(blocks,state=getState()) { refresh(state);return captureSummaryInputs(state,getChat(),blocks,getChatIdentity()); }
-    function validate(snapshot,state=getState()) { if(getState()!==state)throw Error('聊天已切换，来源检查已停止');refresh(state);return validateSummaryInputs(state,snapshot,getChatIdentity()); }
+    function validate(snapshot,state=getState(),options={}) { if(getState()!==state)throw Error('聊天已切换，来源检查已停止');refresh(state);return validateSummaryInputs(state,snapshot,getChatIdentity(),options); }
     function assertMaterials(blocks,state=getState()) {
         refresh(state);
         const graph=resolveSummaryGraph(state);

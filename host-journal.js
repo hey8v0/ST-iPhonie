@@ -82,17 +82,21 @@ export function createJournalHost({
     const currentAnchor = computeChatAnchor(c?.chat);
     const mainChat = String(c?.chatMetadata?.main_chat || '').trim();
     const scopeMismatch = !!(rawMeta?.ownerScope && currentScope && rawMeta.ownerScope !== currentScope);
-    const anchorMismatch = !!(rawMeta?.ownerAnchor && currentAnchor && rawMeta.ownerAnchor !== currentAnchor && !rawMeta.carriedOver);
     // Guard against SillyTavern/Luker cross-save or branch/checkpoint copies inheriting foreign or future-floor journal state.
     const chatLen = Array.isArray(c?.chat) ? c.chat.length : 0;
     const futureFloor = chatLen > 0 && Number.isInteger(store.extractedFloor) && store.extractedFloor >= chatLen;
     const extractedAnchorNow = floorAnchor(c?.chat, store.extractedFloor);
-    const extractedAnchorMismatch = !!(rawMeta?.extractedFloorAnchor && extractedAnchorNow && rawMeta.extractedFloorAnchor !== extractedAnchorNow && !rawMeta.carriedOver);
     const isBranchOwnerShift = !!(rawMeta && !rawMeta.carriedOver && (
       (rawMeta.ownerChatId && currentChatId && rawMeta.ownerChatId !== currentChatId)
       || (rawMeta.ownerIntegrity && currentIntegrity && rawMeta.ownerIntegrity !== currentIntegrity)
       || (mainChat && (!currentChatId || mainChat !== currentChatId) && rawMeta.branchCleanedFor !== (currentChatId || mainChat))
     ));
+    const sameConfirmedChat = !isBranchOwnerShift && Boolean(
+      (rawMeta?.ownerIntegrity && currentIntegrity && rawMeta.ownerIntegrity === currentIntegrity)
+      || (rawMeta?.ownerChatId && currentChatId && rawMeta.ownerChatId === currentChatId && !mainChat)
+    );
+    const anchorMismatch = !!(rawMeta?.ownerAnchor && currentAnchor && rawMeta.ownerAnchor !== currentAnchor && !rawMeta.carriedOver && !sameConfirmedChat);
+    const extractedAnchorMismatch = !!(rawMeta?.extractedFloorAnchor && extractedAnchorNow && rawMeta.extractedFloorAnchor !== extractedAnchorNow && !rawMeta.carriedOver && !sameConfirmedChat);
     const branchNeedsReset = isBranchOwnerShift && store.extractedFloor >= 0 && (futureFloor || !rawMeta.extractedFloorAnchor || extractedAnchorMismatch);
     if (scopeMismatch || anchorMismatch || futureFloor || extractedAnchorMismatch || branchNeedsReset) {
       if (scopeMismatch) {

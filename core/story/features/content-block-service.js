@@ -34,9 +34,14 @@ export function createContentBlockService({
     }
 
     function getBlockPlainText(block) {
-        return stripHtml(String(block || '')
-            .replace(/<\/?(bakemono|details)[^>]*>/gi, '')
-            .replace(/<summary[^>]*>[\s\S]*?<\/summary>/i, ''))
+        const raw = String(block || '');
+        const hasDetails = /<details\b/i.test(raw);
+        const withoutWrapper = hasDetails
+            ? raw
+                .replace(/<\/?(bakemono|details)[^>]*>/gi, '')
+                .replace(/<summary[^>]*>[\s\S]*?<\/summary>/i, '')
+            : raw.replace(/<\/?(bakemono|details|summary)[^>]*>/gi, '');
+        return stripHtml(withoutWrapper)
             .replace(/\r\n/g, '\n')
             .replace(/\n{3,}/g, '\n\n')
             .trim();
@@ -89,24 +94,55 @@ export function createContentBlockService({
 
     function classifyBlock(block) {
         const state = getState();
-        const text = stripHtml(block);
-        // 纪元回溯·史诗简史 is the title 多次总结 had in the first prompt; old chats still contain it.
-        if (matchesAnyKeyword(text, parseList(state.classificationRules.epic)) || /纪元回溯|史诗简史/.test(text)) {
+        const raw = String(block || '');
+        const summaryHeader = /<details\b/i.test(raw)
+            ? stripHtml(raw.match(/<summary[^>]*>([\s\S]*?)<\/summary>/i)?.[1] || '').trim()
+            : '';
+        const text = stripHtml(raw);
+        const firstLine = (text.split(/\r?\n/).map(l => l.trim()).find(Boolean) || '').slice(0, 120);
+        const head = [summaryHeader, firstLine].filter(Boolean).join(' ');
+        const epicRules = parseList(state.classificationRules?.epic);
+        const stageRules = parseList(state.classificationRules?.stage);
+        const storyRules = parseList(state.classificationRules?.story);
+        if (matchesAnyKeyword(head, epicRules) || /纪元回溯|史诗简史/.test(head)) {
             return blockTypes.EPIC;
         }
-        if (matchesAnyKeyword(text, parseList(state.classificationRules.stage))) {
+        if (matchesAnyKeyword(head, stageRules)) {
+            return blockTypes.STAGE;
+        }
+        if (storyRules.length && matchesAnyKeyword(head, storyRules)) {
+            return blockTypes.STORY;
+        }
+        // Fallback for headerless blocks: check the top 160 chars so ordinary prose mentioning "角色变化" later doesn't misclassify.
+        const lead = text.slice(0, 160);
+        if (matchesAnyKeyword(lead, epicRules) || /纪元回溯|史诗简史/.test(lead)) {
+            return blockTypes.EPIC;
+        }
+        if (matchesAnyKeyword(lead, stageRules)) {
             return blockTypes.STAGE;
         }
         return blockTypes.STORY;
     }
 
     function getBlockTitle(block, fallback) {
-        const summaryMatch = block.match(/<summary[^>]*>([\s\S]*?)<\/summary>/i);
-        if (summaryMatch?.[1]) {
-            return stripHtml(summaryMatch[1]).trim() || fallback;
+        const raw = String(block || '');
+        if (/<details\b/i.test(raw)) {
+            const summaryMatch = raw.match(/<summary[^>]*>([\s\S]*?)<\/summary>/i);
+            if (summaryMatch?.[1]) {
+                return stripHtml(summaryMatch[1]).trim() || fallback;
+            }
+        } else {
+            const summaryMatch = raw.match(/<summary[^>]*>([\s\S]*?)<\/summary>/i);
+            if (summaryMatch?.[1]) {
+                const candidate = stripHtml(summaryMatch[1]).trim();
+                const rest = stripHtml(raw.replace(summaryMatch[0], '')).trim();
+                if (candidate && candidate.length <= 48 && rest.length > 0) {
+                    return candidate;
+                }
+            }
         }
 
-        const titleMatch = block.match(/【([^】]+)】/);
+        const titleMatch = raw.match(/【([^】\n]{1,60})】/);
         if (titleMatch?.[1]) {
             return titleMatch[1].trim();
         }
@@ -118,10 +154,10 @@ export function createContentBlockService({
         if (!message || typeof message !== 'object') {
             return '';
         }
-        if (message.swipe_id !== undefined) {
+        if (message.swipe_id !== undefined && message.swipe_id !== null && message.swipe_id !== '') {
             return `swipe:${message.swipe_id}`;
         }
-        if (message.swipeId !== undefined) {
+        if (message.swipeId !== undefined && message.swipeId !== null && message.swipeId !== '') {
             return `swipe:${message.swipeId}`;
         }
         if (Array.isArray(message.swipes) && message.mes) {
@@ -130,7 +166,7 @@ export function createContentBlockService({
                 return `swipe:${index}`;
             }
         }
-        return '';
+        return 'swipe:0';
     }
 
     function getSegmentSourceKind(segment) {

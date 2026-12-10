@@ -185,8 +185,8 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
     const lines = found.lines.map(l => ({from: c.name, ...l, ...(c.voiced ? {heard: 'pending'} : {})}));
     c.lines.push(...lines);
     if (c.lines.length > CALL_LIMITS.lines) c.lines = c.lines.slice(-CALL_LIMITS.lines);
-    emit();
     if (c.voiced && lines.length) await speak(c, lines);
+    else emit();
     if (found.hangup && live(id)) {
       // A short pause after the last words, like a real hang-up.
       await new Promise(resolve => setTimeout(resolve, timing.hang?.() ?? (c.voiced ? 600 : 1800)));

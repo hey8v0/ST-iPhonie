@@ -54,12 +54,11 @@ export function createInjectionService({
         const stageContents = (onDemandNow ? stagePlan.always : stageBlocks).map(item => item.content);
         const stageIndex = onDemandNow ? stageIndexLine(stagePlan.onDemand) : '';
         const shouldInjectStory = state.memoryStrategy === memoryStrategies?.GENERIC;
-        const storyContents = shouldInjectStory
-            ? (state.storySummaries || [])
-                .filter(item => isMemoryCurrent(state, item,graph))
-                .filter(item => !coveredStories.has(item.hash))
-                .map(item => item.content)
-            : [];
+        const storyContents = (state.storySummaries || [])
+            .filter(item => shouldInjectStory || item?.carriedOver || item?.metadata?.carriedOver)
+            .filter(item => isMemoryCurrent(state, item, graph))
+            .filter(item => !coveredStories.has(item.hash))
+            .map(item => item.content);
     
         const sources = {
             summary: [

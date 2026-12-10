@@ -132,9 +132,40 @@ export function callScreen(ctx, host) {
   ball.addEventListener('pointerup', ballDrop);
   ball.addEventListener('pointercancel', ballDrop);
   ball.addEventListener('click', () => { if (Date.now() - ballMoved > 300) fromBall(); });
-  let call = null, tick = 0, hideTimer = 0, drawnKey = '', typed = '', lastLineCount = 0;
+  let call = null, tick = 0, hideTimer = 0, paceTimer = 0, drawnKey = '', typed = '', lastLineCount = 0, pacedCallId = 0, pacedLimit = Infinity, pacedReadyCount = 0;
   let auraRaf = 0, auraAmp = 0, auraPhase = 0;
-  const haptic = (ms = 12) => { try { if (win.navigator?.userActivation?.hasBeenActive !== false) win.navigator?.vibrate?.(ms); } catch { /* unsupported */ } };
+
+  function visibleCallLines(c) {
+    const all = c?.lines || [];
+    if (!c?.speaking) return all;
+    let cut = all.length;
+    while (cut > 0) {
+      const tail = all[cut - 1];
+      if (tail && tail.from !== 'me' && (tail.heard === 'pending' || tail.heard === 'generating')) cut--;
+      else break;
+    }
+    return cut === all.length ? all : all.slice(0, cut);
+  }
+
+  function clearPace() {
+    if (paceTimer) { win.clearTimeout(paceTimer); paceTimer = 0; }
+  }
+
+  function scheduleNextPace() {
+    clearPace();
+    if (!call || call.state !== 'talking' || call.voiced) return;
+    const ready = visibleCallLines(call);
+    if (pacedLimit >= ready.length) return;
+    const cur = ready[Math.max(0, pacedLimit - 1)];
+    const len = String(cur?.translation || cur?.text || '').length;
+    const delay = Math.min(1650, Math.max(820, 680 + len * 28));
+    paceTimer = win.setTimeout(() => {
+      paceTimer = 0;
+      if (!call || call.id !== pacedCallId) return;
+      pacedLimit++;
+      draw();
+    }, delay);
+  }
 
   function stopAura() {
     if (auraRaf) { win.cancelAnimationFrame?.(auraRaf); auraRaf = 0; }
@@ -175,21 +206,22 @@ export function callScreen(ctx, host) {
     if (c.state === 'ended') return (ENDED[c.ended?.state] || '通话结束') + (c.ended?.duration ? ' ' + callClock(c.ended.duration) : '');
     return clock((Date.now() - c.answeredAt) / 1000);
   }
-  function note(c) {
+  function note(c, shownLen = (c.lines || []).length) {
     if (c.state !== 'talking') return '';
     if (c.error) return '';
     if (c.thinking) return `${c.name} 在想……`;
-    if (c.speaking) return `${c.name} 正在说`;
+    if (c.speaking) return shownLen < (c.lines || []).length && !shownLen ? `${c.name} 正在开口…` : `${c.name} 正在说`;
+    if (!c.voiced && paceTimer) return `${c.name} 正在说`;
     if (c.lines.at(-1)?.from === 'me') return `说完了点右边的气泡，${c.name} 才会回`;
     return c.voiced ? '轮到你了，打字说话' : `${c.name} 还没有配音，只显示字幕`;
   }
   // The contact's lines carry a small wave, like the story's: not played yet, being made, playing, played. A line
   // already heard plays again on a tap (not while the contact is thinking or speaking).
   const HEARD = {pending: '还没播', generating: '正在生成', playing: '正在播放', played: '播过了，点一下再听'};
-  function linesHTML(c, prevCount = 0) {
-    const shown = c.lines.slice(-8), from = c.lines.length - shown.length, free = c.state === 'talking' && !c.thinking && !c.speaking;
+  function linesHTML(c, visible, prevCount = 0) {
+    const shown = visible.slice(-8), from = visible.length - shown.length, free = c.state === 'talking' && !c.thinking && !c.speaking;
     return shown.map((l, i) => {
-      const idx = from + i, fresh = prevCount > 0 && idx >= prevCount;
+      const idx = from + i, fresh = prevCount >= 0 && idx >= prevCount;
       return l.from === 'me'
         ? `<p class="cl me${fresh ? ' is-new' : ''}">${esc(l.text)}</p>`
         : `<p class="cl${fresh ? ' is-new' : ''}"${l.heard ? ` data-heard="${l.heard}" data-line="${idx}"${free ? ' role="button" tabindex="0"' : ''} aria-label="${esc(HEARD[l.heard] || '')}：${esc(l.translation || l.text)}"` : ''}>${l.heard ? `<i class="cl-wave" aria-hidden="true"><b></b><b></b><b></b><b></b></i>` : ''}<span>${esc(l.translation || l.text)}</span>${l.text && l.translation && l.text !== l.translation ? `<small>${esc(l.text)}</small>` : ''}</p>`;
@@ -208,36 +240,62 @@ export function callScreen(ctx, host) {
     const talking = c.state === 'talking';
     // Typing survives redraws: only the parts that change are drawn again once the layout is there.
     const key = [c.id, c.state].join('|');
+    const readyLines = visibleCallLines(c);
+    const reduced = !!win.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     if (key !== drawnKey) {
       drawnKey = key;
-      lastLineCount = c.lines.length;
+      clearPace();
+      pacedCallId = c.id;
+      pacedReadyCount = readyLines.length;
+      if (!c.voiced && talking && !reduced && readyLines.length > 1 && readyLines.every(l => l.from !== 'me')) {
+        lastLineCount = 0;
+        pacedLimit = 1;
+        scheduleNextPace();
+      } else {
+        lastLineCount = readyLines.length;
+        pacedLimit = readyLines.length;
+      }
       layer.dataset.state = c.state;
       layer.dataset.engine = engine(c.name);
-      const slideRail = c.state === 'ringing' && c.dir === 'in'
-        ? `<div class="call-slide-rail" data-call-slide><span class="call-slide-fill" aria-hidden="true"></span><span class="call-slide-hint" aria-hidden="true">向右滑动接听 ››</span><span class="call-slide-thumb" data-call-thumb role="slider" tabindex="0" aria-label="向右滑动接听" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">${icon('phone', true)}</span></div>`
-        : '';
       layer.innerHTML = `<div class="call-bg" aria-hidden="true">${background(c.id)}</div>
         ${talking ? `<button type="button" class="call-mini" data-call="ball" aria-label="缩成悬浮球，接着用小手机">${icon('down')}<span>小窗</span></button>` : ''}${c.state !== 'ended' && api.close ? `<button type="button" class="call-mini story" data-call="mini" aria-label="收起小手机，回去看正文（通话在酒馆页面的小窗里继续）">${icon('book')}<span>看正文</span></button>` : ''}
         <div class="call-top"><div class="call-av${c.state === 'ringing' ? ' ringing' : ''}"><span class="call-aura" aria-hidden="true"><i></i><i></i><i></i></span>${avatar(c.name, engine(c.name), talking ? 64 : 104)}</div><h2>${esc(c.name)}</h2><p class="call-status" data-call-status></p><p class="call-note" data-call-note></p></div>
         <div class="call-lines" data-call-lines aria-live="polite"></div>
         <div class="call-error" data-call-error hidden></div>
         ${talking ? `<form class="call-say" data-call-form><input data-call-input maxlength="1000" autocomplete="off" enterkeyhint="send" placeholder="说点什么……" aria-label="对 ${esc(c.name)} 说"><button class="call-send" type="submit"></button></form>` : ''}
-        ${slideRail}
         <div class="call-actions">${c.state === 'ringing' && c.dir === 'in'
           ? `<button class="call-btn decline" data-call="decline" aria-label="拒绝">${icon('phone', true)}<span>拒绝</span></button><button class="call-btn answer" data-call="answer" aria-label="接听">${icon('phone', true)}<span>接听</span></button>`
           : c.state === 'ended' ? '' : `<button class="call-btn decline" data-call="hangup" aria-label="${c.state === 'ringing' ? '取消' : '挂断'}">${icon('phone', true)}<span>${c.state === 'ringing' ? '取消' : '挂断'}</span></button>`}</div>`;
       const input = layer.querySelector('[data-call-input]');
       if (input) { input.value = typed; input.addEventListener('input', () => { typed = input.value; sendButton(); }); }
+    } else if (c.voiced || !talking || reduced || readyLines.at(-1)?.from === 'me') {
+      clearPace();
+      pacedReadyCount = readyLines.length;
+      pacedLimit = readyLines.length;
+    } else if (readyLines.length > pacedReadyCount) {
+      pacedReadyCount = readyLines.length;
+      if (!paceTimer) {
+        pacedLimit = Math.min(readyLines.length, Math.max(lastLineCount, pacedLimit) + 1);
+        if (pacedLimit < readyLines.length) scheduleNextPace();
+      }
+    } else if (readyLines.length < pacedReadyCount) {
+      pacedReadyCount = readyLines.length;
+      pacedLimit = Math.min(pacedLimit, readyLines.length);
     }
+    const displayedLines = (!c.voiced && talking && pacedLimit < readyLines.length)
+      ? readyLines.slice(0, pacedLimit)
+      : readyLines;
+    if (!c.voiced && talking && pacedLimit < readyLines.length && !paceTimer) scheduleNextPace();
     layer.querySelector('[data-call-status]').textContent = status(c);
-    layer.querySelector('[data-call-note]').textContent = note(c);
-    const lines = layer.querySelector('[data-call-lines]'), html = linesHTML(c, lastLineCount);
+    layer.querySelector('[data-call-note]').textContent = note(c, displayedLines.length);
+    const lines = layer.querySelector('[data-call-lines]'), html = linesHTML(c, displayedLines, lastLineCount);
     if (lines.innerHTML !== html) {
       lines.innerHTML = html;
-      lastLineCount = c.lines.length;
-      const reduced = win.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      lastLineCount = displayedLines.length;
       if (!reduced && typeof lines.scrollTo === 'function') lines.scrollTo({top: lines.scrollHeight, behavior: 'smooth'});
       else lines.scrollTop = lines.scrollHeight;
+    } else {
+      lastLineCount = displayedLines.length;
     }
     const error = layer.querySelector('[data-call-error]');
     error.hidden = !c.error;
@@ -271,7 +329,7 @@ export function callScreen(ctx, host) {
       mini = false; ball.hidden = true; win.clearInterval(ballTick); ballTick = 0;
     }
     if (!call) {
-      tone.stop(); stopAura(); drawnKey = ''; lastLineCount = 0; win.clearInterval(tick); tick = 0;
+      tone.stop(); stopAura(); clearPace(); drawnKey = ''; lastLineCount = 0; pacedCallId = 0; pacedLimit = Infinity; pacedReadyCount = 0; win.clearInterval(tick); tick = 0;
       if (layer.hidden) return;
       move?.cancel();
       move = bloom(win, host, layer, islandIn(island(), layer), {back: true, paint: '#000'});
@@ -293,49 +351,6 @@ export function callScreen(ctx, host) {
   }
 
   const run = task => { try { const r = task(); r?.catch?.(e => ctx.notify(e.message, {error: true})); } catch (e) { ctx.notify(e.message, {error: true}); } };
-  // Incoming call damped slide-to-answer rail (buttons remain right below as fallback & keyboard target).
-  let slideDrag = null;
-  const resetSlide = rail => {
-    if (!rail) return;
-    rail.removeAttribute('data-dragging');
-    rail.removeAttribute('data-ready');
-    rail.style.removeProperty('--slide-x');
-    rail.style.removeProperty('--slide-p');
-    rail.querySelector('[data-call-thumb]')?.setAttribute('aria-valuenow', '0');
-  };
-  layer.addEventListener('pointerdown', e => {
-    const thumb = e.target.closest?.('[data-call-thumb]');
-    if (!thumb || e.button > 0 || call?.state !== 'ringing' || call?.dir !== 'in') return;
-    const rail = thumb.closest('[data-call-slide]');
-    if (!rail) return;
-    const max = Math.max(120, (rail.clientWidth || 248) - (thumb.offsetWidth || 52) - 8);
-    slideDrag = {id: e.pointerId, rail, thumb, x0: e.clientX, max, p: 0, ready: false};
-    rail.setAttribute('data-dragging', '');
-    try { thumb.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
-  });
-  layer.addEventListener('pointermove', e => {
-    if (!slideDrag || (e.pointerId !== undefined && slideDrag.id !== undefined && e.pointerId !== slideDrag.id)) return;
-    const raw = Math.max(0, e.clientX - slideDrag.x0);
-    const dx = Math.min(slideDrag.max, raw);
-    const p = Math.max(0, Math.min(1, dx / slideDrag.max));
-    const ready = p >= 0.78;
-    if (ready && !slideDrag.ready) haptic(16);
-    slideDrag.ready = ready;
-    slideDrag.p = p;
-    slideDrag.rail.style.setProperty('--slide-x', `${dx.toFixed(1)}px`);
-    slideDrag.rail.style.setProperty('--slide-p', p.toFixed(3));
-    slideDrag.rail.toggleAttribute('data-ready', ready);
-    slideDrag.thumb.setAttribute('aria-valuenow', String(Math.round(p * 100)));
-  });
-  const endSlide = e => {
-    if (!slideDrag || (e.pointerId !== undefined && slideDrag.id !== undefined && e.pointerId !== slideDrag.id)) return;
-    const {rail, ready} = slideDrag;
-    slideDrag = null;
-    resetSlide(rail);
-    if (ready && call?.state === 'ringing' && call?.dir === 'in') run(() => api.callAnswer());
-  };
-  layer.addEventListener('pointerup', endSlide);
-  layer.addEventListener('pointercancel', endSlide);
 
   layer.addEventListener('click', e => {
     const b = e.target.closest('[data-call]');
@@ -351,13 +366,11 @@ export function callScreen(ctx, host) {
   layer.addEventListener('click', e => replay(e.target));
   layer.addEventListener('keydown', e => {
     if ((e.key === 'Enter' || e.key === ' ') && e.target.matches?.('.cl[data-line]')) { e.preventDefault(); replay(e.target); }
-    if ((e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowRight') && e.target.matches?.('[data-call-thumb]')) {
-      e.preventDefault();
-      if (call?.state === 'ringing' && call?.dir === 'in') run(() => api.callAnswer());
-    }
   });
   layer.addEventListener('submit', e => {
     e.preventDefault();
+    clearPace();
+    if (call) pacedLimit = (call.lines || []).length;
     const input = layer.querySelector('[data-call-input]'), words = input?.value.trim();
     if (!words) { if (call?.state === 'talking' && !call.thinking) run(() => api.callReply()); return; }
     input.value = ''; typed = ''; sendButton();
@@ -370,6 +383,6 @@ export function callScreen(ctx, host) {
     update,
     get active() { return !!call && call.state !== 'ended'; },
     get mini() { return mini; },
-    dispose() { tone.stop(); stopAura(); doc.removeEventListener('visibilitychange', onVisChange); win.clearInterval(tick); win.clearTimeout(hideTimer); layer.remove(); win.clearInterval(ballTick); ball.remove(); }
+    dispose() { tone.stop(); stopAura(); clearPace(); doc.removeEventListener('visibilitychange', onVisChange); win.clearInterval(tick); win.clearTimeout(hideTimer); layer.remove(); win.clearInterval(ballTick); ball.remove(); }
   };
 }

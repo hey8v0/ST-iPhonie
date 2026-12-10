@@ -46,7 +46,7 @@ export function createDefaultFactSettings() {
 // how much a section should take of it; more than `max` is a fixed number the user sets.
 export const budgetLimits = Object.freeze({ min: 800, max: 8000, unknown: 4000 });
 export const maxAutoInjectDepth = 30;
-export const isSentChatMessage = message => !!message && (!message.is_system || Array.isArray(message.extra?.tool_invocations));
+export const isSentChatMessage = message => !!message && (!message.is_system || (Array.isArray(message.extra?.tool_invocations) && message.extra.tool_invocations.length > 0));
 
 // Places 剧情事实 right before the sent messages newer than `lastIntegratedFloor` so the snapshot up to floor N precedes
 // floor N+1's summaries and prose without duplicating them or overriding newer events. Falls back to `injectDepth` when

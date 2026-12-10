@@ -2,6 +2,7 @@ import {activeStoryCoverage, isMemoryCurrent} from '../memory/story-state.js';
 import {resolveSummaryGraph, getSummaryStatus, summarySourceFloors} from '../memory/summary-provenance.js';
 import {inspectSummaryMaterials} from '../summary/material-quality.js';
 import {openingFloors} from '../shared/opening.js';
+import {POST_REPLY_TAGS, stripPostReplyTags, buildProseAnchors, proseStillIntact} from '../shared/text.js';
 export function createSummaryBackfillController({
     query,
     getIsBusy,
@@ -172,7 +173,7 @@ export function createSummaryBackfillController({
                 return;
             }
             const rawText = String(message.mes || '');
-            const cleaned = stripConfiguredTags(stripPostProcessNoise(rawText), excludeTags).trim();
+            const cleaned = stripConfiguredTags(stripPostProcessNoise(stripPostReplyTags(rawText)), excludeTags).trim();
             if (!cleaned) {
                 return;
             }
@@ -189,6 +190,8 @@ export function createSummaryBackfillController({
                 content: cleaned,
                 sourceKind: 'missing_summary',
                 targetMessageHash: getHash(rawText),
+                strippedTargetMessageHash: getHash(stripPostReplyTags(rawText).trim()),
+                ...buildProseAnchors(rawText),
             });
         });
 
@@ -254,13 +257,20 @@ export function createSummaryBackfillController({
         const completed = new Set((task.metadata?.completedMessageIds || []).map(Number));
         const targets = (task.metadata?.missingTargets || []).filter(target => !completed.has(Number(target.messageId)));
         if (!targets.length) throw new Error('这一批已没有缺失楼层，请检查草稿箱。');
-        const excludeTags = unique([...parseList(state.scanRules.excludeTags), ...getConfiguredSummaryTags(state)]);
+        const excludeTags = unique([...parseList(state.scanRules.excludeTags), ...POST_REPLY_TAGS, ...getConfiguredSummaryTags(state)]);
         const blocks = targets.map(target => {
             const raw = String(sourceChat[target.messageId]?.mes || '');
-            if (!raw || !target.targetMessageHash || getHash(raw) !== target.targetMessageHash) {
+            const strippedHash = getHash(stripPostReplyTags(raw).trim());
+            const hashMatches = Boolean(target.targetMessageHash && (
+                getHash(raw) === target.targetMessageHash
+                || strippedHash === target.targetMessageHash
+                || (target.strippedTargetMessageHash && strippedHash === target.strippedTargetMessageHash)
+                || proseStillIntact(raw, target)
+            ));
+            if (!raw || !hashMatches) {
                 throw new Error(`第 ${target.messageId} 楼正文已变化，请重新选择缺失楼层补写。`);
             }
-            const content = stripConfiguredTags(stripPostProcessNoise(raw), excludeTags).trim();
+            const content = stripConfiguredTags(stripPostProcessNoise(stripPostReplyTags(raw)), excludeTags).trim();
             if (!content) throw new Error(`第 ${target.messageId} 楼没有可补写的正文。`);
             return { ...target, type: blockTypes.STORY, content };
         });
@@ -288,6 +298,10 @@ export function createSummaryBackfillController({
                 sourceSortKey: item.target.messageId,
                 targetMessageId: item.target.messageId,
                 targetMessageHash: item.target.targetMessageHash,
+                strippedTargetMessageHash: item.target.strippedTargetMessageHash,
+                proseRevision: item.target.proseRevision,
+                proseLength: item.target.proseLength,
+                proseAnchors: item.target.proseAnchors,
                 appendMode: 'missing_summary',
                 suggestedTitle: `补写摘要 #${item.target.messageId}`,
                 missingBatchTaskId: task.id,

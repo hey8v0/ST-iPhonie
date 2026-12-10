@@ -65,8 +65,19 @@ export function createCallIsland({doc = document, status, phoneOpen, open, hangu
     const input = el.querySelector('[data-ci-input]');
     if (input) { input.value = typed; input.addEventListener('input', () => { typed = input.value; sendButton(); }); }
   }
+  function visibleCallLines(c) {
+    const all = c?.lines || [];
+    if (!c?.speaking) return all;
+    let cut = all.length;
+    while (cut > 0) {
+      const tail = all[cut - 1];
+      if (tail && tail.from !== 'me' && (tail.heard === 'pending' || tail.heard === 'generating')) cut--;
+      else break;
+    }
+    return cut === all.length ? all : all.slice(0, cut);
+  }
   function lines(c) {
-    return (c.lines || []).slice(-20).map(l => l.from === 'me'
+    return visibleCallLines(c).slice(-20).map(l => l.from === 'me'
       ? `<p class="me">${esc(l.text)}</p>`
       : `<p${l.heard ? ` data-heard="${l.heard}"` : ''}>${l.heard ? '<i class="ci-dot" aria-hidden="true"></i>' : ''}${esc(l.translation || l.text)}</p>`).join('');
   }

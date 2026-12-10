@@ -1335,6 +1335,8 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     chatReroll(threadId: string): Promise<ChatThread>;
     chatCancel(threadId: string): void;
     callReplay(index: number): Promise<void>;
+    callLevel(): number;
+    theaterRefineCast(prompt: string | Array<{ role: string; content: string }>): Promise<string>;
     soundState(): {ambience: string; waiting: string; running: boolean; making: string[]};
     soundListen(id: string): Promise<boolean>;
     soundTakeListen(key: string, blob: Blob): Promise<boolean>;
@@ -1508,7 +1510,7 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     storySources(): Array<{ key: string; name: string; chars: number; preview: string; picked: boolean; text?: string; position?: number; depth?: number; role?: number }>;
     /** 剧情 App (host-story.js): snapshot, activation, summaries, drafts, facts, vector recall, prompt inspection, settings. */
     storySnapshot?(): Record<string, any>;
-    storyActivate?(mode?: 'global' | 'auto' | 'tagged' | 'manual'): Promise<Record<string, any>>;
+    storyActivate?(mode?: 'global' | 'auto' | 'tagged' | 'manual' | { mode?: 'global' | 'auto' | 'tagged' | 'manual'; autoActivateNewChats?: boolean }): Promise<Record<string, any>>;
     storyApplyMode?(mode: 'auto' | 'tagged' | 'manual'): Promise<Record<string, any>>;
     storyDisable?(): Promise<Record<string, any>>;
     storySaveSettings?(patch: Record<string, any>): Promise<Record<string, any>>;
@@ -1522,7 +1524,8 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     storyBackfill?(options?: { mode?: 'missing' | 'backfill'; range?: string; batchSize?: number }): Promise<Record<string, any>>;
     storyReviewDraft?(options: { id?: string; action: 'apply' | 'applyAll' | 'discard' | 'discardAll' | 'edit' | 'regenerate'; content?: string }): Promise<Record<string, any>>;
     storyQueueAction?(options: { action: 'pause' | 'resume' | 'stop' | 'retry' | 'remove' | 'clearFinished'; taskId?: string }): Promise<Record<string, any>>;
-    storyEditSummary?(options: { hash: string; content: string }): Promise<Record<string, any>>;
+    storyEditSummary?(options: { hash: string; title?: string; content?: string }): Promise<Record<string, any>>;
+    storyCarryOverNewChat?(options?: { summarizePending?: boolean }): Promise<Record<string, any>>;
     storyDeleteSummary?(options: { hash: string }): Promise<Record<string, any>>;
     storyUndoSummary?(): Promise<Record<string, any>>;
     storyHideFloors?(options: { action: 'hideCovered' | 'hideBeforeRecent' | 'restoreAll' | 'restoreAuto' | 'rangeHide' | 'rangeRestore'; preserveRecent?: number; range?: string }): Promise<Record<string, any>>;

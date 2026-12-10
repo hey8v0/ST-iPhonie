@@ -306,6 +306,11 @@ export function buildJournalView({
     if (card.kind === 'person') {
       if (isUserName(card.name, userName)) {
         if (!hero.tags.length && card.fields?.['处境']) hero.tags.push(clip(card.fields['处境'], 60));
+        if (!hero.stats.length) {
+          for (const fk of ['身份', '目标', '状态']) {
+            if (card.fields?.[fk]) hero.stats.push({ key: fk, label: fk, value: clip(card.fields[fk], 28), note: '', delta: null });
+          }
+        }
         continue;
       }
       const c = ensureChar(card.name);

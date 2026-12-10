@@ -13,9 +13,19 @@ export const storyMessage = m => !!m && (!m.is_system || !m.extra?.type);
 /** A character's reply of the story (hidden ones too). */
 export const storyReply = m => storyMessage(m) && !m.is_user;
 
+const BAKED_UTTERANCE = /<span class="(?:custom-)?sttts-utterance"[^>]*><span class="(?:custom-)?sttts-translation"[^>]*>([\s\S]*?)<\/span>\s*<button\b[^>]*class="(?:custom-)?sttts-play"[\s\S]*?<\/button><\/span>/gi;
+const BAKED_PIC = /<span class="(?:custom-)?sttts-pic"[^>]*><\/span>/gi;
+
+/** Strips rendered ST-iPhonie DOM spans if an imported/converted save accidentally baked HTML into message.mes. */
+export function unbakeStaleDom(text) {
+  const raw = String(text ?? '');
+  if (!raw.includes('sttts-')) return raw;
+  return raw.replace(BAKED_UTTERANCE, '$1').replace(BAKED_PIC, '');
+}
+
 /** A reply with each voiced line turned back into its translation: “你好”<tts>A|calm|Hello</tts> → “你好”. */
 export function withoutVoice(message, formats) {
-  const text = String(message);
+  const text = unbakeStaleDom(message);
   if (!/<(?:i-tts|tts)(?=[\s/>])/i.test(text) && !formats.some(f => !/<(?:i-tts|tts)(?=[\s/>])/i.test(f))) return text;
   for (const format of formats) {
     let lines;
@@ -42,6 +52,7 @@ export function outgoingChat(chat, {pictures = true, voice = true, keepLatest = 
     const m = chat[i];
     if (typeof m?.mes !== 'string') continue;
     let mes = m.mes;
+    if (mes.includes('sttts-')) mes = unbakeStaleDom(mes);
     if (pictures && /<(?:i-img|img)(?=[\s/>])/i.test(mes)) mes = withoutPictures(mes);
     if (outfits && /<outfit\b/i.test(mes)) mes = withoutOutfits(mes);
     if (sounds && /<(?:sfx|ambience)\b/i.test(mes)) mes = withoutSounds(mes);

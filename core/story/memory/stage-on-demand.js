@@ -9,7 +9,10 @@
 export const defaultRecentStages = 3;
 
 export function stageOnDemandConfigured(state) {
-    return state?.injection?.stageOnDemand === true && !!state?.vectorMemory?.enabled && state.vectorMemory.embeddingProvider === 'custom-openai';
+    const provider = state?.vectorMemory?.embeddingProvider;
+    return state?.injection?.stageOnDemand === true
+        && !!state?.vectorMemory?.enabled
+        && (provider === 'custom-openai' || provider === 'phone');
 }
 
 export const recentStageCount = state => Math.max(1, Math.min(50, Math.round(Number(state?.injection?.recentStages)) || defaultRecentStages));

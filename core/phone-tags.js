@@ -1,6 +1,8 @@
 import {escapeHTML} from './protocol.js';
 
-const THOUGHT = /^(?:think|thinking|reasoning|thought|analysis)$/;
+const THOUGHT = /^(?:think_nya|report_nya|think|thinking|reasoning|thought|analysis)$/;
+const XML_THOUGHT_PREFIX = /^<\s*(?:think_nya|report_nya|think|thinking|reasoning|thought|analysis)~?\s*>$/i;
+const COMMENTED_THOUGHT_CLOSE = /^<!--\s*<\/(think_nya|report_nya|think|thinking|reasoning|thought|analysis)~?\s*>\s*-->$/i;
 const PHONE_OPEN = /<(?:phone|iphonie)(?=[\s/>])/i;
 export const stripPhoneComments = text => text.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
 
@@ -10,25 +12,44 @@ export function phoneTagSpans(text, reasoning) {
   const {prefix, suffix} = reasoning || {};
   const blocks = [];
   // Code and comments are consumed first so their tag examples never affect the parser state.
-  const tokens = /<!--[\s\S]*?(?:-->|(?![\s\S]))|^[ \t]*(`{3,}|~{3,})[^\r\n]*(?:\r?\n|$)[\s\S]*?(?:^[ \t]*\1[ \t]*\r?$|(?![\s\S]))|(`+)[^\r\n]*?\2|<(\/?)(think|thinking|reasoning|thought|analysis|phone|iphonie)(?=[\s/>])([^<>]*)>/gim;
-  if (typeof prefix === 'string' && prefix && typeof suffix === 'string' && suffix) {
+  const tokens = /<!--[\s\S]*?(?:-->|(?![\s\S]))|^[ \t]*(`{3,}|~{3,})[^\r\n]*(?:\r?\n|$)[\s\S]*?(?:^[ \t]*\1[ \t]*\r?$|(?![\s\S]))|(`+)[^\r\n]*?\2|<(\/?)(think_nya|report_nya|think|thinking|reasoning|thought|analysis|phone|iphonie)~?(?=[\s/>])([^<>]*)>/gim;
+  if (typeof prefix === 'string' && prefix && typeof suffix === 'string' && suffix && !XML_THOUGHT_PREFIX.test(prefix.trim())) {
     const start = text.length - text.trimStart().length;
-    if (text.startsWith(prefix, start)) {
-      const end = text.indexOf(suffix, start + prefix.length);
+    const partialXmlCollision = /^<[a-z0-9_-]+$/i.test(prefix) && /[a-z0-9_-]/i.test(text[start + prefix.length] || '');
+    if (!partialXmlCollision && text.startsWith(prefix, start)) {
+      let usedSuffix = suffix;
+      let end = text.indexOf(usedSuffix, start + prefix.length);
+      if (end < 0 && suffix.trim() && suffix.trim() !== suffix) {
+        usedSuffix = suffix.trim();
+        end = text.indexOf(usedSuffix, start + prefix.length);
+      }
       if (end < 0) return [];
-      tokens.lastIndex = end + suffix.length;
+      let after = end + usedSuffix.length;
+      if (text.startsWith('-->', after)) after += 3;
+      tokens.lastIndex = after;
     }
   }
   let thought = '', open = null;
   for (let match; (match = tokens.exec(text));) {
     const [, , inlineCode, closing, rawName, attrs] = match;
     if (!rawName) {
-      if (!inlineCode && !match[0].startsWith('<!--')) open = null;
+      if (thought && match[0].startsWith('<!--')) {
+        const closedInComment = match[0].match(COMMENTED_THOUGHT_CLOSE)?.[1]?.toLowerCase();
+        if (closedInComment && (closedInComment === thought || (thought === 'think' && (closedInComment === 'think_nya' || closedInComment === 'report_nya')))) {
+          thought = '';
+        }
+      } else if (!inlineCode && !match[0].startsWith('<!--')) {
+        open = null;
+      }
       continue;
     }
     const name = rawName.toLowerCase();
     if (thought) {
       if (closing && name === thought) thought = '';
+      else if (!closing && !/\/\s*$/.test(attrs) && thought === 'think' && (name === 'think_nya' || name === 'report_nya')) {
+        // Preset thinking chains (e.g. Meowssiah <think_nya>) often supersede an unclosed raw <think> prefix.
+        thought = name;
+      }
       continue;
     }
     if (THOUGHT.test(name)) {

@@ -42,6 +42,12 @@ export function createGlobalSettingsService({
         if (settings.ui.showTopNavButton === undefined) {
             settings.ui.showTopNavButton = false;
         }
+        if (settings.autoActivateNewChats === undefined) {
+            settings.autoActivateNewChats = false;
+        }
+        if (!['global', 'tagged', 'auto', 'manual'].includes(settings.autoActivateMode)) {
+            settings.autoActivateMode = 'global';
+        }
         if (!['tavern', 'custom'].includes(settings.ui.themeMode)) {
             settings.ui.themeMode = 'tavern';
         }

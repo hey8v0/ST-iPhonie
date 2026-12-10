@@ -93,11 +93,20 @@ export function renderRecallPlan(hits) {
 
 export function recallLimits(config = {}) {
     const count = (value, fallback) => Math.max(0, Math.floor(Number(value ?? fallback)) || 0);
+    const hasExplicitTopK = Number.isFinite(Number(config.topK)) && Number(config.topK) > 0;
+    const topK = hasExplicitTopK ? Math.max(1, Math.min(20, Math.floor(Number(config.topK)))) : 0;
+    const maxSummary = config.maxSummaryRecall !== undefined
+        ? count(config.maxSummaryRecall, 4)
+        : (topK || 4);
+    const maxFull = config.fullRecallCount !== undefined
+        ? count(config.fullRecallCount, 2)
+        : Math.max(1, Math.min(2, topK || 2));
+    const maxCharsRaw = Number(config.maxInjectChars ?? config.recallSafetyChars ?? 12000);
     return {
-        maxSummary: count(config.maxSummaryRecall, 4),
-        maxFull: count(config.fullRecallCount, 2),
+        maxSummary,
+        maxFull,
         threshold: Math.max(0, Number(config.rerankThreshold ?? .45)),
-        cap: Math.max(1000, Number(config.recallSafetyChars ?? 12000) || 12000),
+        cap: Math.max(200, Number.isFinite(maxCharsRaw) && maxCharsRaw > 0 ? maxCharsRaw : 12000),
         maxEvents: count(config.eventRecallCount, 2),
     };
 }

@@ -454,6 +454,11 @@ export function createArchiveController({
         await hideBeforeRecentMessages({ fromAuto: true });
     }
     
+    function cancelAutoHideRecent() {
+        clearTimeout(autoHideRecentTimer);
+        autoHideRecentTimer = null;
+    }
+
     function scheduleAutoHideRecent(reason = 'auto') {
         const state = ensureState();
         if (!state.autoHideRecent?.enabled) {
@@ -461,6 +466,8 @@ export function createArchiveController({
         }
         clearTimeout(autoHideRecentTimer);
         autoHideRecentTimer = setTimeout(async () => {
+            autoHideRecentTimer = null;
+            if (ensureState() !== state || !state.autoHideRecent?.enabled) return;
             try {
                 await hideBeforeRecentMessages({ silent: true, fromAuto: true, reason });
             } catch (error) {
@@ -604,6 +611,7 @@ export function createArchiveController({
         restoreAutoHiddenMessages,
         restoreHiddenMessages,
         scheduleAutoHideRecent,
+        cancelAutoHideRecent,
         setMessageRangeHidden,
     };
 }

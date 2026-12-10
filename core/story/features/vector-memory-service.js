@@ -10,6 +10,7 @@ import { runStoryPpr } from '../vector/ppr-graph.js';
 import { vectorRuntimeFieldNames } from '../core/config-sync.js';
 import { isMemoryCurrent, activeStoryCoverage, summaryItems, storyTimeContext } from '../memory/story-state.js';
 import { isRpVectorRecord, removeRpVectorCache } from '../vector/source-policy.js';
+import { POST_REPLY_TAGS, stripPostReplyTags } from '../shared/text.js';
 
 const sourceUpdatingMessage = '正文仍在更新，待稳定后自动刷新索引。';
 class VectorSourceChanged extends Error {}
@@ -148,7 +149,7 @@ export function createVectorMemoryService({
     
     function extractVectorSummaryText(text, state = ensureState()) {
         const summaryTags = getVectorSummaryTags(state);
-        text = stripConfiguredTags(text, unique([...parseList(state.scanRules?.excludeTags || ''), ...parseList(state.vectorMemory.excludeTags || defaultVectorMemory.excludeTags)]));
+        text = stripConfiguredTags(stripPostReplyTags(text), unique([...parseList(state.scanRules?.excludeTags || ''), ...parseList(state.vectorMemory.excludeTags || defaultVectorMemory.excludeTags), ...POST_REPLY_TAGS]), { unpaired: true });
         const source = /<rpEvents\b/i.test(String(text || '')) ? stripConfiguredTags(text, ['rpEvents']) : text;
         const blocks = extractConfiguredTagBlocks(source, summaryTags.length ? summaryTags : ['bakemono', 'summaryDraft'])
             .map(block => block.content)
@@ -163,9 +164,10 @@ export function createVectorMemoryService({
         const excludeTags = unique([
             ...parseList(state.scanRules?.excludeTags || ''),
             ...parseList(state.vectorMemory.excludeTags || defaultVectorMemory.excludeTags),
+            ...POST_REPLY_TAGS,
         ]);
         const summaryTags = getVectorSummaryTags(state);
-        return normalizeLineEndings(stripHtml(stripConfiguredTags(text, unique([...excludeTags, ...summaryTags, 'script', 'style', 'rpEvents'])))).trim();
+        return normalizeLineEndings(stripHtml(stripConfiguredTags(stripPostReplyTags(text), unique([...excludeTags, ...summaryTags, 'script', 'style', 'rpEvents']), { unpaired: true }))).trim();
     }
     
     function getVectorSourceMessages(state = ensureState()) {
@@ -206,7 +208,7 @@ export function createVectorMemoryService({
             .map((message, messageId) => ({ message, messageId }))
             .filter(({ message }) => message?.mes && !message.is_system)
             .slice(-Math.max(1, Number(maxMessages || 8)))
-            .map(({ message, messageId }) => `${message.is_user ? '用户' : '助手'} #${messageId}: ${stripHtml(stripConfiguredTags(message.mes || '', ['rpEvents']))}`)
+            .map(({ message, messageId }) => `${message.is_user ? '用户' : '助手'} #${messageId}: ${stripHtml(stripConfiguredTags(stripPostReplyTags(message.mes || ''), ['rpEvents', ...POST_REPLY_TAGS], { unpaired: true }))}`)
             .join('\n')
             .trim();
     }
@@ -558,11 +560,10 @@ export function createVectorMemoryService({
         const stageBlocks = (getStageMemoryBlocks ? getStageMemoryBlocks(state) : state.stageSummaries || []).filter(summary => !coveredStageHashes.has(summary.hash));
         const onDemand = new Set(planStageInjection(state, stageBlocks).onDemand.map(summary => summary.hash));
         return new Set([
-            ...(state.memoryStrategy === memoryStrategies.GENERIC
-                ? (state.storySummaries || [])
-                    .filter(summary => summary.hash && isMemoryCurrent(state, summary) && !coveredStoryHashes.has(summary.hash))
-                    .map(summary => summary.hash)
-                : []),
+            ...(state.storySummaries || [])
+                .filter(summary => (state.memoryStrategy === memoryStrategies.GENERIC || summary?.carriedOver || summary?.metadata?.carriedOver)
+                    && summary.hash && isMemoryCurrent(state, summary) && !coveredStoryHashes.has(summary.hash))
+                .map(summary => summary.hash),
             ...(state.stageSummaries || [])
                 .filter(summary => summary.hash && isMemoryCurrent(state, summary) && !coveredStageHashes.has(summary.hash) && !onDemand.has(summary.hash))
                 .map(summary => summary.hash),
@@ -622,13 +623,20 @@ export function createVectorMemoryService({
     
     // The index may still be on its way from its own file; nothing decides "missing" before that has been tried once.
     const sidecarTried = new WeakSet();
-    const waitsForSidecar = state => !!vectorSidecar && !state.vectorMemory.records?.length && !!state.vectorMemory.sidecar?.path;
+    const hasSidecarData = pointer => Boolean(pointer?.path || (pointer?.parts && Object.keys(pointer.parts).length > 0));
+    const waitsForSidecar = state => !!vectorSidecar && !state.vectorMemory.records?.length && hasSidecarData(state.vectorMemory.sidecar);
     async function whenRecordsReady(state = ensureState()) {
         if (!vectorSidecar) return false;
         sidecarTried.add(state.vectorMemory);
         return await vectorSidecar.load(state.vectorMemory);
     }
     let sidecarSaveTimer = null;
+    function cancelVectorTimers() {
+        clearTimer(vectorIndexTimer);
+        vectorIndexTimer = null;
+        clearTimer(sidecarSaveTimer);
+        sidecarSaveTimer = null;
+    }
     function scheduleSidecarSave(state) {
         if (!vectorSidecar) return;
         clearTimer(sidecarSaveTimer);
@@ -802,8 +810,9 @@ export function createVectorMemoryService({
         const rerankConfig = state.vectorMemory.rerankCustomApi || {};
         const embedConfig = state.vectorMemory.customApi || {};
         const queryConfig = state.vectorMemory.queryCustomApi || {};
-        const baseUrl = normalizeCustomApiBaseUrl(rerankConfig.baseUrl || embedConfig.baseUrl || queryConfig.baseUrl || '');
-        const apiKey = String(rerankConfig.apiKey || embedConfig.apiKey || queryConfig.apiKey || '').trim();
+        const phoneEndpoint = usesPhoneEmbedding(state) ? (phoneEmbed?.endpoint?.() || {}) : {};
+        const baseUrl = normalizeCustomApiBaseUrl(rerankConfig.baseUrl || embedConfig.baseUrl || phoneEndpoint.baseUrl || queryConfig.baseUrl || '');
+        const apiKey = String(rerankConfig.apiKey || embedConfig.apiKey || phoneEndpoint.apiKey || queryConfig.apiKey || '').trim();
         const model = String(rerankConfig.model || '').trim();
         if (!baseUrl || !model) {
             throw new Error('重排接口需要填写精排模型；接口地址和密钥可留空复用嵌入接口。');
@@ -1333,7 +1342,8 @@ export function createVectorMemoryService({
         let groups = groupRecallCandidates(embeddingCandidates, recallRecords, bodies, rerankCandidateCount, state.vectorMemory, queries);
 
         // Stage B (optional): Cross-encoder /v1/rerank API over top grouped candidates; falls back to Stage A on failure/timeout.
-        if (!fallbackReason && state.vectorMemory.rerankMode === 'api' && groups.length > 0) {
+        const useApiRerank = state.vectorMemory.rerankEnabled === true || (state.vectorMemory.rerankEnabled !== false && state.vectorMemory.rerankMode === 'api');
+        if (!fallbackReason && useApiRerank && groups.length > 0) {
             const topN = Math.min(16, groups.length);
             const rerankQuery = String(explicitQuery || '').trim() || recentUserLines.join('\n').trim() || queries[0] || '';
             const docs = groups.slice(0, topN).map(group => getClippedVectorText(group.summaryText || group.bodyText || group.matchedText || group.text || '', 1200));
@@ -1493,6 +1503,7 @@ export function createVectorMemoryService({
         whenRecordsReady,
         scheduleSidecarSave,
         cancelVectorRecall,
+        cancelVectorTimers,
         pruneVectorRuntimeCache,
         splitTextIntoChunks,
         getVectorSummaryTags,

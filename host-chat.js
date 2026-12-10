@@ -105,6 +105,10 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
   }
   // The same recent story as the other apps (core/moments.js storyLines), as much as the chat preset says.
   const story = async preset => await readStoryLines(context()?.chat || [], preset, userName(), settings().narration);
+  const currentStoryFloor = () => {
+    const chat = context()?.chat;
+    return Array.isArray(chat) && chat.length ? chat.length - 1 : -1;
+  };
   async function exactFor(preset) {
     const result = preset.storyMode === 'exact' ? await exactReader(context, preset) : null;
     if (result && !result.available) backend.reportDiagnostic?.('正文读取', {message: result.reason + '，已改用跟着酒馆'}, 'warn');
@@ -327,6 +331,44 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       } else {
         const exact = await exactFor(preset);
         const recent = exact?.available ? [] : await story(preset), forumSpace = forumSpaceOf(thread), watch = thread.type === 'group' && thread.watch === true;
+        let recentAfterChat = [];
+        const nonSysHistory = thread.messages.filter(m => m.kind !== 'system');
+        const curFloor = currentStoryFloor();
+        if (nonSysHistory.length && preset.storyMode !== 'off' && preset.context > 0 && !reading && !watch && curFloor >= 0) {
+          let anchorIdx = nonSysHistory.length - 1;
+          if (nonSysHistory[anchorIdx]?.from === 'me') {
+            while (anchorIdx >= 0 && nonSysHistory[anchorIdx].from === 'me') anchorIdx--;
+          }
+          const prevAnchor = anchorIdx >= 0 ? nonSysHistory[anchorIdx] : null;
+          const prevFloor = Number.isInteger(prevAnchor?.storyFloor)
+            ? prevAnchor.storyFloor
+            : Number.isInteger(prevAnchor?.story)
+              ? prevAnchor.story
+              : null;
+          const latestStoryTs = Date.parse(ctx?.chat?.[curFloor]?.send_date || '');
+          const storyAdvanced = prevFloor !== null
+            ? curFloor > prevFloor
+            : !prevAnchor
+              ? false
+              : (Number.isFinite(latestStoryTs) && Number(prevAnchor?.at) > 0)
+                ? latestStoryTs > Number(prevAnchor.at) + 3000
+                : (nudge || reroll || nonSysHistory.at(-1)?.from !== 'me');
+          if (storyAdvanced) {
+            const takeCount = prevFloor !== null && curFloor > prevFloor
+              ? Math.min(3, Math.max(1, curFloor - prevFloor))
+              : Math.min(3, Math.max(2, preset.context || 2));
+            if (recent.length) {
+              recentAfterChat = recent.slice(-takeCount);
+            } else if (exact?.available && Array.isArray(ctx?.chat) && ctx.chat.length) {
+              recentAfterChat = (await readStoryLines(
+                ctx.chat.filter(m => !m?.extra?.isHidden),
+                {...preset, storyMode: 'tavern', context: takeCount, storyEach: 900, storyTotal: 1800},
+                user,
+                s.narration,
+              )).slice(-takeCount);
+            }
+          }
+        }
         const {forum, posts} = await forumFor(thread, s, user);
         // 查手机 × 聊天 (0.9.35): told once, in the next private chat with them.
         // 世界书: scanned over the recent story and the chat itself, as the story's own request would be, and who is in the
@@ -346,7 +388,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
         if (!nudge && !reading && !watch) {
           searchOutcome = await runCharacterWebSearch(ctx, thread, people, user, signal);
         }
-        const request = pics => buildChatRequest({exact: exact?.available ? exact.messages : [], prompts: settings().promptRules, preset, thread, members: people, story: recent, user, userPersona: userPersona(), voiceFormat, lore, forum, privateChats, groups: shared, memory: remembered, earlier: memory?.storyMemory() || '', images: !!backend.drawReady?.(), stickers: stickersFor(people.map(p => p.name)), nudge, cue, time: time || Date.now(), statuses: statusesOf(people), peeked: peekedNow ? peekedNow.what || true : '', posts, outfit, pats: Object.fromEntries(people.map(p => [p.name, suffixOf(p.name)]).filter(([, s]) => s)), music: {share: s.music?.share !== false, listening: s.music?.share !== false ? backend.listening : null}, pictures: pics});
+        const request = pics => buildChatRequest({exact: exact?.available ? exact.messages : [], prompts: settings().promptRules, preset, thread, members: people, story: recent, recentAfterChat, user, userPersona: userPersona(), voiceFormat, lore, forum, privateChats, groups: shared, memory: remembered, earlier: memory?.storyMemory() || '', images: !!backend.drawReady?.(), stickers: stickersFor(people.map(p => p.name)), nudge, cue, time: time || Date.now(), statuses: statusesOf(people), peeked: peekedNow ? peekedNow.what || true : '', posts, outfit, pats: Object.fromEntries(people.map(p => [p.name, suffixOf(p.name)]).filter(([, s]) => s)), music: {share: s.music?.share !== false, listening: s.music?.share !== false ? backend.listening : null}, pictures: pics});
         let sharedReading = '';
         if (settings().chat.withCoReading === true && thread.type === 'dm' && !nudge && !reading && preset.history > 0) {
           const contact = backend.contacts().find(c => c.name === thread.members[0]);
@@ -601,6 +643,12 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       if (back > 0) backend.walletMove(back, {kind: 'refund', note: target.kind === 'gift' ? target.gift.name : target.text, who: item.from});
       const gift = target.kind === 'gift';
       out.push({from: item.from, kind: 'notice', target: 'me', text: {opened: '领取了{对方}的红包', accepted: gift ? '收下了{对方}的礼物' : '收下了{对方}的转账', returned: gift ? '退还了{对方}的礼物' : '退还了{对方}的转账'}[state]});
+    }
+    const curStoryFloor = currentStoryFloor();
+    if (curStoryFloor >= 0) {
+      for (const item of out) {
+        if (item && item.story === undefined && item.storyFloor === undefined) item.storyFloor = curStoryFloor;
+      }
     }
     if (searchTrace) {
       const firstReply = out.find(m => m.from !== 'me' && !['system', 'notice', 'recall', 'pat'].includes(m.kind));

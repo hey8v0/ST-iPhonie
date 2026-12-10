@@ -1,6 +1,6 @@
 import { ensureChronicle, messageRevision } from '../memory/story-state.js';
 import { anchorMatchesChat, computeChatAnchor, detachedChatState, resolveChatId, resolveChatScope } from './chat-ready.js';
-import { getHash } from '../shared/text.js';
+import { getHash, stripPostReplyTags } from '../shared/text.js';
 import { removeRpVectorCache } from '../vector/source-policy.js';
 import { migrateLegacyRuleDefaults } from '../config/legacy-rule-defaults.js';
 import { cardCausalFloors, cardMentions, normalizeFacts, undoFactsUpdate } from '../facts/model.js';
@@ -163,20 +163,40 @@ export function createChatStateService({
         let cutoffFloor = maxId;
         let diverged = false;
 
-        // 1. Compare recorded chronicle.sources floor-by-floor against current messages (anchor = [send_date, name, is_user]).
-        // Editing message text in place preserves `anchor`; a different `anchor` with a timestamp proves a branch/replacement even without `main_chat`.
+        // 1. Compare recorded chronicle.sources against current messages.
+        // Distinguish a true branch tail-replacement from mid-chat floor deletion/insertion, persona rename, or last-floor swipe/regen.
         const prevSources = Array.isArray(state.chronicle?.sources) ? state.chronicle.sources : [];
+        const strippedRevOf = msg => messageRevision({ ...msg, mes: stripPostReplyTags(msg?.mes || '').trim() });
         if (prevSources.length > 1) {
+            const prevAnchors = new Set(prevSources.slice(1).map(s => s?.anchor).filter(Boolean));
+            const prevRevs = new Set(prevSources.slice(1).flatMap(s => [s?.revision, s?.memoryRevision]).filter(Boolean));
+            const matchesAnyPrev = msg => {
+                if (!msg) return false;
+                const a = messageAnchorOf(msg);
+                if (a && prevAnchors.has(a)) return true;
+                const r1 = messageRevision(msg), r2 = strippedRevOf(msg);
+                return prevRevs.has(r1) || prevRevs.has(r2);
+            };
             const limit = Math.min(prevSources.length, sourceChat.length);
             for (let i = 1; i < limit; i++) {
                 const prev = prevSources[i];
                 const msg = sourceChat[i];
                 if (!prev || !msg) continue;
                 const hasDate = Boolean(String(msg.send_date || '').trim());
+                const sameDateAndRole = hasDate && String(prev.date || '') === String(msg.send_date || '') && Boolean(prev.user) === Boolean(msg.is_user);
                 const curAnchor = messageAnchorOf(msg);
-                const anchorDiff = !!(prev.anchor && curAnchor && prev.anchor !== curAnchor && (isBranch || hasDate));
-                const noDateRevDiff = isBranch && !hasDate && !!(prev.revision && prev.revision !== messageRevision(msg));
+                const anchorDiff = !!(prev.anchor && curAnchor && prev.anchor !== curAnchor && !sameDateAndRole && (isBranch || hasDate));
+                const noDateRevDiff = isBranch && !hasDate && !!(prev.revision && prev.revision !== messageRevision(msg) && prev.memoryRevision !== strippedRevOf(msg));
                 if (anchorDiff || noDateRevDiff) {
+                    // If current message or any subsequent message in sourceChat still matches an existing floor in prevSources,
+                    // this is a mid-chat deletion/insertion/edit/rename in the same timeline — NOT a branch cutoff at i - 1.
+                    let laterMatches = false;
+                    for (let j = i; j < sourceChat.length; j++) {
+                        if (matchesAnyPrev(sourceChat[j])) { laterMatches = true; break; }
+                    }
+                    if (laterMatches) continue;
+                    // On a non-branch chat, regenerating/replacing the very last floor alone is normal turn editing, not a branch.
+                    if (!isBranch && i === prevSources.length - 1 && sourceChat.length === prevSources.length) continue;
                     diverged = true;
                     cutoffFloor = Math.min(cutoffFloor, i - 1);
                     break;
@@ -184,7 +204,7 @@ export function createChatStateService({
             }
         }
 
-        // 2. Check summary provenance & chronicle.links refs (works even after chronicle.sources was refreshed on an older version, or when Luker omits main_chat).
+        // 2. On confirmed branches, also check summary provenance & chronicle.links refs against the current branch floors.
         const sourceById = new Map(prevSources.filter(s => s?.id).map(s => [s.id, s]));
         const markDiverged = (hash, floor) => {
             diverged = true;
@@ -193,41 +213,45 @@ export function createChatStateService({
                 cutoffFloor = Math.min(cutoffFloor, floor - 1);
             }
         };
-        for (const list of [state.storySummaries, state.stageSummaries, state.epicSummaries]) {
-            for (const item of Array.isArray(list) ? list : []) {
-                if (!item || item.carriedOver || item.metadata?.carriedOver) continue;
-                for (const input of item.provenance?.inputs || []) {
-                    if (!input) continue;
-                    if (input.kind === 'legacy' && input.ref) {
-                        const f = input.ref.floor;
-                        if (Number.isInteger(f) && f > maxId && isBranch) markDiverged(item.hash, null);
-                        else if (Number.isInteger(f) && sourceChat[f] && input.ref.anchor && messageAnchorOf(sourceChat[f]) !== refAnchorOf(input.ref, sourceChat[f], isBranch)) {
-                            markDiverged(item.hash, f);
-                        }
-                    } else if (isBranch && (input.kind === 'body' || input.kind === 'tag')) {
-                        const f = input.floor;
-                        if (Number.isInteger(f) && f > maxId) {
-                            markDiverged(item.hash, null);
-                        } else if (Number.isInteger(f) && sourceChat[f] && sourceById.size > 0 && input.sourceId && !sourceById.has(input.sourceId)) {
-                            const curText = String(sourceChat[f].mes || '').trim();
-                            if (!input.revision || getHash(curText) !== input.revision) {
+        if (isBranch || diverged) {
+            for (const list of [state.storySummaries, state.stageSummaries, state.epicSummaries]) {
+                for (const item of Array.isArray(list) ? list : []) {
+                    if (!item || item.carriedOver || item.metadata?.carriedOver) continue;
+                    for (const input of item.provenance?.inputs || []) {
+                        if (!input) continue;
+                        if (input.kind === 'legacy' && input.ref) {
+                            const f = input.ref.floor;
+                            if (Number.isInteger(f) && f > maxId && isBranch) markDiverged(item.hash, null);
+                            else if (isBranch && Number.isInteger(f) && sourceChat[f] && input.ref.anchor && messageAnchorOf(sourceChat[f]) !== refAnchorOf(input.ref, sourceChat[f], isBranch)) {
                                 markDiverged(item.hash, f);
+                            }
+                        } else if (isBranch && (input.kind === 'body' || input.kind === 'tag')) {
+                            const f = input.floor;
+                            if (Number.isInteger(f) && f > maxId) {
+                                markDiverged(item.hash, null);
+                            } else if (Number.isInteger(f) && sourceChat[f] && sourceById.size > 0 && input.sourceId && !sourceById.has(input.sourceId)) {
+                                const curText = String(sourceChat[f].mes || '').trim();
+                                const strippedText = stripPostReplyTags(curText).trim();
+                                if (!input.revision || (getHash(curText) !== input.revision && getHash(strippedText) !== (input.strippedRevision || input.revision))) {
+                                    markDiverged(item.hash, f);
+                                }
                             }
                         }
                     }
-                }
-                const linkRefs = item.hash ? state.chronicle?.links?.[item.hash]?.refs : null;
-                for (const ref of Array.isArray(linkRefs) ? linkRefs : []) {
-                    if (!ref || !Number.isInteger(ref.floor)) continue;
-                    if (ref.floor > maxId && isBranch) {
-                        markDiverged(item.hash, null);
-                    } else if (sourceChat[ref.floor]) {
-                        const hasDate = Boolean(String(sourceChat[ref.floor].send_date || '').trim());
-                        if (ref.anchor && (isBranch || hasDate) && messageAnchorOf(sourceChat[ref.floor]) !== ref.anchor) {
-                            markDiverged(item.hash, ref.floor);
-                        } else if (isBranch && sourceById.size > 0 && ref.id && !String(ref.id).startsWith('missing:') && !sourceById.has(ref.id)
-                            && ref.revision && messageRevision(sourceChat[ref.floor]) !== ref.revision) {
-                            markDiverged(item.hash, ref.floor);
+                    const linkRefs = item.hash ? state.chronicle?.links?.[item.hash]?.refs : null;
+                    for (const ref of Array.isArray(linkRefs) ? linkRefs : []) {
+                        if (!ref || !Number.isInteger(ref.floor)) continue;
+                        if (ref.floor > maxId && isBranch) {
+                            markDiverged(item.hash, null);
+                        } else if (isBranch && sourceChat[ref.floor]) {
+                            const hasDate = Boolean(String(sourceChat[ref.floor].send_date || '').trim());
+                            if (ref.anchor && (isBranch || hasDate) && messageAnchorOf(sourceChat[ref.floor]) !== ref.anchor) {
+                                markDiverged(item.hash, ref.floor);
+                            } else if (sourceById.size > 0 && ref.id && !String(ref.id).startsWith('missing:') && !sourceById.has(ref.id)
+                                && ref.revision && messageRevision(sourceChat[ref.floor]) !== ref.revision
+                                && (!ref.memoryRevision || strippedRevOf(sourceChat[ref.floor]) !== ref.memoryRevision)) {
+                                markDiverged(item.hash, ref.floor);
+                            }
                         }
                     }
                 }
@@ -254,20 +278,22 @@ export function createChatStateService({
         if (state?.carriedOver || !Array.isArray(sourceChat) || sourceChat.length < 2) return false;
         const prevSources = state?.chronicle?.sources;
         if (!Array.isArray(prevSources) || prevSources.length < 2) return false;
-        const prevPostGreeting = prevSources.slice(1, Math.min(prevSources.length, 6)).filter(Boolean);
+        const prevPostGreeting = prevSources.slice(1, Math.min(prevSources.length, 24)).filter(Boolean);
         if (!prevPostGreeting.length) return false;
         const currentAnchors = new Set();
         const currentRevisions = new Set();
-        for (let i = 1; i < Math.min(sourceChat.length, 6); i++) {
+        for (let i = 1; i < Math.min(sourceChat.length, 40); i++) {
             const m = sourceChat[i];
             if (!m) continue;
             currentAnchors.add(getHash(JSON.stringify([m.send_date || '', m.name || '', !!m.is_user])));
             currentRevisions.add(messageRevision(m));
+            currentRevisions.add(messageRevision({ ...m, mes: stripPostReplyTags(m.mes || '').trim() }));
         }
         if (!currentAnchors.size) return false;
         const anyMatched = prevPostGreeting.some(src =>
             (src.anchor && currentAnchors.has(src.anchor))
             || (src.revision && currentRevisions.has(src.revision))
+            || (src.memoryRevision && currentRevisions.has(src.memoryRevision))
         );
         return !anyMatched;
     }
@@ -302,6 +328,7 @@ export function createChatStateService({
             prunedCount += (state.vectorMemory.records?.length || 0);
             state.vectorMemory.records = [];
             state.vectorMemory.lastHits = [];
+            delete state.vectorMemory.sidecar;
             state.vectorMemory.dirty = true;
             state.vectorMemory.dirtyReason = '检测到跨档串入，已清空旧对话向量索引';
             state.vectorMemory.lastIndexedSignature = '';
@@ -341,9 +368,16 @@ export function createChatStateService({
         const mainChat = String(rawMeta?.main_chat || '').trim();
         const isMetadataBranch = !!(mainChat && (!currentChatId || mainChat !== currentChatId));
         const guard = state.chatGuard && typeof state.chatGuard === 'object' ? state.chatGuard : (state.chatGuard = {});
-        const scopeMismatch = !!(currentScope && guard.ownerScope && guard.ownerScope !== currentScope);
-        const anchorMismatch = !!(currentAnchor && guard.ownerAnchor && !anchorMatchesChat(guard.ownerAnchor, sourceChat));
-        const legacyMismatch = previousLength === undefined && !guard.ownerAnchor && hasLegacyChronicleMismatch(state, sourceChat);
+        const sameIntegrity = !!(currentIntegrity && guard.ownerIntegrity && guard.ownerIntegrity === currentIntegrity);
+        const sameChatId = !!(currentChatId && guard.ownerChatId && guard.ownerChatId === currentChatId && !isMetadataBranch);
+        const hasChronicleOverlap = () => !hasLegacyChronicleMismatch(state, sourceChat);
+        const rawScopeMismatch = !!(currentScope && guard.ownerScope && guard.ownerScope !== currentScope);
+        const rawAnchorMismatch = !!(currentAnchor && guard.ownerAnchor && !anchorMatchesChat(guard.ownerAnchor, sourceChat));
+        // Renaming a character card changes `avatar` (and thus `scope`), and editing/swiping floor 1 changes `anchor` —
+        // neither is a cross-save leak when `integrity` matches or when `chatId` + post-greeting chronicle overlap confirm the same chat.
+        const scopeMismatch = rawScopeMismatch && !sameIntegrity && !(sameChatId && (!rawAnchorMismatch || hasChronicleOverlap()));
+        const anchorMismatch = rawAnchorMismatch && !sameIntegrity && !(sameChatId && state.chronicle?.sources?.length > 1 && hasChronicleOverlap());
+        const legacyMismatch = previousLength === undefined && !guard.ownerAnchor && !sameIntegrity && !sameChatId && hasLegacyChronicleMismatch(state, sourceChat);
         const foreignSave = scopeMismatch || anchorMismatch || legacyMismatch;
         const guardBranch = !foreignSave && (
             !!(currentIntegrity && guard.ownerIntegrity && guard.ownerIntegrity !== currentIntegrity)
@@ -370,7 +404,7 @@ export function createChatStateService({
             if (isChatReady?.() !== false) {
                 if (currentIntegrity && !guard.ownerIntegrity) guard.ownerIntegrity = currentIntegrity;
                 if (currentChatId && !guard.ownerChatId) guard.ownerChatId = currentChatId;
-                if (currentScope && !guard.ownerScope) guard.ownerScope = currentScope;
+                if (currentScope && (!guard.ownerScope || guard.ownerScope !== currentScope)) guard.ownerScope = currentScope;
                 if (currentAnchor && (!guard.ownerAnchor || guard.ownerAnchor !== currentAnchor)) guard.ownerAnchor = currentAnchor;
             }
             return;
@@ -482,7 +516,14 @@ export function createChatStateService({
         // v1.32.0: tables are no longer written per turn; 剧情事实 records facts per stage instead.
         state.inlineGeneration.tableEnabled = false;
         if (state.turnSummary && ['table', 'both'].includes(state.turnSummary.processingMode)) state.turnSummary.processingMode = 'summary';
-        // Auto-heal legacy broken "省心全自动" states where turnSummary.enabled was true
+        // Auto-heal legacy `'standard'` summaryLength value to `'balanced'` so Stage/Epic length targets apply.
+        if (state.generationPrompts?.summaryLength === 'standard') {
+            state.generationPrompts.summaryLength = 'balanced';
+        }
+        // Sync rerankMode with rerankEnabled so the UI toggle actually controls /v1/rerank.
+        if (state.vectorMemory && typeof state.vectorMemory.rerankEnabled === 'boolean') {
+            state.vectorMemory.rerankMode = state.vectorMemory.rerankEnabled ? 'api' : 'hybrid';
+        }
         // but auto/saveMode stayed false/'draft' (and an invalid `mode` key was stored).
         if (state.turnSummary && state.turnSummary.enabled === true && state.turnSummary.auto !== true
             && (Object.hasOwn(state.turnSummary, 'mode') || (state.workflowMode === 'generic' && state.automation?.autoCommit === true))) {

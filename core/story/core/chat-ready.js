@@ -8,6 +8,8 @@
 // So a chat counts as ready when CHAT_CHANGED (or a settled start-up) recorded it, and since then neither the chat id,
 // the metadata object (1.13+ may swap it for a copy with the same integrity slug) nor a non-empty chat went away.
 // The integrity slug is only extra evidence: SillyTavern 1.12 does not write one.
+import { stripPostReplyTags } from '../shared/text.js';
+
 function fnv1a(text) {
     const source = String(text || '');
     let hash = 2166136261;
@@ -41,16 +43,26 @@ export function resolveChatScope(context) {
     return charStable ? `character:${charStable}` : '';
 }
 
-function anchorEntry(chat, i) {
+function anchorEntry(chat, i, { stripTags = false } = {}) {
     const m = chat?.[i];
     if (!m || typeof m !== 'object') return null;
+    const rawMes = String(m.mes || '');
+    const mes = stripTags ? stripPostReplyTags(rawMes).trim() : rawMes;
     return [
         i,
         !!m.is_user,
         String(m.name || '').trim(),
         String(m.send_date || '').trim(),
-        String(m.mes || '').slice(0, 160),
+        mes.slice(0, 160),
     ];
+}
+
+function floorIdentityAnchor(chat, i) {
+    const m = chat?.[i];
+    if (!m || typeof m !== 'object') return '';
+    const date = String(m.send_date || '').trim();
+    if (!date) return '';
+    return fnv1a(JSON.stringify([i, !!m.is_user, date]));
 }
 
 /** Stable fingerprint of the first post-greeting turn (floor 1).
@@ -58,14 +70,20 @@ function anchorEntry(chat, i) {
  * using only floor 1 keeps the anchor invariant as a brand-new chat grows from 2 → 3 → N floors. */
 export function computeChatAnchor(chat) {
     if (!Array.isArray(chat) || chat.length < 2) return '';
-    const first = anchorEntry(chat, 1);
+    const first = anchorEntry(chat, 1, { stripTags: true });
+    return first ? fnv1a(JSON.stringify([first])) : '';
+}
+
+function computeRawSingleFloorAnchor(chat) {
+    if (!Array.isArray(chat) || chat.length < 2) return '';
+    const first = anchorEntry(chat, 1, { stripTags: false });
     return first ? fnv1a(JSON.stringify([first])) : '';
 }
 
 /** Legacy 1.0.70–1.0.72 two-floor anchor (floors 1..2) accepted during seamless upgrade so existing saves are never wiped. */
 export function computeLegacyTwoFloorAnchor(chat) {
     if (!Array.isArray(chat) || chat.length < 3) return '';
-    const sample = [anchorEntry(chat, 1), anchorEntry(chat, 2)].filter(Boolean);
+    const sample = [anchorEntry(chat, 1, { stripTags: false }), anchorEntry(chat, 2, { stripTags: false })].filter(Boolean);
     return sample.length === 2 ? fnv1a(JSON.stringify(sample)) : '';
 }
 
@@ -74,6 +92,8 @@ export function anchorMatchesChat(savedAnchor, chat) {
     const current = computeChatAnchor(chat);
     if (!current) return true;
     if (savedAnchor === current) return true;
+    const rawSingle = computeRawSingleFloorAnchor(chat);
+    if (rawSingle && savedAnchor === rawSingle) return true;
     const legacy = computeLegacyTwoFloorAnchor(chat);
     return !!(legacy && savedAnchor === legacy);
 }
@@ -99,6 +119,7 @@ export function createChatGate({ getContext, getMetadata, getChat } = {}) {
             metadata,
             integrity: String(metadata.integrity || ''),
             anchor: computeChatAnchor(chat),
+            floorIdAnchor: floorIdentityAnchor(chat, 1),
             hadMessages: (chat?.length || 0) > 0,
         };
         return true;
@@ -116,20 +137,42 @@ export function createChatGate({ getContext, getMetadata, getChat } = {}) {
         const context = getContext?.();
         const metadata = getMetadata?.();
         if (!hasOwner(context) || chatIdOf(context) !== loaded.chatId || !metadata || typeof metadata !== 'object') return false;
-        const scope = resolveChatScope(context);
-        if (loaded.scope && scope && scope !== loaded.scope) return false;
-        if (metadata !== loaded.metadata) {
-            if (!loaded.integrity || metadata.integrity !== loaded.integrity) return false;
-            loaded.metadata = metadata;
-        }
         const chat = getChat?.();
+        const sameIntegrity = Boolean(loaded.integrity && metadata.integrity === loaded.integrity);
+        const scope = resolveChatScope(context);
+        if (loaded.scope && scope && scope !== loaded.scope) {
+            if (sameIntegrity || metadata === loaded.metadata) loaded.scope = scope;
+            else return false;
+        }
+        if (metadata !== loaded.metadata) {
+            const nextIntegrity = String(metadata.integrity || '');
+            const sameStoryObj = Boolean(loaded.metadata?.bakemonoMemory && metadata.bakemonoMemory === loaded.metadata.bakemonoMemory);
+            if (loaded.integrity || nextIntegrity) {
+                if (!sameIntegrity && !sameStoryObj) return false;
+            } else if (!sameStoryObj && !anchorMatchesChat(loaded.anchor, chat)) {
+                return false;
+            }
+            loaded.metadata = metadata;
+            if (nextIntegrity) loaded.integrity = nextIntegrity;
+        }
         const length = chat?.length || 0;
         if (length > 0) loaded.hadMessages = true;
         else if (loaded.hadMessages) return false;
         const anchor = computeChatAnchor(chat);
+        const curFloorId = floorIdentityAnchor(chat, 1);
         if (anchor) {
-            if (!loaded.anchor) loaded.anchor = anchor;
-            else if (anchor !== loaded.anchor) return false;
+            if (!loaded.anchor) {
+                loaded.anchor = anchor;
+                loaded.floorIdAnchor = curFloorId;
+            } else if (!anchorMatchesChat(loaded.anchor, chat)) {
+                // In-place edit or swipe on floor 1 inside the exact same open chat file must not lock out saves.
+                if (sameIntegrity || metadata === loaded.metadata || (loaded.floorIdAnchor && curFloorId === loaded.floorIdAnchor)) {
+                    loaded.anchor = anchor;
+                    if (curFloorId) loaded.floorIdAnchor = curFloorId;
+                } else {
+                    return false;
+                }
+            }
         }
         return true;
     }
@@ -141,12 +184,19 @@ export function createChatGate({ getContext, getMetadata, getChat } = {}) {
         const metadata = getMetadata?.();
         if (!context || !hasOwner(context)) return false;
         const chatId = chatIdOf(context);
+        const sameIntegrity = Boolean(loaded.integrity && metadata?.integrity === loaded.integrity);
         const scope = resolveChatScope(context);
         if (chatId && chatId !== loaded.chatId) return true;
-        if (loaded.scope && scope && scope !== loaded.scope) return true;
-        if (metadata && metadata !== loaded.metadata && (!loaded.integrity || metadata.integrity !== loaded.integrity)) return true;
-        const anchor = computeChatAnchor(getChat?.());
-        if (loaded.anchor && anchor && anchor !== loaded.anchor) return true;
+        if (loaded.scope && scope && scope !== loaded.scope && !sameIntegrity && metadata !== loaded.metadata) return true;
+        if (metadata && metadata !== loaded.metadata && (loaded.integrity || metadata.integrity) && !sameIntegrity) return true;
+        const chat = getChat?.();
+        const anchor = computeChatAnchor(chat);
+        if (loaded.anchor && anchor && !anchorMatchesChat(loaded.anchor, chat)) {
+            const curFloorId = floorIdentityAnchor(chat, 1);
+            if (!sameIntegrity && metadata !== loaded.metadata && (!loaded.floorIdAnchor || curFloorId !== loaded.floorIdAnchor)) {
+                return true;
+            }
+        }
         return false;
     }
 

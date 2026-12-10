@@ -215,6 +215,14 @@ export function journalApp(ctx) {
           <span class="jn-camp-plate"><strong>${esc(h.name || '冒险者')}</strong><small>主角</small></span>
         </div>`;
 
+    const cleanExtras = (w.extras || []).filter(e => e?.value && String(e.value).length <= 28);
+    const myBagCount = items.filter(it => it.owner === 'me').length;
+    const fallbackHeroChips = (!h.meters?.length && !h.stats?.length && !h.tags?.length && !h.wear && !cleanExtras.length && s.hasContent)
+      ? `<div class="jn-camp-stats">
+          <div class="jn-stat-chip"><small>随身行囊</small><b>${myBagCount} 件</b></div>
+          <div class="jn-stat-chip"><small>当前事项</small><b>${activeQuests.length} 项</b></div>
+        </div>`
+      : '';
     // Hero RPG Stage (Side-by-Side: Left Character Standee + Right Protagonist HUD)
     const campStage = `<section class="jn-camp-stage jn-scene">${spark()}
       <div class="jn-camp-split">
@@ -226,8 +234,10 @@ export function journalApp(ctx) {
           </div>
           ${h.meters?.length ? `<div class="jn-meters">${h.meters.slice(0, 3).map(m => gaugeHTML(m, true)).join('')}</div>` : ''}
           ${h.stats?.length ? `<div class="jn-camp-stats">${h.stats.slice(0, 4).map(st => `<div class="jn-stat-chip"><small>${esc(st.label)}</small><b>${esc(st.value)}</b></div>`).join('')}</div>` : ''}
+          ${h.tags?.length ? `<div class="jn-camp-extras">${h.tags.slice(0, 2).map(t => `<span class="jn-pill">${esc(t)}</span>`).join('')}</div>` : ''}
           ${h.wear ? `<button type="button" class="jn-camp-wear" data-action="open-wardrobe">${icon('hanger')}<span>${esc(h.wear)}</span>${icon('next')}</button>` : ''}
-          ${(w.extras || []).length ? `<div class="jn-camp-extras">${w.extras.slice(0, 2).map(e => `<span class="jn-pill">${esc(e.label)}：${esc(e.value)}</span>`).join('')}</div>` : ''}
+          ${cleanExtras.length ? `<div class="jn-camp-extras">${cleanExtras.slice(0, 2).map(e => `<span class="jn-pill">${esc(e.label)}：${esc(e.value)}</span>`).join('')}</div>` : ''}
+          ${fallbackHeroChips}
         </div>
       </div>
       <div class="jn-camp-foot">

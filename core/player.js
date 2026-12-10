@@ -452,8 +452,8 @@ export class DialoguePlayer {
  /** Starts making the line at `index` now (one ahead of the one about to play); null when there is nothing to make. */
  makeAhead(index, signal) {
   const line = this.queue[index], s = this.settingsOverride || this.settings();
-  if (line?.narration && s.narration?.voice !== 'role') return null;
-  const route = line && findRoute(s.routes, line.role);
+  if (!line || (line.narration && s.narration?.voice !== 'role')) return null;
+  const route = findRoute(s.routes, line.role);
   if (!route?.voice?.trim() && !(route?.engine === 'fish' && s.connections.fish.params.references.length) && !(route?.engine === 'mini' && s.connections.mini.params.timbre_weights.length)) return null;
   const made = this.make(line, route, s, signal, () => {}, () => !signal.aborted && this.valid());
   made.catch(() => {});

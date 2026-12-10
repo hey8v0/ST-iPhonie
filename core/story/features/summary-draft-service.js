@@ -1,5 +1,7 @@
 import {newSummaryId, getSummaryStatus, invalidateSummaryGraph, resolveSummaryGraph} from '../memory/summary-provenance.js';
 import {undoSummaryChanges} from '../memory/summary-transaction.js';
+import {stripPostReplyTags, proseStillIntact} from '../shared/text.js';
+import {parseMissingSummaryBatchResult} from '../summary/draft-parser.js';
 export function createSummaryDraftService({
     getChat,
     ensureState,
@@ -187,7 +189,7 @@ export function createSummaryDraftService({
         }
     }
     
-    function getMissingSummaryDraftConflict(draft, state = ensureState()) {
+    function getMissingSummaryDraftConflict(draft, state = ensureState(), { allowContentDrift = false } = {}) {
         const targetMessageId = Number(draft?.metadata?.targetMessageId);
         if (!Number.isFinite(targetMessageId) || !getChat()[targetMessageId]) {
             return '目标楼层不存在，可能已经被删除。';
@@ -199,8 +201,15 @@ export function createSummaryDraftService({
         if (messageHasConfiguredSummary(message, state)) {
             return '目标楼层已经包含摘要块。';
         }
+        if (allowContentDrift) return '';
         const expectedHash = String(draft?.metadata?.targetMessageHash || '');
-        if (expectedHash && getHash(String(message.mes || '')) !== expectedHash) {
+        const strippedExpected = String(draft?.metadata?.strippedTargetMessageHash || '');
+        const rawMes = String(message.mes || '');
+        const rawHash = getHash(rawMes);
+        const strippedHash = getHash(stripPostReplyTags(rawMes).trim());
+        if (expectedHash && rawHash !== expectedHash && strippedHash !== expectedHash
+            && (!strippedExpected || strippedHash !== strippedExpected)
+            && !proseStillIntact(rawMes, draft?.metadata)) {
             return '目标楼层正文已经变化，请重新补写。';
         }
         return '';
@@ -209,8 +218,12 @@ export function createSummaryDraftService({
     async function commitMissingSummaryDraft(draftIndex, editedContent = null, options = {}) {
         const state = ensureState();
         const draft = state.drafts[draftIndex];
-        const conflict = getMissingSummaryDraftConflict(draft, state);
+        const conflict = getMissingSummaryDraftConflict(draft, state, { allowContentDrift: !options.silent });
         if (conflict) {
+            if (draft) {
+                draft.metadata ||= {};
+                draft.metadata.inputError = conflict;
+            }
             toastr.warning(conflict);
             return null;
         }
@@ -219,7 +232,7 @@ export function createSummaryDraftService({
         const message = getChat()[targetMessageId];
         const stateSnapshot = captureSummaryState(state);
         const messageSnapshot = captureMessage(message);
-        const content = normalizeGeneratedBakemono(editedContent ?? draft.content);
+        const content = normalizeGeneratedBakemono(editedContent ?? draft.content, { forceTag: true });
         try {
             const original = String(message.mes || '').trimEnd();
             updateChatMessageText(message, `${original}\n\n${content}`);
@@ -315,7 +328,7 @@ export function createSummaryDraftService({
             for (const draft of ready) {
                 const targetMessageId = Number(draft.metadata.targetMessageId);
                 const message = getChat()[targetMessageId];
-                const content = normalizeGeneratedBakemono(draft.content);
+                const content = normalizeGeneratedBakemono(draft.content, { forceTag: true });
                 const original = String(message.mes || '').trimEnd();
                 updateChatMessageText(message, `${original}\n\n${content}`);
                 appliedDraftIds.add(draft.id);
@@ -441,13 +454,15 @@ export function createSummaryDraftService({
         // A 整理事实 result held for review: applying it is the facts controller's job, not a summary save.
         if (draft.kind === blockTypes.FACTS) return await applyFactsDraft?.(draft.id, options);
 
-        try { summarySources?.validate(draft.metadata?.inputSnapshot,state); }
+        try { summarySources?.validate(draft.metadata?.inputSnapshot, state, { allowContentDrift: !options.silent }); }
         catch(error){
             draft.metadata ||= {}; draft.metadata.inputError=error.message;
+            saveState();
             renderWorkbenchScope(workbenchRenderScopes.DRAFTS, `未激活，草稿已保留：${error.message}`);
             toastr.warning(`草稿未写入长期记忆：${error.message}`);
             return null;
         }
+        if (draft.metadata?.inputError) delete draft.metadata.inputError;
 
         const stateSnapshot = captureSummaryState(state);
     
@@ -587,20 +602,38 @@ export function createSummaryDraftService({
             toastr.warning('没有找到这个草稿。');
             return;
         }
+        if (draft.kind === blockTypes.FACTS) {
+            throw new Error('剧情事实草案不支持单条重生成，可先丢弃后再点击「整理剧情事实」。');
+        }
+        const isMissing = draft.metadata?.appendMode === 'missing_summary';
         renderWorkbenchScope(workbenchRenderScopes.DRAFTS, '正在重新总结草稿，请稍等...');
-        if(draft.metadata?.appendMode!=='missing_summary')summarySources?.validate(draft.metadata?.inputSnapshot,state);
+        if (!isMissing) summarySources?.validate(draft.metadata?.inputSnapshot, state);
         await runGeneration('正在重新生成草稿...', async () => {
-            const result = normalizeGeneratedBakemono(await callGenerationModel({
+            const rawReply = await callGenerationModel({
                 requestKind: draft.kind,
                 prompt: draft.prompt,
                 systemPrompt: draft.kind === blockTypes.EPIC ? buildEpicSystemPrompt() : buildStageSystemPrompt(),
-            }));
+            });
+            let result;
+            if (isMissing && Number.isFinite(Number(draft.metadata?.targetMessageId))) {
+                const targetId = Number(draft.metadata.targetMessageId);
+                const parsedBatch = parseMissingSummaryBatchResult(
+                    rawReply,
+                    { metadata: { missingTargets: [{ messageId: targetId }] } },
+                    val => normalizeGeneratedBakemono(val, { forceTag: true }),
+                );
+                result = parsedBatch.find(item => Number(item.target?.messageId) === targetId)?.content
+                    || normalizeGeneratedBakemono(rawReply, { forceTag: true });
+            } else {
+                result = normalizeGeneratedBakemono(rawReply);
+            }
             if(ensureState()!==state)throw Error('聊天已切换，返回未写入');
-            if(draft.metadata?.appendMode!=='missing_summary')summarySources?.validate(draft.metadata?.inputSnapshot,state);
+            if (!isMissing) summarySources?.validate(draft.metadata?.inputSnapshot, state);
             draft.content = result;
+            if (draft.metadata?.inputError) delete draft.metadata.inputError;
             draft.title = draft.metadata?.lockTitle ? (draft.title || draft.metadata?.suggestedTitle || getDefaultDraftTitle(draft.kind, state)) : getBlockTitle(result, draft.title);
             draft.createdAt = new Date().toISOString();
-            persistSharedConfigurationFromState(state);
+            saveState();
             renderWorkbenchScope(workbenchRenderScopes.DRAFTS, '草稿已重新生成。');
             toastr.success('草稿已重新生成。');
         }, '草稿已重新生成', workbenchRenderScopes.DRAFTS);
@@ -625,6 +658,20 @@ export function createSummaryDraftService({
             return;
         }
         const stateSnapshot = captureSummaryState(state);
+        const touchedMessageIds = [];
+        const messageSnapshots = new Map();
+        if (commit.action === 'append_missing_summary') {
+            const targetId = Number(commit.draft?.metadata?.targetMessageId ?? commit.summary?.sourceMessageIds?.[0]);
+            const message = Number.isFinite(targetId) ? getChat()[targetId] : null;
+            if (message && commit.summary?.content) {
+                const stripped = removeExactTextBlock(message.mes || '', commit.summary.content);
+                if (stripped !== null) {
+                    messageSnapshots.set(targetId, captureMessage(message));
+                    updateChatMessageText(message, stripped);
+                    touchedMessageIds.push(targetId);
+                }
+            }
+        }
         state.history.shift();
     
         removeSummaryByHash(commit.kind, commit.summaryHash);
@@ -632,10 +679,14 @@ export function createSummaryDraftService({
         state.coveredBlockHashes = state.coveredBlockHashes.filter(hash => !(commit.coveredBlockHashes || []).includes(hash));
         state.coveredStageHashes = state.coveredStageHashes.filter(hash => !(commit.coveredStageHashes || []).includes(hash));
         state.drafts.unshift(commit.draft);
+        if (touchedMessageIds.length) {
+            scanBakemonoBlocks({ persist: false });
+        }
         updateInjectionFromSummaries();
         try {
-            await persistSummaryStateDurably();
+            await persistSummaryStateDurably(touchedMessageIds);
         } catch (error) {
+            for (const [mid, snap] of messageSnapshots) restoreMessage(getChat()[mid], snap);
             restoreSummaryState(stateSnapshot, state);
             showDurableSaveFailure(error);
             return;
@@ -825,7 +876,7 @@ export function createSummaryDraftService({
                 userTitle: nextTitle,
                 userTitleUpdatedAt: new Date().toISOString(),
             },
-            content: normalizeGeneratedBakemono(content || found.summary.content || ''),
+            content: normalizeGeneratedBakemono(content !== undefined && content !== null ? content : (found.summary.content || '')),
         };
         nextSummary.contentHash = getHash(nextSummary.content);
         found.list[found.index] = nextSummary;
@@ -979,13 +1030,19 @@ export function createSummaryDraftService({
         state.coveredStageHashes=[...graph.coveredStageHashes,...graph.coveredEpicHashes];
     }
     
-    function normalizeGeneratedBakemono(result) {
+    function normalizeGeneratedBakemono(result, { forceTag = false } = {}) {
         const state = ensureState();
-        if (state.outputMode === 'plain') {
-            return String(result || '').trim();
+        const raw = String(result || '').trim();
+        if (!forceTag && state.outputMode === 'plain') {
+            return raw;
         }
-        const includeTags = unique([...parseList(state.scanRules.includeTags), 'bakemono']).join(',');
-        const blocks = extractConfiguredSegments(result, {
+        const hasDetails = /<details\b/i.test(raw);
+        const configuredTags = parseList(state.scanRules.includeTags)
+            .filter(tag => !(hasDetails && /^(?:<\/?\s*)?summary(?:\b|:|$)/i.test(String(tag || '').trim())));
+        // Always check `<bakemono>` first so outer `<bakemono><details><summary>...</summary>...</details></bakemono>`
+        // is never truncated to an inner `<summary>` header when users configure custom `includeTags`.
+        const includeTags = unique(['bakemono', ...configuredTags]).join(',');
+        const blocks = extractConfiguredSegments(raw, {
             ...state.scanRules,
             mode: 'tag',
             includeTags,
@@ -994,7 +1051,7 @@ export function createSummaryDraftService({
         if (blocks.length) {
             return blocks[0].content;
         }
-        return `<bakemono>\n${String(result || '').trim()}\n</bakemono>`;
+        return `<bakemono>\n${raw}\n</bakemono>`;
     }
 
     return {

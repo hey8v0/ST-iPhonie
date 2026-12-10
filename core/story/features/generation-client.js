@@ -60,7 +60,7 @@ export function createGenerationClient({
         const state = ensureState();
         if (state.automation.apiProvider !== 'custom') {
             recordRequest(state, requestKind);
-            return await generateRaw({ prompt, systemPrompt });
+            return await generateRaw({ prompt, systemPrompt, signal });
         }
     
         const config = state.automation.customApi || {};

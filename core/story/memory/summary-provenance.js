@@ -1,4 +1,4 @@
-import {getHash, stripConfiguredTags, extractConfiguredTagBlocks, parseList, filterTextByConfiguredTags} from '../shared/text.js';
+import {getHash, stripConfiguredTags, extractConfiguredTagBlocks, parseList, filterTextByConfiguredTags, POST_REPLY_TAGS, stripPostReplyTags, buildProseAnchors, proseStillIntact} from '../shared/text.js';
 import {stripPostProcessNoise} from '../shared/prompt-utils.js';
 
 const cache = new WeakMap();
@@ -47,21 +47,45 @@ const refFloor = ref => Number.isInteger(ref.floor) ? '第 '+ref.floor+' 楼' : 
 // floor) is not a change to the story, so source checks also try the current list, not only the one recorded
 // when the summary was made.
 const currentExcludes = state => [...new Set([...parseList(state.scanRules?.excludeTags), ...parseList(state.vectorMemory?.excludeTags)])];
-function consumedText(message, input, tags, unpaired) {
-    const mes = unpaired ? stripConfiguredTags(message.mes || '', tags, {unpaired:true}) : (message.mes || '');
+function consumedText(message, input, tags, unpaired, postReply = false) {
+    const rawMes = postReply ? stripPostReplyTags(message.mes || '') : (message.mes || '');
+    const mes = unpaired ? stripConfiguredTags(rawMes, tags, {unpaired:true}) : rawMes;
     const text = stripConfiguredTags(mes, tags).trim();
     if (input.kind === 'tag') {
         const matches = extractConfiguredTagBlocks(text,[input.tag]);
-        return matches.length === input.tagCount ? {consumed:matches[input.ordinal]?.content} : {countChanged:true};
+        return {
+            consumed: matches[input.ordinal]?.content,
+            allMatches: matches.map(m => m.content),
+            countChanged: matches.length !== input.tagCount,
+        };
     }
     return {consumed: input.filter === 'turn-v1' ? stripPostProcessNoise(filterTextByConfiguredTags(mes, {excludeTags:tags,includeTags:input.includeTags || []})) : text};
 }
 function readsSame(state, message, input) {
     const recorded = input.excludeTags || [];
     const widened = [...new Set([...recorded, ...currentExcludes(state)])];
-    const tries = [[recorded,false],[widened,false],[widened,true]].map(([tags,unpaired]) => consumedText(message,input,tags,unpaired));
-    return {same: tries.some(({consumed}) => typeof consumed === 'string' && getHash(consumed) === input.revision && consumed.length === input.length),
-        countChanged: tries.every(t => t.countChanged)};
+    const withPost = [...new Set([...widened, ...POST_REPLY_TAGS])];
+    const tries = [
+        [recorded,false,false],
+        [widened,false,false],
+        [widened,true,false],
+        [withPost,true,true],
+    ].map(([tags,unpaired,postReply]) => consumedText(message,input,tags,unpaired,postReply));
+    const matchesExpected = consumed => {
+        if (typeof consumed !== 'string') return false;
+        if (getHash(consumed) === input.revision && consumed.length === input.length) return true;
+        // Also match when the input itself had post-reply tags at capture time or after async tagging.
+        const strippedConsumed = stripPostReplyTags(consumed).trim();
+        if (input.strippedRevision && getHash(strippedConsumed) === input.strippedRevision) return true;
+        // Plugin-agnostic core prose tolerance: third-party plugins injecting theaters, pictures, options or variables
+        // anywhere around the story on the same swipe leave the summarized narrative sentences intact.
+        if (input.kind === 'body' && (input.proseRevision || input.proseAnchors?.length)) {
+            return proseStillIntact(consumed, input);
+        }
+        return false;
+    };
+    const same = tries.some(t => matchesExpected(t.consumed) || (Array.isArray(t.allMatches) && t.allMatches.some(matchesExpected)));
+    return {same, countChanged: !same && tries.every(t => t.countChanged)};
 }
 // The source record can be lost (another device saved over it, a branch) while the floor itself is untouched:
 // then the recorded floor still reads the same and is used.
@@ -71,12 +95,12 @@ const recordedFloorReadsSame = (state, input) => {
 };
 // Current floor of a body/tag input, or null when it cannot be found any more.
 function locateInput(state, input) {
-    const source = (state.chronicle?.sources || []).find(s => s.id === input.sourceId);
+    const source = (state.chronicle?.sources || []).find(s => s?.id === input.sourceId);
     if (source && chats.get(state)?.[source.floor]) return source.floor;
     return recordedFloorReadsSame(state, input) ? input.floor : null;
 }
 function checkSource(state, input, sourcesById = null) {
-    const source = sourcesById ? sourcesById.get(input.sourceId) : (state.chronicle?.sources || []).find(s => s.id === input.sourceId);
+    const source = sourcesById ? sourcesById.get(input.sourceId) : (state.chronicle?.sources || []).find(s => s?.id === input.sourceId);
     const message = chats.get(state)?.[source?.floor];
     if (!source || !message) {
         if (recordedFloorReadsSame(state, input)) return ok();
@@ -94,7 +118,7 @@ export function resolveSummaryGraph(state) {
     const signature = getHash(JSON.stringify([nodes,state.chronicle?.sources,state.chronicle?.links,currentExcludes(state)]));
     if (cache.get(state)?.signature === signature) return cache.get(state);
     const byKey = new Map(), byHash = new Map();
-    const sourcesById = new Map((state.chronicle?.sources || []).map(s => [s.id, s]));
+    const sourcesById = new Map((state.chronicle?.sources || []).filter(s => s && s.id).map(s => [s.id, s]));
     for (const node of nodes) {
         // Type is part of legacy identity, until explicit repair assigns stable IDs.
         node.key = node.id || node.type+':'+node.hash;
@@ -174,8 +198,8 @@ export function resolveSummaryGraph(state) {
         const swipes = swipeSpellings(message);
         if (!ref.memoryRevision && message && swipes.some(swipe => getHash(`${message.mes || ''}|${swipe}|${!!message.is_user}`) === ref.revision)) return ok();
         if (ref.memoryRevision && message) {
-            const tags = [...new Set([...currentExcludes(state), 'script', 'style'])];
-            const mes = stripConfiguredTags(stripConfiguredTags(message.mes || '', tags, {unpaired:true}), tags).trim();
+            const tags = [...new Set([...currentExcludes(state), ...POST_REPLY_TAGS, 'script', 'style'])];
+            const mes = stripConfiguredTags(stripConfiguredTags(stripPostReplyTags(message.mes || ''), tags, {unpaired:true}), tags).trim();
             if (swipes.some(swipe => getHash(`${mes}|${swipe}|${!!message.is_user}`) === ref.memoryRevision)) return ok();
         }
         return failure('source_changed',refFloor(ref)+'的原输入版本变化');
@@ -204,7 +228,7 @@ export function resolveSummaryGraph(state) {
             if (by) result.set(node.key, failure('replaced', '已有新生成的版本' + (by.title ? '「' + by.title + '」' : ''), [node.key]));
         }
     }
-    const sourceById = new Map((state.chronicle?.sources || []).map(source => [source.id, source]));
+    const sourceById = sourcesById;
     const scannedByFloor = new Map();
     for (const node of nodes) if (!node.saved) {
         if (!scannedByFloor.has(node.messageId)) scannedByFloor.set(node.messageId, []);
@@ -291,7 +315,9 @@ export function captureSummaryInputs(state,chat,blocks,chatId='') {
         if(!source || source.ambiguous)throw Error('正文来源缺失或身份不唯一');
         const excludeTags=Array.isArray(block.sourceExcludeTags)?block.sourceExcludeTags:parseList(state.scanRules?.excludeTags);
         const text=stripConfiguredTags(chat[block.messageId]?.mes||'',excludeTags).trim();
-        const input={kind:'body',sourceId:source.id,floor:block.messageId,variant:source.variant||'',excludeTags,revision:getHash(block.content||''),length:String(block.content||'').length,hash:block.hash};
+        const strippedBlockContent = stripPostReplyTags(block.content || '').trim();
+        const proseAnchorFields = buildProseAnchors(block.content || '');
+        const input={kind:'body',sourceId:source.id,floor:block.messageId,variant:source.variant||'',excludeTags,revision:getHash(block.content||''),strippedRevision:getHash(strippedBlockContent),...proseAnchorFields,length:String(block.content||'').length,hash:block.hash};
         if(block.sourceFilter)Object.assign(input,{filter:block.sourceFilter,includeTags:block.sourceIncludeTags || []});
         if(block.sourceKind==='tag' || (block.matchedTag && block.matchedTag!=='全文')){
             const matches=extractConfiguredTagBlocks(text,[block.matchedTag]);
@@ -305,20 +331,37 @@ export function captureSummaryInputs(state,chat,blocks,chatId='') {
     if(!inputs.length)throw Error('没有可核验的来源材料');
     return {version:2,chatId,inputs};
 }
-export function validateSummaryInputs(state,snapshot,chatId='') {
+export function validateSummaryInputs(state,snapshot,chatId='',options={}) {
+    const {allowContentDrift=false} = options || {};
     if(!snapshot || snapshot.version!==2 || !Array.isArray(snapshot.inputs))throw Error('草稿缺少生成输入快照，请重新选择材料生成；原草稿已保留');
-    if(snapshot.chatId && chatId && snapshot.chatId!==chatId)throw Error('聊天已切换，旧草稿不能绑定当前聊天');
+    if(snapshot.chatId && chatId && snapshot.chatId!==chatId) {
+        // Tolerate character card rename (scope changed while chat:<id> suffix is identical) or integrity<->chatId transition on the same open state.
+        const snapChatPart = String(snapshot.chatId).split('|chat:')[1] || '';
+        const curChatPart = String(chatId).split('|chat:')[1] || '';
+        const curIntegrity = String(state?.chatGuard?.ownerIntegrity || '').trim();
+        const sameChatTail = Boolean(snapChatPart && curChatPart && (snapChatPart === curChatPart || (curIntegrity && (snapChatPart === curIntegrity || curChatPart === curIntegrity))));
+        if (!sameChatTail) throw Error('聊天已切换，旧草稿不能绑定当前聊天');
+    }
     const graph=resolveSummaryGraph(state);
     for(const input of snapshot.inputs){
         if(input.kind==='summary'){
             const node=graph.byKey.get(input.id);
-            if(!node)throw Error('来源摘要已删除，请从底层重建');
+            if(!node){ if(allowContentDrift)continue; throw Error('来源摘要已删除，请从底层重建'); }
             const status=graph.result.get(node.key);
-            if(!status.valid)throw Error('来源需重建：'+status.reason);
-            if(getHash(node.content||'')!==input.revision || inputSignature(node.provenance || state.chronicle?.links?.[node.hash]?.binding)!==input.sourceSignature)
+            if(!status.valid){
+                if(allowContentDrift && !status.hard && !hardFailures.has(status.code))continue;
+                throw Error('来源需重建：'+status.reason);
+            }
+            if(getHash(node.content||'')!==input.revision || inputSignature(node.provenance || state.chronicle?.links?.[node.hash]?.binding)!==input.sourceSignature){
+                if(allowContentDrift)continue;
                 throw Error('生成输入摘要已变化，原草稿保留，请重新生成');
+            }
         }else{
-            const checked=checkSource(state,input); if(!checked.valid)throw Error('来源需重建：'+checked.reason);
+            const checked=checkSource(state,input);
+            if(!checked.valid){
+                if(allowContentDrift && !hardFailures.has(checked.code) && checked.code!=='ambiguous_identity')continue;
+                throw Error('来源需重建：'+checked.reason);
+            }
         }
     }
     return true;

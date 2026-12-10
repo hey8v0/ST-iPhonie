@@ -233,6 +233,7 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
         text = compose();
     }
     const names = level => ordered.filter(entry => entry.level === level).map(entry => entry.card.name);
-    const plan = { budget: budgetChars, used: text.length, full: names('full'), short: names('short'), named: names('name'), dropped: names('drop'), buffered: buffered.length, ...(sceneFrameLine ? { sceneFrame: sceneFrameLine.replace(/^当前场景帧：/, '') } : {}), over: text.length > budgetChars };
-    return { text, cards: ordered.filter(entry => ['full', 'short'].includes(entry.level)).map(entry => entry.card), omitted: plan.named.length + plan.dropped.length, plan };
+    const injectedCards = ordered.filter(entry => ['full', 'short'].includes(entry.level)).map(entry => entry.card);
+    const plan = { budget: budgetChars, used: text.length, full: names('full'), short: names('short'), named: names('name'), dropped: names('drop'), injectedIds: injectedCards.map(c => c.id), buffered: buffered.length, ...(sceneFrameLine ? { sceneFrame: sceneFrameLine.replace(/^当前场景帧：/, '') } : {}), over: text.length > budgetChars };
+    return { text, cards: injectedCards, omitted: plan.named.length + plan.dropped.length, plan };
 }

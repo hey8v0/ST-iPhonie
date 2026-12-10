@@ -142,6 +142,95 @@ export function removeExactTextBlock(text, block) {
         .trim();
 }
 
+export const POST_REPLY_TAGS = Object.freeze([
+    'sfx', 'ambience', 'bgm', 'i-img', 'phone', 'iphone', 'iphonie', 'outfit',
+]);
+
+/**
+ * Strips tags injected asynchronously after a story reply finishes (separate voice, sound, BGM, picture planning,
+ * phone delivery, wardrobe tags) while keeping dialogue text intact even for tag-only voice formats.
+ */
+export function stripPostReplyTags(text) {
+    let out = String(text || '');
+    if (!out) return '';
+    // Strip optional newline right before standalone post-reply tags so appended `\n<sfx>...` restores exact prose.
+    out = out.replace(/(?:[ \t]*\r?\n)?<(sfx|ambience|bgm|i-img|phone|iphone|iphonie|outfit)(?=\s|>)[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
+    out = stripConfiguredTags(out, POST_REPLY_TAGS, { unpaired: true });
+    // Standard voice format appends <tts>...</tts> right after a quoted translation: drop the appended tag cleanly.
+    out = out.replace(/([”」』"])\s*<(?:i-tts|tts)\b[^>]*>[\s\S]*?<\/(?:i-tts|tts)\s*>/gi, '$1');
+    // Standalone / tag-only voice tags without preceding quotes: keep the spoken text field so prose isn't emptied.
+    out = out.replace(/<(?:i-tts|tts)\b[^>]*>(?:[^|<]*\|[^|<]*\|)?([\s\S]*?)<\/(?:i-tts|tts)\s*>/gi, '$1');
+    return out;
+}
+
+/**
+ * Plugin-agnostic narrative prose extractor: strips code fences, HTML comments, thinking/script/style/details blocks
+ * and [NAME_START]...[NAME_END] status panels, then unwraps any remaining XML/HTML tags (preserving prose inside
+ * outer wrappers like <game> or <content>).
+ */
+export function extractCoreProse(text) {
+    let out = stripPostReplyTags(text);
+    if (!out) return '';
+    out = out
+        .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+        .replace(/^[ \t]*(`{3,}|~{3,})[^\r\n]*(?:\r?\n|$)[\s\S]*?(?:^[ \t]*\1[ \t]*\r?$|(?![\s\S]))/gm, ' ')
+        .replace(/<(style|script|details|think_nya|report_nya|think|thinking|reasoning|thought|analysis)~?(?=[\s>/])[^>]*>[\s\S]*?(?:<\/\1~?\s*>|$)/gi, ' ')
+        .replace(/\[([A-Za-z][\w-]*)_START\][\s\S]*?(?:\[\1_END\]|$)/g, ' ')
+        .replace(/<\/?[A-Za-z\u4e00-\u9fff][\w\u4e00-\u9fff:-]*(?:\s[^<>]*)?>/g, ' ');
+    return out.replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Builds a compact (<150 B) fingerprint + 4 ordered checkpoint slices of the core prose so third-party plugins
+ * injecting arbitrary unknown tags (小剧场, 生图提示词, 状态栏, 选项, 变量块) anywhere around or after the story
+ * never trigger false "正文发生变化" errors on the same swipe.
+ */
+export function buildProseAnchors(text) {
+    const prose = extractCoreProse(text);
+    if (!prose) return { proseRevision: getHash(''), proseLength: 0, proseAnchors: [] };
+    const anchors = [];
+    if (prose.length < 48) {
+        anchors.push(prose);
+    } else {
+        const count = prose.length < 96 ? 2 : 4;
+        const win = Math.min(28, Math.floor(prose.length / count));
+        const maxStart = prose.length - win;
+        for (let i = 0; i < count; i++) {
+            const at = Math.round((maxStart * i) / (count - 1));
+            const slice = prose.slice(at, at + win);
+            if (slice && anchors.at(-1) !== slice) anchors.push(slice);
+        }
+    }
+    return {
+        proseRevision: getHash(prose),
+        proseLength: prose.length,
+        proseAnchors: anchors,
+    };
+}
+
+export function proseStillIntact(currentText, expected) {
+    if (!expected || (!expected.proseRevision && !Array.isArray(expected.proseAnchors))) return false;
+    const current = extractCoreProse(currentText);
+    if (expected.proseRevision && getHash(current) === expected.proseRevision) return true;
+    const anchors = Array.isArray(expected.proseAnchors) ? expected.proseAnchors.filter(Boolean) : [];
+    if (!anchors.length || !current) return false;
+    if ((expected.proseLength ?? anchors[0].length) < 8) {
+        const needle = anchors[0];
+        return current === needle || current.startsWith(`${needle} `) || current.endsWith(` ${needle}`);
+    }
+    let cursor = 0;
+    let matched = 0;
+    for (const anchor of anchors) {
+        const idx = current.indexOf(anchor, cursor);
+        if (idx >= 0) {
+            matched += 1;
+            cursor = idx + 1;
+        }
+    }
+    const required = anchors.length <= 2 ? anchors.length : Math.max(2, anchors.length - 1);
+    return matched >= required;
+}
+
 export function stripTableEditTags(text) {
     return String(text || '')
         .replace(/<tableThink>[\s\S]*?<\/tableThink>/gi, '')

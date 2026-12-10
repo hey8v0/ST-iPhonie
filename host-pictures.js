@@ -218,15 +218,20 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     return plan;
   }
 
+  const sameStoryMsg = (a, b) => !!a && !!b && (a === b || (!!b.send_date && a.send_date === b.send_date && a.name === b.name));
+
   /** Queues one picture. Redrawing adds a version; the earlier versions stay. */
   async function generate(id, tag, {interactive = false, permission = null, valid = null, prepared = null} = {}) {
     const ctx = context(), message = ctx.chat[id], key = jobKey(id, tag), swipe = message?.swipe_id;
     if (!message || preparingImages.has(key) || jobs.get(key)?.state === 'generating' || selectionJobs.has(message)) return;
     const source = storyDrawSource(settings().draw);
     const inputs = prepared?.inputs ?? inputsFor(settings(), tag, message.mes, message), plan = prepared?.plan ?? storyReferences(message, tag, inputs);
-    const current = () => context().chat[id] === message && message.swipe_id === swipe && storyDrawSource(settings().draw) === source &&
-      (!plan.refs.length || settings().draw.storyNaiRef === true) && (!valid || valid()) &&
-      (permission !== 'free' || backend.drawQuote(inputs.params, {refs:plan.refs}).free === true);
+    const current = () => {
+      const live = context().chat[id];
+      return sameStoryMsg(live, message) && live.swipe_id === swipe && storyDrawSource(settings().draw) === source &&
+        (!plan.refs.length || settings().draw.storyNaiRef === true) && (!valid || valid()) &&
+        (permission !== 'free' || backend.drawQuote(inputs.params, {refs:plan.refs}).free === true);
+    };
     preparingImages.add(key);
     try {
       await plan.ready;
@@ -239,9 +244,9 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     try {
       const result = await backend.generateImage({...inputs, refs: plan.refs, allowPaid: permission === 'paid', valid: current, name: 'chat', key, label: '正文图片 · ' + tag.prompt.slice(0, 24)});
       const url = await upload(result.blob, 'st-iphonie-' + Date.now());
-      // Only store the picture when the same message is still there with this tag.
+      // Only store the picture when the same message is still there with this tag (tolerating setChatMessages object clones).
       const now = context().chat[id];
-      if (now === message && now.swipe_id === swipe && parsePictures(now.mes).some(t => t.hash === tag.hash)) {
+      if (sameStoryMsg(now, message) && now.swipe_id === swipe && parsePictures(now.mes).some(t => t.hash === tag.hash)) {
         const list = versionsOf(stored(now, tag.hash));
         list.push({url, photoId: result.photoId, seed: result.seed, width: result.params.width, height: result.params.height, model: result.params.model, steps: result.params.steps, prompt: tag.prompt, characters: inputs.names, referenceRole: plan.name, at: Date.now()});
         keep(now, tag.hash, list, list.length - 1);
@@ -309,10 +314,11 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     try {
       const raw = message.mes, swipe = message.swipe_id, priorSwipe = message.swipes?.[swipe ?? 0];
       const source = force ? withoutPictures(raw) : raw;
-      const {text, count} = await planOnce(id, source, () => context().chat[id] === message && message.mes === raw && message.swipe_id === swipe);
-      if (context().chat[id] !== message || message.mes !== raw || message.swipe_id !== swipe) return false;
+      const {text, count} = await planOnce(id, source, () => { const cur = context().chat[id]; return sameStoryMsg(cur, message) && cur.swipe_id === swipe; });
+      const liveTarget = context().chat[id];
+      if (!sameStoryMsg(liveTarget, message) || liveTarget.swipe_id !== swipe) return false;
       if (!count) throw Error('这次没有挑出画面（试了两次），可以点这层楼右边的小手机工具按钮「给这层楼生图」再试；模型具体回了什么可以在小手机的「日志」App 里看');
-      message.mes = text;
+      liveTarget.mes = text;
       if (Array.isArray(message.swipes)) message.swipes[message.swipe_id ?? 0] = text;
       try { await ctx.saveChat(); }
       catch (error) {
@@ -428,8 +434,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       const audioCount = (result.bgm || 0) + (result.sounds || 0);
       if (!result.voiced && !result.pictured && !audioCount && !sent) {
         pendingAnswers.delete(id);
-        if (!wantVoice && !wantPictures) {
-          stage(id, '本次无需添加背景音乐或音效', {bgm: 0, sounds: 0});
+        if ((!wantVoice || (phoned && quoted === 0)) && !wantPictures) {
+          stage(id, '本次无需添加对白配音、背景音乐或音效', {quoted, bgm: 0, sounds: 0});
           return {voiced: 0, pictured: 0, bgm: 0, sounds: 0, written: false};
         }
         if (wantPictures && !wantVoice && !picturesAllowed()) return {skipped: true};
@@ -463,7 +469,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         if ((bgm || sounds) && audio?.applied) audio.applied(id, {bgm, sounds});
         if (voiced) lined(id);
       }
-      if (wantVoice && !voiced) notice((pictured ? '画面' : '音效/配乐') + '已写入，台词这次没配上，可用「整楼生成语音」重试');
+      if (wantVoice && !voiced && (!phoned || quoted > 0)) notice((pictured ? '画面' : sent ? '手机消息' : '音效/配乐') + '已写入，台词这次没配上，可用「整楼生成语音」重试');
       if (wantPictures && picturesAllowed() && !pictured) notice('台词已写入，画面这次没挑出，可用「给这层楼生图」重试');
       return {voiced, pictured, bgm, sounds, written: true};
     } finally { planning.delete(id); }
@@ -500,13 +506,14 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     afterReplies.set(message, task); replyTasks.set(id, task);
     while(replyTasks.size > 16) replyTasks.delete(replyTasks.keys().next().value);
     task.promise = Promise.resolve().then(async () => {
-      if (context().chat[id] !== message || message.mes !== task.raw || message.swipe_id !== task.swipe || (context().getCurrentChatId?.() ?? context().chatId) !== chat) return;
-      const wantVoice = !!voice?.wanted() && !voice.has(storyScope(message.mes, s.narration).masked);
+      const live = context().chat[id];
+      if (!sameStoryMsg(live, message) || live.swipe_id !== task.swipe || (context().getCurrentChatId?.() ?? context().chatId) !== chat) return;
+      const wantVoice = !!voice?.wanted() && !voice.has(storyScope(live.mes, s.narration).masked);
       const draw = settings().draw;
-      const wantPictures = canDraw() && draw.enabled && draw.mode === 'separate' && !parsePictures(message.mes).length;
-      const wantSounds = !!audio?.soundsWanted?.() && !parseSounds(message.mes).length;
-      const wantBgm = !!audio?.bgmWanted?.() && !parseBgm(message.mes).length;
-      if (!wantVoice && !storyScope(message.mes, s.narration).masked.replace(/<[^>]+>/g, '').trim()) return;
+      const wantPictures = canDraw() && draw.enabled && draw.mode === 'separate' && !parsePictures(live.mes).length;
+      const wantSounds = !!audio?.soundsWanted?.() && !parseSounds(live.mes).length;
+      const wantBgm = !!audio?.bgmWanted?.() && !parseBgm(live.mes).length;
+      if (!wantVoice && !storyScope(live.mes, s.narration).masked.replace(/<[^>]+>/g, '').trim()) return;
       const result = wantVoice || wantPictures || wantSounds || wantBgm
         ? await planReply(id, {voiced: wantVoice, pictured: wantPictures, sounded: wantSounds, bgmed: wantBgm, phoned: true})
         : {written: true};
@@ -520,16 +527,18 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (!canDraw()) return;
     const s = settings(), ctx = context(), message = ctx.chat[id], chat = ctx.getCurrentChatId?.() ?? ctx.chatId, swipe = message?.swipe_id;
     if (!message || message.is_user || message.is_system) return;
-    const current = () => {
-      const now = context();
-      return now.chat[id] === message && message.swipe_id === swipe && (now.getCurrentChatId?.() ?? now.chatId) === chat;
+    const liveMsg = () => {
+      const now = context(), cur = now?.chat?.[id];
+      return sameStoryMsg(cur, message) && cur.swipe_id === swipe && (now.getCurrentChatId?.() ?? now.chatId) === chat ? cur : null;
     };
+    const current = () => !!liveMsg();
     await prepareReply(id,{canDraw});
-    if (!current()) return;
+    const activeAfterPrepare = liveMsg();
+    if (!activeAfterPrepare) return;
     if (!s.draw.enabled) return;
-    registerAppearances(message);
+    registerAppearances(activeAfterPrepare);
     if (!settings().draw.auto || settings().draw.mode === 'manual') return;
-    const tags = parsePictures(message.mes).filter(tag => !stored(message, tag.hash));
+    const tags = parsePictures(activeAfterPrepare.mes).filter(tag => !stored(activeAfterPrepare, tag.hash));
     if (!tags.length) return;
     const source = storyDrawSource(s.draw);
     const authorized = () => !!source && settings().draw.storyPaidSource === source && storyDrawSource(settings().draw) === source;
@@ -538,19 +547,23 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (!backend.drawReady()) return;
     if (!valid()) return;
     for (const tag of tags) {
-      if (!valid()) break;
+      const curMsg = liveMsg();
+      if (!valid() || !curMsg) break;
       if (s.draw.engine === 'nai') try { await backend.naiSubscription(); } catch { /* A relay may omit subscription details. */ }
-      if (!valid() || stored(message,tag.hash) || jobs.has(jobKey(id,tag))) continue;
-      const inputs = inputsFor(settings(),tag,message.mes,message), params = inputs.params;
-      const plan = storyReferences(message, tag, inputs);
+      const latestMsg = liveMsg();
+      if (!valid() || !latestMsg || stored(latestMsg,tag.hash) || jobs.has(jobKey(id,tag))) continue;
+      const inputs = inputsFor(settings(),tag,latestMsg.mes,latestMsg), params = inputs.params;
+      const plan = storyReferences(latestMsg, tag, inputs);
       await plan.ready;
-      if (!valid()) break;
-      if (jobs.has(jobKey(id,tag)) || stored(message,tag.hash)) continue;
+      const postRefMsg = liveMsg();
+      if (!valid() || !postRefMsg) break;
+      if (jobs.has(jobKey(id,tag)) || stored(postRefMsg,tag.hash)) continue;
       const quote = backend.drawQuote(params, {refs:plan.refs});
       const isFree = quote.free === true && !quote.paid;
       if (!isFree && !authorized()) continue;
       const stillWanted = () => {
-        if (!valid() || !parsePictures(message.mes).some(t => t.hash === tag.hash)) return false;
+        const mNow = liveMsg();
+        if (!valid() || !mNow || !parsePictures(mNow.mes).some(t => t.hash === tag.hash)) return false;
         if (!isFree) return authorized();
         const currentQuote = backend.drawQuote(params, {refs:plan.refs});
         return currentQuote.free === true && !currentQuote.paid;
@@ -680,8 +693,11 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       if (settings().draw.mode !== 'manual' && paidSource && paidSource === storyDrawSource(settings().draw) &&
           approval.plan === storyReferences(message, tag, inputsFor(settings(), tag, message.mes, message))) {
         const swipe = message.swipe_id;
-        const valid = () => context().chat[id] === message && message.swipe_id === swipe && backend.drawReady() &&
-          settings().draw.mode !== 'manual' && storyDrawSource(settings().draw) === paidSource && parsePictures(message.mes).some(t => t.hash === tag.hash);
+        const valid = () => {
+          const cur = context().chat[id];
+          return sameStoryMsg(cur, message) && cur.swipe_id === swipe && backend.drawReady() &&
+            settings().draw.mode !== 'manual' && storyDrawSource(settings().draw) === paidSource && parsePictures(cur.mes).some(t => t.hash === tag.hash);
+        };
         generate(id, tag, {permission: 'paid', valid});
       } else generate(id, tag, {interactive: true});
     }

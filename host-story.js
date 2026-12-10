@@ -17,7 +17,7 @@ import { memoryStrategies, normalizeWorkflowState, outputModes, stageSourceModes
 import { migrateBuiltInInjectionDefaults, normalizeInjectionMemoryBody, normalizeLineEndings, renderInjectionTemplate } from './core/story/shared/injection-template.js';
 import { dedupeByHash, unique } from './core/story/shared/collections.js';
 import { migrateBuiltInStructuredPrompt, migrateEpicPromptTimeSpan, migrateStagePromptTimeSpan, renderGenerationPrompt, stripPostProcessNoise } from './core/story/shared/prompt-utils.js';
-import { countKeywordHits, extractAllTaggedBlocks, extractConfiguredTagBlocks, extractTaggedContent, filterTextByConfiguredTags, getHash, matchesAnyKeyword, parseList, parseTagRule, removeExactTextBlock, stripConfiguredTags, stripTableEditTags } from './core/story/shared/text.js';
+import { countKeywordHits, extractAllTaggedBlocks, extractConfiguredTagBlocks, extractTaggedContent, filterTextByConfiguredTags, getHash, matchesAnyKeyword, parseList, parseTagRule, removeExactTextBlock, stripConfiguredTags, stripPostReplyTags, stripTableEditTags } from './core/story/shared/text.js';
 import { parseMissingSummaryBatchResult } from './core/story/summary/draft-parser.js';
 import { embedSpaceKey, normalizeEmbedLimits, rememberEmbeddingModels } from './core/embed.js';
 import { getMultiSummaryLabel, getNextMultiSummaryLevel, getSummaryKindLabel, getSummaryLevel, isActiveSummary } from './core/story/summary/levels.js';
@@ -278,6 +278,50 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const meta = getChatMetadata();
     const existing = meta?.[STORY_STORAGE_KEY];
     return Boolean(existing && typeof existing === 'object');
+  }
+
+  function isAutoActivateEnabled() {
+    ensureGlobalSettings();
+    return extensionSettingsProxy[STORY_STORAGE_KEY]?.autoActivateNewChats === true;
+  }
+
+  function getAutoActivateMode() {
+    ensureGlobalSettings();
+    const mode = extensionSettingsProxy[STORY_STORAGE_KEY]?.autoActivateMode;
+    return ['global', 'tagged', 'auto', 'manual'].includes(mode) ? mode : 'global';
+  }
+
+  function setAutoActivatePreference(enabled, mode = undefined) {
+    ensureGlobalSettings();
+    extensionSettingsProxy[STORY_STORAGE_KEY].autoActivateNewChats = Boolean(enabled);
+    if (['global', 'tagged', 'auto', 'manual'].includes(mode)) {
+      extensionSettingsProxy[STORY_STORAGE_KEY].autoActivateMode = mode;
+    }
+    saveGlobalSettings();
+  }
+
+  function maybeAutoActivateCurrentChat() {
+    if (isConflicted() || !isAutoActivateEnabled() || !hasOpenChat() || !chatGate.isReady()) return false;
+    const meta = getChatMetadata();
+    if (!meta || typeof meta !== 'object') return false;
+    if (meta[STORY_STORAGE_KEY]?.disabledByUser === true) return false;
+    if (isActivated()) return false;
+    const state = ensureState();
+    const preferredMode = getAutoActivateMode();
+    const globalConfig = getActiveGlobalConfig();
+    if ((preferredMode === 'global' || !preferredMode) && globalConfig) {
+      applySharedConfigToState(globalConfig, { state, skipScan: true });
+    } else if (['tagged', 'auto', 'manual'].includes(preferredMode)) {
+      if (globalConfig) applySharedConfigToState(globalConfig, { state, skipScan: true });
+      applyModeToState(state, preferredMode);
+    } else {
+      applyModeToState(state, STORY_MODES.TAGGED);
+      persistSharedConfigurationFromState(state);
+    }
+    scanLoadedSummaries();
+    syncInjection();
+    saveState();
+    return true;
   }
 
   function getRecoveryStorage() {
@@ -543,7 +587,14 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       };
     }
     if (config.injection && typeof config.injection === 'object') {
-      target.injection = { ...clone(defaultState.injection), ...clone(config.injection) };
+      const prevStageOnDemand = target.injection?.stageOnDemand;
+      const prevRecentStages = target.injection?.recentStages;
+      target.injection = {
+        ...clone(defaultState.injection),
+        ...clone(config.injection),
+        ...(config.injection.stageOnDemand === undefined && prevStageOnDemand !== undefined ? { stageOnDemand: prevStageOnDemand } : {}),
+        ...(config.injection.recentStages === undefined && prevRecentStages !== undefined ? { recentStages: prevRecentStages } : {}),
+      };
     }
     if (config.sendTrim && typeof config.sendTrim === 'object') {
       target.sendTrim = { ...clone(defaultState.sendTrim), ...clone(config.sendTrim) };
@@ -559,13 +610,25 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     if (config.generationPrompts && typeof config.generationPrompts === 'object') {
       target.generationPrompts = { ...(target.generationPrompts || {}), ...clone(config.generationPrompts) };
     }
+    const flatPrompts = {};
+    for (const [srcKey, dstKey] of [['story', 'story'], ['missing', 'missing'], ['stage', 'stage'], ['epic', 'epic'], ['factsPrompt', 'facts'], ['summaryLength', 'summaryLength']]) {
+      if (typeof config[srcKey] === 'string' && config[srcKey].trim()) flatPrompts[dstKey] = config[srcKey];
+    }
+    if (Object.keys(flatPrompts).length) {
+      target.generationPrompts = { ...(target.generationPrompts || {}), ...flatPrompts };
+    }
+    if (target.generationPrompts?.summaryLength === 'standard') {
+      target.generationPrompts.summaryLength = 'balanced';
+    }
     if (config.generationTargets && typeof config.generationTargets === 'object') {
       target.generationTargets = {
         stage: { ...clone(defaultGenerationTargets.stage), ...clone(config.generationTargets.stage || {}) },
         epic: { ...clone(defaultGenerationTargets.epic), ...clone(config.generationTargets.epic || {}) },
       };
     }
-    const incomingFactsSettings = config.factsSettings || config.facts?.settings;
+    const incomingFactsSettings = config.factsSettings
+      || config.facts?.settings
+      || (config.facts && typeof config.facts === 'object' && !Array.isArray(config.facts.cards) ? config.facts : null);
     if (incomingFactsSettings && typeof incomingFactsSettings === 'object') {
       target.facts ||= {};
       target.facts.settings = normalizeFactSettings({ ...(target.facts.settings || {}), ...incomingFactsSettings });
@@ -984,6 +1047,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     renderVectorMemorySection,
     retrieveVectorMemoryHits,
     cancelVectorRecall,
+    cancelVectorTimers,
     clearVectorRecall,
     scheduleVectorAutoIndex,
   } = vectorMemoryService;
@@ -1021,6 +1085,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     restoreAutoHiddenMessages,
     restoreHiddenMessages,
     scheduleAutoHideRecent,
+    cancelAutoHideRecent,
     setMessageRangeHidden,
   } = archiveController;
 
@@ -1331,6 +1396,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     findLatestAssistantTurn,
     processLatestTurnSummary,
     scheduleInlineGenerationCapture,
+    cancelInlineCapture,
   } = turnProcessingController;
 
   const factsController = createFactsController({
@@ -1381,7 +1447,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     rebuildMissingTask: task => summaryBackfillController.rebuildMissingTask(task),
     getTaskSourceSignature: task => task.kind === blockTypes.FACTS
       ? factsController.sourceSignature(task)
-      : JSON.stringify((task.sourceMessageIds || []).map(id => [id, getChat()[id] ? getMessageVariantKey(getChat()[id]) : null, getHash(getChat()[id]?.mes || '')])),
+      : JSON.stringify((task.sourceMessageIds || []).map(id => [id, getChat()[id] ? getMessageVariantKey(getChat()[id]) : null, getHash(stripPostReplyTags(getChat()[id]?.mes || '').trim())])),
     getState: ensureState,
     getHash,
     getKindLabel,
@@ -1575,7 +1641,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     chatGate.markLoadedIfSettled();
     ensureGlobalSettings();
     if (isConflicted()) return;
-    if (!isActivated()) {
+    if (!isActivated() && !(chatGate.isReady() && maybeAutoActivateCurrentChat())) {
       clearAllStoryPrompts();
       return;
     }
@@ -1606,6 +1672,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     clearTimeout(metadataSaveTimer); metadataSaveTimer = null;
     foregroundResumeWhenIdle = false;
     factsController.clearIdle?.();
+    cancelAutoHideRecent?.();
+    cancelInlineCapture?.();
+    cancelVectorTimers?.();
     summaryTaskQueue.resetRunning();
     if (isBusy) setBusy(false);
     cancelVectorRecall();
@@ -1614,6 +1683,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     if (isConflicted()) {
       scheduleEmit({ scope: 'chat' });
       return;
+    }
+    if (chatGate.isReady() && !isActivated()) {
+      maybeAutoActivateCurrentChat();
     }
     if (!chatGate.isReady() || !isActivated()) {
       scheduleEmit({ scope: 'chat' });
@@ -1638,6 +1710,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   function chatLoaded() {
     if (!chatGate.isReady()) chatGate.markLoaded();
+    if (!isConflicted() && chatGate.isReady() && !isActivated()) {
+      maybeAutoActivateCurrentChat();
+    }
     if (isConflicted() || !isActivated()) {
       clearAllStoryPrompts();
       scheduleEmit({ scope: 'chat' });
@@ -1656,6 +1731,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   async function messageReceived() {
     syncIfChatDrifted();
+    if (!isConflicted() && !isActivated() && chatGate.isReady()) maybeAutoActivateCurrentChat();
     if (isConflicted() || !isActivated()) return;
     await runMemoryOrchestrator('收到新回复', {
       turnTrigger: 'assistant',
@@ -1667,6 +1743,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   async function messageSent() {
     syncIfChatDrifted();
+    if (!isConflicted() && !isActivated() && chatGate.isReady()) maybeAutoActivateCurrentChat();
     if (isConflicted() || !isActivated()) return;
     const state = ensureState();
     if (!shouldRunTurnProcessing(state.turnSummary, 'user')) return;
@@ -1689,8 +1766,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     scheduleAutoHideRecent('message changed');
     if (eventType !== 'MESSAGE_DELETED') {
       const state = ensureState();
-      state.inlineGeneration.lastProcessedMessageId = null;
-      state.inlineGeneration.lastProcessedSignature = '';
+      scanBakemonoBlocks({ persist: false, render: false });
       scheduleInlineGenerationCapture('消息更新');
       if (state.turnSummary) {
         const lastId = Number(state.turnSummary.lastProcessedMessageId);
@@ -1699,6 +1775,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         if (messageIds.includes(lastRunId) || !messageIds.length) state.turnSummary.lastRun = null;
         if (state.turnSummary.enabled && state.turnSummary.auto) scheduleForegroundResume('消息更新');
       }
+    } else {
+      scanBakemonoBlocks({ persist: false, render: false });
     }
     markVectorIndexDirty('消息变更');
     syncInjection();
@@ -1738,6 +1816,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     clearTimeout(foregroundResumeTimer); foregroundResumeTimer = null;
     for (const id of factsTimers) clearTimeout(id);
     factsTimers.clear();
+    cancelAutoHideRecent?.();
+    cancelInlineCapture?.();
+    cancelVectorTimers?.();
     cancelVectorRecall();
     clearAllStoryPrompts();
   }
@@ -1860,12 +1941,14 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const chatName = String(ctx?.name2 || ctx?.characters?.[ctx?.characterId]?.name || (ctx?.groupId ? '群聊' : '') || '').trim();
     const conflict = isConflicted();
     const presetsMeta = listPresetsMeta();
+    const autoActivateNewChats = isAutoActivateEnabled();
     if (conflict || !chatOpen) {
       return {
         conflict,
         chatOpen,
         chatName,
         activated: false,
+        autoActivateNewChats,
         hasExistingData: hasExistingData(),
         hasGlobalConfig: presetsMeta.hasGlobalConfig,
         presets: presetsMeta,
@@ -1880,6 +1963,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         chatOpen: true,
         chatName,
         activated: false,
+        autoActivateNewChats,
         hasExistingData: hasExistingData(),
         hasGlobalConfig: presetsMeta.hasGlobalConfig,
         presets: presetsMeta,
@@ -1913,7 +1997,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const sendTrimInfo = sendTrim.summary(null, state);
     const factsData = factsController.facts(state);
     const lastFactsInj = factsController.lastInjection(state);
-    const injectedCardIds = new Set(lastFactsInj?.plan?.cards?.map(c => c.id) || lastFactsInj?.injectedIds || []);
+    const injectedCardIds = new Set(lastFactsInj?.plan?.injectedIds || lastFactsInj?.injectedIds || lastFactsInj?.plan?.cards?.map(c => c.id) || []);
     const sceneFrame = deriveSceneFrame({
       chat: getChat(),
       facts: factsData,
@@ -1923,7 +2007,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const summaries = buildSummariesSnapshot(state);
     const hiddenIds = getActualHiddenMessageIds();
     const coveredIds = getSummaryCoveredMessageIds(state);
-    const hidePlan = getAutoHideRecentPlan(state);
+    const hidePlan = getAutoHideRecentPlan(state.autoHideRecent?.preserveRecent ?? defaultState.autoHideRecent.preserveRecent, state);
     const vector = state.vectorMemory || defaultVectorMemory;
     const vectorSources = vectorMemoryService.getVectorSourceMessages(state);
     const drafts = (state.drafts || []).map(draft => ({
@@ -1935,7 +2019,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       range: formatSourceRange(getFiniteMessageIds(draft.sourceMessageIds || [])),
       trigger: draft.trigger || 'manual',
       createdAt: draft.createdAt || '',
-      isMissing: draft.trigger === 'missing_summary' || draft.trigger === 'missing_summary_batch' || draft.metadata?.isMissingSummary === true,
+      inputError: String(draft.metadata?.inputError || ''),
+      isMissing: draft.trigger === 'missing_summary' || draft.trigger === 'missing_summary_batch' || draft.metadata?.isMissingSummary === true || draft.metadata?.appendMode === 'missing_summary',
       isFacts: draft.kind === blockTypes.FACTS,
     }));
     const tasks = (state.taskQueue || []).slice(-30).map(task => ({
@@ -1961,6 +2046,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       chatOpen: true,
       chatName,
       activated: true,
+      autoActivateNewChats,
       mode: detectMode(state),
       hasGlobalConfig: presetsMeta.hasGlobalConfig,
       presets: presetsMeta,
@@ -2000,8 +2086,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         coveredCount: coveredIds.length,
         autoHideEnabled: !!state.autoHideRecent?.enabled,
         preserveRecent: state.autoHideRecent?.preserveRecent ?? defaultState.autoHideRecent.preserveRecent,
-        toHideCount: hidePlan?.toHide?.length || 0,
-        toRestoreCount: hidePlan?.toRestore?.length || 0,
+        toHideCount: hidePlan?.hideIds?.length || 0,
+        toRestoreCount: hidePlan?.restoreIds?.length || 0,
         sendTrimSkipCovered: state.sendTrim?.skipCovered === true,
         sendTrimStripBlocks: state.sendTrim?.stripBlocks === true,
         sendTrimKeepRecent: state.sendTrim?.keepRecent ?? defaultState.sendTrim?.keepRecent ?? 10,
@@ -2131,7 +2217,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         sendTrim: clone(state.sendTrim || defaultState.sendTrim),
         autoHideRecent: clone(state.autoHideRecent || defaultState.autoHideRecent),
         generationPrompts: {
-          summaryLength: state.generationPrompts?.summaryLength || 'standard',
+          summaryLength: state.generationPrompts?.summaryLength === 'standard'
+            ? 'balanced'
+            : (state.generationPrompts?.summaryLength || 'balanced'),
           story: state.generationPrompts?.story || defaultStoryGenerationPrompt,
           stage: state.generationPrompts?.stage || defaultStageGenerationPrompt,
           epic: state.generationPrompts?.epic || defaultEpicGenerationPrompt,
@@ -2172,9 +2260,14 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     };
   }
 
-  async function activate(mode = STORY_MODES.TAGGED) {
+  async function activate(input = STORY_MODES.TAGGED) {
     if (isConflicted()) throw new Error('检测到独立版「剧情剪辑台」插件正在运行，请先关闭它并刷新页面。');
     if (!hasOpenChat()) throw new Error('请先在酒馆里打开一个聊天。');
+    const isObj = input && typeof input === 'object';
+    const mode = isObj ? (input.mode || STORY_MODES.TAGGED) : (input || STORY_MODES.TAGGED);
+    if (isObj && input.autoActivateNewChats !== undefined) {
+      setAutoActivatePreference(Boolean(input.autoActivateNewChats), mode);
+    }
     chatGate.markLoaded();
     const state = ensureState();
     delete state.disabledByUser;
@@ -2292,6 +2385,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const meta = getChatMetadata();
     if (meta?.[STORY_STORAGE_KEY]) {
       meta[STORY_STORAGE_KEY].disabledByUser = true;
+      cancelAutoHideRecent?.();
+      cancelInlineCapture?.();
+      cancelVectorTimers?.();
       cancelVectorRecall();
       clearAllStoryPrompts();
       saveMetadataDebounced();
@@ -2302,6 +2398,14 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   }
 
   async function saveSettings(patch = {}) {
+    if (patch.autoActivateNewChats !== undefined) {
+      setAutoActivatePreference(Boolean(patch.autoActivateNewChats), patch.autoActivateMode);
+    }
+    const patchKeys = Object.keys(patch).filter(k => k !== 'autoActivateNewChats' && k !== 'autoActivateMode');
+    if (!patchKeys.length && !isActivated()) {
+      emitStory({ scope: RENDER_SCOPES.SETTINGS });
+      return snapshot();
+    }
     const state = requireActive();
     let rescan = false;
     let vectorDirty = false;
@@ -2370,13 +2474,18 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       state.autoHideRecent = { ...state.autoHideRecent, ...patch.autoHideRecent };
     }
     if (patch.generationPrompts && typeof patch.generationPrompts === 'object') {
-      state.generationPrompts = { ...state.generationPrompts, ...patch.generationPrompts };
+      const nextPrompts = { ...state.generationPrompts, ...patch.generationPrompts };
+      if (nextPrompts.summaryLength === 'standard') nextPrompts.summaryLength = 'balanced';
+      state.generationPrompts = nextPrompts;
     }
     if (patch.facts && typeof patch.facts === 'object') {
       factsController.updateSettings(patch.facts);
     }
     if (patch.vector && typeof patch.vector === 'object') {
       const { customApi, queryCustomApi, rerankCustomApi, ...rest } = patch.vector;
+      if (typeof rest.rerankEnabled === 'boolean') {
+        rest.rerankMode = rest.rerankEnabled ? 'api' : 'hybrid';
+      }
       state.vectorMemory = { ...state.vectorMemory, ...rest };
       if (customApi && typeof customApi === 'object') {
         const next = { ...state.vectorMemory.customApi, ...customApi };
@@ -2525,6 +2634,10 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       saveState();
       persistSharedConfigurationFromState(state);
     }
+    if (state.taskQueuePaused) {
+      state.taskQueuePaused = false;
+      saveState();
+    }
     if (kind === 'turn') {
       await processLatestTurnSummary({ manual: true, force: true });
     } else if (isEpic) {
@@ -2625,12 +2738,25 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   async function backfill({ mode = 'missing', range = '', batchSize = 5 } = {}) {
     const state = requireActive();
+    if (state.taskQueuePaused) {
+      state.taskQueuePaused = false;
+      saveState();
+    }
     const size = Math.max(1, Math.min(20, Number(batchSize) || 5));
     state.automation.backfillBatchSize = size;
+    const trimmedRange = String(range || '').trim();
+    let rangeIds = null;
+    if (trimmedRange) {
+      const parsed = parseMessageRangeInput(trimmedRange);
+      if (!parsed.ids.length) {
+        throw new Error(parsed.error || '请填写有效的楼层范围，例如 1-30');
+      }
+      rangeIds = new Set(parsed.ids);
+    }
     if (mode === 'backfill') {
-      await generateBackfillQueue({ rangeText: range, batchSize: size });
+      await generateBackfillQueue({ rangeIds, batchSize: size });
     } else {
-      await generateMissingSummaryQueue({ rangeText: range, batchSize: size });
+      await generateMissingSummaryQueue({ rangeIds, batchSize: size });
     }
     await waitQueueIdle();
     emitStory({ scope: RENDER_SCOPES.SUMMARY });
@@ -2641,7 +2767,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const state = requireActive();
     if (action === 'applyAll') {
       await commitAllMissingSummaryDrafts();
-      const remaining = [...(state.drafts || [])];
+      const remaining = [...(state.drafts || [])].filter(d => d.metadata?.appendMode !== 'missing_summary');
       for (const draft of remaining) {
         await commitDraft(draft.id);
       }
@@ -2659,10 +2785,10 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       const draft = (state.drafts || []).find(item => item.id === id);
       if (!draft) throw new Error('找不到这条草稿');
       if (content !== undefined) draft.content = String(content);
-      if (draft.trigger === 'missing_summary' || draft.trigger === 'missing_summary_batch' || draft.metadata?.isMissingSummary) {
-        await commitMissingSummaryDraft(draft.id);
-      } else {
-        await commitDraft(draft.id);
+      const applied = await commitDraft(draft.id, content !== undefined ? String(content) : null);
+      if (!applied) {
+        emitStory({ scope: RENDER_SCOPES.DRAFTS });
+        throw new Error(draft.metadata?.inputError || '草稿未通过来源核验，未能写入长期记忆（草稿已保留）');
       }
     } else if (action === 'discard' && id) {
       discardDraft(id);
@@ -2685,11 +2811,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return snapshot();
   }
 
-  async function editSummary({ hash, content } = {}) {
+  async function editSummary({ hash, title, content } = {}) {
     requireActive();
     const found = findSavedSummaryByHash(hash);
     if (!found) throw new Error('找不到这条已保存摘要');
-    await saveEditedSummary(hash, String(content ?? ''));
+    await saveEditedSummary(hash, title ?? found.summary.title, String(content ?? ''));
     emitStory({ scope: RENDER_SCOPES.SUMMARY });
     return snapshot();
   }
@@ -2742,7 +2868,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   }
 
   async function consolidateFacts({ deep = false } = {}) {
-    requireActive();
+    const state = requireActive();
+    if (state.taskQueuePaused) {
+      state.taskQueuePaused = false;
+      saveState();
+    }
     if (deep) await factsController.runDeepManual();
     else await factsController.runManual();
     await waitQueueIdle();
@@ -2908,7 +3038,16 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     for (const key of ['workflowMode', 'memoryStrategy', 'scanRules', 'turnSummary', 'inlineGeneration', 'automation', 'injection', 'sendTrim', 'autoHideRecent', 'generationPrompts']) {
       if (parsed[key] !== undefined) patch[key] = parsed[key];
     }
-    if (parsed.facts?.settings) patch.facts = parsed.facts.settings;
+    const flatPrompts = {};
+    for (const [srcKey, dstKey] of [['story', 'story'], ['missing', 'missing'], ['stage', 'stage'], ['epic', 'epic'], ['factsPrompt', 'facts'], ['summaryLength', 'summaryLength']]) {
+      if (typeof parsed[srcKey] === 'string' && parsed[srcKey].trim()) flatPrompts[dstKey] = parsed[srcKey];
+    }
+    if (Object.keys(flatPrompts).length) {
+      patch.generationPrompts = { ...(patch.generationPrompts || {}), ...flatPrompts };
+    }
+    if (parsed.factsSettings) patch.facts = parsed.factsSettings;
+    else if (parsed.facts?.settings) patch.facts = parsed.facts.settings;
+    else if (parsed.facts && typeof parsed.facts === 'object' && !Array.isArray(parsed.facts.cards)) patch.facts = parsed.facts;
     if (parsed.vectorMemory) patch.vector = parsed.vectorMemory;
     return await saveSettings(patch);
   }
@@ -3033,19 +3172,43 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     }
 
     const recentN = Math.max(0, Math.min(12, Math.round(Number(keepRecentMessages) || 0)));
-    const tailMessages = recentN > 0
+    const tailEntries = recentN > 0
       ? oldChat
-          .filter(m => m && !m.is_system && String(m.mes || '').trim())
+          .map((m, floorId) => ({ m, floorId }))
+          .filter(({ m }) => m && !m.is_system && String(m.mes || '').trim())
           .slice(-recentN)
-          .map(m => ({
-            name: m.name,
-            is_user: !!m.is_user,
-            is_system: false,
-            send_date: m.send_date || nowIso,
-            mes: String(m.mes || ''),
-            extra: m.extra?.sttts_pics ? { sttts_pics: clone(m.extra.sttts_pics) } : {},
-          }))
       : [];
+    const tailFloorIdSet = new Set(tailEntries.map(e => e.floorId));
+    // If tail messages carry inline summary tags in TAGGED mode (or were already consolidated into a stage summary),
+    // avoid double-injecting the same floor summary in both carriedSummaries.story and the copied tail message text.
+    if (includeSummaries && tailFloorIdSet.size > 0 && configPayload.memoryStrategy !== memoryStrategies.GENERIC) {
+      carriedSummaries.story = carriedSummaries.story.filter(item => {
+        const origin = uncoveredMode !== 'stage'
+          ? getUnsummarizedStoryBlocks({ includeCovered: false }).find(b => item.hash === getHash(`carry|${blockTypes.STORY}|${item.level}|${b.hash || String(b.content || '').trim()}`))
+          : null;
+        if (!origin) return true;
+        const fIds = getFiniteMessageIds(origin.sourceMessageIds || (Number.isInteger(origin.messageId) ? [origin.messageId] : []));
+        return !(fIds.length > 0 && fIds.every(fid => tailFloorIdSet.has(fid) && origin.sourceKind === 'tag'));
+      });
+    }
+    const summaryTagsForTailStrip = stagedBeforeCarry > 0
+      ? unique([...parseList(state.scanRules?.includeTags || ''), 'bakemono'])
+      : [];
+    const tailMessages = tailEntries.map(({ m }) => {
+      let mesText = String(m.mes || '');
+      if (summaryTagsForTailStrip.length && !m.is_user) {
+        const stripped = stripConfiguredTags(mesText, summaryTagsForTailStrip).trim();
+        if (stripped) mesText = stripped;
+      }
+      return {
+        name: m.name,
+        is_user: !!m.is_user,
+        is_system: false,
+        send_date: m.send_date || nowIso,
+        mes: mesText,
+        extra: m.extra?.sttts_pics ? { sttts_pics: clone(m.extra.sttts_pics) } : {},
+      };
+    });
 
     const carriedJournal = includeJournal && oldMeta?.stIphonieJournal && typeof oldMeta.stIphonieJournal === 'object'
       ? { ...clone(oldMeta.stIphonieJournal), extractedFloor: -1, updatedAt: Date.now() }
@@ -3096,7 +3259,13 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       throw new Error('未能切换到新聊天窗口，原聊天内容未做任何改动');
     }
 
-    // 3. Populate the brand-new chat with the clean carried-over memory
+    // 3. Optionally bring the last N turns into the new chat first so anchor & chronicle reflect the settled chat
+    if (tailMessages.length && Array.isArray(newCtx?.chat)) {
+      if (newCtx.chat.length <= 1) newCtx.chat.splice(0, newCtx.chat.length, ...tailMessages);
+      else newCtx.chat.push(...tailMessages);
+    }
+
+    // 4. Populate the brand-new chat with the clean carried-over memory
     chatGate.markLoaded();
     const nextState = ensureState();
     delete nextState.disabledByUser;
@@ -3127,14 +3296,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       };
     }
 
-    // Optionally bring the last N turns into the new chat for seamless scene continuity
-    if (tailMessages.length && Array.isArray(newCtx?.chat)) {
-      if (newCtx.chat.length <= 1) newCtx.chat.splice(0, newCtx.chat.length, ...tailMessages);
-      else newCtx.chat.push(...tailMessages);
-      if (typeof newCtx.reloadCurrentChat === 'function') {
-        await saveChatConditional();
-        try { await newCtx.reloadCurrentChat(); } catch { /* ignore */ }
-      }
+    if (tailMessages.length && typeof newCtx?.reloadCurrentChat === 'function') {
+      saveState();
+      await saveChatConditional();
+      try { await newCtx.reloadCurrentChat(); } catch { /* ignore */ }
+      chatGate.markLoaded();
     }
 
     syncInjection();

@@ -1,4 +1,4 @@
-import { getHash, stripConfiguredTags, parseList } from '../shared/text.js';
+import { getHash, stripConfiguredTags, parseList, POST_REPLY_TAGS, stripPostReplyTags } from '../shared/text.js';
 import { registerSummaryChat, resolveSummaryGraph, getSummaryStatus, swipeSpellings } from './summary-provenance.js';
 
 export const semanticKinds = ['text', 'person', 'item', 'plan', 'location'];
@@ -39,7 +39,7 @@ function messageHashes(message, excludes, excludeKey) {
         revision: messageRevision(message),
         // The same reply as recorded before SillyTavern filled in swipe_id 0.
         bareRevision: swipeSpellings(message).length > 1 ? messageRevision({ ...message, swipe_id: undefined }) : '',
-        memoryRevision: messageRevision({ ...message, mes: stripConfiguredTags(message?.mes || '', excludes).trim() }),
+        memoryRevision: messageRevision({ ...message, mes: stripConfiguredTags(stripPostReplyTags(message?.mes || ''), excludes, { unpaired: true }).trim() }),
         anchor: getHash(JSON.stringify([message?.send_date || '', message?.name || '', !!message?.is_user])) };
     if (message && typeof message === 'object') hashCache.set(message, entry);
     return entry;
@@ -54,7 +54,7 @@ function captureSources(previous = [], chat = [], state = {}) {
         if (!anchors.has(item.anchor)) anchors.set(item.anchor, []);
         exact.get(key).push(item); anchors.get(item.anchor).push(item);
     }
-    const excludes = [...new Set([...parseList(state.scanRules?.excludeTags), ...parseList(state.vectorMemory?.excludeTags), 'script', 'style'])];
+    const excludes = [...new Set([...parseList(state.scanRules?.excludeTags), ...parseList(state.vectorMemory?.excludeTags), ...POST_REPLY_TAGS, 'script', 'style'])];
     const excludeKey = excludes.join('|');
     const sources = chat.map((message, floor) => {
         const { revision, bareRevision, memoryRevision, anchor } = messageHashes(message, excludes, excludeKey);

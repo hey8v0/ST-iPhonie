@@ -45,7 +45,9 @@ export function createChatSaveIdentity({context, card, readHeader, readPeers = a
     if (!current(s)) return '';
     // A different file still holding this token proves a copy/branch. A reused name with another token is not its source.
     if (header?.stIphonieSave === s.token) return commit(s, fork(s));
-    if (branch && header === null) throw Error('找不到这份旧分支的原聊天，暂未切换手机资料，请先确认原聊天名称');
+    // If an old branch save was transferred to a new character card (or its parent chat was deleted),
+    // verified absence on this card falls back to peer checks on the new card instead of staying pending forever.
+    if (branch && header === null) return adoptLegacy(s);
     return commit(s, s.token);
   }
   async function adoptLegacy(s) {

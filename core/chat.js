@@ -57,7 +57,7 @@ export const DEFAULT_CHAT_ENTRIES = Object.freeze([
   {id: 'c-dial', title: '打电话', use: ['dm'], text: '想马上听到{{用户}}的声音、有急事、吵完架想和好、半夜睡不着想念的时候，很偶尔可以直接打电话过去。大多数时候发消息就好，只有真的有理由时才打。'},
   {id: 'f-style', title: '论坛口吻', use: ['forum'], text: '论坛是公开的，谁都能看：发帖和回帖的有角色，也有不认识的网友（路人）。路人有自己的网名和说话习惯，吃瓜、八卦、玩梗、抬杠、安利、求助都可以，口吻像真的网友，别都是好话。角色在论坛上用自己的名字，发言符合人设；公开场合说话一般比私聊更注意分寸，除非人设就是这样。话题可以来自这个世界里公开发生的事、人人都知道的设定、日常生活和身边的事；剧情里私下发生的事，论坛上的人不知道。'},
   {id: 'p-style', title: 'TA 的手机', use: ['peek'], text: '{{用户}}正在偷看{{对象}}的手机。手机里的东西都要像真的：{{对象}}和朋友、家人、同事或别的角色的聊天，搜索记录，备忘录，相册。内容要符合{{对象}}的人设、生活和最近发生的事，聊天对象各有各的说话方式；可以藏着{{对象}}没对{{用户}}说出口的心思、小秘密或者反差，但不要编出和剧情矛盾的大事件。'},
-  {id: 's-text', title: '正文里主动发消息', use: ['story'], text: '剧情里有人这时会给{{用户}}发手机消息的话（刚分开、说好到了报个平安、在别处想起{{用户}}、有事找{{用户}}、吵完架想和好……），可以让 TA 在手机上发几条消息。像真的短信：口语、简短，看人设和剧情来，也可以发 [图片]、[位置]、[红包 ¥金额] 这些。不用每次都发，剧情里没有合适的时候就不发。'},
+  {id: 's-text', title: '正文里主动发消息', use: ['story'], text: '剧情里有人这时会给{{用户}}发手机消息的话（前提是此刻和{{用户}}人不在跟前：比如刚分开、说好到了报个平安、各自在别处想起{{用户}}、有事找{{用户}}、吵完架分开后想和好……如果此刻人就在{{用户}}跟前面对面相处，不要拿出手机发消息，除非有当着外人面不便开口只能在桌下偷偷发消息，或当面发照片、定位、转账这类特殊剧情需要），可以让 TA 在手机上发几条消息。像真的短信：口语、简短，看人设和剧情来，也可以发 [图片]、[位置]、[红包 ¥金额] 这些。不用每次都发，人在跟前或剧情里没有合适时机就不发。'},
   {id: 'c-style', title: '通话口吻', use: ['call'], text: '你在和{{用户}}打语音电话，说的每一句都会被念出来。像真人打电话一样说话：口语，会接话、会反问，会有停顿和语气词。说多少按人设和情境来：话少的人三言两语，健谈的人、激动的时候、正在讲一件事的时候可以一口气说一大段；不要每次都说差不多长。身边发生的小事用说的话带出来（比如「等一下，我这边有点吵」），不写动作、旁白、心理描写和表情符号。守住人设和你们的关系，最近的剧情和聊天可以自然提起。'}
 ]);
 export const DEFAULT_BRING = '以下是{{用户}}刚才在手机上和{{对象}}的聊天记录。接下来的正文可以自然地承接、提到或回应这段聊天，不要原样复述：\n{{聊天记录}}';
@@ -71,7 +71,7 @@ const DEFAULT_INJECTION = {position: 'in_chat', depth: 1, role: 'system'};
 // rev 6 (0.6.45): 论坛 and 查手机; presets made earlier get 论坛口吻 and TA 的手机 once.
 // rev 7 (0.7.3): characters text the user from the story; presets made earlier get 正文里主动发消息 once.
 const PRESET_REV = 7;
-const OLD_RULES = Object.freeze({style: '你在一个手机聊天软件里，以联系人本人的身份回复{{用户}}。像真的在发手机消息：口语、简短，一次发一到三条，每条一两句话。可以用语气词和颜文字，不写动作、旁白和心理描写，不加引号。', group: '群聊里每次由一到三位成员接话，谁接话看话题和各自性格，成员之间也可以互相回应、吐槽。', 'c-style': '你在和{{用户}}打语音电话，说的每一句都会被念出来。像真人打电话一样说话：口语、句子短，一次说一到三句；会接话、会反问，会有停顿和语气词。身边发生的小事用说的话带出来（比如「等一下，我这边有点吵」），不写动作、旁白、心理描写和表情符号。守住人设和你们的关系，最近的剧情和聊天可以自然提起。'});
+const OLD_RULES = Object.freeze({style: '你在一个手机聊天软件里，以联系人本人的身份回复{{用户}}。像真的在发手机消息：口语、简短，一次发一到三条，每条一两句话。可以用语气词和颜文字，不写动作、旁白和心理描写，不加引号。', group: '群聊里每次由一到三位成员接话，谁接话看话题和各自性格，成员之间也可以互相回应、吐槽。', 'c-style': '你在和{{用户}}打语音电话，说的每一句都会被念出来。像真人打电话一样说话：口语、句子短，一次说一到三句；会接话、会反问，会有停顿和语气词。身边发生的小事用说的话带出来（比如「等一下，我这边有点吵」），不写动作、旁白、心理描写和表情符号。守住人设和你们的关系，最近的剧情和聊天可以自然提起。', 's-text': '剧情里有人这时会给{{用户}}发手机消息的话（刚分开、说好到了报个平安、在别处想起{{用户}}、有事找{{用户}}、吵完架想和好……），可以让 TA 在手机上发几条消息。像真的短信：口语、简短，看人设和剧情来，也可以发 [图片]、[位置]、[红包 ¥金额] 这些。不用每次都发，剧情里没有合适的时候就不发。'});
 const DEFAULT_PRESET = {id: 'default', name: '日常短信', rev: PRESET_REV, storyMode: 'tavern', storyEntries: {}, context: 6, history: 30, storyEach: 4000, storyTotal: 20000, loreMax: 30000, posts: 2, lore: true, loreSkipBooks: [], loreSkipEntries: [], loreExtraBooks: [], cleanTags: [], bring: DEFAULT_BRING, injection: DEFAULT_INJECTION, entries: DEFAULT_CHAT_ENTRIES.map(e => ({...e, enabled: true}))};
 
 // How voice messages read in the phone: only the voice bar until the user asks for 转文字 (or `auto`),
@@ -126,8 +126,8 @@ export function normalizeChatPreset(p = {}) {
     entries = [...entries, ...missing.map(e => ({...e, enabled: true}))];
   }
   if (!(Number(p.rev) >= 7) && entries.length && !entries.some(e => e.id === 's-text')) entries = [...entries, {...DEFAULT_CHAT_ENTRIES.find(e => e.id === 's-text'), enabled: true}];
-  if (!(Number(p.rev) >= 5) && entries.length) {
-    entries = entries.map(e => OLD_RULES[e?.id] && e.text === OLD_RULES[e.id] ? {...e, text: DEFAULT_CHAT_ENTRIES.find(x => x.id === e.id).text} : e);
+  if (entries.length) {
+    entries = entries.map(e => (e?.id === 's-text' || !(Number(p.rev) >= 5)) && OLD_RULES[e?.id] && e.text === OLD_RULES[e.id] ? {...e, text: DEFAULT_CHAT_ENTRIES.find(x => x.id === e.id).text} : e);
   }
   return {
     id: String(p.id || crypto.randomUUID()), name: text(p.name, 60) || '聊天预设', rev: PRESET_REV,
@@ -415,6 +415,7 @@ export function phoneFormat({user = '我', names = [], groups = [], images = fal
     `- 每条都是对${user}说的（「你」就是${user}），不对别人说话、不喊别人的名字让对方接话；想说别人的事，就当着${user}的面说起他。`,
     `- 几个人都发消息时，各发各的：彼此看不到对方发了什么，不回应、不引用、不接着别人私聊里的话，也不知道别人给${user}发过消息（正文里当面说过、${user}告诉过他的除外）。`,
     `- 消息内容只能是他这时会知道的事：没在场的人不知道刚才当面发生了什么。`,
+    `- 在场边界：此刻人就在${user}跟前、正和${user}面对面相处的人，不要拿手机给${user}发私聊消息（除非正文里明确写到了用手机发照片、定位、转账，或有当着外人面不便开口只能在桌下偷偷发消息这类特殊剧情原因）；只有和${user}人不在跟前、刚分开，或不在场的人，才会用手机联系${user}。`,
     groups.length ? (after ? `几个人在一起聊、互相能看到的，只能发在群里：另起一段，第一行写「群：群名」，下面一样一行一件事；群名只能是：${groups.join('、')}。` : `几个人在一起聊、互相能看到的，只能发在群里：另写一段 <${phone} group="群名"></${phone}>；群名只能是：${groups.join('、')}。`) : '',
     `名字只能是：${list}。不要替${user}发，不写语音标签。这些只出现在${user}的手机上，不写进正文的叙述里。${after ? '正文里没有这样的事、也没人要发消息，就只写「无」。' : '没有这样的事就不写。'}`].filter(Boolean).join('\n');
 }
@@ -755,7 +756,7 @@ export function knowsRule(names, user, {prompts = {}, group = false} = {}) {
  * outfit: what they have just changed into (cue 'outfit', 衣柜 × 聊天). cue 'group': a group chats on its own (群里自己聊).
  * A 旁观群 (thread.watch) is talked in without the user.
  */
-export function buildChatRequest({prompts = {}, preset, thread, members, story = [], exact = [], user = '我', userPersona = '', voiceFormat, lore = '', memory = '', earlier = '', images = false, stickers = [], asking = '', music = null, forum = '', groups = '', privateChats = '', nudge = false, cue = '', pictures = [], time = Date.now(), statuses = {}, peeked = '', posts = [], outfit = '', pats = {}}) {
+export function buildChatRequest({prompts = {}, preset, thread, members, story = [], recentAfterChat = [], exact = [], user = '我', userPersona = '', voiceFormat, lore = '', memory = '', earlier = '', images = false, stickers = [], asking = '', music = null, forum = '', groups = '', privateChats = '', nudge = false, cue = '', pictures = [], time = Date.now(), statuses = {}, peeked = '', posts = [], outfit = '', pats = {}}) {
   if (exact.length) { story = []; earlier = ''; }
   const group = thread.type === 'group', watch = group && thread.watch === true;
   const partner = group ? thread.name : members[0]?.name || thread.name;
@@ -800,6 +801,13 @@ export function buildChatRequest({prompts = {}, preset, thread, members, story =
   const seen = new Map(pictures.map((p, i) => [p.id, i + 1]));
   const history = thread.messages.filter(m => m.kind !== 'system').slice(-preset.history).map(m => seen.has(m.id) ? {...m, seen: seen.get(m.id)} : m);
   const last = history.at(-1), now = !nudge && !asking;
+  const postChatLines = Array.isArray(recentAfterChat) && recentAfterChat.length
+    ? recentAfterChat.map(s => `${s.name}：${String(s.text || '').trim().slice(0, 700)}`).filter(Boolean).join('\n').slice(-1800)
+    : '';
+  const postChatStory = history.length && postChatLines && !watch
+    ? `【上面聊天记录之后的最新正文进展】\n（时间线提示：上面的手机聊天发生在更早之前；在那之后，正文剧情已经推进到了下面这一幕。请以最新正文里两人的处境、位置和刚发生的事为准自然开启新话题或承接，不要停留在上面旧聊天已经聊完的话题里继续往下接。）\n${postChatLines}`
+    : '';
+  const followNewStory = now && last && last.from !== 'me' && !!postChatStory;
   // 主动找你: whether to text at all is the model's to judge, by the preset's 「正文里主动发消息」 rule; [不发] is no.
   const when = nudge ? preset.entries.find(e => e.id === 's-text' && e.enabled && e.text.trim()) : null;
   // A 旁观群 goes on among its members; a group asked by the clock (群里自己聊) may also keep quiet.
@@ -809,7 +817,8 @@ export function buildChatRequest({prompts = {}, preset, thread, members, story =
     '主动': nudge, '什么时候发': when ? fill(when.text, values) : '', '好友申请': !nudge && asking,
     '刚开始': now && !history.length ? (group ? '群里有人' : partner) : '',
     '轮到回复': now && last?.from === 'me' ? (group ? '群里的成员' : partner) : '',
-    '接着说': now && last && last.from !== 'me' ? (group ? '群里' : partner) : ''});
+    '跟进新剧情': followNewStory ? (group ? '群里有人' : partner) : '',
+    '接着说': now && last && last.from !== 'me' && !followNewStory ? (group ? '群里' : partner) : ''});
   const transcript = history.length ? `【${group ? thread.name + '（群聊）' : '和' + partner}的聊天记录】\n${history.map(m => messageLine(m, user)).filter(Boolean).join('\n')}\n\n` : '';
   // 现实时间, when turned on: ahead of the record, the way a phone shows the time above the messages.
   const clock = clockText(prompts, {now: time, last: lastTheirs(thread.messages)});
@@ -828,7 +837,7 @@ export function buildChatRequest({prompts = {}, preset, thread, members, story =
     !group && nudge && cue === 'outfit' && outfit ? promptText(prompts, 'wardrobe', 'changed', {'用户': user, '对象': partner, '衣着': outfit}) : '',
     atted.length && last?.from === 'me' ? promptText(prompts, 'group-extra', 'at', {'用户': user, '谁': atted.join('、')}) : '',
     repeats.length ? promptText(prompts, 'variety', 'text', {'复读': repeats.map(r => `${r.name}${r.words.length ? '：' + r.words.map(w => `「${w}」`).join('') : ''}${r.quoting ? `${r.words.length ? '，还' : '老'}用引号重复${user}说过的话（别再引用，用自己的话回）` : ''}`).join('；')}) : ''].filter(Boolean).join('\n');
-  const text = (clock ? clock + (moment ? '\n' + moment : '') + '\n\n' : '') + transcript + filesText(history, user) + (games ? games + '\n\n' : '') + turn;
+  const text = (clock ? clock + (moment ? '\n' + moment : '') + '\n\n' : '') + transcript + filesText(history, user) + (postChatStory ? postChatStory + '\n\n' : '') + (games ? games + '\n\n' : '') + turn;
   return [...exactBackground(exact), {role: 'system', content: [system, ...extra].join('\n\n')}, {role: 'user', content: pictures.length ? [{type: 'text', text}, ...pictures.map(p => ({type: 'image_url', image_url: {url: p.url}}))] : text}];
 }
 

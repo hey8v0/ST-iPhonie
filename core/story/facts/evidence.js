@@ -4,15 +4,15 @@
  * and extracts cleaned raw chat prose centered around the relevant entities so summary-induced drift
  * can be verified and corrected without extra API calls. Pure: no DOM, no host, no persistence.
  */
-import { parseList, stripConfiguredTags } from '../shared/text.js';
+import { parseList, stripConfiguredTags, POST_REPLY_TAGS, stripPostReplyTags } from '../shared/text.js';
 import { cardCausalFloors, clip, findCard, hearsayMarker, isOpenThread, latestFloor } from './model.js';
 
-const builtInStripTags = ['bakemono', 'summaryDraft', 'thinking', 'think', 'reasoning', 'rpEvents', 'tableThink', 'tableEdit', 'script', 'style'];
+const builtInStripTags = ['bakemono', 'summaryDraft', 'thinking', 'think', 'reasoning', 'rpEvents', 'tableThink', 'tableEdit', 'script', 'style', ...POST_REPLY_TAGS];
 
 export function cleanFloorEvidenceText(rawMes, excludeTags = []) {
     const extra = Array.isArray(excludeTags) ? excludeTags : parseList(String(excludeTags || ''));
     const tags = [...new Set([...builtInStripTags, ...extra.filter(Boolean)])];
-    const stripped = stripConfiguredTags(String(rawMes || ''), tags);
+    const stripped = stripConfiguredTags(stripPostReplyTags(String(rawMes || '')), tags, { unpaired: true });
     return stripped
         .replace(/<details\b[^>]*>[\s\S]*?<\/details\s*>/gi, match => /剧情摘要|剧集终了|长期总览|正文摘要/.test(match) ? ' ' : match)
         .replace(/<[^>]+>/g, ' ')

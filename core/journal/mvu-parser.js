@@ -24,6 +24,41 @@ const CHAR_HINT_KEY_RE = /(?:好感|信任|亲密|羁绊|情绪|心情|态度|�
 const QUEST_DONE_RE = /(?:完成|已完成|已了|已结束|达成|成功|done|completed|finished|cleared|resolved)/i;
 const QUEST_FAIL_RE = /(?:失败|失效|已失效|放弃|过期|failed|expired|abandoned|cancelled|canceled)/i;
 
+const PROMPT_NOISE_KEY_RE = /^(?:word_?count|char_?count|token_?count|字数|字数锁|字数要求|prompt|system_?prompt|jailbreak|nsfw|cot|thinking|thought_?chain|思维链|regex|format|rule|rules|instruction|instructions|output_?format|preset|预设|文风|style_?guide|writing_?style|author_?note|听酒|点歌|彩蛋|小剧场开关|开关|toggle|flag|debug|version|schema|config|settings)$/i;
+const PROMPT_NOISE_KEY_SUFFIX_RE = /(?:prompt|instruction|format|rule|regex|template|提示词|指令|格式要求|字数锁)$/i;
+const PROMPT_NOISE_TEXT_RE = /<\/?[a-z][\w-]{0,24}(?:\s[^>]*)?>|\{\{[^}]{1,40}\}\}|(?:不写入正文|不包代码块|杯外彩蛋|本章落幕后|根据要求生成|只写`|半角连字符|输出格式|严禁输出|请严格按照|代码块包裹|字数锁|字数控制在)/i;
+
+function isRecognizedRpgKey(key) {
+  const k = String(key || '').trim();
+  if (!k) return false;
+  return WORLD_TIME_RE.test(k)
+    || WORLD_WEATHER_RE.test(k)
+    || WORLD_LOC_RE.test(k)
+    || WORLD_CHAPTER_RE.test(k)
+    || WORLD_GROUP_RE.test(k)
+    || HERO_GROUP_RE.test(k)
+    || CHAR_GROUP_RE.test(k)
+    || ITEM_GROUP_RE.test(k)
+    || QUEST_GROUP_RE.test(k)
+    || PLACE_GROUP_RE.test(k)
+    || METER_KEY_RE.test(k)
+    || CURRENCY_KEY_RE.test(k)
+    || /^(?:穿着|衣着|服装|衣装|outfit|clothes|wearing)$/i.test(k);
+}
+
+export function isPromptNoiseVariable(key, rawVal) {
+  const k = String(key || '').trim();
+  if (!k) return true;
+  if (PROMPT_NOISE_KEY_RE.test(k) || PROMPT_NOISE_KEY_SUFFIX_RE.test(k)) return true;
+  const u = unwrapMvuValue(rawVal);
+  if (typeof u.value === 'string') {
+    const s = u.value.trim();
+    if (PROMPT_NOISE_TEXT_RE.test(s)) return true;
+    if (!isRecognizedRpgKey(k) && s.length > 90 && /[`[\]|｜<>]/.test(s)) return true;
+  }
+  return false;
+}
+
 /** Unwraps MVU [value, description] tuples and { value, description } leaves. */
 export function unwrapMvuValue(raw) {
   if (Array.isArray(raw)) {
@@ -87,13 +122,27 @@ function cleanEntries(obj) {
   return Object.entries(obj).filter(([k]) => k && !META_KEYS.has(k) && !k.startsWith('$') && !k.startsWith('__'));
 }
 
+function hasStructuredRpgSignal(entries) {
+  for (const [k, raw] of entries) {
+    if (isPromptNoiseVariable(k, raw)) continue;
+    if (isRecognizedRpgKey(k)) return true;
+    const u = unwrapMvuValue(raw);
+    if (u.isTuple || u.isLeaf) return true;
+    if (isPlainObject(u.value)) {
+      const sub = cleanEntries(u.value).filter(([sk, sv]) => !isPromptNoiseVariable(sk, sv));
+      if (sub.some(([sk]) => isRecognizedRpgKey(sk) || CHAR_HINT_KEY_RE.test(sk))) return true;
+    }
+  }
+  return false;
+}
+
 function pickStatData(variableSlot) {
   if (!isPlainObject(variableSlot)) return null;
   if (isPlainObject(variableSlot.stat_data)) return variableSlot.stat_data;
   if (isPlainObject(variableSlot.statData)) return variableSlot.statData;
-  const entries = cleanEntries(variableSlot);
-  if (!entries.length) return null;
-  return variableSlot;
+  const entries = cleanEntries(variableSlot).filter(([k, v]) => !isPromptNoiseVariable(k, v));
+  if (!entries.length || !hasStructuredRpgSignal(entries)) return null;
+  return Object.fromEntries(entries);
 }
 
 function messageVariablesAt(message) {
@@ -485,6 +534,7 @@ export function parseMvuState(raw, prevRaw = null, { knownNames = [], userName =
   };
 
   const ingestWorldOrHeroLeaf = (k, valRaw, path, preferHero = false) => {
+    if (isPromptNoiseVariable(k, valRaw)) return;
     const u = unwrapMvuValue(valRaw);
     const r = parseRatio(u.value, u.max, u.min, k);
     const delta = deltaByPath.get(path) || null;
@@ -516,6 +566,7 @@ export function parseMvuState(raw, prevRaw = null, { knownNames = [], userName =
   };
 
   for (const [key, valRaw] of entries) {
+    if (isPromptNoiseVariable(key, valRaw)) continue;
     const u = unwrapMvuValue(valRaw);
     const val = u.value;
 
