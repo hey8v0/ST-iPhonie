@@ -2,6 +2,14 @@
  * Uses semantic tokens (--bg, --card, --card2, --line, --ink, --ink2, --accent-btn, --accent-ink, --accent-soft)
  * so Day/Night, Fresh, Aero, and Custom themes stay cohesive without overriding phone.css. */
 
+/* ===== Top-right Selection Collect Toggle ===== */
+.note-collect-toggle{position:relative;min-height:38px;padding:0 8px 0 12px;gap:6px;border:1px solid var(--accent-soft);transition:background .16s,color .16s,border-color .16s,transform .12s}
+.note-collect-toggle::after{content:"";position:absolute;inset:-4px}
+.note-collect-toggle:active{transform:scale(.97)}
+.note-collect-toggle[aria-checked="false"]{background:var(--card2);color:var(--ink2);border-color:var(--line)}
+.note-collect-pill{display:inline-flex;align-items:center;justify-content:center;min-width:24px;height:22px;padding:0 6px;border-radius:999px;font-size:11px;font-weight:800;line-height:1;background:var(--accent-btn);color:var(--on-accent);transition:background .16s,color .16s}
+.note-collect-toggle[aria-checked="false"] .note-collect-pill{background:var(--line);color:var(--ink2)}
+
 /* ===== Search Bar ===== */
 .note-clip-toolbar{display:flex;align-items:center;gap:8px;margin:0 0 14px}
 .note-clip-search{flex:1;min-width:0;display:flex;align-items:center;gap:8px;min-height:42px;padding:0 12px;border-radius:999px;background:var(--card);border:1px solid var(--line);color:var(--ink2);box-shadow:0 2px 8px rgba(0,0,0,.04);transition:border-color .18s,box-shadow .18s}

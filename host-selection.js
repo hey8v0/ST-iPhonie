@@ -129,7 +129,7 @@ function toolbarPosition(range, win, width) {
   return above>=top+margin ? {x,y:above} : null;
 }
 
-export function createSelectionDraw({doc, hidden, drawEnabled = () => true, message, valid, scope = () => ({}), draw, collect, notice}) {
+export function createSelectionDraw({doc, hidden, drawEnabled = () => true, collectEnabled = () => true, message, valid, scope = () => ({}), draw, collect, notice}) {
   const win = doc.defaultView, viewport = win.visualViewport;
   const requestFrame = win.requestAnimationFrame?.bind(win) ?? (callback => win.setTimeout(callback, 16));
   const cancelFrame = win.cancelAnimationFrame?.bind(win) ?? win.clearTimeout.bind(win);
@@ -137,9 +137,10 @@ export function createSelectionDraw({doc, hidden, drawEnabled = () => true, mess
   function closeToolbar() { toolbar?.remove(); toolbar = null; }
   function hide() { closeToolbar(); target = null; matchedRange = null; }
   const canDraw = snap => !hidden() && drawEnabled() && typeof draw === 'function' && (!snap.message || storyReply(snap.message));
+  const canCollect = () => collectEnabled() && typeof collect === 'function';
   function capture() {
     frame = null;
-    if (working === 'draw') { hide(); return; }
+    if (working === 'draw' || (!canCollect() && (hidden() || !drawEnabled() || typeof draw !== 'function'))) { hide(); return; }
     const selection = doc.getSelection();
     if (!selection?.rangeCount || selection.isCollapsed) { hide(); return; }
     const range = selection.getRangeAt(0);
@@ -159,7 +160,7 @@ export function createSelectionDraw({doc, hidden, drawEnabled = () => true, mess
     if (canDraw(target.snap) && target.draw === undefined) target.draw = selectedStoryTarget(doc, target.snap, range, scope());
     const options = [
       ...(canDraw(target.snap) && target.draw ? [['draw', 'paint', '生图']] : []),
-      ...(typeof collect === 'function' ? [['collect', 'bookmark', target.saved ? '已收录' : '收录']] : [])
+      ...(canCollect() ? [['collect', 'bookmark', target.saved ? '已收录' : '收录']] : [])
     ];
     const position = options.length && toolbarPosition(range, win, options.length * 52 + 8);
     if (!position) { closeToolbar(); return; }
@@ -202,7 +203,7 @@ export function createSelectionDraw({doc, hidden, drawEnabled = () => true, mess
     finally { working = ''; }
   }
   async function save(selected) {
-    if (!selected || working || selected.saved) return;
+    if (!selected || working || selected.saved || !canCollect()) return;
     working = 'collect';
     try {
       if (!valid(selected.snap)) throw Error('正文已经变化，请重新选择文字');

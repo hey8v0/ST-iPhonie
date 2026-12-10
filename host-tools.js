@@ -1,10 +1,10 @@
 import {createSelectionDraw} from './host-selection.js';
 // Compact menus on the tavern page; colors inherit the active tavern theme.
 // entry: whether the 楼层工具 button is shown on each reply (hidden() takes it away too, with the voice menu).
-export function createStoryTools({doc = document, hidden, selectionEnabled = () => true, entry = () => true, message, valid, selectionMessage = message, selectionValid = valid, wave, actions, notice, narration = () => ({})}) {
+export function createStoryTools({doc = document, hidden, selectionEnabled = () => true, collectEnabled = () => true, entry = () => true, message, valid, selectionMessage = message, selectionValid = valid, wave, actions, notice, narration = () => ({})}) {
  let menu = null, anchor = null, hold = null, suppress = null;
  const win = doc.defaultView;
- const selection=createSelectionDraw({doc,hidden,drawEnabled:selectionEnabled,message:selectionMessage,valid:selectionValid,scope:narration,draw:actions.drawSelection,collect:actions.collectSelection,notice});
+ const selection=createSelectionDraw({doc,hidden,drawEnabled:selectionEnabled,collectEnabled,message:selectionMessage,valid:selectionValid,scope:narration,draw:actions.drawSelection,collect:actions.collectSelection,notice});
  function close() { menu?.remove(); menu = null; anchor = null; }
  function cancel() { if (hold) win.clearTimeout(hold.timer); hold = null; }
  function makeItem(label, action, opts = {}) {

@@ -221,6 +221,8 @@ export function notesApp(ctx) {
     const tabs = `<div class="segmented note-tabs" data-no-segment-motion role="group" aria-label="备忘录分类">${[['notes', '备忘'], ['excerpts', '收录']].map(([key, label]) =>
       btn('note-tab', label, '', `data-tab="${key}" aria-pressed="${key === tab}"`)).join('')}</div>`;
     const add = btn('add-note', icon('add'), 'round-button', 'aria-label="新增备忘录"');
+    const collectOn = api.getState().general?.selectionCollect !== false;
+    const collectToggle = btn('toggle-selection-collect', `${icon('bookmark')}<span>划句收录</span><span class="note-collect-pill" aria-hidden="true">${collectOn ? '开' : '关'}</span>`, 'chip-button note-collect-toggle', `role="switch" aria-checked="${collectOn}" aria-label="划选正文收录：当前已${collectOn ? '开启' : '关闭'}"`);
     const needle = excerptQuery.trim().toLowerCase();
     const shownCount = needle ? excerpts.filter(n => excerptMatches(n, needle)).length : excerpts.length;
     const excerptView = excerpts.length
@@ -229,8 +231,8 @@ export function notesApp(ctx) {
           <span class="note-clip-total" data-excerpt-total>${needle ? `${shownCount}/${excerpts.length}` : `${excerpts.length} 条`}</span>
         </div>
         <div data-excerpt-results>${excerptGroups(excerpts, {query: excerptQuery, collapsed: collapsedGroups})}</div>`
-      : empty('还没有收录', '在酒馆正文选中文字，点「收录」。', 'bookmark');
-    v.draw(heading('备忘录', tab === 'notes' ? add : '', 'Memo') + tabs + (tab === 'excerpts'
+      : empty(collectOn ? '还没有收录' : '划句收录已关闭', collectOn ? '在酒馆正文选中文字，点「收录」。' : '打开右上角「划句收录」后，在酒馆正文选中文字就能点「收录」。', 'bookmark');
+    v.draw(heading('备忘录', tab === 'notes' ? add : collectToggle, 'Memo') + tabs + (tab === 'excerpts'
       ? excerptView
       : notes.length
         ? `<div class="notes-grid">${notes.map(n => `<button type="button" class="note-card" style="--nc:${color(n.id)};--r:${(hash(n.id) % 5 - 2) * .6}deg" data-action="edit-note" data-id="${esc(n.id)}"><strong>${esc(n.title || '未命名')}</strong><small>${esc(n.text.slice(0, 80) || '空白备忘录')}</small><small>${dateLabel(n.updatedAt)}</small>${remindHTML(n)}</button>`).join('')}</div>`
@@ -256,6 +258,14 @@ export function notesApp(ctx) {
         tab = el.dataset.tab;
         await render();
         if (focused) v.root.querySelector('.note-tabs [aria-pressed="true"]')?.focus();
+        break;
+      }
+      case 'toggle-selection-collect': {
+        const next = api.getState().general?.selectionCollect === false;
+        api.updateGeneral({selectionCollect: next});
+        await render();
+        v.root.querySelector('[data-action="toggle-selection-collect"]')?.focus();
+        ctx.notify(next ? '已开启划句收录：选中正文文字时显示「收录」' : '已关闭划句收录');
         break;
       }
       case 'toggle-excerpt-group': {
