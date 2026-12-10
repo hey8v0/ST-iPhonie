@@ -37,7 +37,8 @@ export function swipeRow(id, inner, actions = [], {className = '', label = '', m
  */
 export function mountSwipeList(list, {ctx, onAction = () => {}, onTap = null, bulk = [], onBulk = () => {}, hint = '', mouseHint = '', sort = null, ids: everyId = null, leftOnly = false, deliberatePick = false} = {}) {
   const win = ctx.win, doc = ctx.doc;
-  let open = null, press = null, chosen = null, suppress = 0;
+  const ac = new win.AbortController(), {signal} = ac;
+  let open = null, press = null, chosen = null, suppress = 0, suppressRow = null;
   const rows = () => [...list.querySelectorAll('.sw-row[data-swipe]')];
   const buzz = () => { try { win.navigator?.vibrate?.(8); } catch { /* none */ } };
   const reduced = () => !!win.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -68,7 +69,8 @@ export function mountSwipeList(list, {ctx, onAction = () => {}, onTap = null, bu
   list.after(bar);
   // The hint for the way this device is used: swiping on a touch screen, ⋯ and Ctrl with a mouse.
   const mouse = !!win.matchMedia?.('(hover: hover) and (pointer: fine)').matches, said = mouse ? mouseHint || hint : hint;
-  if (said) { const p = doc.createElement('p'); p.className = 'hint sw-hint'; p.textContent = said; bar.after(p); }
+  let hintEl = null;
+  if (said) { hintEl = doc.createElement('p'); hintEl.className = 'hint sw-hint'; hintEl.textContent = said; bar.after(hintEl); }
   function paintChoice() {
     list.classList.toggle('sw-choosing', !!chosen);
     for (const r of rows()) { const on = !!chosen?.has(r.dataset.swipe); r.classList.toggle('sw-chosen', on); r.setAttribute('aria-selected', String(on)); }
@@ -87,7 +89,7 @@ export function mountSwipeList(list, {ctx, onAction = () => {}, onTap = null, bu
     if (!chosen.size) return;
     b.disabled = true;
     try { await onBulk(key, [...chosen]); done(); } catch (error) { ctx.notify?.(error.message, {error: true}); } finally { b.disabled = false; }
-  });
+  }, {signal});
   // Rows drawn again (another page, the list drawn anew) take their state back.
   const watch = new win.MutationObserver(() => { if (open && !open.isConnected) open = null; paintChoice(); });
   watch.observe(list, {childList: true, subtree: true});
@@ -108,7 +110,7 @@ export function mountSwipeList(list, {ctx, onAction = () => {}, onTap = null, bu
       close(); buzz();
       try { list.setPointerCapture(p.id); } catch { /* fine */ }
     }, HOLD);
-  });
+  }, {signal});
   list.addEventListener('pointermove', e => {
     const p = press;
     if (!p || e.pointerId !== p.id) return;
@@ -140,17 +142,19 @@ export function mountSwipeList(list, {ctx, onAction = () => {}, onTap = null, bu
     if (past !== p.crossed) { p.crossed = past; if (past) buzz(); }
     const t = e.timeStamp || Date.now();
     if (t > p.last.t) { p.vx = (e.clientX - p.last.x) / (t - p.last.t); p.last = {x: e.clientX, t}; }
-  });
+  }, {signal});
   // While a row is being swiped or moved the list must not scroll or bounce under it.
-  list.addEventListener('touchmove', e => { if ((press?.mode === 'swipe' || press?.mode === 'drag') && e.cancelable) e.preventDefault(); }, {passive: false});
+  list.addEventListener('touchmove', e => { if ((press?.mode === 'swipe' || press?.mode === 'drag') && e.cancelable) e.preventDefault(); }, {passive: false, signal});
   const release = e => {
     const p = press;
     if (!p || e.pointerId !== p.id) return;
     press = null;
     win.clearTimeout(p.timer);
-    if (p.mode === 'drag') { suppress = Date.now(); if (e.type === 'pointercancel') p.session.cancel(); else p.session.drop(); return; }
+    try { if (list.hasPointerCapture?.(p.id)) list.releasePointerCapture(p.id); } catch { /* fine */ }
+    try { if (p.main?.hasPointerCapture?.(p.id)) p.main.releasePointerCapture(p.id); } catch { /* fine */ }
+    if (p.mode === 'drag') { suppress = Date.now(); suppressRow = null; if (e.type === 'pointercancel') p.session.cancel(); else p.session.drop(); return; }
     if (p.mode !== 'swipe') return;
-    suppress = Date.now();
+    suppress = Date.now(); suppressRow = p.row;
     const w = room(p.row), x = p.x2 ?? 0, fresh = (e.timeStamp || Date.now()) - p.last.t < 90, v = fresh ? p.vx : 0;
     if (e.type === 'pointercancel') return settle(p.row, open === p.row ? -w : 0);
     // For sortable drawing styles require deliberate net travel. A fast wobble on a tap must not enter selection.
@@ -169,15 +173,15 @@ export function mountSwipeList(list, {ctx, onAction = () => {}, onTap = null, bu
     settle(p.row, 0);
     if (open === p.row) open = null;
   };
-  doc.addEventListener('pointerup', release, true);
-  doc.addEventListener('pointercancel', release, true);
+  doc.addEventListener('pointerup', release, {capture: true, signal});
+  doc.addEventListener('pointercancel', release, {capture: true, signal});
 
   // ---------- taps ----------
   list.addEventListener('click', e => {
     const row = e.target.closest('.sw-row');
     if (!row) return;
-    // The click that ends a swipe is not a tap.
-    if (Date.now() - suppress < 350) { e.preventDefault(); e.stopPropagation(); return; }
+    // The click that ends a swipe is not a tap (other rows stay immediately tappable in multi-select).
+    if (Date.now() - suppress < 350 && (!suppressRow || suppressRow === row)) { e.preventDefault(); e.stopPropagation(); return; }
     const more = e.target.closest('.sw-more');
     if (more) { e.preventDefault(); e.stopPropagation(); if (chosen) return; if (open === row) close(); else { openRow(row); row.querySelector('.sw-act')?.focus({preventScroll: true}); } return; }
     // Ctrl / ⌘ / Shift and a click: picking rows, with a mouse.
@@ -187,25 +191,38 @@ export function mountSwipeList(list, {ctx, onAction = () => {}, onTap = null, bu
     if (chosen) { e.preventDefault(); e.stopPropagation(); pick(row.dataset.swipe); return; }
     if (open) { e.preventDefault(); e.stopPropagation(); close(); return; }
     if (onTap && !e.target.closest('button, a, input, select, textarea, label')) onTap(row.dataset.swipe, e);
-  }, true);
+  }, {capture: true, signal});
   // A mouse: the right button opens a row's actions.
   // A finger held on a row of a list that can be put in order lifts it: the long press's menu does not come.
   list.addEventListener('contextmenu', e => {
     if ((sort && press) || (leftOnly && e.pointerType === 'touch')) { e.preventDefault(); return; }
     const row = e.target.closest('.sw-row'); if (!row || !row.querySelector('.sw-act')) return; e.preventDefault(); if (open === row) close(); else openRow(row);
-  });
+  }, {signal});
   list.addEventListener('keydown', e => {
     const row = e.target.closest('.sw-row');
     if (e.key === 'Escape') { if (open) { close(); e.stopPropagation(); } else if (chosen) { done(); e.stopPropagation(); } return; }
     if (!row || e.target.closest('.sw-act')) return;
     if (e.key === 'ArrowLeft' && row.querySelector('.sw-act')) { e.preventDefault(); openRow(row); row.querySelector('.sw-act')?.focus(); }
     else if (e.key === 'ArrowRight' && open === row) { e.preventDefault(); close(); }
-  });
+  }, {signal});
   const outside = e => { if (open && !open.contains(e.target)) close(); };
-  doc.addEventListener('pointerdown', outside, true);
+  doc.addEventListener('pointerdown', outside, {capture: true, signal});
   return {
     close, done,
     get chosen() { return chosen ? [...chosen] : null; },
-    dispose() { win.clearTimeout(press?.timer); if (press?.mode === 'drag') press.session.cancel(); press = null; watch.disconnect(); doc.removeEventListener('pointerup', release, true); doc.removeEventListener('pointercancel', release, true); doc.removeEventListener('pointerdown', outside, true); bar.remove(); },
+    dispose() {
+      ac.abort();
+      win.clearTimeout(press?.timer);
+      if (press?.mode === 'drag') press.session.cancel();
+      if (press) {
+        try { if (list.hasPointerCapture?.(press.id)) list.releasePointerCapture(press.id); } catch { /* fine */ }
+        try { if (press.main?.hasPointerCapture?.(press.id)) press.main.releasePointerCapture(press.id); } catch { /* fine */ }
+      }
+      press = null; chosen = null; open = null;
+      watch.disconnect();
+      list.classList.remove('sw-choosing');
+      bar.remove();
+      hintEl?.remove();
+    },
   };
 }

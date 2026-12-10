@@ -401,10 +401,15 @@ export function createSoundHost({context, settings, backend, notice = () => {}, 
   function state() {
     return {ambience: ambience.name || '', waiting: wanted && wanted !== ambience.name ? wanted : '', running: running(), making: [...making.keys()].map(k => k.split('|')[1])};
   }
-  /** The rule for the story model ([] while 音效 is off, or there is nothing to play). */
+  /** The raw rule text for sounds (used inline by promptPlan, or post-reply when tagMode === 'separate' / manual bundle). */
+  function ruleText() {
+    if (!on()) return '';
+    return soundRule({names: soundNames(rows), generate: canMake(), now: ambience.name || wanted || ''});
+  }
+  /** The rule for the story model ([] while 音效 is off, set to separate post-reply mode, or there is nothing to play). */
   function promptPlan() {
-    if (!on()) return [];
-    return soundPromptPlan(soundRule({names: soundNames(rows), generate: canMake(), now: ambience.name || wanted || ''}));
+    if (!on() || opts().tagMode === 'separate') return [];
+    return soundPromptPlan(ruleText());
   }
   function close() {
     closed = true; ++playEpoch; ++libraryTicket; wanted = ''; buffers.clear(); cancelAll(); unsubscribe?.();
@@ -414,5 +419,5 @@ export function createSoundHost({context, settings, backend, notice = () => {}, 
     const c = ctx; ctx = null;
     setTimer(() => { try { c?.close(); } catch {} }, 200);
   }
-  return {unlock, received, rendered, voice, chatChanged, messageChanged, refresh, tap, stage, listen, listenTake, prompt, state, promptPlan, close, stopAmbience: () => { wanted = ''; stopAmbience(1); }, reload, cue};
+  return {unlock, received, rendered, voice, chatChanged, messageChanged, refresh, tap, stage, listen, listenTake, prompt, state, ruleText, promptPlan, close, stopAmbience: () => { wanted = ''; stopAmbience(1); }, reload, cue};
 }

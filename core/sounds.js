@@ -58,7 +58,7 @@ export function sfxPromptText(answer, limit = SFX_LIMITS.text) {
 }
 
 export function defaultSounds() {
-  return {enabled: false, ambienceVolume: 0.45, sfxVolume: 0.8, vary: true, tapOnly: false, generate: false, versions: 2, pack: true, packHidden: [], groups: [], groupOf: {}, order: [], make: defaultSfx()};
+  return {enabled: false, tagMode: 'inline', ambienceVolume: 0.45, sfxVolume: 0.8, vary: true, tapOnly: false, generate: false, versions: 2, pack: true, packHidden: [], groups: [], groupOf: {}, order: [], make: defaultSfx()};
 }
 const unit = (value, fallback) => { const n = Number(value); return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : fallback; };
 function normalizeSoundGroups(raw) {
@@ -94,6 +94,7 @@ export function normalizeSounds(value) {
   const order = [...new Set((Array.isArray(value.order) ? value.order : []).map(x => String(x || '').trim().slice(0, 56)).filter(Boolean))].slice(0, 600);
   return {
     enabled: value.enabled === true,
+    tagMode: value.tagMode === 'separate' ? 'separate' : 'inline',
     ambienceVolume: unit(value.ambienceVolume, base.ambienceVolume),
     sfxVolume: unit(value.sfxVolume, base.sfxVolume),
     vary: value.vary !== false,

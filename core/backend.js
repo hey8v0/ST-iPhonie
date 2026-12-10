@@ -620,7 +620,7 @@ export class TTSBackend {
     updateGeneral(patch) {
         if (!patch || typeof patch !== 'object') throw Error('设置格式无效');
         const next = this.getState();
-        for (const key of ['voiceEnabled', 'hideStoryWaves', 'storyTools', 'cacheEnabled', 'floatingEnabled', 'waveformEnabled', 'wallpaperMotion', 'stripVoice', 'voiceExample', 'autoVoice', 'voiceIsland', 'pregenerate']) if (key in patch) {
+        for (const key of ['voiceEnabled', 'hideStoryWaves', 'storyTools', 'cacheEnabled', 'floatingEnabled', 'waveformEnabled', 'wallpaperMotion', 'stripVoice', 'voiceExample', 'autoVoice', 'voiceIsland', 'pregenerate', 'manualVoiceBundleAudio']) if (key in patch) {
             if (typeof patch[key] !== 'boolean') throw Error('开关设置无效'); next.general[key] = patch[key];
         }
         // 配音方式: the story model writes the voice tags itself ('inline'), or they are added after the reply ('separate').
@@ -2136,7 +2136,7 @@ export class TTSBackend {
     // ---------- 音乐 ----------
     /** Music options: {bgm, rule, volume, duck, share, sources}. Sources are checked before they are kept. */
     saveMusic(patch) {
-        const next = this.getState(), allowed = ['bgm', 'rule', 'volume', 'duck', 'share', 'sources', 'mode', 'taste', 'writing', 'sing'];
+        const next = this.getState(), allowed = ['bgm', 'bgmTagMode', 'rule', 'volume', 'duck', 'share', 'sources', 'mode', 'taste', 'writing', 'sing'];
         const merged = { ...next.music, ...Object.fromEntries(Object.entries(patch || {}).filter(([key]) => allowed.includes(key))) };
         if (patch?.sing) merged.sing = { ...next.music.sing, ...patch.sing };
         if (Array.isArray(patch?.sources)) { if (patch.sources.length > MUSIC_LIMITS.sources) throw Error(`最多 ${MUSIC_LIMITS.sources} 个音源`); merged.sources = patch.sources.map((s, i) => validateSource(normalizeSource(s, i))); }
@@ -2628,7 +2628,7 @@ export class TTSBackend {
         return found ? { origin: 'source', source: found.source, songId: found.id, title: found.title, artist: found.artist, ...(match ? {} : { standIn: true }) } : null;
     }
     saveSounds(patch) {
-        const next = this.getState(), allowed = ['enabled', 'ambienceVolume', 'sfxVolume', 'vary', 'tapOnly', 'generate', 'versions', 'pack', 'packHidden', 'groups', 'groupOf', 'order', 'make'];
+        const next = this.getState(), allowed = ['enabled', 'tagMode', 'ambienceVolume', 'sfxVolume', 'vary', 'tapOnly', 'generate', 'versions', 'pack', 'packHidden', 'groups', 'groupOf', 'order', 'make'];
         next.sounds = normalizeSounds({ ...next.sounds, ...Object.fromEntries(Object.entries(patch || {}).filter(([key]) => allowed.includes(key))) });
         return this.save(next).sounds;
     }
@@ -4064,15 +4064,19 @@ export class TTSBackend {
         this.player.playBlob(favorite.blob, { speaker: favorite.role, engine: favorite.engine, requestKey: favorite.requestKey,
             line: { role: favorite.role, text: favorite.text, translation: favorite.translation, emotion: '' } });
     }
-    audition(route) {
+    audition(route, options = {}) {
         const temporary = this.getState();
         route = normalizeRoute(clone(route));
         if (!route.name?.trim() || isPlaceholderRole(route.name)) throw Error('请填写实际角色名');
         route.name = route.name.trim();
         temporary.routes = temporary.routes.filter(row => row.name !== route.name); temporary.routes.push(route);
         const revision = this.revision;
-        const text = ({ zh: '雨还没停，再坐一会儿吧。', en: 'The rain has not stopped. Stay a little longer.', ja: '雨はまだ止んでいません。もう少しここにいましょう。', ko: '비가 아직 그치지 않았어요.' })[languageCode(route.language || temporary.general.defaultLanguage).split('-')[0]] || '雨还没停，再坐一会儿吧。';
-        this.player.start([{ role: route.name, emotion: 'calm', text, translation: '' }], () => !this.closed && revision === this.revision, temporary);
+        const customText = String(options?.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+        const customEmotion = String(options?.emotion ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+        const fallback = ({ zh: '雨还没停，再坐一会儿吧。', en: 'The rain has not stopped. Stay a little longer.', ja: '雨はまだ止んでいません。もう少しここにいましょう。', ko: '비가 아직 그치지 않았어요.' })[languageCode(route.language || temporary.general.defaultLanguage).split('-')[0]] || '雨还没停，再坐一会儿吧。';
+        const text = customText || fallback;
+        const emotion = customEmotion || 'calm';
+        this.player.start([{ role: route.name, emotion, text, translation: '' }], () => !this.closed && revision === this.revision, temporary);
     }
     async clearCache() {
         this.player.stop('缓存已清理'); this.prepared = null;
@@ -4183,7 +4187,7 @@ export class TTSBackend {
             status: () => this.player.snapshot(), subscribe: listener => this.subscribe(listener), levels: () => this.player.sink.levels(),
             pendingRole: () => this.player.pending, stop: () => this.player.stop(), toggle: () => this.player.toggle(), resume: () => this.player.continuePending(),
             customSetList: () => this.customSetList(), saveCustomSet: patch => this.saveCustomSet(clone(patch || {})), selectCustomSet: id => this.selectCustomSet(String(id)), deleteCustomSet: id => this.deleteCustomSet(String(id)),
-            audition: route => this.audition(route), customTest: connection => this.customTest(clone(connection || null)), customReach: address => this.customReach(String(address ?? '')), customDetect: address => this.customDetect(String(address ?? '')), customScan: () => this.customScan(), customFindVoices: params => this.customFindVoices(clone(params || {})), lineState: line => this.player.lineState(line),
+            audition: (route, options) => this.audition(route, clone(options || {})), customTest: connection => this.customTest(clone(connection || null)), customReach: address => this.customReach(String(address ?? '')), customDetect: address => this.customDetect(String(address ?? '')), customScan: () => this.customScan(), customFindVoices: params => this.customFindVoices(clone(params || {})), lineState: line => this.player.lineState(line),
             setVolume: value => this.savePhone({ volume: value }), getVolume: () => this.player.getVolume(),
             cacheStats: () => this.cache.stats(), clearCache: () => this.clearCache(), listAudio: () => this.cache.list(),
             deleteAudio: async key => { if (this.player.requestKey === key) this.player.stop('音频已删除'); if (this.prepared?.key === key) this.prepared = null; await this.cache.remove(key); this.emit('library', { collection: 'cache' }); },

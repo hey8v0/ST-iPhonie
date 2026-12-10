@@ -126,9 +126,7 @@ export function soundsApp(ctx) {
   function paintRack() {
     const listEl = v.root.querySelector('[data-sound-list]');
     if (!listEl) return;
-    swipe?.dispose(); swipe = null; sort = null;
     listEl.innerHTML = rackRowsHTML();
-    mountRack();
   }
 
   function resolvePickedKeys(ids) {
@@ -169,7 +167,18 @@ export function soundsApp(ctx) {
         {key: 'export', label: '导出', icon: 'download'},
       ],
       onBulk: async (key, ids) => {
-        if (key === 'group') { sort.makeGroup(ids); return; }
+        if (key === 'group') {
+          if (query || sourceFilter) {
+            query = ''; sourceFilter = '';
+            const searchEl = v.root.querySelector('[data-sound-search]');
+            if (searchEl) searchEl.value = '';
+            for (const c of v.root.querySelectorAll('[data-sound-source]')) c.setAttribute('aria-pressed', String((c.dataset.soundSource || '') === ''));
+          }
+          const createdName = newGroupName();
+          sort.makeGroup(ids);
+          ctx.notify(`已建组「${createdName}」（左滑分组可改名或解散）`);
+          return;
+        }
         const picked = new Set(resolvePickedKeys(ids));
         if (!picked.size) return;
         if (key === 'ungroup') {
@@ -206,11 +215,8 @@ export function soundsApp(ctx) {
     if (activeTab === 'sfx' && !sfxMap.size && ambMap.size) activeTab = 'ambience';
 
     const s = state(), now = live(), key = elevenKey();
-    const vuMode = now?.ambience ? 'sd-live' : now?.waiting ? 'sd-wait' : '';
-    const vuTag = now?.ambience ? 'ON AIR · LOOPING' : now?.waiting ? 'WAITING · TAP PAGE' : 'STANDBY · READY';
-    const vuTitle = now?.ambience || now?.waiting || (s.enabled ? '当前无氛围音循环' : '正文音效未开启');
-    const vuSub = now?.ambience ? '氛围底子正在播放' : now?.waiting ? '轻点酒馆页面以唤醒声音' : (s.enabled ? '剧情出现氛围标签后将自动点亮' : '打开右上开关即可随剧情触发音效');
-    const making = now?.making?.length ? `<p class="hint" role="status">正在生成：${now.making.map(esc).join('、')}……</p>` : '';
+    const vuBlock = vuHTML(s, now);
+    const making = now?.making?.length ? `<p class="hint" data-sd-making role="status">正在生成：${now.making.map(esc).join('、')}……</p>` : '<p class="hint" data-sd-making role="status" hidden></p>';
 
     const percent = value => Math.round((value ?? 0) * 100);
     const fader = (keyName, badge, label, value) => `<div class="sd-fader-wrap"><div class="field sd-fader">
@@ -219,9 +225,10 @@ export function soundsApp(ctx) {
     </div><div class="sd-fader-ticks" aria-hidden="true"><span>0</span><span>25</span><span>50</span><span>75</span><span>100</span></div></div>`;
 
     const drawerNote = [
+      s.enabled && s.tagMode === 'separate' ? '回复后单独出' : '',
       s.pack !== false ? '自带包已开' : '自带包已关',
       s.generate ? 'ElevenLabs 生成已开' : '仅用本地/自带',
-    ].join(' · ');
+    ].filter(Boolean).join(' · ');
 
     const allKeys = [...ambMap.keys()].map(n => soundItemKey('ambience', n)).concat([...sfxMap.keys()].map(n => soundItemKey('sfx', n)));
     const autoPreview = autoGroupBuiltInSounds(allKeys, s.groups, s.groupOf, s.order);
@@ -237,14 +244,7 @@ export function soundsApp(ctx) {
             <div class="sd-console-brand"><span class="sd-kicker">FOLEY MIXER</span></div>
             ${toggle('enabled', '正文音效', s.enabled, '打开后，剧情模型会在正文里写氛围音和音效的标签，插件按读的速度放出来；开着朗读时跟着台词走。标签发给模型前会去掉，旧楼层不占上下文；每次只多一段说明和声音名单。声音库是空的、也没开 ElevenLabs 生成时，什么都不加。')}
           </div>
-          <div class="sd-vu ${vuMode}">
-            <div class="sd-vu-main">
-              <span class="sd-led" aria-hidden="true"></span>
-              <span class="sd-vu-text"><span class="sd-vu-tag">${vuTag}</span><strong>${esc(vuTitle)}</strong><small>${esc(vuSub)}</small></span>
-            </div>
-            <span class="sd-vu-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
-            ${now?.ambience ? `<button type="button" class="sd-vu-stop" data-action="stop-ambience">${icon('stop', true)}停</button>` : ''}
-          </div>
+          <div data-sd-vu-slot>${vuBlock}</div>
           ${s.enabled ? `<div class="sd-faders">
             ${fader('ambienceVolume', 'AMB', '氛围音音量', s.ambienceVolume)}
             ${fader('sfxVolume', 'SFX', '音效音量', s.sfxVolume)}
@@ -253,7 +253,8 @@ export function soundsApp(ctx) {
       + `<details class="sd-drawer" data-sd-drawer${drawerOpen ? ' open' : ''}>
           <summary>控台设置与扩展源<small class="fold-note">${esc(drawerNote)}</small></summary>
           <div class="fold-body">
-            ${s.enabled ? `${toggle('tapOnly', '只在点的时候放', s.tapOnly, '打开后，音效和氛围音都不再跟着读的速度、朗读或换聊天自己放，只有点正文里的 ♪ 才放；点氛围音的 ♪ 开始循环，再点一次停下。')}
+            ${s.enabled ? `${field('音效写入时机', select('tagMode', s.tagMode || 'inline', [['inline', '随正文一起写'], ['separate', '随回复后单独请求一起出']]), '随正文一起写：把音效规则加进正文请求，一次生成。\n\n随回复后单独请求一起出：正文模型不带音效规则，回复写完后再单独请求标注；若同时开了「回复后单独配音」「回复后单独配图」或「背景音乐单独出」，会合并进同一次请求，不多发。')}
+              ${toggle('tapOnly', '只在点的时候放', s.tapOnly, '打开后，音效和氛围音都不再跟着读的速度、朗读或换聊天自己放，只有点正文里的 ♪ 才放；点氛围音的 ♪ 开始循环，再点一次停下。')}
               ${toggle('vary', '每次放得稍有不同', s.vary, '同一个声音每次稍微快一点或慢一点、轻一点或响一点；氛围音每次从不同的地方开始。听起来不像同一段录音反复放。')}` : ''}
             <div class="sd-subhead">ElevenLabs 生成</div>
             ${toggle('generate', '缺的声音让 ElevenLabs 做', s.generate, '剧情写了声音库里没有的声音时，模型会附一句英文描述，ElevenLabs 照着做出来存进声音库，下次直接用。会用掉 ElevenLabs 的额度。')}
@@ -411,13 +412,14 @@ export function soundsApp(ctx) {
   v.on('change', '[data-field]', async el => {
     if (el.closest('.sheet')) return;
     const key = el.dataset.field, value = el.type === 'checkbox' ? el.checked : el.value;
-    if (!['enabled', 'vary', 'tapOnly', 'generate', 'versions', 'pack'].includes(key)) return;
+    if (!['enabled', 'tagMode', 'vary', 'tapOnly', 'generate', 'versions', 'pack'].includes(key)) return;
     api.saveSounds({[key]: key === 'versions' ? Number(value) : value});
     if (key === 'enabled' && value) ctx.notify('音效开了：之后的回复里会有氛围音和音效');
+    if (key === 'tagMode') ctx.notify(value === 'separate' ? '已设为回复后单独请求标注音效（可与配音/BGM合并一次出）' : '已设为随正文一起写音效');
     if (['vary', 'tapOnly', 'versions'].includes(key)) return;
     await render();
   });
-  v.on('input', '[data-sound-search]', el => { query = el.value.trim(); paintRack(); });
+  v.on('input', '[data-sound-search]', el => { query = el.value.trim(); swipe?.done(); paintRack(); });
   v.on('click', '[data-sound-tab]', el => {
     const next = el.dataset.soundTab === 'ambience' ? 'ambience' : 'sfx';
     if (next === activeTab) return;
@@ -428,6 +430,7 @@ export function soundsApp(ctx) {
   v.on('click', '[data-sound-source]', el => {
     sourceFilter = el.dataset.soundSource || '';
     for (const c of v.root.querySelectorAll('[data-sound-source]')) c.setAttribute('aria-pressed', String((c.dataset.soundSource || '') === sourceFilter));
+    swipe?.done();
     paintRack();
   });
   v.on('input', '[data-volume]', el => { const out = el.closest('.field')?.querySelector('output'); if (out) out.textContent = el.value + '%'; });
@@ -477,7 +480,41 @@ export function soundsApp(ctx) {
       }
     }
   });
-  const off = api.subscribe?.(event => { if ((event.type === 'sounds' || event.type === 'sound-state') && ctx.visible('sounds')) render(); });
+  function vuHTML(s, now) {
+    const vuMode = now?.ambience ? 'sd-live' : now?.waiting ? 'sd-wait' : '';
+    const vuTag = now?.ambience ? 'ON AIR · LOOPING' : now?.waiting ? 'WAITING · TAP PAGE' : 'STANDBY · READY';
+    const vuTitle = now?.ambience || now?.waiting || (s.enabled ? '当前无氛围音循环' : '正文音效未开启');
+    const vuSub = now?.ambience ? '氛围底子正在播放' : now?.waiting ? '轻点酒馆页面以唤醒声音' : (s.enabled ? '剧情出现氛围标签后将自动点亮' : '打开右上开关即可随剧情触发音效');
+    return `<div class="sd-vu ${vuMode}">
+      <div class="sd-vu-main">
+        <span class="sd-led" aria-hidden="true"></span>
+        <span class="sd-vu-text"><span class="sd-vu-tag">${vuTag}</span><strong>${esc(vuTitle)}</strong><small>${esc(vuSub)}</small></span>
+      </div>
+      <span class="sd-vu-bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+      ${now?.ambience ? `<button type="button" class="sd-vu-stop" data-action="stop-ambience">${icon('stop', true)}停</button>` : ''}
+    </div>`;
+  }
+  function updateVu() {
+    const slot = v.root.querySelector('[data-sd-vu-slot]');
+    if (!slot) return false;
+    const now = live();
+    slot.innerHTML = vuHTML(state(), now);
+    const makeEl = v.root.querySelector('[data-sd-making]');
+    if (makeEl) {
+      makeEl.hidden = !now?.making?.length;
+      makeEl.textContent = now?.making?.length ? `正在生成：${now.making.join('、')}……` : '';
+    }
+    return true;
+  }
+  const off = api.subscribe?.(event => {
+    if (!ctx.visible('sounds')) return;
+    if (event.type === 'sound-state') { if (!updateVu()) render(); return; }
+    if (event.type === 'sounds') {
+      const listEl = v.root.querySelector('[data-sound-list]');
+      if (swipe?.chosen?.length || listEl?.classList.contains('sorting')) return;
+      render();
+    }
+  });
   const dispose = v.dispose;
   v.dispose = () => { swipe?.dispose(); swipe = null; sort = null; off?.(); dispose(); };
   render().catch(error => ctx.notify(error.message, {error: true}));

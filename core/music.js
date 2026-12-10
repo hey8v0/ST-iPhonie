@@ -43,7 +43,7 @@ const OLD_RULES = [[...RULE_STEPS, '最近放过：{{最近}}'].join('\n')];
 const sameRule = (a, b) => String(a).replace(/\r\n?/g, '\n').trim() === String(b).trim();
 
 export function defaultMusic() {
-  return {bgm: 'off', rule: DEFAULT_BGM_RULE, volume: 0.6, duck: true, share: true, mode: 'order', taste: true, sources: [], writing: normalizeSongForm(), sing: normalizeSing()};
+  return {bgm: 'off', bgmTagMode: 'inline', rule: DEFAULT_BGM_RULE, volume: 0.6, duck: true, share: true, mode: 'order', taste: true, sources: [], writing: normalizeSongForm(), sing: normalizeSing()};
 }
 const clip = (value, max) => String(value ?? '').slice(0, max);
 const path = value => clip(value, 120).trim().replace(/[^\w.$[\]-]/g, '');
@@ -113,6 +113,7 @@ export function normalizeMusic(value) {
   const seen = new Set();
   return {
     bgm: BGM_MODES.includes(value.bgm) ? value.bgm : base.bgm,
+    bgmTagMode: value.bgmTagMode === 'separate' ? 'separate' : 'inline',
     rule: typeof value.rule === 'string' && value.rule.trim() && !OLD_RULES.some(r => sameRule(value.rule, r)) ? clip(value.rule, MUSIC_LIMITS.rule) : base.rule,
     volume: Number.isFinite(Number(value.volume)) ? Math.min(1, Math.max(0, Number(value.volume))) : base.volume,
     duck: value.duck !== false, share: value.share !== false,

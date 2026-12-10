@@ -210,7 +210,14 @@ export function rolesApp(ctx) {
   });
   const speedLabel = speed => !speed ? '当前不可调' : speed.value === undefined ? '跟随引擎' : `${speed.value.toFixed(2)}×`;
   const volumePercent = route => Math.round(roleVolume(route) * 100);
-  const tuneSummary = (route, connection) => `${speedLabel(speedFor(route, connection))} · ${volumePercent(route)}%`;
+  const auditionDrafts = new Map();
+  const auditionKey = route => route?.id || 'new';
+  const auditionOf = route => auditionDrafts.get(auditionKey(route)) || {text: '', emotion: ''};
+  const tuneSummary = (route, connection) => [
+    auditionOf(route).text.trim() ? '自定义试听' : '',
+    speedLabel(speedFor(route, connection)),
+    `${volumePercent(route)}%`,
+  ].filter(Boolean).join(' · ');
 
   function editSpeed() {
     const route = current, engine = route.engine, speed = speedFor(route);
@@ -310,7 +317,18 @@ export function rolesApp(ctx) {
             ? field('音色描述', textArea('voice', r.voice, 'rows="3" placeholder="例如：二十岁出头的女生，声音清亮，带点慵懒，说话慢悠悠的"'), '用一到四句话描述：性别年龄、音色质感、情绪语气、语速节奏。不要写混响、回声这类后期效果，也不要写“普通”“正常”这种模糊的词。')
             : field(mimo === 'clone' ? '克隆样本' : r.engine === 'custom' ? '音色' : '音色 ID', input('voice', r.voice, 'text', `placeholder="${mimo === 'clone' ? '填克隆样本的名字，或从列表选择' : r.engine === 'custom' ? '音色的名字或者音色 ID，或从列表选择' : '粘贴音色 ID 或从列表选择'}" autocomplete="off"`), r.engine === 'custom' ? '「自己的接口」里添加过的音色写它的名字；没添加的，直接填服务认的音色 ID 就行（比如公益站音色页网址的最后一段，粘贴整个网址也可以）。服务列出了音色的，「从列表选」里都有。' : '')}
         </div>
-        <details data-group="role-voice-tune"><summary>语速与音量<small class="fold-note" data-role-tune-label>${esc(tuneSummary(r, c))}</small></summary><div class="fold-body">
+        <details data-group="role-voice-tune"><summary>试听、语速与音量<small class="fold-note" data-role-tune-label>${esc(tuneSummary(r, c))}</small></summary><div class="fold-body">
+          <div class="role-tune-block">
+            <div class="field" style="margin:0">
+              <span>自定义试听台词${help('留空时点下方「试听」会念默认例句；填了文字后会直接调用语音引擎朗读这句，不调用文字模型、不消耗副 API 额度。')}</span>
+              <input class="input" type="text" data-audition-text maxlength="200" value="${esc(auditionOf(r).text)}" placeholder="留空用默认例句；输入任意台词直接合成试听" autocomplete="off">
+            </div>
+            <div class="field" style="margin:8px 0 0">
+              <span>试听情绪（可选）</span>
+              <input class="input" type="text" data-audition-emotion maxlength="30" value="${esc(auditionOf(r).emotion)}" placeholder="留空默认 calm，可填 开心、温柔、低语、生气 等" autocomplete="off">
+            </div>
+            <div class="role-tune-foot"><small class="hint">${auditionOf(r).text.trim() ? '点下方「试听」直接念这句' : '直接调语音引擎，不调文字模型'}</small>${btn('audition-clear', '清空台词', 'text-button', auditionOf(r).text.trim() || auditionOf(r).emotion.trim() ? '' : 'hidden')}</div>
+          </div>
           ${renderSpeedTune(r, c)}
           <div class="role-tune-block">
             <div class="field" style="margin:0"><div class="meter-label"><span>单独音量${help('单独微调这个角色说话时的音量（20%–200%），乘在主音量上，不影响其他角色。比如某个音色天生偏响或偏轻时可以在这里拉平。')}</span><output data-role-volume-out>${volumePercent(r)}%</output></div>
@@ -654,6 +672,19 @@ export function rolesApp(ctx) {
     const n = v.root.querySelector('[data-id-voice]'); if (n) n.textContent = id;
     ctx.notify('取了音色页网址的最后一段：' + id);
   });
+  v.on('input', '[data-audition-text],[data-audition-emotion]', el => {
+    if (!current) return;
+    const key = auditionKey(current);
+    const prev = auditionDrafts.get(key) || {text: '', emotion: ''};
+    const next = el.hasAttribute('data-audition-text') ? {...prev, text: el.value} : {...prev, emotion: el.value};
+    if (next.text || next.emotion) auditionDrafts.set(key, next); else auditionDrafts.delete(key);
+    const tuneEl = v.root.querySelector('[data-role-tune-label]');
+    if (tuneEl) tuneEl.textContent = tuneSummary(current);
+    const clearBtn = v.root.querySelector('[data-action=audition-clear]');
+    if (clearBtn) clearBtn.hidden = !(next.text.trim() || next.emotion.trim());
+    const footHint = clearBtn?.previousElementSibling;
+    if (footHint) footHint.textContent = next.text.trim() ? '点下方「试听」直接念这句' : '直接调语音引擎，不调文字模型';
+  });
   v.on('input', '[data-role-speed]', el => {
     if (!current) return;
     const sp = speedFor(current);
@@ -775,6 +806,7 @@ export function rolesApp(ctx) {
         current = api.saveRoute(current, {mergeIds});
         for (const id of mergeIds) drafts.delete(id);
         if (tried?.id === previous) tried.id = current.id;
+        if (previous === 'new' && auditionDrafts.has('new')) { auditionDrafts.set(current.id, auditionDrafts.get('new')); auditionDrafts.delete('new'); }
         drafts.delete(previous);
         drafts.set(current.id, current);
         render();
@@ -784,7 +816,24 @@ export function rolesApp(ctx) {
         if (el.dataset.action === 'continue-role') api.resume();
         break;
       }
-      case 'audition': api.audition(current); break;
+      case 'audition-clear': {
+        if (!current) break;
+        auditionDrafts.delete(auditionKey(current));
+        const t = v.root.querySelector('[data-audition-text]'), em = v.root.querySelector('[data-audition-emotion]');
+        if (t) t.value = '';
+        if (em) em.value = '';
+        el.hidden = true;
+        const footHint = el.previousElementSibling;
+        if (footHint) footHint.textContent = '直接调语音引擎，不调文字模型';
+        const tuneEl = v.root.querySelector('[data-role-tune-label]');
+        if (tuneEl) tuneEl.textContent = tuneSummary(current);
+        break;
+      }
+      case 'audition': {
+        const draft = auditionOf(current);
+        api.audition(current, draft.text.trim() || draft.emotion.trim() ? {text: draft.text, emotion: draft.emotion} : undefined);
+        break;
+      }
       case 'delete-role':
         if (await ctx.confirm('删除角色配音？', '其他角色的音色和预设会保留。')) {
           api.deleteRoute(current.id);

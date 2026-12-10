@@ -2,8 +2,10 @@ import {storyScope, storyText} from './story-scope.js';
 // 回复后单独配音: the story model writes the reply without any voice rule; afterwards the plugin asks the model once
 // more, with the voice preset's rules, to voice the lines already in it. The answer is one row per spoken line, the
 // line as the reply has it and the same line in the preset's 台词格式; the plugin puts each in place of its line.
-// With 回复后单独配图 on too, both go in one request (combinedRequest).
+// With 回复后单独配图 / 音效 / 背景音乐 on too, all go in one request (combinedRequest / withAudio).
 import {parseDialogue, formatExample, isFreeFormat} from './protocol.js';
+import {parseBgm} from './music.js';
+import {parseSounds} from './sounds.js';
 
 const OPEN = '“"「『‘\'', CLOSE = '”"」』’\'';
 export const VOICE_ARROW = '⇒';
@@ -94,4 +96,148 @@ export function insertVoiced(message, reply, format, scope = {}) {
   let out = '', at = 0;
   for (const [a, b, voiced] of spans.sort((x, y) => x[0] - y[0])) { out += source.slice(at, a) + voiced; at = b; }
   return {text: out + source.slice(at), count: spans.length};
+}
+
+// ---------- 回复后单独 / 合并标注 BGM 与音效 ----------
+const AUDIO_HEADER = /^[ \t]*[【\[]音效与配乐[】\]][ \t]*/m;
+const NEXT_SECTION = /^[ \t]*[【\[](?!音效与配乐)[^】\]\n]{1,12}[】\]][ \t]*$/m;
+const AUDIO_TAG_RE = /<(bgm|ambience|sfx)\b[^>]*>[^<>]{0,300}?<\/\1\s*>/gi;
+const START_ANCHOR = /^(?:开头|开场|正文开头|段首|开始|场景开始|全程|整段|本楼|开篇)$/;
+
+/** Builds the instruction block for post-reply BGM and/or sound-effect tagging. */
+export function audioPlanRule({soundRule = '', bgmRule = ''} = {}) {
+  const parts = [String(bgmRule || '').trim(), String(soundRule || '').trim()].filter(Boolean);
+  if (!parts.length) return '';
+  const hasBgm = !!String(bgmRule || '').trim(), hasSound = !!String(soundRule || '').trim();
+  const formatLines = [
+    '【单独标注音效与配乐】',
+    '上面这段正文已经写好了。不改正文、不续写，只按上面的规则标出合适的标签：',
+    hasBgm ? '· 背景音乐：单独写一行 <bgm>歌名 - 歌手</bgm>（不需要换歌就不写）。' : '',
+    hasSound ? '· 开场氛围音：单独写一行 <ambience>名字</ambience>（或 <ambience>停</ambience>；场景没变就不写）。' : '',
+    hasSound ? `· 剧情中的音效或换场景氛围音：每条写一行「正文里紧挨着的一小段原话 ${VOICE_ARROW} <sfx>名字</sfx>」（力度明显可写 <sfx>名字|轻</sfx> 或 <sfx>名字|重</sfx>，原话一字不差，用来定位插入位置）。` : '',
+    '· 不需要加任何标签就只写「无」。只输出标签行，不要解释。',
+  ].filter(Boolean).join('\n');
+  return [...parts, formatLines].join('\n\n');
+}
+
+/** Standalone post-reply request when only BGM and/or Sounds are planned (without voice or pictures). */
+export function audioPlanRequest({rule = '', soundRule = '', bgmRule = '', message, before = [], scope = {}, body = voicePlanBody(message, scope)}) {
+  const promptRule = String(rule || '').trim() || audioPlanRule({soundRule, bgmRule});
+  if (!promptRule) throw Error('没有开启需要标注的背景音乐或音效');
+  if (!body.length) throw Error('正文范围内没有可标注的文字');
+  return [{role: 'system', content: promptRule}, {role: 'user', content: `${story(body.text, before)}\n\n（只输出音效与配乐标签行，没有就输出「无」。）`}];
+}
+
+/** Appends the 【音效与配乐】 task onto an existing post-reply request (voice, pictures, or combined). */
+export function withAudio(prompt, rule) {
+  if (!rule) return prompt;
+  const [system, user, ...rest] = prompt;
+  return [
+    {...system, content: `${system.content}\n\n${rule}\n\n【这次还要顺手标注音效与配乐】上面要输出的都写完以后，另起一行写「【音效与配乐】」，下面按【单独标注音效与配乐】的格式写；不需要就在「【音效与配乐】」下面只写「无」。`},
+    {...user, content: `${user.content}\n（别忘了在最后加上「【音效与配乐】」那一段。）`},
+    ...rest,
+  ];
+}
+
+/** Splits 「【音效与配乐】」 out of a combined reply: returns {rest, audio}. */
+export function audioSection(reply) {
+  const text = String(reply ?? ''), at = text.search(AUDIO_HEADER);
+  if (at < 0) return {rest: text, audio: ''};
+  const tail = text.slice(at).replace(AUDIO_HEADER, '');
+  const end = tail.search(NEXT_SECTION);
+  const body = (end < 0 ? tail : tail.slice(0, end)).trim();
+  const rest = (text.slice(0, at) + (end < 0 ? '' : '\n' + tail.slice(end))).trim();
+  if (!body || /^无[。.]?$/.test(body)) return {rest, audio: ''};
+  return {rest, audio: body};
+}
+
+function validAudioTags(raw, {allowBgm = true, allowSounds = true} = {}) {
+  const out = [];
+  for (const m of String(raw ?? '').matchAll(AUDIO_TAG_RE)) {
+    const full = m[0], kind = m[1].toLowerCase();
+    if (kind === 'bgm') {
+      if (allowBgm && parseBgm(full).length) out.push({kind, tag: full});
+    } else if (allowSounds && parseSounds(full).length) {
+      out.push({kind, tag: full});
+    }
+  }
+  return out;
+}
+
+/**
+ * Inserts planned <bgm>, <ambience>, and <sfx> tags into `message` without altering prose.
+ * - <bgm> and unanchored <ambience> go cleanly at the start of the first story range.
+ * - Anchored lines (`原句 ⇒ <sfx>...</sfx>`) insert right after the matched phrase inside storyScope.
+ * Returns {text, bgm, sounds, count}.
+ */
+export function insertAudio(message, section, scope = {}, {allowBgm = true, allowSounds = true} = {}) {
+  const source = String(message ?? ''), raw = String(section ?? '').trim();
+  if (!raw || /^无[。.]?$/.test(raw)) return {text: source, bgm: 0, sounds: 0, count: 0};
+  const scoped = storyScope(source, scope);
+  const {contains, ranges} = scoped;
+  const firstPos = (() => {
+    for (const [a, b] of ranges || [[0, source.length]]) {
+      const seg = source.slice(a, b);
+      const lead = seg.match(/^\s*/)?.[0]?.length || 0;
+      if (a + lead < b) return a + lead;
+    }
+    return 0;
+  })();
+  const hadBgm = parseBgm(source).length > 0;
+  let bgmAdded = 0, soundAdded = 0, cursor = firstPos;
+  const headTags = [], inserts = [];
+
+  const findAnchor = (anchor, from) => {
+    const clean = anchor.replace(new RegExp(`^[${OPEN}]+|[${CLOSE}]+$`, 'g'), '').trim();
+    if (!clean) return -1;
+    const tries = [clean, clean.replace(/[。！？!?…~～，,、]+$/, '')];
+    if (clean.length > 14) tries.push(clean.slice(-12), clean.slice(0, 12));
+    for (const needle of tries) {
+      if (!needle || needle.length < 2) continue;
+      for (let at = source.indexOf(needle, from); at >= 0; at = source.indexOf(needle, at + 1)) {
+        let end = at + needle.length;
+        // Include a single immediately-following punctuation or closing quote so the tag sits naturally after it.
+        if (/[。！？!?…~～，,、”"」』]/.test(source[end] || '')) end++;
+        if (contains(at, end)) return end;
+      }
+    }
+    return -1;
+  };
+
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || /^无[。.]?$/.test(trimmed)) continue;
+    const arrow = trimmed.match(/^\s*(?:[-*•·]|\d+[.、)）])?\s*(.+?)\s*(?:⇒|=>|→|➡)\s*(.+?)\s*$/);
+    const anchor = arrow ? arrow[1].trim() : '';
+    const tags = validAudioTags(arrow ? arrow[2] : trimmed, {allowBgm: allowBgm && !hadBgm && bgmAdded === 0, allowSounds});
+    if (!tags.length) continue;
+    const atStart = !anchor || START_ANCHOR.test(anchor);
+    const matchedPos = atStart ? -1 : (findAnchor(anchor, cursor) >= 0 ? findAnchor(anchor, cursor) : findAnchor(anchor, 0));
+    const bucket = [];
+    for (const item of tags) {
+      if (item.kind === 'bgm') {
+        if (hadBgm || bgmAdded >= 1) continue;
+        bgmAdded++;
+        headTags.push(item.tag);
+      } else if (item.kind === 'ambience') {
+        if (matchedPos >= 0) bucket.push(item.tag);
+        else headTags.push(item.tag);
+        soundAdded++;
+      } else {
+        // Only place <sfx> when anchored to a real phrase in the reply (avoid dumping mid-scene SFX at char 0).
+        if (matchedPos >= 0) { bucket.push(item.tag); soundAdded++; }
+      }
+    }
+    if (bucket.length && matchedPos >= 0) {
+      inserts.push([matchedPos, bucket.join('')]);
+      if (matchedPos >= cursor) cursor = matchedPos;
+    }
+  }
+
+  if (!headTags.length && !inserts.length) return {text: source, bgm: 0, sounds: 0, count: 0};
+  const all = [...(headTags.length ? [[firstPos, headTags.join('') + '\n']] : []), ...inserts]
+    .sort((a, b) => a[0] - b[0]);
+  let out = '', at = 0;
+  for (const [pos, text] of all) { out += source.slice(at, pos) + text; at = pos; }
+  return {text: out + source.slice(at), bgm: bgmAdded, sounds: soundAdded, count: bgmAdded + soundAdded};
 }

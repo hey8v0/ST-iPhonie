@@ -223,12 +223,16 @@ export function createMusicHost({context, settings, backend, notice = () => {}, 
   }
   /** 视觉小说: the story reached a <bgm>; the song already playing goes on. */
   function stage(id, at) { const want = bgmOf(id)[at]; return want ? playBgm(want).catch(e => notice('背景音乐：' + e.message)) : undefined; }
-  /** The rule for the story request: the songs played lately, the background music playing now first (the list going
-   *  on after the story's song plays songs it did not pick). */
-  function promptPlan() {
+  /** Raw BGM rule text (used inline by promptPlan, or post-reply when bgmTagMode === 'separate' / manual bundle). */
+  function ruleText() {
     const user = context()?.name1 || '我', now = background(track) && ['playing', 'paused', 'loading'].includes(phase) ? label(track) : '';
     const told = now ? [now, ...recent.filter(x => x !== now)] : recent;
-    return musicPromptPlan(bgmRule(opts(), {prompts: settings()?.promptRules, recent: told, library, user}));
+    return bgmRule(opts(), {prompts: settings()?.promptRules, recent: told, library, user});
+  }
+  /** The rule for the story request: [] when BGM is off or deferred to post-reply separate request. */
+  function promptPlan() {
+    if (opts().bgmTagMode === 'separate') return [];
+    return musicPromptPlan(ruleText());
   }
 
   function status() {
@@ -238,7 +242,7 @@ export function createMusicHost({context, settings, backend, notice = () => {}, 
       lyric: at >= 0 ? lyrics[at].text : '', lyricIndex: at, lyrics: lyrics.map(l => ({at: l.at, text: l.text}))};
   }
   return {
-    playList, playFrom, next: () => next(1), prev: () => next(-1), toggle, stop, status, rendered, tap, stage, promptPlan, level,
+    playList, playFrom, next: () => next(1), prev: () => next(-1), toggle, stop, status, rendered, tap, stage, ruleText, promptPlan, level,
     /** 顺序播放, 随机播放 or 单曲循环 (kept in the settings). */
     setMode(mode) { backend.saveMusic?.({mode}); emit(); },
     play: t => playList([t], 0),
