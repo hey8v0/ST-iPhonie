@@ -124,27 +124,91 @@ export function createContentBlockService({
         return blockTypes.STORY;
     }
 
+    function isGenericFoldOrCategoryTitle(text) {
+        const core = String(text || '')
+            .replace(/^[\s\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F★☆👑🪐📋📖📚🎬🎞️]+/gu, '')
+            .replace(/^[【\[（(]+|[】\]）)]+$/g, '')
+            .trim();
+        if (!core) return true;
+        if (/^(?:剧情摘要|正文摘要|本轮摘要|阶段总结|多次总结|再总结|长期总览|纪元回溯|史诗简史|章节总结|剧集终了|本幕完|剧情记录|剧情长焦|摘要|总结)(?:[·・\-—:：\s/／]*(?:点击回看|点击展开|点击查看|展开查看|展开回看|长期总览|回顾|总览))?$/.test(core)) {
+            return true;
+        }
+        if (/(?:点击回看|点击展开|点击查看|展开回看|展开查看)/.test(core)
+            && !/『[^』\n]+』|第[一二三四五六七八九十百千万零〇两\d]+\s*[卷章幕篇集回节楼]/.test(core)) {
+            return true;
+        }
+        return false;
+    }
+
+    function extractSpecificBodyTitle(bodyText) {
+        const body = String(bodyText || '');
+        if (!body) return '';
+        for (const match of body.matchAll(/『([^』\n]{2,60})』/g)) {
+            const inner = String(match[1] || '').trim();
+            if (inner && !/^(?:正文摘要|自定义名称|自定义标题)$/.test(inner)) {
+                return inner;
+            }
+        }
+        const plain = stripHtml(body).trim();
+        const headingMatch = plain.match(/^#{1,3}\s+([^\r\n]{2,60})/m);
+        if (headingMatch?.[1]) {
+            const heading = headingMatch[1].trim();
+            if (!/(?:自定义名称|自定义标题)$/.test(heading) && !isGenericFoldOrCategoryTitle(heading)) {
+                return heading;
+            }
+        }
+        const volMatch = plain.slice(0, 260).match(/(第[一二三四五六七八九十百千万零〇两\d]+\s*[卷章幕篇集回节楼]\s*[:：·・—\-]\s*[^\r\n★☆】』]{1,42})/);
+        if (volMatch?.[1]) {
+            return volMatch[1].trim();
+        }
+        return '';
+    }
+
     function getBlockTitle(block, fallback) {
         const raw = String(block || '');
-        if (/<details\b/i.test(raw)) {
-            const summaryMatch = raw.match(/<summary[^>]*>([\s\S]*?)<\/summary>/i);
-            if (summaryMatch?.[1]) {
-                return stripHtml(summaryMatch[1]).trim() || fallback;
+        const summaryMatch = raw.match(/<summary[^>]*>([\s\S]*?)<\/summary>/i);
+        if (summaryMatch?.[1]) {
+            const candidate = stripHtml(summaryMatch[1]).trim();
+            const restRaw = raw.replace(summaryMatch[0], '');
+            const restPlain = stripHtml(restRaw).trim();
+            const inlineQuoted = candidate.match(/『([^』\n]{2,60})』/);
+            if (inlineQuoted?.[1] && !/^(?:正文摘要|自定义名称|自定义标题)$/.test(inlineQuoted[1].trim())) {
+                return inlineQuoted[1].trim();
             }
-        } else {
-            const summaryMatch = raw.match(/<summary[^>]*>([\s\S]*?)<\/summary>/i);
-            if (summaryMatch?.[1]) {
-                const candidate = stripHtml(summaryMatch[1]).trim();
-                const rest = stripHtml(raw.replace(summaryMatch[0], '')).trim();
-                if (candidate && candidate.length <= 48 && rest.length > 0) {
+            if (/<details\b/i.test(raw)) {
+                if (candidate && !isGenericFoldOrCategoryTitle(candidate)) {
                     return candidate;
                 }
+                const bodyTitle = extractSpecificBodyTitle(restRaw);
+                if (bodyTitle) return bodyTitle;
+                return candidate || fallback;
+            }
+            if (candidate && candidate.length <= 48 && restPlain.length > 0) {
+                if (!isGenericFoldOrCategoryTitle(candidate)) {
+                    return candidate;
+                }
+                const bodyTitle = extractSpecificBodyTitle(restRaw);
+                if (bodyTitle) return bodyTitle;
+                return candidate;
             }
         }
 
-        const titleMatch = raw.match(/【([^】\n]{1,60})】/);
+        const bodyTitle = extractSpecificBodyTitle(raw);
+        if (bodyTitle) {
+            return bodyTitle;
+        }
+
+        const titleMatch = raw.match(/【([^】\n★☆]{1,60})】/);
         if (titleMatch?.[1]) {
-            return titleMatch[1].trim();
+            const bracketed = titleMatch[1].trim();
+            if (bracketed && !isGenericFoldOrCategoryTitle(bracketed)) {
+                return bracketed;
+            }
+        }
+
+        const fallbackBracket = raw.match(/【([^】\n]{1,60})】/);
+        if (fallbackBracket?.[1]) {
+            return fallbackBracket[1].trim();
         }
 
         return fallback;

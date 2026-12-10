@@ -90,6 +90,17 @@ export function ensureChronicle(state, chat = []) {
             sources: captureSources([], chat, state), links: {}, events: [], checkpoints: [], baselineFloor: chat.length - 1 };
         state.chronicle.baseline = projection(state);
         state.chronicle.createdAt = new Date().toISOString();
+    } else {
+        if (!state.chronicle.clock || typeof state.chronicle.clock !== 'object') state.chronicle.clock = { label: '', date: '', precision: 'unknown' };
+        if (!Array.isArray(state.chronicle.entities)) state.chronicle.entities = [];
+        if (!Array.isArray(state.chronicle.sources)) state.chronicle.sources = [];
+        if (!state.chronicle.links || typeof state.chronicle.links !== 'object') state.chronicle.links = {};
+        if (!Array.isArray(state.chronicle.events)) state.chronicle.events = [];
+        if (!Array.isArray(state.chronicle.checkpoints)) state.chronicle.checkpoints = [];
+        if (!Number.isFinite(Number(state.chronicle.baselineFloor))) state.chronicle.baselineFloor = 0;
+        if (!state.chronicle.baseline || typeof state.chronicle.baseline !== 'object' || !state.chronicle.baseline.profiles) {
+            state.chronicle.baseline = projection(state);
+        }
     }
     if (!runtime.has(state) || runtime.get(state).owner !== state.chronicle) {
         const restored = replayChronicle(state.chronicle).state;
@@ -152,14 +163,18 @@ export function applyDeltas(document, deltas) {
 }
 
 export function replayChronicle(chronicle, { sequence = Infinity, floor = Infinity } = {}) {
-    if (floor < chronicle.baselineFloor) throw new Error(`只能查看迁移基线（第 ${chronicle.baselineFloor} 楼）之后的历史。`);
+    const baseFloor = Number.isFinite(Number(chronicle?.baselineFloor)) ? Number(chronicle.baselineFloor) : 0;
+    if (floor < baseFloor) throw new Error(`只能查看迁移基线（第 ${baseFloor} 楼）之后的历史。`);
     // Floor is the observation cursor, not the story date or a backfilled source floor.
-    const events = chronicle.events.filter(event => event.sequence <= sequence && event.observedFloor <= floor);
+    const rawEvents = Array.isArray(chronicle?.events) ? chronicle.events : [];
+    const rawCheckpoints = Array.isArray(chronicle?.checkpoints) ? chronicle.checkpoints : [];
+    const events = rawEvents.filter(event => event && event.sequence <= sequence && event.observedFloor <= floor);
     const last = events.at(-1)?.sequence || 0;
-    const checkpoint = [...chronicle.checkpoints].reverse().find(item => item.sequence <= last);
-    const state = clone(checkpoint?.state || chronicle.baseline);
+    const checkpoint = [...rawCheckpoints].reverse().find(item => item && item.sequence <= last);
+    const fallbackState = chronicle?.baseline || { profiles: {}, clock: { label: '', date: '', precision: 'unknown' }, entities: [] };
+    const state = clone(checkpoint?.state || fallbackState);
     for (const event of events) if (event.sequence > (checkpoint?.sequence || 0)) applyDeltas(state, event.deltas);
-    return { state, sequence: last, baselineFloor: chronicle.baselineFloor };
+    return { state, sequence: last, baselineFloor: baseFloor };
 }
 
 export function markStoryChange(state, { label = '手动修改', sourceMessageIds = [], mode = 'manual', storyTime = null } = {}) {

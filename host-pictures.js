@@ -95,7 +95,9 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     message.extra.sttts_pics ??= {};
     message.extra.sttts_pics[hash] = list.length ? {versions: list, index: Math.min(list.length - 1, Math.max(0, index))} : {removed: true, versions: [], at: Date.now()};
   }
-  const jobKey = (id, tag) => `pic:${context()?.chatId ?? ''}:${id}:${tag.hash}`;
+  const normPicChatId = value => String(value ?? '').replace(/\.jsonl$/i, '');
+  const samePicChatId = (a, b) => normPicChatId(a) === normPicChatId(b);
+  const jobKey = (id, tag) => `pic:${normPicChatId(context()?.getCurrentChatId?.() ?? context()?.chatId)}:${id}:${tag.hash}`;
   const saveSoon = () => (context().saveChatDebounced || context().saveChat)?.();
 
   // The queue changes often (positions, retry countdowns): redraw only messages with active picture jobs.
@@ -507,7 +509,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     while(replyTasks.size > 16) replyTasks.delete(replyTasks.keys().next().value);
     task.promise = Promise.resolve().then(async () => {
       const live = context().chat[id];
-      if (!sameStoryMsg(live, message) || live.swipe_id !== task.swipe || (context().getCurrentChatId?.() ?? context().chatId) !== chat) return;
+      if (!sameStoryMsg(live, message) || live.swipe_id !== task.swipe || !samePicChatId(context().getCurrentChatId?.() ?? context().chatId, chat)) return;
       const wantVoice = !!voice?.wanted() && !voice.has(storyScope(live.mes, s.narration).masked);
       const draw = settings().draw;
       const wantPictures = canDraw() && draw.enabled && draw.mode === 'separate' && !parsePictures(live.mes).length;
@@ -529,7 +531,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (!message || message.is_user || message.is_system) return;
     const liveMsg = () => {
       const now = context(), cur = now?.chat?.[id];
-      return sameStoryMsg(cur, message) && cur.swipe_id === swipe && (now.getCurrentChatId?.() ?? now.chatId) === chat ? cur : null;
+      return sameStoryMsg(cur, message) && cur.swipe_id === swipe && samePicChatId(now.getCurrentChatId?.() ?? now.chatId, chat) ? cur : null;
     };
     const current = () => !!liveMsg();
     await prepareReply(id,{canDraw});

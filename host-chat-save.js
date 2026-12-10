@@ -7,7 +7,7 @@ const selected = meta => Object.fromEntries(['stIphonieSave','stIphonieSaveOwner
 const fileId = value => typeof value === 'string' ? value.replace(/\.jsonl$/i, '') : '';
 
 /** Empty results mean no readable header, not verified absence. Parse the first object only, including braces and escapes inside JSON strings. Refuse truncated/oversized data. */
-export async function chatHeader(response, {limit = HEADER_LIMIT} = {}) {
+export async function chatHeader(response, {limit = HEADER_LIMIT, allowEmptyArray = false} = {}) {
   const reader = response.body?.getReader?.();
   if (!reader) throw invalid();
   const decoder = new TextDecoder('utf-8', {fatal:true}), encoder = new TextEncoder();
@@ -30,7 +30,7 @@ export async function chatHeader(response, {limit = HEADER_LIMIT} = {}) {
             const char = chunk[at];
             if (/\s/.test(char)) continue;
             if (!array && char === '[') { array = true; continue; }
-            if (array && char === ']') { account(chunk.slice(0, at + 1)); return null; }
+            if (array && char === ']') { account(chunk.slice(0, at + 1)); return allowEmptyArray ? {} : null; }
             if (char !== '{') throw invalid();
             started = true;
             break;
@@ -54,7 +54,10 @@ export async function chatHeader(response, {limit = HEADER_LIMIT} = {}) {
             pieces.push(tail);
             const header = JSON.parse(pieces.join(''));
             if (!array) { if (!Object.keys(header).length) return null; throw invalid(); }
-            if (!object(header.chat_metadata)) throw invalid();
+            if (!object(header.chat_metadata)) {
+              if (header.chat_metadata === undefined && ((typeof header.user_name === 'string' && typeof header.character_name === 'string') || (typeof header.mes === 'string' && typeof header.is_user === 'boolean'))) return {};
+              throw invalid();
+            }
             return selected(header.chat_metadata);
           }
         }
@@ -106,22 +109,24 @@ export function chatSaveHost({doc=document,fetcher=(...args)=>globalThis.fetch(.
     else{const rows=await request('/api/characters/chats',{avatar_url:card.key.slice(5),simple:true},ctx,jsonBounded,signal);if(!Array.isArray(rows))throw invalid();names=rows.map(r=>fileId(r?.file_name));}
     if(names.some(n=>!n)||names.length>10000)throw invalid();check(signal);return [...new Set(names)];
   }
-  async function header(card,filename,ctx,signal){
+  async function header(card,filename,ctx,signal,{allowEmptyArray=false}={}){
     if(!filename||typeof filename!=='string')throw invalid();
     const group=card.key.startsWith('group:');
-    const meta=await request(group?'/api/chats/group/get':'/api/chats/get',group?{id:filename}:{avatar_url:card.key.slice(5),file_name:filename},ctx,chatHeader,signal);
+    const meta=await request(group?'/api/chats/group/get':'/api/chats/get',group?{id:filename}:{avatar_url:card.key.slice(5),file_name:filename},ctx,r=>chatHeader(r,{allowEmptyArray}),signal);
     // ST returns [] for missing, empty and unreadable files; {} also covers errors.
     // Only a complete independent list proving the old name absent may establish a rename.
-    if(meta===null&&(await namesFor(card,ctx,signal)).includes(filename))throw invalid();
+    const lookup=group?filename:fileId(filename);
+    if(meta===null&&(await namesFor(card,ctx,signal)).includes(lookup))throw invalid();
     return meta;
   }
   return {
     readHeader:(card,filename,ctx)=>header(card,filename,ctx,controller.signal),
     async readPeers(card,ctx,currentChat){
       const visit=controller.signal,batch=new AbortController(),signal=batch.signal,abort=()=>batch.abort();check(visit);visit.addEventListener('abort',abort,{once:true});
-      try{const names=(await namesFor(card,ctx,signal)).filter(name=>name!==currentChat);
+      const current=card.key.startsWith('group:')?String(currentChat??''):fileId(String(currentChat??''));
+      try{const names=(await namesFor(card,ctx,signal)).filter(name=>name!==current);
       const out=[];let cursor=0;
-      await Promise.all(Array.from({length:Math.min(4,names.length)},async()=>{while(cursor<names.length){const name=names[cursor++];check(signal);const meta=await header(card,name,ctx,signal);if(meta!==null)out.push({chat:name,meta});}}));
+      await Promise.all(Array.from({length:Math.min(4,names.length)},async()=>{while(cursor<names.length){const name=names[cursor++];check(signal);const meta=await header(card,name,ctx,signal,{allowEmptyArray:true});if(meta!==null)out.push({chat:name,meta});}}));
       check(signal);return out;
       }finally{batch.abort();visit.removeEventListener('abort',abort);}
     },

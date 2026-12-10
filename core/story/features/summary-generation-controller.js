@@ -113,11 +113,41 @@ export function createSummaryGenerationController({
         return buildStageSystemPrompt();
     }
 
-    function buildStageUserPrompt(blocks) {
+    function parseChineseOrArabicPositiveInt(raw) {
+        const s = String(raw || '').trim();
+        if (/^\d+$/.test(s)) return Number(s);
+        const map = { '零': 0, '〇': 0, '一': 1, '二': 2, '两': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
+        if (s === '十') return 10;
+        if (/^[一二三四五六七八九]十[一二三四五六七八九]?$/.test(s)) {
+            return map[s[0]] * 10 + (s[2] ? map[s[2]] : 0);
+        }
+        if (/^十[一二三四五六七八九]$/.test(s)) return 10 + map[s[1]];
+        if (s.length === 1 && map[s] > 0) return map[s];
+        return 0;
+    }
+
+    function computeNextStageVolumeNumber(state, batchOffset = 0) {
+        const existing = Array.isArray(state?.stageSummaries) ? state.stageSummaries : [];
+        let maxVol = existing.length;
+        for (const item of existing) {
+            const probe = `${item?.title || ''}\n${String(item?.content || '').slice(0, 260)}`;
+            const match = probe.match(/第\s*([一二三四五六七八九十两零〇\d]+)\s*卷/);
+            const parsed = match?.[1] ? parseChineseOrArabicPositiveInt(match[1]) : 0;
+            if (parsed > maxVol) maxVol = parsed;
+        }
+        return maxVol + 1 + Math.max(0, Number(batchOffset) || 0);
+    }
+
+    function buildStageUserPrompt(blocks, { batchOffset = 0 } = {}) {
         summarySources?.assertMaterials(blocks);
         const { textLength } = validateSummaryMaterials(blocks);
-        const prompts = getState().generationPrompts;
-        return [storyTimeContext(getState()), renderGenerationPrompt(prompts.stage, blocks), summaryLengthNote('stage', textLength, prompts.summaryLength)].filter(Boolean).join('\n\n');
+        const state = getState();
+        const prompts = state.generationPrompts;
+        const nextVol = computeNextStageVolumeNumber(state, batchOffset);
+        const volNote = nextVol > 1
+            ? `【卷号衔接提示】前文已保存 ${nextVol - 1} 卷阶段总结；若模板使用“第x卷”编号，本次请顺延写为“第${nextVol}卷：…”，不要重复写成第1卷。`
+            : '';
+        return [storyTimeContext(state), volNote, renderGenerationPrompt(prompts.stage, blocks), summaryLengthNote('stage', textLength, prompts.summaryLength)].filter(Boolean).join('\n\n');
     }
 
     function buildEpicUserPrompt(blocks) {
@@ -314,7 +344,7 @@ export function createSummaryGenerationController({
 
         checkOnce(() => {
             batches.forEach((targets, index) => {
-                const prompt = buildStageUserPrompt(targets);
+                const prompt = buildStageUserPrompt(targets, { batchOffset: index });
                 const sourceMessageIds = getSourceMessageIdsFromBlocks(targets);
                 enqueueSummaryTask({
                     kind: blockTypes.STAGE,

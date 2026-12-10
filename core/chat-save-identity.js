@@ -4,9 +4,16 @@ import {sha256Plain} from './hash.js';
 import {validChatSave} from './chat.js';
 const OWNER = 'stIphonieSaveOwner';
 const nameOf = value => value === undefined || value === null || value === '' ? '' : String(value);
-const ownerOf = value => value?.version === 1 && typeof value.card === 'string' && typeof value.chat === 'string' && typeof value.integrity === 'string' ? value : null;
+const chatNameOf = (cardKey, value) => {
+  const s = nameOf(value);
+  return String(cardKey || '').startsWith('group:') ? s : s.replace(/\.jsonl$/i, '');
+};
+const ownerOf = value => value?.version === 1 && typeof value.card === 'string' && typeof value.chat === 'string'
+  && (value.integrity === undefined || value.integrity === null || typeof value.integrity === 'string')
+  ? {version: 1, card: value.card, chat: chatNameOf(value.card, value.chat), integrity: typeof value.integrity === 'string' ? value.integrity : ''}
+  : null;
 const tokenOf = seed => 'c-' + Array.from(sha256Plain(new TextEncoder().encode(JSON.stringify(seed))), x => x.toString(16).padStart(2, '0')).join('');
-const idOf = ctx => nameOf(ctx?.getCurrentChatId?.() ?? ctx?.chatId);
+const idOf = (ctx, place) => chatNameOf(place?.key, ctx?.getCurrentChatId?.() ?? ctx?.chatId);
 const fingerprint = meta => JSON.stringify([meta.stIphonieSave, meta[OWNER], meta.integrity, meta.main_chat]);
 
 /** readHeader(card, filename) returns just that file's metadata, or null for a verified missing file.
@@ -16,7 +23,7 @@ export function createChatSaveIdentity({context, card, readHeader, readPeers = a
   const accepted = new WeakMap(), claims = new Map();
   let closed = false, visit = 0;
   function snapshot() {
-    const ctx = context(), meta = ctx?.chatMetadata, place = card(), id = idOf(ctx);
+    const ctx = context(), meta = ctx?.chatMetadata, place = card(), id = idOf(ctx, place);
     if (!meta || typeof meta !== 'object' || Array.isArray(meta) || !place?.key || !id) return null;
     return {ctx, meta, card: place, id, integrity: typeof meta.integrity === 'string' ? meta.integrity : '', token: meta.stIphonieSave, mark: fingerprint(meta), visit};
   }
@@ -30,9 +37,10 @@ export function createChatSaveIdentity({context, card, readHeader, readPeers = a
     if (!current(s)) return '';
     const next = owner(s), old = s.meta[OWNER], oldToken = s.meta.stIphonieSave;
     if (oldToken !== token || JSON.stringify(old) !== JSON.stringify(next)) {
-      if (typeof s.ctx.saveMetadataDebounced !== 'function') throw Error('酒馆暂时不能保存聊天标识，请重新打开聊天后重试');
+      const saveMeta = s.ctx.saveMetadataDebounced || s.ctx.saveMetadata || s.ctx.saveChatDebounced || s.ctx.saveChat;
+      if (typeof saveMeta !== 'function') throw Error('酒馆暂时不能保存聊天标识，请重新打开聊天后重试');
       const hadOwner = Object.hasOwn(s.meta, OWNER), hadToken = Object.hasOwn(s.meta, 'stIphonieSave');
-      try { s.meta.stIphonieSave = token; s.meta[OWNER] = next; s.ctx.saveMetadataDebounced(); }
+      try { s.meta.stIphonieSave = token; s.meta[OWNER] = next; saveMeta.call(s.ctx); }
       catch (e) { if (hadToken) s.meta.stIphonieSave = oldToken; else delete s.meta.stIphonieSave; if (hadOwner) s.meta[OWNER] = old; else delete s.meta[OWNER]; throw e; }
     }
     accepted.set(s.meta, {mark: fingerprint(s.meta), id: s.id, card: s.card.key, token});
@@ -50,14 +58,23 @@ export function createChatSaveIdentity({context, card, readHeader, readPeers = a
     if (branch && header === null) return adoptLegacy(s);
     return commit(s, s.token);
   }
+  async function adoptTransferred(s) {
+    let peers = null;
+    try { peers = await readPeers(s.card, s.ctx, s.id); } catch { peers = null; }
+    if (!current(s)) return '';
+    if (Array.isArray(peers) && peers.some(p => p && typeof p.chat === 'string' && chatNameOf(s.card.key, p.chat) !== s.id && p.meta?.stIphonieSave === s.token)) {
+      return commit(s, fork(s));
+    }
+    return commit(s, s.token);
+  }
   async function adoptLegacy(s) {
     const peers = await readPeers(s.card, s.ctx, s.id);
     if (!current(s)) return '';
     if (!Array.isArray(peers) || peers.some(p => !p || typeof p.chat !== 'string' || !p.meta || typeof p.meta !== 'object')) throw Error('酒馆返回的聊天归属不完整，原手机资料没有改动');
-    const aliases = peers.filter(p => p.chat !== s.id && p.meta.stIphonieSave === s.token);
+    const aliases = peers.filter(p => chatNameOf(s.card.key, p.chat) !== s.id && p.meta.stIphonieSave === s.token);
     if (!aliases.length) return commit(s, s.token);
     // A persisted owner proves which old file this unbound copy came from. Otherwise legacy ownership is unknowable.
-    if (aliases.some(p => { const own = ownerOf(p.meta[OWNER]); return own?.card === s.card.key && own.chat === p.chat; })) return commit(s, fork(s));
+    if (aliases.some(p => { const own = ownerOf(p.meta[OWNER]); return own?.card === s.card.key && own.chat === chatNameOf(s.card.key, p.chat); })) return commit(s, fork(s));
     const choice = await chooseLegacy({chat: s.id, aliases: aliases.map(p => p.chat)});
     if (!current(s)) return '';
     if (choice === 'new') return commit(s, fork(s));
@@ -74,16 +91,23 @@ export function createChatSaveIdentity({context, card, readHeader, readPeers = a
       if (pending.get(s.meta)?.mark === s.mark) return '';
       if (failures.get(s.meta)?.mark === s.mark && Date.now() < failures.get(s.meta).until) return '';
       if (s.token !== undefined && s.token !== '' && !validChatSave(s.token)) throw Error('这份聊天的手机存档标识无效，原资料没有改动');
-      if (s.meta[OWNER] !== undefined && !ownerOf(s.meta[OWNER])) throw Error('这份聊天的手机归属标记无法识别，原资料没有改动');
+      if (s.meta[OWNER] !== undefined && s.meta[OWNER] !== null && !ownerOf(s.meta[OWNER])) throw Error('这份聊天的手机归属标记无法识别，原资料没有改动');
       if (!s.token) return commit(s, tokenOf(['phone-chat-v1', s.card.key, s.integrity || globalThis.crypto.randomUUID(), s.id]));
-      const previous = ownerOf(s.meta[OWNER]) || claims.get(JSON.stringify([s.card.key, s.token]));
+      const persistedOwner = ownerOf(s.meta[OWNER]);
+      const cardClaim = claims.get(JSON.stringify([s.card.key, s.token]));
+      const previous = persistedOwner || cardClaim;
       if (previous && previous.card === s.card.key && previous.chat !== s.id) {
         // Modern ST creates a fresh integrity UUID for branches and checkpoints, while normal rename retains it.
         if (previous.integrity && s.integrity && previous.integrity !== s.integrity) return commit(s, fork(s));
         start(s, () => distinguish(s, previous)); return '';
       }
-      if (!previous && nameOf(s.meta.main_chat) && nameOf(s.meta.main_chat) !== s.id) {
-        start(s, () => distinguish(s, {chat: nameOf(s.meta.main_chat)}, true)); return '';
+      if (persistedOwner && persistedOwner.card !== s.card.key) {
+        if (cardClaim && cardClaim.chat !== s.id) return commit(s, fork(s));
+        start(s, () => adoptTransferred(s)); return '';
+      }
+      const mainChat = chatNameOf(s.card.key, s.meta.main_chat);
+      if (!previous && mainChat && mainChat !== s.id) {
+        start(s, () => distinguish(s, {chat: mainChat}, true)); return '';
       }
       if (!previous) { start(s, () => adoptLegacy(s)); return ''; }
       return commit(s, s.token);

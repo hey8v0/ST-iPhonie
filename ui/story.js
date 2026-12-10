@@ -210,11 +210,11 @@ export function storyApp(ctx) {
       <div class="story-hero story-slate">
         <div class="story-slate-bar" aria-hidden="true">
           <span class="story-slate-tag"><i class="story-rec-dot"></i>SCENE · 剧情剪辑台</span>
-          <span class="story-slate-take">COVER ${pct}%</span>
+          <span class="story-slate-take">${s.syncing ? 'SYNC · 同步中' : `COVER ${pct}%`}</span>
         </div>
         <div class="story-hero-head">
-          <strong>${esc(ov.health?.title || '剧情记忆运行中')}</strong>
-          <button type="button" class="story-pill accent" data-action="open-settings" title="切换模式或调整设置">${esc(modeLabel)}</button>
+          <strong>${esc(s.syncing ? '正在同步当前存档状态…' : (ov.health?.title || '剧情记忆运行中'))}</strong>
+          <button type="button" class="story-pill accent" data-action="open-settings" title="切换模式或调整设置" ${s.syncing ? 'disabled' : ''}>${esc(modeLabel)}</button>
         </div>
         <div class="story-metrics">
           <div class="story-metric"><span class="story-metric-ico">${icon('layers')}</span><b>${covered}/${total}</b><small>已覆盖楼层</small></div>
@@ -1219,7 +1219,7 @@ export function storyApp(ctx) {
             ${dr.range ? `<span class="story-pill">${esc(dr.range)}</span>` : ''}
           </div>
           ${dr.inputError ? `<p style="margin:0;font-size:12px;color:var(--danger,#c43b52)">${esc(dr.inputError)}</p>` : ''}
-          <textarea data-draft-text rows="5" aria-label="编辑草稿内容">${esc(dr.content)}</textarea>
+          <textarea class="story-draft-textarea" data-draft-text rows="6" aria-label="编辑草稿内容">${esc(dr.content)}</textarea>
           <div class="story-draft-acts">
             <button type="button" class="primary" data-draft-act="apply">保存应用</button>
             ${!dr.isFacts ? '<button type="button" class="secondary" data-draft-act="regenerate">重生成</button>' : ''}
@@ -1242,15 +1242,19 @@ export function storyApp(ctx) {
     const d = openSheet('草稿审核与任务队列', renderBody(), [
       ...(snap?.drafts?.length ? [{ label: '全部应用', style: 'primary', onClick: async sheet => {
         const res = await ctx.api.storyReviewDraft({ action: 'applyAll' });
-        const left = res?.drafts?.length || 0;
-        if (left > 0) {
-          ctx.notify(`部分草稿存在来源变更，剩余 ${left} 条请查看卡片提示`, { error: true });
+        snap = res || loadSnapshot();
+        const rv = res?.reviewResult;
+        const left = rv ? rv.remainingCount : (snap?.drafts?.length || 0);
+        if (left > 0 || rv?.partial) {
+          ctx.notify(`已保存 ${rv?.committedCount || 0} 条，剩余 ${left} 条未通过核验（草稿已保留）`, { error: true });
           sheet.setContent(renderBody());
-        } else {
+        } else if ((rv?.committedCount || 0) > 0) {
           ctx.notify('已应用全部草稿');
           sheet.close();
+        } else {
+          sheet.setContent(renderBody());
         }
-        refresh();
+        render();
       } }] : []),
       ...(snap?.queue?.tasks?.length ? [{ label: '清已完成', style: 'secondary', onClick: async sheet => { if (!await ctx.confirm('清理已完成任务？', '已完成的任务会从队列移除，已保存的剧情记忆会保留。', {over: true}) || !sheet.live) return; await ctx.api.storyQueueAction({ action: 'clearFinished' }); sheet.setContent(renderBody()); refresh(); } }] : []),
       { label: '关闭', style: 'secondary', onClick: sheet => sheet.close() },
@@ -1275,13 +1279,21 @@ export function storyApp(ctx) {
           if (action === 'discard' && !await ctx.confirm('丢弃这份剧情草稿？', '草稿和这次手动修改的内容都会移除。', {over: true})) return;
           if (action === 'regenerate' && !await ctx.confirm('重新生成这份草稿？', '生成完成后会换掉当前草稿和这次修改。', {over: true})) return;
           if (!d.live) return;
-          await ctx.api.storyReviewDraft({ id, action, content });
-          ctx.notify(action === 'apply' ? '草稿已保存到长期记忆' : action === 'regenerate' ? '草稿已重新生成' : '操作已完成');
+          const res = await ctx.api.storyReviewDraft({ id, action, content });
+          snap = res || loadSnapshot();
+          if (action === 'apply') {
+            if (res?.reviewResult?.ok && res?.reviewResult?.committedCount > 0) {
+              ctx.notify('草稿已保存到长期记忆');
+            }
+          } else {
+            ctx.notify(action === 'regenerate' ? '草稿已重新生成' : '操作已完成');
+          }
           d.setContent(renderBody());
-          refresh();
+          render();
         } catch (error) {
+          loadSnapshot();
           if (d.live) d.setContent(renderBody());
-          refresh();
+          render();
           ctx.notify(error.message, { error: true });
         }
         return;
@@ -2206,9 +2218,16 @@ export function storyApp(ctx) {
 
   view.on('click', '[data-action="apply-all-drafts"]', async el => {
     await view.busy(el, async () => {
-      await ctx.api.storyReviewDraft({ action: 'applyAll' });
-      ctx.notify('已应用全部草稿');
-      refresh();
+      const res = await ctx.api.storyReviewDraft({ action: 'applyAll' });
+      snap = res || loadSnapshot();
+      const rv = res?.reviewResult;
+      const left = rv ? rv.remainingCount : (snap?.drafts?.length || 0);
+      if (left > 0 || rv?.partial) {
+        ctx.notify(`已保存 ${rv?.committedCount || 0} 条，剩余 ${left} 条未通过核验（草稿已保留）`, { error: true });
+      } else if ((rv?.committedCount || 0) > 0) {
+        ctx.notify('已应用全部草稿');
+      }
+      render();
     });
   });
 

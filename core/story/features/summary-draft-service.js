@@ -43,6 +43,10 @@ export function createSummaryDraftService({
     confirm,
     onSummaryCommitted = null,
     applyFactsDraft = null,
+    isChatReady = () => true,
+    captureOwnership = () => null,
+    verifyOwnership = () => null,
+    recordDiagnostic = () => {},
 } = {}) {
     const durableSummaryStateKeys = [
         'blocks',
@@ -64,15 +68,118 @@ export function createSummaryDraftService({
         return JSON.parse(JSON.stringify(value));
     }
 
+    function createServiceError(code, message) {
+        const err = new Error(message);
+        err.code = code;
+        return err;
+    }
+
+    function summarizeCounts(st) {
+        return {
+            blocks: Array.isArray(st?.blocks) ? st.blocks.length : 0,
+            story: Array.isArray(st?.storySummaries) ? st.storySummaries.length : 0,
+            stage: Array.isArray(st?.stageSummaries) ? st.stageSummaries.length : 0,
+            epic: Array.isArray(st?.epicSummaries) ? st.epicSummaries.length : 0,
+            drafts: Array.isArray(st?.drafts) ? st.drafts.length : 0,
+            facts: Array.isArray(st?.facts?.cards) ? st.facts.cards.length : 0,
+            revision: Number(st?.persistenceRevision || 0),
+            detached: Boolean(st?.__detached),
+        };
+    }
+
+    function rehydrateSwappedSameSaveState(fromState, toState) {
+        if (!fromState || !toState || fromState === toState) return toState;
+        const fromRev = Number(fromState.persistenceRevision || 0);
+        const toRev = Number(toState.persistenceRevision || 0);
+        if (fromRev > toRev) {
+            for (const key of durableSummaryStateKeys) {
+                if (fromState[key] !== undefined) {
+                    toState[key] = cloneSerializable(fromState[key]);
+                }
+            }
+            if (fromState.chronicle && (!toState.chronicle || fromRev > toRev)) {
+                toState.chronicle = cloneSerializable(fromState.chronicle);
+            }
+            toState.persistenceRevision = fromRev;
+        } else if ((!Array.isArray(toState.blocks) || toState.blocks.length === 0) && Array.isArray(fromState.blocks) && fromState.blocks.length > 0) {
+            toState.blocks = typeof mergeBlocks === 'function'
+                ? mergeBlocks(toState.blocks || [], cloneSerializable(fromState.blocks))
+                : cloneSerializable(fromState.blocks);
+        }
+        invalidateSummaryGraph(toState);
+        return toState;
+    }
+
+    function resolveSameSaveLiveState(expectedState, capturedOwner, { stage = 'verify' } = {}) {
+        const live = ensureState();
+        if (isChatReady() === false || live?.__detached === true) {
+            recordDiagnostic(`${stage}_not_ready`, {
+                ready: isChatReady(),
+                counts: summarizeCounts(live),
+            });
+            throw createServiceError('CHAT_NOT_READY', '当前聊天正在同步或尚未载入完成，本次操作未执行，草稿与已有记忆均已保留');
+        }
+        if (live === expectedState) {
+            if (capturedOwner) {
+                const verdict = verifyOwnership(capturedOwner);
+                if (verdict && !verdict.same) {
+                    const code = verdict.uncertain ? 'CHAT_NOT_READY' : 'CHAT_SWITCHED';
+                    recordDiagnostic(`${stage}_ownership_rejected`, { code, reason: verdict.reason, transition: verdict.transition });
+                    throw createServiceError(code, verdict.reason || '当前聊天已切换，操作已停止');
+                }
+            }
+            return live;
+        }
+        if (capturedOwner) {
+            const verdict = verifyOwnership(capturedOwner);
+            if (verdict && verdict.same) {
+                rehydrateSwappedSameSaveState(expectedState, live);
+                recordDiagnostic(`${stage}_state_swapped_same_save`, {
+                    transition: verdict.transition,
+                    before: summarizeCounts(expectedState),
+                    after: summarizeCounts(live),
+                });
+                return live;
+            }
+            const code = verdict?.uncertain ? 'CHAT_NOT_READY' : 'CHAT_SWITCHED';
+            recordDiagnostic(`${stage}_chat_switched`, {
+                code,
+                reason: verdict?.reason || 'state_ref_changed',
+                transition: verdict?.transition || 'unknown',
+            });
+            throw createServiceError(code, verdict?.reason || '聊天已切换，操作已停止');
+        }
+        throw createServiceError('CHAT_SWITCHED', '聊天已切换，操作已停止');
+    }
+
+    function isSameSaveTarget(expectedState, capturedOwner) {
+        const live = ensureState();
+        if (isChatReady() === false || live?.__detached === true) return false;
+        if (live === expectedState) {
+            if (!capturedOwner) return true;
+            const verdict = verifyOwnership(capturedOwner);
+            return !verdict || verdict.same;
+        }
+        if (!capturedOwner) return false;
+        const verdict = verifyOwnership(capturedOwner);
+        if (verdict?.same) {
+            rehydrateSwappedSameSaveState(expectedState, live);
+            return true;
+        }
+        return false;
+    }
+
     const snapshots = new WeakMap();
-    const transactions = new WeakMap();
+    let transactionChain = Promise.resolve();
     const serial = operation => (...args) => {
-        const state = ensureState();
-        const result = (transactions.get(state) || Promise.resolve()).catch(()=>{}).then(()=>{
-            if(ensureState()!==state)throw new Error('聊天已切换，操作已停止');
+        const expectedState = ensureState();
+        const capturedOwner = captureOwnership();
+        const result = transactionChain.catch(() => {}).then(() => {
+            resolveSameSaveLiveState(expectedState, capturedOwner, { stage: 'serial_enter' });
             return operation(...args);
         });
-        transactions.set(state,result); return result;
+        transactionChain = result;
+        return result;
     };
 
     function readSummaryState(state) {
@@ -89,16 +196,31 @@ export function createSummaryDraftService({
         const snapshot=readSummaryState(state); snapshots.set(state,snapshot); return snapshot;
     }
 
-    function restoreSummaryState(snapshot, state = ensureState()) {
+    function applyRestoredFields(snapshot, target) {
+        if (!target || target.__detached) return;
         for (const key of durableSummaryStateKeys) {
             if (!Object.hasOwn(snapshot, key)) continue;
-            const value = snapshot.prepared ? undoSummaryChanges(snapshot[key],snapshot.prepared[key],state[key]) : snapshot[key];
-            state[key] = Array.isArray(value) ? value.slice() : value && typeof value === 'object' ? { ...value } : value;
+            const value = snapshot.prepared ? undoSummaryChanges(snapshot[key], snapshot.prepared[key], target[key]) : snapshot[key];
+            target[key] = Array.isArray(value) ? value.slice() : value && typeof value === 'object' ? { ...value } : value;
         }
-        if (state.chronicle && snapshot.sourceLinks) state.chronicle.links = snapshot.prepared
-            ? undoSummaryChanges(snapshot.sourceLinks,snapshot.prepared.sourceLinks,state.chronicle.links) : snapshot.sourceLinks;
-        invalidateSummaryGraph(state);
-        if(ensureState()===state){ updateInjectionFromSummaries();saveState(); }
+        if (target.chronicle && snapshot.sourceLinks) {
+            target.chronicle.links = snapshot.prepared
+                ? undoSummaryChanges(snapshot.sourceLinks, snapshot.prepared.sourceLinks, target.chronicle.links)
+                : snapshot.sourceLinks;
+        }
+        invalidateSummaryGraph(target);
+    }
+
+    function restoreSummaryState(snapshot, state = ensureState(), capturedOwner = null) {
+        applyRestoredFields(snapshot, state);
+        const live = ensureState();
+        if (live !== state && isSameSaveTarget(state, capturedOwner)) {
+            applyRestoredFields(snapshot, live);
+        }
+        if (isSameSaveTarget(state, capturedOwner)) {
+            updateInjectionFromSummaries();
+            saveState();
+        }
     }
 
     function captureMessage(message) {
@@ -116,17 +238,45 @@ export function createSummaryDraftService({
     }
 
     let backupNoticeShown = false;
-    async function persistSummaryStateDurably(recoveryMessageIds = []) {
-        const state=ensureState();
-        const recovery = saveState({ recoveryMessageIds });
-        if (recovery?.status === 'not-ready') throw new Error('聊天还没载入完，这次没有保存，请稍后再试');
-        const snapshot=snapshots.get(state);
-        if(snapshot)snapshot.prepared=readSummaryState(state);
-        if (recovery?.status === 'error') {
-            throw new Error(`本地恢复保护写入失败：${recovery.error?.message || recovery.error || '存储空间不可用'}`);
+    async function persistSummaryStateDurably(recoveryMessageIds = [], expectedState = null, capturedOwner = null) {
+        const ownerAtStart = capturedOwner || captureOwnership();
+        const state = expectedState
+            ? resolveSameSaveLiveState(expectedState, ownerAtStart, { stage: 'persist_pre' })
+            : ensureState();
+        if (isChatReady() === false || state?.__detached === true) {
+            throw createServiceError('CHAT_NOT_READY', '聊天还没载入完，这次没有保存，请稍后再试');
         }
-        await saveChatConditional();
-        if(ensureState()!==state)throw new Error('保存期间已切换聊天，请回原聊天核对保存结果');
+        const recovery = saveState({ recoveryMessageIds });
+        if (recovery?.status === 'not-ready' || recovery?.status === 'not-activated') {
+            throw createServiceError('CHAT_NOT_READY', '聊天还没载入完，这次没有保存，请稍后再试');
+        }
+        const snapshot = snapshots.get(state) || (expectedState ? snapshots.get(expectedState) : null);
+        if (snapshot) snapshot.prepared = readSummaryState(state);
+        if (recovery?.status === 'error') {
+            throw createServiceError('RECOVERY_FAILED', `本地恢复保护写入失败：${recovery.error?.message || recovery.error || '存储空间不可用'}`);
+        }
+        const saveResult = await saveChatConditional({ requireDurable: true });
+        if (saveResult === false || (saveResult && typeof saveResult === 'object' && (saveResult.ok === false || saveResult.durable === false))) {
+            const reason = (saveResult && typeof saveResult === 'object' && saveResult.reason)
+                ? saveResult.reason
+                : '写入酒馆聊天存档未完成，本次修改未持久化';
+            const code = (saveResult && typeof saveResult === 'object' && saveResult.code) || 'SAVE_FAILED';
+            recordDiagnostic('persist_durable_rejected', {
+                code,
+                mode: saveResult?.mode || 'boolean_false',
+                counts: summarizeCounts(state),
+            });
+            throw createServiceError(code, reason);
+        }
+        const liveAfter = resolveSameSaveLiveState(state, ownerAtStart, { stage: 'persist_post' });
+        if (liveAfter !== state) {
+            rehydrateSwappedSameSaveState(state, liveAfter);
+        }
+        recordDiagnostic('persist_durable_ok', {
+            mode: (saveResult && typeof saveResult === 'object' && saveResult.mode) || 'chat',
+            swapped: liveAfter !== state,
+            counts: summarizeCounts(liveAfter),
+        });
         // Once per session: the save itself went through, only the extra crash copy is missing.
         if (recovery && ['quota-exceeded', 'unavailable'].includes(recovery.status) && !backupNoticeShown) {
             backupNoticeShown = true;
@@ -137,7 +287,7 @@ export function createSummaryDraftService({
                 '剧情剪辑台 · 没留备份',
             );
         }
-        return recovery;
+        return { recovery, liveState: liveAfter };
     }
 
     function showDurableSaveFailure(error) {
@@ -228,6 +378,7 @@ export function createSummaryDraftService({
             return null;
         }
     
+        const capturedOwner = captureOwnership();
         const targetMessageId = Number(draft.metadata.targetMessageId);
         const message = getChat()[targetMessageId];
         const stateSnapshot = captureSummaryState(state);
@@ -261,10 +412,10 @@ export function createSummaryDraftService({
 
             scanBakemonoBlocks({ persist: false });
             updateInjectionFromSummaries();
-            await persistSummaryStateDurably([targetMessageId]);
+            await persistSummaryStateDurably([targetMessageId], state, capturedOwner);
         } catch (error) {
             restoreMessage(message, messageSnapshot);
-            restoreSummaryState(stateSnapshot, state);
+            restoreSummaryState(stateSnapshot, state, capturedOwner);
             showDurableSaveFailure(error);
             if (options.silent) throw error;
             return null;
@@ -315,6 +466,7 @@ export function createSummaryDraftService({
             return;
         }
     
+        const capturedOwner = captureOwnership();
         const toast = toastr.info(`正在批量应用 ${ready.length} 个缺失摘要...`, '剧情剪辑台', { timeOut: 0, extendedTimeOut: 0 });
         const stateSnapshot = captureSummaryState(state);
         const messageSnapshots = new Map(ready.map(draft => {
@@ -357,12 +509,12 @@ export function createSummaryDraftService({
             state.drafts = state.drafts.filter(draft => !appliedDraftIds.has(draft.id));
             scanBakemonoBlocks({ persist: false });
             updateInjectionFromSummaries();
-            await persistSummaryStateDurably(ready.map(draft => Number(draft.metadata.targetMessageId)));
+            await persistSummaryStateDurably(ready.map(draft => Number(draft.metadata.targetMessageId)), state, capturedOwner);
         } catch (error) {
             for (const [messageId, snapshot] of messageSnapshots) {
                 restoreMessage(getChat()[messageId], snapshot);
             }
-            restoreSummaryState(stateSnapshot, state);
+            restoreSummaryState(stateSnapshot, state, capturedOwner);
             showDurableSaveFailure(error);
             throw error;
         } finally {
@@ -440,11 +592,12 @@ export function createSummaryDraftService({
     }
     
     async function commitDraft(draftId, editedContent = null, options = {}) {
-        const state = ensureState();
+        const capturedOwner = captureOwnership();
+        const state = resolveSameSaveLiveState(ensureState(), capturedOwner, { stage: 'commit_draft_enter' });
         const draftIndex = state.drafts.findIndex(draft => draft.id === draftId);
         if (draftIndex < 0) {
             toastr.warning('没有找到这个草稿。');
-            return;
+            return null;
         }
     
         const draft = state.drafts[draftIndex];
@@ -454,9 +607,27 @@ export function createSummaryDraftService({
         // A 整理事实 result held for review: applying it is the facts controller's job, not a summary save.
         if (draft.kind === blockTypes.FACTS) return await applyFactsDraft?.(draft.id, options);
 
+        if (typeof scanBakemonoBlocks === 'function'
+            && !(state.blocks || []).some(b => b && !b.isGeneratedSummary)
+            && (getChat()?.length || 0) > 0) {
+            try { scanBakemonoBlocks({ persist: false, render: false, inject: false }); } catch { /* ignore */ }
+        }
+        const countsBefore = summarizeCounts(state);
+        recordDiagnostic('commit_draft_begin', {
+            kind: draft.kind,
+            sourceFloors: Array.isArray(draft.sourceMessageIds) ? draft.sourceMessageIds.length : 0,
+            before: countsBefore,
+        });
+
         try { summarySources?.validate(draft.metadata?.inputSnapshot, state, { allowContentDrift: !options.silent }); }
         catch(error){
             draft.metadata ||= {}; draft.metadata.inputError=error.message;
+            recordDiagnostic('commit_draft_validate_failed', {
+                kind: draft.kind,
+                code: error?.code || 'VALIDATE_FAILED',
+                reason: error?.message || String(error),
+                counts: summarizeCounts(state),
+            });
             saveState();
             renderWorkbenchScope(workbenchRenderScopes.DRAFTS, `未激活，草稿已保留：${error.message}`);
             toastr.warning(`草稿未写入长期记忆：${error.message}`);
@@ -467,7 +638,13 @@ export function createSummaryDraftService({
         const stateSnapshot = captureSummaryState(state);
     
         const content = normalizeGeneratedBakemono(editedContent ?? draft.content);
-        const titleText = String(draft.title || getDefaultDraftTitle(draft.kind, state)).trim();
+        const defaultTitle = draft.metadata?.suggestedTitle || getDefaultDraftTitle(draft.kind, state);
+        const extractedTitle = draft.metadata?.lockTitle ? '' : getBlockTitle(content, '');
+        const titleText = String(
+            draft.metadata?.lockTitle
+                ? (draft.title || defaultTitle)
+                : (extractedTitle || draft.title || defaultTitle),
+        ).trim();
         const hash = newSummaryId();
         const sourceStart = getSourceStart(draft.sourceMessageIds || []);
         const sourceEnd = getSourceEnd(draft.sourceMessageIds || []);
@@ -542,21 +719,35 @@ export function createSummaryDraftService({
         if (!options.skipInjection) {
             updateInjectionFromSummaries();
         }
+        let committedState = state;
         try {
-            await persistSummaryStateDurably();
+            const persisted = await persistSummaryStateDurably([], state, capturedOwner);
+            if (persisted?.liveState) committedState = persisted.liveState;
         } catch (error) {
-            restoreSummaryState(stateSnapshot, state);
+            restoreSummaryState(stateSnapshot, state, capturedOwner);
+            recordDiagnostic('commit_draft_persist_failed', {
+                kind: draft.kind,
+                code: error?.code || 'PERSIST_FAILED',
+                reason: error?.message || String(error),
+                before: countsBefore,
+                afterRollback: summarizeCounts(isSameSaveTarget(state, capturedOwner) ? ensureState() : state),
+            });
             showDurableSaveFailure(error);
             if (options.silent) throw error;
             return null;
         }
+        recordDiagnostic('commit_draft_succeeded', {
+            kind: draft.kind,
+            before: countsBefore,
+            after: summarizeCounts(committedState),
+        });
         // Only a summary that reached the chat file counts; 整理事实 queues from here.
         try { onSummaryCommitted?.(summary, draft); } catch (error) { console.warn('[剧情剪辑台] 保存后处理失败', error); }
         if (!options.silent) {
             renderWorkbenchScope(workbenchRenderScopes.DRAFTS, '草稿已确认保存。');
-            const status=getSummaryStatus(state,summary);
-            const commitId = state.history[0]?.id;
-            toastr.success((status.valid ? `草稿已保存${state.injection?.enabled === false ? '，注入已关闭' : '并进入有效记忆'}。` : `已保存为待重建：${status.reason}。`) + '点这里撤回。', '',
+            const status = getSummaryStatus(committedState, summary);
+            const commitId = committedState.history[0]?.id;
+            toastr.success((status.valid ? `草稿已保存${committedState.injection?.enabled === false ? '，注入已关闭' : '并进入有效记忆'}。` : `已保存为待重建：${status.reason}。`) + '点这里撤回。', '',
                 { timeOut: 8000, extendedTimeOut: 4000, onclick: () => serial(undoLastCommit)({ confirmed: true, expectedCommitId: commitId }).catch(() => {}) });
         }
         return summary;
@@ -573,6 +764,7 @@ export function createSummaryDraftService({
     }
     
     async function discardDraft(draftId, { confirmed: preconfirmed = false } = {}) {
+        const capturedOwner = captureOwnership();
         const state = ensureState();
         const index = state.drafts.findIndex(item => item.id === draftId);
         const draft = state.drafts[index];
@@ -588,14 +780,17 @@ export function createSummaryDraftService({
         renderWorkbenchScope(workbenchRenderScopes.DRAFTS, '草稿已丢弃。');
         // Put the draft back where it was, as long as the chat has not changed in between.
         toastr.info('草稿已丢弃。点这里撤回。', '', { timeOut: 8000, extendedTimeOut: 4000, onclick: () => {
-            if (ensureState() !== state || state.drafts.some(item => item.id === draftId)) return;
-            state.drafts.splice(Math.min(index, state.drafts.length), 0, draft);
+            if (!isSameSaveTarget(state, capturedOwner)) return;
+            const live = ensureState();
+            if (live.drafts.some(item => item.id === draftId)) return;
+            live.drafts.splice(Math.min(index, live.drafts.length), 0, draft);
             saveState();
             renderWorkbenchScope(workbenchRenderScopes.DRAFTS, '已撤回丢弃。');
         } });
     }
     
     async function regenerateDraft(draftId) {
+        const capturedOwner = captureOwnership();
         const state = ensureState();
         const draft = state.drafts.find(item => item.id === draftId);
         if (!draft) {
@@ -627,12 +822,13 @@ export function createSummaryDraftService({
             } else {
                 result = normalizeGeneratedBakemono(rawReply);
             }
-            if(ensureState()!==state)throw Error('聊天已切换，返回未写入');
-            if (!isMissing) summarySources?.validate(draft.metadata?.inputSnapshot, state);
-            draft.content = result;
-            if (draft.metadata?.inputError) delete draft.metadata.inputError;
-            draft.title = draft.metadata?.lockTitle ? (draft.title || draft.metadata?.suggestedTitle || getDefaultDraftTitle(draft.kind, state)) : getBlockTitle(result, draft.title);
-            draft.createdAt = new Date().toISOString();
+            const live = resolveSameSaveLiveState(state, capturedOwner, { stage: 'regenerate_draft' });
+            const liveDraft = live.drafts.find(item => item.id === draftId) || draft;
+            if (!isMissing) summarySources?.validate(liveDraft.metadata?.inputSnapshot, live);
+            liveDraft.content = result;
+            if (liveDraft.metadata?.inputError) delete liveDraft.metadata.inputError;
+            liveDraft.title = liveDraft.metadata?.lockTitle ? (liveDraft.title || liveDraft.metadata?.suggestedTitle || getDefaultDraftTitle(liveDraft.kind, live)) : getBlockTitle(result, liveDraft.title);
+            liveDraft.createdAt = new Date().toISOString();
             saveState();
             renderWorkbenchScope(workbenchRenderScopes.DRAFTS, '草稿已重新生成。');
             toastr.success('草稿已重新生成。');
@@ -657,6 +853,7 @@ export function createSummaryDraftService({
         if (!confirmed) {
             return;
         }
+        const capturedOwner = captureOwnership();
         const stateSnapshot = captureSummaryState(state);
         const touchedMessageIds = [];
         const messageSnapshots = new Map();
@@ -684,10 +881,10 @@ export function createSummaryDraftService({
         }
         updateInjectionFromSummaries();
         try {
-            await persistSummaryStateDurably(touchedMessageIds);
+            await persistSummaryStateDurably(touchedMessageIds, state, capturedOwner);
         } catch (error) {
             for (const [mid, snap] of messageSnapshots) restoreMessage(getChat()[mid], snap);
-            restoreSummaryState(stateSnapshot, state);
+            restoreSummaryState(stateSnapshot, state, capturedOwner);
             showDurableSaveFailure(error);
             return;
         }
@@ -865,6 +1062,7 @@ export function createSummaryDraftService({
             toastr.warning('没有找到这个已保存摘要。');
             return;
         }
+        const capturedOwner = captureOwnership();
         const state = ensureState();
         const stateSnapshot = captureSummaryState(state);
         const nextTitle = String(title || found.summary.title || '').trim() || found.summary.title;
@@ -888,9 +1086,9 @@ export function createSummaryDraftService({
         } : block);
         updateInjectionFromSummaries();
         try {
-            await persistSummaryStateDurably();
+            await persistSummaryStateDurably([], state, capturedOwner);
         } catch (error) {
-            restoreSummaryState(stateSnapshot, state);
+            restoreSummaryState(stateSnapshot, state, capturedOwner);
             showDurableSaveFailure(error);
             return;
         }
@@ -922,6 +1120,7 @@ export function createSummaryDraftService({
             return;
         }
 
+        const capturedOwner = captureOwnership();
         const state = ensureState();
         const stateSnapshot = captureSummaryState(state);
         const deletion = {
@@ -935,13 +1134,13 @@ export function createSummaryDraftService({
         state.history = state.history.filter(item => item.summaryHash !== hash);
         updateInjectionFromSummaries();
         try {
-            await persistSummaryStateDurably();
+            await persistSummaryStateDurably([], state, capturedOwner);
         } catch (error) {
-            restoreSummaryState(stateSnapshot, state);
+            restoreSummaryState(stateSnapshot, state, capturedOwner);
             showDurableSaveFailure(error);
             return;
         }
-        lastDeletion = { ...deletion, state };
+        lastDeletion = { ...deletion, state, capturedOwner };
         renderWorkbenchScope(workbenchRenderScopes.SUMMARY, '摘要已删除。');
         toastr.success('摘要已删除。点这里撤回。', '', { timeOut: 8000, extendedTimeOut: 4000, onclick: () => serial(restoreDeletedSummary)().catch(() => {}) });
     }
@@ -949,11 +1148,12 @@ export function createSummaryDraftService({
     async function restoreDeletedSummary() {
         const deletion = lastDeletion;
         lastDeletion = null;
-        const state = ensureState();
-        if (!deletion || deletion.state !== state || findSavedSummaryByHash(deletion.summary.hash)) {
+        if (!deletion || !isSameSaveTarget(deletion.state, deletion.capturedOwner) || findSavedSummaryByHash(deletion.summary.hash)) {
             toastr.info('这条摘要已经无法撤回。');
             return false;
         }
+        const capturedOwner = captureOwnership();
+        const state = ensureState();
         const stateSnapshot = captureSummaryState(state);
         const list = deletion.kind === blockTypes.STORY ? state.storySummaries : deletion.kind === blockTypes.EPIC ? state.epicSummaries : state.stageSummaries;
         list.splice(Math.min(deletion.index, list.length), 0, deletion.summary);
@@ -962,9 +1162,9 @@ export function createSummaryDraftService({
         recomputeCoveredHashes(state);
         updateInjectionFromSummaries();
         try {
-            await persistSummaryStateDurably();
+            await persistSummaryStateDurably([], state, capturedOwner);
         } catch (error) {
-            restoreSummaryState(stateSnapshot, state);
+            restoreSummaryState(stateSnapshot, state, capturedOwner);
             showDurableSaveFailure(error);
             return false;
         }
@@ -1005,6 +1205,7 @@ export function createSummaryDraftService({
         );
         if (!confirmed) return false;
 
+        const capturedOwner = captureOwnership();
         const stateSnapshot = captureSummaryState(state);
         const messageSnapshot = captureMessage(message);
         try {
@@ -1012,10 +1213,10 @@ export function createSummaryDraftService({
             state.blocks = state.blocks.filter(item => item.hash !== hash);
             scanBakemonoBlocks({ persist: false });
             updateInjectionFromSummaries();
-            await persistSummaryStateDurably([messageId]);
+            await persistSummaryStateDurably([messageId], state, capturedOwner);
         } catch (error) {
             restoreMessage(message, messageSnapshot);
-            restoreSummaryState(stateSnapshot, state);
+            restoreSummaryState(stateSnapshot, state, capturedOwner);
             showDurableSaveFailure(error);
             return false;
         }

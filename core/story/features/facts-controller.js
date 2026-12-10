@@ -39,6 +39,8 @@ export function createFactsController({
     setTimer = (fn, ms) => setTimeout(fn, ms),
     clearTimer = id => clearTimeout(id),
     now = () => new Date().toISOString(),
+    ensureScannedBlocks = null,
+    isSameSaveState = (expected, current) => expected === current,
 } = {}) {
     // One request reads at most this many summaries; a longer backlog is worked through batch by batch.
     const maxBatch = 20;
@@ -94,6 +96,13 @@ export function createFactsController({
 
     // Every 剧情摘要 of the chat with its floors and text version: saved summaries and the summary blocks read from replies.
     function summaryEntries(state) {
+        if (typeof ensureScannedBlocks === 'function'
+            && isChatReady()
+            && !state?.__detached
+            && !(state?.blocks || []).some(block => block && !block.isGeneratedSummary)
+            && (getChat()?.length || 0) > 0) {
+            try { ensureScannedBlocks(state); } catch { /* ignore scan errors */ }
+        }
         const seen = new Set();
         return [...(state.storySummaries || []), ...(state.blocks || []).filter(block => block.type === blockTypes.STORY && !block.isGeneratedSummary && block.sourceKind !== 'raw')]
             .filter(item => item?.hash && item.content && !seen.has(item.hash) && seen.add(item.hash))
@@ -295,7 +304,7 @@ export function createFactsController({
         if (!list.length) return null;
         const batch = selectBatch(trigger, list, facts(state).settings.everySummaries);
         const task = enqueueBatch(limit ? batch.slice(0, limit) : batch, { trigger, pendingTotal: list.length });
-        if (task && getState() === state) saveState();
+        if (task && isSameSaveState(state, getState())) saveState();
         return task;
     }
 
@@ -400,7 +409,7 @@ export function createFactsController({
             metadata: { factsDeep: true, factsDeepStages: deepStages, ...(evidenceFloors.length ? { factsEvidenceFloors: evidenceFloors } : {}), factsFloorFrom: horizon, factsFloorTo: horizon, factsCardIds: cardIds, factsBatch: signature, promptChars: prompt.length + String(systemPrompt || '').length },
             silent: trigger !== 'deep_manual',
         });
-        if (task && getState() === state) saveState();
+        if (task && isSameSaveState(state, getState())) saveState();
         return task;
     }
 
@@ -439,7 +448,7 @@ export function createFactsController({
         }
         const stages = pendingDeepStages(state);
         const task = enqueueDeep(state, { trigger: 'deep_manual', stages });
-        if (task && getState() === state) {
+        if (task && isSameSaveState(state, getState())) {
             const message = `已加入深度整理：全局核对 ${activeCount} 张在场卡片（合并重复、退场龙套、清理过期状态）。`;
             renderWorkbenchScope(workbenchRenderScopes.DRAFTS, message);
             toastr.info?.(message, '剧情剪辑台');
@@ -462,7 +471,7 @@ export function createFactsController({
             return null;
         }
         const task = runBatch('manual', { state, pending, limit: shrunkBatchSize(state, pending) });
-        if (task && getState() === state) {
+        if (task && isSameSaveState(state, getState())) {
             const { factsCount: count, factsRemaining: remaining } = task.metadata;
             const message = !remaining ? `已加入整理：${count} 条摘要。`
                 : facts(state).settings.review ? `已加入整理：本次 ${count} 条，还剩 ${remaining} 条。先审再用时一次只整理一批，这批确认后再点一次。`
@@ -507,8 +516,9 @@ export function createFactsController({
         renderWorkbenchScope(workbenchRenderScopes.DRAFTS, message);
         if (entry?.warnings.length) toastr.warning?.(entry.warnings.slice(0, 3).join('；'), '整理事实');
         // A backlog (an older chat, a long run with 整理 off) is worked through batch by batch, the way this one started.
-        if (getState() !== state) return entry;
-        if (task.trigger === 'facts_manual') { if (remaining > 0) runBatch('manual', { state, exceptTaskId: task.id }); }
+        if (!isSameSaveState(state, getState())) return entry;
+        const liveState = getState();
+        if (task.trigger === 'facts_manual') { if (remaining > 0) runBatch('manual', { state: liveState, exceptTaskId: task.id }); }
         else if (!isDeep) {
             const next = maybeRun({ trigger: task.trigger === 'facts_idle' ? 'idle' : 'auto', exceptTaskId: task.id });
             if (!next) maybeRunDeep({ exceptTaskId: task.id });

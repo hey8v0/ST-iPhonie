@@ -2,7 +2,18 @@
 // Reads MVU variables + prose status blocks + optional Story facts + VN sprites + Wardrobe wears,
 // manages per-chat independent manual/extracted entries, jumps to tavern floors, and injects queued actions once.
 
-import { computeChatAnchor, resolveChatId, resolveChatScope } from './core/story/core/chat-ready.js';
+import {
+  anchorMatchesChat,
+  captureChatOwnership,
+  computeChatAnchor,
+  computeLooseChatAnchor,
+  floorIdentityAnchor,
+  normalizeChatId,
+  resolveChatId,
+  resolveChatScope,
+  sameNormalizedChatId,
+  verifySameChatOwnership,
+} from './core/story/core/chat-ready.js';
 import { extractMvuFromChat, parseMvuState } from './core/journal/mvu-parser.js';
 import {
   JOURNAL_ACTION_MAX,
@@ -50,7 +61,7 @@ export function createJournalHost({
   };
   const chatKey = (c = ctxOf()) => {
     if (!c) return 'default';
-    const liveId = resolveChatId(c);
+    const liveId = normalizeChatId(resolveChatId(c));
     const scope = resolveChatScope(c) || 'default';
     const base = liveId ? `${scope}|${liveId}` : scope;
     const integrity = String(c.chatMetadata?.integrity || '').trim();
@@ -58,6 +69,23 @@ export function createJournalHost({
     const suffix = integrity || (!liveId ? anchor : '');
     return suffix ? `${base}#${suffix}` : base;
   };
+
+  function adoptSameSaveKeyTransition(prevOwnership, prevKey, nextCtx = ctxOf()) {
+    const nextKey = chatKey(nextCtx);
+    if (!prevKey || nextKey === prevKey) return nextKey;
+    const verdict = verifySameChatOwnership(prevOwnership, nextCtx);
+    if (!verdict.same) return nextKey;
+    if (pendingByChat.has(prevKey) && !pendingByChat.has(nextKey)) {
+      pendingByChat.set(nextKey, pendingByChat.get(prevKey));
+      pendingByChat.delete(prevKey);
+    }
+    if (memoryManualByChat.has(prevKey) && !memoryManualByChat.has(nextKey)) {
+      memoryManualByChat.set(nextKey, memoryManualByChat.get(prevKey));
+      memoryManualByChat.delete(prevKey);
+    }
+    return nextKey;
+  }
+
   const emit = (detail = {}) => {
     if (disposed) return;
     try { backend?.emit?.('journal', detail); } catch { /* ignore */ }
@@ -76,28 +104,53 @@ export function createJournalHost({
     const store = rawMeta
       ? normalizeManualStore(rawMeta)
       : normalizeManualStore(memoryManualByChat.get(key));
+    const chatLen = Array.isArray(c?.chat) ? c.chat.length : 0;
+    // Pause sanitization while SillyTavern is mid-reload with an empty chat array so real data is never wiped.
+    if (!c || (rawMeta && chatLen === 0)) {
+      return store;
+    }
     const currentScope = resolveChatScope(c);
-    const currentChatId = resolveChatId(c);
+    const currentChatId = normalizeChatId(resolveChatId(c));
     const currentIntegrity = String(c?.chatMetadata?.integrity || '').trim();
     const currentAnchor = computeChatAnchor(c?.chat);
-    const mainChat = String(c?.chatMetadata?.main_chat || '').trim();
-    const scopeMismatch = !!(rawMeta?.ownerScope && currentScope && rawMeta.ownerScope !== currentScope);
-    // Guard against SillyTavern/Luker cross-save or branch/checkpoint copies inheriting foreign or future-floor journal state.
-    const chatLen = Array.isArray(c?.chat) ? c.chat.length : 0;
+    const currentLooseAnchor = computeLooseChatAnchor(c?.chat);
+    const currentFloor1Id = floorIdentityAnchor(c?.chat, 1);
+    const mainChat = normalizeChatId(c?.chatMetadata?.main_chat);
+    const ownerChatId = normalizeChatId(rawMeta?.ownerChatId);
+    const ownerIntegrity = String(rawMeta?.ownerIntegrity || '').trim();
+
+    const explicitOwnerMatchesThisSave = Boolean(
+      (ownerIntegrity && currentIntegrity && ownerIntegrity === currentIntegrity)
+      || (ownerChatId && currentChatId && sameNormalizedChatId(ownerChatId, currentChatId))
+    );
+    const explicitOwnerDiffers = Boolean(
+      (ownerChatId && currentChatId && !sameNormalizedChatId(ownerChatId, currentChatId))
+      || (ownerIntegrity && currentIntegrity && ownerIntegrity !== currentIntegrity)
+    );
+    const uncleanedBranchFromParent = Boolean(
+      mainChat
+      && (!currentChatId || !sameNormalizedChatId(mainChat, currentChatId))
+      && !explicitOwnerMatchesThisSave
+      && normalizeChatId(rawMeta?.branchCleanedFor) !== (currentChatId || mainChat)
+    );
+    const isBranchOwnerShift = Boolean(rawMeta && !rawMeta.carriedOver && (explicitOwnerDiffers || uncleanedBranchFromParent));
+    const sameConfirmedChat = !isBranchOwnerShift && explicitOwnerMatchesThisSave;
+
+    const anchorConfirmed = !rawMeta?.ownerAnchor || !currentAnchor || anchorMatchesChat(rawMeta.ownerAnchor, c?.chat, {
+      savedLooseAnchor: rawMeta.ownerLooseAnchor,
+      savedFloorIdAnchor: rawMeta.ownerFloorIdAnchor,
+    });
+    const hasPositiveAnchorMatch = Boolean(rawMeta?.ownerAnchor && currentAnchor && anchorConfirmed);
+    const rawScopeMismatch = Boolean(rawMeta?.ownerScope && currentScope && rawMeta.ownerScope !== currentScope);
+    // Card avatar/display-name updates (`character:夏尔` -> `character:ciel.png`) on the same confirmed chat or matching conversation anchor are never foreign leaks.
+    const scopeMismatch = rawScopeMismatch && !sameConfirmedChat && !hasPositiveAnchorMatch;
+
     const futureFloor = chatLen > 0 && Number.isInteger(store.extractedFloor) && store.extractedFloor >= chatLen;
     const extractedAnchorNow = floorAnchor(c?.chat, store.extractedFloor);
-    const isBranchOwnerShift = !!(rawMeta && !rawMeta.carriedOver && (
-      (rawMeta.ownerChatId && currentChatId && rawMeta.ownerChatId !== currentChatId)
-      || (rawMeta.ownerIntegrity && currentIntegrity && rawMeta.ownerIntegrity !== currentIntegrity)
-      || (mainChat && (!currentChatId || mainChat !== currentChatId) && rawMeta.branchCleanedFor !== (currentChatId || mainChat))
-    ));
-    const sameConfirmedChat = !isBranchOwnerShift && Boolean(
-      (rawMeta?.ownerIntegrity && currentIntegrity && rawMeta.ownerIntegrity === currentIntegrity)
-      || (rawMeta?.ownerChatId && currentChatId && rawMeta.ownerChatId === currentChatId && !mainChat)
-    );
-    const anchorMismatch = !!(rawMeta?.ownerAnchor && currentAnchor && rawMeta.ownerAnchor !== currentAnchor && !rawMeta.carriedOver && !sameConfirmedChat);
-    const extractedAnchorMismatch = !!(rawMeta?.extractedFloorAnchor && extractedAnchorNow && rawMeta.extractedFloorAnchor !== extractedAnchorNow && !rawMeta.carriedOver && !sameConfirmedChat);
+    const anchorMismatch = Boolean(rawMeta?.ownerAnchor && currentAnchor && !anchorConfirmed && !rawMeta.carriedOver && !sameConfirmedChat);
+    const extractedAnchorMismatch = Boolean(rawMeta?.extractedFloorAnchor && extractedAnchorNow && rawMeta.extractedFloorAnchor !== extractedAnchorNow && !rawMeta.carriedOver && !sameConfirmedChat);
     const branchNeedsReset = isBranchOwnerShift && store.extractedFloor >= 0 && (futureFloor || !rawMeta.extractedFloorAnchor || extractedAnchorMismatch);
+
     if (scopeMismatch || anchorMismatch || futureFloor || extractedAnchorMismatch || branchNeedsReset) {
       if (scopeMismatch) {
         store.items = [];
@@ -120,13 +173,33 @@ export function createJournalHost({
         ownerChatId: currentChatId,
         ownerIntegrity: currentIntegrity,
         ownerAnchor: currentAnchor,
+        ownerLooseAnchor: currentLooseAnchor,
+        ownerFloorIdAnchor: currentFloor1Id,
         extractedFloorAnchor: '',
-        ...(mainChat && (!currentChatId || mainChat !== currentChatId) ? { branchCleanedFor: currentChatId || mainChat } : {}),
+        ...(mainChat && (!currentChatId || !sameNormalizedChatId(mainChat, currentChatId)) ? { branchCleanedFor: currentChatId || mainChat } : {}),
       };
       memoryManualByChat.set(key, store);
       if (c && typeof c.chatMetadata === 'object' && c.chatMetadata !== null) {
         c.chatMetadata[META_KEY] = stamped;
         try { (c.saveMetadataDebounced || c.saveMetadata)?.call(c)?.catch?.(() => {}); } catch { /* ignore */ }
+      }
+    } else if (rawMeta && c && typeof c.chatMetadata === 'object' && c.chatMetadata !== null) {
+      // Seamlessly upgrade legacy pre-1.0.74 metadata stamps in memory without touching user or extracted entries.
+      const needsUpgradeStamp = (currentChatId && !ownerChatId)
+        || (currentIntegrity && !ownerIntegrity)
+        || (currentLooseAnchor && !rawMeta.ownerLooseAnchor)
+        || (currentFloor1Id && !rawMeta.ownerFloorIdAnchor)
+        || (currentAnchor && rawMeta.ownerAnchor && rawMeta.ownerAnchor !== currentAnchor && anchorConfirmed);
+      if (needsUpgradeStamp) {
+        c.chatMetadata[META_KEY] = {
+          ...rawMeta,
+          ownerScope: currentScope || rawMeta.ownerScope || '',
+          ownerChatId: currentChatId || rawMeta.ownerChatId || '',
+          ownerIntegrity: currentIntegrity || rawMeta.ownerIntegrity || '',
+          ownerAnchor: currentAnchor || rawMeta.ownerAnchor || '',
+          ownerLooseAnchor: currentLooseAnchor || rawMeta.ownerLooseAnchor || '',
+          ownerFloorIdAnchor: currentFloor1Id || rawMeta.ownerFloorIdAnchor || '',
+        };
       }
     }
     return store;
@@ -135,8 +208,8 @@ export function createJournalHost({
   function writeManualStore(next) {
     const normalized = normalizeManualStore(next);
     const c = ctxOf(), key = chatKey(c);
-    const currentChatId = resolveChatId(c);
-    const mainChat = String(c?.chatMetadata?.main_chat || '').trim();
+    const currentChatId = normalizeChatId(resolveChatId(c));
+    const mainChat = normalizeChatId(c?.chatMetadata?.main_chat);
     memoryManualByChat.set(key, normalized);
     if (c && typeof c.chatMetadata === 'object' && c.chatMetadata !== null) {
       c.chatMetadata[META_KEY] = {
@@ -145,8 +218,10 @@ export function createJournalHost({
         ownerChatId: currentChatId,
         ownerIntegrity: String(c?.chatMetadata?.integrity || '').trim(),
         ownerAnchor: computeChatAnchor(c?.chat),
+        ownerLooseAnchor: computeLooseChatAnchor(c?.chat),
+        ownerFloorIdAnchor: floorIdentityAnchor(c?.chat, 1),
         extractedFloorAnchor: floorAnchor(c?.chat, normalized.extractedFloor),
-        ...(mainChat && (!currentChatId || mainChat !== currentChatId) ? { branchCleanedFor: currentChatId || mainChat } : {}),
+        ...(mainChat && (!currentChatId || !sameNormalizedChatId(mainChat, currentChatId)) ? { branchCleanedFor: currentChatId || mainChat } : {}),
       };
       try { (c.saveMetadataDebounced || c.saveMetadata)?.call(c)?.catch?.(() => {}); } catch { /* ignore */ }
     }
@@ -157,8 +232,24 @@ export function createJournalHost({
     return [...(pendingByChat.get(key) || [])];
   }
 
+  function ensureSameJournalChat(capturedOwnership, prevKey) {
+    if (disposed) throw Error('当前聊天已切换，请重试');
+    const nowCtx = ctxOf();
+    const nowKey = chatKey(nowCtx);
+    if (capturedOwnership?.hasOwner) {
+      const verdict = verifySameChatOwnership(capturedOwnership, nowCtx);
+      if (!verdict.same) {
+        throw Error(verdict.uncertain ? '当前聊天正在载入，请稍后重试' : '当前聊天已切换，请重试');
+      }
+      return adoptSameSaveKeyTransition(capturedOwnership, prevKey, nowCtx);
+    }
+    if (nowKey !== prevKey) throw Error('当前聊天已切换，请重试');
+    return nowKey;
+  }
+
   async function snapshot() {
     const c = ctxOf(), key = chatKey(c);
+    const capturedOwnership = captureChatOwnership(c);
     const chat = Array.isArray(c?.chat) ? c.chat : [];
     const spacePending = !!backend?.here?.()?.pending;
     const roles = spacePending ? [] : (backend?.rolesHere?.() || settings?.()?.routes || []);
@@ -195,9 +286,11 @@ export function createJournalHost({
       if (Array.isArray(w?.wears)) wears = w.wears;
     } catch { /* wardrobe optional */ }
 
-    if (disposed || chatKey() !== key) throw Error('当前聊天已切换，请重试');
+    const activeKey = ensureSameJournalChat(capturedOwnership, key);
+    const liveCtx = ctxOf();
+    const liveChat = Array.isArray(liveCtx?.chat) ? liveCtx.chat : chat;
     const vn = vnHost?.();
-    const recentSlice = chat.slice(-40);
+    const recentSlice = liveChat.slice(-40);
     const recentCorpus = recentSlice.map(m => String(m?.mes || '')).join('\n');
     const chatNames = [];
     const seenChatNames = new Set();
@@ -229,11 +322,11 @@ export function createJournalHost({
       chatNames,
       userName: userName(),
       cardName: cardName(),
-      pendingActions: actionsFor(key),
-      totalFloors: chat.length,
+      pendingActions: actionsFor(activeKey),
+      totalFloors: liveChat.length,
       spriteOf: name => vn?.bookSprite?.(name) || '',
     });
-    return {...view, extracting, chatSync: chatSyncPref, chatKey: key};
+    return {...view, extracting, chatSync: chatSyncPref, chatKey: activeKey};
   }
 
   function setChatSync(enabled) {
@@ -396,6 +489,7 @@ export function createJournalHost({
   async function extractFromStory() {
     if (extracting) throw Error('正在整理手账，请稍候');
     const c = ctxOf(), key = chatKey(c);
+    const capturedOwnership = captureChatOwnership(c);
     const chat = Array.isArray(c?.chat) ? c.chat : [];
     const recent = [];
     for (let i = Math.max(0, chat.length - 10); i < chat.length; i++) {
@@ -406,18 +500,20 @@ export function createJournalHost({
       recent.push({ floor: i, speaker: m.is_user ? userName() : String(m.name || cardName() || '角色'), text });
     }
     if (!recent.length) throw Error('当前聊天里还没有可供整理的正文');
+    const targetExtractedFloor = chat.length - 1;
     extracting = true;
     emit({ kind: 'extracting', extracting: true });
     try {
       const prompt = buildJournalExtractPrompt({ recentMessages: recent.slice(-8), userName: userName(), cardName: cardName() });
-      const answer = await backend.generateText(c, { use: 'journal', prompt, trimNames: false, responseLength: 2048 });
-      if (disposed || chatKey() !== key) throw Error('当前聊天已切换，请重试');
+      const answer = await backend.generateText(c, { use: 'journal', prompt, trimNames: false, responseLength: 4096 });
+      ensureSameJournalChat(capturedOwnership, key);
       const parsed = parseJournalExtractReply(answer);
+      ensureSameJournalChat(capturedOwnership, key);
       const prev = readManualStore();
       // Preserve user-written manual entries while replacing older auto-extracted entries.
       const merged = emptyManualStore();
       merged.updatedAt = Date.now();
-      merged.extractedFloor = chat.length - 1;
+      merged.extractedFloor = targetExtractedFloor;
       merged.world = {
         time: parsed.world.time || prev.world.time,
         weather: parsed.world.weather || prev.world.weather,

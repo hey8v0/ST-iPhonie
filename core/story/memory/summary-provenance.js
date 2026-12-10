@@ -79,7 +79,7 @@ function readsSame(state, message, input) {
         if (input.strippedRevision && getHash(strippedConsumed) === input.strippedRevision) return true;
         // Plugin-agnostic core prose tolerance: third-party plugins injecting theaters, pictures, options or variables
         // anywhere around the story on the same swipe leave the summarized narrative sentences intact.
-        if (input.kind === 'body' && (input.proseRevision || input.proseAnchors?.length)) {
+        if ((input.kind === 'body' || input.kind === 'tag') && (input.proseRevision || input.proseAnchors?.length)) {
             return proseStillIntact(consumed, input);
         }
         return false;
@@ -332,15 +332,31 @@ export function captureSummaryInputs(state,chat,blocks,chatId='') {
     return {version:2,chatId,inputs};
 }
 export function validateSummaryInputs(state,snapshot,chatId='',options={}) {
-    const {allowContentDrift=false} = options || {};
+    const {allowContentDrift=false,currentIntegrity=''} = options || {};
     if(!snapshot || snapshot.version!==2 || !Array.isArray(snapshot.inputs))throw Error('草稿缺少生成输入快照，请重新选择材料生成；原草稿已保留');
     if(snapshot.chatId && chatId && snapshot.chatId!==chatId) {
-        // Tolerate character card rename (scope changed while chat:<id> suffix is identical) or integrity<->chatId transition on the same open state.
-        const snapChatPart = String(snapshot.chatId).split('|chat:')[1] || '';
-        const curChatPart = String(chatId).split('|chat:')[1] || '';
-        const curIntegrity = String(state?.chatGuard?.ownerIntegrity || '').trim();
-        const sameChatTail = Boolean(snapChatPart && curChatPart && (snapChatPart === curChatPart || (curIntegrity && (snapChatPart === curIntegrity || curChatPart === curIntegrity))));
-        if (!sameChatTail) throw Error('聊天已切换，旧草稿不能绑定当前聊天');
+        // Tolerate character card rename (scope changed while chat:<id> suffix is identical), .jsonl suffix normalization, or integrity<->chatId transition on the same open state.
+        const normPart = v => String(v || '').trim().replace(/\.(?:jsonl|json)$/i, '').trim();
+        const snapChatPart = normPart(String(snapshot.chatId).split('|chat:')[1] || '');
+        const curChatPart = normPart(String(chatId).split('|chat:')[1] || '');
+        const guardIntegrity = String(state?.chatGuard?.ownerIntegrity || '').trim();
+        const liveIntegrity = String(currentIntegrity || guardIntegrity || '').trim();
+        const guardChatId = normPart(state?.chatGuard?.ownerChatId || '');
+        const sameChatTail = Boolean(
+            snapChatPart
+            && curChatPart
+            && (
+                snapChatPart === curChatPart
+                || (liveIntegrity && (snapChatPart === liveIntegrity || curChatPart === liveIntegrity))
+                || (guardIntegrity && (snapChatPart === guardIntegrity || curChatPart === guardIntegrity))
+                || (guardChatId && liveIntegrity && ((snapChatPart === guardChatId && curChatPart === liveIntegrity) || (curChatPart === guardChatId && snapChatPart === liveIntegrity)))
+            )
+        );
+        if (!sameChatTail) {
+            const err = new Error('聊天已切换，旧草稿不能绑定当前聊天');
+            err.code = 'CHAT_SWITCHED';
+            throw err;
+        }
     }
     const graph=resolveSummaryGraph(state);
     for(const input of snapshot.inputs){

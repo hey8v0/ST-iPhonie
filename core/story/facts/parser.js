@@ -1,35 +1,47 @@
 /**
- * Reads the model's <factCards> block. Tolerates code fences, text around the block, trailing commas and
- * single-quoted keys; anything else fails the whole run so no half-read result reaches the cards.
+ * Reads the model's <factCards> block. Tolerates reasoning prefixes (<think>, <think_nya>), code fences,
+ * text around the block, trailing commas, single-quoted keys, and unescaped inner quotes; anything truncated
+ * or unrecoverable fails the whole run so no half-read result reaches the cards.
  */
-import { parseLooseObject } from '../shared/loose-json.js';
+import { extractJsonObjectSlice, hasUnclosedReasoningBlock, parseLooseObject } from '../shared/loose-json.js';
 
-// The opening tag with no closing one: the reply stopped in the middle. Usually the output limit, also when the
-// tavern's main model answered and no finish reason reached the plugin.
-function cutOff(source) {
-    if (!/<factCards\b/i.test(source) || /<\/factCards\s*>/i.test(source)) return null;
+function makeOutputLimitError() {
     const error = new Error('模型的回复在中途断了，多半是到了输出上限；本次没有改动任何卡片。这批不再自动重试，可以点“整理事实”把它减半，模型带思考的话先关掉思考。');
     error.code = 'output_limit';
     return error;
 }
 
+// The opening tag with no closing one, or unclosed thinking/JSON block: the reply stopped in the middle.
+function cutOff(source, extracted = null) {
+    if ((/<factCards\b/i.test(source) && !/<\/factCards\s*>/i.test(source))
+        || hasUnclosedReasoningBlock(source)
+        || extracted?.truncated) {
+        return makeOutputLimitError();
+    }
+    return null;
+}
+
 export function extractFactCardsBlock(raw) {
     const source = String(raw || '');
-    const tagged = source.match(/<factCards\b[^>]*>([\s\S]*?)<\/factCards\s*>/i);
-    let body = tagged ? tagged[1] : source;
-    body = body.replace(/```(?:json)?/gi, '').trim();
-    const start = body.indexOf('{'), end = body.lastIndexOf('}');
-    if (start < 0 || end <= start) throw cutOff(source) || new Error('没有找到 <factCards> 里的 JSON 内容。');
-    return body.slice(start, end + 1);
+    const extracted = extractJsonObjectSlice(source, { tagName: 'factCards' });
+    if (!extracted.json) {
+        throw cutOff(source, extracted) || new Error('没有找到 <factCards> 里的 JSON 内容。');
+    }
+    return extracted.json;
 }
 
 export function parseFactCards(raw) {
-    const json = extractFactCardsBlock(raw);
+    const source = String(raw || '');
+    const extracted = extractJsonObjectSlice(source, { tagName: 'factCards' });
+    if (!extracted.json) {
+        throw cutOff(source, extracted) || new Error('没有找到 <factCards> 里的 JSON 内容。');
+    }
+    const json = extracted.json;
     let data;
     try { data = JSON.parse(json); }
     catch {
         try { data = parseLooseObject(json); }
-        catch { throw cutOff(String(raw || '')) || new Error('整理结果的 JSON 无法解析，本次没有改动任何卡片；可以重试。'); }
+        catch { throw cutOff(source, extracted) || new Error('整理结果的 JSON 无法解析，本次没有改动任何卡片；可以重试。'); }
     }
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('整理结果不是一个对象。');
     // Field values stay as written: a string replaces, null clears, a missing field keeps (the model decides).

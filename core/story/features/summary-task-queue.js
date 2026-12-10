@@ -29,6 +29,10 @@ export function createSummaryTaskQueue({
     resultHandlers = {},
     // A failure as the user reads it (summary/request-overflow.js says what to change when the request was too long).
     explainFailure = error => error?.message || String(error),
+    isChatReady = () => true,
+    captureOwnership = () => null,
+    verifyOwnership = () => null,
+    recordDiagnostic = () => {},
 } = {}) {
     let isQueueRunning = false;
     let runVersion = 0;
@@ -43,8 +47,54 @@ export function createSummaryTaskQueue({
         queueMicrotask(() => { savePending = false; saveState(); });
     }
 
+    function classifySourceValidationError(cause, { task, automatic, stage, state }) {
+        const rawReason = String(cause?.message || cause || '').trim() || '来源核验未通过';
+        const rawCode = String(cause?.code || '').trim();
+        let code = 'source_text_changed';
+        let message = rawReason;
+
+        if (rawCode === 'CHAT_SWITCHED' || /聊天已切换|不属于同一对话/.test(rawReason)) {
+            code = 'chat_switched';
+            message = '当前聊天已切换，本次后台任务结果未写入新存档；切回原聊天后可重试。';
+        } else if (rawCode === 'CHAT_NOT_READY' || isChatReady() === false || state?.__detached || /尚未载入|正在同步|正在载入|尚未就绪/.test(rawReason)) {
+            code = 'chat_not_ready';
+            message = '当前聊天正在同步或尚未就绪，本次结果暂未写入（已有记忆未受影响）。';
+        } else if (rawCode === 'STATE_SWAPPED') {
+            code = 'state_swapped';
+            message = `存档状态对象已刷新（${rawReason}），本次结果未覆盖当前状态。`;
+        } else if (/下层摘要|来源摘要已删除|生成输入摘要已变化/.test(rawReason)) {
+            code = 'child_summary_stale';
+            if (!automatic && state) state.taskQueuePaused = true;
+            message = automatic ? `下层摘要状态已变化（${rawReason}），这次结果没有保存；之后会按新内容重新整理。` : rawReason;
+        } else {
+            code = 'source_text_changed';
+            if (!automatic) {
+                if (state) state.taskQueuePaused = true;
+                message = rawReason;
+            } else {
+                message = resultHandlers[task?.kind]
+                    ? `材料摘要在整理期间有变化（${rawReason}），这次结果没有保存；之后会按新内容重新整理。`
+                    : `来源楼层在总结期间有变化（${rawReason}），这次结果没有保存；之后的自动总结会按新内容重新整理。`;
+            }
+        }
+        const err = new Error(message);
+        err.code = code;
+        err.stage = stage;
+        err.underlyingReason = rawReason;
+        return err;
+    }
+
     function enqueueSummaryTask({ kind, prompt, systemPrompt, sourceHashes = [], sourceStageHashes = [], sourceMessageIds = [], trigger = 'manual', label = '', metadata = {}, autoStart = true, silent = false }) {
         const state = ensureState();
+        if (isChatReady() === false || state?.__detached === true) {
+            recordDiagnostic('task_enqueue_skipped_not_ready', { kind, trigger });
+            if (!silent) {
+                const err = new Error('当前聊天正在同步或尚未载入完成，任务暂未加入队列，请稍后重试');
+                err.code = 'CHAT_NOT_READY';
+                throw err;
+            }
+            return null;
+        }
         const task = {
             id: `task-${getHash(`${kind}|${Date.now()}|${prompt}`)}`,
             kind,
@@ -76,15 +126,40 @@ export function createSummaryTaskQueue({
     }
     
     async function processTaskQueue() {
-        const state = ensureState();
+        let state = ensureState();
+        if (isChatReady() === false || state?.__detached === true) {
+            return;
+        }
         if (state.taskQueuePaused || isQueueRunning || getIsBusy?.() || !state.taskQueue.some(task => task.status === 'queued')) {
             return;
         }
     
         isQueueRunning = true;
         activeState = state;
+        const runOwnership = captureOwnership();
         const run = ++runVersion;
-        const isCurrentRun = () => run === runVersion && ensureState() === state;
+        const isCurrentRun = () => {
+            if (run !== runVersion) return false;
+            const live = ensureState();
+            if (isChatReady() === false || live?.__detached === true) return false;
+            if (live === state) {
+                if (!runOwnership) return true;
+                const verdict = verifyOwnership(runOwnership);
+                return !verdict || verdict.same;
+            }
+            if (runOwnership) {
+                const verdict = verifyOwnership(runOwnership);
+                if (verdict?.same) {
+                    if ((!Array.isArray(live.taskQueue) || !live.taskQueue.length) && Array.isArray(state.taskQueue) && state.taskQueue.length) {
+                        live.taskQueue = state.taskQueue;
+                    }
+                    state = live;
+                    activeState = live;
+                    return true;
+                }
+            }
+            return false;
+        };
         setBusy(true);
         const toast = toastr.info('正在处理总结任务队列...', '剧情剪辑台', { timeOut: 0, extendedTimeOut: 0 });
         let createdDrafts = 0;
@@ -119,17 +194,14 @@ export function createSummaryTaskQueue({
                     // without pausing the queue: the next automatic run picks the material again from the chat.
                     // 整理事实 started by count or by idle time is automatic in the same sense; a manual one waits.
                     const automatic = task.trigger === 'auto' || /^facts_(auto|idle|deep)$/.test(String(task.trigger || ''));
-                    const sourceMoved = message => {
-                        if (!automatic) { state.taskQueuePaused=true; return new Error(message); }
-                        return new Error(resultHandlers[task.kind]
-                            ? '材料摘要在整理期间有变化（被改过或删除），这次结果没有保存；之后会按新内容重新整理。'
-                            : '来源楼层在总结期间有变化（例如重 roll），这次结果没有保存；之后的自动总结会按新内容重新整理。');
-                    };
                     try { if(inputSnapshot)summarySources?.validate(inputSnapshot,state); }
-                    catch(error) { throw sourceMoved(error.message); }
+                    catch(error) { throw classifySourceValidationError(error, { task, automatic, stage: 'pre_request_validate', state }); }
                     const sourceSignature = getTaskSourceSignature(task);
                     if (!inputSnapshot && task.metadata?.sourceFingerprint && task.metadata.sourceFingerprint !== sourceSignature) {
-                        throw sourceMoved('任务排队后来源正文已变化，请重新选择材料生成，不要重试旧提示词。');
+                        const reason = (isChatReady() === false || state?.__detached)
+                            ? '当前聊天正在同步或尚未就绪'
+                            : '任务排队后来源摘要集合或内容版本发生变化';
+                        throw classifySourceValidationError(reason, { task, automatic, stage: 'pre_request_signature', state });
                     }
                     const existingDraft = (state.drafts || []).find(draft => draft.metadata?.queueTaskId === task.id);
                     activeController = new AbortController();
@@ -144,15 +216,21 @@ export function createSummaryTaskQueue({
                     if (!isCurrentRun()) {
                         cancelledQueueTaskIds.delete(task.id);
                         task.status = 'failed';
+                        task.errorCode = 'chat_switched';
                         task.error = '聊天或队列已切换，本次返回未写入；请回原聊天检查后重试。';
+                        recordDiagnostic('task_aborted_run_changed', { kind: task.kind, trigger: task.trigger });
                         return;
                     }
                     if (controller.signal.aborted) throw new Error('当前任务已停止，返回内容未写入；可以稍后重试。');
                     let inputError = '';
+                    let postValidateErr = null;
                     try { if(inputSnapshot)summarySources?.validate(inputSnapshot,state); }
-                    catch(error) { inputError = error.message; }
+                    catch(error) { inputError = error.message; postValidateErr = error; }
                     if (!inputSnapshot && sourceSignature !== getTaskSourceSignature(task)) {
-                        throw sourceMoved('生成期间来源正文或回复版本已变化，本次返回未写入，请重新选择材料生成。');
+                        const reason = (isChatReady() === false || state?.__detached)
+                            ? '生成返回时聊天正在同步或尚未就绪'
+                            : '生成期间来源摘要或回复版本已变化';
+                        throw classifySourceValidationError(reason, { task, automatic, stage: 'post_request_signature', state });
                     }
                     if (cancelledQueueTaskIds.has(task.id)) {
                         cancelledQueueTaskIds.delete(task.id);
@@ -163,7 +241,9 @@ export function createSummaryTaskQueue({
                         renderTaskQueueProgress();
                         continue;
                     }
-                    if (automatic && inputError) throw sourceMoved(inputError);
+                    if (automatic && inputError) {
+                        throw classifySourceValidationError(postValidateErr || inputError, { task, automatic, stage: 'post_request_validate', state });
+                    }
                     if (resultHandlers[task.kind]) {
                         await resultHandlers[task.kind](rawResult, task);
                         if (!isCurrentRun()) return;
@@ -258,11 +338,28 @@ export function createSummaryTaskQueue({
                     }
                 } catch (error) {
                     if (!isCurrentRun()) return;
-                    task.status = 'failed';
-                    task.error = explainFailure(error, task);
-                    task.errorCode = error?.code || '';
-                    task.updatedAt = new Date().toISOString();
-                    toastr.error(task.error, '任务失败');
+                    const liveTask = state.taskQueue.find(item => item.id === task.id) || task;
+                    liveTask.status = 'failed';
+                    liveTask.error = explainFailure(error, liveTask);
+                    liveTask.errorCode = error?.code || '';
+                    liveTask.metadata = {
+                        ...(liveTask.metadata || {}),
+                        lastFailure: {
+                            code: error?.code || 'task_error',
+                            stage: error?.stage || 'execute',
+                            underlyingReason: String(error?.underlyingReason || error?.message || '').slice(0, 160),
+                            at: new Date().toISOString(),
+                        },
+                    };
+                    liveTask.updatedAt = new Date().toISOString();
+                    recordDiagnostic('task_failed', {
+                        kind: liveTask.kind,
+                        trigger: liveTask.trigger,
+                        code: liveTask.errorCode || 'task_error',
+                        stage: error?.stage || 'execute',
+                        reason: String(error?.underlyingReason || error?.message || '').slice(0, 140),
+                    });
+                    toastr.error(liveTask.error, '任务失败');
                 }
                 saveState();
                 renderTaskQueueProgress();

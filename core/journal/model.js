@@ -3,6 +3,8 @@
 // (3) Role avatars, Visual Novel sprites & Wardrobe active wears, and (4) Independent Journal manual/extracted store.
 // Pure module: zero DOM, zero network.
 
+import { extractJsonObjectSlice, hasUnclosedReasoningBlock, parseLooseObject } from '../story/shared/loose-json.js';
+
 const normName = s => String(s || '').trim().toLowerCase().replace(/[\s「」『』“”"'·・•‧,，。.、()（）【】[\]]+/g, '');
 const clip = (s, max = 260) => {
   const t = String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -713,14 +715,27 @@ export function buildJournalExtractPrompt({ recentMessages = [], userName = '我
 }
 
 export function parseJournalExtractReply(raw) {
-  const text = String(raw || '').trim();
-  const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = (fenced ? fenced[1] : text).trim();
-  const start = candidate.indexOf('{'), end = candidate.lastIndexOf('}');
-  if (start < 0 || end <= start) throw Error('模型返回里没有找到可解析的 JSON，请重试');
+  const source = String(raw || '').trim();
+  const extracted = extractJsonObjectSlice(source);
+  if (!extracted.json) {
+    if (hasUnclosedReasoningBlock(source) || extracted.truncated) {
+      throw Error('手账整理的模型回复在中途截断（可能达到输出上限），本次未改动已有手账，请重试');
+    }
+    throw Error('模型返回里没有找到可解析的 JSON，请重试');
+  }
   let parsed;
-  try { parsed = JSON.parse(candidate.slice(start, end + 1)); }
-  catch { throw Error('手账整理返回的 JSON 格式有误，请重试'); }
+  try {
+    parsed = JSON.parse(extracted.json);
+  } catch {
+    try {
+      parsed = parseLooseObject(extracted.json);
+    } catch {
+      if (hasUnclosedReasoningBlock(source) || extracted.truncated) {
+        throw Error('手账整理的模型回复在中途截断（可能达到输出上限），本次未改动已有手账，请重试');
+      }
+      throw Error('手账整理返回的 JSON 格式有误，请重试');
+    }
+  }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('手账整理结果格式无效');
   const notes = {};
   for (const c of (Array.isArray(parsed.characters) ? parsed.characters : [])) {

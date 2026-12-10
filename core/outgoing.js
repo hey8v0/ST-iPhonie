@@ -13,8 +13,8 @@ export const storyMessage = m => !!m && (!m.is_system || !m.extra?.type);
 /** A character's reply of the story (hidden ones too). */
 export const storyReply = m => storyMessage(m) && !m.is_user;
 
-const BAKED_UTTERANCE = /<span class="(?:custom-)?sttts-utterance"[^>]*><span class="(?:custom-)?sttts-translation"[^>]*>([\s\S]*?)<\/span>\s*<button\b[^>]*class="(?:custom-)?sttts-play"[\s\S]*?<\/button><\/span>/gi;
-const BAKED_PIC = /<span class="(?:custom-)?sttts-pic"[^>]*><\/span>/gi;
+const BAKED_UTTERANCE = /<span\b[^>]*\bclass=["'][^"']*\b(?:custom-)?sttts-utterance\b[^"']*["'][^>]*>\s*<span\b[^>]*\bclass=["'][^"']*\b(?:custom-)?sttts-translation\b[^"']*["'][^>]*>([\s\S]*?)<\/span>\s*<button\b[^>]*\bclass=["'][^"']*\b(?:custom-)?sttts-play\b[\s\S]*?<\/button>\s*<\/span>/gi;
+const BAKED_PIC = /<span\b[^>]*\bclass=["'][^"']*\b(?:custom-)?sttts-pic\b[^"']*["'][^>]*>(?:<img\b[^>]*>|\s)*<\/span>/gi;
 
 /** Strips rendered ST-iPhonie DOM spans if an imported/converted save accidentally baked HTML into message.mes. */
 export function unbakeStaleDom(text) {

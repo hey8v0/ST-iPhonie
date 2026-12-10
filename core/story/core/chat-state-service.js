@@ -1,6 +1,17 @@
 import { ensureChronicle, messageRevision } from '../memory/story-state.js';
-import { anchorMatchesChat, computeChatAnchor, detachedChatState, resolveChatId, resolveChatScope } from './chat-ready.js';
-import { getHash, stripPostReplyTags } from '../shared/text.js';
+import {
+    anchorMatchesChat,
+    computeChatAnchor,
+    computeLooseChatAnchor,
+    detachedChatState,
+    floorIdentityAnchor,
+    isDetachedChatState,
+    normalizeChatId,
+    resolveChatId,
+    resolveChatScope,
+    sameNormalizedChatId,
+} from './chat-ready.js';
+import { getHash, proseStillIntact, stripPostReplyTags } from '../shared/text.js';
 import { removeRpVectorCache } from '../vector/source-policy.js';
 import { migrateLegacyRuleDefaults } from '../config/legacy-rule-defaults.js';
 import { cardCausalFloors, cardMentions, normalizeFacts, undoFactsUpdate } from '../facts/model.js';
@@ -274,28 +285,60 @@ export function createChatStateService({
     }
     const refAnchorOf = (ref, msg, isBranch) => (isBranch || Boolean(String(msg?.send_date || '').trim())) ? ref.anchor : messageAnchorOf(msg);
 
+    function hasPositiveTimelineOverlap(state, sourceChat) {
+        if (state?.carriedOver || !Array.isArray(sourceChat) || sourceChat.length < 2) return false;
+        const datedAnchors = new Set();
+        const currentRevisions = new Set();
+        for (let i = 1; i < Math.min(sourceChat.length, 40); i++) {
+            const m = sourceChat[i];
+            if (!m) continue;
+            const date = String(m.send_date || '').trim();
+            if (date) {
+                datedAnchors.add(getHash(JSON.stringify([date, m.name || '', !!m.is_user])));
+            }
+            currentRevisions.add(messageRevision(m));
+            currentRevisions.add(messageRevision({ ...m, mes: stripPostReplyTags(m.mes || '').trim() }));
+        }
+        const prevSources = Array.isArray(state?.chronicle?.sources) ? state.chronicle.sources : [];
+        for (let i = 1; i < Math.min(prevSources.length, 24); i++) {
+            const src = prevSources[i];
+            if (!src) continue;
+            if (src.anchor && datedAnchors.has(src.anchor)) return true;
+            const srcDate = String(src.date || '').trim();
+            if (srcDate && sourceChat[i] && String(sourceChat[i].send_date || '').trim() === srcDate && Boolean(sourceChat[i].user ?? sourceChat[i].is_user) === Boolean(src.user)) {
+                return true;
+            }
+            if ((src.revision && currentRevisions.has(src.revision)) || (src.memoryRevision && currentRevisions.has(src.memoryRevision))) {
+                return true;
+            }
+        }
+        for (const list of [state?.storySummaries, state?.stageSummaries, state?.epicSummaries]) {
+            for (const item of Array.isArray(list) ? list : []) {
+                if (!item || item.carriedOver || item.metadata?.carriedOver) continue;
+                for (const input of item.provenance?.inputs || []) {
+                    if (!input || !Number.isInteger(input.floor) || input.floor < 1) continue;
+                    const msg = sourceChat[input.floor];
+                    if (!msg?.mes) continue;
+                    const raw = String(msg.mes || '').trim();
+                    const stripped = stripPostReplyTags(raw).trim();
+                    if ((input.revision && getHash(raw) === input.revision)
+                        || (input.strippedRevision && getHash(stripped) === input.strippedRevision)
+                        || ((input.proseRevision || input.proseAnchors?.length) && proseStillIntact(raw, input))) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     function hasLegacyChronicleMismatch(state, sourceChat) {
         if (state?.carriedOver || !Array.isArray(sourceChat) || sourceChat.length < 2) return false;
         const prevSources = state?.chronicle?.sources;
         if (!Array.isArray(prevSources) || prevSources.length < 2) return false;
         const prevPostGreeting = prevSources.slice(1, Math.min(prevSources.length, 24)).filter(Boolean);
         if (!prevPostGreeting.length) return false;
-        const currentAnchors = new Set();
-        const currentRevisions = new Set();
-        for (let i = 1; i < Math.min(sourceChat.length, 40); i++) {
-            const m = sourceChat[i];
-            if (!m) continue;
-            currentAnchors.add(getHash(JSON.stringify([m.send_date || '', m.name || '', !!m.is_user])));
-            currentRevisions.add(messageRevision(m));
-            currentRevisions.add(messageRevision({ ...m, mes: stripPostReplyTags(m.mes || '').trim() }));
-        }
-        if (!currentAnchors.size) return false;
-        const anyMatched = prevPostGreeting.some(src =>
-            (src.anchor && currentAnchors.has(src.anchor))
-            || (src.revision && currentRevisions.has(src.revision))
-            || (src.memoryRevision && currentRevisions.has(src.memoryRevision))
-        );
-        return !anyMatched;
+        return !hasPositiveTimelineOverlap(state, sourceChat);
     }
 
     function purgeForeignSaveData(state) {
@@ -355,35 +398,69 @@ export function createChatStateService({
     }
 
     function sanitizeChatStateWhenStructureChanges(state) {
+        // Never purge or prune while the chat is detached / mid-load or when identity is transiently uncertain.
+        if (isDetachedChatState(state) || isChatReady?.() === false) {
+            return;
+        }
         const context = getContext();
         const sourceChat = context.chat || getFallbackChat() || [];
         const chatLength = Array.isArray(sourceChat) ? sourceChat.length : 0;
+        const hasStoredMemory = Boolean(
+            state.storySummaries?.length
+            || state.stageSummaries?.length
+            || state.epicSummaries?.length
+            || state.facts?.cards?.length
+            || state.drafts?.length
+            || state.chronicle?.sources?.length
+        );
+        // Reloading a chat momentarily empties `chat` while keeping metadata: pause cleanup until floors arrive.
+        if (chatLength === 0 && hasStoredMemory) {
+            return;
+        }
         const previousLength = sanitizedChatLengths.get(state);
         const maxId = chatLength - 1;
         const rawMeta = getChatMetadata?.() || chatMetadata || null;
         const currentIntegrity = String(rawMeta?.integrity || '').trim();
-        const currentChatId = resolveChatId(context);
+        const currentChatId = normalizeChatId(resolveChatId(context));
         const currentScope = resolveChatScope(context);
         const currentAnchor = computeChatAnchor(sourceChat);
-        const mainChat = String(rawMeta?.main_chat || '').trim();
-        const isMetadataBranch = !!(mainChat && (!currentChatId || mainChat !== currentChatId));
+        const currentLooseAnchor = computeLooseChatAnchor(sourceChat);
+        const currentFloor1Id = floorIdentityAnchor(sourceChat, 1);
+        const mainChat = normalizeChatId(rawMeta?.main_chat);
         const guard = state.chatGuard && typeof state.chatGuard === 'object' ? state.chatGuard : (state.chatGuard = {});
-        const sameIntegrity = !!(currentIntegrity && guard.ownerIntegrity && guard.ownerIntegrity === currentIntegrity);
-        const sameChatId = !!(currentChatId && guard.ownerChatId && guard.ownerChatId === currentChatId && !isMetadataBranch);
-        const hasChronicleOverlap = () => !hasLegacyChronicleMismatch(state, sourceChat);
-        const rawScopeMismatch = !!(currentScope && guard.ownerScope && guard.ownerScope !== currentScope);
-        const rawAnchorMismatch = !!(currentAnchor && guard.ownerAnchor && !anchorMatchesChat(guard.ownerAnchor, sourceChat));
-        // Renaming a character card changes `avatar` (and thus `scope`), and editing/swiping floor 1 changes `anchor` —
-        // neither is a cross-save leak when `integrity` matches or when `chatId` + post-greeting chronicle overlap confirm the same chat.
-        const scopeMismatch = rawScopeMismatch && !sameIntegrity && !(sameChatId && (!rawAnchorMismatch || hasChronicleOverlap()));
-        const anchorMismatch = rawAnchorMismatch && !sameIntegrity && !(sameChatId && state.chronicle?.sources?.length > 1 && hasChronicleOverlap());
-        const legacyMismatch = previousLength === undefined && !guard.ownerAnchor && !sameIntegrity && !sameChatId && hasLegacyChronicleMismatch(state, sourceChat);
-        const foreignSave = scopeMismatch || anchorMismatch || legacyMismatch;
-        const guardBranch = !foreignSave && (
-            !!(currentIntegrity && guard.ownerIntegrity && guard.ownerIntegrity !== currentIntegrity)
-            || !!(currentChatId && guard.ownerChatId && guard.ownerChatId !== currentChatId)
+        const guardChatId = normalizeChatId(guard.ownerChatId);
+        const isMetadataBranch = Boolean(mainChat && (!currentChatId || !sameNormalizedChatId(mainChat, currentChatId)));
+        const uncleanedMetadataBranch = isMetadataBranch && normalizeChatId(guard.branchCleanedFor) !== (currentChatId || mainChat);
+
+        const sameIntegrity = Boolean(currentIntegrity && guard.ownerIntegrity && guard.ownerIntegrity === currentIntegrity);
+        const sameOwnChatId = Boolean(currentChatId && guardChatId && sameNormalizedChatId(guardChatId, currentChatId));
+        const explicitForeignOwner = Boolean(
+            (currentIntegrity && guard.ownerIntegrity && guard.ownerIntegrity !== currentIntegrity)
+            || (currentChatId && guardChatId && !sameNormalizedChatId(guardChatId, currentChatId))
         );
-        const branchedCopy = !foreignSave && (guardBranch || isMetadataBranch);
+        const timelineOverlap = () => hasPositiveTimelineOverlap(state, sourceChat);
+        const anchorMatched = !currentAnchor || !guard.ownerAnchor || anchorMatchesChat(guard.ownerAnchor, sourceChat, {
+            savedLooseAnchor: guard.ownerLooseAnchor,
+            savedFloorIdAnchor: guard.ownerFloorIdAnchor,
+        });
+        const rawScopeMismatch = Boolean(currentScope && guard.ownerScope && guard.ownerScope !== currentScope);
+        const rawAnchorMismatch = !anchorMatched;
+        const hasAutoTimelineData = Boolean(
+            (state.storySummaries || []).some(s => s && !s.carriedOver && !s.metadata?.carriedOver)
+            || (state.stageSummaries || []).some(s => s && !s.carriedOver && !s.metadata?.carriedOver)
+            || (state.epicSummaries || []).some(s => s && !s.carriedOver && !s.metadata?.carriedOver)
+            || (state.facts?.cards || []).some(c => c && !c.carriedOver && c.updatedBy !== 'user')
+        );
+        const onlyHandwrittenOrEmpty = !hasAutoTimelineData && !explicitForeignOwner && !rawScopeMismatch;
+
+        // Renaming a character card changes `avatar` (`scope`), and editing/adding punctuation to floor 1 changes `anchor` —
+        // neither is a cross-save leak when `integrity`, `chatId`, floor-1 date/loose-prose anchor, or timeline overlap confirms the same save.
+        const scopeMismatch = rawScopeMismatch && !sameIntegrity && !(sameOwnChatId && (!rawAnchorMismatch || timelineOverlap())) && !(Boolean(guard.ownerAnchor && currentAnchor && anchorMatched) && !explicitForeignOwner);
+        const anchorMismatch = rawAnchorMismatch && !sameIntegrity && !sameOwnChatId && !timelineOverlap() && !onlyHandwrittenOrEmpty;
+        const legacyMismatch = previousLength === undefined && !guard.ownerAnchor && !sameIntegrity && !sameOwnChatId && hasLegacyChronicleMismatch(state, sourceChat);
+        const foreignSave = scopeMismatch || anchorMismatch || legacyMismatch;
+        const guardBranch = !foreignSave && explicitForeignOwner;
+        const branchedCopy = !foreignSave && (guardBranch || uncleanedMetadataBranch);
         if (foreignSave) {
             const prunedCount = purgeForeignSaveData(state);
             state.chatGuard = {
@@ -392,6 +469,9 @@ export function createChatStateService({
                 ownerChatId: currentChatId || '',
                 ownerScope: currentScope || '',
                 ownerAnchor: currentAnchor || '',
+                ownerLooseAnchor: currentLooseAnchor || '',
+                ownerFloorIdAnchor: currentFloor1Id || '',
+                ...(isMetadataBranch ? { branchCleanedFor: currentChatId || mainChat } : {}),
                 lastPrunedAt: new Date().toISOString(),
                 lastPrunedCount: prunedCount,
                 lastPrunedReason: '检测到当前聊天与旧存档不属于同一对话，已自动清理串入的旧记忆与剧情事实',
@@ -400,12 +480,14 @@ export function createChatStateService({
             sanitizedChatLengths.set(state, chatLength);
             return;
         }
-        if (previousLength === chatLength && !guardBranch) {
+        if (previousLength === chatLength && !branchedCopy) {
             if (isChatReady?.() !== false) {
                 if (currentIntegrity && !guard.ownerIntegrity) guard.ownerIntegrity = currentIntegrity;
-                if (currentChatId && !guard.ownerChatId) guard.ownerChatId = currentChatId;
+                if (currentChatId && !guardChatId) guard.ownerChatId = currentChatId;
                 if (currentScope && (!guard.ownerScope || guard.ownerScope !== currentScope)) guard.ownerScope = currentScope;
                 if (currentAnchor && (!guard.ownerAnchor || guard.ownerAnchor !== currentAnchor)) guard.ownerAnchor = currentAnchor;
+                if (currentLooseAnchor) guard.ownerLooseAnchor = currentLooseAnchor;
+                if (currentFloor1Id) guard.ownerFloorIdAnchor = currentFloor1Id;
             }
             return;
         }
@@ -424,6 +506,9 @@ export function createChatStateService({
             if (currentChatId) guard.ownerChatId = currentChatId;
             if (currentScope) guard.ownerScope = currentScope;
             if (currentAnchor) guard.ownerAnchor = currentAnchor;
+            if (currentLooseAnchor) guard.ownerLooseAnchor = currentLooseAnchor;
+            if (currentFloor1Id) guard.ownerFloorIdAnchor = currentFloor1Id;
+            if (isMetadataBranch && chatLength > 0) guard.branchCleanedFor = currentChatId || mainChat;
         }
         sanitizedChatLengths.set(state, chatLength);
     }
@@ -487,7 +572,7 @@ export function createChatStateService({
         state.generatedMemory = normalizeInjectionMemoryBody(rawGeneratedMemory, state.injection?.template, defaultInjectionTemplate);
         if (rawGeneratedMemory.trim() && rawGeneratedMemory.trim() !== state.generatedMemory) {
             state.injection.content = renderInjectionContent(state);
-            saveState();
+            if (!isDetachedChatState(state) && isChatReady?.() !== false) saveState();
         }
         normalizeArrayFields(state, ['coveredBlockHashes', 'coveredStageHashes', 'hiddenMessageIds', 'customHiddenMessageIds']);
         ensureObjectField(state, 'autoHideRecent', defaultState.autoHideRecent);
@@ -547,7 +632,9 @@ export function createChatStateService({
         ensureObjectField(state.vectorMemory, 'embeddingCache', {});
         ensureObjectField(state, 'chatGuard', defaultState.chatGuard);
         sanitizeChatStateWhenStructureChanges(state);
-        ensureChronicle(state, getContext().chat || getFallbackChat?.() || []);
+        if (!isDetachedChatState(state) && isChatReady?.() !== false) {
+            ensureChronicle(state, getContext().chat || getFallbackChat?.() || []);
+        }
         return state;
     }
     

@@ -48,7 +48,7 @@ let bedtimeHost = null, stopChatClock = null;
 import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
-const RUNTIME_VERSION='1.0.77';
+const RUNTIME_VERSION='1.0.78';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -181,9 +181,7 @@ function currentMessage(id){const ctx=context(),message=ctx.chat[id];if(!storyRe
 // The same lines as when the reply was taken: another plugin writing into it around them (柏宝绘 adding its
 // <bbi_image> prompt after the reply, say) leaves what plays, and where each line is, as it was.
 function sameLines(now,snap){if(now.raw===snap.raw||now.raw===snap.alike)return true;const key=s=>JSON.stringify(messageLines(s).map(l=>[l.role||'',l.text||'',l.translation||'',l.emotion||'']));if((snap.linesKey??=key(snap))!==key(now))return false;snap.alike=now.raw;return true;}
-// Still the reply that was taken: the same message (a plugin may have put a copy in its place: then the one sent at that
-// time by that name), in the same chat and swipe, with the same lines.
-function unchanged(snap){const now=currentMessage(snap.id);if(!active||!now||now.chat!==snap.chat||now.swipe!==snap.swipe)return false;const a=now.message,b=snap.message;return (a===b||!!b?.send_date&&a.send_date===b.send_date&&a.name===b.name)&&sameLines(now,snap);}
+function unchanged(snap){const now=currentMessage(snap.id);if(!active||!now||!sameTurnChat(now.chat,snap.chat)||now.swipe!==snap.swipe)return false;const a=now.message,b=snap.message;return (a===b||!!b?.send_date&&a.send_date===b.send_date&&a.name===b.name)&&sameLines(now,snap);}
 /** 台词小窗: the latest reply (of the last few) that has voiced lines, as {id, name, lines}. */
 function latestLines(){const chat=context()?.chat||[];for(let i=chat.length-1,seen=0;i>=0&&seen<6;i--){const snap=currentMessage(i);if(!snap)continue;seen++;const lines=messageLines(snap);if(lines.length)return {id:i,name:snap.message.name||'',lines:lines.map(l=>({role:l.role||'',text:l.text||'',translation:l.translation||''}))};}return null;}
 function voiceWindowLines(){if(voiceWindowMessage){if(!unchanged(voiceWindowMessage)||context()?.chat?.at(-1)!==voiceWindowTail)voiceWindowMessage=null;else return {id:voiceWindowMessage.id,name:voiceWindowMessage.message.name||'',lines:messageLines(voiceWindowMessage)};}return latestLines();}
@@ -193,6 +191,8 @@ function messageLines(snap){return withMarks(snap.raw,parsed(snap.raw).lines,set
 function voicedFloors({from=0,to}={}){const chat=context()?.chat;if(!Array.isArray(chat)||!chat.length)return [];const lo=Math.max(0,Number.isFinite(Number(from))?Math.floor(Number(from)):0);const hi=Math.min(chat.length-1,to===undefined||to===null?chat.length-1:Math.floor(Number(to)));if(!Number.isFinite(hi)||hi<lo)return [];const out=[];for(let id=lo;id<=hi;id++){const snap=currentMessage(id);if(snap&&messageLines(snap).length>0)out.push(id);}return out;}
 // Social refresh reads the completed reply, including separately inserted voice and picture tags.
 const receivedReplies = new WeakMap();
+const normTurnChat = v => String(v ?? '').replace(/\.jsonl$/i, '');
+const sameTurnChat = (a, b) => normTurnChat(a) === normTurnChat(b);
 const awaitingStoryReplies = new Map();
 const settleRetries = new Map(), settleTimers = new Set(), phoneSyncTimers = new Map();
 const storyGeneration = {running:false,stopped:false};
@@ -210,7 +210,7 @@ function schedulePhoneSync(id) {
   phoneSyncTimers.set(id, timer);
 }
 function startStoryGeneration(type, options, dryRun) { if(!dryRun&&type!=='quiet'&&type!=='impersonate'){const ctx=context(), chat=ctx.chat || [], last=chat.at(-1);
- storyGeneration.drawTurn={chat:ctx.getCurrentChatId?.()??ctx.chatId,length:chat.length,lastText:last?.mes,lastSwipe:last?.swipe_id,type,enabled:!!settings.draw?.enabled && settings.draw.mode!=='manual'};
+ storyGeneration.drawTurn={chat:ctx.getCurrentChatId?.()??ctx.chatId,length:chat.length,lastText:last?.mes,lastSwipe:last?.swipe_id,lastIsUser:Boolean(last?.is_user),type,enabled:!!settings.draw?.enabled && settings.draw.mode!=='manual'};
  storyGeneration.running=true;storyGeneration.stopped=false;} }
 function finishStoryGeneration(stopped=false) {
  const wasRunning=storyGeneration.running;
@@ -219,10 +219,11 @@ function finishStoryGeneration(stopped=false) {
  if(storyGeneration.stopped){awaitingStoryReplies.clear();return;}
  // Streaming hosts may finish a genuine new reply without emitting MESSAGE_RECEIVED.
  const turn=storyGeneration.drawTurn, ctx=context(), id=(ctx.chat?.length || 0)-1, last=ctx.chat?.[id];
- if(wasRunning && turn && !turn.claimed && turn.chat===(ctx.getCurrentChatId?.()??ctx.chatId) && id>0 && last && !last.is_user && !last.is_system &&
-    (id>=turn.length || (id===turn.length-1 && ['swipe','regenerate','continue'].includes(turn.type) &&
-      (last.swipe_id!==turn.lastSwipe || last.mes!==turn.lastText)))) markStoryReply(id);
+ if(wasRunning && turn && !turn.claimed && sameTurnChat(turn.chat,ctx.getCurrentChatId?.()??ctx.chatId) && id>0 && last && !last.is_user && !last.is_system &&
+    (id>=turn.length || (id===turn.length-1 && (turn.lastIsUser || (['swipe','regenerate','continue'].includes(turn.type) &&
+      (last.swipe_id!==turn.lastSwipe || last.mes!==turn.lastText)))))) markStoryReply(id);
  for(const id of [...awaitingStoryReplies.keys()]) processReceivedStoryReply(id);
+ if(wasRunning && id>=0 && typeof scheduleRender==='function') { scheduleRender([id]); const endTimer=setTimeout(()=>{settleTimers.delete(endTimer);if(active&&(typeof streaming!=='function'||!streaming()))scheduleRender([id]);},180); settleTimers.add(endTimer); }
 }
 function markStoryReply(id) {
  const ctx=context(), message=ctx?.chat?.[id];if(!message||!storyReply(message))return;
@@ -231,7 +232,7 @@ function markStoryReply(id) {
 }
 function takeStoryReply(id,message) {
  const old=awaitingStoryReplies.get(Number(id));awaitingStoryReplies.delete(Number(id));const ctx=context();
- return !!old&&old.chat===(ctx.getCurrentChatId?.()??ctx.chatId)&&message.swipe_id===old.swipe&&(message===old.message||!!old.date&&message.send_date===old.date&&message.name===old.name);
+ return !!old&&sameTurnChat(old.chat,ctx.getCurrentChatId?.()??ctx.chatId)&&message.swipe_id===old.swipe&&(message===old.message||!!old.date&&message.send_date===old.date&&message.name===old.name);
 }
 // A render can come from reopening, scrolling, editing, or a brand-new reply.
 function processReceivedStoryReply(id) {
@@ -241,9 +242,10 @@ function processReceivedStoryReply(id) {
 }
 function hasActiveGenerationTurn(id) {
  const ctx=context(), chat=ctx?.getCurrentChatId?.()??ctx?.chatId, turn=storyGeneration.drawTurn, n=Number(id);
- if(!turn || turn.chat!==chat || !Number.isInteger(n) || n<0) return false;
+ if(!turn || !sameTurnChat(turn.chat,chat) || !Number.isInteger(n) || n<0) return false;
  if(storyGeneration.running) return true;
- return n>=turn.length || (n===turn.length-1 && (['swipe','regenerate','continue'].includes(turn.type) || n===0));
+ const msg=ctx?.chat?.[n];
+ return n>=turn.length || (n===turn.length-1 && ((turn.lastIsUser && msg && !msg.is_user) || ['swipe','regenerate','continue'].includes(turn.type) || n===0));
 }
 function receiveStoryReply(id) {
  if (!storyGeneration.running && storyGeneration.stopped) storyGeneration.stopped = false;
@@ -256,18 +258,18 @@ async function afterStoryReply(id) {
  if(!message || !storyReply(message) || message.is_system) return;
  const chat=ctx.getCurrentChatId?.()??ctx.chatId, swipe=message.swipe_id, date=message.send_date, name=message.name;
  const turn=storyGeneration.drawTurn;
- const eligible=turn && !turn.claimed && chat===turn.chat && id>0 && id===ctx.chat.length-1 &&
-   (id>=turn.length || (id===turn.length-1 && ['swipe','regenerate','continue'].includes(turn.type) && (swipe!==turn.lastSwipe || message.mes!==turn.lastText)));
+ const eligible=turn && !turn.claimed && sameTurnChat(chat,turn.chat) && id>0 && id===ctx.chat.length-1 &&
+   (id>=turn.length || (id===turn.length-1 && (turn.lastIsUser || (['swipe','regenerate','continue'].includes(turn.type) && (swipe!==turn.lastSwipe || message.mes!==turn.lastText)))));
  if(eligible) turn.claimed=true;
  const canDraw=()=>!!eligible && same() && storyGeneration.drawTurn===turn && !storyGeneration.stopped && turn.enabled && settings.draw?.enabled && settings.draw.mode!=='manual';
  const last=receivedReplies.get(message);
- if(last && last.chat===chat && last.swipe===swipe) return;
+ if(last && sameTurnChat(last.chat,chat) && last.swipe===swipe) return;
  const entry={chat,swipe};
  receivedReplies.set(message,entry);
  const same=()=>{
    const now=context(), current=now?.chat?.[id];
    return active && backend===owner && pictures===host && current && current.swipe_id===swipe &&
-     (now.getCurrentChatId?.()??now.chatId)===chat && (current===message || !!date && current.send_date===date && current.name===name);
+     sameTurnChat(now.getCurrentChatId?.()??now.chatId,chat) && (current===message || !!date && current.send_date===date && current.name===name);
  };
  try {
    if(!await settledReply(context,id,settings.narration)) {
@@ -450,7 +452,7 @@ function healable(id,raw){const h=healed.get(id),now=Date.now();if(h?.raw===raw)
 // A reply open in the tavern's editor: its editing box sits inside .mes_text, so drawing the reply again (or adding a
 // note there) would throw the box away mid-edit (the pencil seemed to open and close at once). Left alone until saved.
 const editing=element=>!!element?.querySelector?.('.edit_textarea,#curEditTextarea');
-async function decorate(only=null){if(!active)return;legacyFormat(only);pictures?.decorate(currentMessage,only);storyTools?.buttons(only);const epoch=++renderEpoch,livePlayer=player;if(!only)document.querySelectorAll('#chat [data-sttts-owned="toolbar"]').forEach(el=>el.remove());const jobs=[];let worked=0;const routeByName=new Map((seen()?.routes||[]).map(r=>[r.name,r]));const elements=only?[...only].map(id=>document.querySelector(`#chat .mes[mesid="${id}"]`)).filter(Boolean):document.querySelectorAll('#chat .mes[mesid]');for(const element of elements){const id=Number(element.getAttribute('mesid'));if(editing(element))continue;const snap=currentMessage(id);if(!snap)continue;const lines=parsed(snap.raw).lines;lint(element,snap.raw,lines);const pics=!legacy&&settings?.general?.hideStoryWaves!==true&&/(?:<|&lt;)(?:i-img|img)\b/i.test(snap.raw)?remembered(String(snap.raw),'pics',()=>parsePictures(snap.raw)):[];const missingWaves=!legacy&&storyWavesOn()&&lines.length&&!element.querySelector(`[data-sttts-line][data-sttts-token="${marker}"]`);const missingPics=!legacy&&pics.length&&!element.querySelector(`[data-sttts-pic][data-sttts-token="${marker}"]`);if((missingWaves||missingPics)&&!streaming()&&!framed.has(id)&&healable(id,snap.raw)){redrawMessage(id,snap.message);continue;}for(const button of element.querySelectorAll('[data-sttts-action="line"]')){const owner=button.closest('[data-sttts-token]'),index=Number(owner?.dataset.stttsLine),line=lines[index];if(owner?.dataset.stttsToken!==marker||!line)continue;if(++worked%6===0){await storyWork?.yield();if(!active||livePlayer!==player||epoch!==renderEpoch){await Promise.all(jobs);return;}}const ticket=button.stttsTicket=(button.stttsTicket||0)+1;jobs.push((async()=>{let state=await livePlayer.lineState(line);const route=routeByName.get(line.role);if(state==='ungenerated'&&!route?.voice)state='unbound';if(button.stttsTicket!==ticket||!active||livePlayer!==player||!unchanged(snap)||!button.isConnected)return;const current=player.queue[player.index];if(playbackMessage&&unchanged(playbackMessage)&&playbackMessage.id===id&&current?.uiIndex===index&&['playing','generating','paused','waiting'].includes(player.phase))state=player.phase;const labels={unbound:'还没有配音，点击选择音色',ungenerated:'未生成，点击生成并播放',ready:'可以播放',played:'已播放，点击再次朗读',generating:'正在生成，点击暂停',playing:'正在播放，点击暂停',paused:'已暂停，点击继续',waiting:'等待选择音色'};for(const [key,value] of Object.entries({'data-sttts-state':state,title:labels[state],'aria-label':line.role+'：'+labels[state],'aria-busy':String(state==='generating')}))if(button.getAttribute(key)!==value)button.setAttribute(key,value);})());}}
+async function decorate(only=null){if(!active)return;legacyFormat(only);pictures?.decorate(currentMessage,only);storyTools?.buttons(only);const epoch=++renderEpoch,livePlayer=player;if(!only)document.querySelectorAll('#chat [data-sttts-owned="toolbar"]').forEach(el=>el.remove());const jobs=[];let worked=0;const routeByName=new Map((seen()?.routes||[]).map(r=>[r.name,r]));const elements=only?[...only].map(id=>document.querySelector(`#chat .mes[mesid="${id}"]`)).filter(Boolean):document.querySelectorAll('#chat .mes[mesid]');for(const element of elements){const id=Number(element.getAttribute('mesid'));if(editing(element))continue;const snap=currentMessage(id);if(!snap)continue;const lines=parsed(snap.raw).lines;lint(element,snap.raw,lines);const pics=!legacy&&settings?.general?.hideStoryWaves!==true&&/(?:<|&lt;)(?:i-img|img)\b/i.test(snap.raw)?remembered(String(snap.raw),'pics',()=>parsePictures(snap.raw)):[];const staleDom=!legacy&&!!element.querySelector(`[data-sttts-line]:not([data-sttts-token="${marker}"]),[data-sttts-pic]:not([data-sttts-token="${marker}"])`);const missingWaves=!legacy&&storyWavesOn()&&lines.length&&!element.querySelector(`[data-sttts-line][data-sttts-token="${marker}"]`);const missingPics=!legacy&&pics.length&&!element.querySelector(`[data-sttts-pic][data-sttts-token="${marker}"]`);if((staleDom||((missingWaves||missingPics)&&!framed.has(id)))&&!streaming()&&healable(id,snap.raw)){redrawMessage(id,snap.message);continue;}for(const button of element.querySelectorAll('[data-sttts-action="line"]')){const owner=button.closest('[data-sttts-token]'),index=Number(owner?.dataset.stttsLine),line=lines[index];if(owner?.dataset.stttsToken!==marker||!line)continue;if(++worked%6===0){await storyWork?.yield();if(!active||livePlayer!==player||epoch!==renderEpoch){await Promise.all(jobs);return;}}const ticket=button.stttsTicket=(button.stttsTicket||0)+1;jobs.push((async()=>{let state=await livePlayer.lineState(line);const route=routeByName.get(line.role);if(state==='ungenerated'&&!route?.voice)state='unbound';if(button.stttsTicket!==ticket||!active||livePlayer!==player||!unchanged(snap)||!button.isConnected)return;const current=player.queue[player.index];if(playbackMessage&&unchanged(playbackMessage)&&playbackMessage.id===id&&current?.uiIndex===index&&['playing','generating','paused','waiting'].includes(player.phase))state=player.phase;const labels={unbound:'还没有配音，点击选择音色',ungenerated:'未生成，点击生成并播放',ready:'可以播放',played:'已播放，点击再次朗读',generating:'正在生成，点击暂停',playing:'正在播放，点击暂停',paused:'已暂停，点击继续',waiting:'等待选择音色'};for(const [key,value] of Object.entries({'data-sttts-state':state,title:labels[state],'aria-label':line.role+'：'+labels[state],'aria-busy':String(state==='generating')}))if(button.getAttribute(key)!==value)button.setAttribute(key,value);})());}}
 await Promise.all(jobs);if(epoch===renderEpoch&&active){animateLines();lookForCover(!only);}}
 // A reply whose voice tags could not all be read gets a small note under it: which ones and why. Drawn again only when
 // the problems change, so it never keeps the chat redrawing.
@@ -976,12 +978,12 @@ async function enableInternal(){if(active || window.frameElement?.hasAttribute('
  const restorePics=s=>s.replace(/(^|[^<])span class="sttts-pic"([^<>]*data-sttts-token="[^"]*")\s*\/span(?![^<]*>)/g,'$1<span class="sttts-pic"$2></span>');
  if(ctx.messageFormatter.stage.AFTER_REGEX)ctx.messageFormatter.addHook((text,meta)=>{if(!allowMeta(meta))return text;try{const cleaned=restorePics(text),out=unwaveFramed(cleaned);if(out!==cleaned)framed.add(Number(meta.messageId));else framed.delete(Number(meta.messageId));return out;}catch{return text;}},{stage:ctx.messageFormatter.stage.AFTER_REGEX,order:100});
  hooked=true;}
- const subscribe=(name,fn)=>{if(!name)return;ctx.eventSource.on(name,fn);listeners.push([ctx.eventSource,name,fn]);};subscribe(ctx.eventTypes.GENERATION_STARTED,startStoryGeneration);subscribe(ctx.eventTypes.GENERATION_ENDED,()=>finishStoryGeneration());subscribe(ctx.eventTypes.GENERATION_STOPPED,()=>finishStoryGeneration(true));for(const event of ['MESSAGE_RECEIVED','CHARACTER_MESSAGE_RENDERED'])subscribe(ctx.eventTypes[event],pendingSpace);subscribe(ctx.eventTypes.GENERATION_AFTER_COMMANDS,async(type,options,dryRun)=>{await Promise.allSettled([memoryHost?.storyReady(),wardrobeHost?.storySettings()]);inject(type,options,dryRun);});
+ const subscribe=(name,fn)=>{if(!name)return;ctx.eventSource.on(name,fn);listeners.push([ctx.eventSource,name,fn]);};subscribe(ctx.eventTypes.GENERATION_STARTED,startStoryGeneration);subscribe(ctx.eventTypes.GENERATION_ENDED,()=>finishStoryGeneration());subscribe(ctx.eventTypes.GENERATION_STOPPED,()=>finishStoryGeneration(true));for(const event of ['MESSAGE_RECEIVED','CHARACTER_MESSAGE_RENDERED','GENERATION_ENDED'])subscribe(ctx.eventTypes[event],pendingSpace);subscribe(ctx.eventTypes.GENERATION_AFTER_COMMANDS,async(type,options,dryRun)=>{await Promise.allSettled([memoryHost?.storyReady(),wardrobeHost?.storySettings()]);inject(type,options,dryRun);});
  // Each new story reply counts toward automatic 朋友圈 posts (off unless the user turns it on).
  subscribe(ctx.eventTypes.MESSAGE_RECEIVED,id=>{const floorId=Number(id??(context()?.chat||[]).length-1);tagSpeakers((context()?.chat||[]).slice(-1));journalHost?.notifyStoryChanged();if(!hasActiveGenerationTurn(floorId))return;if(!vnHost?.showing)soundHost?.received(id??(context()?.chat||[]).length-1);if(settings.general.voiceMode!=='manual')prepareReply(id??(context()?.chat||[]).length-1,voiceAhead((context()?.chat||[]).slice(-1)));receiveStoryReply(id??(context()?.chat||[]).length-1);callHost?.storyReplied();wardrobeHost?.storyReplied(id??(context()?.chat||[]).length-1).catch(()=>{});storyHost?.messageReceived().catch(error=>backend?.reportDiagnostic?.('剧情自动整理',error,'warn'));});subscribe(ctx.eventTypes.MESSAGE_SENT,()=>{storyHost?.messageSent().catch(error=>backend?.reportDiagnostic?.('剧情自动整理',error,'warn'));});subscribe(ctx.eventTypes.CHAT_CHANGED,()=>{spaceChanged();storyHost?.chatChanged();journalHost?.notifyStoryChanged();});if(ctx.eventTypes.CHAT_LOADED)subscribe(ctx.eventTypes.CHAT_LOADED,()=>{storyHost?.chatLoaded();journalHost?.notifyStoryChanged();});spaceChanged();subscribe(ctx.eventTypes.CHAT_CHANGED,()=>soundHost?.chatChanged());soundHost.chatChanged();for(const event of ['MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],(...args)=>{if(event!=='MESSAGE_UPDATED')soundHost?.messageChanged(event==='MESSAGE_DELETED'?undefined:args[0]);storyHost?.messageChanged(event,args);journalHost?.notifyStoryChanged();});subscribe(ctx.eventTypes.GENERATION_STOPPED,()=>storyHost?.generationStopped());for(const event of ['CHAT_COMPLETION_PROMPT_READY','GENERATE_AFTER_COMBINE_PROMPTS'])if(ctx.eventTypes[event])subscribe(ctx.eventTypes[event],payload=>{if(payload&&!payload.dryRun)storyHost?.recordLastPrompt(payload);});
  // A message changed: what plays from a reply whose lines changed stops (the player's own check would at the next line);
  // an edit that left them (another plugin writing into the reply) and what plays from elsewhere (a call, a favourite) go on.
- for(const event of ['CHAT_CHANGED','MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],arg=>{storyTools?.close();if(event==='CHAT_CHANGED'||(floorVoiceJob?.snap&&!unchanged(floorVoiceJob.snap)))floorVoiceJob?.controller.abort();if(event==='CHAT_CHANGED')interruptedReply=null;if(event==='CHAT_CHANGED'||player.phase!=='idle'&&!player.valid?.())player.stop('消息已变化');if(preparing&&(event==='CHAT_CHANGED'||(preparing.snap?!unchanged(preparing.snap):event!=='MESSAGE_EDITED')))preparing.abort();const targetId=(event==='MESSAGE_SWIPED'||event==='MESSAGE_EDITED')&&Number.isInteger(Number(arg))?Number(arg):null;scheduleRender(targetId);if(targetId!==null)schedulePhoneSync(targetId);});for(const event of ['CHARACTER_MESSAGE_RENDERED','MESSAGE_RECEIVED'])subscribe(ctx.eventTypes[event],scheduleRender);subscribe(ctx.eventTypes.CHAT_CHANGED,()=>vnHost?.close());for(const event of ['GENERATION_STOPPED','GENERATION_ENDED'])subscribe(ctx.eventTypes[event],()=>vnHost?.ended());subscribe(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED,id=>{const staged=!!vnHost?.showing;vnHost?.rendered(id);if(!staged){soundHost?.rendered(id);musicHost?.rendered(id);}processReceivedStoryReply(Number(id));});
+ for(const event of ['CHAT_CHANGED','MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],arg=>{storyTools?.close();if(event==='CHAT_CHANGED'||(floorVoiceJob?.snap&&!unchanged(floorVoiceJob.snap)))floorVoiceJob?.controller.abort();if(event==='CHAT_CHANGED')interruptedReply=null;if(event==='CHAT_CHANGED'||player.phase!=='idle'&&!player.valid?.())player.stop('消息已变化');if(preparing&&(event==='CHAT_CHANGED'||(preparing.snap?!unchanged(preparing.snap):event!=='MESSAGE_EDITED'&&event!=='MESSAGE_UPDATED')))preparing.abort();const targetId=(event==='MESSAGE_SWIPED'||event==='MESSAGE_EDITED'||event==='MESSAGE_UPDATED')&&Number.isInteger(Number(arg))?Number(arg):null;scheduleRender(targetId);if(targetId!==null)schedulePhoneSync(targetId);});for(const event of ['CHARACTER_MESSAGE_RENDERED','MESSAGE_RECEIVED'])subscribe(ctx.eventTypes[event],scheduleRender);subscribe(ctx.eventTypes.CHAT_CHANGED,()=>vnHost?.close());for(const event of ['GENERATION_STOPPED','GENERATION_ENDED'])subscribe(ctx.eventTypes[event],()=>vnHost?.ended());subscribe(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED,id=>{const staged=!!vnHost?.showing;vnHost?.rendered(id);if(!staged){soundHost?.rendered(id);musicHost?.rendered(id);}processReceivedStoryReply(Number(id));});
  // Which line of the reply a wave plays (-1: not one of this page's waves).
  const waveIndex=button=>{const owner=button.closest('[data-sttts-token]');return owner?.dataset.stttsToken===marker?Number(owner.dataset.stttsLine):-1;};
  storyTools=createStoryTools({selectionEnabled:()=>settings.draw.selectionDraw!==false,hidden:()=>settings.general.hideStoryWaves===true,entry:()=>settings.general.storyTools!==false,message:currentMessage,valid:unchanged,selectionMessage:id=>selectionMessage(context(),id),

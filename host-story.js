@@ -1,5 +1,19 @@
 import { runChatSwitchFlow } from './core/story/core/chat-switch.js';
-import { computeChatAnchor, createChatGate, resolveChatId, resolveChatScope } from './core/story/core/chat-ready.js';
+import {
+  anchorMatchesChat,
+  captureChatOwnership,
+  computeChatAnchor,
+  computeLooseChatAnchor,
+  createChatGate,
+  floorIdentityAnchor,
+  isDetachedChatState,
+  normalizeChatId,
+  redactChatIdentity,
+  resolveChatId,
+  resolveChatScope,
+  sameNormalizedChatId,
+  verifySameChatOwnership,
+} from './core/story/core/chat-ready.js';
 import { captureChronicle } from './core/story/memory/story-state.js';
 import { getSummaryStatus, resolveSummaryGraph, summarySourceFloors } from './core/story/memory/summary-provenance.js';
 import { createSendTrim } from './core/story/features/send-trim.js';
@@ -250,7 +264,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   function getChatIdentity() {
     const ctx = getCtx();
-    const chatId = resolveChatId(ctx) || String(ctx?.chatMetadata?.integrity || '').trim();
+    const chatId = normalizeChatId(resolveChatId(ctx)) || String(ctx?.chatMetadata?.integrity || '').trim();
     if (!chatId) return '';
     const scope = resolveChatScope(ctx) || 'character:unknown';
     return `${scope}|chat:${chatId}`;
@@ -360,33 +374,144 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     };
   }
 
+  const storyDiagnostics = [];
+  const MAX_STORY_DIAGNOSTICS = 80;
+  const stateOwners = new WeakMap();
+  let lastVerifiedSnapshot = null;
+
+  function recordStoryDiagnostic(stage, detail = {}) {
+    const ownership = captureChatOwnership(getCtx(), getChatMetadata(), getChat());
+    const entry = {
+      ...detail,
+      at: new Date().toISOString(),
+      stage: String(stage || 'unknown'),
+      chat: redactChatIdentity(ownership),
+      ready: Boolean(chatGate?.isReady?.()),
+    };
+    storyDiagnostics.push(entry);
+    if (storyDiagnostics.length > MAX_STORY_DIAGNOSTICS) {
+      storyDiagnostics.splice(0, storyDiagnostics.length - MAX_STORY_DIAGNOSTICS);
+    }
+    return entry;
+  }
+
+  function rehydrateSameChatMetadataSwap(oldMeta, newMeta, verdict) {
+    const oldState = oldMeta?.[STORY_STORAGE_KEY];
+    const newState = newMeta?.[STORY_STORAGE_KEY];
+    if (!oldState || !newState || oldState === newState || typeof oldState !== 'object' || typeof newState !== 'object') {
+      return;
+    }
+    installCompactStateSerializer(newState);
+    const oldRev = Number(oldState.persistenceRevision || 0);
+    const newRev = Number(newState.persistenceRevision || 0);
+    if (oldRev > newRev) {
+      for (const key of ['storySummaries', 'stageSummaries', 'epicSummaries', 'drafts', 'history', 'coveredBlockHashes', 'coveredStageHashes', 'generatedMemory', 'injection', 'autoSummaryTransactions', 'facts', 'chronicle', 'chatGuard']) {
+        if (oldState[key] !== undefined) {
+          newState[key] = clone(oldState[key]);
+        }
+      }
+      newState.persistenceRevision = oldRev;
+    }
+    // `toJSON()` strips rebuildable keys (`blocks`, `scanPreview`, `memoryRecords`) during `saveChat()` serialization:
+    // carry them onto the freshly swapped metadata object so custom `<摘要></摘要>` blocks never drop to 0 mid-session!
+    for (const key of ['blocks', 'scanPreview', 'memoryRecords']) {
+      if ((!Array.isArray(newState[key]) || newState[key].length === 0) && Array.isArray(oldState[key]) && oldState[key].length > 0) {
+        newState[key] = clone(oldState[key]);
+      }
+    }
+    if (oldState.injection?.content && newState.injection && typeof newState.injection === 'object' && !newState.injection.content) {
+      newState.injection.content = oldState.injection.content;
+    }
+    if ((!Array.isArray(newState.taskQueue) || newState.taskQueue.length === 0) && Array.isArray(oldState.taskQueue) && oldState.taskQueue.some(t => t && ['queued', 'running'].includes(t.status))) {
+      newState.taskQueue = oldState.taskQueue;
+    }
+    const ownerSnap = captureChatOwnership(getCtx(), newMeta, getChat());
+    stateOwners.set(newState, ownerSnap);
+    recordStoryDiagnostic('metadata_replaced_same_save', {
+      transition: verdict?.transition || 'metadata_swap',
+      oldRev,
+      newRev: Number(newState.persistenceRevision || 0),
+      blockCount: Array.isArray(newState.blocks) ? newState.blocks.length : 0,
+      stageCount: Array.isArray(newState.stageSummaries) ? newState.stageSummaries.length : 0,
+      draftCount: Array.isArray(newState.drafts) ? newState.drafts.length : 0,
+    });
+  }
+
   const chatGate = createChatGate({
     getContext: getCtx,
     getMetadata: getChatMetadata,
     getChat,
+    onSameChatMetadataReplaced: rehydrateSameChatMetadataSwap,
   });
   const isChatReady = () => chatGate.isReady();
-
-  async function saveChatConditional() {
-    const owner = chatGate.token();
+  const captureCurrentOwnership = () => captureChatOwnership(getCtx(), getChatMetadata(), getChat());
+  const verifyCapturedOwnership = prev => verifySameChatOwnership(prev, getCtx(), getChatMetadata(), getChat());
+  const isSameSaveState = (expectedState, currentState) => {
+    if (!expectedState || !currentState) return false;
+    if (isDetachedChatState(expectedState) || isDetachedChatState(currentState) || !chatGate.isReady()) return false;
+    if (expectedState === currentState) return true;
+    const owner = stateOwners.get(expectedState);
     if (!owner) return false;
+    return verifyCapturedOwnership(owner).same;
+  };
+
+  async function saveChatConditional({ requireDurable = false } = {}) {
+    const owner = chatGate.token();
+    if (!owner) {
+      recordStoryDiagnostic('save_chat_blocked_not_ready', { requireDurable });
+      return requireDurable
+        ? { ok: false, durable: false, mode: 'not-ready', code: 'CHAT_NOT_READY', reason: '当前聊天尚未载入就绪，未执行存档写入' }
+        : false;
+    }
     const ctx = getCtx();
     try {
       if (typeof ctx?.saveChat === 'function') {
-        await ctx.saveChat();
-        return true;
+        const res = await ctx.saveChat();
+        if (res === false) {
+          recordStoryDiagnostic('save_chat_returned_false', { requireDurable });
+          return requireDurable
+            ? { ok: false, durable: false, mode: 'chat', code: 'SAVE_REJECTED', reason: '酒馆未完成聊天存档保存（saveChat 返回 false）' }
+            : false;
+        }
+        return requireDurable ? { ok: true, durable: true, mode: 'chat' } : true;
       }
       if (typeof ctx?.saveMetadata === 'function') {
-        await ctx.saveMetadata();
-        return true;
+        const res = await ctx.saveMetadata();
+        if (res === false) {
+          recordStoryDiagnostic('save_metadata_returned_false', { requireDurable });
+          return requireDurable
+            ? { ok: false, durable: false, mode: 'metadata', code: 'SAVE_REJECTED', reason: '酒馆未完成聊天元数据保存（saveMetadata 返回 false）' }
+            : false;
+        }
+        return requireDurable ? { ok: true, durable: true, mode: 'metadata' } : true;
       }
       if (typeof ctx?.saveMetadataDebounced === 'function') {
         ctx.saveMetadataDebounced();
+        if (requireDurable) {
+          recordStoryDiagnostic('save_only_debounced', { requireDurable: true });
+          return {
+            ok: false,
+            durable: false,
+            mode: 'debounced',
+            code: 'SAVE_DEFERRED_ONLY',
+            reason: '当前宿主仅支持延迟保存队列，尚未完成持久化写入；草稿已保留以防丢失',
+          };
+        }
         return true;
       }
     } catch (error) {
       console.error('[ST-iPhonie][Story] chat save failed', error);
-      return false;
+      recordStoryDiagnostic('save_chat_exception', {
+        requireDurable,
+        reason: String(error?.message || error || 'unknown').slice(0, 140),
+      });
+      return requireDurable
+        ? { ok: false, durable: false, mode: 'error', code: 'SAVE_FAILED', error, reason: error?.message || '写入酒馆聊天存档失败' }
+        : false;
+    }
+    if (requireDurable) {
+      recordStoryDiagnostic('save_chat_unavailable', { requireDurable: true });
+      return { ok: false, durable: false, mode: 'unavailable', code: 'SAVE_UNAVAILABLE', reason: '当前宿主未提供聊天存档保存接口' };
     }
     return true;
   }
@@ -724,7 +849,16 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     getInjectionMemoryParts: (...args) => injectionService.getInjectionMemoryParts(...args),
     installCompactStateSerializer,
   });
-  const { ensureState, maxStoredScanPreviewItems } = chatStateService;
+  const { ensureState: rawEnsureState, maxStoredScanPreviewItems } = chatStateService;
+  let readOnlyPreviewState = null;
+  function ensureState() {
+    if (readOnlyPreviewState) return readOnlyPreviewState;
+    const state = rawEnsureState();
+    if (state && !isDetachedChatState(state) && chatGate.isReady()) {
+      stateOwners.set(state, captureCurrentOwnership());
+    }
+    return state;
+  }
 
   const getKindLabel = kind => getSummaryKindLabel(kind, blockTypes);
 
@@ -834,6 +968,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     getState: ensureState,
     getChat,
     getChatIdentity,
+    getCurrentIntegrity: () => String(getChatMetadata()?.integrity || '').trim(),
+    isSameSaveState,
   });
 
   const summaryMemoryModel = createSummaryMemoryModel({
@@ -1335,6 +1471,10 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     confirm: async () => true,
     onSummaryCommitted: summary => factsController.onSummaryCommitted(summary),
     applyFactsDraft: (draftId, options) => factsController.applyDraft(draftId, options),
+    isChatReady,
+    captureOwnership: captureCurrentOwnership,
+    verifyOwnership: verifyCapturedOwnership,
+    recordDiagnostic: recordStoryDiagnostic,
   });
   const {
     commitAllMissingSummaryDrafts,
@@ -1390,6 +1530,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     runGeneration: runDirectGeneration,
     callGenerationModel,
     extractTaggedContent,
+    isChatReady,
+    captureOwnership: captureCurrentOwnership,
+    verifyOwnership: verifyCapturedOwnership,
   });
   const {
     captureInlineGenerationFromLatestMessage,
@@ -1405,6 +1548,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     getUserName: () => String(getCtx()?.name1 || '').trim(),
     getChat,
     isChatReady,
+    ensureScannedBlocks: () => scanBakemonoBlocks({ persist: false, render: false, inject: false }),
+    isSameSaveState,
     summaryStatus: (state, item) => getSummaryStatus(state, item),
     saveState,
     enqueueSummaryTask: (...args) => summaryTaskQueue.enqueueSummaryTask(...args),
@@ -1475,6 +1620,10 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     confirmDanger: async () => true,
     historyState: { page: 1 },
     resultHandlers: { [blockTypes.FACTS]: (...args) => factsController.handleTaskResult(...args) },
+    isChatReady,
+    captureOwnership: captureCurrentOwnership,
+    verifyOwnership: verifyCapturedOwnership,
+    recordDiagnostic: recordStoryDiagnostic,
   });
 
   const memoryOrchestrator = createMemoryOrchestrator({
@@ -1667,6 +1816,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   function chatChanged() {
     capturedLastPrompt = null;
+    if (lastVerifiedSnapshot) {
+      const verdict = verifyCapturedOwnership(lastVerifiedSnapshot.ownership);
+      if (!verdict.same) lastVerifiedSnapshot = null;
+    }
+    recordStoryDiagnostic('chat_changed_hook');
     // Immediately cancel timers, in-flight requests, and stale prompts from the previous chat to prevent cross-chat leakage.
     clearTimeout(foregroundResumeTimer); foregroundResumeTimer = null;
     clearTimeout(metadataSaveTimer); metadataSaveTimer = null;
@@ -1723,6 +1877,26 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   function syncIfChatDrifted() {
     if (chatGate.detectChatDrift()) {
+      // If SillyTavern is in step 1 of a 2-step switch (`chat` is still empty and CHAT_CHANGED hasn't fired yet),
+      // tear down old timers/prompts and mark gate unloaded rather than marking an empty mid-switch shell as ready.
+      if (getChat().length === 0) {
+        capturedLastPrompt = null;
+        lastVerifiedSnapshot = null;
+        clearTimeout(foregroundResumeTimer); foregroundResumeTimer = null;
+        clearTimeout(metadataSaveTimer); metadataSaveTimer = null;
+        foregroundResumeWhenIdle = false;
+        factsController.clearIdle?.();
+        cancelAutoHideRecent?.();
+        cancelInlineCapture?.();
+        cancelVectorTimers?.();
+        summaryTaskQueue.resetRunning();
+        if (isBusy) setBusy(false);
+        cancelVectorRecall();
+        clearAllStoryPrompts();
+        chatGate.markSwitching();
+        recordStoryDiagnostic('chat_drift_pending_load');
+        return true;
+      }
       chatChanged();
       return true;
     }
@@ -1825,25 +1999,58 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   // ---- Bridge actions for staging/extension/ui/story.js ----
 
-  function requireActive() {
+  function requireActive({ mutating = false } = {}) {
     if (isConflicted()) throw new Error('检测到独立版「剧情剪辑台」插件正在运行，请先在酒馆扩展管理里关闭它再刷新页面。');
     if (!hasOpenChat()) throw new Error('请先在酒馆里打开一个聊天。');
     syncIfChatDrifted();
     chatGate.markLoadedIfSettled();
     if (!isActivated()) throw new Error('当前聊天尚未启用剧情记忆，请先选择一个模式。');
-    return ensureState();
+    if (mutating && !chatGate.isReady()) {
+      recordStoryDiagnostic('mutation_blocked_not_ready');
+      throw new Error('当前聊天正在同步或尚未载入完成，未修改草稿与已有记忆，请稍后重试。');
+    }
+    const state = ensureState();
+    if (mutating && isDetachedChatState(state)) {
+      recordStoryDiagnostic('mutation_blocked_detached');
+      throw new Error('当前聊天正在同步存档状态，未修改草稿与已有记忆，请稍后重试。');
+    }
+    return state;
   }
 
-  function cleanSummaryTitle(rawTitle, content, fallbackLabel) {
+  function cleanSummaryTitle(rawTitle, content, fallbackLabel, { userTitle = '' } = {}) {
+    const manual = String(userTitle || '').trim();
+    if (manual) return manual;
     const cleaned = String(rawTitle || '')
       .replace(/^[\s\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]+/u, '')
       .trim();
-    const titleChapter = cleaned.match(/『([^』\n]{2,40})』/);
-    if (titleChapter?.[1]) return titleChapter[1].trim();
-    const isGeneric = !cleaned || ['剧情摘要', '阶段总结', '多次总结', '摘要', '总结'].includes(cleaned);
+    const titleChapter = cleaned.match(/『([^』\n]{2,60})』/);
+    if (titleChapter?.[1] && !/^(?:正文摘要|自定义名称|自定义标题)$/.test(titleChapter[1].trim())) {
+      return titleChapter[1].trim();
+    }
+    const core = cleaned
+      .replace(/^[\s\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F★☆👑🪐📋📖📚🎬🎞️]+/gu, '')
+      .replace(/^[【\[（(]+|[】\]）)]+$/g, '')
+      .trim();
+    const isGeneric = !core
+      || /^(?:剧情摘要|正文摘要|本轮摘要|阶段总结|多次总结|再总结|长期总览|纪元回溯|史诗简史|章节总结|剧集终了|本幕完|剧情记录|剧情长焦|摘要|总结)(?:草稿\s*\d*|[·・\-—:：\s/／]*(?:点击回看|点击展开|点击查看|展开查看|展开回看|长期总览|回顾|总览))?$/.test(core)
+      || (/(?:点击回看|点击展开|点击查看|展开回看|展开查看)/.test(core) && !/『[^』\n]+』|第[一二三四五六七八九十百千万零〇两\d]+\s*[卷章幕篇集回节楼]/.test(core));
     if (isGeneric && content) {
-      const chapterMatch = String(content).match(/『([^』\n]{2,40})』/);
-      if (chapterMatch?.[1]) return chapterMatch[1].trim();
+      const fromBlock = getBlockTitle(String(content), '');
+      if (fromBlock && fromBlock !== cleaned) {
+        const inner = fromBlock.match(/『([^』\n]{2,60})』/);
+        if (inner?.[1]) return inner[1].trim();
+        const fromCore = fromBlock
+          .replace(/^[\s\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F★☆👑🪐📋📖📚🎬🎞️]+/gu, '')
+          .replace(/^[【\[（(]+|[】\]）)]+$/g, '')
+          .trim();
+        if (fromCore && fromCore !== core && !/(?:点击回看|点击展开|点击查看)/.test(fromCore)) {
+          return fromBlock.trim();
+        }
+      }
+      for (const chapterMatch of String(content).matchAll(/『([^』\n]{2,60})』/g)) {
+        const candidate = String(chapterMatch[1] || '').trim();
+        if (candidate && !/^(?:正文摘要|自定义名称|自定义标题)$/.test(candidate)) return candidate;
+      }
     }
     return cleaned || fallbackLabel;
   }
@@ -1884,7 +2091,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         kind,
         level,
         kindLabel,
-        title: cleanSummaryTitle(item.title || getBlockTitle(item.content || '', kindLabel), item.content || '', kindLabel),
+        title: cleanSummaryTitle(item.title || getBlockTitle(item.content || '', kindLabel), item.content || '', kindLabel, { userTitle: item.metadata?.userTitle || '' }),
         content: String(item.content || ''),
         plain: toPlainPreview(getBlockPlainText(item.content || '') || stripHtml(item.content || ''), 240),
         range: ids.length ? formatSourceRange(ids) : (item.carriedOver || item.metadata?.carriedOver ? '前情继承' : ''),
@@ -1934,6 +2141,41 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     };
   }
 
+  function isRawStoredStateForeign(rawStored, ctx, rawMeta, chatList) {
+    if (!rawStored || typeof rawStored !== 'object') return true;
+    const guard = rawStored.chatGuard;
+    if (!guard || typeof guard !== 'object') return false;
+    const curIntegrity = String(rawMeta?.integrity || '').trim();
+    const curChatId = normalizeChatId(resolveChatId(ctx));
+    const curScope = resolveChatScope(ctx);
+    const curAnchor = computeChatAnchor(chatList);
+    const guardIntegrity = String(guard.ownerIntegrity || '').trim();
+    const guardChatId = normalizeChatId(guard.ownerChatId);
+    if (curIntegrity && guardIntegrity && curIntegrity !== guardIntegrity) return true;
+    if (curChatId && guardChatId && !sameNormalizedChatId(curChatId, guardChatId)) return true;
+    const sameIdOrIntegrity = Boolean((curIntegrity && guardIntegrity && curIntegrity === guardIntegrity) || (curChatId && guardChatId && sameNormalizedChatId(curChatId, guardChatId)));
+    if (curScope && guard.ownerScope && curScope !== guard.ownerScope && !sameIdOrIntegrity) return true;
+    if (curAnchor && guard.ownerAnchor && !sameIdOrIntegrity && !anchorMatchesChat(guard.ownerAnchor, chatList, {
+      savedLooseAnchor: guard.ownerLooseAnchor,
+      savedFloorIdAnchor: guard.ownerFloorIdAnchor,
+    })) {
+      return true;
+    }
+    return false;
+  }
+
+  function buildReadOnlyPreviewState(rawStored) {
+    const preview = clone(rawStored);
+    fillMissingDefaults(preview, defaultState);
+    fillMissingDefaults(preview.injection || (preview.injection = {}), defaultState.injection);
+    for (const key of ['scanRules', 'classificationRules', 'previewLayouts']) {
+      preview[key] = preview[key] ? { ...clone(defaultState[key]), ...preview[key] } : clone(defaultState[key]);
+    }
+    normalizeArrayFields(preview, ['blocks', 'storySummaries', 'stageSummaries', 'epicSummaries', 'drafts', 'history', 'taskQueue', 'autoSummaryTransactions', 'memoryRecords', 'coveredBlockHashes', 'coveredStageHashes', 'hiddenMessageIds', 'customHiddenMessageIds']);
+    normalizeWorkflowState(preview);
+    return preview;
+  }
+
   function snapshot() {
     syncIfChatDrifted();
     const ctx = getCtx();
@@ -1974,7 +2216,69 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       };
     }
     chatGate.markLoadedIfSettled();
+    if (!chatGate.isReady()) {
+      recordStoryDiagnostic('snapshot_while_unready', {
+        hasCachedSnapshot: Boolean(lastVerifiedSnapshot),
+      });
+      if (lastVerifiedSnapshot) {
+        const verdict = verifyCapturedOwnership(lastVerifiedSnapshot.ownership);
+        if (!['CHAT_SWITCHED', 'CHAT_BRANCHED'].includes(verdict.code)) {
+          return {
+            ...lastVerifiedSnapshot.data,
+            syncing: true,
+            busy: true,
+            status: '正在同步当前存档状态，已有记忆已受保护…',
+          };
+        }
+      }
+      const rawMeta = getChatMetadata();
+      const rawStored = rawMeta?.[STORY_STORAGE_KEY];
+      const chatList = getChat();
+      if (isRawStoredStateForeign(rawStored, ctx, rawMeta, chatList)) {
+        return {
+          conflict: false,
+          chatOpen: true,
+          chatName,
+          activated: false,
+          syncing: true,
+          autoActivateNewChats,
+          hasExistingData: false,
+          hasGlobalConfig: presetsMeta.hasGlobalConfig,
+          presets: presetsMeta,
+          messageCount: chatList.filter(m => m && !m.is_system).length,
+          busy: true,
+          status: '正在切换并载入新聊天存档…',
+          phoneEmbedReady: phoneEmbedBridge.isReady(),
+        };
+      }
+      const previewState = buildReadOnlyPreviewState(rawStored);
+      readOnlyPreviewState = previewState;
+      try {
+        if (!(previewState.blocks || []).some(b => b && !b.isGeneratedSummary) && chatList.length > 0) {
+          scanBakemonoBlocks({ persist: false, render: false, inject: false });
+        }
+        const previewSnap = buildActiveSnapshotPayload(previewState, { ctx, chatName, presetsMeta, autoActivateNewChats, syncing: true });
+        return previewSnap;
+      } finally {
+        readOnlyPreviewState = null;
+      }
+    }
+
     const state = ensureState();
+    if (!isDetachedChatState(state) && !(state.blocks || []).some(b => b && !b.isGeneratedSummary) && getChat().length > 0) {
+      scanBakemonoBlocks({ persist: false, render: false, inject: false });
+    }
+    const built = buildActiveSnapshotPayload(state, { ctx, chatName, presetsMeta, autoActivateNewChats, syncing: false });
+    if (!isDetachedChatState(state)) {
+      lastVerifiedSnapshot = {
+        ownership: captureCurrentOwnership(),
+        data: built,
+      };
+    }
+    return built;
+  }
+
+  function buildActiveSnapshotPayload(state, { ctx, chatName, presetsMeta, autoActivateNewChats, syncing = false }) {
     const floorIndex = getCurrentFloorMemoryIndex(state);
     const agg = floorIndex.aggregates || {};
     const health = getOverviewHealth(agg, state);
@@ -2010,19 +2314,25 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const hidePlan = getAutoHideRecentPlan(state.autoHideRecent?.preserveRecent ?? defaultState.autoHideRecent.preserveRecent, state);
     const vector = state.vectorMemory || defaultVectorMemory;
     const vectorSources = vectorMemoryService.getVectorSourceMessages(state);
-    const drafts = (state.drafts || []).map(draft => ({
-      id: draft.id,
-      kind: draft.kind,
-      kindLabel: draft.kind === blockTypes.FACTS ? '剧情事实草案' : getKindLabel(draft.kind),
-      title: draft.title || draft.metadata?.label || getKindLabel(draft.kind),
-      content: String(draft.content || ''),
-      range: formatSourceRange(getFiniteMessageIds(draft.sourceMessageIds || [])),
-      trigger: draft.trigger || 'manual',
-      createdAt: draft.createdAt || '',
-      inputError: String(draft.metadata?.inputError || ''),
-      isMissing: draft.trigger === 'missing_summary' || draft.trigger === 'missing_summary_batch' || draft.metadata?.isMissingSummary === true || draft.metadata?.appendMode === 'missing_summary',
-      isFacts: draft.kind === blockTypes.FACTS,
-    }));
+    const drafts = (state.drafts || []).map(draft => {
+      const kindLabel = draft.kind === blockTypes.FACTS ? '剧情事实草案' : getKindLabel(draft.kind);
+      const rawDraftTitle = draft.title || draft.metadata?.label || kindLabel;
+      return {
+        id: draft.id,
+        kind: draft.kind,
+        kindLabel,
+        title: draft.kind === blockTypes.FACTS
+          ? rawDraftTitle
+          : cleanSummaryTitle(rawDraftTitle, draft.content || '', kindLabel, { userTitle: draft.metadata?.lockTitle ? draft.title : '' }),
+        content: String(draft.content || ''),
+        range: formatSourceRange(getFiniteMessageIds(draft.sourceMessageIds || [])),
+        trigger: draft.trigger || 'manual',
+        createdAt: draft.createdAt || '',
+        inputError: String(draft.metadata?.inputError || ''),
+        isMissing: draft.trigger === 'missing_summary' || draft.trigger === 'missing_summary_batch' || draft.metadata?.isMissingSummary === true || draft.metadata?.appendMode === 'missing_summary',
+        isFacts: draft.kind === blockTypes.FACTS,
+      };
+    });
     const tasks = (state.taskQueue || []).slice(-30).map(task => ({
       id: task.id,
       kind: task.kind,
@@ -2046,13 +2356,20 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       chatOpen: true,
       chatName,
       activated: true,
+      syncing: Boolean(syncing),
       autoActivateNewChats,
       mode: detectMode(state),
       hasGlobalConfig: presetsMeta.hasGlobalConfig,
       presets: presetsMeta,
-      busy: isBusy,
-      status: recommendation?.copy || health?.copy || getWorkflowStatusText(state, { story: activeStoryCount }, unsummarizedStoryCount),
+      busy: Boolean(isBusy || syncing),
+      status: syncing
+        ? '正在同步当前存档状态，已有记忆已受保护…'
+        : (recommendation?.copy || health?.copy || getWorkflowStatusText(state, { story: activeStoryCount }, unsummarizedStoryCount)),
       phoneEmbedReady: phoneEmbedBridge.isReady(),
+      diagnostics: {
+        recentCount: storyDiagnostics.length,
+        last: storyDiagnostics.at(-1) || null,
+      },
       overview: {
         health,
         recommendation,
@@ -2764,39 +3081,88 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   }
 
   async function reviewDraft({ id, action, content } = {}) {
-    const state = requireActive();
+    let state = requireActive({ mutating: true });
+    let reviewResult = { ok: true, action: String(action || ''), beforeCount: (state.drafts || []).length, committedCount: 0, remainingCount: (state.drafts || []).length };
     if (action === 'applyAll') {
-      await commitAllMissingSummaryDrafts();
-      const remaining = [...(state.drafts || [])].filter(d => d.metadata?.appendMode !== 'missing_summary');
-      for (const draft of remaining) {
-        await commitDraft(draft.id);
+      const beforeIds = new Set((state.drafts || []).map(d => d.id));
+      const beforeCount = beforeIds.size;
+      if (beforeCount > 0) {
+        const hasMissing = (state.drafts || []).some(d => d.metadata?.appendMode === 'missing_summary');
+        if (hasMissing) {
+          await commitAllMissingSummaryDrafts();
+        }
+        state = requireActive({ mutating: true });
+        const remaining = [...(state.drafts || [])].filter(d => d.metadata?.appendMode !== 'missing_summary');
+        for (const draft of remaining) {
+          await commitDraft(draft.id);
+        }
+        state = ensureState();
+        const afterDrafts = Array.isArray(state.drafts) ? state.drafts : [];
+        const remainingFromBatch = afterDrafts.filter(d => beforeIds.has(d.id));
+        const committedCount = Math.max(0, beforeCount - remainingFromBatch.length);
+        reviewResult = {
+          ok: remainingFromBatch.length === 0 && committedCount > 0,
+          partial: committedCount > 0 && remainingFromBatch.length > 0,
+          action: 'applyAll',
+          beforeCount,
+          committedCount,
+          remainingCount: afterDrafts.length,
+        };
+        if (committedCount === 0) {
+          const firstReason = remainingFromBatch[0]?.metadata?.inputError || lastStatusText || '草稿未能通过核验或保存失败，原草稿与记忆均已保留';
+          emitStory({ scope: RENDER_SCOPES.DRAFTS });
+          throw new Error(firstReason);
+        }
       }
     } else if (action === 'discardAll') {
       await removeMissingSummaryDraftsAndTasks();
+      state = requireActive({ mutating: true });
       for (const draft of [...(state.drafts || [])]) {
         discardDraft(draft.id);
       }
+      reviewResult.remainingCount = (ensureState().drafts || []).length;
     } else if (action === 'edit' && id) {
       const draft = (state.drafts || []).find(item => item.id === id);
       if (!draft) throw new Error('找不到这条草稿');
       draft.content = String(content ?? '');
+      if (draft.kind !== blockTypes.FACTS && !draft.metadata?.lockTitle) {
+        draft.title = getBlockTitle(draft.content, draft.metadata?.suggestedTitle || summaryDraftService.getDefaultDraftTitle(draft.kind, state));
+      }
       saveState();
+      reviewResult.remainingCount = (state.drafts || []).length;
     } else if (action === 'apply' && id) {
       const draft = (state.drafts || []).find(item => item.id === id);
       if (!draft) throw new Error('找不到这条草稿');
-      if (content !== undefined) draft.content = String(content);
-      const applied = await commitDraft(draft.id, content !== undefined ? String(content) : null);
-      if (!applied) {
-        emitStory({ scope: RENDER_SCOPES.DRAFTS });
-        throw new Error(draft.metadata?.inputError || '草稿未通过来源核验，未能写入长期记忆（草稿已保留）');
+      if (content !== undefined) {
+        draft.content = String(content);
+        if (draft.kind !== blockTypes.FACTS && !draft.metadata?.lockTitle) {
+          draft.title = getBlockTitle(draft.content, draft.metadata?.suggestedTitle || summaryDraftService.getDefaultDraftTitle(draft.kind, state));
+        }
       }
+      const applied = await commitDraft(draft.id, content !== undefined ? String(content) : null);
+      const liveState = ensureState();
+      const stillPending = (liveState.drafts || []).some(item => item.id === id);
+      if (!applied || stillPending || isDetachedChatState(liveState)) {
+        emitStory({ scope: RENDER_SCOPES.DRAFTS });
+        const pendingDraft = (liveState.drafts || []).find(item => item.id === id) || draft;
+        throw new Error(pendingDraft?.metadata?.inputError || lastStatusText || '草稿未能写入长期记忆（草稿与原有记忆均已完整保留）');
+      }
+      reviewResult = {
+        ok: true,
+        action: 'apply',
+        beforeCount: reviewResult.beforeCount,
+        committedCount: 1,
+        remainingCount: (liveState.drafts || []).length,
+      };
     } else if (action === 'discard' && id) {
       discardDraft(id);
+      reviewResult.remainingCount = (ensureState().drafts || []).length;
     } else if (action === 'regenerate' && id) {
       await regenerateDraft(id);
+      reviewResult.remainingCount = (ensureState().drafts || []).length;
     }
     emitStory({ scope: RENDER_SCOPES.DRAFTS });
-    return snapshot();
+    return { ...snapshot(), reviewResult };
   }
 
   async function queueAction({ action, taskId } = {}) {
@@ -3333,9 +3699,12 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     foregroundResume: () => scheduleForegroundResume('返回前台'),
     dispose,
     snapshot,
+    diagnostics: () => [...storyDiagnostics],
     getFactCards() {
       if (!isActivated()) return [];
-      const state = getChatMetadata()?.[STORY_STORAGE_KEY];
+      const rawMeta = getChatMetadata();
+      const state = rawMeta?.[STORY_STORAGE_KEY];
+      if (isRawStoredStateForeign(state, getCtx(), rawMeta, getChat())) return [];
       return Array.isArray(state?.facts?.cards) ? state.facts.cards : [];
     },
     activate,

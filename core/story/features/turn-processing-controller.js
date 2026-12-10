@@ -37,10 +37,24 @@ export function createTurnProcessingController({
     runGeneration,
     callGenerationModel,
     extractTaggedContent,
+    isChatReady = () => true,
+    captureOwnership = () => null,
+    verifyOwnership = () => null,
 } = {}) {
     let inlineCaptureTimer = null;
     // Replies of older versions carry a <rpEvents> block; it is never summary material.
     const stripRpProtocol = text => String(text || '').replace(/<rpEvents\b[^>]*>[\s\S]*?(?:<\/rpEvents\s*>|$)/gi, '').trim();
+
+    function isSameTurnSave(expectedState, capturedOwner) {
+        const live = ensureState();
+        if (isChatReady() === false || live?.__detached === true) return false;
+        if (live === expectedState) {
+            if (!capturedOwner) return true;
+            const verdict = verifyOwnership(capturedOwner);
+            return !verdict || verdict.same;
+        }
+        return Boolean(capturedOwner && verifyOwnership(capturedOwner)?.same);
+    }
 
     function getTurnExcludeTags(state = ensureState()) {
         return [...new Set([
@@ -209,8 +223,11 @@ export function createTurnProcessingController({
         }
     
     
-        state.inlineGeneration.lastProcessedMessageId = turn.assistantMessage.messageId;
-        state.inlineGeneration.lastProcessedSignature = signature;
+        const liveAfterCapture = ensureState();
+        if (!liveAfterCapture?.__detached && liveAfterCapture?.inlineGeneration) {
+            liveAfterCapture.inlineGeneration.lastProcessedMessageId = turn.assistantMessage.messageId;
+            liveAfterCapture.inlineGeneration.lastProcessedSignature = signature;
+        }
         saveState();
         updateInjectionFromSummaries();
         if (changedMessage || capturedSomething) {
@@ -229,10 +246,11 @@ export function createTurnProcessingController({
 
     function scheduleInlineGenerationCapture(reason = '') {
         const scheduledState = ensureState();
+        const scheduledOwner = captureOwnership();
         clearTimeout(inlineCaptureTimer);
         inlineCaptureTimer = setTimeout(async () => {
             inlineCaptureTimer = null;
-            if (ensureState() !== scheduledState) return;
+            if (!isSameTurnSave(scheduledState, scheduledOwner)) return;
             try {
                 const captured = await captureInlineGenerationFromLatestMessage();
                 if (!captured) {
@@ -407,14 +425,16 @@ export function createTurnProcessingController({
             return;
         }
     
+        const capturedOwner = captureOwnership();
         const inputSnapshot=summarySources?.capture(blocks,state);
         const sourceInputs = blocks.map(block => ({ ...block, isUser: !!getChat()[block.messageId]?.is_user,
             variant: getChat()[block.messageId]?.swipe_id ?? getChat()[block.messageId]?.swipeId ?? 0 }));
         const signature = getHash(JSON.stringify(sourceInputs.map(input => [input.messageId, input.content, input.variant, input.isUser])));
         if (!options.manual && state.turnSummary.lastRun?.status === 'failed' && state.turnSummary.lastRun.signature === signature) return;
         const assertInputs = () => {
-            if (ensureState() !== state) throw new Error('摘要生成期间聊天已切换，本次结果未写入');
-            if (inputSnapshot) return summarySources.validate(inputSnapshot, state);
+            if (!isSameTurnSave(state, capturedOwner)) throw new Error('摘要生成期间聊天已切换，本次结果未写入');
+            const live = ensureState();
+            if (inputSnapshot) return summarySources.validate(inputSnapshot, live);
             for (const input of sourceInputs) {
                 const message = getChat()[input.messageId];
                 const content = stripPostProcessNoise(filterTextByConfiguredTags(stripPostReplyTags(message?.mes || ''), {
@@ -429,22 +449,24 @@ export function createTurnProcessingController({
             state.turnSummary.lastRun = { status: 'running', messageId: turn.assistantMessage.messageId, signature };
             try {
             assertInputs();
+            const liveBeforeCall = ensureState();
             const summaryResult = await callGenerationModel({
-                prompt: buildTurnSummaryPrompt(blocks, state),
-                systemPrompt: await buildTurnReferenceSystemPrompt(blocks, 'summary', state),
+                prompt: buildTurnSummaryPrompt(blocks, liveBeforeCall),
+                systemPrompt: await buildTurnReferenceSystemPrompt(blocks, 'summary', liveBeforeCall),
             });
-            if (ensureState() !== state) throw new Error('提取期间聊天已变化');
+            if (!isSameTurnSave(state, capturedOwner)) throw new Error('提取期间聊天已切换');
             const summaryText = stripRpProtocol(summaryResult);
             assertInputs();
             const summaryContent = normalizeGeneratedBakemono(extractTaggedContent(summaryText, 'summaryDraft') || summaryText);
             if (!String(summaryContent).trim()) throw new Error('本轮未返回摘要内容');
-            if (ensureState() !== state) throw new Error('提取期间聊天已变化');
+            if (!isSameTurnSave(state, capturedOwner)) throw new Error('提取期间聊天已切换');
+            const liveBeforeDraft = ensureState();
             const summaryDraft = createDraft({
                 kind: blockTypes.STORY,
                 content: summaryContent,
                 sourceHashes: [],
                 sourceMessageIds: getSourceMessageIdsFromBlocks(blocks),
-                prompt: buildTurnSummaryPrompt(blocks, state),
+                prompt: buildTurnSummaryPrompt(blocks, liveBeforeDraft),
                 trigger: options.manual ? 'turn_manual' : 'turn_auto',
                 metadata: {
                     inputSnapshot,
@@ -454,23 +476,30 @@ export function createTurnProcessingController({
                 },
             });
             let committedSummary = null;
-            if (state.turnSummary.saveMode === 'commit') {
+            if (liveBeforeDraft.turnSummary.saveMode === 'commit') {
                 committedSummary = await commitDraft(summaryDraft.id, summaryDraft.content, { silent: true });
                 if (!committedSummary) {
                     throw new Error(summaryDraft.metadata?.inputError || '摘要自动保存未通过来源核验，已保留在草稿箱');
                 }
             }
     
-    
-            state.turnSummary.lastProcessedMessageId = turn.assistantMessage.messageId;
-            state.turnSummary.lastRun = { status: 'done', messageId: turn.assistantMessage.messageId };
+            const liveAfterCommit = ensureState();
+            if (!liveAfterCommit?.__detached && liveAfterCommit?.turnSummary) {
+                liveAfterCommit.turnSummary.lastProcessedMessageId = turn.assistantMessage.messageId;
+                liveAfterCommit.turnSummary.lastRun = { status: 'done', messageId: turn.assistantMessage.messageId };
+            }
             saveState();
             updateInjectionFromSummaries();
             await saveChatConditional();
-            const savedText = state.turnSummary.saveMode === 'commit' ? '已保存到长期记忆。' : '摘要进入草稿箱。';
+            const savedText = liveAfterCommit.turnSummary?.saveMode === 'commit' ? '已保存到长期记忆。' : '摘要进入草稿箱。';
             renderWorkbenchScope(workbenchRenderScopes.TABLES, options.manual ? `最新正文已处理，${savedText}` : `正文摘要已自动生成，${savedText}`);
             } catch (error) {
-                if (ensureState() === state) state.turnSummary.lastRun = { status: 'failed', messageId: turn.assistantMessage.messageId, signature, error: error?.message || '摘要处理失败' };
+                if (isSameTurnSave(state, capturedOwner)) {
+                    const liveOnErr = ensureState();
+                    if (liveOnErr?.turnSummary) {
+                        liveOnErr.turnSummary.lastRun = { status: 'failed', messageId: turn.assistantMessage.messageId, signature, error: error?.message || '摘要处理失败' };
+                    }
+                }
                 throw error;
             }
         }, options.manual ? '最新正文已处理' : '正文摘要草稿已生成', workbenchRenderScopes.TABLES);
