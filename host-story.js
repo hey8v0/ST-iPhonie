@@ -1549,6 +1549,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     getChat,
     isChatReady,
     isGenerating: () => Boolean(getCtx()?.is_send_press || getCtx()?.streamingProcessor),
+    getCardEmbeddings: state => vectorMemoryService.getCachedFactCardEmbeddingsSync(state),
+    prepareCardEmbeddings: state => vectorMemoryService.warmFactCardEmbeddings(state),
     ensureScannedBlocks: () => scanBakemonoBlocks({ persist: false, render: false, inject: false }),
     isSameSaveState,
     summaryStatus: (state, item) => getSummaryStatus(state, item),

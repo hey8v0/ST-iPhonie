@@ -74,7 +74,9 @@ export function selectHybridCandidates(records = [], queries = [], keywordTerms 
     const candidateCount = Math.max(1, Number(options.candidateCount || 20));
     const embeddingThreshold = Math.max(0, Number(options.embeddingThreshold || 0));
     const explicitKeywordCount = createHybridQueryTerms([], keywordTerms, options).explicitKeywords.length;
-    const enriched = enrichHybridLexicalScores(records, queries, keywordTerms, { ...options, deferMatchedPhrases: true });
+    const enriched = options.precomputedLexical && Array.isArray(records) && records.every(record => typeof record?.lexicalScore === 'number')
+        ? records
+        : enrichHybridLexicalScores(records, queries, keywordTerms, { ...options, deferMatchedPhrases: true });
     const vectorRanked = enriched
         .filter(record => Number(record.embeddingScore || 0) >= embeddingThreshold)
         .slice()

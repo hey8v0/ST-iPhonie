@@ -530,6 +530,176 @@ export function cardTriggerHits(card, textValue) {
 }
 export const cardInvolvesPerson = (person, card) => cardMentions(person, [card.name, ...(card.aliases || []), ...Object.values(card.fields || {})].join('\n')) > 0;
 
+const EVIDENCE_STOP_TOKENS = new Set([
+    '已经', '目前', '现在', '曾经', '正在', '这里', '那里', '这个', '那个', '自己', '他们', '她们', '我们', '你们',
+    '因为', '所以', '但是', '不过', '如果', '虽然', '或者', '还是', '可能', '大概', '似乎', '好像', '其实', '确实',
+    '明确', '确认', '原文', '楼层', '记录', '说法', '冲突', '现状', '不是', '没有', '已经', '可以', '应该', '需要',
+    '转移', '改为', '变成', '成为', '依然', '仍然', '还是', '一直', '一起', '之后', '之前', '附近', '时候', '地方',
+]);
+
+export function extractCitedFloors(rawText = '') {
+    const source = String(rawText || '');
+    if (!source) return [];
+    const found = new Set();
+    const rangeRe = /第\s*(\d+)\s*(?:[—–\-~至到]\s*(\d+)\s*)?楼/g;
+    let match;
+    while ((match = rangeRe.exec(source))) {
+        const a = Number(match[1]);
+        if (Number.isInteger(a) && a >= 0) found.add(a);
+        if (match[2] != null) {
+            const b = Number(match[2]);
+            if (Number.isInteger(b) && b >= 0) found.add(b);
+        }
+    }
+    const plainFloorRe = /(\d+)\s*楼/g;
+    while ((match = plainFloorRe.exec(source))) {
+        const n = Number(match[1]);
+        if (Number.isInteger(n) && n >= 0) found.add(n);
+    }
+    const hashFloorRe = /(?:^|[^\w])#(\d+)(?!\w)/g;
+    while ((match = hashFloorRe.exec(source))) {
+        const n = Number(match[1]);
+        if (Number.isInteger(n) && n >= 0) found.add(n);
+    }
+    return [...found].sort((a, b) => a - b);
+}
+
+export function normalizeEvidenceList(evidence = null, evidenceFloors = null) {
+    const byFloor = new Map();
+    for (const raw of Array.isArray(evidence) ? evidence : []) {
+        if (Number.isInteger(raw) && raw >= 0) {
+            if (!byFloor.has(raw)) byFloor.set(raw, { floor: raw, text: '', reason: '' });
+            continue;
+        }
+        if (!raw || typeof raw !== 'object') continue;
+        const floor = Number(raw.floor);
+        if (!Number.isInteger(floor) || floor < 0) continue;
+        const prev = byFloor.get(floor);
+        const textVal = String(raw.text || '').trim();
+        const reasonVal = String(raw.reason || '').trim();
+        if (!prev) {
+            byFloor.set(floor, { floor, text: textVal, reason: reasonVal });
+        } else {
+            if (!prev.text && textVal) prev.text = textVal;
+            if (reasonVal && !prev.reason.includes(reasonVal)) prev.reason = prev.reason ? `${prev.reason}；${reasonVal}` : reasonVal;
+        }
+    }
+    for (const rawFloor of Array.isArray(evidenceFloors) ? evidenceFloors : []) {
+        const floor = Number(rawFloor);
+        if (Number.isInteger(floor) && floor >= 0 && !byFloor.has(floor)) {
+            byFloor.set(floor, { floor, text: '', reason: '' });
+        }
+    }
+    return [...byFloor.values()].sort((a, b) => a.floor - b.floor);
+}
+
+export function conflictRelatedFloors(conflict, card = null) {
+    const floors = new Set();
+    if (Number.isInteger(conflict?.floorTo) && conflict.floorTo >= 0) floors.add(conflict.floorTo);
+    for (const f of card?.floors || []) if (Number.isInteger(f) && f >= 0) floors.add(f);
+    const asOfFloor = card?.asOf?.[conflict?.field];
+    if (Number.isInteger(asOfFloor) && asOfFloor >= 0) floors.add(asOfFloor);
+    const evFloor = card?.fieldEvidence?.[conflict?.field]?.floor;
+    if (Number.isInteger(evFloor) && evFloor >= 0) floors.add(evFloor);
+    return floors;
+}
+
+export function matchConflictEvidence(conflict, card = null, evidence = null) {
+    const list = normalizeEvidenceList(evidence);
+    if (!conflict || !list.length) return [];
+    const related = conflictRelatedFloors(conflict, card);
+    const conflictName = String(conflict.name || '').trim();
+    const conflictNameLower = conflictName.toLowerCase();
+    return list.filter(item => {
+        if (related.has(item.floor)) return true;
+        if (conflictName && item.reason && item.reason.includes(conflictName)) return true;
+        if (item.text) {
+            if (card && cardMentions(card, item.text) > 0) return true;
+            if (conflictNameLower.length >= 2 && item.text.toLowerCase().includes(conflictNameLower)) return true;
+        }
+        return false;
+    });
+}
+
+function evidenceGroundingTokens(rawValue = '') {
+    const clean = String(rawValue || '')
+        .toLowerCase()
+        .replace(/【[^】]*】/g, ' ')
+        .replace(/第\s*\d+\s*楼/g, ' ')
+        .replace(/[\s，。！？、：；“”"'（）()【】\[\]《》<>·・\-—_\/|｜]+/g, ' ')
+        .trim();
+    if (!clean) return [];
+    const tokens = new Set();
+    for (const chunk of clean.split(' ')) {
+        if (!chunk) continue;
+        if (/^[a-z0-9_]+$/i.test(chunk)) {
+            if (chunk.length >= 3 || (/^\d+$/.test(chunk) && chunk.length >= 2)) tokens.add(chunk);
+            continue;
+        }
+        if (chunk.length === 1) continue;
+        for (let i = 0; i <= chunk.length - 2; i++) {
+            const bg = chunk.slice(i, i + 2);
+            if (!EVIDENCE_STOP_TOKENS.has(bg)) tokens.add(bg);
+        }
+    }
+    return [...tokens];
+}
+
+function snippetGroundsValue(snippetText = '', value = '') {
+    const lowerSnippet = String(snippetText || '').toLowerCase().trim();
+    if (!lowerSnippet) return null;
+    const trimmed = String(value || '').replace(/【[^】]*】/g, '').trim().toLowerCase();
+    if (!trimmed) return false;
+    if (trimmed.length >= 2 && lowerSnippet.includes(trimmed)) return true;
+    const tokens = evidenceGroundingTokens(trimmed);
+    if (tokens.length) return tokens.some(tok => lowerSnippet.includes(tok));
+    return trimmed.length === 1 && lowerSnippet.includes(trimmed);
+}
+
+export function verifyConflictResolution({ openItem, card = null, verdict = '', nextVal = '', reason = '', evidenceList = [] } = {}) {
+    if (!openItem || !verdict) return { ok: false, code: 'invalid', message: '裁决信息不完整，已保留由你裁决' };
+    if (!Array.isArray(evidenceList) || !evidenceList.length) {
+        return { ok: false, code: 'no_evidence', message: `冲突「${openItem.name}·${openItem.field}」缺少原文证据核查，已保留由你裁决` };
+    }
+    const evidenceByFloor = new Map(evidenceList.map(item => [item.floor, item]));
+    const citedFloors = extractCitedFloors(reason);
+    const citedVerified = citedFloors.filter(f => evidenceByFloor.has(f));
+    if (citedFloors.length && !citedVerified.length) {
+        return { ok: false, code: 'cited_floor_not_in_evidence', message: `冲突「${openItem.name}·${openItem.field}」引用的楼层不在本次原文核查范围内，已保留由你裁决` };
+    }
+    const matchedAll = matchConflictEvidence(openItem, card, evidenceList);
+    const matchedFloorSet = new Set(matchedAll.map(item => item.floor));
+    let candidates;
+    if (citedVerified.length) {
+        candidates = citedVerified
+            .map(f => evidenceByFloor.get(f))
+            .filter(item => item && (matchedFloorSet.has(item.floor) || (item.text && card && cardMentions(card, item.text) > 0)));
+        if (!candidates.length) {
+            return { ok: false, code: 'irrelevant_evidence_floor', message: `冲突「${openItem.name}·${openItem.field}」引用的原文楼层与该卡片无关，已保留由你裁决` };
+        }
+    } else {
+        if (!String(reason || '').trim() || !matchedAll.length) {
+            return { ok: false, code: 'missing_conflict_evidence', message: `冲突「${openItem.name}·${openItem.field}」未附对应原文证据，已保留由你裁决` };
+        }
+        candidates = matchedAll;
+    }
+    if (verdict === 'accept') {
+        const textSnippets = candidates.filter(item => item.text);
+        if (textSnippets.length) {
+            const grounded = textSnippets.find(item => snippetGroundsValue(item.text, nextVal) === true);
+            if (!grounded) {
+                return { ok: false, code: 'ungrounded_accept', message: `冲突「${openItem.name}·${openItem.field}」的原文片段未直接印证新说法，未自动升为实锤，已保留由你裁决` };
+            }
+            return { ok: true, verifiedFloor: grounded.floor };
+        }
+        if (!citedVerified.length && !candidates.some(item => item.floor === openItem.floorTo)) {
+            return { ok: false, code: 'missing_accept_floor', message: `冲突「${openItem.name}·${openItem.field}」缺少原文楼层印证，未自动升为实锤，已保留由你裁决` };
+        }
+        return { ok: true, verifiedFloor: candidates[0].floor };
+    }
+    return { ok: true, verifiedFloor: candidates[0].floor };
+}
+
 // Cards to send or inject for a piece of text: the ones it names (or triggers), pinned ones, and open 线索. Notes are the
 // user's own guidance and come along too. A card that ended (a death, a closed 约定) comes only when the text
 // names it. Ordered by how often the text names them. `namedOnly`: just the ones it names or triggers (a 整理 request).
@@ -564,7 +734,7 @@ const cleanIncoming = (kind, fields) => {
 // true then. A card's status changes only through `retired` / `revived`, never because the card was mentioned.
 // `mentionFloors(card)`: the floors of this result's material that mention the card (the controller reads the
 // summaries); they go onto the card and the changes in its 经过.
-export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash = null, deepStages = [], taskId = null, floorFrom = null, floorTo = null, sources = [], mentionFloors = null, now = new Date().toISOString(), overrideUser = false } = {}) {
+export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash = null, deepStages = [], taskId = null, floorFrom = null, floorTo = null, sources = [], mentionFloors = null, evidence = null, evidenceFloors = null, now = new Date().toISOString(), overrideUser = false } = {}) {
     const floorBefore = facts.lastIntegratedFloor ?? -1;
     const from = Number.isInteger(floorFrom) ? floorFrom : Number.isInteger(floorTo) ? floorTo : null;
     // Material older than what the field already says: its last floor is before the floor the field holds from.
@@ -849,8 +1019,10 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         if (!card || card.kind === 'note' || card.status !== 'retired') continue;
         setStatus(card, 'active', '恢复');
     }
-    // Deep consolidation conflict adjudication: settles previously open conflicts verified against raw-text evidence.
-    // Identity/status conflicts and user-locked fields are never auto-overwritten.
+    // Deep consolidation conflict adjudication: settles previously open conflicts ONLY when verified against
+    // raw-text evidence supplied to this consolidation pass. Identity/status conflicts, user-locked fields,
+    // and un-evidenced or ungrounded verdicts are rejected and left open for the user.
+    const verifiedEvidenceList = normalizeEvidenceList(evidence, evidenceFloors);
     const resolvedConflicts = [];
     for (const raw of Array.isArray(parsed?.resolveConflicts) ? parsed.resolveConflicts : []) {
         const verdict = raw?.verdict === 'accept' || raw?.verdict === 'dismiss' ? raw.verdict : '';
@@ -880,8 +1052,22 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
                 warnings.push(`「${card.name}」的${openItem.field}由你手动锁定，冲突保留由你裁决`);
                 continue;
             }
-            const nextVal = text(raw?.value) || text(openItem.says);
-            if (!nextVal) continue;
+        }
+        const nextVal = verdict === 'accept' ? (text(raw?.value) || text(openItem.says)) : '';
+        if (verdict === 'accept' && !nextVal) continue;
+        const verification = verifyConflictResolution({
+            openItem,
+            card,
+            verdict,
+            nextVal,
+            reason,
+            evidenceList: verifiedEvidenceList,
+        });
+        if (!verification.ok) {
+            warnings.push(verification.message);
+            continue;
+        }
+        if (verdict === 'accept') {
             let change = changes.find(item => item.cardId === card.id);
             if (!change) {
                 change = {
@@ -908,16 +1094,22 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
                 if (transitionFields(card.kind).includes(openItem.field)) markState(card, [openItem.field]);
             }
             card.fieldConfidence = { ...(card.fieldConfidence || {}), [openItem.field]: 'fact' };
+            const evAnchor = Number.isInteger(verification.verifiedFloor) ? verification.verifiedFloor : (openItem.floorTo ?? floorTo);
             if (reason) {
-                const ev = normalizeEvidenceEntry(reason, openItem.floorTo ?? floorTo);
-                if (ev) card.fieldEvidence = { ...(card.fieldEvidence || {}), [openItem.field]: ev };
+                const ev = normalizeEvidenceEntry(reason, evAnchor);
+                if (ev) {
+                    if (Number.isInteger(verification.verifiedFloor)) ev.floor = verification.verifiedFloor;
+                    card.fieldEvidence = { ...(card.fieldEvidence || {}), [openItem.field]: ev };
+                }
+            } else if (Number.isInteger(verification.verifiedFloor)) {
+                card.fieldEvidence = { ...(card.fieldEvidence || {}), [openItem.field]: { quote: `第${verification.verifiedFloor}楼原文核实`, floor: verification.verifiedFloor } };
             }
             card.updatedAt = now;
             touched.add(card.id);
         }
         resolvedConflicts.push({
             id: openItem.id, cardId: openItem.cardId, name: openItem.name, field: openItem.field,
-            verdict, reason,
+            verdict, reason, verifiedFloor: verification.verifiedFloor ?? null,
             prevStatus: openItem.status, prevResolvedAt: openItem.resolvedAt ?? null,
             prevResolvedBy: openItem.resolvedBy ?? null, prevReason: openItem.resolutionReason ?? '',
         });
@@ -960,7 +1152,14 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         for (const source of read) facts.integrated[source.hash] = source.revision;
     }
     facts.lastRunAt = now;
-    if (!changes.length && !reflectionChanged && !read.length && !stageHash && !sweptStages.length && !conflictIds.length && !resolvedConflicts.length && !pastIds.size) return null;
+    if (!changes.length && !reflectionChanged && !read.length && !stageHash && !sweptStages.length && !conflictIds.length && !resolvedConflicts.length && !pastIds.size) {
+        if (!warnings.length) return null;
+        return {
+            id: entryId, at: now, trigger, stageHash, taskId, changes: [],
+            floorBefore, floorFrom: from, floorTo: Number.isInteger(floorTo) ? floorTo : null,
+            sources: [], conflicts: [], reflectionBefore, reflectionAfter: null, warnings, undone: false, noOp: true,
+        };
+    }
     facts.revision += 1;
     for (const change of changes) {
         const card = facts.cards.find(item => item.id === change.cardId);

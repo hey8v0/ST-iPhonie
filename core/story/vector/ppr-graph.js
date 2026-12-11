@@ -132,6 +132,30 @@ function resolveRelationTarget(cards, targetName, relLabel = '') {
     return matches.slice().sort((a, b) => score(b) - score(a))[0];
 }
 
+const SEMANTIC_CORE_FIELDS = Object.freeze({
+    person: ['外貌', '性格', '认知', '目标', '心境', '偏好', '处境'],
+    relationship: ['双方', '基础关系', '当前关系', '经历'],
+    place: ['所属', '描述', '常在此处'],
+    item: ['描述', '意义', '持有者'],
+    thread: ['内容', '起因', '参与者'],
+    rule: ['说明', '影响范围'],
+});
+
+export function buildCardSemanticText(card) {
+    if (!card || card.kind === 'note' || !card.name) return '';
+    const coreKeys = SEMANTIC_CORE_FIELDS[card.kind] || [];
+    const names = [card.name, ...(Array.isArray(card.aliases) ? card.aliases : [])]
+        .map(v => String(v || '').trim())
+        .filter(Boolean);
+    const fields = coreKeys
+        .map(k => {
+            const val = String(card.fields?.[k] || '').trim();
+            return val ? `${k}:${val}` : '';
+        })
+        .filter(Boolean);
+    return `[${card.kind}] ${names.join(' / ')}${fields.length ? ` | ${fields.join('；')}` : ''}`.slice(0, 480);
+}
+
 function semanticTokensOfCard(card) {
     const coreKeys = {
         person: ['外貌', '性格', '认知', '目标', '心境', '偏好'],
@@ -671,29 +695,67 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
     };
 }
 
+function hashVector(vec) {
+    if (!Array.isArray(vec) || !vec.length) return '0';
+    let h = 2166136261 ^ vec.length;
+    for (let i = 0; i < vec.length; i++) {
+        h ^= Math.round(Number(vec[i] || 0) * 10000);
+        h = Math.imul(h, 16777619);
+    }
+    return `${vec.length}:${(h >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function hashEmbeddingMap(cardEmbeddings) {
+    if (!cardEmbeddings) return '';
+    const entries = cardEmbeddings instanceof Map
+        ? [...cardEmbeddings.entries()]
+        : (typeof cardEmbeddings === 'object' ? Object.entries(cardEmbeddings) : []);
+    if (!entries.length) return '';
+    entries.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+    return hashString(entries.map(([id, vec]) => `${id}=${hashVector(vec)}`).join('|'));
+}
+
+function sortedEntriesString(obj, sep = ',', kv = ':') {
+    if (!obj || typeof obj !== 'object') return '';
+    return Object.entries(obj)
+        .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
+        .map(([k, v]) => `${k}${kv}${String(v ?? '')}`)
+        .join(sep);
+}
+
 function computeGraphSignature(facts, records, causalLinks, userName, cardEmbeddings) {
     const cards = (Array.isArray(facts?.cards) ? facts.cards : []).filter(c => c && c.kind !== 'note' && c.name);
     const cardSig = cards.map(c => [
         c.id, c.kind, c.name, c.status, c.confidence || '',
-        Object.entries(c.fieldConfidence || {}).map(([k, v]) => `${k}:${v}`).join(','),
+        sortedEntriesString(c.fieldConfidence, ',', ':'),
         (c.userFields || []).join(','),
         (c.aliases || []).join(','),
         (c.triggers || []).join(','),
         (c.relations || []).map(r => `${r?.target || ''}:${r?.rel || ''}`).join(','),
         (c.floors || []).join(','),
-        Object.entries(c.fields || {}).map(([k, v]) => `${k}=${String(v || '')}`).join('\x1f'),
+        sortedEntriesString(c.asOf, ',', ':'),
+        (c.timeline || []).map(t => `${t?.floor ?? ''}:${(t?.floors || []).join(',')}`).join(';'),
+        cardCausalFloors(c).join(','),
+        sortedEntriesString(c.fields, '\x1f', '='),
     ].join('\x1e')).join('\n');
     const conflictSig = (Array.isArray(facts?.conflicts) ? facts.conflicts : [])
         .filter(c => c?.status === 'open')
-        .map(c => `${c.cardId || c.name}:${c.field}`)
+        .map(c => `${c.id || ''}:${c.cardId || c.name}:${c.field}`)
         .join(',');
     const recSig = (Array.isArray(records) ? records : [])
-        .map(r => `${r?.id || ''}:${r?.messageId ?? ''}:${r?.hash || ''}:${String(r?.text || '').length}`)
+        .filter(r => r && r.id)
+        .map(r => [
+            r.id,
+            r.messageId ?? '',
+            (Array.isArray(r.sourceMessageIds) ? r.sourceMessageIds : []).join(','),
+            r.hash || '',
+            hashString(`${r.title || ''}\x1f${r.summary || ''}\x1f${String(r.text || '')}`),
+        ].join(':'))
         .join('|');
     const causalSig = (Array.isArray(causalLinks) ? causalLinks : [])
-        .map(l => `${l?.cardId || ''}:${(l?.originFloors || []).join(',')}:${(l?.triggerFloors || []).join(',')}`)
+        .map(l => `${l?.cardId || ''}:${l?.name || ''}:${(l?.originFloors || []).join(',')}:${(l?.triggerFloors || []).join(',')}`)
         .join('|');
-    const embSig = cardEmbeddings ? (cardEmbeddings instanceof Map ? `m:${cardEmbeddings.size}` : `o:${Object.keys(cardEmbeddings).length}`) : '';
+    const embSig = hashEmbeddingMap(cardEmbeddings);
     return `${facts?.revision ?? 0}|${hashString(cardSig)}|${hashString(conflictSig)}|${hashString(recSig)}|${hashString(causalSig)}|${userName || ''}|${embSig}`;
 }
 
@@ -810,7 +872,7 @@ export function runStoryPpr({
                 idx: m.idx,
                 strength: Math.max(
                     Number(live.embeddingScore || 0) >= 0.32 ? Number(live.embeddingScore || 0) : 0,
-                    Number(live.lexicalScore || 0) >= 0.45 ? Number(live.lexicalScore || 0) * 0.85 : 0,
+                    Number(live.lexicalScore || 0) >= 0.35 ? Number(live.lexicalScore || 0) * 0.85 : 0,
                 ),
             };
         })
@@ -974,16 +1036,29 @@ export function runStoryPpr({
         const { path, pathText } = formatExplainPath(nodes, chain);
         const graphHops = chain.length > 1 ? chain.length - 1 : 0;
         // A named relation must connect the seed to this memory. Shared appearances, mentions, or standalone
-        // synonymy edges cannot invent a relationship, though a synonymy bridge preserves an explicit relation.
+        // synonymy edges cannot invent a relationship, though a synonymy bridge preserves an explicit relation,
+        // and a lexical/vector seed memory may enter the entity graph through its first grounded entity step.
         const terminal = chain.at(-1)?.viaEdge;
-        const pathEdges = chain.slice(1, -1);
+        const startType = chain.length ? nodes[chain[0].nodeIdx]?.type : '';
         const relation = edge => edge?.label && !GENERIC_EDGE_LABELS.has(edge.label);
         const bridgeOk = edge => relation(edge) || edge?.label === '语义相近';
-        const hasNamedRelation = pathEdges.some(step => relation(step.viaEdge)) || relation(terminal);
-        const graphRelation = graphHops > 0 && nodes[chain[0].nodeIdx].type === 'entity'
-            && hasNamedRelation
-            && pathEdges.every(step => nodes[step.nodeIdx].type === 'entity' && bridgeOk(step.viaEdge))
-            && (relation(terminal) || (pathEdges.length > 0 && ['出场', '提及'].includes(terminal?.label)));
+        let graphRelation = false;
+        if (graphHops > 0 && startType === 'entity') {
+            const pathEdges = chain.slice(1, -1);
+            const hasNamedRelation = pathEdges.some(step => relation(step.viaEdge)) || relation(terminal);
+            graphRelation = hasNamedRelation
+                && pathEdges.every(step => nodes[step.nodeIdx].type === 'entity' && bridgeOk(step.viaEdge))
+                && (relation(terminal) || (pathEdges.length > 0 && ['出场', '提及'].includes(terminal?.label)));
+        } else if (graphHops >= 2 && startType === 'memory' && nodes[chain[1]?.nodeIdx]?.type === 'entity') {
+            const entryEdge = chain[1]?.viaEdge;
+            const entryOk = relation(entryEdge) || ['出场', '提及'].includes(entryEdge?.label);
+            const pathEdges = chain.slice(2, -1);
+            const hasNamedRelation = relation(entryEdge) || pathEdges.some(step => relation(step.viaEdge)) || relation(terminal);
+            graphRelation = entryOk
+                && hasNamedRelation
+                && pathEdges.every(step => nodes[step.nodeIdx].type === 'entity' && bridgeOk(step.viaEdge))
+                && (relation(terminal) || (pathEdges.length > 0 && ['出场', '提及'].includes(terminal?.label)));
+        }
         results.set(mem.record.id, {
             graphScore,
             rawPpr: Number(raw.toFixed(5)),

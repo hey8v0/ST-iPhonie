@@ -5,8 +5,9 @@ import { planStageInjection } from '../memory/stage-on-demand.js';
 import { createEmbeddingCache, getEmbeddingCacheKey } from '../vector/embedding-cache.js';
 import { runApiRequest } from '../shared/request-policy.js';
 import { createBm25Index } from '../vector/bm25-index.js';
+import { enrichHybridLexicalScores } from '../vector/hybrid-retrieval.js';
 import { groupRecallCandidates, markNamedRecords, recallLimits, recallTextEvidence, selectRecallPlan } from '../vector/recall-plan.js';
-import { runStoryPpr } from '../vector/ppr-graph.js';
+import { buildCardSemanticText, runStoryPpr } from '../vector/ppr-graph.js';
 import { vectorRuntimeFieldNames } from '../core/config-sync.js';
 import { isMemoryCurrent, activeStoryCoverage, summaryItems, storyTimeContext } from '../memory/story-state.js';
 import { isRpVectorRecord, removeRpVectorCache } from '../vector/source-policy.js';
@@ -111,6 +112,130 @@ export function createVectorMemoryService({
             const firstKey = vectorEmbeddingRuntimeCache.keys().next().value;
             vectorEmbeddingRuntimeCache.delete(firstKey);
         }
+    }
+    const cardEmbeddingRuntimeCache = new Map();
+    const resolvedCardEmbeddingsByState = new WeakMap();
+    function pruneCardEmbeddingCache(limit = 240) {
+        while (cardEmbeddingRuntimeCache.size > limit) {
+            const firstKey = cardEmbeddingRuntimeCache.keys().next().value;
+            cardEmbeddingRuntimeCache.delete(firstKey);
+        }
+    }
+    function getCardEmbeddingBucket(state, space) {
+        let bucket = resolvedCardEmbeddingsByState.get(state);
+        if (!bucket || bucket.space !== space) {
+            bucket = { space, bySig: new Map() };
+            resolvedCardEmbeddingsByState.set(state, bucket);
+        }
+        return bucket;
+    }
+    function collectEmbeddableFactCards(state, cards = null, maxCards = 80) {
+        const factsState = cards ? null : (getFactsState ? getFactsState(state) : state?.facts);
+        const rawCards = Array.isArray(cards) ? cards : (Array.isArray(factsState?.cards) ? factsState.cards : []);
+        const items = [];
+        for (const card of rawCards) {
+            if (!card || card.status === 'retired' || card.kind === 'note' || !card.name) continue;
+            const text = buildCardSemanticText(card);
+            if (!text) continue;
+            items.push({ id: card.id, text, sig: `${card.id}|${getHash(text)}` });
+            if (items.length >= maxCards) break;
+        }
+        return items;
+    }
+    function getCachedFactCardEmbeddingsSync(state = ensureState(), cards = null) {
+        if (!state || !usesRemoteEmbedding(state)) return null;
+        const space = getEmbeddingSpaceKey(state);
+        const bucket = resolvedCardEmbeddingsByState.get(state);
+        if (!bucket || bucket.space !== space || !bucket.bySig.size) return null;
+        const items = collectEmbeddableFactCards(state, cards);
+        if (!items.length) return null;
+        const out = new Map();
+        for (const item of items) {
+            const vec = bucket.bySig.get(item.sig);
+            if (Array.isArray(vec) && vec.length) out.set(item.id, vec);
+        }
+        return out.size ? out : null;
+    }
+    async function loadCachedFactCardEmbeddings(state = ensureState(), cards = null) {
+        if (!state || !usesRemoteEmbedding(state)) return null;
+        const items = collectEmbeddableFactCards(state, cards);
+        if (!items.length) return null;
+        const space = getEmbeddingSpaceKey(state);
+        const bucket = getCardEmbeddingBucket(state, space);
+        const out = new Map();
+        for (const item of items) {
+            let vec = bucket.bySig.get(item.sig);
+            if (!Array.isArray(vec) || !vec.length) {
+                const cacheKey = await getEmbeddingCacheKey(space, item.text);
+                vec = cardEmbeddingRuntimeCache.get(cacheKey);
+                if (!Array.isArray(vec) || !vec.length) {
+                    try { vec = await embeddingCache.get(cacheKey); } catch { vec = null; }
+                }
+                if (Array.isArray(vec) && vec.length) {
+                    cardEmbeddingRuntimeCache.set(cacheKey, vec);
+                    bucket.bySig.set(item.sig, vec);
+                }
+            }
+            if (Array.isArray(vec) && vec.length) out.set(item.id, vec);
+        }
+        pruneCardEmbeddingCache();
+        return out.size ? out : null;
+    }
+    async function warmFactCardEmbeddings(state = ensureState(), { cards = null, signal } = {}) {
+        if (!state || !usesRemoteEmbedding(state)) return null;
+        const items = collectEmbeddableFactCards(state, cards);
+        if (!items.length) return null;
+        const space = getEmbeddingSpaceKey(state);
+        const bucket = getCardEmbeddingBucket(state, space);
+        const out = new Map();
+        const missing = [];
+        for (const item of items) {
+            let vec = bucket.bySig.get(item.sig);
+            if (Array.isArray(vec) && vec.length) {
+                out.set(item.id, vec);
+                continue;
+            }
+            const cacheKey = await getEmbeddingCacheKey(space, item.text);
+            vec = cardEmbeddingRuntimeCache.get(cacheKey);
+            if (!Array.isArray(vec) || !vec.length) {
+                try { vec = await embeddingCache.get(cacheKey); } catch { vec = null; }
+            }
+            if (Array.isArray(vec) && vec.length) {
+                cardEmbeddingRuntimeCache.set(cacheKey, vec);
+                bucket.bySig.set(item.sig, vec);
+                out.set(item.id, vec);
+            } else {
+                missing.push({ id: item.id, sig: item.sig, key: cacheKey, text: item.text });
+            }
+        }
+        if (missing.length && !signal?.aborted && ensureState() === state && space === getEmbeddingSpaceKey(state)) {
+            const reusable = new Map();
+            try {
+                await embedMissing(missing, state, {
+                    signal,
+                    reusable,
+                    onBatch: async () => {},
+                    expectedDimension: state.vectorMemory.records?.[0]?.embedding?.length || out.values().next().value?.length,
+                    check: () => {
+                        if (signal?.aborted || ensureState() !== state || space !== getEmbeddingSpaceKey(state)) {
+                            throw new Error('事实卡向量预热已中止。');
+                        }
+                    },
+                });
+            } catch (error) {
+                console.warn('[BakemonoMemory] fact card embedding warm incomplete', error);
+            }
+            for (const item of missing) {
+                const vec = item.embedding || reusable.get(item.key);
+                if (Array.isArray(vec) && vec.length) {
+                    cardEmbeddingRuntimeCache.set(item.key, vec);
+                    bucket.bySig.set(item.sig, vec);
+                    out.set(item.id, vec);
+                }
+            }
+        }
+        pruneCardEmbeddingCache();
+        return out.size ? out : null;
     }
     
     function splitTextIntoChunks(text, chunkSize = defaultVectorMemory.chunkSize, overlap = defaultVectorMemory.overlap) {
@@ -1150,6 +1275,13 @@ export function createVectorMemoryService({
         }
         saveState();
         scheduleSidecarSave(state, { forceRemote: !silent, allowEmptyCleanup: !records.length });
+        if (usesRemoteEmbedding(state) && !signal?.aborted && ensureState() === state) {
+            try {
+                await warmFactCardEmbeddings(state, { signal });
+            } catch (error) {
+                console.warn('[BakemonoMemory] fact card embedding warm skipped', error);
+            }
+        }
         syncInjection();
         renderWorkbenchScope(workbenchRenderScopes.VECTOR, silent ? '' : `向量索引完成：${records.length} 个片段，复用 ${reused} 个。`);
         if (!silent) {
@@ -1313,21 +1445,39 @@ export function createVectorMemoryService({
         });
 
         markNamedRecords(scored, factsNamed);
+        const preparedLexicalIndex = getLexicalIndex(state);
+        const prepared = await preparedLexicalIndex.prepare(scored, {
+            yieldToUi, isCurrent: () => isCurrent() && lexicalState === state,
+        });
+        if (!prepared || !isCurrent()) return [];
+        if (signature !== getVectorSourceSignature(state)) {
+            if (configuration === indexConfigurationKey(state)) return deferSourceUpdate(state);
+            return clearVectorRecall('词索引准备期间正文或配置发生变化，请刷新后重试。', state);
+        }
+        // Run BM25 lexical scoring BEFORE PPR so high-confidence lexical matches also act as PPR memory seeds.
+        const lexicallyScored = enrichHybridLexicalScores(scored, queries, keywords, {
+            lexicalIndex: preparedLexicalIndex,
+            deferMatchedPhrases: true,
+        });
         const factsState = getFactsState ? getFactsState(state) : state.facts;
         if (state.vectorMemory.graphRecallEnabled !== false) {
             try {
                 if (factsState?.settings?.enabled !== false && Array.isArray(factsState?.cards) && factsState.cards.length) {
                     const userName = String((getUserName ? getUserName(state) : getContext?.()?.name1) || '').trim();
+                    let cardEmbeddings = null;
+                    try { cardEmbeddings = await loadCachedFactCardEmbeddings(state, factsState.cards); } catch { cardEmbeddings = null; }
+                    if (!isCurrent()) return [];
                     const pprMap = runStoryPpr({
                         facts: factsState,
-                        records: scored,
+                        records: lexicallyScored,
                         seedText: recentSeedText || queries.join('\n'),
                         seedKeywords: keywords,
                         causalLinks: factsCausalLinks,
                         userName,
+                        cardEmbeddings,
                     });
                     if (pprMap.size) {
-                        for (const item of scored) {
+                        for (const item of lexicallyScored) {
                             const hit = pprMap.get(item.id);
                             if (!hit) continue;
                             item.graphScore = hit.graphScore;
@@ -1340,20 +1490,12 @@ export function createVectorMemoryService({
                 }
             } catch (error) { console.warn('[BakemonoMemory] story PPR graph recall failed', error); }
         }
-        const preparedLexicalIndex = getLexicalIndex(state);
-        const prepared = await preparedLexicalIndex.prepare(scored, {
-            yieldToUi, isCurrent: () => isCurrent() && lexicalState === state,
-        });
-        if (!prepared || !isCurrent()) return [];
-        if (signature !== getVectorSourceSignature(state)) {
-            if (configuration === indexConfigurationKey(state)) return deferSourceUpdate(state);
-            return clearVectorRecall('词索引准备期间正文或配置发生变化，请刷新后重试。', state);
-        }
         const effectiveGraphWeight = state.vectorMemory.graphRecallEnabled === false
             ? 0
             : (state.vectorMemory.graphWeight ?? defaultVectorMemory.graphWeight ?? 0.24);
-        let embeddingCandidates = selectHybridCandidates(scored, queries, keywords, {
+        let embeddingCandidates = selectHybridCandidates(lexicallyScored, queries, keywords, {
             lexicalIndex: preparedLexicalIndex,
+            precomputedLexical: true,
             embeddingThreshold: fallbackReason ? Infinity : embeddingThreshold,
             ...(fallbackReason ? { semanticWeight: 0, lexicalWeight: 1 } : {}),
             candidateCount: rerankCandidateCount,
@@ -1363,10 +1505,11 @@ export function createVectorMemoryService({
         if (!embeddingCandidates.length && !fallbackReason) {
             const contextWindowMessages = Math.max(0, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages));
             const recentVisibleIds = getRecentVisibleConversationMessageIds(contextWindowMessages);
-            const fallbackCandidates = scored.filter(item => item.isHidden || !recentVisibleIds.has(Number(item.messageId)));
+            const fallbackCandidates = lexicallyScored.filter(item => item.isHidden || !recentVisibleIds.has(Number(item.messageId)));
             if (fallbackCandidates.length) {
                 embeddingCandidates = selectHybridCandidates(fallbackCandidates, queries, keywords, {
                     lexicalIndex: getLexicalIndex(state),
+                    precomputedLexical: true,
                     embeddingThreshold: 0,
                     candidateCount: rerankCandidateCount,
                     keywordBoost: state.vectorMemory.keywordBoost ?? defaultVectorMemory.keywordBoost,
@@ -1582,6 +1725,9 @@ export function createVectorMemoryService({
         markVectorIndexDirty,
         scheduleVectorAutoIndex,
         getEmbeddingForText,
+        getCachedFactCardEmbeddingsSync,
+        loadCachedFactCardEmbeddings,
+        warmFactCardEmbeddings,
         fetchCustomRerank,
         buildVectorMemoryIndex,
         pauseVectorIndex,

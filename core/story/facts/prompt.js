@@ -2,7 +2,7 @@
  * The 整理事实 request: the stage's material, the cards it names, the user's notes and the current reflection.
  */
 import { getHash } from '../shared/text.js';
-import { cardInvolvesPerson, cardMentions, cardTextLength, clip, currentStateFields, describeTransition, factFieldHints, factFieldLimits, factFields, factKindLabels, isOpenThread, isUserPersonaCard, latestFloor, overlongFields, selectRelevantCards, storyOrder } from './model.js';
+import { cardInvolvesPerson, cardMentions, cardTextLength, clip, currentStateFields, describeTransition, factFieldHints, factFieldLimits, factFields, factKindLabels, findCard, isOpenThread, isUserPersonaCard, latestFloor, matchConflictEvidence, overlongFields, selectRelevantCards, storyOrder } from './model.js';
 
 export const defaultFactsPrompt = `你是剧情剪辑台的事实整理器。请按摘要材料更新相关事实卡片。
 
@@ -168,7 +168,7 @@ export const defaultDeepFactsPrompt = `你是剧情剪辑台的全局记忆对�
 规则：
 - 只输出需要合并、裁决、退场、修正或精简的内容；没问题、没变化的卡片和字段一律不要输出。
 - 合并重复与马甲（merge）：结合下方「疑似重复／马甲候选」检查全部卡片；早期代称、马甲或重复建卡经剧情确认与另一张同类型卡是同一对象时，写进 "merge":[{"into":"保留卡名","from":"被并入卡名"}]；拿不准是否同一对象时写进 conflicts（field 填“身份”）。
-- 冲突自动复核（resolveConflicts）：若下方附有「待裁决冲突清单」，请结合「原文证据核查」与阶段背景核实；若原文已能明确实锤，写进 "resolveConflicts":[{"name":"卡名","field":"字段","verdict":"accept|dismiss","value":"裁决后新值(可选)","reason":"依据(含楼层)"}]（accept 采用新值，dismiss 保留原记录）；涉及“身份”或原文仍存疑则不要写进 resolveConflicts，留给用户裁决。
+- 冲突自动复核（resolveConflicts）：仅针对下方「待裁决冲突清单」中标明「已附原文证据」的条目，结合「原文证据核查」核实；只有原文片段已明确实锤时才写进 "resolveConflicts":[{"name":"卡名","field":"字段","verdict":"accept|dismiss","value":"裁决后新值(须与原文吻合，可选)","reason":"第N楼原文依据"}]（accept 采用新值并升为实锤，dismiss 保留原记录）；未附原文证据、涉及“身份”或原文仍存疑的冲突切勿写进 resolveConflicts，留给用户裁决。
 - 清退龙套与沉睡线索（retired / 线索状态）：早已离场、“最后提及”远早于当前楼层、且不牵涉任何未了线索的路人或一次性道具，写进 retired（数据保留，以后点名仍能找回）；主要角色、重要关系与核心设定不要退场。核查下方「长期沉睡线索提醒」，已在剧情里悄然兑现、了结或失效的把线索状态改为 已了 或 失效。
 - 消除时间腐败、跨章提纯与置信度升级（cards）：
   - 清除残留的“昨天、明晚、三天前、正在做某动作”等过期字眼，改为楼层锚点或当下跨场景状态；已揭开的误解或隐情及时更新人物「认知」（彻底解除写 null）；标了"请精简"的字段压缩到字数内（留【】标记）；标了"用户填写"的字段不动。
@@ -255,11 +255,37 @@ export function buildDeepFactsPrompt(facts, material, { currentFloor = facts.las
         auxBlocks.push(`疑似重复／马甲候选（仅作合并线索，请结合剧情核实；确为同体写进 merge，拿不准留待人工）：\n${validDuplicates.map(item => `- [${factKindLabels[item.cardA.kind] || item.cardA.kind}] 「${item.cardA.name}」 ↔ 「${item.cardB.name}」（相似度 ${Number(item.similarity || 0).toFixed(2)}，${item.method === 'embedding' ? '语义相近' : '名称/描述高度重合'}）`).join('\n')}`);
     }
 
+    const validEvidence = (Array.isArray(evidence) ? evidence : []).filter(item => item && Number.isInteger(item.floor) && item.text);
     const activeConflicts = (Array.isArray(openConflicts) ? openConflicts : (facts.conflicts || []).filter(item => item?.status === 'open'))
         .filter(item => item && item.name && item.says)
         .slice(0, 8);
+    const verifiableConflicts = [];
+    const deferredConflicts = [];
+    for (const item of activeConflicts) {
+        const card = facts.cards?.find(c => c.id === item.cardId) || findCard(facts.cards || [], item.name);
+        const matched = matchConflictEvidence(item, card, validEvidence);
+        if (matched.length && item.field !== '身份' && item.field !== '恢复' && item.field !== '结束') {
+            verifiableConflicts.push({ item, floors: matched.map(m => m.floor) });
+        } else {
+            deferredConflicts.push(item);
+        }
+    }
     if (activeConflicts.length) {
-        auxBlocks.push(`待裁决冲突清单（请结合下方原文证据与阶段背景核实；若可实锤写进 resolveConflicts 结案，涉及“身份”或仍存疑则不动）：\n${activeConflicts.map(item => `- 「${item.name}」· ${item.field || '备注'}${item.floorTo != null ? `（第 ${item.floorTo} 楼附近）` : ''}：原记录="${clip(item.current || '（空）', 48)}" vs 新说法="${clip(item.says, 64)}"`).join('\n')}`);
+        const formatConflictRow = (item, tag = '') => `- 「${item.name}」· ${item.field || '备注'}${item.floorTo != null ? `（第 ${item.floorTo} 楼附近）` : ''}${tag}：原记录="${clip(item.current || '（空）', 48)}" vs 新说法="${clip(item.says, 64)}"`;
+        const lines = [];
+        if (verifiableConflicts.length) {
+            lines.push('【已附原文证据·可实锤结案】');
+            for (const { item, floors } of verifiableConflicts) {
+                lines.push(formatConflictRow(item, ` [可查原文：第 ${floors.join('、')} 楼]`));
+            }
+        }
+        if (deferredConflicts.length) {
+            lines.push('【暂缺原文证据或需人工裁决·请勿写进 resolveConflicts】');
+            for (const item of deferredConflicts) {
+                lines.push(formatConflictRow(item));
+            }
+        }
+        auxBlocks.push(`待裁决冲突清单（仅对已附原文证据的条目结合下方原文片段核实；若可实锤写进 resolveConflicts 并写明依据楼层，无原文实锤或涉及“身份”则不动）：\n${lines.join('\n')}`);
     }
 
     const dormantThreads = Number.isInteger(currentFloor) && currentFloor >= dormantFloorGap
@@ -272,7 +298,6 @@ export function buildDeepFactsPrompt(facts, material, { currentFloor = facts.las
         auxBlocks.push(`长期沉睡线索提醒（距当前已超 ${dormantFloorGap} 楼未推进，请核查是否已在剧情中悄然了结或失效）：\n${dormantThreads.map(card => `- ${card.name}（最后提及第 ${latestFloor(card)} 楼${card.fields.内容 ? `：${clip(card.fields.内容, 36)}` : ''}）`).join('\n')}`);
     }
 
-    const validEvidence = (Array.isArray(evidence) ? evidence : []).filter(item => item && Number.isInteger(item.floor) && item.text);
     if (validEvidence.length) {
         auxBlocks.push(`原文证据核查（摘要若有缩写歧义或失真，以以下原文片段为准纠错与裁决冲突）：\n${validEvidence.map(item => `- 第 ${item.floor} 楼${item.role || '正文'}${item.reason ? `（${item.reason}）` : ''}：${item.text}`).join('\n')}`);
     }
@@ -297,6 +322,7 @@ export function buildDeepFactsPrompt(facts, material, { currentFloor = facts.las
         evidenceFloors: validEvidence.map(item => item.floor),
         duplicateHintCount: validDuplicates.length,
         openConflictCount: activeConflicts.length,
+        verifiableConflictCount: verifiableConflicts.length,
         dormantThreadCount: dormantThreads.length,
     };
 }
