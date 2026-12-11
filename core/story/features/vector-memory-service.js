@@ -916,9 +916,15 @@ export function createVectorMemoryService({
                 const body = String(ms.text || '').trim();
                 if (!body) continue;
                 const floor = Number.isInteger(ms.floor) ? ms.floor : null;
-                const floorTag = floor != null ? `，第 ${floor} 楼` : '';
+                const sourceFloor = Number.isInteger(ms.sourceFloor) ? ms.sourceFloor : null;
+                const floorTag = floor != null
+                    ? `，第 ${floor} 楼`
+                    : (sourceFloor != null ? `，前情第 ${sourceFloor} 楼` : '');
                 const confTag = ms.confidence === 'guess' ? '【推测】' : (ms.confidence === 'claim' ? '【自述】' : '');
-                const excerptTag = ms.excerpt && !body.includes(ms.excerpt) ? `（原句：${ms.excerpt}）` : '';
+                const isVerifiedProse = ms.excerptSource === 'prose' || (!ms.excerptSource && ms.verified === true);
+                const excerptTag = ms.excerpt && !body.includes(ms.excerpt)
+                    ? (isVerifiedProse ? `（原句：${ms.excerpt}）` : `（整理时的说法，待核对：${ms.excerpt}）`)
+                    : '';
                 const text = `${card.name}（${ms.field || '历程'}${floorTag}）：${confTag}${body}${excerptTag}`;
                 sources.push({
                     id: `vec-ms-${card.id}-${ms.id}`,
@@ -929,13 +935,16 @@ export function createVectorMemoryService({
                     immutable: !!ms.immutable,
                     verified: !!ms.verified,
                     confidence: ms.confidence || '',
+                    excerptSource: ms.excerptSource || '',
+                    ...(ms.sourceChatId ? { sourceChatId: ms.sourceChatId } : {}),
+                    ...(sourceFloor != null ? { sourceFloor } : {}),
                     cardRetired: card.status === 'retired',
                     messageId: floor != null ? floor : -1,
                     sourceMessageIds: floor != null ? [floor] : [],
                     role: 'memory',
                     isHidden: false,
                     isSavedSummary: false,
-                    title: `历史里程碑：${card.name}·${ms.field || '历程'}${floor != null ? ` #${floor}` : ''}`,
+                    title: `历史里程碑：${card.name}·${ms.field || '历程'}${floor != null ? ` #${floor}` : (sourceFloor != null ? `（前情 #${sourceFloor}）` : '')}`,
                     text,
                     summary: text,
                     embedText: text,
@@ -949,7 +958,7 @@ export function createVectorMemoryService({
 
     function getVectorSourceSignature(state = ensureState()) {
         const milestoneParts = getVectorFactMilestoneSources(state)
-            .map(item => `ms:${item.cardId}:${item.milestoneId}:${item.messageId}:${item.cardRetired ? 1 : 0}:${item.immutable ? 1 : 0}:${item.verified ? 1 : 0}:${item.confidence || ''}:${getHash(item.text || '')}`);
+            .map(item => `ms:${item.cardId}:${item.milestoneId}:${item.messageId}:${item.sourceFloor ?? ''}:${item.cardRetired ? 1 : 0}:${item.immutable ? 1 : 0}:${item.verified ? 1 : 0}:${item.confidence || ''}:${item.excerptSource || ''}:${getHash(item.text || '')}`);
         return [
             getEmbeddingSpaceKey(state),
             JSON.stringify(['index-v5', state.vectorMemory.summaryMaxChars ?? defaultVectorMemory.summaryMaxChars]),

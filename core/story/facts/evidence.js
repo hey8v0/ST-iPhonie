@@ -85,6 +85,7 @@ export function selectEvidenceSnippets(facts, chat = [], { excludeTags = [], max
         if (timeline.length >= 2 || timeline.some(item => item.past)) {
             const recentItems = timeline.slice(-2);
             for (const item of recentItems) {
+                if (item.sourceChatId && !item.floors?.length && !Number.isInteger(item.floor)) continue;
                 const reason = `核对变更「${card.name}·${item.field}」`;
                 const targetFloors = item.floors?.length ? item.floors.slice(-1) : (Number.isInteger(item.floor) ? [item.floor] : []);
                 for (const f of targetFloors) bump(f, item.past ? 80 : 65 + Math.min(20, timeline.length * 4), reason, terms);
@@ -112,7 +113,10 @@ export function selectEvidenceSnippets(facts, chat = [], { excludeTags = [], max
 
         // 4. Open threads with explicit causal origin floors.
         if (isOpenThread(card)) {
-            for (const causeFloor of cardCausalFloors(card).slice(-2)) {
+            const causeFloors = card.carriedOver
+                ? (Array.isArray(card.causalFloors) ? card.causalFloors.filter(Number.isInteger) : [])
+                : cardCausalFloors(card);
+            for (const causeFloor of causeFloors.slice(-2)) {
                 bump(causeFloor, 38, `核对线索起因「${card.name}」`, terms);
             }
         }

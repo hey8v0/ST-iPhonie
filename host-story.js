@@ -72,7 +72,7 @@ import { createWorkflowOverviewModel } from './core/story/features/workflow-over
 import { createFactsController } from './core/story/features/facts-controller.js';
 import { renderFactsSection } from './core/story/facts/injection.js';
 import { cleanFloorEvidenceText } from './core/story/facts/evidence.js';
-import { allCardMilestones, factFields, factFieldHints, factKindLabels, factKinds, normalizeFactSettings } from './core/story/facts/model.js';
+import { allCardMilestones, factFields, factFieldHints, factKindLabels, factKinds, normalizeFactSettings, sameSwipeVariant } from './core/story/facts/model.js';
 import { replayLedger } from './core/story/rp-core/ledger.js';
 import { applyDomainFact } from './core/story/rp-core/domain.js';
 import { currentInformation } from './core/story/rp-core/current-information.js';
@@ -3597,26 +3597,24 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
     // 1. Snapshot clean, decoupled memory payload before leaving the old chat
     const configPayload = getConfigPayloadFromState(state);
-    const carriedFacts = includeFacts ? (() => {
-      const f = clone(factsController.facts(state));
-      f.lastIntegratedFloor = -1;
-      f.integrated = {};
-      f.history = [];
-      f.conflicts = [];
-      f.doneStages = [];
-      f.deepDoneStages = [];
-      f.lastRunAt = null;
-      f.lastActivityAt = null;
-      f.cards = (f.cards || []).map(card => ({
-        ...card,
-        carriedOver: true,
-        floors: [],
-        asOf: {},
-        causalFloors: [],
-        timeline: (card.timeline || []).map(t => ({ ...t, floor: null, past: true })),
-      }));
-      return f;
-    })() : null;
+    const rawCarriedFacts = includeFacts ? clone(factsController.facts(state)) : null;
+    const oldSourceChatId = String(oldIdentity || resolveChatId(oldCtx) || 'previous-chat').trim();
+    const oldExcludeTags = state.scanRules?.excludeTags;
+    const oldFloorFp = new Map();
+    for (let fl = 0; fl < oldChat.length; fl += 1) {
+      const msg = oldChat[fl];
+      if (!msg || typeof msg.mes !== 'string') continue;
+      const cleaned = cleanFloorEvidenceText(msg.mes, oldExcludeTags);
+      const rawId = msg.swipe_id ?? msg.swipeId;
+      let swipeKey = 'swipe:0';
+      if (Number.isInteger(rawId) && rawId >= 0) swipeKey = `swipe:${rawId}`;
+      else if (typeof rawId === 'string' && /^\d+$/.test(rawId.trim())) swipeKey = `swipe:${Number(rawId.trim())}`;
+      else if (Array.isArray(msg.swipes) && msg.swipes.length) {
+        const idx = msg.swipes.indexOf(msg.mes);
+        if (idx >= 0) swipeKey = `swipe:${idx}`;
+      }
+      oldFloorFp.set(fl, { textHash: getHash(cleaned), swipeKey });
+    }
 
     const carriedSummaries = { story: [], stage: [], epic: [] };
     if (includeSummaries) {
@@ -3748,9 +3746,19 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     }
 
     // 3. Optionally bring the last N turns into the new chat first so anchor & chronicle reflect the settled chat
+    const carriedFloorMap = new Map();
     if (tailMessages.length && Array.isArray(newCtx?.chat)) {
-      if (newCtx.chat.length <= 1) newCtx.chat.splice(0, newCtx.chat.length, ...tailMessages);
-      else newCtx.chat.push(...tailMessages);
+      let baseNewFloor = 0;
+      if (newCtx.chat.length <= 1) {
+        newCtx.chat.splice(0, newCtx.chat.length, ...tailMessages);
+        baseNewFloor = 0;
+      } else {
+        baseNewFloor = newCtx.chat.length;
+        newCtx.chat.push(...tailMessages);
+      }
+      tailEntries.forEach((entry, idx) => {
+        if (Number.isInteger(entry.floorId)) carriedFloorMap.set(entry.floorId, baseNewFloor + idx);
+      });
     }
 
     // 4. Populate the brand-new chat with the clean carried-over memory
@@ -3764,7 +3772,151 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     nextState.epicSummaries = carriedSummaries.epic;
     nextState.stageSummaries = carriedSummaries.stage;
     nextState.storySummaries = carriedSummaries.story;
-    if (carriedFacts) nextState.facts = carriedFacts;
+    if (rawCarriedFacts) {
+      const excludeTags = nextState.scanRules?.excludeTags;
+      const liveFpForNewFloor = newFloor => {
+        const msg = Array.isArray(newCtx?.chat) ? newCtx.chat[newFloor] : null;
+        if (!msg || typeof msg.mes !== 'string') return null;
+        const cleaned = cleanFloorEvidenceText(msg.mes, excludeTags);
+        const rawId = msg.swipe_id ?? msg.swipeId;
+        const swipeKey = Number.isInteger(rawId) && rawId >= 0 ? `swipe:${rawId}` : 'swipe:0';
+        return { textHash: getHash(cleaned), swipeKey };
+      };
+      const isEvidenceValidInOldChat = item => {
+        if (!item || typeof item !== 'object') return false;
+        if (item.stale === true) return false;
+        if (!Number.isInteger(item.floor)) return true;
+        const oldFp = oldFloorFp.get(item.floor);
+        if (!oldFp) return false;
+        if (item.textHash && oldFp.textHash !== item.textHash) return false;
+        if (typeof item.swipeKey === 'string' && item.swipeKey && !sameSwipeVariant(item.swipeKey, oldFp.swipeKey)) {
+          return false;
+        }
+        return true;
+      };
+      const remapEvidenceOrMilestone = item => {
+        if (!item || typeof item !== 'object') return item;
+        const next = { ...item };
+        if (Number.isInteger(next.floor)) {
+          const oldFloor = next.floor;
+          const validBeforeCarry = isEvidenceValidInOldChat(item);
+          if (carriedFloorMap.has(oldFloor)) {
+            const mappedFloor = carriedFloorMap.get(oldFloor);
+            const liveFp = liveFpForNewFloor(mappedFloor);
+            if (validBeforeCarry) {
+              next.floor = mappedFloor;
+              delete next.sourceChatId;
+              delete next.sourceFloor;
+              delete next.stale;
+              if (liveFp) {
+                next.textHash = liveFp.textHash;
+                next.swipeKey = liveFp.swipeKey;
+              }
+            } else {
+              // Evidence was already stale/mismatched against the edited old floor:
+              // never overwrite textHash/swipeKey with the edited floor's fingerprint,
+              // so invalidated evidence & milestones stay stale instead of resurrecting as verified facts.
+              next.stale = true;
+              const wouldAccidentalMatch = Boolean(
+                liveFp
+                && next.textHash
+                && liveFp.textHash === next.textHash
+                && (!next.swipeKey || sameSwipeVariant(next.swipeKey, liveFp.swipeKey))
+              );
+              if (wouldAccidentalMatch) {
+                next.sourceChatId = next.sourceChatId || oldSourceChatId;
+                next.sourceFloor = Number.isInteger(next.sourceFloor) ? next.sourceFloor : oldFloor;
+                next.floor = null;
+              } else {
+                next.floor = mappedFloor;
+                delete next.sourceChatId;
+                delete next.sourceFloor;
+              }
+            }
+          } else {
+            // Preserve origin chat + floor provenance without pointing to a nonexistent floor in the new chat,
+            // so carried-over verified evidence & milestones stay valid and recallable instead of turning stale.
+            next.sourceChatId = next.sourceChatId || oldSourceChatId;
+            next.sourceFloor = Number.isInteger(next.sourceFloor) ? next.sourceFloor : oldFloor;
+            next.floor = null;
+            if (!validBeforeCarry) next.stale = true;
+          }
+        }
+        return next;
+      };
+      const f = rawCarriedFacts;
+      f.lastIntegratedFloor = -1;
+      f.integrated = {};
+      f.history = [];
+      f.conflicts = [];
+      f.doneStages = [];
+      f.deepDoneStages = [];
+      f.lastRunAt = null;
+      f.lastActivityAt = null;
+      f.cards = (f.cards || []).map(card => {
+        const nextFloors = (card.floors || [])
+          .filter(fl => carriedFloorMap.has(fl))
+          .map(fl => carriedFloorMap.get(fl));
+        const nextCausal = (card.causalFloors || [])
+          .filter(fl => carriedFloorMap.has(fl))
+          .map(fl => carriedFloorMap.get(fl));
+        const nextAsOf = {};
+        for (const [k, fl] of Object.entries(card.asOf || {})) {
+          if (carriedFloorMap.has(fl)) nextAsOf[k] = carriedFloorMap.get(fl);
+        }
+        const nextFieldEvidence = card.fieldEvidence && typeof card.fieldEvidence === 'object'
+          ? Object.fromEntries(Object.entries(card.fieldEvidence).map(([k, ev]) => [k, remapEvidenceOrMilestone(ev)]))
+          : undefined;
+        const nextMilestones = Array.isArray(card.milestones)
+          ? card.milestones.map(remapEvidenceOrMilestone)
+          : undefined;
+        const nextMilestoneArchive = Array.isArray(card.milestoneArchive)
+          ? card.milestoneArchive.map(remapEvidenceOrMilestone)
+          : undefined;
+        return {
+          ...card,
+          carriedOver: true,
+          floors: nextFloors,
+          asOf: nextAsOf,
+          causalFloors: nextCausal,
+          ...(nextFieldEvidence ? { fieldEvidence: nextFieldEvidence } : {}),
+          ...(nextMilestones ? { milestones: nextMilestones } : {}),
+          ...(nextMilestoneArchive ? { milestoneArchive: nextMilestoneArchive } : {}),
+          timeline: (card.timeline || []).map(t => {
+            const rawFloors = Array.isArray(t.floors) ? t.floors.filter(Number.isInteger) : [];
+            const mappedFloors = [];
+            const unmappedFloors = [];
+            for (const fl of rawFloors) {
+              if (carriedFloorMap.has(fl)) mappedFloors.push(carriedFloorMap.get(fl));
+              else unmappedFloors.push(fl);
+            }
+            const hasLocalFloor = Number.isInteger(t.floor) && carriedFloorMap.has(t.floor);
+            const mappedFloor = hasLocalFloor ? carriedFloorMap.get(t.floor) : null;
+            const nextT = {
+              ...t,
+              floor: mappedFloor,
+              past: true,
+            };
+            if (mappedFloors.length) {
+              nextT.floors = [...new Set(mappedFloors)].sort((a, b) => a - b);
+            } else {
+              delete nextT.floors;
+            }
+            const prevSourceFloors = Array.isArray(t.sourceFloors) ? t.sourceFloors.filter(Number.isInteger) : [];
+            const unmappedFloor = Number.isInteger(t.floor) && !hasLocalFloor ? t.floor : null;
+            const mergedSourceFloors = [...new Set([...prevSourceFloors, ...unmappedFloors, ...(unmappedFloor != null ? [unmappedFloor] : [])])].sort((a, b) => a - b);
+            if (mergedSourceFloors.length || t.sourceChatId) {
+              nextT.sourceChatId = t.sourceChatId || oldSourceChatId;
+              if (Number.isInteger(t.sourceFloor)) nextT.sourceFloor = t.sourceFloor;
+              else if (unmappedFloor != null) nextT.sourceFloor = unmappedFloor;
+              if (mergedSourceFloors.length) nextT.sourceFloors = mergedSourceFloors;
+            }
+            return nextT;
+          }),
+        };
+      });
+      nextState.facts = f;
+    }
     nextState.chatGuard = {
       ...(nextState.chatGuard || {}),
       ownerIntegrity: String(newMeta.integrity || '').trim(),
@@ -3801,7 +3953,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       stageCount: carriedSummaries.epic.length + carriedSummaries.stage.length,
       uncoveredCarriedCount: carriedSummaries.story.length,
       stagedBeforeCarry,
-      factCount: carriedFacts?.cards?.length || 0,
+      factCount: rawCarriedFacts?.cards?.length || 0,
       tailCount: tailMessages.length,
     };
   }

@@ -1603,7 +1603,10 @@ export function storyApp(ctx) {
             : `<p>${esc(val)}</p>`;
           const evNote = fEv?.note && fEv.note !== fEv.quote ? `（${fEv.note}）` : '';
           const evStale = fEv?.stale && !locked.has(key) ? ' · 原文已变，待复核' : '';
-          const evLabel = `依据${Number.isInteger(fEv?.floor) ? `（第 ${fEv.floor} 楼）` : ''}：${fEv?.quote || ''}${evNote}${evStale}`;
+          const evFloorLabel = Number.isInteger(fEv?.floor)
+            ? `（第 ${fEv.floor} 楼）`
+            : (Number.isInteger(fEv?.sourceFloor) ? `（前情第 ${fEv.sourceFloor} 楼）` : '');
+          const evLabel = `依据${evFloorLabel}：${fEv?.quote || ''}${evNote}${evStale}`;
           const evHtml = fEv?.quote
             ? (Number.isInteger(fEv.floor)
               ? `<button type="button" class="story-field-evidence is-clickable" data-jump-floor="${fEv.floor}" data-jump-quote="${esc(fEv.quote)}" title="点击查看第 ${fEv.floor} 楼原文">${icon('book')}<span>${esc(evLabel)}</span></button>`
@@ -1775,10 +1778,13 @@ export function storyApp(ctx) {
     const archived = Array.isArray(card.milestones) ? card.milestones : [];
     const archivedHtml = archived.length ? `<div class="story-draft-card">
       <div class="story-card-head"><strong>已归档历程（按需召回）</strong><span class="story-pill accent">${archived.length} 条</span></div>
-      ${archived.map(ms => `<div style="padding:6px 0;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:4px">
+      ${archived.map(ms => {
+        const isVerifiedProse = ms.excerptSource === 'prose' || (!ms.excerptSource && ms.verified === true);
+        const excerptLabel = isVerifiedProse ? '原文' : '整理说法（待核对）';
+        return `<div style="padding:6px 0;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:4px">
         <div class="story-card-meta">
           <span class="story-pill">${esc(ms.field || '历程')}</span>
-          ${Number.isInteger(ms.floor) ? `<span class="story-pill">第 ${ms.floor} 楼</span>` : ''}
+          ${Number.isInteger(ms.floor) ? `<span class="story-pill">第 ${ms.floor} 楼</span>` : (Number.isInteger(ms.sourceFloor) ? `<span class="story-pill">前情第 ${ms.sourceFloor} 楼</span>` : '')}
           ${ms.immutable ? '<span class="story-pill accent">只读封存</span>' : ''}
           ${ms.stale ? '<span class="story-pill">原文已变·待复核</span>' : ''}
           ${!ms.immutable && ms.confidence === 'guess' ? '<span class="story-pill">推测</span>' : ''}
@@ -1786,9 +1792,10 @@ export function storyApp(ctx) {
         </div>
         <p style="margin:0;font-size:12.5px;color:var(--ink)">${esc(ms.text || '')}</p>
         ${ms.excerpt ? (Number.isInteger(ms.floor)
-          ? `<button type="button" class="story-field-evidence is-clickable" data-jump-floor="${ms.floor}" data-jump-quote="${esc(ms.excerpt)}">${icon('book')}<span>原文：${esc(ms.excerpt)}</span></button>`
-          : `<div class="story-field-evidence">${icon('book')}<span>原文：${esc(ms.excerpt)}</span></div>`) : ''}
-      </div>`).join('')}
+          ? `<button type="button" class="story-field-evidence is-clickable" data-jump-floor="${ms.floor}" data-jump-quote="${esc(ms.excerpt)}">${icon('book')}<span>${excerptLabel}：${esc(ms.excerpt)}</span></button>`
+          : `<div class="story-field-evidence">${icon('book')}<span>${excerptLabel}：${esc(ms.excerpt)}</span></div>`) : ''}
+      </div>`;
+      }).join('')}
     </div>` : '';
     const historyHtml = list.map(entry => `<div class="story-draft-card">
       <div class="story-card-head"><strong>${esc(entry.label || entry.kind || '变更')}</strong><span class="story-pill">${esc(formatTime(entry.at))}</span></div>

@@ -35,24 +35,29 @@ export function measureTemplateLayout(template = '', fallbackTemplate = '') {
     };
 }
 
-function joinedLength(lengths, startIdx) {
-    const count = lengths.length - startIdx;
-    if (count <= 0) return 0;
-    let total = 0;
-    for (let i = startIdx; i < lengths.length; i++) total += lengths[i];
-    return total + (count - 1) * 2;
+function buildJoinedSuffixLengths(lengths) {
+    const n = lengths.length;
+    const suffix = new Array(n + 1);
+    suffix[n] = 0;
+    for (let i = n - 1; i >= 0; i--) {
+        suffix[i] = lengths[i] + (i === n - 1 ? 0 : 2 + suffix[i + 1]);
+    }
+    return suffix;
 }
 
-function summarySectionLengths({
-    epicLens, epicStart, epicOmitted,
-    stageLens, stageStart, stageOmitted, stageIndexLen,
-    storyLens, storyStart, storyOmitted,
+function summarySectionLengthsFromTotals({
+    keptEpicLen, epicCount, epicOmitted,
+    keptStageLen, stageCount, stageOmitted, stageIndexLen,
+    keptStoryLen, storyCount, storyOmitted,
+    omitEmptyNotes = false,
 }) {
-    const epicNoteLen = epicOmitted > 0 ? (`（更早 ${epicOmitted} 段多次总结因总预算限制已省略）`).length : 0;
-    const stageNoteLen = stageOmitted > 0 ? (`（更早 ${stageOmitted} 段阶段总结因总预算限制已省略）`).length : 0;
-    const storyNoteLen = storyOmitted > 0 ? (`（更早 ${storyOmitted} 条普通摘要因总预算限制已省略）`).length : 0;
+    const epicNoteLen = epicOmitted > 0 && (!omitEmptyNotes || epicCount > 0)
+        ? (`（更早 ${epicOmitted} 段多次总结因总预算限制已省略）`).length : 0;
+    const stageNoteLen = stageOmitted > 0 && (!omitEmptyNotes || stageCount > 0)
+        ? (`（更早 ${stageOmitted} 段阶段总结因总预算限制已省略）`).length : 0;
+    const storyNoteLen = storyOmitted > 0 && (!omitEmptyNotes || storyCount > 0)
+        ? (`（更早 ${storyOmitted} 条普通摘要因总预算限制已省略）`).length : 0;
 
-    const keptEpicLen = joinedLength(epicLens, epicStart);
     let epicPartLen = 0;
     if (keptEpicLen > 0 && epicNoteLen > 0) epicPartLen = epicNoteLen + 2 + keptEpicLen;
     else if (keptEpicLen > 0) epicPartLen = keptEpicLen;
@@ -61,7 +66,6 @@ function summarySectionLengths({
     const stageParts = [];
     if (stageIndexLen > 0) stageParts.push(stageIndexLen);
     if (stageNoteLen > 0) stageParts.push(stageNoteLen);
-    const keptStageLen = joinedLength(stageLens, stageStart);
     if (keptStageLen > 0) stageParts.push(keptStageLen);
     const stagePartLen = stageParts.length
         ? '## 阶段总结\n'.length + stageParts.reduce((s, n) => s + n, 0) + (stageParts.length - 1) * 2
@@ -73,7 +77,6 @@ function summarySectionLengths({
 
     const storyParts = [];
     if (storyNoteLen > 0) storyParts.push(storyNoteLen);
-    const keptStoryLen = joinedLength(storyLens, storyStart);
     if (keptStoryLen > 0) storyParts.push(keptStoryLen);
     const memoryLen = storyParts.length
         ? '## 普通剧情摘要\n'.length + storyParts.reduce((s, n) => s + n, 0) + (storyParts.length - 1) * 2
@@ -133,6 +136,9 @@ export function planMemoryBudget({
     const epicLens = epicTexts.map(s => s.length);
     const stageLens = stageTexts.map(s => s.length);
     const storyLens = storyTexts.map(s => s.length);
+    const epicSuffix = buildJoinedSuffixLengths(epicLens);
+    const stageSuffix = buildJoinedSuffixLengths(stageLens);
+    const storySuffix = buildJoinedSuffixLengths(storyLens);
     const stageIndexStr = String(stageIndex || '');
     const timeStr = String(timeText || '');
     const factsStr = String(factsText || '');
@@ -148,15 +154,28 @@ export function planMemoryBudget({
     let stageStart = 0;
     let storyStart = 0;
 
-    const currentRendered = () => {
-        const { summaryLen, memoryLen } = summarySectionLengths({
-            epicLens, epicStart, epicOmitted: epicStart,
-            stageLens, stageStart, stageOmitted: stageStart, stageIndexLen: stageIndexStr.length,
-            storyLens, storyStart, storyOmitted: storyStart,
+    const measureTotalsRendered = (e, st, sy, vecLen, { omitEmptyNotes = false } = {}) => {
+        const { summaryLen, memoryLen } = summarySectionLengthsFromTotals({
+            keptEpicLen: e.joinedLen, epicCount: e.count, epicOmitted: e.total - e.count,
+            keptStageLen: st.joinedLen, stageCount: st.count, stageOmitted: st.total - st.count, stageIndexLen: stageIndexStr.length,
+            keptStoryLen: sy.joinedLen, storyCount: sy.count, storyOmitted: sy.total - sy.count,
+            omitEmptyNotes,
         });
-        const memLen = combinedMemoryLength(summaryLen, memoryLen, timeStr.length, finalVector.length);
+        const memLen = combinedMemoryLength(summaryLen, memoryLen, timeStr.length, vecLen);
         return totalRenderedFromMemoryLen(memLen);
     };
+
+    const measureCandidateRendered = (eStart, stStart, syStart, vecLen) => {
+        const { summaryLen, memoryLen } = summarySectionLengthsFromTotals({
+            keptEpicLen: epicSuffix[eStart] || 0, epicCount: epicLens.length - eStart, epicOmitted: eStart,
+            keptStageLen: stageSuffix[stStart] || 0, stageCount: stageLens.length - stStart, stageOmitted: stStart, stageIndexLen: stageIndexStr.length,
+            keptStoryLen: storySuffix[syStart] || 0, storyCount: storyLens.length - syStart, storyOmitted: syStart,
+        });
+        const memLen = combinedMemoryLength(summaryLen, memoryLen, timeStr.length, vecLen);
+        return totalRenderedFromMemoryLen(memLen);
+    };
+
+    const currentRendered = () => measureCandidateRendered(epicStart, stageStart, storyStart, finalVector.length);
 
     if (enabled && currentRendered() > budget) {
         while (storyStart < storyLens.length && currentRendered() > budget) {
@@ -170,16 +189,36 @@ export function planMemoryBudget({
         }
     }
 
+    const epicPick = { total: epicLens.length, start: epicStart, extra: [], joinedLen: epicSuffix[epicStart] || 0, count: epicLens.length - epicStart };
+    const stagePick = { total: stageLens.length, start: stageStart, extra: [], joinedLen: stageSuffix[stageStart] || 0, count: stageLens.length - stageStart };
+    const storyPick = { total: storyLens.length, start: storyStart, extra: [], joinedLen: storySuffix[storyStart] || 0, count: storyLens.length - storyStart };
+
+    const materializeKeptIndices = pick => {
+        const out = [];
+        for (let j = pick.extra.length - 1; j >= 0; j -= 1) out.push(pick.extra[j]);
+        for (let j = pick.start; j < pick.total; j += 1) out.push(j);
+        return out;
+    };
+
     const buildSummarySections = ({ omitEmptyNotes = false } = {}) => {
-        const keptEpicTexts = epicTexts.slice(epicStart);
-        const keptStageTexts = stageTexts.slice(stageStart);
-        const keptStoryTexts = storyTexts.slice(storyStart);
-        const stageNote = stageStart > 0 && (!omitEmptyNotes || keptStageTexts.length > 0)
-            ? `（更早 ${stageStart} 段阶段总结因总预算限制已省略）` : '';
-        const epicNote = epicStart > 0 && (!omitEmptyNotes || keptEpicTexts.length > 0)
-            ? `（更早 ${epicStart} 段多次总结因总预算限制已省略）` : '';
-        const storyNote = storyStart > 0 && (!omitEmptyNotes || keptStoryTexts.length > 0)
-            ? `（更早 ${storyStart} 条普通摘要因总预算限制已省略）` : '';
+        const keptEpicIndices = materializeKeptIndices(epicPick);
+        const keptStageIndices = materializeKeptIndices(stagePick);
+        const keptStoryIndices = materializeKeptIndices(storyPick);
+        const keptEpicTexts = keptEpicIndices.map(idx => epicTexts[idx]);
+        const keptStageTexts = keptStageIndices.map(idx => stageTexts[idx]);
+        const keptStoryTexts = keptStoryIndices.map(idx => storyTexts[idx]);
+        const epicOmitted = epicPick.total - epicPick.count;
+        const stageOmitted = stagePick.total - stagePick.count;
+        const storyOmitted = storyPick.total - storyPick.count;
+        const epicPrefix = epicPick.extra.length ? '另有' : '更早';
+        const stagePrefix = stagePick.extra.length ? '另有' : '更早';
+        const storyPrefix = storyPick.extra.length ? '另有' : '更早';
+        const stageNote = stageOmitted > 0 && (!omitEmptyNotes || keptStageTexts.length > 0)
+            ? `（${stagePrefix} ${stageOmitted} 段阶段总结因总预算限制已省略）` : '';
+        const epicNote = epicOmitted > 0 && (!omitEmptyNotes || keptEpicTexts.length > 0)
+            ? `（${epicPrefix} ${epicOmitted} 段多次总结因总预算限制已省略）` : '';
+        const storyNote = storyOmitted > 0 && (!omitEmptyNotes || keptStoryTexts.length > 0)
+            ? `（${storyPrefix} ${storyOmitted} 条普通摘要因总预算限制已省略）` : '';
         const summary = [
             (keptEpicTexts.length || epicNote) ? [epicNote, ...keptEpicTexts].filter(Boolean).join('\n\n') : '',
             (keptStageTexts.length || stageIndexStr || stageNote)
@@ -198,21 +237,25 @@ export function planMemoryBudget({
         return totalRenderedFromMemoryLen(memLen);
     };
 
-    if (enabled && measureBuiltRendered(summarySection, storySection, finalVector) > budget) {
-        if (storyStart === storyLens.length && storySection) {
-            storySection = '';
-        }
-        if (measureBuiltRendered(summarySection, storySection, finalVector) > budget
-            && stageStart === stageLens.length && epicStart === epicLens.length && summarySection) {
-            summarySection = '';
-        }
-        // Clear dangling omission notes if summary shells alone still exceed a tight budget.
+    const trimEmptySummaryShells = () => {
         if (measureBuiltRendered(summarySection, storySection, finalVector) > budget) {
-            const slim = buildSummarySections({ omitEmptyNotes: true });
-            summarySection = slim.summary;
-            storySection = slim.memory;
+            if (storyPick.count === 0 && storySection) {
+                storySection = '';
+            }
+            if (measureBuiltRendered(summarySection, storySection, finalVector) > budget
+                && stagePick.count === 0 && epicPick.count === 0 && summarySection) {
+                summarySection = '';
+            }
+            // Clear dangling omission notes if summary shells alone still exceed a tight budget.
+            if (measureBuiltRendered(summarySection, storySection, finalVector) > budget) {
+                const slim = buildSummarySections({ omitEmptyNotes: true });
+                summarySection = slim.summary;
+                storySection = slim.memory;
+            }
         }
-    }
+    };
+
+    if (enabled) trimEmptySummaryShells();
 
     // Whole-entry vector trimming: never slice mid-sentence (which could truncate negation words).
     const allHits = Array.isArray(vectorHits) ? vectorHits : null;
@@ -257,6 +300,45 @@ export function planMemoryBudget({
         }
     }
 
+    // Backfill complete summaries newest-to-oldest when dropping oversized whole vector hits freed up budget
+    // or when an oversized newer chapter left a tier empty — skip oversized single chapters and continue
+    // backward so smaller older complete chapters still fit, then emit kept blocks in chronological order.
+    if (enabled && (epicPick.start > 0 || stagePick.start > 0 || storyPick.start > 0)) {
+        let backfilled = false;
+        const backfillTier = (pick, lens, makeMeasureArgs) => {
+            if (pick.start <= 0) return;
+            const shouldScan = vectorTrimmed || pick.count === 0 || lens[pick.start - 1] > budget;
+            if (!shouldScan) return;
+            for (let idx = pick.start - 1; idx >= 0; idx -= 1) {
+                const len = lens[idx];
+                if (len > budget) continue;
+                const nextJoined = pick.count > 0 ? pick.joinedLen + 2 + len : len;
+                const nextCount = pick.count + 1;
+                const candidatePick = { total: pick.total, joinedLen: nextJoined, count: nextCount };
+                const [eArg, stArg, syArg] = makeMeasureArgs(candidatePick);
+                if (measureTotalsRendered(eArg, stArg, syArg, finalVector.length, { omitEmptyNotes: true }) <= budget) {
+                    if (idx === pick.start - 1 && pick.extra.length === 0) {
+                        pick.start = idx;
+                    } else {
+                        pick.extra.push(idx);
+                    }
+                    pick.joinedLen = nextJoined;
+                    pick.count = nextCount;
+                    backfilled = true;
+                }
+            }
+        };
+        backfillTier(epicPick, epicLens, cand => [cand, stagePick, storyPick]);
+        backfillTier(stagePick, stageLens, cand => [epicPick, cand, storyPick]);
+        backfillTier(storyPick, storyLens, cand => [epicPick, stagePick, cand]);
+        if (backfilled) {
+            const rebuilt = buildSummarySections({ omitEmptyNotes: false });
+            summarySection = rebuilt.summary;
+            storySection = rebuilt.memory;
+            trimEmptySummaryShells();
+        }
+    }
+
     const sources = {
         summary: summarySection,
         memory: storySection,
@@ -272,12 +354,18 @@ export function planMemoryBudget({
     const exceeded = Boolean(enabled && renderedChars > budget);
     const exceededBy = exceeded ? renderedChars - budget : 0;
 
-    const keptEpicBlocks = (epicBlocks || []).slice(epicStart);
-    const keptStageBlocks = (stageBlocks || []).slice(stageStart);
-    const keptStoryBlocks = (storyBlocks || []).slice(storyStart);
-    const omittedEpicBlocks = (epicBlocks || []).slice(0, epicStart);
-    const omittedStageBlocks = (stageBlocks || []).slice(0, stageStart);
-    const omittedStoryBlocks = (storyBlocks || []).slice(0, storyStart);
+    const keptEpicIdx = materializeKeptIndices(epicPick);
+    const keptStageIdx = materializeKeptIndices(stagePick);
+    const keptStoryIdx = materializeKeptIndices(storyPick);
+    const keptEpicSet = new Set(keptEpicIdx);
+    const keptStageSet = new Set(keptStageIdx);
+    const keptStorySet = new Set(keptStoryIdx);
+    const keptEpicBlocks = keptEpicIdx.map(idx => epicBlocks[idx]);
+    const keptStageBlocks = keptStageIdx.map(idx => stageBlocks[idx]);
+    const keptStoryBlocks = keptStoryIdx.map(idx => storyBlocks[idx]);
+    const omittedEpicBlocks = (epicBlocks || []).filter((_, idx) => !keptEpicSet.has(idx));
+    const omittedStageBlocks = (stageBlocks || []).filter((_, idx) => !keptStageSet.has(idx));
+    const omittedStoryBlocks = (storyBlocks || []).filter((_, idx) => !keptStorySet.has(idx));
 
     const keptEpicHashes = new Set(keptEpicBlocks.map(item => item?.hash).filter(Boolean));
     const keptStageHashes = new Set(keptStageBlocks.map(item => item?.hash).filter(Boolean));
@@ -289,7 +377,10 @@ export function planMemoryBudget({
         ...omittedStoryBlocks.map(item => item?.hash),
     ].filter(Boolean));
 
-    const trimmed = storyStart > 0 || stageStart > 0 || epicStart > 0 || vectorTrimmed;
+    const omittedStories = omittedStoryBlocks.length;
+    const omittedStages = omittedStageBlocks.length;
+    const omittedEpics = omittedEpicBlocks.length;
+    const trimmed = omittedStories > 0 || omittedStages > 0 || omittedEpics > 0 || vectorTrimmed;
 
     return {
         memory,
@@ -304,9 +395,9 @@ export function planMemoryBudget({
             exceeded,
             exceededBy,
             trimmed,
-            omittedStories: storyStart,
-            omittedStages: stageStart,
-            omittedEpics: epicStart,
+            omittedStories,
+            omittedStages,
+            omittedEpics,
             vectorTrimmed,
             actualVectorCount,
             omittedVectorCount,

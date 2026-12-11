@@ -204,6 +204,28 @@ export function normalizeFieldConfidence(raw, kind) {
     return out;
 }
 
+export function normalizeSwipeVariantKey(rawKey = '') {
+    const s = String(rawKey || '').trim();
+    if (!s) return '';
+    if (s.startsWith('swipe:')) return s;
+    // Legacy format `${swipeId}:${swipeCount}` (e.g. `0:1`, `0:2`, `-1:0`) -> normalize to stable `swipe:<id>`
+    // so regenerating extra candidate swipes and switching back to swipe 0 preserves the original variant identity.
+    const legacy = /^(-?\d+):(\d+)$/.exec(s);
+    if (legacy) {
+        const id = Number(legacy[1]);
+        return `swipe:${id >= 0 ? id : 0}`;
+    }
+    if (/^\d+$/.test(s)) return `swipe:${Number(s)}`;
+    return s;
+}
+
+export function sameSwipeVariant(savedKey, liveKey) {
+    const a = normalizeSwipeVariantKey(savedKey);
+    if (!a) return true;
+    const b = normalizeSwipeVariantKey(liveKey);
+    return a === b;
+}
+
 export function normalizeEvidenceEntry(raw, fallbackFloor = null) {
     if (typeof raw === 'string') {
         const quote = text(raw, 48);
@@ -217,18 +239,28 @@ export function normalizeEvidenceEntry(raw, fallbackFloor = null) {
     const note = text(raw.note ?? '', 64);
     const quote = text(raw.quote ?? raw.excerpt ?? raw.text ?? raw.snippet ?? raw.source ?? '', 64);
     if (!quote) return null;
-    const parsedFloor = Number.isInteger(raw.floor) ? raw.floor
-        : (raw.floor !== '' && raw.floor != null && Number.isInteger(Number(raw.floor)) ? Number(raw.floor) : null);
-    const refs = parsedFloor != null ? [parsedFloor] : extractFloorRefs(note || quote, { max: 1 });
-    const floor = refs.length ? refs[0] : (Number.isInteger(fallbackFloor) ? fallbackFloor : null);
+    const sourceChatId = typeof raw.sourceChatId === 'string' && raw.sourceChatId.trim() ? raw.sourceChatId.trim().slice(0, 120) : '';
+    const parsedSourceFloor = Number.isInteger(raw.sourceFloor) ? raw.sourceFloor
+        : (raw.sourceFloor !== '' && raw.sourceFloor != null && Number.isInteger(Number(raw.sourceFloor)) ? Number(raw.sourceFloor) : null);
+    const parsedFloor = raw.floor === null ? null
+        : (Number.isInteger(raw.floor) ? raw.floor
+            : (raw.floor !== '' && raw.floor != null && Number.isInteger(Number(raw.floor)) ? Number(raw.floor) : null));
+    const refs = parsedFloor != null || sourceChatId ? (parsedFloor != null ? [parsedFloor] : []) : extractFloorRefs(note || quote, { max: 1 });
+    const floor = sourceChatId && parsedFloor == null
+        ? null
+        : (refs.length ? refs[0] : (Number.isInteger(fallbackFloor) ? fallbackFloor : null));
     const textHash = typeof raw.textHash === 'string' && raw.textHash.trim() ? raw.textHash.trim().slice(0, 32) : '';
-    const swipeKey = typeof raw.swipeKey === 'string' && raw.swipeKey.trim() ? raw.swipeKey.trim().slice(0, 24) : '';
+    const swipeKey = typeof raw.swipeKey === 'string' && raw.swipeKey.trim()
+        ? normalizeSwipeVariantKey(raw.swipeKey.trim()).slice(0, 24)
+        : '';
     const stale = raw.stale === true;
     return {
         quote,
         ...(excerpt && excerpt !== quote ? { excerpt } : {}),
         ...(note && note !== quote ? { note } : {}),
         ...(floor != null ? { floor } : {}),
+        ...(sourceChatId ? { sourceChatId } : {}),
+        ...(parsedSourceFloor != null && parsedSourceFloor >= 0 ? { sourceFloor: parsedSourceFloor } : {}),
         ...(textHash ? { textHash } : {}),
         ...(swipeKey ? { swipeKey } : {}),
         ...(stale ? { stale: true } : {}),
@@ -262,11 +294,11 @@ export function auditStaleFieldEvidence(facts, fingerprintForFloor) {
         const locked = new Set(Array.isArray(card.userFields) ? card.userFields : []);
         if (card.fieldEvidence && typeof card.fieldEvidence === 'object') {
             for (const [field, ev] of Object.entries(card.fieldEvidence)) {
-                if (!ev || !Number.isInteger(ev.floor) || !ev.textHash) continue;
+                if (!ev || ev.sourceChatId || !Number.isInteger(ev.floor) || !ev.textHash) continue;
                 const live = fingerprintForFloor(ev.floor);
                 const changed = !live
                     || live.textHash !== ev.textHash
-                    || (typeof ev.swipeKey === 'string' && ev.swipeKey && live.swipeKey !== ev.swipeKey);
+                    || (typeof ev.swipeKey === 'string' && ev.swipeKey && !sameSwipeVariant(ev.swipeKey, live.swipeKey));
                 if (!changed) {
                     if (ev.stale) {
                         delete ev.stale;
@@ -285,11 +317,11 @@ export function auditStaleFieldEvidence(facts, fingerprintForFloor) {
         for (const list of [card.milestones, card.milestoneArchive]) {
             if (!Array.isArray(list) || !list.length) continue;
             for (const ms of list) {
-                if (!ms || !Number.isInteger(ms.floor) || !ms.textHash) continue;
+                if (!ms || ms.sourceChatId || !Number.isInteger(ms.floor) || !ms.textHash) continue;
                 const live = fingerprintForFloor(ms.floor);
                 const changed = !live
                     || live.textHash !== ms.textHash
-                    || (typeof ms.swipeKey === 'string' && ms.swipeKey && live.swipeKey !== ms.swipeKey);
+                    || (typeof ms.swipeKey === 'string' && ms.swipeKey && !sameSwipeVariant(ms.swipeKey, live.swipeKey));
                 if (!changed) {
                     if (ms.stale) {
                         delete ms.stale;
@@ -389,9 +421,11 @@ function milestoneTokens(value) {
 function milestonesLookNearDuplicate(a, b) {
     if (!a || !b || a.field !== b.field) return false;
     if ((a.floor ?? null) !== (b.floor ?? null)) return false;
+    if ((a.sourceChatId || '') !== (b.sourceChatId || '')) return false;
+    if ((a.sourceFloor ?? null) !== (b.sourceFloor ?? null)) return false;
     // Different provenance versions of the same floor must never collapse into one record.
     if (a.textHash && b.textHash && a.textHash !== b.textHash) return false;
-    if (a.swipeKey && b.swipeKey && a.swipeKey !== b.swipeKey) return false;
+    if (a.swipeKey && b.swipeKey && !sameSwipeVariant(a.swipeKey, b.swipeKey)) return false;
     // Structured transition endpoints must match exactly when present.
     if ((a.from || b.from) && normalizeName(a.from) !== normalizeName(b.from)) return false;
     if ((a.to || b.to) && normalizeName(a.to) !== normalizeName(b.to)) return false;
@@ -420,13 +454,23 @@ function mergeMilestoneRecord(prev, incoming) {
     const prevImp = Number.isFinite(Number(prev.importance)) ? Number(prev.importance) : 0;
     const nextImp = Number.isFinite(Number(incoming.importance)) ? Number(incoming.importance) : 0;
     const importance = Math.max(prevImp, nextImp);
+    const preferIncomingExcerpt = incoming.excerpt && (
+        !prev.excerpt
+        || (incoming.excerptSource === 'prose' && prev.excerptSource !== 'prose')
+    );
+    const excerptSource = (prev.excerptSource === 'prose' || incoming.excerptSource === 'prose')
+        ? 'prose'
+        : (prev.excerptSource || incoming.excerptSource || '');
     return {
         ...prev,
         ...(incoming.immutable ? { immutable: true } : {}),
         ...(incoming.verified ? { verified: true } : {}),
         ...(confidence ? { confidence } : {}),
         ...(importance > 0 ? { importance } : {}),
-        ...(!prev.excerpt && incoming.excerpt ? { excerpt: incoming.excerpt } : {}),
+        ...(preferIncomingExcerpt ? { excerpt: incoming.excerpt } : {}),
+        ...(excerptSource ? { excerptSource } : {}),
+        ...(!prev.sourceChatId && incoming.sourceChatId ? { sourceChatId: incoming.sourceChatId } : {}),
+        ...(prev.sourceFloor == null && Number.isInteger(incoming.sourceFloor) ? { sourceFloor: incoming.sourceFloor } : {}),
         ...(!prev.textHash && incoming.textHash ? { textHash: incoming.textHash } : {}),
         ...(!prev.swipeKey && incoming.swipeKey ? { swipeKey: incoming.swipeKey } : {}),
         ...(incoming.stale ? { stale: true } : (prev.stale && incoming.stale === false ? {} : (prev.stale ? { stale: true } : {}))),
@@ -439,17 +483,24 @@ export function normalizeMilestone(raw) {
     const body = clip(text(raw.text, 240), milestoneTextChars);
     if (!field || !body) return null;
     const floor = Number.isInteger(Number(raw.floor)) && raw.floor !== '' && raw.floor != null ? Number(raw.floor) : null;
+    const sourceChatId = typeof raw.sourceChatId === 'string' && raw.sourceChatId.trim() ? raw.sourceChatId.trim().slice(0, 120) : '';
+    const sourceFloor = Number.isInteger(Number(raw.sourceFloor)) && raw.sourceFloor !== '' && raw.sourceFloor != null && Number(raw.sourceFloor) >= 0
+        ? Number(raw.sourceFloor)
+        : null;
     const from = raw.from ? clip(text(raw.from, 160), 80) : '';
     const to = raw.to ? clip(text(raw.to, 160), 80) : '';
     const excerpt = raw.excerpt ? clip(text(raw.excerpt, 160), 80) : '';
+    const excerptSource = raw.excerptSource === 'prose' || raw.excerptSource === 'model' ? raw.excerptSource : '';
     const textHash = typeof raw.textHash === 'string' && raw.textHash.trim() ? raw.textHash.trim().slice(0, 32) : '';
-    const swipeKey = typeof raw.swipeKey === 'string' && raw.swipeKey.trim() ? raw.swipeKey.trim().slice(0, 32) : '';
+    const swipeKey = typeof raw.swipeKey === 'string' && raw.swipeKey.trim()
+        ? normalizeSwipeVariantKey(raw.swipeKey.trim()).slice(0, 32)
+        : '';
     const confidence = typeof raw.confidence === 'string' ? normalizeConfidence(raw.confidence) : '';
     const rawImp = Number(raw.importance);
     const importance = Number.isFinite(rawImp) && rawImp >= 1 && rawImp <= 100 ? Math.round(rawImp) : null;
     const id = typeof raw.id === 'string' && raw.id.trim()
         ? raw.id.trim().slice(0, 48)
-        : `ms-${getHash(`${field}|${floor ?? ''}|${normalizeName(body)}`)}`;
+        : `ms-${getHash(`${field}|${sourceChatId}|${floor ?? sourceFloor ?? ''}|${normalizeName(body)}`)}`;
     return {
         id,
         field,
@@ -457,7 +508,10 @@ export function normalizeMilestone(raw) {
         ...(from ? { from } : {}),
         ...(to ? { to } : {}),
         floor,
+        ...(sourceChatId ? { sourceChatId } : {}),
+        ...(sourceFloor != null ? { sourceFloor } : {}),
         ...(excerpt ? { excerpt } : {}),
+        ...(excerptSource ? { excerptSource } : {}),
         ...(textHash ? { textHash } : {}),
         ...(swipeKey ? { swipeKey } : {}),
         ...(confidence ? { confidence } : {}),
@@ -473,8 +527,10 @@ export function normalizeMilestone(raw) {
 
 function milestonesConflictOnProvenance(a, b) {
     if (!a || !b) return false;
+    if ((a.sourceChatId || '') !== (b.sourceChatId || '')) return true;
+    if ((a.sourceFloor ?? null) !== (b.sourceFloor ?? null)) return true;
     if (a.textHash && b.textHash && a.textHash !== b.textHash) return true;
-    if (a.swipeKey && b.swipeKey && a.swipeKey !== b.swipeKey) return true;
+    if (a.swipeKey && b.swipeKey && !sameSwipeVariant(a.swipeKey, b.swipeKey)) return true;
     return false;
 }
 
@@ -499,7 +555,7 @@ function dedupeMilestoneList(rawList) {
     for (const raw of Array.isArray(rawList) ? rawList : []) {
         const item = normalizeMilestone(raw);
         if (!item) continue;
-        const bucketKey = `${item.field}|${item.floor ?? ''}`;
+        const bucketKey = `${item.field}|${item.sourceChatId || ''}|${item.floor ?? ''}|${item.sourceFloor ?? ''}`;
         const idCandidates = byId.get(item.id) || [];
         const bucketCandidates = byBucket.get(bucketKey) || [];
         let matchIdx = -1;
@@ -518,7 +574,7 @@ function dedupeMilestoneList(rawList) {
         }
         if (matchIdx < 0) {
             if (idCandidates.length) {
-                const verSuffix = getHash(`${item.textHash || ''}|${item.swipeKey || ''}|${out.length}`).slice(0, 6);
+                const verSuffix = getHash(`${item.sourceChatId || ''}|${item.sourceFloor ?? ''}|${item.textHash || ''}|${normalizeSwipeVariantKey(item.swipeKey)}|${out.length}`).slice(0, 6);
                 item.id = `${item.id.slice(0, 41)}-${verSuffix}`;
             }
             const nextIdx = out.length;
@@ -605,6 +661,9 @@ function snapshotMilestoneRefs(list) {
         verified: !!m?.verified,
         immutable: !!m?.immutable,
         importance: m?.importance ?? null,
+        excerptSource: m?.excerptSource || '',
+        sourceChatId: m?.sourceChatId || '',
+        sourceFloor: m?.sourceFloor ?? null,
     }));
 }
 
@@ -620,7 +679,10 @@ function matchesMilestoneRefs(list, snap) {
             || (a?.confidence || '') !== b.confidence
             || !!a?.verified !== b.verified
             || !!a?.immutable !== b.immutable
-            || (a?.importance ?? null) !== b.importance) {
+            || (a?.importance ?? null) !== b.importance
+            || (a?.excerptSource || '') !== b.excerptSource
+            || (a?.sourceChatId || '') !== b.sourceChatId
+            || (a?.sourceFloor ?? null) !== b.sourceFloor) {
             return false;
         }
     }
@@ -727,10 +789,178 @@ function segmentStillPresent(seg, nextSegments, nextFullLower) {
     return false;
 }
 
+const OWNERSHIP_TRANSFER_RE = /(?:交给|交予|交到|交还|转交|递给|递予|送给|赠予|赠给|赠送|赐予|赐给|赏给|托付|交付|让给|留给|还给|归于|归给|归|属于|所有|归属|拿走|拿起|拿回|夺走|抢走|偷走|捡起|拾起|收下|收好|收入|收回|收起|收着|揣进|揣入|戴上|佩戴|佩在|握着|握在|攥在|拿着|持有|保管|掌管|执掌|占有|买下|购得|获得|拿到|得到|取走|带走|落入|落在|易主|转手|继承|接过|接下|给了|递了|送了|归了|拥有|贴身藏好|藏好|藏起|藏着|藏在|锁回|锁进|锁在|放回|留在|留着|带在身上|随身携带|随身带着|贴身带着|贴身佩戴|存放在|\b(?:give|gave|given|hand|handed|pass|passed|belong|belongs|own|owns|owned|hold|holds|held|keep|keeps|kept|take|took|taken|receive|received|possess|possesses|custody)\b)/i;
+const OWNERSHIP_GIVER_ARROW_RE = /(?:交给|交予|交到|交还|转交|递给|递予|送给|赠予|赠给|赠送|赐予|赐给|赏给|托付给?|交付给?|让给|留给|还给|给了|递了|送了|归于|归给|归)\s*(?:了)?/;
+const OWNERSHIP_RECIPIENT_SELF_RE = /(?:拿走|拿起|拿回|夺走|抢走|偷走|捡起|拾起|收下|收好|收入|收回|收起|收着|揣进|揣入|戴上|佩戴|佩在|握着|握在|攥在|拿着|持有|保管|掌管|执掌|占有|买下|购得|获得|拿到|得到|取走|带走|继承|接过|接下|拥有|所有|归属|属于|贴身藏好|藏好|藏起|藏着|藏在|锁回|锁进|锁在|放回|留在|留着|带在身上|随身携带|随身带着|贴身带着|贴身佩戴|存放在|\b(?:own|owns|owned|hold|holds|held|keep|keeps|kept|take|took|taken|receive|received|possess|possesses|belong|belongs)\b)/i;
+const OWNERSHIP_RETAIN_PREFIX_RE = /(?:仍然|依然|依旧|仍旧|还是|仍|一直|始终)/;
+const OWNERSHIP_PAST_PREFIX_RE = /(?:原本|本来|原先|此前|以前|曾|曾经|过去)/;
+const OWNERSHIP_RECLAIM_RE = /(?:收回|收了回去|收了回来|收归|拿回|拿了回去|取回|夺回|抢回|要回|还回|还了回去|退回|退还|放回原处|锁回|重新收好|物归原主)/;
+const TEMPORARY_INSPECT_RE = /(?:递给|递予|交给|交予|借给|拿给)[^，,。！？!?；;\n]{0,12}(?:看|瞧|端详|端看|鉴赏|验看|一观|一眼|翻看|试戴|观摩)/;
+const ITEM_PRONOUN_RE = /(?:它|此物|这件|那件|这枚|那枚|这把|那把|这块|那块|这只|那只|这支|那支)/;
+const BA_OBJECT_RE = /(?:把|将)([^，,。！？!?；;\n]{1,22}?)(?:交给|交予|交到|交还|转交|递给|递予|送给|赠予|赠给|赠送|赐予|赐给|赏给|托付|交付|让给|留给|还给|给了|递了|送了|拿走|拿起|拿回|夺走|抢走|偷走|捡起|拾起|收下|收好|收回|收起|锁回|锁进|锁在|放回|藏好|藏起|贴身藏好|带走|取走|借给)/;
+const ANOTHER_OBJECT_RE = /另一[把件枚块只支个条张份本颗串根面枚]?|别的|其他/;
+
+function resolveOwnerNameVariants(ownerVal, allCards = []) {
+    const clean = String(ownerVal || '').replace(/【[^】]*】/g, '').trim();
+    if (!clean) return [];
+    const card = Array.isArray(allCards) ? findCard(allCards, clean, 'person') : null;
+    const names = card ? [clean, ...cardNameList(card)] : [clean];
+    return [...new Set(names.filter(n => n.length >= 2))];
+}
+
+function textMentionsAnyName(haystack, names) {
+    if (!haystack || !names.length) return false;
+    const lower = String(haystack).toLowerCase();
+    return names.some(n => lower.includes(n.toLowerCase()));
+}
+
+function verifyOwnershipTransferGrounding({ snippetText = '', card = null, from = '', to = '', allCards = [] } = {}) {
+    const rawSnippet = String(snippetText || '').trim();
+    if (!rawSnippet) return { ok: false, code: 'no_live_floor_text' };
+    const toNames = resolveOwnerNameVariants(to, allCards);
+    if (!toNames.length) return { ok: false, code: 'ungrounded_ownership_transfer' };
+    const fromNames = resolveOwnerNameVariants(from, allCards).filter(n => !toNames.some(t => normalizeName(t) === normalizeName(n)));
+    const otherNames = (Array.isArray(allCards) ? allCards : [])
+        .filter(c => c && c.kind === 'person')
+        .flatMap(c => cardNameList(c))
+        .filter(n => !toNames.some(t => normalizeName(t) === normalizeName(n)));
+    const otherItemCards = (Array.isArray(allCards) ? allCards : [])
+        .filter(c => c && c.kind === 'item' && c.id !== card?.id);
+
+    const clauseMentionsOtherItem = clause => {
+        if (ANOTHER_OBJECT_RE.test(clause)) return true;
+        return otherItemCards.some(other => cardMentions(other, clause) > 0);
+    };
+
+    const sentences = splitEvidenceSentences(rawSnippet);
+    let prevSentenceHadItem = false;
+    let lastTransferToNew = null;
+    let lastRetainedByOldOrder = -1;
+    let lastNegatedToNewOrder = -1;
+
+    for (let sIdx = 0; sIdx < sentences.length; sIdx++) {
+        const sentence = sentences[sIdx];
+        if (QUESTION_ENDING_RE.test(sentence)) continue;
+        const mentionsItemInSentence = clauseMentionsTarget(sentence, card, card?.name);
+        const sentenceHasItem = mentionsItemInSentence || (prevSentenceHadItem && ITEM_PRONOUN_RE.test(sentence));
+        if (mentionsItemInSentence) prevSentenceHadItem = true;
+        if (!sentenceHasItem) continue;
+
+        const clauses = splitEvidenceClauses(sentence);
+        let sentenceUncertainScope = false;
+        let activeItemBound = !mentionsItemInSentence && prevSentenceHadItem && ITEM_PRONOUN_RE.test(clauses[0] || '');
+
+        for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
+            const clause = clauses[cIdx];
+            const order = sIdx * 1000 + cIdx;
+            if (REALITY_CONTRAST_RE.test(clause)) {
+                sentenceUncertainScope = false;
+            } else if (UNCERTAIN_EVIDENCE_RE.test(clause)) {
+                sentenceUncertainScope = true;
+            }
+
+            // Clause-level object binding: prevent actions on another object in a sibling clause
+            // (e.g. "沈砚把白玉佩锁回柜中，同时把另一把铜钥匙交给了林晚") from being attributed to THIS item!
+            const mentionsThisItem = clauseMentionsTarget(clause, card, card?.name);
+            const baMatch = BA_OBJECT_RE.exec(clause);
+            if (mentionsThisItem) {
+                if (baMatch) {
+                    const objPhrase = String(baMatch[1] || '').trim();
+                    activeItemBound = clauseMentionsTarget(objPhrase, card, card?.name)
+                        || (ITEM_PRONOUN_RE.test(objPhrase) && !ANOTHER_OBJECT_RE.test(objPhrase));
+                } else {
+                    activeItemBound = true;
+                }
+            } else if (baMatch) {
+                const objPhrase = String(baMatch[1] || '').trim();
+                activeItemBound = clauseMentionsTarget(objPhrase, card, card?.name)
+                    || (ITEM_PRONOUN_RE.test(objPhrase) && !ANOTHER_OBJECT_RE.test(objPhrase));
+            } else if (clauseMentionsOtherItem(clause)) {
+                activeItemBound = false;
+            } else if (cIdx === 0 && prevSentenceHadItem && ITEM_PRONOUN_RE.test(clause)) {
+                activeItemBound = true;
+            }
+
+            if (sentenceUncertainScope || UNCERTAIN_EVIDENCE_RE.test(clause)) continue;
+            if (!activeItemBound) continue;
+
+            const mentionsTo = textMentionsAnyName(clause, toNames);
+            const mentionsFrom = fromNames.length > 0 && textMentionsAnyName(clause, fromNames);
+            const negated = NEGATION_EVIDENCE_RE.test(clause);
+            const hasTransferVerb = OWNERSHIP_TRANSFER_RE.test(clause);
+            const arrowMatch = OWNERSHIP_GIVER_ARROW_RE.exec(clause);
+            const afterArrow = arrowMatch ? clause.slice(arrowMatch.index + arrowMatch[0].length) : '';
+
+            // Explicit negation of transfer / possession by `to`
+            if (negated && mentionsTo && hasTransferVerb) {
+                lastNegatedToNewOrder = order;
+                continue;
+            }
+            if (negated) continue;
+
+            // Explicit immediate reclaim / lock-back without naming `to` as the reclaimer
+            // (e.g. "沈砚把白玉佩递给林晚看，又立即收回") invalidates any preceding handover.
+            if (OWNERSHIP_RECLAIM_RE.test(clause) && (!mentionsTo || mentionsFrom)) {
+                lastRetainedByOldOrder = order;
+                continue;
+            }
+
+            // Explicit counter-evidence that old holder (`from`) still retains or received back the item
+            if (mentionsFrom && !OWNERSHIP_PAST_PREFIX_RE.test(clause)) {
+                const arrowToOld = arrowMatch && textMentionsAnyName(afterArrow, fromNames) && !textMentionsAnyName(afterArrow, toNames);
+                const retainedByOld = (OWNERSHIP_RETAIN_PREFIX_RE.test(clause) && (hasTransferVerb || /(?:手里|手中|身上|处|保管|留着)/.test(clause)))
+                    || arrowToOld
+                    || (!mentionsTo && hasTransferVerb && OWNERSHIP_RECIPIENT_SELF_RE.test(clause));
+                if (retainedByOld) {
+                    lastRetainedByOldOrder = order;
+                    continue;
+                }
+            }
+
+            // Passing an item purely for temporary viewing/inspection ("递给林晚看了一眼") is NOT an ownership transfer.
+            if (TEMPORARY_INSPECT_RE.test(clause)) continue;
+
+            // Positive transfer / custody evidence for `to` (rejects passive observation like "看了一眼")
+            if (mentionsTo && hasTransferVerb) {
+                let directedToNew = false;
+                if (arrowMatch) {
+                    if (textMentionsAnyName(afterArrow, toNames)) {
+                        directedToNew = true;
+                    } else if (/^(?:他|她|其|对方|自己)/.test(afterArrow.trim()) && OWNERSHIP_RECIPIENT_SELF_RE.test(clause.slice(0, arrowMatch.index))) {
+                        directedToNew = true;
+                    }
+                } else if (OWNERSHIP_RECIPIENT_SELF_RE.test(clause)) {
+                    directedToNew = true;
+                }
+                if (directedToNew) {
+                    lastTransferToNew = {
+                        order,
+                        clause: clip(sentence.length <= 56 ? sentence : clause, 56),
+                    };
+                }
+            }
+        }
+    }
+
+    if (!lastTransferToNew) {
+        return {
+            ok: false,
+            code: (lastRetainedByOldOrder >= 0 || lastNegatedToNewOrder >= 0) ? 'ownership_counter_evidence' : 'ungrounded_ownership_transfer',
+        };
+    }
+    if (lastRetainedByOldOrder >= lastTransferToNew.order || lastNegatedToNewOrder >= lastTransferToNew.order) {
+        return { ok: false, code: 'ownership_counter_evidence' };
+    }
+    return { ok: true, code: 'grounded_ownership_transfer', matchedClause: lastTransferToNew.clause };
+}
+
 function verifyMilestoneGrounding({ card, field, from = '', to = '', ev = null, liveFloorText = '', allCards = [] } = {}) {
     // Strictly require program-read live chat prose for automatic sealing; never fall back to model-supplied quotes.
     const snippetText = String(liveFloorText || '').trim();
     if (!snippetText) return { ok: false, code: 'no_live_floor_text' };
+    if (card?.kind === 'item' && field === '持有者') {
+        return verifyOwnershipTransferGrounding({ snippetText, card, from, to, allCards });
+    }
     const base = verifySnippetGrounding({
         snippetText,
         card,
@@ -812,11 +1042,13 @@ function archiveChangeMilestones(card, change, { floor, at, entryId, trigger = '
                 if (segmentStillPresent(seg, nextSegs, nextFullLower)) continue;
                 const segFloor = extractFloorRefs(seg, { max: 1 })[0] ?? fallbackFloor;
                 const prov = resolveFloorProvenance(segFloor, prevEv);
+                const excerptMatchesProse = !!(prov.excerpt && prov.cleaned && normalizeName(prov.cleaned).includes(normalizeName(prov.excerpt)));
                 const rec = {
                     field: '经历',
                     text: seg,
                     floor: segFloor,
                     excerpt: prov.excerpt,
+                    ...(prov.excerpt ? { excerptSource: excerptMatchesProse ? 'prose' : 'model' } : {}),
                     textHash: prov.textHash,
                     swipeKey: prov.swipeKey,
                     ...(prevConf ? { confidence: prevConf } : {}),
@@ -840,6 +1072,7 @@ function archiveChangeMilestones(card, change, { floor, at, entryId, trigger = '
             const prevConf = metaConf['心境'] || metaCardConf || '';
             const moodFloor = Number.isInteger(prevEv?.floor) ? prevEv.floor : (Number.isInteger(metaAsOf['心境']) ? metaAsOf['心境'] : (card.floors?.at(-1) ?? null));
             const prov = resolveFloorProvenance(moodFloor, prevEv);
+            const excerptMatchesProse = !!(prov.excerpt && prov.cleaned && normalizeName(prov.cleaned).includes(normalizeName(prov.excerpt)));
             const rec = {
                 field: '心境',
                 text: prevMood,
@@ -847,6 +1080,7 @@ function archiveChangeMilestones(card, change, { floor, at, entryId, trigger = '
                 to: nextMood,
                 floor: moodFloor,
                 excerpt: prov.excerpt,
+                ...(prov.excerpt ? { excerptSource: excerptMatchesProse ? 'prose' : 'model' } : {}),
                 textHash: prov.textHash,
                 swipeKey: prov.swipeKey,
                 ...(prevConf ? { confidence: prevConf } : {}),
@@ -877,6 +1111,9 @@ function archiveChangeMilestones(card, change, { floor, at, entryId, trigger = '
         const hasLiveEvidence = !!(ev && !ev.stale && Number.isInteger(ev.floor) && prov.cleaned);
         let isVerified = trigger === 'user';
         let groundedExcerpt = prov.excerpt;
+        let excerptSource = prov.excerpt
+            ? ((prov.cleaned && normalizeName(prov.cleaned).includes(normalizeName(prov.excerpt))) ? 'prose' : 'model')
+            : '';
         if (!isVerified && fieldConf === 'fact' && hasLiveEvidence) {
             const grounding = verifyMilestoneGrounding({
                 card,
@@ -888,8 +1125,9 @@ function archiveChangeMilestones(card, change, { floor, at, entryId, trigger = '
                 allCards,
             });
             isVerified = grounding.ok === true;
-            if (isVerified && !groundedExcerpt && grounding.matchedClause) {
+            if (isVerified && grounding.matchedClause) {
                 groundedExcerpt = grounding.matchedClause;
+                excerptSource = 'prose';
             }
         }
         const summary = from ? `${field}：${from} → ${to || '（清空）'}` : `${field}：${to}`;
@@ -900,6 +1138,7 @@ function archiveChangeMilestones(card, change, { floor, at, entryId, trigger = '
             to,
             floor: evFloor,
             excerpt: groundedExcerpt,
+            ...(groundedExcerpt ? { excerptSource: excerptSource || 'model' } : {}),
             textHash: prov.textHash,
             swipeKey: prov.swipeKey,
             confidence: isVerified ? 'fact' : (fieldConf || ''),
@@ -950,7 +1189,10 @@ export function normalizeCard(value, index = 0) {
         timeline: (Array.isArray(value.timeline) ? value.timeline : []).filter(item => item && typeof item === 'object' && typeof item.field === 'string')
             .map(item => ({ field: item.field, from: text(item.from, 400), to: text(item.to, 400), floor: Number.isInteger(item.floor) ? item.floor : null,
                 at: typeof item.at === 'string' ? item.at : null, entryId: typeof item.entryId === 'string' ? item.entryId : null, ...(item.past ? { past: true } : {}),
-                ...(Array.isArray(item.floors) && item.floors.length ? { floors: floorList(item.floors, 8) } : {}) })).slice(-timelineCap),
+                ...(Array.isArray(item.floors) && item.floors.length ? { floors: floorList(item.floors, 8) } : {}),
+                ...(typeof item.sourceChatId === 'string' && item.sourceChatId.trim() ? { sourceChatId: item.sourceChatId.trim().slice(0, 120) } : {}),
+                ...(Number.isInteger(item.sourceFloor) && item.sourceFloor >= 0 ? { sourceFloor: item.sourceFloor } : {}),
+                ...(Array.isArray(item.sourceFloors) && item.sourceFloors.length ? { sourceFloors: floorList(item.sourceFloors, 8) } : {}) })).slice(-timelineCap),
         // The floors whose 剧情摘要 mention this card (when it was consolidated): where its facts come from, and where
         // recall can look for the old events. Floors only; the text stays in the summaries.
         floors: floorList(value.floors, cardFloorCap),
@@ -1647,12 +1889,15 @@ export function verifyConflictResolution({ openItem, card = null, verdict = '', 
     const negatedSays = [];
     const affirmCurrent = [];
     let bestAcceptFailCode = 'ungrounded_accept';
+    const isItemOwnerConflict = card?.kind === 'item' && openItem?.field === '持有者';
     for (const item of textSnippets) {
-        const saysCheck = verifySnippetGrounding({ snippetText: item.text, card, openItem, nextVal: targetSaysVal, excludeFromTokens: openItem.current || '', allCards });
+        const saysCheck = isItemOwnerConflict
+            ? verifyOwnershipTransferGrounding({ snippetText: item.text, card, from: openItem.current || '', to: targetSaysVal, allCards })
+            : verifySnippetGrounding({ snippetText: item.text, card, openItem, nextVal: targetSaysVal, excludeFromTokens: openItem.current || '', allCards });
         if (saysCheck.ok === true) {
             affirmSays.push({ item, matchedClause: saysCheck.matchedClause || '' });
         } else {
-            if (saysCheck.code === 'negated_or_uncertain_evidence') {
+            if (saysCheck.code === 'negated_or_uncertain_evidence' || saysCheck.code === 'ownership_counter_evidence') {
                 negatedSays.push(item);
                 if (candidateFloorSet.has(item.floor)) bestAcceptFailCode = saysCheck.code;
             } else if (saysCheck.code === 'entity_mismatch_evidence' && candidateFloorSet.has(item.floor) && bestAcceptFailCode === 'ungrounded_accept') {
@@ -1660,7 +1905,9 @@ export function verifyConflictResolution({ openItem, card = null, verdict = '', 
             }
         }
         if (openItem.current) {
-            const currentCheck = verifySnippetGrounding({ snippetText: item.text, card, openItem, nextVal: openItem.current, excludeFromTokens: targetSaysVal || '', allCards });
+            const currentCheck = isItemOwnerConflict
+                ? verifyOwnershipTransferGrounding({ snippetText: item.text, card, from: targetSaysVal || '', to: openItem.current, allCards })
+                : verifySnippetGrounding({ snippetText: item.text, card, openItem, nextVal: openItem.current, excludeFromTokens: targetSaysVal || '', allCards });
             if (currentCheck.ok === true) {
                 affirmCurrent.push(item);
             }
@@ -1670,8 +1917,8 @@ export function verifyConflictResolution({ openItem, card = null, verdict = '', 
     if (verdict === 'accept') {
         const citedAffirms = affirmSays.filter(a => candidateFloorSet.has(a.item.floor));
         if (!citedAffirms.length) {
-            if (bestAcceptFailCode === 'negated_or_uncertain_evidence') {
-                return { ok: false, code: bestAcceptFailCode, message: `冲突「${openItem.name}·${openItem.field}」的原文包含否定、传闻或假设表述，不能作为实锤自动结案，已保留由你裁决` };
+            if (bestAcceptFailCode === 'negated_or_uncertain_evidence' || bestAcceptFailCode === 'ownership_counter_evidence') {
+                return { ok: false, code: bestAcceptFailCode, message: `冲突「${openItem.name}·${openItem.field}」的原文包含否定、反证、传闻或假设表述，不能作为实锤自动结案，已保留由你裁决` };
             }
             if (bestAcceptFailCode === 'entity_mismatch_evidence') {
                 return { ok: false, code: bestAcceptFailCode, message: `冲突「${openItem.name}·${openItem.field}」的原文片段未直接指向该卡片对象，未自动升为实锤，已保留由你裁决` };
@@ -1976,6 +2223,41 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
             if (!overrideUser && card.userFields.includes(key) && card.fields[key] && card.fields[key] !== value) { kept.push(key); rejectedFields.add(key); continue; }
             if (isDisputedField(key) && card.fields[key] !== value) { blockedConflictFields.add(key); rejectedFields.add(key); continue; }
             if (stale(key, value)) { rejectedFields.add(key); continue; }
+            // Unified live-prose ownership gate: when changing an item's 持有者 with readable live prose on the cited
+            // floor, verify ownership transfer BEFORE mutating the card so card state, milestone & prompt stay consistent.
+            if (!overrideUser && trigger !== 'user' && card.kind === 'item' && key === '持有者' && card.fields[key] && card.fields[key] !== value) {
+                const evCandidate = incomingFieldEv[key] || incomingScalarEv || null;
+                const evFloor = Number.isInteger(evCandidate?.floor) ? evCandidate.floor : (Number.isInteger(floorTo) ? floorTo : null);
+                const liveFp = (Number.isInteger(evFloor) && typeof fingerprintForFloor === 'function')
+                    ? fingerprintForFloor(evFloor)
+                    : null;
+                const verifiedEvText = Number.isInteger(evFloor)
+                    ? String(verifiedEvidenceList.find(item => item && item.floor === evFloor && item.text)?.text || '').trim()
+                    : '';
+                const liveProse = String(liveFp?.cleaned || verifiedEvText || '').trim();
+                if (liveProse) {
+                    const ownerCheck = verifyOwnershipTransferGrounding({
+                        snippetText: liveProse,
+                        card,
+                        from: card.fields[key] || '',
+                        to: value,
+                        allCards: facts.cards,
+                    });
+                    if (ownerCheck.ok !== true) {
+                        rejectedFields.add(key);
+                        conflict({
+                            cardId: card.id,
+                            name: card.name,
+                            kind: card.kind,
+                            field: key,
+                            current: card.fields[key] || '',
+                            says: value,
+                        });
+                        warnings.push(`「${card.name}」的持有者变更未获第 ${evFloor ?? '?'} 楼原文支持，已保留原持有者「${card.fields[key]}」并转入待裁决`);
+                        continue;
+                    }
+                }
+            }
             after[key] = value;
         }
         for (const key of clear) {
@@ -2370,6 +2652,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
                     to: nextVal,
                     floor: Number.isInteger(verification.verifiedFloor) ? verification.verifiedFloor : evAnchor,
                     excerpt: excerpt || displayQuote,
+                    excerptSource: excerpt ? 'prose' : 'model',
                     ...(provExtras.textHash ? { textHash: provExtras.textHash } : {}),
                     ...(provExtras.swipeKey ? { swipeKey: provExtras.swipeKey } : {}),
                     confidence: 'fact',

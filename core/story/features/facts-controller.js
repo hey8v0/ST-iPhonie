@@ -1,4 +1,4 @@
-import { applyFactsUpdate, auditStaleFieldEvidence, cardMentions, cardTriggerHits, createCard, injectionBudget as budgetFor, editCard, isSentChatMessage, mergeCards, normalizeFacts, pruneIntegrated, removeCard, resolveConflict as settleConflict, seedTimelines, undoFactsUpdate } from '../facts/model.js';
+import { applyFactsUpdate, auditStaleFieldEvidence, cardMentions, cardTriggerHits, createCard, injectionBudget as budgetFor, editCard, isSentChatMessage, mergeCards, normalizeFacts, pruneIntegrated, removeCard, resolveConflict as settleConflict, sameSwipeVariant, seedTimelines, undoFactsUpdate } from '../facts/model.js';
 import { parseFactCards } from '../facts/parser.js';
 import { summarizeFactsChanges } from '../facts/diff.js';
 import { buildLegacyImport, importCards } from '../facts/migration.js';
@@ -331,9 +331,14 @@ export function createFactsController({
 
     function floorVariantKey(msg) {
         if (!msg || typeof msg !== 'object') return '';
-        const swipeId = Number.isInteger(msg.swipe_id) ? msg.swipe_id : -1;
-        const swipeCount = Array.isArray(msg.swipes) ? msg.swipes.length : 0;
-        return `${swipeId}:${swipeCount}`;
+        const rawId = msg.swipe_id ?? msg.swipeId;
+        if (Number.isInteger(rawId) && rawId >= 0) return `swipe:${rawId}`;
+        if (typeof rawId === 'string' && /^\d+$/.test(rawId.trim())) return `swipe:${Number(rawId.trim())}`;
+        if (Array.isArray(msg.swipes) && msg.swipes.length) {
+            const idx = msg.swipes.indexOf(msg.mes);
+            if (idx >= 0) return `swipe:${idx}`;
+        }
+        return 'swipe:0';
     }
 
     function evidenceFloorFingerprint(msg, excludeTags) {
@@ -359,7 +364,7 @@ export function createFactsController({
                 continue;
             }
             if (item.textHash) {
-                const variantChanged = typeof item.swipeKey === 'string' && fp.swipeKey !== item.swipeKey;
+                const variantChanged = typeof item.swipeKey === 'string' && !sameSwipeVariant(item.swipeKey, fp.swipeKey);
                 if (fp.textHash !== item.textHash || variantChanged) {
                     staleFloors.push(item.floor);
                     continue;
