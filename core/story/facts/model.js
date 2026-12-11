@@ -253,28 +253,54 @@ export function effectiveFieldConfidence(card, key) {
  */
 export function auditStaleFieldEvidence(facts, fingerprintForFloor) {
     const flagged = [];
+    const staleMilestones = [];
     flagged.mutated = false;
+    flagged.milestones = staleMilestones;
     if (!facts || !Array.isArray(facts.cards) || typeof fingerprintForFloor !== 'function') return flagged;
     for (const card of facts.cards) {
-        if (!card || card.kind === 'note' || !card.fieldEvidence || typeof card.fieldEvidence !== 'object') continue;
+        if (!card || card.kind === 'note') continue;
         const locked = new Set(Array.isArray(card.userFields) ? card.userFields : []);
-        for (const [field, ev] of Object.entries(card.fieldEvidence)) {
-            if (!ev || !Number.isInteger(ev.floor) || !ev.textHash) continue;
-            const live = fingerprintForFloor(ev.floor);
-            const changed = !live
-                || live.textHash !== ev.textHash
-                || (typeof ev.swipeKey === 'string' && ev.swipeKey && live.swipeKey !== ev.swipeKey);
-            if (!changed) {
-                if (ev.stale) {
-                    delete ev.stale;
-                    flagged.mutated = true;
+        if (card.fieldEvidence && typeof card.fieldEvidence === 'object') {
+            for (const [field, ev] of Object.entries(card.fieldEvidence)) {
+                if (!ev || !Number.isInteger(ev.floor) || !ev.textHash) continue;
+                const live = fingerprintForFloor(ev.floor);
+                const changed = !live
+                    || live.textHash !== ev.textHash
+                    || (typeof ev.swipeKey === 'string' && ev.swipeKey && live.swipeKey !== ev.swipeKey);
+                if (!changed) {
+                    if (ev.stale) {
+                        delete ev.stale;
+                        flagged.mutated = true;
+                    }
+                    continue;
                 }
-                continue;
+                if (locked.has(field)) continue;
+                if (!ev.stale) flagged.mutated = true;
+                ev.stale = true;
+                flagged.push({ cardId: card.id, name: card.name, field, floor: ev.floor });
             }
-            if (locked.has(field)) continue;
-            if (!ev.stale) flagged.mutated = true;
-            ev.stale = true;
-            flagged.push({ cardId: card.id, name: card.name, field, floor: ev.floor });
+        }
+        // Audit both hot milestones and cold archived milestones so edited/swiped source floors
+        // immediately suspend stale archived memories and cleanly restore them if the floor reverts.
+        for (const list of [card.milestones, card.milestoneArchive]) {
+            if (!Array.isArray(list) || !list.length) continue;
+            for (const ms of list) {
+                if (!ms || !Number.isInteger(ms.floor) || !ms.textHash) continue;
+                const live = fingerprintForFloor(ms.floor);
+                const changed = !live
+                    || live.textHash !== ms.textHash
+                    || (typeof ms.swipeKey === 'string' && ms.swipeKey && live.swipeKey !== ms.swipeKey);
+                if (!changed) {
+                    if (ms.stale) {
+                        delete ms.stale;
+                        flagged.mutated = true;
+                    }
+                    continue;
+                }
+                if (!ms.stale) flagged.mutated = true;
+                ms.stale = true;
+                staleMilestones.push({ cardId: card.id, name: card.name, field: ms.field, floor: ms.floor, milestoneId: ms.id });
+            }
         }
     }
     return flagged;
@@ -293,13 +319,56 @@ export function normalizeFieldEvidence(raw, kind, fallbackFloor = null) {
 }
 
 export const milestoneCap = 24;
+export const milestoneArchiveCap = 200;
 const milestoneTextChars = 160;
+const CONFIDENCE_RANK = Object.freeze({ '': 0, guess: 1, claim: 2, fact: 3 });
 const IMMUTABLE_TRANSITION_FIELDS = Object.freeze({
     item: ['持有者'],
     relationship: ['当前关系', '基础关系'],
     thread: ['状态'],
 });
 const SETTLED_THREAD_RE = /已了|失效|完成|结束|放弃|作废|取消|兑现/;
+
+function milestoneTokens(value) {
+    const clean = normalizeName(String(value || '').replace(/第\s*\d+\s*楼/g, '').replace(/[\s，。、；：！？（）()【】《》“”"'·—\-→]/g, ''));
+    const set = new Set();
+    if (!clean) return set;
+    for (const word of clean.match(/[a-z0-9]{2,}/g) || []) set.add(word);
+    const cjk = clean.replace(/[a-z0-9]/g, '');
+    if (cjk.length === 1) set.add(cjk);
+    for (let i = 0; i + 1 < cjk.length; i++) set.add(cjk.slice(i, i + 2));
+    return set;
+}
+
+function milestonesLookNearDuplicate(a, b) {
+    if (!a || !b || a.field !== b.field) return false;
+    if ((a.floor ?? null) !== (b.floor ?? null)) return false;
+    const na = normalizeName(a.text), nb = normalizeName(b.text);
+    if (!na || !nb) return false;
+    if (na === nb) return true;
+    const ta = milestoneTokens(a.text), tb = milestoneTokens(b.text);
+    if (ta.size < 3 || tb.size < 3) return false;
+    let inter = 0;
+    for (const tok of ta) if (tb.has(tok)) inter++;
+    const union = ta.size + tb.size - inter;
+    return union > 0 && (inter / union) >= 0.75;
+}
+
+function mergeMilestoneRecord(prev, incoming) {
+    const prevRank = CONFIDENCE_RANK[prev.confidence || ''] || 0;
+    const nextRank = CONFIDENCE_RANK[incoming.confidence || ''] || 0;
+    const confidence = nextRank > prevRank ? incoming.confidence : (prev.confidence || incoming.confidence || '');
+    return {
+        ...prev,
+        ...(incoming.immutable ? { immutable: true } : {}),
+        ...(incoming.verified ? { verified: true } : {}),
+        ...(confidence ? { confidence } : {}),
+        ...(!prev.excerpt && incoming.excerpt ? { excerpt: incoming.excerpt } : {}),
+        ...(!prev.textHash && incoming.textHash ? { textHash: incoming.textHash } : {}),
+        ...(!prev.swipeKey && incoming.swipeKey ? { swipeKey: incoming.swipeKey } : {}),
+        ...(incoming.stale ? { stale: true } : (prev.stale && incoming.stale === false ? {} : (prev.stale ? { stale: true } : {}))),
+    };
+}
 
 export function normalizeMilestone(raw) {
     if (!raw || typeof raw !== 'object') return null;
@@ -312,6 +381,7 @@ export function normalizeMilestone(raw) {
     const excerpt = raw.excerpt ? clip(text(raw.excerpt, 160), 80) : '';
     const textHash = typeof raw.textHash === 'string' && raw.textHash.trim() ? raw.textHash.trim().slice(0, 32) : '';
     const swipeKey = typeof raw.swipeKey === 'string' && raw.swipeKey.trim() ? raw.swipeKey.trim().slice(0, 32) : '';
+    const confidence = typeof raw.confidence === 'string' ? normalizeConfidence(raw.confidence) : '';
     const id = typeof raw.id === 'string' && raw.id.trim()
         ? raw.id.trim().slice(0, 48)
         : `ms-${getHash(`${field}|${floor ?? ''}|${normalizeName(body)}`)}`;
@@ -325,37 +395,57 @@ export function normalizeMilestone(raw) {
         ...(excerpt ? { excerpt } : {}),
         ...(textHash ? { textHash } : {}),
         ...(swipeKey ? { swipeKey } : {}),
+        ...(confidence ? { confidence } : {}),
+        ...(raw.verified ? { verified: true } : {}),
         ...(raw.immutable ? { immutable: true } : {}),
+        ...(raw.stale ? { stale: true } : {}),
         archivedAt: typeof raw.archivedAt === 'string' ? raw.archivedAt : null,
         entryId: typeof raw.entryId === 'string' ? raw.entryId : null,
         ...(typeof raw.mergedByEntryId === 'string' && raw.mergedByEntryId ? { mergedByEntryId: raw.mergedByEntryId } : {}),
     };
 }
 
-export function normalizeMilestones(rawList, cap = milestoneCap) {
-    if (!Array.isArray(rawList) || !rawList.length) return [];
-    const byKey = new Map();
-    for (const raw of rawList) {
+function dedupeMilestoneList(rawList) {
+    const out = [];
+    for (const raw of Array.isArray(rawList) ? rawList : []) {
         const item = normalizeMilestone(raw);
         if (!item) continue;
-        const key = `${item.field}|${item.floor ?? ''}|${normalizeName(item.text)}`;
-        const prev = byKey.get(key);
-        if (!prev) {
-            byKey.set(key, item);
+        const matchIdx = out.findIndex(prev => prev.id === item.id || milestonesLookNearDuplicate(prev, item));
+        if (matchIdx < 0) {
+            out.push(item);
         } else {
-            // Never weaken an immutable milestone; enrich provenance if incoming adds it.
-            byKey.set(key, {
-                ...prev,
-                ...(item.immutable ? { immutable: true } : {}),
-                ...(!prev.excerpt && item.excerpt ? { excerpt: item.excerpt } : {}),
-                ...(!prev.textHash && item.textHash ? { textHash: item.textHash } : {}),
-                ...(!prev.swipeKey && item.swipeKey ? { swipeKey: item.swipeKey } : {}),
-            });
+            out[matchIdx] = mergeMilestoneRecord(out[matchIdx], item);
         }
     }
-    const list = [...byKey.values()].sort((a, b) => (a.floor ?? Infinity) - (b.floor ?? Infinity));
+    return out.sort((a, b) => (a.floor ?? Infinity) - (b.floor ?? Infinity));
+}
+
+export function partitionMilestones(hotRaw, archiveRaw = [], hotCap = milestoneCap, archiveCap = milestoneArchiveCap) {
+    const hot = dedupeMilestoneList(hotRaw);
+    const hotIds = new Set(hot.map(item => item.id));
+    const archive = dedupeMilestoneList(archiveRaw).filter(item => !hotIds.has(item.id) && !hot.some(h => milestonesLookNearDuplicate(h, item)));
+    const evicted = [];
+    const demotedToArchive = [];
+    while (hot.length > hotCap) {
+        const idx = hot.findIndex(item => !item.immutable);
+        if (idx >= 0) {
+            const [removed] = hot.splice(idx, 1);
+            evicted.push(removed);
+        } else {
+            // Preserve overflowed immutable key-fact milestones in persistent cold archive rather than deleting them.
+            const [moved] = hot.splice(0, 1);
+            archive.push(moved);
+            demotedToArchive.push(moved);
+        }
+    }
+    const cleanArchive = dedupeMilestoneList(archive).slice(-archiveCap);
+    return { milestones: hot, milestoneArchive: cleanArchive, evicted, demotedToArchive };
+}
+
+export function normalizeMilestones(rawList, cap = milestoneCap) {
+    if (!Array.isArray(rawList) || !rawList.length) return [];
+    const list = dedupeMilestoneList(rawList);
     if (list.length <= cap) return list;
-    // Evict oldest non-immutable entries first so immutable key-fact milestones survive compression.
     while (list.length > cap) {
         const idx = list.findIndex(item => !item.immutable);
         list.splice(idx >= 0 ? idx : 0, 1);
@@ -363,13 +453,44 @@ export function normalizeMilestones(rawList, cap = milestoneCap) {
     return list;
 }
 
-export function appendCardMilestone(card, raw) {
+export function allCardMilestones(card) {
+    if (!card || card.kind === 'note') return [];
+    const archive = Array.isArray(card.milestoneArchive) ? card.milestoneArchive : [];
+    const hot = Array.isArray(card.milestones) ? card.milestones : [];
+    if (!archive.length) return hot;
+    if (!hot.length) return archive;
+    return dedupeMilestoneList([...archive, ...hot]);
+}
+
+export function appendCardMilestone(card, raw, { onEvict } = {}) {
     if (!card || card.kind === 'note') return null;
     const item = normalizeMilestone(raw);
     if (!item) return null;
-    const next = normalizeMilestones([...(Array.isArray(card.milestones) ? card.milestones : []), item], milestoneCap);
-    card.milestones = next;
-    return next.find(m => m.id === item.id || (m.field === item.field && m.floor === item.floor && normalizeName(m.text) === normalizeName(item.text))) || item;
+    const existingHot = Array.isArray(card.milestones) ? card.milestones : [];
+    const existingArchive = Array.isArray(card.milestoneArchive) ? card.milestoneArchive : [];
+    // If an identical/near-duplicate record is already in cold archive, enrich it in place without duplicating.
+    const archMatch = existingArchive.findIndex(prev => prev.id === item.id || milestonesLookNearDuplicate(prev, item));
+    if (archMatch >= 0 && !existingHot.some(prev => prev.id === item.id || milestonesLookNearDuplicate(prev, item))) {
+        existingArchive[archMatch] = mergeMilestoneRecord(existingArchive[archMatch], item);
+        card.milestoneArchive = existingArchive;
+        return existingArchive[archMatch];
+    }
+    const { milestones, milestoneArchive, evicted, demotedToArchive } = partitionMilestones(
+        [...existingHot, item],
+        existingArchive,
+        milestoneCap,
+        milestoneArchiveCap,
+    );
+    if (milestones.length) card.milestones = milestones;
+    else delete card.milestones;
+    if (milestoneArchive.length) card.milestoneArchive = milestoneArchive;
+    else delete card.milestoneArchive;
+    if ((evicted.length || demotedToArchive.length) && typeof onEvict === 'function') {
+        onEvict({ evicted, demotedToArchive });
+    }
+    return milestones.find(m => m.id === item.id || milestonesLookNearDuplicate(m, item))
+        || milestoneArchive.find(m => m.id === item.id || milestonesLookNearDuplicate(m, item))
+        || item;
 }
 
 function splitMilestoneSegments(value) {
@@ -397,11 +518,36 @@ function segmentStillPresent(seg, nextSegments, nextFullLower) {
     return false;
 }
 
-function archiveChangeMilestones(card, change, { floor, at, entryId }) {
+function archiveChangeMilestones(card, change, { floor, at, entryId, trigger = 'facts', fingerprintForFloor = null, onEvict = null }) {
     if (!card || card.kind === 'note' || change.created) return;
     const metaEv = change.metaBefore?.fieldEvidence || {};
+    const metaConf = change.metaBefore?.fieldConfidence || {};
+    const metaCardConf = change.metaBefore?.confidence || '';
     const metaAsOf = change.metaBefore?.asOf || {};
     const curEv = card.fieldEvidence || {};
+    const curConf = card.fieldConfidence || {};
+
+    const resolveFloorProvenance = (targetFloor, sourceEv) => {
+        const sameFloorAsEv = Number.isInteger(targetFloor) && Number.isInteger(sourceEv?.floor) && targetFloor === sourceEv.floor;
+        if (sameFloorAsEv) {
+            return {
+                excerpt: sourceEv?.excerpt || sourceEv?.quote || '',
+                textHash: sourceEv?.textHash || '',
+                swipeKey: sourceEv?.swipeKey || '',
+                stale: !!sourceEv?.stale,
+            };
+        }
+        // Never borrow another floor's textHash/swipeKey/excerpt; resolve this floor's own live fingerprint if available.
+        const liveFp = (Number.isInteger(targetFloor) && typeof fingerprintForFloor === 'function')
+            ? fingerprintForFloor(targetFloor)
+            : null;
+        return {
+            excerpt: '',
+            textHash: liveFp?.textHash || '',
+            swipeKey: liveFp?.swipeKey || '',
+            stale: false,
+        };
+    };
 
     // 1. Relationship `经历`: archive any earlier milestone segments dropped/compressed out of the 5-item active window.
     if (card.kind === 'relationship' && '经历' in (change.before || {})) {
@@ -412,21 +558,25 @@ function archiveChangeMilestones(card, change, { floor, at, entryId }) {
             const nextSegs = splitMilestoneSegments(afterVal);
             const nextFullLower = normalizeName(afterVal);
             const prevEv = metaEv['经历'] || null;
+            const prevConf = metaConf['经历'] || metaCardConf || '';
             const fallbackFloor = Number.isInteger(metaAsOf['经历']) ? metaAsOf['经历'] : (card.floors?.[0] ?? null);
             for (const seg of prevSegs) {
                 if (segmentStillPresent(seg, nextSegs, nextFullLower)) continue;
                 const segFloor = extractFloorRefs(seg, { max: 1 })[0] ?? fallbackFloor;
+                const prov = resolveFloorProvenance(segFloor, prevEv);
                 appendCardMilestone(card, {
                     field: '经历',
                     text: seg,
                     floor: segFloor,
-                    excerpt: prevEv?.excerpt || prevEv?.quote || '',
-                    textHash: prevEv?.textHash || '',
-                    swipeKey: prevEv?.swipeKey || '',
+                    excerpt: prov.excerpt,
+                    textHash: prov.textHash,
+                    swipeKey: prov.swipeKey,
+                    ...(prevConf ? { confidence: prevConf } : {}),
+                    ...(prov.stale ? { stale: true } : {}),
                     immutable: false,
                     archivedAt: at,
                     entryId,
-                });
+                }, { onEvict });
             }
         }
     }
@@ -437,24 +587,29 @@ function archiveChangeMilestones(card, change, { floor, at, entryId }) {
         const nextMood = text(change.after?.['心境'] ?? card.fields?.['心境'] ?? '', milestoneTextChars);
         if (prevMood.length >= 4 && prevMood !== nextMood && !normalizeName(nextMood).includes(normalizeName(prevMood))) {
             const prevEv = metaEv['心境'] || null;
+            const prevConf = metaConf['心境'] || metaCardConf || '';
             const moodFloor = Number.isInteger(prevEv?.floor) ? prevEv.floor : (Number.isInteger(metaAsOf['心境']) ? metaAsOf['心境'] : (card.floors?.at(-1) ?? null));
+            const prov = resolveFloorProvenance(moodFloor, prevEv);
             appendCardMilestone(card, {
                 field: '心境',
                 text: prevMood,
                 from: prevMood,
                 to: nextMood,
                 floor: moodFloor,
-                excerpt: prevEv?.excerpt || prevEv?.quote || '',
-                textHash: prevEv?.textHash || '',
-                swipeKey: prevEv?.swipeKey || '',
+                excerpt: prov.excerpt,
+                textHash: prov.textHash,
+                swipeKey: prov.swipeKey,
+                ...(prevConf ? { confidence: prevConf } : {}),
+                ...(prov.stale ? { stale: true } : {}),
                 immutable: false,
                 archivedAt: at,
                 entryId,
-            });
+            }, { onEvict });
         }
     }
 
-    // 3. Immutable key-fact milestones: preserve irreversible provenance-backed transitions against repeated deep-reconcile compression.
+    // 3. Key-fact transition milestones: only seal as `immutable: true` when backed by verified fact-level evidence
+    // or explicit user confirmation; ordinary unverified model updates archive as normal history records.
     const immutableKeys = IMMUTABLE_TRANSITION_FIELDS[card.kind] || [];
     for (const field of immutableKeys) {
         if (!(field in (change.before || {})) || change.compacted?.includes(field)) continue;
@@ -464,7 +619,11 @@ function archiveChangeMilestones(card, change, { floor, at, entryId }) {
         if (card.kind === 'thread' && field === '状态' && !SETTLED_THREAD_RE.test(to)) continue;
         if (!from && !to) continue;
         const ev = curEv[field] || null;
+        const fieldConf = curConf[field] || card.confidence || '';
+        const hasEvidence = !!(ev && !ev.stale && Number.isInteger(ev.floor) && (ev.textHash || ev.excerpt || ev.quote));
+        const isVerified = trigger === 'user' || (fieldConf === 'fact' && hasEvidence);
         const evFloor = Number.isInteger(ev?.floor) ? ev.floor : (Number.isInteger(floor) ? floor : null);
+        const prov = resolveFloorProvenance(evFloor, ev);
         const summary = from ? `${field}：${from} → ${to || '（清空）'}` : `${field}：${to}`;
         appendCardMilestone(card, {
             field,
@@ -472,13 +631,15 @@ function archiveChangeMilestones(card, change, { floor, at, entryId }) {
             from,
             to,
             floor: evFloor,
-            excerpt: ev?.excerpt || ev?.quote || '',
-            textHash: ev?.textHash || '',
-            swipeKey: ev?.swipeKey || '',
-            immutable: true,
+            excerpt: prov.excerpt,
+            textHash: prov.textHash,
+            swipeKey: prov.swipeKey,
+            confidence: isVerified ? 'fact' : (fieldConf || ''),
+            ...(isVerified ? { verified: true, immutable: true } : { immutable: false }),
+            ...(prov.stale ? { stale: true } : {}),
             archivedAt: at,
             entryId,
-        });
+        }, { onEvict });
     }
 }
 
@@ -496,7 +657,9 @@ export function normalizeCard(value, index = 0) {
         kind
     );
     const fieldEvidence = normalizeFieldEvidence(value.fieldEvidence || value.evidence, kind);
-    const milestones = kind === 'note' ? [] : normalizeMilestones(value.milestones, milestoneCap);
+    const { milestones, milestoneArchive } = kind === 'note'
+        ? { milestones: [], milestoneArchive: [] }
+        : partitionMilestones(value.milestones, value.milestoneArchive, milestoneCap, milestoneArchiveCap);
     return {
         id: typeof value.id === 'string' && value.id ? value.id : `fact-${getHash(`${kind}|${name}|${index}`)}`,
         kind, name,
@@ -533,6 +696,7 @@ export function normalizeCard(value, index = 0) {
         ...(Object.keys(fieldConfidence).length ? { fieldConfidence } : {}),
         ...(Object.keys(fieldEvidence).length ? { fieldEvidence } : {}),
         ...(milestones.length ? { milestones } : {}),
+        ...(milestoneArchive.length ? { milestoneArchive } : {}),
         ...(value.carriedOver ? { carriedOver: true } : {}),
         // From which floor each current-state field (and `__status`) holds: the first floor of the batch that set it.
         // Material from before that floor cannot replace it (see applyFactsUpdate).
@@ -1525,6 +1689,13 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
         }));
         const nextConfidence = incomingClearConf ? '' : (incomingCardConf || card.confidence || '');
         const confidenceChanged = nextConfidence !== (card.confidence || '');
+        const isStaleMeta = (key, evEntry = null) => {
+            if (!stateKeys.includes(key)) return false;
+            const since = stateFloor(facts, card, key);
+            if (since == null) return false;
+            if (Number.isInteger(evEntry?.floor) && evEntry.floor < since) return true;
+            return older(card, key) != null;
+        };
         const nextFieldConf = { ...(card.fieldConfidence || {}) };
         for (const key of clear) if (!rejectedFields.has(key)) delete nextFieldConf[key];
         for (const key of substantiveMoved) {
@@ -1534,6 +1705,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
             if (rejectedFields.has(key)) continue;
             if (!overrideUser && card.userFields.includes(key) && card.fields[key]) continue;
             if (isDisputedField(key)) continue;
+            if (isStaleMeta(key, incomingFieldEv[key])) continue;
             nextFieldConf[key] = level;
         }
         const fieldConfClean = Object.keys(nextFieldConf).length ? nextFieldConf : null;
@@ -1547,11 +1719,12 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
             if (rejectedFields.has(key)) continue;
             if (!overrideUser && card.userFields.includes(key) && card.fields[key] && !moved.includes(key)) continue;
             if (isDisputedField(key)) continue;
+            if (isStaleMeta(key, entry)) continue;
             nextFieldEv[key] = entry;
         }
         if (incomingScalarEv && !Object.keys(incomingFieldEv).length) {
             const targetKeys = moved.length && moved.length <= 2 ? moved : [moved[0] || factFields[card.kind].find(key => after[key] && !rejectedFields.has(key))].filter(Boolean);
-            for (const key of targetKeys) if (!rejectedFields.has(key) && !isDisputedField(key)) nextFieldEv[key] = incomingScalarEv;
+            for (const key of targetKeys) if (!rejectedFields.has(key) && !isDisputedField(key) && !isStaleMeta(key, incomingScalarEv)) nextFieldEv[key] = incomingScalarEv;
         }
         const fieldEvClean = Object.keys(nextFieldEv).length ? nextFieldEv : null;
         const fieldEvChanged = JSON.stringify(fieldEvClean) !== JSON.stringify(card.fieldEvidence || null);
@@ -1666,10 +1839,12 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
             }
             keep.timeline = mergedTl.sort((a, b) => (a.floor ?? -1) - (b.floor ?? -1)).slice(-24);
         }
-        if (Array.isArray(remove.milestones) && remove.milestones.length) {
-            for (const item of remove.milestones) {
-                appendCardMilestone(keep, { ...structuredClone(item), mergedByEntryId: entryId });
-            }
+        const recordMergeEvict = ({ evicted, demotedToArchive }) => {
+            if (evicted.length) change.milestonesEvicted = [...(change.milestonesEvicted || []), ...evicted.map(item => structuredClone(item))];
+            if (demotedToArchive.length) change.milestonesDemoted = [...new Set([...(change.milestonesDemoted || []), ...demotedToArchive.map(item => item.id)])];
+        };
+        for (const item of allCardMilestones(remove)) {
+            appendCardMilestone(keep, { ...structuredClone(item), mergedByEntryId: entryId }, { onEvict: recordMergeEvict });
         }
         const reboundConflicts = [];
         for (const item of facts.conflicts || []) {
@@ -1848,9 +2023,16 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
                     excerpt: excerpt || displayQuote,
                     ...(provExtras.textHash ? { textHash: provExtras.textHash } : {}),
                     ...(provExtras.swipeKey ? { swipeKey: provExtras.swipeKey } : {}),
+                    confidence: 'fact',
+                    verified: true,
                     immutable: true,
                     archivedAt: now,
                     entryId,
+                }, {
+                    onEvict: ({ evicted, demotedToArchive }) => {
+                        if (evicted.length) change.milestonesEvicted = [...(change.milestonesEvicted || []), ...evicted.map(item => structuredClone(item))];
+                        if (demotedToArchive.length) change.milestonesDemoted = [...new Set([...(change.milestonesDemoted || []), ...demotedToArchive.map(item => item.id)])];
+                    },
                 });
             }
             card.updatedAt = now;
@@ -1948,7 +2130,17 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
             if (dropped.length) change.floorsDropped = dropped;
         }
         recordChangeTransitions(card, change, { floor: Number.isInteger(floorTo) ? floorTo : null, at: now, entryId, floors });
-        archiveChangeMilestones(card, change, { floor: Number.isInteger(floorTo) ? floorTo : null, at: now, entryId });
+        archiveChangeMilestones(card, change, {
+            floor: Number.isInteger(floorTo) ? floorTo : null,
+            at: now,
+            entryId,
+            trigger,
+            fingerprintForFloor,
+            onEvict: ({ evicted, demotedToArchive }) => {
+                if (evicted.length) change.milestonesEvicted = [...(change.milestonesEvicted || []), ...evicted.map(item => structuredClone(item))];
+                if (demotedToArchive.length) change.milestonesDemoted = [...new Set([...(change.milestonesDemoted || []), ...demotedToArchive.map(item => item.id)])];
+            },
+        });
         // The undo record keeps only what this change moved (aliases, state floors, who set the status, stage).
         const meta = change.metaBefore;
         if (meta) for (const key of ['aliases', 'triggers', 'triggersBy', 'relations', 'causalFloors', 'pinned', 'confidence', 'fieldConfidence', 'fieldEvidence', 'asOf', 'statusBy', 'sourceStage', 'floors']) if (JSON.stringify((meta[key] === '' ? null : meta[key]) ?? null) === JSON.stringify((card[key] === '' ? null : card[key]) ?? null)) delete meta[key];
@@ -2070,6 +2262,39 @@ export function undoFactsUpdate(facts, entryId = null, now = new Date().toISOStr
             if (keptMilestones.length) card.milestones = keptMilestones;
             else delete card.milestones;
         }
+        if (card.milestoneArchive?.some(item => item.entryId === entry.id || item.mergedByEntryId === entry.id)) {
+            const keptArchive = card.milestoneArchive.filter(item => item.entryId !== entry.id && item.mergedByEntryId !== entry.id);
+            if (keptArchive.length) card.milestoneArchive = keptArchive;
+            else delete card.milestoneArchive;
+        }
+    }
+    // Restore any milestones evicted or demoted to cold archive by this entry so undo is losslessly reversible.
+    for (const change of [...entry.changes].reverse()) {
+        if (!change.milestonesEvicted?.length && !change.milestonesDemoted?.length) continue;
+        const card = facts.cards.find(item => item.id === change.cardId);
+        if (!card || card.kind === 'note') continue;
+        let hot = Array.isArray(card.milestones) ? [...card.milestones] : [];
+        let archive = Array.isArray(card.milestoneArchive) ? [...card.milestoneArchive] : [];
+        if (Array.isArray(change.milestonesDemoted) && change.milestonesDemoted.length && archive.length) {
+            const restoreIds = new Set(change.milestonesDemoted);
+            const promoted = archive.filter(item => restoreIds.has(item.id));
+            archive = archive.filter(item => !restoreIds.has(item.id));
+            for (const item of promoted) {
+                if (!hot.some(existing => existing.id === item.id)) hot.push(item);
+            }
+        }
+        if (Array.isArray(change.milestonesEvicted) && change.milestonesEvicted.length) {
+            for (const rawEvicted of change.milestonesEvicted) {
+                const restored = normalizeMilestone(rawEvicted);
+                if (!restored) continue;
+                if (!hot.some(existing => existing.id === restored.id)) hot.push(restored);
+            }
+        }
+        hot = dedupeMilestoneList(hot);
+        if (hot.length) card.milestones = hot;
+        else delete card.milestones;
+        if (archive.length) card.milestoneArchive = dedupeMilestoneList(archive);
+        else delete card.milestoneArchive;
     }
     if (entry.reflectionAfter) facts.reflection = { ...entry.reflectionBefore };
     if (entry.stageHash) facts.doneStages = facts.doneStages.filter(hash => hash !== entry.stageHash);
@@ -2122,6 +2347,23 @@ export function resolveConflict(facts, conflictId, choice, now = new Date().toIS
         // What the user accepted is a change in the story, not a correction: it counts as a transition.
         if (transitionFields(card.kind).includes(conflict.field) && from !== card.fields[conflict.field]) {
             recordTransition(card, { field: conflict.field, from, to: card.fields[conflict.field], floor: conflict.floorTo ?? null, at: now, entryId: facts.history.at(-1)?.id || null });
+        }
+        if ((IMMUTABLE_TRANSITION_FIELDS[card.kind] || []).includes(conflict.field) && from !== card.fields[conflict.field]) {
+            const toVal = card.fields[conflict.field] || '';
+            if (!(card.kind === 'thread' && conflict.field === '状态' && !SETTLED_THREAD_RE.test(toVal))) {
+                appendCardMilestone(card, {
+                    field: conflict.field,
+                    text: from ? `${conflict.field}：${from} → ${toVal || '（清空）'}` : `${conflict.field}：${toVal}`,
+                    from,
+                    to: toVal,
+                    floor: conflict.floorTo ?? null,
+                    confidence: 'fact',
+                    verified: true,
+                    immutable: true,
+                    archivedAt: now,
+                    entryId: null,
+                });
+            }
         }
     }
     if (choice === 'accept' && card && (conflict.field === '恢复' || conflict.field === '结束')) {
@@ -2239,8 +2481,8 @@ export function mergeCards(facts, keepId, removeId, now = new Date().toISOString
         }
         keep.timeline = mergedTl.sort((a, b) => (a.floor ?? -1) - (b.floor ?? -1)).slice(-24);
     }
-    if (Array.isArray(remove.milestones) && remove.milestones.length) {
-        for (const item of remove.milestones) appendCardMilestone(keep, structuredClone(item));
+    for (const item of allCardMilestones(remove)) {
+        appendCardMilestone(keep, structuredClone(item));
     }
     if (Array.isArray(facts.conflicts) && facts.conflicts.length) {
         const existingOpenKeys = new Set(

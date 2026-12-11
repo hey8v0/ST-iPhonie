@@ -71,7 +71,7 @@ import { createWorkflowOverviewModel } from './core/story/features/workflow-over
 import { createFactsController } from './core/story/features/facts-controller.js';
 import { renderFactsSection } from './core/story/facts/injection.js';
 import { cleanFloorEvidenceText } from './core/story/facts/evidence.js';
-import { factFields, factFieldHints, factKindLabels, factKinds, normalizeFactSettings } from './core/story/facts/model.js';
+import { allCardMilestones, factFields, factFieldHints, factKindLabels, factKinds, normalizeFactSettings } from './core/story/facts/model.js';
 import { replayLedger } from './core/story/rp-core/ledger.js';
 import { applyDomainFact } from './core/story/rp-core/domain.js';
 import { currentInformation } from './core/story/rp-core/current-information.js';
@@ -1217,6 +1217,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     cosineSimilarity,
     countKeywordHits,
     selectHybridCandidates,
+    auditStaleEvidence: s => factsController?.auditStaleEvidence?.(s),
     fetchImpl,
   });
   const {
@@ -2000,8 +2001,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     } else {
       scanBakemonoBlocks({ persist: false, render: false });
     }
-    markVectorIndexDirty('消息变更');
     if (factsController.auditStaleEvidence(ensureState())?.mutated) saveState();
+    markVectorIndexDirty('消息变更');
     syncInjection();
     scheduleEmit({ scope: RENDER_SCOPES.ALL });
   }
@@ -2496,7 +2497,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           confidence: card.confidence || '',
           fieldConfidence: card.fieldConfidence || {},
           fieldEvidence: card.fieldEvidence || {},
-          milestones: Array.isArray(card.milestones) ? card.milestones : [],
+          milestones: allCardMilestones(card),
           status: card.status || 'active',
           pinned: !!card.pinned,
           carriedOver: !!card.carriedOver,

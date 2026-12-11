@@ -832,7 +832,7 @@ export function storyApp(ctx) {
       ${groupTitle(showingSearch ? `试搜结果（${hits.length}）` : `上次自动召回（${hits.length}）`, showingSearch ? `<button type="button" class="text-button" data-action="vector-clear-search">回到上次召回</button>` : '')}
       ${(v.lastRecallSkippedReason || (!showingSearch && v.lastRewriteIntent) || (!showingSearch && v.graphFunnel?.graphHitCount > 0)) ? `<div class="story-scene-box">
         ${!showingSearch && v.lastRewriteIntent ? `<div><strong>检索意图</strong>：${esc(v.lastRewriteIntent)}</div>` : ''}
-        ${!showingSearch && v.graphFunnel?.graphHitCount > 0 ? `<div><strong>图谱漏斗</strong>：找到 ${v.graphFunnel.graphHitCount} 条 → 候选 ${v.graphFunnel.candidateKeptCount} 条 → 注入 ${v.graphFunnel.injectedCount} 条${v.graphFunnel.droppedByBudgetCount ? `（预算/条数裁掉 ${v.graphFunnel.droppedByBudgetCount} 条）` : ''} · ${v.graphFunnel.pprMs} ms</div>` : ''}
+        ${!showingSearch && v.graphFunnel?.graphHitCount > 0 ? `<div><strong>图谱漏斗</strong>：命中 ${v.graphFunnel.graphHitCount} 段 → 候选 ${v.graphFunnel.candidateKeptCount} 段 → 归并 ${v.graphFunnel.groupKeptCount} 组 → 注入 ${v.graphFunnel.injectedCount} 组（组注入率 ${Math.round((v.graphFunnel.groupInjectionRate ?? v.graphFunnel.injectionRate ?? 0) * 100)}%${v.graphFunnel.pprExclusiveInjectedCount ? `，图谱独有 ${v.graphFunnel.pprExclusiveInjectedCount} 组` : ''}${v.graphFunnel.droppedByBudgetCount ? `，预算裁掉 ${v.graphFunnel.droppedByBudgetCount} 组` : ''}）· ${v.graphFunnel.pprMs} ms</div>` : ''}
         ${v.lastRecallSkippedReason ? `<div><strong>召回状态</strong>：${esc(v.lastRecallSkippedReason)}</div>` : ''}
       </div>` : ''}
 
@@ -1674,6 +1674,9 @@ export function storyApp(ctx) {
           <span class="story-pill">${esc(ms.field || '历程')}</span>
           ${Number.isInteger(ms.floor) ? `<span class="story-pill">第 ${ms.floor} 楼</span>` : ''}
           ${ms.immutable ? '<span class="story-pill accent">只读封存</span>' : ''}
+          ${ms.stale ? '<span class="story-pill">原文已变·待复核</span>' : ''}
+          ${!ms.immutable && ms.confidence === 'guess' ? '<span class="story-pill">推测</span>' : ''}
+          ${!ms.immutable && ms.confidence === 'claim' ? '<span class="story-pill">自述</span>' : ''}
         </div>
         <p style="margin:0;font-size:12.5px;color:var(--ink)">${esc(ms.text || '')}</p>
         ${ms.excerpt ? (Number.isInteger(ms.floor)

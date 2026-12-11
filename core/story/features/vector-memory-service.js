@@ -8,6 +8,7 @@ import { createBm25Index } from '../vector/bm25-index.js';
 import { enrichHybridLexicalScores } from '../vector/hybrid-retrieval.js';
 import { groupRecallCandidates, markNamedRecords, recallLimits, recallTextEvidence, selectRecallPlan } from '../vector/recall-plan.js';
 import { buildCardSemanticText, runStoryPpr } from '../vector/ppr-graph.js';
+import { allCardMilestones } from '../facts/model.js';
 import { vectorRuntimeFieldNames } from '../core/config-sync.js';
 import { isMemoryCurrent, activeStoryCoverage, summaryItems, storyTimeContext } from '../memory/story-state.js';
 import { isRpVectorRecord, removeRpVectorCache } from '../vector/source-policy.js';
@@ -71,6 +72,7 @@ export function createVectorMemoryService({
     getUserName = null,
     getSceneEntities = null,
     getStageMemoryBlocks = null,
+    auditStaleEvidence = null,
     // The floors this round leaves out of what it sends (send-trim): the model does not see them, so recall may bring them.
     getSkippedFloorIds = () => new Set(),
     formatApiFailure = response => `嵌入向量接口请求失败：${response.status} ${response.statusText}`,
@@ -177,14 +179,34 @@ export function createVectorMemoryService({
         }
         if (removed) bucket.version = (bucket.version || 0) + 1;
     }
+    function fnvStep(hash, text) {
+        let h = hash >>> 0;
+        const s = String(text ?? '');
+        for (let i = 0; i < s.length; i++) {
+            h ^= s.charCodeAt(i);
+            h = Math.imul(h, 0x01000193) >>> 0;
+        }
+        return h;
+    }
     function getCardEmbeddingSignature(state, cardEmbeddings) {
         if (!cardEmbeddings || (cardEmbeddings instanceof Map ? !cardEmbeddings.size : !Object.keys(cardEmbeddings).length)) {
             return 'empty';
         }
         const bucket = state ? resolvedCardEmbeddingsByState.get(state) : null;
         if (!bucket || bucket.space !== getEmbeddingSpaceKey(state)) return '';
-        const count = cardEmbeddings instanceof Map ? cardEmbeddings.size : Object.keys(cardEmbeddings).length;
-        return `${bucket.space}|v${bucket.version || 0}|n${count}`;
+        const entries = cardEmbeddings instanceof Map
+            ? [...cardEmbeddings.entries()]
+            : Object.entries(cardEmbeddings);
+        const keys = entries.map(([id, vec]) => {
+            const rec = bucket.byCard?.get(id);
+            return `${id}:${rec?.sig || (Array.isArray(vec) ? vec.length : 0)}`;
+        }).sort();
+        let h = 0x811c9dc5;
+        for (const item of keys) {
+            h = fnvStep(h, item);
+            h = fnvStep(h, '|');
+        }
+        return `${bucket.space}|v${bucket.version || 0}|n${keys.length}|h${h.toString(36)}`;
     }
     function cardLatestFloor(card) {
         let maxFloor = -1;
@@ -218,40 +240,85 @@ export function createVectorMemoryService({
             }
         } catch {}
 
-        const candidates = [];
+        const staged = [];
+        let maxFloor = 0;
         for (let idx = 0; idx < rawCards.length; idx++) {
             const card = rawCards[idx];
             if (!card || card.status === 'retired' || card.kind === 'note' || !card.name) continue;
             const text = buildCardSemanticText(card);
             if (!text) continue;
+            const latestFloor = cardLatestFloor(card);
+            if (latestFloor > maxFloor) maxFloor = latestFloor;
+            staged.push({ card, text, latestFloor, idx });
+        }
+
+        const candidates = staged.map(({ card, text, latestFloor, idx }) => {
             const names = [card.name, ...(Array.isArray(card.aliases) ? card.aliases : [])]
                 .map(v => String(v || '').trim().toLowerCase())
                 .filter(Boolean);
             const inScene = sceneNames.size > 0 && names.some(n => sceneNames.has(n));
-            const latestFloor = cardLatestFloor(card);
+            const hasConflict = openConflictCardIds.has(card.id);
+            const isActiveThread = card.kind === 'thread' && card.status === 'active';
+            // Bounded relative recency in [0, 1500] so high floor numbers in 1000+ floor stories
+            // can never drown pinned characters, open conflicts, active threads, or scene entities.
+            const floorGap = latestFloor >= 0 ? Math.max(0, maxFloor - latestFloor) : 99999;
+            const recencyBonus = latestFloor >= 0 ? Math.round(1500 / (1 + floorGap / 80)) : 0;
             const kindBonus = (card.kind === 'person' || card.kind === 'relationship' || card.kind === 'item') ? 120
                 : (card.kind === 'place' ? 80 : 60);
             const richness = (Array.isArray(card.relations) ? card.relations.length : 0) * 40
                 + Object.values(card.fields || {}).filter(v => String(v || '').trim()).length * 15;
             const priority = (card.pinned ? 10000 : 0)
-                + (openConflictCardIds.has(card.id) ? 3500 : 0)
-                + (card.kind === 'thread' && card.status === 'active' ? 2500 : 0)
+                + (hasConflict ? 3500 : 0)
+                + (isActiveThread ? 2500 : 0)
                 + (inScene ? 2000 : 0)
-                + (latestFloor >= 0 ? latestFloor * 10 : 0)
+                + recencyBonus
                 + kindBonus
                 + richness;
             const updatedMs = Date.parse(card.updatedAt || '') || 0;
-            candidates.push({
+            return {
                 id: card.id,
                 text,
                 sig: `${card.id}|${getHash(text)}`,
                 priority,
+                pinned: !!card.pinned,
+                hasConflict,
+                inScene,
+                isActiveThread,
                 updatedMs,
                 idx,
-            });
+            };
+        });
+        const byScore = (a, b) => (b.priority - a.priority) || (b.updatedMs - a.updatedMs) || (a.idx - b.idx);
+        candidates.sort(byScore);
+        if (candidates.length <= maxCards) {
+            return candidates.map(({ id, text, sig }) => ({ id, text, sig }));
         }
-        candidates.sort((a, b) => (b.priority - a.priority) || (b.updatedMs - a.updatedMs) || (a.idx - b.idx));
-        return candidates.slice(0, maxCards).map(({ id, text, sig }) => ({ id, text, sig }));
+        // Reserve guaranteed quotas for core long-term categories before filling remaining slots by score.
+        const picked = [];
+        const pickedIds = new Set();
+        const takeQuota = (predicate, quota) => {
+            if (quota <= 0) return;
+            let added = 0;
+            for (const item of candidates) {
+                if (picked.length >= maxCards || added >= quota) break;
+                if (pickedIds.has(item.id) || !predicate(item)) continue;
+                pickedIds.add(item.id);
+                picked.push(item);
+                added++;
+            }
+        };
+        takeQuota(item => item.pinned, Math.min(20, Math.floor(maxCards * 0.25)));
+        takeQuota(item => item.hasConflict, Math.min(15, Math.floor(maxCards * 0.2)));
+        takeQuota(item => item.inScene, Math.min(15, Math.floor(maxCards * 0.2)));
+        takeQuota(item => item.isActiveThread, Math.min(10, Math.floor(maxCards * 0.125)));
+        for (const item of candidates) {
+            if (picked.length >= maxCards) break;
+            if (pickedIds.has(item.id)) continue;
+            pickedIds.add(item.id);
+            picked.push(item);
+        }
+        picked.sort(byScore);
+        return picked.map(({ id, text, sig }) => ({ id, text, sig }));
     }
     function getCardEmbeddingCacheStats(state = ensureState()) {
         const bucket = state ? resolvedCardEmbeddingsByState.get(state) : null;
@@ -707,7 +774,12 @@ export function createVectorMemoryService({
         if (!recentVisibleIds.size) {
             return records;
         }
-        return records.filter(record => !recentVisibleIds.has(Number(record.messageId)));
+        return records.filter(record => {
+            // Historical milestones without a concrete floor anchor (messageId < 0) or from retired cards
+            // are independent long-term records and must not be dropped by the raw recent-floor window.
+            if (record.isFactMilestone && (Number(record.messageId) < 0 || record.cardRetired)) return true;
+            return !recentVisibleIds.has(Number(record.messageId));
+        });
     }
     
     function shouldSkipVectorRecallForRecentWindow(state = ensureState()) {
@@ -833,15 +905,19 @@ export function createVectorMemoryService({
         const cards = Array.isArray(factsState.cards) ? factsState.cards : [];
         const sources = [];
         for (const card of cards) {
-            if (!card || card.status === 'retired' || card.kind === 'note' || !card.name) continue;
-            const list = Array.isArray(card.milestones) ? card.milestones : [];
+            // Historical memories stay recallable on-demand even after a character/entity is retired;
+            // only notes, deleted cards, and evidence-stale milestones are excluded.
+            if (!card || card.kind === 'note' || !card.name) continue;
+            const list = allCardMilestones(card);
             for (const ms of list) {
-                const body = String(ms?.text || '').trim();
-                if (!body || !ms?.id) continue;
+                if (!ms?.id || ms.stale) continue;
+                const body = String(ms.text || '').trim();
+                if (!body) continue;
                 const floor = Number.isInteger(ms.floor) ? ms.floor : null;
                 const floorTag = floor != null ? `，第 ${floor} 楼` : '';
+                const confTag = ms.confidence === 'guess' ? '【推测】' : (ms.confidence === 'claim' ? '【自述】' : '');
                 const excerptTag = ms.excerpt && !body.includes(ms.excerpt) ? `（原句：${ms.excerpt}）` : '';
-                const text = `${card.name}（${ms.field || '历程'}${floorTag}）：${body}${excerptTag}`;
+                const text = `${card.name}（${ms.field || '历程'}${floorTag}）：${confTag}${body}${excerptTag}`;
                 sources.push({
                     id: `vec-ms-${card.id}-${ms.id}`,
                     kind: 'summary',
@@ -849,7 +925,10 @@ export function createVectorMemoryService({
                     cardId: card.id,
                     milestoneId: ms.id,
                     immutable: !!ms.immutable,
-                    messageId: floor != null ? floor : 0,
+                    verified: !!ms.verified,
+                    confidence: ms.confidence || '',
+                    cardRetired: card.status === 'retired',
+                    messageId: floor != null ? floor : -1,
                     sourceMessageIds: floor != null ? [floor] : [],
                     role: 'memory',
                     isHidden: false,
@@ -1266,6 +1345,9 @@ export function createVectorMemoryService({
             await whenRecordsReady(state);
             if (ensureState() !== state) return state.vectorMemory.records || [];
         }
+        try {
+            if (auditStaleEvidence?.(state)?.mutated) saveState();
+        } catch {}
         removeRpVectorCache(state.vectorMemory);
         if (silent && (pausedIndexStates.has(state) || state.vectorMemory.lastIndexError)) return state.vectorMemory.records || [];
         if (!silent) {
@@ -1504,6 +1586,9 @@ export function createVectorMemoryService({
     
     async function retrieveVectorMemoryHits(explicitQuery = '', state = ensureState(), options = {}) {
         if (waitsForSidecar(state)) await whenRecordsReady(state);
+        try {
+            if (auditStaleEvidence?.(state)?.mutated) saveState();
+        } catch {}
         removeRpVectorCache(state.vectorMemory);
         cancelVectorRecall();
         const requestRevision = recallRevision, configKey = recallConfigKey(state);
@@ -1679,12 +1764,18 @@ export function createVectorMemoryService({
             graphHitCount: 0,
             graphRelationHitCount: 0,
             candidateKeptCount: 0,
+            candidateKeepRate: 0,
             groupKeptCount: 0,
             injectedCount: 0,
             droppedByBudgetCount: 0,
             droppedOtherCount: 0,
+            groupInjectionRate: 0,
             injectionRate: 0,
+            recordInjectionRate: 0,
             budgetDropRate: 0,
+            pprExclusiveCandidateCount: 0,
+            pprExclusiveInjectedCount: 0,
+            pprExclusiveRate: 0,
             pprMs: 0,
         };
         if (state.vectorMemory.graphRecallEnabled !== false) {
@@ -1694,6 +1785,10 @@ export function createVectorMemoryService({
                     let cardEmbeddings = null;
                     try { cardEmbeddings = await loadCachedFactCardEmbeddings(state, factsState.cards); } catch { cardEmbeddings = null; }
                     if (!isCurrent()) return [];
+                    let recSetHash = 0x811c9dc5;
+                    for (const rec of lexicallyScored) {
+                        recSetHash = fnvStep(recSetHash, `${rec.id}:${rec.embeddingKey || String(rec.text || '').length}|`);
+                    }
                     const t0 = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
                     const pprMap = runStoryPpr({
                         facts: factsState,
@@ -1703,7 +1798,7 @@ export function createVectorMemoryService({
                         causalLinks: factsCausalLinks,
                         userName,
                         cardEmbeddings,
-                        recordsSignature: `${signature}|${fallbackReason ? 'fb' : 'idx'}|${lexicallyScored.length}|${lexicallyScored[0]?.id || ''}|${lexicallyScored.at(-1)?.id || ''}`,
+                        recordsSignature: `${signature}|${fallbackReason ? 'fb' : 'idx'}|n${lexicallyScored.length}|h${recSetHash.toString(36)}`,
                         cardEmbeddingsSignature: getCardEmbeddingSignature(state, cardEmbeddings),
                     });
                     const t1 = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
@@ -1727,15 +1822,32 @@ export function createVectorMemoryService({
         const effectiveGraphWeight = state.vectorMemory.graphRecallEnabled === false
             ? 0
             : (state.vectorMemory.graphWeight ?? defaultVectorMemory.graphWeight ?? 0.24);
-        let embeddingCandidates = selectHybridCandidates(lexicallyScored, queries, keywords, {
+        const hybridOptions = {
             lexicalIndex: preparedLexicalIndex,
             precomputedLexical: true,
             embeddingThreshold: fallbackReason ? Infinity : embeddingThreshold,
             ...(fallbackReason ? { semanticWeight: 0, lexicalWeight: 1 } : {}),
             candidateCount: rerankCandidateCount,
             keywordBoost: state.vectorMemory.keywordBoost ?? defaultVectorMemory.keywordBoost,
+        };
+        let embeddingCandidates = selectHybridCandidates(lexicallyScored, queries, keywords, {
+            ...hybridOptions,
             graphWeight: effectiveGraphWeight,
         });
+        let baselineCandidates = null;
+        let baselineIds = null;
+        if (effectiveGraphWeight > 0 && graphFunnelBase.graphHitCount > 0) {
+            const baselineScored = lexicallyScored.map(item => (
+                (item.graphScore || item.graphRelation)
+                    ? { ...item, graphScore: 0, graphRelation: false, graphHops: 0, graphPath: [], graphPathText: '' }
+                    : item
+            ));
+            baselineCandidates = selectHybridCandidates(baselineScored, queries, keywords, {
+                ...hybridOptions,
+                graphWeight: 0,
+            });
+            baselineIds = new Set(baselineCandidates.map(item => item.id));
+        }
         if (!embeddingCandidates.length && !fallbackReason) {
             const contextWindowMessages = Math.max(0, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages));
             const recentVisibleIds = getRecentVisibleConversationMessageIds(contextWindowMessages);
@@ -1761,13 +1873,29 @@ export function createVectorMemoryService({
         for (const candidate of embeddingCandidates) {
             candidate.lexicalEvidence = evidence.matches(candidate);
             candidate.vectorEvidence = !fallbackReason && evidence.hasTopic && candidate.embeddingScore >= semanticMinimum;
+            if (baselineIds && (Number(candidate.graphScore || 0) > 0 || candidate.graphRelation) && !baselineIds.has(candidate.id)) {
+                candidate.pprExclusive = true;
+            }
         }
         state.vectorMemory.lastEmbeddingCandidates = embeddingCandidates
             .slice(0, rerankCandidateCount)
             .map(item => serializeVectorRecallItem(item, { previewLimit: 240, textLimit: 480 }));
-        graphFunnelBase.candidateKeptCount = embeddingCandidates.filter(item => Number(item.graphScore || 0) > 0 || item.graphRelation).length;
+        const graphCandidates = embeddingCandidates.filter(item => Number(item.graphScore || 0) > 0 || item.graphRelation);
+        graphFunnelBase.candidateKeptCount = graphCandidates.length;
+        graphFunnelBase.candidateKeepRate = graphFunnelBase.graphHitCount > 0
+            ? Number((graphFunnelBase.candidateKeptCount / graphFunnelBase.graphHitCount).toFixed(3))
+            : 0;
+        graphFunnelBase.pprExclusiveCandidateCount = graphCandidates.filter(item => item.pprExclusive === true).length;
         const bodies = new Map(getVectorSourceMessages(state).map(item => [Number(item.messageId), item.cleanedText]));
         let groups = groupRecallCandidates(embeddingCandidates, recallRecords, bodies, rerankCandidateCount, state.vectorMemory, queries);
+        let baselineGroups = null;
+        if (baselineCandidates) {
+            for (const cand of baselineCandidates) {
+                cand.lexicalEvidence = evidence.matches(cand);
+                cand.vectorEvidence = !fallbackReason && evidence.hasTopic && cand.embeddingScore >= semanticMinimum;
+            }
+            baselineGroups = groupRecallCandidates(baselineCandidates, recallRecords, bodies, rerankCandidateCount, state.vectorMemory, queries);
+        }
         graphFunnelBase.groupKeptCount = groups.filter(group => Number(group.graphScore || 0) > 0 || group.graphRelation).length;
 
         // Stage B (optional): Cross-encoder /v1/rerank API over top grouped candidates; falls back to Stage A on failure/timeout.
@@ -1843,7 +1971,7 @@ export function createVectorMemoryService({
         state.vectorMemory.lastInferredKeywords = inferredKeywords;
         state.vectorMemory.lastFactsKeywords = factsKeywords;
         state.vectorMemory.lastFactsFloors = factsFloors;
-        const plan = { groups, signature, fallback: !!fallbackReason, causalLinks: factsCausalLinks, causalPool, graphFunnelBase, lastHits: null };
+        const plan = { groups, baselineGroups, signature, fallback: !!fallbackReason, causalLinks: factsCausalLinks, causalPool, graphFunnelBase, lastHits: null };
         recallPlans.set(state, plan);
         applyRecallPlan(state, plan);
         state.vectorMemory.lastRecallSkippedReason = fallbackReason || (state.vectorMemory.lastHits.length ? '' : '没有找到够像的内容。');
@@ -1862,9 +1990,12 @@ export function createVectorMemoryService({
         if (isRpVectorRecord(hit)) return false;
         if (hit.isFactMilestone) {
             const factsState = getFactsState ? getFactsState(state) : state?.facts;
-            const card = (factsState?.cards || []).find(c => c && c.id === hit.cardId && c.status !== 'retired');
+            // Retired cards retain their historical milestones for on-demand recall; deleted cards
+            // and evidence-stale milestones must not be injected.
+            const card = (factsState?.cards || []).find(c => c && c.id === hit.cardId && c.kind !== 'note');
             if (!card) return false;
-            return (card.milestones || []).some(ms => ms?.id === hit.milestoneId);
+            const ms = allCardMilestones(card).find(item => item?.id === hit.milestoneId);
+            return !!ms && !ms.stale;
         }
         const memoryHash = hit.memoryHash || (hit.isSavedSummary ? summaryItems(state).find(item => String(hit.id || '').endsWith(`-${item.hash}`))?.hash : '');
         if (memoryHash && !isMemoryCurrent(state, { hash: memoryHash })) return false;
@@ -1895,18 +2026,41 @@ export function createVectorMemoryService({
         if (plan.graphFunnelBase) {
             const isGraphItem = item => Number(item?.graphScore || 0) > 0 || item?.graphRelation === true;
             const injectedCount = result.hits.filter(isGraphItem).length;
+            let pprExclusiveInjectedCount = 0;
+            if (Array.isArray(plan.baselineGroups)) {
+                const baselineResult = selectRecallPlan(plan.baselineGroups, { ...defaultVectorMemory, ...state.vectorMemory }, {
+                    isCurrent: hit => isRecallMemoryCurrent(hit, state),
+                    events: getVectorSavedSummarySources(state).filter(source => source.type === blockTypes.STAGE),
+                    causalLinks: plan.causalLinks || [],
+                    causalPool: plan.causalPool || null,
+                    requireEvidence: !!plan.fallback,
+                });
+                const baselineInjectedKeys = new Set(baselineResult.hits.map(hit => hit.sourceGroup || hit.id));
+                for (const hit of result.hits) {
+                    if (isGraphItem(hit) && !baselineInjectedKeys.has(hit.sourceGroup || hit.id)) {
+                        hit.pprExclusive = true;
+                        pprExclusiveInjectedCount++;
+                    }
+                }
+            }
             const droppedGraph = result.decisions.filter(item => item.recallTier === 'dropped' && isGraphItem(item));
             const droppedByBudgetCount = droppedGraph.filter(item => /放不下|上限|已满/.test(String(item.decisionReason || ''))).length;
             const droppedOtherCount = droppedGraph.length - droppedByBudgetCount;
             const hitCount = plan.graphFunnelBase.graphHitCount || 0;
             const groupCount = plan.graphFunnelBase.groupKeptCount || 0;
+            // Use group-level denominator for groupInjectionRate & injectionRate so chunk merging is never misread as loss.
+            const groupInjectionRate = groupCount > 0 ? Number((injectedCount / groupCount).toFixed(3)) : 0;
             state.vectorMemory.lastGraphFunnel = {
                 ...plan.graphFunnelBase,
                 injectedCount,
                 droppedByBudgetCount,
                 droppedOtherCount,
-                injectionRate: hitCount > 0 ? Number((injectedCount / hitCount).toFixed(3)) : 0,
+                groupInjectionRate,
+                injectionRate: groupInjectionRate,
+                recordInjectionRate: hitCount > 0 ? Number((injectedCount / hitCount).toFixed(3)) : 0,
                 budgetDropRate: groupCount > 0 ? Number((droppedByBudgetCount / groupCount).toFixed(3)) : 0,
+                pprExclusiveInjectedCount,
+                pprExclusiveRate: result.hits.length > 0 ? Number((pprExclusiveInjectedCount / result.hits.length).toFixed(3)) : 0,
             };
         }
         plan.outputKey = recallOutputKey(state.vectorMemory.lastHits);
@@ -1985,6 +2139,7 @@ export function createVectorMemoryService({
         scheduleVectorAutoIndex,
         getEmbeddingForText,
         collectEmbeddableFactCards,
+        getCardEmbeddingSignature,
         getCardEmbeddingCacheStats,
         getCachedFactCardEmbeddingsSync,
         loadCachedFactCardEmbeddings,
