@@ -183,6 +183,7 @@ export function createVectorSidecar({
     const loading = new WeakMap();
     const remoteBaselines = new WeakMap(); // vectorMemory -> Map<recordId, hash:dim>
     const pendingSince = new WeakMap(); // vectorMemory -> timestamp ms of first unsynced remote change
+    const confirmedLocal = new Map(); // chatKey -> signature verified present on THIS device's store
 
     async function upload(name, payload) {
         const response = await fetchImpl('/api/files/upload', {
@@ -198,7 +199,8 @@ export function createVectorSidecar({
 
     async function deletePaths(paths = []) {
         const uniquePaths = [...new Set(paths.map(normalizeServerPath).filter(Boolean))];
-        let deleted = 0;
+        const deletedPaths = [];
+        const failedPaths = [];
         for (const path of uniquePaths) {
             try {
                 const response = await fetchImpl('/api/files/delete', {
@@ -206,12 +208,14 @@ export function createVectorSidecar({
                     headers: { ...getHeaders(), 'Content-Type': 'application/json' },
                     body: JSON.stringify({ path }),
                 });
-                if (response?.ok || response?.status === 404) deleted++;
+                if (response?.ok || response?.status === 404) deletedPaths.push(path);
+                else failedPaths.push(path);
             } catch (error) {
+                failedPaths.push(path);
                 warn('[BakemonoMemory] old vector sidecar file could not be deleted', path, error);
             }
         }
-        return deleted;
+        return { deleted: deletedPaths.length, deletedPaths, failedPaths };
     }
 
     async function saveLocal(vectorMemory) {
@@ -221,7 +225,18 @@ export function createVectorSidecar({
         if (!chatKey) return { saved: false, changed: false, pointer: null };
         const signature = vectorRecordsSignature(records);
         if (vectorMemory.localSidecar?.signature === signature && vectorMemory.localSidecar?.key === chatKey) {
-            return { saved: true, changed: false, pointer: vectorMemory.localSidecar };
+            if (confirmedLocal.get(chatKey) === signature) {
+                return { saved: true, changed: false, pointer: vectorMemory.localSidecar };
+            }
+            // Verify this device's local store actually holds the matching copy before trusting a pointer from another device.
+            try {
+                const existing = await store.get(chatKey);
+                if (existing && existing.signature === signature && Array.isArray(existing.records)
+                    && vectorRecordsSignature(decodeRecords(existing.records)) === signature) {
+                    confirmedLocal.set(chatKey, signature);
+                    return { saved: true, changed: false, pointer: vectorMemory.localSidecar };
+                }
+            } catch { /* fall through and write local copy */ }
         }
         const ok = await store.put(chatKey, {
             format: 'bakemono-vectors-local',
@@ -234,13 +249,15 @@ export function createVectorSidecar({
         if (vectorRecordsSignature(vectorMemory.records || []) !== signature) {
             return { saved: false, changed: false, pointer: null };
         }
+        confirmedLocal.set(chatKey, signature);
+        const pointerChanged = vectorMemory.localSidecar?.signature !== signature || vectorMemory.localSidecar?.key !== chatKey;
         vectorMemory.localSidecar = {
             key: chatKey,
             signature,
             count: records.length,
             savedAt: new Date(now()).toISOString(),
         };
-        return { saved: true, changed: true, pointer: vectorMemory.localSidecar };
+        return { saved: true, changed: pointerChanged, pointer: vectorMemory.localSidecar };
     }
 
     function getPendingRemoteStatus(vectorMemory) {
@@ -268,25 +285,56 @@ export function createVectorSidecar({
     }
 
     async function cleanupRemote(vectorMemory) {
-        const paths = collectRemoteSidecarPaths(vectorMemory?.sidecar);
-        const hadPointer = Boolean(vectorMemory?.sidecar);
-        if (paths.length) await deletePaths(paths);
-        if (hadPointer) delete vectorMemory.sidecar;
-        remoteBaselines.delete(vectorMemory);
-        pendingSince.delete(vectorMemory);
-        return { removed: paths.length, changed: hadPointer || paths.length > 0 };
+        const pointer = vectorMemory?.sidecar;
+        const paths = collectRemoteSidecarPaths(pointer);
+        const hadPointer = Boolean(pointer);
+        if (!paths.length) {
+            if (hadPointer) delete vectorMemory.sidecar;
+            remoteBaselines.delete(vectorMemory);
+            pendingSince.delete(vectorMemory);
+            return { removed: 0, failed: 0, changed: hadPointer };
+        }
+        const { deleted, failedPaths } = await deletePaths(paths);
+        if (!failedPaths.length) {
+            delete vectorMemory.sidecar;
+            remoteBaselines.delete(vectorMemory);
+            pendingSince.delete(vectorMemory);
+            return { removed: deleted, failed: 0, changed: true };
+        }
+        // Keep only the paths that failed to delete so a later cleanup pass can retry them.
+        const failedSet = new Set(failedPaths);
+        const retained = {};
+        if (pointer?.parts && typeof pointer.parts === 'object') {
+            for (const [key, part] of Object.entries(pointer.parts)) {
+                if (failedSet.has(normalizeServerPath(part?.path))) retained[key] = part;
+            }
+        }
+        const retainedSingle = failedSet.has(normalizeServerPath(pointer?.path)) ? pointer.path : '';
+        if (Object.keys(retained).length || retainedSingle) {
+            vectorMemory.sidecar = {
+                ...(pointer || {}),
+                ...(retainedSingle ? { path: retainedSingle } : {}),
+                ...(Object.keys(retained).length ? { parts: retained } : {}),
+            };
+            if (!retainedSingle) delete vectorMemory.sidecar.path;
+            if (!Object.keys(retained).length) delete vectorMemory.sidecar.parts;
+        }
+        return { removed: deleted, failed: failedPaths.length, changed: deleted > 0 };
     }
 
     async function clear(vectorMemory) {
         const localKey = String(vectorMemory?.localSidecar?.key || getChatKey() || '').trim();
         let changed = false;
-        if (localKey) await store.remove(localKey);
+        if (localKey) {
+            confirmedLocal.delete(localKey);
+            await store.remove(localKey);
+        }
         if (vectorMemory?.localSidecar) {
             delete vectorMemory.localSidecar;
             changed = true;
         }
         const remote = await cleanupRemote(vectorMemory);
-        return { removed: remote.removed, changed: changed || remote.changed };
+        return { removed: remote.removed, failed: remote.failed || 0, changed: changed || remote.changed };
     }
 
     async function save(vectorMemory, { remoteEnabled = true, forceRemote = false, allowEmptyCleanup = false } = {}) {
@@ -381,7 +429,7 @@ export function createVectorSidecar({
         pendingSince.delete(vectorMemory);
 
         let cleanedRemote = 0;
-        if (obsoletePaths.length) cleanedRemote = await deletePaths(obsoletePaths);
+        if (obsoletePaths.length) cleanedRemote = (await deletePaths(obsoletePaths)).deleted;
 
         return {
             sidecar: vectorMemory.sidecar,
@@ -427,6 +475,7 @@ export function createVectorSidecar({
                         if (vectorRecordsSignature(records) === localPointer.signature) {
                             if (vectorMemory.records?.length) return false;
                             vectorMemory.records = records;
+                            confirmedLocal.set(localPointer.key || getChatKey(), localPointer.signature);
                             if (remotePointer?.signature === localPointer.signature) {
                                 remoteBaselines.set(vectorMemory, recordKeyMap(records));
                             }

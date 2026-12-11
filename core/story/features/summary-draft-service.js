@@ -784,27 +784,39 @@ export function createSummaryDraftService({
     async function discardDraft(draftId, { confirmed: preconfirmed = false } = {}) {
         const capturedOwner = captureOwnership();
         const state = ensureState();
-        const index = state.drafts.findIndex(item => item.id === draftId);
-        const draft = state.drafts[index];
+        const initialIndex = (state.drafts || []).findIndex(item => item.id === draftId);
+        const initialDraft = initialIndex >= 0 ? state.drafts[initialIndex] : null;
+        if (initialIndex < 0 || !initialDraft) {
+            return false;
+        }
         const confirmed = preconfirmed || await confirmDanger(
-            `丢弃草稿「${draft?.title || getKindLabel(draft?.kind) || '未命名草稿'}」？`,
+            `丢弃草稿「${initialDraft?.title || getKindLabel(initialDraft?.kind) || '未命名草稿'}」？`,
             ['草稿丢弃后不会写入长期记忆。'],
         );
-        if (!confirmed || index < 0) {
-            return;
+        if (!confirmed) {
+            return false;
         }
-        state.drafts.splice(index, 1);
+        if (!isSameSaveTarget(state, capturedOwner)) {
+            return false;
+        }
+        const liveState = ensureState();
+        const liveIndex = (liveState.drafts || []).findIndex(item => item.id === draftId);
+        if (liveIndex < 0) {
+            return false;
+        }
+        const [removedDraft] = liveState.drafts.splice(liveIndex, 1);
         saveState();
         renderWorkbenchScope(workbenchRenderScopes.DRAFTS, '草稿已丢弃。');
         // Put the draft back where it was, as long as the chat has not changed in between.
         toastr.info('草稿已丢弃。点这里撤回。', '', { timeOut: 8000, extendedTimeOut: 4000, onclick: () => {
-            if (!isSameSaveTarget(state, capturedOwner)) return;
+            if (!isSameSaveTarget(liveState, capturedOwner)) return;
             const live = ensureState();
             if (live.drafts.some(item => item.id === draftId)) return;
-            live.drafts.splice(Math.min(index, live.drafts.length), 0, draft);
+            live.drafts.splice(Math.min(liveIndex, live.drafts.length), 0, removedDraft);
             saveState();
             renderWorkbenchScope(workbenchRenderScopes.DRAFTS, '已撤回丢弃。');
         } });
+        return true;
     }
     
     async function regenerateDraft(draftId) {

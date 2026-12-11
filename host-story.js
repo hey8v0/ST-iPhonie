@@ -3124,12 +3124,16 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         }
       }
     } else if (action === 'discardAll') {
+      const owner = captureCurrentOwnership();
       await removeMissingSummaryDraftsAndTasks();
-      state = requireActive({ mutating: true });
-      for (const draft of [...(state.drafts || [])]) {
-        discardDraft(draft.id);
+      state = summaryReviewState(owner);
+      const draftIds = (state.drafts || []).map(draft => draft.id);
+      for (const draftId of draftIds) {
+        if (!verifyCapturedOwnership(owner).same) break;
+        await discardDraft(draftId, { confirmed: true });
       }
-      reviewResult.remainingCount = (ensureState().drafts || []).length;
+      const liveState = summaryReviewState(owner);
+      reviewResult.remainingCount = (liveState.drafts || []).length;
     } else if (action === 'edit' && id) {
       const draft = (state.drafts || []).find(item => item.id === id);
       if (!draft) throw new Error('找不到这条草稿');
@@ -3164,7 +3168,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         remainingCount: (liveState.drafts || []).length,
       };
     } else if (action === 'discard' && id) {
-      discardDraft(id);
+      await discardDraft(id, { confirmed: true });
       reviewResult.remainingCount = (ensureState().drafts || []).length;
     } else if (action === 'regenerate' && id) {
       await regenerateDraft(id);

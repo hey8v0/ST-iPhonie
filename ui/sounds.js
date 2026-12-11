@@ -351,7 +351,7 @@ export function soundsApp(ctx) {
 
   // ---------- Adding files ----------
   function addFiles(files, preset = null) {
-    const kind = preset ? kindValue({type: preset.type, layer: preset.layer}) : (activeTab === 'ambience' ? 'ambience|bed' : 'sfx');
+    const kind = preset ? kindValue({type: preset.type, layer: preset.layer}) : (rows.length && activeTab === 'ambience' ? 'ambience|bed' : 'sfx');
     const d = ctx.dialog(preset ? `给「${preset.name}」加版本` : '添加声音', `<p class="help-copy">名字就是剧情里写的名字（雨夜、敲门、脚步……）。同一个名字的几个文件是同一个声音的不同版本，会轮流放。氛围音的底子一直循环，点缀偶尔响一下。</p>
       <div class="group">${files.map((f, i) => `<div class="sound-version" data-i="${i}"><div class="sound-version-head"><span><strong>${esc(f.name)}</strong><small>${size(f.size)}</small></span></div>
         <div class="sound-version-fields">${input('name', preset?.name || baseName(f), 'text', `maxlength="20" data-i="${i}" aria-label="名字"`)}${select('kind', kind, KINDS, `data-i="${i}" aria-label="种类"`)}${select('strength', '', STRENGTH_CHOICES, `data-i="${i}" aria-label="轻重"`)}</div></div>`).join('')}</div>
@@ -469,7 +469,7 @@ export function soundsApp(ctx) {
       case 'stop-ambience': api.soundStopAmbience?.(); await render(); break;
       case 'pack-restore': api.saveSounds({packHidden: []}); await render(); ctx.notify('自带的声音都找回来了'); break;
       case 'sound-tools': tools(); break;
-      case 'make-new': makeSheet(); break;
+      case 'make-new': makeSheet({type: rows.length ? activeTab : 'sfx'}); break;
       case 'missing-make': makeSheet({type: el.dataset.type, name: el.dataset.name, describe: el.dataset.describe}); break;
       case 'missing-dismiss': await api.dismissMissing(el.dataset.type, el.dataset.name); await render(); break;
       case 'missing-upload': {
