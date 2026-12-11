@@ -195,6 +195,100 @@ export function storyApp(ctx) {
     </div>`;
   }
 
+  function renderStageAutomationCard(s) {
+    const sa = s.overview?.stageAutomation;
+    if (!sa || typeof sa !== 'object') return '';
+    const isChars = sa.triggerType === 'chars';
+    const unit = isChars ? '字' : '条';
+    const current = Math.max(0, Number(sa.current || 0));
+    const threshold = Math.max(1, Number(sa.threshold || (isChars ? 12000 : 10)));
+    const pct = Math.min(100, Math.round((current / threshold) * 100));
+    const modeMap = {
+      remind: '仅提醒（不自动生成）',
+      draft: '自动生成草稿',
+      commit_hide: '自动保存并隐藏',
+    };
+    const modeText = sa.enabled ? (modeMap[sa.mode] || '自动生成草稿') : '已关闭';
+    const badgeMap = {
+      off: ['已关闭', ''],
+      running: ['正在生成', 'accent'],
+      draft: ['待保存草稿', 'warn'],
+      failed: ['上次失败', 'warn'],
+      paused: ['队列已暂停', 'warn'],
+      queued: ['已排队', 'accent'],
+      invalid: ['材料待检查', 'warn'],
+      gap: ['等待补齐摘要', 'warn'],
+      holding: ['等下轮回复', 'accent'],
+      waiting: [sa.title || '累计中', ''],
+      busy: ['等待中', 'accent'],
+      remind: ['仅提醒模式', 'warn'],
+      ready: ['已就绪', 'solid'],
+    };
+    const [badgeText, badgeTone] = badgeMap[sa.code] || [sa.title || '状态正常', ''];
+
+    let countValHtml;
+    if (sa.thresholdMet) {
+      countValHtml = `<span class="story-auto-val is-ok">${icon('check')}<span>已满足</span></span>`;
+    } else if (sa.holdingByOpenFloor && sa.openFloor != null) {
+      countValHtml = `<span class="story-auto-val is-note">${icon('clock')}<span>第 ${sa.openFloor} 楼待稳定</span></span>`;
+    } else {
+      const remain = Math.max(1, threshold - current).toLocaleString();
+      countValHtml = `<span class="story-auto-val">${icon('clock')}<span>还差 ${remain} ${unit}</span></span>`;
+    }
+
+    const batchGaps = Array.isArray(sa.batchGaps) ? sa.batchGaps : [];
+    const allMissing = Array.isArray(sa.allMissingFloors) ? sa.allMissingFloors : [];
+    let continuityHtml;
+    if (batchGaps.length) {
+      const gapList = batchGaps.slice(0, 3).map(f => `第${f}楼`).join('、') + (batchGaps.length > 3 ? `等${batchGaps.length}楼` : '');
+      continuityHtml = `<span class="story-auto-val is-danger">${icon('alert')}<span>${esc(gapList)}缺失</span></span>`;
+    } else if (sa.invalidCount > 0) {
+      continuityHtml = `<span class="story-auto-val is-danger">${icon('alert')}<span>${sa.invalidCount} 条异常摘要</span></span>`;
+    } else if (allMissing.length) {
+      const missList = allMissing.slice(0, 3).map(f => `第${f}楼`).join('、') + (allMissing.length > 3 ? `等${allMissing.length}楼` : '');
+      continuityHtml = `<span class="story-auto-val is-note">${icon('clock')}<span>本批连续（${esc(missList)}待补）</span></span>`;
+    } else {
+      continuityHtml = `<span class="story-auto-val is-ok">${icon('check')}<span>连续完整</span></span>`;
+    }
+
+    let actsHtml = '';
+    if (sa.code === 'remind') {
+      actsHtml = `<div class="story-auto-acts">
+        ${btn('gen-stage', '立即生成阶段总结', 'secondary', s.busy ? 'disabled' : '')}
+        ${btn('enable-auto-stage-draft', '改为自动生成草稿', 'secondary', s.busy ? 'disabled' : '')}
+      </div>`;
+    } else if (sa.code === 'gap') {
+      actsHtml = `<div class="story-auto-acts">${btn('open-backfill', '补写缺失摘要', 'secondary', s.busy ? 'disabled' : '')}</div>`;
+    } else if (sa.code === 'off') {
+      actsHtml = `<div class="story-auto-acts">${btn('open-settings', '去设置开启', 'secondary', s.busy ? 'disabled' : '')}</div>`;
+    } else if (['draft', 'failed', 'paused', 'queued'].includes(sa.code)) {
+      actsHtml = `<div class="story-auto-acts">${btn('open-drafts', sa.code === 'draft' ? '查看草稿' : '查看任务队列', 'secondary')}</div>`;
+    } else if (sa.code === 'invalid') {
+      actsHtml = `<div class="story-auto-acts"><button type="button" class="secondary" data-action="tab" data-value="summary">去总结页检查</button></div>`;
+    }
+
+    return `<section class="story-auto-card" data-auto-code="${esc(sa.code)}" aria-label="自动阶段总结状态">
+      <div class="story-auto-head">
+        <strong>${icon('layers')}<span>自动阶段总结</span></strong>
+        <span class="story-pill ${badgeTone}">${esc(badgeText)}</span>
+      </div>
+      <div class="story-auto-meter">
+        <div class="story-auto-meter-row">
+          <span>累计未汇总材料</span>
+          <b>${current.toLocaleString()} / ${threshold.toLocaleString()} ${unit}</b>
+        </div>
+        <div class="story-auto-bar" aria-hidden="true"><i style="width:${pct}%"></i></div>
+      </div>
+      <div class="story-auto-rows">
+        <div class="story-auto-row"><span>数量条件</span>${countValHtml}</div>
+        <div class="story-auto-row"><span>触发方式</span><span class="story-auto-val ${sa.code === 'remind' ? 'is-note' : ''}">${esc(modeText)}</span></div>
+        <div class="story-auto-row"><span>摘要连续性</span>${continuityHtml}</div>
+      </div>
+      ${sa.hint ? `<p class="story-auto-hint">${esc(sa.hint)}</p>` : ''}
+      ${actsHtml}
+    </section>`;
+  }
+
   function renderOverviewTab(s) {
     const ov = s.overview || {};
     const total = Math.max(0, Number(ov.assistantFloors || 0));
@@ -230,6 +324,8 @@ export function storyApp(ctx) {
           ${primary.action !== 'scan' ? btn('scan', '扫描正文', 'secondary', s.busy ? 'disabled' : '') : ''}
         </div>
       </div>
+
+      ${renderStageAutomationCard(s)}
 
       ${groupTitle('本轮注入内容', `<span class="story-group-pills">
         <button type="button" class="story-pill story-pill-btn ${s.archive?.sendTrimSkipCovered ? 'accent' : ''}" data-action="open-archive" title="管理发送精简与楼层收纳">${s.archive?.sendTrimSkipCovered ? '精简已开' : '精简未开'}${s.archive?.hiddenCount ? ` · 藏${s.archive.hiddenCount}楼` : ''}</button>
@@ -832,7 +928,7 @@ export function storyApp(ctx) {
       ${groupTitle(showingSearch ? `试搜结果（${hits.length}）` : `上次自动召回（${hits.length}）`, showingSearch ? `<button type="button" class="text-button" data-action="vector-clear-search">回到上次召回</button>` : '')}
       ${(v.lastRecallSkippedReason || (!showingSearch && v.lastRewriteIntent) || (!showingSearch && v.graphFunnel?.graphHitCount > 0)) ? `<div class="story-scene-box">
         ${!showingSearch && v.lastRewriteIntent ? `<div><strong>检索意图</strong>：${esc(v.lastRewriteIntent)}</div>` : ''}
-        ${!showingSearch && v.graphFunnel?.graphHitCount > 0 ? `<div><strong>图谱漏斗</strong>：命中 ${v.graphFunnel.graphHitCount} 段 → 候选 ${v.graphFunnel.candidateKeptCount} 段 → 归并 ${v.graphFunnel.groupKeptCount} 组 → 注入 ${v.graphFunnel.injectedCount} 组（组注入率 ${Math.round((v.graphFunnel.groupInjectionRate ?? v.graphFunnel.injectionRate ?? 0) * 100)}%${v.graphFunnel.pprExclusiveInjectedCount ? `，图谱独有 ${v.graphFunnel.pprExclusiveInjectedCount} 组` : ''}${v.graphFunnel.droppedByBudgetCount ? `，预算裁掉 ${v.graphFunnel.droppedByBudgetCount} 组` : ''}）· ${v.graphFunnel.pprMs} ms</div>` : ''}
+        ${!showingSearch && v.graphFunnel?.graphHitCount > 0 ? `<div><strong>图谱漏斗</strong>：命中 ${v.graphFunnel.graphHitCount} 段 → 候选 ${v.graphFunnel.candidateKeptCount} 段 → 归并 ${v.graphFunnel.groupKeptCount} 组 → 注入 ${v.graphFunnel.injectedCount} 组（组注入率 ${Math.round((v.graphFunnel.groupInjectionRate ?? v.graphFunnel.injectionRate ?? 0) * 100)}%${v.graphFunnel.pprExclusiveInjectedCount ? `，图谱独有 ${v.graphFunnel.pprExclusiveInjectedCount} 组${v.graphFunnel.apiRerankActive ? '(精排前)' : ''}` : ''}${v.graphFunnel.droppedByBudgetCount ? `，预算裁掉 ${v.graphFunnel.droppedByBudgetCount} 组` : ''}）· ${v.graphFunnel.pprMs} ms</div>` : ''}
         ${v.lastRecallSkippedReason ? `<div><strong>召回状态</strong>：${esc(v.lastRecallSkippedReason)}</div>` : ''}
       </div>` : ''}
 
@@ -1886,11 +1982,11 @@ export function storyApp(ctx) {
 
       <details class="story-details"><summary>自动总结与篇幅</summary><div class="story-details-body">
         ${toggle('autoSummary', '达到阈值自动触发阶段总结', !!auto.autoSummary)}
-        ${field('整理完怎么办', select('autoMode', auto.mode || (auto.autoCommit ? 'commit_hide' : 'draft'), [
-          ['remind', '仅提醒'],
-          ['draft', '生成草稿待确认'],
-          ['commit_hide', '直接保存并隐藏旧楼层'],
-        ]))}
+        ${field('达到阈值时怎么办', select('autoMode', auto.mode || (auto.autoCommit ? 'commit_hide' : 'draft'), [
+          ['remind', '仅提醒（不自动生成，需手动点生成）'],
+          ['draft', '自动生成草稿（等你审核保存）'],
+          ['commit_hide', '自动生成并直接保存、隐藏旧楼层'],
+        ]), '选「仅提醒」时达到片段数不会自动发请求，只会提示你手动点生成；想要自动跑阶段总结请选择后两项。')}
         ${field('阶段总结触发片段数（按所选来源累计）', input('floorInterval', auto.floorInterval ?? 10, 'number', 'min="2" max="100"'))}
         ${field('隐藏时保留最近几楼', input('autoHidePreserveRecent', auto.autoHidePreserveRecent ?? 2, 'number', 'min="0" max="30"'))}
         ${toggle('epicEnabled', '阶段总结攒多了合并成多次总结', auto.epicEnabled !== false)}
@@ -2357,6 +2453,15 @@ export function storyApp(ctx) {
 
   view.on('click', '[data-action="gen-stage"]', () => openGenerationDialog('stage'));
   view.on('click', '[data-action="gen-epic"]', () => openGenerationDialog('epic'));
+  view.on('click', '[data-action="enable-auto-stage-draft"]', async el => {
+    await view.busy(el, async () => {
+      await ctx.api.storySaveSettings({
+        automation: { enabled: true, autoSummary: true, mode: 'draft', autoCommit: false },
+      });
+      ctx.notify('已改为「自动生成草稿」（需审核后保存）');
+      refresh();
+    });
+  });
 
   view.on('click', '[data-action="open-backfill"]', () => openBackfillDialog());
   view.on('click', '[data-action="open-drafts"]', () => openDraftsDialog());

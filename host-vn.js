@@ -188,6 +188,22 @@ export function createVnHost({context, settings, backend, linesOf, voiced, play,
         if (cast[castKey(name)]) picks.set(name, {...why, line: String(how.line || '').slice(0, 40)});
         return url;
       },
+      preloadSprites: names => {
+        const cast = vn().cast || {}, worn = wear(), urls = [];
+        for (const name of names || []) {
+          const entry = cast[castKey(name)];
+          if (!entry || currentModel(entry)) continue;
+          const outfitId = worn[name] || '';
+          const set = (outfitId && (entry.outfits || []).find(o => o.id === outfitId)) || entry;
+          if (set.sprite) urls.push(set.sprite);
+          for (const item of Object.values(set.looks || {})) {
+            if (item?.sprite) urls.push(item.sprite);
+            if (urls.length >= 12) break;
+          }
+          if (urls.length >= 12) break;
+        }
+        return [...new Set(urls)];
+      },
       send,
       save: patch => { try { backend.saveVn(patch); } catch (error) { notice(error.message); } },
       onClose: id => {

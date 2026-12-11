@@ -20,6 +20,8 @@ export const VN_WAITS = Object.freeze([0.6, 1.2, 2, 3]);
 export const VN_FONTS = Object.freeze({s: '小', m: '中', l: '大'});
 /** tavern: the tavern's theme colours; phone: the phone's (a copy kept in palette, taken by the 视觉小说 App). */
 export const VN_BOXES = Object.freeze({night: '夜幕', day: '晴空', sakura: '樱色', ink: '墨染', tavern: '跟随酒馆', phone: '跟随小手机'});
+/** 对白版式: classic bottom frame, comic speech bubble (upper half, follows speaker), or vertical manga strip. */
+export const VN_LAYOUTS = Object.freeze({classic: '经典底框', comic: '漫画气泡', vertical: '竖排对白'});
 const LIMIT = {cast: 200, rule: 1000, url: 1000, name: 60, actions: 24, words: 20, label: 12, tags: 300, alts: 8, outfits: 6, appearance: 1500};
 
 /**
@@ -36,7 +38,7 @@ export const EXPRESSIONS = Object.freeze([
 /** The 表情 a 情绪 names; in a longer note (「强忍着眼泪，却努力笑着」) the one named first. */
 export const expressionOf = visualEmotion;
 
-export const defaultVn = () => ({speed: 2, wait: 1, voice: true, narrate: false, font: 'm', box: 'night', opacity: 0.86, effects: true, rule: SPRITE_RULE, palette: null, skip: [], cast: {}, moves: [], globalActions: []});
+export const defaultVn = () => ({speed: 2, wait: 1, voice: true, narrate: false, font: 'm', box: 'night', layout: 'classic', opacity: 0.86, effects: true, rule: SPRITE_RULE, palette: null, skip: [], cast: {}, moves: [], globalActions: []});
 const pick = (value, list, fallback) => list.includes(value) ? value : fallback;
 const text = (value, max) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 const COLOR = /^(#[0-9a-f]{3,8}|(rgb|hsl)a?\([\d\s.,%/+-]+\))$/i;
@@ -121,6 +123,7 @@ export function normalizeVn(value) {
     narrate: v.narrate === true,
     font: Object.hasOwn(VN_FONTS, v.font) ? v.font : base.font,
     box: Object.hasOwn(VN_BOXES, v.box) ? v.box : base.box,
+    layout: Object.hasOwn(VN_LAYOUTS, v.layout) ? v.layout : base.layout,
     opacity: Number.isFinite(opacity) ? Math.min(1, Math.max(0.3, Math.round(opacity * 100) / 100)) : base.opacity,
     effects: v.effects !== false,
     rule: typeof v.rule === 'string' ? (v.rule === OLD_RULE ? SPRITE_RULE : v.rule.slice(0, LIMIT.rule)) : base.rule,

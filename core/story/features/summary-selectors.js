@@ -73,13 +73,13 @@ export function createSummarySelectors({
     // newOnly (automatic runs): skip floors a saved summary already took, and the reply that may still be rerolled.
     // A summary whose sources went stale is shown for the user to rebuild; it is never redone from the first floor
     // on its own.
-    function getUnsummarizedStoryBlocks({includeCovered = false, newOnly = false} = {}) {
+    function getUnsummarizedStoryBlocks({includeCovered = false, newOnly = false, includeOpenFloor = false} = {}) {
         const state = getState();
         if(getChat)refreshMemoryLinks(state,getChat());
         const graph = resolveSummaryGraph(state);
         const covered = graph.coveredStoryHashes;
         const claimed = newOnly ? claimedFloors(state, graph) : null;
-        const open = newOnly ? openLatestFloor() : -1;
+        const open = newOnly && !includeOpenFloor ? openLatestFloor() : -1;
         return getStoryMaterialBlocks().filter(block => (includeCovered || !covered.has(block.hash))
             && !inspectSummaryMaterials([block]).invalid.length && getSummaryStatus(state, block, graph).valid)
             .map(block => {
@@ -93,6 +93,7 @@ export function createSummarySelectors({
 
     function getStageMaterialOverview({newOnly = false} = {}) {
         const targets = getUnsummarizedStoryBlocks({newOnly});
+        const targetsWithOpen = newOnly ? getUnsummarizedStoryBlocks({newOnly: true, includeOpenFloor: true}) : targets;
         const materials = getStoryMaterialBlocks();
         const selected = new Set(materials.map(block => block.hash));
         const excludedCount = getStoryMaterialBlocks(stageSourceModes.MIXED).filter(block => !selected.has(block.hash)).length;
@@ -106,7 +107,7 @@ export function createSummarySelectors({
                 reason: content.length ? content.join('、') + '只有标题或没有有效剧情内容' : status.reason }];
         });
         const invalid = issues.map(issue => issue.reason);
-        return { sourceMode: getStageSourceMode(), targets, totalCount: materials.length,
+        return { sourceMode: getStageSourceMode(), targets, targetsWithOpen, totalCount: materials.length,
             coveredCount: materials.length - targets.length - invalid.length, excludedCount, invalid, issues,
             openFloor: openLatestFloor() };
     }

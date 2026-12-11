@@ -13,7 +13,7 @@ import {icon} from './icons.js';
 import {saveFile} from '../download.js';
 import {openAlbum} from './album-viewer.js';
 import {cutoutHistory, openCutoutEditor, cutoutRenderer} from './cutout-editor.js';
-import {VN_SPEED_NAMES, VN_WAITS, VN_FONTS, VN_BOXES, SPRITE_RULE, EXPRESSIONS, opaqueBounds} from '../core/vn.js';
+import {VN_SPEED_NAMES, VN_WAITS, VN_FONTS, VN_BOXES, VN_LAYOUTS, SPRITE_RULE, EXPRESSIONS, opaqueBounds} from '../core/vn.js';
 import {lockSliders} from './slider-lock.js';
 
 const SWATCH = {night: ['#1c1d3c', '#ff8fb1'], day: ['#ffffff', '#4f9cf5'], sakura: ['#ffe3ee', '#e85d8f'], ink: ['#161310', '#c9a45c'], tavern: ['#2a2a30', '#e18a24'], phone: ['var(--card)', 'var(--accent)']};
@@ -24,7 +24,7 @@ const PREVIEW_THEMES = {
   ink: {box: '12,12,12', box2: '28,24,20', ink: '#f3ead8', plate: '#c9a45c', plateInk: '#1a140a', line: 'rgba(201,164,92,.45)', font: '"Songti SC","STSong","Noto Serif SC",serif'},
   tavern: {box: '34,34,42', box2: '48,48,58', ink: '#ececf4', plate: '#e18a24', plateInk: '#fff', line: 'rgba(255,255,255,.22)'},
 };
-const PREVIEW_FONTS = {small: '11.5px', medium: '12.8px', large: '14.2px'};
+const PREVIEW_FONTS = {s: '11.5px', m: '12.8px', l: '14.2px', small: '11.5px', medium: '12.8px', large: '14.2px'};
 const PREVIEW_MODES = [
   {id: 'normal', label: '台词', feel: 'happy', text: '「夜风刚好吹过长廊……准备好继续这一幕了吗？」'},
   {id: 'shout', label: '怒吼', feel: 'angry', tone: 'shout', text: '「站住！不准再往前走一步了！！」'},
@@ -120,6 +120,7 @@ export function vnApp(ctx) {
     if (skipTags.length) tagSummaryParts.push(`排除 ${skipTags.length}`);
     const tagSummary = tagSummaryParts.length ? tagSummaryParts.join(' · ') : '默认全部演出';
     const leadName = cast[0]?.name || '剧场预览';
+    const layout = Object.hasOwn(VN_LAYOUTS, s.layout) ? s.layout : 'classic';
     const opPct = Math.round((Number(s.opacity) || .88) * 100);
     const pv = PREVIEW_MODES.find(m => m.id === previewMode) || PREVIEW_MODES[0];
     const pvAttrs = [
@@ -141,17 +142,21 @@ export function vnApp(ctx) {
           <div class="actions"><button type="button" class="text-button" data-action="vn-rule-reset">恢复默认</button></div></details></div>`
       + `<div class="group-title"><span>对话框与外观</span>${help('跟随酒馆：用酒馆主题的颜色。跟随小手机：用小手机现在的皮肤和日间 / 夜间的颜色，换了皮肤再打开一次这个 App 就会跟上。')}</div>
         <div class="group vn-look-card">
-          <div class="vn-mini-stage">
+          <div class="vn-mini-stage" data-pv-layout="${esc(layout)}">
             <div class="vn-mini-bar">
               <div class="vn-mini-modes" role="group" aria-label="试演对话框演出态">${PREVIEW_MODES.map(m => `<button type="button" class="vn-mini-pill" data-vn-preview-mode="${m.id}" aria-pressed="${m.id === pv.id}">${m.label}</button>`).join('')}</div>
               <span class="vn-mini-tag">${esc(VN_BOXES[s.box] || '夜色')} · ${opPct}%</span>
             </div>
-            <div class="vn-mini-box" data-vn-preview ${pvAttrs} style="${previewStyle(s)}">
-              ${pv.narrate ? '' : `<span class="vn-mini-plate"><i></i>${esc(leadName)}</span>`}
-              <p class="vn-mini-line">${esc(pv.text)}<span class="vn-mini-caret">▾</span></p>
-              <i class="vn-mini-prog" aria-hidden="true"></i>
+            <div class="vn-mini-canvas">
+              <div class="vn-mini-box" data-vn-preview ${pvAttrs} style="${previewStyle(s)}">
+                ${pv.narrate ? '' : `<span class="vn-mini-plate"><i></i>${esc(leadName)}</span>`}
+                <p class="vn-mini-line">${esc(pv.text)}<span class="vn-mini-caret">▾</span></p>
+                <i class="vn-mini-tail" aria-hidden="true"></i>
+                <i class="vn-mini-prog" aria-hidden="true"></i>
+              </div>
             </div>
           </div>
+          <div class="field"><span>对白版式${help('经典底框：传统底部对话框。\n漫画气泡：对白浮在上半屏，双人对话时自动左右跟着说话人，底部留空方便打字；独白变虚线气泡，旁白变顶部横条。\n竖排对白：日漫竖排贴在右上角，中间与左侧立绘几乎不遮挡。\n开演后点右上角「⋯」也能随时切换版式。')}</span>${segmented('layout', layout, Object.entries(VN_LAYOUTS))}</div>
           <div class="vn-boxes" role="group" aria-label="对话框主题">${Object.entries(VN_BOXES).map(([k, l]) => `<button type="button" class="vn-box-pick" data-vn-set="box" data-value="${k}" aria-pressed="${s.box === k}" style="--a:${SWATCH[k][0]};--b:${SWATCH[k][1]}"><i></i>${l}</button>`).join('')}</div>
           <div class="field"><div class="meter-label"><span>透明度</span><output data-vn-op-out>${opPct}%</output></div><input class="slider" type="range" data-field="vn-opacity" data-vn-slider="opacity" min="30" max="100" step="2" value="${opPct}" aria-label="对话框透明度"></div>
           <div class="field"><span>字号</span>${segmented('font', s.font, Object.entries(VN_FONTS))}</div>
@@ -596,7 +601,7 @@ export function vnApp(ctx) {
   });
   v.on('click', '[data-vn-set]', el => {
     const k = el.dataset.vnSet, raw = el.dataset.value;
-    save(k === 'box' ? {box: raw, ...(raw === 'phone' ? {palette: phonePalette(ctx.win, v.root)} : {})} : {[k]: k === 'font' ? raw : Number(raw)});
+    save(k === 'box' ? {box: raw, ...(raw === 'phone' ? {palette: phonePalette(ctx.win, v.root)} : {})} : {[k]: k === 'font' || k === 'layout' ? raw : Number(raw)});
   });
   v.root.addEventListener('input', e => {
     if (e.target.dataset?.field !== 'vn-opacity') return;

@@ -947,7 +947,7 @@ export function createVectorMemoryService({
 
     function getVectorSourceSignature(state = ensureState()) {
         const milestoneParts = getVectorFactMilestoneSources(state)
-            .map(item => `ms:${item.cardId}:${item.milestoneId}:${getHash(item.text || '')}`);
+            .map(item => `ms:${item.cardId}:${item.milestoneId}:${item.messageId}:${item.cardRetired ? 1 : 0}:${item.immutable ? 1 : 0}:${item.verified ? 1 : 0}:${item.confidence || ''}:${getHash(item.text || '')}`);
         return [
             getEmbeddingSpaceKey(state),
             JSON.stringify(['index-v5', state.vectorMemory.summaryMaxChars ?? defaultVectorMemory.summaryMaxChars]),
@@ -1897,6 +1897,9 @@ export function createVectorMemoryService({
             baselineGroups = groupRecallCandidates(baselineCandidates, recallRecords, bodies, rerankCandidateCount, state.vectorMemory, queries);
         }
         graphFunnelBase.groupKeptCount = groups.filter(group => Number(group.graphScore || 0) > 0 || group.graphRelation).length;
+        // Preserve pre-API-rerank local groups so PPR ablation stays apples-to-apples when external /v1/rerank runs.
+        const localGroups = groups;
+        let usedApiRerank = false;
 
         // Stage B (optional): Cross-encoder /v1/rerank API over top grouped candidates; falls back to Stage A on failure/timeout.
         const useApiRerank = state.vectorMemory.rerankEnabled === true || (state.vectorMemory.rerankEnabled !== false && state.vectorMemory.rerankMode === 'api');
@@ -1912,6 +1915,7 @@ export function createVectorMemoryService({
                     return clearVectorRecall('精排期间正文或配置发生变化，请刷新索引后重试。', state);
                 }
                 if (apiScores.size > 0) {
+                    usedApiRerank = true;
                     const blend = 0.72;
                     groups = groups.map((group, index) => {
                         if (!apiScores.has(index)) return group;
@@ -1930,11 +1934,11 @@ export function createVectorMemoryService({
             }
         }
 
-        // Build causal floor lookup pool from recallable records so 2-hop causal expansion can pull origin floors (#12 ← #58).
+        // Build causal floor lookup pool from real floor records only (never mix saved summaries or fact milestones into floor-keyed pool).
         const causalPool = new Map();
         if (factsCausalLinks.length) {
             for (const record of scored) {
-                if (record.isSavedSummary || record.memoryHash) continue;
+                if (record.isSavedSummary || record.memoryHash || record.isFactMilestone) continue;
                 const floorNo = Number(record.messageId);
                 if (!Number.isInteger(floorNo)) continue;
                 const existing = causalPool.get(floorNo) || {
@@ -1971,7 +1975,7 @@ export function createVectorMemoryService({
         state.vectorMemory.lastInferredKeywords = inferredKeywords;
         state.vectorMemory.lastFactsKeywords = factsKeywords;
         state.vectorMemory.lastFactsFloors = factsFloors;
-        const plan = { groups, baselineGroups, signature, fallback: !!fallbackReason, causalLinks: factsCausalLinks, causalPool, graphFunnelBase, lastHits: null };
+        const plan = { groups, localGroups, usedApiRerank, baselineGroups, signature, fallback: !!fallbackReason, causalLinks: factsCausalLinks, causalPool, graphFunnelBase, lastHits: null };
         recallPlans.set(state, plan);
         applyRecallPlan(state, plan);
         state.vectorMemory.lastRecallSkippedReason = fallbackReason || (state.vectorMemory.lastHits.length ? '' : '没有找到够像的内容。');
@@ -2027,20 +2031,47 @@ export function createVectorMemoryService({
             const isGraphItem = item => Number(item?.graphScore || 0) > 0 || item?.graphRelation === true;
             const injectedCount = result.hits.filter(isGraphItem).length;
             let pprExclusiveInjectedCount = 0;
+            let pprExclusiveRate = 0;
+            const apiRerankActive = !!plan.usedApiRerank;
+            const pprExclusiveBasis = apiRerankActive ? 'local_pre_rerank' : 'final';
             if (Array.isArray(plan.baselineGroups)) {
-                const baselineResult = selectRecallPlan(plan.baselineGroups, { ...defaultVectorMemory, ...state.vectorMemory }, {
+                const planOpts = {
                     isCurrent: hit => isRecallMemoryCurrent(hit, state),
                     events: getVectorSavedSummarySources(state).filter(source => source.type === blockTypes.STAGE),
                     causalLinks: plan.causalLinks || [],
                     causalPool: plan.causalPool || null,
                     requireEvidence: !!plan.fallback,
-                });
+                };
+                const baselineResult = selectRecallPlan(plan.baselineGroups, { ...defaultVectorMemory, ...state.vectorMemory }, planOpts);
                 const baselineInjectedKeys = new Set(baselineResult.hits.map(hit => hit.sourceGroup || hit.id));
-                for (const hit of result.hits) {
-                    if (isGraphItem(hit) && !baselineInjectedKeys.has(hit.sourceGroup || hit.id)) {
-                        hit.pprExclusive = true;
-                        pprExclusiveInjectedCount++;
+                if (apiRerankActive && Array.isArray(plan.localGroups)) {
+                    // Apples-to-apples local-stage PPR ablation (0 extra API rerank calls): compares local PPR plan
+                    // against local no-PPR baseline so external /v1/rerank reordering never inflates/distorts PPR attribution.
+                    const localPprResult = selectRecallPlan(plan.localGroups, { ...defaultVectorMemory, ...state.vectorMemory }, planOpts);
+                    const localPprExclusiveKeys = new Set();
+                    for (const hit of localPprResult.hits) {
+                        const key = hit.sourceGroup || hit.id;
+                        if (isGraphItem(hit) && !baselineInjectedKeys.has(key)) {
+                            localPprExclusiveKeys.add(key);
+                            pprExclusiveInjectedCount++;
+                        }
                     }
+                    pprExclusiveRate = localPprResult.hits.length > 0
+                        ? Number((pprExclusiveInjectedCount / localPprResult.hits.length).toFixed(3))
+                        : 0;
+                    for (const hit of result.hits) {
+                        if (localPprExclusiveKeys.has(hit.sourceGroup || hit.id)) hit.pprExclusive = true;
+                    }
+                } else {
+                    for (const hit of result.hits) {
+                        if (isGraphItem(hit) && !baselineInjectedKeys.has(hit.sourceGroup || hit.id)) {
+                            hit.pprExclusive = true;
+                            pprExclusiveInjectedCount++;
+                        }
+                    }
+                    pprExclusiveRate = result.hits.length > 0
+                        ? Number((pprExclusiveInjectedCount / result.hits.length).toFixed(3))
+                        : 0;
                 }
             }
             const droppedGraph = result.decisions.filter(item => item.recallTier === 'dropped' && isGraphItem(item));
@@ -2060,7 +2091,9 @@ export function createVectorMemoryService({
                 recordInjectionRate: hitCount > 0 ? Number((injectedCount / hitCount).toFixed(3)) : 0,
                 budgetDropRate: groupCount > 0 ? Number((droppedByBudgetCount / groupCount).toFixed(3)) : 0,
                 pprExclusiveInjectedCount,
-                pprExclusiveRate: result.hits.length > 0 ? Number((pprExclusiveInjectedCount / result.hits.length).toFixed(3)) : 0,
+                pprExclusiveRate,
+                pprExclusiveBasis,
+                apiRerankActive,
             };
         }
         plan.outputKey = recallOutputKey(state.vectorMemory.lastHits);

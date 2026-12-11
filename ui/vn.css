@@ -310,6 +310,120 @@
   background:linear-gradient(90deg,var(--pv-plate) 0 64%,rgba(255,255,255,.14) 64%);
   opacity:.72;
 }
+.view[data-app=vn] .vn-mini-canvas{
+  position:relative;
+  min-width:0;
+}
+.view[data-app=vn] .vn-mini-tail{
+  display:none;
+  pointer-events:none;
+}
+/* Live preview morph: comic speech bubble (floats upper half, open space below) */
+.view[data-app=vn] .vn-mini-stage[data-pv-layout=comic] .vn-mini-canvas{
+  padding:4px 2px 18px;
+}
+.view[data-app=vn] .vn-mini-stage[data-pv-layout=comic] .vn-mini-box{
+  width:88%;
+  margin-left:auto;
+  border-radius:18px;
+  border-width:1.5px;
+  padding:13px 12px 11px;
+}
+.view[data-app=vn] .vn-mini-stage[data-pv-layout=comic] .vn-mini-tail{
+  display:block;
+  position:absolute;
+  top:100%;
+  left:24%;
+  width:15px;
+  height:8px;
+  background:var(--pv-line);
+  clip-path:polygon(0 0,100% 0,50% 100%);
+}
+.view[data-app=vn] .vn-mini-stage[data-pv-layout=comic] .vn-mini-tail::after{
+  content:'';
+  position:absolute;
+  inset:0 1.5px 1.5px;
+  background:var(--pv-box2);
+  clip-path:polygon(0 0,100% 0,50% 100%);
+}
+.view[data-app=vn] .vn-mini-stage[data-pv-layout=comic] .vn-mini-box[data-pv-tone=shout]{
+  border-radius:12px;
+  border-color:var(--pv-plate);
+}
+.view[data-app=vn] .vn-mini-stage[data-pv-layout=comic] .vn-mini-box[data-pv-tone=shout] .vn-mini-tail{
+  background:var(--pv-plate);
+}
+.view[data-app=vn] .vn-mini-stage[data-pv-layout=comic] .vn-mini-box[data-pv-thought]{
+  border-radius:22px;
+}
+.view[data-app=vn] .vn-mini-stage[data-pv-layout=comic] .vn-mini-box[data-pv-thought] .vn-mini-tail{
+  top:calc(100% + 4px);
+  width:8px;
+  height:8px;
+  border-radius:50%;
+  clip-path:none;
+  background:var(--pv-box2);
+  border:1.5px solid var(--pv-line);
+}
+.view[data-app=vn] .vn-mini-stage[data-pv-layout=comic] .vn-mini-box[data-pv-thought] .vn-mini-tail::after{
+  display:none;
+}
+.view[data-app=vn] .vn-mini-stage[data-pv-layout=comic] .vn-mini-box[data-pv-narrate]{
+  width:100%;
+  margin-left:0;
+  border-radius:10px;
+  border:1px solid var(--pv-line);
+  border-left:3.5px solid var(--pv-plate);
+}
+.view[data-app=vn] .vn-mini-stage[data-pv-layout=comic] .vn-mini-box[data-pv-narrate]::before,
+.view[data-app=vn] .vn-mini-stage[data-pv-layout=comic] .vn-mini-box[data-pv-narrate] .vn-mini-tail{
+  display:none;
+}
+/* Live preview morph: vertical manga strip docked upper-right */
+.view[data-app=vn] .vn-mini-stage[data-pv-layout=vertical] .vn-mini-canvas{
+  display:flex;
+  justify-content:flex-end;
+  align-items:stretch;
+  padding:2px 6px 2px 0;
+}
+.view[data-app=vn] .vn-mini-stage[data-pv-layout=vertical] .vn-mini-box{
+  display:flex;
+  align-items:stretch;
+  justify-content:flex-end;
+  height:132px;
+  min-width:86px;
+  max-width:74%;
+  padding:10px 14px 12px 10px;
+  border-radius:14px;
+}
+.view[data-app=vn] .vn-mini-stage[data-pv-layout=vertical] .vn-mini-plate{
+  top:8px;
+  right:-9px;
+  left:auto;
+  writing-mode:vertical-rl;
+  text-orientation:mixed;
+  padding:6px 3px;
+  border-radius:8px;
+  gap:4px;
+  font-size:10px;
+  letter-spacing:.1em;
+}
+.view[data-app=vn] .vn-mini-stage[data-pv-layout=vertical] .vn-mini-line{
+  writing-mode:vertical-rl;
+  text-orientation:mixed;
+  height:100%;
+  overflow:hidden;
+  line-height:1.62;
+  letter-spacing:.05em;
+}
+.view[data-app=vn] .vn-mini-stage[data-pv-layout=vertical] .vn-mini-box[data-pv-narrate]{
+  border:1px solid var(--pv-line);
+  border-top:2px solid var(--pv-plate);
+  border-bottom:2px solid var(--pv-plate);
+}
+.view[data-app=vn] .vn-mini-stage[data-pv-layout=vertical] .vn-mini-box[data-pv-narrate]::before{
+  display:none;
+}
 
 /* Symmetrical 3x2 swatch grid instead of uneven 4+2 */
 .view[data-app=vn] .vn-boxes{

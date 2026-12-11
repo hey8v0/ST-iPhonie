@@ -35,6 +35,7 @@ export function createMemoryOrchestrator({
     getSortedTargetBlocks = blocks => [...blocks],
     // How much material one 多次总结 request can carry, in characters (summary/length-target.js).
     getMaterialBudget = () => 13000,
+    getStageAutomationStatus = null,
     onDeferredWhileBusy = () => {},
 } = {}) {
     const pendingAutoSummaries = new WeakSet();
@@ -125,8 +126,13 @@ export function createMemoryOrchestrator({
                 // Validation/refusal before enqueue must not consume this trigger.
                 if (!task || ensureState() !== state) return;
             } else {
+                const status = typeof getStageAutomationStatus === 'function' ? getStageAutomationStatus(state) : null;
+                if (status && status.code !== 'remind') {
+                    renderWorkbenchScope(workbenchRenderScopes.AUTOMATION, [status.title, status.detail || status.hint].filter(Boolean).join('：'));
+                    return;
+                }
                 renderWorkbenchScope(workbenchRenderScopes.AUTOMATION, `自动总结提醒：已有 ${targets.length} 个未总结片段。`);
-                toastr.info('已达到自动总结条件，可以生成阶段总结草稿。', '剧情剪辑台');
+                toastr.info('已达到自动总结条件（当前为仅提醒模式），请手动生成阶段总结或改用自动生成草稿。', '剧情剪辑台');
             }
             state.automation.lastSignature = signature;
             saveState();

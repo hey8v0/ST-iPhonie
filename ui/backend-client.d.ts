@@ -21,6 +21,8 @@ export interface VnSettings {
     narrate: boolean;
     font: 's' | 'm' | 'l';
     box: 'night' | 'day' | 'sakura' | 'ink' | 'tavern' | 'phone';
+    /** 对白版式: classic (经典底框), comic (漫画气泡), vertical (竖排对白). */
+    layout: 'classic' | 'comic' | 'vertical';
     /** 跟随小手机: the phone's colours, copied by the 视觉小说 App. */
     palette: { box: string; box2: string; ink: string; soft: string; plate: string; plateInk: string; line: string } | null;
     opacity: number;

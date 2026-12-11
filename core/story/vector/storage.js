@@ -59,7 +59,11 @@ function hashText(text) {
 }
 export function vectorRecordsSignature(records = []) {
     // Order-free, so records read back from several files still match the chat's pointer.
-    return hashText((records || []).map(record => `${record.id}:${record.hash || ''}:${record.embedding?.length || 0}`).sort().join('|'));
+    return hashText((records || []).map(record => (
+        record?.isFactMilestone
+            ? `${record.id}:${record.hash || ''}:${record.embedding?.length || 0}:${record.messageId ?? ''}:${record.cardRetired ? 1 : 0}:${record.immutable ? 1 : 0}:${record.verified ? 1 : 0}:${record.confidence || ''}`
+            : `${record.id}:${record.hash || ''}:${record.embedding?.length || 0}`
+    )).sort().join('|'));
 }
 
 export function serializeVectorMemory(vectorMemory) {

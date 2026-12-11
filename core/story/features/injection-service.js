@@ -71,12 +71,7 @@ export function createInjectionService({
             vector: vectorSection,
         };
         const memoryBudget = Number(state.injection?.memoryBudgetChars) > 0 ? Number(state.injection.memoryBudgetChars) : 60000;
-        const otherMemory = state.injection?.enabled === false ? '' : [sources.summary, sources.memory, sources.time, sources.vector].filter(Boolean).join('\n\n');
         const inlineValues = getInlinePromptValues(state);
-        const template = String(state.injection?.template || defaultInjectionTemplate);
-        const copies = Math.max(1, (template.match(/\{\{memory\}\}/g) || []).length);
-        const rules = [inlineValues.summaryValue,
-            state.injection?.enabled === false ? '' : template.replaceAll('{{memory}}', '')].join('\n\n');
         // 剧情事实: cards the recent floors name, and the ones the recalled old summaries name (so a memory the
         // vector recall brought back comes with who and what it is about). Not budgeted against the summaries;
         // it has its own character budget.
@@ -122,6 +117,64 @@ export function createInjectionService({
             asOfFloor: state.facts?.lastIntegratedFloor,
             hasBuffer: !!(factsResult?.plan?.buffered > 0),
         });
+
+        // Enforce unified total memory budget (`memoryBudgetChars`, default 60,000) across all layers when exceeded:
+        // preserve high-priority layers (time, active facts, on-demand recall) and trim oldest summaries first.
+        let keptEpics = epicContents;
+        let keptStages = stageContents;
+        let keptStories = storyContents;
+        let omittedStories = 0;
+        let omittedStages = 0;
+        let omittedEpics = 0;
+        let vectorTrimmed = false;
+        const measureCombined = () => [sources.summary, sources.memory, sources.time, sources.vector, sources.facts]
+            .reduce((sum, part) => sum + String(part || '').length, 0);
+        const rebuildSummaryLayers = () => {
+            const stageNote = omittedStages > 0 ? `（更早 ${omittedStages} 段阶段总结因总预算限制已省略）` : '';
+            const epicNote = omittedEpics > 0 ? `（更早 ${omittedEpics} 段多次总结因总预算限制已省略）` : '';
+            const storyNote = omittedStories > 0 ? `（更早 ${omittedStories} 条普通摘要因总预算限制已省略）` : '';
+            sources.summary = [
+                (keptEpics.length || epicNote) ? [epicNote, ...keptEpics].filter(Boolean).join('\n\n') : '',
+                (keptStages.length || stageIndex || stageNote) ? '## 阶段总结\n' + [stageIndex, stageNote, ...keptStages].filter(Boolean).join('\n\n') : '',
+            ].filter(Boolean).join('\n\n');
+            sources.memory = (keptStories.length || storyNote)
+                ? '## 普通剧情摘要\n' + [storyNote, ...keptStories].filter(Boolean).join('\n\n')
+                : '';
+        };
+        if (state.injection?.enabled !== false && measureCombined() > memoryBudget) {
+            keptEpics = [...epicContents];
+            keptStages = [...stageContents];
+            keptStories = [...storyContents];
+            while (keptStories.length && measureCombined() > memoryBudget) {
+                keptStories.shift();
+                omittedStories += 1;
+                rebuildSummaryLayers();
+            }
+            while (keptStages.length && measureCombined() > memoryBudget) {
+                keptStages.shift();
+                omittedStages += 1;
+                rebuildSummaryLayers();
+            }
+            while (keptEpics.length && measureCombined() > memoryBudget) {
+                keptEpics.shift();
+                omittedEpics += 1;
+                rebuildSummaryLayers();
+            }
+            // If even omission notes alone push over a very tight custom budget, clear empty summary shells.
+            if (measureCombined() > memoryBudget && !keptStories.length) sources.memory = '';
+            if (measureCombined() > memoryBudget && !keptStages.length && !keptEpics.length) sources.summary = '';
+            if (measureCombined() > memoryBudget && sources.vector) {
+                const fixedChars = sources.time.length + sources.facts.length + sources.summary.length + sources.memory.length;
+                const vectorRoom = Math.max(0, memoryBudget - fixedChars);
+                if (vectorRoom < sources.vector.length) {
+                    sources.vector = vectorRoom >= 40 ? `${sources.vector.slice(0, vectorRoom - 1)}…` : '';
+                    vectorTrimmed = true;
+                }
+            }
+        }
+        const usedChars = measureCombined();
+        const trimmed = omittedStories > 0 || omittedStages > 0 || omittedEpics > 0 || vectorTrimmed;
+
         const sections = [sources.summary, sources.memory, sources.time, sources.vector].filter(Boolean);
         const memory = sections.join('\n\n').trim();
         const savedSummaries = (state.stageSummaries?.length || 0) + (state.epicSummaries?.length || 0);
@@ -136,11 +189,20 @@ export function createInjectionService({
             sources,
             factsDepth,
             inlineValues,
+            budget: {
+                limit: memoryBudget,
+                usedChars,
+                trimmed,
+                omittedStories,
+                omittedStages,
+                omittedEpics,
+                vectorTrimmed,
+            },
             stats: {
-                epic: epicContents.length,
-                stage: stageContents.length,
-                story: storyContents.length,
-                vector: state.vectorMemory?.lastHits?.length || 0,
+                epic: keptEpics.length,
+                stage: keptStages.length,
+                story: keptStories.length,
+                vector: sources.vector ? (state.vectorMemory?.lastHits?.length || 0) : 0,
                 facts: sources.facts ? 1 : 0,
             },
         };

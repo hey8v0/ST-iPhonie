@@ -37,6 +37,7 @@ import { embedSpaceKey, normalizeEmbedLimits, rememberEmbeddingModels } from './
 import { getMultiSummaryLabel, getNextMultiSummaryLevel, getSummaryKindLabel, getSummaryLevel, isActiveSummary } from './core/story/summary/levels.js';
 import { summaryLengthChars, summaryMaterialBudget } from './core/story/summary/length-target.js';
 import { inspectSummaryMaterials } from './core/story/summary/material-quality.js';
+import { stageAutomationStatus } from './core/story/summary/automation-status.js';
 import { explainContextOverflow } from './core/story/summary/request-overflow.js';
 import { buildFloorMemoryIndex, createMemoryOrchestrationPlan } from './core/story/memory/floor-memory-index.js';
 import { formatSourceRange, getBlockSortKey, getFiniteMessageIds, getSourceEnd, getSourceMessageIdsFromBlocks, getSourceStart, getSummarySortKey, sortSummariesBySource } from './core/story/summary/source-metadata.js';
@@ -1675,11 +1676,27 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     recordDiagnostic: recordStoryDiagnostic,
   });
 
+  function getStageAutomationStatus(state = ensureState(), floorIndex = null) {
+    try {
+      const idx = floorIndex || getCurrentFloorMemoryIndex(state);
+      const materials = getStageMaterialOverview({ newOnly: true });
+      const batch = getAutoStageTargets(materials.targets);
+      return stageAutomationStatus(state, materials, {
+        batch,
+        records: idx?.records || [],
+        busy: Boolean(isBusy || summaryTaskQueue.isRunning()),
+      });
+    } catch {
+      return null;
+    }
+  }
+
   const memoryOrchestrator = createMemoryOrchestrator({
     getUnsummarizedStageBlocks,
     generateEpicDraft,
     getSortedTargetBlocks,
     getMaterialBudget: summaryMaterialChars,
+    getStageAutomationStatus,
     noteFactsActivity: () => factsController.noteActivity(),
     resumeFacts: () => factsController.resume(),
     consolidateFacts: () => factsController.maybeRun({ trigger: 'auto' }),
@@ -2440,6 +2457,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         sendTrim: sendTrimInfo,
         requestsText: requestCounts.describe(state),
         stageOnDemand: getStageOnDemandStatus(state),
+        stageAutomation: getStageAutomationStatus(state, floorIndex),
         lastPromptAvailable: Boolean(capturedLastPrompt || getCtx()?.itemizedPrompts?.length),
       },
       summaries,

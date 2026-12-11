@@ -515,6 +515,27 @@ button.story-field-evidence.is-clickable:hover,button.story-field-evidence.is-cl
 /* 引导页默认开启偏好卡片 */
 .story-onboarding-pref{margin:0;background:var(--card2);border:1px solid var(--line);border-radius:14px}
 
+/* 概览「自动阶段总结」状态诊断卡 */
+.story-auto-card{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:12px 13px;border-radius:18px;background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow);min-width:0;box-sizing:border-box}
+.story-auto-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.story-auto-head strong{display:inline-flex;align-items:center;gap:6px;font-size:14px;font-weight:800;color:var(--ink);min-width:0;overflow-wrap:anywhere}
+.story-auto-head .icon{width:15px;height:15px;flex:none;color:var(--accent-ink)}
+.story-auto-meter{display:grid;gap:6px;min-width:0}
+.story-auto-meter-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:12px;color:var(--ink2);min-width:0}
+.story-auto-meter-row b{font-size:13.5px;font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+.story-auto-bar{height:5px;border-radius:999px;background:var(--card2);overflow:hidden}
+.story-auto-bar>i{display:block;height:100%;border-radius:inherit;background:var(--accent-btn);transition:width .3s ease}
+.story-auto-rows{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;padding:8px 10px;border-radius:12px;background:var(--card2);min-width:0}
+.story-auto-row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 8px;font-size:12px;color:var(--ink2);min-width:0}
+.story-auto-val{display:inline-flex;align-items:center;gap:4px;font-weight:700;color:var(--ink);max-width:100%;overflow-wrap:anywhere}
+.story-auto-val .icon{width:13px;height:13px;flex:none}
+.story-auto-val.is-ok{color:var(--accent-ink)}
+.story-auto-val.is-note{color:var(--accent-ink)}
+.story-auto-val.is-danger{color:var(--danger,#c43b52)}
+.story-auto-hint{margin:0;padding-top:2px;font-size:12px;line-height:1.5;color:var(--ink2);overflow-wrap:anywhere}
+.story-auto-acts{display:flex;flex-wrap:wrap;gap:8px;min-width:0}
+.story-auto-acts>button{flex:1 1 124px;min-height:40px;padding:8px 11px;font-size:12.5px;white-space:normal;line-height:1.3;min-width:0;max-width:100%}
+
 /* 弹窗头部右上角 ⋯ 按钮（紧邻关闭按钮） */
 .sheet-header .story-sheet-more{margin-inline-start:auto}
 .sheet-header .story-sheet-more + .nav-button{margin-inline-start:0}
@@ -522,10 +543,11 @@ button.story-field-evidence.is-clickable:hover,button.story-field-evidence.is-cl
 @media (max-width:340px){
   .story-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
   .story-action-bar>button{flex:1 1 100%}
+  .story-auto-acts>button{flex:1 1 100%}
   .story-gen-option{flex-wrap:wrap}
   .story-gen-option .story-gen-inline,.story-gen-option .story-gen-inline-wide{flex:1 1 100%}
 }
 @media (prefers-reduced-motion:reduce){
   .story-stage,.story-combo-loading .icon{animation:none}
-  .story-progress>i,.story-card,.story-mode-card,.story-filter,.story-pill-btn{transition:none}
+  .story-progress>i,.story-auto-bar>i,.story-card,.story-mode-card,.story-filter,.story-pill-btn{transition:none}
 }
