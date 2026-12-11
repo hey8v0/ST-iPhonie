@@ -4,8 +4,35 @@
 // Pure module: zero DOM, zero network.
 
 import { extractJsonObjectSlice, hasUnclosedReasoningBlock, parseLooseObject } from '../story/shared/loose-json.js';
+import { isPlaceholderRole } from '../protocol.js';
 
 const normName = s => String(s || '').trim().toLowerCase().replace(/[\s「」『』“”"'·・•‧,，。.、()（）【】[\]]+/g, '');
+const PLACEHOLDER_CHAR_NAMES = new Set([
+  '名字', '姓名', '名称', '角色', '角色名', '角色名称', '人物', '人物名', '人物名称',
+  '对方', '对象', '说话者', '说话人', '未配置角色', '旁白', '未知', '未知角色', '未知人物',
+  '暂无', '无', '空', 'name', 'character', 'char', 'role', 'speaker', 'narrator', 'unknown', 'none', 'null', 'na',
+]);
+const PLACEHOLDER_ENTITY_NAMES = new Set([
+  '物品名', '道具名', '物品', '道具', '任务名', '线索名', '任务或未了线索', '地点名', '场景名',
+  '名称', '名字', '未知', '暂无', '无', '空', 'item', 'quest', 'place', 'location', 'name', 'unknown', 'none', 'null', 'na',
+]);
+const TEMPLATE_TOKEN_RE = /^(?:\{\{?[^}]{1,28}\}?\}|<[^>]{1,28}>)$/;
+
+export function isPlaceholderJournalName(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return true;
+  if (isPlaceholderRole(s) || TEMPLATE_TOKEN_RE.test(s)) return true;
+  const k = normName(s);
+  return !k || PLACEHOLDER_CHAR_NAMES.has(k);
+}
+
+export function isPlaceholderEntityName(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return true;
+  if (TEMPLATE_TOKEN_RE.test(s)) return true;
+  const k = normName(s);
+  return !k || PLACEHOLDER_ENTITY_NAMES.has(k);
+}
 const clip = (s, max = 260) => {
   const t = String(s ?? '').replace(/\s+/g, ' ').trim();
   return t.length > max ? t.slice(0, max) + '…' : t;
@@ -52,7 +79,7 @@ export function normalizeManualStore(raw) {
   const base = emptyManualStore();
   if (!raw || typeof raw !== 'object') return base;
   const cleanId = v => String(v || '').trim().slice(0, 64) || `j_${Math.random().toString(36).slice(2, 10)}`;
-  const items = Array.isArray(raw.items) ? raw.items.filter(x => x && String(x.name || '').trim()).slice(0, 80).map(x => ({
+  const items = Array.isArray(raw.items) ? raw.items.filter(x => x && String(x.name || '').trim() && (x.from !== 'extract' || !isPlaceholderEntityName(x.name))).slice(0, 80).map(x => ({
     id: cleanId(x.id),
     name: clip(x.name, 60),
     count: Math.max(1, Math.min(9999, Math.round(Number(x.count) || 1))),
@@ -61,22 +88,22 @@ export function normalizeManualStore(raw) {
     from: x.from === 'extract' ? 'extract' : 'manual',
     at: Number(x.at) || 0,
   })) : [];
-  const quests = Array.isArray(raw.quests) ? raw.quests.filter(x => x && String(x.name || '').trim()).slice(0, 80).map(x => ({
+  const quests = Array.isArray(raw.quests) ? raw.quests.filter(x => x && String(x.name || '').trim() && (x.from !== 'extract' || !isPlaceholderEntityName(x.name))).slice(0, 80).map(x => ({
     id: cleanId(x.id),
     name: clip(x.name, 80),
     status: ['active', 'done', 'failed'].includes(x.status) ? x.status : 'active',
     description: clip(x.description || '', 260),
     deadline: clip(x.deadline || '', 40),
-    participants: Array.isArray(x.participants) ? x.participants.map(p => clip(p, 30)).filter(Boolean).slice(0, 8) : [],
+    participants: Array.isArray(x.participants) ? x.participants.map(p => clip(p, 30)).filter(p => p && !isPlaceholderJournalName(p)).slice(0, 8) : [],
     from: x.from === 'extract' ? 'extract' : 'manual',
     at: Number(x.at) || 0,
   })) : [];
-  const places = Array.isArray(raw.places) ? raw.places.filter(x => x && String(x.name || '').trim()).slice(0, 60).map(x => ({
+  const places = Array.isArray(raw.places) ? raw.places.filter(x => x && String(x.name || '').trim() && (x.from !== 'extract' || !isPlaceholderEntityName(x.name))).slice(0, 60).map(x => ({
     id: cleanId(x.id),
     name: clip(x.name, 50),
     description: clip(x.description || '', 220),
     isCurrent: !!x.isCurrent,
-    people: Array.isArray(x.people) ? x.people.map(p => clip(p, 30)).filter(Boolean).slice(0, 8) : [],
+    people: Array.isArray(x.people) ? x.people.map(p => clip(p, 30)).filter(p => p && !isPlaceholderJournalName(p)).slice(0, 8) : [],
     from: x.from === 'extract' ? 'extract' : 'manual',
     at: Number(x.at) || 0,
   })) : [];
@@ -85,6 +112,7 @@ export function normalizeManualStore(raw) {
     for (const [k, v] of Object.entries(raw.notes)) {
       const name = clip(k, 40);
       if (!name || !v || typeof v !== 'object') continue;
+      if (v.from === 'extract' && isPlaceholderJournalName(name)) continue;
       notes[name] = {
         situation: clip(v.situation || '', 180),
         attitude: clip(v.attitude || '', 120),
@@ -242,7 +270,7 @@ export function buildJournalView({
   const ensureChar = name => {
     const clean = clip(name, 40);
     const key = normName(clean);
-    if (!key || isUserName(clean, userName)) return null;
+    if (!key || isUserName(clean, userName) || isPlaceholderJournalName(clean)) return null;
     const existing = findExistingChar(clean);
     if (existing) {
       existing.aliases.add(key);
@@ -382,7 +410,7 @@ export function buildJournalView({
   const addItem = ({ id, name, count = 1, owner = 'me', description = '', significance = '', isNew = false, source = 'mvu', manualId = '', evidenceFloors = [] }) => {
     const clean = clip(name, 60);
     const key = normName(clean);
-    if (!key) return;
+    if (!key || (source !== 'manual' && isPlaceholderEntityName(clean))) return;
     const rawOwner = isUserName(owner, userName) ? 'me' : clip(owner, 40);
     const ownerChar = rawOwner && rawOwner !== 'me' ? findExistingChar(rawOwner) : null;
     const ownerNorm = ownerChar ? ownerChar.name : rawOwner;
@@ -429,7 +457,7 @@ export function buildJournalView({
   const addQuest = ({ id, name, status = 'active', description = '', deadline = '', cause = '', result = '', participants = [], source = 'mvu', manualId = '', evidenceFloors = [] }) => {
     const clean = clip(name, 80);
     const key = normName(clean);
-    if (!key) return;
+    if (!key || (source !== 'manual' && isPlaceholderEntityName(clean))) return;
     const existing = questMap.get(key);
     if (existing) {
       if (!existing.description && description) existing.description = description;
@@ -478,7 +506,7 @@ export function buildJournalView({
   const addPlace = ({ id, name, description = '', isCurrent = false, people = [], source = 'mvu', manualId = '', evidenceFloors = [] }) => {
     const clean = clip(name, 50);
     const key = normName(clean);
-    if (!key) return;
+    if (!key || (source !== 'manual' && isPlaceholderEntityName(clean))) return;
     const cur = isCurrent || (!!world.location && normName(world.location) === key);
     const existing = placeMap.get(key);
     if (existing) {
@@ -704,7 +732,7 @@ export function buildJournalExtractPrompt({ recentMessages = [], userName = '我
         '你是 RPG 手账整理助手。根据提供的最近剧情，提取当前客观状态并只输出一个合法 JSON 对象，不要输出任何额外说明或 Markdown 之外的废话。',
         'JSON 结构如下（没有信息的数组留空 []，字符串留空 ""）：',
         '{"world":{"time":"","weather":"","location":""},"characters":[{"name":"角色名","situation":"当前处境与位置","attitude":"对主角的关系或态度","goal":"当前目标","secret":"已知的秘密或误解"}],"items":[{"name":"物品名","count":1,"owner":"me 或持有者名","description":"简短描述"}],"quests":[{"name":"任务或未了线索","status":"active|done|failed","description":"内容","deadline":"期限"}],"places":[{"name":"地点名","description":"简短描述","isCurrent":false,"people":["常在角色"]}]}',
-        `注意：主角是「${userName}」，不要把主角放进 characters；物品如果是主角随身携带的，owner 填 "me"。只写正文里明确出现过的事实，绝不杜撰。`,
+        `注意：主角是「${userName}」，不要把主角放进 characters；物品如果是主角随身携带的，owner 填 "me"。只写正文里明确出现过的真实对象，不要抄写示例占位词（如“角色名/名字/物品名/地点名”），没有真实内容就留空数组 []。`,
       ].join('\n'),
     },
     {
@@ -739,8 +767,9 @@ export function parseJournalExtractReply(raw) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Error('手账整理结果格式无效');
   const notes = {};
   for (const c of (Array.isArray(parsed.characters) ? parsed.characters : [])) {
-    if (!c?.name) continue;
-    notes[clip(c.name, 40)] = {
+    const cname = clip(c?.name || '', 40);
+    if (!cname || isPlaceholderJournalName(cname)) continue;
+    notes[cname] = {
       situation: clip(c.situation || '', 180),
       attitude: clip(c.attitude || '', 120),
       goal: clip(c.goal || '', 140),

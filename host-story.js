@@ -14,7 +14,7 @@ import {
   sameNormalizedChatId,
   verifySameChatOwnership,
 } from './core/story/core/chat-ready.js';
-import { captureChronicle } from './core/story/memory/story-state.js';
+import { captureChronicle, storyTimeContext } from './core/story/memory/story-state.js';
 import { getSummaryStatus, resolveSummaryGraph, summarySourceFloors } from './core/story/memory/summary-provenance.js';
 import { createSendTrim } from './core/story/features/send-trim.js';
 import { factsRecallHints } from './core/story/facts/recall.js';
@@ -174,6 +174,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   let capturedLastPrompt = null;
   let emitTimer = null;
   let metadataSaveTimer = null;
+  let metadataSaveTimerOwner = null;
   let foregroundResumeTimer = null;
   let foregroundResumeWhenIdle = false;
   let disposed = false;
@@ -467,13 +468,18 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         : false);
     }
     const run = async () => {
-      clearTimeout(metadataSaveTimer);
-      metadataSaveTimer = null;
+      // #08: Verify ownership BEFORE touching the shared debounced save timer so a queued save
+      // from an already-closed chat can never cancel another chat's freshly scheduled timer.
       if (!chatGate.sameAs(owner)) {
         recordStoryDiagnostic('save_chat_skipped_switched', { requireDurable });
         return requireDurable
           ? { ok: false, durable: false, mode: 'switched', code: 'CHAT_SWITCHED', reason: '当前聊天已切换，本次存档写入已取消' }
           : false;
+      }
+      if (metadataSaveTimer && (!metadataSaveTimerOwner || chatGate.sameAs(metadataSaveTimerOwner))) {
+        clearTimeout(metadataSaveTimer);
+        metadataSaveTimer = null;
+        metadataSaveTimerOwner = null;
       }
       const ctx = getCtx();
       try {
@@ -533,19 +539,24 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   }
 
   function saveMetadataDebounced() {
-    clearTimeout(metadataSaveTimer);
     const owner = chatGate.token();
     if (!owner) {
-      metadataSaveTimer = null;
       return;
+    }
+    if (metadataSaveTimer && (!metadataSaveTimerOwner || chatGate.sameAs(metadataSaveTimerOwner))) {
+      clearTimeout(metadataSaveTimer);
+      metadataSaveTimer = null;
+      metadataSaveTimerOwner = null;
     }
     const ctx = getCtx();
     if (typeof ctx?.saveMetadataDebounced === 'function') {
       ctx.saveMetadataDebounced();
       return;
     }
+    metadataSaveTimerOwner = owner;
     metadataSaveTimer = setTimeout(() => {
       metadataSaveTimer = null;
+      metadataSaveTimerOwner = null;
       if (!chatGate.sameAs(owner)) return;
       void saveChatConditional();
     }, 600);
@@ -1118,6 +1129,28 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     },
   };
 
+  function deriveCurrentSceneFrame(state, { factsData = null, lookbackFloors = 6 } = {}) {
+    const messages = getChat() || [];
+    const factsObj = factsData || factsController.facts(state);
+    const minSceneFloor = Math.max(0, messages.length - 12);
+    const recentSceneSummaries = [...(state?.storySummaries || []), ...(state?.blocks || []).filter(block => !block?.isGeneratedSummary)]
+      .map(item => {
+        const floors = [...(Array.isArray(item?.sourceMessageIds) ? item.sourceMessageIds : []), item?.messageId].map(Number).filter(Number.isInteger);
+        return floors.length ? { floorEnd: Math.max(...floors), content: item.content } : null;
+      })
+      .filter(item => item && item.floorEnd >= minSceneFloor && item.content);
+    const ctx = getCtx();
+    const userName = String(ctx?.name1 || [...messages].reverse().find(m => m?.is_user && typeof m.name === 'string' && m.name.trim())?.name || '').trim();
+    return deriveSceneFrame({
+      chat: messages,
+      summaries: recentSceneSummaries,
+      facts: factsObj,
+      userName,
+      clockTime: storyTimeContext(state),
+      lookbackFloors: Math.min(8, Math.max(4, Number(factsObj?.settings?.recentFloors) || lookbackFloors)),
+    });
+  }
+
   const hasBrowserOrigin = typeof globalThis.location?.origin === 'string' && /^https?:\/\//i.test(globalThis.location.origin);
   const vectorSidecar = hasBrowserOrigin ? createVectorSidecar({
     getHeaders: () => getCtx()?.getRequestHeaders?.() || {},
@@ -1134,12 +1167,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     getFactsState: state => factsController.facts(state),
     getUserName: () => String(getCtx()?.name1 || '').trim(),
     getSceneEntities: state => {
-      const frame = deriveSceneFrame({
-        chat: getChat(),
-        facts: factsController.facts(state),
-        userName: String(getCtx()?.name1 || '').trim(),
-        lookbackFloors: 6,
-      });
+      const frame = deriveCurrentSceneFrame(state);
       return [...(frame.presentNames || []), ...(frame.location ? [frame.location] : [])];
     },
     getStageMemoryBlocks,
@@ -1843,7 +1871,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     recordStoryDiagnostic('chat_changed_hook');
     // Immediately cancel timers, in-flight requests, and stale prompts from the previous chat to prevent cross-chat leakage.
     clearTimeout(foregroundResumeTimer); foregroundResumeTimer = null;
-    clearTimeout(metadataSaveTimer); metadataSaveTimer = null;
+    clearTimeout(metadataSaveTimer); metadataSaveTimer = null; metadataSaveTimerOwner = null;
     foregroundResumeWhenIdle = false;
     factsController.clearIdle?.();
     cancelAutoHideRecent?.();
@@ -2009,7 +2037,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   function dispose() {
     disposed = true;
     clearTimeout(emitTimer); emitTimer = null;
-    clearTimeout(metadataSaveTimer); metadataSaveTimer = null;
+    clearTimeout(metadataSaveTimer); metadataSaveTimer = null; metadataSaveTimerOwner = null;
     clearTimeout(foregroundResumeTimer); foregroundResumeTimer = null;
     for (const id of factsTimers) clearTimeout(id);
     factsTimers.clear();
@@ -2333,12 +2361,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const factsData = factsController.facts(state);
     const lastFactsInj = factsController.lastInjection(state);
     const injectedCardIds = new Set(lastFactsInj?.plan?.injectedIds || lastFactsInj?.injectedIds || lastFactsInj?.plan?.cards?.map(c => c.id) || []);
-    const sceneFrame = deriveSceneFrame({
-      chat: getChat(),
-      facts: factsData,
-      userName: String(ctx?.name1 || '').trim(),
-      lookbackFloors: 6,
-    });
+    const sceneFrame = deriveCurrentSceneFrame(state, { factsData });
     const summaries = buildSummariesSnapshot(state);
     const hiddenIds = getActualHiddenMessageIds();
     const coveredIds = getSummaryCoveredMessageIds(state);
@@ -3770,6 +3793,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     intercept,
     foregroundResume: () => scheduleForegroundResume('返回前台'),
     flushVectorSidecar: () => vectorMemoryService.flushSidecarSave?.(),
+    waitCardEmbeddingsWarm: () => vectorMemoryService.waitFactCardEmbeddingWarm?.(),
+    getCardEmbeddingCacheStats: () => vectorMemoryService.getCardEmbeddingCacheStats?.(),
     dispose,
     snapshot,
     diagnostics: () => [...storyDiagnostics],

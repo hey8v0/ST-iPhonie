@@ -4,6 +4,7 @@
 // Kept in the apps store (core/app-store.js) as wardrobe:* documents: wardrobe-item, wardrobe-set, wardrobe-wear.
 
 import {promptText} from './prompt-rules.js';
+import {isPlaceholderRole} from './protocol.js';
 
 export const SHARED_OWNER = 'shared';
 export const WARDROBE_CATEGORIES = Object.freeze(['上衣', '下装', '外套', '连衣裙', '鞋', '配饰', '整套']);
@@ -207,7 +208,7 @@ export function parseOutfits(text) {
   const by = new Map();
   for (const m of String(text ?? '').matchAll(TAG)) {
     const name = m[1].match(/name\s*=\s*["'“”「『]?([^"'“”」』>]+)/)?.[1]?.trim(), words = clip(m[2].replace(/<[^>]+>/g, ''), WARDROBE_LIMITS.wear);
-    if (name && words && !m[2].trimStart().startsWith('{')) by.set(name, words);
+    if (name && !isPlaceholderRole(name) && words && !m[2].trimStart().startsWith('{')) by.set(name, words);
   }
   return [...by].map(([name, words]) => ({name, text: words}));
 }
@@ -220,7 +221,7 @@ export function detailedOutfits(text) {
   const rows = new Map();
   for (const match of String(text ?? '').matchAll(TAG)) {
     const name = match[1].match(/\bname\s*=\s*["']([^"']+)["']/i)?.[1]?.trim();
-    if (!name) continue;
+    if (!name || isPlaceholderRole(name)) continue;
     try {
       const record = JSON.parse(match[2]);
       if (!Array.isArray(record?.pieces) || record.pieces.some(piece => !clip(piece?.description, WARDROBE_LIMITS.description))) continue;

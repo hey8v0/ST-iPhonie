@@ -288,9 +288,9 @@ export function createFactsController({
     }
 
     // What one result would change, computed on a copy; shown in 待确认 when results are held for review.
-    function previewUpdate(current, parsed, { floorFrom = null, floorTo = null, taskId = null, sources = [], deep = false, deepStages = [], deepChunkProgress = null, evidence = null, evidenceFloors = null } = {}) {
+    function previewUpdate(current, parsed, { floorFrom = null, floorTo = null, taskId = null, sources = [], deep = false, deepStages = [], deepChunkProgress = null, evidence = null, evidenceFloors = null, fingerprintForFloor = null } = {}) {
         const copy = structuredClone(current);
-        return applyFactsUpdate(copy, parsed, { trigger: 'review', deep, floorFrom, floorTo, taskId, sources, deepStages, deepChunkProgress, evidence, evidenceFloors, now: now() }) || { changes: [], warnings: [], reflectionAfter: null, floorTo, sources, deepStages };
+        return applyFactsUpdate(copy, parsed, { trigger: 'review', deep, floorFrom, floorTo, taskId, sources, deepStages, deepChunkProgress, evidence, evidenceFloors, fingerprintForFloor, now: now() }) || { changes: [], warnings: [], reflectionAfter: null, floorTo, sources, deepStages };
     }
 
     // The floors of a result's material that mention or trigger a card, read from the summaries themselves.
@@ -899,8 +899,9 @@ export function createFactsController({
             ? revalidateDeepEvidence(state, rawEvidence, rawEvidenceFloors)
             : { validEvidence: rawEvidence, validEvidenceFloors: rawEvidenceFloors, staleFloors: [] };
         const remaining = Number(task.metadata?.factsRemaining) || 0;
+        const floorFingerprint = floor => evidenceFloorFingerprint((getChat() || [])[floor], state.scanRules?.excludeTags);
         if (current.settings.review && createDraft) {
-            const preview = previewUpdate(current, parsed, { floorFrom, floorTo, taskId: task.id, sources, deep: isDeep, deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, evidence, evidenceFloors });
+            const preview = previewUpdate(current, parsed, { floorFrom, floorTo, taskId: task.id, sources, deep: isDeep, deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, evidence, evidenceFloors, fingerprintForFloor: floorFingerprint });
             if (staleFloors.length) preview.warnings = [...(preview.warnings || []), `第 ${staleFloors.join('、')} 楼正文或回复版本已变化，基于该楼的自动裁决未生效，请重新核查`];
             const draft = createDraft({ kind: blockTypes.FACTS, content: rawResult, sourceHashes: task.sourceHashes || [], sourceStageHashes: deepStages, sourceMessageIds: [], prompt: task.prompt,
                 trigger: task.trigger, metadata: { factsDeep: isDeep, factsDeepStages: deepStages, ...(deepReadStages.length ? { factsDeepStageRevs: deepReadStages, factsDeepReadStages: deepReadStages } : {}), ...(deepReadSources.length ? { factsDeepReadSources: deepReadSources } : {}), ...(deepChunkProgress ? { factsDeepChunkProgress: deepChunkProgress } : {}), ...(deepRemaining ? { factsDeepRemaining: deepRemaining } : {}), factsFloorFrom: floorFrom, factsFloorTo: floorTo, factsSources: sources, ...(evidenceFloors?.length ? { factsEvidenceFloors: evidenceFloors } : {}), ...(evidence?.length ? { factsEvidence: evidence } : {}), factsPreview: preview, factsRevision: current.revision, suggestedTitle: task.label, lockTitle: true } });
@@ -911,7 +912,7 @@ export function createFactsController({
             return draft;
         }
         const entryTrigger = isDeep ? (task.trigger === 'facts_deep_manual' ? 'deep_manual' : 'deep') : (task.trigger === 'facts_manual' ? 'manual' : 'facts');
-        const entry = applyFactsUpdate(current, parsed, { trigger: entryTrigger, deep: isDeep, deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, floorFrom, floorTo, taskId: task.id, sources, mentionFloors: mentionFloorsFor(state, sources), evidence, evidenceFloors, now: now() });
+        const entry = applyFactsUpdate(current, parsed, { trigger: entryTrigger, deep: isDeep, deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, floorFrom, floorTo, taskId: task.id, sources, mentionFloors: mentionFloorsFor(state, sources), evidence, evidenceFloors, fingerprintForFloor: floorFingerprint, now: now() });
         const chunkAdvanced = !!(isDeep && deepChunkProgress && entry && !entry.noOp);
         if (entry && staleFloors.length) entry.warnings.push(`第 ${staleFloors.join('、')} 楼正文或回复版本在整理期间已变化，基于该楼的自动裁决未应用，请重新核查`);
         pruneIntegrated(current, summaryEntries(state).map(item => item.item.hash));
@@ -995,7 +996,8 @@ export function createFactsController({
             ? revalidateDeepEvidence(state, rawEvidence, rawEvidenceFloors)
             : { validEvidence: rawEvidence, validEvidenceFloors: rawEvidenceFloors, staleFloors: [] };
         const revisionBefore = current.revision;
-        const entry = applyFactsUpdate(current, parsed, { trigger: 'review', deep: isDeep, deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, floorFrom, floorTo, taskId: null, sources, mentionFloors: mentionFloorsFor(state, sources), evidence, evidenceFloors, now: now() });
+        const floorFingerprint = floor => evidenceFloorFingerprint((getChat() || [])[floor], state.scanRules?.excludeTags);
+        const entry = applyFactsUpdate(current, parsed, { trigger: 'review', deep: isDeep, deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, floorFrom, floorTo, taskId: null, sources, mentionFloors: mentionFloorsFor(state, sources), evidence, evidenceFloors, fingerprintForFloor: floorFingerprint, now: now() });
         // The cards moved on while the result waited (another 整理, an edit): it was applied to the cards as they are now.
         if (entry && Number.isInteger(draft.metadata?.factsRevision) && draft.metadata.factsRevision !== revisionBefore) entry.warnings.push('卡片在审阅期间有改动，已按现在的卡片重新计算');
         if (entry && staleFloors.length) entry.warnings.push(`第 ${staleFloors.join('、')} 楼正文或回复版本在审阅期间已变化，基于该楼的自动裁决未应用，请重新核查`);

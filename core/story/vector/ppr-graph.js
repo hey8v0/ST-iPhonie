@@ -7,9 +7,9 @@
  * - Semantic synonymy bridges (embedding cosine or IDF-weighted lexical overlap);
  * - Scale-adaptive PPR thresholds with Top-K distant recall preservation.
  */
-import { cardCausalFloors, cardMentions, cardTriggerHits, effectiveFieldConfidence, factFields, findCard, hearsayMarker, isUserPersonaCard, normalizeName } from '../facts/model.js';
+import { cardCausalFloors, cardMentions, cardTriggerHits, cardsLookDistinctEntities, effectiveFieldConfidence, factFields, findCard, hearsayMarker, isUserPersonaCard, normalizeName } from '../facts/model.js';
 
-const GENERIC_EDGE_LABELS = new Set(['', '关联', '提及', '出场', '触发', '关系', '语义相近']);
+const GENERIC_EDGE_LABELS = new Set(['', '关联', '提及', '出场', '触发', '关系', '语义相近', '相似']);
 const ASCII_WORD_RE = /^[a-z0-9_'\- ]+$/i;
 const ASCII_CHAR_RE = /[a-z0-9_]/i;
 const SEMANTIC_STOP_TERMS = new Set(['当前', '现在', '目前', '已经', '曾经', '正在', '这里', '那里', '这个', '那个', '主角', '玩家', '人物', '地点', '物品', '关系', '线索', '未知', '暂无', '状态', '未了', '已了', '失效', '备注', '说法', '猜测', '声称', '传闻', '楼层']);
@@ -85,6 +85,32 @@ function textMentionsAny(lowerHaystack, needles) {
     return false;
 }
 
+function fieldConfidenceFactor(card, fieldKey = '', openConflictFields = null) {
+    if (!card || !fieldKey) return 1.0;
+    let factor = 1.0;
+    const fc = effectiveFieldConfidence(card, fieldKey);
+    const val = String(card.fields?.[fieldKey] || '');
+    const hasHearsay = Boolean(val && (hearsayMarker.test(val) || /【(?:推测|传闻|存疑|待核实)】/.test(val)));
+    const userLocked = Array.isArray(card.userFields) && card.userFields.includes(fieldKey);
+    if (fc === 'guess') factor *= 0.52;
+    else if (fc === 'claim') factor *= 0.76;
+    else if (fc === 'fact') factor *= 1.05;
+    else if (userLocked) factor *= 1.05;
+    else if (hasHearsay) factor *= 0.62;
+    if (openConflictFields?.has(`${card.id}|${fieldKey}`)) factor *= 0.65;
+    return Number(Math.max(0.32, Math.min(1.08, factor)).toFixed(3));
+}
+
+function relationItemConfidenceFactor(relItem) {
+    const c = String(relItem?.confidence || '').toLowerCase();
+    if (c === 'guess') return 0.52;
+    if (c === 'claim') return 0.76;
+    if (c === 'fact') return 1.05;
+    const label = String(relItem?.rel || '');
+    if (label && (hearsayMarker.test(label) || /【(?:推测|传闻|存疑|待核实)】/.test(label))) return 0.62;
+    return 1.0;
+}
+
 function cardConfidenceFactor(card, openConflictIds) {
     let factor = 1.0;
     const explicit = String(card?.confidence || '').toLowerCase();
@@ -95,11 +121,17 @@ function cardConfidenceFactor(card, openConflictIds) {
     else if (hasExplicitCertainty) factor *= 1.06;
 
     const fieldConf = (factFields[card?.kind] || []).map(k => effectiveFieldConfidence(card, k)).filter(Boolean);
-    if (!explicit && fieldConf.length) {
+    if (fieldConf.length) {
         const guessCount = fieldConf.filter(v => v === 'guess').length;
         const claimCount = fieldConf.filter(v => v === 'claim').length;
-        if (guessCount === fieldConf.length) factor *= 0.58;
-        else if (guessCount + claimCount === fieldConf.length) factor *= 0.78;
+        if (!explicit) {
+            if (guessCount === fieldConf.length) factor *= 0.58;
+            else if (guessCount + claimCount === fieldConf.length) factor *= 0.78;
+            else if (guessCount > 0) factor *= Math.max(0.76, 1 - (guessCount / fieldConf.length) * 0.28);
+        } else if (guessCount > 0) {
+            // Even when card-level confidence is explicit (e.g. 'fact'), mixed guess/stale fields mildly attenuate node weight.
+            factor *= Math.max(0.84, 1 - (guessCount / fieldConf.length) * 0.22);
+        }
     }
 
     if (fieldValues.length && !hasExplicitCertainty) {
@@ -235,6 +267,7 @@ export function findSemanticEntityPairs(cards = [], {
     embeddingThreshold = 0.85,
     lexicalThreshold = 0.56,
     sameKindOnly = true,
+    includeDistinct = true,
     maxPairs = 32,
 } = {}) {
     const list = (Array.isArray(cards) ? cards : []).filter(c => c && c.kind !== 'note' && c.name);
@@ -255,65 +288,93 @@ export function findSemanticEntityPairs(cards = [], {
         }
         return Math.sqrt(sum);
     });
+    const searchNames = list.map(cardSearchNames);
     const getVec = card => {
         if (!cardEmbeddings) return null;
         return cardEmbeddings instanceof Map ? cardEmbeddings.get(card.id) : cardEmbeddings[card.id];
     };
 
-    const pairs = [];
-    for (let i = 0; i < list.length; i++) {
-        const a = list[i];
-        const vecA = getVec(a);
-        const normA = norms[i];
-        const mapA = tokenMaps[i];
-        const namesA = cardSearchNames(a);
-        for (let j = i + 1; j < list.length; j++) {
-            const b = list[j];
-            if (sameKindOnly && a.kind !== b.kind) continue;
-            // Skip pairs already explicitly linked via relations
-            const alreadyRelated = (a.relations || []).some(r => normalizeName(r?.target) === normalizeName(b.name))
-                || (b.relations || []).some(r => normalizeName(r?.target) === normalizeName(a.name));
-            if (alreadyRelated) continue;
+    // Group indices by kind when sameKindOnly is true to avoid wasted cross-kind O(N^2) checks.
+    const groups = [];
+    if (sameKindOnly) {
+        const byKind = new Map();
+        for (let i = 0; i < list.length; i++) {
+            const k = list[i].kind || '';
+            let arr = byKind.get(k);
+            if (!arr) { arr = []; byKind.set(k, arr); }
+            arr.push(i);
+        }
+        for (const arr of byKind.values()) if (arr.length >= 2) groups.push(arr);
+    } else {
+        groups.push(Array.from({ length: list.length }, (_, i) => i));
+    }
 
-            const vecB = getVec(b);
-            let sim = 0;
-            let method = 'lexical';
-            if (vecA && vecB && vecA.length === vecB.length) {
-                const cos = cosineDense(vecA, vecB);
-                if (cos >= embeddingThreshold) {
-                    sim = cos;
-                    method = 'embedding';
+    const pairs = [];
+    for (const idxs of groups) {
+        for (let p = 0; p < idxs.length; p++) {
+            const i = idxs[p];
+            const a = list[i];
+            const vecA = getVec(a);
+            const normA = norms[i];
+            const mapA = tokenMaps[i];
+            const namesA = searchNames[i];
+            for (let q = p + 1; q < idxs.length; q++) {
+                const j = idxs[q];
+                const b = list[j];
+                // Skip pairs already explicitly linked via relations
+                const alreadyRelated = (a.relations || []).some(r => normalizeName(r?.target) === normalizeName(b.name))
+                    || (b.relations || []).some(r => normalizeName(r?.target) === normalizeName(a.name));
+                if (alreadyRelated) continue;
+
+                const distinct = cardsLookDistinctEntities(a, b, list);
+                if (!includeDistinct && distinct) continue;
+
+                const vecB = getVec(b);
+                let sim = 0;
+                let method = 'lexical';
+                if (vecA && vecB && vecA.length === vecB.length) {
+                    const cos = cosineDense(vecA, vecB);
+                    if (cos >= embeddingThreshold) {
+                        sim = cos;
+                        method = 'embedding';
+                    }
                 }
-            }
-            if (!sim && normA > 1e-6 && norms[j] > 1e-6) {
-                const mapB = tokenMaps[j];
-                let dot = 0, sharedTokens = 0;
-                const [smaller, larger] = mapA.size <= mapB.size ? [mapA, mapB] : [mapB, mapA];
-                for (const [tok, tf1] of smaller) {
-                    const tf2 = larger.get(tok);
-                    if (!tf2) continue;
-                    sharedTokens++;
-                    const idf = Math.log(1 + (N + 1) / ((df.get(tok) || 1) + 0.5));
-                    dot += (tf1 * idf) * (tf2 * idf);
+                if (!sim && normA > 1e-6 && norms[j] > 1e-6) {
+                    const mapB = tokenMaps[j];
+                    let dot = 0, sharedTokens = 0;
+                    const [smaller, larger] = mapA.size <= mapB.size ? [mapA, mapB] : [mapB, mapA];
+                    for (const [tok, tf1] of smaller) {
+                        const tf2 = larger.get(tok);
+                        if (!tf2) continue;
+                        sharedTokens++;
+                        const idf = Math.log(1 + (N + 1) / ((df.get(tok) || 1) + 0.5));
+                        dot += (tf1 * idf) * (tf2 * idf);
+                    }
+                    const lexCos = dot / (normA * norms[j]);
+                    const namesB = searchNames[j];
+                    const nameOverlap = namesShareCoreSubstring(namesA, namesB);
+                    const effectiveThreshold = nameOverlap ? Math.max(0.42, lexicalThreshold - 0.14) : lexicalThreshold;
+                    if ((sharedTokens >= 2 || nameOverlap) && lexCos >= effectiveThreshold) {
+                        sim = Math.min(0.99, nameOverlap ? Math.max(lexCos, 0.68) : lexCos);
+                        method = nameOverlap ? 'name+lexical' : 'lexical';
+                    }
                 }
-                const lexCos = dot / (normA * norms[j]);
-                const namesB = cardSearchNames(b);
-                const nameOverlap = namesShareCoreSubstring(namesA, namesB);
-                const effectiveThreshold = nameOverlap ? Math.max(0.42, lexicalThreshold - 0.14) : lexicalThreshold;
-                if ((sharedTokens >= 2 || nameOverlap) && lexCos >= effectiveThreshold) {
-                    sim = Math.min(0.99, nameOverlap ? Math.max(lexCos, 0.68) : lexCos);
-                    method = nameOverlap ? 'name+lexical' : 'lexical';
+                if (sim > 0) {
+                    pairs.push({
+                        a,
+                        b,
+                        similarity: Number(sim.toFixed(3)),
+                        method,
+                        relationType: distinct ? 'similar_to' : 'possible_alias',
+                    });
                 }
-            }
-            if (sim > 0) {
-                pairs.push({ a, b, similarity: Number(sim.toFixed(3)), method });
             }
         }
     }
     return pairs.sort((x, y) => y.similarity - x.similarity).slice(0, maxPairs);
 }
 
-/** Convenience wrapper returning human-readable duplicate/alias candidates for Deep Reconcile. */
+/** Convenience wrapper returning human-readable duplicate/alias candidates for Deep Reconcile (excludes distinct entities). */
 export function findPotentialDuplicateCards(facts = null, { cardEmbeddings = null, maxPairs = 8 } = {}) {
     const active = (Array.isArray(facts?.cards) ? facts.cards : []).filter(c => c && c.status === 'active' && c.kind !== 'note');
     return findSemanticEntityPairs(active, {
@@ -321,8 +382,11 @@ export function findPotentialDuplicateCards(facts = null, { cardEmbeddings = nul
         embeddingThreshold: 0.87,
         lexicalThreshold: 0.62,
         sameKindOnly: true,
+        includeDistinct: false,
         maxPairs,
-    }).map(pair => ({ ...pair, cardA: pair.a, cardB: pair.b }));
+    })
+        .filter(pair => pair.relationType !== 'similar_to')
+        .map(pair => ({ ...pair, cardA: pair.a, cardB: pair.b }));
 }
 
 function buildRecordBigramIndex(recordMeta) {
@@ -408,12 +472,15 @@ function precomputeTransitions(nodes, adj) {
 export function buildStoryRecallGraph({ facts = null, records = [], causalLinks = [], userName = '', cardEmbeddings = null } = {}) {
     const cards = (Array.isArray(facts?.cards) ? facts.cards : []).filter(card => card && card.kind !== 'note' && card.name);
     const memRecords = Array.isArray(records) ? records.filter(r => r && r.id) : [];
-    const openConflictIds = new Set(
-        (Array.isArray(facts?.conflicts) ? facts.conflicts : [])
-            .filter(c => c?.status === 'open')
-            .map(c => c.cardId || findCard(cards, c.name)?.id)
-            .filter(Boolean),
-    );
+    const openConflicts = (Array.isArray(facts?.conflicts) ? facts.conflicts : []).filter(c => c?.status === 'open');
+    const openConflictIds = new Set();
+    const openConflictFields = new Set();
+    for (const c of openConflicts) {
+        const cid = c.cardId || findCard(cards, c.name)?.id;
+        if (!cid) continue;
+        openConflictIds.add(cid);
+        if (c.field) openConflictFields.add(`${cid}|${c.field}`);
+    }
 
     const nodes = [];
     const adj = [];
@@ -523,21 +590,22 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
         return matched;
     };
 
-    // 3. Layer A: Explicit cross-card relations (highest precision, kind-disambiguated & confidence-weighted)
+    // 3. Layer A: Explicit cross-card relations (highest precision, kind-disambiguated & edge-confidence-weighted)
     for (const src of cardMeta) {
         for (const relItem of src.card.relations || []) {
             const targetName = String(relItem?.target || '').trim();
             const relLabel = clipLabel(relItem?.rel || '关联', 10);
             if (!targetName || targetName.length < 2) continue;
+            const edgeConf = relationItemConfidenceFactor(relItem);
             const targetCard = resolveRelationTarget(cards, targetName, relLabel);
             if (targetCard && entityIndexById.has(targetCard.id)) {
                 const dstIdx = entityIndexById.get(targetCard.id);
-                const conf = Math.min(src.confidence, nodes[dstIdx].confidence ?? 1);
+                const conf = Math.min(src.confidence, nodes[dstIdx].confidence ?? 1) * edgeConf;
                 addEdge(src.idx, dstIdx, 2.4 * conf, relLabel, relLabel, !GENERIC_EDGE_LABELS.has(relLabel));
             } else {
                 const targetLower = targetName.toLowerCase();
                 for (const mPos of matchingMemoryIndices([targetLower])) {
-                    addEdge(src.idx, recordMeta[mPos].idx, 1.65 * src.confidence, relLabel, relLabel, !GENERIC_EDGE_LABELS.has(relLabel));
+                    addEdge(src.idx, recordMeta[mPos].idx, 1.65 * src.confidence * edgeConf, relLabel, relLabel, !GENERIC_EDGE_LABELS.has(relLabel));
                 }
             }
         }
@@ -557,21 +625,24 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
         return meta.names.some(n => (kindCountByName.get(n)?.size || 0) > 1 && kindCountByName.get(n).has(preferredKind));
     };
 
+    const SEMANTIC_FIELD_LABELS = new Set(['起因', '结果', '认知', '目标', '心境', '经历']);
     for (const src of cardMeta) {
         if (src.card.kind === 'relationship') {
             const partiesText = src.fieldsLower.双方 || '';
             const relSummary = clipLabel(src.card.fields?.当前关系 || '', 8) || '关系';
+            const partiesEdgeConf = fieldConfidenceFactor(src.card, '双方', openConflictFields);
+            const relEdgeConf = fieldConfidenceFactor(src.card, '当前关系', openConflictFields);
             const partyIndices = [];
             for (const dst of cardMeta) {
                 if (dst.idx === src.idx || isAmbiguousCrossKind(dst, 'person')) continue;
                 if (textMentionsAny(partiesText, dst.names)) {
                     partyIndices.push(dst.idx);
-                    addEdge(src.idx, dst.idx, 2.0 * Math.min(src.confidence, dst.confidence), '关系', '关系', false);
+                    addEdge(src.idx, dst.idx, 2.0 * Math.min(src.confidence, dst.confidence) * partiesEdgeConf, '关系', '关系', false);
                 }
             }
             for (let i = 0; i < partyIndices.length; i++) {
                 for (let j = i + 1; j < partyIndices.length; j++) {
-                    const conf = Math.min(src.confidence, nodes[partyIndices[i]].confidence ?? 1, nodes[partyIndices[j]].confidence ?? 1);
+                    const conf = Math.min(src.confidence, nodes[partyIndices[i]].confidence ?? 1, nodes[partyIndices[j]].confidence ?? 1) * Math.min(partiesEdgeConf, relEdgeConf);
                     addEdge(partyIndices[i], partyIndices[j], 1.65 * conf, relSummary, relSummary, false);
                 }
             }
@@ -584,27 +655,34 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
             const pairConf = Math.min(src.confidence, dst.confidence);
 
             if (src.card.kind === 'item' && !isAmbiguousCrossKind(dst, 'person') && textMentionsAny(src.fieldsLower.持有者, dst.names)) {
-                addEdge(src.idx, dst.idx, 2.1 * pairConf, '持有者', '持有', true);
+                addEdge(src.idx, dst.idx, 2.1 * pairConf * fieldConfidenceFactor(src.card, '持有者', openConflictFields), '持有者', '持有', true);
             } else if (src.card.kind === 'person' && !isAmbiguousCrossKind(dst, 'item') && textMentionsAny(src.fieldsLower.持有, dst.names)) {
-                addEdge(src.idx, dst.idx, 2.1 * pairConf, '持有', '持有', true);
+                addEdge(src.idx, dst.idx, 2.1 * pairConf * fieldConfidenceFactor(src.card, '持有', openConflictFields), '持有', '持有', true);
             } else if (src.card.kind === 'thread' && !isAmbiguousCrossKind(dst, 'person') && textMentionsAny(src.fieldsLower.参与者, dst.names)) {
-                addEdge(src.idx, dst.idx, 1.9 * pairConf, '参与', '参与', false);
+                addEdge(src.idx, dst.idx, 1.9 * pairConf * fieldConfidenceFactor(src.card, '参与者', openConflictFields), '参与', '参与', false);
             } else if (src.card.kind === 'place' && !isAmbiguousCrossKind(dst, 'person') && textMentionsAny(src.fieldsLower.常在此处, dst.names)) {
-                addEdge(src.idx, dst.idx, 1.6 * pairConf, '常驻', '常驻', false);
+                addEdge(src.idx, dst.idx, 1.6 * pairConf * fieldConfidenceFactor(src.card, '常在此处', openConflictFields), '常驻', '常驻', false);
             } else if (src.card.kind === 'place' && dst.card.kind === 'place' && textMentionsAny(src.fieldsLower.所属, dst.names)) {
-                addEdge(src.idx, dst.idx, 1.85 * pairConf, '所属', '包含', true);
+                addEdge(src.idx, dst.idx, 1.85 * pairConf * fieldConfidenceFactor(src.card, '所属', openConflictFields), '所属', '包含', true);
             } else if (src.card.kind === 'person' && dst.card.kind === 'place' && textMentionsAny(src.fieldsLower.处境, dst.names)) {
-                addEdge(src.idx, dst.idx, 1.5 * pairConf, '身处', '身处', true);
+                addEdge(src.idx, dst.idx, 1.5 * pairConf * fieldConfidenceFactor(src.card, '处境', openConflictFields), '身处', '身处', true);
             } else {
-                let matchedField = '提及';
+                let matchedField = '';
+                let bestWeight = -1;
+                let bestLabel = '提及';
                 for (const [key, val] of Object.entries(src.fieldsLower)) {
-                    if (val && textMentionsAny(val, dst.names)) {
+                    if (!val || !textMentionsAny(val, dst.names)) continue;
+                    const fc = fieldConfidenceFactor(src.card, key, openConflictFields);
+                    const isSemantic = SEMANTIC_FIELD_LABELS.has(key);
+                    const rank = fc + (isSemantic ? 0.08 : 0);
+                    if (rank > bestWeight) {
+                        bestWeight = rank;
                         matchedField = key;
-                        break;
+                        bestLabel = isSemantic ? key : '提及';
                     }
                 }
-                const label = ['起因', '结果', '认知', '目标', '心境', '经历'].includes(matchedField) ? matchedField : '提及';
-                addEdge(src.idx, dst.idx, 1.35 * pairConf, label, label, label !== '提及');
+                const edgeConf = matchedField ? fieldConfidenceFactor(src.card, matchedField, openConflictFields) : 1.0;
+                addEdge(src.idx, dst.idx, 1.35 * pairConf * edgeConf, bestLabel, bestLabel, bestLabel !== '提及');
             }
         }
     }
@@ -671,14 +749,17 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
     }
 
     // 7. Layer E: Semantic synonymy bridges between near-duplicate/same-kind entities (HippoRAG Synonymy Edges)
-    const synonymPairs = findSemanticEntityPairs(cards, { cardEmbeddings, sameKindOnly: true, maxPairs: 32 });
+    // Distinct entities (e.g. siblings / explicitly related people) stay weak 'similar_to' links instead of alias bridges.
+    const synonymPairs = findSemanticEntityPairs(cards, { cardEmbeddings, sameKindOnly: true, includeDistinct: true, maxPairs: 32 });
     for (const pair of synonymPairs) {
         const idxA = entityIndexById.get(pair.a.id);
         const idxB = entityIndexById.get(pair.b.id);
         if (idxA === undefined || idxB === undefined) continue;
         const conf = Math.min(nodes[idxA].confidence ?? 1, nodes[idxB].confidence ?? 1);
-        const weight = (0.85 + 0.55 * pair.similarity) * conf;
-        addEdge(idxA, idxB, weight, '语义相近', '语义相近', false);
+        const isSimilarOnly = pair.relationType === 'similar_to';
+        const weight = (isSimilarOnly ? (0.42 + 0.25 * pair.similarity) : (0.85 + 0.55 * pair.similarity)) * conf;
+        const label = isSimilarOnly ? '相似' : '语义相近';
+        addEdge(idxA, idxB, weight, label, label, false);
     }
 
     const outTransitions = precomputeTransitions(nodes, adj);
@@ -695,14 +776,47 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
     };
 }
 
-function hashVector(vec) {
-    if (!Array.isArray(vec) || !vec.length) return '0';
-    let h = 2166136261 ^ vec.length;
-    for (let i = 0; i < vec.length; i++) {
-        h ^= Math.round(Number(vec[i] || 0) * 10000);
+function fnvMixStr(h, str) {
+    if (!str) return h;
+    for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
         h = Math.imul(h, 16777619);
     }
-    return `${vec.length}:${(h >>> 0).toString(16).padStart(8, '0')}`;
+    return h;
+}
+
+function fnvMixNum(h, num) {
+    h ^= (num | 0);
+    return Math.imul(h, 16777619);
+}
+
+function fnvHex(h) {
+    return (h >>> 0).toString(16).padStart(8, '0');
+}
+
+function mixSortedObject(h, obj) {
+    if (!obj || typeof obj !== 'object') return fnvMixNum(h, 0);
+    const keys = Object.keys(obj).sort();
+    h = fnvMixNum(h, keys.length);
+    for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        h = fnvMixStr(h, k);
+        h = fnvMixNum(h, 58);
+        h = fnvMixStr(h, String(obj[k] ?? ''));
+        h = fnvMixNum(h, 31);
+    }
+    return h;
+}
+
+function hashVectorNum(vec) {
+    if (!Array.isArray(vec) || !vec.length) return 0;
+    let h = 2166136261 ^ vec.length;
+    for (let i = 0; i < vec.length; i++) {
+        const v = vec[i];
+        h ^= Math.round((typeof v === 'number' ? v : Number(v || 0)) * 10000);
+        h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
 }
 
 function hashEmbeddingMap(cardEmbeddings) {
@@ -712,68 +826,160 @@ function hashEmbeddingMap(cardEmbeddings) {
         : (typeof cardEmbeddings === 'object' ? Object.entries(cardEmbeddings) : []);
     if (!entries.length) return '';
     entries.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
-    return hashString(entries.map(([id, vec]) => `${id}=${hashVector(vec)}`).join('|'));
+    let h = 2166136261 ^ entries.length;
+    for (let i = 0; i < entries.length; i++) {
+        const [id, vec] = entries[i];
+        h = fnvMixStr(h, String(id));
+        h = fnvMixNum(h, Array.isArray(vec) ? vec.length : 0);
+        h = fnvMixNum(h, hashVectorNum(vec));
+    }
+    return `${entries.length}:${fnvHex(h)}`;
 }
 
-function sortedEntriesString(obj, sep = ',', kv = ':') {
-    if (!obj || typeof obj !== 'object') return '';
-    return Object.entries(obj)
-        .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
-        .map(([k, v]) => `${k}${kv}${String(v ?? '')}`)
-        .join(sep);
-}
+function computeGraphSignature(facts, records, causalLinks, userName, cardEmbeddings, { recordsSignature = '', cardEmbeddingsSignature = '' } = {}) {
+    const rawCards = Array.isArray(facts?.cards) ? facts.cards : [];
+    let hCards = 2166136261;
+    let activeCardCount = 0;
+    for (let i = 0; i < rawCards.length; i++) {
+        const c = rawCards[i];
+        if (!c || c.kind === 'note' || !c.name) continue;
+        activeCardCount++;
+        hCards = fnvMixStr(hCards, String(c.id || ''));
+        hCards = fnvMixNum(hCards, 30);
+        hCards = fnvMixStr(hCards, String(c.kind || ''));
+        hCards = fnvMixNum(hCards, 30);
+        hCards = fnvMixStr(hCards, String(c.name || ''));
+        hCards = fnvMixNum(hCards, 30);
+        hCards = fnvMixStr(hCards, String(c.status || ''));
+        hCards = fnvMixNum(hCards, 30);
+        hCards = fnvMixStr(hCards, String(c.confidence || ''));
+        hCards = fnvMixNum(hCards, 30);
+        hCards = mixSortedObject(hCards, c.fieldConfidence);
+        if (c.fieldEvidence && typeof c.fieldEvidence === 'object') {
+            const evKeys = Object.keys(c.fieldEvidence).sort();
+            for (let k = 0; k < evKeys.length; k++) {
+                const key = evKeys[k];
+                if (c.fieldEvidence[key]?.stale) {
+                    hCards = fnvMixStr(hCards, key);
+                    hCards = fnvMixNum(hCards, 1);
+                }
+            }
+        }
+        hCards = fnvMixNum(hCards, 29);
+        for (const u of c.userFields || []) { hCards = fnvMixStr(hCards, String(u)); hCards = fnvMixNum(hCards, 44); }
+        hCards = fnvMixNum(hCards, 29);
+        for (const a of c.aliases || []) { hCards = fnvMixStr(hCards, String(a)); hCards = fnvMixNum(hCards, 44); }
+        hCards = fnvMixNum(hCards, 29);
+        for (const t of c.triggers || []) { hCards = fnvMixStr(hCards, String(t)); hCards = fnvMixNum(hCards, 44); }
+        hCards = fnvMixNum(hCards, 29);
+        for (const r of c.relations || []) {
+            hCards = fnvMixStr(hCards, String(r?.target || ''));
+            hCards = fnvMixNum(hCards, 58);
+            hCards = fnvMixStr(hCards, String(r?.rel || ''));
+            hCards = fnvMixNum(hCards, 58);
+            hCards = fnvMixStr(hCards, String(r?.confidence || ''));
+            hCards = fnvMixNum(hCards, 44);
+        }
+        hCards = fnvMixNum(hCards, 29);
+        for (const f of c.floors || []) hCards = fnvMixNum(hCards, Number(f));
+        hCards = fnvMixNum(hCards, 29);
+        hCards = mixSortedObject(hCards, c.asOf);
+        for (const t of c.timeline || []) {
+            hCards = fnvMixNum(hCards, Number.isInteger(t?.floor) ? t.floor : -1);
+            for (const f of t?.floors || []) hCards = fnvMixNum(hCards, Number(f));
+            hCards = fnvMixNum(hCards, 59);
+        }
+        hCards = fnvMixNum(hCards, 29);
+        for (const f of cardCausalFloors(c)) hCards = fnvMixNum(hCards, Number(f));
+        hCards = fnvMixNum(hCards, 29);
+        hCards = mixSortedObject(hCards, c.fields);
+        hCards = fnvMixNum(hCards, 10);
+    }
 
-function computeGraphSignature(facts, records, causalLinks, userName, cardEmbeddings) {
-    const cards = (Array.isArray(facts?.cards) ? facts.cards : []).filter(c => c && c.kind !== 'note' && c.name);
-    const cardSig = cards.map(c => [
-        c.id, c.kind, c.name, c.status, c.confidence || '',
-        sortedEntriesString(c.fieldConfidence, ',', ':'),
-        sortedEntriesString(Object.fromEntries(Object.entries(c.fieldEvidence || {}).filter(([, ev]) => ev?.stale).map(([k]) => [k, '1'])), ',', ':'),
-        (c.userFields || []).join(','),
-        (c.aliases || []).join(','),
-        (c.triggers || []).join(','),
-        (c.relations || []).map(r => `${r?.target || ''}:${r?.rel || ''}`).join(','),
-        (c.floors || []).join(','),
-        sortedEntriesString(c.asOf, ',', ':'),
-        (c.timeline || []).map(t => `${t?.floor ?? ''}:${(t?.floors || []).join(',')}`).join(';'),
-        cardCausalFloors(c).join(','),
-        sortedEntriesString(c.fields, '\x1f', '='),
-    ].join('\x1e')).join('\n');
-    const conflictSig = (Array.isArray(facts?.conflicts) ? facts.conflicts : [])
-        .filter(c => c?.status === 'open')
-        .map(c => `${c.id || ''}:${c.cardId || c.name}:${c.field}`)
-        .join(',');
-    const recSig = (Array.isArray(records) ? records : [])
-        .filter(r => r && r.id)
-        .map(r => [
-            r.id,
-            r.messageId ?? '',
-            (Array.isArray(r.sourceMessageIds) ? r.sourceMessageIds : []).join(','),
-            r.hash || '',
-            hashString(`${r.title || ''}\x1f${r.summary || ''}\x1f${String(r.text || '')}`),
-        ].join(':'))
-        .join('|');
-    const causalSig = (Array.isArray(causalLinks) ? causalLinks : [])
-        .map(l => `${l?.cardId || ''}:${l?.name || ''}:${(l?.originFloors || []).join(',')}:${(l?.triggerFloors || []).join(',')}`)
-        .join('|');
-    const embSig = hashEmbeddingMap(cardEmbeddings);
-    return `${facts?.revision ?? 0}|${hashString(cardSig)}|${hashString(conflictSig)}|${hashString(recSig)}|${hashString(causalSig)}|${userName || ''}|${embSig}`;
+    let hConf = 2166136261;
+    for (const c of Array.isArray(facts?.conflicts) ? facts.conflicts : []) {
+        if (c?.status !== 'open') continue;
+        hConf = fnvMixStr(hConf, String(c.id || ''));
+        hConf = fnvMixNum(hConf, 58);
+        hConf = fnvMixStr(hConf, String(c.cardId || c.name || ''));
+        hConf = fnvMixNum(hConf, 58);
+        hConf = fnvMixStr(hConf, String(c.field || ''));
+        hConf = fnvMixNum(hConf, 44);
+    }
+
+    const rawRecs = Array.isArray(records) ? records : [];
+    let recSigPart = '';
+    if (recordsSignature) {
+        // Fast-path: caller supplied a verified index/source signature, skipping full-text record scanning.
+        recSigPart = `fast:${recordsSignature}:${rawRecs.length}`;
+    } else {
+        let hRecs = 2166136261;
+        let recCount = 0;
+        for (let i = 0; i < rawRecs.length; i++) {
+            const r = rawRecs[i];
+            if (!r || !r.id) continue;
+            recCount++;
+            hRecs = fnvMixStr(hRecs, String(r.id));
+            hRecs = fnvMixNum(hRecs, 58);
+            hRecs = fnvMixNum(hRecs, Number.isFinite(Number(r.messageId)) ? Number(r.messageId) : -1);
+            hRecs = fnvMixNum(hRecs, 58);
+            if (Array.isArray(r.sourceMessageIds)) {
+                for (let j = 0; j < r.sourceMessageIds.length; j++) hRecs = fnvMixNum(hRecs, Number(r.sourceMessageIds[j]));
+            }
+            hRecs = fnvMixNum(hRecs, 58);
+            hRecs = fnvMixStr(hRecs, String(r.hash || ''));
+            hRecs = fnvMixNum(hRecs, 31);
+            hRecs = fnvMixStr(hRecs, String(r.title || ''));
+            hRecs = fnvMixNum(hRecs, 31);
+            hRecs = fnvMixStr(hRecs, String(r.summary || ''));
+            hRecs = fnvMixNum(hRecs, 31);
+            hRecs = fnvMixStr(hRecs, String(r.text || ''));
+            hRecs = fnvMixNum(hRecs, 124);
+        }
+        recSigPart = `${recCount}:${fnvHex(hRecs)}`;
+    }
+
+    let hCausal = 2166136261;
+    for (const l of Array.isArray(causalLinks) ? causalLinks : []) {
+        hCausal = fnvMixStr(hCausal, String(l?.cardId || ''));
+        hCausal = fnvMixNum(hCausal, 58);
+        hCausal = fnvMixStr(hCausal, String(l?.name || ''));
+        hCausal = fnvMixNum(hCausal, 58);
+        for (const f of l?.originFloors || []) hCausal = fnvMixNum(hCausal, Number(f));
+        hCausal = fnvMixNum(hCausal, 58);
+        for (const f of l?.triggerFloors || []) hCausal = fnvMixNum(hCausal, Number(f));
+        hCausal = fnvMixNum(hCausal, 124);
+    }
+
+    const embSig = cardEmbeddingsSignature ? `fast:${cardEmbeddingsSignature}` : hashEmbeddingMap(cardEmbeddings);
+    return `${facts?.revision ?? 0}|${activeCardCount}:${fnvHex(hCards)}|${fnvHex(hConf)}|${recSigPart}|${fnvHex(hCausal)}|${userName || ''}|${embSig}`;
 }
 
 const storyGraphCache = new WeakMap(); // facts -> { signature, graph }
 
-export function getCachedStoryRecallGraph({ facts = null, records = [], causalLinks = [], userName = '', cardEmbeddings = null } = {}) {
+export function getCachedStoryRecallGraph({
+    facts = null,
+    records = [],
+    causalLinks = [],
+    userName = '',
+    cardEmbeddings = null,
+    recordsSignature = '',
+    cardEmbeddingsSignature = '',
+} = {}) {
     if (!facts || typeof facts !== 'object') {
         return { graph: buildStoryRecallGraph({ facts, records, causalLinks, userName, cardEmbeddings }), cacheHit: false };
     }
-    const signature = computeGraphSignature(facts, records, causalLinks, userName, cardEmbeddings);
+    const signature = computeGraphSignature(facts, records, causalLinks, userName, cardEmbeddings, {
+        recordsSignature,
+        cardEmbeddingsSignature,
+    });
     const cached = storyGraphCache.get(facts);
     if (cached && cached.signature === signature) {
-        return { graph: cached.graph, cacheHit: true };
+        return { graph: cached.graph, cacheHit: true, fastPath: Boolean(recordsSignature || cardEmbeddingsSignature) };
     }
     const graph = buildStoryRecallGraph({ facts, records, causalLinks, userName, cardEmbeddings });
     storyGraphCache.set(facts, { signature, graph });
-    return { graph, cacheHit: false };
+    return { graph, cacheHit: false, fastPath: Boolean(recordsSignature || cardEmbeddingsSignature) };
 }
 
 function formatExplainPath(nodes, chain) {
@@ -795,7 +1001,9 @@ function formatExplainPath(nodes, chain) {
             continue;
         }
         const edge = steps[i].viaEdge;
-        const label = edge?.label && !GENERIC_EDGE_LABELS.has(edge.label) ? edge.label : (edge?.label === '语义相近' ? '相近' : '');
+        const label = edge?.label && !GENERIC_EDGE_LABELS.has(edge.label)
+            ? edge.label
+            : (edge?.label === '语义相近' ? '相近' : (edge?.label === '相似' ? '相似' : ''));
         if (!label) {
             parts.push(` → ${node.label}`);
         } else if (edge.dir === 'rev') {
@@ -819,6 +1027,8 @@ export function runStoryPpr({
     causalLinks = [],
     userName = '',
     cardEmbeddings = null,
+    recordsSignature = '',
+    cardEmbeddingsSignature = '',
     alpha = 0.35,
     iterations = 14,
     maxPathHops = 4,
@@ -829,7 +1039,15 @@ export function runStoryPpr({
     const cards = Array.isArray(facts.cards) ? facts.cards : [];
     if (!cards.length || !Array.isArray(records) || !records.length) return results;
 
-    const { graph } = getCachedStoryRecallGraph({ facts, records, causalLinks, userName, cardEmbeddings });
+    const { graph } = getCachedStoryRecallGraph({
+        facts,
+        records,
+        causalLinks,
+        userName,
+        cardEmbeddings,
+        recordsSignature,
+        cardEmbeddingsSignature,
+    });
     const { nodes, outTransitions, cardMeta, recordMeta } = graph;
     const n = nodes.length;
     if (!n) return results;

@@ -919,6 +919,50 @@ function verifySnippetGrounding({ snippetText = '', card = null, openItem = null
     return { ok: false, code: 'ungrounded_accept' };
 }
 
+const DISTINCT_ROLE_GROUPS = [
+    ['长女', '次女', '三女', '幼女', '小女'],
+    ['长子', '次子', '三子', '幼子', '小儿'],
+    ['长兄', '次兄', '兄长', '大哥', '二哥', '三哥', '哥哥', '弟弟', '小弟'],
+    ['长姐', '次姐', '大姐', '二姐', '三姐', '姐姐', '妹妹', '小妹'],
+    ['大少爷', '二少爷', '三少爷', '四少爷'],
+    ['大小姐', '二小姐', '三小姐', '四小姐'],
+    ['大师兄', '二师兄', '三师兄', '师兄', '师弟'],
+    ['大师姐', '二师姐', '三师姐', '师姐', '师妹'],
+    ['父亲', '母亲', '爸爸', '妈妈', '父王', '母后'],
+    ['左护法', '右护法'],
+];
+const ALIAS_REL_RE = /^(?:马甲|别名|化名|真身|同人|同一人|分身|旧名|曾用名|alias|same_as)$/i;
+
+/**
+ * Returns true when two same-kind cards carry strong evidence of being distinct individuals rather than aliases
+ * (e.g. an active relationship card connects them, explicit non-alias relation links them, or contrasting
+ * kinship/ordinal titles like 「林家长女」 vs 「林家次女」).
+ */
+export function cardsLookDistinctEntities(a, b, allCards = []) {
+    if (!a || !b || a.id === b.id) return false;
+    const nameA = String(a.name || '').trim();
+    const nameB = String(b.name || '').trim();
+    if (nameA && nameB) {
+        for (const group of DISTINCT_ROLE_GROUPS) {
+            const tokA = group.find(tok => nameA.includes(tok));
+            const tokB = group.find(tok => nameB.includes(tok));
+            if (tokA && tokB && tokA !== tokB && nameA.replace(tokA, '') === nameB.replace(tokB, '')) {
+                return true;
+            }
+        }
+    }
+    const relA = (a.relations || []).some(r => r && !ALIAS_REL_RE.test(String(r.rel || '').trim()) && cardMatchesName(b, r.target));
+    const relB = (b.relations || []).some(r => r && !ALIAS_REL_RE.test(String(r.rel || '').trim()) && cardMatchesName(a, r.target));
+    if (relA || relB) return true;
+    if (a.kind === 'person' && b.kind === 'person' && Array.isArray(allCards)) {
+        for (const c of allCards) {
+            if (!c || c.kind !== 'relationship' || c.status === 'retired') continue;
+            if (cardInvolvesPerson(a, c) && cardInvolvesPerson(b, c)) return true;
+        }
+    }
+    return false;
+}
+
 export function verifyConflictResolution({ openItem, card = null, verdict = '', nextVal = '', reason = '', evidenceList = [], allCards = [] } = {}) {
     if (!openItem || !verdict) return { ok: false, code: 'invalid', message: '裁决信息不完整，已保留由你裁决' };
     if (!Array.isArray(evidenceList) || !evidenceList.length) {
@@ -946,52 +990,84 @@ export function verifyConflictResolution({ openItem, card = null, verdict = '', 
         }
         candidates = matchedAll;
     }
-    const textSnippets = candidates.filter(item => item.text);
+    // #02: Require actual raw-text snippets — bare floor numbers without prose can locate a floor, never auto-adjudicate.
+    const candidateSnippets = candidates
+        .filter(item => item && String(item.text || '').trim())
+        .sort((a, b) => (a.floor ?? 0) - (b.floor ?? 0));
+    if (!candidateSnippets.length) {
+        return {
+            ok: false,
+            code: 'missing_evidence_text',
+            message: `冲突「${openItem.name}·${openItem.field}」仅有楼层编号、缺少原文正文核验，已保留由你裁决`,
+        };
+    }
+    // #01: Inspect the full union of cited AND all conflict-matched snippets (sorted chronologically) so a model
+    // cannot cherry-pick an earlier floor to dismiss a real later floor or hide a strictly later contradiction.
+    const inspectMap = new Map();
+    for (const item of [...matchedAll, ...candidateSnippets]) {
+        if (!item || !String(item.text || '').trim()) continue;
+        if (!inspectMap.has(item.floor)) inspectMap.set(item.floor, item);
+    }
+    const textSnippets = [...inspectMap.values()].sort((a, b) => (a.floor ?? 0) - (b.floor ?? 0));
+    const candidateFloorSet = new Set(candidateSnippets.map(item => item.floor));
+
+    const targetSaysVal = verdict === 'accept' ? nextVal : openItem.says;
+    const affirmSays = [];
+    const negatedSays = [];
+    const affirmCurrent = [];
+    let bestAcceptFailCode = 'ungrounded_accept';
+    for (const item of textSnippets) {
+        const saysCheck = verifySnippetGrounding({ snippetText: item.text, card, openItem, nextVal: targetSaysVal, excludeFromTokens: openItem.current || '', allCards });
+        if (saysCheck.ok === true) {
+            affirmSays.push({ item, matchedClause: saysCheck.matchedClause || '' });
+        } else {
+            if (saysCheck.code === 'negated_or_uncertain_evidence') {
+                negatedSays.push(item);
+                if (candidateFloorSet.has(item.floor)) bestAcceptFailCode = saysCheck.code;
+            } else if (saysCheck.code === 'entity_mismatch_evidence' && candidateFloorSet.has(item.floor) && bestAcceptFailCode === 'ungrounded_accept') {
+                bestAcceptFailCode = saysCheck.code;
+            }
+        }
+        if (openItem.current) {
+            const currentCheck = verifySnippetGrounding({ snippetText: item.text, card, openItem, nextVal: openItem.current, excludeFromTokens: targetSaysVal || '', allCards });
+            if (currentCheck.ok === true) {
+                affirmCurrent.push(item);
+            }
+        }
+    }
+
     if (verdict === 'accept') {
-        if (textSnippets.length) {
-            let bestFailCode = 'ungrounded_accept';
-            for (const item of textSnippets) {
-                const check = verifySnippetGrounding({ snippetText: item.text, card, openItem, nextVal, excludeFromTokens: openItem.current || '', allCards });
-                if (check.ok === true) return { ok: true, verifiedFloor: item.floor, verifiedEvidence: item, matchedClause: check.matchedClause || '' };
-                if (check.code === 'negated_or_uncertain_evidence') bestFailCode = check.code;
-                else if (check.code === 'entity_mismatch_evidence' && bestFailCode === 'ungrounded_accept') bestFailCode = check.code;
+        const citedAffirms = affirmSays.filter(a => candidateFloorSet.has(a.item.floor));
+        if (!citedAffirms.length) {
+            if (bestAcceptFailCode === 'negated_or_uncertain_evidence') {
+                return { ok: false, code: bestAcceptFailCode, message: `冲突「${openItem.name}·${openItem.field}」的原文包含否定、传闻或假设表述，不能作为实锤自动结案，已保留由你裁决` };
             }
-            if (bestFailCode === 'negated_or_uncertain_evidence') {
-                return { ok: false, code: bestFailCode, message: `冲突「${openItem.name}·${openItem.field}」的原文包含否定、传闻或假设表述，不能作为实锤自动结案，已保留由你裁决` };
-            }
-            if (bestFailCode === 'entity_mismatch_evidence') {
-                return { ok: false, code: bestFailCode, message: `冲突「${openItem.name}·${openItem.field}」的原文片段未直接指向该卡片对象，未自动升为实锤，已保留由你裁决` };
+            if (bestAcceptFailCode === 'entity_mismatch_evidence') {
+                return { ok: false, code: bestAcceptFailCode, message: `冲突「${openItem.name}·${openItem.field}」的原文片段未直接指向该卡片对象，未自动升为实锤，已保留由你裁决` };
             }
             return { ok: false, code: 'ungrounded_accept', message: `冲突「${openItem.name}·${openItem.field}」的原文片段未直接印证新说法，未自动升为实锤，已保留由你裁决` };
         }
-        if (!citedVerified.length && !candidates.some(item => item.floor === openItem.floorTo)) {
-            return { ok: false, code: 'missing_accept_floor', message: `冲突「${openItem.name}·${openItem.field}」缺少原文楼层印证，未自动升为实锤，已保留由你裁决` };
+        const latestAccept = citedAffirms.at(-1);
+        // If a strictly later floor negated the new claim or re-affirmed the old state, keep open for user adjudication.
+        const contradictedLater = negatedSays.some(n => (n.floor ?? -1) > (latestAccept.item.floor ?? -1))
+            || affirmCurrent.some(c => (c.floor ?? -1) > (latestAccept.item.floor ?? -1));
+        if (contradictedLater) {
+            return { ok: false, code: 'accept_contradicted_later', message: `冲突「${openItem.name}·${openItem.field}」存在更晚楼层的相反或存疑原文，未自动升为实锤，已保留由你裁决` };
         }
-        return { ok: true, verifiedFloor: candidates[0].floor, verifiedEvidence: candidates[0], matchedClause: '' };
+        return { ok: true, verifiedFloor: latestAccept.item.floor, verifiedEvidence: latestAccept.item, matchedClause: latestAccept.matchedClause };
     }
-    // Dismiss verification: whenever raw text affirmatively grounds openItem.says (even if openItem.current is also
-    // mentioned in the same passage, e.g. returning old inn keys after moving), never auto-dismiss—leave open for the user.
-    if (textSnippets.length) {
-        let confirmedSays = false;
-        for (const item of textSnippets) {
-            const saysCheck = verifySnippetGrounding({ snippetText: item.text, card, openItem, nextVal: openItem.says, excludeFromTokens: openItem.current || '', allCards });
-            if (saysCheck.ok === true) {
-                confirmedSays = true;
-                continue;
-            }
-            const currentCheck = openItem.current
-                ? verifySnippetGrounding({ snippetText: item.text, card, openItem, nextVal: openItem.current, excludeFromTokens: openItem.says || '', allCards })
-                : { ok: false, code: 'no_current' };
-            if (saysCheck.code === 'negated_or_uncertain_evidence' || currentCheck.ok === true) {
-                return { ok: true, verifiedFloor: item.floor, verifiedEvidence: item };
-            }
-        }
-        if (confirmedSays) {
-            return { ok: false, code: 'dismiss_contradicted_by_evidence', message: `冲突「${openItem.name}·${openItem.field}」的原文支持新说法（或同时提及新旧状态难以自动判先后），已拦截驳回并保留由你裁决` };
-        }
-        return { ok: false, code: 'ungrounded_dismiss', message: `冲突「${openItem.name}·${openItem.field}」的原文不足以直接驳回新说法，已保留由你裁决` };
+
+    // Dismiss verification: whenever ANY inspected raw snippet affirmatively grounds openItem.says, never auto-dismiss.
+    if (affirmSays.length) {
+        return { ok: false, code: 'dismiss_contradicted_by_evidence', message: `冲突「${openItem.name}·${openItem.field}」的原文支持新说法（或跨楼存在新旧并列证据），已拦截驳回并保留由你裁决` };
     }
-    return { ok: true, verifiedFloor: candidates[0].floor, verifiedEvidence: candidates[0] };
+    const citedNegated = negatedSays.filter(n => candidateFloorSet.has(n.floor));
+    const citedCurrent = affirmCurrent.filter(c => candidateFloorSet.has(c.floor));
+    const dismissSupport = citedNegated.length ? citedNegated.at(-1) : (citedCurrent.length ? citedCurrent.at(-1) : null);
+    if (dismissSupport) {
+        return { ok: true, verifiedFloor: dismissSupport.floor, verifiedEvidence: dismissSupport };
+    }
+    return { ok: false, code: 'ungrounded_dismiss', message: `冲突「${openItem.name}·${openItem.field}」的原文不足以直接驳回新说法，已保留由你裁决` };
 }
 
 // Cards to send or inject for a piece of text: the ones it names (or triggers), pinned ones, and open 线索. Notes are the
@@ -1028,9 +1104,31 @@ const cleanIncoming = (kind, fields) => {
 // true then. A card's status changes only through `retired` / `revived`, never because the card was mentioned.
 // `mentionFloors(card)`: the floors of this result's material that mention the card (the controller reads the
 // summaries); they go onto the card and the changes in its 经过.
-export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = false, stageHash = null, deepStages = [], deepChunkProgress = null, taskId = null, floorFrom = null, floorTo = null, sources = [], mentionFloors = null, evidence = null, evidenceFloors = null, now = new Date().toISOString(), overrideUser = false } = {}) {
+export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = false, stageHash = null, deepStages = [], deepChunkProgress = null, taskId = null, floorFrom = null, floorTo = null, sources = [], mentionFloors = null, evidence = null, evidenceFloors = null, fingerprintForFloor = null, now = new Date().toISOString(), overrideUser = false } = {}) {
     const floorBefore = facts.lastIntegratedFloor ?? -1;
     const from = Number.isInteger(floorFrom) ? floorFrom : Number.isInteger(floorTo) ? floorTo : null;
+    // #07: Uniformly stamp live floor prose fingerprints (`textHash` / `swipeKey`) onto newly ingested evidence
+    // so normal fact cards and deep-reconciled cards share the exact same live retcon/swipe staleness detection.
+    const singleFloorBatch = Number.isInteger(from) && Number.isInteger(floorTo) && from === floorTo;
+    const stampEvidenceFingerprint = (entry, rawEv = null) => {
+        if (!entry || typeof entry !== 'object' || entry.textHash || typeof fingerprintForFloor !== 'function') return entry;
+        if (!Number.isInteger(entry.floor)) return entry;
+        const explicitFloor = (rawEv && typeof rawEv === 'object' && Number.isInteger(Number(rawEv.floor)) && rawEv.floor !== '' && rawEv.floor != null)
+            || extractFloorRefs(typeof rawEv === 'string' ? rawEv : (rawEv?.quote || rawEv?.note || entry.quote || ''), { max: 1 }).length > 0;
+        const fp = fingerprintForFloor(entry.floor);
+        if (!fp?.textHash) return entry;
+        if (!explicitFloor && !singleFloorBatch) {
+            // In multi-floor batches, only bind the fallback batch-end floor when its cleaned prose matches a token from the quote.
+            const tokens = evidenceGroundingTokens(entry.quote || '');
+            const cleanLower = String(fp.cleaned || '').toLowerCase();
+            if (!tokens.length || !cleanLower || !tokens.some(tok => cleanLower.includes(tok))) return entry;
+        }
+        return {
+            ...entry,
+            textHash: fp.textHash,
+            ...(fp.swipeKey ? { swipeKey: fp.swipeKey } : {}),
+        };
+    };
     // Material older than what the field already says: its last floor is before the floor the field holds from.
     const older = (card, field) => { const since = Number.isInteger(floorTo) ? stateFloor(facts, card, field) : null; return since != null && floorTo < since ? since : null; };
     const markState = (card, fields) => { if (from == null) return; card.asOf = { ...(card.asOf || {}) }; for (const field of fields) card.asOf[field] = from; };
@@ -1071,6 +1169,10 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
         const name = text(incoming?.name, 200);
         const kind = factKinds.includes(incoming?.kind) ? incoming.kind : null;
         if (!name) { warnings.push(`第 ${index + 1} 张卡没有名字，已跳过`); return; }
+        if (trigger !== 'user' && /^(?:\{\{?[^}]{1,28}\}?\}|<[^>]{1,28}>|名字|姓名|名称|角色名|人物名|卡名|对方卡名|保留名|旧名|物品名|地点名|线索名|关系名|未知|暂无|无)$/i.test(name)) {
+            warnings.push(`第 ${index + 1} 张卡名「${name}」像模板占位词，已跳过`);
+            return;
+        }
         if (kind === 'note') { warnings.push(`「${name}」是便签，模型不能修改，已跳过`); return; }
         const aliases = (Array.isArray(incoming.aliases) ? incoming.aliases : []).map(alias => text(alias, 200)).filter(Boolean);
         // The model may lead with a new spelling and give the recorded name as an alias. A name (or the names
@@ -1112,9 +1214,14 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
         );
         const incomingEvidenceRaw = incoming.fieldEvidence ?? incoming.evidence;
         const incomingFieldEv = incomingEvidenceRaw && typeof incomingEvidenceRaw === 'object' && !Array.isArray(incomingEvidenceRaw)
-            ? normalizeFieldEvidence(incomingEvidenceRaw, targetKind, floorTo)
+            ? Object.fromEntries(
+                Object.entries(normalizeFieldEvidence(incomingEvidenceRaw, targetKind, floorTo))
+                    .map(([k, v]) => [k, stampEvidenceFingerprint(v, incomingEvidenceRaw[k])])
+            )
             : {};
-        const incomingScalarEv = typeof incomingEvidenceRaw === 'string' ? normalizeEvidenceEntry(incomingEvidenceRaw, floorTo) : null;
+        const incomingScalarEv = typeof incomingEvidenceRaw === 'string'
+            ? stampEvidenceFingerprint(normalizeEvidenceEntry(incomingEvidenceRaw, floorTo), incomingEvidenceRaw)
+            : null;
         if (!card) {
             for (const [key, value] of Object.entries(added)) fields[key] = appendText(fields[key], value);
             const initRelations = normalizeRelations(incoming.relations, name, aliases);
@@ -1165,25 +1272,28 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
             if (!openConflictsByCardField.has(cfKey)) return false;
             return isDeepPass || resolveTargetCardFields.has(cfKey);
         };
+        // #03 & #05: Track per-field outcome (`rejectedFields`: userLocked / disputed / rejectedAsStale) so
+        // confidence and evidence updates strictly obey the same atomic decision as field value writes.
         const blockedConflictFields = new Set();
+        const rejectedFields = new Set();
         for (const [key, value] of Object.entries(fields)) {
-            if (!overrideUser && card.userFields.includes(key) && card.fields[key] && card.fields[key] !== value) { kept.push(key); continue; }
-            if (isDisputedField(key) && card.fields[key] !== value) { blockedConflictFields.add(key); continue; }
-            if (stale(key, value)) continue;
+            if (!overrideUser && card.userFields.includes(key) && card.fields[key] && card.fields[key] !== value) { kept.push(key); rejectedFields.add(key); continue; }
+            if (isDisputedField(key) && card.fields[key] !== value) { blockedConflictFields.add(key); rejectedFields.add(key); continue; }
+            if (stale(key, value)) { rejectedFields.add(key); continue; }
             after[key] = value;
         }
         for (const key of clear) {
             if (!card.fields[key]) continue;
-            if (!overrideUser && card.userFields.includes(key)) { kept.push(key); continue; }
-            if (isDisputedField(key)) { blockedConflictFields.add(key); continue; }
-            if (stale(key, '')) continue;
+            if (!overrideUser && card.userFields.includes(key)) { kept.push(key); rejectedFields.add(key); continue; }
+            if (isDisputedField(key)) { blockedConflictFields.add(key); rejectedFields.add(key); continue; }
+            if (stale(key, '')) { rejectedFields.add(key); continue; }
             after[key] = '';
         }
         for (const [key, value] of Object.entries(added)) {
             if (String(after[key] || '').includes(value)) continue;
-            if (!overrideUser && card.userFields.includes(key) && card.fields[key]) { kept.push(key); continue; }
-            if (isDisputedField(key)) { blockedConflictFields.add(key); continue; }
-            if (stale(key, value)) continue;
+            if (!overrideUser && card.userFields.includes(key) && card.fields[key]) { kept.push(key); rejectedFields.add(key); continue; }
+            if (isDisputedField(key)) { blockedConflictFields.add(key); rejectedFields.add(key); continue; }
+            if (stale(key, value)) { rejectedFields.add(key); continue; }
             after[key] = appendText(after[key], value);
         }
         for (const key of blockedConflictFields) {
@@ -1214,11 +1324,22 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
             : (newAliases.length && card.relations?.length ? normalizeRelations(card.relations, card.name, allAliases) : (card.relations || []));
         const relationsChanged = JSON.stringify(nextRelations) !== JSON.stringify(card.relations || []);
         const moved = Object.keys(after).filter(key => after[key] !== before[key]);
+        const compacted = moved.filter(key => after[key] && pastLimit(card.kind, key, before[key]) && !pastLimit(card.kind, key, after[key]));
+        const substantiveMoved = new Set(moved.filter(key => {
+            if (compacted.includes(key) || clear.includes(key)) return false;
+            // Pure append via `add` keeps the original prefix intact; substantive replacement invalidates old proof.
+            if (key in added && !(key in fields) && before[key] && String(after[key] || '').startsWith(String(before[key]))) return false;
+            return true;
+        }));
         const nextConfidence = incomingClearConf ? '' : (incomingCardConf || card.confidence || '');
         const confidenceChanged = nextConfidence !== (card.confidence || '');
         const nextFieldConf = { ...(card.fieldConfidence || {}) };
-        for (const key of clear) if (!blockedConflictFields.has(key)) delete nextFieldConf[key];
+        for (const key of clear) if (!rejectedFields.has(key)) delete nextFieldConf[key];
+        for (const key of substantiveMoved) {
+            if (!(key in incomingFieldConf)) delete nextFieldConf[key];
+        }
         for (const [key, level] of Object.entries(incomingFieldConf)) {
+            if (rejectedFields.has(key)) continue;
             if (!overrideUser && card.userFields.includes(key) && card.fields[key]) continue;
             if (isDisputedField(key)) continue;
             nextFieldConf[key] = level;
@@ -1226,21 +1347,24 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
         const fieldConfClean = Object.keys(nextFieldConf).length ? nextFieldConf : null;
         const fieldConfChanged = JSON.stringify(fieldConfClean) !== JSON.stringify(card.fieldConfidence || null);
         const nextFieldEv = card.fieldEvidence ? structuredClone(card.fieldEvidence) : {};
-        for (const key of clear) if (!blockedConflictFields.has(key)) delete nextFieldEv[key];
+        for (const key of clear) if (!rejectedFields.has(key)) delete nextFieldEv[key];
+        for (const key of substantiveMoved) {
+            if (!(key in incomingFieldEv)) delete nextFieldEv[key];
+        }
         for (const [key, entry] of Object.entries(incomingFieldEv)) {
+            if (rejectedFields.has(key)) continue;
             if (!overrideUser && card.userFields.includes(key) && card.fields[key] && !moved.includes(key)) continue;
             if (isDisputedField(key)) continue;
             nextFieldEv[key] = entry;
         }
         if (incomingScalarEv && !Object.keys(incomingFieldEv).length) {
-            const targetKeys = moved.length && moved.length <= 2 ? moved : [moved[0] || factFields[card.kind].find(key => after[key])].filter(Boolean);
-            for (const key of targetKeys) if (!isDisputedField(key)) nextFieldEv[key] = incomingScalarEv;
+            const targetKeys = moved.length && moved.length <= 2 ? moved : [moved[0] || factFields[card.kind].find(key => after[key] && !rejectedFields.has(key))].filter(Boolean);
+            for (const key of targetKeys) if (!rejectedFields.has(key) && !isDisputedField(key)) nextFieldEv[key] = incomingScalarEv;
         }
         const fieldEvClean = Object.keys(nextFieldEv).length ? nextFieldEv : null;
         const fieldEvChanged = JSON.stringify(fieldEvClean) !== JSON.stringify(card.fieldEvidence || null);
         const changed = moved.length > 0 || newAliases.length || triggersChanged || causesChanged || relationsChanged || confidenceChanged || fieldConfChanged || fieldEvChanged;
         if (!changed) return;
-        const compacted = moved.filter(key => after[key] && pastLimit(card.kind, key, before[key]) && !pastLimit(card.kind, key, after[key]));
         const relationsBefore = (card.relations || []).map(item => ({ ...item }));
         card.fields = after;
         card.aliases = allAliases;
@@ -1285,6 +1409,13 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
         if (remove.updatedBy === 'user' || remove.statusBy === 'user' || remove.userFields?.length) {
             conflict({ cardId: keep.id, name: keep.name, kind: keep.kind, field: '身份', current: `${keep.name} / ${remove.name}`,
                 says: `整理认为「${remove.name}」与「${keep.name}」是同一对象；因「${remove.name}」有你的修改，保留未并，可在卡片“⋯”里手动合并` });
+            continue;
+        }
+        // #12: Never auto-merge two cards that already have an explicit relationship or distinct kinship/ordinal titles.
+        if (cardsLookDistinctEntities(keep, remove, facts.cards)) {
+            warnings.push(`「${remove.name}」与「${keep.name}」存在独立关系或称谓区分，未自动合并，已保留由你确认`);
+            conflict({ cardId: keep.id, name: keep.name, kind: keep.kind, field: '身份', current: `${keep.name} / ${remove.name}`,
+                says: `整理怀疑「${remove.name}」与「${keep.name}」为同一对象，但两者在剧情中已有独立关系或排行称谓，请由你确认是否手动合并` });
             continue;
         }
         const removedSnapshot = structuredClone(remove);
@@ -1415,16 +1546,15 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
         });
         if (!openItem) continue;
         const card = facts.cards.find(item => item.id === openItem.cardId) || findCard(facts.cards, openItem.name);
-        if (verdict === 'accept') {
-            if (openItem.field === '身份' || openItem.field === '恢复' || openItem.field === '结束') {
-                warnings.push(`冲突「${openItem.name}·${openItem.field}」需由你亲自裁决，已保留待处理`);
-                continue;
-            }
-            if (!card || !factFields[card.kind].includes(openItem.field)) continue;
-            if (!overrideUser && card.userFields?.includes(openItem.field)) {
-                warnings.push(`「${card.name}」的${openItem.field}由你手动锁定，冲突保留由你裁决`);
-                continue;
-            }
+        // #06: Manual-adjudication guards apply equally to BOTH accept and dismiss verdicts.
+        if (openItem.field === '身份' || openItem.field === '恢复' || openItem.field === '结束') {
+            warnings.push(`冲突「${openItem.name}·${openItem.field}」需由你亲自裁决，已保留待处理`);
+            continue;
+        }
+        if (!card || !factFields[card.kind].includes(openItem.field)) continue;
+        if (!overrideUser && card.userFields?.includes(openItem.field)) {
+            warnings.push(`「${card.name}」的${openItem.field}由你手动锁定，冲突保留由你裁决`);
+            continue;
         }
         const nextVal = verdict === 'accept' ? (text(raw?.value) || text(openItem.says)) : '';
         if (verdict === 'accept' && !nextVal) continue;
@@ -1442,6 +1572,19 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
             continue;
         }
         if (verdict === 'accept') {
+            const evAnchor = Number.isInteger(verification.verifiedFloor) ? verification.verifiedFloor : (openItem.floorTo ?? floorTo);
+            // #04: Prevent deep auto-adjudication from rolling a current-state field back to an earlier verified floor.
+            if (transitionFields(card.kind).includes(openItem.field)) {
+                const since = stateFloor(facts, card, openItem.field);
+                if (Number.isInteger(evAnchor) && since != null && evAnchor < since) {
+                    warnings.push(`冲突「${openItem.name}·${openItem.field}」核实到的证据来自第 ${evAnchor} 楼，早于现状（第 ${since} 楼起），已保留现状${nextVal && (card.fields[openItem.field] || '') !== nextVal ? '并将旧状态记进经过' : ''}`);
+                    if (nextVal && (card.fields[openItem.field] || '') !== nextVal) {
+                        recordTransition(card, { field: openItem.field, from: nextVal, to: card.fields[openItem.field] || '', floor: evAnchor, at: now, entryId, past: true });
+                        pastIds.add(card.id);
+                    }
+                    continue;
+                }
+            }
             let change = changes.find(item => item.cardId === card.id);
             if (!change) {
                 change = {
@@ -1465,15 +1608,23 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
                 if (!change.created && !(openItem.field in change.before)) change.before[openItem.field] = prevVal;
                 card.fields[openItem.field] = nextVal;
                 change.after[openItem.field] = nextVal;
-                if (transitionFields(card.kind).includes(openItem.field)) markState(card, [openItem.field]);
+                if (transitionFields(card.kind).includes(openItem.field)) {
+                    if (Number.isInteger(evAnchor)) {
+                        card.asOf = { ...(card.asOf || {}), [openItem.field]: evAnchor };
+                    } else {
+                        markState(card, [openItem.field]);
+                    }
+                }
             }
             card.fieldConfidence = { ...(card.fieldConfidence || {}), [openItem.field]: 'fact' };
-            const evAnchor = Number.isInteger(verification.verifiedFloor) ? verification.verifiedFloor : (openItem.floorTo ?? floorTo);
             const verifiedEv = verification.verifiedEvidence || null;
             const excerpt = text(verification.matchedClause || '', 64);
+            const liveFp = (!verifiedEv?.textHash && Number.isInteger(evAnchor) && typeof fingerprintForFloor === 'function')
+                ? fingerprintForFloor(evAnchor)
+                : null;
             const provExtras = {
-                ...(verifiedEv?.textHash ? { textHash: verifiedEv.textHash } : {}),
-                ...(verifiedEv?.swipeKey ? { swipeKey: verifiedEv.swipeKey } : {}),
+                ...((verifiedEv?.textHash || liveFp?.textHash) ? { textHash: verifiedEv?.textHash || liveFp.textHash } : {}),
+                ...((verifiedEv?.swipeKey || liveFp?.swipeKey) ? { swipeKey: verifiedEv?.swipeKey || liveFp.swipeKey } : {}),
             };
             const displayQuote = excerpt || reason || (Number.isInteger(verification.verifiedFloor) ? `第${verification.verifiedFloor}楼原文核实` : '');
             if (displayQuote) {

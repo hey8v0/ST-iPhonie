@@ -20,6 +20,7 @@ import {
   emptyManualStore,
   normalizeManualStore,
   buildJournalView,
+  isPlaceholderJournalName,
   journalActionPrompt,
   journalChatContext,
   buildJournalExtractPrompt,
@@ -276,7 +277,7 @@ export function createJournalHost({
       cardName(),
       ...roles.map(r => r?.name).filter(Boolean),
       ...storyFacts.filter(f => f?.kind === 'person').map(f => f.name),
-    ];
+    ].filter(n => n && !isPlaceholderJournalName(n));
 
     const extracted = extractMvuFromChat(chat, c?.chatMetadata || null);
     const mvu = extracted.current
@@ -304,7 +305,7 @@ export function createJournalHost({
     const seenChatNames = new Set();
     const pushChatName = raw => {
       const n = String(raw || '').trim();
-      if (!n || seenChatNames.has(n)) return;
+      if (!n || isPlaceholderJournalName(n) || seenChatNames.has(n)) return;
       seenChatNames.add(n);
       chatNames.push(n);
     };
@@ -314,9 +315,9 @@ export function createJournalHost({
     }
     for (const r of roles) {
       const rn = String(r?.name || '').trim();
-      if (!rn) continue;
+      if (!rn || isPlaceholderJournalName(rn)) continue;
       const firstToken = rn.split(/[\s·・•‧\-—_,，/]+/)[0];
-      if (recentCorpus.includes(rn) || (firstToken && firstToken.length >= 2 && recentCorpus.includes(firstToken))) {
+      if (recentCorpus.includes(rn) || (firstToken && firstToken.length >= 2 && !isPlaceholderJournalName(firstToken) && recentCorpus.includes(firstToken))) {
         pushChatName(rn);
       }
     }

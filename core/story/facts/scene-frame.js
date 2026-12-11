@@ -7,19 +7,19 @@
 import { cardMatchesName, cardMentions, clip, isSentChatMessage, isUserPersonaCard, resolvePlaceHierarchy } from './model.js';
 
 const unknownValue = /^(?:未知|无|暂无|未说明|地点(?:\/状态)?|本[轮楼批]出现角色|在场角色|时间(?:\/时间跨度)?)$/;
-const departureVerb = '(?:先行|转身|起身|独自|已经|已|匆匆|推门|拂袖)?(?:离开|离去|走了|告别|告辞|退下|走出|前往|赶往|动身去|回房休息)';
+const departureVerb = '(?:(?:先行|转身|起身|独自|已经|已|匆匆|推门|拂袖)?(?:离开|离去|走了|告别|告辞|退下|走出|前往|赶往|动身去|回房休息)|\\s+(?:has\\s+|had\\s+)?(?:left|departed|walked\\s+out|went\\s+away|stepped\\s+out|headed\\s+(?:out|to))\\b|(?:は|が)?[^，、。！？!?；;\\n]{0,8}(?:去った|出て行った|立ち去った|帰った|離れた|帰っていった))';
 const locationArrivalCue = /(?:来到|抵达|赶到|走进|步入|踏入|回到|转往|潜入|留在|仍在|就在)([^\s，。！？；：“”"'、（）()]{2,14})/g;
-const QUESTION_SENTENCE_RE = /[？?][”"'」』）)\s]*$|吗[。！？!?“”"'」』）)\s]*$|有没有|是否|是不是|去了吗|来了吗|离开了吗|走了吗|在不在|见到.{0,12}了吗/;
-const PAST_OR_HYPO_CLAUSE_RE = /(?:上次|以前|之前|从前|当初|当年|曾经|那次|那天|昨天|昨晚|前天|早先|回忆起?|想起|提到|说起|聊起|谈起|打听|听说|据说|传闻|如果|假如|要是|倘若|万一|打算去|准备去|计划去|明天去|改天去)/;
-const PRESENT_CONTRAST_RE = /(?:现在|如今|此刻|目前|眼下|今天|今日|今晚|仍在|还在|就在|一直坐|一直站|一直陪|一直待|一直留|一直跟)/;
+const QUESTION_SENTENCE_RE = /[？?][”"'」』）)\s]*$|吗[。！？!?“”"'」』）)\s]*$|か[。！？!?“”"'」』）)\s]*$|有没有|是否|是不是|去了吗|来了吗|离开了吗|走了吗|在不在|见到.{0,12}了吗|^(?:did|does|has|have|is|are|was|were|where|when|why)\b/i;
+const PAST_OR_HYPO_CLAUSE_RE = /(?:上次|以前|之前|从前|当初|当年|曾经|那次|那天|昨天|昨晚|前天|早先|回忆起?|想起|提到|说起|聊起|谈起|打听|听说|据说|传闻|如果|假如|要是|倘若|万一|打算去|准备去|计划去|明天去|改天去|\b(?:yesterday|last\s+time|earlier|before|ago|if|supposedly|rumor|heard\s+that)\b|昨日|昨夜|前回|以前|もし|噂では)/i;
+const PRESENT_CONTRAST_RE = /(?:现在|如今|此刻|目前|眼下|今天|今日|今晚|仍在|还在|就在|一直坐|一直站|一直陪|一直待|一直留|一直跟|\b(?:now|today|currently|still|right\s+here)\b|今|今日|現在|今も)/i;
 const PLACE_ARRIVAL_OR_STAY_PREFIX = '(?:来到|抵达|赶到|走进|步入|踏入|进入|回到|返回|转往|潜入|落脚|身处|位于|留在|待在|呆在|仍在|还在|就在|正身处|正留在|置身于|坐落在|推门进了|推门进入|踏进了|来到了|回到了|走进了|回了)';
 const PLACE_NEG_OR_DEPART_PREFIX = '(?:离开|离去|走出|退出|逃离|远离|没去|没到|未去|未到|不去|不到|从未去|从未到|并非在|不在)';
-const ABSENCE_VERB_PART = '(?:今天|今日|今晚|现在|此刻|目前|暂时|还|依然|仍然|也|并|压根|根本|一直)?(?:没来|未来|不在场|不在此处|不在|没在|未到|还没来|还没到|未出现|缺席|没来过|失踪|早走了|已走)';
-const PRONOUN_ABSENCE_SENTENCE_RE = /^(?:他|她|对方|那人|此人)(?:今天|今日|今晚|现在|此刻|还|也|并|压根|根本)?(?:没来|未来|不在场|不在|没在|未到|还没来|还没到|未出现|缺席)/;
-const DIRECT_PRESENCE_VERB_PART = '(?:说道|问道|笑道|答道|冷笑|轻笑|苦笑|低声|轻声|沉声|冷声|点点头|点头|摇头|皱眉|挑眉|起身|站起|站着|坐下|坐着|走进|推门|抬头|低头|开口|回应|接话|伸手|递过|递给|拿起|举起|握住|靠在|倚着|惊呼|打断|插嘴|说|道|问|笑|叹|看|望|盯|瞥)';
+const ABSENCE_VERB_PART = '(?:(?:今天|今日|今晚|现在|此刻|目前|暂时|还|依然|仍然|也|并|压根|根本|一直)?(?:没来|未来|不在场|不在此处|不在|没在|未到|还没来|还没到|未出现|缺席|没来过|失踪|早走了|已走)|\\s+(?:is\\s+not\\s+here|isn\'t\\s+here|didn\'t\\s+come|never\\s+showed\\s+up|is\\s+absent|isn\'t\\s+around)\\b|(?:は|が)?(?:来ていない|来なかった|不在|いない|居ない))';
+const PRONOUN_ABSENCE_SENTENCE_RE = /^(?:他|她|对方|那人|此人)(?:今天|今日|今晚|现在|此刻|还|也|并|压根|根本)?(?:没来|未来|不在场|不在|没在|未到|还没来|还没到|未出现|缺席)|^(?:he|she|they)\s+(?:didn't\s+come|isn't\s+here|is\s+not\s+here|is\s+absent)/i;
+const DIRECT_PRESENCE_VERB_PART = '(?:说道|问道|笑道|答道|冷笑|轻笑|苦笑|低声|轻声|沉声|冷声|点点头|点头|摇头|皱眉|挑眉|起身|站起|站着|坐下|坐着|走进|推门|抬头|低头|开口|回应|接话|伸手|递过|递给|拿起|举起|握住|靠在|倚着|惊呼|打断|插嘴|说|道|问|笑|叹|看|望|盯|瞥|\\s+(?:said|asked|replied|smiled|nodded|sat\\s+down|stood\\s+up|walked\\s+in|is\\s+sitting|is\\s+standing)\\b|(?:は|が)?(?:言った|尋ねた|笑った|頷いた|座っている|立っている|入ってきた))';
 const NON_PRESENT_REF_PREFIX = '(?:上次|以前|之前|从前|当年|曾经|昨天|昨晚|听说|据说|传闻|提到|说起|聊起|谈起|想起|惦记|想念|打听|寻找|问起|没见到|没看见|没碰到|见到|看见|碰到|联系|通知|去找|去见|等|盼)';
-const CONTINUATION_PRESENCE_CUE_RE = /(?:回来|折返|赶来|现身|推门进来|走进来|刚到|来了|坐在|站在|就在|陪在|跟在|在我身边|在身旁|在身边|在场|一直坐|一直站|一直陪|一直待|一直留)/;
-const CONTINUATION_SUBJECT_PREFIX_RE = /^(?:但|但是|不过|可是|然而|却|而|她|他|对方|如今|现在|此刻|目前|眼下|今天|今日|今晚|已经|已|又|反而|倒)/;
+const CONTINUATION_PRESENCE_CUE_RE = /(?:回来|折返|赶来|现身|推门进来|走进来|刚到|来了|坐在|站在|就在|陪在|跟在|在我身边|在身旁|在身边|在场|一直坐|一直站|一直陪|一直待|一直留|\b(?:returned|came\s+back|is\s+sitting|is\s+here|right\s+beside)\b|戻った|戻ってきた|隣に座って|ここにいる)/i;
+const CONTINUATION_SUBJECT_PREFIX_RE = /^(?:但|但是|不过|可是|然而|却|而|她|他|对方|如今|现在|此刻|目前|眼下|今天|今日|今晚|已经|已|又|反而|倒|but\b|however\b|yet\b|today\b|now\b|でも|しかし|だが|今は|今日は)/i;
 
 function cleanToken(value, max = 40) {
     const out = String(value ?? '').replace(/<[^>]+>/g, '').replace(/^[\s★☆【】\[\]()（）「」『』]+|[\s★☆【】\[\]()（）「」『』]+$/g, '').trim();
@@ -110,7 +110,7 @@ function stripSummaryTags(raw) {
 }
 
 function splitProseSentences(prose) {
-    return (String(prose || '').match(/[^。！？!?；;\n]+[。！？!?；;\n]?/g) || [])
+    return (String(prose || '').match(/(?:[^。！？!?；;\n.]+|\.(?!\s|$))+[。！？!?；;\n.]?/g) || [])
         .map(s => s.trim())
         .filter(Boolean);
 }
@@ -170,13 +170,13 @@ function evaluatePersonInProse(card, prose, allPersonCards = []) {
     const { sentences, clauses } = analyzeProseClauses(prose);
     const otherCards = (Array.isArray(allPersonCards) ? allPersonCards : []).filter(c => c && c !== card && c.name !== card.name);
 
-    const departureRe = new RegExp(`${alt}${departureVerb}`);
-    const directAbsenceRe = new RegExp(`${alt}[^，。！？!?；;\\n]{0,6}${ABSENCE_VERB_PART}`);
-    const reenteredRe = new RegExp(`${alt}[^，。！？!?；;\\n]{0,6}(?:回来|折返|追上来|赶来|现身|推门进来|走进来|刚到|来了)`);
-    const vocativeRe = new RegExp(`(?:^|[「『“"'（(])${alt}[，,！!]`);
-    const directActionRe = new RegExp(`${alt}[^，。！？!?；;\\n]{0,4}${DIRECT_PRESENCE_VERB_PART}`);
-    const arrivalPresenceRe = new RegExp(`(?:${alt}[^，。！？!?；;\\n]{0,6}(?:来到|走进|步入|推门|出现|现身|坐在|站在|就在|也在|陪在|跟在|迎上来|凑近)|(?:与|和|同|跟)${alt}(?:并肩|同坐|对坐|一起在|正在))`);
-    const nonPresentRefRe = new RegExp(`${NON_PRESENT_REF_PREFIX}[^，。！？!?；;\\n]{0,10}${alt}`);
+    const departureRe = new RegExp(`${alt}${departureVerb}`, 'i');
+    const directAbsenceRe = new RegExp(`${alt}[^，。！？!?；;\\n]{0,12}${ABSENCE_VERB_PART}`, 'i');
+    const reenteredRe = new RegExp(`${alt}[^，。！？!?；;\\n]{0,12}(?:回来|折返|追上来|赶来|现身|推门进来|走进来|刚到|来了|\\s+(?:returned|came\\s+back|walked\\s+back\\s+in)\\b|(?:は|が)?(?:戻った|戻ってきた))`, 'i');
+    const vocativeRe = new RegExp(`(?:^|[「『“"'（(])${alt}[，,！!]`, 'i');
+    const directActionRe = new RegExp(`${alt}[^，。！？!?；;\\n]{0,8}${DIRECT_PRESENCE_VERB_PART}`, 'i');
+    const arrivalPresenceRe = new RegExp(`(?:${alt}[^，。！？!?；;\\n]{0,10}(?:来到|走进|步入|推门|出现|现身|坐在|站在|就在|也在|陪在|跟在|迎上来|凑近|\\s+(?:entered|arrived|appeared|is\\s+here)\\b|(?:は|が)?(?:現れた|やってきた|ここにいる))|(?:与|和|同|跟)${alt}(?:并肩|同坐|对坐|一起在|正在))`, 'i');
+    const nonPresentRefRe = new RegExp(`${NON_PRESENT_REF_PREFIX}[^，。！？!?；;\\n]{0,10}${alt}`, 'i');
 
     let lastDepartPos = -1;
     let lastAbsentPos = -1;
@@ -205,8 +205,8 @@ function evaluatePersonInProse(card, prose, allPersonCards = []) {
             if (!c.isQuestion) {
                 const depMatch = c.text.match(departureRe);
                 if (depMatch) {
-                    const before = c.text.slice(Math.max(0, depMatch.index - 3), depMatch.index);
-                    if (!/(?:从未|并未|没有|不会|还没|[没未不])$/.test(before)) {
+                    const before = c.text.slice(Math.max(0, depMatch.index - 12), depMatch.index);
+                    if (!/(?:从未|并未|没有|不会|还没|[没未不]|(?:didn't|hasn't|hadn't|never|not)\s+)$/i.test(before)) {
                         lastDepartPos = c.order;
                         continue;
                     }
@@ -399,6 +399,7 @@ export function deriveSceneFrame({ chat = [], summaries = [], facts = null, user
             if (location && snap.location !== location && !snap.location.includes(location) && !location.includes(snap.location)) {
                 sceneChanged = true;
                 stickyPeople.clear();
+                immediateState = '';
             }
             location = snap.location;
             anchorFloor = snap.floor;
@@ -410,24 +411,45 @@ export function deriveSceneFrame({ chat = [], summaries = [], facts = null, user
     // Check if the latest 2 turns' prose moved to or stayed at a place using explicit narrative evidence
     // (questions, past recalls, hypotheticals, and negations must not overwrite the current scene location).
     const latestSnapFloor = snapshots.at(-1)?.floor ?? -1;
-    const postSnapProse = latestTwoFloors.filter(floor => floor > latestSnapFloor).map(floor => stripSummaryTags(chat[floor]?.mes || '')).filter(Boolean).join('\n');
+    const postSnapFloors = latestTwoFloors.filter(floor => floor > latestSnapFloor);
+    let postSnapProse = postSnapFloors.map(floor => stripSummaryTags(chat[floor]?.mes || '')).filter(Boolean).join('\n');
+    let proseSceneChanged = false;
+    const isSamePlace = (locA, locB) => {
+        if (!locA || !locB) return false;
+        const matched = placeCards.find(place => cardMatchesName(place, locB)) || null;
+        return (matched && cardMatchesName(matched, locA)) || locA === locB || locA.includes(locB) || locB.includes(locA);
+    };
     if (postSnapProse) {
-        const detected = detectNarrativeLocation(postSnapProse, placeCards, { hasExistingLocation: !!location });
-        if (detected.location) {
-            const matchedPlace = placeCards.find(place => cardMatchesName(place, detected.location)) || null;
-            if (location) {
-                const samePlace = (matchedPlace && cardMatchesName(matchedPlace, location))
-                    || location === detected.location
-                    || location.includes(detected.location)
-                    || detected.location.includes(location);
-                if (!samePlace && detected.strong) {
-                    sceneChanged = true;
-                    stickyPeople.clear();
-                    location = detected.location;
-                }
-            } else {
+        if (location) {
+            const detected = detectNarrativeLocation(postSnapProse, placeCards, { hasExistingLocation: true });
+            if (detected.location && !isSamePlace(location, detected.location) && detected.strong) {
+                sceneChanged = true;
+                proseSceneChanged = true;
+                stickyPeople.clear();
+                immediateState = '';
                 location = detected.location;
+                anchorFloor = postSnapFloors.at(-1) ?? anchorFloor;
             }
+        } else if (postSnapFloors.length >= 2) {
+            // No snapshot anchor yet: check each turn chronologically so moving between the last 2 turns still marks a transition.
+            const prevText = stripSummaryTags(chat[postSnapFloors[0]]?.mes || '');
+            const lastText = stripSummaryTags(chat[postSnapFloors[1]]?.mes || '');
+            const prevDet = detectNarrativeLocation(prevText, placeCards, { hasExistingLocation: false });
+            const lastDet = detectNarrativeLocation(lastText, placeCards, { hasExistingLocation: !!prevDet.location });
+            if (prevDet.location && lastDet.location && lastDet.strong && !isSamePlace(prevDet.location, lastDet.location)) {
+                sceneChanged = true;
+                proseSceneChanged = true;
+                stickyPeople.clear();
+                immediateState = '';
+                location = lastDet.location;
+                anchorFloor = postSnapFloors[1];
+                postSnapProse = lastText;
+            } else {
+                location = lastDet.location || prevDet.location || '';
+            }
+        } else {
+            const detected = detectNarrativeLocation(postSnapProse, placeCards, { hasExistingLocation: false });
+            if (detected.location) location = detected.location;
         }
     } else if (!location && latestProse) {
         const detected = detectNarrativeLocation(latestProse, placeCards, { hasExistingLocation: false });
@@ -439,12 +461,20 @@ export function deriveSceneFrame({ chat = [], summaries = [], facts = null, user
     }
 
     // Resolve present & departed character cards (filtering out recalled/questioned/absent mentions).
+    // After a scene transition (via snapshot OR prose), evaluate presence strictly from the transition floor onward
+    // so characters left behind at the previous location are never pulled back in from an earlier floor.
+    const presenceFloors = sceneChanged && anchorFloor >= 0
+        ? latestTwoFloors.filter(floor => floor >= anchorFloor)
+        : latestTwoFloors;
+    const presenceProse = (proseSceneChanged && postSnapProse)
+        ? postSnapProse
+        : (presenceFloors.map(floor => stripSummaryTags(chat[floor]?.mes || '')).filter(Boolean).join('\n') || latestProse);
     const departedNames = [];
     const presentNames = [];
     const addPresent = name => { if (name && !presentNames.includes(name)) presentNames.push(name); };
 
     for (const card of personCards) {
-        const inLatest = hasPresentMentionInProse(card, latestProse, personCards);
+        const inLatest = hasPresentMentionInProse(card, presenceProse, personCards);
         const inSticky = [...stickyPeople].some(name => cardMatchesName(card, name) || name.includes(card.name) || card.name.includes(name));
         const isUser = isUserPersonaCard(card, userName) && !!(latestProse || stickyPeople.size);
         if (!inLatest && !inSticky && !isUser) continue;

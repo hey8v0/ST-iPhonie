@@ -305,10 +305,19 @@ function computeDeltas(current, previous) {
   return { list: list.slice(0, 16), byPath };
 }
 
+const MVU_NAME_FIELD_RE = /^(?:名字|姓名|名称|角色名|人物名|名讳|name)$/i;
+const MVU_NON_CHAR_KEYS = new Set([
+  '名字', '姓名', '名称', '角色', '角色名', '角色名称', '人物', '人物名', '人物名称',
+  '状态', '当前状态', '身份', '好感', '好感度', '地点', '位置', '心情', '情绪',
+  '关系', '备注', '描述', '外貌', '性格', '年龄', '性别', '修为', '境界', '等级',
+  '未知', '暂无', '无', '空', '旁白',
+  'name', 'status', 'state', 'role', 'char', 'character', 'narrator', 'unknown', 'none', 'null',
+]);
+
 function looksLikeCharacterObject(name, obj, knownSet, userNorm) {
   if (!isPlainObject(obj)) return false;
   const n = normKey(name);
-  if (!n || n === userNorm) return false;
+  if (!n || n === userNorm || MVU_NON_CHAR_KEYS.has(n)) return false;
   if (knownSet.has(n)) return true;
   const entries = cleanEntries(obj);
   if (!entries.length) return false;
@@ -519,8 +528,9 @@ export function parseMvuState(raw, prevRaw = null, { knownNames = [], userName =
   const items = [], quests = [], places = [], otherGroups = [];
 
   const upsertChar = c => {
-    const k = normKey(c.name);
-    if (!k) return;
+    const rawName = String(c?.name || '').trim();
+    const k = normKey(rawName);
+    if (!k || MVU_NON_CHAR_KEYS.has(k) || /^(?:\{\{?[^}]+\}?\}|<[^>]+>)$/.test(rawName)) return;
     const old = charMap.get(k);
     if (!old) { charMap.set(k, c); return; }
     old.meters.push(...c.meters);
@@ -608,7 +618,22 @@ export function parseMvuState(raw, prevRaw = null, { knownNames = [], userName =
     }
 
     if (CHAR_GROUP_RE.test(key) && isPlainObject(val)) {
-      for (const [ck, cv] of cleanEntries(val)) {
+      const subEntries = cleanEntries(val);
+      const namePair = subEntries.find(([ck, cv]) => MVU_NAME_FIELD_RE.test(ck) && typeof unwrapMvuValue(cv).value === 'string' && String(unwrapMvuValue(cv).value || '').trim());
+      const hasNestedCharObj = subEntries.some(([, cv]) => {
+        const cu = unwrapMvuValue(cv);
+        return isPlainObject(cu.value) && !cu.isLeaf;
+      });
+      // Flat single-character status object like { 名字: '孟迟', 好感: 60, 状态: '修炼中' }
+      if (namePair && !hasNestedCharObj) {
+        const singleName = cleanText(unwrapMvuValue(namePair[1]).value, 40);
+        if (singleName && normKey(singleName) !== userNorm && !MVU_NON_CHAR_KEYS.has(normKey(singleName))) {
+          const restObj = Object.fromEntries(subEntries.filter(([ck]) => ck !== namePair[0]));
+          upsertChar(parseCharacterObject(singleName, restObj, key, deltaByPath, userName, items));
+        }
+        continue;
+      }
+      for (const [ck, cv] of subEntries) {
         const cu = unwrapMvuValue(cv);
         if (isPlainObject(cu.value) && !cu.isLeaf) {
           if (normKey(ck) === userNorm || HERO_GROUP_RE.test(ck)) {
@@ -621,6 +646,7 @@ export function parseMvuState(raw, prevRaw = null, { knownNames = [], userName =
             upsertChar(parseCharacterObject(ck, cu.value, `${key}.${ck}`, deltaByPath, userName, items));
           }
         } else {
+          if (MVU_NON_CHAR_KEYS.has(normKey(ck))) continue;
           const cr = parseRatio(cu.value, cu.max, cu.min, ck);
           if (cr.display) {
             upsertChar({ name: cleanText(ck, 40), meters: cr.numeric !== null ? [{ key: '好感', label: '好感', value: cr.numeric, max: cr.max ?? 100, min: cr.min ?? 0, display: cr.display, note: cu.note, delta: deltaByPath.get(`${key}.${ck}`)?.diff ?? null }] : [], stats: cr.numeric === null ? [{ key: '状态', label: '状态', value: cr.display, note: cu.note, delta: null }] : [], tags: [], location: '', outfit: '', mood: '', relation: '', note: '' });
