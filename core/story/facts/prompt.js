@@ -10,10 +10,13 @@ export const defaultFactsPrompt = `你是剧情剪辑台的事实整理器。请
 - 只按材料里明确发生的事更新；不续写、不猜测、不编造。
 - 只输出有变化或新增的卡，只写变了的字段；没变的勿写勿抄。补一句写 "add":{"备注":"新句"}。
 - 卡片只写现状：现状一两句，性格外貌只写稳定特征，备注只留后续有用的，不超字数；事件经过交给剧情摘要。
+- 人物区分客观「处境」（位置/伤势/行动）与内心「心境」（情绪走向、动摇、心结与未出口的想法，50 字内）。
+- 关系卡的「经历」只记重大共同经历与情感拐点，带楼层锚点（如 第12楼并肩突围），至多保留 5 条用分号隔开；日常琐事勿写。
 - 不要在卡片里留“昨天、明晚、刚才”等相对时间或当场动作；时间改楼层锚点，处境只写跨场景状态。
 - "请精简"的卡压缩所列字段到字数内（留【】标记）。"用户填写"的字段不动，除非明确推翻。
-- 字段写 null 清空失效项，勿用空串；目标换了直接写新值，旧值自动记进“经过”，不用自写“曾经”。“经过”只供参考勿改回。
+- 字段写 null 清空失效项，勿用空串；目标或心境换了直接写新值，旧值自动记进“经过”，不用自写“曾经”。“经过”只供参考勿改回。
 - 现状字段只写明确事实；说法猜测进备注标【声称】【猜测】【某某认为】，推翻标【已推翻】，隐情标【只有某某知道】【秘密】。人物（含主角）认知写知晓秘密、被瞒或误解（揭开写 null）；偏好写稳定喜好禁忌。
+- 关键变更可附简短证据 "evidence":{"字段":"第N楼关键原句/动作(30字内)"}；若某卡或字段尚属人物自述或推测，可标 "confidence":"claim|guess" 或 "fieldConfidence":{"字段":"guess"}（明确实锤可省略）。
 - 难辨真假的矛盾不改字段，写 conflicts：{"name":"卡名","field":"字段","says":"说法"}。
 - 按名对应已有卡，换称呼进 aliases；不常直呼的设定线索物品可加 "triggers":["场景词"]。确认同体的代称马甲写 "merge":[{"into":"保留名","from":"旧名"}]；同名不同类分建卡，存疑写 conflicts（field 填“身份”）。
 - 重要跨卡关联（持有、签署、密谋、属于、藏于、约定等）可顺带记 "relations":[{"target":"对方卡名","rel":"关系词"}]（每卡至多 6 条，只写明确事实，取消关联把 rel 写 null）。
@@ -43,7 +46,7 @@ export const defaultFactsPrompt = `你是剧情剪辑台的事实整理器。请
 
 输出格式：
 <factCards>
-{"cards":[{"kind":"person","name":"姓名","fields":{"处境":"变了的字段"},"add":{"备注":"补一句"}}],"merge":[],"retired":[],"revived":[],"conflicts":[],"reflection":{"mainline":"","arcs":"","tensions":""}}
+{"cards":[{"kind":"person","name":"姓名","fields":{"处境":"变了的字段","心境":"当下情绪走向"},"add":{"备注":"补一句"},"evidence":{"心境":"第N楼低声动摇"}}],"merge":[],"retired":[],"revived":[],"conflicts":[],"reflection":{"mainline":"","arcs":"","tensions":""}}
 </factCards>`;
 
 export const factsSystemPrompt = '你是剧情剪辑台的事实整理器。只根据提供的材料更新事实卡片，不续写剧情，不扮演角色，不编造材料里没有的事。每张卡只写变了的字段，不要抄没变的内容。输出一个 <factCards> 块，不要解释或 Markdown 代码围栏。';
@@ -51,7 +54,7 @@ export const factsSystemPrompt = '你是剧情剪辑台的事实整理器。只�
 // Every default this prompt has had (hash:length of the text), the current one included. A chat or a saved configuration
 // keeps the text of its day; that is not a choice anyone made, so it reads as the current default and rule changes
 // reach it. A changed default goes on this list (tests/facts-request.test.mjs checks); the saved text is not rewritten.
-const stockFactsPrompts = new Set(['4f89005e:1189', '02c88bcf:1382', '61dd7e4f:1517', '3a6ad119:1481', '305999cd:1319', '3797ebcb:1255', 'a73972b8:1170', '90fbac11:1066', '413617db:677', '48a8f240:1301', '9d6a1f4a:1392']);
+const stockFactsPrompts = new Set(['4f89005e:1189', '02c88bcf:1382', '61dd7e4f:1517', '3a6ad119:1481', '305999cd:1319', '3797ebcb:1255', 'a73972b8:1170', '90fbac11:1066', '413617db:677', '48a8f240:1301', '9d6a1f4a:1392', 'd2e8fb94:1698']);
 const promptKey = value => { const source = String(value || '').replace(/\r\n/g, '\n').trim(); return `${getHash(source)}:${source.length}`; };
 export const isStockFactsPrompt = value => stockFactsPrompts.has(promptKey(value));
 export const effectiveFactsPrompt = saved => !String(saved || '').trim() || isStockFactsPrompt(saved) ? defaultFactsPrompt : String(saved);
@@ -66,6 +69,9 @@ export function cardForPrompt(card) {
     if (card.aliases.length) result.aliases = card.aliases;
     if (card.triggers?.length) result.triggers = card.triggers;
     if (card.relations?.length) result.relations = card.relations;
+    if (card.confidence && card.confidence !== 'fact') result.confidence = card.confidence;
+    const nonFactConf = Object.fromEntries(Object.entries(card.fieldConfidence || {}).filter(([, lvl]) => lvl && lvl !== 'fact'));
+    if (Object.keys(nonFactConf).length) result.fieldConfidence = nonFactConf;
     result.fields = Object.fromEntries(factFields[card.kind].filter(key => card.fields[key]).map(key => [key, card.fields[key]]));
     if (card.userFields.length) result['用户填写'] = card.userFields;
     if (card.status === 'retired') result['已结束'] = true;
@@ -157,14 +163,18 @@ export function buildFactsPrompt(facts, material, { template = defaultFactsPromp
     return { prompt: [header, prompt].filter(Boolean).join('\n\n'), systemPrompt: factsSystemPrompt, cardIds: relevant.map(card => card.id) };
 }
 
-export const defaultDeepFactsPrompt = `你是剧情剪辑台的全局记忆对账器（深度整理）。下面是一段阶段总结背景，以及目前记录的全部在场事实卡片。请对整套卡片做一次全局对账、合卡与瘦身。
+export const defaultDeepFactsPrompt = `你是剧情剪辑台的全局记忆对账器（深度整理与跨章巩固）。下面是一段阶段总结背景，以及目前记录的全部在场事实卡片。请对整套卡片做一次全局对账、合卡、冲突复核与跨章提纯。
 
 规则：
-- 只输出需要合并、退场、修正或精简的内容；没问题、没变化的卡片和字段一律不要输出。
-- 合并重复与马甲（merge）：检查全部卡片，早期代称、马甲或重复建卡经剧情确认与另一张同类型卡是同一对象时，写进 "merge":[{"into":"保留卡名","from":"被并入卡名"}]；拿不准是否同一人时写进 conflicts（field 填“身份”）。
-- 清退龙套与一次性杂物（retired）：早已离场、“最后提及”远早于当前楼层、且不牵涉任何未了线索的路人或一次性道具，把名字写进 retired（数据保留，以后点名仍能找回）；主要角色、重要关系与核心设定不要退场。
-- 消除时间腐败与精简（cards）：把卡片里残留的“昨天、明晚、三天前、正在做某动作”等过期字眼按当前进展修正或改成楼层锚点；已揭开的误解或隐情及时更新人物「认知」（彻底解除写 null）；标了"请精简"的字段压缩到字数内（留【】标记）；标了"用户填写"的字段不动。已在剧情里兑现或失效的未了线索，把状态改为 已了 或 失效。
-- 原文证据纠错：若下方附有「原文证据核查」，当摘要缩写导致人物认知、物品归属、现状或线索起因／结果与原文出入时，以原文片段为准纠错；若原文自身前后矛盾则写进 conflicts。
+- 只输出需要合并、裁决、退场、修正或精简的内容；没问题、没变化的卡片和字段一律不要输出。
+- 合并重复与马甲（merge）：结合下方「疑似重复／马甲候选」检查全部卡片；早期代称、马甲或重复建卡经剧情确认与另一张同类型卡是同一对象时，写进 "merge":[{"into":"保留卡名","from":"被并入卡名"}]；拿不准是否同一对象时写进 conflicts（field 填“身份”）。
+- 冲突自动复核（resolveConflicts）：若下方附有「待裁决冲突清单」，请结合「原文证据核查」与阶段背景核实；若原文已能明确实锤，写进 "resolveConflicts":[{"name":"卡名","field":"字段","verdict":"accept|dismiss","value":"裁决后新值(可选)","reason":"依据(含楼层)"}]（accept 采用新值，dismiss 保留原记录）；涉及“身份”或原文仍存疑则不要写进 resolveConflicts，留给用户裁决。
+- 清退龙套与沉睡线索（retired / 线索状态）：早已离场、“最后提及”远早于当前楼层、且不牵涉任何未了线索的路人或一次性道具，写进 retired（数据保留，以后点名仍能找回）；主要角色、重要关系与核心设定不要退场。核查下方「长期沉睡线索提醒」，已在剧情里悄然兑现、了结或失效的把线索状态改为 已了 或 失效。
+- 消除时间腐败、跨章提纯与置信度升级（cards）：
+  - 清除残留的“昨天、明晚、三天前、正在做某动作”等过期字眼，改为楼层锚点或当下跨场景状态；已揭开的误解或隐情及时更新人物「认知」（彻底解除写 null）；标了"请精简"的字段压缩到字数内（留【】标记）；标了"用户填写"的字段不动。
+  - 提纯人物「心境」与关系「经历」：精炼跨章后已过时的情绪；关系「经历」合并琐碎片段，只保留至多 5 条最具决定性的带楼层拐点。
+  - 核对标有 confidence/fieldConfidence 为 guess 或 claim 的卡片与字段：若原文核查或阶段进展已实锤，修正内容并将对应置信度升级为 "fact"；若已证伪则改写或清除。
+- 原文证据纠错：若下方附有「原文证据核查」，当摘要缩写导致人物认知、心境、物品归属、现状或线索起因／结果与原文出入时，以原文片段为准纠错并可补充简短 "evidence"；若原文自身前后矛盾则写进 conflicts。
 - 补充触发词与关键关联（triggers / relations）：名字不常被直呼的设定、线索、物品，可补 2–4 个场景触发词；有明确跨卡归属、签署、密谋或因果关系的卡片，可补 "relations":[{"target":"对方卡名","rel":"关系词"}]；零散子地点应在 fields.所属 中挂到对应上级地点下（支持任意层级路径）。
 - 场记反思（reflection）：各一两句，没变留空——mainline 当前主线，arcs 人物弧线变化，tensions 当前关键信息差（谁还被瞒着什么重要事；已揭开写 null）；推测标【推测】。便签（note）只读勿改。
 - 只输出一个 <factCards> JSON 块，不要解释或代码围栏。
@@ -189,10 +199,10 @@ export const defaultDeepFactsPrompt = `你是剧情剪辑台的全局记忆对�
 
 输出格式：
 <factCards>
-{"cards":[{"kind":"person","name":"姓名","fields":{"处境":"修正后的现状"},"triggers":["场景词"]}],"merge":[{"into":"保留名","from":"旧卡名"}],"retired":[],"revived":[],"conflicts":[],"reflection":{"mainline":"","arcs":"","tensions":""}}
+{"cards":[{"kind":"person","name":"姓名","fields":{"处境":"修正后的现状","心境":"提纯后的心境"},"confidence":"fact","triggers":["场景词"]}],"merge":[{"into":"保留名","from":"旧卡名"}],"resolveConflicts":[{"name":"卡名","field":"字段","verdict":"accept","value":"核实后的新值","reason":"第N楼原文实锤"}],"retired":[],"revived":[],"conflicts":[],"reflection":{"mainline":"","arcs":"","tensions":""}}
 </factCards>`;
 
-export const deepFactsSystemPrompt = '你是剧情剪辑台的全局记忆对账器。请核对全部在场事实卡片，合并确认同体的重复/马甲卡，退场早已离场且无伏笔的龙套与杂物，清理残留的相对时间和超长字段，更新信息差与主线反思。只输出有变化的部分，输出一个 <factCards> JSON 块，不要解释或代码围栏。';
+export const deepFactsSystemPrompt = '你是剧情剪辑台的全局记忆对账器。请核对全部在场事实卡片，合并确认同体的重复/马甲卡，结合原文证据自动复核可实锤的冲突，清退早已离场且无伏笔的龙套与过期线索，提纯人物心境、关系经历与置信度，清理残留的相对时间和超长字段，更新信息差与主线反思。只输出有变化的部分，输出一个 <factCards> JSON 块，不要解释或代码围栏。';
 
 const deepCardsBudget = 12000;
 
@@ -200,10 +210,13 @@ function cardForDeepPrompt(card) {
     const base = cardForPrompt(card);
     const last = latestFloor(card);
     if (last >= 0) base['最后提及'] = `第 ${last} 楼`;
+    const evEntries = Object.entries(card.fieldEvidence || {}).slice(0, 3)
+        .map(([k, item]) => [k, `${item?.floor != null ? `第${item.floor}楼:` : ''}${clip(item?.quote || '', 24)}`]);
+    if (evEntries.length) base.evidence = Object.fromEntries(evEntries);
     return base;
 }
 
-export function buildDeepFactsPrompt(facts, material, { currentFloor = facts.lastIntegratedFloor, timeContext = '', evidence = [], userName = '' } = {}) {
+export function buildDeepFactsPrompt(facts, material, { currentFloor = facts.lastIntegratedFloor, timeContext = '', evidence = [], duplicateHints = [], openConflicts = null, dormantFloorGap = 25, userName = '' } = {}) {
     const active = facts.cards.filter(card => card.status === 'active' && card.kind !== 'note')
         .sort((a, b) => overlongFields(b).length - overlongFields(a).length || latestFloor(b) - latestFloor(a));
     let used = 0;
@@ -228,22 +241,62 @@ export function buildDeepFactsPrompt(facts, material, { currentFloor = facts.las
         cards: shown.length ? `[\n${shown.map(item => JSON.stringify(item)).join(',\n')}\n]` : '（暂无在场卡片）',
         threads: openThreads.length ? openThreads.slice(0, threadRows).map(threadRow).join('\n') : '（没有未了线索）',
         notes: notes.length ? notes.map(card => `- ${card.name}：${card.fields.内容}`).join('\n') : '（无）',
-        material: String(material || '').trim() || '（暂无阶段总结，请仅对现有卡片做去重、精简与过期清理）',
+        material: String(material || '').trim() || '（暂无阶段总结，请仅对现有卡片做去重、精简、冲突复核与过期清理）',
     };
     let prompt = defaultDeepFactsPrompt;
     for (const [key, value] of Object.entries(replacements)) prompt = prompt.replaceAll(`{{${key}}}`, value);
+
+    const auxBlocks = [];
+    const validDuplicates = (Array.isArray(duplicateHints) ? duplicateHints : [])
+        .map(item => ({ cardA: item?.cardA || item?.a, cardB: item?.cardB || item?.b, similarity: item?.similarity, method: item?.method }))
+        .filter(item => item.cardA?.name && item.cardB?.name)
+        .slice(0, 6);
+    if (validDuplicates.length) {
+        auxBlocks.push(`疑似重复／马甲候选（仅作合并线索，请结合剧情核实；确为同体写进 merge，拿不准留待人工）：\n${validDuplicates.map(item => `- [${factKindLabels[item.cardA.kind] || item.cardA.kind}] 「${item.cardA.name}」 ↔ 「${item.cardB.name}」（相似度 ${Number(item.similarity || 0).toFixed(2)}，${item.method === 'embedding' ? '语义相近' : '名称/描述高度重合'}）`).join('\n')}`);
+    }
+
+    const activeConflicts = (Array.isArray(openConflicts) ? openConflicts : (facts.conflicts || []).filter(item => item?.status === 'open'))
+        .filter(item => item && item.name && item.says)
+        .slice(0, 8);
+    if (activeConflicts.length) {
+        auxBlocks.push(`待裁决冲突清单（请结合下方原文证据与阶段背景核实；若可实锤写进 resolveConflicts 结案，涉及“身份”或仍存疑则不动）：\n${activeConflicts.map(item => `- 「${item.name}」· ${item.field || '备注'}${item.floorTo != null ? `（第 ${item.floorTo} 楼附近）` : ''}：原记录="${clip(item.current || '（空）', 48)}" vs 新说法="${clip(item.says, 64)}"`).join('\n')}`);
+    }
+
+    const dormantThreads = Number.isInteger(currentFloor) && currentFloor >= dormantFloorGap
+        ? openThreads.filter(card => {
+            const last = latestFloor(card);
+            return last >= 0 && (currentFloor - last) >= dormantFloorGap;
+        }).slice(0, 8)
+        : [];
+    if (dormantThreads.length) {
+        auxBlocks.push(`长期沉睡线索提醒（距当前已超 ${dormantFloorGap} 楼未推进，请核查是否已在剧情中悄然了结或失效）：\n${dormantThreads.map(card => `- ${card.name}（最后提及第 ${latestFloor(card)} 楼${card.fields.内容 ? `：${clip(card.fields.内容, 36)}` : ''}）`).join('\n')}`);
+    }
+
     const validEvidence = (Array.isArray(evidence) ? evidence : []).filter(item => item && Number.isInteger(item.floor) && item.text);
     if (validEvidence.length) {
-        const evidenceBlock = `原文证据核查（摘要若有缩写歧义或失真，以以下原文片段为准纠错）：\n${validEvidence.map(item => `- 第 ${item.floor} 楼${item.role || '正文'}${item.reason ? `（${item.reason}）` : ''}：${item.text}`).join('\n')}`;
-        prompt = prompt.includes('\n近期阶段背景：')
-            ? prompt.replace('\n近期阶段背景：', `\n${evidenceBlock}\n\n近期阶段背景：`)
-            : `${prompt}\n\n${evidenceBlock}`;
+        auxBlocks.push(`原文证据核查（摘要若有缩写歧义或失真，以以下原文片段为准纠错与裁决冲突）：\n${validEvidence.map(item => `- 第 ${item.floor} 楼${item.role || '正文'}${item.reason ? `（${item.reason}）` : ''}：${item.text}`).join('\n')}`);
     }
+
+    if (auxBlocks.length) {
+        const joinedAux = auxBlocks.join('\n\n');
+        prompt = prompt.includes('\n近期阶段背景：')
+            ? prompt.replace('\n近期阶段背景：', `\n${joinedAux}\n\n近期阶段背景：`)
+            : `${prompt}\n\n${joinedAux}`;
+    }
+
     const cleanUser = String(userName || '').trim();
     const header = [
         timeContext,
         cleanUser ? `当前主角／玩家角色：${cleanUser}` : '',
         Number.isInteger(currentFloor) && currentFloor >= 0 ? `当前已整理至：第 ${currentFloor} 楼` : '',
     ].filter(Boolean).join('\n');
-    return { prompt: [header, prompt].filter(Boolean).join('\n\n'), systemPrompt: deepFactsSystemPrompt, cardIds: active.map(card => card.id), evidenceFloors: validEvidence.map(item => item.floor) };
+    return {
+        prompt: [header, prompt].filter(Boolean).join('\n\n'),
+        systemPrompt: deepFactsSystemPrompt,
+        cardIds: active.map(card => card.id),
+        evidenceFloors: validEvidence.map(item => item.floor),
+        duplicateHintCount: validDuplicates.length,
+        openConflictCount: activeConflicts.length,
+        dormantThreadCount: dormantThreads.length,
+    };
 }

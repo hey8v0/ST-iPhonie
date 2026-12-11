@@ -74,9 +74,17 @@ export function selectEvidenceSnippets(facts, chat = [], { excludeTags = [], max
             }
         }
 
-        // 3. Epistemic blind spots (认知) or hearsay/secret markers in notes.
+        // 3. Epistemic blind spots (认知), low-confidence guesses/claims, or hearsay/secret markers in notes.
         const hasEpistemic = card.kind === 'person' && !!card.fields?.认知;
+        const lowConfFields = Object.entries(card.fieldConfidence || {}).filter(([, lvl]) => lvl === 'guess' || lvl === 'claim').map(([k]) => k);
+        const isLowConf = card.confidence === 'guess' || card.confidence === 'claim' || lowConfFields.length > 0;
         const hasHearsay = Object.values(card.fields || {}).some(val => hearsayMarker.test(String(val || '')));
+        if (isLowConf) {
+            const evFloors = lowConfFields.map(k => card.fieldEvidence?.[k]?.floor).filter(Number.isInteger);
+            const fallbackFloor = (card.floors || []).at(-1) ?? latestFloor(card);
+            const targets = evFloors.length ? evFloors.slice(-2) : (fallbackFloor >= 0 ? [fallbackFloor] : []);
+            for (const f of targets) bump(f, 56, `复核待确认推测「${card.name}${lowConfFields.length ? `·${lowConfFields[0]}` : ''}」`, terms);
+        }
         if (hasEpistemic || hasHearsay) {
             const last = (card.floors || []).at(-1) ?? latestFloor(card);
             bump(last, hasEpistemic ? 50 : 42, `核对${hasEpistemic ? '认知边界' : '传闻隐情'}「${card.name}」`, terms);

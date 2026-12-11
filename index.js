@@ -48,7 +48,7 @@ let bedtimeHost = null, stopChatClock = null;
 import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
-const RUNTIME_VERSION='1.0.82';
+const RUNTIME_VERSION='1.0.83';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -830,6 +830,7 @@ function connect(source){
   forumRefresh:()=>{check();return appsHost.forumRefresh();},
   forumReact:id=>{check();return appsHost.forumReact(id);},
   forumReply:(id,replyId)=>{check();return appsHost.forumReply(id,replyId);},
+  forumDrawImage:(id,allowPaid,tags)=>{check();return appsHost.forumDrawImage(id,{allowPaid,tags:typeof tags==='string'?tags:''});},
   forumBusy:()=>{check();return appsHost.busy('forum');},
   peekLook:(name,keep)=>{check();return appsHost.peekLook(name,{keep:keep===true});},
   memoryTidy:threadId=>{check();return memoryHost.tidy(threadId,{force:true});},

@@ -1,10 +1,30 @@
 /**
  * Hub-penalized Personalized PageRank (PPR) over 剧情事实 cards + indexed memory records.
- * Pure, local, zero-LLM-call associative multi-hop recall with human-readable explainable paths.
+ * Pure, local, zero-LLM-call associative multi-hop recall with:
+ * - Signature-verified graph & transition caching (zero rebuild cost on repeated recalls);
+ * - Full-text bigram-accelerated entity-to-memory linking (no 640-char truncation);
+ * - Kind-aware disambiguation and confidence/conflict edge attenuation;
+ * - Semantic synonymy bridges (embedding cosine or IDF-weighted lexical overlap);
+ * - Scale-adaptive PPR thresholds with Top-K distant recall preservation.
  */
-import { cardCausalFloors, cardMentions, cardTriggerHits, findCard, isUserPersonaCard, normalizeName } from '../facts/model.js';
+import { cardCausalFloors, cardMentions, cardTriggerHits, findCard, hearsayMarker, isUserPersonaCard, normalizeName } from '../facts/model.js';
 
-const GENERIC_EDGE_LABELS = new Set(['', '关联', '提及', '出场', '触发', '关系']);
+const GENERIC_EDGE_LABELS = new Set(['', '关联', '提及', '出场', '触发', '关系', '语义相近']);
+const ASCII_WORD_RE = /^[a-z0-9_'\- ]+$/i;
+const ASCII_CHAR_RE = /[a-z0-9_]/i;
+const SEMANTIC_STOP_TERMS = new Set(['当前', '现在', '目前', '已经', '曾经', '正在', '这里', '那里', '这个', '那个', '主角', '玩家', '人物', '地点', '物品', '关系', '线索', '未知', '暂无', '状态', '未了', '已了', '失效', '备注', '说法', '猜测', '声称', '传闻', '楼层']);
+const PLACE_REL_RE = /藏于|位于|在|属于|居|驻|往|去|回|城|镇|街|屋|室|殿|山|林/;
+const ITEM_REL_RE = /持有|携带|拥有|佩戴|偷|夺|赠|交|藏|钥匙|剑|刀|玉|信|书|药|戒|物/;
+const PERSON_REL_RE = /密谋|恋人|夫妻|父|母|兄|弟|姐|妹|师|徒|友|敌|恨|爱|信任|怀疑|合作|约定|同盟|手下|主仆|暗恋/;
+
+function hashString(text) {
+    let h = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+        h ^= text.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(16).padStart(8, '0');
+}
 
 function cardProvenanceFloors(card) {
     const out = new Set();
@@ -43,21 +63,333 @@ function cardSearchNames(card) {
         .filter(v => v.length >= 2);
 }
 
+/** Word-boundary-safe match for ASCII names/aliases; substring match for CJK/mixed names. */
+export function textMentionsTerm(lowerHaystack, needle) {
+    if (!lowerHaystack || !needle) return false;
+    if (!ASCII_WORD_RE.test(needle)) return lowerHaystack.includes(needle);
+    let at = lowerHaystack.indexOf(needle);
+    while (at >= 0) {
+        const prev = at > 0 ? lowerHaystack[at - 1] : '';
+        const next = at + needle.length < lowerHaystack.length ? lowerHaystack[at + needle.length] : '';
+        if ((!prev || !ASCII_CHAR_RE.test(prev)) && (!next || !ASCII_CHAR_RE.test(next))) return true;
+        at = lowerHaystack.indexOf(needle, at + 1);
+    }
+    return false;
+}
+
 function textMentionsAny(lowerHaystack, needles) {
     if (!lowerHaystack || !needles.length) return false;
     for (const needle of needles) {
-        if (lowerHaystack.includes(needle)) return true;
+        if (textMentionsTerm(lowerHaystack, needle)) return true;
     }
     return false;
+}
+
+function cardConfidenceFactor(card, openConflictIds) {
+    let factor = 1.0;
+    const explicit = String(card?.confidence || '').toLowerCase();
+    const fieldValues = Object.values(card?.fields || {}).map(v => String(v || '')).filter(Boolean);
+    const hasExplicitCertainty = explicit === 'fact' || (Array.isArray(card?.userFields) && card.userFields.length > 0);
+    if (explicit === 'guess') factor *= 0.55;
+    else if (explicit === 'claim') factor *= 0.78;
+    else if (hasExplicitCertainty) factor *= 1.06;
+
+    const fieldConf = card?.fieldConfidence && typeof card.fieldConfidence === 'object' ? Object.values(card.fieldConfidence) : [];
+    if (!explicit && fieldConf.length) {
+        const guessCount = fieldConf.filter(v => v === 'guess').length;
+        const claimCount = fieldConf.filter(v => v === 'claim').length;
+        if (guessCount === fieldConf.length) factor *= 0.58;
+        else if (guessCount + claimCount === fieldConf.length) factor *= 0.78;
+    }
+
+    if (fieldValues.length && !hasExplicitCertainty) {
+        const uncertainCount = fieldValues.filter(v => hearsayMarker.test(v) || /【(?:推测|传闻|存疑|待核实)】/.test(v)).length;
+        if (uncertainCount > 0) {
+            const ratio = uncertainCount / fieldValues.length;
+            factor *= Math.max(0.55, 1 - ratio * 0.42);
+        }
+    }
+
+    if (openConflictIds.has(card.id)) factor *= 0.65;
+    return Number(Math.max(0.35, Math.min(1.1, factor)).toFixed(3));
+}
+
+function resolveRelationTarget(cards, targetName, relLabel = '') {
+    const targetNorm = normalizeName(targetName);
+    if (!targetNorm) return null;
+    const matches = cards.filter(card =>
+        normalizeName(card.name) === targetNorm
+        || (Array.isArray(card.aliases) && card.aliases.some(a => normalizeName(a) === targetNorm)),
+    );
+    if (!matches.length) return findCard(cards, targetName);
+    if (matches.length === 1) return matches[0];
+    const preferKind = PERSON_REL_RE.test(relLabel) ? 'person'
+        : ITEM_REL_RE.test(relLabel) ? 'item'
+            : PLACE_REL_RE.test(relLabel) ? 'place' : '';
+    const score = card => (normalizeName(card.name) === targetNorm ? 4 : 1)
+        + (card.status === 'active' ? 2 : 0)
+        + (preferKind && card.kind === preferKind ? 3 : 0);
+    return matches.slice().sort((a, b) => score(b) - score(a))[0];
+}
+
+function semanticTokensOfCard(card) {
+    const coreKeys = {
+        person: ['外貌', '性格', '认知', '目标', '心境', '偏好'],
+        relationship: ['双方', '基础关系', '当前关系', '经历'],
+        place: ['所属', '描述', '常在此处'],
+        item: ['描述', '意义', '持有者'],
+        thread: ['内容', '起因', '参与者'],
+        rule: ['说明', '影响范围'],
+    }[card.kind] || [];
+    const namePart = [card.name, ...(Array.isArray(card.aliases) ? card.aliases : [])].join(' ');
+    const fieldPart = coreKeys.map(k => String(card.fields?.[k] || '')).filter(Boolean).join(' ');
+    const tokens = new Map();
+    const addSource = (raw, weight) => {
+        const clean = String(raw || '').toLowerCase().replace(/[\s，。！？、：；“”"'（）()【】\[\]《》<>·・\-—_\/|｜]+/g, ' ').trim();
+        if (!clean) return;
+        for (const chunk of clean.split(' ')) {
+            if (!chunk || chunk.length < 2) continue;
+            if (ASCII_WORD_RE.test(chunk)) {
+                if (chunk.length >= 3 && !SEMANTIC_STOP_TERMS.has(chunk)) {
+                    tokens.set(chunk, (tokens.get(chunk) || 0) + weight);
+                }
+                continue;
+            }
+            for (let i = 0; i <= chunk.length - 2; i++) {
+                const bg = chunk.slice(i, i + 2);
+                if (SEMANTIC_STOP_TERMS.has(bg)) continue;
+                tokens.set(bg, (tokens.get(bg) || 0) + weight);
+            }
+        }
+    };
+    addSource(namePart, 1.8);
+    addSource(fieldPart, 1.0);
+    return tokens;
+}
+
+function namesShareCoreSubstring(namesA, namesB) {
+    for (const rawA of namesA) {
+        const a = String(rawA || '').trim();
+        if (a.length < 2) continue;
+        for (const rawB of namesB) {
+            const b = String(rawB || '').trim();
+            if (b.length < 2) continue;
+            if (a.includes(b) || b.includes(a)) return true;
+            // For CJK / multi-char entity names (e.g. "青龙玉佩" vs "残缺青龙玉"), detect shared 2+ char core stem
+            const shortStr = a.length <= b.length ? a : b;
+            const longStr = a.length <= b.length ? b : a;
+            if (!/^[a-z0-9_\s-]+$/i.test(shortStr) && shortStr.length >= 3) {
+                for (let i = 0; i <= shortStr.length - 2; i++) {
+                    const sub = shortStr.slice(i, i + 2);
+                    if (!SEMANTIC_STOP_TERMS.has(sub) && longStr.includes(sub)) return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+function cosineDense(a, b) {
+    if (!Array.isArray(a) || !Array.isArray(b) || !a.length || a.length !== b.length) return 0;
+    let dot = 0, na = 0, nb = 0;
+    for (let i = 0; i < a.length; i++) {
+        dot += a[i] * b[i];
+        na += a[i] * a[i];
+        nb += b[i] * b[i];
+    }
+    const denom = Math.sqrt(na * nb);
+    return denom > 1e-9 ? dot / denom : 0;
+}
+
+/**
+ * Finds semantically similar same-kind fact cards using optional dense card embeddings
+ * or zero-cost IDF-weighted character-bigram cosine similarity.
+ * Useful for both Layer E synonymy edges in PPR and duplicate/alias hints in Deep Reconcile.
+ */
+export function findSemanticEntityPairs(cards = [], {
+    cardEmbeddings = null,
+    embeddingThreshold = 0.85,
+    lexicalThreshold = 0.56,
+    sameKindOnly = true,
+    maxPairs = 32,
+} = {}) {
+    const list = (Array.isArray(cards) ? cards : []).filter(c => c && c.kind !== 'note' && c.name);
+    if (list.length < 2) return [];
+
+    const tokenMaps = list.map(semanticTokensOfCard);
+    const df = new Map();
+    for (const map of tokenMaps) {
+        for (const tok of map.keys()) df.set(tok, (df.get(tok) || 0) + 1);
+    }
+    const N = list.length;
+    const norms = tokenMaps.map(map => {
+        let sum = 0;
+        for (const [tok, tf] of map) {
+            const idf = Math.log(1 + (N + 1) / ((df.get(tok) || 1) + 0.5));
+            const w = tf * idf;
+            sum += w * w;
+        }
+        return Math.sqrt(sum);
+    });
+    const getVec = card => {
+        if (!cardEmbeddings) return null;
+        return cardEmbeddings instanceof Map ? cardEmbeddings.get(card.id) : cardEmbeddings[card.id];
+    };
+
+    const pairs = [];
+    for (let i = 0; i < list.length; i++) {
+        const a = list[i];
+        const vecA = getVec(a);
+        const normA = norms[i];
+        const mapA = tokenMaps[i];
+        const namesA = cardSearchNames(a);
+        for (let j = i + 1; j < list.length; j++) {
+            const b = list[j];
+            if (sameKindOnly && a.kind !== b.kind) continue;
+            // Skip pairs already explicitly linked via relations
+            const alreadyRelated = (a.relations || []).some(r => normalizeName(r?.target) === normalizeName(b.name))
+                || (b.relations || []).some(r => normalizeName(r?.target) === normalizeName(a.name));
+            if (alreadyRelated) continue;
+
+            const vecB = getVec(b);
+            let sim = 0;
+            let method = 'lexical';
+            if (vecA && vecB && vecA.length === vecB.length) {
+                const cos = cosineDense(vecA, vecB);
+                if (cos >= embeddingThreshold) {
+                    sim = cos;
+                    method = 'embedding';
+                }
+            }
+            if (!sim && normA > 1e-6 && norms[j] > 1e-6) {
+                const mapB = tokenMaps[j];
+                let dot = 0, sharedTokens = 0;
+                const [smaller, larger] = mapA.size <= mapB.size ? [mapA, mapB] : [mapB, mapA];
+                for (const [tok, tf1] of smaller) {
+                    const tf2 = larger.get(tok);
+                    if (!tf2) continue;
+                    sharedTokens++;
+                    const idf = Math.log(1 + (N + 1) / ((df.get(tok) || 1) + 0.5));
+                    dot += (tf1 * idf) * (tf2 * idf);
+                }
+                const lexCos = dot / (normA * norms[j]);
+                const namesB = cardSearchNames(b);
+                const nameOverlap = namesShareCoreSubstring(namesA, namesB);
+                const effectiveThreshold = nameOverlap ? Math.max(0.42, lexicalThreshold - 0.14) : lexicalThreshold;
+                if ((sharedTokens >= 2 || nameOverlap) && lexCos >= effectiveThreshold) {
+                    sim = Math.min(0.99, nameOverlap ? Math.max(lexCos, 0.68) : lexCos);
+                    method = nameOverlap ? 'name+lexical' : 'lexical';
+                }
+            }
+            if (sim > 0) {
+                pairs.push({ a, b, similarity: Number(sim.toFixed(3)), method });
+            }
+        }
+    }
+    return pairs.sort((x, y) => y.similarity - x.similarity).slice(0, maxPairs);
+}
+
+/** Convenience wrapper returning human-readable duplicate/alias candidates for Deep Reconcile. */
+export function findPotentialDuplicateCards(facts = null, { cardEmbeddings = null, maxPairs = 8 } = {}) {
+    const active = (Array.isArray(facts?.cards) ? facts.cards : []).filter(c => c && c.status === 'active' && c.kind !== 'note');
+    return findSemanticEntityPairs(active, {
+        cardEmbeddings,
+        embeddingThreshold: 0.87,
+        lexicalThreshold: 0.62,
+        sameKindOnly: true,
+        maxPairs,
+    }).map(pair => ({ ...pair, cardA: pair.a, cardB: pair.b }));
+}
+
+function buildRecordBigramIndex(recordMeta) {
+    if (recordMeta.length <= 40) return null;
+    const postings = new Map();
+    for (let idx = 0; idx < recordMeta.length; idx++) {
+        const text = recordMeta[idx].docLower;
+        if (!text || text.length < 2) continue;
+        const seen = new Set();
+        for (let i = 0; i <= text.length - 2; i++) {
+            const bg = text.slice(i, i + 2);
+            if (bg[0] === ' ' || bg[1] === ' ' || bg[0] === '\n' || bg[1] === '\n') continue;
+            if (seen.has(bg)) continue;
+            seen.add(bg);
+            let list = postings.get(bg);
+            if (!list) { list = []; postings.set(bg, list); }
+            list.push(idx);
+        }
+    }
+    return postings;
+}
+
+function candidateRecordIndices(postings, needle, totalCount) {
+    if (!postings || needle.length < 2) return null;
+    const probes = [needle.slice(0, 2)];
+    if (needle.length >= 3) probes.push(needle.slice(-2));
+    if (needle.length >= 5) probes.push(needle.slice(Math.floor(needle.length / 2) - 1, Math.floor(needle.length / 2) + 1));
+    const lists = [];
+    for (const bg of probes) {
+        if (bg.includes(' ') || bg.includes('\n')) continue;
+        const list = postings.get(bg);
+        if (!list || !list.length) return [];
+        lists.push(list);
+    }
+    if (!lists.length) return null;
+    lists.sort((a, b) => a.length - b.length);
+    if (lists[0].length > totalCount * 0.6) return null;
+    if (lists.length === 1) return lists[0];
+    const secondSet = new Set(lists[1]);
+    let result = lists[0].filter(idx => secondSet.has(idx));
+    for (let k = 2; k < lists.length && result.length; k++) {
+        const setK = new Set(lists[k]);
+        result = result.filter(idx => setK.has(idx));
+    }
+    return result;
+}
+
+function precomputeTransitions(nodes, adj) {
+    const n = nodes.length;
+    const outTransitions = new Array(n);
+    for (let u = 0; u < n; u++) {
+        const edges = adj[u];
+        if (!edges.length) {
+            outTransitions[u] = null;
+            continue;
+        }
+        let denom = 0;
+        const eff = new Float64Array(edges.length);
+        for (let j = 0; j < edges.length; j++) {
+            const dst = nodes[edges[j].to];
+            const dstSpec = dst.type === 'entity' ? dst.specificity : 1.0;
+            const w = edges[j].weight * dstSpec;
+            eff[j] = w;
+            denom += w;
+        }
+        if (denom <= 1e-9) {
+            outTransitions[u] = null;
+            continue;
+        }
+        outTransitions[u] = edges.map((edge, j) => ({
+            to: edge.to,
+            prob: eff[j] / denom,
+            edge,
+        }));
+    }
+    return outTransitions;
 }
 
 /**
  * Builds a sparse entity-memory graph from fact cards, recallable memory records, and causal links.
  * Nodes are indexed 0..N-1 for fast Float64Array power iteration.
  */
-export function buildStoryRecallGraph({ facts = null, records = [], causalLinks = [], userName = '' } = {}) {
+export function buildStoryRecallGraph({ facts = null, records = [], causalLinks = [], userName = '', cardEmbeddings = null } = {}) {
     const cards = (Array.isArray(facts?.cards) ? facts.cards : []).filter(card => card && card.kind !== 'note' && card.name);
     const memRecords = Array.isArray(records) ? records.filter(r => r && r.id) : [];
+    const openConflictIds = new Set(
+        (Array.isArray(facts?.conflicts) ? facts.conflicts : [])
+            .filter(c => c?.status === 'open')
+            .map(c => c.cardId || findCard(cards, c.name)?.id)
+            .filter(Boolean),
+    );
 
     const nodes = [];
     const adj = [];
@@ -98,8 +430,9 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
         addDirectedEdge(b, a, weight, reverseLabel, directed ? 'rev' : 'sym');
     };
 
-    // 1. Register entity nodes
+    // 1. Register entity nodes with confidence attenuation
     const cardMeta = cards.map(card => {
+        const confidence = cardConfidenceFactor(card, openConflictIds);
         const idx = addNode({
             type: 'entity',
             id: card.id,
@@ -107,6 +440,7 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
             kind: card.kind,
             status: card.status || 'active',
             isUserPersona: isUserPersonaCard(card, userName),
+            confidence,
             card,
             memDegree: 0,
             specificity: 1,
@@ -118,6 +452,7 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
         return {
             idx,
             card,
+            confidence,
             names: cardSearchNames(card),
             triggers: (card.triggers || []).map(v => String(v || '').trim().toLowerCase()).filter(v => v.length >= 2),
             fieldsLower,
@@ -126,7 +461,7 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
         };
     });
 
-    // 2. Register memory nodes + floor index
+    // 2. Register memory nodes + floor index (FULL text — no 640-char truncation!)
     const recordMeta = memRecords.map(record => {
         const floors = recordFloorsOf(record);
         const idx = addNode({
@@ -142,47 +477,78 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
             if (!recordIndicesByFloor.has(floor)) recordIndicesByFloor.set(floor, []);
             recordIndicesByFloor.get(floor).push(idx);
         }
-        const docLower = `${record.title || ''}\n${record.summary || ''}\n${String(record.text || '').slice(0, 640)}`.toLowerCase();
+        const docLower = `${record.title || ''}\n${record.summary || ''}\n${String(record.text || '')}`.toLowerCase();
         return { idx, record, floors, docLower };
     });
 
-    // 3. Layer A: Explicit cross-card relations (highest precision, directed labels)
+    const bigramPostings = buildRecordBigramIndex(recordMeta);
+    const matchingMemoryIndices = needles => {
+        const matched = new Set();
+        for (const needle of needles) {
+            const cands = candidateRecordIndices(bigramPostings, needle, recordMeta.length);
+            if (cands === null) {
+                for (let i = 0; i < recordMeta.length; i++) {
+                    if (textMentionsTerm(recordMeta[i].docLower, needle)) matched.add(i);
+                }
+            } else {
+                for (const i of cands) {
+                    if (textMentionsTerm(recordMeta[i].docLower, needle)) matched.add(i);
+                }
+            }
+        }
+        return matched;
+    };
+
+    // 3. Layer A: Explicit cross-card relations (highest precision, kind-disambiguated & confidence-weighted)
     for (const src of cardMeta) {
         for (const relItem of src.card.relations || []) {
             const targetName = String(relItem?.target || '').trim();
             const relLabel = clipLabel(relItem?.rel || '关联', 10);
             if (!targetName || targetName.length < 2) continue;
-            const targetCard = findCard(cards, targetName);
+            const targetCard = resolveRelationTarget(cards, targetName, relLabel);
             if (targetCard && entityIndexById.has(targetCard.id)) {
                 const dstIdx = entityIndexById.get(targetCard.id);
-                addEdge(src.idx, dstIdx, 2.4, relLabel, relLabel, !GENERIC_EDGE_LABELS.has(relLabel));
+                const conf = Math.min(src.confidence, nodes[dstIdx].confidence ?? 1);
+                addEdge(src.idx, dstIdx, 2.4 * conf, relLabel, relLabel, !GENERIC_EDGE_LABELS.has(relLabel));
             } else {
                 const targetLower = targetName.toLowerCase();
-                for (const mem of recordMeta) {
-                    if (mem.docLower.includes(targetLower)) {
-                        addEdge(src.idx, mem.idx, 1.65, relLabel, relLabel, !GENERIC_EDGE_LABELS.has(relLabel));
-                    }
+                for (const mPos of matchingMemoryIndices([targetLower])) {
+                    addEdge(src.idx, recordMeta[mPos].idx, 1.65 * src.confidence, relLabel, relLabel, !GENERIC_EDGE_LABELS.has(relLabel));
                 }
             }
         }
     }
 
-    // 4. Layer B: Structured cross-card links (zero-config on existing Fact Cards!)
+    // 4. Layer B: Structured cross-card links (kind-disambiguated & confidence-weighted)
+    // Pre-index normalized name counts so ambiguous same-name cards across different kinds prefer the right target kind.
+    const kindCountByName = new Map();
+    for (const meta of cardMeta) {
+        for (const name of meta.names) {
+            if (!kindCountByName.has(name)) kindCountByName.set(name, new Set());
+            kindCountByName.get(name).add(meta.card.kind);
+        }
+    }
+    const isAmbiguousCrossKind = (meta, preferredKind) => {
+        if (!preferredKind || meta.card.kind === preferredKind) return false;
+        return meta.names.some(n => (kindCountByName.get(n)?.size || 0) > 1 && kindCountByName.get(n).has(preferredKind));
+    };
+
     for (const src of cardMeta) {
         if (src.card.kind === 'relationship') {
             const partiesText = src.fieldsLower.双方 || '';
             const relSummary = clipLabel(src.card.fields?.当前关系 || '', 8) || '关系';
             const partyIndices = [];
             for (const dst of cardMeta) {
-                if (dst.idx === src.idx) continue;
+                if (dst.idx === src.idx || isAmbiguousCrossKind(dst, 'person')) continue;
                 if (textMentionsAny(partiesText, dst.names)) {
                     partyIndices.push(dst.idx);
-                    addEdge(src.idx, dst.idx, 2.0, '关系', '关系', false);
+                    addEdge(src.idx, dst.idx, 2.0 * Math.min(src.confidence, dst.confidence), '关系', '关系', false);
                 }
             }
             for (let i = 0; i < partyIndices.length; i++) {
                 for (let j = i + 1; j < partyIndices.length; j++) {
-                    addEdge(partyIndices[i], partyIndices[j], 1.65, relSummary, relSummary, false);
+                    const conf = Math.min(src.confidence, nodes[partyIndices[i]].confidence ?? 1, nodes[partyIndices[j]].confidence ?? 1);
+                    addEdge(partyIndices[i], partyIndices[j], 1.65 * conf, relSummary, relSummary, false);
                 }
             }
         }
@@ -191,19 +557,21 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
         for (const dst of cardMeta) {
             if (dst.idx === src.idx || !dst.names.length) continue;
             if (!textMentionsAny(src.allFieldsLower, dst.names)) continue;
+            const pairConf = Math.min(src.confidence, dst.confidence);
 
-            if (src.card.kind === 'item' && textMentionsAny(src.fieldsLower.持有者, dst.names)) {
-                addEdge(src.idx, dst.idx, 2.1, '持有者', '持有', true);
-            } else if (src.card.kind === 'person' && textMentionsAny(src.fieldsLower.持有, dst.names)) {
-                addEdge(src.idx, dst.idx, 2.1, '持有', '持有', true);
-            } else if (src.card.kind === 'thread' && textMentionsAny(src.fieldsLower.参与者, dst.names)) {
-                addEdge(src.idx, dst.idx, 1.9, '参与', '参与', false);
-            } else if (src.card.kind === 'place' && textMentionsAny(src.fieldsLower.常在此处, dst.names)) {
-                addEdge(src.idx, dst.idx, 1.6, '常驻', '常驻', false);
+            if (src.card.kind === 'item' && !isAmbiguousCrossKind(dst, 'person') && textMentionsAny(src.fieldsLower.持有者, dst.names)) {
+                addEdge(src.idx, dst.idx, 2.1 * pairConf, '持有者', '持有', true);
+            } else if (src.card.kind === 'person' && !isAmbiguousCrossKind(dst, 'item') && textMentionsAny(src.fieldsLower.持有, dst.names)) {
+                addEdge(src.idx, dst.idx, 2.1 * pairConf, '持有', '持有', true);
+            } else if (src.card.kind === 'thread' && !isAmbiguousCrossKind(dst, 'person') && textMentionsAny(src.fieldsLower.参与者, dst.names)) {
+                addEdge(src.idx, dst.idx, 1.9 * pairConf, '参与', '参与', false);
+            } else if (src.card.kind === 'place' && !isAmbiguousCrossKind(dst, 'person') && textMentionsAny(src.fieldsLower.常在此处, dst.names)) {
+                addEdge(src.idx, dst.idx, 1.6 * pairConf, '常驻', '常驻', false);
+            } else if (src.card.kind === 'place' && dst.card.kind === 'place' && textMentionsAny(src.fieldsLower.所属, dst.names)) {
+                addEdge(src.idx, dst.idx, 1.85 * pairConf, '所属', '包含', true);
             } else if (src.card.kind === 'person' && dst.card.kind === 'place' && textMentionsAny(src.fieldsLower.处境, dst.names)) {
-                addEdge(src.idx, dst.idx, 1.5, '身处', '身处', true);
+                addEdge(src.idx, dst.idx, 1.5 * pairConf, '身处', '身处', true);
             } else {
-                // Find the most informative field that mentions dst
                 let matchedField = '提及';
                 for (const [key, val] of Object.entries(src.fieldsLower)) {
                     if (val && textMentionsAny(val, dst.names)) {
@@ -211,8 +579,8 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
                         break;
                     }
                 }
-                const label = ['起因', '结果', '认知', '目标'].includes(matchedField) ? matchedField : '提及';
-                addEdge(src.idx, dst.idx, 1.35, label, label, label !== '提及');
+                const label = ['起因', '结果', '认知', '目标', '心境', '经历'].includes(matchedField) ? matchedField : '提及';
+                addEdge(src.idx, dst.idx, 1.35 * pairConf, label, label, label !== '提及');
             }
         }
     }
@@ -220,29 +588,30 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
     // 5. Layer C: Causal origin ↔ effect links
     for (const link of Array.isArray(causalLinks) ? causalLinks : []) {
         const cardIdx = link?.cardId && entityIndexById.has(link.cardId) ? entityIndexById.get(link.cardId) : -1;
+        const cardConf = cardIdx >= 0 ? (nodes[cardIdx].confidence ?? 1) : 1;
         const originMems = [];
         for (const floor of link?.originFloors || []) {
             for (const mIdx of recordIndicesByFloor.get(Number(floor)) || []) {
                 originMems.push(mIdx);
-                if (cardIdx >= 0) addEdge(cardIdx, mIdx, 2.2, '起因', '起因', true);
+                if (cardIdx >= 0) addEdge(cardIdx, mIdx, 2.2 * cardConf, '起因', '起因', true);
             }
         }
         const triggerMems = [];
         for (const floor of link?.triggerFloors || []) {
             for (const mIdx of recordIndicesByFloor.get(Number(floor)) || []) {
                 triggerMems.push(mIdx);
-                if (cardIdx >= 0) addEdge(cardIdx, mIdx, 1.8, '经过', '经过', false);
+                if (cardIdx >= 0) addEdge(cardIdx, mIdx, 1.8 * cardConf, '经过', '经过', false);
             }
         }
         const causeLabel = link?.name ? `起因:${clipLabel(link.name, 8)}` : '起因';
         for (const tIdx of triggerMems) {
             for (const oIdx of originMems) {
-                addEdge(tIdx, oIdx, 1.85, causeLabel, causeLabel, true);
+                addEdge(tIdx, oIdx, 1.85 * cardConf, causeLabel, causeLabel, true);
             }
         }
     }
 
-    // 6. Layer D: Entity ↔ Memory floor provenance & text mentions
+    // 6. Layer D: Entity ↔ Memory floor provenance & full-text mentions (bigram-accelerated)
     for (const src of cardMeta) {
         const linkedFloors = new Set();
         for (const floor of src.floors) {
@@ -250,16 +619,22 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
             if (!memList?.length) continue;
             linkedFloors.add(floor);
             for (const mIdx of memList) {
-                addEdge(src.idx, mIdx, 1.75, '出场', '出场', false);
+                addEdge(src.idx, mIdx, 1.75 * src.confidence, '出场', '出场', false);
             }
         }
-        for (const mem of recordMeta) {
-            if (textMentionsAny(mem.docLower, src.names)) {
+        const nameHitSet = matchingMemoryIndices(src.names);
+        for (const mPos of nameHitSet) {
+            const mem = recordMeta[mPos];
+            for (const f of mem.floors) linkedFloors.add(f);
+            addEdge(src.idx, mem.idx, 1.45 * src.confidence, '提及', '提及', false);
+        }
+        if (src.triggers.length) {
+            const trigHitSet = matchingMemoryIndices(src.triggers);
+            for (const mPos of trigHitSet) {
+                if (nameHitSet.has(mPos)) continue;
+                const mem = recordMeta[mPos];
                 for (const f of mem.floors) linkedFloors.add(f);
-                addEdge(src.idx, mem.idx, 1.45, '提及', '提及', false);
-            } else if (src.triggers.length && textMentionsAny(mem.docLower, src.triggers)) {
-                for (const f of mem.floors) linkedFloors.add(f);
-                addEdge(src.idx, mem.idx, 1.05, '触发', '触发', false);
+                addEdge(src.idx, mem.idx, 1.05 * src.confidence, '触发', '触发', false);
             }
         }
         const memDegree = linkedFloors.size || adj[src.idx].filter(e => nodes[e.to].type === 'memory').length;
@@ -271,14 +646,71 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
         entityNode.specificity = spec;
     }
 
+    // 7. Layer E: Semantic synonymy bridges between near-duplicate/same-kind entities (HippoRAG Synonymy Edges)
+    const synonymPairs = findSemanticEntityPairs(cards, { cardEmbeddings, sameKindOnly: true, maxPairs: 32 });
+    for (const pair of synonymPairs) {
+        const idxA = entityIndexById.get(pair.a.id);
+        const idxB = entityIndexById.get(pair.b.id);
+        if (idxA === undefined || idxB === undefined) continue;
+        const conf = Math.min(nodes[idxA].confidence ?? 1, nodes[idxB].confidence ?? 1);
+        const weight = (0.85 + 0.55 * pair.similarity) * conf;
+        addEdge(idxA, idxB, weight, '语义相近', '语义相近', false);
+    }
+
+    const outTransitions = precomputeTransitions(nodes, adj);
+
     return {
         nodes,
         adj,
+        outTransitions,
         cardMeta,
         recordMeta,
         entityIndexById,
         recordIndexById,
+        synonymPairs,
     };
+}
+
+function computeGraphSignature(facts, records, causalLinks, userName, cardEmbeddings) {
+    const cards = (Array.isArray(facts?.cards) ? facts.cards : []).filter(c => c && c.kind !== 'note' && c.name);
+    const cardSig = cards.map(c => [
+        c.id, c.kind, c.name, c.status, c.confidence || '',
+        Object.entries(c.fieldConfidence || {}).map(([k, v]) => `${k}:${v}`).join(','),
+        (c.userFields || []).join(','),
+        (c.aliases || []).join(','),
+        (c.triggers || []).join(','),
+        (c.relations || []).map(r => `${r?.target || ''}:${r?.rel || ''}`).join(','),
+        (c.floors || []).join(','),
+        Object.entries(c.fields || {}).map(([k, v]) => `${k}=${String(v || '')}`).join('\x1f'),
+    ].join('\x1e')).join('\n');
+    const conflictSig = (Array.isArray(facts?.conflicts) ? facts.conflicts : [])
+        .filter(c => c?.status === 'open')
+        .map(c => `${c.cardId || c.name}:${c.field}`)
+        .join(',');
+    const recSig = (Array.isArray(records) ? records : [])
+        .map(r => `${r?.id || ''}:${r?.messageId ?? ''}:${r?.hash || ''}:${String(r?.text || '').length}`)
+        .join('|');
+    const causalSig = (Array.isArray(causalLinks) ? causalLinks : [])
+        .map(l => `${l?.cardId || ''}:${(l?.originFloors || []).join(',')}:${(l?.triggerFloors || []).join(',')}`)
+        .join('|');
+    const embSig = cardEmbeddings ? (cardEmbeddings instanceof Map ? `m:${cardEmbeddings.size}` : `o:${Object.keys(cardEmbeddings).length}`) : '';
+    return `${facts?.revision ?? 0}|${hashString(cardSig)}|${hashString(conflictSig)}|${hashString(recSig)}|${hashString(causalSig)}|${userName || ''}|${embSig}`;
+}
+
+const storyGraphCache = new WeakMap(); // facts -> { signature, graph }
+
+export function getCachedStoryRecallGraph({ facts = null, records = [], causalLinks = [], userName = '', cardEmbeddings = null } = {}) {
+    if (!facts || typeof facts !== 'object') {
+        return { graph: buildStoryRecallGraph({ facts, records, causalLinks, userName, cardEmbeddings }), cacheHit: false };
+    }
+    const signature = computeGraphSignature(facts, records, causalLinks, userName, cardEmbeddings);
+    const cached = storyGraphCache.get(facts);
+    if (cached && cached.signature === signature) {
+        return { graph: cached.graph, cacheHit: true };
+    }
+    const graph = buildStoryRecallGraph({ facts, records, causalLinks, userName, cardEmbeddings });
+    storyGraphCache.set(facts, { signature, graph });
+    return { graph, cacheHit: false };
 }
 
 function formatExplainPath(nodes, chain) {
@@ -300,7 +732,7 @@ function formatExplainPath(nodes, chain) {
             continue;
         }
         const edge = steps[i].viaEdge;
-        const label = edge?.label && !GENERIC_EDGE_LABELS.has(edge.label) ? edge.label : '';
+        const label = edge?.label && !GENERIC_EDGE_LABELS.has(edge.label) ? edge.label : (edge?.label === '语义相近' ? '相近' : '');
         if (!label) {
             parts.push(` → ${node.label}`);
         } else if (edge.dir === 'rev') {
@@ -323,6 +755,7 @@ export function runStoryPpr({
     seedKeywords = [],
     causalLinks = [],
     userName = '',
+    cardEmbeddings = null,
     alpha = 0.35,
     iterations = 14,
     maxPathHops = 4,
@@ -333,10 +766,14 @@ export function runStoryPpr({
     const cards = Array.isArray(facts.cards) ? facts.cards : [];
     if (!cards.length || !Array.isArray(records) || !records.length) return results;
 
-    const graph = buildStoryRecallGraph({ facts, records, causalLinks, userName });
-    const { nodes, adj, cardMeta, recordMeta } = graph;
+    const { graph } = getCachedStoryRecallGraph({ facts, records, causalLinks, userName, cardEmbeddings });
+    const { nodes, outTransitions, cardMeta, recordMeta } = graph;
     const n = nodes.length;
     if (!n) return results;
+
+    // Map live query-time scores (embeddingScore / lexicalScore) onto the cached graph's memory nodes.
+    const liveById = new Map();
+    for (const r of records) if (r?.id) liveById.set(r.id, r);
 
     // 1. Build seed personalization vector
     const sourceText = String(seedText || '');
@@ -357,7 +794,7 @@ export function runStoryPpr({
         const keywordHit = [item.card.name, ...(item.card.aliases || [])].some(name => keywordSet.has(normalizeName(name)));
         if (!mentionCount && !triggerCount && !keywordHit) continue;
         const rawWeight = (mentionCount ? 1.4 : 0) + (triggerCount ? 1.0 : 0) + (keywordHit ? 0.85 : 0);
-        const w = rawWeight * node.specificity;
+        const w = rawWeight * node.specificity * (node.confidence ?? 1);
         if (w > 0) {
             seedWeights[item.idx] = w;
             entitySeedSum += w;
@@ -367,13 +804,16 @@ export function runStoryPpr({
 
     // Soft secondary memory seeds: top records with strong initial semantic/lexical scores radiate outward
     const memCandidates = recordMeta
-        .map(m => ({
-            idx: m.idx,
-            strength: Math.max(
-                Number(m.record.embeddingScore || 0) >= 0.32 ? Number(m.record.embeddingScore || 0) : 0,
-                Number(m.record.lexicalScore || 0) >= 0.45 ? Number(m.record.lexicalScore || 0) * 0.85 : 0,
-            ),
-        }))
+        .map(m => {
+            const live = liveById.get(m.record.id) || m.record;
+            return {
+                idx: m.idx,
+                strength: Math.max(
+                    Number(live.embeddingScore || 0) >= 0.32 ? Number(live.embeddingScore || 0) : 0,
+                    Number(live.lexicalScore || 0) >= 0.45 ? Number(live.lexicalScore || 0) * 0.85 : 0,
+                ),
+            };
+        })
         .filter(item => item.strength > 0)
         .sort((a, b) => b.strength - a.strength)
         .slice(0, 3);
@@ -397,35 +837,7 @@ export function runStoryPpr({
         if (seedWeights[i] > 0) seed[i] = seedWeights[i] / totalSeed;
     }
 
-    // 2. Precompute degree- & specificity-normalized outgoing transition probabilities
-    const outTransitions = new Array(n);
-    for (let u = 0; u < n; u++) {
-        const edges = adj[u];
-        if (!edges.length) {
-            outTransitions[u] = null;
-            continue;
-        }
-        let denom = 0;
-        const eff = new Float64Array(edges.length);
-        for (let j = 0; j < edges.length; j++) {
-            const dst = nodes[edges[j].to];
-            const dstSpec = dst.type === 'entity' ? dst.specificity : 1.0;
-            const w = edges[j].weight * dstSpec;
-            eff[j] = w;
-            denom += w;
-        }
-        if (denom <= 1e-9) {
-            outTransitions[u] = null;
-            continue;
-        }
-        outTransitions[u] = edges.map((edge, j) => ({
-            to: edge.to,
-            prob: eff[j] / denom,
-            edge,
-        }));
-    }
-
-    // 3. Sparse power iteration
+    // 2. Sparse power iteration using precomputed outTransitions
     let curr = Float64Array.from(seed);
     let next = new Float64Array(n);
     const stay = Math.max(0.1, Math.min(0.9, Number(alpha) || 0.45));
@@ -456,23 +868,31 @@ export function runStoryPpr({
         next = tmp;
     }
 
-    // 4. Collect propagated PPR mass on memory nodes (excluding direct self-seed teleport)
+    // 3. Collect propagated PPR mass on memory nodes with scale-adaptive threshold
+    const adaptiveMinRaw = n > 80
+        ? Math.min(minRawScore, Math.max(0.00012, 0.24 / n))
+        : minRawScore;
     const rawByMem = new Map();
     let maxRaw = 0;
     for (const mem of recordMeta) {
         const propagated = Math.max(0, curr[mem.idx] - stay * seed[mem.idx]);
-        if (propagated >= minRawScore) {
+        if (propagated >= adaptiveMinRaw) {
             rawByMem.set(mem.idx, propagated);
             if (propagated > maxRaw) maxRaw = propagated;
         }
     }
-    if (!rawByMem.size || maxRaw <= minRawScore) return results;
+    if (!rawByMem.size || maxRaw <= adaptiveMinRaw) return results;
 
-    // 5. Extract strongest explainable associative paths (bounded-depth max-product DP, cycle-free)
+    // Preserve at least the top-K strongest memory nodes on large graphs so distant multi-hop recalls survive dilution.
+    const rankedMem = [...rawByMem.entries()].sort((a, b) => b[1] - a[1]);
+    const topKProtected = new Set(rankedMem.slice(0, Math.min(24, rankedMem.length)).map(([idx]) => idx));
+    const adaptiveRelFloor = n > 120 ? Math.max(0.005, 0.03 * Math.sqrt(120 / n)) : 0.03;
+    const adaptiveAbsFloor = n > 120 ? Math.min(0.01, adaptiveMinRaw * 3) : 0.01;
+
+    // 4. Extract strongest explainable associative paths (bounded-depth max-product DP, cycle-free)
     const bestStrength = new Float64Array(n);
     const bestParent = new Int32Array(n).fill(-1);
     const bestEdge = new Array(n).fill(null);
-    // Separate arrival table for memory nodes so a memory that also acted as a secondary seed still records its incoming entity path.
     const memArriveStrength = new Float64Array(n);
     const memArriveParent = new Int32Array(n).fill(-1);
     const memArriveEdge = new Array(n).fill(null);
@@ -542,25 +962,27 @@ export function runStoryPpr({
         return chain;
     };
 
-    const denom = Math.max(maxRaw, 0.035);
+    const denom = Math.max(maxRaw, n > 120 ? Math.max(0.008, maxRaw) : 0.035);
     const logDenom = Math.log1p(15);
     for (const mem of recordMeta) {
         const raw = rawByMem.get(mem.idx);
         if (!raw) continue;
+        if (raw / maxRaw < adaptiveRelFloor && raw < adaptiveAbsFloor && !(n > 120 && topKProtected.has(mem.idx))) continue;
         const ratio = Math.min(1, raw / denom);
-        if (raw / maxRaw < 0.03 && raw < 0.01) continue;
-        // Log-compressed normalization preserves 2-hop / 3-hop discoveries without inflating pruned hub noise.
         const graphScore = Number(Math.min(1, Math.log1p(ratio * 15) / logDenom).toFixed(4));
         const chain = reconstructMemChain(mem.idx);
         const { path, pathText } = formatExplainPath(nodes, chain);
         const graphHops = chain.length > 1 ? chain.length - 1 : 0;
-        // A named relation must connect the seed to this memory. Shared appearances or mentions may
-        // locate the last card's source, but cannot bridge two cards or count as a relationship.
+        // A named relation must connect the seed to this memory. Shared appearances, mentions, or standalone
+        // synonymy edges cannot invent a relationship, though a synonymy bridge preserves an explicit relation.
         const terminal = chain.at(-1)?.viaEdge;
         const pathEdges = chain.slice(1, -1);
         const relation = edge => edge?.label && !GENERIC_EDGE_LABELS.has(edge.label);
+        const bridgeOk = edge => relation(edge) || edge?.label === '语义相近';
+        const hasNamedRelation = pathEdges.some(step => relation(step.viaEdge)) || relation(terminal);
         const graphRelation = graphHops > 0 && nodes[chain[0].nodeIdx].type === 'entity'
-            && pathEdges.every(step => nodes[step.nodeIdx].type === 'entity' && relation(step.viaEdge))
+            && hasNamedRelation
+            && pathEdges.every(step => nodes[step.nodeIdx].type === 'entity' && bridgeOk(step.viaEdge))
             && (relation(terminal) || (pathEdges.length > 0 && ['出场', '提及'].includes(terminal?.label)));
         results.set(mem.record.id, {
             graphScore,

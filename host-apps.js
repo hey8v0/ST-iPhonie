@@ -58,15 +58,21 @@ export function createAppsHost({context, settings, backend, memory = null, notic
     const have = netNames(), fresh = Object.fromEntries(Object.entries(names || {}).filter(([name]) => name !== 'me' && !have[name] && crowd.some(c => c.name === name)));
     if (Object.keys(fresh).length) try { backend.saveChatOptions({netNames: fresh}); } catch { /* made up again next time */ }
   }
+  function drawNewForum(posts) {
+    if (settings().forum?.images !== false) {
+      for (const post of posts || []) if (post.imageTags && !post.photoId) forumDrawImage(post.id).catch(() => {});
+    }
+  }
   /** New posts and the 热搜. */
   function forumRefresh({auto=false}={}) {
     return run('forum', 'forum:refresh', async ctx => {
       backend.assertSpaceReady();const valid=auto?backend.spaceGuard():()=>true;
       // The card asked for: the tavern may move to another one while the model writes.
-      const space = backend.cardKey(), save = backend.saveKey(), hotId = backend.hotId(), {preset, everyone, user} = base(), handles = netNames();
+      const space = backend.cardKey(), save = backend.saveKey(), hotId = backend.hotId(), {s, preset, everyone, user} = base(), handles = netNames();
+      const imagesOn = s.forum?.images !== false;
       const posts = await feed(), recent = posts.slice(0, 8), hot = (await backend.apps.get(hotId))?.topics || [];
       const story = await readStoryLines(ctx.chat, preset, user, settings().narration), crowd = pick(everyone, story, posts);
-      const prompt = buildForumRequest({prompts: settings().promptRules, preset, handles, earlier: memory?.storyMemory() || '', mode: 'posts', people: crowd, story, user, userPersona: userPersona(), recent, hot, lore: await lore(preset, crowd, story, [...hot, ...recent.map(p => p.title)])});
+      const prompt = buildForumRequest({prompts: settings().promptRules, preset, handles, images: imagesOn, earlier: memory?.storyMemory() || '', mode: 'posts', people: crowd, story, user, userPersona: userPersona(), recent, hot, lore: await lore(preset, crowd, story, [...hot, ...recent.map(p => p.title)])});
       const found = parseForum(await ask(ctx, prompt, preset, 'forum'), {user, mode: 'posts', handles});
       if(!valid())throw Error('酒馆聊天已切换，这次论坛刷新没有写入');
       await keepNames(found.names, crowd);
@@ -74,8 +80,44 @@ export function createAppsHost({context, settings, backend, memory = null, notic
       if (!found.posts.length) throw Error('这次没有刷出新帖子，可以再刷新一次');
       if (found.hot.length) await backend.setForumHot(found.hot, hotId);
       if(!valid())throw Error('酒馆聊天已切换，这次论坛刷新没有写入');
-      return backend.addForumPosts(found.posts, {space, save,source:'auto',autoBatch:auto?crypto.randomUUID():''});
+      const withState = found.posts.map(p => ({...p, ...(p.imageTags && imagesOn ? {imageState: 'waiting'} : {})}));
+      const saved = await backend.addForumPosts(withState, {space, save,source:'auto',autoBatch:auto?crypto.randomUUID():''});
+      drawNewForum(saved);
+      return saved;
     });
+  }
+  /**
+   * Draws a forum post's picture. Without allowPaid, only free-tier images draw automatically; paid engines wait for
+   * user confirmation. Supports custom `tags` (改提示词再画 / 手动给旧帖配图) and keeps prior versions for swiping.
+   */
+  async function forumDrawImage(postId, {allowPaid = false, tags = ''} = {}) {
+    const cleanTags = String(tags || '').trim();
+    if (cleanTags) await backend.setForumImage(postId, {imageTags: cleanTags});
+    const post = await backend.apps.get(postId);
+    if (!post || post.kind !== 'forum') throw Error('这个帖子已经不在了');
+    if (!post.imageTags) throw Error('这条帖子还没有配图描述');
+    if (!backend.drawReady()) { await backend.setForumImage(postId, {imageState: 'failed', imageNote: backend.drawMissing()}); return null; }
+    try {
+      const routeNames = settings().routes.map(r => r.name);
+      const names = [...routeNames, userName()];
+      const owner = post.author === 'me' || routeNames.includes(post.author) ? post.author : '';
+      const text = [post.title, post.text].filter(Boolean).join('：');
+      const input = pictureInputs(settings(), photoPicture(settings(), {text, tags: post.imageTags, owner, names}), '');
+      await backend.setForumImage(postId, {imageState: 'waiting', imageNote: ''});
+      const shortTitle = (post.title || post.author || '帖子').replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 18) || '帖子';
+      const result = await backend.generateImage({...input, allowPaid, name: `论坛-${shortTitle}`, key: `forum:${postId}`, label: `论坛 · ${shortTitle}`});
+      const now = await backend.apps.get(postId);
+      await backend.setForumImage(postId, {
+        photoId: result.photoId,
+        imageVersions: [...(now?.imageVersions || []), now?.photoId, result.photoId].filter(Boolean),
+        imageState: 'done',
+        imageNote: '',
+      });
+      return result.photoId;
+    } catch (error) {
+      await backend.setForumImage(postId, {imageState: 'failed', imageNote: error.code === 'PAID' ? backend.paidPrompt().note : error.message}).catch(() => {});
+      throw error;
+    }
   }
   /** Replies to the user's new post. */
   function forumReact(postId) {
@@ -199,5 +241,5 @@ export function createAppsHost({context, settings, backend, memory = null, notic
     }catch(error){backend.reportDiagnostic?.('论坛自动刷新',error.message||String(error),'warn');}
     finally{autoChecking=false;}
   }
-  return {forumRefresh, forumReact, forumReply, storyReplied, peekLook, peekDraw, busy: app => !!busy[app]};
+  return {forumRefresh, forumReact, forumReply, forumDrawImage, storyReplied, peekLook, peekDraw, busy: app => !!busy[app]};
 }

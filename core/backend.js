@@ -49,7 +49,7 @@ import { fetchWebHtml, fetchWebAsset, fetchVideoTranscript, parseWebDocument, se
 import { DEFAULT_PROMPT, DEFAULT_FORMAT, builtinVoiceFormat, promptPlan, validatePreset, parseDialogue, isPlaceholderRole, knownFormats } from './protocol.js';
 import { normalizeMarks, withMarks } from './voice-fx.js';
 import { TTSParameters, FISH_API, tauriTavern } from './parameters.js';
-import { KeyStore, keyTail, validateKey, parseTextKeys, joinTextKeys } from './keys.js';
+import { KeyStore, keyTail, keyFingerprint, validateKey, parseTextKeys, joinTextKeys } from './keys.js';
 const hintTail = key => key ? keyTail(key) || '••••' : '';
 import { Providers, buildRequest } from './providers.js';
 import { AudioCache } from './cache.js';
@@ -879,7 +879,8 @@ export class TTSBackend {
         if (engine === 'custom') { this.clearKey('custom'); return; }
         const saved = this.savedKeys(engine);
         if (!Number.isInteger(index) || !saved[index]) throw Error('这个密钥已经不在了');
-        saved.splice(index, 1);
+        const [removed] = saved.splice(index, 1);
+        this.dropKeyNote(engine, removed);
         if (saved.length) this.setKey(engine, saved.join('\n')); else this.clearKey(engine);
     }
     /**
@@ -896,11 +897,67 @@ export class TTSBackend {
         this.emit('keys', { engine, configured: true });
     }
     savedKeys(engine) { return (this.providers.keys.get(engine) || '').split('\n').filter(Boolean); }
-    /** The saved keys of a voice engine as the phone shows them: last characters, in use, refused this time. Never the keys. */
+    /** Resolves one saved key (never exposed to UI) for note lookup / update. */
+    #keyForNote(engine, selector = -1) {
+        if (engine === 'llm') {
+            const presetId = typeof selector === 'string' && selector ? selector : this.settings.text.active;
+            return this.textKeys.get(presetId) || '';
+        }
+        if (engine === 'custom') return this.providers.customKeys.get(this.customActive()) || '';
+        if (engine === 'embed') return this.embedKey || '';
+        if (engine === 'brave') return this.braveKey || '';
+        if (engine === 'nai' || engine === 'gpt') return this.imageKeys[engine]?.get(this.settings.draw.connections[engine].active) || '';
+        if (SONG_KEYS.includes(engine)) return this.songKeys[engine] || '';
+        const saved = this.savedKeys(engine);
+        if (Number.isInteger(selector) && selector >= 0) return saved[selector] || '';
+        return this.providers.currentKey?.(engine) || saved[0] || '';
+    }
+    keyNoteFor(engine, key) {
+        const fp = keyFingerprint(key);
+        return fp ? String(this.settings.keyNotes?.[engine]?.[fp] || '') : '';
+    }
+    keyNote(engine, selector = -1) {
+        keyCheck(engine);
+        return this.keyNoteFor(engine, this.#keyForNote(engine, selector));
+    }
+    setKeyNote(engine, note = '', selector = -1) {
+        keyCheck(engine);
+        const key = this.#keyForNote(engine, selector);
+        if (!key) throw Error('这个密钥还没保存或已经删掉了');
+        const fp = keyFingerprint(key);
+        const clean = String(note ?? '').replace(/[\r\n]+/g, ' ').trim().slice(0, 40);
+        const next = this.getState();
+        next.keyNotes ||= {};
+        const bucket = { ...(next.keyNotes[engine] || {}) };
+        if (clean) bucket[fp] = clean; else delete bucket[fp];
+        if (Object.keys(bucket).length) next.keyNotes[engine] = bucket; else delete next.keyNotes[engine];
+        this.save(next);
+        this.emit('keys', { engine, configured: this.keyStatus(engine) });
+        return clean;
+    }
+    dropKeyNote(engine, key) {
+        const fp = keyFingerprint(key);
+        if (!fp || !this.settings.keyNotes?.[engine]?.[fp]) return;
+        const next = this.getState();
+        if (next.keyNotes?.[engine]) {
+            delete next.keyNotes[engine][fp];
+            if (!Object.keys(next.keyNotes[engine]).length) delete next.keyNotes[engine];
+            this.save(next);
+        }
+    }
+    /** The saved keys of a voice engine as the phone shows them: last characters, optional note, in use, refused this time. Never the keys. */
     keyList(engine) {
         engineCheck(engine);
-        if (engine === 'custom') { const key = this.providers.customKeys.get(this.customActive()); return key ? [{ tail: hintTail(key), current: true, refused: false }] : []; }
-        return this.providers.keyList(engine);
+        if (engine === 'custom') {
+            const key = this.providers.customKeys.get(this.customActive());
+            const note = this.keyNoteFor('custom', key);
+            return key ? [{ tail: hintTail(key), current: true, refused: false, ...(note ? { note } : {}) }] : [];
+        }
+        const saved = this.savedKeys(engine);
+        return this.providers.keyList(engine).map((row, i) => {
+            const note = this.keyNoteFor(engine, saved[i]);
+            return note ? { ...row, note } : row;
+        });
     }
     /** 自己的接口: the set in use. */
     customActive() { return this.settings.connections.custom?.configs?.active || CUSTOM_DEFAULT; }
@@ -966,13 +1023,14 @@ export class TTSBackend {
     storeTextKeys(map) { this.keyStore.save('llm', joinTextKeys(map)); this.textKeys = map; this.emit('keys', { engine: 'llm', configured: map.has(this.settings.text.active) }); }
     clearKey(engine) {
         keyCheck(engine);
-        if (engine === 'llm') { this.clearTextKey(this.settings.text.active); return; }
-        if (engine === 'custom') { const map = new Map(this.providers.customKeys); map.delete(this.customActive()); this.storeCustomKeys(map); return; }
-        if (engine === 'embed') { this.keyStore.save('embed', ''); this.embedKey = ''; this.emit('keys', { engine, configured: false }); return; }
-        if (engine === 'brave') { this.keyStore.save('brave', ''); this.braveKey = ''; this.emit('keys', { engine, configured: false }); return; }
-        if (engine === 'nai' || engine === 'gpt') { this.assertImageIdle(); const map = new Map(this.imageKeys[engine]); map.delete(this.settings.draw.connections[engine].active); this.storeImageKeys(engine, map); return; }
+        if (engine === 'llm') { this.dropKeyNote('llm', this.textKeys.get(this.settings.text.active)); this.clearTextKey(this.settings.text.active); return; }
+        if (engine === 'custom') { const active = this.customActive(); this.dropKeyNote('custom', this.providers.customKeys.get(active)); const map = new Map(this.providers.customKeys); map.delete(active); this.storeCustomKeys(map); return; }
+        if (engine === 'embed') { this.dropKeyNote('embed', this.embedKey); this.keyStore.save('embed', ''); this.embedKey = ''; this.emit('keys', { engine, configured: false }); return; }
+        if (engine === 'brave') { this.dropKeyNote('brave', this.braveKey); this.keyStore.save('brave', ''); this.braveKey = ''; this.emit('keys', { engine, configured: false }); return; }
+        if (engine === 'nai' || engine === 'gpt') { this.assertImageIdle(); const active = this.settings.draw.connections[engine].active; this.dropKeyNote(engine, this.imageKeys[engine]?.get(active)); const map = new Map(this.imageKeys[engine]); map.delete(active); this.storeImageKeys(engine, map); return; }
+        if (SONG_KEYS.includes(engine)) { this.dropKeyNote(engine, this.songKeys[engine]); this.keyStore.save(engine, ''); delete this.songKeys[engine]; this.emit('keys', { engine, configured: false }); return; }
+        for (const k of this.savedKeys(engine)) this.dropKeyNote(engine, k);
         this.keyStore.save(engine, '');
-        if (SONG_KEYS.includes(engine)) { delete this.songKeys[engine]; this.emit('keys', { engine, configured: false }); return; }
         this.providers.setKey(engine, ''); this.balances.delete(engine);
         this.emit('keys', { engine, configured: false });
     }
@@ -3030,7 +3088,7 @@ export class TTSBackend {
     }
     saveForum(patch) {
         const next=this.getState();
-        next.forum=normalizeForum({...next.forum,...Object.fromEntries(Object.entries(patch||{}).filter(([key])=>['auto','every','dailyMax'].includes(key)))});
+        next.forum=normalizeForum({...next.forum,...Object.fromEntries(Object.entries(patch||{}).filter(([key])=>['auto','every','dailyMax','images'].includes(key)))});
         return this.save(next).forum;
     }
     async forumAutoToday() {
@@ -3302,6 +3360,32 @@ export class TTSBackend {
         if (!list.length) return [];
         await this.appsMutate('forum', () => this.apps.put([{ id, kind: 'forum-hot', at: Date.now(), topics: list }]));
         return list;
+    }
+    /** Updates a forum post's picture state (drawn photo, versions, prompt tags or failure note). */
+    async setForumImage(postId, patch = {}) {
+        return this.appsMutate('forum', () => this.apps.change(postId, post => {
+            if (post.kind !== 'forum') throw Error('这个帖子已经不在了');
+            if ('photoId' in patch) {
+                if (patch.photoId) { post.photoId = String(patch.photoId).slice(0, 120); delete post.imageRemoved; }
+                else { delete post.photoId; if (patch.imageRemoved) post.imageRemoved = true; }
+            }
+            if ('imageTags' in patch) {
+                const tags = String(patch.imageTags || '').trim().slice(0, 600);
+                if (tags) post.imageTags = tags; else delete post.imageTags;
+            }
+            if ('imageVersions' in patch) {
+                const list = [...new Set((Array.isArray(patch.imageVersions) ? patch.imageVersions : []).filter(Boolean))].slice(-100);
+                if (list.length) post.imageVersions = list; else delete post.imageVersions;
+            }
+            if ('imageState' in patch) {
+                if (['waiting', 'done', 'failed'].includes(patch.imageState)) post.imageState = patch.imageState;
+                else delete post.imageState;
+            }
+            if ('imageNote' in patch) {
+                const note = String(patch.imageNote || '').trim().slice(0, 200);
+                if (note) post.imageNote = note; else delete post.imageNote;
+            }
+        }));
     }
     /** Replies added under a post; each one makes it a little hotter. */
     async addForumReplies(postId, replies) {
@@ -3827,6 +3911,21 @@ export class TTSBackend {
             posts++;
         }
         if (posts) this.emit('moments', {});
+        const forumAffected = (await this.apps.list('forum')).filter(post => [post.photoId, ...(post.imageVersions || [])].some(id => gone.has(id)));
+        if (forumAffected.length) {
+            await this.appsMutate('forum', () => this.apps.put(forumAffected.map(post => {
+                const versions = [...new Set([...(post.imageVersions || []), post.photoId].filter(id => id && !gone.has(id)))];
+                const nextPhoto = gone.has(post.photoId) ? versions.at(-1) || '' : post.photoId;
+                const copy = { ...post };
+                if (nextPhoto) copy.photoId = nextPhoto; else delete copy.photoId;
+                if (versions.length) copy.imageVersions = versions; else delete copy.imageVersions;
+                if (!nextPhoto) {
+                    if (copy.imageTags) { copy.imageState = 'failed'; copy.imageNote = '配图已清理'; }
+                    else { copy.imageRemoved = true; delete copy.imageState; delete copy.imageNote; }
+                }
+                return copy;
+            })));
+        }
         // Account-wide reference maintenance, not a user edit in the current chat.
         // Only threads referencing deleted photos are changed, including reply versions.
         for (const threadId of await this.chats.forgetPhotos([...gone])) this.emit('chat', {threadId});
@@ -4159,7 +4258,7 @@ export class TTSBackend {
             savePreset: preset => this.savePreset(preset), deletePreset: id => this.deletePreset(id), selectPreset: id => this.selectPreset(id),
             validatePreset: preset => { try { validatePreset(preset); return ''; } catch (error) { return message(error); } },
             previewPrompt: preset => this.previewPrompt(preset), promptPlan: () => clone(promptPlan(this.seen, modelRules(this.seen))), rolesHere: () => clone(this.seen.routes), parse: text => this.parse(text),
-            voiceBalance: (engine, refresh) => this.voiceBalance(engine, refresh), keyStatus: engine => this.keyStatus(engine), keyHint: engine => this.keyHint(engine), keyPool: engine => this.keyPool(engine), keyList: engine => this.keyList(engine), addKeys: (engine, value) => this.addKeys(engine, value), removeKey: (engine, index) => this.removeKey(engine, index), useKey: (engine, index) => this.useKey(engine, index), setKey: (engine, key) => this.setKey(engine, key), clearKey: engine => this.clearKey(engine),
+            voiceBalance: (engine, refresh) => this.voiceBalance(engine, refresh), keyStatus: engine => this.keyStatus(engine), keyHint: engine => this.keyHint(engine), keyPool: engine => this.keyPool(engine), keyList: engine => this.keyList(engine), keyNote: (engine, selector) => this.keyNote(engine, selector), setKeyNote: (engine, note, selector) => this.setKeyNote(engine, note, selector), addKeys: (engine, value) => this.addKeys(engine, value), removeKey: (engine, index) => this.removeKey(engine, index), useKey: (engine, index) => this.useKey(engine, index), setKey: (engine, key) => this.setKey(engine, key), clearKey: engine => this.clearKey(engine),
             setStyleCover: (id, blob) => this.setStyleCover(String(id), blob), clearStyleCover: id => this.clearStyleCover(String(id)),
             setRoleRef: (id, blob) => this.setRoleRef(String(id), blob), clearRoleRef: id => this.clearRoleRef(String(id)),
             arrangeRoles: tree => this.arrangeRoles(clone(tree)), sortRolesByCard: cards => this.sortRolesByCard(clone(cards || [])), deleteRoutes: ids => this.deleteRoutes(clone(ids || [])), mergeRoutes: ids => this.mergeRoutes(clone(ids || [])), saveDraw: patch => this.saveDraw(patch), importStylePack: data => this.importStylePack(data), saveStyle: style => this.saveStyle(style), deleteStyle: id => this.deleteStyle(id), deleteStyles: ids => this.deleteStyles(clone(ids || [])), arrangeStyles: tree => this.arrangeStyles(clone(tree)), arrangeChunks: tree => this.arrangeChunks(clone(tree)),
@@ -4245,7 +4344,15 @@ export class TTSBackend {
             clearMoments: () => this.momentsMutate(() => this.dropping('moments', () => this.moments.list(), () => this.clearHere(() => this.moments.list(), id => this.moments.remove(id), () => this.moments.clear()))),
             listForum: async () => { const here = this.here(); return (await this.apps.list('forum')).filter(p => inSpace(p, here)); }, getForumPost: id => this.apps.get(id),
             forumHot: async () => (await this.apps.get(this.hotId()))?.topics || [],
-            postForum: async ({ title = '', text = '' } = {}) => (await this.addForumPosts([{ author: 'me', title, text }], { source: 'me' }))[0],
+            postForum: async ({ title = '', text = '', photoId = '' } = {}) => (await this.addForumPosts([{ author: 'me', title, text, ...(photoId ? { photoId, imageState: 'done', imageVersions: [photoId] } : {}) }], { source: 'me' }))[0],
+            forumPickImage: async (id, photoId, replace = false) => {
+                const post = await this.apps.get(id);
+                if (replace && post && await this.library.getPhoto(photoId)) {
+                    return this.setForumImage(id, { photoId, imageState: 'done', imageNote: '', imageVersions: [...new Set([...(post.imageVersions || []), post.photoId, photoId].filter(Boolean))] });
+                }
+                if (!post || ![post.photoId, ...(post.imageVersions || [])].includes(photoId)) throw Error('这张配图已经不在了');
+                return this.setForumImage(id, { photoId });
+            },
             replyForum: async (id, { text, to } = {}) => { const post = await this.addForumReplies(id, [{ from: 'me', text, to }]); return { post, reply: post.replies.at(-1) }; },
             likeForum: (id, on = true) => this.appsMutate('forum', () => this.apps.change(id, post => { if (post.liked === !!on) return; post.liked = !!on; post.likes = Math.max(0, post.likes + (on ? 1 : -1)); })),
             deleteForumReply: (id, replyId) => { this.noteGone('forum', [`${id}/${replyId}`]); return this.appsMutate('forum', () => this.apps.change(id, post => { post.replies = post.replies.filter(r => r.id !== replyId); })); },

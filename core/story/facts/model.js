@@ -10,8 +10,8 @@ export const factKindLabels = Object.freeze({
 });
 // Field order is the order they are shown and injected: what helps the next reply first.
 export const factFields = Object.freeze({
-    person: ['处境', '目标', '认知', '持有', '偏好', '性格', '外貌', '备注'],
-    relationship: ['双方', '当前关系', '态度', '基础关系'],
+    person: ['处境', '心境', '目标', '认知', '持有', '偏好', '性格', '外貌', '备注'],
+    relationship: ['双方', '当前关系', '态度', '经历', '基础关系'],
     place: ['所属', '描述', '常在此处'],
     item: ['持有者', '描述', '意义'],
     thread: ['内容', '状态', '起因', '结果', '参与者', '期限'],
@@ -19,26 +19,28 @@ export const factFields = Object.freeze({
     note: ['内容'],
 });
 export const factFieldHints = Object.freeze({
-    person: { 处境: '当前位置、伤势、情绪、正在做什么', 目标: '想要什么、在追求什么、动机', 认知: '知晓的秘密、被隐瞒或误以为真的事', 持有: '随身或名下的重要物品', 偏好: '喜好、习惯、雷点禁忌与相处默契', 性格: '稳定的性格特征', 外貌: '外貌与衣着中稳定的部分', 备注: '说法、传闻、其他' },
-    relationship: { 双方: '甲 与 乙', 当前关系: '现在的流动状态，如冷战中、秘密恋人', 态度: '甲对乙 / 乙对甲，分开写', 基础关系: '稳定身份，如继母与继子、同僚' },
+    person: { 处境: '当前位置、伤势、正在做什么（客观状态）', 心境: '当下的情绪走向、动摇、心结与未出口的想法', 目标: '想要什么、在追求什么、动机', 认知: '知晓的秘密、被隐瞒或误以为真的事', 持有: '随身或名下的重要物品', 偏好: '喜好、习惯、雷点禁忌与相处默契', 性格: '稳定的性格特征', 外貌: '外貌与衣着中稳定的部分', 备注: '说法、传闻、其他' },
+    relationship: { 双方: '甲 与 乙', 当前关系: '现在的流动状态，如冷战中、秘密恋人', 态度: '甲对乙 / 乙对甲，分开写', 经历: '重要共同经历与情感拐点，带楼层锚点（如 第12楼共同突围），至多保留 5 条用分号隔开', 基础关系: '稳定身份，如继母与继子、同僚' },
     place: { 所属: '上级地点名或路径，可用 → 分隔任意层级，如 大梁 → 青丘城 → 城西街（顶级大地点留空）', 描述: '是什么地方、现在的样子', 常在此处: '经常在这里的人' },
     item: { 持有者: '现在在谁手上、放在哪', 描述: '是什么', 意义: '对剧情或人物的意义' },
     thread: { 内容: '约定、任务或伏笔是什么', 状态: '未了 / 已了 / 失效', 起因: '由哪件事或第几楼引发', 结果: '造成的后果或后续影响', 参与者: '牵涉的人', 期限: '何时之前' },
     rule: { 说明: '设定内容', 影响范围: '影响哪些人、地方或事' },
     note: { 内容: '只由你填写，模型只读' },
 });
+export const factConfidenceLevels = Object.freeze(['fact', 'claim', 'guess']);
+export const factConfidenceLabels = Object.freeze({ fact: '实锤', claim: '自述', guess: '推测' });
 export const factSettingKeys = Object.freeze(['version', 'enabled', 'auto', 'deepAuto', 'review', 'everySummaries', 'idleMinutes', 'budgetAuto', 'budgetRatio', 'budgetChars', 'maxCards', 'recentFloors', 'materialChars', 'injectReflection', 'injectAutoDepth', 'injectDepth']);
 
 // settings.version 2: on by default (v1.32.0). Settings saved before that carry no version and get the new default once.
 // settings.version 3: the injection budget follows the model's context (v1.40.0).
 export const factSettingsVersion = 3;
 export function createDefaultFactSettings() {
-    // everySummaries: 整理 runs once this many new 剧情摘要 have gathered; idleMinutes: or after this long without a message (0 = off).
+    // everySummaries: 整理 runs once this many new 剧情摘要 have gathered; idleMinutes: retired (kept 0 for schema compat).
     // deepAuto: run a global 深度整理 sweep after a 阶段总结 is saved (+1 request).
     // budgetAuto: inject up to budgetRatio % of the model's context; off: up to budgetChars characters.
     // injectAutoDepth: place the section right before the unconsolidated sent messages (capped at maxAutoInjectDepth); off: fixed injectDepth.
     // injectDepth: minimum/fallback messages before the latest one (0 = after the last, 999 = before the whole chat).
-    return { version: factSettingsVersion, enabled: true, auto: true, deepAuto: true, review: false, everySummaries: 6, idleMinutes: 10, budgetAuto: true, budgetRatio: 6, budgetChars: 6000,
+    return { version: factSettingsVersion, enabled: true, auto: true, deepAuto: true, review: false, everySummaries: 6, idleMinutes: 0, budgetAuto: true, budgetRatio: 6, budgetChars: 6000,
         maxCards: 40, recentFloors: 6, materialChars: 24000, injectReflection: true, injectAutoDepth: true, injectDepth: 2 };
 }
 // The automatic budget in characters (Chinese text runs close to one token per character): never below `min`, never
@@ -76,8 +78,8 @@ export function injectionBudget(settings = {}, contextTokens = 0) {
 // How long a field should be, told to the model. Nothing is cut when written: a field well past its limit is asked to
 // be rewritten at the next 整理. Fields the user wrote and cards just imported are left as they are.
 export const factFieldLimits = Object.freeze({
-    person: { 处境: 60, 目标: 60, 认知: 60, 持有: 40, 偏好: 50, 性格: 40, 外貌: 40, 备注: 120 },
-    relationship: { 双方: 20, 当前关系: 40, 态度: 60, 基础关系: 20 },
+    person: { 处境: 60, 心境: 50, 目标: 60, 认知: 60, 持有: 40, 偏好: 50, 性格: 40, 外貌: 40, 备注: 120 },
+    relationship: { 双方: 20, 当前关系: 40, 态度: 60, 经历: 180, 基础关系: 20 },
     place: { 所属: 60, 描述: 60, 常在此处: 30 },
     item: { 持有者: 20, 描述: 40, 意义: 40 },
     thread: { 内容: 60, 状态: 20, 起因: 50, 结果: 50, 参与者: 30, 期限: 20 },
@@ -108,7 +110,7 @@ export function normalizeFactSettings(value) {
     const budgetAuto = version >= 3 ? source.budgetAuto !== false : !(Number(source.budgetChars) && Number(source.budgetChars) !== 6000);
     const depth = source.injectDepth === '' || source.injectDepth == null ? NaN : Number(source.injectDepth);
     return { version: factSettingsVersion, enabled: version >= 2 ? !!source.enabled : defaults.enabled, auto: source.auto !== false, deepAuto: source.deepAuto !== false, review: !!source.review,
-        everySummaries: number('everySummaries', 1, 50), idleMinutes: Math.max(0, Math.min(240, Number(source.idleMinutes ?? defaults.idleMinutes) || 0)),
+        everySummaries: number('everySummaries', 1, 50), idleMinutes: 0,
         budgetAuto, budgetRatio: number('budgetRatio', 1, 30),
         budgetChars: number('budgetChars', 500, 60000), maxCards: number('maxCards', 5, 200), recentFloors: number('recentFloors', 1, 50),
         materialChars: number('materialChars', 2000, 120000), injectReflection: source.injectReflection !== false,
@@ -181,6 +183,57 @@ function mergeRelations(existing, incoming, name = '', aliases = []) {
     return [...byTarget.values()].slice(-relationCap);
 }
 
+export function normalizeConfidence(raw) {
+    const s = String(raw ?? '').trim().toLowerCase();
+    if (!s) return '';
+    if (s === 'fact' || s === 'confirmed' || s === '实锤' || s === '事实' || s === '明确' || s === '确认') return 'fact';
+    if (s === 'claim' || s === 'hearsay' || s === '自述' || s === '声称' || s === '传闻' || s === '转述') return 'claim';
+    if (s === 'guess' || s === 'speculation' || s === 'inferred' || s === '推测' || s === '猜测' || s === '存疑') return 'guess';
+    return '';
+}
+
+export function normalizeFieldConfidence(raw, kind) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const allowed = factFields[kind] || [];
+    const out = {};
+    for (const [key, val] of Object.entries(raw)) {
+        if (!allowed.includes(key)) continue;
+        const level = normalizeConfidence(val);
+        if (level) out[key] = level;
+    }
+    return out;
+}
+
+export function normalizeEvidenceEntry(raw, fallbackFloor = null) {
+    if (typeof raw === 'string') {
+        const quote = text(raw, 48);
+        if (!quote) return null;
+        const refs = extractFloorRefs(quote, { max: 1 });
+        const floor = refs.length ? refs[0] : (Number.isInteger(fallbackFloor) ? fallbackFloor : null);
+        return { quote, ...(floor != null ? { floor } : {}) };
+    }
+    if (!raw || typeof raw !== 'object') return null;
+    const quote = text(raw.quote ?? raw.text ?? raw.snippet ?? raw.source ?? '', 48);
+    if (!quote) return null;
+    const parsedFloor = Number.isInteger(raw.floor) ? raw.floor
+        : (raw.floor !== '' && raw.floor != null && Number.isInteger(Number(raw.floor)) ? Number(raw.floor) : null);
+    const refs = parsedFloor != null ? [parsedFloor] : extractFloorRefs(quote, { max: 1 });
+    const floor = refs.length ? refs[0] : (Number.isInteger(fallbackFloor) ? fallbackFloor : null);
+    return { quote, ...(floor != null ? { floor } : {}) };
+}
+
+export function normalizeFieldEvidence(raw, kind, fallbackFloor = null) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const allowed = factFields[kind] || [];
+    const out = {};
+    for (const [key, val] of Object.entries(raw)) {
+        if (!allowed.includes(key)) continue;
+        const entry = normalizeEvidenceEntry(val, fallbackFloor);
+        if (entry) out[key] = entry;
+    }
+    return out;
+}
+
 export function normalizeCard(value, index = 0) {
     if (!value || typeof value !== 'object') return null;
     const kind = factKinds.includes(value.kind) ? value.kind : null;
@@ -189,6 +242,12 @@ export function normalizeCard(value, index = 0) {
     const fields = {};
     for (const key of factFields[kind]) fields[key] = text(value.fields?.[key]);
     const aliases = [...new Set((Array.isArray(value.aliases) ? value.aliases : []).map(alias => text(alias, 200)).filter(alias => alias && normalizeName(alias) !== normalizeName(name)))];
+    const cardConfidence = typeof value.confidence === 'string' ? normalizeConfidence(value.confidence) : '';
+    const fieldConfidence = normalizeFieldConfidence(
+        value.fieldConfidence || (value.confidence && typeof value.confidence === 'object' ? value.confidence : null),
+        kind
+    );
+    const fieldEvidence = normalizeFieldEvidence(value.fieldEvidence || value.evidence, kind);
     return {
         id: typeof value.id === 'string' && value.id ? value.id : `fact-${getHash(`${kind}|${name}|${index}`)}`,
         kind, name,
@@ -221,6 +280,9 @@ export function normalizeCard(value, index = 0) {
         ...(kind !== 'note' && normalizeRelations(value.relations, name, aliases).length
             ? { relations: normalizeRelations(value.relations, name, aliases) }
             : {}),
+        ...(cardConfidence ? { confidence: cardConfidence } : {}),
+        ...(Object.keys(fieldConfidence).length ? { fieldConfidence } : {}),
+        ...(Object.keys(fieldEvidence).length ? { fieldEvidence } : {}),
         ...(value.carriedOver ? { carriedOver: true } : {}),
         // From which floor each current-state field (and `__status`) holds: the first floor of the batch that set it.
         // Material from before that floor cannot replace it (see applyFactsUpdate).
@@ -416,7 +478,7 @@ export function findCard(cards, name, kind = null) {
 // Fields that state what is the case now. Anything a character says, believes or guesses goes to the note field
 // instead, marked, so the model sees it as hearsay and the current state is not rewritten by it (except 认知, which
 // explicitly records a person's epistemic boundaries, secrets known, and misconceptions).
-export const currentStateFields = Object.freeze({ person: ['处境', '目标', '认知', '持有'], item: ['持有者'], relationship: ['当前关系'], thread: ['状态'], place: ['常在此处'] });
+export const currentStateFields = Object.freeze({ person: ['处境', '心境', '目标', '认知', '持有'], item: ['持有者'], relationship: ['当前关系'], thread: ['状态'], place: ['常在此处'] });
 export const noteFieldOf = Object.freeze({ person: '备注', item: '描述', relationship: '态度', thread: '内容', place: '描述', rule: '说明', note: '内容' });
 export const hearsayMarker = /【(?:声称|猜测|推测|传闻|已推翻|秘密)】|【[^】\n]{1,12}(?:认为|知道)】/;
 const escapeRegExp = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -542,7 +604,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         // Hearsay in a current-state field moves to the note field, marked as it came.
         const note = noteFieldOf[targetKind];
         for (const key of currentStateFields[targetKind] || []) {
-            if (!note || key === note || key === '认知') continue;
+            if (!note || key === note || key === '认知' || key === '心境') continue;
             for (const incomingFields of [fields, added]) {
                 if (!incomingFields[key]) continue;
                 const mark = hearsayMarker.test(incomingFields[key]) ? '' : reportedSpeech(incomingFields[key], people);
@@ -553,11 +615,34 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
                 warnings.push(`「${name}」的${key}写的是传闻或猜测，已移到${note}`);
             }
         }
+        const incomingCardConf = typeof incoming.confidence === 'string' ? normalizeConfidence(incoming.confidence) : '';
+        const incomingClearConf = incoming.confidence === null || (typeof incoming.confidence === 'string' && clearMarker.test(text(incoming.confidence, 20)));
+        const incomingFieldConf = normalizeFieldConfidence(
+            incoming.fieldConfidence || (incoming.confidence && typeof incoming.confidence === 'object' ? incoming.confidence : null),
+            targetKind
+        );
+        const incomingEvidenceRaw = incoming.fieldEvidence ?? incoming.evidence;
+        const incomingFieldEv = incomingEvidenceRaw && typeof incomingEvidenceRaw === 'object' && !Array.isArray(incomingEvidenceRaw)
+            ? normalizeFieldEvidence(incomingEvidenceRaw, targetKind, floorTo)
+            : {};
+        const incomingScalarEv = typeof incomingEvidenceRaw === 'string' ? normalizeEvidenceEntry(incomingEvidenceRaw, floorTo) : null;
         if (!card) {
             for (const [key, value] of Object.entries(added)) fields[key] = appendText(fields[key], value);
             const initRelations = normalizeRelations(incoming.relations, name, aliases);
             if (!Object.keys(fields).length && !initRelations.length) { warnings.push(`「${name}」没有任何内容，已跳过`); return; }
-            card = normalizeCard({ id: `fact-${getHash(`${kind}|${name}|${now}|${index}`)}`, kind, name, aliases, triggers: incoming.triggers, relations: initRelations, causes: incoming.causes || incoming.causalFloors, fields, updatedAt: now, sourceStage: stageHash }, index);
+            const initEvidence = { ...incomingFieldEv };
+            if (incomingScalarEv && !Object.keys(initEvidence).length) {
+                const primaryKey = factFields[targetKind].find(key => fields[key]);
+                if (primaryKey) initEvidence[primaryKey] = incomingScalarEv;
+            }
+            card = normalizeCard({
+                id: `fact-${getHash(`${kind}|${name}|${now}|${index}`)}`, kind, name, aliases, triggers: incoming.triggers, relations: initRelations,
+                causes: incoming.causes || incoming.causalFloors, fields,
+                ...(incomingCardConf ? { confidence: incomingCardConf } : {}),
+                ...(Object.keys(incomingFieldConf).length ? { fieldConfidence: incomingFieldConf } : {}),
+                ...(Object.keys(initEvidence).length ? { fieldEvidence: initEvidence } : {}),
+                updatedAt: now, sourceStage: stageHash,
+            }, index);
             markState(card, transitionFields(kind).filter(key => card.fields[key]));
             facts.cards.push(card);
             touched.add(card.id);
@@ -565,7 +650,16 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
             return;
         }
         const before = { ...card.fields }, kept = [];
-        const metaBefore = { updatedAt: card.updatedAt, updatedBy: card.updatedBy, sourceStage: card.sourceStage, aliases: [...card.aliases], triggers: [...(card.triggers || [])], triggersBy: card.triggersBy || 'facts', ...(card.relations?.length ? { relations: card.relations.map(item => ({ ...item })) } : {}), ...(card.causalFloors ? { causalFloors: [...card.causalFloors] } : {}), asOf: { ...(card.asOf || {}) }, statusBy: card.statusBy };
+        const metaBefore = {
+            updatedAt: card.updatedAt, updatedBy: card.updatedBy, sourceStage: card.sourceStage,
+            aliases: [...card.aliases], triggers: [...(card.triggers || [])], triggersBy: card.triggersBy || 'facts',
+            ...(card.relations?.length ? { relations: card.relations.map(item => ({ ...item })) } : {}),
+            ...(card.causalFloors ? { causalFloors: [...card.causalFloors] } : {}),
+            confidence: card.confidence || '',
+            fieldConfidence: card.fieldConfidence ? { ...card.fieldConfidence } : null,
+            fieldEvidence: card.fieldEvidence ? structuredClone(card.fieldEvidence) : null,
+            asOf: { ...(card.asOf || {}) }, statusBy: card.statusBy,
+        };
         const after = { ...card.fields };
         const stateKeys = transitionFields(card.kind);
         const stale = (key, value) => {
@@ -615,9 +709,31 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
             ? mergeRelations(card.relations || [], incoming.relations, card.name, allAliases)
             : (newAliases.length && card.relations?.length ? normalizeRelations(card.relations, card.name, allAliases) : (card.relations || []));
         const relationsChanged = JSON.stringify(nextRelations) !== JSON.stringify(card.relations || []);
-        const changed = Object.keys(after).some(key => after[key] !== before[key]) || newAliases.length || triggersChanged || causesChanged || relationsChanged;
-        if (!changed) return;
         const moved = Object.keys(after).filter(key => after[key] !== before[key]);
+        const nextConfidence = incomingClearConf ? '' : (incomingCardConf || card.confidence || '');
+        const confidenceChanged = nextConfidence !== (card.confidence || '');
+        const nextFieldConf = { ...(card.fieldConfidence || {}) };
+        for (const key of clear) delete nextFieldConf[key];
+        for (const [key, level] of Object.entries(incomingFieldConf)) {
+            if (!overrideUser && card.userFields.includes(key) && card.fields[key]) continue;
+            nextFieldConf[key] = level;
+        }
+        const fieldConfClean = Object.keys(nextFieldConf).length ? nextFieldConf : null;
+        const fieldConfChanged = JSON.stringify(fieldConfClean) !== JSON.stringify(card.fieldConfidence || null);
+        const nextFieldEv = card.fieldEvidence ? structuredClone(card.fieldEvidence) : {};
+        for (const key of clear) delete nextFieldEv[key];
+        for (const [key, entry] of Object.entries(incomingFieldEv)) {
+            if (!overrideUser && card.userFields.includes(key) && card.fields[key] && !moved.includes(key)) continue;
+            nextFieldEv[key] = entry;
+        }
+        if (incomingScalarEv && !Object.keys(incomingFieldEv).length) {
+            const targetKeys = moved.length && moved.length <= 2 ? moved : [moved[0] || factFields[card.kind].find(key => after[key])].filter(Boolean);
+            for (const key of targetKeys) nextFieldEv[key] = incomingScalarEv;
+        }
+        const fieldEvClean = Object.keys(nextFieldEv).length ? nextFieldEv : null;
+        const fieldEvChanged = JSON.stringify(fieldEvClean) !== JSON.stringify(card.fieldEvidence || null);
+        const changed = moved.length > 0 || newAliases.length || triggersChanged || causesChanged || relationsChanged || confidenceChanged || fieldConfChanged || fieldEvChanged;
+        if (!changed) return;
         const compacted = moved.filter(key => after[key] && pastLimit(card.kind, key, before[key]) && !pastLimit(card.kind, key, after[key]));
         const relationsBefore = (card.relations || []).map(item => ({ ...item }));
         card.fields = after;
@@ -630,6 +746,18 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         if (causesChanged) {
             if (incomingCauses.length) card.causalFloors = incomingCauses;
             else delete card.causalFloors;
+        }
+        if (confidenceChanged) {
+            if (nextConfidence) card.confidence = nextConfidence;
+            else delete card.confidence;
+        }
+        if (fieldConfChanged) {
+            if (fieldConfClean) card.fieldConfidence = fieldConfClean;
+            else delete card.fieldConfidence;
+        }
+        if (fieldEvChanged) {
+            if (fieldEvClean) card.fieldEvidence = fieldEvClean;
+            else delete card.fieldEvidence;
         }
         markState(card, stateKeys.filter(key => moved.includes(key) && !compacted.includes(key)));
         card.updatedAt = now;
@@ -657,7 +785,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         let change = changes.find(item => item.cardId === keep.id);
         if (!change) {
             change = { cardId: keep.id, kind: keep.kind, name: keep.name, created: false, before: {}, after: {}, statusBefore: keep.status, statusAfter: keep.status, kept: [],
-                metaBefore: { updatedAt: keep.updatedAt, updatedBy: keep.updatedBy, sourceStage: keep.sourceStage, aliases: [...keep.aliases], triggers: [...(keep.triggers || [])], triggersBy: keep.triggersBy || 'facts', asOf: { ...(keep.asOf || {}) }, statusBy: keep.statusBy, floors: [...(keep.floors || [])] } };
+                metaBefore: { updatedAt: keep.updatedAt, updatedBy: keep.updatedBy, sourceStage: keep.sourceStage, aliases: [...keep.aliases], triggers: [...(keep.triggers || [])], triggersBy: keep.triggersBy || 'facts', confidence: keep.confidence || '', fieldConfidence: keep.fieldConfidence ? { ...keep.fieldConfidence } : null, fieldEvidence: keep.fieldEvidence ? structuredClone(keep.fieldEvidence) : null, asOf: { ...(keep.asOf || {}) }, statusBy: keep.statusBy, floors: [...(keep.floors || [])] } };
             changes.push(change);
         } else if (change.metaBefore && !change.metaBefore.floors) change.metaBefore.floors = [...(keep.floors || [])];
         const note = noteFieldOf[keep.kind];
@@ -666,6 +794,8 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
                 if (!change.created && !(key in change.before)) change.before[key] = '';
                 keep.fields[key] = remove.fields[key];
                 change.after[key] = keep.fields[key];
+                if (remove.fieldConfidence?.[key] && !keep.fieldConfidence?.[key]) keep.fieldConfidence = { ...(keep.fieldConfidence || {}), [key]: remove.fieldConfidence[key] };
+                if (remove.fieldEvidence?.[key] && !keep.fieldEvidence?.[key]) keep.fieldEvidence = { ...(keep.fieldEvidence || {}), [key]: structuredClone(remove.fieldEvidence[key]) };
             } else if (key === note && remove.fields[key] && !keep.userFields?.includes(key) && !String(keep.fields[key] || '').includes(remove.fields[key])) {
                 if (!change.created && !(key in change.before)) change.before[key] = keep.fields[key] || '';
                 keep.fields[key] = appendText(keep.fields[key], remove.fields[key]);
@@ -719,6 +849,83 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         if (!card || card.kind === 'note' || card.status !== 'retired') continue;
         setStatus(card, 'active', '恢复');
     }
+    // Deep consolidation conflict adjudication: settles previously open conflicts verified against raw-text evidence.
+    // Identity/status conflicts and user-locked fields are never auto-overwritten.
+    const resolvedConflicts = [];
+    for (const raw of Array.isArray(parsed?.resolveConflicts) ? parsed.resolveConflicts : []) {
+        const verdict = raw?.verdict === 'accept' || raw?.verdict === 'dismiss' ? raw.verdict : '';
+        if (!verdict) continue;
+        const targetId = text(raw?.id, 120);
+        const targetName = text(raw?.name, 200);
+        const targetField = text(raw?.field, 50);
+        const reason = text(raw?.reason, 200);
+        const openItem = (facts.conflicts || []).find(item => {
+            if (item.status !== 'open') return false;
+            if (targetId && item.id === targetId) return true;
+            if (!targetName) return false;
+            const cCard = facts.cards.find(c => c.id === item.cardId);
+            const nameMatch = normalizeName(item.name) === normalizeName(targetName) || (cCard && cardMatchesName(cCard, targetName));
+            if (!nameMatch) return false;
+            return !targetField || item.field === targetField;
+        });
+        if (!openItem) continue;
+        const card = facts.cards.find(item => item.id === openItem.cardId) || findCard(facts.cards, openItem.name);
+        if (verdict === 'accept') {
+            if (openItem.field === '身份' || openItem.field === '恢复' || openItem.field === '结束') {
+                warnings.push(`冲突「${openItem.name}·${openItem.field}」需由你亲自裁决，已保留待处理`);
+                continue;
+            }
+            if (!card || !factFields[card.kind].includes(openItem.field)) continue;
+            if (!overrideUser && card.userFields?.includes(openItem.field)) {
+                warnings.push(`「${card.name}」的${openItem.field}由你手动锁定，冲突保留由你裁决`);
+                continue;
+            }
+            const nextVal = text(raw?.value) || text(openItem.says);
+            if (!nextVal) continue;
+            let change = changes.find(item => item.cardId === card.id);
+            if (!change) {
+                change = {
+                    cardId: card.id, kind: card.kind, name: card.name, created: false, before: {}, after: {},
+                    statusBefore: card.status, statusAfter: card.status, kept: [],
+                    metaBefore: {
+                        updatedAt: card.updatedAt, updatedBy: card.updatedBy, sourceStage: card.sourceStage,
+                        aliases: [...card.aliases], triggers: [...(card.triggers || [])], triggersBy: card.triggersBy || 'facts',
+                        ...(card.relations?.length ? { relations: card.relations.map(item => ({ ...item })) } : {}),
+                        ...(card.causalFloors ? { causalFloors: [...card.causalFloors] } : {}),
+                        confidence: card.confidence || '',
+                        fieldConfidence: card.fieldConfidence ? { ...card.fieldConfidence } : null,
+                        fieldEvidence: card.fieldEvidence ? structuredClone(card.fieldEvidence) : null,
+                        asOf: { ...(card.asOf || {}) }, statusBy: card.statusBy,
+                    },
+                };
+                changes.push(change);
+            }
+            const prevVal = card.fields[openItem.field] || '';
+            if (prevVal !== nextVal) {
+                if (!change.created && !(openItem.field in change.before)) change.before[openItem.field] = prevVal;
+                card.fields[openItem.field] = nextVal;
+                change.after[openItem.field] = nextVal;
+                if (transitionFields(card.kind).includes(openItem.field)) markState(card, [openItem.field]);
+            }
+            card.fieldConfidence = { ...(card.fieldConfidence || {}), [openItem.field]: 'fact' };
+            if (reason) {
+                const ev = normalizeEvidenceEntry(reason, openItem.floorTo ?? floorTo);
+                if (ev) card.fieldEvidence = { ...(card.fieldEvidence || {}), [openItem.field]: ev };
+            }
+            card.updatedAt = now;
+            touched.add(card.id);
+        }
+        resolvedConflicts.push({
+            id: openItem.id, cardId: openItem.cardId, name: openItem.name, field: openItem.field,
+            verdict, reason,
+            prevStatus: openItem.status, prevResolvedAt: openItem.resolvedAt ?? null,
+            prevResolvedBy: openItem.resolvedBy ?? null, prevReason: openItem.resolutionReason ?? '',
+        });
+        openItem.status = verdict === 'accept' ? 'accepted' : 'dismissed';
+        openItem.resolvedAt = now;
+        openItem.resolvedBy = 'deep';
+        if (reason) openItem.resolutionReason = reason;
+    }
     for (const raw of Array.isArray(parsed?.conflicts) ? parsed.conflicts : []) {
         const name = text(raw?.name, 200), field = text(raw?.field, 50), says = text(raw?.says, 1000);
         if (!name || !says) continue;
@@ -753,7 +960,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         for (const source of read) facts.integrated[source.hash] = source.revision;
     }
     facts.lastRunAt = now;
-    if (!changes.length && !reflectionChanged && !read.length && !stageHash && !sweptStages.length && !conflictIds.length && !pastIds.size) return null;
+    if (!changes.length && !reflectionChanged && !read.length && !stageHash && !sweptStages.length && !conflictIds.length && !resolvedConflicts.length && !pastIds.size) return null;
     facts.revision += 1;
     for (const change of changes) {
         const card = facts.cards.find(item => item.id === change.cardId);
@@ -771,10 +978,11 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', stageHash =
         recordChangeTransitions(card, change, { floor: Number.isInteger(floorTo) ? floorTo : null, at: now, entryId, floors });
         // The undo record keeps only what this change moved (aliases, state floors, who set the status, stage).
         const meta = change.metaBefore;
-        if (meta) for (const key of ['aliases', 'triggers', 'triggersBy', 'relations', 'causalFloors', 'asOf', 'statusBy', 'sourceStage', 'floors']) if (JSON.stringify(meta[key] ?? null) === JSON.stringify(card[key] ?? null)) delete meta[key];
+        if (meta) for (const key of ['aliases', 'triggers', 'triggersBy', 'relations', 'causalFloors', 'confidence', 'fieldConfidence', 'fieldEvidence', 'asOf', 'statusBy', 'sourceStage', 'floors']) if (JSON.stringify((meta[key] === '' ? null : meta[key]) ?? null) === JSON.stringify((card[key] === '' ? null : card[key]) ?? null)) delete meta[key];
     }
     const entry = { id: entryId, at: now, trigger, stageHash, ...(sweptStages.length ? { deepStages: sweptStages } : {}), taskId, changes,
         floorBefore, floorFrom: from, floorTo: Number.isInteger(floorTo) ? floorTo : null, sources: read, conflicts: conflictIds,
+        ...(resolvedConflicts.length ? { resolvedConflicts } : {}),
         reflectionBefore, reflectionAfter: reflectionChanged ? { ...facts.reflection } : null, warnings, undone: false };
     facts.history.push(entry);
     facts.history = facts.history.slice(-60);
@@ -804,10 +1012,22 @@ export function undoFactsUpdate(facts, entryId = null, now = new Date().toISOStr
         }
         card.status = change.statusBefore || card.status;
         if (change.metaBefore && !editedSince) {
-            Object.assign(card, change.metaBefore, { ...(change.metaBefore.aliases ? { aliases: [...change.metaBefore.aliases] } : {}), ...(change.metaBefore.triggers ? { triggers: [...change.metaBefore.triggers] } : {}), ...(change.metaBefore.relations ? { relations: change.metaBefore.relations.map(item => ({ ...item })) } : {}), ...(change.metaBefore.causalFloors ? { causalFloors: [...change.metaBefore.causalFloors] } : {}), ...(change.metaBefore.asOf ? { asOf: { ...change.metaBefore.asOf } } : {}), ...(change.metaBefore.floors ? { floors: [...change.metaBefore.floors] } : {}) });
+            Object.assign(card, change.metaBefore, {
+                ...(change.metaBefore.aliases ? { aliases: [...change.metaBefore.aliases] } : {}),
+                ...(change.metaBefore.triggers ? { triggers: [...change.metaBefore.triggers] } : {}),
+                ...(change.metaBefore.relations ? { relations: change.metaBefore.relations.map(item => ({ ...item })) } : {}),
+                ...(change.metaBefore.causalFloors ? { causalFloors: [...change.metaBefore.causalFloors] } : {}),
+                ...(change.metaBefore.fieldConfidence ? { fieldConfidence: { ...change.metaBefore.fieldConfidence } } : {}),
+                ...(change.metaBefore.fieldEvidence ? { fieldEvidence: structuredClone(change.metaBefore.fieldEvidence) } : {}),
+                ...(change.metaBefore.asOf ? { asOf: { ...change.metaBefore.asOf } } : {}),
+                ...(change.metaBefore.floors ? { floors: [...change.metaBefore.floors] } : {}),
+            });
             if ('causalFloors' in change.metaBefore && !change.metaBefore.causalFloors?.length) delete card.causalFloors;
             if ('relations' in change.metaBefore && !change.metaBefore.relations?.length) delete card.relations;
             else if (change.relationsAfter && !('relations' in change.metaBefore)) delete card.relations;
+            if ('confidence' in change.metaBefore && !change.metaBefore.confidence) delete card.confidence;
+            if ('fieldConfidence' in change.metaBefore && !change.metaBefore.fieldConfidence) delete card.fieldConfidence;
+            if ('fieldEvidence' in change.metaBefore && !change.metaBefore.fieldEvidence) delete card.fieldEvidence;
         }
         else if (!editedSince) card.updatedAt = now;
         else if (change.metaBefore?.asOf) card.asOf = { ...change.metaBefore.asOf };
@@ -823,6 +1043,16 @@ export function undoFactsUpdate(facts, entryId = null, now = new Date().toISOStr
     if (Number.isInteger(entry.floorBefore) && entry.floorTo != null) facts.lastIntegratedFloor = entry.floorBefore;
     if (facts.integrated) for (const source of entry.sources || []) delete facts.integrated[source.hash];
     if (entry.conflicts?.length) facts.conflicts = (facts.conflicts || []).filter(item => !entry.conflicts.includes(item.id));
+    if (Array.isArray(entry.resolvedConflicts) && entry.resolvedConflicts.length) {
+        for (const rec of entry.resolvedConflicts) {
+            const item = (facts.conflicts || []).find(c => c.id === rec.id);
+            if (!item) continue;
+            item.status = rec.prevStatus || 'open';
+            if (rec.prevResolvedAt) item.resolvedAt = rec.prevResolvedAt; else delete item.resolvedAt;
+            if (rec.prevResolvedBy) item.resolvedBy = rec.prevResolvedBy; else delete item.resolvedBy;
+            if (rec.prevReason) item.resolutionReason = rec.prevReason; else delete item.resolutionReason;
+        }
+    }
     entry.undone = true;
     entry.undoneAt = now;
     facts.revision += 1;
@@ -854,7 +1084,7 @@ export function resolveConflict(facts, conflictId, choice, now = new Date().toIS
 }
 
 // A user edit of one card: fields are the new values; a changed field is protected from later 整理.
-export function editCard(facts, cardId, { name, aliases, triggers, relations, fields = {}, status, pinned } = {}, now = new Date().toISOString()) {
+export function editCard(facts, cardId, { name, aliases, triggers, relations, confidence, fieldConfidence, fieldEvidence, fields = {}, status, pinned } = {}, now = new Date().toISOString()) {
     const card = facts.cards.find(item => item.id === cardId);
     if (!card) return null;
     const before = { ...card.fields }, statusBefore = card.status;
@@ -869,12 +1099,30 @@ export function editCard(facts, cardId, { name, aliases, triggers, relations, fi
         if (nextRel.length) card.relations = nextRel;
         else delete card.relations;
     }
+    if (confidence !== undefined) {
+        const cleanConf = normalizeConfidence(confidence);
+        if (cleanConf) card.confidence = cleanConf;
+        else delete card.confidence;
+    }
+    if (fieldConfidence && typeof fieldConfidence === 'object') {
+        const cleanFc = normalizeFieldConfidence(fieldConfidence, card.kind);
+        if (Object.keys(cleanFc).length) card.fieldConfidence = cleanFc;
+        else delete card.fieldConfidence;
+    }
+    if (fieldEvidence && typeof fieldEvidence === 'object') {
+        const cleanFe = normalizeFieldEvidence(fieldEvidence, card.kind);
+        if (Object.keys(cleanFe).length) card.fieldEvidence = cleanFe;
+        else delete card.fieldEvidence;
+    }
     for (const key of factFields[card.kind]) {
         if (!(key in fields)) continue;
         const value = text(fields[key]);
         if (value === card.fields[key]) continue;
         card.fields[key] = value;
         if (!card.userFields.includes(key)) card.userFields.push(key);
+        if (card.fieldConfidence?.[key] && card.fieldConfidence[key] !== 'fact') {
+            card.fieldConfidence = { ...card.fieldConfidence, [key]: 'fact' };
+        }
     }
     if ((status === 'active' || status === 'retired') && status !== card.status) { card.status = status; card.statusBy = 'user'; }
     if (typeof pinned === 'boolean') card.pinned = pinned;
@@ -911,7 +1159,13 @@ export function mergeCards(facts, keepId, removeId, now = new Date().toISOString
     keep.triggers = normalizeTriggers([...(keep.triggers || []), ...(remove.triggers || [])], keep.name, keep.aliases);
     const mergedRelations = mergeRelations(keep.relations || [], remove.relations || [], keep.name, keep.aliases);
     if (mergedRelations.length) keep.relations = mergedRelations;
-    for (const key of factFields[keep.kind]) if (!keep.fields[key] && remove.fields[key]) keep.fields[key] = remove.fields[key];
+    for (const key of factFields[keep.kind]) {
+        if (!keep.fields[key] && remove.fields[key]) {
+            keep.fields[key] = remove.fields[key];
+            if (remove.fieldConfidence?.[key] && !keep.fieldConfidence?.[key]) keep.fieldConfidence = { ...(keep.fieldConfidence || {}), [key]: remove.fieldConfidence[key] };
+            if (remove.fieldEvidence?.[key] && !keep.fieldEvidence?.[key]) keep.fieldEvidence = { ...(keep.fieldEvidence || {}), [key]: structuredClone(remove.fieldEvidence[key]) };
+        }
+    }
     keep.pinned = keep.pinned || remove.pinned;
     keep.updatedAt = now;
     keep.updatedBy = 'user';

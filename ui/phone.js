@@ -66,6 +66,7 @@ const APP_STYLES = {
   engines: ['engines-app.css', 'phone'],
   paint: ['paint-app.css', 'phone'],
   notes: ['notes-app.css', false],
+  forum: ['forum-app.css', false],
 };
 const APP_STYLE_TIMEOUT_MS = 2500;
 const APP_STYLE_RETRY_MS = 2000;

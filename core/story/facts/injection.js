@@ -9,7 +9,7 @@
  * When the budget runs out, the least relevant cards step down one rung at a time (one line → name only → left out),
  * the scene last. A card is never cut in the middle.
  */
-import { cardCausalFloors, cardEffectFloors, cardInvolvesPerson, cardMentions, cardTriggerHits, clip, describeCard, factFields, factKindLabels, injectionBudget, isOpenThread, isUserPersonaCard, latestFloor, normalizeName, resolvePlaceHierarchy, storyOrder } from './model.js';
+import { cardCausalFloors, cardEffectFloors, cardInvolvesPerson, cardMentions, cardTriggerHits, clip, factFields, factKindLabels, hearsayMarker, injectionBudget, isOpenThread, isUserPersonaCard, latestFloor, normalizeName, resolvePlaceHierarchy, storyOrder } from './model.js';
 import { formatSceneFrameLine } from './scene-frame.js';
 
 // The section goes near the latest message as a block of its own (it changes from round to round, and whatever follows
@@ -64,18 +64,30 @@ export function describeTimeline(card, { max = 2 } = {}) {
     return '曾经：' + [...byField.entries()].map(([field, list]) => `${field} ${list.map(item => `${clip(item.from, 24)}${when(item)}`).join('、')}`).join('；');
 }
 
-const cardHead = card => `${factKindLabels[card.kind]} ${card.name}${card.aliases.length ? `（${card.aliases.join('、')}）` : ''}${card.status === 'retired' ? '（已结束）' : ''}`;
+const confidencePrefix = level => level === 'guess' ? '【推测】' : level === 'claim' ? '【自述】' : '';
+const formatFieldValue = (card, key) => {
+    const val = String(card?.fields?.[key] || '');
+    if (!val) return '';
+    const level = card?.fieldConfidence?.[key] || '';
+    const prefix = level && !hearsayMarker.test(val) ? confidencePrefix(level) : '';
+    return `${prefix}${val}`;
+};
+const cardHead = card => {
+    const guessTag = card.confidence === 'guess' && !Object.values(card.fields || {}).some(v => hearsayMarker.test(String(v || ''))) ? '（推测）' : '';
+    return `${factKindLabels[card.kind]} ${card.name}${card.aliases.length ? `（${card.aliases.join('、')}）` : ''}${card.status === 'retired' ? '（已结束）' : ''}${guessTag}`;
+};
 // Every field, and the last `timeline` changes.
 export function renderFactCardLine(card, { timeline = 2 } = {}) {
-    const body = [describeCard(card), describeTimeline(card, { max: timeline })].filter(Boolean).join('；');
+    const fieldsBody = factFields[card.kind].filter(key => card.fields[key]).map(key => `${key} ${formatFieldValue(card, key)}`).join('；');
+    const body = [fieldsBody, describeTimeline(card, { max: timeline })].filter(Boolean).join('；');
     return `${cardHead(card)}${body ? '：' + body : ''}`;
 }
 // One line of what is the case now; a card with none of those fields gives its first field instead.
-const shortFields = { person: ['处境', '目标', '认知'], relationship: ['当前关系'], place: ['所属', '常在此处'], item: ['持有者'], thread: ['状态', '起因', '结果', '参与者'], rule: ['说明'], note: ['内容'] };
+const shortFields = { person: ['处境', '心境', '目标', '认知'], relationship: ['当前关系', '态度'], place: ['所属', '常在此处'], item: ['持有者'], thread: ['状态', '起因', '结果', '参与者'], rule: ['说明'], note: ['内容'] };
 export function renderFactCardShort(card) {
     let keys = (shortFields[card.kind] || []).filter(key => card.fields[key]);
     if (!keys.length) { const first = factFields[card.kind].find(key => card.fields[key]); keys = first ? [first] : []; }
-    const body = keys.map(key => `${key} ${card.fields[key]}`).join('；');
+    const body = keys.map(key => `${key} ${formatFieldValue(card, key)}`).join('；');
     return `${cardHead(card)}${body ? '：' + body : ''}`;
 }
 

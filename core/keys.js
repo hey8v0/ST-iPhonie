@@ -24,6 +24,13 @@ export function validateKey(engine,value){if(!engines.includes(engine))throw Err
  return checkKey(cleanKey(value));}
 /** The last characters of a key, to tell which key is saved without showing it. */
 export const keyTail=key=>key&&key.length>=8?key.slice(-4):'';
+/** Non-reversible short fingerprint of one key (for user-defined key notes without storing secrets). */
+export function keyFingerprint(key){
+ const s=String(key??'');if(!s)return '';
+ let h1=0x811c9dc5,h2=0x9e3779b1;
+ for(let i=0;i<s.length;i++){const c=s.charCodeAt(i);h1=Math.imul(h1^c,0x01000193)>>>0;h2=Math.imul(h2^(c+i),0x85ebca6b)>>>0;}
+ return h1.toString(36)+'_'+h2.toString(36);
+}
 export class LocalKeyStore{
  constructor(scope,storage=()=>globalThis.localStorage){this.prefix='sttts.keys.v1:'+encodeURIComponent(scope)+':';this.storage=storage;}
  load(){const result=new Map();let storage;try{storage=this.storage();for(const engine of engines){const value=storage.getItem(this.prefix+engine);if(value){try{const key=validateKey(engine,value);if(key)result.set(engine,key);}catch{}}}}catch{throw Error('浏览器无法读取已保存的密钥，请在引擎设置重新填写');}return result;}

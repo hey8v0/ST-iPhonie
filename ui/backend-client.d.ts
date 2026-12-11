@@ -189,7 +189,8 @@ export interface Settings {
     draw: DrawSettings;
     chat: ChatSettings;
     moments: MomentsSettings;
-    forum: {auto: boolean; every: number; dailyMax: number};
+    forum: {auto: boolean; every: number; dailyMax: number; images: boolean};
+    keyNotes?: Record<string, Record<string, string>>;
     calls: CallsSettings;
     assistant: AssistantSettings;
     sounds: SoundSettings;
@@ -402,7 +403,7 @@ export interface MomentsSettings { auto: boolean; every: number; dailyMax: numbe
 export interface ChatProfile { name: string; status: 'online' | 'qme' | 'busy' | 'away' | 'hidden'; statusText: string; signature: string; bubble: 'default' | 'candy' | 'mint' | 'night' | 'ink'; frame: 'none' | 'star' | 'cat' | 'flower' | 'halo'; background: 'none' | 'clouds' | 'stars' | 'grid' | 'sakura'; backgroundPhoto: string; }
 /** 论坛: a post by a character, a stranger (any screen name) or the user ('me'); heat is how many have looked. */
 export interface ForumReply { id: string; from: string; to?: string; text: string; at: number; }
-export interface ForumPost { id: string; kind: 'forum'; author: string; title: string; text: string; at: number; source: 'auto' | 'me'; autoBatch?: string; likes: number; liked: boolean; heat: number; replies: ForumReply[]; }
+export interface ForumPost { id: string; kind: 'forum'; author: string; title: string; text: string; at: number; source: 'auto' | 'me'; autoBatch?: string; likes: number; liked: boolean; heat: number; replies: ForumReply[]; photoId?: string; imageTags?: string; imageVersions?: string[]; imageState?: 'waiting' | 'done' | 'failed'; imageNote?: string; imageRemoved?: boolean; }
 /** 查手机: a character's phone as the model made it up. */
 export interface PeekSnapshot { id: string; kind: 'peek'; name: string; at: number; chats: Array<{ with: string; lines: Array<{ from: string; text: string }> }>; searches: string[]; notes: Array<{ title: string; text: string }>; photos: PeekPicture[]; cart: Array<{ name: string; price: number; note: string }>; calls?: Array<{ with: string; dir: 'in' | 'out' | 'missed'; long: string }>; events?: Array<{ when: string; what: string }>; songs?: Array<{ title: string; artist: string }>; wallpaper?: PeekPicture; }
 export interface PeekPicture { text: string; tags: string; photoId?: string; imageVersions?: string[]; state?: 'waiting' | 'done' | 'failed'; note?: string; }
@@ -822,8 +823,12 @@ export interface BackendFacade {
     keyHint(engine: KeyEngine): string;
     /** Several keys (Fish): how many, which one is in use (1-based) and how many were refused while this page is open. */
     keyPool(engine: Engine): { count: number; current: number; refused: number } | null;
-    /** The saved keys of a voice engine: last 4 characters, whether in use, whether refused while this page is open. */
-    keyList(engine: Engine): Array<{ tail: string; current: boolean; refused: boolean }>;
+    /** The saved keys of a voice engine: last 4 characters, optional note, whether in use, whether refused while this page is open. */
+    keyList(engine: Engine): Array<{ tail: string; current: boolean; refused: boolean; note?: string }>;
+    /** Optional user note for one saved key (engine + optional index or text preset id). */
+    keyNote(engine: KeyEngine, selector?: number | string): string;
+    /** Sets or clears a user note for one saved key (stored by non-reversible fingerprint, never raw key). */
+    setKeyNote(engine: KeyEngine, note: string, selector?: number | string): string;
     /** Adds keys (several, one per line) after those saved; returns how many were new. */
     addKeys(engine: Engine, value: string): number;
     /** Deletes the saved key at this place in keyList (0-based). */
@@ -1204,7 +1209,8 @@ export interface BackendFacade {
     getForumPost(id: string): Promise<ForumPost | null>;
     /** The latest 热搜 topics. */
     forumHot(): Promise<string[]>;
-    postForum(post: { title?: string; text: string }): Promise<ForumPost>;
+    postForum(post: { title?: string; text?: string; photoId?: string }): Promise<ForumPost>;
+    forumPickImage(id: string, photoId: string, replace?: boolean): Promise<ForumPost>;
     replyForum(id: string, reply: { text: string; to?: string }): Promise<{ post: ForumPost; reply: ForumReply }>;
     likeForum(id: string, on?: boolean): Promise<ForumPost>;
     deleteForumReply(id: string, replyId: string): Promise<ForumPost>;
@@ -1491,6 +1497,7 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     forumRefresh(): Promise<ForumPost[]>;
     forumReact(id: string): Promise<ForumPost>;
     forumReply(id: string, replyId: string): Promise<ForumPost>;
+    forumDrawImage(id: string, allowPaid?: boolean, tags?: string): Promise<string | null>;
     forumBusy(): boolean;
     /** 查手机: looks into a character's phone (a new snapshot). */
     /** keep: 接着上次看 — only what is new since last time, put onto the phone as last seen. */

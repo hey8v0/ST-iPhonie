@@ -55,10 +55,28 @@ export function parseFactCards(raw) {
     const conflicts = (Array.isArray(data.conflicts) ? data.conflicts : [])
         .filter(item => item && typeof item === 'object' && typeof item.name === 'string' && typeof item.says === 'string')
         .map(item => ({ name: item.name, field: typeof item.field === 'string' ? item.field : '', says: item.says }));
+    // Deep consolidation conflict adjudication against raw-text evidence: { id?, name, field, verdict: 'accept'|'dismiss', value?, reason? }.
+    const resolveConflicts = (Array.isArray(data.resolveConflicts) ? data.resolveConflicts : [])
+        .filter(item => item && typeof item === 'object' && (typeof item.name === 'string' || typeof item.id === 'string'))
+        .map(item => {
+            const rawVerdict = String(item.verdict ?? item.choice ?? item.action ?? '').trim().toLowerCase();
+            const verdict = rawVerdict === 'accept' || rawVerdict === '采用' || rawVerdict === '采纳' ? 'accept'
+                : rawVerdict === 'dismiss' || rawVerdict === 'keep' || rawVerdict === '保留' || rawVerdict === '驳回' ? 'dismiss'
+                : '';
+            return {
+                ...(typeof item.id === 'string' && item.id ? { id: item.id } : {}),
+                name: typeof item.name === 'string' ? item.name : '',
+                field: typeof item.field === 'string' ? item.field : '',
+                verdict,
+                ...(typeof item.value === 'string' ? { value: item.value } : {}),
+                ...(typeof item.reason === 'string' ? { reason: item.reason } : {}),
+            };
+        })
+        .filter(item => item.verdict);
     // Two cards confirmed to be the same entity (e.g. an early alias/disguise revealed later): { into, from }.
     const merge = (Array.isArray(data.merge) ? data.merge : [])
         .filter(item => item && typeof item === 'object' && typeof item.into === 'string' && typeof item.from === 'string')
         .map(item => ({ into: item.into, from: item.from }));
-    if (!Array.isArray(data.cards) && !merge.length && !retired.length && !revived.length && !Object.keys(reflection).length && !conflicts.length) throw new Error('整理结果里没有 cards、retired 或 reflection。');
-    return { cards, merge, retired, revived, reflection, conflicts };
+    if (!Array.isArray(data.cards) && !merge.length && !retired.length && !revived.length && !Object.keys(reflection).length && !conflicts.length && !resolveConflicts.length) throw new Error('整理结果里没有 cards、retired 或 reflection。');
+    return { cards, merge, retired, revived, reflection, conflicts, resolveConflicts };
 }

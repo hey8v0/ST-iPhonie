@@ -502,10 +502,20 @@ export function storyApp(ctx) {
     return parts.length >= 2 ? [parts[0], parts.slice(1).join(' / ')] : null;
   }
 
+  const CONF_LABEL = { fact: '实锤', claim: '自述', guess: '推测' };
+  const confPillHTML = (level, { showFact = false } = {}) => {
+    if (!level || (!showFact && level === 'fact')) return '';
+    const label = CONF_LABEL[level];
+    if (!label) return '';
+    return `<span class="story-conf-badge is-${esc(level)}">${esc(label)}</span>`;
+  };
+  const splitMilestones = raw => String(raw || '').split(/[；;]+/).map(s => s.trim()).filter(Boolean);
+
   /** Renders a fact card with a distinct visual archetype per kind so users tell kinds apart at a glance. */
   function renderFactCardHTML(card, placeCards) {
     const f = card.fields || {};
-    const statusPills = `${card.pinned ? '<span class="story-pill solid">置顶</span>' : card.injected ? '<span class="story-pill accent">已注入</span>' : ''}${card.status === 'retired' ? '<span class="story-pill">已结束</span>' : ''}`;
+    const confPill = confPillHTML(card.confidence, { showFact: false });
+    const statusPills = `${card.pinned ? '<span class="story-pill solid">置顶</span>' : card.injected ? '<span class="story-pill accent">已注入</span>' : ''}${confPill}${card.status === 'retired' ? '<span class="story-pill">已结束</span>' : ''}`;
     const footerMeta = (card.aliases?.length || card.userFields?.length) ? `<span class="story-card-meta">
       ${card.aliases?.length ? `<span>别名：${esc(card.aliases.slice(0, 3).join(' / '))}</span>` : ''}
       ${card.userFields?.length ? `<span>已锁定 ${card.userFields.length} 项</span>` : ''}
@@ -514,7 +524,8 @@ export function storyApp(ctx) {
     if (card.kind === 'person') {
       const initial = Array.from(String(card.name || '?').trim())[0] || '?';
       const situation = String(f.处境 || '').trim();
-      const extra = ['目标', '性格', '外貌', '持有', '认知']
+      const mood = String(f.心境 || '').trim();
+      const extra = ['目标', '认知', '性格', '持有', '外貌']
         .map(k => (String(f[k] || '').trim() ? `${k}：${String(f[k]).trim()}` : ''))
         .filter(Boolean).slice(0, 2).join(' · ');
       return `<button type="button" class="story-card story-dossier-card is-person" data-fact-kind="person" data-action="open-fact" data-id="${esc(card.id)}">
@@ -527,7 +538,8 @@ export function storyApp(ctx) {
               ${statusPills}
             </span>
             ${situation ? `<span class="story-person-status"><i aria-hidden="true"></i><span>${esc(situation)}</span></span>` : ''}
-            ${extra ? `<p class="story-card-body">${esc(extra)}</p>` : (!situation ? '<p class="story-card-body">（点击查看或补充人物档案）</p>' : '')}
+            ${mood ? `<span class="story-person-mood"><strong>心境</strong><span>${esc(mood)}</span></span>` : ''}
+            ${extra ? `<p class="story-card-body">${esc(extra)}</p>` : (!situation && !mood ? '<p class="story-card-body">（点击查看或补充人物档案）</p>' : '')}
             ${footerMeta}
           </span>
         </span>
@@ -539,6 +551,7 @@ export function storyApp(ctx) {
       const currentRel = String(f.当前关系 || '').trim();
       const baseRel = String(f.基础关系 || '').trim();
       const attitude = String(f.态度 || '').trim();
+      const milestones = splitMilestones(f.经历);
       return `<button type="button" class="story-card story-dossier-card is-relationship" data-fact-kind="relationship" data-action="open-fact" data-id="${esc(card.id)}">
         <span class="story-card-head">
           <span class="story-kind-badge" data-kind="relationship">${icon('chain')}<span>${esc(card.kindLabel)}</span></span>
@@ -551,7 +564,8 @@ export function storyApp(ctx) {
           <span class="story-rel-actor">${esc(pair[1])}</span>
         </span>` : `<span class="story-card-title">${esc(card.name)}</span>`}
         ${currentRel ? `<span class="story-rel-state">${esc(currentRel)}</span>` : ''}
-        ${attitude ? `<p class="story-card-body">${esc(attitude)}</p>` : (!currentRel ? '<p class="story-card-body">（点击补充双方态度与关系变化）</p>' : '')}
+        ${attitude ? `<p class="story-card-body">${esc(attitude)}</p>` : (!currentRel && !milestones.length ? '<p class="story-card-body">（点击补充双方态度与关系变化）</p>' : '')}
+        ${milestones.length ? `<span class="story-rel-milestone-preview"><strong>经历 · ${milestones.length}</strong><span>${esc(milestones.at(-1))}</span></span>` : ''}
         ${footerMeta}
       </button>`;
     }
@@ -1429,6 +1443,7 @@ export function storyApp(ctx) {
         <span class="story-kind-badge" data-kind="${esc(card.kind)}">${icon(KIND_ICON[card.kind] || 'book')}<span>${esc(card.kindLabel)}</span></span>
         ${card.pinned ? '<span class="story-pill solid">置顶常驻</span>' : ''}
         ${card.injected ? '<span class="story-pill accent">本轮已注入</span>' : ''}
+        ${confPillHTML(card.confidence, { showFact: true })}
         ${card.status === 'retired' ? '<span class="story-pill">已结束</span>' : ''}
       </div>
       ${placeInfo?.pathText ? `<div class="story-place-crumb is-detail">${icon('pin')}<span>${esc(placeInfo.pathText)}</span></div>` : ''}
@@ -1438,10 +1453,25 @@ export function storyApp(ctx) {
         ${card.relations?.length ? `<div><strong>关联</strong>：${esc(card.relations.map(r => `${r.rel || '关联'} → ${r.target}`).join('、'))}</div>` : ''}
       </div>` : ''}
       ${entries.length ? `<div class="story-fact-fields">
-        ${entries.map(([key, val]) => `<div class="story-fact-block">
-          <div class="story-fact-block-label"><span>${esc(key)}</span>${locked.has(key) ? '<span class="story-field-lock">手动锁定</span>' : ''}</div>
-          <p>${esc(val)}</p>
-        </div>`).join('')}
+        ${entries.map(([key, val]) => {
+          const fConf = card.fieldConfidence?.[key] || '';
+          const fEv = card.fieldEvidence?.[key];
+          const milestones = card.kind === 'relationship' && key === '经历' ? splitMilestones(val) : [];
+          const bodyHtml = milestones.length > 1
+            ? `<ul class="story-milestone-list">${milestones.map(item => `<li>${esc(item)}</li>`).join('')}</ul>`
+            : `<p>${esc(val)}</p>`;
+          const evHtml = fEv?.quote
+            ? `<div class="story-field-evidence">${icon('book')}<span>依据${Number.isInteger(fEv.floor) ? `（第 ${fEv.floor} 楼）` : ''}：${esc(fEv.quote)}</span></div>`
+            : '';
+          return `<div class="story-fact-block">
+            <div class="story-fact-block-label">
+              <span>${esc(key)}</span>
+              <span class="story-fact-block-badges">${confPillHTML(fConf, { showFact: true })}${locked.has(key) ? '<span class="story-field-lock">手动锁定</span>' : ''}</span>
+            </div>
+            ${bodyHtml}
+            ${evHtml}
+          </div>`;
+        }).join('')}
       </div>` : '<div class="story-scene-box"><div>这张卡片还没有填写具体内容，点右上角「⋯ → 编辑卡片」即可补充。</div></div>'}
       ${childPlaces.length ? `<div class="story-fact-block">
         <div class="story-fact-block-label"><span>下级地点（${childPlaces.length}）</span></div>
@@ -1520,6 +1550,7 @@ export function storyApp(ctx) {
         ${field('别名（顿号或逗号分隔）', input('cardAliases', (existingCard?.aliases || []).join('、'), 'text', 'placeholder="小名、称号或外号"'))}
         ${field('触发词（提到这些词时自动带入）', input('cardTriggers', (existingCard?.triggers || []).join('、'), 'text', 'placeholder="可选"'))}
         ${currentKind !== 'note' ? field('跨卡关联（格式 关系:卡名，顿号分隔，用于图谱联想）', input('cardRelations', (existingCard?.relations || []).map(r => `${r.rel || '关联'}:${r.target}`).join('、'), 'text', 'placeholder="例如：持有:青玉佩、签署:封锁令"')) : ''}
+        ${currentKind !== 'note' ? field('整体置信度（可选）', select('cardConfidence', existingCard?.confidence || '', [['', '默认（按字段判断）'], ['fact', '实锤（明确事实）'], ['claim', '自述（人物说法/传闻）'], ['guess', '推测（尚待核实）']])) : ''}
         ${(meta.fields || []).map(k => {
           const hint = meta.hints?.[k] || '';
           const lockTag = locked.has(k) ? '<span class="story-field-lock">手动锁定</span>' : '';
@@ -1547,6 +1578,8 @@ export function storyApp(ctx) {
         }
         const relInput = sheet.body.querySelector('[data-field="cardRelations"]');
         const relations = relInput ? split(relInput.value) : undefined;
+        const confInput = sheet.body.querySelector('[data-field="cardConfidence"]');
+        const confidence = confInput ? confInput.value : undefined;
         await ctx.api.storySaveFactCard({
           ...(existingCard?.id ? { id: existingCard.id } : {}),
           kind: currentKind,
@@ -1554,6 +1587,7 @@ export function storyApp(ctx) {
           aliases: split(sheet.body.querySelector('[data-field="cardAliases"]')?.value),
           triggers: split(sheet.body.querySelector('[data-field="cardTriggers"]')?.value),
           ...(relations !== undefined ? { relations } : {}),
+          ...(confidence !== undefined ? { confidence } : {}),
           fields,
           pinned: !!sheet.body.querySelector('[data-field="cardPinned"]')?.checked,
           status: sheet.body.querySelector('[data-field="cardEnded"]')?.checked ? 'retired' : 'active',
@@ -1627,10 +1661,19 @@ export function storyApp(ctx) {
 
   function openFactsHistoryDialog() {
     const history = snap?.facts?.history || [];
-    openSheet('事实变化与撤回', history.length ? `<div class="story-sheet-stack">${history.slice(0, 20).map(h => `<div class="story-draft-card">
-      <div class="story-card-head"><strong>${esc(h.label || h.kind || '事实更新')}</strong><span class="story-pill">${esc(formatTime(h.at))}</span></div>
-      <p style="margin:0;font-size:12.5px;color:var(--ink2)">涉及 ${(h.changes || []).length} 处改动</p>
-    </div>`).join('')}</div>` : '<div class="story-scene-box"><div>还没有整理历史记录。</div></div>', [
+    const triggerTitle = h => h.label || ({ deep: '深度对账', deep_manual: '深度对账', facts: '整理事实', manual: '整理事实', review: '审阅应用', user: '手动编辑', import: '旧档导入' }[h.trigger] || h.kind || '事实更新');
+    openSheet('事实变化与撤回', history.length ? `<div class="story-sheet-stack">${history.slice(0, 20).map(h => {
+      const resolvedCount = Array.isArray(h.resolvedConflicts) ? h.resolvedConflicts.length : 0;
+      const summaryLine = [
+        `涉及 ${(h.changes || []).length} 处改动`,
+        resolvedCount ? `自动裁决 ${resolvedCount} 处冲突` : '',
+        h.undone ? '已撤回' : '',
+      ].filter(Boolean).join(' · ');
+      return `<div class="story-draft-card">
+        <div class="story-card-head"><strong>${esc(triggerTitle(h))}</strong><span class="story-pill">${esc(formatTime(h.at))}</span></div>
+        <p style="margin:0;font-size:12.5px;color:var(--ink2)">${esc(summaryLine)}</p>
+      </div>`;
+    }).join('')}</div>` : '<div class="story-scene-box"><div>还没有整理历史记录。</div></div>', [
       ...(snap?.facts?.canUndo ? [{ label: '撤回上一次整理', style: 'danger', onClick: async sheet => { await ctx.api.storyUndoFacts(); ctx.notify('已撤回上一次事实整理'); sheet.close(); refresh(); } }] : []),
       { label: '关闭', style: 'secondary', onClick: sheet => sheet.close() },
     ]);
@@ -1709,7 +1752,7 @@ export function storyApp(ctx) {
           deepAuto: chk('factsDeepAuto'),
           review: chk('factsReview'),
           everySummaries: Math.max(1, Number(val('factsEvery') || 6)),
-          idleMinutes: Math.max(0, Number(val('factsIdle') || 0)),
+          idleMinutes: 0,
           injectReflection: chk('factsReflection'),
         },
         vector: {
@@ -1799,57 +1842,82 @@ export function storyApp(ctx) {
         ${toggle('factsDeepAuto', '阶段总结后自动深度对账', fs.deepAuto !== false)}
         ${toggle('factsReview', '整理结果先放入草稿审核', !!fs.review)}
         ${field('每累积几条摘要整理一次', input('factsEvery', fs.everySummaries ?? 6, 'number', 'min="1" max="50"'))}
-        ${field('空闲几分钟后整理（0 关闭）', input('factsIdle', fs.idleMinutes ?? 10, 'number', 'min="0" max="240"'))}
         ${toggle('factsReflection', '同时注入主线与线索脉络', fs.injectReflection !== false)}
         ${snap?.facts?.legacy?.available ? btn('import-legacy-facts', '导入旧版剧情状态/表格为卡片', 'secondary') : ''}
       </div></details>
 
       <details class="story-details"><summary>向量检索与重排</summary><div class="story-details-body">
-        ${field('向量嵌入后端', select('vecProvider', vec.embeddingProvider || 'local', [
-          ['phone', `复用小手机向量模型${snap?.phoneEmbedReady ? '（已就绪）' : '（未配置则自动本地回退）'}`],
-          ['local', '本地轻量检索（免配置）'],
-          ['custom-openai', '独立自定义嵌入接口'],
-        ]))}
-        ${field('查询改写方式', select('vecQueryMode', vec.queryMode || 'off', [['off', '直接按最新发言查'], ['local', '本地关键词扩展'], ['llm', '模型改写检索句']]))}
-        <div class="story-details-body" data-vec-rewrite-box${vec.queryMode === 'llm' ? '' : ' hidden'}>
-          ${field('改写所用模型', select('vecQueryProvider', vec.queryRewriteProvider || 'tavern', [
-            ['tavern', '复用小手机「引擎 → 文字模型」'],
-            ['custom', '单独指定改写小模型（默认复用向量接口）'],
+        <div class="story-subcard">
+          <div class="story-subcard-title">1. 相似度引擎（嵌入模型）</div>
+          ${field('向量嵌入后端', select('vecProvider', vec.embeddingProvider || 'local', [
+            ['phone', `复用小手机向量模型${snap?.phoneEmbedReady ? '（已就绪）' : '（未配置时自动本地回退）'}`],
+            ['local', '本地轻量检索（免配置）'],
+            ['custom-openai', '独立自定义嵌入接口'],
           ]))}
-          <div class="story-details-body" data-vec-rewrite-custom${vec.queryRewriteProvider === 'custom' ? '' : ' hidden'}>
-            ${modelComboField('queryRewrite', 'vecQueryModel', '改写小模型名（地址和密钥留空则复用向量接口）', vec.queryCustomApi?.model || '')}
-            ${field('改写独立接口地址（留空复用向量接口）', input('vecQueryUrl', vec.queryCustomApi?.baseUrl || '', 'url', 'placeholder="留空则自动复用向量接口地址"'))}
-            ${field('改写独立密钥（留空复用向量接口）', input('vecQueryKey', '', 'password', `placeholder="${vec.queryCustomApi?.hasKey ? '已保存，留空不变' : '留空则自动复用向量接口密钥'}"`))}
+          <div class="story-subcard-fold" data-vec-custom-box${vec.embeddingProvider === 'custom-openai' ? '' : ' hidden'}>
+            ${field('独立嵌入接口地址', input('vecCustomUrl', vec.customApi?.baseUrl || '', 'url', 'placeholder="https://.../v1"'))}
+            ${field('独立嵌入密钥（留空不变）', input('vecCustomKey', '', 'password', `placeholder="${vec.customApi?.hasKey ? '已保存，留空不变' : '可选'}"`))}
+            ${modelComboField('embedding', 'vecCustomModel', '独立嵌入模型名', vec.customApi?.model || '')}
+            <details class="story-details"><summary>高级兼容性（批量上限 / 协议）</summary><div class="story-details-body">
+              ${embedLimitFields.map(([key, label]) => field(label, input('vecLimit-' + key, vec.customApi?.limits?.[key] || '', 'number', 'min="1" placeholder="自动"'))).join('')}
+              ${field('输入格式', select('vecLimit-inputFormat', vec.customApi?.limits?.inputFormat || '', embedFormatChoices))}
+              ${field('接口协议', select('vecLimit-protocol', vec.customApi?.limits?.protocol || '', embedProtocolChoices))}
+            </div></details>
           </div>
         </div>
-        ${field('最多召回条数 (Top-K)', input('vecTopK', vec.topK ?? 4, 'number', 'min="1" max="20"'))}
-        ${field('召回总字数上限', input('vecMaxChars', vec.maxInjectChars ?? 1600, 'number', 'min="200" max="12000"'))}
-        ${field('自定义触发词', input('vecKeywords', vec.keywordTriggers || '', 'text', 'placeholder="逗号分隔"'))}
-        ${toggle('vecGraphRecall', '启用图谱联想召回（PPR）', vec.graphRecallEnabled !== false, '复用剧情事实卡自动构建关联图谱，零额外模型开销。图谱分用于本轮排序。带入旧楼正文需有明确关系，或有词法、向量支持。')}
-        ${field('独立嵌入接口地址（选自定义时填写）', input('vecCustomUrl', vec.customApi?.baseUrl || '', 'url', 'placeholder="https://.../v1"'))}
-        ${field('独立嵌入密钥（留空保持不变）', input('vecCustomKey', '', 'password', `placeholder="${vec.customApi?.hasKey ? '已保存，留空不变' : '可选'}"`))}
-        ${modelComboField('embedding', 'vecCustomModel', '独立嵌入模型名', vec.customApi?.model || '')}
-        <details class="story-details"><summary>独立嵌入兼容性</summary><div class="story-details-body">
-          ${embedLimitFields.map(([key, label]) => field(label, input('vecLimit-' + key, vec.customApi?.limits?.[key] || '', 'number', 'min="1" placeholder="自动"'))).join('')}
-          ${field('输入格式', select('vecLimit-inputFormat', vec.customApi?.limits?.inputFormat || '', embedFormatChoices))}
-          ${field('接口协议', select('vecLimit-protocol', vec.customApi?.limits?.protocol || '', embedProtocolChoices))}
-        </div></details>
-        ${toggle('vecRerank', '启用 /v1/rerank 精排', !!vec.rerankEnabled)}
-        ${modelComboField('rerank', 'vecRerankModel', '精排模型名', vec.rerankCustomApi?.model || '')}
+
+        <div class="story-subcard">
+          <div class="story-subcard-title">2. 召回范围与图谱联想</div>
+          ${toggle('vecGraphRecall', '启用图谱联想召回（PPR）', vec.graphRecallEnabled !== false, '复用剧情事实卡自动构建关联图谱，零额外模型开销。图谱分用于本轮排序。带入旧楼正文需有明确关系，或有词法、向量支持。')}
+          <div class="story-field-grid">
+            ${field('最多召回条数 (Top-K)', input('vecTopK', vec.topK ?? 4, 'number', 'min="1" max="20"'))}
+            ${field('召回总字数上限', input('vecMaxChars', vec.maxInjectChars ?? 1600, 'number', 'min="200" max="12000"'))}
+          </div>
+          ${field('自定义触发词（可选）', input('vecKeywords', vec.keywordTriggers || '', 'text', 'placeholder="逗号分隔，命中时强制检索"'))}
+        </div>
+
+        <div class="story-subcard">
+          <div class="story-subcard-title">3. 进阶增强（可选）</div>
+          ${field('查询改写方式', select('vecQueryMode', vec.queryMode || 'off', [['off', '直接按最新发言查'], ['local', '本地关键词扩展'], ['llm', '模型改写检索句']]))}
+          <div class="story-subcard-fold" data-vec-rewrite-box${vec.queryMode === 'llm' ? '' : ' hidden'}>
+            ${field('改写所用模型', select('vecQueryProvider', vec.queryRewriteProvider || 'tavern', [
+              ['tavern', '复用小手机「引擎 → 文字模型」'],
+              ['custom', '单独指定改写小模型（地址留空复用向量接口）'],
+            ]))}
+            <div class="story-subcard-fold" data-vec-rewrite-custom${vec.queryRewriteProvider === 'custom' ? '' : ' hidden'}>
+              ${modelComboField('queryRewrite', 'vecQueryModel', '改写小模型名', vec.queryCustomApi?.model || '')}
+              ${field('改写独立接口地址（留空复用向量接口）', input('vecQueryUrl', vec.queryCustomApi?.baseUrl || '', 'url', 'placeholder="留空自动复用向量接口地址"'))}
+              ${field('改写独立密钥（留空复用向量接口）', input('vecQueryKey', '', 'password', `placeholder="${vec.queryCustomApi?.hasKey ? '已保存，留空不变' : '留空自动复用向量接口密钥'}"`))}
+            </div>
+          </div>
+          ${toggle('vecRerank', '启用 /v1/rerank 精排', !!vec.rerankEnabled)}
+          <div class="story-subcard-fold" data-vec-rerank-box${vec.rerankEnabled ? '' : ' hidden'}>
+            ${modelComboField('rerank', 'vecRerankModel', '精排模型名', vec.rerankCustomApi?.model || '')}
+            <p class="story-preset-note" data-vec-rerank-note>${(vec.embeddingProvider || 'local') === 'local' ? '提示：精排接口需要远程地址与密钥，请先在上方切到「复用小手机向量模型」或「独立自定义嵌入接口」。' : '默认沿用上方向量接口的地址与密钥，无需重复填写。'}</p>
+          </div>
+        </div>
       </div></details>
 
       <details class="story-details"><summary>提示词与独立模型覆盖</summary><div class="story-details-body">
-        ${field('总结与整理所用模型', select('apiProvider', auto.apiProvider || 'tavern', [
-          ['tavern', '复用小手机「引擎 → 文字模型」（推荐）'],
-          ['custom', '为剧情单独指定 OpenAI 兼容接口'],
-        ]))}
-        ${field('独立接口地址', input('customUrl', auto.customApi?.baseUrl || '', 'url', 'placeholder="https://.../v1"'))}
-        ${field('独立接口密钥（留空不变）', input('customKey', '', 'password', `placeholder="${auto.customApi?.hasKey ? '已保存，留空不变' : '可选'}"`))}
-        ${toggle('customViaTavern', '独立接口经酒馆后端转发', !!auto.customApi?.viaTavern)}
-        ${modelComboField('llm', 'customModel', '独立模型名', auto.customApi?.model || '')}
-        ${field('阶段总结提示词', textArea('promptStage', prompts.stage || '', 'rows="4"'))}
-        ${field('多次总结提示词', textArea('promptEpic', prompts.epic || '', 'rows="4"'))}
-        ${field('剧情事实提示词', textArea('promptFacts', prompts.facts || '', 'rows="4"'))}
+        <div class="story-subcard">
+          <div class="story-subcard-title">总结与整理所用模型</div>
+          ${field('模型来源', select('apiProvider', auto.apiProvider || 'tavern', [
+            ['tavern', '复用小手机「引擎 → 文字模型」'],
+            ['custom', '为剧情单独指定 OpenAI 兼容接口（可配独立快模型）'],
+          ]))}
+          <div class="story-subcard-fold" data-llm-custom-box${auto.apiProvider === 'custom' ? '' : ' hidden'}>
+            ${field('独立接口地址', input('customUrl', auto.customApi?.baseUrl || '', 'url', 'placeholder="https://.../v1"'))}
+            ${field('独立接口密钥（留空不变）', input('customKey', '', 'password', `placeholder="${auto.customApi?.hasKey ? '已保存，留空不变' : '可选'}"`))}
+            ${toggle('customViaTavern', '独立接口经酒馆后端转发', !!auto.customApi?.viaTavern)}
+            ${modelComboField('llm', 'customModel', '独立模型名', auto.customApi?.model || '')}
+          </div>
+        </div>
+        <div class="story-subcard">
+          <div class="story-subcard-title">自定义提示词</div>
+          ${field('阶段总结提示词', textArea('promptStage', prompts.stage || '', 'rows="4"'))}
+          ${field('多次总结提示词', textArea('promptEpic', prompts.epic || '', 'rows="4"'))}
+          ${field('剧情事实提示词', textArea('promptFacts', prompts.facts || '', 'rows="4"'))}
+        </div>
       </div></details>
 
       <div class="story-action-bar">
@@ -1894,11 +1962,24 @@ export function storyApp(ctx) {
     d.body.addEventListener('change', e => {
       const f = e.target.closest('[data-field]');
       if (!f) return;
-      if (f.dataset.field === 'vecQueryMode') {
+      if (f.dataset.field === 'vecProvider') {
+        const box = d.body.querySelector('[data-vec-custom-box]');
+        if (box) box.hidden = f.value !== 'custom-openai';
+        const note = d.body.querySelector('[data-vec-rerank-note]');
+        if (note) note.textContent = f.value === 'local'
+          ? '提示：精排接口需要远程地址与密钥，请先在上方切到「复用小手机向量模型」或「独立自定义嵌入接口」。'
+          : '默认沿用上方向量接口的地址与密钥，无需重复填写。';
+      } else if (f.dataset.field === 'vecQueryMode') {
         const box = d.body.querySelector('[data-vec-rewrite-box]');
         if (box) box.hidden = f.value !== 'llm';
       } else if (f.dataset.field === 'vecQueryProvider') {
         const box = d.body.querySelector('[data-vec-rewrite-custom]');
+        if (box) box.hidden = f.value !== 'custom';
+      } else if (f.dataset.field === 'vecRerank') {
+        const box = d.body.querySelector('[data-vec-rerank-box]');
+        if (box) box.hidden = !f.checked;
+      } else if (f.dataset.field === 'apiProvider') {
+        const box = d.body.querySelector('[data-llm-custom-box]');
         if (box) box.hidden = f.value !== 'custom';
       } else if (f.dataset.field === 'autoActivateNewChats') {
         ctx.api.storySaveSettings?.({ autoActivateNewChats: !!f.checked }).then(() => {

@@ -33,6 +33,14 @@ export function renderFactsChanges(entry, esc = value => String(value ?? '')) {
         const kept = change.kept?.length ? `<p class="rp-note">保留了你改过的：${esc(change.kept.join('、'))}</p>` : '';
         return `<section class="rp-entry-sec"><h4><span class="rp-verb">${esc(verb)}</span> ${esc(factKindLabels[change.kind] || change.kind)} · ${esc(change.name)}</h4>${rows}${kept}</section>`;
     });
+    if (entry?.resolvedConflicts?.length) {
+        const rows = entry.resolvedConflicts.map(item => {
+            const label = item.verdict === 'accept' ? '采用新值' : '保留现状';
+            const detail = item.reason ? `${label} · ${item.reason}` : label;
+            return `<div class="rp-event"><div class="rp-row-main"><strong>${esc(item.name)} · ${esc(item.field)}</strong><small>${esc(detail)}</small></div></div>`;
+        }).join('');
+        parts.push(`<section class="rp-entry-sec"><h4>自动裁决冲突</h4>${rows}</section>`);
+    }
     if (entry?.reflectionAfter) {
         const lines = [['mainline', '主线'], ['threads', '伏笔与约定'], ['arcs', '人物弧线'], ['tensions', '信息差']]
             .filter(([key]) => (entry.reflectionAfter[key] || '') !== (entry.reflectionBefore?.[key] || ''))
@@ -50,6 +58,7 @@ export function summarizeFactsChanges(entry) {
     const merged = changes.filter(change => !change.created && change.statusAfter !== 'retired' && change.mergedFrom?.length).length;
     const edited = changes.length - created - retired - merged;
     const bits = [created ? `新建 ${created} 张` : '', merged ? `合并 ${merged} 张` : '', edited ? `修改 ${edited} 张` : '', retired ? `结束 ${retired} 张` : '', entry?.reflectionAfter ? '反思更新' : '',
+        entry?.resolvedConflicts?.length ? `裁决 ${entry.resolvedConflicts.length} 处冲突` : '',
         entry?.conflicts?.length ? `${entry.conflicts.length} 处待裁决` : ''].filter(Boolean);
     return bits.join('，') || '没有变化';
 }

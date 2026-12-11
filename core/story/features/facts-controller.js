@@ -4,6 +4,7 @@ import { summarizeFactsChanges } from '../facts/diff.js';
 import { buildLegacyImport, importCards } from '../facts/migration.js';
 import { buildDeepFactsPrompt, buildFactsPrompt, effectiveFactsPrompt } from '../facts/prompt.js';
 import { selectEvidenceSnippets } from '../facts/evidence.js';
+import { findPotentialDuplicateCards } from '../vector/ppr-graph.js';
 import { storyTimeContext as defaultStoryTimeContext } from '../memory/story-state.js';
 import { getHash } from '../shared/text.js';
 
@@ -41,12 +42,15 @@ export function createFactsController({
     now = () => new Date().toISOString(),
     ensureScannedBlocks = null,
     isSameSaveState = (expected, current) => expected === current,
+    isGenerating = () => false,
+    deepSettleMs = 6000,
 } = {}) {
     // One request reads at most this many summaries; a longer backlog is worked through batch by batch.
     const maxBatch = 20;
     // An automatic batch that failed this often on the same material waits for the user instead of costing a request per message.
     const maxAutoFailures = 2;
     let idleTimer = null;
+    let deepSettleTimer = null;
     const revisions = new WeakMap();
     // The text version of a summary: saved ones carry it; a block read from a reply is hashed once per object.
     const revisionOf = item => {
@@ -324,17 +328,27 @@ export function createFactsController({
 
     function clearIdle() {
         if (idleTimer != null) { clearTimer(idleTimer); idleTimer = null; }
+        if (deepSettleTimer != null) { clearTimer(deepSettleTimer); deepSettleTimer = null; }
     }
     // The idle timer fires only for the chat it was set in; `delay` shortens the wait after a resume.
     function armIdle(state, delay = null) {
-        clearIdle();
+        if (idleTimer != null) { clearTimer(idleTimer); idleTimer = null; }
         const settings = facts(state).settings;
         if (!settings.enabled || !settings.auto || !(settings.idleMinutes > 0)) return;
         const wait = Number.isFinite(delay) ? Math.max(1000, delay) : settings.idleMinutes * 60 * 1000;
         idleTimer = setTimer(() => {
             idleTimer = null;
-            if (getState() !== state) return;
-            maybeRun({ trigger: 'idle' });
+            if (!isSameSaveState(state, getState())) return;
+            maybeRun({ trigger: 'idle' }) || maybeRunDeep();
+        }, wait);
+    }
+    function armDeepSettle(state) {
+        if (deepSettleTimer != null) { clearTimer(deepSettleTimer); deepSettleTimer = null; }
+        const wait = Math.max(500, Number(deepSettleMs) || 6000);
+        deepSettleTimer = setTimer(() => {
+            deepSettleTimer = null;
+            if (!isSameSaveState(state, getState())) return;
+            maybeRunDeep();
         }, wait);
     }
     // A message sent or received is activity: the time is kept, and the idle timer starts over.
@@ -350,14 +364,18 @@ export function createFactsController({
         if (!isChatReady()) return null;
         const state = getState();
         const current = facts(state), settings = current.settings;
-        if (!settings.enabled || !settings.auto || !(settings.idleMinutes > 0)) { clearIdle(); return null; }
+        if (!settings.enabled || !settings.auto) { clearIdle(); return null; }
+        if (!(settings.idleMinutes > 0)) {
+            if (idleTimer != null) { clearTimer(idleTimer); idleTimer = null; }
+            return maybeRunDeep();
+        }
         const wait = settings.idleMinutes * 60 * 1000;
         const since = ms(current.lastActivityAt);
         if (!Number.isFinite(since)) { armIdle(state); return null; }
         const elapsed = ms(now()) - since;
         if (elapsed < wait) { armIdle(state, wait - elapsed); return null; }
         clearIdle();
-        return maybeRun({ trigger: 'idle' });
+        return maybeRun({ trigger: 'idle' }) || maybeRunDeep();
     }
 
     // A summary saved through the plugin (per-turn, inline, backfill, stage) may complete a batch or trigger a global deep sweep.
@@ -392,28 +410,46 @@ export function createFactsController({
         const chatList = getChat() || [];
         const userName = String(getUserName() || [...chatList].reverse().find(m => m?.is_user && typeof m.name === 'string' && m.name.trim())?.name || '').trim();
         const evidence = selectEvidenceSnippets(current, chatList, { excludeTags: state.scanRules?.excludeTags });
-        const { prompt, systemPrompt, cardIds, evidenceFloors } = buildDeepFactsPrompt(current, pieces.join('\n\n'), {
+        const duplicateHints = findPotentialDuplicateCards(current, { maxPairs: 6 });
+        const { prompt, systemPrompt, cardIds, evidenceFloors, duplicateHintCount, openConflictCount, dormantThreadCount } = buildDeepFactsPrompt(current, pieces.join('\n\n'), {
             currentFloor: current.lastIntegratedFloor,
             timeContext: storyTimeContext(state),
             evidence,
+            duplicateHints,
             userName,
         });
+        const labelBits = [
+            `${activeCards.length} 张卡片`,
+            evidenceFloors.length ? `原文核查 ${evidenceFloors.length} 处` : '',
+            openConflictCount ? `冲突 ${openConflictCount}` : '',
+            duplicateHintCount ? `疑似重卡 ${duplicateHintCount}` : '',
+            dormantThreadCount ? `沉睡线索 ${dormantThreadCount}` : '',
+        ].filter(Boolean).join(' · ');
         const task = enqueueSummaryTask({
             kind: blockTypes.FACTS,
-            label: `深度整理 · 全局对账（${activeCards.length} 张卡片${evidenceFloors.length ? ` · 原文核查 ${evidenceFloors.length} 处` : ''}）`,
+            label: `深度整理 · 全局对账（${labelBits}）`,
             prompt, systemPrompt,
             sourceHashes: [],
             sourceStageHashes: deepStages,
             sourceMessageIds: [...new Set([...contextStages.flatMap(floorsOf), ...evidenceFloors])].sort((a, b) => a - b),
             trigger: trigger === 'deep_manual' ? 'facts_deep_manual' : 'facts_deep',
-            metadata: { factsDeep: true, factsDeepStages: deepStages, ...(evidenceFloors.length ? { factsEvidenceFloors: evidenceFloors } : {}), factsFloorFrom: horizon, factsFloorTo: horizon, factsCardIds: cardIds, factsBatch: signature, promptChars: prompt.length + String(systemPrompt || '').length },
+            metadata: {
+                factsDeep: true,
+                factsDeepStages: deepStages,
+                ...(evidenceFloors.length ? { factsEvidenceFloors: evidenceFloors } : {}),
+                ...(duplicateHintCount ? { factsDuplicateHints: duplicateHintCount } : {}),
+                ...(openConflictCount ? { factsOpenConflicts: openConflictCount } : {}),
+                ...(dormantThreadCount ? { factsDormantThreads: dormantThreadCount } : {}),
+                factsFloorFrom: horizon, factsFloorTo: horizon, factsCardIds: cardIds, factsBatch: signature,
+                promptChars: prompt.length + String(systemPrompt || '').length,
+            },
             silent: trigger !== 'deep_manual',
         });
         if (task && isSameSaveState(state, getState())) saveState();
         return task;
     }
 
-    function maybeRunDeep({ exceptTaskId = null } = {}) {
+    function maybeRunDeep({ exceptTaskId = null, deferIfGenerating = true } = {}) {
         if (!isChatReady()) return null;
         const state = getState();
         const current = facts(state), settings = current.settings;
@@ -423,6 +459,11 @@ export function createFactsController({
         if (!stages.length) return null;
         const signature = `deep:${JSON.stringify(stages.map(stage => [stage.hash, revisionOf(stage)]))}`;
         if (failures(state, signature) >= maxAutoFailures || overLimit(state, signature)) return null;
+        if (deferIfGenerating && isGenerating()) {
+            armDeepSettle(state);
+            return null;
+        }
+        if (deepSettleTimer != null) { clearTimer(deepSettleTimer); deepSettleTimer = null; }
         return enqueueDeep(state, { trigger: 'deep', stages });
     }
 
@@ -510,7 +551,7 @@ export function createFactsController({
         saveState();
         syncInjection();
         const labelPrefix = isDeep ? '深度整理完成' : '整理完成';
-        const message = !entry?.changes.length && !entry?.reflectionAfter
+        const message = !entry?.changes.length && !entry?.reflectionAfter && !entry?.resolvedConflicts?.length
             ? (isDeep ? '深度整理完成：全局核对无须改动。' : `整理完成：卡片没有变化（${sources.length} 条摘要已记为整理过）。`)
             : `${labelPrefix}：${summarizeFactsChanges(entry)}。`;
         renderWorkbenchScope(workbenchRenderScopes.DRAFTS, message);

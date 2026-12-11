@@ -108,7 +108,7 @@ export function enginesApp(ctx) {
     if (state) state.textContent = '未保存';
   };
 
-  /** The saved keys of a voice engine, one row each: never the key, only its last characters. */
+  /** The saved keys of a voice engine, one row each: never the key, only its last characters and optional note. */
   const keyRows = id => {
     const list = api.keyList?.(id) || [];
     if (!list.length) return '';
@@ -117,7 +117,7 @@ export function enginesApp(ctx) {
     return `<div class="key-list">${list.map((k, i) => {
       // A masked suffix is only usable as a motion key when it identifies exactly one row.
       const flip = counts.get(k.tail) === 1 ? ` data-flip="key:${esc(id)}:${esc(k.tail)}"` : '';
-      return `<div class="key-row${k.current ? ' current' : ''}"${flip}><span class="key-no" aria-label="第 ${i + 1} 个">${i + 1}</span><span class="mono">•••• ${esc(k.tail)}</span>${k.current ? plate('正在用') : ''}${k.refused ? '<small class="error-copy">这次被拒</small>' : ''}${!k.current && list.length > 1 ? `<button class="text-button" data-action="use-key" data-index="${i}" aria-label="改用第 ${i + 1} 个密钥">用这个</button>` : ''}<button class="text-button" data-action="remove-key" data-index="${i}" aria-label="删除第 ${i + 1} 个密钥">删除</button></div>`;
+      return `<div class="key-row${k.current ? ' current' : ''}"${flip}><span class="key-no" aria-label="第 ${i + 1} 个">${i + 1}</span><span class="key-ident">${k.note ? `<strong class="key-note">${esc(k.note)}</strong>` : ''}<span class="mono">•••• ${esc(k.tail)}</span></span>${k.current ? plate('正在用') : ''}${k.refused ? '<small class="error-copy">这次被拒</small>' : ''}<span class="key-acts">${!k.current && list.length > 1 ? `<button class="text-button" data-action="use-key" data-index="${i}" aria-label="改用第 ${i + 1} 个密钥">用这个</button>` : ''}<button class="text-button" data-action="note-key" data-index="${i}" aria-label="给第 ${i + 1} 个密钥写备注">${k.note ? '改备注' : '备注'}</button><button class="text-button" data-action="remove-key" data-index="${i}" aria-label="删除第 ${i + 1} 个密钥">删除</button></span></div>`;
     }).join('')}</div>`;
   };
   /** The text model preset being edited (the draft's active one). */
@@ -150,13 +150,14 @@ export function enginesApp(ctx) {
         : [['MODEL', st.connections[id].model], ['ROLES', st.routes.filter(r => r.engine === id && r.voice).length + ' 个角色']];
     const front = frontOf(id) === id;
     const attrs = tag === 'button' ? `data-action="engine" data-engine="${id}" aria-label="${name}，${front ? '点一下打开' : '点一下抽到最前面'}"` : `data-engine="${id}"`;
-    const dots = comfy ? '' : `•••• •••• •••• ${api.keyHint?.(id) || '••••'}`;
+    const activeKeyNote = !comfy && saved ? (llm && activeTextPreset ? api.keyNote?.('llm', activeTextPreset.id) : api.keyNote?.(id)) || '' : '';
+    const dots = comfy ? '' : (activeKeyNote ? `${esc(activeKeyNote)} · •••• ${api.keyHint?.(id) || '••••'}` : `•••• •••• •••• ${api.keyHint?.(id) || '••••'}`);
     const ownApi = id === 'custom' ? (st.connections.custom.params.url || '').replace(/^https?:\/\//, '') : '';
     const number = fishSubscribed ? '已连接 Fish 账户 · 订阅积分' : id === 'custom' ? (ownApi || '还没填接口地址 · 点卡片去填写') : vector ? (em.enabled ? (saved ? dots : '未绑定密钥 · 本地接口可以不填') : '没开 · 记忆用本地检索') : comfy ? d.comfy.url.replace(/^https?:\/\//, '') : llm ? (custom ? (activeTextPreset?.profile ? (activeProfileInfo ? `酒馆连接：${activeProfileInfo.name}` : '酒馆连接配置') : saved ? dots : '未绑定密钥 · 点卡片去填写') : '用酒馆当前连接的模型') : saved ? dots : '未绑定密钥 · 点卡片去填写';
     return `<${tag} class="bank-card${tag === 'div' ? ' detail-card' : ''}" ${attrs}>${spark()}
       <span class="card-top"><span class="card-name">${name}</span><span class="card-kind">${IMAGE.includes(id) ? 'IMAGE' : song(id) ? 'MUSIC' : llm ? 'TEXT' : vector ? 'VECTOR' : 'VOICE'}${icon('nfc')}</span></span>
       <span class="card-chip"></span>
-      <span class="card-number${number.startsWith('•') || comfy || ownApi ? '' : ' none'}${comfy || ownApi ? ' address' : ''}">${number}</span>
+      <span class="card-number${number.startsWith('•') || activeKeyNote || comfy || ownApi ? '' : ' none'}${comfy || ownApi || activeKeyNote ? ' address' : ''}">${number}</span>
       <span class="card-bottom">${fields.map(([k, value]) => `<span><span class="k">${k}</span><span class="v"${fishSubscribed && k === 'BALANCE' ? ' data-fish-credit-balance' : PRICED.includes(id) && ['CREDITS', 'BALANCE'].includes(k) ? ' data-voice-balance' : ''}>${esc(value)}</span></span>`).join('')}<span class="card-brand">ST-iPhonie</span></span></${tag}>`;
   }
 
@@ -189,7 +190,11 @@ export function enginesApp(ctx) {
 
   // A key box: what is saved shows as a hint inside it (never the key), the eye shows what is typed, and the key is saved
   // once the box is left; clearing it is in the page's 「⋯」.
-  const keyBox = (label, saved, placeholder, info) => field(label, `<div class="key-box">${textArea('key', '', `rows="1" class="api-secret" autocomplete="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore placeholder="${esc(saved ? '已保存 •••• ' + saved + ' · 填新的会替换' : placeholder)}"`)}${btn('reveal-key', icon('eye'), 'key-eye', 'aria-label="显示密钥"')}</div>`, info);
+  const keyBox = (label, saved, placeholder, info, selector = '') => {
+    const note = saved ? (api.keyNote?.(engine, selector || -1) || '') : '';
+    return field(label, `<div class="key-box">${textArea('key', '', `rows="1" class="api-secret" autocomplete="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore placeholder="${esc(saved ? '已保存 •••• ' + saved + ' · 填新的会替换' : placeholder)}"`)}${btn('reveal-key', icon('eye'), 'key-eye', 'aria-label="显示密钥"')}</div>`
+      + (saved ? `<div class="key-note-bar">${note ? `<span class="key-note-val">备注：<b>${esc(note)}</b></span>` : '<span class="key-note-empty">可加备注方便分辨账号或中转</span>'}<button type="button" class="text-button" data-action="note-key" data-index="-1"${selector ? ` data-selector="${esc(selector)}"` : ''}>${note ? '改备注' : '加备注'}</button></div>` : ''), info);
+  };
   /** The 「⋯」 on an engine page. */
   const moreButton = () => btn('engine-more', icon('more'), 'round-button', 'aria-label="更多"');
   /** Which saved connection (name, address, key) the image engine uses: a row, when there is more than one. */
@@ -873,7 +878,7 @@ export function enginesApp(ctx) {
               ? field('酒馆连接配置', select('text-profile', t.profile || '', profileOptions()), '来自酒馆「API 连接 → 连接配置」。小手机会在后台通过所选配置向酒馆后端发请求，不会切走当前写正文的主模型。')
               : `<p class="hint">${tavernProfiles.available ? '酒馆里还没有可用的连接配置：请先到酒馆顶部「API 连接 → 连接配置」新建并保存一套配置，再回到这里选择。' : '当前酒馆未启用「连接配置（Connection Manager）」扩展或版本不支持。可以在酒馆扩展管理里开启，或改用「经酒馆后端代理」。'}</p>`)
             : `${field('接口地址', input('text-url', t.url, 'url', 'autocomplete="off" placeholder="https://api.openai.com/v1"'), '填到 /v1 为止，后面的 /chat/completions 不用写。OpenAI 格式的服务都可以：OpenAI、DeepSeek、OpenRouter、硅基流动、各种中转站。如果接口不允许网页直接访问（CORS），把上面的「连接方式」改成「经酒馆后端代理」即可。')}
-          ${keyBox('API Key', saved && hint, '这个接口的密钥（本地模型可以不填）', '填完点一下别处就保存了。密钥只保存在当前浏览器和酒馆地址，不会写进设置或备份。')}
+          ${keyBox('API Key', saved && hint, '这个接口的密钥（本地模型可以不填）', '填完点一下别处就保存了。密钥只保存在当前浏览器和酒馆地址，不会写进设置或备份。', t.id)}
           ${field('模型', /volces\.com|volcengine/i.test(t.url || '') ? input('text-model', t.model, 'text', 'autocomplete="off" placeholder="推理接入点 ID（ep- 开头）或模型名"') : `<div class="music-selfhost">${input('text-model', t.model, 'text', 'autocomplete="off" placeholder="例如 gpt-4o-mini、deepseek-chat"')}${btn('text-models', icon('refresh') + '读取', 'secondary small')}</div>`, /volces\.com|volcengine/i.test(t.url || '') ? '火山方舟没有模型列表：直接填推理接入点 ID（ep- 开头）或开通了的模型名，在火山方舟控制台的「在线推理」或「开通管理」里能看到。' : '「读取」列出这个接口有哪些模型，点一个就选上。')}
           <div class="combo-menu model-list" data-model-list ${models.length ? '' : 'hidden'}>${models.map(m => `<button type="button" class="combo-chip" data-action="text-pick" data-model="${esc(m)}" aria-pressed="${m === t.model}">${esc(m)}</button>`).join('')}</div>
           <p class="hint" data-text-status></p>`}
@@ -1353,7 +1358,7 @@ export function enginesApp(ctx) {
         if (!k) break;
         const moved = el.closest('.key-row')?.dataset.flip, byKeyboard = !event?.detail;
         api.useKey(engine, index); balances.delete(engine); render(); loadBalance(engine, true);
-        ctx.notify(`已改用末尾 ${k.tail} 的密钥${index > 0 ? '，它排到了第一个，以后打开也先用它' : ''}`);
+        ctx.notify(`已改用${k.note ? `「${k.note}」（末尾 ${k.tail}）` : `末尾 ${k.tail} 的密钥`}${index > 0 ? '，它排到了第一个，以后打开也先用它' : ''}`);
         // The row that was tapped glides to the top (createView's FLIP moves it there, 「正在用」 and all), so with
         // several keys the eye can stay on the one that was just picked instead of losing it in the redraw. The lift
         // is a shadow layer of its own: the shadow never changes shape, only its opacity comes and goes.
@@ -1372,9 +1377,31 @@ export function enginesApp(ctx) {
         if (byKeyboard && current) { current.tabIndex = -1; current.focus(); }
         break;
       }
+      case 'note-key': {
+        const rawIdx = Number(el.dataset.index);
+        const selector = el.dataset.selector || (Number.isInteger(rawIdx) && rawIdx >= 0 ? rawIdx : -1);
+        const row = typeof selector === 'number' && selector >= 0 ? api.keyList?.(engine)?.[selector] : null;
+        const currentNote = row ? (row.note || '') : (api.keyNote?.(engine, selector) || '');
+        const tail = row?.tail || (engine === 'llm' && typeof selector === 'string' ? api.textKeyHint?.(selector) : api.keyHint?.(engine)) || '••••';
+        const d = ctx.dialog('密钥备注', `${field(`末尾 •••• ${tail} 的备注`, input('key-note', currentNote, 'text', 'maxlength="40" autocomplete="off" placeholder="例如：主号、小号、某中转站（留空清除）"'))}
+          <div class="actions">${btn('save-key-note', '保存备注', 'primary')}</div>`);
+        const save = () => {
+          const val = d.body.querySelector('[data-field="key-note"]')?.value || '';
+          try {
+            const savedNote = api.setKeyNote(engine, val, selector);
+            d.close();
+            render();
+            ctx.notify(savedNote ? `已备注为「${savedNote}」` : '已清除密钥备注');
+          } catch (error) { ctx.notify(error.message, {error: true}); }
+        };
+        d.body.addEventListener('click', ev => { if (ev.target.closest('[data-action="save-key-note"]')) { ev.preventDefault(); save(); } });
+        d.body.addEventListener('keydown', ev => { if (ev.key === 'Enter' && ev.target.matches('[data-field="key-note"]')) { ev.preventDefault(); save(); } });
+        d.body.querySelector('[data-field="key-note"]')?.focus();
+        break;
+      }
       case 'remove-key': {
         const index = Number(el.dataset.index), k = api.keyList(engine)[index];
-        if (!k || !await ctx.confirm('删除这个密钥？', `第 ${index + 1} 个（末尾 ${k.tail}）会被删掉，其他的保留。`)) break;
+        if (!k || !await ctx.confirm('删除这个密钥？', `第 ${index + 1} 个${k.note ? `「${k.note}」` : ''}（末尾 ${k.tail}）会被删掉，其他的保留。`)) break;
         api.removeKey(engine, index); balances.delete(engine); render(); ctx.notify('已删除'); loadBalance(engine, true);
         break;
       }

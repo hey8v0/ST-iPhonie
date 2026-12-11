@@ -70,3 +70,13 @@
 .fish-account .actions button{flex:1;min-width:0}
 .fish-account-help{margin-bottom:0}
 .fish-account-help summary{font-size:12px}
+/* 引擎密钥备注 */
+.key-row{flex-wrap:wrap;row-gap:4px}
+.key-ident{flex:1 1 92px;min-width:0;display:flex;flex-direction:column;gap:1px}
+.key-ident .mono{flex:0 1 auto}
+.key-note{font-size:13px;font-weight:800;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.key-acts{display:inline-flex;align-items:center;gap:2px;margin-left:auto;flex-shrink:0}
+.key-note-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;padding:4px 10px;border-radius:10px;background:var(--card2);font-size:12px;color:var(--ink2);min-width:0}
+.key-note-bar .text-button{flex-shrink:0;padding:4px 6px;min-height:30px;font-size:12px}
+.key-note-val,.key-note-empty{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.key-note-val b{color:var(--ink);font-weight:800}
