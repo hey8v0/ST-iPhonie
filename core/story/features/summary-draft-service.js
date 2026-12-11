@@ -211,7 +211,10 @@ export function createSummaryDraftService({
         invalidateSummaryGraph(target);
     }
 
-    function restoreSummaryState(snapshot, state = ensureState(), capturedOwner = null) {
+    function restoreSummaryState(error, snapshot, state, capturedOwner, messages = []) {
+        // A completed host call cannot be undone by restoring an in-memory snapshot.
+        if (error?.code === 'SAVE_VIEW_UNVERIFIED') throw error;
+        for (const [message, original] of messages) restoreMessage(message, original);
         applyRestoredFields(snapshot, state);
         const live = ensureState();
         if (live !== state && isSameSaveTarget(state, capturedOwner)) {
@@ -268,9 +271,27 @@ export function createSummaryDraftService({
             });
             throw createServiceError(code, reason);
         }
-        const liveAfter = resolveSameSaveLiveState(state, ownerAtStart, { stage: 'persist_post' });
-        if (liveAfter !== state) {
-            rehydrateSwappedSameSaveState(state, liveAfter);
+        // Some hosts return from save while reloading the chat. Only recheck local
+        // identity here: never replay the write or attach state to a different chat.
+        let liveAfter;
+        try {
+            const delays = [40, 100, 220, 400];
+            for (let attempt = 0; ; attempt++) {
+                const verdict = ownerAtStart && verifyOwnership(ownerAtStart);
+                if (verdict && !verdict.same && !verdict.uncertain) break;
+                if ((!verdict || verdict.same) && isChatReady()) {
+                    liveAfter = resolveSameSaveLiveState(state, ownerAtStart, { stage: 'persist_post' });
+                    break;
+                }
+                if (attempt === delays.length) break;
+                await new Promise(resolve => setTimeout(resolve, delays[attempt]));
+            }
+        } catch (error) {
+            recordDiagnostic('persist_post_check_failed', { code: error?.code || 'VERIFY_FAILED' });
+        }
+        if (!liveAfter) {
+            recordDiagnostic('persist_post_unverified', { mode: saveResult?.mode || 'chat' });
+            throw createServiceError('SAVE_VIEW_UNVERIFIED', '酒馆保存接口已返回，暂时无法核对原聊天。请重新打开原聊天，查看草稿和已保存的摘要。');
         }
         recordDiagnostic('persist_durable_ok', {
             mode: (saveResult && typeof saveResult === 'object' && saveResult.mode) || 'chat',
@@ -290,10 +311,10 @@ export function createSummaryDraftService({
         return { recovery, liveState: liveAfter };
     }
 
-    function showDurableSaveFailure(error) {
+    function showDurableSaveFailure(error, callerReportsFailure = false) {
         const reason = error?.message || String(error || '未知错误');
         renderWorkbenchScope(workbenchRenderScopes.DRAFTS, `保存失败，已恢复保存前状态：${reason}`);
-        toastr.error(`没有写入酒馆存档，已恢复原状态：${reason}`, '剧情剪辑台');
+        if (!callerReportsFailure) toastr.error(`没有写入酒馆存档，已恢复原状态：${reason}`, '剧情剪辑台');
     }
 
     function createDraft({ kind, content, sourceHashes = [], sourceStageHashes = [], sourceMessageIds = [], prompt = '', trigger = 'manual', metadata = {} }) {
@@ -414,9 +435,8 @@ export function createSummaryDraftService({
             updateInjectionFromSummaries();
             await persistSummaryStateDurably([targetMessageId], state, capturedOwner);
         } catch (error) {
-            restoreMessage(message, messageSnapshot);
-            restoreSummaryState(stateSnapshot, state, capturedOwner);
-            showDurableSaveFailure(error);
+            restoreSummaryState(error, stateSnapshot, state, capturedOwner, [[message, messageSnapshot]]);
+            showDurableSaveFailure(error, options.callerReportsFailure);
             if (options.silent) throw error;
             return null;
         }
@@ -427,7 +447,7 @@ export function createSummaryDraftService({
         return content;
     }
     
-    async function commitAllMissingSummaryDrafts() {
+    async function commitAllMissingSummaryDrafts({ callerReportsFailure = false } = {}) {
         const state = ensureState();
         const drafts = state.drafts.filter(draft => draft.metadata?.appendMode === 'missing_summary');
         if (!drafts.length) {
@@ -471,7 +491,8 @@ export function createSummaryDraftService({
         const stateSnapshot = captureSummaryState(state);
         const messageSnapshots = new Map(ready.map(draft => {
             const messageId = Number(draft.metadata.targetMessageId);
-            return [messageId, captureMessage(getChat()[messageId])];
+            const message = getChat()[messageId];
+            return [message, captureMessage(message)];
         }));
         const appliedDraftIds = new Set();
         let applied = 0;
@@ -511,11 +532,8 @@ export function createSummaryDraftService({
             updateInjectionFromSummaries();
             await persistSummaryStateDurably(ready.map(draft => Number(draft.metadata.targetMessageId)), state, capturedOwner);
         } catch (error) {
-            for (const [messageId, snapshot] of messageSnapshots) {
-                restoreMessage(getChat()[messageId], snapshot);
-            }
-            restoreSummaryState(stateSnapshot, state, capturedOwner);
-            showDurableSaveFailure(error);
+            restoreSummaryState(error, stateSnapshot, state, capturedOwner, messageSnapshots);
+            showDurableSaveFailure(error, callerReportsFailure);
             throw error;
         } finally {
             toastr.clear(toast);
@@ -724,7 +742,7 @@ export function createSummaryDraftService({
             const persisted = await persistSummaryStateDurably([], state, capturedOwner);
             if (persisted?.liveState) committedState = persisted.liveState;
         } catch (error) {
-            restoreSummaryState(stateSnapshot, state, capturedOwner);
+            restoreSummaryState(error, stateSnapshot, state, capturedOwner);
             recordDiagnostic('commit_draft_persist_failed', {
                 kind: draft.kind,
                 code: error?.code || 'PERSIST_FAILED',
@@ -732,7 +750,7 @@ export function createSummaryDraftService({
                 before: countsBefore,
                 afterRollback: summarizeCounts(isSameSaveTarget(state, capturedOwner) ? ensureState() : state),
             });
-            showDurableSaveFailure(error);
+            showDurableSaveFailure(error, options.callerReportsFailure);
             if (options.silent) throw error;
             return null;
         }
@@ -863,7 +881,7 @@ export function createSummaryDraftService({
             if (message && commit.summary?.content) {
                 const stripped = removeExactTextBlock(message.mes || '', commit.summary.content);
                 if (stripped !== null) {
-                    messageSnapshots.set(targetId, captureMessage(message));
+                    messageSnapshots.set(message, captureMessage(message));
                     updateChatMessageText(message, stripped);
                     touchedMessageIds.push(targetId);
                 }
@@ -883,8 +901,7 @@ export function createSummaryDraftService({
         try {
             await persistSummaryStateDurably(touchedMessageIds, state, capturedOwner);
         } catch (error) {
-            for (const [mid, snap] of messageSnapshots) restoreMessage(getChat()[mid], snap);
-            restoreSummaryState(stateSnapshot, state, capturedOwner);
+            restoreSummaryState(error, stateSnapshot, state, capturedOwner, messageSnapshots);
             showDurableSaveFailure(error);
             return;
         }
@@ -1088,7 +1105,7 @@ export function createSummaryDraftService({
         try {
             await persistSummaryStateDurably([], state, capturedOwner);
         } catch (error) {
-            restoreSummaryState(stateSnapshot, state, capturedOwner);
+            restoreSummaryState(error, stateSnapshot, state, capturedOwner);
             showDurableSaveFailure(error);
             return;
         }
@@ -1136,7 +1153,7 @@ export function createSummaryDraftService({
         try {
             await persistSummaryStateDurably([], state, capturedOwner);
         } catch (error) {
-            restoreSummaryState(stateSnapshot, state, capturedOwner);
+            restoreSummaryState(error, stateSnapshot, state, capturedOwner);
             showDurableSaveFailure(error);
             return;
         }
@@ -1164,7 +1181,7 @@ export function createSummaryDraftService({
         try {
             await persistSummaryStateDurably([], state, capturedOwner);
         } catch (error) {
-            restoreSummaryState(stateSnapshot, state, capturedOwner);
+            restoreSummaryState(error, stateSnapshot, state, capturedOwner);
             showDurableSaveFailure(error);
             return false;
         }
@@ -1215,8 +1232,7 @@ export function createSummaryDraftService({
             updateInjectionFromSummaries();
             await persistSummaryStateDurably([messageId], state, capturedOwner);
         } catch (error) {
-            restoreMessage(message, messageSnapshot);
-            restoreSummaryState(stateSnapshot, state, capturedOwner);
+            restoreSummaryState(error, stateSnapshot, state, capturedOwner, [[message, messageSnapshot]]);
             showDurableSaveFailure(error);
             return false;
         }
