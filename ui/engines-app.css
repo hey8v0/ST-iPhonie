@@ -70,13 +70,24 @@
 .fish-account .actions button{flex:1;min-width:0}
 .fish-account-help{margin-bottom:0}
 .fish-account-help summary{font-size:12px}
-/* 引擎密钥备注 */
-.key-row{flex-wrap:wrap;row-gap:4px}
-.key-ident{flex:1 1 92px;min-width:0;display:flex;flex-direction:column;gap:1px}
-.key-ident .mono{flex:0 1 auto}
-.key-note{font-size:13px;font-weight:800;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.key-acts{display:inline-flex;align-items:center;gap:2px;margin-left:auto;flex-shrink:0}
-.key-note-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px;padding:4px 10px;border-radius:10px;background:var(--card2);font-size:12px;color:var(--ink2);min-width:0}
-.key-note-bar .text-button{flex-shrink:0;padding:4px 6px;min-height:30px;font-size:12px}
-.key-note-val,.key-note-empty{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.key-note-val b{color:var(--ink);font-weight:800}
+/* 引擎密钥备注与紧凑单行排布 */
+.key-row{flex-wrap:nowrap;min-height:48px;padding:7px 6px 7px 10px;gap:10px}
+.key-ident{flex:1 1 auto;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:1px}
+.key-sub{display:flex;align-items:center;gap:6px;min-width:0}
+.key-ident .mono{flex:0 1 auto;min-width:0}
+.key-ident.has-note .mono{font-size:11.5px;line-height:1.25;color:var(--ink2)}
+.key-note{font-size:13.5px;font-weight:800;line-height:1.25;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.key-acts{display:inline-flex;align-items:center;gap:6px;margin-left:auto;flex-shrink:0}
+.key-use-btn{min-height:36px;padding:0 8px}
+.key-more-btn{display:inline-grid;place-items:center;width:36px;height:36px;padding:0;border:0;border-radius:10px;background:transparent;color:var(--ink2);cursor:pointer;flex-shrink:0;transition:background .15s,color .15s}
+.key-more-btn:hover,.key-more-btn:active{background:var(--e-soft,var(--accent-soft));color:var(--e-ink,var(--accent-ink))}
+.key-more-btn:focus-visible{outline:2px solid var(--e,var(--accent));outline-offset:1px}
+.key-more-btn svg{width:16px;height:16px}
+.key-note-line{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;padding:0 2px;font-size:12px;color:var(--ink2);min-width:0}
+.key-note-line.is-empty{justify-content:flex-end}
+.key-note-val{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.key-note-val b{color:var(--ink);font-weight:700}
+.key-note-link{display:inline-flex;align-items:center;gap:4px;min-height:30px;border:0;background:transparent;padding:3px 6px;border-radius:8px;color:var(--ink2);font-size:12px;font-weight:600;cursor:pointer;flex-shrink:0}
+.key-note-link:hover,.key-note-link:active{color:var(--accent-ink)}
+.key-note-link:focus-visible{outline:2px solid var(--e,var(--accent));outline-offset:1px}
+.key-note-link svg{width:12px;height:12px;opacity:.8}

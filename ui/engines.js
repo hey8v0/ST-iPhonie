@@ -108,7 +108,7 @@ export function enginesApp(ctx) {
     if (state) state.textContent = '未保存';
   };
 
-  /** The saved keys of a voice engine, one row each: never the key, only its last characters and optional note. */
+  /** The saved keys of a voice engine, one compact row each: optional note, last characters, active state and 「⋯」 menu. */
   const keyRows = id => {
     const list = api.keyList?.(id) || [];
     if (!list.length) return '';
@@ -117,7 +117,14 @@ export function enginesApp(ctx) {
     return `<div class="key-list">${list.map((k, i) => {
       // A masked suffix is only usable as a motion key when it identifies exactly one row.
       const flip = counts.get(k.tail) === 1 ? ` data-flip="key:${esc(id)}:${esc(k.tail)}"` : '';
-      return `<div class="key-row${k.current ? ' current' : ''}"${flip}><span class="key-no" aria-label="第 ${i + 1} 个">${i + 1}</span><span class="key-ident">${k.note ? `<strong class="key-note">${esc(k.note)}</strong>` : ''}<span class="mono">•••• ${esc(k.tail)}</span></span>${k.current ? plate('正在用') : ''}${k.refused ? '<small class="error-copy">这次被拒</small>' : ''}<span class="key-acts">${!k.current && list.length > 1 ? `<button class="text-button" data-action="use-key" data-index="${i}" aria-label="改用第 ${i + 1} 个密钥">用这个</button>` : ''}<button class="text-button" data-action="note-key" data-index="${i}" aria-label="给第 ${i + 1} 个密钥写备注">${k.note ? '改备注' : '备注'}</button><button class="text-button" data-action="remove-key" data-index="${i}" aria-label="删除第 ${i + 1} 个密钥">删除</button></span></div>`;
+      const sub = `<span class="key-sub"><span class="mono">•••• ${esc(k.tail)}</span>${k.refused ? '<small class="error-copy">这次被拒</small>' : ''}</span>`;
+      const ident = k.note
+        ? `<span class="key-ident has-note"><strong class="key-note">${esc(k.note)}</strong>${sub}</span>`
+        : `<span class="key-ident">${sub}</span>`;
+      const primary = k.current
+        ? plate('正在用')
+        : (list.length > 1 ? `<button type="button" class="text-button key-use-btn" data-action="use-key" data-index="${i}" aria-label="改用第 ${i + 1} 个密钥">用这个</button>` : '');
+      return `<div class="key-row${k.current ? ' current' : ''}"${flip}><span class="key-no" aria-label="第 ${i + 1} 个">${i + 1}</span>${ident}<span class="key-acts">${primary}<button type="button" class="key-more-btn" data-action="key-more" data-index="${i}" aria-label="第 ${i + 1} 个密钥操作">${icon('more')}</button></span></div>`;
     }).join('')}</div>`;
   };
   /** The text model preset being edited (the draft's active one). */
@@ -193,7 +200,7 @@ export function enginesApp(ctx) {
   const keyBox = (label, saved, placeholder, info, selector = '') => {
     const note = saved ? (api.keyNote?.(engine, selector || -1) || '') : '';
     return field(label, `<div class="key-box">${textArea('key', '', `rows="1" class="api-secret" autocomplete="off" autocapitalize="off" spellcheck="false" data-lpignore="true" data-1p-ignore placeholder="${esc(saved ? '已保存 •••• ' + saved + ' · 填新的会替换' : placeholder)}"`)}${btn('reveal-key', icon('eye'), 'key-eye', 'aria-label="显示密钥"')}</div>`
-      + (saved ? `<div class="key-note-bar">${note ? `<span class="key-note-val">备注：<b>${esc(note)}</b></span>` : '<span class="key-note-empty">可加备注方便分辨账号或中转</span>'}<button type="button" class="text-button" data-action="note-key" data-index="-1"${selector ? ` data-selector="${esc(selector)}"` : ''}>${note ? '改备注' : '加备注'}</button></div>` : ''), info);
+      + (saved ? `<div class="key-note-line${note ? '' : ' is-empty'}">${note ? `<span class="key-note-val">备注：<b>${esc(note)}</b></span>` : ''}<button type="button" class="key-note-link" data-action="note-key" data-index="-1"${selector ? ` data-selector="${esc(selector)}"` : ''}>${icon('edit')}<span>${note ? '改备注' : '添加备注'}</span></button></div>` : ''), info);
   };
   /** The 「⋯」 on an engine page. */
   const moreButton = () => btn('engine-more', icon('more'), 'round-button', 'aria-label="更多"');
@@ -1375,6 +1382,17 @@ export function enginesApp(ctx) {
           if (lift) lift.finished.then(settle, settle); else settle();
         }
         if (byKeyboard && current) { current.tabIndex = -1; current.focus(); }
+        break;
+      }
+      case 'key-more': {
+        const index = Number(el.dataset.index), k = api.keyList?.(engine)?.[index];
+        if (!k) break;
+        const picked = await menu(ctx, k.note ? `${k.note}（•••• ${k.tail}）` : `第 ${index + 1} 个密钥（•••• ${k.tail}）`, [
+          {key: 'note', icon: 'edit', label: k.note ? '修改备注' : '添加备注', note: k.note ? `当前备注：${k.note}` : '记一下账号或中转来源'},
+          {key: 'remove', icon: 'trash', label: '删除密钥', note: '从这个引擎里移除，其他密钥保留', danger: true},
+        ]);
+        if (picked === 'note') await act('note-key', el);
+        if (picked === 'remove') await act('remove-key', el);
         break;
       }
       case 'note-key': {
