@@ -32,14 +32,14 @@ import { createCallHost } from './host-call.js';
 import { createMemoryHost } from './host-memory.js';
 import { createVoiceHost } from './host-voices.js';
 import { createSoundHost } from './host-sounds.js';
-import { renderSounds } from './core/sounds.js';
+import { renderSounds, parseSounds } from './core/sounds.js';
 import { withMarks, lineEffect } from './core/voice-fx.js';
 import { createCallIsland } from './call-island.js';
 import { createMessageIsland } from './msg-island.js';
 import { createMusicHost } from './host-music.js';
 import { createMusicIsland } from './music-island.js';
 import { createVoiceIsland } from './voice-island.js';
-import { renderBgm } from './core/music.js';
+import { renderBgm, parseBgm } from './core/music.js';
 import { TIER_NAMES } from './core/novelai.js';
 import { createVnHost } from './host-vn.js';
 import { createBookHost } from './host-book.js';
@@ -48,7 +48,7 @@ let bedtimeHost = null, stopChatClock = null;
 import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
-const RUNTIME_VERSION='1.0.84';
+const RUNTIME_VERSION='1.0.85';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -424,7 +424,7 @@ let renderAll=false;const renderIds=new Set();
 function scheduleRender(ids=null){if(typeof ids==='number'&&Number.isInteger(ids))return queueRender([ids]);if(ids&&typeof ids[Symbol.iterator]==='function'&&typeof ids!=='string')return queueRender(ids);queueRender(null);}
 function queueRender(ids){if(ids)for(const id of ids)renderIds.add(id);else renderAll=true;if(renderTimer)return;renderTimer=setTimeout(()=>{renderTimer=0;const wait=storyWork?.remaining()||0;if(wait){renderTimer=setTimeout(()=>{renderTimer=0;queueRender([]);},Math.ceil(wait));return;}const only=renderAll?null:new Set(renderIds);renderAll=false;renderIds.clear();decorate(only);voiceIsland?.refresh();},40);}
 /** Only changes that bring in (or take away) messages or our own marks are worth a redraw. */
-const ours=node=>node.nodeType===1&&(node.matches?.('.mes,[data-sttts-token]')||!!node.querySelector?.('[data-sttts-token],.mes'));
+const ours=node=>node.nodeType===1&&(node.matches?.('.mes,[data-sttts-token],[data-sttts-line],[data-sttts-pic]')||!!node.querySelector?.('[data-sttts-token],[data-sttts-line],[data-sttts-pic],.mes'));
 // While a reply streams in, the tavern draws the whole message again for every new chunk, so the waves and pictures in
 // it are brand new each time: blank until decorate() fills them 40 ms later, which made them flash on every chunk. The
 // observer runs before the browser paints, so there the new ones take over what the old ones showed (a finished picture
@@ -452,7 +452,47 @@ function healable(id,raw){const h=healed.get(id),now=Date.now();if(h?.raw===raw)
 // A reply open in the tavern's editor: its editing box sits inside .mes_text, so drawing the reply again (or adding a
 // note there) would throw the box away mid-edit (the pencil seemed to open and close at once). Left alone until saved.
 const editing=element=>!!element?.querySelector?.('.edit_textarea,#curEditTextarea');
-async function decorate(only=null){if(!active)return;legacyFormat(only);pictures?.decorate(currentMessage,only);storyTools?.buttons(only);const epoch=++renderEpoch,livePlayer=player;if(!only)document.querySelectorAll('#chat [data-sttts-owned="toolbar"]').forEach(el=>el.remove());const jobs=[];let worked=0;const routeByName=new Map((seen()?.routes||[]).map(r=>[r.name,r]));const elements=only?[...only].map(id=>document.querySelector(`#chat .mes[mesid="${id}"]`)).filter(Boolean):document.querySelectorAll('#chat .mes[mesid]');for(const element of elements){const id=Number(element.getAttribute('mesid'));if(editing(element))continue;const snap=currentMessage(id);if(!snap)continue;const lines=parsed(snap.raw).lines;lint(element,snap.raw,lines);const pics=!legacy&&settings?.general?.hideStoryWaves!==true&&/(?:<|&lt;)(?:i-img|img)\b/i.test(snap.raw)?remembered(String(snap.raw),'pics',()=>parsePictures(snap.raw)):[];const staleDom=!legacy&&!!element.querySelector(`[data-sttts-line]:not([data-sttts-token="${marker}"]),[data-sttts-pic]:not([data-sttts-token="${marker}"])`);const missingWaves=!legacy&&storyWavesOn()&&lines.length&&!element.querySelector(`[data-sttts-line][data-sttts-token="${marker}"]`);const missingPics=!legacy&&pics.length&&!element.querySelector(`[data-sttts-pic][data-sttts-token="${marker}"]`);if((staleDom||((missingWaves||missingPics)&&!framed.has(id)))&&!streaming()&&healable(id,snap.raw)){redrawMessage(id,snap.message);continue;}for(const button of element.querySelectorAll('[data-sttts-action="line"]')){const owner=button.closest('[data-sttts-token]'),index=Number(owner?.dataset.stttsLine),line=lines[index];if(owner?.dataset.stttsToken!==marker||!line)continue;if(++worked%6===0){await storyWork?.yield();if(!active||livePlayer!==player||epoch!==renderEpoch){await Promise.all(jobs);return;}}const ticket=button.stttsTicket=(button.stttsTicket||0)+1;jobs.push((async()=>{let state=await livePlayer.lineState(line);const route=routeByName.get(line.role);if(state==='ungenerated'&&!route?.voice)state='unbound';if(button.stttsTicket!==ticket||!active||livePlayer!==player||!unchanged(snap)||!button.isConnected)return;const current=player.queue[player.index];if(playbackMessage&&unchanged(playbackMessage)&&playbackMessage.id===id&&current?.uiIndex===index&&['playing','generating','paused','waiting'].includes(player.phase))state=player.phase;const labels={unbound:'还没有配音，点击选择音色',ungenerated:'未生成，点击生成并播放',ready:'可以播放',played:'已播放，点击再次朗读',generating:'正在生成，点击暂停',playing:'正在播放，点击暂停',paused:'已暂停，点击继续',waiting:'等待选择音色'};for(const [key,value] of Object.entries({'data-sttts-state':state,title:labels[state],'aria-label':line.role+'：'+labels[state],'aria-busy':String(state==='generating')}))if(button.getAttribute(key)!==value)button.setAttribute(key,value);})());}}
+const RAW_STTTS_ATTR=/\bdata-sttts-(?:token|line|pic|sound|bgm)\b/i;
+const STALE_SEL=()=>`[data-sttts-line]:not([data-sttts-token="${marker}"]),[data-sttts-pic]:not([data-sttts-token="${marker}"]),[data-sttts-sound]:not([data-sttts-token="${marker}"]),[data-sttts-bgm]:not([data-sttts-token="${marker}"])`;
+const hasStaleDom=el=>!!el?.querySelector?.(STALE_SEL());
+// When a third-party floor beautification script owns .mes_text and renders ST-iPhonie placeholders with a fallback
+// token (e.g. "st-token") after our redraw, verify every element strictly against parsed tags in ctx.chat[id].mes
+// before stamping the live session marker in-place, never trusting raw data-sttts-* attributes inside message.mes.
+function adoptVerifiedStaleDom(element,id,snap,lines=null,pics=null){
+ if(!element||!snap||!element.matches?.(`.mes[mesid="${id}"]`))return {adopted:0,pics:false};
+ const raw=String(snap.raw||'');
+ if(!raw||RAW_STTTS_ATTR.test(raw))return {adopted:0,pics:false};
+ const hidden=settings?.general?.hideStoryWaves===true;
+ const liveLines=lines??parsed(raw).lines;
+ const livePics=pics??(!hidden&&/(?:<|&lt;)(?:i-img|img)\b/i.test(raw)?remembered(raw,'pics',()=>parsePictures(raw)):[]);
+ let adopted=0,adoptedPics=false;
+ if(storyWavesOn()&&liveLines.length){
+  for(const el of element.querySelectorAll(`[data-sttts-line]:not([data-sttts-token="${marker}"])`)){
+   const idx=Number(el.dataset.stttsLine);
+   if(Number.isInteger(idx)&&idx>=0&&idx<liveLines.length&&el.querySelector('[data-sttts-action="line"]')){el.dataset.stttsToken=marker;adopted++;}
+  }
+ }
+ if(!hidden&&livePics.length){
+  const hashes=new Set(livePics.map(t=>t.hash));
+  for(const el of element.querySelectorAll(`[data-sttts-pic]:not([data-sttts-token="${marker}"])`)){
+   const hash=el.dataset.stttsHash;
+   if(hash&&hashes.has(hash)){el.dataset.stttsToken=marker;adopted++;adoptedPics=true;continue;}
+   const idx=Number(el.dataset.stttsPic);
+   if(!hash&&Number.isInteger(idx)&&idx>=0&&idx<livePics.length){el.dataset.stttsHash=livePics[idx].hash;el.dataset.stttsToken=marker;adopted++;adoptedPics=true;}
+  }
+ }
+ if(!hidden&&soundsOn()){
+  const sNodes=element.querySelectorAll(`[data-sttts-sound]:not([data-sttts-token="${marker}"])`);
+  if(sNodes.length){const tags=parseSounds(raw);for(const el of sNodes){const idx=Number(el.dataset.stttsSound);if(Number.isInteger(idx)&&idx>=0&&idx<tags.length){el.dataset.stttsToken=marker;adopted++;}}}
+ }
+ if(!hidden&&settings?.music?.bgm&&settings.music.bgm!=='off'){
+  const bNodes=element.querySelectorAll(`[data-sttts-bgm]:not([data-sttts-token="${marker}"])`);
+  if(bNodes.length){const tags=parseBgm(raw);for(const el of bNodes){const idx=Number(el.dataset.stttsBgm);if(Number.isInteger(idx)&&idx>=0&&idx<tags.length){el.dataset.stttsToken=marker;adopted++;}}}
+ }
+ return {adopted,pics:adoptedPics};
+}
+async function decorate(only=null){if(!active)return;legacyFormat(only);pictures?.decorate(currentMessage,only);storyTools?.buttons(only);const epoch=++renderEpoch,livePlayer=player;if(!only)document.querySelectorAll('#chat [data-sttts-owned="toolbar"]').forEach(el=>el.remove());const jobs=[],adoptedPicIds=new Set();let worked=0;const routeByName=new Map((seen()?.routes||[]).map(r=>[r.name,r]));const elements=only?[...only].map(id=>document.querySelector(`#chat .mes[mesid="${id}"]`)).filter(Boolean):document.querySelectorAll('#chat .mes[mesid]');for(const element of elements){const id=Number(element.getAttribute('mesid'));if(editing(element))continue;const snap=currentMessage(id);if(!snap)continue;const lines=parsed(snap.raw).lines;lint(element,snap.raw,lines);const pics=settings?.general?.hideStoryWaves!==true&&/(?:<|&lt;)(?:i-img|img)\b/i.test(snap.raw)?remembered(String(snap.raw),'pics',()=>parsePictures(snap.raw)):[];let target=element,staleDom=hasStaleDom(target);if(staleDom&&!streaming()){const prior=healed.get(id);if(legacy||(prior?.raw===snap.raw&&prior.n>=1)){const res=adoptVerifiedStaleDom(target,id,snap,lines,pics);if(res.pics)adoptedPicIds.add(id);if(res.adopted)staleDom=hasStaleDom(target);}else if(healable(id,snap.raw)){redrawMessage(id,snap.message);const refreshed=document.querySelector(`#chat .mes[mesid="${id}"]`);if(refreshed&&hasStaleDom(refreshed)){target=refreshed;const res=adoptVerifiedStaleDom(target,id,snap,lines,pics);if(res.pics)adoptedPicIds.add(id);if(res.adopted)staleDom=hasStaleDom(target);else continue;}else continue;}}const missingWaves=!legacy&&storyWavesOn()&&lines.length&&!target.querySelector(`[data-sttts-line][data-sttts-token="${marker}"]`);const missingPics=!legacy&&pics.length&&!target.querySelector(`[data-sttts-pic][data-sttts-token="${marker}"]`);if((staleDom||((missingWaves||missingPics)&&!framed.has(id)))&&!streaming()&&healable(id,snap.raw)){redrawMessage(id,snap.message);continue;}for(const button of target.querySelectorAll('[data-sttts-action="line"]')){const owner=button.closest('[data-sttts-token]'),index=Number(owner?.dataset.stttsLine),line=lines[index];if(owner?.dataset.stttsToken!==marker||!line)continue;if(++worked%6===0){await storyWork?.yield();if(!active||livePlayer!==player||epoch!==renderEpoch){await Promise.all(jobs);return;}}const ticket=button.stttsTicket=(button.stttsTicket||0)+1;jobs.push((async()=>{let state=await livePlayer.lineState(line);const route=routeByName.get(line.role);if(state==='ungenerated'&&!route?.voice)state='unbound';if(button.stttsTicket!==ticket||!active||livePlayer!==player||!unchanged(snap)||!button.isConnected)return;const current=player.queue[player.index];if(playbackMessage&&unchanged(playbackMessage)&&playbackMessage.id===id&&current?.uiIndex===index&&['playing','generating','paused','waiting'].includes(player.phase))state=player.phase;const labels={unbound:'还没有配音，点击选择音色',ungenerated:'未生成，点击生成并播放',ready:'可以播放',played:'已播放，点击再次朗读',generating:'正在生成，点击暂停',playing:'正在播放，点击暂停',paused:'已暂停，点击继续',waiting:'等待选择音色'};for(const [key,value] of Object.entries({'data-sttts-state':state,title:labels[state],'aria-label':line.role+'：'+labels[state],'aria-busy':String(state==='generating')}))if(button.getAttribute(key)!==value)button.setAttribute(key,value);})());}}
+if(adoptedPicIds.size)pictures?.decorate(currentMessage,adoptedPicIds);
 await Promise.all(jobs);if(epoch===renderEpoch&&active){animateLines();lookForCover(!only);}}
 // A reply whose voice tags could not all be read gets a small note under it: which ones and why. Drawn again only when
 // the problems change, so it never keeps the chat redrawing.
@@ -922,8 +962,18 @@ function connect(source){
 // A click on a wave that cannot be played always says why instead of doing nothing.
 function click(event){if(!active)return;soundHost?.unlock();if(pictures?.click(event))return;const button=event.target.closest?.('[data-sttts-action]');if(!button)return;const owner=button.closest('[data-sttts-token]'),mes=button.closest('.mes[mesid]'),id=Number(mes?.getAttribute('mesid')),action=button.dataset.stttsAction;
  if(owner?.dataset.stttsToken!==marker){if(action!=='line'||!owner)return;event.preventDefault();
-  // Drawn before this page load (kept by another extension), or moved out of the chat by a theme or extension.
-  if(mes&&currentMessage(id)){healed.delete(id);redrawMessage(id,context().chat[id]);scheduleRender();notice('这段声波是刷新前画的，已经重新画好，请再点一次');}
+  // Drawn before this page load (kept by another extension), or rendered by a floor beautification script with a fallback token.
+  if(mes&&currentMessage(id)){
+   const clickedLine=Number(owner.dataset.stttsLine);
+   healed.delete(id);redrawMessage(id,context().chat[id]);
+   const liveMes=document.querySelector(`#chat .mes[mesid="${id}"]`),snapNow=currentMessage(id);
+   if(liveMes&&snapNow&&hasStaleDom(liveMes)){
+    const res=adoptVerifiedStaleDom(liveMes,id,snapNow);
+    scheduleRender(id);
+    if(res.adopted&&Number.isInteger(clickedLine)&&clickedLine>=0&&clickedLine<parsed(snapNow.raw).lines.length){playMessage(id,clickedLine);return;}
+   }
+   scheduleRender();notice('这段声波是刷新前画的，已经重新画好，请再点一次');
+  }
   else notice('这段声波不在酒馆的消息里（可能被美化主题或别的插件搬动过），没法播放。可以关掉它们再刷新试试');return;}
  event.preventDefault();if(action==='settings')openPanel();else if(action==='stop')player.stop();else if(action==='toggle')player.toggle();
  else if(!mes||!currentMessage(id))notice('找不到这段声波所在的消息（可能被美化主题或别的插件改动过），请刷新页面再试');

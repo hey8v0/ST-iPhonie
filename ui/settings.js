@@ -177,6 +177,7 @@ export function settingsApp(ctx) {
   }
   let appearance = null, check = null, backup = null, restore = null, storage = false, epoch = 0, subPage = null;
   v.pagePath = () => {
+    if (subPage?.pagePath) return subPage.pagePath();
     const page = subPage || (appearance ? 'appearance' : check ? 'check' : backup ? 'backup' : restore ? 'restore' : storage ? 'storage' : null);
     return page ? [page] : [];
   };
@@ -502,13 +503,13 @@ export function settingsApp(ctx) {
           <button class="list-row" data-action="storage">${rowIco('layers')}<span><strong>存储空间</strong><small>${used ? '用了 ' + used + ' · ' : ''}语音缓存、清理</small></span>${icon('next')}</button></div>`
       + groupTitle('关于')
       + `<div class="group">
-          <button class="list-row" data-action="guide">${rowIco('book')}<span><strong>使用指南与教程</strong><small>新手上手 · 全功能图鉴 · 手势与排障</small></span>${icon('next')}</button>
+          <button class="list-row" data-action="guide">${rowIco('book')}<span><strong>使用指南与教程</strong><small>5 条起步路线 · 28 个 App 详细板块 · 排障</small></span>${icon('next')}</button>
           <button class="list-row" data-action="about">${rowIco('file')}<span><strong>关于 ST-iPhonie</strong><small>版本与项目说明</small></span>${icon('next')}</button>
         </div>`);
     lockSliders(v.root, ctx.win);
   }
 
-  v.back = () => { if (!appearance && !check && !backup && !restore && !storage && !subPage) return false; subPage?.leave(); subPage = null; appearance = check = backup = restore = null; storage = false; render().catch(e => ctx.notify(e.message)); return true; };
+  v.back = () => { if (subPage?.back?.()) return true; if (!appearance && !check && !backup && !restore && !storage && !subPage) return false; subPage?.leave(); subPage = null; appearance = check = backup = restore = null; storage = false; render().catch(e => ctx.notify(e.message)); return true; };
   v.refresh = () => { if (!appearance && !subPage) return render(); };
   v.on('input', '[data-field=volume]', el => { el.previousElementSibling.querySelector('output').textContent = el.value + '%'; });
   /** What the 壁纸与图标 page changes, and what it only shows: the 主题色 wallpaper, the theme's hue. */
@@ -726,7 +727,7 @@ export function settingsApp(ctx) {
       case 'guide': {
         if (!guide) {
           const {guidePage} = await import('./guide.js');
-          guide = guidePage({ctx, v, onSelfCheck: () => { subPage?.leave(); subPage = null; runCheck(); }});
+          guide = guidePage({ctx, v, onSelfCheck: () => { subPage?.leave(); subPage = null; runCheck(); }, onExitSettings: () => { subPage?.leave(); subPage = null; render().catch(e => ctx.notify(e.message)); }});
         }
         subPage = guide;
         await guide.start();
