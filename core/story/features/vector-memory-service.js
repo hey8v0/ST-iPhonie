@@ -2,6 +2,7 @@ import { embedSpaceKey, embedTexts, normalizeEmbedLimits } from '../../embed.js'
 import { latestUserLines, splitRecallQueries } from '../vector/query-split.js';
 import { shouldSkipRoutineRecall } from '../vector/recall-gate.js';
 import { planStageInjection } from '../memory/stage-on-demand.js';
+import { planMemoryBudget } from '../memory/injection-plan.js';
 import { createEmbeddingCache, getEmbeddingCacheKey } from '../vector/embedding-cache.js';
 import { runApiRequest } from '../shared/request-policy.js';
 import { createBm25Index } from '../vector/bm25-index.js';
@@ -43,6 +44,7 @@ export function createVectorMemoryService({
     getActiveCoveredStageHashes,
     memoryStrategies,
     getActiveEpicMemoryBlocks,
+    getInjectionSummaryPlan = null,
     getFiniteMessageIds,
     getSourceStart,
     getSourceEnd,
@@ -960,22 +962,42 @@ export function createVectorMemoryService({
     }
     
     function getInjectedSummaryHashesForVector(state = ensureState()) {
+        if (typeof getInjectionSummaryPlan === 'function') {
+            const plan = getInjectionSummaryPlan(state, { forVectorIndex: true });
+            if (plan) return plan.enabled ? new Set(plan.keptSummaryHashes) : new Set();
+        }
         const coveredStoryHashes = activeStoryCoverage(state);
         const coveredStageHashes = getActiveCoveredStageHashes(state);
-        // What may go on demand has to be in the index whether or not recall works this round, or the index would change with it.
+        // What may go on demand or be omitted by memoryBudgetChars has to be in the index so it stays recallable.
         const stageBlocks = (getStageMemoryBlocks ? getStageMemoryBlocks(state) : state.stageSummaries || []).filter(summary => !coveredStageHashes.has(summary.hash));
-        const onDemand = new Set(planStageInjection(state, stageBlocks).onDemand.map(summary => summary.hash));
+        const stagePlan = planStageInjection(state, stageBlocks);
+        const epicBlocks = getActiveEpicMemoryBlocks(state) || [];
+        const storyBlocks = (state.storySummaries || [])
+            .filter(summary => (state.memoryStrategy === memoryStrategies.GENERIC || summary?.carriedOver || summary?.metadata?.carriedOver)
+                && summary.hash && isMemoryCurrent(state, summary) && !coveredStoryHashes.has(summary.hash));
+        const activeStageBlocks = stagePlan.always.filter(summary => summary.hash && isMemoryCurrent(state, summary));
+        const memoryBudget = Number(state.injection?.memoryBudgetChars) > 0 ? Number(state.injection.memoryBudgetChars) : 0;
+        if (memoryBudget > 0 && state.injection?.enabled !== false) {
+            const factsChars = Math.max(0, Number(state.facts?.lastInjection?.chars || 0));
+            const planned = planMemoryBudget({
+                enabled: true,
+                memoryBudget,
+                template: String(state.injection?.template || '{{memory}}'),
+                fallbackTemplate: '{{memory}}',
+                epicBlocks,
+                stageBlocks: activeStageBlocks,
+                storyBlocks,
+                timeText: '',
+                factsText: factsChars > 0 ? 'x'.repeat(factsChars) : '',
+                vectorText: '',
+            });
+            return new Set(planned.plan.keptSummaryHashes);
+        }
+        if (state.injection?.enabled === false) return new Set();
         return new Set([
-            ...(state.storySummaries || [])
-                .filter(summary => (state.memoryStrategy === memoryStrategies.GENERIC || summary?.carriedOver || summary?.metadata?.carriedOver)
-                    && summary.hash && isMemoryCurrent(state, summary) && !coveredStoryHashes.has(summary.hash))
-                .map(summary => summary.hash),
-            ...(state.stageSummaries || [])
-                .filter(summary => summary.hash && isMemoryCurrent(state, summary) && !coveredStageHashes.has(summary.hash) && !onDemand.has(summary.hash))
-                .map(summary => summary.hash),
-            ...getActiveEpicMemoryBlocks(state)
-                .map(summary => summary.hash)
-                .filter(Boolean),
+            ...storyBlocks.map(summary => summary.hash),
+            ...activeStageBlocks.map(summary => summary.hash),
+            ...epicBlocks.map(summary => summary.hash).filter(Boolean),
         ]);
     }
     

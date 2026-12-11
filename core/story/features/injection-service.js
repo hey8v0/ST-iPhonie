@@ -6,6 +6,7 @@ import { wrapFactsInjection } from '../facts/injection.js';
 import { resolveFactsInjectDepth } from '../facts/model.js';
 import { deriveSceneFrame } from '../facts/scene-frame.js';
 import { planStageInjection, recentStageCount, stageIndexLine, stageOnDemandConfigured } from '../memory/stage-on-demand.js';
+import { planMemoryBudget } from '../memory/injection-plan.js';
 
 export function createInjectionService({
     ensureState,
@@ -32,57 +33,48 @@ export function createInjectionService({
     getSkippedFloorIds = () => new Set(),
     getUserName = () => '',
 } = {}) {
-    function updateInjectionFromSummaries() {
-        const state = ensureState();
-        const { memory } = getInjectionMemoryParts(state);
-        state.generatedMemory = memory;
-        syncInjection();
-    }
-    
-    function getInjectionMemoryParts(state = ensureState()) {
+    const baselineFactsCache = new WeakMap();
+    const lastRoundPlanCache = new WeakMap();
+    const lastBudgetCache = new WeakMap();
+
+    function collectSummaryCandidates(state, { recallReady = null } = {}) {
         if (getChat && state.chronicle) refreshMemoryLinks(state, getChat());
-        const graph=resolveSummaryGraph(state);
+        const graph = resolveSummaryGraph(state);
         const coveredStories = activeStoryCoverage(state);
         const activeEpicBlocks = getActiveEpicMemoryBlocks?.(state) || [];
-        const epicContents = activeEpicBlocks.map(item => `## ${getMultiSummaryLabel(item)}\n${item.content}`);
         const epicCoveredStageHashes = getActiveCoveredStageHashes?.(state) || new Set();
         const stageBlocks = (getStageMemoryBlocks?.(state) || []).filter(item => !epicCoveredStageHashes.has(item.hash));
-        // Recall first: rendering it may find the saved hits out of date, and then it did not work this round.
-        const vectorSection = renderVectorMemorySection?.(state) || '';
         const stagePlan = planStageInjection(state, stageBlocks);
-        const onDemandNow = stagePlan.onDemand.length > 0 && !!isRecallReady(state);
-        const stageContents = (onDemandNow ? stagePlan.always : stageBlocks).map(item => item.content);
+        const onDemandNow = recallReady === null
+            ? (stagePlan.onDemand.length > 0)
+            : (stagePlan.onDemand.length > 0 && !!recallReady);
+        const activeStageBlocks = onDemandNow ? stagePlan.always : stageBlocks;
         const stageIndex = onDemandNow ? stageIndexLine(stagePlan.onDemand) : '';
         const shouldInjectStory = state.memoryStrategy === memoryStrategies?.GENERIC;
-        const storyContents = (state.storySummaries || [])
+        const storyBlocks = (state.storySummaries || [])
             .filter(item => shouldInjectStory || item?.carriedOver || item?.metadata?.carriedOver)
             .filter(item => isMemoryCurrent(state, item, graph))
-            .filter(item => !coveredStories.has(item.hash))
-            .map(item => item.content);
-    
-        const sources = {
-            summary: [
-                epicContents.length ? epicContents.join('\n\n') : '',
-                stageContents.length || stageIndex ? '## 阶段总结\n' + [stageIndex, ...stageContents].filter(Boolean).join('\n\n') : '',
-            ].filter(Boolean).join('\n\n'),
-            memory: storyContents.length ? '## 普通剧情摘要\n' + storyContents.join('\n\n') : '',
-            facts: '',
-            time: storyTimeContext(state),
-            vector: vectorSection,
+            .filter(item => !coveredStories.has(item.hash));
+        return {
+            graph,
+            coveredStories,
+            activeEpicBlocks,
+            stageBlocks,
+            stagePlan,
+            onDemandNow,
+            activeStageBlocks,
+            stageIndex,
+            shouldInjectStory,
+            storyBlocks,
         };
-        const memoryBudget = Number(state.injection?.memoryBudgetChars) > 0 ? Number(state.injection.memoryBudgetChars) : 60000;
-        const inlineValues = getInlinePromptValues(state);
-        // 剧情事实: cards the recent floors name, and the ones the recalled old summaries name (so a memory the
-        // vector recall brought back comes with who and what it is about). Not budgeted against the summaries;
-        // it has its own character budget.
-        // The scene is the latest two floors (full cards); a few floors back and the recalled text bring one-line cards.
+    }
+
+    function buildFactsSection(state, { coveredStories, shouldInjectStory, floorHits = [], skippedFloors = new Set(), clockTime = '', previewOnly = false } = {}) {
+        if (state.injection?.enabled === false) return { text: '', factsDepth: Number(state.facts?.settings?.injectDepth ?? 2), factsResult: null };
         const recentFloors = Math.max(1, Number(state.facts?.settings?.recentFloors) || 6);
         const messages = getChat?.() || [];
-        const skippedFloors = getSkippedFloorIds?.(state) || new Set();
         const factsDepth = resolveFactsInjectDepth(state.facts, messages, { skippedFloors });
         const join = list => list.map(message => String(message?.mes || '')).join('\n');
-        // A chapter that came with a recalled floor is context: it does not name cards or point at every 线索 in it.
-        const floorHits = state.vectorMemory?.enabled ? (state.vectorMemory.lastHits || []).filter(hit => hit.recallTier !== 'event') : [];
         const lookback = Math.max(recentFloors, Math.min(factsDepth, 16));
         const userName = String(getUserName?.() || [...messages].reverse().find(m => m?.is_user && typeof m.name === 'string' && m.name.trim())?.name || '').trim();
         const minSceneFloor = Math.max(0, messages.length - 12);
@@ -97,7 +89,7 @@ export function createInjectionService({
             summaries: recentSceneSummaries,
             facts: state.facts,
             userName,
-            clockTime: sources.time,
+            clockTime,
             lookbackFloors: Math.min(8, Math.max(4, recentFloors)),
         });
         const recentParts = {
@@ -108,78 +100,229 @@ export function createInjectionService({
             coveredHashes: coveredStories,
             genericInjected: shouldInjectStory,
             factsDepth,
+            ...(previewOnly ? { previewOnly: true } : {}),
             ...(userName ? { userName } : {}),
             ...(sceneFrame?.hasSignal ? { sceneFrame } : {}),
         };
-        // Positioned right before unconsolidated sent messages (or at fixed injectDepth when auto-depth is off).
-        const factsResult = state.injection?.enabled === false ? null : renderFactsSection(state, recentParts);
-        sources.facts = state.injection?.enabled === false ? '' : wrapFactsInjection(factsResult?.text || '', {
+        const factsResult = renderFactsSection(state, recentParts);
+        const wrapped = wrapFactsInjection(factsResult?.text || '', {
             asOfFloor: state.facts?.lastIntegratedFloor,
             hasBuffer: !!(factsResult?.plan?.buffered > 0),
         });
+        return { text: wrapped, factsDepth, factsResult };
+    }
 
-        // Enforce unified total memory budget (`memoryBudgetChars`, default 60,000) across all layers when exceeded:
-        // preserve high-priority layers (time, active facts, on-demand recall) and trim oldest summaries first.
-        let keptEpics = epicContents;
-        let keptStages = stageContents;
-        let keptStories = storyContents;
-        let omittedStories = 0;
-        let omittedStages = 0;
-        let omittedEpics = 0;
-        let vectorTrimmed = false;
-        const measureCombined = () => [sources.summary, sources.memory, sources.time, sources.vector, sources.facts]
-            .reduce((sum, part) => sum + String(part || '').length, 0);
-        const rebuildSummaryLayers = () => {
-            const stageNote = omittedStages > 0 ? `（更早 ${omittedStages} 段阶段总结因总预算限制已省略）` : '';
-            const epicNote = omittedEpics > 0 ? `（更早 ${omittedEpics} 段多次总结因总预算限制已省略）` : '';
-            const storyNote = omittedStories > 0 ? `（更早 ${omittedStories} 条普通摘要因总预算限制已省略）` : '';
-            sources.summary = [
-                (keptEpics.length || epicNote) ? [epicNote, ...keptEpics].filter(Boolean).join('\n\n') : '',
-                (keptStages.length || stageIndex || stageNote) ? '## 阶段总结\n' + [stageIndex, stageNote, ...keptStages].filter(Boolean).join('\n\n') : '',
-            ].filter(Boolean).join('\n\n');
-            sources.memory = (keptStories.length || storyNote)
-                ? '## 普通剧情摘要\n' + [storyNote, ...keptStories].filter(Boolean).join('\n\n')
-                : '';
-        };
-        if (state.injection?.enabled !== false && measureCombined() > memoryBudget) {
-            keptEpics = [...epicContents];
-            keptStages = [...stageContents];
-            keptStories = [...storyContents];
-            while (keptStories.length && measureCombined() > memoryBudget) {
-                keptStories.shift();
-                omittedStories += 1;
-                rebuildSummaryLayers();
-            }
-            while (keptStages.length && measureCombined() > memoryBudget) {
-                keptStages.shift();
-                omittedStages += 1;
-                rebuildSummaryLayers();
-            }
-            while (keptEpics.length && measureCombined() > memoryBudget) {
-                keptEpics.shift();
-                omittedEpics += 1;
-                rebuildSummaryLayers();
-            }
-            // If even omission notes alone push over a very tight custom budget, clear empty summary shells.
-            if (measureCombined() > memoryBudget && !keptStories.length) sources.memory = '';
-            if (measureCombined() > memoryBudget && !keptStages.length && !keptEpics.length) sources.summary = '';
-            if (measureCombined() > memoryBudget && sources.vector) {
-                const fixedChars = sources.time.length + sources.facts.length + sources.summary.length + sources.memory.length;
-                const vectorRoom = Math.max(0, memoryBudget - fixedChars);
-                if (vectorRoom < sources.vector.length) {
-                    sources.vector = vectorRoom >= 40 ? `${sources.vector.slice(0, vectorRoom - 1)}…` : '';
-                    vectorTrimmed = true;
-                }
-            }
+    function getBaselineFactsChars(state, candidates, clockTime) {
+        if (state.injection?.enabled === false) return 0;
+        const messages = getChat?.() || [];
+        const key = `${state.facts?.revision ?? 0}|${state.facts?.settings?.enabled !== false}|${state.facts?.cards?.length || 0}|${messages.length}|${String(messages.at(-1)?.mes || '').length}|${clockTime}`;
+        const cached = baselineFactsCache.get(state);
+        if (cached?.key === key) return cached.chars;
+        const { text } = buildFactsSection(state, {
+            coveredStories: candidates.coveredStories,
+            shouldInjectStory: candidates.shouldInjectStory,
+            floorHits: [],
+            skippedFloors: new Set(),
+            clockTime,
+            previewOnly: true,
+        });
+        const chars = text.length;
+        baselineFactsCache.set(state, { key, chars });
+        return chars;
+    }
+
+    function syncGraphFunnelBudget(state, budget, plan) {
+        const funnel = state?.vectorMemory?.lastGraphFunnel;
+        if (!funnel || typeof funnel !== 'object') return;
+        const isGraphItem = item => Number(item?.graphScore || 0) > 0 || item?.graphRelation === true;
+        if (!Number.isInteger(funnel.preBudgetInjectedCount)) {
+            funnel.preBudgetInjectedCount = Number(funnel.injectedCount || 0);
         }
-        const usedChars = measureCombined();
-        const trimmed = omittedStories > 0 || omittedStages > 0 || omittedEpics > 0 || vectorTrimmed;
+        if (!Number.isInteger(funnel.preBudgetDroppedByBudgetCount)) {
+            funnel.preBudgetDroppedByBudgetCount = Number(funnel.droppedByBudgetCount || 0);
+        }
+        const omittedHits = Array.isArray(plan?.omittedVectorHits) ? plan.omittedVectorHits : [];
+        const keptHits = Array.isArray(plan?.keptVectorHits) ? plan.keptVectorHits : null;
+        const budgetDroppedGraphCount = omittedHits.filter(isGraphItem).length;
+        const finalInjectedGraphCount = keptHits
+            ? keptHits.filter(isGraphItem).length
+            : (budget.actualVectorCount === 0 ? 0 : Math.max(0, funnel.preBudgetInjectedCount - budgetDroppedGraphCount));
+        const totalDroppedByBudget = funnel.preBudgetDroppedByBudgetCount + budgetDroppedGraphCount;
+        const groupCount = Number(funnel.groupKeptCount || 0);
+        const hitCount = Number(funnel.graphHitCount || 0);
+        const groupInjectionRate = groupCount > 0 ? Number((finalInjectedGraphCount / groupCount).toFixed(3)) : 0;
+        funnel.budgetDroppedVectorCount = Number(budget.omittedVectorCount || 0);
+        funnel.budgetDroppedGraphCount = budgetDroppedGraphCount;
+        funnel.finalInjectedVectorCount = Number(budget.actualVectorCount || 0);
+        funnel.finalInjectedGraphCount = finalInjectedGraphCount;
+        funnel.injectedCount = finalInjectedGraphCount;
+        funnel.droppedByBudgetCount = totalDroppedByBudget;
+        funnel.groupInjectionRate = groupInjectionRate;
+        funnel.injectionRate = groupInjectionRate;
+        funnel.recordInjectionRate = hitCount > 0 ? Number((finalInjectedGraphCount / hitCount).toFixed(3)) : 0;
+        funnel.budgetDropRate = groupCount > 0 ? Number((totalDroppedByBudget / groupCount).toFixed(3)) : 0;
+    }
 
-        const sections = [sources.summary, sources.memory, sources.time, sources.vector].filter(Boolean);
-        const memory = sections.join('\n\n').trim();
+    /**
+     * Pure, acyclic summary-retention plan shared with `send-trim` and `vector-memory-service`.
+     * - `forVectorIndex: true` excludes volatile per-round recall hits so running recall never mutates the index signature,
+     *   while still exposing summaries omitted by `memoryBudgetChars` or `stageOnDemand` to vector indexing.
+     * - `forVectorIndex: false` reuses the latest round plan when valid so `send-trim` never skips floors whose covering
+     *   summary was omitted by `memoryBudgetChars`.
+     */
+    function getActiveSummaryPlan(state = ensureState(), { forVectorIndex = false } = {}) {
+        const enabled = state.injection?.enabled !== false;
+        const memoryBudget = Number(state.injection?.memoryBudgetChars) > 0 ? Number(state.injection.memoryBudgetChars) : 60000;
+        const template = String(state.injection?.template || defaultInjectionTemplate);
+        const candidates = collectSummaryCandidates(state, { recallReady: forVectorIndex ? null : isRecallReady(state) });
+        const onDemandStageHashes = new Set(candidates.stagePlan.onDemand.map(item => item.hash).filter(Boolean));
+        if (!enabled) {
+            return {
+                enabled: false,
+                keptEpicHashes: new Set(),
+                keptStageHashes: new Set(),
+                keptStoryHashes: new Set(),
+                keptSummaryHashes: new Set(),
+                omittedHashes: new Set(),
+                onDemandStageHashes,
+                onDemandNow: false,
+                signature: `off|${candidates.graph.signature}`,
+            };
+        }
+        const hitsKey = !forVectorIndex && state.vectorMemory?.enabled
+            ? `${state.vectorMemory.lastHits?.length || 0}:${Number(state.vectorMemory.estimatedChars || 0)}`
+            : 'novec';
+        const cacheKey = `${candidates.graph.signature}|${memoryBudget}|${template}|${state.facts?.revision ?? 0}|${candidates.onDemandNow ? 1 : 0}|${hitsKey}`;
+        if (!forVectorIndex) {
+            const cachedRound = lastRoundPlanCache.get(state);
+            if (cachedRound?.key === cacheKey) return cachedRound.value;
+        }
+        const timeText = storyTimeContext(state);
+        const factsChars = getBaselineFactsChars(state, candidates, timeText);
+        const vectorPlaceholderChars = !forVectorIndex && state.vectorMemory?.enabled
+            ? Math.max(0, Number(state.vectorMemory.estimatedChars || 0))
+            : 0;
+        const planned = planMemoryBudget({
+            enabled: true,
+            memoryBudget,
+            template,
+            fallbackTemplate: defaultInjectionTemplate,
+            epicBlocks: candidates.activeEpicBlocks,
+            stageBlocks: candidates.activeStageBlocks,
+            storyBlocks: candidates.storyBlocks,
+            stageIndex: candidates.stageIndex,
+            timeText,
+            factsText: factsChars > 0 ? 'x'.repeat(factsChars) : '',
+            vectorText: vectorPlaceholderChars > 0 ? 'v'.repeat(vectorPlaceholderChars) : '',
+            vectorHits: null,
+            formatEpic: item => `## ${getMultiSummaryLabel(item)}\n${item.content}`,
+        });
+        const summaryPlan = {
+            enabled: true,
+            keptEpicHashes: planned.plan.keptEpicHashes,
+            keptStageHashes: planned.plan.keptStageHashes,
+            keptStoryHashes: planned.plan.keptStoryHashes,
+            keptSummaryHashes: planned.plan.keptSummaryHashes,
+            omittedHashes: planned.plan.omittedHashes,
+            onDemandStageHashes,
+            onDemandNow: candidates.onDemandNow,
+            signature: `${cacheKey}|kept:${[...planned.plan.keptSummaryHashes].sort().join(',')}`,
+        };
+        if (!forVectorIndex) {
+            lastRoundPlanCache.set(state, { key: cacheKey, value: summaryPlan });
+        }
+        return summaryPlan;
+    }
+
+    function getLastBudget(state = ensureState()) {
+        return lastBudgetCache.get(state) || null;
+    }
+
+    function updateInjectionFromSummaries() {
+        const state = ensureState();
+        const { memory } = getInjectionMemoryParts(state);
+        state.generatedMemory = memory;
+        syncInjection();
+    }
+    
+    function getInjectionMemoryParts(state = ensureState()) {
+        // Recall first: rendering it may find the saved hits out of date, and then it did not work this round.
+        const vectorSection = renderVectorMemorySection?.(state) || '';
+        const candidates = collectSummaryCandidates(state, { recallReady: isRecallReady(state) });
+        const {
+            graph,
+            coveredStories,
+            activeEpicBlocks,
+            stagePlan,
+            onDemandNow,
+            activeStageBlocks,
+            stageIndex,
+            shouldInjectStory,
+            storyBlocks,
+        } = candidates;
+        const memoryBudget = Number(state.injection?.memoryBudgetChars) > 0 ? Number(state.injection.memoryBudgetChars) : 60000;
+        const template = String(state.injection?.template || defaultInjectionTemplate);
+        const inlineValues = getInlinePromptValues(state);
+        const timeText = storyTimeContext(state);
+        const skippedFloors = getSkippedFloorIds?.(state) || new Set();
+        // A chapter that came with a recalled floor is context: it does not name cards or point at every 线索 in it.
+        const floorHits = state.vectorMemory?.enabled ? (state.vectorMemory.lastHits || []).filter(hit => hit.recallTier !== 'event') : [];
+        const { text: factsText, factsDepth } = buildFactsSection(state, {
+            coveredStories,
+            shouldInjectStory,
+            floorHits,
+            skippedFloors,
+            clockTime: timeText,
+            previewOnly: false,
+        });
+
+        const planned = planMemoryBudget({
+            enabled: state.injection?.enabled !== false,
+            memoryBudget,
+            template,
+            fallbackTemplate: defaultInjectionTemplate,
+            epicBlocks: activeEpicBlocks,
+            stageBlocks: activeStageBlocks,
+            storyBlocks,
+            stageIndex,
+            timeText,
+            factsText,
+            vectorText: vectorSection,
+            vectorHits: vectorSection && state.vectorMemory?.enabled ? (state.vectorMemory.lastHits || null) : null,
+            formatEpic: item => `## ${getMultiSummaryLabel(item)}\n${item.content}`,
+        });
+
+        const { memory, sources, budget, plan } = planned;
+        if (state.vectorMemory?.enabled) {
+            syncGraphFunnelBudget(state, budget, plan);
+        }
+        const onDemandStageHashes = new Set(stagePlan.onDemand.map(item => item.hash).filter(Boolean));
+        const hitsKey = state.vectorMemory?.enabled
+            ? `${state.vectorMemory.lastHits?.length || 0}:${Number(state.vectorMemory.estimatedChars || 0)}`
+            : 'novec';
+        const cacheKey = `${graph.signature}|${memoryBudget}|${template}|${state.facts?.revision ?? 0}|${onDemandNow ? 1 : 0}|${hitsKey}`;
+        lastRoundPlanCache.set(state, {
+            key: cacheKey,
+            value: {
+                enabled: state.injection?.enabled !== false,
+                keptEpicHashes: plan.keptEpicHashes,
+                keptStageHashes: plan.keptStageHashes,
+                keptStoryHashes: plan.keptStoryHashes,
+                keptSummaryHashes: plan.keptSummaryHashes,
+                omittedHashes: plan.omittedHashes,
+                onDemandStageHashes,
+                onDemandNow,
+                signature: `${cacheKey}|kept:${[...plan.keptSummaryHashes].sort().join(',')}`,
+            },
+        });
+        lastBudgetCache.set(state, budget);
+
         const savedSummaries = (state.stageSummaries?.length || 0) + (state.epicSummaries?.length || 0);
+        const overflowHint = budget.exceeded
+            ? ` 当前核心记忆与模板共 ${budget.renderedChars} 字，已超出总预算上限 ${budget.limit} 字（高优先级事实卡与时间层未强裁）。`
+            : '';
         const diagnostic = state.injection?.enabled === false ? '长期记忆注入已关闭。'
-            : memory || sources.facts ? '当前有效记忆已组装；是否进入模型上下文，以“查看上一轮”核对为准。'
+            : memory || sources.facts ? `当前有效记忆已组装；是否进入模型上下文，以“查看上一轮”核对为准。${overflowHint}`
             : savedSummaries ? `已有 ${savedSummaries} 条阶段／多次总结，但没有有效可选内容。请到“总结”页查看来源失效、空内容或覆盖状态；无需先删除总结。`
             : !shouldInjectStory && state.storySummaries?.length ? '摘要写在回复里时不单独注入普通摘要；当前没有有效的阶段／多次总结。'
             : '当前没有可注入的记忆内容。';
@@ -189,20 +332,17 @@ export function createInjectionService({
             sources,
             factsDepth,
             inlineValues,
-            budget: {
-                limit: memoryBudget,
-                usedChars,
-                trimmed,
-                omittedStories,
-                omittedStages,
-                omittedEpics,
-                vectorTrimmed,
+            budget,
+            plan: {
+                ...plan,
+                onDemandStageHashes,
+                onDemandNow,
             },
             stats: {
-                epic: keptEpics.length,
-                stage: keptStages.length,
-                story: keptStories.length,
-                vector: sources.vector ? (state.vectorMemory?.lastHits?.length || 0) : 0,
+                epic: plan.keptEpicBlocks.length,
+                stage: plan.keptStageBlocks.length,
+                story: plan.keptStoryBlocks.length,
+                vector: budget.actualVectorCount,
                 facts: sources.facts ? 1 : 0,
             },
         };
@@ -306,6 +446,8 @@ export function createInjectionService({
 
     return {
         getInjectionMemoryParts,
+        getActiveSummaryPlan,
+        getLastBudget,
         renderInjectionContent,
         renderInjectionDisplay,
         getStageOnDemandStatus,

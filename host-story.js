@@ -1054,6 +1054,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     parseList,
     stripConfiguredTags,
     extractConfiguredTagBlocks,
+    getInjectionSummaryPlan: (state, opts) => injectionService.getActiveSummaryPlan(state, opts),
   });
 
   const requestCounts = createRequestCounts();
@@ -1198,6 +1199,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     getActiveCoveredStageHashes,
     memoryStrategies,
     getActiveEpicMemoryBlocks,
+    getInjectionSummaryPlan: (state, opts) => injectionService.getActiveSummaryPlan(state, opts),
     getFiniteMessageIds,
     getSourceStart,
     getSourceEnd,
@@ -1296,7 +1298,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         : recentParts;
       const result = renderFactsSection(factsController.facts(state), enriched, { budgetChars: factsController.injectionBudget(state).chars });
       if (result?.plan && Number.isInteger(recentParts?.factsDepth)) result.plan.depth = recentParts.factsDepth;
-      factsController.noteInjection(state, result);
+      if (!recentParts?.previewOnly) factsController.noteInjection(state, result);
       return result;
     },
     setExtensionPrompt: setExtensionPromptBridge,
@@ -2454,6 +2456,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         unsummarizedStageCount,
         totalTokens,
         sections,
+        memoryBudget: injectionService.getLastBudget(state),
         sendTrim: sendTrimInfo,
         requestsText: requestCounts.describe(state),
         stageOnDemand: getStageOnDemandStatus(state),

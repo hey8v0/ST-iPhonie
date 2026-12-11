@@ -390,13 +390,17 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
   doc.body.append(root);
 
   let steps = [], pos = 0, message = null, lastId = null, step = null, typed = true, typing = 0, closed = false;
-  let auto = false, skip = false, autoTimer = 0, skipTimer = 0, hidden = false, cg = false, layer = 0, bgUrl = '', fitUrl = '', bgSeq = 0, bgHoldTimer = 0, ended = false, waiting = false, clock = 0, phase = 'idle', titleTimer = 0;
+  let auto = false, skip = false, autoTimer = 0, skipTimer = 0, hidden = false, cg = false, layer = 0, bgUrl = '', fitUrl = '', bgSeq = 0, bgHoldTimer = 0, camTimer = 0, ended = false, waiting = false, clock = 0, phase = 'idle', titleTimer = 0;
   const actors = new Map(), log = [], lookOf = new Map(), modelOf = new Map(), lost = new Set(), imgCache = new Map();
   let typedChar = '', typedFrom = 0, loop = 0, lastFrame = 0, lastFaceKey = '';
   let said = '', weatherAge = 0, alone = false, cgPages = 0, lastTint = '', lineNo = 0, lastCut = -9, barsLeft = 0, spans = [], built = '';
-  // A phone (or a small computer): the stage leaves out what costs the most to draw (see data-lite in the styles).
-  const lite = !!win.matchMedia?.('(pointer: coarse)').matches || (win.navigator?.hardwareConcurrency || 8) <= 4;
+  // A phone (or a small computer): the stage leaves out what costs the most to draw (see data-lite / data-mobile in the styles).
+  const mobile = !!win.matchMedia?.('(pointer: coarse)').matches
+    || !!win.matchMedia?.('(any-pointer: coarse)').matches
+    || (win.innerWidth > 0 && win.innerWidth <= 768);
+  const lite = mobile || (win.navigator?.hardwareConcurrency || 8) <= 4;
   root.toggleAttribute('data-lite', lite);
+  root.toggleAttribute('data-mobile', mobile);
   // Over the people and the light of the time of day (fireworks and fireflies are lights themselves), under the edges.
   const fx = createFx({doc, host: $('.vn-stage'), after: $('.vn-rays'), lite});
   const cinema = createVnCinema({doc, win, root, stageEl: $('.vn-stage'), boxEl: box});
@@ -824,7 +828,12 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
   function camera(kind, actor) {
     if (!kind) return;
     focusOn(actor);
-    replay(root, 'data-cam', kind, {push: 2900, snap: 1250, sway: 2300, tilt: 2300, close: 4300, zoom: 1650, pull: 2850, drift: 4100}[kind] || 2000);
+    // On mobile rely on smooth CSS-transition data-shot instead of keyframe resets; on desktop avoid snapping an in-flight camera mid-zoom.
+    if (mobile || root.hasAttribute('data-cam')) return;
+    const ms = {push: 2900, snap: 1250, sway: 2300, tilt: 2300, close: 4300, zoom: 1650, pull: 2850, drift: 4100}[kind] || 2000;
+    root.setAttribute('data-cam', kind);
+    win.clearTimeout(camTimer);
+    camTimer = win.setTimeout(() => { if (!closed && root.getAttribute('data-cam') === kind) root.removeAttribute('data-cam'); }, ms);
   }
   function rush(kind, actor) {
     if (!kind) return;
@@ -902,10 +911,12 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     win.cancelAnimationFrame(typing); typing = 0;
     typed = true; typedChar = '';
     const full = textEl.dataset.full || '';
-    // The words typed so far stay as they are (a trembling line keeps trembling); the rest come in at once.
-    if (built === full && spans.length) for (const el of spans) el.classList.add('on');
-    else { textEl.textContent = full; spans = []; built = ''; }
+    // Mark data-done before revealing remaining spans so newly revealed glyphs appear at opacity 1 with zero blink/layer spike.
     root.setAttribute('data-done', '');
+    // The words typed so far stay as they are (a trembling line keeps trembling); the rest come in at once.
+    if (built === full && spans.length) {
+      for (const el of spans) if (!el.classList.contains('on')) el.classList.add('on');
+    } else { textEl.textContent = full; spans = []; built = ''; }
     planAuto();
     talk();
   }
@@ -972,7 +983,7 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     const say = s.kind === 'say', name = say ? s.role : '';
     root.toggleAttribute('data-narrate', !say);
     root.toggleAttribute('data-user', !!s.user);
-    if (say && nameEl.firstElementChild.textContent !== name && !again) replay(nameEl, 'data-pop', '', 450);
+    if (say && !mobile && nameEl.firstElementChild.textContent !== name && !again) replay(nameEl, 'data-pop', '', 450);
     nameEl.hidden = !say;
     nameEl.firstElementChild.textContent = name;
     // A 立绘 when there is one (not for the user): on the stage, or over a CG as a bust in the box; else the avatar.
@@ -1339,7 +1350,7 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     if (closed) return;
     closed = true;
     cancelVnHold();
-    win.clearTimeout(autoTimer); win.clearTimeout(skipTimer); win.clearTimeout(titleTimer); win.clearTimeout(bgHoldTimer); win.cancelAnimationFrame(typing);
+    win.clearTimeout(autoTimer); win.clearTimeout(skipTimer); win.clearTimeout(titleTimer); win.clearTimeout(bgHoldTimer); win.clearTimeout(camTimer); win.cancelAnimationFrame(typing);
     imgCache.clear();
     voice.stop();
     fx.dispose();

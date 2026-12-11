@@ -327,11 +327,21 @@ export function storyApp(ctx) {
 
       ${renderStageAutomationCard(s)}
 
-      ${groupTitle('本轮注入内容', `<span class="story-group-pills">
-        <button type="button" class="story-pill story-pill-btn ${s.archive?.sendTrimSkipCovered ? 'accent' : ''}" data-action="open-archive" title="管理发送精简与楼层收纳">${s.archive?.sendTrimSkipCovered ? '精简已开' : '精简未开'}${s.archive?.hiddenCount ? ` · 藏${s.archive.hiddenCount}楼` : ''}</button>
-        <span class="story-pill ${s.settings?.injection?.enabled ? 'accent' : ''}">${s.settings?.injection?.enabled ? '注入已开' : '注入已关'}</span>
-      </span>`)}
+      ${(() => {
+        const mb = ov.memoryBudget;
+        const budgetPill = mb?.exceeded
+          ? `<span class="story-pill warn" title="核心记忆与模板超出总预算 ${Number(mb.limit || 0).toLocaleString()} 字">超出预算</span>`
+          : mb?.trimmed
+            ? `<span class="story-pill" title="已按总预算 ${Number(mb.limit || 0).toLocaleString()} 字省略更早记忆">已按预算精简</span>`
+            : '';
+        return groupTitle('本轮注入内容', `<span class="story-group-pills">
+          ${budgetPill}
+          <button type="button" class="story-pill story-pill-btn ${s.archive?.sendTrimSkipCovered ? 'accent' : ''}" data-action="open-archive" title="管理发送精简与楼层收纳">${s.archive?.sendTrimSkipCovered ? '精简已开' : '精简未开'}${s.archive?.hiddenCount ? ` · 藏${s.archive.hiddenCount}楼` : ''}</button>
+          <span class="story-pill ${s.settings?.injection?.enabled ? 'accent' : ''}">${s.settings?.injection?.enabled ? '注入已开' : '注入已关'}</span>
+        </span>`);
+      })()}
       <div class="group story-track-rack">
+        ${ov.memoryBudget?.exceeded ? `<div class="setting-row"><span class="switch-label">当前核心记忆与模板共 ${Number(ov.memoryBudget.renderedChars || 0).toLocaleString()} 字，已超过总预算上限 ${Number(ov.memoryBudget.limit || 0).toLocaleString()} 字（事实卡与时间层优先保留未强裁）。</span></div>` : ''}
         ${activeSections.length ? activeSections.map((sec, idx) => {
           const share = Math.max(8, Math.min(100, Math.round(((Number(sec.tokens) || 0) / totalSecTokens) * 100)));
           return `<button type="button" class="story-section-row" data-action="preview-section" data-key="${esc(sec.key)}" data-track-idx="${idx % 4}">

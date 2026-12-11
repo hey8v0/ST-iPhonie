@@ -133,7 +133,7 @@
 .al-preview-code{margin:0;padding:10px 12px;border-radius:12px;background:var(--card2);color:var(--ink);font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.55;word-break:break-word;user-select:text;-webkit-user-select:text}
 .al-range-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;min-width:0}
 .al-num-pair{display:flex;align-items:center;gap:6px;min-width:0}
-.al-num-pair input[type=number]{width:100%;min-width:0;box-sizing:border-box;min-height:40px;text-align:center}
+.al-num-pair input[type=number]{width:100%;min-width:0;box-sizing:border-box;min-height:40px;padding-left:6px;padding-right:6px;text-align:center}
 .al-num-pair span{color:var(--ink2);font-size:12px;flex-shrink:0}
 .al-prompt-tools{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
 .al-prompt-tools .chip-button{min-height:34px;font-size:12px}

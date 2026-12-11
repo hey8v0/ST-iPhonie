@@ -20,7 +20,29 @@ export const DEFAULT_LAB_CONFIG = Object.freeze({
 });
 
 export const SAMPLE_TEST_PROMPT = '1girl, solo, upper body, looking at viewer, smile, simple background';
-export const DEFAULT_DICT_SYNC_URL = 'https://huggingface.co/datasets/Jio7/danbooru-tags-classified/resolve/main/artist.csv';
+export const LEGACY_DICT_SYNC_URL = 'https://huggingface.co/datasets/Jio7/danbooru-tags-classified/resolve/main/artist.csv';
+export const DEFAULT_DICT_SYNC_URL = 'https://raw.githubusercontent.com/DraconicDragon/dbr-e621-lists-archive/main/tag-lists/danbooru/danbooru_2026-10-01_pt20-ia-dd.csv';
+export const DICT_ARCHIVE_API_URL = 'https://api.github.com/repos/DraconicDragon/dbr-e621-lists-archive/contents/tag-lists/danbooru';
+
+/** Resolves the latest Danbooru pt20-ia-dd CSV from the public archive when using the default sync source. */
+export async function resolveLatestDictUrl(url = '', fetchFn = fetch) {
+  const clean = String(url || '').trim();
+  const isDefault = !clean || clean === DEFAULT_DICT_SYNC_URL || clean === LEGACY_DICT_SYNC_URL;
+  if (!isDefault) return clean;
+  try {
+    const resp = await fetchFn(DICT_ARCHIVE_API_URL);
+    if (resp?.ok) {
+      const files = await resp.json();
+      if (Array.isArray(files)) {
+        const latest = files
+          .filter(f => typeof f?.name === 'string' && /^danbooru_\d{4}-\d{2}-\d{2}_pt20-ia-dd\.csv$/i.test(f.name) && f.download_url)
+          .sort((a, b) => b.name.localeCompare(a.name))[0];
+        if (latest?.download_url) return latest.download_url;
+      }
+    }
+  } catch { /* fall back to pinned latest snapshot URL */ }
+  return DEFAULT_DICT_SYNC_URL;
+}
 
 /** Common quality, aesthetic, era, meta, lighting, and medium tags often mixed into style artist boxes. */
 const NON_ARTIST_EXACT = new Set([
@@ -75,7 +97,7 @@ const NON_ARTIST_PATTERNS = [
 
 /** Returns true if a tag is clearly a quality/aesthetic/meta modifier rather than an artist name. */
 export function isLikelyNonArtistTag(raw) {
-  const clean = cleanArtistName(raw).toLowerCase().replace(/[.。!！?？]+$/, '').trim();
+  const clean = cleanArtistName(raw).replace(/_/g, ' ').toLowerCase().replace(/[.。!！?？]+$/, '').trim();
   if (!clean || clean.length < 2) return true;
   if (NON_ARTIST_EXACT.has(clean)) return true;
   if (NON_ARTIST_PATTERNS.some(re => re.test(clean))) return true;
@@ -83,14 +105,15 @@ export function isLikelyNonArtistTag(raw) {
   return false;
 }
 
-/** Canonical lookup key for an artist name: stripped of prefix, lowercase, underscores as spaces. */
+/** Canonical lookup key for an artist name: stripped of prefix, lowercase, Danbooru underscore format. */
 export function artistKey(name) {
   return cleanArtistName(name).toLowerCase();
 }
 
 /**
  * Strips artist:/artist /by prefixes, NAI weight syntax (both `1.2::` and single-colon `0.8:` typos),
- * stray colons/brackets, normalizes underscores to spaces, and adds missing space before `(disambiguation)`.
+ * stray colons/brackets, normalizes spaces to Danbooru canonical underscores (`0k_sic`, `sheya_chen`),
+ * and adds missing `_` before `(disambiguation)`.
  */
 export function cleanArtistName(raw) {
   let s = String(raw || '').trim();
@@ -110,11 +133,11 @@ export function cleanArtistName(raw) {
     s = s.replace(/^by\s+/i, '').trim();
     if (s === before) break;
   }
-  // NovelAI V4/V5 tag names use spaces rather than underscores.
-  s = s.replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
-  // Normalize "shion(mirudakemann)" -> "shion (mirudakemann)" for Danbooru disambiguation parens.
-  s = s.replace(/([^\s(])\(([A-Za-z0-9][^()]*)\)/g, '$1 ($2)');
-  return s.trim();
+  // Normalize "shion(mirudakemann)" -> "shion_(mirudakemann)" for Danbooru disambiguation parens.
+  s = s.replace(/([^\s_(])\(([A-Za-z0-9][^()]*)\)/g, '$1_($2)');
+  // Keep Danbooru canonical underscore format (e.g. "0k_sic", "sheya_chen", "ask_(askzy)").
+  s = s.replace(/[\s_]+/g, '_').replace(/^_+|_+$/g, '');
+  return s;
 }
 
 /** Rounds a numeric weight to the given step cleanly without IEEE-754 trailing digits. */
@@ -132,14 +155,14 @@ export function formatWeightNumber(w) {
   return Number(n.toFixed(2)).toString();
 }
 
-/** Formats one artist tag using NovelAI numeric weight syntax when weight differs from 1. */
+/** Formats one artist tag using Danbooru underscores and NovelAI `weight::tag ::` syntax when weight differs from 1. */
 export function formatArtistTag(name, weight = 1, {prefix = true} = {}) {
   const clean = cleanArtistName(name);
   if (!clean) return '';
   const body = prefix ? `artist:${clean}` : clean;
   const w = Number(weight);
   if (!Number.isFinite(w) || Math.abs(w - 1) < 0.005) return body;
-  return `${formatWeightNumber(w)}::${body}::`;
+  return `${formatWeightNumber(w)}::${body} ::`;
 }
 
 /** Formats a list of artist items into a NovelAI-ready comma-separated artist string. */
@@ -283,17 +306,21 @@ function dedupeEntries(entries) {
 
 /**
  * Re-normalizes previously stored artist entries (cleaning legacy malformed names like `0.8:artist:wlop`,
- * `artist orexxxo`, `::artist tacfigure`, `shion(mirudakemann)`) and deduplicates by canonical key.
+ * `artist orexxxo`, `::artist tacfigure`, `shion(mirudakemann)`, and migrating legacy spaces to `_`)
+ * while preserving verified status on clean space->underscore migrations.
  */
 export function normalizeStoredPool(pool = []) {
   const seen = new Map();
   let changed = false;
   for (const rawItem of pool || []) {
     if (!rawItem || typeof rawItem !== 'object') { changed = true; continue; }
-    const cleaned = cleanArtistName(rawItem.name);
+    const rawName = String(rawItem.name || '');
+    const cleaned = cleanArtistName(rawName);
     const key = cleaned.toLowerCase();
     if (!key) { changed = true; continue; }
-    const renamed = cleaned !== rawItem.name || key !== rawItem.key;
+    const renamed = cleaned !== rawName || key !== rawItem.key;
+    // Pure space<->underscore format migration preserves prior verification status without forcing re-check.
+    const simpleSepMigration = rawName.trim().replace(/[\s_]+/g, '_').replace(/^_+|_+$/g, '').toLowerCase() === key;
     if (renamed) changed = true;
 
     const existing = seen.get(key);
@@ -302,22 +329,39 @@ export function normalizeStoredPool(pool = []) {
       if (rawItem.locked) existing.locked = true;
       if (existing.status !== 'verified' && rawItem.status === 'verified') {
         existing.status = 'verified';
-        existing.canonical = rawItem.canonical || cleaned;
+        existing.canonical = cleanArtistName(rawItem.canonical) || cleaned;
         existing.count = Math.max(existing.count || 0, rawItem.count || 0);
       }
       continue;
     }
-    seen.set(key, renamed
-      ? {
-          ...rawItem,
-          key,
-          name: cleaned,
-          status: 'unchecked',
-          canonical: '',
-          candidates: [],
-          checkedModel: '',
-        }
-      : rawItem);
+    if (!renamed) {
+      seen.set(key, rawItem);
+    } else if (simpleSepMigration) {
+      const nextCanonical = rawItem.canonical ? cleanArtistName(rawItem.canonical) : '';
+      const nextCands = Array.isArray(rawItem.candidates)
+        ? rawItem.candidates.map(c => {
+            const cn = cleanArtistName(c?.name);
+            return cn ? {...c, name: cn, tag: `artist:${cn}`} : null;
+          }).filter(Boolean)
+        : [];
+      seen.set(key, {
+        ...rawItem,
+        key,
+        name: cleaned,
+        canonical: nextCanonical,
+        candidates: nextCands,
+      });
+    } else {
+      seen.set(key, {
+        ...rawItem,
+        key,
+        name: cleaned,
+        status: 'unchecked',
+        canonical: '',
+        candidates: [],
+        checkedModel: '',
+      });
+    }
   }
   return {pool: [...seen.values()], changed};
 }
@@ -403,7 +447,7 @@ export function extractArtistsFromStyles(styles = [], {group = '来自画风', l
     } else {
       for (const x of expanded) {
         if (isLikelyNonArtistTag(x.name)) continue;
-        if (localIndex && !localIndex.map.has(artistKey(x.name)) && x.name.split(' ').length >= 3 && !x.name.includes('(')) {
+        if (localIndex && !localIndex.map.has(artistKey(x.name)) && !localIndex.aliases?.has(artistKey(x.name)) && x.name.split('_').length >= 3 && !x.name.includes('(')) {
           continue;
         }
         collected.push({...x, group: targetGroup});
@@ -413,16 +457,16 @@ export function extractArtistsFromStyles(styles = [], {group = '来自画风', l
   return dedupeEntries(collected);
 }
 
-// ---------- Local + Updatable Danbooru Artist Dictionary (83k+ artists, 0 Anlas, instant) ----------
+// ---------- Local + Updatable Danbooru Artist Dictionary (126k+ artists + 23k aliases, 0 Anlas, instant) ----------
 
 let cachedIndexJob = null;
 
-function buildIndexFromMap(map) {
+function buildIndexFromMap(map, aliasMap = new Map()) {
   const list = [];
   const byBase = new Map();
   for (const entry of map.values()) {
     list.push(entry);
-    const parenIdx = entry.key.indexOf(' (');
+    const parenIdx = entry.key.indexOf('_(');
     if (parenIdx > 0) {
       const base = entry.key.slice(0, parenIdx).trim();
       if (base) {
@@ -432,15 +476,33 @@ function buildIndexFromMap(map) {
       }
     }
   }
-  return {map, list, byBase};
+  const aliases = new Map();
+  for (const [aliasKey, targetKey] of aliasMap.entries()) {
+    const canonical = typeof targetKey === 'string' ? map.get(targetKey) : map.get(targetKey?.key);
+    if (canonical && aliasKey && aliasKey !== canonical.key && !map.has(aliasKey)) {
+      aliases.set(aliasKey, canonical);
+    }
+  }
+  return {map, list, byBase, aliases};
+}
+
+function splitAliasField(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return [];
+  if (s.startsWith('"') && s.endsWith('"')) s = s.slice(1, -1);
+  return s.split(',').map(x => cleanArtistName(x.replace(/""/g, '"'))).filter(Boolean);
 }
 
 /**
- * Parses a dictionary text in TSV (`name\tcount`), CSV (`tag,count` or `tag,category,count`),
- * or plain newline-separated artist name format into an indexed lookup object.
+ * Parses a dictionary text in:
+ * - 3-col TSV (`name\tcount\talias1,alias2`) or 2-col TSV (`name\tcount`)
+ * - 4-col tagcomplete CSV (`tag,category,count,"alias1,alias2"`) or 3-col CSV (`tag,category,count`)
+ * - 2-col CSV (`tag,count`) or plain newline-separated artist names
+ * into an indexed lookup object with official Danbooru alias redirects.
  */
 export function parseArtistIndexText(text) {
   const map = new Map();
+  const aliasMap = new Map();
   const lines = String(text || '').split(/\r?\n/);
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
@@ -449,18 +511,22 @@ export function parseArtistIndexText(text) {
 
     let rawName = '';
     let count = 0;
-    const tab = line.lastIndexOf('\t');
-    if (tab >= 0) {
-      rawName = line.slice(0, tab);
-      count = Number(line.slice(tab + 1)) || 0;
+    let aliasList = [];
+    if (line.includes('\t')) {
+      const cols = line.split('\t');
+      rawName = cols[0];
+      count = Number(cols[1]) || 0;
+      if (cols.length >= 3 && cols[2]) aliasList = splitAliasField(cols.slice(2).join('\t'));
     } else if (line.includes(',')) {
-      const parts = line.split(',');
-      // Handle Danbooru 3-column CSV (tag,category,count) -> keep only category 1 (artist) if present
-      if (parts.length >= 3 && /^\d+$/.test(parts[1].trim()) && /^\d+$/.test(parts[2].trim())) {
-        if (Number(parts[1].trim()) !== 1) continue;
-        rawName = parts[0];
-        count = Number(parts[2].trim()) || 0;
+      // Handle 3-col / 4-col Danbooru tagcomplete CSV: tag,category,count[,aliases]
+      const dbrMatch = line.match(/^([^,]+),(\d+),(\d+)(?:,(.*))?$/);
+      if (dbrMatch) {
+        if (Number(dbrMatch[2]) !== 1) continue; // category 1 = artist only
+        rawName = dbrMatch[1];
+        count = Number(dbrMatch[3]) || 0;
+        if (dbrMatch[4]) aliasList = splitAliasField(dbrMatch[4]);
       } else {
+        const parts = line.split(',');
         const last = parts[parts.length - 1].trim();
         if (/^\d+$/.test(last)) {
           rawName = parts.slice(0, -1).join(',');
@@ -482,13 +548,18 @@ export function parseArtistIndexText(text) {
     } else {
       map.set(key, {key, name, count});
     }
+    for (const a of aliasList) {
+      const aKey = a.toLowerCase();
+      if (aKey && aKey !== key && !aliasMap.has(aKey)) aliasMap.set(aKey, key);
+    }
   }
-  return buildIndexFromMap(map);
+  return buildIndexFromMap(map, aliasMap);
 }
 
 /** Merges multiple artist indexes (bundled + online updated CSV + personal confirmed whitelist). */
 export function mergeArtistIndexes(...indexes) {
   const map = new Map();
+  const aliasMap = new Map();
   for (const idx of indexes) {
     if (!idx) continue;
     if (Array.isArray(idx)) {
@@ -500,6 +571,7 @@ export function mergeArtistIndexes(...indexes) {
         const count = Number(raw?.count) || 0;
         if (!prev) map.set(key, {key, name, count});
         else if (count > prev.count) prev.count = count;
+        aliasMap.delete(key);
       }
     } else if (idx.map) {
       for (const entry of idx.map.values()) {
@@ -507,9 +579,17 @@ export function mergeArtistIndexes(...indexes) {
         if (!prev) map.set(entry.key, {...entry});
         else if ((entry.count || 0) > (prev.count || 0)) prev.count = entry.count;
       }
+      if (idx.aliases) {
+        for (const [aliasKey, target] of idx.aliases.entries()) {
+          if (!target?.key) continue;
+          // Newer synced index renaming an older standalone tag takes precedence.
+          if (!idx.map.has(aliasKey) && map.has(aliasKey)) map.delete(aliasKey);
+          aliasMap.set(aliasKey, target.key);
+        }
+      }
     }
   }
-  return buildIndexFromMap(map);
+  return buildIndexFromMap(map, aliasMap);
 }
 
 /** Lazy-loads the bundled Danbooru artist dictionary once (browser fetch or Node fs fallback). */
@@ -563,14 +643,14 @@ function editDistance(a, b, maxDist = 3) {
 export function candidateSimilarityScore(targetKey, candKey) {
   if (!targetKey || !candKey) return 0;
   if (candKey === targetKey) return 1000;
-  const targetBase = targetKey.split(' (')[0].trim();
-  const candBase = candKey.split(' (')[0].trim();
+  const targetBase = targetKey.split('_(')[0].trim();
+  const candBase = candKey.split('_(')[0].trim();
   if (candBase === targetKey || (targetBase.length >= 2 && candBase === targetBase)) return 650;
-  if (candKey.startsWith(targetKey + ' (')) return 580;
-  // Reverse first-word match: e.g. "sheya chen" -> "sheya"
-  const firstWord = targetKey.split(' ')[0];
+  if (candKey.startsWith(targetKey + '_(')) return 580;
+  // Reverse first-word match: e.g. "sheya_foo" -> "sheya"
+  const firstWord = targetKey.split('_')[0];
   if (firstWord.length >= 4 && firstWord !== targetKey && (candKey === firstWord || candBase === firstWord)) return 540;
-  if (targetKey.length >= 5 && candKey.startsWith(targetKey + ' ')) return 460;
+  if (targetKey.length >= 5 && candKey.startsWith(targetKey + '_')) return 460;
   if (targetKey.length >= 4 && candKey.startsWith(targetKey)) return 400;
   if (targetKey.length >= 5 && candKey.includes(targetKey)) return 260;
   if (targetKey.length >= 4 && candKey[0] === targetKey[0]) {
@@ -585,7 +665,7 @@ export function candidateSimilarityScore(targetKey, candKey) {
   return 0;
 }
 
-/** Looks up one artist in the local Danbooru artist index. Returns verified, genuine suggestion, or null. */
+/** Looks up one artist in the local Danbooru artist index. Returns verified, alias rename, genuine suggestion, or null. */
 export function lookupLocalArtist(name, index) {
   const target = artistKey(name);
   if (!target || !index?.map) return null;
@@ -593,6 +673,18 @@ export function lookupLocalArtist(name, index) {
   const exact = index.map.get(target);
   if (exact) {
     return {status: 'verified', canonical: exact.name, count: exact.count, source: 'danbooru', candidates: []};
+  }
+
+  // Authoritative Danbooru tag alias redirect (e.g. "sheya_tin" -> "sheya_chen")
+  const aliased = index.aliases?.get(target);
+  if (aliased) {
+    return {
+      status: 'suggestion',
+      canonical: aliased.name,
+      count: aliased.count,
+      source: 'danbooru-alias',
+      candidates: [{name: aliased.name, tag: `artist:${aliased.name}`, count: aliased.count, aliasFrom: target}],
+    };
   }
 
   // Never generate artist suggestions for clear quality/meta words (like "cute", "amazing quality.").
@@ -604,8 +696,8 @@ export function lookupLocalArtist(name, index) {
     if (!prev || score > prev.score) hits.set(entry.key, {entry, score});
   };
 
-  // 1. Disambiguation base hits: "ask" -> "ask (askzy)", "sidu" -> "sidu (dsd kgn)"
-  const targetBase = target.split(' (')[0].trim();
+  // 1. Disambiguation base hits: "ask" -> "ask_(askzy)", "sidu" -> "sidu_(dsd_kgn)"
+  const targetBase = target.split('_(')[0].trim();
   for (const e of index.byBase?.get(target) || []) addHit(e, 700);
   if (targetBase && targetBase !== target) {
     const exactBase = index.map.get(targetBase);
@@ -613,8 +705,8 @@ export function lookupLocalArtist(name, index) {
     for (const e of index.byBase?.get(targetBase) || []) addHit(e, 620);
   }
 
-  // 2. Reverse first-word match for 2-word names like "sheya chen" -> exact artist "sheya" (1780)
-  const words = targetBase.split(' ').filter(Boolean);
+  // 2. Reverse first-word match for 2-word names like "sheya_foo" -> exact artist "sheya"
+  const words = targetBase.split('_').filter(Boolean);
   if (words.length === 2 && words[0].length >= 4) {
     const first = words[0];
     const exactFirst = index.map.get(first);
@@ -632,15 +724,15 @@ export function lookupLocalArtist(name, index) {
     const entry = index.list[i];
     const k = entry.key;
     if (k[0] !== firstCh) continue;
-    if (targetLen >= 3 && k.startsWith(target + ' (')) {
+    if (targetLen >= 3 && k.startsWith(target + '_(')) {
       addHit(entry, 580);
       continue;
     }
-    if (targetLen >= 5 && k.startsWith(target + ' ')) {
+    if (targetLen >= 5 && k.startsWith(target + '_')) {
       addHit(entry, 460);
       continue;
     }
-    if (targetLen >= 4 && k.startsWith(target) && !k.slice(targetLen).startsWith(' ')) {
+    if (targetLen >= 4 && k.startsWith(target) && !k.slice(targetLen).startsWith('_')) {
       addHit(entry, 400);
       continue;
     }
@@ -717,12 +809,12 @@ export async function verifyOneArtist(name, suggestFn, {signal} = {}) {
 
   const merged = [...(first || [])];
   const fallbacks = [];
-  if (clean.includes('(')) {
-    const base = clean.split('(')[0].trim();
-    if (base && base.length >= 2) fallbacks.push(`artist:${base}`);
+  if (clean.includes('_')) {
+    fallbacks.push(`artist:${clean.replace(/_/g, ' ')}`);
   }
-  if (clean.includes(' ')) {
-    fallbacks.push(`artist:${clean.replace(/ /g, '_')}`);
+  if (clean.includes('(')) {
+    const base = clean.split('(')[0].replace(/_+$/, '').trim();
+    if (base && base.length >= 2) fallbacks.push(`artist:${base}`);
   }
   for (const word of fallbacks) {
     if (signal?.aborted) break;
@@ -762,9 +854,10 @@ export async function verifyArtists(
     for (const item of queue) {
       if (signal?.aborted) { stats.aborted = true; return stats; }
       const hit = lookupLocalArtist(item.name, localIndex);
-      if (hit?.status === 'verified') {
+      if (hit?.status === 'verified' || hit?.source === 'danbooru-alias') {
         stats.done++;
-        stats.verified++;
+        if (hit.status === 'verified') stats.verified++;
+        else stats.suggestion++;
         onItem?.(item, {...hit, checkedModel: modelKey});
       } else {
         if (hit?.status === 'suggestion') localSuggestions.set(item.key, hit);

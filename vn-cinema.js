@@ -10,6 +10,9 @@
 const CINEMA_STYLE_ID = 'sttts-vn-cinema-style';
 
 const CINEMA_CSS = `
+/* Disable mobile native tap-highlight flash across the whole VN stage and controls */
+.sttts-vn,.sttts-vn *{-webkit-tap-highlight-color:transparent}
+
 /* GPU-friendly stage depth & ambient spotlight behind speaking actor (zero per-frame PNG drop-shadow blur!) */
 .sttts-vn[data-fx] .vn-actor{filter:none;will-change:transform}
 .sttts-vn[data-fx] .vn-actor[data-dim]{transform:translateX(-50%) scale(.965);filter:brightness(.62) saturate(.86)}
@@ -31,13 +34,23 @@ const CINEMA_CSS = `
 .sttts-vn[data-fx] .vn-clash[data-on]{animation:vn-clash .72s cubic-bezier(.16,1,.3,1)}
 @keyframes vn-clash{0%{opacity:0;transform:scale(1.14) translateY(-3%)}18%{opacity:.92;transform:scale(1)}100%{opacity:0;transform:scale(.98) translateY(2%)}}
 
-/* === Dialogue Box Cinema Choreography (layout-contained & lightweight GPU compositing) === */
-.sttts-vn .vn-box{--vn-box-tx:-50%;--vn-box-ty:0px;--vn-swipe-x:0px;transform:translate3d(calc(var(--vn-box-tx) + var(--vn-swipe-x)),var(--vn-box-ty),0);contain:layout style;transition:opacity .25s ease,transform .25s ease,border-color .22s ease;-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}
+/* === Dialogue Box Cinema Choreography (lightweight GPU compositing, zero contain/layer-churn on overflow menu) === */
+.sttts-vn .vn-box{--vn-box-tx:-50%;--vn-box-ty:0px;--vn-swipe-x:0px;transform:translate3d(calc(var(--vn-box-tx) + var(--vn-swipe-x)),var(--vn-box-ty),0);transition:opacity .25s ease,transform .25s ease,border-color .22s ease;-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}
 .sttts-vn[data-hidden] .vn-box{--vn-box-ty:16px;transform:translate3d(calc(var(--vn-box-tx) + var(--vn-swipe-x)),var(--vn-box-ty),0)}
 .sttts-vn[data-hidden]>.vn-menu{opacity:0;pointer-events:none}
 .sttts-vn[data-fx] .vn-box[data-jolt]{animation:vn-jolt-var .38s linear}
 @keyframes vn-jolt-var{0%,100%{transform:translate3d(calc(var(--vn-box-tx,-50%) + var(--vn-swipe-x,0px)),var(--vn-box-ty,0px),0)}20%{transform:translate3d(calc(var(--vn-box-tx,-50%) - 7px),var(--vn-box-ty,0px),0)}40%{transform:translate3d(calc(var(--vn-box-tx,-50%) + 6px),var(--vn-box-ty,0px),0)}60%{transform:translate3d(calc(var(--vn-box-tx,-50%) - 4px),var(--vn-box-ty,0px),0)}80%{transform:translate3d(calc(var(--vn-box-tx,-50%) + 2px),var(--vn-box-ty,0px),0)}}
-.sttts-vn[data-lite] .vn-box{-webkit-backdrop-filter:none;backdrop-filter:none}
+.sttts-vn[data-lite] :is(.vn-box,.vn-menu button,.vn-more,.vn-log),
+.sttts-vn[data-mobile] :is(.vn-box,.vn-menu button,.vn-more,.vn-log){-webkit-backdrop-filter:none;backdrop-filter:none}
+.sttts-vn[data-lite] .vn-menu button,
+.sttts-vn[data-mobile] .vn-menu button{background:rgba(10,12,28,.74)}
+.sttts-vn[data-lite] .vn-menu button[aria-pressed=true],
+.sttts-vn[data-mobile] .vn-menu button[aria-pressed=true]{background:var(--vn-plate)}
+.sttts-vn[data-mobile] .vn-box-sheen,
+.sttts-vn[data-mobile] .vn-name::before{display:none}
+.sttts-vn[data-mobile] .vn-name[data-pop]{animation:none !important}
+.sttts-vn[data-mobile][data-fx][data-cam] :is(.vn-bg,.vn-cast){animation:none !important}
+.sttts-vn[data-mobile][data-fx] :is(.vn-bg-layer[data-on][data-reveal],.vn-fit[data-reveal]){animation:none}
 .sttts-vn .vn-tail{display:none;pointer-events:none}
 
 /* Zero-flicker dual-buffer BG / CG / sprite layers (keeps vn-stage.js baseline CSS untouched) */
@@ -122,6 +135,19 @@ const CINEMA_CSS = `
 @keyframes vn-ch-hop{0%{opacity:0;transform:translateY(6px)}60%{opacity:1;transform:translateY(-2px)}100%{opacity:1;transform:translateY(0)}}
 .sttts-vn[data-fx][data-tone=slow] .vn-text .vn-ch.on{animation:vn-ch-slow .42s ease-out both}
 @keyframes vn-ch-slow{0%{opacity:0;transform:translateY(2px)}100%{opacity:1;transform:translateY(0)}}
+/* Instant zero-blink reveal when typing finishes or user taps mid-line, and zero per-char GPU layer churn on mobile */
+.sttts-vn[data-done]:not([data-tone=tremble]) .vn-text .vn-ch.on,
+.sttts-vn[data-mobile] .vn-text .vn-ch.on{animation:none !important;opacity:1;transform:none}
+@media (pointer:coarse),(any-pointer:coarse),(max-width:900px){
+  .sttts-vn :is(.vn-box,.vn-menu button,.vn-more,.vn-log){-webkit-backdrop-filter:none;backdrop-filter:none}
+  .sttts-vn .vn-menu button{background:rgba(10,12,28,.74)}
+  .sttts-vn .vn-menu button[aria-pressed=true]{background:var(--vn-plate)}
+  .sttts-vn .vn-box-sheen,.sttts-vn .vn-name::before,.sttts-vn .vn-spot,.sttts-vn .vn-focus-veil{display:none}
+  .sttts-vn .vn-name[data-pop]{animation:none !important}
+  .sttts-vn .vn-text .vn-ch.on{animation:none !important;opacity:1;transform:none}
+  .sttts-vn[data-fx][data-cam] :is(.vn-bg,.vn-cast){animation:none !important}
+  .sttts-vn[data-fx] :is(.vn-bg-layer[data-on][data-reveal],.vn-fit[data-reveal]){animation:none}
+}
 
 /* Live voice amplitude sync: drives real-time .vn-voice bars + nameplate halo + speaking actor buoyancy */
 .sttts-vn[data-fx][data-voice-live] .vn-voice i{animation:none !important;height:12px;transform-origin:50% 100%;transform:scaleY(var(--vn-b1,.3));transition:transform 60ms linear}
@@ -352,7 +378,7 @@ export function createVnCinema({doc, win, root, stageEl, boxEl}) {
   }
 
   let chyronTimer = 0, clashTimer = 0, duoTimer = 0, sheenTimer = 0, curtainTimer = 0, shotTimer = 0;
-  let lastSpeaker = '', lastFeel = '', lastChyron = '', lastCurtainAt = 0;
+  let lastSpeaker = '', lastFeel = '', lastChyron = '', lastCurtainAt = 0, swiping = false;
   let voiceRaf = 0, voiceAmp = 0, voiceGetter = null, voicePhase = 0;
 
   function syncSides(actorsMap) {
@@ -433,7 +459,7 @@ export function createVnCinema({doc, win, root, stageEl, boxEl}) {
   }
 
   function pulseBox() {
-    if (!root.hasAttribute('data-fx')) return;
+    if (!root.hasAttribute('data-fx') || root.hasAttribute('data-mobile')) return;
     sheenEl.removeAttribute('data-on');
     void sheenEl.offsetWidth;
     sheenEl.setAttribute('data-on', '');
@@ -448,12 +474,15 @@ export function createVnCinema({doc, win, root, stageEl, boxEl}) {
 
   function setSwipe(dx) {
     if (!dx) {
+      if (!swiping) return;
+      swiping = false;
       root.removeAttribute('data-swiping');
       if (boxEl) boxEl.style.removeProperty('--vn-swipe-x');
       edgeL.removeAttribute('data-on');
       edgeR.removeAttribute('data-on');
       return;
     }
+    swiping = true;
     root.setAttribute('data-swiping', '');
     const off = Math.max(-28, Math.min(28, dx * 0.3));
     if (boxEl) boxEl.style.setProperty('--vn-swipe-x', `${off.toFixed(1)}px`);

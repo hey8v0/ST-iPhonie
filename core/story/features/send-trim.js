@@ -9,7 +9,7 @@ import { defaultKeepRecent, planSkippedFloors } from '../memory/send-trim.js';
 const blockExamples = 2;
 const trimTypes = new Set(['normal', 'regenerate', 'swipe', 'continue', 'impersonate', '']);
 
-export function createSendTrim({ ensureState, getChat, resolveSummaryGraph, summarySourceFloors, blockTypes, parseList, stripConfiguredTags, extractConfiguredTagBlocks }) {
+export function createSendTrim({ ensureState, getChat, resolveSummaryGraph, summarySourceFloors, blockTypes, parseList, stripConfiguredTags, extractConfiguredTagBlocks, getInjectionSummaryPlan = null }) {
     const settingsOf = state => {
         const own = state.sendTrim || {};
         return { skip: own.skipCovered === true, strip: own.stripBlocks === true, keepRecent: Math.max(2, Math.min(200, Math.round(Number(own.keepRecent)) || defaultKeepRecent)) };
@@ -26,10 +26,54 @@ export function createSendTrim({ ensureState, getChat, resolveSummaryGraph, summ
     const coverage = new WeakMap();
     function coveredFloors(state, chat) {
         const graph = resolveSummaryGraph(state);
-        const key = `${graph.signature}|${chat.length}`;
+        const plan = typeof getInjectionSummaryPlan === 'function' ? getInjectionSummaryPlan(state) : null;
+        const key = `${graph.signature}|${chat.length}|${plan?.signature || ''}`;
         if (coverage.get(state)?.key === key) return coverage.get(state).floors;
         const stories = [...(state.storySummaries || []), ...(state.blocks || []).filter(block => block.type === blockTypes.STORY)];
-        const floors = new Set(stories.filter(story => graph.coveredStoryHashes.has(story.hash)).flatMap(story => summarySourceFloors(state, story, graph)));
+        let floors;
+        if (plan) {
+            if (!plan.enabled) {
+                floors = new Set();
+            } else {
+                const representedNodes = (graph.nodes || []).filter(node => {
+                    if (!node || !graph.result?.get(node.key)?.valid) return false;
+                    if (node.type === 'epic') return !!plan.keptEpicHashes?.has(node.hash);
+                    if (node.type === 'stage') {
+                        return !!plan.keptStageHashes?.has(node.hash)
+                            || (!!plan.onDemandNow && !!plan.onDemandStageHashes?.has(node.hash));
+                    }
+                    return false;
+                });
+                const representedKeys = new Set(representedNodes.map(node => node.key));
+                const reachesRepresented = startKey => {
+                    if (!startKey) return false;
+                    const stack = [startKey];
+                    const seen = new Set();
+                    while (stack.length) {
+                        const cur = stack.pop();
+                        if (seen.has(cur)) continue;
+                        seen.add(cur);
+                        if (representedKeys.has(cur)) return true;
+                        for (const parentKey of graph.coveredBy?.get(cur) || []) {
+                            if (!seen.has(parentKey)) stack.push(parentKey);
+                        }
+                    }
+                    return false;
+                };
+                floors = new Set();
+                for (const node of representedNodes) {
+                    for (const floor of summarySourceFloors(state, node, graph)) floors.add(floor);
+                }
+                for (const story of stories) {
+                    if (!graph.coveredStoryHashes.has(story.hash)) continue;
+                    const storyKey = story?.id || (graph.nodes || []).find(n => n.type === 'story' && n.hash === story.hash)?.key || `story:${story.hash}`;
+                    if (!reachesRepresented(storyKey)) continue;
+                    for (const floor of summarySourceFloors(state, story, graph)) floors.add(floor);
+                }
+            }
+        } else {
+            floors = new Set(stories.filter(story => graph.coveredStoryHashes.has(story.hash)).flatMap(story => summarySourceFloors(state, story, graph)));
+        }
         coverage.set(state, { key, floors });
         return floors;
     }
@@ -97,7 +141,8 @@ export function createSendTrim({ ensureState, getChat, resolveSummaryGraph, summ
     const estimates = new WeakMap();
     function estimate(state = ensureState(), chat = getChat() || []) {
         const settings = settingsOf(state);
-        const key = JSON.stringify([chat.length, String(chat.at(-1)?.mes || '').length, settings, summariesSent(state), state.scanRules?.mode, state.scanRules?.includeTags, resolveSummaryGraph(state).signature]);
+        const plan = typeof getInjectionSummaryPlan === 'function' ? getInjectionSummaryPlan(state) : null;
+        const key = JSON.stringify([chat.length, String(chat.at(-1)?.mes || '').length, settings, summariesSent(state), state.scanRules?.mode, state.scanRules?.includeTags, resolveSummaryGraph(state).signature, plan?.signature || '']);
         if (estimates.get(state)?.key === key) return estimates.get(state).value;
         const sent = summariesSent(state), covered = coveredFloors(state, chat);
         const measure = (skipOn, stripOn) => {
