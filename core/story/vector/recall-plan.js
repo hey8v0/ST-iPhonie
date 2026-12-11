@@ -6,8 +6,9 @@ const score = item => Number(item.hybridScore ?? item.rerankScore ?? item.score 
 const compare = (a, b) => Number(!!b.guaranteed) - Number(!!a.guaranteed) || score(b) - score(a)
     || Number(b.embeddingScore ?? b.similarity ?? 0) - Number(a.embeddingScore ?? a.similarity ?? 0)
     || Number(b.messageId || 0) - Number(a.messageId || 0) || String(a.id).localeCompare(String(b.id));
-const sourceKey = item => item.isSavedSummary || item.memoryHash
-    ? `memory:${item.memoryHash || item.id}` : `floor:${item.messageId}`;
+const sourceKey = item => item.isFactMilestone
+    ? `milestone:${item.id}`
+    : (item.isSavedSummary || item.memoryHash ? `memory:${item.memoryHash || item.id}` : `floor:${item.messageId}`);
 const normalText = text => String(text || '').normalize('NFKC').replace(/\s+/g, ' ').trim();
 
 // A matched name, alias, or trigger (including its CJK bigrams) is still the same clue.
@@ -64,7 +65,7 @@ export function groupRecallCandidates(candidates, records, bodies, limit, config
     return [...groups.entries()].map(([key, matches]) => {
         const best = matches.slice().sort(compare)[0];
         const siblings = related.get(sourceKey(best)) || [];
-        const independent = !!(best.isSavedSummary || best.memoryHash);
+        const independent = !!(best.isSavedSummary || best.memoryHash || best.isFactMilestone);
         const summary = matches.filter(r => r.kind === 'summary').sort(compare)[0]
             || siblings.find(r => r.kind === 'summary');
         const bodyText = !independent && siblings.some(r => r.kind !== 'summary') ? String(bodies.get(Number(best.messageId)) || '').trim() : '';
@@ -176,7 +177,7 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         const { hit } = chosen;
         hit.decisionReason = hit.recallTier === 'event' ? '这段总结本身够像'
             : hit.recallTier === 'full' ? (group.graphRelation ? '明确关系路径支持，带正文' : '文本匹配支持，带正文')
-            : !group.bodyText ? (group.isSavedSummary || group.memoryHash ? '已存的总结' : '带摘要')
+            : !group.bodyText ? (group.isFactMilestone ? '历史里程碑按需召回' : (group.isSavedSummary || group.memoryHash ? '已存的总结' : '带摘要'))
             : weakOnly ? '仅有名称、出场或触发等线索，带已有摘要'
             : !closeEnough ? '没到带正文的程度，带摘要'
             : fulls >= maxFull ? `正文已满 ${maxFull} 条，带摘要`

@@ -292,6 +292,196 @@ export function normalizeFieldEvidence(raw, kind, fallbackFloor = null) {
     return out;
 }
 
+export const milestoneCap = 24;
+const milestoneTextChars = 160;
+const IMMUTABLE_TRANSITION_FIELDS = Object.freeze({
+    item: ['持有者'],
+    relationship: ['当前关系', '基础关系'],
+    thread: ['状态'],
+});
+const SETTLED_THREAD_RE = /已了|失效|完成|结束|放弃|作废|取消|兑现/;
+
+export function normalizeMilestone(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const field = text(raw.field, 40);
+    const body = clip(text(raw.text, 240), milestoneTextChars);
+    if (!field || !body) return null;
+    const floor = Number.isInteger(Number(raw.floor)) && raw.floor !== '' && raw.floor != null ? Number(raw.floor) : null;
+    const from = raw.from ? clip(text(raw.from, 160), 80) : '';
+    const to = raw.to ? clip(text(raw.to, 160), 80) : '';
+    const excerpt = raw.excerpt ? clip(text(raw.excerpt, 160), 80) : '';
+    const textHash = typeof raw.textHash === 'string' && raw.textHash.trim() ? raw.textHash.trim().slice(0, 32) : '';
+    const swipeKey = typeof raw.swipeKey === 'string' && raw.swipeKey.trim() ? raw.swipeKey.trim().slice(0, 32) : '';
+    const id = typeof raw.id === 'string' && raw.id.trim()
+        ? raw.id.trim().slice(0, 48)
+        : `ms-${getHash(`${field}|${floor ?? ''}|${normalizeName(body)}`)}`;
+    return {
+        id,
+        field,
+        text: body,
+        ...(from ? { from } : {}),
+        ...(to ? { to } : {}),
+        floor,
+        ...(excerpt ? { excerpt } : {}),
+        ...(textHash ? { textHash } : {}),
+        ...(swipeKey ? { swipeKey } : {}),
+        ...(raw.immutable ? { immutable: true } : {}),
+        archivedAt: typeof raw.archivedAt === 'string' ? raw.archivedAt : null,
+        entryId: typeof raw.entryId === 'string' ? raw.entryId : null,
+        ...(typeof raw.mergedByEntryId === 'string' && raw.mergedByEntryId ? { mergedByEntryId: raw.mergedByEntryId } : {}),
+    };
+}
+
+export function normalizeMilestones(rawList, cap = milestoneCap) {
+    if (!Array.isArray(rawList) || !rawList.length) return [];
+    const byKey = new Map();
+    for (const raw of rawList) {
+        const item = normalizeMilestone(raw);
+        if (!item) continue;
+        const key = `${item.field}|${item.floor ?? ''}|${normalizeName(item.text)}`;
+        const prev = byKey.get(key);
+        if (!prev) {
+            byKey.set(key, item);
+        } else {
+            // Never weaken an immutable milestone; enrich provenance if incoming adds it.
+            byKey.set(key, {
+                ...prev,
+                ...(item.immutable ? { immutable: true } : {}),
+                ...(!prev.excerpt && item.excerpt ? { excerpt: item.excerpt } : {}),
+                ...(!prev.textHash && item.textHash ? { textHash: item.textHash } : {}),
+                ...(!prev.swipeKey && item.swipeKey ? { swipeKey: item.swipeKey } : {}),
+            });
+        }
+    }
+    const list = [...byKey.values()].sort((a, b) => (a.floor ?? Infinity) - (b.floor ?? Infinity));
+    if (list.length <= cap) return list;
+    // Evict oldest non-immutable entries first so immutable key-fact milestones survive compression.
+    while (list.length > cap) {
+        const idx = list.findIndex(item => !item.immutable);
+        list.splice(idx >= 0 ? idx : 0, 1);
+    }
+    return list;
+}
+
+export function appendCardMilestone(card, raw) {
+    if (!card || card.kind === 'note') return null;
+    const item = normalizeMilestone(raw);
+    if (!item) return null;
+    const next = normalizeMilestones([...(Array.isArray(card.milestones) ? card.milestones : []), item], milestoneCap);
+    card.milestones = next;
+    return next.find(m => m.id === item.id || (m.field === item.field && m.floor === item.floor && normalizeName(m.text) === normalizeName(item.text))) || item;
+}
+
+function splitMilestoneSegments(value) {
+    return String(value || '')
+        .split(/[；;\n]+/)
+        .map(s => text(s, milestoneTextChars))
+        .filter(s => s.length >= 4);
+}
+
+function segmentStillPresent(seg, nextSegments, nextFullLower) {
+    const segNorm = normalizeName(seg);
+    if (!segNorm) return true;
+    const segNoFloor = normalizeName(seg.replace(/第\s*\d+\s*楼/g, ''));
+    if (nextFullLower.includes(segNorm)) return true;
+    if (segNoFloor.length >= 4 && nextFullLower.includes(segNoFloor)) return true;
+    for (const candidate of nextSegments) {
+        const candNorm = normalizeName(candidate);
+        if (!candNorm) continue;
+        if (candNorm.includes(segNorm) || segNorm.includes(candNorm)) return true;
+        if (segNoFloor.length >= 5) {
+            const candNoFloor = normalizeName(candidate.replace(/第\s*\d+\s*楼/g, ''));
+            if (candNoFloor.length >= 4 && (candNoFloor.includes(segNoFloor) || segNoFloor.includes(candNoFloor))) return true;
+        }
+    }
+    return false;
+}
+
+function archiveChangeMilestones(card, change, { floor, at, entryId }) {
+    if (!card || card.kind === 'note' || change.created) return;
+    const metaEv = change.metaBefore?.fieldEvidence || {};
+    const metaAsOf = change.metaBefore?.asOf || {};
+    const curEv = card.fieldEvidence || {};
+
+    // 1. Relationship `经历`: archive any earlier milestone segments dropped/compressed out of the 5-item active window.
+    if (card.kind === 'relationship' && '经历' in (change.before || {})) {
+        const beforeVal = change.before['经历'] || '';
+        const afterVal = change.after?.['经历'] ?? card.fields?.['经历'] ?? '';
+        if (beforeVal && beforeVal !== afterVal) {
+            const prevSegs = splitMilestoneSegments(beforeVal);
+            const nextSegs = splitMilestoneSegments(afterVal);
+            const nextFullLower = normalizeName(afterVal);
+            const prevEv = metaEv['经历'] || null;
+            const fallbackFloor = Number.isInteger(metaAsOf['经历']) ? metaAsOf['经历'] : (card.floors?.[0] ?? null);
+            for (const seg of prevSegs) {
+                if (segmentStillPresent(seg, nextSegs, nextFullLower)) continue;
+                const segFloor = extractFloorRefs(seg, { max: 1 })[0] ?? fallbackFloor;
+                appendCardMilestone(card, {
+                    field: '经历',
+                    text: seg,
+                    floor: segFloor,
+                    excerpt: prevEv?.excerpt || prevEv?.quote || '',
+                    textHash: prevEv?.textHash || '',
+                    swipeKey: prevEv?.swipeKey || '',
+                    immutable: false,
+                    archivedAt: at,
+                    entryId,
+                });
+            }
+        }
+    }
+
+    // 2. Person `心境`: archive superseded emotional arc states when substantively replaced (non-compacted).
+    if (card.kind === 'person' && '心境' in (change.before || {}) && !change.compacted?.includes('心境')) {
+        const prevMood = text(change.before['心境'] || '', milestoneTextChars);
+        const nextMood = text(change.after?.['心境'] ?? card.fields?.['心境'] ?? '', milestoneTextChars);
+        if (prevMood.length >= 4 && prevMood !== nextMood && !normalizeName(nextMood).includes(normalizeName(prevMood))) {
+            const prevEv = metaEv['心境'] || null;
+            const moodFloor = Number.isInteger(prevEv?.floor) ? prevEv.floor : (Number.isInteger(metaAsOf['心境']) ? metaAsOf['心境'] : (card.floors?.at(-1) ?? null));
+            appendCardMilestone(card, {
+                field: '心境',
+                text: prevMood,
+                from: prevMood,
+                to: nextMood,
+                floor: moodFloor,
+                excerpt: prevEv?.excerpt || prevEv?.quote || '',
+                textHash: prevEv?.textHash || '',
+                swipeKey: prevEv?.swipeKey || '',
+                immutable: false,
+                archivedAt: at,
+                entryId,
+            });
+        }
+    }
+
+    // 3. Immutable key-fact milestones: preserve irreversible provenance-backed transitions against repeated deep-reconcile compression.
+    const immutableKeys = IMMUTABLE_TRANSITION_FIELDS[card.kind] || [];
+    for (const field of immutableKeys) {
+        if (!(field in (change.before || {})) || change.compacted?.includes(field)) continue;
+        const from = text(change.before[field] || '', 80);
+        const to = text(change.after?.[field] ?? card.fields?.[field] ?? '', 80);
+        if (from === to) continue;
+        if (card.kind === 'thread' && field === '状态' && !SETTLED_THREAD_RE.test(to)) continue;
+        if (!from && !to) continue;
+        const ev = curEv[field] || null;
+        const evFloor = Number.isInteger(ev?.floor) ? ev.floor : (Number.isInteger(floor) ? floor : null);
+        const summary = from ? `${field}：${from} → ${to || '（清空）'}` : `${field}：${to}`;
+        appendCardMilestone(card, {
+            field,
+            text: summary,
+            from,
+            to,
+            floor: evFloor,
+            excerpt: ev?.excerpt || ev?.quote || '',
+            textHash: ev?.textHash || '',
+            swipeKey: ev?.swipeKey || '',
+            immutable: true,
+            archivedAt: at,
+            entryId,
+        });
+    }
+}
+
 export function normalizeCard(value, index = 0) {
     if (!value || typeof value !== 'object') return null;
     const kind = factKinds.includes(value.kind) ? value.kind : null;
@@ -306,6 +496,7 @@ export function normalizeCard(value, index = 0) {
         kind
     );
     const fieldEvidence = normalizeFieldEvidence(value.fieldEvidence || value.evidence, kind);
+    const milestones = kind === 'note' ? [] : normalizeMilestones(value.milestones, milestoneCap);
     return {
         id: typeof value.id === 'string' && value.id ? value.id : `fact-${getHash(`${kind}|${name}|${index}`)}`,
         kind, name,
@@ -341,6 +532,7 @@ export function normalizeCard(value, index = 0) {
         ...(cardConfidence ? { confidence: cardConfidence } : {}),
         ...(Object.keys(fieldConfidence).length ? { fieldConfidence } : {}),
         ...(Object.keys(fieldEvidence).length ? { fieldEvidence } : {}),
+        ...(milestones.length ? { milestones } : {}),
         ...(value.carriedOver ? { carriedOver: true } : {}),
         // From which floor each current-state field (and `__status`) holds: the first floor of the batch that set it.
         // Material from before that floor cannot replace it (see applyFactsUpdate).
@@ -1474,6 +1666,11 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
             }
             keep.timeline = mergedTl.sort((a, b) => (a.floor ?? -1) - (b.floor ?? -1)).slice(-24);
         }
+        if (Array.isArray(remove.milestones) && remove.milestones.length) {
+            for (const item of remove.milestones) {
+                appendCardMilestone(keep, { ...structuredClone(item), mergedByEntryId: entryId });
+            }
+        }
         const reboundConflicts = [];
         for (const item of facts.conflicts || []) {
             if (item && item.cardId === remove.id) {
@@ -1640,6 +1837,22 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
                     card.fieldEvidence = { ...(card.fieldEvidence || {}), [openItem.field]: ev };
                 }
             }
+            // Evidence-verified deep adjudication always seals an immutable milestone so future passes cannot wash it away.
+            if (prevVal !== nextVal) {
+                appendCardMilestone(card, {
+                    field: openItem.field,
+                    text: prevVal ? `${openItem.field}：${prevVal} → ${nextVal}` : `${openItem.field}：${nextVal}`,
+                    from: prevVal,
+                    to: nextVal,
+                    floor: Number.isInteger(verification.verifiedFloor) ? verification.verifiedFloor : evAnchor,
+                    excerpt: excerpt || displayQuote,
+                    ...(provExtras.textHash ? { textHash: provExtras.textHash } : {}),
+                    ...(provExtras.swipeKey ? { swipeKey: provExtras.swipeKey } : {}),
+                    immutable: true,
+                    archivedAt: now,
+                    entryId,
+                });
+            }
             card.updatedAt = now;
             touched.add(card.id);
         }
@@ -1735,6 +1948,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
             if (dropped.length) change.floorsDropped = dropped;
         }
         recordChangeTransitions(card, change, { floor: Number.isInteger(floorTo) ? floorTo : null, at: now, entryId, floors });
+        archiveChangeMilestones(card, change, { floor: Number.isInteger(floorTo) ? floorTo : null, at: now, entryId });
         // The undo record keeps only what this change moved (aliases, state floors, who set the status, stage).
         const meta = change.metaBefore;
         if (meta) for (const key of ['aliases', 'triggers', 'triggersBy', 'relations', 'causalFloors', 'pinned', 'confidence', 'fieldConfidence', 'fieldEvidence', 'asOf', 'statusBy', 'sourceStage', 'floors']) if (JSON.stringify((meta[key] === '' ? null : meta[key]) ?? null) === JSON.stringify((card[key] === '' ? null : card[key]) ?? null)) delete meta[key];
@@ -1847,7 +2061,16 @@ export function undoFactsUpdate(facts, entryId = null, now = new Date().toISOStr
         }
         if (!change.metaBefore?.floors && (change.floorsAdded || change.floorsDropped)) card.floors = floorList([...(card.floors || []).filter(floor => !(change.floorsAdded || []).includes(floor)), ...(change.floorsDropped || [])]);
     }
-    for (const card of facts.cards) if (card.timeline?.some(item => item.entryId === entry.id || item.mergedByEntryId === entry.id)) card.timeline = card.timeline.filter(item => item.entryId !== entry.id && item.mergedByEntryId !== entry.id);
+    for (const card of facts.cards) {
+        if (card.timeline?.some(item => item.entryId === entry.id || item.mergedByEntryId === entry.id)) {
+            card.timeline = card.timeline.filter(item => item.entryId !== entry.id && item.mergedByEntryId !== entry.id);
+        }
+        if (card.milestones?.some(item => item.entryId === entry.id || item.mergedByEntryId === entry.id)) {
+            const keptMilestones = card.milestones.filter(item => item.entryId !== entry.id && item.mergedByEntryId !== entry.id);
+            if (keptMilestones.length) card.milestones = keptMilestones;
+            else delete card.milestones;
+        }
+    }
     if (entry.reflectionAfter) facts.reflection = { ...entry.reflectionBefore };
     if (entry.stageHash) facts.doneStages = facts.doneStages.filter(hash => hash !== entry.stageHash);
     if (entry.deepStages?.length && Array.isArray(facts.deepDoneStages)) {
@@ -2015,6 +2238,9 @@ export function mergeCards(facts, keepId, removeId, now = new Date().toISOString
             mergedTl.push(structuredClone(item));
         }
         keep.timeline = mergedTl.sort((a, b) => (a.floor ?? -1) - (b.floor ?? -1)).slice(-24);
+    }
+    if (Array.isArray(remove.milestones) && remove.milestones.length) {
+        for (const item of remove.milestones) appendCardMilestone(keep, structuredClone(item));
     }
     if (Array.isArray(facts.conflicts) && facts.conflicts.length) {
         const existingOpenKeys = new Set(

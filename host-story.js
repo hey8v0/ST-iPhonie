@@ -2496,6 +2496,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           confidence: card.confidence || '',
           fieldConfidence: card.fieldConfidence || {},
           fieldEvidence: card.fieldEvidence || {},
+          milestones: Array.isArray(card.milestones) ? card.milestones : [],
           status: card.status || 'active',
           pinned: !!card.pinned,
           carriedOver: !!card.carriedOver,
@@ -2537,6 +2538,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         lastRecallQuery: vector.lastRecallQuery || '',
         lastRewriteIntent: vector.lastRewriteIntent || '',
         lastRecallSkippedReason: vector.lastRecallSkippedReason || '',
+        graphFunnel: vector.lastGraphFunnel || null,
         lastRecallHits: (vector.lastHits || vector.lastRecallHits || []).map(hit => ({
           id: hit.id,
           title: hit.title || `楼层 #${hit.messageId}`,
@@ -2554,6 +2556,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           matchedKeywords: hit.matchedKeywords || [],
           decisionReason: hit.decisionReason || '',
           recallTier: hit.recallTier || '',
+          ...(hit.isFactMilestone ? { isFactMilestone: true, immutable: !!hit.immutable } : {}),
         })),
       },
       settings: {
@@ -3397,7 +3400,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         matchedTerms: hit.matchedTerms || [],
         matchedKeywords: hit.matchedKeywords || [],
         decisionReason: hit.decisionReason || '',
+        ...(hit.isFactMilestone ? { isFactMilestone: true, immutable: !!hit.immutable } : {}),
       })),
+      graphFunnel: state.vectorMemory?.lastGraphFunnel || null,
     };
   }
 

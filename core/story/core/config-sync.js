@@ -24,6 +24,7 @@ export const vectorRuntimeFieldNames = Object.freeze([
     'lastFactsFloors',
     'lastEmbeddingCandidates',
     'lastRerankCandidates',
+    'lastGraphFunnel',
     'lastRecallSkippedReason',
     'lastRecallAt',
     'lastRecallQuery',
