@@ -9,7 +9,7 @@
  * When the budget runs out, the least relevant cards step down one rung at a time (one line → name only → left out),
  * the scene last. A card is never cut in the middle.
  */
-import { cardCausalFloors, cardEffectFloors, cardInvolvesPerson, cardMentions, cardTriggerHits, clip, factFields, factKindLabels, hearsayMarker, injectionBudget, isOpenThread, isUserPersonaCard, latestFloor, normalizeName, resolvePlaceHierarchy, storyOrder } from './model.js';
+import { cardCausalFloors, cardEffectFloors, cardInvolvesPerson, cardMentions, cardTriggerHits, clip, effectiveFieldConfidence, factFields, factKindLabels, hearsayMarker, injectionBudget, isOpenThread, isUserPersonaCard, latestFloor, normalizeName, resolvePlaceHierarchy, storyOrder } from './model.js';
 import { formatSceneFrameLine } from './scene-frame.js';
 
 // The section goes near the latest message as a block of its own (it changes from round to round, and whatever follows
@@ -68,7 +68,7 @@ const confidencePrefix = level => level === 'guess' ? '【推测】' : level ===
 const formatFieldValue = (card, key) => {
     const val = String(card?.fields?.[key] || '');
     if (!val) return '';
-    const level = card?.fieldConfidence?.[key] || '';
+    const level = effectiveFieldConfidence(card, key);
     const prefix = level && !hearsayMarker.test(val) ? confidencePrefix(level) : '';
     return `${prefix}${val}`;
 };

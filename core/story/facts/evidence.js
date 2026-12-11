@@ -5,7 +5,7 @@
  * can be verified and corrected without extra API calls. Pure: no DOM, no host, no persistence.
  */
 import { parseList, stripConfiguredTags, POST_REPLY_TAGS, stripPostReplyTags } from '../shared/text.js';
-import { cardCausalFloors, clip, findCard, hearsayMarker, isOpenThread, latestFloor } from './model.js';
+import { cardCausalFloors, clip, effectiveFieldConfidence, factFields, findCard, hearsayMarker, isOpenThread, latestFloor } from './model.js';
 
 const builtInStripTags = ['bakemono', 'summaryDraft', 'thinking', 'think', 'reasoning', 'rpEvents', 'tableThink', 'tableEdit', 'script', 'style', ...POST_REPLY_TAGS];
 
@@ -15,6 +15,7 @@ export function cleanFloorEvidenceText(rawMes, excludeTags = []) {
     const stripped = stripConfiguredTags(stripPostReplyTags(String(rawMes || '')), tags, { unpaired: true });
     return stripped
         .replace(/<details\b[^>]*>[\s\S]*?<\/details\s*>/gi, match => /剧情摘要|剧集终了|长期总览|正文摘要/.test(match) ? ' ' : match)
+        .replace(/<\/?(?:i-tts|tts)\b[^>]*>/gi, '')
         .replace(/<[^>]+>/g, ' ')
         .replace(/\r\n/g, '\n')
         .replace(/[ \t]+/g, ' ')
@@ -92,7 +93,10 @@ export function selectEvidenceSnippets(facts, chat = [], { excludeTags = [], max
 
         // 3. Epistemic blind spots (认知), low-confidence guesses/claims, or hearsay/secret markers in notes.
         const hasEpistemic = card.kind === 'person' && !!card.fields?.认知;
-        const lowConfFields = Object.entries(card.fieldConfidence || {}).filter(([, lvl]) => lvl === 'guess' || lvl === 'claim').map(([k]) => k);
+        const lowConfFields = (factFields[card.kind] || []).filter(k => {
+            const lvl = effectiveFieldConfidence(card, k);
+            return lvl === 'guess' || lvl === 'claim';
+        });
         const isLowConf = card.confidence === 'guess' || card.confidence === 'claim' || lowConfFields.length > 0;
         const hasHearsay = Object.values(card.fields || {}).some(val => hearsayMarker.test(String(val || '')));
         if (isLowConf) {

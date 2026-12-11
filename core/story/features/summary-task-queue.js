@@ -136,6 +136,7 @@ export function createSummaryTaskQueue({
     
         isQueueRunning = true;
         activeState = state;
+        let activeTask = null;
         const runOwnership = captureOwnership();
         const run = ++runVersion;
         const isCurrentRun = () => {
@@ -152,6 +153,11 @@ export function createSummaryTaskQueue({
                 if (verdict?.same) {
                     if ((!Array.isArray(live.taskQueue) || !live.taskQueue.length) && Array.isArray(state.taskQueue) && state.taskQueue.length) {
                         live.taskQueue = state.taskQueue;
+                    } else if (activeTask && Array.isArray(live.taskQueue)) {
+                        const idx = live.taskQueue.findIndex(item => item && item.id === activeTask.id);
+                        if (idx >= 0 && live.taskQueue[idx] !== activeTask) {
+                            live.taskQueue[idx] = activeTask;
+                        }
                     }
                     state = live;
                     activeState = live;
@@ -171,13 +177,16 @@ export function createSummaryTaskQueue({
                 if (state.taskQueuePaused) break;
                 const task = state.taskQueue.find(item => item.status === 'queued');
                 if (!task) {
+                    activeTask = null;
                     break;
                 }
+                activeTask = task;
     
                 task.status = 'running';
                 task.metadata ||= {};
                 task.updatedAt = new Date().toISOString();
                 saveState();
+                if (!isCurrentRun()) return;
                 renderTaskQueueProgress(`正在处理任务：${task.label}`);
     
                 try {
@@ -251,6 +260,7 @@ export function createSummaryTaskQueue({
                         task.status = 'done';
                         task.error = '';
                         task.updatedAt = new Date().toISOString();
+                        activeTask = null;
                         saveState();
                         renderTaskQueueProgress(`已处理任务：${task.label}`);
                         continue;

@@ -1373,6 +1373,8 @@ export function createVectorMemoryService({
             userLines: recentUserLines,
             factsHints: { keywords: factsKeywords, floors: factsFloors, causalFloors: factsCausalFloors, named: factsNamed },
             keywordTriggers: configuredTriggers,
+            recallRecords,
+            lexicalIndex: getLexicalIndex(state),
         });
         if (gate.skip) {
             return clearVectorRecall(gate.reason, state);

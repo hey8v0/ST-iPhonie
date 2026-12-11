@@ -1,9 +1,9 @@
-import { applyFactsUpdate, cardMentions, cardTriggerHits, createCard, injectionBudget as budgetFor, editCard, isSentChatMessage, mergeCards, normalizeFacts, pruneIntegrated, removeCard, resolveConflict as settleConflict, seedTimelines, undoFactsUpdate } from '../facts/model.js';
+import { applyFactsUpdate, auditStaleFieldEvidence, cardMentions, cardTriggerHits, createCard, injectionBudget as budgetFor, editCard, isSentChatMessage, mergeCards, normalizeFacts, pruneIntegrated, removeCard, resolveConflict as settleConflict, seedTimelines, undoFactsUpdate } from '../facts/model.js';
 import { parseFactCards } from '../facts/parser.js';
 import { summarizeFactsChanges } from '../facts/diff.js';
 import { buildLegacyImport, importCards } from '../facts/migration.js';
 import { buildDeepFactsPrompt, buildFactsPrompt, effectiveFactsPrompt } from '../facts/prompt.js';
-import { selectEvidenceSnippets } from '../facts/evidence.js';
+import { cleanFloorEvidenceText, selectEvidenceSnippets } from '../facts/evidence.js';
 import { findPotentialDuplicateCards } from '../vector/ppr-graph.js';
 import { storyTimeContext as defaultStoryTimeContext } from '../memory/story-state.js';
 import { getHash } from '../shared/text.js';
@@ -54,12 +54,21 @@ export function createFactsController({
     let idleTimer = null;
     let deepSettleTimer = null;
     const revisions = new WeakMap();
-    // The text version of a summary: saved ones carry it; a block read from a reply is hashed once per object.
+    // The text version of a summary: saved ones carry it; a block read from a reply is hashed once per content string.
     const revisionOf = item => {
-        if (typeof item.contentHash === 'string' && item.contentHash) return item.contentHash;
-        let revision = revisions.get(item);
-        if (!revision) { revision = getHash(String(item.content || '')); revisions.set(item, revision); }
-        return revision;
+        const content = String(item?.content || '');
+        if (typeof item?.contentHash === 'string' && item.contentHash) {
+            const cached = revisions.get(item);
+            if (!cached || cached.content === content) {
+                if (!cached) revisions.set(item, { content, hash: item.contentHash });
+                return item.contentHash;
+            }
+        }
+        const cached = revisions.get(item);
+        if (cached && cached.content === content) return cached.hash;
+        const hash = getHash(content);
+        if (item && typeof item === 'object') revisions.set(item, { content, hash });
+        return hash;
     };
     const ms = value => { const parsed = Date.parse(String(value || '')); return Number.isFinite(parsed) ? parsed : NaN; };
 
@@ -168,27 +177,73 @@ export function createFactsController({
     }
 
     const batchSignature = entries => JSON.stringify(entries.map(entry => [entry.item.hash, entry.revision]));
-    function heldDeepStages(state) {
+    const stageBodyText = stage => {
+        const plain = getBlockPlainText(stage?.content || '').trim();
+        if (!plain) return '';
+        if (/<details\b/i.test(plain)) {
+            return plain
+                .replace(/<\/?(?:bakemono|details)[^>]*>/gi, '')
+                .replace(/<summary[^>]*>[\s\S]*?<\/summary>/gi, '')
+                .replace(/<[^>]+>/g, '')
+                .trim();
+        }
+        return plain;
+    };
+    function heldDeepStages(state, exceptTaskId = null) {
         const held = new Set();
         for (const task of state.taskQueue || []) {
-            if (task.kind === blockTypes.FACTS && ['queued', 'running'].includes(task.status)) for (const hash of task.metadata?.factsDeepStages || []) held.add(hash);
+            if (task.kind === blockTypes.FACTS && task.id !== exceptTaskId && ['queued', 'running'].includes(task.status)) {
+                for (const hash of task.metadata?.factsDeepStages || []) held.add(hash);
+                if (task.metadata?.factsDeepChunkProgress?.hash) held.add(task.metadata.factsDeepChunkProgress.hash);
+            }
         }
-        for (const draft of state.drafts || []) if (draft.kind === blockTypes.FACTS) for (const hash of draft.metadata?.factsDeepStages || []) held.add(hash);
+        for (const draft of state.drafts || []) {
+            if (draft.kind === blockTypes.FACTS) {
+                for (const hash of draft.metadata?.factsDeepStages || []) held.add(hash);
+                if (draft.metadata?.factsDeepChunkProgress?.hash) held.add(draft.metadata.factsDeepChunkProgress.hash);
+            }
+        }
         return held;
     }
-    function pendingDeepStages(state = getState()) {
+    function emptyPendingDeepStages(state = getState()) {
         const current = facts(state);
         if (!Array.isArray(current.deepDoneStages)) return [];
-        const done = new Set(current.deepDoneStages), held = heldDeepStages(state);
+        const done = new Set(current.deepDoneStages);
         return (state.stageSummaries || [])
-            .filter(stage => stage?.hash && stage.content && !done.has(stage.hash) && !held.has(stage.hash) && summaryStatus(state, stage)?.valid !== false)
+            .filter(stage => stage?.hash && stage.content && !done.has(stage.hash) && summaryStatus(state, stage)?.valid !== false && !stageBodyText(stage));
+    }
+    function pendingDeepStages(state = getState(), { exceptTaskId = null } = {}) {
+        const current = facts(state);
+        if (!Array.isArray(current.deepDoneStages)) return [];
+        const done = new Set(current.deepDoneStages), held = heldDeepStages(state, exceptTaskId);
+        return (state.stageSummaries || [])
+            .filter(stage => stage?.hash && stage.content && !done.has(stage.hash) && !held.has(stage.hash) && summaryStatus(state, stage)?.valid !== false && !!stageBodyText(stage))
             .sort((a, b) => Math.max(-1, ...floorsOf(a)) - Math.max(-1, ...floorsOf(b)));
     }
-    // What the task queue compares before and after the request: the summaries (or stage summaries for 深度整理) the task read.
+    // What the task queue compares before and after the request: the summaries (or stage summaries / borrowed sources for 深度整理) the task read.
     function sourceSignature(task, state = getState()) {
         if (task.metadata?.factsDeep) {
-            const stages = new Map((state.stageSummaries || []).map(stage => [stage.hash, revisionOf(stage)]));
-            return JSON.stringify((task.metadata?.factsDeepStages || []).map(hash => [hash, stages.get(hash) ?? null]));
+            const stages = new Map((state.stageSummaries || []).map(stage => [
+                stage.hash,
+                summaryStatus(state, stage)?.valid === false ? '__invalid__' : revisionOf(stage),
+            ]));
+            const readStages = Array.isArray(task.metadata?.factsDeepReadStages) && task.metadata.factsDeepReadStages.length
+                ? task.metadata.factsDeepReadStages.map(item => item.hash)
+                : (task.metadata?.factsDeepStages || []);
+            const readSources = Array.isArray(task.metadata?.factsDeepReadSources)
+                ? task.metadata.factsDeepReadSources.map(item => item?.hash).filter(Boolean)
+                : [];
+            if (readSources.length) {
+                const byHash = new Map(summaryEntries(state).map(entry => [
+                    entry.item.hash,
+                    summaryStatus(state, entry.item)?.valid === false ? '__invalid__' : entry.revision,
+                ]));
+                return JSON.stringify({
+                    stages: readStages.map(hash => [hash, stages.get(hash) ?? null]),
+                    sources: readSources.map(hash => [hash, byHash.get(hash) ?? null]),
+                });
+            }
+            return JSON.stringify(readStages.map(hash => [hash, stages.get(hash) ?? null]));
         }
         const byHash = new Map(summaryEntries(state).map(entry => [entry.item.hash, entry.revision]));
         return JSON.stringify((task.sourceHashes || []).map(hash => [hash, byHash.get(hash) ?? null]));
@@ -233,9 +288,9 @@ export function createFactsController({
     }
 
     // What one result would change, computed on a copy; shown in 待确认 when results are held for review.
-    function previewUpdate(current, parsed, { floorFrom = null, floorTo = null, taskId = null, sources = [], deepStages = [], evidence = null, evidenceFloors = null } = {}) {
+    function previewUpdate(current, parsed, { floorFrom = null, floorTo = null, taskId = null, sources = [], deep = false, deepStages = [], deepChunkProgress = null, evidence = null, evidenceFloors = null } = {}) {
         const copy = structuredClone(current);
-        return applyFactsUpdate(copy, parsed, { trigger: 'review', floorFrom, floorTo, taskId, sources, deepStages, evidence, evidenceFloors, now: now() }) || { changes: [], warnings: [], reflectionAfter: null, floorTo, sources, deepStages };
+        return applyFactsUpdate(copy, parsed, { trigger: 'review', deep, floorFrom, floorTo, taskId, sources, deepStages, deepChunkProgress, evidence, evidenceFloors, now: now() }) || { changes: [], warnings: [], reflectionAfter: null, floorTo, sources, deepStages };
     }
 
     // The floors of a result's material that mention or trigger a card, read from the summaries themselves.
@@ -259,6 +314,225 @@ export function createFactsController({
             if (summaryStatus(state, entry.item)?.valid === false) return `${where}的摘要来源失效了`;
         }
         return '';
+    }
+
+    function staleDeepStages(state, stageRevs = []) {
+        if (!Array.isArray(stageRevs) || !stageRevs.length) return '';
+        const byHash = new Map((state.stageSummaries || []).filter(s => s?.hash).map(stage => [stage.hash, stage]));
+        for (const item of stageRevs) {
+            if (!item?.hash) continue;
+            const stage = byHash.get(item.hash);
+            if (!stage) return '深度整理依赖的阶段总结已删除';
+            if (item.revision && revisionOf(stage) !== item.revision) return '深度整理依赖的阶段总结在整理之后改过';
+            if (summaryStatus(state, stage)?.valid === false) return '深度整理依赖的阶段总结来源失效了';
+        }
+        return '';
+    }
+
+    function floorVariantKey(msg) {
+        if (!msg || typeof msg !== 'object') return '';
+        const swipeId = Number.isInteger(msg.swipe_id) ? msg.swipe_id : -1;
+        const swipeCount = Array.isArray(msg.swipes) ? msg.swipes.length : 0;
+        return `${swipeId}:${swipeCount}`;
+    }
+
+    function evidenceFloorFingerprint(msg, excludeTags) {
+        if (!msg || typeof msg.mes !== 'string') return null;
+        const cleaned = cleanFloorEvidenceText(msg.mes, excludeTags);
+        return { textHash: getHash(cleaned), swipeKey: floorVariantKey(msg), cleaned };
+    }
+
+    function revalidateDeepEvidence(state, evidenceSnapshot = null, fallbackFloors = null) {
+        if (!Array.isArray(evidenceSnapshot)) {
+            return { validEvidence: null, validEvidenceFloors: fallbackFloors, staleFloors: [] };
+        }
+        const chatList = getChat() || [];
+        const excludeTags = state.scanRules?.excludeTags;
+        const validEvidence = [];
+        const staleFloors = [];
+        for (const item of evidenceSnapshot) {
+            if (!item || !Number.isInteger(item.floor)) continue;
+            const msg = chatList[item.floor];
+            const fp = evidenceFloorFingerprint(msg, excludeTags);
+            if (!fp) {
+                staleFloors.push(item.floor);
+                continue;
+            }
+            if (item.textHash) {
+                const variantChanged = typeof item.swipeKey === 'string' && fp.swipeKey !== item.swipeKey;
+                if (fp.textHash !== item.textHash || variantChanged) {
+                    staleFloors.push(item.floor);
+                    continue;
+                }
+            } else if (item.text) {
+                const probe = String(item.text).replace(/^…|…$/g, '').trim();
+                if (probe && !fp.cleaned.includes(probe)) {
+                    staleFloors.push(item.floor);
+                    continue;
+                }
+            }
+            validEvidence.push(item);
+        }
+        return {
+            validEvidence,
+            validEvidenceFloors: validEvidence.map(item => item.floor),
+            staleFloors: [...new Set(staleFloors)].sort((a, b) => a - b),
+        };
+    }
+
+    function splitStageTextChunks(plain, maxChars) {
+        const textVal = String(plain || '').trim();
+        const cap = Math.max(60, Math.floor(Number(maxChars) || 2000));
+        if (!textVal) return [];
+        if (textVal.length <= cap) return [textVal];
+        const paragraphs = textVal.split(/\n+/).map(p => p.trim()).filter(Boolean);
+        const pieces = [];
+        const pushOversized = seg => {
+            let rest = seg;
+            while (rest.length > cap) {
+                let cut = -1;
+                for (const mark of ['。', '！', '？', '；', '\n', '!', '?', ';', '，', ',']) {
+                    const idx = rest.lastIndexOf(mark, cap - 1);
+                    if (idx >= Math.floor(cap * 0.45)) { cut = idx + 1; break; }
+                }
+                if (cut < 0) cut = cap;
+                pieces.push(rest.slice(0, cut).trim());
+                rest = rest.slice(cut).trim();
+            }
+            if (rest) pieces.push(rest);
+        };
+        let currentBuf = '';
+        for (const para of paragraphs) {
+            if (para.length > cap) {
+                if (currentBuf) { pieces.push(currentBuf); currentBuf = ''; }
+                pushOversized(para);
+                continue;
+            }
+            if (currentBuf && currentBuf.length + para.length + 1 > cap) {
+                pieces.push(currentBuf);
+                currentBuf = para;
+            } else {
+                currentBuf = currentBuf ? `${currentBuf}\n${para}` : para;
+            }
+        }
+        if (currentBuf) pieces.push(currentBuf);
+        return pieces.filter(Boolean);
+    }
+
+    // Exact character-offset slicer for oversized stage summaries: starts directly at `startOffset` in `plain`
+    // so changing `materialChars` mid-stage never skips or drops text at a chunk boundary.
+    function sliceNextStageChunk(plain, startOffset, maxChars) {
+        const textVal = String(plain || '');
+        const total = textVal.length;
+        let start = Math.max(0, Math.min(total, Number(startOffset) || 0));
+        while (start < total && /\s/.test(textVal[start])) start++;
+        if (start >= total) return { chunkText: '', startOffset: total, nextReadChars: total, remainingChunks: 0, done: true };
+        const cap = Math.max(80, Math.floor(Number(maxChars) || 2000));
+        const restLen = total - start;
+        if (restLen <= cap) {
+            return {
+                chunkText: textVal.slice(start).trim(),
+                startOffset: start,
+                nextReadChars: total,
+                remainingChunks: 0,
+                done: true,
+            };
+        }
+        const windowEnd = start + cap;
+        const minCut = start + Math.floor(cap * 0.45);
+        let cut = -1;
+        const nlIdx = textVal.lastIndexOf('\n', windowEnd - 1);
+        if (nlIdx >= minCut) {
+            cut = nlIdx + 1;
+        }
+        if (cut < 0) {
+            for (const mark of ['。', '！', '？', '；', '!', '?', ';', '，', ',']) {
+                const idx = textVal.lastIndexOf(mark, windowEnd - 1);
+                if (idx >= minCut) { cut = idx + 1; break; }
+            }
+        }
+        if (cut < 0) cut = windowEnd;
+        const chunkText = textVal.slice(start, cut).trim();
+        let nextReadChars = cut;
+        while (nextReadChars < total && /\s/.test(textVal[nextReadChars])) nextReadChars++;
+        const done = nextReadChars >= total;
+        const remainingChunks = done ? 0 : Math.max(1, Math.ceil((total - nextReadChars) / cap));
+        return { chunkText, startOffset: start, nextReadChars, remainingChunks, done };
+    }
+
+    function selectDeepStageBatch(stages, materialChars, deepStageCursor = null) {
+        const budget = Math.max(200, Number(materialChars) || 24000);
+        const nonEmptyStages = (Array.isArray(stages) ? stages : [])
+            .map(stage => ({ stage, plain: stageBodyText(stage) }))
+            .filter(item => item.plain);
+        const includedStages = [];
+        const completedStages = [];
+        const pieces = [];
+        let chunkProgress = null;
+        let used = 0;
+
+        for (let idx = 0; idx < nonEmptyStages.length; idx++) {
+            const { stage, plain } = nonEmptyStages[idx];
+            const floors = floorsOf(stage);
+            const range = !floors.length ? '' : Math.min(...floors) === Math.max(...floors) ? `第 ${floors[0]} 楼` : `第 ${Math.min(...floors)}–${Math.max(...floors)} 楼`;
+            const header = `${range ? `${range}阶段总结` : '阶段总结'}`;
+            const rev = revisionOf(stage);
+            const cursor = deepStageCursor?.[stage.hash];
+            const startOffset = cursor && cursor.revision === rev
+                && Number.isInteger(cursor.readChars) && cursor.readChars > 0 && cursor.readChars < plain.length
+                ? cursor.readChars
+                : 0;
+
+            // Oversized single stage summary (or resuming a partially read stage): advance by exact character offset
+            // so reload, undo, and mid-stage budget adjustments never lose or skip any characters.
+            if (!pieces.length && (plain.length > budget || startOffset > 0)) {
+                const chunkCap = Math.max(80, budget - header.length - 24);
+                const slice = sliceNextStageChunk(plain, startOffset, chunkCap);
+                const pctStart = Math.min(99, Math.floor((slice.startOffset / Math.max(1, plain.length)) * 100));
+                const pctEnd = slice.done ? 100 : Math.min(99, Math.max(pctStart + 1, Math.round((slice.nextReadChars / Math.max(1, plain.length)) * 100)));
+                includedStages.push(stage);
+                if (slice.done) completedStages.push(stage);
+                pieces.push(`${header}（进度 ${pctStart}%–${pctEnd}%）：\n${slice.chunkText}`);
+                chunkProgress = {
+                    hash: stage.hash,
+                    revision: rev,
+                    prevReadChars: slice.startOffset,
+                    nextReadChars: slice.nextReadChars,
+                    totalChars: plain.length,
+                    pctStart,
+                    pctEnd,
+                    done: slice.done,
+                };
+                return {
+                    includedStages,
+                    completedStages,
+                    pieces,
+                    chunkProgress,
+                    remainingCount: slice.remainingChunks + (nonEmptyStages.length - 1),
+                };
+            }
+
+            const piece = `${header}：\n${plain}`;
+            if (pieces.length && used + piece.length + 2 > budget) break;
+            used += piece.length + 2;
+            includedStages.push(stage);
+            completedStages.push(stage);
+            pieces.push(piece);
+        }
+        return {
+            includedStages,
+            completedStages,
+            pieces,
+            chunkProgress,
+            remainingCount: Math.max(0, nonEmptyStages.length - completedStages.length),
+        };
+    }
+
+    function auditStaleEvidence(state = getState()) {
+        const current = facts(state);
+        const chatList = getChat() || [];
+        const excludeTags = state?.scanRules?.excludeTags;
+        return auditStaleFieldEvidence(current, floor => evidenceFloorFingerprint(chatList[floor], excludeTags));
     }
 
     // One request over a run of pending summaries. Material longer than the budget is cut at a summary boundary;
@@ -353,10 +627,11 @@ export function createFactsController({
             maybeRunDeep();
         }, wait);
     }
-    // A message sent or received is activity: the time is kept, and the idle timer starts over.
+    // A message sent or received is activity: the time is kept, live floor evidence is re-checked, and the idle timer starts over.
     function noteActivity() {
         const state = getState();
         facts(state).lastActivityAt = now();
+        auditStaleEvidence(state);
         armIdle(state);
     }
     // After a reload, a chat switch or a return to the foreground. The browser timer may never have fired (phones
@@ -366,6 +641,7 @@ export function createFactsController({
         if (!isChatReady()) return null;
         const state = getState();
         const current = facts(state), settings = current.settings;
+        auditStaleEvidence(state);
         if (!settings.enabled || !settings.auto) { clearIdle(); return null; }
         if (!(settings.idleMinutes > 0)) {
             if (idleTimer != null) { clearTimer(idleTimer); idleTimer = null; }
@@ -385,29 +661,72 @@ export function createFactsController({
         const current = facts(state), settings = current.settings;
         const activeCards = current.cards.filter(card => card.status === 'active' && card.kind !== 'note');
         if (!activeCards.length) return null;
-        const contextStages = stages.length ? stages
-            : (state.stageSummaries || []).filter(stage => stage?.hash && stage.content && summaryStatus(state, stage)?.valid !== false).slice(-2);
-        const pieces = [];
-        let used = 0;
-        for (const stage of [...contextStages].reverse()) {
-            const plain = getBlockPlainText(stage.content).trim();
-            if (!plain) continue;
-            if (pieces.length && used + plain.length + 2 > settings.materialChars) break;
-            const floors = floorsOf(stage);
-            const range = !floors.length ? '' : Math.min(...floors) === Math.max(...floors) ? `第 ${floors[0]} 楼` : `第 ${Math.min(...floors)}–${Math.max(...floors)} 楼`;
-            used += plain.length + 2;
-            pieces.unshift(`${range ? `${range}阶段总结：\n` : ''}${plain}`);
+        // Re-check persisted fieldEvidence fingerprints against live chat floors before selecting evidence snippets.
+        auditStaleEvidence(state);
+        let pieces = [];
+        let includedStages = [];
+        let deepRemaining = 0;
+        let deepStages = [];
+        let deepReadStages = [];
+        let deepReadSources = [];
+        let deepChunkProgress = null;
+        if (stages.length) {
+            const batch = selectDeepStageBatch(stages, settings.materialChars, current.deepStageCursor);
+            if (!batch.includedStages.length && trigger !== 'deep_manual') return null;
+            includedStages = batch.includedStages;
+            pieces = batch.pieces;
+            deepRemaining = batch.remainingCount;
+            deepChunkProgress = batch.chunkProgress;
+            deepStages = batch.completedStages.map(stage => stage.hash);
+            deepReadStages = includedStages.map(stage => ({ hash: stage.hash, revision: revisionOf(stage) }));
+        } else {
+            const budget = Math.max(200, Number(settings.materialChars) || 24000);
+            const bgStages = (state.stageSummaries || [])
+                .filter(stage => stage?.hash && stage.content && summaryStatus(state, stage)?.valid !== false && !!stageBodyText(stage))
+                .slice(-2);
+            let used = 0;
+            for (const stage of [...bgStages].reverse()) {
+                const plain = stageBodyText(stage);
+                if (!plain) continue;
+                const floors = floorsOf(stage);
+                const range = !floors.length ? '' : Math.min(...floors) === Math.max(...floors) ? `第 ${floors[0]} 楼` : `第 ${Math.min(...floors)}–${Math.max(...floors)} 楼`;
+                const header = `${range ? `${range}阶段总结` : '阶段总结'}`;
+                let piece = `${header}：\n${plain}`;
+                if (pieces.length && used + piece.length + 2 > budget) break;
+                if (!pieces.length && piece.length > budget) {
+                    const chunks = splitStageTextChunks(plain, Math.max(160, budget - header.length - 16));
+                    piece = `${header}（节选最新段）：\n${chunks.at(-1)}`;
+                }
+                used += piece.length + 2;
+                includedStages.unshift(stage);
+                pieces.unshift(piece);
+            }
+            deepReadStages = includedStages.map(stage => ({ hash: stage.hash, revision: revisionOf(stage) }));
         }
         if (!pieces.length) {
             const recent = summaryEntries(state).filter(entry => summaryStatus(state, entry.item)?.valid !== false)
                 .sort((a, b) => a.floorEnd - b.floorEnd).slice(-8);
-            for (const entry of recent) {
-                const plain = getBlockPlainText(entry.item.content).trim();
-                if (plain) pieces.push(`第 ${entry.floorStart === entry.floorEnd ? entry.floorEnd : `${entry.floorStart}–${entry.floorEnd}`} 楼：${plain}`);
+            const budget = Math.max(200, Number(settings.materialChars) || 24000);
+            let used = 0;
+            for (const entry of [...recent].reverse()) {
+                const plain = stageBodyText(entry.item);
+                if (!plain) continue;
+                const floorLabel = `第 ${entry.floorStart === entry.floorEnd ? entry.floorEnd : `${entry.floorStart}–${entry.floorEnd}`} 楼`;
+                let line = `${floorLabel}：${plain}`;
+                if (pieces.length && used + line.length + 2 > budget) break;
+                if (!pieces.length && line.length > budget) {
+                    const clipPrefix = `${floorLabel}（节选最新段）：`;
+                    const clipCap = Math.max(60, budget - clipPrefix.length);
+                    const chunks = splitStageTextChunks(plain, clipCap);
+                    line = `${clipPrefix}${chunks.at(-1) || plain.slice(-clipCap)}`;
+                }
+                used += line.length + 2;
+                pieces.unshift(line);
+                deepReadSources.unshift({ hash: entry.item.hash, revision: entry.revision, floorEnd: entry.floorEnd });
             }
         }
-        const deepStages = stages.map(stage => stage.hash);
-        const signature = `deep:${JSON.stringify(deepStages.map(hash => [hash, revisionOf(stages.find(item => item.hash === hash) || {})]))}`;
+        const sigItems = deepReadStages.map(item => [item.hash, item.revision, deepChunkProgress?.hash === item.hash ? deepChunkProgress.prevReadChars : -1]);
+        const signature = `deep:${JSON.stringify(sigItems)}`;
         const horizon = current.lastIntegratedFloor >= 0 ? current.lastIntegratedFloor : null;
         const chatList = getChat() || [];
         const userName = String(getUserName() || [...chatList].reverse().find(m => m?.is_user && typeof m.name === 'string' && m.name.trim())?.name || '').trim();
@@ -426,23 +745,36 @@ export function createFactsController({
         });
         const labelBits = [
             `${activeCards.length} 张卡片`,
+            deepChunkProgress ? `进度 ${deepChunkProgress.pctStart ?? 0}%–${deepChunkProgress.pctEnd ?? 100}%` : '',
             evidenceFloors.length ? `原文核查 ${evidenceFloors.length} 处` : '',
             openConflictCount ? `冲突 ${openConflictCount}` : '',
             duplicateHintCount ? `疑似重卡 ${duplicateHintCount}` : '',
             dormantThreadCount ? `沉睡线索 ${dormantThreadCount}` : '',
         ].filter(Boolean).join(' · ');
-        const evidenceSnapshot = evidence.map(item => ({ floor: item.floor, reason: item.reason, text: item.text }));
+        const evidenceSnapshot = evidence.map(item => {
+            const fp = evidenceFloorFingerprint(chatList[item.floor], state.scanRules?.excludeTags);
+            return {
+                floor: item.floor,
+                reason: item.reason,
+                text: item.text,
+                ...(fp ? { textHash: fp.textHash, swipeKey: fp.swipeKey } : {}),
+            };
+        });
         const task = enqueueSummaryTask({
             kind: blockTypes.FACTS,
             label: `深度整理 · 全局对账（${labelBits}）`,
             prompt, systemPrompt,
             sourceHashes: [],
             sourceStageHashes: deepStages,
-            sourceMessageIds: [...new Set([...contextStages.flatMap(floorsOf), ...evidenceFloors])].sort((a, b) => a - b),
+            sourceMessageIds: [...new Set([...includedStages.flatMap(floorsOf), ...evidenceFloors])].sort((a, b) => a - b),
             trigger: trigger === 'deep_manual' ? 'facts_deep_manual' : 'facts_deep',
             metadata: {
                 factsDeep: true,
                 factsDeepStages: deepStages,
+                ...(deepReadStages.length ? { factsDeepStageRevs: deepReadStages, factsDeepReadStages: deepReadStages } : {}),
+                ...(deepReadSources.length ? { factsDeepReadSources: deepReadSources } : {}),
+                ...(deepChunkProgress ? { factsDeepChunkProgress: deepChunkProgress } : {}),
+                ...(deepRemaining ? { factsDeepRemaining: deepRemaining } : {}),
                 ...(evidenceFloors.length ? { factsEvidenceFloors: evidenceFloors } : {}),
                 ...(evidenceSnapshot.length ? { factsEvidence: evidenceSnapshot } : {}),
                 ...(duplicateHintCount ? { factsDuplicateHints: duplicateHintCount } : {}),
@@ -463,9 +795,18 @@ export function createFactsController({
         const current = facts(state), settings = current.settings;
         if (!settings.enabled || !settings.auto || !settings.deepAuto || hasOpenTask(state, exceptTaskId)) return null;
         if (!current.cards.some(card => card.status === 'active' && card.kind !== 'note')) return null;
-        const stages = pendingDeepStages(state);
-        if (!stages.length) return null;
-        const signature = `deep:${JSON.stringify(stages.map(stage => [stage.hash, revisionOf(stage)]))}`;
+        const stages = pendingDeepStages(state, { exceptTaskId });
+        if (!stages.length) {
+            const empties = emptyPendingDeepStages(state);
+            if (empties.length) {
+                const names = empties.slice(0, 2).map(s => s.title || `第 ${Math.min(...(floorsOf(s).length ? floorsOf(s) : [0]))} 楼阶段总结`).join('、');
+                renderWorkbenchScope(workbenchRenderScopes.DRAFTS, `阶段总结「${names}」缺少正文内容，已跳过自动深度整理。`);
+            }
+            return null;
+        }
+        const batch = selectDeepStageBatch(stages, settings.materialChars, current.deepStageCursor);
+        if (!batch.includedStages.length) return null;
+        const signature = `deep:${JSON.stringify(batch.includedStages.map(stage => [stage.hash, revisionOf(stage), batch.chunkProgress?.hash === stage.hash ? batch.chunkProgress.prevReadChars : -1]))}`;
         if (failures(state, signature) >= maxAutoFailures || overLimit(state, signature)) return null;
         if (deferIfGenerating && isGenerating()) {
             armDeepSettle(state);
@@ -547,14 +888,22 @@ export function createFactsController({
         const floorFrom = Number.isInteger(task.metadata?.factsFloorFrom) ? task.metadata.factsFloorFrom : null;
         const sources = Array.isArray(task.metadata?.factsSources) ? task.metadata.factsSources : [];
         const deepStages = Array.isArray(task.metadata?.factsDeepStages) ? task.metadata.factsDeepStages : [];
+        const deepReadStages = Array.isArray(task.metadata?.factsDeepReadStages) ? task.metadata.factsDeepReadStages : (Array.isArray(task.metadata?.factsDeepStageRevs) ? task.metadata.factsDeepStageRevs : []);
+        const deepReadSources = Array.isArray(task.metadata?.factsDeepReadSources) ? task.metadata.factsDeepReadSources : [];
+        const deepChunkProgress = task.metadata?.factsDeepChunkProgress || null;
+        const deepRemaining = Number(task.metadata?.factsDeepRemaining) || 0;
         const isDeep = !!task.metadata?.factsDeep;
-        const evidence = Array.isArray(task.metadata?.factsEvidence) ? task.metadata.factsEvidence : null;
-        const evidenceFloors = Array.isArray(task.metadata?.factsEvidenceFloors) ? task.metadata.factsEvidenceFloors : null;
+        const rawEvidence = Array.isArray(task.metadata?.factsEvidence) ? task.metadata.factsEvidence : null;
+        const rawEvidenceFloors = Array.isArray(task.metadata?.factsEvidenceFloors) ? task.metadata.factsEvidenceFloors : null;
+        const { validEvidence: evidence, validEvidenceFloors: evidenceFloors, staleFloors } = isDeep
+            ? revalidateDeepEvidence(state, rawEvidence, rawEvidenceFloors)
+            : { validEvidence: rawEvidence, validEvidenceFloors: rawEvidenceFloors, staleFloors: [] };
         const remaining = Number(task.metadata?.factsRemaining) || 0;
         if (current.settings.review && createDraft) {
-            const preview = previewUpdate(current, parsed, { floorFrom, floorTo, taskId: task.id, sources, deepStages, evidence, evidenceFloors });
+            const preview = previewUpdate(current, parsed, { floorFrom, floorTo, taskId: task.id, sources, deep: isDeep, deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, evidence, evidenceFloors });
+            if (staleFloors.length) preview.warnings = [...(preview.warnings || []), `第 ${staleFloors.join('、')} 楼正文或回复版本已变化，基于该楼的自动裁决未生效，请重新核查`];
             const draft = createDraft({ kind: blockTypes.FACTS, content: rawResult, sourceHashes: task.sourceHashes || [], sourceStageHashes: deepStages, sourceMessageIds: [], prompt: task.prompt,
-                trigger: task.trigger, metadata: { factsDeep: isDeep, factsDeepStages: deepStages, factsFloorFrom: floorFrom, factsFloorTo: floorTo, factsSources: sources, ...(evidenceFloors?.length ? { factsEvidenceFloors: evidenceFloors } : {}), ...(evidence?.length ? { factsEvidence: evidence } : {}), factsPreview: preview, factsRevision: current.revision, suggestedTitle: task.label, lockTitle: true } });
+                trigger: task.trigger, metadata: { factsDeep: isDeep, factsDeepStages: deepStages, ...(deepReadStages.length ? { factsDeepStageRevs: deepReadStages, factsDeepReadStages: deepReadStages } : {}), ...(deepReadSources.length ? { factsDeepReadSources: deepReadSources } : {}), ...(deepChunkProgress ? { factsDeepChunkProgress: deepChunkProgress } : {}), ...(deepRemaining ? { factsDeepRemaining: deepRemaining } : {}), factsFloorFrom: floorFrom, factsFloorTo: floorTo, factsSources: sources, ...(evidenceFloors?.length ? { factsEvidenceFloors: evidenceFloors } : {}), ...(evidence?.length ? { factsEvidence: evidence } : {}), factsPreview: preview, factsRevision: current.revision, suggestedTitle: task.label, lockTitle: true } });
             task.metadata = { ...(task.metadata || {}), factsDraftId: draft.id, factsChanges: preview.changes.length };
             delete task.metadata.factsEvidence;
             saveState();
@@ -562,7 +911,9 @@ export function createFactsController({
             return draft;
         }
         const entryTrigger = isDeep ? (task.trigger === 'facts_deep_manual' ? 'deep_manual' : 'deep') : (task.trigger === 'facts_manual' ? 'manual' : 'facts');
-        const entry = applyFactsUpdate(current, parsed, { trigger: entryTrigger, deepStages, floorFrom, floorTo, taskId: task.id, sources, mentionFloors: mentionFloorsFor(state, sources), evidence, evidenceFloors, now: now() });
+        const entry = applyFactsUpdate(current, parsed, { trigger: entryTrigger, deep: isDeep, deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, floorFrom, floorTo, taskId: task.id, sources, mentionFloors: mentionFloorsFor(state, sources), evidence, evidenceFloors, now: now() });
+        const chunkAdvanced = !!(isDeep && deepChunkProgress && entry && !entry.noOp);
+        if (entry && staleFloors.length) entry.warnings.push(`第 ${staleFloors.join('、')} 楼正文或回复版本在整理期间已变化，基于该楼的自动裁决未应用，请重新核查`);
         pruneIntegrated(current, summaryEntries(state).map(item => item.item.hash));
         task.metadata = { ...(task.metadata || {}), factsChanges: entry?.changes.length || 0, factsWarnings: entry?.warnings || [] };
         delete task.metadata.factsEvidence;
@@ -578,7 +929,17 @@ export function createFactsController({
         if (!isSameSaveState(state, getState())) return entry;
         const liveState = getState();
         if (task.trigger === 'facts_manual') { if (remaining > 0) runBatch('manual', { state: liveState, exceptTaskId: task.id }); }
-        else if (!isDeep) {
+        else if (isDeep) {
+            // Hard stop condition: only continue auto-queuing when this batch actually completed at least one stage or advanced a chunk!
+            if (task.trigger === 'facts_deep' && deepRemaining > 0 && (deepStages.length > 0 || chunkAdvanced)) {
+                maybeRunDeep({ exceptTaskId: task.id });
+            } else if (task.trigger === 'facts_deep_manual' && deepRemaining > 0 && (deepStages.length > 0 || chunkAdvanced)) {
+                const nextStages = pendingDeepStages(liveState, { exceptTaskId: task.id });
+                if (nextStages.length && !hasOpenTask(liveState, task.id)) {
+                    enqueueDeep(liveState, { trigger: 'deep_manual', stages: nextStages });
+                }
+            }
+        } else {
             const next = maybeRun({ trigger: task.trigger === 'facts_idle' ? 'idle' : 'auto', exceptTaskId: task.id });
             if (!next) maybeRunDeep({ exceptTaskId: task.id });
         }
@@ -613,10 +974,16 @@ export function createFactsController({
         const floorFrom = Number.isInteger(draft.metadata?.factsFloorFrom) ? draft.metadata.factsFloorFrom : null;
         const sources = Array.isArray(draft.metadata?.factsSources) ? draft.metadata.factsSources : [];
         const deepStages = Array.isArray(draft.metadata?.factsDeepStages) ? draft.metadata.factsDeepStages : [];
-        const evidence = Array.isArray(draft.metadata?.factsEvidence) ? draft.metadata.factsEvidence : null;
-        const evidenceFloors = Array.isArray(draft.metadata?.factsEvidenceFloors) ? draft.metadata.factsEvidenceFloors : null;
+        const deepReadStages = Array.isArray(draft.metadata?.factsDeepReadStages) ? draft.metadata.factsDeepReadStages : (Array.isArray(draft.metadata?.factsDeepStageRevs) ? draft.metadata.factsDeepStageRevs : []);
+        const deepReadSources = Array.isArray(draft.metadata?.factsDeepReadSources) ? draft.metadata.factsDeepReadSources : [];
+        const deepChunkProgress = draft.metadata?.factsDeepChunkProgress || null;
+        const isDeep = !!draft.metadata?.factsDeep;
+        const rawEvidence = Array.isArray(draft.metadata?.factsEvidence) ? draft.metadata.factsEvidence : null;
+        const rawEvidenceFloors = Array.isArray(draft.metadata?.factsEvidenceFloors) ? draft.metadata.factsEvidenceFloors : null;
         const current = facts(state);
-        const stale = staleSources(state, sources);
+        const stale = staleSources(state, sources)
+            || (isDeep ? staleDeepStages(state, deepReadStages) : '')
+            || (isDeep && deepReadSources.length ? staleSources(state, deepReadSources) : '');
         if (stale) {
             draft.metadata = { ...(draft.metadata || {}), inputError: `${stale}，这份结果没有应用。丢弃它，这些摘要会按现在的内容重新整理` };
             saveState();
@@ -624,19 +991,32 @@ export function createFactsController({
             toastr.warning?.(`整理结果没有应用：${stale}。丢弃它后会按新内容重新整理。`, '整理事实');
             return null;
         }
+        const { validEvidence: evidence, validEvidenceFloors: evidenceFloors, staleFloors } = isDeep
+            ? revalidateDeepEvidence(state, rawEvidence, rawEvidenceFloors)
+            : { validEvidence: rawEvidence, validEvidenceFloors: rawEvidenceFloors, staleFloors: [] };
         const revisionBefore = current.revision;
-        const entry = applyFactsUpdate(current, parsed, { trigger: 'review', deepStages, floorFrom, floorTo, taskId: null, sources, mentionFloors: mentionFloorsFor(state, sources), evidence, evidenceFloors, now: now() });
+        const entry = applyFactsUpdate(current, parsed, { trigger: 'review', deep: isDeep, deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, floorFrom, floorTo, taskId: null, sources, mentionFloors: mentionFloorsFor(state, sources), evidence, evidenceFloors, now: now() });
         // The cards moved on while the result waited (another 整理, an edit): it was applied to the cards as they are now.
         if (entry && Number.isInteger(draft.metadata?.factsRevision) && draft.metadata.factsRevision !== revisionBefore) entry.warnings.push('卡片在审阅期间有改动，已按现在的卡片重新计算');
+        if (entry && staleFloors.length) entry.warnings.push(`第 ${staleFloors.join('、')} 楼正文或回复版本在审阅期间已变化，基于该楼的自动裁决未应用，请重新核查`);
         pruneIntegrated(current, summaryEntries(state).map(item => item.item.hash));
         state.drafts.splice(index, 1);
         saveState();
         syncInjection();
+        const finalWarnings = entry?.warnings?.length
+            ? entry.warnings
+            : (staleFloors.length ? [`第 ${staleFloors.join('、')} 楼正文或回复版本在审阅期间已变化，基于该楼的自动裁决未应用，请重新核查`] : []);
+        const hasRealMutation = !!(entry?.changes?.length || entry?.reflectionAfter || entry?.resolvedConflicts?.length);
         if (!options.silent) {
-            renderWorkbenchScope(workbenchRenderScopes.DRAFTS, `已应用到卡片：${summarizeFactsChanges(entry)}。`);
-            toastr.success?.(`已应用到卡片：${summarizeFactsChanges(entry)}。`, '剧情剪辑台');
+            const msg = hasRealMutation
+                ? `已应用到卡片：${summarizeFactsChanges(entry)}。`
+                : '审阅草稿已核对：没有实际改动写入卡片。';
+            renderWorkbenchScope(workbenchRenderScopes.DRAFTS, msg);
+            if (hasRealMutation) toastr.success?.(msg, '剧情剪辑台');
+            else toastr.info?.(msg, '剧情剪辑台');
+            if (finalWarnings.length) toastr.warning?.(finalWarnings.slice(0, 3).join('；'), '整理事实');
         }
-        return entry || { changes: [], sources };
+        return entry || { changes: [], sources, ...(finalWarnings.length ? { warnings: finalWarnings } : {}) };
     }
 
     function discardDraft(draftId) {
@@ -753,7 +1133,7 @@ export function createFactsController({
         return current.settings;
     }
 
-    return { facts, pendingSummaries, unconsolidatedSummaries, pendingDeepStages, enqueueBatch, runBatch, maybeRun, maybeRunDeep, noteActivity, resume, clearIdle, onSummaryCommitted, runManual, runDeepManual, handleTaskResult, previewUpdate, applyDraft, discardDraft,
+    return { facts, pendingSummaries, unconsolidatedSummaries, pendingDeepStages, emptyPendingDeepStages, auditStaleEvidence, enqueueBatch, runBatch, maybeRun, maybeRunDeep, noteActivity, resume, clearIdle, onSummaryCommitted, runManual, runDeepManual, handleTaskResult, previewUpdate, applyDraft, discardDraft,
         undoLast, updateSettings, saveCard, addCard, mergeInto, deleteCard, cardHistory, legacySummary, importLegacy, sourceSignature, blockedBatch, chatShorterThanProgress,
         openConflicts, resolveConflict, injectionBudget, noteInjection, lastInjection, lastRequest };
 }

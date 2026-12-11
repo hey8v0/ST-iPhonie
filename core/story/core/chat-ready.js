@@ -203,9 +203,6 @@ export function verifySameChatOwnership(previous, context, metadata = context?.c
     if (previous.chatId && cur.chatId && previous.chatId !== cur.chatId) {
         return { same: false, uncertain: false, code: 'CHAT_SWITCHED', reason: '当前聊天已切换', transition: 'chat_id_changed' };
     }
-    if (previous.integrity && cur.integrity && previous.integrity !== cur.integrity) {
-        return { same: false, uncertain: false, code: 'CHAT_SWITCHED', reason: '当前聊天存档已切换', transition: 'integrity_changed' };
-    }
     if (!previous.mainChat && cur.mainChat && (!cur.chatId || cur.mainChat !== cur.chatId) && cur.metadata !== previous.metadata) {
         return { same: false, uncertain: false, code: 'CHAT_BRANCHED', reason: '当前聊天已切换到分支存档', transition: 'branched' };
     }
@@ -217,6 +214,7 @@ export function verifySameChatOwnership(previous, context, metadata = context?.c
     const sameStoryObj = Boolean(previous.metadata?.bakemonoMemory && cur.metadata?.bakemonoMemory === previous.metadata.bakemonoMemory);
     const sameIntegrity = Boolean(previous.integrity && cur.integrity && previous.integrity === cur.integrity);
     const integrityInitialized = Boolean(!previous.integrity && cur.integrity);
+    const integrityRotated = Boolean(previous.integrity && cur.integrity && previous.integrity !== cur.integrity);
     const sameId = Boolean(previous.chatId && cur.chatId && previous.chatId === cur.chatId);
     const list = Array.isArray(chat) ? chat : [];
     const anchorOk = !previous.anchor || !cur.anchor || anchorMatchesChat(previous.anchor, list, {
@@ -224,6 +222,26 @@ export function verifySameChatOwnership(previous, context, metadata = context?.c
         savedFloorIdAnchor: previous.floorIdAnchor,
     });
     const scopeOk = !previous.scope || !cur.scope || previous.scope === cur.scope;
+
+    // Hosts with optimistic-concurrency storage (e.g. Luker) rotate `chat_metadata.integrity` to a fresh UUID
+    // on EVERY successful save of the same open chat. Accept that rotation ONLY when the same chatId, scope,
+    // branch identity, and live metadata/floor-1 anchor all confirm continuity; reject all true chat/branch switches.
+    const sameMainChat = previous.mainChat === cur.mainChat;
+    const sameSaveIntegrityRotation = Boolean(
+        integrityRotated
+        && sameId
+        && scopeOk
+        && anchorOk
+        && sameMainChat
+        && (
+            sameMetadataRef
+            || sameStoryObj
+            || (Boolean(previous.anchor && cur.anchor) && cur.chatLength >= 2)
+        )
+    );
+    if (integrityRotated && !sameSaveIntegrityRotation) {
+        return { same: false, uncertain: false, code: 'CHAT_SWITCHED', reason: '当前聊天存档已切换', transition: 'integrity_changed' };
+    }
 
     if (!scopeOk) {
         const cardRenamedSameChat = sameIntegrity || sameMetadataRef || (sameId && previous.anchor && cur.anchor && anchorOk);
@@ -258,6 +276,9 @@ export function verifySameChatOwnership(previous, context, metadata = context?.c
         if (sameIntegrity || sameStoryObj) {
             return { same: true, uncertain: false, code: 'OK', reason: '', transition: 'metadata_swapped_same_integrity' };
         }
+        if (sameSaveIntegrityRotation) {
+            return { same: true, uncertain: false, code: 'OK', reason: '', transition: 'metadata_swapped_integrity_rotated' };
+        }
         if (integrityInitialized) {
             const idOrAnchorConfirmed = sameId || (!previous.chatId && !cur.chatId && Boolean(previous.anchor && cur.anchor));
             if (idOrAnchorConfirmed && scopeOk && anchorOk) {
@@ -285,7 +306,7 @@ export function verifySameChatOwnership(previous, context, metadata = context?.c
         uncertain: false,
         code: 'OK',
         reason: '',
-        transition: integrityInitialized ? 'integrity_initialized' : 'none',
+        transition: sameSaveIntegrityRotation ? 'integrity_rotated' : integrityInitialized ? 'integrity_initialized' : 'none',
     };
 }
 

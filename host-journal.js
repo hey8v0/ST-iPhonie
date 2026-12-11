@@ -63,11 +63,13 @@ export function createJournalHost({
     if (!c) return 'default';
     const liveId = normalizeChatId(resolveChatId(c));
     const scope = resolveChatScope(c) || 'default';
-    const base = liveId ? `${scope}|${liveId}` : scope;
+    // Keep the per-chat bucket key invariant across OCC `integrity` rotations (e.g. Luker) when `chatId` is known;
+    // true cross-chat isolation is always enforced via `verifySameChatOwnership`.
+    if (liveId) return `${scope}|${liveId}`;
     const integrity = String(c.chatMetadata?.integrity || '').trim();
     const anchor = computeChatAnchor(c.chat);
-    const suffix = integrity || (!liveId ? anchor : '');
-    return suffix ? `${base}#${suffix}` : base;
+    const suffix = integrity || anchor;
+    return suffix ? `${scope}#${suffix}` : scope;
   };
 
   function adoptSameSaveKeyTransition(prevOwnership, prevKey, nextCtx = ctxOf()) {
@@ -119,13 +121,25 @@ export function createJournalHost({
     const ownerChatId = normalizeChatId(rawMeta?.ownerChatId);
     const ownerIntegrity = String(rawMeta?.ownerIntegrity || '').trim();
 
+    const sameOwnChatId = Boolean(ownerChatId && currentChatId && sameNormalizedChatId(ownerChatId, currentChatId));
     const explicitOwnerMatchesThisSave = Boolean(
       (ownerIntegrity && currentIntegrity && ownerIntegrity === currentIntegrity)
-      || (ownerChatId && currentChatId && sameNormalizedChatId(ownerChatId, currentChatId))
+      || sameOwnChatId
+    );
+    const anchorConfirmed = !rawMeta?.ownerAnchor || !currentAnchor || anchorMatchesChat(rawMeta.ownerAnchor, c?.chat, {
+      savedLooseAnchor: rawMeta.ownerLooseAnchor,
+      savedFloorIdAnchor: rawMeta.ownerFloorIdAnchor,
+    });
+    const hasPositiveAnchorMatch = Boolean(rawMeta?.ownerAnchor && currentAnchor && anchorConfirmed);
+    const rawScopeMismatch = Boolean(rawMeta?.ownerScope && currentScope && rawMeta.ownerScope !== currentScope);
+    // Luker rotates `chat_metadata.integrity` on every save of the same chat: do not misclassify as branch/foreign.
+    const integrityRotatedSameChat = Boolean(
+      ownerIntegrity && currentIntegrity && ownerIntegrity !== currentIntegrity
+      && sameOwnChatId && !rawScopeMismatch && anchorConfirmed
     );
     const explicitOwnerDiffers = Boolean(
       (ownerChatId && currentChatId && !sameNormalizedChatId(ownerChatId, currentChatId))
-      || (ownerIntegrity && currentIntegrity && ownerIntegrity !== currentIntegrity)
+      || (ownerIntegrity && currentIntegrity && ownerIntegrity !== currentIntegrity && !integrityRotatedSameChat)
     );
     const uncleanedBranchFromParent = Boolean(
       mainChat
@@ -136,12 +150,6 @@ export function createJournalHost({
     const isBranchOwnerShift = Boolean(rawMeta && !rawMeta.carriedOver && (explicitOwnerDiffers || uncleanedBranchFromParent));
     const sameConfirmedChat = !isBranchOwnerShift && explicitOwnerMatchesThisSave;
 
-    const anchorConfirmed = !rawMeta?.ownerAnchor || !currentAnchor || anchorMatchesChat(rawMeta.ownerAnchor, c?.chat, {
-      savedLooseAnchor: rawMeta.ownerLooseAnchor,
-      savedFloorIdAnchor: rawMeta.ownerFloorIdAnchor,
-    });
-    const hasPositiveAnchorMatch = Boolean(rawMeta?.ownerAnchor && currentAnchor && anchorConfirmed);
-    const rawScopeMismatch = Boolean(rawMeta?.ownerScope && currentScope && rawMeta.ownerScope !== currentScope);
     // Card avatar/display-name updates (`character:夏尔` -> `character:ciel.png`) on the same confirmed chat or matching conversation anchor are never foreign leaks.
     const scopeMismatch = rawScopeMismatch && !sameConfirmedChat && !hasPositiveAnchorMatch;
 

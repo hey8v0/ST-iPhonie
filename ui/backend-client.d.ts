@@ -1547,6 +1547,8 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     storyVectorIndex?(options?: { rebuild?: boolean }): Promise<Record<string, any>>;
     storyVectorSearch?(query?: string): Promise<{ query: string; hits: Array<Record<string, any>> }>;
     storyInspectPrompt?(): Record<string, any>;
+    storyGetFloor?(floor: number): { floor: number; name: string; isUser: boolean; hidden: boolean; text: string } | null;
+    storyScrollFloor?(floor: number): boolean;
     storyExportConfig?(): string;
     storyImportConfig?(json: string): Promise<Record<string, any>>;
     /** 手账 App (host-journal.js): RPG HUD snapshot, queued one-shot story actions, manual entries, on-demand extract & floor jump. */

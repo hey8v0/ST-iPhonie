@@ -435,10 +435,6 @@ export function createChatStateService({
 
         const sameIntegrity = Boolean(currentIntegrity && guard.ownerIntegrity && guard.ownerIntegrity === currentIntegrity);
         const sameOwnChatId = Boolean(currentChatId && guardChatId && sameNormalizedChatId(guardChatId, currentChatId));
-        const explicitForeignOwner = Boolean(
-            (currentIntegrity && guard.ownerIntegrity && guard.ownerIntegrity !== currentIntegrity)
-            || (currentChatId && guardChatId && !sameNormalizedChatId(guardChatId, currentChatId))
-        );
         const timelineOverlap = () => hasPositiveTimelineOverlap(state, sourceChat);
         const anchorMatched = !currentAnchor || !guard.ownerAnchor || anchorMatchesChat(guard.ownerAnchor, sourceChat, {
             savedLooseAnchor: guard.ownerLooseAnchor,
@@ -446,6 +442,19 @@ export function createChatStateService({
         });
         const rawScopeMismatch = Boolean(currentScope && guard.ownerScope && guard.ownerScope !== currentScope);
         const rawAnchorMismatch = !anchorMatched;
+        // Optimistic-concurrency hosts (e.g. Luker) rotate `chat_metadata.integrity` on every save of the same chat.
+        const integrityOnlyRotatedOnSameChat = Boolean(
+            currentIntegrity && guard.ownerIntegrity && guard.ownerIntegrity !== currentIntegrity
+            && sameOwnChatId
+            && !rawScopeMismatch
+            && !uncleanedMetadataBranch
+            && anchorMatched
+            && (Boolean(guard.ownerAnchor && currentAnchor) || chatLength <= 1 || timelineOverlap())
+        );
+        const explicitForeignOwner = Boolean(
+            (currentChatId && guardChatId && !sameNormalizedChatId(guardChatId, currentChatId))
+            || (currentIntegrity && guard.ownerIntegrity && guard.ownerIntegrity !== currentIntegrity && !integrityOnlyRotatedOnSameChat)
+        );
         const hasAutoTimelineData = Boolean(
             (state.storySummaries || []).some(s => s && !s.carriedOver && !s.metadata?.carriedOver)
             || (state.stageSummaries || []).some(s => s && !s.carriedOver && !s.metadata?.carriedOver)
@@ -483,7 +492,7 @@ export function createChatStateService({
         }
         if (previousLength === chatLength && !branchedCopy) {
             if (isChatReady?.() !== false) {
-                if (currentIntegrity && !guard.ownerIntegrity) guard.ownerIntegrity = currentIntegrity;
+                if (currentIntegrity && (!guard.ownerIntegrity || integrityOnlyRotatedOnSameChat)) guard.ownerIntegrity = currentIntegrity;
                 if (currentChatId && !guardChatId) guard.ownerChatId = currentChatId;
                 if (currentScope && (!guard.ownerScope || guard.ownerScope !== currentScope)) guard.ownerScope = currentScope;
                 if (currentAnchor && (!guard.ownerAnchor || guard.ownerAnchor !== currentAnchor)) guard.ownerAnchor = currentAnchor;

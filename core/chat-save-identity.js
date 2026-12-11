@@ -36,7 +36,19 @@ export function createChatSaveIdentity({context, card, readHeader, readPeers = a
   function commit(s, token) {
     if (!current(s)) return '';
     const next = owner(s), old = s.meta[OWNER], oldToken = s.meta.stIphonieSave;
-    if (oldToken !== token || JSON.stringify(old) !== JSON.stringify(next)) {
+    // Optimistic-concurrency hosts (e.g. Luker) rotate `meta.integrity` on every save of the same chat.
+    // Never rewrite `stIphonieSaveOwner` or fire a competing `saveMetadataDebounced()` when only `integrity`
+    // rotated on the exact same (card, chat, token), avoiding 409 chat-conflict loops.
+    const onlyIntegrityRotated = Boolean(
+      oldToken === token
+      && old && old.version === 1
+      && old.card === next.card
+      && old.chat === next.chat
+      && old.integrity
+      && next.integrity
+      && old.integrity !== next.integrity
+    );
+    if (!onlyIntegrityRotated && (oldToken !== token || JSON.stringify(old) !== JSON.stringify(next))) {
       const saveMeta = s.ctx.saveMetadataDebounced || s.ctx.saveMetadata || s.ctx.saveChatDebounced || s.ctx.saveChat;
       if (typeof saveMeta !== 'function') throw Error('酒馆暂时不能保存聊天标识，请重新打开聊天后重试');
       const hadOwner = Object.hasOwn(s.meta, OWNER), hadToken = Object.hasOwn(s.meta, 'stIphonieSave');
@@ -44,7 +56,7 @@ export function createChatSaveIdentity({context, card, readHeader, readPeers = a
       catch (e) { if (hadToken) s.meta.stIphonieSave = oldToken; else delete s.meta.stIphonieSave; if (hadOwner) s.meta[OWNER] = old; else delete s.meta[OWNER]; throw e; }
     }
     accepted.set(s.meta, {mark: fingerprint(s.meta), id: s.id, card: s.card.key, token});
-    claims.set(JSON.stringify([s.card.key, token]), next);
+    claims.set(JSON.stringify([s.card.key, token]), onlyIntegrityRotated ? old : next);
     return token;
   }
   const fork = s => tokenOf(['phone-chat-copy-v1', s.card.key, s.token, s.id, s.integrity]);

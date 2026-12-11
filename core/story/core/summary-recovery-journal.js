@@ -255,8 +255,9 @@ export function createSummaryRecoveryJournal({
             const exScope = String(existing?.chatScope || '').trim();
             const curAnchor = String(getChatAnchor?.() || '').trim();
             const exAnchor = String(existing?.chatAnchor || '').trim();
-            const foreignJournal = (curIntegrity && exIntegrity && curIntegrity !== exIntegrity)
-                || (!curIntegrity && !exIntegrity && ((curScope && exScope && curScope !== exScope) || (curAnchor && exAnchor && curAnchor !== exAnchor)));
+            const sameAnchorAndScope = Boolean(curAnchor && exAnchor && curAnchor === exAnchor && (!curScope || !exScope || curScope === exScope));
+            const foreignJournal = (curIntegrity && exIntegrity && curIntegrity !== exIntegrity && !sameAnchorAndScope)
+                || ((curScope && exScope && curScope !== exScope) || (curAnchor && exAnchor && curAnchor !== exAnchor));
             // A stale/mismatched journal entry under the same key must not permanently deadlock future saves; overwrite it cleanly.
             if (!foreignJournal) {
                 return { status: 'pending-recovery', revision: Number(existing.revision) };
@@ -339,18 +340,19 @@ export function createSummaryRecoveryJournal({
         const currentIntegrity = String(getChatIntegrity?.() || '').trim();
         const payloadIntegrity = String(payload.chatIntegrity || '').trim();
         const sameIntegrity = Boolean(currentIntegrity && payloadIntegrity && currentIntegrity === payloadIntegrity);
-        if (currentIntegrity && payloadIntegrity && currentIntegrity !== payloadIntegrity) {
+        const currentScope = String(getChatScope?.() || '').trim();
+        const payloadScope = String(payload.chatScope || '').trim();
+        const currentAnchor = String(getChatAnchor?.() || '').trim();
+        const payloadAnchor = String(payload.chatAnchor || '').trim();
+        const sameAnchorAndScope = Boolean(currentAnchor && payloadAnchor && currentAnchor === payloadAnchor && (!currentScope || !payloadScope || currentScope === payloadScope));
+        if (currentIntegrity && payloadIntegrity && currentIntegrity !== payloadIntegrity && !sameAnchorAndScope) {
             rememberBaseline(state);
             return { status: 'integrity-mismatch', revision: Number(state?.persistenceRevision || 0) };
         }
-        const currentScope = String(getChatScope?.() || '').trim();
-        const payloadScope = String(payload.chatScope || '').trim();
         if (!sameIntegrity && currentScope && payloadScope && currentScope !== payloadScope) {
             rememberBaseline(state);
             return { status: 'scope-mismatch', revision: Number(state?.persistenceRevision || 0) };
         }
-        const currentAnchor = String(getChatAnchor?.() || '').trim();
-        const payloadAnchor = String(payload.chatAnchor || '').trim();
         if (!sameIntegrity && currentAnchor && payloadAnchor && currentAnchor !== payloadAnchor) {
             rememberBaseline(state);
             return { status: 'anchor-mismatch', revision: Number(state?.persistenceRevision || 0) };

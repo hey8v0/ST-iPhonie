@@ -2,7 +2,7 @@
  * The 整理事实 request: the stage's material, the cards it names, the user's notes and the current reflection.
  */
 import { getHash } from '../shared/text.js';
-import { cardInvolvesPerson, cardMentions, cardTextLength, clip, currentStateFields, describeTransition, factFieldHints, factFieldLimits, factFields, factKindLabels, findCard, isOpenThread, isUserPersonaCard, latestFloor, matchConflictEvidence, overlongFields, selectRelevantCards, storyOrder } from './model.js';
+import { cardInvolvesPerson, cardMentions, cardTextLength, clip, currentStateFields, describeTransition, effectiveFieldConfidence, factFieldHints, factFieldLimits, factFields, factKindLabels, findCard, isOpenThread, isUserPersonaCard, latestFloor, matchConflictEvidence, overlongFields, selectRelevantCards, storyOrder } from './model.js';
 
 export const defaultFactsPrompt = `你是剧情剪辑台的事实整理器。请按摘要材料更新相关事实卡片。
 
@@ -70,7 +70,11 @@ export function cardForPrompt(card) {
     if (card.triggers?.length) result.triggers = card.triggers;
     if (card.relations?.length) result.relations = card.relations;
     if (card.confidence && card.confidence !== 'fact') result.confidence = card.confidence;
-    const nonFactConf = Object.fromEntries(Object.entries(card.fieldConfidence || {}).filter(([, lvl]) => lvl && lvl !== 'fact'));
+    const nonFactConf = Object.fromEntries(
+        (factFields[card.kind] || [])
+            .map(key => [key, effectiveFieldConfidence(card, key)])
+            .filter(([, lvl]) => lvl && lvl !== 'fact'),
+    );
     if (Object.keys(nonFactConf).length) result.fieldConfidence = nonFactConf;
     result.fields = Object.fromEntries(factFields[card.kind].filter(key => card.fields[key]).map(key => [key, card.fields[key]]));
     if (card.userFields.length) result['用户填写'] = card.userFields;

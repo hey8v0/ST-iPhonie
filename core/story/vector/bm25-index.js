@@ -131,6 +131,21 @@ export function createBm25Index({ tokenize = tokenizeBm25Text } = {}) {
         });
     }
 
+    function termDocumentFrequency(term = '') {
+        const normalized = normalizeLexicalText(term);
+        if (!normalized) return 0;
+        return postings.get(normalized)?.size || 0;
+    }
+
+    function hasSubstringMatch(needle = '') {
+        const normalized = normalizeLexicalText(needle);
+        if (!normalized) return false;
+        for (const doc of documents.values()) {
+            if (doc.text.includes(normalized)) return true;
+        }
+        return false;
+    }
+
     function clear() {
         prepareVersion++;
         documents.clear();
@@ -138,5 +153,13 @@ export function createBm25Index({ tokenize = tokenizeBm25Text } = {}) {
         totalLength = nonEmptyDocuments = tokenizedDocuments = 0;
     }
 
-    return { score, prepare, clear, stats: () => ({ documents: documents.size, terms: postings.size, totalLength, tokenizedDocuments }) };
+    return {
+        score,
+        sync,
+        prepare,
+        clear,
+        termDocumentFrequency,
+        hasSubstringMatch,
+        stats: () => ({ documents: documents.size, terms: postings.size, totalLength, tokenizedDocuments }),
+    };
 }

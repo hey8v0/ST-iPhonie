@@ -8,7 +8,18 @@ import { cardMatchesName, cardMentions, clip, isSentChatMessage, isUserPersonaCa
 
 const unknownValue = /^(?:未知|无|暂无|未说明|地点(?:\/状态)?|本[轮楼批]出现角色|在场角色|时间(?:\/时间跨度)?)$/;
 const departureVerb = '(?:先行|转身|起身|独自|已经|已|匆匆|推门|拂袖)?(?:离开|离去|走了|告别|告辞|退下|走出|前往|赶往|动身去|回房休息)';
-const locationArrivalCue = /(?:来到|抵达|赶到|走进|步入|踏入|回到|转往|潜入)([^\s，。！？；：“”"'、（）()]{2,14})/g;
+const locationArrivalCue = /(?:来到|抵达|赶到|走进|步入|踏入|回到|转往|潜入|留在|仍在|就在)([^\s，。！？；：“”"'、（）()]{2,14})/g;
+const QUESTION_SENTENCE_RE = /[？?][”"'」』）)\s]*$|吗[。！？!?“”"'」』）)\s]*$|有没有|是否|是不是|去了吗|来了吗|离开了吗|走了吗|在不在|见到.{0,12}了吗/;
+const PAST_OR_HYPO_CLAUSE_RE = /(?:上次|以前|之前|从前|当初|当年|曾经|那次|那天|昨天|昨晚|前天|早先|回忆起?|想起|提到|说起|聊起|谈起|打听|听说|据说|传闻|如果|假如|要是|倘若|万一|打算去|准备去|计划去|明天去|改天去)/;
+const PRESENT_CONTRAST_RE = /(?:现在|如今|此刻|目前|眼下|今天|今日|今晚|仍在|还在|就在|一直坐|一直站|一直陪|一直待|一直留|一直跟)/;
+const PLACE_ARRIVAL_OR_STAY_PREFIX = '(?:来到|抵达|赶到|走进|步入|踏入|进入|回到|返回|转往|潜入|落脚|身处|位于|留在|待在|呆在|仍在|还在|就在|正身处|正留在|置身于|坐落在|推门进了|推门进入|踏进了|来到了|回到了|走进了|回了)';
+const PLACE_NEG_OR_DEPART_PREFIX = '(?:离开|离去|走出|退出|逃离|远离|没去|没到|未去|未到|不去|不到|从未去|从未到|并非在|不在)';
+const ABSENCE_VERB_PART = '(?:今天|今日|今晚|现在|此刻|目前|暂时|还|依然|仍然|也|并|压根|根本|一直)?(?:没来|未来|不在场|不在此处|不在|没在|未到|还没来|还没到|未出现|缺席|没来过|失踪|早走了|已走)';
+const PRONOUN_ABSENCE_SENTENCE_RE = /^(?:他|她|对方|那人|此人)(?:今天|今日|今晚|现在|此刻|还|也|并|压根|根本)?(?:没来|未来|不在场|不在|没在|未到|还没来|还没到|未出现|缺席)/;
+const DIRECT_PRESENCE_VERB_PART = '(?:说道|问道|笑道|答道|冷笑|轻笑|苦笑|低声|轻声|沉声|冷声|点点头|点头|摇头|皱眉|挑眉|起身|站起|站着|坐下|坐着|走进|推门|抬头|低头|开口|回应|接话|伸手|递过|递给|拿起|举起|握住|靠在|倚着|惊呼|打断|插嘴|说|道|问|笑|叹|看|望|盯|瞥)';
+const NON_PRESENT_REF_PREFIX = '(?:上次|以前|之前|从前|当年|曾经|昨天|昨晚|听说|据说|传闻|提到|说起|聊起|谈起|想起|惦记|想念|打听|寻找|问起|没见到|没看见|没碰到|见到|看见|碰到|联系|通知|去找|去见|等|盼)';
+const CONTINUATION_PRESENCE_CUE_RE = /(?:回来|折返|赶来|现身|推门进来|走进来|刚到|来了|坐在|站在|就在|陪在|跟在|在我身边|在身旁|在身边|在场|一直坐|一直站|一直陪|一直待|一直留)/;
+const CONTINUATION_SUBJECT_PREFIX_RE = /^(?:但|但是|不过|可是|然而|却|而|她|他|对方|如今|现在|此刻|目前|眼下|今天|今日|今晚|已经|已|又|反而|倒)/;
 
 function cleanToken(value, max = 40) {
     const out = String(value ?? '').replace(/<[^>]+>/g, '').replace(/^[\s★☆【】\[\]()（）「」『』]+|[\s★☆【】\[\]()（）「」『』]+$/g, '').trim();
@@ -98,16 +109,242 @@ function stripSummaryTags(raw) {
         .trim();
 }
 
-function hasDepartedInProse(card, prose) {
-    if (!prose) return false;
-    const names = [card.name, ...(card.aliases || [])].map(s => String(s || '').trim()).filter(s => s.length >= 2);
-    if (!names.length) return false;
-    const pattern = new RegExp(`(?:${names.map(escapeRegExp).join('|')})${departureVerb}`);
-    if (!pattern.test(prose)) return false;
-    // If they are mentioned again near the very end after leaving, keep them; otherwise treat as departed.
-    const tail = prose.slice(-Math.min(80, Math.floor(prose.length / 2)));
-    const reentered = new RegExp(`(?:${names.map(escapeRegExp).join('|')})(?:回来|折返|追上来|推门进来)`);
-    return !reentered.test(tail);
+function splitProseSentences(prose) {
+    return (String(prose || '').match(/[^。！？!?；;\n]+[。！？!?；;\n]?/g) || [])
+        .map(s => s.trim())
+        .filter(Boolean);
+}
+
+function cardNameAlternation(card) {
+    const names = [card.name, ...(card.aliases || [])]
+        .map(s => String(s || '').trim())
+        .filter(s => s.length >= 2)
+        .sort((a, b) => b.length - a.length);
+    return names.length ? `(?:${names.map(escapeRegExp).join('|')})` : '';
+}
+
+// Shared clause-level tense & question analyzer used across presence, absence, departure, and location paths.
+function analyzeProseClauses(prose) {
+    const sentences = splitProseSentences(prose);
+    const clauses = [];
+    let order = 0;
+    for (let sentenceIdx = 0; sentenceIdx < sentences.length; sentenceIdx++) {
+        const sentence = sentences[sentenceIdx];
+        const isQuestion = QUESTION_SENTENCE_RE.test(sentence);
+        const rawClauses = sentence.split(/[，,：:]+/).map(c => c.trim()).filter(Boolean);
+        let pastOrHypoScope = false;
+        for (const rawClause of rawClauses) {
+            let text = rawClause;
+            let hasPresentContrast = false;
+            if (PRESENT_CONTRAST_RE.test(text)) {
+                pastOrHypoScope = false;
+                hasPresentContrast = true;
+                const contrast = text.match(PRESENT_CONTRAST_RE);
+                if (contrast && PAST_OR_HYPO_CLAUSE_RE.test(text.slice(0, contrast.index))) {
+                    text = text.slice(contrast.index);
+                }
+            } else if (PAST_OR_HYPO_CLAUSE_RE.test(text)) {
+                pastOrHypoScope = true;
+            }
+            clauses.push({
+                order: order++,
+                sentenceIdx,
+                sentence,
+                rawClause,
+                text,
+                isQuestion,
+                pastOrHypoScope,
+                hasPresentContrast,
+            });
+        }
+    }
+    return { sentences, clauses };
+}
+
+// Unified presence/departure/absence evaluator sharing the exact same clause-level tense & question rules.
+// Later explicit present-tense presence/return cleanly overrides earlier absence or departure.
+function evaluatePersonInProse(card, prose, allPersonCards = []) {
+    if (!prose || !card) return { present: false, departed: false, absent: false };
+    const alt = cardNameAlternation(card);
+    if (!alt) return { present: false, departed: false, absent: false };
+    const { sentences, clauses } = analyzeProseClauses(prose);
+    const otherCards = (Array.isArray(allPersonCards) ? allPersonCards : []).filter(c => c && c !== card && c.name !== card.name);
+
+    const departureRe = new RegExp(`${alt}${departureVerb}`);
+    const directAbsenceRe = new RegExp(`${alt}[^，。！？!?；;\\n]{0,6}${ABSENCE_VERB_PART}`);
+    const reenteredRe = new RegExp(`${alt}[^，。！？!?；;\\n]{0,6}(?:回来|折返|追上来|赶来|现身|推门进来|走进来|刚到|来了)`);
+    const vocativeRe = new RegExp(`(?:^|[「『“"'（(])${alt}[，,！!]`);
+    const directActionRe = new RegExp(`${alt}[^，。！？!?；;\\n]{0,4}${DIRECT_PRESENCE_VERB_PART}`);
+    const arrivalPresenceRe = new RegExp(`(?:${alt}[^，。！？!?；;\\n]{0,6}(?:来到|走进|步入|推门|出现|现身|坐在|站在|就在|也在|陪在|跟在|迎上来|凑近)|(?:与|和|同|跟)${alt}(?:并肩|同坐|对坐|一起在|正在))`);
+    const nonPresentRefRe = new RegExp(`${NON_PRESENT_REF_PREFIX}[^，。！？!?；;\\n]{0,10}${alt}`);
+
+    let lastDepartPos = -1;
+    let lastAbsentPos = -1;
+    let lastPresentPos = -1;
+    let currentSentenceIdx = -1;
+    let sentenceSubjectIsCard = false;
+
+    for (const c of clauses) {
+        if (c.sentenceIdx !== currentSentenceIdx) {
+            currentSentenceIdx = c.sentenceIdx;
+            sentenceSubjectIsCard = false;
+        }
+        const rawMentionsCard = cardMentions(card, c.rawClause) > 0;
+        const mentionsCard = cardMentions(card, c.text) > 0;
+        const mentionsOther = otherCards.some(other => cardMentions(other, c.text) > 0);
+        if (rawMentionsCard && !mentionsOther) {
+            sentenceSubjectIsCard = true;
+        } else if (mentionsOther && !rawMentionsCard) {
+            sentenceSubjectIsCard = false;
+        }
+
+        // Questions and past/hypothetical clauses never establish current departure or absence.
+        if (c.pastOrHypoScope) continue;
+
+        if (mentionsCard) {
+            if (!c.isQuestion) {
+                const depMatch = c.text.match(departureRe);
+                if (depMatch) {
+                    const before = c.text.slice(Math.max(0, depMatch.index - 3), depMatch.index);
+                    if (!/(?:从未|并未|没有|不会|还没|[没未不])$/.test(before)) {
+                        lastDepartPos = c.order;
+                        continue;
+                    }
+                }
+                if (directAbsenceRe.test(c.text)) {
+                    lastAbsentPos = c.order;
+                    continue;
+                }
+            }
+            if (nonPresentRefRe.test(c.text)) continue;
+            // Direct vocative address, active narrative verb, explicit return/arrival in present tense counts as present.
+            if (reenteredRe.test(c.text) || vocativeRe.test(c.text) || directActionRe.test(c.text) || arrivalPresenceRe.test(c.text)) {
+                lastPresentPos = c.order;
+                continue;
+            }
+            if (!c.isQuestion) {
+                const nextSentence = c.sentenceIdx + 1 < sentences.length ? sentences[c.sentenceIdx + 1] : '';
+                if (nextSentence && !QUESTION_SENTENCE_RE.test(nextSentence) && !PAST_OR_HYPO_CLAUSE_RE.test(nextSentence) && PRONOUN_ABSENCE_SENTENCE_RE.test(nextSentence)) {
+                    continue;
+                }
+                lastPresentPos = c.order;
+            }
+        } else if (!c.isQuestion && sentenceSubjectIsCard && !mentionsOther
+            && (c.hasPresentContrast || CONTINUATION_SUBJECT_PREFIX_RE.test(c.rawClause))
+            && CONTINUATION_PRESENCE_CUE_RE.test(c.text)) {
+            // Omitted-subject contrast clause in the same sentence, e.g. "林晚昨天没来，但今天一直坐在我身边。"
+            lastPresentPos = c.order;
+        }
+    }
+
+    // Cross-sentence pronoun absence right after a sentence mentioning `card`, e.g. "你上次见到林晚了吗？她今天没来。"
+    for (let i = 0; i + 1 < sentences.length; i++) {
+        if (cardMentions(card, sentences[i]) <= 0) continue;
+        const next = sentences[i + 1];
+        if (QUESTION_SENTENCE_RE.test(next) || PAST_OR_HYPO_CLAUSE_RE.test(next)) continue;
+        if (!PRONOUN_ABSENCE_SENTENCE_RE.test(next)) continue;
+        const nextClauseOrder = clauses.find(c => c.sentenceIdx === i + 1)?.order ?? (clauses.length + i);
+        if (nextClauseOrder > lastAbsentPos) lastAbsentPos = nextClauseOrder;
+    }
+
+    const lastAwayPos = Math.max(lastDepartPos, lastAbsentPos);
+    if (lastAwayPos >= 0 && lastAwayPos >= lastPresentPos) {
+        return {
+            present: false,
+            departed: lastDepartPos >= lastAbsentPos && lastDepartPos >= 0,
+            absent: lastAbsentPos > lastDepartPos,
+        };
+    }
+    return { present: lastPresentPos >= 0, departed: false, absent: false };
+}
+
+function hasDepartedInProse(card, prose, allPersonCards = []) {
+    return evaluatePersonInProse(card, prose, allPersonCards).departed;
+}
+
+function isExplicitlyAbsentInProse(card, prose, allPersonCards = []) {
+    return evaluatePersonInProse(card, prose, allPersonCards).absent;
+}
+
+const FREE_TRAVEL_ARRIVAL_RE = /(?:来到|抵达|赶到|走进|步入|踏入|进入|潜入|转往|回到|返回|走进了|来到了|回到了|踏进了)([^\s，。！？!?；：“”"'、（）()]{2,12})/g;
+const GENERIC_NON_PLACE_RE = /^(?:这里|那里|此处|那边|这边|其中|里面|外面|门外|门内|人群|黑暗|雨中|夜色|风雪|回忆|梦境|心里|心中|眼前|身后|身旁|身边|对方|自己|我们|他们|她们|状态|沉默|正题|话题|视线|目光)$/;
+
+function cleanFreePlaceCandidate(raw) {
+    const base = String(raw || '')
+        .replace(/^了+/, '')
+        .replace(/(?:里面?|内部?|之中|门口)?(?:看|望|找|坐|站|停|歇|等|后|时|的|了|着|去|来|开始|发现|只见|取|拿|问|说|道).*$/, '')
+        .replace(/[里内中]$/, '');
+    const cleaned = cleanToken(base, 24);
+    if (!cleaned || cleaned.length < 2 || GENERIC_NON_PLACE_RE.test(cleaned)) return '';
+    return cleaned;
+}
+
+function hasPresentMentionInProse(card, prose, allPersonCards = []) {
+    if (!prose || cardMentions(card, prose) <= 0) return false;
+    return evaluatePersonInProse(card, prose, allPersonCards).present;
+}
+
+function detectNarrativeLocation(prose, placeCards = [], { hasExistingLocation = false } = {}) {
+    if (!prose) return { location: '', strong: false };
+    const placeMatchers = placeCards
+        .map(place => ({ place, alt: cardNameAlternation(place) }))
+        .filter(item => item.alt);
+    let latestStrongLocation = '';
+    let freeStayLocation = '';
+    let fallbackBarePlace = '';
+
+    const { clauses } = analyzeProseClauses(prose);
+    for (const c of clauses) {
+        if (c.isQuestion || c.pastOrHypoScope) continue;
+        const clause = c.text;
+        let bestPos = -1;
+        let bestName = '';
+        for (const { place, alt } of placeMatchers) {
+            const stayRe = new RegExp(`${PLACE_ARRIVAL_OR_STAY_PREFIX}[^，。！？!?；;\\n]{0,6}${alt}`, 'g');
+            const negRe = new RegExp(`${PLACE_NEG_OR_DEPART_PREFIX}[^，。！？!?；;\\n]{0,4}${alt}`);
+            let m;
+            while ((m = stayRe.exec(clause))) {
+                const before = clause.slice(Math.max(0, m.index - 3), m.index);
+                if (/(?:从未|并未|没有|并非|绝不|[没未不])$/.test(before)) continue;
+                if (m.index >= bestPos) {
+                    bestPos = m.index;
+                    bestName = place.name;
+                }
+            }
+            if (!bestName && !hasExistingLocation && cardMentions(place, clause) > 0 && !negRe.test(clause)) {
+                fallbackBarePlace = place.name;
+            }
+        }
+        // Explicit movement into a brand-new place without an existing place card ("我们走进灯塔") also updates scene location immediately!
+        for (const m of clause.matchAll(FREE_TRAVEL_ARRIVAL_RE)) {
+            const before = clause.slice(Math.max(0, m.index - 3), m.index);
+            if (/(?:从未|并未|没有|并非|绝不|[没未不])$/.test(before)) continue;
+            const cand = cleanFreePlaceCandidate(m[1]);
+            if (!cand) continue;
+            const matchedCard = placeCards.find(p => cardMatchesName(p, cand) || cand.includes(p.name));
+            const resolved = matchedCard ? matchedCard.name : cand;
+            if (m.index >= bestPos) {
+                bestPos = m.index;
+                bestName = resolved;
+            }
+        }
+        if (bestName) {
+            latestStrongLocation = bestName;
+        } else if (!hasExistingLocation) {
+            const match = [...clause.matchAll(locationArrivalCue)]
+                .filter(m => !/(?:从未|并未|没有|并非|绝不|[没未不])$/.test(clause.slice(Math.max(0, m.index - 3), m.index)))
+                .at(-1);
+            if (match?.[1]) {
+                const cand = cleanFreePlaceCandidate(match[1]);
+                if (cand) freeStayLocation = cand;
+            }
+        }
+    }
+
+    if (latestStrongLocation) return { location: latestStrongLocation, strong: true };
+    if (!hasExistingLocation && freeStayLocation) return { location: freeStayLocation, strong: true };
+    if (!hasExistingLocation && fallbackBarePlace) return { location: fallbackBarePlace, strong: false };
+    return { location: '', strong: false };
 }
 
 /**
@@ -170,46 +407,53 @@ export function deriveSceneFrame({ chat = [], summaries = [], facts = null, user
         for (const name of snap.people) stickyPeople.add(name);
     }
 
-    // Check if the latest 2 turns' prose moved to a different known place card after the last summary snapshot.
+    // Check if the latest 2 turns' prose moved to or stayed at a place using explicit narrative evidence
+    // (questions, past recalls, hypotheticals, and negations must not overwrite the current scene location).
     const latestSnapFloor = snapshots.at(-1)?.floor ?? -1;
     const postSnapProse = latestTwoFloors.filter(floor => floor > latestSnapFloor).map(floor => stripSummaryTags(chat[floor]?.mes || '')).filter(Boolean).join('\n');
     if (postSnapProse) {
-        for (const place of placeCards) {
-            if (cardMentions(place, postSnapProse) > 0) {
-                if (location && !cardMatchesName(place, location) && !location.includes(place.name) && !place.name.includes(location)) {
+        const detected = detectNarrativeLocation(postSnapProse, placeCards, { hasExistingLocation: !!location });
+        if (detected.location) {
+            const matchedPlace = placeCards.find(place => cardMatchesName(place, detected.location)) || null;
+            if (location) {
+                const samePlace = (matchedPlace && cardMatchesName(matchedPlace, location))
+                    || location === detected.location
+                    || location.includes(detected.location)
+                    || detected.location.includes(location);
+                if (!samePlace && detected.strong) {
                     sceneChanged = true;
                     stickyPeople.clear();
+                    location = detected.location;
                 }
-                location = place.name;
-                break;
+            } else {
+                location = detected.location;
             }
         }
-        if (!location) {
-            const match = [...postSnapProse.matchAll(locationArrivalCue)].at(-1);
-            if (match?.[1]) location = cleanToken(match[1], 24);
-        }
     } else if (!location && latestProse) {
-        const hitPlace = placeCards.find(place => cardMentions(place, latestProse) > 0);
-        if (hitPlace) location = hitPlace.name;
+        const detected = detectNarrativeLocation(latestProse, placeCards, { hasExistingLocation: false });
+        if (detected.location) location = detected.location;
     }
 
     if (!time && clockTime) {
         time = cleanToken(String(clockTime).replace(/^当前剧情时间[：:]\s*/, '').replace(/。.*$/, ''), 40);
     }
 
-    // Resolve present & departed character cards.
+    // Resolve present & departed character cards (filtering out recalled/questioned/absent mentions).
     const departedNames = [];
     const presentNames = [];
     const addPresent = name => { if (name && !presentNames.includes(name)) presentNames.push(name); };
 
     for (const card of personCards) {
-        const inLatest = cardMentions(card, latestProse) > 0;
+        const inLatest = hasPresentMentionInProse(card, latestProse, personCards);
         const inSticky = [...stickyPeople].some(name => cardMatchesName(card, name) || name.includes(card.name) || card.name.includes(name));
         const isUser = isUserPersonaCard(card, userName) && !!(latestProse || stickyPeople.size);
         if (!inLatest && !inSticky && !isUser) continue;
-        if (!isUser && hasDepartedInProse(card, postSnapProse || latestProse)) {
-            departedNames.push(card.name);
-            continue;
+        if (!isUser) {
+            const evalCheck = evaluatePersonInProse(card, postSnapProse || latestProse, personCards);
+            if (evalCheck.departed || evalCheck.absent) {
+                departedNames.push(card.name);
+                continue;
+            }
         }
         addPresent(card.name);
     }
@@ -223,8 +467,11 @@ export function deriveSceneFrame({ chat = [], summaries = [], facts = null, user
             const en = norm(existing);
             return en === rn || (rn.length >= 2 && (en.includes(rn) || rn.includes(en)));
         })) continue;
-        const leftRe = rawName.length >= 2 ? new RegExp(`${escapeRegExp(rawName)}${departureVerb}`) : null;
-        if (leftRe && leftRe.test(postSnapProse || latestProse)) continue;
+        const checkProse = postSnapProse || latestProse;
+        if (rawName.length >= 2) {
+            const evalRaw = evaluatePersonInProse({ name: rawName, aliases: [] }, checkProse, personCards);
+            if (evalRaw.departed || evalRaw.absent) continue;
+        }
         addPresent(rawName);
     }
 

@@ -249,7 +249,7 @@ export function createSummaryDraftService({
         if (isChatReady() === false || state?.__detached === true) {
             throw createServiceError('CHAT_NOT_READY', '聊天还没载入完，这次没有保存，请稍后再试');
         }
-        const recovery = saveState({ recoveryMessageIds });
+        const recovery = saveState({ recoveryMessageIds, skipHostSave: true });
         if (recovery?.status === 'not-ready' || recovery?.status === 'not-activated') {
             throw createServiceError('CHAT_NOT_READY', '聊天还没载入完，这次没有保存，请稍后再试');
         }

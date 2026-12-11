@@ -7,7 +7,7 @@
  * - Semantic synonymy bridges (embedding cosine or IDF-weighted lexical overlap);
  * - Scale-adaptive PPR thresholds with Top-K distant recall preservation.
  */
-import { cardCausalFloors, cardMentions, cardTriggerHits, findCard, hearsayMarker, isUserPersonaCard, normalizeName } from '../facts/model.js';
+import { cardCausalFloors, cardMentions, cardTriggerHits, effectiveFieldConfidence, factFields, findCard, hearsayMarker, isUserPersonaCard, normalizeName } from '../facts/model.js';
 
 const GENERIC_EDGE_LABELS = new Set(['', '关联', '提及', '出场', '触发', '关系', '语义相近']);
 const ASCII_WORD_RE = /^[a-z0-9_'\- ]+$/i;
@@ -94,7 +94,7 @@ function cardConfidenceFactor(card, openConflictIds) {
     else if (explicit === 'claim') factor *= 0.78;
     else if (hasExplicitCertainty) factor *= 1.06;
 
-    const fieldConf = card?.fieldConfidence && typeof card.fieldConfidence === 'object' ? Object.values(card.fieldConfidence) : [];
+    const fieldConf = (factFields[card?.kind] || []).map(k => effectiveFieldConfidence(card, k)).filter(Boolean);
     if (!explicit && fieldConf.length) {
         const guessCount = fieldConf.filter(v => v === 'guess').length;
         const claimCount = fieldConf.filter(v => v === 'claim').length;
@@ -728,6 +728,7 @@ function computeGraphSignature(facts, records, causalLinks, userName, cardEmbedd
     const cardSig = cards.map(c => [
         c.id, c.kind, c.name, c.status, c.confidence || '',
         sortedEntriesString(c.fieldConfidence, ',', ':'),
+        sortedEntriesString(Object.fromEntries(Object.entries(c.fieldEvidence || {}).filter(([, ev]) => ev?.stale).map(([k]) => [k, '1'])), ',', ':'),
         (c.userFields || []).join(','),
         (c.aliases || []).join(','),
         (c.triggers || []).join(','),
