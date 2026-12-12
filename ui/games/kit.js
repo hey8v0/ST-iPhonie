@@ -6,13 +6,27 @@ const KEY = 'st-iphonie-games';
 export function store(win, report = () => {}) {
   // A storage that fails is told once (to the 日志), not on every move.
   let readFailed = false, writeFailed = false;
+  let lastRaw = null, cached = null;
   const read = () => {
-    try { const value = JSON.parse(win.localStorage.getItem(KEY) || '{}') || {}; readFailed = false; return value; }
-    catch (error) { if (!readFailed) { readFailed = true; report({kind: '小游戏存档读取', message: error.message}); } return {}; }
+    try {
+      const raw = win.localStorage.getItem(KEY) || '{}';
+      if (cached && raw === lastRaw) return cached;
+      const value = JSON.parse(raw) || {};
+      lastRaw = raw; cached = value; readFailed = false;
+      return value;
+    } catch (error) {
+      if (!readFailed) { readFailed = true; report({kind: '小游戏存档读取', message: error.message}); }
+      return {};
+    }
   };
   const write = all => {
-    try { win.localStorage.setItem(KEY, JSON.stringify(all)); writeFailed = false; }
-    catch (error) { if (!writeFailed) { writeFailed = true; report({kind: '小游戏存档保存', message: error.message}); } }
+    try {
+      const raw = JSON.stringify(all);
+      win.localStorage.setItem(KEY, raw);
+      lastRaw = raw; cached = all; writeFailed = false;
+    } catch (error) {
+      if (!writeFailed) { writeFailed = true; report({kind: '小游戏存档保存', message: error.message}); }
+    }
   };
   return {
     best: id => Number(read()[id]?.best) || 0,
@@ -29,12 +43,27 @@ export function store(win, report = () => {}) {
   };
 }
 
-/** A colour of the theme (CSS variable on the phone), for canvas drawing. */
-export const color = (el, name, fallback) => (el.ownerDocument.defaultView.getComputedStyle(el).getPropertyValue(name) || '').trim() || fallback;
+const colorCache = new WeakMap();
+/** A colour of the theme (CSS variable on the phone), cached per theme/skin epoch so 60fps draw loops never force style recalcs. */
+export function color(el, name, fallback) {
+  const doc = el?.ownerDocument, win = doc?.defaultView;
+  if (!win) return fallback;
+  const root = doc.documentElement;
+  const epoch = `${root?.dataset?.theme || ''}|${root?.dataset?.skin || ''}|${root?.style?.cssText || ''}`;
+  let bucket = colorCache.get(el);
+  if (!bucket || bucket.epoch !== epoch) {
+    bucket = {epoch, map: new Map()};
+    colorCache.set(el, bucket);
+  }
+  if (bucket.map.has(name)) return bucket.map.get(name) || fallback;
+  const value = (win.getComputedStyle(el).getPropertyValue(name) || '').trim();
+  bucket.map.set(name, value);
+  return value || fallback;
+}
 
-/** A canvas w×h CSS pixels, drawn at the screen's density. Returns {canvas, g}. */
+/** A canvas w×h CSS pixels, drawn at the screen's density (capped at 2× for crisp visuals without 3× mobile overdraw). Returns {canvas, g}. */
 export function canvas(doc, w, h) {
-  const c = doc.createElement('canvas'), ratio = Math.min(3, doc.defaultView.devicePixelRatio || 1);
+  const c = doc.createElement('canvas'), ratio = Math.min(2, doc.defaultView.devicePixelRatio || 1);
   c.width = Math.round(w * ratio); c.height = Math.round(h * ratio);
   c.style.width = w + 'px'; c.style.height = h + 'px';
   const g = c.getContext('2d');

@@ -7,29 +7,47 @@ const NOTE = n => 440 * 2 ** ((n - 69) / 12);
 
 export function gameSounds(win) {
   const Ctx = win.AudioContext || win.webkitAudioContext;
-  let audio = null, on = true, gestureUnlocked = false;
+  let audio = null, on = true, gestureUnlocked = false, noiseBuffer = null;
+  const lastAt = Object.create(null);
   try { on = win.localStorage.getItem(KEY) !== 'off'; } catch { /* on */ }
   const ready = () => {
     if (!Ctx || !on) return null;
-    if (!audio) { try { audio = new Ctx(); } catch { return null; } }
+    if (!audio) { try { audio = new Ctx(); noiseBuffer = null; } catch { return null; } }
     if (audio.state === 'suspended') audio.resume?.().catch(() => {});
     return audio;
   };
-  /** A tone: freq (to: glides there), wave, when (s from now), length (s), level. */
+  const sharedNoiseBuffer = a => {
+    if (noiseBuffer && noiseBuffer.sampleRate === a.sampleRate) return noiseBuffer;
+    const frames = Math.max(1, Math.round(a.sampleRate * 0.65));
+    const buf = a.createBuffer(1, frames, a.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < frames; i++) data[i] = Math.random() * 2 - 1;
+    noiseBuffer = buf;
+    return buf;
+  };
+  /** A tone: freq (to: glides there), wave, when (s from now), length (s), level. Auto-disconnects on finish. */
   function tone(a, {freq, to = 0, type = 'sine', at = 0, len = .1, level = .12}) {
     const t = a.currentTime + .005 + at, osc = a.createOscillator(), gain = a.createGain();
     osc.type = type; osc.frequency.setValueAtTime(freq, t);
     if (to) osc.frequency.exponentialRampToValueAtTime(to, t + len);
     gain.gain.setValueAtTime(0, t); gain.gain.linearRampToValueAtTime(level, t + .006); gain.gain.exponentialRampToValueAtTime(.0008, t + len);
-    osc.connect(gain).connect(a.destination); osc.start(t); osc.stop(t + len + .02);
+    osc.connect(gain).connect(a.destination);
+    osc.onended = () => { try { osc.disconnect?.(); gain.disconnect?.(); } catch { /* ignore */ } };
+    osc.start(t); osc.stop(t + len + .02);
   }
-  /** A burst of noise through a band: freq (centre), length, level — knocks, flips, a bang. */
+  /** A burst of noise through a band: reuses one cached noise buffer per AudioContext (zero per-call Float32Array allocs). */
   function noise(a, {freq = 1200, at = 0, len = .08, level = .2, q = 1.2}) {
-    const t = a.currentTime + .005 + at, frames = Math.max(1, Math.round(a.sampleRate * len)), buffer = a.createBuffer(1, frames, a.sampleRate), data = buffer.getChannelData(0);
-    for (let i = 0; i < frames; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / frames) ** 2;
+    const t = a.currentTime + .005 + at;
+    const buf = sharedNoiseBuffer(a);
     const src = a.createBufferSource(), band = a.createBiquadFilter(), gain = a.createGain();
-    src.buffer = buffer; band.type = 'bandpass'; band.frequency.value = freq; band.Q.value = q; gain.gain.value = level;
-    src.connect(band).connect(gain).connect(a.destination); src.start(t);
+    src.buffer = buf; band.type = 'bandpass'; band.frequency.value = freq; band.Q.value = q;
+    gain.gain.setValueAtTime(level, t);
+    gain.gain.exponentialRampToValueAtTime(.001, t + Math.max(.015, len));
+    src.connect(band).connect(gain).connect(a.destination);
+    src.onended = () => { try { src.disconnect?.(); band.disconnect?.(); gain.disconnect?.(); } catch { /* ignore */ } };
+    const maxOffset = Math.max(0, (buf.duration || 0.65) - len - 0.01);
+    const offset = maxOffset > 0 ? Math.random() * maxOffset : 0;
+    src.start(t, offset, Math.max(.015, len));
   }
   const notes = (a, list, {type = 'triangle', gap = .09, len = .16, level = .1} = {}) => list.forEach((n, i) => tone(a, {freq: NOTE(n), type, at: i * gap, len, level}));
   const SOUNDS = {
@@ -53,9 +71,15 @@ export function gameSounds(win) {
     win: a => notes(a, [72, 76, 79, 84, 88], {type: 'triangle', gap: .08, len: .24, level: .1}),
     lose: a => notes(a, [67, 63, 60, 55], {type: 'triangle', gap: .12, len: .22, level: .09}),
     // Minecart retro chiptune & decompression tactile foley
-    jump: a => tone(a, {freq: 250, to: 590, type: 'square', len: .11, level: .05}),
-    coin: a => notes(a, [83, 88], {type: 'square', gap: .045, len: .08, level: .045}),
-    star: a => notes(a, [76, 80, 83, 88, 92], {type: 'square', gap: .05, len: .11, level: .05}),
+    jump: a => tone(a, {freq: 250, to: 590, type: 'square', len: .095, level: .048}),
+    coin: (a, {combo = 0} = {}) => {
+      const shift = Math.min(10, Math.max(0, Math.floor(combo)));
+      tone(a, {freq: NOTE(83 + shift), to: NOTE(88 + shift), type: 'square', len: .075, level: .042});
+    },
+    spring: a => tone(a, {freq: 220, to: 860, type: 'triangle', len: .14, level: .085}),
+    boost: a => { noise(a, {freq: 1800, len: .08, level: .12, q: 1.4}); tone(a, {freq: 420, to: 980, type: 'sawtooth', len: .11, level: .045}); },
+    shield: a => notes(a, [74, 79, 86, 91], {type: 'triangle', gap: .04, len: .1, level: .06}),
+    star: a => notes(a, [76, 80, 83, 88, 92], {type: 'square', gap: .045, len: .1, level: .048}),
     hurt: a => { noise(a, {freq: 420, len: .16, level: .32, q: .8}); tone(a, {freq: 210, to: 75, type: 'sawtooth', len: .2, level: .075}); },
     pop: (a, {gold = false} = {}) => {
       const f = gold ? 760 : 420 + Math.random() * 200;
@@ -110,20 +134,33 @@ export function gameSounds(win) {
       if (big) tone(a, {freq: NOTE(note + 12), type: 'triangle', at: .035, len: .22, level: .06});
     },
   };
+  const THROTTLE_S = {coin: .028, bounce: .025, brick: .028, pop: .025, merge: .03, chime: .025};
   return {
     unlock() {
+      if (gestureUnlocked && audio && audio.state === 'running') return;
       const a = ready();
       if (!a || gestureUnlocked && a.state === 'running') return;
       try {
         const silent = a.createBufferSource();
         silent.buffer = a.createBuffer(1, 1, 22050); silent.connect(a.destination);
-        silent.onended = () => silent.disconnect(); silent.start();
+        silent.onended = () => { try { silent.disconnect?.(); } catch { /* ignore */ } };
+        silent.start();
         gestureUnlocked = true;
       } catch { /* resume alone is enough on browsers without a buffer source */ }
     },
-    play(name, options) { const a = ready(); if (a && SOUNDS[name]) { try { SOUNDS[name](a, options); } catch { /* a sound is never worth an error */ } } },
+    play(name, options) {
+      const a = ready();
+      if (!a || !SOUNDS[name]) return;
+      const minGap = THROTTLE_S[name];
+      if (minGap && a.currentTime > 0) {
+        const prev = lastAt[name] ?? -1;
+        if (a.currentTime - prev < minGap) return;
+        lastAt[name] = a.currentTime;
+      }
+      try { SOUNDS[name](a, options); } catch { /* a sound is never worth an error */ }
+    },
     get on() { return on; },
     set on(value) { on = !!value; try { win.localStorage.setItem(KEY, on ? 'on' : 'off'); } catch { /* this visit only */ } if (!on) audio?.suspend?.().catch(() => {}); },
-    close() { audio?.close?.().catch(() => {}); audio = null; gestureUnlocked = false; },
+    close() { audio?.close?.().catch(() => {}); audio = null; noiseBuffer = null; gestureUnlocked = false; },
   };
 }

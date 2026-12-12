@@ -88,6 +88,46 @@ export default {
     const pegR = 4.2, ballR = 6;
     const minDist = pegR + ballR, minDist2 = minDist * minDist;
 
+    let backdropCanvas = null, backdropLucky = -1;
+    function getBackdrop(curLucky) {
+      if (!g) return null;
+      if (backdropCanvas && backdropLucky === curLucky) return backdropCanvas;
+      const ratio = Math.min(2, doc.defaultView?.devicePixelRatio || 1);
+      if (!backdropCanvas) {
+        backdropCanvas = doc.createElement('canvas');
+        backdropCanvas.width = Math.round(BOARD_W * ratio);
+        backdropCanvas.height = Math.round(BOARD_H * ratio);
+      }
+      const bg = backdropCanvas.getContext?.('2d');
+      if (!bg) return null;
+      bg.setTransform?.(ratio, 0, 0, ratio, 0, 0);
+      bg.fillStyle = bgGrad || '#13162b';
+      bg.fillRect(0, 0, BOARD_W, BOARD_H);
+      bg.fillStyle = 'rgba(255,255,255,0.06)';
+      bg.fillRect(10, 8, BOARD_W - 20, 22);
+      bg.fillStyle = 'rgba(255,255,255,0.45)';
+      bg.font = '600 10px system-ui, sans-serif';
+      bg.textAlign = 'center';
+      bg.fillText('点按此处投放星尘弹珠', BOARD_W / 2, 22);
+      // Pre-bake base slot frames & labels (only rebaked when luckyIdx changes every 8 drops!)
+      bg.font = '700 11px ui-monospace, Consolas, monospace';
+      for (let i = 0; i < SLOT_MULTS.length; i++) {
+        const sx = i * slotW, mult = i === curLucky ? 10 : SLOT_MULTS[i];
+        const tone = mult >= 10 ? '#f08c00' : mult >= 5 ? '#ae3ec9' : mult >= 2 ? '#1c7ed6' : mult >= 1 ? '#2b8a3e' : '#495057';
+        bg.fillStyle = tone;
+        bg.globalAlpha = 0.35;
+        bg.fillRect(sx + 2, slotY, slotW - 4, BOARD_H - slotY - 4);
+        bg.globalAlpha = 1;
+        bg.strokeStyle = i === curLucky ? '#ffe066' : 'rgba(255,255,255,0.22)';
+        bg.lineWidth = i === curLucky ? 2 : 1;
+        bg.strokeRect(sx + 2.5, slotY + 0.5, slotW - 5, BOARD_H - slotY - 5);
+        bg.fillStyle = i === curLucky ? '#fff3bf' : '#ffffff';
+        bg.fillText(`${mult}×`, sx + slotW / 2, slotY + 21);
+      }
+      backdropLucky = curLucky;
+      return backdropCanvas;
+    }
+
     let score = Number(saved?.score) || 0;
     let stock = Number.isInteger(saved?.stock) ? Math.max(0, saved.stock) : 30;
     let drops = Number(saved?.drops) || 0;
@@ -240,15 +280,13 @@ export default {
 
     function draw() {
       if (!g) return;
-      g.fillStyle = bgGrad || '#13162b';
-      g.fillRect(0, 0, BOARD_W, BOARD_H);
-
-      g.fillStyle = 'rgba(255,255,255,0.06)';
-      g.fillRect(10, 8, BOARD_W - 20, 22);
-      g.fillStyle = 'rgba(255,255,255,0.45)';
-      g.font = '600 10px system-ui, sans-serif';
-      g.textAlign = 'center';
-      g.fillText('点按此处投放星尘弹珠', BOARD_W / 2, 22);
+      const bd = getBackdrop(luckyIdx);
+      if (bd) {
+        g.drawImage(bd, 0, 0, BOARD_W, BOARD_H);
+      } else {
+        g.fillStyle = bgGrad || '#13162b';
+        g.fillRect(0, 0, BOARD_W, BOARD_H);
+      }
 
       // Batch idle pegs in one path, only draw halos for glowing pegs
       g.fillStyle = '#c5d0f2';
@@ -273,21 +311,15 @@ export default {
         }
       }
 
-      // Bottom multiplier slots
+      // Dynamic slot hit flash overlay only for glowing slots
       for (let i = 0; i < SLOT_MULTS.length; i++) {
+        if (slotGlow[i] <= 0.02) continue;
         const sx = i * slotW, mult = i === luckyIdx ? 10 : SLOT_MULTS[i];
         const tone = mult >= 10 ? '#f08c00' : mult >= 5 ? '#ae3ec9' : mult >= 2 ? '#1c7ed6' : mult >= 1 ? '#2b8a3e' : '#495057';
         g.fillStyle = tone;
-        g.globalAlpha = 0.35 + slotGlow[i] * 0.55;
+        g.globalAlpha = slotGlow[i] * 0.55;
         g.fillRect(sx + 2, slotY, slotW - 4, BOARD_H - slotY - 4);
         g.globalAlpha = 1;
-        g.strokeStyle = i === luckyIdx ? '#ffe066' : 'rgba(255,255,255,0.22)';
-        g.lineWidth = i === luckyIdx ? 2 : 1;
-        g.strokeRect(sx + 2.5, slotY + 0.5, slotW - 5, BOARD_H - slotY - 5);
-        g.fillStyle = i === luckyIdx ? '#fff3bf' : '#ffffff';
-        g.font = '700 11px ui-monospace, Consolas, monospace';
-        g.textAlign = 'center';
-        g.fillText(`${mult}×`, sx + slotW / 2, slotY + 21);
       }
 
       // Polyline trail + crisp ball

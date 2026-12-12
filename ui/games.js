@@ -30,7 +30,8 @@ const scoreText = (game, n) => game.unit === '秒' ? `${n} 秒` : game.unit === 
 
 export function gamesApp(ctx) {
   const v = createView(ctx, 'games'), best = store(ctx.win, detail => ctx.api.reportDiagnostic?.('小游戏', detail, 'warn')), keys = new ctx.win.AbortController(), sounds = gameSounds(ctx.win);
-  let game = null, play = null, paused = false;
+  let game = null, play = null, paused = false, persistTimer = 0;
+  let scoreEl = null, bestEl = null, overEl = null, lastScoreText = '', lastBestText = '';
   v.pagePath = () => game ? [game.id] : [];
 
   function renderList() {
@@ -46,7 +47,8 @@ export function gamesApp(ctx) {
     return `<div class="game-bar"><div class="game-score"><small>${game.unit === '秒' ? '用时' : game.unit === '步' ? '步数' : '分数'}</small><b data-game-score>0</b></div><div class="game-score"><small>${game.lower ? '最好' : '最高'}</small><b data-game-best>${b ? esc(scoreText(game, b)) : '—'}</b></div><button type="button" class="chip-button game-sound" data-action="game-sound" aria-pressed="${sounds.on}" aria-label="音效">${icon(sounds.on ? 'volume' : 'volumeOff')}</button><button type="button" class="chip-button" data-action="game-restart">重新开始</button></div>`;
   }
   /** The game as it is now is kept (or forgotten when it is over), to go on with next time. */
-  function persist() { if (game && play?.state) best.keep(game.id, play.state()); }
+  function cancelPersist() { if (persistTimer) { ctx.win.clearTimeout(persistTimer); persistTimer = 0; } }
+  function persist() { cancelPersist(); if (game && play?.state) best.keep(game.id, play.state()); }
   function open(id) {
     close();
     game = GAMES.find(g => g.id === id);
@@ -54,38 +56,42 @@ export function gamesApp(ctx) {
     const saved = best.saved(game.id);
     v.draw(`<div class="game-page" data-playing="${game.id}"><h2 class="game-title">${esc(game.name)}</h2>${bar()}<div class="game-host" data-game-host></div><p class="hint game-how">${esc(game.how)}</p><div class="game-over" data-game-over hidden></div></div>`);
     const host = v.root.querySelector('[data-game-host]');
+    scoreEl = v.root.querySelector('[data-game-score]');
+    bestEl = v.root.querySelector('[data-game-best]');
+    overEl = v.root.querySelector('[data-game-over]');
+    lastScoreText = scoreEl ? scoreEl.textContent : '';
+    lastBestText = bestEl ? bestEl.textContent : '';
     paused = false;
     if (!saved) best.played(game.id);
     play = game.make({doc: ctx.doc, win: ctx.win, host, saved, api: {
       /** A sound of the game (ui/games/sound.js), when sound is on. */
       sound: (name, options) => sounds.play(name, options),
       score: n => {
-        const el = v.root.querySelector('[data-game-score]');
-        if (el) el.textContent = scoreText(game, n);
+        const text = scoreText(game, n);
+        if (scoreEl && text !== lastScoreText) { lastScoreText = text; scoreEl.textContent = text; }
         if (game.continuous && best.offer(game.id, n, {lower: !!game.lower})) {
-          const b = v.root.querySelector('[data-game-best]');
-          if (b) b.textContent = scoreText(game, n);
+          if (bestEl && text !== lastBestText) { lastBestText = text; bestEl.textContent = text; }
         }
       },
       /** The game ended: the score is offered as a best; the card says so. win: it was won (not lost). */
       over: ({score = 0, win = false, text = '', goOn = false, inline = false} = {}) => {
+        cancelPersist();
         const record = best.offer(game.id, score, {lower: !!game.lower});
         sounds.play(record || win ? 'win' : 'lose');
-        const el = v.root.querySelector('[data-game-over]');
-        if (el && !inline) {
-          el.innerHTML = `<div class="game-over-card"><strong>${record ? '新纪录！' : win ? '赢啦！' : '游戏结束'}</strong>${text ? `<p>${esc(text)}</p>` : ''}${score ? `<p class="game-over-score">${esc(scoreText(game, score))}</p>` : ''}<div class="actions">${goOn ? '<button type="button" class="secondary" data-action="game-go-on">接着玩</button>' : ''}<button type="button" class="primary" data-action="game-restart" data-game-replay>再来一局</button></div></div>`;
-          el.hidden = false;
+        if (overEl && !inline) {
+          overEl.innerHTML = `<div class="game-over-card"><strong>${record ? '新纪录！' : win ? '赢啦！' : '游戏结束'}</strong>${text ? `<p>${esc(text)}</p>` : ''}${score ? `<p class="game-over-score">${esc(scoreText(game, score))}</p>` : ''}<div class="actions">${goOn ? '<button type="button" class="secondary" data-action="game-go-on">接着玩</button>' : ''}<button type="button" class="primary" data-action="game-restart" data-game-replay>再来一局</button></div></div>`;
+          overEl.hidden = false;
         }
-        if (record) { const b = v.root.querySelector('[data-game-best]'); if (b) b.textContent = scoreText(game, score); }
+        if (record && bestEl) { const bt = scoreText(game, score); lastBestText = bt; bestEl.textContent = bt; }
         best.keep(game.id, null);
         return record;
       },
-      hideOver: () => { const el = v.root.querySelector('[data-game-over]'); if (el) el.hidden = true; },
+      hideOver: () => { if (overEl) overEl.hidden = true; },
     }});
     // A game that runs by itself waits for 继续 when it was left off.
     if (saved && game.live) { paused = true; showPause('上一局还没玩完'); }
   }
-  function close() { persist(); play?.dispose?.(); play = null; game = null; paused = false; }
+  function close() { persist(); play?.dispose?.(); play = null; game = null; paused = false; scoreEl = bestEl = overEl = null; }
   function restart() {
     if (!game) return;
     v.root.querySelector('[data-game-over]').hidden = true;
@@ -122,8 +128,12 @@ export function gamesApp(ctx) {
 
   v.back = () => { if (!game) return false; if (play?.back?.()) return true; close(); renderList(); return true; };
   v.leave = () => { if (play?.pause && play.pause() !== false && game?.live) { paused = true; showPause(); } persist(); };
-  // After each move (a tap, a key) the game is kept, so a reload or another device-day goes on from here.
-  const later = () => ctx.win.setTimeout(persist, 0);
+  // Keep stateful games persisted on input, debounced during live action so rapid taps/jumps never block the main thread with sync localStorage writes.
+  const later = () => {
+    if (!game || !play?.state) return;
+    cancelPersist();
+    persistTimer = ctx.win.setTimeout(persist, game.live ? 320 : 0);
+  };
   v.root.addEventListener('pointerup', later);
   ctx.doc.addEventListener('keyup', e => { if (play && !paused && !e.target.closest?.('input, textarea')) later(); }, {signal: keys.signal});
   v.refresh = () => { if (!game) renderList(); };

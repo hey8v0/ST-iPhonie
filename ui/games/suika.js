@@ -1,9 +1,11 @@
 // 合成大西瓜: drop fruit into a box; two of the same that touch become the next bigger one, two watermelons… no more.
-// Fruit piling over the line for a moment ends the game. Round fruit with gravity, bumping and settling.
+// Fruit piling over the line for a moment ends the game. Pre-baked offscreen fruit sprites + sub-stepped squared-distance
+// physics keep 60fps butter-smooth even with dense fruit piles on mobile.
 import {canvas, color, loop, rand} from './kit.js';
 
 const FRUITS = ['🍒', '🍓', '🍇', '🍊', '🍋', '🍎', '🍐', '🍑', '🍍', '🥥', '🍉'];
-const TINTS = ['#ffb3c1', '#ff8fa3', '#c9a7ff', '#ffc078', '#ffe066', '#ff8787', '#c0eb75', '#ffd8a8', '#ffe8a3', '#e9d8c4', '#8ce99a'];
+const TINTS = ['#ffb3c1', '#ff8fa3', '#c9a7ff', '#ffc078', '#fff3b0', '#ff8787', '#c0eb75', '#ffd8a8', '#fff0b8', '#e9d8c4', '#8ce99a'];
+const RIMS = ['#e66d85', '#e05772', '#9b74e8', '#e88b35', '#ddb628', '#d94f4f', '#8bc34a', '#e8a264', '#dfb13b', '#bfa58a', '#3fa852'];
 const SIZE = [11, 15, 20, 25, 31, 37, 43, 51, 59, 68, 78];
 
 /**
@@ -12,35 +14,112 @@ const SIZE = [11, 15, 20, 25, 31, 37, 43, 51, 59, 68, 78];
  */
 export function step(fruits, {w, h, k = 1, dt = 1}) {
   const merged = [];
-  for (const f of fruits) { f.vy += .35 * dt; f.x += f.vx * dt; f.y += f.vy * dt; f.vx *= .995; }
+  const n0 = fruits.length;
+  for (let i = 0; i < n0; i++) {
+    const f = fruits[i];
+    f.vy += 0.35 * dt;
+    f.x += f.vx * dt;
+    f.y += f.vy * dt;
+    f.vx *= 0.992;
+  }
   for (let pass = 0; pass < 4; pass++) {
-    for (const f of fruits) {
+    const len = fruits.length;
+    for (let i = 0; i < len; i++) {
+      const f = fruits[i];
+      if (f.gone) continue;
       const r = SIZE[f.kind] * k;
-      if (f.x < r) { f.x = r; f.vx = Math.abs(f.vx) * .3; }
-      if (f.x > w - r) { f.x = w - r; f.vx = -Math.abs(f.vx) * .3; }
-      if (f.y > h - r) { f.y = h - r; f.vy = -Math.abs(f.vy) * .15; f.vx *= .9; }
-    }
-    for (let i = 0; i < fruits.length; i++) for (let j = i + 1; j < fruits.length; j++) {
-      const a = fruits[i], b = fruits[j];
-      if (a.gone || b.gone) continue;
-      const ra = SIZE[a.kind] * k, rb = SIZE[b.kind] * k, dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || .01;
-      if (d >= ra + rb) continue;
-      if (a.kind === b.kind && a.kind < FRUITS.length - 1) {
-        a.gone = b.gone = true;
-        const kind = a.kind + 1;
-        fruits.push({x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, vx: (a.vx + b.vx) / 2, vy: Math.min(a.vy, b.vy) - 1, kind, born: 0});
-        merged.push(kind);
-        continue;
+      if (f.x < r) { f.x = r; f.vx = Math.abs(f.vx) * 0.28; }
+      else if (f.x > w - r) { f.x = w - r; f.vx = -Math.abs(f.vx) * 0.28; }
+      if (f.y > h - r) {
+        f.y = h - r;
+        f.vy = Math.abs(f.vy) < 0.35 ? 0 : -Math.abs(f.vy) * 0.14;
+        f.vx *= 0.88;
+        if (Math.abs(f.vx) < 0.03) f.vx = 0;
       }
-      // Pushed apart by how much they overlap, the smaller one moving more; the speed into each other is taken away.
-      const nx = dx / d, ny = dy / d, over = ra + rb - d, ma = ra * ra, mb = rb * rb, share = mb / (ma + mb);
-      a.x -= nx * over * share; a.y -= ny * over * share; b.x += nx * over * (1 - share); b.y += ny * over * (1 - share);
-      const rel = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
-      if (rel < 0) { const p = rel * 1.1; a.vx += nx * p * (1 - share); a.vy += ny * p * (1 - share); b.vx -= nx * p * share; b.vy -= ny * p * share; }
     }
-    for (let i = fruits.length - 1; i >= 0; i--) if (fruits[i].gone) fruits.splice(i, 1);
+    const curLen = fruits.length;
+    for (let i = 0; i < curLen; i++) {
+      const a = fruits[i];
+      if (a.gone) continue;
+      const ra = SIZE[a.kind] * k;
+      for (let j = i + 1; j < curLen; j++) {
+        const b = fruits[j];
+        if (b.gone) continue;
+        const rb = SIZE[b.kind] * k;
+        const sumR = ra + rb;
+        const dx = b.x - a.x;
+        if (dx >= sumR || dx <= -sumR) continue;
+        const dy = b.y - a.y;
+        if (dy >= sumR || dy <= -sumR) continue;
+        const d2 = dx * dx + dy * dy;
+        if (d2 >= sumR * sumR) continue;
+        if (a.kind === b.kind && a.kind < FRUITS.length - 1) {
+          a.gone = b.gone = true;
+          const kind = a.kind + 1;
+          fruits.push({
+            x: (a.x + b.x) * 0.5,
+            y: (a.y + b.y) * 0.5,
+            vx: (a.vx + b.vx) * 0.45,
+            vy: Math.min(a.vy, b.vy) - 1,
+            kind,
+            born: 0,
+            pop: 1,
+          });
+          merged.push(kind);
+          break;
+        }
+        const d = Math.sqrt(d2) || 0.01;
+        const nx = dx / d, ny = dy / d, over = sumR - d;
+        const ma = ra * ra, mb = rb * rb, share = mb / (ma + mb);
+        a.x -= nx * over * share; a.y -= ny * over * share;
+        b.x += nx * over * (1 - share); b.y += ny * over * (1 - share);
+        const rel = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+        if (rel < 0) {
+          const p = rel * 1.08;
+          a.vx += nx * p * (1 - share); a.vy += ny * p * (1 - share);
+          b.vx -= nx * p * share; b.vy -= ny * p * share;
+        }
+      }
+    }
+    let write = 0;
+    for (let i = 0; i < fruits.length; i++) {
+      if (!fruits[i].gone) fruits[write++] = fruits[i];
+    }
+    fruits.length = write;
   }
   return merged;
+}
+
+/** Pre-bakes all 11 fruit spheres + color emoji once onto DPR offscreen canvases (eliminates 1,800+ fillText/sec CPU rasterization). */
+function buildFruitSprites(doc, k, ratio) {
+  const sprites = [];
+  for (let kind = 0; kind < FRUITS.length; kind++) {
+    const r = SIZE[kind] * k;
+    const pad = 2;
+    const logical = Math.ceil((r + pad) * 2);
+    const off = doc.createElement('canvas');
+    off.width = Math.ceil(logical * ratio);
+    off.height = Math.ceil(logical * ratio);
+    const og = off.getContext?.('2d');
+    if (!og) { sprites.push(null); continue; }
+    og.scale?.(ratio, ratio);
+    const cx = logical * 0.5, cy = logical * 0.5;
+    og.fillStyle = TINTS[kind];
+    og.beginPath(); og.arc(cx, cy, r, 0, Math.PI * 2); og.fill();
+    og.strokeStyle = RIMS[kind];
+    og.lineWidth = Math.max(1, r * 0.055);
+    og.stroke();
+    // Subtle glossy highlight
+    og.fillStyle = 'rgba(255,255,255,0.34)';
+    og.beginPath(); og.arc(cx - r * 0.28, cy - r * 0.3, Math.max(2, r * 0.24), 0, Math.PI * 2); og.fill();
+    // Pre-rasterized emoji glyph (baked once, drawn via GPU drawImage thereafter!)
+    og.font = `${Math.round(r * 1.28)}px system-ui, "Segoe UI Emoji", "Apple Color Emoji", sans-serif`;
+    og.textAlign = 'center';
+    og.textBaseline = 'middle';
+    og.fillText(FRUITS[kind], cx, cy + r * 0.06);
+    sprites.push({canvas: off, size: logical, half: logical * 0.5});
+  }
+  return sprites;
 }
 
 export default {
@@ -52,45 +131,134 @@ export default {
     c.className = 'game-canvas';
     c.style.touchAction = 'none';
     host.append(c);
-    let fruits, next, aim, score, cool, overTime, over;
+    const ratio = Math.min(2, doc.defaultView?.devicePixelRatio || 1);
+    const sprites = g ? buildFruitSprites(doc, k, ratio) : null;
+    let fruits, next, aim, score, cool, overTime, over, particles = [];
     const pickNext = () => rand(5);
+    let cachedRect = null;
+    const refreshRect = () => { cachedRect = c.getBoundingClientRect(); return cachedRect; };
+
+    function spawnJuice(x, y, kind) {
+      const col = RIMS[kind] || '#ffd43b';
+      for (let i = 0; i < 6 && particles.length < 24; i++) {
+        const ang = (Math.PI * 2 * i) / 6 + Math.random() * 0.5;
+        const spd = 1.4 + Math.random() * 2.2;
+        particles.push({x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd - 0.8, r: 2 + Math.random() * 2.2, col, age: 0, life: 280});
+      }
+    }
+
     const tick = loop(win, dt => {
-      const t = dt / 16.67;
+      const totalSteps = Math.min(3, Math.max(1, Math.round(dt / 16.67)));
+      const subDt = Math.min(1.4, (dt / 16.67) / totalSteps);
       cool = Math.max(0, cool - dt);
-      for (const f of fruits) f.born += dt;
-      for (const kind of step(fruits, {w, h, k, dt: t})) { score += (kind + 1) * 2; api.score(score); api.sound?.('merge', {value: 2 ** (kind + 1)}); if (kind === FRUITS.length - 1) api.sound?.('win'); }
+      for (let i = 0; i < fruits.length; i++) {
+        fruits[i].born += dt;
+        if (fruits[i].pop > 0) fruits[i].pop = Math.max(0, fruits[i].pop - dt / 180);
+      }
+      let scoreChanged = false;
+      for (let s = 0; s < totalSteps; s++) {
+        const mergedKinds = step(fruits, {w, h, k, dt: subDt});
+        for (let m = 0; m < mergedKinds.length; m++) {
+          const kind = mergedKinds[m];
+          score += (kind + 1) * 2;
+          scoreChanged = true;
+          api.sound?.('merge', {value: 2 ** (kind + 1)});
+          if (kind === FRUITS.length - 1) api.sound?.('win');
+          const newest = fruits[fruits.length - 1];
+          if (newest) spawnJuice(newest.x, newest.y, kind);
+        }
+      }
+      if (scoreChanged) api.score(score);
+
+      // Update juice particles in-place
+      let pw = 0;
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        p.x += p.vx; p.y += p.vy; p.vy += 0.12; p.age += dt;
+        if (p.age < p.life) particles[pw++] = p;
+      }
+      particles.length = pw;
+
       // Over the line (not a fruit just dropped) for 1.5 s: the end.
-      const high = fruits.some(f => f.born > 1200 && f.y - SIZE[f.kind] * k < line && Math.abs(f.vy) < 1.5);
+      let high = false;
+      for (let i = 0; i < fruits.length; i++) {
+        const f = fruits[i];
+        if (f.born > 1200 && f.y - SIZE[f.kind] * k < line && Math.abs(f.vy) < 1.5) { high = true; break; }
+      }
       overTime = high ? overTime + dt : 0;
-      if (overTime > 1500) { over = true; tick.stop(); draw(); api.over({score, text: `最大合成到了 ${FRUITS[Math.max(...fruits.map(f => f.kind))]}`}); return; }
+      if (overTime > 1500) {
+        over = true;
+        tick.stop();
+        draw();
+        let maxKind = 0;
+        for (let i = 0; i < fruits.length; i++) if (fruits[i].kind > maxKind) maxKind = fruits[i].kind;
+        api.over({score, text: `最大合成到了 ${FRUITS[maxKind]}`});
+        return;
+      }
       draw();
     });
+
+    function drawFruit(x, y, kind, pop = 0) {
+      const spr = sprites?.[kind];
+      if (spr) {
+        const scale = pop > 0 ? 1 + Math.sin(pop * Math.PI) * 0.14 : 1;
+        const size = spr.size * scale, half = size * 0.5;
+        g.drawImage(spr.canvas, x - half, y - half, size, size);
+        return;
+      }
+      const r = SIZE[kind] * k;
+      g.fillStyle = TINTS[kind]; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    }
+
     function draw() {
       if (!g) return;
       g.fillStyle = color(host, '--card2', '#fff8ef'); g.fillRect(0, 0, w, h);
-      g.strokeStyle = '#ff6b6b'; g.setLineDash([6, 6]); g.globalAlpha = overTime ? .9 : .4; g.beginPath(); g.moveTo(0, line); g.lineTo(w, line); g.stroke(); g.setLineDash([]); g.globalAlpha = 1;
-      if (!over) { const r = SIZE[next] * k; ball(aim, line - r - 6, next); g.globalAlpha = .25; g.fillStyle = color(host, '--ink2', '#888'); g.fillRect(aim - .5, line, 1, h - line); g.globalAlpha = 1; }
-      for (const f of fruits) ball(f.x, f.y, f.kind);
+      g.strokeStyle = '#ff6b6b'; g.setLineDash([6, 6]); g.globalAlpha = overTime ? 0.9 : 0.4;
+      g.beginPath(); g.moveTo(0, line); g.lineTo(w, line); g.stroke();
+      g.setLineDash([]); g.globalAlpha = 1;
+      if (!over) {
+        const r = SIZE[next] * k;
+        g.globalAlpha = 0.22; g.fillStyle = color(host, '--ink2', '#888');
+        g.fillRect(aim - 0.5, line, 1, h - line);
+        g.globalAlpha = 1;
+        drawFruit(aim, line - r - 6, next, 0);
+      }
+      for (let i = 0; i < fruits.length; i++) {
+        const f = fruits[i];
+        drawFruit(f.x, f.y, f.kind, f.pop || 0);
+      }
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        g.globalAlpha = Math.max(0, 1 - p.age / p.life);
+        g.fillStyle = p.col;
+        g.beginPath(); g.arc(p.x, p.y, p.r, 0, Math.PI * 2); g.fill();
+      }
+      g.globalAlpha = 1;
     }
-    function ball(x, y, kind) {
-      const r = SIZE[kind] * k;
-      g.fillStyle = TINTS[kind]; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
-      g.font = `${Math.round(r * 1.35)}px system-ui, "Segoe UI Emoji", "Apple Color Emoji", sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
-      g.fillText(FRUITS[kind], x, y + r * .06);
-    }
-    const toX = e => { const r = c.getBoundingClientRect(), rad = SIZE[next] * k; return Math.max(rad, Math.min(w - rad, (e.clientX - r.left) / r.width * w)); };
+
+    const toX = e => {
+      const r = cachedRect || refreshRect();
+      const rad = SIZE[next] * k;
+      if (!r || !r.width) return aim;
+      return Math.max(rad, Math.min(w - rad, (e.clientX - r.left) / r.width * w));
+    };
     let down = false;
-    c.addEventListener('pointerdown', e => { if (over) return; down = true; aim = toX(e); c.setPointerCapture?.(e.pointerId); });
+    c.addEventListener('pointerdown', e => { if (over) return; refreshRect(); down = true; aim = toX(e); c.setPointerCapture?.(e.pointerId); });
     c.addEventListener('pointermove', e => { if (over || (!down && e.pointerType !== 'mouse')) return; aim = toX(e); });
     c.addEventListener('pointerup', e => { if (!down || over) return; down = false; aim = toX(e); drop(); });
+    c.addEventListener('pointercancel', () => { down = false; });
+
     function drop() {
       if (cool) return;
-      fruits.push({x: aim, y: line - SIZE[next] * k - 6, vx: 0, vy: 0, kind: next, born: 0});
-      next = pickNext(); cool = 450; api.sound?.('drop');
+      fruits.push({x: aim, y: line - SIZE[next] * k - 6, vx: 0, vy: 0, kind: next, born: 0, pop: 0});
+      next = pickNext(); cool = 420; api.sound?.('drop');
     }
-    function restart() { fruits = []; next = pickNext(); aim = w / 2; score = 0; cool = 0; overTime = 0; over = false; api.score(0); tick.start(); }
-    if (saved?.fruits) { fruits = saved.fruits.map(f => ({...f, vx: 0, vy: 0, born: 2000})); next = saved.next ?? pickNext(); aim = w / 2; score = Number(saved.score) || 0; cool = 0; overTime = 0; over = false; api.score(score); draw(); }
-    else restart();
+    function restart() { fruits = []; particles = []; next = pickNext(); aim = w / 2; score = 0; cool = 0; overTime = 0; over = false; api.score(0); tick.start(); }
+    if (saved?.fruits) {
+      fruits = saved.fruits.map(f => ({...f, vx: 0, vy: 0, born: 2000, pop: 0}));
+      next = saved.next ?? pickNext(); aim = w / 2; score = Number(saved.score) || 0; cool = 0; overTime = 0; over = false;
+      api.score(score); draw();
+    } else restart();
     return {
       restart, state: () => over ? null : {fruits: fruits.map(f => ({x: f.x, y: f.y, kind: f.kind})), next, score},
       pause() { if (over || !tick.running) return false; tick.stop(); }, resume() { if (!over) tick.start(); },
