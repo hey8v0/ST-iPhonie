@@ -1,7 +1,7 @@
 // 星尘弹珠台: luminous Plinko decompression game.
 // Tap the top lane or press 连发 to drop neon marbles through staggered glowing pegs;
 // every peg plays a soft pentatonic chime and landing in 2× / 5× / lucky 10× slots awards score & bonus balls.
-import {canvas, loop} from './kit.js';
+import {canvas, loop, density} from './kit.js';
 
 export const BOARD_W = 300, BOARD_H = 330;
 export const SLOT_MULTS = [0.5, 1, 2, 5, 2, 1, 0.5];
@@ -92,7 +92,7 @@ export default {
     function getBackdrop(curLucky) {
       if (!g) return null;
       if (backdropCanvas && backdropLucky === curLucky) return backdropCanvas;
-      const ratio = Math.min(2, doc.defaultView?.devicePixelRatio || 1);
+      const ratio = density(win);
       if (!backdropCanvas) {
         backdropCanvas = doc.createElement('canvas');
         backdropCanvas.width = Math.round(BOARD_W * ratio);
@@ -103,9 +103,19 @@ export default {
       bg.setTransform?.(ratio, 0, 0, ratio, 0, 0);
       bg.fillStyle = bgGrad || '#13162b';
       bg.fillRect(0, 0, BOARD_W, BOARD_H);
+      // Peg geometry and the star field only change when the lucky slot moves.
+      bg.fillStyle = '#535682';
+      for (let i = 1; i <= 68; i++) bg.fillRect((i * 83) % BOARD_W, 32 + (i * 47) % (slotY - 34), 1.2, 1.2);
+      bg.fillStyle = '#c5d0f2';
+      bg.beginPath();
+      for (const peg of pegs) {
+        bg.moveTo(peg.x + pegR, peg.y);
+        bg.arc(peg.x, peg.y, pegR, 0, Math.PI * 2);
+      }
+      bg.fill();
       bg.fillStyle = 'rgba(255,255,255,0.06)';
       bg.fillRect(10, 8, BOARD_W - 20, 22);
-      bg.fillStyle = 'rgba(255,255,255,0.45)';
+      bg.fillStyle = 'rgba(255,255,255,0.82)';
       bg.font = '600 10px system-ui, sans-serif';
       bg.textAlign = 'center';
       bg.fillText('点按此处投放星尘弹珠', BOARD_W / 2, 22);
@@ -131,8 +141,9 @@ export default {
     let score = Number(saved?.score) || 0;
     let stock = Number.isInteger(saved?.stock) ? Math.max(0, saved.stock) : 30;
     let drops = Number(saved?.drops) || 0;
-    let luckyIdx = 3;
-    let activeBalls = [];
+    let luckyIdx = saved?.luckyIdx ?? 3, paused = !!saved;
+    const reduced = win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    let activeBalls = (saved?.balls || []).map(b => ({...b, trail: []}));
     let particles = [];
     let floats = [];
     let slotGlow = Array(SLOT_MULTS.length).fill(0);
@@ -145,7 +156,8 @@ export default {
     }
 
     function spawnBall(x) {
-      if (activeBalls.length >= 32) return;
+      if (paused || activeBalls.length >= 32) return;
+      tick.start();
       if (stock <= 0) {
         stock = 30;
         api.sound?.('match');
@@ -171,7 +183,7 @@ export default {
       const sub = 2;
       const sdt = dt / sub;
       const nowMs = win.performance?.now?.() ?? Date.now();
-      const maxTrail = activeBalls.length > 10 ? 3 : 5;
+      const maxTrail = reduced ? 0 : activeBalls.length > 10 ? 3 : 5;
 
       for (const peg of pegs) {
         if (peg.glow > 0) peg.glow = Math.max(0, peg.glow - dt * 3.2);
@@ -181,7 +193,7 @@ export default {
       }
 
       let scoreChanged = false;
-      const nextBalls = [];
+      let remaining = 0;
       for (const b of activeBalls) {
         for (let s = 0; s < sub; s++) {
           b.vy += 420 * sdt;
@@ -217,8 +229,10 @@ export default {
             }
           }
         }
-        b.trail.push({x: b.x, y: b.y});
-        while (b.trail.length > maxTrail) b.trail.shift();
+        if (maxTrail) {
+          const point = b.trail.length >= maxTrail ? b.trail.shift() : {};
+          point.x = b.x; point.y = b.y; b.trail.push(point);
+        }
 
         if (b.y >= slotY + 12) {
           const idx = slotIndexFor(b.x);
@@ -231,7 +245,7 @@ export default {
             lastChimeAt = nowMs;
             api.sound?.('chime', {step: mult >= 5 ? 11 : mult >= 2 ? 8 : 4, big: mult >= 5});
           }
-          const burst = mult >= 5 ? 8 : 4;
+          const burst = reduced ? 0 : mult >= 5 ? 8 : 4;
           for (let k = 0; k < burst && particles.length < 56; k++) {
             particles.push({
               x: b.x, y: slotY,
@@ -251,10 +265,10 @@ export default {
             });
           }
         } else {
-          nextBalls.push(b);
+          activeBalls[remaining++] = b;
         }
       }
-      activeBalls = nextBalls;
+      activeBalls.length = remaining;
       if (scoreChanged) {
         api.score(score);
         syncBar();
@@ -276,6 +290,10 @@ export default {
       floats.length = fw;
 
       draw();
+      if (!remaining && !particles.length && !floats.length && !slotGlow.some(v => v > 0) && !pegs.some(p => p.glow > 0)) {
+        tick.stop();
+        api.save?.();
+      }
     });
 
     function draw() {
@@ -288,17 +306,6 @@ export default {
         g.fillRect(0, 0, BOARD_W, BOARD_H);
       }
 
-      // Batch idle pegs in one path, only draw halos for glowing pegs
-      g.fillStyle = '#c5d0f2';
-      g.beginPath();
-      for (let i = 0; i < pegs.length; i++) {
-        const peg = pegs[i];
-        if (peg.glow <= 0.2) {
-          g.moveTo(peg.x + pegR, peg.y);
-          g.arc(peg.x, peg.y, pegR, 0, Math.PI * 2);
-        }
-      }
-      g.fill();
       for (let i = 0; i < pegs.length; i++) {
         const peg = pegs[i];
         if (peg.glow > 0.05) {
@@ -363,10 +370,14 @@ export default {
     }
 
     function dropBurst(n, x = BOARD_W / 2) {
+      // Don't queue a wall of timers while the button is being tapped repeatedly.
+      const pending = burstTimers.length;
+      n = Math.min(n, 32 - activeBalls.length - pending);
       for (let i = 0; i < n; i++) {
         const id = win.setTimeout(() => {
+          burstTimers.splice(burstTimers.indexOf(id), 1);
           spawnBall(x + (Math.random() - 0.5) * 70);
-        }, i * 110);
+        }, (pending + i) * 110);
         burstTimers.push(id);
       }
     }
@@ -394,7 +405,8 @@ export default {
     });
 
     function restart() {
-      clearBursts();
+      clearBursts(); tick.stop(); paused = false;
+      for (const p of pegs) p.glow = 0;
       score = 0;
       stock = 30;
       drops = 0;
@@ -406,19 +418,17 @@ export default {
       api.score(0);
       syncBar();
       draw();
-      tick.start();
     }
 
     api.score(score);
     syncBar();
     draw();
-    tick.start();
 
     return {
       restart,
-      state: () => ({score, stock, drops}),
-      pause() { clearBursts(); if (!tick.running) return false; tick.stop(); },
-      resume() { tick.start(); },
+      state: () => ({score, stock, drops, luckyIdx, balls: activeBalls.map(({x,y,vx,vy,col}) => ({x,y,vx,vy,col}))}),
+      pause() { if (paused) return false; paused = true; clearBursts(); tick.stop(); },
+      resume() { paused = false; if (activeBalls.length || particles.length || floats.length) tick.start(); },
       key(e) {
         if (e.key === ' ') { spawnBall(BOARD_W / 2 + (Math.random() - 0.5) * 70); return true; }
         return false;

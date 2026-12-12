@@ -65,3 +65,55 @@
 .water-tube.picked{transform:translateY(-12px)}
 .water-tube.full{border-color:#51cf66}
 @media (prefers-reduced-motion:reduce){.parking-car,.water-tube{transition:none}.parking-car.bump{animation:none}}
+/* In-game controls and narrow screens. The shelf uses the phone's original skin rules. */
+.arc-title,.fruit-tools{display:flex;align-items:center;gap:8px;width:100%;justify-content:space-between}
+.arc-title{margin-bottom:6px;min-height:44px}
+.arc-title .game-title{margin:0;align-self:center}
+.arc-title .chip-button,.fruit-tools .chip-button{font-size:13px;min-height:44px}
+.arc-title button[hidden]{display:none}
+.fruit-tools{max-width:340px;font-size:13px;line-height:1.5;color:var(--ink2);font-weight:700}
+.fruit-tools button:disabled{opacity:.58}
+.fruit-tools b{color:var(--ink);font-size:24px;vertical-align:middle}
+.game-host canvas{max-width:100%;touch-action:none}
+.game-host button{touch-action:manipulation}
+.game-bar .game-score{padding-inline:8px}
+.game-score b{overflow-wrap:anywhere}
+.game-over .game-over-card{min-width:min(100%,220px);max-width:100%}
+@media(max-width:345px){
+ .game-bar{gap:5px}
+ .game-bar .chip-button:not(.game-sound){padding:0 8px;font-size:12px}
+ .game-bar .game-score{padding-inline:5px}
+ .game-bar .game-score b{font-size:15px}
+}
+@media(prefers-reduced-motion:reduce){.game-card:active{transform:none}}
+.game-card:focus-visible{outline:2px solid var(--accent-ink);outline-offset:-3px}
+.view[data-app=games] .game-page .game-host canvas.game-canvas{height:auto!important}
+
+/* 云朵合合 */
+.trip{display:flex;flex-direction:column;gap:9px;width:min(100%,344px);font-size:13px;color:var(--ink);line-height:1.4}
+.trip-body{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.trip-row,.trip-stats{display:flex;align-items:stretch;gap:6px}
+.trip-stats{flex-wrap:wrap;justify-content:space-around;gap:4px;color:var(--ink);padding:8px 3px;border-radius:12px;background:var(--card2);font-size:12px}
+.trip button[data-move]{padding:6px 4px;min-height:44px;font-size:13px;line-height:1.35;border-radius:14px;white-space:normal;min-width:0}
+.trip-row button{flex:1}
+.trip button:disabled{opacity:.58;cursor:default}
+.trip button:focus-visible{outline:2px solid var(--accent-ink);outline-offset:1px}
+.trip-note,.trip-status{text-align:center;color:var(--ink2);font-size:12px;font-weight:700}
+.trip-status{color:var(--accent-ink)}
+.trip-status:empty{display:none}
+.jelly-next{display:flex;align-items:center;justify-content:center;gap:9px;font-weight:750;color:var(--ink2)}
+.jelly-board{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;border-radius:18px;padding:7px;background:linear-gradient(145deg,#3c346e,#8158af)}
+.trip .jelly-board button[data-move]{display:flex;flex-direction:column-reverse;gap:3px;justify-content:flex-start;padding:0;border-radius:10px;background:#130f402e;border:0;aspect-ratio:1/5.55;opacity:1;overflow:hidden;box-shadow:none}
+.jelly-cube{width:100%;aspect-ratio:1.15;display:grid;place-items:center;font-size:16px;font-weight:900;color:#342343;border-radius:11px;background:linear-gradient(150deg,#fffc,transparent 54%),hsl(var(--hue),85%,77%);box-shadow:inset 0 -4px 0 #380c4929,inset 0 2px 1px #fffb}
+.jelly-next .jelly-cube{width:44px}
+.jelly-cube{position:relative}
+.jelly-cube::before{content:"";position:absolute;top:9%;left:11%;width:17%;height:8%;background:#fffc;border-radius:50%;transform:rotate(-19deg)}
+@keyframes jelly-join{from{transform:scale(.82,1.15)}65%{transform:scale(1.06,.91)}}
+@media(prefers-reduced-motion:no-preference){.jelly-merged{animation:jelly-join .19s ease-out}}
+.scooping .jelly-cube:last-child{outline:2px dashed white;outline-offset:-4px}
+.trip-jelly .jelly-board{position:relative;isolation:isolate;background:linear-gradient(#907ed9,#efc0e4 78%,#ffc9bb)}
+.trip-jelly .jelly-board::before{content:"";position:absolute;inset:0;z-index:-1;background:radial-gradient(ellipse 26% 13% at 4% 28%,#ffffff88 60%,transparent 62%),radial-gradient(ellipse 24% 10% at 22% 30%,#ffffff88 60%,transparent 62%),radial-gradient(ellipse 35% 14% at 90% 67%,#fff8 60%,transparent 62%),radial-gradient(circle at 77% 18%,#ffe098 0 7%,#ffd3cf88 7% 10%,transparent 10%)}
+.trip-jelly .jelly-board button[data-move]{background:#47356f40;outline:1px solid #ffffff38}
+.jelly-board .jelly-cube{padding-top:7px;line-height:1;font-size:15px}
+.jelly-board .jelly-cube::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 40% 21%,#553858 1.5px,transparent 2px),radial-gradient(circle at 60% 21%,#553858 1.5px,transparent 2px),radial-gradient(ellipse 4% 5% at 50% 25%,#864566 83%,transparent 100%)}
+@media(prefers-reduced-motion:no-preference){.trip button[data-move]:enabled:active{transform:scale(.97)}}

@@ -746,7 +746,7 @@ export default {
 
     function finishGame(winFlag = false, reason = '') {
       if (phase === 'over') return;
-      phase = 'over';
+      phase = 'over'; api.running?.(false);
       cart.holding = false;
       jumpBtn.classList.remove('mc-down');
       tick.stop();
@@ -1169,17 +1169,45 @@ export default {
       if (phase === 'playing') draw();
     });
 
+    // One repeating strip per parallax layer. Paint at native pixel-art resolution.
+    let cavern;
+    function layers(b) {
+      if (cavern?.biome === b) return cavern;
+      const far = doc.createElement('canvas'), mid = doc.createElement('canvas');
+      far.width = W + 128; mid.width = W + 96; far.height = mid.height = H;
+      const a = far.getContext('2d'), p = mid.getContext('2d');
+      a.fillStyle = b.sky0; a.fillRect(0, 0, far.width, H);
+      a.fillStyle = b.sky1;
+      for (let j = 0; j < H; j += 6) {
+        a.globalAlpha = Math.min(1, j / 105);
+        a.fillRect(0, j, far.width, 6);
+      }
+      for (let x = 0; x < far.width; x += 64) {
+        a.fillStyle = b.far;
+        a.fillRect(x, 0, 26, 20); a.fillRect(x+6, 20, 14, 12); a.fillRect(x+10, 32, 6, 8);
+        a.fillRect(x+36, 0, 18, 14); a.fillRect(x+41, 14, 8, 8);
+        a.fillRect(x, H-36, 44, 36); a.fillRect(x+8, H-46, 28, 12);
+        a.fillStyle = b.accent; a.globalAlpha = .42;
+        a.fillRect(x+11, 28, 2, 9); a.fillRect(x+44, 18, 2, 3);
+        a.globalAlpha = 1;
+      }
+      for (let x = 12; x < mid.width; x += 96) {
+        p.fillStyle = b.mid; p.fillRect(x, 0, 8, H); p.fillRect(x-4,16,16,4);
+        p.fillRect(x+3, 20, 2, 26);
+        p.fillStyle = b.accent; p.globalAlpha = .18; p.fillRect(x-3,43,14,13);
+        p.globalAlpha = 1; p.fillRect(x+1,46,6,7); p.fillStyle = '#fff3cb'; p.fillRect(x+2,47,2,4);
+      }
+      return cavern = {far, mid, biome: b};
+    }
+
     function draw() {
       if (!g) return;
       const b = currentBiome();
       g.save();
       if (shakeSec > 0) g.translate(Math.round((Math.random() - 0.5) * 4), Math.round((Math.random() - 0.5) * 4));
 
-      // Two-band sky fill
-      g.fillStyle = b.sky0;
-      g.fillRect(0, 0, W, 90);
-      g.fillStyle = b.sky1;
-      g.fillRect(0, 90, W, H - 90);
+      const {far, mid} = layers(b);
+      g.drawImage(far, -(Math.floor(camX * .22) % 128), 0);
 
       // Ambient biome particles (stars / snow / embers)
       g.fillStyle = b.lava ? '#ffa94d' : b.id === 'ice' ? '#e7f5ff' : b.accent;
@@ -1192,19 +1220,6 @@ export default {
         g.fillRect(sx, sy, blink, blink);
       }
       g.globalAlpha = 1;
-
-      // Far parallax cavern silhouettes
-      g.fillStyle = b.far;
-      const farOff = Math.floor(camX * 0.22) % 64;
-      for (let x = -farOff - 64; x < W + 64; x += 64) {
-        g.fillRect(x, 0, 26, 20);
-        g.fillRect(x + 6, 20, 14, 12);
-        g.fillRect(x + 10, 32, 6, 8);
-        g.fillRect(x + 36, 0, 18, 14);
-        g.fillRect(x + 41, 14, 8, 8);
-        g.fillRect(x, H - 36, 44, 36);
-        g.fillRect(x + 8, H - 46, 28, 12);
-      }
 
       // Whale silhouette in Whale River biome
       if (b.bubbles) {
@@ -1219,13 +1234,7 @@ export default {
         g.fillRect(Math.round(wx) + 8, wy + 5, 3, 3);
       }
 
-      // Mid parallax support pillars
-      g.fillStyle = b.mid;
-      const midOff = Math.floor(camX * 0.45) % 96;
-      for (let x = -midOff - 96; x < W + 96; x += 96) {
-        g.fillRect(x, 0, 8, H);
-        g.fillRect(x - 4, 16, 16, 4);
-      }
+      g.drawImage(mid, -(Math.floor(camX * .45) % 96), 0);
 
       // Lava pool
       if (b.lava) {
@@ -1468,12 +1477,12 @@ export default {
       api.score(0);
       syncHud(true);
       if (autoStart) {
-        phase = 'playing';
+        phase = 'playing'; api.running?.(true);
         renderOverlay();
         draw();
         tick.start();
       } else {
-        phase = 'ready';
+        phase = 'ready'; api.running?.(false);
         draw();
         renderOverlay();
       }
@@ -1545,6 +1554,7 @@ export default {
       pause() {
         if (phase !== 'playing' || !tick.running) return false;
         cart.holding = false;
+        if (landscape) setLandscape(false);
         tick.stop();
       },
       resume() {

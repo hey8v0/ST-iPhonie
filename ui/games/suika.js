@@ -1,7 +1,7 @@
 // 合成大西瓜: drop fruit into a box; two of the same that touch become the next bigger one, two watermelons… no more.
 // Fruit piling over the line for a moment ends the game. Pre-baked offscreen fruit sprites + sub-stepped squared-distance
 // physics keep 60fps butter-smooth even with dense fruit piles on mobile.
-import {canvas, color, loop, rand} from './kit.js';
+import {canvas, color, loop, rand, density} from './kit.js';
 
 const FRUITS = ['🍒', '🍓', '🍇', '🍊', '🍋', '🍎', '🍐', '🍑', '🍍', '🥥', '🍉'];
 const TINTS = ['#ffb3c1', '#ff8fa3', '#c9a7ff', '#ffc078', '#fff3b0', '#ff8787', '#c0eb75', '#ffd8a8', '#fff0b8', '#e9d8c4', '#8ce99a'];
@@ -124,17 +124,38 @@ function buildFruitSprites(doc, k, ratio) {
 
 export default {
   id: 'suika', name: '合成大西瓜', icon: 'melon', art: '🍉', accent: '#40a845', accentLight: '#c3f0a8', note: '两个一样的合成大的', live: true,
-  how: '左右拖动选位置，松手（或点一下）把水果扔下去；两个一样的碰在一起变成更大的，一直合成到西瓜。水果堆过红线就输了。',
+  how: '左右拖动选位置，松手（或点一下）把水果扔下去；相同水果碰到会合成。每合成 3 次就能和下一个水果交换，别让水果堆过红线。',
   make({doc, win, host, api, saved}) {
     const w = Math.min(340, Math.max(240, host.clientWidth || 300)), h = Math.round(w * 1.35), k = w / 320, line = 70 * k;
     const {canvas: c, g} = canvas(doc, w, h);
     c.className = 'game-canvas';
     c.style.touchAction = 'none';
     host.append(c);
-    const ratio = Math.min(2, doc.defaultView?.devicePixelRatio || 1);
+    const ratio = density(win);
+    const reduced = win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    const tools = doc.createElement('div');
+    tools.className = 'fruit-tools';
+    tools.innerHTML = '<span>下一个 <b></b></span><button type="button" class="chip-button"></button>';
+    host.append(tools);
+    const preview = tools.querySelector('b'), swap = tools.querySelector('button');
     const sprites = g ? buildFruitSprites(doc, k, ratio) : null;
     let fruits, next, aim, score, cool, overTime, over, particles = [];
     const pickNext = () => rand(5);
+    let queued, charge, resting = 0, paused = !!saved, acc = 0;
+    function updateTray() {
+      preview.textContent = FRUITS[queued];
+      swap.disabled = charge < 3;
+      swap.textContent = charge >= 3 ? '交换水果' : '合成充能 ' + charge + '/3';
+    }
+    function clampAim() {
+      const rad = SIZE[next] * k;
+      aim = Math.max(rad, Math.min(w - rad, aim));
+    }
+    swap.addEventListener('click', () => {
+      if (over || paused || charge < 3) return;
+      [queued, next] = [next, queued]; charge = 0;
+      clampAim(); updateTray(); draw(); api.sound?.('tap');
+    });
     let cachedRect = null;
     const refreshRect = () => { cachedRect = c.getBoundingClientRect(); return cachedRect; };
 
@@ -148,8 +169,13 @@ export default {
     }
 
     const tick = loop(win, dt => {
-      const totalSteps = Math.min(3, Math.max(1, Math.round(dt / 16.67)));
-      const subDt = Math.min(1.4, (dt / 16.67) / totalSteps);
+      // Integrate on a fixed clock. A 120 Hz display must not double damping and collision passes.
+      acc += Math.min(dt, 50);
+      const totalSteps = Math.floor(acc * .06 + 1e-7);
+      if (!totalSteps) return;
+      dt = totalSteps * (1000 / 60);
+      acc -= dt;
+      for (const f of fruits) { f.oldX = f.x; f.oldY = f.y; }
       cool = Math.max(0, cool - dt);
       for (let i = 0; i < fruits.length; i++) {
         fruits[i].born += dt;
@@ -157,24 +183,25 @@ export default {
       }
       let scoreChanged = false;
       for (let s = 0; s < totalSteps; s++) {
-        const mergedKinds = step(fruits, {w, h, k, dt: subDt});
+        const mergedKinds = step(fruits, {w, h, k});
         for (let m = 0; m < mergedKinds.length; m++) {
           const kind = mergedKinds[m];
           score += (kind + 1) * 2;
+          charge = Math.min(3, charge + 1);
           scoreChanged = true;
           api.sound?.('merge', {value: 2 ** (kind + 1)});
           if (kind === FRUITS.length - 1) api.sound?.('win');
           const newest = fruits[fruits.length - 1];
-          if (newest) spawnJuice(newest.x, newest.y, kind);
+          if (newest && !reduced) spawnJuice(newest.x, newest.y, kind);
         }
       }
-      if (scoreChanged) api.score(score);
+      if (scoreChanged) { api.score(score); updateTray(); }
 
       // Update juice particles in-place
       let pw = 0;
       for (let i = 0; i < particles.length; i++) {
         const p = particles[i];
-        p.x += p.vx; p.y += p.vy; p.vy += 0.12; p.age += dt;
+        p.x += p.vx * totalSteps; p.y += p.vy * totalSteps; p.vy += 0.12 * totalSteps; p.age += dt;
         if (p.age < p.life) particles[pw++] = p;
       }
       particles.length = pw;
@@ -196,12 +223,18 @@ export default {
         return;
       }
       draw();
+      // Keep the loss timer alive while ANY newly dropped fruit still straddles the line.
+      const stable = !cool && !particles.length && !high && !scoreChanged && fruits.every(f =>
+        f.y - SIZE[f.kind] * k >= line && !f.pop &&
+        Math.abs(f.x - f.oldX) + Math.abs(f.y - f.oldY) < .045 * totalSteps);
+      resting = stable ? resting + dt : 0;
+      if (resting > 350) { tick.stop(); api.save?.(); }
     });
 
     function drawFruit(x, y, kind, pop = 0) {
       const spr = sprites?.[kind];
       if (spr) {
-        const scale = pop > 0 ? 1 + Math.sin(pop * Math.PI) * 0.14 : 1;
+        const scale = pop > 0 && !reduced ? 1 + Math.sin(pop * Math.PI) * 0.14 : 1;
         const size = spr.size * scale, half = size * 0.5;
         g.drawImage(spr.canvas, x - half, y - half, size, size);
         return;
@@ -213,6 +246,7 @@ export default {
     function draw() {
       if (!g) return;
       g.fillStyle = color(host, '--card2', '#fff8ef'); g.fillRect(0, 0, w, h);
+      g.fillStyle = 'rgba(252,165,96,.12)'; g.fillRect(0, 0, w, line);
       g.strokeStyle = '#ff6b6b'; g.setLineDash([6, 6]); g.globalAlpha = overTime ? 0.9 : 0.4;
       g.beginPath(); g.moveTo(0, line); g.lineTo(w, line); g.stroke();
       g.setLineDash([]); g.globalAlpha = 1;
@@ -243,27 +277,36 @@ export default {
       return Math.max(rad, Math.min(w - rad, (e.clientX - r.left) / r.width * w));
     };
     let down = false;
-    c.addEventListener('pointerdown', e => { if (over) return; refreshRect(); down = true; aim = toX(e); c.setPointerCapture?.(e.pointerId); });
-    c.addEventListener('pointermove', e => { if (over || (!down && e.pointerType !== 'mouse')) return; aim = toX(e); });
+    function aimAt(e) {
+      aim = toX(e);
+      if (!tick.running && !aimFrame) aimFrame = win.requestAnimationFrame(() => { aimFrame = 0; if (!tick.running) draw(); });
+    }
+    let aimFrame = 0;
+    c.addEventListener('pointerdown', e => { if (over || paused) return; refreshRect(); down = true; aimAt(e); c.setPointerCapture?.(e.pointerId); });
+    c.addEventListener('pointermove', e => { if (paused || over || (!down && e.pointerType !== 'mouse')) return; aimAt(e); });
     c.addEventListener('pointerup', e => { if (!down || over) return; down = false; aim = toX(e); drop(); });
     c.addEventListener('pointercancel', () => { down = false; });
 
     function drop() {
-      if (cool) return;
+      if (cool || paused || over) return;
+      resting = 0; tick.start();
       fruits.push({x: aim, y: line - SIZE[next] * k - 6, vx: 0, vy: 0, kind: next, born: 0, pop: 0});
-      next = pickNext(); cool = 420; api.sound?.('drop');
+      next = queued; queued = pickNext(); clampAim(); updateTray(); cool = 420; api.sound?.('drop');
     }
-    function restart() { fruits = []; particles = []; next = pickNext(); aim = w / 2; score = 0; cool = 0; overTime = 0; over = false; api.score(0); tick.start(); }
+    function restart() { fruits = []; particles = []; next = pickNext(); aim = w / 2; score = 0; cool = 0; overTime = 0; over = false; tick.stop(); down = paused = false; acc = resting = 0;
+      charge = 3; queued = pickNext(); updateTray(); api.score(0); draw(); }
     if (saved?.fruits) {
-      fruits = saved.fruits.map(f => ({...f, vx: 0, vy: 0, born: 2000, pop: 0}));
+      const scale = saved.width ? w / saved.width : 1;
+      fruits = saved.fruits.map(f => ({...f, x: f.x * scale, y: f.y * scale, vx: (f.vx || 0) * scale, vy: (f.vy || 0) * scale, born: f.born ?? 2000, pop: 0}));
+      queued = saved.queued ?? pickNext(); charge = saved.charge ?? 3; updateTray();
       next = saved.next ?? pickNext(); aim = w / 2; score = Number(saved.score) || 0; cool = 0; overTime = 0; over = false;
       api.score(score); draw();
     } else restart();
     return {
-      restart, state: () => over ? null : {fruits: fruits.map(f => ({x: f.x, y: f.y, kind: f.kind})), next, score},
-      pause() { if (over || !tick.running) return false; tick.stop(); }, resume() { if (!over) tick.start(); },
-      key(e) { if (e.key === 'ArrowLeft') aim = Math.max(SIZE[next] * k, aim - 14); else if (e.key === 'ArrowRight') aim = Math.min(w - SIZE[next] * k, aim + 14); else if (e.key === ' ' || e.key === 'ArrowDown') drop(); else return false; return true; },
-      dispose() { tick.stop(); c.remove(); },
+      restart, state: () => over ? null : {fruits: fruits.map(({x,y,kind,vx,vy,born}) => ({x,y,kind,vx,vy,born})), next, queued, charge, width: w, score},
+      pause() { if (over || paused) return false; down = false; paused = true; tick.stop(); }, resume() { paused = false; if (!over) tick.start(); },
+      key(e) { if (e.key === 'ArrowLeft') aim = Math.max(SIZE[next] * k, aim - 14); else if (e.key === 'ArrowRight') aim = Math.min(w - SIZE[next] * k, aim + 14); else if (e.key === ' ' || e.key === 'ArrowDown') drop(); else return false; if (!tick.running) draw(); return true; },
+      dispose() { tick.stop(); if (aimFrame) win.cancelAnimationFrame(aimFrame); c.remove(); },
     };
   },
 };

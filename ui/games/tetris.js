@@ -117,7 +117,7 @@ export default {
         if (!what) return false;
         act(what); return true;
       },
-      pause() { if (over || !tick.running) return false; tick.stop(); },
+      pause() { if (over || !tick.running) return false; stopPad(); tick.stop(); },
       resume() { if (!over) { wait = 400; tick.start(); } },
       dispose() { tick.stop(); stopPad(); host.innerHTML = ''; },
     };

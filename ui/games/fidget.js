@@ -49,7 +49,7 @@ export default {
     let autoTimer = 0;
     let toggleStates = [false, true, false];
     let dialSteps = [0, 0, 0];
-    let jellyLoop = null;
+    let jellyLoop = null, blinkTimer = 0;
 
     function addCount(n = 1) {
       count += n;
@@ -57,6 +57,7 @@ export default {
     }
 
     function stopTimers() {
+      win.clearTimeout(blinkTimer); blinkTimer = 0;
       if (autoTimer) { win.clearInterval(autoTimer); autoTimer = 0; }
       if (jellyLoop) { jellyLoop.stop(); jellyLoop = null; }
     }
@@ -295,8 +296,12 @@ export default {
       });
       let drag = null;
       let blink = 0;
+      const speeds = new Float32Array(N);
+      const pts = nodes.map(n => ({x: 0, y: 0, dx: Math.cos(n.a), dy: Math.sin(n.a)}));
+      const wake = () => { win.clearTimeout(blinkTimer); jellyLoop?.start(); };
 
       const poke = (px, py, strength = 22, sound = true) => {
+        wake(); blink = 0;
         const dx = px - cx, dy = py - cy;
         const dist = Math.hypot(dx, dy);
         const angle = Math.atan2(dy, dx);
@@ -314,13 +319,15 @@ export default {
         }
       };
 
+      let rect;
       const localPos = e => {
-        const r = c.getBoundingClientRect();
+        const r = rect || (rect = c.getBoundingClientRect());
         return {x: (e.clientX - r.left) * (w / Math.max(1, r.width)), y: (e.clientY - r.top) * (h / Math.max(1, r.height))};
       };
       c.addEventListener('pointerdown', e => {
         e.preventDefault();
         c.setPointerCapture?.(e.pointerId);
+        rect = null;
         const p = localPos(e);
         drag = p;
         poke(p.x, p.y, 26, true);
@@ -355,13 +362,15 @@ export default {
         blink = (blink + dt) % 4.2;
         // Spring-mass ring physics with neighbor coupling
         const k = 115, damp = 0.86, couple = 24;
-        const nextVr = nodes.map((n, i) => {
+        const friction = Math.pow(damp, dt * 60);
+        for (let i = 0; i < N; i++) {
+          const n = nodes[i];
           const prev = nodes[(i - 1 + N) % N], next = nodes[(i + 1) % N];
           const force = (baseR - n.r) * k + ((prev.r + next.r) * 0.5 - n.r) * couple;
-          return (n.vr + force * dt) * Math.pow(damp, dt * 60);
-        });
+          speeds[i] = (n.vr + force * dt) * friction;
+        }
         for (let i = 0; i < N; i++) {
-          nodes[i].vr = nextVr[i];
+          nodes[i].vr = speeds[i];
           nodes[i].r = Math.max(32, Math.min(104, nodes[i].r + nodes[i].vr * dt));
         }
         if (!g) return;
@@ -373,7 +382,10 @@ export default {
         g.ellipse(cx, cy + baseR + 10, baseR * 0.82, 10, 0, 0, Math.PI * 2);
         g.fill();
         // Smooth closed spline through radial nodes
-        const pts = nodes.map(n => ({x: cx + Math.cos(n.a) * n.r, y: cy + Math.sin(n.a) * n.r}));
+        for (let i = 0; i < N; i++) {
+          pts[i].x = cx + pts[i].dx * nodes[i].r;
+          pts[i].y = cy + pts[i].dy * nodes[i].r;
+        }
         g.beginPath();
         for (let i = 0; i < N; i++) {
           const p0 = pts[i], p1 = pts[(i + 1) % N];
@@ -415,6 +427,12 @@ export default {
         g.beginPath();
         g.arc(cx, cy + 5, 6, 0.15 * Math.PI, 0.85 * Math.PI);
         g.stroke();
+        if (!drag && !closed && nodes.every(n => Math.abs(n.vr) < .15 && Math.abs(n.r - baseR) < .1)) {
+          jellyLoop.stop();
+          if (!win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) {
+            blinkTimer = win.setTimeout(() => { blink = 4.02; wake(); }, 4000);
+          }
+        }
       });
       jellyLoop.start();
     }
