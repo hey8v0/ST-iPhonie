@@ -141,19 +141,21 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
   const replyOn = () => api.getState().moments.replyToMe !== false;
 
   function newPost() {
-    let chosen = '';
+    let chosen = '', caption = '';
     const d = sheet('发动态', `${field('这一刻的想法', textArea('text', '', 'rows="4" maxlength="2000" placeholder="写点什么…"'))}
       <div data-moment-attach></div>
       <div class="actions">${btn('send-post', icon('send') + '发表', 'primary')}</div>`, {
       'pick-photo': async () => {
+        caption = d.body.querySelector('[data-field=imageCaption]')?.value ?? caption;
         const id = await pickReplacement(ctx, api, {title:'选择动态配图', device:false, over:true, selected:chosen});
         if (id) { chosen = id; showPhoto(); }
       },
-      'remove-photo': () => { chosen = ''; showPhoto(); },
+      'remove-photo': () => { chosen = ''; caption = ''; showPhoto(); },
       'send-post': async () => {
         const text = d.body.querySelector('[data-field=text]').value.trim();
+        const imageCaption = chosen ? (d.body.querySelector('[data-field=imageCaption]')?.value ?? caption).trim() : '';
         if (!text && !chosen) throw Error('写点什么，或者选一张照片');
-        const made = await api.postMoment({text, ...(chosen ? {photoId: chosen} : {})});
+        const made = await api.postMoment({text, ...(chosen ? {photoId: chosen} : {}), ...(imageCaption ? {imageCaption} : {})});
         d.close();
         if (replyOn() && api.momentsReact) background(api.momentsReact(made.id), () => '朋友们看到了你的动态');
         else render();
@@ -161,7 +163,7 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
     });
     function showPhoto() {
       const box = d.body.querySelector('[data-moment-attach]'), id = chosen;
-      box.innerHTML = `${id ? '<div class="moment-photo"><img alt="已选的配图"></div>' : ''}
+      box.innerHTML = `${id ? `<div class="moment-photo"><img alt="已选的配图"></div>${field('图片说明（可选）', input('imageCaption', caption, 'text', 'maxlength="200" placeholder="支持看图的模型会直接看图；纯文字模型靠这句话了解画面"'))}` : ''}
         <div class="actions">${btn('pick-photo', icon('image') + (id ? '换一张' : '选择配图'), 'secondary small')}${id ? btn('remove-photo', '移除配图', 'text-button small') : ''}</div>`;
       if (id) listURL(id).then(url => {
         if (url && d.live && id === chosen) box.querySelector('img').src = url;

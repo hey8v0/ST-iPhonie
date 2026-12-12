@@ -23,3 +23,34 @@
 @media (prefers-reduced-motion:reduce){
   .role-jump-btn{transition:none}
 }
+
+/* 从人设和世界书一键提取角色弹框 */
+.role-extract-wrap{display:flex;flex-direction:column;gap:10px}
+.role-extract-label{font:600 12px/1.3 inherit;color:var(--ink2);padding:0 2px}
+.role-extract-group{margin:0;overflow:hidden}
+.role-extract-source{display:flex;align-items:center;gap:10px;min-height:46px;padding:10px 12px;cursor:pointer;border-bottom:1px solid var(--line)}
+.role-extract-source:last-child{border-bottom:none}
+.role-extract-source.is-disabled{opacity:.55;cursor:default}
+.role-extract-source input[type="checkbox"]{flex:none;width:18px;height:18px;accent-color:var(--accent-btn)}
+.role-extract-source span{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.role-extract-source strong{font:600 13.5px/1.3 inherit;color:var(--ink);overflow-wrap:anywhere}
+.role-extract-source small{font:500 11.5px/1.3 inherit;color:var(--ink2)}
+.role-extract-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.role-extract-summary{font:600 12.5px/1.35 inherit;color:var(--ink)}
+.role-extract-links{display:flex;align-items:center;gap:8px;flex:none}
+.role-extract-links .text-button{min-height:32px;padding:2px 6px;font-size:12px}
+.role-extract-list{margin:0;max-height:46vh;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.role-extract-item{display:flex;align-items:flex-start;gap:10px;min-height:48px;padding:10px 12px;border-bottom:1px solid var(--line);cursor:pointer}
+.role-extract-item:last-child{border-bottom:none}
+.role-extract-item.is-existing{opacity:.62;cursor:default}
+.role-extract-item input[type="checkbox"]{flex:none;width:18px;height:18px;margin-top:2px;accent-color:var(--accent-btn)}
+.role-extract-main{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1}
+.role-extract-head{display:flex;align-items:center;flex-wrap:wrap;gap:5px}
+.role-extract-head strong{font:700 14px/1.25 inherit;color:var(--ink);overflow-wrap:anywhere}
+.role-extract-sub{font:500 11.5px/1.3 inherit;color:var(--ink2);overflow-wrap:anywhere}
+.role-extract-desc{font:400 12.5px/1.45 inherit;color:var(--ink);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.role-extract-look{font-size:11px;line-height:1.35;color:var(--accent-ink);overflow-wrap:anywhere}
+@media (max-width:340px){
+  .role-extract-bar{flex-direction:column;align-items:flex-start}
+  .role-extract-wrap .actions{flex-direction:column;align-items:stretch}
+}

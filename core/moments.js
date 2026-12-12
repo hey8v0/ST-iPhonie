@@ -28,9 +28,11 @@ export function normalizeMoments(value) {
 const fill = (template, values) => String(template).replace(/\{\{(.+?)\}\}/g, (m, key) => values[key.trim()] ?? m);
 const who = (name, user) => name === 'me' ? user : name;
 
-/** A post as the model reads it: author, text, picture, likes and comments. */
+/** A post as the model reads it: author, text, picture description, likes and comments. */
 export function postLines(post, user) {
-  const lines = [`${who(post.author, user)}：${post.text}${post.photoId || post.imageTags ? '（配了图）' : ''}`];
+  const picDesc = String(post.imageCaption || post.imageTags || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+  const picNote = picDesc ? `（配图：${picDesc}）` : (post.photoId || post.imageTags ? '（配了图）' : '');
+  const lines = [`${who(post.author, user)}：${post.text}${picNote}`];
   if (post.likes?.length) lines.push(`  赞：${post.likes.map(n => who(n, user)).join('、')}`);
   for (const c of post.comments || []) lines.push(`  ${who(c.from, user)}${c.to ? ' 回复 ' + who(c.to, user) : ''}：${c.text}`);
   return lines.join('\n');
@@ -40,7 +42,7 @@ export function postLines(post, user) {
  * The request for moments, with the chat preset's rules used in 朋友圈. mode 'posts': new posts from the people; 'react': reactions to one post (the user's new post);
  * 'reply': answers to the user's comment on a post. people: [{name, persona, card}]. recent: latest posts, for variety.
  */
-export function buildMomentsRequest({prompts = {}, preset, mode = 'posts', people, story = [], user = '我', userPersona = '', recent = [], post = null, comment = null, images = true, lore = '', memory = '', earlier = ''}) {
+export function buildMomentsRequest({prompts = {}, preset, mode = 'posts', people, story = [], user = '我', userPersona = '', recent = [], post = null, comment = null, images = true, lore = '', memory = '', earlier = '', picture = ''}) {
   const values = {'用户': user};
   const rules = preset.entries.filter(e => e.enabled && e.text.trim() && (e.use || []).includes('moments')).filter(e => images || e.id !== 'm-picture').map(e => fill(e.text, values));
   const now = {'刷新': mode === 'posts', '回应': mode === 'react', '回复': mode === 'reply'};
@@ -51,7 +53,10 @@ export function buildMomentsRequest({prompts = {}, preset, mode = 'posts', peopl
     '出图': images, '名单': people.map(p => p.name).join('、')});
   const ask = promptText(prompts, 'moments', 'ask', {...now, '用户': user, '人数': preset.posts,
     '动态': mode === 'posts' ? '' : postLines(post, user), '评论': mode === 'reply' ? comment.text : '', '回复谁': mode === 'reply' && comment.to ? who(comment.to, user) : ''});
-  return [{role: 'system', content: system}, {role: 'user', content: ask}];
+  const userContent = picture
+    ? [{type: 'text', text: ask + '\n（该条动态的配图已附在下方，请结合图片中的真实画面细节来点赞和评论，不要凭空编造图中没有的内容。）'}, {type: 'image_url', image_url: {url: picture}}]
+    : ask;
+  return [{role: 'system', content: system}, {role: 'user', content: userContent}];
 }
 
 const LINE = /^\s*(?:[-*•]\s*)?[【\[]\s*(动态|配图|赞|点赞|评论)\s*[】\]]\s*(.*)$/;

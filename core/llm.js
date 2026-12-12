@@ -159,7 +159,9 @@ export async function streamText(response, info = {}) {
 
 /** A readable reason for a failed request. The key is never part of it. */
 export function failure(status, body, key = '') {
-  if (/CORS proxy is disabled/i.test(typeof body === 'string' ? body : JSON.stringify(body))) return Error('酒馆的跨域代理未开启：在 config.yaml 里把 enableCorsProxy 改成 true，然后重启酒馆');
+  const rawText = typeof body === 'string' ? body : JSON.stringify(body);
+  if (/CORS proxy is disabled/i.test(rawText)) return Error('酒馆的跨域代理未开启：在 config.yaml 里把 enableCorsProxy 改成 true，然后重启酒馆');
+  if (status === 401 && /basicAuthUser|config\.yaml/i.test(rawText)) return Error('文字模型：酒馆开启了账号密码登录（Basic Auth），不能把 API 密钥放进 /proxy/ 请求头；请把连接方式改为「经酒馆后端转发」或「使用酒馆连接配置」，不要手填 /proxy/ 地址');
   let detail = '';
   try { const json = typeof body === 'string' ? JSON.parse(body) : body; detail = json?.error?.message || json?.message || json?.detail || ''; } catch { detail = String(body || ''); }
   detail = redactSecrets(detail, [key]).slice(0, 300);
@@ -192,13 +194,26 @@ const thoughtOnly = finish => Error(finish === 'length'
 // and its error answers (a wrong key or model) carry no CORS header, so the browser cannot read them either: both look
 // like "cannot connect". Chatting itself is allowed from web pages.
 const ARK = /volces\.com|volcengine/i;
+const ARK_CODING = /volces\.com\/api\/coding/i;
 const ARK_MODEL = '火山方舟没有模型列表：在「模型」里直接填推理接入点 ID（ep- 开头）或模型名（比如 doubao-seed-1-6-250615），在火山方舟控制台的「在线推理」或「开通管理」里能看到';
+const ARK_CODING_MODEL = '火山方舟 Coding Plan 没有公开模型列表：请在「模型」里直接填套餐支持的模型名（如 ark-code-latest、doubao-seed-2.0-code 等，以火山方舟控制台为准），使用 Coding Plan 专属 API Key，连接方式建议选「经酒馆后端转发」或「使用酒馆连接配置」';
+const TAVERN_CHAT_URL = '/api/backends/chat-completions/generate';
+const TAVERN_MODELS_URL = '/api/backends/chat-completions/status';
+function tavernCustomFields(base, key) {
+  return {
+    chat_completion_source: 'custom',
+    custom_url: base,
+    custom_include_headers: JSON.stringify({Authorization: key ? 'Bearer ' + key : ''}),
+  };
+}
 export async function customRequest({text, key, prompt, responseLength, fetch: send = globalThis.fetch, signal, details = false, onProgress}) {
-  const base = apiBase(text.url, text.proxy === true), viaProxy = base.startsWith('/proxy/'), body = chatBody(text, prompt, responseLength);
+  const explicitProxy = !!proxyAddress(text.url);
+  const viaTavern = text.proxy === true && !explicitProxy;
+  const base = apiBase(text.url, false), viaProxy = explicitProxy, body = chatBody(text, prompt, responseLength);
   const meta = {requestedModel: text.model};
   const finish = answer => details ? {text: answer, meta} : answer;
   const checkProxyHtml = raw => {
-    if (viaProxy && noTavernProxy(raw)) throw Error('文字模型：当前酒馆没有代理转发功能（例如 TauriTavern），请改回「浏览器直连」');
+    if ((viaProxy || viaTavern) && noTavernProxy(raw)) throw Error('文字模型：当前酒馆没有代理转发功能（例如 TauriTavern），请改回「浏览器直连」');
   };
   const post = async stream => {
     const idle = new AbortController();
@@ -210,16 +225,30 @@ export async function customRequest({text, key, prompt, responseLength, fetch: s
     // Stopped by the user: said as such, not as too slow.
     const late = () => signal?.aborted ? Object.assign(Error('已停止'), {name: 'AbortError'}) : tooSlow(stream, !!whole?.aborted);
     let response;
+    const endpoint = viaTavern ? TAVERN_CHAT_URL : base + '/chat/completions';
+    let payload;
+    if (viaTavern) {
+      const {enable_thinking, thinking, ...stdBody} = body;
+      const extraBody = enable_thinking === false || thinking ? {enable_thinking, thinking} : null;
+      payload = {...tavernCustomFields(base, key), ...stdBody, stream, ...(extraBody ? {custom_include_body: JSON.stringify(extraBody)} : {})};
+    } else {
+      payload = {...body, stream};
+    }
+    const headers = viaTavern
+      ? {'Content-Type': 'application/json'}
+      : {'Content-Type': 'application/json', ...(key ? {Authorization: 'Bearer ' + key} : {})};
     try {
-      response = await send(base + '/chat/completions', {method: 'POST', headers: {'Content-Type': 'application/json', ...(key ? {Authorization: 'Bearer ' + key} : {})}, body: JSON.stringify({...body, stream}),
+      response = await send(endpoint, {method: 'POST', headers, body: JSON.stringify(payload),
         signal: signals.length > 1 && AbortSignal.any ? AbortSignal.any(signals) : idle.signal});
       if (viaProxy) response = unauthorizedBack(response);
     } catch (error) {
       clearTimeout(timer);
       if (error?.name === 'AbortError' || error?.name === 'TimeoutError') throw late();
+      if (viaTavern) throw Error('文字模型：经酒馆后端转发连不上这个接口。请确认酒馆正在运行且接口地址无误');
       if (viaProxy) throw Error('文字模型：经酒馆代理连不上这个接口。请确认酒馆正在运行、接口地址无误，且 config.yaml 里已开启 enableCorsProxy: true');
+      if (ARK_CODING.test(base)) throw Error('文字模型：浏览器无法直连火山方舟 Coding Plan（跨域或请求头受限）。请把连接方式改为「经酒馆后端转发」或「使用酒馆连接配置」，并确认使用的是 Coding Plan 专属地址（https://ark.cn-beijing.volces.com/api/coding/v3）与专属密钥');
       if (ARK.test(base)) throw Error('文字模型：火山方舟没有回答。它在密钥不对、模型名不对、没开通这个模型时返回的错误浏览器读不到，看起来就像连不上：请检查密钥，以及「模型」填的是不是推理接入点 ID（ep- 开头）或开通了的模型名');
-      throw Error('文字模型：连不上这个接口。可能是地址写错了，或者这个接口不允许网页直接访问（CORS），可以试试切换为「经酒馆后端代理」');
+      throw Error('文字模型：连不上这个接口。可能是地址写错了，或者这个接口不允许网页直接访问（CORS），可以试试切换为「经酒馆后端转发」');
     }
     /** Reads the answer while the timer keeps watch; clears it whatever happens. */
     const read = async work => {
@@ -234,6 +263,13 @@ export async function customRequest({text, key, prompt, responseLength, fetch: s
     checkProxyHtml(raw);
     let json;
     try { json = JSON.parse(raw); } catch { throw Error('文字模型：接口返回的不是 JSON，地址可能填错了'); }
+    // SillyTavern's /api/backends/chat-completions/generate returns HTTP 200 with { error } when upstream fails.
+    if (json?.error) {
+      const code = Number(json.error?.code || json.error?.status);
+      if (code >= 400 && code < 600) throw failure(code, json, key);
+      const msg = redactSecrets(String(json.error?.message || (typeof json.error === 'string' ? json.error : '') || '服务商返回错误'), [key]).slice(0, 300);
+      throw Error(`文字模型：${msg}`);
+    }
     if (details) responseMetadata(json, meta);
     let reply = '';
     try { reply = replyText(json); } catch { /* no text */ }
@@ -249,6 +285,7 @@ export async function customRequest({text, key, prompt, responseLength, fetch: s
   else if (!first.response.ok) {
     const raw = await first.read(() => first.response.text());
     checkProxyHtml(raw);
+    if (viaTavern && first.response.status === 404 && !/model/i.test(raw)) throw Error('文字模型：当前酒馆没有后端转发接口（/api/backends/chat-completions/generate），请更新酒馆或改用「浏览器直连」');
     // An API that refuses streaming: asked the ordinary way.
     if (!(first.response.status === 400 || first.response.status === 422) || !/stream/i.test(raw)) throw failure(first.response.status, raw, key);
   } else if (/json/i.test(first.response.headers?.get?.('content-type') || '')) {
@@ -268,6 +305,7 @@ export async function customRequest({text, key, prompt, responseLength, fetch: s
   const second = await post(false);
   const raw = await second.read(() => second.response.text());
   checkProxyHtml(raw);
+  if (viaTavern && second.response.status === 404 && !/model/i.test(raw)) throw Error('文字模型：当前酒馆没有后端转发接口（/api/backends/chat-completions/generate），请更新酒馆或改用「浏览器直连」');
   if (!second.response.ok) throw failure(second.response.status, raw, key);
   const reply = fromJson(raw);
   if (!reply) throw Error('文字模型：接口没有返回内容（流式请求和普通请求都试过了）');
@@ -337,31 +375,46 @@ export async function tavernProfileRequest({context, text, prompt, responseLengt
   }
 }
 
-/** Model ids the API lists (GET /models): for picking a model and checking the connection. Listing costs nothing. */
+/** Model ids the API lists (GET /models, or POST /api/backends/chat-completions/status via tavern): for picking a model and checking the connection. Listing costs nothing. */
 export async function listModels({text, key, onModels, fetch: send = globalThis.fetch}) {
-  const base = apiBase(text.url, text.proxy === true), viaProxy = base.startsWith('/proxy/');
+  const explicitProxy = !!proxyAddress(text.url);
+  const viaTavern = text.proxy === true && !explicitProxy;
+  const base = apiBase(text.url, false), viaProxy = explicitProxy;
   let response, raw;
   // Some APIs (火山方舟 among them) have no list of models: the model is written by hand then.
   // 火山方舟 has none to read: said at once, without asking.
+  if (ARK_CODING.test(base)) throw Error('文字模型：' + ARK_CODING_MODEL);
   if (ARK.test(base)) throw Error('文字模型：' + ARK_MODEL);
   const byHand = '这个接口读不出模型列表：在「模型」里直接填模型名就行（接口的文档或控制台里能找到）';
   try {
     await withTimeout(async signal => {
-      response = await send(base + '/models', {signal, headers: key ? {Authorization: 'Bearer ' + key} : {}});
-      if (viaProxy) response = unauthorizedBack(response);
+      if (viaTavern) {
+        response = await send(TAVERN_MODELS_URL, {
+          method: 'POST',
+          signal,
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify(tavernCustomFields(base, key)),
+        });
+      } else {
+        response = await send(base + '/models', {signal, headers: key ? {Authorization: 'Bearer ' + key} : {}});
+        if (viaProxy) response = unauthorizedBack(response);
+      }
       raw = await response.text();
     }, 60000);
   } catch (error) {
     if (['AbortError', 'TimeoutError'].includes(error?.name)) throw Error('文字模型：读取模型列表等太久了，请稍后重试，或直接填写模型名');
+    if (viaTavern) throw Error('文字模型：经酒馆后端转发连不上这个接口。请确认酒馆正在运行且接口地址无误');
     if (viaProxy) throw Error('文字模型：经酒馆代理连不上这个接口。请确认酒馆正在运行、接口地址无误，且 config.yaml 里已开启 enableCorsProxy: true');
-    throw Error('文字模型：连不上这个接口。可能是地址写错了，或者这个接口不允许网页直接访问（CORS），可以试试切换为「经酒馆后端代理」');
+    throw Error('文字模型：连不上这个接口。可能是地址写错了，或者这个接口不允许网页直接访问（CORS），可以试试切换为「经酒馆后端转发」');
   }
-  if (viaProxy && noTavernProxy(raw)) throw Error('文字模型：当前酒馆没有代理转发功能（例如 TauriTavern），请改回「浏览器直连」');
+  if ((viaProxy || viaTavern) && noTavernProxy(raw)) throw Error('文字模型：当前酒馆没有代理转发功能（例如 TauriTavern），请改回「浏览器直连」');
   if (!response.ok && /CORS proxy is disabled/i.test(raw)) throw failure(response.status, raw, key);
+  if (viaTavern && response.status === 404) throw Error('文字模型：当前酒馆没有后端转发接口，请改回「浏览器直连」或直接填写模型名');
   if (response.status === 404 || response.status === 405) throw Error('文字模型：' + byHand);
   if (!response.ok) throw failure(response.status, raw, key);
   let json;
   try { json = JSON.parse(raw); } catch { throw Error('文字模型：' + byHand); }
+  if (viaTavern && json?.error) throw Error('文字模型：经酒馆转发读不到模型列表，请检查接口地址和密钥（也可以直接手填模型名）');
   const list = Array.isArray(json?.data) ? json.data : Array.isArray(json?.models) ? json.models : Array.isArray(json) ? json : [];
   if (!list.length) throw Error('文字模型：' + byHand);
   onModels?.(list);

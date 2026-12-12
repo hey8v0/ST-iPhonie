@@ -1864,7 +1864,7 @@ export class TTSBackend {
             return { blob: made.blob, seed: -1, params: { model: draw.gpt.model, width: p.width, height: p.height }, prompt: made.text, refs: sent.length, ...(roles ? { faces: sent.map(r => r.label).filter(Boolean), dropped: !sent.length } : {}) };
         }
         const c = comfy || draw.comfy, seed = p.seed >= 0 ? p.seed : Math.floor(Math.random() * 4294967295);
-        const text = comfyPrompt({ prompt, negative, characters });
+        const text = comfyPrompt({ prompt, negative, characters, chunks: draw.chunks || [], random: Math.random });
         const graph = keepOneOutput(switchNodesOff(activeLoraWorkflow(c.workflow || defaultWorkflow(c), c.disabledLoras), c.disabledNodes || []), c.output || '');
         const workflow = fillWorkflow(graph, { ...comfyValues(c, { prompt: text.prompt, negative: text.negative, width: p.width, height: p.height, seed }), ...await this.comfyTavernValues(graph) });
         const stopSteps = comfyProgress({ url: c.url, onStep: (value, max) => this.emit('draw', { steps: `${value}/${max} 步` }) });
@@ -1872,7 +1872,7 @@ export class TTSBackend {
         try { blob = await comfyGenerate({ fetch: this.imageFetch, headers: this.tavernHeaders(), url: c.url, workflow, signal }); }
         catch (error) { throw error.refused ? await this.comfyRefusal(error, workflow, c) : error; }
         finally { stopSteps(); }
-        return { blob, seed, params: { model: c.model || '工作流', width: p.width, height: p.height, steps: c.steps, scale: c.scale, sampler: c.sampler }, prompt: text.prompt };
+        return { blob, seed, params: { model: c.model || '工作流', width: p.width, height: p.height, steps: c.steps, scale: c.scale, sampler: c.sampler }, prompt: text.prompt, actual: { negative: text.negative, characters: text.characters } };
     }
     /** How a picture was drawn, as the viewer's 参数 rows (kept with the album photo). */
     pictureInfo(engine, { params = {}, seed, prompt }, { negative = '', characters = [] } = {}) {
@@ -1922,7 +1922,7 @@ export class TTSBackend {
                 if (preparePhoto) made.blob = await preparePhoto(made.blob);
                 this.assertOpen();
                 const ext = made.blob.type === 'image/jpeg' ? 'jpg' : made.blob.type === 'image/webp' ? 'webp' : 'png';
-                const info = this.pictureInfo(engine, made, picture);
+                const info = this.pictureInfo(engine, made, made.actual || picture);
                 if (made.dropped) info.push(['参考图', '没带：中转不支持改图接口（/images/edits）']);
                 else if (made.refs) info.push(['参考图', made.faces?.length ? made.faces.join('、') : `${made.refs} 张`]);
                 const photo = temporary ? null : await this.library.addPhoto({ name: (name || DRAW_ENGINE_NAMES[engine]) + '-' + (made.seed >= 0 ? made.seed : Date.now()) + '.' + ext, blob: made.blob, info });
@@ -4336,7 +4336,7 @@ export class TTSBackend {
             saveText: patch => this.saveText(clone(patch)), setTextKey: (id, key) => this.setTextKey(id, key), clearTextKey: id => this.clearTextKey(id), textKeyHint: id => this.textKeyHint(id), textModels: draft => this.textModels(clone(draft || {})),
             syncStatus: () => this.syncStatus(), saveSync: patch => this.saveSync(clone(patch)), syncNow: () => this.syncNow().then(() => this.syncStatus()), clearSyncFiles: () => this.clearSyncFiles(),
             listMoments: async () => { const here = this.here(); return (await this.moments.list()).filter(p => inSpace(p, here)); }, getMoment: id => this.moments.get(id),
-            postMoment: ({ text, photoId } = {}) => this.momentsMutate(async () => (await this.moments.add([{ author: 'me', source: 'me', text, photoId, ...this.spaceTag() }]))[0]),
+            postMoment: ({ text, photoId, imageCaption } = {}) => this.momentsMutate(async () => (await this.moments.add([{ author: 'me', source: 'me', text, photoId, ...(imageCaption ? { imageCaption } : {}), ...this.spaceTag() }]))[0]),
             likeMoment: (id, on = true) => this.momentsMutate(() => this.moments.like(id, 'me', on)),
             // One of the pictures drawn for a post becomes the one shown.
             momentsPickImage: (id, photoId, replace=false) => this.momentsMutate(async () => { const post = await this.moments.get(id); if (replace && post && await this.library.getPhoto(photoId)) return this.moments.setImage(id,{photoId,imageState:'done',imageVersions:[...new Set([...(post.imageVersions||[]),post.photoId,photoId].filter(Boolean))]}); if (!post || ![post.photoId, ...(post.imageVersions || [])].includes(photoId)) throw Error('这张配图已经不在了'); return this.moments.setImage(id, { photoId }); }),

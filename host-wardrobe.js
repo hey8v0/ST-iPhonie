@@ -199,18 +199,24 @@ export function createWardrobeHost({context, settings, backend, notice = () => {
   }
   // What inject() needs at once (it cannot wait): the outfits put on and not yet told, and who has a 衣柜 here.
   let cache = {pending: [], owners: [], wardrobe: {items: [], sets: [], wears: []}, loaded: false};
+  let loading = null, refreshSeq = 0;
   function refresh() {
-    Promise.resolve().then(() => backend.wardrobe()).then(w => {
+    const seq = ++refreshSeq;
+    const task = Promise.resolve().then(() => backend.wardrobe()).then(w => {
+      if (seq !== refreshSeq) return cache;
       const known = new Set(['me', ...settings().routes.map(r => ownerKey(r.name))]);
       const owners = [...new Set([...w.items, ...w.sets, ...w.wears].map(d => d.owner))].filter(o => known.has(o));
       cache = {pending: w.wears.filter(x => x.pending), owners, wardrobe: w, loaded: true};
-    }).catch(() => {});
+      return cache;
+    }).catch(() => cache).finally(() => { if (loading === task) loading = null; });
+    loading = task;
+    return task;
   }
   refresh();
   backend.subscribe?.(event => { if (event?.type === 'wardrobe' || event?.type === 'partition') refresh(); });
   /** Explicit English drawing tags for everyone currently wearing tagged clothes/sets, keyed by role name. */
   function clothingTags() {
-    if (!cache.loaded) refresh();
+    if (!cache.loaded && !loading) refresh();
     const user = userName(), out = Object.create(null);
     for (const wear of cache.wardrobe?.wears || []) {
       const tags = wornClothingTags(cache.wardrobe, wear.owner);
@@ -218,6 +224,12 @@ export function createWardrobeHost({context, settings, backend, notice = () => {
       if (tags && name) out[name] = tags;
     }
     return out;
+  }
+  /** Waits for the wardrobe cache to settle (initial load or space switch) before reading clothing tags for drawing. */
+  async function ready(force = false) {
+    if (force || !cache.loaded) await refresh();
+    else if (loading) await loading;
+    return clothingTags();
   }
   /**
    * For a story request: what was put on (told once — a real reply uses it up; a dry run or a quiet one does not) and,
@@ -280,14 +292,14 @@ export function createWardrobeHost({context, settings, backend, notice = () => {
       const item = (await backend.wardrobe()).items.find(x => x.id === id);
       if (!item) throw Error('这件衣服已不在衣柜里');
       if (!allowPaid && backend.drawQuote?.()?.free === false) throw Object.assign(Error('画衣服需要确认费用'), {code: 'PAID'});
-      const s = settings(), nai = s.draw.engine === 'nai';
-      let tags = nai && hasEnglishTags(item.naiTags) ? item.naiTags : '';
+      const s = settings(), tagEngine = s.draw.engine === 'nai' || s.draw.engine === 'comfy';
+      let tags = tagEngine && hasEnglishTags(item.naiTags) ? item.naiTags : '';
       if (!tags) {
         const words = `衣服单品，无人物，不要模特、身体或人台。平铺或挂拍，纯色背景。名字：${item.name}；分类：${item.category}；描述：${item.description}`;
         const prompt = descriptionTagsRequest(s, words, {instructions: '只画这一件衣物。保留接缝、包边、扣件和可见内里，不加其他衣物或人体。'});
         tags = englishTagsAnswer(await backend.generateText(context(), {use:'picture', prompt, plainText:true, trimNames:false, responseLength:2000})).slice(0, 3000);
         if (!tags) throw Error('文字模型没有返回衣物的英文绘图标签，再试一次');
-        if (nai && !await backend.updateWardrobeDrawing(item, {naiTags:tags})) throw Error('单品已修改或移除，请刷新后再试');
+        if (tagEngine && !await backend.updateWardrobeDrawing(item, {naiTags:tags})) throw Error('单品已修改或移除，请刷新后再试');
       }
       const saved = await paintItem(item, tags, s, allowPaid);
       if (!saved) throw Error('单品已修改或移除，生成的图片留在相册');
@@ -363,5 +375,5 @@ export function createWardrobeHost({context, settings, backend, notice = () => {
     }
     return tags;
   }
-  return {inspect, recognize, recognizeBatch, suggest, saveOutfit, tryOn, drawItem, drawItems, storySettings, storyPlan, storyReplied, clothingTags, sees, present};
+  return {inspect, recognize, recognizeBatch, suggest, saveOutfit, tryOn, drawItem, drawItems, storySettings, storyPlan, storyReplied, clothingTags, ready, refresh, sees, present};
 }

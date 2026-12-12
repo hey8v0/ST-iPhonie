@@ -25,6 +25,7 @@ function cleanPost(p, id, at, {stored = false} = {}) {
   if (p.imageRemoved || (stored && !said && !p.photoId)) out.imageRemoved = true;
   if (Number.isFinite(p.imageUpdatedAt)) out.imageUpdatedAt = p.imageUpdatedAt;
   if (p.imageTags) out.imageTags = clip(p.imageTags, 600);
+  if (p.imageCaption) out.imageCaption = clip(p.imageCaption, 300).trim();
   if (versionList(p.imageVersions).length) out.imageVersions = versionList(p.imageVersions);
   if (['waiting', 'done', 'failed'].includes(p.imageState)) out.imageState = p.imageState;
   if (p.imageNote) out.imageNote = clip(p.imageNote, 200);

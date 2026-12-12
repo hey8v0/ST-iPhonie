@@ -411,7 +411,7 @@ export interface PeekSnapshot { id: string; kind: 'peek'; name: string; at: numb
 export interface PeekPicture { text: string; tags: string; photoId?: string; imageVersions?: string[]; state?: 'waiting' | 'done' | 'failed'; note?: string; }
 export interface MomentComment { id: string; from: string; to?: string; text: string; at: number; }
 /** author and comment names are 'me' for the user. */
-export interface MomentPost { id: string; author: string; text: string; at: number; source: 'manual' | 'auto' | 'me'; photoId?: string; imageTags?: string; imageVersions?: string[]; imageState?: 'waiting' | 'done' | 'failed'; imageNote?: string; likes: string[]; comments: MomentComment[]; }
+export interface MomentPost { id: string; author: string; text: string; at: number; source: 'manual' | 'auto' | 'me'; photoId?: string; imageTags?: string; imageCaption?: string; imageVersions?: string[]; imageState?: 'waiting' | 'done' | 'failed'; imageNote?: string; likes: string[]; comments: MomentComment[]; }
 /** 表情包: a picture on the web by name (the name is what the model writes). */
 export interface Sticker { name: string; url: string; }
 export interface WebPageShare {
@@ -777,6 +777,10 @@ export interface BackendFacade {
     saveVoicePool(list: VoicePoolEntry[], groups?: DrawStyleGroup[] | null): VoicePoolEntry[];
     /** 自动挑音色 for one character again (in the tavern): resolves to the saved route, marked autoVoice. */
     autoPickVoice?(name: string): Promise<Route>;
+    /** Lists available character card, user persona and world-info sources for one-click role extraction. */
+    roleExtractSources?(): Promise<{ cardName: string; hasCharCard: boolean; cardChars: number; userName: string; hasUserPersona: boolean; userChars: number; books: Array<{ name: string; from: string[]; entryCount: number; chars: number; defaultChecked: boolean }> }>;
+    /** Extracts candidate roles from selected character card, user persona and world-info sources. */
+    roleExtractRun?(options?: { includeChar?: boolean; includeUser?: boolean; books?: string[]; includeAppearance?: boolean; signal?: AbortSignal }): Promise<{ roles: Array<{ name: string; aliases: string[]; gender: string; relation: string; persona: string; appearance?: string; exists: boolean; existingName: string }>; stats: { truncated: boolean; totalChars: number; loreCount: number } }>;
     deleteRoute(id: string): Settings;
     /** Several at once: one save. */
     deleteRoutes(ids: string[]): Settings;
@@ -1198,7 +1202,7 @@ export interface BackendFacade {
     listMoments(): Promise<MomentPost[]>;
     getMoment(id: string): Promise<MomentPost | null>;
     /** A post by the user. */
-    postMoment(post: { text: string; photoId?: string }): Promise<MomentPost>;
+    postMoment(post: { text: string; photoId?: string; imageCaption?: string }): Promise<MomentPost>;
     likeMoment(id: string, on?: boolean): Promise<MomentPost>;
     /** One of the pictures drawn for a post (its photoId or imageVersions) becomes the one shown. */
     momentsPickImage(id: string, photoId: string, replace?: boolean): Promise<unknown>;

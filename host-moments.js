@@ -4,14 +4,56 @@ import {readStoryLines} from './story-exact.js';
 // queue and only when they are free (NovelAI's free tier); others wait for the user to ask.
 import {buildMomentsRequest, parseMoments, pickCrowd, activityNames, MOMENTS_LIMITS} from './core/moments.js';
 import {inSpace, activeChatPreset, cleanTagged} from './core/chat.js';
+import {activeText} from './core/llm.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
 import {pictureInputs, photoPicture} from './core/draw.js';
+import {requestAssistantText, hasCompletionService, loadCompletionModule} from './host-assistant.js';
+import {pictureUrl} from './host-chat.js';
 
-export function createMomentsHost({context, settings, backend, notice, memory = null}) {
+export function createMomentsHost({context, settings, backend, notice, memory = null, ask: askVision = requestAssistantText, loadCompletion = loadCompletionModule, picture = pictureUrl}) {
   // 记忆: what each of them talked about with the user in private (written-up layers only).
   const remembered = names => memory ? memory.aboutPeople(names).catch(() => '') : Promise.resolve('');
   let busy = null, since = 0;
   const pending = new Map();
+  const blind = new Set();
+
+  const seeKey = ctx => {
+    const t = activeText(settings().text);
+    if (t.source === 'custom') return `custom:${t.id}:${t.profile || t.model}`;
+    let model = '';
+    try { model = ctx?.getChatCompletionModel?.() || ''; } catch { /* older tavern */ }
+    return `tavern:${ctx?.chatCompletionSettings?.chat_completion_source || ''}:${model}`;
+  };
+  async function sees(ctx = context()) {
+    if (blind.has(seeKey(ctx))) return false;
+    if (activeText(settings().text).source === 'custom') return true;
+    if (!hasCompletionService(ctx)) return false;
+    try { return !!(await loadCompletion()).isImageInliningSupported?.(); } catch { return false; }
+  }
+  function infoCaption(photo) {
+    const rows = Array.isArray(photo?.info) ? photo.info : [];
+    for (const label of ['说明', '出图块', '提示词']) {
+      const hit = rows.find(row => Array.isArray(row) && row[0] === label && String(row[1] || '').trim());
+      if (hit) return String(hit[1]).replace(/\s+/g, ' ').trim().slice(0, 240);
+    }
+    return '';
+  }
+  async function enrichPost(post) {
+    if (!post || post.imageCaption || post.imageTags || !post.photoId || !backend.library?.getPhoto) return post;
+    try {
+      const row = await backend.library.getPhoto(post.photoId);
+      const caption = infoCaption(row);
+      return caption ? {...post, imageCaption: caption} : post;
+    } catch { return post; }
+  }
+  async function postPicture(ctx, post) {
+    if (!post?.photoId || !backend.library?.getPhoto || !await sees(ctx)) return '';
+    try {
+      const row = await backend.library.getPhoto(post.photoId);
+      if (row?.blob) return await picture(row.blob);
+    } catch (error) { backend.reportDiagnostic?.('朋友圈 · 看图', error, 'warn'); }
+    return '';
+  }
 
   const userName = () => context()?.name1 || '我';
   const userPersona = () => String(context()?.powerUserSettings?.persona_description || '').slice(0, 1500);
@@ -48,9 +90,22 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
     pending.set(kind, next); busy = next; emit({kind: label});
     return next;
   }
-  async function ask(ctx, request) {
-    const text = await backend.generateText(ctx, {use: 'moments', prompt: request, trimNames: false});
-    return cleanTagged(String(text || ''), activeChatPreset(settings().chat).cleanTags);
+  async function ask(ctx, requestOrBuilder, picUrl = '') {
+    const clean = text => cleanTagged(String(text || ''), activeChatPreset(settings().chat).cleanTags);
+    const build = typeof requestOrBuilder === 'function' ? requestOrBuilder : () => requestOrBuilder;
+    if (!picUrl) {
+      const text = await backend.generateText(ctx, {use: 'moments', prompt: build(''), trimNames: false});
+      return clean(text);
+    }
+    try {
+      const result = await askVision(ctx, backend, settings(), build(picUrl), {label: '朋友圈 · 看图', use: 'moments'});
+      return clean(typeof result === 'object' && result !== null ? result.text : result);
+    } catch (error) {
+      backend.reportDiagnostic?.('朋友圈 · 看图', error, 'warn');
+      const text = await backend.generateText(ctx, {use: 'moments', prompt: build(''), trimNames: false});
+      blind.add(seeKey(ctx));
+      return clean(text);
+    }
   }
   // Who the user blocked (黑名单) neither posts nor comments: they cannot see the user's 朋友圈, nor the user theirs.
   const base = async () => {
@@ -63,7 +118,7 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
   function refresh({auto = false} = {}) {
     return run('refresh', async ctx => {
       const space = backend.cardKey(), save = backend.saveKey(), {s, preset, everyone, user} = await base();
-      const feed = await here(), recent = feed.slice(0, 6);
+      const feed = await here(), recent = await Promise.all(feed.slice(0, 6).map(enrichPost));
       const story = await readStoryLines(ctx.chat, preset, user, settings().narration), {crowd, names} = pick(everyone, story, feed);
       const request = buildMomentsRequest({prompts: settings().promptRules, preset, earlier: memory?.storyMemory() || '', mode: 'posts', people: crowd, story, user, userPersona: userPersona(), recent, images: s.moments.images, memory: await remembered(crowd.map(p => p.name)), lore: await lore(preset, crowd, story, recent.map(p => `${p.author}: ${p.text}`))});
       const found = parseMoments(await ask(ctx, request), {names, user, mode: 'posts'});
@@ -81,11 +136,15 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
   function react(postId) {
     return run(`react:${postId}`, async ctx => {
       const {preset, everyone, user} = await base();
-      const post = await backend.moments.get(postId);
-      if (!post) throw Error('这条动态已经不在了');
+      const rawPost = await backend.moments.get(postId);
+      if (!rawPost) throw Error('这条动态已经不在了');
+      const post = await enrichPost(rawPost);
+      const picUrl = await postPicture(ctx, post);
       const story = await readStoryLines(ctx.chat, preset, user, settings().narration), {crowd, names} = pick(everyone, story, await here());
-      const request = buildMomentsRequest({prompts: settings().promptRules, preset, earlier: memory?.storyMemory() || '', mode: 'react', people: crowd, story, user, userPersona: userPersona(), post, memory: await remembered(crowd.map(p => p.name)), lore: await lore(preset, crowd, story, [post.text])});
-      const found = parseMoments(await ask(ctx, request), {names, user, mode: 'react'});
+      const memText = await remembered(crowd.map(p => p.name));
+      const loreText = await lore(preset, crowd, story, [post.text, post.imageCaption || post.imageTags || ''].filter(Boolean));
+      const makeRequest = pic => buildMomentsRequest({prompts: settings().promptRules, preset, earlier: memory?.storyMemory() || '', mode: 'react', people: crowd, story, user, userPersona: userPersona(), post, memory: memText, lore: loreText, picture: pic});
+      const found = parseMoments(await ask(ctx, makeRequest, picUrl), {names, user, mode: 'react'});
       return backend.momentsMutate(() => backend.moments.react(postId, found));
     });
   }
@@ -93,12 +152,16 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
   function reply(postId, commentId) {
     return run(`reply:${postId}:${commentId}`, async ctx => {
       const {preset, everyone, user} = await base();
-      const post = await backend.moments.get(postId), comment = post?.comments.find(c => c.id === commentId);
-      if (!post || !comment) throw Error('这条评论已经不在了');
+      const rawPost = await backend.moments.get(postId), comment = rawPost?.comments.find(c => c.id === commentId);
+      if (!rawPost || !comment) throw Error('这条评论已经不在了');
+      const post = await enrichPost(rawPost);
+      const picUrl = await postPicture(ctx, post);
       // The post's author, whom the comment answers and who already spoke under it are in the answer's list.
       const story = await readStoryLines(ctx.chat, preset, user, settings().narration), {crowd, names} = pick(everyone, story, await here(), [post.author, comment.to, ...post.comments.map(c => c.from)]);
-      const request = buildMomentsRequest({prompts: settings().promptRules, preset, earlier: memory?.storyMemory() || '', mode: 'reply', people: crowd, story, user, userPersona: userPersona(), post, comment, memory: await remembered(crowd.map(p => p.name)), lore: await lore(preset, crowd, story, [post.text, comment.text])});
-      const found = parseMoments(await ask(ctx, request), {names, user, mode: 'reply'});
+      const memText = await remembered(crowd.map(p => p.name));
+      const loreText = await lore(preset, crowd, story, [post.text, post.imageCaption || post.imageTags || '', comment.text].filter(Boolean));
+      const makeRequest = pic => buildMomentsRequest({prompts: settings().promptRules, preset, earlier: memory?.storyMemory() || '', mode: 'reply', people: crowd, story, user, userPersona: userPersona(), post, comment, memory: memText, lore: loreText, picture: pic});
+      const found = parseMoments(await ask(ctx, makeRequest, picUrl), {names, user, mode: 'reply'});
       return backend.momentsMutate(() => backend.moments.react(postId, {comments: found.comments}));
     });
   }

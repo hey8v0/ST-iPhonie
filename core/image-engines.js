@@ -9,6 +9,7 @@
 import {proxyAddress, noTavernProxy} from './proxy-url.js';
 
 import {normalizeDisabledLoras} from './comfy-loras.js';
+import {expandChunks} from './novelai.js';
 
 export const DRAW_ENGINES = ['nai', 'gpt', 'comfy'];
 export const DRAW_ENGINE_NAMES = {nai: 'NovelAI', gpt: 'GPT 生图', comfy: 'ComfyUI'};
@@ -416,12 +417,87 @@ export function comfySize(c, orientation) {
   return {width: c.width, height: c.height};
 }
 
+const WEIGHT_SUFFIX = /:\s*-?(?:\d+(?:\.\d+)?|\.\d+)\s*$/;
+const OPEN_BOUNDARY = /^$|[\s,({[:]/;
+const CLOSE_BOUNDARY = /^$|[\s,)}\]:]/;
+/** Escapes Danbooru disambiguation parentheses like "character (series)" while preserving ComfyUI weight syntax
+ *  like "(masterpiece:1.2)", "((detailed))" and already-escaped "\(" / "\)". */
+function escapeSeriesParens(text) {
+  const s = String(text || ''), n = s.length;
+  const pairs = new Map(), stack = [];
+  for (let i = 0; i < n; i++) {
+    if (s[i] === '\\' && i + 1 < n) { i++; continue; }
+    if (s[i] === '(') stack.push(i);
+    else if (s[i] === ')' && stack.length) {
+      const open = stack.pop();
+      pairs.set(open, i);
+    }
+  }
+  const keep = new Set();
+  for (const [open, close] of pairs) {
+    const inner = s.slice(open + 1, close);
+    const hasWeight = WEIGHT_SUFFIX.test(inner);
+    let p = open - 1;
+    while (p >= 0 && /\s/.test(s[p])) p--;
+    let q = close + 1;
+    while (q < n && /\s/.test(s[q])) q++;
+    const atBoundary = OPEN_BOUNDARY.test(p < 0 ? '' : s[p]) && CLOSE_BOUNDARY.test(q >= n ? '' : s[q]);
+    if (hasWeight || (atBoundary && inner.trim().length > 0)) {
+      keep.add(open);
+      keep.add(close);
+    }
+  }
+  let out = '';
+  for (let i = 0; i < n; i++) {
+    if (s[i] === '\\' && i + 1 < n) { out += s[i] + s[i + 1]; i++; continue; }
+    if ((s[i] === '(' || s[i] === ')') && !keep.has(i)) out += '\\' + s[i];
+    else out += s[i];
+  }
+  return out;
+}
+function rollPromptChoices(text, random) {
+  return String(text || '').replace(/\|\|([^\r\n]*?)\|\|/g, (mark, body) => {
+    const choices = body.split('|').map(choice => choice.trim());
+    return choices.length > 1 ? choices[Math.floor(random() * choices.length)] : mark;
+  });
+}
+function splitBalancedTags(text) {
+  const s = String(text || ''), out = [];
+  let depth = 0, start = 0;
+  for (let i = 0; i < s.length; i++) {
+    if (s[i] === '\\' && i + 1 < s.length) { i++; continue; }
+    if (s[i] === '(') depth++;
+    else if (s[i] === ')' && depth > 0) depth--;
+    else if (s[i] === ',' && depth === 0) {
+      const part = s.slice(start, i).trim();
+      if (part) out.push(part);
+      start = i + 1;
+    }
+  }
+  const tail = s.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+function tagCorePhrase(tag) {
+  let s = String(tag || '').trim();
+  while (s.startsWith('(') && s.endsWith(')')) {
+    const inner = s.slice(1, -1).trim();
+    s = inner.replace(WEIGHT_SUFFIX, '').trim();
+  }
+  return s.replace(/\\([()])/g, '$1').replace(/_/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+const escapeRegexChars = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function positiveContainsPhrase(positiveNormalized, phrase) {
+  if (!phrase || phrase.length < 2) return false;
+  return new RegExp(`(?:^|[^a-z0-9])${escapeRegexChars(phrase)}(?:$|[^a-z0-9])`).test(positiveNormalized);
+}
 /** NovelAI weights to the ComfyUI / A1111 form: {tag} → (tag:1.05), [tag] → (tag:0.95), 1.3::tag:: → (tag:1.3);
- *  brackets that are part of a tag (character (series)) are escaped so they are not read as weights. */
+ *  brackets that are part of a tag (character (series)) are escaped while ComfyUI weight parens are preserved. */
 export function comfyTags(text) {
   // source#/target#/mutual# are NovelAI's own: the action stays, the mark goes.
-  let s = String(text || '').replace(/\b(?:source|target|mutual)#/gi, '').replace(/\(/g, '\\(').replace(/\)/g, '\\)');
-  s = s.replace(/(-?\d+(?:\.\d+)?)::([^:]+?)::/g, (m, w, t) => `(${t.trim()}:${+Number(w).toFixed(2)})`);
+  let s = escapeSeriesParens(String(text || '').replace(/\b(?:source|target|mutual)#/gi, ''));
+  // Allow single colons inside NAI weighted spans (e.g. 1.2::artist:sheya_chen ::) while stopping at ::.
+  s = s.replace(/(-?\d+(?:\.\d+)?)::((?:(?!::)[\s\S])+?)::/g, (m, w, t) => `(${t.trim()}:${+Number(w).toFixed(2)})`);
   s = s.replace(/(-?\d+(?:\.\d+)?)::([^,]+)/g, (m, w, t) => `(${t.trim()}:${+Number(w).toFixed(2)})`);
   for (let guard = 0; guard < 20 && /\{[^{}]*\}|\[[^[\]]*\]/.test(s); guard++) {
     s = s.replace(/(\{+)([^{}]*)(\}+)/g, (m, open, t, close) => { const depth = Math.min(open.length, close.length); return '{'.repeat(open.length - depth) + `(${t.trim()}:${+(1.05 ** depth).toFixed(2)})` + '}'.repeat(close.length - depth); });
@@ -430,10 +506,32 @@ export function comfyTags(text) {
   return s.replace(/::/g, ',').split(',').map(t => t.trim()).filter(Boolean).join(', ');
 }
 /** One prompt for ComfyUI: the scene, then every person's caption (ComfyUI has no per-character captions). */
-export function comfyPrompt({prompt = '', negative = '', characters = []} = {}) {
-  const people = characters.map(c => comfyTags(c.prompt)).filter(Boolean);
-  const negatives = [negative, ...characters.map(c => c.negative)].map(comfyTags).filter(Boolean);
-  return {prompt: [comfyTags(prompt), ...people].filter(Boolean).join(', '), negative: [...new Set(negatives.join(', ').split(', ').filter(Boolean))].join(', ')};
+export function comfyPrompt({prompt = '', negative = '', characters = [], chunks = [], random} = {}) {
+  const expand = value => {
+    const withChunks = chunks.length ? expandChunks(value, chunks) : String(value || '');
+    return random ? rollPromptChoices(withChunks, random) : withChunks;
+  };
+  const sceneText = expand(prompt), baseNegText = expand(negative);
+  const expandedCharacters = (characters || []).filter(c => c && c.enabled !== false).map(c => ({
+    ...c,
+    prompt: expand(c.prompt),
+    negative: expand(c.negative),
+  }));
+  const people = expandedCharacters.map(c => comfyTags(c.prompt)).filter(Boolean);
+  const finalPrompt = [comfyTags(sceneText), ...people].filter(Boolean).join(', ');
+  const positiveNormalized = finalPrompt.replace(/\\([()])/g, '$1').replace(/_/g, ' ').replace(/\s+/g, ' ').toLowerCase();
+  const negTags = [];
+  const pushUnique = tag => { if (tag && !negTags.includes(tag)) negTags.push(tag); };
+  for (const tag of splitBalancedTags(comfyTags(baseNegText))) pushUnique(tag);
+  // Per-character negatives merge into ComfyUI's single negative prompt: drop any tag explicitly asked for in positive.
+  for (const c of expandedCharacters) {
+    for (const tag of splitBalancedTags(comfyTags(c.negative))) {
+      const phrase = tagCorePhrase(tag);
+      if (phrase && positiveContainsPhrase(positiveNormalized, phrase)) continue;
+      pushUnique(tag);
+    }
+  }
+  return {prompt: finalPrompt, negative: negTags.join(', '), characters: expandedCharacters};
 }
 
 /** The workflow with every placeholder filled; a placeholder left over is named so the user can fix the workflow. */

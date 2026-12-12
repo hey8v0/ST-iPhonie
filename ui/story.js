@@ -2130,6 +2130,7 @@ export function storyApp(ctx) {
             ${field('独立接口密钥（留空不变）', input('customKey', '', 'password', `placeholder="${auto.customApi?.hasKey ? '已保存，留空不变' : '可选'}"`))}
             ${toggle('customViaTavern', '独立接口经酒馆后端转发', !!auto.customApi?.viaTavern)}
             ${modelComboField('llm', 'customModel', '独立模型名', auto.customApi?.model || '')}
+            <p class="story-preset-note">遇到跨域（CORS）、云酒馆账号密码登录，或使用火山方舟 Coding Plan（地址填 https://ark.cn-beijing.volces.com/api/coding/v3 与专属密钥，模型手填套餐支持的模型名）时，开启「独立接口经酒馆后端转发」即可。</p>
           </div>
         </div>
         <div class="story-subcard">

@@ -74,9 +74,35 @@ export const unauthorizedBack = r => r && r.status === 400 && /^unauthori[sz]ed$
 export function withProxyHeaders(send, tavernHeaders) {
  return (input, init = {}, ...rest) => {
   const raw = String(input);
-  let sameProxy = raw.startsWith('/proxy/');
-  if (!sameProxy && globalThis.location?.origin) { try { const url = new URL(raw); sameProxy = url.origin === globalThis.location.origin && url.pathname.startsWith('/proxy/'); } catch {} }
-  if (!sameProxy) return send(input, init, ...rest);
+  let sameProxy = raw.startsWith('/proxy/'), sameChatBackend = raw.startsWith('/api/backends/chat-completions/');
+  if (!sameProxy && !sameChatBackend && globalThis.location?.origin) {
+   try {
+    const url = new URL(raw);
+    if (url.origin === globalThis.location.origin) {
+     sameProxy = url.pathname.startsWith('/proxy/');
+     sameChatBackend = url.pathname.startsWith('/api/backends/chat-completions/');
+    }
+   } catch {}
+  }
+  if (!sameProxy && !sameChatBackend) return send(input, init, ...rest);
+  if (sameChatBackend) {
+   // Never overwrite the browser's Basic Auth header on SillyTavern's native backend routes,
+   // and keep a plain header object so callers inspecting init.headers['X-CSRF-Token'] work cleanly.
+   const merged = {};
+   const put = src => {
+    if (!src) return;
+    if (typeof Headers !== 'undefined' && src instanceof Headers) {
+     for (const [k, v] of src.entries()) if (k.toLowerCase() !== 'authorization') merged[k] = v;
+    } else if (Array.isArray(src)) {
+     for (const [k, v] of src) if (String(k).toLowerCase() !== 'authorization') merged[k] = v;
+    } else if (typeof src === 'object') {
+     for (const [k, v] of Object.entries(src)) if (k.toLowerCase() !== 'authorization') merged[k] = v;
+    }
+   };
+   put(tavernHeaders?.());
+   put(init.headers);
+   return Promise.resolve(send(input, {...init, credentials: 'same-origin', headers: merged}, ...rest));
+  }
   const headers = new Headers(init.headers);
   for (const [key, value] of new Headers(tavernHeaders?.()).entries()) if (!headers.has(key)) headers.set(key, value);
   // A tavern behind Basic login (common on cloud taverns) needs the browser's own Authorization on every request: a

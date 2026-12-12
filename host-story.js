@@ -3241,6 +3241,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const catalog = kind === 'llm' ? getQianfanPersonalModelCatalog(resolvedUrl) : null;
     let allModels = catalog?.models || null;
     if (!allModels) {
+      if (kind === 'llm' && /volces\.com\/api\/coding/i.test(resolvedUrl)) {
+        throw new Error('火山方舟 Coding Plan 没有公开模型列表：请直接手填套餐支持的模型名（如 ark-code-latest、doubao-seed-2.0-code 等），开启「独立接口经酒馆后端转发」并使用 Coding Plan 专属密钥。');
+      }
       if (useTavern) {
         const response = await fetchImpl(tavernModelsUrl, {
           method: 'POST',

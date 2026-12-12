@@ -87,7 +87,7 @@ export function rolesApp(ctx) {
   }
   function listHTML(rows = listRows()) {
     const roles = api.getState().routes;
-    return heading('角色', help('给聊天里说话的角色配一个声音。也可以直接点聊天里的声波，遇到没配过的角色会带你来这里。') + btn('add-role', icon('add'), 'round-button', 'aria-label="新增角色"'), `Character · ${String(roles.length).padStart(2, '0')}`)
+    return heading('角色', help('给聊天里说话的角色配一个声音。也可以直接点聊天里的声波，遇到没配过的角色会带你来这里；点右上角「＋」可手动新增，或从角色卡、用户人设和世界书一键提取相关人物。') + btn('add-role', icon('add'), 'round-button', 'aria-label="新增角色"'), `Character · ${String(roles.length).padStart(2, '0')}`)
       + poolGroup() + listTools(roles)
       + (roles.length ? `<div class="group style-list role-list" data-role-list>${rows}</div>` : `<div class="actions">${btn('add-role', icon('add') + '新增角色', 'secondary')}</div>`);
   }
@@ -625,6 +625,181 @@ export function rolesApp(ctx) {
     render();
     v.root.scrollTop = 0;
   }
+  /** The 「＋」 sheet: manual role creation or one-click extraction from char card / user persona / lorebooks. */
+  function addRoleMenu() {
+    if (!api.roleExtractSources || !api.roleExtractRun) { create(); return; }
+    const d = ctx.dialog('新增角色', `<div class="pick-list">
+      <button type="button" class="list-row" data-role-add="manual">${icon('person')}<span><strong>手动新增角色</strong><small>填写名字、音色、外貌和角色资料</small></span></button>
+      <button type="button" class="list-row" data-role-add="extract">${icon('wand')}<span><strong>从人设和世界书提取角色</strong><small>一键读取角色卡、用户人设和世界书里的相关人物</small></span></button>
+    </div>`);
+    d.body.addEventListener('click', e => {
+      const choice = e.target.closest('[data-role-add]')?.dataset.roleAdd;
+      if (!choice) return;
+      d.close();
+      if (choice === 'manual') create();
+      else if (choice === 'extract') openExtractDialog();
+    });
+  }
+
+  /** One-click character extraction from char card, user persona, and selected world-info books. */
+  async function openExtractDialog() {
+    if (!api.roleExtractSources || !api.roleExtractRun) {
+      ctx.notify('请在酒馆里打开小手机后使用一键提取', {error: true});
+      return;
+    }
+    let controller = null, sourceInfo = null, candidates = [], extractStats = null, running = false;
+    const d = ctx.dialog('从人设和世界书提取角色', '<p class="hint">正在读取当前角色卡、用户人设和世界书…</p>');
+    d.onClose(() => { controller?.abort(); controller = null; });
+
+    function renderSources(errorMsg = '') {
+      if (!d.live || !sourceInfo) return;
+      d.body.scrollTop = 0;
+      const src = sourceInfo;
+      const hasAny = src.hasCharCard || src.hasUserPersona || src.books.length > 0;
+      const sourceRow = (fieldName, title, sub, checked, disabled = false, value = '') =>
+        `<label class="role-extract-source${disabled ? ' is-disabled' : ''}"><input type="checkbox" data-src="${esc(fieldName)}"${value ? ` value="${esc(value)}"` : ''}${checked && !disabled ? ' checked' : ''}${disabled ? ' disabled' : ''}><span><strong>${esc(title)}</strong><small>${esc(sub)}</small></span></label>`;
+      const bookRows = src.books.length
+        ? src.books.map(b => sourceRow('book', b.name, `${(b.from || []).join(' / ') || '世界书'} · ${b.entryCount} 条 · ${b.chars} 字`, b.defaultChecked, false, b.name)).join('')
+        : '<p class="hint">当前聊天没有启用的世界书条目</p>';
+      d.body.innerHTML = `<div class="role-extract-wrap">
+        <div class="group role-extract-group">
+          ${sourceRow('char', `当前角色卡${src.cardName ? `（${src.cardName}）` : ''}`, src.hasCharCard ? `约 ${src.cardChars} 字` : '暂无角色卡内容', src.hasCharCard, !src.hasCharCard)}
+          ${sourceRow('user', `用户人设${src.userName ? `（${src.userName}）` : ''}`, src.hasUserPersona ? `约 ${src.userChars} 字` : '暂无用户人设内容', src.hasUserPersona, !src.hasUserPersona)}
+        </div>
+        <div class="role-extract-label">关联世界书（全局书默认不勾，可按需勾选）</div>
+        <div class="group role-extract-group">${bookRows}</div>
+        <div class="group role-extract-group">
+          ${sourceRow('appearance', '顺便提取英文外貌 tag', '仅在原文有明确外貌描述时生成，便于正文与绘图使用', false, false)}
+        </div>
+        ${errorMsg ? `<p class="error-copy" role="alert">${esc(errorMsg)}</p>` : ''}
+        <p class="hint">${hasAny ? '会调用 1 次当前文字模型，提取完成后可先预览勾选，再决定导入哪些角色。' : '当前没有可读取的角色卡、人设或世界书内容。'}</p>
+        <div class="actions">${btn('run-extract', icon('wand') + '开始提取', 'primary', !hasAny || running ? 'disabled' : '')}</div>
+      </div>`;
+    }
+
+    function updateImportButton() {
+      const checked = [...d.body.querySelectorAll('[data-extract-pick]:checked')].length;
+      const b = d.body.querySelector('[data-action=commit-extract]');
+      if (!b) return;
+      b.disabled = checked === 0;
+      b.innerHTML = `${icon('check')}导入选中的角色${checked ? `（${checked}）` : ''}`;
+    }
+
+    function renderCandidates() {
+      if (!d.live) return;
+      d.body.scrollTop = 0;
+      const freshCount = candidates.filter(r => !r.exists).length;
+      const existCount = candidates.length - freshCount;
+      if (!candidates.length) {
+        d.body.innerHTML = `<div class="role-extract-wrap">
+          <p class="hint">没有在所选资料里识别出可导入的具名人物。</p>
+          <div class="actions">${btn('back-extract', '重新选择来源', 'secondary')}</div>
+        </div>`;
+        return;
+      }
+      const rows = candidates.map((r, i) => `<label class="role-extract-item${r.exists ? ' is-existing' : ''}">
+        <input type="checkbox" data-extract-pick="${i}"${r.exists ? ' disabled' : ' checked'}>
+        <span class="role-extract-main">
+          <span class="role-extract-head">
+            <strong>${esc(r.name)}</strong>
+            ${r.relation ? `<span class="auto-chip">${esc(r.relation)}</span>` : ''}
+            ${r.gender ? `<span class="auto-chip">${esc(r.gender)}</span>` : ''}
+            ${r.exists ? `<span class="chip">已有${r.existingName && r.existingName !== r.name ? ` · ${esc(r.existingName)}` : ''}</span>` : ''}
+          </span>
+          ${r.aliases?.length ? `<small class="role-extract-sub">别名：${esc(r.aliases.join('、'))}</small>` : ''}
+          ${r.persona ? `<span class="role-extract-desc">${esc(r.persona)}</span>` : ''}
+          ${r.appearance ? `<small class="role-extract-look mono">外貌：${esc(r.appearance)}</small>` : ''}
+        </span>
+      </label>`).join('');
+      d.body.innerHTML = `<div class="role-extract-wrap">
+        <div class="role-extract-bar">
+          <span class="role-extract-summary">找到 ${candidates.length} 位人物 · ${freshCount} 位可导入${existCount ? ` · ${existCount} 位已有` : ''}</span>
+          <span class="role-extract-links">${btn('extract-all', '全选新角色', 'text-button')}${btn('extract-none', '全不选', 'text-button')}</span>
+        </div>
+        ${extractStats?.truncated ? '<p class="hint">资料较长，已按上限截取主要内容参与提取；若遗漏某本世界书，可单独勾选该书再提取一次。</p>' : ''}
+        <div class="group role-extract-list">${rows}</div>
+        <div class="actions">
+          ${btn('back-extract', '重选来源', 'secondary')}
+          ${btn('commit-extract', `${icon('check')}导入选中的角色（${freshCount}）`, 'primary', freshCount === 0 ? 'disabled' : '')}
+        </div>
+      </div>`;
+    }
+
+    d.body.addEventListener('change', e => {
+      if (e.target.matches('[data-extract-pick]')) updateImportButton();
+    });
+    d.body.addEventListener('click', async e => {
+      const b = e.target.closest('[data-action]');
+      if (!b || b.disabled) return;
+      const action = b.dataset.action;
+      if (action === 'back-extract') { renderSources(); return; }
+      if (action === 'extract-all' || action === 'extract-none') {
+        const on = action === 'extract-all';
+        for (const box of d.body.querySelectorAll('[data-extract-pick]:not(:disabled)')) box.checked = on;
+        updateImportButton();
+        return;
+      }
+      if (action === 'run-extract') {
+        const includeChar = !!d.body.querySelector('[data-src=char]:checked');
+        const includeUser = !!d.body.querySelector('[data-src=user]:checked');
+        const books = [...d.body.querySelectorAll('[data-src=book]:checked')].map(x => x.value);
+        const includeAppearance = !!d.body.querySelector('[data-src=appearance]:checked');
+        if (!includeChar && !includeUser && !books.length) {
+          ctx.notify('请至少勾选一个读取来源', {error: true});
+          return;
+        }
+        running = true;
+        controller = new ctx.win.AbortController();
+        b.disabled = true;
+        b.textContent = '正在读取并提取…';
+        try {
+          const result = await api.roleExtractRun({includeChar, includeUser, books, includeAppearance, signal: controller.signal});
+          if (!d.live || v.disposed) return;
+          candidates = Array.isArray(result?.roles) ? result.roles : [];
+          extractStats = result?.stats || null;
+          running = false;
+          controller = null;
+          renderCandidates();
+        } catch (error) {
+          running = false;
+          controller = null;
+          if (!d.live || error?.name === 'AbortError') return;
+          renderSources(error?.message || '提取失败，请稍后重试');
+        }
+        return;
+      }
+      if (action === 'commit-extract') {
+        const indices = [...d.body.querySelectorAll('[data-extract-pick]:checked')].map(x => Number(x.dataset.extractPick)).filter(Number.isInteger);
+        if (!indices.length) return;
+        let added = 0, skipped = 0;
+        for (const idx of indices) {
+          const r = candidates[idx];
+          if (!r || r.exists) { skipped++; continue; }
+          try {
+            api.saveRoute({
+              name: r.name,
+              aliases: r.aliases || [],
+              persona: r.persona || '',
+              ...(r.appearance ? {appearance: r.appearance} : {}),
+            });
+            added++;
+          } catch { skipped++; }
+        }
+        d.close();
+        if (!v.disposed && !current) { listDrawn = ''; renderList(); }
+        if (added > 0) ctx.notify(`已导入 ${added} 个角色${skipped ? `（跳过 ${skipped} 个已有同名角色）` : ''}`);
+        else ctx.notify('没有新增角色（所选角色可能已存在）');
+      }
+    });
+
+    try {
+      sourceInfo = await api.roleExtractSources();
+      renderSources();
+    } catch (error) {
+      if (d.live) d.body.innerHTML = `<p class="error-copy">${esc(error?.message || '读取人设与世界书失败')}</p>`;
+    }
+  }
+
   // Starts a new draft for a speaker that appeared in chat without a voice.
   function create(name = '') {
     current = drafts.get('new') || {name: '', engine: 'fish', voice: '', model: '', language: '', bindings: {}};
@@ -766,7 +941,8 @@ export function rolesApp(ctx) {
         render();
         break;
       }
-      case 'add-role': create(); break;
+      case 'add-role': addRoleMenu(); break;
+      case 'extract-roles': openExtractDialog(); break;
       case 'role-filter': filter = filter === el.dataset.key ? '' : el.dataset.key; swipe?.done(); for (const b of v.root.querySelectorAll('[data-action=role-filter]')) b.setAttribute('aria-pressed', String(b.dataset.key === filter)); paintRows(); break;
       case 'look-add': openAddLookDialog(); break;
       case 'look-manage': openManageLookDialog(); break;
