@@ -126,6 +126,7 @@ export function planMemoryBudget({
     factsText = '',
     vectorText = '',
     vectorHits = null,
+    shrinkFacts = null,
     formatEpic = item => String(item?.content || ''),
 } = {}) {
     const budget = Number(memoryBudget) > 0 ? Number(memoryBudget) : 60000;
@@ -141,8 +142,86 @@ export function planMemoryBudget({
     const storySuffix = buildJoinedSuffixLengths(storyLens);
     const stageIndexStr = String(stageIndex || '');
     const timeStr = String(timeText || '');
-    const factsStr = String(factsText || '');
+    let factsStr = String(factsText || '');
+    let factsTrimmed = false;
     let finalVector = String(vectorText || '');
+
+    // Importance-aware budget coordination for facts:
+    // If facts alone exceeds the total budget, or bloats enough to crowd out strong current-question vector evidence,
+    // ask the caller to step facts down along its priority ladder (related -> buffer -> short scene, never dropping user notes).
+    if (enabled && typeof shrinkFacts === 'function' && factsStr.length > 0) {
+        const strongReserveCap = Math.max(220, Math.floor(budget * 0.45));
+        const singleHitHardCap = Math.max(strongReserveCap, Math.floor(budget * 0.60));
+        let reservedStrongVecLen = 0;
+        const preHits = Array.isArray(vectorHits) ? vectorHits : null;
+        if (preHits && preHits.length) {
+            const strongHits = preHits.filter(hit => !hit?.weakHintOnly);
+            const picked = [];
+            for (const hit of strongHits) {
+                const cand = renderRecallPlan([...picked, hit]);
+                const renderedCand = layout.measure(combinedMemoryLength(0, 0, timeStr.length, cand.length));
+                const capForCand = picked.length === 0 ? singleHitHardCap : strongReserveCap;
+                if (renderedCand <= capForCand) {
+                    picked.push(hit);
+                    reservedStrongVecLen = cand.length;
+                }
+            }
+        } else if (finalVector) {
+            const { header, items } = splitWholeVectorBlocks(finalVector);
+            const picked = [];
+            for (const block of items) {
+                const cand = header + [...picked, block].join('\n\n');
+                const renderedCand = layout.measure(combinedMemoryLength(0, 0, timeStr.length, cand.length));
+                const capForCand = picked.length === 0 ? singleHitHardCap : strongReserveCap;
+                if (renderedCand <= capForCand) {
+                    picked.push(block);
+                    reservedStrongVecLen = cand.length;
+                }
+            }
+        }
+        const reservedMemLen = combinedMemoryLength(0, 0, timeStr.length, reservedStrongVecLen);
+        const reservedRendered = reservedMemLen > 0 ? layout.measure(reservedMemLen) + 2 : 0;
+        let targetFactsChars = null;
+        if (factsStr.length > budget) {
+            let reserve = reservedRendered;
+            if (reservedStrongVecLen === 0) {
+                const summaryReserveCap = Math.floor(budget * 0.35);
+                const newestCosts = [];
+                if (epicLens.length) {
+                    const omittedNote = epicLens.length > 1 ? (`（更早 ${epicLens.length - 1} 段多次总结因总预算限制已省略）`).length + 2 : 0;
+                    newestCosts.push(omittedNote + epicLens[epicLens.length - 1]);
+                }
+                if (stageLens.length) {
+                    const omittedNote = stageLens.length > 1 ? (`（更早 ${stageLens.length - 1} 段阶段总结因总预算限制已省略）`).length + 2 : 0;
+                    const idxLen = stageIndexStr.length > 0 ? stageIndexStr.length + 2 : 0;
+                    newestCosts.push('## 阶段总结\n'.length + idxLen + omittedNote + stageLens[stageLens.length - 1]);
+                }
+                if (storyLens.length) {
+                    const omittedNote = storyLens.length > 1 ? (`（更早 ${storyLens.length - 1} 条普通摘要因总预算限制已省略）`).length + 2 : 0;
+                    newestCosts.push('## 普通剧情摘要\n'.length + omittedNote + storyLens[storyLens.length - 1]);
+                }
+                for (const sumLen of newestCosts) {
+                    const renderedSum = layout.measure(combinedMemoryLength(sumLen, 0, timeStr.length, 0)) + 2;
+                    if (renderedSum <= summaryReserveCap && budget - renderedSum >= 240) {
+                        reserve = Math.max(reserve, renderedSum);
+                        break;
+                    }
+                }
+            }
+            targetFactsChars = Math.max(120, budget - reserve);
+        } else if (reservedStrongVecLen > 0 && factsStr.length + reservedRendered > budget) {
+            const minFactsFloor = Math.min(factsStr.length, Math.max(220, Math.floor(budget * 0.42)));
+            const desired = Math.max(minFactsFloor, budget - reservedRendered);
+            if (desired < factsStr.length) targetFactsChars = desired;
+        }
+        if (targetFactsChars !== null && targetFactsChars < factsStr.length) {
+            const shrunk = String(shrinkFacts(targetFactsChars) || '');
+            if (shrunk.length < factsStr.length) {
+                factsStr = shrunk;
+                factsTrimmed = true;
+            }
+        }
+    }
 
     const totalRenderedFromMemoryLen = memLen => {
         const renderedMem = layout.measure(memLen);
@@ -267,15 +346,26 @@ export function planMemoryBudget({
 
     if (enabled && finalVector && measureBuiltRendered(summarySection, storySection, finalVector) > budget) {
         if (allHits && allHits.length) {
-            const kept = [];
-            for (const hit of allHits) {
-                const candidate = renderRecallPlan([...kept, hit]);
+            // Prioritize strong-evidence hits over weak name-only hints even when allHits is in chronological order,
+            // then restore chronological order for final rendering.
+            const indexed = allHits.map((hit, idx) => ({ hit, idx, weak: !!hit?.weakHintOnly }));
+            const prioritized = [
+                ...indexed.filter(e => !e.weak),
+                ...indexed.filter(e => e.weak),
+            ];
+            const keptEntries = [];
+            const omittedSet = new Set();
+            for (const entry of prioritized) {
+                const trial = [...keptEntries, entry].sort((a, b) => a.idx - b.idx).map(e => e.hit);
+                const candidate = renderRecallPlan(trial);
                 if (measureBuiltRendered(summarySection, storySection, candidate) <= budget) {
-                    kept.push(hit);
+                    keptEntries.push(entry);
                 } else {
-                    omittedVectorHits.push(hit);
+                    omittedSet.add(entry.idx);
                 }
             }
+            const kept = keptEntries.sort((a, b) => a.idx - b.idx).map(e => e.hit);
+            omittedVectorHits = allHits.filter((_, idx) => omittedSet.has(idx));
             keptVectorHits = kept;
             finalVector = renderRecallPlan(kept);
             actualVectorCount = kept.length;
@@ -380,7 +470,7 @@ export function planMemoryBudget({
     const omittedStories = omittedStoryBlocks.length;
     const omittedStages = omittedStageBlocks.length;
     const omittedEpics = omittedEpicBlocks.length;
-    const trimmed = omittedStories > 0 || omittedStages > 0 || omittedEpics > 0 || vectorTrimmed;
+    const trimmed = omittedStories > 0 || omittedStages > 0 || omittedEpics > 0 || vectorTrimmed || factsTrimmed;
 
     return {
         memory,
@@ -395,6 +485,7 @@ export function planMemoryBudget({
             exceeded,
             exceededBy,
             trimmed,
+            factsTrimmed,
             omittedStories,
             omittedStages,
             omittedEpics,

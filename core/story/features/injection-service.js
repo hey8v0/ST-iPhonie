@@ -69,7 +69,7 @@ export function createInjectionService({
         };
     }
 
-    function buildFactsSection(state, { coveredStories, shouldInjectStory, floorHits = [], skippedFloors = new Set(), clockTime = '', previewOnly = false } = {}) {
+    function buildFactsSection(state, { coveredStories, shouldInjectStory, floorHits = [], skippedFloors = new Set(), clockTime = '', previewOnly = false, budgetCharsOverride = null } = {}) {
         if (state.injection?.enabled === false) return { text: '', factsDepth: Number(state.facts?.settings?.injectDepth ?? 2), factsResult: null };
         const recentFloors = Math.max(1, Number(state.facts?.settings?.recentFloors) || 6);
         const messages = getChat?.() || [];
@@ -101,6 +101,9 @@ export function createInjectionService({
             genericInjected: shouldInjectStory,
             factsDepth,
             ...(previewOnly ? { previewOnly: true } : {}),
+            ...(Number.isFinite(Number(budgetCharsOverride)) && Number(budgetCharsOverride) > 0
+                ? { budgetCharsOverride: Math.floor(Number(budgetCharsOverride)) }
+                : {}),
             ...(userName ? { userName } : {}),
             ...(sceneFrame?.hasSignal ? { sceneFrame } : {}),
         };
@@ -112,13 +115,13 @@ export function createInjectionService({
         return { text: wrapped, factsDepth, factsResult };
     }
 
-    function getBaselineFactsChars(state, candidates, clockTime) {
-        if (state.injection?.enabled === false) return 0;
+    function getBaselineFactsInfo(state, candidates, clockTime) {
+        if (state.injection?.enabled === false) return { chars: 0, wrapperOverhead: 0 };
         const messages = getChat?.() || [];
         const key = `${state.facts?.revision ?? 0}|${state.facts?.settings?.enabled !== false}|${state.facts?.cards?.length || 0}|${messages.length}|${String(messages.at(-1)?.mes || '').length}|${clockTime}`;
         const cached = baselineFactsCache.get(state);
-        if (cached?.key === key) return cached.chars;
-        const { text } = buildFactsSection(state, {
+        if (cached?.key === key) return cached;
+        const { text, factsResult } = buildFactsSection(state, {
             coveredStories: candidates.coveredStories,
             shouldInjectStory: candidates.shouldInjectStory,
             floorHits: [],
@@ -126,9 +129,13 @@ export function createInjectionService({
             clockTime,
             previewOnly: true,
         });
-        const chars = text.length;
-        baselineFactsCache.set(state, { key, chars });
-        return chars;
+        const info = {
+            key,
+            chars: text.length,
+            wrapperOverhead: Math.max(0, text.length - String(factsResult?.text || '').length),
+        };
+        baselineFactsCache.set(state, info);
+        return info;
     }
 
     function syncGraphFunnelBudget(state, budget, plan) {
@@ -198,7 +205,8 @@ export function createInjectionService({
             if (cachedRound?.key === cacheKey) return cachedRound.value;
         }
         const timeText = storyTimeContext(state);
-        const factsChars = getBaselineFactsChars(state, candidates, timeText);
+        const baselineFacts = getBaselineFactsInfo(state, candidates, timeText);
+        const factsChars = baselineFacts.chars;
         const vectorPlaceholderChars = !forVectorIndex && state.vectorMemory?.enabled
             ? Math.max(0, Number(state.vectorMemory.estimatedChars || 0))
             : 0;
@@ -215,6 +223,17 @@ export function createInjectionService({
             factsText: factsChars > 0 ? 'x'.repeat(factsChars) : '',
             vectorText: vectorPlaceholderChars > 0 ? 'v'.repeat(vectorPlaceholderChars) : '',
             vectorHits: null,
+            shrinkFacts: factsChars > 0
+                ? targetWrappedChars => buildFactsSection(state, {
+                    coveredStories: candidates.coveredStories,
+                    shouldInjectStory: candidates.shouldInjectStory,
+                    floorHits: [],
+                    skippedFloors: new Set(),
+                    clockTime: timeText,
+                    previewOnly: true,
+                    budgetCharsOverride: Math.max(80, Math.floor(targetWrappedChars) - baselineFacts.wrapperOverhead),
+                }).text
+                : null,
             formatEpic: item => `## ${getMultiSummaryLabel(item)}\n${item.content}`,
         });
         const summaryPlan = {
@@ -267,7 +286,7 @@ export function createInjectionService({
         const skippedFloors = getSkippedFloorIds?.(state) || new Set();
         // A chapter that came with a recalled floor is context: it does not name cards or point at every 线索 in it.
         const floorHits = state.vectorMemory?.enabled ? (state.vectorMemory.lastHits || []).filter(hit => hit.recallTier !== 'event') : [];
-        const { text: factsText, factsDepth } = buildFactsSection(state, {
+        const { text: factsText, factsDepth, factsResult } = buildFactsSection(state, {
             coveredStories,
             shouldInjectStory,
             floorHits,
@@ -275,6 +294,21 @@ export function createInjectionService({
             clockTime: timeText,
             previewOnly: false,
         });
+        const factsWrapperOverhead = Math.max(0, factsText.length - String(factsResult?.text || '').length);
+        const shrinkFacts = factsText
+            ? targetWrappedChars => {
+                const innerBudget = Math.max(80, Math.floor(targetWrappedChars) - factsWrapperOverhead);
+                return buildFactsSection(state, {
+                    coveredStories,
+                    shouldInjectStory,
+                    floorHits,
+                    skippedFloors,
+                    clockTime: timeText,
+                    previewOnly: false,
+                    budgetCharsOverride: innerBudget,
+                }).text;
+            }
+            : null;
 
         const planned = planMemoryBudget({
             enabled: state.injection?.enabled !== false,
@@ -289,6 +323,7 @@ export function createInjectionService({
             factsText,
             vectorText: vectorSection,
             vectorHits: vectorSection && state.vectorMemory?.enabled ? (state.vectorMemory.lastHits || null) : null,
+            shrinkFacts,
             formatEpic: item => `## ${getMultiSummaryLabel(item)}\n${item.content}`,
         });
 

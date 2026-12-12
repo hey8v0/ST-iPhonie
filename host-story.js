@@ -1296,7 +1296,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
             }),
           }
         : recentParts;
-      const result = renderFactsSection(factsController.facts(state), enriched, { budgetChars: factsController.injectionBudget(state).chars });
+      const defaultFactsBudget = factsController.injectionBudget(state).chars;
+      const effectiveFactsBudget = Number.isFinite(Number(recentParts?.budgetCharsOverride)) && Number(recentParts.budgetCharsOverride) > 0
+        ? Math.min(defaultFactsBudget, Math.floor(Number(recentParts.budgetCharsOverride)))
+        : defaultFactsBudget;
+      const result = renderFactsSection(factsController.facts(state), enriched, { budgetChars: effectiveFactsBudget });
       if (result?.plan && Number.isInteger(recentParts?.factsDepth)) result.plan.depth = recentParts.factsDepth;
       if (!recentParts?.previewOnly) factsController.noteInjection(state, result);
       return result;

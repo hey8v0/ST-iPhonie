@@ -8,7 +8,7 @@ import { cardMatchesName, cardMentions, clip, isSentChatMessage, isUserPersonaCa
 
 const unknownValue = /^(?:未知|无|暂无|未说明|地点(?:\/状态)?|本[轮楼批]出现角色|在场角色|时间(?:\/时间跨度)?)$/;
 const departureVerb = '(?:(?:先行|转身|起身|独自|已经|已|匆匆|推门|拂袖)?(?:离开|离去|走了|告别|告辞|退下|走出|前往|赶往|动身去|回房休息)|\\s+(?:has\\s+|had\\s+)?(?:left|departed|walked\\s+out|went\\s+away|stepped\\s+out|headed\\s+(?:out|to))\\b|(?:は|が)?[^，、。！？!?；;\\n]{0,8}(?:去った|出て行った|立ち去った|帰った|離れた|帰っていった))';
-const locationArrivalCue = /(?:来到|抵达|赶到|走进|步入|踏入|回到|转往|潜入|留在|仍在|就在)([^\s，。！？；：“”"'、（）()]{2,14})/g;
+const locationArrivalCue = /(?:来到|抵达|赶到|走进|步入|踏入|回到|转往|潜入|留在|仍在|就在)([^\s，。！？；：“”"'、（）()]{2,18})/g;
 const QUESTION_SENTENCE_RE = /[？?][”"'」』）)\s]*$|吗[。！？!?“”"'」』）)\s]*$|か[。！？!?“”"'」』）)\s]*$|有没有|是否|是不是|去了吗|来了吗|离开了吗|走了吗|在不在|见到.{0,12}了吗|^(?:did|does|has|have|is|are|was|were|where|when|why)\b/i;
 const PAST_OR_HYPO_CLAUSE_RE = /(?:上次|以前|之前|从前|当初|当年|曾经|那次|那天|昨天|昨晚|前天|早先|回忆起?|想起|提到|说起|聊起|谈起|打听|听说|据说|传闻|如果|假如|要是|倘若|万一|打算去|准备去|计划去|明天去|改天去|\b(?:yesterday|last\s+time|earlier|before|ago|if|supposedly|rumor|heard\s+that)\b|昨日|昨夜|前回|以前|もし|噂では)/i;
 const PRESENT_CONTRAST_RE = /(?:现在|如今|此刻|目前|眼下|今天|今日|今晚|仍在|还在|就在|一直坐|一直站|一直陪|一直待|一直留|一直跟|\b(?:now|today|currently|still|right\s+here)\b|今|今日|現在|今も)/i;
@@ -266,17 +266,34 @@ function isExplicitlyAbsentInProse(card, prose, allPersonCards = []) {
     return evaluatePersonInProse(card, prose, allPersonCards).absent;
 }
 
-const FREE_TRAVEL_ARRIVAL_RE = /(?:来到|抵达|赶到|走进|步入|踏入|进入|潜入|转往|回到|返回|走进了|来到了|回到了|踏进了)([^\s，。！？!?；：“”"'、（）()]{2,12})/g;
-const GENERIC_NON_PLACE_RE = /^(?:这里|那里|此处|那边|这边|其中|里面|外面|门外|门内|人群|黑暗|雨中|夜色|风雪|回忆|梦境|心里|心中|眼前|身后|身旁|身边|对方|自己|我们|他们|她们|状态|沉默|正题|话题|视线|目光)$/;
+const FREE_TRAVEL_ARRIVAL_RE = /(?:来到|抵达|赶到|走进|步入|踏入|进入|潜入|转往|回到|返回|走进了|来到了|回到了|踏进了)([^\s，。！？!?；：“”"'、（）()]{2,18})/g;
+const GENERIC_NON_PLACE_RE = /^(?:这里|那里|此处|那边|这边|其中|里面|外面|门外|门内|人群|黑暗|雨中|夜色|风雪|回忆|梦境|心里|心中|眼前|身后|身旁|身边|对方|自己|我们|他们|她们|状态|沉默|正题|话题|视线|目光|时候|瞬间|样子|空无一人|寂静无声|漆黑一片|昏暗无光|灯火通明|人声鼎沸)$/;
+
+function stripPlaceTail(segment) {
+    return String(segment || '')
+        .replace(/^(?:这|那|一)(?:间|座|家|处|栋)(?=.{2,})/, '')
+        .replace(/(?:里面?|内部?|之中|门口)?(?:张望|徘徊|驻足|打量|环顾|守候|等候|开始|发现|只见|看|望|找|坐|站|停|歇|等|后|时|了|着|去|来|取|拿|问|说|道).*$/, '')
+        .replace(/[里内中]$/, '');
+}
 
 function cleanFreePlaceCandidate(raw) {
     const base = String(raw || '')
         .replace(/^了+/, '')
-        .replace(/(?:里面?|内部?|之中|门口)?(?:看|望|找|坐|站|停|歇|等|后|时|的|了|着|去|来|开始|发现|只见|取|拿|问|说|道).*$/, '')
-        .replace(/[里内中]$/, '');
-    const cleaned = cleanToken(base, 24);
-    if (!cleaned || cleaned.length < 2 || GENERIC_NON_PLACE_RE.test(cleaned)) return '';
-    return cleaned;
+        .replace(/(?:的时候|的那一刻|的瞬间|的那天|的那晚|的那夜).*$/, '');
+    let candidate = '';
+    const deIdx = base.lastIndexOf('的');
+    if (deIdx >= 0) {
+        const afterDe = cleanToken(stripPlaceTail(base.slice(deIdx + 1)), 24);
+        if (afterDe && afterDe.length >= 2 && !GENERIC_NON_PLACE_RE.test(afterDe)) {
+            candidate = afterDe;
+        } else {
+            candidate = cleanToken(stripPlaceTail(base.slice(0, deIdx)), 24);
+        }
+    } else {
+        candidate = cleanToken(stripPlaceTail(base), 24);
+    }
+    if (!candidate || candidate.length < 2 || GENERIC_NON_PLACE_RE.test(candidate)) return '';
+    return candidate;
 }
 
 function hasPresentMentionInProse(card, prose, allPersonCards = []) {
@@ -300,7 +317,7 @@ function detectNarrativeLocation(prose, placeCards = [], { hasExistingLocation =
         let bestPos = -1;
         let bestName = '';
         for (const { place, alt } of placeMatchers) {
-            const stayRe = new RegExp(`${PLACE_ARRIVAL_OR_STAY_PREFIX}[^，。！？!?；;\\n]{0,6}${alt}`, 'g');
+            const stayRe = new RegExp(`${PLACE_ARRIVAL_OR_STAY_PREFIX}[^，。！？!?；;\\n]{0,10}${alt}`, 'g');
             const negRe = new RegExp(`${PLACE_NEG_OR_DEPART_PREFIX}[^，。！？!?；;\\n]{0,4}${alt}`);
             let m;
             while ((m = stayRe.exec(clause))) {

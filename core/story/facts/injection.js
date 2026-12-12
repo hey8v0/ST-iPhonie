@@ -104,7 +104,8 @@ export function renderReflection(reflection, cards = []) {
 }
 
 const marksLine = '（【】里是传闻、推测或只有部分人物知道的事，不是所有人物都知道的事实。）';
-const epistemicLine = '（人物的「认知」标明其知情与误解边界；扮演时严禁让角色提前知晓或说出其不知情、被隐瞒的事实。）';
+const epistemicLine = '（人物的「认知」与「信息差」标明知情边界：召回前情与他人的秘密不等同于在场角色已知，严禁让角色提前知晓或说出其未亲历、未被告知的事实。）';
+const secretKnowledgeRe = /秘密|隐瞒|不知|未告知|独自|只有|偷听|瞒着/;
 const emptyPlan = budget => ({ budget, used: 0, full: [], short: [], named: [], dropped: [], buffered: 0, over: false });
 
 // `recent`: { scene, recent, recalled, unconsolidated, userName } (the latest floors, a few floors back, recalled old
@@ -194,6 +195,14 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
         bufferUsed += item.line.length + 1;
         buffered.unshift(item);
     }
+    const hasRecalledContext = Boolean(String(parts.recalled || '').trim());
+    const hasHiddenCharacterSecret = cards.some(card => card && card.status === 'active' && card.kind === 'person'
+        && card.fields?.认知 && secretKnowledgeRe.test(String(card.fields.认知)));
+    const reflectionState = {
+        mainline: Boolean(injectReflection && facts.reflection?.mainline),
+        arcs: Boolean(injectReflection && facts.reflection?.arcs),
+        tensions: Boolean(injectReflection && facts.reflection?.tensions),
+    };
     const compose = () => {
         const shown = level => tier => ordered.filter(entry => entry.tier === tier && (level ? entry.level === level : ['full', 'short'].includes(entry.level))).map(lineOf);
         const notes = shown()('note'), now = shown()('scene'), related = shown()('related');
@@ -209,20 +218,28 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
             ...(named.length ? [`另有：${named.join('、')}（这一轮没写详情，提到时会写出）`] : []),
             ...(buffered.length ? [bufferHead, ...buffered.map(item => item.line)] : []),
         ];
-        const hasEpistemic = ordered.some(entry => ['full', 'short'].includes(entry.level) && entry.card.kind === 'person' && entry.card.fields?.认知);
+        const hasVisibleCognitive = ordered.some(entry => ['full', 'short'].includes(entry.level) && entry.card.kind === 'person' && entry.card.fields?.认知);
+        const hasSecretTag = cardLines.some(line => /【(?:只有[^】\n]{1,12}知道|秘密)】/.test(line));
+        const hasEpistemic = hasVisibleCognitive || reflectionState.tensions || hasSecretTag || (hasRecalledContext && hasHiddenCharacterSecret);
         const guardLines = [
             ...(cardLines.some(line => /【[^】\n]{1,14}】/.test(line)) ? [marksLine] : []),
             ...(hasEpistemic ? [epistemicLine] : []),
         ];
         const factsText = body.length ? ['## 剧情事实', ...guardLines, ...body].join('\n') : '';
         const threads = otherThreads.length ? otherThreads.join('、') : legacyThreads;
-        const reflectionLines = injectReflection ? [['主线', facts.reflection?.mainline], ['伏笔与约定', threads], ['人物弧线', facts.reflection?.arcs], ['信息差', facts.reflection?.tensions]].filter(([, value]) => value).map(([label, value]) => `${label}：${value}`) : [];
+        const reflectionLines = injectReflection ? [
+            ['主线', reflectionState.mainline ? facts.reflection?.mainline : ''],
+            ['伏笔与约定', threads],
+            ['人物弧线', reflectionState.arcs ? facts.reflection?.arcs : ''],
+            ['信息差', reflectionState.tensions ? facts.reflection?.tensions : ''],
+        ].filter(([, value]) => value).map(([label, value]) => `${label}：${value}`) : [];
         const reflectionText = reflectionLines.length ? '## 主线与伏笔\n' + reflectionLines.join('\n') : '';
         return [factsText, reflectionText].filter(Boolean).join('\n\n');
     };
     // Steps down, least relevant first: other cards to a name, the open-thread names past the five most recent, older
     // buffered lines past the latest two, the scene to one line, the remaining thread names, other names out, remaining
-    // buffer lines, the scene to a name, pinned cards to one line, then out. The user's notes never step down.
+    // buffer lines, macro reflection arcs/mainline, the scene to a name, pinned cards to one line, then out (keeping
+    // epistemic tensions until last; user's notes never step down).
     const lowFirst = [...ordered].reverse().filter(entry => entry.tier !== 'note');
     const dropThread = () => { otherThreads = otherThreads.slice(0, -1); };
     const dropOldestBuffer = () => { buffered = buffered.slice(1); };
@@ -234,9 +251,12 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
         ...otherThreads.slice(0, 5).map(() => dropThread),
         ...lowFirst.filter(entry => entry.tier === 'related').map(entry => () => { entry.level = 'drop'; }),
         ...buffered.slice(-2).map(() => dropOldestBuffer),
+        ...(reflectionState.arcs ? [() => { reflectionState.arcs = false; }] : []),
+        ...(reflectionState.mainline ? [() => { reflectionState.mainline = false; }] : []),
         ...lowFirst.filter(entry => entry.tier === 'scene' && !entry.card.pinned).map(entry => () => { entry.level = 'name'; }),
         ...lowFirst.filter(entry => entry.card.pinned).map(entry => () => { entry.level = 'short'; }),
         ...lowFirst.filter(entry => entry.tier === 'scene').map(entry => () => { entry.level = 'drop'; }),
+        ...(reflectionState.tensions ? [() => { reflectionState.tensions = false; }] : []),
     ];
     let text = compose();
     for (const step of steps) {

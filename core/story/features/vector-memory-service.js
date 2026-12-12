@@ -878,6 +878,7 @@ export function createVectorMemoryService({
             graphRelation: item.graphRelation === true,
             lexicalEvidence: item.lexicalEvidence === true,
             vectorEvidence: item.vectorEvidence === true,
+            ...(item.weakHintOnly ? { weakHintOnly: true } : {}),
             title: item.title || `楼层 ${item.messageId}`,
             text: getClippedVectorText(item.text || item.summary || '', Number(options.textLimit || 480)),
             preview: toPlainPreview(item.preview || item.text || item.summary || '', Number(options.previewLimit || 220)),
@@ -1948,13 +1949,16 @@ export function createVectorMemoryService({
                 if (apiScores.size > 0) {
                     usedApiRerank = true;
                     const blend = 0.72;
+                    const isWeakItem = item => !!(item?.guaranteed || item?.factsHint || item?.causalHit || Number(item?.graphScore || 0) > 0)
+                        && !item?.graphRelation && !item?.lexicalEvidence && !item?.vectorEvidence;
                     groups = groups.map((group, index) => {
                         if (!apiScores.has(index)) return group;
                         const apiScore = apiScores.get(index);
                         const localScore = Number(group.rerankScore ?? group.score ?? 0);
                         const combined = Math.max(0, Math.min(1, apiScore * blend + localScore * (1 - blend)));
                         return { ...group, localRerankScore: Number(localScore.toFixed(4)), apiRerankScore: Number(apiScore.toFixed(4)), rerankScore: combined, score: combined, hybridScore: combined };
-                    }).sort((a, b) => Number(!!b.guaranteed) - Number(!!a.guaranteed)
+                    }).sort((a, b) => Number(isWeakItem(a)) - Number(isWeakItem(b))
+                        || Number(!!b.guaranteed) - Number(!!a.guaranteed)
                         || Number(b.rerankScore || 0) - Number(a.rerankScore || 0)
                         || Number(b.embeddingScore ?? b.similarity ?? 0) - Number(a.embeddingScore ?? a.similarity ?? 0)
                         || Number(b.messageId || 0) - Number(a.messageId || 0));

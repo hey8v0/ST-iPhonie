@@ -6,6 +6,16 @@ const score = item => Number(item.hybridScore ?? item.rerankScore ?? item.score 
 const compare = (a, b) => Number(!!b.guaranteed) - Number(!!a.guaranteed) || score(b) - score(a)
     || Number(b.embeddingScore ?? b.similarity ?? 0) - Number(a.embeddingScore ?? a.similarity ?? 0)
     || Number(b.messageId || 0) - Number(a.messageId || 0) || String(a.id).localeCompare(String(b.id));
+function isWeakOnlyGroup(group, requireEvidence = false) {
+    const fromHints = !!(group?.guaranteed || group?.factsHint || group?.causalHit || Number(group?.graphScore || 0) > 0);
+    const textSupported = !!(group?.lexicalEvidence || group?.vectorEvidence);
+    return (fromHints || requireEvidence) && !group?.graphRelation && !textSupported;
+}
+function groupEvidenceRank(group, threshold = 0.45, requireEvidence = false) {
+    if (isWeakOnlyGroup(group, requireEvidence)) return 2;
+    if (group?.graphRelation || group?.lexicalEvidence || group?.vectorEvidence || score(group) >= threshold) return 0;
+    return 1;
+}
 const sourceKey = item => item.isFactMilestone
     ? `milestone:${item.id}`
     : (item.isSavedSummary || item.memoryHash ? `memory:${item.memoryHash || item.id}` : `floor:${item.messageId}`);
@@ -62,6 +72,7 @@ export function groupRecallCandidates(candidates, records, bodies, limit, config
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(item);
     }
+    const threshold = Math.max(0, Number(config?.rerankThreshold ?? 0.45));
     return [...groups.entries()].map(([key, matches]) => {
         const best = matches.slice().sort(compare)[0];
         const siblings = related.get(sourceKey(best)) || [];
@@ -80,7 +91,7 @@ export function groupRecallCandidates(candidates, records, bodies, limit, config
             summaryText: String(summary?.text || best.summary || '').trim(),
             summaryTitle: independent ? best.title : `${best.role === 'user' ? '用户摘要' : best.isHidden ? '隐藏摘要' : '助手摘要'} #${best.messageId}`,
         };
-    }).sort(compare).slice(0, limit);
+    }).sort((a, b) => groupEvidenceRank(a, threshold, false) - groupEvidenceRank(b, threshold, false) || compare(a, b)).slice(0, limit);
 }
 
 const heading = '## 向量召回记忆\n';
@@ -126,17 +137,33 @@ function chaptersBySpecificity(events) {
 // round; a floor that matches well, or that the line names, brings its chapter once.
 export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, events = [], causalLinks = [], causalPool = null, requireEvidence = false } = {}) {
     const { maxSummary, maxFull, threshold, cap, maxEvents } = recallLimits(config);
-    const hits = [], decisions = [], seen = new Set();
+    const hits = [], seen = new Set();
     const expansionSeeds = new Set();
     let summaries = 0, fulls = 0, chapters = 0, causalExpanded = 0, used = heading.length;
-    for (const group of groups) {
-        const decision = { ...group, recallTier: 'dropped', decisionReason: '' };
-        decisions.push(decision);
+
+    const entries = (groups || []).map(group => {
+        const weakOnly = isWeakOnlyGroup(group, requireEvidence);
+        return {
+            group,
+            weakOnly,
+            rank: groupEvidenceRank(group, threshold, requireEvidence),
+            decision: { ...group, recallTier: 'dropped', decisionReason: '' },
+        };
+    });
+    const decisions = entries.map(entry => entry.decision);
+
+    // Phase 1: strong evidence & grounded candidates claim slots first and seed causal/chapter expansion.
+    // Phase 3: name/trigger-only weak hints fill only the remaining summary slots and safety cap.
+    const primaryEntries = entries.filter(entry => !entry.weakOnly).sort((a, b) => a.rank - b.rank);
+    const weakEntries = entries.filter(entry => entry.weakOnly);
+
+    const evaluateEntry = entry => {
+        const { group, weakOnly, decision } = entry;
+        if (decision.recallTier !== 'dropped') return;
         const drop = reason => { decision.decisionReason = reason; };
-        if (!isCurrent(group)) { drop('来源已变化'); continue; }
+        if (!isCurrent(group)) { drop('来源已变化'); return; }
         const fromHints = !!(group.guaranteed || group.factsHint || group.causalHit || group.graphScore > 0);
         const textSupported = group.lexicalEvidence || group.vectorEvidence;
-        const weakOnly = (fromHints || requireEvidence) && !group.graphRelation && !textSupported;
         const closeEnough = !!group.bodyText && !weakOnly
             && (group.rerankScore >= threshold || group.graphRelation
                 || (fromHints && textSupported && !group.summaryText));
@@ -156,7 +183,7 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
                 : weakOnly ? '仅有名称、出场或触发等线索，正文未带入'
                 : closeEnough ? `正文已满 ${maxFull} 条，这一楼没有摘要`
                 : '这一楼没有摘要，正文又不够像');
-            continue;
+            return;
         }
         let chosen = null, reason = '';
         for (const tier of options) {
@@ -165,6 +192,7 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
             if (seen.has(identity)) { reason = '相同内容已经带上'; continue; }
             const hit = { ...group, text, kind: tier === 'full' ? 'message' : 'summary', recallTier: tier,
                 title: tier === 'full' ? group.bodyTitle : group.summaryTitle, truncated: false,
+                ...(weakOnly ? { weakHintOnly: true } : {}),
                 score: Number(group.rerankScore.toFixed(4)), rerankScore: Number(group.rerankScore.toFixed(4)),
                 similarity: Number(Number(group.embeddingScore ?? group.similarity ?? 0).toFixed(4)),
             };
@@ -173,7 +201,7 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
             chosen = { hit, cost, identity };
             break;
         }
-        if (!chosen) { drop(reason); continue; }
+        if (!chosen) { drop(reason); return; }
         const { hit } = chosen;
         hit.decisionReason = hit.recallTier === 'event' ? '这段总结本身够像'
             : hit.recallTier === 'full' ? (group.graphRelation ? '明确关系路径支持，带正文' : '文本匹配支持，带正文')
@@ -190,12 +218,15 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         seen.add(chosen.identity);
         used += chosen.cost;
         decision.recallTier = hit.recallTier; decision.decisionReason = hit.decisionReason; decision.truncated = false;
+        if (weakOnly) decision.weakHintOnly = true;
         hits.push(hit);
         if (!weakOnly) expansionSeeds.add(hit);
         if (hit.recallTier === 'full') fulls++; else if (hit.recallTier === 'event') chapters++; else summaries++;
-    }
-    // 2-hop causal expansion: when a recalled floor touches an event/effect floor of a card with causal origin floors,
-    // pull in the causal origin floor's summary (or body when no summary exists and full slots allow) within safety cap.
+    };
+
+    for (const entry of primaryEntries) evaluateEntry(entry);
+
+    // Phase 2: 2-hop causal expansion from strong evidence seeds before weak name-only hints take remaining budget.
     if (Array.isArray(causalLinks) && causalLinks.length && causalPool instanceof Map && (maxSummary > 0 || maxFull > 0)) {
         const hitFloors = new Set(hits.filter(h => expansionSeeds.has(h) && !h.memoryHash && !h.isSavedSummary && Number.isInteger(Number(h.messageId))).map(h => Number(h.messageId)));
         for (const hitFloor of [...hitFloors]) {
@@ -268,6 +299,10 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         hits.push(item);
         decisions.push({ ...item });
     }
+
+    // Phase 3: weak name/trigger-only hints fill any remaining summary slots and safety budget.
+    for (const entry of weakEntries) evaluateEntry(entry);
+
     hits.sort((a, b) => Number(a.messageId) - Number(b.messageId) || String(a.id).localeCompare(String(b.id)));
     return { hits, decisions, text: renderRecallPlan(hits) };
 }
