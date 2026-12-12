@@ -47,30 +47,373 @@ function messageHashes(message, excludes, excludeKey) {
 
 function captureSources(previous = [], chat = [], state = {}) {
     const used = new Set();
-    const exact = new Map(), anchors = new Map();
-    for (const item of previous) {
+    const exact = new Map(), exactPos = new Map(), anchors = new Map(), anchorUnusedCount = new Map();
+    for (let i = 0; i < previous.length; i++) {
+        const item = previous[i];
         const key = `${item.anchor}:${item.revision}`;
-        if (!exact.has(key)) exact.set(key, []);
-        if (!anchors.has(item.anchor)) anchors.set(item.anchor, []);
-        exact.get(key).push(item); anchors.get(item.anchor).push(item);
+        let exList = exact.get(key);
+        if (!exList) { exList = []; exact.set(key, exList); exactPos.set(key, 0); }
+        exList.push(item);
+        let anList = anchors.get(item.anchor);
+        if (!anList) { anList = []; anchors.set(item.anchor, anList); }
+        anList.push(item);
+        anchorUnusedCount.set(item.anchor, (anchorUnusedCount.get(item.anchor) || 0) + 1);
     }
+    const markUsed = item => {
+        used.add(item.id);
+        anchorUnusedCount.set(item.anchor, (anchorUnusedCount.get(item.anchor) || 0) - 1);
+    };
+    const takeExact = key => {
+        const list = exact.get(key);
+        if (!list) return null;
+        let idx = exactPos.get(key) || 0;
+        while (idx < list.length && used.has(list[idx].id)) idx++;
+        exactPos.set(key, idx);
+        return idx < list.length ? list[idx] : null;
+    };
     const excludes = [...new Set([...parseList(state.scanRules?.excludeTags), ...parseList(state.vectorMemory?.excludeTags), ...POST_REPLY_TAGS, 'script', 'style'])];
     const excludeKey = excludes.join('|');
     const sources = chat.map((message, floor) => {
         const { revision, bareRevision, memoryRevision, anchor } = messageHashes(message, excludes, excludeKey);
-        const keys = [`${anchor}:${revision}`, ...(bareRevision ? [`${anchor}:${bareRevision}`] : [])];
-        let match = keys.map(key => exact.get(key)?.find(item => !used.has(item.id))).find(Boolean);
-        if (!match) {
-            const candidates = (anchors.get(anchor) || []).filter(item => !used.has(item.id));
-            if (candidates.length === 1) match = candidates[0];
+        const k1 = `${anchor}:${revision}`;
+        const k2 = bareRevision ? `${anchor}:${bareRevision}` : '';
+        const k1Count = exact.get(k1)?.length || 0;
+        const k2Count = k2 ? (exact.get(k2)?.length || 0) : 0;
+        // O(1) in-place fast-path when this floor matches its previous source unambiguously.
+        const prevAtFloor = previous[floor];
+        let match = null;
+        if (prevAtFloor && !used.has(prevAtFloor.id) && prevAtFloor.anchor === anchor
+            && (prevAtFloor.revision === revision || (bareRevision && prevAtFloor.revision === bareRevision))
+            && k1Count <= 1 && k2Count <= 1) {
+            match = prevAtFloor;
+        } else {
+            match = takeExact(k1) || (k2 ? takeExact(k2) : null);
         }
+        // Strictly O(1) check before scanning: only match by anchor alone when exactly 1 unused source shares this anchor.
+        if (!match && anchorUnusedCount.get(anchor) === 1) {
+            const list = anchors.get(anchor) || [];
+            for (let i = 0; i < list.length; i++) {
+                if (!used.has(list[i].id)) { match = list[i]; break; }
+            }
+        }
+        if (match) markUsed(match);
         const id = match?.id || uid('source');
-        used.add(id);
+        if (!match) used.add(id);
         const variant = String(message?.swipe_id ?? message?.swipeId ?? (Array.isArray(message?.swipes) ? message.swipes.indexOf(message.mes) : ''));
         return { id, floor, anchor, revision, memoryRevision, variant,
-            ambiguous: keys.some(key => (exact.get(key)?.length || 0) > 1) };
+            ambiguous: k1Count > 1 || k2Count > 1 };
     });
     return sources;
+}
+
+function sourceExcludesForState(state) {
+    const excludes = [...new Set([...parseList(state?.scanRules?.excludeTags), ...parseList(state?.vectorMemory?.excludeTags), ...POST_REPLY_TAGS, 'script', 'style'])];
+    return { excludes, excludeKey: excludes.join('|') };
+}
+
+function sameSourceHash(prev, live) {
+    if (!prev || !live) return false;
+    if (prev.revision && (prev.revision === live.revision || (live.bareRevision && prev.revision === live.bareRevision))) {
+        return true;
+    }
+    return Boolean(prev.memoryRevision && live.memoryRevision && prev.memoryRevision === live.memoryRevision);
+}
+
+/**
+ * O(1) probe to decide whether `previous` chronicle sources may have experienced a floor shift relative to `chat`.
+ */
+export function mayHaveFloorShift(previous = [], chat = [], state = {}) {
+    const prevLen = Array.isArray(previous) ? previous.length : 0;
+    const liveLen = Array.isArray(chat) ? chat.length : 0;
+    if (!prevLen || !liveLen) return false;
+    if (prevLen !== liveLen) return true;
+    const { excludes, excludeKey } = sourceExcludesForState(state);
+    const probes = liveLen >= 3 ? [liveLen - 2, liveLen >> 1] : [liveLen - 1];
+    for (const idx of probes) {
+        if (!sameSourceHash(previous[idx], messageHashes(chat[idx], excludes, excludeKey))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Computes a strictly order-preserving (monotonic) floor-index shift map from `previous` chronicle sources to `chat`.
+ * Handles mid-chat deletions and insertions cleanly in O(N) for prefix/suffix alignment and Patience LIS for multi-edit spans,
+ * while strictly rejecting duplicate-text hijacking, isolated in-place swaps, and tail truncations.
+ */
+export function computeMonotonicFloorShiftMap(previous = [], chat = [], state = {}) {
+    const prevLen = Array.isArray(previous) ? previous.length : 0;
+    const liveLen = Array.isArray(chat) ? chat.length : 0;
+    if (!prevLen || !liveLen) return new Map();
+
+    const { excludes, excludeKey } = sourceExcludesForState(state);
+    const liveHashAt = idx => messageHashes(chat[idx], excludes, excludeKey);
+
+    // 1. Common unchanged prefix (delta = 0).
+    let prefix = 0;
+    const minLen = Math.min(prevLen, liveLen);
+    while (prefix < minLen && sameSourceHash(previous[prefix], liveHashAt(prefix))) {
+        prefix += 1;
+    }
+    if (prefix === prevLen) return new Map();
+
+    // 2. Common shifted suffix (uniform delta = liveLen - prevLen).
+    let prevEnd = prevLen - 1;
+    let liveEnd = liveLen - 1;
+    while (prevEnd >= prefix && liveEnd >= prefix && sameSourceHash(previous[prevEnd], liveHashAt(liveEnd))) {
+        prevEnd -= 1;
+        liveEnd -= 1;
+    }
+
+    const shiftMap = new Map();
+    const suffixDelta = liveLen - prevLen;
+    if (suffixDelta !== 0) {
+        for (let oldFloor = prevEnd + 1; oldFloor < prevLen; oldFloor++) {
+            shiftMap.set(oldFloor, oldFloor + suffixDelta);
+        }
+    }
+
+    // 3. Unmatched middle span: align strictly unique content revisions in strictly increasing order (Patience LIS).
+    const prevSpanLen = prevEnd - prefix + 1;
+    const liveSpanLen = liveEnd - prefix + 1;
+    if (prevSpanLen > 0 && liveSpanLen > 0) {
+        const revKey = entry => entry?.memoryRevision || entry?.revision || '';
+        const prevCounts = new Map();
+        for (let i = prefix; i <= prevEnd; i++) {
+            const key = revKey(previous[i]);
+            if (key) prevCounts.set(key, (prevCounts.get(key) || 0) + 1);
+        }
+        const liveCounts = new Map();
+        const livePos = new Map();
+        const liveHashes = new Array(liveSpanLen);
+        for (let j = prefix; j <= liveEnd; j++) {
+            const h = liveHashAt(j);
+            liveHashes[j - prefix] = h;
+            const key = revKey(h);
+            if (!key) continue;
+            liveCounts.set(key, (liveCounts.get(key) || 0) + 1);
+            if (!livePos.has(key)) livePos.set(key, j);
+        }
+
+        const anchors = [];
+        for (let i = prefix; i <= prevEnd; i++) {
+            const key = revKey(previous[i]);
+            if (!key || prevCounts.get(key) !== 1 || liveCounts.get(key) !== 1) continue;
+            const j = livePos.get(key);
+            if (sameSourceHash(previous[i], liveHashes[j - prefix])) {
+                anchors.push([i, j]);
+            }
+        }
+
+        if (anchors.length) {
+            const tails = [];
+            const tailIdx = [];
+            const parent = new Array(anchors.length).fill(-1);
+            for (let k = 0; k < anchors.length; k++) {
+                const target = anchors[k][1];
+                let lo = 0;
+                let hi = tails.length;
+                while (lo < hi) {
+                    const mid = (lo + hi) >> 1;
+                    if (tails[mid] < target) lo = mid + 1;
+                    else hi = mid;
+                }
+                tails[lo] = target;
+                tailIdx[lo] = k;
+                if (lo > 0) parent[k] = tailIdx[lo - 1];
+            }
+            const chain = [];
+            for (let cur = tailIdx[tails.length - 1]; cur >= 0; cur = parent[cur]) {
+                chain.push(anchors[cur]);
+            }
+            chain.reverse();
+
+            // Expand verified LIS anchors along contiguous identical neighbors within strict monotonic bounds.
+            const aligned = new Map();
+            const bounds = [
+                [prefix - 1, prefix - 1],
+                ...chain,
+                [prevEnd + 1, liveEnd + 1],
+            ];
+            for (let b = 1; b < bounds.length - 1; b++) {
+                const [oldFloor, newFloor] = bounds[b];
+                const [minOld, minNew] = bounds[b - 1];
+                const [maxOld, maxNew] = bounds[b + 1];
+                aligned.set(oldFloor, newFloor);
+                let oi = oldFloor - 1;
+                let ni = newFloor - 1;
+                while (oi > minOld && ni > minNew && !aligned.has(oi) && sameSourceHash(previous[oi], liveHashes[ni - prefix])) {
+                    aligned.set(oi, ni);
+                    oi -= 1;
+                    ni -= 1;
+                }
+                oi = oldFloor + 1;
+                ni = newFloor + 1;
+                while (oi < maxOld && ni < maxNew && !aligned.has(oi) && sameSourceHash(previous[oi], liveHashes[ni - prefix])) {
+                    aligned.set(oi, ni);
+                    oi += 1;
+                    ni += 1;
+                }
+            }
+
+            // Require either a contiguous shifted run (>= 2 adjacent floors) or a span-length change,
+            // rejecting isolated 1-floor copy-paste swaps inside an unshifted span.
+            const sortedAligned = [...aligned.entries()].sort((a, b) => a[0] - b[0]);
+            const spanChangedLen = prevSpanLen !== liveSpanLen;
+            let runStart = 0;
+            while (runStart < sortedAligned.length) {
+                const delta = sortedAligned[runStart][1] - sortedAligned[runStart][0];
+                let runEnd = runStart;
+                while (
+                    runEnd + 1 < sortedAligned.length
+                    && sortedAligned[runEnd + 1][0] === sortedAligned[runEnd][0] + 1
+                    && sortedAligned[runEnd + 1][1] === sortedAligned[runEnd][1] + 1
+                ) {
+                    runEnd += 1;
+                }
+                const runLen = runEnd - runStart + 1;
+                if (delta !== 0 && (runLen >= 2 || (spanChangedLen && runLen === 1))) {
+                    for (let r = runStart; r <= runEnd; r++) {
+                        shiftMap.set(sortedAligned[r][0], sortedAligned[r][1]);
+                    }
+                }
+                runStart = runEnd + 1;
+            }
+        }
+    }
+
+    return shiftMap;
+}
+
+/**
+ * Cheaply appends newly arrived tail messages to `state.chronicle.sources` when the existing prefix is unchanged.
+ */
+export function syncChronicleSourcesTail(state, chat = []) {
+    const sources = state?.chronicle?.sources;
+    if (!Array.isArray(sources) || !Array.isArray(chat) || chat.length <= sources.length) return false;
+    const { excludes, excludeKey } = sourceExcludesForState(state);
+    const tailStart = sources.length;
+    if (tailStart > 0 && !sameSourceHash(sources[tailStart - 1], messageHashes(chat[tailStart - 1], excludes, excludeKey))) {
+        return false;
+    }
+    for (let floor = tailStart; floor < chat.length; floor++) {
+        const message = chat[floor];
+        const { revision, memoryRevision, anchor } = messageHashes(message, excludes, excludeKey);
+        const variant = String(message?.swipe_id ?? message?.swipeId ?? (Array.isArray(message?.swipes) ? message.swipes.indexOf(message.mes) : ''));
+        sources.push({ id: uid('source'), floor, anchor, revision, memoryRevision, variant, ambiguous: false });
+    }
+    return true;
+}
+
+/**
+ * Remaps non-fact floor references (summaries, chronicle links, hidden IDs, vector records, and chronicle sources)
+ * according to a verified monotonic `shiftMap`.
+ */
+export function remapChronicleAndSummaryFloorShifts(state, shiftMap, chat = []) {
+    if (!state || !(shiftMap instanceof Map) || !shiftMap.size) return { mutated: false, shiftedCount: 0 };
+    let shiftedCount = 0;
+    const mapFloor = id => {
+        const n = Number(id);
+        if (!Number.isInteger(n) || !shiftMap.has(n)) return id;
+        const next = shiftMap.get(n);
+        if (next !== n) shiftedCount += 1;
+        return next;
+    };
+    const remapIdList = list => {
+        if (!Array.isArray(list) || !list.length) return list;
+        let changed = false;
+        const seen = new Set();
+        const out = [];
+        for (const raw of list) {
+            const n = Number(raw);
+            if (!Number.isInteger(n)) continue;
+            const mapped = shiftMap.has(n) ? shiftMap.get(n) : n;
+            if (mapped !== n) { changed = true; shiftedCount += 1; }
+            if (!seen.has(mapped)) { seen.add(mapped); out.push(mapped); }
+        }
+        return changed ? out.sort((a, b) => a - b) : list;
+    };
+    const remapSummaryItem = item => {
+        if (!item || typeof item !== 'object' || item.carriedOver || item.metadata?.carriedOver) return;
+        if (Number.isInteger(item.messageId) && shiftMap.has(item.messageId)) {
+            item.messageId = mapFloor(item.messageId);
+        }
+        if (Array.isArray(item.sourceMessageIds) && item.sourceMessageIds.length) {
+            item.sourceMessageIds = remapIdList(item.sourceMessageIds);
+            item.sourceStart = item.sourceMessageIds[0];
+            item.sourceEnd = item.sourceMessageIds[item.sourceMessageIds.length - 1];
+        } else {
+            if (Number.isInteger(item.sourceStart) && shiftMap.has(item.sourceStart)) item.sourceStart = mapFloor(item.sourceStart);
+            if (Number.isInteger(item.sourceEnd) && shiftMap.has(item.sourceEnd)) item.sourceEnd = mapFloor(item.sourceEnd);
+        }
+        if (Array.isArray(item.provenance?.inputs)) {
+            for (const input of item.provenance.inputs) {
+                if (!input || typeof input !== 'object') continue;
+                if (Number.isInteger(input.floor) && shiftMap.has(input.floor)) {
+                    input.floor = mapFloor(input.floor);
+                }
+                if (input.ref && Number.isInteger(input.ref.floor) && shiftMap.has(input.ref.floor)) {
+                    input.ref.floor = mapFloor(input.ref.floor);
+                }
+            }
+        }
+    };
+
+    for (const key of ['blocks', 'scanPreview', 'storySummaries', 'stageSummaries', 'epicSummaries']) {
+        for (const item of Array.isArray(state[key]) ? state[key] : []) remapSummaryItem(item);
+    }
+    for (const key of ['hiddenMessageIds', 'customHiddenMessageIds']) {
+        if (Array.isArray(state[key])) state[key] = remapIdList(state[key]);
+    }
+    if (Array.isArray(state.autoHideRecent?.managedMessageIds)) {
+        state.autoHideRecent.managedMessageIds = remapIdList(state.autoHideRecent.managedMessageIds);
+    }
+    if (Array.isArray(state.autoSummaryTransactions)) {
+        for (const tx of state.autoSummaryTransactions) {
+            if (!tx || typeof tx !== 'object') continue;
+            if (Array.isArray(tx.sourceMessageIds)) tx.sourceMessageIds = remapIdList(tx.sourceMessageIds);
+            if (Array.isArray(tx.hiddenMessageIds)) tx.hiddenMessageIds = remapIdList(tx.hiddenMessageIds);
+        }
+    }
+    if (Number.isInteger(state.turnSummary?.lastProcessedMessageId) && shiftMap.has(state.turnSummary.lastProcessedMessageId)) {
+        state.turnSummary.lastProcessedMessageId = mapFloor(state.turnSummary.lastProcessedMessageId);
+    }
+    if (Number.isInteger(state.inlineGeneration?.lastProcessedMessageId) && shiftMap.has(state.inlineGeneration.lastProcessedMessageId)) {
+        state.inlineGeneration.lastProcessedMessageId = mapFloor(state.inlineGeneration.lastProcessedMessageId);
+    }
+    if (state.vectorMemory && typeof state.vectorMemory === 'object') {
+        let vecShifted = false;
+        for (const list of [state.vectorMemory.records, state.vectorMemory.lastHits]) {
+            for (const entry of Array.isArray(list) ? list : []) {
+                if (entry && Number.isInteger(entry.messageId) && shiftMap.has(entry.messageId)) {
+                    entry.messageId = mapFloor(entry.messageId);
+                    vecShifted = true;
+                }
+            }
+        }
+        if (vecShifted) {
+            state.vectorMemory.dirty = true;
+            state.vectorMemory.dirtyReason = '检测到中间楼层增删，已重绑索引楼号';
+            state.vectorMemory.lastIndexedSignature = '';
+        }
+    }
+    if (state.chronicle && typeof state.chronicle === 'object') {
+        if (state.chronicle.links && typeof state.chronicle.links === 'object') {
+            for (const link of Object.values(state.chronicle.links)) {
+                for (const ref of Array.isArray(link?.refs) ? link.refs : []) {
+                    if (ref && Number.isInteger(ref.floor) && shiftMap.has(ref.floor)) {
+                        ref.floor = mapFloor(ref.floor);
+                    }
+                }
+            }
+        }
+        if (Array.isArray(chat) && chat.length) {
+            state.chronicle.sources = captureSources(state.chronicle.sources, chat, state);
+            registerSummaryChat(state, chat);
+        }
+    }
+    return { mutated: shiftedCount > 0 || shiftMap.size > 0, shiftedCount };
 }
 
 function projection(state) {

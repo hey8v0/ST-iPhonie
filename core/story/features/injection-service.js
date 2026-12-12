@@ -1,5 +1,5 @@
 import { isMemoryCurrent, storyTimeContext, refreshMemoryLinks, activeStoryCoverage } from '../memory/story-state.js';
-import {resolveSummaryGraph} from '../memory/summary-provenance.js';
+import { resolveSummaryGraph, getSummaryStatus, summarySourceFloors } from '../memory/summary-provenance.js';
 import { isFirstReplyTurn, openingFloors, openingNote } from '../shared/opening.js';
 import { recallText } from '../facts/recall.js';
 import { wrapFactsInjection } from '../facts/injection.js';
@@ -36,6 +36,7 @@ export function createInjectionService({
     const baselineFactsCache = new WeakMap();
     const lastRoundPlanCache = new WeakMap();
     const lastBudgetCache = new WeakMap();
+    const lastInjectedVectorHitsCache = new WeakMap();
 
     function collectSummaryCandidates(state, { recallReady = null } = {}) {
         if (getChat && state.chronicle) refreshMemoryLinks(state, getChat());
@@ -69,7 +70,7 @@ export function createInjectionService({
         };
     }
 
-    function buildFactsSection(state, { coveredStories, shouldInjectStory, floorHits = [], skippedFloors = new Set(), clockTime = '', previewOnly = false, budgetCharsOverride = null } = {}) {
+    function buildFactsSection(state, { graph = null, coveredStories, shouldInjectStory, floorHits = [], skippedFloors = new Set(), clockTime = '', previewOnly = false, budgetCharsOverride = null } = {}) {
         if (state.injection?.enabled === false) return { text: '', factsDepth: Number(state.facts?.settings?.injectDepth ?? 2), factsResult: null };
         const recentFloors = Math.max(1, Number(state.facts?.settings?.recentFloors) || 6);
         const messages = getChat?.() || [];
@@ -78,12 +79,21 @@ export function createInjectionService({
         const lookback = Math.max(recentFloors, Math.min(factsDepth, 16));
         const userName = String(getUserName?.() || [...messages].reverse().find(m => m?.is_user && typeof m.name === 'string' && m.name.trim())?.name || '').trim();
         const minSceneFloor = Math.max(0, messages.length - 12);
+        const summaryGraph = graph || resolveSummaryGraph(state);
         const recentSceneSummaries = [...(state.storySummaries || []), ...(state.blocks || []).filter(block => !block?.isGeneratedSummary)]
             .map(item => {
-                const floors = [...(Array.isArray(item?.sourceMessageIds) ? item.sourceMessageIds : []), item?.messageId].map(Number).filter(Number.isInteger);
-                return floors.length ? { floorEnd: Math.max(...floors), content: item.content } : null;
+                if (!item?.content || item?.carriedOver || item?.metadata?.carriedOver) return null;
+                const status = summaryGraph ? getSummaryStatus(state, item, summaryGraph) : null;
+                if (status && (!status.valid || status.driftCode === 'source_missing')) return null;
+                const resolvedFloors = summaryGraph ? summarySourceFloors(state, item, summaryGraph) : [];
+                const rawFloors = [...(Array.isArray(item?.sourceMessageIds) ? item.sourceMessageIds : []), item?.messageId].map(Number).filter(Number.isInteger);
+                const floors = resolvedFloors.length ? resolvedFloors : rawFloors;
+                if (!floors.length) return null;
+                const floorEnd = Math.max(...floors);
+                if (floorEnd < minSceneFloor || floorEnd >= messages.length || !messages[floorEnd]) return null;
+                return { floorEnd, content: item.content, drifted: Boolean(status?.drift) };
             })
-            .filter(item => item && item.floorEnd >= minSceneFloor && item.content);
+            .filter(Boolean);
         const sceneFrame = state.facts?.settings?.enabled === false ? null : deriveSceneFrame({
             chat: messages,
             summaries: recentSceneSummaries,
@@ -118,10 +128,12 @@ export function createInjectionService({
     function getBaselineFactsInfo(state, candidates, clockTime) {
         if (state.injection?.enabled === false) return { chars: 0, wrapperOverhead: 0 };
         const messages = getChat?.() || [];
-        const key = `${state.facts?.revision ?? 0}|${state.facts?.settings?.enabled !== false}|${state.facts?.cards?.length || 0}|${messages.length}|${String(messages.at(-1)?.mes || '').length}|${clockTime}`;
+        const recentTailKey = messages.slice(-8).map(m => `${m?.swipe_id ?? ''}:${String(m?.mes || '').length}:${String(m?.mes || '').slice(0, 24)}`).join(',');
+        const key = `${state.facts?.revision ?? 0}|${state.facts?.settings?.enabled !== false}|${state.facts?.cards?.length || 0}|${messages.length}|${candidates?.graph?.signature || ''}|${recentTailKey}|${clockTime}`;
         const cached = baselineFactsCache.get(state);
         if (cached?.key === key) return cached;
         const { text, factsResult } = buildFactsSection(state, {
+            graph: candidates?.graph || null,
             coveredStories: candidates.coveredStories,
             shouldInjectStory: candidates.shouldInjectStory,
             floorHits: [],
@@ -225,6 +237,7 @@ export function createInjectionService({
             vectorHits: null,
             shrinkFacts: factsChars > 0
                 ? targetWrappedChars => buildFactsSection(state, {
+                    graph: candidates.graph,
                     coveredStories: candidates.coveredStories,
                     shouldInjectStory: candidates.shouldInjectStory,
                     floorHits: [],
@@ -257,6 +270,10 @@ export function createInjectionService({
         return lastBudgetCache.get(state) || null;
     }
 
+    function getLastInjectedVectorHits(state = ensureState()) {
+        return lastInjectedVectorHitsCache.has(state) ? lastInjectedVectorHitsCache.get(state) : null;
+    }
+
     function updateInjectionFromSummaries() {
         const state = ensureState();
         const { memory } = getInjectionMemoryParts(state);
@@ -287,6 +304,7 @@ export function createInjectionService({
         // A chapter that came with a recalled floor is context: it does not name cards or point at every 线索 in it.
         const floorHits = state.vectorMemory?.enabled ? (state.vectorMemory.lastHits || []).filter(hit => hit.recallTier !== 'event') : [];
         const { text: factsText, factsDepth, factsResult } = buildFactsSection(state, {
+            graph,
             coveredStories,
             shouldInjectStory,
             floorHits,
@@ -299,6 +317,7 @@ export function createInjectionService({
             ? targetWrappedChars => {
                 const innerBudget = Math.max(80, Math.floor(targetWrappedChars) - factsWrapperOverhead);
                 return buildFactsSection(state, {
+                    graph,
                     coveredStories,
                     shouldInjectStory,
                     floorHits,
@@ -323,6 +342,7 @@ export function createInjectionService({
             factsText,
             vectorText: vectorSection,
             vectorHits: vectorSection && state.vectorMemory?.enabled ? (state.vectorMemory.lastHits || null) : null,
+            maxSummaryRecall: state.vectorMemory?.maxSummaryRecall,
             shrinkFacts,
             formatEpic: item => `## ${getMultiSummaryLabel(item)}\n${item.content}`,
         });
@@ -330,6 +350,9 @@ export function createInjectionService({
         const { memory, sources, budget, plan } = planned;
         if (state.vectorMemory?.enabled) {
             syncGraphFunnelBudget(state, budget, plan);
+            lastInjectedVectorHitsCache.set(state, Array.isArray(plan.keptVectorHits) ? plan.keptVectorHits : []);
+        } else {
+            lastInjectedVectorHitsCache.delete(state);
         }
         const onDemandStageHashes = new Set(stagePlan.onDemand.map(item => item.hash).filter(Boolean));
         const hitsKey = state.vectorMemory?.enabled
@@ -432,7 +455,10 @@ export function createInjectionService({
         if (!plan.onDemand.length) return `阶段总结没超过 ${count} 段，都常驻。`;
         if (!isRecallReady(state)) return `索引还没就绪，或者这一轮召回没成功，这一轮 ${stages.length} 段全部带上了。`;
         const waiting = new Set(plan.onDemand.map(item => item.hash));
-        const brought = new Set((state.vectorMemory?.lastHits || []).filter(hit => waiting.has(hit.memoryHash)).map(hit => hit.memoryHash)).size;
+        const activeHits = lastInjectedVectorHitsCache.has(state)
+            ? (lastInjectedVectorHitsCache.get(state) || [])
+            : (state.vectorMemory?.lastHits || []);
+        const brought = new Set(activeHits.filter(hit => waiting.has(hit.memoryHash)).map(hit => hit.memoryHash)).size;
         return `常驻最近 ${plan.always.length} 段，更早的 ${plan.onDemand.length} 段按需带上，这一轮带上了 ${brought} 段。`;
     }
 
@@ -483,6 +509,7 @@ export function createInjectionService({
         getInjectionMemoryParts,
         getActiveSummaryPlan,
         getLastBudget,
+        getLastInjectedVectorHits,
         renderInjectionContent,
         renderInjectionDisplay,
         getStageOnDemandStatus,

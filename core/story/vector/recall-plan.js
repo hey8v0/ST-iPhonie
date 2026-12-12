@@ -6,6 +6,10 @@ const score = item => Number(item.hybridScore ?? item.rerankScore ?? item.score 
 const compare = (a, b) => Number(!!b.guaranteed) - Number(!!a.guaranteed) || score(b) - score(a)
     || Number(b.embeddingScore ?? b.similarity ?? 0) - Number(a.embeddingScore ?? a.similarity ?? 0)
     || Number(b.messageId || 0) - Number(a.messageId || 0) || String(a.id).localeCompare(String(b.id));
+const compareByRelevance = (a, b) => score(b) - score(a)
+    || Number(b.embeddingScore ?? b.similarity ?? 0) - Number(a.embeddingScore ?? a.similarity ?? 0)
+    || Number(!!b.guaranteed) - Number(!!a.guaranteed)
+    || Number(b.messageId || 0) - Number(a.messageId || 0) || String(a.id).localeCompare(String(b.id));
 function isWeakOnlyGroup(group, requireEvidence = false) {
     const fromHints = !!(group?.guaranteed || group?.factsHint || group?.causalHit || Number(group?.graphScore || 0) > 0);
     const textSupported = !!(group?.lexicalEvidence || group?.vectorEvidence);
@@ -91,7 +95,12 @@ export function groupRecallCandidates(candidates, records, bodies, limit, config
             summaryText: String(summary?.text || best.summary || '').trim(),
             summaryTitle: independent ? best.title : `${best.role === 'user' ? '用户摘要' : best.isHidden ? '隐藏摘要' : '助手摘要'} #${best.messageId}`,
         };
-    }).sort((a, b) => groupEvidenceRank(a, threshold, false) - groupEvidenceRank(b, threshold, false) || compare(a, b)).slice(0, limit);
+    }).sort((a, b) => {
+        const ra = groupEvidenceRank(a, threshold, false);
+        const rb = groupEvidenceRank(b, threshold, false);
+        if (ra !== rb) return ra - rb;
+        return ra === 0 ? compareByRelevance(a, b) : compare(a, b);
+    }).slice(0, limit);
 }
 
 const heading = '## 向量召回记忆\n';
@@ -152,10 +161,15 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
     });
     const decisions = entries.map(entry => entry.decision);
 
-    // Phase 1: strong evidence & grounded candidates claim slots first and seed causal/chapter expansion.
+    // Phase 1: strong evidence & grounded candidates claim slots first (by evidence rank then relevance, never input order)
+    // and seed causal/chapter expansion.
     // Phase 3: name/trigger-only weak hints fill only the remaining summary slots and safety cap.
-    const primaryEntries = entries.filter(entry => !entry.weakOnly).sort((a, b) => a.rank - b.rank);
-    const weakEntries = entries.filter(entry => entry.weakOnly);
+    const primaryEntries = entries
+        .filter(entry => !entry.weakOnly)
+        .sort((a, b) => a.rank - b.rank || compareByRelevance(a.group, b.group));
+    const weakEntries = entries
+        .filter(entry => entry.weakOnly)
+        .sort((a, b) => compare(a.group, b.group));
 
     const evaluateEntry = entry => {
         const { group, weakOnly, decision } = entry;
@@ -190,8 +204,18 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
             const text = tier === 'full' ? group.bodyText : group.summaryText;
             const identity = `${group.memoryHash ? group.sourceGroup : 'text'}:${normalText(text)}`;
             if (seen.has(identity)) { reason = '相同内容已经带上'; continue; }
+            const hasDistinctSummary = !!group.summaryText && normalText(group.summaryText) !== normalText(text);
+            const summaryFallbackAllowed = tier === 'full' && maxSummary > 0 && hasDistinctSummary;
             const hit = { ...group, text, kind: tier === 'full' ? 'message' : 'summary', recallTier: tier,
                 title: tier === 'full' ? group.bodyTitle : group.summaryTitle, truncated: false,
+                ...(tier === 'full' ? {
+                    summaryText: summaryFallbackAllowed ? group.summaryText : '',
+                    summaryTitle: summaryFallbackAllowed ? (group.summaryTitle || group.title || `摘要 #${group.messageId}`) : '',
+                    summaryFallbackAllowed,
+                    maxSummaryRecall: maxSummary,
+                } : {
+                    maxSummaryRecall: maxSummary,
+                }),
                 ...(weakOnly ? { weakHintOnly: true } : {}),
                 score: Number(group.rerankScore.toFixed(4)), rerankScore: Number(group.rerankScore.toFixed(4)),
                 similarity: Number(Number(group.embeddingScore ?? group.similarity ?? 0).toFixed(4)),
@@ -253,6 +277,9 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
                         text,
                         kind: tier === 'full' ? 'message' : 'summary',
                         recallTier: tier,
+                        causalExpansion: true,
+                        ...(tier === 'full' ? { summaryText: '', summaryTitle: '', summaryFallbackAllowed: false } : {}),
+                        maxSummaryRecall: maxSummary,
                         title: tier === 'full' ? candidate.bodyTitle : candidate.summaryTitle,
                         truncated: false,
                         score: baseScore,

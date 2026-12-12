@@ -5,7 +5,7 @@
  * can be verified and corrected without extra API calls. Pure: no DOM, no host, no persistence.
  */
 import { parseList, stripConfiguredTags, POST_REPLY_TAGS, stripPostReplyTags } from '../shared/text.js';
-import { cardCausalFloors, clip, effectiveFieldConfidence, factFields, findCard, hearsayMarker, isOpenThread, latestFloor } from './model.js';
+import { cardCausalFloors, clip, effectiveFieldConfidence, effectiveFieldValue, factFields, findCard, hearsayMarker, isOpenThread, isTimelineItemActive, latestFloor } from './model.js';
 
 const builtInStripTags = ['bakemono', 'summaryDraft', 'thinking', 'think', 'reasoning', 'rpEvents', 'tableThink', 'tableEdit', 'script', 'style', ...POST_REPLY_TAGS];
 
@@ -79,7 +79,7 @@ export function selectEvidenceSnippets(facts, chat = [], { excludeTags = [], max
     const activeCards = (facts.cards || []).filter(card => card.status === 'active' && card.kind !== 'note');
     for (const card of activeCards) {
         const terms = [card.name, ...(card.aliases || []), ...(card.triggers || [])];
-        const timeline = Array.isArray(card.timeline) ? card.timeline : [];
+        const timeline = (Array.isArray(card.timeline) ? card.timeline : []).filter(item => isTimelineItemActive(item, card));
 
         // 2. Rapid or repeated state/epistemic flips, or backfilled past discrepancies.
         if (timeline.length >= 2 || timeline.some(item => item.past)) {
@@ -93,13 +93,13 @@ export function selectEvidenceSnippets(facts, chat = [], { excludeTags = [], max
         }
 
         // 3. Epistemic blind spots (认知), low-confidence guesses/claims, or hearsay/secret markers in notes.
-        const hasEpistemic = card.kind === 'person' && !!card.fields?.认知;
+        const hasEpistemic = card.kind === 'person' && !!effectiveFieldValue(card, '认知');
         const lowConfFields = (factFields[card.kind] || []).filter(k => {
             const lvl = effectiveFieldConfidence(card, k);
             return lvl === 'guess' || lvl === 'claim';
         });
         const isLowConf = card.confidence === 'guess' || card.confidence === 'claim' || lowConfFields.length > 0;
-        const hasHearsay = Object.values(card.fields || {}).some(val => hearsayMarker.test(String(val || '')));
+        const hasHearsay = (factFields[card.kind] || []).some(k => hearsayMarker.test(effectiveFieldValue(card, k)));
         if (isLowConf) {
             const evFloors = lowConfFields.map(k => card.fieldEvidence?.[k]?.floor).filter(Number.isInteger);
             const fallbackFloor = (card.floors || []).at(-1) ?? latestFloor(card);

@@ -6,7 +6,7 @@
  * - factsRecallHints: keywords, floors from triggered cards and 1-hop entity bridges on deed callbacks, and guaranteed
  *   cards a line names or triggers that the visible chat does not.
  */
-import { cardCausalFloors, cardEffectFloors, cardInvolvesPerson, cardMentions, cardTriggerHits } from './model.js';
+import { cardCausalFloors, cardEffectFloors, cardInvolvesPerson, cardMentions, cardTriggerHits, effectiveFieldValue, factFields, isTimelineItemActive } from './model.js';
 
 export function factsRecallKeywords(facts, text, { max = 8 } = {}) {
     const source = String(text || '');
@@ -58,7 +58,10 @@ function contentGrams(text, excludeTerms = []) {
 
 // The floors a card's story is on; cards from before floors were kept go by the floors of their changes.
 const floorsOf = card => card.floors?.length ? card.floors
-    : [...new Set([...Object.values(card.asOf || {}), ...(card.timeline || []).map(item => item.floor)].filter(Number.isInteger))];
+    : [...new Set([
+        ...Object.values(card.asOf || {}),
+        ...(card.timeline || []).filter(item => isTimelineItemActive(item, card)).map(item => item.floor),
+    ].filter(Number.isInteger))];
 
 // Causal links across cards: when a recalled floor touches an effect/event floor of a thread or card, recall can
 // expand 2-hop to pull in its causal origin floor(s) (e.g. #58 ambush → #12 swapped letter).
@@ -77,7 +80,7 @@ export function buildCausalFloorLinks(facts) {
             name: card.name,
             triggerFloors: effectFloors,
             originFloors,
-            causeText: String(card.fields?.起因 || '').trim(),
+            causeText: effectiveFieldValue(card, '起因'),
         });
     }
     return links;
@@ -91,14 +94,14 @@ function bridgeDeedFloors(cards, terms, scopedPeople = []) {
     const names = [], floors = [];
     for (const person of peoplePool) {
         // Focus on notes/state where deeds/secrets live, skipping plain possession phrases like “父亲留下的…”.
-        const matchedValues = [person.fields?.备注, person.fields?.处境, person.fields?.目标]
+        const matchedValues = ['备注', '处境', '目标'].map(k => effectiveFieldValue(person, k))
             .filter(val => val && terms.some(term => val.includes(term) && !val.includes(`${term}留下`)));
         if (!matchedValues.length) continue;
         const pGrams = contentGrams(matchedValues.join(' '), terms);
         if (!pGrams.size) continue;
         const pFloors = new Set(floorsOf(person));
         for (const artifact of artifacts) {
-            const aText = [artifact.name, ...(artifact.aliases || []), ...(artifact.triggers || []), ...Object.values(artifact.fields || {})].join(' ');
+            const aText = [artifact.name, ...(artifact.aliases || []), ...(artifact.triggers || []), ...(factFields[artifact.kind] || []).map(k => effectiveFieldValue(artifact, k))].join(' ');
             const aGrams = contentGrams(aText, terms);
             let overlap = 0;
             for (const gram of pGrams) if (aGrams.has(gram)) overlap += 1;
@@ -126,7 +129,7 @@ export function factsRecallHints(facts, text, { maxKeywords = 8, maxFloors = 12,
         if (card.kind === 'thread') {
             for (const other of cards) {
                 if (other === card || !['person', 'item', 'place'].includes(other.kind)) continue;
-                const threadText = [card.fields?.起因, card.fields?.结果, card.fields?.内容, card.fields?.参与者].filter(Boolean).join('\n');
+                const threadText = ['起因', '结果', '内容', '参与者'].map(k => effectiveFieldValue(card, k)).filter(Boolean).join('\n');
                 if (cardMentions(other, threadText) > 0 && other.name.length >= 2 && keywords.length < Math.max(1, maxKeywords) && !keywords.includes(other.name)) {
                     keywords.push(other.name);
                 }

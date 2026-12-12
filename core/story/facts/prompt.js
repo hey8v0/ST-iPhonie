@@ -2,7 +2,7 @@
  * The 整理事实 request: the stage's material, the cards it names, the user's notes and the current reflection.
  */
 import { getHash } from '../shared/text.js';
-import { cardInvolvesPerson, cardMentions, cardTextLength, clip, currentStateFields, describeTransition, effectiveFieldConfidence, factFieldHints, factFieldLimits, factFields, factKindLabels, findCard, isOpenThread, isUserPersonaCard, latestFloor, matchConflictEvidence, overlongFields, selectRelevantCards, storyOrder } from './model.js';
+import { cardInvolvesPerson, cardMentions, cardTextLength, clip, currentStateFields, describeTransition, effectiveFieldConfidence, effectiveFieldSegments, effectiveFieldValue, effectiveReflectionValue, effectiveRelationshipState, effectiveThreadStatus, factFieldHints, factFieldLimits, factFields, factKindLabels, findCard, isFieldEvidenceStale, isOpenThread, isUserPersonaCard, latestFloor, matchConflictEvidence, overlongFields, segmentsMatchFieldText, selectRelevantCards, storyOrder } from './model.js';
 
 export const defaultFactsPrompt = `你是剧情剪辑台的事实整理器。请按摘要材料更新相关事实卡片。
 
@@ -23,7 +23,7 @@ export const defaultFactsPrompt = `你是剧情剪辑台的事实整理器。请
 - 地点卡（place）支持任意层级嵌套：若地点位于更大地点内，在 fields.所属 写上级地点名或路径（如 "青丘城" 或 "大梁 → 青丘城 → 城西街"），顶级大地点留空。
 - 死亡、了结、永久离场进 retired；已结束卡仅明确复活归来重启才进 revived。便签只读。
 - 伏笔约定任务记 thread（未了/已了/失效），可记起因与结果楼层，了结改状态勿删。
-- reflection 各一两句，没变留空：mainline 主线，arcs 弧线，tensions 信息差（揭开写 null）；推测标【推测】。
+- reflection 各一两句，没变留空：mainline 主线，arcs 弧线，tensions 信息差（揭开写 null）；推测标【推测】。多楼易混时可附可选 "reflectionEvidence":{"mainline":{"floor":N}} 指明来源楼层。
 - 只输出一个 <factCards> JSON 块，无解释无围栏。
 
 字段说明：
@@ -54,7 +54,7 @@ export const factsSystemPrompt = '你是剧情剪辑台的事实整理器。只�
 // Every default this prompt has had (hash:length of the text), the current one included. A chat or a saved configuration
 // keeps the text of its day; that is not a choice anyone made, so it reads as the current default and rule changes
 // reach it. A changed default goes on this list (tests/facts-request.test.mjs checks); the saved text is not rewritten.
-const stockFactsPrompts = new Set(['4f89005e:1189', '02c88bcf:1382', '61dd7e4f:1517', '3a6ad119:1481', '305999cd:1319', '3797ebcb:1255', 'a73972b8:1170', '90fbac11:1066', '413617db:677', '48a8f240:1301', '9d6a1f4a:1392', 'd2e8fb94:1698']);
+const stockFactsPrompts = new Set(['4f89005e:1189', '02c88bcf:1382', '61dd7e4f:1517', '3a6ad119:1481', '305999cd:1319', '3797ebcb:1255', 'a73972b8:1170', '90fbac11:1066', '413617db:677', '48a8f240:1301', '9d6a1f4a:1392', 'd2e8fb94:1698', 'da011938:1761']);
 const promptKey = value => { const source = String(value || '').replace(/\r\n/g, '\n').trim(); return `${getHash(source)}:${source.length}`; };
 export const isStockFactsPrompt = value => stockFactsPrompts.has(promptKey(value));
 export const effectiveFactsPrompt = saved => !String(saved || '').trim() || isStockFactsPrompt(saved) ? defaultFactsPrompt : String(saved);
@@ -64,23 +64,41 @@ export function describeFactFields() {
         `- ${kind}（${factKindLabels[kind]}）：${fields.map(key => `${key}（${factFieldLimits[kind][key]} 字内）=${factFieldHints[kind][key]}`).join('；')}`).join('\n');
 }
 
+function promptFieldValue(card, key) {
+    if (card?.kind === 'thread' && key === '状态') return effectiveThreadStatus(card);
+    if (card?.kind === 'relationship' && key === '当前关系' && isFieldEvidenceStale(card, '当前关系')) {
+        const rel = effectiveRelationshipState(card);
+        if (rel.recovered && rel.value) return rel.value;
+        return rel.pendingCheck ? '待核查' : '';
+    }
+    return effectiveFieldValue(card, key);
+}
+
 export function cardForPrompt(card) {
     const result = { kind: card.kind, name: card.name };
     if (card.aliases.length) result.aliases = card.aliases;
     if (card.triggers?.length) result.triggers = card.triggers;
     if (card.relations?.length) result.relations = card.relations;
     if (card.confidence && card.confidence !== 'fact') result.confidence = card.confidence;
+    const validEntries = (factFields[card.kind] || [])
+        .map(key => [key, promptFieldValue(card, key)])
+        .filter(([, val]) => val);
+    const validKeySet = new Set(validEntries.map(([key]) => key));
     const nonFactConf = Object.fromEntries(
         (factFields[card.kind] || [])
+            .filter(key => validKeySet.has(key) && !isFieldEvidenceStale(card, key))
             .map(key => [key, effectiveFieldConfidence(card, key)])
             .filter(([, lvl]) => lvl && lvl !== 'fact'),
     );
     if (Object.keys(nonFactConf).length) result.fieldConfidence = nonFactConf;
-    result.fields = Object.fromEntries(factFields[card.kind].filter(key => card.fields[key]).map(key => [key, card.fields[key]]));
+    result.fields = Object.fromEntries(validEntries);
     if (card.userFields.length) result['用户填写'] = card.userFields;
     if (card.status === 'retired') result['已结束'] = true;
-    const past = storyOrder(card.timeline).slice(-2);
-    if (past.length) result['经过'] = past.map(item => `${item.floor != null ? `第 ${item.floor} 楼 ` : ''}${describeTransition(item, { max: 20 })}`);
+    const past = storyOrder(card.timeline)
+        .map(item => ({ item, desc: describeTransition(item, { max: 20, card }) }))
+        .filter(({ desc }) => Boolean(desc))
+        .slice(-2);
+    if (past.length) result['经过'] = past.map(({ item, desc }) => `${item.floor != null ? `第 ${item.floor} 楼 ` : ''}${desc}`);
     const overlong = overlongFields(card);
     if (overlong.length) result['请精简'] = overlong;
     return result;
@@ -90,15 +108,18 @@ export function cardForPrompt(card) {
 function briefCard(card) {
     const result = { kind: card.kind, name: card.name };
     if (card.aliases.length) result.aliases = card.aliases;
-    const state = (card.kind === 'thread' ? ['内容', '状态'] : currentStateFields[card.kind] || []).filter(key => card.fields[key]);
-    const keys = state.length ? state : factFields[card.kind].filter(key => card.fields[key]).slice(0, 1);
-    result.fields = Object.fromEntries(keys.map(key => [key, clip(card.fields[key], factFieldLimits[card.kind]?.[key] || 60)]));
+    const state = (card.kind === 'thread' ? ['内容', '状态'] : currentStateFields[card.kind] || []).filter(key => promptFieldValue(card, key));
+    const keys = state.length ? state : factFields[card.kind].filter(key => promptFieldValue(card, key)).slice(0, 1);
+    result.fields = Object.fromEntries(keys.map(key => [key, clip(promptFieldValue(card, key), factFieldLimits[card.kind]?.[key] || 60)]));
     if (card.userFields.length) result['用户填写'] = card.userFields;
     if (card.status === 'retired') result['已结束'] = true;
     return result;
 }
 // A long card the material does not name, along only to be rewritten: the fields past their limit.
-const rewriteOnly = card => ({ kind: card.kind, name: card.name, fields: Object.fromEntries(overlongFields(card).map(key => [key, card.fields[key]])), '请精简': overlongFields(card) });
+const rewriteOnly = card => {
+    const keys = overlongFields(card);
+    return { kind: card.kind, name: card.name, fields: Object.fromEntries(keys.map(key => [key, promptFieldValue(card, key)])), '请精简': keys };
+};
 
 // How much of a request the cards may take. The first card always goes whole.
 const cardsBudget = 8000;
@@ -107,8 +128,8 @@ const directoryRows = 40;
 
 // One-line index entry for an active card not sent as JSON (Orient): lets the model recognize aliases/pronouns and avoid duplicate cards.
 export function directoryRow(card) {
-    const firstKey = (currentStateFields[card.kind] || []).find(key => card.fields[key]) || factFields[card.kind].find(key => card.fields[key]);
-    const gist = firstKey ? `：${clip(card.fields[firstKey], 28)}` : '';
+    const firstKey = (currentStateFields[card.kind] || []).find(key => promptFieldValue(card, key)) || factFields[card.kind].find(key => promptFieldValue(card, key));
+    const gist = firstKey ? `：${clip(promptFieldValue(card, firstKey), 28)}` : '';
     const aliases = card.aliases.length ? `（${clip(card.aliases.join('、'), 24)}）` : '';
     return `- [${factKindLabels[card.kind]}] ${card.name}${aliases}${gist}`;
 }
@@ -135,13 +156,20 @@ export function buildFactsPrompt(facts, material, { template = defaultFactsPromp
         .sort((a, b) => cardTextLength(b) - cardTextLength(a)).slice(0, 2);
     for (const card of long) { const fields = rewriteOnly(card); if (fits(fields)) { relevant.push(card); shown.push(fields); } }
     const notes = facts.cards.filter(card => card.status === 'active' && card.kind === 'note' && card.fields.内容);
-    const reflection = ['mainline', 'arcs', 'tensions'].filter(key => facts.reflection[key]).map(key => `${{ mainline: '主线', arcs: '弧线', tensions: '信息差' }[key]}：${facts.reflection[key]}`).join('\n') || '（还没有）';
+    const reflection = ['mainline', 'arcs', 'tensions']
+        .map(key => [key, effectiveReflectionValue(facts, key)])
+        .filter(([, val]) => val)
+        .map(([key, val]) => `${{ mainline: '主线', arcs: '弧线', tensions: '信息差' }[key]}：${val}`).join('\n') || '（还没有）';
     const relevantIds = new Set(relevant.map(card => card.id));
     // Other open threads, the most recent first: enough to close one by name.
     const openThreads = facts.cards.filter(card => isOpenThread(card) && !relevantIds.has(card.id))
         .map((card, index) => ({ card, index })).sort((a, b) => latestFloor(b.card) - latestFloor(a.card) || a.index - b.index).map(({ card }) => card);
     const threadIds = new Set(openThreads.map(card => card.id));
-    const threadRow = card => `- ${card.name}${card.fields.内容 ? `：${clip(card.fields.内容, 40)}` : ''}${card.fields.参与者 ? `（${clip(card.fields.参与者, 30)}）` : ''}`;
+    const threadRow = card => {
+        const content = effectiveFieldValue(card, '内容');
+        const participants = effectiveFieldValue(card, '参与者');
+        return `- ${card.name}${content ? `：${clip(content, 40)}` : ''}${participants ? `（${clip(participants, 30)}）` : ''}`;
+    };
     const otherActive = !directory ? [] : nonNotes.filter(card => card.status === 'active' && !relevantIds.has(card.id) && !threadIds.has(card.id))
         .sort((a, b) => latestFloor(b) - latestFloor(a));
     const directoryText = otherActive.length
@@ -180,7 +208,7 @@ export const defaultDeepFactsPrompt = `你是剧情剪辑台的全局记忆对�
   - 核对标有 confidence/fieldConfidence 为 guess 或 claim 的卡片与字段：若原文核查或阶段进展已实锤，修正内容并将对应置信度升级为 "fact"；若已证伪则改写或清除。
 - 原文证据纠错：若下方附有「原文证据核查」，当摘要缩写导致人物认知、心境、物品归属、现状或线索起因／结果与原文出入时，以原文片段为准纠错并可补充简短 "evidence"；若原文自身前后矛盾则写进 conflicts。
 - 补充触发词与关键关联（triggers / relations）：名字不常被直呼的设定、线索、物品，可补 2–4 个场景触发词；有明确跨卡归属、签署、密谋或因果关系的卡片，可补 "relations":[{"target":"对方卡名","rel":"关系词"}]；零散子地点应在 fields.所属 中挂到对应上级地点下（支持任意层级路径）。
-- 场记反思（reflection）：各一两句，没变留空——mainline 当前主线，arcs 人物弧线变化，tensions 当前关键信息差（谁还被瞒着什么重要事；已揭开写 null）；推测标【推测】。便签（note）只读勿改。
+- 场记反思（reflection）：各一两句，没变留空——mainline 当前主线，arcs 人物弧线变化，tensions 当前关键信息差（谁还被瞒着什么重要事；已揭开写 null）；推测标【推测】；必要时可附可选 "reflectionEvidence":{"mainline":{"floor":N}} 指明来源楼层。便签（note）只读勿改。
 - 只输出一个 <factCards> JSON 块，不要解释或代码围栏。
 
 字段说明：
@@ -214,8 +242,24 @@ function cardForDeepPrompt(card) {
     const base = cardForPrompt(card);
     const last = latestFloor(card);
     if (last >= 0) base['最后提及'] = `第 ${last} 楼`;
-    const evEntries = Object.entries(card.fieldEvidence || {}).slice(0, 3)
-        .map(([k, item]) => [k, `${item?.floor != null ? `第${item.floor}楼:` : ''}${clip(item?.quote || '', 24)}`]);
+    const evEntries = [];
+    for (const [k, item] of Object.entries(card.fieldEvidence || {})) {
+        if (evEntries.length >= 3) break;
+        if (!item || isFieldEvidenceStale(card, k) || !(k in (base.fields || {}))) continue;
+        if (Array.isArray(card.userFields) && card.userFields.includes(k)) continue;
+        if (Array.isArray(item.segments) && item.segments.length) {
+            if (!segmentsMatchFieldText(card.fields?.[k], item.segments)) continue;
+            const validSegs = effectiveFieldSegments(card, k).filter(seg => seg.quote || seg.floor != null);
+            if (!validSegs.length) continue;
+            const latestSeg = validSegs.at(-1);
+            const label = `${latestSeg.floor != null ? `第${latestSeg.floor}楼:` : ''}${clip(latestSeg.quote || latestSeg.text || '', 24)}`;
+            if (label) evEntries.push([k, label]);
+            continue;
+        }
+        if (item.stale === true) continue;
+        const label = `${item.floor != null ? `第${item.floor}楼:` : ''}${clip(item.quote || '', 24)}`;
+        if (label) evEntries.push([k, label]);
+    }
     if (evEntries.length) base.evidence = Object.fromEntries(evEntries);
     return base;
 }
@@ -235,10 +279,16 @@ export function buildDeepFactsPrompt(facts, material, { currentFloor = facts.las
     });
     const openThreads = facts.cards.filter(isOpenThread)
         .sort((a, b) => latestFloor(b) - latestFloor(a));
-    const threadRow = card => `- ${card.name}${card.fields.内容 ? `：${clip(card.fields.内容, 40)}` : ''}${card.fields.参与者 ? `（${clip(card.fields.参与者, 30)}）` : ''}`;
+    const threadRow = card => {
+        const content = effectiveFieldValue(card, '内容');
+        const participants = effectiveFieldValue(card, '参与者');
+        return `- ${card.name}${content ? `：${clip(content, 40)}` : ''}${participants ? `（${clip(participants, 30)}）` : ''}`;
+    };
     const notes = facts.cards.filter(card => card.status === 'active' && card.kind === 'note' && card.fields.内容);
-    const reflection = ['mainline', 'arcs', 'tensions'].filter(key => facts.reflection[key])
-        .map(key => `${{ mainline: '主线', arcs: '弧线', tensions: '信息差' }[key]}：${facts.reflection[key]}`).join('\n') || '（还没有）';
+    const reflection = ['mainline', 'arcs', 'tensions']
+        .map(key => [key, effectiveReflectionValue(facts, key)])
+        .filter(([, val]) => val)
+        .map(([key, val]) => `${{ mainline: '主线', arcs: '弧线', tensions: '信息差' }[key]}：${val}`).join('\n') || '（还没有）';
     const replacements = {
         fields: describeFactFields(),
         reflection,
@@ -299,7 +349,10 @@ export function buildDeepFactsPrompt(facts, material, { currentFloor = facts.las
         }).slice(0, 8)
         : [];
     if (dormantThreads.length) {
-        auxBlocks.push(`长期沉睡线索提醒（距当前已超 ${dormantFloorGap} 楼未推进，请核查是否已在剧情中悄然了结或失效）：\n${dormantThreads.map(card => `- ${card.name}（最后提及第 ${latestFloor(card)} 楼${card.fields.内容 ? `：${clip(card.fields.内容, 36)}` : ''}）`).join('\n')}`);
+        auxBlocks.push(`长期沉睡线索提醒（距当前已超 ${dormantFloorGap} 楼未推进，请核查是否已在剧情中悄然了结或失效）：\n${dormantThreads.map(card => {
+            const content = effectiveFieldValue(card, '内容');
+            return `- ${card.name}（最后提及第 ${latestFloor(card)} 楼${content ? `：${clip(content, 36)}` : ''}）`;
+        }).join('\n')}`);
     }
 
     if (validEvidence.length) {

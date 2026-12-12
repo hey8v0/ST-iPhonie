@@ -32,6 +32,7 @@ export function createFactsController({
     // Whether a summary's source floors are still the ones it was written from (summary-provenance); a stale one
     // is left for the user to rebuild rather than read into the cards.
     summaryStatus = () => ({ valid: true }),
+    getSummaryGraph = () => undefined,
     // The older 剧情状态 projection and 表格 rows of the chat, for the one-time import.
     getLegacy = () => ({ projection: null, information: [], tables: [] }),
     // The model's context size in tokens (0 when it cannot be read), for the automatic injection budget.
@@ -144,7 +145,8 @@ export function createFactsController({
         const open = openFloor(), held = heldHashes(state), cursor = current.lastIntegratedFloor;
         const candidates = summaryEntries(state)
             .filter(entry => entry.floorEnd !== open && !held.has(entry.item.hash) && current.integrated[entry.item.hash] !== entry.revision);
-        return candidates.filter(entry => summaryStatus(state, entry.item)?.valid !== false)
+        const graph = getSummaryGraph(state);
+        return candidates.filter(entry => summaryStatus(state, entry.item, graph)?.valid !== false)
             .map(entry => ({ ...entry, revised: entry.item.hash in current.integrated, backfill: entry.floorEnd <= cursor }))
             .sort((a, b) => a.floorEnd - b.floorEnd || a.floorStart - b.floorStart);
     }
@@ -159,13 +161,14 @@ export function createFactsController({
         const cursor = current.lastIntegratedFloor;
         const covered = coveredHashes instanceof Set ? coveredHashes : new Set(coveredHashes || []);
         const savedIds = genericInjected ? new Set((state.storySummaries || []).map(item => item?.hash).filter(Boolean)) : null;
+        const graph = getSummaryGraph(state);
         return summaryEntries(state)
             .filter(entry => entry.floorEnd > cursor
                 && current.integrated[entry.item.hash] !== entry.revision
                 && !covered.has(entry.item.hash)
                 && !(savedIds && savedIds.has(entry.item.hash))
                 && entry.floors.every(floor => !isSentChatMessage(chat[floor]))
-                && summaryStatus(state, entry.item)?.valid !== false)
+                && summaryStatus(state, entry.item, graph)?.valid !== false)
             .sort((a, b) => a.floorEnd - b.floorEnd || a.floorStart - b.floorStart)
             .map(entry => ({ floorStart: entry.floorStart, floorEnd: entry.floorEnd, text: getBlockPlainText(entry.item.content).trim() }))
             .filter(item => item.text);
@@ -209,15 +212,17 @@ export function createFactsController({
         const current = facts(state);
         if (!Array.isArray(current.deepDoneStages)) return [];
         const done = new Set(current.deepDoneStages);
+        const graph = getSummaryGraph(state);
         return (state.stageSummaries || [])
-            .filter(stage => stage?.hash && stage.content && !done.has(stage.hash) && summaryStatus(state, stage)?.valid !== false && !stageBodyText(stage));
+            .filter(stage => stage?.hash && stage.content && !done.has(stage.hash) && summaryStatus(state, stage, graph)?.valid !== false && !stageBodyText(stage));
     }
     function pendingDeepStages(state = getState(), { exceptTaskId = null } = {}) {
         const current = facts(state);
         if (!Array.isArray(current.deepDoneStages)) return [];
         const done = new Set(current.deepDoneStages), held = heldDeepStages(state, exceptTaskId);
+        const graph = getSummaryGraph(state);
         return (state.stageSummaries || [])
-            .filter(stage => stage?.hash && stage.content && !done.has(stage.hash) && !held.has(stage.hash) && summaryStatus(state, stage)?.valid !== false && !!stageBodyText(stage))
+            .filter(stage => stage?.hash && stage.content && !done.has(stage.hash) && !held.has(stage.hash) && summaryStatus(state, stage, graph)?.valid !== false && !!stageBodyText(stage))
             .sort((a, b) => Math.max(-1, ...floorsOf(a)) - Math.max(-1, ...floorsOf(b)));
     }
     // What the task queue compares before and after the request: the summaries (or stage summaries / borrowed sources for 深度整理) the task read.
@@ -234,9 +239,10 @@ export function createFactsController({
                 ? task.metadata.factsDeepReadSources.map(item => item?.hash).filter(Boolean)
                 : [];
             if (readSources.length) {
+                const graph = getSummaryGraph(state);
                 const byHash = new Map(summaryEntries(state).map(entry => [
                     entry.item.hash,
-                    summaryStatus(state, entry.item)?.valid === false ? '__invalid__' : entry.revision,
+                    summaryStatus(state, entry.item, graph)?.valid === false ? '__invalid__' : entry.revision,
                 ]));
                 return JSON.stringify({
                     stages: readStages.map(hash => [hash, stages.get(hash) ?? null]),
@@ -537,7 +543,14 @@ export function createFactsController({
         const current = facts(state);
         const chatList = getChat() || [];
         const excludeTags = state?.scanRules?.excludeTags;
-        return auditStaleFieldEvidence(current, floor => evidenceFloorFingerprint(chatList[floor], excludeTags));
+        const perAuditCache = new Map();
+        return auditStaleFieldEvidence(current, floor => {
+            if (!Number.isInteger(floor)) return null;
+            if (perAuditCache.has(floor)) return perAuditCache.get(floor);
+            const fp = evidenceFloorFingerprint(chatList[floor], excludeTags);
+            perAuditCache.set(floor, fp);
+            return fp;
+        });
     }
 
     // One request over a run of pending summaries. Material longer than the budget is cut at a summary boundary;
@@ -547,6 +560,7 @@ export function createFactsController({
     function enqueueBatch(entries, { trigger = 'auto', pendingTotal = entries.length } = {}) {
         const state = getState();
         const current = facts(state), settings = current.settings;
+        auditStaleEvidence(state);
         const taken = [];
         let length = 0;
         for (const entry of entries.slice(0, maxBatch)) {
@@ -686,8 +700,9 @@ export function createFactsController({
             deepReadStages = includedStages.map(stage => ({ hash: stage.hash, revision: revisionOf(stage) }));
         } else {
             const budget = Math.max(200, Number(settings.materialChars) || 24000);
+            const graph = getSummaryGraph(state);
             const bgStages = (state.stageSummaries || [])
-                .filter(stage => stage?.hash && stage.content && summaryStatus(state, stage)?.valid !== false && !!stageBodyText(stage))
+                .filter(stage => stage?.hash && stage.content && summaryStatus(state, stage, graph)?.valid !== false && !!stageBodyText(stage))
                 .slice(-2);
             let used = 0;
             for (const stage of [...bgStages].reverse()) {
@@ -709,7 +724,8 @@ export function createFactsController({
             deepReadStages = includedStages.map(stage => ({ hash: stage.hash, revision: revisionOf(stage) }));
         }
         if (!pieces.length) {
-            const recent = summaryEntries(state).filter(entry => summaryStatus(state, entry.item)?.valid !== false)
+            const graph = getSummaryGraph(state);
+            const recent = summaryEntries(state).filter(entry => summaryStatus(state, entry.item, graph)?.valid !== false)
                 .sort((a, b) => a.floorEnd - b.floorEnd).slice(-8);
             const budget = Math.max(200, Number(settings.materialChars) || 24000);
             let used = 0;

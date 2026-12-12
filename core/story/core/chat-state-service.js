@@ -1,4 +1,11 @@
-import { ensureChronicle, messageRevision } from '../memory/story-state.js';
+import {
+    computeMonotonicFloorShiftMap,
+    ensureChronicle,
+    mayHaveFloorShift,
+    messageRevision,
+    remapChronicleAndSummaryFloorShifts,
+    syncChronicleSourcesTail,
+} from '../memory/story-state.js';
 import {
     anchorMatchesChat,
     computeChatAnchor,
@@ -14,7 +21,8 @@ import {
 import { getHash, proseStillIntact, stripPostReplyTags } from '../shared/text.js';
 import { removeRpVectorCache } from '../vector/source-policy.js';
 import { migrateLegacyRuleDefaults } from '../config/legacy-rule-defaults.js';
-import { cardCausalFloors, cardMentions, normalizeFacts, undoFactsUpdate } from '../facts/model.js';
+import { cleanFloorEvidenceText } from '../facts/evidence.js';
+import { cardCausalFloors, cardMentions, normalizeFacts, remapFactsFloorShifts, undoFactsUpdate } from '../facts/model.js';
 
 export function ensureCurrentChatStateSlot({
     getChatMetadata,
@@ -100,6 +108,17 @@ export function createChatStateService({
     isChatReady,
 } = {}) {
     const sanitizedChatLengths = new WeakMap();
+    const normalizedFactsSet = new WeakSet();
+    const isAlreadyNormalizedFacts = facts => Boolean(
+        facts
+        && normalizedFactsSet.has(facts)
+        && facts.settings && typeof facts.settings === 'object'
+        && facts.reflection && typeof facts.reflection === 'object'
+        && Array.isArray(facts.cards)
+        && Array.isArray(facts.history)
+        && Array.isArray(facts.conflicts)
+        && facts.cards.every(c => c && typeof c.id === 'string' && c.fields && Array.isArray(c.userFields) && Array.isArray(c.aliases)),
+    );
     const maxStoredScanPreviewItems = 240;
 
     function cloneDefaultState() {
@@ -490,6 +509,29 @@ export function createChatStateService({
             sanitizedChatLengths.set(state, chatLength);
             return;
         }
+        let floorShiftApplied = false;
+        if (!branchedCopy && chatLength > 0 && Array.isArray(state.chronicle?.sources) && state.chronicle.sources.length > 0) {
+            const prevSources = state.chronicle.sources;
+            if (previousLength !== chatLength || mayHaveFloorShift(prevSources, sourceChat, state)) {
+                const shiftMap = computeMonotonicFloorShiftMap(prevSources, sourceChat, state);
+                if (shiftMap.size > 0) {
+                    const excludeTags = state.scanRules?.excludeTags;
+                    const fingerprintForFloor = floor => {
+                        const msg = Number.isInteger(floor) && floor >= 0 && floor < sourceChat.length ? sourceChat[floor] : null;
+                        if (!msg || typeof msg.mes !== 'string') return null;
+                        const cleaned = cleanFloorEvidenceText(msg.mes, excludeTags);
+                        const rawId = msg.swipe_id ?? msg.swipeId;
+                        const swipeKey = Number.isInteger(rawId) && rawId >= 0 ? `swipe:${rawId}` : 'swipe:0';
+                        return { textHash: getHash(cleaned), swipeKey };
+                    };
+                    const factsRes = remapFactsFloorShifts(state.facts, shiftMap, { fingerprintForFloor });
+                    const stateRes = remapChronicleAndSummaryFloorShifts(state, shiftMap, sourceChat);
+                    floorShiftApplied = Boolean(factsRes.mutated || stateRes.mutated);
+                } else if (sourceChat.length > prevSources.length) {
+                    syncChronicleSourcesTail(state, sourceChat);
+                }
+            }
+        }
         if (previousLength === chatLength && !branchedCopy) {
             if (isChatReady?.() !== false) {
                 if (currentIntegrity && (!guard.ownerIntegrity || integrityOnlyRotatedOnSameChat)) guard.ownerIntegrity = currentIntegrity;
@@ -498,18 +540,23 @@ export function createChatStateService({
                 if (currentAnchor && (!guard.ownerAnchor || guard.ownerAnchor !== currentAnchor)) guard.ownerAnchor = currentAnchor;
                 if (currentLooseAnchor) guard.ownerLooseAnchor = currentLooseAnchor;
                 if (currentFloor1Id) guard.ownerFloorIdAnchor = currentFloor1Id;
+                if (floorShiftApplied) saveState();
             }
             return;
         }
         const branchCheck = detectBranchDivergence(state, sourceChat, { isBranch: branchedCopy });
         const effectiveMaxId = branchCheck.diverged ? branchCheck.cutoffFloor : maxId;
         // Sanitize whenever the chat shrunk, on branch/checkpoint divergence, or when stored floors exceed effectiveMaxId.
+        let sanitized = false;
         if (shouldSanitizeChatState(previousLength, chatLength) || branchCheck.diverged || (chatLength > 0 && hasOutOfRangeData(state, effectiveMaxId))) {
-            sanitizeCurrentChatState(state, {
+            sanitized = sanitizeCurrentChatState(state, {
                 branchedCopy: branchedCopy || branchCheck.diverged,
                 cutoffFloor: effectiveMaxId,
                 divergedSummaryHashes: branchCheck.divergedSummaryHashes,
             });
+        }
+        if (floorShiftApplied && !sanitized && isChatReady?.() !== false) {
+            saveState();
         }
         if (isChatReady?.() !== false) {
             if (currentIntegrity) guard.ownerIntegrity = currentIntegrity;
@@ -599,7 +646,10 @@ export function createChatStateService({
             ensureObjectField(state.generationTargets, kind, defaults);
             fillMissingDefaults(state.generationTargets[kind], defaults);
         }
-        state.facts = normalizeFacts(state.facts);
+        if (!isAlreadyNormalizedFacts(state.facts)) {
+            state.facts = normalizeFacts(state.facts);
+            normalizedFactsSet.add(state.facts);
+        }
         ensureObjectField(state, 'turnSummary', defaultState.turnSummary);
         fillMissingDefaults(state.turnSummary, defaultState.turnSummary);
         migrateTurnSummaryPrompt(state.turnSummary, defaultTurnSummaryPrompt, migrateBuiltInStructuredPrompt);

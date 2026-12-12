@@ -102,7 +102,7 @@ export function createSummaryGenerationController({
         const state=getState(), graph=resolveSummaryGraph(state);
         return blocks.filter(block => {
             const covered=({story:graph.coveredStoryHashes,stage:graph.coveredStageHashes,epic:graph.coveredEpicHashes})[block.type||'story'];
-            return (config.includeCovered || !covered?.has(block.hash)) && (!config.validOnly || getSummaryStatus(state,block).valid);
+            return (config.includeCovered || !covered?.has(block.hash)) && (!config.validOnly || getSummaryStatus(state,block,graph).valid);
         });
     }
     function buildStageSystemPrompt() {

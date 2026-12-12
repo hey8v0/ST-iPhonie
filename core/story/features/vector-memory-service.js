@@ -9,9 +9,10 @@ import { createBm25Index } from '../vector/bm25-index.js';
 import { enrichHybridLexicalScores } from '../vector/hybrid-retrieval.js';
 import { groupRecallCandidates, markNamedRecords, recallLimits, recallTextEvidence, selectRecallPlan } from '../vector/recall-plan.js';
 import { buildCardSemanticText, runStoryPpr } from '../vector/ppr-graph.js';
-import { allCardMilestones } from '../facts/model.js';
+import { allCardMilestones, effectiveFieldValue, effectiveMilestoneExcerpt, effectiveMilestoneText, factFields, isTimelineItemActive } from '../facts/model.js';
 import { vectorRuntimeFieldNames } from '../core/config-sync.js';
 import { isMemoryCurrent, activeStoryCoverage, summaryItems, storyTimeContext } from '../memory/story-state.js';
+import { resolveSummaryGraph } from '../memory/summary-provenance.js';
 import { isRpVectorRecord, removeRpVectorCache } from '../vector/source-policy.js';
 import { POST_REPLY_TAGS, stripPostReplyTags } from '../shared/text.js';
 
@@ -219,6 +220,7 @@ export function createVectorMemoryService({
         for (const f of card?.floors || []) consider(f);
         for (const f of Object.values(card?.asOf || {})) consider(f);
         for (const item of card?.timeline || []) {
+            if (!isTimelineItemActive(item, card)) continue;
             consider(item?.floor);
             for (const f of item?.floors || []) consider(f);
         }
@@ -268,7 +270,7 @@ export function createVectorMemoryService({
             const kindBonus = (card.kind === 'person' || card.kind === 'relationship' || card.kind === 'item') ? 120
                 : (card.kind === 'place' ? 80 : 60);
             const richness = (Array.isArray(card.relations) ? card.relations.length : 0) * 40
-                + Object.values(card.fields || {}).filter(v => String(v || '').trim()).length * 15;
+                + (factFields[card.kind] || []).filter(k => Boolean(effectiveFieldValue(card, k))).length * 15;
             const priority = (card.pinned ? 10000 : 0)
                 + (hasConflict ? 3500 : 0)
                 + (isActiveThread ? 2500 : 0)
@@ -536,12 +538,36 @@ export function createVectorMemoryService({
         const items = sourceChat
             .map((message, messageId) => {
                 const raw = message?.mes || '';
+                const variantKey = getMessageVariantKey(message);
                 let cached = sourceTextCache[messageId];
-                if (!cached || cached.raw !== raw) {
-                    cached = { raw, cleanedText: getVectorBodyText(raw, state), summaryText: extractVectorSummaryText(raw, state) };
+                if (!cached || cached.raw !== raw || cached.variantKey !== variantKey) {
+                    const cleanedText = getVectorBodyText(raw, state);
+                    const summaryText = extractVectorSummaryText(raw, state);
+                    const fullTrim = String(cleanedText || '').trim();
+                    const sumTrim = String(summaryText || '').trim();
+                    cached = {
+                        raw,
+                        variantKey,
+                        cleanedText,
+                        summaryText,
+                        cleanedHash: getHash(cleanedText || ''),
+                        summaryHash: getHash(summaryText || ''),
+                        msgRecordId: fullTrim ? `vec-${getHash(`${messageId}|${variantKey}|message|${fullTrim}`)}` : '',
+                        sumRecordId: sumTrim ? `vec-${getHash(`${messageId}|${variantKey}|summary|${sumTrim}`)}` : '',
+                    };
                     sourceTextCache[messageId] = cached;
                 }
-                return { message, messageId, cleanedText: cached.cleanedText, summaryText: cached.summaryText };
+                return {
+                    message,
+                    messageId,
+                    variantKey: cached.variantKey,
+                    cleanedText: cached.cleanedText,
+                    summaryText: cached.summaryText,
+                    cleanedHash: cached.cleanedHash,
+                    summaryHash: cached.summaryHash,
+                    msgRecordId: cached.msgRecordId,
+                    sumRecordId: cached.sumRecordId,
+                };
             })
             .filter(({ message }) => message?.mes && (state.vectorMemory.includeHidden !== false || !message.is_system))
             .filter(({ message }) => state.vectorMemory.includeUser === true || !message.is_user);
@@ -870,15 +896,21 @@ export function createVectorMemoryService({
             role: item.role,
             isHidden: !!item.isHidden,
             isSavedSummary: !!item.isSavedSummary,
-            ...(item.isFactMilestone ? { isFactMilestone: true, cardId: item.cardId || '', milestoneId: item.milestoneId || '', ...(item.immutable ? { immutable: true } : {}) } : {}),
+            ...(item.isFactMilestone ? { isFactMilestone: true, cardId: item.cardId || '', milestoneId: item.milestoneId || '', ...(item.milestoneBodyHash ? { milestoneBodyHash: item.milestoneBodyHash } : {}), ...(item.immutable ? { immutable: true } : {}) } : {}),
             summaryType: item.summaryType || '',
             guaranteed: item.guaranteed || '',
             factsHint: !!item.factsHint,
             causalHit: !!item.causalHit,
+            ...(item.causalExpansion ? { causalExpansion: true } : {}),
             graphRelation: item.graphRelation === true,
             lexicalEvidence: item.lexicalEvidence === true,
             vectorEvidence: item.vectorEvidence === true,
             ...(item.weakHintOnly ? { weakHintOnly: true } : {}),
+            ...(item.summaryText ? { summaryText: options.summaryTextLimit ? getClippedVectorText(item.summaryText, Number(options.summaryTextLimit)) : String(item.summaryText) } : {}),
+            ...(item.summaryTitle ? { summaryTitle: String(item.summaryTitle) } : {}),
+            ...(typeof item.summaryFallbackAllowed === 'boolean' ? { summaryFallbackAllowed: item.summaryFallbackAllowed } : {}),
+            ...(Number.isInteger(item.maxSummaryRecall) && item.maxSummaryRecall >= 0 ? { maxSummaryRecall: item.maxSummaryRecall } : {}),
+            ...(item.budgetFallbackFromFull ? { budgetFallbackFromFull: true } : {}),
             title: item.title || `楼层 ${item.messageId}`,
             text: getClippedVectorText(item.text || item.summary || '', Number(options.textLimit || 480)),
             preview: toPlainPreview(item.preview || item.text || item.summary || '', Number(options.previewLimit || 220)),
@@ -914,8 +946,9 @@ export function createVectorMemoryService({
             const list = allCardMilestones(card);
             for (const ms of list) {
                 if (!ms?.id || ms.stale) continue;
-                const body = String(ms.text || '').trim();
+                const body = effectiveMilestoneText(ms);
                 if (!body) continue;
+                const fromStale = !!(ms.fromEvidence?.stale === true && !ms.fromUserLocked);
                 const floor = Number.isInteger(ms.floor) ? ms.floor : null;
                 const sourceFloor = Number.isInteger(ms.sourceFloor) ? ms.sourceFloor : null;
                 const floorTag = floor != null
@@ -923,8 +956,10 @@ export function createVectorMemoryService({
                     : (sourceFloor != null ? `，前情第 ${sourceFloor} 楼` : '');
                 const confTag = ms.confidence === 'guess' ? '【推测】' : (ms.confidence === 'claim' ? '【自述】' : '');
                 const isVerifiedProse = ms.excerptSource === 'prose' || (!ms.excerptSource && ms.verified === true);
-                const excerptTag = ms.excerpt && !body.includes(ms.excerpt)
-                    ? (isVerifiedProse ? `（原句：${ms.excerpt}）` : `（整理时的说法，待核对：${ms.excerpt}）`)
+                const effExcerpt = effectiveMilestoneExcerpt(ms);
+                const hideUnverifiedStaleFromExcerpt = fromStale && !isVerifiedProse && ms.from && String(effExcerpt || '').includes(ms.from);
+                const excerptTag = effExcerpt && !hideUnverifiedStaleFromExcerpt && !body.includes(effExcerpt)
+                    ? (isVerifiedProse ? `（原句：${effExcerpt}）` : `（整理时的说法，待核对：${effExcerpt}）`)
                     : '';
                 const text = `${card.name}（${ms.field || '历程'}${floorTag}）：${confTag}${body}${excerptTag}`;
                 sources.push({
@@ -933,6 +968,8 @@ export function createVectorMemoryService({
                     isFactMilestone: true,
                     cardId: card.id,
                     milestoneId: ms.id,
+                    milestoneBodyHash: getHash(body),
+                    fromStale,
                     immutable: !!ms.immutable,
                     verified: !!ms.verified,
                     confidence: ms.confidence || '',
@@ -959,12 +996,12 @@ export function createVectorMemoryService({
 
     function getVectorSourceSignature(state = ensureState()) {
         const milestoneParts = getVectorFactMilestoneSources(state)
-            .map(item => `ms:${item.cardId}:${item.milestoneId}:${item.messageId}:${item.sourceFloor ?? ''}:${item.cardRetired ? 1 : 0}:${item.immutable ? 1 : 0}:${item.verified ? 1 : 0}:${item.confidence || ''}:${item.excerptSource || ''}:${getHash(item.text || '')}`);
+            .map(item => `ms:${item.cardId}:${item.milestoneId}:${item.messageId}:${item.sourceFloor ?? ''}:${item.cardRetired ? 1 : 0}:${item.immutable ? 1 : 0}:${item.verified ? 1 : 0}:${item.fromStale ? 1 : 0}:${item.confidence || ''}:${item.excerptSource || ''}:${getHash(item.text || '')}`);
         return [
             getEmbeddingSpaceKey(state),
             JSON.stringify(['index-v5', state.vectorMemory.summaryMaxChars ?? defaultVectorMemory.summaryMaxChars]),
             ...getVectorSourceMessages(state)
-                .map(({ message, messageId, cleanedText, summaryText }) => `${messageId}:${getMessageVariantKey(message)}:${getHash(cleanedText || '')}:${getHash(summaryText || '')}`),
+                .map(({ messageId, variantKey, cleanedHash, summaryHash }) => `${messageId}:${variantKey}:${cleanedHash}:${summaryHash}`),
             ...getVectorSavedSummarySources(state)
                 .map(source => `saved:${source.type}:${source.hash}:${getHash(source.text || '')}`),
             ...milestoneParts,
@@ -982,10 +1019,11 @@ export function createVectorMemoryService({
         const stageBlocks = (getStageMemoryBlocks ? getStageMemoryBlocks(state) : state.stageSummaries || []).filter(summary => !coveredStageHashes.has(summary.hash));
         const stagePlan = planStageInjection(state, stageBlocks);
         const epicBlocks = getActiveEpicMemoryBlocks(state) || [];
+        const graph = resolveSummaryGraph(state);
         const storyBlocks = (state.storySummaries || [])
             .filter(summary => (state.memoryStrategy === memoryStrategies.GENERIC || summary?.carriedOver || summary?.metadata?.carriedOver)
-                && summary.hash && isMemoryCurrent(state, summary) && !coveredStoryHashes.has(summary.hash));
-        const activeStageBlocks = stagePlan.always.filter(summary => summary.hash && isMemoryCurrent(state, summary));
+                && summary.hash && isMemoryCurrent(state, summary, graph) && !coveredStoryHashes.has(summary.hash));
+        const activeStageBlocks = stagePlan.always.filter(summary => summary.hash && isMemoryCurrent(state, summary, graph));
         const memoryBudget = Number(state.injection?.memoryBudgetChars) > 0 ? Number(state.injection.memoryBudgetChars) : 0;
         if (memoryBudget > 0 && state.injection?.enabled !== false) {
             const factsChars = Math.max(0, Number(state.facts?.lastInjection?.chars || 0));
@@ -1015,8 +1053,9 @@ export function createVectorMemoryService({
         const summaryMax = Math.max(120, Number(state.vectorMemory.summaryMaxChars || defaultVectorMemory.summaryMaxChars));
         const sources = [];
         const injectedSummaryHashes = getInjectedSummaryHashesForVector(state);
+        const summaryGraph = resolveSummaryGraph(state);
         const addSummary = (summary, type) => {
-            if (!isMemoryCurrent(state, summary)) return;
+            if (!isMemoryCurrent(state, summary, summaryGraph)) return;
             const raw = stripConfiguredTags(String(summary?.content || ''), ['rpEvents']).trim();
             if (!summary?.hash || !raw) {
                 return;
@@ -1226,6 +1265,7 @@ export function createVectorMemoryService({
         const cacheKey = options.key || await getEmbeddingCacheKey(querySpaceKey(state), source);
         const assertCurrent = () => {
             if (options.signal?.aborted) throw new Error('索引已暂停，已完成片段可在下次继续使用。');
+            if (options.skipCurrentCheck) return;
             if (ensureState() !== state || getEmbeddingSpaceKey(state) !== space || (options.space && options.space !== space)) throw new Error('聊天或向量配置已变化，请在当前聊天重试。');
         };
         assertCurrent();
@@ -1448,19 +1488,18 @@ export function createVectorMemoryService({
         // Every record names its text first; the embeddings are filled in together below.
         const embeddingForRecord = text => ({ embedText: String(text || '') });
 
-        for (const { message, messageId, cleanedText, summaryText } of getVectorSourceMessages(state)) {
+        for (const { message, messageId, variantKey, cleanedText, summaryText, msgRecordId, sumRecordId } of getVectorSourceMessages(state)) {
             const fullText = String(cleanedText || '').trim();
             const summaryContent = String(summaryText || '').trim();
             if (!fullText && !summaryContent) {
                 continue;
             }
             const role = message.is_user ? 'user' : message.is_system ? 'hidden' : 'assistant';
-            const variantKey = getMessageVariantKey(message);
             if (summaryContent) {
                 // The whole summary is what gets injected; only the embedding input is bounded.
                 const embedText = usesRemoteEmbedding(state) ? summaryContent : getClippedVectorText(summaryContent, Math.max(120, Number(state.vectorMemory.summaryMaxChars || defaultVectorMemory.summaryMaxChars)));
                 records.push({
-                    id: `vec-${getHash(`${messageId}|${variantKey}|summary|${summaryContent}`)}`,
+                    id: sumRecordId || `vec-${getHash(`${messageId}|${variantKey}|summary|${summaryContent}`)}`,
                     kind: 'summary',
                     messageId,
                     chunkIndex: 0,
@@ -1475,7 +1514,7 @@ export function createVectorMemoryService({
                 });
             }
             if (fullText) records.push({
-                id: `vec-${getHash(`${messageId}|${variantKey}|message|${fullText}`)}`,
+                id: msgRecordId || `vec-${getHash(`${messageId}|${variantKey}|message|${fullText}`)}`,
                 kind: 'message',
                 messageId,
                 chunkIndex: 0,
@@ -1533,9 +1572,16 @@ export function createVectorMemoryService({
             return state.vectorMemory.records || [];
         }
         const targetDimension = forceVectorRebuild.get(state);
-        for (const [key, embedding] of (state.vectorMemory.records || [])
-            .filter(record => record.embeddingFormat === 'native-v1' && record.embeddingKey && Array.isArray(record.embedding) && record.embedding.length)
-            .map(record => [record.embeddingKey, record.embedding])) reusable.set(key, embedding);
+        const prevRecords = Array.isArray(state.vectorMemory.records) ? state.vectorMemory.records : [];
+        const canIncrementalReuse = !targetDimension && state.vectorMemory.lastIndexedSpace === space;
+        const prevById = new Map();
+        for (let i = 0; i < prevRecords.length; i++) {
+            const prev = prevRecords[i];
+            if (prev?.embeddingFormat === 'native-v1' && prev.embeddingKey && Array.isArray(prev.embedding) && prev.embedding.length) {
+                reusable.set(prev.embeddingKey, prev.embedding);
+                if (canIncrementalReuse && prev.id && !prevById.has(prev.id)) prevById.set(prev.id, prev);
+            }
+        }
         let reused = 0;
         const progress = { done: 0, total: 0 };
         if (indexRun?.state === state) indexRun.progress = progress;
@@ -1545,14 +1591,50 @@ export function createVectorMemoryService({
             renderWorkbenchScope(workbenchRenderScopes.VECTOR, `索引处理中：${progress.done} / ${progress.total} 段，复用 ${reused} 段。`);
             await yieldToUi();
         };
-        const records = collectVectorRecords(state);
+        const collected = collectVectorRecords(state);
         current('索引已暂停或聊天配置已切换，已完成片段会在继续时复用。');
+
+        // Incremental fast-path: unchanged records in the same embedding space keep their verified record & embedding
+        // directly without recomputing SHA-256 cache keys or re-embedding all N records on a single-floor/milestone edit.
+        const finalRecords = new Array(collected.length);
+        const dirtySlots = [];
+        let dimensions = 0;
+        for (let i = 0; i < collected.length; i++) {
+            const rec = collected[i];
+            const prev = canIncrementalReuse ? prevById.get(rec.id) : null;
+            if (prev
+                && prev.text === rec.text
+                && (prev.summary || '') === (rec.summary || '')
+                && prev.title === rec.title
+                && prev.kind === rec.kind
+                && prev.messageId === rec.messageId
+                && !!prev.isHidden === !!rec.isHidden
+                && (prev.milestoneBodyHash || '') === (rec.milestoneBodyHash || '')
+                && !!prev.immutable === !!rec.immutable
+                && !!prev.cardRetired === !!rec.cardRetired) {
+                if (dimensions && dimensions !== prev.embedding.length) {
+                    dirtySlots.push(i);
+                } else {
+                    dimensions = prev.embedding.length;
+                    reused++;
+                    vectorEmbeddingRuntimeCache.set(prev.embeddingKey, prev.embedding);
+                    finalRecords[i] = prev;
+                }
+            } else {
+                dirtySlots.push(i);
+            }
+        }
+
         const keys = new Map();
-        for (const record of records) {
+        for (let di = 0; di < dirtySlots.length; di++) {
+            const record = collected[dirtySlots[di]];
             if (!keys.has(record.embedText)) keys.set(record.embedText, await getEmbeddingCacheKey(space, record.embedText));
-            current('聊天或向量配置已变化，本次索引未替换原数据。');
+            if (di % 64 === 63 || di === dirtySlots.length - 1) {
+                current('聊天或向量配置已变化，本次索引未替换原数据。');
+            }
         }
         const found = new Map(), missing = [];
+        let keyIdx = 0;
         for (const [text, key] of keys) {
             let embedding = reusable.get(key);
             if (embedding && (!targetDimension || embedding.length === targetDimension)) { reused++; found.set(key, embedding); continue; }
@@ -1560,16 +1642,20 @@ export function createVectorMemoryService({
             if ((!Array.isArray(embedding) || (targetDimension && embedding.length !== targetDimension)) && usesRemoteEmbedding(state)) { try { embedding = await embeddingCache.get(key); } catch {} }
             if (Array.isArray(embedding) && (!targetDimension || embedding.length === targetDimension)) found.set(key, embedding);
             else if (usesRemoteEmbedding(state)) missing.push({ key, text });
-            else found.set(key, await getEmbeddingForText(text, state, { key, signal, space }));
+            else {
+                found.set(key, await getEmbeddingForText(text, state, { key, signal, space, skipCurrentCheck: true }));
+                if (++keyIdx % 64 === 0) current('聊天或向量配置已变化，本次索引未替换原数据。');
+            }
         }
-        progress.total = keys.size;
-        progress.done = keys.size - missing.length;
+        if (dirtySlots.length) current('聊天或向量配置已变化，本次索引未替换原数据。');
+        progress.total = reused + keys.size;
+        progress.done = progress.total - missing.length;
         await embedMissing(missing, state, { signal, onBatch: report, reusable,
-            expectedDimension: targetDimension || found.values().next().value?.length,
+            expectedDimension: targetDimension || dimensions || found.values().next().value?.length,
             check: () => current('聊天或向量配置已变化，本次索引未替换原数据。') });
         for (const item of missing) found.set(item.key, item.embedding);
-        let dimensions = 0;
-        for (const record of records) {
+        for (const slot of dirtySlots) {
+            const record = collected[slot];
             const key = keys.get(record.embedText), embedding = found.get(key);
             if (dimensions && dimensions !== embedding.length) throw Object.assign(new Error('接口返回的向量维度发生变化，本次未替换原索引。'), { kind: 'dimension' });
             dimensions = embedding.length;
@@ -1577,7 +1663,9 @@ export function createVectorMemoryService({
             vectorEmbeddingRuntimeCache.set(key, embedding);
             delete record.embedText;
             Object.assign(record, { embedding, embeddingKey: key, embeddingFormat: 'native-v1' });
+            finalRecords[slot] = record;
         }
+        const records = finalRecords;
         pruneVectorRuntimeCache();
 
         if (signal.aborted || ensureState() !== state || configuration !== indexConfigurationKey(state)) {
@@ -1585,6 +1673,7 @@ export function createVectorMemoryService({
         }
         if (signature !== getVectorSourceSignature(state)) throw new VectorSourceChanged('正文或索引参数已变化');
         state.vectorMemory.records = records;
+        state.vectorMemory.lastIndexedSpace = space;
         forceVectorRebuild.delete(state);
         if (indexRun?.state === state) indexRun.finished = true;
         state.vectorMemory.embeddingCache = {};
@@ -2029,12 +2118,18 @@ export function createVectorMemoryService({
         if (isRpVectorRecord(hit)) return false;
         if (hit.isFactMilestone) {
             const factsState = getFactsState ? getFactsState(state) : state?.facts;
-            // Retired cards retain their historical milestones for on-demand recall; deleted cards
-            // and evidence-stale milestones must not be injected.
+            // Retired cards retain their historical milestones for on-demand recall; deleted cards,
+            // evidence-stale milestones, and milestones whose rendered text changed (e.g. stale `from`) are excluded.
             const card = (factsState?.cards || []).find(c => c && c.id === hit.cardId && c.kind !== 'note');
             if (!card) return false;
             const ms = allCardMilestones(card).find(item => item?.id === hit.milestoneId);
-            return !!ms && !ms.stale;
+            if (!ms || ms.stale) return false;
+            const effBody = effectiveMilestoneText(ms);
+            if (!effBody) return false;
+            if (hit.milestoneBodyHash && hit.milestoneBodyHash !== getHash(effBody)) return false;
+            if (!hit.milestoneBodyHash && ms.fromEvidence?.stale && !ms.fromUserLocked && ms.from && String(hit.text || '').includes(ms.from)) return false;
+            if (!hit.milestoneBodyHash && Array.isArray(ms.segments) && ms.segments.some(seg => seg?.stale && seg.text && String(hit.text || '').includes(seg.text))) return false;
+            return true;
         }
         const memoryHash = hit.memoryHash || (hit.isSavedSummary ? summaryItems(state).find(item => String(hit.id || '').endsWith(`-${item.hash}`))?.hash : '');
         if (memoryHash && !isMemoryCurrent(state, { hash: memoryHash })) return false;
@@ -2058,6 +2153,10 @@ export function createVectorMemoryService({
             sourceMessageIds: hit.sourceMessageIds,
             sourceGroup: hit.sourceGroup,
             text: hit.text, preview: hit.preview,
+            ...(hit.summaryText ? { summaryText: String(hit.summaryText) } : {}),
+            ...(hit.summaryTitle ? { summaryTitle: String(hit.summaryTitle) } : {}),
+            ...(typeof hit.summaryFallbackAllowed === 'boolean' ? { summaryFallbackAllowed: hit.summaryFallbackAllowed } : {}),
+            ...(Number.isInteger(hit.maxSummaryRecall) && hit.maxSummaryRecall >= 0 ? { maxSummaryRecall: hit.maxSummaryRecall } : {}),
             matchedText: getClippedVectorText(hit.matchedText || '', 480),
         }));
         state.vectorMemory.estimatedChars = result.text.length;
@@ -2153,6 +2252,9 @@ export function createVectorMemoryService({
         if (plan && plan.outputKey !== recallOutputKey(hits)) { recallPlans.delete(state); plan = null; }
         if (!hits.length && !plan) return '';
         if (!plan?.fallback && !state.vectorMemory.records?.length) { clearVectorRecall('', state); return ''; }
+        try {
+            if (auditStaleEvidence?.(state)?.mutated) saveState();
+        } catch {}
         const signature = getVectorSourceSignature(state);
         if ((plan?.signature || state.vectorMemory.lastIndexedSignature) !== signature) {
             clearVectorRecall('召回来源已变化，请刷新后重新召回。', state);

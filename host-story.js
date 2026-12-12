@@ -72,7 +72,7 @@ import { createWorkflowOverviewModel } from './core/story/features/workflow-over
 import { createFactsController } from './core/story/features/facts-controller.js';
 import { renderFactsSection } from './core/story/facts/injection.js';
 import { cleanFloorEvidenceText } from './core/story/facts/evidence.js';
-import { allCardMilestones, factFields, factFieldHints, factKindLabels, factKinds, normalizeFactSettings, sameSwipeVariant } from './core/story/facts/model.js';
+import { allCardMilestones, effectiveMilestoneText, factFields, factFieldHints, factKindLabels, factKinds, normalizeFactSettings, sameSwipeVariant } from './core/story/facts/model.js';
 import { replayLedger } from './core/story/rp-core/ledger.js';
 import { applyDomainFact } from './core/story/rp-core/domain.js';
 import { currentInformation } from './core/story/rp-core/current-information.js';
@@ -1606,7 +1606,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     prepareCardEmbeddings: state => vectorMemoryService.warmFactCardEmbeddings(state),
     ensureScannedBlocks: () => scanBakemonoBlocks({ persist: false, render: false, inject: false }),
     isSameSaveState,
-    summaryStatus: (state, item) => getSummaryStatus(state, item),
+    summaryStatus: (state, item, graph) => getSummaryStatus(state, item, graph),
+    getSummaryGraph: state => resolveSummaryGraph(state),
     saveState,
     enqueueSummaryTask: (...args) => summaryTaskQueue.enqueueSummaryTask(...args),
     blockTypes,
@@ -2004,6 +2005,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   function messageChanged(eventType, args = []) {
     syncIfChatDrifted();
     if (isConflicted() || !isActivated()) return;
+    // Reconcile any mid-chat floor shifts before inspecting affected transaction IDs, scanning blocks, or auditing evidence.
+    const state = ensureState();
     const eventIds = collectMessageIdsFromArgs(args);
     const fallbackTurn = findLatestAssistantTurn();
     const messageIds = eventIds.length ? eventIds : getFiniteMessageIds([fallbackTurn?.assistantMessage?.messageId]);
@@ -2011,7 +2014,6 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     markAffectedAutoSummaryTransactions(messageIds, label);
     scheduleAutoHideRecent('message changed');
     if (eventType !== 'MESSAGE_DELETED') {
-      const state = ensureState();
       scanBakemonoBlocks({ persist: false, render: false });
       scheduleInlineGenerationCapture('消息更新');
       if (state.turnSummary) {
@@ -2024,7 +2026,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     } else {
       scanBakemonoBlocks({ persist: false, render: false });
     }
-    if (factsController.auditStaleEvidence(ensureState())?.mutated) saveState();
+    if (factsController.auditStaleEvidence(state)?.mutated) saveState();
     markVectorIndexDirty('消息变更');
     syncInjection();
     scheduleEmit({ scope: RENDER_SCOPES.ALL });
@@ -2143,8 +2145,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   function buildSummariesSnapshot(state) {
     const graph = resolveSummaryGraph(state);
     const toRow = (item, kind, fromFloor) => {
-      const status = getSummaryStatus(state, item);
-      const node = (item?.id && graph.byKey.get(item.id)) || graph.nodes.find(n => n.hash === item?.hash && n.type === kind);
+      const status = getSummaryStatus(state, item, graph);
+      const hashMatches = item?.hash ? graph.byHash.get(item.hash) : null;
+      const node = (item?.id && graph.byKey.get(item.id)) || (hashMatches ? hashMatches.find(n => n.type === kind) : null);
       const ids = getFiniteMessageIds(item.sourceMessageIds || (Number.isFinite(item.messageId) ? [item.messageId] : []));
       const covered = kind === blockTypes.STORY
         ? graph.coveredStoryHashes.has(item.hash)
@@ -2565,7 +2568,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         lastRewriteIntent: vector.lastRewriteIntent || '',
         lastRecallSkippedReason: vector.lastRecallSkippedReason || '',
         graphFunnel: vector.lastGraphFunnel || null,
-        lastRecallHits: (vector.lastHits || vector.lastRecallHits || []).map(hit => ({
+        lastRecallHits: ((vector.enabled && state.injection?.enabled !== false
+          ? (injectionService.getLastInjectedVectorHits(state) ?? vector.lastHits ?? vector.lastRecallHits)
+          : (vector.lastHits || vector.lastRecallHits)) || []).map(hit => ({
           id: hit.id,
           title: hit.title || `楼层 #${hit.messageId}`,
           messageId: hit.messageId,
@@ -2582,6 +2587,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           matchedKeywords: hit.matchedKeywords || [],
           decisionReason: hit.decisionReason || '',
           recallTier: hit.recallTier || '',
+          ...(hit.budgetFallbackFromFull ? { budgetFallbackFromFull: true } : {}),
           ...(hit.isFactMilestone ? { isFactMilestone: true, immutable: !!hit.immutable } : {}),
         })),
       },
@@ -2922,6 +2928,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   async function scanNow() {
     const state = requireActive();
     if (!chatGate.isReady()) throw Error('聊天还在载入，载入完成后再扫描正文');
+    factsController.auditStaleEvidence(state);
     scanBakemonoBlocks({ persist: true, render: true });
     emitStory({ scope: RENDER_SCOPES.SUMMARY });
     return { ...snapshot(), scanMatchCount: state.lastScanMatchCount };
@@ -2941,7 +2948,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const graph = resolveSummaryGraph(state);
     return (blocks || []).filter(block => {
       const covered = ({ story: graph.coveredStoryHashes, stage: graph.coveredStageHashes, epic: graph.coveredEpicHashes })[block.type || 'story'];
-      return (config.includeCovered || !covered?.has(block.hash)) && (!config.validOnly || getSummaryStatus(state, block).valid);
+      return (config.includeCovered || !covered?.has(block.hash)) && (!config.validOnly || getSummaryStatus(state, block, graph).valid);
     });
   }
 
@@ -3399,7 +3406,6 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const state = requireActive();
     if (rebuild) state.vectorMemory.dirty = true;
     await buildVectorMemoryIndex({ silent: false });
-    syncInjection();
     emitStory({ scope: RENDER_SCOPES.VECTOR });
     return snapshot();
   }
@@ -3426,6 +3432,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         matchedTerms: hit.matchedTerms || [],
         matchedKeywords: hit.matchedKeywords || [],
         decisionReason: hit.decisionReason || '',
+        recallTier: hit.recallTier || '',
         ...(hit.isFactMilestone ? { isFactMilestone: true, immutable: !!hit.immutable } : {}),
       })),
       graphFunnel: state.vectorMemory?.lastGraphFunnel || null,
@@ -3604,10 +3611,16 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const rawCarriedFacts = includeFacts ? clone(factsController.facts(state)) : null;
     const oldSourceChatId = String(oldIdentity || resolveChatId(oldCtx) || 'previous-chat').trim();
     const oldExcludeTags = state.scanRules?.excludeTags;
+    // Lazily fingerprint only floors actually referenced by carried facts/evidence (O(referenced) instead of O(chat.length)).
     const oldFloorFp = new Map();
-    for (let fl = 0; fl < oldChat.length; fl += 1) {
+    const getOldFloorFp = fl => {
+      if (!Number.isInteger(fl) || fl < 0 || fl >= oldChat.length) return null;
+      if (oldFloorFp.has(fl)) return oldFloorFp.get(fl);
       const msg = oldChat[fl];
-      if (!msg || typeof msg.mes !== 'string') continue;
+      if (!msg || typeof msg.mes !== 'string') {
+        oldFloorFp.set(fl, null);
+        return null;
+      }
       const cleaned = cleanFloorEvidenceText(msg.mes, oldExcludeTags);
       const rawId = msg.swipe_id ?? msg.swipeId;
       let swipeKey = 'swipe:0';
@@ -3617,8 +3630,10 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         const idx = msg.swipes.indexOf(msg.mes);
         if (idx >= 0) swipeKey = `swipe:${idx}`;
       }
-      oldFloorFp.set(fl, { textHash: getHash(cleaned), swipeKey });
-    }
+      const fp = { textHash: getHash(cleaned), swipeKey };
+      oldFloorFp.set(fl, fp);
+      return fp;
+    };
 
     const carriedSummaries = { story: [], stage: [], epic: [] };
     if (includeSummaries) {
@@ -3790,7 +3805,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         if (!item || typeof item !== 'object') return false;
         if (item.stale === true) return false;
         if (!Number.isInteger(item.floor)) return true;
-        const oldFp = oldFloorFp.get(item.floor);
+        const oldFp = getOldFloorFp(item.floor);
         if (!oldFp) return false;
         if (item.textHash && oldFp.textHash !== item.textHash) return false;
         if (typeof item.swipeKey === 'string' && item.swipeKey && !sameSwipeVariant(item.swipeKey, oldFp.swipeKey)) {
@@ -3857,6 +3872,92 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       f.deepDoneStages = [];
       f.lastRunAt = null;
       f.lastActivityAt = null;
+      // Never compare old-chat reflection floor numbers against new-chat floor numbers:
+      // remap only floors physically carried into the new chat, dropping unmapped old-chat floors.
+      if (f.reflection && typeof f.reflection === 'object') {
+        if (f.reflection.asOf && typeof f.reflection.asOf === 'object') {
+          const nextRefAsOf = {};
+          for (const [k, fl] of Object.entries(f.reflection.asOf)) {
+            if (Number.isInteger(fl) && carriedFloorMap.has(fl)) nextRefAsOf[k] = carriedFloorMap.get(fl);
+          }
+          if (Object.keys(nextRefAsOf).length) f.reflection.asOf = nextRefAsOf;
+          else delete f.reflection.asOf;
+        }
+        if (f.reflection.evidence && typeof f.reflection.evidence === 'object') {
+          const nextRefEv = {};
+          for (const [k, ev] of Object.entries(f.reflection.evidence)) {
+            if (!ev || typeof ev !== 'object') continue;
+            const nextEv = { ...ev };
+            if (Array.isArray(ev.sources)) {
+              nextEv.sources = ev.sources.map(remapEvidenceOrMilestone).filter(Boolean);
+            }
+            if (Array.isArray(ev.segments)) {
+              nextEv.segments = ev.segments.map(seg => {
+                if (!seg || typeof seg !== 'object') return seg;
+                const nextSeg = { ...seg };
+                if (Array.isArray(seg.sources)) {
+                  nextSeg.sources = seg.sources.map(remapEvidenceOrMilestone).filter(Boolean);
+                  if (nextSeg.sources.length && nextSeg.sources.every(s => s.stale)) nextSeg.stale = true;
+                  else delete nextSeg.stale;
+                }
+                return nextSeg;
+              });
+            }
+            if (!nextEv.userLocked) {
+              if (Array.isArray(nextEv.segments) && nextEv.segments.length) {
+                if (nextEv.segments.every(s => s?.stale)) nextEv.stale = true;
+                else delete nextEv.stale;
+              } else if (Array.isArray(nextEv.sources) && nextEv.sources.length) {
+                if (nextEv.sources.every(s => s?.stale)) nextEv.stale = true;
+                else delete nextEv.stale;
+              }
+            }
+            nextRefEv[k] = nextEv;
+          }
+          if (Object.keys(nextRefEv).length) f.reflection.evidence = nextRefEv;
+          else delete f.reflection.evidence;
+        }
+      }
+      const remapFieldEvidenceEntry = (ev, locked = false) => {
+        if (!ev || typeof ev !== 'object') return ev;
+        const nextEv = remapEvidenceOrMilestone(ev);
+        if (Array.isArray(ev.sources) && ev.sources.length) {
+          nextEv.sources = ev.sources.map(remapEvidenceOrMilestone).filter(Boolean);
+          if (!locked && nextEv.sources.every(s => s?.stale === true)) nextEv.stale = true;
+          else delete nextEv.stale;
+        }
+        if (Array.isArray(ev.segments) && ev.segments.length) {
+          nextEv.segments = ev.segments.map(seg => {
+            if (!seg || typeof seg !== 'object') return seg;
+            const nextSeg = remapEvidenceOrMilestone(seg);
+            if (Array.isArray(seg.sources) && seg.sources.length) {
+              nextSeg.sources = seg.sources.map(remapEvidenceOrMilestone).filter(Boolean);
+              if (!locked && !nextSeg.userLocked && nextSeg.sources.every(s => s?.stale === true)) nextSeg.stale = true;
+              else delete nextSeg.stale;
+            }
+            if (locked || nextSeg.userLocked) delete nextSeg.stale;
+            return nextSeg;
+          });
+          const allSegsStale = !locked && nextEv.segments.every(s => s?.stale === true && !s?.userLocked);
+          const latestValidSeg = [...nextEv.segments].reverse().find(s => !(s?.stale === true && !s?.userLocked));
+          if (latestValidSeg?.quote) nextEv.quote = latestValidSeg.quote;
+          else if (allSegsStale) delete nextEv.quote;
+          if (allSegsStale) nextEv.stale = true;
+          else delete nextEv.stale;
+        }
+        return nextEv;
+      };
+      const remapMilestone = ms => {
+        const nextMs = remapFieldEvidenceEntry(ms, false);
+        if (nextMs && typeof nextMs === 'object') {
+          if (nextMs.fromEvidence && typeof nextMs.fromEvidence === 'object') {
+            nextMs.fromEvidence = remapFieldEvidenceEntry(nextMs.fromEvidence, nextMs.fromUserLocked === true);
+          }
+          const effBody = effectiveMilestoneText(nextMs);
+          if (effBody) nextMs.text = effBody;
+        }
+        return nextMs;
+      };
       f.cards = (f.cards || []).map(card => {
         const nextFloors = (card.floors || [])
           .filter(fl => carriedFloorMap.has(fl))
@@ -3868,14 +3969,15 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         for (const [k, fl] of Object.entries(card.asOf || {})) {
           if (carriedFloorMap.has(fl)) nextAsOf[k] = carriedFloorMap.get(fl);
         }
+        const userFieldSet = new Set(Array.isArray(card.userFields) ? card.userFields : []);
         const nextFieldEvidence = card.fieldEvidence && typeof card.fieldEvidence === 'object'
-          ? Object.fromEntries(Object.entries(card.fieldEvidence).map(([k, ev]) => [k, remapEvidenceOrMilestone(ev)]))
+          ? Object.fromEntries(Object.entries(card.fieldEvidence).map(([k, ev]) => [k, remapFieldEvidenceEntry(ev, userFieldSet.has(k))]))
           : undefined;
         const nextMilestones = Array.isArray(card.milestones)
-          ? card.milestones.map(remapEvidenceOrMilestone)
+          ? card.milestones.map(remapMilestone)
           : undefined;
         const nextMilestoneArchive = Array.isArray(card.milestoneArchive)
-          ? card.milestoneArchive.map(remapEvidenceOrMilestone)
+          ? card.milestoneArchive.map(remapMilestone)
           : undefined;
         return {
           ...card,
@@ -3914,6 +4016,12 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
               if (Number.isInteger(t.sourceFloor)) nextT.sourceFloor = t.sourceFloor;
               else if (unmappedFloor != null) nextT.sourceFloor = unmappedFloor;
               if (mergedSourceFloors.length) nextT.sourceFloors = mergedSourceFloors;
+            }
+            if (t.fromEvidence && typeof t.fromEvidence === 'object') {
+              nextT.fromEvidence = remapFieldEvidenceEntry(t.fromEvidence, t.fromUserLocked === true);
+            }
+            if (t.toEvidence && typeof t.toEvidence === 'object') {
+              nextT.toEvidence = remapFieldEvidenceEntry(t.toEvidence, t.toUserLocked === true);
             }
             return nextT;
           }),

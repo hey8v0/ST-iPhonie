@@ -7,7 +7,7 @@
  * - Semantic synonymy bridges (embedding cosine or IDF-weighted lexical overlap);
  * - Scale-adaptive PPR thresholds with Top-K distant recall preservation.
  */
-import { cardCausalFloors, cardMentions, cardTriggerHits, cardsLookDistinctEntities, effectiveFieldConfidence, factFields, findCard, hearsayMarker, isUserPersonaCard, normalizeName } from '../facts/model.js';
+import { cardCausalFloors, cardMentions, cardTriggerHits, cardsLookDistinctEntities, effectiveFieldConfidence, effectiveFieldValue, factFields, findCard, hearsayMarker, isTimelineItemActive, isUserPersonaCard, normalizeName } from '../facts/model.js';
 
 const GENERIC_EDGE_LABELS = new Set(['', '关联', '提及', '出场', '触发', '关系', '语义相近', '相似']);
 const ASCII_WORD_RE = /^[a-z0-9_'\- ]+$/i;
@@ -31,6 +31,7 @@ function cardProvenanceFloors(card) {
     for (const floor of card.floors || []) if (Number.isInteger(floor)) out.add(floor);
     for (const floor of Object.values(card.asOf || {})) if (Number.isInteger(floor)) out.add(floor);
     for (const item of card.timeline || []) {
+        if (!isTimelineItemActive(item, card)) continue;
         if (Number.isInteger(item?.floor)) out.add(item.floor);
         for (const floor of item?.floors || []) if (Number.isInteger(floor)) out.add(floor);
     }
@@ -89,7 +90,7 @@ function fieldConfidenceFactor(card, fieldKey = '', openConflictFields = null) {
     if (!card || !fieldKey) return 1.0;
     let factor = 1.0;
     const fc = effectiveFieldConfidence(card, fieldKey);
-    const val = String(card.fields?.[fieldKey] || '');
+    const val = effectiveFieldValue(card, fieldKey);
     const hasHearsay = Boolean(val && (hearsayMarker.test(val) || /【(?:推测|传闻|存疑|待核实)】/.test(val)));
     const userLocked = Array.isArray(card.userFields) && card.userFields.includes(fieldKey);
     if (fc === 'guess') factor *= 0.52;
@@ -114,7 +115,7 @@ function relationItemConfidenceFactor(relItem) {
 function cardConfidenceFactor(card, openConflictIds) {
     let factor = 1.0;
     const explicit = String(card?.confidence || '').toLowerCase();
-    const fieldValues = Object.values(card?.fields || {}).map(v => String(v || '')).filter(Boolean);
+    const fieldValues = (factFields[card?.kind] || []).map(k => effectiveFieldValue(card, k)).filter(Boolean);
     const hasExplicitCertainty = explicit === 'fact' || (Array.isArray(card?.userFields) && card.userFields.length > 0);
     if (explicit === 'guess') factor *= 0.55;
     else if (explicit === 'claim') factor *= 0.78;
@@ -181,7 +182,7 @@ export function buildCardSemanticText(card) {
         .filter(Boolean);
     const fields = coreKeys
         .map(k => {
-            const val = String(card.fields?.[k] || '').trim();
+            const val = effectiveFieldValue(card, k);
             return val ? `${k}:${val}` : '';
         })
         .filter(Boolean);
@@ -198,7 +199,7 @@ function semanticTokensOfCard(card) {
         rule: ['说明', '影响范围'],
     }[card.kind] || [];
     const namePart = [card.name, ...(Array.isArray(card.aliases) ? card.aliases : [])].join(' ');
-    const fieldPart = coreKeys.map(k => String(card.fields?.[k] || '')).filter(Boolean).join(' ');
+    const fieldPart = coreKeys.map(k => effectiveFieldValue(card, k)).filter(Boolean).join(' ');
     const tokens = new Map();
     const addSource = (raw, weight) => {
         const clean = String(raw || '').toLowerCase().replace(/[\s，。！？、：；“”"'（）()【】\[\]《》<>·・\-—_\/|｜]+/g, ' ').trim();
@@ -538,7 +539,7 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
         });
         entityIndexById.set(card.id, idx);
         const fieldsLower = Object.fromEntries(
-            Object.entries(card.fields || {}).map(([k, v]) => [k, String(v || '').toLowerCase()]),
+            (factFields[card.kind] || []).map(k => [k, effectiveFieldValue(card, k).toLowerCase()]),
         );
         return {
             idx,
@@ -629,7 +630,7 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
     for (const src of cardMeta) {
         if (src.card.kind === 'relationship') {
             const partiesText = src.fieldsLower.双方 || '';
-            const relSummary = clipLabel(src.card.fields?.当前关系 || '', 8) || '关系';
+            const relSummary = clipLabel(effectiveFieldValue(src.card, '当前关系'), 8) || '关系';
             const partiesEdgeConf = fieldConfidenceFactor(src.card, '双方', openConflictFields);
             const relEdgeConf = fieldConfidenceFactor(src.card, '当前关系', openConflictFields);
             const partyIndices = [];
@@ -859,9 +860,35 @@ function computeGraphSignature(facts, records, causalLinks, userName, cardEmbedd
             const evKeys = Object.keys(c.fieldEvidence).sort();
             for (let k = 0; k < evKeys.length; k++) {
                 const key = evKeys[k];
-                if (c.fieldEvidence[key]?.stale) {
+                const ev = c.fieldEvidence[key];
+                if (ev?.stale) {
                     hCards = fnvMixStr(hCards, key);
                     hCards = fnvMixNum(hCards, 1);
+                }
+                if (Array.isArray(ev?.sources)) {
+                    for (let j = 0; j < ev.sources.length; j++) {
+                        if (ev.sources[j]?.stale) {
+                            hCards = fnvMixStr(hCards, key);
+                            hCards = fnvMixNum(hCards, 1000 + j);
+                        }
+                    }
+                }
+                if (Array.isArray(ev?.segments)) {
+                    for (let s = 0; s < ev.segments.length; s++) {
+                        const seg = ev.segments[s];
+                        if (seg?.stale) {
+                            hCards = fnvMixStr(hCards, key);
+                            hCards = fnvMixNum(hCards, s + 2);
+                        }
+                        if (Array.isArray(seg?.sources)) {
+                            for (let j = 0; j < seg.sources.length; j++) {
+                                if (seg.sources[j]?.stale) {
+                                    hCards = fnvMixStr(hCards, key);
+                                    hCards = fnvMixNum(hCards, 2000 + s * 32 + j);
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

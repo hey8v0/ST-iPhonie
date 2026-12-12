@@ -112,10 +112,41 @@ function checkSource(state, input, sourcesById = null) {
     if (read.same) return ok();
     return failure('source_changed',refFloor(input)+(read.countChanged ? '摘要标签数量变化' : '的原文有改动'));
 }
+function fnvMixStr(h, str) {
+    for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+}
+function computeGraphInputSignature(nodes, sources, links, excludes) {
+    let h = 2166136261;
+    h = fnvMixStr(h, `n:${nodes.length}|s:${Array.isArray(sources) ? sources.length : 0}|e:${excludes.join(',')}|`);
+    for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        h = fnvMixStr(h, `${n.id || ''}\x1f${n.type || ''}\x1f${n.hash || ''}\x1f${n.saved ? 1 : 0}\x1f${n.carriedOver || n.metadata?.carriedOver ? 1 : 0}\x1f${n.messageId ?? ''}\x1f${n.matchedTag || ''}\x1f${getHash(n.content || '')}\x1f`);
+        if (n.sourceMessageIds?.length) h = fnvMixStr(h, `${n.sourceMessageIds.join(',')}\x1f`);
+        if (n.sourceHashes?.length) h = fnvMixStr(h, `${n.sourceHashes.join(',')}\x1f`);
+        if (n.sourceStageHashes?.length) h = fnvMixStr(h, `${n.sourceStageHashes.join(',')}\x1f`);
+        if (n.provenance) h = fnvMixStr(h, `${inputSignature(n.provenance)}\x1f`);
+    }
+    if (Array.isArray(sources)) {
+        for (let i = 0; i < sources.length; i++) {
+            const s = sources[i];
+            if (!s) continue;
+            h = fnvMixStr(h, `${s.id || ''}:${s.floor ?? ''}:${s.revision || ''}:${s.memoryRevision || ''}:${s.variant ?? ''}:${s.ambiguous ? 1 : 0}|`);
+        }
+    }
+    if (links && typeof links === 'object') {
+        const linkKeys = Object.keys(links);
+        if (linkKeys.length) h = fnvMixStr(h, getHash(JSON.stringify(links)));
+    }
+    return `g-${h.toString(36)}-${nodes.length}-${Array.isArray(sources) ? sources.length : 0}`;
+}
 export function resolveSummaryGraph(state) {
     if (held.has(state) && cache.has(state)) return cache.get(state);
     const nodes = summaryNodes(state);
-    const signature = getHash(JSON.stringify([nodes,state.chronicle?.sources,state.chronicle?.links,currentExcludes(state)]));
+    const signature = computeGraphInputSignature(nodes, state.chronicle?.sources, state.chronicle?.links, currentExcludes(state));
     if (cache.get(state)?.signature === signature) return cache.get(state);
     const byKey = new Map(), byHash = new Map();
     const sourcesById = new Map((state.chronicle?.sources || []).filter(s => s && s.id).map(s => [s.id, s]));
@@ -264,7 +295,8 @@ export function resolveSummaryGraph(state) {
     cache.set(state,graph); return graph;
 }
 export function getSummaryStatus(state,item,graph=resolveSummaryGraph(state)) {
-    const node=(item?.id && graph.byKey.get(item.id)) || graph.nodes.find(n=>n.hash===item?.hash && (!item?.type || n.type===item.type));
+    const hashMatches = item?.hash ? graph.byHash.get(item.hash) : null;
+    const node = (item?.id && graph.byKey.get(item.id)) || (hashMatches ? hashMatches.find(n => !item?.type || n.type === item.type) : null);
     const status=node ? graph.result.get(node.key) : (state.chronicle?.links?.[item?.hash] || item?.provenance || item?.isGeneratedSummary) ? failure('source_missing','摘要记录已移除') : ok();
     const coveredBy=node ? graph.coveredBy.get(node.key)||[] : [];
     return {...status,coveredBy,reason:!status.valid || status.drift?status.reason:coveredBy.length?'已由 '+coveredBy.map(key=>graph.byKey.get(key)?.title||'上层总结').join('、')+' 覆盖，原记录保留':status.reason};
@@ -296,8 +328,8 @@ export function summarySourceFloors(state, item, graph = resolveSummaryGraph(sta
             }
         }
     };
-    visit((item?.id && graph.byKey.get(item.id)) || graph.nodes.find(node => node.hash === item?.hash
-        && (!item?.type || item.type === node.type)) || item);
+    const hashMatches = item?.hash ? graph.byHash.get(item.hash) : null;
+    visit((item?.id && graph.byKey.get(item.id)) || (hashMatches ? hashMatches.find(node => !item?.type || item.type === node.type) : null) || item);
     return [...floors].sort((a, b) => a - b);
 }
 export function captureSummaryInputs(state,chat,blocks,chatId='') {

@@ -40,14 +40,15 @@ export function createBm25Index({ tokenize = tokenizeBm25Text } = {}) {
 
     function getKeys(records) {
         const occurrences = new Map();
-        return records.map((record, i) => {
-            const id = record?.id == null ? ['position', i] : ['id', String(record.id)];
-            const identity = JSON.stringify(id);
+        const keys = new Array(records.length);
+        for (let i = 0; i < records.length; i++) {
+            const record = records[i];
+            const identity = record?.id == null ? `p:${i}` : `i:${String(record.id)}`;
             const occurrence = occurrences.get(identity) || 0;
             occurrences.set(identity, occurrence + 1);
-            const key = JSON.stringify([identity, occurrence]);
-            return key;
-        });
+            keys[i] = `${identity}\x00${occurrence}`;
+        }
+        return keys;
     }
 
     function update(record, key) {

@@ -30,6 +30,66 @@ export function extractFactCardsBlock(raw) {
     return extracted.json;
 }
 
+const REFLECTION_EVIDENCE_KEYS = ['mainline', 'threads', 'arcs', 'tensions'];
+
+function parseReflectionEvidence(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    const out = {};
+    const extractFloorsFromString = str => {
+        const found = [];
+        for (const m of String(str || '').matchAll(/第\s*(\d{1,6})\s*楼/g)) {
+            const n = Number(m[1]);
+            if (Number.isInteger(n) && n >= 0 && !found.includes(n)) found.push(n);
+        }
+        for (const m of String(str || '').matchAll(/(?:^|[^\w])#(\d{1,6})(?!\d)/g)) {
+            const n = Number(m[1]);
+            if (Number.isInteger(n) && n >= 0 && !found.includes(n)) found.push(n);
+        }
+        return found;
+    };
+    const pushInt = (arr, val) => {
+        const n = typeof val === 'number'
+            ? val
+            : (typeof val === 'string' && /^\d+$/.test(val.trim()) ? Number(val.trim()) : NaN);
+        if (Number.isInteger(n) && n >= 0 && !arr.includes(n)) arr.push(n);
+    };
+    for (const key of REFLECTION_EVIDENCE_KEYS) {
+        const item = raw[key];
+        if (item == null) continue;
+        const floors = [];
+        let quote = '';
+        if (typeof item === 'number') {
+            pushInt(floors, item);
+        } else if (typeof item === 'string') {
+            const trimmed = item.trim();
+            if (/^\d+$/.test(trimmed)) {
+                pushInt(floors, Number(trimmed));
+            } else {
+                for (const fl of extractFloorsFromString(trimmed)) pushInt(floors, fl);
+                if (trimmed) quote = trimmed.slice(0, 64);
+            }
+        } else if (Array.isArray(item)) {
+            for (const entry of item) pushInt(floors, entry);
+        } else if (typeof item === 'object') {
+            if (Array.isArray(item.floors)) {
+                for (const entry of item.floors) pushInt(floors, entry);
+            }
+            if (item.floor != null) pushInt(floors, item.floor);
+            if (typeof item.quote === 'string' && item.quote.trim()) quote = item.quote.trim().slice(0, 64);
+            if (!floors.length && quote) {
+                for (const fl of extractFloorsFromString(quote)) pushInt(floors, fl);
+            }
+        }
+        if (!floors.length) continue;
+        out[key] = {
+            ...(floors.length === 1 ? { floor: floors[0] } : {}),
+            floors,
+            ...(quote ? { quote } : {}),
+        };
+    }
+    return out;
+}
+
 export function parseFactCards(raw) {
     const source = String(raw || '');
     const extracted = extractJsonObjectSlice(source, { tagName: 'factCards' });
@@ -51,6 +111,7 @@ export function parseFactCards(raw) {
     // Cards that ended and come back (a revival, a reopened task): only when the result names them.
     const revived = names(data.revived);
     const reflection = data.reflection && typeof data.reflection === 'object' ? data.reflection : {};
+    const reflectionEvidence = parseReflectionEvidence(data.reflectionEvidence);
     // What the model could not settle: { name, field, says }, left to the user.
     const conflicts = (Array.isArray(data.conflicts) ? data.conflicts : [])
         .filter(item => item && typeof item === 'object' && typeof item.name === 'string' && typeof item.says === 'string')
@@ -78,5 +139,14 @@ export function parseFactCards(raw) {
         .filter(item => item && typeof item === 'object' && typeof item.into === 'string' && typeof item.from === 'string')
         .map(item => ({ into: item.into, from: item.from }));
     if (!Array.isArray(data.cards) && !merge.length && !retired.length && !revived.length && !Object.keys(reflection).length && !conflicts.length && !resolveConflicts.length) throw new Error('整理结果里没有 cards、retired 或 reflection。');
-    return { cards, merge, retired, revived, reflection, conflicts, resolveConflicts };
+    return {
+        cards,
+        merge,
+        retired,
+        revived,
+        reflection,
+        ...(Object.keys(reflectionEvidence).length ? { reflectionEvidence } : {}),
+        conflicts,
+        resolveConflicts,
+    };
 }

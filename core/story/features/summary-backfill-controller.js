@@ -63,11 +63,13 @@ export function createSummaryBackfillController({
         const batchSize = Math.max(1, Number(state.automation.backfillBatchSize || defaultAutomation.backfillBatchSize));
         const rangeIds = options.rangeIds instanceof Set ? options.rangeIds : null;
         summarySources?.refresh(state);
+        const graph = resolveSummaryGraph(state);
+        const currentStorySummaries = state.storySummaries.filter(summary => isMemoryCurrent(state, summary, graph));
         const covered = new Set([
-            ...activeStoryCoverage(state),
-            ...state.storySummaries.filter(summary=>isMemoryCurrent(state,summary)).flatMap(summary => summary.sourceHashes || []),
+            ...graph.coveredStoryHashes,
+            ...currentStorySummaries.flatMap(summary => summary.sourceHashes || []),
         ]);
-        const coveredMessageIds = new Set(state.storySummaries.filter(summary=>isMemoryCurrent(state,summary)).flatMap(summary => getFiniteMessageIds(summary.sourceMessageIds || [])));
+        const coveredMessageIds = new Set(currentStorySummaries.flatMap(summary => getFiniteMessageIds(summary.sourceMessageIds || [])));
         const rawBlocks = [];
 
         sourceChat.forEach((message, messageId) => {
