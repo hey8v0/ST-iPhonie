@@ -37,6 +37,9 @@ export class LocalKeyStore{
  save(engine,value){const key=validateKey(engine,value);try{const storage=this.storage();if(key)storage.setItem(this.prefix+engine,key);else storage.removeItem(this.prefix+engine);}catch(error){throw Error(storageFailure(error));}return key;}
  /** Removes a key without checking it (moving keys elsewhere). */
  drop(engine){try{this.storage().removeItem(this.prefix+engine);}catch{}}
+ async loadVaultMaterial(){return this._vaultMaterial||null;}
+ async saveVaultMaterial(material){this._vaultMaterial=material||null;}
+ async clearVaultMaterial(){this._vaultMaterial=null;}
 }
 /** Why the browser would not keep something: full, or site data not allowed (private window, blocked cookies). */
 export function storageFailure(error){
@@ -53,7 +56,7 @@ const KEY_DB='st-iphonie-keys',KEY_STORE='keys';
  * A key that could not be written still works until the page is closed; onError says so.
  */
 export class KeyStore{
- constructor(scope,{indexedDB=globalThis.indexedDB,storage=()=>globalThis.localStorage,onError=()=>{}}={}){this.scope=String(scope);this.factory=indexedDB;this.legacy=new LocalKeyStore(scope,storage);this.onError=onError;this.keys=new Map();this.failures=new Map();this.touched=new Set();this.db=null;this.opening=null;this.writing=Promise.resolve();this.fallback=false;}
+ constructor(scope,{indexedDB=globalThis.indexedDB,storage=()=>globalThis.localStorage,onError=()=>{}}={}){this.scope=String(scope);this.factory=indexedDB;this.legacy=new LocalKeyStore(scope,storage);this.onError=onError;this.keys=new Map();this.failures=new Map();this.touched=new Set();this.db=null;this.opening=null;this.writing=Promise.resolve();this.fallback=false;this.vaultMaterial=null;this.vaultLoaded=false;}
  open(){return this.opening??=this.#open();}
  async #open(){
   // A database of this name without the store (made by something else opening it first) is upgraded once to add it.
@@ -107,7 +110,30 @@ export class KeyStore{
  }
  /** Resolves when every save so far has been written. */
  async flush({strict=false,engines:wanted=engines}={}){await this.writing;if(strict){const engine=wanted.find(name=>this.failures.has(name));if(engine)throw Error(`密钥没有存上（${engine}）：`+storageFailure(this.failures.get(engine)));}}
- close(){this.db?.close();this.db=null;}
+ /** Non-extractable CryptoKey material cached in this browser's IndexedDB (wiped when site data is cleared). */
+ async loadVaultMaterial(){
+  if(this.vaultLoaded)return this.vaultMaterial;
+  await this.open();
+  if(this.vaultLoaded)return this.vaultMaterial;
+  this.vaultLoaded=true;
+  if(this.fallback||!this.db)return this.vaultMaterial;
+  try{
+   const row=await this.#run('readonly',store=>store.get(this.scope+':__vault__'));
+   if(row?.material?.key&&row.material.saltB64)this.vaultMaterial=row.material;
+  }catch{ /* non-fatal: session will prompt for master password */ }
+  return this.vaultMaterial;
+ }
+ async saveVaultMaterial(material){
+  this.vaultMaterial=material||null;this.vaultLoaded=true;
+  await this.open();
+  if(this.fallback||!this.db)return;
+  const id=this.scope+':__vault__';
+  try{
+   await this.#run('readwrite',store=>material?store.put({id,scope:this.scope,engine:'__vault__',material}):store.delete(id));
+  }catch{ /* fake IDB or restricted environments keep material in memory for this session only */ }
+ }
+ async clearVaultMaterial(){return this.saveVaultMaterial(null);}
+ close(){this.db?.close();this.db=null;this.vaultMaterial=null;this.vaultLoaded=false;}
  #watch(db){db.onversionchange=()=>{db.close();if(this.db===db)this.db=null;};db.onclose=()=>{if(this.db===db)this.db=null;};}
  // A dropped connection (iPhone Safari after the page sat in the background) is reopened once; nothing was written.
  async #run(mode,work){

@@ -1316,11 +1316,12 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     if (event.type === 'chat') { run(() => views.get('chat')?.onChat?.(event)); countUnread(); if (event.incoming && !(active === 'chat' && views.get('chat')?.showing?.() === event.threadId)) notify(`${event.incoming.from}：${event.incoming.kind === 'text' ? event.incoming.text : '发来' + (event.incoming.count > 1 ? ` ${event.incoming.count} 条` : '一条') + '消息'}`.slice(0, 80), {tap: () => { open('chat'); withView('chat', v => v.openThread?.(event.threadId)); }}); }
     if (event.type === 'moments') { views.get('chat')?.onMoments?.(event); countMoments(); }
     if (event.type === 'call') calls.update(event.call);
-    if (event.type === 'forum' || event.type === 'peek') { const app = event.type; if (active === app) run(() => views.get(app)?.refresh()); }
+    if (event.type === 'forum' || event.type === 'peek' || event.type === 'bookshelf') { const app = event.type; if (active === app) run(() => views.get(app)?.refresh()); }
     // 分区: another card was opened in the tavern; the open app and the badges follow it.
     if (event.type === 'space') { run(refreshAvatars); if (active && views.get(active)?.refresh) run(() => views.get(active).refresh()); countUnread(); countMoments(); }
     if (event.type === 'sync') {
       views.get('settings')?.onSync?.();
+      views.get('engines')?.onSync?.();
       // Content from another device: say so once, when that sync is over.
       const r = event.lastResult;
       if (!event.busy && event.lastAt !== lastSyncAt && (r?.pulled?.length || r?.merged?.length)) notify(r.merged?.length ? '两台设备都有改动，已经合并好了' : '已读取别的设备的新内容');

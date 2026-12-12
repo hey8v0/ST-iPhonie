@@ -256,7 +256,28 @@ export function settingsApp(ctx) {
   const partRow = (key, label, detail, on) => `<div class="setting-row"><span class="row-text"><strong>${esc(label)}</strong><small>${esc(detail)}</small></span><input class="switch" type="checkbox" data-part="${key}" aria-label="${esc(label)}" ${on ? 'checked' : ''}></div>`;
   const restored = done => [done.keys && `${done.keys} 个密钥`, done.settings && '设置和预设', done.vnFiles && `${done.vnFiles} 个立绘和模型文件`, done.forum && `${done.forum} 项论坛内容`, done.peek && `${done.peek} 部查手机`, done.music && `${done.music} 项音乐`, done.sounds && `${done.sounds} 个声音`, done.paint && `${done.paint} 幅画`, done.ledger && '账本', done.wardrobe && `${done.wardrobe} 项衣柜`, done.theater && `${done.theater} 段小剧场`, done.looks && `${done.looks} 个主题`, done.games && `${done.games} 个大游戏存档`, done.chats && `${done.chats} 段聊天`, done.memories && `${done.memories} 份聊天记忆`, done.assistant && `${done.assistant} 段助手会话`, done.moments && `${done.moments} 条朋友圈`, done.notes && `${done.notes} 条备忘录`, done.photos && `${done.photos} 张照片`, done.favorites && `${done.favorites} 段收藏`, done.vibes && `${done.vibes} 个 Vibe`, done.books && `${done.books} 本绘本`].filter(Boolean).join('、');
 
-  /** 保存到酒馆: the switch, and when it is on, when it last synced and what the tavern holds. */
+  /** 保存到酒馆: guidance card, switch, bookshelf file toggle, encrypted key vault, and sync state. */
+  function syncBanner() {
+    const st = api.syncStatus?.();
+    if (!st?.available) return '';
+    const vault = st.vault;
+    const out = [];
+    if (vault?.needsUnlock) {
+      const n = vault.remote?.count || 0;
+      const from = vault.remote?.deviceName ? `（来自 ${vault.remote.deviceName}）` : '';
+      out.push(`<div class="set-sync-card is-vault" data-vault-card>
+        <div class="set-sync-head"><span class="set-sync-ico" aria-hidden="true">${icon('lock')}</span><div class="set-sync-copy"><strong>酒馆里有加密保存的 ${n} 个密钥${esc(from)}</strong><small>${vault.passwordChanged ? '另一台设备更改了主密码，重新输入主密码即可恢复并继续同步。' : '清空浏览器缓存或换设备后，输入主密码即可一键恢复全部语音、绘图、文字和向量密钥。'}</small></div></div>
+        <div class="set-sync-acts">${btn('vault-unlock', icon('unlock') + '输入主密码恢复', 'primary')}</div>
+      </div>`);
+    }
+    if (!st.enabled && !st.hintDismissed) {
+      out.push(`<div class="set-sync-card" data-sync-hint>
+        <div class="set-sync-head"><span class="set-sync-ico" aria-hidden="true">${icon('upload')}</span><div class="set-sync-copy"><strong>开启「保存到酒馆」，清缓存不丢资料</strong><small>聊天、相册、备忘录、书架、手机外观等目前只存在浏览器里，清空网站数据会丢失。开启后自动同步到酒馆账号文件夹。</small></div></div>
+        <div class="set-sync-acts">${btn('sync-quick-enable', icon('check') + '一键开启', 'primary')}${btn('sync-dismiss-hint', '暂不提醒', 'secondary')}</div>
+      </div>`);
+    }
+    return out.join('');
+  }
   function syncRows() {
     const st = api.syncStatus?.();
     if (!st) return '';
@@ -266,8 +287,87 @@ export function settingsApp(ctx) {
       : st.error ? '同步失败：' + st.error
       : st.lastAt ? '上次同步 ' + time(st.lastAt) : st.pending ? '有改动，马上同步' : '还没同步过';
     const remote = st.remote?.savedAt ? `酒馆里的是${st.remote.deviceName ? ' ' + st.remote.deviceName + ' ' : ''}在 ${time(st.remote.savedAt)} 存的` : '';
-    return toggle('syncEnabled', '保存到酒馆', st.enabled, '聊天和记忆、助手、朋友圈、论坛、查手机、备忘录、相册、绘本、Vibe、收藏的语音、音乐、音效、画画的作品、账本、衣柜、小剧场、我的主题和大游戏存档存进酒馆里你账号的文件夹（data/你的用户名/user/files）。换一台设备、换个浏览器打开酒馆，小手机里的东西都还在；清了浏览器数据也不会丢。有改动几秒后自动保存，打开小手机时自动读取别的设备的新内容。两台设备都改了同一段聊天或同一条朋友圈时，会合并成一份（消息和评论都保留）；只有一边改过就直接用那一边的。助手已发送的附件随会话保存，生成的图片保存在相册。密钥不会存进去；语音缓存、收藏的语音和向量检索缓存也不存，需要时重新生成。\n\n想删掉酒馆里存的那份：存储空间 → 酒馆里存的那份。')
-      + (st.enabled ? `<div class="setting-row"><span class="row-text"><strong data-sync-state>${esc(state)}</strong>${remote ? `<small>${esc(remote)}</small>` : ''}</span>${btn('sync-now', icon('refresh') + '立即同步', 'chip-button', st.busy || !st.available ? 'disabled' : '')}</div>` : '');
+    const vault = st.vault || {};
+    const vaultState = !st.available ? '在酒馆里打开小手机时才能使用'
+      : vault.cryptoAvailable === false ? '需要 localhost 或 HTTPS 地址才能加密'
+      : vault.busy ? '正在加密同步密钥……'
+      : vault.error ? '同步失败：' + vault.error
+      : vault.needsUnlock ? `酒馆里有 ${vault.remote?.count || 0} 个加密密钥待恢复`
+      : vault.unlocked ? `已加密同步${vault.remote?.count != null ? ` · ${vault.remote.count} 个引擎` : ''}${vault.syncedAt ? ' · ' + time(vault.syncedAt) : ''}`
+      : vault.pendingPush ? '有新密钥待同步，点右侧恢复/更新'
+      : '开启后用主密码加密同步';
+    const vaultActions = [
+      vault.needsUnlock || (!vault.unlocked && vault.hasRemote) ? btn('vault-unlock', icon('unlock') + '恢复密钥', 'chip-button') : '',
+      !vault.unlocked && !vault.hasRemote && vault.cryptoAvailable !== false ? btn('vault-setup', icon('lock') + '设主密码', 'chip-button', vault.busy ? 'disabled' : '') : '',
+      vault.unlocked ? btn('vault-change-password', '改密码', 'chip-button', vault.busy ? 'disabled' : '') : '',
+      vault.hasRemote ? btn('vault-clear', icon('trash') + '删云端密钥', 'chip-button', vault.busy ? 'disabled' : '') : '',
+    ].filter(Boolean).join('');
+    return toggle('syncEnabled', '保存到酒馆', st.enabled, '聊天和记忆、助手会话与记忆、朋友圈、论坛、查手机、备忘录、相册与分类、绘本、书架、Vibe、收藏的语音、参考音频、音乐、音效、画画的作品、账本、衣柜、小剧场、我的主题和大游戏存档，都会存进酒馆里你账号的文件夹（data/你的用户名/user/files）。换一台设备、换个浏览器打开酒馆，小手机里的东西都还在；清了浏览器数据也不会丢。\n\n有改动几秒后自动保存，打开小手机时自动读取别的设备的新内容。两台设备都改了同一段聊天或同一条朋友圈时，会合并成一份（消息和评论都保留）；只有一边改过就直接用那一边的。\n\n语音缓存和本地向量检索缓存不存（需要时会自动重建）；当前手机外观和 API 密钥可按需开启下方的「同步当前手机外观」与「加密同步密钥」。\n\n想删掉酒馆里存的那份：存储空间 → 酒馆里存的那份。')
+      + (st.enabled ? `<div class="setting-row"><span class="row-text"><strong data-sync-state>${esc(state)}</strong>${remote ? `<small>${esc(remote)}</small>` : ''}</span>${btn('sync-now', icon('refresh') + '立即同步', 'chip-button', st.busy || !st.available ? 'disabled' : '')}</div>`
+        + toggle('syncPhoneAppearance', '同步当前手机外观', st.phoneAppearance === true, '开启后，当前正在用的壁纸（含日夜壁纸）、自定义配色、应用图标、桌面小组件、锁屏开关与播放音量也会同步到酒馆，清空浏览器缓存后自动恢复。\n\n如果电脑和手机希望各自使用不同的壁纸和音量，可以关闭此项（「我的主题」仍会同步）。')
+        + toggle('syncBookshelfFiles', '同步书架原书文件', st.bookshelfFiles !== false, '书架的书目、阅读进度、书签、书摘和页边批注始终会同步。开启此项后，单个 50 MB 以内的原书文件（TXT / EPUB / 漫画）也会一起存进酒馆，清空浏览器缓存或换设备后可直接继续读；如果导入了很多大体积漫画，可以关闭以节省酒馆空间。')
+        + toggle('syncKeyVault', '加密同步密钥', st.keyVault === true, '开启后，语音、绘图、文字和向量等 API 密钥会在浏览器本地用你设的主密码加密（PBKDF2-SHA-256 + AES-GCM）再存进酒馆（st-iphonie-keys.json），酒馆和普通备份里都不会保存明文。\n\n清空浏览器缓存或换设备后，输入一次主密码即可一键恢复全部密钥。请牢记主密码，忘记后无法解密。')
+        + (st.keyVault ? `<div class="setting-row set-vault-row"><span class="row-text"><strong data-vault-state>${esc(vaultState)}</strong>${vault.remote?.deviceName && vault.remote?.updatedAt ? `<small>上次由 ${esc(vault.remote.deviceName)} 在 ${time(vault.remote.updatedAt)} 更新</small>` : ''}</span>${vaultActions ? `<div class="set-vault-acts">${vaultActions}</div>` : ''}</div>` : '')
+      : '');
+  }
+  function openVaultSetupDialog() {
+    const d = ctx.dialog('开启加密同步密钥', `<p class="help-copy" data-keep-hint>全部 API 密钥会在本机用主密码端到端加密（PBKDF2 + AES-GCM）后再存进酒馆，酒馆服务器看不到明文。清浏览器缓存或换设备后，输一次主密码即可一键恢复。</p>
+      <div class="group pad">${field('设置主密码', input('vault-pass', '', 'password', 'autocomplete="new-password" minlength="6" placeholder="至少 6 位"'), '请牢记主密码；忘记后无法解密（本机已有密钥不受影响）。')}${field('再输一次', input('vault-again', '', 'password', 'autocomplete="new-password" minlength="6" placeholder="再次输入主密码"'))}</div>
+      <div class="actions">${btn('vault-setup-go', icon('lock') + '加密并同步到酒馆', 'primary')}</div>`);
+    d.body.addEventListener('click', async e => {
+      const go = e.target.closest('[data-action=vault-setup-go]');
+      if (!go || go.disabled) return;
+      const pass = d.body.querySelector('[data-field=vault-pass]')?.value || '';
+      const again = d.body.querySelector('[data-field=vault-again]')?.value || '';
+      if (pass.length < 6) { ctx.notify('主密码至少 6 位', {error: true}); return; }
+      if (pass !== again) { ctx.notify('两次输入的主密码不一样', {error: true}); return; }
+      go.disabled = true;
+      try {
+        const res = await api.enableKeyVault(pass);
+        d.close();
+        await render();
+        ctx.notify(res.restored ? `已开启加密同步，并从酒馆恢复了 ${res.restored} 个密钥` : `已加密同步 ${res.count} 个引擎密钥到酒馆`);
+      } catch (error) { go.disabled = false; ctx.notify(error.message, {error: true}); }
+    });
+  }
+  function openVaultUnlockDialog() {
+    const st = api.syncStatus?.(), vault = st?.vault || {};
+    const d = ctx.dialog('恢复酒馆加密密钥', `<p class="help-copy" data-keep-hint>酒馆里加密保存着 ${vault.remote?.count || 0} 个引擎的密钥${vault.remote?.deviceName ? `（来自 ${esc(vault.remote.deviceName)}）` : ''}。输入当时设置的主密码即可恢复到当前浏览器。</p>
+      <div class="group pad">${field('主密码', input('vault-unlock-pass', '', 'password', 'autocomplete="current-password" placeholder="输入加密密钥主密码"'))}</div>
+      <div class="actions">${btn('vault-unlock-go', icon('unlock') + '解锁并恢复', 'primary')}</div>`);
+    d.body.addEventListener('click', async e => {
+      const go = e.target.closest('[data-action=vault-unlock-go]');
+      if (!go || go.disabled) return;
+      const pass = d.body.querySelector('[data-field=vault-unlock-pass]')?.value || '';
+      if (!pass) { ctx.notify('请先输入主密码', {error: true}); return; }
+      go.disabled = true;
+      try {
+        const res = await api.unlockKeyVault(pass, {mode: 'merge'});
+        d.close();
+        await render();
+        ctx.notify(res.restored ? `已恢复 ${res.restored} 个引擎密钥` : '主密码已解锁，密钥已是最新');
+      } catch (error) { go.disabled = false; ctx.notify(error.message, {error: true}); }
+    });
+  }
+  function openVaultChangePasswordDialog() {
+    const d = ctx.dialog('更改加密密钥主密码', `<p class="help-copy" data-keep-hint>会用新主密码重新加密当前浏览器里的全部密钥并更新酒馆里的密文。其他设备下次同步时输入新主密码即可继续同步。</p>
+      <div class="group pad">${field('新主密码', input('vault-new-pass', '', 'password', 'autocomplete="new-password" minlength="6" placeholder="至少 6 位"'))}${field('再输一次', input('vault-new-again', '', 'password', 'autocomplete="new-password" minlength="6" placeholder="再次输入新主密码"'))}</div>
+      <div class="actions">${btn('vault-rekey-go', icon('lock') + '更新主密码', 'primary')}</div>`);
+    d.body.addEventListener('click', async e => {
+      const go = e.target.closest('[data-action=vault-rekey-go]');
+      if (!go || go.disabled) return;
+      const pass = d.body.querySelector('[data-field=vault-new-pass]')?.value || '';
+      const again = d.body.querySelector('[data-field=vault-new-again]')?.value || '';
+      if (pass.length < 6) { ctx.notify('新主密码至少 6 位', {error: true}); return; }
+      if (pass !== again) { ctx.notify('两次输入的新主密码不一样', {error: true}); return; }
+      go.disabled = true;
+      try {
+        const res = await api.changeKeyVaultPassword(pass);
+        d.close();
+        await render();
+        ctx.notify(`已用新主密码重新加密 ${res.count} 个引擎密钥`);
+      } catch (error) { go.disabled = false; ctx.notify(error.message, {error: true}); }
+    });
   }
   async function clearTavernCopy() {
     try { const n = await api.clearSyncFiles(); ctx.notify(n ? '酒馆里的那份已删除' : '酒馆里没有存过'); } catch (error) { ctx.notify(error.message, {error: true}); }
@@ -428,6 +528,7 @@ export function settingsApp(ctx) {
     const s = api.getState();
     v.draw(heading('存储空间', '', 'Storage')
       + `<div class="group">${toggle('cacheEnabled', '保存语音缓存', s.general.cacheEnabled, '已生成的音频用于重播。清缓存不会删除收藏、相册、备忘录或参考音频。')}
+          ${st?.available && !st?.enabled ? `<div class="setting-row"><span class="row-text"><strong>防清缓存丢失</strong><small>当前资料仅保存在浏览器中，开启保存到酒馆可自动备份到酒馆目录</small></span>${btn('sync-quick-enable', '开启同步', 'chip-button')}</div>` : ''}
           ${storageFold(cache, library, drawn, chatPictures, budget, kept)}</div>`
       + groupTitle('清理')
       + `<div class="group">
@@ -435,7 +536,7 @@ export function settingsApp(ctx) {
           <div class="setting-row"><span class="row-text"><strong>相册照片</strong><small>清理未收藏、未归入相簿的散图，或管理绘图副本</small></span>${btn('clear-drawn', icon('trash') + '清理', 'chip-button', library?.photos ? '' : 'disabled')}</div>
           <div class="setting-row"><span class="row-text"><strong>压缩相册里的旧图</strong><small>${pack?.count ? `${pack.count} 张 PNG 可以压；` : ''}画出来的 PNG 压成看起来一样的 WebP，一般省下九成</small></span>${btn('pack-old', '压缩', 'chip-button', pack?.count ? '' : 'disabled')}</div>
           ${chatPictures ? `<div class="setting-row"><span class="row-text"><strong>当前聊天的正文图片</strong><small>存在酒馆里，出图标签还在，可以再画</small></span>${btn('clear-chat-pictures', icon('trash') + '清除', 'chip-button', chatPictures.count ? '' : 'disabled')}</div>` : ''}
-          ${st?.available ? `<div class="setting-row"><span class="row-text"><strong>酒馆里存的那份</strong><small>只删酒馆里存的，这台设备上的不动</small></span>${btn('sync-clear', icon('trash') + '删除', 'chip-button', st.busy ? 'disabled' : '')}</div>` : ''}
+          ${st?.available ? `<div class="setting-row"><span class="row-text"><strong>酒馆里存的那份</strong><small>只删酒馆里存的同步文件（含加密密钥），这台设备上的不动</small></span>${btn('sync-clear', icon('trash') + '删除', 'chip-button', st.busy ? 'disabled' : '')}</div>` : ''}
         </div>`);
   }
 
@@ -458,7 +559,7 @@ export function settingsApp(ctx) {
       ? `${space.name || '当前角色卡'}${s.chat.partition === 'card' ? ' · 按角色卡' : s.chat.partition === 'chat' ? ' · 按聊天' : ' · 未分开'}`
       : ({card: '按角色卡分开', chat: '按聊天分开', none: '所有聊天共用'}[s.chat.partition] || '所有聊天共用');
     const syncSt = api.syncStatus?.();
-    const heroSub = [partLabel, syncSt?.enabled ? '已开同步' : '', used ? `已用 ${used}` : ''].filter(Boolean).join(' · ');
+    const heroSub = [partLabel, syncSt?.enabled ? '已开同步' : syncSt?.available ? '仅存浏览器' : '', used ? `已用 ${used}` : ''].filter(Boolean).join(' · ');
     const rowIco = name => `<span class="set-ico" aria-hidden="true">${icon(name)}</span>`;
     const bentoTile = (action, icoName, title, note, on) => `<button type="button" class="set-tile" data-action="${action}" data-on="${!!on}"><span class="set-tile-top"><span class="set-tile-ico" aria-hidden="true">${icon(icoName)}</span><span class="set-tile-dot" aria-hidden="true"></span></span><span class="set-tile-body"><strong>${title}</strong><small>${esc(note)}</small></span></button>`;
     const storyPhoneOn = Boolean(s.chat.proactive?.on || (storyThreads || []).some(t => t.story === true));
@@ -497,6 +598,7 @@ export function settingsApp(ctx) {
       + `<div class="group">${toggle('floatingEnabled', '悬浮入口', s.general.floatingEnabled, '在酒馆里显示可以拖动的入口：电脑上是小球，手机上是贴在屏幕边的小方条。点一下展开，再点一次进入手机。')}
           <div class="setting-row"><span class="row-text"><strong>手机分开${help('按角色卡：每张角色卡（群聊是每个群）一部手机：聊天记录、朋友圈、论坛、查手机各管各的，换卡就换手机；联系人只有这张卡的角色、在这张卡剧情里说过话的角色，和在这张卡里手动加的联系人。「我」跟着酒馆给这张卡锁定的人设走。打开之前就有的聊天和动态没有归属，每张卡都看得到。\n\n按聊天：每个酒馆聊天一部手机。同一张卡开新聊天（重开一个轮回）就是一部新手机：聊天记录、拉黑、朋友圈、论坛、查手机和剧情里出场过的人都从头来，正文也不会再提上一个聊天里的拉黑；回到旧聊天，旧的都还在。只标了角色卡的旧内容，仍留在这张卡的第一个手机分区。想查看没有归属的旧记录，可切到「不分开」。\n\n改回不分开，所有东西又会一起显示。')}</strong><small>${space.key ? '现在是' + esc(space.name || '这张角色卡') + (s.chat.partition === 'card' ? ' 的手机' : s.chat.partition === 'chat' ? ' 这个聊天的手机' : '') : '没有打开角色卡'}</small></span><span class="select partition-select">${`<select data-field="partition" aria-label="手机分开">${[['none', '不分开'], ['card', '按角色卡'], ['chat', '按聊天']].map(([k, l]) => `<option value="${k}"${s.chat.partition === k ? ' selected' : ''}>${l}</option>`).join('')}</select>`}</span></div></div>`
       + groupTitle('资料')
+      + syncBanner()
       + `<div class="group">${syncRows()}
           <button class="list-row" data-action="backup">${rowIco('download')}<span><strong>备份到文件</strong><small>换设备或误删时能找回</small></span>${icon('next')}</button>
           <label class="list-row file-button">${rowIco('upload')}<span><strong>从文件恢复</strong><small>选一个 ST-iPhonie 备份文件</small></span>${icon('next')}<input type="file" data-backup-file accept=".json,application/json" aria-label="选择备份文件"></label>
@@ -533,7 +635,36 @@ export function settingsApp(ctx) {
       api.saveSync({enabled: el.checked});
       await render();
       // Off: the copy in the tavern stays unless it is deleted too.
-      if (!el.checked && api.syncStatus?.()?.available && await ctx.confirm('也删掉酒馆里的那份吗？', '关掉后小手机不再往酒馆存。酒馆里已经存的聊天记录与记忆、助手会话与记忆、朋友圈、备忘录和相册还在，别的设备打开同步还能读到。点确定会把它们从酒馆删掉；这台设备上的内容不受影响。')) await clearTavernCopy();
+      if (!el.checked && api.syncStatus?.()?.available && await ctx.confirm('也删掉酒馆里的那份吗？', '关掉后小手机不再往酒馆存。酒馆里已经存的聊天记录与记忆、助手会话与记忆、朋友圈、备忘录、书架、外观和相册还在，别的设备打开同步还能读到。点确定会把它们从酒馆删掉；这台设备上的内容不受影响。')) await clearTavernCopy();
+      return;
+    }
+    if (key === 'syncPhoneAppearance') {
+      api.saveSync({phoneAppearance: el.checked});
+      await render();
+      ctx.notify(el.checked ? '已开启：壁纸、配色、图标与小组件将随酒馆同步' : '已关闭外观同步，各设备保留自己的壁纸和音量');
+      return;
+    }
+    if (key === 'syncBookshelfFiles') {
+      api.saveSync({bookshelfFiles: el.checked});
+      await render();
+      ctx.notify(el.checked ? '已开启：50 MB 以内的原书将自动存到酒馆' : '已关闭原书文件同步，仍会同步书架进度与批注');
+      return;
+    }
+    if (key === 'syncKeyVault') {
+      if (el.checked) {
+        el.checked = false;
+        const st = api.syncStatus?.();
+        if (!st?.available) { ctx.notify('在酒馆里打开小手机时才能加密同步密钥', {error: true}); return; }
+        if (st.vault?.cryptoAvailable === false) { ctx.notify('加密同步密钥需要 localhost 或 HTTPS 地址打开酒馆', {error: true}); return; }
+        if (st.vault?.needsUnlock) openVaultUnlockDialog();
+        else openVaultSetupDialog();
+      } else {
+        const hasRemote = !!api.syncStatus?.()?.vault?.hasRemote;
+        const removeRemote = hasRemote && await ctx.confirm('也删除酒馆里的加密密钥吗？', '关闭后不再同步密钥。选「确定」会同时删除酒馆里的 st-iphonie-keys.json；选「取消」则只关闭同步、保留酒馆里的加密备份。这台浏览器里的密钥不会被删除。');
+        await api.disableKeyVault({removeRemote});
+        await render();
+        ctx.notify(removeRemote ? '已关闭加密同步，并删除酒馆里的加密密钥' : '已关闭加密同步密钥');
+      }
       return;
     }
     // (正文语音's and 正文出图's switches are in their sheets.)
@@ -655,7 +786,26 @@ export function settingsApp(ctx) {
         break;
       }
       case 'backup': backup = {parts: new Set(Object.keys(api.backupParts()).filter(part => part !== 'keys')), password: '', again: ''}; await render(); break;
-      case 'sync-clear': if (await ctx.confirm('删除酒馆里的那份？', '酒馆里存的聊天、相册、音乐、画画的作品这些都会删掉，别的设备再同步时就读不到了。这台设备上的内容不受影响；同步开着的话，之后会重新存一份。')) await clearTavernCopy(); break;
+      case 'sync-quick-enable':
+        api.saveSync({enabled: true, phoneAppearance: true, hintDismissed: true});
+        await render();
+        ctx.notify('已开启「保存到酒馆」与外观同步，正在自动保存资料');
+        break;
+      case 'sync-dismiss-hint':
+        api.saveSync({hintDismissed: true});
+        await render();
+        break;
+      case 'vault-setup': openVaultSetupDialog(); break;
+      case 'vault-unlock': openVaultUnlockDialog(); break;
+      case 'vault-change-password': openVaultChangePasswordDialog(); break;
+      case 'vault-clear':
+        if (await ctx.confirm('删除酒馆里的加密密钥？', '只会删除酒馆目录中的 st-iphonie-keys.json，当前浏览器里的密钥不受影响。')) {
+          await api.clearKeyVault();
+          await render();
+          ctx.notify('已删除酒馆里的加密密钥');
+        }
+        break;
+      case 'sync-clear': if (await ctx.confirm('删除酒馆里的那份？', '酒馆里存的聊天、相册、书架、外观、音乐、画画的作品和加密密钥都会删掉，别的设备再同步时就读不到了。这台设备上的内容不受影响；同步开着的话，之后会重新存一份。')) await clearTavernCopy(); break;
       case 'sync-now': { const st = await api.syncNow(); const r = st.lastResult || {}; ctx.notify(r.pulled?.length || r.merged?.length ? '已读取别的设备的新内容' + (r.pushed?.length ? '，也保存了这里的改动' : '') : r.pushed?.length ? '已保存到酒馆' : '已经是最新的了'); await render(); break; }
       case 'make-backup':
         await v.busy(el, async () => {

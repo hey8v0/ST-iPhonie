@@ -37,3 +37,4 @@
 .sound-search{margin:6px 0 2px}
 .sound-version .disc{width:38px;height:38px;background:var(--accent-soft);color:var(--accent-ink)}
 .sound-version-head>.disc{flex:none;display:grid}
+.list-row>span.row-actions:not(.avatar):not(.plate){flex:none}

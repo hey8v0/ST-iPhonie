@@ -173,7 +173,7 @@
 .bedtime-h{margin:22px 4px 8px;font-size:13px;font-weight:800;color:var(--ink2);letter-spacing:.06em}
 .bedtime-stories{margin-top:0;border-radius:20px;background:var(--card);overflow:hidden}
 .bedtime-stories .list-row{gap:10px}
-.bedtime-stories .list-row>span.bedtime-thumb{flex:0 0 42px;width:42px;height:52px;display:grid;place-items:center;border-radius:5px 10px 10px 5px;background:linear-gradient(140deg,#55528c,#272745);color:#f3dfa2;box-shadow:inset 4px 0 #ffffff18,2px 2px 0 #d7cfc2}
+.bedtime-stories .list-row>span.bedtime-thumb:not(.avatar):not(.plate){flex:0 0 42px;width:42px;height:52px;display:grid;place-items:center;border-radius:5px 10px 10px 5px;background:linear-gradient(140deg,#55528c,#272745);color:#f3dfa2;box-shadow:inset 4px 0 #ffffff18,2px 2px 0 #d7cfc2}
 .bedtime-stories .bedtime-thumb svg{width:23px;height:23px}
 .bedtime-stories .bedtime-title{flex:1;min-width:0}
 .bedtime-title strong{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}

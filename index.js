@@ -49,7 +49,7 @@ import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
 import { createRoleExtractHost } from './host-role-extract.js';
-const RUNTIME_VERSION='1.1.0';
+const RUNTIME_VERSION='1.1.1';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -126,7 +126,7 @@ function tavernFiles(){const headers=()=>({'Content-Type':'application/json',...
    if(!r.ok)throw Error(`立绘没能存回酒馆（${r.status}${r.status===413?'，文件太大':''}）`);return tavernPicture((await r.json()).path);}};}
 const deviceName=()=>(/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent||'')?'手机':'电脑')+' · '+browserName();
 // Leaving the page (or switching away on a phone) saves what is waiting, so the other device sees it.
-function flushSync(){if(document.visibilityState==='visible'){storyHost?.foregroundResume();return;}if(document.visibilityState!=='hidden'||!backend)return;backend.ledger?.flush().catch(()=>{});storyHost?.flushVectorSidecar?.()?.catch?.(()=>{});if(backend.syncState?.pending)backend.syncNow().catch(()=>{});}
+function flushSync(){if(document.visibilityState==='visible'){storyHost?.foregroundResume();return;}if(document.visibilityState!=='hidden'||!backend)return;backend.ledger?.flush().catch(()=>{});storyHost?.flushVectorSidecar?.()?.catch?.(()=>{});if(backend.syncState?.pending||backend.vaultState?.pendingPush)backend.syncNow().catch(()=>{});}
 function notice(message){remember(message);if(globalThis.toastr)globalThis.toastr.info(message,'ST-iPhonie');else console.info('[ST-iPhonie]',message);}
 function formats(){return knownFormats(settings);}
 // 回复后单独配音 (core/voice-plan.js, run by the picture host with 回复后单独配图): the story request carries no voice rule;

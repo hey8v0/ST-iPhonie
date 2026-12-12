@@ -22,6 +22,7 @@ import { normalizeEmbed, embedReady, embedTexts, rememberEmbeddingModels } from 
 import { bookId, emptyBook, cleanBook, removeNode, pruneBook } from './memory.js';
 import { normalizeMemoryBooks, normalizeAssistantThreads } from './data-transfer.js';
 import { normalizeSync, runSync, removeSync, joinGone, SYNC_PARTS, photoFile, partFile } from './sync.js';
+import { KEY_VAULT_FILE, deriveVaultMaterial, sealKeyVault, parseKeyVault, openKeyVault, inspectKeyVaultDoc, materialMatchesDoc, cleanVaultKeys, vaultCryptoAvailable } from './key-vault.js';
 import { normalizePool } from './auto-voice.js';
 import { normalizeSounds, soundRow, readPack, missingKey, soundName, packRows, PACK_FORMAT, SOUND_LIMITS, SOUND_KINDS, normalizeSfx, SFX_MODELS, SFX_FORMATS, SFX_LIMITS } from './sounds.js';
 import { decodeMono, encodeWav } from './audio-join.js';
@@ -49,7 +50,7 @@ import { fetchWebHtml, fetchWebAsset, fetchVideoTranscript, parseWebDocument, se
 import { DEFAULT_PROMPT, DEFAULT_FORMAT, builtinVoiceFormat, promptPlan, validatePreset, parseDialogue, isPlaceholderRole, knownFormats } from './protocol.js';
 import { normalizeMarks, withMarks } from './voice-fx.js';
 import { TTSParameters, FISH_API, tauriTavern } from './parameters.js';
-import { KeyStore, keyTail, keyFingerprint, validateKey, parseTextKeys, joinTextKeys } from './keys.js';
+import { KeyStore, KEY_ENGINES, keyTail, keyFingerprint, validateKey, parseTextKeys, joinTextKeys } from './keys.js';
 const hintTail = key => key ? keyTail(key) || '••••' : '';
 import { Providers, buildRequest } from './providers.js';
 import { AudioCache } from './cache.js';
@@ -127,6 +128,7 @@ const PART_KINDS = Object.freeze({ forum: ['forum', 'forum-hot'], peek: ['peek']
 const GAME_SAVES = Object.freeze(['antarctic']);
 // The tavern takes 500 MB a request, and a file goes as base64.
 const tooBigToSync = work => (work?.bytes || 0) > 300 * 1024 * 1024;
+const BOOKSHELF_SYNC_FILE_MAX = 50 * 1024 * 1024;
 const listGone = error => { throw error?.code === 'MISSING' ? Error('这个歌单已经删掉了') : error; };
 const assistantTransferRows = docs => normalizeAssistantThreads(docs.filter(row => row.kind === 'assistant').map(thread => ({...thread,
     memory: docs.find(row => row.id === bookId(thread.id) && row.memoryRevision === (thread.memoryRevision || 0)) || null,
@@ -227,6 +229,11 @@ export class TTSBackend {
         this.syncState = { busy: false, error: '', lastAt: 0, remote: null, pending: false };
         this.syncTimer = 0;
         this.syncApplying = false;
+        this.vaultState = { busy: false, unlocked: false, hasRemote: false, needsUnlock: false, passwordChanged: false, pendingPush: false, error: '', syncedAt: 0, remote: null };
+        this.vaultTimer = 0;
+        this.vaultApplying = false;
+        this.vaultDirtyEngines = new Set();
+        this.vaultRunning = null;
         this.drawQueue = new DrawQueue({ gap: () => this.settings.draw.queue.gap * 1000, retries: () => this.settings.draw.queue.retries,
             remote: () => this.settings.draw.engine === 'nai' ? this.cloudQueue() : null, onChange: (queue, { remoteError }) => this.emit('draw', { queue, cloud: remoteError }) });
         this.listeners = new Set();
@@ -250,6 +257,8 @@ export class TTSBackend {
             if (!this.closed) this.player.setVolume(phone.volume);
             await this.loadReferences();
             await this.loadVibes();
+            const vaultMaterial = await this.keyStore.loadVaultMaterial?.().catch(() => null);
+            if (vaultMaterial && !this.closed) this.vaultState.unlocked = true;
         } catch (error) { this.notify(error.message); }
         this.resumeSongs().catch(() => {});
         return this;
@@ -306,7 +315,88 @@ export class TTSBackend {
     /** Tells the app a part's rows changed under it. */
     partsChanged(part) {
         if (part === 'music') this.emit('music', { library: true, heard: true });
-        else if (part === 'forum' || part === 'peek' || part === 'sounds' || part === 'ledger' || part === 'paint' || part === 'looks' || part === 'albums' || part === 'wardrobe' || part === 'theater') this.emit(part, {});
+        else if (part === 'forum' || part === 'peek' || part === 'sounds' || part === 'ledger' || part === 'paint' || part === 'looks' || part === 'albums' || part === 'wardrobe' || part === 'theater' || part === 'bookshelf') this.emit(part, {});
+    }
+    /** Reads bookshelf rows for sync: always includes metadata/progress/notes; attaches binary book file when enabled & within cap. */
+    async syncBookshelfRows() {
+        const allowFiles = this.settings.sync.bookshelfFiles !== false;
+        const out = [];
+        for (const row of await this.bookshelf.list()) {
+            const file = await this.bookshelf.files.get(row.id).catch(() => null);
+            const hasFile = Boolean(file?.blob && file.blob.size > 0);
+            const syncFile = Boolean(allowFiles && hasFile && file.blob.size <= BOOKSHELF_SYNC_FILE_MAX);
+            out.push({
+                ...row,
+                fileSynced: syncFile,
+                ...(syncFile ? { fileMime: row.fileMime || file.blob.type || '', blob: file.blob, ...(file.cover ? { cover: file.cover } : {}) } : {}),
+            });
+        }
+        return out;
+    }
+    /** Writes synced bookshelf rows atomically: downloaded book files land first so immediate re-reads match hashes. */
+    async putBookshelfSyncRows(rows, { replace = false, merge } = {}) {
+        const allowFiles = this.settings.sync.bookshelfFiles !== false;
+        const validRow = r => r?.kind === 'reading' && typeof r.id === 'string' && r.id.startsWith('reading:') && Array.isArray(r.chapters);
+        const incoming = (rows || []).filter(validRow);
+        const existingFiles = new Map();
+        for (const row of await this.bookshelf.list()) {
+            const f = await this.bookshelf.files.get(row.id).catch(() => null);
+            if (f) existingFiles.set(row.id, f);
+        }
+        for (const row of incoming) {
+            if (typeof row.blob?.arrayBuffer !== 'function') continue;
+            const prev = existingFiles.get(row.id);
+            const entry = { id: row.id, kind: 'reading-file', at: row.at || Date.now(), blob: row.blob, ...(row.cover ? { cover: row.cover } : prev?.cover ? { cover: prev.cover } : {}) };
+            await this.bookshelf.files.put([entry]);
+            existingFiles.set(row.id, entry);
+        }
+        const strip = row => {
+            const { blob, cover, fileSynced, ...meta } = row;
+            return meta;
+        };
+        const withSyncFlag = row => {
+            const f = existingFiles.get(row.id);
+            const syncFile = Boolean(allowFiles && f?.blob && f.blob.size > 0 && f.blob.size <= BOOKSHELF_SYNC_FILE_MAX);
+            return { ...row, fileSynced: syncFile, ...(syncFile ? { fileMime: row.fileMime || f.blob.type || '', blob: f.blob } : {}) };
+        };
+        const ids = new Set(incoming.map(r => r.id));
+        const written = await this.bookshelf.meta.transformKinds(['reading'], old => {
+            const next = merge ? merge(old.map(withSyncFlag)) : replace ? incoming : [...old.filter(r => !ids.has(r.id)), ...incoming];
+            return next.filter(validRow).map(strip);
+        });
+        if (replace) {
+            const kept = new Set(written.map(r => r.id));
+            for (const id of existingFiles.keys()) if (!kept.has(id)) await this.bookshelf.files.remove(id).catch(() => {});
+        }
+        return written.length;
+    }
+    async addReadingBook(data, blob, cover) {
+        const row = await this.bookshelf.add(clone(data), blob, cover);
+        this.emit('bookshelf', {});
+        return row;
+    }
+    async updateReadingBook(id, patch) {
+        const row = await this.bookshelf.update(String(id), clone(patch));
+        this.emit('bookshelf', {});
+        return row;
+    }
+    async deleteReadingBook(id) {
+        const key = String(id);
+        this.noteGone('bookshelf', [key]);
+        await this.bookshelf.remove(key);
+        this.emit('bookshelf', {});
+    }
+    async updateReadingBooks(ids, patch) {
+        const rows = await this.bookshelf.updateMany(Array.isArray(ids) ? ids.map(String) : [], clone(patch || {}));
+        if (rows.length) this.emit('bookshelf', {});
+        return rows;
+    }
+    async deleteReadingBooks(ids) {
+        const list = Array.isArray(ids) ? ids.map(String).filter(Boolean) : [];
+        if (list.length) this.noteGone('bookshelf', list);
+        const gone = await this.bookshelf.removeMany(list);
+        if (gone) this.emit('bookshelf', {});
+        return gone;
     }
     /** What the backup page shows of the parts that are not simply counted. */
     async backupCounts() {
@@ -524,7 +614,7 @@ export class TTSBackend {
         for (const part of ROW_PARTS) {
             if (!want.has(part === 'albums' ? 'photos' : part) || !backup.rows[part]) continue;
             done[part] = await this.putPartRows(part, backup.rows[part], { replace });
-            if (part !== 'bookshelf') this.reviveSync(part, backup.rows[part].map(row => String(row?.id)));
+            this.reviveSync(part, backup.rows[part].map(row => String(row?.id)));
             this.partsChanged(part);
         }
         if (keys) { let count = 0; for (const [engine, key] of Object.entries(keys)) { this.setKey(engine, key); count++; } await this.keyStore.flush?.({strict: true, engines: Object.keys(keys)}); done.keys = count; }
@@ -536,7 +626,7 @@ export class TTSBackend {
     emit(type, data = {}) {
         if (this.closed) return;
         const event = { type, revision: this.revision, ...clone(data) };
-        if (!this.syncApplying && ((type === 'draw' && data.vibes) || type === 'references' || type === 'chat' || type === 'moments' || ((type === 'forum' || type === 'peek') && !('busy' in data)) || (type === 'sounds' && !data.missing) || (type === 'music' && !data.settings) || type === 'looks' || type === 'albums' || type === 'games' || type === 'wardrobe' || type === 'theater' || (['memory', 'assistant'].includes(type) && data.persisted) || (type === 'library' && SYNC_PARTS[data.collection]))) this.scheduleSync();
+        if (!this.syncApplying && ((type === 'draw' && data.vibes) || type === 'references' || type === 'chat' || type === 'moments' || ((type === 'forum' || type === 'peek') && !('busy' in data)) || (type === 'sounds' && !data.missing) || (type === 'music' && !data.settings) || type === 'looks' || type === 'albums' || type === 'games' || type === 'wardrobe' || type === 'theater' || type === 'bookshelf' || (['memory', 'assistant'].includes(type) && data.persisted) || (type === 'library' && SYNC_PARTS[data.collection]))) this.scheduleSync();
         for (const listener of this.listeners) { try { listener(clone(event)); } catch { /* One view cannot stop the other subscribers. */ } }
     }
     subscribe(listener) {
@@ -843,16 +933,17 @@ export class TTSBackend {
         // 自己的接口: a stored list (from a backup) replaces every set's key; a plain key is the key of the set in use.
         if (engine === 'custom') { this.storeCustomKeys(String(key).includes('\t') ? parseTextKeys(key) : new Map(this.providers.customKeys).set(this.customActive(), validateKey('custom', key))); return; }
         if (engine === 'llm') { if (String(key).includes('\t')) this.storeTextKeys(parseTextKeys(key)); else this.setTextKey(this.settings.text.active, key); return; }
-        if (engine === 'embed') { this.embedKey = this.keyStore.save('embed', key); this.emit('keys', { engine, configured: true }); return; }
-        if (engine === 'brave') { this.braveKey = this.keyStore.save('brave', key); this.emit('keys', { engine, configured: true }); return; }
+        if (engine === 'embed') { this.embedKey = this.keyStore.save('embed', key); this.noteKeyChanged('embed'); this.emit('keys', { engine, configured: true }); return; }
+        if (engine === 'brave') { this.braveKey = this.keyStore.save('brave', key); this.noteKeyChanged('brave'); this.emit('keys', { engine, configured: true }); return; }
         if (engine === 'nai' || engine === 'gpt') {
             this.assertImageIdle();
             const map = String(key).includes('\t') ? parseTextKeys(key) : new Map(this.imageKeys[engine]).set(this.settings.draw.connections[engine].active, validateKey(engine, key));
             this.storeImageKeys(engine, map); return;
         }
         const saved = this.keyStore.save(engine, key);
-        if (SONG_KEYS.includes(engine)) { this.songKeys[engine] = saved; this.emit('keys', { engine, configured: true }); return; }
+        if (SONG_KEYS.includes(engine)) { this.songKeys[engine] = saved; this.noteKeyChanged(engine); this.emit('keys', { engine, configured: true }); return; }
         this.providers.setKey(engine, saved); this.balances.delete(engine);
+        this.noteKeyChanged(engine);
         this.emit('keys', { engine, configured: true });
     }
     /** Voice engines keep several keys: new ones are added after those saved (repeats once). Returns how many were new. */
@@ -961,7 +1052,7 @@ export class TTSBackend {
     }
     /** 自己的接口: the set in use. */
     customActive() { return this.settings.connections.custom?.configs?.active || CUSTOM_DEFAULT; }
-    storeCustomKeys(map) { this.keyStore.save('custom', joinTextKeys(map)); this.providers.customKeys = map; this.emit('keys', { engine: 'custom', configured: map.has(this.customActive()) }); }
+    storeCustomKeys(map) { this.keyStore.save('custom', joinTextKeys(map)); this.providers.customKeys = map; this.noteKeyChanged('custom'); this.emit('keys', { engine: 'custom', configured: map.has(this.customActive()) }); }
     /** 自己的接口's sets as the card lists them: name, address, voices, key (its last characters), the one in use. */
     customSetList() {
         const sets = this.settings.connections.custom.configs;
@@ -1020,18 +1111,19 @@ export class TTSBackend {
     clearTextKey(id) { const map = new Map(this.textKeys); map.delete(id); this.storeTextKeys(map); }
     /** The last characters of a preset's key ('••••' for a key too short to show any), '' without one. */
     textKeyHint(id) { const key = this.textKeys.get(id); return hintTail(key); }
-    storeTextKeys(map) { this.keyStore.save('llm', joinTextKeys(map)); this.textKeys = map; this.emit('keys', { engine: 'llm', configured: map.has(this.settings.text.active) }); }
+    storeTextKeys(map) { this.keyStore.save('llm', joinTextKeys(map)); this.textKeys = map; this.noteKeyChanged('llm'); this.emit('keys', { engine: 'llm', configured: map.has(this.settings.text.active) }); }
     clearKey(engine) {
         keyCheck(engine);
         if (engine === 'llm') { this.dropKeyNote('llm', this.textKeys.get(this.settings.text.active)); this.clearTextKey(this.settings.text.active); return; }
         if (engine === 'custom') { const active = this.customActive(); this.dropKeyNote('custom', this.providers.customKeys.get(active)); const map = new Map(this.providers.customKeys); map.delete(active); this.storeCustomKeys(map); return; }
-        if (engine === 'embed') { this.dropKeyNote('embed', this.embedKey); this.keyStore.save('embed', ''); this.embedKey = ''; this.emit('keys', { engine, configured: false }); return; }
-        if (engine === 'brave') { this.dropKeyNote('brave', this.braveKey); this.keyStore.save('brave', ''); this.braveKey = ''; this.emit('keys', { engine, configured: false }); return; }
+        if (engine === 'embed') { this.dropKeyNote('embed', this.embedKey); this.keyStore.save('embed', ''); this.embedKey = ''; this.noteKeyChanged('embed'); this.emit('keys', { engine, configured: false }); return; }
+        if (engine === 'brave') { this.dropKeyNote('brave', this.braveKey); this.keyStore.save('brave', ''); this.braveKey = ''; this.noteKeyChanged('brave'); this.emit('keys', { engine, configured: false }); return; }
         if (engine === 'nai' || engine === 'gpt') { this.assertImageIdle(); const active = this.settings.draw.connections[engine].active; this.dropKeyNote(engine, this.imageKeys[engine]?.get(active)); const map = new Map(this.imageKeys[engine]); map.delete(active); this.storeImageKeys(engine, map); return; }
-        if (SONG_KEYS.includes(engine)) { this.dropKeyNote(engine, this.songKeys[engine]); this.keyStore.save(engine, ''); delete this.songKeys[engine]; this.emit('keys', { engine, configured: false }); return; }
+        if (SONG_KEYS.includes(engine)) { this.dropKeyNote(engine, this.songKeys[engine]); this.keyStore.save(engine, ''); delete this.songKeys[engine]; this.noteKeyChanged(engine); this.emit('keys', { engine, configured: false }); return; }
         for (const k of this.savedKeys(engine)) this.dropKeyNote(engine, k);
         this.keyStore.save(engine, '');
         this.providers.setKey(engine, ''); this.balances.delete(engine);
+        this.noteKeyChanged(engine);
         this.emit('keys', { engine, configured: false });
     }
     /** What is left on a voice account (ElevenLabs credits, Fish API balance); null without a key. Cached for a minute. */
@@ -1190,14 +1282,306 @@ export class TTSBackend {
     }
     syncStatus() {
         const { running, ...state } = this.syncState;
-        return clone({ enabled: this.settings.sync.enabled, available: !!this.syncFiles, parts: SYNC_PARTS, ...state, memoryAt: this.#syncMemory().savedAt || 0 });
+        const mem = this.#syncMemory();
+        return clone({
+            enabled: this.settings.sync.enabled,
+            bookshelfFiles: this.settings.sync.bookshelfFiles !== false,
+            phoneAppearance: this.settings.sync.phoneAppearance === true,
+            keyVault: this.settings.sync.keyVault === true,
+            hintDismissed: this.settings.sync.hintDismissed === true,
+            available: !!this.syncFiles,
+            parts: SYNC_PARTS,
+            ...state,
+            memoryAt: mem.savedAt || 0,
+            vault: { ...this.vaultState, cryptoAvailable: vaultCryptoAvailable() },
+        });
     }
     saveSync(patch) {
+        const prev = this.settings.sync;
         const next = this.getState();
         next.sync = normalizeSync({ ...next.sync, ...(patch || {}) });
         const saved = this.save(next).sync;
-        if (saved.enabled) this.scheduleSync(200);
+        if (saved.enabled && (!prev.enabled || prev.bookshelfFiles !== saved.bookshelfFiles || prev.phoneAppearance !== saved.phoneAppearance)) this.scheduleSync(200);
+        this.emit('sync', this.syncStatus());
         return saved;
+    }
+    /** Marks an engine key as changed locally so encrypted key vault syncs it when enabled. */
+    noteKeyChanged(engine) {
+        if (this.vaultApplying || this.closed) return;
+        if (engine) this.vaultDirtyEngines.add(String(engine));
+        if (!this.settings.sync.enabled || !this.settings.sync.keyVault || !this.syncFiles) return;
+        this.vaultState.pendingPush = true;
+        clearTimeout(this.vaultTimer);
+        this.vaultTimer = setTimeout(() => { this.syncKeyVaultNow().catch(() => {}); }, 1500);
+        this.vaultTimer.unref?.();
+        this.emit('sync', this.syncStatus());
+    }
+    #clearEngineKeys(engine) {
+        if (engine === 'llm') { this.storeTextKeys(new Map()); return; }
+        if (engine === 'custom') { this.storeCustomKeys(new Map()); return; }
+        if (engine === 'nai' || engine === 'gpt') { this.storeImageKeys(engine, new Map()); return; }
+        this.clearKey(engine);
+    }
+    async #applyVaultKeys(keys, { replace = false } = {}) {
+        const clean = cleanVaultKeys(keys);
+        const applied = [];
+        this.vaultApplying = true;
+        try {
+            if (replace) {
+                for (const engine of KEY_ENGINES) {
+                    if (!Object.hasOwn(clean, engine) && this.keyStore.load().has(engine)) this.#clearEngineKeys(engine);
+                }
+            }
+            for (const [engine, value] of Object.entries(clean)) {
+                this.setKey(engine, value);
+                applied.push(engine);
+            }
+            await this.keyStore.flush?.({ strict: true, engines: applied });
+        } finally {
+            this.vaultApplying = false;
+        }
+        return applied;
+    }
+    async #readRemoteKeyVault() {
+        if (!this.syncFiles) return null;
+        const raw = await this.syncFiles.read(KEY_VAULT_FILE);
+        if (raw === null || raw === undefined || !String(raw).trim()) return null;
+        return parseKeyVault(raw);
+    }
+    /** Inspects whether an encrypted key vault exists in the tavern without modifying local keys. */
+    async inspectKeyVault() {
+        this.assertOpen();
+        if (!this.syncFiles) return this.syncStatus().vault;
+        try {
+            const doc = await this.#readRemoteKeyVault();
+            const material = await this.keyStore.loadVaultMaterial?.().catch(() => null);
+            if (!doc) {
+                this.vaultState = { ...this.vaultState, hasRemote: false, needsUnlock: false, passwordChanged: false, remote: null, error: '', unlocked: Boolean(material) };
+            } else {
+                const meta = inspectKeyVaultDoc(doc);
+                const matches = materialMatchesDoc(material, doc);
+                this.vaultState = {
+                    ...this.vaultState,
+                    hasRemote: true,
+                    remote: meta,
+                    unlocked: matches,
+                    passwordChanged: Boolean(material && !matches),
+                    needsUnlock: !matches && meta.count > 0,
+                    error: '',
+                };
+            }
+        } catch (error) {
+            this.vaultState = { ...this.vaultState, error: error?.message || '无法读取酒馆加密密钥' };
+        }
+        this.emit('sync', this.syncStatus());
+        return this.syncStatus().vault;
+    }
+    /** Turns on encrypted key vault sync with a master password. Never overwrites a remote vault encrypted with a different password. */
+    async enableKeyVault(password) {
+        this.assertOpen();
+        if (!this.syncFiles) throw Error('在酒馆里打开小手机时才能加密同步密钥');
+        if (this.vaultRunning) await this.vaultRunning.catch(() => {});
+        clearTimeout(this.vaultTimer);
+        const remote = await this.#readRemoteKeyVault();
+        const localKeys = cleanVaultKeys(this.keyStore.load());
+        let material, mergedKeys = localKeys, restored = 0;
+        if (remote) {
+            let opened;
+            try { opened = await openKeyVault(remote, password); }
+            catch (error) {
+                if (error?.code === 'WRONG_PASSWORD') throw Error('酒馆里已存在用其他主密码加密的密钥。请先输入原主密码解锁，或先删除酒馆里的旧加密密钥后再重新设置。');
+                throw error;
+            }
+            material = opened.material;
+            mergedKeys = { ...opened.keys, ...localKeys };
+            const missingLocally = Object.fromEntries(Object.entries(opened.keys).filter(([engine]) => !Object.hasOwn(localKeys, engine)));
+            if (Object.keys(missingLocally).length) restored = (await this.#applyVaultKeys(missingLocally, { replace: false })).length;
+        } else {
+            material = await deriveVaultMaterial(password);
+        }
+        await this.keyStore.saveVaultMaterial?.(material);
+        const doc = await sealKeyVault(mergedKeys, material, { device: this.#device(), deviceName: this.syncDeviceName || '' });
+        await this.syncFiles.write(KEY_VAULT_FILE, JSON.stringify(doc));
+        const mem = this.#syncMemory();
+        this.#syncMemory({ ...mem, vaultAt: doc.updatedAt });
+        this.vaultDirtyEngines.clear();
+        const meta = inspectKeyVaultDoc(parseKeyVault(doc));
+        this.vaultState = { busy: false, unlocked: true, hasRemote: true, needsUnlock: false, passwordChanged: false, pendingPush: false, error: '', syncedAt: doc.updatedAt, remote: meta };
+        const next = this.getState();
+        next.sync = normalizeSync({ ...next.sync, enabled: true, keyVault: true });
+        this.save(next);
+        this.emit('sync', this.syncStatus());
+        return { count: Object.keys(mergedKeys).length, restored, status: this.syncStatus() };
+    }
+    /** Unlocks the encrypted key vault from the tavern with the master password and restores keys into this browser. */
+    async unlockKeyVault(password, { mode = 'merge' } = {}) {
+        this.assertOpen();
+        if (!this.syncFiles) throw Error('在酒馆里打开小手机时才能恢复加密密钥');
+        if (this.vaultRunning) await this.vaultRunning.catch(() => {});
+        clearTimeout(this.vaultTimer);
+        const remote = await this.#readRemoteKeyVault();
+        if (!remote) throw Error('酒馆里还没有加密保存的密钥');
+        const { keys, material } = await openKeyVault(remote, password);
+        const replace = mode === 'replace';
+        const localBefore = cleanVaultKeys(this.keyStore.load());
+        const applied = await this.#applyVaultKeys(keys, { replace });
+        await this.keyStore.saveVaultMaterial?.(material);
+        let syncedAt = remote.updatedAt;
+        let finalMeta = inspectKeyVaultDoc(remote);
+        // If merge kept extra local keys that weren't in remote, push the merged vault back once.
+        const extraLocal = !replace && Object.keys(localBefore).some(engine => !Object.hasOwn(keys, engine));
+        if (extraLocal) {
+            const merged = cleanVaultKeys(this.keyStore.load());
+            const doc = await sealKeyVault(merged, material, { device: this.#device(), deviceName: this.syncDeviceName || '' });
+            await this.syncFiles.write(KEY_VAULT_FILE, JSON.stringify(doc));
+            syncedAt = doc.updatedAt;
+            finalMeta = inspectKeyVaultDoc(parseKeyVault(doc));
+        }
+        const mem = this.#syncMemory();
+        this.#syncMemory({ ...mem, vaultAt: syncedAt });
+        this.vaultDirtyEngines.clear();
+        this.vaultState = { busy: false, unlocked: true, hasRemote: true, needsUnlock: false, passwordChanged: false, pendingPush: false, error: '', syncedAt, remote: finalMeta };
+        if (!this.settings.sync.keyVault) {
+            const next = this.getState();
+            next.sync = normalizeSync({ ...next.sync, keyVault: true });
+            this.save(next);
+        }
+        this.emit('sync', this.syncStatus());
+        return { restored: applied.length, engines: applied, status: this.syncStatus() };
+    }
+    /** Re-encrypts all local keys under a new master password with a fresh salt and uploads to the tavern. */
+    async changeKeyVaultPassword(newPassword) {
+        this.assertOpen();
+        if (!this.syncFiles) throw Error('在酒馆里打开小手机时才能更改加密密钥主密码');
+        if (this.vaultRunning) await this.vaultRunning.catch(() => {});
+        const remote = await this.#readRemoteKeyVault();
+        const existingMaterial = await this.keyStore.loadVaultMaterial?.().catch(() => null);
+        if (remote && !materialMatchesDoc(existingMaterial, remote) && remote.engines.length > 0) {
+            throw Error('请先输入当前主密码恢复酒馆里的密钥，再更改主密码（或先删除酒馆里的旧加密密钥）');
+        }
+        clearTimeout(this.vaultTimer);
+        const material = await deriveVaultMaterial(newPassword);
+        const localKeys = cleanVaultKeys(this.keyStore.load());
+        const doc = await sealKeyVault(localKeys, material, { device: this.#device(), deviceName: this.syncDeviceName || '' });
+        await this.syncFiles.write(KEY_VAULT_FILE, JSON.stringify(doc));
+        await this.keyStore.saveVaultMaterial?.(material);
+        const mem = this.#syncMemory();
+        this.#syncMemory({ ...mem, vaultAt: doc.updatedAt });
+        this.vaultDirtyEngines.clear();
+        this.vaultState = { busy: false, unlocked: true, hasRemote: true, needsUnlock: false, passwordChanged: false, pendingPush: false, error: '', syncedAt: doc.updatedAt, remote: inspectKeyVaultDoc(parseKeyVault(doc)) };
+        this.emit('sync', this.syncStatus());
+        return { count: Object.keys(localKeys).length, status: this.syncStatus() };
+    }
+    /** Turns off encrypted key vault sync (and optionally removes st-iphonie-keys.json from the tavern). Local keys stay untouched. */
+    async disableKeyVault({ removeRemote = false } = {}) {
+        this.assertOpen();
+        if (this.vaultRunning) await this.vaultRunning.catch(() => {});
+        clearTimeout(this.vaultTimer);
+        await this.keyStore.clearVaultMaterial?.();
+        if (removeRemote && this.syncFiles) await this.syncFiles.remove(KEY_VAULT_FILE).catch(() => {});
+        this.vaultDirtyEngines.clear();
+        const next = this.getState();
+        next.sync = normalizeSync({ ...next.sync, keyVault: false });
+        this.save(next);
+        this.vaultState = { ...this.vaultState, busy: false, unlocked: false, pendingPush: false, passwordChanged: false, error: '', ...(removeRemote ? { hasRemote: false, needsUnlock: false, remote: null, syncedAt: 0 } : {}) };
+        this.emit('sync', this.syncStatus());
+        return this.syncStatus();
+    }
+    /** Removes only st-iphonie-keys.json from the tavern; local keys stay untouched. */
+    async clearKeyVault() {
+        this.assertOpen();
+        if (!this.syncFiles) throw Error('在酒馆里打开小手机时才能删除酒馆里的加密密钥');
+        if (this.vaultRunning) await this.vaultRunning.catch(() => {});
+        clearTimeout(this.vaultTimer);
+        await this.syncFiles.remove(KEY_VAULT_FILE);
+        await this.keyStore.clearVaultMaterial?.();
+        this.vaultDirtyEngines.clear();
+        const mem = this.#syncMemory();
+        delete mem.vaultAt;
+        this.#syncMemory(mem);
+        this.vaultState = { busy: false, unlocked: false, hasRemote: false, needsUnlock: false, passwordChanged: false, pendingPush: false, error: '', syncedAt: 0, remote: null };
+        this.emit('sync', this.syncStatus());
+        return this.syncStatus();
+    }
+    /** Background/manual sync of st-iphonie-keys.json. Never blocks or breaks normal data sync. */
+    async syncKeyVaultNow({ pullOnly = false } = {}) {
+        if (this.closed || !this.syncFiles) return this.syncStatus().vault;
+        if (this.vaultRunning) return this.vaultRunning;
+        clearTimeout(this.vaultTimer);
+        this.vaultRunning = (async () => {
+            this.vaultState = { ...this.vaultState, busy: true, error: '' };
+            try {
+                const remote = await this.#readRemoteKeyVault();
+                const material = await this.keyStore.loadVaultMaterial?.().catch(() => null);
+                const enabled = this.settings.sync.enabled && this.settings.sync.keyVault;
+                const mem = this.#syncMemory();
+                const lastVaultAt = Number(mem.vaultAt) || 0;
+                if (!remote) {
+                    if (enabled && material && !pullOnly) {
+                        const localKeys = cleanVaultKeys(this.keyStore.load());
+                        const doc = await sealKeyVault(localKeys, material, { device: this.#device(), deviceName: this.syncDeviceName || '' });
+                        await this.syncFiles.write(KEY_VAULT_FILE, JSON.stringify(doc));
+                        this.#syncMemory({ ...this.#syncMemory(), vaultAt: doc.updatedAt });
+                        this.vaultDirtyEngines.clear();
+                        this.vaultState = { busy: false, unlocked: true, hasRemote: true, needsUnlock: false, passwordChanged: false, pendingPush: false, error: '', syncedAt: doc.updatedAt, remote: inspectKeyVaultDoc(parseKeyVault(doc)) };
+                    } else {
+                        this.vaultState = { ...this.vaultState, busy: false, hasRemote: false, needsUnlock: false, passwordChanged: false, remote: null, unlocked: Boolean(material) };
+                    }
+                    return this.syncStatus().vault;
+                }
+                const meta = inspectKeyVaultDoc(remote);
+                const matches = materialMatchesDoc(material, remote);
+                if (!matches) {
+                    this.vaultState = {
+                        ...this.vaultState,
+                        busy: false,
+                        unlocked: false,
+                        hasRemote: true,
+                        remote: meta,
+                        passwordChanged: Boolean(material),
+                        needsUnlock: meta.count > 0,
+                        error: '',
+                    };
+                    return this.syncStatus().vault;
+                }
+                // Matching cached non-extractable CryptoKey: decrypt & sync bidirectionally.
+                const { keys: remoteKeys } = await openKeyVault(remote, material);
+                const localKeys = cleanVaultKeys(this.keyStore.load());
+                const remoteNewer = remote.updatedAt > lastVaultAt;
+                const localDirty = this.vaultDirtyEngines.size > 0 || this.vaultState.pendingPush;
+                if (remoteNewer && !localDirty) {
+                    const same = JSON.stringify(Object.entries(localKeys).sort()) === JSON.stringify(Object.entries(remoteKeys).sort());
+                    if (!same) await this.#applyVaultKeys(remoteKeys, { replace: lastVaultAt > 0 });
+                    this.#syncMemory({ ...this.#syncMemory(), vaultAt: remote.updatedAt });
+                    this.vaultState = { busy: false, unlocked: true, hasRemote: true, needsUnlock: false, passwordChanged: false, pendingPush: false, error: '', syncedAt: remote.updatedAt, remote: meta };
+                } else if (enabled && !pullOnly && (localDirty || (remoteNewer && localDirty))) {
+                    let target = localKeys;
+                    if (remoteNewer) {
+                        target = { ...remoteKeys };
+                        for (const engine of this.vaultDirtyEngines) {
+                            if (Object.hasOwn(localKeys, engine)) target[engine] = localKeys[engine];
+                            else delete target[engine];
+                        }
+                        await this.#applyVaultKeys(target, { replace: true });
+                    }
+                    const doc = await sealKeyVault(target, material, { device: this.#device(), deviceName: this.syncDeviceName || '' });
+                    await this.syncFiles.write(KEY_VAULT_FILE, JSON.stringify(doc));
+                    this.#syncMemory({ ...this.#syncMemory(), vaultAt: doc.updatedAt });
+                    this.vaultDirtyEngines.clear();
+                    this.vaultState = { busy: false, unlocked: true, hasRemote: true, needsUnlock: false, passwordChanged: false, pendingPush: false, error: '', syncedAt: doc.updatedAt, remote: inspectKeyVaultDoc(parseKeyVault(doc)) };
+                } else {
+                    this.vaultState = { busy: false, unlocked: true, hasRemote: true, needsUnlock: false, passwordChanged: false, pendingPush: localDirty, error: '', syncedAt: Math.max(lastVaultAt, remote.updatedAt), remote: meta };
+                }
+                return this.syncStatus().vault;
+            } catch (error) {
+                this.vaultState = { ...this.vaultState, busy: false, error: error?.message || '加密密钥同步失败' };
+                return this.syncStatus().vault;
+            } finally {
+                this.vaultRunning = null;
+                if (!this.closed) this.emit('sync', this.syncStatus());
+            }
+        })();
+        return this.vaultRunning;
     }
     /** Syncs soon (changes come in bursts: a chat reply is several writes). */
     scheduleSync(delay = 4000) {
@@ -1213,10 +1597,13 @@ export class TTSBackend {
         this.assertOpen();
         if (!this.syncFiles) throw Error('在酒馆里打开小手机时才能删除酒馆里的那份');
         if (this.syncState.running) await this.syncState.running.catch(() => {});
+        if (this.vaultRunning) await this.vaultRunning.catch(() => {});
         clearTimeout(this.syncTimer);
+        clearTimeout(this.vaultTimer);
         const removed = await removeSync(this.syncFiles);
         this.#syncMemory({});
         this.syncState = { ...this.syncState, pending: false, error: '', lastAt: 0, remote: null, lastResult: null };
+        this.vaultState = { ...this.vaultState, busy: false, hasRemote: false, needsUnlock: false, passwordChanged: false, pendingPush: false, remote: null, syncedAt: 0, error: '' };
         this.emit('sync', this.syncStatus());
         return removed;
     }
@@ -1228,12 +1615,13 @@ export class TTSBackend {
         if (this.syncState.busy) return this.syncState.running;
         clearTimeout(this.syncTimer);
         const stores = {
-            read: async part => part === 'paint' ? (await this.paintRows()).filter(work => !tooBigToSync(work)) : PART_KINDS[part] ? this.partRows(part) : part === 'chats' ? this.chats.exportThreads() : part === 'moments' ? this.moments.exportPosts() : part === 'memories' ? this.exportChatMemories() : part === 'assistant' ? this.exportAssistantThreads() : (await this.library.exportRows([part]))[part],
+            read: async part => part === 'bookshelf' ? this.syncBookshelfRows() : part === 'paint' ? (await this.paintRows()).filter(work => !tooBigToSync(work)) : PART_KINDS[part] ? this.partRows(part) : part === 'chats' ? this.chats.exportThreads() : part === 'moments' ? this.moments.exportPosts() : part === 'memories' ? this.exportChatMemories() : part === 'assistant' ? this.exportAssistantThreads() : (await this.library.exportRows([part]))[part],
             write: async (part, items, options) => {
                 if (part === 'chats') await this.chats.importThreads(items, options);
                 else if (part === 'moments') await this.moments.importPosts(items, options);
                 else if (part === 'memories') await this.importChatMemories(items, {...options, notifySync: false});
                 else if (part === 'assistant') await this.importAssistantThreads(items, {...options, notifySync: false});
+                else if (part === 'bookshelf') await this.putBookshelfSyncRows(items, options);
                 else if (part === 'paint') {
                     // What came from the tavern is a file of layers: opened before the store's transaction starts.
                     const opened = await Promise.all(items.map(async row => row.blob ? { ...row, ...withBlobs(JSON.parse(await row.blob.text())), blob: undefined } : row));
@@ -1243,6 +1631,7 @@ export class TTSBackend {
                 else await this.library.importRows({ [part]: items }, options);
             },
             fileBlob: async (part, row) => {
+                if (part === 'bookshelf') return row.blob || (await this.bookshelf.files.get(row.id))?.blob || null;
                 if (part !== 'paint') return row.blob;
                 const work = await this.paintWorks.get(row.id);
                 return new Blob([await rowJSON({ thumb: work?.thumb ?? row.thumb, layers: work?.layers || [] })], { type: 'application/json' });
@@ -1252,13 +1641,15 @@ export class TTSBackend {
         this.emit('sync', this.syncStatus());
         this.syncState.running = (async () => {
             try {
+                const syncParts = this.settings.sync.phoneAppearance ? [...Object.keys(SYNC_PARTS), 'phone'] : Object.keys(SYNC_PARTS);
                 const result = await runSync({ stores, files: this.syncFiles, memory: this.#syncMemory(), readGone: () => this.#syncMemory().gone, readRestores: () => this.#syncMemory().restores,
                     onRevived: (revived, gone, observedRevived) => { const current = this.#syncMemory(); this.#syncMemory({...current, revived: joinGone([current.revived, revived]), gone: joinGone([current.gone, gone]), observedRevived}); },
                     onPartApplied: (part, versions) => { const current = this.#syncMemory(); this.#syncMemory({...current, revived: joinGone([current.revived, {[part]: versions}])}); },
-                    device: this.#device(), deviceName: deviceName || this.syncDeviceName || '' });
+                    device: this.#device(), deviceName: deviceName || this.syncDeviceName || '', parts: syncParts });
                 // Deletions made while it ran are kept too.
-                this.#syncMemory({ ...result.memory, gone: joinGone([result.memory.gone, this.#syncMemory().gone]), revived: joinGone([result.memory.revived, this.#syncMemory().revived]) });
-                const preferences = [...result.pulled, ...result.merged].includes('photos') ? await this.getPhone() : null;
+                const prevMem = this.#syncMemory();
+                this.#syncMemory({ ...result.memory, ...(prevMem.vaultAt ? { vaultAt: prevMem.vaultAt } : {}), gone: joinGone([result.memory.gone, prevMem.gone]), revived: joinGone([result.memory.revived, prevMem.revived]) });
+                const preferences = [...result.pulled, ...result.merged].some(p => p === 'photos' || p === 'phone') ? await this.getPhone() : null;
                 this.syncState = { ...this.syncState, error: '', lastAt: Date.now(), remote: result.remote, lastResult: { pulled: result.pulled, pushed: result.pushed, merged: result.merged } };
                 // Only these refresh notifications came from syncing. User writes during network waits stay dirty.
                 for (const part of [...result.pulled, ...result.merged]) {
@@ -1271,12 +1662,18 @@ export class TTSBackend {
                         else if (part === 'memories') this.emit('memory', {threadId: '', reset: true});
                         else if (part === 'assistant') this.emit('assistant', {threadId: '', restored: true});
                         else if (part === 'vibes') this.emit('draw', { vibes: true });
-                        else if (part === 'references') {}
-                        else if (PART_KINDS[part] || part === 'paint') this.partsChanged(part);
+                        else if (part === 'references' || part === 'phone') {}
+                        else if (PART_KINDS[part] || part === 'paint' || part === 'bookshelf') this.partsChanged(part);
                         else this.emit('library', { collection: part });
                     } finally { this.syncApplying = false; }
                 }
-                if (preferences) this.emit('phone', { preferences });
+                if (preferences) {
+                    this.player.setVolume(preferences.volume);
+                    this.syncApplying = true;
+                    try { this.emit('phone', { preferences }); } finally { this.syncApplying = false; }
+                }
+                // Check / sync encrypted key vault safely without failing data sync.
+                await this.syncKeyVaultNow({ pullOnly: !this.settings.sync.keyVault }).catch(() => {});
                 return clone(result);
             } catch (error) {
                 this.syncState = { ...this.syncState, busy: false, error: error.message || '同步失败' };
@@ -1514,6 +1911,7 @@ export class TTSBackend {
         this.keyStore.save(engine, joinTextKeys(map));
         this.imageKeys[engine] = map;
         this.activateImageKeys();
+        this.noteKeyChanged(engine);
         this.emit('keys', {engine, configured: this.keyStatus(engine)});
     }
     commitImageConnection(next, engine, map) {
@@ -1526,6 +1924,7 @@ export class TTSBackend {
         try { this.save(next); }
         catch (error) { this.imageKeys[engine] = before; this.keyStore.save(engine, joinTextKeys(before)); throw error; }
         this.activateImageKeys();
+        this.noteKeyChanged(engine);
         this.emit('keys', {engine, configured: this.keyStatus(engine)});
     }
     imageConnectionList(engine) {
@@ -4191,6 +4590,7 @@ export class TTSBackend {
         if (theme !== undefined) this.save({ ...this.getState(), theme });
         this.assertOpen();
         this.player.setVolume(phone.volume);
+        if (this.settings.sync.phoneAppearance) this.scheduleSync();
         this.emit('phone', { preferences: { ...phone, theme: this.settings.theme } });
         return { ...phone, theme: this.settings.theme };
     }
@@ -4231,12 +4631,12 @@ export class TTSBackend {
             listReadingBooks: () => this.bookshelf.list(),
             getReadingBook: id => this.bookshelf.get(String(id)),
             readingBookFile: id => this.bookshelf.files.get(String(id)),
-            addReadingBook: (data, blob, cover) => this.bookshelf.add(clone(data), blob, cover),
-            updateReadingBook: (id, patch) => this.bookshelf.update(String(id), clone(patch)),
-            deleteReadingBook: id => this.bookshelf.remove(String(id)),
+            addReadingBook: (data, blob, cover) => this.addReadingBook(data, blob, cover),
+            updateReadingBook: (id, patch) => this.updateReadingBook(id, patch),
+            deleteReadingBook: id => this.deleteReadingBook(id),
             // 多选 (0.9.52): the same on several books — a category, or taking them off the shelf for good.
-            updateReadingBooks: (ids, patch) => this.bookshelf.updateMany(Array.isArray(ids) ? ids.map(String) : [], clone(patch || {})),
-            deleteReadingBooks: ids => this.bookshelf.removeMany(Array.isArray(ids) ? ids.map(String) : []),
+            updateReadingBooks: (ids, patch) => this.updateReadingBooks(ids, patch),
+            deleteReadingBooks: ids => this.deleteReadingBooks(ids),
             reportDiagnostic: (source, detail, level) => this.reportDiagnostic(source, detail, level),
             backupCounts: () => this.backupCounts(), paintChanged: gone => this.paintChanged(clone(gone || [])),
             ledgerDays: (from, to) => this.ledger.days(from, to), clearLedger: async () => { this.noteGone('ledger', await this.ledger.clear()); },
@@ -4335,6 +4735,7 @@ export class TTSBackend {
             packInfo: () => this.packInfo(), soundMissing: () => this.soundMissing(), dismissMissing: (type, name) => this.dismissMissing(type, name), generateSound: input => this.generateSound(clone(input || {})), makeSoundTake: input => this.makeSoundTake(clone(input || {})), keepSoundTake: input => this.keepSoundTake({ ...(input || {}) }), exportSounds: (ids, name) => this.exportSounds(ids ? [...ids] : null, name), importSounds: (file, options) => this.importSounds(file, clone(options || {})),
             saveText: patch => this.saveText(clone(patch)), setTextKey: (id, key) => this.setTextKey(id, key), clearTextKey: id => this.clearTextKey(id), textKeyHint: id => this.textKeyHint(id), textModels: draft => this.textModels(clone(draft || {})),
             syncStatus: () => this.syncStatus(), saveSync: patch => this.saveSync(clone(patch)), syncNow: () => this.syncNow().then(() => this.syncStatus()), clearSyncFiles: () => this.clearSyncFiles(),
+            inspectKeyVault: () => this.inspectKeyVault(), enableKeyVault: password => this.enableKeyVault(String(password ?? '')), unlockKeyVault: (password, options) => this.unlockKeyVault(String(password ?? ''), clone(options || {})), changeKeyVaultPassword: password => this.changeKeyVaultPassword(String(password ?? '')), disableKeyVault: options => this.disableKeyVault(clone(options || {})), clearKeyVault: () => this.clearKeyVault(), syncKeyVaultNow: () => this.syncKeyVaultNow(),
             listMoments: async () => { const here = this.here(); return (await this.moments.list()).filter(p => inSpace(p, here)); }, getMoment: id => this.moments.get(id),
             postMoment: ({ text, photoId, imageCaption } = {}) => this.momentsMutate(async () => (await this.moments.add([{ author: 'me', source: 'me', text, photoId, ...(imageCaption ? { imageCaption } : {}), ...this.spaceTag() }]))[0]),
             likeMoment: (id, on = true) => this.momentsMutate(() => this.moments.like(id, 'me', on)),
@@ -4425,6 +4826,7 @@ export class TTSBackend {
         this.closed = true; this.textTasks?.close(); this.prepared = null; this.listeners.clear(); this.providers.clear();
         this.chats.close();
         clearTimeout(this.syncTimer);
+        clearTimeout(this.vaultTimer);
         clearTimeout(this.anlasTimer);
         this.moments.close();
         this.paintWorks.close();

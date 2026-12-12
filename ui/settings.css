@@ -27,10 +27,27 @@
 .set-tile-body small{font-size:11.5px;line-height:1.35;color:var(--ink2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .set-bento > .set-tile:last-child:nth-child(odd){grid-column:1 / -1;min-height:76px}
 
-/* Restrained theme-harmonized micro-icon badges on list rows */
-.view[data-app=settings] .list-row .set-ico{width:30px;height:30px;border-radius:9px;flex:none;display:grid;place-items:center;background:color-mix(in srgb,var(--accent-btn) 11%,var(--card2));color:var(--accent-ink);margin-right:2px}
-.view[data-app=settings] .list-row .set-ico svg{width:15px;height:15px}
-.view[data-app=settings] .list-row > span:not(.set-ico):not(.theme-dots){flex:1;min-width:0}
+/* Restrained theme-harmonized micro-icon badges on list rows (scoped strictly to .set-ico so subpages like 我的主题 keep their own row layout) */
+.view[data-app=settings] .list-row>span.set-ico:not(.avatar):not(.plate){width:30px;height:30px;border-radius:9px;flex:none;display:grid;place-items:center;background:color-mix(in srgb,var(--accent-btn) 11%,var(--card2));color:var(--accent-ink);margin-right:2px}
+.view[data-app=settings] .list-row>span.set-ico svg{width:15px;height:15px}
+.view[data-app=settings] .list-row>span.theme-dots:not(.avatar):not(.plate){flex:none}
+
+/* Sync guidance & encrypted key vault recovery cards */
+.set-sync-card{display:flex;flex-direction:column;gap:8px;margin:0 0 12px;padding:12px 14px;border-radius:16px;background:color-mix(in srgb,var(--accent-btn) 8%,var(--card));border:1px solid color-mix(in srgb,var(--accent-btn) 28%,var(--line));box-shadow:var(--shadow)}
+@supports not (color:color-mix(in srgb,#000,#fff)){.set-sync-card{background:var(--card);border-color:var(--line)}}
+.set-sync-card.is-vault{background:color-mix(in srgb,var(--accent-btn) 11%,var(--card));border-color:color-mix(in srgb,var(--accent-btn) 36%,var(--line))}
+.set-sync-head{display:flex;align-items:flex-start;gap:10px;min-width:0}
+.set-sync-ico{width:32px;height:32px;border-radius:10px;flex:none;display:grid;place-items:center;background:color-mix(in srgb,var(--accent-btn) 16%,var(--card2));color:var(--accent-ink)}
+@supports not (color:color-mix(in srgb,#000,#fff)){.set-sync-ico{background:var(--accent-soft);color:var(--accent-ink)}}
+.set-sync-ico svg{width:16px;height:16px}
+.set-sync-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.set-sync-copy strong{font-size:13.5px;font-weight:800;line-height:1.35;color:var(--ink)}
+.set-sync-copy small{font-size:12px;line-height:1.5;color:var(--ink2);overflow-wrap:anywhere}
+.set-sync-acts{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.set-sync-acts .primary,.set-sync-acts .secondary{min-height:36px;padding:6px 13px;font-size:12.5px}
+.set-vault-row{flex-direction:column;align-items:stretch;gap:8px;padding-block:10px}
+.set-vault-acts{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-start}
+.set-vault-acts .chip-button{min-height:34px;padding:5px 10px;font-size:12px}
 
 /* Actionable quick-fix chip inside 自检 items */
 .view[data-app=settings] .check-row{align-items:flex-start}
@@ -42,6 +59,7 @@
   .set-bento{gap:7px}
   .set-tile{padding:10px;min-height:88px}
   .set-tile-body strong{font-size:13px}
+  .set-sync-card{padding:11px 12px}
 }
 @media (prefers-reduced-motion:reduce){
   .set-check-pill,.set-tile{transition:none}

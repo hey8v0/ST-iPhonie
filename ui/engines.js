@@ -622,7 +622,12 @@ export function enginesApp(ctx) {
   }
   function renderList() {
     delete v.root.dataset.engine;
+    const vault = api.syncStatus?.()?.vault;
+    const vaultCard = vault?.needsUnlock
+      ? `<div class="vault-banner" data-engines-vault><span class="vault-banner-ico" aria-hidden="true">${icon('lock')}</span><div class="vault-banner-copy"><strong>酒馆里有加密保存的 ${vault.remote?.count || 0} 个密钥</strong><small>${vault.passwordChanged ? '另一台设备已更换主密码，重新输入主密码即可恢复。' : '不用一个个重填，输入主密码一键恢复全部引擎密钥。'}</small></div>${btn('vault-unlock', icon('unlock') + '恢复密钥', 'chip-button')}</div>`
+      : '';
     v.draw(heading('引擎', help('卡片分四个卡包：音乐（写歌时唱歌的服务，在音乐 App 的「写歌」里用；ElevenLabs 和 MiniMax 也能唱，用语音卡的密钥）、图像（绘图用的 NovelAI、GPT 生图、ComfyUI，绘图 App 里选用哪个画）、语音（Fish Audio、MiniMax、ElevenLabs、小米 MiMo）、文字（写手机里的字的文字模型，和给聊天记忆找旧聊天的向量模型）。点一张卡片把它抽到这个卡包的最前面，再点一下打开，查看连接和全部参数。ElevenLabs 和 Fish 的卡片上显示剩余额度。\n卡片只显示密钥是否保存，不显示内容；“已保存”不代表鉴权成功。'), `Wallet · ${String(GROUPS.reduce((n, g) => n + g.ids.length, 0)).padStart(2, '0')}`)
+      + vaultCard
       + GROUPS.map(g => {
         const [note, count] = pocketNote(g), stack = g.ids.slice().sort((a, b) => order.indexOf(a) - order.indexOf(b));
         return `<section class="card-pocket" data-pocket="${g.id}" data-engine="${stack.at(-1)}" aria-label="${g.title}卡包">
@@ -999,6 +1004,7 @@ export function enginesApp(ctx) {
     return true;
   };
   v.refresh = () => { if (!engine) render(); };
+  v.onSync = () => { if (!engine) render(); };
   if (api.keyStatus('nai')) loadSubscription(false);
 
   v.on('input', '[data-field]', el => {
@@ -1184,6 +1190,28 @@ export function enginesApp(ctx) {
   v.on('click', '[data-action]', (el, event) => act(el.dataset.action, el, event));
   async function act(action, el, event) {
     switch (action) {
+      case 'vault-unlock': {
+        const vault = api.syncStatus?.()?.vault || {};
+        const d = ctx.dialog('恢复酒馆加密密钥', `<p class="help-copy" data-keep-hint>酒馆里加密保存着 ${vault.remote?.count || 0} 个引擎的密钥${vault.remote?.deviceName ? `（来自 ${esc(vault.remote.deviceName)}）` : ''}。输入主密码即可恢复到当前浏览器。</p>
+          <div class="group pad">${field('主密码', input('engines-vault-pass', '', 'password', 'autocomplete="current-password" placeholder="输入加密密钥主密码"'))}</div>
+          <div class="actions">${btn('engines-vault-go', icon('unlock') + '解锁并恢复', 'primary')}</div>`);
+        d.body.addEventListener('click', async e => {
+          const go = e.target.closest('[data-action=engines-vault-go]');
+          if (!go || go.disabled) return;
+          const pass = d.body.querySelector('[data-field=engines-vault-pass]')?.value || '';
+          if (!pass) { ctx.notify('请先输入主密码', {error: true}); return; }
+          go.disabled = true;
+          try {
+            const res = await api.unlockKeyVault(pass, {mode: 'merge'});
+            d.close();
+            if (api.keyStatus('nai')) loadSubscription(true);
+            for (const id of PRICED) balances.delete(id);
+            render();
+            ctx.notify(res.restored ? `已恢复 ${res.restored} 个引擎密钥` : '主密码已解锁，密钥已是最新');
+          } catch (error) { go.disabled = false; ctx.notify(error.message, {error: true}); }
+        });
+        break;
+      }
       case 'choose-voice-model': {
         const id = engine, connection = draft();
         if (!id || !connection) break;

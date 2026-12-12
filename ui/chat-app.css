@@ -373,6 +373,7 @@ button.gift-item[data-short]{opacity:.55}
 .moment-dock-row{display:flex;align-items:center;gap:8px;min-width:0}
 .moment-dock-row .field-in{flex:1;min-width:0;min-height:44px;margin:0;padding:8px 14px;border-radius:999px;background:var(--card2);border:1.5px solid var(--line);color:var(--ink);font-size:15px}
 .moment-dock-send{flex:none;min-height:44px;padding:0 16px;border-radius:999px;white-space:nowrap}
+.list-row>span.star-mark:not(.avatar):not(.plate){flex:none}
 @keyframes moment-dock-in{from{opacity:0;transform:translateY(28px)}to{opacity:1;transform:none}}
 
 @media (prefers-reduced-motion:reduce){

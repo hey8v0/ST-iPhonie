@@ -294,7 +294,7 @@ export class BookshelfStore {
   async add(data, blob, cover) {
     const id = 'reading:' + crypto.randomUUID(), at = Date.now();
     await this.files.put([{id, kind: 'reading-file', at, blob, cover}]);
-    const row = {...data, id, kind: 'reading', at, size: blob.size, position: readingPosition(), settings: {...readerDefaults}, bookmarks: [], annotations: [], turns: 0};
+    const row = {...data, id, kind: 'reading', at, updatedAt: at, size: blob.size, fileMime: blob.type || '', position: readingPosition(), settings: {...readerDefaults}, bookmarks: [], annotations: [], turns: 0};
     try { await this.meta.put([row]); } catch (e) { await this.files.remove(id); throw e; }
     return row;
   }
@@ -324,6 +324,7 @@ export class BookshelfStore {
       if ('stats' in patch) row.stats = normalizeStats(row.stats);
       if ('highlights' in patch) row.highlights = normalizeHighlights(row.highlights);
       if ('annotations' in patch) row.annotations = normalizeAnnotations(row.annotations);
+      row.updatedAt = Date.now();
     });
   }
   /** 多选 (0.9.52): the same change on several books at once (a category, say). */

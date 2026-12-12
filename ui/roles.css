@@ -54,3 +54,4 @@
   .role-extract-bar{flex-direction:column;align-items:flex-start}
   .role-extract-wrap .actions{flex-direction:column;align-items:stretch}
 }
+.list-row>span.chip:not(.avatar):not(.plate){flex:none}

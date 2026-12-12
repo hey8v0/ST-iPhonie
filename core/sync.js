@@ -1,18 +1,20 @@
 // 保存到酒馆: the phone's own data (see SYNC_PARTS) kept as files in the tavern user's folder, so another browser or device
 // of the same tavern account sees the same phone, and clearing a browser loses nothing.
-// Settings already live in the tavern; keys never leave the browser; the voice cache stays local (a voice can be made
-// again). How the phone looks now is each device's own; the themes it can put on (我的主题) are kept here too.
+// Settings already live in the tavern; encrypted keys optionally sync in st-iphonie-keys.json (core/key-vault.js);
+// the voice cache stays local (a voice can be made again).
 //
 // Files (in data/<user>/user/files, written with the tavern's /api/files/upload):
 //   st-iphonie-sync.json        {app, kind:'sync', format, savedAt, device, deviceName, parts:{part:{hash, count}}}
+//   st-iphonie-keys.json        optional password-encrypted key vault (core/key-vault.js)
 //   st-iphonie-chats.json       chat threads          st-iphonie-moments.json   朋友圈 posts
 //   st-iphonie-notes.json       notes                 st-iphonie-photos.json    album index (no pictures)
 //   st-iphonie-memories.json    complete chat books   st-iphonie-assistant.json assistant threads with memory: book | null
-//   st-iphonie-forum.json, -peek, -music, -sounds, -paint, -ledger, -looks, -albums, -games, -wardrobe, -theater, -books, -vibes, -favorites, -references  the same way
+//   st-iphonie-forum.json, -peek, -music, -sounds, -paint, -ledger, -looks, -albums, -games, -wardrobe, -theater, -books, -vibes, -favorites, -references, -bookshelf, -phone  the same way
 //   st-iphonie-p-<id>.<ext>     one file per picture, written once (a picture never changes); a photo made smaller by
 //                               压缩旧图 is another picture, st-iphonie-p-<id>-c<when>.<ext>, and wins over the original
 //   st-iphonie-m-, -s-, -v-, -f-, -r-<id>   a song, a sound, a vibe, a saved voice, a reference voice: one file each, like
 //                               the pictures; a part's JSON lists them without the file (FILES)
+//   st-iphonie-b-<id>.bin       a bookshelf original book file (when bookshelfFiles is enabled and within size cap)
 //   st-iphonie-w-<id>-<when>.json   a work of 画画: its layers, a new file each time it was saved
 //   st-iphonie-t-<id>-<when>.zip    a 主题 (core/looks.js), a new file each time it was saved
 //
@@ -22,9 +24,11 @@
 // What was deleted (a chat, a message, a post, a comment, a note, a photo) is remembered for a while, here and in the
 // manifest, so a merge does not bring it back from a copy that still has it.
 import {sha256Hex} from './hash.js';
+import {KEY_VAULT_FILE} from './key-vault.js';
 
 export const SYNC_FORMAT = 3;
-export const SYNC_PARTS = Object.freeze({chats: '聊天记录', moments: '朋友圈', notes: '备忘录', photos: '相册', memories: '聊天记忆', assistant: '助手会话与记忆', forum: '论坛', peek: '查手机', books: '绘本', vibes: 'Vibe', favorites: '收藏的语音', references: '参考音频', music: '音乐', sounds: '音效', paint: '画画的作品', ledger: '账本', looks: '我的主题', albums: '相册的分类', games: '大游戏存档', wardrobe: '衣柜', theater: '小剧场'});
+export const SYNC_PARTS = Object.freeze({chats: '聊天记录', moments: '朋友圈', notes: '备忘录', photos: '相册', memories: '聊天记忆', assistant: '助手会话与记忆', forum: '论坛', peek: '查手机', books: '绘本', vibes: 'Vibe', favorites: '收藏的语音', references: '参考音频', music: '音乐', sounds: '音效', paint: '画画的作品', ledger: '账本', looks: '我的主题', albums: '相册的分类', games: '大游戏存档', wardrobe: '衣柜', theater: '小剧场', bookshelf: '书架'});
+export const OPTIONAL_SYNC_PARTS = Object.freeze({phone: '当前手机外观'});
 export const MANIFEST = 'st-iphonie-sync.json';
 export const partFile = part => `st-iphonie-${part}.json`;
 const EXT = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'image/avif': 'avif'};
@@ -45,25 +49,35 @@ export const FILES = Object.freeze({
   paint: row => `st-iphonie-w-${plain(row.id)}-${(Number(row.updatedAt) || 0).toString(36)}.json`,
   // A new name changes its row, not its file: made is when the file was written.
   looks: row => `st-iphonie-t-${plain(row.id)}-${(Number(row.made) || 0).toString(36)}.zip`,
+  // Bookshelf original file (raw binary, synced when bookshelfFiles is on and within size cap).
+  bookshelf: row => row.fileSynced ? `st-iphonie-b-${plain(row.id)}.bin` : null,
 });
 
-export function defaultSync() { return {enabled: false}; }
-export function normalizeSync(value) { return {enabled: value?.enabled === true}; }
+export function defaultSync() { return {enabled: false, bookshelfFiles: true, phoneAppearance: false, keyVault: false, hintDismissed: false}; }
+export function normalizeSync(value) {
+  return {
+    enabled: value?.enabled === true,
+    bookshelfFiles: value?.bookshelfFiles !== false,
+    phoneAppearance: value?.phoneAppearance === true,
+    keyVault: value?.keyVault === true,
+    hintDismissed: value?.hintDismissed === true,
+  };
+}
 
 const byId = list => [...list].sort((a, b) => String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0);
-const wholePart = part => part === 'memories' || part === 'assistant';
+const wholePart = part => part === 'memories' || part === 'assistant' || part === 'phone';
 // Key order must not decide ties or keep equal books from converging after a store validates them.
 const stableValue = value => Array.isArray(value) ? value.map(stableValue) : value && typeof value === 'object'
   ? Object.fromEntries(Object.keys(value).sort().map(key => [key, stableValue(value[key])])) : value;
 const stableText = value => JSON.stringify(stableValue(value));
-const rowTime = row => Number.isFinite(row.updatedAt) ? row.updatedAt : Number.isFinite(row.at) ? row.at : 0;
+const rowTime = row => Number.isFinite(row.updatedAt) ? row.updatedAt : Number.isFinite(row.lastRead) ? row.lastRead : Number.isFinite(row.at) ? row.at : 0;
 const newerWhole = (a, b) => rowTime(b) > rowTime(a) || (rowTime(b) === rowTime(a) && stableText(b) > stableText(a)) ? b : a;
 /** The JSON that is compared and written for a part: items in id order, the album without its pictures. */
 export function canonical(part, items) {
   if (part === 'photos') return byId(items.map(({id, name, type, size, createdAt, updatedAt, packed, info}) => ({id, name, type, size, createdAt, updatedAt, ...(packed ? {packed} : {}), ...(info ? {info} : {})})));
   if (wholePart(part)) return byId(items).map(stableValue);
   // The files are apart; a work's list has its small picture in its file too.
-  if (part in FILES) return byId(items.map(({blob, thumb, layers, ...row}) => row));
+  if (part in FILES) return byId(items.map(({blob, thumb, layers, cover, ...row}) => row)).map(part === 'bookshelf' ? stableValue : row => row);
   return byId(items);
 }
 function readPart(text, part) {
@@ -73,7 +87,7 @@ function readPart(text, part) {
 export async function hashText(text) { return sha256Hex(text); }
 
 const GONE_DAYS = 90, GONE_MAX = 3000;
-const REMADE = new Set(['forum', 'peek', 'books', 'vibes', 'favorites', 'references', 'music', 'sounds', 'paint', 'ledger', 'looks', 'games', 'wardrobe']);
+const REMADE = new Set(['forum', 'peek', 'books', 'vibes', 'favorites', 'references', 'music', 'sounds', 'paint', 'ledger', 'looks', 'games', 'wardrobe', 'bookshelf', 'phone']);
 /**
  * Deletions: {part: {key: at}}. The key is the item's id, or `itemId/childId` for a chat message or a post comment.
  * Joins several lists, keeps the last GONE_DAYS days and at most GONE_MAX keys a part (the newest).
@@ -81,7 +95,8 @@ const REMADE = new Set(['forum', 'peek', 'books', 'vibes', 'favorites', 'referen
 export function joinGone(lists, now = Date.now()) {
   const out = {}, since = now - GONE_DAYS * 864e5;
   for (const list of lists) for (const [part, keys] of Object.entries(list && typeof list === 'object' ? list : {})) {
-    if (!(part in SYNC_PARTS) || !keys || typeof keys !== 'object') continue;
+    if (!(part in SYNC_PARTS) && !(part in OPTIONAL_SYNC_PARTS)) continue;
+    if (!keys || typeof keys !== 'object') continue;
     for (const [key, at] of Object.entries(keys)) if (Number.isFinite(at) && at > since) (out[part] ||= {})[key] = Math.max(out[part][key] || 0, at);
   }
   for (const part of Object.keys(out)) {
@@ -205,7 +220,7 @@ export async function runSync({stores, files, memory = {}, readGone = () => memo
   gone = joinGone([gone, localGone], now());
   const appliedRestores = structuredClone(Object.fromEntries(Object.entries(readRestores() || {}).filter(([part]) => parts.includes(part))));
   for (const [part, keys] of Object.entries(appliedRestores)) {
-    if (!Object.hasOwn(SYNC_PARTS, part)) continue;
+    if (!Object.hasOwn(SYNC_PARTS, part) && !Object.hasOwn(OPTIONAL_SYNC_PARTS, part)) continue;
     for (const [id, token] of Object.entries(keys)) {
       if (!Number.isFinite(token)) continue;
       const deletions = Object.entries(gone[part] || {}).filter(([key]) => key === id || key.startsWith(id + '/'));
@@ -255,11 +270,14 @@ export async function runSync({stores, files, memory = {}, readGone = () => memo
         const have = new Map(items.map(r => [r.id, r])), fileOf = FILES[part], out = [];
         for (const row of result) {
           const mine = have.get(row.id), name = fileOf(row);
-          // no file of its own, or the same one as here
-          if (!name || (mine && fileOf(mine) === name)) { out.push({...mine, ...row}); continue; }
+          // no file of its own, or the same one as here (and we already hold the blob)
+          if (!name || (mine && fileOf(mine) === name && (part !== 'bookshelf' || mine.blob))) { out.push({...mine, ...row}); continue; }
           const blob = await files.read(name, {blob: true});
-          if (blob) out.push({...mine, ...row, blob: blob.slice(0, blob.size, row.mime || row.type || blob.type)});
-          else if (mine) out.push(mine);
+          if (blob) {
+            const mime = part === 'bookshelf' ? (row.fileMime || blob.type) : (row.mime || row.type || blob.type);
+            out.push({...mine, ...row, blob: blob.slice(0, blob.size, mime)});
+          } else if (mine) out.push(mine);
+          else if (part === 'bookshelf') out.push({...row, fileSynced: false});
         }
         result = out;
       }
@@ -316,16 +334,24 @@ export async function runSync({stores, files, memory = {}, readGone = () => memo
  */
 export async function removeSync(files) {
   const raw = await files.read(MANIFEST);
-  if (raw === null) return 0;
+  const vault = await files.read(KEY_VAULT_FILE).catch(() => null);
+  if (raw === null && vault === null) return 0;
   let parts = [];
   const own = [];
-  try { parts = Object.keys(JSON.parse(raw)?.parts || {}); } catch { /* Known lists below still identify this app's files. */ }
-  for (const [part, fileOf] of Object.entries(FILES)) {
-    const text = await files.read(partFile(part));
-    if (text !== null) own.push(...readPart(text, part).map(fileOf).filter(Boolean));
+  if (raw !== null) {
+    try { parts = Object.keys(JSON.parse(raw)?.parts || {}); } catch { /* Known lists below still identify this app's files. */ }
+    for (const [part, fileOf] of Object.entries(FILES)) {
+      const text = await files.read(partFile(part));
+      if (text !== null) own.push(...readPart(text, part).map(fileOf).filter(Boolean));
+    }
   }
   // Removing a file that is not there counts as removed.
-  const names = [...own, ...[...new Set([...Object.keys(SYNC_PARTS), ...parts])].map(partFile), MANIFEST];
+  const names = [
+    ...own,
+    ...(raw !== null ? [...new Set([...Object.keys(SYNC_PARTS), ...Object.keys(OPTIONAL_SYNC_PARTS), ...parts])].map(partFile) : []),
+    ...(vault !== null ? [KEY_VAULT_FILE] : []),
+    ...(raw !== null ? [MANIFEST] : []),
+  ];
   for (const name of names) await files.remove(name);
   return names.length;
 }
