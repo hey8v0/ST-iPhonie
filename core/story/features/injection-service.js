@@ -118,9 +118,12 @@ export function createInjectionService({
             ...(sceneFrame?.hasSignal ? { sceneFrame } : {}),
         };
         const factsResult = renderFactsSection(state, recentParts);
+        const hasCarriedCards = Array.isArray(state.facts?.cards) && state.facts.cards.some(card => card?.carriedOver === true);
         const wrapped = wrapFactsInjection(factsResult?.text || '', {
             asOfFloor: state.facts?.lastIntegratedFloor,
             hasBuffer: !!(factsResult?.plan?.buffered > 0),
+            crossStage: Boolean(state.carriedCrossStage && hasCarriedCards),
+            carriedFrom: String(state.carriedFromCardName || '').trim(),
         });
         return { text: wrapped, factsDepth, factsResult };
     }
@@ -129,7 +132,7 @@ export function createInjectionService({
         if (state.injection?.enabled === false) return { chars: 0, wrapperOverhead: 0 };
         const messages = getChat?.() || [];
         const recentTailKey = messages.slice(-8).map(m => `${m?.swipe_id ?? ''}:${String(m?.mes || '').length}:${String(m?.mes || '').slice(0, 24)}`).join(',');
-        const key = `${state.facts?.revision ?? 0}|${state.facts?.settings?.enabled !== false}|${state.facts?.cards?.length || 0}|${messages.length}|${candidates?.graph?.signature || ''}|${recentTailKey}|${clockTime}`;
+        const key = `${state.facts?.revision ?? 0}|${state.facts?.settings?.enabled !== false}|${state.facts?.cards?.length || 0}|${messages.length}|${candidates?.graph?.signature || ''}|${recentTailKey}|${clockTime}|${state.carriedCrossStage ? 1 : 0}|${state.carriedFromCardName || ''}`;
         const cached = baselineFactsCache.get(state);
         if (cached?.key === key) return cached;
         const { text, factsResult } = buildFactsSection(state, {

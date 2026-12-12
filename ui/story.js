@@ -139,7 +139,38 @@ export function storyApp(ctx) {
     </div>`;
   }
 
+  function formatCapsuleCounts(cap) {
+    if (!cap) return '';
+    const parts = [];
+    if (cap.summaryCount > 0) parts.push(`${cap.summaryCount} 段总结`);
+    if (cap.factCount > 0) parts.push(`${cap.factCount} 张事实卡`);
+    if (cap.hasJournal) {
+      const jTotal = Number(cap.journalItemCount || 0) + Number(cap.journalQuestCount || 0) + Number(cap.journalPlaceCount || 0);
+      parts.push(jTotal > 0 ? `手账 ${jTotal} 项` : '含手账');
+    }
+    return parts.join(' · ') || '记忆快照';
+  }
+
+  function renderCarryCapsuleBanner(s, { onboarding = false } = {}) {
+    const cap = s?.carryCapsule;
+    if (!cap || cap.isSameChat) return '';
+    if (!onboarding && cap.targetExisting?.hasMemory) return '';
+    const tagText = cap.crossStage ? '跨阶段' : (cap.isSameCard ? '同卡换窗' : '跨卡');
+    return `<section class="story-banner story-capsule-banner" aria-label="待承接前情记忆胶囊">
+      <div class="story-banner-head">
+        <strong>${icon('branch')}<span>有待承接的前情记忆</span></strong>
+        <span class="story-pill accent">${esc(tagText)}</span>
+      </div>
+      <p>来自「<strong>${esc(cap.sourceCardName || '原角色卡')}</strong>」· ${esc(formatCapsuleCounts(cap))}。承接不会改动当前角色卡的开场白与正文。</p>
+      <div class="story-banner-acts">
+        ${btn('open-apply-capsule', onboarding ? '承接记忆并开启' : '承接前情记忆', 'primary', s.busy ? 'disabled' : '')}
+        ${btn('clear-capsule', '清除胶囊', 'secondary', s.busy ? 'disabled' : '')}
+      </div>
+    </section>`;
+  }
+
   function renderOnboarding(s) {
+    const capsuleHtml = renderCarryCapsuleBanner(s, { onboarding: true });
     const resumeNote = s.hasExistingData
       ? '<p>检测到这个聊天保留着之前的剧情记忆数据，重新启用后会完整恢复。</p>'
       : `<p>当前聊天（${s.messageCount || 0} 条可见消息）尚未启用剧情记忆，零额外提示词。</p>`;
@@ -158,26 +189,32 @@ export function storyApp(ctx) {
 
     if (s.hasGlobalConfig) {
       const presetHint = s.presets?.activeName ? `将直接复用全局配置「${esc(s.presets.activeName)}」，无需重新设置。` : '将直接复用已保存的全局配置，无需重新设置。';
-      return `<div class="story-hero story-stage">
-        <div class="story-hero-head"><strong>为当前聊天开启剧情记忆</strong><span class="story-pill" title="${esc(s.chatName || '当前聊天')}">${esc(s.chatName || '当前聊天')}</span></div>
-        ${resumeNote}
-        <p>${presetHint}</p>
-        ${autoOpenPrefHtml}
-        <div class="story-hero-acts">
-          ${btn('activate-global', '按全局配置一键启用', 'primary')}
+      return `<div class="story-stage">
+        ${capsuleHtml}
+        <div class="story-hero">
+          <div class="story-hero-head"><strong>为当前聊天开启剧情记忆</strong><span class="story-pill" title="${esc(s.chatName || '当前聊天')}">${esc(s.chatName || '当前聊天')}</span></div>
+          ${resumeNote}
+          <p>${presetHint}</p>
+          ${autoOpenPrefHtml}
+          <div class="story-hero-acts">
+            ${btn('activate-global', '按全局配置一键启用', 'primary')}
+          </div>
+          <details class="story-details" data-group="onboarding-modes">
+            <summary>或单独选一套运行模式</summary>
+            <div class="story-details-body">${modeCardsHtml}</div>
+          </details>
         </div>
-        <details class="story-details" data-group="onboarding-modes">
-          <summary>或单独选一套运行模式</summary>
-          <div class="story-details-body">${modeCardsHtml}</div>
-        </details>
       </div>`;
     }
 
-    return `<div class="story-hero story-stage">
-      <div class="story-hero-head"><strong>为当前聊天开启剧情记忆</strong><span class="story-pill" title="${esc(s.chatName || '当前聊天')}">${esc(s.chatName || '当前聊天')}</span></div>
-      ${resumeNote}
-      ${autoOpenPrefHtml}
-      ${modeCardsHtml}
+    return `<div class="story-stage">
+      ${capsuleHtml}
+      <div class="story-hero">
+        <div class="story-hero-head"><strong>为当前聊天开启剧情记忆</strong><span class="story-pill" title="${esc(s.chatName || '当前聊天')}">${esc(s.chatName || '当前聊天')}</span></div>
+        ${resumeNote}
+        ${autoOpenPrefHtml}
+        ${modeCardsHtml}
+      </div>
     </div>`;
   }
 
@@ -301,6 +338,7 @@ export function storyApp(ctx) {
     const guideText = ov.recommendation?.copy || ov.health?.copy || s.status || '记忆已准备就绪，随新剧情自动更新。';
 
     return `<div class="story-stage">
+      ${renderCarryCapsuleBanner(s, { onboarding: false })}
       <div class="story-hero story-slate">
         <div class="story-slate-bar" aria-hidden="true">
           <span class="story-slate-tag"><i class="story-rec-dot"></i>SCENE · 剧情剪辑台</span>
@@ -2333,31 +2371,77 @@ export function storyApp(ctx) {
     const uncoveredCount = Number(s.overview?.unsummarizedStoryCount || 0);
     const factCount = (s.facts?.cards || []).filter(c => c.status !== 'retired').length;
     const totalFloors = Number(s.overview?.totalFloors || 0);
-    const sheet = openSheet('带着记忆开启新窗口', `<div class="story-sheet-stack">
+    const existingCap = s.carryCapsule || null;
+    let dest = 'same';
+
+    const sheet = openSheet('带着记忆开启新窗口 / 跨卡', `<div class="story-sheet-stack">
+      <div class="segmented story-co-seg" role="tablist" aria-label="迁移方式">
+        <button type="button" role="tab" data-co-dest="same" aria-pressed="true" aria-selected="true">${icon('branch')}<span>本卡开新窗</span></button>
+        <button type="button" role="tab" data-co-dest="capsule" aria-pressed="false" aria-selected="false">${icon('swap')}<span>打包去其他卡</span></button>
+      </div>
       <div class="story-scene-box">
-        <div><strong>当前窗口</strong> ${help('原聊天会完整留在历史记录里不被删除；新窗口会继承选中的浓缩记忆与事实卡片，楼层轻装重开、告别卡顿。')}：共 ${totalFloors} 楼 · ${epicCount + stageCount} 段阶段/多次总结${uncoveredCount ? ` · ${uncoveredCount} 条未归档近期摘要` : ''} · ${factCount} 张活跃事实卡</div>
+        <div><strong>当前窗口</strong> ${help('原聊天会完整留在历史记录里不被删除；可以选择直接给当前角色重开轻装新窗，或打包成记忆胶囊带到另一张时间段角色卡承接。')}：共 ${totalFloors} 楼 · ${epicCount + stageCount} 段阶段/多次总结${uncoveredCount ? ` · ${uncoveredCount} 条未归档近期摘要` : ''} · ${factCount} 张活跃事实卡</div>
+        ${existingCap ? `<div class="story-capsule-note"><span>已有暂存胶囊（来自「${esc(existingCap.sourceCardName)}」· ${esc(formatCapsuleCounts(existingCap))}），重新打包会替换它。</span><button type="button" class="story-pill story-pill-btn" data-co-clear-capsule>清除暂存</button></div>` : ''}
       </div>
       <div class="group">
-        ${toggle('coSummaries', '带入浓缩长期记忆（多次 / 阶段总结）', true, '把已整理好的前情摘要无损带进新窗口。')}
+        ${toggle('coSummaries', '带入浓缩长期记忆（多次 / 阶段总结）', true, '把已整理好的前情摘要无损带走。')}
         ${toggle('coFacts', '带入全部剧情事实与主线脉络', true, '保留人物、关系、地点树、物品、线索、设定与便签。')}
-        ${toggle('coJournal', '同步带入手账记录', true, '一并迁移当前聊天的手账物品、委托与地点。')}
+        ${toggle('coJournal', '同步带入手账记录', true, '一并迁移当前聊天的手账物品、委托与地点；跨时间段换卡时如不沿用可取消。')}
       </div>
       ${uncoveredCount > 0 ? field(`未归入阶段总结的 ${uncoveredCount} 条近期摘要（含自定义摘要块）`, select('coUncovered', 'carry', [
         ['carry', '一起原样带入（推荐，秒开）'],
-        ['stage', '先归并成阶段总结再开新窗口'],
+        ['stage', '先归并成阶段总结再继续'],
       ])) : ''}
-      ${field('顺带接续最近几条对话（0 = 从开场白开始）', select('coRecent', '2', [
-        ['0', '0 条（全新开场白，仅带入背景记忆）'],
-        ['2', '最近 2 条（1 轮对话，自然衔接当前场景）'],
-        ['4', '最近 4 条（2 轮对话）'],
-        ['6', '最近 6 条（3 轮对话）'],
-      ]))}
+      <div data-co-section="same">
+        ${field('顺带接续最近几条对话（0 = 从开场白开始）', select('coRecent', '2', [
+          ['0', '0 条（全新开场白，仅带入背景记忆）'],
+          ['2', '最近 2 条（1 轮对话，自然衔接当前场景）'],
+          ['4', '最近 4 条（2 轮对话）'],
+          ['6', '最近 6 条（3 轮对话）'],
+        ]))}
+      </div>
+      <div data-co-section="capsule" hidden>
+        <div class="group">
+          ${toggle('coCrossStage', '跨阶段模式（默认清空旧场景与地点）', true, '适合同一角色不同时间段的新卡：保留长期经历、关系、物品与伏笔，把旧卡未锁定的“当下处境”归档为过往，并提示模型以新卡设定和开场白为准。如果是同时间点换修版卡可关闭。')}
+        </div>
+        <div class="story-scene-box">
+          <div><strong>使用方式</strong>：打包后原聊天不受任何影响。请手动切换到目标角色卡，新建窗口并选好想用的开场白，再打开「剧情」一键承接。</div>
+          <div><strong>说明</strong>：跨卡不改动新卡开场白；若小手机开启了「按角色卡分区」，手机聊天与衣柜不会自动搬迁。</div>
+        </div>
+      </div>
     </div>`, [
       { label: '开启新窗口', style: 'primary', onClick: async (dlg, btnEl) => {
         const includeSummaries = !!dlg.body.querySelector('[data-field="coSummaries"]')?.checked;
         const includeFacts = !!dlg.body.querySelector('[data-field="coFacts"]')?.checked;
         const includeJournal = !!dlg.body.querySelector('[data-field="coJournal"]')?.checked;
         const uncoveredMode = dlg.body.querySelector('[data-field="coUncovered"]')?.value || 'carry';
+        if (dest === 'capsule') {
+          const crossStage = !!dlg.body.querySelector('[data-field="coCrossStage"]')?.checked;
+          if (!includeSummaries && !includeFacts && !includeJournal) {
+            ctx.notify('请至少勾选一项要打包的内容', { error: true });
+            return;
+          }
+          const origLabel = btnEl?.textContent || '打包记忆胶囊';
+          if (btnEl) {
+            btnEl.disabled = true;
+            btnEl.textContent = includeSummaries && uncoveredCount > 0 && uncoveredMode === 'stage' ? '正在归并阶段总结…' : '正在打包胶囊…';
+          }
+          try {
+            const res = await ctx.api.storyPackCarryOver({ includeSummaries, includeFacts, includeJournal, uncoveredMode, crossStage });
+            const parts = [];
+            if (res?.stagedBeforeCarry) parts.push(`先归并 ${res.stagedBeforeCarry} 段阶段总结`);
+            if (res?.summaryCount) parts.push(`${res.summaryCount} 段总结`);
+            if (res?.factCount) parts.push(`${res.factCount} 张事实卡`);
+            if (res?.hasJournal) parts.push('含手账');
+            const memTip = res?.persisted === false ? '（本地存储已满，已暂存于当前页面内存，刷新前请先承接）' : '，请切到目标角色卡的新窗口打开「剧情」一键承接';
+            ctx.notify(`已打包记忆胶囊（${parts.join('、')}）${memTip}`);
+            dlg.close();
+            refresh();
+          } finally {
+            if (btnEl) { btnEl.disabled = false; btnEl.textContent = origLabel; }
+          }
+          return;
+        }
         const keepRecentMessages = Number(dlg.body.querySelector('[data-field="coRecent"]')?.value || 0);
         if (!includeSummaries && !includeFacts && !includeJournal && !keepRecentMessages) {
           ctx.notify('请至少勾选一项要带入新窗口的内容', { error: true });
@@ -2384,10 +2468,128 @@ export function storyApp(ctx) {
       } },
       { label: '取消', style: 'secondary', onClick: dlg => dlg.close() },
     ]);
+
     const sumToggle = sheet?.body?.querySelector('[data-field="coSummaries"]');
     const uncSelect = sheet?.body?.querySelector('[data-field="coUncovered"]');
     if (sumToggle && uncSelect) {
       sumToggle.addEventListener('change', () => { uncSelect.disabled = !sumToggle.checked; });
+    }
+    const primaryBtn = sheet?.body?.querySelector('[data-sheet-act="0"]');
+    const secSame = sheet?.body?.querySelector('[data-co-section="same"]');
+    const secCap = sheet?.body?.querySelector('[data-co-section="capsule"]');
+    const syncDest = nextDest => {
+      dest = nextDest === 'capsule' ? 'capsule' : 'same';
+      sheet?.body?.querySelectorAll('[data-co-dest]').forEach(b => {
+        const active = b.dataset.coDest === dest;
+        b.setAttribute('aria-pressed', active ? 'true' : 'false');
+        b.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      if (secSame) secSame.hidden = dest !== 'same';
+      if (secCap) secCap.hidden = dest !== 'capsule';
+      if (primaryBtn) primaryBtn.textContent = dest === 'capsule' ? '打包记忆胶囊' : '开启新窗口';
+    };
+    sheet?.body?.querySelectorAll('[data-co-dest]').forEach(b => {
+      b.addEventListener('click', () => syncDest(b.dataset.coDest));
+    });
+    const clearCapBtn = sheet?.body?.querySelector('[data-co-clear-capsule]');
+    if (clearCapBtn) {
+      clearCapBtn.addEventListener('click', async () => {
+        if (!await ctx.confirm('清除暂存的前情记忆胶囊？', '清除后只移除暂存包，原聊天记录不受影响。')) return;
+        await ctx.api.storyClearCarryOver();
+        clearCapBtn.closest('.story-capsule-note')?.remove();
+        ctx.notify('已清除前情记忆胶囊');
+        refresh();
+      });
+    }
+  }
+
+  async function openApplyCapsuleDialog() {
+    const s = loadSnapshot();
+    const cap = s?.carryCapsule;
+    if (!cap) {
+      ctx.notify('当前没有可承接的前情记忆胶囊', { error: true });
+      return;
+    }
+    const existing = cap.targetExisting || {};
+    const hasExistingMemory = Boolean(existing.hasMemory);
+    const renameCand = cap.renameCandidate || null;
+    const contentToggles = [
+      cap.hasSummaries ? toggle('apSummaries', `承接长期总结（${cap.summaryCount} 段）`, true, '带入多次/阶段与近期前情总结。') : '',
+      cap.hasFacts ? toggle('apFacts', `承接剧情事实与主线（${cap.factCount} 张）`, true, '带入人物、关系、地点、物品、伏笔、设定与便签。') : '',
+      cap.hasJournal ? toggle('apJournal', '同步承接手账记录', true, '换时间段卡如不需要旧背包、委托或地点可取消。') : '',
+    ].filter(Boolean).join('');
+
+    const applySheet = openSheet('承接前情记忆胶囊', `<div class="story-sheet-stack">
+      <div class="story-scene-box">
+        <div><strong>记忆来源</strong>：${esc(cap.sourceCardName || '原角色卡')}${cap.isSameCard ? '（同卡换窗）' : '（跨角色卡）'}</div>
+        <div><strong>包含内容</strong>：${esc(formatCapsuleCounts(cap))}</div>
+        <div><strong>安全保护</strong>：绝不改动当前聊天的开场白与已有正文楼层。</div>
+      </div>
+      ${hasExistingMemory ? `<div class="story-alert" role="alert">
+        <div class="story-alert-head"><strong>${icon('alert')}<span>已有剧情记忆</span></strong><span class="story-pill warn">防误覆盖</span></div>
+        <p>检测到当前聊天已有 ${existing.summaryCount || 0} 段总结、${existing.factCount || 0} 张活跃事实卡（共 ${existing.visibleMessages || 0} 条消息）。默认安全合并，保留当前已有记忆。</p>
+      </div>
+      ${field('写入方式', select('apMode', 'merge', [
+        ['merge', '合并进当前记忆（推荐）'],
+        ['replace', '覆盖当前剧情记忆（保留正文）'],
+      ]))}` : ''}
+      <div class="group">${contentToggles}</div>
+      <div class="group">
+        ${toggle('apCrossStage', '跨阶段模式（清空旧场景与时间锚点）', !!cap.crossStage, '把旧卡未锁定的角色“处境”归档为过往经历，并提示模型当前时间、地点与最新设定以本卡开场白与正文为准。')}
+        ${renameCand ? toggle('apAlignName', `角色名对齐：「${renameCand.fromName}」→「${renameCand.toName}」`, true, '同步把对应主角事实卡改名为当前角色卡名，并保留旧卡名为别名以便检索命中。') : ''}
+        ${toggle('apKeepCapsule', '承接后保留胶囊（供其他卡或分支复用）', false, '默认承接成功后自动清除暂存胶囊；如需给多张衍生卡共用可开启。')}
+      </div>
+    </div>`, [
+      { label: s.activated ? '确认承接' : '承接并开启剧情', style: 'primary', onClick: async (dlg, btnEl) => {
+        const includeSummaries = cap.hasSummaries ? !!dlg.body.querySelector('[data-field="apSummaries"]')?.checked : false;
+        const includeFacts = cap.hasFacts ? !!dlg.body.querySelector('[data-field="apFacts"]')?.checked : false;
+        const includeJournal = cap.hasJournal ? !!dlg.body.querySelector('[data-field="apJournal"]')?.checked : false;
+        if (!includeSummaries && !includeFacts && !includeJournal) {
+          ctx.notify('请至少勾选一项要承接的记忆内容', { error: true });
+          return;
+        }
+        const mode = hasExistingMemory ? (dlg.body.querySelector('[data-field="apMode"]')?.value || 'merge') : 'auto';
+        if (hasExistingMemory && mode === 'replace') {
+          const ok = await ctx.confirm(
+            '确认覆盖当前聊天的剧情记忆？',
+            '当前聊天的已有总结与事实卡会被胶囊替换（正文消息与开场白完整保留）。'
+          );
+          if (!ok) return;
+        }
+        const crossStage = !!dlg.body.querySelector('[data-field="apCrossStage"]')?.checked;
+        const alignCharacterName = renameCand ? !!dlg.body.querySelector('[data-field="apAlignName"]')?.checked : false;
+        const keepCapsule = !!dlg.body.querySelector('[data-field="apKeepCapsule"]')?.checked;
+        const origLabel = btnEl?.textContent || '确认承接';
+        if (btnEl) { btnEl.disabled = true; btnEl.textContent = '正在承接记忆…'; }
+        try {
+          const res = await ctx.api.storyApplyCarryOver({
+            includeSummaries,
+            includeFacts,
+            includeJournal,
+            crossStage,
+            mode,
+            alignCharacterName,
+            keepCapsule,
+          });
+          const parts = [];
+          if (res?.summaryCount) parts.push(`${res.summaryCount} 段总结`);
+          if (res?.factCount) parts.push(`${res.factCount} 张事实卡`);
+          if (res?.journalApplied) parts.push('手账');
+          const modeLabel = res?.mode === 'merge' ? '已合并' : '已承接';
+          const renameNote = res?.renamedTo ? `，已对齐「${res.renamedTo}」` : '';
+          ctx.notify(`${modeLabel}前情记忆（${parts.join('、')}）${renameNote}`);
+          dlg.close();
+          refresh();
+        } finally {
+          if (btnEl) { btnEl.disabled = false; btnEl.textContent = origLabel; }
+        }
+      } },
+      { label: '取消', style: 'secondary', onClick: dlg => dlg.close() },
+    ]);
+    const factsChk = applySheet?.body?.querySelector('[data-field="apFacts"]');
+    const alignChk = applySheet?.body?.querySelector('[data-field="apAlignName"]');
+    if (factsChk && alignChk) {
+      factsChk.addEventListener('change', () => { alignChk.disabled = !factsChk.checked; });
     }
   }
 
@@ -2435,14 +2637,19 @@ export function storyApp(ctx) {
   });
 
   view.on('click', '[data-action="more"]', async () => {
-    const choice = await menu(ctx, '剧情 · 更多', [
-      { key: 'carry-over', icon: 'branch', label: '带着记忆开启新窗口', note: '保留长期总结与事实卡片' },
+    const cap = snap?.carryCapsule;
+    const capShort = cap ? [cap.summaryCount ? `${cap.summaryCount}总结` : '', cap.factCount ? `${cap.factCount}卡` : '', cap.hasJournal ? '手账' : ''].filter(Boolean).join('/') : '';
+    const items = [
+      ...(cap && !cap.isSameChat ? [{ key: 'apply-capsule', icon: 'import', label: '承接前情记忆胶囊', note: `来自「${cap.sourceCardName}」${capShort ? ` · ${capShort}` : ''}` }] : []),
+      { key: 'carry-over', icon: 'branch', label: '带着记忆开启新窗口 / 跨卡', note: '本卡重开新窗，或打包带去其他角色卡' },
       { key: 'settings', icon: 'sliders', label: '模式与设置', note: '配置预设、模型拉取与全聊天通用设置' },
       { key: 'inspector', icon: 'eye', label: '查看上一轮提示词', note: '核对发给模型的记忆注入' },
       { key: 'archive', icon: 'layers', label: '发送精简与楼层收纳', note: '省 token 与隐藏已总结楼层' },
       { key: 'disable', icon: 'stop', label: '在当前聊天停用', note: '保留数据但停止注入与后台任务', danger: true },
-    ]);
-    if (choice === 'carry-over') openCarryOverDialog();
+    ];
+    const choice = await menu(ctx, '剧情 · 更多', items);
+    if (choice === 'apply-capsule') openApplyCapsuleDialog();
+    else if (choice === 'carry-over') openCarryOverDialog();
     else if (choice === 'settings') openSettingsDialog();
     else if (choice === 'inspector') openPromptInspector();
     else if (choice === 'archive') openArchiveDialog();
@@ -2452,6 +2659,14 @@ export function storyApp(ctx) {
       ctx.notify('已在当前聊天停用「剧情」');
       refresh();
     }
+  });
+
+  view.on('click', '[data-action="open-apply-capsule"]', () => openApplyCapsuleDialog());
+  view.on('click', '[data-action="clear-capsule"]', async () => {
+    if (!await ctx.confirm('清除暂存的前情记忆胶囊？', '清除后只移除暂存包，原聊天记录不受影响。')) return;
+    await ctx.api.storyClearCarryOver();
+    ctx.notify('已清除前情记忆胶囊');
+    refresh();
   });
 
   view.on('click', '[data-action="scan"]', async el => {

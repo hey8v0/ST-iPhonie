@@ -48,7 +48,7 @@ let bedtimeHost = null, stopChatClock = null;
 import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
-const RUNTIME_VERSION='1.0.96';
+const RUNTIME_VERSION='1.0.97';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -882,6 +882,9 @@ function connect(source){
   storyApplyMode:mode=>{check();return storyHost.applyMode(mode);},
   storyDisable:()=>{check();return storyHost.disableForChat();},
   storyCarryOverNewChat:options=>{check();return storyHost.carryOverToNewChat(options||{});},
+  storyPackCarryOver:options=>{check();return storyHost.packCarryOverCapsule(options||{});},
+  storyApplyCarryOver:options=>{check();return storyHost.applyCarryOverCapsule(options||{});},
+  storyClearCarryOver:()=>{check();return storyHost.clearCarryOverCapsule();},
   storySaveSettings:patch=>{check();return storyHost.saveSettings(patch||{});},
   storySavePreset:options=>{check();return storyHost.savePreset(options||{});},
   storyApplyPreset:options=>{check();return storyHost.applyPreset(options||{});},

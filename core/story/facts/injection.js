@@ -15,12 +15,16 @@ import { formatSceneFrameLine } from './scene-frame.js';
 // The section goes near the latest message as a block of its own (it changes from round to round, and whatever follows
 // a changed block in a prompt cannot be cached), so it says what it is.
 export const factsInjectionOpening = '【剧情剪辑台：当前局面】';
-export const wrapFactsInjection = (text, { asOfFloor = -1, hasBuffer = false } = {}) => {
+export const wrapFactsInjection = (text, { asOfFloor = -1, hasBuffer = false, crossStage = false, carriedFrom = '' } = {}) => {
     if (!text) return '';
     const cutoff = Number.isInteger(asOfFloor) && asOfFloor >= 0
         ? `（卡片截至第 ${asOfFloor} 楼；第 ${asOfFloor + 1} 楼起的新变化以${hasBuffer ? '下方隐藏楼层动态及' : ''}后面的摘要与对话为准）`
         : '';
-    return `${factsInjectionOpening}\n以下是记录的现状${cutoff}，只作参考，不要复述给用户。\n\n${text}\n【剧情剪辑台：当前局面结束】`;
+    const fromLabel = String(carriedFrom || '').trim();
+    const crossStageNote = crossStage
+        ? `（含承接自${fromLabel ? `前序角色卡「${fromLabel}」` : '前序阶段'}的历史记忆；若发生时间跳跃或设定变更，当前时间、地点、外貌与即时状态以本卡设定、开场白与最新正文为准）`
+        : '';
+    return `${factsInjectionOpening}\n以下是记录的现状${cutoff}${crossStageNote}，只作参考，不要复述给用户。\n\n${text}\n【剧情剪辑台：当前局面结束】`;
 };
 
 // Compact one-line state digest from a 剧情摘要 not yet consolidated into cards (0 extra requests).

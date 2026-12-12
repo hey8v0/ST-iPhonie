@@ -1534,7 +1534,10 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     storyReviewDraft?(options: { id?: string; action: 'apply' | 'applyAll' | 'discard' | 'discardAll' | 'edit' | 'regenerate'; content?: string }): Promise<Record<string, any>>;
     storyQueueAction?(options: { action: 'pause' | 'resume' | 'stop' | 'retry' | 'remove' | 'clearFinished'; taskId?: string }): Promise<Record<string, any>>;
     storyEditSummary?(options: { hash: string; title?: string; content?: string }): Promise<Record<string, any>>;
-    storyCarryOverNewChat?(options?: { summarizePending?: boolean }): Promise<Record<string, any>>;
+    storyCarryOverNewChat?(options?: { includeFacts?: boolean; includeSummaries?: boolean; includeJournal?: boolean; keepRecentMessages?: number; uncoveredMode?: 'carry' | 'stage'; summarizePending?: boolean }): Promise<Record<string, any>>;
+    storyPackCarryOver?(options?: { includeFacts?: boolean; includeSummaries?: boolean; includeJournal?: boolean; uncoveredMode?: 'carry' | 'stage'; crossStage?: boolean }): Promise<Record<string, any>>;
+    storyApplyCarryOver?(options?: { includeSummaries?: boolean; includeFacts?: boolean; includeJournal?: boolean; crossStage?: boolean; mode?: 'auto' | 'merge' | 'replace'; alignCharacterName?: boolean; keepCapsule?: boolean }): Promise<Record<string, any>>;
+    storyClearCarryOver?(): Promise<Record<string, any>>;
     storyDeleteSummary?(options: { hash: string }): Promise<Record<string, any>>;
     storyUndoSummary?(): Promise<Record<string, any>>;
     storyHideFloors?(options: { action: 'hideCovered' | 'hideBeforeRecent' | 'restoreAll' | 'restoreAuto' | 'rangeHide' | 'rangeRestore'; preserveRecent?: number; range?: string }): Promise<Record<string, any>>;

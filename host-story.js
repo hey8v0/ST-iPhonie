@@ -72,7 +72,7 @@ import { createWorkflowOverviewModel } from './core/story/features/workflow-over
 import { createFactsController } from './core/story/features/facts-controller.js';
 import { renderFactsSection } from './core/story/facts/injection.js';
 import { cleanFloorEvidenceText } from './core/story/facts/evidence.js';
-import { allCardMilestones, effectiveMilestoneText, factFields, factFieldHints, factKindLabels, factKinds, normalizeFactSettings, sameSwipeVariant } from './core/story/facts/model.js';
+import { allCardMilestones, effectiveMilestoneText, factFields, factFieldHints, factKindLabels, factKinds, normalizeFactSettings, normalizeName, sameSwipeVariant } from './core/story/facts/model.js';
 import { replayLedger } from './core/story/rp-core/ledger.js';
 import { applyDomainFact } from './core/story/rp-core/domain.js';
 import { currentInformation } from './core/story/rp-core/current-information.js';
@@ -84,6 +84,7 @@ import { roughTokens } from './core/ledger.js';
 
 export const STORY_STORAGE_KEY = 'bakemonoMemory';
 export const STORY_INJECTION_KEY = 'bakemono_memory';
+const STORY_CARRY_CAPSULE_KEY = 'st_iphonie_story_carry_capsule_v1';
 
 const PROMPT_TYPES = Object.freeze({ NONE: -1, IN_PROMPT: 0, IN_CHAT: 1, BEFORE_PROMPT: 2 });
 const PROMPT_ROLES = Object.freeze({ SYSTEM: 0, USER: 1, ASSISTANT: 2 });
@@ -381,6 +382,151 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   const MAX_STORY_DIAGNOSTICS = 80;
   const stateOwners = new WeakMap();
   let lastVerifiedSnapshot = null;
+  let memoryCarryCapsule = null;
+  let cachedCarryCapsuleRaw = null;
+
+  function readCarryOverCapsule() {
+    const storage = getRecoveryStorage();
+    if (storage) {
+      try {
+        const raw = storage.getItem(STORY_CARRY_CAPSULE_KEY);
+        if (raw) {
+          if (raw === cachedCarryCapsuleRaw && memoryCarryCapsule) return memoryCarryCapsule;
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object' && parsed.version === 1) {
+            cachedCarryCapsuleRaw = raw;
+            memoryCarryCapsule = parsed;
+            return parsed;
+          }
+        } else if (!memoryCarryCapsule?._memoryOnly) {
+          cachedCarryCapsuleRaw = null;
+          memoryCarryCapsule = null;
+          return null;
+        }
+      } catch {
+        /* ignore corrupted storage and fall back to memory capsule if any */
+      }
+    }
+    return memoryCarryCapsule && memoryCarryCapsule.version === 1 ? memoryCarryCapsule : null;
+  }
+
+  function writeCarryOverCapsule(payload) {
+    const clean = { ...payload, version: 1 };
+    delete clean._memoryOnly;
+    const storage = getRecoveryStorage();
+    if (!storage) {
+      memoryCarryCapsule = { ...clean, _memoryOnly: true };
+      cachedCarryCapsuleRaw = null;
+      return true;
+    }
+    try {
+      const serialized = JSON.stringify(clean);
+      storage.setItem(STORY_CARRY_CAPSULE_KEY, serialized);
+      cachedCarryCapsuleRaw = serialized;
+      memoryCarryCapsule = clean;
+      return true;
+    } catch {
+      memoryCarryCapsule = { ...clean, _memoryOnly: true };
+      cachedCarryCapsuleRaw = null;
+      return false;
+    }
+  }
+
+  function deleteCarryOverCapsule() {
+    memoryCarryCapsule = null;
+    cachedCarryCapsuleRaw = null;
+    const storage = getRecoveryStorage();
+    if (storage) {
+      try { storage.removeItem(STORY_CARRY_CAPSULE_KEY); } catch { /* ignore */ }
+    }
+  }
+
+  function detectCharacterRenameCandidate(capsule, currentCardName, isGroup = false) {
+    if (isGroup || !capsule || !Array.isArray(capsule.facts?.cards)) return null;
+    const fromCard = String(capsule.sourceCardName || '').trim();
+    const toCard = String(currentCardName || '').trim();
+    const normFrom = normalizeName(fromCard);
+    const normTo = normalizeName(toCard);
+    if (!normFrom || !normTo || normFrom === normTo) return null;
+    const activePeople = capsule.facts.cards.filter(c => c && c.kind === 'person' && c.status !== 'retired');
+    if (activePeople.some(c => normalizeName(c.name) === normTo)) return null;
+    const matched = activePeople.find(c => normalizeName(c.name) === normFrom);
+    if (!matched) return null;
+    return {
+      cardId: matched.id,
+      fromName: matched.name,
+      toName: toCard,
+    };
+  }
+
+  function inspectTargetExistingMemory(ctx = getCtx(), currentState = null) {
+    const meta = ctx?.chatMetadata || null;
+    const chatList = Array.isArray(ctx?.chat) ? ctx.chat : [];
+    const visibleMessages = chatList.filter(m => m && !m.is_system && String(m.mes || '').trim()).length;
+    const rawStored = currentState || meta?.[STORY_STORAGE_KEY] || null;
+    const usableState = rawStored && typeof rawStored === 'object' && !isRawStoredStateForeign(rawStored, ctx, meta, chatList)
+      ? rawStored
+      : null;
+    const summaryCount = usableState
+      ? (usableState.epicSummaries || []).length + (usableState.stageSummaries || []).length + (usableState.storySummaries || []).length
+      : 0;
+    const factCount = usableState
+      ? (usableState.facts?.cards || []).filter(c => c && c.status !== 'retired').length
+      : 0;
+    const rawJournal = meta?.stIphonieJournal && typeof meta.stIphonieJournal === 'object' ? meta.stIphonieJournal : null;
+    const hasJournal = Boolean(
+      rawJournal
+      && ((rawJournal.items || []).length || (rawJournal.quests || []).length || (rawJournal.places || []).length)
+    );
+    return {
+      summaryCount,
+      factCount,
+      hasMemory: summaryCount > 0 || factCount > 0,
+      hasJournal,
+      visibleMessages,
+    };
+  }
+
+  function getCarryOverCapsuleSummary(ctx = getCtx(), currentState = null) {
+    const capsule = readCarryOverCapsule();
+    if (!capsule) return null;
+    const currentChatId = getChatIdentity();
+    const currentScope = resolveChatScope(ctx);
+    const isGroup = Boolean(ctx?.groupId !== undefined && ctx?.groupId !== null && ctx.groupId !== '');
+    const currentCardName = String(ctx?.name2 || ctx?.characters?.[ctx?.characterId]?.name || (isGroup ? '群聊' : '') || '').trim();
+    const epicCount = (capsule.summaries?.epic || []).length;
+    const stageCount = (capsule.summaries?.stage || []).length;
+    const uncoveredCount = (capsule.summaries?.story || []).length;
+    const summaryCount = epicCount + stageCount + uncoveredCount;
+    const factCount = (capsule.facts?.cards || []).filter(c => c && c.status !== 'retired').length;
+    const journalItemCount = (capsule.journal?.items || []).length;
+    const journalQuestCount = (capsule.journal?.quests || []).length;
+    const journalPlaceCount = (capsule.journal?.places || []).length;
+    return {
+      id: capsule.id || '',
+      createdAt: capsule.createdAt || '',
+      sourceCardName: capsule.sourceCardName || '原角色卡',
+      sourceChatId: capsule.sourceChatId || '',
+      sourceScope: capsule.sourceScope || '',
+      isSameChat: Boolean(currentChatId && capsule.sourceChatId && capsule.sourceChatId === currentChatId),
+      isSameCard: Boolean(currentScope && capsule.sourceScope && capsule.sourceScope === currentScope),
+      crossStage: capsule.crossStage !== false,
+      hasSummaries: summaryCount > 0,
+      hasFacts: factCount > 0,
+      hasJournal: Boolean(capsule.journal),
+      summaryCount,
+      stageCount: epicCount + stageCount,
+      uncoveredCount,
+      factCount,
+      journalItemCount,
+      journalQuestCount,
+      journalPlaceCount,
+      stagedBeforeCarry: Number(capsule.stagedBeforeCarry || 0),
+      persisted: capsule._memoryOnly !== true,
+      renameCandidate: detectCharacterRenameCandidate(capsule, currentCardName, isGroup),
+      targetExisting: inspectTargetExistingMemory(ctx, currentState),
+    };
+  }
 
   function recordStoryDiagnostic(stage, detail = {}) {
     const ownership = captureChatOwnership(getCtx(), getChatMetadata(), getChat());
@@ -2270,6 +2416,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const conflict = isConflicted();
     const presetsMeta = listPresetsMeta();
     const autoActivateNewChats = isAutoActivateEnabled();
+    const carryCapsule = getCarryOverCapsuleSummary(ctx);
     if (conflict || !chatOpen) {
       return {
         conflict,
@@ -2280,6 +2427,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         hasExistingData: hasExistingData(),
         hasGlobalConfig: presetsMeta.hasGlobalConfig,
         presets: presetsMeta,
+        carryCapsule,
         busy: isBusy,
         status: lastStatusText,
         phoneEmbedReady: phoneEmbedBridge.isReady(),
@@ -2295,6 +2443,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         hasExistingData: hasExistingData(),
         hasGlobalConfig: presetsMeta.hasGlobalConfig,
         presets: presetsMeta,
+        carryCapsule,
         messageCount: getChat().filter(m => m && !m.is_system).length,
         busy: isBusy,
         status: lastStatusText,
@@ -2442,6 +2591,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       mode: detectMode(state),
       hasGlobalConfig: presetsMeta.hasGlobalConfig,
       presets: presetsMeta,
+      carryCapsule: getCarryOverCapsuleSummary(ctx, state),
       busy: Boolean(isBusy || syncing),
       status: syncing
         ? '正在同步当前存档状态，已有记忆已受保护…'
@@ -3552,15 +3702,15 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   }
 
   /**
-   * 带着当前聊天的浓缩长期记忆与事实卡片，为当前角色/群聊开启一个全新清爽的聊天窗口。
-   * 原聊天完整留在历史记录中，新窗口以干净的楼层基线承接前情，不会再因为几百上千楼卡顿。
+   * 打包当前聊天的记忆快照，供「本卡开新窗」与「跨卡记忆胶囊」共用。
    */
-  async function carryOverToNewChat({
+  async function prepareCarryOverSource({
     includeFacts = true,
     includeSummaries = true,
     includeJournal = true,
-    keepRecentMessages = 2,
+    keepRecentMessages = 0,
     uncoveredMode = 'carry',
+    sourceRangeLabel = '前情继承',
   } = {}) {
     const state = requireActive();
     const oldCtx = getCtx();
@@ -3568,11 +3718,19 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const oldMeta = getChatMetadata();
     const oldChat = [...getChat()];
     const nowIso = new Date().toISOString();
+    const isGroup = Boolean(oldCtx?.groupId !== undefined && oldCtx?.groupId !== null && oldCtx.groupId !== '');
+    const sourceCardName = String(
+      oldCtx?.name2
+      || oldCtx?.characters?.[oldCtx?.characterId]?.name
+      || (isGroup ? (oldCtx?.groups?.find?.(g => String(g?.id) === String(oldCtx.groupId))?.name || '群聊') : '')
+      || ''
+    ).trim();
+    const sourceScope = resolveChatScope(oldCtx);
 
     // Always scan the current chat using the user's configured custom tags / rules so no custom summary blocks are missed.
     scanBakemonoBlocks({ persist: false, render: false });
 
-    // Optional: consolidate uncovered recent summaries (including custom-tagged blocks) into stage summary before opening the new window.
+    // Optional: consolidate uncovered recent summaries (including custom-tagged blocks) into stage summary before carrying over.
     let stagedBeforeCarry = 0;
     const normalizedUncoveredMode = uncoveredMode === 'stage' ? 'stage' : 'carry';
     if (includeSummaries && normalizedUncoveredMode === 'stage') {
@@ -3606,7 +3764,6 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       }
     }
 
-    // 1. Snapshot clean, decoupled memory payload before leaving the old chat
     const configPayload = getConfigPayloadFromState(state);
     const rawCarriedFacts = includeFacts ? clone(factsController.facts(state)) : null;
     const oldSourceChatId = String(oldIdentity || resolveChatId(oldCtx) || 'previous-chat').trim();
@@ -3657,7 +3814,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           sourceEnd: 0,
           createdAt: item.createdAt || nowIso,
           updatedAt: nowIso,
-          metadata: { ...(item.metadata || {}), carriedOver: true, level, sourceRange: '前情继承' },
+          metadata: { ...(item.metadata || {}), carriedOver: true, level, sourceRange: sourceRangeLabel },
         };
       };
       const epics = (getActiveEpicMemoryBlocks(state) || []).map(item => makeCarried(item, blockTypes.EPIC)).filter(Boolean);
@@ -3688,7 +3845,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     // avoid double-injecting the same floor summary in both carriedSummaries.story and the copied tail message text.
     if (includeSummaries && tailFloorIdSet.size > 0 && configPayload.memoryStrategy !== memoryStrategies.GENERIC) {
       carriedSummaries.story = carriedSummaries.story.filter(item => {
-        const origin = uncoveredMode !== 'stage'
+        const origin = normalizedUncoveredMode !== 'stage'
           ? getUnsummarizedStoryBlocks({ includeCovered: false }).find(b => item.hash === getHash(`carry|${blockTypes.STORY}|${item.level}|${b.hash || String(b.content || '').trim()}`))
           : null;
         if (!origin) return true;
@@ -3718,6 +3875,809 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const carriedJournal = includeJournal && oldMeta?.stIphonieJournal && typeof oldMeta.stIphonieJournal === 'object'
       ? { ...clone(oldMeta.stIphonieJournal), extractedFloor: -1, updatedAt: Date.now() }
       : null;
+
+    return {
+      oldCtx,
+      oldIdentity,
+      oldMeta,
+      oldSourceChatId,
+      sourceCardName,
+      sourceScope,
+      nowIso,
+      stagedBeforeCarry,
+      configPayload,
+      rawCarriedFacts,
+      getOldFloorFp,
+      carriedSummaries,
+      tailEntries,
+      tailMessages,
+      carriedJournal,
+    };
+  }
+
+  function remapCarriedFactsPayload(rawCarriedFacts, {
+    oldSourceChatId,
+    getOldFloorFp,
+    carriedFloorMap = new Map(),
+    liveFpForNewFloor = () => null,
+  } = {}) {
+    if (!rawCarriedFacts || typeof rawCarriedFacts !== 'object') return null;
+    const isEvidenceValidInOldChat = item => {
+      if (!item || typeof item !== 'object') return false;
+      if (item.stale === true) return false;
+      if (!Number.isInteger(item.floor)) return true;
+      const oldFp = typeof getOldFloorFp === 'function' ? getOldFloorFp(item.floor) : null;
+      if (!oldFp) return false;
+      if (item.textHash && oldFp.textHash !== item.textHash) return false;
+      if (typeof item.swipeKey === 'string' && item.swipeKey && !sameSwipeVariant(item.swipeKey, oldFp.swipeKey)) {
+        return false;
+      }
+      return true;
+    };
+    const remapEvidenceOrMilestone = item => {
+      if (!item || typeof item !== 'object') return item;
+      const next = { ...item };
+      if (Number.isInteger(next.floor)) {
+        const oldFloor = next.floor;
+        const validBeforeCarry = isEvidenceValidInOldChat(item);
+        if (carriedFloorMap.has(oldFloor)) {
+          const mappedFloor = carriedFloorMap.get(oldFloor);
+          const liveFp = liveFpForNewFloor(mappedFloor);
+          if (validBeforeCarry) {
+            next.floor = mappedFloor;
+            delete next.sourceChatId;
+            delete next.sourceFloor;
+            delete next.stale;
+            if (liveFp) {
+              next.textHash = liveFp.textHash;
+              next.swipeKey = liveFp.swipeKey;
+            }
+          } else {
+            // Evidence was already stale/mismatched against the edited old floor:
+            // never overwrite textHash/swipeKey with the edited floor's fingerprint,
+            // so invalidated evidence & milestones stay stale instead of resurrecting as verified facts.
+            next.stale = true;
+            const wouldAccidentalMatch = Boolean(
+              liveFp
+              && next.textHash
+              && liveFp.textHash === next.textHash
+              && (!next.swipeKey || sameSwipeVariant(next.swipeKey, liveFp.swipeKey))
+            );
+            if (wouldAccidentalMatch) {
+              next.sourceChatId = next.sourceChatId || oldSourceChatId;
+              next.sourceFloor = Number.isInteger(next.sourceFloor) ? next.sourceFloor : oldFloor;
+              next.floor = null;
+            } else {
+              next.floor = mappedFloor;
+              delete next.sourceChatId;
+              delete next.sourceFloor;
+            }
+          }
+        } else {
+          // Preserve origin chat + floor provenance without pointing to a nonexistent floor in the new chat,
+          // so carried-over verified evidence & milestones stay valid and recallable instead of turning stale.
+          next.sourceChatId = next.sourceChatId || oldSourceChatId;
+          next.sourceFloor = Number.isInteger(next.sourceFloor) ? next.sourceFloor : oldFloor;
+          next.floor = null;
+          if (!validBeforeCarry) next.stale = true;
+        }
+      }
+      return next;
+    };
+    const f = clone(rawCarriedFacts);
+    f.lastIntegratedFloor = -1;
+    f.integrated = {};
+    f.history = [];
+    f.conflicts = [];
+    f.doneStages = [];
+    f.deepDoneStages = [];
+    f.lastRunAt = null;
+    f.lastActivityAt = null;
+    // Never compare old-chat reflection floor numbers against new-chat floor numbers:
+    // remap only floors physically carried into the new chat, dropping unmapped old-chat floors.
+    if (f.reflection && typeof f.reflection === 'object') {
+      if (f.reflection.asOf && typeof f.reflection.asOf === 'object') {
+        const nextRefAsOf = {};
+        for (const [k, fl] of Object.entries(f.reflection.asOf)) {
+          if (Number.isInteger(fl) && carriedFloorMap.has(fl)) nextRefAsOf[k] = carriedFloorMap.get(fl);
+        }
+        if (Object.keys(nextRefAsOf).length) f.reflection.asOf = nextRefAsOf;
+        else delete f.reflection.asOf;
+      }
+      if (f.reflection.evidence && typeof f.reflection.evidence === 'object') {
+        const nextRefEv = {};
+        for (const [k, ev] of Object.entries(f.reflection.evidence)) {
+          if (!ev || typeof ev !== 'object') continue;
+          const nextEv = { ...ev };
+          if (Array.isArray(ev.sources)) {
+            nextEv.sources = ev.sources.map(remapEvidenceOrMilestone).filter(Boolean);
+          }
+          if (Array.isArray(ev.segments)) {
+            nextEv.segments = ev.segments.map(seg => {
+              if (!seg || typeof seg !== 'object') return seg;
+              const nextSeg = { ...seg };
+              if (Array.isArray(seg.sources)) {
+                nextSeg.sources = seg.sources.map(remapEvidenceOrMilestone).filter(Boolean);
+                if (nextSeg.sources.length && nextSeg.sources.every(s => s.stale)) nextSeg.stale = true;
+                else delete nextSeg.stale;
+              }
+              return nextSeg;
+            });
+          }
+          if (!nextEv.userLocked) {
+            if (Array.isArray(nextEv.segments) && nextEv.segments.length) {
+              if (nextEv.segments.every(s => s?.stale)) nextEv.stale = true;
+              else delete nextEv.stale;
+            } else if (Array.isArray(nextEv.sources) && nextEv.sources.length) {
+              if (nextEv.sources.every(s => s?.stale)) nextEv.stale = true;
+              else delete nextEv.stale;
+            }
+          }
+          nextRefEv[k] = nextEv;
+        }
+        if (Object.keys(nextRefEv).length) f.reflection.evidence = nextRefEv;
+        else delete f.reflection.evidence;
+      }
+    }
+    const remapFieldEvidenceEntry = (ev, locked = false) => {
+      if (!ev || typeof ev !== 'object') return ev;
+      const nextEv = remapEvidenceOrMilestone(ev);
+      if (Array.isArray(ev.sources) && ev.sources.length) {
+        nextEv.sources = ev.sources.map(remapEvidenceOrMilestone).filter(Boolean);
+        if (!locked && nextEv.sources.every(s => s?.stale === true)) nextEv.stale = true;
+        else delete nextEv.stale;
+      }
+      if (Array.isArray(ev.segments) && ev.segments.length) {
+        nextEv.segments = ev.segments.map(seg => {
+          if (!seg || typeof seg !== 'object') return seg;
+          const nextSeg = remapEvidenceOrMilestone(seg);
+          if (Array.isArray(seg.sources) && seg.sources.length) {
+            nextSeg.sources = seg.sources.map(remapEvidenceOrMilestone).filter(Boolean);
+            if (!locked && !nextSeg.userLocked && nextSeg.sources.every(s => s?.stale === true)) nextSeg.stale = true;
+            else delete nextSeg.stale;
+          }
+          if (locked || nextSeg.userLocked) delete nextSeg.stale;
+          return nextSeg;
+        });
+        const allSegsStale = !locked && nextEv.segments.every(s => s?.stale === true && !s?.userLocked);
+        const latestValidSeg = [...nextEv.segments].reverse().find(s => !(s?.stale === true && !s?.userLocked));
+        if (latestValidSeg?.quote) nextEv.quote = latestValidSeg.quote;
+        else if (allSegsStale) delete nextEv.quote;
+        if (allSegsStale) nextEv.stale = true;
+        else delete nextEv.stale;
+      }
+      return nextEv;
+    };
+    const remapMilestone = ms => {
+      const nextMs = remapFieldEvidenceEntry(ms, false);
+      if (nextMs && typeof nextMs === 'object') {
+        if (nextMs.fromEvidence && typeof nextMs.fromEvidence === 'object') {
+          nextMs.fromEvidence = remapFieldEvidenceEntry(nextMs.fromEvidence, nextMs.fromUserLocked === true);
+        }
+        const effBody = effectiveMilestoneText(nextMs);
+        if (effBody) nextMs.text = effBody;
+      }
+      return nextMs;
+    };
+    f.cards = (f.cards || []).map(card => {
+      const nextFloors = (card.floors || [])
+        .filter(fl => carriedFloorMap.has(fl))
+        .map(fl => carriedFloorMap.get(fl));
+      const nextCausal = (card.causalFloors || [])
+        .filter(fl => carriedFloorMap.has(fl))
+        .map(fl => carriedFloorMap.get(fl));
+      const nextAsOf = {};
+      for (const [k, fl] of Object.entries(card.asOf || {})) {
+        if (carriedFloorMap.has(fl)) nextAsOf[k] = carriedFloorMap.get(fl);
+      }
+      const userFieldSet = new Set(Array.isArray(card.userFields) ? card.userFields : []);
+      const nextFieldEvidence = card.fieldEvidence && typeof card.fieldEvidence === 'object'
+        ? Object.fromEntries(Object.entries(card.fieldEvidence).map(([k, ev]) => [k, remapFieldEvidenceEntry(ev, userFieldSet.has(k))]))
+        : undefined;
+      const nextMilestones = Array.isArray(card.milestones)
+        ? card.milestones.map(remapMilestone)
+        : undefined;
+      const nextMilestoneArchive = Array.isArray(card.milestoneArchive)
+        ? card.milestoneArchive.map(remapMilestone)
+        : undefined;
+      return {
+        ...card,
+        carriedOver: true,
+        floors: nextFloors,
+        asOf: nextAsOf,
+        causalFloors: nextCausal,
+        ...(nextFieldEvidence ? { fieldEvidence: nextFieldEvidence } : {}),
+        ...(nextMilestones ? { milestones: nextMilestones } : {}),
+        ...(nextMilestoneArchive ? { milestoneArchive: nextMilestoneArchive } : {}),
+        timeline: (card.timeline || []).map(t => {
+          const rawFloors = Array.isArray(t.floors) ? t.floors.filter(Number.isInteger) : [];
+          const mappedFloors = [];
+          const unmappedFloors = [];
+          for (const fl of rawFloors) {
+            if (carriedFloorMap.has(fl)) mappedFloors.push(carriedFloorMap.get(fl));
+            else unmappedFloors.push(fl);
+          }
+          const hasLocalFloor = Number.isInteger(t.floor) && carriedFloorMap.has(t.floor);
+          const mappedFloor = hasLocalFloor ? carriedFloorMap.get(t.floor) : null;
+          const nextT = {
+            ...t,
+            floor: mappedFloor,
+            past: true,
+          };
+          if (mappedFloors.length) {
+            nextT.floors = [...new Set(mappedFloors)].sort((a, b) => a - b);
+          } else {
+            delete nextT.floors;
+          }
+          const prevSourceFloors = Array.isArray(t.sourceFloors) ? t.sourceFloors.filter(Number.isInteger) : [];
+          const unmappedFloor = Number.isInteger(t.floor) && !hasLocalFloor ? t.floor : null;
+          const mergedSourceFloors = [...new Set([...prevSourceFloors, ...unmappedFloors, ...(unmappedFloor != null ? [unmappedFloor] : [])])].sort((a, b) => a - b);
+          if (mergedSourceFloors.length || t.sourceChatId) {
+            nextT.sourceChatId = t.sourceChatId || oldSourceChatId;
+            if (Number.isInteger(t.sourceFloor)) nextT.sourceFloor = t.sourceFloor;
+            else if (unmappedFloor != null) nextT.sourceFloor = unmappedFloor;
+            if (mergedSourceFloors.length) nextT.sourceFloors = mergedSourceFloors;
+          }
+          if (t.fromEvidence && typeof t.fromEvidence === 'object') {
+            nextT.fromEvidence = remapFieldEvidenceEntry(t.fromEvidence, t.fromUserLocked === true);
+          }
+          if (t.toEvidence && typeof t.toEvidence === 'object') {
+            nextT.toEvidence = remapFieldEvidenceEntry(t.toEvidence, t.toUserLocked === true);
+          }
+          return nextT;
+        }),
+      };
+    });
+    return f;
+  }
+
+  function applyCrossStageFactsTransform(factsPayload, { sourceChatId = '' } = {}) {
+    if (!factsPayload || typeof factsPayload !== 'object') return factsPayload;
+    const out = clone(factsPayload);
+    out.cards = (out.cards || []).map(card => {
+      if (!card || card.kind !== 'person') return card;
+      const userFieldSet = new Set(Array.isArray(card.userFields) ? card.userFields : []);
+      if (userFieldSet.has('处境')) return card;
+      const oldSituation = String(card.fields?.['处境'] || '').trim();
+      if (!oldSituation) return card;
+      const nextCard = { ...card, fields: { ...(card.fields || {}) } };
+      const oldEv = card.fieldEvidence?.['处境'];
+      const oldConf = card.fieldConfidence?.['处境'];
+      if (!oldEv?.stale) {
+        const timeline = Array.isArray(card.timeline) ? [...card.timeline] : [];
+        const alreadyArchived = timeline.some(t => t && t.field === '处境' && String(t.from || '').trim() === oldSituation && t.past === true);
+        if (!alreadyArchived) {
+          timeline.push({
+            field: '处境',
+            from: oldSituation,
+            to: '',
+            floor: null,
+            past: true,
+            ...(sourceChatId ? { sourceChatId } : {}),
+            ...(Number.isInteger(oldEv?.sourceFloor) ? { sourceFloor: oldEv.sourceFloor } : {}),
+            ...(oldEv && typeof oldEv === 'object' ? { fromEvidence: clone(oldEv) } : {}),
+            ...(oldConf ? { fromConfidence: oldConf } : {}),
+          });
+        }
+        nextCard.timeline = timeline;
+      }
+      delete nextCard.fields['处境'];
+      if (nextCard.fieldEvidence && typeof nextCard.fieldEvidence === 'object') {
+        nextCard.fieldEvidence = { ...nextCard.fieldEvidence };
+        delete nextCard.fieldEvidence['处境'];
+      }
+      if (nextCard.fieldConfidence && typeof nextCard.fieldConfidence === 'object') {
+        nextCard.fieldConfidence = { ...nextCard.fieldConfidence };
+        delete nextCard.fieldConfidence['处境'];
+      }
+      return nextCard;
+    });
+    return out;
+  }
+
+  function applyCharacterRenameAlignment(factsPayload, { fromName, toName } = {}) {
+    if (!factsPayload || typeof factsPayload !== 'object') return { facts: factsPayload, renamed: false };
+    const cleanFrom = String(fromName || '').trim();
+    const cleanTo = String(toName || '').trim();
+    const normFrom = normalizeName(cleanFrom);
+    const normTo = normalizeName(cleanTo);
+    if (!normFrom || !normTo || normFrom === normTo) return { facts: factsPayload, renamed: false };
+    const out = clone(factsPayload);
+    const cards = Array.isArray(out.cards) ? out.cards : [];
+    const activePeople = cards.filter(c => c && c.kind === 'person' && c.status !== 'retired');
+    if (activePeople.some(c => normalizeName(c.name) === normTo)) return { facts: out, renamed: false };
+    const targetPerson = activePeople.find(c => normalizeName(c.name) === normFrom);
+    if (!targetPerson) return { facts: out, renamed: false };
+    const prevName = targetPerson.name;
+    targetPerson.name = cleanTo;
+    const aliases = Array.isArray(targetPerson.aliases) ? [...targetPerson.aliases] : [];
+    if (!aliases.some(a => normalizeName(a) === normalizeName(prevName))) aliases.unshift(prevName);
+    targetPerson.aliases = aliases.filter(a => normalizeName(a) && normalizeName(a) !== normTo);
+    for (const card of cards) {
+      if (!card || card.kind !== 'relationship') continue;
+      if (typeof card.fields?.['双方'] === 'string' && card.fields['双方'].trim()) {
+        const parts = card.fields['双方'].split(/(\s*(?:与|和|、|&|\/)\s*)/);
+        let changed = false;
+        const nextParts = parts.map(part => {
+          if (normalizeName(part) === normFrom) { changed = true; return cleanTo; }
+          return part;
+        });
+        if (changed) card.fields['双方'] = nextParts.join('');
+      }
+      if (typeof card.name === 'string' && card.name.includes(prevName)) {
+        const relAliases = Array.isArray(card.aliases) ? [...card.aliases] : [];
+        if (!relAliases.some(a => normalizeName(a) === normalizeName(card.name))) relAliases.push(card.name);
+        card.name = card.name.split(prevName).join(cleanTo);
+        card.aliases = relAliases.filter(a => normalizeName(a) && normalizeName(a) !== normalizeName(card.name));
+      }
+    }
+    return { facts: out, renamed: true, fromName: prevName, toName: cleanTo };
+  }
+
+  function applyCrossStageJournalTransform(journalPayload) {
+    if (!journalPayload || typeof journalPayload !== 'object') return null;
+    const out = clone(journalPayload);
+    out.world = { time: '', weather: '', location: '' };
+    out.extractedFloor = -1;
+    delete out.extractedFloorAnchor;
+    if (Array.isArray(out.places)) {
+      out.places = out.places.map(p => (p && typeof p === 'object' ? { ...p, isCurrent: false } : p));
+    }
+    return out;
+  }
+
+  function mergeCarriedSummariesList(existingList = [], carriedList = []) {
+    const existing = Array.isArray(existingList) ? existingList : [];
+    const carried = Array.isArray(carriedList) ? carriedList : [];
+    if (!carried.length) return [...existing];
+    const existingHashes = new Set(existing.map(item => item?.hash).filter(Boolean));
+    const added = [];
+    const seen = new Set();
+    for (const item of carried) {
+      if (!item || !item.hash || existingHashes.has(item.hash) || seen.has(item.hash)) continue;
+      seen.add(item.hash);
+      added.push(clone(item));
+    }
+    return [...added, ...existing];
+  }
+
+  function mergeCarriedFactsIntoState(existingFacts, carriedFacts) {
+    const base = clone(existingFacts || {});
+    if (!Array.isArray(base.cards)) base.cards = [];
+    if (!carriedFacts || typeof carriedFacts !== 'object') return base;
+    const usedIds = new Set(base.cards.map(c => c?.id).filter(Boolean));
+    const findExistingCard = incoming => {
+      const nName = normalizeName(incoming?.name);
+      if (!nName) return null;
+      return base.cards.find(c => {
+        if (!c || c.kind !== incoming.kind) return false;
+        if (normalizeName(c.name) === nName) return true;
+        if (['person', 'place', 'item'].includes(c.kind) && Array.isArray(c.aliases)) {
+          return c.aliases.some(a => normalizeName(a) === nName);
+        }
+        return false;
+      }) || null;
+    };
+    for (const incoming of carriedFacts.cards || []) {
+      if (!incoming || typeof incoming !== 'object') continue;
+      const match = findExistingCard(incoming);
+      if (match) {
+        const lockedSet = new Set(Array.isArray(match.userFields) ? match.userFields : []);
+        if (!match.fields || typeof match.fields !== 'object') match.fields = {};
+        for (const [k, v] of Object.entries(incoming.fields || {})) {
+          if (lockedSet.has(k)) continue;
+          if (String(match.fields[k] || '').trim()) continue;
+          if (!String(v || '').trim()) continue;
+          match.fields[k] = v;
+          if (incoming.fieldEvidence?.[k]) {
+            if (!match.fieldEvidence || typeof match.fieldEvidence !== 'object') match.fieldEvidence = {};
+            match.fieldEvidence[k] = clone(incoming.fieldEvidence[k]);
+          }
+          if (incoming.fieldConfidence?.[k]) {
+            if (!match.fieldConfidence || typeof match.fieldConfidence !== 'object') match.fieldConfidence = {};
+            match.fieldConfidence[k] = incoming.fieldConfidence[k];
+          }
+        }
+        if (Array.isArray(incoming.aliases) && incoming.aliases.length) {
+          const curAliases = Array.isArray(match.aliases) ? [...match.aliases] : [];
+          for (const a of incoming.aliases) {
+            const na = normalizeName(a);
+            if (!na || na === normalizeName(match.name) || curAliases.some(x => normalizeName(x) === na)) continue;
+            curAliases.push(a);
+          }
+          match.aliases = curAliases;
+        }
+        if (Array.isArray(incoming.timeline) && incoming.timeline.length) {
+          const curTl = Array.isArray(match.timeline) ? [...match.timeline] : [];
+          const tlKey = t => `${t?.field || ''}|${t?.from || ''}|${t?.to || ''}|${t?.sourceChatId || ''}|${t?.sourceFloor ?? ''}`;
+          const seenTl = new Set(curTl.map(tlKey));
+          const prepended = [];
+          for (const t of incoming.timeline) {
+            const key = tlKey(t);
+            if (seenTl.has(key)) continue;
+            seenTl.add(key);
+            prepended.push({ ...clone(t), past: true });
+          }
+          match.timeline = [...prepended, ...curTl];
+        }
+        for (const listKey of ['milestones', 'milestoneArchive']) {
+          if (!Array.isArray(incoming[listKey]) || !incoming[listKey].length) continue;
+          const curList = Array.isArray(match[listKey]) ? [...match[listKey]] : [];
+          const msKey = m => `${m?.field || ''}|${m?.text || ''}|${m?.sourceChatId || ''}|${m?.sourceFloor ?? ''}`;
+          const seenMs = new Set(curList.map(msKey));
+          for (const m of incoming[listKey]) {
+            const key = msKey(m);
+            if (seenMs.has(key)) continue;
+            seenMs.add(key);
+            curList.push(clone(m));
+          }
+          match[listKey] = curList;
+        }
+      } else {
+        const copy = clone(incoming);
+        copy.carriedOver = true;
+        if (!copy.id || usedIds.has(copy.id)) {
+          copy.id = `carry-${getHash(`${copy.kind}|${copy.name}|${usedIds.size}`)}`;
+        }
+        usedIds.add(copy.id);
+        base.cards.push(copy);
+      }
+    }
+    if (carriedFacts.reflection && typeof carriedFacts.reflection === 'object') {
+      if (!base.reflection || typeof base.reflection !== 'object') base.reflection = {};
+      for (const k of ['mainline', 'arcs', 'tensions', 'threads']) {
+        if (!String(base.reflection[k] || '').trim() && String(carriedFacts.reflection[k] || '').trim()) {
+          base.reflection[k] = carriedFacts.reflection[k];
+          if (carriedFacts.reflection.evidence?.[k]) {
+            if (!base.reflection.evidence || typeof base.reflection.evidence !== 'object') base.reflection.evidence = {};
+            base.reflection.evidence[k] = clone(carriedFacts.reflection.evidence[k]);
+          }
+        }
+      }
+    }
+    return base;
+  }
+
+  function mergeCarriedJournalIntoMeta(existingJournal, carriedJournal) {
+    if (!carriedJournal || typeof carriedJournal !== 'object') return existingJournal;
+    if (!existingJournal || typeof existingJournal !== 'object') return clone(carriedJournal);
+    const merged = clone(existingJournal);
+    const mergeEntries = (cur = [], inc = [], isPlace = false) => {
+      const list = Array.isArray(cur) ? [...cur] : [];
+      const keyOf = e => normalizeName(e?.name || e?.title || e?.label || '');
+      const seen = new Set(list.map(keyOf).filter(Boolean));
+      for (const item of Array.isArray(inc) ? inc : []) {
+        if (!item || typeof item !== 'object') continue;
+        const k = keyOf(item);
+        if (k && seen.has(k)) continue;
+        if (k) seen.add(k);
+        list.push(isPlace ? { ...clone(item), isCurrent: false } : clone(item));
+      }
+      return list;
+    };
+    merged.items = mergeEntries(merged.items, carriedJournal.items, false);
+    merged.quests = mergeEntries(merged.quests, carriedJournal.quests, false);
+    merged.places = mergeEntries(merged.places, carriedJournal.places, true);
+    merged.updatedAt = Date.now();
+    return merged;
+  }
+
+  /**
+   * 方案 A：将当前窗口的长期记忆、事实卡与手账打包成跨卡「记忆胶囊」，
+   * 玩家手动切换到目标角色卡（并选好开场白）后可一键承接，不触碰原聊天也不覆盖新卡开场白。
+   */
+  async function packCarryOverCapsule({
+    includeFacts = true,
+    includeSummaries = true,
+    includeJournal = true,
+    uncoveredMode = 'carry',
+    crossStage = true,
+  } = {}) {
+    if (!includeFacts && !includeSummaries && !includeJournal) {
+      throw new Error('请至少勾选一项要打包的内容');
+    }
+    const prepared = await prepareCarryOverSource({
+      includeFacts,
+      includeSummaries,
+      includeJournal,
+      keepRecentMessages: 0,
+      uncoveredMode,
+      sourceRangeLabel: '前情继承（跨卡）',
+    });
+    const remappedFacts = prepared.rawCarriedFacts
+      ? remapCarriedFactsPayload(prepared.rawCarriedFacts, {
+          oldSourceChatId: prepared.oldSourceChatId,
+          getOldFloorFp: prepared.getOldFloorFp,
+          carriedFloorMap: new Map(),
+          liveFpForNewFloor: () => null,
+        })
+      : null;
+    const summaryCount = prepared.carriedSummaries.epic.length + prepared.carriedSummaries.stage.length + prepared.carriedSummaries.story.length;
+    const factCount = (remappedFacts?.cards || []).filter(c => c && c.status !== 'retired').length;
+    const hasJournal = Boolean(prepared.carriedJournal);
+    if (summaryCount === 0 && factCount === 0 && !hasJournal) {
+      throw new Error('当前窗口没有可打包的总结、事实卡或手账内容');
+    }
+    const capsulePayload = {
+      version: 1,
+      id: `capsule-${getHash(`${prepared.oldSourceChatId}|${prepared.nowIso}|${summaryCount}|${factCount}`)}`,
+      createdAt: prepared.nowIso,
+      sourceChatId: prepared.oldSourceChatId,
+      sourceIdentity: prepared.oldIdentity,
+      sourceScope: prepared.sourceScope,
+      sourceCardName: prepared.sourceCardName || '原角色卡',
+      crossStage: Boolean(crossStage),
+      stagedBeforeCarry: prepared.stagedBeforeCarry,
+      config: prepared.configPayload,
+      summaries: prepared.carriedSummaries,
+      facts: remappedFacts,
+      journal: prepared.carriedJournal,
+    };
+    const persisted = writeCarryOverCapsule(capsulePayload);
+    recordStoryDiagnostic('carry_capsule_packed', {
+      summaryCount,
+      factCount,
+      hasJournal,
+      crossStage: Boolean(crossStage),
+      persisted,
+    });
+    emitStory({ scope: RENDER_SCOPES.ALL, capsulePacked: true });
+    return {
+      capsule: getCarryOverCapsuleSummary(),
+      summaryCount,
+      stageCount: prepared.carriedSummaries.epic.length + prepared.carriedSummaries.stage.length,
+      uncoveredCarriedCount: prepared.carriedSummaries.story.length,
+      stagedBeforeCarry: prepared.stagedBeforeCarry,
+      factCount,
+      hasJournal,
+      persisted,
+    };
+  }
+
+  /**
+   * 方案 A：在目标角色卡的当前窗口承接已打包的跨卡「记忆胶囊」。
+   * - 绝不改动目标窗口的开场白或已有对话消息；
+   * - 目标窗口已有剧情记忆时默认安全合并（除非显式选择 mode: 'replace'）；
+   * - crossStage 模式下自动清空旧时间锚点与旧场景状态（将非锁定的旧「处境」归档进时间线），避免与新卡时间段设定冲突。
+   */
+  async function applyCarryOverCapsule({
+    includeSummaries = true,
+    includeFacts = true,
+    includeJournal = true,
+    crossStage = undefined,
+    mode = 'auto',
+    alignCharacterName = false,
+    keepCapsule = false,
+  } = {}) {
+    if (isConflicted()) throw new Error('检测到独立版「剧情剪辑台」正在运行，无法承接记忆');
+    if (!hasOpenChat()) throw new Error('请先打开目标角色卡的聊天窗口再承接记忆');
+    const capsule = readCarryOverCapsule();
+    if (!capsule) throw new Error('当前没有待承接的前情记忆胶囊，请先在原角色卡中打包');
+    chatGate.markLoadedIfSettled();
+    if (!chatGate.isReady()) throw new Error('当前聊天正在载入中，请稍候几秒再试');
+
+    const ctx = getCtx();
+    const meta = getChatMetadata();
+    if (!meta || typeof meta !== 'object') throw new Error('当前聊天元数据尚未就绪，请稍候再试');
+
+    const wantSummaries = Boolean(includeSummaries) && Boolean(
+      (capsule.summaries?.epic || []).length
+      || (capsule.summaries?.stage || []).length
+      || (capsule.summaries?.story || []).length
+    );
+    const wantFacts = Boolean(includeFacts) && Boolean(capsule.facts);
+    const wantJournal = Boolean(includeJournal) && Boolean(capsule.journal);
+    if (!wantSummaries && !wantFacts && !wantJournal) {
+      throw new Error('请至少勾选一项胶囊内已有的记忆内容');
+    }
+
+    const hadStoryKey = Object.prototype.hasOwnProperty.call(meta, STORY_STORAGE_KEY);
+    const prevStorySnapshot = hadStoryKey ? clone(meta[STORY_STORAGE_KEY]) : undefined;
+    const hadJournalKey = Object.prototype.hasOwnProperty.call(meta, 'stIphonieJournal');
+    const prevJournalSnapshot = hadJournalKey ? clone(meta.stIphonieJournal) : undefined;
+    const wasActivated = isActivated();
+
+    const targetExisting = inspectTargetExistingMemory(ctx);
+    const effectiveMode = !targetExisting.hasMemory
+      ? 'fresh'
+      : (mode === 'replace' ? 'replace' : 'merge');
+    const effectiveCrossStage = crossStage === undefined ? (capsule.crossStage !== false) : Boolean(crossStage);
+    const nowIso = new Date().toISOString();
+    const isGroup = Boolean(ctx?.groupId !== undefined && ctx?.groupId !== null && ctx.groupId !== '');
+    const currentCardName = String(ctx?.name2 || ctx?.characters?.[ctx?.characterId]?.name || (isGroup ? '群聊' : '') || '').trim();
+    const renameCandidate = alignCharacterName ? detectCharacterRenameCandidate(capsule, currentCardName, isGroup) : null;
+
+    let factsToApply = wantFacts ? clone(capsule.facts) : null;
+    if (factsToApply && effectiveCrossStage) {
+      factsToApply = applyCrossStageFactsTransform(factsToApply, { sourceChatId: capsule.sourceChatId || '' });
+    }
+    let renamedFrom = '';
+    let renamedTo = '';
+    if (factsToApply && renameCandidate) {
+      const aligned = applyCharacterRenameAlignment(factsToApply, {
+        fromName: renameCandidate.fromName,
+        toName: renameCandidate.toName,
+      });
+      factsToApply = aligned.facts;
+      if (aligned.renamed) {
+        renamedFrom = aligned.fromName;
+        renamedTo = aligned.toName;
+      }
+    }
+
+    const journalToApply = wantJournal
+      ? (effectiveCrossStage ? applyCrossStageJournalTransform(capsule.journal) : clone(capsule.journal))
+      : null;
+
+    const summariesToApply = wantSummaries ? clone(capsule.summaries) : { epic: [], stage: [], story: [] };
+
+    try {
+      const nextState = ensureState();
+      delete nextState.disabledByUser;
+      if (!wasActivated) {
+        const configToUse = getActiveGlobalConfig() || capsule.config;
+        if (configToUse) applySharedConfigToState(configToUse, { state: nextState, skipScan: true });
+      }
+      nextState.carriedOver = true;
+      nextState.carriedFromChatId = capsule.sourceIdentity || capsule.sourceChatId || '';
+      nextState.carriedFromCardName = capsule.sourceCardName || '';
+      nextState.carriedAt = nowIso;
+
+      if (effectiveMode === 'merge') {
+        nextState.carriedCrossStage = Boolean(nextState.carriedCrossStage || effectiveCrossStage);
+        if (wantSummaries) {
+          nextState.epicSummaries = mergeCarriedSummariesList(nextState.epicSummaries, summariesToApply.epic);
+          nextState.stageSummaries = mergeCarriedSummariesList(nextState.stageSummaries, summariesToApply.stage);
+          nextState.storySummaries = mergeCarriedSummariesList(nextState.storySummaries, summariesToApply.story);
+        }
+        if (factsToApply) {
+          const curFacts = factsController.facts(nextState);
+          nextState.facts = mergeCarriedFactsIntoState(curFacts, factsToApply);
+          nextState.facts.revision = Number(nextState.facts.revision || 0) + 1;
+        }
+        if (journalToApply) {
+          const mergedJournal = mergeCarriedJournalIntoMeta(meta.stIphonieJournal, journalToApply);
+          meta.stIphonieJournal = {
+            ...mergedJournal,
+            carriedOver: true,
+            ownerScope: resolveChatScope(ctx),
+            ownerChatId: resolveChatId(ctx),
+            ownerAnchor: computeChatAnchor(ctx?.chat),
+          };
+        }
+      } else {
+        nextState.carriedCrossStage = effectiveCrossStage;
+        nextState.epicSummaries = wantSummaries ? summariesToApply.epic : [];
+        nextState.stageSummaries = wantSummaries ? summariesToApply.stage : [];
+        nextState.storySummaries = wantSummaries ? summariesToApply.story : [];
+        if (factsToApply) {
+          const prevSettings = wasActivated && nextState.facts?.settings ? clone(nextState.facts.settings) : null;
+          nextState.facts = factsToApply;
+          if (prevSettings) nextState.facts.settings = prevSettings;
+          nextState.facts.revision = Number(nextState.facts.revision || 0) + 1;
+        } else if (effectiveMode === 'replace') {
+          const resetFacts = factsController.facts(nextState);
+          resetFacts.cards = [];
+          resetFacts.reflection = {};
+          resetFacts.conflicts = [];
+          resetFacts.history = [];
+          resetFacts.revision = Number(resetFacts.revision || 0) + 1;
+          nextState.facts = resetFacts;
+        }
+        if (effectiveCrossStage && nextState.chronicle && typeof nextState.chronicle === 'object') {
+          nextState.chronicle.clock = { label: '', date: '', precision: 'unknown' };
+        }
+        if (journalToApply) {
+          meta.stIphonieJournal = {
+            ...journalToApply,
+            carriedOver: true,
+            ownerScope: resolveChatScope(ctx),
+            ownerChatId: resolveChatId(ctx),
+            ownerAnchor: computeChatAnchor(ctx?.chat),
+          };
+        }
+      }
+
+      nextState.chatGuard = {
+        ...(nextState.chatGuard || {}),
+        ownerIntegrity: String(meta.integrity || '').trim(),
+        ownerChatId: resolveChatId(ctx),
+        ownerScope: resolveChatScope(ctx),
+        ownerAnchor: computeChatAnchor(ctx?.chat),
+        carriedAt: nowIso,
+      };
+
+      syncInjection();
+      saveState({ skipHostSave: true });
+      const saveRes = await saveChatConditional({ requireDurable: true });
+      const hardFailure = !saveRes?.ok && saveRes?.code !== 'SAVE_DEFERRED_ONLY' && saveRes?.code !== 'SAVE_UNAVAILABLE';
+      if (hardFailure) {
+        if (hadStoryKey) meta[STORY_STORAGE_KEY] = prevStorySnapshot;
+        else delete meta[STORY_STORAGE_KEY];
+        if (hadJournalKey) meta.stIphonieJournal = prevJournalSnapshot;
+        else delete meta.stIphonieJournal;
+        if (wasActivated) syncInjection();
+        else clearAllStoryPrompts();
+        throw new Error(saveRes?.reason || '承接记忆保存失败，原胶囊已保留，请重试');
+      }
+
+      const shouldKeepCapsule = Boolean(keepCapsule) || !saveRes?.ok;
+      if (!shouldKeepCapsule) deleteCarryOverCapsule();
+
+      recordStoryDiagnostic('carry_capsule_applied', {
+        mode: effectiveMode,
+        crossStage: effectiveCrossStage,
+        wantSummaries,
+        wantFacts,
+        wantJournal,
+        renamed: Boolean(renamedTo),
+        keptCapsule: shouldKeepCapsule,
+      });
+
+      emitStory({ scope: RENDER_SCOPES.ALL, carriedOver: true, capsuleApplied: true });
+      if (journalToApply) {
+        try { backend?.emit?.('journal', { carriedOver: true }); } catch { /* ignore */ }
+      }
+      return {
+        snapshot: snapshot(),
+        summaryCount: wantSummaries
+          ? (summariesToApply.epic.length + summariesToApply.stage.length + summariesToApply.story.length)
+          : 0,
+        stageCount: wantSummaries ? (summariesToApply.epic.length + summariesToApply.stage.length) : 0,
+        uncoveredCarriedCount: wantSummaries ? summariesToApply.story.length : 0,
+        factCount: factsToApply ? (factsToApply.cards || []).filter(c => c && c.status !== 'retired').length : 0,
+        journalApplied: Boolean(journalToApply),
+        mode: effectiveMode,
+        crossStage: effectiveCrossStage,
+        renamedFrom,
+        renamedTo,
+        keptCapsule: shouldKeepCapsule,
+      };
+    } catch (error) {
+      throw error;
+    }
+  }
+
+  function clearCarryOverCapsule() {
+    deleteCarryOverCapsule();
+    recordStoryDiagnostic('carry_capsule_cleared', {});
+    emitStory({ scope: RENDER_SCOPES.ALL, capsuleCleared: true });
+    return { cleared: true, snapshot: snapshot() };
+  }
+
+  /**
+   * 带着当前聊天的浓缩长期记忆与事实卡片，为当前角色/群聊开启一个全新清爽的聊天窗口。
+   * 原聊天完整留在历史记录中，新窗口以干净的楼层基线承接前情，不会再因为几百上千楼卡顿。
+   */
+  async function carryOverToNewChat({
+    includeFacts = true,
+    includeSummaries = true,
+    includeJournal = true,
+    keepRecentMessages = 2,
+    uncoveredMode = 'carry',
+  } = {}) {
+    const {
+      oldCtx,
+      oldIdentity,
+      oldMeta,
+      oldSourceChatId,
+      nowIso,
+      stagedBeforeCarry,
+      configPayload,
+      rawCarriedFacts,
+      getOldFloorFp,
+      carriedSummaries,
+      tailEntries,
+      tailMessages,
+      carriedJournal,
+    } = await prepareCarryOverSource({
+      includeFacts,
+      includeSummaries,
+      includeJournal,
+      keepRecentMessages,
+      uncoveredMode,
+      sourceRangeLabel: '前情继承',
+    });
 
     // 2. Ask SillyTavern to open a brand-new chat for the current character / group
     const openNewChat = async () => {
@@ -3801,233 +4761,12 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         const swipeKey = Number.isInteger(rawId) && rawId >= 0 ? `swipe:${rawId}` : 'swipe:0';
         return { textHash: getHash(cleaned), swipeKey };
       };
-      const isEvidenceValidInOldChat = item => {
-        if (!item || typeof item !== 'object') return false;
-        if (item.stale === true) return false;
-        if (!Number.isInteger(item.floor)) return true;
-        const oldFp = getOldFloorFp(item.floor);
-        if (!oldFp) return false;
-        if (item.textHash && oldFp.textHash !== item.textHash) return false;
-        if (typeof item.swipeKey === 'string' && item.swipeKey && !sameSwipeVariant(item.swipeKey, oldFp.swipeKey)) {
-          return false;
-        }
-        return true;
-      };
-      const remapEvidenceOrMilestone = item => {
-        if (!item || typeof item !== 'object') return item;
-        const next = { ...item };
-        if (Number.isInteger(next.floor)) {
-          const oldFloor = next.floor;
-          const validBeforeCarry = isEvidenceValidInOldChat(item);
-          if (carriedFloorMap.has(oldFloor)) {
-            const mappedFloor = carriedFloorMap.get(oldFloor);
-            const liveFp = liveFpForNewFloor(mappedFloor);
-            if (validBeforeCarry) {
-              next.floor = mappedFloor;
-              delete next.sourceChatId;
-              delete next.sourceFloor;
-              delete next.stale;
-              if (liveFp) {
-                next.textHash = liveFp.textHash;
-                next.swipeKey = liveFp.swipeKey;
-              }
-            } else {
-              // Evidence was already stale/mismatched against the edited old floor:
-              // never overwrite textHash/swipeKey with the edited floor's fingerprint,
-              // so invalidated evidence & milestones stay stale instead of resurrecting as verified facts.
-              next.stale = true;
-              const wouldAccidentalMatch = Boolean(
-                liveFp
-                && next.textHash
-                && liveFp.textHash === next.textHash
-                && (!next.swipeKey || sameSwipeVariant(next.swipeKey, liveFp.swipeKey))
-              );
-              if (wouldAccidentalMatch) {
-                next.sourceChatId = next.sourceChatId || oldSourceChatId;
-                next.sourceFloor = Number.isInteger(next.sourceFloor) ? next.sourceFloor : oldFloor;
-                next.floor = null;
-              } else {
-                next.floor = mappedFloor;
-                delete next.sourceChatId;
-                delete next.sourceFloor;
-              }
-            }
-          } else {
-            // Preserve origin chat + floor provenance without pointing to a nonexistent floor in the new chat,
-            // so carried-over verified evidence & milestones stay valid and recallable instead of turning stale.
-            next.sourceChatId = next.sourceChatId || oldSourceChatId;
-            next.sourceFloor = Number.isInteger(next.sourceFloor) ? next.sourceFloor : oldFloor;
-            next.floor = null;
-            if (!validBeforeCarry) next.stale = true;
-          }
-        }
-        return next;
-      };
-      const f = rawCarriedFacts;
-      f.lastIntegratedFloor = -1;
-      f.integrated = {};
-      f.history = [];
-      f.conflicts = [];
-      f.doneStages = [];
-      f.deepDoneStages = [];
-      f.lastRunAt = null;
-      f.lastActivityAt = null;
-      // Never compare old-chat reflection floor numbers against new-chat floor numbers:
-      // remap only floors physically carried into the new chat, dropping unmapped old-chat floors.
-      if (f.reflection && typeof f.reflection === 'object') {
-        if (f.reflection.asOf && typeof f.reflection.asOf === 'object') {
-          const nextRefAsOf = {};
-          for (const [k, fl] of Object.entries(f.reflection.asOf)) {
-            if (Number.isInteger(fl) && carriedFloorMap.has(fl)) nextRefAsOf[k] = carriedFloorMap.get(fl);
-          }
-          if (Object.keys(nextRefAsOf).length) f.reflection.asOf = nextRefAsOf;
-          else delete f.reflection.asOf;
-        }
-        if (f.reflection.evidence && typeof f.reflection.evidence === 'object') {
-          const nextRefEv = {};
-          for (const [k, ev] of Object.entries(f.reflection.evidence)) {
-            if (!ev || typeof ev !== 'object') continue;
-            const nextEv = { ...ev };
-            if (Array.isArray(ev.sources)) {
-              nextEv.sources = ev.sources.map(remapEvidenceOrMilestone).filter(Boolean);
-            }
-            if (Array.isArray(ev.segments)) {
-              nextEv.segments = ev.segments.map(seg => {
-                if (!seg || typeof seg !== 'object') return seg;
-                const nextSeg = { ...seg };
-                if (Array.isArray(seg.sources)) {
-                  nextSeg.sources = seg.sources.map(remapEvidenceOrMilestone).filter(Boolean);
-                  if (nextSeg.sources.length && nextSeg.sources.every(s => s.stale)) nextSeg.stale = true;
-                  else delete nextSeg.stale;
-                }
-                return nextSeg;
-              });
-            }
-            if (!nextEv.userLocked) {
-              if (Array.isArray(nextEv.segments) && nextEv.segments.length) {
-                if (nextEv.segments.every(s => s?.stale)) nextEv.stale = true;
-                else delete nextEv.stale;
-              } else if (Array.isArray(nextEv.sources) && nextEv.sources.length) {
-                if (nextEv.sources.every(s => s?.stale)) nextEv.stale = true;
-                else delete nextEv.stale;
-              }
-            }
-            nextRefEv[k] = nextEv;
-          }
-          if (Object.keys(nextRefEv).length) f.reflection.evidence = nextRefEv;
-          else delete f.reflection.evidence;
-        }
-      }
-      const remapFieldEvidenceEntry = (ev, locked = false) => {
-        if (!ev || typeof ev !== 'object') return ev;
-        const nextEv = remapEvidenceOrMilestone(ev);
-        if (Array.isArray(ev.sources) && ev.sources.length) {
-          nextEv.sources = ev.sources.map(remapEvidenceOrMilestone).filter(Boolean);
-          if (!locked && nextEv.sources.every(s => s?.stale === true)) nextEv.stale = true;
-          else delete nextEv.stale;
-        }
-        if (Array.isArray(ev.segments) && ev.segments.length) {
-          nextEv.segments = ev.segments.map(seg => {
-            if (!seg || typeof seg !== 'object') return seg;
-            const nextSeg = remapEvidenceOrMilestone(seg);
-            if (Array.isArray(seg.sources) && seg.sources.length) {
-              nextSeg.sources = seg.sources.map(remapEvidenceOrMilestone).filter(Boolean);
-              if (!locked && !nextSeg.userLocked && nextSeg.sources.every(s => s?.stale === true)) nextSeg.stale = true;
-              else delete nextSeg.stale;
-            }
-            if (locked || nextSeg.userLocked) delete nextSeg.stale;
-            return nextSeg;
-          });
-          const allSegsStale = !locked && nextEv.segments.every(s => s?.stale === true && !s?.userLocked);
-          const latestValidSeg = [...nextEv.segments].reverse().find(s => !(s?.stale === true && !s?.userLocked));
-          if (latestValidSeg?.quote) nextEv.quote = latestValidSeg.quote;
-          else if (allSegsStale) delete nextEv.quote;
-          if (allSegsStale) nextEv.stale = true;
-          else delete nextEv.stale;
-        }
-        return nextEv;
-      };
-      const remapMilestone = ms => {
-        const nextMs = remapFieldEvidenceEntry(ms, false);
-        if (nextMs && typeof nextMs === 'object') {
-          if (nextMs.fromEvidence && typeof nextMs.fromEvidence === 'object') {
-            nextMs.fromEvidence = remapFieldEvidenceEntry(nextMs.fromEvidence, nextMs.fromUserLocked === true);
-          }
-          const effBody = effectiveMilestoneText(nextMs);
-          if (effBody) nextMs.text = effBody;
-        }
-        return nextMs;
-      };
-      f.cards = (f.cards || []).map(card => {
-        const nextFloors = (card.floors || [])
-          .filter(fl => carriedFloorMap.has(fl))
-          .map(fl => carriedFloorMap.get(fl));
-        const nextCausal = (card.causalFloors || [])
-          .filter(fl => carriedFloorMap.has(fl))
-          .map(fl => carriedFloorMap.get(fl));
-        const nextAsOf = {};
-        for (const [k, fl] of Object.entries(card.asOf || {})) {
-          if (carriedFloorMap.has(fl)) nextAsOf[k] = carriedFloorMap.get(fl);
-        }
-        const userFieldSet = new Set(Array.isArray(card.userFields) ? card.userFields : []);
-        const nextFieldEvidence = card.fieldEvidence && typeof card.fieldEvidence === 'object'
-          ? Object.fromEntries(Object.entries(card.fieldEvidence).map(([k, ev]) => [k, remapFieldEvidenceEntry(ev, userFieldSet.has(k))]))
-          : undefined;
-        const nextMilestones = Array.isArray(card.milestones)
-          ? card.milestones.map(remapMilestone)
-          : undefined;
-        const nextMilestoneArchive = Array.isArray(card.milestoneArchive)
-          ? card.milestoneArchive.map(remapMilestone)
-          : undefined;
-        return {
-          ...card,
-          carriedOver: true,
-          floors: nextFloors,
-          asOf: nextAsOf,
-          causalFloors: nextCausal,
-          ...(nextFieldEvidence ? { fieldEvidence: nextFieldEvidence } : {}),
-          ...(nextMilestones ? { milestones: nextMilestones } : {}),
-          ...(nextMilestoneArchive ? { milestoneArchive: nextMilestoneArchive } : {}),
-          timeline: (card.timeline || []).map(t => {
-            const rawFloors = Array.isArray(t.floors) ? t.floors.filter(Number.isInteger) : [];
-            const mappedFloors = [];
-            const unmappedFloors = [];
-            for (const fl of rawFloors) {
-              if (carriedFloorMap.has(fl)) mappedFloors.push(carriedFloorMap.get(fl));
-              else unmappedFloors.push(fl);
-            }
-            const hasLocalFloor = Number.isInteger(t.floor) && carriedFloorMap.has(t.floor);
-            const mappedFloor = hasLocalFloor ? carriedFloorMap.get(t.floor) : null;
-            const nextT = {
-              ...t,
-              floor: mappedFloor,
-              past: true,
-            };
-            if (mappedFloors.length) {
-              nextT.floors = [...new Set(mappedFloors)].sort((a, b) => a - b);
-            } else {
-              delete nextT.floors;
-            }
-            const prevSourceFloors = Array.isArray(t.sourceFloors) ? t.sourceFloors.filter(Number.isInteger) : [];
-            const unmappedFloor = Number.isInteger(t.floor) && !hasLocalFloor ? t.floor : null;
-            const mergedSourceFloors = [...new Set([...prevSourceFloors, ...unmappedFloors, ...(unmappedFloor != null ? [unmappedFloor] : [])])].sort((a, b) => a - b);
-            if (mergedSourceFloors.length || t.sourceChatId) {
-              nextT.sourceChatId = t.sourceChatId || oldSourceChatId;
-              if (Number.isInteger(t.sourceFloor)) nextT.sourceFloor = t.sourceFloor;
-              else if (unmappedFloor != null) nextT.sourceFloor = unmappedFloor;
-              if (mergedSourceFloors.length) nextT.sourceFloors = mergedSourceFloors;
-            }
-            if (t.fromEvidence && typeof t.fromEvidence === 'object') {
-              nextT.fromEvidence = remapFieldEvidenceEntry(t.fromEvidence, t.fromUserLocked === true);
-            }
-            if (t.toEvidence && typeof t.toEvidence === 'object') {
-              nextT.toEvidence = remapFieldEvidenceEntry(t.toEvidence, t.toUserLocked === true);
-            }
-            return nextT;
-          }),
-        };
+      nextState.facts = remapCarriedFactsPayload(rawCarriedFacts, {
+        oldSourceChatId,
+        getOldFloorFp,
+        carriedFloorMap,
+        liveFpForNewFloor,
       });
-      nextState.facts = f;
     }
     nextState.chatGuard = {
       ...(nextState.chatGuard || {}),
@@ -4100,6 +4839,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     applyMode,
     disableForChat,
     carryOverToNewChat,
+    packCarryOverCapsule,
+    applyCarryOverCapsule,
+    clearCarryOverCapsule,
     saveSettings,
     savePreset,
     applyPreset,
