@@ -3,10 +3,10 @@ import {CHAT_STORE_LIMITS} from './core/chats.js';
 
 export const ASSISTANT_FILE_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif,.txt,.md,.markdown,.json,.csv,.tsv,.xml,.html,.css,.js,.ts,.py,.yaml,.yml,.log,.pdf,.docx,.doc';
 const textExtension = /\.(?:txt|md|markdown|json|csv|tsv|xml|html?|css|[cm]?js|tsx?|jsx|py|ya?ml|log|ini|toml|sql|sh|bat|c|cpp|h|java|rs|go)$/i;
-const limitText = (value, {max = ASSISTANT_LIMITS.text, truncate = false} = {}) => {
+const limitText = (value, {max = ASSISTANT_LIMITS.attachmentText, truncate = false} = {}) => {
   if (!value.trim()) throw Error('文件里没有可提取的文字；扫描 PDF 请先做文字识别');
   if (truncate) return value.slice(0, max);
-  if (value.length > max) throw Error('文件文字超过 100000 字符，请拆分后附加');
+  if (value.length > max) throw Error(`文件文字超过 ${max} 字符，请拆分后附加`);
   return value;
 };
 
@@ -66,7 +66,8 @@ export async function pdfText(buffer, load = () => import('/lib/pdf.min.mjs'), p
       result += content.items.map(item => item.str + (item.hasEOL ? '\n' : ' ')).join('') + '\n';
       page.cleanup();
       if (policy?.truncate && result.length >= policy.max) break;
-      if (result.length > ASSISTANT_LIMITS.text) throw Error('PDF 文字超过 100000 字符，请拆分后附加');
+      const pdfMax = policy?.max ?? ASSISTANT_LIMITS.attachmentText;
+      if (result.length > pdfMax) throw Error(`PDF 文字超过 ${pdfMax} 字符，请拆分后附加`);
     }
     return limitText(result.trim(), policy);
   } finally { await task.destroy(); }

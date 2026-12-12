@@ -333,7 +333,7 @@ export function rolesApp(ctx) {
           <div class="role-tune-block">
             <div class="field" style="margin:0"><div class="meter-label"><span>单独音量${help('单独微调这个角色说话时的音量（20%–200%），乘在主音量上，不影响其他角色。比如某个音色天生偏响或偏轻时可以在这里拉平。')}</span><output data-role-volume-out>${volumePercent(r)}%</output></div>
             <input class="slider" type="range" min="20" max="200" step="5" value="${volumePercent(r)}" data-role-volume="volume" data-id="${esc(r.id || 'new')}" aria-label="角色单独音量"></div>
-            <div class="role-tune-foot"><small class="hint">${volumePercent(r) === 100 ? '当前 100%（与主音量一致）' : '已单独微调，不影响其他角色'}</small>${btn('role-volume-reset', '恢复 100%', 'text-button', volumePercent(r) === 100 ? 'hidden' : '')}</div>
+            <div class="role-tune-foot"><small class="hint" data-role-volume-hint>${volumePercent(r) === 100 ? '当前 100%（与主音量一致）' : '已单独微调，不影响其他角色'}</small>${btn('role-volume-reset', '恢复 100%', 'text-button', volumePercent(r) === 100 ? 'hidden' : '')}</div>
           </div>
         </div></details>
         <details data-group="role-model"><summary>${modelTitle(r)}<small class="fold-note">${esc([modelNote(r), r.language ? languageName(r.language) : '跟随默认'].filter(Boolean).join(' · '))}</small></summary><div class="fold-body">
@@ -706,9 +706,11 @@ export function rolesApp(ctx) {
   v.on('input', '[data-role-volume]', el => {
     if (!current) return;
     const pct = Math.max(20, Math.min(200, Math.round(Number(el.value) || 100)));
-    if (pct === 100) delete current.volume; else current.volume = Math.round(pct) / 100;
+    current.volume = Math.round(pct) / 100;
     const out = v.root.querySelector('[data-role-volume-out]');
     if (out) out.textContent = pct + '%';
+    const hintEl = v.root.querySelector('[data-role-volume-hint]');
+    if (hintEl) hintEl.textContent = pct === 100 ? '当前 100%（与主音量一致）' : '已单独微调，不影响其他角色';
     const tuneEl = v.root.querySelector('[data-role-tune-label]');
     if (tuneEl) tuneEl.textContent = tuneSummary(current);
     const resetBtn = v.root.querySelector('[data-action=role-volume-reset]');
@@ -746,7 +748,7 @@ export function rolesApp(ctx) {
         break;
       case 'role-volume-reset': {
         if (!current) break;
-        delete current.volume;
+        current.volume = 1;
         const slider = v.root.querySelector('[data-role-volume]');
         if (slider) { slider.value = '100'; slider.dispatchEvent(new ctx.win.Event('input', {bubbles: true})); }
         break;
@@ -803,7 +805,11 @@ export function rolesApp(ctx) {
           mergeIds.push(...twins.map(x => x.id));
         }
         const previous = current.id || 'new', wasNew = !current.id;
-        current = api.saveRoute(current, {mergeIds});
+        current = api.saveRoute({
+          ...current,
+          volume: current.volume ?? 1,
+          ...(!current.appearances?.length ? {appearances: [], activeAppearance: ''} : {}),
+        }, {mergeIds});
         for (const id of mergeIds) drafts.delete(id);
         if (tried?.id === previous) tried.id = current.id;
         if (previous === 'new' && auditionDrafts.has('new')) { auditionDrafts.set(current.id, auditionDrafts.get('new')); auditionDrafts.delete('new'); }

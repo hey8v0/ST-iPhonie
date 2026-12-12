@@ -2979,12 +2979,13 @@ export class TTSBackend {
     /** A message's words changed. A reply's thinking is kept apart (in meta.reasoning) and expectedText is its words as
      *  shown; a reply with a picture keeps its words. */
     async editAssistantMessage(id, messageId, text, expectedText) {
-        if (typeof text !== 'string' || text.length > ASSISTANT_LIMITS.reply) throw Error('消息格式无效或太长');
+        const maxLen = Math.max(ASSISTANT_LIMITS.reply, ASSISTANT_LIMITS.text);
+        if (typeof text !== 'string' || text.length > maxLen) throw Error(`消息格式无效或超过 ${maxLen} 字符`);
         return this.mutateAssistantThread(id, thread => {
             const message = thread.messages.find(m => m.id === messageId);
             if (!message) throw Error('这条消息已经不在了');
             if (message.role === 'user') {
-                if (text.length > ASSISTANT_LIMITS.text) throw Error('消息格式无效或超过 100000 字符');
+                if (text.length > ASSISTANT_LIMITS.text) throw Error(`消息格式无效或超过 ${ASSISTANT_LIMITS.text} 字符`);
                 if (expectedText !== undefined && message.text !== expectedText) throw Error('这条消息已经被修改，请重新打开编辑');
                 if (!text.trim() && !message.attachments?.length) throw Error('消息不能为空');
                 message.text = text.trim(); message.editedAt = Date.now();
