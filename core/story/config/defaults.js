@@ -659,11 +659,11 @@ export function createDefaultConfiguration({
         // Custom embeddings keep the model's own size unless capped. Models trained for it (Qwen3-Embedding,
         // text-embedding-3) keep most of their quality when cut to their first N values; others do not.
         embeddingMaxDimensions: 0,
-        topK: 20,
+        topK: 8,
         rerankCandidateCount: 20,
         finalRecallCount: 5,
-        maxSummaryRecall: 4,
-        fullRecallCount: 2,
+        maxSummaryRecall: null,
+        fullRecallCount: null,
         // A floor that matches well brings the chapter it belongs to, up to this many a round.
         eventRecallCount: 2,
         maxRecallMessages: 5,
@@ -728,6 +728,7 @@ export function createDefaultConfiguration({
         lastRecallSkippedReason: '',
         lastRecallAt: null,
         lastRecallQuery: '',
+        lastDisplayRecall: null,
         lastIndexAt: null,
     };
     

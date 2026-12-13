@@ -63,7 +63,8 @@ export function markNamedRecords(records, named, { perCard = 2, total = 3 } = {}
 }
 
 // One group per floor (or per saved summary): the floor's inline summary and its cleaned body travel together.
-export function groupRecallCandidates(candidates, records, bodies, limit, config = {}, queries = []) {
+export function groupRecallCandidates(candidates, records, bodies, limit, config = {}, queries = [], options = {}) {
+    const savedFloorSummaries = options?.savedFloorSummaries instanceof Map ? options.savedFloorSummaries : null;
     const related = new Map();
     for (const record of records) {
         const key = sourceKey(record);
@@ -83,8 +84,15 @@ export function groupRecallCandidates(candidates, records, bodies, limit, config
         const independent = !!(best.isSavedSummary || best.memoryHash || best.isFactMilestone);
         const summary = matches.filter(r => r.kind === 'summary').sort(compare)[0]
             || siblings.find(r => r.kind === 'summary');
-        const bodyText = !independent && siblings.some(r => r.kind !== 'summary') ? String(bodies.get(Number(best.messageId)) || '').trim() : '';
+        const floorNo = Number(best.messageId);
+        const savedFloorSummary = !independent && savedFloorSummaries && Number.isInteger(floorNo)
+            ? savedFloorSummaries.get(floorNo)
+            : null;
+        const inlineSummaryText = String(summary?.text || best.summary || '').trim();
+        const resolvedSummaryText = inlineSummaryText || String(savedFloorSummary?.text || '').trim();
+        const bodyText = !independent && siblings.some(r => r.kind !== 'summary') ? String(bodies.get(floorNo) || '').trim() : '';
         const label = best.role === 'user' ? '用户' : best.isHidden ? '隐藏楼层' : '助手';
+        const defaultFloorSummaryTitle = `${best.role === 'user' ? '用户摘要' : best.isHidden ? '隐藏摘要' : '助手摘要'} #${best.messageId}`;
         return { ...best, sourceGroup: key, rerankScore: score(best), score: score(best), matchedText: best.text,
             matchedChunks: matches.length,
             graphRelation: matches.some(record => record.graphRelation === true),
@@ -92,8 +100,10 @@ export function groupRecallCandidates(candidates, records, bodies, limit, config
             vectorEvidence: matches.some(record => record.vectorEvidence === true),
             bodyText, bodyTitle: `${label} #${best.messageId}`,
             bodyPhrases: bodyText ? getMatchedPhrases({ text: bodyText }, queries, []) : [],
-            summaryText: String(summary?.text || best.summary || '').trim(),
-            summaryTitle: independent ? best.title : `${best.role === 'user' ? '用户摘要' : best.isHidden ? '隐藏摘要' : '助手摘要'} #${best.messageId}`,
+            summaryText: resolvedSummaryText,
+            summaryTitle: independent
+                ? best.title
+                : (inlineSummaryText ? defaultFloorSummaryTitle : (savedFloorSummary?.title || defaultFloorSummaryTitle)),
         };
     }).sort((a, b) => {
         const ra = groupEvidenceRank(a, threshold, false);
@@ -116,16 +126,21 @@ export function recallLimits(config = {}) {
     const count = (value, fallback) => Math.max(0, Math.floor(Number(value ?? fallback)) || 0);
     const hasExplicitTopK = Number.isFinite(Number(config.topK)) && Number(config.topK) > 0;
     const topK = hasExplicitTopK ? Math.max(1, Math.min(20, Math.floor(Number(config.topK)))) : 0;
-    const maxSummary = config.maxSummaryRecall !== undefined
+    const hasExplicitSummary = config.maxSummaryRecall !== undefined && config.maxSummaryRecall !== null;
+    const hasExplicitFull = config.fullRecallCount !== undefined && config.fullRecallCount !== null;
+    const maxSummary = hasExplicitSummary
         ? count(config.maxSummaryRecall, 4)
         : (topK || 4);
-    const maxFull = config.fullRecallCount !== undefined
+    const maxFull = hasExplicitFull
         ? count(config.fullRecallCount, 2)
-        : Math.max(1, Math.min(2, topK || 2));
+        : (topK ? (topK >= 10 ? 3 : Math.min(2, topK)) : 2);
+    const maxTotal = (!hasExplicitSummary && !hasExplicitFull && hasExplicitTopK) ? topK : Infinity;
     const rawMax = config.maxInjectChars ?? config.recallSafetyChars;
     const unlimited = rawMax === 0 || rawMax === '0';
     const maxCharsRaw = Number(rawMax ?? 26000);
     return {
+        topK: topK || (maxSummary + maxFull),
+        maxTotal,
         maxSummary,
         maxFull,
         threshold: Math.max(0, Number(config.rerankThreshold ?? .45)),
@@ -147,10 +162,12 @@ function chaptersBySpecificity(events) {
 // long, so it comes only when it matches well, with a count of its own. `events`: the saved chapters not injected every
 // round; a floor that matches well, or that the line names, brings its chapter once.
 export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, events = [], causalLinks = [], causalPool = null, requireEvidence = false } = {}) {
-    const { maxSummary, maxFull, threshold, cap, maxEvents } = recallLimits(config);
+    const { maxTotal, maxSummary, maxFull, threshold, cap, maxEvents } = recallLimits(config);
     const hits = [], seen = new Set();
     const expansionSeeds = new Set();
-    let summaries = 0, fulls = 0, chapters = 0, causalExpanded = 0, used = heading.length;
+    const summaryFloor = Math.min(threshold * 0.58, 0.26);
+    const maxWeak = Math.min(2, maxSummary);
+    let summaries = 0, fulls = 0, totalCore = 0, weakPicked = 0, chapters = 0, causalExpanded = 0, topPrimaryScore = 0, used = heading.length;
 
     const entries = (groups || []).map(group => {
         const weakOnly = isWeakOnlyGroup(group, requireEvidence);
@@ -185,16 +202,40 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
                 || (fromHints && textSupported && !group.summaryText));
         const isChapter = !!group.isSavedSummary && ['stage', 'epic'].includes(group.summaryType);
         const strongChapter = isChapter && !weakOnly && (group.rerankScore >= threshold || !!group.guaranteed);
+        if (!isChapter && totalCore >= maxTotal) {
+            drop(`已达最多召回条数上限 ${maxTotal} 条`);
+            return;
+        }
+        if (weakOnly && (weakPicked >= maxWeak || hits.length >= 4)) {
+            drop(hits.length >= 4 ? '已有足够明确命中，弱线索未再补充' : `弱线索摘要已满 ${maxWeak} 条`);
+            return;
+        }
+        let summaryCutoffReason = '';
+        let summaryEligible = !!group.summaryText && summaries < maxSummary;
+        if (!isChapter && !weakOnly && summaryEligible && !group.guaranteed && !group.graphRelation) {
+            const gScore = Number(group.rerankScore ?? group.score ?? 0);
+            if (gScore < summaryFloor && !(hits.length < 2 && textSupported && gScore >= summaryFloor * 0.65)) {
+                summaryEligible = false;
+                summaryCutoffReason = '相关度偏低，未带入';
+            } else if (hits.length >= 2 && topPrimaryScore > 0 && gScore < threshold) {
+                const dropOffFloor = Math.min(threshold, topPrimaryScore * 0.58);
+                if (gScore < dropOffFloor) {
+                    summaryEligible = false;
+                    summaryCutoffReason = '与高分命中差距较大，已截停';
+                }
+            }
+        }
         const options = [];
         if (isChapter) { if (strongChapter && chapters < maxEvents) options.push('event'); }
         else {
             if (closeEnough && fulls < maxFull) options.push('full');
-            if (group.summaryText && summaries < maxSummary) options.push('summary');
+            if (summaryEligible) options.push('summary');
         }
         if (!options.length) {
             drop(isChapter ? (strongChapter ? `整段已满 ${maxEvents} 段` : '这段总结不够像')
                 : !group.summaryText && !group.bodyText ? '没有可用内容'
                 : !group.summaryText && seen.has(`text:${normalText(group.bodyText)}`) ? '相同内容已经带上'
+                : summaryCutoffReason ? summaryCutoffReason
                 : group.summaryText ? `摘要已满 ${maxSummary} 条`
                 : weakOnly ? '仅有名称、出场或触发等线索，正文未带入'
                 : closeEnough ? `正文已满 ${maxFull} 条，这一楼没有摘要`
@@ -204,9 +245,11 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         let chosen = null, reason = '';
         for (const tier of options) {
             const text = tier === 'full' ? group.bodyText : group.summaryText;
-            const identity = `${group.memoryHash ? group.sourceGroup : 'text'}:${normalText(text)}`;
-            if (seen.has(identity)) { reason = '相同内容已经带上'; continue; }
-            const hasDistinctSummary = !!group.summaryText && normalText(group.summaryText) !== normalText(text);
+            const norm = normalText(text);
+            const identity = `${group.memoryHash ? group.sourceGroup : 'text'}:${norm}`;
+            const textIdentity = `text:${norm}`;
+            if (seen.has(identity) || seen.has(textIdentity)) { reason = '相同内容已经带上'; continue; }
+            const hasDistinctSummary = !!group.summaryText && normalText(group.summaryText) !== norm;
             const summaryFallbackAllowed = tier === 'full' && maxSummary > 0 && hasDistinctSummary;
             const hit = { ...group, text, kind: tier === 'full' ? 'message' : 'summary', recallTier: tier,
                 title: tier === 'full' ? group.bodyTitle : group.summaryTitle, truncated: false,
@@ -224,7 +267,7 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
             };
             const cost = (hits.length ? 2 : 0) + recallHitHeader(hit).length + text.length;
             if (used + cost > cap) { reason = `放不下：超过保险上限 ${cap} 字`; continue; }
-            chosen = { hit, cost, identity };
+            chosen = { hit, cost, identity, textIdentity };
             break;
         }
         if (!chosen) { drop(reason); return; }
@@ -242,12 +285,23 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         }
         hit.preview = hit.text.slice(0, 220);
         seen.add(chosen.identity);
+        seen.add(chosen.textIdentity);
+        if (hit.recallTier === 'full' && group.summaryText) {
+            seen.add(`text:${normalText(group.summaryText)}`);
+        }
         used += chosen.cost;
         decision.recallTier = hit.recallTier; decision.decisionReason = hit.decisionReason; decision.truncated = false;
         if (weakOnly) decision.weakHintOnly = true;
         hits.push(hit);
-        if (!weakOnly) expansionSeeds.add(hit);
-        if (hit.recallTier === 'full') fulls++; else if (hit.recallTier === 'event') chapters++; else summaries++;
+        if (!weakOnly) {
+            expansionSeeds.add(hit);
+            topPrimaryScore = Math.max(topPrimaryScore, Number(group.rerankScore ?? group.score ?? 0));
+        } else {
+            weakPicked++;
+        }
+        if (hit.recallTier === 'full') { fulls++; totalCore++; }
+        else if (hit.recallTier === 'event') chapters++;
+        else { summaries++; totalCore++; }
     };
 
     for (const entry of primaryEntries) evaluateEntry(entry);

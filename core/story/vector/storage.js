@@ -111,4 +111,16 @@ export function slimVectorMemoryForSave(vectorMemory = null, defaults = fallback
             matchedText: getClippedVectorText(hit.matchedText, Math.min(textLimit, 480)),
         }))
         : [];
+    if (vectorMemory.lastDisplayRecall && typeof vectorMemory.lastDisplayRecall === 'object') {
+        vectorMemory.lastDisplayRecall = {
+            ...vectorMemory.lastDisplayRecall,
+            hits: Array.isArray(vectorMemory.lastDisplayRecall.hits)
+                ? vectorMemory.lastDisplayRecall.hits.map(hit => ({
+                    ...hit,
+                    text: getClippedVectorText(hit.text, Math.max(textLimit, Number(vectorMemory.perMessageMaxChars || defaults.perMessageMaxChars))),
+                    matchedText: getClippedVectorText(hit.matchedText, Math.min(textLimit, 480)),
+                }))
+                : [],
+        };
+    }
 }

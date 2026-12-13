@@ -28,6 +28,7 @@ export const vectorRuntimeFieldNames = Object.freeze([
     'lastRecallSkippedReason',
     'lastRecallAt',
     'lastRecallQuery',
+    'lastDisplayRecall',
     'lastIndexAt',
     'lastIndexError',
     'lastIndexedSignature',

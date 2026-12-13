@@ -176,7 +176,7 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
         <p class="story-preset-note" data-vec-off-note>开启后，系统会在发送消息前按语义与事实卡关系找回相关前情。</p>
         <div class="story-sheet-stack" data-vec-enabled-box>
           <div class="story-subcard">          <div class="story-field-grid">
-            ${field('最多召回条数 (Top-K)', input('vecTopK', vec.topK ?? 20, 'number', 'min="1" max="20"'))}
+            ${field('最多召回条数 (Top-K)', input('vecTopK', vec.topK ?? 8, 'number', 'min="1" max="20"'))}
             ${field('召回总字数上限（0 不限）', input('vecMaxChars', vec.maxInjectChars ?? 26000, 'number', 'min="0" max="200000"'))}
           </div>
           ${field('自定义触发词（可选）', input('vecKeywords', vec.keywordTriggers || '', 'text', 'placeholder="逗号分隔，命中时强制检索"'))}

@@ -682,6 +682,13 @@ export function createChatStateService({
         migrateInlineSummaryPrompt(state.inlineGeneration, defaultInlineSummaryPrompt, migrateBuiltInStructuredPrompt);
         ensureObjectField(state, 'vectorMemory', defaultVectorMemory);
         fillMissingDefaults(state.vectorMemory, defaultVectorMemory);
+        // Migrate untouched legacy tier caps (4/2) from older defaults so UI Top-K controls recall count.
+        if (state.vectorMemory.explicitTierLimits !== true
+            && state.vectorMemory.maxSummaryRecall === 4
+            && state.vectorMemory.fullRecallCount === 2) {
+            state.vectorMemory.maxSummaryRecall = null;
+            state.vectorMemory.fullRecallCount = null;
+        }
         migrateVectorQueryRewritePrompt(state.vectorMemory, defaultVectorMemory.queryRewritePrompt);
         ensureObjectField(state.vectorMemory, 'customApi', defaultVectorMemory.customApi);
         fillMissingDefaults(state.vectorMemory.customApi, defaultVectorMemory.customApi);

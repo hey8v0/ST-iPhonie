@@ -353,7 +353,40 @@ export function createInjectionService({
         const { memory, sources, budget, plan } = planned;
         if (state.vectorMemory?.enabled) {
             syncGraphFunnelBudget(state, budget, plan);
-            lastInjectedVectorHitsCache.set(state, Array.isArray(plan.keptVectorHits) ? plan.keptVectorHits : []);
+            const keptHits = Array.isArray(plan.keptVectorHits) ? plan.keptVectorHits : [];
+            lastInjectedVectorHitsCache.set(state, keptHits);
+            if (vectorSection) {
+                const prevDisplay = state.vectorMemory.lastDisplayRecall;
+                state.vectorMemory.lastDisplayRecall = {
+                    hits: keptHits.map(hit => ({
+                        id: hit.id,
+                        title: hit.title || `楼层 #${hit.messageId}`,
+                        messageId: hit.messageId,
+                        score: hit.rerankScore ?? hit.score ?? 0,
+                        rerankScore: hit.rerankScore ?? hit.score ?? 0,
+                        similarity: hit.similarity ?? 0,
+                        lexicalScore: hit.lexicalScore ?? 0,
+                        graphScore: hit.graphScore ?? 0,
+                        graphHops: hit.graphHops ?? 0,
+                        graphPath: Array.isArray(hit.graphPath) ? hit.graphPath.slice(0, 6) : [],
+                        graphPathText: typeof hit.graphPathText === 'string' ? hit.graphPathText : '',
+                        preview: hit.preview || '',
+                        text: hit.text || '',
+                        matchedTerms: Array.isArray(hit.matchedTerms) ? hit.matchedTerms.slice(0, 8) : [],
+                        matchedKeywords: Array.isArray(hit.matchedKeywords) ? hit.matchedKeywords.slice(0, 8) : [],
+                        decisionReason: hit.decisionReason || '',
+                        recallTier: hit.recallTier || '',
+                        ...(hit.budgetFallbackFromFull ? { budgetFallbackFromFull: true } : {}),
+                        ...(hit.isFactMilestone ? { isFactMilestone: true, immutable: !!hit.immutable } : {}),
+                    })),
+                    query: String(state.vectorMemory.lastRecallQuery || prevDisplay?.query || ''),
+                    rewriteIntent: String(state.vectorMemory.lastRewriteIntent || prevDisplay?.rewriteIntent || ''),
+                    graphFunnel: state.vectorMemory.lastGraphFunnel ? { ...state.vectorMemory.lastGraphFunnel } : (prevDisplay?.graphFunnel || null),
+                    skippedReason: String(state.vectorMemory.lastRecallSkippedReason || ''),
+                    at: String(state.vectorMemory.lastRecallAt || prevDisplay?.at || ''),
+                    ...(prevDisplay?.reused ? { reused: true } : {}),
+                };
+            }
         } else {
             lastInjectedVectorHitsCache.delete(state);
         }

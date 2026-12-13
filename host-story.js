@@ -2784,33 +2784,52 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         sourceCount: vectorSources.length,
         lastIndexAt: vector.lastIndexAt || '',
         lastIndexError: vector.lastIndexError || '',
-        lastRecallAt: vector.lastRecallAt || '',
-        lastRecallQuery: vector.lastRecallQuery || '',
-        lastRewriteIntent: vector.lastRewriteIntent || '',
-        lastRecallSkippedReason: vector.lastRecallSkippedReason || '',
-        graphFunnel: vector.lastGraphFunnel || null,
-        lastRecallHits: ((vector.enabled && state.injection?.enabled !== false
-          ? (injectionService.getLastInjectedVectorHits(state) ?? vector.lastHits ?? vector.lastRecallHits)
-          : (vector.lastHits || vector.lastRecallHits)) || []).map(hit => ({
-          id: hit.id,
-          title: hit.title || `楼层 #${hit.messageId}`,
-          messageId: hit.messageId,
-          score: hit.rerankScore ?? hit.score ?? 0,
-          similarity: hit.similarity ?? 0,
-          lexicalScore: hit.lexicalScore ?? 0,
-          graphScore: hit.graphScore ?? 0,
-          graphHops: hit.graphHops ?? 0,
-          graphPath: hit.graphPath || [],
-          graphPathText: hit.graphPathText || '',
-          preview: hit.preview || toPlainPreview(hit.text || '', 200),
-          text: hit.text || '',
-          matchedTerms: hit.matchedTerms || [],
-          matchedKeywords: hit.matchedKeywords || [],
-          decisionReason: hit.decisionReason || '',
-          recallTier: hit.recallTier || '',
-          ...(hit.budgetFallbackFromFull ? { budgetFallbackFromFull: true } : {}),
-          ...(hit.isFactMilestone ? { isFactMilestone: true, immutable: !!hit.immutable } : {}),
-        })),
+        ...(() => {
+          const hasLiveHits = Array.isArray(vector.lastHits) && vector.lastHits.length > 0;
+          const liveSkipped = String(vector.lastRecallSkippedReason || '');
+          const isPostReplyReset = !hasLiveHits && (
+            !liveSkipped
+            || liveSkipped === '召回来源已变化，请刷新后重新召回。'
+            || liveSkipped.startsWith('索引待刷新：')
+            || liveSkipped === '正文仍在更新，待稳定后自动刷新索引。'
+          );
+          const displayRecall = vector.enabled && isPostReplyReset && vector.lastDisplayRecall
+            ? vector.lastDisplayRecall
+            : null;
+          const rawHits = displayRecall
+            ? (displayRecall.hits || [])
+            : ((vector.enabled && state.injection?.enabled !== false
+              ? (injectionService.getLastInjectedVectorHits(state) ?? vector.lastHits ?? vector.lastRecallHits)
+              : (vector.lastHits || vector.lastRecallHits)) || []);
+          return {
+            lastRecallAt: (displayRecall ? displayRecall.at : vector.lastRecallAt) || '',
+            lastRecallQuery: (displayRecall ? displayRecall.query : vector.lastRecallQuery) || '',
+            lastRewriteIntent: (displayRecall ? displayRecall.rewriteIntent : vector.lastRewriteIntent) || '',
+            lastRecallSkippedReason: displayRecall ? (displayRecall.skippedReason || '') : liveSkipped,
+            lastRecallReused: !!(displayRecall ? displayRecall.reused : (hasLiveHits && vector.lastDisplayRecall?.reused)),
+            graphFunnel: (displayRecall ? displayRecall.graphFunnel : vector.lastGraphFunnel) || null,
+            lastRecallHits: rawHits.map(hit => ({
+              id: hit.id,
+              title: hit.title || `楼层 #${hit.messageId}`,
+              messageId: hit.messageId,
+              score: hit.rerankScore ?? hit.score ?? 0,
+              similarity: hit.similarity ?? 0,
+              lexicalScore: hit.lexicalScore ?? 0,
+              graphScore: hit.graphScore ?? 0,
+              graphHops: hit.graphHops ?? 0,
+              graphPath: hit.graphPath || [],
+              graphPathText: hit.graphPathText || '',
+              preview: hit.preview || toPlainPreview(hit.text || '', 200),
+              text: hit.text || '',
+              matchedTerms: hit.matchedTerms || [],
+              matchedKeywords: hit.matchedKeywords || [],
+              decisionReason: hit.decisionReason || '',
+              recallTier: hit.recallTier || '',
+              ...(hit.budgetFallbackFromFull ? { budgetFallbackFromFull: true } : {}),
+              ...(hit.isFactMilestone ? { isFactMilestone: true, immutable: !!hit.immutable } : {}),
+            })),
+          };
+        })(),
       },
       settings: {
         workflowMode: state.workflowMode,
@@ -3189,6 +3208,15 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       const { customApi, queryCustomApi, rerankCustomApi, ...rest } = patch.vector;
       if (typeof rest.rerankEnabled === 'boolean') {
         rest.rerankMode = rest.rerankEnabled ? 'api' : 'hybrid';
+      }
+      const hasExplicitTier = Object.hasOwn(rest, 'maxSummaryRecall') || Object.hasOwn(rest, 'fullRecallCount');
+      if (hasExplicitTier) {
+        rest.explicitTierLimits = rest.maxSummaryRecall != null || rest.fullRecallCount != null;
+      } else if (Object.hasOwn(rest, 'topK')) {
+        // Updating Top-K from preferences unlocks legacy hidden tier caps so Top-K controls recall ceiling.
+        rest.maxSummaryRecall = null;
+        rest.fullRecallCount = null;
+        rest.explicitTierLimits = false;
       }
       state.vectorMemory = { ...state.vectorMemory, ...rest };
       if (customApi && typeof customApi === 'object') {
@@ -3759,7 +3787,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   async function vectorIndex({ rebuild = false } = {}) {
     const state = requireActive();
     if (rebuild) state.vectorMemory.dirty = true;
-    await buildVectorMemoryIndex({ silent: false });
+    await buildVectorMemoryIndex({ silent: false, rebuild });
     emitStory({ scope: RENDER_SCOPES.VECTOR });
     return snapshot();
   }

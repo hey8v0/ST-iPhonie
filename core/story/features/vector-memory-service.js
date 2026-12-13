@@ -91,6 +91,7 @@ export function createVectorMemoryService({
 } = {}) {
     let vectorIndexTimer = null;
     const recallPlans = new WeakMap();
+    const lastAutoRecallCache = new WeakMap();
     let recallRevision = 0, recallController = null;
     const runtimeFields = new Set(vectorRuntimeFieldNames);
     const recallConfigKey = state => JSON.stringify(Object.fromEntries(Object.entries(state.vectorMemory || {})
@@ -526,7 +527,33 @@ export function createVectorMemoryService({
         return normalizeLineEndings(stripHtml(stripConfiguredTags(stripPostReplyTags(text), unique([...excludeTags, ...summaryTags, 'script', 'style', 'rpEvents']), { unpaired: true }))).trim();
     }
     
-    function getVectorSourceMessages(state = ensureState()) {
+    function resolveOutgoingRerollFloorId(coreChat, generationType = '') {
+        if (generationType !== 'swipe' && generationType !== 'regenerate') return null;
+        const context = getContext();
+        const sourceChat = context.chat || getFallbackChat?.() || [];
+        let tailId = -1;
+        for (let i = sourceChat.length - 1; i >= 0; i--) {
+            if (sourceChat[i]?.mes && !sourceChat[i].is_system) {
+                tailId = i;
+                break;
+            }
+        }
+        if (tailId < 0) return null;
+        const tailMsg = sourceChat[tailId];
+        if (!tailMsg || tailMsg.is_user) return null;
+        if (Array.isArray(coreChat) && coreChat.length) {
+            const lastCore = coreChat[coreChat.length - 1];
+            const tailIncluded = !!lastCore
+                && !lastCore.is_user
+                && String(lastCore.mes || '') === String(tailMsg.mes || '')
+                && (lastCore.send_date === tailMsg.send_date || lastCore.name === tailMsg.name);
+            return tailIncluded ? null : tailId;
+        }
+        return generationType === 'swipe' ? tailId : null;
+    }
+
+    function getVectorSourceMessages(state = ensureState(), options = {}) {
+        const excludeMessageId = Number.isInteger(options?.excludeMessageId) ? options.excludeMessageId : null;
         const context = getContext();
         const sourceChat = context.chat || getFallbackChat?.() || [];
         const maxIndexedMessages = Math.max(0, Number(state.vectorMemory.maxIndexedMessages ?? defaultVectorMemory.maxIndexedMessages));
@@ -571,6 +598,7 @@ export function createVectorMemoryService({
                     sumRecordId: cached.sumRecordId,
                 };
             })
+            .filter(({ messageId }) => excludeMessageId === null || messageId !== excludeMessageId)
             .filter(({ message }) => message?.mes && (state.vectorMemory.includeHidden !== false || !message.is_system))
             .filter(({ message }) => state.vectorMemory.includeUser === true || !message.is_user);
         return maxIndexedMessages > 0 ? items.slice(-maxIndexedMessages) : items;
@@ -581,11 +609,13 @@ export function createVectorMemoryService({
         return String(match?.cleanedText || '').trim();
     }
     
-    function getRecentConversationQuery(maxMessages = 8) {
+    function getRecentConversationQuery(maxMessages = 8, options = {}) {
+        const excludeMessageId = Number.isInteger(options?.excludeMessageId) ? options.excludeMessageId : null;
         const context = getContext();
         const sourceChat = context.chat || getFallbackChat?.() || [];
         return sourceChat
             .map((message, messageId) => ({ message, messageId }))
+            .filter(({ messageId }) => excludeMessageId === null || messageId !== excludeMessageId)
             .filter(({ message }) => message?.mes && !message.is_system)
             .slice(-Math.max(1, Number(maxMessages || 8)))
             .map(({ message, messageId }) => `${message.is_user ? '用户' : '助手'} #${messageId}: ${stripHtml(stripConfiguredTags(stripPostReplyTags(message.mes || ''), ['rpEvents', ...POST_REPLY_TAGS], { unpaired: true }))}`)
@@ -593,17 +623,20 @@ export function createVectorMemoryService({
             .trim();
     }
     
-    function getRecentRecallMessages(state = ensureState(), maxMessages = 8) {
+    function getRecentRecallMessages(state = ensureState(), maxMessages = 8, options = {}) {
+        const excludeMessageId = Number.isInteger(options?.excludeMessageId) ? options.excludeMessageId : null;
         const context = getContext();
         const sourceChat = context.chat || getFallbackChat?.() || [];
         return sourceChat
-            .filter(message => message?.mes && !message.is_system)
+            .map((message, messageId) => ({ message, messageId }))
+            .filter(({ messageId }) => excludeMessageId === null || messageId !== excludeMessageId)
+            .filter(({ message }) => message?.mes && !message.is_system)
             .slice(-Math.max(1, Number(maxMessages || 8)))
-            .map(message => ({ isUser: !!message.is_user, text: getVectorBodyText(message.mes, state) }));
+            .map(({ message }) => ({ isUser: !!message.is_user, text: getVectorBodyText(message.mes, state) }));
     }
 
-    function getVectorQueryText(state = ensureState(), explicitQuery = '') {
-        const current = String(explicitQuery || '').trim() || getRecentConversationQuery(8);
+    function getVectorQueryText(state = ensureState(), explicitQuery = '', options = {}) {
+        const current = String(explicitQuery || '').trim() || getRecentConversationQuery(8, options);
         const keywords = parseList(state.vectorMemory.keywordTriggers).join(' ');
         return [current, keywords].filter(Boolean).join('\n\n关键词提示：');
     }
@@ -666,7 +699,7 @@ export function createVectorMemoryService({
     // Queries as { text, weight }. A search by hand is one query; otherwise the latest lines one by one (see
     // query-split.js), which needs no model, so a failed rewrite does not leave a round without recall.
     async function prepareWeightedQueries(explicitQuery = '', state = ensureState(), options = {}) {
-        const baseQuery = getVectorQueryText(state, explicitQuery);
+        const baseQuery = getVectorQueryText(state, explicitQuery, options);
         const mode = String(state.vectorMemory.queryMode || defaultVectorMemory.queryMode);
         state.vectorMemory.lastRewriteIntent = getVectorRewriteIntentText(baseQuery);
         state.vectorMemory.lastInferredKeywords = [];
@@ -675,7 +708,7 @@ export function createVectorMemoryService({
         }
         const whole = text => ({ text, weight: 1 });
         const distinct = (list, max) => { const seen = new Set(); return list.filter(query => query.text && !seen.has(query.text) && seen.add(query.text)).slice(0, max); };
-        const split = String(explicitQuery || '').trim() ? [] : splitRecallQueries(getRecentRecallMessages(state));
+        const split = String(explicitQuery || '').trim() ? [] : splitRecallQueries(getRecentRecallMessages(state, 8, options));
         const lines = split.length ? split : [whole(baseQuery)];
         if (mode === 'off') {
             return lines;
@@ -705,6 +738,7 @@ export function createVectorMemoryService({
         } catch (error) {
             if (options.signal?.aborted || !split.length) throw error;
             console.warn('[BakemonoMemory] vector query rewrite failed, searching the latest lines', error);
+            state.vectorMemory._rewriteFallback = true;
             state.vectorMemory.lastRewriteIntent = '改写失败，这一轮直接用最新发言查';
             return split;
         }
@@ -724,6 +758,7 @@ export function createVectorMemoryService({
             .slice(0, 6);
         if (!queries.length) {
             if (split.length) {
+                state.vectorMemory._rewriteFallback = true;
                 state.vectorMemory.lastRewriteIntent = '改写没有结果，这一轮直接用最新发言查';
                 return split;
             }
@@ -774,33 +809,39 @@ export function createVectorMemoryService({
         return sourceChat.filter(message => message?.mes && !message.is_system).length;
     }
     
-    function getRecentVisibleConversationMessageIds(limit = defaultVectorMemory.contextWindowMessages) {
+    function getRecentVisibleConversationMessageIds(limit = defaultVectorMemory.contextWindowMessages, options = {}) {
         const max = Math.max(0, Number(limit || 0));
         if (!max) {
             return new Set();
         }
+        const excludeMessageId = Number.isInteger(options?.excludeMessageId) ? options.excludeMessageId : null;
         const context = getContext();
         const sourceChat = context.chat || getFallbackChat?.() || [];
         const skipped = getSkippedFloorIds() || new Set();
         return new Set(sourceChat
             .map((message, messageId) => ({ message, messageId }))
+            .filter(({ messageId }) => excludeMessageId === null || messageId !== excludeMessageId)
             .filter(({ message }) => message?.mes && !message.is_system)
             .slice(-max)
             .map(({ messageId }) => Number(messageId))
             .filter(messageId => !skipped.has(messageId)));
     }
     
-    function getVectorRecallSourceRecords(state = ensureState(), records = state.vectorMemory.records || []) {
+    function getVectorRecallSourceRecords(state = ensureState(), records = state.vectorMemory.records || [], options = {}) {
         removeRpVectorCache(state.vectorMemory);
+        const excludeMessageId = Number.isInteger(options?.excludeMessageId) ? options.excludeMessageId : null;
+        const baseRecords = excludeMessageId === null
+            ? records
+            : records.filter(record => record.isSavedSummary || record.isFactMilestone || Number(record.messageId) !== excludeMessageId);
         const contextWindowMessages = Math.max(0, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages));
         if (state.vectorMemory.skipIfAllInContext === false || contextWindowMessages <= 0) {
-            return records;
+            return baseRecords;
         }
-        const recentVisibleIds = getRecentVisibleConversationMessageIds(contextWindowMessages);
+        const recentVisibleIds = getRecentVisibleConversationMessageIds(contextWindowMessages, options);
         if (!recentVisibleIds.size) {
-            return records;
+            return baseRecords;
         }
-        return records.filter(record => {
+        return baseRecords.filter(record => {
             // Historical milestones without a concrete floor anchor (messageId < 0) or from retired cards
             // are independent long-term records and must not be dropped by the raw recent-floor window.
             if (record.isFactMilestone && (Number(record.messageId) < 0 || record.cardRetired)) return true;
@@ -808,7 +849,7 @@ export function createVectorMemoryService({
         });
     }
     
-    function shouldSkipVectorRecallForRecentWindow(state = ensureState()) {
+    function shouldSkipVectorRecallForRecentWindow(state = ensureState(), options = {}) {
         const contextWindowMessages = Math.max(0, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages));
         if (state.vectorMemory.skipIfAllInContext === false || contextWindowMessages <= 0) {
             return false;
@@ -817,11 +858,11 @@ export function createVectorMemoryService({
         if (!records.length) {
             return false;
         }
-        const recentVisibleIds = getRecentVisibleConversationMessageIds(contextWindowMessages);
+        const recentVisibleIds = getRecentVisibleConversationMessageIds(contextWindowMessages, options);
         if (!recentVisibleIds.size) {
             return false;
         }
-        return !getVectorRecallSourceRecords(state).length;
+        return !getVectorRecallSourceRecords(state, records, options).length;
     }
     
     function makeVectorRecordSummary(text, maxChars = defaultVectorMemory.summaryMaxChars) {
@@ -858,8 +899,49 @@ export function createVectorMemoryService({
         });
     }
     
-    function clearVectorRecall(reason = '', state = ensureState()) {
+    function buildDisplayRecallSnapshot(state, hits = [], extra = {}) {
+        const list = Array.isArray(hits) ? hits : [];
+        return {
+            hits: list.map(hit => ({
+                id: hit.id,
+                title: hit.title || `楼层 #${hit.messageId}`,
+                messageId: hit.messageId,
+                score: hit.rerankScore ?? hit.score ?? 0,
+                rerankScore: hit.rerankScore ?? hit.score ?? 0,
+                similarity: hit.similarity ?? 0,
+                lexicalScore: hit.lexicalScore ?? 0,
+                graphScore: hit.graphScore ?? 0,
+                graphHops: hit.graphHops ?? 0,
+                graphPath: Array.isArray(hit.graphPath) ? hit.graphPath.slice(0, 6) : [],
+                graphPathText: typeof hit.graphPathText === 'string' ? hit.graphPathText : '',
+                preview: hit.preview || toPlainPreview(hit.text || '', 200),
+                text: hit.text || '',
+                matchedTerms: Array.isArray(hit.matchedTerms) ? hit.matchedTerms.slice(0, 8) : [],
+                matchedKeywords: Array.isArray(hit.matchedKeywords) ? hit.matchedKeywords.slice(0, 8) : [],
+                decisionReason: hit.decisionReason || '',
+                recallTier: hit.recallTier || '',
+                ...(hit.budgetFallbackFromFull ? { budgetFallbackFromFull: true } : {}),
+                ...(hit.isFactMilestone ? { isFactMilestone: true, immutable: !!hit.immutable } : {}),
+            })),
+            query: String(state.vectorMemory?.lastRecallQuery || ''),
+            rewriteIntent: String(state.vectorMemory?.lastRewriteIntent || ''),
+            graphFunnel: state.vectorMemory?.lastGraphFunnel ? { ...state.vectorMemory.lastGraphFunnel } : null,
+            skippedReason: extra.skippedReason !== undefined
+                ? String(extra.skippedReason || '')
+                : String(state.vectorMemory?.lastRecallSkippedReason || ''),
+            at: String(extra.at || state.vectorMemory?.lastRecallAt || new Date().toISOString()),
+            ...(extra.reused ? { reused: true } : {}),
+        };
+    }
+
+    function clearVectorRecall(reason = '', state = ensureState(), options = {}) {
         recallPlans.delete(state);
+        if (options.clearCache || !state.vectorMemory?.enabled) {
+            lastAutoRecallCache.delete(state);
+        }
+        if (!options.preserveDisplay) {
+            state.vectorMemory.lastDisplayRecall = null;
+        }
         if (lexicalState !== state || !state.vectorMemory.records?.length) {
             lexicalIndex.clear();
             lexicalState = state;
@@ -992,13 +1074,13 @@ export function createVectorMemoryService({
         return sources;
     }
 
-    function getVectorSourceSignature(state = ensureState()) {
+    function getVectorSourceSignature(state = ensureState(), options = {}) {
         const milestoneParts = getVectorFactMilestoneSources(state)
             .map(item => `ms:${item.cardId}:${item.milestoneId}:${item.messageId}:${item.sourceFloor ?? ''}:${item.cardRetired ? 1 : 0}:${item.immutable ? 1 : 0}:${item.verified ? 1 : 0}:${item.fromStale ? 1 : 0}:${item.confidence || ''}:${item.excerptSource || ''}:${getHash(item.text || '')}`);
         return [
             getEmbeddingSpaceKey(state),
             JSON.stringify(['index-v5', state.vectorMemory.summaryMaxChars ?? defaultVectorMemory.summaryMaxChars]),
-            ...getVectorSourceMessages(state)
+            ...getVectorSourceMessages(state, options)
                 .map(({ messageId, variantKey, cleanedHash, summaryHash }) => `${messageId}:${variantKey}:${cleanedHash}:${summaryHash}`),
             ...getVectorSavedSummarySources(state)
                 .map(source => `saved:${source.type}:${source.hash}:${getHash(source.text || '')}`),
@@ -1089,11 +1171,50 @@ export function createVectorMemoryService({
             });
         };
         (state.storySummaries || [])
-            .filter(summary => ['backfill', 'turn', 'inline', 'manual', 'turn_manual', 'turn_auto', 'inline_summary', 'backup_tag'].includes(String(summary.sourceKind || summary.metadata?.sourceKind || '')))
+            .filter(summary => String(summary?.sourceKind || summary?.metadata?.sourceKind || '') !== 'raw')
             .forEach(summary => addSummary(summary, blockTypes.STORY));
         (state.stageSummaries || []).forEach(summary => addSummary(summary, blockTypes.STAGE));
         (state.epicSummaries || []).forEach(summary => addSummary(summary, blockTypes.EPIC));
         return sources;
+    }
+
+    function getSavedFloorSummaryMap(state = ensureState()) {
+        const map = new Map();
+        for (const source of getVectorSavedSummarySources(state)) {
+            if (source.type !== blockTypes.STORY || !source.text) continue;
+            let floorId = null;
+            if (Array.isArray(source.sourceMessageIds) && source.sourceMessageIds.length === 1) {
+                floorId = Number(source.sourceMessageIds[0]);
+            } else if (Number.isInteger(source.sourceStart) && source.sourceStart === source.sourceEnd && source.sourceStart < Number.MAX_SAFE_INTEGER) {
+                floorId = Number(source.sourceStart);
+            }
+            if (Number.isInteger(floorId) && !map.has(floorId)) {
+                map.set(floorId, { text: source.text, title: source.title, hash: source.hash });
+            }
+        }
+        return map;
+    }
+
+    function buildAutoRecallInputKey(state = ensureState(), options = {}) {
+        const excludeMessageId = Number.isInteger(options?.excludeMessageId) ? options.excludeMessageId : null;
+        const factsState = getFactsState ? getFactsState(state) : state.facts;
+        const factsSig = factsState?.settings?.enabled === false
+            ? 'facts:off'
+            : `facts:${Number(factsState?.revision ?? 0)}:${(factsState?.cards || []).map(c => `${c?.id || ''}:${c?.updatedAt || ''}:${c?.status || ''}`).join(',')}`;
+        const skipped = [...(getSkippedFloorIds?.(state) || [])].sort((a, b) => a - b).join(',');
+        const visibleCount = Math.max(8, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages) + 3);
+        const recentQuery = getRecentConversationQuery(visibleCount, { excludeMessageId });
+        const prefixSignature = getVectorSourceSignature(state, { excludeMessageId });
+        return {
+            prefixSignature,
+            inputKey: getHash(JSON.stringify([
+                recallConfigKey(state),
+                factsSig,
+                skipped,
+                prefixSignature,
+                recentQuery,
+            ])),
+        };
     }
     
     // The index may still be on its way from local IndexedDB or server sidecar files; nothing decides "missing" before that has been tried once.
@@ -1174,6 +1295,11 @@ export function createVectorMemoryService({
             void whenRecordsReady(state).then(() => { if (ensureState() === state) markVectorIndexDirty(reason, state); });
             return;
         }
+        // Any chat/source mutation closes an active reroll exclusion window so stale hits never inject later.
+        const activePlan = recallPlans.get(state);
+        if (activePlan && activePlan.allowedExcludeMessageId != null) {
+            activePlan.allowedExcludeMessageId = null;
+        }
         // Migrate inline or legacy local-mode server vectors silently (no-op once up to date).
         scheduleSidecarSave(state);
         if (state.vectorMemory.records?.length && state.vectorMemory.lastIndexedSignature === getVectorSourceSignature(state)) {
@@ -1187,7 +1313,7 @@ export function createVectorMemoryService({
         }
         state.vectorMemory.dirty = true;
         state.vectorMemory.dirtyReason = reason;
-        clearVectorRecall(`索引待刷新：${reason}`, state);
+        clearVectorRecall(`索引待刷新：${reason}`, state, { preserveDisplay: true });
         saveState();
         scheduleVectorAutoIndex(reason);
     }
@@ -1218,7 +1344,7 @@ export function createVectorMemoryService({
     function deferSourceUpdate(state) {
         state.vectorMemory.dirty = true;
         state.vectorMemory.dirtyReason = '正文仍在更新';
-        clearVectorRecall(sourceUpdatingMessage, state);
+        clearVectorRecall(sourceUpdatingMessage, state, { preserveDisplay: true });
         saveState();
         renderWorkbenchScope(workbenchRenderScopes.VECTOR, sourceUpdatingMessage);
         scheduleVectorAutoIndex('正文稳定后刷新');
@@ -1414,7 +1540,7 @@ export function createVectorMemoryService({
     }
 
     const forceVectorRebuild = new WeakMap();
-    async function buildVectorMemoryIndex({ silent = false } = {}) {
+    async function buildVectorMemoryIndex({ silent = false, rebuild = false } = {}) {
         const state = ensureState();
         if (waitsForSidecar(state)) {
             await whenRecordsReady(state);
@@ -1428,6 +1554,7 @@ export function createVectorMemoryService({
         if (!silent) {
             pausedIndexStates.delete(state);
             state.vectorMemory.lastIndexError = '';
+            if (rebuild) lastAutoRecallCache.delete(state);
         }
         if (indexRun && indexRun.state !== state) {
             indexRun.controller.abort();
@@ -1727,10 +1854,59 @@ export function createVectorMemoryService({
         try {
         if (!isCurrent()) return [];
         if (!state.vectorMemory?.enabled) {
-            return clearVectorRecall('', state);
+            return clearVectorRecall('', state, { clearCache: true });
+        }
+        const generationType = String(options.generationType || '');
+        const isReroll = !explicitQuery && (generationType === 'swipe' || generationType === 'regenerate');
+        const excludeMessageId = isReroll ? resolveOutgoingRerollFloorId(options.coreChat, generationType) : null;
+        const queryScope = excludeMessageId != null ? { excludeMessageId } : {};
+        const autoInput = !explicitQuery ? buildAutoRecallInputKey(state, queryScope) : null;
+        if (isReroll && autoInput) {
+            const cached = lastAutoRecallCache.get(state);
+            if (cached && cached.inputKey === autoInput.inputKey && (cached.skippedByGateOrWindow || state.vectorMemory.records?.length > 0)) {
+                clearTimer(vectorIndexTimer);
+                vectorIndexTimer = null;
+                if (cached.skippedByGateOrWindow) {
+                    clearVectorRecall(cached.skippedReason || '', state);
+                    state.vectorMemory.lastRecallAt = new Date().toISOString();
+                    state.vectorMemory.lastRecallQuery = '';
+                    state.vectorMemory.lastDisplayRecall = buildDisplayRecallSnapshot(state, [], {
+                        skippedReason: cached.skippedReason || '',
+                        reused: true,
+                    });
+                    return [];
+                }
+                const meta = cached.meta || {};
+                state.vectorMemory.lastQuery = meta.lastQuery || '';
+                state.vectorMemory.lastQueries = Array.isArray(meta.lastQueries) ? [...meta.lastQueries] : [];
+                state.vectorMemory.lastRewriteIntent = meta.lastRewriteIntent || '';
+                state.vectorMemory.lastInferredKeywords = Array.isArray(meta.lastInferredKeywords) ? [...meta.lastInferredKeywords] : [];
+                state.vectorMemory.lastFactsKeywords = Array.isArray(meta.lastFactsKeywords) ? [...meta.lastFactsKeywords] : [];
+                state.vectorMemory.lastFactsFloors = Array.isArray(meta.lastFactsFloors) ? [...meta.lastFactsFloors] : [];
+                state.vectorMemory.lastEmbeddingCandidates = Array.isArray(meta.lastEmbeddingCandidates) ? meta.lastEmbeddingCandidates : [];
+                state.vectorMemory.lastRerankCandidates = Array.isArray(meta.lastRerankCandidates) ? meta.lastRerankCandidates : [];
+                const reusedPlan = {
+                    ...cached.plan,
+                    signature: autoInput.prefixSignature,
+                    allowedExcludeMessageId: excludeMessageId,
+                };
+                recallPlans.set(state, reusedPlan);
+                applyRecallPlan(state, reusedPlan);
+                state.vectorMemory.lastRecallSkippedReason = state.vectorMemory.lastHits.length
+                    ? ''
+                    : (cached.skippedReason || '没有找到够像的内容。');
+                state.vectorMemory.lastRecallAt = new Date().toISOString();
+                state.vectorMemory.lastRecallQuery = '';
+                state.vectorMemory.lastDisplayRecall = buildDisplayRecallSnapshot(state, state.vectorMemory.lastHits, { reused: true });
+                return state.vectorMemory.lastHits;
+            }
         }
         let fallbackReason = '';
-        if (state.vectorMemory.lastIndexedSignature !== getVectorSourceSignature(state)
+        const preFullSignature = getVectorSourceSignature(state);
+        const prePrefixSignature = excludeMessageId != null ? getVectorSourceSignature(state, queryScope) : preFullSignature;
+        const preIndexMatches = state.vectorMemory.lastIndexedSignature === preFullSignature
+            || (excludeMessageId != null && state.vectorMemory.lastIndexedSignature === prePrefixSignature);
+        if (!preIndexMatches
             && !state.vectorMemory.lastIndexError && state.vectorMemory.autoIndex !== false && !pausedIndexStates.has(state)) {
             clearTimer(vectorIndexTimer);
             try {
@@ -1741,15 +1917,21 @@ export function createVectorMemoryService({
                 if (!usesRemoteEmbedding(state)) return clearVectorRecall('召回前刷新索引失败。', state);
                 fallbackReason = '索引刷新失败，本轮使用本地关键词和关系召回。';
             }
+        } else if (excludeMessageId != null && preIndexMatches) {
+            clearTimer(vectorIndexTimer);
+            vectorIndexTimer = null;
         }
-        const signature = getVectorSourceSignature(state);
-        if (state.vectorMemory.lastIndexedSignature !== signature) {
+        const fullSignature = getVectorSourceSignature(state);
+        const signature = excludeMessageId != null ? getVectorSourceSignature(state, queryScope) : fullSignature;
+        const postIndexMatches = state.vectorMemory.lastIndexedSignature === fullSignature
+            || (excludeMessageId != null && state.vectorMemory.lastIndexedSignature === signature);
+        if (!postIndexMatches) {
             if (!fallbackReason && state.vectorMemory.lastRecallSkippedReason === sourceUpdatingMessage) return [];
             if (!usesRemoteEmbedding(state)) return clearVectorRecall('正文或向量配置已变化，请先建立/刷新索引，避免混用旧向量。', state);
             fallbackReason ||= '向量索引待刷新，本轮使用本地关键词和关系召回。';
         }
         // The index matches what is there: a mark left over from before says nothing any more.
-        if (!fallbackReason && state.vectorMemory.dirty) {
+        if (!fallbackReason && state.vectorMemory.dirty && state.vectorMemory.lastIndexedSignature === fullSignature) {
             state.vectorMemory.dirty = false;
             state.vectorMemory.dirtyReason = '';
         }
@@ -1758,24 +1940,30 @@ export function createVectorMemoryService({
         if (minAiMessages > 0 && getAssistantMessageCount() < minAiMessages) {
             return clearVectorRecall(`当前 AI 楼数少于 ${minAiMessages}，已跳过召回。`, state);
         }
-        if (!explicitQuery && !fallbackReason && shouldSkipVectorRecallForRecentWindow(state)) {
+        if (!explicitQuery && !fallbackReason && shouldSkipVectorRecallForRecentWindow(state, queryScope)) {
             const contextWindowMessages = Math.max(0, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages));
-            return clearVectorRecall(`已索引内容都还在可见最近 ${contextWindowMessages} 楼内，已跳过向量召回。`, state);
+            const reason = `已索引内容都还在可见最近 ${contextWindowMessages} 楼内，已跳过向量召回。`;
+            if (autoInput) lastAutoRecallCache.set(state, { inputKey: autoInput.inputKey, skippedByGateOrWindow: true, skippedReason: reason });
+            return clearVectorRecall(reason, state);
         }
-        const recallRecords = getVectorRecallSourceRecords(state, fallbackReason ? collectVectorRecords(state) : undefined);
+        const recallRecords = getVectorRecallSourceRecords(state, fallbackReason ? collectVectorRecords(state) : undefined, queryScope);
         if (!recallRecords.length) {
             const contextWindowMessages = Math.max(0, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages));
-            return clearVectorRecall(`可召回内容都还在可见最近 ${contextWindowMessages} 楼内，已跳过向量召回。`, state);
+            const reason = `可召回内容都还在可见最近 ${contextWindowMessages} 楼内，已跳过向量召回。`;
+            if (!explicitQuery && !fallbackReason && autoInput) {
+                lastAutoRecallCache.set(state, { inputKey: autoInput.inputKey, skippedByGateOrWindow: true, skippedReason: reason });
+            }
+            return clearVectorRecall(reason, state);
         }
         // 剧情事实 hints & on-demand recall gate run locally before any query-rewrite / embedding / rerank API request.
         let factsKeywords = [], factsFloors = [], factsCausalFloors = [], factsCausalLinks = [], factsNamed = [];
         let recentUserLines = [];
         let recentSeedText = String(explicitQuery || '').trim();
         try {
-            const recent = getVectorQueryText(state, explicitQuery).split(/\n\n关键词提示：/)[0];
+            const recent = getVectorQueryText(state, explicitQuery, queryScope).split(/\n\n关键词提示：/)[0];
             if (recent) recentSeedText = recent;
             const visibleCount = Math.max(0, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages));
-            const { lines, before } = latestUserLines(getRecentRecallMessages(state, visibleCount + 3));
+            const { lines, before } = latestUserLines(getRecentRecallMessages(state, visibleCount + 3, queryScope));
             recentUserLines = lines;
             const hints = getFactsHints
                 ? getFactsHints(state, recent, { line: String(explicitQuery || '').trim() || lines.join('\n'), visible: (explicitQuery ? [...lines, ...before] : before).join('\n') }) || {}
@@ -1798,6 +1986,9 @@ export function createVectorMemoryService({
             lexicalIndex: getLexicalIndex(state),
         });
         if (gate.skip) {
+            if (!explicitQuery && !fallbackReason && autoInput) {
+                lastAutoRecallCache.set(state, { inputKey: autoInput.inputKey, skippedByGateOrWindow: true, skippedReason: gate.reason });
+            }
             return clearVectorRecall(gate.reason, state);
         }
 
@@ -1805,8 +1996,8 @@ export function createVectorMemoryService({
         // Query preparation writes its diagnostics only into this request's draft.
         const requestState = { ...state, vectorMemory: JSON.parse(configKey) };
         try {
-            weighted = fallbackReason ? [{ text: getVectorQueryText(state, explicitQuery), weight: 1 }]
-                : await prepareWeightedQueries(explicitQuery, requestState, { signal: controller.signal });
+            weighted = fallbackReason ? [{ text: getVectorQueryText(state, explicitQuery, queryScope), weight: 1 }]
+                : await prepareWeightedQueries(explicitQuery, requestState, { signal: controller.signal, ...queryScope });
         } catch (error) {
             if (!isCurrent()) return [];
             console.warn('[BakemonoMemory] vector query rewrite failed', error);
@@ -1827,7 +2018,7 @@ export function createVectorMemoryService({
             fallbackReason = '向量接口请求失败，本轮使用本地关键词和关系召回。';
         }
         if (!isCurrent()) return [];
-        if (signature !== getVectorSourceSignature(state)) {
+        if (signature !== getVectorSourceSignature(state, queryScope)) {
             if (configuration === indexConfigurationKey(state)) return deferSourceUpdate(state);
             return clearVectorRecall('召回期间正文或配置发生变化，请刷新索引后重试。', state);
         }
@@ -1873,7 +2064,7 @@ export function createVectorMemoryService({
             yieldToUi, isCurrent: () => isCurrent() && lexicalState === state,
         });
         if (!prepared || !isCurrent()) return [];
-        if (signature !== getVectorSourceSignature(state)) {
+        if (signature !== getVectorSourceSignature(state, queryScope)) {
             if (configuration === indexConfigurationKey(state)) return deferSourceUpdate(state);
             return clearVectorRecall('词索引准备期间正文或配置发生变化，请刷新后重试。', state);
         }
@@ -1974,7 +2165,7 @@ export function createVectorMemoryService({
         }
         if (!embeddingCandidates.length && !fallbackReason) {
             const contextWindowMessages = Math.max(0, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages));
-            const recentVisibleIds = getRecentVisibleConversationMessageIds(contextWindowMessages);
+            const recentVisibleIds = getRecentVisibleConversationMessageIds(contextWindowMessages, queryScope);
             const fallbackCandidates = lexicallyScored.filter(item => item.isHidden || !recentVisibleIds.has(Number(item.messageId)));
             if (fallbackCandidates.length) {
                 embeddingCandidates = selectHybridCandidates(fallbackCandidates, queries, keywords, {
@@ -2010,15 +2201,16 @@ export function createVectorMemoryService({
             ? Number((graphFunnelBase.candidateKeptCount / graphFunnelBase.graphHitCount).toFixed(3))
             : 0;
         graphFunnelBase.pprExclusiveCandidateCount = graphCandidates.filter(item => item.pprExclusive === true).length;
-        const bodies = new Map(getVectorSourceMessages(state).map(item => [Number(item.messageId), item.cleanedText]));
-        let groups = groupRecallCandidates(embeddingCandidates, recallRecords, bodies, rerankCandidateCount, state.vectorMemory, queries);
+        const bodies = new Map(getVectorSourceMessages(state, queryScope).map(item => [Number(item.messageId), item.cleanedText]));
+        const savedFloorSummaries = getSavedFloorSummaryMap(state);
+        let groups = groupRecallCandidates(embeddingCandidates, recallRecords, bodies, rerankCandidateCount, state.vectorMemory, queries, { savedFloorSummaries });
         let baselineGroups = null;
         if (baselineCandidates) {
             for (const cand of baselineCandidates) {
                 cand.lexicalEvidence = evidence.matches(cand);
                 cand.vectorEvidence = !fallbackReason && evidence.hasTopic && cand.embeddingScore >= semanticMinimum;
             }
-            baselineGroups = groupRecallCandidates(baselineCandidates, recallRecords, bodies, rerankCandidateCount, state.vectorMemory, queries);
+            baselineGroups = groupRecallCandidates(baselineCandidates, recallRecords, bodies, rerankCandidateCount, state.vectorMemory, queries, { savedFloorSummaries });
         }
         graphFunnelBase.groupKeptCount = groups.filter(group => Number(group.graphScore || 0) > 0 || group.graphRelation).length;
         // Preserve pre-API-rerank local groups so PPR ablation stays apples-to-apples when external /v1/rerank runs.
@@ -2028,13 +2220,13 @@ export function createVectorMemoryService({
         // Stage B (optional): Cross-encoder /v1/rerank API over top grouped candidates; falls back to Stage A on failure/timeout.
         const useApiRerank = state.vectorMemory.rerankEnabled === true || (state.vectorMemory.rerankEnabled !== false && state.vectorMemory.rerankMode === 'api');
         if (!fallbackReason && useApiRerank && groups.length > 0) {
-            const topN = Math.min(16, groups.length);
+            const topN = Math.min(Math.max(16, Number.isFinite(limits.maxTotal) ? limits.maxTotal : 16), groups.length);
             const rerankQuery = String(explicitQuery || '').trim() || recentUserLines.join('\n').trim() || queries[0] || '';
             const docs = groups.slice(0, topN).map(group => getClippedVectorText(group.summaryText || group.bodyText || group.matchedText || group.text || '', 1200));
             try {
                 const apiScores = await fetchCustomRerank(rerankQuery, docs, state, { signal: controller.signal });
                 if (!isCurrent()) return [];
-                if (signature !== getVectorSourceSignature(state)) {
+                if (signature !== getVectorSourceSignature(state, queryScope)) {
                     if (configuration === indexConfigurationKey(state)) return deferSourceUpdate(state);
                     return clearVectorRecall('精排期间正文或配置发生变化，请刷新索引后重试。', state);
                 }
@@ -2068,14 +2260,15 @@ export function createVectorMemoryService({
                 if (record.isSavedSummary || record.memoryHash || record.isFactMilestone) continue;
                 const floorNo = Number(record.messageId);
                 if (!Number.isInteger(floorNo)) continue;
+                const savedFloorSum = savedFloorSummaries.get(floorNo);
                 const existing = causalPool.get(floorNo) || {
                     id: record.id,
                     messageId: floorNo,
                     role: record.role,
                     isHidden: !!record.isHidden,
                     sourceGroup: `floor:${floorNo}`,
-                    summaryText: '',
-                    summaryTitle: `${record.role === 'user' ? '用户摘要' : record.isHidden ? '隐藏摘要' : '助手摘要'} #${floorNo}`,
+                    summaryText: String(savedFloorSum?.text || '').trim(),
+                    summaryTitle: savedFloorSum?.title || `${record.role === 'user' ? '用户摘要' : record.isHidden ? '隐藏摘要' : '助手摘要'} #${floorNo}`,
                     bodyText: String(bodies.get(floorNo) || '').trim(),
                     bodyTitle: `${record.role === 'user' ? '用户' : record.isHidden ? '隐藏楼层' : '助手'} #${floorNo}`,
                     rerankScore: Number(record.score || 0),
@@ -2102,10 +2295,44 @@ export function createVectorMemoryService({
         state.vectorMemory.lastInferredKeywords = inferredKeywords;
         state.vectorMemory.lastFactsKeywords = factsKeywords;
         state.vectorMemory.lastFactsFloors = factsFloors;
-        const plan = { groups, localGroups, usedApiRerank, baselineGroups, signature, fallback: !!fallbackReason, causalLinks: factsCausalLinks, causalPool, graphFunnelBase, lastHits: null };
+        const plan = {
+            groups,
+            localGroups,
+            usedApiRerank,
+            baselineGroups,
+            signature,
+            allowedExcludeMessageId: excludeMessageId,
+            fallback: !!fallbackReason,
+            causalLinks: factsCausalLinks,
+            causalPool,
+            graphFunnelBase,
+            lastHits: null,
+        };
         recallPlans.set(state, plan);
         applyRecallPlan(state, plan);
         state.vectorMemory.lastRecallSkippedReason = fallbackReason || (state.vectorMemory.lastHits.length ? '' : '没有找到够像的内容。');
+        state.vectorMemory.lastRecallAt = new Date().toISOString();
+        state.vectorMemory.lastRecallQuery = String(explicitQuery || '').trim();
+        state.vectorMemory.lastDisplayRecall = buildDisplayRecallSnapshot(state, state.vectorMemory.lastHits);
+        if (!explicitQuery && !fallbackReason && !requestState.vectorMemory._rewriteFallback) {
+            const cacheKey = buildAutoRecallInputKey(state, queryScope);
+            lastAutoRecallCache.set(state, {
+                inputKey: cacheKey.inputKey,
+                plan: { ...plan, allowedExcludeMessageId: null },
+                skippedByGateOrWindow: false,
+                skippedReason: state.vectorMemory.lastRecallSkippedReason || '',
+                meta: {
+                    lastQuery: state.vectorMemory.lastQuery,
+                    lastQueries: [...(state.vectorMemory.lastQueries || [])],
+                    lastRewriteIntent: state.vectorMemory.lastRewriteIntent,
+                    lastInferredKeywords: [...(state.vectorMemory.lastInferredKeywords || [])],
+                    lastFactsKeywords: [...(state.vectorMemory.lastFactsKeywords || [])],
+                    lastFactsFloors: [...(state.vectorMemory.lastFactsFloors || [])],
+                    lastEmbeddingCandidates: state.vectorMemory.lastEmbeddingCandidates || [],
+                    lastRerankCandidates: state.vectorMemory.lastRerankCandidates || [],
+                },
+            });
+        }
         return state.vectorMemory.lastHits;
         } finally {
             if (isCurrent()) {
@@ -2258,9 +2485,11 @@ export function createVectorMemoryService({
         try {
             if (auditStaleEvidence?.(state)?.mutated) saveState();
         } catch {}
-        const signature = getVectorSourceSignature(state);
+        const signature = plan?.allowedExcludeMessageId != null
+            ? getVectorSourceSignature(state, { excludeMessageId: plan.allowedExcludeMessageId })
+            : getVectorSourceSignature(state);
         if ((plan?.signature || state.vectorMemory.lastIndexedSignature) !== signature) {
-            clearVectorRecall('召回来源已变化，请刷新后重新召回。', state);
+            clearVectorRecall('召回来源已变化，请刷新后重新召回。', state, { preserveDisplay: true });
             return '';
         }
         if (!plan) {
@@ -2272,7 +2501,8 @@ export function createVectorMemoryService({
                 kind: byId.get(hit.id).kind, text: byId.get(hit.id).text, summary: byId.get(hit.id).summary,
             }));
             const bodies = new Map(getVectorSourceMessages(state).map(item => [Number(item.messageId), item.cleanedText]));
-            plan = { signature, groups: groupRecallCandidates(candidates, state.vectorMemory.records, bodies, hits.length, state.vectorMemory, state.vectorMemory.lastQueries || []) };
+            const savedFloorSummaries = getSavedFloorSummaryMap(state);
+            plan = { signature, groups: groupRecallCandidates(candidates, state.vectorMemory.records, bodies, hits.length, state.vectorMemory, state.vectorMemory.lastQueries || [], { savedFloorSummaries }) };
             recallPlans.set(state, plan);
         }
         return applyRecallPlan(state, plan);

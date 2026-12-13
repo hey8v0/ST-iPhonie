@@ -13,12 +13,12 @@ export function createVectorAutoRecall({ getState, retrieve, clear, cancelRecall
         cancel();
         const state = getState();
         if (!state.vectorMemory?.enabled || state.vectorMemory.autoRecall === false || state.injection?.enabled === false) {
-            clear('', state); syncInjection(); return;
+            clear('', state, { clearCache: true }); syncInjection(); return;
         }
         const run = { state, controller: new AbortController(), ownsRecall: () => true };
         active = run;
         const current = () => active === run && getState() === state && run.ownsRecall();
-        clear('', state); syncInjection();
+        clear('', state, { preserveDisplay: true }); syncInjection();
         let timer, aborted;
         try {
             const stopped = new Promise((_, reject) => {
@@ -26,8 +26,12 @@ export function createVectorAutoRecall({ getState, retrieve, clear, cancelRecall
                 run.controller.signal.addEventListener('abort', aborted, { once: true });
                 timer = setTimer(() => reject(new Error('timeout')), timeoutMs);
             });
-            await Promise.race([retrieve('', state, { signal: run.controller.signal,
-                onStart: owns => { run.ownsRecall = owns; } }), stopped]);
+            await Promise.race([retrieve('', state, {
+                signal: run.controller.signal,
+                coreChat: _chat,
+                generationType: type,
+                onStart: owns => { run.ownsRecall = owns; },
+            }), stopped]);
         } catch (error) {
             if (!current()) return;
             clear(error?.message === 'timeout' ? '自动召回超时，本轮继续回复，未使用旧召回。' : '自动召回未完成，本轮继续回复，未使用旧召回。', state);
