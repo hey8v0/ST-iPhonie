@@ -30,13 +30,36 @@ const OWN = /^\/?user\/images\//;
  * tavern's avatars ({me, characters}); closePanel(): puts the phone away. mouth(): the mouth of the voice playing now
  * (core/model-files.js mouthShape), for the models' lips.
  */
-export function createVnHost({context, settings, backend, linesOf, voiced, play, narrate = () => {}, stop, voiceOn, sound = () => {}, music = () => {}, sounds = () => false, musicOn = () => false, avatars, notice, closePanel = () => {}, mouth = () => null, doc = document}) {
-  let stage = null, cursor = 0, endTimer = 0;
+export function createVnHost({context, settings, backend, linesOf, voiced, play, narrate = () => {}, stop, voiceOn, sound = () => {}, music = () => {}, sounds = () => false, musicOn = () => false, avatars, notice, closePanel = () => {}, mouth = () => null, onStageChange = () => {}, doc = document}) {
+  let stage = null, cursor = 0, endTimer = 0, hiddenChat = null;
   const failed = new Set();
   const vn = () => settings().vn, picks = new Map();
   /** What a character's pictures are kept under: their name, or a key of their own when another card has someone of that name. */
   const castKey = name => findRoute(settings().routes, name)?.ownKey || name;
   const chat = () => context()?.chat || [];
+  /** While the fullscreen VN stage covers the screen, skip painting & compositing #chat underneath to cut tablet VRAM/RAM. */
+  function isolateChat(hide) {
+    if (hide) {
+      if (hiddenChat) return;
+      const el = doc.querySelector?.('#chat');
+      if (!el?.style) return;
+      hiddenChat = {
+        el,
+        cv: el.style.getPropertyValue('content-visibility'),
+        cvPri: el.style.getPropertyPriority('content-visibility'),
+        vis: el.style.getPropertyValue('visibility'),
+        visPri: el.style.getPropertyPriority('visibility'),
+      };
+      el.style.setProperty('content-visibility', 'hidden');
+      el.style.setProperty('visibility', 'hidden');
+      return;
+    }
+    if (!hiddenChat) return;
+    const {el, cv, cvPri, vis, visPri} = hiddenChat;
+    hiddenChat = null;
+    if (cv) el.style.setProperty('content-visibility', cv, cvPri); else el.style.removeProperty('content-visibility');
+    if (vis) el.style.setProperty('visibility', vis, visPri); else el.style.removeProperty('visibility');
+  }
 
   /** A message as the stage's steps; max: how long a page of text may be (绘本 takes whole lines). */
   function stepsOf(id, max) {
@@ -208,12 +231,18 @@ export function createVnHost({context, settings, backend, linesOf, voiced, play,
       save: patch => { try { backend.saveVn(patch); } catch (error) { notice(error.message); } },
       onClose: id => {
         alive = false;
-        if (stage === ownStage) stage = null;
+        if (stage === ownStage) {
+          stage = null;
+          if (typeof isolateChat === 'function') isolateChat(false);
+          if (typeof onStageChange === 'function') try { onStageChange(false); } catch {}
+        }
         for (const u of made) URL.revokeObjectURL(u);
         // Back in the chat where the story was left.
         if (id != null) doc.querySelector(`#chat .mes[mesid="${id}"]`)?.scrollIntoView?.({block: 'center'});
       },
     });
+    if (typeof isolateChat === 'function') isolateChat(true);
+    if (typeof onStageChange === 'function') try { onStageChange(true); } catch {}
     return true;
   }
   /** Sends what happens next through the tavern's own input, as if typed there. */
@@ -395,7 +424,7 @@ export function createVnHost({context, settings, backend, linesOf, voiced, play,
     rendered() { clearTimeout(endTimer); stage?.more(); },
     /** The tavern stopped writing: if nothing new came, the box comes back. */
     ended() { clearTimeout(endTimer); stage?.more(); endTimer = setTimeout(() => { stage?.more(); stage?.failed(); }, 800); },
-    close() { clearTimeout(endTimer); stage?.close(); stage = null; },
+    close() { clearTimeout(endTimer); stage?.close(); stage = null; isolateChat(false); },
     dispose() { this.close(); },
     state: () => stage?.state() || null,
   };

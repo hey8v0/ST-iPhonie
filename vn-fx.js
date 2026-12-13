@@ -327,7 +327,14 @@ export function createFx({doc, host, after = null, lite = false}) {
   function size() {
     dpr = lite ? 1 : Math.min(1.5, win.devicePixelRatio || 1);
     w = host.clientWidth || win.innerWidth; h = host.clientHeight || win.innerHeight;
-    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+    if (lite && w > 0 && h > 0) {
+      const maxDim = Math.max(w, h);
+      if (maxDim > 960) dpr = 960 / maxDim;
+    }
+    canvas.width = Math.max(0, Math.round(w * dpr)); canvas.height = Math.max(0, Math.round(h * dpr));
+  }
+  function releaseCanvas() {
+    if (canvas.width || canvas.height) { canvas.width = 0; canvas.height = 0; }
   }
   const onVis = () => {
     if (doc.hidden || paused) { if (raf) { win.cancelAnimationFrame(raf); raf = 0; } }
@@ -462,7 +469,7 @@ export function createFx({doc, host, after = null, lite = false}) {
     for (let bi = 0; bi < bits.length; bi++) if (bits[bi].life > 0) bits[bw++] = bits[bi];
     bits.length = bw;
     if (!paused && !doc.hidden && (active.size || sky.length || bits.length || ripples.length || storm > 0)) raf = win.requestAnimationFrame(frame);
-    else { raf = 0; if (!paused && !doc.hidden) g.clearRect(0, 0, w, h); }
+    else { raf = 0; if (!paused && !doc.hidden) { g.clearRect(0, 0, w, h); releaseCanvas(); } }
   }
 
   return {
@@ -510,7 +517,7 @@ export function createFx({doc, host, after = null, lite = false}) {
     pause() { paused = true; if (raf) { win.cancelAnimationFrame(raf); raf = 0; } },
     resume() { paused = false; if (!doc.hidden && (active.size || sky.length || bits.length || ripples.length || storm > 0)) run(); },
     /** Everything at once (closing, effects turned off). */
-    clear() { active = new Set(); sky = []; bits = []; ripples = []; storm = 0; bolt = null; if (raf) { win.cancelAnimationFrame(raf); raf = 0; } g?.clearRect(0, 0, w, h); },
-    dispose() { doc.removeEventListener?.('visibilitychange', onVis); this.clear(); canvas.remove(); },
+    clear() { active = new Set(); sky = []; bits = []; ripples = []; storm = 0; bolt = null; if (raf) { win.cancelAnimationFrame(raf); raf = 0; } g?.clearRect(0, 0, w, h); releaseCanvas(); },
+    dispose() { doc.removeEventListener?.('visibilitychange', onVis); this.clear(); sprites.clear(); canvas.remove(); },
   };
 }

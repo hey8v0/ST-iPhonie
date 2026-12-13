@@ -394,11 +394,16 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
   const actors = new Map(), log = [], lookOf = new Map(), modelOf = new Map(), lost = new Set(), imgCache = new Map();
   let typedChar = '', typedFrom = 0, loop = 0, lastFrame = 0, lastFaceKey = '';
   let said = '', weatherAge = 0, alone = false, cgPages = 0, lastTint = '', lineNo = 0, lastCut = -9, barsLeft = 0, spans = [], built = '';
-  // A phone (or a small computer): the stage leaves out what costs the most to draw (see data-lite / data-mobile in the styles).
-  const mobile = !!win.matchMedia?.('(pointer: coarse)').matches
-    || !!win.matchMedia?.('(any-pointer: coarse)').matches
-    || (win.innerWidth > 0 && win.innerWidth <= 768);
-  const lite = mobile || (win.navigator?.hardwareConcurrency || 8) <= 4;
+  // A phone or tablet (including Android WebView / Desktop-site mode): leave out heavy GPU layers & large decode caches.
+  const ua = String(win.navigator?.userAgent || '');
+  const coarse = !!win.matchMedia?.('(pointer: coarse)').matches
+    || !!win.matchMedia?.('(any-pointer: coarse)').matches;
+  const touchOnly = (win.navigator?.maxTouchPoints || 0) > 0
+    && !win.matchMedia?.('(pointer: fine)').matches;
+  const mobileUa = /Android|iPhone|iPad|iPod|Mobile|Tablet|Silk|WebView|;\s*wv\)/i.test(ua);
+  const mobile = coarse || touchOnly || mobileUa || (win.innerWidth > 0 && win.innerWidth <= 768);
+  const lowMem = Number.isFinite(win.navigator?.deviceMemory) && win.navigator.deviceMemory <= 4;
+  const lite = mobile || lowMem || (win.navigator?.hardwareConcurrency || 8) <= 4;
   root.toggleAttribute('data-lite', lite);
   root.toggleAttribute('data-mobile', mobile);
   // Over the people and the light of the time of day (fireworks and fireflies are lights themselves), under the edges.
@@ -441,7 +446,17 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
 
   // ---------- background & zero-flicker preloader ----------
   const cssUrl = url => `url("${String(url).replace(/["\\]/g, '\\$&')}")`;
-  const MAX_IMG_CACHE = 40;
+  const MAX_IMG_CACHE = lite ? 8 : 32;
+  const MAX_SPRITE_PRELOAD = lite ? 4 : 12;
+  function releaseImgEntry(entry) {
+    if (!entry) return;
+    if (entry.img) {
+      try { entry.img.onload = null; entry.img.onerror = null; entry.img.src = ''; } catch {}
+      entry.img = null;
+    }
+    if (!entry.done) { entry.done = true; entry.resolve?.({ok: false, w: 0, h: 0}); }
+    entry.resolve = null;
+  }
   function decodeImg(img) {
     if (typeof img?.decode === 'function') return img.decode().catch(() => {});
     return Promise.resolve();
@@ -450,15 +465,23 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     if (!url) return Promise.resolve({ok: false, w: 0, h: 0});
     const hit = imgCache.get(url);
     if (hit) { imgCache.delete(url); imgCache.set(url, hit); return hit.wait; }
-    if (imgCache.size >= MAX_IMG_CACHE) imgCache.delete(imgCache.keys().next().value);
+    while (imgCache.size >= MAX_IMG_CACHE) {
+      const oldestKey = imgCache.keys().next().value;
+      const oldest = imgCache.get(oldestKey);
+      imgCache.delete(oldestKey);
+      releaseImgEntry(oldest);
+    }
     const img = new win.Image();
-    const entry = {img, done: false, ok: false, w: 0, h: 0, wait: null};
+    const entry = {img, done: false, ok: false, w: 0, h: 0, wait: null, resolve: null};
     entry.wait = new Promise(resolve => {
+      entry.resolve = resolve;
       const finish = ok => {
         if (entry.done) return;
         entry.done = true; entry.ok = ok;
         entry.w = img.naturalWidth || 0; entry.h = img.naturalHeight || 0;
-        resolve({ok, w: entry.w, h: entry.h});
+        const done = entry.resolve;
+        entry.resolve = null;
+        done?.({ok, w: entry.w, h: entry.h});
       };
       img.onload = () => decodeImg(img).then(() => finish(true));
       img.onerror = () => finish(false);
@@ -474,7 +497,12 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
   function setBg(url, {soft = false, flash = false, cg: whole = false} = {}) {
     root.toggleAttribute('data-soft', soft);
     root.toggleAttribute('data-cg', whole && !!url);
-    if (!whole) fitHold.removeAttribute('data-hold');
+    if (!whole) {
+      fitHold.removeAttribute('data-hold');
+      fitHold.style.backgroundImage = '';
+      fitEl.style.backgroundImage = '';
+      fitUrl = '';
+    }
     if (url === bgUrl) {
       if (whole && url && fitUrl !== url) {
         fitUrl = url;
@@ -492,20 +520,22 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     const prev = layers[layer], next = layers[layer = 1 - layer];
     if (!url) {
       next.style.backgroundImage = ''; next.removeAttribute('data-on'); next.removeAttribute('data-loading'); next.removeAttribute('data-reveal'); next.removeAttribute('data-hold');
-      prev.removeAttribute('data-on'); prev.removeAttribute('data-hold'); prev.removeAttribute('data-loading');
-      fitEl.removeAttribute('data-loading'); fitEl.removeAttribute('data-reveal'); fitHold.removeAttribute('data-hold');
+      prev.style.backgroundImage = ''; prev.removeAttribute('data-on'); prev.removeAttribute('data-hold'); prev.removeAttribute('data-loading');
+      fitEl.style.backgroundImage = ''; fitEl.removeAttribute('data-loading'); fitEl.removeAttribute('data-reveal');
+      fitHold.style.backgroundImage = ''; fitHold.removeAttribute('data-hold');
       fitUrl = ''; cgSize = null; fitCg();
       return;
     }
     // Hold the outgoing background / CG at full opacity underneath until the incoming image finishes decoding.
     const holdingPrev = !!prevUrl && (prev.hasAttribute('data-on') || prev.hasAttribute('data-hold'));
     prev.removeAttribute('data-on');
-    if (holdingPrev) prev.setAttribute('data-hold', ''); else prev.removeAttribute('data-hold');
+    if (holdingPrev) prev.setAttribute('data-hold', ''); else { prev.removeAttribute('data-hold'); prev.style.backgroundImage = ''; }
     if (whole && prevFitUrl && prevFitUrl !== url) {
       fitHold.style.backgroundImage = cssUrl(prevFitUrl);
       fitHold.setAttribute('data-hold', '');
     } else if (!whole) {
       fitHold.removeAttribute('data-hold');
+      fitHold.style.backgroundImage = '';
     }
     next.removeAttribute('data-hold');
     next.removeAttribute('data-reveal');
@@ -521,7 +551,9 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
       bgHoldTimer = win.setTimeout(() => {
         if (seq !== bgSeq || closed) return;
         prev.removeAttribute('data-hold');
+        if (!prev.hasAttribute('data-on')) prev.style.backgroundImage = '';
         fitHold.removeAttribute('data-hold');
+        fitHold.style.backgroundImage = '';
       }, whole && !skip ? 1150 : 800);
     };
     const revealNow = ({ok, w, h}) => {
@@ -571,6 +603,9 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     cg = false; alone = false;
     root.removeAttribute('data-cg'); root.removeAttribute('data-whole');
     fitHold.removeAttribute('data-hold');
+    fitHold.style.backgroundImage = '';
+    fitEl.style.backgroundImage = '';
+    fitUrl = '';
     if (scene) setBg(scene); else root.setAttribute('data-soft', '');
   }
 
@@ -705,7 +740,7 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
 
   // ---------- models ----------
   /** A character's model once it is ready (loading starts the first time it is asked for); null without one. */
-  const MAX_CACHED_MODELS = 4;
+  const MAX_CACHED_MODELS = lite ? 2 : 4;
   function pruneModels(keepName) {
     if (modelOf.size <= MAX_CACHED_MODELS) return;
     for (const [k, entry] of [...modelOf.entries()]) {
@@ -1048,15 +1083,16 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     if (!m) { m = source.next(); if (!m) return false; loaded.push(m); at = loaded.length - 1; } else at++;
     message = m; steps = m.steps; pos = 0; lastId = m.id; said = '';
     const speakers = new Set();
+    let bgPreloaded = 0;
     for (const x of steps) {
       if (x.kind === 'say' && !x.user) { modelFor(x.role); speakers.add(x.role); }
-      else if (x.kind === 'bg' && x.url) preloadUrl(x.url);
+      else if (x.kind === 'bg' && x.url && (!lite || bgPreloaded < 1)) { preloadUrl(x.url); bgPreloaded++; }
     }
     if (scene) preloadUrl(scene);
     if (typeof preloadSprites === 'function' && speakers.size) {
       try {
         const urls = preloadSprites([...speakers]);
-        if (Array.isArray(urls)) for (const u of urls.slice(0, 12)) if (u && !lost.has(u)) preloadUrl(u);
+        if (Array.isArray(urls)) for (const u of urls.slice(0, MAX_SPRITE_PRELOAD)) if (u && !lost.has(u)) preloadUrl(u);
       } catch {}
     }
     endCg();
@@ -1351,7 +1387,12 @@ export function openVnStage({doc = document, source, look, voice, face, sprite, 
     closed = true;
     cancelVnHold();
     win.clearTimeout(autoTimer); win.clearTimeout(skipTimer); win.clearTimeout(titleTimer); win.clearTimeout(bgHoldTimer); win.clearTimeout(camTimer); win.cancelAnimationFrame(typing);
+    for (const entry of imgCache.values()) releaseImgEntry(entry);
     imgCache.clear();
+    for (const l of layers) l.style.backgroundImage = '';
+    fitEl.style.backgroundImage = '';
+    fitHold.style.backgroundImage = '';
+    for (const img of root.querySelectorAll('.vn-actor img, .vn-face img')) { try { img.onload = null; img.onerror = null; img.src = ''; } catch {} }
     voice.stop();
     fx.dispose();
     cinema.dispose();

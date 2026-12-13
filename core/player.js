@@ -202,7 +202,8 @@ export class BrowserAudio {
  /** The mouth for the sound playing now (core/model-files.js mouthShape), null before anything played. */
  mouth() {
   if (!this.lips) return null;
-  const data = new Uint8Array(this.lips.frequencyBinCount);
+  const count = this.lips.frequencyBinCount;
+  const data = this._lipData?.length === count ? this._lipData : (this._lipData = new Uint8Array(count));
   this.lips.getByteFrequencyData(data);
   const shape = mouthShape(data, this.context.sampleRate / this.lips.fftSize, this.lipPeak ?? .6);
   // The loudest of late, falling back slowly: the next lines open as wide whether the voice is quiet or loud.
@@ -224,7 +225,7 @@ export class BrowserAudio {
   const context = this.context;
   this.gain?.disconnect();
   this.analyser?.disconnect();
-  this.context = this.analyser = this.gain = this.lips = this.meter = null;
+  this.context = this.analyser = this.gain = this.lips = this.meter = this._lipData = null;
   this.decoded.clear(); this.decodeBytes = 0;
   return context?.close();
  }

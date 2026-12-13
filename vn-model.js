@@ -29,7 +29,8 @@ export function modelBytes(path) {
     });
     job.catch(() => files.delete(key));
     files.set(key, job);
-    while (files.size > 4) files.delete(files.keys().next().value);
+    const maxFiles = lite() ? 2 : 4;
+    while (files.size > maxFiles) files.delete(files.keys().next().value);
   }
   return files.get(key);
 }
@@ -62,7 +63,14 @@ async function cubism(version) {
 
 // ---------- the actor ----------
 const smooth = (from, to, rate, dt) => from + (to - from) * Math.min(1, dt * rate);
-const lite = () => !!globalThis.matchMedia?.('(pointer: coarse)').matches || (globalThis.navigator?.hardwareConcurrency || 8) <= 4;
+const lite = () => {
+  const ua = String(globalThis.navigator?.userAgent || '');
+  const coarse = !!globalThis.matchMedia?.('(pointer: coarse)').matches || !!globalThis.matchMedia?.('(any-pointer: coarse)').matches;
+  const touchOnly = (globalThis.navigator?.maxTouchPoints || 0) > 0 && !globalThis.matchMedia?.('(pointer: fine)').matches;
+  const mobileUa = /Android|iPhone|iPad|iPod|Mobile|Tablet|Silk|WebView|;\s*wv\)/i.test(ua);
+  const lowMem = Number.isFinite(globalThis.navigator?.deviceMemory) && globalThis.navigator.deviceMemory <= 4;
+  return coarse || touchOnly || mobileUa || lowMem || (globalThis.navigator?.hardwareConcurrency || 8) <= 4;
+};
 
 /**
  * A model to put on a stage: {canvas, kind, feel(emotion), mouth(shape | null), tick(dt, speaking), frame(entry),

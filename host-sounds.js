@@ -8,7 +8,7 @@
 import {parseSounds, findSounds, pickSound, variation, soundNames, soundRule, soundPromptPlan, readingGaps, latestAmbience, sfxPromptText, SFX_LIMITS} from './core/sounds.js';
 import {promptText} from './core/prompt-rules.js';
 
-const FADE = 2.5, DOT_GAP = [8, 25], KEEP_BUFFERS = 40, LATE = 15000, VOICE_AGAIN = 60000;
+const FADE = 2.5, DOT_GAP = [8, 25], KEEP_BUFFERS = 40, MAX_BUFFER_BYTES = 48 * 1024 * 1024, LATE = 15000, VOICE_AGAIN = 60000;
 
 export function createSoundHost({context, settings, backend, notice = () => {}, AudioContextClass = globalThis.AudioContext, doc = globalThis.document,
   random = Math.random, now = () => Date.now(), setTimer = (fn, ms) => setTimeout(fn, ms), clearTimer = id => clearTimeout(id)}) {
@@ -16,8 +16,14 @@ export function createSoundHost({context, settings, backend, notice = () => {}, 
   const on = () => opts().enabled === true;
   let ctx = null, sfxOut = null, ambienceOut = null, rows = [], closed = false, told = false, voicing = null, preview = null;
   // The ambience playing: {name, src, gain, dots, timer}; wanted: the one asked for (it may wait for the browser to allow sound).
-  let ambience = {name: ''}, wanted = '', ambienceTicket = 0, playEpoch = 0;
-  const buffers = new Map(), last = new Map(), plans = new Map(), fired = new Map(), fresh = new Set(), making = new Map();
+  let ambience = {name: ''}, wanted = '', ambienceTicket = 0, playEpoch = 0, bufferBytes = 0;
+  const buffers = new Map(), bufferSizes = new Map(), last = new Map(), plans = new Map(), fired = new Map(), fresh = new Set(), making = new Map();
+  function dropBuffer(id) {
+    buffers.delete(id);
+    const sz = bufferSizes.get(id) || 0;
+    if (sz) { bufferSizes.delete(id); bufferBytes = Math.max(0, bufferBytes - sz); }
+  }
+  function clearBuffers() { buffers.clear(); bufferSizes.clear(); bufferBytes = 0; }
 
   // ---------- The library ----------
   let loading = null;
@@ -25,11 +31,11 @@ export function createSoundHost({context, settings, backend, notice = () => {}, 
   let libraryTicket = 0;
   function reload() {
     const ticket = ++libraryTicket;
-    if (!on() || closed) { rows = []; buffers.clear(); loading = null; return Promise.resolve(rows); }
+    if (!on() || closed) { rows = []; clearBuffers(); loading = null; return Promise.resolve(rows); }
     loading = backend.listSounds().then(list => {
       if (!closed && ticket === libraryTicket) {
         rows = list;
-        for (const id of buffers.keys()) if (!rows.some(r => r.id === id)) buffers.delete(id);
+        for (const id of [...buffers.keys()]) if (!rows.some(r => r.id === id)) dropBuffer(id);
       }
       return rows;
     }).catch(() => rows);
@@ -75,11 +81,26 @@ export function createSoundHost({context, settings, backend, notice = () => {}, 
       const decoder = ctx;
       const job = backend.soundBlob(row.id).then(async blob => {
         if (!blob) throw Error('这个声音已经不在了');
-        return decoder.decodeAudioData(await blob.arrayBuffer());
+        const decoded = await decoder.decodeAudioData(await blob.arrayBuffer());
+        if (buffers.get(row.id) === job) {
+          const bytes = (decoded.length || 0) * (decoded.numberOfChannels || 1) * 4;
+          bufferSizes.set(row.id, bytes);
+          bufferBytes += bytes;
+          while ((bufferBytes > MAX_BUFFER_BYTES && buffers.size > 4) || buffers.size > KEEP_BUFFERS) {
+            const oldest = buffers.keys().next().value;
+            if (oldest === row.id) break;
+            dropBuffer(oldest);
+          }
+        }
+        return decoded;
       });
-      job.catch(() => { if (buffers.get(row.id) === job) buffers.delete(row.id); });
+      job.catch(() => { if (buffers.get(row.id) === job) dropBuffer(row.id); });
       buffers.set(row.id, job);
-      while (buffers.size > KEEP_BUFFERS) buffers.delete(buffers.keys().next().value);
+      while (buffers.size > KEEP_BUFFERS) dropBuffer(buffers.keys().next().value);
+    } else {
+      const hit = buffers.get(row.id);
+      buffers.delete(row.id);
+      buffers.set(row.id, hit);
     }
     return buffers.get(row.id);
   }
@@ -412,7 +433,7 @@ export function createSoundHost({context, settings, backend, notice = () => {}, 
     return soundPromptPlan(ruleText());
   }
   function close() {
-    closed = true; ++playEpoch; ++libraryTicket; wanted = ''; buffers.clear(); cancelAll(); unsubscribe?.();
+    closed = true; ++playEpoch; ++libraryTicket; wanted = ''; clearBuffers(); cancelAll(); unsubscribe?.();
     stopAmbience(0.05);
     try { preview?.stop(); } catch {}
     preview = null;

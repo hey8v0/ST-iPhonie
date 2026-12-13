@@ -15,6 +15,7 @@ const CINEMA_CSS = `
 
 /* GPU-friendly stage depth & ambient spotlight behind speaking actor (zero per-frame PNG drop-shadow blur!) */
 .sttts-vn[data-fx] .vn-actor{filter:none;will-change:transform}
+.sttts-vn[data-lite] .vn-actor{will-change:auto}
 .sttts-vn[data-fx] .vn-actor[data-dim]{transform:translateX(-50%) scale(.965);filter:brightness(.62) saturate(.86)}
 .sttts-vn[data-lite] .vn-actor:not([data-talking]){animation:none}
 .vn-spot{position:absolute;inset:0;pointer-events:none;z-index:1;opacity:0;transition:opacity .55s ease;background:radial-gradient(ellipse 36% 62% at var(--vn-focus,50%) 52%,var(--vn-spot-color,rgba(255,220,190,.16)),transparent 72%)}
@@ -24,13 +25,18 @@ const CINEMA_CSS = `
 .sttts-vn[data-fx][data-grade=warm] .vn-spot{--vn-spot-color:rgba(255,192,102,.24);opacity:1}
 .sttts-vn[data-fx][data-grade=cold] .vn-spot{--vn-spot-color:rgba(148,210,238,.2);opacity:1}
 .sttts-vn[data-lite] .vn-spot{display:none}
+.sttts-vn[data-lite][data-cg]:is([data-whole],[data-hidden]) .vn-bg-layer{filter:brightness(.32) saturate(.85);transition:opacity .75s ease}
+.sttts-vn[data-lite] .vn-grade{mix-blend-mode:normal}
+.sttts-vn[data-lite][data-fx][data-grade] .vn-grade{opacity:.38}
+.sttts-vn[data-lite] .vn-rays{display:none}
 
 /* Two-shot blocking: intimacy glide & confrontation diagonal tension beam */
 .sttts-vn[data-fx][data-duo=close] .vn-actor[data-side=left]{transform:translateX(calc(-50% + 4.5%))}
 .sttts-vn[data-fx][data-duo=close] .vn-actor[data-side=right]{transform:translateX(calc(-50% - 4.5%))}
 .sttts-vn[data-fx][data-duo=close] .vn-actor[data-dim][data-side=left]{transform:translateX(calc(-50% + 4.5%)) scale(.97)}
 .sttts-vn[data-fx][data-duo=close] .vn-actor[data-dim][data-side=right]{transform:translateX(calc(-50% - 4.5%)) scale(.97)}
-.vn-clash{position:absolute;inset:0;pointer-events:none;z-index:3;opacity:0;background:linear-gradient(112deg,transparent 46.5%,rgba(255,255,255,.78) 49.6%,rgba(255,96,110,.65) 50.4%,transparent 53.5%);will-change:transform,opacity}
+.vn-clash{position:absolute;inset:0;pointer-events:none;z-index:3;opacity:0;background:linear-gradient(112deg,transparent 46.5%,rgba(255,255,255,.78) 49.6%,rgba(255,96,110,.65) 50.4%,transparent 53.5%)}
+.sttts-vn[data-fx]:not([data-lite]) .vn-clash[data-on]{will-change:transform,opacity}
 .sttts-vn[data-fx] .vn-clash[data-on]{animation:vn-clash .72s cubic-bezier(.16,1,.3,1)}
 @keyframes vn-clash{0%{opacity:0;transform:scale(1.14) translateY(-3%)}18%{opacity:.92;transform:scale(1)}100%{opacity:0;transform:scale(.98) translateY(2%)}}
 
@@ -155,20 +161,24 @@ const CINEMA_CSS = `
 .sttts-vn[data-fx][data-voice-live] .vn-voice i:nth-child(3){transform:scaleY(var(--vn-b3,.45))}
 .sttts-vn[data-fx][data-voice-live] .vn-voice i:nth-child(4){transform:scaleY(var(--vn-b4,.35))}
 .sttts-vn[data-fx][data-voice-live] .vn-name::before{animation:none !important;opacity:calc(.22 + var(--vn-amp,0) * .58)}
-.sttts-vn[data-fx][data-voice-live] .vn-actor[data-talking] img{transform:translateY(calc(var(--vn-amp,0) * -4.5px)) scale(calc(1 + var(--vn-amp,0) * .014));transition:transform 75ms ease-out}
+.sttts-vn[data-fx][data-voice-live] .vn-actor[data-talking] img{transform:translateY(calc(var(--vn-amp,0) * -4.5px)) scale(calc(1 + var(--vn-amp,0) * .014))}
+.sttts-vn[data-lite][data-voice-live] .vn-actor[data-talking] img{transform:none}
 
 /* Static-sprite dynamic camera framing (pseudo-camera close-up push / wide confrontation pull) */
 .sttts-vn[data-fx] .vn-stage{transition:transform .95s cubic-bezier(.22,1,.36,1);transform-origin:var(--vn-focus,50%) 24%}
 .sttts-vn[data-fx][data-shot=closeup] .vn-stage{transform:scale(1.085) translateY(2.8%)}
 .sttts-vn[data-fx][data-shot=closeup][data-lite] .vn-stage{transform:scale(1.065) translateY(2%)}
 .sttts-vn[data-fx][data-shot=wide] .vn-stage{transform:scale(.985)}
+.sttts-vn[data-mobile] .vn-stage{transform:none !important;transition:none !important}
 .vn-focus-veil{position:absolute;inset:0;pointer-events:none;z-index:2;opacity:0;transition:opacity .7s ease;background:radial-gradient(ellipse 52% 62% at var(--vn-focus,50%) 36%,transparent 48%,rgba(6,8,18,.48) 100%)}
 .sttts-vn[data-fx][data-shot=closeup]:not([data-lite]) .vn-focus-veil{opacity:1}
 
 /* Semantic Cinematic Transition Curtains (eyelid blink, diagonal wipe, camera shutter flash) */
 .vn-curtain{position:absolute;inset:0;pointer-events:none;z-index:7;overflow:hidden;opacity:0}
+.vn-curtain:not([data-kind]){display:none}
 .vn-curtain[data-kind]{opacity:1}
-.vn-curtain i,.vn-curtain b{position:absolute;display:block;pointer-events:none;will-change:transform,opacity}
+.vn-curtain i,.vn-curtain b{position:absolute;display:block;pointer-events:none}
+.sttts-vn[data-fx]:not([data-lite]) .vn-curtain[data-kind] :is(i,b){will-change:transform,opacity}
 .vn-curtain .vn-lid-t,.vn-curtain .vn-lid-b{left:0;right:0;height:54%;background:#04050a;opacity:0}
 .vn-curtain .vn-lid-t{top:0;transform-origin:50% 0;box-shadow:0 24px 36px #04050a}
 .vn-curtain .vn-lid-b{bottom:0;transform-origin:50% 100%;box-shadow:0 -24px 36px #04050a}
@@ -216,7 +226,8 @@ const CINEMA_CSS = `
 @keyframes vn-em-sigh{0%{opacity:0;transform:translate(-6px,4px) scale(.55)}25%{opacity:.92;transform:translate(6px,-2px) scale(1.02)}75%{opacity:.78;transform:translate(20px,-8px) scale(1.14)}100%{opacity:0;transform:translate(32px,-14px) scale(1.24)}}
 
 /* Cinematic top-left scene / location chyron (crisp dark glass, zero backdrop-filter readback) */
-.vn-chyron{position:absolute;top:max(18px,env(safe-area-inset-top,18px));left:max(18px,env(safe-area-inset-left,18px));z-index:5;pointer-events:none;display:flex;align-items:center;gap:10px;padding:7px 14px 7px 11px;border-radius:10px;background:rgba(12,14,26,.84);border:1px solid rgba(255,255,255,.16);color:#f7f5ff;opacity:0;transform:translateX(-16px);transition:opacity .4s ease,transform .4s cubic-bezier(.22,1,.36,1);max-width:min(76vw,340px);will-change:transform,opacity}
+.vn-chyron{position:absolute;top:max(18px,env(safe-area-inset-top,18px));left:max(18px,env(safe-area-inset-left,18px));z-index:5;pointer-events:none;display:flex;align-items:center;gap:10px;padding:7px 14px 7px 11px;border-radius:10px;background:rgba(12,14,26,.84);border:1px solid rgba(255,255,255,.16);color:#f7f5ff;opacity:0;transform:translateX(-16px);transition:opacity .4s ease,transform .4s cubic-bezier(.22,1,.36,1);max-width:min(76vw,340px)}
+.sttts-vn:not([data-lite]) .vn-chyron[data-on]{will-change:transform,opacity}
 .vn-chyron::before{content:'';width:3px;height:20px;border-radius:999px;background:var(--vn-plate,#ff8fb1);flex:none}
 .vn-chyron-text{display:flex;flex-direction:column;gap:1px;min-width:0}
 .vn-chyron small{font-size:10px;font-weight:800;letter-spacing:.14em;opacity:.7;text-transform:uppercase;line-height:1.2}
@@ -377,9 +388,10 @@ export function createVnCinema({doc, win, root, stageEl, boxEl}) {
     boxEl.append(progEl);
   }
 
+  const voiceEl = boxEl?.querySelector?.('.vn-voice') || null;
   let chyronTimer = 0, clashTimer = 0, duoTimer = 0, sheenTimer = 0, curtainTimer = 0, shotTimer = 0;
   let lastSpeaker = '', lastFeel = '', lastChyron = '', lastCurtainAt = 0, swiping = false;
-  let voiceRaf = 0, voiceAmp = 0, voiceGetter = null, voicePhase = 0;
+  let voiceRaf = 0, voiceAmp = 0, voiceGetter = null, voicePhase = 0, lastVoiceTick = 0;
 
   function syncSides(actorsMap) {
     const list = [...actorsMap.values()];
@@ -521,8 +533,10 @@ export function createVnCinema({doc, win, root, stageEl, boxEl}) {
     if (voiceRaf) { win.cancelAnimationFrame(voiceRaf); voiceRaf = 0; }
     voiceGetter = null;
     voiceAmp = 0;
+    lastVoiceTick = 0;
     root.removeAttribute('data-voice-live');
-    root.style.removeProperty('--vn-amp');
+    for (const k of ['--vn-amp', '--vn-b1', '--vn-b2', '--vn-b3', '--vn-b4']) root.style.removeProperty(k);
+    if (voiceEl) for (const k of ['--vn-b1', '--vn-b2', '--vn-b3', '--vn-b4']) voiceEl.style.removeProperty(k);
   }
 
   function syncVoice(active, getMouth) {
@@ -534,8 +548,17 @@ export function createVnCinema({doc, win, root, stageEl, boxEl}) {
     voiceGetter = getMouth;
     root.setAttribute('data-voice-live', '');
     if (voiceRaf) return;
-    const step = () => {
+    lastVoiceTick = 0;
+    const step = now => {
       if (!voiceGetter || doc.hidden || !root.hasAttribute('data-fx')) { stopVoiceSync(); return; }
+      const mobileMode = root.hasAttribute('data-mobile');
+      const minGap = mobileMode ? 55 : 32;
+      const ts = Number.isFinite(now) ? now : Date.now();
+      if (lastVoiceTick && ts - lastVoiceTick < minGap) {
+        voiceRaf = win.requestAnimationFrame(step);
+        return;
+      }
+      lastVoiceTick = ts;
       const rawObj = voiceGetter();
       const raw = typeof rawObj === 'number' ? rawObj : Number(rawObj?.open ?? rawObj?.level ?? 0);
       const target = Math.max(0, Math.min(1, Number.isFinite(raw) ? raw : 0));
@@ -546,11 +569,19 @@ export function createVnCinema({doc, win, root, stageEl, boxEl}) {
       const b2 = Math.min(1.2, Math.max(0.22, base * (0.95 + 0.28 * Math.abs(Math.cos(voicePhase * 1.18)))));
       const b3 = Math.min(1.18, Math.max(0.2, base * (0.86 + 0.32 * Math.abs(Math.sin(voicePhase * 0.86 + 1.1)))));
       const b4 = Math.min(1.1, Math.max(0.16, base * (0.68 + 0.34 * Math.abs(Math.cos(voicePhase * 1.4 + .6)))));
-      root.style.setProperty('--vn-amp', voiceAmp.toFixed(3));
-      root.style.setProperty('--vn-b1', b1.toFixed(3));
-      root.style.setProperty('--vn-b2', b2.toFixed(3));
-      root.style.setProperty('--vn-b3', b3.toFixed(3));
-      root.style.setProperty('--vn-b4', b4.toFixed(3));
+      // On phones/tablets write bars onto .vn-voice only so we never trigger full-subtree style invalidation on .sttts-vn.
+      if (mobileMode && voiceEl) {
+        voiceEl.style.setProperty('--vn-b1', b1.toFixed(3));
+        voiceEl.style.setProperty('--vn-b2', b2.toFixed(3));
+        voiceEl.style.setProperty('--vn-b3', b3.toFixed(3));
+        voiceEl.style.setProperty('--vn-b4', b4.toFixed(3));
+      } else {
+        root.style.setProperty('--vn-amp', voiceAmp.toFixed(3));
+        root.style.setProperty('--vn-b1', b1.toFixed(3));
+        root.style.setProperty('--vn-b2', b2.toFixed(3));
+        root.style.setProperty('--vn-b3', b3.toFixed(3));
+        root.style.setProperty('--vn-b4', b4.toFixed(3));
+      }
       voiceRaf = win.requestAnimationFrame(step);
     };
     voiceRaf = win.requestAnimationFrame(step);
