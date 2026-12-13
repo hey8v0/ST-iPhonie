@@ -218,7 +218,8 @@ export class TTSBackend {
         this.musicTransport = this.requestLog.fetch((...args) => this.assetFetch(...args), '音乐音源');
         this.imageFetch = this.requestLog.fetch(withProxyHeaders(imageFetch, tavernHeaders), '绘图接口');
         this.proxyFetch = this.requestLog.fetch(withProxyHeaders(imageFetch, tavernHeaders), '酒馆转发');
-        this.textFetch = this.requestLog.fetch(withProxyHeaders((...args) => globalThis.fetch(...args), tavernHeaders), '文字模型接口');
+        this.rawTextFetch = withProxyHeaders((...args) => globalThis.fetch(...args), tavernHeaders);
+    this.textFetch = this.requestLog.fetch(this.rawTextFetch, '文字模型接口');
         this.embedFetch = withProxyHeaders((...args) => globalThis.fetch(...args), tavernHeaders);
         this.songFetch = this.requestLog.fetch(withProxyHeaders(songFetch, tavernHeaders), '写歌接口');
         this.webFetch = this.requestLog.fetch(webFetch, '网页与搜索');
@@ -1743,24 +1744,46 @@ export class TTSBackend {
      * when the source is the tavern's model. request: {prompt, responseLength?, ...} as for generateRaw.
      */
     /** signal: the request is let go (停止回复). Kept out of the request log, which keeps copies of the request. */
-    async generateText(context, { use = 'other', signal, ...request }) {
+    async generateText(context, { use = 'other', signal, storyTrace, ...request }) {
         const current = activeText(this.settings.text);
-        const result = await this.requestLog.run('文字模型', {source: current.source, model: current.model, ...(current.proxy ? {proxy: true} : {}), ...(current.profile ? {profile: current.profile} : {}), ...request}, () => this.generateTextRaw(context, {...request, background: ['moments','forum'].includes(use)}, signal, use === 'chat'));
+    let result;
+    if (storyTrace) {
+      const route = current.source !== 'custom' ? '酒馆主模型' : current.profile ? '连接配置' : current.proxy ? '酒馆转发' : '小手机直连';
+      const log = this.requestLog, trace = storyTrace;
+      const start = params => {
+        if (trace.id) trace.onRetry?.();
+        if (trace.id) log.annotate(trace.id, {generation:'没有返回正文，切换请求方式'}, true);
+        trace.id = log.add('剧情 · ' + (trace.label || trace.kind), {taskId:trace.taskId, route, model:current.model, attempt:(trace.attempt = (trace.attempt || 0) + 1), ...params});
+      };
+      if (current.source !== 'custom') start(request);
+      try {
+        result = await this.generateTextRaw(context, request, signal, true, {trace, start, route});
+        const meta = result?.meta;
+        trace.model = meta?.reportedModel || trace.model || current.model;
+        trace.finish = meta?.finish || trace.finish;
+        trace.tokens = meta?.tokens || trace.tokens;
+        if (['length','max_tokens','MAX_TOKENS'].includes(trace.finish)) throw Object.assign(Error('模型输出达到上限，未写入。'), {code:'output_limit'});
+        log.annotate(trace.id, {answer:result?.text ?? result, finish_reason:trace.finish ?? null, usage:trace.tokens ?? null});
+      } catch (error) {
+        log.annotate(trace.id, {error:error.message}, true);
+        throw error;
+      }
+    } else result = await this.requestLog.run('文字模型', {source: current.source, model: current.model, ...(current.proxy ? {proxy: true} : {}), ...(current.profile ? {profile: current.profile} : {}), ...request}, () => this.generateTextRaw(context, {...request, background: ['moments','forum'].includes(use)}, signal, use === 'chat'));
         const answer = typeof result === 'object' && result !== null ? String(result.text || '').trimEnd() + (/^(length|max_tokens|MAX_TOKENS)$/.test(result.meta?.finish || '') ? '（回复达到长度上限，末句可能未写完）' : '') : result;
         this.ledger.text(use, request.prompt, answer);
         return answer;
     }
-    async generateTextRaw(context, request, signal, details = false) {
+    async generateTextRaw(context, request, signal, details = false, story) {
         const text = activeText(this.settings.text);
         if (text.source === 'custom') {
-            if (text.profile) return tavernProfileRequest({ context, text, prompt: request.prompt, responseLength: request.responseLength, signal, details });
-            return customRequest({ text, key: this.textKeys.get(text.id) || '', prompt: request.prompt, responseLength: request.responseLength, fetch: this.textFetch, signal, details });
+            if (text.profile) return tavernProfileRequest({ context, text, prompt: request.prompt, responseLength: request.responseLength, signal, details, onRequest:story?.start });
+            return customRequest({ text, key: this.textKeys.get(text.id) || '', prompt: request.prompt, responseLength: request.responseLength, fetch: story ? this.requestLog.fetch(this.rawTextFetch, "剧情 · " + (story.trace.label || story.trace.kind), {trace:story.trace, context:{route:story.route}}) : this.textFetch, signal, details });
         }
         if (!context?.generateRaw) throw Error('当前酒馆版本不支持后台生成');
         const valid = this.spaceGuard(), visit = this.space;
-        return (this.textTasks ||= new TextTasks()).run(() => this.generateTavernText(context, request), {signal, background: request.background === true, valid: () => !this.closed && this.space === visit && valid()});
+        return (this.textTasks ||= new TextTasks()).run(() => this.generateTavernText(context, request, story), {signal, background: request.background === true, valid: () => !this.closed && this.space === visit && valid()});
     }
-    async generateTavernText(context, request) {
+    async generateTavernText(context, request, story) {
         // The chat-completion request the tavern builds is kept, so an empty answer can be asked again as a stream:
         // "假流式" channels only answer streamed requests, and the tavern's background generation never streams.
         // A length the task asks for replaces the tavern's own for that request: the tavern's, when longer, is kept.
@@ -1770,7 +1793,7 @@ export class TTSBackend {
         const outgoing=tavernTextRequest(request.responseLength ? {...request, responseLength: answerRoom(request.responseLength, own)} : request);
         const source = context.eventSource, event = context.eventTypes?.CHAT_COMPLETION_SETTINGS_READY, last = JSON.stringify(asMessages(outgoing.prompt).at(-1)?.content ?? '');
         let payload = null;
-        const keep = data => { if (!payload && data?.type === 'quiet' && JSON.stringify(data.messages?.at?.(-1)?.content ?? '') === last) { payload = clone(data); const id = this.requestLog.add('酒馆最终请求', data); this.requestLog.finish(id, {state: '已交给酒馆发送'}); } };
+        const keep = data => { if (!payload && data?.type === 'quiet' && JSON.stringify(data.messages?.at?.(-1)?.content ?? '') === last) { payload = clone(data); if (story) { story.trace.model = data.model; this.requestLog.annotate(story.trace.id, {outgoing:data}); return; } const id = this.requestLog.add('酒馆最终请求', data); this.requestLog.finish(id, {state: '已交给酒馆发送'}); } };
         if (source?.on && event) source.on(event, keep);
         let empty = false;
         try {
@@ -1781,13 +1804,18 @@ export class TTSBackend {
             if (!payload || !/no message generated|empty/i.test(String(error?.message || ''))) throw error;
             empty = true;
         } finally { source?.removeListener?.(event, keep); }
+    if (empty && story) {
+      this.requestLog.annotate(story.trace.id, {generation:'空回复'}, true);
+      story.trace.retry = '普通请求为空，改用流式';
+      return this.streamTavern(context, payload, this.requestLog.fetch(this.rawTextFetch, '剧情 · ' + (story.trace.label || story.trace.kind), {trace:story.trace}));
+    }
         if (empty) { const id = this.requestLog.add('文字模型重试', {reason: '普通请求为空，改用流式'}, 'warn'); this.requestLog.finish(id, {retry: true}); return this.streamTavern(context, payload); }
     }
     /** Sends the tavern's chat-completion request again with streaming on, and reads the whole answer. */
-    async streamTavern(context, payload) {
+    async streamTavern(context, payload, send = this.textFetch) {
         if (typeof context.getRequestHeaders !== 'function') throw Error('模型没有返回内容');
         let response;
-        try { response = await this.textFetch('/api/backends/chat-completions/generate', { method: 'POST', headers: context.getRequestHeaders(), cache: 'no-cache', body: JSON.stringify({ ...payload, stream: true }) }); }
+        try { response = await send('/api/backends/chat-completions/generate', { method: 'POST', headers: context.getRequestHeaders(), cache: 'no-cache', body: JSON.stringify({ ...payload, stream: true }) }); }
         catch { throw Error('模型没有返回内容，改用流式请求也没连上'); }
         if (!response.ok) throw Error(`模型没有返回内容，改用流式请求也失败了（HTTP ${response.status}）`);
         const text = await streamText(response);
@@ -1845,7 +1873,7 @@ export class TTSBackend {
                 if (!draft) this.ledger.embed(batch);
                 options.onDispatch?.();
             },
-            onDiagnostic: details => this.logEmbeddingFailure(details) });
+            onDiagnostic: options.story ? undefined : details => this.logEmbeddingFailure(details) });
     }
     logEmbeddingFailure(details) {
         const id = this.requestLog.add('向量模型', details, 'error');

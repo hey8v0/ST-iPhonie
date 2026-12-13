@@ -2,6 +2,14 @@ import { serializeVectorMemory, hydrateVectorRecords } from '../vector/storage.j
 
 const rebuildableStateKeys = new Set(['blocks', 'scanPreview', 'memoryRecords']);
 
+// Only the serialized save sees a tentative fact update. Readers, injection and
+// the recovery journal keep using the last confirmed version while it is in flight.
+const factWrites = new WeakMap();
+export function stageFactWrite(state, write) {
+    factWrites.set(state, write);
+    return () => factWrites.delete(state);
+}
+
 function compactHistoryEntry(entry, index, keepPromptsFor = 8) {
     if (!entry || typeof entry !== 'object') return entry;
     const compact = { ...entry };
@@ -59,6 +67,14 @@ export function buildPersistedChatState(state, options = {}) {
             continue;
         }
         snapshot[key] = value;
+    }
+    const pending = factWrites.get(state);
+    if (pending) {
+        if (pending.next) snapshot.facts = pending.next;
+        if (pending.removeDraft) snapshot.drafts = snapshot.drafts.filter(d => d.id !== pending.removeDraft.id);
+        if (pending.addDraft) snapshot.drafts = [pending.addDraft, ...snapshot.drafts];
+        if (pending.task) snapshot.taskQueue = snapshot.taskQueue.map(t => t.id === pending.task.id
+            ? {...t, status:'done', prompt:'', error:'', metadata:{...t.metadata, phase:'完成', persistence:'已保存'}} : t);
     }
     return snapshot;
 }

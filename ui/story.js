@@ -908,6 +908,13 @@ export function storyApp(ctx) {
         ${cards.length ? `<button type="button" class="secondary" data-action="deep-facts" ${s.busy ? 'disabled' : ''}>${icon('layers')}<span>深度对账</span></button>` : ''}
         <button type="button" class="secondary" data-action="open-facts-history">${icon('undo')}<span>变化与撤回</span></button>
       </div>
+      <div class="story-fact-status">
+        <span>${esc(f.recent ? (f.recent.deep ? '深度对账 · ' : '普通整理 · ') + f.recent.message : f.eligibility?.message || ('有 ' + (f.pendingCount || 0) + ' 条摘要可整理'))}</span>
+        <div class="story-draft-acts">
+          <button type="button" class="secondary" data-action="fact-check">整理详情</button>
+          <button type="button" class="secondary" data-action="open-drafts">任务与草稿</button>
+        </div>
+      </div>
 
       <div class="story-filters" role="group" aria-label="事实分类筛选">
         ${kinds.map(k => {
@@ -1411,12 +1418,13 @@ export function storyApp(ctx) {
         </div>`).join('') : '<div class="story-scene-box"><div>当前没有待确认草稿。</div></div>'}
         ${tasks.length ? `${groupTitle('任务队列')}<div class="story-list">${tasks.slice(-8).reverse().map(t => `<div class="story-draft-card" data-task-id="${esc(t.id)}">
           <div class="story-card-head">
-            <span class="story-pill ${t.status === 'running' ? 'solid' : ''}">${esc(t.status)}</span>
+            <span class="story-pill ${t.status === 'running' ? 'solid' : ''}">${esc(({running:t.phase || '处理中',queued:'排队中',done:'已完成',partial:'部分完成',failed:'失败',cancelled:'已取消'})[t.status] || t.status)}</span>
             <span class="story-card-title">${esc(t.label)}</span>
           </div>
           ${t.error ? `<p style="margin:0;font-size:12px;color:var(--danger,#c43b52)">${esc(t.error)}</p>` : ''}
           <div class="story-draft-acts">
-            ${['failed', 'partial'].includes(t.status) ? '<button type="button" class="secondary" data-task-act="retry">重试</button>' : ''}
+          ${t.canReparse ? '<button type="button" class="secondary" data-task-act="reparse">本地重新解析</button>' : ''}
+          ${['failed','partial'].includes(t.status) ? '<button type="button" class="secondary" data-task-act="retry">重新请求模型</button>' : ''}
             <button type="button" class="secondary" data-task-act="remove">移除</button>
           </div>
         </div>`).join('')}</div>` : ''}
@@ -1486,8 +1494,10 @@ export function storyApp(ctx) {
         const taskId = taskBtn.closest('[data-task-id]')?.dataset.taskId;
         try {
           const action = taskBtn.dataset.taskAct;
+          if (action === 'retry' && (!await ctx.confirm('重新请求模型？','将重新发送这批材料，可能产生费用。',{over:true}) || !d.live)) return;
           if (action === 'remove' && (!await ctx.confirm('移除这条任务？', '这条任务会从队列移除，已保存的剧情记忆会保留。', {over: true}) || !d.live)) return;
           await ctx.api.storyQueueAction({ action, taskId });
+          loadSnapshot();
           d.setContent(renderBody());
           refresh();
         } catch (error) { ctx.notify(error.message, { error: true }); }
@@ -2374,20 +2384,39 @@ export function storyApp(ctx) {
     if (card) openFactPreview(card);
   });
   view.on('click', '[data-action="open-facts-history"]', () => openFactsHistoryDialog());
-  view.on('click', '[data-action="consolidate-facts"]', async el => {
+  view.on('click', '[data-action="fact-check"]', async el => {
     await view.busy(el, async () => {
-      await ctx.api.storyConsolidateFacts({ deep: false });
-      ctx.notify('已触发剧情事实整理');
-      refresh();
+      const {diagnostic:d} = await ctx.api.storyConsolidateFacts({inspect:true});
+      if (!d || view.disposed) return;
+      const recent = loadSnapshot().facts?.recent;
+      const labels = {total:'识别到',valid:'有效',integrated:'已整理',unprocessed:'未整理',revised:'内容已修改',
+        backfill:'旧楼补写',latest:'最新楼暂缓',invalid:'来源失效',task:'任务占用',draft:'草稿占用',empty:'正文为空',duplicate:'重复',ready:'可整理'};
+      const stats = recent?.stats;
+      const details = d.rows.map(row => '<div>' + (row.floor == null ? '楼层未知' : '第 ' + row.floor + ' 楼') +
+        ' · ' + labels[row.reason] + ' · ' + esc(row.hash) + '</div>').join('');
+      openSheet('整理详情', `<div class="story-sheet-stack story-fact-report">
+        <strong>普通整理 · ${esc(d.message || ('当前可整理 ' + d.counts.ready + ' 条摘要'))}</strong>
+        <div>批量摘要进度 · ${d.cursor >= 0 ? '第 ' + d.cursor + ' 楼' : '尚未整理'}<br>上次整理 · ${d.lastRunAt ? esc(new Date(d.lastRunAt).toLocaleString()) : '暂无'}</div>
+        ${recent ? '<div>' + (recent.deep ? '最近一次深度对账' : '最近一次普通整理') + '<br>' + esc(recent.message) + (recent.briefCount ? '<br>共 ' + recent.included + ' 张，其中 ' + recent.briefCount + ' 张仅提供简表' : '') +
+          (stats && recent.completed ? '<br>新增 ' + stats.added + ' · 修改 ' + stats.edited + ' · 合并 ' + stats.merged + ' · 退场 ' + stats.retired : '') +
+          (recent.parse?.recovery?.length ? '<br>本地修复 · ' + esc(recent.parse.recovery.join('、')) : '') + '</div>' : ''}
+        <div class="story-fact-counts">${Object.entries(labels).map(([key,label])=>'<span>'+label+' '+(d.counts[key] || 0)+'</span>').join('')}</div>
+        ${details ? '<details><summary>逐条查看材料</summary>' + details + '</details>' : ''}
+      </div>`, [
+        {label:'请求日志',onClick:sheet=>{sheet.close(); ctx.open('logs',undefined,null,{returnTo:{app:'story',label:'剧情'}});}},
+        {label:'关闭',onClick:sheet=>sheet.close()},
+      ]);
     });
   });
-  view.on('click', '[data-action="deep-facts"]', async el => {
-    await view.busy(el, async () => {
-      await ctx.api.storyConsolidateFacts({ deep: true });
-      ctx.notify('已触发深度全局对账');
-      refresh();
+  for (const action of ['consolidate-facts','deep-facts']) {
+    view.on('click', '[data-action="' + action + '"]', async el => {
+      await view.busy(el, async () => {
+        const {operation} = await ctx.api.storyConsolidateFacts({deep:action === 'deep-facts'});
+        ctx.notify(operation?.message || '请查看任务与草稿', {error:operation?.status === 'failed'});
+        refresh();
+      });
     });
-  });
+  }
 
   view.on('change', '[data-field="vector-enabled"]', async el => {
     const enabled = !!el.checked;

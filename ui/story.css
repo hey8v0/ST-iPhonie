@@ -8,6 +8,13 @@
 @keyframes story-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 @keyframes story-spin{to{transform:rotate(360deg)}}
 .story-stage{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
+.story-fact-status,.story-fact-report{font-size:13px;line-height:1.6;overflow-wrap:anywhere;color:var(--ink2)}
+.story-fact-status{display:grid;gap:6px;grid-template-columns:minmax(0,1fr)}
+.story-fact-status>span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.story-fact-report strong,.story-fact-report summary{color:var(--ink)}
+.story-fact-report summary{padding:12px 0;cursor:pointer}
+.story-fact-counts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 12px}
+.story-fact-status button{min-height:44px}
 .story-stage.is-entering{animation:story-in .2s cubic-bezier(.2,.9,.25,1)}
 
 /* 冲突提示 & 概览卡 & 待办条 */

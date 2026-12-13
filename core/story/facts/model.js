@@ -3471,7 +3471,13 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
     const inBatchFloorRange = fl => Number.isInteger(fl) && (from == null || fl >= from) && (floorTo == null || fl <= floorTo);
     const isReliableFieldEvidenceFloor = (entry, rawEv = null) => {
         if (!entry || typeof entry !== 'object' || entry.sourceChatId || !Number.isInteger(entry.floor)) return false;
-        if (!inBatchFloorRange(entry.floor)) return false;
+        if (!inBatchFloorRange(entry.floor)) {
+            // A deep check can quote newer prose than its batch cursor. Only
+            // promote an out-of-range field with a matching, verified snippet.
+            const quote = String(entry.quote || '').trim();
+            return !!(deep && entry.textHash && quote.length >= 3 &&
+                verifiedEvidenceList.some(item => item.floor === entry.floor && item.text?.includes(quote)));
+        }
         if (singleFloorBatch) return true;
         if (rawEv && typeof rawEv === 'object' && Number.isInteger(Number(rawEv.floor)) && rawEv.floor !== '' && rawEv.floor != null) {
             return true;
@@ -3705,7 +3711,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
         const after = { ...card.fields };
         const stateKeys = transitionFields(card.kind);
         const stale = (key, value) => {
-            if (!stateKeys.includes(key) || (card.fields[key] || '') === value) return false;
+            if ((!stateKeys.includes(key) && !Number.isInteger(card.asOf?.[key]) && !card.fieldEvidence?.[key]?.textHash) || (card.fields[key] || '') === value) return false;
             const fieldEvFloor = Number.isInteger(incomingReliableFloors[key])
                 ? incomingReliableFloors[key]
                 : (Object.keys(fields).length === 1 && Number.isInteger(scalarReliableFloor) ? scalarReliableFloor : null);
@@ -4232,7 +4238,10 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
         if (!intoName || !fromName) continue;
         const keep = findCard(facts.cards, intoName);
         const remove = keep ? findCard(facts.cards, fromName, keep.kind) : null;
-        if (!keep || !remove || keep.id === remove.id || keep.kind === 'note' || remove.kind === 'note' || kindGroup[keep.kind] !== kindGroup[remove.kind]) continue;
+        if (!keep || !remove || keep.id === remove.id || keep.kind === 'note' || remove.kind === 'note' || kindGroup[keep.kind] !== kindGroup[remove.kind]) {
+            warnings.push('合并目标不明确或类型不匹配，已跳过');
+            continue;
+        }
         if (remove.updatedBy === 'user' || remove.statusBy === 'user' || remove.userFields?.length) {
             conflict({ cardId: keep.id, name: keep.name, kind: keep.kind, field: '身份', current: `${keep.name} / ${remove.name}`,
                 says: `整理认为「${remove.name}」与「${keep.name}」是同一对象；因「${remove.name}」有你的修改，保留未并，可在卡片“⋯”里手动合并` });
@@ -4369,12 +4378,14 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
     // The same result may give a card its last state and end it (a death with where it happened).
     for (const name of Array.isArray(parsed?.retired) ? parsed.retired : []) {
         const card = findCard(facts.cards, text(name, 200));
-        if (!card || card.kind === 'note' || card.status === 'retired') continue;
+        if (!card || card.kind === 'note') { warnings.push('找不到可更新状态的事实卡，已跳过'); continue; }
+        if (card.status === 'retired') continue;
         setStatus(card, 'retired', '结束');
     }
     for (const name of Array.isArray(parsed?.revived) ? parsed.revived : []) {
         const card = findCard(facts.cards, text(name, 200));
-        if (!card || card.kind === 'note' || card.status !== 'retired') continue;
+        if (!card || card.kind === 'note') { warnings.push('找不到可更新状态的事实卡，已跳过'); continue; }
+        if (card.status !== 'retired') continue;
         setStatus(card, 'active', '恢复');
     }
     // Deep consolidation conflict adjudication: settles previously open conflicts ONLY when verified against
@@ -4397,7 +4408,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
             if (!nameMatch) return false;
             return !targetField || item.field === targetField;
         });
-        if (!openItem) continue;
+        if (!openItem) { warnings.push('找不到待裁决的冲突，已跳过'); continue; }
         const card = facts.cards.find(item => item.id === openItem.cardId) || findCard(facts.cards, openItem.name);
         // #06: Manual-adjudication guards apply equally to BOTH accept and dismiss verdicts.
         if (openItem.field === '身份' || openItem.field === '恢复' || openItem.field === '结束') {
@@ -4871,9 +4882,12 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
         // Empty string in template JSON means unchanged/omitted (only explicit null or clearMarker clears).
         if (!isExplicitClear && !value) continue;
         if (!overrideUser && trigger !== 'user' && facts.reflection?.evidence?.[key]?.userLocked) continue;
+        const grounded = !isExplicitClear ? buildReflectionProvenance(key, value) : null;
+        const provenFloors = grounded?.strictlyGrounded ? (grounded.sources || []).map(s => s.floor).filter(Number.isInteger) : [];
+        const refFloor = provenFloors.length && parsed?.reflectionEvidence?.[key] ? Math.max(...provenFloors) : reflectionEffFloor;
         const since = reflectionFloor(key);
-        if (since != null && reflectionEffFloor != null && reflectionEffFloor < since) {
-            warnings.push(`全局${reflectionLabels[key] || key}来自第 ${reflectionEffFloor} 楼，早于现状（第 ${since} 楼起），保留现状`);
+        if (since != null && refFloor != null && refFloor < since) {
+            warnings.push(`全局${reflectionLabels[key] || key}来自第 ${refFloor} 楼，早于现状（第 ${since} 楼起），保留现状`);
             continue;
         }
         if (isExplicitClear) {
@@ -4885,8 +4899,8 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
                 else delete facts.reflection.evidence;
                 reflectionAsOfChanged = true;
             }
-            if (reflectionEffFloor != null && facts.reflection.asOf?.[key] !== reflectionEffFloor) {
-                facts.reflection.asOf = { ...(facts.reflection.asOf || {}), [key]: reflectionEffFloor };
+            if (refFloor != null && facts.reflection.asOf?.[key] !== refFloor) {
+                facts.reflection.asOf = { ...(facts.reflection.asOf || {}), [key]: refFloor };
                 reflectionAsOfChanged = true;
             }
             continue;
@@ -4894,7 +4908,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
         const prevText = facts.reflection[key];
         const prevProv = facts.reflection.evidence?.[key];
         const prevWasStale = isReflectionFieldStale(facts, key);
-        const builtProv = buildReflectionProvenance(key, value);
+        const builtProv = grounded;
         const isStrictlyGrounded = Boolean(builtProv?.userLocked || builtProv?.strictlyGrounded);
         const cleanProv = builtProv ? (() => {
             const { strictlyGrounded, ...rest } = builtProv;
@@ -4933,8 +4947,8 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
             else delete facts.reflection.evidence;
             reflectionAsOfChanged = true;
         }
-        if (reflectionEffFloor != null && facts.reflection.asOf?.[key] !== reflectionEffFloor) {
-            facts.reflection.asOf = { ...(facts.reflection.asOf || {}), [key]: reflectionEffFloor };
+        if (refFloor != null && facts.reflection.asOf?.[key] !== refFloor) {
+            facts.reflection.asOf = { ...(facts.reflection.asOf || {}), [key]: refFloor };
             reflectionAsOfChanged = true;
         }
     }
@@ -4968,7 +4982,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
         }
         deepChunkCursor = { hash, prev, next };
     }
-    if (Number.isInteger(floorTo) && floorTo > floorBefore) facts.lastIntegratedFloor = floorTo;
+    if (!deep && Number.isInteger(floorTo) && floorTo > floorBefore) facts.lastIntegratedFloor = floorTo;
     const read = (Array.isArray(sources) ? sources : []).filter(source => source && typeof source.hash === 'string' && source.hash)
         .map(source => ({ hash: source.hash, revision: String(source.revision ?? ''), floorEnd: Number.isInteger(source.floorEnd) ? source.floorEnd : null }));
     if (read.length) {

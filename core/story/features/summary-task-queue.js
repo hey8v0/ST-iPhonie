@@ -10,6 +10,7 @@ export function createSummaryTaskQueue({
     setBusy,
     toastr,
     callGenerationModel,
+    requestLog, validateFactsTask,
     parseMissingSummaryBatchResult,
     normalizeGeneratedBakemono,
     createMissingSummaryDraftFromBatchItem,
@@ -40,6 +41,28 @@ export function createSummaryTaskQueue({
     let activeState = null;
     const retrying = new Set();
     const cancelledQueueTaskIds = new Set();
+    // Session only. Nothing from a failed answer goes into the chat or a backup.
+    const replies = new Map();
+    const replay = new WeakSet();
+    function cacheReply(task, state, raw) {
+        if (typeof raw !== 'string' || !raw || raw.length > 100000 || !resultHandlers[task.kind]) return;
+        replies.set(task, {state, raw, signature:getTaskSourceSignature(task), owner:captureOwnership()});
+        while (replies.size > 3) replies.delete(replies.keys().next().value);
+    }
+    function canReparse(task) { return task.status === 'failed' && replies.has(task); }
+    async function reparse(taskId) {
+        const state = ensureState(), task = state.taskQueue.find(t => t.id === taskId);
+        const saved = replies.get(task);
+        if (!saved || !canReparse(task)) throw Error('原回答已不在本次会话中，需重新请求模型。');
+        if (isQueueRunning || state.taskQueuePaused || getIsBusy?.() || state.taskQueue.some(t => ['queued','running'].includes(t.status)))
+            throw Error('请等队列处理完再重新解析。');
+        if (saved.state !== state || (saved.owner && verifyOwnership(saved.owner)?.same === false)
+            || !isChatReady() || saved.signature !== getTaskSourceSignature(task)) throw Error('聊天或来源已变化，请重新整理。');
+        validateFactsTask?.(task,state);
+        replay.add(task);
+        task.status = 'queued';
+        await processTaskQueue();
+    }
     let savePending = false;
     function saveSoon() {
         if (savePending) return;
@@ -96,7 +119,7 @@ export function createSummaryTaskQueue({
             return null;
         }
         const task = {
-            id: `task-${getHash(`${kind}|${Date.now()}|${prompt}`)}`,
+            id: `task-${getHash(`${kind}|${Date.now()}|${state.taskQueue.length}|${prompt}`)}`,
             kind,
             label: label || getKindLabel(kind),
             prompt,
@@ -112,6 +135,7 @@ export function createSummaryTaskQueue({
             updatedAt: new Date().toISOString(),
         };
         task.metadata = { ...metadata, sourceFingerprint: getTaskSourceSignature(task) };
+        if (resultHandlers[kind]) task.metadata.groupId ||= task.id;
         state.taskQueue.push(task);
         // Batches queue several tasks in one go; one save after the loop is enough.
         if (silent && !autoStart) saveSoon();
@@ -189,7 +213,15 @@ export function createSummaryTaskQueue({
                 if (!isCurrentRun()) return;
                 renderTaskQueueProgress(`正在处理任务：${task.label}`);
     
+                const local = replay.delete(task);
+                const trace = {taskId:task.id, kind:task.trigger || task.kind, ...(local ? {id:task.metadata.requestId} : {})};
+                let rawResult;
                 try {
+                    if (resultHandlers[task.kind]) {
+                        validateFactsTask?.(task, state);
+                        task.metadata.phase = local ? '本地解析' : '请求模型';
+                        if (!local) replies.delete(task);
+                    }
                     const saved = [...(state.storySummaries || []), ...(state.stageSummaries || []), ...(state.epicSummaries || [])]
                         .find(summary => summary.metadata?.queueTaskId === task.id);
                     if (saved) {
@@ -215,14 +247,16 @@ export function createSummaryTaskQueue({
                     const existingDraft = (state.drafts || []).find(draft => draft.metadata?.queueTaskId === task.id);
                     activeController = new AbortController();
                     const controller = activeController;
-                    const rawResult = existingDraft ? existingDraft.content : await callGenerationModel({
-                        requestKind: task.kind,
+                    rawResult = local ? replies.get(task)?.raw : existingDraft ? existingDraft.content : await callGenerationModel({
+                        requestKind: task.kind, trace,
                         prompt: task.prompt,
                         systemPrompt: task.systemPrompt,
                         signal: controller.signal,
                         onUsage: usage => { task.metadata = { ...(task.metadata || {}), usage }; },
                     });
+                    if (trace.id) task.metadata.requestId = trace.id;
                     if (!isCurrentRun()) {
+                        requestLog?.annotate?.(trace.id, {task:'聊天已切换，未写入'}, true, trace.extra);
                         cancelledQueueTaskIds.delete(task.id);
                         task.status = 'failed';
                         task.errorCode = 'chat_switched';
@@ -254,7 +288,12 @@ export function createSummaryTaskQueue({
                         throw classifySourceValidationError(postValidateErr || inputError, { task, automatic, stage: 'post_request_validate', state });
                     }
                     if (resultHandlers[task.kind]) {
-                        await resultHandlers[task.kind](rawResult, task);
+                        await resultHandlers[task.kind](rawResult, task, {local});
+                        replies.delete(task);
+                        task.metadata.phase = '完成';
+                        delete task.metadata.errorCode;
+                        task.errorCode = '';
+                        requestLog?.annotate?.(trace.id, {parse:task.metadata.parse, validation:'通过', facts:task.metadata.result, persistence:task.metadata.persistence, local}, false, trace.extra);
                         if (!isCurrentRun()) return;
                         handled += 1;
                         task.status = 'done';
@@ -369,9 +408,13 @@ export function createSummaryTaskQueue({
                         state.automation.lastAutoAt = new Date().toISOString();
                     }
                 } catch (error) {
+                    requestLog?.annotate?.(trace.id, {stage:error?.stage || task.metadata.phase, code:error?.code || 'task_error',
+                        parse:task.metadata.parse, taskError:error.message, persistence:'未确认写入', local}, true, trace.extra);
                     if (!isCurrentRun()) return;
                     const liveTask = state.taskQueue.find(item => item.id === task.id) || task;
-                    liveTask.status = 'failed';
+                    if (trace.id) liveTask.metadata.requestId = trace.id;
+                    if (!local && !activeController?.signal.aborted) cacheReply(liveTask,state,rawResult);
+                    liveTask.status = activeController?.signal.aborted && resultHandlers[task.kind] ? 'cancelled' : 'failed';
                     liveTask.error = explainFailure(error, liveTask);
                     liveTask.errorCode = error?.code || '';
                     liveTask.metadata = {
@@ -582,6 +625,7 @@ export function createSummaryTaskQueue({
     }
 
     function resetRunning() {
+        replies.clear();
         activeController?.abort();
         runVersion += 1;
         isQueueRunning = false;
@@ -590,6 +634,7 @@ export function createSummaryTaskQueue({
     }
 
     return {
+        reparse, canReparse,
         cancelTasks,
         clearFinishedQueueTasks,
         clearHistoryRecords,

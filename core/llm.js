@@ -102,8 +102,8 @@ export function chatBody(text, prompt, responseLength) {
 /** The reply text of a Chat Completions answer (reasoning kept apart by the provider is left out). */
 export function replyText(json) {
   const choice = json?.choices?.[0];
-  const content = choice?.message?.content ?? choice?.text;
-  if (Array.isArray(content)) return content.map(part => typeof part === 'string' ? part : part?.text || '').join('');
+  const content = choice?.message?.content ?? choice?.delta?.content ?? choice?.text;
+  if (Array.isArray(content)) return content.map(part => typeof part === 'string' ? part : !part?.thought && typeof part?.text === 'string' && (!part?.type || /^(text|output_text)$/.test(part.type)) ? part.text : '').join('');
   if (typeof content === 'string') return content;
   throw Error('接口返回的内容里没有回复文字');
 }
@@ -330,7 +330,7 @@ export async function customRequest({text, key, prompt, responseLength, fetch: s
 /**
  * Calls a saved SillyTavern Connection Manager profile on the tavern backend, leaving the main story model untouched.
  */
-export async function tavernProfileRequest({context, text, prompt, responseLength, signal, details = false, onProgress}) {
+export async function tavernProfileRequest({context, text, prompt, responseLength, signal, details = false, onProgress, onRequest}) {
   const svc = context?.ConnectionManagerRequestService;
   if (!svc?.sendRequest) throw Error('文字模型：当前酒馆版本不支持连接配置（Connection Manager），请更新酒馆或改用「填写接口地址」');
   const id = profileId(text?.profile);
@@ -357,6 +357,7 @@ export async function tavernProfileRequest({context, text, prompt, responseLengt
     }
   } catch { /* fall back to message array */ }
   const ask = async stream => {
+    onRequest?.({profile:id, prompt:promptArg, maxTokens, stream});
     const res = await svc.sendRequest(id, promptArg, maxTokens, {stream, signal, extractData: true, includePreset: false, includeInstruct: true}, override);
     if (typeof res === 'function') {
       let content = '', thought = false;
@@ -369,7 +370,8 @@ export async function tavernProfileRequest({context, text, prompt, responseLengt
       }
       return {content, thought};
     }
-    const content = typeof res === 'string' ? res : typeof res?.content === 'string' ? res.content : '';
+    if (details) responseMetadata(res, meta);
+    const content = typeof res === 'string' ? res : typeof res?.content === 'string' ? res.content : Array.isArray(res?.content) ? replyText({choices:[{message:res}]}) : '';
     const reasoning = typeof res?.reasoning === 'string' ? res.reasoning : '';
     if (reasoning) meta.reasoning = reasoning.slice(0, 100000);
     return {content, thought: !!reasoning};
@@ -544,6 +546,9 @@ export function responseMetadata(json, meta = {}) {
   if (typeof model === 'string') meta.reportedModel = model.slice(0, 200);
   if (typeof json?.provider === 'string') meta.provider = json.provider.slice(0, 200);
   const choice = json?.choices?.find(c => !c.index) || json?.choices?.[0];
+  if (choice?.finish_reason) meta.finish = choice.finish_reason;
+  const u = json?.usage;
+  if (u) meta.tokens = {input:u.prompt_tokens ?? u.input_tokens ?? null, output:u.completion_tokens ?? u.output_tokens ?? null, reasoning:u.completion_tokens_details?.reasoning_tokens ?? u.reasoning_tokens ?? null};
   const delta = choice?.delta || choice?.message;
   const thought = delta?.reasoning_content || delta?.reasoning || json?.delta?.thinking ||
     json?.candidates?.[0]?.content?.parts?.filter(p => p.thought).map(p => p.text || '').join('') || '';

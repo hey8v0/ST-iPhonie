@@ -1,3 +1,4 @@
+import { modelAnswer, noteResponse } from '../shared/model-answer.js';
 import { runApiRequest } from '../shared/request-policy.js';
 import { isContextOverflow } from '../summary/request-overflow.js';
 import { buildTavernCustomRequest, getQianfanPersonalModelCatalog, tavernChatCompletionsUrl, tavernModelsUrl } from '../vector/provider-config.js';
@@ -38,7 +39,7 @@ export function createGenerationClient({
     normalizeCustomApiBaseUrl,
     getCustomChatCompletionsUrl,
     defaultAutomation,
-    fetchImpl,
+    fetchImpl, requestLog, recordText,
     readCustomApiFieldsFromUi,
     toastr,
     getCustomModelsUrl,
@@ -56,12 +57,30 @@ export function createGenerationClient({
         if (reason && reason !== 'stop') throw new Error(`模型未正常完成输出（${reason}），本次未作为完整摘要保存。`);
     }
 
-    async function callGenerationModel({ prompt, systemPrompt, signal, onUsage, requestKind = 'story' }) {
+    async function callGenerationModel({ prompt, systemPrompt, signal, onUsage, requestKind = 'story', trace = {} }) {
+        trace.kind ||= requestKind;
+        trace.label = ({facts:'整理事实',stage:'阶段总结',epic:'多次总结',story:'单独摘要／补写',rewrite:'查询改写'})[requestKind] || requestKind;
+        if (trace.kind.startsWith('facts_deep')) trace.label = '深度对账';
+        try {
+            const answer = modelAnswer(await generate({prompt,systemPrompt,signal,onUsage,requestKind,trace}));
+            if (trace.independent) recordText?.([{role:'system',content:systemPrompt || ''},{role:'user',content:prompt}],answer);
+            requestLog?.annotate?.(trace.id, {generation:'完成', answer, finish_reason:trace.finish ?? null, usage:trace.tokens ?? null, model:trace.model ?? null}, false, trace.extra);
+            return answer;
+        } catch (error) {
+            if (trace.extra?.[0] && error?.message?.includes(trace.extra[0])) error = Object.assign(new Error(error.message.replaceAll(trace.extra[0],'[已隐藏]')), {code:error.code});
+            requestLog?.annotate?.(trace.id, {generation:'失败', error:error.message, finish_reason:trace.finish ?? null, usage:trace.tokens ?? null}, true, trace.extra);
+            throw error;
+        }
+    }
+
+    async function generate({prompt,systemPrompt,signal,onUsage,requestKind,trace}) {
         const state = ensureState();
         if (state.automation.apiProvider !== 'custom') {
+            trace.onRetry = () => recordRequest(state, requestKind);
             recordRequest(state, requestKind);
-            return await generateRaw({ prompt, systemPrompt, signal });
+            return await generateRaw({ prompt, systemPrompt, signal, storyTrace: trace });
         }
+        trace.independent = true;
     
         const config = state.automation.customApi || {};
         const baseUrl = normalizeCustomApiBaseUrl(config.baseUrl);
@@ -81,7 +100,8 @@ export function createGenerationClient({
         const adviceFor = extraParams => extraParams ? '这个接口没有理会“关闭模型思考”，请换一个不带思考的模型。'
             : config.disableThinking === false ? undefined
             : '插件没法替这个接口关闭思考，请在服务商那边关掉，或换一个不带思考的模型。';
-        const send = extraParams => runApiRequest({ url: viaTavern ? tavernChatCompletionsUrl : getCustomChatCompletionsUrl(baseUrl), fetchImpl, signal,
+        const send = extraParams => runApiRequest({ url: viaTavern ? tavernChatCompletionsUrl : getCustomChatCompletionsUrl(baseUrl), signal,
+            fetchImpl: requestLog?.fetch?.(fetchImpl, '剧情 · ' + trace.label, {trace, extra:[apiKey], context:{route:viaTavern?'酒馆转发':'直连'}}) || fetchImpl,
             onDispatch: () => recordRequest(state, requestKind), timeoutMs: requestTimeoutMs,
             formatError: (response, detail) => { refused = [400, 422].includes(response.status); return formatApiFailure(response, action, detail); },
             init: {
@@ -104,23 +124,21 @@ export function createGenerationClient({
                 ...(extraParams ? viaTavern ? { custom_include_body: JSON.stringify(extraParams) } : extraParams : {}),
             }),
         }, consume: async response => {
-        if (stream) {
-            return await readOpenAIStream(response, { onUsage, thinkingAdvice: adviceFor(extraParams) });
+        if (stream && !/application\/json/i.test(response.headers?.get?.('content-type') || '')) {
+            return await readOpenAIStream(response, { trace, onUsage, thinkingAdvice: adviceFor(extraParams) });
         }
         const data = await response.json();
+            noteResponse(trace, data);
         // SillyTavern answers a failed upstream request with 200 and { error: { message } }.
-        if (viaTavern && data?.error) {
-            refused = true;
-            throw new Error(`${action}：${data.error.message || '服务商返回错误'}。请检查接口地址、密钥和模型。`);
+        if (data?.error) {
+                refused = viaTavern;
+                const reason = String(data.error.message || '服务商返回错误');
+                throw new Error(action + '：' + (apiKey ? reason.replaceAll(apiKey, '[已隐藏]') : reason));
         }
         const usage = readUsage(data);
         if (usage) onUsage?.(usage);
         checkFinishReason(data?.choices?.[0]?.finish_reason, usage, adviceFor(extraParams));
-        const content = data?.choices?.[0]?.message?.content || data?.choices?.[0]?.text;
-        if (!content) {
-            throw new Error('自定义 API 没有返回可用内容。');
-        }
-        return content;
+            return modelAnswer(data);
         } });
         try {
             return await send(thinkingOff);
@@ -129,13 +147,14 @@ export function createGenerationClient({
             if (!thinkingOff || !refused || signal?.aborted || isContextOverflow(error?.message)) throw error;
             // Through the relay a rejected field looks like any other failure (200 with { error }, or 400 when streaming), so
             // only an answer without the field tells.
+            trace.retry = '接口拒绝参数，去掉关闭思考参数重试';
             const answer = await send(null);
             thinkingRefused.add(thinkingKey);
             return answer;
         }
     }
     
-    async function readOpenAIStream(response, { onUsage, thinkingAdvice } = {}) {
+    async function readOpenAIStream(response, { trace = {}, onUsage, thinkingAdvice } = {}) {
         if (!response.body?.getReader) {
             throw new Error('当前浏览器无法读取自定义 API 的流式响应，请改用非流式。');
         }
@@ -145,6 +164,7 @@ export function createGenerationClient({
         let content = '';
         let finished = false;
         let usage = null;
+        let thought = false;
         function readLine(line) {
             const trimmed = line.trim();
             if (!trimmed.startsWith('data:')) return;
@@ -157,13 +177,14 @@ export function createGenerationClient({
                 return; // Non-JSON keep-alive messages from compatible proxies.
             }
             if (data?.error) throw new Error('自定义 API 流式响应返回错误；本次未作为完整摘要保存，请检查服务商额度或重试。');
+            noteResponse(trace, data);
+            thought ||= !!data.choices?.[0]?.delta?.reasoning_content;
             const chunkUsage = readUsage(data);
             if (chunkUsage) { usage = chunkUsage; onUsage?.(usage); }
             const reason = data?.choices?.[0]?.finish_reason;
             checkFinishReason(reason, usage, thinkingAdvice);
             if (reason === 'stop') finished = true;
-            content += data?.choices?.[0]?.delta?.content
-                || data?.choices?.[0]?.message?.content || data?.choices?.[0]?.text || '';
+            content += modelAnswer(data, {chunk:true});
         }
         try {
             while (true) {
@@ -184,7 +205,7 @@ export function createGenerationClient({
             reader.releaseLock();
         }
         if (!content.trim()) {
-            throw new Error('自定义 API 流式响应没有返回可用内容。');
+            throw Object.assign(new Error(thought ? '模型只返回了思考，没有最终回答。' : '自定义 API 流式响应没有返回可用内容。'), {code:thought?'reasoning_only':'empty_response'});
         }
         if (!finished) throw new Error('流式连接结束，但没有收到完成标记；可能中途断线，本次未作为完整摘要保存。');
         return content;
@@ -211,7 +232,7 @@ export function createGenerationClient({
             const catalog = getQianfanPersonalModelCatalog(baseUrl);
             let models = catalog?.models;
             if (!catalog && config.viaTavern) {
-                const response = await fetchImpl(tavernModelsUrl, {
+                const response = await (requestLog?.fetch?.(fetchImpl, '剧情 · 模型列表',{extra:[apiKey]}) || fetchImpl)(tavernModelsUrl, {
                     method: 'POST',
                     headers: { ...getTavernHeaders(), 'Content-Type': 'application/json' },
                     body: JSON.stringify(buildTavernCustomRequest(baseUrl, apiKey)),
@@ -222,7 +243,7 @@ export function createGenerationClient({
                 if (data?.error) throw new Error('拉取模型失败（经酒馆转发）：服务商没有返回模型列表，请检查接口地址和密钥。');
                 models = extractCustomModelIds(data);
             } else if (!catalog) {
-                const response = await fetchImpl(getCustomModelsUrl(baseUrl), {
+                const response = await (requestLog?.fetch?.(fetchImpl, '剧情 · 模型列表',{extra:[apiKey]}) || fetchImpl)(getCustomModelsUrl(baseUrl), {
                     method: 'GET',
                     headers: { ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
                 });

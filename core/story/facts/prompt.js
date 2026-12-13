@@ -49,7 +49,8 @@ export const defaultFactsPrompt = `你是剧情剪辑台的事实整理器。请
 {"cards":[{"kind":"person","name":"姓名","fields":{"处境":"变了的字段","心境":"当下情绪走向"},"add":{"备注":"补一句"},"evidence":{"心境":"第N楼低声动摇"}}],"merge":[],"retired":[],"revived":[],"conflicts":[],"reflection":{"mainline":"","arcs":"","tensions":""}}
 </factCards>`;
 
-export const factsSystemPrompt = '你是剧情剪辑台的事实整理器。只根据提供的材料更新事实卡片，不续写剧情，不扮演角色，不编造材料里没有的事。每张卡只写变了的字段，不要抄没变的内容。输出一个 <factCards> 块，不要解释或 Markdown 代码围栏。';
+const responseRules = '最终只交一个严格 JSON 对象，检查括号配对，不重复示例。无变化写 {"cards":[],"noChange":true}。较新且可靠的字段证据优先，旧材料只补历史。';
+export const factsSystemPrompt = '你是剧情剪辑台的事实整理器。只根据提供的材料更新事实卡片，不续写剧情，不扮演角色，不编造材料里没有的事。每张卡只写变了的字段，不要抄没变的内容。输出一个 <factCards> 块，不要解释或 Markdown 代码围栏。' + responseRules;
 
 // Every default this prompt has had (hash:length of the text), the current one included. A chat or a saved configuration
 // keeps the text of its day; that is not a choice anyone made, so it reads as the current default and rule changes
@@ -234,7 +235,7 @@ export const defaultDeepFactsPrompt = `你是剧情剪辑台的全局记忆对�
 {"cards":[{"kind":"person","name":"姓名","fields":{"处境":"修正后的现状","心境":"提纯后的心境"},"confidence":"fact","triggers":["场景词"]}],"merge":[{"into":"保留名","from":"旧卡名"}],"resolveConflicts":[{"name":"卡名","field":"字段","verdict":"accept","value":"核实后的新值","reason":"第N楼原文实锤"}],"retired":[],"revived":[],"conflicts":[],"reflection":{"mainline":"","arcs":"","tensions":""}}
 </factCards>`;
 
-export const deepFactsSystemPrompt = '你是剧情剪辑台的全局记忆对账器。请核对全部在场事实卡片，合并确认同体的重复/马甲卡，结合原文证据自动复核可实锤的冲突，清退早已离场且无伏笔的龙套与过期线索，提纯人物心境、关系经历与置信度，清理残留的相对时间和超长字段，更新信息差与主线反思。只输出有变化的部分，输出一个 <factCards> JSON 块，不要解释或代码围栏。';
+export const deepFactsSystemPrompt = '你是剧情剪辑台的全局记忆对账器。请核对全部在场事实卡片，合并确认同体的重复/马甲卡，结合原文证据自动复核可实锤的冲突，清退早已离场且无伏笔的龙套与过期线索，提纯人物心境、关系经历与置信度，清理残留的相对时间和超长字段，更新信息差与主线反思。只输出有变化的部分，输出一个 <factCards> JSON 块，不要解释或代码围栏。' + responseRules + '长期未提及不能证明线索已了结，相似不能证明同一身份。';
 
 const deepCardsBudget = 12000;
 
@@ -264,14 +265,15 @@ function cardForDeepPrompt(card) {
     return base;
 }
 
-export function buildDeepFactsPrompt(facts, material, { currentFloor = facts.lastIntegratedFloor, timeContext = '', evidence = [], duplicateHints = [], openConflicts = null, dormantFloorGap = 25, userName = '' } = {}) {
+export function buildDeepFactsPrompt(facts, material, { stableFloor = null, stageRange = null, currentFloor = facts.lastIntegratedFloor, timeContext = '', evidence = [], duplicateHints = [], openConflicts = null, dormantFloorGap = 25, userName = '' } = {}) {
     const active = facts.cards.filter(card => card.status === 'active' && card.kind !== 'note')
         .sort((a, b) => overlongFields(b).length - overlongFields(a).length || latestFloor(b) - latestFloor(a));
-    let used = 0;
+    let used = 0, briefCount = 0;
     const fits = item => { const length = JSON.stringify(item).length; if (used && used + length > deepCardsBudget) return false; used += length; return true; };
     const shown = active.map(card => {
         const whole = cardForDeepPrompt(card);
         if (fits(whole)) return whole;
+        briefCount++;
         const brief = briefCard(card);
         const last = latestFloor(card);
         if (last >= 0) brief['最后提及'] = `第 ${last} 楼`;
@@ -370,12 +372,18 @@ export function buildDeepFactsPrompt(facts, material, { currentFloor = facts.las
     const header = [
         timeContext,
         cleanUser ? `当前主角／玩家角色：${cleanUser}` : '',
-        Number.isInteger(currentFloor) && currentFloor >= 0 ? `当前已整理至：第 ${currentFloor} 楼` : '',
+        Number.isInteger(currentFloor) && currentFloor >= 0 ? '批量摘要已消费至第 ' + currentFloor + ' 楼（仅为整理进度）' : '',
+        Number.isInteger(stableFloor) && stableFloor >= 0 ? '聊天最新稳定楼层 ' + stableFloor : '',
+        stageRange ? '本批阶段背景 ' + stageRange : '',
+        validEvidence.length ? '本批原文楼层 ' + validEvidence.map(e => e.floor).join('、') : '',
+        '事实字段最晚记录楼层 ' + active.reduce((max, card) => Math.max(max, ...Object.values(card.asOf || {}).filter(Number.isInteger)), -1).toString().replace(/^-1$/, '未知'),
+        '反思来源楼层 ' + (Object.entries(facts.reflection?.asOf || {}).map(([k,v]) => k + '=' + v).join('、') || '未知'),
     ].filter(Boolean).join('\n');
     return {
         prompt: [header, prompt].filter(Boolean).join('\n\n'),
         systemPrompt: deepFactsSystemPrompt,
         cardIds: active.map(card => card.id),
+        briefCount,
         evidenceFloors: validEvidence.map(item => item.floor),
         duplicateHintCount: validDuplicates.length,
         openConflictCount: activeConflicts.length,

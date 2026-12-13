@@ -16,7 +16,7 @@ export function hasUnclosedReasoningBlock(value) {
     return OPEN_REASONING_RE.test(afterComplete);
 }
 
-function findBalancedObjectSlice(body) {
+export function findBalancedObjectSlice(body) {
     const start = body.indexOf('{');
     if (start < 0) return { json: '', truncated: false, foundStart: false };
     let depth = 0;
@@ -40,13 +40,7 @@ function findBalancedObjectSlice(body) {
         } else if (ch === '}') {
             depth--;
             if (depth === 0) {
-                const rest = body.slice(i + 1);
-                const lastBrace = body.lastIndexOf('}');
-                // If there are no further braces, return this exact balanced object; otherwise fall back to outer span if valid.
-                if (!/[{}]/.test(rest)) {
-                    return { json: body.slice(start, i + 1), truncated: false, foundStart: true };
-                }
-                return { json: body.slice(start, lastBrace + 1), truncated: false, foundStart: true };
+                return { json: body.slice(start, i + 1), truncated: false, foundStart: true, end: i + 1 };
             }
         }
     }
@@ -58,7 +52,7 @@ function findBalancedObjectSlice(body) {
 }
 
 export function extractJsonObjectSlice(raw, { tagName = '' } = {}) {
-    const source = String(raw || '');
+    const source = stripReasoningBlocks(raw);
     if (tagName) {
         const tagRe = new RegExp(`<${tagName}\\b[^>]*>([\\s\\S]*?)<\\/${tagName}\\s*>`, 'i');
         const openOnlyRe = new RegExp(`<${tagName}\\b`, 'i');

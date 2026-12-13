@@ -73,6 +73,7 @@ export function createVectorMemoryService({
     countKeywordHits,
     selectHybridCandidates,
     fetchImpl = globalThis.fetch,
+    requestLog,
     // 剧情事实: (state, recentConversationText) => names of the cards it mentions, joined into the recall keywords.
     getFactsKeywords = () => [],
     // Or both hints at once: { keywords, floors, causalFloors, causalLinks, named }.
@@ -672,7 +673,7 @@ export function createVectorMemoryService({
             if (!baseUrl || !model) {
                 throw new Error('查询重写需要聊天模型。请填写改写模型；接口地址和密钥可留空复用向量接口。');
             }
-            const data = await runApiRequest({ url: getCustomChatCompletionsUrl(baseUrl), fetchImpl, timeoutMs: 120000, signal: options.signal,
+            const data = await runApiRequest({ url: getCustomChatCompletionsUrl(baseUrl), fetchImpl: requestLog?.fetch?.(fetchImpl, "剧情 · 查询改写", {extra:[apiKey], trace:{kind:"rewrite"}}) || fetchImpl, timeoutMs: 120000, signal: options.signal,
                 onDispatch: () => recordRequest(state, 'rewrite'),
                 formatError: response => formatApiFailure(response, '查询重写请求失败'), init: {
                 method: 'POST',
@@ -1488,8 +1489,8 @@ export function createVectorMemoryService({
 
     function fetchCustomEmbeddings(texts, state, options) {
         return embedTexts({ ...options, embed: customEmbeddingConfig(state.vectorMemory),
-            key: String(state.vectorMemory.customApi?.apiKey || '').trim(), texts, fetch: fetchImpl,
-            onDispatch: () => recordRequest(state, 'embedding'), onDiagnostic: phoneEmbed?.logFailure });
+            key: String(state.vectorMemory.customApi?.apiKey || '').trim(), texts, fetch: requestLog?.fetch?.(fetchImpl, options?.requestKind === 'cardEmbedding' ? '剧情 · 实体向量' : '剧情 · 向量', {extra:[state.vectorMemory.customApi?.apiKey], compact:true}) || fetchImpl,
+            onDispatch: options?.onDispatch || (() => recordRequest(state, 'embedding')), onDiagnostic: requestLog ? undefined : phoneEmbed?.logFailure });
     }
 
     function validEmbedding(embedding) {
@@ -1517,7 +1518,7 @@ export function createVectorMemoryService({
         if (!docs.length) return new Map();
         const data = await runApiRequest({
             url: getCustomRerankUrl(baseUrl),
-            fetchImpl,
+            fetchImpl: requestLog?.fetch?.(fetchImpl, '剧情 · 精排', {extra:[apiKey], trace:{kind:'rerank'}}) || fetchImpl,
             onDispatch: () => recordRequest(state, 'rerank'),
             signal: options.signal,
             timeoutMs: 25000,
@@ -1569,7 +1570,7 @@ export function createVectorMemoryService({
             try { await embeddingCache.put(item.key, embedding); } catch {}
             if (++completed % 8 === 0) await onBatch(8);
         };
-        const options = { signal, collect: false, onItem: accept, onDispatch: () => recordRequest(state, requestKind), ...(reusable ? { onRejected: (_index, error) => {
+        const options = { signal, requestKind, collect: false, onItem: accept, onDispatch: () => recordRequest(state, requestKind), ...(reusable ? { onRejected: (_index, error) => {
             failed++;
             firstFailure ||= error;
         } } : {}) };
