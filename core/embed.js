@@ -2,6 +2,7 @@ import { redactSecrets } from './secrets.js';
 import { apiBase } from './llm.js';
 import { runApiRequest } from './story/shared/request-policy.js';
 import { cleanEmbeddingText, embeddingCapabilities, estimateEmbeddingTokens, normalizeEmbedLimits, readEmbeddingCapabilities, splitEmbeddingText } from './embed-capabilities.js';
+import { normalizeExtraParams, parseExtraParams, applyExtraBody } from './extra-params.js';
 
 export { normalizeEmbedLimits, readEmbeddingCapabilities } from './embed-capabilities.js';
 export const EMBED_LIMITS = Object.freeze({ batch: 8, timeout: 60000, text: 2000 });
@@ -26,19 +27,21 @@ export function defaultEmbed() {
 }
 function normalizeEmbedPreset(value, index) {
   const limits = normalizeEmbedLimits(value?.limits);
+  const extraParams = normalizeExtraParams(value?.extraParams);
   return {
     id: EMBED_PRESET_ID.test(String(value?.id || '')) ? String(value.id) : crypto.randomUUID(),
     name: String(value?.name || '').trim().slice(0, 40) || ('向量接口 ' + (index + 1)),
     url: String(value?.url || '').trim().slice(0, 500),
     model: String(value?.model || '').trim().slice(0, 200),
     ...(Object.keys(limits).length ? { limits } : {}),
+    ...(Object.keys(extraParams).length ? { extraParams } : {}),
   };
 }
 export function normalizeEmbed(value) {
   const v = value && typeof value === 'object' ? value : {};
   const list = Array.isArray(v.presets) && v.presets.length
     ? v.presets
-    : [{ id: 'default', name: String(v.name || '').trim() || '默认向量接口', url: v.url, model: v.model, limits: v.limits }];
+    : [{ id: 'default', name: String(v.name || '').trim() || '默认向量接口', url: v.url, model: v.model, limits: v.limits, extraParams: v.extraParams }];
   const presets = [];
   for (const [i, p] of list.slice(0, 30).entries()) {
     const preset = normalizeEmbedPreset(p, i);
@@ -54,6 +57,7 @@ export function normalizeEmbed(value) {
     url: active.url,
     model: active.model,
     ...(active.limits ? { limits: active.limits } : {}),
+    ...(active.extraParams ? { extraParams: active.extraParams } : {}),
   };
 }
 export function activeEmbed(value) {
@@ -77,7 +81,11 @@ export function embeddingEndpoint(value, protocol) {
 }
 
 export function embedSpaceKey(embed) {
-  return JSON.stringify(['embed-v2', embed.url, embed.model, normalizeEmbedLimits(embed.limits), normalizeEmbedLimits(advertisedFor(embed))]);
+  const extra = normalizeExtraParams(embed?.extraParams);
+  const bodyExtra = (extra.includeBody || extra.excludeBody) ? { includeBody: extra.includeBody || '', excludeBody: extra.excludeBody || '' } : null;
+  const key = ['embed-v2', embed.url, embed.model, normalizeEmbedLimits(embed.limits), normalizeEmbedLimits(advertisedFor(embed))];
+  if (bodyExtra) key.push(bodyExtra);
+  return JSON.stringify(key);
 }
 
 // Never log provider fields that can echo input. Preserve recognized standalone error messages and
@@ -124,6 +132,7 @@ export async function embedTexts({
   onRejected, maxRequests = 256, probe = false, collect = true,
 }) {
   if (!embed?.model) throw Error('请先在「引擎 → 向量模型」里填写模型名');
+  const extra = parseExtraParams(embed.extraParams);
   const { url, host, origin } = embeddingEndpoint(embed.url, embed.limits?.protocol);
   const caps = embeddingCapabilities(host, embed.model, advertisedFor(embed), embed.limits);
   const cacheKey = embedSpaceKey(embed);
@@ -140,11 +149,11 @@ export async function embedTexts({
     if (requests >= maxRequests) throw Error('向量模型：本次已达请求上限，已完成的片段可在下次重试时复用');
     requests++;
     const input = shape === 'string' ? parts[0].text : parts.map(part => part.text);
-    const body = { model: embed.model, input, ...(caps.protocol === 'ollama' ? { truncate: false } : {}) };
+    const body = applyExtraBody({ model: embed.model, input, ...(caps.protocol === 'ollama' ? { truncate: false } : {}) }, extra);
     let status, traceId, server, started = Date.now();
     try {
       return await runApiRequest({ url, signal, retries: 0, timeoutMs: EMBED_LIMITS.timeout, onDispatch: () => onDispatch?.(parts.map(part => part.text)),
-        init: { method: 'POST', headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: 'Bearer ' + key } : {}) },
+        init: { method: 'POST', headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: 'Bearer ' + key } : {}), ...extra.includeHeaders },
           body: JSON.stringify(body) },
         consume: async response => {
           status = response.status;

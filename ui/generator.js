@@ -4,6 +4,9 @@
 // host-generator.js; the words are the 生成器 blocks of 系统提示词.
 import {createView, esc, btn, heading, help, field, input, textArea, groupTitle, menu, copyText, select, toggle} from './common.js';
 import {icon} from './icons.js';
+import {swipeRow, mountSwipeList} from './swipe-list.js';
+import {layerSort} from './layer-sort.js';
+import {layerTree, arrangeRows, tidyGroups} from '../core/layers.js';
 import {generatorTemplates} from './generator-templates.js';
 import {theaterMarkup} from './generator-render.js';
 import {saveFile} from '../download.js';
@@ -21,7 +24,7 @@ const day = at => { const d = new Date(at); return `${d.getMonth() + 1}月${d.ge
 
 export function generatorApp(ctx) {
   const {api, win} = ctx, v = createView(ctx, 'generator');
-  let tab = 'opening', busy = '', steering = null, theaters = [], open = '', turn = 0;
+  let tab = 'opening', busy = '', steering = null, theaters = [], open = '', turn = 0, theaterSwipe = null;
   const o = {mode: 'random', brief: '', focus: '', length: 'medium', versions: [], at: 0, wish: ''};
   const p = {wish: '', length: 'medium', name: '', description: '', saved: null};
   const d = {wish: '', list: [], own: ''};
@@ -137,9 +140,176 @@ export function generatorApp(ctx) {
   const lengthFields = (prefix, choices, value) => segs(prefix + '-length', choices, value.length, '篇幅') + (value.length === 'custom' ? field('目标字数', input(prefix + '-words', value.words || '', 'number', 'min="1" step="1" placeholder="例如：20000"')) : '');
   const lengthValue = value => { if(value.length !== 'custom') return value.length; const n=String(value.words || '').trim(); if(!/^[1-9]\d*$/.test(n)) throw Error('请填写目标字数'); return n; };
   const templates = generatorTemplates(ctx, () => ({...t}), form => {Object.assign(t,form);render();});
+
+  // ---------- 小剧场图层排序与分组持久化（按当前卡与分区合并，不覆盖其他卡的分组） ----------
+  const genState = () => api.getState().generator || {};
+  const theaterLayout = () => {
+    const raw = genState().theaterLayout;
+    const items = Array.isArray(raw?.items) ? raw.items.filter(x => x && typeof x.id === 'string').map(x => ({id: x.id, ...(x.group ? {group: String(x.group)} : {})})) : [];
+    const groups = Array.isArray(raw?.groups) ? raw.groups.filter(g => g && typeof g.id === 'string') : [];
+    return {items, groups};
+  };
+  function orderedTheaters() {
+    const {items, groups} = theaterLayout();
+    const byId = new Map(theaters.map(x => [x.id, x]));
+    const seen = new Set();
+    const savedRows = [];
+    for (const item of items) {
+      const x = byId.get(item.id);
+      if (!x || seen.has(x.id)) continue;
+      seen.add(x.id);
+      savedRows.push({...x, ...(item.group ? {group: item.group} : {})});
+    }
+    const freshRows = theaters.filter(x => !seen.has(x.id)).map(x => ({...x}));
+    const [rows, cleanGroups] = tidyGroups([...freshRows, ...savedRows], groups, '新建组');
+    return {rows, groups: cleanGroups};
+  }
+  function theaterTree() {
+    const {rows, groups} = orderedTheaters();
+    return layerTree(rows, groups).map(e => e.style ? {style: e.style.id} : {group: {...e.group}, styles: e.styles.map(x => x.id)});
+  }
+  function saveTheaterLayout(nextTree) {
+    const {items: oldItems, groups: oldGroups} = theaterLayout();
+    const {rows: currentRows} = orderedTheaters();
+    const currentIds = new Set(currentRows.map(x => x.id));
+    const [orderedCurrent, currentGroups] = arrangeRows(currentRows.map(x => ({id: x.id, ...(x.group ? {group: x.group} : {})})), nextTree, '新建组');
+    const otherItems = oldItems.filter(x => !currentIds.has(x.id));
+    const otherGroupIds = new Set(otherItems.map(x => x.group).filter(Boolean));
+    const currentGroupIds = new Set(currentGroups.map(g => g.id));
+    const otherGroups = oldGroups.filter(g => otherGroupIds.has(g.id) && !currentGroupIds.has(g.id));
+    const s = api.getState();
+    s.generator = {...s.generator, theaterLayout: {items: [...orderedCurrent, ...otherItems], groups: [...currentGroups, ...otherGroups]}};
+    api.save(s);
+  }
+  function pruneTheaterLayout(removedIds) {
+    const gone = new Set(removedIds);
+    const {items, groups} = theaterLayout();
+    if (!items.length && !groups.length) return;
+    const [cleanItems, cleanGroups] = tidyGroups(items.filter(x => !gone.has(x.id)), groups, '新建组');
+    const s = api.getState();
+    s.generator = {...s.generator, theaterLayout: {items: cleanItems, groups: cleanGroups}};
+    api.save(s);
+  }
+  function theaterRowHtml(x) {
+    const formTag = x.form === 'custom' ? '自定义' : x.form === 'card' ? '卡片' : '剧本';
+    const actions = [
+      {key: 'rename', label: '改名', icon: 'edit'},
+      {key: 'more', label: '更多', icon: 'more'},
+      {key: 'delete', label: '删除', icon: 'trash', danger: true},
+    ];
+    return swipeRow(x.id,
+      `<div class="list-row gen-theater" data-id="${esc(x.id)}" data-form="${esc(x.form || 'script')}"><span class="gen-theater-main" data-theater-open="${esc(x.id)}" role="button" tabindex="0" aria-pressed="${x.id === open}"><strong>${esc(x.title)}</strong><small><i class="gen-form-tag">${formTag}</i><span>${esc(day(x.at))}</span></small></span><button type="button" class="round-button" data-action="t-more" data-id="${esc(x.id)}" aria-label="${esc(x.title)} 的更多操作">${icon('more')}</button></div>`,
+      actions, {label: x.title, more: false});
+  }
+  function theatersListHtml() {
+    const {rows, groups} = orderedTheaters();
+    return layerTree(rows, groups).map(e => e.style ? theaterRowHtml(e.style)
+      : swipeRow('g:' + e.group.id,
+        `<div class="list-row style-group-row" aria-expanded="${!!e.group.open}"><span class="style-group-chevron" aria-hidden="true">${icon('next')}</span><span class="style-group-art" aria-hidden="true">${icon('layers')}</span><span><strong data-group-name>${esc(e.group.name)}</strong><small>${e.styles.length} 段小剧场</small></span></div>`,
+        [{key: 'rename', label: '改名', icon: 'edit'}, {key: 'ungroup', label: '解散', icon: 'layers'}],
+        {className: 'style-group', label: e.group.name})
+        + `<div class="style-group-body" data-group-body="${esc(e.group.id)}"${e.group.open ? '' : ' data-closed'}><div class="style-group-inner">${e.styles.map(theaterRowHtml).join('')}</div></div>`
+    ).join('');
+  }
+  function mountTheaters() {
+    theaterSwipe?.dispose();
+    theaterSwipe = null;
+    if (tab !== 'theater' || !theaters.length) return;
+    const list = v.root.querySelector('[data-gen-theaters]');
+    if (!list) return;
+    const paint = () => { list.innerHTML = theatersListHtml(); };
+    const sort = layerSort({ctx, list, tree: theaterTree, commit: saveTheaterLayout, paint, groupName: () => '新建组', scroller: () => v.root});
+    const expandIds = ids => {
+      const byGroup = new Map(theaterTree().filter(e => e.group).map(e => [e.group.id, e.styles]));
+      return [...new Set(ids.flatMap(id => id.startsWith('g:') ? (byGroup.get(id.slice(2)) || []) : [id]))];
+    };
+    const removeMany = async ids => {
+      const targetIds = expandIds(ids);
+      if (!targetIds.length) return;
+      const single = targetIds.length === 1 ? theaters.find(x => x.id === targetIds[0]) : null;
+      const title = single ? `删除「${single.title}」？` : `删除这 ${targetIds.length} 段小剧场？`;
+      if (!await ctx.confirm(title, '')) return;
+      await api.deleteTheater(targetIds);
+      pruneTheaterLayout(targetIds);
+      if (targetIds.includes(open)) open = '';
+      await loadTheaters();
+    };
+    theaterSwipe = mountSwipeList(list, {
+      ctx,
+      sort: {start: sort.lift},
+      hint: '点一下查看；左滑：改名/更多/删除；右滑：多选建组；长按拖动排序或入组',
+      mouseHint: '点一下查看；右键：滑出操作；按住 Ctrl 点：多选建组；长按拖动排序或入组',
+      bulk: [{key: 'group', label: '建组', icon: 'layers'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}],
+      onBulk: async (key, ids) => {
+        if (key === 'group') await sort.makeGroup(ids);
+        else await removeMany(ids);
+      },
+      onTap: id => {
+        if (id.startsWith('g:')) { sort.toggle(id.slice(2)); return; }
+        open = open === id ? '' : id;
+        render();
+      },
+      onAction: async (key, id) => {
+        if (id.startsWith('g:')) {
+          const gid = id.slice(2);
+          if (key === 'rename') sort.rename(gid);
+          else {
+            const next = theaterTree().flatMap(e => e.group?.id === gid ? e.styles.map(sid => ({style: sid})) : [e]);
+            saveTheaterLayout(next);
+            paint();
+          }
+          return;
+        }
+        const x = theaters.find(y => y.id === id);
+        if (!x) return;
+        if (key === 'rename') await renameTheater(x);
+        else if (key === 'more') await more(x);
+        else if (key === 'delete') await removeMany([x.id]);
+      },
+    });
+    list.addEventListener('keydown', e => {
+      const trigger = e.target.closest?.('[data-theater-open]');
+      if (!trigger || (e.key !== 'Enter' && e.key !== ' ')) return;
+      e.preventDefault();
+      const id = trigger.dataset.theaterOpen;
+      open = open === id ? '' : id;
+      render();
+    });
+  }
+  async function renameTheater(x) {
+    const d = ctx.dialog('重命名小剧场',
+      field('名称', input('t-rename-input', x.title || '', 'text', 'maxlength="40" autocomplete="off" placeholder="给这段小剧场起个名字"'))
+      + `<div class="actions">${btn('t-rename-save', '保存', 'primary')}</div>`,
+      {over: true});
+    const box = d.body.querySelector('[data-field=t-rename-input]');
+    box?.focus();
+    box?.select?.();
+    let saving = false;
+    const submit = async () => {
+      if (saving) return;
+      const title = String(box?.value || '').trim();
+      if (!title) { ctx.notify('请写一个名称'); box?.focus(); return; }
+      saving = true;
+      try {
+        const saved = await api.saveTheater({...x, title});
+        const idx = theaters.findIndex(y => y.id === x.id);
+        if (idx >= 0) theaters[idx] = saved;
+        d.close();
+        render();
+        ctx.notify('已改名');
+      } catch (error) {
+        ctx.notify(error.message, {error: true});
+      } finally {
+        saving = false;
+      }
+    };
+    d.body.addEventListener('click', e => { if (e.target.closest('[data-action=t-rename-save]')) submit(); });
+    box?.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } });
+  }
   function pieceView(x) {
-    if (x.form === 'card' || x.form === 'custom') return `<section class="gen-piece gen-piece-frame"><div class="gen-piece-kicker">${x.form === 'custom' ? 'CUSTOM PLAYBILL · 自定义作品' : 'THEATER CARD · 剧场卡片'}</div><h3>${esc(x.title)}</h3><div class="gen-card-slot" data-card="${esc(x.id)}"></div></section>`;
-    return `<section class="gen-piece gen-piece-script"><div class="gen-piece-kicker">PLAYBILL · 番外台本</div><div class="gen-piece-head"><h3>${esc(x.title)}</h3>${btn('t-play', icon('play') + '念出来', 'secondary')}</div>
+    const titleBar = `<div class="gen-piece-title"><h3>${esc(x.title)}</h3>${btn('t-rename', icon('edit'), 'round-button gen-rename-btn', `data-id="${esc(x.id)}" aria-label="给小剧场改名"`)}</div>`;
+    if (x.form === 'card' || x.form === 'custom') return `<section class="gen-piece gen-piece-frame"><div class="gen-piece-kicker">${x.form === 'custom' ? 'CUSTOM PLAYBILL · 自定义作品' : 'THEATER CARD · 剧场卡片'}</div><div class="gen-piece-head">${titleBar}</div><div class="gen-card-slot" data-card="${esc(x.id)}"></div></section>`;
+    return `<section class="gen-piece gen-piece-script"><div class="gen-piece-kicker">PLAYBILL · 番外台本</div><div class="gen-piece-head">${titleBar}${btn('t-play', icon('play') + '念出来', 'secondary')}</div>
       <div class="gen-script">${x.lines.map(l => l.narration ? `<p class="gen-narration">${esc(l.translation || l.text)}</p>` : `<p class="gen-line"><b>${esc(l.role)}</b><span>${esc(l.translation || l.text)}</span></p>`).join('')}</div></section>`;
   }
   function theaterPage() {
@@ -162,15 +332,18 @@ export function generatorApp(ctx) {
         </div>
       </div>`
       + (piece ? pieceView(piece) : '')
-      + (theaters.length ? groupTitle('写过的小剧场', `<small>${theaters.length}</small>`) + `<div class="group gen-theaters">${theaters.map(x => `<div class="list-row gen-theater" data-id="${esc(x.id)}" data-form="${esc(x.form || 'script')}"><button type="button" class="gen-theater-main" data-action="t-open" data-id="${esc(x.id)}" aria-pressed="${x.id === open}"><strong>${esc(x.title)}</strong><small><i class="gen-form-tag">${x.form === 'custom' ? '自定义' : x.form === 'card' ? '卡片' : '剧本'}</i><span>${esc(day(x.at))}</span></small></button><button type="button" class="round-button" data-action="t-more" data-id="${esc(x.id)}" aria-label="${esc(x.title)} 的更多操作">${icon('more')}</button></div>`).join('')}</div>` : '');
+      + (theaters.length ? groupTitle('写过的小剧场', `<small>${theaters.length}</small>`) + `<div class="group style-list gen-theaters" data-gen-theaters>${theatersListHtml()}</div>` : '');
   }
   function render() {
     if (v.disposed) return;
+    theaterSwipe?.dispose();
+    theaterSwipe = null;
     const c = card(), name = c.name;
     v.draw(heading('生成器', help(HELP) + btn('gen-settings', icon('sliders'), 'round-button', 'aria-label="生成器设置"'), name ? `Generator · ${name}` : 'Generator')
       + `<div class="gen-tabs" role="group" aria-label="写什么">${TABS.map(([key, label, ic]) => `<button type="button" data-action="tab" data-value="${key}" aria-pressed="${key === tab}">${icon(ic)}<span>${esc(label)}</span></button>`).join('')}</div>`
       + ({opening: openingPage, persona: personaPage, direction: directionPage, theater: theaterPage})[tab]());
     mountCard();
+    mountTheaters();
   }
 
   // ---------- a card: the assistant's sandbox (no network, no way into the phone) ----------
@@ -225,14 +398,15 @@ export function generatorApp(ctx) {
   async function more(x) {
     const free = x.form === 'custom';
     const words = free ? x.body : x.form === 'card' ? x.html : x.lines.map(l => l.narration ? `（${l.translation || l.text}）` : `${l.role}：${l.translation || l.text}`).join('\n');
-    const key = await menu(ctx, x.title, [ctx.makeBookFromTheater && {key:'book', icon:'book', label:'做成绘本'}, {key: 'copy', icon: 'copy', label: free ? '复制原文' : x.form === 'card' ? '复制网页代码' : '复制剧本'}, (free || x.form === 'card') && {key: 'download', icon: 'download', label: '下载成网页'}, {key: 'delete', icon: 'trash', label: '删除', danger: true}]);
+    const key = await menu(ctx, x.title, [{key: 'rename', icon: 'edit', label: '改名'}, ctx.makeBookFromTheater && {key:'book', icon:'book', label:'做成绘本'}, {key: 'copy', icon: 'copy', label: free ? '复制原文' : x.form === 'card' ? '复制网页代码' : '复制剧本'}, (free || x.form === 'card') && {key: 'download', icon: 'download', label: '下载成网页'}, {key: 'delete', icon: 'trash', label: '删除', danger: true}]);
+    if (key === 'rename') await renameTheater(x);
     if (key === 'book') ctx.makeBookFromTheater(x.id);
     if (key === 'copy') { await copyText(win, words); ctx.notify('复制了'); }
     if (key === 'download') {
       const {assistantPreviewDocument} = await import('./assistant.js');
       ctx.notify('已下载 ' + await saveFile(ctx.doc, new Blob([assistantPreviewDocument(free ? theaterMarkup(x.body, ctx.doc) : x.html, theme())], {type: 'text/html'}), `${x.title.replace(/[\\/:*?"<>|]+/g, '') || '小剧场'}.html`));
     }
-    if (key === 'delete' && await ctx.confirm(`删除「${x.title}」？`, '')) { await api.deleteTheater([x.id]); if (open === x.id) open = ''; }
+    if (key === 'delete' && await ctx.confirm(`删除「${x.title}」？`, '')) { await api.deleteTheater([x.id]); pruneTheaterLayout([x.id]); if (open === x.id) open = ''; }
   }
 
   // ---------- typing and taps ----------
@@ -296,6 +470,7 @@ export function generatorApp(ctx) {
       }
       case 't-generate': { const piece = await api.generatorTheater({...t, length: lengthValue(t)}); open = piece.id; await loadTheaters(); reveal('.gen-piece'); break; }
       case 't-open': open = open === el.dataset.id ? '' : el.dataset.id; render(); break;
+      case 't-rename': { const x = theaters.find(y => y.id === (el.dataset.id || open)); if (x) await renameTheater(x); break; }
       case 't-play': if (open) await api.generatorPlay(open); break;
       case 't-more': { const x = theaters.find(y => y.id === el.dataset.id); if (x) await more(x); break; }
     }
@@ -305,7 +480,7 @@ export function generatorApp(ctx) {
   v.onTheater = () => loadTheaters().catch(() => {});
   v.refresh = () => { steering = quietly(() => api.generatorSteering(), null); return loadTheaters(); };
   const dispose = v.dispose;
-  v.dispose = () => { themeObserver.disconnect(); win.removeEventListener('message', sized); dispose(); };
+  v.dispose = () => { theaterSwipe?.dispose(); theaterSwipe = null; themeObserver.disconnect(); win.removeEventListener('message', sized); dispose(); };
   busy = quietly(() => api.generatorBusy(), '');
   steering = quietly(() => api.generatorSteering(), null);
   render();

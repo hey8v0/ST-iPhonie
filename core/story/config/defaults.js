@@ -573,7 +573,7 @@ export function createDefaultConfiguration({
             backfillBatchSize: 50,
             epicEnabled: true,
             epicMode: 'commit',
-            epicAfterStages: 6,
+            epicAfterStages: 4,
             apiProvider: 'tavern',
             customApi: {
                 baseUrl: '',
@@ -609,7 +609,7 @@ export function createDefaultConfiguration({
         // Chapters left out of any 多次总结: at this many the older ones are offered as one (the latest two stay).
         epicEnabled: true,
         epicMode: 'commit',
-        epicAfterStages: 6,
+        epicAfterStages: 4,
         lastEpicSignature: '',
         apiProvider: 'tavern',
         customApi: {

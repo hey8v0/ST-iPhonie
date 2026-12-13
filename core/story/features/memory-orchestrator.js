@@ -63,7 +63,7 @@ export function createMemoryOrchestrator({
         const state = ensureState();
         if (!state.automation?.enabled || state.automation.epicEnabled === false || pendingAutoEpics.has(state)) return;
         if (isBusy()) { onDeferredWhileBusy('多次总结等待前序任务完成'); return; }
-        const count = Math.max(2, Math.min(50, Math.round(Number(state.automation.epicAfterStages)) || 6));
+        const count = Math.max(2, Math.min(50, Math.round(Number(state.automation.epicAfterStages)) || 4));
         const mode = mergeMode(state.automation);
         const levels = mergeCandidates(getUnsummarizedStageBlocks(), getUnsummarizedMultiSummaryBlocks());
         // One request per pass, always with exactly the selected number of same-level children.

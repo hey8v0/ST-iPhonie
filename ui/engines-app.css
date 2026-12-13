@@ -102,3 +102,21 @@
 .vault-banner-copy small{font-size:12px;line-height:1.4;color:var(--ink2);overflow-wrap:anywhere}
 .vault-banner .chip-button{flex:none;min-height:36px;padding:6px 11px;font-size:12px;white-space:nowrap}
 @media (max-width:340px){.vault-banner{flex-wrap:wrap}.vault-banner .chip-button{margin-left:44px}}
+/* 模型列表筛选与窄屏完整折行展示 */
+.model-picker-tools{display:flex;flex-direction:column;gap:8px;margin-top:10px}
+.model-picker-scope{display:flex;flex-wrap:wrap;gap:6px}
+.model-picker-scope .combo-chip{min-height:32px;padding:5px 10px;font-size:12px}
+.model-picker-search{width:100%;min-height:38px;padding:7px 12px;border-radius:12px;border:1px solid var(--line);background:var(--card2);color:var(--ink);font-size:13px}
+.model-picker-empty{font-size:12px;color:var(--ink2);padding:4px 2px}
+.model-list{max-height:240px;overflow-y:auto;overscroll-behavior:contain;align-content:flex-start}
+.model-list .combo-chip{max-width:100%;height:auto;border-radius:14px;text-align:left;white-space:normal;overflow-wrap:anywhere;word-break:break-word;line-height:1.35}
+/* 附加参数折叠区（文字模型 / 向量模型共用） */
+.extra-params-fold{margin-top:12px;border:1px solid var(--line);border-radius:14px;background:var(--card2);overflow:hidden}
+.extra-params-fold>summary{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px;padding:10px 12px;cursor:pointer;list-style:none;font-size:13.5px;font-weight:800;color:var(--ink)}
+.extra-params-fold>summary::-webkit-details-marker{display:none}
+.extra-params-fold>summary small{font-size:12px;font-weight:600;color:var(--ink2)}
+.extra-params-fold[open]>summary{border-bottom:1px solid var(--line)}
+.extra-params-body{padding:10px 12px 12px;display:flex;flex-direction:column;gap:8px}
+.extra-params-body .hint{margin:0;padding:0}
+.extra-params-body .field{margin:0}
+.extra-params-body textarea{font-family:"JetBrains Mono",ui-monospace,Consolas,monospace;font-size:12.5px;line-height:1.5;min-height:74px}

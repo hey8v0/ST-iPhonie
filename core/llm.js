@@ -8,6 +8,7 @@ import {withTimeout} from './request-timeout.js';
 // settings, requests shown to the user, or error messages.
 import {proxyAddress, noTavernProxy, unauthorizedBack} from './proxy-url.js';
 import {ARK_HOST_RE, ARK_CODING_RE, getArkModelCatalog, getRecentModels, mergeModelCandidates} from './llm-catalog.js';
+import {normalizeExtraParams, parseExtraParams, applyExtraBody, removeBodyKey} from './extra-params.js';
 
 // idle: a streamed answer may go this long without sending anything (thinking counts as sending); whole: the longest
 // any request may take; timeout: an answer that is not streamed (it says nothing until it is done). Longer since 0.9.27
@@ -28,6 +29,7 @@ function normalizePreset(value, index) {
   const base = defaultTextPreset();
   const profile = profileId(value?.profile);
   const proxy = !profile && value?.proxy === true;
+  const extraParams = normalizeExtraParams(value?.extraParams);
   return {id: TEXT_PRESET_ID.test(String(value?.id || '')) ? String(value.id) : crypto.randomUUID(), name: String(value?.name || '').trim().slice(0, 40) || '接口 ' + (index + 1),
     url: String(value?.url || '').trim().slice(0, 500), model: String(value?.model || '').trim().slice(0, 200),
     temperature: Math.round(count(value?.temperature, TEXT_LIMITS.temperature, base.temperature, false) * 100) / 100, maxTokens: count(value?.maxTokens, TEXT_LIMITS.maxTokens, base.maxTokens),
@@ -35,7 +37,8 @@ function normalizePreset(value, index) {
     // 流式: on unless turned off (some providers, Gemini behind some relays, cut a streamed answer short).
     stream: value?.stream !== false,
     ...(proxy ? {proxy: true} : {}),
-    ...(profile ? {profile} : {})};
+    ...(profile ? {profile} : {}),
+    ...(Object.keys(extraParams).length ? {extraParams} : {})};
 }
 export function normalizeText(value) {
   const base = defaultText();
@@ -200,17 +203,18 @@ const ARK_MODEL = '火山方舟没有模型列表：在「模型」里直接填�
 const ARK_CODING_MODEL = '火山方舟 Coding Plan 没有公开模型列表：请在「模型」里直接填套餐支持的模型名（如 ark-code-latest、doubao-seed-2.0-code 等，以火山方舟控制台为准），使用 Coding Plan 专属 API Key，连接方式建议选「经酒馆后端转发」或「使用酒馆连接配置」';
 const TAVERN_CHAT_URL = '/api/backends/chat-completions/generate';
 const TAVERN_MODELS_URL = '/api/backends/chat-completions/status';
-function tavernCustomFields(base, key) {
+function tavernCustomFields(base, key, extraHeaders = {}) {
   return {
     chat_completion_source: 'custom',
     custom_url: base,
-    custom_include_headers: JSON.stringify({Authorization: key ? 'Bearer ' + key : ''}),
+    custom_include_headers: JSON.stringify({Authorization: key ? 'Bearer ' + key : '', ...extraHeaders}),
   };
 }
 export async function customRequest({text, key, prompt, responseLength, fetch: send = globalThis.fetch, signal, details = false, onProgress}) {
   const explicitProxy = !!proxyAddress(text.url);
   const viaTavern = text.proxy === true && !explicitProxy;
   const base = apiBase(text.url, false), viaProxy = explicitProxy, body = chatBody(text, prompt, responseLength);
+  const extra = parseExtraParams(text.extraParams);
   const meta = {requestedModel: text.model};
   const finish = answer => details ? {text: answer, meta} : answer;
   const checkProxyHtml = raw => {
@@ -230,14 +234,24 @@ export async function customRequest({text, key, prompt, responseLength, fetch: s
     let payload;
     if (viaTavern) {
       const {enable_thinking, thinking, ...stdBody} = body;
-      const extraBody = enable_thinking === false || thinking ? {enable_thinking, thinking} : null;
-      payload = {...tavernCustomFields(base, key), ...stdBody, stream, ...(extraBody ? {custom_include_body: JSON.stringify(extraBody)} : {})};
+      const mergedInclude = {...(enable_thinking === false || thinking ? {enable_thinking, thinking} : {}), ...extra.includeBody};
+      for (const k of extra.excludeBody) {
+        removeBodyKey(stdBody, k);
+        removeBodyKey(mergedInclude, k);
+      }
+      payload = {
+        ...tavernCustomFields(base, key, extra.includeHeaders),
+        ...stdBody,
+        stream,
+        ...(Object.keys(mergedInclude).length ? {custom_include_body: JSON.stringify(mergedInclude)} : {}),
+        ...(extra.excludeBody.length ? {custom_exclude_body: JSON.stringify(extra.excludeBody)} : {}),
+      };
     } else {
-      payload = {...body, stream};
+      payload = applyExtraBody({...body, stream}, extra);
     }
     const headers = viaTavern
       ? {'Content-Type': 'application/json'}
-      : {'Content-Type': 'application/json', ...(key ? {Authorization: 'Bearer ' + key} : {})};
+      : {'Content-Type': 'application/json', ...(key ? {Authorization: 'Bearer ' + key} : {}), ...extra.includeHeaders};
     try {
       response = await send(endpoint, {method: 'POST', headers, body: JSON.stringify(payload),
         signal: signals.length > 1 && AbortSignal.any ? AbortSignal.any(signals) : idle.signal});
@@ -376,11 +390,46 @@ export async function tavernProfileRequest({context, text, prompt, responseLengt
   }
 }
 
+/** Heuristic for identifying Embedding models from an OpenAI-compatible model catalog without matching substrings like "tngtech". */
+export function isLikelyEmbeddingModel(id) {
+  const name = String(id || '').trim();
+  if (!name || /rerank/i.test(name)) return false;
+  return /(?:embed|embedding)/i.test(name)
+    || /(?:^|[/:_.-])(?:bge|gte|m3e|text2vec|nomic|voyage|snowflake-arctic|jina|sentence-transformers|mpnet|minilm)(?:$|[/:_.-]|\d)/i.test(name)
+    || /(?:^|[/:_.-])e5(?:$|[-_.])/i.test(name);
+}
+
+function extractModelRows(json) {
+  return Array.isArray(json?.data) ? json.data : Array.isArray(json?.models) ? json.models : Array.isArray(json) ? json : [];
+}
+
+function modelIdsFromRows(rows) {
+  return [...new Set(rows.map(m => typeof m === 'string' ? m : m?.id || m?.name).filter(Boolean).map(String))];
+}
+
+/** OpenRouter and some relays list embedding models separately at GET /embeddings/models. Best-effort probe. */
+async function probeEmbeddingModels({base, key, viaProxy, extraHeaders = {}, send}) {
+  try {
+    let response, raw;
+    await withTimeout(async signal => {
+      response = await send(base + '/embeddings/models', {signal, headers: {...(key ? {Authorization: 'Bearer ' + key} : {}), ...extraHeaders}});
+      if (viaProxy) response = unauthorizedBack(response);
+      raw = await response.text();
+    }, 12000);
+    if (!response.ok) return [];
+    const json = JSON.parse(raw);
+    return extractModelRows(json);
+  } catch {
+    return [];
+  }
+}
+
 /** Model ids the API lists (GET /models, or POST /api/backends/chat-completions/status via tavern): for picking a model and checking the connection. Listing costs nothing. */
 export async function listModels({text, key, onModels, onCatalog, fetch: send = globalThis.fetch, purpose = 'chat'}) {
   const explicitProxy = !!proxyAddress(text.url);
   const viaTavern = text.proxy === true && !explicitProxy;
   const base = apiBase(text.url, false), viaProxy = explicitProxy;
+  const extraHeaders = (() => { try { return parseExtraParams(text.extraParams).includeHeaders; } catch { return {}; } })();
   const arkCatalog = getArkModelCatalog(base, purpose);
   const recent = getRecentModels(base, purpose);
   const fallbackCatalog = () => {
@@ -388,6 +437,15 @@ export async function listModels({text, key, onModels, onCatalog, fetch: send = 
     const merged = mergeModelCandidates(arkCatalog.models, recent);
     onCatalog?.(arkCatalog);
     return merged;
+  };
+  const finishEmbeddingRows = rows => {
+    onModels?.(rows);
+    onCatalog?.({source: 'live'});
+    const ids = modelIdsFromRows(rows).sort();
+    const likely = ids.filter(isLikelyEmbeddingModel);
+    const others = ids.filter(id => !isLikelyEmbeddingModel(id));
+    const ordered = [...likely, ...others].slice(0, 500);
+    return mergeModelCandidates(ordered, recent).slice(0, 500);
   };
   let response, raw;
   const byHand = '这个接口读不出模型列表：在「模型」里直接填模型名就行（接口的文档或控制台里能找到）';
@@ -398,15 +456,19 @@ export async function listModels({text, key, onModels, onCatalog, fetch: send = 
           method: 'POST',
           signal,
           headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify(tavernCustomFields(base, key)),
+          body: JSON.stringify(tavernCustomFields(base, key, extraHeaders)),
         });
       } else {
-        response = await send(base + '/models', {signal, headers: key ? {Authorization: 'Bearer ' + key} : {}});
+        response = await send(base + '/models', {signal, headers: {...(key ? {Authorization: 'Bearer ' + key} : {}), ...extraHeaders}});
         if (viaProxy) response = unauthorizedBack(response);
       }
       raw = await response.text();
     }, 60000);
   } catch (error) {
+    if (purpose === 'embedding' && !viaTavern) {
+      const extra = await probeEmbeddingModels({base, key, viaProxy, extraHeaders, send});
+      if (extra.length) return finishEmbeddingRows(extra);
+    }
     if (['AbortError', 'TimeoutError'].includes(error?.name)) {
       const cat = fallbackCatalog();
       if (cat) return cat;
@@ -426,6 +488,10 @@ export async function listModels({text, key, onModels, onCatalog, fetch: send = 
     throw Error('文字模型：当前酒馆没有后端转发接口，请改回「浏览器直连」或直接填写模型名');
   }
   if (response.status === 404 || response.status === 405) {
+    if (purpose === 'embedding' && !viaTavern) {
+      const extra = await probeEmbeddingModels({base, key, viaProxy, extraHeaders, send});
+      if (extra.length) return finishEmbeddingRows(extra);
+    }
     const cat = fallbackCatalog();
     if (cat) return cat;
     throw Error('文字模型：' + byHand);
@@ -439,6 +505,10 @@ export async function listModels({text, key, onModels, onCatalog, fetch: send = 
   }
   let json;
   try { json = JSON.parse(raw); } catch {
+    if (purpose === 'embedding' && !viaTavern) {
+      const extra = await probeEmbeddingModels({base, key, viaProxy, extraHeaders, send});
+      if (extra.length) return finishEmbeddingRows(extra);
+    }
     const cat = fallbackCatalog();
     if (cat) return cat;
     throw Error('文字模型：' + byHand);
@@ -448,15 +518,23 @@ export async function listModels({text, key, onModels, onCatalog, fetch: send = 
     if (cat) return cat;
     throw Error('文字模型：经酒馆转发读不到模型列表，请检查接口地址和密钥（也可以直接手填模型名）');
   }
-  const list = Array.isArray(json?.data) ? json.data : Array.isArray(json?.models) ? json.models : Array.isArray(json) ? json : [];
+  let list = extractModelRows(json);
+  if (purpose === 'embedding' && !viaTavern) {
+    const liveIds = modelIdsFromRows(list);
+    if (!list.length || /openrouter\.ai/i.test(base) || !liveIds.some(isLikelyEmbeddingModel)) {
+      const extra = await probeEmbeddingModels({base, key, viaProxy, extraHeaders, send});
+      if (extra.length) list = [...extra, ...list];
+    }
+  }
   if (!list.length) {
     const cat = fallbackCatalog();
     if (cat) return cat;
     throw Error('文字模型：' + byHand);
   }
+  if (purpose === 'embedding') return finishEmbeddingRows(list);
   onModels?.(list);
   onCatalog?.({source: 'live'});
-  const live = [...new Set(list.map(m => typeof m === 'string' ? m : m?.id || m?.name).filter(Boolean).map(String))].sort().slice(0, 500);
+  const live = modelIdsFromRows(list).sort().slice(0, 500);
   return mergeModelCandidates(live, recent).slice(0, 500);
 }
 

@@ -1797,14 +1797,14 @@ export class TTSBackend {
     // ---------- 向量模型 and 记忆 ----------
     embedWith(patch) {
         const p = patch && typeof patch === 'object' ? patch : {};
-        const { url: _u, model: _m, limits: _l, ...baseEmbed } = this.settings.embed || {};
+        const { url: _u, model: _m, limits: _l, extraParams: _ep, ...baseEmbed } = this.settings.embed || {};
         const embed = normalizeEmbed({
             ...baseEmbed,
             ...Object.fromEntries(['enabled', 'active', 'presets'].filter(key => key in p).map(key => [key, clone(p[key])])),
         });
         if (!('presets' in p)) {
             const active = embed.presets.find(x => x.id === embed.active);
-            for (const key of ['name', 'url', 'model', 'limits']) if (key in p) active[key] = clone(p[key]);
+            for (const key of ['name', 'url', 'model', 'limits', 'extraParams']) if (key in p) active[key] = clone(p[key]);
         }
         return normalizeEmbed(embed);
     }
@@ -1855,7 +1855,7 @@ export class TTSBackend {
         const cfg = activeEmbed(draft ? this.embedWith(draft) : this.settings.embed);
         const url = cfg.url;
         const key = this.embedKeys.get(cfg.id) || '';
-        try { return await listModels({ text: { url }, key, purpose: 'embedding', onModels: models => rememberEmbeddingModels(url, models) }); } catch (error) { throw Error(error.message.replace(/^文字模型/, '向量模型')); }
+        try { return await listModels({ text: { url, ...(cfg.extraParams ? { extraParams: cfg.extraParams } : {}) }, key, purpose: 'embedding', onModels: models => rememberEmbeddingModels(url, models) }); } catch (error) { throw Error(error.message.replace(/^文字模型/, '向量模型')); }
     }
     /** A chat's memory book (an empty one when nothing is written yet). */
     async exportChatMemories() { return normalizeMemoryBooks(await this.memoryStore.list('memory')); }

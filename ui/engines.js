@@ -14,7 +14,9 @@ import {voiceModelControl, chooseVoiceModel, readVoiceModelChoices} from './voic
 import {catalogDefaults, officialSpeechService, CUSTOM_TEMPLATES, voicesFromFolder, shortLanguage, customHint, customSlots, voiceFromLink} from '../core/custom-voice.js';
 import {cleanAddress, fromCurl} from '../core/custom-detect.js';
 import {getArkModelCatalog, getRecentModels, mergeModelCandidates} from '../core/llm-catalog.js';
+import {isLikelyEmbeddingModel} from '../core/llm.js';
 import {normalizeEmbed} from '../core/embed.js';
+import {countExtraParams, normalizeExtraParams, parseExtraParams} from '../core/extra-params.js';
 
 export function enginesApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'engines'), drafts = new Map();
@@ -42,7 +44,40 @@ export function enginesApp(ctx) {
   /** The card in front of its pocket. */
   const frontOf = id => groupOf(id).ids.slice().sort((a, b) => order.indexOf(a) - order.indexOf(b)).at(-1);
   // 向量模型 being edited (not saved yet).
-  let embedDraft = null, embedModels = [];
+  let embedDraft = null, embedModels = [], embedAllModels = [], embedShowAll = false, embedModelQuery = '', embedModelStatus = '';
+  const resetEmbedModels = () => { embedModels = []; embedAllModels = []; embedShowAll = false; embedModelQuery = ''; embedModelStatus = ''; };
+  const activeEmbedPool = () => (embedShowAll || !embedModels.length) ? embedAllModels : embedModels;
+  const filteredEmbedModels = () => {
+    const pool = activeEmbedPool();
+    const q = embedModelQuery.trim().toLowerCase();
+    return q ? pool.filter(m => m.toLowerCase().includes(q)) : pool;
+  };
+  const EMBED_CHIP_LIMIT = 120;
+  function embedModelChipsHtml(selectedModel) {
+    const list = filteredEmbedModels();
+    if (!list.length) return embedModelQuery.trim() ? '<span class="model-picker-empty">没有匹配的模型，换个关键词或直接手填</span>' : '';
+    return list.slice(0, EMBED_CHIP_LIMIT).map(m => `<button type="button" class="combo-chip" data-action="embed-pick" data-model="${esc(m)}" aria-pressed="${m === selectedModel}" title="${esc(m)}">${esc(m)}</button>`).join('');
+  }
+  function embedModelMoreText() {
+    const list = filteredEmbedModels();
+    const extra = list.length - EMBED_CHIP_LIMIT;
+    return extra > 0 ? `仅显示前 ${EMBED_CHIP_LIMIT} 个（还有 ${extra} 个），输入关键词可快速筛选` : '';
+  }
+  function paintEmbedModelList() {
+    if (v.disposed || engine !== 'embed') return;
+    const list = v.root.querySelector('[data-model-list]');
+    const more = v.root.querySelector('[data-model-more]');
+    const current = embedPreset()?.model || '';
+    if (list) {
+      list.innerHTML = embedModelChipsHtml(current);
+      list.hidden = !embedAllModels.length;
+    }
+    if (more) {
+      const note = embedModelMoreText();
+      more.textContent = note;
+      more.hidden = !note;
+    }
+  }
   const IMAGE = ['nai', 'gpt', 'comfy'];
   // Voice balances shown on the ElevenLabs and Fish cards: engine -> {value, error, loading}.
   const balances = new Map(), PRICED = ['eleven', 'fish'];
@@ -846,6 +881,39 @@ export function enginesApp(ctx) {
     ctx.notify(`服务列出了 ${list.count} 个音色，角色 App 里能直接选`);
   }
 
+  function extraParamsFold(prefix, extraParams, isEmbed) {
+    const extra = normalizeExtraParams(extraParams);
+    const filled = countExtraParams(extra);
+    const bodyPlaceholder = isEmbed
+      ? 'YAML 或 JSON 对象，示例：\ndimensions: 1024\nencoding_format: float'
+      : 'YAML 或 JSON 对象，示例：\ntop_k: 20\nrepetition_penalty: 1.1';
+    const excludePlaceholder = isEmbed
+      ? 'YAML 数组或每行一个参数名，示例：\n- truncate'
+      : 'YAML 数组或每行一个参数名，示例：\n- frequency_penalty\n- presence_penalty';
+    const headerPlaceholder = 'YAML 或 JSON 对象，示例：\nCustomHeader: 自定义值\nAnotherHeader: 自定义值';
+    return `<details class="extra-params-fold" data-extra-fold="${prefix}">
+      <summary><span>附加参数</span><small data-extra-badge="${prefix}">${filled ? `已填 ${filled} 项` : '点击展开'}</small></summary>
+      <div class="extra-params-body">
+        <p class="hint">写法与酒馆原生 Custom 源的「附加参数」相同，支持 YAML 或 JSON，每套接口单独保存。</p>
+        ${field('包括主体参数', textArea(prefix + '-extra-includeBody', extra.includeBody || '', `rows="4" spellcheck="false" placeholder="${esc(bodyPlaceholder)}"`), '合并到请求主体 JSON 中的额外字段（YAML 或 JSON 对象）。')}
+        ${field('排除主体参数', textArea(prefix + '-extra-excludeBody', extra.excludeBody || '', `rows="3" spellcheck="false" placeholder="${esc(excludePlaceholder)}"`), '发送前从请求主体中删除的参数名（YAML 数组、JSON 数组或每行一个字段名）。')}
+        ${field('包括请求标头', textArea(prefix + '-extra-includeHeaders', extra.includeHeaders || '', `rows="3" spellcheck="false" placeholder="${esc(headerPlaceholder)}"`), '追加到 HTTP 请求头的自定义标头（YAML 或 JSON 对象）。')}
+      </div>
+    </details>`;
+  }
+  function updateExtraParamField(prefix, fieldKey, rawValue, preset) {
+    const next = {...(preset.extraParams || {}), [fieldKey]: rawValue};
+    const cleaned = normalizeExtraParams(next);
+    if (Object.keys(cleaned).length) preset.extraParams = cleaned;
+    else delete preset.extraParams;
+    const badge = v.root.querySelector(`[data-extra-badge="${prefix}"]`);
+    if (badge) {
+      const filled = countExtraParams(preset.extraParams);
+      badge.textContent = filled ? `已填 ${filled} 项` : '点击展开';
+    }
+    changed();
+  }
+
   /** 向量模型: OpenAI-compatible Embeddings API presets for 记忆 & 剧情 (core/embed.js). Off: searches locally. */
   function renderEmbed() {
     const all = embedDraft, e = embedPreset(), hint = api.embedKeyHint?.(e.id) || '', saved = !!hint;
@@ -862,8 +930,17 @@ export function enginesApp(ctx) {
           ${keyBox('API Key', saved && hint, '这个接口的密钥（本地接口可以不填）', '填完点一下别处就保存了。密钥只保存在当前浏览器和酒馆地址，不会写进设置或备份。', e.id)}
           ${field('模型', input('embed-model', e.model, 'text', 'autocomplete="off" placeholder="例如 text-embedding-3-small、BAAI/bge-m3"'), '要选 Embedding 模型（名字里常有 embed、bge、e5），聊天模型用不了。换模型后旧聊天会重新建索引。')}
           <div class="actions">${btn('embed-models', icon('refresh') + '读取模型列表', 'secondary')}${btn('embed-test', icon('eye') + '测试一下', 'secondary')}</div>
-          <div class="combo-menu model-list" data-model-list ${embedModels.length ? '' : 'hidden'}>${embedModels.map(m => `<button type="button" class="combo-chip" data-action="embed-pick" data-model="${esc(m)}" aria-pressed="${m === e.model}">${esc(m)}</button>`).join('')}</div>
-          <p class="hint" data-text-status></p>
+          ${embedAllModels.length ? `<div class="model-picker-tools">
+            ${embedModels.length && embedAllModels.length > embedModels.length ? `<div class="model-picker-scope" role="group" aria-label="模型筛选范围">
+              <button type="button" class="combo-chip" data-action="embed-model-scope" data-scope="likely" aria-pressed="${!embedShowAll}">推荐 Embedding（${embedModels.length}）</button>
+              <button type="button" class="combo-chip" data-action="embed-model-scope" data-scope="all" aria-pressed="${embedShowAll}">全部模型（${embedAllModels.length}）</button>
+            </div>` : ''}
+            ${activeEmbedPool().length > 8 || embedModelQuery ? `<input type="search" class="model-picker-search" data-embed-model-search value="${esc(embedModelQuery)}" placeholder="搜索模型名…" autocomplete="off" aria-label="搜索向量模型">` : ''}
+          </div>` : ''}
+          <div class="combo-menu model-list" data-model-list ${embedAllModels.length ? '' : 'hidden'}>${embedModelChipsHtml(e.model)}</div>
+          <p class="hint" data-model-more ${embedModelMoreText() ? '' : 'hidden'}>${esc(embedModelMoreText())}</p>
+          <p class="hint" data-text-status>${esc(embedModelStatus)}</p>
+          ${extraParamsFold('embed', e.extraParams, true)}
         </div>`
       + groupTitle('高级兼容性') + `<div class="group pad">
           ${embedLimitFields.map(([key, label]) => field(label, input('embed-limit-' + key, e.limits?.[key] || '', 'number', 'min="1" placeholder="自动"'))).join('')}
@@ -911,6 +988,7 @@ export function enginesApp(ctx) {
           ${field('流式', select('text-stream', t.stream === false ? 'off' : 'on', [['on', '流式（默认）'], ['off', '不用流式']]), '流式：回复一边写一边传回来，模型想得久、写得长也不会等到超时。\n\n不用流式：等整条写完一次给回来。有的模型或中转（比如一些 Gemini 的接口）流式传回来的回复会被截断、只剩一半，改成「不用流式」就好；一次最多等 5 分钟。')}
           ${field('思考', select('text-thinking', t.thinking || 'auto', [['auto', '按模型默认'], ['off', '关掉思考']]), '会先思考的模型（GLM、Qwen3、豆包、DeepSeek 思考版……）写手机里的字时可以关掉思考：快很多，也省钱，长度不会被思考用光。插件会发 enable_thinking: false 和 thinking: disabled，大多数接口认其中一个；接口报错不认识这些参数时改回「按模型默认」。')}
           ${field('最长回复（tokens）', input('text-maxTokens', t.maxTokens, 'number', 'min="64" max="128000" step="1"'), '一次回复最多写多少（最多 128000），所有用到文字模型的地方都至少给这么多。配音、配图规划这些要重写整段正文的，正文很长时会自动给到更多，不会比这里少。会先思考的模型，思考也算在里面。')}
+          ${mode !== 'profile' ? extraParamsFold('text', t.extraParams, false) : ''}
         </div>` : '')
       + `<div class="savebar"><span class="save-state" data-save-state>${dirty ? '未保存' : '已保存'}</span>${btn('save-text', '保存', 'primary')}</div>`);
   }
@@ -939,7 +1017,7 @@ export function enginesApp(ctx) {
     engine = id;
     if (!order.length || order.at(-1) !== id) order = [...order.filter(x => x !== id), id];
     if (id === 'llm') { textDraft = structuredClone(api.getState().text); textProfilePick = false; dirty = false; render(); v.root.scrollTop = 0; return; }
-    if (id === 'embed') { embedDraft = normalizeEmbed(api.getState().embed); embedModels = []; dirty = false; render(); v.root.scrollTop = 0; return; }
+    if (id === 'embed') { embedDraft = normalizeEmbed(api.getState().embed); resetEmbedModels(); dirty = false; render(); v.root.scrollTop = 0; return; }
     if (song(id)) { render(); v.root.scrollTop = 0; return; }
     if (id === 'nai') { render(); v.root.scrollTop = 0; loadSubscription(false); return; }
     if (id === 'gpt' || id === 'comfy') { render(); v.root.scrollTop = 0; return; }
@@ -1018,6 +1096,15 @@ export function enginesApp(ctx) {
   if (api.keyStatus('nai')) loadSubscription(false);
 
   v.on('input', '[data-field]', el => {
+    const f = el.dataset.field || '';
+    if (engine === 'embed' && f.startsWith('embed-extra-')) {
+      updateExtraParamField('embed', f.slice(12), el.value, embedPreset());
+      return;
+    }
+    if (engine === 'llm' && f.startsWith('text-extra-')) {
+      updateExtraParamField('text', f.slice(11), el.value, textPreset());
+      return;
+    }
     if (el.matches('input[data-field=model]') && v.root.querySelector('[data-action=save-connection]')) {
       const current = draft();
       if (current && current.model !== el.value) { current.model = el.value; changed(); }
@@ -1053,6 +1140,10 @@ export function enginesApp(ctx) {
         changed();
         return;
       }
+      if (key.startsWith('extra-')) {
+        updateExtraParamField('embed', key.slice(6), el.value, preset);
+        return;
+      }
       if (!['name', 'url', 'model'].includes(key)) return;
       preset[key] = el.value.trim();
       changed();
@@ -1077,6 +1168,10 @@ export function enginesApp(ctx) {
         if (val) { preset.profile = val; delete preset.proxy; textProfilePick = false; }
         else { delete preset.profile; textProfilePick = true; }
         changed(); render();
+        return;
+      }
+      if (key.startsWith('extra-')) {
+        updateExtraParamField('text', key.slice(6), el.value, preset);
         return;
       }
       if (!['name', 'url', 'model', 'temperature', 'maxTokens', 'thinking', 'stream'].includes(key)) return;
@@ -1185,6 +1280,10 @@ export function enginesApp(ctx) {
   v.on('input', '[data-custom-voice-search]', el => {
     customVoiceQuery = el.value;
     paintCustomVoiceRows();
+  });
+  v.on('input', '[data-embed-model-search]', el => {
+    embedModelQuery = el.value;
+    paintEmbedModelList();
   });
   v.on('input', '[data-param]', el => { if (!['checkbox', 'file'].includes(el.type) && el.tagName !== 'SELECT') return updateParam(el, false); });
   v.on('change', '[data-param]', el => updateParam(el, true));
@@ -1307,28 +1406,36 @@ export function enginesApp(ctx) {
       }
       case 'save-text': {
         if (textDraft.source === 'custom' && textProfilePick && !textPreset().profile) { ctx.notify('请先选择一个酒馆连接配置，或改用其他连接方式', {error: true}); break; }
+        try { for (const p of textDraft.presets || []) parseExtraParams(p.extraParams); } catch (error) { ctx.notify(error.message, {error: true}); break; }
         const typed = v.root.querySelector('[data-field=key]')?.value.trim(); if (typed) api.setTextKey(textDraft.active, typed);
         api.saveText(textDraft); textDraft = structuredClone(api.getState().text); textProfilePick = false; dirty = false; render(); ctx.notify('文字模型已保存'); break;
       }
-      case 'embed-preset': if (embedDraft.active !== el.dataset.id) { embedDraft.active = el.dataset.id; embedModels = []; changed(); dirty = true; render(); } break;
+      case 'embed-preset': if (embedDraft.active !== el.dataset.id) { embedDraft.active = el.dataset.id; resetEmbedModels(); changed(); dirty = true; render(); } break;
       case 'embed-new': {
         const id = crypto.randomUUID();
         embedDraft.presets.push({id, name: '向量接口 ' + (embedDraft.presets.length + 1), url: '', model: ''});
-        embedDraft.active = id; embedModels = []; changed(); dirty = true; render();
+        embedDraft.active = id; resetEmbedModels(); changed(); dirty = true; render();
         v.root.querySelector('[data-field=embed-name]')?.focus();
         break;
       }
       case 'embed-delete': {
         const gone = embedPreset();
         if (embedDraft.presets.length < 2 || !await ctx.confirm('删除这套向量接口？', `「${gone.name}」和它的密钥会被删掉（点「保存」后生效），其他的保留。`)) break;
-        embedDraft.presets = embedDraft.presets.filter(p => p.id !== gone.id); embedDraft.active = embedDraft.presets[0].id; embedModels = []; changed(); dirty = true; render();
+        embedDraft.presets = embedDraft.presets.filter(p => p.id !== gone.id); embedDraft.active = embedDraft.presets[0].id; resetEmbedModels(); changed(); dirty = true; render();
         break;
       }
       case 'save-embed': {
+        try { for (const p of embedDraft.presets || []) parseExtraParams(p.extraParams); } catch (error) { ctx.notify(error.message, {error: true}); break; }
         const typed = v.root.querySelector('[data-field=key]')?.value || '';
         if (typed.trim()) api.setEmbedKey(embedDraft.active, typed);
         api.saveEmbed({ enabled: embedDraft.enabled, active: embedDraft.active, presets: embedDraft.presets });
         embedDraft = normalizeEmbed(api.getState().embed); dirty = false; render(); ctx.notify('向量模型已保存');
+        break;
+      }
+      case 'embed-model-scope': {
+        embedShowAll = el.dataset.scope === 'all';
+        embedModelQuery = '';
+        render();
         break;
       }
       case 'embed-pick': {
@@ -1346,17 +1453,29 @@ export function enginesApp(ctx) {
         await v.busy(el, async () => {
           try {
             if (el.dataset.action === 'embed-models') {
-              const all = await api.embedModels(payload), likely = all.filter(m => /embed|bge|e5[-_]|gte|jina|m3e|text2vec/i.test(m) && !/rerank/i.test(m));
+              const all = await api.embedModels(payload);
               const recent = getRecentModels(embedPreset().url, 'embedding');
-              embedModels = mergeModelCandidates(likely.length ? likely : all, recent);
+              const likely = all.filter(isLikelyEmbeddingModel);
+              embedAllModels = mergeModelCandidates(all, recent);
+              embedModels = likely.length ? mergeModelCandidates(likely, recent.filter(isLikelyEmbeddingModel)) : [];
+              embedShowAll = !embedModels.length;
+              embedModelQuery = '';
+              embedModelStatus = !embedAllModels.length
+                ? '连接成功，但这个接口没有列出模型，直接填写模型名就好'
+                : likely.length
+                  ? `读到 ${all.length} 个模型，其中 ${likely.length} 个像 Embedding 模型，点一个就能选上`
+                  : `读到 ${all.length} 个模型，未认出常见 Embedding 模型名；可在下方搜索全部模型或直接手填`;
               render();
-              if (status()) status().textContent = embedModels.length ? `读到 ${all.length} 个模型${likely.length ? `，其中 ${likely.length} 个像 Embedding 模型` : ''}，点一个就能选上` : '连接成功，但这个接口没有列出模型，直接填写模型名就好';
             } else {
               const advanced = el.dataset.action === 'embed-test-advanced';
               const size = await api.embedTest({ ...payload, advanced });
-              if (status()) status().textContent = advanced ? `样例均已处理，返回 ${size} 维向量。遇到接口限制时可能已分批或切分。` : `连接成功，返回 ${size} 维向量。记得保存。`;
+              embedModelStatus = advanced ? `样例均已处理，返回 ${size} 维向量。遇到接口限制时可能已分批或切分。` : `连接成功，返回 ${size} 维向量。记得保存。`;
+              if (status()) status().textContent = embedModelStatus;
             }
-          } catch (error) { if (status()) status().textContent = error.message; }
+          } catch (error) {
+            embedModelStatus = error.message;
+            if (status()) status().textContent = embedModelStatus;
+          }
         });
         break;
       }

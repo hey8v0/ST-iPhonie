@@ -104,7 +104,7 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
       <div class="story-subcard" data-merge-card>
         <div class="story-subcard-title">逐层合并总结</div>
         <div class="story-sheet-stack" data-merge-options>
-          ${field('每几段同层总结合并一次',input('epicAfterStages',auto.epicAfterStages ?? 6,'number','min="2" max="50"'))}
+          ${field('每几段同层总结合并一次',input('epicAfterStages',auto.epicAfterStages ?? 4,'number','min="2" max="50"'))}
           ${field('合并方式',select('epicMode',auto.epicMode || 'commit',modes))}
           <p data-epic-calc class="story-preset-note"></p>
         </div>
