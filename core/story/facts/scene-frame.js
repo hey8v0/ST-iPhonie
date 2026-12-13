@@ -138,14 +138,16 @@ function cleanStoryTimeValue(raw = '') {
 }
 
 export function extractStoryTimeFromText(raw) {
-    const source = String(raw || '').replace(/\r\n/g, '\n');
+    const source = String(raw || '').replace(/\r\n/g, '\n')
+        .replace(/<(thinking|think|reasoning|script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '\n');
     if (!source.trim()) return '';
     const metaTime = cleanStoryTimeValue(parseSummarySceneMeta(source)?.time || '');
     const hasExplicitDate = val => /(?:(?:\d{2,4}\s*年)?\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号]|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|第[一二三四五六七八九十百千\d]+[天日周月年])/.test(val);
     if (metaTime && hasExplicitDate(metaTime)) return metaTime;
 
     const plain = source
-        .replace(/<(?:thinking|think|reasoning|script|style)\b[^>]*>[\s\S]*?<\/(?:thinking|think|reasoning|script|style)\s*>/gi, '\n')
+        .replace(/<time\b[^>]*>\s*([^<\n]{1,56})\s*<\/time\s*>/gi, '\n时间：$1\n')
+        .replace(/[【\[]((?:当前|剧情|故事)?(?:日期|时间|时刻|时辰|date|time))[】\]]\s*[：:]?/gi, '\n$1：')
         .replace(/<br\s*\/?>/gi, '\n')
         .replace(/<\/(?:p|div|li|tr|h[1-6]|summary|details)>/gi, '\n')
         .replace(/<[^>]+>/g, ' ');
@@ -158,6 +160,10 @@ export function extractStoryTimeFromText(raw) {
             const line = seg.replace(/^[\s\-*•➤📅📆🗓️🕒⏰🕐🕰️【\[（(]+/u, '').trim();
             if (!line || line.length > 100) continue;
             let m;
+            // Standalone status clocks only. A time mentioned in dialogue can be a future appointment.
+            if (!timeVal && (m = line.match(/^((?:[01]?\d|2[0-3])[:：][0-5]\d(?:[:：][0-5]\d)?)(?:[】\]]|$)/))) {
+                timeVal = m[1].replace(/：/g, ':');
+            }
             if ((m = line.match(/^(?:当前|剧情|故事)?(?:日期[与和\/／]时间|时间[与和\/／]日期|date\s*(?:&|and|\/)\s*time)\s*[：:]\s*(.+)$/i))) {
                 const v = cleanStoryTimeValue(m[1]);
                 if (v) return v;

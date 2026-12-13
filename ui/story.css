@@ -79,6 +79,10 @@
 .story-card:active{transform:scale(.985)}
 .story-card-head{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
 .story-card-title{font-size:14px;font-weight:800;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1 1 110px}
+.story-card-title.story-hit-title{white-space:normal;overflow-wrap:anywhere;line-height:1.45}
+.story-scene-box .story-query-details>summary{min-height:44px;line-height:1.5;padding:12px 0;box-sizing:border-box;color:var(--accent-ink);cursor:pointer;font-weight:700}
+.story-query-details ol{padding-inline-start:1.6em;margin:0}
+.story-query-details li{white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:6px}
 .story-card-body{margin:0;font-size:12.5px;line-height:1.52;color:var(--ink2);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
 .story-card-meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11.5px;color:var(--ink2);min-width:0}
 .story-score-chips{display:flex;flex-wrap:wrap;gap:5px;align-items:center;min-width:0}

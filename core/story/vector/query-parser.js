@@ -61,7 +61,7 @@ export function parseVectorQueryRewritePayload(raw) {
 export function parseVectorQueryRewriteLines(source) {
     const lines = String(source || '')
         .split(/\r?\n/)
-        .map(line => line.trim())
+        .map(line => line.trim().replace(/^\s*[-*•>]+\s*/, '').replace(/\*\*/g, ''))
         .filter(Boolean);
     let intent = '';
     const queries = [], keywords = [];
@@ -71,12 +71,12 @@ export function parseVectorQueryRewriteLines(source) {
             keywords.push(...parseVectorRewriteKeywords(keywordMatch[1]));
             continue;
         }
-        const intentMatch = line.match(/^\s*INTENT\s*[:：]\s*(.+)$/i);
+        const intentMatch = line.match(/^\s*(?:INTENT|检索意图|意图)\s*[:：]\s*(.+)$/i);
         if (intentMatch) {
             intent = normalizeVectorRewriteIntent(intentMatch[1]);
             continue;
         }
-        const queryMatch = line.match(/^\s*Q\s*([1-5])\s*[:：]\s*(.+)$/i);
+        const queryMatch = line.match(/^\s*(?:Q|查询|线索|检索句)\s*([1-5])\s*[:：]\s*(.+)$/i);
         if (queryMatch) {
             const query = normalizeVectorRewriteQueryItem(queryMatch[2]);
             if (query) {

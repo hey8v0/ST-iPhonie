@@ -49,6 +49,7 @@ export function storyApp(ctx) {
   let placeViewMode = 'tree';
   let vectorQuery = '';
   let vectorSearchHits = null;
+  let vectorSearchReport = null;
   let snap = null;
   let lastStageKey = '';
   // What each search box last showed, so typing only touches the list when it really changes.
@@ -943,6 +944,30 @@ export function storyApp(ctx) {
     return `<span class="story-graph-path${detail ? ' is-detail' : ''}">${icon('branch')}<span><strong>${prefix}</strong>：${esc(pathText)}</span></span>`;
   }
 
+  const recallLabel = hit => hit.isFactMilestone ? '里程碑' : hit.recallTier === 'full' ? '正文'
+    : hit.recallTier === 'event' ? '阶段总结' : '摘要';
+
+  function recallReport(report, hits, searching) {
+    const info = report?.recallDiagnostics;
+    if (!info) return '';
+    const counts = new Map();
+    for (const hit of hits) counts.set(recallLabel(hit), (counts.get(recallLabel(hit)) || 0) + 1);
+    const tiers = [...counts].map(([name, count]) => `${name} ${count}`).join(' · ');
+    const queries = info.queries || [];
+    const fullWithSummary = hits.some(hit => hit.companionSummary);
+    const notes = [];
+    if (fullWithSummary) notes.push('已选正文的楼层不再重复带入摘要。点开卡片可对照同楼摘要。');
+    if (!counts.has('摘要') && !fullWithSummary && !counts.has('阶段总结')) {
+      notes.push(info.candidates ? `有 ${info.candidates} 组摘要候选，未单独入选。` : '本轮没有可用的摘要候选。');
+    }
+    if (!searching && info.selected > hits.length) notes.push(`有 ${info.selected - hits.length} 条未能放入本轮记忆预算。`);
+    if (info.ranking) notes.push(info.ranking);
+    return `<div><strong>${searching ? '试搜命中' : '本轮带入'}</strong>　${esc(tiers || '0 条')}</div>
+      ${notes.map(note => `<div>${esc(note)}</div>`).join('')}
+      ${queries.length ? `<details class="story-query-details"><summary>${esc(info.rewrite)} · 查看 ${queries.length} 条检索句</summary>
+      <ol>${queries.map(text => `<li>${esc(text)}</li>`).join('')}</ol></details>` : ''}`;
+  }
+
   function renderVectorTab(s) {
     const v = s.vector || {};
     const providerTag = v.effectiveProvider === 'phone'
@@ -953,6 +978,7 @@ export function storyApp(ctx) {
 
     const hits = vectorSearchHits !== null ? vectorSearchHits : (v.lastRecallHits || []);
     const showingSearch = vectorSearchHits !== null;
+    const report = showingSearch ? vectorSearchReport || {} : v;
 
     return `<div class="story-stage">
       <div class="group">
@@ -975,18 +1001,19 @@ export function storyApp(ctx) {
       </div>
 
       ${groupTitle(showingSearch ? `试搜结果（${hits.length}）` : `上次自动召回（${hits.length}）`, showingSearch ? `<button type="button" class="text-button" data-action="vector-clear-search">回到上次召回</button>` : '')}
-      ${(v.lastRecallSkippedReason || (!showingSearch && v.lastRecallReused) || (!showingSearch && v.lastRewriteIntent) || (!showingSearch && v.graphFunnel?.graphHitCount > 0)) ? `<div class="story-scene-box">
+      ${(report.recallDiagnostics || report.lastRecallSkippedReason || (!showingSearch && v.lastRecallReused) || (report.lastRewriteIntent) || (!showingSearch && v.graphFunnel?.graphHitCount > 0)) ? `<div class="story-scene-box">
         ${!showingSearch && v.lastRecallReused ? `<div><strong>本次复用</strong>：输入与前情未变化，已直接复用上次召回（未重复请求模型）</div>` : ''}
-        ${!showingSearch && v.lastRewriteIntent ? `<div><strong>检索意图</strong>：${esc(v.lastRewriteIntent)}</div>` : ''}
+        ${report.lastRewriteIntent ? `<div><strong>检索意图</strong>　${esc(report.lastRewriteIntent)}</div>` : ''}
+        ${recallReport(report, hits, showingSearch)}
         ${!showingSearch && v.graphFunnel?.graphHitCount > 0 ? `<div><strong>图谱漏斗</strong>：命中 ${v.graphFunnel.graphHitCount} 段 → 候选 ${v.graphFunnel.candidateKeptCount} 段 → 归并 ${v.graphFunnel.groupKeptCount} 组 → 注入 ${v.graphFunnel.injectedCount} 组（组注入率 ${Math.round((v.graphFunnel.groupInjectionRate ?? v.graphFunnel.injectionRate ?? 0) * 100)}%${v.graphFunnel.pprExclusiveInjectedCount ? `，图谱独有 ${v.graphFunnel.pprExclusiveInjectedCount} 组${v.graphFunnel.apiRerankActive ? '(精排前)' : ''}` : ''}${v.graphFunnel.droppedByBudgetCount ? `，预算裁掉 ${v.graphFunnel.droppedByBudgetCount} 组` : ''}）· ${v.graphFunnel.pprMs} ms</div>` : ''}
-        ${v.lastRecallSkippedReason ? `<div><strong>召回状态</strong>：${esc(v.lastRecallSkippedReason)}</div>` : ''}
+        ${report.lastRecallSkippedReason ? `<div><strong>召回状态</strong>：${esc(report.lastRecallSkippedReason)}</div>` : ''}
       </div>` : ''}
 
       ${hits.length ? `<div class="story-list">
         ${hits.map((hit, idx) => `<button type="button" class="story-card" data-action="open-hit" data-index="${idx}">
           <span class="story-card-head">
-            <span class="story-pill accent">${Number(hit.score || 0).toFixed(2)}</span>
-            <span class="story-card-title">${esc(hit.title || `楼层 #${hit.messageId}`)}</span>
+            <span class="story-pill accent">${recallLabel(hit)} · ${Number(hit.score || 0).toFixed(2)}</span>
+            <span class="story-card-title story-hit-title">${esc(hit.title || `楼层 #${hit.messageId}`)}</span>
           </span>
           <p class="story-card-body">${esc(hit.preview || hit.text || '')}</p>
           ${renderGraphPath(hit)}
@@ -996,7 +1023,7 @@ export function storyApp(ctx) {
             ${hit.decisionReason ? `<span>${esc(hit.decisionReason)}</span>` : ''}
           </span>
         </button>`).join('')}
-      </div>` : empty(showingSearch ? '没有找到匹配的旧剧情' : '还没有召回记录', '打开开关并点「更新索引」后，就可以直接试搜或在发消息时自动召回。', 'search')}
+      </div>` : empty(showingSearch ? '没有找到匹配的旧剧情' : report.recallDiagnostics || report.lastRecallSkippedReason ? '本轮没有带入旧剧情' : '还没有召回记录', report.recallDiagnostics || report.lastRecallSkippedReason ? '可以用人名、地点或物品试搜相关剧情。' : '打开开关并点「更新索引」后，就可以直接试搜或在发消息时自动召回。', 'search')}
     </div>`;
   }
 
@@ -2372,6 +2399,7 @@ export function storyApp(ctx) {
   view.on('click', '[data-action="vector-index"]', async el => {
     await view.busy(el, async () => {
       await ctx.api.storyVectorIndex({ rebuild: false });
+      vectorSearchHits = vectorSearchReport = null;
       ctx.notify('向量索引已更新');
       refresh();
     });
@@ -2379,6 +2407,7 @@ export function storyApp(ctx) {
   view.on('click', '[data-action="vector-rebuild"]', async el => {
     await view.busy(el, async () => {
       await ctx.api.storyVectorIndex({ rebuild: true });
+      vectorSearchHits = vectorSearchReport = null;
       ctx.notify('向量索引已重建');
       refresh();
     });
@@ -2388,10 +2417,11 @@ export function storyApp(ctx) {
     await view.busy(el, async () => {
       const res = await ctx.api.storyVectorSearch(vectorQuery);
       vectorSearchHits = res?.hits || [];
+        vectorSearchReport = res;
       render();
     });
   });
-  view.on('click', '[data-action="vector-clear-search"]', () => { vectorSearchHits = null; render(); });
+  view.on('click', '[data-action="vector-clear-search"]', () => { vectorSearchHits = null; vectorSearchReport = null; render(); });
   view.on('click', '[data-action="open-hit"]', el => {
     const list = vectorSearchHits !== null ? vectorSearchHits : (snap?.vector?.lastRecallHits || []);
     const hit = list[Number(el.dataset.index)];
@@ -2403,7 +2433,9 @@ export function storyApp(ctx) {
       </div>
       ${renderHitBreakdown(hit)}
       ${renderGraphPath(hit, { detail: true })}
-      <pre class="story-code-box">${esc(hit.text || hit.preview || '')}</pre>
+        <strong>${recallLabel(hit)}${hit.budgetFallbackFromFull ? ' · 正文超出预算' : ''}</strong>
+        <pre class="story-code-box">${esc(hit.text || hit.preview || '')}</pre>
+        ${hit.companionSummary ? `<strong>同楼摘要 · 仅供对照</strong><pre class="story-code-box">${esc(hit.companionSummary)}</pre>` : ''}
     </div>`, [
       { label: '复制片段', style: 'primary', onClick: async () => { await copyText(ctx.win, hit.text || hit.preview || ''); ctx.notify('已复制'); } },
       { label: '关闭', style: 'secondary', onClick: sheet => sheet.close() },

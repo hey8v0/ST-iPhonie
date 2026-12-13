@@ -93,13 +93,21 @@ export function groupRecallCandidates(candidates, records, bodies, limit, config
         const bodyText = !independent && siblings.some(r => r.kind !== 'summary') ? String(bodies.get(floorNo) || '').trim() : '';
         const label = best.role === 'user' ? '用户' : best.isHidden ? '隐藏楼层' : '助手';
         const defaultFloorSummaryTitle = `${best.role === 'user' ? '用户摘要' : best.isHidden ? '隐藏摘要' : '助手摘要'} #${best.messageId}`;
+        // A shared score for the floor must not promote unrelated prose over the
+        // summary which actually contained the search clue.
+        const bodyPhrases = bodyText ? getMatchedPhrases({ text: bodyText }, queries, []) : [];
+        const direct = normalizeLexicalText(options.directQuery || '');
+        const literalSummary = direct.length >= 2 && normalizeLexicalText(resolvedSummaryText).includes(direct)
+            && !normalizeLexicalText(bodyText).includes(direct);
+        const summaryOnlyMatch = !!(bodyText && resolvedSummaryText && (literalSummary ||
+            (best.kind === 'summary' && !bodyPhrases.length && getMatchedPhrases({ text: resolvedSummaryText }, queries, []).length)));
         return { ...best, sourceGroup: key, rerankScore: score(best), score: score(best), matchedText: best.text,
             matchedChunks: matches.length,
             graphRelation: matches.some(record => record.graphRelation === true),
             lexicalEvidence: matches.some(record => record.lexicalEvidence === true),
             vectorEvidence: matches.some(record => record.vectorEvidence === true),
             bodyText, bodyTitle: `${label} #${best.messageId}`,
-            bodyPhrases: bodyText ? getMatchedPhrases({ text: bodyText }, queries, []) : [],
+            bodyPhrases, summaryOnlyMatch,
             summaryText: resolvedSummaryText,
             summaryTitle: independent
                 ? best.title
@@ -111,6 +119,13 @@ export function groupRecallCandidates(candidates, records, bodies, limit, config
         if (ra !== rb) return ra - rb;
         return ra === 0 ? compareByRelevance(a, b) : compare(a, b);
     }).slice(0, limit);
+}
+
+// Companion summary is for inspection only. Only hit.text participates in injection.
+export function recallDisplayDetails(hit) {
+    if (hit.recallTier !== 'full') return {};
+    const summary = String(hit.companionSummary || hit.summaryText || '').trim();
+    return summary && summary !== hit.text ? { companionSummary: summary.slice(0, 1800) } : {};
 }
 
 const heading = '## 向量召回记忆\n';
@@ -248,7 +263,7 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         const options = [];
         if (isChapter) { if (strongChapter && chapters < maxEvents) options.push('event'); }
         else {
-            if (closeEnough && fulls < maxFull) options.push('full');
+            if (!group.summaryOnlyMatch && closeEnough && fulls < maxFull) options.push('full');
             if (summaryEligible) options.push('summary');
         }
         if (!options.length) {
@@ -295,6 +310,7 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         hit.decisionReason = hit.recallTier === 'event' ? '这段总结本身够像'
             : hit.recallTier === 'full' ? (group.graphRelation ? '明确关系路径支持，带正文' : '文本匹配支持，带正文')
             : !group.bodyText ? (group.isFactMilestone ? '历史里程碑按需召回' : (group.isSavedSummary || group.memoryHash ? '已存的总结' : '带摘要'))
+            : group.summaryOnlyMatch ? '线索只在摘要中，带摘要'
             : weakOnly ? '仅有名称、出场或触发等线索，带已有摘要'
             : !closeEnough ? '没到带正文的程度，带摘要'
             : fulls >= maxFull ? `正文已满 ${maxFull} 条，带摘要`

@@ -19,6 +19,7 @@ import { getSummaryStatus, resolveSummaryGraph, summarySourceFloors } from './co
 import { createSendTrim } from './core/story/features/send-trim.js';
 import { factsRecallHints } from './core/story/facts/recall.js';
 import { deriveSceneFrame, resolveFloorStoryTime } from './core/story/facts/scene-frame.js';
+import { recallDisplayDetails } from './core/story/vector/recall-plan.js';
 import { createSummarySourceService } from './core/story/features/summary-source-service.js';
 import { createSharedInlineGenerationConfig, createSharedVectorConfig, isStateConfigNewerThanActive, markActiveConfigApplied, mergeSharedInlineGenerationConfig, mergeSharedVectorConfig, readActiveConfig, sharedConfigVersion, shouldBootstrapSharedConfig, shouldSyncActiveConfig } from './core/story/core/config-sync.js';
 import { persistChatState, persistGlobalSettings } from './core/story/core/persistence.js';
@@ -2240,7 +2241,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   function generationStopped() {
     if (isConflicted() || !isActivated()) return;
-    cancelVectorRecall();
+    vectorAutoRecall.cancel();
   }
 
   function dispose() {
@@ -2254,7 +2255,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     cancelAutoHideRecent?.();
     cancelInlineCapture?.();
     cancelVectorTimers?.();
-    cancelVectorRecall();
+    vectorAutoRecall.dispose();
     clearAllStoryPrompts();
   }
 
@@ -2805,10 +2806,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
             lastRecallAt: (displayRecall ? displayRecall.at : vector.lastRecallAt) || '',
             lastRecallQuery: (displayRecall ? displayRecall.query : vector.lastRecallQuery) || '',
             lastRewriteIntent: (displayRecall ? displayRecall.rewriteIntent : vector.lastRewriteIntent) || '',
+            recallDiagnostics: vector.enabled ? vector.lastDisplayRecall?.diagnostics || null : null,
             lastRecallSkippedReason: displayRecall ? (displayRecall.skippedReason || '') : liveSkipped,
             lastRecallReused: !!(displayRecall ? displayRecall.reused : (hasLiveHits && vector.lastDisplayRecall?.reused)),
             graphFunnel: (displayRecall ? displayRecall.graphFunnel : vector.lastGraphFunnel) || null,
-            lastRecallHits: rawHits.map(hit => ({
+            lastRecallHits: vectorMemoryService.formatRecallHits(state, rawHits).map(hit => ({
               id: hit.id,
               title: hit.title || `楼层 #${hit.messageId}`,
               messageId: hit.messageId,
@@ -2821,6 +2823,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
               graphPathText: hit.graphPathText || '',
               preview: hit.preview || toPlainPreview(hit.text || '', 200),
               text: hit.text || '',
+              ...recallDisplayDetails(hit),
               matchedTerms: hit.matchedTerms || [],
               matchedKeywords: hit.matchedKeywords || [],
               decisionReason: hit.decisionReason || '',
@@ -3792,13 +3795,24 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return snapshot();
   }
 
-  async function vectorSearch(query = '') {
+  async function vectorSearch(query = '', { previewOnly = false } = {}) {
     const state = requireActive();
+    if (previewOnly) {
+      const trial = await vectorMemoryService.previewVectorSearch(String(query || ''), state);
+      return {
+        query, hits: vectorMemoryService.formatRecallHits(state, trial.hits).map(hit => ({ ...hit, ...recallDisplayDetails(hit) })),
+        recallDiagnostics: trial.diagnostics || null, lastRewriteIntent: trial.rewriteIntent || '',
+        lastRecallSkippedReason: trial.skippedReason, graphFunnel: trial.graphFunnel || null,
+      };
+    }
     const hits = await retrieveVectorMemoryHits(String(query || ''), state);
     emitStory({ scope: RENDER_SCOPES.VECTOR });
     return {
       query: String(query || ''),
-      hits: (hits || []).map(hit => ({
+      recallDiagnostics: state.vectorMemory.lastDisplayRecall?.diagnostics || null,
+      lastRewriteIntent: state.vectorMemory.lastRewriteIntent || '',
+      lastRecallSkippedReason: state.vectorMemory.lastRecallSkippedReason || '',
+      hits: vectorMemoryService.formatRecallHits(state, hits || []).map(hit => ({
         id: hit.id,
         title: hit.title || `楼层 #${hit.messageId}`,
         messageId: hit.messageId,
@@ -3811,6 +3825,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         graphPathText: hit.graphPathText || '',
         preview: hit.preview || toPlainPreview(hit.text || '', 220),
         text: hit.text || '',
+        ...recallDisplayDetails(hit),
         matchedTerms: hit.matchedTerms || [],
         matchedKeywords: hit.matchedKeywords || [],
         decisionReason: hit.decisionReason || '',

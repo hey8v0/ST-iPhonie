@@ -49,7 +49,7 @@ import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
 import { createRoleExtractHost } from './host-role-extract.js';
-const RUNTIME_VERSION='1.1.5';
+const RUNTIME_VERSION='1.1.6';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -916,7 +916,7 @@ function connect(source){
   storyFactCardHistory:id=>{check();return storyHost.factCardHistory(String(id||''));},
   storyImportLegacyFacts:()=>{check();return storyHost.importLegacyFacts();},
   storyVectorIndex:options=>{check();return storyHost.vectorIndex(options||{});},
-  storyVectorSearch:query=>{check();return storyHost.vectorSearch(String(query||''));},
+  storyVectorSearch:query=>{check();return storyHost.vectorSearch(String(query||''),{previewOnly:true});},
   storyInspectPrompt:()=>{check();return storyHost.inspectPrompt();},
   storyGetFloor:floor=>{check();return storyHost.getFloorExcerpt(Number(floor));},
   storyScrollFloor:floor=>{check();return storyHost.scrollToFloor(Number(floor));},

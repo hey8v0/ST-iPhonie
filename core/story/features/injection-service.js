@@ -7,6 +7,7 @@ import { resolveFactsInjectDepth } from '../facts/model.js';
 import { deriveSceneFrame } from '../facts/scene-frame.js';
 import { planStageInjection, stagesForInjection, recentStageCount, stageIndexLine, stageOnDemandConfigured } from '../memory/stage-on-demand.js';
 import { planMemoryBudget } from '../memory/injection-plan.js';
+import { recallDisplayDetails } from '../vector/recall-plan.js';
 
 export function createInjectionService({
     ensureState,
@@ -372,6 +373,7 @@ export function createInjectionService({
                         graphPathText: typeof hit.graphPathText === 'string' ? hit.graphPathText : '',
                         preview: hit.preview || '',
                         text: hit.text || '',
+                        ...recallDisplayDetails(hit),
                         matchedTerms: Array.isArray(hit.matchedTerms) ? hit.matchedTerms.slice(0, 8) : [],
                         matchedKeywords: Array.isArray(hit.matchedKeywords) ? hit.matchedKeywords.slice(0, 8) : [],
                         decisionReason: hit.decisionReason || '',
@@ -381,6 +383,7 @@ export function createInjectionService({
                     })),
                     query: String(state.vectorMemory.lastRecallQuery || prevDisplay?.query || ''),
                     rewriteIntent: String(state.vectorMemory.lastRewriteIntent || prevDisplay?.rewriteIntent || ''),
+                    diagnostics: prevDisplay?.diagnostics || null,
                     graphFunnel: state.vectorMemory.lastGraphFunnel ? { ...state.vectorMemory.lastGraphFunnel } : (prevDisplay?.graphFunnel || null),
                     skippedReason: String(state.vectorMemory.lastRecallSkippedReason || ''),
                     at: String(state.vectorMemory.lastRecallAt || prevDisplay?.at || ''),

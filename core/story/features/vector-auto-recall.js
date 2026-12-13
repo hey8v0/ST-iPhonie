@@ -16,6 +16,13 @@ export function createVectorAutoRecall({ getState, retrieve, clear, cancelRecall
             clear('', state, { clearCache: true }); syncInjection(); return;
         }
         const run = { state, controller: new AbortController(), ownsRecall: () => true };
+        let phase = '准备检索';
+        const options = {
+            coreChat: _chat, generationType: type, automatic: true,
+            deadline: Date.now() + timeoutMs - Math.min(1500, timeoutMs / 5),
+            onPhase: name => { phase = name; },
+            onStart: owns => { run.ownsRecall = owns; },
+        };
         active = run;
         const current = () => active === run && getState() === state && run.ownsRecall();
         clear('', state, { preserveDisplay: true }); syncInjection();
@@ -26,16 +33,29 @@ export function createVectorAutoRecall({ getState, retrieve, clear, cancelRecall
                 run.controller.signal.addEventListener('abort', aborted, { once: true });
                 timer = setTimer(() => reject(new Error('timeout')), timeoutMs);
             });
-            await Promise.race([retrieve('', state, {
-                signal: run.controller.signal,
-                coreChat: _chat,
-                generationType: type,
-                onStart: owns => { run.ownsRecall = owns; },
-            }), stopped]);
+            await Promise.race([retrieve('', state, { ...options, signal: run.controller.signal }), stopped]);
         } catch (error) {
-            if (!current()) return;
-            clear(error?.message === 'timeout' ? '自动召回超时，本轮继续回复，未使用旧召回。' : '自动召回未完成，本轮继续回复，未使用旧召回。', state);
-            run.controller.abort();
+            if (!current() || run.controller.signal.aborted) return;
+            clearTimer(timer);
+            const reason = `${phase}${error?.message === 'timeout' ? '超时' : '未完成'}`;
+            const previous = run.controller;
+            previous.signal.removeEventListener('abort', aborted);
+            previous.abort();
+            // A second, bounded pass can only use this chat's current text and local fact graph.
+            run.controller = new AbortController();
+            try {
+                const stopLocal = new Promise((_, reject) => {
+                    aborted = () => reject(new Error('cancelled'));
+                    run.controller.signal.addEventListener('abort', aborted, { once: true });
+                    timer = setTimer(() => reject(new Error('timeout')), 2000);
+                });
+                await Promise.race([retrieve('', state, {
+                    ...options, signal: run.controller.signal, localOnly: true, fallbackReason: reason,
+                }), stopLocal]);
+            } catch {
+                if (current()) clear(`${reason}，本地检索也未完成，本轮未带入旧记忆。`, state);
+                run.controller.abort();
+            }
         } finally {
             clearTimer(timer);
             run.controller.signal.removeEventListener('abort', aborted);
