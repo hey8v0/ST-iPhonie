@@ -11,6 +11,7 @@ import { enrichHybridLexicalScores } from '../vector/hybrid-retrieval.js';
 import { groupRecallCandidates, markNamedRecords, recallLimits, recallTextEvidence, selectRecallPlan } from '../vector/recall-plan.js';
 import { buildCardSemanticText, runStoryPpr } from '../vector/ppr-graph.js';
 import { allCardMilestones, effectiveFieldValue, effectiveMilestoneExcerpt, effectiveMilestoneText, factFields, isTimelineItemActive } from '../facts/model.js';
+import { resolveFloorStoryTime } from '../facts/scene-frame.js';
 import { vectorRuntimeFieldNames } from '../core/config-sync.js';
 import { isMemoryCurrent, activeStoryCoverage, summaryItems, storyTimeContext } from '../memory/story-state.js';
 import { resolveSummaryGraph } from '../memory/summary-provenance.js';
@@ -1018,6 +1019,16 @@ export function createVectorMemoryService({
         const factsState = getFactsState ? getFactsState(state) : state?.facts;
         if (!factsState || factsState?.settings?.enabled === false) return [];
         const cards = Array.isArray(factsState.cards) ? factsState.cards : [];
+        const context = getContext();
+        const sourceChat = context.chat || getFallbackChat?.() || [];
+        const floorTimeCache = new Map();
+        const storyTimeForFloor = fl => {
+            if (!Number.isInteger(fl) || fl < 0) return '';
+            if (floorTimeCache.has(fl)) return floorTimeCache.get(fl);
+            const t = resolveFloorStoryTime(state, fl, sourceChat);
+            floorTimeCache.set(fl, t);
+            return t;
+        };
         const sources = [];
         for (const card of cards) {
             // Historical memories stay recallable on-demand even after a character/entity is retired;
@@ -1031,9 +1042,14 @@ export function createVectorMemoryService({
                 const fromStale = !!(ms.fromEvidence?.stale === true && !ms.fromUserLocked);
                 const floor = Number.isInteger(ms.floor) ? ms.floor : null;
                 const sourceFloor = Number.isInteger(ms.sourceFloor) ? ms.sourceFloor : null;
-                const floorTag = floor != null
-                    ? `，第 ${floor} 楼`
-                    : (sourceFloor != null ? `，前情第 ${sourceFloor} 楼` : '');
+                const isCarried = floor == null && sourceFloor != null;
+                const storyTime = String(ms.storyTime || '').trim() || (floor != null ? storyTimeForFloor(floor) : '');
+                const timeTag = storyTime
+                    ? (isCarried ? ` · 前情 ${storyTime}` : ` · ${storyTime}`)
+                    : (isCarried ? ' · 前情记忆' : (floor != null ? ' · 早先' : ''));
+                const titleTime = storyTime
+                    ? `（${isCarried ? `前情 ${storyTime}` : storyTime}）`
+                    : (isCarried ? '（前情）' : '');
                 const confTag = ms.confidence === 'guess' ? '【推测】' : (ms.confidence === 'claim' ? '【自述】' : '');
                 const isVerifiedProse = ms.excerptSource === 'prose' || (!ms.excerptSource && ms.verified === true);
                 const effExcerpt = effectiveMilestoneExcerpt(ms);
@@ -1041,7 +1057,7 @@ export function createVectorMemoryService({
                 const excerptTag = effExcerpt && !hideUnverifiedStaleFromExcerpt && !body.includes(effExcerpt)
                     ? (isVerifiedProse ? `（原句：${effExcerpt}）` : `（整理时的说法，待核对：${effExcerpt}）`)
                     : '';
-                const text = `${card.name}（${ms.field || '历程'}${floorTag}）：${confTag}${body}${excerptTag}`;
+                const text = `${card.name}（${ms.field || '历程'}${timeTag}）：${confTag}${body}${excerptTag}`;
                 sources.push({
                     id: `vec-ms-${card.id}-${ms.id}`,
                     kind: 'summary',
@@ -1054,6 +1070,7 @@ export function createVectorMemoryService({
                     verified: !!ms.verified,
                     confidence: ms.confidence || '',
                     excerptSource: ms.excerptSource || '',
+                    ...(storyTime ? { storyTime } : {}),
                     ...(ms.sourceChatId ? { sourceChatId: ms.sourceChatId } : {}),
                     ...(sourceFloor != null ? { sourceFloor } : {}),
                     cardRetired: card.status === 'retired',
@@ -1062,7 +1079,7 @@ export function createVectorMemoryService({
                     role: 'memory',
                     isHidden: false,
                     isSavedSummary: false,
-                    title: `历史里程碑：${card.name}·${ms.field || '历程'}${floor != null ? ` #${floor}` : (sourceFloor != null ? `（前情 #${sourceFloor}）` : '')}`,
+                    title: `历史里程碑：${card.name}·${ms.field || '历程'}${titleTime}`,
                     text,
                     summary: text,
                     embedText: text,
@@ -1076,7 +1093,7 @@ export function createVectorMemoryService({
 
     function getVectorSourceSignature(state = ensureState(), options = {}) {
         const milestoneParts = getVectorFactMilestoneSources(state)
-            .map(item => `ms:${item.cardId}:${item.milestoneId}:${item.messageId}:${item.sourceFloor ?? ''}:${item.cardRetired ? 1 : 0}:${item.immutable ? 1 : 0}:${item.verified ? 1 : 0}:${item.fromStale ? 1 : 0}:${item.confidence || ''}:${item.excerptSource || ''}:${getHash(item.text || '')}`);
+            .map(item => `ms:${item.cardId}:${item.milestoneId}:${item.messageId}:${item.sourceFloor ?? ''}:${item.storyTime || ''}:${item.cardRetired ? 1 : 0}:${item.immutable ? 1 : 0}:${item.verified ? 1 : 0}:${item.fromStale ? 1 : 0}:${item.confidence || ''}:${item.excerptSource || ''}:${getHash(item.text || '')}`);
         return [
             getEmbeddingSpaceKey(state),
             JSON.stringify(['index-v5', state.vectorMemory.summaryMaxChars ?? defaultVectorMemory.summaryMaxChars]),

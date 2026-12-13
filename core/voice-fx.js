@@ -4,20 +4,71 @@
 // are the same as without it), and the line plays through a phone's narrow band, or close and with the echo of a
 // voice heard inside one's head. Calls in the phone's 电话 App always sound like a phone.
 
-const WORDS = [
-  ['inner', /心声|内心独白|内心|心里话|独白|inner ?voice|inner ?thoughts?/gi],
-  ['phone', /电话里|电话|通话|听筒|对讲机|over the phone|on the phone|phone call|telephone|phone/gi],
+const INNER_TAG = '心声|内心独白|心里话|inner\\s*voice|inner\\s*thoughts?';
+const PHONE_TAG = '电话里|电话音|电话|通话中|通话|听筒|对讲机|over\\s+the\\s+phone|on\\s+the\\s+phone|phone\\s+call|telephone|phone';
+const TAG_EXACT = [
+  ['inner', new RegExp(`^(?:${INNER_TAG})$`, 'i')],
+  ['phone', new RegExp(`^(?:${PHONE_TAG})$`, 'i')],
 ];
-const EDGES = /^[\s·・|,，、:：/\\\-—_()（）]+|[\s·・|,，、:：/\\\-—_()（）]+$/g;
+const TAG_WRAP = [
+  ['inner', new RegExp(`^[([【（]\\s*(?:${INNER_TAG})\\s*[)\\]】）]\\s*(?=\\S)`, 'i')],
+  ['phone', new RegExp(`^[([【（]\\s*(?:${PHONE_TAG})\\s*[)\\]】）]\\s*(?=\\S)`, 'i')],
+];
+const TAG_WRAP_END = [
+  ['inner', new RegExp(`\\s*[([【（]\\s*(?:${INNER_TAG})\\s*[)\\]】）]\\s*$`, 'i')],
+  ['phone', new RegExp(`\\s*[([【（]\\s*(?:${PHONE_TAG})\\s*[)\\]】）]\\s*$`, 'i')],
+];
+const TAG_CJK_SPACE = [
+  ['inner', /^(?:心声|内心独白|心里话)\s+(?=\S)/],
+  ['phone', /^(?:电话里|电话音|电话|通话中|通话|听筒|对讲机)\s+(?=\S)/],
+];
+const SEGMENT_SPLIT = /(\s*[·・|,，、:：;；/\\\-—\n]+\s*)/;
+const OUTER_WRAP = /^(?:\(([^()]+)\)|（([^（）]+)）|\[([^\[\]]+)\]|【([^【】]+)】)$/;
+const EDGES = /^[\s·・|,，、:：;；/\\\-—_]+|[\s·・|,，、:：;；/\\\-—_]+$/g;
 export const VOICE_EFFECTS = Object.freeze({phone: '电话', inner: '心声'});
+
+function unwrapTag(seg) {
+  const t = seg.trim();
+  const m = OUTER_WRAP.exec(t);
+  return (m ? (m[1] || m[2] || m[3] || m[4] || '') : t).trim();
+}
 
 /** {effect: 'phone' | 'inner' | '', emotion: what is left for the engine (calm when only the word was there)}. */
 export function voiceEffect(emotion) {
   const raw = String(emotion ?? '');
-  let effect = '', rest = raw;
-  for (const [name, re] of WORDS) { re.lastIndex = 0; if (re.test(rest)) { effect ||= name; rest = rest.replace(re, ' '); } }
+  const trimmed = raw.trim();
+  if (!trimmed) return {effect: '', emotion: raw};
+  let effect = '';
+  const parts = trimmed.split(SEGMENT_SPLIT);
+  const kept = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const seg = parts[i];
+    const sep = parts[i + 1] ?? '';
+    const cleanSeg = unwrapTag(seg);
+    const matched = cleanSeg && TAG_EXACT.find(([, re]) => re.test(cleanSeg));
+    if (matched) {
+      effect ||= matched[0];
+      continue;
+    }
+    let nextSeg = seg;
+    for (const group of [TAG_WRAP, TAG_WRAP_END, TAG_CJK_SPACE]) {
+      for (const [name, re] of group) {
+        const t = nextSeg.trim();
+        if (re.test(t)) {
+          effect ||= name;
+          nextSeg = t.replace(re, '').trim();
+        }
+      }
+    }
+    if (nextSeg.trim()) kept.push({seg: nextSeg, sep});
+  }
   if (!effect) return {effect: '', emotion: raw};
-  rest = rest.replace(/\s+/g, ' ').replace(EDGES, '').replace(/[·・]\s*[·・]+/g, '·').trim();
+  const rest = kept
+    .map((item, idx) => idx < kept.length - 1 ? item.seg + item.sep : item.seg)
+    .join('')
+    .replace(/\s+/g, ' ')
+    .replace(EDGES, '')
+    .trim();
   return {effect, emotion: rest || 'calm'};
 }
 /** The line as the engine should read it: the 心声/电话 word off its emotion. */

@@ -1569,6 +1569,7 @@ function mergeMilestoneRecord(prev, incoming) {
         ...(excerptSource ? { excerptSource } : {}),
         ...(!prev.sourceChatId && incoming.sourceChatId ? { sourceChatId: incoming.sourceChatId } : {}),
         ...(prev.sourceFloor == null && Number.isInteger(incoming.sourceFloor) ? { sourceFloor: incoming.sourceFloor } : {}),
+        ...(!prev.storyTime && incoming.storyTime ? { storyTime: incoming.storyTime } : {}),
         ...(!prev.textHash && incoming.textHash ? { textHash: incoming.textHash } : {}),
         ...(!prev.swipeKey && incoming.swipeKey ? { swipeKey: incoming.swipeKey } : {}),
         ...(!prev.fromConfidence && incoming.fromConfidence ? { fromConfidence: incoming.fromConfidence } : {}),
@@ -1594,6 +1595,7 @@ export function normalizeMilestone(raw) {
     const sourceFloor = Number.isInteger(Number(raw.sourceFloor)) && raw.sourceFloor !== '' && raw.sourceFloor != null && Number(raw.sourceFloor) >= 0
         ? Number(raw.sourceFloor)
         : null;
+    const storyTime = typeof raw.storyTime === 'string' && raw.storyTime.trim() ? clip(text(raw.storyTime, 60), 48) : '';
     const from = raw.from ? clip(text(raw.from, 160), 80) : '';
     const to = raw.to ? clip(text(raw.to, 160), 80) : '';
     const fromConfidence = typeof raw.fromConfidence === 'string' ? normalizeConfidence(raw.fromConfidence) : '';
@@ -1626,6 +1628,7 @@ export function normalizeMilestone(raw) {
         floor,
         ...(sourceChatId ? { sourceChatId } : {}),
         ...(sourceFloor != null ? { sourceFloor } : {}),
+        ...(storyTime ? { storyTime } : {}),
         ...(excerpt ? { excerpt } : {}),
         ...(excerptSource ? { excerptSource } : {}),
         ...(textHash ? { textHash } : {}),

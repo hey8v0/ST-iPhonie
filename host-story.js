@@ -18,7 +18,7 @@ import { captureChronicle, storyTimeContext } from './core/story/memory/story-st
 import { getSummaryStatus, resolveSummaryGraph, summarySourceFloors } from './core/story/memory/summary-provenance.js';
 import { createSendTrim } from './core/story/features/send-trim.js';
 import { factsRecallHints } from './core/story/facts/recall.js';
-import { deriveSceneFrame } from './core/story/facts/scene-frame.js';
+import { deriveSceneFrame, resolveFloorStoryTime } from './core/story/facts/scene-frame.js';
 import { createSummarySourceService } from './core/story/features/summary-source-service.js';
 import { createSharedInlineGenerationConfig, createSharedVectorConfig, isStateConfigNewerThanActive, markActiveConfigApplied, mergeSharedInlineGenerationConfig, mergeSharedVectorConfig, readActiveConfig, sharedConfigVersion, shouldBootstrapSharedConfig, shouldSyncActiveConfig } from './core/story/core/config-sync.js';
 import { persistChatState, persistGlobalSettings } from './core/story/core/persistence.js';
@@ -4023,6 +4023,14 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       oldFloorFp.set(fl, fp);
       return fp;
     };
+    const oldFloorStoryTime = new Map();
+    const getOldFloorStoryTime = fl => {
+      if (!Number.isInteger(fl) || fl < 0 || fl >= oldChat.length) return '';
+      if (oldFloorStoryTime.has(fl)) return oldFloorStoryTime.get(fl);
+      const t = resolveFloorStoryTime(state, fl, oldChat);
+      oldFloorStoryTime.set(fl, t);
+      return t;
+    };
 
     const carriedSummaries = { story: [], stage: [], epic: [] };
     if (includeSummaries) {
@@ -4120,6 +4128,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       configPayload,
       rawCarriedFacts,
       getOldFloorFp,
+      getOldFloorStoryTime,
       carriedSummaries,
       tailEntries,
       tailMessages,
@@ -4130,6 +4139,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   function remapCarriedFactsPayload(rawCarriedFacts, {
     oldSourceChatId,
     getOldFloorFp,
+    getOldFloorStoryTime = () => '',
     carriedFloorMap = new Map(),
     liveFpForNewFloor = () => null,
   } = {}) {
@@ -4151,6 +4161,10 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       const next = { ...item };
       if (Number.isInteger(next.floor)) {
         const oldFloor = next.floor;
+        if (!next.storyTime && typeof getOldFloorStoryTime === 'function') {
+          const resolvedTime = getOldFloorStoryTime(oldFloor);
+          if (resolvedTime) next.storyTime = resolvedTime;
+        }
         const validBeforeCarry = isEvidenceValidInOldChat(item);
         if (carriedFloorMap.has(oldFloor)) {
           const mappedFloor = carriedFloorMap.get(oldFloor);
@@ -4898,6 +4912,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       configPayload,
       rawCarriedFacts,
       getOldFloorFp,
+      getOldFloorStoryTime,
       carriedSummaries,
       tailEntries,
       tailMessages,
@@ -4996,6 +5011,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       nextState.facts = remapCarriedFactsPayload(rawCarriedFacts, {
         oldSourceChatId,
         getOldFloorFp,
+        getOldFloorStoryTime,
         carriedFloorMap,
         liveFpForNewFloor,
       });

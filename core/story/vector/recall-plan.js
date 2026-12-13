@@ -128,20 +128,32 @@ export function recallLimits(config = {}) {
     const topK = hasExplicitTopK ? Math.max(1, Math.min(20, Math.floor(Number(config.topK)))) : 0;
     const hasExplicitSummary = config.maxSummaryRecall !== undefined && config.maxSummaryRecall !== null;
     const hasExplicitFull = config.fullRecallCount !== undefined && config.fullRecallCount !== null;
+    const explicitMode = hasExplicitSummary || hasExplicitFull;
     const maxSummary = hasExplicitSummary
         ? count(config.maxSummaryRecall, 4)
         : (topK || 4);
     const maxFull = hasExplicitFull
         ? count(config.fullRecallCount, 2)
         : (topK ? (topK >= 10 ? 3 : Math.min(2, topK)) : 2);
-    const maxTotal = (!hasExplicitSummary && !hasExplicitFull && hasExplicitTopK) ? topK : Infinity;
+    const maxTotal = (!explicitMode && hasExplicitTopK) ? topK : Infinity;
+    // Floor summaries are multi-hundred-char blocks: cap stricter than total Top-K, yet higher than full prose.
+    // Historical milestones are ultra-short (~30-60 chars): allow a wider quota without crowding out floor summaries.
+    const maxFloorSummary = explicitMode
+        ? maxSummary
+        : (topK ? (topK >= 14 ? 6 : topK >= 10 ? 5 : topK >= 6 ? 4 : Math.min(3, topK)) : maxSummary);
+    const maxMilestone = explicitMode
+        ? maxSummary
+        : (topK ? (topK >= 12 ? 8 : topK >= 8 ? 5 : topK) : maxSummary);
     const rawMax = config.maxInjectChars ?? config.recallSafetyChars;
     const unlimited = rawMax === 0 || rawMax === '0';
     const maxCharsRaw = Number(rawMax ?? 26000);
     return {
         topK: topK || (maxSummary + maxFull),
+        explicitMode,
         maxTotal,
         maxSummary,
+        maxFloorSummary,
+        maxMilestone,
         maxFull,
         threshold: Math.max(0, Number(config.rerankThreshold ?? .45)),
         cap: unlimited ? Infinity : Math.max(200, Number.isFinite(maxCharsRaw) && maxCharsRaw > 0 ? maxCharsRaw : 26000),
@@ -162,12 +174,13 @@ function chaptersBySpecificity(events) {
 // long, so it comes only when it matches well, with a count of its own. `events`: the saved chapters not injected every
 // round; a floor that matches well, or that the line names, brings its chapter once.
 export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, events = [], causalLinks = [], causalPool = null, requireEvidence = false } = {}) {
-    const { maxTotal, maxSummary, maxFull, threshold, cap, maxEvents } = recallLimits(config);
+    const { explicitMode, maxTotal, maxSummary, maxFloorSummary, maxMilestone, maxFull, threshold, cap, maxEvents } = recallLimits(config);
     const hits = [], seen = new Set();
     const expansionSeeds = new Set();
     const summaryFloor = Math.min(threshold * 0.58, 0.26);
     const maxWeak = Math.min(2, maxSummary);
-    let summaries = 0, fulls = 0, totalCore = 0, weakPicked = 0, chapters = 0, causalExpanded = 0, topPrimaryScore = 0, used = heading.length;
+    let summaries = 0, floorSummaries = 0, milestones = 0, fulls = 0, totalCore = 0, weakPicked = 0, chapters = 0, causalExpanded = 0;
+    let topFloorScore = 0, topMilestoneScore = 0, used = heading.length;
 
     const entries = (groups || []).map(group => {
         const weakOnly = isWeakOnlyGroup(group, requireEvidence);
@@ -190,7 +203,7 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         .filter(entry => entry.weakOnly)
         .sort((a, b) => compare(a.group, b.group));
 
-    const evaluateEntry = entry => {
+    const evaluateEntry = (entry, { floorSummaryCap = maxFloorSummary, milestoneCap = maxMilestone } = {}) => {
         const { group, weakOnly, decision } = entry;
         if (decision.recallTier !== 'dropped') return;
         const drop = reason => { decision.decisionReason = reason; };
@@ -202,6 +215,7 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
                 || (fromHints && textSupported && !group.summaryText));
         const isChapter = !!group.isSavedSummary && ['stage', 'epic'].includes(group.summaryType);
         const strongChapter = isChapter && !weakOnly && (group.rerankScore >= threshold || !!group.guaranteed);
+        const isMilestone = !!group.isFactMilestone;
         if (!isChapter && totalCore >= maxTotal) {
             drop(`已达最多召回条数上限 ${maxTotal} 条`);
             return;
@@ -210,15 +224,21 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
             drop(hits.length >= 4 ? '已有足够明确命中，弱线索未再补充' : `弱线索摘要已满 ${maxWeak} 条`);
             return;
         }
+        const bucketCount = isMilestone ? milestones : floorSummaries;
+        const bucketCap = isMilestone ? milestoneCap : floorSummaryCap;
         let summaryCutoffReason = '';
-        let summaryEligible = !!group.summaryText && summaries < maxSummary;
+        let summaryEligible = !!group.summaryText && summaries < maxSummary && bucketCount < bucketCap;
         if (!isChapter && !weakOnly && summaryEligible && !group.guaranteed && !group.graphRelation) {
             const gScore = Number(group.rerankScore ?? group.score ?? 0);
-            if (gScore < summaryFloor && !(hits.length < 2 && textSupported && gScore >= summaryFloor * 0.65)) {
+            // Floor summaries and short milestones use independent drop-off baselines so ultra-short high-scoring
+            // milestones never crowd out or drop-off-kill normal floor summaries (and vice versa).
+            const categoryPicked = isMilestone ? milestones : (fulls + floorSummaries);
+            const categoryTopScore = isMilestone ? topMilestoneScore : topFloorScore;
+            if (gScore < summaryFloor && !(categoryPicked < 2 && textSupported && gScore >= summaryFloor * 0.65)) {
                 summaryEligible = false;
                 summaryCutoffReason = '相关度偏低，未带入';
-            } else if (hits.length >= 2 && topPrimaryScore > 0 && gScore < threshold) {
-                const dropOffFloor = Math.min(threshold, topPrimaryScore * 0.58);
+            } else if (categoryPicked >= 2 && categoryTopScore > 0 && gScore < threshold) {
+                const dropOffFloor = Math.min(threshold, categoryTopScore * 0.58);
                 if (gScore < dropOffFloor) {
                     summaryEligible = false;
                     summaryCutoffReason = '与高分命中差距较大，已截停';
@@ -236,7 +256,7 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
                 : !group.summaryText && !group.bodyText ? '没有可用内容'
                 : !group.summaryText && seen.has(`text:${normalText(group.bodyText)}`) ? '相同内容已经带上'
                 : summaryCutoffReason ? summaryCutoffReason
-                : group.summaryText ? `摘要已满 ${maxSummary} 条`
+                : group.summaryText ? (isMilestone ? `历史里程碑已满 ${bucketCap} 条` : `摘要已满 ${Math.min(maxSummary, bucketCap)} 条`)
                 : weakOnly ? '仅有名称、出场或触发等线索，正文未带入'
                 : closeEnough ? `正文已满 ${maxFull} 条，这一楼没有摘要`
                 : '这一楼没有摘要，正文又不够像');
@@ -295,16 +315,39 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         hits.push(hit);
         if (!weakOnly) {
             expansionSeeds.add(hit);
-            topPrimaryScore = Math.max(topPrimaryScore, Number(group.rerankScore ?? group.score ?? 0));
+            const gScore = Number(group.rerankScore ?? group.score ?? 0);
+            if (isMilestone) topMilestoneScore = Math.max(topMilestoneScore, gScore);
+            else if (hit.recallTier !== 'event') topFloorScore = Math.max(topFloorScore, gScore);
         } else {
             weakPicked++;
         }
         if (hit.recallTier === 'full') { fulls++; totalCore++; }
         else if (hit.recallTier === 'event') chapters++;
-        else { summaries++; totalCore++; }
+        else {
+            summaries++;
+            totalCore++;
+            if (isMilestone) milestones++;
+            else floorSummaries++;
+        }
     };
 
-    for (const entry of primaryEntries) evaluateEntry(entry);
+    if (!explicitMode && Number.isFinite(maxTotal)) {
+        // Balanced 2-pass allocation: Pass 1a reserves fair room so high-scoring short milestones never starve
+        // floor summaries (nor vice versa); Pass 1b lets either side spill into unused slots up to its hard cap.
+        const nonFullRoom = Math.max(0, maxTotal - maxFull);
+        const softFloorSummary = Math.min(maxFloorSummary, Math.max(2, Math.floor(nonFullRoom / 2)));
+        const softMilestone = Math.min(maxMilestone, Math.max(2, Math.ceil(nonFullRoom / 2)));
+        for (const entry of primaryEntries) {
+            evaluateEntry(entry, { floorSummaryCap: softFloorSummary, milestoneCap: softMilestone });
+        }
+        if (totalCore < maxTotal) {
+            for (const entry of primaryEntries) {
+                evaluateEntry(entry, { floorSummaryCap: maxFloorSummary, milestoneCap: maxMilestone });
+            }
+        }
+    } else {
+        for (const entry of primaryEntries) evaluateEntry(entry);
+    }
 
     // Phase 2: 2-hop causal expansion from strong evidence seeds before weak name-only hints take remaining budget.
     if (Array.isArray(causalLinks) && causalLinks.length && causalPool instanceof Map && (maxSummary > 0 || maxFull > 0)) {

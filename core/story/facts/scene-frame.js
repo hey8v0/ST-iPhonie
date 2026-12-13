@@ -122,6 +122,116 @@ export function parseSummarySceneMeta(raw) {
     return { time, location, immediateState, people };
 }
 
+const STORY_TIME_PLACEHOLDER_RE = /^(?:未知|无|暂无|未说明|不详|待定|none|unknown|n\/a|[-—~·.…]+|\d+)$/i;
+const STORY_DATE_STAMP_RE = /(?:(?:\d{2,4}\s*年\s*)?\d{1,2}\s*月\s*\d{1,2}\s*[日号]|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|第[一二三四五六七八九十百千\d]+[天日周月年])(?:\s*(?:星期[一二三四五六日天]|周[一二三四五六日天]|凌晨|清晨|早晨|早上|上午|中午|正午|午后|下午|傍晚|黄昏|晚间|晚上|夜晚|深夜|午夜|子时|丑时|寅时|卯时|辰时|巳时|午时|未时|申时|酉时|戌时|亥时|晚|夜|晨|午))?(?:\s*\d{1,2}:\d{2}(?::\d{2})?|\s*\d{1,2}点(?:\d{1,2}分?|半|整)?)?/;
+
+function cleanStoryTimeValue(raw = '') {
+    const val = String(raw || '')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/[\r\n]+/g, ' ')
+        .replace(/^[\s【\[（(「『★☆*•\-—📅📆🗓️🕒⏰🕐🕰️]+|[\s】\]）)」』★☆]+$/gu, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!val || val.length < 2 || STORY_TIME_PLACEHOLDER_RE.test(val) || unknownValue.test(val)) return '';
+    if (/^第?\s*\d+\s*楼$/.test(val)) return '';
+    return val.length > 40 ? val.slice(0, 40).trim() : val;
+}
+
+export function extractStoryTimeFromText(raw) {
+    const source = String(raw || '').replace(/\r\n/g, '\n');
+    if (!source.trim()) return '';
+    const metaTime = cleanStoryTimeValue(parseSummarySceneMeta(source)?.time || '');
+    const hasExplicitDate = val => /(?:(?:\d{2,4}\s*年)?\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号]|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|第[一二三四五六七八九十百千\d]+[天日周月年])/.test(val);
+    if (metaTime && hasExplicitDate(metaTime)) return metaTime;
+
+    const plain = source
+        .replace(/<(?:thinking|think|reasoning|script|style)\b[^>]*>[\s\S]*?<\/(?:thinking|think|reasoning|script|style)\s*>/gi, '\n')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/(?:p|div|li|tr|h[1-6]|summary|details)>/gi, '\n')
+        .replace(/<[^>]+>/g, ' ');
+
+    let dateVal = '';
+    let timeVal = metaTime;
+    for (const rawLine of plain.split('\n')) {
+        const segments = rawLine.split(/[|｜★•·]/).map(s => s.trim()).filter(Boolean);
+        for (const seg of segments) {
+            const line = seg.replace(/^[\s\-*•➤📅📆🗓️🕒⏰🕐🕰️【\[（(]+/u, '').trim();
+            if (!line || line.length > 100) continue;
+            let m;
+            if ((m = line.match(/^(?:当前|剧情|故事)?(?:日期[与和\/／]时间|时间[与和\/／]日期|date\s*(?:&|and|\/)\s*time)\s*[：:]\s*(.+)$/i))) {
+                const v = cleanStoryTimeValue(m[1]);
+                if (v) return v;
+            }
+            if (!dateVal && (m = line.match(/^(?:当前|剧情|故事)?(?:日期|date)\s*[：:]\s*(.+)$/i))) {
+                dateVal = cleanStoryTimeValue(m[1]);
+            } else if (!timeVal && (m = line.match(/^(?:当前|剧情|故事)?(?:时间|时刻|时辰|time)(?:\/时间跨度)?\s*[：:]\s*(.+)$/i))) {
+                timeVal = cleanStoryTimeValue(m[1]);
+            }
+        }
+    }
+    if (dateVal && timeVal) {
+        if (timeVal.includes(dateVal)) return timeVal;
+        if (dateVal.includes(timeVal)) return dateVal;
+        return cleanStoryTimeValue(`${dateVal} ${timeVal}`);
+    }
+    if (timeVal) return timeVal;
+    if (dateVal) return dateVal;
+
+    // Fallback: explicit date/time stamp in a short header/status line (avoid long narrative prose paragraphs).
+    for (const rawLine of plain.split('\n')) {
+        const line = rawLine.trim();
+        if (!line || line.length > 68) continue;
+        const m = line.match(STORY_DATE_STAMP_RE);
+        if (m) {
+            const v = cleanStoryTimeValue(m[0]);
+            if (v) return v;
+        }
+    }
+    return '';
+}
+
+const storyTimeObjectCache = new WeakMap();
+function cachedStoryTimeForObject(obj, text) {
+    if (!obj || typeof obj !== 'object') return extractStoryTimeFromText(text);
+    const prev = storyTimeObjectCache.get(obj);
+    if (prev && prev.text === text) return prev.time;
+    const time = extractStoryTimeFromText(text);
+    storyTimeObjectCache.set(obj, { text, time });
+    return time;
+}
+
+export function resolveFloorStoryTime(state, floor, chat = []) {
+    if (!Number.isInteger(floor) || floor < 0) return '';
+    const msg = Array.isArray(chat) ? chat[floor] : null;
+    if (msg?.mes) {
+        const fromMsg = cachedStoryTimeForObject(msg, msg.mes);
+        if (fromMsg) return fromMsg;
+    }
+    const coversFloor = item => {
+        if (!item) return false;
+        if (Array.isArray(item.sourceMessageIds) && item.sourceMessageIds.map(Number).includes(floor)) return true;
+        if (Number.isInteger(Number(item.messageId)) && Number(item.messageId) === floor) return true;
+        const s = Number(item.sourceStart), e = Number(item.sourceEnd);
+        return Number.isInteger(s) && Number.isInteger(e) && s <= floor && floor <= e && e < Number.MAX_SAFE_INTEGER;
+    };
+    const singlePools = [
+        ...(Array.isArray(state?.storySummaries) ? state.storySummaries : []),
+        ...(Array.isArray(state?.blocks) ? state.blocks : []),
+    ];
+    for (const item of singlePools) {
+        if (!coversFloor(item)) continue;
+        const t = cachedStoryTimeForObject(item, item.content || item.text || '');
+        if (t) return t;
+    }
+    const stages = Array.isArray(state?.stageSummaries) ? state.stageSummaries : [];
+    for (const stage of stages) {
+        if (!coversFloor(stage)) continue;
+        const t = cachedStoryTimeForObject(stage, stage.content || stage.text || '');
+        if (t) return t;
+    }
+    return '';
+}
+
 function escapeRegExp(value) {
     return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
