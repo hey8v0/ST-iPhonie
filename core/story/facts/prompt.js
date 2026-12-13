@@ -3,6 +3,7 @@
  */
 import { getHash } from '../shared/text.js';
 import { cardInvolvesPerson, cardMentions, cardTextLength, clip, currentStateFields, describeTransition, effectiveFieldConfidence, effectiveFieldSegments, effectiveFieldValue, effectiveReflectionValue, effectiveRelationshipState, effectiveThreadStatus, factFieldHints, factFieldLimits, factFields, factKindLabels, findCard, isFieldEvidenceStale, isOpenThread, isUserPersonaCard, latestFloor, matchConflictEvidence, overlongFields, segmentsMatchFieldText, selectRelevantCards, storyOrder } from './model.js';
+import { buildProtocolExample, describeProtocolRules } from './protocol.js';
 
 export const defaultFactsPrompt = `你是剧情剪辑台的事实整理器。请按摘要材料更新相关事实卡片。
 
@@ -14,16 +15,17 @@ export const defaultFactsPrompt = `你是剧情剪辑台的事实整理器。请
 - 关系卡的「经历」只记重大共同经历与情感拐点，带楼层锚点（如 第12楼并肩突围），至多保留 5 条用分号隔开；日常琐事勿写。
 - 不要在卡片里留“昨天、明晚、刚才”等相对时间或当场动作；时间改楼层锚点，处境只写跨场景状态。
 - "请精简"的卡压缩所列字段到字数内（留【】标记）。"用户填写"的字段不动，除非明确推翻。
-- 字段写 null 清空失效项，勿用空串；目标或心境换了直接写新值，旧值自动记进“经过”，不用自写“曾经”。“经过”只供参考勿改回。
+- 目标或心境换了直接写新值，旧值自动记进“经过”，不用自写“曾经”。“经过”等元信息只读勿改回。
 - 现状字段只写明确事实；说法猜测进备注标【声称】【猜测】【某某认为】，推翻标【已推翻】，隐情标【只有某某知道】【秘密】。人物（含主角）认知写知晓秘密、被瞒或误解（揭开写 null）；偏好写稳定喜好禁忌。
-- 关键变更可附简短证据 "evidence":{"字段":"第N楼关键原句/动作(30字内)"}；若某卡或字段尚属人物自述或推测，可标 "confidence":"claim|guess" 或 "fieldConfidence":{"字段":"guess"}（明确实锤可省略）。
-- 难辨真假的矛盾不改字段，写 conflicts：{"name":"卡名","field":"字段","says":"说法"}。
-- 按名对应已有卡，换称呼进 aliases；不常直呼的设定线索物品可加 "triggers":["场景词"]。确认同体的代称马甲写 "merge":[{"into":"保留名","from":"旧名"}]；同名不同类分建卡，存疑写 conflicts（field 填“身份”）。
+- 关键变更可附简短证据 "evidence":{"字段":"第N楼关键原句/动作(30字内)"}；若尚属人物自述或推测，可标 "confidence":"claim|guess" 或 "fieldConfidence":{"字段":"guess"}（明确实锤可省略）。
+- 难辨真假的矛盾不改字段，写进 conflicts。
+- 按名对应已有卡，换称呼进 aliases；不常直呼的设定线索物品可加 "triggers":["场景词"]。确认同体的代称马甲写 merge；同名不同类分建卡，存疑写 conflicts（field 填“身份”）。
 - 重要跨卡关联（持有、签署、密谋、属于、藏于、约定等）可顺带记 "relations":[{"target":"对方卡名","rel":"关系词"}]（每卡至多 6 条，只写明确事实，取消关联把 rel 写 null）。
 - 地点卡（place）支持任意层级嵌套：若地点位于更大地点内，在 fields.所属 写上级地点名或路径（如 "青丘城" 或 "大梁 → 青丘城 → 城西街"），顶级大地点留空。
 - 死亡、了结、永久离场进 retired；已结束卡仅明确复活归来重启才进 revived。便签只读。
 - 伏笔约定任务记 thread（未了/已了/失效），可记起因与结果楼层，了结改状态勿删。
-- reflection 各一两句，没变留空：mainline 主线，arcs 弧线，tensions 信息差（揭开写 null）；推测标【推测】。多楼易混时可附可选 "reflectionEvidence":{"mainline":{"floor":N}} 指明来源楼层。
+- reflection 各一两句：mainline 主线，arcs 弧线，tensions 信息差（揭开写 null）；推测标【推测】。
+- ${describeProtocolRules({ deep: false })}
 - 只输出一个 <factCards> JSON 块，无解释无围栏。
 
 字段说明：
@@ -45,8 +47,9 @@ export const defaultFactsPrompt = `你是剧情剪辑台的事实整理器。请
 {{material}}
 
 输出格式：
+（仅示意结构，切勿照抄示例卡名，无变化的键可省略）
 <factCards>
-{"cards":[{"kind":"person","name":"姓名","fields":{"处境":"变了的字段","心境":"当下情绪走向"},"add":{"备注":"补一句"},"evidence":{"心境":"第N楼低声动摇"}}],"merge":[],"retired":[],"revived":[],"conflicts":[],"reflection":{"mainline":"","arcs":"","tensions":""}}
+${buildProtocolExample({ deep: false })}
 </factCards>`;
 
 const responseRules = '最终只交一个严格 JSON 对象，检查括号配对，不重复示例。无变化写 {"cards":[],"noChange":true}。较新且可靠的字段证据优先，旧材料只补历史。';
@@ -55,7 +58,7 @@ export const factsSystemPrompt = '你是剧情剪辑台的事实整理器。只�
 // Every default this prompt has had (hash:length of the text), the current one included. A chat or a saved configuration
 // keeps the text of its day; that is not a choice anyone made, so it reads as the current default and rule changes
 // reach it. A changed default goes on this list (tests/facts-request.test.mjs checks); the saved text is not rewritten.
-const stockFactsPrompts = new Set(['4f89005e:1189', '02c88bcf:1382', '61dd7e4f:1517', '3a6ad119:1481', '305999cd:1319', '3797ebcb:1255', 'a73972b8:1170', '90fbac11:1066', '413617db:677', '48a8f240:1301', '9d6a1f4a:1392', 'd2e8fb94:1698', 'da011938:1761']);
+const stockFactsPrompts = new Set(['4f89005e:1189', '02c88bcf:1382', '61dd7e4f:1517', '3a6ad119:1481', '305999cd:1319', '3797ebcb:1255', 'a73972b8:1170', '90fbac11:1066', '413617db:677', '48a8f240:1301', '9d6a1f4a:1392', 'd2e8fb94:1698', 'da011938:1761', 'fa66d36a:2092']);
 const promptKey = value => { const source = String(value || '').replace(/\r\n/g, '\n').trim(); return `${getHash(source)}:${source.length}`; };
 export const isStockFactsPrompt = value => stockFactsPrompts.has(promptKey(value));
 export const effectiveFactsPrompt = saved => !String(saved || '').trim() || isStockFactsPrompt(saved) ? defaultFactsPrompt : String(saved);
@@ -135,7 +138,7 @@ export function directoryRow(card) {
     return `- [${factKindLabels[card.kind]}] ${card.name}${aliases}${gist}`;
 }
 
-export function buildFactsPrompt(facts, material, { template = defaultFactsPrompt, maxCards = facts.settings?.maxCards || 40, timeContext = '', directory = false, userName = '' } = {}) {
+export function buildFactsPrompt(facts, material, { template = defaultFactsPrompt, maxCards = facts.settings?.maxCards || 40, timeContext = '', directory = false, userName = '', mode = 'smart' } = {}) {
     const nonNotes = facts.cards.filter(card => card.kind !== 'note');
     const cleanUser = String(userName || '').trim();
     // Only what the material names goes whole, most named first; plus the active user persona card when present, and relationships whose two parties are both in the material.
@@ -185,6 +188,11 @@ export function buildFactsPrompt(facts, material, { template = defaultFactsPromp
         material: String(material || '').trim(),
     };
     let prompt = String(template || defaultFactsPrompt);
+    if (mode === 'compat' && isStockFactsPrompt(prompt)) {
+        prompt = prompt
+            .replace(describeProtocolRules({ deep: false }), describeProtocolRules({ deep: false, compat: true }))
+            .replace(buildProtocolExample({ deep: false }), buildProtocolExample({ deep: false, compat: true }));
+    }
     for (const [key, value] of Object.entries(replacements)) prompt = prompt.replaceAll(`{{${key}}}`, value);
     if (directoryText) {
         const block = `已有其他卡片（只读名录，供核对重名与代称；没变化不要输出）：\n${directoryText}`;
@@ -209,7 +217,8 @@ export const defaultDeepFactsPrompt = `你是剧情剪辑台的全局记忆对�
   - 核对标有 confidence/fieldConfidence 为 guess 或 claim 的卡片与字段：若原文核查或阶段进展已实锤，修正内容并将对应置信度升级为 "fact"；若已证伪则改写或清除。
 - 原文证据纠错：若下方附有「原文证据核查」，当摘要缩写导致人物认知、心境、物品归属、现状或线索起因／结果与原文出入时，以原文片段为准纠错并可补充简短 "evidence"；若原文自身前后矛盾则写进 conflicts。
 - 补充触发词与关键关联（triggers / relations）：名字不常被直呼的设定、线索、物品，可补 2–4 个场景触发词；有明确跨卡归属、签署、密谋或因果关系的卡片，可补 "relations":[{"target":"对方卡名","rel":"关系词"}]；零散子地点应在 fields.所属 中挂到对应上级地点下（支持任意层级路径）。
-- 场记反思（reflection）：各一两句，没变留空——mainline 当前主线，arcs 人物弧线变化，tensions 当前关键信息差（谁还被瞒着什么重要事；已揭开写 null）；推测标【推测】；必要时可附可选 "reflectionEvidence":{"mainline":{"floor":N}} 指明来源楼层。便签（note）只读勿改。
+- 场记反思（reflection）：各一两句，没变省略或留空——mainline 当前主线，arcs 人物弧线变化，tensions 当前关键信息差（谁还被瞒着什么重要事；已揭开写 null）；推测标【推测】。便签（note）只读勿改。
+- ${describeProtocolRules({ deep: true })}
 - 只输出一个 <factCards> JSON 块，不要解释或代码围栏。
 
 字段说明：
@@ -231,8 +240,9 @@ export const defaultDeepFactsPrompt = `你是剧情剪辑台的全局记忆对�
 {{material}}
 
 输出格式：
+（仅示意结构，切勿照抄示例卡名，无变化的键可省略）
 <factCards>
-{"cards":[{"kind":"person","name":"姓名","fields":{"处境":"修正后的现状","心境":"提纯后的心境"},"confidence":"fact","triggers":["场景词"]}],"merge":[{"into":"保留名","from":"旧卡名"}],"resolveConflicts":[{"name":"卡名","field":"字段","verdict":"accept","value":"核实后的新值","reason":"第N楼原文实锤"}],"retired":[],"revived":[],"conflicts":[],"reflection":{"mainline":"","arcs":"","tensions":""}}
+${buildProtocolExample({ deep: true })}
 </factCards>`;
 
 export const deepFactsSystemPrompt = '你是剧情剪辑台的全局记忆对账器。请核对全部在场事实卡片，合并确认同体的重复/马甲卡，结合原文证据自动复核可实锤的冲突，清退早已离场且无伏笔的龙套与过期线索，提纯人物心境、关系经历与置信度，清理残留的相对时间和超长字段，更新信息差与主线反思。只输出有变化的部分，输出一个 <factCards> JSON 块，不要解释或代码围栏。' + responseRules + '长期未提及不能证明线索已了结，相似不能证明同一身份。';
@@ -265,7 +275,7 @@ function cardForDeepPrompt(card) {
     return base;
 }
 
-export function buildDeepFactsPrompt(facts, material, { stableFloor = null, stageRange = null, currentFloor = facts.lastIntegratedFloor, timeContext = '', evidence = [], duplicateHints = [], openConflicts = null, dormantFloorGap = 25, userName = '' } = {}) {
+export function buildDeepFactsPrompt(facts, material, { stableFloor = null, stageRange = null, currentFloor = facts.lastIntegratedFloor, timeContext = '', evidence = [], duplicateHints = [], openConflicts = null, dormantFloorGap = 25, userName = '', mode = 'smart' } = {}) {
     const active = facts.cards.filter(card => card.status === 'active' && card.kind !== 'note')
         .sort((a, b) => overlongFields(b).length - overlongFields(a).length || latestFloor(b) - latestFloor(a));
     let used = 0, briefCount = 0;
@@ -300,6 +310,11 @@ export function buildDeepFactsPrompt(facts, material, { stableFloor = null, stag
         material: String(material || '').trim() || '（暂无阶段总结，请仅对现有卡片做去重、精简、冲突复核与过期清理）',
     };
     let prompt = defaultDeepFactsPrompt;
+    if (mode === 'compat') {
+        prompt = prompt
+            .replace(describeProtocolRules({ deep: true }), describeProtocolRules({ deep: true, compat: true }))
+            .replace(buildProtocolExample({ deep: true }), buildProtocolExample({ deep: true, compat: true }));
+    }
     for (const [key, value] of Object.entries(replacements)) prompt = prompt.replaceAll(`{{${key}}}`, value);
 
     const auxBlocks = [];

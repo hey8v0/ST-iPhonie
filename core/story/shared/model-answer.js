@@ -13,7 +13,7 @@ export function modelAnswer(data, {chunk = false} = {}) {
         if ((!p?.type || ['text','output_text'].includes(p.type)) && typeof p?.text === 'string') return p.text;
         throw Object.assign(new Error('无法识别模型返回的内容分段。'), {code:'unsupported_response'});
     }).join('');
-    else if (part && typeof part === 'object' && ['cards','retired','merge','reflection','revived','conflicts','resolveConflicts','noChange'].some(k => Object.hasOwn(part,k))) answer = JSON.stringify(part);
+    else if (part && typeof part === 'object' && ['cards','retired','merge','reflection','reflectionEvidence','revived','conflicts','resolveConflicts','noChange'].some(k => Object.hasOwn(part,k))) answer = JSON.stringify(part);
     else if (message?.content == null && (choice || message?.reasoning_content || data?.usage || data == null)) answer = '';
     else throw Object.assign(new Error('无法识别模型响应结构。'), {code:'unsupported_response'});
     if (!chunk && !answer.trim()) {

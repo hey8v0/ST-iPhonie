@@ -42,24 +42,30 @@ export function createSummaryTaskQueue({
     const retrying = new Set();
     const cancelledQueueTaskIds = new Set();
     // Session only. Nothing from a failed answer goes into the chat or a backup.
+    // Keyed by task.id so state-object rotation/rehydration in the same chat never drops a cached reply,
+    // while ownership, source fingerprint, and chat-ready checks still strictly guard every local replay.
     const replies = new Map();
-    const replay = new WeakSet();
+    const replay = new Set();
     function cacheReply(task, state, raw) {
-        if (typeof raw !== 'string' || !raw || raw.length > 100000 || !resultHandlers[task.kind]) return;
-        replies.set(task, {state, raw, signature:getTaskSourceSignature(task), owner:captureOwnership()});
-        while (replies.size > 3) replies.delete(replies.keys().next().value);
+        if (!task?.id || typeof raw !== 'string' || !raw || raw.length > 120000 || !resultHandlers[task.kind]) return;
+        replies.delete(task.id);
+        replies.set(task.id, { state, raw, signature: getTaskSourceSignature(task), owner: captureOwnership() });
+        while (replies.size > 5) replies.delete(replies.keys().next().value);
     }
-    function canReparse(task) { return task.status === 'failed' && replies.has(task); }
+    function canReparse(task) { return Boolean(task?.id && task.status === 'failed' && replies.has(task.id)); }
+    function getCachedReply(taskId) { return replies.get(taskId)?.raw || ''; }
     async function reparse(taskId) {
         const state = ensureState(), task = state.taskQueue.find(t => t.id === taskId);
-        const saved = replies.get(task);
+        const saved = task?.id ? replies.get(task.id) : null;
         if (!saved || !canReparse(task)) throw Error('原回答已不在本次会话中，需重新请求模型。');
         if (isQueueRunning || state.taskQueuePaused || getIsBusy?.() || state.taskQueue.some(t => ['queued','running'].includes(t.status)))
             throw Error('请等队列处理完再重新解析。');
-        if (saved.state !== state || (saved.owner && verifyOwnership(saved.owner)?.same === false)
-            || !isChatReady() || saved.signature !== getTaskSourceSignature(task)) throw Error('聊天或来源已变化，请重新整理。');
+        const ownerOk = saved.owner ? verifyOwnership(saved.owner)?.same !== false : true;
+        const sameChat = saved.state === state || (saved.owner && verifyOwnership(saved.owner)?.same === true);
+        if (!sameChat || !ownerOk || !isChatReady() || saved.signature !== getTaskSourceSignature(task))
+            throw Error('聊天或来源已变化，请重新整理。');
         validateFactsTask?.(task,state);
-        replay.add(task);
+        replay.add(task.id);
         task.status = 'queued';
         await processTaskQueue();
     }
@@ -213,14 +219,14 @@ export function createSummaryTaskQueue({
                 if (!isCurrentRun()) return;
                 renderTaskQueueProgress(`正在处理任务：${task.label}`);
     
-                const local = replay.delete(task);
+                const local = replay.delete(task.id);
                 const trace = {taskId:task.id, kind:task.trigger || task.kind, ...(local ? {id:task.metadata.requestId} : {})};
                 let rawResult;
                 try {
                     if (resultHandlers[task.kind]) {
                         validateFactsTask?.(task, state);
                         task.metadata.phase = local ? '本地解析' : '请求模型';
-                        if (!local) replies.delete(task);
+                        if (!local) replies.delete(task.id);
                     }
                     const saved = [...(state.storySummaries || []), ...(state.stageSummaries || []), ...(state.epicSummaries || [])]
                         .find(summary => summary.metadata?.queueTaskId === task.id);
@@ -247,7 +253,7 @@ export function createSummaryTaskQueue({
                     const existingDraft = (state.drafts || []).find(draft => draft.metadata?.queueTaskId === task.id);
                     activeController = new AbortController();
                     const controller = activeController;
-                    rawResult = local ? replies.get(task)?.raw : existingDraft ? existingDraft.content : await callGenerationModel({
+                    rawResult = local ? replies.get(task.id)?.raw : existingDraft ? existingDraft.content : await callGenerationModel({
                         requestKind: task.kind, trace,
                         prompt: task.prompt,
                         systemPrompt: task.systemPrompt,
@@ -289,7 +295,7 @@ export function createSummaryTaskQueue({
                     }
                     if (resultHandlers[task.kind]) {
                         await resultHandlers[task.kind](rawResult, task, {local});
-                        replies.delete(task);
+                        replies.delete(task.id);
                         task.metadata.phase = '完成';
                         delete task.metadata.errorCode;
                         task.errorCode = '';
@@ -626,6 +632,7 @@ export function createSummaryTaskQueue({
 
     function resetRunning() {
         replies.clear();
+        replay.clear();
         activeController?.abort();
         runVersion += 1;
         isQueueRunning = false;
@@ -634,7 +641,7 @@ export function createSummaryTaskQueue({
     }
 
     return {
-        reparse, canReparse,
+        reparse, canReparse, getCachedReply,
         cancelTasks,
         clearFinishedQueueTasks,
         clearHistoryRecords,

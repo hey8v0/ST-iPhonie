@@ -1,5 +1,5 @@
 import { factFields, applyFactsUpdate, auditStaleFieldEvidence, cardMentions, cardTriggerHits, createCard, injectionBudget as budgetFor, editCard, isSentChatMessage, mergeCards, normalizeFacts, pruneIntegrated, removeCard, resolveConflict as settleConflict, sameSwipeVariant, seedTimelines, undoFactsUpdate } from '../facts/model.js';
-import { parseFactCards } from '../facts/parser.js';
+import { adaptFactOutput } from '../facts/parser.js';
 import { summarizeFactsChanges } from '../facts/diff.js';
 import { buildLegacyImport, importCards } from '../facts/migration.js';
 import { buildDeepFactsPrompt, buildFactsPrompt, effectiveFactsPrompt } from '../facts/prompt.js';
@@ -583,29 +583,45 @@ export function createFactsController({
     // told not to turn the current state back to that time.
     const templateIsStock = state => effectiveFactsPrompt(state.generationPrompts?.facts) === effectiveFactsPrompt('');
     const factStamp = f => getHash(JSON.stringify([f.revision, f.cards, f.reflection, f.conflicts, f.integrated, f.deepStageCursor]));
-    const fault = (code, message, stage = 'validation') => Object.assign(new Error(message), {code,stage});
-    const validatePlan = (parsed, current, diagnostic, strict) => {
-        if (strict && diagnostic.empty && !diagnostic.explicit)
+    const fault = (code, message, stage = 'validation') => Object.assign(new Error(message), { code, stage });
+
+    function serializeQuarantinedOps(list = []) {
+        return (Array.isArray(list) ? list : []).map(op => ({
+            id: op.id,
+            type: op.type,
+            status: op.status,
+            path: op.path,
+            summary: op.summary,
+            reason: op.reason,
+            code: op.code,
+            ...(op.raw !== undefined ? { raw: op.raw } : {}),
+            ...(op.candidate ? { candidate: op.candidate } : {}),
+        }));
+    }
+
+    function adaptAndValidate(rawResult, current, diagnostic, { deep = false, requireConfirmation = false, mode = 'smart' } = {}) {
+        const adapted = adaptFactOutput(rawResult, {
+            currentFacts: current,
+            deep,
+            requireConfirmation: Boolean(requireConfirmation),
+            mode,
+            diagnostic,
+        });
+        if (adapted.verdict === 'empty_unconfirmed') {
             throw fault('empty_update', '模型只返回空结果，未明确确认没有变化。保留本批材料，未推进进度。');
-        for (const card of parsed.cards) {
-            const kind = current.cards.find(c => c.name === card.name && (!card.kind || card.kind === c.kind))?.kind || card.kind;
-            const fields = [...Object.entries(card.fields || {}), ...Object.entries(card.add || {})];
-            const usable = fields.filter(([key,v]) => Object.hasOwn(factFields,kind) && factFields[kind].includes(key) && (v === null || v.trim()));
-            if (!factFields[kind] || kind === 'note' || /^(姓名|卡名|角色名|人物名|名称|未知)$/.test(card.name.trim())
-                || (!usable.length && !card.relations?.length && !card.aliases?.length && !card.triggers?.length && !card.confidence && !card.fieldConfidence))
-                throw fault('invalid_fields', '返回了没有可用字段的卡片，未消费本批材料。请检查卡片类型和字段名。');
-            if (fields.length > usable.length) diagnostic.ignoredFields = (diagnostic.ignoredFields || 0) + fields.length - usable.length;
-            if (card.relations && (!Array.isArray(card.relations) || card.relations.some(r =>
-                typeof r?.target !== 'string' || !r.target.trim() || (r.rel !== null && typeof r.rel !== 'string'))))
-                throw fault('invalid_fields','卡片关联格式不完整，未应用本批结果。');
         }
-    };
+        if (adapted.verdict === 'failed') {
+            const first = adapted.quarantined[0];
+            throw fault('invalid_fields', first?.reason || '返回了没有可用字段的卡片，未消费本批材料。请检查卡片类型和字段名。');
+        }
+        return adapted;
+    }
 
     // Preview, direct write and later approval must agree when all proposals were filtered.
     function validateAppliedPlan(entry, diagnostic) {
         if (!diagnostic.empty && !entry?.changes?.length && !entry?.reflectionAfter && !entry?.resolvedConflicts?.length && !entry?.conflicts?.length
             && entry?.warnings?.length && entry.warnings.every(w => /已跳过|类型不明|找不到|模板占位/.test(w)))
-            throw fault('invalid_fields','没有可应用的事实，原有进度已保留。');
+            throw fault('invalid_fields', '没有可应用的事实，原有进度已保留。');
     }
 
     // Stage mutations on a copy. The host must acknowledge the same save before
@@ -647,14 +663,16 @@ export function createFactsController({
         if (!persistFacts) saveState();
     }
 
-    function recordResult(task, entry, message) {
+    function recordResult(task, entry, message, extra = {}) {
         const changes = entry?.changes || [];
         task.metadata.result = {
             message, changes:changes.length,
             added:changes.filter(c => c.created).length,
             edited:changes.filter(c => !c.created && Object.keys(c.after || {}).length).length,
             merged:changes.reduce((n,c) => n + (c.mergedFrom?.length || 0), 0),
-            retired:changes.filter(c => c.statusAfter === 'retired' && c.statusBefore !== 'retired').length
+            retired:changes.filter(c => c.statusAfter === 'retired' && c.statusBefore !== 'retired').length,
+            ...(extra.repairs ? { repairs: extra.repairs } : {}),
+            ...(extra.quarantined ? { quarantined: extra.quarantined } : {}),
         };
     }
 
@@ -1023,19 +1041,26 @@ export function createFactsController({
             throw fault('stale_evidence','原文证据版本已变化，请重新对账。');
     }
 
-    // The queue hands the model's reply here; a parse failure fails the task and changes nothing.
-    async function handleTaskResult(rawResult, task, {local = false} = {}) {
+    // The queue hands the model's reply here; fatal syntax or zero-valid results fail the task and change nothing.
+    // Mixed valid + questionable results never silently drop questionable ops or advance cursors: they route to a warning review draft.
+    async function handleTaskResult(rawResult, task, { local = false, mode = 'smart' } = {}) {
         const state = getState();
         task.metadata = { ...(task.metadata || {}), replyChars: String(rawResult || '').length };
         const diagnostic = task.metadata.parse = {};
-        task.metadata.phase = '解析';
-        const parsed = parseFactCards(rawResult, diagnostic);
-        task.metadata.phase = '校验';
         const current = facts(state);
-        if (current.history.some(e => e.taskId === task.id && !e.undone)) throw fault('duplicate','本批已应用，未重复写入。');
+        const isDeep = !!task.metadata?.factsDeep;
+        const compatMode = mode || task.metadata?.factsCompatMode || 'smart';
+        task.metadata.phase = '解析';
+        if (current.history.some(e => e.taskId === task.id && !e.undone)) throw fault('duplicate', '本批已应用，未重复写入。');
         if (task.metadata.factsStamp && task.metadata.factsStamp !== factStamp(current))
-            throw fault('stale_facts','整理期间卡片或反思已更新，请使用当前材料重新整理。');
-        validatePlan(parsed, current, diagnostic, task.metadata.requireConfirmation);
+            throw fault('stale_facts', '整理期间卡片或反思已更新，请使用当前材料重新整理。');
+        const adapted = adaptAndValidate(rawResult, current, diagnostic, {
+            deep: isDeep,
+            requireConfirmation: task.metadata.requireConfirmation,
+            mode: compatMode,
+        });
+        const parsed = adapted.plan;
+        task.metadata.phase = '校验';
         const floorTo = Number.isInteger(task.metadata?.factsFloorTo) ? task.metadata.factsFloorTo : null;
         const floorFrom = Number.isInteger(task.metadata?.factsFloorFrom) ? task.metadata.factsFloorFrom : null;
         const sources = Array.isArray(task.metadata?.factsSources) ? task.metadata.factsSources : [];
@@ -1044,7 +1069,6 @@ export function createFactsController({
         const deepReadSources = Array.isArray(task.metadata?.factsDeepReadSources) ? task.metadata.factsDeepReadSources : [];
         const deepChunkProgress = task.metadata?.factsDeepChunkProgress || null;
         const deepRemaining = Number(task.metadata?.factsDeepRemaining) || 0;
-        const isDeep = !!task.metadata?.factsDeep;
         const rawEvidence = Array.isArray(task.metadata?.factsEvidence) ? task.metadata.factsEvidence : null;
         const rawEvidenceFloors = Array.isArray(task.metadata?.factsEvidenceFloors) ? task.metadata.factsEvidenceFloors : null;
         const { validEvidence: evidence, validEvidenceFloors: evidenceFloors, staleFloors } = isDeep
@@ -1052,20 +1076,71 @@ export function createFactsController({
             : { validEvidence: rawEvidence, validEvidenceFloors: rawEvidenceFloors, staleFloors: [] };
         const stale = staleSources(state, sources) || staleDeepStages(state, deepReadStages) || staleSources(state, deepReadSources);
         if (stale) throw fault('stale_source', stale + '，未写入。');
-        if (staleFloors.length && task.metadata.factsStamp) throw fault('stale_evidence','原文版本已经改变，请重新对账。');
+        if (staleFloors.length && task.metadata.factsStamp) throw fault('stale_evidence', '原文版本已经改变，请重新对账。');
         const remaining = Number(task.metadata?.factsRemaining) || 0;
         const floorFingerprint = floor => evidenceFloorFingerprint((getChat() || [])[floor], state.scanRules?.excludeTags);
-        if (current.settings.review && createDraft) {
+        const needsQuarantineReview = adapted.verdict === 'partial_review' && adapted.quarantined.length > 0;
+        if (needsQuarantineReview && !createDraft) {
+            throw fault('needs_review', `结果包含 ${adapted.quarantined.length} 条存疑操作（${adapted.quarantined[0]?.reason || '待核对'}），当前无草稿审核入口，未自动写入。`);
+        }
+        if ((current.settings.review || needsQuarantineReview) && createDraft) {
             const preview = previewUpdate(current, parsed, { floorFrom, floorTo, taskId: task.id, sources, deep: isDeep, deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, evidence, evidenceFloors, fingerprintForFloor: floorFingerprint });
             validateAppliedPlan(preview, diagnostic);
             if (staleFloors.length) preview.warnings = [...(preview.warnings || []), `第 ${staleFloors.join('、')} 楼正文或回复版本已变化，基于该楼的自动裁决未生效，请重新核查`];
-            const draft = createDraft({ kind: blockTypes.FACTS, content: rawResult, sourceHashes: task.sourceHashes || [], sourceStageHashes: deepStages, sourceMessageIds: [], prompt: task.prompt,
-                trigger: task.trigger, metadata: { requireConfirmation:task.metadata.requireConfirmation, factsStamp:task.metadata.factsStamp, queueTaskId:task.id, factsDeep: isDeep, factsDeepStages: deepStages, ...(deepReadStages.length ? { factsDeepStageRevs: deepReadStages, factsDeepReadStages: deepReadStages } : {}), ...(deepReadSources.length ? { factsDeepReadSources: deepReadSources } : {}), ...(deepChunkProgress ? { factsDeepChunkProgress: deepChunkProgress } : {}), ...(deepRemaining ? { factsDeepRemaining: deepRemaining } : {}), factsFloorFrom: floorFrom, factsFloorTo: floorTo, factsSources: sources, ...(evidenceFloors?.length ? { factsEvidenceFloors: evidenceFloors } : {}), ...(evidence?.length ? { factsEvidence: evidence } : {}), factsPreview: preview, factsRevision: current.revision, suggestedTitle: task.label, lockTitle: true } });
-            task.metadata = { ...(task.metadata || {}), factsDraftId: draft.id, factsChanges: preview.changes.length };
-            await commitFacts(state, null, {task, addDraft:draft});
+            const serializedQuarantined = serializeQuarantinedOps(adapted.quarantined);
+            const draft = createDraft({
+                kind: blockTypes.FACTS,
+                content: typeof rawResult === 'string' ? rawResult : JSON.stringify(rawResult, null, 2),
+                sourceHashes: task.sourceHashes || [],
+                sourceStageHashes: deepStages,
+                sourceMessageIds: [],
+                prompt: task.prompt,
+                trigger: task.trigger,
+                metadata: {
+                    requireConfirmation: task.metadata.requireConfirmation,
+                    factsStamp: task.metadata.factsStamp,
+                    queueTaskId: task.id,
+                    factsDeep: isDeep,
+                    factsDeepStages: deepStages,
+                    ...(deepReadStages.length ? { factsDeepStageRevs: deepReadStages, factsDeepReadStages: deepReadStages } : {}),
+                    ...(deepReadSources.length ? { factsDeepReadSources: deepReadSources } : {}),
+                    ...(deepChunkProgress ? { factsDeepChunkProgress: deepChunkProgress } : {}),
+                    ...(deepRemaining ? { factsDeepRemaining: deepRemaining } : {}),
+                    factsFloorFrom: floorFrom,
+                    factsFloorTo: floorTo,
+                    factsSources: sources,
+                    ...(evidenceFloors?.length ? { factsEvidenceFloors: evidenceFloors } : {}),
+                    ...(evidence?.length ? { factsEvidence: evidence } : {}),
+                    factsPreview: preview,
+                    factsRevision: current.revision,
+                    factsCompatMode: compatMode,
+                    factsValidCount: adapted.validOps.length,
+                    ...(adapted.repairs.length ? { factsRepairs: adapted.repairs } : {}),
+                    ...(serializedQuarantined.length ? { factsQuarantined: serializedQuarantined, factsPartialReview: true } : {}),
+                    suggestedTitle: needsQuarantineReview ? `${task.label} · 含 ${serializedQuarantined.length} 项待审` : task.label,
+                    lockTitle: true,
+                },
+            });
+            task.metadata = {
+                ...(task.metadata || {}),
+                factsDraftId: draft.id,
+                factsChanges: preview.changes.length,
+                ...(adapted.repairs.length ? { factsRepairsCount: adapted.repairs.length } : {}),
+                ...(serializedQuarantined.length ? { factsQuarantinedCount: serializedQuarantined.length } : {}),
+            };
+            await commitFacts(state, null, { task, addDraft: draft });
             delete task.metadata.factsEvidence;
-            task.metadata.result = {message:'已生成待确认草稿，尚未应用到记忆'};
-            renderWorkbenchScope(workbenchRenderScopes.DRAFTS, `${isDeep ? '深度整理' : '整理'}结果已进入待确认：${summarizeFactsChanges(preview)}。${remaining ? `还有 ${remaining} 条摘要等这批确认后再整理。` : ''}`);
+            task.metadata.result = {
+                message: needsQuarantineReview
+                    ? `已保留 ${adapted.validOps.length} 项有效提案并隔离 ${serializedQuarantined.length} 项存疑操作，等待审核`
+                    : '已生成待确认草稿，尚未应用到记忆',
+                ...(adapted.repairs.length ? { repairs: adapted.repairs.length } : {}),
+                ...(serializedQuarantined.length ? { quarantined: serializedQuarantined.length } : {}),
+            };
+            const scopeMsg = needsQuarantineReview
+                ? `${isDeep ? '深度整理' : '整理'}结果有 ${serializedQuarantined.length} 条存疑操作已隔离，保留的有效改动（${summarizeFactsChanges(preview)}）已进入草稿待审核。`
+                : `${isDeep ? '深度整理' : '整理'}结果已进入待确认：${summarizeFactsChanges(preview)}。${remaining ? `还有 ${remaining} 条摘要等这批确认后再整理。` : ''}`;
+            renderWorkbenchScope(workbenchRenderScopes.DRAFTS, scopeMsg);
             return draft;
         }
         const entryTrigger = isDeep ? (task.trigger === 'facts_deep_manual' ? 'deep_manual' : 'deep') : (task.trigger === 'facts_manual' ? 'manual' : 'facts');
@@ -1076,8 +1151,13 @@ export function createFactsController({
         validateAppliedPlan(entry, diagnostic);
         pruneIntegrated(nextFacts, summaryEntries(state).map(item => item.item.hash));
         task.metadata.phase = '保存';
-        await commitFacts(state, nextFacts, {task});
-        task.metadata = { ...task.metadata, factsChanges: entry?.changes.length || 0, factsWarnings: entry?.warnings || [] };
+        await commitFacts(state, nextFacts, { task });
+        task.metadata = {
+            ...task.metadata,
+            factsChanges: entry?.changes.length || 0,
+            factsWarnings: entry?.warnings || [],
+            ...(adapted.repairs.length ? { factsRepairsCount: adapted.repairs.length } : {}),
+        };
         delete task.metadata.factsEvidence;
         if (!isSameSaveState(state, getState())) return entry;
         syncInjection();
@@ -1085,14 +1165,14 @@ export function createFactsController({
         const message = !entry?.changes.length && !entry?.reflectionAfter && !entry?.resolvedConflicts?.length
             ? (isDeep ? '深度整理完成：全局核对无须改动。' : `整理完成：卡片没有变化（${sources.length} 条摘要已记为整理过）。`)
             : `${labelPrefix}：${summarizeFactsChanges(entry)}。`;
-        recordResult(task, entry, message);
+        recordResult(task, entry, message, { repairs: adapted.repairs.length });
         renderWorkbenchScope(workbenchRenderScopes.DRAFTS, message);
         if (entry?.warnings.length) toastr.warning?.(entry.warnings.slice(0, 3).join('；'), '整理事实');
         // A backlog (an older chat, a long run with 整理 off) is worked through batch by batch, the way this one started.
         if (!isSameSaveState(state, getState())) return entry;
         if (local) return entry; // Local recovery never authorizes the next paid batch.
         const liveState = getState();
-        if (task.trigger === 'facts_manual') { if (remaining > 0) runBatch('manual', { state: liveState, exceptTaskId: task.id, groupId:task.metadata.groupId || task.id }); }
+        if (task.trigger === 'facts_manual') { if (remaining > 0) runBatch('manual', { state: liveState, exceptTaskId: task.id, groupId: task.metadata.groupId || task.id }); }
         else if (isDeep) {
             // Hard stop condition: only continue auto-queuing when this batch actually completed at least one stage or advanced a chunk!
             if (task.trigger === 'facts_deep' && deepRemaining > 0 && (deepStages.length > 0 || chunkAdvanced)) {
@@ -1100,7 +1180,7 @@ export function createFactsController({
             } else if (task.trigger === 'facts_deep_manual' && deepRemaining > 0 && (deepStages.length > 0 || chunkAdvanced)) {
                 const nextStages = pendingDeepStages(liveState, { exceptTaskId: task.id });
                 if (nextStages.length && !hasOpenTask(liveState, task.id)) {
-                    enqueueDeep(liveState, { trigger: 'deep_manual', stages: nextStages, groupId:task.metadata.groupId || task.id });
+                    enqueueDeep(liveState, { trigger: 'deep_manual', stages: nextStages, groupId: task.metadata.groupId || task.id });
                 }
             }
         } else {
@@ -1127,16 +1207,61 @@ export function createFactsController({
         return entry;
     }
 
+    // Re-evaluate an edited draft locally with zero API requests to update repairs, preview, and quarantined ops.
+    function reparseDraft(draftId, content = undefined) {
+        const state = getState();
+        const draft = (state.drafts || []).find(item => item.id === draftId && item.kind === blockTypes.FACTS);
+        if (!draft) return null;
+        if (content !== undefined) draft.content = String(content);
+        const current = facts(state);
+        const isDeep = !!draft.metadata?.factsDeep;
+        const floorTo = Number.isInteger(draft.metadata?.factsFloorTo) ? draft.metadata.factsFloorTo : null;
+        const floorFrom = Number.isInteger(draft.metadata?.factsFloorFrom) ? draft.metadata.factsFloorFrom : null;
+        const sources = Array.isArray(draft.metadata?.factsSources) ? draft.metadata.factsSources : [];
+        const deepStages = Array.isArray(draft.metadata?.factsDeepStages) ? draft.metadata.factsDeepStages : [];
+        const deepChunkProgress = draft.metadata?.factsDeepChunkProgress || null;
+        const rawEvidence = Array.isArray(draft.metadata?.factsEvidence) ? draft.metadata.factsEvidence : null;
+        const rawEvidenceFloors = Array.isArray(draft.metadata?.factsEvidenceFloors) ? draft.metadata.factsEvidenceFloors : null;
+        const { validEvidence: evidence, validEvidenceFloors: evidenceFloors } = isDeep
+            ? revalidateDeepEvidence(state, rawEvidence, rawEvidenceFloors)
+            : { validEvidence: rawEvidence, validEvidenceFloors: rawEvidenceFloors };
+        const floorFingerprint = floor => evidenceFloorFingerprint((getChat() || [])[floor], state.scanRules?.excludeTags);
+        const diagnostic = {};
+        try {
+            const adapted = adaptAndValidate(draft.content, current, diagnostic, {
+                deep: isDeep,
+                requireConfirmation: draft.metadata?.requireConfirmation,
+                mode: draft.metadata?.factsCompatMode || 'smart',
+            });
+            const preview = previewUpdate(current, adapted.plan, {
+                floorFrom, floorTo, taskId: draft.metadata?.queueTaskId || null, sources, deep: isDeep,
+                deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, evidence, evidenceFloors, fingerprintForFloor: floorFingerprint,
+            });
+            const serializedQuarantined = serializeQuarantinedOps(adapted.quarantined);
+            draft.metadata = {
+                ...(draft.metadata || {}),
+                inputError: '',
+                factsPreview: preview,
+                factsValidCount: adapted.validOps.length,
+                factsRepairs: adapted.repairs,
+                factsQuarantined: serializedQuarantined,
+                factsPartialReview: serializedQuarantined.length > 0,
+            };
+            saveState();
+            return { ok: true, adapted, preview, quarantined: serializedQuarantined, repairs: adapted.repairs };
+        } catch (error) {
+            draft.metadata = { ...(draft.metadata || {}), inputError: error.message };
+            saveState();
+            return { ok: false, error: error.message, code: error.code || 'invalid_fields' };
+        }
+    }
+
     // 待确认 → 应用到卡片. The cards may have moved on since the preview, so the result is applied afresh.
     async function applyDraft(draftId, options = {}) {
         const state = getState();
         const index = (state.drafts || []).findIndex(draft => draft.id === draftId && draft.kind === blockTypes.FACTS);
         if (index < 0) return null;
         const draft = state.drafts[index];
-        let parsed;
-        const diagnostic = {};
-        try { parsed = parseFactCards(draft.content,diagnostic); }
-        catch (error) { toastr.warning?.(error.message, '整理事实'); return null; }
         const floorTo = Number.isInteger(draft.metadata?.factsFloorTo) ? draft.metadata.factsFloorTo : null;
         const floorFrom = Number.isInteger(draft.metadata?.factsFloorFrom) ? draft.metadata.factsFloorFrom : null;
         const sources = Array.isArray(draft.metadata?.factsSources) ? draft.metadata.factsSources : [];
@@ -1148,6 +1273,13 @@ export function createFactsController({
         const rawEvidence = Array.isArray(draft.metadata?.factsEvidence) ? draft.metadata.factsEvidence : null;
         const rawEvidenceFloors = Array.isArray(draft.metadata?.factsEvidenceFloors) ? draft.metadata.factsEvidenceFloors : null;
         const current = facts(state);
+        const draftSig = `${draft.id}|${draft.createdAt || ''}|${getHash(String(draft.content || ''))}`;
+        if (current.history.some(e => e.draftSig === draftSig && !e.undone)) {
+            draft.metadata = { ...(draft.metadata || {}), inputError: '这份草稿已经应用过，未重复写入。' };
+            saveState();
+            if (!options.silent) toastr.warning?.('这份草稿已经应用过，未重复写入。', '整理事实');
+            return null;
+        }
         const stale = (draft.metadata?.factsStamp && draft.metadata.factsStamp !== factStamp(current) ? '等待确认期间卡片已变化' : '') || staleSources(state, sources)
             || (isDeep ? staleDeepStages(state, deepReadStages) : '')
             || (isDeep && deepReadSources.length ? staleSources(state, deepReadSources) : '');
@@ -1166,29 +1298,72 @@ export function createFactsController({
         if (staleFloors.length && draft.metadata?.factsStamp) {
             const warning = '第 ' + staleFloors.join('、') + ' 楼原文有变化，未应用。请丢弃后重新对账。';
             draft.metadata.inputError = warning;
+            saveState();
             if (!options.silent) toastr.info?.('没有实际改动。' + warning, '整理事实');
-            return {changes:[], warnings:[warning], rejected:true};
+            return { changes: [], warnings: [warning], rejected: true };
         }
-        validatePlan(parsed,current,diagnostic,draft.metadata?.requireConfirmation);
+        let adapted;
+        const diagnostic = {};
+        try {
+            adapted = adaptAndValidate(draft.content, current, diagnostic, {
+                deep: isDeep,
+                requireConfirmation: draft.metadata?.requireConfirmation,
+                mode: options.mode || draft.metadata?.factsCompatMode || 'smart',
+            });
+        } catch (error) {
+            draft.metadata = { ...(draft.metadata || {}), inputError: error.message };
+            saveState();
+            if (!options.silent) toastr.warning?.(error.message, '整理事实');
+            return null;
+        }
+        const serializedQuarantined = serializeQuarantinedOps(adapted.quarantined);
+        if (adapted.verdict === 'partial_review' && serializedQuarantined.length && !options.acceptValidOnly) {
+            const refreshedPreview = previewUpdate(current, adapted.plan, {
+                floorFrom, floorTo, taskId: draft.metadata?.queueTaskId || null, sources, deep: isDeep,
+                deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, evidence, evidenceFloors, fingerprintForFloor: floorFingerprint,
+            });
+            const holdMsg = `仍有 ${serializedQuarantined.length} 条存疑操作未处理：请在下方编辑修正，或明确点击“仅应用有效部分”`;
+            draft.metadata = {
+                ...(draft.metadata || {}),
+                inputError: holdMsg,
+                factsPreview: refreshedPreview,
+                factsRepairs: adapted.repairs,
+                factsQuarantined: serializedQuarantined,
+                factsPartialReview: true,
+                factsValidCount: adapted.validOps.length,
+            };
+            saveState();
+            if (!options.silent) toastr.warning?.(holdMsg, '整理事实');
+            return null;
+        }
+        const parsed = adapted.plan;
         const nextFacts = structuredClone(current);
         const entry = applyFactsUpdate(nextFacts, parsed, { trigger: 'review', deep: isDeep, deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, floorFrom, floorTo, taskId: null, sources, mentionFloors: mentionFloorsFor(state, sources), evidence, evidenceFloors, fingerprintForFloor: floorFingerprint, now: now() });
+        if (entry) entry.draftSig = draftSig;
         validateAppliedPlan(entry, diagnostic);
+        if (entry && serializedQuarantined.length && options.acceptValidOnly) {
+            entry.warnings.push(`已按你的确认仅应用有效部分，跳过 ${serializedQuarantined.length} 条存疑操作：${serializedQuarantined.map(q => q.summary).slice(0, 3).join('；')}`);
+            entry.skippedQuarantined = serializedQuarantined.map(q => ({ path: q.path, type: q.type, summary: q.summary, reason: q.reason, code: q.code }));
+        }
         // The cards moved on while the result waited (another 整理, an edit): it was applied to the cards as they are now.
         if (entry && Number.isInteger(draft.metadata?.factsRevision) && draft.metadata.factsRevision !== revisionBefore) entry.warnings.push('卡片在审阅期间有改动，已按现在的卡片重新计算');
         if (entry && staleFloors.length) entry.warnings.push(`第 ${staleFloors.join('、')} 楼正文或回复版本在审阅期间已变化，基于该楼的自动裁决未应用，请重新核查`);
         pruneIntegrated(nextFacts, summaryEntries(state).map(item => item.item.hash));
-        await commitFacts(state, nextFacts, {removeDraft:draft});
+        await commitFacts(state, nextFacts, { removeDraft: draft });
         const sourceTask = state.taskQueue?.find(t => t.metadata?.factsDraftId === draftId);
         if (sourceTask) {
             delete sourceTask.metadata.factsDraftId;
-            recordResult(sourceTask,entry,'草稿已应用 · ' + summarizeFactsChanges(entry || {changes:[]}));
+            recordResult(sourceTask, entry, '草稿已应用 · ' + summarizeFactsChanges(entry || { changes: [] }), {
+                repairs: adapted.repairs.length,
+                quarantined: serializedQuarantined.length,
+            });
             saveState();
         }
         syncInjection();
         const finalWarnings = entry?.warnings?.length
             ? entry.warnings
             : (staleFloors.length ? [`第 ${staleFloors.join('、')} 楼正文或回复版本在审阅期间已变化，基于该楼的自动裁决未应用，请重新核查`] : []);
-        const hasRealMutation = !!(entry?.changes?.length || entry?.reflectionAfter || entry?.resolvedConflicts?.length);
+        const hasRealMutation = !!(entry?.changes?.length || entry?.reflectionAfter || entry?.resolvedConflicts?.length || entry?.conflicts?.length);
         if (!options.silent) {
             const msg = hasRealMutation
                 ? `已应用到卡片：${summarizeFactsChanges(entry)}。`
@@ -1315,7 +1490,7 @@ export function createFactsController({
         return current.settings;
     }
 
-    return { facts, checkMaterials, inspectSummaries, factStamp, pendingSummaries, unconsolidatedSummaries, pendingDeepStages, emptyPendingDeepStages, auditStaleEvidence, enqueueBatch, runBatch, maybeRun, maybeRunDeep, noteActivity, resume, clearIdle, onSummaryCommitted, runManual, runDeepManual, handleTaskResult, previewUpdate, applyDraft, discardDraft,
+    return { facts, checkMaterials, inspectSummaries, factStamp, pendingSummaries, unconsolidatedSummaries, pendingDeepStages, emptyPendingDeepStages, auditStaleEvidence, enqueueBatch, runBatch, maybeRun, maybeRunDeep, noteActivity, resume, clearIdle, onSummaryCommitted, runManual, runDeepManual, handleTaskResult, previewUpdate, reparseDraft, applyDraft, discardDraft,
         undoLast, updateSettings, saveCard, addCard, mergeInto, deleteCard, cardHistory, legacySummary, importLegacy, sourceSignature, blockedBatch, chatShorterThanProgress,
         openConflicts, resolveConflict, injectionBudget, noteInjection, lastInjection, lastRequest };
 }

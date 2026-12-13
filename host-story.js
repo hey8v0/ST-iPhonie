@@ -18,6 +18,7 @@ import { captureChronicle, storyTimeContext } from './core/story/memory/story-st
 import { getSummaryStatus, resolveSummaryGraph, summarySourceFloors } from './core/story/memory/summary-provenance.js';
 import { createSendTrim } from './core/story/features/send-trim.js';
 import { factsRecallHints } from './core/story/facts/recall.js';
+import { summarizeFactsChanges } from './core/story/facts/diff.js';
 import { deriveSceneFrame, resolveFloorStoryTime } from './core/story/facts/scene-frame.js';
 import { recallDisplayDetails } from './core/story/vector/recall-plan.js';
 import { createSummarySourceService } from './core/story/features/summary-source-service.js';
@@ -2667,6 +2668,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         inputError: String(draft.metadata?.inputError || ''),
         isMissing: draft.trigger === 'missing_summary' || draft.trigger === 'missing_summary_batch' || draft.metadata?.isMissingSummary === true || draft.metadata?.appendMode === 'missing_summary',
         isFacts: draft.kind === blockTypes.FACTS,
+        isPartialReview: Boolean(draft.metadata?.factsPartialReview),
+        factsValidCount: Number(draft.metadata?.factsValidCount) || 0,
+        factsPreviewSummary: draft.kind === blockTypes.FACTS && draft.metadata?.factsPreview ? summarizeFactsChanges(draft.metadata.factsPreview) : '',
+        factsRepairs: Array.isArray(draft.metadata?.factsRepairs) ? draft.metadata.factsRepairs : [],
+        factsQuarantined: Array.isArray(draft.metadata?.factsQuarantined) ? draft.metadata.factsQuarantined : [],
       };
     });
     const tasks = (state.taskQueue || []).slice(-30).map(task => ({
@@ -3658,7 +3664,21 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       }
       saveState();
       reviewResult.remainingCount = (state.drafts || []).length;
-    } else if (action === 'apply' && id) {
+    } else if (action === 'reparse' && id) {
+      const draft = (state.drafts || []).find(item => item.id === id && item.kind === blockTypes.FACTS);
+      if (!draft) throw new Error('找不到这条事实草稿');
+      const reparsed = factsController.reparseDraft(id, content !== undefined ? String(content) : undefined);
+      reviewResult = {
+        ok: Boolean(reparsed?.ok),
+        action: 'reparse',
+        beforeCount: reviewResult.beforeCount,
+        committedCount: 0,
+        remainingCount: (ensureState().drafts || []).length,
+        repairs: reparsed?.repairs || [],
+        quarantined: reparsed?.quarantined || [],
+        ...(reparsed?.error ? { error: reparsed.error } : {}),
+      };
+    } else if ((action === 'apply' || action === 'applyValid') && id) {
       const draft = (state.drafts || []).find(item => item.id === id);
       if (!draft) throw new Error('找不到这条草稿');
       if (content !== undefined) {
@@ -3667,7 +3687,10 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           draft.title = getBlockTitle(draft.content, draft.metadata?.suggestedTitle || summaryDraftService.getDefaultDraftTitle(draft.kind, state));
         }
       }
-      const applied = await commitDraft(draft.id, content !== undefined ? String(content) : null, { callerReportsFailure: true });
+      const applied = await commitDraft(draft.id, content !== undefined ? String(content) : null, {
+        callerReportsFailure: true,
+        ...(action === 'applyValid' ? { acceptValidOnly: true } : {}),
+      });
       const liveState = ensureState();
       const stillPending = (liveState.drafts || []).some(item => item.id === id);
       if (!applied || stillPending || isDetachedChatState(liveState)) {
@@ -3677,7 +3700,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       }
       reviewResult = {
         ok: true,
-        action: 'apply',
+        action,
         beforeCount: reviewResult.beforeCount,
         committedCount: 1,
         remainingCount: (liveState.drafts || []).length,
@@ -3778,7 +3801,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
             discarded:'草稿已移除，未应用到卡片', review:'已生成草稿，等待确认', failed:last.error || '整理失败，请查看任务', cancelled:'整理已取消',
             done:meta.result?.message || '任务已完成'}[status];
         return {taskId:last.id, groupId, requestId:meta.requestId, status, completed:completed.length, stats,
-            deep:!!meta.factsDeep, message:prefix + (message || last.label), parse:meta.parse, briefCount:meta.factsBriefCount || 0, included:meta.factsCardIds?.length || 0};
+            deep:!!meta.factsDeep, message:prefix + (message || last.label), parse:meta.parse, briefCount:meta.factsBriefCount || 0, included:meta.factsCardIds?.length || 0,
+            repairs: meta.factsRepairsCount || meta.parse?.repairs?.length || 0,
+            quarantined: meta.factsQuarantinedCount || meta.parse?.quarantinedCount || 0};
     }
 
     async function consolidateFacts({ deep = false, inspect = false } = {}) {

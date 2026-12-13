@@ -1559,7 +1559,7 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     storyTestModel?(kind: string): Promise<boolean>;
     storyFetchModels?(options?: { kind?: 'llm' | 'queryRewrite' | 'embedding' | 'rerank'; baseUrl?: string; apiKey?: string; viaTavern?: boolean; reuse?: boolean; embeddingProvider?: string }): Promise<{ models: string[]; recommended: string[]; notice: string }>;
     storyBackfill?(options?: { mode?: 'missing' | 'backfill'; range?: string; batchSize?: number }): Promise<Record<string, any>>;
-    storyReviewDraft?(options: { id?: string; action: 'apply' | 'applyAll' | 'discard' | 'discardAll' | 'edit' | 'regenerate'; content?: string }): Promise<Record<string, any>>;
+    storyReviewDraft?(options: { id?: string; action: 'apply' | 'applyValid' | 'applyAll' | 'discard' | 'discardAll' | 'edit' | 'reparse' | 'regenerate'; content?: string }): Promise<Record<string, any>>;
     storyQueueAction?(options: { action: 'pause' | 'resume' | 'stop' | 'retry' | 'reparse' | 'remove' | 'clearFinished'; taskId?: string }): Promise<Record<string, any>>;
     storyEditSummary?(options: { hash: string; title?: string; content?: string }): Promise<Record<string, any>>;
     storyCarryOverNewChat?(options?: { includeFacts?: boolean; includeSummaries?: boolean; includeJournal?: boolean; keepRecentMessages?: number; uncoveredMode?: 'carry' | 'stage'; summarizePending?: boolean }): Promise<Record<string, any>>;

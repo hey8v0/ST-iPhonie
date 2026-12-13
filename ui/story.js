@@ -1408,11 +1408,18 @@ export function storyApp(ctx) {
             <span class="story-card-title">${esc(dr.title)}</span>
             ${dr.range ? `<span class="story-pill">${esc(dr.range)}</span>` : ''}
           </div>
+          ${dr.isFacts && dr.factsPreviewSummary ? `<div class="story-draft-summary">有效改动：<strong>${esc(dr.factsPreviewSummary)}</strong></div>` : ''}
+          ${dr.isFacts && dr.factsRepairs?.length ? `<details class="story-draft-audit"><summary>已自动修复 ${dr.factsRepairs.length} 处格式问题</summary><ul>${dr.factsRepairs.slice(0, 12).map(r => `<li><code>${esc(r.path || '$')}</code> · ${esc(r.reason || `${r.from || ''} → ${r.to || ''}`)}</li>`).join('')}</ul></details>` : ''}
+          ${dr.isFacts && dr.factsQuarantined?.length ? `<div class="story-draft-quarantine"><strong>已隔离 ${dr.factsQuarantined.length} 条存疑操作（未自动写入）</strong><ul>${dr.factsQuarantined.slice(0, 12).map(q => `<li><strong>${esc(q.summary || q.path || '存疑项')}</strong>：${esc(q.reason || '需人工核对')}</li>`).join('')}</ul></div>` : ''}
           ${dr.inputError ? `<p style="margin:0;font-size:12px;color:var(--danger,#c43b52)">${esc(dr.inputError)}</p>` : ''}
           <textarea class="story-draft-textarea" data-draft-text rows="6" aria-label="编辑草稿内容">${esc(dr.content)}</textarea>
           <div class="story-draft-acts">
-            <button type="button" class="primary" data-draft-act="apply">保存应用</button>
-            ${!dr.isFacts ? '<button type="button" class="secondary" data-draft-act="regenerate">重生成</button>' : ''}
+            ${dr.isFacts && dr.factsQuarantined?.length
+              ? `<button type="button" class="primary" data-draft-act="applyValid">仅应用有效部分</button>
+                 <button type="button" class="secondary" data-draft-act="reparse">重新核对</button>
+                 <button type="button" class="secondary" data-draft-act="apply">保存应用</button>`
+              : `<button type="button" class="primary" data-draft-act="apply">保存应用</button>
+                 ${dr.isFacts ? '<button type="button" class="secondary" data-draft-act="reparse">重新核对</button>' : '<button type="button" class="secondary" data-draft-act="regenerate">重生成</button>'}`}
             <button type="button" class="danger" data-draft-act="discard">丢弃</button>
           </div>
         </div>`).join('') : '<div class="story-scene-box"><div>当前没有待确认草稿。</div></div>'}
@@ -1469,12 +1476,20 @@ export function storyApp(ctx) {
           const action = draftBtn.dataset.draftAct;
           if (action === 'discard' && !await ctx.confirm('丢弃这份剧情草稿？', '草稿和这次手动修改的内容都会移除。', {over: true})) return;
           if (action === 'regenerate' && !await ctx.confirm('重新生成这份草稿？', '生成完成后会换掉当前草稿和这次修改。', {over: true})) return;
+          if (action === 'applyValid' && !await ctx.confirm('仅应用有效部分？', '将写入已通过核验的有效改动，并跳过草稿中列出的存疑操作；来源进度会按本次结果推进。', {over: true})) return;
           if (!d.live) return;
           const res = await ctx.api.storyReviewDraft({ id, action, content });
           snap = res || loadSnapshot();
-          if (action === 'apply') {
+          if (action === 'apply' || action === 'applyValid') {
             if (res?.reviewResult?.ok && res?.reviewResult?.committedCount > 0) {
-              ctx.notify('草稿已保存到长期记忆');
+              ctx.notify(action === 'applyValid' ? '已应用有效部分并跳过存疑项' : '草稿已保存到长期记忆');
+            }
+          } else if (action === 'reparse') {
+            if (res?.reviewResult?.ok) {
+              const qCount = res.reviewResult.quarantined?.length || 0;
+              ctx.notify(qCount ? `本地核对完成：仍有 ${qCount} 条存疑项` : '本地核对通过，可以直接保存应用');
+            } else {
+              ctx.notify(res?.reviewResult?.error || '本地核对未通过，请检查 JSON 内容', { error: true });
             }
           } else {
             ctx.notify(action === 'regenerate' ? '草稿已重新生成' : '操作已完成');
@@ -2399,7 +2414,8 @@ export function storyApp(ctx) {
         <div>批量摘要进度 · ${d.cursor >= 0 ? '第 ' + d.cursor + ' 楼' : '尚未整理'}<br>上次整理 · ${d.lastRunAt ? esc(new Date(d.lastRunAt).toLocaleString()) : '暂无'}</div>
         ${recent ? '<div>' + (recent.deep ? '最近一次深度对账' : '最近一次普通整理') + '<br>' + esc(recent.message) + (recent.briefCount ? '<br>共 ' + recent.included + ' 张，其中 ' + recent.briefCount + ' 张仅提供简表' : '') +
           (stats && recent.completed ? '<br>新增 ' + stats.added + ' · 修改 ' + stats.edited + ' · 合并 ' + stats.merged + ' · 退场 ' + stats.retired : '') +
-          (recent.parse?.recovery?.length ? '<br>本地修复 · ' + esc(recent.parse.recovery.join('、')) : '') + '</div>' : ''}
+          (recent.parse?.recovery?.length ? '<br>本地修复 · ' + esc(recent.parse.recovery.join('、')) : '') +
+          (recent.quarantined ? '<br>隔离存疑 · ' + recent.quarantined + ' 项（在草稿中审核）' : '') + '</div>' : ''}
         <div class="story-fact-counts">${Object.entries(labels).map(([key,label])=>'<span>'+label+' '+(d.counts[key] || 0)+'</span>').join('')}</div>
         ${details ? '<details><summary>逐条查看材料</summary>' + details + '</details>' : ''}
       </div>`, [
