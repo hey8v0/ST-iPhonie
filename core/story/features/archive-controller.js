@@ -248,7 +248,7 @@ export function createArchiveController({
     }
     
     function getAutoHideRecentPlan(preserveRecent = defaultState.autoHideRecent.preserveRecent, state = ensureState()) {
-        const keep = Math.max(0, Number(preserveRecent || 0));
+        const keep = Math.max(2, Number(preserveRecent || 0));
         const managedSet = new Set(getFiniteMessageIds(state.autoHideRecent?.managedMessageIds || []));
         const sourceChat = getContext()?.chat || getChat() || [];
         const sourceIds = sourceChat
@@ -334,7 +334,7 @@ export function createArchiveController({
     
     async function applyAutoHideRecentBalance({ silent = false, confirm = false } = {}) {
         const state = ensureState();
-        const preserve = Math.max(0, Number(state.autoHideRecent?.preserveRecent ?? defaultState.autoHideRecent.preserveRecent));
+        const preserve = Math.max(2, Number(state.autoHideRecent?.preserveRecent ?? defaultState.autoHideRecent.preserveRecent));
         const { hideIds, restoreIds } = getAutoHideRecentPlan(preserve, state);
         if (!hideIds.length && !restoreIds.length) {
             const text = getAutoHideRecentPreviewText(preserve, state);
@@ -386,9 +386,9 @@ export function createArchiveController({
         }
     }
     
-    async function hideBeforeRecentMessages({ silent = false, fromAuto = false } = {}) {
+    async function hideBeforeRecentMessages({ silent = false, fromAuto = false, keep = null } = {}) {
         const state = ensureState();
-        if (!fromAuto) {
+        if (!fromAuto && keep == null) {
             readAutoHideRecentFieldsFromUi(state);
         }
         if (fromAuto) {
@@ -396,7 +396,7 @@ export function createArchiveController({
             return;
         }
         const fallbackPreserve = query('#bakemono-memory-preserve-recent-input').val();
-        const preserve = Math.max(0, Number(state.autoHideRecent?.preserveRecent ?? fallbackPreserve ?? 0));
+        const preserve = Math.max(2, Number(keep ?? state.autoHideRecent?.preserveRecent ?? fallbackPreserve ?? 0));
         const ids = getHideBeforeRecentIds(preserve);
         if (!ids.length) {
             const text = `无需隐藏：当前可见正文不超过 ${preserve} 楼。`;

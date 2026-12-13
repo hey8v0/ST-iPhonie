@@ -381,7 +381,8 @@ export interface TextPreset { id: string; name: string; url: string; model: stri
 export interface TextSettings { source: 'tavern' | 'custom'; active: string; presets: TextPreset[]; }
 /** 向量模型: an OpenAI-compatible Embeddings API; off = 记忆 searches locally. */
 export interface EmbedLimits { maxTokens?: number; maxBatch?: number; totalTokens?: number; dimensions?: number; inputFormat?: 'string' | 'array'; protocol?: 'ollama'; }
-export interface EmbedSettings { enabled: boolean; url: string; model: string; limits?: EmbedLimits; }
+export interface EmbedPreset { id: string; name: string; url: string; model: string; limits?: EmbedLimits; }
+export interface EmbedSettings { enabled: boolean; active: string; presets: EmbedPreset[]; url: string; model: string; limits?: EmbedLimits; }
 /** 记忆: batch = messages per 聊天摘要, stage = 摘要 per 阶段总结, epic = nodes per higher merge, recall = old pieces brought back, story = also into the story. */
 export interface MemoryOptions { enabled: boolean; batch: number; stage: number; epic: number; recall: number; story: boolean; /** extension prompt keys read as 更早的剧情 */ storyKeys: string[]; }
 /** A summary: level 0 聊天摘要, 1 阶段总结, 2+ 长期总览; coveredBy: the higher one it was merged into ('' = sent to the model). */
@@ -1169,6 +1170,10 @@ export interface BackendFacade {
     embedModels(draft?: Partial<EmbedSettings>): Promise<string[]>;
     /** Turns a test sentence into a vector; resolves with its size. */
     embedTest(draft?: Partial<EmbedSettings> & { advanced?: boolean }): Promise<number>;
+    /** The key of one embedding model preset (each preset keeps its own). */
+    setEmbedKey(id: string, key: string): void;
+    clearEmbedKey(id: string): void;
+    embedKeyHint(id: string): string;
     /** The key of one text model preset (each preset keeps its own). */
     setTextKey(id: string, key: string): void;
     clearTextKey(id: string): void;
@@ -1543,13 +1548,16 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     storyApplyMode?(mode: 'auto' | 'tagged' | 'manual'): Promise<Record<string, any>>;
     storyDisable?(): Promise<Record<string, any>>;
     storySaveSettings?(patch: Record<string, any>): Promise<Record<string, any>>;
-    storySavePreset?(options: { id?: string; name?: string; asGlobal?: boolean }): Promise<Record<string, any>>;
-    storyApplyPreset?(options: { id: string; asGlobal?: boolean }): Promise<Record<string, any>>;
+    storySavePreset?(options: { id?: string; name?: string; asGlobal?: boolean; styleOnly?: boolean; prompts?: Record<string, string> }): Promise<Record<string, any>>;
+    storyApplyPreset?(options: { id: string; asGlobal?: boolean; styleOnly?: boolean }): Promise<Record<string, any>>;
     storyDeletePreset?(id: string): Promise<Record<string, any>>;
     storyScan?(): Promise<Record<string, any>>;
     storyPreviewGeneration?(options?: { kind?: 'stage' | 'epic'; targetConfig?: Record<string, any> }): Record<string, any>;
     storyGenerate?(options?: { kind?: 'stage' | 'epic' | 'turn'; targetConfig?: Record<string, any>; mode?: string; batch?: boolean; from?: number; to?: number; count?: number; range?: string; includeCovered?: boolean; validOnly?: boolean; sourceMode?: string }): Promise<Record<string, any>>;
-    storyFetchModels?(options?: { kind?: 'llm' | 'embedding' | 'rerank'; baseUrl?: string; apiKey?: string; viaTavern?: boolean }): Promise<{ models: string[]; recommended: string[]; notice: string }>;
+    storyPreviewTags?(rules: Record<string, string>): Record<string, any>;
+    storySendPlan?(): string;
+    storyTestModel?(kind: string): Promise<boolean>;
+    storyFetchModels?(options?: { kind?: 'llm' | 'queryRewrite' | 'embedding' | 'rerank'; baseUrl?: string; apiKey?: string; viaTavern?: boolean; reuse?: boolean; embeddingProvider?: string }): Promise<{ models: string[]; recommended: string[]; notice: string }>;
     storyBackfill?(options?: { mode?: 'missing' | 'backfill'; range?: string; batchSize?: number }): Promise<Record<string, any>>;
     storyReviewDraft?(options: { id?: string; action: 'apply' | 'applyAll' | 'discard' | 'discardAll' | 'edit' | 'regenerate'; content?: string }): Promise<Record<string, any>>;
     storyQueueAction?(options: { action: 'pause' | 'resume' | 'stop' | 'retry' | 'remove' | 'clearFinished'; taskId?: string }): Promise<Record<string, any>>;

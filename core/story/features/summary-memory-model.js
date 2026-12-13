@@ -1,6 +1,6 @@
 import { isMemoryCurrent } from '../memory/story-state.js';
 import {resolveSummaryGraph, getSummaryStatus} from '../memory/summary-provenance.js';
-import { planStageInjection } from '../memory/stage-on-demand.js';
+import { planStageInjection, stagesForInjection } from '../memory/stage-on-demand.js';
 
 export function createSummaryMemoryModel({
     blockTypes,
@@ -98,10 +98,7 @@ export function createSummaryMemoryModel({
         const coveredStoryHashes = graph.coveredStoryHashes;
         const coveredStageHashes = getActiveCoveredStageHashes(state);
         const activeEpicHashes = new Set(getActiveEpicMemoryBlocks(state,graph).map(summary => summary.hash).filter(Boolean));
-        const epicCoveredStageHashes = getActiveCoveredStageHashes(state);
-        const stagePlan = planStageInjection(state, getStageMemoryBlocks(state,graph)
-            .filter(summary => isMemoryCurrent(state, summary,graph))
-            .filter(summary => !epicCoveredStageHashes.has(summary.hash)));
+        const stagePlan = planStageInjection(state, stagesForInjection(state, getStageMemoryBlocks(state, graph), coveredStageHashes));
         const stageInjectedHashes = new Set(stagePlan.always.map(summary => summary.hash));
         const stageOnDemandHashes = new Set(stagePlan.onDemand.map(summary => summary.hash));
         const storyInjectedHashes = new Set(state.memoryStrategy === memoryStrategies.GENERIC

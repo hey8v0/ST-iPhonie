@@ -760,7 +760,7 @@ export function createSummaryDraftService({
             after: summarizeCounts(committedState),
         });
         // Only a summary that reached the chat file counts; 整理事实 queues from here.
-        try { onSummaryCommitted?.(summary, draft); } catch (error) { console.warn('[剧情剪辑台] 保存后处理失败', error); }
+        try { await onSummaryCommitted?.(summary, draft, committedState, options); } catch (error) { console.warn('[剧情剪辑台] 保存后处理失败', error); }
         if (!options.silent) {
             renderWorkbenchScope(workbenchRenderScopes.DRAFTS, '草稿已确认保存。');
             const status = getSummaryStatus(committedState, summary);

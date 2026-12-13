@@ -7,6 +7,7 @@ import {withTimeout} from './request-timeout.js';
 // Each preset's key lives with the other keys (core/keys.js, engine 'llm', one line per preset) and never appears in
 // settings, requests shown to the user, or error messages.
 import {proxyAddress, noTavernProxy, unauthorizedBack} from './proxy-url.js';
+import {ARK_HOST_RE, ARK_CODING_RE, getArkModelCatalog, getRecentModels, mergeModelCandidates} from './llm-catalog.js';
 
 // idle: a streamed answer may go this long without sending anything (thinking counts as sending); whole: the longest
 // any request may take; timeout: an answer that is not streamed (it says nothing until it is done). Longer since 0.9.27
@@ -193,8 +194,8 @@ const thoughtOnly = finish => Error(finish === 'length'
 // 火山方舟 (checked 2026-10-06): no list of models (the browser's check for /models gets 404, so it cannot even ask),
 // and its error answers (a wrong key or model) carry no CORS header, so the browser cannot read them either: both look
 // like "cannot connect". Chatting itself is allowed from web pages.
-const ARK = /volces\.com|volcengine/i;
-const ARK_CODING = /volces\.com\/api\/coding/i;
+const ARK = ARK_HOST_RE;
+const ARK_CODING = ARK_CODING_RE;
 const ARK_MODEL = '火山方舟没有模型列表：在「模型」里直接填推理接入点 ID（ep- 开头）或模型名（比如 doubao-seed-1-6-250615），在火山方舟控制台的「在线推理」或「开通管理」里能看到';
 const ARK_CODING_MODEL = '火山方舟 Coding Plan 没有公开模型列表：请在「模型」里直接填套餐支持的模型名（如 ark-code-latest、doubao-seed-2.0-code 等，以火山方舟控制台为准），使用 Coding Plan 专属 API Key，连接方式建议选「经酒馆后端转发」或「使用酒馆连接配置」';
 const TAVERN_CHAT_URL = '/api/backends/chat-completions/generate';
@@ -376,15 +377,19 @@ export async function tavernProfileRequest({context, text, prompt, responseLengt
 }
 
 /** Model ids the API lists (GET /models, or POST /api/backends/chat-completions/status via tavern): for picking a model and checking the connection. Listing costs nothing. */
-export async function listModels({text, key, onModels, fetch: send = globalThis.fetch}) {
+export async function listModels({text, key, onModels, onCatalog, fetch: send = globalThis.fetch, purpose = 'chat'}) {
   const explicitProxy = !!proxyAddress(text.url);
   const viaTavern = text.proxy === true && !explicitProxy;
   const base = apiBase(text.url, false), viaProxy = explicitProxy;
+  const arkCatalog = getArkModelCatalog(base, purpose);
+  const recent = getRecentModels(base, purpose);
+  const fallbackCatalog = () => {
+    if (!arkCatalog) return null;
+    const merged = mergeModelCandidates(arkCatalog.models, recent);
+    onCatalog?.(arkCatalog);
+    return merged;
+  };
   let response, raw;
-  // Some APIs (火山方舟 among them) have no list of models: the model is written by hand then.
-  // 火山方舟 has none to read: said at once, without asking.
-  if (ARK_CODING.test(base)) throw Error('文字模型：' + ARK_CODING_MODEL);
-  if (ARK.test(base)) throw Error('文字模型：' + ARK_MODEL);
   const byHand = '这个接口读不出模型列表：在「模型」里直接填模型名就行（接口的文档或控制台里能找到）';
   try {
     await withTimeout(async signal => {
@@ -402,23 +407,57 @@ export async function listModels({text, key, onModels, fetch: send = globalThis.
       raw = await response.text();
     }, 60000);
   } catch (error) {
-    if (['AbortError', 'TimeoutError'].includes(error?.name)) throw Error('文字模型：读取模型列表等太久了，请稍后重试，或直接填写模型名');
+    if (['AbortError', 'TimeoutError'].includes(error?.name)) {
+      const cat = fallbackCatalog();
+      if (cat) return cat;
+      throw Error('文字模型：读取模型列表等太久了，请稍后重试，或直接填写模型名');
+    }
+    const cat = fallbackCatalog();
+    if (cat) return cat;
     if (viaTavern) throw Error('文字模型：经酒馆后端转发连不上这个接口。请确认酒馆正在运行且接口地址无误');
     if (viaProxy) throw Error('文字模型：经酒馆代理连不上这个接口。请确认酒馆正在运行、接口地址无误，且 config.yaml 里已开启 enableCorsProxy: true');
     throw Error('文字模型：连不上这个接口。可能是地址写错了，或者这个接口不允许网页直接访问（CORS），可以试试切换为「经酒馆后端转发」');
   }
   if ((viaProxy || viaTavern) && noTavernProxy(raw)) throw Error('文字模型：当前酒馆没有代理转发功能（例如 TauriTavern），请改回「浏览器直连」');
   if (!response.ok && /CORS proxy is disabled/i.test(raw)) throw failure(response.status, raw, key);
-  if (viaTavern && response.status === 404) throw Error('文字模型：当前酒馆没有后端转发接口，请改回「浏览器直连」或直接填写模型名');
-  if (response.status === 404 || response.status === 405) throw Error('文字模型：' + byHand);
-  if (!response.ok) throw failure(response.status, raw, key);
+  if (viaTavern && response.status === 404) {
+    const cat = fallbackCatalog();
+    if (cat) return cat;
+    throw Error('文字模型：当前酒馆没有后端转发接口，请改回「浏览器直连」或直接填写模型名');
+  }
+  if (response.status === 404 || response.status === 405) {
+    const cat = fallbackCatalog();
+    if (cat) return cat;
+    throw Error('文字模型：' + byHand);
+  }
+  if (!response.ok) {
+    if (![401, 403].includes(response.status)) {
+      const cat = fallbackCatalog();
+      if (cat) return cat;
+    }
+    throw failure(response.status, raw, key);
+  }
   let json;
-  try { json = JSON.parse(raw); } catch { throw Error('文字模型：' + byHand); }
-  if (viaTavern && json?.error) throw Error('文字模型：经酒馆转发读不到模型列表，请检查接口地址和密钥（也可以直接手填模型名）');
+  try { json = JSON.parse(raw); } catch {
+    const cat = fallbackCatalog();
+    if (cat) return cat;
+    throw Error('文字模型：' + byHand);
+  }
+  if (viaTavern && json?.error) {
+    const cat = fallbackCatalog();
+    if (cat) return cat;
+    throw Error('文字模型：经酒馆转发读不到模型列表，请检查接口地址和密钥（也可以直接手填模型名）');
+  }
   const list = Array.isArray(json?.data) ? json.data : Array.isArray(json?.models) ? json.models : Array.isArray(json) ? json : [];
-  if (!list.length) throw Error('文字模型：' + byHand);
+  if (!list.length) {
+    const cat = fallbackCatalog();
+    if (cat) return cat;
+    throw Error('文字模型：' + byHand);
+  }
   onModels?.(list);
-  return [...new Set(list.map(m => typeof m === 'string' ? m : m?.id || m?.name).filter(Boolean).map(String))].sort().slice(0, 500);
+  onCatalog?.({source: 'live'});
+  const live = [...new Set(list.map(m => typeof m === 'string' ? m : m?.id || m?.name).filter(Boolean).map(String))].sort().slice(0, 500);
+  return mergeModelCandidates(live, recent).slice(0, 500);
 }
 
 /** Only explicit upstream metadata; a model's self-description is never used as identification. */

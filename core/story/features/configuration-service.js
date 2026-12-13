@@ -237,6 +237,9 @@ export function createConfigurationService({
             generationTargets: structuredClone(state.generationTargets || defaultGenerationTargets),
             injection: {
                 enabled: !!state.injection.enabled,
+                memoryBudgetChars: Math.max(0, Math.round(Number(state.injection.memoryBudgetChars ?? 0) || 0)),
+                stageOnDemand: !!state.injection.stageOnDemand,
+                recentStages: Math.min(50, Math.max(1, Math.round(Number(state.injection.recentStages)) || 3)),
                 depth: Math.max(0, Number(state.injection.depth ?? defaultState.injection.depth)),
                 role: Number(state.injection.role ?? extensionPromptRoles.SYSTEM),
                 template: String(state.injection.template || defaultInjectionTemplate),

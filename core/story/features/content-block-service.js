@@ -1,3 +1,5 @@
+import { POST_REPLY_TAGS, stripPostReplyTags } from '../shared/text.js';
+
 export function createContentBlockService({
     documentRef,
     getState,
@@ -63,7 +65,12 @@ export function createContentBlockService({
 
         const includeTags = parseList(rules.includeTags);
         const excludeTags = parseList(rules.excludeTags);
-        const stripped = stripConfiguredTags(text, excludeTags);
+        const includeNames = new Set(includeTags.map(tag => parseTagRule(tag).name.toLowerCase()).filter(Boolean));
+        const builtInTags = POST_REPLY_TAGS.filter(tag => !includeNames.has(tag));
+        const cleanedBuiltIn = builtInTags.length === POST_REPLY_TAGS.length && !includeNames.has('i-tts') && !includeNames.has('tts')
+            ? stripPostReplyTags(text)
+            : stripConfiguredTags(text, builtInTags, { unpaired: true });
+        const stripped = stripConfiguredTags(cleanedBuiltIn, excludeTags);
         const mode = rules.mode === 'full' ? 'full' : 'tag';
 
         if (mode === 'tag') {

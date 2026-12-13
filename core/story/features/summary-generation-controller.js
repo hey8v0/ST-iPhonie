@@ -405,8 +405,13 @@ export function createSummaryGenerationController({
             if (targetConfig.batch) return generateEpicBatchTasks({ targetConfig });
         }
         const pool = selectEpicSourcePool({ stage: allStageTargets, epic: allMultiTargets }, targetConfig.sourceMode);
-        const targets = selectGenerationTargets(filterCovered(pool,options.automatic ? {} : targetConfig), targetConfig);
+        const candidates = filterCovered(pool, options.automatic ? { validOnly: true } : targetConfig);
+        const targets = options.automatic && options.sourceHashes
+            ? options.sourceHashes.map(hash => candidates.find(item => item.hash === hash)).filter(Boolean)
+            : selectGenerationTargets(candidates, targetConfig);
         const nextLevel = getNextMultiSummaryLevel(targets);
+        if (options.automatic && options.sourceHashes && (targets.length !== options.sourceHashes.length
+            || nextLevel !== options.sourceLevel + 1)) return;
         const sourcePoolSize = pool.length;
 
         if (!targets.length) {
@@ -460,6 +465,7 @@ export function createSummaryGenerationController({
                 sourceEnd: getSourceEnd(sourceMessageIds),
                 sourceSortKey: getSourceStart(sourceMessageIds),
                 level: nextLevel,
+                ...(options.automatic && nextLevel === 2 ? { keepRecentDetails: true } : {}),
                 selectionLabel: getTargetSelectionLabel('epic', targets.length, sourcePoolSize),
             },
         });

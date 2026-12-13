@@ -1,3 +1,20 @@
+import { getSummaryLevel, getSummaryLevelMeta } from '../summary/levels.js';
+
+export function mergeMode(auto) {
+    // Existing users reviewed long summaries even when chapters were saved automatically.
+    return auto.epicMode || (auto.mode === 'remind' ? 'remind' : 'draft');
+}
+
+export function mergeCandidates(stages, epics) {
+    const levels = new Map([[1, stages]]);
+    for (const item of epics) {
+        const level = Math.max(2, getSummaryLevel(item));
+        if (!levels.has(level)) levels.set(level, []);
+        levels.get(level).push(item);
+    }
+    return [...levels].sort(([a], [b]) => b - a);
+}
+
 export function createMemoryOrchestrator({
     ensureState,
     isBusy,
@@ -30,6 +47,7 @@ export function createMemoryOrchestrator({
     resumeFacts = () => {},
     consolidateFacts = () => {},
     getUnsummarizedStageBlocks = () => [],
+    getUnsummarizedMultiSummaryBlocks = () => [],
     generateEpicDraft = async () => null,
     // Chapters in story order (summary/target-selection.js).
     getSortedTargetBlocks = blocks => [...blocks],
@@ -40,46 +58,58 @@ export function createMemoryOrchestrator({
 } = {}) {
     const pendingAutoSummaries = new WeakSet();
     const pendingAutoEpics = new WeakSet();
-    // Chapters no 多次总结 covers pile up with the chat. At `epicAfterStages` the oldest are offered as one, a batch at a
-    // time, the way a 阶段总结 is offered: a reminder, or a draft that waits for the user. The latest two stay for their
-    // detail.
-    const epicKeepRecent = 2;
     async function maybeRunAutoEpic() {
         if (!isChatReady()) return;
         const state = ensureState();
         if (!state.automation?.enabled || state.automation.epicEnabled === false || pendingAutoEpics.has(state)) return;
         if (isBusy()) { onDeferredWhileBusy('多次总结等待前序任务完成'); return; }
-        const after = Math.max(3, Math.min(50, Math.round(Number(state.automation.epicAfterStages)) || 6));
-        const stages = getSortedTargetBlocks(getUnsummarizedStageBlocks() || []);
-        if (stages.length < after) return;
-        const older = stages.slice(0, stages.length - epicKeepRecent);
-        // As many as `epicAfterStages` leaves to merge, and only what one request can carry (two at least, or it is no
-        // merge). A long backlog goes batch by batch, the next once this one is saved; all of it at once would be longer
-        // than the model can read, and refused.
-        const batch = [], budget = getMaterialBudget();
-        let chars = 0;
-        for (const block of older.slice(0, Math.max(2, after - epicKeepRecent))) {
-            const length = String(block.content || '').length;
-            if (batch.length >= 2 && chars + length > budget) break;
-            batch.push(block);
-            chars += length;
-        }
-        const mode = state.automation.mode || defaultAutomation.mode;
-        const signature = getHash(JSON.stringify({ epic: batch.map(block => block.hash), mode }));
-        if (signature === state.automation.lastEpicSignature) return;
+        const count = Math.max(2, Math.min(50, Math.round(Number(state.automation.epicAfterStages)) || 6));
+        const mode = mergeMode(state.automation);
+        const levels = mergeCandidates(getUnsummarizedStageBlocks(), getUnsummarizedMultiSummaryBlocks());
+        // One request per pass, always with exactly the selected number of same-level children.
+        // Check from highest level down, skipping levels whose current batch is held, over budget,
+        // or already notified so an oversized higher level never starves lower-level merges.
+        const held = new Set([...(state.drafts || []), ...(state.taskQueue || [])
+            .filter(t => ['queued', 'running', 'failed'].includes(t.status))]
+            .filter(item => item.kind === 'epic').flatMap(item => item.sourceHashes || []));
+        const budget = getMaterialBudget();
+        const prevSigs = (state.automation.lastEpicSignatures && typeof state.automation.lastEpicSignatures === 'object')
+            ? state.automation.lastEpicSignatures
+            : {};
+        const recordSig = (level, signature) => {
+            state.automation.lastEpicSignature = signature;
+            state.automation.lastEpicSignatures = { ...prevSigs, [level]: signature };
+            prevSigs[level] = signature;
+            saveState();
+        };
         pendingAutoEpics.add(state);
         try {
-            if (mode === 'draft' || mode === 'commit_hide') {
-                const task = await generateEpicDraft({ automatic: true, targetConfig: { mode: 'oldest', count: batch.length } });
+            for (const [level, items] of levels) {
+                if (items.length < count) continue;
+                const batch = getSortedTargetBlocks(items).slice(0, count);
+                if (batch.some(b => held.has(b.hash))) continue;
+                const hashes = batch.map(b => b.hash);
+                const signature = getHash(JSON.stringify({ level, hashes, mode, budget }));
+                if (prevSigs[level] === signature || state.automation.lastEpicSignature === signature) continue;
+                const label = getSummaryLevelMeta(level).label;
+                if (batch.reduce((sum, b) => sum + String(b.content || '').length, 0) > budget) {
+                    const msg = `这 ${count} 段${label}超过单次输入上限，请调小合并数量或手动分批。`;
+                    renderWorkbenchScope(workbenchRenderScopes.AUTOMATION, msg);
+                    toastr.info(msg, '剧情');
+                    recordSig(level, signature);
+                    continue;
+                }
+                if (mode === 'remind') {
+                    toastr.info(`已有 ${items.length} 段${label}，可将最早 ${count} 段合并。`, '剧情');
+                    recordSig(level, signature);
+                    return;
+                }
+                const task = await generateEpicDraft({ automatic: true, sourceHashes: hashes, sourceLevel: level,
+                    targetConfig: { mode: 'oldest', count, sourceMode: level === 1 ? 'stage' : 'epic' } });
                 if (!task || ensureState() !== state) return;
-            } else {
-                renderWorkbenchScope(workbenchRenderScopes.AUTOMATION, `自动总结提醒：已有 ${stages.length} 段阶段总结没有合并成多次总结。`);
-                toastr.info(older.length > batch.length
-                    ? `阶段总结攒了 ${stages.length} 段，可以分批合并成多次总结，每批 ${batch.length} 段（生成时选“分批”）。`
-                    : `阶段总结攒了 ${stages.length} 段，可以把最早的 ${batch.length} 段合并成多次总结。`, '剧情剪辑台');
+                recordSig(level, signature);
+                return;
             }
-            state.automation.lastEpicSignature = signature;
-            saveState();
         } finally {
             pendingAutoEpics.delete(state);
         }
@@ -121,7 +151,7 @@ export function createMemoryOrchestrator({
 
         pendingAutoSummaries.add(state);
         try {
-            if (state.automation.mode === 'draft' || state.automation.mode === 'commit_hide') {
+            if (state.automation.mode === 'draft' || state.automation.mode === 'commit_hide' || state.automation.mode === 'commit') {
                 const task = await generateStageDraft({ automatic: true });
                 // Validation/refusal before enqueue must not consume this trigger.
                 if (!task || ensureState() !== state) return;

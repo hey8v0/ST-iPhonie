@@ -90,6 +90,7 @@ export function createGlobalSettingsService({
                 migrateEpicPromptTimeSpan,
             });
             if (preset.id === defaultGenericPromptPreset.id) {
+                preset.name = defaultGenericPromptPreset.name;
                 preset.story = defaultGenericStoryGenerationPrompt;
                 preset.missing = defaultMissingSummaryPrompt;
                 preset.stage = defaultGenericStageGenerationPrompt;
@@ -104,6 +105,7 @@ export function createGlobalSettingsService({
                 preset.stageSourceMode = defaultGenericPromptPreset.stageSourceMode;
             }
             if (preset.id === defaultPromptPreset.id) {
+                preset.name = defaultPromptPreset.name;
                 preset.story = defaultStoryGenerationPrompt;
                 preset.missing = defaultMissingSummaryPrompt;
                 preset.stage = defaultStageGenerationPrompt;

@@ -654,7 +654,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     hideFastScroll();
     // The page an app draws next comes in from the left (ui/common.js).
     screen.dataset.navBack = String(Date.now());
-    if (sheet) { sheet.close(null); return; }
+    if (sheet) { if (!sheet.onBack?.()) sheet.close(null); return; }
     if (locked) { unlock(); return; }
     if (active && views.get(active)?.back?.()) return;
     if (returnStack.length) {

@@ -1,3 +1,5 @@
+export { getArkModelCatalog, getRecentModels, rememberRecentModel, mergeModelCandidates } from '../../llm-catalog.js';
+
 export function normalizeCustomApiBaseUrl(value) {
     return String(value || '').trim().replace(/\/+$/, '');
 }

@@ -202,7 +202,7 @@ export function createSummaryTaskQueue({
                     // An automatic task whose source moved on (a reroll, an edit) is dropped without a draft and
                     // without pausing the queue: the next automatic run picks the material again from the chat.
                     // 整理事实 started by count or by idle time is automatic in the same sense; a manual one waits.
-                    const automatic = task.trigger === 'auto' || /^facts_(auto|idle|deep)$/.test(String(task.trigger || ''));
+                    const automatic = task.trigger === 'auto' || /^facts_(auto|idle|stage|deep)$/.test(String(task.trigger || ''));
                     try { if(inputSnapshot)summarySources?.validate(inputSnapshot,state); }
                     catch(error) { throw classifySourceValidationError(error, { task, automatic, stage: 'pre_request_validate', state }); }
                     const sourceSignature = getTaskSourceSignature(task);
@@ -315,28 +315,50 @@ export function createSummaryTaskQueue({
                         throw new Error(`${inputError}；生成结果已保留为草稿，请从失效的下层材料重建。`);
                     }
                     saveState();
-                    if (task.trigger === 'auto' && state.automation.mode === 'commit_hide' && task.kind === blockTypes.STAGE) {
-                        const summary = await commitDraft(draft.id, draft.content, { silent: true });
+                    const autoCommitOn = task.kind === blockTypes.EPIC
+                        ? state.automation.epicMode === 'commit'
+                        : ['commit_hide', 'commit'].includes(state.automation.mode) || (!state.automation.mode && state.automation.autoCommit === true);
+                    const shouldHideOnCommit = state.automation.hideOnCommit !== undefined
+                        ? Boolean(state.automation.hideOnCommit)
+                        : state.automation.mode === 'commit_hide';
+                    if (task.trigger === 'auto' && autoCommitOn && (task.kind === blockTypes.STAGE || task.kind === blockTypes.EPIC)) {
+                        const summary = await commitDraft(draft.id, draft.content, { silent: true, fromQueue: true });
                         if (!isCurrentRun()) return;
                         if (!summary) throw new Error('草稿尚未保存，已停止覆盖和自动隐藏；请检查来源状态。');
                         autoCommitted += 1;
-                        const preserveRecent = Math.max(0, Number(state.automation.autoHidePreserveRecent ?? defaultAutomation.autoHidePreserveRecent));
-                        task.metadata = {
-                            ...(task.metadata || {}),
-                            autoCommitted: true,
-                            autoHiddenPreserveRecent: preserveRecent,
-                        };
-                        const hiddenBefore = new Set(state.hiddenMessageIds || []);
-                        const hiddenIds = await hideCoveredMessages({ confirm: false, preserveRecent, silent: true }) || [];
-                        if (!isCurrentRun()) return;
-                        const newlyHiddenIds = hiddenIds.filter(id => !hiddenBefore.has(id));
-                        recordAutoSummaryTransaction({
-                            task,
-                            summary,
-                            hiddenMessageIds: newlyHiddenIds,
-                            preserveRecent,
-                        });
-                        toastr.info(`自动阶段总结已保存进长期记忆，并已隐藏被覆盖楼层（保留最近 ${preserveRecent} 楼）。`, '剧情剪辑台');
+                        if (task.kind === blockTypes.STAGE) {
+                            const preserveRecent = Math.max(2, Math.round(Number(state.automation.autoHidePreserveRecent ?? defaultAutomation.autoHidePreserveRecent) || 2));
+                            task.metadata = {
+                                ...(task.metadata || {}),
+                                autoCommitted: true,
+                                autoHiddenPreserveRecent: shouldHideOnCommit ? preserveRecent : null,
+                            };
+                            let newlyHiddenIds = [];
+                            if (shouldHideOnCommit) {
+                                const hiddenBefore = new Set(state.hiddenMessageIds || []);
+                                const hiddenIds = await hideCoveredMessages({ confirm: false, preserveRecent, silent: true }) || [];
+                                if (!isCurrentRun()) return;
+                                newlyHiddenIds = hiddenIds.filter(id => !hiddenBefore.has(id));
+                            }
+                            recordAutoSummaryTransaction({
+                                task,
+                                summary,
+                                hiddenMessageIds: newlyHiddenIds,
+                                preserveRecent: shouldHideOnCommit ? preserveRecent : 0,
+                            });
+                            toastr.info(
+                                shouldHideOnCommit
+                                    ? `自动阶段总结已保存进长期记忆，并已隐藏被覆盖楼层（保留最近 ${preserveRecent} 楼）。`
+                                    : '自动阶段总结已保存进长期记忆。',
+                                '剧情剪辑台',
+                            );
+                        } else {
+                            task.metadata = {
+                                ...(task.metadata || {}),
+                                autoCommitted: true,
+                            };
+                            toastr.info('自动多次总结已保存进长期记忆。', '剧情剪辑台');
+                        }
                     } else {
                         createdDrafts += 1;
                     }
@@ -380,9 +402,9 @@ export function createSummaryTaskQueue({
             const message = state.taskQueuePaused
                 ? createdDrafts ? '队列已暂停，已生成的草稿保留；请先核对任务来源状态。' : '队列已暂停，本次没有生成草稿，请查看任务进度与失败原因。'
                 : autoCommitted && !createdDrafts
-                ? `任务队列处理完成，已自动保存 ${autoCommitted} 个阶段总结并收纳旧楼层。`
+                ? `任务队列处理完成，已自动保存 ${autoCommitted} 份总结。`
                 : autoCommitted
-                    ? `任务队列处理完成，已自动保存 ${autoCommitted} 个阶段总结，另有 ${createdDrafts} 个草稿待确认。`
+                    ? `任务队列处理完成，已自动保存 ${autoCommitted} 份总结，另有 ${createdDrafts} 个草稿待确认。`
                     : createdDrafts ? '任务队列处理完成，生成结果已进入草稿箱。'
                     : handled ? '任务队列处理完成。' : '本次没有生成草稿，请查看任务中的失败原因。';
             renderWorkbenchScope(workbenchRenderScopes.DRAFTS, message);

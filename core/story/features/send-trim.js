@@ -12,7 +12,7 @@ const trimTypes = new Set(['normal', 'regenerate', 'swipe', 'continue', 'imperso
 export function createSendTrim({ ensureState, getChat, resolveSummaryGraph, summarySourceFloors, blockTypes, parseList, stripConfiguredTags, extractConfiguredTagBlocks, getInjectionSummaryPlan = null }) {
     const settingsOf = state => {
         const own = state.sendTrim || {};
-        return { skip: own.skipCovered === true, strip: own.stripBlocks === true, keepRecent: Math.max(2, Math.min(200, Math.round(Number(own.keepRecent)) || defaultKeepRecent)) };
+        return { skip: own.skipCovered === true, strip: own.stripBlocks !== false, keepRecent: Math.max(2, Math.min(200, Math.round(Number(own.keepRecent)) || defaultKeepRecent)) };
     };
     // A covered floor, or its block, may go only when its summary reaches the model.
     const summariesSent = state => state.injection?.enabled !== false && (!state.injection?.template || String(state.injection.template).includes('{{memory}}'));

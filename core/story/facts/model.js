@@ -29,7 +29,7 @@ export const factFieldHints = Object.freeze({
 });
 export const factConfidenceLevels = Object.freeze(['fact', 'claim', 'guess']);
 export const factConfidenceLabels = Object.freeze({ fact: '实锤', claim: '自述', guess: '推测' });
-export const factSettingKeys = Object.freeze(['version', 'enabled', 'auto', 'deepAuto', 'review', 'everySummaries', 'idleMinutes', 'budgetAuto', 'budgetRatio', 'budgetChars', 'maxCards', 'recentFloors', 'materialChars', 'injectReflection', 'injectAutoDepth', 'injectDepth']);
+export const factSettingKeys = Object.freeze(['version', 'enabled', 'auto', 'deepAuto', 'review', 'stageOnly', 'everySummaries', 'idleMinutes', 'budgetAuto', 'budgetRatio', 'budgetChars', 'maxCards', 'recentFloors', 'materialChars', 'injectReflection', 'injectAutoDepth', 'injectDepth']);
 
 // settings.version 2: on by default (v1.32.0). Settings saved before that carry no version and get the new default once.
 // settings.version 3: the injection budget follows the model's context (v1.40.0).
@@ -112,7 +112,7 @@ export function normalizeFactSettings(value) {
     const budgetAuto = version >= 3 ? source.budgetAuto !== false : !(Number(source.budgetChars) && Number(source.budgetChars) !== 6000);
     const depth = source.injectDepth === '' || source.injectDepth == null ? NaN : Number(source.injectDepth);
     return { version: factSettingsVersion, enabled: version >= 2 ? !!source.enabled : defaults.enabled, auto: source.auto !== false, deepAuto: source.deepAuto !== false, review: !!source.review,
-        everySummaries: number('everySummaries', 1, 50), idleMinutes: 0,
+        stageOnly: !!source.stageOnly, everySummaries: number('everySummaries', 1, 50), idleMinutes: 0,
         budgetAuto, budgetRatio: number('budgetRatio', 1, 30),
         budgetChars: number('budgetChars', 500, 60000), maxCards: number('maxCards', 5, 200), recentFloors: number('recentFloors', 1, 50),
         materialChars: number('materialChars', 2000, 120000), injectReflection: source.injectReflection !== false,

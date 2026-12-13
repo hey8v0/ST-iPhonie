@@ -32,6 +32,8 @@ import { migrateBuiltInInjectionDefaults, normalizeInjectionMemoryBody, normaliz
 import { dedupeByHash, unique } from './core/story/shared/collections.js';
 import { migrateBuiltInStructuredPrompt, migrateEpicPromptTimeSpan, migrateStagePromptTimeSpan, renderGenerationPrompt, stripPostProcessNoise } from './core/story/shared/prompt-utils.js';
 import { countKeywordHits, extractAllTaggedBlocks, extractConfiguredTagBlocks, extractTaggedContent, filterTextByConfiguredTags, getHash, matchesAnyKeyword, parseList, parseTagRule, removeExactTextBlock, stripConfiguredTags, stripPostReplyTags, stripTableEditTags } from './core/story/shared/text.js';
+import { previewTags } from './core/story/shared/tag-preview.js';
+import { resolveSearchEndpoint } from './core/story/vector/search-endpoint.js';
 import { parseMissingSummaryBatchResult } from './core/story/summary/draft-parser.js';
 import { embedSpaceKey, normalizeEmbedLimits, rememberEmbeddingModels } from './core/embed.js';
 import { getMultiSummaryLabel, getNextMultiSummaryLevel, getSummaryKindLabel, getSummaryLevel, isActiveSummary } from './core/story/summary/levels.js';
@@ -44,7 +46,7 @@ import { formatSourceRange, getBlockSortKey, getFiniteMessageIds, getSourceEnd, 
 import { defaultGenerationTargets, findTargetContinuityGaps, getSortedTargetBlocks, parseLooseNumberRange, partitionGenerationTargets, selectGenerationTargets } from './core/story/summary/target-selection.js';
 import { cosineSimilarity, createLocalEmbedding } from './core/story/vector/math.js';
 import { computeHybridRerankScore, selectHybridCandidates } from './core/story/vector/hybrid-retrieval.js';
-import { buildTavernCustomRequest, extractCustomModelIds, extractEmbeddingModelCandidates, extractRerankModelCandidates, formatApiFailure, getCustomChatCompletionsUrl, getCustomEmbeddingsUrl, getCustomModelsUrl, getCustomRerankUrl, getQianfanPersonalModelCatalog, normalizeCustomApiBaseUrl, tavernModelsUrl } from './core/story/vector/provider-config.js';
+import { buildTavernCustomRequest, extractCustomModelIds, extractEmbeddingModelCandidates, extractRerankModelCandidates, formatApiFailure, getArkModelCatalog, getCustomChatCompletionsUrl, getCustomEmbeddingsUrl, getCustomModelsUrl, getCustomRerankUrl, getQianfanPersonalModelCatalog, getRecentModels, mergeModelCandidates, normalizeCustomApiBaseUrl, rememberRecentModel, tavernModelsUrl } from './core/story/vector/provider-config.js';
 import { extractChatCompletionText, parseVectorQueryRewritePayload } from './core/story/vector/query-parser.js';
 import { compactEmbedding, getClippedVectorText, slimVectorMemoryForSave } from './core/story/vector/storage.js';
 import { createSummaryMemoryModel } from './core/story/features/summary-memory-model.js';
@@ -56,7 +58,7 @@ import { createThemeSchema } from './core/story/theme/theme-schema.js';
 import { createPresetRegistry } from './core/story/features/preset-registry.js';
 import { createInjectionService } from './core/story/features/injection-service.js';
 import { createArchiveController } from './core/story/features/archive-controller.js';
-import { createMemoryOrchestrator } from './core/story/features/memory-orchestrator.js';
+import { createMemoryOrchestrator, mergeMode } from './core/story/features/memory-orchestrator.js';
 import { createVectorAutoRecall } from './core/story/features/vector-auto-recall.js';
 import { createTurnProcessingController } from './core/story/features/turn-processing-controller.js';
 import { shouldRunTurnProcessing } from './core/story/features/turn-trigger-policy.js';
@@ -965,11 +967,15 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   const {
     applyGlobalActiveConfigToState,
     getActiveGlobalConfig,
+    getAreaPresets,
     getPromptPresets,
+    getSelectedAreaPresetId,
     getSelectedPromptPresetId,
     isBuiltInPresetId,
+    makeAreaPresetId,
     makePresetId,
     setActiveGlobalConfig,
+    setSelectedAreaPresetId,
     setSelectedPromptPresetId,
     syncGlobalActiveConfigToState,
   } = presetRegistry;
@@ -1337,6 +1343,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     getCustomChatCompletionsUrl,
     extractChatCompletionText,
     rewriteWithTavern: generateViaPhone,
+    rewriteWithStory: opts => callGenerationModel({ ...opts, requestKind: 'rewrite' }),
     parseVectorQueryRewritePayload,
     getClippedVectorText,
     computeHybridRerankScore,
@@ -1668,7 +1675,18 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     extractConfiguredSegments,
     removeExactTextBlock,
     confirm: async () => true,
-    onSummaryCommitted: summary => factsController.onSummaryCommitted(summary),
+    onSummaryCommitted: async (summary, draft, owner, options) => {
+      if (owner !== ensureState() || isDetachedChatState(owner)) return;
+      const stage = summary.type === blockTypes.STAGE;
+      if (stage || summary.type === blockTypes.EPIC) scheduleMergeCheck(owner);
+      factsController.onSummaryCommitted(summary);
+      // The automatic queue owns its own hide/undo transaction.
+      if (stage && !options.fromQueue && owner.automation?.hideOnCommit && owner === ensureState()) {
+        try {
+          await hideCoveredMessages({ confirm: false, silent: true, preserveRecent: owner.automation.autoHidePreserveRecent ?? 2 });
+        } catch (error) { toastrAdapter.warning('总结已保存，隐藏旧楼失败，请在楼层管理中重试。'); }
+      }
+    },
     applyFactsDraft: (draftId, options) => factsController.applyDraft(draftId, options),
     isChatReady,
     captureOwnership: captureCurrentOwnership,
@@ -1844,8 +1862,23 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     }
   }
 
+  let mergeTimer;
+  function scheduleMergeCheck(owner) {
+    clearTimeout(mergeTimer);
+    mergeTimer = setTimeout(async () => {
+      if (disposed || !isActivated() || !chatGate.isReady() || owner !== ensureState() || isConflicted()) return;
+      try { await memoryOrchestrator.maybeRunAutoEpic(); }
+      catch (error) { toastrAdapter.warning(error?.message || '长期总结暂未合并'); }
+    }, 300);
+  }
+
+  function validMaterials(items) {
+    const state = ensureState(), graph = resolveSummaryGraph(state);
+    return items.filter(item => getSummaryStatus(state, item, graph).valid);
+  }
   const memoryOrchestrator = createMemoryOrchestrator({
-    getUnsummarizedStageBlocks,
+    getUnsummarizedStageBlocks: () => validMaterials(getUnsummarizedStageBlocks()),
+    getUnsummarizedMultiSummaryBlocks: () => validMaterials(getUnsummarizedMultiSummaryBlocks()),
     generateEpicDraft,
     getSortedTargetBlocks,
     getMaterialBudget: summaryMaterialChars,
@@ -1894,16 +1927,17 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   function detectMode(state) {
     if (!state) return STORY_MODES.TAGGED;
-    if (state.workflowMode === workflowModes.BAKEMONO || state.memoryStrategy === memoryStrategies.BAKEMONO) {
-      return STORY_MODES.TAGGED;
-    }
-    if (!state.turnSummary?.enabled && !state.inlineGeneration?.summaryEnabled && !state.automation?.autoSummary && !state.facts?.settings?.auto) {
-      return STORY_MODES.MANUAL;
-    }
-    return STORY_MODES.AUTO;
+    if (state.inlineGeneration?.summaryEnabled) return 'inline';
+    if (state.turnSummary?.enabled) return STORY_MODES.AUTO;
+    if (state.automation?.summarySource === 'existing') return STORY_MODES.TAGGED;
+    if (state.automation?.summarySource === 'manual') return STORY_MODES.MANUAL;
+    return state.workflowMode === workflowModes.BAKEMONO || state.memoryStrategy === memoryStrategies.BAKEMONO
+      ? STORY_MODES.TAGGED : STORY_MODES.MANUAL;
   }
 
   function applyModeToState(state, mode) {
+    state.automation.summarySource = mode === STORY_MODES.MANUAL ? 'manual' : mode === STORY_MODES.TAGGED ? 'existing' : 'independent';
+    state.scanRules.mode = 'tag';
     if (mode === STORY_MODES.TAGGED) {
       state.workflowMode = workflowModes.BAKEMONO;
       state.memoryStrategy = memoryStrategies.BAKEMONO;
@@ -1912,7 +1946,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       state.turnSummary = { ...state.turnSummary, enabled: false, auto: false };
       delete state.turnSummary.mode;
       state.inlineGeneration = { ...state.inlineGeneration, summaryEnabled: false, tableEnabled: false };
-      state.automation = { ...state.automation, enabled: true, autoSummary: true, mode: state.automation?.mode || 'draft' };
+      state.automation = { ...state.automation, enabled: true, autoSummary: true, autoCommit: true, mode: 'commit', hideOnCommit: false, epicEnabled: true, epicMode: 'commit' };
       state.injection = { ...state.injection, enabled: true };
       state.sendTrim = { ...state.sendTrim, skipCovered: true, stripBlocks: true };
       factsController.facts(state).settings.enabled = true;
@@ -1920,13 +1954,14 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     } else if (mode === STORY_MODES.MANUAL) {
       state.workflowMode = workflowModes.GENERIC;
       state.memoryStrategy = memoryStrategies.GENERIC;
-      state.stageSourceMode = stageSourceModes.BACKFILL;
+      state.stageSourceMode = stageSourceModes.SUMMARIES;
       state.outputMode = outputModes.PLAIN;
       state.turnSummary = { ...state.turnSummary, enabled: false, auto: false };
       delete state.turnSummary.mode;
       state.inlineGeneration = { ...state.inlineGeneration, summaryEnabled: false, tableEnabled: false };
       state.automation = { ...state.automation, enabled: false, autoSummary: false, autoCommit: false };
       state.injection = { ...state.injection, enabled: true };
+      state.vectorMemory.enabled = false;
       factsController.facts(state).settings.enabled = true;
       factsController.facts(state).settings.auto = false;
       factsController.facts(state).settings.deepAuto = false;
@@ -1945,7 +1980,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       };
       delete state.turnSummary.mode;
       state.inlineGeneration = { ...state.inlineGeneration, summaryEnabled: false, tableEnabled: false };
-      state.automation = { ...state.automation, enabled: true, autoSummary: true, autoCommit: true, mode: 'commit_hide' };
+      state.automation = { ...state.automation, enabled: true, autoSummary: true, autoCommit: true, mode: 'commit', hideOnCommit: false, epicMode: 'commit' };
       state.injection = { ...state.injection, enabled: true };
       state.sendTrim = { ...state.sendTrim, skipCovered: true, stripBlocks: true };
       const f = factsController.facts(state);
@@ -2042,6 +2077,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     recordStoryDiagnostic('chat_changed_hook');
     // Immediately cancel timers, in-flight requests, and stale prompts from the previous chat to prevent cross-chat leakage.
     clearTimeout(foregroundResumeTimer); foregroundResumeTimer = null;
+    clearTimeout(mergeTimer);
     clearTimeout(metadataSaveTimer); metadataSaveTimer = null; metadataSaveTimerOwner = null;
     foregroundResumeWhenIdle = false;
     factsController.clearIdle?.();
@@ -2102,6 +2138,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         capturedLastPrompt = null;
         lastVerifiedSnapshot = null;
         clearTimeout(foregroundResumeTimer); foregroundResumeTimer = null;
+    clearTimeout(mergeTimer);
         clearTimeout(metadataSaveTimer); metadataSaveTimer = null;
         foregroundResumeWhenIdle = false;
         factsController.clearIdle?.();
@@ -2211,6 +2248,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     clearTimeout(emitTimer); emitTimer = null;
     clearTimeout(metadataSaveTimer); metadataSaveTimer = null; metadataSaveTimerOwner = null;
     clearTimeout(foregroundResumeTimer); foregroundResumeTimer = null;
+    clearTimeout(mergeTimer);
     for (const id of factsTimers) clearTimeout(id);
     factsTimers.clear();
     cancelAutoHideRecent?.();
@@ -2354,6 +2392,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       id: p.id,
       name: p.name || '未命名预设',
       builtIn: isBuiltInPresetId(p.id),
+      ...(isBuiltInPresetId(p.id) ? { prompts: { story:p.story, missing:p.missing, stage:p.stage, epic:p.epic, facts:defaultFactsPrompt, summaryLength:'balanced' } } : {}),
       updatedAt: p.updatedAt || '',
     }));
     const active = getActiveGlobalConfig();
@@ -2363,6 +2402,37 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       hasGlobalConfig: Boolean(active),
       activeName: active?.name || '',
     };
+  }
+
+  function listStylesMeta() {
+    ensureGlobalSettings();
+    const builtIns = (getPromptPresets() || [])
+      .filter(p => isBuiltInPresetId(p.id))
+      .map(p => ({
+        id: p.id,
+        name: p.name || '内置风格',
+        builtIn: true,
+        prompts: { story: p.story, missing: p.missing, stage: p.stage, epic: p.epic, facts: defaultFactsPrompt, summaryLength: 'balanced' },
+        updatedAt: p.updatedAt || '',
+      }));
+    const customs = (getAreaPresets(areaPresetScopes.PROMPTS) || []).map(p => ({
+      id: p.id,
+      name: p.name || '未命名风格',
+      builtIn: false,
+      prompts: {
+        story: p.prompts?.story || p.story || '',
+        missing: p.prompts?.missing || p.missing || '',
+        stage: p.prompts?.stage || p.stage || '',
+        epic: p.prompts?.epic || p.epic || '',
+        facts: p.prompts?.facts || p.facts || '',
+        summaryLength: p.prompts?.summaryLength || p.summaryLength || 'balanced',
+      },
+      updatedAt: p.updatedAt || '',
+    }));
+    const list = [...builtIns, ...customs];
+    const picked = getSelectedAreaPresetId(areaPresetScopes.PROMPTS);
+    const selectedId = list.some(item => item.id === picked) ? picked : (builtIns.find(item => item.id === defaultGenericPromptPreset.id)?.id || list[0]?.id || '');
+    return { list, selectedId };
   }
 
   function isRawStoredStateForeign(rawStored, ctx, rawMeta, chatList) {
@@ -2591,6 +2661,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       mode: detectMode(state),
       hasGlobalConfig: presetsMeta.hasGlobalConfig,
       presets: presetsMeta,
+      styles: listStylesMeta(),
       carryCapsule: getCarryOverCapsuleSummary(ctx, state),
       busy: Boolean(isBusy || syncing),
       status: syncing
@@ -2640,7 +2711,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         toRestoreCount: hidePlan?.restoreIds?.length || 0,
         sendTrimSkipCovered: state.sendTrim?.skipCovered === true,
         sendTrimStripBlocks: state.sendTrim?.stripBlocks === true,
-        sendTrimKeepRecent: state.sendTrim?.keepRecent ?? defaultState.sendTrim?.keepRecent ?? 10,
+        sendTrimKeepRecent: state.sendTrim?.keepRecent ?? defaultState.sendTrim?.keepRecent ?? 4,
       },
       facts: {
         enabled: !!factsData.settings?.enabled,
@@ -2748,16 +2819,19 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         turnSummary: clone(state.turnSummary || defaultState.turnSummary),
         inlineGeneration: clone(state.inlineGeneration || defaultState.inlineGeneration),
         automation: {
-          enabled: Boolean(state.automation?.enabled ?? state.automation?.autoSummary),
+        summarySource: state.automation?.summarySource,
+        epicMode: mergeMode(state.automation || {}),
+        enabled: Boolean(state.automation?.enabled ?? state.automation?.autoSummary),
           autoSummary: Boolean(state.automation?.enabled ?? state.automation?.autoSummary),
           mode: state.automation?.mode || (state.automation?.autoCommit ? 'commit_hide' : defaultAutomation.mode),
-          autoCommit: state.automation?.mode ? state.automation.mode === 'commit_hide' : !!state.automation?.autoCommit,
+          autoCommit: state.automation?.mode ? ['commit_hide', 'commit'].includes(state.automation.mode) : !!state.automation?.autoCommit,
+          hideOnCommit: state.automation?.hideOnCommit !== undefined ? !!state.automation.hideOnCommit : state.automation?.mode === 'commit_hide',
           autoHideCovered: !!state.automation?.autoHideCovered,
           autoHidePreserveRecent: state.automation?.autoHidePreserveRecent ?? defaultAutomation.autoHidePreserveRecent,
           epicEnabled: state.automation?.epicEnabled !== false,
           epicAfterStages: state.automation?.epicAfterStages ?? defaultAutomation.epicAfterStages,
           triggerType: state.automation?.triggerType || 'floors',
-          floorInterval: state.automation?.floorInterval ?? 10,
+          floorInterval: state.automation?.floorInterval ?? defaultAutomation.floorInterval,
           charInterval: state.automation?.charInterval ?? 6000,
           stageBatchSize: state.automation?.stageBatchSize ?? 10,
           epicBatchSize: state.automation?.epicBatchSize ?? 5,
@@ -2810,6 +2884,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
             hasKey: Boolean(vector.queryCustomApi?.apiKey),
           },
           rerankCustomApi: {
+          source: vector.rerankCustomApi?.source || (vector.rerankCustomApi?.baseUrl ? 'custom' : 'embedding'),
             baseUrl: vector.rerankCustomApi?.baseUrl || '',
             model: vector.rerankCustomApi?.model || '',
             hasKey: Boolean(vector.rerankCustomApi?.apiKey),
@@ -2845,17 +2920,55 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return snapshot();
   }
 
-  async function savePreset({ id = '', name = '', asGlobal = true } = {}) {
+  async function savePreset({ id = '', name = '', asGlobal = true, styleOnly = false, prompts = null } = {}) {
     const state = requireActive();
     ensureGlobalSettings();
+    const cleanName = String(name || '').trim();
+    const nowIso = new Date().toISOString();
+    if (styleOnly) {
+      const styleList = extensionSettingsProxy[STORY_STORAGE_KEY].areaPresets[areaPresetScopes.PROMPTS] || [];
+      if (id && isBuiltInPresetId(id)) throw new Error('内置风格不可覆盖，请另存为新风格');
+      const source = prompts && typeof prompts === 'object' ? prompts : {};
+      const nextPrompts = {
+        story: String(source.story ?? state.generationPrompts?.story ?? defaultStoryGenerationPrompt),
+        missing: String(source.missing ?? state.generationPrompts?.missing ?? defaultMissingSummaryPrompt),
+        stage: String(source.stage ?? state.generationPrompts?.stage ?? defaultStageGenerationPrompt),
+        epic: String(source.epic ?? state.generationPrompts?.epic ?? defaultEpicGenerationPrompt),
+        facts: String(source.facts ?? state.generationPrompts?.facts ?? defaultFactsPrompt),
+        summaryLength: String(source.summaryLength || state.generationPrompts?.summaryLength || 'balanced'),
+      };
+      const existing = id ? styleList.find(item => item.id === id) : null;
+      let saved;
+      if (existing) {
+        Object.assign(existing, {
+          name: cleanName || existing.name || '未命名风格',
+          prompts: nextPrompts,
+          updatedAt: nowIso,
+        });
+        saved = existing;
+      } else {
+        if (!cleanName) throw new Error('请给新风格起一个名字');
+        saved = {
+          id: makeAreaPresetId(areaPresetScopes.PROMPTS, cleanName),
+          name: cleanName,
+          prompts: nextPrompts,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        styleList.push(saved);
+      }
+      extensionSettingsProxy[STORY_STORAGE_KEY].areaPresets[areaPresetScopes.PROMPTS] = styleList;
+      setSelectedAreaPresetId(areaPresetScopes.PROMPTS, saved.id);
+      saveGlobalSettings();
+      emitStory({ scope: RENDER_SCOPES.SETTINGS });
+      return snapshot();
+    }
     const presets = extensionSettingsProxy[STORY_STORAGE_KEY].promptPresets || [];
     const payload = getConfigPayloadFromState(state);
-    const cleanName = String(name || '').trim();
     const existing = id ? presets.find(item => item.id === id) : null;
     if (existing && isBuiltInPresetId(existing.id)) {
       throw new Error('内置预设不能直接覆盖，请点「存为新预设」另存一份。');
     }
-    const nowIso = new Date().toISOString();
     let saved;
     if (existing) {
       const prevId = existing.id;
@@ -2891,18 +3004,29 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return snapshot();
   }
 
-  async function applyPreset({ id, asGlobal = true } = {}) {
+  async function applyPreset({ id, asGlobal = true, styleOnly = false } = {}) {
     const state = requireActive();
     ensureGlobalSettings();
     const presets = getPromptPresets() || [];
-    const preset = presets.find(item => item.id === id);
+    const stylePresets = getAreaPresets(areaPresetScopes.PROMPTS) || [];
+    const customStyle = stylePresets.find(item => item.id === id);
+    const preset = customStyle || presets.find(item => item.id === id);
     if (!preset) throw new Error('找不到这套配置预设');
-    applySharedConfigToState(preset, { state, skipScan: true });
-    setSelectedPromptPresetId(preset.id);
-    if (asGlobal) {
-      const active = setActiveGlobalConfig(preset);
-      markActiveConfigApplied(state, active);
+    const style = Boolean(customStyle) || styleOnly || isBuiltInPresetId(id);
+    if (style) {
+      const prompts = { ...(preset.prompts || preset.generationPrompts || {}) };
+      for (const [key, field] of Object.entries({ story: 'story', missing: 'missing', stage: 'stage', epic: 'epic', facts: 'factsPrompt', summaryLength: 'summaryLength' })) {
+        if (preset[field]) prompts[key] = preset[field];
+      }
+      state.generationPrompts = { ...state.generationPrompts, ...prompts };
+      setSelectedAreaPresetId(areaPresetScopes.PROMPTS, preset.id);
+    } else {
+      applySharedConfigToState(preset, { state, skipScan: true });
+      setSelectedPromptPresetId(preset.id);
     }
+    if (asGlobal && style) persistSharedConfigurationFromState(state);
+    else if (asGlobal) markActiveConfigApplied(state, setActiveGlobalConfig(preset));
+    saveGlobalSettings();
     scanBakemonoBlocks({ persist: false, render: false });
     syncInlineGenerationPrompts();
     syncInjection();
@@ -2916,6 +3040,17 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     requireActive();
     ensureGlobalSettings();
     if (!id || isBuiltInPresetId(id)) throw new Error('内置预设不能删除');
+    const styleList = extensionSettingsProxy[STORY_STORAGE_KEY].areaPresets[areaPresetScopes.PROMPTS] || [];
+    const nextStyles = styleList.filter(item => item.id !== id);
+    if (nextStyles.length !== styleList.length) {
+      extensionSettingsProxy[STORY_STORAGE_KEY].areaPresets[areaPresetScopes.PROMPTS] = nextStyles;
+      if (getSelectedAreaPresetId(areaPresetScopes.PROMPTS) === id) {
+        setSelectedAreaPresetId(areaPresetScopes.PROMPTS, defaultGenericPromptPreset.id);
+      }
+      saveGlobalSettings();
+      emitStory({ scope: RENDER_SCOPES.SETTINGS });
+      return snapshot();
+    }
     const presets = extensionSettingsProxy[STORY_STORAGE_KEY].promptPresets || [];
     const next = presets.filter(item => item.id !== id);
     if (next.length === presets.length) throw new Error('找不到要删除的预设');
@@ -2967,10 +3102,14 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const state = requireActive();
     let rescan = false;
     let vectorDirty = false;
+    if (Object.values(outputModes).includes(patch.outputMode)) state.outputMode = patch.outputMode;
     if (patch.workflowMode) { state.workflowMode = patch.workflowMode; rescan = true; }
     if (patch.memoryStrategy) { state.memoryStrategy = patch.memoryStrategy; rescan = true; }
+    if (patch.stageSourceMode && Object.values(stageSourceModes).includes(patch.stageSourceMode)) { state.stageSourceMode = patch.stageSourceMode; rescan = true; }
     if (patch.scanRules && typeof patch.scanRules === 'object') {
-      state.scanRules = { ...state.scanRules, ...patch.scanRules };
+      const before = state.scanRules;
+      state.scanRules = { ...before, ...patch.scanRules };
+      vectorDirty = before.includeTags !== state.scanRules.includeTags || before.excludeTags !== state.scanRules.excludeTags;
       rescan = true;
     }
     if (patch.turnSummary && typeof patch.turnSummary === 'object') {
@@ -2978,12 +3117,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       if ('enabled' in patch.turnSummary && !('auto' in patch.turnSummary)) {
         nextTurn.auto = Boolean(patch.turnSummary.enabled);
       }
-      if (nextTurn.enabled && !('saveMode' in patch.turnSummary)) {
-        const willCommit = patch.automation?.mode === 'commit_hide'
-          || (patch.automation?.autoCommit === true)
-          || (!patch.automation && state.automation?.autoCommit === true);
-        if (willCommit) nextTurn.saveMode = 'commit';
-      }
+      if (nextTurn.enabled && !state.turnSummary?.enabled && !('saveMode' in patch.turnSummary)) nextTurn.saveMode = 'commit';
       delete nextTurn.mode;
       state.turnSummary = nextTurn;
     }
@@ -2998,27 +3132,35 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         nextAuto.enabled = on;
         nextAuto.autoSummary = on;
       }
-      if ('mode' in rest && ['remind', 'draft', 'commit_hide'].includes(rest.mode)) {
+      if ('mode' in rest && ['remind', 'draft', 'commit', 'commit_hide'].includes(rest.mode)) {
         nextAuto.mode = rest.mode;
-        nextAuto.autoCommit = rest.mode === 'commit_hide';
+        nextAuto.autoCommit = rest.mode === 'commit_hide' || rest.mode === 'commit';
+        if (!('hideOnCommit' in rest)) {
+          if (rest.mode === 'commit_hide') nextAuto.hideOnCommit = true;
+          else if (rest.mode === 'commit') nextAuto.hideOnCommit = false;
+        }
       } else if ('autoCommit' in rest) {
         nextAuto.autoCommit = !!rest.autoCommit;
-        nextAuto.mode = rest.autoCommit ? 'commit_hide' : (nextAuto.mode === 'commit_hide' ? 'draft' : (nextAuto.mode || 'draft'));
+        nextAuto.mode = rest.autoCommit ? (nextAuto.hideOnCommit === false ? 'commit' : 'commit_hide') : (['commit_hide', 'commit'].includes(nextAuto.mode) ? 'draft' : (nextAuto.mode || 'draft'));
+      }
+      if ('hideOnCommit' in rest) {
+        nextAuto.hideOnCommit = Boolean(rest.hideOnCommit);
       }
       if ('autoHidePreserveRecent' in rest) {
-        nextAuto.autoHidePreserveRecent = Math.max(0, Math.min(30, Math.round(Number(rest.autoHidePreserveRecent) || 0)));
+        nextAuto.autoHidePreserveRecent = Math.max(2, Math.min(200, Math.round(Number(rest.autoHidePreserveRecent) || 2)));
       }
       if ('epicEnabled' in rest) {
         nextAuto.epicEnabled = rest.epicEnabled !== false;
       }
       if ('epicAfterStages' in rest) {
-        nextAuto.epicAfterStages = Math.max(3, Math.min(50, Math.round(Number(rest.epicAfterStages) || defaultAutomation.epicAfterStages)));
+        nextAuto.epicAfterStages = Math.max(2, Math.min(50, Math.round(Number(rest.epicAfterStages) || defaultAutomation.epicAfterStages)));
       }
       state.automation = nextAuto;
       if (customApi && typeof customApi === 'object') {
         const nextCustom = { ...state.automation.customApi, ...customApi };
-        if (customApi.apiKey === undefined) nextCustom.apiKey = state.automation.customApi?.apiKey || '';
+        if (customApi.apiKey === undefined) nextCustom.apiKey = (nextCustom.baseUrl || '') === (state.automation.customApi?.baseUrl || '') ? state.automation.customApi?.apiKey || '' : '';
         state.automation.customApi = nextCustom;
+        if (nextCustom.baseUrl && nextCustom.model) rememberRecentModel(nextCustom.baseUrl, nextCustom.model, 'chat');
       }
     }
     if (patch.injection && typeof patch.injection === 'object') {
@@ -3029,7 +3171,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       state.sendTrim = { ...state.sendTrim, ...patch.sendTrim };
     }
     if (patch.autoHideRecent && typeof patch.autoHideRecent === 'object') {
-      state.autoHideRecent = { ...state.autoHideRecent, ...patch.autoHideRecent };
+      const previous = state.autoHideRecent;
+      state.autoHideRecent = { ...previous, enabled: patch.autoHideRecent.enabled ?? previous.enabled,
+        preserveRecent: Math.max(2, Math.min(200, Math.round(Number(patch.autoHideRecent.preserveRecent ?? previous.preserveRecent) || 2))) };
+      if (!state.autoHideRecent.enabled) cancelAutoHideRecent();
+      else if (!previous.enabled || previous.preserveRecent !== state.autoHideRecent.preserveRecent) scheduleAutoHideRecent('settings');
     }
     if (patch.generationPrompts && typeof patch.generationPrompts === 'object') {
       const nextPrompts = { ...state.generationPrompts, ...patch.generationPrompts };
@@ -3048,18 +3194,23 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       if (customApi && typeof customApi === 'object') {
         const next = { ...state.vectorMemory.customApi, ...customApi };
         if (customApi.limits !== undefined) next.limits = normalizeEmbedLimits(customApi.limits);
-        if (customApi.apiKey === undefined) next.apiKey = state.vectorMemory.customApi?.apiKey || '';
+        if (customApi.apiKey === undefined) next.apiKey = (next.baseUrl || '') === (state.vectorMemory.customApi?.baseUrl || '') ? state.vectorMemory.customApi?.apiKey || '' : '';
         state.vectorMemory.customApi = next;
+        if (next.baseUrl && next.model) rememberRecentModel(next.baseUrl, next.model, 'embedding');
       }
       if (queryCustomApi && typeof queryCustomApi === 'object') {
         const next = { ...state.vectorMemory.queryCustomApi, ...queryCustomApi };
-        if (queryCustomApi.apiKey === undefined) next.apiKey = state.vectorMemory.queryCustomApi?.apiKey || '';
+        if (queryCustomApi.apiKey === undefined) next.apiKey = (next.baseUrl || '') === (state.vectorMemory.queryCustomApi?.baseUrl || '') ? state.vectorMemory.queryCustomApi?.apiKey || '' : '';
         state.vectorMemory.queryCustomApi = next;
+        const qUrl = next.baseUrl || state.vectorMemory.customApi?.baseUrl || phoneEmbedBridge.endpoint?.().baseUrl || '';
+        if (qUrl && next.model) rememberRecentModel(qUrl, next.model, 'chat');
       }
       if (rerankCustomApi && typeof rerankCustomApi === 'object') {
         const next = { ...state.vectorMemory.rerankCustomApi, ...rerankCustomApi };
-        if (rerankCustomApi.apiKey === undefined) next.apiKey = state.vectorMemory.rerankCustomApi?.apiKey || '';
+        if (rerankCustomApi.apiKey === undefined) next.apiKey = (next.baseUrl || '') === (state.vectorMemory.rerankCustomApi?.baseUrl || '') ? state.vectorMemory.rerankCustomApi?.apiKey || '' : '';
         state.vectorMemory.rerankCustomApi = next;
+        const rUrl = next.baseUrl || state.vectorMemory.customApi?.baseUrl || phoneEmbedBridge.endpoint?.().baseUrl || '';
+        if (rUrl && next.model) rememberRecentModel(rUrl, next.model, 'rerank');
       }
       vectorDirty = true;
     }
@@ -3212,7 +3363,37 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return snapshot();
   }
 
-  async function fetchModels({ kind = 'llm', baseUrl = '', apiKey = '', viaTavern } = {}) {
+  function sendPlan() {
+    const state = requireActive(), chat = getChat(), skip = sendTrim.skippedIds(state, chat);
+    const sent = [];
+    let hidden = 0;
+    chat.forEach((m,id) => {
+      if (!m || m.is_system) hidden++;
+      else if (!skip.has(id)) sent.push(id);
+    });
+    const ids = sent.slice(-12);
+    const last = ids.length ? '，' + (sent.length > 12 ? '最近 12 条为 ' : '楼层为 ') + ids.map(id=>'#'+id).join('、') : '';
+    return `按已保存设置估算，酒馆已隐藏 ${hidden} 条，总结替代 ${skip.size} 条，保留原文 ${sent.length} 条${last}。实际发送还受酒馆上下文长度影响。`;
+  }
+
+  function previewTagRules(draft = {}) {
+    return previewTags(getChat(), requireActive(), draft, extractConfiguredSegments, vectorMemoryService.getVectorBodyText);
+  }
+
+  async function testStoryModel(kind) {
+    const state = requireActive(), vector = state.vectorMemory;
+    const prompt = '请只回复 OK', signal = AbortSignal.timeout(30000);
+    if (kind === 'llm') await callGenerationModel({ prompt, systemPrompt: '', signal });
+    else if (kind === 'queryRewrite') await vectorMemoryService.callVectorQueryRewriteModel(prompt, '', state, { signal });
+    else if (kind === 'rerank') await vectorMemoryService.fetchCustomRerank('雨', ['雨天', '晴天'], state, { signal });
+    else if (kind === 'embedding') {
+      if (vector.embeddingProvider === 'phone' && !phoneEmbedBridge.isReady()) throw Error('小手机向量模型未配置');
+      await vectorMemoryService.getEmbeddingForText('测试', state, { signal, noCache: true });
+    } else throw Error('未知模型用途');
+    return true;
+  }
+
+  async function fetchModels({ kind = 'llm', baseUrl = '', apiKey = '', viaTavern, reuse, embeddingProvider } = {}) {
     const state = requireActive();
     let fallbackUrl = '';
     let fallbackKey = '';
@@ -3220,49 +3401,70 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     if (kind === 'embedding') {
       fallbackUrl = state.vectorMemory?.customApi?.baseUrl || '';
       fallbackKey = state.vectorMemory?.customApi?.apiKey || '';
-    } else if (kind === 'queryRewrite') {
-      const pe = phoneEmbedBridge.endpoint?.() || {};
-      fallbackUrl = state.vectorMemory?.queryCustomApi?.baseUrl || state.vectorMemory?.customApi?.baseUrl || pe.baseUrl || '';
-      fallbackKey = state.vectorMemory?.queryCustomApi?.apiKey || state.vectorMemory?.customApi?.apiKey || pe.apiKey || '';
-    } else if (kind === 'rerank') {
-      const pe = phoneEmbedBridge.endpoint?.() || {};
-      fallbackUrl = state.vectorMemory?.rerankCustomApi?.baseUrl || state.vectorMemory?.customApi?.baseUrl || pe.baseUrl || '';
-      fallbackKey = state.vectorMemory?.rerankCustomApi?.apiKey || state.vectorMemory?.customApi?.apiKey || pe.apiKey || '';
+    } else if (kind === 'queryRewrite' || kind === 'rerank') {
+      const v = state.vectorMemory;
+      const own = (kind === 'rerank' ? v.rerankCustomApi : v.queryCustomApi) || {};
+      const endpoint = resolveSearchEndpoint({ ...v, embeddingProvider: embeddingProvider || v.embeddingProvider },
+        reuse == null ? own : { ...own, source: reuse ? 'embedding' : 'custom' }, phoneEmbedBridge.endpoint?.());
+      fallbackUrl = endpoint.baseUrl;
+      fallbackKey = endpoint.apiKey;
     } else {
       fallbackUrl = state.automation?.customApi?.baseUrl || '';
       fallbackKey = state.automation?.customApi?.apiKey || '';
       fallbackViaTavern = !!state.automation?.customApi?.viaTavern;
     }
     const resolvedUrl = normalizeCustomApiBaseUrl(String(baseUrl || '').trim() || fallbackUrl);
-    const resolvedKey = String(apiKey || '').trim() || String(fallbackKey || '').trim();
+    const resolvedKey = String(apiKey || '').trim() || (resolvedUrl === normalizeCustomApiBaseUrl(fallbackUrl) ? String(fallbackKey || '').trim() : '');
     const useTavern = kind === 'llm' ? Boolean(viaTavern ?? fallbackViaTavern) : false;
     if (!resolvedUrl) throw new Error('请先填写接口地址，再点箭头拉取模型列表');
 
     const catalog = kind === 'llm' ? getQianfanPersonalModelCatalog(resolvedUrl) : null;
-    let allModels = catalog?.models || null;
+    const arkCatalog = ['llm', 'queryRewrite'].includes(kind) ? getArkModelCatalog(resolvedUrl, 'chat') : null;
+    const recentKind = kind === 'embedding' ? 'embedding' : kind === 'rerank' ? 'rerank' : 'chat';
+    const recent = getRecentModels(resolvedUrl, recentKind);
+    let allModels = catalog?.models ? mergeModelCandidates(catalog.models, recent) : null;
+    let notice = catalog?.notice || '';
     if (!allModels) {
-      if (kind === 'llm' && /volces\.com\/api\/coding/i.test(resolvedUrl)) {
-        throw new Error('火山方舟 Coding Plan 没有公开模型列表：请直接手填套餐支持的模型名（如 ark-code-latest、doubao-seed-2.0-code 等），开启「独立接口经酒馆后端转发」并使用 Coding Plan 专属密钥。');
+      let liveError = null;
+      try {
+        if (useTavern) {
+          const response = await fetchImpl(tavernModelsUrl, {
+            method: 'POST',
+            headers: { ...(getCtx()?.getRequestHeaders?.() || {}), 'Content-Type': 'application/json' },
+            body: JSON.stringify(buildTavernCustomRequest(resolvedUrl, resolvedKey)),
+          });
+          if (!response.ok) {
+            const err = new Error(formatApiFailure(response, '拉取模型失败（经酒馆转发）'));
+            err.status = response.status;
+            throw err;
+          }
+          const data = await response.json();
+          if (data?.error) throw new Error('拉取模型失败（经酒馆转发）：请检查接口地址和密钥');
+          allModels = extractCustomModelIds(data);
+        } else {
+          const response = await fetchImpl(getCustomModelsUrl(resolvedUrl), {
+            method: 'GET',
+            headers: { ...(resolvedKey ? { Authorization: `Bearer ${resolvedKey}` } : {}) },
+          });
+          if (!response.ok) {
+            const err = new Error(formatApiFailure(response, '拉取模型失败'));
+            err.status = response.status;
+            throw err;
+          }
+          const payload = await response.json();
+          if (kind === 'embedding') rememberEmbeddingModels(getCustomEmbeddingsUrl(resolvedUrl), payload?.data || []);
+          allModels = extractCustomModelIds(payload);
+        }
+      } catch (error) {
+        liveError = error;
       }
-      if (useTavern) {
-        const response = await fetchImpl(tavernModelsUrl, {
-          method: 'POST',
-          headers: { ...(getCtx()?.getRequestHeaders?.() || {}), 'Content-Type': 'application/json' },
-          body: JSON.stringify(buildTavernCustomRequest(resolvedUrl, resolvedKey)),
-        });
-        if (!response.ok) throw new Error(formatApiFailure(response, '拉取模型失败（经酒馆转发）'));
-        const data = await response.json();
-        if (data?.error) throw new Error('拉取模型失败（经酒馆转发）：请检查接口地址和密钥');
-        allModels = extractCustomModelIds(data);
-      } else {
-        const response = await fetchImpl(getCustomModelsUrl(resolvedUrl), {
-          method: 'GET',
-          headers: { ...(resolvedKey ? { Authorization: `Bearer ${resolvedKey}` } : {}) },
-        });
-        if (!response.ok) throw new Error(formatApiFailure(response, '拉取模型失败'));
-        const payload = await response.json();
-        if (kind === 'embedding') rememberEmbeddingModels(getCustomEmbeddingsUrl(resolvedUrl), payload?.data || []);
-        allModels = extractCustomModelIds(payload);
+      if (allModels?.length) {
+        allModels = mergeModelCandidates(allModels, recent);
+      } else if (arkCatalog && ![401, 403].includes(liveError?.status)) {
+        allModels = mergeModelCandidates(arkCatalog.models, recent);
+        notice = arkCatalog.notice;
+      } else if (liveError) {
+        throw liveError;
       }
     }
     if (!allModels?.length) throw new Error('接口返回里没有找到模型 ID');
@@ -3275,7 +3477,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return {
       models: allModels,
       recommended: recommended.length ? recommended : allModels,
-      notice: catalog?.notice || `已拉取 ${allModels.length} 个模型`,
+      notice: notice || `已拉取 ${allModels.length} 个模型`,
     };
   }
 
@@ -3463,9 +3665,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     if (action === 'hideCovered') {
       await hideCoveredMessages();
     } else if (action === 'hideBeforeRecent') {
-      const keep = Math.max(0, Number(preserveRecent ?? state.autoHideRecent?.preserveRecent ?? 10));
-      state.autoHideRecent = { ...state.autoHideRecent, preserveRecent: keep };
-      await hideBeforeRecentMessages(keep);
+      const keep = Math.max(2, Math.round(Number(preserveRecent ?? state.autoHideRecent?.preserveRecent) || 2));
+      await hideBeforeRecentMessages({ keep });
     } else if (action === 'restoreAll') {
       await restoreHiddenMessages();
     } else if (action === 'restoreAuto') {
@@ -3687,7 +3888,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     }
     if (!parsed || typeof parsed !== 'object') throw new Error('配置格式不正确');
     const patch = {};
-    for (const key of ['workflowMode', 'memoryStrategy', 'scanRules', 'turnSummary', 'inlineGeneration', 'automation', 'injection', 'sendTrim', 'autoHideRecent', 'generationPrompts']) {
+    for (const key of ['stageSourceMode', 'outputMode', 'workflowMode', 'memoryStrategy', 'scanRules', 'turnSummary', 'inlineGeneration', 'automation', 'injection', 'sendTrim', 'autoHideRecent', 'generationPrompts']) {
       if (parsed[key] !== undefined) patch[key] = parsed[key];
     }
     const flatPrompts = {};
@@ -4852,6 +5053,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     scanNow,
     previewGeneration,
     generateSummary,
+    sendPlan,
+    previewTagRules,
+    testStoryModel,
     fetchModels,
     backfill,
     reviewDraft,

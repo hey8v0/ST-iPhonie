@@ -21,7 +21,22 @@ const floorsOf = block => [...(Array.isArray(block?.sourceMessageIds) ? block.so
     .map(Number).filter(floor => Number.isFinite(floor) && floor >= 0 && floor < Number.MAX_SAFE_INTEGER);
 const endFloor = block => Math.max(-1, ...floorsOf(block));
 
-// `stages`: the current chapters no 多次总结 covers. Returns { always, onDemand }, each in the order given.
+// A merge consumes its entire batch. Keep detail from the latest two chapters as they
+// roll out of the batch, without making them eligible for another merge.
+export function stagesForInjection(state, stages, covered) {
+    if (!covered?.size) return stages;
+    const recent = [...stages].sort((a, b) => endFloor(b) - endFloor(a)).slice(0, 2);
+    const detailed = new Set();
+    for (const epic of state.epicSummaries || []) {
+        if (!epic.metadata?.keepRecentDetails) continue;
+        for (const stage of recent) {
+            if (epic.sourceStageHashes?.includes(stage.hash)) detailed.add(stage.hash);
+        }
+    }
+    return stages.filter(stage => !covered.has(stage.hash) || detailed.has(stage.hash));
+}
+
+// Split candidates into always present chapters and those eligible for recall.
 export function planStageInjection(state, stages = []) {
     if (!stageOnDemandConfigured(state)) return { always: stages, onDemand: [] };
     const saved = new Set((state.stageSummaries || []).map(stage => stage.hash));

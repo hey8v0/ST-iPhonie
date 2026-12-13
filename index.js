@@ -49,7 +49,7 @@ import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
 import { createRoleExtractHost } from './host-role-extract.js';
-const RUNTIME_VERSION='1.1.1';
+const RUNTIME_VERSION='1.1.2';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -896,6 +896,9 @@ function connect(source){
   storyPreviewGeneration:options=>{check();return storyHost.previewGeneration(options||{});},
   storyGenerate:options=>{check();return storyHost.generateSummary(options||{});},
   storyFetchModels:options=>{check();return storyHost.fetchModels(options||{});},
+        storyPreviewTags:options=>{check();return storyHost.previewTagRules(options);},
+        storySendPlan:()=>{check();return storyHost.sendPlan();},
+        storyTestModel:kind=>{check();return storyHost.testStoryModel(kind);},
   storyBackfill:options=>{check();return storyHost.backfill(options||{});},
   storyReviewDraft:options=>{check();return storyHost.reviewDraft(options||{});},
   storyQueueAction:options=>{check();return storyHost.queueAction(options||{});},

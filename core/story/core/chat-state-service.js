@@ -634,7 +634,7 @@ export function createChatStateService({
         normalizeArrayFields(state, ['coveredBlockHashes', 'coveredStageHashes', 'hiddenMessageIds', 'customHiddenMessageIds']);
         ensureObjectField(state, 'autoHideRecent', defaultState.autoHideRecent);
         fillMissingDefaults(state.autoHideRecent, defaultState.autoHideRecent);
-        state.autoHideRecent.preserveRecent = Math.max(0, Number(state.autoHideRecent.preserveRecent ?? defaultState.autoHideRecent.preserveRecent));
+        state.autoHideRecent.preserveRecent = Math.max(2, Number(state.autoHideRecent.preserveRecent ?? defaultState.autoHideRecent.preserveRecent));
         state.autoHideRecent.managedMessageIds = getFiniteMessageIds(state.autoHideRecent.managedMessageIds || []);
         normalizeWorkflowState(state);
         ensureObjectField(state, 'automation', defaultAutomation);

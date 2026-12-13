@@ -17,14 +17,53 @@ export function rememberEmbeddingModels(url, models) {
 }
 const advertisedFor = embed => embed.advertised || catalog.get(JSON.stringify([embed.url, embed.model]));
 
-export function defaultEmbed() { return { enabled: false, url: '', model: '' }; }
+export const EMBED_PRESET_ID = /^[\w-]{1,64}$/;
+export function defaultEmbedPreset(id = 'default', name = '默认向量接口') {
+  return { id, name, url: '', model: '' };
+}
+export function defaultEmbed() {
+  return { enabled: false, active: 'default', presets: [defaultEmbedPreset()], url: '', model: '' };
+}
+function normalizeEmbedPreset(value, index) {
+  const limits = normalizeEmbedLimits(value?.limits);
+  return {
+    id: EMBED_PRESET_ID.test(String(value?.id || '')) ? String(value.id) : crypto.randomUUID(),
+    name: String(value?.name || '').trim().slice(0, 40) || ('向量接口 ' + (index + 1)),
+    url: String(value?.url || '').trim().slice(0, 500),
+    model: String(value?.model || '').trim().slice(0, 200),
+    ...(Object.keys(limits).length ? { limits } : {}),
+  };
+}
 export function normalizeEmbed(value) {
   const v = value && typeof value === 'object' ? value : {};
-  const limits = normalizeEmbedLimits(v.limits);
-  return { enabled: v.enabled === true, url: String(v.url || '').trim().slice(0, 500), model: String(v.model || '').trim().slice(0, 200),
-    ...(Object.keys(limits).length ? { limits } : {}) };
+  const list = Array.isArray(v.presets) && v.presets.length
+    ? v.presets
+    : [{ id: 'default', name: String(v.name || '').trim() || '默认向量接口', url: v.url, model: v.model, limits: v.limits }];
+  const presets = [];
+  for (const [i, p] of list.slice(0, 30).entries()) {
+    const preset = normalizeEmbedPreset(p, i);
+    if (presets.some(x => x.id === preset.id)) preset.id = crypto.randomUUID();
+    presets.push(preset);
+  }
+  const activeId = presets.some(p => p.id === v.active) ? v.active : presets[0].id;
+  const active = presets.find(p => p.id === activeId);
+  return {
+    enabled: v.enabled === true,
+    active: activeId,
+    presets,
+    url: active.url,
+    model: active.model,
+    ...(active.limits ? { limits: active.limits } : {}),
+  };
 }
-export const embedReady = e => !!(e?.enabled && e.url && e.model);
+export function activeEmbed(value) {
+  const embed = normalizeEmbed(value);
+  const preset = embed.presets.find(p => p.id === embed.active) || embed.presets[0];
+  const url = typeof value?.url === 'string' && value.url.trim() !== preset.url && value.url.trim() ? value.url.trim().slice(0, 500) : preset.url;
+  const model = typeof value?.model === 'string' && value.model.trim() !== preset.model && value.model.trim() ? value.model.trim().slice(0, 200) : preset.model;
+  return { enabled: embed.enabled, ...preset, url, model };
+}
+export const embedReady = e => { const cur = e?.presets ? activeEmbed(e) : e; return !!(cur?.enabled && cur.url && cur.model); };
 
 export function embeddingEndpoint(value, protocol) {
   const base = apiBase(value);

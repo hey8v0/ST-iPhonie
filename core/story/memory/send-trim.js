@@ -4,7 +4,7 @@
  * recalled); its text need not go too, nor the user message that led to it. The latest few visible messages always
  * go, and so does every floor no such summary covers yet.
  */
-export const defaultKeepRecent = 10;
+export const defaultKeepRecent = 4;
 
 // `coveredFloors`: the floors the covered summaries came from. Returns the message ids to leave out, ascending.
 export function planSkippedFloors(chat = [], coveredFloors = [], { keepRecent = defaultKeepRecent } = {}) {

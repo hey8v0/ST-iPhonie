@@ -1,4 +1,4 @@
-import { embedLimitFields, embedFormatChoices, embedProtocolChoices } from './embed-settings.js';
+import { showStorySettings } from './story-preferences.js';
 import { btn, copyText, createView, empty, esc, field, groupTitle, heading, help, input, menu, select, textArea, toggle } from './common.js';
 import { icon } from './icons.js';
 import { buildPlaceTree, resolvePlaceHierarchy } from '../core/story/facts/model.js';
@@ -15,12 +15,12 @@ const KIND_ICON = {
 };
 
 const MODES = [
-  { id: 'tagged', name: '自带摘要块', badge: '推荐', desc: '直接读取角色卡或预设自带的 <bakemono> / 自定义摘要块，省 Token、零每轮额外请求，自动汇总阶段总结与事实卡。' },
-  { id: 'auto', name: '省心全自动', badge: '每轮调模型', desc: '角色卡没有自带摘要块时用：每轮回复后自动调一次模型写摘要并保存，定期合并阶段总结、维护事实卡并精简旧楼层。' },
+  { id: 'tagged', name: '自带摘要块', badge: '推荐', desc: '直接读取角色卡或预设自带的 <bakemono> / 自定义摘要块，读取不调用模型。阶段总结和事实整理按设置运行，可能另有请求。' },
+  { id: 'auto', name: '省心全自动', badge: '每轮调模型', desc: '角色卡没有自带摘要块时用：每轮回复后自动调一次模型写摘要并保存，自动保存阶段和上层总结，更新事实卡并精简已总结的旧楼。' },
   { id: 'manual', name: '纯手动整理', badge: '零后台', desc: '平时不自动发请求，只在你点扫描、总结或整理按钮时才处理，完全可控。' },
 ];
 
-const MODE_LABELS = { auto: '省心全自动', tagged: '自带摘要块', manual: '纯手动整理' };
+const MODE_LABELS = { auto: '后台生成摘要', inline: '随文生成摘要', tagged: '自带摘要块', manual: '纯手动整理' };
 const SUMMARY_LEVELS = [
   ['all', '全部'],
   ['story', '剧情摘要'],
@@ -243,7 +243,8 @@ export function storyApp(ctx) {
     const modeMap = {
       remind: '仅提醒（不自动生成）',
       draft: '自动生成草稿',
-      commit_hide: '自动保存并隐藏',
+      commit: '自动总结并保存',
+      commit_hide: '自动保存并隐藏旧楼',
     };
     const modeText = sa.enabled ? (modeMap[sa.mode] || '自动生成草稿') : '已关闭';
     const badgeMap = {
@@ -1303,43 +1304,35 @@ export function storyApp(ctx) {
 
   function openArchiveDialog() {
     const a = snap?.archive || {};
-    const d = openSheet('发送精简与楼层收纳', `<div class="story-sheet-stack">
+    const auto = snap?.settings?.automation || {};
+    const policyText = a.autoHideEnabled
+      ? `永远只留最近 ${a.preserveRecent ?? 10} 楼（隐藏助手）`
+      : auto.hideOnCommit
+        ? `阶段总结保存时隐藏已总结旧楼（多留最近 ${auto.autoHidePreserveRecent ?? 2} 楼）`
+        : a.sendTrimSkipCovered
+          ? `不隐藏聊天框（发给模型时自动跳过已总结旧楼，留最近 ${a.sendTrimKeepRecent ?? 10} 楼原文）`
+          : '未开启自动隐藏或发送精简（可手动操作）';
+    const d = openSheet('楼层收纳工具', `<div class="story-sheet-stack">
       <div class="story-scene-box">
-        <div><strong>总楼层</strong>：${a.totalMessages || 0} 楼 · <strong>已有摘要覆盖</strong>：${a.coveredCount || 0} 楼 · <strong>当前已隐藏</strong>：${a.hiddenCount || 0} 楼</div>
-      </div>
-      <div class="group">
-        ${toggle('sendTrimSkip', '发送精简：已总结旧楼层不再发给模型', a.sendTrimSkipCovered, '只精简发送给模型的请求，不会隐藏或删改聊天记录本身。')}
-        ${toggle('sendTrimStrip', '精简已覆盖楼层里的摘要标签', a.sendTrimStripBlocks)}
-        ${field('发送精简保留最近楼数', input('sendTrimKeep', a.sendTrimKeepRecent ?? 10, 'number', 'min="0" max="200"'))}
-      </div>
-      <div class="group">
-        ${toggle('autoHideEnabled', '自动隐藏旧楼层（写入酒馆隐藏状态）', a.autoHideEnabled)}
-        ${field('保留最近可见楼数', input('preserveRecent', a.preserveRecent ?? 10, 'number', 'min="0" max="200"'))}
-        ${field('按范围操作（如 1-20）', input('hideRange', '', 'text', 'placeholder="例如 1-20, 25"'))}
+        <div><strong>总楼层</strong>：${a.totalMessages || 0} 楼 · <strong>已写进总结</strong>：${a.coveredCount || 0} 楼 · <strong>当前已隐藏</strong>：${a.hiddenCount || 0} 楼</div>
+        <div><strong>自动策略</strong>：${esc(policyText)}</div>
       </div>
       <div class="story-action-bar">
-        <button type="button" class="secondary" data-arch="hideCovered">收纳已总结楼层</button>
-        <button type="button" class="secondary" data-arch="hideBeforeRecent">仅保留最近楼</button>
-        <button type="button" class="secondary" data-arch="rangeHide">隐藏指定范围</button>
+        <button type="button" class="secondary" data-arch="hideCovered">隐藏已总结旧楼</button>
         <button type="button" class="secondary" data-arch="restoreAll">恢复全部隐藏</button>
       </div>
+      <div class="group pad">
+        ${field('手动立刻只留最近几楼（含你和 AI）', input('preserveRecent', a.preserveRecent ?? 10, 'number', 'min="2" max="200"'), '只立刻执行一次，按酒馆总楼层计算；如需长期自动保持，请点下方「去设置切换策略」。')}
+        ${field('按楼层号隐藏（如 1-20, 25）', input('hideRange', '', 'text', 'placeholder="例如 1-20, 25"'))}
+        <div class="story-action-bar">
+          <button type="button" class="secondary" data-arch="hideBeforeRecent">立刻只留最近楼</button>
+          <button type="button" class="secondary" data-arch="rangeHide">隐藏指定范围</button>
+        </div>
+      </div>
     </div>`, [
-      { label: '保存设置', style: 'primary', onClick: async sheet => {
-        const read = k => sheet.body.querySelector(`[data-field="${k}"]`);
-        await ctx.api.storySaveSettings({
-          sendTrim: {
-            skipCovered: !!read('sendTrimSkip')?.checked,
-            stripBlocks: !!read('sendTrimStrip')?.checked,
-            keepRecent: Math.max(0, Number(read('sendTrimKeep')?.value || 10)),
-          },
-          autoHideRecent: {
-            enabled: !!read('autoHideEnabled')?.checked,
-            preserveRecent: Math.max(0, Number(read('preserveRecent')?.value || 10)),
-          },
-        });
-        ctx.notify('收纳设置已保存并同步为全局配置');
+      { label: '去设置切换策略', style: 'primary', onClick: sheet => {
         sheet.close();
-        refresh();
+        openSettingsDialog();
       } },
       { label: '关闭', style: 'secondary', onClick: sheet => sheet.close() },
     ]);
@@ -1350,6 +1343,9 @@ export function storyApp(ctx) {
       const preserveRecent = Number(d.body.querySelector('[data-field="preserveRecent"]')?.value || 10);
       const range = String(d.body.querySelector('[data-field="hideRange"]')?.value || '').trim();
       try {
+        if (action.startsWith('hide') || action === 'rangeHide') {
+          if (!await ctx.confirm('隐藏酒馆消息？','此操作会修改酒馆楼层状态。未总结的楼层也可能从模型上下文中消失，可在这里恢复。',{over:true})) return;
+        }
         await ctx.api.storyHideFloors({ action, preserveRecent, range });
         ctx.notify('楼层状态已更新');
         d.close();
@@ -1899,446 +1895,22 @@ export function storyApp(ctx) {
     ]);
   }
 
-  function modelComboField(kind, fieldKey, label, value, placeholder = '可直接输入，或点右侧箭头拉取') {
-    return field(label, `<div class="combo" data-model-combo="${kind}">
-      <input data-field="${esc(fieldKey)}" data-model-input="${kind}" aria-label="${esc(label)}" type="text" value="${esc(value || '')}" placeholder="${esc(placeholder)}" autocomplete="off" spellcheck="false">
-      <button type="button" class="combo-open" data-fetch-models="${kind}" aria-expanded="false" aria-label="拉取模型列表">${icon('down')}</button>
-    </div>
-    <p class="story-combo-hint" data-model-status="${kind}" hidden></p>
-    <div class="combo-menu" data-model-menu="${kind}" hidden></div>`);
-  }
-
   function openSettingsDialog() {
-    const st = snap?.settings || {};
-    const auto = st.automation || {};
-    const inj = st.injection || {};
-    const fs = st.facts || {};
-    const vec = st.vector || {};
-    const prompts = st.generationPrompts || {};
-    const presetsMeta = snap?.presets || { list: [], selectedId: '' };
-    const fetchedModels = { llm: [], embedding: [], queryRewrite: [], rerank: [] };
-
-    const presetOptions = (presetsMeta.list || []).map(p => [p.id, `${p.name}${p.builtIn ? '（内置）' : ''}`]);
-    const currentPresetId = presetsMeta.selectedId || presetOptions[0]?.[0] || '';
-
-    const collectSettingsPatch = sheet => {
-      const val = k => sheet.body.querySelector(`[data-field="${k}"]`)?.value;
-      const chk = k => !!sheet.body.querySelector(`[data-field="${k}"]`)?.checked;
-      const customKey = String(val('customKey') || '').trim();
-      const vecKey = String(val('vecCustomKey') || '').trim();
-      const vecQueryKey = String(val('vecQueryKey') || '').trim();
-      const autoMode = ['remind', 'draft', 'commit_hide'].includes(val('autoMode')) ? val('autoMode') : 'draft';
-      return {
-        autoActivateNewChats: chk('autoActivateNewChats'),
-        scanRules: { includeTags: val('includeTags'), excludeTags: val('excludeTags') },
-        turnSummary: {
-          enabled: chk('turnEnabled'),
-          auto: chk('turnEnabled'),
-          saveMode: autoMode === 'commit_hide' ? 'commit' : 'draft',
-        },
-        inlineGeneration: { summaryEnabled: chk('inlineSummary') },
-        automation: {
-          enabled: chk('autoSummary'),
-          autoSummary: chk('autoSummary'),
-          mode: autoMode,
-          autoCommit: autoMode === 'commit_hide',
-          floorInterval: Math.max(2, Number(val('floorInterval') || 10)),
-          autoHidePreserveRecent: Math.max(0, Number(val('autoHidePreserveRecent') ?? 2)),
-          epicEnabled: chk('epicEnabled'),
-          epicAfterStages: Math.max(3, Math.min(50, Number(val('epicAfterStages') || 6))),
-          apiProvider: val('apiProvider') === 'custom' ? 'custom' : 'tavern',
-          customApi: {
-            baseUrl: String(val('customUrl') || '').trim(),
-            model: String(val('customModel') || '').trim(),
-            viaTavern: chk('customViaTavern'),
-            ...(customKey ? { apiKey: customKey } : {}),
-          },
-        },
-        injection: {
-          enabled: chk('injEnabled'),
-          depth: Math.max(0, Number(val('injDepth') || 1)),
-          role: Number(val('injRole') || 0),
-          template: val('injTemplate') || inj.template,
-        },
-        generationPrompts: {
-          summaryLength: val('summaryLength') || 'balanced',
-          stage: val('promptStage') || prompts.stage,
-          epic: val('promptEpic') || prompts.epic,
-          facts: val('promptFacts') || prompts.facts,
-        },
-        facts: {
-          enabled: chk('factsEnabled'),
-          auto: chk('factsAuto'),
-          deepAuto: chk('factsDeepAuto'),
-          review: chk('factsReview'),
-          everySummaries: Math.max(1, Number(val('factsEvery') || 6)),
-          idleMinutes: 0,
-          injectReflection: chk('factsReflection'),
-        },
-        vector: {
-          embeddingProvider: val('vecProvider') || 'local',
-          queryMode: val('vecQueryMode') || 'off',
-          queryRewriteProvider: val('vecQueryProvider') === 'custom' ? 'custom' : 'tavern',
-          topK: Math.max(1, Number(val('vecTopK') || 4)),
-          maxInjectChars: Math.max(200, Number(val('vecMaxChars') || 1600)),
-          keywordTriggers: String(val('vecKeywords') || ''),
-          graphRecallEnabled: chk('vecGraphRecall'),
-          rerankEnabled: chk('vecRerank'),
-          customApi: {
-            baseUrl: String(val('vecCustomUrl') || '').trim(),
-            model: String(val('vecCustomModel') || '').trim(),
-            limits: Object.fromEntries([...embedLimitFields.map(([key]) => key), 'inputFormat', 'protocol']
-              .map(key => [key, val('vecLimit-' + key) || ''])),
-            ...(vecKey ? { apiKey: vecKey } : {}),
-          },
-          queryCustomApi: {
-            baseUrl: String(val('vecQueryUrl') || '').trim(),
-            model: String(val('vecQueryModel') || '').trim(),
-            ...(vecQueryKey ? { apiKey: vecQueryKey } : {}),
-          },
-          rerankCustomApi: {
-            model: String(val('vecRerankModel') || '').trim(),
-          },
-        },
-      };
-    };
-
-    const d = openSheet('模式与设置', `<div class="story-sheet-stack">
-      ${groupTitle('配置预设 · 全聊天通用')}
-      <div class="story-preset-box">
-        <p class="story-preset-note">在这里保存的设置或切换的预设，会自动作为<strong>全局通用配置</strong>同步给所有已启用的聊天（各聊天记录和事实卡片互不干扰）。</p>
-        ${presetOptions.length ? field('已保存预设', select('presetSelect', currentPresetId, presetOptions)) : ''}
-        <div class="story-preset-acts">
-          <button type="button" class="secondary" data-preset-act="apply">应用所选</button>
-          <button type="button" class="secondary" data-preset-act="save-new">存为新预设</button>
-          <button type="button" class="secondary" data-preset-act="update">更新当前</button>
-          <button type="button" class="secondary" data-preset-act="delete">删除</button>
-        </div>
-      </div>
-
-      ${groupTitle('运行模式（点一下即可切换）')}
-      <div class="story-mode-list">
-        ${MODES.map(m => `<button type="button" class="story-mode-card" data-switch-mode="${m.id}" aria-pressed="${snap?.mode === m.id}">
-          <span class="story-mode-top"><strong>${esc(m.name)}</strong><span class="story-pill ${snap?.mode === m.id ? 'solid' : 'accent'}">${snap?.mode === m.id ? '当前' : esc(m.badge)}</span></span>
-          <small>${esc(m.desc)}</small>
-        </button>`).join('')}
-      </div>
-      <div class="group">
-        ${toggle('injEnabled', '启用剧情记忆注入', inj.enabled !== false)}
-        ${toggle('autoActivateNewChats', '以后新开聊天自动开启', !!snap?.autoActivateNewChats, '新角色卡或新开存档自动沿用全局配置开启；单独停用过的聊天保持停用。')}
-      </div>
-
-      <details class="story-details"><summary>扫描与摘要来源</summary><div class="story-details-body">
-        ${field('读取标签（摘要标签也用于向量索引）', input('includeTags', st.scanRules?.includeTags || ''))}
-        ${field('排除标签（扫描、摘要来源与索引共用）', input('excludeTags', st.scanRules?.excludeTags || ''), '这些标签会从扫描、摘要来源和向量索引中排除。需要读取的摘要标签请放在「读取标签」里。索引会自动把这些摘要从正文分离，并单独建立摘要条目。')}
-        ${toggle('turnEnabled', '启用每轮自动摘要', !!st.turnSummary?.enabled)}
-        ${toggle('inlineSummary', '使用主模型随文输出摘要块', !!st.inlineGeneration?.summaryEnabled)}
-      </div></details>
-
-      <details class="story-details"><summary>自动总结与篇幅</summary><div class="story-details-body">
-        ${toggle('autoSummary', '达到阈值自动触发阶段总结', !!auto.autoSummary)}
-        ${field('达到阈值时怎么办', select('autoMode', auto.mode || (auto.autoCommit ? 'commit_hide' : 'draft'), [
-          ['remind', '仅提醒（不自动生成，需手动点生成）'],
-          ['draft', '自动生成草稿（等你审核保存）'],
-          ['commit_hide', '自动生成并直接保存、隐藏旧楼层'],
-        ]), '选「仅提醒」时达到片段数不会自动发请求，只会提示你手动点生成；想要自动跑阶段总结请选择后两项。')}
-        ${field('阶段总结触发片段数（按所选来源累计）', input('floorInterval', auto.floorInterval ?? 10, 'number', 'min="2" max="100"'))}
-        ${field('隐藏时保留最近几楼', input('autoHidePreserveRecent', auto.autoHidePreserveRecent ?? 2, 'number', 'min="0" max="30"'))}
-        ${toggle('epicEnabled', '阶段总结攒多了合并成多次总结', auto.epicEnabled !== false)}
-        ${field('攒够几段就合并', input('epicAfterStages', auto.epicAfterStages ?? 6, 'number', 'min="3" max="50"'))}
-        <p class="story-preset-note">合并最早的几段，最近 2 段不动；跟随上面的方式只提醒或生成草稿等你确认（多次总结不会自动保存）。</p>
-        ${field('阶段总结篇幅档位', select('summaryLength', prompts.summaryLength === 'standard' ? 'balanced' : (prompts.summaryLength || 'balanced'), [['concise', '精简'], ['balanced', '标准'], ['detailed', '详尽']]))}
-      </div></details>
-
-      <details class="story-details"><summary>注入位置与精简</summary><div class="story-details-body">
-        ${field('注入深度（0 为末尾）', input('injDepth', inj.depth ?? 1, 'number', 'min="0" max="999"'))}
-        ${field('注入角色', select('injRole', inj.role ?? 0, [['0', 'System'], ['1', 'User'], ['2', 'Assistant']]))}
-        ${field('注入模板（需保留 {{memory}}）', textArea('injTemplate', inj.template || '', 'rows="4"'))}
-      </div></details>
-
-      <details class="story-details"><summary>剧情事实参数</summary><div class="story-details-body">
-        ${toggle('factsEnabled', '启用剧情事实卡片', fs.enabled !== false)}
-        ${toggle('factsAuto', '新摘要满 N 条自动整理', fs.auto !== false)}
-        ${toggle('factsDeepAuto', '阶段总结后自动深度对账', fs.deepAuto !== false)}
-        ${toggle('factsReview', '整理结果先放入草稿审核', !!fs.review)}
-        ${field('每累积几条摘要整理一次', input('factsEvery', fs.everySummaries ?? 6, 'number', 'min="1" max="50"'))}
-        ${toggle('factsReflection', '同时注入主线与线索脉络', fs.injectReflection !== false)}
-        ${snap?.facts?.legacy?.available ? btn('import-legacy-facts', '导入旧版剧情状态/表格为卡片', 'secondary') : ''}
-      </div></details>
-
-      <details class="story-details"><summary>向量检索与重排</summary><div class="story-details-body">
-        <div class="story-subcard">
-          <div class="story-subcard-title">1. 相似度引擎（嵌入模型）</div>
-          ${field('向量嵌入后端', select('vecProvider', vec.embeddingProvider || 'local', [
-            ['phone', `复用小手机向量模型${snap?.phoneEmbedReady ? '（已就绪）' : '（未配置时自动本地回退）'}`],
-            ['local', '本地轻量检索（免配置）'],
-            ['custom-openai', '独立自定义嵌入接口'],
-          ]))}
-          <div class="story-subcard-fold" data-vec-custom-box${vec.embeddingProvider === 'custom-openai' ? '' : ' hidden'}>
-            ${field('独立嵌入接口地址', input('vecCustomUrl', vec.customApi?.baseUrl || '', 'url', 'placeholder="https://.../v1"'))}
-            ${field('独立嵌入密钥（留空不变）', input('vecCustomKey', '', 'password', `placeholder="${vec.customApi?.hasKey ? '已保存，留空不变' : '可选'}"`))}
-            ${modelComboField('embedding', 'vecCustomModel', '独立嵌入模型名', vec.customApi?.model || '')}
-            <details class="story-details"><summary>高级兼容性（批量上限 / 协议）</summary><div class="story-details-body">
-              ${embedLimitFields.map(([key, label]) => field(label, input('vecLimit-' + key, vec.customApi?.limits?.[key] || '', 'number', 'min="1" placeholder="自动"'))).join('')}
-              ${field('输入格式', select('vecLimit-inputFormat', vec.customApi?.limits?.inputFormat || '', embedFormatChoices))}
-              ${field('接口协议', select('vecLimit-protocol', vec.customApi?.limits?.protocol || '', embedProtocolChoices))}
-            </div></details>
-          </div>
-        </div>
-
-        <div class="story-subcard">
-          <div class="story-subcard-title">2. 召回范围与图谱联想</div>
-          ${toggle('vecGraphRecall', '启用图谱联想召回（PPR）', vec.graphRecallEnabled !== false, '复用剧情事实卡自动构建关联图谱，零额外模型开销。图谱分用于本轮排序。带入旧楼正文需有明确关系，或有词法、向量支持。')}
-          <div class="story-field-grid">
-            ${field('最多召回条数 (Top-K)', input('vecTopK', vec.topK ?? 4, 'number', 'min="1" max="20"'))}
-            ${field('召回总字数上限', input('vecMaxChars', vec.maxInjectChars ?? 1600, 'number', 'min="200" max="12000"'))}
-          </div>
-          ${field('自定义触发词（可选）', input('vecKeywords', vec.keywordTriggers || '', 'text', 'placeholder="逗号分隔，命中时强制检索"'))}
-        </div>
-
-        <div class="story-subcard">
-          <div class="story-subcard-title">3. 进阶增强（可选）</div>
-          ${field('查询改写方式', select('vecQueryMode', vec.queryMode || 'off', [['off', '直接按最新发言查'], ['local', '本地关键词扩展'], ['llm', '模型改写检索句']]))}
-          <div class="story-subcard-fold" data-vec-rewrite-box${vec.queryMode === 'llm' ? '' : ' hidden'}>
-            ${field('改写所用模型', select('vecQueryProvider', vec.queryRewriteProvider || 'tavern', [
-              ['tavern', '复用小手机「引擎 → 文字模型」'],
-              ['custom', '单独指定改写小模型（地址留空复用向量接口）'],
-            ]))}
-            <div class="story-subcard-fold" data-vec-rewrite-custom${vec.queryRewriteProvider === 'custom' ? '' : ' hidden'}>
-              ${modelComboField('queryRewrite', 'vecQueryModel', '改写小模型名', vec.queryCustomApi?.model || '')}
-              ${field('改写独立接口地址（留空复用向量接口）', input('vecQueryUrl', vec.queryCustomApi?.baseUrl || '', 'url', 'placeholder="留空自动复用向量接口地址"'))}
-              ${field('改写独立密钥（留空复用向量接口）', input('vecQueryKey', '', 'password', `placeholder="${vec.queryCustomApi?.hasKey ? '已保存，留空不变' : '留空自动复用向量接口密钥'}"`))}
-            </div>
-          </div>
-          ${toggle('vecRerank', '启用 /v1/rerank 精排', !!vec.rerankEnabled)}
-          <div class="story-subcard-fold" data-vec-rerank-box${vec.rerankEnabled ? '' : ' hidden'}>
-            ${modelComboField('rerank', 'vecRerankModel', '精排模型名', vec.rerankCustomApi?.model || '')}
-            <p class="story-preset-note" data-vec-rerank-note>${(vec.embeddingProvider || 'local') === 'local' ? '提示：精排接口需要远程地址与密钥，请先在上方切到「复用小手机向量模型」或「独立自定义嵌入接口」。' : '默认沿用上方向量接口的地址与密钥，无需重复填写。'}</p>
-          </div>
-        </div>
-      </div></details>
-
-      <details class="story-details"><summary>提示词与独立模型覆盖</summary><div class="story-details-body">
-        <div class="story-subcard">
-          <div class="story-subcard-title">总结与整理所用模型</div>
-          ${field('模型来源', select('apiProvider', auto.apiProvider || 'tavern', [
-            ['tavern', '复用小手机「引擎 → 文字模型」'],
-            ['custom', '为剧情单独指定 OpenAI 兼容接口（可配独立快模型）'],
-          ]))}
-          <div class="story-subcard-fold" data-llm-custom-box${auto.apiProvider === 'custom' ? '' : ' hidden'}>
-            ${field('独立接口地址', input('customUrl', auto.customApi?.baseUrl || '', 'url', 'placeholder="https://.../v1"'))}
-            ${field('独立接口密钥（留空不变）', input('customKey', '', 'password', `placeholder="${auto.customApi?.hasKey ? '已保存，留空不变' : '可选'}"`))}
-            ${toggle('customViaTavern', '独立接口经酒馆后端转发', !!auto.customApi?.viaTavern)}
-            ${modelComboField('llm', 'customModel', '独立模型名', auto.customApi?.model || '')}
-            <p class="story-preset-note">遇到跨域（CORS）、云酒馆账号密码登录，或使用火山方舟 Coding Plan（地址填 https://ark.cn-beijing.volces.com/api/coding/v3 与专属密钥，模型手填套餐支持的模型名）时，开启「独立接口经酒馆后端转发」即可。</p>
-          </div>
-        </div>
-        <div class="story-subcard">
-          <div class="story-subcard-title">自定义提示词</div>
-          ${field('阶段总结提示词', textArea('promptStage', prompts.stage || '', 'rows="4"'))}
-          ${field('多次总结提示词', textArea('promptEpic', prompts.epic || '', 'rows="4"'))}
-          ${field('剧情事实提示词', textArea('promptFacts', prompts.facts || '', 'rows="4"'))}
-        </div>
-      </div></details>
-
-      <div class="story-action-bar">
-        <button type="button" class="secondary" data-cfg="export">导出配置 JSON</button>
-        <button type="button" class="secondary" data-cfg="import">导入配置 JSON</button>
-      </div>
-      <button type="button" class="danger" data-cfg="disable">在当前聊天停用「剧情」</button>
-    </div>`, [
-      { label: '保存为全局设置', style: 'primary', onClick: async sheet => {
-        await ctx.api.storySaveSettings(collectSettingsPatch(sheet));
-        ctx.notify('全局剧情设置已保存');
-        sheet.close();
-        refresh();
-      } },
-      { label: '关闭', style: 'secondary', onClick: sheet => sheet.close() },
-    ]);
-
-    const renderModelMenu = (kind, filter = '') => {
-      const menuEl = d.body.querySelector(`[data-model-menu="${kind}"]`);
-      const inputEl = d.body.querySelector(`[data-model-input="${kind}"]`);
-      if (!menuEl || !inputEl) return;
-      const current = String(inputEl.value || '').trim();
-      const q = String(filter || '').trim().toLowerCase();
-      const list = (fetchedModels[kind] || []).filter(id => !q || id.toLowerCase().includes(q));
-      if (!list.length) {
-        menuEl.innerHTML = `<span class="story-combo-hint">${fetchedModels[kind]?.length ? '没有匹配的模型，可直接手输' : '暂无候选模型'}</span>`;
-        return;
-      }
-      menuEl.innerHTML = list.slice(0, 80).map(id => `<button type="button" class="combo-chip" data-pick-model="${kind}" data-model-id="${esc(id)}" aria-pressed="${current === id}">${esc(id)}</button>`).join('');
-    };
-
-    d.body.addEventListener('input', e => {
-      const modelInput = e.target.closest('[data-model-input]');
-      if (!modelInput) return;
-      const kind = modelInput.dataset.modelInput;
-      const menuEl = d.body.querySelector(`[data-model-menu="${kind}"]`);
-      if (menuEl && !menuEl.hidden && fetchedModels[kind]?.length) {
-        renderModelMenu(kind, modelInput.value);
-      }
-    });
-
-    d.body.addEventListener('change', e => {
-      const f = e.target.closest('[data-field]');
-      if (!f) return;
-      if (f.dataset.field === 'vecProvider') {
-        const box = d.body.querySelector('[data-vec-custom-box]');
-        if (box) box.hidden = f.value !== 'custom-openai';
-        const note = d.body.querySelector('[data-vec-rerank-note]');
-        if (note) note.textContent = f.value === 'local'
-          ? '提示：精排接口需要远程地址与密钥，请先在上方切到「复用小手机向量模型」或「独立自定义嵌入接口」。'
-          : '默认沿用上方向量接口的地址与密钥，无需重复填写。';
-      } else if (f.dataset.field === 'vecQueryMode') {
-        const box = d.body.querySelector('[data-vec-rewrite-box]');
-        if (box) box.hidden = f.value !== 'llm';
-      } else if (f.dataset.field === 'vecQueryProvider') {
-        const box = d.body.querySelector('[data-vec-rewrite-custom]');
-        if (box) box.hidden = f.value !== 'custom';
-      } else if (f.dataset.field === 'vecRerank') {
-        const box = d.body.querySelector('[data-vec-rerank-box]');
-        if (box) box.hidden = !f.checked;
-      } else if (f.dataset.field === 'apiProvider') {
-        const box = d.body.querySelector('[data-llm-custom-box]');
-        if (box) box.hidden = f.value !== 'custom';
-      } else if (f.dataset.field === 'autoActivateNewChats') {
-        ctx.api.storySaveSettings?.({ autoActivateNewChats: !!f.checked }).then(() => {
-          if (snap) snap.autoActivateNewChats = !!f.checked;
-        }).catch(() => {});
-      }
-    });
-
-    d.body.addEventListener('click', async e => {
-      const fetchBtn = e.target.closest('[data-fetch-models]');
-      if (fetchBtn) {
-        const kind = fetchBtn.dataset.fetchModels;
-        const menuEl = d.body.querySelector(`[data-model-menu="${kind}"]`);
-        const statusEl = d.body.querySelector(`[data-model-status="${kind}"]`);
-        const isOpen = fetchBtn.getAttribute('aria-expanded') === 'true';
-        if (isOpen && fetchedModels[kind]?.length) {
-          fetchBtn.setAttribute('aria-expanded', 'false');
-          if (menuEl) menuEl.hidden = true;
-          return;
-        }
-        const read = k => String(d.body.querySelector(`[data-field="${k}"]`)?.value || '').trim();
-        const baseUrl = kind === 'llm' ? read('customUrl') : kind === 'queryRewrite' ? (read('vecQueryUrl') || read('vecCustomUrl')) : read('vecCustomUrl');
-        const apiKey = kind === 'llm' ? read('customKey') : kind === 'queryRewrite' ? (read('vecQueryKey') || read('vecCustomKey')) : read('vecCustomKey');
-        const viaTavern = kind === 'llm' && !!d.body.querySelector('[data-field="customViaTavern"]')?.checked;
-        fetchBtn.classList.add('story-combo-loading');
-        fetchBtn.disabled = true;
-        if (statusEl) { statusEl.textContent = '正在拉取模型列表…'; statusEl.hidden = false; }
-        try {
-          const result = await ctx.api.storyFetchModels({ kind, baseUrl, apiKey, viaTavern });
-          fetchedModels[kind] = result?.recommended?.length ? result.recommended : (result?.models || []);
-          fetchBtn.setAttribute('aria-expanded', 'true');
-          if (menuEl) {
-            renderModelMenu(kind, '');
-            menuEl.hidden = false;
-          }
-          if (statusEl) { statusEl.textContent = result?.notice || `已拉取 ${fetchedModels[kind].length} 个模型，点击选择`; statusEl.hidden = false; }
-        } catch (error) {
-          if (statusEl) { statusEl.textContent = error?.message || '拉取模型失败'; statusEl.hidden = false; }
-          ctx.notify(error?.message || '拉取模型失败', { error: true });
-        } finally {
-          fetchBtn.classList.remove('story-combo-loading');
-          fetchBtn.disabled = false;
-        }
-        return;
-      }
-
-      const pickModelBtn = e.target.closest('[data-pick-model]');
-      if (pickModelBtn) {
-        const kind = pickModelBtn.dataset.pickModel;
-        const modelId = pickModelBtn.dataset.modelId;
-        const inputEl = d.body.querySelector(`[data-model-input="${kind}"]`);
-        const menuEl = d.body.querySelector(`[data-model-menu="${kind}"]`);
-        const openBtn = d.body.querySelector(`[data-fetch-models="${kind}"]`);
-        if (inputEl) inputEl.value = modelId;
-        if (menuEl) menuEl.hidden = true;
-        if (openBtn) openBtn.setAttribute('aria-expanded', 'false');
-        return;
-      }
-
-      const presetAct = e.target.closest('[data-preset-act]')?.dataset.presetAct;
-      if (presetAct) {
-        const selectedId = d.body.querySelector('[data-field="presetSelect"]')?.value || '';
-        try {
-          if (presetAct === 'apply') {
-            if (!selectedId) throw new Error('请先选择一套预设');
-            await ctx.api.storyApplyPreset({ id: selectedId, asGlobal: true });
-            ctx.notify('已切换配置预设并同步为全聊天通用');
-            d.close();
-            refresh();
-          } else if (presetAct === 'save-new') {
-            openSavePresetDialog(async () => {
-              await ctx.api.storySaveSettings(collectSettingsPatch(d));
-            }, () => { d.close(); });
-          } else if (presetAct === 'update') {
-            if (!selectedId) throw new Error('请先选择要更新的自定义预设');
-            if (!await ctx.confirm('覆盖这套剧情预设？', '这套已保存的预设会换成现在的设置，并应用到使用全局配置的聊天。', {over: true}) || !d.live) return;
-            await ctx.api.storySaveSettings(collectSettingsPatch(d));
-            await ctx.api.storySavePreset({ id: selectedId, asGlobal: true });
-            ctx.notify('已更新当前预设并同步为全局配置');
-            d.close();
-            refresh();
-          } else if (presetAct === 'delete') {
-            if (!selectedId) throw new Error('请先选择要删除的预设');
-            if (!await ctx.confirm('删除这套配置预设？', '只删除预设条目，不会影响已生成的剧情记忆。')) return;
-            await ctx.api.storyDeletePreset(selectedId);
-            ctx.notify('预设已删除');
-            d.close();
-            refresh();
-          }
-        } catch (error) {
-          ctx.notify(error?.message || String(error), { error: true });
-        }
-        return;
-      }
-
-      const modeBtn = e.target.closest('[data-switch-mode]');
-      if (modeBtn) {
-        await ctx.api.storyApplyMode(modeBtn.dataset.switchMode);
-        ctx.notify(`已切换为「${MODE_LABELS[modeBtn.dataset.switchMode]}」（全聊天通用）`);
-        d.close();
-        refresh();
-        return;
-      }
-      if (e.target.closest('[data-action="import-legacy-facts"]')) {
-        await ctx.api.storyImportLegacyFacts();
-        ctx.notify('旧版数据已导入为事实卡片');
-        d.close();
-        refresh();
-        return;
-      }
-      const cfg = e.target.closest('[data-cfg]')?.dataset.cfg;
-      if (cfg === 'export') {
-        const json = ctx.api.storyExportConfig();
-        await copyText(ctx.win, json);
-        ctx.notify('配置 JSON 已复制到剪贴板');
-      } else if (cfg === 'import') {
-        openImportConfigDialog();
-      } else if (cfg === 'disable') {
-        if (!await ctx.confirm('在当前聊天停用「剧情」？', '停用后不再向本聊天注入提示词或自动总结，已有数据会保留，随时可以重新开启。')) return;
-        await ctx.api.storyDisable();
-        ctx.notify('已在当前聊天停用「剧情」');
-        d.close();
-        refresh();
-      }
+    showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,openSavePresetDialog,openImportConfigDialog,
+      openVector: () => { tab = 'vector'; render(); },
     });
   }
 
   function openSavePresetDialog(beforeSave, onSaved) {
     openSheet('存为新配置预设', `<div class="story-sheet-stack">
       ${field('预设名称', input('newPresetName', '', 'text', 'placeholder="例如：长篇古风全自动"'))}
-      ${toggle('newPresetGlobal', '同时设为全聊天通用的全局配置', true)}
+      <p class="story-preset-note">保存后会将当前设置应用到使用全局配置的聊天，并保留一份具名预设。</p>
     </div>`, [
       { label: '保存预设', style: 'primary', onClick: async sheet => {
         const name = String(sheet.body.querySelector('[data-field="newPresetName"]')?.value || '').trim();
-        const asGlobal = !!sheet.body.querySelector('[data-field="newPresetGlobal"]')?.checked;
         if (!name) { ctx.notify('请填写预设名称', { error: true }); return; }
-        if (typeof beforeSave === 'function') await beforeSave();
-        await ctx.api.storySavePreset({ name, asGlobal });
+        if (typeof beforeSave === 'function' && (await beforeSave()) === false) return;
+        await ctx.api.storySavePreset({ name, asGlobal: true });
         ctx.notify(`已保存预设「${name}」`);
         sheet.close();
         onSaved?.();
@@ -2348,7 +1920,7 @@ export function storyApp(ctx) {
     ], { dialogOptions: { over: true } });
   }
 
-  function openImportConfigDialog() {
+  function openImportConfigDialog(onSaved) {
     openSheet('导入配置 JSON', `<div class="story-sheet-stack">
       ${field('粘贴之前导出的配置 JSON', textArea('importJson', '', 'rows="8" placeholder="{ ... }"'))}
     </div>`, [
@@ -2358,6 +1930,7 @@ export function storyApp(ctx) {
         await ctx.api.storyImportConfig(text);
         ctx.notify('配置已导入并同步为全局配置');
         sheet.close();
+        onSaved?.();
         refresh();
       } },
       { label: '取消', style: 'secondary', onClick: sheet => sheet.close() },
@@ -2790,8 +2363,7 @@ export function storyApp(ctx) {
 
   view.on('change', '[data-field="vector-enabled"]', async el => {
     const enabled = !!el.checked;
-    const provider = enabled && snap?.phoneEmbedReady && snap?.vector?.embeddingProvider === 'local' ? 'phone' : undefined;
-    await ctx.api.storySaveSettings({ vector: { enabled, ...(provider ? { embeddingProvider: provider } : {}) } });
+      await ctx.api.storySaveSettings({ vector: { enabled } });
     ctx.notify(enabled ? '已开启向量记忆' : '已关闭向量记忆');
     refresh();
   });

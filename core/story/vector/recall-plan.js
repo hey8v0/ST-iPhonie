@@ -122,12 +122,14 @@ export function recallLimits(config = {}) {
     const maxFull = config.fullRecallCount !== undefined
         ? count(config.fullRecallCount, 2)
         : Math.max(1, Math.min(2, topK || 2));
-    const maxCharsRaw = Number(config.maxInjectChars ?? config.recallSafetyChars ?? 12000);
+    const rawMax = config.maxInjectChars ?? config.recallSafetyChars;
+    const unlimited = rawMax === 0 || rawMax === '0';
+    const maxCharsRaw = Number(rawMax ?? 26000);
     return {
         maxSummary,
         maxFull,
         threshold: Math.max(0, Number(config.rerankThreshold ?? .45)),
-        cap: Math.max(200, Number.isFinite(maxCharsRaw) && maxCharsRaw > 0 ? maxCharsRaw : 12000),
+        cap: unlimited ? Infinity : Math.max(200, Number.isFinite(maxCharsRaw) && maxCharsRaw > 0 ? maxCharsRaw : 26000),
         maxEvents: count(config.eventRecallCount, 2),
     };
 }

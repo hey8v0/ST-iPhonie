@@ -212,7 +212,9 @@ export function planMemoryBudget({
     shrinkFacts = null,
     formatEpic = item => String(item?.content || ''),
 } = {}) {
-    const budget = Number(memoryBudget) > 0 ? Number(memoryBudget) : 60000;
+    const rawBudget = Number(memoryBudget);
+    const unlimited = memoryBudget === 0 || (Number.isFinite(rawBudget) && rawBudget === 0);
+    const budget = unlimited ? Infinity : (Number.isFinite(rawBudget) && rawBudget > 0 ? rawBudget : 60000);
     const layout = measureTemplateLayout(template, fallbackTemplate);
     const epicTexts = (epicBlocks || []).map(item => String(formatEpic(item) || ''));
     const stageTexts = (stageBlocks || []).map(item => String(item?.content || ''));
@@ -232,7 +234,7 @@ export function planMemoryBudget({
     // Importance-aware budget coordination for facts:
     // If facts alone exceeds the total budget, or bloats enough to crowd out strong current-question vector evidence,
     // ask the caller to step facts down along its priority ladder (related -> buffer -> short scene, never dropping user notes).
-    if (enabled && typeof shrinkFacts === 'function' && factsStr.length > 0) {
+    if (enabled && !unlimited && typeof shrinkFacts === 'function' && factsStr.length > 0) {
         const strongReserveCap = Math.max(220, Math.floor(budget * 0.45));
         const singleHitHardCap = Math.max(strongReserveCap, Math.floor(budget * 0.60));
         let reservedStrongVecLen = 0;
@@ -613,7 +615,7 @@ export function planMemoryBudget({
         .reduce((sum, part) => sum + String(part || '').length, 0);
     const renderedMemoryChars = layout.measure(memory.length);
     const renderedChars = totalRenderedFromMemoryLen(memory.length);
-    const exceeded = Boolean(enabled && renderedChars > budget);
+    const exceeded = Boolean(enabled && !unlimited && renderedChars > budget);
     const exceededBy = exceeded ? renderedChars - budget : 0;
 
     const keptEpicIdx = materializeKeptIndices(epicPick);
@@ -648,7 +650,7 @@ export function planMemoryBudget({
         memory,
         sources,
         budget: {
-            limit: budget,
+            limit: unlimited ? 0 : budget,
             usedChars: renderedChars,
             rawChars,
             renderedChars,

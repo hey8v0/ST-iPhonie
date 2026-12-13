@@ -346,14 +346,19 @@ export function captureSummaryInputs(state,chat,blocks,chatId='') {
         const source=state.chronicle?.sources?.[block.messageId];
         if(!source || source.ambiguous)throw Error('正文来源缺失或身份不唯一');
         const excludeTags=Array.isArray(block.sourceExcludeTags)?block.sourceExcludeTags:parseList(state.scanRules?.excludeTags);
-        const text=stripConfiguredTags(chat[block.messageId]?.mes||'',excludeTags).trim();
+        const rawText=stripConfiguredTags(chat[block.messageId]?.mes||'',excludeTags).trim();
+        const text=stripConfiguredTags(stripPostReplyTags(chat[block.messageId]?.mes||''),excludeTags).trim();
         const strippedBlockContent = stripPostReplyTags(block.content || '').trim();
         const proseAnchorFields = buildProseAnchors(block.content || '');
         const input={kind:'body',sourceId:source.id,floor:block.messageId,variant:source.variant||'',excludeTags,revision:getHash(block.content||''),strippedRevision:getHash(strippedBlockContent),...proseAnchorFields,length:String(block.content||'').length,hash:block.hash};
         if(block.sourceFilter)Object.assign(input,{filter:block.sourceFilter,includeTags:block.sourceIncludeTags || []});
         if(block.sourceKind==='tag' || (block.matchedTag && block.matchedTag!=='全文')){
-            const matches=extractConfiguredTagBlocks(text,[block.matchedTag]);
-            const same=matches.map((m,i)=>m.content===block.content?i:-1).filter(i=>i>=0);
+            let matches=extractConfiguredTagBlocks(text,[block.matchedTag]);
+            let same=matches.map((m,i)=>m.content===block.content?i:-1).filter(i=>i>=0);
+            if(same.length!==1){
+                matches=extractConfiguredTagBlocks(rawText,[block.matchedTag]);
+                same=matches.map((m,i)=>m.content===block.content?i:-1).filter(i=>i>=0);
+            }
             if(same.length!==1)throw Error('第 '+block.messageId+' 楼摘要标签无法唯一定位');
             Object.assign(input,{kind:'tag',tag:block.matchedTag,ordinal:same[0],tagCount:matches.length});
         }

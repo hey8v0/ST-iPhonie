@@ -18,7 +18,8 @@ import { languageCode } from './languages.js';
 import { normalizeMoments, buildMomentsRequest } from './moments.js';
 import { normalizeCalls, buildCallRequest } from './call.js';
 import { normalizeText, activeText, customRequest, tavernProfileRequest, listModels, streamText, asMessages, tavernTextRequest, answerRoom, TEXT_PRESET_ID } from './llm.js';
-import { normalizeEmbed, embedReady, embedTexts, rememberEmbeddingModels } from './embed.js';
+import { normalizeEmbed, activeEmbed, embedReady, embedTexts, rememberEmbeddingModels, EMBED_PRESET_ID } from './embed.js';
+import { rememberRecentModel } from './llm-catalog.js';
 import { bookId, emptyBook, cleanBook, removeNode, pruneBook } from './memory.js';
 import { normalizeMemoryBooks, normalizeAssistantThreads } from './data-transfer.js';
 import { normalizeSync, runSync, removeSync, joinGone, SYNC_PARTS, photoFile, partFile } from './sync.js';
@@ -176,7 +177,7 @@ export class TTSBackend {
         this.keyStore = keyStore || new KeyStore(this.settings.scope, { indexedDB, onError: message => this.notify(message) });
         this.novelai = novelai || new NovelAIClient();
         this.requestLog = new RequestLog({change: () => this.emit('logs', {}), secrets: () => [
-            ...this.keyStore.load().values(), ...(this.textKeys?.values() || []), this.gptKey, this.embedKey, this.braveKey, this.novelai.key,
+            ...this.keyStore.load().values(), ...(this.textKeys?.values() || []), ...(this.embedKeys?.values() || []), this.gptKey, this.braveKey, this.novelai.key,
             ...(this.imageKeys?.nai?.values() || []), ...(this.imageKeys?.gpt?.values() || []),
             ...(this.providers.keys?.values() || []), ...(this.providers.customKeys?.values() || []),
             this.providers.fishMcp?.credentials()?.access_token, this.providers.fishMcp?.credentials()?.refresh_token].flatMap(x => typeof x === 'string' ? x.split('\n').filter(Boolean) : [])});
@@ -203,8 +204,8 @@ export class TTSBackend {
         // 自带音效包: the folder of the plugin's sounds (sounds/pack.json lists them); '' when there is none (tests).
         this.soundPack = soundPack;
         this.packLoad = null;
-        // 向量模型's key (core/embed.js), and optional Brave Search key (core/web-client.js).
-        this.embedKey = '';
+        // 向量模型's keys (one per preset, core/embed.js), and optional Brave Search key (core/web-client.js).
+        this.embedKeys = new Map();
         this.braveKey = '';
         // 分区: the tavern's open character card (or group), told by the tavern page (index.js).
         this.space = { key: '', name: '', members: [] };
@@ -250,7 +251,7 @@ export class TTSBackend {
     }
     async initialize() {
         this.assertOpen();
-        try { await this.keyStore.open?.(); for (const [engine, key] of this.keyStore.load()) { if (engine === 'nai' || engine === 'gpt') this.imageKeys[engine] = parseTextKeys(key); else if (engine === 'llm') this.textKeys = parseTextKeys(key); else if (engine === 'embed') this.embedKey = String(key).trim(); else if (engine === 'brave') this.braveKey = String(key).trim(); else if (SONG_KEYS.includes(engine)) this.songKeys[engine] = key; else if (engine === 'custom') this.providers.customKeys = parseTextKeys(key); else this.providers.setKey(engine, key); } this.activateImageKeys(); }
+        try { await this.keyStore.open?.(); for (const [engine, key] of this.keyStore.load()) { if (engine === 'nai' || engine === 'gpt') this.imageKeys[engine] = parseTextKeys(key); else if (engine === 'llm') this.textKeys = parseTextKeys(key); else if (engine === 'embed') this.embedKeys = parseTextKeys(key); else if (engine === 'brave') this.braveKey = String(key).trim(); else if (SONG_KEYS.includes(engine)) this.songKeys[engine] = key; else if (engine === 'custom') this.providers.customKeys = parseTextKeys(key); else this.providers.setKey(engine, key); } this.activateImageKeys(); }
         catch (error) { this.notify(error.message); }
         try {
             const phone = await this.library.getPhone();
@@ -933,7 +934,7 @@ export class TTSBackend {
         // 自己的接口: a stored list (from a backup) replaces every set's key; a plain key is the key of the set in use.
         if (engine === 'custom') { this.storeCustomKeys(String(key).includes('\t') ? parseTextKeys(key) : new Map(this.providers.customKeys).set(this.customActive(), validateKey('custom', key))); return; }
         if (engine === 'llm') { if (String(key).includes('\t')) this.storeTextKeys(parseTextKeys(key)); else this.setTextKey(this.settings.text.active, key); return; }
-        if (engine === 'embed') { this.embedKey = this.keyStore.save('embed', key); this.noteKeyChanged('embed'); this.emit('keys', { engine, configured: true }); return; }
+        if (engine === 'embed') { if (String(key).includes('\t')) this.storeEmbedKeys(parseTextKeys(key)); else this.setEmbedKey(this.settings.embed.active, key); return; }
         if (engine === 'brave') { this.braveKey = this.keyStore.save('brave', key); this.noteKeyChanged('brave'); this.emit('keys', { engine, configured: true }); return; }
         if (engine === 'nai' || engine === 'gpt') {
             this.assertImageIdle();
@@ -995,7 +996,10 @@ export class TTSBackend {
             return this.textKeys.get(presetId) || '';
         }
         if (engine === 'custom') return this.providers.customKeys.get(this.customActive()) || '';
-        if (engine === 'embed') return this.embedKey || '';
+        if (engine === 'embed') {
+            const presetId = typeof selector === 'string' && selector ? selector : this.settings.embed.active;
+            return this.embedKeys.get(presetId) || '';
+        }
         if (engine === 'brave') return this.braveKey || '';
         if (engine === 'nai' || engine === 'gpt') return this.imageKeys[engine]?.get(this.settings.draw.connections[engine].active) || '';
         if (SONG_KEYS.includes(engine)) return this.songKeys[engine] || '';
@@ -1112,11 +1116,35 @@ export class TTSBackend {
     /** The last characters of a preset's key ('••••' for a key too short to show any), '' without one. */
     textKeyHint(id) { const key = this.textKeys.get(id); return hintTail(key); }
     storeTextKeys(map) { this.keyStore.save('llm', joinTextKeys(map)); this.textKeys = map; this.noteKeyChanged('llm'); this.emit('keys', { engine: 'llm', configured: map.has(this.settings.text.active) }); }
+    /** Backward-compatible active embed preset key accessor. */
+    get embedKey() { return this.embedKeys.get(this.settings?.embed?.active || 'default') || ''; }
+    set embedKey(value) {
+        const active = this.settings?.embed?.active || 'default';
+        const clean = String(value ?? '').trim();
+        if (clean) this.embedKeys.set(active, clean);
+        else this.embedKeys.delete(active);
+    }
+    /** The embedding model's keys, one per connection preset. */
+    setEmbedKey(id, key) {
+        if (!EMBED_PRESET_ID.test(String(id))) throw Error('向量模型预设无效');
+        const value = [...parseTextKeys(String(key ?? '').replace(/\t/g, ' ')).values()][0];
+        if (!value) throw Error('请填写密钥，或使用清除密钥');
+        this.storeEmbedKeys(new Map(this.embedKeys).set(id, value));
+    }
+    clearEmbedKey(id) { const map = new Map(this.embedKeys); map.delete(id); this.storeEmbedKeys(map); }
+    embedKeyHint(id) { const key = this.embedKeys.get(id); return hintTail(key); }
+    storeEmbedKeys(map) {
+        const serialized = map.size === 1 && map.has('default') ? map.get('default') : joinTextKeys(map);
+        this.keyStore.save('embed', serialized);
+        this.embedKeys = map;
+        this.noteKeyChanged('embed');
+        this.emit('keys', { engine: 'embed', configured: map.has(this.settings.embed.active) });
+    }
     clearKey(engine) {
         keyCheck(engine);
         if (engine === 'llm') { this.dropKeyNote('llm', this.textKeys.get(this.settings.text.active)); this.clearTextKey(this.settings.text.active); return; }
         if (engine === 'custom') { const active = this.customActive(); this.dropKeyNote('custom', this.providers.customKeys.get(active)); const map = new Map(this.providers.customKeys); map.delete(active); this.storeCustomKeys(map); return; }
-        if (engine === 'embed') { this.dropKeyNote('embed', this.embedKey); this.keyStore.save('embed', ''); this.embedKey = ''; this.noteKeyChanged('embed'); this.emit('keys', { engine, configured: false }); return; }
+        if (engine === 'embed') { const active = this.settings.embed.active; this.dropKeyNote('embed', this.embedKeys.get(active)); this.clearEmbedKey(active); return; }
         if (engine === 'brave') { this.dropKeyNote('brave', this.braveKey); this.keyStore.save('brave', ''); this.braveKey = ''; this.noteKeyChanged('brave'); this.emit('keys', { engine, configured: false }); return; }
         if (engine === 'nai' || engine === 'gpt') { this.assertImageIdle(); const active = this.settings.draw.connections[engine].active; this.dropKeyNote(engine, this.imageKeys[engine]?.get(active)); const map = new Map(this.imageKeys[engine]); map.delete(active); this.storeImageKeys(engine, map); return; }
         if (SONG_KEYS.includes(engine)) { this.dropKeyNote(engine, this.songKeys[engine]); this.keyStore.save(engine, ''); delete this.songKeys[engine]; this.noteKeyChanged(engine); this.emit('keys', { engine, configured: false }); return; }
@@ -1139,10 +1167,10 @@ export class TTSBackend {
         return clone(value);
     }
     /** The last 4 characters of the saved key ('' without one), so the user can tell which key is in use. */
-    keyHint(engine) { keyCheck(engine); if (engine === 'custom') { const key = this.providers.customKeys.get(this.customActive()); return hintTail(key); } if (SONG_KEYS.includes(engine)) return hintTail(this.songKeys[engine]); if (engine === 'nai' || engine === 'gpt') return hintTail(this.imageKeys[engine].get(this.settings.draw.connections[engine].active)); if (engine === 'llm') return this.textKeyHint(this.settings.text.active); if (engine === 'embed') return hintTail(this.embedKey); if (engine === 'brave') return hintTail(this.braveKey); return hintTail(this.providers.currentKey(engine)); }
+    keyHint(engine) { keyCheck(engine); if (engine === 'custom') { const key = this.providers.customKeys.get(this.customActive()); return hintTail(key); } if (SONG_KEYS.includes(engine)) return hintTail(this.songKeys[engine]); if (engine === 'nai' || engine === 'gpt') return hintTail(this.imageKeys[engine].get(this.settings.draw.connections[engine].active)); if (engine === 'llm') return this.textKeyHint(this.settings.text.active); if (engine === 'embed') return this.embedKeyHint(this.settings.embed.active); if (engine === 'brave') return hintTail(this.braveKey); return hintTail(this.providers.currentKey(engine)); }
     /** For a voice engine with keys: how many, which one is in use (1-based) and how many were refused while this page is open. */
     keyPool(engine) { engineCheck(engine); return this.providers.keyPool(engine); }
-    keyStatus(engine) { keyCheck(engine); return SONG_KEYS.includes(engine) ? !!this.songKeys[engine] : engine === 'nai' ? this.novelai.configured : engine === 'gpt' ? !!this.gptKey : engine === 'llm' ? this.textKeys.has(this.settings.text.active) : engine === 'embed' ? !!this.embedKey : engine === 'brave' ? !!this.braveKey : engine === 'custom' ? this.providers.customKeys.has(this.customActive()) : this.providers.keys.has(engine); }
+    keyStatus(engine) { keyCheck(engine); return SONG_KEYS.includes(engine) ? !!this.songKeys[engine] : engine === 'nai' ? this.novelai.configured : engine === 'gpt' ? !!this.gptKey : engine === 'llm' ? this.textKeys.has(this.settings.text.active) : engine === 'embed' ? this.embedKeys.has(this.settings.embed.active) : engine === 'brave' ? !!this.braveKey : engine === 'custom' ? this.providers.customKeys.has(this.customActive()) : this.providers.keys.has(engine); }
 
     // ---------- 钱包 and 商城 ----------
     wallet() { return clone(this.settings.chat.wallet); }
@@ -1706,6 +1734,8 @@ export class TTSBackend {
         const ids = new Set(next.text.presets.map(x => x.id)), kept = new Map([...this.textKeys].filter(([id]) => ids.has(id)));
         const saved = this.save(next).text;
         if (kept.size !== this.textKeys.size) this.storeTextKeys(kept);
+        const active = activeText(saved);
+        if (active.source === 'custom' && active.url && active.model) rememberRecentModel(active.url, active.model, 'chat');
         return saved;
     }
     /**
@@ -1765,7 +1795,28 @@ export class TTSBackend {
         return text;
     }
     // ---------- 向量模型 and 记忆 ----------
-    saveEmbed(patch) { const next = this.getState(); next.embed = normalizeEmbed({ ...this.settings.embed, ...(patch && typeof patch === 'object' ? patch : {}) }); return this.save(next).embed; }
+    embedWith(patch) {
+        const p = patch && typeof patch === 'object' ? patch : {};
+        const { url: _u, model: _m, limits: _l, ...baseEmbed } = this.settings.embed || {};
+        const embed = normalizeEmbed({
+            ...baseEmbed,
+            ...Object.fromEntries(['enabled', 'active', 'presets'].filter(key => key in p).map(key => [key, clone(p[key])])),
+        });
+        if (!('presets' in p)) {
+            const active = embed.presets.find(x => x.id === embed.active);
+            for (const key of ['name', 'url', 'model', 'limits']) if (key in p) active[key] = clone(p[key]);
+        }
+        return normalizeEmbed(embed);
+    }
+    saveEmbed(patch) {
+        const next = this.getState();
+        next.embed = this.embedWith(patch);
+        const ids = new Set(next.embed.presets.map(x => x.id)), kept = new Map([...this.embedKeys].filter(([id]) => ids.has(id)));
+        const saved = this.save(next).embed;
+        if (kept.size !== this.embedKeys.size) this.storeEmbedKeys(kept);
+        if (saved.url && saved.model) rememberRecentModel(saved.url, saved.model, 'embedding');
+        return saved;
+    }
     embedReady() { return embedReady(this.settings.embed); }
     /** Vectors for texts with the 向量模型 (draft: options not saved yet, for 测试连接). */
     async visitWeb(url, options = {}) {
@@ -1787,8 +1838,9 @@ export class TTSBackend {
         return fetchWebAsset(url, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal });
     }
     async embed(texts, draft = null, options = {}) {
-        const embed = draft ? normalizeEmbed({ ...this.settings.embed, ...draft, enabled: true }) : this.settings.embed;
-        return embedTexts({ embed, key: this.embedKey, texts, fetch: this.embedFetch, ...options,
+        const cfg = activeEmbed(draft ? this.embedWith({ ...draft, enabled: true }) : this.settings.embed);
+        const key = this.embedKeys.get(cfg.id) || '';
+        return embedTexts({ embed: cfg, key, texts, fetch: this.embedFetch, ...options,
             onDispatch: batch => {
                 if (!draft) this.ledger.embed(batch);
                 options.onDispatch?.();
@@ -1800,8 +1852,10 @@ export class TTSBackend {
         this.requestLog.finish(id, { status: details.status, elapsedMs: details.elapsedMs }, true);
     }
     async embedModels(draft) {
-        const url = normalizeEmbed({ ...this.settings.embed, ...(draft || {}) }).url;
-        try { return await listModels({ text: { url }, key: this.embedKey, onModels: models => rememberEmbeddingModels(url, models) }); } catch (error) { throw Error(error.message.replace(/^文字模型/, '向量模型')); }
+        const cfg = activeEmbed(draft ? this.embedWith(draft) : this.settings.embed);
+        const url = cfg.url;
+        const key = this.embedKeys.get(cfg.id) || '';
+        try { return await listModels({ text: { url }, key, purpose: 'embedding', onModels: models => rememberEmbeddingModels(url, models) }); } catch (error) { throw Error(error.message.replace(/^文字模型/, '向量模型')); }
     }
     /** A chat's memory book (an empty one when nothing is written yet). */
     async exportChatMemories() { return normalizeMemoryBooks(await this.memoryStore.list('memory')); }
@@ -4788,7 +4842,7 @@ export class TTSBackend {
             memoryEdit: (threadId, nodeId, text) => { const value = String(text ?? '').trim(); if (value.length < 2) throw Error('写点内容再保存'); return this.memoryChange(threadId, book => { const node = book.nodes.find(n => n.id === nodeId); if (!node) throw Error('这条记忆已经不在了'); node.text = value; node.edited = true; return book; }); },
             memoryRemove: (threadId, nodeId) => this.memoryChange(threadId, book => removeNode(book, nodeId)),
             memoryForget: threadId => this.memoryForget(threadId),
-            saveEmbed: patch => this.saveEmbed(clone(patch)), embedReady: () => this.embedReady(), embedModels: draft => this.embedModels(clone(draft || {})),
+            saveEmbed: patch => this.saveEmbed(clone(patch)), setEmbedKey: (id, key) => this.setEmbedKey(id, key), clearEmbedKey: id => this.clearEmbedKey(id), embedKeyHint: id => this.embedKeyHint(id), embedReady: () => this.embedReady(), embedModels: draft => this.embedModels(clone(draft || {})),
             gptModels: () => this.gptModels(),
             embedTest: async draft => {
                 const samples = draft?.advanced ? ['测试一下向量模型', '第二条公开测试文本', '用于测试的公开样例。Sample text. 日本語の例。'.repeat(36)] : ['测试一下向量模型'];

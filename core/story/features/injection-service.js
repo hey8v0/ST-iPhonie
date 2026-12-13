@@ -5,7 +5,7 @@ import { recallText } from '../facts/recall.js';
 import { wrapFactsInjection } from '../facts/injection.js';
 import { resolveFactsInjectDepth } from '../facts/model.js';
 import { deriveSceneFrame } from '../facts/scene-frame.js';
-import { planStageInjection, recentStageCount, stageIndexLine, stageOnDemandConfigured } from '../memory/stage-on-demand.js';
+import { planStageInjection, stagesForInjection, recentStageCount, stageIndexLine, stageOnDemandConfigured } from '../memory/stage-on-demand.js';
 import { planMemoryBudget } from '../memory/injection-plan.js';
 
 export function createInjectionService({
@@ -44,7 +44,7 @@ export function createInjectionService({
         const coveredStories = activeStoryCoverage(state);
         const activeEpicBlocks = getActiveEpicMemoryBlocks?.(state) || [];
         const epicCoveredStageHashes = getActiveCoveredStageHashes?.(state) || new Set();
-        const stageBlocks = (getStageMemoryBlocks?.(state) || []).filter(item => !epicCoveredStageHashes.has(item.hash));
+        const stageBlocks = stagesForInjection(state, getStageMemoryBlocks?.(state, graph) || [], epicCoveredStageHashes);
         const stagePlan = planStageInjection(state, stageBlocks);
         const onDemandNow = recallReady === null
             ? (stagePlan.onDemand.length > 0)
@@ -194,7 +194,7 @@ export function createInjectionService({
      */
     function getActiveSummaryPlan(state = ensureState(), { forVectorIndex = false } = {}) {
         const enabled = state.injection?.enabled !== false;
-        const memoryBudget = Number(state.injection?.memoryBudgetChars) > 0 ? Number(state.injection.memoryBudgetChars) : 60000;
+        const memoryBudget = Number(state.injection?.memoryBudgetChars) > 0 ? Number(state.injection.memoryBudgetChars) : 0;
         const template = String(state.injection?.template || defaultInjectionTemplate);
         const candidates = collectSummaryCandidates(state, { recallReady: forVectorIndex ? null : isRecallReady(state) });
         const onDemandStageHashes = new Set(candidates.stagePlan.onDemand.map(item => item.hash).filter(Boolean));
@@ -299,7 +299,7 @@ export function createInjectionService({
             shouldInjectStory,
             storyBlocks,
         } = candidates;
-        const memoryBudget = Number(state.injection?.memoryBudgetChars) > 0 ? Number(state.injection.memoryBudgetChars) : 60000;
+        const memoryBudget = Number(state.injection?.memoryBudgetChars) > 0 ? Number(state.injection.memoryBudgetChars) : 0;
         const template = String(state.injection?.template || defaultInjectionTemplate);
         const inlineValues = getInlinePromptValues(state);
         const timeText = storyTimeContext(state);
@@ -441,7 +441,7 @@ export function createInjectionService({
     // For the injection page: what the chapters are doing this round, and what turning this on would do.
     function getStageOnDemandStatus(state = ensureState()) {
         const covered = getActiveCoveredStageHashes?.(state) || new Set();
-        const stages = (getStageMemoryBlocks?.(state) || []).filter(item => !covered.has(item.hash));
+        const stages = stagesForInjection(state, getStageMemoryBlocks?.(state) || [], covered);
         const chars = list => list.reduce((sum, item) => sum + String(item.content || '').length, 0).toLocaleString('en-US');
         const count = recentStageCount(state);
         if (state.injection?.stageOnDemand !== true) {

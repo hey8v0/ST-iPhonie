@@ -280,7 +280,7 @@ export function createFactsController({
         if (!current.integrated) return null;
         const pending = pendingSummaries(state);
         if (!pending.length) return null;
-        const every = current.settings.everySummaries, due = pending.length >= every;
+        const every = current.settings.everySummaries, due = !current.settings.stageOnly && pending.length >= every;
         const batch = selectBatch(due ? 'auto' : 'idle', pending, every), signature = batchSignature(batch);
         const count = failures(state, signature);
         const reason = overLimit(state, signature) ? 'output_limit' : due && count >= maxAutoFailures ? 'failures' : '';
@@ -613,7 +613,14 @@ export function createFactsController({
         const state = getState();
         const settings = facts(state).settings;
         if (!settings.enabled || !settings.auto || hasOpenTask(state, exceptTaskId)) return null;
-        const pending = pendingSummaries(state);
+        if (!!settings.stageOnly !== (trigger === 'stage')) return null;
+        let pending = pendingSummaries(state);
+        if (trigger === 'stage') {
+            // A slow model may finish after several more turns. Only drain chapters already saved.
+            const covered = getSummaryGraph(state)?.coveredStoryHashes;
+            if (!covered?.size) return null;
+            pending = pending.filter(entry => covered.has(entry.item.hash));
+        }
         if (!pending.length) return null;
         if (trigger === 'auto' && pending.length < settings.everySummaries) return null;
         const signature = batchSignature(selectBatch(trigger, pending, settings.everySummaries));
@@ -814,7 +821,7 @@ export function createFactsController({
         if (!isChatReady()) return null;
         const state = getState();
         const current = facts(state), settings = current.settings;
-        if (!settings.enabled || !settings.auto || !settings.deepAuto || hasOpenTask(state, exceptTaskId)) return null;
+        if (!settings.enabled || !settings.auto || settings.stageOnly || !settings.deepAuto || hasOpenTask(state, exceptTaskId)) return null;
         if (!current.cards.some(card => card.status === 'active' && card.kind !== 'note')) return null;
         const stages = pendingDeepStages(state, { exceptTaskId });
         if (!stages.length) {
@@ -838,6 +845,9 @@ export function createFactsController({
     }
 
     function onSummaryCommitted(summary) {
+        if (facts(getState()).settings.stageOnly && summary?.type === blockTypes.STAGE) {
+            return maybeRun({ trigger: 'stage' });
+        }
         const shallow = maybeRun({ trigger: 'auto' });
         if (shallow) return shallow;
         if (summary?.type === blockTypes.STAGE) return maybeRunDeep();
@@ -962,7 +972,7 @@ export function createFactsController({
                 }
             }
         } else {
-            const next = maybeRun({ trigger: task.trigger === 'facts_idle' ? 'idle' : 'auto', exceptTaskId: task.id });
+            const next = maybeRun({ trigger: task.trigger === 'facts_stage' ? 'stage' : task.trigger === 'facts_idle' ? 'idle' : 'auto', exceptTaskId: task.id });
             if (!next) maybeRunDeep({ exceptTaskId: task.id });
         }
         return entry;

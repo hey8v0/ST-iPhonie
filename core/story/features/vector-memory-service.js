@@ -1,3 +1,4 @@
+import { resolveSearchEndpoint } from '../vector/search-endpoint.js';
 import { embedSpaceKey, embedTexts, normalizeEmbedLimits } from '../../embed.js';
 import { latestUserLines, splitRecallQueries } from '../vector/query-split.js';
 import { shouldSkipRoutineRecall } from '../vector/recall-gate.js';
@@ -36,6 +37,7 @@ export function createVectorMemoryService({
     getCustomChatCompletionsUrl,
     extractChatCompletionText,
     rewriteWithTavern,
+    rewriteWithStory,
     recordRequest = () => {},
     parseVectorQueryRewritePayload,
     getClippedVectorText,
@@ -619,15 +621,11 @@ export function createVectorMemoryService({
     
     async function callVectorQueryRewriteModel(prompt, systemPrompt, state = ensureState(), options = {}) {
         const provider = String(state.vectorMemory.queryRewriteProvider || defaultVectorMemory.queryRewriteProvider);
+        if (provider === 'story' && rewriteWithStory) return rewriteWithStory({ prompt, systemPrompt, signal: options.signal });
         if (provider === 'custom') {
             const queryConfig = state.vectorMemory.queryCustomApi || {};
-            const embeddingConfig = state.vectorMemory.customApi || {};
-            const phoneEndpoint = (state.vectorMemory.embeddingProvider === 'phone' || !embeddingConfig.baseUrl)
-                ? (phoneEmbed?.endpoint?.() || {})
-                : {};
-            const baseUrl = normalizeCustomApiBaseUrl(queryConfig.baseUrl || embeddingConfig.baseUrl || phoneEndpoint.baseUrl || '');
+            const { baseUrl, apiKey } = resolveSearchEndpoint(state.vectorMemory, queryConfig, phoneEmbed?.endpoint?.());
             const model = String(queryConfig.model || '').trim();
-            const apiKey = String(queryConfig.apiKey || embeddingConfig.apiKey || phoneEndpoint.apiKey || '').trim();
             if (!baseUrl || !model) {
                 throw new Error('查询重写需要聊天模型。请填写改写模型；接口地址和密钥可留空复用向量接口。');
             }
@@ -1262,37 +1260,46 @@ export function createVectorMemoryService({
     async function getEmbeddingForText(text, state = ensureState(), options = {}) {
         const source = String(text || '');
         const space = getEmbeddingSpaceKey(state);
-        const cacheKey = options.key || await getEmbeddingCacheKey(querySpaceKey(state), source);
+        const noCache = options.noCache === true;
+        const cacheKey = noCache ? '' : (options.key || await getEmbeddingCacheKey(querySpaceKey(state), source));
         const assertCurrent = () => {
             if (options.signal?.aborted) throw new Error('索引已暂停，已完成片段可在下次继续使用。');
             if (options.skipCurrentCheck) return;
             if (ensureState() !== state || getEmbeddingSpaceKey(state) !== space || (options.space && options.space !== space)) throw new Error('聊天或向量配置已变化，请在当前聊天重试。');
         };
         assertCurrent();
-        if (Array.isArray(vectorEmbeddingRuntimeCache.get(cacheKey))) {
+        if (!noCache && Array.isArray(vectorEmbeddingRuntimeCache.get(cacheKey))) {
             return vectorEmbeddingRuntimeCache.get(cacheKey);
         }
         const dimensions = Math.max(32, Number(state.vectorMemory.embeddingDimensions || defaultVectorMemory.embeddingDimensions));
         if (usesRemoteEmbedding(state)) {
             let embedding;
-            try { embedding = await embeddingCache.get(cacheKey); } catch {}
-            assertCurrent();
+            if (!noCache) {
+                try { embedding = await embeddingCache.get(cacheKey); } catch {}
+                assertCurrent();
+            }
             if (!embedding) {
                 const rawVec = usesPhoneEmbedding(state)
                     ? (recordRequest(state, 'embedding'), validEmbedding((await phoneEmbed.embed([source], { signal: options.signal }))?.[0]))
                     : validEmbedding((await fetchCustomEmbeddings([source], state, options))?.[0]);
                 embedding = compactEmbedding(capDimensions(rawVec, state.vectorMemory), dimensions);
                 assertCurrent();
-                try { await embeddingCache.put(cacheKey, embedding); } catch {}
+                if (!noCache) {
+                    try { await embeddingCache.put(cacheKey, embedding); } catch {}
+                }
             }
             assertCurrent();
-            vectorEmbeddingRuntimeCache.set(cacheKey, embedding);
-            pruneVectorRuntimeCache();
+            if (!noCache) {
+                vectorEmbeddingRuntimeCache.set(cacheKey, embedding);
+                pruneVectorRuntimeCache();
+            }
             return embedding;
         }
         const embedding = compactEmbedding(createLocalEmbedding(source, dimensions), dimensions);
-        vectorEmbeddingRuntimeCache.set(cacheKey, embedding);
-        pruneVectorRuntimeCache();
+        if (!noCache) {
+            vectorEmbeddingRuntimeCache.set(cacheKey, embedding);
+            pruneVectorRuntimeCache();
+        }
         return embedding;
     }
     
@@ -1329,11 +1336,7 @@ export function createVectorMemoryService({
 
     async function fetchCustomRerank(queryText, documents, state = ensureState(), options = {}) {
         const rerankConfig = state.vectorMemory.rerankCustomApi || {};
-        const embedConfig = state.vectorMemory.customApi || {};
-        const queryConfig = state.vectorMemory.queryCustomApi || {};
-        const phoneEndpoint = usesPhoneEmbedding(state) ? (phoneEmbed?.endpoint?.() || {}) : {};
-        const baseUrl = normalizeCustomApiBaseUrl(rerankConfig.baseUrl || embedConfig.baseUrl || phoneEndpoint.baseUrl || queryConfig.baseUrl || '');
-        const apiKey = String(rerankConfig.apiKey || embedConfig.apiKey || phoneEndpoint.apiKey || queryConfig.apiKey || '').trim();
+        const { baseUrl, apiKey } = resolveSearchEndpoint(state.vectorMemory, rerankConfig, phoneEmbed?.endpoint?.());
         const model = String(rerankConfig.model || '').trim();
         if (!baseUrl || !model) {
             throw new Error('重排接口需要填写精排模型；接口地址和密钥可留空复用嵌入接口。');
