@@ -187,9 +187,14 @@ export function chatApp(ctx) {
   }
 
   const engine = name => ctx.engineOf(name);
-  const groupAvatar = (members, size) => `<span class="group-av" style="--s:${size}px">${members.slice(0, 3).map(m => `<i data-engine="${engine(m)}">${esc(m.slice(0, 1))}</i>`).join('')}</span>`;
+  const groupAvatar = (members, size, fallbackName = '') => {
+    const picks = members.length
+      ? members.slice(0, 3).map(m => `<i data-engine="${engine(m)}">${esc(m.slice(0, 1))}</i>`)
+      : [...String(fallbackName || '氛围群')].slice(0, 3).map(ch => `<i data-engine="none">${esc(ch)}</i>`);
+    return `<span class="group-av" style="--s:${size}px">${picks.join('')}</span>`;
+  };
   // A group's own picture when one was chosen ('g:' + the group's first window), else its members' first letters.
-  const threadAvatar = (t, size = 48) => t.type === 'group' ? (avatarPicture('g:' + groupKey(t)) ? avatar(t.name, 'none', size, 'g:' + groupKey(t)) : groupAvatar(t.members, size)) : avatar(t.members[0], engine(t.members[0]), size);
+  const threadAvatar = (t, size = 48) => t.type === 'group' ? (avatarPicture('g:' + groupKey(t)) ? avatar(t.name, 'none', size, 'g:' + groupKey(t)) : groupAvatar(t.members, size, t.name)) : avatar(t.members[0], engine(t.members[0]), size);
   const pendingBring = () => api.chatPendingBring?.() || null;
   const typing = () => !!threadId && !!api.chatTyping?.(threadId);
   // A reply comes in like on a phone: its messages are stored at once (memory, unread counts and other devices see
@@ -255,7 +260,8 @@ export function chatApp(ctx) {
     const spark = t.type === 'dm' && t.streak >= 3 ? `<span class="spark" title="聊天火花：连续 ${t.streak} 天">${icon('flame')}${t.streak}</span>` : '';
     // A chat with words typed and not sent shows them, as phones do.
     const typed = draftOf(t.id).trim(), pvLine = typed ? `<em class="draft-mark">[草稿]</em>${esc(typed)}` : `${atMe}${esc(who + preview(last, you))}`;
-    const row = `<button class="conv${t.pinned ? ' pinned' : ''}" data-action="open" data-id="${esc(t.id)}" data-conv="${esc(t.id)}">${threadAvatar(t, 50)}<span class="grow"><span class="conv-top"><strong>${esc(t.type === 'group' ? t.name : shown(t.members[0] || t.name))}</strong>${t.type === 'group' ? `<span class="tag-s">${t.watch ? '旁观' : '群'}</span>` : t.label ? `<span class="tag-s">${esc(t.label)}</span>` : ''}${t.type !== 'group' && t.blocked ? '<span class="tag-s tag-blocked">已拉黑</span>' : ''}${spark}<span class="conv-time">${last ? stamp(last.at) : ''}</span></span><span class="conv-bot"><span class="pv">${pvLine}</span>${t.muted ? `<span class="mute-ico" aria-label="免打扰">${icon('mute')}</span>` : ''}${badge}</span></span></button>`;
+    const groupTag = t.type === 'group' ? (t.watch && t.crowd ? '旁观·氛围' : t.watch ? '旁观' : t.crowd ? '氛围' : '群') : '';
+    const row = `<button class="conv${t.pinned ? ' pinned' : ''}" data-action="open" data-id="${esc(t.id)}" data-conv="${esc(t.id)}">${threadAvatar(t, 50)}<span class="grow"><span class="conv-top"><strong>${esc(t.type === 'group' ? t.name : shown(t.members[0] || t.name))}</strong>${t.type === 'group' ? `<span class="tag-s">${groupTag}</span>` : t.label ? `<span class="tag-s">${esc(t.label)}</span>` : ''}${t.type !== 'group' && t.blocked ? '<span class="tag-s tag-blocked">已拉黑</span>' : ''}${spark}<span class="conv-time">${last ? stamp(last.at) : ''}</span></span><span class="conv-bot"><span class="pv">${pvLine}</span>${t.muted ? `<span class="mute-ico" aria-label="免打扰">${icon('mute')}</span>` : ''}${badge}</span></span></button>`;
     const actions = [
       {key:'pin', label:t.pinned?'取消置顶':'置顶', icon:'pin'},
       {key:'mute', label:t.muted?'取消免打扰':'免打扰', icon:'mute'},
@@ -696,8 +702,16 @@ export function chatApp(ctx) {
     if (thread.unread) api.markThreadRead(threadId).catch(() => {});
     const group = thread.type === 'group', contacts = api.chatContacts(true);
     const voiced = thread.members.filter(n => contacts.find(c => c.name === n)?.voice).length;
-    // 旁观群 (0.9.35): the user is not in it. A private chat shows how the other one is now (状态, 0.9.35).
-    const sub = group ? (thread.watch ? `${thread.members.length} 人 · 你不在群里` : `${thread.members.length} 人 · ${voiced} 人能发语音`) : '';
+    // 旁观群 / 氛围大群: describe member roster & mode concisely.
+    const sub = group
+      ? (thread.crowd && thread.watch
+        ? `${thread.members.length ? `${thread.members.length} 位熟人 · ` : ''}旁观氛围群`
+        : thread.crowd
+          ? `${thread.members.length ? `${thread.members.length} 位熟人 · ` : ''}氛围大群`
+          : thread.watch
+            ? `${thread.members.length} 人 · 你不在群里`
+            : `${thread.members.length} 人 · ${voiced} 人能发语音`)
+      : '';
     const dmStatus = group ? null : contactStatus(api.getState().chat.statusOf?.[ownKey(thread.members[0])], {lastAt: thread.messages.findLast(m => m.from === thread.members[0])?.at || 0});
     const bring = pendingBring(), scroller = v.root.querySelector('.msgs'), atBottom = !scroller || distanceFromEnd(scroller) < 80;
     const focused = ctx.doc.activeElement?.dataset?.field === 'draft' && v.root.contains(ctx.doc.activeElement);
@@ -736,7 +750,7 @@ export function chatApp(ctx) {
     const rowsWanted = [];
     if (drawn.from) rowsWanted.push({key: 'older', html: `<button type="button" class="chat-older" data-action="older">${icon('back')}更早的 ${drawn.from} 条消息</button>`});
     if (list.length) list.slice(drawn.from).forEach((m, j) => rowsWanted.push({key: 'm:' + m.id, html: messageHTML(m, drawn.from + j, list)}));
-    else rowsWanted.push({key: 'empty', html: `<p class="chat-empty">${thread.watch ? (live ? '群里还没人说话，点下面的「让他们聊几句」。' : '在酒馆里打开小手机时，他们才会聊。') : live ? '发几条消息都行，发完点右下角的气泡按钮让对方回复；输入框空着时发送键就会变成它。也可以直接点它，让对方先开口。' : '在酒馆里打开小手机时，联系人才会回复。'}</p>`});
+    else rowsWanted.push({key: 'empty', html: `<p class="chat-empty">${thread.watch ? (live ? `${thread.scene ? esc(thread.scene) + ' · ' : ''}群里还没人说话，点下面的「让他们聊几句」。` : '在酒馆里打开小手机时，他们才会聊。') : thread.crowd && live ? `${thread.scene ? esc(thread.scene) + ' · ' : ''}这是氛围大群，发消息或点右下角气泡就能让群友们聊起来。` : live ? '发几条消息都行，发完点右下角的气泡按钮让对方回复；输入框空着时发送键就会变成它。也可以直接点它，让对方先开口。' : '在酒馆里打开小手机时，联系人才会回复。'}</p>`});
     if (versions) rowsWanted.push({key: 'versions', html: `<div class="chat-versions" role="group" aria-label="这一轮回复的版本">${btn('version', '‹', 'icon-button', `data-to="${versions.shown - 1}" aria-label="上一个版本" ${versions.shown > 0 ? '' : 'disabled'}`)}<span>${versions.shown + 1} / ${versions.versions.length}</span>${btn('version', '›', 'icon-button', `data-to="${versions.shown + 1}" aria-label="下一个版本" ${versions.shown < versions.versions.length - 1 ? '' : 'disabled'}`)}</div>`});
     if (bring?.threadId === threadId) rowsWanted.push({key: 'bring', html: `<div class="sys">${icon('book')}${bring.count} 条消息会带进下一次正文 ${btn('cancel-bring', '取消', 'text-button')}</div>`});
     if (why) rowsWanted.push({key: 'failed', html: `<div class="sys chat-failed" role="alert">${icon('alert')}<span>没回复成功：${esc(why)}</span><small>点右下角的气泡再试一次</small></div>`});
@@ -1608,15 +1622,18 @@ export function chatApp(ctx) {
     }
     requestReply();
   }
-  /** 发起私聊: one row per contact; 发起群聊 (group): tick who comes in, a name if wanted. */
-  /** watch (0.9.35): a 旁观群 — the user picks who is in it and only looks on; they start talking at once. */
+  /** 发起私聊: one row per contact; 发起群聊 / 拉一个旁观群 (group): pick members (or enable 氛围大群 for 0–1 named contacts). */
   function newChat(group = false, watch = false) {
     const contacts = api.chatContacts();
-    const d = ctx.dialog(watch ? '拉一个旁观群' : group ? '发起群聊' : '发起私聊', !contacts.length
+    const defaultCrowd = group && contacts.length < 2;
+    const d = ctx.dialog(watch ? '拉一个旁观群' : group ? '发起群聊' : '发起私聊', !group && !contacts.length
       ? `<p class="help-copy">还没有联系人。在角色 App 里新增角色，或者手动添加一个联系人。</p><div class="actions">${btn('manage-contacts', icon('add') + '添加联系人', 'primary')}</div>`
       : group
-      ? `<div class="pick-list">${contacts.map(c => `<label class="setting-row"><span>${avatar(c.name, c.engine, 28)}${esc(shown(c.name))}</span><input class="switch" type="checkbox" data-member="${esc(c.name)}" aria-label="拉 ${esc(c.name)} 进群"></label>`).join('')}</div>
-        ${field('群名', input('group-name', '', 'text', 'maxlength="40" placeholder="可以不填"'))}<div class="actions">${btn('create-group', icon('group') + '建群', 'primary')}</div>`
+      ? `${contacts.length ? `<div class="pick-list">${contacts.map(c => `<label class="setting-row"><span>${avatar(c.name, c.engine, 28)}${esc(shown(c.name))}</span><input class="switch" type="checkbox" data-member="${esc(c.name)}" aria-label="拉 ${esc(c.name)} 进群"></label>`).join('')}</div>` : '<p class="hint">当前还没有联系人；打开下方「氛围大群」可直接创建班级、部门或路人背景群。</p>'}
+        <div class="group pad">${toggle('group-crowd', '氛围大群', defaultCrowd, '允许未建卡的老师、班长、同学、同事等路人直接发言，可少于 2 位联系人甚至只填群名；不污染角色库。')}</div>
+        ${field('群名', input('group-name', '', 'text', 'maxlength="40" placeholder="普通群可不填，氛围群请填群名"'))}
+        ${field('群背景设定', textArea('group-scene', '', 'rows="2" maxlength="300" placeholder="可选，如：大一三班，有辅导员、班长和普通同学"'))}
+        <div class="actions">${btn('create-group', icon('group') + '建群', 'primary')}</div>`
       : `<div class="pick-list">${contacts.map(c => `<button class="list-row" data-new-dm="${esc(c.name)}">${avatar(c.name, c.engine, 36)}<span><strong>${esc(shown(c.name))}</strong><small>${c.source === 'role' ? (c.voice ? '角色 · 能发语音' : '角色 · 只发文字') : '手动联系人'}</small></span>${icon('next')}</button>`).join('')}</div>`);
     d.body.addEventListener('click', e => {
       const b = e.target.closest('button');
@@ -1629,13 +1646,245 @@ export function chatApp(ctx) {
         }
         if (b.dataset.action === 'create-group') {
           const members = [...d.body.querySelectorAll('[data-member]:checked')].map(x => x.dataset.member);
-          const t = await api.createThread({type: 'group', members, name: d.body.querySelector('[data-field=group-name]').value, ...(watch ? {watch: true} : {})});
+          const crowd = !!d.body.querySelector('[data-field=group-crowd]')?.checked;
+          const scene = String(d.body.querySelector('[data-field=group-scene]')?.value || '').trim();
+          const t = await api.createThread({type: 'group', members, name: d.body.querySelector('[data-field=group-name]').value, ...(watch ? {watch: true} : {}), ...(crowd ? {crowd: true} : {}), ...(scene ? {scene} : {})});
           d.close(); open(t.id);
           if (watch) requestReply(t.id);
         }
         if (b.dataset.action === 'manage-contacts') { d.close(); mode = 'list'; tab = 'contacts'; contactDraft = null; render(); }
       }).catch(error => ctx.notify(error.message));
     });
+  }
+
+  /** AI 按想法建群: natural-language group request matched against existing contacts, char card, user persona, and world info. */
+  async function openAiGroupDialog() {
+    if (!api.groupSuggestRun) {
+      ctx.notify('请在酒馆里打开小手机后使用 AI 建群', {error: true});
+      return;
+    }
+    let controller = null, sourceInfo = null, groupList = [], newRoleList = [], stats = null, running = false;
+    let savedWish = '', sourceChecks = {char: true, user: true, books: null};
+    const d = ctx.dialog('AI 按想法建群', '<p class="hint">正在读取当前人设、世界书和联系人…</p>');
+    d.onClose(() => { controller?.abort(); controller = null; });
+
+    function sourceSummary() {
+      if (!sourceInfo) return '使用当前联系人';
+      const parts = [];
+      if (sourceInfo.hasCharCard && sourceChecks.char) parts.push(sourceInfo.cardName || '角色卡');
+      if (sourceInfo.hasUserPersona && sourceChecks.user) parts.push('用户人设');
+      const bookCount = (sourceChecks.books || []).length;
+      if (bookCount) parts.push(`${bookCount} 本世界书`);
+      return parts.length ? `参考来源：${parts.join('、')}` : '仅参考当前联系人';
+    }
+
+    function renderAsk(errorMsg = '') {
+      if (!d.live) return;
+      d.body.scrollTop = 0;
+      const src = sourceInfo;
+      const row = (fieldName, title, sub, checked, disabled = false, value = '') =>
+        `<label class="ai-group-src-row${disabled ? ' is-disabled' : ''}"><input type="checkbox" data-ai-src="${esc(fieldName)}"${value ? ` value="${esc(value)}"` : ''}${checked && !disabled ? ' checked' : ''}${disabled ? ' disabled' : ''}><span><strong>${esc(title)}</strong><small>${esc(sub)}</small></span></label>`;
+      const srcBody = src ? `<div class="group ai-group-src-group">
+        ${row('char', `当前角色卡${src.cardName ? `（${src.cardName}）` : ''}`, src.hasCharCard ? `约 ${src.cardChars} 字` : '暂无角色卡内容', sourceChecks.char, !src.hasCharCard)}
+        ${row('user', `用户人设${src.userName ? `（${src.userName}）` : ''}`, src.hasUserPersona ? `约 ${src.userChars} 字` : '暂无用户人设内容', sourceChecks.user, !src.hasUserPersona)}
+        ${(src.books || []).map(b => row('book', b.name, `${(b.from || []).join(' / ') || '世界书'} · ${b.entryCount} 条`, (sourceChecks.books || []).includes(b.name), false, b.name)).join('')}
+      </div>` : '';
+      const examples = [
+        ['自动推荐一批群', ''],
+        ['主角的旁观小群', '帮我建一个主角和身边亲友/损友的旁观群（我不在群里）'],
+        ['班级/部门氛围群', '结合设定建一个日常班级群或公司部门氛围大群，平时由老师/同事和同学发通知、闲聊'],
+      ];
+      d.body.innerHTML = `<div class="ai-group-wrap">
+        ${field('你想建什么群？', textArea('ai-group-wish', savedWish, 'rows="3" maxlength="500" placeholder="例如：我希望建一个我、主角和发小在一起的群；也可以留空，让 AI 直接按人设和世界书推荐几个群"'))}
+        <div class="ai-group-presets">${examples.map(([label, text], i) => `<button type="button" class="chip-button" data-ai-example="${i}" data-example-text="${esc(text)}">${esc(label)}</button>`).join('')}</div>
+        ${src ? `<details class="ai-group-sources"><summary><span data-ai-src-summary>${esc(sourceSummary())}</span></summary>${srcBody}</details>` : ''}
+        ${errorMsg ? `<p class="error-copy" role="alert">${esc(errorMsg)}</p>` : ''}
+        <p class="hint">会调用 1 次当前文字模型，匹配已有联系人并生成预览；资料里有未建卡的具名人物时也会列出供你勾选，确认后再建群。</p>
+        <div class="actions">${btn('run-ai-group', icon('wand') + '生成群聊方案', 'primary', running ? 'disabled' : '')}</div>
+      </div>`;
+    }
+
+    function updateCommitButton() {
+      const gCount = [...d.body.querySelectorAll('[data-ai-group]:checked')].length;
+      const b = d.body.querySelector('[data-action=commit-ai-group]');
+      if (!b) return;
+      b.disabled = gCount === 0;
+      b.innerHTML = `${icon('check')}${gCount ? `创建选中的群聊（${gCount}）` : '请先勾选群聊'}`;
+    }
+
+    function renderPreview() {
+      if (!d.live) return;
+      d.body.scrollTop = 0;
+      const freshGroups = groupList.filter(g => !g.exists).length;
+      if (!groupList.length) {
+        d.body.innerHTML = `<div class="ai-group-wrap">
+          <p class="hint">这次没有匹配出可创建的群聊方案，可以换种说法再试一次。</p>
+          <div class="actions">${btn('back-ai-group', '修改想法', 'secondary')}</div>
+        </div>`;
+        return;
+      }
+      const groupRows = groupList.map((g, i) => `<label class="ai-group-item${g.exists ? ' is-existing' : ''}">
+        <input type="checkbox" data-ai-group="${i}"${g.exists ? ' disabled' : ' checked'}>
+        <span class="ai-group-main">
+          <span class="ai-group-head">
+            <strong>${esc(g.name)}</strong>
+            <span class="auto-chip">${g.watch ? '旁观群' : '你在群里'}</span>
+            ${g.crowd ? '<span class="auto-chip">氛围大群</span>' : ''}
+            ${g.exists ? '<span class="chip">已有同名群</span>' : ''}
+          </span>
+          <small class="ai-group-sub">${g.members?.length ? `成员：${esc(g.members.join('、'))}` : '仅背景群友（老师/同学/路人自然发言）'}</small>
+          ${g.scene ? `<span class="ai-group-desc">${esc(g.scene)}</span>` : ''}
+          ${g.reason ? `<small class="ai-group-sub">${esc(g.reason)}</small>` : ''}
+        </span>
+      </label>`).join('');
+      const roleRows = newRoleList.map((r, i) => `<label class="ai-group-item">
+        <input type="checkbox" data-ai-role="${i}" checked>
+        <span class="ai-group-main">
+          <span class="ai-group-head">
+            <strong>${esc(r.name)}</strong>
+            ${r.relation ? `<span class="auto-chip">${esc(r.relation)}</span>` : ''}
+            ${r.gender ? `<span class="auto-chip">${esc(r.gender)}</span>` : ''}
+          </span>
+          ${r.persona ? `<span class="ai-group-desc">${esc(r.persona)}</span>` : ''}
+        </span>
+      </label>`).join('');
+      d.body.innerHTML = `<div class="ai-group-wrap">
+        <div class="ai-group-bar">
+          <span class="ai-group-summary">匹配到 ${groupList.length} 个群聊${freshGroups !== groupList.length ? ` · ${freshGroups} 个可新建` : ''}</span>
+        </div>
+        ${stats?.truncated ? '<p class="hint">资料较长，已按上限截取主要内容参与匹配。</p>' : ''}
+        <div class="group ai-group-list">${groupRows}</div>
+        ${newRoleList.length ? `<div class="ai-group-bar"><span class="ai-group-summary">顺带补充角色卡（${newRoleList.length} 位）</span></div>
+        <div class="group ai-group-list ai-group-roles-list">${roleRows}</div>` : ''}
+        <div class="actions">
+          ${btn('back-ai-group', '修改想法', 'secondary')}
+          ${btn('commit-ai-group', `${icon('check')}${freshGroups ? `创建选中的群聊（${freshGroups}）` : '请先勾选群聊'}`, 'primary', freshGroups === 0 ? 'disabled' : '')}
+        </div>
+      </div>`;
+    }
+
+    d.body.addEventListener('change', e => {
+      if (e.target.matches('[data-ai-src]')) {
+        sourceChecks = {
+          char: !!d.body.querySelector('[data-ai-src=char]:checked'),
+          user: !!d.body.querySelector('[data-ai-src=user]:checked'),
+          books: [...d.body.querySelectorAll('[data-ai-src=book]:checked')].map(x => x.value),
+        };
+        const sumEl = d.body.querySelector('[data-ai-src-summary]');
+        if (sumEl) sumEl.textContent = sourceSummary();
+      }
+      if (e.target.matches('[data-ai-group]')) updateCommitButton();
+    });
+    d.body.addEventListener('click', async e => {
+      const ex = e.target.closest('[data-ai-example]');
+      if (ex) {
+        const box = d.body.querySelector('[data-field=ai-group-wish]');
+        if (box) { box.value = ex.dataset.exampleText || ''; savedWish = box.value; box.focus(); }
+        return;
+      }
+      const b = e.target.closest('[data-action]');
+      if (!b || b.disabled) return;
+      const action = b.dataset.action;
+      if (action === 'back-ai-group') { renderAsk(); return; }
+      if (action === 'run-ai-group') {
+        savedWish = String(d.body.querySelector('[data-field=ai-group-wish]')?.value || '').trim();
+        running = true;
+        controller = new ctx.win.AbortController();
+        b.disabled = true;
+        b.textContent = '正在匹配人设与群聊…';
+        try {
+          const result = await api.groupSuggestRun({
+            wish: savedWish,
+            includeChar: sourceChecks.char,
+            includeUser: sourceChecks.user,
+            books: sourceChecks.books || [],
+            signal: controller.signal,
+          });
+          if (!d.live || v.disposed) return;
+          groupList = Array.isArray(result?.groups) ? result.groups : [];
+          newRoleList = Array.isArray(result?.newRoles) ? result.newRoles : [];
+          stats = result?.stats || null;
+          running = false;
+          controller = null;
+          renderPreview();
+        } catch (error) {
+          running = false;
+          controller = null;
+          if (!d.live || error?.name === 'AbortError') return;
+          renderAsk(error?.message || '生成群聊方案失败，请稍后重试');
+        }
+        return;
+      }
+      if (action === 'commit-ai-group') {
+        const gIndices = [...d.body.querySelectorAll('[data-ai-group]:checked')].map(x => Number(x.dataset.aiGroup)).filter(Number.isInteger);
+        if (!gIndices.length) return;
+        const rIndices = new Set([...d.body.querySelectorAll('[data-ai-role]:checked')].map(x => Number(x.dataset.aiRole)).filter(Number.isInteger));
+        for (const gi of gIndices) {
+          const g = groupList[gi];
+          if (!g || g.exists) continue;
+          for (const memberName of g.members || []) {
+            const idx = newRoleList.findIndex(r => r.name === memberName);
+            if (idx >= 0) rIndices.add(idx);
+          }
+        }
+        let rolesAdded = 0;
+        for (const ri of rIndices) {
+          const r = newRoleList[ri];
+          if (!r) continue;
+          try {
+            if (typeof api.saveRoute === 'function') {
+              api.saveRoute({name: r.name, aliases: r.aliases || [], persona: r.persona || ''});
+            } else if (typeof api.saveContact === 'function') {
+              api.saveContact({name: r.name, persona: r.persona || ''});
+            }
+            rolesAdded++;
+          } catch { /* already exists */ }
+        }
+        const created = [];
+        for (const gi of gIndices) {
+          const g = groupList[gi];
+          if (!g || g.exists) continue;
+          try {
+            const t = await api.createThread({
+              type: 'group',
+              name: g.name,
+              members: Array.isArray(g.members) ? g.members : [],
+              watch: g.watch === true,
+              crowd: g.crowd === true,
+              scene: g.scene || '',
+            });
+            created.push(t);
+          } catch { /* skip invalid */ }
+        }
+        d.close();
+        if (!created.length) {
+          ctx.notify('没有新建群聊（所选群可能已存在）');
+          return;
+        }
+        if (created.length === 1) {
+          open(created[0].id);
+          ctx.notify(rolesAdded ? `已建群「${created[0].name}」并补充 ${rolesAdded} 个角色` : `已建群「${created[0].name}」`);
+        } else {
+          render();
+          ctx.notify(`已创建 ${created.length} 个群聊${rolesAdded ? `并补充 ${rolesAdded} 个角色` : ''}`, {tap: () => open(created[0].id)});
+        }
+      }
+    });
+
+    try {
+      sourceInfo = api.roleExtractSources ? await api.roleExtractSources() : null;
+      if (sourceInfo) {
+        sourceChecks = {
+          char: sourceInfo.hasCharCard,
+          user: sourceInfo.hasUserPersona,
+          books: (sourceInfo.books || []).filter(b => b.defaultChecked).map(b => b.name),
+        };
+      }
+      renderAsk();
+    } catch {
+      sourceInfo = null;
+      renderAsk();
+    }
   }
   /**
    * 聊天窗口 with one contact or one group, like the tavern's chats: each its own messages and memory. A tap opens one
@@ -1683,7 +1932,7 @@ export function chatApp(ctx) {
       run(async () => {
         d.close();
         const now = chatWindows(await api.listThreads(), base)[0] || base;
-        const t = await api.createThread(group ? {type: 'group', members: now.members, name: now.name, windowOf: groupKey(base)} : {type: 'dm', members: [name]});
+        const t = await api.createThread(group ? {type: 'group', members: now.members, name: now.name, windowOf: groupKey(base), ...(now.watch ? {watch: true} : {}), ...(now.crowd ? {crowd: true} : {}), ...(now.scene ? {scene: now.scene} : {})} : {type: 'dm', members: [name]});
         open(t.id); ctx.notify('新开了一个聊天窗口');
       });
     });
@@ -1775,15 +2024,19 @@ export function chatApp(ctx) {
     await render();
   }
   function plusMenu() {
+    const canMulti = api.chatContacts().length > 1;
     const d = ctx.dialog('发起', `<div class="pick-list">
       <button class="list-row" data-menu="chat">${icon('chat')}<span><strong>发起私聊</strong></span></button>
-      ${api.chatContacts().length > 1 ? `<button class="list-row" data-menu="group">${icon('group')}<span><strong>发起群聊</strong></span></button><button class="list-row" data-menu="watch">${icon('eye')}<span><strong>拉一个旁观群</strong><small>你不在群里，只看他们聊</small></span></button>` : ''}
+      <button class="list-row" data-menu="group">${icon('group')}<span><strong>发起群聊</strong>${canMulti ? '' : '<small>支持氛围大群，可不选联系人</small>'}</span></button>
+      ${canMulti ? `<button class="list-row" data-menu="watch">${icon('eye')}<span><strong>拉一个旁观群</strong><small>你不在群里，只看他们聊</small></span></button>` : ''}
+      ${api.groupSuggestRun ? `<button class="list-row" data-menu="ai-group">${icon('wand')}<span><strong>AI 按想法建群</strong><small>说一句想法，自动按人设和世界书匹配建群</small></span></button>` : ''}
       <button class="list-row" data-menu="contact">${icon('person')}<span><strong>添加联系人</strong><small>剧情之外的人，写上人设就能聊</small></span></button></div>`);
     d.body.addEventListener('click', e => {
       const action = e.target.closest('[data-menu]')?.dataset.menu;
       if (!action) return;
       d.close();
       if (action === 'chat' || action === 'group' || action === 'watch') newChat(action !== 'chat', action === 'watch');
+      if (action === 'ai-group') openAiGroupDialog();
       if (action === 'contact') { contactDraft = {name: '', persona: ''}; mode = 'contact-edit'; render(); }
     });
   }

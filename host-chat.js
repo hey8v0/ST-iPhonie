@@ -7,7 +7,7 @@ import {roleStore, findRoute} from './core/routes.js';
 import {bubbleRequest, splitBubbleAnswer} from './core/bubble-css.js';
 import {coReadingHistory} from './core/reading-chat.js';
 import {currentDm, currentWindow, lastRound, chatWindows, LETTER_LIMITS, forwardLine, messageWords, canGroupSpeak} from './core/chats.js';
-import {exactBackground, buildChatRequest, parseChatReply, findQuotedMessage, bringText, activeChatPreset, normalizeChatPreset, messageLine, scanTurns, cleanTagged,chatContacts, storyPhonePlan, phoneAfterRule, phoneParts, inSpace, STICKER_MOODS, contactStatus, letterRequest, letterText} from './core/chat.js';
+import {exactBackground, buildChatRequest, parseChatReply, isValidCrowdSpeaker, findQuotedMessage, bringText, activeChatPreset, normalizeChatPreset, messageLine, scanTurns, cleanTagged,chatContacts, storyPhonePlan, phoneAfterRule, phoneParts, inSpace, STICKER_MOODS, contactStatus, letterRequest, letterText} from './core/chat.js';
 import {worldInfoFor, loreTry, loreOptions} from './host-lore.js';
 import {pictureInputs, photoPicture, descriptionTagsRequest, englishTagsAnswer, hasEnglishTags, sizeFor} from './core/draw.js';
 import {readStoryLines, readStoryExact} from './story-exact.js';
@@ -334,17 +334,22 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
         let recentAfterChat = [];
         const nonSysHistory = thread.messages.filter(m => m.kind !== 'system');
         const curFloor = currentStoryFloor();
-        if (nonSysHistory.length && preset.storyMode !== 'off' && preset.context > 0 && !reading && !watch && curFloor >= 0) {
+        if (nonSysHistory.length && preset.storyMode !== 'off' && preset.context > 0 && !reading && curFloor >= 0) {
           let anchorIdx = nonSysHistory.length - 1;
           if (nonSysHistory[anchorIdx]?.from === 'me') {
             while (anchorIdx >= 0 && nonSysHistory[anchorIdx].from === 'me') anchorIdx--;
           }
           const prevAnchor = anchorIdx >= 0 ? nonSysHistory[anchorIdx] : null;
+          const storyRefFloor = typeof prevAnchor?.story === 'string' && /\|\d+$/.test(prevAnchor.story)
+            ? Number(prevAnchor.story.slice(prevAnchor.story.lastIndexOf('|') + 1))
+            : null;
           const prevFloor = Number.isInteger(prevAnchor?.storyFloor)
             ? prevAnchor.storyFloor
             : Number.isInteger(prevAnchor?.story)
               ? prevAnchor.story
-              : null;
+              : Number.isInteger(storyRefFloor)
+                ? storyRefFloor
+                : null;
           const latestStoryTs = Date.parse(ctx?.chat?.[curFloor]?.send_date || '');
           const storyAdvanced = prevFloor !== null
             ? curFloor > prevFloor
@@ -421,7 +426,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       if (peekedNow) { try { backend.saveChatOptions({peeked: {[peekKey]: null}}); } catch { /* told again next time */ } }
       // 「[不发]」 (also as 「名字：[不发]」) is a no, not a message.
       const text = nudge ? answer.split('\n').filter(line => !/\[不发\]/.test(line)).join('\n') : answer;
-      const items = parseChatReply(text, {members: people, user, voiceFormat, strictNames: thread.type === 'group', voiceNames: people.filter(p => p.voice).map(p => p.name), stickers: stickersFor(people.map(p => p.name))});
+      const items = parseChatReply(text, {members: people, user, voiceFormat, strictNames: thread.type === 'group', allowCrowd: thread.type === 'group' && thread.crowd === true, voiceNames: people.filter(p => p.voice).map(p => p.name), stickers: stickersFor(people.map(p => p.name))});
       if (!items.length && nudge) return null;
       if (!items.length) throw Error('这次没有收到消息，可以再试一次');
       const before = new Set((await backend.chats.get(threadId))?.messages.map(m => m.id) || []);
@@ -516,6 +521,8 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     let calling = null, cutting = false, making = null, undone = false, worn = false;
     const whispers = [];
     let latest = thread;
+    const knownSpeakers = thread.type === 'group' && thread.crowd === true ? new Set([...thread.members, ...backend.contacts().map(c => c.name)]) : null;
+    const isKnownSpeaker = who => !knownSpeakers || knownSpeakers.has(who);
     for (const item of items) {
       requireChat(valid);
       if (!canGroupSpeak(thread, item.from)) continue;
@@ -524,10 +531,10 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       // Answers to a 好友申请 (handled where it was asked), and a 好友申请 between friends: not messages.
       if (item.kind === 'befriend' || item.kind === 'refuse' || item.kind === 'request') continue;
       // 「[朋友圈] …」: posted to 朋友圈 while chatting, not a chat message.
-      if (item.kind === 'moment') { posts.push({author: item.from, text: item.text, ...(item.imageTags ? {imageTags: item.imageTags} : {}), source: 'chat', ...(receipt ? {phoneReceipt: receipt} : {}), space: thread?.space || backend.cardKey(), ...(thread?.save || backend.saveKey() ? {save: thread?.save || backend.saveKey()} : {})}); continue; }
+      if (item.kind === 'moment') { if (isKnownSpeaker(item.from)) posts.push({author: item.from, text: item.text, ...(item.imageTags ? {imageTags: item.imageTags} : {}), source: 'chat', ...(receipt ? {phoneReceipt: receipt} : {}), space: thread?.space || backend.cardKey(), ...(thread?.save || backend.saveKey() ? {save: thread?.save || backend.saveKey()} : {})}); continue; }
       // 「[私聊] …」 in a group: said to the user alone — it goes to that one's private chat (in a private chat it is just
       // a message).
-      if (item.kind === 'dm') { if (thread.type === 'group') whispers.push(item); else out.push({from: item.from, kind: 'text', text: item.text}); continue; }
+      if (item.kind === 'dm') { if (thread.type === 'group') { if (isKnownSpeaker(item.from)) whispers.push(item); } else out.push({from: item.from, kind: 'text', text: item.text}); continue; }
       // 「[打电话] …」: the contact calls right after this reply (private chats only; one call).
       if (item.kind === 'call') { if (thread.type === 'dm' && !calling) calling = item; continue; }
       // 消息回应: on the user's latest message (the same emoji already there stays; one without an emoji is let go).
@@ -558,14 +565,14 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
         continue;
       }
       // 拍一拍后缀: kept as theirs; a pat carries the patted one's.
-      if (item.kind === 'pat-suffix') { try { backend.saveChatOptions({patOf: {[ownOf(item.from)]: item.text}}); } catch { /* not worth a failed reply */ } continue; }
+      if (item.kind === 'pat-suffix') { if (isKnownSpeaker(item.from)) try { backend.saveChatOptions({patOf: {[ownOf(item.from)]: item.text}}); } catch { /* not worth a failed reply */ } continue; }
       if (item.kind === 'pat') { const suffix = suffixOf(item.target); out.push({...item, ...(suffix ? {suffix} : {})}); continue; }
       // ---------- 0.9.35 ----------
       // 「[建群]」: a group of contacts (the user in it only when named), made after this reply.
-      if (item.kind === 'group') { if (!making) making = item; continue; }
+      if (item.kind === 'group') { if (!making && isKnownSpeaker(item.from)) making = item; continue; }
       // 状态和签名: kept as theirs (shown on the phone, told to the next requests).
       if (item.kind === 'status' || item.kind === 'sign') {
-        try { backend.saveChatOptions({statusOf: {[ownOf(item.from)]: item.kind === 'sign' ? {signature: item.text} : {status: item.status, text: item.text}}}); } catch { /* not worth a failed reply */ }
+        if (isKnownSpeaker(item.from)) try { backend.saveChatOptions({statusOf: {[ownOf(item.from)]: item.kind === 'sign' ? {signature: item.text} : {status: item.status, text: item.text}}}); } catch { /* not worth a failed reply */ }
         continue;
       }
       // 小游戏对战: a move on the open board (when it is theirs to make), taking back their own last move, or giving up.
@@ -590,7 +597,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
         continue;
       }
       // 备忘录 × 聊天: into the user's 备忘录 (reminded at the time said), with a line in the chat.
-      if (item.kind === 'memo') { const line = await memo(item).catch(error => { backend.reportDiagnostic?.('聊天 · 备忘', error, 'warn'); return null; }); if (line) out.push(line); continue; }
+      if (item.kind === 'memo') { if (isKnownSpeaker(item.from)) { const line = await memo(item).catch(error => { backend.reportDiagnostic?.('聊天 · 备忘', error, 'warn'); return null; }); if (line) out.push(line); } continue; }
       // 论坛 × 聊天: a post of the forum here, found by its title (one not found stays words).
       if (item.kind === 'share-post') { out.push(await sharedPost(thread, item)); continue; }
       // 浏览器 × 聊天: only candidate URLs genuinely retrieved by this turn's web search may be shared as cards; fabricated URLs are dropped.
@@ -895,8 +902,16 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
   // ---------- 主动发消息 ----------
   /** 0.9.35: what else the story may do on the phone — change a status or a signature, start a group. */
   const lifeRules = () => ({status: promptOn(settings().promptRules, 'status'), make: promptOn(settings().promptRules, 'watch')});
-  /** The group chats of this card (分区), by name, once each. */
-  const groupNames = () => { const here = backend.here?.(); return [...new Set(groups.filter(g => inSpace(g, here)).map(g => g.name))]; };
+  /** The group chats of this card (分区), once each, with watch/crowd/scene descriptors for the story prompt. */
+  const groupDescriptors = () => {
+    const here = backend.here?.(), seen = new Set(), out = [];
+    for (const g of groups) {
+      if (!inSpace(g, here) || !g.name || seen.has(g.name)) continue;
+      seen.add(g.name);
+      out.push({name: g.name, watch: g.watch === true, crowd: g.crowd === true, members: Array.isArray(g.members) ? g.members : [], scene: g.scene || ''});
+    }
+    return out;
+  };
   // Only groups with someone silenced are named: the story request stays as short as before otherwise.
   const groupLimits = () => groups.filter(g => inSpace(g, backend.here?.()) && g.members?.some(n => !canGroupSpeak(g, n))).map(g => `群「${g.name}」里${g.members.filter(n => !canGroupSpeak(g, n)).join('、')}正在禁言，正文发到这个群时不要让 TA 说话。`).join('\n');
   /**
@@ -912,7 +927,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     if (!phoneTurn()) return '';
     const list = await backend.chats.list().catch(() => null);
     if (list) groups = list.filter(t => t.type === 'group');
-    return phoneAfterRule(activeChatPreset(settings().chat), {user: userName(), names: backend.contacts().map(c => c.name), groups: groupNames(), images: !!backend.drawReady?.(), ...lifeRules()}) + (groupLimits() ? '\n' + groupLimits() : '');
+    return phoneAfterRule(activeChatPreset(settings().chat), {user: userName(), names: backend.contacts().map(c => c.name), groups: groupDescriptors(), images: !!backend.drawReady?.(), ...lifeRules()}) + (groupLimits() ? '\n' + groupLimits() : '');
   }
   /** The 正文 rule for the story request while 正文联动手机 is on: who can send what, and how (<phone>). */
   function storyPlan() {
@@ -921,7 +936,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     refreshCuts();
     const preset = activeChatPreset(s.chat);
     const options = {shortTags: s.general?.shortTags, user: userName(), names: backend.contacts().map(c => c.name),
-      groups: groupNames(), images: !!backend.drawReady?.(), ...lifeRules()};
+      groups: groupDescriptors(), images: !!backend.drawReady?.(), ...lifeRules()};
     return [...storyPhonePlan(preset, options, groupLimits()), ...friends];
   }
   const SENT_KEY = 'sttts.phoneSent', DAY_KEY = 'sttts.phoneDay';
@@ -1037,7 +1052,24 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     quiet = 0;
     // Premature tags still advance the cadence; failed/unknown tagged deliveries do not trigger another model call.
     if (tagged) return;
-    if (!(o.dailyMax > 0 && today().n >= o.dailyMax)) await nudge();
+    if (!(o.dailyMax > 0 && today().n >= o.dailyMax)) {
+      const threads = await backend.threads().catch(() => []);
+      if (!valid()) return;
+      const activeGroups = threads.filter(t => t.type === 'group' && !busy.has(t.id) && currentWindow(threads, t)?.id === t.id);
+      const watchGroups = activeGroups.filter(t => t.watch === true);
+      const crowdGroups = activeGroups.filter(t => t.crowd === true && !t.watch);
+      if (watchGroups.length && random() < 0.5) {
+        const picked = watchGroups[Math.floor(random() * watchGroups.length)];
+        const spoke = await groupTalk(picked, Date.now(), 'story');
+        if (spoke || !valid()) return;
+      }
+      const dmSpoke = await nudge();
+      if (!dmSpoke && valid() && (watchGroups.length || crowdGroups.length)) {
+        const pool = watchGroups.length ? watchGroups : crowdGroups;
+        const picked = pool[Math.floor(random() * pool.length)];
+        await groupTalk(picked, Date.now(), 'story');
+      }
+    }
   }
   /**
    * What a story reply sent to the phone (<phone>) arrives, once per version of the reply: private messages (and
@@ -1159,6 +1191,8 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       const only = group ? new Set(group.members.filter(n => known.has(n))) : new Set(known);
       const selectedTarget = selected ? (resolveContactName(selected.sender, contacts) === selected.name ? selected.name : selected.sender) : '';
       if (selected) only.add(selectedTarget);
+      const allowCrowd = Boolean(group?.crowd);
+      const curUser = userName();
       const kept = part.text.split(/\r?\n/).map(line => {
         const cleaned = cleanPhoneLine(line);
         const who = phoneLineSender(cleaned);
@@ -1172,19 +1206,24 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
         }
         if (!who) return cleaned;
         const resolved = resolveContactName(who, contacts);
-        if (!resolved || !only.has(resolved)) { phoneLog('未接收未识别或不在群内的联系人：' + who); return null; }
-        if (resolved !== who) {
-          const mLine = cleaned.match(SENDER_REWRITE);
-          if (mLine) return `${resolved}：${mLine[4]}`;
+        if (resolved && (only.has(resolved) || allowCrowd)) {
+          if (resolved !== who) {
+            const mLine = cleaned.match(SENDER_REWRITE);
+            if (mLine) return `${resolved}：${mLine[4]}`;
+          }
+          return cleaned;
         }
-        return cleaned;
+        if (allowCrowd && isValidCrowdSpeaker(who, curUser)) return cleaned;
+        phoneLog('未接收未识别或不在群内的联系人：' + who);
+        return null;
       }).filter(Boolean).join('\n');
-      const items = parseChatReply(kept, {members: [...only].map(name => ({name, voice: false})), user: userName(), voiceFormat: '', voiceNames: [], stickers: stickersFor([...only])}).filter(onPhone);
+      const items = parseChatReply(kept, {members: [...only].map(name => ({name, voice: false})), user: curUser, voiceFormat: '', voiceNames: [], stickers: stickersFor([...only]), allowCrowd}).filter(onPhone);
       if (!items.length) { phoneLog('手机标签中没有可识别的消息'); continue; }
       const occurrences = new Map();
       for (const item of items) {
         requireChat(valid);
-        if (!only.has(item.from) || (restoreText && !RECOVERABLE_PHONE_KINDS.has(item.kind))) continue;
+        const crowdOk = allowCrowd && isValidCrowdSpeaker(item.from, curUser);
+        if ((!only.has(item.from) && !crowdOk) || (restoreText && !RECOVERABLE_PHONE_KINDS.has(item.kind))) continue;
         const token = await sha256Hex(JSON.stringify(item)), occurrence = occurrences.get(token) || 0; occurrences.set(token, occurrence + 1);
         let receipt = prefix + partIndex + ':' + token + ':' + occurrence, requestText = item.text || `我是${item.from}`;
         let threadId = '';
@@ -1277,7 +1316,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
               const fresh = saved.messages.filter(m => !before.has(m.id) && m.from !== 'me' && m.kind !== 'system');
               if (fresh.length) {
                 sent += fresh.length;
-                const old = arrivals.get(thread.id) || {name:group ? `群「${group.name}」` : item.from,n:0,fresh:[]};
+                const old = arrivals.get(thread.id) || {name:group ? `群「${group.name}」` : item.from, watch: Boolean(group?.watch), n:0, fresh:[]};
                 old.n += fresh.length; old.fresh.push(...fresh); arrivals.set(thread.id,old);
               }
             }
@@ -1290,7 +1329,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     if (handled && !incomplete && valid() && threadsForStory.some(t=>t.messages?.some(m=>m.story===story && m.storyVer!==ver))) {
       await withdraw(story,ver,valid);
     }
-    if (sent && valid()) for (const [threadId, {name, n, fresh}] of arrivals) { notice(`${name} 给你发来 ${n} 条消息`); const last = fresh.at(-1); if (last) backend.emit('chat', {threadId, incoming: {from: last.from, text: last.text || '', kind: last.kind, count: fresh.length}}); }
+    if (sent && valid()) for (const [threadId, {name, watch, n, fresh}] of arrivals) { notice(watch ? `${name}有 ${n} 条新消息` : `${name} 给你发来 ${n} 条消息`); const last = fresh.at(-1); if (last) backend.emit('chat', {threadId, incoming: {from: last.from, text: last.text || '', kind: last.kind, count: fresh.length}}); }
     return handled;
   }
   /**
@@ -1382,20 +1421,21 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     return cue;
   }
   /** 群里自己聊: a group talks a round on its own (they may keep quiet: [不发]); counted for the day when it did. */
-  function groupTalk(t, time = Date.now()) {
-    const valid = chatGuard(), task = deliveryQueue.then(() => valid() ? groupTalkOne(t, time, valid) : false);
+  function groupTalk(t, time = Date.now(), cue = 'group') {
+    const valid = chatGuard(cue === 'story'), task = deliveryQueue.then(() => valid() ? groupTalkOne(t, time, valid, cue) : false);
     deliveryQueue = task.catch(() => {}); return task;
   }
-  async function groupTalkOne(t, time, valid) {
+  async function groupTalkOne(t, time, valid, cue = 'group') {
     const limit = settings().chat.proactive?.dailyMax;
     if (limit > 0 && today().n >= limit) return false;
     const before = new Set((await backend.chats.get(t.id))?.messages.map(x => x.id) || []);
     if (!valid()) return false;
-    const saved = await reply(t.id, {nudge: true, cue: 'group', time}).catch(() => null);
+    const saved = await reply(t.id, {nudge: true, cue, time}).catch(() => null);
     if (!valid()) return false;
     const fresh = (saved?.messages || []).filter(x => !before.has(x.id) && x.from !== 'me');
     if (!fresh.length) return false;
     counted();
+    if (cue === 'story') notice(`群「${t.name}」有 ${fresh.length} 条新消息`);
     backend.emit('chat', {threadId: t.id, incoming: {from: fresh.at(-1).from, text: fresh.at(-1).text || '', kind: fresh.at(-1).kind, count: fresh.length}});
     return true;
   }

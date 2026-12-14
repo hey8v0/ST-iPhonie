@@ -1842,7 +1842,20 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
             if (task.metadata.factsStamp && task.metadata.factsStamp !== factsController.factStamp(factsController.facts(state)))
                 throw Object.assign(Error('依据的事实已变化，请移除旧任务并重新整理。'), {code:'stale_facts',stage:'validation'});
         },
-    explainFailure: (error, task) => explainContextOverflow(error?.message || String(error), task?.kind),
+    explainFailure: (error, task) => {
+      const base = explainContextOverflow(error?.message || String(error), task?.kind);
+      if (error?.code === 'missing_json') {
+        const textCfg = backend?.settings?.text;
+        const activeTxt = Array.isArray(textCfg?.presets)
+          ? (textCfg.presets.find(p => p.id === textCfg.active) || textCfg.presets[0])
+          : textCfg;
+        const usingTavernMain = ensureState().automation?.apiProvider !== 'custom' && activeTxt?.source !== 'custom';
+        if (usingTavernMain && !base.includes('酒馆主模型')) {
+          return `${base} 当前走的是酒馆主模型，若回复成了正文或被预设改写，建议在剧情设置里切换独立文字模型。`;
+        }
+      }
+      return base;
+    },
     summarySources,
     rebuildMissingTask: task => summaryBackfillController.rebuildMissingTask(task),
     getTaskSourceSignature: task => task.kind === blockTypes.FACTS

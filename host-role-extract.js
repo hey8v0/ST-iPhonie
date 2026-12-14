@@ -1,5 +1,5 @@
-// One-click character extraction from the current character card, user persona, and active world info books.
-import {buildRoleExtractMaterial, buildRoleExtractRequest, parseRoleExtractReply} from './core/role-extract.js';
+// One-click character extraction & AI group-chat suggestion from the current character card, user persona, and world info books.
+import {buildRoleExtractMaterial, buildRoleExtractRequest, parseRoleExtractReply, buildGroupIdeaRequest, parseGroupIdeaReply} from './core/role-extract.js';
 import {loreBooks} from './host-lore.js';
 
 export function createRoleExtractHost({context, settings, backend, loadLore = () => import('/scripts/world-info.js')}) {
@@ -53,6 +53,12 @@ export function createRoleExtractHost({context, settings, backend, loadLore = ()
     }).filter(b => b.entryCount > 0);
   }
 
+  async function existingGroupNames() {
+    if (typeof backend.threads !== 'function') return [];
+    const threads = await backend.threads().catch(() => []);
+    return [...new Set((Array.isArray(threads) ? threads : []).filter(t => t?.type === 'group' && t.name).map(t => t.name))];
+  }
+
   /** Lists available sources (character card, user persona, lorebooks) without calling any model. */
   async function sources() {
     const ctx = context();
@@ -71,8 +77,8 @@ export function createRoleExtractHost({context, settings, backend, loadLore = ()
     };
   }
 
-  /** Reads selected sources, calls the text model once, and returns deduplicated candidate roles. */
-  async function extract({includeChar = true, includeUser = true, books: selectedBooks = [], includeAppearance = false, signal} = {}) {
+  /** Reads selected sources, calls the text model once, and returns deduplicated candidate roles (and optional suggested groups). */
+  async function extract({includeChar = true, includeUser = true, books: selectedBooks = [], includeAppearance = false, includeGroups = false, signal} = {}) {
     const ctx = context();
     const cards = includeChar ? currentCards(ctx) : [];
     const user = currentUser(ctx);
@@ -90,16 +96,27 @@ export function createRoleExtractHost({context, settings, backend, loadLore = ()
     if (!material.text.trim()) throw Error('所选来源里没有可读取的人设或世界书内容');
 
     const existingRoles = backend.rolesHere?.() || backend.getState().routes || [];
+    const existingGroups = includeGroups === true ? await existingGroupNames() : [];
     const prompt = buildRoleExtractRequest({
       material: material.text,
       existingNames: existingRoles.map(r => r.name),
+      existingGroups,
+      charNames: cards.map(c => c.name).filter(Boolean),
       includeAppearance: includeAppearance === true,
+      includeGroups: includeGroups === true,
       userName: user.name,
     });
     const raw = await backend.generateText(ctx, {use: 'other', prompt, trimNames: false, responseLength: 4096, signal});
-    const parsed = parseRoleExtractReply(raw, {existingRoles, includeAppearance: includeAppearance === true});
+    const parsed = parseRoleExtractReply(raw, {
+      existingRoles,
+      existingGroups,
+      includeAppearance: includeAppearance === true,
+      includeGroups: includeGroups === true,
+      userName: user.name,
+    });
     return {
       roles: parsed.roles,
+      groups: parsed.groups,
       stats: {
         truncated: material.truncated,
         totalChars: material.totalChars,
@@ -108,5 +125,53 @@ export function createRoleExtractHost({context, settings, backend, loadLore = ()
     };
   }
 
-  return {sources, extract};
+  /** Matches existing contacts, character card, user persona, and world info to a user's natural-language group idea. */
+  async function suggestGroups({wish = '', includeChar = true, includeUser = true, books: selectedBooks = [], signal} = {}) {
+    const ctx = context();
+    const cards = includeChar ? currentCards(ctx) : [];
+    const user = currentUser(ctx);
+    const wanted = new Set(Array.isArray(selectedBooks) ? selectedBooks.map(String) : []);
+    const loreEntries = wanted.size
+      ? (await readBooks(ctx)).filter(b => wanted.has(b.name)).flatMap(b => b.entries)
+      : [];
+    const material = buildRoleExtractMaterial({
+      charCards: cards,
+      userName: user.name,
+      userPersona: includeUser ? user.persona : '',
+      loreEntries,
+    });
+    const contacts = typeof backend.contacts === 'function' ? backend.contacts() : [];
+    const existingRoles = backend.rolesHere?.() || backend.getState().routes || [];
+    const existingGroups = await existingGroupNames();
+    const cleanWish = String(wish || '').trim();
+    if (!cleanWish && !material.text.trim() && !contacts.length) {
+      throw Error('请写下想建的群聊想法，或勾选可读取的人设与世界书');
+    }
+    const prompt = buildGroupIdeaRequest({
+      wish: cleanWish,
+      material: material.text,
+      contacts,
+      existingGroups,
+      charNames: cards.map(c => c.name).filter(Boolean),
+      userName: user.name,
+    });
+    const raw = await backend.generateText(ctx, {use: 'other', prompt, trimNames: false, responseLength: 4096, signal});
+    const parsed = parseGroupIdeaReply(raw, {
+      existingRoles,
+      existingContacts: contacts,
+      existingGroups,
+      userName: user.name,
+    });
+    return {
+      groups: parsed.groups,
+      newRoles: parsed.newRoles,
+      stats: {
+        truncated: material.truncated,
+        totalChars: material.totalChars,
+        loreCount: material.loreCount,
+      },
+    };
+  }
+
+  return {sources, extract, suggestGroups};
 }

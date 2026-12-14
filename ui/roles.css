@@ -39,7 +39,9 @@
 .role-extract-summary{font:600 12.5px/1.35 inherit;color:var(--ink)}
 .role-extract-links{display:flex;align-items:center;gap:8px;flex:none}
 .role-extract-links .text-button{min-height:32px;padding:2px 6px;font-size:12px}
-.role-extract-list{margin:0;max-height:46vh;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.role-extract-list{margin:0;max-height:36vh;overflow-y:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.role-extract-list::-webkit-scrollbar{display:none}
+.role-extract-groups-list{max-height:30vh}
 .role-extract-item{display:flex;align-items:flex-start;gap:10px;min-height:48px;padding:10px 12px;border-bottom:1px solid var(--line);cursor:pointer}
 .role-extract-item:last-child{border-bottom:none}
 .role-extract-item.is-existing{opacity:.62;cursor:default}

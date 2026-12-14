@@ -522,7 +522,7 @@ export interface Theater { id: string; kind: 'theater'; form: 'script' | 'card' 
 export interface GeneratorDirection { title: string; text: string; }
 export interface ChatFriendState { by: 'me' | 'them'; at: number; requests: { text: string; at: number }[]; /** when the user last turned down a 好友申请 */ refused?: number; reason?: string; }
 export interface ChatThread {
-    space?: string; save?: string; story?: boolean; openedAt?: number; label?: string; windowOf?: string; watch?: boolean;
+    space?: string; save?: string; story?: boolean; openedAt?: number; label?: string; windowOf?: string; watch?: boolean; crowd?: boolean; scene?: string;
     notice?: {text: string; by: string; at: number}; nicks?: Record<string, string>;
     post?: Array<{id: string; from: string; text: string; sentAt: number; arriveAt: number}>;
  id: string; type: 'dm' | 'group'; name: string; members: string[]; silenced?: Record<string, number>; unread: number; pinned: boolean; muted: boolean; createdAt: number; updatedAt: number; messages: ChatMessage[]; friend?: ChatFriendState; /** 黑名单: what they sent meanwhile (held, never in the chat) and their 好友申请; refused: when the user last turned one down. The list carries count instead of held. */ blocked?: {at: number; held?: {kind: string; text: string; at: number}[]; count?: number; requests: {text: string; at: number}[]; refused?: number; reason?: string}; /** 重新回复的版本 of the last round: what the user's message it answers is, each version's messages, which one shows. */ alts?: {after: string; versions: ChatMessage[][]; shown: number}; }
@@ -782,8 +782,10 @@ export interface BackendFacade {
     autoPickVoice?(name: string): Promise<Route>;
     /** Lists available character card, user persona and world-info sources for one-click role extraction. */
     roleExtractSources?(): Promise<{ cardName: string; hasCharCard: boolean; cardChars: number; userName: string; hasUserPersona: boolean; userChars: number; books: Array<{ name: string; from: string[]; entryCount: number; chars: number; defaultChecked: boolean }> }>;
-    /** Extracts candidate roles from selected character card, user persona and world-info sources. */
-    roleExtractRun?(options?: { includeChar?: boolean; includeUser?: boolean; books?: string[]; includeAppearance?: boolean; signal?: AbortSignal }): Promise<{ roles: Array<{ name: string; aliases: string[]; gender: string; relation: string; persona: string; appearance?: string; exists: boolean; existingName: string }>; stats: { truncated: boolean; totalChars: number; loreCount: number } }>;
+    /** Extracts candidate roles (and optional recommended groups) from selected character card, user persona and world-info sources. */
+    roleExtractRun?(options?: { includeChar?: boolean; includeUser?: boolean; books?: string[]; includeAppearance?: boolean; includeGroups?: boolean; signal?: AbortSignal }): Promise<{ roles: Array<{ name: string; aliases: string[]; gender: string; relation: string; persona: string; appearance?: string; exists: boolean; existingName: string }>; groups?: Array<{ name: string; watch: boolean; crowd: boolean; members: string[]; missingMembers: string[]; scene: string; reason: string; exists: boolean }>; stats: { truncated: boolean; totalChars: number; loreCount: number } }>;
+    /** Matches existing contacts, character card, user persona and world-info sources to a natural-language group idea. */
+    groupSuggestRun?(options?: { wish?: string; includeChar?: boolean; includeUser?: boolean; books?: string[]; signal?: AbortSignal }): Promise<{ groups: Array<{ name: string; watch: boolean; crowd: boolean; members: string[]; missingMembers: string[]; scene: string; reason: string; exists: boolean }>; newRoles: Array<{ name: string; aliases: string[]; gender: string; relation: string; persona: string; exists: boolean; existingName: string }>; stats: { truncated: boolean; totalChars: number; loreCount: number } }>;
     deleteRoute(id: string): Settings;
     /** Several at once: one save. */
     deleteRoutes(ids: string[]): Settings;
@@ -1300,9 +1302,9 @@ export interface BackendFacade {
     /** 重新回复的版本: another version of the chat's last round shows (the one showing is kept among them). */
     chatShowVersion(id: string, index: number): Promise<ChatThread>;
     chatUnread(): Promise<number>;
-    /** watch (0.9.35): a 旁观群 — a group without the user, only looked on. */
-    createThread(value: { type: 'dm' | 'group'; members: string[]; name?: string; watch?: boolean }): Promise<ChatThread>;
-    updateThread(id: string, patch: { name?: string; members?: string[]; pinned?: boolean; muted?: boolean; manage?: {action: 'invite' | 'remove' | 'silence'; names: string[]; duration?: number} }): Promise<ChatThread>;
+    /** watch (0.9.35): a 旁观群 — a group without the user, only looked on. crowd: a 氛围大群 allowing ambient speakers. */
+    createThread(value: { type: 'dm' | 'group'; members: string[]; name?: string; watch?: boolean; crowd?: boolean; scene?: string; windowOf?: string }): Promise<ChatThread>;
+    updateThread(id: string, patch: { name?: string; members?: string[]; pinned?: boolean; muted?: boolean; watch?: boolean; crowd?: boolean; scene?: string; notice?: {text: string; by: string; at: number} | null; nicks?: Record<string, string | null>; story?: boolean; open?: boolean; label?: string; manage?: {action: 'invite' | 'remove' | 'silence'; names: string[]; duration?: number} }): Promise<ChatThread>;
     deleteThread(id: string): Promise<boolean>;
     /** 记忆 of a chat (an empty book when nothing is written up yet). */
     memoryBook(threadId: string): Promise<MemoryBook>;

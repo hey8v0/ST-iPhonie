@@ -49,7 +49,7 @@ import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
 import { createRoleExtractHost } from './host-role-extract.js';
-const RUNTIME_VERSION='1.1.9';
+const RUNTIME_VERSION='1.2.0';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -850,6 +850,7 @@ function connect(source){
   autoPickVoice:name=>{check();return voiceHost.pick(String(name||''),{force:true});},
   roleExtractSources:()=>{check();return roleExtractHost.sources();},
   roleExtractRun:options=>{check();return roleExtractHost.extract(options||{});},
+  groupSuggestRun:options=>{check();return roleExtractHost.suggestGroups(options||{});},
   soundState:()=>{check();return soundHost.state();},
   soundListen:id=>{check();return soundHost.listen(String(id||''));},soundTakeListen:(key,blob)=>{check();return soundHost.listenTake(String(key||''),blob);},soundPrompt:input=>{check();return soundHost.prompt({text:String(input?.text||''),mode:input?.mode==='apply'?'apply':'english',hint:String(input?.hint||'')});},
   soundStopAmbience:()=>{check();soundHost.stopAmbience();},

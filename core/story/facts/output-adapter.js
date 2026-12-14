@@ -74,6 +74,8 @@ function normalizeOuterPunctuation(text) {
     return out;
 }
 
+const NO_CHANGE_TAG_BODY_RE = /^(?:[（(]?\s*(?:无|无变化|没有变化|无需更新|没有需要更新的内容?|暂无变化|暂无更新|未发现变化|none|null|no\s*changes?)\s*[）)]?[。.!！]*)$/i;
+
 export function extractFactCardsBlock(raw, diagnostic = {}, { mode = 'smart' } = {}) {
     const compatMode = normalizeCompatMode(mode);
     const strict = compatMode === 'strict';
@@ -81,12 +83,42 @@ export function extractFactCardsBlock(raw, diagnostic = {}, { mode = 'smart' } =
     if (hasUnclosedReasoningBlock(source)) throw makeOutputLimitError();
     const final = stripReasoningBlocks(source);
     if (!final) throw makeParseError('reasoning_only', '模型只返回了思考，没有最终回答。');
-    const blocks = [];
-    const outside = final.replace(/<factCards\b[^>]*>([\s\S]*?)<\/factCards\s*>/gi, (_, body, offset) => {
-        if (body.trim() && !/(?:示例|样例|example)\s*[:：]?\s*$/i.test(final.slice(0, offset))) blocks.push(body);
+    const tagPairRe = strict
+        ? /<(factCards)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi
+        : /<(fact[-_]?cards?)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi;
+    const tagUnclosedRe = strict ? /<\/?factCards\b/i : /<\/?fact[-_]?cards?\b/i;
+    const tagNestedRe = strict ? /<factCards\b/i : /<fact[-_]?cards?\b/i;
+    const matchedBlocks = [];
+    let hadExplicitEmptyTag = false;
+    let usedVariantTag = false;
+    const outside = final.replace(tagPairRe, (_, tagName, body, offset) => {
+        const trimmed = String(body || '').trim();
+        const isExample = /(?:示例|样例|example)\s*[:：]?\s*$/i.test(final.slice(0, offset));
+        if (!/^factCards$/i.test(tagName)) usedVariantTag = true;
+        if (!trimmed || (!strict && NO_CHANGE_TAG_BODY_RE.test(trimmed))) {
+            if (!isExample) hadExplicitEmptyTag = true;
+            return ' ';
+        }
+        matchedBlocks.push({ body, isExample });
         return ' ';
     });
-    if (/<\/?factCards\b/i.test(outside) || blocks.some(s => /<factCards\b/i.test(s))) throw makeOutputLimitError();
+    const realBlocks = matchedBlocks.filter(item => !item.isExample);
+    const keptSingleExample = !strict && !realBlocks.length && matchedBlocks.length === 1;
+    const blocks = realBlocks.length
+        ? realBlocks.map(item => item.body)
+        : keptSingleExample
+            ? [matchedBlocks[0].body]
+            : [];
+    if (tagUnclosedRe.test(outside) || blocks.some(s => tagNestedRe.test(s))) throw makeOutputLimitError();
+    if (!strict && !blocks.length && hadExplicitEmptyTag && !/[｛{]/.test(outside)) {
+        diagnostic.candidates = 1;
+        diagnostic.recovery = [usedVariantTag && '兼容变体标签', '空标签按无变化处理'].filter(Boolean);
+        diagnostic.syntaxRepairs = [
+            ...(usedVariantTag ? [{ stage: 'syntax', path: '$', from: '变体标签', to: '<factCards>', reason: '兼容常见标签写法' }] : []),
+            { stage: 'syntax', path: '$', from: '<factCards></factCards>', to: '{"cards":[],"noChange":true}', reason: '显式空标签或无变化声明按无变化处理' },
+        ];
+        return '{"cards":[],"noChange":true}';
+    }
     const ambiguous = () => makeParseError('ambiguous_json', '回答含有多份或不明确的 JSON，未选择其中任何一份。');
     diagnostic.candidates = blocks.length || Number(/[｛{]/.test(outside));
     if (blocks.length > 1 || (blocks.length && /[｛{]/.test(outside))) throw ambiguous();
@@ -97,7 +129,13 @@ export function extractFactCardsBlock(raw, diagnostic = {}, { mode = 'smart' } =
     if (extracted.truncated) throw makeOutputLimitError();
     if (!extracted.json) {
         if (/抱歉|无法协助|不能提供|I (?:cannot|can't)/i.test(final)) throw makeParseError('refusal', '模型拒绝了本次事实整理。');
-        throw makeParseError('missing_json', '没有找到 <factCards> 里的 JSON 内容。');
+        const flat = final.replace(/\s+/g, ' ').trim();
+        const preview = flat.slice(0, 60);
+        if (preview) diagnostic.preview = preview;
+        const hint = preview
+            ? `（模型实际回复：「${preview}${flat.length > 60 ? '…' : ''}」；可在「请求日志」查看完整原文）`
+            : '';
+        throw makeParseError('missing_json', `没有找到 <factCards> 里的 JSON 内容${hint}。`);
     }
     const tail = text.slice(extracted.end).trim();
     const hasTrailingBrace = tail.includes('}') && /^[}\s]+$/.test(tail);
@@ -106,10 +144,14 @@ export function extractFactCardsBlock(raw, diagnostic = {}, { mode = 'smart' } =
         throw ambiguous();
     }
     diagnostic.recovery = [
+        usedVariantTag && '兼容变体标签',
+        keptSingleExample && '保留带示例前缀的唯一块',
         text !== body && '全角标点',
         hasTrailingBrace && '忽略末尾孤立右括号',
     ].filter(Boolean);
     diagnostic.syntaxRepairs = [
+        ...(usedVariantTag ? [{ stage: 'syntax', path: '$', from: '变体标签', to: '<factCards>', reason: '兼容常见标签写法' }] : []),
+        ...(keptSingleExample ? [{ stage: 'syntax', path: '$', from: '示例前缀块', to: '唯一事实块', reason: '仅有一个结果块时不按示例误过滤' }] : []),
         ...(text !== body ? [{ stage: 'syntax', path: '$', from: '全角JSON标点', to: '半角JSON标点', reason: '规范化引号外全角标点' }] : []),
         ...(hasTrailingBrace ? [{ stage: 'syntax', path: '$', from: tail, to: '', reason: '忽略完整 JSON 对象末尾孤立右括号' }] : []),
     ];

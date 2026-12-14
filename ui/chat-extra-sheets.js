@@ -288,7 +288,8 @@ export function createExtraSheets(h) {
 
   function groupSettingsSheet() {
     const base = getThread(), row = (action, glyph, title, sub) => `<button type="button" class="list-row" data-menu="${action}">${icon(glyph)}<span><strong>${title}</strong><small>${esc(sub)}</small></span>${icon('next')}</button>`;
-    const d = ctx.dialog('群设置', `<div class="pick-list">${row('rename', 'edit', '群名', base.name)}${row('group-avatar', 'image', '群头像', '从相册选一张或上传，也可以换回成员拼的头像')}${row('group-notice', 'bell', '群公告', base.notice?.text || '还没有')}${row('group-nick', 'person', '我在本群的昵称', base.nicks?.me || '用你自己的名字')}${base.watch ? '' : row('invite', 'add', '邀请好友', '从联系人中选择') + row('remove', 'trash', '移出成员', '选择后确认一次') + row('silence', 'mute', '禁言', '选择成员和时长，或解除禁言')}</div>`);
+    const sceneSub = `${base.crowd ? '氛围大群 · ' : ''}${base.scene || '未设置背景，可写明群性质与常见路人'}`;
+    const d = ctx.dialog('群设置', `<div class="pick-list">${row('rename', 'edit', '群名', base.name)}${row('group-scene', 'book', '群背景与氛围', sceneSub)}${row('group-avatar', 'image', '群头像', '从相册选一张或上传，也可以换回成员拼的头像')}${row('group-notice', 'bell', '群公告', base.notice?.text || '还没有')}${row('group-nick', 'person', '我在本群的昵称', base.nicks?.me || '用你自己的名字')}${base.watch ? '' : row('invite', 'add', '邀请好友', '从联系人中选择') + row('remove', 'trash', '移出成员', '选择后确认一次') + row('silence', 'mute', '禁言', '选择成员和时长，或解除禁言')}</div>`);
     d.body.addEventListener('click', e => {
       const action = e.target.closest('[data-menu]')?.dataset.menu;
       if (!action) return;
@@ -298,6 +299,23 @@ export function createExtraSheets(h) {
         if (action === 'rename') {
           const r = ctx.dialog('改群名', `${field('群名', input('rename', base.name, 'text', 'maxlength="40"'))}<div class="actions">${btn('rename-save', '保存', 'primary')}</div>`);
           r.body.addEventListener('click', ev => { if (ev.target.closest('[data-action=rename-save]')) { const name = r.body.querySelector('[data-field=rename]').value; r.close(); api.listThreads().then(list => Promise.all(chatWindows(list, base).map(t => api.updateThread(t.id, {name})))).catch(err => ctx.notify(err.message)); } });
+        }
+        if (action === 'group-scene') {
+          const r = sheet('群背景与氛围', `${toggle('group-crowd', '氛围大群', base.crowd === true, '打开后，除了已知联系人，群里的老师、班长、同学、同事等未建卡路人也可以直接发言，不会往角色库塞多余卡片；正文里出现具体姓名并建卡后自动衔接。')}${field('群背景设定', textArea('group-scene-text', base.scene || '', 'rows="4" maxlength="300" placeholder="例如：大一三班班级群，平时有辅导员发通知、班长收作业和同学们闲聊"'))}<div class="actions">${btn('group-scene-save', '保存', 'primary')}</div>`, {
+            'group-scene-save': async () => {
+              const crowd = !!r.body.querySelector('[data-field=group-crowd]')?.checked;
+              const scene = value(r, 'group-scene-text');
+              if (!crowd && (base.members?.length || 0) < 2) {
+                ctx.notify('普通群至少需要 2 位联系人，先邀请好友再关闭氛围大群', {error: true});
+                return;
+              }
+              r.close();
+              const list = await api.listThreads();
+              await Promise.all(chatWindows(list, base).map(t => api.updateThread(t.id, {crowd, scene})));
+              await render();
+              ctx.notify('群背景与氛围已保存');
+            }
+          });
         }
         if (action === 'group-avatar') await avatarSheet('g:' + groupKey(base), {title: `${base.name} 的群头像`, reset: '用成员拼的头像'});
         if (action === 'group-notice') noticeSheet(base, true);

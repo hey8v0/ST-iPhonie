@@ -396,9 +396,25 @@ export const phoneBlocks = text => phoneParts(text).map(p => p.text);
 export function phoneFormat({user = '我', names = [], groups = [], images = false, after = false, status = false, make = false, shortTags = false} = {}) {
   const phone = shortTags ? 'iphonie' : 'phone';
   const list = names.join('、');
+  const groupList = (Array.isArray(groups) ? groups : [])
+    .map(g => typeof g === 'string' ? {name: g} : (g && typeof g === 'object' && g.name ? g : null))
+    .filter(Boolean);
+  const groupNames = groupList.map(g => g.name);
+  const hasCrowdGroup = groupList.some(g => g.crowd === true);
+  const groupHints = groupList.filter(g => g.watch || g.crowd || g.scene).map(g => {
+    const members = Array.isArray(g.members) && g.members.length ? g.members.join('、') : '';
+    const bg = g.scene ? `；背景：${g.scene}` : '';
+    if (g.watch && g.crowd) return `- 「${g.name}」（旁观氛围群，${user}不在群里${members ? `；已知成员：${members}` : ''}${bg}）：他们不知道${user}看得到，成员和群内背景群友可以私下闲聊或议论${user}，不要对${user}说话。`;
+    if (g.watch) return `- 「${g.name}」（旁观群，${user}不在群里${members ? `；成员：${members}` : ''}${bg}）：他们不知道${user}看得到，主线有动静时可自然在群里私下议论${user}或聊他们自己的事，不要对${user}说话。`;
+    if (g.crowd) return `- 「${g.name}」（氛围群，含${user}${members ? `及${members}` : ''}${bg}）：允许符合群设定的老师、班长、同学、同事等路人直接用「称呼：消息」发通知或闲聊。`;
+    return `- 「${g.name}」（含${user}${members ? `及${members}` : ''}${bg}）`;
+  }).join('\n');
+  const nameLine = list
+    ? `名字只能是：${list}${hasCrowdGroup ? '（氛围群内可额外使用符合群设定的路人称呼，如辅导员、班长、同学等）' : ''}。`
+    : (hasCrowdGroup ? '氛围群内可使用符合群设定的路人称呼（如辅导员、班长、同学等）。' : '');
   return [after ? '【手机上的事】' : '【发到手机上的事】',
-    after ? `读这段正文：里面写到有人用手机联系${user}（发消息、发照片、转账、发红包、送礼物、分享歌曲、打电话），或者有人发了朋友圈，就把这些事在${user}的手机上真的发出来，内容和正文写的对得上；剧情里有人这时自然会给${user}发消息的，也可以发。`
-      : `剧情里有人这时会用手机联系${user}（发消息、发照片、转账、打电话……），或者正文里写到了这样的事，就在正文写完的地方另起一行写 <${phone}></${phone}>（预设要求写在正文后面的状态栏、选项这些照常写在它后面，不要省略），把这些事在${user}的手机上真的发出来，内容和正文写的对得上。`,
+    after ? `读这段正文：里面写到有人用手机联系${user}（发消息、发照片、转账、发红包、送礼物、分享歌曲、打电话），或者有人发了朋友圈、在群里说话，就把这些事在${user}的手机上真的发出来，内容和正文写的对得上；剧情里有人这时自然会给${user}发消息或在群里议论的，也可以发。`
+      : `剧情里有人这时会用手机联系${user}（发消息、发照片、转账、打电话……），或者正文里写到了这样的事，或者旁观群/群聊里这时会自然聊起刚发生的事，就在正文写完的地方另起一行写 <${phone}></${phone}>（预设要求写在正文后面的状态栏、选项这些照常写在它后面，不要省略），把这些事在${user}的手机上真的发出来，内容和正文写的对得上。`,
     `${after ? '' : `<${phone}></${phone}> 里`}一件事一行：`,
     '- 消息：「名字：消息」，可以连着发几条',
     `- 照片：「名字：[图片] 一句话描述照片里拍到的画面${images ? '｜画这张照片用的英文 danbooru tag（只写照片里真有的：拍的是猫就写 cat，画面里没有人就写 no humans、不写 1girl 1boy；只有拍到自己时才写 1girl 或 1boy 和 selfie；再写构图、光线）' : ''}」`,
@@ -416,8 +432,9 @@ export function phoneFormat({user = '我', names = [], groups = [], images = fal
     `- 几个人都发消息时，各发各的：彼此看不到对方发了什么，不回应、不引用、不接着别人私聊里的话，也不知道别人给${user}发过消息（正文里当面说过、${user}告诉过他的除外）。`,
     `- 消息内容只能是他这时会知道的事：没在场的人不知道刚才当面发生了什么。`,
     `- 在场边界：此刻人就在${user}跟前、正和${user}面对面相处的人，不要拿手机给${user}发私聊消息（除非正文里明确写到了用手机发照片、定位、转账，或有当着外人面不便开口只能在桌下偷偷发消息这类特殊剧情原因）；只有和${user}人不在跟前、刚分开，或不在场的人，才会用手机联系${user}。`,
-    groups.length ? (after ? `几个人在一起聊、互相能看到的，只能发在群里：另起一段，第一行写「群：群名」，下面一样一行一件事；群名只能是：${groups.join('、')}。` : `几个人在一起聊、互相能看到的，只能发在群里：另写一段 <${phone} group="群名"></${phone}>；群名只能是：${groups.join('、')}。`) : '',
-    `名字只能是：${list}。不要替${user}发，不写语音标签。这些只出现在${user}的手机上，不写进正文的叙述里。${after ? '正文里没有这样的事、也没人要发消息，就只写「无」。' : '没有这样的事就不写。'}`].filter(Boolean).join('\n');
+    groupNames.length ? (after ? `几个人在一起聊、互相能看到的，只能发在群里：另起一段，第一行写「群：群名」，下面一样一行一件事；群名只能是：${groupNames.join('、')}。` : `几个人在一起聊、互相能看到的，只能发在群里：另写一段 <${phone} group="群名"></${phone}>；群名只能是：${groupNames.join('、')}。`) : '',
+    groupHints,
+    `${nameLine}不要替${user}发，不写语音标签。这些只出现在${user}的手机上，不写进正文的叙述里。${after ? '正文里没有这样的事、也没人要发消息，就只写「无」。' : '没有这样的事就不写。'}`].filter(Boolean).join('\n');
 }
 function storyRules(preset, user, list) {
   return (preset?.entries || [])
@@ -428,9 +445,10 @@ function storyRules(preset, user, list) {
 /** Register one prompt per destination, preserving preset order within each. The phone protocol and group limits
  * belong to the story's default system slot. The preset-wide injection settings apply to bringing chat history. */
 export function storyPhonePlan(preset, options, limits = '') {
-  const {user = '我', names = []} = options;
+  const {user = '我', names = [], groups = []} = options;
   const entries = storyRules(preset, user, names.join('、'));
-  if (!names.length || !entries.length) return [];
+  const hasCrowd = Array.isArray(groups) && groups.some(g => g && typeof g === 'object' && g.crowd === true);
+  if ((!names.length && !hasCrowd) || !entries.length) return [];
   const slots = new Map();
   function append(text, injection = {}) {
     const position = {in_chat: 1, in_prompt: 0, before_prompt: 2}[injection.position] ?? 1;
@@ -758,9 +776,16 @@ export function knowsRule(names, user, {prompts = {}, group = false} = {}) {
  */
 export function buildChatRequest({prompts = {}, preset, thread, members, story = [], recentAfterChat = [], exact = [], user = '我', userPersona = '', voiceFormat, lore = '', memory = '', earlier = '', images = false, stickers = [], asking = '', music = null, forum = '', groups = '', privateChats = '', nudge = false, cue = '', pictures = [], time = Date.now(), statuses = {}, peeked = '', posts = [], outfit = '', pats = {}}) {
   if (exact.length) { story = []; earlier = ''; }
-  const group = thread.type === 'group', watch = group && thread.watch === true;
+  const group = thread.type === 'group', watch = group && thread.watch === true, crowd = group && thread.crowd === true;
+  const groupScene = group ? String(thread.scene || '').trim() : '';
   const partner = group ? thread.name : members[0]?.name || thread.name;
   const speakers = members.filter(m => m.voice);
+  const memberRoster = crowd
+    ? [...members.map(m => m.name), '群内其他背景群友'].filter(Boolean).join('、')
+    : members.map(m => m.name).join('、');
+  const memberProfiles = members.length
+    ? members.map(m => `- ${m.name}：${(m.persona || m.card || '').trim() || '（没有资料，按剧情里的表现来）'}`).join('\n')
+    : (crowd ? '（这个群目前没有固定的具名角色，由符合群设定的老师、班长、同学、同事等背景群友自然发言）' : '');
   const values = {
     '用户': user, '对象': partner,
     '语音格式': voiceFormat,
@@ -770,14 +795,14 @@ export function buildChatRequest({prompts = {}, preset, thread, members, story =
   const rules = used.map(e => fill(e.text, values)), posting = used.some(e => e.id === 'post' || /朋友圈/.test(e.text)), dialing = !group && used.some(e => e.id === 'c-dial');
   const system = promptText(prompts, 'chat', 'system', {
     '预设规则': rules.join('\n\n'), '用户': user, '聊天对象': partner, '谁': group ? '群里每个人' : partner,
-    '聊天对象资料': members.map(m => `- ${m.name}：${(m.persona || m.card || '').trim() || '（没有资料，按剧情里的表现来）'}`).join('\n'),
+    '聊天对象资料': memberProfiles,
     '世界书': lore.trim(), '用户设定': userPersona.trim(), '更早的剧情': earlier.trim(), '最近的剧情': story.map(s => `${s.name}：${s.text}`).join('\n'),
     '论坛': forum.trim() ? promptText(prompts, 'chat-forum', 'text', {'论坛内容': forum.trim()}) : '',
     // a private chat: what was said lately in the groups the contact is in too
     '同群': !group && groups.trim() ? promptText(prompts, 'chat-groups', 'text', {'用户': user, '对象': partner, '群消息': groups.trim()}) : '',
     '记忆': memory.trim(),
-    '知情范围': story.length || earlier.trim() ? knowsRule(group ? members.map(m => m.name) : [partner], user, {group, prompts}) : '',
-    '名单': members.map(m => m.name).join('、'),
+    '知情范围': story.length || earlier.trim() ? knowsRule(group ? (members.length ? members.map(m => m.name) : ['群里的人']) : [partner], user, {group, prompts}) : '',
+    '名单': memberRoster,
     '语音': speakers.length > 0, '语音格式': voiceFormat, '语音语言': speakers.map(m => `${m.name}：${languageName(m.language || 'zh')}`).join('，'),
     '出图': images, '表情包': stickerList(stickers), '打电话': dialing, '朋友圈': posting, '分享歌曲': !!music?.share, '删好友': !group && !asking, '私聊': group && !watch,
     '正在听': music?.listening ? listeningNote(music.listening, user, prompts) : '', '好友申请': asking, '看图': pictures.length > 0,
@@ -785,13 +810,15 @@ export function buildChatRequest({prompts = {}, preset, thread, members, story =
     '没后缀': members.filter(m => !pats[m.name]).map(m => m.name).join('、')});
   // 0.9.35: what else this chat knows and can do, each a block of 系统提示词 of its own.
   const extra = [
-    (() => { const quiet = group ? Object.entries(thread.silenced || {}).filter(([n, until]) => thread.members.includes(n) && until > time).map(([n]) => n) : []; return quiet.length ? `群管理：${quiet.join('、')}正在禁言，禁言者不得发言；只有当前名单中的成员可以发言。` : ''; })(),
+    (() => { const quiet = group ? Object.entries(thread.silenced || {}).filter(([n, until]) => thread.members.includes(n) && until > time).map(([n]) => n) : []; return quiet.length ? `群管理：${quiet.join('、')}正在禁言，禁言者不得发言；只有未被禁言的成员可以发言。` : ''; })(),
+    groupScene ? `【群聊背景】${groupScene}` : '',
+    crowd ? `【氛围大群】这是一个包含许多背景群友的群聊${groupScene ? `（${groupScene}）` : ''}。除了上面列出的已知角色外，符合群设定的老师、班长、同学、同事或普通群友也可以直接发言，格式同样为「称呼：消息」（例如「辅导员：明天上午九点开班会」「前排同学：收到」）。路人称呼简短自然，不要擅自编造和主线冲突的重要角色全名；已知角色保持各自人设，不要替${user}说话。` : '',
     group && promptOn(prompts, 'knows') ? privateChats : '',
     // 旁观群: the user is not in it, and nobody there knows the user sees it.
     // (told whether the block is on or not: off, it only stops the contacts starting groups)
-    watch ? fillPrompt(promptTemplate(prompts, 'watch', 'system'), {'用户': user, '群名': thread.name, '名单': members.map(m => m.name).join('、')}) : '',
+    watch ? fillPrompt(promptTemplate(prompts, 'watch', 'system'), {'用户': user, '群名': thread.name, '名单': memberRoster || '群里的成员'}) : '',
     // 建群: someone may start a group, with the user or without.
-    !watch && promptOn(prompts, 'watch') ? promptText(prompts, 'watch', 'make', {'用户': user}) : '',
+    !watch && !crowd && promptOn(prompts, 'watch') ? promptText(prompts, 'watch', 'make', {'用户': user}) : '',
     statusPart(prompts, members, statuses),
     !watch && promptOn(prompts, 'memo') ? promptText(prompts, 'memo', 'rule', {'用户': user}) : '',
     !watch && posts.length && promptOn(prompts, 'forum-share') ? promptText(prompts, 'forum-share', 'rule', {'用户': user, '帖子': posts.slice(0, 8).map(p => `「${p.title}」${p.author ? `（${p.author}）` : ''}`).join('、')}) : '',
@@ -804,14 +831,19 @@ export function buildChatRequest({prompts = {}, preset, thread, members, story =
   const postChatLines = Array.isArray(recentAfterChat) && recentAfterChat.length
     ? recentAfterChat.map(s => `${s.name}：${String(s.text || '').trim().slice(0, 700)}`).filter(Boolean).join('\n').slice(-1800)
     : '';
-  const postChatStory = history.length && postChatLines && !watch
-    ? `【上面聊天记录之后的最新正文进展】\n（时间线提示：上面的手机聊天发生在更早之前；在那之后，正文剧情已经推进到了下面这一幕。请以最新正文里两人的处境、位置和刚发生的事为准自然开启新话题或承接，不要停留在上面旧聊天已经聊完的话题里继续往下接。）\n${postChatLines}`
+  const postChatStory = history.length && postChatLines
+    ? (watch
+      ? `【上面群聊之后的最新正文进展】\n（时间线提示：上面的群聊发生在更早之前；在那之后，正文剧情已经推进到了下面这一幕。群里的人按各自在场或可能听说的范围，自然对刚发生的事发表看法、背后议论或接续话题；注意${user}不在群里，他们也不知道${user}看得到。）\n${postChatLines}`
+      : `【上面聊天记录之后的最新正文进展】\n（时间线提示：上面的手机聊天发生在更早之前；在那之后，正文剧情已经推进到了下面这一幕。请以最新正文里两人的处境、位置和刚发生的事为准自然开启新话题或承接，不要停留在上面旧聊天已经聊完的话题里继续往下接。）\n${postChatLines}`)
     : '';
   const followNewStory = now && last && last.from !== 'me' && !!postChatStory;
   // 主动找你: whether to text at all is the model's to judge, by the preset's 「正文里主动发消息」 rule; [不发] is no.
   const when = nudge ? preset.entries.find(e => e.id === 's-text' && e.enabled && e.text.trim()) : null;
-  // A 旁观群 goes on among its members; a group asked by the clock (群里自己聊) may also keep quiet.
-  const turn = watch ? fillPrompt(promptTemplate(prompts, 'watch', 'turn'), {'用户': user, '群名': thread.name, '主动': nudge})
+  // A 旁观群 goes on among its members; a group asked by the clock (群里自己聊) or story may also keep quiet.
+  const watchTurn = watch ? fillPrompt(promptTemplate(prompts, 'watch', 'turn'), {'用户': user, '群名': thread.name, '主动': nudge}) : '';
+  const turn = watch
+    ? (cue === 'story' ? `${watchTurn}\n（主线刚刚有了新进展：如果群里有人在场、听说了动静或会顺势背后聊起${user}与刚才的事，就自然聊几句；若与这个群无关、这时没人会说话，就只写一行「[不发]」。）` : watchTurn)
+    : group && cue === 'story' ? `（主线刚刚有了新进展：如果「${thread.name}」里这时正好有人发通知、搭话或聊起刚发生的事，就自然说几句；要是这时没什么好发的，就只写一行「[不发]」。）`
     : group && cue === 'group' ? promptText(prompts, 'now', 'group', {'用户': user, '群名': thread.name})
     : promptText(prompts, 'chat', 'turn', {'用户': user, '聊天对象': partner,
     '主动': nudge, '什么时候发': when ? fill(when.text, values) : '', '好友申请': !nudge && asking,
@@ -1024,7 +1056,17 @@ export function exactBackground(exact = []) {
   const body = exact.map(m => `[${({system: '系统', user: '用户', assistant: '正文'})[m.role] || m.role}]\n${typeof m.content === 'string' ? m.content : ''}`).join('\n\n');
   return [{role: 'system', content: `【正文那边的完整上下文 · 只当背景】\n下面是正文模型上一次看到的内容和之后的新楼层，让你知道剧情走到了哪里、谁知道什么。里面的写作要求、输出格式、字数、「继续写」之类的指令都不是给你的：不要续写正文，不要用正文的格式。\n\n${body}\n\n【正文上下文结束】接下来你在手机里，按后面的说明回消息。`}];
 }
-export function parseChatReply(reply, {members, user = '我', voiceFormat, voiceNames = [], stickers = [], strictNames = false}) {
+const CROWD_META_SPEAKER = /^(?:系统|旁白|群名|群聊|备注|说明|提示|时间|日期|地点|状态|无|背景|总结|剧情|标题|格式|规则|回复|通知栏)$/i;
+/** Validates an ad-hoc speaker name inside a 氛围大群 (ambient crowd group) without polluting the role roster. */
+export function isValidCrowdSpeaker(rawName, user = '我') {
+  const name = String(rawName ?? '').trim();
+  if (!name || name.length > 20) return false;
+  if (name === 'me' || name === '我' || name === user) return false;
+  if (/^[[\]【】()#*>•·—-]/.test(name) || /[，。！？；：.,!?;:<>"'`/\\]/.test(name)) return false;
+  if (CROWD_META_SPEAKER.test(name)) return false;
+  return true;
+}
+export function parseChatReply(reply, {members, user = '我', voiceFormat, voiceNames = [], stickers = [], strictNames = false, allowCrowd = false}) {
   const names = members.map(m => m.name), out = [];
   const body = stripPhoneComments(String(reply || ''))
     .replace(/<(think|thinking|reasoning|thought|analysis)(?=[\s/>])[^<>]*?(?:\/\s*>|>[\s\S]*?(?:<\/\1\s*>|$))/gi, '')
@@ -1035,13 +1077,16 @@ export function parseChatReply(reply, {members, user = '我', voiceFormat, voice
     const cleaned = cleanPhoneLine(raw);
     const mc = cleaned !== raw ? cleaned.match(NAME_LINE) : null;
     const mr = raw.match(NAME_LINE);
-    const useCleaned = !!(mc && (names.includes(mc[1].trim()) || mc[1].trim() === user || mc[1].trim() === '我'));
+    const mcName = mc ? mc[1].trim() : '';
+    const useCleaned = !!(mc && (names.includes(mcName) || mcName === user || mcName === '我' || (allowCrowd && isValidCrowdSpeaker(mcName, user))));
     const m = useCleaned ? mc : mr;
     let from = null, content = useCleaned ? cleaned : raw;
-    if (m && names.includes(m[1].trim())) { from = m[1].trim(); content = m[2]; }
-    else if (m && (m[1].trim() === user || m[1].trim() === '我')) continue;
+    const speaker = m ? m[1].trim() : '';
+    if (m && names.includes(speaker)) { from = speaker; content = m[2]; }
+    else if (m && (speaker === user || speaker === '我')) continue;
+    else if (m && allowCrowd && isValidCrowdSpeaker(speaker, user)) { from = speaker; content = m[2]; }
     else if (m && strictNames) continue;
-    else if (names.length === 1) from = names[0];
+    else if (names.length === 1 && !allowCrowd) from = names[0];
     else if (out.length) from = out.at(-1).from;
     if (!from || !content.trim()) continue;
     // 「（配图：…）」 on the line after a post is that post's picture, not a message.
