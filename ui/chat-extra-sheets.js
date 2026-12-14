@@ -214,7 +214,7 @@ export function createExtraSheets(h) {
     function paint() {
       if (!d.live) return;
       const s = api.getState(), c = s.chat, vt = voiceText();
-      const checks = {'cs-auto': c.autoReply === true, 'cs-pace': c.pace !== false, 'cs-reading': c.withCoReading === true};
+      const checks = {'cs-auto': c.autoReply === true, 'cs-pace': c.pace !== false, 'cs-reading': c.withCoReading === true, 'cs-default-avatars': c.defaultAvatars !== false};
       const items = [
         ['cs-voice', 'book', '语音消息', `${{translation: '显示译文', original: '显示原文', both: '原文和译文'}[vt.mode] || '显示译文'}${vt.auto ? ' · 自动转文字' : ''}`],
         ['cs-calls', 'phone', '来电', s.calls?.auto ? '角色会自己打来' : '角色不会自己打来'],
@@ -225,7 +225,7 @@ export function createExtraSheets(h) {
         ['cs-presets', 'edit', '聊天预设', '怎么回消息、朋友圈怎么发、电话里怎么说'],
       ];
       if (!switches) {
-        d.body.innerHTML = groupTitle('回复') + `<div class="group pad">${toggle('cs-auto', '自动回复', checks['cs-auto'], '打开后，你发完消息停下几秒，对方会自己回，不用点右下角的气泡；连着发好几条也行，你停下来才回。想马上让 TA 回，照样点气泡。每次回复是一次文字模型请求。')}${toggle('cs-pace', '逐条显示回复', checks['cs-pace'], '对方的消息像真人打字一样一条条出来；关掉就一次全显示。')}${toggle('cs-reading', '私聊参考共读对话', checks['cs-reading'], '开启后，角色回复私聊时，可以参考你们最近一起看书时聊过的内容。')}</div>`
+        d.body.innerHTML = groupTitle('回复') + `<div class="group pad">${toggle('cs-auto', '自动回复', checks['cs-auto'], '打开后，你发完消息停下几秒，对方会自己回，不用点右下角的气泡；连着发好几条也行，你停下来才回。想马上让 TA 回，照样点气泡。每次回复是一次文字模型请求。')}${toggle('cs-pace', '逐条显示回复', checks['cs-pace'], '对方的消息像真人打字一样一条条出来；关掉就一次全显示。')}${toggle('cs-reading', '私聊参考共读对话', checks['cs-reading'], '开启后，角色回复私聊时，可以参考你们最近一起看书时聊过的内容。')}${toggle('cs-default-avatars', '默认通用头像', checks['cs-default-avatars'], '没有酒馆头像的群聊、配角、氛围群路人、论坛网友和查手机联系人，自动分配固定且尽量不重样的内置头像；关闭后恢复首字圆圈与成员拼图。')}</div>`
           + groupTitle('更多') + '<div class="group">' + items.map(args => row(...args)).join('') + '</div>';
         switches = new Map(Array.from(d.body.querySelectorAll('input[data-field]'), el=>[el.dataset.field, el]));
         subtitles = new Map(Array.from(d.body.querySelectorAll('button[data-action]'), el=>[el.dataset.action, el.querySelector('small')]));
@@ -247,6 +247,7 @@ export function createExtraSheets(h) {
         if (key === 'cs-auto') api.saveChatOptions({autoReply: e.target.checked});
         if (key === 'cs-pace') setPace(e.target.checked);
         if (key === 'cs-reading') api.saveChatOptions({withCoReading: e.target.checked});
+        if (key === 'cs-default-avatars') api.saveChatOptions({defaultAvatars: e.target.checked});
       } catch (error) { ctx.notify(error.message, {error: true}); }
       paint();
     });
@@ -289,7 +290,7 @@ export function createExtraSheets(h) {
   function groupSettingsSheet() {
     const base = getThread(), row = (action, glyph, title, sub) => `<button type="button" class="list-row" data-menu="${action}">${icon(glyph)}<span><strong>${title}</strong><small>${esc(sub)}</small></span>${icon('next')}</button>`;
     const sceneSub = `${base.crowd ? '氛围大群 · ' : ''}${base.scene || '未设置背景，可写明群性质与常见路人'}`;
-    const d = ctx.dialog('群设置', `<div class="pick-list">${row('rename', 'edit', '群名', base.name)}${row('group-scene', 'book', '群背景与氛围', sceneSub)}${row('group-avatar', 'image', '群头像', '从相册选一张或上传，也可以换回成员拼的头像')}${row('group-notice', 'bell', '群公告', base.notice?.text || '还没有')}${row('group-nick', 'person', '我在本群的昵称', base.nicks?.me || '用你自己的名字')}${base.watch ? '' : row('invite', 'add', '邀请好友', '从联系人中选择') + row('remove', 'trash', '移出成员', '选择后确认一次') + row('silence', 'mute', '禁言', '选择成员和时长，或解除禁言')}</div>`);
+    const d = ctx.dialog('群设置', `<div class="pick-list">${row('rename', 'edit', '群名', base.name)}${row('group-scene', 'book', '群背景与氛围', sceneSub)}${row('group-avatar', 'image', '群头像', '从内置头像库、相册选一张或上传，也可以换回成员拼的头像')}${row('group-notice', 'bell', '群公告', base.notice?.text || '还没有')}${row('group-nick', 'person', '我在本群的昵称', base.nicks?.me || '用你自己的名字')}${base.watch ? '' : row('invite', 'add', '邀请好友', '从联系人中选择') + row('remove', 'trash', '移出成员', '选择后确认一次') + row('silence', 'mute', '禁言', '选择成员和时长，或解除禁言')}</div>`);
     d.body.addEventListener('click', e => {
       const action = e.target.closest('[data-menu]')?.dataset.menu;
       if (!action) return;
@@ -317,7 +318,7 @@ export function createExtraSheets(h) {
             }
           });
         }
-        if (action === 'group-avatar') await avatarSheet('g:' + groupKey(base), {title: `${base.name} 的群头像`, reset: '用成员拼的头像'});
+        if (action === 'group-avatar') await avatarSheet('g:' + groupKey(base), {title: `${base.name} 的群头像`, reset: '自动搭配内置头像', textLabel: '用成员拼的头像'});
         if (action === 'group-notice') noticeSheet(base, true);
         if (action === 'group-nick') {
           const r = sheet('我在本群的昵称', `${field('昵称', input('group-nick', base.nicks?.me || '', 'text', `maxlength="16" placeholder="${esc(myName())}"`))}<div class="actions">${btn('group-nick-save', '保存', 'primary')}</div>`, {

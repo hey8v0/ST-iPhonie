@@ -4,7 +4,8 @@ import {installHomeSwipe} from './home-swipe.js';
 import {findRoute} from '../core/routes.js';
 import {connectBackend} from './backend-client.js';
 import {glyph, icon, spark, wave} from './icons.js';
-import {esc, avatar, plate, setAvatarPictures} from './common.js';
+import {esc, avatar, plate, setAvatarPictures, setAvatarBuiltinConfig} from './common.js';
+import {builtinAvatarUrl} from '../core/builtin-avatars.js';
 import {APPS, HOME, SLOT} from './apps.js';
 import {wallpaperLook, customWallpaper, motionLayer, skins} from './wallpapers.js';
 import {deriveTheme, paintTheme, wheelHue, DEFAULT_THEME_SOURCE} from '../core/theme-colors.js';
@@ -1012,12 +1013,18 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   const avatarURLs = new Map();
   let avatarKey = '', avatarRun = 0, lastSyncAt = 0;
   async function refreshAvatars() {
-    const run = ++avatarRun, chosen = api.getState().chat?.avatars || {};
+    const run = ++avatarRun, chat = api.getState().chat || {}, chosen = chat.avatars || {};
     let tavern = {me: '', characters: {}};
     try { tavern = api.tavernAvatars?.() || tavern; } catch { /* outside the tavern */ }
     const map = {...tavern.characters, ...(tavern.me ? {me: tavern.me} : {})}, used = new Set();
+    const textOnly = [], reservedIds = [];
     for (const [name, a] of Object.entries(chosen)) {
-      if (a.kind === 'text') { delete map[name]; continue; }
+      if (a.kind === 'text') { delete map[name]; textOnly.push(name); continue; }
+      if (a.kind === 'builtin') {
+        const url = builtinAvatarUrl(a.avatarId);
+        if (url) { map[name] = url; reservedIds.push(a.avatarId); }
+        continue;
+      }
       used.add(a.photoId);
       if (!avatarURLs.has(a.photoId)) {
         // an avatar is a few dozen pixels wide: the photo's small picture (ui/thumbs.js)
@@ -1031,15 +1038,18 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     // A role with a key of its own (another card has someone of that name) shows its own choice, not the other one's.
     for (const r of api.rolesHere?.() || []) {
       if (!r.ownKey) continue;
-      if (chosen[r.ownKey]?.kind === 'text') delete map[r.name];
+      if (chosen[r.ownKey]?.kind === 'text') { delete map[r.name]; textOnly.push(r.name, r.ownKey); }
       else if (map[r.ownKey]) map[r.name] = map[r.ownKey];
       else if (chosen[r.name]) { delete map[r.name]; if (tavern.characters[r.name]) map[r.name] = tavern.characters[r.name]; }
       if (map[r.name]) map[r.ownKey] = map[r.name];
     }
-    const key = JSON.stringify(map);
+    const defaultAvatars = chat.defaultAvatars !== false;
+    const envKey = api.phoneSpace?.()?.key || 'default';
+    const key = JSON.stringify({map, defaultAvatars, envKey, textOnly});
     if (key === avatarKey || disposed) return;
     avatarKey = key;
     setAvatarPictures(map);
+    setAvatarBuiltinConfig({enabled: defaultAvatars, envKey, textOnly, reservedIds});
     renderHome();
     paintPlayback(playback);
     const v = active && views.get(active);
@@ -1437,6 +1447,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     calls.dispose();
     for (const url of avatarURLs.values()) if (url) win.URL.revokeObjectURL(url);
     setAvatarPictures({});
+    setAvatarBuiltinConfig({enabled: true, envKey: 'default', textOnly: [], reservedIds: []});
     for (const url of [...assets.values(), wallURL]) if (url) win.URL.revokeObjectURL(url);
     assets.clear(); wallURL = '';
     win.clearInterval(clockTimer); win.clearTimeout(todayTimer);

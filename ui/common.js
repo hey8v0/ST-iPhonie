@@ -1,5 +1,6 @@
 import {icon, spark} from './icons.js';
 import {plainImage} from '../download.js';
+import {allocateBuiltinAvatar, builtinAvatarUrl} from '../core/builtin-avatars.js';
 
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 export const engines = {fish: 'Fish Audio', mini: 'MiniMax', eleven: 'ElevenLabs', mimo: '小米 MiMo', doubao: '豆包语音', custom: '自己的接口'};
@@ -50,12 +51,38 @@ export function menu(ctx, title, items, options) {
 // A skewed name plate; engine colour comes from the nearest data-engine ancestor.
 export const plate = (text, attrs = '') => `<span class="plate" ${attrs}><span>${esc(text)}</span></span>`;
 // Pictures for avatars, by name ('me' for the user): filled by the phone from the user's choices and the tavern's own
-// avatars (ui/phone.js refreshAvatars). A name without one shows its first letter.
+// avatars (ui/phone.js refreshAvatars). When no explicit picture exists and built-in default avatars are on, a sticky
+// non-repeating universal avatar is allocated per chat environment; otherwise the first letter is shown.
 const avatarPictures = new Map();
+const avatarBuiltinState = {enabled: true, envKey: 'default', textOnly: new Set(), reservedIds: new Set()};
+const AVATAR_PLACEHOLDERS = new Set(['?', '…', '...', '听', 'TA']);
 export function setAvatarPictures(map) { avatarPictures.clear(); for (const [k, v] of Object.entries(map || {})) if (v) avatarPictures.set(k, v); }
+export function setAvatarBuiltinConfig({enabled = true, envKey = 'default', textOnly = [], reservedIds = []} = {}) {
+  avatarBuiltinState.enabled = enabled !== false;
+  avatarBuiltinState.envKey = String(envKey || 'default').trim() || 'default';
+  avatarBuiltinState.textOnly = new Set(Array.isArray(textOnly) ? textOnly.filter(Boolean) : []);
+  avatarBuiltinState.reservedIds = new Set(Array.isArray(reservedIds) ? reservedIds.filter(Boolean) : []);
+}
 export const avatarPicture = key => avatarPictures.get(key) || '';
-export const avatar = (name, engine = 'none', size = 48, key = name) => {
-  const picture = avatarPictures.get(key), letter = esc(String(name || '?').trim().slice(0, 1) || '?');
+export function resolveAvatarPicture(key, {kind = 'person', name = '', hint = ''} = {}) {
+  const explicit = avatarPictures.get(key);
+  if (explicit) return explicit;
+  if (!avatarBuiltinState.enabled) return '';
+  if (avatarBuiltinState.textOnly.has(key)) return '';
+  const slot = String(key || name || '').trim();
+  if (!slot || AVATAR_PLACEHOLDERS.has(slot)) return '';
+  const id = allocateBuiltinAvatar(slot, {
+    kind,
+    name: String(name || slot).trim(),
+    hint,
+    envKey: avatarBuiltinState.envKey,
+    reservedIds: avatarBuiltinState.reservedIds,
+  });
+  return id ? builtinAvatarUrl(id) : '';
+}
+export const avatar = (name, engine = 'none', size = 48, key = name, options = null) => {
+  const picture = resolveAvatarPicture(key, options ? {kind: options.kind || 'person', name, hint: options.hint || ''} : {kind: 'person', name});
+  const letter = esc(String(name || '?').trim().slice(0, 1) || '?');
   return `<span class="avatar${engine === 'none' ? ' none' : ''}${picture ? ' pic' : ''}" data-engine="${engine}" style="--s:${size}px">${picture ? `<img src="${esc(picture)}" alt="" loading="lazy" decoding="async" draggable="false">` : letter}</span>`;
 };
 

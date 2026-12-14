@@ -89,8 +89,8 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
         <button type="button" class="secondary" data-pref-manual>改为手动整理</button>`),
       page('tags', `<div data-include-tags-box>${tagField('includeTags','读取摘要标签','例如 摘要、bakemono。也可填写 details:章节摘要，按标题筛选。')}</div>
         <p class="story-preset-note" data-exclude-only-note hidden>当前由模型生成摘要，这里只需填写要过滤掉的小剧场、状态栏等排除标签。</p>
-        ${tagField('excludeTags','排除标签','例如 小剧场、番外、status。先排除再读取，后台摘要和正文检索也会过滤。')}
-        ${note('用逗号或换行分隔，可直接粘贴标签。小手机图音标记会自动处理。已保存的摘要不会被改写。')}
+        ${tagField('excludeTags','排除标签','例如 小剧场、status；前后不同或无 <> 可填 INS_CHAT_START -> INS_CHAT_END、▧VOICE_NOTE: -> ▧VOICE_NOTE▧ 或 ▧标记▧。')}
+        ${note('用逗号或换行分隔，可点下方「识别最近 50 楼」自动发现。小手机图音标记会自动处理，已保存摘要不会被改写。')}
         <div class="story-action-bar"><button type="button" class="secondary" data-tag-action="find">识别最近 50 楼</button>
         <button type="button" class="secondary" data-tag-action="test" data-tag-test-btn>测试读取</button></div>
         <div class="story-sheet-stack" data-tag-result aria-live="polite"></div>`),

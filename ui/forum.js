@@ -278,18 +278,28 @@ export function forumApp(ctx) {
       const b = e.target.closest('[data-action]');
       if (!b) return;
       if (b.dataset.action === 'net-mode') { mode = b.dataset.mode; api.saveChatOptions({netFace: mode}); paint(); render(); return; }
-      if (b.dataset.action === 'net-face') { const id = await pickPicture(); if (id) { api.saveChatOptions({avatars: {['net:' + b.dataset.who]: {kind: 'photo', photoId: id}}}); ctx.win.setTimeout(paint, 400); } return; }
+      if (b.dataset.action === 'net-face') { const picked = await pickPicture(b.dataset.who); if (picked !== undefined) { api.saveChatOptions({avatars: {['net:' + b.dataset.who]: picked}}); ctx.win.setTimeout(paint, 400); } return; }
       if (b.dataset.action !== 'net-save') return;
       const patch = {};
       for (const el of d.body.querySelectorAll('[data-field^="net-"]')) patch[el.dataset.field.slice(4)] = el.value.trim() || null;
       try { api.saveChatOptions({netNames: patch}); d.close(); ctx.notify('网名已保存'); render(); } catch (error) { ctx.notify(error.message, {error: true}); }
     });
   }
-  async function pickPicture() {
-    const selected = await pickReplacement(ctx, api, {title:'选一张头像', accept:'image/*', over:true});
-    if (!selected || typeof selected === 'string') return selected;
-    if (!/^image\//.test(selected.type)) { ctx.notify('请选择图片文件'); return null; }
-    return (await api.addPhoto({name:selected.name, blob:selected})).id;
+  async function pickPicture(who = '') {
+    const cur = who ? api.getState().chat.avatars?.['net:' + who] : null;
+    const selected = await pickReplacement(ctx, api, {
+      title: '选一张头像', accept: 'image/*', over: true,
+      selected: cur?.kind === 'photo' ? cur.photoId : '',
+      selectedBuiltin: cur?.kind === 'builtin' ? cur.avatarId : '',
+      builtinAvatars: true,
+      actions: [{value: 'reset', label: '恢复网名首字'}],
+    });
+    if (!selected) return undefined;
+    if (typeof selected === 'string') return {kind: 'photo', photoId: selected};
+    if (selected.builtinId) return {kind: 'builtin', avatarId: selected.builtinId};
+    if (selected.action === 'reset') return null;
+    if (!/^image\//.test(selected.type)) { ctx.notify('请选择图片文件'); return undefined; }
+    return {kind: 'photo', photoId: (await api.addPhoto({name: selected.name, blob: selected})).id};
   }
   function newPost() {
     let chosen = '';

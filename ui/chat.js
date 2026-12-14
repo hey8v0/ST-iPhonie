@@ -8,6 +8,7 @@ import {fly} from './carry.js';
 import {saveFile, downloadAction, shareFile, canShareFiles} from '../download.js';
 import {momentsPanel, momentsNew, momentsSeen} from './moments.js';
 import {PROFILE_STATUS, BUBBLES, FRAMES, BACKGROUNDS, contactStatus, statusText} from '../core/chat.js';
+import {builtinAvatarById, releaseBuiltinAvatar} from '../core/builtin-avatars.js';
 import {BOARDS, BOARD_TYPES, cellsOf, cellName} from '../core/board.js';
 import {NARRATOR} from '../core/narration.js';
 import {wornSet} from '../core/bubble-css.js';
@@ -193,8 +194,17 @@ export function chatApp(ctx) {
       : [...String(fallbackName || '氛围群')].slice(0, 3).map(ch => `<i data-engine="none">${esc(ch)}</i>`);
     return `<span class="group-av" style="--s:${size}px">${picks.join('')}</span>`;
   };
-  // A group's own picture when one was chosen ('g:' + the group's first window), else its members' first letters.
-  const threadAvatar = (t, size = 48) => t.type === 'group' ? (avatarPicture('g:' + groupKey(t)) ? avatar(t.name, 'none', size, 'g:' + groupKey(t)) : groupAvatar(t.members, size, t.name)) : avatar(t.members[0], engine(t.members[0]), size);
+  // A group's own picture when chosen ('g:' + window), else an automatic style-matched built-in group avatar
+  // (or member-initial mosaic when defaultAvatars is off or 'text' was explicitly chosen).
+  const threadAvatar = (t, size = 48) => {
+    if (t.type !== 'group') return avatar(t.members[0], engine(t.members[0]), size);
+    const gKey = 'g:' + groupKey(t);
+    const chosen = api.getState().chat.avatars?.[gKey];
+    const useBuiltin = api.getState().chat.defaultAvatars !== false;
+    if (chosen?.kind === 'text' || (!chosen && !useBuiltin)) return groupAvatar(t.members, size, t.name);
+    const hint = [t.name, t.scene || '', t.watch ? '旁观' : '', t.crowd ? '氛围' : ''].filter(Boolean).join(' ');
+    return avatar(t.name, 'none', size, gKey, {kind: 'group', hint});
+  };
   const pendingBring = () => api.chatPendingBring?.() || null;
   const typing = () => !!threadId && !!api.chatTyping?.(threadId);
   // A reply comes in like on a phone: its messages are stored at once (memory, unread counts and other devices see
@@ -1957,22 +1967,33 @@ export function chatApp(ctx) {
   }
   /** Where an avatar comes from, in words. */
   function avatarState(key) {
-    const chosen = api.getState().chat.avatars?.[ownKey(key)];
+    const chat = api.getState().chat || {};
+    const chosen = chat.avatars?.[ownKey(key)];
     if (chosen?.kind === 'photo') return '用的是相册里的照片';
+    if (chosen?.kind === 'builtin') {
+      const item = builtinAvatarById(chosen.avatarId);
+      return item ? `用的是内置头像 · ${item.name}` : '用的是内置头像';
+    }
     if (chosen?.kind === 'text') return '只显示文字';
-    return avatarPicture(key) ? (key === 'me' ? '用的是酒馆里当前人设的头像' : '用的是酒馆角色卡的头像') : '只显示文字（酒馆里没有这个头像）';
+    if (avatarPicture(key)) return key === 'me' ? '用的是酒馆里当前人设的头像' : '用的是酒馆角色卡的头像';
+    return chat.defaultAvatars !== false ? '用的是内置默认头像（点此更换）' : '只显示文字（酒馆里没有这个头像）';
   }
-  /** Picks an avatar for the user ('me') or a contact: an album photo, a new picture, the tavern's avatar, or text. */
-  async function avatarSheet(key, {title = '', reset = '用酒馆的头像'} = {}) {
+  /** Picks an avatar for the user ('me'), a contact, or a group: built-in library, album photo, device image, tavern default, or plain text/mosaic. */
+  async function avatarSheet(key, {title = '', reset = '用酒馆的头像', textLabel = '只显示文字'} = {}) {
     const who = key === 'me' ? '我' : key, store = ownKey(key);
+    const cur = api.getState().chat.avatars?.[store];
     const {pickReplacement} = await import('./replacement-album.js');
     const selected = await pickReplacement(ctx, api, {
-      title: title || `${who}的头像`, accept: 'image/*', selected: api.getState().chat.avatars?.[store]?.photoId,
-      actions: [{value:'tavern', label:reset}, {value:'text', label:'只显示文字'}]
+      title: title || `${who}的头像`, accept: 'image/*',
+      selected: cur?.kind === 'photo' ? cur.photoId : '',
+      selectedBuiltin: cur?.kind === 'builtin' ? cur.avatarId : '',
+      builtinAvatars: true,
+      actions: [{value:'tavern', label:reset}, {value:'text', label:textLabel}]
     });
     if (!selected) return;
     let value;
     if (typeof selected === 'string') value = {kind:'photo', photoId:selected};
+    else if (selected.builtinId) value = {kind:'builtin', avatarId:selected.builtinId};
     else if (selected.action) value = selected.action === 'text' ? {kind:'text'} : null;
     else {
       if (!/^image\//.test(selected.type)) { ctx.notify('请选择图片文件'); return; }
@@ -2048,7 +2069,11 @@ export function chatApp(ctx) {
     render();
   }
   /** A group's own picture goes with its last window. */
-  function forgetGroupAvatar(t) { if (api.getState().chat.avatars?.['g:' + groupKey(t)]) api.saveChatOptions({avatars: {['g:' + groupKey(t)]: null}}); }
+  function forgetGroupAvatar(t) {
+    const gKey = 'g:' + groupKey(t);
+    releaseBuiltinAvatar(gKey, api.phoneSpace?.()?.key || 'default');
+    if (api.getState().chat.avatars?.[gKey]) api.saveChatOptions({avatars: {[gKey]: null}});
+  }
   async function openDm(name) {
     const turn = spaceTurn, existing = currentDm(await api.listThreads(), name);
     if (v.disposed || turn !== spaceTurn) return;
@@ -2079,7 +2104,7 @@ export function chatApp(ctx) {
           r.body.addEventListener('click', ev => { if (ev.target.closest('[data-action=rename-save]')) { const name = r.body.querySelector('[data-field=rename]').value; r.close(); api.listThreads().then(list => Promise.all(chatWindows(list, base).map(t => api.updateThread(t.id, {name})))).catch(err => ctx.notify(err.message)); } });
         }
         if (action === 'voice-text') voiceTextSheet();
-        if (action === 'group-avatar') await avatarSheet('g:' + groupKey(thread), {title: `${thread.name} 的群头像`, reset: '用成员拼的头像'});
+        if (action === 'group-avatar') await avatarSheet('g:' + groupKey(thread), {title: `${thread.name} 的群头像`, reset: '自动搭配内置头像', textLabel: '用成员拼的头像'});
         if (action === 'pace') { const on = api.getState().chat.pace === false; setPace(on); ctx.notify(on ? '对方的消息会一条条出来' : '对方的消息会一次全显示'); }
         if (action === 'memory') { const {memorySheet} = await import('./chat-memory.js'); memorySheet(ctx, {threadId, title: thread.name}); }
         if (action === 'windows') await windowsSheet(thread);

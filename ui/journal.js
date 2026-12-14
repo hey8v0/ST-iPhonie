@@ -15,7 +15,7 @@ const PORTRAIT_KEY = 'st-iphonie-journal-portrait';
 const HELP = '手账是面向游玩的 RPG 随身游戏面板，自动融合四个数据源：\n'
   + '1. 酒馆 MVU / 楼层变量（自动算本楼 +N/-N 变动与新增物品）；\n'
   + '2. 最新楼层的常见状态栏与角色/立绘/衣柜「正在穿」；\n'
-  + '3. 开启「剧情 App」时自动合并事实卡与跨卡关系网；\n'
+  + '3. 开启「剧情 App」时自动合并本聊天的事实卡与人物关系网；\n'
   + '4. 不用剧情 App 或用第三方记忆插件也能顺畅使用：可随时点右上角「⋯ → 从最近正文更新手账」按需整理，或手动记一笔，绝不向正文注入记忆摘要。\n\n'
   + '点背包里的「出示/使用」、路标里的「前往」或委托里的「推进」，会把行动挂起并在下一次真正发送正文时一次性带入，发完自动清空；打开「手机聊天参考手账状态」后，聊天里的角色也能同步感知当前时间、地点与好感。';
 
@@ -60,6 +60,7 @@ export function journalApp(ctx) {
   let activeCharId = ''; // selected character standing in the Party showcase
   let detailCharId = ''; // focused deep-dossier subpage
   let selectedItemId = '';
+  let lastChatKey = '';
   let bagFilter = 'all';
   let query = '';
   let loading = false;
@@ -89,12 +90,12 @@ export function journalApp(ctx) {
     return (snap?.pendingActions || []).find(a => a.id === id) || null;
   };
 
-  /** Picks the active standing character (currently selected, else present with sprite, else first). */
+  /** Picks the active standing character (currently selected in this chat, else highest-ranked character). */
   function pickActiveChar(list = snap?.characters || []) {
     if (!list.length) return null;
     const hit = list.find(c => c.id === activeCharId);
     if (hit) return hit;
-    const best = list.find(c => c.present && c.sprite) || list.find(c => c.present) || list[0];
+    const best = list[0];
     activeCharId = best.id;
     return best;
   }
@@ -132,6 +133,15 @@ export function journalApp(ctx) {
     try {
       const next = await api.journalSnapshot?.();
       if (v.disposed || ticket !== loadEpoch) return;
+      const nextChatKey = String(next?.chatKey || '');
+      if (nextChatKey && lastChatKey && nextChatKey !== lastChatKey) {
+        activeCharId = '';
+        detailCharId = '';
+        graphFocus = 'me';
+        selectedItemId = '';
+        query = '';
+      }
+      if (nextChatKey) lastChatKey = nextChatKey;
       snap = next || null;
       hydrateItemPhotos();
     } catch (error) {

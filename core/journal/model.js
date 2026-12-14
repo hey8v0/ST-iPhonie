@@ -193,6 +193,7 @@ export function buildJournalView({
   chatNames = [],
   userName = '我',
   cardName = '',
+  isGroupChat = false,
   pendingActions = [],
   totalFloors = 0,
 } = {}) {
@@ -394,12 +395,15 @@ export function buildJournalView({
     const c = ensureChar(raw);
     if (c && !c.sources.size) c.sources.add('role');
   }
-  // Fallback: only seed the active card's main character when the chat has no characters yet
-  if (cardName && !isUserName(cardName, userName)) {
+  const isCardMainName = name => !!(cardName && !isGroupChat && !isUserName(cardName, userName)
+    && (normName(name) === normName(cardName) || isAliasMatch(name, cardName)));
+  // Ensure the active solo card's main character appears when present or when no MVU/story cast has superseded it
+  if (cardName && !isGroupChat && !isUserName(cardName, userName)) {
     const existing = findExistingChar(cardName);
+    const isWorldPlace = normName(cardName) === normName(world.location);
     if (existing) {
       ensureChar(cardName);
-    } else if (!charMap.size) {
+    } else if (!charMap.size || (!m && !factCards.length && !isWorldPlace)) {
       const c = ensureChar(cardName);
       if (c && !c.sources.size) c.sources.add('card');
     }
@@ -605,7 +609,11 @@ export function buildJournalView({
       primaryMeter: meters[0] || null,
     };
   }).sort((a, b) => {
-    const score = x => (x.present ? 40 : 0) + (x.meters.length ? 30 : 0) + (x.sources.includes('mvu') || x.sources.includes('story') ? 15 : 0) + (x.sprite ? 5 : 0);
+    const score = x => (x.present ? 40 : 0)
+      + (x.meters.length ? 30 : 0)
+      + (isCardMainName(x.name) ? 22 : 0)
+      + (x.sources.includes('mvu') || x.sources.includes('story') ? 15 : 0)
+      + (x.sprite ? 5 : 0);
     return score(b) - score(a);
   });
 

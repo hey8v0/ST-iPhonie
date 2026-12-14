@@ -25,6 +25,10 @@ export function escapeRegExp(value) {
     return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const PAIR_RULE_RE = /^(.+?)\s*(?:->|→)\s*(.+)$/;
+const XML_TAG_NAME_RE = /^[a-zA-Z_\u3400-\u9fff][\w.\-\u3400-\u9fff]*$/;
+const DECORATIVE_DELIM_RE = /^([▧▨▤▥▦▣◈◆◇❖✦✧★☆■□▪▫▸▹►§¤※]+)([A-Za-z_\u3400-\u9fff][\w.\-\u3400-\u9fff]{0,63})\1$/;
+
 export function normalizeTagName(value) {
     const source = String(value || '').trim();
     const bracketed = source.match(/^<\/?\s*([^\s/>]+)/);
@@ -34,14 +38,40 @@ export function normalizeTagName(value) {
     return source.replace(/^\/?/, '').replace(/\/?\s*>$/, '').trim();
 }
 
-// A tag rule may name a title after a colon: `details:章节摘要` is a <details> block whose own <summary> contains
-// 章节摘要. Replies often hold several blocks of one tag (summary, options, feedback) that differ only in title.
+// Supports:
+// 1. Asymmetric custom start/end markers: `INS_CHAT_START -> INS_CHAT_END`, `▧VOICE_NOTE: -> ▧VOICE_NOTE▧`
+// 2. Titled XML blocks: `details:章节摘要` (a <details> block whose own <summary> contains 章节摘要)
+// 3. Standard XML/HTML tags: `think`, `<status>`, `小剧场`
+// 4. Non-XML custom delimiters: `▧VOICE_NOTE▧`, `▧VOICE_NOTE`, `===NOTE===`, `[VOICE_NOTE]`, `【小剧场】`
 export function parseTagRule(value) {
     const source = String(value || '').trim();
+    if (!source) return { kind: 'xml', name: '', title: '', key: '' };
+
+    const pair = source.match(PAIR_RULE_RE);
+    if (pair) {
+        const start = pair[1].trim();
+        const end = pair[2].trim();
+        if (start && end) {
+            const key = `${start} -> ${end}`;
+            return { kind: 'pair', start, end, name: key, title: '', key };
+        }
+    }
+
     const split = source.match(/^([^:：]+?)\s*[:：]\s*(.+)$/);
-    const name = normalizeTagName(split ? split[1] : source);
-    const title = split ? split[2].trim() : '';
-    return { name, title, key: name && title ? `${name}:${title}` : name };
+    if (split) {
+        const candidate = normalizeTagName(split[1]);
+        if (candidate && XML_TAG_NAME_RE.test(candidate)) {
+            const title = split[2].trim();
+            return { kind: 'xml', name: candidate, title, key: title ? `${candidate}:${title}` : candidate };
+        }
+    }
+
+    const xmlCandidate = normalizeTagName(source);
+    if (xmlCandidate && (source.startsWith('<') || source.endsWith('>') || XML_TAG_NAME_RE.test(xmlCandidate))) {
+        return { kind: 'xml', name: xmlCandidate, title: '', key: xmlCandidate };
+    }
+
+    return { kind: 'delimiter', marker: source, name: source, title: '', key: source };
 }
 
 // The block's own title: the first <summary> inside it, without markup.
@@ -71,20 +101,85 @@ function tagPatterns(tagName) {
     return entry;
 }
 
+const CUSTOM_RE_CACHE = new Map();
+function customRulePatterns(rule) {
+    const cacheKey = `${rule.kind}:${rule.key}`;
+    let entry = CUSTOM_RE_CACHE.get(cacheKey);
+    if (entry) return entry;
+
+    if (rule.kind === 'pair') {
+        const escStart = escapeRegExp(rule.start);
+        const escEnd = escapeRegExp(rule.end);
+        const parts = [];
+        if (rule.start.length >= 2) parts.push(escStart);
+        if (rule.end.length >= 2 && rule.end.toLowerCase() !== rule.start.toLowerCase()) parts.push(escEnd);
+        entry = {
+            paired: new RegExp(`${escStart}[\\s\\S]*?${escEnd}`, 'gi'),
+            unpaired: parts.length ? new RegExp(`(?:${parts.join('|')})`, 'gi') : null,
+        };
+    } else {
+        const marker = rule.marker || rule.name;
+        const sq = marker.match(/^\[([^\]]+)\]$/);
+        const cn = marker.match(/^【([^】]+)】$/);
+        const deco = marker.match(DECORATIVE_DELIM_RE);
+        if (sq) {
+            const inner = escapeRegExp(sq[1].replace(/^\/+/, '').trim());
+            entry = {
+                paired: new RegExp(`\\[${inner}\\][\\s\\S]*?\\[\\/?${inner}\\]`, 'gi'),
+                unpaired: inner ? new RegExp(`\\[\\/?${inner}\\]`, 'gi') : null,
+            };
+        } else if (cn) {
+            const inner = escapeRegExp(cn[1].replace(/^\/+/, '').trim());
+            entry = {
+                paired: new RegExp(`【${inner}】[\\s\\S]*?【\\/?${inner}】`, 'gi'),
+                unpaired: inner ? new RegExp(`【\\/?${inner}】`, 'gi') : null,
+            };
+        } else if (deco) {
+            // e.g. `▧VOICE_NOTE▧`: matches both `▧VOICE_NOTE▧...▧VOICE_NOTE▧` and `▧VOICE_NOTE:...▧VOICE_NOTE▧`
+            const sym = escapeRegExp(deco[1]);
+            const body = escapeRegExp(deco[2]);
+            const full = `${sym}${body}${sym}`;
+            const open = `(?:${full}|${sym}${body}[:：])`;
+            entry = {
+                paired: new RegExp(`${open}[\\s\\S]*?${full}`, 'gi'),
+                unpaired: new RegExp(`(?:${full}|${sym}${body}[:：])`, 'gi'),
+            };
+        } else {
+            const esc = escapeRegExp(marker);
+            const lead = marker.match(/^([^\w\u3400-\u9fff\s<>]+)/)?.[1] || '';
+            const closeTail = lead && !marker.endsWith(lead) ? `(?:${escapeRegExp(lead)})?` : '';
+            entry = {
+                paired: new RegExp(`${esc}[\\s\\S]*?${esc}${closeTail}`, 'gi'),
+                unpaired: marker.length >= 2 ? new RegExp(`${esc}${closeTail}`, 'gi') : null,
+            };
+        }
+    }
+
+    if (CUSTOM_RE_CACHE.size > 256) CUSTOM_RE_CACHE.delete(CUSTOM_RE_CACHE.keys().next().value);
+    CUSTOM_RE_CACHE.set(cacheKey, entry);
+    return entry;
+}
+
 // `unpaired` also drops a leftover opening or closing tag, such as an HTML <img src="…"> that has no end tag.
 export function stripConfiguredTags(text, tags, { unpaired = false } = {}) {
     let result = String(text || '');
     for (const tag of tags) {
-        const { name: tagName, title } = parseTagRule(tag);
-        if (!tagName) continue;
-        const p = tagPatterns(tagName);
-        // A titled rule removes only the blocks with that title; the other blocks of the tag stay whole.
-        if (title) {
-            result = result.replace(p.paired, block => titleMatches(block, title) ? '' : block);
+        const rule = parseTagRule(tag);
+        if (!rule.name) continue;
+        if (rule.kind === 'xml') {
+            const p = tagPatterns(rule.name);
+            // A titled rule removes only the blocks with that title; the other blocks of the tag stay whole.
+            if (rule.title) {
+                result = result.replace(p.paired, block => titleMatches(block, rule.title) ? '' : block);
+                continue;
+            }
+            result = result.replace(p.paired, '').replace(p.selfClosing, '');
+            if (unpaired) result = result.replace(p.unpaired, '');
             continue;
         }
-        result = result.replace(p.paired, '').replace(p.selfClosing, '');
-        if (unpaired) result = result.replace(p.unpaired, '');
+        const p = customRulePatterns(rule);
+        result = result.replace(p.paired, '');
+        if (unpaired && p.unpaired) result = result.replace(p.unpaired, '');
     }
     return result;
 }
@@ -93,13 +188,13 @@ export function extractConfiguredTagBlocks(text, tags) {
     const source = String(text || '');
     const blocks = [];
     tags.forEach(tag => {
-        const { name: tagName, title, key } = parseTagRule(tag);
-        if (!tagName) return;
-        const p = tagPatterns(tagName);
-        const matches = (source.match(p.paired) || []).filter(content => titleMatches(content, title));
+        const rule = parseTagRule(tag);
+        if (!rule.name) return;
+        const p = rule.kind === 'xml' ? tagPatterns(rule.name) : customRulePatterns(rule);
+        const matches = (source.match(p.paired) || []).filter(content => rule.kind !== 'xml' || titleMatches(content, rule.title));
         matches.forEach(content => {
             // The rule itself, so a later re-read (source checks) finds the same blocks in the same order.
-            blocks.push({ content: content.trim(), matchedTag: key });
+            blocks.push({ content: content.trim(), matchedTag: rule.key });
         });
     });
     return blocks.filter(block => block.content);

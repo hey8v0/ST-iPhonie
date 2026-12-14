@@ -1,4 +1,4 @@
-import { parseList, parseTagRule, POST_REPLY_TAGS, stripConfiguredTags, stripPostReplyTags } from './text.js';
+import { escapeRegExp, parseList, parseTagRule, POST_REPLY_TAGS, stripConfiguredTags, stripPostReplyTags } from './text.js';
 
 export function tagRules(input) {
     const keys = new Map();
@@ -15,7 +15,93 @@ export function tagRuleConflicts(includeRule, excludeRule) {
     if (!inc.name || !exc.name) return false;
     if (inc.key.toLowerCase() === exc.key.toLowerCase()) return true;
     // Excluding bare `<details>` strips every `<details>` before `details:标题` can be read.
-    return !exc.title && exc.name.toLowerCase() === inc.name.toLowerCase();
+    return inc.kind === 'xml' && exc.kind === 'xml' && !exc.title && exc.name.toLowerCase() === inc.name.toLowerCase();
+}
+
+const NON_XML_START_END_RE = /(\[|【|={2,}|-{3,}|#{2,})?([A-Za-z][A-Za-z0-9_-]{1,40})_(START|BEGIN)(\]|】|\1)?/gi;
+const NON_XML_DECO_OPEN_RE = /([▧▨▤▥▦▣◈◆◇❖✦✧★☆■□▪▫▸▹►§¤※]+)([A-Za-z_\u3400-\u9fff][\w.\-\u3400-\u9fff]{1,32})(\1|[:：])?/g;
+const NON_XML_FRAME_OPEN_RE = /(={3,}|-{3,}|\*{3,})\s*([A-Za-z_\u3400-\u9fff][\w.\-\u3400-\u9fff]{1,24})\s*\1/g;
+const NON_XML_BRACKET_OPEN_RE = /(\[|【)([A-Za-z_\u3400-\u9fff][\w.\-\u3400-\u9fff]{1,32})(\]|】)/g;
+
+const matchingCloseWrap = open => open === '[' ? ']' : open === '【' ? '】' : (open || '');
+
+function recordFoundTag(found, ruleName, exampleText, floor) {
+    const key = ruleName.toLowerCase();
+    if (!found.has(key)) {
+        if (found.size >= 80) return;
+        found.set(key, {
+            name: ruleName,
+            example: String(exampleText || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().slice(0, 90),
+            count: 0,
+            floor,
+        });
+    }
+    found.get(key).count++;
+}
+
+function scanNonXmlBlocks(clean, floor, found) {
+    // 1. Asymmetric `*_START ... *_END` / `*_BEGIN ... *_END` blocks (optionally wrapped in [], 【】, ===, ---).
+    const startEndRe = new RegExp(NON_XML_START_END_RE.source, 'gi');
+    let m;
+    while ((m = startEndRe.exec(clean))) {
+        const [openTok, openWrap = '', base, , closeWrap = ''] = m;
+        // Skip if wrapped in <...> (handled by XML scan) or mismatched bracket wrapper.
+        const before = m.index > 0 ? clean[m.index - 1] : '';
+        if (before === '<' || before === '/') continue;
+        if (openWrap && closeWrap !== matchingCloseWrap(openWrap)) continue;
+        if (!openWrap && closeWrap) continue;
+        const endTokPattern = `${escapeRegExp(openWrap)}${escapeRegExp(base)}_END${escapeRegExp(closeWrap)}`;
+        const endRe = new RegExp(endTokPattern, 'i');
+        const rest = clean.slice(startEndRe.lastIndex);
+        const endMatch = endRe.exec(rest);
+        if (!endMatch) continue;
+        const closeTok = endMatch[0];
+        recordFoundTag(found, `${openTok} -> ${closeTok}`, rest.slice(0, endMatch.index), floor);
+        startEndRe.lastIndex += endMatch.index + closeTok.length;
+    }
+
+    // 2. Decorative-symbol blocks like `▧VOICE_NOTE: ... ▧VOICE_NOTE▧` or `▧MEMO▧ ... ▧MEMO▧`.
+    const decoRe = new RegExp(NON_XML_DECO_OPEN_RE.source, 'g');
+    while ((m = decoRe.exec(clean))) {
+        const [openTok, sym, label] = m;
+        const closeRe = new RegExp(`${escapeRegExp(sym)}${escapeRegExp(label)}(?:${escapeRegExp(sym)})?`, 'i');
+        const rest = clean.slice(decoRe.lastIndex);
+        const endMatch = closeRe.exec(rest);
+        if (!endMatch) continue;
+        const closeTok = endMatch[0];
+        const ruleName = openTok.toLowerCase() === closeTok.toLowerCase() ? openTok : `${openTok} -> ${closeTok}`;
+        recordFoundTag(found, ruleName, rest.slice(0, endMatch.index), floor);
+        decoRe.lastIndex += endMatch.index + closeTok.length;
+    }
+
+    // 3. Repeated ASCII frame delimiters like `===STATUS=== ... ===STATUS===` or `---NOTE--- ... ---/NOTE---`.
+    const frameRe = new RegExp(NON_XML_FRAME_OPEN_RE.source, 'g');
+    while ((m = frameRe.exec(clean))) {
+        const [openTok, bar, label] = m;
+        if (/_(?:START|BEGIN|END)$/i.test(label)) continue;
+        const closeRe = new RegExp(`${escapeRegExp(bar)}\\s*\\/?${escapeRegExp(label)}\\s*${escapeRegExp(bar)}`, 'i');
+        const rest = clean.slice(frameRe.lastIndex);
+        const endMatch = closeRe.exec(rest);
+        if (!endMatch) continue;
+        const closeTok = endMatch[0];
+        const ruleName = openTok.toLowerCase() === closeTok.toLowerCase() ? openTok : `${openTok} -> ${closeTok}`;
+        recordFoundTag(found, ruleName, rest.slice(0, endMatch.index), floor);
+        frameRe.lastIndex += endMatch.index + closeTok.length;
+    }
+
+    // 4. Explicitly closed bracket tags like `[VOICE_NOTE]...[/VOICE_NOTE]` or `【小剧场】...【/小剧场】`.
+    const bracketRe = new RegExp(NON_XML_BRACKET_OPEN_RE.source, 'g');
+    while ((m = bracketRe.exec(clean))) {
+        const [openTok, openB, label, closeB] = m;
+        if (closeB !== matchingCloseWrap(openB)) continue;
+        if (/_(?:START|BEGIN|END)$/i.test(label)) continue;
+        const closeRe = new RegExp(`${escapeRegExp(openB)}\\/${escapeRegExp(label)}${escapeRegExp(closeB)}`, 'i');
+        const rest = clean.slice(bracketRe.lastIndex);
+        const endMatch = closeRe.exec(rest);
+        if (!endMatch) continue;
+        recordFoundTag(found, openTok, rest.slice(0, endMatch.index), floor);
+        bracketRe.lastIndex += endMatch.index + endMatch[0].length;
+    }
 }
 
 // Local only. Count distinct floors as well as occurrences. Never treat chat markup as HTML.
@@ -43,6 +129,7 @@ export function previewTags(chat, state, draft, extract, bodyText) {
             }
             found.get(key).count++;
         }
+        scanNonXmlBlocks(clean, id, found);
         const segments = extract(raw, rules);
         matched += segments.length;
         const stripped = stripConfiguredTags(clean, exclude);

@@ -47,3 +47,25 @@ dialog.stip-replace-dialog {
 .stip-picker .stip-picker-selection .primary:disabled{opacity:.55}
 .stip-picker-options{flex:none;display:flex;flex-wrap:wrap;justify-content:center;gap:6px}
 .stip-picker-options button{min-height:44px;padding:6px 10px;font-size:13px;font-weight:700;color:var(--accent-ink,var(--ink))}
+.stip-picker-head{flex-wrap:wrap}
+.stip-picker-head [role=group]{flex-shrink:0}
+.stip-avatar-bar{flex:none;display:flex;align-items:center;gap:6px;min-width:0}
+.stip-avatar-cats{flex:1;min-width:0;display:flex;gap:5px;overflow-x:auto;padding:2px 0;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.stip-avatar-cats::-webkit-scrollbar{display:none}
+.stip-avatar-cats button{flex:none;display:inline-flex;align-items:center;gap:4px;min-height:34px;padding:4px 10px;border-radius:18px;background:var(--card2,var(--line,#dee5ef));color:var(--ink,#24304b);font-size:12px;font-weight:700;white-space:nowrap}
+.stip-avatar-cats button small{opacity:.68;font-size:11px;font-weight:600}
+.stip-avatar-cats button[aria-pressed=true]{background:var(--accent-btn,#225da9);color:var(--on-accent,#fff)}
+.stip-avatar-cats button[aria-pressed=true] small{opacity:.88}
+.stip-avatar-rand{flex:none;display:inline-flex;align-items:center;gap:4px;min-height:34px;padding:4px 10px;border-radius:18px;background:var(--card,#fff);box-shadow:inset 0 0 0 1px var(--line,#dee5ef);color:var(--accent-ink,var(--ink,#24304b));font-size:12px;font-weight:700;white-space:nowrap}
+.stip-avatar-rand svg{width:14px;height:14px}
+.stip-avatar-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;padding:2px 0 6px}
+.stip-avatar-tile{display:flex;flex-direction:column;align-items:center;gap:4px;min-width:0;padding:0;text-align:center}
+.stip-avatar-frame{position:relative;display:block;width:100%;aspect-ratio:1;overflow:hidden;border-radius:14px;background:var(--line,#dee5ef);box-shadow:inset 0 0 0 1px var(--line,#dee5ef)}
+.stip-avatar-frame img{display:block;width:100%;height:100%;object-fit:cover}
+.stip-avatar-tile[aria-pressed=true] .stip-avatar-frame{box-shadow:0 0 0 2.5px var(--accent-btn,#225da9)}
+.stip-avatar-tile[aria-pressed=true] .stip-avatar-frame::after{content:'✓';position:absolute;right:4px;top:4px;display:grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--accent-btn,#225da9);color:var(--on-accent,#fff);font-size:12px;font-weight:800}
+.stip-avatar-name{display:block;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;line-height:1.25;color:var(--ink2,var(--ink,#24304b))}
+@media(max-width:340px){
+  .stip-picker-head button{padding:5px 8px;min-height:36px;font-size:13px}
+  .stip-avatar-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+}

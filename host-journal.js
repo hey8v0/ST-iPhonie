@@ -31,6 +31,28 @@ const META_KEY = 'stIphonieJournal';
 const CHAT_SYNC_KEY = 'st-iphonie-journal-chat-sync';
 const clip = (s, max = 100) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const normItemKey = s => String(s || '').trim().toLowerCase().replace(/[\s「」『』“”"'·・,，。.、()（）【】[\]]+/g, '');
+const normRoleKey = s => String(s || '').trim().toLowerCase().replace(/[\s「」『』“”"'·・•‧,，。.、()（）【】[\]]+/g, '');
+const LATIN_ONLY_RE = /^[A-Za-z0-9_.\-\s]+$/;
+const ROLE_SEP_RE = /[\s·・•‧\-—_,，/]+/;
+const GENERIC_ROLE_TOKEN_RE = /^(?:老师|同学|学长|学姐|学弟|学妹|教授|校长|医生|护士|管家|女仆|侍女|执事|骑士|王子|公主|国王|皇后|陛下|殿下|大人|总裁|老板|经理|秘书|助理|警官|侦探|律师|记者|店主|掌柜|小二|师傅|师父|师兄|师姐|师弟|师妹|前辈|后辈|哥哥|姐姐|弟弟|妹妹|父亲|母亲|爸爸|妈妈|叔叔|阿姨|爷爷|奶奶|先生|小姐|夫人|女士|男士|少年|少女|青年|大叔|路人|村民|士兵|侍卫|黑衣人|陌生人|神秘人|系统|助手|ai|mr|mrs|ms|dr|sir|miss|lady|lord|prof|captain|master)$/i;
+const escapeRe = s => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function stripNoiseForRoleScan(raw) {
+  return String(raw || '')
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, ' ')
+    .replace(/<(thinking|think|reasoning|thought|analysis|script|style|status|statusblock|statusbar)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ')
+    .replace(/<[^>]+>/g, ' ');
+}
+
+function tokenMentioned(corpus, token, allowShortLatin = false) {
+  const t = String(token || '').trim();
+  if (!t || isPlaceholderJournalName(t)) return false;
+  if (LATIN_ONLY_RE.test(t)) {
+    if (!allowShortLatin && t.length < 3) return false;
+    return new RegExp(`(?:^|[^A-Za-z0-9_])${escapeRe(t)}(?![A-Za-z0-9_])`, 'i').test(corpus);
+  }
+  return t.length >= 2 && corpus.includes(t);
+}
 
 export function createJournalHost({
   context,
@@ -256,12 +278,93 @@ export function createJournalHost({
     return nowKey;
   }
 
+  function liveCardKeyOf(c = ctxOf()) {
+    if (!c) return '';
+    if (c.groupId !== undefined && c.groupId !== null && c.groupId !== '') {
+      return `group:${c.groupId}`;
+    }
+    const ch = c.characters?.[c.characterId];
+    return ch?.avatar && ch.avatar !== 'none' ? `card:${ch.avatar}` : '';
+  }
+
+  function currentCardKeys(c = ctxOf()) {
+    const keys = new Set();
+    const add = v => { const s = String(v || '').trim(); if (s) keys.add(s); };
+    const liveKey = liveCardKeyOf(c);
+    if (liveKey) add(liveKey);
+    const spaceKey = String(backend?.space?.key || '').trim();
+    const spaceMatchesLive = !liveKey || !spaceKey || spaceKey === liveKey;
+    if (spaceMatchesLive) {
+      add(spaceKey);
+      add(backend?.space?.save);
+      const here = backend?.here?.();
+      if (here && !here.pending) {
+        add(here.key);
+        add(here.save);
+      }
+    }
+    return keys;
+  }
+
+  function currentCardMemberNames(c = ctxOf()) {
+    const names = new Set();
+    const add = raw => {
+      const k = normRoleKey(raw);
+      if (k && !isPlaceholderJournalName(raw)) names.add(k);
+    };
+    const isGroup = c?.groupId !== undefined && c?.groupId !== null && c?.groupId !== '';
+    if (isGroup) {
+      const g = c.groups?.find?.(x => String(x?.id) === String(c.groupId));
+      for (const avatar of (g?.members || [])) {
+        const ch = c.characters?.find?.(x => x?.avatar === avatar);
+        if (ch?.name) add(ch.name);
+      }
+    } else {
+      add(cardName());
+    }
+    const liveKey = liveCardKeyOf(c);
+    const spaceKey = String(backend?.space?.key || '').trim();
+    if (!liveKey || !spaceKey || spaceKey === liveKey) {
+      for (const m of (backend?.space?.members || [])) add(m);
+    }
+    return names;
+  }
+
+  function scopeRolesForCard(rawRoles, c = ctxOf()) {
+    const activeKeys = currentCardKeys(c);
+    const memberNorms = currentCardMemberNames(c);
+    const roleGroups = Array.isArray(settings?.()?.roleGroups) ? settings().roleGroups : [];
+    const groupCardById = new Map();
+    for (const g of roleGroups) {
+      if (g?.id && g?.card) groupCardById.set(String(g.id), String(g.card).trim());
+    }
+    const scoped = [];
+    const ownRoleNames = new Set();
+    for (const r of (Array.isArray(rawRoles) ? rawRoles : [])) {
+      const rn = String(r?.name || '').trim();
+      if (!rn || isPlaceholderJournalName(rn)) continue;
+      const rCards = Array.isArray(r.cards) ? r.cards.map(x => String(x || '').trim()).filter(Boolean) : [];
+      const groupCard = r.group ? (groupCardById.get(String(r.group)) || '') : '';
+      const ownerKeys = groupCard && !rCards.includes(groupCard) ? [...rCards, groupCard] : rCards;
+      const isCardMember = memberNorms.has(normRoleKey(rn));
+      const matchesCard = activeKeys.size > 0 && ownerKeys.some(k => activeKeys.has(k));
+      // Strictly drop roles explicitly owned by OTHER character cards (unless they are an active group/card member).
+      if (activeKeys.size > 0 && ownerKeys.length > 0 && !matchesCard && !isCardMember) continue;
+      scoped.push(r);
+      if (matchesCard || isCardMember) ownRoleNames.add(normRoleKey(rn));
+    }
+    return { scoped, ownRoleNames, activeKeys };
+  }
+
   async function snapshot() {
     const c = ctxOf(), key = chatKey(c);
     const capturedOwnership = captureChatOwnership(c);
     const chat = Array.isArray(c?.chat) ? c.chat : [];
     const spacePending = !!backend?.here?.()?.pending;
-    const roles = spacePending ? [] : (backend?.rolesHere?.() || settings?.()?.routes || []);
+    const rawRoles = spacePending
+      ? []
+      : (backend?.rolesHere?.() || backend?.seen?.routes || settings?.()?.routes || []);
+    const { scoped: roles, ownRoleNames, activeKeys } = scopeRolesForCard(rawRoles, c);
     let storyFacts = [];
     try {
       const host = storyHost?.();
@@ -292,15 +395,20 @@ export function createJournalHost({
     let wears = [];
     try {
       const w = await backend?.wardrobe?.();
-      if (Array.isArray(w?.wears)) wears = w.wears;
+      if (Array.isArray(w?.wears)) {
+        wears = activeKeys.size
+          ? w.wears.filter(entry => !entry?.space || activeKeys.has(String(entry.space).trim()))
+          : w.wears;
+      }
     } catch { /* wardrobe optional */ }
 
     const activeKey = ensureSameJournalChat(capturedOwnership, key);
     const liveCtx = ctxOf();
     const liveChat = Array.isArray(liveCtx?.chat) ? liveCtx.chat : chat;
+    const isGroupChat = liveCtx?.groupId !== undefined && liveCtx?.groupId !== null && liveCtx?.groupId !== '';
     const vn = vnHost?.();
     const recentSlice = liveChat.slice(-40);
-    const recentCorpus = recentSlice.map(m => String(m?.mes || '')).join('\n');
+    const recentCorpus = recentSlice.map(m => stripNoiseForRoleScan(m?.mes || '')).join('\n');
     const chatNames = [];
     const seenChatNames = new Set();
     const pushChatName = raw => {
@@ -316,8 +424,17 @@ export function createJournalHost({
     for (const r of roles) {
       const rn = String(r?.name || '').trim();
       if (!rn || isPlaceholderJournalName(rn)) continue;
-      const firstToken = rn.split(/[\s·・•‧\-—_,，/]+/)[0];
-      if (recentCorpus.includes(rn) || (firstToken && firstToken.length >= 2 && !isPlaceholderJournalName(firstToken) && recentCorpus.includes(firstToken))) {
+      const inCurrentCard = ownRoleNames.has(normRoleKey(rn));
+      if (tokenMentioned(recentCorpus, rn)) {
+        pushChatName(rn);
+        continue;
+      }
+      if (!ROLE_SEP_RE.test(rn)) continue;
+      const firstToken = rn.split(ROLE_SEP_RE)[0]?.trim() || '';
+      if (!firstToken || isPlaceholderJournalName(firstToken) || GENERIC_ROLE_TOKEN_RE.test(firstToken)) continue;
+      const minLen = inCurrentCard ? 2 : 3;
+      if (!LATIN_ONLY_RE.test(firstToken) && firstToken.length < minLen) continue;
+      if (tokenMentioned(recentCorpus, firstToken)) {
         pushChatName(rn);
       }
     }
@@ -331,6 +448,7 @@ export function createJournalHost({
       chatNames,
       userName: userName(),
       cardName: cardName(),
+      isGroupChat,
       pendingActions: actionsFor(activeKey),
       totalFloors: liveChat.length,
       spriteOf: name => vn?.bookSprite?.(name) || '',

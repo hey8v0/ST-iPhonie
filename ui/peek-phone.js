@@ -3,7 +3,7 @@
 // searched for), 购物 (their cart), and 电话, 日历, 音乐, 天气, 时钟, 设置, 相机 (ui/peek-apps.js). Every app opens.
 // Everything shown comes from one snapshot (core/peek.js) or from the owner's name and the day; nothing here talks to
 // the model.
-import {esc, avatarPicture} from './common.js';
+import {esc, resolveAvatarPicture} from './common.js';
 import {peekApps} from './peek-apps.js';
 
 const WEEK = '日一二三四五六';
@@ -83,9 +83,9 @@ export function peekPhone(ctx, {host, snap, canDraw, draw, photo, view, play = (
   const own = l => l.from === snap.name;
   const unread = c => { let n = 0; for (let i = c.lines.length - 1; i >= 0 && !own(c.lines[i]); i--) n++; return n; };
   const chats = () => snap.chats.map((c, i) => ({...c, index: i, when: stamp(snap.at, AGO[i] ?? 60 * 24 * (i + 1)), unread: unread(c)}));
-  // People in this phone: their tavern picture when they have one, else a coloured square with their first letter.
+  // People in this phone: their tavern/chosen picture, else a sticky built-in default avatar, else a coloured initial square.
   const face = (name, size) => {
-    const picture = avatarPicture(name), h = hash(name) % 360;
+    const picture = resolveAvatarPicture(name, {kind: 'person', name}), h = hash(name) % 360;
     return `<span class="pp-avatar" style="--s:${size}px;background:${picture ? '#ddd' : `linear-gradient(135deg, hsl(${h} 62% 66%), hsl(${(h + 30) % 360} 58% 52%))`}">${picture ? `<img src="${esc(picture)}" alt="">` : esc([...String(name || '?').trim()][0] || '?')}</span>`;
   };
 
