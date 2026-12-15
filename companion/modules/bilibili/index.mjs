@@ -1,11 +1,19 @@
 // Bilibili companion module registration: login, feeds, search, favorites, video detail, MP4/audio stream proxy, comments, danmaku.
-import { createBiliSession } from './wbi.mjs';
-import { createBiliApi } from './api.mjs';
-import { createBiliExtraApi } from './extra.mjs';
-import { detectFfmpeg, streamMuxedDash } from './mux.mjs';
-import { proxyBiliImage, proxyBiliMedia } from './stream.mjs';
-
 export async function registerBilibiliModule(router, ctx) {
+  const load = rel => (typeof ctx.importRel === 'function' ? ctx.importRel(import.meta.url, rel) : import(rel));
+  const [
+    { createBiliSession },
+    { createBiliApi },
+    { createBiliExtraApi },
+    { detectFfmpeg, streamMuxedDash },
+    { proxyBiliImage, proxyBiliMedia },
+  ] = await Promise.all([
+    load('./wbi.mjs'),
+    load('./api.mjs'),
+    load('./extra.mjs'),
+    load('./mux.mjs'),
+    load('./stream.mjs'),
+  ]);
   const session = createBiliSession({ cookies: ctx.cookies, fetcher: ctx.fetcher });
   const bili = createBiliApi({ session, cookies: ctx.cookies, fetcher: ctx.fetcher });
   const extra = createBiliExtraApi({ session, fetcher: ctx.fetcher });

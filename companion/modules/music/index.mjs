@@ -2,15 +2,6 @@
 // Zero extra UI needed in ST-iPhonie Music App — plugs directly into search, albums, playlists, lyrics, logins & /switch!
 import { createHttpError } from '../../lib/router.mjs';
 import { assertPublicUrl, pipeUpstreamStream } from '../../lib/http.mjs';
-import { createBilibiliMusicAdapter } from './adapters/bilibili.mjs';
-import { createNeteaseAdapter } from './adapters/netease.mjs';
-import { createQqAdapter } from './adapters/qq.mjs';
-import { createKuwoAdapter } from './adapters/kuwo.mjs';
-import { createMiguAdapter } from './adapters/migu.mjs';
-import { createFiveSingAdapter } from './adapters/fivesing.mjs';
-import { createJamendoAdapter } from './adapters/jamendo.mjs';
-import { findSwitchCandidate } from './switch.mjs';
-import { createMusicQrLogin } from './qr-login.mjs';
 
 function parseExtra(raw) {
   if (!raw) return null;
@@ -27,6 +18,28 @@ function parseSourcesParam(raw, allIds) {
 }
 
 export async function registerMusicModule(router, ctx) {
+  const load = rel => (typeof ctx.importRel === 'function' ? ctx.importRel(import.meta.url, rel) : import(rel));
+  const [
+    { createBilibiliMusicAdapter },
+    { createNeteaseAdapter },
+    { createQqAdapter },
+    { createKuwoAdapter },
+    { createMiguAdapter },
+    { createFiveSingAdapter },
+    { createJamendoAdapter },
+    { findSwitchCandidate },
+    { createMusicQrLogin },
+  ] = await Promise.all([
+    load('./adapters/bilibili.mjs'),
+    load('./adapters/netease.mjs'),
+    load('./adapters/qq.mjs'),
+    load('./adapters/kuwo.mjs'),
+    load('./adapters/migu.mjs'),
+    load('./adapters/fivesing.mjs'),
+    load('./adapters/jamendo.mjs'),
+    load('./switch.mjs'),
+    load('./qr-login.mjs'),
+  ]);
   const getBili = () => ctx.getModule('bilibili')?.api || null;
   const adapterList = [
     createNeteaseAdapter({ cookies: ctx.cookies, fetcher: ctx.fetcher }),

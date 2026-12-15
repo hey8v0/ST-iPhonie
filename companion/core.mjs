@@ -1,23 +1,24 @@
 // Core runtime for ST-iPhonie Companion (hot-reloadable without restarting SillyTavern).
 // Registers built-in & future modules, exposes /health, /events (SSE), and /system/* management endpoints.
 import path from 'node:path';
-import { createRouter } from './lib/router.mjs';
+import { pathToFileURL } from 'node:url';
+import { createRouter, sendJson } from './lib/router.mjs';
 import { createStore } from './lib/store.mjs';
 import { createCookieStore } from './lib/cookies.mjs';
 import { createEventBus } from './lib/events.mjs';
 import { createScheduler } from './lib/scheduler.mjs';
-import { createUpdater, readManifest } from './updater.mjs';
-import { registerBilibiliModule } from './modules/bilibili/index.mjs';
-import { registerMusicModule } from './modules/music/index.mjs';
-import { registerProxyModule } from './modules/proxy/index.mjs';
-import { registerStorageModule } from './modules/storage/index.mjs';
-import { registerTtsModule } from './modules/tts/index.mjs';
-import { registerVectorModule } from './modules/vector/index.mjs';
-import { registerBooksModule } from './modules/books/index.mjs';
-import { registerHooksModule } from './modules/hooks/index.mjs';
 
-export async function createCompanionCore({ pluginRoot, dataDir, reloadCore, fetcher = globalThis.fetch } = {}) {
+export async function createCompanionCore({ pluginRoot, dataDir, reloadCore, reloadToken = '', fetcher = globalThis.fetch } = {}) {
   const root = path.resolve(pluginRoot);
+  const tokenQuery = reloadToken ? `?v=${encodeURIComponent(String(reloadToken))}` : '';
+  const importFresh = relPath => import(`${pathToFileURL(path.join(root, relPath)).href}${tokenQuery}`);
+  const importRel = (baseUrl, relPath) => {
+    const u = new URL(relPath, baseUrl);
+    if (tokenQuery) u.search = tokenQuery;
+    return import(u.href);
+  };
+
+  const { createUpdater, readManifest } = await importFresh('updater.mjs');
   const manifest = readManifest(root) || { id: 'st-iphonie-companion', name: 'ST-iPhonie Companion', version: '1.0.0', protocolVersion: 1 };
   const store = createStore(dataDir || path.join(root, 'data'));
   const cookies = createCookieStore(store);
@@ -39,6 +40,8 @@ export async function createCompanionCore({ pluginRoot, dataDir, reloadCore, fet
     events,
     scheduler,
     fetcher,
+    reloadToken,
+    importRel,
     addCapabilities: list => {
       for (const c of list || []) if (c) capabilities.add(String(c));
     },
@@ -61,15 +64,23 @@ export async function createCompanionCore({ pluginRoot, dataDir, reloadCore, fet
     if (typeof result.dispose === 'function') disposers.push(result.dispose);
   }
 
-  // Register core feature modules (future AI contributors: drop new module in modules/<name>/ and mount here).
-  await mountModule(registerBilibiliModule);
-  await mountModule(registerMusicModule);
-  await mountModule(registerProxyModule);
-  await mountModule(registerStorageModule);
-  await mountModule(registerTtsModule);
-  await mountModule(registerVectorModule);
-  await mountModule(registerBooksModule);
-  await mountModule(registerHooksModule);
+  // Register core feature modules via cache-busted dynamic imports so hot-reload picks up updated module files!
+  const moduleEntries = [
+    ['modules/bilibili/index.mjs', 'registerBilibiliModule'],
+    ['modules/music/index.mjs', 'registerMusicModule'],
+    ['modules/proxy/index.mjs', 'registerProxyModule'],
+    ['modules/storage/index.mjs', 'registerStorageModule'],
+    ['modules/tts/index.mjs', 'registerTtsModule'],
+    ['modules/vector/index.mjs', 'registerVectorModule'],
+    ['modules/books/index.mjs', 'registerBooksModule'],
+    ['modules/hooks/index.mjs', 'registerHooksModule'],
+  ];
+  for (const [rel, exportName] of moduleEntries) {
+    const mod = await importFresh(rel);
+    if (typeof mod?.[exportName] === 'function') {
+      await mountModule(mod[exportName]);
+    }
+  }
 
   // ---------- System & Health Routes ----------
   router.get('/health', async ({ json }) => {
@@ -128,7 +139,15 @@ export async function createCompanionCore({ pluginRoot, dataDir, reloadCore, fet
   return {
     manifest,
     capabilities: () => [...capabilities].sort(),
-    handle: (req, res, next) => router.handle(req, res, next),
+    handle: (req, res, next) => router.handle(req, res, next || (() => {
+      sendJson(res, 404, {
+        ok: false,
+        code: 404,
+        companion: true,
+        version: manifest.version,
+        error: `当前伴侣后端（v${manifest.version}）缺少接口 ${req.url || ''}，请到「伴侣后端」点一键更新，若刚更新过请重启一次酒馆`,
+      });
+    })),
     dispose,
     shared,
   };

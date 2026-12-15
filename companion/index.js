@@ -33,11 +33,13 @@ async function loadCore() {
   if (reloading) return reloading;
   reloading = (async () => {
     const seq = ++reloadSeq;
-    const coreUrl = `${pathToFileURL(path.join(PLUGIN_ROOT, 'core.mjs')).href}?v=${seq}&t=${Date.now()}`;
+    const reloadToken = `${seq}-${Date.now()}`;
+    const coreUrl = `${pathToFileURL(path.join(PLUGIN_ROOT, 'core.mjs')).href}?v=${reloadToken}`;
     const mod = await import(coreUrl);
     const nextCore = await mod.createCompanionCore({
       pluginRoot: PLUGIN_ROOT,
       reloadCore: () => loadCore(),
+      reloadToken,
     });
     const prev = activeCore;
     activeCore = nextCore;
@@ -55,14 +57,14 @@ async function loadCore() {
 
 export async function init(router) {
   await loadCore();
-  router.use((req, res, next) => {
+  router.use((req, res) => {
     if (!activeCore) {
       res.statusCode = 503;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.end(JSON.stringify({ ok: false, error: 'ST-iPhonie 伴侣后端正在启动或重载中' }));
       return;
     }
-    Promise.resolve(activeCore.handle(req, res, next)).catch(err => {
+    Promise.resolve(activeCore.handle(req, res)).catch(err => {
       if (!res.headersSent && !res.writableEnded) {
         res.statusCode = 500;
         res.setHeader('Content-Type', 'application/json; charset=utf-8');

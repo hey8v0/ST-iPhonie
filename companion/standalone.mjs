@@ -14,8 +14,9 @@ let reloadSeq = 0;
 
 async function loadCore() {
   const seq = ++reloadSeq;
-  const mod = await import(`${pathToFileURL(path.join(PLUGIN_ROOT, 'core.mjs')).href}?v=${seq}&t=${Date.now()}`);
-  const next = await mod.createCompanionCore({ pluginRoot: PLUGIN_ROOT, reloadCore: loadCore });
+  const reloadToken = `${seq}-${Date.now()}`;
+  const mod = await import(`${pathToFileURL(path.join(PLUGIN_ROOT, 'core.mjs')).href}?v=${reloadToken}`);
+  const next = await mod.createCompanionCore({ pluginRoot: PLUGIN_ROOT, reloadCore: loadCore, reloadToken });
   const prev = activeCore;
   activeCore = next;
   if (prev) await prev.dispose().catch(() => {});

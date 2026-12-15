@@ -10,9 +10,23 @@ function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+const HUD_PATHS = {
+  prev: 'M6 5v14M19 5 9 12l10 7z',
+  skip: 'M18 5v14M5 5l10 7-10 7z',
+  play: 'M7 4.5v15l12.5-7.5z',
+  pause: 'M8 5v14M16 5v14',
+  bubble: 'M4 5h16v11H11l-5 4v-4H4zM8.5 10.5h.01M12 10.5h.01M15.5 10.5h.01',
+  expand: 'M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7',
+  close: 'm6 6 12 12M6 18 18 6',
+};
+function hudIcon(k) {
+  return `<svg class="st-bili-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${HUD_PATHS[k] || HUD_PATHS.play}"/></svg>`;
+}
+
 export function createHostBiliPlayer({ context, settings, backend, notice = () => {}, openPhone = () => {}, doc = globalThis.document, win = globalThis.window }) {
   let root = null;
   let mediaEl = null;
+  let sharedAudioEl = null;
   let danmakuLayer = null;
   let danmakuList = [];
   let danmakuCursor = 0;
@@ -23,7 +37,15 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
   let hudTimer = null;
   let wakeLock = null;
   let userPaused = false;
+  let scrubbing = false;
+  let lastBlurAt = 0;
+  let bgAudioActive = false;
+  let bgAudioSeek = 0;
+  let bgAudioFallback = false;
+  let audioFallbackMode = false;
+  let resumeTimers = [];
   let queueLoadingMore = false;
+  let queueGen = 0;
   let disposed = false;
   let commentsState = { items: [], total: 0, page: 1, nextCursor: '', guestLimited: false, sort: 'hot', loading: false, hasMore: false, loadedKey: '' };
 
@@ -34,7 +56,7 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     pipOnly: false,   // video-only pure-picture mini PiP (no header/footer text!)
     pseudoFs: false,
     landscapeFs: false,
-    drawerOpen: false, // compact floating PiP by default; user taps "详情/讨论" to expand drawer!
+    drawerOpen: false, // compact floating PiP by default; user taps "详情与讨论" to expand drawer!
     audioOnly: false,
     danmaku: true,
     autoNext: true,
@@ -48,13 +70,16 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     video: null,
     queue: [],
     queueIndex: -1,
+    queueTotal: 0,
     queueLabel: '',
     queueFolderId: '',
     queuePage: 1,
     queueHasMore: false,
+    queueShuffled: false,
   };
 
   const cfg = () => settings()?.companion || {};
+  const queueDisplayTotal = () => Math.max(state.queue.length, state.queueTotal || 0);
   const isDark = () => {
     const t = settings()?.theme || 'system';
     if (t === 'dark') return true;
@@ -65,14 +90,21 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
   const isJsdom = () => /jsdom/i.test(String(win?.navigator?.userAgent || ''));
   const isMobileLike = () => Boolean((win?.innerWidth || 999) <= 900 || win?.matchMedia?.('(pointer: coarse)')?.matches);
   const safePlay = el => { try { Promise.resolve(el?.play?.()).catch(() => {}); } catch {} };
-  const safeStop = el => {
+  const clearResumeTimers = () => { for (const id of resumeTimers.splice(0)) clearTimeout(id); };
+  const activePlaybackEl = () => (bgAudioActive && sharedAudioEl ? sharedAudioEl : mediaEl);
+  const safeStop = (el, { preserveAudioEl = false } = {}) => {
     clearTimeout(stallTimer); stallTimer = null;
-    userPaused = true;
-    releaseWakeLock();
+    clearResumeTimers();
+    if (!preserveAudioEl) {
+      userPaused = true;
+      releaseWakeLock();
+    }
     try {
       if (el && !el.paused) el.pause?.();
-      el?.removeAttribute?.('src');
-      if (el && !isJsdom() && typeof el.load === 'function') el.load();
+      if (!(preserveAudioEl && el === sharedAudioEl)) {
+        el?.removeAttribute?.('src');
+        if (el && !isJsdom() && typeof el.load === 'function') el.load();
+      }
     } catch {}
   };
 
@@ -90,11 +122,44 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     wakeLock = null;
   }
 
-  function flashPipHud() {
-    if (!root || !state.pipOnly) return;
-    root.classList.add('show-hud');
+  function showVideoHud(autoHide = true) {
+    if (!root) return;
+    const wrap = root.querySelector('.st-bili-video-wrap');
+    if (wrap) wrap.classList.add('is-hud-on');
+    if (state.pipOnly) root.classList.add('show-hud');
     clearTimeout(hudTimer);
-    hudTimer = setTimeout(() => root?.classList.remove('show-hud'), 2800);
+    hudTimer = null;
+    if (autoHide && mediaEl && !mediaEl.paused && !scrubbing) {
+      hudTimer = setTimeout(() => {
+        if (!disposed && !scrubbing && mediaEl && !mediaEl.paused) {
+          root?.classList.remove('show-hud');
+          root?.querySelector('.st-bili-video-wrap')?.classList.remove('is-hud-on');
+        }
+      }, 3200);
+    }
+  }
+
+  function syncHudPlayState() {
+    if (!root) return;
+    const el = activePlaybackEl();
+    const playing = Boolean(el && !el.paused);
+    const ico = hudIcon(playing ? 'pause' : 'play');
+    root.querySelectorAll('[data-bili-act="hud-toggle-play"]').forEach(b => {
+      b.innerHTML = ico;
+      b.setAttribute('aria-label', playing ? '暂停' : '播放');
+    });
+    if (!playing) showVideoHud(false);
+    else showVideoHud(true);
+  }
+
+  function syncHudTime(el = mediaEl) {
+    if (!root || scrubbing || !el || state.audioOnly) return;
+    const cur = Number(el.currentTime) || 0;
+    const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : (Number(state.video?.duration) || 0);
+    const timeEl = root.querySelector('[data-bili-time]');
+    if (timeEl) timeEl.textContent = `${formatDurationSec(cur)} / ${formatDurationSec(dur)}`;
+    const scrubEl = root.querySelector('[data-bili-scrub]');
+    if (scrubEl && dur > 0) scrubEl.value = String(Math.max(0, Math.min(1000, Math.round((cur / dur) * 1000))));
   }
 
   function exitFullscreen() {
@@ -193,30 +258,201 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
         });
       }
       ms.playbackState = state.playing ? 'playing' : 'paused';
-      ms.setActionHandler('play', () => { userPaused = false; safePlay(mediaEl); });
-      ms.setActionHandler('pause', () => { userPaused = true; try { if (mediaEl && !mediaEl.paused) mediaEl.pause(); } catch {} });
+      ms.setActionHandler('play', () => { userPaused = false; safePlay(activePlaybackEl()); });
+      ms.setActionHandler('pause', () => { userPaused = true; try { const t = activePlaybackEl(); if (t && !t.paused) t.pause(); } catch {} });
       ms.setActionHandler('nexttrack', () => playNext(true));
       ms.setActionHandler('previoustrack', () => playPrev());
       ms.setActionHandler('seekto', details => {
-        if (mediaEl && Number.isFinite(details?.seekTime)) {
-          try { mediaEl.currentTime = details.seekTime; } catch {}
+        const t = activePlaybackEl();
+        if (t && Number.isFinite(details?.seekTime)) {
+          try { t.currentTime = details.seekTime; } catch {}
         }
       });
     } catch { /* unsupported */ }
   }
 
+  function buildHostStreamSrc(mode) {
+    if (!state.video) return '';
+    const page = currentPage();
+    return companionBiliStream(cfg(), {
+      bvid: state.video.bvid, aid: state.video.aid, cid: page.cid || state.video.cid, mode,
+    });
+  }
+
+  function ensureSharedAudio() {
+    if (sharedAudioEl) return sharedAudioEl;
+    const el = doc.createElement('audio');
+    el.className = 'st-bili-audio-el';
+    el.preload = 'metadata';
+    el.addEventListener('loadedmetadata', () => {
+      if (disposed) return;
+      clearTimeout(stallTimer); stallTimer = null;
+      state.duration = Number(el.duration) || state.video?.duration || 0;
+      const seekSec = bgAudioActive ? bgAudioSeek : Number(el.dataset.pendingSeek || 0);
+      if (bgAudioActive) bgAudioSeek = 0;
+      delete el.dataset.pendingSeek;
+      if (seekSec > 1 && (!state.duration || seekSec < state.duration - 1)) {
+        try { el.currentTime = seekSec; } catch {}
+      }
+      if (!userPaused && state.open) safePlay(el);
+      updateMediaSession();
+      emitState();
+    });
+    el.addEventListener('canplay', () => { clearTimeout(stallTimer); stallTimer = null; });
+    el.addEventListener('play', () => {
+      if (disposed || !state.open) return;
+      if (!state.audioOnly && !bgAudioActive) return;
+      clearResumeTimers();
+      userPaused = false;
+      state.playing = true;
+      updateMiniBar();
+      updateMediaSession();
+      emitState();
+    });
+    el.addEventListener('pause', () => {
+      if (disposed || !state.open || el.ended) return;
+      if (!state.audioOnly && !bgAudioActive) return;
+      if ((doc?.hidden || Date.now() - lastBlurAt < 700) && !userPaused) {
+        scheduleBgResume(el);
+        return;
+      }
+      userPaused = true;
+      state.playing = false;
+      updateMiniBar();
+      updateMediaSession();
+      emitState();
+    });
+    el.addEventListener('timeupdate', () => {
+      if (disposed || !state.open) return;
+      if (!state.audioOnly && !bgAudioActive) return;
+      state.currentTime = Number(el.currentTime) || 0;
+      state.duration = Number(el.duration) || state.duration;
+      try {
+        if (win?.navigator?.mediaSession?.setPositionState && Number.isFinite(el.duration) && el.duration > 0) {
+          win.navigator.mediaSession.setPositionState({ duration: el.duration, playbackRate: el.playbackRate || 1, position: Math.min(el.duration, state.currentTime) });
+        }
+      } catch {}
+    });
+    el.addEventListener('ended', () => {
+      if (disposed || !state.open) return;
+      if (!state.audioOnly && !bgAudioActive) return;
+      state.playing = false;
+      if (state.autoNext) playNext(false);
+      else emitState();
+    });
+    el.addEventListener('error', () => {
+      clearTimeout(stallTimer); stallTimer = null;
+      if (disposed || !state.open || !el.getAttribute('src')) return;
+      if (bgAudioActive && !bgAudioFallback) {
+        bgAudioFallback = true;
+        bgAudioSeek = Number(el.currentTime) || bgAudioSeek || 0;
+        el.src = buildHostStreamSrc('audio_mp4');
+        safePlay(el);
+        return;
+      }
+      if (state.audioOnly && !audioFallbackMode) {
+        audioFallbackMode = true;
+        const cur = Number(el.currentTime) || Number(el.dataset.pendingSeek || 0);
+        const chip = root?.querySelector('.st-bili-chip');
+        if (chip) chip.textContent = '纯音听 · 兼容流';
+        el.dataset.pendingSeek = String(cur);
+        el.src = buildHostStreamSrc('audio_mp4');
+        safePlay(el);
+        return;
+      }
+      if (state.audioOnly) notice('音频流加载失败，可稍后重试或切回画面');
+    });
+    sharedAudioEl = el;
+    return el;
+  }
+
+  function teardownBgAudio({ syncToVideo = false } = {}) {
+    if (!bgAudioActive) return;
+    bgAudioActive = false;
+    bgAudioFallback = false;
+    const el = sharedAudioEl;
+    if (!el) return;
+    const cur = Number(el.currentTime) || 0;
+    const shouldResume = !userPaused && state.open;
+    try {
+      if (!el.paused) el.pause();
+      el.removeAttribute('src');
+      if (!isJsdom() && typeof el.load === 'function') el.load();
+      el.remove();
+    } catch {}
+    if (syncToVideo && !state.audioOnly && mediaEl) {
+      if (cur > 0.5 && (!mediaEl.duration || cur < mediaEl.duration - 0.5)) {
+        try { mediaEl.currentTime = cur; } catch {}
+      }
+      if (shouldResume) safePlay(mediaEl);
+      syncHudPlayState();
+    }
+    updateMediaSession();
+  }
+
+  function handoffVideoToBgAudio(seekSec = null) {
+    if (disposed || !state.open || state.audioOnly || !state.video || !doc?.hidden || userPaused || bgAudioActive) return;
+    bgAudioActive = true;
+    bgAudioFallback = false;
+    bgAudioSeek = Number.isFinite(seekSec) ? seekSec : (Number(mediaEl?.currentTime) || state.currentTime || 0);
+    const el = ensureSharedAudio();
+    el.controls = false;
+    el.hidden = true;
+    if (!el.isConnected && root) root.appendChild(el);
+    el.src = buildHostStreamSrc('audio');
+    safePlay(el);
+    updateMediaSession();
+  }
+
+  function scheduleBgResume(el, { allowVideoHandoff = false } = {}) {
+    clearResumeTimers();
+    const delays = isJsdom() ? [0] : [100, 420, 1200];
+    delays.forEach((delay, idx) => {
+      const tid = setTimeout(() => {
+        if (disposed || !state.open || userPaused || !state.video) return;
+        const curTarget = activePlaybackEl();
+        if (bgAudioActive && sharedAudioEl) {
+          if (sharedAudioEl.paused) safePlay(sharedAudioEl);
+          return;
+        }
+        if (curTarget !== el || !el.paused) return;
+        if (allowVideoHandoff && idx >= 1 && doc?.hidden && !state.audioOnly) {
+          handoffVideoToBgAudio();
+          return;
+        }
+        safePlay(el);
+      }, delay);
+      resumeTimers.push(tid);
+    });
+  }
+
+  const onBlur = () => { lastBlurAt = Date.now(); };
+
   const onVisibility = () => {
-    if (disposed || !state.open || !mediaEl) return;
+    if (disposed || !state.open || !state.video) return;
     if (doc.hidden) {
       releaseWakeLock();
-      // Keep audio/video alive when switching apps or locking screen (unless user explicitly paused)
-      if (!userPaused && mediaEl.paused) {
-        setTimeout(() => {
-          if (!disposed && state.open && mediaEl && !userPaused && mediaEl.paused) safePlay(mediaEl);
-        }, 90);
+      if (userPaused) return;
+      if (state.audioOnly && sharedAudioEl?.paused) {
+        scheduleBgResume(sharedAudioEl);
+      } else if (!state.audioOnly && mediaEl) {
+        if (mediaEl.paused) scheduleBgResume(mediaEl, { allowVideoHandoff: true });
+        else {
+          const tid = setTimeout(() => {
+            if (!disposed && state.open && doc.hidden && !userPaused && !state.audioOnly && mediaEl?.paused && !bgAudioActive) {
+              handoffVideoToBgAudio();
+            }
+          }, isJsdom() ? 0 : 450);
+          resumeTimers.push(tid);
+        }
       }
-    } else if (!userPaused && mediaEl.paused && state.playing) {
-      safePlay(mediaEl);
+    } else {
+      clearResumeTimers();
+      if (bgAudioActive) {
+        teardownBgAudio({ syncToVideo: true });
+      } else if (!userPaused && mediaEl && mediaEl.paused && !mediaEl.ended) {
+        safePlay(mediaEl);
+      }
     }
   };
   const onFsChange = () => {
@@ -228,15 +464,17 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     if (e.key === 'Escape' && state.pseudoFs) exitFullscreen();
   };
   const onSound = () => {
-    if (!mediaEl || !state.open || !state.playing) return;
-    mediaEl.volume = 0.25;
+    const t = activePlaybackEl();
+    if (!t || !state.open || !state.playing) return;
+    t.volume = 0.25;
     clearTimeout(duckTimer);
-    duckTimer = setTimeout(() => { if (mediaEl) mediaEl.volume = 1; }, 3200);
+    duckTimer = setTimeout(() => { if (t) t.volume = 1; }, 3200);
   };
   doc?.addEventListener?.('sttts-sound', onSound);
   doc?.addEventListener?.('visibilitychange', onVisibility);
   doc?.addEventListener?.('fullscreenchange', onFsChange);
   win?.addEventListener?.('keydown', onKeyDown);
+  win?.addEventListener?.('blur', onBlur);
 
   function clearDanmakuDom() {
     if (danmakuLayer) danmakuLayer.innerHTML = '';
@@ -349,14 +587,18 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     if (!stage) return;
     const page = currentPage();
     const streamMode = state.audioOnly ? (audioFallback ? 'audio_mp4' : 'audio') : 'video';
-    const src = companionBiliStream(cfg(), {
-      bvid: state.video.bvid, aid: state.video.aid, cid: page.cid || state.video.cid,
-      mode: streamMode,
-    });
+    const src = buildHostStreamSrc(streamMode);
+    audioFallbackMode = Boolean(audioFallback);
+    userPaused = !autoPlay;
 
-    if (mediaEl) { const prev = mediaEl; mediaEl = null; safeStop(prev); }
+    if (mediaEl) {
+      const prev = mediaEl;
+      mediaEl = null;
+      safeStop(prev, { preserveAudioEl: state.audioOnly || bgAudioActive });
+    }
     const cover = state.video.cover ? companionBiliImage(cfg(), state.video.cover) : '';
     if (state.audioOnly) {
+      teardownBgAudio({ syncToVideo: false });
       stage.innerHTML = `<div class="st-bili-audio-box">
         ${cover ? `<img class="st-bili-audio-cover" src="${esc(cover)}" alt="">` : ''}
         <div class="st-bili-audio-meta">
@@ -364,76 +606,129 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
           <strong>${esc(state.video.title || '')}</strong>
           <small>${esc(state.video.author || '')}${state.video.pages?.length > 1 ? ` · P${page.page} ${esc(page.part)}` : ''}</small>
         </div>
-      </div>
-      <audio class="st-bili-audio-el" controls preload="metadata" src="${esc(src)}"></audio>`;
-      mediaEl = stage.querySelector('audio');
-      danmakuLayer = null;
-    } else {
-      stage.innerHTML = `<div class="st-bili-video-wrap" data-bili-video-drag>
-        <video class="st-bili-video-el" controls playsinline webkit-playsinline preload="metadata"${cover ? ` poster="${esc(cover)}"` : ''} src="${esc(src)}"></video>
-        <div class="st-bili-dm-layer" data-bili-dm${state.danmaku ? '' : ' hidden'}></div>
-        <div class="st-bili-pip-hud">
-          <button type="button" class="st-bili-hud-btn" data-bili-act="expand" title="展开控制栏" aria-label="展开控制栏">⤢</button>
-          <button type="button" class="st-bili-hud-btn" data-bili-act="fullscreen" title="全屏" aria-label="全屏">⛶</button>
-          <button type="button" class="st-bili-hud-btn" data-bili-act="close" title="关闭" aria-label="关闭">✕</button>
+        <div class="st-bili-audio-nav">
+          <button type="button" class="st-bili-audio-nav-btn" data-bili-act="prev" title="上一条" aria-label="上一条">${hudIcon('prev')}</button>
+          <button type="button" class="st-bili-audio-nav-btn" data-bili-act="next" title="下一条" aria-label="下一条">${hudIcon('skip')}</button>
         </div>
-        <button type="button" class="st-bili-fs-exit" data-bili-act="exit-fs" aria-label="退出全屏">退出全屏</button>
       </div>`;
-      mediaEl = stage.querySelector('video');
-      danmakuLayer = stage.querySelector('[data-bili-dm]');
+      const el = ensureSharedAudio();
+      el.hidden = false;
+      el.controls = true;
+      el.className = 'st-bili-audio-el';
+      el.dataset.pendingSeek = String(seekSec || 0);
+      stage.appendChild(el);
+      mediaEl = el;
+      danmakuLayer = null;
+      if (!audioFallback && !isJsdom()) {
+        stallTimer = setTimeout(() => {
+          if (!disposed && mediaEl === el && state.audioOnly && !audioFallbackMode && Number(el.readyState) === 0) {
+            audioFallbackMode = true;
+            const chip = root?.querySelector('.st-bili-chip');
+            if (chip) chip.textContent = '纯音听 · 兼容流';
+            el.src = buildHostStreamSrc('audio_mp4');
+            if (!userPaused && state.open) safePlay(el);
+          }
+        }, 6500);
+      }
+      el.src = src;
+      if (autoPlay) safePlay(el);
+      updateMediaSession();
+      return;
     }
 
+    stage.innerHTML = `<div class="st-bili-video-wrap is-hud-on" data-bili-video-drag>
+      <video class="st-bili-video-el" playsinline webkit-playsinline preload="metadata"${cover ? ` poster="${esc(cover)}"` : ''} src="${esc(src)}"></video>
+      <div class="st-bili-dm-layer" data-bili-dm${state.danmaku ? '' : ' hidden'}></div>
+      <div class="st-bili-vid-hud">
+        <div class="st-bili-hud-top">
+          <span class="st-bili-hud-title">${esc(state.video.title || '')}</span>
+          <div class="st-bili-pip-hud">
+            <button type="button" class="st-bili-hud-btn" data-bili-act="expand" title="展开控制栏" aria-label="展开控制栏">${hudIcon('expand')}</button>
+            <button type="button" class="st-bili-hud-btn" data-bili-act="close" title="关闭" aria-label="关闭">${hudIcon('close')}</button>
+          </div>
+          <button type="button" class="st-bili-fs-exit" data-bili-act="exit-fs" aria-label="退出全屏">退出全屏</button>
+        </div>
+        <button type="button" class="st-bili-hud-center" data-bili-act="hud-toggle-play" aria-label="${autoPlay ? '暂停' : '播放'}">${hudIcon(autoPlay ? 'pause' : 'play')}</button>
+        <div class="st-bili-hud-bottom">
+          <input type="range" class="st-bili-hud-scrub" data-bili-scrub min="0" max="1000" value="0" aria-label="播放进度">
+          <div class="st-bili-hud-row">
+            <div class="st-bili-hud-left">
+              <button type="button" class="st-bili-hud-icon" data-bili-act="prev" title="上一条" aria-label="上一条">${hudIcon('prev')}</button>
+              <button type="button" class="st-bili-hud-icon" data-bili-act="hud-toggle-play" title="播放/暂停" aria-label="${autoPlay ? '暂停' : '播放'}">${hudIcon(autoPlay ? 'pause' : 'play')}</button>
+              <button type="button" class="st-bili-hud-icon" data-bili-act="next" title="下一条" aria-label="下一条">${hudIcon('skip')}</button>
+              <span class="st-bili-hud-time" data-bili-time>0:00 / ${formatDurationSec(state.video.duration || 0)}</span>
+            </div>
+            <div class="st-bili-hud-right">
+              <button type="button" class="st-bili-hud-icon st-bili-hud-pill${state.danmaku ? ' is-on' : ''}" data-bili-act="toggle-dm" title="弹幕开关" aria-label="弹幕开关">${hudIcon('bubble')}<span>弹幕</span></button>
+              <button type="button" class="st-bili-hud-icon" data-bili-act="fullscreen" title="全屏" aria-label="全屏">${hudIcon('expand')}</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+    mediaEl = stage.querySelector('video');
+    danmakuLayer = stage.querySelector('[data-bili-dm]');
+    const scrubEl = stage.querySelector('[data-bili-scrub]');
     const activeEl = mediaEl;
     if (!activeEl) return;
-    userPaused = !autoPlay;
-    const clearStall = () => { clearTimeout(stallTimer); stallTimer = null; };
-    const tryAudioFallback = () => {
-      if (disposed || activeEl !== mediaEl || !state.audioOnly || audioFallback) return false;
-      clearStall();
-      mountMedia(seekSec, autoPlay, { audioFallback: true });
-      return true;
-    };
-    if (state.audioOnly && !audioFallback && !isJsdom()) {
-      stallTimer = setTimeout(() => {
-        if (!disposed && activeEl === mediaEl && Number(activeEl.readyState) === 0) tryAudioFallback();
-      }, 6500);
+
+    if (scrubEl) {
+      const applyScrub = () => {
+        const dur = Number.isFinite(activeEl.duration) && activeEl.duration > 0 ? activeEl.duration : (Number(state.video?.duration) || 0);
+        if (dur > 0) {
+          const t = (Number(scrubEl.value) / 1000) * dur;
+          const timeEl = root?.querySelector('[data-bili-time]');
+          if (timeEl) timeEl.textContent = `${formatDurationSec(t)} / ${formatDurationSec(dur)}`;
+          try { activeEl.currentTime = t; } catch {}
+        }
+      };
+      scrubEl.addEventListener('pointerdown', () => { scrubbing = true; showVideoHud(false); });
+      scrubEl.addEventListener('input', () => { scrubbing = true; applyScrub(); });
+      scrubEl.addEventListener('change', () => { applyScrub(); scrubbing = false; showVideoHud(true); });
+      scrubEl.addEventListener('pointerup', () => { scrubbing = false; showVideoHud(true); });
+    }
+
+    if (doc?.hidden && autoPlay) {
+      bgAudioActive = false;
+      handoffVideoToBgAudio(seekSec);
+      loadDanmaku(page.cid || state.video.cid);
+      return;
     }
 
     activeEl.addEventListener('loadedmetadata', () => {
-      clearStall();
       if (activeEl !== mediaEl) return;
       state.duration = Number(activeEl.duration) || state.video?.duration || 0;
       if (seekSec > 1 && (!state.duration || seekSec < state.duration - 1)) {
         try { activeEl.currentTime = seekSec; } catch {}
       }
-      if (autoPlay) { userPaused = false; safePlay(activeEl); }
+      syncHudTime(activeEl);
+      if (autoPlay && !bgAudioActive) { userPaused = false; safePlay(activeEl); }
       updateMediaSession();
       emitState();
     }, { once: true });
-    activeEl.addEventListener('canplay', clearStall, { once: true });
 
     activeEl.addEventListener('play', () => {
       if (activeEl !== mediaEl) return;
+      clearResumeTimers();
       userPaused = false;
       state.playing = true;
       acquireWakeLock();
       updateMiniBar();
+      syncHudPlayState();
       updateMediaSession();
       emitState();
     });
     activeEl.addEventListener('pause', () => {
-      if (activeEl !== mediaEl) return;
-      // Background auto-resume: if browser paused playback simply because page became hidden, immediately resume!
-      if (doc?.hidden && !userPaused && state.open && !activeEl.ended) {
-        setTimeout(() => {
-          if (!disposed && activeEl === mediaEl && !userPaused && state.open && activeEl.paused) safePlay(activeEl);
-        }, 80);
+      if (activeEl !== mediaEl || bgAudioActive) return;
+      if ((doc?.hidden || Date.now() - lastBlurAt < 700) && !userPaused && state.open && !activeEl.ended) {
+        scheduleBgResume(activeEl, { allowVideoHandoff: true });
         return;
       }
       if (!activeEl.ended) userPaused = true;
       state.playing = false;
       releaseWakeLock();
       updateMiniBar();
+      syncHudPlayState();
       updateMediaSession();
       emitState();
     });
@@ -442,6 +737,7 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
       state.currentTime = Number(activeEl.currentTime) || 0;
       state.duration = Number(activeEl.duration) || state.duration;
       tickDanmaku(state.currentTime);
+      syncHudTime(activeEl);
       try {
         if (win?.navigator?.mediaSession?.setPositionState && Number.isFinite(activeEl.duration) && activeEl.duration > 0) {
           win.navigator.mediaSession.setPositionState({ duration: activeEl.duration, playbackRate: activeEl.playbackRate || 1, position: Math.min(activeEl.duration, state.currentTime) });
@@ -449,42 +745,71 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
       } catch {}
     });
     activeEl.addEventListener('ended', () => {
-      if (activeEl !== mediaEl) return;
+      if (activeEl !== mediaEl || bgAudioActive) return;
       state.playing = false;
       if (state.autoNext) playNext(false);
       else emitState();
     });
     activeEl.addEventListener('error', () => {
-      clearStall();
       if (disposed || activeEl !== mediaEl || !activeEl.getAttribute('src')) return;
-      if (tryAudioFallback()) return;
-      notice(state.audioOnly ? '音频流加载失败，可稍后重试或切回画面' : '媒体流加载失败，可切到「纯音听」重试');
+      notice('媒体流加载失败，可切到「纯音听」重试');
     });
     if (autoPlay) { userPaused = false; safePlay(activeEl); }
     loadDanmaku(page.cid || state.video.cid);
+    syncHudPlayState();
     updateMediaSession();
   }
 
-  async function fetchMoreFolderQueue() {
-    if (!state.queueHasMore || !state.queueFolderId || queueLoadingMore) return false;
+  function shuffleInPlace(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
+
+  async function fetchMoreFolderQueue(gen = queueGen) {
+    if (!state.queueHasMore || !state.queueFolderId || queueLoadingMore || gen !== queueGen) return false;
     queueLoadingMore = true;
     try {
       const nextPage = state.queuePage + 1;
       const res = await backend.companionRequest('/bilibili/favorites/list', {
         params: { media_id: state.queueFolderId, page: nextPage, ps: 20 },
       });
-      if (disposed) return false;
+      if (disposed || gen !== queueGen) return false;
       const more = Array.isArray(res?.items) ? res.items : [];
       const seen = new Set(state.queue.map(x => x.bvid || String(x.aid)));
       const fresh = more.filter(x => { const k = x.bvid || String(x.aid); return k && !seen.has(k); });
-      if (fresh.length) state.queue = [...state.queue, ...fresh];
+      if (fresh.length) {
+        if (state.queueShuffled && state.queueIndex >= 0 && state.queueIndex + 1 < state.queue.length) {
+          const head = state.queue.slice(0, state.queueIndex + 1);
+          const tail = shuffleInPlace([...state.queue.slice(state.queueIndex + 1), ...fresh]);
+          state.queue = [...head, ...tail];
+        } else {
+          state.queue = [...state.queue, ...(state.queueShuffled ? shuffleInPlace([...fresh]) : fresh)];
+        }
+      }
       state.queuePage = nextPage;
+      if (res?.info?.count) state.queueTotal = Math.max(state.queueTotal, Number(res.info.count) || 0);
+      state.queueTotal = Math.max(state.queueTotal, state.queue.length);
       state.queueHasMore = Boolean(res?.hasMore) && more.length > 0;
+      paintShell();
       return fresh.length > 0;
     } catch {
       return false;
     } finally {
       queueLoadingMore = false;
+    }
+  }
+
+  async function hydrateFolderQueue(gen = queueGen, maxPages = 25) {
+    let loaded = 0;
+    while (!disposed && state.open && gen === queueGen && state.queueHasMore && state.queueFolderId && loaded < maxPages) {
+      if (!isJsdom() && loaded > 0) await new Promise(r => setTimeout(r, 160));
+      if (disposed || !state.open || gen !== queueGen || !state.queueHasMore) break;
+      const ok = await fetchMoreFolderQueue(gen);
+      if (!ok) break;
+      loaded += 1;
     }
   }
 
@@ -548,9 +873,14 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
       emitState();
       return;
     }
-    if (state.queue.length > 0 && state.queueIndex > 0) {
-      state.queueIndex -= 1;
-      await playVideo(state.queue[state.queueIndex], { pageIndex: 0, seekSec: 0, autoPlay: true });
+    if (state.queue.length > 0) {
+      if (state.queueIndex > 0) {
+        state.queueIndex -= 1;
+        await playVideo(state.queue[state.queueIndex], { pageIndex: 0, seekSec: 0, autoPlay: true });
+      } else if (state.queue.length > 1) {
+        state.queueIndex = state.queue.length - 1;
+        await playVideo(state.queue[state.queueIndex], { pageIndex: 0, seekSec: 0, autoPlay: true });
+      }
     }
   }
 
@@ -601,12 +931,14 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     }
 
     if (state.subTab === 'related') {
+      const totalQ = queueDisplayTotal();
       const qHtml = state.queue.length
-        ? `<div class="st-bili-sec-title">收藏夹连播 · ${esc(state.queueLabel || '队列')}（${state.queueIndex + 1}/${state.queue.length}${state.queueHasMore ? '+' : ''}）</div>
+        ? `<div class="st-bili-sec-title">收藏夹连播 · ${esc(state.queueLabel || '队列')}（${state.queueIndex + 1}/${totalQ}）</div>
           <div class="st-bili-rel-list" style="margin-bottom:8px">${state.queue.map((q, qi) => `<button type="button" class="st-bili-rel-row${qi === state.queueIndex ? ' is-current' : ''}" data-bili-act="pick-queue" data-idx="${qi}">
             <strong>${qi === state.queueIndex ? '▶ ' : `${qi + 1}. `}${esc(q.title)}</strong>
             <small>${esc(q.author || '')}${q.duration ? ` · ${formatDurationSec(q.duration)}` : ''}</small>
           </button>`).join('')}</div>`
+          + (state.queueHasMore ? `<button type="button" class="st-bili-more-btn" data-bili-act="queue-more"${queueLoadingMore ? ' disabled' : ''}>${queueLoadingMore ? '正在载入更多收藏…' : '加载剩余收藏'}</button>` : '')
         : '';
       const rel = v.related || [];
       const relHtml = rel.length
@@ -662,7 +994,7 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     const miniTitle = root.querySelector('[data-bili-mini-title]');
     if (miniTitle) miniTitle.textContent = v.title || '放映室';
     const miniSub = root.querySelector('[data-bili-mini-sub]');
-    const qNote = state.queue.length ? ` · ${state.queueIndex + 1}/${state.queue.length}` : '';
+    const qNote = state.queue.length ? ` · ${state.queueIndex + 1}/${queueDisplayTotal()}` : '';
     if (miniSub) miniSub.textContent = `${state.audioOnly ? '纯音听' : '浮窗中'}${qNote}${state.chatTogether ? ' · 陪聊' : ''}`;
     const miniCover = root.querySelector('[data-bili-mini-cover]');
     if (miniCover) {
@@ -670,14 +1002,12 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
       miniCover.hidden = !src;
       if (src) miniCover.src = src;
     }
-    const fsBtn = root.querySelector('[data-bili-act="fullscreen"]');
-    if (fsBtn) fsBtn.hidden = state.audioOnly;
     const minBtn = root.querySelector('[data-bili-act="minimize"]');
     if (minBtn) minBtn.title = state.audioOnly ? '缩为灵动胶囊' : '缩成纯画面小窗';
     const relTab = root.querySelector('[data-bili-act="tab-related"]');
-    if (relTab) relTab.textContent = state.queue.length ? `连播 ${state.queueIndex + 1}/${state.queue.length}` : '接下来看';
+    if (relTab) relTab.textContent = state.queue.length ? `连播 ${state.queueIndex + 1}/${queueDisplayTotal()}` : '接下来看';
 
-    const setOn = (act, on) => root.querySelector(`[data-bili-act="${act}"]`)?.classList.toggle('is-on', Boolean(on));
+    const setOn = (act, on) => root.querySelectorAll(`[data-bili-act="${act}"]`).forEach(el => el.classList.toggle('is-on', Boolean(on)));
     setOn('toggle-dm', state.danmaku);
     setOn('toggle-audio', state.audioOnly);
     setOn('toggle-chat', state.chatTogether);
@@ -721,11 +1051,8 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
         <div class="st-bili-stage" data-bili-stage></div>
         <div class="st-bili-deck">
           <button type="button" class="st-bili-pill" data-bili-act="toggle-audio">纯音听</button>
-          <button type="button" class="st-bili-pill" data-bili-act="fullscreen">全屏</button>
           <button type="button" class="st-bili-pill" data-bili-act="toggle-chat">陪聊感知</button>
-          <button type="button" class="st-bili-pill" data-bili-act="toggle-dm">弹幕</button>
-          <button type="button" class="st-bili-pill" data-bili-act="next">下一条</button>
-          <button type="button" class="st-bili-pill" data-bili-act="toggle-drawer">选集与讨论</button>
+          <button type="button" class="st-bili-pill st-bili-pill-end" data-bili-act="toggle-drawer">选集与讨论</button>
         </div>
         <div class="st-bili-drawer" data-bili-drawer hidden>
           <div class="st-bili-tabs">
@@ -740,7 +1067,16 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     root.addEventListener('click', e => {
       const btn = e.target.closest('[data-bili-act]');
       if (!btn) {
-        if (state.pipOnly && e.target.closest('.st-bili-video-wrap')) flashPipHud();
+        const wrap = e.target.closest('.st-bili-video-wrap');
+        if (wrap && !e.target.closest('button, input')) {
+          if (wrap.classList.contains('is-hud-on') && mediaEl && !mediaEl.paused) {
+            wrap.classList.remove('is-hud-on');
+            root.classList.remove('show-hud');
+            clearTimeout(hudTimer); hudTimer = null;
+          } else {
+            showVideoHud(true);
+          }
+        }
         return;
       }
       const act = btn.dataset.biliAct;
@@ -756,32 +1092,35 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
           state.drawerOpen = false;
         }
         paintShell();
-        if (state.pipOnly) flashPipHud();
+        if (state.pipOnly) showVideoHud(true);
         emitState();
       } else if (act === 'expand') {
         state.minimized = false;
         state.pipOnly = false;
         paintShell();
         emitState();
-      } else if (act === 'fullscreen') toggleFullscreen();
+      } else if (act === 'fullscreen') { toggleFullscreen(); showVideoHud(true); }
       else if (act === 'exit-fs') exitFullscreen();
       else if (act === 'to-phone') {
         if (state.audioOnly) { state.minimized = true; state.pipOnly = false; }
         else { state.pipOnly = true; state.minimized = false; state.drawerOpen = false; }
         paintShell(); openPhone('browser'); emitState();
-      } else if (act === 'mini-toggle') {
-        if (!mediaEl) return;
-        if (mediaEl.paused) { userPaused = false; safePlay(mediaEl); }
-        else { userPaused = true; try { mediaEl.pause(); } catch {} }
+      } else if (act === 'mini-toggle' || act === 'hud-toggle-play') {
+        const targetEl = activePlaybackEl();
+        if (!targetEl) return;
+        if (targetEl.paused) { userPaused = false; safePlay(targetEl); }
+        else { userPaused = true; try { targetEl.pause(); } catch {} }
+        syncHudPlayState();
       } else if (act === 'toggle-dm') {
         state.danmaku = !state.danmaku;
         backend.saveCompanion?.({ biliDanmaku: state.danmaku });
         if (danmakuLayer) danmakuLayer.hidden = !state.danmaku;
         if (!state.danmaku) clearDanmakuDom();
-        paintShell(); emitState();
+        paintShell(); showVideoHud(true); emitState();
       } else if (act === 'toggle-audio') {
-        const cur = Number(mediaEl?.currentTime) || state.currentTime || 0;
-        const wasPlaying = !mediaEl?.paused;
+        const curEl = activePlaybackEl();
+        const cur = Number(curEl?.currentTime) || state.currentTime || 0;
+        const wasPlaying = curEl ? !curEl.paused : true;
         state.audioOnly = !state.audioOnly;
         if (state.audioOnly) state.pipOnly = false;
         backend.saveCompanion?.({ biliAudioOnly: state.audioOnly });
@@ -795,7 +1134,9 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
         state.drawerOpen = !state.drawerOpen;
         paintShell();
         if (state.drawerOpen && state.subTab === 'comments') loadComments({ page: 1 });
-      } else if (act === 'next') playNext(true);
+      } else if (act === 'prev') playPrev();
+      else if (act === 'next') playNext(true);
+      else if (act === 'queue-more') hydrateFolderQueue(queueGen, 25);
       else if (act === 'tab-info' || act === 'tab-comments' || act === 'tab-related') {
         state.subTab = act.slice(4);
         paintShell();
@@ -812,7 +1153,11 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
         }
       } else if (act === 'pick-rel') {
         const item = state.video?.related?.[Number(btn.dataset.idx)];
-        if (item) { state.queue = []; state.queueIndex = -1; state.queueLabel = ''; state.queueFolderId = ''; playVideo(item, { pageIndex: 0, seekSec: 0, autoPlay: true }); }
+        if (item) {
+          queueGen += 1;
+          state.queue = []; state.queueIndex = -1; state.queueTotal = 0; state.queueLabel = ''; state.queueFolderId = ''; state.queueHasMore = false; state.queueShuffled = false;
+          playVideo(item, { pageIndex: 0, seekSec: 0, autoPlay: true });
+        }
       }
     });
 
@@ -867,12 +1212,15 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     state.autoNext = typeof payload.autoNext === 'boolean' ? payload.autoNext : saved.biliAutoNext !== false;
     state.chatTogether = typeof payload.chatTogether === 'boolean' ? payload.chatTogether : Boolean(saved.biliChatTogether);
     if (Array.isArray(payload.queue)) {
+      queueGen += 1;
       state.queue = payload.queue.map(q => ({ ...q }));
       state.queueIndex = Number.isInteger(payload.queueIndex) ? payload.queueIndex : 0;
+      state.queueTotal = Math.max(Number(payload.queueTotal) || 0, state.queue.length);
       state.queueLabel = String(payload.queueLabel || '');
       state.queueFolderId = String(payload.queueFolderId || '');
       state.queuePage = Math.max(1, Number(payload.queuePage) || 1);
       state.queueHasMore = Boolean(payload.queueHasMore);
+      state.queueShuffled = Boolean(payload.queueShuffled);
     }
     if (payload.video) {
       playVideo(payload.video, {
@@ -883,15 +1231,20 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     } else if (state.video) {
       ensureDom(); paintShell(); emitState();
     }
+    if (state.queueHasMore && state.queueFolderId) {
+      hydrateFolderQueue(queueGen, 25);
+    }
     if (state.minimized) notice('已缩为灵动纯音胶囊，可拖动到屏幕边角继续听');
     return snapshot();
   }
 
   function close() {
     exitFullscreen();
+    queueGen += 1;
     state.open = false;
     state.playing = false;
     state.pipOnly = false;
+    teardownBgAudio({ syncToVideo: false });
     if (mediaEl) { const prev = mediaEl; mediaEl = null; safeStop(prev); }
     clearDanmakuDom();
     if (root) root.hidden = true;
@@ -908,9 +1261,9 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     }
     if (action === 'expand' || action === 'dock') { state.minimized = false; state.pipOnly = false; state.open = Boolean(state.video); paintShell(); emitState(); return snapshot(); }
     if (action === 'fullscreen') { toggleFullscreen(); return snapshot(); }
-    if (action === 'play') { userPaused = false; safePlay(mediaEl); return snapshot(); }
-    if (action === 'pause') { userPaused = true; try { if (mediaEl && !mediaEl.paused) mediaEl.pause(); } catch {} return snapshot(); }
-    if (action === 'toggle') { if (mediaEl) { if (mediaEl.paused) { userPaused = false; safePlay(mediaEl); } else { userPaused = true; try { mediaEl.pause(); } catch {} } } return snapshot(); }
+    if (action === 'play') { userPaused = false; safePlay(activePlaybackEl()); return snapshot(); }
+    if (action === 'pause') { userPaused = true; try { const t = activePlaybackEl(); if (t && !t.paused) t.pause(); } catch {} return snapshot(); }
+    if (action === 'toggle') { const t = activePlaybackEl(); if (t) { if (t.paused) { userPaused = false; safePlay(t); } else { userPaused = true; try { t.pause(); } catch {} } } return snapshot(); }
     if (action === 'next') { playNext(true); return snapshot(); }
     if (action === 'prev') { playPrev(); return snapshot(); }
     if (action === 'chatTogether') { state.chatTogether = Boolean(value); paintShell(); emitState(); return snapshot(); }
@@ -919,15 +1272,22 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
 
   function dispose() {
     disposed = true;
+    queueGen += 1;
     clearTimeout(duckTimer);
     clearTimeout(stallTimer);
     clearTimeout(hudTimer);
+    clearResumeTimers();
     releaseWakeLock();
     doc?.removeEventListener?.('sttts-sound', onSound);
     doc?.removeEventListener?.('visibilitychange', onVisibility);
     doc?.removeEventListener?.('fullscreenchange', onFsChange);
     win?.removeEventListener?.('keydown', onKeyDown);
+    win?.removeEventListener?.('blur', onBlur);
     close();
+    if (sharedAudioEl) {
+      try { sharedAudioEl.pause?.(); sharedAudioEl.removeAttribute('src'); sharedAudioEl.remove(); } catch {}
+      sharedAudioEl = null;
+    }
     root?.remove();
     root = null;
   }

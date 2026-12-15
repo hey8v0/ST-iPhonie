@@ -2028,7 +2028,10 @@ export class TTSBackend {
                 const raw = await res.text().catch(() => '');
                 let json = null;
                 try { json = JSON.parse(raw); } catch { /* non-json */ }
-                throw Error(json?.error || json?.msg || (res.status === 404 ? '伴侣后端未安装或版本过旧，请先安装/更新伴侣后端' : `伴侣后端错误（HTTP ${res.status}）`));
+                const fallback404 = this.companionState?.connected
+                    ? `当前伴侣后端（v${this.companionState.version || '旧版'}）暂不支持该接口，请到「设置 → 伴侣后端」一键更新，若刚更新过请重启一次酒馆`
+                    : '伴侣后端未安装或版本过旧，请先安装/更新伴侣后端';
+                throw Error(json?.error || json?.msg || (res.status === 404 ? fallback404 : `伴侣后端错误（HTTP ${res.status}）`));
             }
             if (responseType === 'blob') return await res.blob();
             const raw = await res.text();
