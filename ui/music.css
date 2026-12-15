@@ -1055,6 +1055,87 @@
   white-space:nowrap;
 }
 
+/* ---------- 10.5. Go Music / Companion Login Rows & Cookie Guide ---------- */
+.view[data-app=music] .list-row.go-login{
+  flex-direction:column;
+  align-items:stretch;
+  gap:8px;
+  padding:12px 14px;
+}
+.view[data-app=music] .go-login-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  min-width:0;
+}
+.view[data-app=music] .go-login-head strong{
+  font-size:15px;
+  font-weight:700;
+  color:var(--ink);
+}
+.view[data-app=music] .go-login-badge{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  font-size:12px;
+  line-height:1.2;
+  color:var(--ink2);
+  padding:3px 9px;
+  border-radius:999px;
+  background:var(--card2);
+  white-space:nowrap;
+}
+.view[data-app=music] .go-login-badge.is-on{
+  color:var(--accent-btn, var(--accent));
+  background:color-mix(in srgb, var(--accent-btn, var(--accent)) 14%, transparent);
+  font-weight:600;
+}
+.view[data-app=music] .go-login-badge.is-on::before{
+  content:"";
+  width:6px;
+  height:6px;
+  border-radius:50%;
+  background:currentColor;
+}
+.view[data-app=music] .list-row.go-login .go-tools{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:8px;
+  width:100%;
+  margin-left:0;
+  flex-wrap:wrap;
+}
+.view[data-app=music] .go-tools-main{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+}
+.view[data-app=music] .go-tools button.small{
+  min-height:34px;
+  padding:0 13px;
+  font-size:13px;
+  border-radius:999px;
+}
+.go-cookie-steps{
+  margin:0;
+  padding-left:18px;
+  font-size:12.5px;
+  line-height:1.6;
+  color:var(--ink2);
+  display:grid;
+  gap:6px;
+}
+.go-cookie-steps code{
+  font-size:11.5px;
+  padding:1px 5px;
+  border-radius:6px;
+  background:var(--card2);
+  color:var(--ink);
+}
+
 /* ---------- 11. Narrow Screen (320px Container Safety) ---------- */
 @media (max-width: 345px){
   .view[data-app=music] .music-now{padding:12px 11px 14px;border-radius:22px}

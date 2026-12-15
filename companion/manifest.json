@@ -1,7 +1,7 @@
 {
   "id": "st-iphonie-companion",
   "name": "ST-iPhonie Companion",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "protocolVersion": 1,
   "minNode": "18.0.0",
   "repoUrl": "https://github.com/hey8v0/ST-iPhonie-companion",

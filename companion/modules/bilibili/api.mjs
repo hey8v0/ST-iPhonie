@@ -211,7 +211,7 @@ export function createBiliApi({ session, cookies, fetcher = globalThis.fetch }) 
     try {
       const { json } = await fetchJson(url, { headers }, 12000, fetcher);
       const data = checkBiliCode(json, '读取 B 站推荐失败');
-      const items = (data?.item || []).filter(it => it && (it.bvid || it.id)).map(normalizeVideoItem);
+      const items = (data?.item || []).filter(it => it && it.bvid && (it.pic || it.cover)).map(normalizeVideoItem);
       if (items.length) return { tab: 'recommend', items };
     } catch {
       // Graceful fallback to popular feed if guest rcmd is rate-limited

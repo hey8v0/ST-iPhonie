@@ -17,16 +17,15 @@ const CAP_LABELS = Object.freeze({
 
 export function companionNote(state, health) {
   if (health?.connected) {
-    const names = (health.modules || []).map(m => CAP_LABELS[m.id] || m.name).slice(0, 3).join(' · ');
-    return `已连接 v${health.version}${names ? ' · ' + names : ''}`;
+    return health.version ? `已连接 · v${health.version}` : '已连接';
   }
-  if (state?.companion?.url) return '自定义独立地址 · 点此检测';
-  return '可选增强：B 站看视频、多平台音源与安全代理';
+  if (state?.companion?.url) return '自定义地址 · 点此检测';
+  return '未连接 · 点此安装或检测';
 }
 
 export function openCompanionSheet(ctx, { onChanged = () => {}, over = false } = {}) {
   const { api } = ctx;
-  const d = ctx.dialog('伴侣后端 · ST-iPhonie Companion', '', { over });
+  const d = ctx.dialog('伴侣后端', '', { over });
   let health = null;
   let storageStats = null;
   let busy = '';
@@ -55,7 +54,7 @@ export function openCompanionSheet(ctx, { onChanged = () => {}, over = false } =
             <span class="plate">${health.update?.installMode === 'git' ? 'Git 安装（可一键拉取）' : '文件夹安装'}</span>
           </div>
           ${modChips ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">${modChips}</div>` : ''}
-          ${health.update?.bundledNewer ? `<p class="hint" style="margin:8px 0 0">检测到本机 ST-iPhonie 扩展带有更新版伴侣后端 v${esc(health.update.bundledVersion)}，点下方「一键更新后端」即可原地升级。</p>` : ''}
+          ${health.update?.bundledNewer ? `<p class="hint" style="margin:8px 0 0">检测到本机扩展带有更新版伴侣后端 v${esc(health.update.bundledVersion)}，点下方「一键更新后端」即可原地升级。</p>` : ''}
           <div class="actions" style="margin-top:10px;justify-content:flex-start;flex-wrap:wrap">
             ${btn('comp-probe', icon('refresh') + '重新检测', 'secondary small', busy ? 'disabled' : '')}
             ${btn('comp-update', icon('download') + (busy === 'update' ? '正在更新…' : '一键更新后端'), hasUpdate ? 'primary small' : 'secondary small', busy ? 'disabled' : '')}

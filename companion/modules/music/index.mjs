@@ -10,6 +10,7 @@ import { createMiguAdapter } from './adapters/migu.mjs';
 import { createFiveSingAdapter } from './adapters/fivesing.mjs';
 import { createJamendoAdapter } from './adapters/jamendo.mjs';
 import { findSwitchCandidate } from './switch.mjs';
+import { createMusicQrLogin } from './qr-login.mjs';
 
 function parseExtra(raw) {
   if (!raw) return null;
@@ -39,6 +40,7 @@ export async function registerMusicModule(router, ctx) {
   const adapters = new Map(adapterList.map(a => [a.id, a]));
   const allIds = adapterList.map(a => a.id);
   const urlCache = new Map();
+  const qrLogin = createMusicQrLogin({ cookies: ctx.cookies, fetcher: ctx.fetcher });
 
   const ok = (json, data) => json({ code: 200, msg: 'ok', data });
   const maskCookieMap = map => Object.fromEntries(Object.entries(map || {}).map(([k, v]) => [k, v ? 'configured' : '']));
@@ -67,7 +69,7 @@ export async function registerMusicModule(router, ctx) {
 
   // ---------- System & Auth (Go-Music compatible) ----------
   router.get('/api/v1/system/qr_login/sources', ({ json }) => {
-    ok(json, ['bilibili']);
+    ok(json, ['netease', 'qq', 'bilibili']);
   });
 
   router.get('/api/v1/system/cookies', async ({ json }) => {
@@ -86,19 +88,25 @@ export async function registerMusicModule(router, ctx) {
   });
 
   router.post('/api/v1/system/qr_login/:way', async ({ params, json }) => {
-    if (params.way !== 'bilibili') throw createHttpError(400, `${params.way} 暂请通过 Cookie 登录（B 站支持直接扫码）`);
-    const bili = getBili();
-    if (!bili) throw createHttpError(503, 'B 站模块未就绪');
-    const qr = await bili.generateQr();
-    ok(json, { key: qr.qrcodeKey, url: qr.url, expires_at: qr.expiresAt });
+    if (params.way === 'bilibili') {
+      const bili = getBili();
+      if (!bili) throw createHttpError(503, 'B 站模块未就绪');
+      const qr = await bili.generateQr();
+      return ok(json, { key: qr.qrcodeKey, url: qr.url, expires_at: qr.expiresAt });
+    }
+    const qr = await qrLogin.generate(params.way);
+    ok(json, qr);
   });
 
   router.get('/api/v1/system/qr_login/:way', async ({ params, query, json }) => {
-    if (params.way !== 'bilibili') throw createHttpError(400, `${params.way} 不支持轮询扫码`);
-    const bili = getBili();
-    if (!bili) throw createHttpError(503, 'B 站模块未就绪');
-    const state = await bili.pollQr(query.key);
-    ok(json, { status: state.status, message: state.message });
+    if (params.way === 'bilibili') {
+      const bili = getBili();
+      if (!bili) throw createHttpError(503, 'B 站模块未就绪');
+      const state = await bili.pollQr(query.key);
+      return ok(json, { status: state.status, message: state.message });
+    }
+    const state = await qrLogin.poll(params.way, query.key);
+    ok(json, state);
   });
 
   // ---------- Search, Play URL, Stream, Switch, Lyric ----------
@@ -213,6 +221,7 @@ export async function registerMusicModule(router, ctx) {
     api: { platforms: allIds },
     dispose() {
       urlCache.clear();
+      qrLogin.clear();
     },
   };
 }

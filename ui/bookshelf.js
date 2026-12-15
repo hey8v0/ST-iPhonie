@@ -301,7 +301,7 @@ export function bookshelfApp(ctx) {
     const today = last ? todaySeconds(last.stats) : 0;
     const left = last ? readingLeft(last, last.stats) : null;
     const going = last && filter === ALL && !picking ? `<button type="button" class="bs-continue" data-read="${esc(last.id)}"><span class="bs-mini" style="--book-hue:${hue(last.title)}" data-cover="${esc(last.id)}"><b>${esc(last.title)}</b></span><span class="bs-go"><small>继续读</small><strong>${esc(last.title)}</strong><small>${esc(last.chapters[last.position?.chapter || 0]?.title || '')} · ${progress(last)}%${left ? ` · 还剩约 ${span(left)}` : ''}</small></span>${icon('next')}</button>${today ? `<p class="bs-today">今天在这本书上读了 ${span(today)}</p>` : ''}` : '';
-    const head = heading('书架', picking ? btn('pick-done', '完成', 'text-button') : (books.length ? btn('pick-start', icon('check') + '多选', 'text-button') + btn('online-books', icon('browser') + '书库', 'text-button') + btn('import', icon('add') + '导入', 'text-button') : btn('online-books', icon('browser') + '书库', 'text-button') + btn('import', icon('add') + '导入', 'text-button')), 'Bookshelf');
+    const head = heading('书架', picking ? btn('pick-done', '完成', 'text-button') : btn('shelf-menu', icon('more'), 'round-button', 'aria-label="书架操作"'), 'Bookshelf');
     v.draw(head + (books.length ? going + chips + `<div class="bs-shelves">${browsingShelf(inView())}</div>` : empty('书架还是空的', '支持 EPUB、TXT、Markdown、CBZ，也可以导入图片 ZIP 或打包好的多本书。', 'book'))
       + (picking ? `<div class="bs-pickbar"><span>${mark.size ? `选了 ${mark.size} 本` : '点书选择'}</span><div>${btn('pick-shelf', icon('layers') + '放进分类', 'chip-button', mark.size ? '' : 'disabled')}${btn('pick-delete', icon('trash') + '删除', 'chip-button danger', mark.size ? '' : 'disabled')}</div></div>` : ''));
     arrangeRack();
@@ -1142,7 +1142,17 @@ export function bookshelfApp(ctx) {
   });
   v.on('click', '[data-more]', el => more(el.dataset.more).catch(fail));
   v.on('click', '[data-shelf]', el => { filter = el.dataset.shelf; shelf().catch(fail); });
-  v.on('click', '[data-action]', el => ({import: importFiles, 'online-books': () => openOnlineBooksSheet(ctx, {onImportFile: file => runImport([file]).catch(fail)}), 'manage-categories':manageCategories, 'pick-start': () => { picking = 'pick'; mark.clear(); shelf().catch(fail); }, 'pick-done': () => { picking = null; mark.clear(); shelf().catch(fail); }, 'pick-shelf': shelfPicked, 'pick-delete': deletePicked, shelf: () => shelf().catch(fail)})[el.dataset.action]?.());
+  async function openShelfMenu() {
+    const picked = await menu(ctx, '书架', [
+      {key: 'import', label: '导入本地书籍', icon: 'add', note: 'EPUB / TXT / Markdown / CBZ / ZIP'},
+      {key: 'online-books', label: '在线书库', icon: 'browser', note: '公版书库与 OPDS 自建书源'},
+      books.length && {key: 'pick-start', label: '多选整理', icon: 'check', note: '批量放进分类或删除'},
+    ]);
+    if (picked === 'import') importFiles();
+    else if (picked === 'online-books') openOnlineBooksSheet(ctx, {onImportFile: file => runImport([file]).catch(fail)});
+    else if (picked === 'pick-start') { picking = 'pick'; mark.clear(); shelf().catch(fail); }
+  }
+  v.on('click', '[data-action]', el => ({'shelf-menu': () => openShelfMenu().catch(fail), import: importFiles, 'online-books': () => openOnlineBooksSheet(ctx, {onImportFile: file => runImport([file]).catch(fail)}), 'manage-categories':manageCategories, 'pick-start': () => { picking = 'pick'; mark.clear(); shelf().catch(fail); }, 'pick-done': () => { picking = null; mark.clear(); shelf().catch(fail); }, 'pick-shelf': shelfPicked, 'pick-delete': deletePicked, shelf: () => shelf().catch(fail)})[el.dataset.action]?.());
   v.back = () => { if (theater && !theater.closed) { theater.close(); return true; } if (!book && filter!==ALL && !picking) { filter=ALL; shelf().catch(fail); return true; } if (!book) return false; returnToShelf(); return true; }; v.refresh = () => { if (!book) shelf().catch(fail); }; v.edit = id => open(id).catch(fail);
   const dispose = v.dispose; v.dispose = () => { doc.removeEventListener('fullscreenchange',fullscreenChanged); leave(); art.dispose(); dispose(); };
   // A temporary system overlay hides the document without navigating away.

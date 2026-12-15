@@ -5,6 +5,7 @@
 import { btn, esc, field, menu, textArea } from './common.js';
 import { icon } from './icons.js';
 import { qrMatrix, qrSvg } from '../core/qr.js';
+import { saveFile } from '../download.js';
 import { companionBiliImage, companionBiliStream, formatDurationSec, formatPlayCount } from '../core/companion.js';
 import { openCompanionSheet } from './companion-settings.js';
 import { openShareWebSheet } from './web-share.js';
@@ -309,7 +310,7 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       autoPlay: wasPlaying,
       minimized,
     });
-    ctx.notify(minimized ? '已切到灵动纯音胶囊，收起小手机继续聊吧' : '已弹出 ST-iPhonie 浮窗陪看，可自由拖动到任意角落边看边 RP');
+    ctx.notify(minimized ? '已切到灵动纯音胶囊，收起小手机继续聊吧' : '已弹出悬浮小窗陪看，可自由拖动到任意角落边看边 RP');
   }
 
   async function openMorePlayerMenu() {
@@ -371,16 +372,23 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
         </div>`;
         return;
       }
-      const svg = qrUrl ? qrSvg(qrMatrix(qrUrl), 200) : '';
+      const qrSrc = qrUrl ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(qrSvg(qrUrl, { label: 'B 站登录二维码' })) : '';
       d.body.innerHTML = `<div class="group pad" style="text-align:center">
-        <div style="display:inline-flex;padding:10px;border-radius:14px;background:#fff;margin-bottom:8px">${svg || '<div style="width:180px;height:180px;display:grid;place-items:center;color:#666">加载中…</div>'}</div>
-        <p class="hint" style="margin:4px 0 8px">${esc(qrNote)}</p>
-        <div class="actions" style="justify-content:center">${btn('bili-qr-refresh', icon('refresh') + '刷新二维码', 'secondary small')}</div>
+        <div class="go-qr" style="margin-bottom:6px">${qrSrc
+          ? `<img src="${esc(qrSrc)}" alt="B 站登录二维码" style="width:196px;height:196px;image-rendering:pixelated;border-radius:12px;background:#fff;padding:6px;box-sizing:border-box">`
+          : '<div style="width:196px;height:196px;border-radius:12px;background:var(--card2);display:grid;place-items:center;color:var(--ink2);font-size:13px">加载中…</div>'}</div>
+        <p class="hint" style="margin:4px 0 8px" data-bili-qr-note>${esc(qrNote)}</p>
+        <div class="actions" style="justify-content:center;flex-wrap:wrap">
+          ${qrUrl ? btn('bili-qr-save', icon('download') + '存成图片', 'secondary small') : ''}
+          ${btn('bili-qr-refresh', icon('refresh') + '刷新二维码', 'secondary small')}
+        </div>
+        <p class="hint" style="margin:6px 0 0">单台手机可点「存成图片」，再到哔哩哔哩 App 扫一扫里选相册图片登录。</p>
       </div>
       <details class="tool-fold" style="margin-top:10px">
-        <summary>单台手机不方便扫码？手动粘贴 Cookie</summary>
+        <summary>不方便扫码？手动粘贴 Cookie（含获取教程）</summary>
         <div class="group pad" style="margin-top:6px">
-          ${field('B 站 Cookie（含 SESSDATA）', textArea('bili-manual-cookie', '', 'rows="3" placeholder="粘贴包含 SESSDATA=... 的 Cookie，仅存本机伴侣后端"'))}
+          ${field('B 站 Cookie（含 SESSDATA）', textArea('bili-manual-cookie', '', 'rows="3" placeholder="整段粘贴即可，例如 SESSDATA=...; bili_jct=...; DedeUserID=..."'))}
+          <p class="hint" style="margin:6px 0 8px;line-height:1.6"><strong>怎么获取：</strong><br>· <strong>电脑：</strong>浏览器打开 <code>bilibili.com</code> 并登录 → 按 <code>F12</code> 打开开发者工具 → 切到「网络 / Network」并刷新 → 点第一个请求 → 在右侧「请求标头」里找到 <code>Cookie</code>，复制整段贴进来。<br>· <strong>手机：</strong>用 Via / Alook / Kiwi 浏览器登录 <code>m.bilibili.com</code> → 在工具箱或地址栏脚本里复制当前站点 Cookie。<br>· 凭证仅保存在本机伴侣后端，小手机不上传也不显示。</p>
           <div class="actions" style="justify-content:flex-start">${btn('bili-cookie-save', '保存并验证登录', 'primary small')}</div>
         </div>
       </details>`;
@@ -403,7 +411,7 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
               stopPoll(); auth = { loggedIn: true, user: p.user || null };
               ctx.notify(`已登录 B 站：${auth.user?.name || ''}`); d.close(); favFolders = []; loadFeed({ reset: true });
             } else if (p.status === 'expired') { stopPoll(); renderDialog(); }
-            else { const pEl = d.body.querySelector('.hint'); if (pEl) pEl.textContent = qrNote; }
+            else { const pEl = d.body.querySelector('[data-bili-qr-note]'); if (pEl) pEl.textContent = qrNote; }
           } catch { /* retry */ }
         }, 2000);
       } catch (err) { qrNote = err.message || '申请二维码失败'; renderDialog(); }
@@ -412,6 +420,19 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
     d.body.addEventListener('click', async e => {
       const act = e.target.closest('[data-action]')?.dataset.action;
       if (act === 'bili-qr-refresh') startQr();
+      else if (act === 'bili-qr-save' && qrUrl) {
+        try {
+          const { size, dark } = qrMatrix(qrUrl), scale = 10, full = (size + 8) * scale;
+          const canvas = doc.createElement('canvas');
+          canvas.width = canvas.height = full;
+          const g = canvas.getContext('2d');
+          g.fillStyle = '#fff'; g.fillRect(0, 0, full, full);
+          g.fillStyle = '#000';
+          for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (dark[y][x]) g.fillRect((x + 4) * scale, (y + 4) * scale, scale, scale);
+          const blob = await new Promise((resolve, reject) => canvas.toBlob(b => b ? resolve(b) : reject(Error('生成二维码图片失败')), 'image/png'));
+          ctx.notify('存好了：' + await saveFile(doc, blob, 'B站登录二维码'));
+        } catch (err) { ctx.notify(err.message || '保存图片失败', { error: true }); }
+      }
       else if (act === 'bili-logout') {
         await api.companionRequest('/bilibili/auth/logout', { method: 'POST' });
         auth = { loggedIn: false, user: null }; favFolders = []; activeFolderId = '';

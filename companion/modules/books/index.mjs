@@ -64,9 +64,10 @@ export async function registerBooksModule(router, ctx) {
     if (!q) throw createHttpError(400, '请输入书名或作者');
 
     const jobs = [];
+    const errors = [];
     if (source === 'all' || source === 'gutenberg') {
       jobs.push((async () => {
-        const { json: g } = await fetchJson(`https://gutendex.com/books/?search=${encodeURIComponent(q)}`, {}, 12000, ctx.fetcher);
+        const { json: g } = await fetchJson(`https://gutendex.com/books/?search=${encodeURIComponent(q)}`, {}, 6000, ctx.fetcher);
         return (g?.results || []).slice(0, 15).map(b => {
           const fmts = b.formats || {};
           const formats = [];
@@ -86,13 +87,16 @@ export async function registerBooksModule(router, ctx) {
             formats,
           };
         }).filter(x => x.formats.length);
-      })().catch(() => []));
+      })().catch(err => {
+        errors.push({ source: 'gutenberg', message: err?.message || '连接超时' });
+        return [];
+      }));
     }
 
     if (source === 'all' || source === 'wikisource') {
       jobs.push((async () => {
-        const apiUrl = `https://zh.wikisource.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=10&format=json`;
-        const { json: w } = await fetchJson(apiUrl, {}, 10000, ctx.fetcher);
+        const apiUrl = `https://zh.wikisource.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=12&format=json`;
+        const { json: w } = await fetchJson(apiUrl, { headers: { 'User-Agent': 'ST-iPhonie-companion/1.0 (Bookshelf)' } }, 8000, ctx.fetcher);
         return (w?.query?.search || []).map(item => {
           const title = String(item.title || '');
           const rawUrl = `https://zh.wikisource.org/w/api.php?action=query&prop=extracts&explaintext=1&titles=${encodeURIComponent(title)}&format=json`;
@@ -107,11 +111,14 @@ export async function registerBooksModule(router, ctx) {
             formats: [{ ext: 'txt', mime: 'text/plain', url: rawUrl, kind: 'wikisource' }],
           };
         });
-      })().catch(() => []));
+      })().catch(err => {
+        errors.push({ source: 'wikisource', message: err?.message || '连接超时' });
+        return [];
+      }));
     }
 
     const items = (await Promise.all(jobs)).flat();
-    json({ ok: true, query: q, items });
+    json({ ok: true, query: q, items, errors });
   });
 
   // 2. Browse any OPDS 1.2 / 2.0 catalog (Calibre-Web, Komga, Kavita, self-hosted library)

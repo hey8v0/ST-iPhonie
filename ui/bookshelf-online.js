@@ -1,6 +1,6 @@
 // Bookshelf Online Library & OPDS Catalog sheet powered by ST-iPhonie Companion.
 // Built-in legal public-domain catalogs (Project Gutenberg & Chinese Wikisource) + generic OPDS 1.2/2.0 (Calibre-Web, Komga, Kavita, NAS).
-import { btn, esc, field, input } from './common.js';
+import { btn, esc, field, input, toggle } from './common.js';
 import { icon } from './icons.js';
 import { openCompanionSheet } from './companion-settings.js';
 
@@ -29,7 +29,7 @@ export function openOnlineBooksSheet(ctx, { onImportFile }) {
     }
     if (!health.connected || !health.capabilities?.includes('books')) {
       d.body.innerHTML = `<div class="group pad">
-        <p class="hint" style="margin:0 0 10px">在线书库需要安装可选的「ST-iPhonie 伴侣后端」来安全抓取公版名著或连接你的 OPDS / Calibre / Komga 书库。</p>
+        <p class="hint" style="margin:0 0 10px">在线书库需要安装可选的「伴侣后端」来抓取公版名著或连接你的 OPDS / Calibre / Komga 书库。</p>
         <div class="actions" style="justify-content:flex-start">
           ${btn('ob-setup', icon('chain') + '查看伴侣后端安装', 'primary small')}
           ${btn('ob-retry', icon('refresh') + '重新检测', 'secondary small')}
@@ -62,7 +62,7 @@ export function openOnlineBooksSheet(ctx, { onImportFile }) {
       d.body.innerHTML = seg + `<div class="group pad">
         <form data-ob-search style="display:flex;gap:6px;align-items:center">
           <input type="search" data-field="ob-q" value="${esc(query)}" placeholder="搜公版书（如 红楼梦、Sherlock Holmes、Pride）" style="flex:1;min-width:0;min-height:38px;padding:0 10px;border:1px solid var(--line);border-radius:10px;background:var(--card2);color:var(--ink)">
-          ${btn('ob-go', icon('search') + '搜索', 'primary small', 'type="submit"')}
+          <button type="submit" class="primary small" data-action="ob-go"${busy ? ' disabled' : ''}>${icon('search')}${busy ? '搜索中…' : '搜索'}</button>
         </form>
         <p class="hint" style="margin:6px 0 0">内置 Project Gutenberg（英文/多语种 EPUB）与中文维基文库（公版古籍/经典 TXT），下载后直接导入书架并可与角色共读。</p>
       </div>
@@ -87,8 +87,8 @@ export function openOnlineBooksSheet(ctx, { onImportFile }) {
 
     d.body.innerHTML = seg + `<div class="group pad">
       ${field('OPDS 书库地址（支持 Calibre-Web / Komga / Kavita / 标准 OPDS 1.2/2.0）', input('ob-opds-url', opdsUrl, 'url', 'placeholder="例如 https://standardebooks.org/feeds/opds 或 http://192.168.1.5:8083/opds"'))}
-      <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--ink2);margin:6px 0 8px"><input type="checkbox" data-field="ob-local"${allowLocal ? ' checked' : ''}>允许访问局域网 / 本机自建书库（如 NAS / Calibre）</label>
-      <div class="actions" style="justify-content:flex-start">
+      ${toggle('ob-local', '允许访问局域网 / 本机自建书库', allowLocal, '访问局域网或本机运行的 NAS、Calibre-Web、Komga、Kavita 等 OPDS 书库时打开。')}
+      <div class="actions" style="justify-content:flex-start;margin-top:8px">
         ${btn('ob-opds-load', busy ? '读取中…' : '读取书库目录', 'primary small', busy ? 'disabled' : '')}
         ${btn('ob-opds-sample', '试用 Standard Ebooks', 'secondary small')}
       </div>
@@ -97,12 +97,20 @@ export function openOnlineBooksSheet(ctx, { onImportFile }) {
   }
 
   async function doSearch() {
-    if (!query.trim()) return;
-    busy = true; note = ''; paint();
+    if (busy) return;
+    const raw = d.body.querySelector('[data-field=ob-q]')?.value;
+    if (typeof raw === 'string') query = raw;
+    if (!query.trim()) { ctx.notify('请先输入书名或作者', { error: true }); return; }
+    busy = true; note = ''; items = []; paint();
     try {
-      const res = await api.companionRequest('/books/search', { params: { q: query.trim() } });
+      const res = await api.companionRequest('/books/search', { params: { q: query.trim() }, timeoutMs: 20000 });
       items = Array.isArray(res?.items) ? res.items : [];
-      if (!items.length) note = '没有找到匹配的公版书籍，可以换个关键词或在 OPDS 页接入自己的书库。';
+      const errs = Array.isArray(res?.errors) ? res.errors : [];
+      if (!items.length) {
+        note = errs.length >= 2
+          ? '暂时连不上海外公版书库（网络超时或受限），可切换到「OPDS / 自建书源」接入本地 Calibre / Komga。'
+          : '没有找到匹配的公版书籍，可以换个关键词或在 OPDS 页接入自己的书库。';
+      }
     } catch (err) {
       note = err.message || '搜索失败';
     } finally { busy = false; paint(); }
@@ -159,6 +167,7 @@ export function openOnlineBooksSheet(ctx, { onImportFile }) {
     if (!btnEl) return;
     const act = btnEl.dataset.action;
     if (act === 'ob-setup') openCompanionSheet(ctx, { over: true, onChanged: h => { health = h; paint(); } });
+    else if (act === 'ob-go') { e.preventDefault(); await doSearch(); }
     else if (act === 'ob-retry') { health = await api.companionHealth({ force: true }).catch(() => ({ connected: false })); paint(); }
     else if (act === 'ob-tab') { tab = btnEl.dataset.tab || 'public'; note = ''; paint(); }
     else if (act === 'ob-dl') {

@@ -16,6 +16,11 @@ export const BILI_IMAGE_HOSTS = Object.freeze([
   '*.hdslb.com',
   '*.bilibili.com',
   '*.biliimg.com',
+  '*.biliimg.cn',
+  '*.bilivideo.com',
+  '*.biligame.com',
+  '*.bilicomic.com',
+  '*.acgvideo.com',
 ]);
 
 export async function proxyBiliMedia({ req, res, targetUrl, contentType = 'video/mp4', fetcher = globalThis.fetch }) {
