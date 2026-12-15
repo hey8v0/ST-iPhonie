@@ -1,3 +1,4 @@
+import { createBiliFullscreen } from './core/bili-fullscreen.js';
 // ST-iPhonie Original Floating PiP Card & Dynamic Audio Capsule on outer SillyTavern page.
 // Draggable anywhere on screen, inherits ST-iPhonie's own theme palette (no third-party pink clone look),
 // collapses to compact PiP or Dynamic Capsule so SillyTavern RP stays completely unobstructed.
@@ -88,7 +89,6 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
   };
 
   const isJsdom = () => /jsdom/i.test(String(win?.navigator?.userAgent || ''));
-  const isMobileLike = () => Boolean((win?.innerWidth || 999) <= 900 || win?.matchMedia?.('(pointer: coarse)')?.matches);
   const safePlay = el => { try { Promise.resolve(el?.play?.()).catch(() => {}); } catch {} };
   const clearResumeTimers = () => { for (const id of resumeTimers.splice(0)) clearTimeout(id); };
   const activePlaybackEl = () => (bgAudioActive && sharedAudioEl ? sharedAudioEl : mediaEl);
@@ -162,47 +162,14 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     if (scrubEl && dur > 0) scrubEl.value = String(Math.max(0, Math.min(1000, Math.round((cur / dur) * 1000))));
   }
 
-  function exitFullscreen() {
-    const wasPseudo = state.pseudoFs;
-    state.pseudoFs = false;
-    state.landscapeFs = false;
-    try {
-      if (doc?.fullscreenElement) doc.exitFullscreen?.().catch?.(() => {});
-    } catch {}
-    try { win?.screen?.orientation?.unlock?.(); } catch {}
-    if (wasPseudo) paintShell();
-  }
-
-  async function toggleFullscreen() {
-    if (!root || state.audioOnly) return;
-    const wrap = root.querySelector('.st-bili-video-wrap');
-    const vid = wrap?.querySelector('video');
-    if (!wrap || !vid) return;
-    if (doc?.fullscreenElement || state.pseudoFs) {
-      exitFullscreen();
-      return;
-    }
-    const mobile = isMobileLike();
-    // iOS Safari native video fullscreen (auto landscape support)
-    if (!wrap.requestFullscreen && typeof vid.webkitEnterFullscreen === 'function') {
-      try { vid.webkitEnterFullscreen(); return; } catch {}
-    }
-    if (typeof wrap.requestFullscreen === 'function') {
-      try {
-        await wrap.requestFullscreen();
-        if (mobile) win?.screen?.orientation?.lock?.('landscape')?.catch?.(() => {});
-        return;
-      } catch {
-        // Fall through to CSS pseudo-fullscreen (landscape on portrait mobile)
-      }
-    }
-    state.pseudoFs = true;
-    state.landscapeFs = Boolean(mobile && (win?.innerHeight || 0) > (win?.innerWidth || 0));
-    state.pipOnly = false;
-    state.minimized = false;
-    state.drawerOpen = false;
-    paintShell();
-  }
+  const fullscreen = createBiliFullscreen({
+    win, doc, showHud: showVideoHud, getFrame: () => root?.querySelector('.st-bili-video-wrap'),
+    onFallback(on, landscape) {
+      state.pseudoFs = on;
+      state.landscapeFs = landscape;
+      paintShell();
+    },
+  });
 
   function syncPrompt() {
     const text = biliWatchingPrompt(state);
@@ -455,13 +422,8 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
       }
     }
   };
-  const onFsChange = () => {
-    if (!doc?.fullscreenElement) {
-      try { win?.screen?.orientation?.unlock?.(); } catch {}
-    }
-  };
   const onKeyDown = e => {
-    if (e.key === 'Escape' && state.pseudoFs) exitFullscreen();
+    if (e.key === 'Escape' && state.pseudoFs) fullscreen.exit();
   };
   const onSound = () => {
     const t = activePlaybackEl();
@@ -472,7 +434,6 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
   };
   doc?.addEventListener?.('sttts-sound', onSound);
   doc?.addEventListener?.('visibilitychange', onVisibility);
-  doc?.addEventListener?.('fullscreenchange', onFsChange);
   win?.addEventListener?.('keydown', onKeyDown);
   win?.addEventListener?.('blur', onBlur);
 
@@ -583,6 +544,7 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
 
   function mountMedia(seekSec = 0, autoPlay = true, { audioFallback = false } = {}) {
     if (!root || !state.video) return;
+    fullscreen.exit();
     const stage = root.querySelector('[data-bili-stage]');
     if (!stage) return;
     const page = currentPage();
@@ -637,6 +599,7 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     }
 
     stage.innerHTML = `<div class="st-bili-video-wrap is-hud-on" data-bili-video-drag>
+      <div data-bili-plane>
       <video class="st-bili-video-el" playsinline webkit-playsinline preload="metadata"${cover ? ` poster="${esc(cover)}"` : ''} src="${esc(src)}"></video>
       <div class="st-bili-dm-layer" data-bili-dm${state.danmaku ? '' : ' hidden'}></div>
       <div class="st-bili-vid-hud">
@@ -646,6 +609,7 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
             <button type="button" class="st-bili-hud-btn" data-bili-act="expand" title="展开控制栏" aria-label="展开控制栏">${hudIcon('expand')}</button>
             <button type="button" class="st-bili-hud-btn" data-bili-act="close" title="关闭" aria-label="关闭">${hudIcon('close')}</button>
           </div>
+          <button type="button" class="st-bili-fs-exit" data-bili-act="rotate-fs" data-bili-rotate>切竖屏</button>
           <button type="button" class="st-bili-fs-exit" data-bili-act="exit-fs" aria-label="退出全屏">退出全屏</button>
         </div>
         <button type="button" class="st-bili-hud-center" data-bili-act="hud-toggle-play" aria-label="${autoPlay ? '暂停' : '播放'}">${hudIcon(autoPlay ? 'pause' : 'play')}</button>
@@ -664,6 +628,7 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
             </div>
           </div>
         </div>
+      </div>
       </div>
     </div>`;
     mediaEl = stage.querySelector('video');
@@ -963,6 +928,20 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     </div>`;
   }
 
+  function resizePicture(width, left, top) {
+    const vw = win.innerWidth, vh = win.innerHeight;
+    const limit = Math.min(vw - 16, (vh - 16) * 16 / 9);
+    const size = Math.max(1, Math.min(limit, Math.max(188, width)));
+    root.style.setProperty('--pip-width', Math.round(size) + 'px');
+    state.pos = {
+      x: Math.round(Math.max(6, Math.min(vw - size - 8, left))),
+      y: Math.round(Math.max(6, Math.min(vh - size * 9 / 16 - 8, top))),
+    };
+    root.style.left = state.pos.x + 'px';
+    root.style.top = state.pos.y + 'px';
+    root.style.transform = 'none';
+  }
+
   function clampPosition() {
     if (!root || state.pos.x === null || state.pos.y === null) return;
     const vw = win?.innerWidth || 400;
@@ -970,7 +949,7 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     const rect = root.getBoundingClientRect();
     const w = rect.width || (state.minimized ? 340 : 360);
     const left = Math.max(6, Math.min(Math.max(6, vw - w - 6), state.pos.x));
-    const top = Math.max(6, Math.min(Math.max(6, vh - 68), state.pos.y));
+    const top = Math.max(6, Math.min(vh - (state.pipOnly ? rect.height + 6 : 68), state.pos.y));
     state.pos = { x: Math.round(left), y: Math.round(top) };
     root.style.left = `${state.pos.x}px`;
     root.style.top = `${state.pos.y}px`;
@@ -1022,6 +1001,10 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     if (state.drawerOpen) paintSubPanel();
   }
 
+  function handleResize() {
+    if (root && state.open && !fullscreen.active) clampPosition();
+  }
+
   function ensureDom() {
     if (root || !doc?.body) return;
     root = doc.createElement('section');
@@ -1049,6 +1032,7 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
           <button type="button" class="st-bili-hbtn" data-bili-act="close" title="关闭">✕</button>
         </header>
         <div class="st-bili-stage" data-bili-stage></div>
+        <button type="button" class="st-bili-grip" data-bili-resize title="左右拖动调整大小" aria-label="调整浮窗大小"></button>
         <div class="st-bili-deck">
           <button type="button" class="st-bili-pill" data-bili-act="toggle-audio">纯音听</button>
           <button type="button" class="st-bili-pill" data-bili-act="toggle-chat">陪聊感知</button>
@@ -1064,7 +1048,16 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
         </div>
       </div>`;
 
+    win.addEventListener('resize', handleResize);
+    root.querySelector('[data-bili-resize]').addEventListener('keydown', e => {
+      if (!['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+      e.preventDefault();
+      const rect = root.getBoundingClientRect();
+      resizePicture(rect.width + (e.key === 'ArrowRight' ? 24 : -24), rect.left, rect.top);
+    });
+    let dragged = false;
     root.addEventListener('click', e => {
+      if (dragged && e.detail) { dragged = false; return; }
       const btn = e.target.closest('[data-bili-act]');
       if (!btn) {
         const wrap = e.target.closest('.st-bili-video-wrap');
@@ -1099,8 +1092,9 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
         state.pipOnly = false;
         paintShell();
         emitState();
-      } else if (act === 'fullscreen') { toggleFullscreen(); showVideoHud(true); }
-      else if (act === 'exit-fs') exitFullscreen();
+      } else if (act === 'fullscreen') { fullscreen.toggle(); showVideoHud(true); }
+      else if (act === 'rotate-fs') fullscreen.rotate();
+      else if (act === 'exit-fs') fullscreen.exit();
       else if (act === 'to-phone') {
         if (state.audioOnly) { state.minimized = true; state.pipOnly = false; }
         else { state.pipOnly = true; state.minimized = false; state.drawerOpen = false; }
@@ -1161,39 +1155,50 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
       }
     });
 
-    // Free-drag positioning for PiP Card header, Dynamic Capsule, and pure-video mini PiP frame
+    // One pointer moves the window, the side grip or a second pointer resizes it.
+    const points = new Map();
+    let anchor = null;
+    const distance = () => {
+      const [a, b] = points.values();
+      return Math.hypot(a.x - b.x, a.y - b.y);
+    };
     root.addEventListener('pointerdown', e => {
-      if (state.pseudoFs) return;
-      const handle = e.target.closest('[data-bili-drag]') || (state.pipOnly ? e.target.closest('[data-bili-video-drag]') : null);
-      if (!handle || e.target.closest('button')) return;
-      const rect = root.getBoundingClientRect();
-      const ox = e.clientX - rect.left;
-      const oy = e.clientY - rect.top;
-      const startX = e.clientX;
-      const startY = e.clientY;
-      let moved = false;
-      const onMove = ev => {
-        if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 6) return;
-        moved = true;
-        const vw = win?.innerWidth || 400;
-        const vh = win?.innerHeight || 700;
-        const left = Math.max(6, Math.min(vw - rect.width - 6, ev.clientX - ox));
-        const top = Math.max(6, Math.min(vh - Math.min(rect.height, 80) - 6, ev.clientY - oy));
-        state.pos = { x: Math.round(left), y: Math.round(top) };
-        root.style.left = `${state.pos.x}px`;
-        root.style.top = `${state.pos.y}px`;
-        root.style.transform = 'none';
-      };
-      const onUp = () => {
-        win.removeEventListener('pointermove', onMove);
-        win.removeEventListener('pointerup', onUp);
-        win.removeEventListener('pointercancel', onUp);
-        if (moved) root.dataset.dragged = '1';
-      };
-      win.addEventListener('pointermove', onMove);
-      win.addEventListener('pointerup', onUp);
-      win.addEventListener('pointercancel', onUp);
+      if (!points.size) dragged = false;
+      if (fullscreen.active || e.button > 0 || points.size >= 2) return;
+      const grip = e.target.closest('[data-bili-resize]');
+      const handle = e.target.closest('[data-bili-drag]') || (state.pipOnly && e.target.closest('[data-bili-video-drag]'));
+      if (!grip && (!handle || e.target.closest('button,input'))) return;
+      if (points.size && !state.pipOnly) return;
+      points.set(e.pointerId, {x: e.clientX, y: e.clientY});
+      e.target.setPointerCapture?.(e.pointerId);
+      anchor = {rect: root.getBoundingClientRect(), x: e.clientX, y: e.clientY,
+        resizing: Boolean(grip), pinch: points.size === 2 ? distance() : 0};
     });
+    root.addEventListener('pointermove', e => {
+      if (!anchor || !points.has(e.pointerId) || fullscreen.active) return;
+      const {rect, x, y, resizing, pinch} = anchor;
+      const dx = e.clientX - x, dy = e.clientY - y;
+      points.set(e.pointerId, {x: e.clientX, y: e.clientY});
+      if (!dragged && Math.hypot(dx, dy) < 4 && !pinch) return;
+      dragged = true;
+      if (resizing || pinch) {
+        const delta = pinch ? distance() - pinch : dx;
+        resizePicture(rect.width + delta, rect.left - (pinch ? delta / 2 : 0), rect.top - (pinch ? delta * 9 / 32 : 0));
+      } else {
+        const left = Math.max(6, Math.min(win.innerWidth - rect.width - 6, rect.left + dx));
+        const height = state.pipOnly ? rect.height : Math.min(rect.height, 80);
+        const top = Math.max(6, Math.min(win.innerHeight - height - 6, rect.top + dy));
+        state.pos = {x: Math.round(left), y: Math.round(top)};
+        root.style.left = state.pos.x + 'px';
+        root.style.top = state.pos.y + 'px';
+        root.style.transform = 'none';
+      }
+    });
+    const release = e => {
+      if (!points.delete(e.pointerId)) return;
+      anchor = null;
+    };
+    for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) root.addEventListener(name, release);
 
     doc.body.appendChild(root);
   }
@@ -1239,7 +1244,7 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
   }
 
   function close() {
-    exitFullscreen();
+    fullscreen.exit();
     queueGen += 1;
     state.open = false;
     state.playing = false;
@@ -1260,7 +1265,7 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
       paintShell(); emitState(); return snapshot();
     }
     if (action === 'expand' || action === 'dock') { state.minimized = false; state.pipOnly = false; state.open = Boolean(state.video); paintShell(); emitState(); return snapshot(); }
-    if (action === 'fullscreen') { toggleFullscreen(); return snapshot(); }
+    if (action === 'fullscreen') { fullscreen.toggle(); return snapshot(); }
     if (action === 'play') { userPaused = false; safePlay(activePlaybackEl()); return snapshot(); }
     if (action === 'pause') { userPaused = true; try { const t = activePlaybackEl(); if (t && !t.paused) t.pause(); } catch {} return snapshot(); }
     if (action === 'toggle') { const t = activePlaybackEl(); if (t) { if (t.paused) { userPaused = false; safePlay(t); } else { userPaused = true; try { t.pause(); } catch {} } } return snapshot(); }
@@ -1280,7 +1285,7 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     releaseWakeLock();
     doc?.removeEventListener?.('sttts-sound', onSound);
     doc?.removeEventListener?.('visibilitychange', onVisibility);
-    doc?.removeEventListener?.('fullscreenchange', onFsChange);
+    win?.removeEventListener?.('resize', handleResize);
     win?.removeEventListener?.('keydown', onKeyDown);
     win?.removeEventListener?.('blur', onBlur);
     close();

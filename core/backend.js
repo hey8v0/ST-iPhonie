@@ -68,7 +68,7 @@ import { NovelAIClient, relayUrl, FISH_PATHS, NAI_MODELS, NAI_MODEL_NAMES, NAI_S
 import { PIC_TAG_FORMAT, DEFAULT_DRAW_RULE, DRAW_COUNT_MAX, drawCast, defaultDraw, normalizeVibeSettings, applyImageConnection, tavernPicture } from './draw.js';
 import { normalizeBubbleSet, normalizeBubbleSets, normalizeBubbleOf, BUBBLE_LIMITS } from './bubble-css.js';
 import { normalizeStickers, defaultChat, normalizeChatPreset, normalizeContact, validateChatPreset, validateContact, chatContacts, inSpace, activeSpace, validChatSave, roleInSpace, buildChatRequest, activeChatPreset, normalizeVoiceText, normalizeProfile , normalizeAvatars, normalizeNames, normalizeProactive, normalizeRoleStickers, normalizeBgOf, normalizeStatusOf, normalizePeeked, normalizeQuickReactions } from './chat.js';
-import { normalizeWebSearch } from './web-share.js';
+import { normalizeWebSearch, publicWebUrl } from './web-share.js';
 import { normalizePets } from './pets.js';
 import { ChatStore, money, currentDm, searchThreads } from './chats.js';
 import { DrawQueue } from './draw-queue.js';
@@ -1874,21 +1874,31 @@ export class TTSBackend {
         return saved;
     }
     embedReady() { return embedReady(this.settings.embed); }
-    /** Vectors for texts with the 向量模型 (draft: options not saved yet, for 测试连接). */
+    /** Read a public page with the connected companion, falling back to the built-in reader. */
     async visitWeb(url, options = {}) {
         this.assertOpen();
-        let html = '';
-        try {
-            html = await fetchWebHtml(url, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal, timeoutMs: options?.timeoutMs });
-        } catch (err) {
-            if (options?.signal?.aborted) throw err;
-            if (this.companionState?.connected && this.companionState.capabilities?.includes('proxy.fetch')) {
-                const res = await this.companionRequest('/proxy/fetch', { method: 'POST', body: { url }, timeoutMs: options?.timeoutMs || 14000 }).catch(() => null);
-                if (res?.text) html = String(res.text);
+        const target = publicWebUrl(url, { publicOnly: true });
+        if (!target) throw Error('只能读取公开的 HTTP / HTTPS 网页地址');
+        const { signal, timeoutMs } = options;
+        let doc;
+        if (this.companionState?.connected && this.companionState.capabilities?.includes('proxy.fetch')) {
+            try {
+                const res = await this.companionRequest('/proxy/fetch', {
+                    method: 'POST', body: { url: target.href }, timeoutMs: timeoutMs || 14000, signal,
+                });
+                const finalUrl = publicWebUrl(res?.finalUrl || target.href, { publicOnly: true });
+                if (finalUrl && res?.ok !== false && res?.text?.trim()) {
+                    doc = parseWebDocument(res.text, finalUrl.href);
+                }
+            } catch (err) {
+                if (signal?.aborted) throw err;
             }
-            if (!html) throw err;
         }
-        const doc = parseWebDocument(html, url);
+        if (signal?.aborted) throw Error('已取消加载');
+        if (!doc) {
+            const html = await fetchWebHtml(target.href, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal, timeoutMs });
+            doc = parseWebDocument(html, target.href);
+        }
         if (options?.withTranscript && doc.media?.kind === 'youtube') {
             doc.captions = await fetchVideoTranscript(doc.media.videoId, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal });
         }
@@ -2004,7 +2014,7 @@ export class TTSBackend {
         this.emit('companion', { health: true });
         return clone(this.companionState);
     }
-    async companionRequest(routePath, { method = 'GET', params = null, body = undefined, timeoutMs = 18000, responseType = 'json' } = {}) {
+    async companionRequest(routePath, { method = 'GET', params = null, body = undefined, timeoutMs = 18000, responseType = 'json', signal } = {}) {
         this.assertOpen();
         const cfg = this.settings.companion;
         const same = isSameOriginCompanion(cfg);
@@ -2020,6 +2030,9 @@ export class TTSBackend {
             init.body = typeof body === 'string' ? body : JSON.stringify(body);
         }
         const controller = new AbortController();
+        const cancel = () => controller.abort(Error('已取消加载'));
+        if (signal?.aborted) throw Error('已取消加载');
+        signal?.addEventListener?.('abort', cancel, { once: true });
         const timer = setTimeout(() => controller.abort(Error('请求伴侣后端超时')), timeoutMs);
         init.signal = controller.signal;
         try {
@@ -2041,6 +2054,7 @@ export class TTSBackend {
             return json;
         } finally {
             clearTimeout(timer);
+            signal?.removeEventListener?.('abort', cancel);
         }
     }
     async companionUpdate({ action = 'update', prefer = 'auto' } = {}) {

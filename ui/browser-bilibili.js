@@ -1,3 +1,4 @@
+import { createBiliFullscreen } from '../core/bili-fullscreen.js';
 // ST-iPhonie Original Pocket Theater ("放映室 · B 站") inside Browser App.
 // Distinct ST-iPhonie visual language: theme-native palette, featured hero + 2-column magazine grid,
 // inset cinema player with segmented [画面 | 纯音听] deck, 3-tab [详情与选集 | 讨论区 | 接下来看],
@@ -28,7 +29,9 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
   let activeTab = 'recommend';
   let searchQuery = '';
   let feedItems = [];
-  let feedPage = 1;
+  let feedPage = 1, feedRequest = 0, commentRequest = 0;
+  let feedTop = 0;
+  const positions = new Map();
   let feedHasMore = false;
   let feedLoading = false;
   let feedError = '';
@@ -46,7 +49,6 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
   let queueShuffled = false;
   let queueGen = 0;
   let userPaused = false;
-  let pseudoFs = false;
   let hudTimer = null;
   let scrubbing = false;
   let lastBlurAt = 0;
@@ -82,7 +84,6 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
 
   const win = ctx.win || globalThis.window;
   const isJsdom = () => /jsdom/i.test(String(win?.navigator?.userAgent || ''));
-  const isMobileLike = () => Boolean((win?.innerWidth || 999) <= 900 || win?.matchMedia?.('(pointer: coarse)')?.matches);
   const safePlay = el => { try { return Promise.resolve(el?.play?.()).catch(() => {}); } catch { return Promise.resolve(); } };
   const clearResumeTimers = () => {
     for (const id of resumeTimers.splice(0)) clearTimeout(id);
@@ -126,45 +127,12 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
     if (scrubEl && dur > 0) scrubEl.value = String(Math.max(0, Math.min(1000, Math.round((cur / dur) * 1000))));
   }
 
-  function exitPhoneFullscreen() {
-    pseudoFs = false;
-    container.querySelector('.bili-cinema-frame')?.classList.remove('is-pseudo-fs', 'is-landscape-fs');
-    try {
-      if (doc.fullscreenElement) doc.exitFullscreen?.().catch?.(() => {});
-    } catch {}
-    try { win?.screen?.orientation?.unlock?.(); } catch {}
-  }
-
-  async function togglePhoneFullscreen() {
-    const frame = container.querySelector('.bili-cinema-frame');
-    const vid = frame?.querySelector('video');
-    if (!frame || !vid) return;
-    const inNativeFs = Boolean(doc.fullscreenElement);
-    if (inNativeFs || pseudoFs) {
-      exitPhoneFullscreen();
-      return;
-    }
-    const mobile = isMobileLike();
-    // iOS Safari native video fullscreen (auto-supports landscape rotation)
-    if (!frame.requestFullscreen && typeof vid.webkitEnterFullscreen === 'function') {
-      try { vid.webkitEnterFullscreen(); return; } catch {}
-    }
-    if (typeof frame.requestFullscreen === 'function') {
-      try {
-        await frame.requestFullscreen();
-        if (mobile) win?.screen?.orientation?.lock?.('landscape')?.catch?.(() => {});
-        return;
-      } catch {
-        // Fall through to CSS landscape/full pseudo-fullscreen when iframe/WebView blocks Fullscreen API
-      }
-    }
-    pseudoFs = true;
-    frame.classList.add('is-pseudo-fs');
-    if (mobile && (win?.innerHeight || 0) > (win?.innerWidth || 0)) {
-      frame.classList.add('is-landscape-fs');
-    }
-    showHud(true);
-  }
+  const fullscreen = createBiliFullscreen({
+    win, doc, showHud, getFrame: () => container.querySelector('[data-bili-frame]'),
+    onFallback(on) {
+      container.querySelector('[data-bili-frame]')?.classList.toggle('is-pseudo-fs', on);
+    },
+  });
 
   function buildCurrentStreamSrc(mode) {
     if (!video) return '';
@@ -364,17 +332,11 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       }
     }
   }
-  function onFullscreenChange() {
-    if (!doc.fullscreenElement) {
-      try { win?.screen?.orientation?.unlock?.(); } catch {}
-    }
-  }
   doc.addEventListener?.('visibilitychange', onVisibilityChange);
-  doc.addEventListener?.('fullscreenchange', onFullscreenChange);
   win?.addEventListener?.('blur', onBlur);
 
   function stopMedia({ preserveAudioEl = false } = {}) {
-    exitPhoneFullscreen();
+    fullscreen.exit();
     clearTimeout(stallTimer); stallTimer = null;
     clearTimeout(hudTimer); hudTimer = null;
     clearResumeTimers();
@@ -412,13 +374,21 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
 
   async function loadFeed({ reset = true } = {}) {
     if (!health?.connected) { paint(); return; }
-    if (reset) { feedPage = 1; feedItems = []; feedError = ''; }
+    if (!reset && (feedLoading || !feedHasMore)) return;
+    const request = ++feedRequest;
+    if (reset) { feedTop = 0; feedPage = 1; feedItems = []; feedError = ''; }
+    const page = reset ? 1 : feedPage + 1;
     feedLoading = true;
-    paint();
+    if (reset) paint();
+    else {
+      const more = container.querySelector('[data-action=bili-more]');
+      if (more) { more.disabled = true; more.textContent = '加载中…'; }
+    }
     try {
       let res;
       if (searchQuery.trim()) {
-        res = await api.companionRequest('/bilibili/search', { params: { q: searchQuery.trim(), page: feedPage } });
+        res = await api.companionRequest('/bilibili/search', { params: { q: searchQuery.trim(), page } });
+        if (disposed || request !== feedRequest) return;
         if (res.directVideo && reset) {
           feedLoading = false;
           await openVideo(res.directVideo);
@@ -430,34 +400,52 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
         }
         if (!favFolders.length || reset) {
           const fRes = await api.companionRequest('/bilibili/favorites/folders');
+          if (disposed || request !== feedRequest) return;
           favFolders = Array.isArray(fRes?.folders) ? fRes.folders : [];
           if (!activeFolderId || !favFolders.some(f => f.id === activeFolderId)) activeFolderId = favFolders[0]?.id || '';
         }
         if (!activeFolderId) {
           feedLoading = false; feedItems = []; feedHasMore = false; paint(); return;
         }
-        res = await api.companionRequest('/bilibili/favorites/list', { params: { media_id: activeFolderId, page: feedPage, ps: 20 } });
+        res = await api.companionRequest('/bilibili/favorites/list', { params: { media_id: activeFolderId, page, ps: 20 } });
       } else if (activeTab === 'bangumi') {
-        res = await api.companionRequest('/bilibili/bangumi/list', { params: { page: feedPage } });
+        res = await api.companionRequest('/bilibili/bangumi/list', { params: { page } });
       } else if (activeTab === 'live') {
-        res = await api.companionRequest('/bilibili/live/list', { params: { page: feedPage } });
+        res = await api.companionRequest('/bilibili/live/list', { params: { page } });
       } else {
-        res = await api.companionRequest('/bilibili/feed', { params: { tab: activeTab, page: feedPage } });
+        res = await api.companionRequest('/bilibili/feed', { params: { tab: activeTab, page } });
       }
-      if (disposed) return;
+      if (disposed || request !== feedRequest) return;
+      feedPage = page;
       const list = Array.isArray(res?.items) ? res.items : [];
       feedItems = reset ? list : [...feedItems, ...list];
       feedHasMore = Boolean(res?.hasMore) || activeTab === 'recommend';
       feedError = '';
     } catch (err) {
-      if (!disposed) feedError = err.message || '加载失败';
+      if (!disposed && request === feedRequest) {
+        feedError = err.message || '加载失败';
+        if (!reset) ctx.notify(feedError, {error: true});
+      }
     } finally {
-      if (!disposed) { feedLoading = false; paint(); }
+      if (!disposed && request === feedRequest) {
+        feedLoading = false;
+        if (viewMode === 'feed') {
+          if (!reset) feedTop = container.querySelector('[data-bili-feed]')?.scrollTop ?? feedTop;
+          paint();
+        }
+      }
     }
   }
 
   async function loadComments({ sort = comments.sort, page = 1 } = {}) {
     if (!video) return;
+    if (comments.loading && sort === comments.sort) return;
+    const request = ++commentRequest;
+    if (sort !== comments.sort) {
+      comments.items = [];
+      const pane = container.querySelector('[data-bili-details]');
+      if (pane) pane.scrollTop = 0;
+    }
     comments.loading = true;
     comments.sort = sort;
     paintVideoSub();
@@ -466,7 +454,7 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       const res = await api.companionRequest('/bilibili/comments', {
         params: { bvid: video.bvid || '', aid: video.aid || '', sort, page, ...(cursor ? { cursor } : {}) },
       });
-      if (disposed) return;
+      if (disposed || request !== commentRequest) return;
       const items = Array.isArray(res?.items) ? res.items : [];
       comments = {
         items: page === 1 ? items : [...comments.items, ...items],
@@ -480,6 +468,7 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
         error: '',
       };
     } catch (err) {
+      if (request !== commentRequest) return;
       if (!disposed) { comments.loading = false; comments.error = err.message || '加载评论失败'; }
     }
     if (!disposed) paintVideoSub();
@@ -600,11 +589,13 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
     }
 
     stage.innerHTML = `<div class="bili-cinema-frame is-hud-on" data-bili-frame>
+      <div data-bili-plane>
       <video class="bili-video-el" playsinline webkit-playsinline preload="metadata"${cover ? ` poster="${esc(cover)}"` : ''} src="${esc(src)}"></video>
       <div class="bili-dm-layer" data-bili-dm-layer${danmakuOn ? '' : ' hidden'}></div>
       <div class="bili-vid-hud" data-bili-hud>
         <div class="bili-hud-top">
           <span class="bili-hud-title">${esc(video.title || '')}</span>
+          <button type="button" class="bili-fs-exit" data-bili="rotate-fs" data-bili-rotate>切竖屏</button>
           <button type="button" class="bili-fs-exit" data-bili="exit-fs" aria-label="退出全屏">退出全屏</button>
         </div>
         <button type="button" class="bili-hud-center" data-bili="hud-toggle-play" aria-label="${autoPlay ? '暂停' : '播放'}">${icon(autoPlay ? 'pause' : 'play')}</button>
@@ -623,6 +614,7 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
             </div>
           </div>
         </div>
+      </div>
       </div>
     </div>`;
     mediaEl = stage.querySelector('video');
@@ -877,6 +869,9 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
   }
 
   async function openVideo(itemOrTarget, { keepQueue = false } = {}) {
+    feedTop = container.querySelector('[data-bili-feed]')?.scrollTop ?? feedTop;
+    positions.clear();
+    commentRequest++;
     stopMedia({ preserveAudioEl: keepQueue && (audioOnly || bgAudioActive) });
     liveRoom = null;
     if (!keepQueue) {
@@ -895,6 +890,7 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
     }
     viewMode = 'video';
     video = typeof itemOrTarget === 'object' ? { ...itemOrTarget } : { bvid: String(itemOrTarget || '') };
+    const opening = video;
     pageIndex = 0;
     subTab = 'info';
     comments = { items: [], total: 0, page: 1, nextCursor: '', guestLimited: false, sort: 'hot', hasMore: false, loading: false, error: '' };
@@ -902,18 +898,18 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
     try {
       if (video.kind === 'bangumi' && video.seasonId) {
         const res = await api.companionRequest('/bilibili/bangumi/detail', { params: { season_id: video.seasonId } });
-        if (disposed) return;
+        if (disposed || viewMode !== 'video' || video !== opening) return;
         if (res?.season) video = res.season;
       } else {
         const res = await api.companionRequest('/bilibili/video', { params: { bvid: video.bvid || '', aid: video.aid || '' } });
-        if (disposed) return;
+        if (disposed || viewMode !== 'video' || video !== opening) return;
         if (res?.video) video = res.video;
       }
       paint();
       mountInPhoneMedia(0, true);
       loadComments({ sort: comments.sort, page: 1 });
     } catch (err) {
-      if (!disposed) {
+      if (!disposed && viewMode === 'video') {
         ctx.notify(err.message || '无法加载该视频', { error: true });
         viewMode = 'feed';
         paint();
@@ -1114,6 +1110,16 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
   function paintVideoSub() {
     const box = container.querySelector('[data-bili-phone-sub]');
     if (!box || !video) return;
+    const pane = container.querySelector('[data-bili-details]');
+    if (pane && pane.dataset.tab) positions.set(pane.dataset.tab, pane.scrollTop);
+    renderVideoSub(box);
+    if (pane) {
+      pane.dataset.tab = subTab;
+      pane.scrollTop = positions.get(subTab) || 0;
+    }
+  }
+
+  function renderVideoSub(box) {
     if (subTab === 'comments') {
       const c = comments;
       const listHtml = c.loading && !c.items.length
@@ -1259,10 +1265,10 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
           <span class="bili-top-title">${esc(video.title || '正在载入…')}</span>
           <button type="button" class="browser-icon" data-bili="more-player" aria-label="放映选项">${icon('more')}</button>
         </div>
-        <div class="bili-scroll">
-          <div class="bili-theater-wrap" data-bili-phone-stage>
-            <p class="hint" style="padding:24px 12px;text-align:center">正在载入画面…</p>
-          </div>
+        <div class="bili-theater-wrap" data-bili-phone-stage>
+          <p class="hint" style="padding:24px 12px;text-align:center">正在载入画面…</p>
+        </div>
+        <div class="bili-scroll" data-bili-details>
           <div class="bili-control-deck">
             <div class="bili-mode-seg" role="group" aria-label="播放模式">
               <button type="button" class="${!audioOnly ? 'is-on' : ''}" data-bili="mode-video">${icon('play')}<span>画面</span></button>
@@ -1369,8 +1375,9 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
         ${searchQuery.trim() ? `<button type="button" class="bili-ch-btn is-on" data-bili="clear-search">「${esc(searchQuery.slice(0, 7))}」✕</button>` : ''}
       </nav>
       ${folderBar}
-      <div class="bili-scroll">${listHtml}</div>
+      <div class="bili-scroll" data-bili-feed>${listHtml}</div>
     </div>`;
+    container.querySelector('[data-bili-feed]').scrollTop = feedTop;
   }
 
   function onClick(e) {
@@ -1397,7 +1404,7 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
     else if (act === 'tab') { searchQuery = ''; activeTab = target.dataset.tab || 'recommend'; loadFeed({ reset: true }); }
     else if (act === 'clear-search') { searchQuery = ''; loadFeed({ reset: true }); }
     else if (act === 'pick-folder') { activeFolderId = target.dataset.id || ''; loadFeed({ reset: true }); }
-    else if (act === 'bili-more') { feedPage += 1; loadFeed({ reset: false }); }
+    else if (act === 'bili-more') loadFeed({ reset: false });
     else if (act === 'bili-queue-more') { hydrateFolderQueue(queueGen, 25); }
     else if (act === 'open-video') {
       const idx = Number(target.dataset.idx);
@@ -1418,8 +1425,9 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       else { userPaused = true; try { mediaEl.pause(); } catch {} }
       syncHudPlayState();
     }
-    else if (act === 'toggle-fs') { togglePhoneFullscreen(); showHud(true); }
-    else if (act === 'exit-fs') exitPhoneFullscreen();
+    else if (act === 'toggle-fs') { fullscreen.toggle(); showHud(true); }
+    else if (act === 'rotate-fs') fullscreen.rotate();
+    else if (act === 'exit-fs') fullscreen.exit();
     else if (act === 'back-feed') { stopMedia(); liveRoom = null; viewMode = 'feed'; paint(); }
     else if (act === 'expand-host') api.biliControl?.('expand');
     else if (act === 'more-player') openMorePlayerMenu();
@@ -1502,6 +1510,7 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       }
     },
     back() {
+      if (fullscreen.active) { fullscreen.exit(); return true; }
       if (viewMode === 'video' || viewMode === 'live') {
         stopMedia(); liveRoom = null; viewMode = 'feed'; paint(); return true;
       }
@@ -1511,7 +1520,6 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       disposed = true;
       queueGen += 1;
       doc.removeEventListener?.('visibilitychange', onVisibilityChange);
-      doc.removeEventListener?.('fullscreenchange', onFullscreenChange);
       win?.removeEventListener?.('blur', onBlur);
       stopMedia();
       if (sharedAudioEl) {

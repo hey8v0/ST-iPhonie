@@ -20,14 +20,19 @@ function webAddress(value) {
   }
 }
 
+function localHost(host) {
+  return /^(?:localhost|.*\.(?:local|lan|home|localhost)|(?:127|10)\.\d+\.\d+\.\d+|(?:192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+|\[::1\])$/i.test(host);
+}
+
 export function browserTarget(value, tavernHome) {
   const text = String(value ?? '').trim();
   if (!text) return null;
   const authority = text.replace(/^\/\//, '').split(/[/?#]/, 1)[0].toLowerCase();
   const ownHost = Boolean(tavernHome && authority === tavernHome.host);
-  const domain = ownHost || /^(?:localhost|[^\s/:?#]+\.[a-z\d-]{2,})(?::\d+)?(?:[/?#].*)?$/iu.test(text);
+  const domain = ownHost || /^(?:localhost|\[::1\]|\d{1,3}(?:\.\d{1,3}){3}|[^\s/:?#]+\.[a-z\d-]{2,})(?::\d+)?(?:[/?#].*)?$/iu.test(text);
   if (domain || /^[a-z][a-z\d+.-]*:/i.test(text) || text.startsWith('//')) {
-    const scheme = ownHost ? tavernHome.protocol : 'https:';
+    const host = authority.replace(/:\d+$/, '');
+    const scheme = ownHost ? tavernHome.protocol : localHost(host) && !authority.endsWith(':443') ? 'http:' : 'https:';
     const address = text.startsWith('//') ? scheme + text : domain ? scheme + '//' + text : text;
     const url = webAddress(address);
     return url ? {url: url.href} : null;
@@ -155,7 +160,7 @@ export function browserApp(ctx) {
   let biliMode = null;
   let companionSnap = null;
   const readerLifecycle = createReaderLifecycle(win);
-  api.companionHealth?.().then(h => {
+  const healthReady = api.companionHealth?.().then(h => {
     companionSnap = h;
     if (!view.disposed && onHome && !biliMode) renderHome();
   }).catch(() => {});
@@ -319,6 +324,7 @@ export function browserApp(ctx) {
     if (doc.activeElement !== address) {
       if (onHome || !entry) address.value = '';
       else if (entry.query) address.value = entry.query;
+      else if (localHost(new URL(entry.url).hostname)) address.value = entry.url;
       else address.value = entry.title || entry.site || entry.url || '';
     }
     clearBtn.hidden = doc.activeElement !== address || !address.value;
@@ -559,10 +565,21 @@ export function browserApp(ctx) {
     iframe.allowFullscreen = true;
     iframe.src = target.href;
     content.replaceChildren(iframe);
-    setStatus('正在显示原始内嵌网页；若目标网站拒绝嵌套白屏，可在右下角「⋯」切回智能阅读或外部打开。');
+    if (localHost(target.hostname)) {
+      if (target.protocol === 'https:' && target.port) {
+        setStatus('若提示 SSL 协议错误，请核对端口，或在「⋯」里改用 HTTP。');
+      } else if (target.protocol === 'http:' && win.location.protocol === 'https:') {
+        setStatus('当前酒馆使用 HTTPS，可能无法内嵌 HTTP 页面。可在「⋯」里外部打开。');
+      } else {
+        setStatus('正在直连本地网页。无法显示时可在「⋯」里外部打开。');
+      }
+    } else {
+      setStatus('正在显示原网页。若网站拒绝嵌入，可在「⋯」里切回智能阅读或外部打开。');
+    }
   }
 
   async function loadActiveTab({forceRefresh = false} = {}) {
+    const seq = ++loadSeq;
     loadingAbort?.abort();
     loadingAbort = null;
     disposeHomeSwipes();
@@ -579,7 +596,6 @@ export function browserApp(ctx) {
       return;
     }
 
-    const seq = ++loadSeq;
     setStatus('');
     rememberScroll();
     content.scrollTop = 0;
@@ -593,8 +609,8 @@ export function browserApp(ctx) {
       return;
     }
 
-    // 2. User explicitly switched this tab to raw iframe mode
-    if (!entry.query && tab.mode === 'embed') {
+    // 2. Local services stay on this device. Public sites can also opt into raw mode.
+    if (!entry.query && (localHost(new URL(entry.url).hostname) || tab.mode === 'embed')) {
       syncChrome();
       mountEmbedFrame(entry.url);
       persistSession();
@@ -632,6 +648,8 @@ export function browserApp(ctx) {
     content.innerHTML = `<div class="browser-reader"><p class="hint">${esc(entry.query ? `正在搜索「${entry.query}」…` : '正在读取网页内容…')}</p></div>`;
 
     try {
+      await healthReady;
+      if (seq !== loadSeq || view.disposed || controller.signal.aborted) return;
       if (entry.query) {
         const data = await api.searchWeb(entry.query, {signal: controller.signal});
         if (seq !== loadSeq || view.disposed) return;
@@ -962,12 +980,15 @@ export function browserApp(ctx) {
     if (!tab || !entry) return showHomeMoreMenu();
     const cleanUrl = sanitizeShareUrl(entry.url);
     const starred = isBookmarked(cleanUrl);
-    const isEmbed = tab.mode === 'embed';
+    const target = new URL(entry.url);
+    const local = localHost(target.hostname);
+    const isEmbed = local || tab.mode === 'embed';
     const picked = await menu(ctx, entry.title || '网页菜单', [
       !entry.query && entry.url !== TERMUX_VIEW && {key: 'share', label: '分享给角色', icon: 'share', note: '发到私聊或群聊一起看'},
       !entry.query && cleanUrl && {key: 'bookmark', label: starred ? '取消书签收藏' : '加入书签收藏', icon: 'bookmark'},
       {key: 'refresh', label: '刷新页面', icon: 'refresh'},
-      !entry.query && entry.url !== TERMUX_VIEW && {
+      local && target.protocol === 'https:' && target.port && {key: 'use-http', label: '改用 HTTP 打开', note: '仅适用于可信的本地 HTTP 服务', icon: 'browser'},
+      !local && !entry.query && entry.url !== TERMUX_VIEW && {
         key: 'toggle-mode',
         label: isEmbed ? '切换智能阅读视图' : '切换原始内嵌网页',
         icon: 'eye',
@@ -990,6 +1011,7 @@ export function browserApp(ctx) {
       case 'share': await shareCurrentPage(); break;
       case 'bookmark': toggleBookmarkCurrent(); break;
       case 'refresh': await loadActiveTab({forceRefresh: true}); break;
+      case 'use-http': target.protocol = 'http:'; navigateInTab({url: target.href}); break;
       case 'toggle-mode': tab.mode = isEmbed ? 'smart' : 'embed'; await loadActiveTab(); break;
       case 'find':
         findBar.hidden = false;

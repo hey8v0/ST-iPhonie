@@ -478,6 +478,12 @@ const CSS = `
 .bt-foot{display:flex;align-items:center;gap:7px;padding:8px 12px max(14px,env(safe-area-inset-bottom,14px));background:linear-gradient(0deg,rgba(5,6,14,.9),transparent);font:700 11.5px/1 "PingFang SC",system-ui,sans-serif;color:rgba(243,240,234,.78);transition:transform .32s cubic-bezier(.22,1,.36,1),opacity .28s ease}
 .bt-stage[data-wide] .bt-foot{max-width:740px;width:100%;margin:0 auto;padding:12px 36px 20px}
 .bt-foot button{display:inline-flex;align-items:center;gap:3px;min-height:32px;padding:0 10px;border:1px solid rgba(255,255,255,.15);border-radius:999px;background:rgba(16,18,34,.76);color:#f3f0ea;font:700 11.5px/1 "PingFang SC",system-ui,sans-serif;cursor:pointer;white-space:nowrap}
+.bt-stage[data-voices] .bt-foot button{min-height:38px;padding:0 9px}
+.bt-stage[data-voices] .bt-foot button[aria-pressed=true]{background:#f0c27b;color:#1b1308;border-color:transparent}
+.bt-stage[data-compact] .bt-foot{gap:4px;padding-inline:8px}
+.bt-stage[data-compact] .bt-foot button{padding:0 7px}
+.bt-stage[data-compact] .bt-next-hint,.bt-stage[data-speaking] .bt-next-hint{display:none}
+.bt-stage[data-voices] .bt-prog-meta{white-space:nowrap;overflow:hidden}
 .bt-foot button:disabled{opacity:.35;cursor:default}
 .bt-prog-wrap{flex:1;display:grid;gap:4px;min-width:0}
 .bt-prog-meta{display:flex;justify-content:space-between;font-size:10.5px;color:rgba(243,240,234,.66)}
@@ -525,6 +531,7 @@ const CSS = `
 /** Multi-layer Audio Engine: 350+ shipped sound library + zero-latency Web Audio tactile foley (page/impact/heartbeat). */
 function createBookAudio(api, win) {
   let audioCtx = null, rows = null, loading = null, enabled = true, tactile = true, disposed = false;
+  let ducked = false;
   let ambName = '', ambNode = null, ambGain = null, pendingAmb = '';
   const buffers = new Map(), sfxCool = new Map();
 
@@ -607,7 +614,7 @@ function createBookAudio(api, win) {
       src.buffer = buf; src.loop = true;
       const t = ac.currentTime;
       gain.gain.setValueAtTime(0.001, t);
-      gain.gain.linearRampToValueAtTime(0.36, t + 1.5);
+      gain.gain.linearRampToValueAtTime(ducked ? 0.12 : 0.36, t + 1.5);
       src.connect(gain); gain.connect(ac.destination);
       src.start(0, Math.random() * Math.max(0, buf.duration * 0.4));
       ambName = name; ambNode = src; ambGain = gain;
@@ -683,6 +690,19 @@ function createBookAudio(api, win) {
   return {
     get enabled() { return enabled; },
     get tactile() { return tactile; },
+    duck(on) {
+      if (ducked === on) return;
+      ducked = on;
+      if (!ambGain || !audioCtx) return;
+      const gain = ambGain.gain, now = audioCtx.currentTime;
+      if (gain.cancelAndHoldAtTime) gain.cancelAndHoldAtTime(now);
+      else {
+        const value = gain.value;
+        gain.cancelScheduledValues(now);
+        gain.setValueAtTime(value, now);
+      }
+      gain.linearRampToValueAtTime(on ? 0.12 : 0.36, now + (on ? 0.12 : 0.38));
+    },
     get ambience() { return ambName; },
     unlock: () => ensureCtx(),
     setEnabled(on) { enabled = !!on; if (!enabled) stopAmbience(0.35); else ensureCtx(); },
@@ -720,7 +740,7 @@ function pieces(text) {
 export function openBookTheater({
   win, doc, host, api, bookId = '', bookTitle = '', chapterIndex = 0, chapterCount = 1,
   initialChapter, startPara = 0, loadChapter, isFull = () => false, onToggleFull = null,
-  onProgress = () => {}, onExit = () => {},
+  onProgress = () => {}, onExit = () => {}, voice = null, voiceOn = false,
 }) {
   if (!doc.getElementById(STYLE_ID)) {
     const style = doc.createElement('style');
@@ -737,6 +757,7 @@ export function openBookTheater({
 
   const root = doc.createElement('section');
   root.className = 'bt-stage';
+  if (voice) root.setAttribute('data-voices', '');
   if (lite) root.setAttribute('data-lite', '');
   root.setAttribute('role', 'dialog');
   root.setAttribute('aria-modal', 'true');
@@ -769,6 +790,7 @@ export function openBookTheater({
         </div>
         <button type="button" data-bt="encore" aria-label="重演本句">重演</button>
         <button type="button" data-bt="auto" aria-pressed="false" aria-label="自动演读">自动</button>
+        ${voice ? '<button type="button" data-bt="voice" aria-pressed="false" aria-label="配音">配音</button>' : ''}
       </footer>
     </div>
     <div class="bt-console" hidden><div class="bt-console-sheet" data-bt-console-body></div></div>
@@ -800,6 +822,7 @@ export function openBookTheater({
     root.toggleAttribute('data-full', onFull);
     if (fullBtn) fullBtn.setAttribute('aria-pressed', String(onToggleFull ? onFull : zen));
     const w = root.clientWidth || host.clientWidth || 0;
+    root.toggleAttribute('data-compact', Boolean(voice && w < 380));
     root.toggleAttribute('data-wide', w >= 660);
     fx?.resize();
   }
@@ -916,6 +939,144 @@ export function openBookTheater({
     timerSetter(win.setTimeout(() => el.removeAttribute(attr), ms));
   }
 
+  let speaking = false, speechToken = 0, voiceFails = 0, paused = false;
+  let voiced = false;
+  const voiceBtn = $('[data-bt=voice]');
+  const canSpeak = b => b && b.kind !== 'skip' && b.kind !== 'sfx' && /[\p{L}\p{N}]/u.test(b.text);
+  function segment(b) {
+    const dialogue = b.kind === 'dialogue' || b.kind === 'thought';
+    return {text: b.text, kind: dialogue ? 'dialogue' : 'narration',
+      speaker: dialogue ? b.speaker : '', emotion: b.feel || 'calm', paraIndex: b.paraIndex};
+  }
+
+  function voicePending(on) {
+    if (!voiceBtn) return;
+    voiceBtn.textContent = on ? '准备中' : '配音';
+    voiceBtn.setAttribute('aria-busy', String(on));
+    voiceBtn.disabled = on;
+  }
+
+  function stopSpeech() {
+    speechToken++;
+    if (voiceBtn?.disabled) voicePending(false);
+    if (!speaking) return;
+    speaking = false;
+    root.removeAttribute('data-speaking');
+    voice.stop();
+    countEl.textContent = (index + 1) + ' / ' + beats.length;
+    audio.duck(false);
+    if (!typed) finishTyping();
+  }
+
+  function markVoice(on) {
+    voiced = on;
+    voiceBtn?.setAttribute('aria-pressed', String(on));
+  }
+
+  async function setVoice(on, autoStart = true) {
+    if (!voice || closed) return;
+    stopSpeech();
+    if (!on) { markVoice(false); planAuto(); return; }
+    const token = speechToken;
+    setAuto(false);
+    markVoice(false);
+    voice.unlock(root);
+    voicePending(true);
+    try {
+      await voice.detect();
+      if (closed || token !== speechToken || !await voice.confirmPaid({dual: true})) return;
+      if (closed || token !== speechToken) return;
+      markVoice(true);
+      voiceFails = 0;
+      setAuto(autoStart);
+      renderBeat(index);
+    } catch (err) {
+      if (!closed && token === speechToken) voice.notify(err.message || '配音准备失败', {error: true});
+    } finally {
+      if (token === speechToken) voicePending(false);
+    }
+  }
+
+  async function editVoice() {
+    const token = speechToken;
+    await voice.detect();
+    if (closed || token !== speechToken || consoleEl.hidden) return;
+    voice.openSettings({
+      cast: castInChapter().map(([name]) => name), showDualToggle: false, showAutoNext: false,
+      onApply() {
+        if (closed) return;
+        consoleEl.hidden = true;
+        if (voiced) setVoice(true, false);
+      },
+    });
+  }
+
+  async function speakBeat(b, when, total) {
+    const token = ++speechToken;
+    const isCurrent = () => !closed && voiced && token === speechToken;
+    const seg = segment(b);
+    speaking = true;
+    root.setAttribute('data-speaking', '');
+    const waiting = win.setTimeout(() => {
+      if (isCurrent()) countEl.textContent = '准备配音…';
+    }, 400);
+    const ready = () => {
+      win.clearTimeout(waiting);
+      if (isCurrent()) countEl.textContent = (index + 1) + ' / ' + beats.length;
+    };
+    win.clearTimeout(autoTimer);
+    try {
+      const res = await voice.fetch(seg, {dual: true});
+      if (!isCurrent()) return;
+      const ok = await voice.play(res, seg, {isCurrent, onStart(duration) {
+        if (!isCurrent()) return;
+        ready();
+        audio.duck(true);
+        if (!typed) startTyping(when, duration && total ? duration * 0.92 / total : 1);
+        for (let i = index + 1; i < beats.length; i++) {
+          if (!canSpeak(beats[i])) continue;
+          voice.fetch(segment(beats[i]), {dual: true}).catch(() => {});
+          break;
+        }
+      }});
+      if (!isCurrent()) return;
+      ready();
+      if (!ok) throw Error('播放中断');
+      voiceFails = 0;
+    } catch (err) {
+      ready();
+      if (!isCurrent()) return;
+      speaking = false;
+      root.removeAttribute('data-speaking');
+      audio.duck(false);
+      if (++voiceFails >= 2) {
+        markVoice(false);
+        voice.notify('配音连续失败，已关闭配音。' + (err.message || '请检查语音设置'), {error: true});
+      }
+      if (typed) planAuto();
+      else if (!typingRaf) startTyping(when);
+      return;
+    }
+    if (!typed) finishTyping();
+    speaking = false;
+    root.removeAttribute('data-speaking');
+    audio.duck(false);
+    if (auto) next();
+  }
+
+  function startTyping(when, scale = 1) {
+    const startAt = nowMs();
+    let shown = 0;
+    const tick = now => {
+      if (closed) return;
+      const gone = (now - startAt) / 1000;
+      while (shown < spans.length && when[shown] * scale <= gone) spans[shown++].classList.add('on');
+      if (shown < spans.length) typingRaf = raf(tick);
+      else finishTyping();
+    };
+    typingRaf = raf(tick);
+  }
+
   function finishTyping() {
     caf(typingRaf); typingRaf = 0;
     typed = true;
@@ -926,7 +1087,7 @@ export function openBookTheater({
 
   function planAuto() {
     win.clearTimeout(autoTimer);
-    if (!auto || !typed || closed) return;
+    if (!auto || !typed || closed || speaking || (paused && !voiced)) return;
     const len = (beats[index]?.text || '').length;
     const waitMs = Math.max(1200, Math.min(4800, 950 + len * 45));
     autoTimer = win.setTimeout(() => { if (auto && typed && !closed) next(); }, waitMs);
@@ -1009,6 +1170,7 @@ export function openBookTheater({
     const aiDone = aiRefinedChapters.has(curChapter);
     const hasCustom = customAliases.size > 0 || hiddenNames.size > 0 || chapterOverrides.has(curChapter);
     consoleBody.innerHTML = `<div class="bt-console-head"><strong>文字剧场 · 导演台</strong><button type="button" data-bt="console-close">完成</button></div>
+      ${voice ? '<div class="bt-sec"><span>配音声线</span><div class="bt-pills"><button type="button" class="bt-pill" data-bt="voice-settings">旁白、角色与语速</button></div></div>' : ''}
       <div class="bt-sec"><span>画面氛围（12 景别）</span><div class="bt-pills">${BACKDROPS.map(([k, l]) => `<button type="button" class="bt-pill" data-bt-bg="${k}" aria-pressed="${backdropPref === k}">${l}</button>`).join('')}</div></div>
       <div class="bt-sec"><span>天气粒子</span><div class="bt-pills">${WEATHERS.map(([k, l]) => `<button type="button" class="bt-pill" data-bt-weather="${k}" aria-pressed="${weatherPref === k}">${l}</button>`).join('')}</div></div>
       <div class="bt-sec"><span>环境底音（内置 350+ 音效库）</span><div class="bt-pills">${AMBIENCES.map(([k, l]) => `<button type="button" class="bt-pill" data-bt-amb="${k}" aria-pressed="${ambiencePref === k}">${l}</button>`).join('')}</div></div>
@@ -1022,6 +1184,7 @@ export function openBookTheater({
 
   function renderBeat(i, {quiet = false, fromBack = false} = {}) {
     if (closed || !beats.length) return;
+    stopSpeech();
     index = Math.max(0, Math.min(beats.length - 1, i));
     const b = beats[index];
     titleEl.textContent = curTitle || bookTitle;
@@ -1171,6 +1334,7 @@ export function openBookTheater({
     win.clearTimeout(autoTimer);
     const sp = SPEEDS[speedIdx] || SPEEDS[2];
     const inlineSfx = b.inlineSfx && b.text.includes(b.inlineSfx.quote) ? b.inlineSfx : null;
+    const shouldSpeak = voiced && !quiet && canSpeak(b);
     if (quiet || reduced || !fxEnabled || !sp.per || b.kind === 'title' || b.kind === 'skip' || b.kind === 'sfx') {
       if (inlineSfx) {
         const at = b.text.indexOf(inlineSfx.quote);
@@ -1182,7 +1346,8 @@ export function openBookTheater({
       spans = [];
       typed = true;
       root.setAttribute('data-done', '');
-      planAuto();
+      if (shouldSpeak) speakBeat(b, [], 0);
+      else planAuto();
     } else {
       typed = false;
       root.removeAttribute('data-done');
@@ -1224,16 +1389,8 @@ export function openBookTheater({
         textEl.innerHTML = pushSegment(b.text);
       }
       spans = [...textEl.querySelectorAll('.bt-ch')];
-      const startAt = nowMs();
-      let shown = 0;
-      const tick = now => {
-        if (closed) return;
-        const gone = (now - startAt) / 1000;
-        while (shown < spans.length && when[shown] <= gone) spans[shown++].classList.add('on');
-        if (shown < spans.length) typingRaf = raf(tick);
-        else finishTyping();
-      };
-      typingRaf = raf(tick);
+      if (shouldSpeak) speakBeat(b, when, t);
+      else startTyping(when);
     }
     onProgress({chapterIndex: curChapter, fraction: currentFraction()});
   }
@@ -1241,7 +1398,9 @@ export function openBookTheater({
   async function next() {
     audio.unlock();
     if (closed || loadingNext) return;
-    if (!typed) { finishTyping(); return; }
+    if (speaking) stopSpeech();
+    else if (!typed) { finishTyping(); return; }
+    win.clearTimeout(autoTimer);
     if (index + 1 < beats.length) { renderBeat(index + 1); return; }
     if (curChapter + 1 >= chapterCount || !loadChapter) {
       setAuto(false);
@@ -1249,9 +1408,10 @@ export function openBookTheater({
       return;
     }
     loadingNext = true;
+    const token = speechToken;
     try {
       const ch = await loadChapter(curChapter + 1);
-      if (closed || !ch) return;
+      if (closed || token !== speechToken || !ch) return;
       curChapter++;
       curTitle = ch.title || bookTitle;
       curParas = ch.paras || [];
@@ -1259,6 +1419,11 @@ export function openBookTheater({
       aiStatus = '';
       beats = buildChapterBeats(curParas, curTitle, 0, curChapter);
       renderBeat(0);
+    } catch (err) {
+      if (!closed && token === speechToken) {
+        setAuto(false);
+        envEl.textContent = '下一章加载失败，轻点重试';
+      }
     } finally { loadingNext = false; }
   }
 
@@ -1296,6 +1461,7 @@ export function openBookTheater({
 
   function openLog() {
     setAuto(false);
+    stopSpeech();
     const ol = logEl.querySelector('ol');
     ol.innerHTML = beats.slice(0, index + 1).map((b, i) => `<li data-jump="${i}" style="--bt-hue:${b.hue}">${b.speaker ? `<b>${esc(b.speaker)}</b>` : ''}${esc(b.text)}</li>`).join('');
     logEl.hidden = false;
@@ -1311,6 +1477,7 @@ export function openBookTheater({
   function close({silent = false} = {}) {
     if (closed) return;
     closed = true;
+    stopSpeech();
     stopFastForward();
     caf(typingRaf);
     win.clearTimeout(autoTimer);
@@ -1329,6 +1496,7 @@ export function openBookTheater({
     fx?.dispose();
     audio.dispose();
     const pos = {chapterIndex: curChapter, fraction: currentFraction()};
+    if (voice) Object.assign(pos, {paraIndex: beats[index]?.paraIndex ?? 0, voice: voiced});
     root.remove();
     if (!silent) onExit(pos);
   }
@@ -1353,6 +1521,7 @@ export function openBookTheater({
         fastForwarding = true;
         suppressClick = true;
         setAuto(false);
+        stopSpeech();
         root.setAttribute('data-ff', '');
         const step = () => {
           if (closed || !fastForwarding) return;
@@ -1440,6 +1609,8 @@ export function openBookTheater({
       if (act === 'close') close();
       else if (act === 'prev') prev();
       else if (act === 'encore') encore();
+      else if (act === 'voice') setVoice(!voiced);
+      else if (act === 'voice-settings') editVoice().catch(err => voice.notify(err.message, {error: true}));
       else if (act === 'auto') setAuto(!auto);
       else if (act === 'full') toggleFull();
       else if (act === 'zen-exit') setZen(false);
@@ -1464,6 +1635,7 @@ export function openBookTheater({
         envLabel();
       } else if (act === 'console') {
         setAuto(false);
+        stopSpeech();
         renderConsole();
         consoleEl.hidden = false;
       } else if (act === 'console-close') {
@@ -1499,7 +1671,7 @@ export function openBookTheater({
   });
 
   const onKey = e => {
-    if (closed) return;
+    if (closed || doc.querySelector('.overlay:not(.overlay-out)')) return;
     if (e.key === 'Escape') {
       e.preventDefault(); e.stopPropagation();
       if (!consoleEl.hidden) consoleEl.hidden = true;
@@ -1521,18 +1693,20 @@ export function openBookTheater({
   doc.addEventListener('keydown', onKey, true);
 
   renderBeat(0);
+  if (voice && voiceOn) setVoice(true);
   raf(() => root.setAttribute('data-in', ''));
   root.focus({preventScroll: true});
 
-  let paused = false;
   function pause() {
     if (closed || paused) return;
     paused = true;
+    fx?.pause?.();
+    if (voiced && auto) return;
+    stopSpeech();
     fastForwarding = false;
     stopFastForward();
     win.clearTimeout(autoTimer); autoTimer = 0;
     caf(typingRaf); typingRaf = 0;
-    fx?.pause?.();
     audio.suspend?.();
   }
   function resume() {
@@ -1540,13 +1714,14 @@ export function openBookTheater({
     paused = false;
     fx?.resume?.();
     audio.resume?.();
+    if (speaking || (voiced && auto)) return;
     if (!typed) finishTyping();
     else planAuto();
   }
 
   return {
     get closed() { return closed; },
-    get state() { return {chapterIndex: curChapter, index, total: beats.length, beat: beats[index] || null, auto, sound: audio.enabled, full: Boolean(isFull()), zen, ambience: curAmbience, weather: curWeather, grade: curGrade, backdropPref, weatherPref, ambiencePref}; },
+    get state() { return {chapterIndex: curChapter, index, total: beats.length, beat: beats[index] || null, auto, voice: voiced, sound: audio.enabled, full: Boolean(isFull()), zen, ambience: curAmbience, weather: curWeather, grade: curGrade, backdropPref, weatherPref, ambiencePref}; },
     next, prev, encore, toggleFull, setZen, pause, resume, close,
   };
 }

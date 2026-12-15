@@ -222,11 +222,13 @@
 .bili-card-body small{display:block;font-size:11px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* Inset Pocket Cinema Player & Sleek Single-Row Deck */
-.bili-theater-wrap{padding:6px 10px 0}
+.bili-theater-wrap{flex:none;padding:6px 10px 0}
+.bili-theater-wrap .bili-cinema-frame:not(:fullscreen):not(.is-pseudo-fs){max-height:46dvh}
+.bili-scroll[data-bili-details]{overscroll-behavior:contain;overflow-anchor:none}
+.bili-cinema-frame>[data-bili-plane]{position:absolute;top:50%;left:50%;width:100%;height:100%;transform:translate(-50%,-50%)}
 .bili-cinema-frame{position:relative;width:100%;aspect-ratio:16/9;border-radius:16px;overflow:hidden;background:#0a0c10;border:1px solid var(--line);user-select:none;-webkit-user-select:none}
 .bili-cinema-frame:fullscreen{border-radius:0;border:0;width:100vw;height:100vh;aspect-ratio:auto}
 .bili-cinema-frame.is-pseudo-fs{position:fixed;inset:0;z-index:9999;width:100vw;height:100dvh;aspect-ratio:auto;border-radius:0;border:0;background:#000}
-.bili-cinema-frame.is-pseudo-fs.is-landscape-fs{top:50%;left:50%;inset:auto;width:100dvh;height:100vw;transform:translate(-50%,-50%) rotate(90deg)}
 .bili-video-el{width:100%;height:100%;display:block;background:#000;object-fit:contain}
 .bili-dm-layer{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:2}
 .bili-dm-layer[hidden]{display:none}

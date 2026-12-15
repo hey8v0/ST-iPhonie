@@ -23,6 +23,7 @@ import {moving} from './carry.js';
 import {paperTurn} from './reading-paper.js';
 import {objectURLs} from './object-urls.js';
 import {openBookTheater} from './book-theater.js';
+import {createVoiceEngine} from './reading-voice.js';
 import {createReadingAloud} from './reading-aloud.js';
 
 const ALL = '', RECENT = '\u0001recent', LOOSE = '\u0001loose';
@@ -998,8 +999,9 @@ export function bookshelfApp(ctx) {
       else pane.scrollTop = nextTop;
     }
   }
+  const voice = createVoiceEngine({ctx});
   const aloud = createReadingAloud({
-    ctx,
+    ctx, voice,
     getBook: () => book,
     getChapterState: () => {
       if (!book) return null;
@@ -1047,16 +1049,21 @@ export function bookshelfApp(ctx) {
   }
   async function launchTheater() {
     if (!book || !reader || book.type === 'comic' || theater) return;
-    aloud.stop();
+    const wasPlaying = aloud.isPlaying();
+    const from = aloud.isActive() ? aloud.currentPara() : visiblePara();
+    aloud.stop({silent: true});
+    clearAloudHighlight();
     const hostEl = v.root.closest('.screen') || stage || v.root;
     const startIdx = book.position.chapter || 0;
     const curParas = blocks.length
       ? blocks.map(el => String(el.textContent || '').trim()).filter(Boolean)
       : chapterParasFromHtml(chapter?.html || '');
-    const startPara = Math.max(0, Math.min(Math.max(0, curParas.length - 1), visiblePara()));
+    // Theater filters empty blocks, but reader positions include illustrations.
+    const before = blocks.length ? blocks.slice(0, from).filter(el => el.textContent.trim()).length : from;
+    const startPara = Math.max(0, Math.min(curParas.length - 1, before));
     const targetBookId = book.id;
     theater = openBookTheater({
-      win, doc, host: hostEl, api,
+      win, doc, host: hostEl, api, voice, voiceOn: wasPlaying,
       bookId: book.id,
       bookTitle: book.title,
       chapterIndex: startIdx,
@@ -1075,10 +1082,16 @@ export function bookshelfApp(ctx) {
         book.position = {chapter: chapterIndex, fraction};
         api.updateReadingBook(targetBookId, {position: book.position, lastRead: Date.now()}).catch(() => {});
       },
-      onExit: ({chapterIndex, fraction}) => {
+      onExit: ({chapterIndex, fraction, paraIndex, voice: resumeVoice}) => {
         theater = null;
         if (!v.disposed && reader && book?.id === targetBookId) {
-          showChapter(chapterIndex, fraction).catch(fail);
+          const restored = showChapter(chapterIndex, fraction);
+          const restoreEpoch = epoch;
+          restored.then(() => {
+            if (restoreEpoch !== epoch || aloud.isActive() || !resumeVoice || theater || v.disposed || !reader || book?.id !== targetBookId || book.position.chapter !== chapterIndex) return;
+            const block = blocks.filter(el => el.textContent.trim())[paraIndex];
+            return startAloud(block ? blocks.indexOf(block) : paraIndex);
+          }).catch(fail);
         }
       },
     });
@@ -1125,6 +1138,7 @@ export function bookshelfApp(ctx) {
   async function showChapter(index, fraction = 0, didTurn = false, { keepAloud = false } = {}) {
     if (!reader || index < 0 || index >= book.chapters.length) return;
     quality.cancel(); clearProcessed(); resetPage(); detachSelection(); win.clearTimeout(noteTimer);
+    const syncAloud = aloud.isActive();
     const token = ++epoch, a = album; album = null; a?.close(); resize?.disconnect(); clearURLs();
     content = null; blocks = [];
     book.position = {chapter: index, fraction}; const nextChapter = await reader.chapter(index); if (token !== epoch || !book) return; chapter = nextChapter;
@@ -1211,7 +1225,7 @@ export function bookshelfApp(ctx) {
     pane.addEventListener('wheel', e => { if (s.mode === 'scroll' && e.deltaY > 0 && pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 2) turn(1); });
     if (!session) session = {at: Date.now(), overall: overall()};
     activeAt = Date.now();
-    if (aloud.isActive()) {
+    if (syncAloud && aloud.isActive()) {
       const readerEl = $('.reading-reader');
       if (keepAloud) {
         if (readerEl) aloud.reattachBar(readerEl);
@@ -1389,7 +1403,7 @@ export function bookshelfApp(ctx) {
   }
   v.on('click', '[data-action]', el => ({'shelf-menu': () => openShelfMenu().catch(fail), import: importFiles, 'online-books': () => openOnlineBooksSheet(ctx, {onImportFile: file => runImport([file]).catch(fail)}), 'manage-categories':manageCategories, 'pick-start': () => { picking = 'pick'; mark.clear(); shelf().catch(fail); }, 'pick-done': () => { picking = null; mark.clear(); shelf().catch(fail); }, 'pick-clean': () => cleanPickedTitles().catch(fail), 'pick-shelf': shelfPicked, 'pick-delete': deletePicked, shelf: () => shelf().catch(fail)})[el.dataset.action]?.());
   v.back = () => { if (theater && !theater.closed) { theater.close(); return true; } if (!book && filter!==ALL && !picking) { filter=ALL; shelf().catch(fail); return true; } if (!book) return false; returnToShelf(); return true; }; v.refresh = () => { if (!book) shelf().catch(fail); }; v.edit = id => open(id).catch(fail);
-  const dispose = v.dispose; v.dispose = () => { doc.removeEventListener('fullscreenchange',fullscreenChanged); aloud.dispose(); leave(); art.dispose(); dispose(); };
+  const dispose = v.dispose; v.dispose = () => { doc.removeEventListener('fullscreenchange',fullscreenChanged); leave(); aloud.dispose(); voice.dispose(); art.dispose(); dispose(); };
   // A temporary system overlay hides the document without navigating away.
   v.suspend = () => {
     theater?.pause?.();
