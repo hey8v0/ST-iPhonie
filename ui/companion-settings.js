@@ -173,11 +173,11 @@ export function openCompanionSheet(ctx, { onChanged = () => {}, over = false } =
         onChanged(health);
         ctx.notify('已停用伴侣多平台音源');
       } else if (act === 'comp-copy-git') {
-        await copyText(TERMUX_INSTALL_CMD, ctx.win);
-        ctx.notify('已复制下载命令');
+        const ok = await copyText(ctx.win, TERMUX_INSTALL_CMD);
+        ctx.notify(ok ? '已复制下载命令' : '没能自动复制，请长按命令框手动复制', ok ? {} : { error: true });
       } else if (act === 'comp-copy-sh') {
-        await copyText(TERMUX_SCRIPT_CMD, ctx.win);
-        ctx.notify('已复制自动配置脚本命令');
+        const ok = await copyText(ctx.win, TERMUX_SCRIPT_CMD);
+        ctx.notify(ok ? '已复制自动配置脚本命令' : '没能自动复制，请长按手动复制', ok ? {} : { error: true });
       } else if (act === 'comp-snap') {
         busy = 'snap';
         paint();
@@ -188,8 +188,8 @@ export function openCompanionSheet(ctx, { onChanged = () => {}, over = false } =
         ctx.notify(`已保存硬盘快照：${snap.id}`);
       } else if (act === 'comp-copy-tts') {
         const ttsUrl = (health?.base || '/api/plugins/st-iphonie-companion') + '/tts/v1/audio/speech';
-        await copyText(ttsUrl, ctx.win);
-        ctx.notify('已复制免费 Edge-TTS 地址，可粘贴到「引擎 → 自己的接口」（音色填 zh-CN-XiaoxiaoNeural）');
+        const ok = await copyText(ctx.win, ttsUrl);
+        ctx.notify(ok ? '已复制免费 Edge-TTS 地址，可粘贴到「引擎 → 自己的接口」（音色填 zh-CN-XiaoxiaoNeural）' : '没能自动复制，请稍后重试', ok ? {} : { error: true });
       } else if (act === 'comp-save-url') {
         const val = d.body.querySelector('[data-field=comp-url]')?.value.trim() || '';
         api.saveCompanion({ url: val });

@@ -25,9 +25,14 @@ export const empty = (title, detail = '', art = 'music') => `<div class="empty">
 export const heading = (title, actions = '', eyebrow = '') => `<header class="page-heading"><div>${eyebrow ? `<span class="eyebrow">${esc(eyebrow)}</span>` : ''}<h1><span>${esc(title)}</span>${spark()}</h1></div>${actions ? `<div class="heading-actions">${actions}</div>` : ''}</header>`;
 /** Copies text: the clipboard API where the page may use it, else the old selection copy (LAN http addresses). */
 export async function copyText(win, text) {
-  try { if (win.navigator.clipboard?.writeText) { await win.navigator.clipboard.writeText(text); return true; } } catch { /* tried the old way below */ }
-  const doc = win.document, box = doc.createElement('textarea');
-  box.value = text; box.setAttribute('readonly', ''); box.style.cssText = 'position:fixed;top:-1000px;opacity:0';
+  if (typeof win === 'string' && text && typeof text === 'object') [win, text] = [text, win];
+  const targetWin = win?.document ? win : (win?.win?.document ? win.win : globalThis.window);
+  const str = String(text ?? '');
+  try { if (targetWin?.navigator?.clipboard?.writeText) { await targetWin.navigator.clipboard.writeText(str); return true; } } catch { /* tried the old way below */ }
+  const doc = targetWin?.document;
+  if (!doc?.createElement || !doc.body) return false;
+  const box = doc.createElement('textarea');
+  box.value = str; box.setAttribute('readonly', ''); box.style.cssText = 'position:fixed;top:-1000px;opacity:0';
   doc.body.append(box); box.select();
   let done = false;
   try { done = doc.execCommand('copy'); } catch { done = false; }

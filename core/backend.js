@@ -3185,7 +3185,8 @@ export class TTSBackend {
         const s = this.goSource(sourceId);
         if (what === 'categories') return goCategories(goData(await this.musicFetch(goUrl(s.base, 'playlist/categories', { sources: s.platforms }))));
         if (what === 'category') return goGroups(s, goData(await this.musicFetch(goUrl(s.base, 'playlist/category', { source: platform, category_id: category, page: Math.max(1, Math.floor(page) || 1), limit: 30 })))?.playlists, 'playlist');
-        return goGroups(s, goData(await this.musicFetch(goUrl(s.base, 'playlist/recommend', { sources: s.platforms }))), 'playlist');
+        const recommended = goData(await this.musicFetch(goUrl(s.base, 'playlist/recommend', { sources: s.platforms })));
+        return goGroups(s, Array.isArray(recommended) ? recommended : recommended?.playlists, 'playlist');
     }
     /**
      * Resolve the original link before playing through /stream, which handles the platform's referer.

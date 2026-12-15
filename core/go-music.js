@@ -32,7 +32,7 @@ const clip = (value, max) => String(value ?? '').slice(0, max);
 /** The address as kept: http(s), without a trailing slash or the /api/v1 (or /swagger…) part someone pasted with it. */
 export function goBase(value) {
   const text = clip(value, 300).trim().replace(/[#?].*$/, '').replace(/\/+$/, '').replace(/\/(?:api\/v1|swagger)(?:\/.*)?$/i, '').replace(/\/+$/, '');
-  return /^(?:https?:\/\/[^\s/]+|\/(?!\/)[^\s]+)$/i.test(text) ? text : '';
+  return /^(?:https?:\/\/[^\s/]+(?:\/[^\s]*)?|\/(?!\/)[^\s]+)$/i.test(text) ? text : '';
 }
 const query = params => Object.entries(params).flatMap(([k, v]) => v === undefined || v === null || v === '' ? [] : (Array.isArray(v) ? v : [v]).map(x => `${k}=${encodeURIComponent(x)}`)).join('&');
 /** An address of the backend: its REST API under /api/v1. */
