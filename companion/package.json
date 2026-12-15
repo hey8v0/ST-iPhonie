@@ -1,0 +1,13 @@
+{
+  "name": "st-iphonie-companion",
+  "version": "1.0.0",
+  "description": "ST-iPhonie unified optional SillyTavern server plugin (Bilibili, multi-platform music, CORS/image proxy, and extensible hooks for future modules).",
+  "type": "module",
+  "main": "index.js",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "scripts": {
+    "start": "node standalone.mjs"
+  }
+}

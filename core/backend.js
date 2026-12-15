@@ -8,7 +8,8 @@ import {PROMPT_BLOCKS, normalizePromptRules} from './prompt-rules.js';
 import { actorActions, normalizeVn, spriteRequest, castFiles, moveCastFiles } from './vn.js';
 import { currentModel } from './model-files.js';
 import { MomentStore } from './moments-store.js';
-import { isGoMusic, goUrl, goData, goErrorDetail, goItem, goSearchList, goSongs, goGroups, goCategories, goQrSession, goQrState, goLogins, goSongParams, readGoId, GO_PLATFORMS, GO_LOGINS, GO_LIMITS } from './go-music.js';
+import { isGoMusic, GO_MUSIC, goUrl, goData, goErrorDetail, goItem, goSearchList, goSongs, goGroups, goCategories, goQrSession, goQrState, goLogins, goSongParams, readGoId, GO_PLATFORMS, GO_LOGINS, GO_LIMITS } from './go-music.js';
+import { normalizeCompanion, companionBase, companionEndpoint, companionMusicBase, isSameOriginCompanion, COMPANION_MUSIC_SOURCE_ID, COMPANION_MUSIC_PLATFORMS } from './companion.js';
 import { MUSIC_LIMITS, normalizeMusic, normalizeSource, validateSource, readSearch, readGroups, paged, PAGE_WAYS, withPages, songKey, readLink, missingLink, trialOnly, asChina, playable, onTavern, isAudio, fill as fillSource, songRow, sameFile, lyricOwner, bestMatch, matchScore, pick as pickPath, GROUP_KINDS } from './music.js';
 import { AppStore } from './app-store.js';
 import { ASSISTANT_LIMITS, ASSISTANT_IMAGE_SLOT, normalizeAssistant, validateAssistantPatch, assistantId, assistantMessage, assistantMeta, assistantThoughts, assistantClip, assistantFirstTitle, assertAssistantThread, assistantSummary } from './assistant.js';
@@ -172,7 +173,34 @@ export class TTSBackend {
         providers.onSpend = engine => { const b = this.balances.get(engine); if (b) b.checkedAt = 0; this.emit('balance', { engine, stale: true }); };
         // How much this browser lets the phone keep (a share of what it gives the site, core/storage-budget.js).
         this.budget = createStorageBudget();
-        this.cache = cache || new AudioCache(this.settings.scope, notify, indexedDB, { limit: this.budget.voice, keep: this.budget.keep });
+        const voiceMirror = {
+            get: async key => {
+                if (!this.companionState?.connected || !this.companionState.capabilities?.includes('storage.voice')) return null;
+                const safe = String(key || '').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 120);
+                if (safe.length < 4) return null;
+                const cfg = this.settings.companion;
+                const res = await this.webFetch(companionEndpoint(cfg, `/storage/voice/${encodeURIComponent(safe)}`), {
+                    credentials: isSameOriginCompanion(cfg) ? 'same-origin' : 'omit',
+                }).catch(() => null);
+                if (!res || !res.ok) return null;
+                const blob = await res.blob().catch(() => null);
+                return blob && blob.size ? blob : null;
+            },
+            put: async (key, blob) => {
+                if (!this.companionState?.connected || !this.companionState.capabilities?.includes('storage.voice')) return;
+                const safe = String(key || '').replace(/[^a-zA-Z0-9._-]+/g, '_').slice(0, 120);
+                if (safe.length < 4 || !blob?.size) return;
+                const cfg = this.settings.companion;
+                const same = isSameOriginCompanion(cfg);
+                await this.webFetch(companionEndpoint(cfg, `/storage/voice/${encodeURIComponent(safe)}`), {
+                    method: 'PUT',
+                    credentials: same ? 'same-origin' : 'omit',
+                    headers: { ...(same ? this.tavernHeaders() : {}), 'Content-Type': blob.type || 'audio/mpeg' },
+                    body: blob,
+                }).catch(() => {});
+            },
+        };
+        this.cache = cache || new AudioCache(this.settings.scope, notify, indexedDB, { limit: this.budget.voice, keep: this.budget.keep, mirror: voiceMirror });
         this.library = library || new LocalLibrary(this.settings.scope, { indexedDB, limit: this.budget.library, keep: this.budget.keep });
         this.keyStore = keyStore || new KeyStore(this.settings.scope, { indexedDB, onError: message => this.notify(message) });
         this.novelai = novelai || new NovelAIClient();
@@ -1849,7 +1877,17 @@ export class TTSBackend {
     /** Vectors for texts with the 向量模型 (draft: options not saved yet, for 测试连接). */
     async visitWeb(url, options = {}) {
         this.assertOpen();
-        const html = await fetchWebHtml(url, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal, timeoutMs: options?.timeoutMs });
+        let html = '';
+        try {
+            html = await fetchWebHtml(url, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal, timeoutMs: options?.timeoutMs });
+        } catch (err) {
+            if (options?.signal?.aborted) throw err;
+            if (this.companionState?.connected && this.companionState.capabilities?.includes('proxy.fetch')) {
+                const res = await this.companionRequest('/proxy/fetch', { method: 'POST', body: { url }, timeoutMs: options?.timeoutMs || 14000 }).catch(() => null);
+                if (res?.text) html = String(res.text);
+            }
+            if (!html) throw err;
+        }
         const doc = parseWebDocument(html, url);
         if (options?.withTranscript && doc.media?.kind === 'youtube') {
             doc.captions = await fetchVideoTranscript(doc.media.videoId, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal });
@@ -1859,11 +1897,176 @@ export class TTSBackend {
     async searchWeb(query, options = {}) {
         this.assertOpen();
         const pref = this.settings.chat?.webSearch?.provider || 'auto';
-        return searchWeb(query, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, provider: options?.provider || pref, braveKey: this.braveKey, signal: options?.signal, timeoutMs: options?.timeoutMs });
+        const provider = options?.provider || pref;
+        if (provider === 'auto' && this.companionState?.connected && this.companionState.capabilities?.includes('proxy.search')) {
+            try {
+                const res = await this.companionRequest('/proxy/search', { params: { q: query }, timeoutMs: options?.timeoutMs || 12000 });
+                if (Array.isArray(res?.results) && res.results.length) {
+                    return { query: String(res.query || query), source: String(res.source || '伴侣搜索'), results: res.results };
+                }
+            } catch { /* fallback to built-in search */ }
+        }
+        return searchWeb(query, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, provider, braveKey: this.braveKey, signal: options?.signal, timeoutMs: options?.timeoutMs });
     }
     async webAsset(url, options = {}) {
         this.assertOpen();
-        return fetchWebAsset(url, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal });
+        const blob = await fetchWebAsset(url, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal });
+        if (blob) return blob;
+        if (this.companionState?.connected && this.companionState.capabilities?.includes('proxy.image')) {
+            try {
+                const target = companionEndpoint(this.settings.companion, '/proxy/image', { url });
+                const res = await this.webFetch(target, {
+                    credentials: isSameOriginCompanion(this.settings.companion) ? 'same-origin' : 'omit',
+                    signal: options?.signal,
+                });
+                if (res.ok) {
+                    const type = (res.headers?.get?.('content-type') || '').toLowerCase();
+                    if (type.startsWith('image/')) return await res.blob();
+                }
+            } catch { /* fallback exhausted */ }
+        }
+        return null;
+    }
+    saveCompanion(patch) {
+        this.assertOpen();
+        const next = normalizeCompanion({ ...this.settings.companion, ...patch });
+        this.settings.companion = next;
+        this.companionState = null;
+        this.save();
+        this.emit('companion', { settings: true });
+        return clone(next);
+    }
+    async companionHealth({ force = false, timeoutMs = 4500 } = {}) {
+        this.assertOpen();
+        if (!force && this.companionState && Date.now() - this.companionState.checkedAt < 15000) {
+            return clone(this.companionState);
+        }
+        const cfg = this.settings.companion;
+        const base = companionBase(cfg);
+        const same = isSameOriginCompanion(cfg);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(Error('连接伴侣后端超时')), timeoutMs);
+        try {
+            const res = await this.webFetch(companionEndpoint(cfg, '/health'), {
+                credentials: same ? 'same-origin' : 'omit',
+                headers: same ? this.tavernHeaders() : {},
+                signal: controller.signal,
+            });
+            const text = await res.text();
+            let json = null;
+            try { json = JSON.parse(text); } catch { /* HTML 404 or non-JSON */ }
+            if (res.ok && json?.ok && json.id === 'st-iphonie-companion') {
+                this.companionState = {
+                    connected: true,
+                    base,
+                    checkedAt: Date.now(),
+                    version: String(json.version || '1.0.0'),
+                    protocolVersion: Number(json.protocolVersion || 1),
+                    node: String(json.node || ''),
+                    capabilities: Array.isArray(json.capabilities) ? json.capabilities : [],
+                    modules: Array.isArray(json.modules) ? json.modules : [],
+                    update: json.update || null,
+                    error: '',
+                };
+            } else {
+                this.companionState = {
+                    connected: false,
+                    base,
+                    checkedAt: Date.now(),
+                    version: '',
+                    protocolVersion: 0,
+                    node: '',
+                    capabilities: [],
+                    modules: [],
+                    update: null,
+                    error: res.status === 404
+                        ? '未检测到伴侣后端（请确认已放入 plugins/st-iphonie-companion 并开启 enableServerPlugins: true 后重启酒馆）'
+                        : `伴侣后端响应异常（HTTP ${res.status}）`,
+                };
+            }
+        } catch (err) {
+            this.companionState = {
+                connected: false,
+                base,
+                checkedAt: Date.now(),
+                version: '',
+                protocolVersion: 0,
+                node: '',
+                capabilities: [],
+                modules: [],
+                update: null,
+                error: err?.message || '无法连接伴侣后端',
+            };
+        } finally {
+            clearTimeout(timer);
+        }
+        this.emit('companion', { health: true });
+        return clone(this.companionState);
+    }
+    async companionRequest(routePath, { method = 'GET', params = null, body = undefined, timeoutMs = 18000, responseType = 'json' } = {}) {
+        this.assertOpen();
+        const cfg = this.settings.companion;
+        const same = isSameOriginCompanion(cfg);
+        const url = companionEndpoint(cfg, routePath, params);
+        const headers = { ...(same ? this.tavernHeaders() : {}) };
+        const init = {
+            method: String(method || 'GET').toUpperCase(),
+            credentials: same ? 'same-origin' : 'omit',
+            headers,
+        };
+        if (body !== undefined && init.method !== 'GET' && init.method !== 'HEAD') {
+            headers['Content-Type'] = 'application/json';
+            init.body = typeof body === 'string' ? body : JSON.stringify(body);
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(Error('请求伴侣后端超时')), timeoutMs);
+        init.signal = controller.signal;
+        try {
+            const res = await this.webFetch(url, init);
+            if (!res.ok) {
+                const raw = await res.text().catch(() => '');
+                let json = null;
+                try { json = JSON.parse(raw); } catch { /* non-json */ }
+                throw Error(json?.error || json?.msg || (res.status === 404 ? '伴侣后端未安装或版本过旧，请先安装/更新伴侣后端' : `伴侣后端错误（HTTP ${res.status}）`));
+            }
+            if (responseType === 'blob') return await res.blob();
+            const raw = await res.text();
+            let json = null;
+            try { json = JSON.parse(raw); } catch { /* non-json */ }
+            if (!json) throw Error('伴侣后端返回了非 JSON 响应');
+            return json;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+    async companionUpdate({ action = 'update', prefer = 'auto' } = {}) {
+        this.assertOpen();
+        const res = action === 'reload'
+            ? await this.companionRequest('/system/reload', { method: 'POST', timeoutMs: 15000 })
+            : await this.companionRequest('/system/update', { method: 'POST', body: { prefer }, timeoutMs: 40000 });
+        await this.companionHealth({ force: true });
+        return res;
+    }
+    companionEnableMusic(enable = true) {
+        this.assertOpen();
+        const base = companionMusicBase(this.settings.companion);
+        const sources = clone(this.settings.music.sources || []);
+        const idx = sources.findIndex(s => s.id === COMPANION_MUSIC_SOURCE_ID);
+        if (!enable) {
+            if (idx >= 0) sources[idx].enabled = false;
+            return this.saveMusic({ sources });
+        }
+        const entry = {
+            id: COMPANION_MUSIC_SOURCE_ID,
+            name: '伴侣多平台音源',
+            kind: GO_MUSIC,
+            enabled: true,
+            base,
+            platforms: [...COMPANION_MUSIC_PLATFORMS],
+        };
+        if (idx >= 0) sources[idx] = { ...sources[idx], ...entry };
+        else sources.unshift(entry);
+        return this.saveMusic({ sources });
     }
     async embed(texts, draft = null, options = {}) {
         const cfg = activeEmbed(draft ? this.embedWith({ ...draft, enabled: true }) : this.settings.embed);
@@ -2913,12 +3116,18 @@ export class TTSBackend {
      */
     async goPrivate(url, init = {}) {
         let response = null;
-        try { response = await this.assetFetch(url, { ...init, credentials: 'omit' }); }
-        catch { response = await this.assetFetch('/proxy/' + encodeURIComponent(url), { ...init, credentials: 'same-origin', headers: {...this.tavernHeaders(), ...init.headers} }).catch(() => null); }
-        if (!response) throw Error('连不上 Go Music：地址不对，或者后端没有开着');
+        if (onTavern(url)) {
+            try { response = await this.assetFetch(url, { ...init, credentials: 'same-origin', headers: { ...this.tavernHeaders(), ...init.headers } }); }
+            catch { response = null; }
+            if (!response) throw Error('连不上酒馆伴侣音乐接口：请确认服务端伴侣插件已启动');
+        } else {
+            try { response = await this.assetFetch(url, { ...init, credentials: 'omit' }); }
+            catch { response = await this.assetFetch('/proxy/' + encodeURIComponent(url), { ...init, credentials: 'same-origin', headers: {...this.tavernHeaders(), ...init.headers} }).catch(() => null); }
+            if (!response) throw Error('连不上 Go Music：地址不对，或者后端没有开着');
+        }
         let json = null;
         try { json = await response.json(); } catch { /* not JSON */ }
-        if (!response.ok) throw Error(`Go Music 回答：${String(json?.msg || json?.error || 'HTTP ' + response.status).slice(0, 200)}`);
+        if (!response.ok) throw Error(`音源后端回答：${String(json?.msg || json?.error || 'HTTP ' + response.status).slice(0, 200)}`);
         return json;
     }
     /** Which platforms the backend holds a login for: {qq: true, …} (the Cookies stay with the backend). */
@@ -4796,6 +5005,11 @@ export class TTSBackend {
             visitWeb: (url, options) => this.visitWeb(String(url || ''), options || {}),
             searchWeb: (query, options) => this.searchWeb(String(query || ''), options || {}),
             webAsset: (url, options) => this.webAsset(String(url || ''), options || {}),
+            saveCompanion: patch => this.saveCompanion(clone(patch || {})),
+            companionHealth: options => this.companionHealth(clone(options || {})),
+            companionRequest: (routePath, options) => this.companionRequest(String(routePath || ''), clone(options || {})),
+            companionUpdate: options => this.companionUpdate(clone(options || {})),
+            companionEnableMusic: enable => this.companionEnableMusic(enable !== false),
             saveAssistant: patch => this.saveAssistant(patch), assistantThreads: query => this.assistantThreads(query), assistantThread: id => this.assistantThread(id),
             forkAssistantThread: (id, mid) => this.forkAssistantThread(id, mid),
             newAssistantThread: () => this.newAssistantThread(), appendAssistantMessage: (id, value, expectedLastId, expectedRevision) => this.appendAssistantMessage(id, value, expectedLastId, expectedRevision),

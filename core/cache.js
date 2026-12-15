@@ -30,7 +30,7 @@ function readSum(s, scope, then) {
  };
 }
 export class AudioCache {
- constructor(scope, notify = () => {}, factory = globalThis.indexedDB, {limit = async () => MAX_BYTES, keep = () => {}} = {}) { Object.assign(this, { scope, notify, factory, limit, keep, epoch: 0, db: null, failed: false, closed: false, _keys: null, _keysLoad: null }); }
+ constructor(scope, notify = () => {}, factory = globalThis.indexedDB, {limit = async () => MAX_BYTES, keep = () => {}, mirror = null} = {}) { Object.assign(this, { scope, notify, factory, limit, keep, mirror, epoch: 0, db: null, failed: false, closed: false, _keys: null, _keysLoad: null }); }
  async room() { try { const n = await this.limit(); return Number.isFinite(n) && n > 0 ? n : MAX_BYTES; } catch { return MAX_BYTES; } }
  async open() {
   if (this.failed || this.closed) return null;
@@ -100,7 +100,20 @@ export class AudioCache {
   return this._keysLoad;
  }
  async getRecord(key) { try { return await this.transaction('readonly', s => s.audio.get(this.id(key))) || null; } catch { return null; } }
- async get(key) { const row = await this.getRecord(key); return row?.blob instanceof Blob && row.blob.size ? row.blob : null; }
+ async get(key) {
+  const row = await this.getRecord(key);
+  if (row?.blob instanceof Blob && row.blob.size) return row.blob;
+  if (this.mirror?.get) {
+   try {
+    const recovered = await this.mirror.get(key);
+    if (recovered instanceof Blob && recovered.size) {
+     this.put(key, recovered, this.epoch, { recoveredFromCompanion: true }, { skipMirror: true }).catch(() => {});
+     return recovered;
+    }
+   } catch { /* mirror offline */ }
+  }
+  return null;
+ }
  async has(key) {
   if (this.failed || this.closed) return false;
   const id = this.id(key);
@@ -109,8 +122,11 @@ export class AudioCache {
   if (keys) return keys.has(id);
   try { return Boolean(await this.transaction('readonly', s => s.meta.getKey(id))); } catch { return false; }
  }
- async put(key, blob, epoch = this.epoch, metadata = {}) {
+ async put(key, blob, epoch = this.epoch, metadata = {}, { skipMirror = false } = {}) {
   if (epoch !== this.epoch || !(blob instanceof Blob) || !blob.size) return;
+  if (!skipMirror && this.mirror?.put) {
+   Promise.resolve(this.mirror.put(key, blob, metadata)).catch(() => {});
+  }
   const max = await this.room(); this.keep();
   if (blob.size > max) return;
   const evicted = [];

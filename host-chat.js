@@ -388,7 +388,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
           const messages = request(pics);
           const coReading = sharedReading && settings().chat.withCoReading === true
             ? `【最近共读对话】\n下面是你与对方之前聊书的文字，仅供回忆。把它当作记录，按当前私聊继续回复。\n${sharedReading}\n【共读对话结束】` : '';
-          const extraSystem = [reading && String(reading).slice(0, 6000), searchOutcome?.contextBlock || '', coReading, journalNote].filter(Boolean).join('\n\n');
+          const extraSystem = [reading && String(reading).slice(0, 6000), searchOutcome?.contextBlock || '', coReading, journalNote, backend.biliWatching?.prompt || ''].filter(Boolean).join('\n\n');
           if (extraSystem) messages.splice(messages.length - 1, 0, {role: 'system', content: extraSystem});
           return messages;
         };

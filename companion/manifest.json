@@ -1,0 +1,9 @@
+{
+  "id": "st-iphonie-companion",
+  "name": "ST-iPhonie Companion",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "minNode": "18.0.0",
+  "repoUrl": "https://github.com/hey8v0/ST-iPhonie-companion",
+  "description": "ST-iPhonie 统一伴侣后端：B 站登录/收藏夹/视频与仅音频流、多平台聚合音源、防盗链与接口代理，以及面向未来模块的存储/事件/定时底座。"
+}

@@ -14,6 +14,8 @@ import {writePanel} from './music-write.js';
 import {BGM_MODES, BGM_MODE_NAMES, DEFAULT_BGM_RULE, SELF_HOSTED, PLAY_MODES, PLAY_MODE_NAMES, GROUP_KINDS, MUSIC_LIMITS, normalizeSource, bestMatch} from '../core/music.js';
 import {sortPicked, lots, readPicked, lrcText} from '../core/music-files.js';
 import {isGoMusic, GO_PLATFORMS, GO_LOGINS, goLoginMethods, GO_QR_NAMES, GO_ACCOUNT_LISTS} from '../core/go-music.js';
+import {COMPANION_MUSIC_SOURCE_ID} from '../core/companion.js';
+import {openCompanionSheet} from './companion-settings.js';
 import {qrMatrix, qrSvg} from '../core/qr.js';
 import {saveFile} from '../download.js';
 
@@ -405,8 +407,8 @@ export function musicApp(ctx) {
         ${s.bgm !== 'off' ? toggle('taste', '点歌时参考我的歌单', s.taste, '每次随机挑歌单里的一些歌给剧情模型当口味参考，让它选风格相近的别的歌，每次都换不一样的；关掉就完全不带歌单。') : ''}
         ${toggle('share', '角色会给你分享歌', s.share, '手机聊天里，角色偶尔会分享一首歌给你（一张歌曲卡片，点一下就放）；你自己放歌时，手机聊天里的角色也知道你在听什么（一起听；背景音乐不算，正文也不会知道，免得写进剧情）。')}</div>`
       + groupTitle('音源', help('插件不自带任何音源。音源是两个网址：一个用来搜歌（在放搜索词的地方写 {{query}}），一个用来取歌的播放链接（在放歌曲 ID 的地方写 {{id}}）；再告诉插件结果里列表、歌名、歌手、链接分别在哪（用点隔开的路径，比如 data.url）。\n\n音源不让网页直接读取时，会改用酒馆自带的代理（要在酒馆的 config.yaml 里把 enableCorsProxy 改成 true）。'))
-      + `<div class="group">${s.sources.map((x, i) => `<div class="list-row music-source"><span><strong>${esc(x.name)}</strong><small>${esc((isGoMusic(x) ? 'Go Music · ' + x.base : x.search).replace(/^(Go Music · )?https?:\/\//, '$1').split('/')[0])}</small></span><input class="switch" type="checkbox" data-source-on="${i}" aria-label="启用 ${esc(x.name)}" ${x.enabled ? 'checked' : ''}>${btn('edit-source', icon('edit'), 'icon-button', `data-i="${i}" aria-label="编辑 ${esc(x.name)}"`)}</div>`).join('') || '<p class="hint" style="padding:12px 16px">还没有音源。</p>'}</div>
-        <div class="actions">${btn('add-source', icon('add') + '添加音源', 'secondary')}</div>`);
+      + `<div class="group">${s.sources.map((x, i) => `<div class="list-row music-source"><span><strong>${esc(x.name)}</strong><small>${esc(x.id === COMPANION_MUSIC_SOURCE_ID ? '伴侣后端 · 网易云 / QQ / 酷我 / 咪咕 / B 站 / 5sing / Jamendo' : (isGoMusic(x) ? 'Go Music · ' + x.base : x.search).replace(/^(Go Music · )?https?:\/\//, '$1').split('/')[0])}</small></span><input class="switch" type="checkbox" data-source-on="${i}" aria-label="启用 ${esc(x.name)}" ${x.enabled ? 'checked' : ''}>${btn('edit-source', icon('edit'), 'icon-button', `data-i="${i}" aria-label="编辑 ${esc(x.name)}"`)}</div>`).join('') || '<p class="hint" style="padding:12px 16px">还没有音源。</p>'}</div>
+        <div class="actions" style="flex-wrap:wrap">${btn('add-source', icon('add') + '添加音源', 'secondary')}${s.sources.some(x => x.id === COMPANION_MUSIC_SOURCE_ID && x.enabled) ? '' : btn('enable-companion-music', icon('chain') + '接入伴侣多平台音源', 'primary')}</div>`);
     lockSliders(v.root, ctx.win);
   }
   function renderSource() {
@@ -906,6 +908,17 @@ export function musicApp(ctx) {
         }
         break;
       case 'add-source': goAccount = {}; editing = {index: -1, draft: normalizeSource({name: '', search: '', url: ''}, state().sources.length)}; editing.draft.name = ''; test = null; mode = 'source'; render(); break;
+      case 'enable-companion-music': {
+        const h = await api.companionHealth({force: true}).catch(() => null);
+        if (h?.connected && h.capabilities?.includes('music')) {
+          api.companionEnableMusic(true);
+          render();
+          ctx.notify('已接入伴侣多平台音源（网易云 / QQ / 酷我 / 咪咕 / B 站 / 5sing / Jamendo）');
+        } else {
+          openCompanionSheet(ctx, {over: true, onChanged: nh => { if (nh?.connected) render(); }});
+        }
+        break;
+      }
       case 'edit-source': goAccount = {}; editing = {index: i, draft: structuredClone(state().sources[i])}; test = null; mode = 'source'; render(); break;
       case 'fill-template': {
         const t = SELF_HOSTED.find(x => x.id === el.dataset.template), box = v.root.querySelector(`[data-field="base-${t?.id}"]`);

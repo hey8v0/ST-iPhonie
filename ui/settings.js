@@ -2,6 +2,7 @@ import {storyDrawSource} from '../core/draw.js';
 import {REFERENCE_ANLAS} from '../core/novelai.js';
 import {KEY_ENGINES} from '../core/keys.js';
 import {storyLinkSheet as openStoryPhone, storyLinkNote} from './story-phone.js';
+import {openCompanionSheet, companionNote} from './companion-settings.js';
 import {createView, esc, btn, field, input, select, textArea, toggle, heading, size, languageField, typedLanguages, groupTitle, help, copyText, bindCombos, captureScroll, restoreScroll} from './common.js';
 import {buildReport} from '../core/diagnostics.js';
 import {saveFile, zipFiles} from '../download.js';
@@ -23,6 +24,12 @@ const IMAGE_TYPES = 'image/png,image/jpeg,image/webp,image/avif,image/gif';
 
 export function settingsApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'settings');
+  let companionHealthSnap = null;
+  api.companionHealth?.().then(h => {
+    companionHealthSnap = h;
+    const el = !v.disposed ? v.root.querySelector('[data-companion-note]') : null;
+    if (el) el.textContent = companionNote(api.getState(), h);
+  }).catch(() => {});
   const narrationNote = s => !s.narration.enabled ? '关 · 只读台词' : s.narration.voice === 'role' ? '开 · 旁白用「旁白」角色的配音' : '开 · 旁白用系统朗读';
   const voiceNote = s => s.general.voiceEnabled === false ? '关' : s.general.voiceMode === 'manual' ? '开 · 手动给楼层配音' : s.general.voiceMode === 'separate' ? '开 · 回复后单独配音' : '开 · 正文里顺手写';
   const drawNote = s => !s.draw.enabled ? '关' : s.draw.mode === 'manual' ? '开 · 手动给楼层配图' : s.draw.auto ? '开 · 新回复自动画' : '开 · 点了才画';
@@ -596,6 +603,7 @@ export function settingsApp(ctx) {
         </div></details>`
       + groupTitle('手机')
       + `<div class="group">${toggle('floatingEnabled', '悬浮入口', s.general.floatingEnabled, '在酒馆里显示可以拖动的入口：电脑上是小球，手机上是贴在屏幕边的小方条。点一下展开，再点一次进入手机。')}
+          <button class="list-row" data-action="companion">${rowIco('chain')}<span><strong>伴侣后端</strong><small data-companion-note>${esc(companionNote(s, companionHealthSnap))}</small></span>${icon('next')}</button>
           <div class="setting-row"><span class="row-text"><strong>手机分开${help('按角色卡：每张角色卡（群聊是每个群）一部手机：聊天记录、朋友圈、论坛、查手机各管各的，换卡就换手机；联系人只有这张卡的角色、在这张卡剧情里说过话的角色，和在这张卡里手动加的联系人。「我」跟着酒馆给这张卡锁定的人设走。打开之前就有的聊天和动态没有归属，每张卡都看得到。\n\n按聊天：每个酒馆聊天一部手机。同一张卡开新聊天（重开一个轮回）就是一部新手机：聊天记录、拉黑、朋友圈、论坛、查手机和剧情里出场过的人都从头来，正文也不会再提上一个聊天里的拉黑；回到旧聊天，旧的都还在。只标了角色卡的旧内容，仍留在这张卡的第一个手机分区。想查看没有归属的旧记录，可切到「不分开」。\n\n改回不分开，所有东西又会一起显示。')}</strong><small>${space.key ? '现在是' + esc(space.name || '这张角色卡') + (s.chat.partition === 'card' ? ' 的手机' : s.chat.partition === 'chat' ? ' 这个聊天的手机' : '') : '没有打开角色卡'}</small></span><span class="select partition-select">${`<select data-field="partition" aria-label="手机分开">${[['none', '不分开'], ['card', '按角色卡'], ['chat', '按聊天']].map(([k, l]) => `<option value="${k}"${s.chat.partition === k ? ' selected' : ''}>${l}</option>`).join('')}</select>`}</span></div></div>`
       + groupTitle('资料')
       + syncBanner()
@@ -724,6 +732,7 @@ export function settingsApp(ctx) {
       case 'draw-sheet': drawSheet(); break;
       case 'narration': narrationSheet(); break;
       case 'story-phone': storyPhoneSheet(); break;
+      case 'companion': openCompanionSheet(ctx, {onChanged: h => { companionHealthSnap = h; render(); }}); break;
       // A skin brings its own wallpaper, unless a personal photo is the wallpaper.
       case 'skin': {
         const p = await api.getPhone(), key = el.dataset.value, first = key === 'custom' && !p.customTheme, again = key === 'custom' && p.skin === 'custom';

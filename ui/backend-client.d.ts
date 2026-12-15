@@ -168,6 +168,39 @@ export interface Preset {
     entries: PresetEntry[];
 }
 export type PresetInput = Omit<Preset, 'id'> & { id?: string };
+export interface CompanionSettings {
+    url: string;
+    biliDanmaku: boolean;
+    biliAutoNext: boolean;
+    biliAudioOnly: boolean;
+    biliChatTogether: boolean;
+}
+export interface CompanionHealth {
+    connected: boolean;
+    base: string;
+    checkedAt: number;
+    version: string;
+    protocolVersion: number;
+    node: string;
+    capabilities: string[];
+    modules: Array<{ id: string; name: string; version: string; capabilities: string[] }>;
+    update: { version?: string; installMode?: string; gitBranch?: string; bundledAvailable?: boolean; bundledVersion?: string; bundledNewer?: boolean; canAutoUpdate?: boolean; repoUrl?: string } | null;
+    error: string;
+}
+export interface BiliHostPlayerState {
+    open: boolean;
+    docked: boolean;
+    minimized: boolean;
+    audioOnly: boolean;
+    danmaku: boolean;
+    autoNext: boolean;
+    chatTogether: boolean;
+    playing: boolean;
+    currentTime: number;
+    duration: number;
+    pageIndex: number;
+    video: { bvid?: string; aid?: number; cid?: number; title?: string; author?: string; cover?: string; desc?: string; pages?: Array<{ page: number; cid: number; part: string; duration: number }>; related?: Array<Record<string, unknown>> } | null;
+}
 export interface Settings {
     /** 系统提示词 the user changed: per block, parts by key; legacy = sentence-level changes from before 0.8.23 (not used). */
     promptRules: Record<string, {enabled?: boolean; parts?: Record<string, string>}> & {legacy?: {id: string; text: string; enabled: boolean}[]};
@@ -203,6 +236,7 @@ export interface Settings {
     /** 向量模型 for 记忆 (key kept as KeyEngine 'embed'). */
     embed: EmbedSettings;
     sync: SyncSettings;
+    companion: CompanionSettings;
 }
 export interface DrawParams {
     model: string; width: number; height: number; steps: number; scale: number;
@@ -1223,6 +1257,12 @@ export interface BackendFacade {
     searchWeb(query: string, options?: { provider?: string; signal?: AbortSignal; timeoutMs?: number }): Promise<WebSearchResponse>;
     /** Fetches a public image/media asset via SillyTavern's SSRF-protected visit endpoint when direct loading fails. */
     webAsset(url: string, options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<Blob | null>;
+    /** Companion server plugin settings, health probe, generic request, one-tap updater & multi-platform music source toggle. */
+    saveCompanion(patch: Partial<CompanionSettings>): CompanionSettings;
+    companionHealth(options?: { force?: boolean; timeoutMs?: number }): Promise<CompanionHealth>;
+    companionRequest(routePath: string, options?: { method?: string; params?: Record<string, unknown> | null; body?: unknown; timeoutMs?: number; responseType?: 'json' | 'blob' }): Promise<Record<string, unknown> | Blob>;
+    companionUpdate(options?: { action?: 'update' | 'reload'; prefer?: 'auto' | 'git' | 'extension' }): Promise<Record<string, unknown>>;
+    companionEnableMusic(enable?: boolean): MusicSettings;
     /** Newest first. */
     listMoments(): Promise<MomentPost[]>;
     getMoment(id: string): Promise<MomentPost | null>;
@@ -1670,6 +1710,10 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     userName(): string;
     /** Facts for the self-check report (core/diagnostics.js buildReport). Asks whether keys work; never returns them. */
     diagnose(): Promise<DiagnosticFacts>;
+    /** Host-level floating half-screen Bilibili player (lives on outer SillyTavern page so RP continues uninterrupted). */
+    biliDock?(payload: Record<string, unknown>): BiliHostPlayerState | null;
+    biliState?(): BiliHostPlayerState | null;
+    biliControl?(action: string, value?: unknown): BiliHostPlayerState | null;
     /** Remembers an error shown in the phone, for the self-check. */
     noteError(text: string): void;
 }

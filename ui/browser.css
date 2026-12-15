@@ -146,6 +146,136 @@
 @keyframes browser-progress{from{transform:translateX(-100%)}to{transform:translateX(250%)}}
 @keyframes browser-enter{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){
-  .browser-progress i,.browser-home-wrap,.browser-reader,.browser-content>iframe{animation:none}
+  .browser-progress i,.browser-home-wrap,.browser-reader,.browser-content>iframe,.bili-dm-item{animation:none}
   .browser-icon,.browser-address-field,.browser-toolbar,.browser-bottom{transition:none}
 }
+
+/* Browser Pocket Theater ("放映室 · B 站") — ST-iPhonie Original Design */
+.view[data-app=browser][data-bili-mode] :is(.browser-home-heading,.browser-toolbar,.browser-progress,.browser-bottom,.browser-status,.browser-restore-pill){display:none!important}
+.view[data-app=browser][data-bili-mode] .browser-content{overflow:hidden}
+.browser-bili-banner{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--ink)}
+.browser-bili-banner-main{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
+.browser-bili-banner-main>div{min-width:0;flex:1}
+.browser-bili-banner-main strong{display:block;font-size:14.5px;color:var(--ink)}
+.browser-bili-banner-main small{display:block;font-size:12px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.browser-bili-badge{flex:none;width:38px;height:38px;border-radius:12px;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent-ink)}
+.browser-bili-badge .icon{width:19px;height:19px}
+
+.bili-shell{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--bg);color:var(--ink)}
+.bili-top{flex:none;display:flex;align-items:center;gap:6px;padding:8px 8px 6px;background:var(--bg)}
+.bili-brand{font-size:14.5px;font-weight:800;color:var(--ink);letter-spacing:.02em;padding-inline:4px}
+.bili-top-title{flex:1;min-width:0;font-size:13.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bili-search-form{flex:1;min-width:0;display:flex;align-items:center;gap:2px;padding:0 4px 0 11px;border:1px solid var(--line);border-radius:999px;background:var(--card2)}
+.bili-search-form input{flex:1;min-width:0;min-height:36px;border:0;background:none;outline:none;color:var(--ink);font-size:13.5px}
+.bili-search-form .browser-icon{min-height:34px;min-width:34px}
+.bili-avatar-btn{padding:0}
+.bili-avatar{width:30px;height:30px;border-radius:50%;object-fit:cover;border:1.5px solid var(--line)}
+.bili-login-chip{display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:50%;background:var(--card2);border:1px solid var(--line);color:var(--ink)}
+.bili-login-chip .icon{width:15px;height:15px}
+
+.bili-now-capsule{flex:none;display:flex;align-items:center;gap:8px;margin:2px 10px 4px;padding:6px 10px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:12px}
+.bili-now-capsule>span:nth-child(2){flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bili-now-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--accent-btn)}
+
+/* Editorial underline channel rail (distinct from pill rows) */
+.bili-channel-rail{flex:none;display:flex;align-items:center;gap:4px;padding:0 10px;border-bottom:1px solid var(--line);overflow-x:auto;scrollbar-width:none}
+.bili-channel-rail::-webkit-scrollbar{display:none}
+.bili-ch-btn{position:relative;flex:none;min-height:38px;padding:0 10px;border:0;background:none;color:var(--ink2);font-size:13px;font-weight:600;cursor:pointer;white-space:nowrap}
+.bili-ch-btn.is-on{color:var(--ink);font-weight:800}
+.bili-ch-btn.is-on::after{content:"";position:absolute;left:10px;right:10px;bottom:0;height:2.5px;border-radius:2px;background:var(--accent-btn)}
+
+.bili-folder-bar{flex:none;display:flex;gap:6px;padding:8px 10px 2px;overflow-x:auto;scrollbar-width:none}
+.bili-folder-bar::-webkit-scrollbar{display:none}
+.bili-folder-pill{flex:none;min-height:30px;padding:0 10px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink2);font-size:12px;cursor:pointer;white-space:nowrap}
+.bili-folder-pill.is-on{border-color:var(--accent-btn);background:var(--accent-soft);color:var(--accent-ink);font-weight:700}
+
+/* Featured hero + 2-column editorial magazine grid */
+.bili-scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch}
+.bili-feed-wrap{display:grid;gap:10px;padding:10px 10px 16px}
+.bili-hero-card{border:1px solid var(--line);border-radius:16px;overflow:hidden;background:var(--card);cursor:pointer;transition:transform .14s ease}
+.bili-hero-card:active{transform:scale(.988)}
+.bili-hero-cover{position:relative;width:100%;aspect-ratio:16/9;background:#111;overflow:hidden}
+.bili-hero-cover img{width:100%;height:100%;object-fit:cover;display:block}
+.bili-badge-tl,.bili-badge-br{position:absolute;padding:2px 8px;border-radius:8px;font-size:11px;font-weight:700;backdrop-filter:blur(8px)}
+.bili-badge-tl{top:8px;left:8px;background:var(--accent-btn);color:#fff}
+.bili-badge-br{right:8px;bottom:8px;background:rgba(15,18,24,.72);color:#fff;font-variant-numeric:tabular-nums}
+.bili-hero-body{padding:10px 12px 11px}
+.bili-hero-body strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:14.5px;line-height:1.38;color:var(--ink)}
+.bili-hero-body small{display:block;margin-top:4px;font-size:12px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.bili-poster-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+@media (max-width:340px){.bili-poster-grid{grid-template-columns:minmax(0,1fr)}}
+.bili-card{border:1px solid var(--line);border-radius:14px;overflow:hidden;background:var(--card);cursor:pointer;transition:transform .14s ease;display:flex;flex-direction:column}
+.bili-card:active{transform:scale(.98)}
+.bili-card-cover{position:relative;width:100%;aspect-ratio:16/10;background:#111;overflow:hidden}
+.bili-card-cover img{width:100%;height:100%;object-fit:cover;display:block}
+.bili-live-dot{position:absolute;top:6px;left:6px;padding:1px 6px;border-radius:6px;background:var(--accent-btn);color:#fff;font-size:10px;font-weight:800;letter-spacing:.04em}
+.bili-card-stat,.bili-card-dur{position:absolute;bottom:5px;padding:1px 6px;border-radius:6px;background:rgba(15,18,24,.7);color:#fff;font-size:10.5px;line-height:1.35}
+.bili-card-stat{left:6px}
+.bili-card-dur{right:6px;font-variant-numeric:tabular-nums}
+.bili-card-body{padding:7px 9px 8px;flex:1;display:flex;flex-direction:column;justify-content:space-between;gap:4px}
+.bili-card-body strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:12.5px;line-height:1.34;color:var(--ink)}
+.bili-card-body small{display:block;font-size:11px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* Inset Pocket Cinema Player & Segmented Deck */
+.bili-theater-wrap{padding:8px 10px 0}
+.bili-cinema-frame{position:relative;width:100%;aspect-ratio:16/9;border-radius:16px;overflow:hidden;background:#0a0c10;border:1px solid var(--line)}
+.bili-video-el{width:100%;height:100%;display:block;background:#000}
+.bili-dm-layer{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.bili-dm-layer[hidden]{display:none}
+.bili-dm-item{position:absolute;left:100%;white-space:nowrap;font-size:13px;font-weight:700;text-shadow:0 1px 3px rgba(0,0,0,.88);animation:bili-dm-fly 6.8s linear forwards}
+@keyframes bili-dm-fly{from{transform:translateX(0)}to{transform:translateX(calc(-100% - 480px))}}
+
+.bili-deck-audio{display:flex;align-items:center;gap:12px;padding:12px;border:1px solid var(--line);border-bottom:0;border-radius:16px 16px 0 0;background:var(--card)}
+.bili-vinyl-thumb{flex:none;width:54px;height:54px;border-radius:14px;overflow:hidden;background:var(--accent-soft);color:var(--accent-ink);display:grid;place-items:center}
+.bili-vinyl-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.bili-deck-audio-info{min-width:0;flex:1}
+.bili-tag-chip{display:inline-block;padding:1px 7px;border-radius:6px;background:var(--accent-soft);color:var(--accent-ink);font-size:10.5px;font-weight:700;margin-bottom:4px}
+.bili-deck-audio-info strong{display:block;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bili-deck-audio-info small{display:block;font-size:11.5px;color:var(--ink2);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bili-audio-el{display:block;width:100%;border:1px solid var(--line);border-top:0;border-radius:0 0 16px 16px;background:var(--card2)}
+
+.bili-control-deck{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:10px 10px 6px}
+.bili-mode-seg{display:inline-flex;padding:3px;border-radius:12px;background:var(--card2);border:1px solid var(--line);gap:2px}
+.bili-mode-seg button{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0 10px;border:0;border-radius:9px;background:transparent;color:var(--ink2);font-size:12px;font-weight:700;cursor:pointer}
+.bili-mode-seg button .icon{width:13px;height:13px}
+.bili-mode-seg button.is-on{background:var(--card);color:var(--ink);box-shadow:0 1px 4px rgba(0,0,0,.1)}
+.bili-deck-tools{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.bili-tool-btn{display:inline-flex;align-items:center;gap:4px;min-height:34px;padding:0 10px;border:1px solid var(--line);border-radius:11px;background:var(--card);color:var(--ink);font-size:12px;font-weight:700;cursor:pointer}
+.bili-tool-btn .icon{width:14px;height:14px;flex:none}
+.bili-tool-btn.is-primary{background:var(--accent-soft);border-color:var(--accent-btn);color:var(--accent-ink)}
+.bili-tool-btn.is-on{background:var(--accent-btn);border-color:var(--accent-btn);color:#fff}
+
+.bili-seg-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin:6px 10px 0;padding:3px;border-radius:12px;background:var(--card2);border:1px solid var(--line)}
+.bili-seg-tab{min-height:32px;padding:0 6px;border:0;border-radius:9px;background:transparent;color:var(--ink2);font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bili-seg-tab.is-on{background:var(--card);color:var(--ink);box-shadow:0 1px 4px rgba(0,0,0,.08)}
+
+.bili-phone-sub{padding:10px 10px 24px}
+.bili-editorial-card{padding:12px;border:1px solid var(--line);border-radius:15px;background:var(--card)}
+.bili-v-title{margin:0;font-size:15px;line-height:1.4;color:var(--ink)}
+.bili-v-meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px;font-size:12px;color:var(--ink2)}
+.bili-sec-head{display:flex;align-items:center;justify-content:space-between;margin:12px 0 6px;font-size:12.5px;font-weight:700;color:var(--ink2)}
+.bili-ep-rail{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px;scrollbar-width:none}
+.bili-ep-rail::-webkit-scrollbar{display:none}
+.bili-ep-chip{flex:none;max-width:190px;display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 11px;border:1px solid var(--line);border-radius:11px;background:var(--card2);color:var(--ink);font-size:12px;cursor:pointer}
+.bili-ep-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bili-ep-chip.is-on{border-color:var(--accent-btn);background:var(--accent-soft);color:var(--accent-ink);font-weight:700}
+.bili-v-desc{margin:10px 0 0;padding-top:10px;border-top:1px solid var(--line);font-size:12.5px;line-height:1.58;color:var(--ink2);white-space:pre-line;overflow-wrap:anywhere}
+
+.bili-cmt-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:12px;color:var(--ink2)}
+.bili-seg-mini{display:inline-flex;padding:2px;border-radius:9px;background:var(--card2);border:1px solid var(--line)}
+.bili-seg-mini button{min-height:26px;padding:0 9px;border:0;border-radius:7px;background:transparent;color:var(--ink2);font-size:11.5px;font-weight:700;cursor:pointer}
+.bili-seg-mini button.is-on{background:var(--card);color:var(--ink)}
+.bili-cmt-cards{display:grid;gap:8px}
+.bili-cmt-card{padding:10px 11px;border:1px solid var(--line);border-radius:13px;background:var(--card)}
+.bili-cmt-head{display:flex;align-items:center;gap:6px;font-size:12.5px;margin-bottom:4px;flex-wrap:wrap}
+.bili-cmt-like{margin-inline-start:auto;font-size:11.5px;color:var(--ink2)}
+.bili-cmt-card p{margin:0;font-size:13px;line-height:1.52;color:var(--ink);white-space:pre-line;overflow-wrap:anywhere}
+.bili-cmt-sub{margin-top:6px;padding:6px 8px;border-radius:9px;background:var(--card2);font-size:12px;line-height:1.45;color:var(--ink2);display:grid;gap:4px}
+
+.bili-rel-list{display:grid;gap:8px}
+.bili-rel-card{display:flex;align-items:center;gap:10px;width:100%;padding:7px;border:1px solid var(--line);border-radius:13px;background:var(--card);color:var(--ink);text-align:left;cursor:pointer}
+.bili-rel-card img{width:94px;height:56px;border-radius:8px;object-fit:cover;flex:none}
+.bili-rel-card>div{min-width:0;flex:1}
+.bili-rel-card strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:13px;line-height:1.34}
+.bili-rel-card small{display:block;margin-top:3px;font-size:11.5px;color:var(--ink2)}

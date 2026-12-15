@@ -5,8 +5,10 @@ import {btn, copyText, createView, esc, field, heading, input, menu, toggle} fro
 import {icon} from './icons.js';
 import {mountSwipeList, swipeRow} from './swipe-list.js';
 import {detectMediaEmbed} from '../core/web-client.js';
+import {extractBiliTarget} from '../core/companion.js';
 import {publicWebUrl, sanitizeShareUrl} from '../core/web-share.js';
 import {createReaderLifecycle, highlightInReader, renderDocumentView, renderSearchView} from './browser-reader.js';
+import {createBrowserBilibili} from './browser-bilibili.js';
 import {openShareWebSheet, openWebSearchSettings} from './web-share.js';
 
 function webAddress(value) {
@@ -150,7 +152,13 @@ export function browserApp(ctx) {
   let displayedEntry = null;
   let lastScrollTop = 0;
   let lastImmersiveToggle = 0;
+  let biliMode = null;
+  let companionSnap = null;
   const readerLifecycle = createReaderLifecycle(win);
+  api.companionHealth?.().then(h => {
+    companionSnap = h;
+    if (!view.disposed && onHome && !biliMode) renderHome();
+  }).catch(() => {});
 
   view.draw(`
     <div class="browser-home-heading" hidden>${heading('浏览器', '', 'Browser')}</div>
@@ -370,10 +378,35 @@ export function browserApp(ctx) {
     lastScrollTop = content.scrollTop;
   }
 
+  function exitBiliMode() {
+    if (!biliMode) return;
+    biliMode.dispose();
+    biliMode = null;
+    root.removeAttribute('data-bili-mode');
+    onHome = true;
+    renderHome();
+  }
+
+  function enterBiliMode(initialTarget = null) {
+    if (loadingAbort) { loadSeq++; loadingAbort.abort(); loadingAbort = null; }
+    disposeHomeSwipes();
+    readerLifecycle.dispose();
+    if (biliMode) { biliMode.dispose(); biliMode = null; }
+    findBar.hidden = true;
+    setStatus('');
+    onHome = false;
+    root.setAttribute('data-bili-mode', '');
+    content.innerHTML = '';
+    biliMode = createBrowserBilibili({ ctx, container: content, onExit: exitBiliMode });
+    biliMode.start(initialTarget);
+  }
+
   function renderHome() {
     rememberScroll();
     if (loadingAbort) { loadSeq++; loadingAbort.abort(); loadingAbort = null; }
     disposeHomeSwipes();
+    biliMode?.dispose();
+    biliMode = null;
     readerLifecycle.dispose();
     findBar.hidden = true;
     setStatus('');
@@ -409,7 +442,25 @@ export function browserApp(ctx) {
       `<button type="button" class="browser-site-row" data-recent="${i}">${siteIconHtml(r.icon)}<span class="browser-site-text"><strong>${esc(r.title)}</strong><small>${esc(r.site)}</small></span></button>`,
       [ACTION_REMOVE], {label: r.title})).join('');
 
+    const biliReady = Boolean(companionSnap?.connected && companionSnap.capabilities?.includes('bilibili'));
+    const hostBili = api.biliState?.();
+    const biliEntryHtml = `<div class="browser-bili-banner">
+      <div class="browser-bili-banner-main">
+        <span class="browser-bili-badge" aria-hidden="true">${icon('play')}</span>
+        <div>
+          <strong>哔哩哔哩</strong>
+          <small>${hostBili?.open && hostBili.video
+            ? `悬浮窗正在${hostBili.audioOnly ? '听' : '看'}：${esc(hostBili.video.title || '')}`
+            : biliReady
+              ? '伴侣已连接 · 登录、收藏夹、视频与仅音频、边看边 RP'
+              : '登录看视频、收藏夹与边看边 RP（需伴侣后端）'}</small>
+        </div>
+      </div>
+      ${btn('open-bili', hostBili?.open ? '打开' : '进入', 'primary small')}
+    </div>`;
+
     content.innerHTML = `<div class="browser-home-wrap">
+      ${biliEntryHtml}
       ${resumeHtml}
       ${termuxHtml}
       ${bookmarks.length ? `<section>
@@ -515,6 +566,8 @@ export function browserApp(ctx) {
     loadingAbort?.abort();
     loadingAbort = null;
     disposeHomeSwipes();
+    biliMode?.dispose();
+    biliMode = null;
     readerLifecycle.dispose();
 
     const tab = activeTab();
@@ -956,6 +1009,12 @@ export function browserApp(ctx) {
 
   form.addEventListener('submit', e => {
     e.preventDefault();
+    const biliHit = extractBiliTarget(address.value);
+    if (biliHit && companionSnap?.connected && companionSnap.capabilities?.includes('bilibili')) {
+      address.blur();
+      enterBiliMode(biliHit);
+      return;
+    }
     const target = browserTarget(address.value, tavernHome);
     if (!target) {
       if (address.value.trim()) ctx.notify('请输入有效的网址或搜索词', {error: true});
@@ -971,6 +1030,7 @@ export function browserApp(ctx) {
   });
 
   function back() {
+    if (biliMode) return biliMode.back();
     if (full) { setFull(false); return true; }
     if (!findBar.hidden) {
       findBar.hidden = true;
@@ -1019,6 +1079,9 @@ export function browserApp(ctx) {
       case 'close-find':
         findBar.hidden = true;
         highlightInReader(content, '');
+        break;
+      case 'open-bili':
+        enterBiliMode();
         break;
       case 'resume-tab':
         if (activeTab()) { onHome = false; loadActiveTab(); }
@@ -1091,6 +1154,8 @@ export function browserApp(ctx) {
     loadingAbort = null;
     doc.removeEventListener('fullscreenchange', onFullscreenChange);
     disposeHomeSwipes();
+    biliMode?.dispose();
+    biliMode = null;
     readerLifecycle.dispose();
     content.replaceChildren();
     baseDispose();
