@@ -1405,6 +1405,8 @@ export interface BackendFacade {
     retakeVoice(line: SpokenLine): Promise<void>;
     /** The voice tag format voice messages use (the active voice preset's format). */
     voiceFormat(): string;
+    /** Synthesizes a single Bookshelf novel read-aloud segment (Companion Edge-TTS or configured role/narration engine). */
+    synthesizeBookSpeech(input: { text: string; role?: string; narration?: boolean; emotion?: string; speed?: number; edgeVoice?: string }): Promise<{ blob: Blob | null; engine: string; free: boolean; fromCache: boolean; useSystemSpeech: boolean; systemVoice?: string; rate?: number }>;
 }
 
 export interface LatestMessage { id: number; lines: ParsedDialogueLine[]; }

@@ -9,6 +9,62 @@ const fileExtension = name => /\.[^.\/]+$/.exec(name.toLowerCase())?.[0] || '';
 const bookTitle = name => name.slice(0, name.length - fileExtension(name).length);
 const visibleEntry = path => path.split('/').every(part => part && !part.startsWith('.') && part !== '__MACOSX');
 
+const LEADING_TAG_RE = /^(?:\s*(?:\[[^\]\n]{1,28}\]|【[^】\n]{1,28}】|\((?:[^()\n]{0,16}(?:完结|番外|全本|精校|校对|无删|未删|合集|整理|txt|epub|nph|np|1v1|bg|bl|gl|he|be|po|高h|肉|甜文|爽文|年下|年上|快穿|穿书|系统|重生|修仙|同人)[^()\n]{0,16})\)|（(?:[^（）\n]{0,16}(?:完结|番外|全本|精校|校对|无删|未删|合集|整理|txt|epub|nph|np|1v1|bg|bl|gl|he|be|po|高h|肉|甜文|爽文|年下|年上|快穿|穿书|系统|重生|修仙|同人)[^（）\n]{0,16})）)[\s_\-—–·:：]*)+/i;
+const TRAILING_TAG_RE = /[\s_\-—–·]*(?:\[(?:[^\]\n]{0,20}(?:完结|番外|全本|精校|校对|无删|未删|txt|epub|下载|nph|np|1v1|bg|bl|gl|he|be|po)[^\]\n]{0,20})\]|【(?:[^】\n]{0,20}(?:完结|番外|全本|精校|校对|无删|未删|txt|epub|下载|nph|np|1v1|bg|bl|gl|he|be|po)[^】\n]{0,20})】|\((?:[^()\n]{0,20}(?:完结|番外|全本|精校|校对|无删|未删|txt|epub|下载|nph|np|1v1|bg|bl|gl|he|be|po)[^()\n]{0,20})\)|（(?:[^（）\n]{0,20}(?:完结|番外|全本|精校|校对|无删|未删|txt|epub|下载|nph|np|1v1|bg|bl|gl|he|be|po)[^（）\n]{0,20})）)+\s*$/i;
+
+/**
+ * Strips common web-novel filename noise like `[完结229+番外] 《书名》 作者：某某` while keeping genuine short titles intact.
+ * Returns `{ title, author }` so rename & batch cleanup can also populate empty author metadata.
+ */
+export function cleanBookTitleMeta(raw) {
+  const original = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!original) return { title: '', author: '' };
+  let work = original.replace(/\.(?:txt|epub|md|markdown|cbz|zip)$/i, '').trim();
+  let author = '';
+
+  // Remove leading bracketed tags such as [完结356+番外] / 【精校】
+  const withoutLead = work.replace(LEADING_TAG_RE, '').trim();
+  if (withoutLead.length >= 2) work = withoutLead;
+
+  // Strip trailing status tags before author extraction (e.g. `书名 作者：晚风 (精校版)`)
+  const withoutTailFirst = work.replace(TRAILING_TAG_RE, '').trim();
+  if (withoutTailFirst.length >= 2) work = withoutTailFirst;
+
+  // Extract explicit author suffix (`作者：xxx` / `by xxx`)
+  const authorMatch = work.match(/[\s_\-—–·|（(]*(?:作者\s*[:：]\s*|by\s+)([^)）\]】/\\|]{1,30})[)）\]】]?\s*$/i);
+  if (authorMatch) {
+    const candidate = work.slice(0, authorMatch.index).trim();
+    if (candidate.length >= 2) {
+      author = authorMatch[1].trim();
+      work = candidate;
+    }
+  }
+
+  // Unwrap outer book quotes 《书名》 if wrapping the whole remaining title
+  const quoted = work.match(/^《([^》]{2,80})》(.*)$/);
+  if (quoted) {
+    const tail = quoted[2].replace(TRAILING_TAG_RE, '').trim();
+    work = tail && tail.length <= 16 ? `${quoted[1].trim()} ${tail}` : quoted[1].trim();
+  }
+
+  // Strip trailing status tags again in case author sat behind one
+  const withoutTail = work.replace(TRAILING_TAG_RE, '').trim();
+  if (withoutTail.length >= 2) work = withoutTail;
+
+  work = work.replace(/^[\s_\-—–·:：]+|[\s_\-—–·:：]+$/g, '').trim();
+  return { title: work.length >= 2 ? work.slice(0, 120) : original.slice(0, 120), author: author.slice(0, 60) };
+}
+
+export const cleanBookTitle = raw => cleanBookTitleMeta(raw).title;
+
+/** Spine label shown on vertical spines: skips leading `[完结...]` / `【...】` tags and trailing noise so the real title is visible immediately. */
+export function spineDisplayTitle(raw) {
+  const original = String(raw || '').trim();
+  if (!original) return '';
+  const cleaned = cleanBookTitleMeta(original).title;
+  return cleaned.length >= 2 ? cleaned : original;
+}
+
 export const readerDefaults = {size: 19, line: 1.9, margin: 24, font: 'serif', theme: 'auto', mode: 'pages', rtl: false, annotations: true, effect: 'page'};
 /** 翻页效果 (0.9.52): 仿真翻页 / 平滑滑动 / 无。 */
 export const READ_EFFECTS = Object.freeze(['page', 'slide', 'none']);
@@ -301,6 +357,13 @@ export class BookshelfStore {
   async update(id, patch) {
     return this.meta.change(id, row => {
       for (const key of ['estimatedPages','companion','settings','bookmarks','annotations','turns','nextNote','daily','shelf','lastRead','chapters','stats','highlights']) if (key in patch) row[key] = structuredClone(patch[key]);
+      if ('title' in patch) {
+        const nextTitle = cleanText(patch.title, 120);
+        if (nextTitle) row.title = nextTitle;
+      }
+      if ('author' in patch) {
+        row.author = cleanText(patch.author, 60);
+      }
       if (patch.settingsPatch) row.settings = {...row.settings, ...structuredClone(patch.settingsPatch)};
       if (patch.illustration?.photoId) {
         const {version, ...pic} = structuredClone(patch.illustration);

@@ -10,7 +10,8 @@ import {createView, copyText, esc, heading, btn, empty, menu, field, select, inp
 import {icon} from './icons.js';
 import {openBook, bookImports, bookFileAccept, readerDefaults, annotationDue, naturalCompare, seriesOf, effectOf,
   normalizeStats, addReadingTime, todaySeconds, weekSeconds, readingLeft, span,
-  normalizeHighlights, toggleHighlight, normalizeAnnotations} from '../core/bookshelf.js';
+  normalizeHighlights, toggleHighlight, normalizeAnnotations,
+  cleanBookTitleMeta, spineDisplayTitle} from '../core/bookshelf.js';
 import {readingSend, readingSources, readingContext, readingThreadsKey} from '../core/reading-chat.js';
 import {swipeRow, mountSwipeList} from './swipe-list.js';
 import {openReadingThreads} from './reading-threads.js';
@@ -22,8 +23,10 @@ import {moving} from './carry.js';
 import {paperTurn} from './reading-paper.js';
 import {objectURLs} from './object-urls.js';
 import {openBookTheater} from './book-theater.js';
+import {createReadingAloud} from './reading-aloud.js';
 
 const ALL = '', RECENT = '\u0001recent', LOOSE = '\u0001loose';
+const VIEW_KEY = 'st-iphonie-bookshelf-view';
 const IDLE = 120000;   // not reading any more after two minutes without a touch (0.9.52)
 
 export function bookshelfApp(ctx) {
@@ -32,6 +35,10 @@ export function bookshelfApp(ctx) {
   let shelfLayout = null, coverObserver = null, pulledId;
   let shelfAnchor = null, readerFlight = null;
   let stage = null, filter = ALL, importing = null, lastPosition = null, theater = null;
+  let shelfView = (() => {
+    try { const m = win.localStorage.getItem(VIEW_KEY); return ['spine', 'cover', 'list'].includes(m) ? m : 'spine'; } catch { return 'spine'; }
+  })();
+  let shelfQuery = '';
   let preferenceWrites = Promise.resolve();
   let picking = null, mark = new Set();              // 多选
   let session = null, activeAt = 0;                  // reading time (0.9.52)
@@ -86,6 +93,7 @@ export function bookshelfApp(ctx) {
     shelfLayout?.disconnect(); shelfLayout = null;
     coverObserver?.disconnect(); coverObserver = null;
     resetPage(); detachSelection(); win.clearTimeout(noteTimer);
+    aloud?.stop({silent: true});
     const stats = book ? flushRead() : null;
     if (stats && book) api.updateReadingBook(book.id, {stats}).catch(() => {});
     lastPosition = null; epoch++; resize?.disconnect(); resize = null;
@@ -133,11 +141,33 @@ export function bookshelfApp(ctx) {
     const thickness = Math.round(13 + 47 * (1 - Math.exp(-shelfPages(b) / 480)));
     const slot = Math.max(24, thickness);
     const id = esc(b.id);
+    const spineLabel = spineDisplayTitle(shelfTitle(b));
     return `<button type="button" class="bs-spine" data-spine="${id}" data-width="${slot}" aria-label="${esc(b.title)}" aria-pressed="false" style="--slot:${slot}px;--thickness:${thickness}px;--height:${125 + seed % 17}px;--cloth:${cloth};--foil:${foil}">
-      <span class="bs-volume" aria-hidden="true"><span class="bs-page-top"></span><span class="bs-cover-side" data-cover="${id}"></span><span class="bs-wrap" data-cover="${id}"><b>${esc(shelfTitle(b))}</b></span></span></button>`;
+      <span class="bs-volume" aria-hidden="true"><span class="bs-page-top"></span><span class="bs-cover-side" data-cover="${id}"></span><span class="bs-wrap" data-cover="${id}"><b>${esc(spineLabel)}</b></span></span></button>`;
+  }
+  function listHTML(list) {
+    return `<div class="bs-list">${list.map(b => {
+      const pct = progress(b);
+      const pickedCls = picking && mark.has(b.id) ? ' picked' : '';
+      const subParts = [b.author || (b.type === 'comic' ? '漫画' : '小说'), b.shelf || '', pct ? `已读 ${pct}%` : '未开始', b.companion ? `和${b.companion}` : ''].filter(Boolean);
+      return `<div class="bs-list-row${pickedCls}">
+        <button type="button" class="bs-list-main${pickedCls}" data-read="${esc(b.id)}" aria-label="${picking ? '选择' : '打开'}《${esc(b.title)}》"${picking ? ` aria-pressed="${mark.has(b.id)}"` : ''}>
+          <span class="bs-mini bs-list-thumb" style="--book-hue:${hue(b.title)}" data-cover="${esc(b.id)}"><b>${esc(spineDisplayTitle(b.title).slice(0, 6))}</b></span>
+          <span class="bs-list-info">
+            <strong>${esc(b.title)}</strong>
+            <small>${esc(subParts.join(' · '))}</small>
+          </span>
+          ${picking ? '<span class="bs-list-tick" aria-hidden="true"></span>' : ''}
+        </button>
+        ${picking ? '' : `<button type="button" class="bs-list-more" data-more="${esc(b.id)}" aria-label="《${esc(b.title)}》的菜单">${icon('more')}</button>`}
+      </div>`;
+    }).join('')}</div>`;
   }
   function browsingShelf(list) {
-    if (picking) return shelvesHTML(list);
+    if (!list.length) return `<p class="hint bs-search-empty">没有找到匹配的书籍${shelfQuery ? `（「${esc(shelfQuery)}」）` : ''}</p>`;
+    if (picking) return shelfView === 'list' ? listHTML(list) : shelvesHTML(list);
+    if (shelfView === 'cover') return shelvesHTML(list);
+    if (shelfView === 'list') return listHTML(list);
     return `<div class="bs-rack">${list.map(standingBook).join('')}</div>`;
   }
   function arrangeRack() {
@@ -260,12 +290,65 @@ export function bookshelfApp(ctx) {
   v.root.addEventListener('click',e=>{
     if(Date.now()<ignoreClickUntil && e.target.closest('.bs-rail')){e.preventDefault();e.stopImmediatePropagation();}
   },true);
+  async function renameBook(id, { onSaved } = {}) {
+    const b = await api.getReadingBook(id) || books.find(row => row.id === id);
+    if (!b) return;
+    const d = ctx.dialog('修改书名与作者', `${field('书名', input('book-title', b.title || '', 'text', 'maxlength="120" placeholder="输入新书名"'))}
+      ${field('作者（可选）', input('book-author', b.author || '', 'text', 'maxlength="60" placeholder="作者名，可留空"'))}
+      <div class="actions" style="justify-content:space-between;flex-wrap:wrap">
+        ${btn('book-clean-title', icon('wand') + ' 一键去标签前缀', 'secondary small')}
+        ${btn('book-rename-save', '保存', 'primary')}
+      </div>`, { over: true });
+    const titleEl = d.body.querySelector('[data-field=book-title]');
+    const authorEl = d.body.querySelector('[data-field=book-author]');
+    d.body.querySelector('[data-action=book-clean-title]').onclick = () => {
+      const cleaned = cleanBookTitleMeta(titleEl.value || b.title);
+      titleEl.value = cleaned.title;
+      if (cleaned.author && !authorEl.value.trim()) authorEl.value = cleaned.author;
+      ctx.notify('已清理前缀，确认后保存');
+    };
+    const saveBtn = d.body.querySelector('[data-action=book-rename-save]');
+    saveBtn.onclick = async () => {
+      const nextTitle = titleEl.value.trim();
+      const nextAuthor = authorEl.value.trim();
+      if (!nextTitle) { ctx.notify('书名不能为空', { error: true }); return; }
+      saveBtn.disabled = true;
+      try {
+        const updated = await api.updateReadingBook(id, { title: nextTitle, author: nextAuthor });
+        const idx = books.findIndex(row => row.id === id);
+        if (idx >= 0) books[idx] = { ...books[idx], title: updated.title, author: updated.author };
+        if (book?.id === id) {
+          book = { ...book, title: updated.title, author: updated.author };
+          const barTitle = $('.reading-bar span');
+          if (barTitle) barTitle.textContent = updated.title;
+        }
+        d.close();
+        ctx.notify(`已改名为《${updated.title}》`);
+        if (onSaved) onSaved(updated);
+        else if (!book) await shelf();
+      } catch (err) {
+        fail(err);
+        saveBtn.disabled = false;
+      }
+    };
+  }
   async function details(id, source) {
     const b=books.find(row=>row.id===id);
     if (!b)return;
-    const d=ctx.dialog('书籍信息',`<div class="bs-dossier"><div data-detail-cover></div><h2>${esc(b.title)}</h2><small>${esc(b.author || (b.type==='comic'?'漫画':'小说'))} · ${b.lastRead?'已读 '+progress(b)+'%':'未开始'}</small></div>`
-      +btn('book-options',icon('sliders')+' 共读与阅读设置','bs-options-link')
+    const d=ctx.dialog('书籍信息',`<div class="bs-dossier"><div data-detail-cover></div><h2 data-detail-title>${esc(b.title)}</h2><small data-detail-meta>${esc(b.author || (b.type==='comic'?'漫画':'小说'))} · ${b.lastRead?'已读 '+progress(b)+'%':'未开始'}</small></div>`
+      +`<div class="bs-detail-acts">${btn('book-rename',icon('edit')+' 改名','bs-options-link')}${btn('book-options',icon('sliders')+' 共读与设置','bs-options-link')}</div>`
       +btn('detail-start',b.lastRead?'继续阅读':'开始阅读','primary'));
+    d.body.querySelector('[data-action=book-rename]').onclick=()=>renameBook(b.id, {
+      onSaved: async updated => {
+        if (d.live) {
+          const tEl = d.body.querySelector('[data-detail-title]');
+          const mEl = d.body.querySelector('[data-detail-meta]');
+          if (tEl) tEl.textContent = updated.title;
+          if (mEl) mEl.textContent = `${updated.author || (b.type==='comic'?'漫画':'小说')} · ${b.lastRead?'已读 '+progress(b)+'%':'未开始'}`;
+        }
+        if (!book) await shelf();
+      },
+    });
     d.body.querySelector('[data-action=book-options]').onclick=()=>bookOptions(b.id, 'together', {over:true});
     const paintCover=src=>{const img=doc.createElement('img');img.alt='';img.src=src;d.body.querySelector('[data-detail-cover]').replaceChildren(img);};
     if(covers.has(id)) paintCover(covers.get(id));
@@ -285,26 +368,18 @@ export function bookshelfApp(ctx) {
   }
   const categories = () => [...new Set(books.map(b => b.shelf).filter(Boolean))].sort(naturalCompare);
   function inView() {
-    if (filter === RECENT) return books.filter(b => b.lastRead).sort((a, b) => b.lastRead - a.lastRead);
-    const list = filter === ALL ? books : filter === LOOSE ? books.filter(b => !b.shelf) : books.filter(b => b.shelf === filter);
-    return list.slice().sort((a, b) => naturalCompare(a.shelf || '\uffff', b.shelf || '\uffff') || naturalCompare(a.title, b.title));
+    let list;
+    if (filter === RECENT) list = books.filter(b => b.lastRead).sort((a, b) => b.lastRead - a.lastRead);
+    else {
+      const sub = filter === ALL ? books : filter === LOOSE ? books.filter(b => !b.shelf) : books.filter(b => b.shelf === filter);
+      list = sub.slice().sort((a, b) => naturalCompare(a.shelf || '\uffff', b.shelf || '\uffff') || naturalCompare(a.title, b.title));
+    }
+    const q = shelfQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(b => String(b.title || '').toLowerCase().includes(q) || String(b.author || '').toLowerCase().includes(q) || String(b.shelf || '').toLowerCase().includes(q));
   }
-  async function shelf() {
-    leave(); book = null;
-    const token=epoch, loaded=await api.listReadingBooks();
-    if (v.disposed || token!==epoch)return;
-    books=loaded;
-    const cats = categories(), last = books.filter(b => b.lastRead).sort((a, b) => b.lastRead - a.lastRead)[0];
-    if (filter !== ALL && filter !== RECENT && filter !== LOOSE && !cats.includes(filter)) filter = ALL;
-    if (picking === 'pick' && mark.size) { mark = new Set([...mark].filter(id => books.some(b => b.id === id))); if (!mark.size) picking = null; }
-    const chips = books.length ? `<div class="filter-row bs-chips" role="group" aria-label="分类">${cats.length ? btn('manage-categories',icon('layers')+' 分类','text-button','aria-label="管理分类"') : ''}${[[ALL, `全部 <small>${books.length}</small>`], ...(last ? [[RECENT, '最近在读']] : []), ...cats.map(c => [c, `${esc(c)} <small>${books.filter(b => b.shelf === c).length}</small>`]), ...(cats.length && books.some(b => !b.shelf) ? [[LOOSE, '未分类']] : [])].map(([k, label]) => `<button type="button" data-shelf="${esc(k)}" aria-pressed="${filter === k}">${label}</button>`).join('')}</div>` : '';
-    const today = last ? todaySeconds(last.stats) : 0;
-    const left = last ? readingLeft(last, last.stats) : null;
-    const going = last && filter === ALL && !picking ? `<button type="button" class="bs-continue" data-read="${esc(last.id)}"><span class="bs-mini" style="--book-hue:${hue(last.title)}" data-cover="${esc(last.id)}"><b>${esc(last.title)}</b></span><span class="bs-go"><small>继续读</small><strong>${esc(last.title)}</strong><small>${esc(last.chapters[last.position?.chapter || 0]?.title || '')} · ${progress(last)}%${left ? ` · 还剩约 ${span(left)}` : ''}</small></span>${icon('next')}</button>${today ? `<p class="bs-today">今天在这本书上读了 ${span(today)}</p>` : ''}` : '';
-    const head = heading('书架', picking ? btn('pick-done', '完成', 'text-button') : btn('shelf-menu', icon('more'), 'round-button', 'aria-label="书架操作"'), 'Bookshelf');
-    v.draw(head + (books.length ? going + chips + `<div class="bs-shelves">${browsingShelf(inView())}</div>` : empty('书架还是空的', '支持 EPUB、TXT、Markdown、CBZ，也可以导入图片 ZIP 或打包好的多本书。', 'book'))
-      + (picking ? `<div class="bs-pickbar"><span>${mark.size ? `选了 ${mark.size} 本` : '点书选择'}</span><div>${btn('pick-shelf', icon('layers') + '放进分类', 'chip-button', mark.size ? '' : 'disabled')}${btn('pick-delete', icon('trash') + '删除', 'chip-button danger', mark.size ? '' : 'disabled')}</div></div>` : ''));
-    arrangeRack();
+  function bindShelfCovers(token) {
+    coverObserver?.disconnect(); coverObserver = null;
     const targets = new Map();
     for (const el of v.root.querySelectorAll('[data-cover],.bs-book[data-read] .bs-face')) {
       const id = el.dataset.cover || el.closest('.bs-book').dataset.read;
@@ -315,11 +390,16 @@ export function bookshelfApp(ctx) {
       const elements = targets.get(id);
       if (!elements) return;
       targets.delete(id);
-      const file = await api.readingBookFile(id).catch(() => null);
-      if (v.disposed || token !== epoch || !file?.cover) return;
-      const src = url(file.cover);
-      covers.set(id, src);
+      const cached = covers.get(id);
+      let src = cached || '';
+      if (!src) {
+        const file = await api.readingBookFile(id).catch(() => null);
+        if (v.disposed || token !== epoch || !file?.cover) return;
+        src = url(file.cover);
+        covers.set(id, src);
+      }
       for (const el of elements) {
+        if (!el.isConnected) continue;
         const img = doc.createElement('img');
         img.alt = '';
         const face = el.closest('.bs-book');
@@ -342,9 +422,41 @@ export function bookshelfApp(ctx) {
     } else {
       for (const id of targets.keys()) {
         if (token !== epoch || v.disposed) break;
-        await loadCover(id);
+        loadCover(id);
       }
     }
+  }
+  function rerenderShelfBody() {
+    const holder = v.root.querySelector('.bs-shelves');
+    if (!holder) return;
+    shelfLayout?.disconnect(); shelfLayout = null;
+    holder.innerHTML = browsingShelf(inView());
+    arrangeRack();
+    bindShelfCovers(epoch);
+  }
+  async function shelf() {
+    leave(); book = null;
+    const token=epoch, loaded=await api.listReadingBooks();
+    if (v.disposed || token!==epoch)return;
+    books=loaded;
+    const cats = categories(), last = books.filter(b => b.lastRead).sort((a, b) => b.lastRead - a.lastRead)[0];
+    if (filter !== ALL && filter !== RECENT && filter !== LOOSE && !cats.includes(filter)) filter = ALL;
+    if (picking === 'pick' && mark.size) { mark = new Set([...mark].filter(id => books.some(b => b.id === id))); if (!mark.size) picking = null; }
+    const chips = books.length ? `<div class="filter-row bs-chips" role="group" aria-label="分类">${cats.length ? btn('manage-categories',icon('layers')+' 分类','text-button','aria-label="管理分类"') : ''}${[[ALL, `全部 <small>${books.length}</small>`], ...(last ? [[RECENT, '最近在读']] : []), ...cats.map(c => [c, `${esc(c)} <small>${books.filter(b => b.shelf === c).length}</small>`]), ...(cats.length && books.some(b => !b.shelf) ? [[LOOSE, '未分类']] : [])].map(([k, label]) => `<button type="button" data-shelf="${esc(k)}" aria-pressed="${filter === k}">${label}</button>`).join('')}</div>` : '';
+    const toolbar = books.length && !picking ? `<div class="bs-toolbar">
+      <label class="bs-search">${icon('search')}<input type="search" data-bs-search value="${esc(shelfQuery)}" placeholder="搜书名或作者" aria-label="搜索书架书籍"></label>
+      <div class="bs-view-seg" role="group" aria-label="书架显示方式">
+        ${[['spine', '书脊'], ['cover', '封面'], ['list', '列表']].map(([m, label]) => `<button type="button" data-bs-view="${m}" aria-pressed="${shelfView === m}">${label}</button>`).join('')}
+      </div>
+    </div>` : '';
+    const today = last ? todaySeconds(last.stats) : 0;
+    const left = last ? readingLeft(last, last.stats) : null;
+    const going = last && filter === ALL && !picking && !shelfQuery.trim() ? `<button type="button" class="bs-continue" data-read="${esc(last.id)}"><span class="bs-mini" style="--book-hue:${hue(last.title)}" data-cover="${esc(last.id)}"><b>${esc(spineDisplayTitle(last.title))}</b></span><span class="bs-go"><small>继续读</small><strong>${esc(last.title)}</strong><small>${esc(last.chapters[last.position?.chapter || 0]?.title || '')} · ${progress(last)}%${left ? ` · 还剩约 ${span(left)}` : ''}</small></span>${icon('next')}</button>${today ? `<p class="bs-today">今天在这本书上读了 ${span(today)}</p>` : ''}` : '';
+    const head = heading('书架', picking ? btn('pick-done', '完成', 'text-button') : btn('shelf-menu', icon('more'), 'round-button', 'aria-label="书架操作"'), 'Bookshelf');
+    v.draw(head + (books.length ? going + chips + toolbar + `<div class="bs-shelves">${browsingShelf(inView())}</div>` : empty('书架还是空的', '支持 EPUB、TXT、Markdown、CBZ，也可以导入图片 ZIP 或打包好的多本书。', 'book'))
+      + (picking ? `<div class="bs-pickbar"><span>${mark.size ? `选了 ${mark.size} 本` : '点书选择'}</span><div>${btn('pick-clean', icon('wand') + '整理书名', 'chip-button', mark.size ? '' : 'disabled')}${btn('pick-shelf', icon('layers') + '分类', 'chip-button', mark.size ? '' : 'disabled')}${btn('pick-delete', icon('trash') + '删除', 'chip-button danger', mark.size ? '' : 'disabled')}</div></div>` : ''));
+    arrangeRack();
+    bindShelfCovers(token);
   }
   async function pickCompanion(target) {
     const contacts = api.chatContacts();
@@ -398,6 +510,30 @@ export function bookshelfApp(ctx) {
     picking = null; mark.clear(); await shelf();
     ctx.notify(answer.shelf ? `放进「${answer.shelf}」了` : '移出分类了');
   }
+  async function cleanPickedTitles() {
+    const ids = [...mark]; if (!ids.length) return;
+    const plan = [];
+    for (const id of ids) {
+      const b = books.find(row => row.id === id);
+      if (!b) continue;
+      const cleaned = cleanBookTitleMeta(b.title);
+      const nextAuthor = cleaned.author && !b.author ? cleaned.author : b.author || '';
+      if (cleaned.title && (cleaned.title !== b.title || nextAuthor !== (b.author || ''))) {
+        plan.push({ id, title: cleaned.title, author: nextAuthor, oldTitle: b.title });
+      }
+    }
+    if (!plan.length) {
+      ctx.notify('选中的书名已经很干净，没有可清理的标签前缀');
+      return;
+    }
+    const preview = plan.slice(0, 3).map(p => `· ${p.oldTitle} → ${p.title}`).join('\n') + (plan.length > 3 ? `\n…等共 ${plan.length} 本` : '');
+    if (!await ctx.confirm(`批量整理 ${plan.length} 本书名？`, `将去掉开头的 [完结...] 等前缀并整理作者（原文件不受影响）：\n${preview}`)) return;
+    for (const item of plan) {
+      await api.updateReadingBook(item.id, { title: item.title, author: item.author });
+    }
+    picking = null; mark.clear(); await shelf();
+    ctx.notify(`已整理 ${plan.length} 本书名`);
+  }
   async function deletePicked() {
     const ids = [...mark]; if (!ids.length) return;
     if (!await ctx.confirm(`删除这 ${ids.length} 本书？`, '书、进度、书签、书摘和页边批注会从这台设备移除，空间也会释放。')) return;
@@ -408,7 +544,8 @@ export function bookshelfApp(ctx) {
   }
   async function more(id) {
     const b = await api.getReadingBook(id); if (!b) return;
-    const key = await menu(ctx, b.title, [{key: 'shelf', label: '放进分类', icon: 'layers', note: b.shelf || '没分类'}, {key: 'info', label: '信息', icon: 'book'}, {key: 'stats', label: '阅读统计', icon: 'clock'}, {key: 'reset', label: '清除进度', icon: 'back'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}]);
+    const key = await menu(ctx, b.title, [{key: 'rename', label: '改名与作者', icon: 'edit'}, {key: 'shelf', label: '放进分类', icon: 'layers', note: b.shelf || '没分类'}, {key: 'info', label: '信息', icon: 'book'}, {key: 'stats', label: '阅读统计', icon: 'clock'}, {key: 'reset', label: '清除进度', icon: 'back'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}]);
+    if (key === 'rename') await renameBook(id);
     if (key === 'info') {
       const left = readingLeft(b, b.stats);
       ctx.dialog('书籍信息', `<p><strong>${esc(b.title)}</strong></p><p>${esc(b.author || '作者未注明')} · ${b.type === 'comic' ? '漫画' : '小说'} · ${b.chapters.length} ${b.type === 'comic' ? '页' : '节'} · ${size(b.size)}</p>${normalizeStats(b.stats).sec ? `<p>一共读了 ${span(normalizeStats(b.stats).sec)}${left ? `，按这个速度还剩约 ${span(left)}` : ''}。</p>` : ''}<p class="hint">导入时复制了一份存在这台设备的浏览器里，占 ${size(b.size)}；原文件不会被改动，删掉这本书就释放空间。</p>`);
@@ -763,8 +900,9 @@ export function bookshelfApp(ctx) {
       selected = {...h,chapter:book.position.chapter};
       if (!bar) {
         bar = doc.createElement('div'); bar.className = 'reading-tools';
-        for (const [action,glyph,label] of [['mark','star','划线或取消划线'],['draw','paint','为选中文字生图'],['send','chat','发给 TA'],['copy','copy','复制']]) {
+        for (const [action,glyph,label] of [['mark','star','划线或取消划线'],['aloud','wave','从这里开始听书'],['draw','paint','为选中文字生图'],['send','chat','发给 TA'],['copy','copy','复制']]) {
           if (action==='draw' && api.getState().draw.selectionDraw===false) continue;
+          if (action==='aloud' && book?.type==='comic') continue;
           bar.insertAdjacentHTML('beforeend',btn('para-'+action,icon(glyph),'reading-tool',`aria-label="${label}" title="${label}"`));
         }
         stage.append(bar);
@@ -777,7 +915,8 @@ export function bookshelfApp(ctx) {
             if (action === 'para-mark') {
               const list = toggleHighlight(book.highlights,h), saved = await api.updateReadingBook(target,{highlights:list});
               if (book?.id === target) { book.highlights = saved.highlights; paintMarks(); }
-            } else if (action === 'para-draw') await art.selected(book,h);
+            } else if (action === 'para-aloud') await startAloud(h.para);
+            else if (action === 'para-draw') await art.selected(book,h);
             else if (action === 'para-send') await chatPanel(h.text);
             else ctx.notify(await copyText(win,h.text) ? '已复制书摘' : '无法访问剪贴板，请用系统菜单复制');
           } catch (error) { fail(error); }
@@ -833,8 +972,82 @@ export function bookshelfApp(ctx) {
     const list = (nodes.length ? nodes : [parsed.body]).map(el => String(el.textContent || '').trim()).filter(Boolean);
     return list.length ? list : String(parsed.body.textContent || '').split(/\n+/).map(s => s.trim()).filter(Boolean);
   }
+  function clearAloudHighlight() {
+    for (const el of content?.querySelectorAll('.reading-aloud-now') || []) el.classList.remove('reading-aloud-now');
+  }
+  function focusAloudPara(paraIndex) {
+    if (!content || !blocks.length) return;
+    clearAloudHighlight();
+    const target = blocks[paraIndex];
+    if (!target) return;
+    target.classList.add('reading-aloud-now');
+    const pane = $('.reading-page');
+    if (!pane) return;
+    const view = pane.getBoundingClientRect();
+    const rect = target.getBoundingClientRect();
+    if (book?.settings?.mode === 'pages') {
+      const delta = Math.floor((rect.left - view.left) / Math.max(1, pane.clientWidth));
+      if (delta !== 0) {
+        page = Math.max(0, Math.min(pages - 1, page + delta));
+        content.style.transform = `translateX(${-page * pane.clientWidth}px)`;
+        savePosition(page / Math.max(1, pages - 1), true).catch(() => {});
+      }
+    } else if (rect.top < view.top + 24 || rect.bottom > view.bottom - 64) {
+      const nextTop = Math.max(0, pane.scrollTop + (rect.top - view.top) - Math.floor(pane.clientHeight * 0.25));
+      if (typeof pane.scrollTo === 'function') pane.scrollTo({ top: nextTop, behavior: 'smooth' });
+      else pane.scrollTop = nextTop;
+    }
+  }
+  const aloud = createReadingAloud({
+    ctx,
+    getBook: () => book,
+    getChapterState: () => {
+      if (!book) return null;
+      const idx = book.position?.chapter || 0;
+      const paras = blocks.length
+        ? blocks.map(el => String(el.textContent || '').trim())
+        : chapterParasFromHtml(chapter?.html || '');
+      return {
+        chapterIndex: idx,
+        chapterTitle: book.chapters[idx]?.title || book.title || '',
+        paras,
+        startPara: Math.max(0, Math.min(Math.max(0, paras.length - 1), visiblePara())),
+      };
+    },
+    loadNextChapter: async nextIdx => {
+      if (!book || !reader || nextIdx < 0 || nextIdx >= book.chapters.length) return null;
+      await showChapter(nextIdx, 0, true, { keepAloud: true });
+      if (!book) return null;
+      const paras = blocks.length
+        ? blocks.map(el => String(el.textContent || '').trim())
+        : chapterParasFromHtml(chapter?.html || '');
+      return {
+        chapterIndex: nextIdx,
+        chapterTitle: book.chapters[nextIdx]?.title || book.title || '',
+        paras,
+      };
+    },
+    onFocusPara: focusAloudPara,
+    onClose: () => clearAloudHighlight(),
+  });
+  async function startAloud(startParaOverride = null) {
+    if (!book || !reader || book.type === 'comic') return;
+    const readerEl = $('.reading-reader');
+    if (!readerEl) return;
+    readerEl.classList.add('reading-hidden');
+    if (aloud.isActive() && Number.isInteger(startParaOverride)) {
+      aloud.jumpToPara(startParaOverride);
+      return;
+    }
+    if (aloud.isActive() && startParaOverride === null) {
+      aloud.stop();
+      return;
+    }
+    await aloud.start(readerEl, startParaOverride);
+  }
   async function launchTheater() {
     if (!book || !reader || book.type === 'comic' || theater) return;
+    aloud.stop();
     const hostEl = v.root.closest('.screen') || stage || v.root;
     const startIdx = book.position.chapter || 0;
     const curParas = blocks.length
@@ -870,7 +1083,7 @@ export function bookshelfApp(ctx) {
       },
     });
   }
-  const STAGE_ACTIONS = {full:toggleFull,shelf: returnToShelf, settings: () => settings(), toc: () => contents(), bookmark: () => bookmark().catch(fail), theater: () => launchTheater().catch(fail), chat: () => chatPanel()};
+  const STAGE_ACTIONS = {full:toggleFull,shelf: returnToShelf, settings: () => settings(), toc: () => contents(), bookmark: () => bookmark().catch(fail), aloud: () => startAloud().catch(fail), theater: () => launchTheater().catch(fail), chat: () => chatPanel()};
   function openStage(html) {
     if (!stage) {
       stage = doc.createElement('section');
@@ -909,7 +1122,7 @@ export function bookshelfApp(ctx) {
       content.style.transform = `translateX(${-page * $('.reading-page').clientWidth}px)`;
     }
   }
-  async function showChapter(index, fraction = 0, didTurn = false) {
+  async function showChapter(index, fraction = 0, didTurn = false, { keepAloud = false } = {}) {
     if (!reader || index < 0 || index >= book.chapters.length) return;
     quality.cancel(); clearProcessed(); resetPage(); detachSelection(); win.clearTimeout(noteTimer);
     const token = ++epoch, a = album; album = null; a?.close(); resize?.disconnect(); clearURLs();
@@ -917,7 +1130,7 @@ export function bookshelfApp(ctx) {
     book.position = {chapter: index, fraction}; const nextChapter = await reader.chapter(index); if (token !== epoch || !book) return; chapter = nextChapter;
     if (book.type === 'comic' && book.settings.mode === 'pages') { stage?.remove(); stage = null; content = null; blocks = []; await comic(index); return; }
     const s = book.settings, hidden = stage?.querySelector('.reading-reader')?.classList.contains('reading-hidden') ?? true;
-    openStage(`<section class="reading-reader${hidden ? ' reading-hidden' : ''}" data-paper="${esc(s.theme)}" data-mode="${esc(s.mode)}" data-effect="${esc(effectOf(s.effect))}" style="--read-size:${s.size}px;--read-line:${s.line};--read-margin:${s.margin}px;--read-font:${s.font}"><header class="reading-bar"><button data-action="shelf" aria-label="返回书架">${icon('back')}</button><span>${esc(book.title)}</span><button data-action="full" aria-label="切换全屏">${icon('expand')}</button><button data-action="settings" aria-label="阅读设置">${icon('sliders')}</button></header><div class="reading-page" tabindex="0"><article class="reading-content">${chapter.html}</article></div><div class="reading-folio" aria-hidden="true"><span data-folio-title>${esc(book.chapters[index]?.title || '')}</span><span data-folio-page></span></div><footer class="reading-bottom"><small data-reading-count></small><input aria-label="阅读进度" data-reading-progress type="range" min="0" max="100" step="0.01"><nav><button data-action="toc">${icon('book')}目录</button><button data-action="bookmark">${icon('star')}书签</button>${book.type === 'comic' ? '' : `<button data-action="theater">${icon('play')}剧场</button>`}<button data-action="chat">${icon('chat')}一起看</button></nav></footer></section>`);
+    openStage(`<section class="reading-reader${hidden ? ' reading-hidden' : ''}" data-paper="${esc(s.theme)}" data-mode="${esc(s.mode)}" data-effect="${esc(effectOf(s.effect))}" style="--read-size:${s.size}px;--read-line:${s.line};--read-margin:${s.margin}px;--read-font:${s.font}"><header class="reading-bar"><button data-action="shelf" aria-label="返回书架">${icon('back')}</button><span>${esc(book.title)}</span><button data-action="full" aria-label="切换全屏">${icon('expand')}</button><button data-action="settings" aria-label="阅读设置">${icon('sliders')}</button></header><div class="reading-page" tabindex="0"><article class="reading-content">${chapter.html}</article></div><div class="reading-folio" aria-hidden="true"><span data-folio-title>${esc(book.chapters[index]?.title || '')}</span><span data-folio-page></span></div><footer class="reading-bottom"><small data-reading-count></small><input aria-label="阅读进度" data-reading-progress type="range" min="0" max="100" step="0.01"><nav><button data-action="toc">${icon('book')}目录</button><button data-action="bookmark">${icon('star')}书签</button>${book.type === 'comic' ? '' : `<button data-action="aloud">${icon('wave')}听书</button><button data-action="theater">${icon('play')}剧场</button>`}<button data-action="chat">${icon('chat')}一起看</button></nav></footer></section>`);
     const pane = $('.reading-page'); content = $('.reading-content');
     // Each block gets its number: 书摘 and notes remember where they sit by it (0.9.52).
     blocks = [...content.children];
@@ -998,6 +1211,14 @@ export function bookshelfApp(ctx) {
     pane.addEventListener('wheel', e => { if (s.mode === 'scroll' && e.deltaY > 0 && pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 2) turn(1); });
     if (!session) session = {at: Date.now(), overall: overall()};
     activeAt = Date.now();
+    if (aloud.isActive()) {
+      const readerEl = $('.reading-reader');
+      if (keepAloud) {
+        if (readerEl) aloud.reattachBar(readerEl);
+      } else if (readerEl) {
+        aloud.syncChapter(readerEl, { chapterIndex: index, chapterTitle: book.chapters[index]?.title || '', paras: blocks.map(el => String(el.textContent || '').trim()), startPara: visiblePara() });
+      }
+    }
   }
   async function comic(index) {
     const owner = book.id, ids = book.chapters.map((_, i) => String(i)); if (book.settings.rtl) ids.reverse();
@@ -1142,19 +1363,33 @@ export function bookshelfApp(ctx) {
   });
   v.on('click', '[data-more]', el => more(el.dataset.more).catch(fail));
   v.on('click', '[data-shelf]', el => { filter = el.dataset.shelf; shelf().catch(fail); });
+  v.on('click', '[data-bs-view]', el => {
+    const next = el.dataset.bsView;
+    if (!['spine', 'cover', 'list'].includes(next) || next === shelfView) return;
+    shelfView = next;
+    try { win.localStorage.setItem(VIEW_KEY, shelfView); } catch {}
+    for (const b of v.root.querySelectorAll('[data-bs-view]')) b.setAttribute('aria-pressed', String(b.dataset.bsView === shelfView));
+    rerenderShelfBody();
+  });
+  v.root.addEventListener('input', e => {
+    const inp = e.target.closest('[data-bs-search]');
+    if (!inp) return;
+    shelfQuery = inp.value;
+    rerenderShelfBody();
+  });
   async function openShelfMenu() {
     const picked = await menu(ctx, '书架', [
       {key: 'import', label: '导入本地书籍', icon: 'add', note: 'EPUB / TXT / Markdown / CBZ / ZIP'},
       {key: 'online-books', label: '在线书库', icon: 'browser', note: '公版书库与 OPDS 自建书源'},
-      books.length && {key: 'pick-start', label: '多选整理', icon: 'check', note: '批量放进分类或删除'},
+      books.length && {key: 'pick-start', label: '多选整理', icon: 'check', note: '批量整理书名、放进分类或删除'},
     ]);
     if (picked === 'import') importFiles();
     else if (picked === 'online-books') openOnlineBooksSheet(ctx, {onImportFile: file => runImport([file]).catch(fail)});
     else if (picked === 'pick-start') { picking = 'pick'; mark.clear(); shelf().catch(fail); }
   }
-  v.on('click', '[data-action]', el => ({'shelf-menu': () => openShelfMenu().catch(fail), import: importFiles, 'online-books': () => openOnlineBooksSheet(ctx, {onImportFile: file => runImport([file]).catch(fail)}), 'manage-categories':manageCategories, 'pick-start': () => { picking = 'pick'; mark.clear(); shelf().catch(fail); }, 'pick-done': () => { picking = null; mark.clear(); shelf().catch(fail); }, 'pick-shelf': shelfPicked, 'pick-delete': deletePicked, shelf: () => shelf().catch(fail)})[el.dataset.action]?.());
+  v.on('click', '[data-action]', el => ({'shelf-menu': () => openShelfMenu().catch(fail), import: importFiles, 'online-books': () => openOnlineBooksSheet(ctx, {onImportFile: file => runImport([file]).catch(fail)}), 'manage-categories':manageCategories, 'pick-start': () => { picking = 'pick'; mark.clear(); shelf().catch(fail); }, 'pick-done': () => { picking = null; mark.clear(); shelf().catch(fail); }, 'pick-clean': () => cleanPickedTitles().catch(fail), 'pick-shelf': shelfPicked, 'pick-delete': deletePicked, shelf: () => shelf().catch(fail)})[el.dataset.action]?.());
   v.back = () => { if (theater && !theater.closed) { theater.close(); return true; } if (!book && filter!==ALL && !picking) { filter=ALL; shelf().catch(fail); return true; } if (!book) return false; returnToShelf(); return true; }; v.refresh = () => { if (!book) shelf().catch(fail); }; v.edit = id => open(id).catch(fail);
-  const dispose = v.dispose; v.dispose = () => { doc.removeEventListener('fullscreenchange',fullscreenChanged); leave(); art.dispose(); dispose(); };
+  const dispose = v.dispose; v.dispose = () => { doc.removeEventListener('fullscreenchange',fullscreenChanged); aloud.dispose(); leave(); art.dispose(); dispose(); };
   // A temporary system overlay hides the document without navigating away.
   v.suspend = () => {
     theater?.pause?.();

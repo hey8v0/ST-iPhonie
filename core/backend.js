@@ -4501,6 +4501,67 @@ export class TTSBackend {
         return this.player.start(lines.map(l => ({ role: l.role, emotion: l.emotion || 'calm', text: l.text, translation: l.translation || '', ...(l.narration ? { narration: true } : {}) })), () => !this.closed);
     }
     /**
+     * Synthesizes a single audiobook segment into an audio Blob without interrupting chat dialogue playback.
+     * Supports: (1) Companion free Edge-TTS (`edgeVoice`), (2) configured role / narration TTS engine with AudioCache + Ledger,
+     * and (3) signaling browser speechSynthesis when narration uses system speech.
+     */
+    async synthesizeBookSpeech({ text, role = '', narration = false, emotion = 'calm', speed = 1, edgeVoice = '' } = {}) {
+        this.assertOpen();
+        const clean = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, 1200);
+        if (!clean) throw Error('没有可朗读的正文内容');
+        const rate = Math.max(0.5, Math.min(2, Number(speed) || 1));
+        if (edgeVoice) {
+            const blob = await this.companionRequest('/tts/v1/audio/speech', {
+                method: 'POST',
+                body: { input: clean, voice: String(edgeVoice).trim(), speed: rate },
+                timeoutMs: 28000,
+                responseType: 'blob',
+            });
+            return { blob, engine: 'edge', free: true, fromCache: false, useSystemSpeech: false };
+        }
+        const s = this.seen;
+        if (!role && narration && s.narration?.voice !== 'role') {
+            return {
+                blob: null,
+                engine: 'system',
+                free: true,
+                fromCache: false,
+                useSystemSpeech: true,
+                systemVoice: String(s.narration?.systemVoice || ''),
+                rate,
+            };
+        }
+        const targetName = String(role || NARRATOR).trim();
+        const route = findRoute(s.routes, targetName);
+        const hasVoice = Boolean(
+            route?.voice?.trim()
+            || (route?.engine === 'fish' && s.connections.fish?.params?.references?.length)
+            || (route?.engine === 'mini' && s.connections.mini?.params?.timbre_weights?.length),
+        );
+        if (!route || !hasVoice) {
+            throw Error(`「${targetName}」还没有绑定音色，请先去角色页选择音色，或切到免费 Edge-TTS / 系统朗读`);
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(Error('语音合成超时，请重试')), 45000);
+        try {
+            const line = { role: route.name, emotion: String(emotion || 'calm'), text: clean, translation: '' };
+            const made = await this.player.make(line, route, s, controller.signal, () => {}, () => !this.closed && !controller.signal.aborted);
+            if (!made?.blob) throw Error('语音合成已取消');
+            const usedEngine = made.effective?.engine || made.engine || route.engine;
+            const customUrl = String(s.connections.custom?.params?.url || '');
+            const localCustom = usedEngine === 'custom' && /^https?:\/\/(?:127\.|localhost|0\.0\.0\.0|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|\[::1\])/i.test(customUrl);
+            return {
+                blob: made.blob,
+                engine: usedEngine,
+                free: localCustom,
+                fromCache: Boolean(made.fromCache),
+                useSystemSpeech: false,
+            };
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+    /**
      * Album photos the phone drew, by where they were drawn (told apart by the name generateImage gives them):
      * {count, bytes, ids, sources: {draw|chat|peek|moments: {label, count, bytes, ids}}}. Imported photos are not here.
      */
@@ -5115,6 +5176,7 @@ export class TTSBackend {
             markThreadRead: id => this.chatMutate(id, () => this.chats.markRead(id)),
             chatShowVersion: (id, index) => this.chatShowVersion(id, index),
             speak: line => this.speak(clone(line)), retakeVoice: line => this.retakeVoice(clone(line)), voiceFormat: () => this.voiceFormat(),
+            synthesizeBookSpeech: input => this.synthesizeBookSpeech(clone(input || {})),
         };
         const settings = () => this.settings;
         return Object.freeze({ apiVersion: BACKEND_API_VERSION, defaultPrompt: DEFAULT_PROMPT, get defaultFormat() { return builtinVoiceFormat(DEFAULT_FORMAT,settings().general.shortTags); },
