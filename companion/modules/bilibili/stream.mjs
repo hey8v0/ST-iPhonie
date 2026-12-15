@@ -23,20 +23,36 @@ export const BILI_IMAGE_HOSTS = Object.freeze([
   '*.acgvideo.com',
 ]);
 
-export async function proxyBiliMedia({ req, res, targetUrl, contentType = 'video/mp4', fetcher = globalThis.fetch }) {
-  const url = assertPublicUrl(targetUrl, { allowHosts: BILI_MEDIA_HOSTS });
+export async function proxyBiliMedia({ req, res, targetUrl, targetUrls = null, contentType = 'video/mp4', forceContentType = '', onUpstreamError = null, fetcher = globalThis.fetch }) {
+  const rawList = (Array.isArray(targetUrls) && targetUrls.length ? targetUrls : [targetUrl]).filter(Boolean);
+  const safeUrls = [];
+  for (const raw of rawList) {
+    try {
+      const u = assertPublicUrl(raw, { allowHosts: BILI_MEDIA_HOSTS });
+      if (!safeUrls.includes(u.href)) safeUrls.push(u.href);
+    } catch {
+      // Skip PCDN IP-literal or disallowed host; fall through to clean backup CDN URLs
+    }
+  }
+  if (!safeUrls.length) {
+    // Re-validate primary URL so proper 403/400 error is surfaced
+    const fallback = assertPublicUrl(rawList[0] || '', { allowHosts: BILI_MEDIA_HOSTS });
+    safeUrls.push(fallback.href);
+  }
   await pipeUpstreamStream({
     req,
     res,
-    url: url.href,
+    urls: safeUrls,
     headers: {
       Referer: 'https://www.bilibili.com/',
       Origin: 'https://www.bilibili.com',
       'User-Agent': DEFAULT_UA,
     },
     fallbackContentType: contentType,
+    forceContentType,
     cacheControl: 'private, max-age=300',
-    timeoutMs: 30000,
+    timeoutMs: 9000,
+    onUpstreamError,
     fetcher,
   });
 }

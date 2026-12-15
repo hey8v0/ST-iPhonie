@@ -1929,12 +1929,13 @@ export class TTSBackend {
     }
     saveCompanion(patch) {
         this.assertOpen();
-        const next = normalizeCompanion({ ...this.settings.companion, ...patch });
-        this.settings.companion = next;
-        this.companionState = null;
-        this.save();
+        const prevUrl = this.settings.companion?.url || '';
+        const next = this.getState();
+        next.companion = normalizeCompanion({ ...next.companion, ...(patch && typeof patch === 'object' ? patch : {}) });
+        if (next.companion.url !== prevUrl) this.companionState = null;
+        this.save(next);
         this.emit('companion', { settings: true });
-        return clone(next);
+        return clone(next.companion);
     }
     async companionHealth({ force = false, timeoutMs = 4500 } = {}) {
         this.assertOpen();

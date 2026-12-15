@@ -39,7 +39,8 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
   let liveRoom = null;
   let pageIndex = 0;
   let subTab = 'info'; // 'info' | 'comments' | 'related'
-  let comments = { items: [], total: 0, page: 1, sort: 'hot', hasMore: false, loading: false, error: '' };
+  let comments = { items: [], total: 0, page: 1, nextCursor: '', guestLimited: false, sort: 'hot', hasMore: false, loading: false, error: '' };
+  let stallTimer = null;
   let danmakuItems = [];
   let dmCursor = 0;
   let dmLastSec = -1;
@@ -56,10 +57,18 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
   const imgSrc = raw => raw ? companionBiliImage(cfg(), raw) : '';
   const has1080p = () => Boolean(health?.capabilities?.includes('bilibili.1080p'));
 
+  const isJsdom = () => /jsdom/i.test(String(ctx.win?.navigator?.userAgent || ''));
+
   function stopMedia() {
+    clearTimeout(stallTimer); stallTimer = null;
     if (mediaEl) {
-      try { if (!mediaEl.paused) mediaEl.pause?.(); mediaEl.removeAttribute('src'); } catch {}
+      const el = mediaEl;
       mediaEl = null;
+      try {
+        if (!el.paused) el.pause?.();
+        el.removeAttribute('src');
+        if (!isJsdom() && typeof el.load === 'function') el.load();
+      } catch {}
     }
     dmLayer = null;
     dmCursor = 0;
@@ -127,8 +136,9 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
     comments.sort = sort;
     paintVideoSub();
     try {
+      const cursor = page === 1 ? '' : (comments.nextCursor || '');
       const res = await api.companionRequest('/bilibili/comments', {
-        params: { bvid: video.bvid || '', aid: video.aid || '', sort, page },
+        params: { bvid: video.bvid || '', aid: video.aid || '', sort, page, ...(cursor ? { cursor } : {}) },
       });
       if (disposed) return;
       const items = Array.isArray(res?.items) ? res.items : [];
@@ -136,6 +146,8 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
         items: page === 1 ? items : [...comments.items, ...items],
         total: Number(res?.total || items.length),
         page,
+        nextCursor: String(res?.nextCursor || ''),
+        guestLimited: Boolean(res?.guestLimited),
         sort,
         hasMore: Boolean(res?.hasMore),
         loading: false,
@@ -145,6 +157,30 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       if (!disposed) { comments.loading = false; comments.error = err.message || '加载评论失败'; }
     }
     if (!disposed) paintVideoSub();
+  }
+
+  async function loadSubReplies(idx) {
+    const item = comments.items[idx];
+    if (!item || !item.rpid || item._subLoading || !video) return;
+    const nextPage = (item._subPage || 0) + 1;
+    item._subLoading = true;
+    paintVideoSub();
+    try {
+      const res = await api.companionRequest('/bilibili/comments/replies', {
+        params: { bvid: video.bvid || '', aid: video.aid || '', rpid: item.rpid, page: nextPage },
+      });
+      if (disposed) return;
+      const got = Array.isArray(res?.items) ? res.items : [];
+      item.subReplies = nextPage === 1 ? got : [...(item.subReplies || []), ...got];
+      item._subPage = nextPage;
+      item._subHasMore = Boolean(res?.hasMore);
+      item._subTotal = Number(res?.total || item.replyCount || item.subReplies.length);
+    } catch (err) {
+      if (!disposed) ctx.notify(err.message || '读取楼中楼回复失败', { error: true });
+    } finally {
+      item._subLoading = false;
+      if (!disposed) paintVideoSub();
+    }
   }
 
   async function loadDanmaku(cid) {
@@ -185,20 +221,23 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
     }
   }
 
-  function mountInPhoneMedia(seekSec = 0, autoPlay = true) {
+  function mountInPhoneMedia(seekSec = 0, autoPlay = true, { audioFallback = false } = {}) {
     stopMedia();
     const stage = container.querySelector('[data-bili-phone-stage]');
     if (!stage || !video) return;
     const p = (video.pages || [])[pageIndex] || { page: 1, cid: video.cid || 0, part: '', epId: video.epId || 0 };
+    const streamMode = audioOnly
+      ? (audioFallback ? 'audio_mp4' : 'audio')
+      : (preferHd && has1080p() ? 'hd' : 'video');
     const src = video.kind === 'bangumi' && p.epId
-      ? companionBiliStream(cfg(), { bvid: p.bvid || video.bvid, cid: p.cid || video.cid, mode: audioOnly ? 'audio' : (preferHd && has1080p() ? 'hd' : 'video'), qn: preferHd ? 80 : 64 })
-      : companionBiliStream(cfg(), { bvid: video.bvid, aid: video.aid, cid: p.cid || video.cid, mode: audioOnly ? 'audio' : (preferHd && has1080p() ? 'hd' : 'video'), qn: preferHd ? 80 : 64 });
+      ? companionBiliStream(cfg(), { bvid: p.bvid || video.bvid, cid: p.cid || video.cid, mode: streamMode, qn: preferHd ? 80 : 64 })
+      : companionBiliStream(cfg(), { bvid: video.bvid, aid: video.aid, cid: p.cid || video.cid, mode: streamMode, qn: preferHd ? 80 : 64 });
     const cover = imgSrc(video.cover);
     if (audioOnly) {
       stage.innerHTML = `<div class="bili-deck-audio">
         <div class="bili-vinyl-thumb">${cover ? `<img src="${esc(cover)}" alt="">` : icon('music')}</div>
         <div class="bili-deck-audio-info">
-          <span class="bili-tag-chip">纯音听 · DASH 音频轨</span>
+          <span class="bili-tag-chip">${audioFallback ? '纯音听 · 兼容音频流' : '纯音听 · 省流音频轨'}</span>
           <strong>${esc(video.title || '')}</strong>
           <small>${esc(video.author || '')}${video.pages?.length > 1 ? ` · P${p.page} ${esc(p.part)}` : ''}</small>
         </div>
@@ -212,16 +251,38 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       mediaEl = stage.querySelector('video');
       dmLayer = stage.querySelector('[data-bili-dm-layer]');
     }
-    if (!mediaEl) return;
-    mediaEl.addEventListener('loadedmetadata', () => {
-      if (seekSec > 1 && (!mediaEl.duration || seekSec < mediaEl.duration - 1)) {
-        try { mediaEl.currentTime = seekSec; } catch {}
+    const activeEl = mediaEl;
+    if (!activeEl) return;
+    const clearStall = () => { clearTimeout(stallTimer); stallTimer = null; };
+    const tryAudioFallback = () => {
+      if (disposed || activeEl !== mediaEl || !audioOnly || audioFallback) return false;
+      clearStall();
+      mountInPhoneMedia(seekSec, autoPlay, { audioFallback: true });
+      return true;
+    };
+    if (audioOnly && !audioFallback && !isJsdom()) {
+      // If mobile WebView stalls parsing DASH .m4s at 0:00/0:00, auto-switch to progressive MP4 audio stream
+      stallTimer = setTimeout(() => {
+        if (!disposed && activeEl === mediaEl && Number(activeEl.readyState) === 0) tryAudioFallback();
+      }, 6500);
+    }
+    activeEl.addEventListener('loadedmetadata', () => {
+      clearStall();
+      if (activeEl !== mediaEl) return;
+      if (seekSec > 1 && (!activeEl.duration || seekSec < activeEl.duration - 1)) {
+        try { activeEl.currentTime = seekSec; } catch {}
       }
-      if (autoPlay) { try { Promise.resolve(mediaEl.play?.()).catch(() => {}); } catch {} }
+      if (autoPlay) { try { Promise.resolve(activeEl.play?.()).catch(() => {}); } catch {} }
     }, { once: true });
-    mediaEl.addEventListener('timeupdate', () => tickDanmaku(Number(mediaEl?.currentTime) || 0));
-    mediaEl.addEventListener('ended', () => { if (autoNext) playNextInPhone(); });
-    mediaEl.addEventListener('error', () => ctx.notify('媒体流加载失败，可切「纯音听」或关闭 1080P 再试', { error: true }));
+    activeEl.addEventListener('canplay', clearStall, { once: true });
+    activeEl.addEventListener('timeupdate', () => tickDanmaku(Number(activeEl?.currentTime) || 0));
+    activeEl.addEventListener('ended', () => { if (activeEl === mediaEl && autoNext) playNextInPhone(); });
+    activeEl.addEventListener('error', () => {
+      clearStall();
+      if (disposed || activeEl !== mediaEl || !activeEl.getAttribute('src')) return;
+      if (tryAudioFallback()) return;
+      ctx.notify(audioOnly ? '音频流加载失败，可稍后重试或切回「画面」' : '媒体流加载失败，可切「纯音听」或关闭 1080P 再试', { error: true });
+    });
     loadDanmaku(p.cid || video.cid);
   }
 
@@ -247,7 +308,7 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
     video = typeof itemOrTarget === 'object' ? { ...itemOrTarget } : { bvid: String(itemOrTarget || '') };
     pageIndex = 0;
     subTab = 'info';
-    comments = { items: [], total: 0, page: 1, sort: 'hot', hasMore: false, loading: false, error: '' };
+    comments = { items: [], total: 0, page: 1, nextCursor: '', guestLimited: false, sort: 'hot', hasMore: false, loading: false, error: '' };
     paint();
     try {
       if (video.kind === 'bangumi' && video.seasonId) {
@@ -335,6 +396,7 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       audioOnly = true;
       api.saveCompanion({ biliAudioOnly: true });
       popOutToHost({ minimized: true });
+      paint();
     } else if (picked === 'share') {
       openShareWebSheet(ctx, {
         url: `https://www.bilibili.com/video/${video.bvid || 'av' + video.aid}`,
@@ -460,17 +522,24 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
         ? '<p class="hint" style="padding:14px 4px">正在加载讨论区…</p>'
         : !c.items.length
           ? `<p class="hint" style="padding:14px 4px">${esc(c.error || '暂时没有评论')}</p>`
-          : `<div class="bili-cmt-cards">${c.items.map(r => `<article class="bili-cmt-card">
-              <div class="bili-cmt-head">
-                <strong>${esc(r.author)}</strong>
-                ${r.level ? `<span class="plate">Lv${r.level}</span>` : ''}
-                ${r.pinned ? '<span class="plate">置顶</span>' : ''}
-                <span class="bili-cmt-like">${formatPlayCount(r.likes)} 赞</span>
-              </div>
-              <p>${esc(r.content)}</p>
-              ${(r.subReplies || []).length ? `<div class="bili-cmt-sub">${r.subReplies.map(sr => `<div><b>${esc(sr.author)}：</b>${esc(sr.content)}</div>`).join('')}</div>` : ''}
-            </article>`).join('')}</div>`
-            + (c.hasMore ? `<div style="margin-top:10px">${btn('bili-cmt-more', c.loading ? '加载中…' : '查看更多评论', 'secondary small', c.loading ? 'disabled' : '')}</div>` : '');
+          : `<div class="bili-cmt-cards">${c.items.map((r, idx) => {
+              const subs = r.subReplies || [];
+              const totalSub = Number(r._subTotal || r.replyCount || subs.length);
+              const canExpandSub = Boolean(r.rpid && (r._subHasMore || (!r._subPage && totalSub > subs.length)));
+              const subBtnLabel = r._subLoading ? '正在加载回复…' : r._subPage ? `查看更多回复（已显示 ${subs.length}/${totalSub}）` : `展开全部 ${totalSub} 条回复`;
+              return `<article class="bili-cmt-card">
+                <div class="bili-cmt-head">
+                  <strong>${esc(r.author)}</strong>
+                  ${r.level ? `<span class="plate">Lv${r.level}</span>` : ''}
+                  ${r.pinned ? '<span class="plate">置顶</span>' : ''}
+                  <span class="bili-cmt-like">${formatPlayCount(r.likes)} 赞</span>
+                </div>
+                <p>${esc(r.content)}</p>
+                ${(subs.length || canExpandSub) ? `<div class="bili-cmt-sub">${subs.map(sr => `<div><b>${esc(sr.author)}：</b>${esc(sr.content)}</div>`).join('')}${canExpandSub ? `<button type="button" class="bili-cmt-expand" data-bili="sub-replies" data-idx="${idx}"${r._subLoading ? ' disabled' : ''}>${esc(subBtnLabel)}</button>` : ''}</div>` : ''}
+              </article>`;
+            }).join('')}</div>`
+            + (c.hasMore ? `<div style="margin-top:10px">${btn('bili-cmt-more', c.loading ? '加载中…' : '查看更多评论', 'secondary small', c.loading ? 'disabled' : '')}</div>` : '')
+            + (c.guestLimited ? `<div class="bili-cmt-guest-bar"><span>B 站游客模式仅显示前 3 条评论，登录后可查看全部讨论与楼中楼</span>${btn('bili-login', '登录 B 站', 'primary small')}</div>` : '');
       box.innerHTML = `<div class="bili-cmt-bar">
         <span>${formatPlayCount(c.total)} 条讨论</span>
         <div class="bili-seg-mini">
@@ -742,6 +811,8 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       loadComments({ sort: target.dataset.val === 'time' ? 'time' : 'hot', page: 1 });
     } else if (act === 'bili-cmt-more') {
       loadComments({ sort: comments.sort, page: comments.page + 1 });
+    } else if (act === 'sub-replies') {
+      loadSubReplies(Number(target.dataset.idx));
     } else if (act === 'pick-page') {
       pageIndex = Number(target.dataset.idx) || 0;
       paintVideoSub();

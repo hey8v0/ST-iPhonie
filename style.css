@@ -303,23 +303,23 @@
 @media (prefers-reduced-motion:reduce){.sttts-selection-actions>button:enabled:active{transform:none}}
 
 /* ST-iPhonie Original Draggable Floating PiP Card & Dynamic Audio Capsule */
-.st-bili-dock{--bd-bg:rgba(246,249,253,.94);--bd-card:#ffffff;--bd-card2:#eaf1f8;--bd-line:rgba(28,48,74,.13);--bd-ink:#1c2838;--bd-ink2:#5b6d82;--bd-accent:#3a7bd5;--bd-soft:rgba(58,123,213,.13);position:fixed;top:max(48px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:2147482000;width:min(380px,calc(100vw - 18px));border-radius:20px;border:1px solid var(--bd-line);background:var(--bd-bg);color:var(--bd-ink);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);box-shadow:0 14px 40px rgba(15,28,46,.22);overflow:hidden;display:flex;flex-direction:column;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
+.st-bili-dock{--bd-bg:rgba(246,249,253,.94);--bd-card:#ffffff;--bd-card2:#eaf1f8;--bd-line:rgba(28,48,74,.13);--bd-ink:#1c2838;--bd-ink2:#5b6d82;--bd-accent:#3a7bd5;--bd-soft:rgba(58,123,213,.13);position:fixed;top:max(54px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:2147482500;width:min(380px,calc(100vw - 18px));border-radius:20px;border:1px solid var(--bd-line);background:var(--bd-bg);color:var(--bd-ink);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);box-shadow:0 14px 40px rgba(15,28,46,.22);overflow:hidden;display:flex;flex-direction:column;font-family:system-ui,-apple-system,"Segoe UI",sans-serif}
 .st-bili-dock[data-theme=dark]{--bd-bg:rgba(24,29,39,.94);--bd-card:#222836;--bd-card2:#2b3345;--bd-line:rgba(255,255,255,.11);--bd-ink:#edf2fa;--bd-ink2:#9aa8be;--bd-accent:#6aa7ff;--bd-soft:rgba(106,167,255,.18)}
 .st-bili-dock[hidden]{display:none!important}
 .st-bili-dock.is-mini{width:min(360px,calc(100vw - 20px));border-radius:999px}
 .st-bili-dock:not(.is-mini) .st-bili-capsule{display:none}
-.st-bili-dock.is-mini .st-bili-pip-card{display:none}
-.st-bili-capsule{display:flex;align-items:center;gap:8px;padding:6px 8px 6px 10px;cursor:grab;user-select:none}
+.st-bili-dock.is-mini .st-bili-pip-card{position:absolute;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none;margin:0;padding:0;border:0}
+.st-bili-capsule{display:flex;align-items:center;gap:8px;padding:6px 8px 6px 10px;cursor:grab;user-select:none;touch-action:none}
 .st-bili-cap-cover{width:34px;height:34px;border-radius:50%;object-fit:cover;flex:none;border:1.5px solid var(--bd-line)}
 .st-bili-cap-text{flex:1;min-width:0}
 .st-bili-cap-text strong{display:block;font-size:12.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .st-bili-cap-text small{display:block;font-size:10.5px;color:var(--bd-ink2)}
-.st-bili-cap-btn{flex:none;min-height:28px;padding:0 8px;border:1px solid var(--bd-line);border-radius:999px;background:var(--bd-card);color:var(--bd-ink);font-size:11.5px;font-weight:600;cursor:pointer}
+.st-bili-cap-btn{flex:none;min-width:30px;min-height:32px;padding:0 8px;border:1px solid var(--bd-line);border-radius:999px;background:var(--bd-card);color:var(--bd-ink);font-size:11.5px;font-weight:600;white-space:nowrap;cursor:pointer;touch-action:manipulation}
 .st-bili-pip-card{display:flex;flex-direction:column;max-height:76vh}
-.st-bili-head{flex:none;display:flex;align-items:center;gap:6px;padding:7px 9px 6px 11px;cursor:grab;user-select:none}
+.st-bili-head{flex:none;display:flex;align-items:center;gap:6px;padding:7px 9px 6px 11px;cursor:grab;user-select:none;touch-action:none}
 .st-bili-dot{width:8px;height:8px;border-radius:50%;background:var(--bd-accent);flex:none}
 .st-bili-title{flex:1;min-width:0;font-size:12.5px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.st-bili-hbtn{flex:none;min-width:28px;min-height:28px;padding:0 7px;border:1px solid var(--bd-line);border-radius:9px;background:var(--bd-card);color:var(--bd-ink);font-size:11.5px;font-weight:600;cursor:pointer}
+.st-bili-hbtn{flex:none;min-width:34px;min-height:32px;padding:0 8px;border:1px solid var(--bd-line);border-radius:9px;background:var(--bd-card);color:var(--bd-ink);font-size:12px;font-weight:600;cursor:pointer;touch-action:manipulation}
 .st-bili-stage{flex:none;padding:0 9px}
 .st-bili-video-wrap{position:relative;width:100%;aspect-ratio:16/9;border-radius:13px;background:#0a0c10;overflow:hidden;border:1px solid var(--bd-line)}
 .st-bili-video-el{width:100%;height:100%;display:block;background:#000}
@@ -343,17 +343,19 @@
 .st-bili-tabs{flex:none;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;margin:7px 9px 0;padding:3px;border-radius:10px;background:var(--bd-card2)}
 .st-bili-tab{min-height:28px;border:0;border-radius:7px;background:transparent;color:var(--bd-ink2);font-size:11.5px;font-weight:700;cursor:pointer}
 .st-bili-tab.is-on{background:var(--bd-card);color:var(--bd-ink)}
-.st-bili-sub{flex:1;min-height:0;overflow-y:auto;padding:8px 9px 11px}
+.st-bili-sub{flex:1;min-height:0;min-width:0;overflow-y:auto;overflow-x:hidden;padding:8px 9px 11px}
 .st-bili-cmt-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px;font-size:11.5px;color:var(--bd-ink2)}
 .st-bili-sort{display:inline-flex;gap:3px;padding:2px;border-radius:8px;background:var(--bd-card2)}
 .st-bili-sort button{min-height:24px;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--bd-ink2);font-size:11px;font-weight:700;cursor:pointer}
 .st-bili-sort button.is-on{background:var(--bd-card);color:var(--bd-ink)}
-.st-bili-cmt{padding:8px 9px;margin-bottom:6px;border-radius:11px;border:1px solid var(--bd-line);background:var(--bd-card)}
-.st-bili-cmt-head{display:flex;align-items:center;gap:5px;font-size:11.5px;margin-bottom:3px;flex-wrap:wrap}
+.st-bili-cmt{padding:8px 9px;margin-bottom:6px;border-radius:11px;border:1px solid var(--bd-line);background:var(--bd-card);min-width:0;max-width:100%;box-sizing:border-box;overflow:hidden}
+.st-bili-cmt-head{display:flex;align-items:center;gap:5px;font-size:11.5px;margin-bottom:3px;flex-wrap:wrap;min-width:0}
 .st-bili-lvl,.st-bili-pin{padding:1px 5px;border-radius:5px;background:var(--bd-soft);color:var(--bd-accent);font-size:10px;font-weight:700}
-.st-bili-likes{margin-inline-start:auto;font-size:10.5px;color:var(--bd-ink2)}
-.st-bili-cmt p{margin:0;font-size:12.5px;line-height:1.45;white-space:pre-line;overflow-wrap:anywhere}
-.st-bili-sub-cmts{margin-top:5px;padding:5px 7px;border-radius:7px;background:var(--bd-card2);font-size:11px;color:var(--bd-ink2);display:grid;gap:3px}
+.st-bili-likes{margin-inline-start:auto;font-size:10.5px;color:var(--bd-ink2);flex-shrink:0}
+.st-bili-cmt p{margin:0;font-size:12.5px;line-height:1.45;white-space:pre-line;overflow-wrap:anywhere;word-break:break-word}
+.st-bili-sub-cmts{margin-top:5px;padding:5px 7px;border-radius:7px;background:var(--bd-card2);font-size:11px;color:var(--bd-ink2);display:grid;grid-template-columns:minmax(0,1fr);gap:3px;min-width:0;max-width:100%;box-sizing:border-box;overflow:hidden}
+.st-bili-sub-cmts div{min-width:0;max-width:100%;white-space:pre-line;overflow-wrap:anywhere;word-break:break-word}
+.st-bili-sub-more{justify-self:start;padding:2px 0;border:0;background:transparent;color:var(--bd-accent);font-size:11px;font-weight:700;cursor:pointer}
 .st-bili-more-btn{width:100%;margin-top:6px;min-height:32px;border:1px solid var(--bd-line);border-radius:9px;background:var(--bd-card);color:var(--bd-ink);font-size:12px;cursor:pointer}
 .st-bili-info-box h3{margin:0 0 4px;font-size:13.5px;line-height:1.36}
 .st-bili-stats{font-size:11px;color:var(--bd-ink2);margin-bottom:8px}

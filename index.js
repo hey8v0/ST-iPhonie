@@ -51,7 +51,7 @@ import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
 import { createRoleExtractHost } from './host-role-extract.js';
 import { extractStoryTimeFromText } from './core/story/facts/scene-frame.js';
-const RUNTIME_VERSION='1.1.14';
+const RUNTIME_VERSION='1.1.15';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -973,7 +973,7 @@ function connect(source){
   bookInfo:()=>{check();return bookHost.info();},bookSource:(from,to)=>{check();return bookHost.source(Number(from)||0,to==null?Infinity:Number(to));},bookWrite:(system,user,options)=>{check();return bookHost.write(system,user,options||{});},bookMessages:()=>{check();return bookHost.messages();},bookReferences:options=>{check();return bookHost.references(options||{});},
   bookRead:(lines,onLine)=>{check();playbackMessage=null;return bookHost.read(Array.isArray(lines)?structuredClone(lines):[],{onLine:typeof onLine==='function'?onLine:null});},bookSound:(kind,name)=>{check();return bookHost.sound(String(kind||''),String(name||''));},bookSounds:()=>{check();return bookHost.soundList();},bookAudio:lines=>{check();return bookHost.audio(Array.isArray(lines)?structuredClone(lines):[]);},bookNarration:()=>{check();return bookHost.narration();},bookStage:(id,at)=>{check();return bookHost.open(String(id||''),Number(at)||0);},
   gameStart:name=>{check();return openGame(String(name));},
-  biliDock:payload=>{check();return biliPlayerHost?.open(payload&&typeof payload==='object'?structuredClone(payload):{})||null;},
+  biliDock:payload=>{check();const snap=biliPlayerHost?.open(payload&&typeof payload==='object'?structuredClone(payload):{})||null;if(snap?.open&&panel?.open&&!panel.classList.contains('floating'))panel.close();return snap;},
   biliState:()=>{check();return biliPlayerHost?.state()||null;},
   biliControl:(action,value)=>{check();return biliPlayerHost?.control(String(action||''),value)||null;},
   vnSprite:(name,blob,options)=>{check();const o=options||{};return vnHost.setSprite(name,blob,{look:String(o.look||''),outfit:String(o.outfit||''),seed:Number(o.seed),add:o.add===true,use:String(o.use||''),drop:typeof o.drop==='string'?o.drop:'',mix:typeof o.mix==='boolean'?o.mix:undefined,dropOutfit:o.dropOutfit===true});},

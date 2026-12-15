@@ -78,11 +78,12 @@ export function companionBiliImage(cfg, rawUrl) {
 }
 
 export function companionBiliStream(cfg, { bvid = '', aid = 0, cid = 0, mode = 'video', qn = 64 } = {}) {
+  const norm = mode === 'audio' ? 'audio' : mode === 'audio_mp4' ? 'audio_mp4' : mode === 'hd' ? 'hd' : 'video';
   return companionEndpoint(cfg, '/bilibili/stream', {
     ...(bvid ? { bvid } : {}),
     ...(aid ? { aid } : {}),
     ...(cid ? { cid } : {}),
-    mode: mode === 'audio' ? 'audio' : mode === 'hd' ? 'hd' : 'video',
+    mode: norm,
     qn,
   });
 }

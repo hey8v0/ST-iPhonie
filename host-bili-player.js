@@ -19,8 +19,9 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
   let danmakuLastSec = -1;
   let laneBusyUntil = new Array(DANMAKU_LANES).fill(0);
   let duckTimer = null;
+  let stallTimer = null;
   let disposed = false;
-  let commentsState = { items: [], total: 0, page: 1, sort: 'hot', loading: false, hasMore: false, loadedKey: '' };
+  let commentsState = { items: [], total: 0, page: 1, nextCursor: '', guestLimited: false, sort: 'hot', loading: false, hasMore: false, loadedKey: '' };
 
   const state = {
     open: false,
@@ -48,8 +49,16 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     return Boolean(win?.matchMedia?.('(prefers-color-scheme: dark)').matches);
   };
 
+  const isJsdom = () => /jsdom/i.test(String(win?.navigator?.userAgent || ''));
   const safePlay = el => { try { Promise.resolve(el?.play?.()).catch(() => {}); } catch {} };
-  const safeStop = el => { try { if (el && !el.paused) el.pause?.(); el?.removeAttribute?.('src'); } catch {} };
+  const safeStop = el => {
+    clearTimeout(stallTimer); stallTimer = null;
+    try {
+      if (el && !el.paused) el.pause?.();
+      el?.removeAttribute?.('src');
+      if (el && !isJsdom() && typeof el.load === 'function') el.load();
+    } catch {}
+  };
 
   function syncPrompt() {
     const text = biliWatchingPrompt(state);
@@ -169,14 +178,21 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     commentsState.sort = sort;
     paintSubPanel();
     try {
+      const cursor = page === 1 ? '' : (commentsState.nextCursor || '');
       const res = await backend.companionRequest('/bilibili/comments', {
-        params: { bvid: state.video.bvid || '', aid: state.video.aid || '', sort, page },
+        params: { bvid: state.video.bvid || '', aid: state.video.aid || '', sort, page, ...(cursor ? { cursor } : {}) },
       });
       const items = Array.isArray(res?.items) ? res.items : [];
       commentsState = {
         items: page === 1 ? items : [...commentsState.items, ...items],
         total: Number(res?.total || items.length),
-        page, sort, hasMore: Boolean(res?.hasMore), loading: false, loadedKey: key,
+        page,
+        nextCursor: String(res?.nextCursor || ''),
+        guestLimited: Boolean(res?.guestLimited),
+        sort,
+        hasMore: Boolean(res?.hasMore),
+        loading: false,
+        loadedKey: key,
       };
     } catch (err) {
       commentsState.loading = false;
@@ -185,28 +201,52 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     paintSubPanel();
   }
 
+  async function loadSubReplies(idx) {
+    const item = commentsState.items[idx];
+    if (!item || !item.rpid || item._subLoading || !state.video) return;
+    const nextPage = (item._subPage || 0) + 1;
+    item._subLoading = true;
+    paintSubPanel();
+    try {
+      const res = await backend.companionRequest('/bilibili/comments/replies', {
+        params: { bvid: state.video.bvid || '', aid: state.video.aid || '', rpid: item.rpid, page: nextPage },
+      });
+      const got = Array.isArray(res?.items) ? res.items : [];
+      item.subReplies = nextPage === 1 ? got : [...(item.subReplies || []), ...got];
+      item._subPage = nextPage;
+      item._subHasMore = Boolean(res?.hasMore);
+      item._subTotal = Number(res?.total || item.replyCount || item.subReplies.length);
+    } catch (err) {
+      notice(err.message || '读取楼中楼回复失败');
+    } finally {
+      item._subLoading = false;
+      paintSubPanel();
+    }
+  }
+
   function currentPage() {
     const pages = state.video?.pages || [];
     return pages[state.pageIndex] || { page: 1, cid: state.video?.cid || 0, part: state.video?.title || '' };
   }
 
-  function mountMedia(seekSec = 0, autoPlay = true) {
+  function mountMedia(seekSec = 0, autoPlay = true, { audioFallback = false } = {}) {
     if (!root || !state.video) return;
     const stage = root.querySelector('[data-bili-stage]');
     if (!stage) return;
     const page = currentPage();
+    const streamMode = state.audioOnly ? (audioFallback ? 'audio_mp4' : 'audio') : 'video';
     const src = companionBiliStream(cfg(), {
       bvid: state.video.bvid, aid: state.video.aid, cid: page.cid || state.video.cid,
-      mode: state.audioOnly ? 'audio' : 'video',
+      mode: streamMode,
     });
 
-    if (mediaEl) { safeStop(mediaEl); mediaEl = null; }
+    if (mediaEl) { const prev = mediaEl; mediaEl = null; safeStop(prev); }
     const cover = state.video.cover ? companionBiliImage(cfg(), state.video.cover) : '';
     if (state.audioOnly) {
       stage.innerHTML = `<div class="st-bili-audio-box">
         ${cover ? `<img class="st-bili-audio-cover" src="${esc(cover)}" alt="">` : ''}
         <div class="st-bili-audio-meta">
-          <span class="st-bili-chip">纯音听</span>
+          <span class="st-bili-chip">${audioFallback ? '纯音听 · 兼容流' : '纯音听'}</span>
           <strong>${esc(state.video.title || '')}</strong>
           <small>${esc(state.video.author || '')}${state.video.pages?.length > 1 ? ` · P${page.page} ${esc(page.part)}` : ''}</small>
         </div>
@@ -223,31 +263,55 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
       danmakuLayer = stage.querySelector('[data-bili-dm]');
     }
 
-    if (!mediaEl) return;
-    mediaEl.addEventListener('loadedmetadata', () => {
-      state.duration = Number(mediaEl.duration) || state.video?.duration || 0;
+    const activeEl = mediaEl;
+    if (!activeEl) return;
+    const clearStall = () => { clearTimeout(stallTimer); stallTimer = null; };
+    const tryAudioFallback = () => {
+      if (disposed || activeEl !== mediaEl || !state.audioOnly || audioFallback) return false;
+      clearStall();
+      mountMedia(seekSec, autoPlay, { audioFallback: true });
+      return true;
+    };
+    if (state.audioOnly && !audioFallback && !isJsdom()) {
+      stallTimer = setTimeout(() => {
+        if (!disposed && activeEl === mediaEl && Number(activeEl.readyState) === 0) tryAudioFallback();
+      }, 6500);
+    }
+
+    activeEl.addEventListener('loadedmetadata', () => {
+      clearStall();
+      if (activeEl !== mediaEl) return;
+      state.duration = Number(activeEl.duration) || state.video?.duration || 0;
       if (seekSec > 1 && (!state.duration || seekSec < state.duration - 1)) {
-        try { mediaEl.currentTime = seekSec; } catch {}
+        try { activeEl.currentTime = seekSec; } catch {}
       }
-      if (autoPlay) safePlay(mediaEl);
+      if (autoPlay) safePlay(activeEl);
       updateMediaSession();
       emitState();
     }, { once: true });
+    activeEl.addEventListener('canplay', clearStall, { once: true });
 
-    mediaEl.addEventListener('play', () => { state.playing = true; updateMiniBar(); emitState(); });
-    mediaEl.addEventListener('pause', () => { state.playing = false; updateMiniBar(); emitState(); });
-    mediaEl.addEventListener('timeupdate', () => {
-      state.currentTime = Number(mediaEl.currentTime) || 0;
-      state.duration = Number(mediaEl.duration) || state.duration;
+    activeEl.addEventListener('play', () => { if (activeEl === mediaEl) { state.playing = true; updateMiniBar(); emitState(); } });
+    activeEl.addEventListener('pause', () => { if (activeEl === mediaEl) { state.playing = false; updateMiniBar(); emitState(); } });
+    activeEl.addEventListener('timeupdate', () => {
+      if (activeEl !== mediaEl) return;
+      state.currentTime = Number(activeEl.currentTime) || 0;
+      state.duration = Number(activeEl.duration) || state.duration;
       tickDanmaku(state.currentTime);
     });
-    mediaEl.addEventListener('ended', () => {
+    activeEl.addEventListener('ended', () => {
+      if (activeEl !== mediaEl) return;
       state.playing = false;
       if (state.autoNext) playNext();
       else emitState();
     });
-    mediaEl.addEventListener('error', () => notice('媒体流加载失败，可切到「纯音听」重试'));
-    if (autoPlay) safePlay(mediaEl);
+    activeEl.addEventListener('error', () => {
+      clearStall();
+      if (disposed || activeEl !== mediaEl || !activeEl.getAttribute('src')) return;
+      if (tryAudioFallback()) return;
+      notice(state.audioOnly ? '音频流加载失败，可稍后重试或切回画面' : '媒体流加载失败，可切到「纯音听」重试');
+    });
+    if (autoPlay) safePlay(activeEl);
     loadDanmaku(page.cid || state.video.cid);
     updateMediaSession();
   }
@@ -264,7 +328,7 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     state.pageIndex = Math.max(0, Math.min(pageIndex, Math.max(0, (detail.pages?.length || 1) - 1)));
     state.currentTime = seekSec;
     state.duration = Number(detail.duration) || 0;
-    commentsState = { items: [], total: 0, page: 1, sort: commentsState.sort || 'hot', loading: false, hasMore: false, loadedKey: '' };
+    commentsState = { items: [], total: 0, page: 1, nextCursor: '', guestLimited: false, sort: commentsState.sort || 'hot', loading: false, hasMore: false, loadedKey: '' };
     ensureDom();
     paintShell();
     mountMedia(seekSec, autoPlay);
@@ -304,17 +368,24 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
         ? '<p class="st-bili-hint">正在载入讨论…</p>'
         : !c.items.length
           ? `<p class="st-bili-hint">${esc(c.error || '暂无评论')}</p>`
-          : c.items.map(r => `<div class="st-bili-cmt">
-              <div class="st-bili-cmt-head">
-                <strong>${esc(r.author)}</strong>
-                ${r.level ? `<span class="st-bili-lvl">Lv${r.level}</span>` : ''}
-                ${r.pinned ? '<span class="st-bili-pin">置顶</span>' : ''}
-                <span class="st-bili-likes">${formatPlayCount(r.likes)} 赞</span>
-              </div>
-              <p>${esc(r.content)}</p>
-              ${(r.subReplies || []).length ? `<div class="st-bili-sub-cmts">${r.subReplies.map(sr => `<div><b>${esc(sr.author)}：</b>${esc(sr.content)}</div>`).join('')}</div>` : ''}
-            </div>`).join('')
-            + (c.hasMore ? `<button type="button" class="st-bili-more-btn" data-bili-act="cmt-more"${c.loading ? ' disabled' : ''}>${c.loading ? '加载中…' : '查看更多评论'}</button>` : '');
+          : c.items.map((r, idx) => {
+              const subs = r.subReplies || [];
+              const totalSub = Number(r._subTotal || r.replyCount || subs.length);
+              const canExpandSub = Boolean(r.rpid && (r._subHasMore || (!r._subPage && totalSub > subs.length)));
+              const subBtnLabel = r._subLoading ? '加载回复中…' : r._subPage ? `更多回复 (${subs.length}/${totalSub})` : `展开全部 ${totalSub} 条回复`;
+              return `<div class="st-bili-cmt">
+                <div class="st-bili-cmt-head">
+                  <strong>${esc(r.author)}</strong>
+                  ${r.level ? `<span class="st-bili-lvl">Lv${r.level}</span>` : ''}
+                  ${r.pinned ? '<span class="st-bili-pin">置顶</span>' : ''}
+                  <span class="st-bili-likes">${formatPlayCount(r.likes)} 赞</span>
+                </div>
+                <p>${esc(r.content)}</p>
+                ${(subs.length || canExpandSub) ? `<div class="st-bili-sub-cmts">${subs.map(sr => `<div><b>${esc(sr.author)}：</b>${esc(sr.content)}</div>`).join('')}${canExpandSub ? `<button type="button" class="st-bili-sub-more" data-bili-act="cmt-sub" data-idx="${idx}"${r._subLoading ? ' disabled' : ''}>${esc(subBtnLabel)}</button>` : ''}</div>` : ''}
+              </div>`;
+            }).join('')
+            + (c.hasMore ? `<button type="button" class="st-bili-more-btn" data-bili-act="cmt-more"${c.loading ? ' disabled' : ''}>${c.loading ? '加载中…' : '查看更多评论'}</button>` : '')
+            + (c.guestLimited ? '<p class="st-bili-hint">B 站游客模式仅显示前 3 条，回手机扫码登录可查看全部评论</p>' : '');
       panel.innerHTML = `<div class="st-bili-cmt-bar">
         <span>${formatPlayCount(c.total || 0)} 条讨论</span>
         <div class="st-bili-sort">
@@ -348,12 +419,27 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     </div>`;
   }
 
+  function clampPosition() {
+    if (!root || state.pos.x === null || state.pos.y === null) return;
+    const vw = win?.innerWidth || 400;
+    const vh = win?.innerHeight || 700;
+    const rect = root.getBoundingClientRect();
+    const w = rect.width || (state.minimized ? 340 : 360);
+    const left = Math.max(6, Math.min(Math.max(6, vw - w - 6), state.pos.x));
+    const top = Math.max(6, Math.min(Math.max(6, vh - 68), state.pos.y));
+    state.pos = { x: Math.round(left), y: Math.round(top) };
+    root.style.left = `${state.pos.x}px`;
+    root.style.top = `${state.pos.y}px`;
+    root.style.transform = 'none';
+  }
+
   function paintShell() {
     if (!root) return;
     root.dataset.theme = isDark() ? 'dark' : 'light';
     root.hidden = !state.open;
     root.classList.toggle('is-mini', state.minimized);
     root.classList.toggle('has-drawer', state.drawerOpen && !state.minimized);
+    clampPosition();
 
     const v = state.video || {};
     const titleEl = root.querySelector('[data-bili-title]');
@@ -468,6 +554,7 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
         if (state.subTab === 'comments') loadComments({ page: 1 });
       } else if (act === 'cmt-sort') loadComments({ sort: btn.dataset.val === 'time' ? 'time' : 'hot', page: 1 });
       else if (act === 'cmt-more') loadComments({ sort: commentsState.sort, page: commentsState.page + 1 });
+      else if (act === 'cmt-sub') loadSubReplies(Number(btn.dataset.idx));
       else if (act === 'pick-page') { state.pageIndex = Number(btn.dataset.idx) || 0; paintShell(); mountMedia(0, true); emitState(); }
       else if (act === 'pick-rel') { const item = state.video?.related?.[Number(btn.dataset.idx)]; if (item) playVideo(item, { pageIndex: 0, seekSec: 0, autoPlay: true }); }
     });
@@ -524,13 +611,14 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     } else if (state.video) {
       ensureDom(); paintShell(); emitState();
     }
+    if (state.minimized) notice('已缩为灵动纯音胶囊，可拖动到屏幕边角继续听');
     return snapshot();
   }
 
   function close() {
     state.open = false;
     state.playing = false;
-    if (mediaEl) { safeStop(mediaEl); mediaEl = null; }
+    if (mediaEl) { const prev = mediaEl; mediaEl = null; safeStop(prev); }
     clearDanmakuDom();
     if (root) root.hidden = true;
     emitState();

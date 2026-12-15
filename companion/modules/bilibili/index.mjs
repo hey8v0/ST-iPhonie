@@ -80,6 +80,18 @@ export async function registerBilibiliModule(router, ctx) {
         bvid: query.bvid,
         sort: query.sort === 'time' ? 'time' : 'hot',
         page: Number(query.page) || 1,
+        cursor: query.cursor || '',
+      })),
+    });
+  });
+  router.get('/comments/replies', async ({ query, json }) => {
+    json({
+      ok: true,
+      ...(await bili.getSubReplies({
+        aid: query.aid,
+        bvid: query.bvid,
+        rpid: query.rpid || query.root,
+        page: Number(query.page) || 1,
       })),
     });
   });
@@ -104,9 +116,9 @@ export async function registerBilibiliModule(router, ctx) {
     await extra.proxyLiveStream({ req, res, targetUrl: query.url });
   });
 
-  // Video, 1080P HD mux (when ffmpeg present) & Audio-only stream proxy
+  // Video, 1080P HD mux (when ffmpeg present) & Audio-only stream proxy (with UPOS ranking + progressive MP4 failover)
   router.get('/stream', async ({ req, res, query }) => {
-    const mode = query.mode === 'audio' ? 'audio' : query.mode === 'hd' ? 'hd' : 'video';
+    const mode = query.mode === 'audio' ? 'audio' : query.mode === 'audio_mp4' ? 'audio_mp4' : query.mode === 'hd' ? 'hd' : 'video';
     if (mode === 'hd' && ffmpegAvailable) {
       try {
         let cid = Number(query.cid) || 0;
@@ -123,20 +135,50 @@ export async function registerBilibiliModule(router, ctx) {
         // Gracefully fall back to direct MP4 stream if DASH HD mux fails
       }
     }
+    const resolvedMode = mode === 'audio' ? 'audio' : mode === 'audio_mp4' ? 'audio_mp4' : 'video';
     const media = await bili.resolvePlayMedia({
       bvid: query.bvid,
       aid: query.aid,
       cid: query.cid,
-      mode: mode === 'audio' ? 'audio' : 'video',
+      mode: resolvedMode,
       qn: Number(query.qn) || 64,
     });
-    await proxyBiliMedia({
-      req,
-      res,
-      targetUrl: media.url,
-      contentType: media.mime || (mode === 'audio' ? 'audio/mp4' : 'video/mp4'),
-      fetcher: ctx.fetcher,
-    });
+    try {
+      await proxyBiliMedia({
+        req,
+        res,
+        targetUrl: media.url,
+        targetUrls: media.urls,
+        contentType: media.mime || (resolvedMode === 'audio' ? 'audio/mp4' : 'video/mp4'),
+        forceContentType: resolvedMode === 'audio' ? 'audio/mp4' : '',
+        onUpstreamError: (_u, status) => {
+          if (status === 403 || status === 404 || status === 410) bili.invalidatePlayCache(media.cacheKey);
+        },
+        fetcher: ctx.fetcher,
+      });
+    } catch (err) {
+      bili.invalidatePlayCache(media.cacheKey);
+      // If DASH audio stream failed across all candidates, fall back transparently to lightweight progressive MP4!
+      if (resolvedMode === 'audio' && !res.headersSent && !res.writableEnded) {
+        const fallback = await bili.resolvePlayMedia({
+          bvid: query.bvid,
+          aid: query.aid,
+          cid: query.cid,
+          mode: 'audio_mp4',
+          qn: 16,
+        });
+        await proxyBiliMedia({
+          req,
+          res,
+          targetUrl: fallback.url,
+          targetUrls: fallback.urls,
+          contentType: 'video/mp4',
+          fetcher: ctx.fetcher,
+        });
+        return;
+      }
+      throw err;
+    }
   });
 
   // Cover & avatar image proxy (adds Bilibili Referer so covers never break)

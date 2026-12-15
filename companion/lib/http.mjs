@@ -130,45 +130,84 @@ export async function pipeUpstreamStream({
   req,
   res,
   url,
+  urls = null,
   headers = {},
-  timeoutMs = 30000,
+  timeoutMs = 10000,
   fallbackContentType = 'application/octet-stream',
+  forceContentType = '',
   cacheControl = 'private, max-age=600',
+  onUpstreamError = null,
   fetcher = globalThis.fetch,
 }) {
+  const candidates = (Array.isArray(urls) && urls.length ? urls : [url]).filter(Boolean);
+  if (!candidates.length) throw createHttpError(400, '缺少媒体流地址');
+
   const outHeaders = new Headers(headers);
   if (!outHeaders.has('User-Agent')) outHeaders.set('User-Agent', DEFAULT_UA);
   if (req.headers?.range) outHeaders.set('Range', String(req.headers.range));
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(new Error('流式请求超时')), timeoutMs);
-  const onClose = () => controller.abort(new Error('客户端断开连接'));
+  let clientClosed = false;
+  let activeController = null;
+  const onClose = () => {
+    clientClosed = true;
+    activeController?.abort(new Error('客户端断开连接'));
+  };
   req.on?.('close', onClose);
+  res.on?.('close', onClose);
 
-  let upstream;
-  try {
-    upstream = await fetcher(url, {
-      method: req.method === 'HEAD' ? 'HEAD' : 'GET',
-      headers: outHeaders,
-      redirect: 'follow',
-      signal: controller.signal,
-    });
-  } catch (err) {
-    clearTimeout(timer);
-    req.off?.('close', onClose);
-    if (res.headersSent || res.writableEnded) return;
-    throw createHttpError(502, `媒体流连接失败: ${err?.message || '网络错误'}`);
+  let upstream = null;
+  let lastStatus = 502;
+  let lastError = '网络错误';
+
+  for (let i = 0; i < candidates.length; i++) {
+    if (clientClosed || res.headersSent || res.writableEnded) {
+      req.off?.('close', onClose);
+      res.off?.('close', onClose);
+      return;
+    }
+    const target = candidates[i];
+    const controller = new AbortController();
+    activeController = controller;
+    const perTryTimeout = i === 0 ? Math.min(timeoutMs, 8000) : Math.min(timeoutMs, 6000);
+    const timer = setTimeout(() => controller.abort(new Error('流式请求超时')), perTryTimeout);
+    try {
+      const resp = await fetcher(target, {
+        method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+        headers: outHeaders,
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (resp.ok || resp.status === 206) {
+        upstream = resp;
+        break;
+      }
+      lastStatus = resp.status;
+      lastError = `HTTP ${resp.status}`;
+      resp.body?.cancel?.().catch?.(() => {});
+      onUpstreamError?.(target, resp.status);
+    } catch (err) {
+      clearTimeout(timer);
+      if (clientClosed) {
+        req.off?.('close', onClose);
+        res.off?.('close', onClose);
+        return;
+      }
+      lastStatus = 502;
+      lastError = err?.message || '网络错误';
+      onUpstreamError?.(target, 0);
+    }
   }
-  clearTimeout(timer);
 
-  if (!upstream.ok && upstream.status !== 206) {
+  if (!upstream) {
     req.off?.('close', onClose);
-    upstream.body?.cancel?.().catch?.(() => {});
-    throw createHttpError(upstream.status === 403 ? 403 : 502, `媒体流返回 HTTP ${upstream.status}`);
+    res.off?.('close', onClose);
+    if (res.headersSent || res.writableEnded) return;
+    throw createHttpError(lastStatus === 403 ? 403 : 502, `媒体流连接失败: ${lastError}`);
   }
 
   res.statusCode = upstream.status;
-  const ct = upstream.headers.get('content-type') || fallbackContentType;
+  const ct = forceContentType || upstream.headers.get('content-type') || fallbackContentType;
   res.setHeader('Content-Type', ct);
   res.setHeader('Accept-Ranges', upstream.headers.get('accept-ranges') || 'bytes');
   const cl = upstream.headers.get('content-length');
@@ -179,6 +218,7 @@ export async function pipeUpstreamStream({
 
   if (req.method === 'HEAD' || !upstream.body) {
     req.off?.('close', onClose);
+    res.off?.('close', onClose);
     res.end();
     return;
   }
@@ -188,18 +228,24 @@ export async function pipeUpstreamStream({
     : Readable.fromWeb(upstream.body);
 
   await new Promise(resolve => {
+    let settled = false;
     const finish = () => {
+      if (settled) return;
+      settled = true;
       req.off?.('close', onClose);
+      res.off?.('close', onClose);
       resolve();
+    };
+    const tearDown = () => {
+      try { activeController?.abort(new Error('客户端断开连接')); } catch {}
+      try { nodeStream.destroy?.(); } catch {}
+      finish();
     };
     nodeStream.on('error', () => {
       if (!res.writableEnded) res.end();
       finish();
     });
-    res.on('close', () => {
-      nodeStream.destroy?.();
-      finish();
-    });
+    res.on('close', tearDown);
     res.on('finish', finish);
     nodeStream.pipe(res);
   });

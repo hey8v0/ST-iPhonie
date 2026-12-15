@@ -250,9 +250,9 @@
 .bili-seg-tab{min-height:32px;padding:0 6px;border:0;border-radius:9px;background:transparent;color:var(--ink2);font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bili-seg-tab.is-on{background:var(--card);color:var(--ink);box-shadow:0 1px 4px rgba(0,0,0,.08)}
 
-.bili-phone-sub{padding:10px 10px 24px}
-.bili-editorial-card{padding:12px;border:1px solid var(--line);border-radius:15px;background:var(--card)}
-.bili-v-title{margin:0;font-size:15px;line-height:1.4;color:var(--ink)}
+.bili-phone-sub{padding:10px 10px 24px;min-width:0;max-width:100%;box-sizing:border-box;overflow-x:hidden}
+.bili-editorial-card{padding:12px;border:1px solid var(--line);border-radius:15px;background:var(--card);min-width:0;max-width:100%;box-sizing:border-box}
+.bili-v-title{margin:0;font-size:15px;line-height:1.4;color:var(--ink);overflow-wrap:anywhere}
 .bili-v-meta{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px;font-size:12px;color:var(--ink2)}
 .bili-sec-head{display:flex;align-items:center;justify-content:space-between;margin:12px 0 6px;font-size:12.5px;font-weight:700;color:var(--ink2)}
 .bili-ep-rail{display:flex;gap:6px;overflow-x:auto;padding-bottom:4px;scrollbar-width:none}
@@ -260,18 +260,22 @@
 .bili-ep-chip{flex:none;max-width:190px;display:inline-flex;align-items:center;gap:6px;min-height:36px;padding:0 11px;border:1px solid var(--line);border-radius:11px;background:var(--card2);color:var(--ink);font-size:12px;cursor:pointer}
 .bili-ep-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bili-ep-chip.is-on{border-color:var(--accent-btn);background:var(--accent-soft);color:var(--accent-ink);font-weight:700}
-.bili-v-desc{margin:10px 0 0;padding-top:10px;border-top:1px solid var(--line);font-size:12.5px;line-height:1.58;color:var(--ink2);white-space:pre-line;overflow-wrap:anywhere}
+.bili-v-desc{margin:10px 0 0;padding-top:10px;border-top:1px solid var(--line);font-size:12.5px;line-height:1.58;color:var(--ink2);white-space:pre-line;overflow-wrap:anywhere;word-break:break-word}
 
 .bili-cmt-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:12px;color:var(--ink2)}
 .bili-seg-mini{display:inline-flex;padding:2px;border-radius:9px;background:var(--card2);border:1px solid var(--line)}
 .bili-seg-mini button{min-height:26px;padding:0 9px;border:0;border-radius:7px;background:transparent;color:var(--ink2);font-size:11.5px;font-weight:700;cursor:pointer}
 .bili-seg-mini button.is-on{background:var(--card);color:var(--ink)}
-.bili-cmt-cards{display:grid;gap:8px}
-.bili-cmt-card{padding:10px 11px;border:1px solid var(--line);border-radius:13px;background:var(--card)}
-.bili-cmt-head{display:flex;align-items:center;gap:6px;font-size:12.5px;margin-bottom:4px;flex-wrap:wrap}
-.bili-cmt-like{margin-inline-start:auto;font-size:11.5px;color:var(--ink2)}
-.bili-cmt-card p{margin:0;font-size:13px;line-height:1.52;color:var(--ink);white-space:pre-line;overflow-wrap:anywhere}
-.bili-cmt-sub{margin-top:6px;padding:6px 8px;border-radius:9px;background:var(--card2);font-size:12px;line-height:1.45;color:var(--ink2);display:grid;gap:4px}
+.bili-cmt-cards{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0;max-width:100%}
+.bili-cmt-card{padding:10px 11px;border:1px solid var(--line);border-radius:13px;background:var(--card);min-width:0;max-width:100%;box-sizing:border-box;overflow:hidden}
+.bili-cmt-head{display:flex;align-items:center;gap:6px;font-size:12.5px;margin-bottom:4px;flex-wrap:wrap;min-width:0}
+.bili-cmt-head strong{min-width:0;overflow-wrap:anywhere}
+.bili-cmt-like{margin-inline-start:auto;font-size:11.5px;color:var(--ink2);flex-shrink:0}
+.bili-cmt-card p{margin:0;font-size:13px;line-height:1.52;color:var(--ink);white-space:pre-line;overflow-wrap:anywhere;word-break:break-word}
+.bili-cmt-sub{margin-top:6px;padding:7px 9px;border-radius:9px;background:var(--card2);font-size:12px;line-height:1.48;color:var(--ink2);display:grid;grid-template-columns:minmax(0,1fr);gap:5px;min-width:0;max-width:100%;box-sizing:border-box;overflow:hidden}
+.bili-cmt-sub div{min-width:0;max-width:100%;white-space:pre-line;overflow-wrap:anywhere;word-break:break-word}
+.bili-cmt-expand{justify-self:start;padding:2px 0;border:0;background:transparent;color:var(--accent-btn, var(--accent));font-size:12px;font-weight:700;cursor:pointer;text-align:left}
+.bili-cmt-guest-bar{margin-top:10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:var(--card);display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:12.5px;color:var(--ink2)}
 
 .bili-rel-list{display:grid;gap:8px}
 .bili-rel-card{display:flex;align-items:center;gap:10px;width:100%;padding:7px;border:1px solid var(--line);border-radius:13px;background:var(--card);color:var(--ink);text-align:left;cursor:pointer}

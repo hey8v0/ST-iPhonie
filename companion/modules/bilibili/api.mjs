@@ -5,8 +5,49 @@ import { assertPublicUrl, DEFAULT_UA, extractSetCookies, fetchJson, fetchWithTim
 
 const PASSPORT_REFERER = 'https://passport.bilibili.com/';
 
+function decodeEntities(str) {
+  return String(str || '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/gi, "'");
+}
+
 function stripHtmlTags(str) {
-  return String(str || '').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim();
+  return decodeEntities(String(str || '').replace(/<[^>]+>/g, '')).trim();
+}
+
+function scoreMediaHost(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || ''));
+    const h = u.hostname.toLowerCase();
+    // Skip raw IP PCDN literals (they fail allowlist and hang frequently)
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(h) || h.includes(':')) return 99;
+    // Prefer official Bilibili UPOS CDNs (fastest & most reliable in CN and global)
+    if (h.includes('upos-') && h.endsWith('.bilivideo.com')) return 1;
+    if (h.endsWith('.bilivideo.com') || h.endsWith('.acgvideo.com')) return 2;
+    if (h.endsWith('.bilivideo.cn') && !h.includes('mcdn')) return 3;
+    if (h.endsWith('.akamaized.net')) return 4;
+    if (h.includes('mcdn') || h.endsWith('.szbdyd.com')) return 8;
+    return 6;
+  } catch {
+    return 99;
+  }
+}
+
+function rankMediaUrls(list) {
+  const uniq = [];
+  for (const item of list || []) {
+    const s = String(item || '').trim().replace(/^http:\/\//i, 'https://');
+    if (s && !uniq.includes(s)) uniq.push(s);
+  }
+  return uniq
+    .map((u, idx) => ({ u, score: scoreMediaHost(u), idx }))
+    .filter(x => x.score < 99)
+    .sort((a, b) => a.score - b.score || a.idx - b.idx)
+    .map(x => x.u);
 }
 
 function normalizeImg(url) {
@@ -364,7 +405,7 @@ export function createBiliApi({ session, cookies, fetcher = globalThis.fetch }) 
     };
   }
 
-  // ---------- PlayURL (MP4 video + DASH audio-only) ----------
+  // ---------- PlayURL (MP4 video + DASH audio-only + progressive MP4 audio fallback) ----------
   async function resolvePlayMedia({ bvid, aid = 0, cid, mode = 'video', qn = 64 } = {}) {
     let targetCid = Number(cid) || 0;
     let cleanBv = String(bvid || '').trim();
@@ -376,8 +417,8 @@ export function createBiliApi({ session, cookies, fetcher = globalThis.fetch }) 
     }
     if (!targetCid) throw createHttpError(404, '未找到可播放的分P信息');
 
-    const wantAudio = mode === 'audio';
-    const cacheKey = `${cleanBv || aid}:${targetCid}:${wantAudio ? 'audio' : 'video'}:${qn}`;
+    const normMode = mode === 'audio' ? 'audio' : mode === 'audio_mp4' ? 'audio_mp4' : 'video';
+    const cacheKey = `${cleanBv || aid}:${targetCid}:${normMode}:${qn}`;
     const cached = playCache.get(cacheKey);
     if (cached && Date.now() - cached.at < 12 * 60 * 1000) return cached;
 
@@ -385,27 +426,82 @@ export function createBiliApi({ session, cookies, fetcher = globalThis.fetch }) 
     const baseParams = {
       ...(cleanBv ? { bvid: cleanBv } : { avid: aid }),
       cid: targetCid,
-      qn: wantAudio ? 64 : (Number(qn) || 64),
+      qn: normMode === 'audio_mp4' ? 16 : normMode === 'audio' ? 64 : (Number(qn) || 64),
       fourk: 0,
     };
 
-    if (wantAudio) {
-      // Prefer DASH pure audio track (.m4a): saves 90% bandwidth & plays in background/lock-screen smoothly!
-      const dashUrl = await session.signedUrl('https://api.bilibili.com/x/player/wbi/playurl', {
+    const fetchProgressiveMp4 = async (targetQn = 32) => {
+      const mp4Url = await session.signedUrl('https://api.bilibili.com/x/player/wbi/playurl', {
         ...baseParams,
-        fnval: 16,
+        qn: targetQn,
+        fnval: 1,
         fnver: 0,
       });
-      const { json } = await fetchJson(dashUrl, { headers }, 12000, fetcher);
-      const d = checkBiliCode(json, '获取 B 站音频流失败');
-      const audios = [...(d?.dash?.audio || [])].sort((a, b) => (Number(b.bandwidth) || 0) - (Number(a.bandwidth) || 0));
-      const pick = audios[0];
-      const streamUrl = pick?.baseUrl || pick?.base_url || pick?.backupUrl?.[0] || pick?.backup_url?.[0] || d?.durl?.[0]?.url || '';
-      if (!streamUrl) throw createHttpError(404, '该视频未提供可用音频流');
+      const { json } = await fetchJson(mp4Url, { headers }, 10000, fetcher);
+      const d = checkBiliCode(json, '获取 B 站视频流失败');
+      const durl = d?.durl?.[0] || {};
+      const urls = rankMediaUrls([durl.url, ...(durl.backup_url || []), ...(durl.backupUrl || [])]);
+      return { urls, d };
+    };
+
+    if (normMode === 'audio_mp4') {
+      const { urls, d } = await fetchProgressiveMp4(16);
+      if (!urls.length) throw createHttpError(404, '该视频暂无可用音频流');
       const entry = {
-        url: streamUrl,
-        mime: pick?.mimeType || pick?.mime_type || 'audio/mp4',
-        qn: Number(pick?.id || d?.quality || 0),
+        cacheKey,
+        url: urls[0],
+        urls,
+        mime: 'video/mp4',
+        qn: Number(d?.quality || 16),
+        mode: 'audio_mp4',
+        cid: targetCid,
+        bvid: cleanBv,
+        at: Date.now(),
+      };
+      playCache.set(cacheKey, entry);
+      if (playCache.size > 120) playCache.delete(playCache.keys().next().value);
+      return entry;
+    }
+
+    if (normMode === 'audio') {
+      // Collect DASH pure audio track candidates (ranked UPOS first, PCDN last) + progressive MP4 fallback!
+      let dashUrls = [];
+      let dashMime = 'audio/mp4';
+      let dashQn = 0;
+      try {
+        const dashUrl = await session.signedUrl('https://api.bilibili.com/x/player/wbi/playurl', {
+          ...baseParams,
+          fnval: 16,
+          fnver: 0,
+        });
+        const { json } = await fetchJson(dashUrl, { headers }, 10000, fetcher);
+        const d = checkBiliCode(json, '获取 B 站音频流失败');
+        const audios = [...(d?.dash?.audio || [])].sort((a, b) => (Number(b.bandwidth) || 0) - (Number(a.bandwidth) || 0));
+        // Gather ranked URLs across top audio tracks (prefer clean UPOS non-PCDN CDNs)
+        const rawCandidates = [];
+        for (const tr of audios.slice(0, 2)) {
+          rawCandidates.push(tr.baseUrl, tr.base_url, ...(tr.backupUrl || []), ...(tr.backup_url || []));
+        }
+        if (d?.durl?.[0]?.url) rawCandidates.push(d.durl[0].url, ...(d.durl[0].backup_url || []));
+        dashUrls = rankMediaUrls(rawCandidates);
+        dashMime = audios[0]?.mimeType || audios[0]?.mime_type || 'audio/mp4';
+        dashQn = Number(audios[0]?.id || d?.quality || 0);
+      } catch {
+        dashUrls = [];
+      }
+      if (!dashUrls.length) {
+        const { urls, d } = await fetchProgressiveMp4(16);
+        dashUrls = urls;
+        dashMime = 'video/mp4';
+        dashQn = Number(d?.quality || 16);
+      }
+      if (!dashUrls.length) throw createHttpError(404, '该视频未提供可用音频流');
+      const entry = {
+        cacheKey,
+        url: dashUrls[0],
+        urls: dashUrls,
+        mime: dashMime,
+        qn: dashQn,
         mode: 'audio',
         cid: targetCid,
         bvid: cleanBv,
@@ -416,18 +512,13 @@ export function createBiliApi({ session, cookies, fetcher = globalThis.fetch }) 
       return entry;
     }
 
-    // Video mode: request direct single-stream MP4 (fnval=1, platform=html5 fallback if needed) for universal PC + Android + iOS Safari playback!
-    const mp4Url = await session.signedUrl('https://api.bilibili.com/x/player/wbi/playurl', {
-      ...baseParams,
-      fnval: 1,
-      fnver: 0,
-    });
-    const { json } = await fetchJson(mp4Url, { headers }, 12000, fetcher);
-    const d = checkBiliCode(json, '获取 B 站视频流失败');
-    const streamUrl = d?.durl?.[0]?.url || d?.durl?.[0]?.backup_url?.[0] || '';
-    if (!streamUrl) throw createHttpError(404, '该视频暂无可直播的 MP4 流（可切换「仅音频」试试）');
+    // Video mode: request direct single-stream MP4 (fnval=1) for universal PC + Android + iOS Safari playback!
+    const { urls, d } = await fetchProgressiveMp4(Number(qn) || 64);
+    if (!urls.length) throw createHttpError(404, '该视频暂无可直播的 MP4 流（可切换「纯音听」试试）');
     const entry = {
-      url: streamUrl,
+      cacheKey,
+      url: urls[0],
+      urls,
       mime: 'video/mp4',
       qn: Number(d?.quality || 0),
       acceptQuality: d?.accept_description || [],
@@ -441,8 +532,29 @@ export function createBiliApi({ session, cookies, fetcher = globalThis.fetch }) 
     return entry;
   }
 
-  // ---------- Comments ----------
-  async function getComments({ aid, bvid = '', sort = 'hot', page = 1 } = {}) {
+  function invalidatePlayCache(cacheKey) {
+    if (cacheKey) playCache.delete(cacheKey);
+  }
+
+  // ---------- Comments (WBI cursor-paginated main + sub-replies expansion) ----------
+  const mapReply = r => ({
+    rpid: String(r.rpid_str || r.rpid || ''),
+    author: decodeEntities(r.member?.uname || '用户'),
+    avatar: normalizeImg(r.member?.avatar || ''),
+    level: Number(r.member?.level_info?.current_level || 0),
+    content: decodeEntities(r.content?.message || ''),
+    likes: Number(r.like || 0),
+    ctime: Number(r.ctime || 0),
+    replyCount: Number(r.rcount || 0),
+    subReplies: (r.replies || []).slice(0, 3).map(sub => ({
+      rpid: String(sub.rpid_str || sub.rpid || ''),
+      author: decodeEntities(sub.member?.uname || '用户'),
+      content: decodeEntities(sub.content?.message || ''),
+      likes: Number(sub.like || 0),
+    })),
+  });
+
+  async function getComments({ aid, bvid = '', sort = 'hot', page = 1, cursor = '' } = {}) {
     let oid = Number(aid) || 0;
     if (!oid && bvid) {
       const detail = await getVideoDetail({ bvid });
@@ -451,7 +563,50 @@ export function createBiliApi({ session, cookies, fetcher = globalThis.fetch }) 
     if (!oid) throw createHttpError(400, '缺少评论区视频 ID');
     const headers = await session.buildHeaders();
     const pn = Math.max(1, Number(page) || 1);
-    const sortNum = sort === 'time' ? 0 : 2; // 2 = hot, 0 = time
+    const sortKey = sort === 'time' ? 'time' : 'hot';
+    const loggedIn = Boolean(await cookies.get('bilibili'));
+
+    // Primary: Bilibili WBI cursor-paginated main comments API (loads all pages when logged in)
+    try {
+      const modeNum = sortKey === 'time' ? 2 : 3; // 3 = hot, 2 = time
+      const offsetStr = String(cursor || '');
+      const wbiUrl = await session.signedUrl('https://api.bilibili.com/x/v2/reply/wbi/main', {
+        oid,
+        type: 1,
+        mode: modeNum,
+        pagination_str: JSON.stringify({ offset: offsetStr }),
+        plat: 1,
+        seek_rpid: '',
+        web_location: 1315875,
+      });
+      const { json } = await fetchJson(wbiUrl, { headers }, 12000, fetcher);
+      if (json && Number(json.code) === 0 && json.data && (json.data.cursor || Array.isArray(json.data.replies))) {
+        const data = json.data;
+        const replies = (data.replies || []).map(mapReply);
+        const top = !offsetStr && pn === 1
+          ? (data.top_replies || []).map(r => ({ ...mapReply(r), pinned: true }))
+          : [];
+        const total = Number(data.cursor?.all_count || data.page?.count || replies.length);
+        const nextCursor = String(data.cursor?.pagination_reply?.next_offset || '');
+        const isEnd = Boolean(data.cursor?.is_end) || !nextCursor;
+        const items = !offsetStr && pn === 1 ? [...top, ...replies] : replies;
+        return {
+          oid,
+          total,
+          page: pn,
+          nextCursor: isEnd ? '' : nextCursor,
+          hasMore: !isEnd && Boolean(nextCursor),
+          guestLimited: !loggedIn && isEnd && total > items.length,
+          sort: sortKey,
+          items,
+        };
+      }
+    } catch {
+      // Fall through to legacy endpoint below
+    }
+
+    // Fallback: legacy /x/v2/reply
+    const sortNum = sortKey === 'time' ? 0 : 2;
     const { json } = await fetchJson(
       `https://api.bilibili.com/x/v2/reply?type=1&oid=${oid}&sort=${sortNum}&pn=${pn}&ps=20&nohot=0`,
       { headers },
@@ -459,29 +614,54 @@ export function createBiliApi({ session, cookies, fetcher = globalThis.fetch }) 
       fetcher,
     );
     const data = checkBiliCode(json, '读取评论失败');
-    const mapReply = r => ({
-      rpid: String(r.rpid_str || r.rpid || ''),
-      author: String(r.member?.uname || '用户'),
-      avatar: normalizeImg(r.member?.avatar || ''),
-      level: Number(r.member?.level_info?.current_level || 0),
-      content: String(r.content?.message || ''),
-      likes: Number(r.like || 0),
-      ctime: Number(r.ctime || 0),
-      replyCount: Number(r.rcount || 0),
-      subReplies: (r.replies || []).slice(0, 3).map(sub => ({
-        author: String(sub.member?.uname || '用户'),
-        content: String(sub.content?.message || ''),
-        likes: Number(sub.like || 0),
-      })),
-    });
     const replies = (data?.replies || []).map(mapReply);
-    const top = (data?.top_replies || []).map(r => ({ ...mapReply(r), pinned: true }));
+    const top = pn === 1 ? (data?.top_replies || []).map(r => ({ ...mapReply(r), pinned: true })) : [];
+    const total = Number(data?.page?.count || data?.page?.acount || replies.length);
+    const items = pn === 1 ? [...top, ...replies] : replies;
+    const hasMore = replies.length >= 10 && pn * 20 < total;
     return {
-      total: Number(data?.page?.count || data?.page?.acount || replies.length),
+      oid,
+      total,
       page: pn,
-      hasMore: pn * 20 < Number(data?.page?.count || 0),
-      sort: sort === 'time' ? 'time' : 'hot',
-      items: pn === 1 ? [...top, ...replies] : replies,
+      nextCursor: '',
+      hasMore,
+      guestLimited: !loggedIn && !hasMore && total > items.length,
+      sort: sortKey,
+      items,
+    };
+  }
+
+  async function getSubReplies({ aid, bvid = '', rpid, page = 1 } = {}) {
+    let oid = Number(aid) || 0;
+    if (!oid && bvid) {
+      const detail = await getVideoDetail({ bvid });
+      oid = detail.aid;
+    }
+    const rootId = String(rpid || '').replace(/\D+/g, '');
+    if (!oid || !rootId) throw createHttpError(400, '缺少评论 ID');
+    const headers = await session.buildHeaders();
+    const pn = Math.max(1, Number(page) || 1);
+    const { json } = await fetchJson(
+      `https://api.bilibili.com/x/v2/reply/reply?type=1&oid=${oid}&root=${rootId}&pn=${pn}&ps=20`,
+      { headers },
+      12000,
+      fetcher,
+    );
+    const data = checkBiliCode(json, '读取楼中楼回复失败');
+    const items = (data?.replies || []).map(sub => ({
+      rpid: String(sub.rpid_str || sub.rpid || ''),
+      author: decodeEntities(sub.member?.uname || '用户'),
+      level: Number(sub.member?.level_info?.current_level || 0),
+      content: decodeEntities(sub.content?.message || ''),
+      likes: Number(sub.like || 0),
+    }));
+    const total = Number(data?.page?.count || items.length);
+    return {
+      rpid: rootId,
+      total,
+      page: pn,
+      hasMore: items.length > 0 && pn * 20 < total,
+      items,
     };
   }
 
@@ -519,7 +699,9 @@ export function createBiliApi({ session, cookies, fetcher = globalThis.fetch }) 
     getFavoriteVideos,
     getVideoDetail,
     resolvePlayMedia,
+    invalidatePlayCache,
     getComments,
+    getSubReplies,
     getDanmaku,
     clearCache: () => playCache.clear(),
   };
