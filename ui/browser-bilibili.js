@@ -34,6 +34,16 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
   let feedError = '';
   let favFolders = [];
   let activeFolderId = '';
+  // Whole-folder / playlist continuous playback queue
+  let queue = [];
+  let queueIndex = -1;
+  let queueLabel = '';
+  let queueFolderId = '';
+  let queuePage = 1;
+  let queueHasMore = false;
+  let queueLoadingMore = false;
+  let userPaused = false;
+  let pseudoFs = false;
 
   let video = null;
   let liveRoom = null;
@@ -57,10 +67,97 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
   const imgSrc = raw => raw ? companionBiliImage(cfg(), raw) : '';
   const has1080p = () => Boolean(health?.capabilities?.includes('bilibili.1080p'));
 
-  const isJsdom = () => /jsdom/i.test(String(ctx.win?.navigator?.userAgent || ''));
+  const win = ctx.win || globalThis.window;
+  const isJsdom = () => /jsdom/i.test(String(win?.navigator?.userAgent || ''));
+  const isMobileLike = () => Boolean((win?.innerWidth || 999) <= 900 || win?.matchMedia?.('(pointer: coarse)')?.matches);
+
+  function exitPhoneFullscreen() {
+    pseudoFs = false;
+    container.querySelector('.bili-cinema-frame')?.classList.remove('is-pseudo-fs', 'is-landscape-fs');
+    try {
+      if (doc.fullscreenElement) doc.exitFullscreen?.().catch?.(() => {});
+    } catch {}
+    try { win?.screen?.orientation?.unlock?.(); } catch {}
+  }
+
+  async function togglePhoneFullscreen() {
+    const frame = container.querySelector('.bili-cinema-frame');
+    const vid = frame?.querySelector('video');
+    if (!frame || !vid) return;
+    const inNativeFs = Boolean(doc.fullscreenElement);
+    if (inNativeFs || pseudoFs) {
+      exitPhoneFullscreen();
+      return;
+    }
+    const mobile = isMobileLike();
+    // iOS Safari native video fullscreen (auto-supports landscape rotation)
+    if (!frame.requestFullscreen && typeof vid.webkitEnterFullscreen === 'function') {
+      try { vid.webkitEnterFullscreen(); return; } catch {}
+    }
+    if (typeof frame.requestFullscreen === 'function') {
+      try {
+        await frame.requestFullscreen();
+        if (mobile) win?.screen?.orientation?.lock?.('landscape')?.catch?.(() => {});
+        return;
+      } catch {
+        // Fall through to CSS landscape/full pseudo-fullscreen when iframe/WebView blocks Fullscreen API
+      }
+    }
+    pseudoFs = true;
+    frame.classList.add('is-pseudo-fs');
+    if (mobile && (win?.innerHeight || 0) > (win?.innerWidth || 0)) {
+      frame.classList.add('is-landscape-fs');
+    }
+  }
+
+  function updatePhoneMediaSession() {
+    const ms = win?.navigator?.mediaSession;
+    if (!ms || !video) return;
+    try {
+      const cover = video.cover ? imgSrc(video.cover) : '';
+      if (typeof win.MediaMetadata === 'function') {
+        ms.metadata = new win.MediaMetadata({
+          title: video.title || '放映室',
+          artist: video.author || '哔哩哔哩',
+          album: queueLabel ? `收藏夹 · ${queueLabel}` : (audioOnly ? '纯音听' : '哔哩哔哩'),
+          ...(cover ? { artwork: [{ src: cover }] } : {}),
+        });
+      }
+      ms.playbackState = mediaEl && !mediaEl.paused ? 'playing' : 'paused';
+      ms.setActionHandler('play', () => { userPaused = false; try { Promise.resolve(mediaEl?.play?.()).catch(() => {}); } catch {} });
+      ms.setActionHandler('pause', () => { userPaused = true; try { mediaEl?.pause?.(); } catch {} });
+      ms.setActionHandler('nexttrack', () => playNextInPhone(true));
+      ms.setActionHandler('previoustrack', () => playPrevInPhone());
+      ms.setActionHandler('seekto', details => {
+        if (mediaEl && Number.isFinite(details?.seekTime)) {
+          try { mediaEl.currentTime = details.seekTime; } catch {}
+        }
+      });
+    } catch {}
+  }
+
+  function onVisibilityChange() {
+    if (disposed || !mediaEl || !doc.hidden) return;
+    if (!userPaused && mediaEl.paused) {
+      setTimeout(() => {
+        if (!disposed && mediaEl && !userPaused && mediaEl.paused) {
+          try { Promise.resolve(mediaEl.play?.()).catch(() => {}); } catch {}
+        }
+      }, 90);
+    }
+  }
+  function onFullscreenChange() {
+    if (!doc.fullscreenElement) {
+      try { win?.screen?.orientation?.unlock?.(); } catch {}
+    }
+  }
+  doc.addEventListener?.('visibilitychange', onVisibilityChange);
+  doc.addEventListener?.('fullscreenchange', onFullscreenChange);
 
   function stopMedia() {
+    exitPhoneFullscreen();
     clearTimeout(stallTimer); stallTimer = null;
+    userPaused = true;
     if (mediaEl) {
       const el = mediaEl;
       mediaEl = null;
@@ -247,12 +344,14 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       stage.innerHTML = `<div class="bili-cinema-frame">
         <video class="bili-video-el" controls playsinline webkit-playsinline preload="metadata"${cover ? ` poster="${esc(cover)}"` : ''} src="${esc(src)}"></video>
         <div class="bili-dm-layer" data-bili-dm-layer${danmakuOn ? '' : ' hidden'}></div>
+        <button type="button" class="bili-fs-exit" data-bili="exit-fs" aria-label="退出全屏">退出全屏</button>
       </div>`;
       mediaEl = stage.querySelector('video');
       dmLayer = stage.querySelector('[data-bili-dm-layer]');
     }
     const activeEl = mediaEl;
     if (!activeEl) return;
+    userPaused = !autoPlay;
     const clearStall = () => { clearTimeout(stallTimer); stallTimer = null; };
     const tryAudioFallback = () => {
       if (disposed || activeEl !== mediaEl || !audioOnly || audioFallback) return false;
@@ -272,11 +371,38 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       if (seekSec > 1 && (!activeEl.duration || seekSec < activeEl.duration - 1)) {
         try { activeEl.currentTime = seekSec; } catch {}
       }
-      if (autoPlay) { try { Promise.resolve(activeEl.play?.()).catch(() => {}); } catch {} }
+      if (autoPlay) { userPaused = false; try { Promise.resolve(activeEl.play?.()).catch(() => {}); } catch {} }
+      updatePhoneMediaSession();
     }, { once: true });
     activeEl.addEventListener('canplay', clearStall, { once: true });
-    activeEl.addEventListener('timeupdate', () => tickDanmaku(Number(activeEl?.currentTime) || 0));
-    activeEl.addEventListener('ended', () => { if (activeEl === mediaEl && autoNext) playNextInPhone(); });
+    activeEl.addEventListener('play', () => {
+      if (activeEl !== mediaEl) return;
+      userPaused = false;
+      updatePhoneMediaSession();
+    });
+    activeEl.addEventListener('pause', () => {
+      if (activeEl !== mediaEl) return;
+      if (doc.hidden && !userPaused) {
+        setTimeout(() => {
+          if (!disposed && activeEl === mediaEl && !userPaused && activeEl.paused) {
+            try { Promise.resolve(activeEl.play?.()).catch(() => {}); } catch {}
+          }
+        }, 80);
+        return;
+      }
+      if (!activeEl.ended) userPaused = true;
+      updatePhoneMediaSession();
+    });
+    activeEl.addEventListener('timeupdate', () => {
+      if (activeEl !== mediaEl) return;
+      tickDanmaku(Number(activeEl?.currentTime) || 0);
+      try {
+        if (win?.navigator?.mediaSession?.setPositionState && Number.isFinite(activeEl.duration) && activeEl.duration > 0) {
+          win.navigator.mediaSession.setPositionState({ duration: activeEl.duration, playbackRate: activeEl.playbackRate || 1, position: Math.min(activeEl.duration, Number(activeEl.currentTime) || 0) });
+        }
+      } catch {}
+    });
+    activeEl.addEventListener('ended', () => { if (activeEl === mediaEl && autoNext) playNextInPhone(false); });
     activeEl.addEventListener('error', () => {
       clearStall();
       if (disposed || activeEl !== mediaEl || !activeEl.getAttribute('src')) return;
@@ -284,9 +410,45 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       ctx.notify(audioOnly ? '音频流加载失败，可稍后重试或切回「画面」' : '媒体流加载失败，可切「纯音听」或关闭 1080P 再试', { error: true });
     });
     loadDanmaku(p.cid || video.cid);
+    updatePhoneMediaSession();
   }
 
-  function playNextInPhone() {
+  function compactQueueItem(it) {
+    return {
+      bvid: it?.bvid || '',
+      aid: Number(it?.aid) || 0,
+      cid: Number(it?.cid) || 0,
+      title: String(it?.title || ''),
+      author: String(it?.author || ''),
+      cover: String(it?.cover || ''),
+      duration: Number(it?.duration) || 0,
+    };
+  }
+
+  async function fetchMoreFolderQueue() {
+    if (!queueHasMore || !queueFolderId || queueLoadingMore) return false;
+    queueLoadingMore = true;
+    try {
+      const nextPage = queuePage + 1;
+      const res = await api.companionRequest('/bilibili/favorites/list', {
+        params: { media_id: queueFolderId, page: nextPage, ps: 20 },
+      });
+      if (disposed) return false;
+      const more = Array.isArray(res?.items) ? res.items.map(compactQueueItem) : [];
+      const seen = new Set(queue.map(x => x.bvid || String(x.aid)));
+      const fresh = more.filter(x => { const k = x.bvid || String(x.aid); return k && !seen.has(k); });
+      if (fresh.length) queue = [...queue, ...fresh];
+      queuePage = nextPage;
+      queueHasMore = Boolean(res?.hasMore) && more.length > 0;
+      return fresh.length > 0;
+    } catch {
+      return false;
+    } finally {
+      queueLoadingMore = false;
+    }
+  }
+
+  async function playNextInPhone(manual = false) {
     if (!video) return;
     if (pageIndex + 1 < (video.pages || []).length) {
       pageIndex += 1;
@@ -294,13 +456,76 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       mountInPhoneMedia(0, true);
       return;
     }
+    if (queue.length > 0) {
+      if (queueIndex + 1 >= queue.length && queueHasMore && queueFolderId) {
+        await fetchMoreFolderQueue();
+      }
+      if (queueIndex + 1 < queue.length) {
+        queueIndex += 1;
+        await openVideo(queue[queueIndex], { keepQueue: true });
+        return;
+      }
+      if (manual && queue.length > 1) {
+        queueIndex = 0;
+        await openVideo(queue[0], { keepQueue: true });
+        return;
+      }
+      ctx.notify(`收藏夹「${queueLabel || '当前列表'}」已全部播完`);
+      return;
+    }
     const rel = (video.related || []).find(r => r.bvid && r.bvid !== video.bvid);
     if (rel) openVideo(rel);
   }
 
-  async function openVideo(itemOrTarget) {
+  async function playPrevInPhone() {
+    if (!video) return;
+    if (pageIndex > 0) {
+      pageIndex -= 1;
+      paint();
+      mountInPhoneMedia(0, true);
+      return;
+    }
+    if (queue.length > 0 && queueIndex > 0) {
+      queueIndex -= 1;
+      await openVideo(queue[queueIndex], { keepQueue: true });
+    }
+  }
+
+  function startFavoriteQueue({ audio = false, shuffle = false, startIndex = 0 } = {}) {
+    if (!feedItems.length) { ctx.notify('当前收藏夹里没有可播放的视频', { error: true }); return; }
+    let list = feedItems.map(compactQueueItem);
+    let idx = Math.max(0, Math.min(startIndex, list.length - 1));
+    if (shuffle && list.length > 1) {
+      for (let i = list.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [list[i], list[j]] = [list[j], list[i]];
+      }
+      idx = 0;
+    }
+    const folder = favFolders.find(f => f.id === activeFolderId);
+    queue = list;
+    queueIndex = idx;
+    queueLabel = folder?.title || '收藏夹';
+    queueFolderId = activeFolderId || '';
+    queuePage = feedPage;
+    queueHasMore = Boolean(feedHasMore) && !shuffle;
+    autoNext = true;
+    audioOnly = Boolean(audio);
+    api.saveCompanion({ biliAutoNext: true, biliAudioOnly: audioOnly });
+    openVideo(queue[queueIndex], { keepQueue: true });
+  }
+
+  async function openVideo(itemOrTarget, { keepQueue = false } = {}) {
     stopMedia();
     liveRoom = null;
+    if (!keepQueue) {
+      queue = [];
+      queueIndex = -1;
+      queueLabel = '';
+      queueFolderId = '';
+      queuePage = 1;
+      queueHasMore = false;
+    }
     if (itemOrTarget?.kind === 'live' && itemOrTarget.roomId) {
       return openLive(itemOrTarget);
     }
@@ -370,6 +595,12 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       chatTogether,
       autoPlay: wasPlaying,
       minimized,
+      queue: queue.length ? queue.map(compactQueueItem) : [],
+      queueIndex,
+      queueLabel,
+      queueFolderId,
+      queuePage,
+      queueHasMore,
     });
     ctx.notify(minimized ? '已切到灵动纯音胶囊，收起小手机继续聊吧' : '已弹出悬浮小窗陪看，可自由拖动到任意角落边看边 RP');
   }
@@ -551,13 +782,21 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
     }
 
     if (subTab === 'related') {
+      const qHtml = queue.length
+        ? `<div class="bili-sec-head"><span>收藏夹连播 · ${esc(queueLabel || '队列')}</span><small>${queueIndex + 1} / ${queue.length}${queueHasMore ? '+' : ''}</small></div>
+          <div class="bili-rel-list" style="margin-bottom:12px">${queue.map((q, qi) => `<button type="button" class="bili-rel-card${qi === queueIndex ? ' is-current' : ''}" data-bili="pick-queue" data-idx="${qi}">
+            ${q.cover ? `<img src="${esc(imgSrc(q.cover))}" alt="" loading="lazy">` : ''}
+            <div><strong>${qi === queueIndex ? '▶ ' : `${qi + 1}. `}${esc(q.title)}</strong><small>${esc(q.author || '')}${q.duration ? ` · ${formatDurationSec(q.duration)}` : ''}</small></div>
+          </button>`).join('')}</div>`
+        : '';
       const rel = video.related || [];
-      box.innerHTML = rel.length
-        ? `<div class="bili-rel-list">${rel.slice(0, 14).map((r, i) => `<button type="button" class="bili-rel-card" data-bili="pick-rel" data-idx="${i}">
+      const relHtml = rel.length
+        ? `${queue.length ? '<div class="bili-sec-head"><span>相关推荐</span></div>' : ''}<div class="bili-rel-list">${rel.slice(0, 14).map((r, i) => `<button type="button" class="bili-rel-card" data-bili="pick-rel" data-idx="${i}">
             ${r.cover ? `<img src="${esc(imgSrc(r.cover))}" alt="" loading="lazy">` : ''}
             <div><strong>${esc(r.title)}</strong><small>${esc(r.author || '')} · ${formatPlayCount(r.views)} · ${formatDurationSec(r.duration)}</small></div>
           </button>`).join('')}</div>`
-        : '<p class="hint" style="padding:14px 4px">暂无相关推荐</p>';
+        : (queue.length ? '' : '<p class="hint" style="padding:14px 4px">暂无相关推荐</p>');
+      box.innerHTML = qHtml + relHtml;
       return;
     }
 
@@ -659,6 +898,7 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
             </div>
             <div class="bili-deck-tools">
               <button type="button" class="bili-tool-btn is-primary" data-bili="dock-rp" title="弹出浮窗边看边RP">${icon('expand')}<span>浮窗陪看</span></button>
+              <button type="button" class="bili-tool-btn" data-bili="toggle-fs" title="全屏（手机端自动横屏）"${audioOnly ? ' hidden' : ''}><span>全屏</span></button>
               <button type="button" class="bili-tool-btn${chatTogether ? ' is-on' : ''}" data-bili="toggle-chat" title="让角色知道你在看什么">${icon('chat')}<span>陪聊${chatTogether ? '·开' : ''}</span></button>
               <button type="button" class="bili-tool-btn${danmakuOn ? ' is-on' : ''}" data-bili="toggle-dm" aria-label="弹幕开关">${icon('bubble')}<span>弹幕</span></button>
               <button type="button" class="bili-tool-btn" data-bili="next-video" aria-label="下一条">${icon('skip')}</button>
@@ -667,7 +907,7 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
           <div class="bili-seg-tabs" role="tablist">
             <button type="button" class="bili-seg-tab${subTab === 'info' ? ' is-on' : ''}" data-bili="sub-info">详情与选集</button>
             <button type="button" class="bili-seg-tab${subTab === 'comments' ? ' is-on' : ''}" data-bili="sub-comments">讨论区${comments.total ? ` ${formatPlayCount(comments.total)}` : ''}</button>
-            <button type="button" class="bili-seg-tab${subTab === 'related' ? ' is-on' : ''}" data-bili="sub-related">接下来看</button>
+            <button type="button" class="bili-seg-tab${subTab === 'related' ? ' is-on' : ''}" data-bili="sub-related">${queue.length ? `连播 ${queueIndex + 1}/${queue.length}` : '接下来看'}</button>
           </div>
           <div class="bili-phone-sub" data-bili-phone-sub></div>
         </div>
@@ -682,6 +922,11 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
 
     const folderBar = activeTab === 'favorites' && !searchQuery.trim() && auth.loggedIn && favFolders.length
       ? `<div class="bili-folder-bar">${favFolders.map(f => `<button type="button" class="bili-folder-pill${f.id === activeFolderId ? ' is-on' : ''}" data-bili="pick-folder" data-id="${esc(f.id)}">${esc(f.title)} · ${f.count}</button>`).join('')}</div>`
+        + (feedItems.length ? `<div class="bili-fav-actions">
+            <button type="button" class="bili-fav-play is-primary" data-bili="fav-play-all">${icon('play')}<span>顺序连看（${feedItems.length}${feedHasMore ? '+' : ''}）</span></button>
+            <button type="button" class="bili-fav-play" data-bili="fav-audio-all">${icon('music')}<span>纯音连听</span></button>
+            <button type="button" class="bili-fav-play" data-bili="fav-shuffle-all">${icon('shuffle')}<span>随机</span></button>
+          </div>` : '')
       : '';
 
     let listHtml = '';
@@ -771,7 +1016,21 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
     else if (act === 'clear-search') { searchQuery = ''; loadFeed({ reset: true }); }
     else if (act === 'pick-folder') { activeFolderId = target.dataset.id || ''; loadFeed({ reset: true }); }
     else if (act === 'bili-more') { feedPage += 1; loadFeed({ reset: false }); }
-    else if (act === 'open-video') { const item = feedItems[Number(target.dataset.idx)]; if (item) openVideo(item); }
+    else if (act === 'open-video') {
+      const idx = Number(target.dataset.idx);
+      const item = feedItems[idx];
+      if (!item) return;
+      if (activeTab === 'favorites' && !searchQuery.trim() && auth.loggedIn && feedItems.length > 1) {
+        startFavoriteQueue({ audio: audioOnly, shuffle: false, startIndex: idx });
+      } else {
+        openVideo(item);
+      }
+    }
+    else if (act === 'fav-play-all') startFavoriteQueue({ audio: false, shuffle: false, startIndex: 0 });
+    else if (act === 'fav-audio-all') startFavoriteQueue({ audio: true, shuffle: false, startIndex: 0 });
+    else if (act === 'fav-shuffle-all') startFavoriteQueue({ audio: audioOnly, shuffle: true, startIndex: 0 });
+    else if (act === 'toggle-fs') togglePhoneFullscreen();
+    else if (act === 'exit-fs') exitPhoneFullscreen();
     else if (act === 'back-feed') { stopMedia(); liveRoom = null; viewMode = 'feed'; paint(); }
     else if (act === 'expand-host') api.biliControl?.('expand');
     else if (act === 'more-player') openMorePlayerMenu();
@@ -784,6 +1043,7 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       api.saveCompanion({ biliAudioOnly: audioOnly });
       container.querySelector('[data-bili="mode-video"]')?.classList.toggle('is-on', !audioOnly);
       container.querySelector('[data-bili="mode-audio"]')?.classList.toggle('is-on', audioOnly);
+      container.querySelector('[data-bili="toggle-fs"]')?.toggleAttribute('hidden', audioOnly);
       mountInPhoneMedia(cur, wasPlaying);
     } else if (act === 'toggle-dm') {
       danmakuOn = !danmakuOn;
@@ -798,7 +1058,7 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       if (sp) sp.textContent = chatTogether ? '陪聊·开' : '陪聊';
       api.biliControl?.('chatTogether', chatTogether);
       ctx.notify(chatTogether ? '已开启陪聊感知：弹出浮窗后角色将知道你在看/听什么' : '已关闭陪聊感知');
-    } else if (act === 'next-video') playNextInPhone();
+    } else if (act === 'next-video') playNextInPhone(true);
     else if (act === 'dock-rp') popOutToHost({ minimized: false });
     else if (act === 'sub-info' || act === 'sub-comments' || act === 'sub-related') {
       subTab = act.slice(4);
@@ -817,6 +1077,9 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       pageIndex = Number(target.dataset.idx) || 0;
       paintVideoSub();
       mountInPhoneMedia(0, true);
+    } else if (act === 'pick-queue') {
+      const qi = Number(target.dataset.idx);
+      if (Number.isInteger(qi) && queue[qi]) { queueIndex = qi; openVideo(queue[qi], { keepQueue: true }); }
     } else if (act === 'pick-rel') {
       const item = video?.related?.[Number(target.dataset.idx)];
       if (item) openVideo(item);
@@ -855,6 +1118,8 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
     },
     dispose() {
       disposed = true;
+      doc.removeEventListener?.('visibilitychange', onVisibilityChange);
+      doc.removeEventListener?.('fullscreenchange', onFullscreenChange);
       stopMedia();
       container.removeEventListener('click', onClick);
       container.removeEventListener('submit', onSubmit);

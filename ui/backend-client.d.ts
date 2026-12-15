@@ -191,6 +191,7 @@ export interface BiliHostPlayerState {
     open: boolean;
     docked: boolean;
     minimized: boolean;
+    pipOnly?: boolean;
     audioOnly: boolean;
     danmaku: boolean;
     autoNext: boolean;
@@ -199,6 +200,8 @@ export interface BiliHostPlayerState {
     currentTime: number;
     duration: number;
     pageIndex: number;
+    queueLength?: number;
+    queueIndex?: number;
     video: { bvid?: string; aid?: number; cid?: number; title?: string; author?: string; cover?: string; desc?: string; pages?: Array<{ page: number; cid: number; part: string; duration: number }>; related?: Array<Record<string, unknown>> } | null;
 }
 export interface Settings {

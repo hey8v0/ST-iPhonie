@@ -51,7 +51,7 @@ import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
 import { createRoleExtractHost } from './host-role-extract.js';
 import { extractStoryTimeFromText } from './core/story/facts/scene-frame.js';
-const RUNTIME_VERSION='1.1.15';
+const RUNTIME_VERSION='1.1.16';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -687,7 +687,7 @@ function createPanel(){panel=document.createElement('dialog');
   const d=panel;Object.defineProperty(d,'open',{get:()=>d.hasAttribute('open')});
   d.show=()=>{d.setAttribute('open','');};d.close=()=>{if(!d.open)return;d.removeAttribute('open');d.dispatchEvent(new window.Event('close'));};
  }
- panel.id='sttts-panel';panel.setAttribute('aria-label','ST-iPhonie');panel.setAttribute('role','dialog');frame=document.createElement('iframe');frame.title='ST-iPhonie';frame.allow='microphone; on-device-speech-recognition; fullscreen';frame.src=new URL('ui/index.html',base).href;
+ panel.id='sttts-panel';panel.setAttribute('aria-label','ST-iPhonie');panel.setAttribute('role','dialog');frame=document.createElement('iframe');frame.title='ST-iPhonie';frame.allow='microphone; on-device-speech-recognition; fullscreen; autoplay; picture-in-picture';frame.allowFullscreen=true;frame.src=new URL('ui/index.html',base).href;
  // Made ahead and still closed: the phone is told it is not on screen yet, so opening it comes in the usual way.
  frame.addEventListener('load',()=>{
   try{
