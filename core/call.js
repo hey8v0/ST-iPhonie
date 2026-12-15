@@ -4,9 +4,10 @@
 // tags as story dialogue), so it can be read aloud with the contact's own voice. Rules come from the chat preset, the
 // ones used in 电话. The finished call is kept in the private chat as one message of kind 'call'.
 import {callClock, callSummary} from './call-summary.js';
-import {promptText} from './prompt-rules.js';
+import {promptText, promptOn, fillSlots} from './prompt-rules.js';
 import {parseDialogue} from './protocol.js';
-import {messageLine, knowsRule, clockText, lastTheirs} from './chat.js';
+import {exactBackground, messageLine, knowsRule, clockText, lastTheirs, TIME_SYNC_MODES} from './chat.js';
+import {formatStoryLine, formatChatTranscript, promptStamp} from './prompt-time.js';
 import {languageName} from './languages.js';
 export {callClock, callSummary};
 
@@ -25,13 +26,27 @@ export function normalizeCalls(value) {
   return {auto: value.auto === true, every: count(value.every, 1, 100, base.every), dailyMax: count(value.dailyMax, 1, 10, base.dailyMax), ring: count(value.ring, ...CALL_LIMITS.ring, base.ring), effect: value.effect !== false};
 }
 
-import {fillSlots} from './prompt-rules.js';
 const fill = fillSlots;
 const who = (from, user) => from === 'me' ? user : from;
 
 /** How the call reads in a transcript (the prompt of the next turn, or the chat history). */
-export function callTranscript(lines, user) {
-  return lines.map(l => `${who(l.from, user)}：${l.translation || l.text}`).join('\n');
+export function callTranscript(lines, user, {timeMode = 'off', storyTime = ''} = {}) {
+  const out = [];
+  let lastStory = '';
+  for (const l of lines || []) {
+    const text = `${who(l.from, user)}：${l.translation || l.text}`;
+    if (timeMode === 'real') {
+      const stamp = promptStamp(l, 'real');
+      out.push(stamp ? `${stamp} ${text}` : text);
+    } else if (timeMode === 'story') {
+      const stamp = promptStamp({storyTime: l.storyTime || storyTime}, 'story');
+      if (stamp && stamp !== lastStory) { out.push(`${stamp} ${text}`); lastStory = stamp; }
+      else out.push(text);
+    } else {
+      out.push(text);
+    }
+  }
+  return out.join('\n');
 }
 
 /**
@@ -40,24 +55,36 @@ export function callTranscript(lines, user) {
  * picked up), 'reply' (the user said something), 'voicemail' (the user did not answer; the contact leaves a message).
  * contact: {name, persona, card, voice, language}; voiceRules: how this contact's lines are read (engine tags).
  */
-export function buildCallRequest({prompts = {}, preset, mode, contact, lines = [], history = [], story = [], user = '我', userPersona = '', voiceFormat, voiceRules = '', reason = '', lore = '', memory = '', earlier = '', time = Date.now()}) {
+export function buildCallRequest({prompts = {}, preset, mode, contact, lines = [], history = [], story = [], recentAfterChat = [], exact = [], journal = '', user = '我', userPersona = '', voiceFormat, voiceRules = '', reason = '', lore = '', memory = '', earlier = '', time = Date.now(), timeMode = null, storyTime = ''}) {
+  if (exact.length) { story = []; earlier = ''; }
+  const effectiveTimeMode = TIME_SYNC_MODES.includes(timeMode) ? timeMode : (promptOn(prompts, 'now') ? 'real' : 'off');
   const name = contact.name, voiced = !!contact.voice && !!voiceFormat;
   const spoken = languageName(contact.language || 'zh');
   const values = {'用户': user, '对象': name, '语音格式': voiceFormat || '', '可发语音': voiced ? `${name}（${spoken}）` : '（只说中文）'};
   const rules = preset.entries.filter(e => e.enabled && e.text.trim() && e.use.includes('call')).map(e => fill(e.text, values));
   const now = {'来电': mode === 'incoming', '去电': mode === 'outgoing', '通话中': mode === 'reply', '留言': mode === 'voicemail'};
-  const system = promptText(prompts, 'call', 'system', {...now, '预设规则': rules.join('\n\n'), '用户': user, '角色': name,
+  const historyText = formatChatTranscript(history, user, effectiveTimeMode, messageLine);
+  const systemBase = promptText(prompts, 'call', 'system', {...now, '预设规则': rules.join('\n\n'), '用户': user, '角色': name,
     '角色资料': (contact.persona || contact.card || '').trim() || '（没有资料，按剧情里的表现来）',
-    '世界书': lore.trim(), '用户设定': userPersona.trim(), '更早的剧情': earlier.trim(), '最近的剧情': story.map(s => `${s.name}：${s.text}`).join('\n'),
-    '记忆': memory.trim(), '知情范围': story.length || earlier.trim() ? knowsRule([name], user, {prompts}) : '',
-    '聊天记录': history.map(m => messageLine(m, user)).filter(Boolean).join('\n'), '原因': reason,
+    '世界书': lore.trim(), '用户设定': userPersona.trim(), '更早的剧情': earlier.trim(), '最近的剧情': story.map(s => formatStoryLine(s, effectiveTimeMode)).filter(Boolean).join('\n'),
+    '记忆': memory.trim(), '知情范围': story.length || earlier.trim() || exact.length ? knowsRule([name], user, {prompts}) : '',
+    '聊天记录': historyText, '原因': reason,
     '最多': CALL_LIMITS.perTurn - 1, '语音': voiced, '语音格式': voiceFormat, '语言': spoken, '不是中文': spoken !== '中文',
     '朗读规则': voiced && voiceRules ? voiceRules : ''});
+  const system = [systemBase, String(journal || '').trim()].filter(Boolean).join('\n\n');
   const turn = promptText(prompts, 'call', 'turn', {...now, '用户': user, '角色': name, '用户刚说': lines.at(-1)?.from === 'me'});
-  const said = lines.length ? `【通话内容】\n${callTranscript(lines, user)}\n\n` : '';
+  const postChatLines = Array.isArray(recentAfterChat) && recentAfterChat.length
+    ? recentAfterChat.map(s => formatStoryLine(s, effectiveTimeMode, 700)).filter(Boolean).join('\n').slice(-1800)
+    : '';
+  const postChatStory = postChatLines
+    ? `【上面手机记录之后的最新正文进展】\n（时间线提示：上面的手机聊天或通话记录发生在更早之前；在那之后，正文剧情已经推进到了下面这一幕。这通电话接在最新正文之后，请以最新正文里两人的处境、地点和刚发生的事为准自然承接，不要忘记正文刚发生的事，也不要停留在更早的旧手机聊天里。）\n${postChatLines}\n\n`
+    : '';
+  const said = lines.length ? `【通话内容】\n${callTranscript(lines, user, {timeMode: effectiveTimeMode, storyTime})}\n\n` : '';
   // 现实时间, when turned on (core/chat.js clockText): since the contact's last message in the chat.
-  const clock = clockText(prompts, {now: time, last: lastTheirs(history)});
-  return [{role: 'system', content: system}, {role: 'user', content: (clock ? clock + '\n\n' : '') + said + turn}];
+  const clock = effectiveTimeMode === 'real' ? clockText(prompts, {now: time, last: lastTheirs(history)}) : '';
+  const storyClock = effectiveTimeMode === 'story' && String(storyTime || '').trim() ? `【当前剧情时间】${String(storyTime).trim()}` : '';
+  const timeHead = clock ? clock + '\n\n' : (storyClock ? storyClock + '\n\n' : '');
+  return [...exactBackground(exact), {role: 'system', content: system}, {role: 'user', content: timeHead + postChatStory + said + turn}];
 }
 
 const HANGUP = /^\s*[[【(（]\s*(挂断|挂电话|挂了|结束通话)\s*[\]】)）]\s*$/;

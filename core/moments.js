@@ -10,6 +10,8 @@
 import {promptText} from './prompt-rules.js';
 import {plainStory} from './chat.js';
 import {isPlaceholderRole} from './protocol.js';
+import {parseTavernDate} from './prompt-time.js';
+import {extractStoryTimeFromText} from './story/facts/scene-frame.js';
 
 export const MOMENTS_LIMITS = Object.freeze({posts: 300, comments: 60, text: 2000, people: 12, story: 40, perRefresh: 5});
 
@@ -111,13 +113,20 @@ export function parseMoments(reply, {names, user = '我', mode = 'posts'}) {
 // long reply stopped mid-sentence), and the newest come first until `total` is used up.
 export const STORY_LIMITS = Object.freeze({each: 4000, total: 20000});
 // limit: how many replies, or a chat preset (its context, storyEach and storyTotal; 0 there is no limit).
-export function storyLines(chat, limit, user, {each = STORY_LIMITS.each, total = STORY_LIMITS.total, regex = text => text, scope = {}} = {}) {
+export function storyLines(chat, limit, user, {each = STORY_LIMITS.each, total = STORY_LIMITS.total, regex = text => text, scope = {}, meta = false, floorTime = null} = {}) {
   const tags = typeof limit === 'object' ? limit?.cleanTags : [];
   const bounded = limit && typeof limit === 'object' && !['recent', 'off'].includes(limit.storyMode) && (limit.storyMode || Number(limit.context) !== 0);
   if (limit && typeof limit === 'object') { const p = limit; limit = (p.storyMode || (Number(p.context) === 0 ? 'off' : 'tavern')) === 'off' ? 0 : p.storyMode === 'recent' ? p.context : Infinity; each = p.storyEach ?? each; total = p.storyTotal ?? total; }
   each = each || Infinity; total = total || Infinity;
   const out = [];
   const lastStory = !bounded && limit > 0 ? (chat || []).findLastIndex(m => m && !m.is_system && !m.is_user && plainStory(m.mes, tags, scope)) : -1;
+  const buildEntry = (m, i, text) => {
+    const base = {name: m.name || (m.is_user ? user : '旁白'), text};
+    if (!meta) return base;
+    const at = parseTavernDate(m.send_date);
+    const storyTime = String((typeof floorTime === 'function' ? floorTime(i) : '') || extractStoryTimeFromText(m.mes || '') || '').trim();
+    return {...base, floor: i, ...(at ? {at} : {}), ...(storyTime ? {storyTime} : {})};
+  };
   let used = 0, depth = 0;
   for (let i = (chat?.length || 0) - 1; i >= 0 && (out.length < limit || i >= lastStory && lastStory >= 0); i--) {
     if (out.length >= limit && i !== lastStory) { if (chat[i] && !chat[i].is_system) depth++; continue; }
@@ -133,13 +142,13 @@ export function storyLines(chat, limit, user, {each = STORY_LIMITS.each, total =
       if (room <= 0) break;
       said = said.slice(0, Math.min(each, room));
       used += said.length;
-      out.unshift({name: m.name || (m.is_user ? user : '旁白'), text: said});
+      out.unshift(buildEntry(m, i, said));
       continue;
     }
     if (said.length > each) said = said.slice(0, each) + '……';
     if (out.length && used + said.length > total && i !== lastStory) continue;
     used += said.length;
-    out.unshift({name: m.name || (m.is_user ? user : '旁白'), text: said});
+    out.unshift(buildEntry(m, i, said));
   }
   return out;
 }

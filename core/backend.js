@@ -2551,6 +2551,10 @@ export class TTSBackend {
         if (Array.isArray(patch?.starred)) next.chat.starred = patch.starred;
         if (patch?.pace !== undefined) next.chat.pace = patch.pace !== false;
         if (patch?.defaultAvatars !== undefined) next.chat.defaultAvatars = patch.defaultAvatars !== false;
+        if (patch?.timeSync !== undefined) {
+            if (!['off', 'story', 'real'].includes(patch.timeSync)) throw Error('时间同步方式无效');
+            next.chat.timeSync = patch.timeSync;
+        }
         // 0.9.47: 常用回应, and how 网名 look on 论坛 (a picture of one's own goes in avatars as 'net:' + 网名).
         if (Array.isArray(patch?.quickReactions)) next.chat.quickReactions = normalizeQuickReactions(patch.quickReactions);
         if (patch?.netFace !== undefined) { if (!['initial', 'own', 'role'].includes(patch.netFace)) throw Error('网名头像的样子无效'); next.chat.netFace = patch.netFace; }

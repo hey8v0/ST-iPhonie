@@ -5,8 +5,8 @@
 import {embedSpaceKey} from './core/embed.js';
 import {currentDm} from './core/chats.js';
 import {nextBatch, nextMerge, addNode, buildMemoryRequest, parseMemory, memoryText, chunks, recall, recallText, textKey, transcript, roots, storyMemoryText, unwritten, STORY_MEMORY} from './core/memory.js';
-import {activeChatPreset} from './core/chat.js';
-import {promptOn} from './core/prompt-rules.js';
+import {activeChatPreset, messageLine, timeSyncMode} from './core/chat.js';
+import {formatChatTranscript} from './core/prompt-time.js';
 
 // How many requests one go may make: after a reply only a little (a long backlog is caught up over several replies),
 // when the user asks for it more.
@@ -17,8 +17,9 @@ export function createMemoryHost({context, settings, backend, notice = () => {}}
   let storyText = '', storyTimer = 0, storyRun = 0, storyError = '', storyDone = Promise.resolve(), storyFor = null, storyFinish = null, closed = false;
   // Which card the story memory is for (the open character, or the group).
   const cardKey = () => { const ctx = context(); return ctx ? `${ctx.groupId || ''}|${ctx.name2 || ''}` : ''; };
-  const timeOn = () => promptOn(settings().promptRules, 'now');
-  const storyKey = () => JSON.stringify([cardKey(), timeOn()]);
+  const currentTimeMode = () => timeSyncMode(settings());
+  const timeOn = () => currentTimeMode() === 'real';
+  const storyKey = () => JSON.stringify([cardKey(), currentTimeMode()]);
   const userName = () => context()?.name1 || '我';
   const options = () => activeChatPreset(settings().chat).memory;
   const windowSize = () => activeChatPreset(settings().chat).history;
@@ -143,7 +144,8 @@ export function createMemoryHost({context, settings, backend, notice = () => {}}
   function refreshStory(delay = 300) {
     if (closed) return;
     clearTimeout(storyTimer); storyFinish?.();
-    const key = storyKey(), timestamps = timeOn();
+    const key = storyKey(), mode = currentTimeMode(), timestamps = mode === 'real';
+    const formatRecent = list => mode === 'story' ? formatChatTranscript(list, userName(), 'story', messageLine) : transcript(list, userName(), {timestamps});
     if (storyFor !== key) storyText = '';
     storyFor = key;
     // Only the latest run writes: an older one still reading (for the card open before) would put back its answer.
@@ -171,14 +173,14 @@ export function createMemoryHost({context, settings, backend, notice = () => {}}
           const fresh = unwritten(thread, o.enabled ? await backend.memoryBook(thread.id) : null).filter(m => m.kind !== 'system');
           const kept = [];
           for (let i = fresh.length - 1, size = 0; i >= 0; i--) {
-            const line = transcript([fresh[i]], user, {timestamps});
+            const line = formatRecent([fresh[i]]);
             if (kept.length && size + line.length > budget) break;
             kept.unshift(fresh[i]); size += line.length;
           }
           // (Not forced: forcing here wrote a summary of whatever few messages there were before every story reply,
           // so the book filled with 4- and 8-message 摘要 whatever 「每次整理多少条」 said. 0.9.46.)
           if (o.enabled && kept.length < fresh.length) tidy(thread.id).catch(() => {});
-          const recent = kept.length ? `【${user}和${group ? `群聊「${name}」` : name}在手机上${text ? '后来' : ''}的聊天${kept.length < fresh.length ? `（最近 ${kept.length} 条）` : ''}】\n${transcript(kept, user, {timestamps})}` : '';
+          const recent = kept.length ? `【${user}和${group ? `群聊「${name}」` : name}在手机上${text ? '后来' : ''}的聊天${kept.length < fresh.length ? `（最近 ${kept.length} 条）` : ''}】\n${formatRecent(kept)}` : '';
           if (text || recent) parts.push([text, recent].filter(Boolean).join('\n'));
         }
         put(parts.length ? `【小手机】（${user}和角色们在手机上聊过的事，角色都记得；剧情里自然提起就好，不用复述）\n${parts.join('\n\n')}` : '');

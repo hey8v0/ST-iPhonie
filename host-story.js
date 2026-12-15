@@ -5217,6 +5217,13 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       if (isRawStoredStateForeign(state, getCtx(), rawMeta, getChat())) return [];
       return Array.isArray(state?.facts?.cards) ? state.facts.cards : [];
     },
+    floorStoryTime(floor) {
+      if (!isActivated() || !Number.isInteger(floor) || floor < 0) return '';
+      const rawMeta = getChatMetadata();
+      const state = rawMeta?.[STORY_STORAGE_KEY];
+      if (!state || isRawStoredStateForeign(state, getCtx(), rawMeta, getChat())) return '';
+      return resolveFloorStoryTime(state, floor, getChat());
+    },
     activate,
     applyMode,
     disableForChat,

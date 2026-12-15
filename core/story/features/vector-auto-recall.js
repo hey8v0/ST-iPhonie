@@ -1,7 +1,7 @@
 // The host awaits this interceptor after the current input enters the chat and
 // before extension prompts are assembled. Quiet subrequests must not recurse.
 export function createVectorAutoRecall({ getState, retrieve, clear, cancelRecall, syncInjection, saveState,
-    refresh = () => {}, timeoutMs = 20000, setTimer = setTimeout, clearTimer = clearTimeout }) {
+    refresh = () => {}, timeoutMs = 25000, setTimer = setTimeout, clearTimer = clearTimeout }) {
     let active = null, bindings = [];
     function cancel() {
         const previous = active; active = null;

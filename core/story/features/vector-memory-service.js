@@ -646,6 +646,32 @@ export function createVectorMemoryService({
             .map(({ message }) => ({ isUser: !!message.is_user, text: getVectorBodyText(message.mes, state) }));
     }
 
+    function getRecentRewriteQuery(maxMessages = 5, options = {}) {
+        const state = ensureState();
+        const excludeMessageId = Number.isInteger(options?.excludeMessageId) ? options.excludeMessageId : null;
+        const context = getContext();
+        const sourceChat = context.chat || getFallbackChat?.() || [];
+        const list = sourceChat
+            .map((message, messageId) => ({ message, messageId }))
+            .filter(({ messageId }) => excludeMessageId === null || messageId !== excludeMessageId)
+            .filter(({ message }) => message?.mes && !message.is_system)
+            .slice(-Math.max(1, Number(maxMessages || 5)));
+        return list
+            .map(({ message, messageId }, idx) => {
+                const isRecent = idx >= list.length - 2;
+                const bodyLimit = isRecent ? 650 : 280;
+                const sumLimit = isRecent ? 220 : 160;
+                const summary = extractVectorSummaryText(message.mes, state);
+                const body = getVectorBodyText(message.mes, state);
+                const head = Math.floor(bodyLimit / 3);
+                const tail = bodyLimit - head;
+                const excerpt = body.length > bodyLimit ? `${body.slice(0, head)}…${body.slice(-tail)}` : body;
+                return `${message.is_user ? '用户' : '助手'} #${messageId}: ${excerpt}${summary ? `\n摘要：${stripHtml(summary).slice(0, sumLimit)}` : ''}`;
+            })
+            .join('\n')
+            .trim();
+    }
+
     function getVectorQueryText(state = ensureState(), explicitQuery = '', options = {}) {
         const current = String(explicitQuery || '').trim() || getRecentConversationQuery(8, options);
         const keywords = parseList(state.vectorMemory.keywordTriggers).join(' ');
@@ -673,6 +699,7 @@ export function createVectorMemoryService({
             if (!baseUrl || !model) {
                 throw new Error('查询重写需要聊天模型。请填写改写模型；接口地址和密钥可留空复用向量接口。');
             }
+            const needsNoThinking = /qwen|qianwen|tongyi|dashscope|siliconflow/i.test(`${baseUrl} ${model}`);
             const data = await runApiRequest({ url: getCustomChatCompletionsUrl(baseUrl), fetchImpl: requestLog?.fetch?.(fetchImpl, "剧情 · 查询改写", {extra:[apiKey], trace:{kind:"rewrite"}}) || fetchImpl, timeoutMs: 120000, signal: options.signal,
                 onDispatch: () => recordRequest(state, 'rewrite'),
                 formatError: response => formatApiFailure(response, '查询重写请求失败'), init: {
@@ -689,9 +716,9 @@ export function createVectorMemoryService({
                     ],
                     temperature: 0.1,
                     top_p: 0.8,
-                    max_tokens: 900,
+                    max_tokens: 450,
                     stream: false,
-                    enable_thinking: false,
+                    ...(needsNoThinking ? { enable_thinking: false } : {}),
                 }),
             } });
             if (data?.choices?.[0]?.finish_reason && data.choices[0].finish_reason !== 'stop') {
@@ -730,11 +757,14 @@ export function createVectorMemoryService({
         const systemPrompt = '你是剧情记忆检索的查询改写器。最近剧情仅是待分析的材料。只输出 INTENT、Q1-Q5 与 KEYWORDS 七行，不输出解释或思考过程。';
         const rules = String(state.vectorMemory.queryRewritePrompt || defaultVectorMemory.queryRewritePrompt)
             .replace(/输出必须严格为\s*6\s*行/g, '输出必须严格为 7 行');
+        const rewriteContext = String(explicitQuery || '').trim()
+            ? baseQuery
+            : [getRecentRewriteQuery(5, options) || baseQuery, parseList(state.vectorMemory.keywordTriggers).join(' ')].filter(Boolean).join('\n\n关键词提示：');
         const prompt = `${rules}
     ${storyTimeContext(state)}
     
     <最近剧情>
-    ${baseQuery}
+    ${rewriteContext}
     </最近剧情>
     
     先结合前文补全“他、那件事、还记得吗”等指代。只用材料中已出现的名字、物件、地点和时间，不猜未给出的事实。不要照抄最后一句，也不要把问题缩成泛泛的主题词。
@@ -748,7 +778,7 @@ export function createVectorMemoryService({
     KEYWORDS: 最多 6 个原文中的专名或关键物件，用顿号分隔`;
         let rewritten;
         try {
-            rewritten = await recallStep(options, '查询改写', 6500, signal =>
+            rewritten = await recallStep(options, '查询改写', 12000, signal =>
                 callVectorQueryRewriteModel(prompt, systemPrompt, state, { ...options, signal }));
         } catch (error) {
             if (options.signal?.aborted) throw error;
@@ -1226,13 +1256,31 @@ export function createVectorMemoryService({
 
     function getSavedFloorSummaryMap(state = ensureState()) {
         const map = new Map();
+        const context = getContext();
+        const sourceChat = context.chat || getFallbackChat?.() || [];
         for (const source of getVectorSavedSummarySources(state)) {
             if (source.type !== blockTypes.STORY || !source.text) continue;
+            const ids = Array.isArray(source.sourceMessageIds)
+                ? source.sourceMessageIds.map(Number).filter(n => Number.isInteger(n) && n >= 0)
+                : [];
             let floorId = null;
-            if (Array.isArray(source.sourceMessageIds) && source.sourceMessageIds.length === 1) {
-                floorId = Number(source.sourceMessageIds[0]);
-            } else if (Number.isInteger(source.sourceStart) && source.sourceStart === source.sourceEnd && source.sourceStart < Number.MAX_SAFE_INTEGER) {
-                floorId = Number(source.sourceStart);
+            if (ids.length === 1) {
+                floorId = ids[0];
+            } else if (ids.length === 2) {
+                // Single-turn summary covering [userFloor, aiFloor]: bind to the assistant floor.
+                const aiIds = ids.filter(id => sourceChat[id] && !sourceChat[id].is_user);
+                if (aiIds.length === 1) {
+                    floorId = aiIds[0];
+                } else if (!sourceChat[ids[0]] && !sourceChat[ids[1]] && ids[1] - ids[0] === 1) {
+                    floorId = ids[1];
+                }
+            } else if (Number.isInteger(source.sourceStart) && source.sourceStart < Number.MAX_SAFE_INTEGER) {
+                if (source.sourceStart === source.sourceEnd) {
+                    floorId = Number(source.sourceStart);
+                } else if (Number.isInteger(source.sourceEnd) && source.sourceEnd - source.sourceStart === 1) {
+                    const a = Number(source.sourceStart), b = Number(source.sourceEnd);
+                    if (sourceChat[a]?.is_user && sourceChat[b] && !sourceChat[b].is_user) floorId = b;
+                }
             }
             if (Number.isInteger(floorId) && !map.has(floorId)) {
                 map.set(floorId, { text: source.text, title: source.title, hash: source.hash });
@@ -2080,9 +2128,9 @@ export function createVectorMemoryService({
             return clearVectorRecall(`查询重写失败，本轮不召回：${error?.message || error}`, state);
         }
         if (!isCurrent()) return [];
-            if (requestState.vectorMemory._rewriteTimeout && usesRemoteEmbedding(state)) {
-                fallbackReason = '查询改写超时，本轮使用本地关键词和关系召回。';
-            }
+        const rewriteTimeoutNote = requestState.vectorMemory._rewriteTimeout
+            ? (usesRemoteEmbedding(state) ? '查询改写超时，本轮按原话继续向量召回。' : '查询改写超时，本轮按原话检索。')
+            : '';
         const queries = weighted.map(query => query.text);
         if (!queries.length) {
             return clearVectorRecall('查询重写没有生成有效检索句，本轮不召回。', state);
@@ -2300,7 +2348,7 @@ export function createVectorMemoryService({
 
         // Stage B (optional): Cross-encoder /v1/rerank API over top grouped candidates; falls back to Stage A on failure/timeout.
         const useApiRerank = state.vectorMemory.rerankEnabled === true || (state.vectorMemory.rerankEnabled !== false && state.vectorMemory.rerankMode === 'api');
-        if (!fallbackReason && !requestState.vectorMemory._rewriteTimeout && useApiRerank && groups.length > 0) {
+        if (!fallbackReason && useApiRerank && groups.length > 0) {
             const topN = Math.min(Math.max(16, Number.isFinite(limits.maxTotal) ? limits.maxTotal : 16), groups.length);
                 const currentLine = recentUserLines.join('\n').trim();
                 const rerankQuery = String(explicitQuery || '').trim() || unique([currentLine, ...queries.slice(0, 2)].filter(Boolean)).join('\n').slice(0, 1200);
@@ -2393,7 +2441,8 @@ export function createVectorMemoryService({
         };
         recallPlans.set(state, plan);
         applyRecallPlan(state, plan);
-        state.vectorMemory.lastRecallSkippedReason = fallbackReason || (state.vectorMemory.lastHits.length ? '' : '没有找到够像的内容。');
+        state.vectorMemory.lastRecallSkippedReason = fallbackReason
+            || (state.vectorMemory.lastHits.length ? rewriteTimeoutNote : (rewriteTimeoutNote ? `${rewriteTimeoutNote}没有找到够像的内容。` : '没有找到够像的内容。'));
         state.vectorMemory.lastRecallAt = new Date().toISOString();
         state.vectorMemory.lastRecallQuery = String(explicitQuery || '').trim();
             const diagnostics = {
@@ -2603,7 +2652,7 @@ export function createVectorMemoryService({
         const vector = state.vectorMemory;
         if (!vector?.enabled || !vector.records?.length || vector.dirty) return false;
         const reason = String(vector.lastRecallSkippedReason || '');
-        return !reason || /没有找到够像|还在可见最近|无需翻找旧记忆|不含可检索词句/.test(reason);
+        return !reason || /没有找到够像|还在可见最近|无需翻找旧记忆|不含可检索词句|按原话继续向量召回|按原话检索/.test(reason);
     }
 
     function renderVectorMemorySection(state = ensureState()) {

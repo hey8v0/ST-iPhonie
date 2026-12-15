@@ -21,13 +21,26 @@ export function defaultMemory() {
 export const STORY_MEMORY = Object.freeze({bakemono_memory: '剧情剪辑台', '1_memory': '酒馆总结', '2_floating_prompt': '作者注释', '3_vectors': '向量存储（聊天）', '4_vectors_data_bank': '向量存储（资料库）', chromadb: '智能上下文', DEPTH_PROMPT: '角色备注'});
 /** The story memory other plugins put into the tavern's extension prompts, for the phone's requests ('' without). */
 export function storyMemoryText(prompts, keys, cap = 4000) {
+  const clean = key => String(prompts?.[key]?.value ?? '').replace(/<[^>]+>/g, '').replace(/\n{3,}/g, '\n\n').trim();
+  const list = Array.isArray(keys) ? [...keys] : [];
   const parts = [];
-  for (const key of keys || []) {
-    const value = String(prompts?.[key]?.value ?? '').replace(/<[^>]+>/g, '').replace(/\n{3,}/g, '\n\n').trim();
+  for (const key of list) {
+    const value = clean(key);
     if (value) parts.push(value);
   }
-  const text = parts.join('\n\n');
-  return text.length > cap ? '……' + text.slice(-cap) : text;
+  const facts = list.includes('bakemono_memory') && !list.includes('bakemono_memory_facts') ? clean('bakemono_memory_facts') : '';
+  if (!facts) {
+    const text = parts.join('\n\n');
+    return text.length > cap ? '……' + text.slice(-cap) : text;
+  }
+  const base = parts.join('\n\n');
+  if (!base) return facts.length > cap ? facts.slice(0, cap) : facts;
+  if (base.length + 2 + facts.length <= cap) return `${base}\n\n${facts}`;
+  const factsCap = Math.min(facts.length, Math.max(800, Math.floor(cap * 0.45)));
+  const baseCap = Math.max(0, cap - factsCap - 2);
+  const keptBase = baseCap > 0 ? (base.length > baseCap ? '……' + base.slice(-baseCap) : base) : '';
+  const keptFacts = facts.length > factsCap ? facts.slice(0, factsCap) : facts;
+  return [keptBase, keptFacts].filter(Boolean).join('\n\n');
 }
 const count = (value, [min, max], fallback) => { const n = Math.round(Number(value)); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback; };
 export function normalizeMemory(value) {

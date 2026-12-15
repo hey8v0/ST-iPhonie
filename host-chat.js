@@ -7,7 +7,8 @@ import {roleStore, findRoute} from './core/routes.js';
 import {bubbleRequest, splitBubbleAnswer} from './core/bubble-css.js';
 import {coReadingHistory} from './core/reading-chat.js';
 import {currentDm, currentWindow, lastRound, chatWindows, LETTER_LIMITS, forwardLine, messageWords, canGroupSpeak} from './core/chats.js';
-import {exactBackground, buildChatRequest, parseChatReply, isValidCrowdSpeaker, findQuotedMessage, bringText, activeChatPreset, normalizeChatPreset, messageLine, scanTurns, cleanTagged,chatContacts, storyPhonePlan, phoneAfterRule, phoneParts, inSpace, STICKER_MOODS, contactStatus, letterRequest, letterText} from './core/chat.js';
+import {exactBackground, buildChatRequest, parseChatReply, isValidCrowdSpeaker, findQuotedMessage, bringText, activeChatPreset, normalizeChatPreset, messageLine, scanTurns, cleanTagged, chatContacts, storyPhonePlan, phoneAfterRule, phoneParts, inSpace, STICKER_MOODS, contactStatus, letterRequest, letterText, timeSyncMode} from './core/chat.js';
+import {detectStoryAdvancement} from './core/prompt-time.js';
 import {worldInfoFor, loreTry, loreOptions} from './host-lore.js';
 import {pictureInputs, photoPicture, descriptionTagsRequest, englishTagsAnswer, hasEnglishTags, sizeFor} from './core/draw.js';
 import {readStoryLines, readStoryExact} from './story-exact.js';
@@ -39,7 +40,7 @@ export const BRING_NOTE = /^\d+ 条消息会带进下一次正文$/;
 let clockTimer = null;
 /** Words worth a message of their own (a move's 「吧」 or 「～」 left after the cell is not). */
 const worth = s => String(s || '').replace(/[吧啦呀哦嗯呢了啊～~！!。.,，…\s]/g, '').length >= 2;
-export function createChatHost({context, settings, backend, notice = () => {}, memory = null, journal = null, onCall = () => {}, onPosts = () => {},storage = globalThis.localStorage, loadCompletion = loadCompletionModule, picture = pictureUrl, ask = requestAssistantText, random = Math.random, exactReader = readStoryExact}) {
+export function createChatHost({context, settings, backend, notice = () => {}, memory = null, journal = null, storyClock = null, onCall = () => {}, onPosts = () => {},storage = globalThis.localStorage, loadCompletion = loadCompletionModule, picture = pictureUrl, ask = requestAssistantText, random = Math.random, exactReader = readStoryExact}) {
   // busy: the reply being written for a chat (one at a time); stops: what lets it go (停止回复).
   const busy = new Map(), stops = new Map();
   const stopped = () => Object.assign(new Error('已停止回复'), {name: 'AbortError'});
@@ -104,11 +105,12 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       .replaceAll('{{char}}', name).replaceAll('{{user}}', userName()).slice(0, 2000);
   }
   // The same recent story as the other apps (core/moments.js storyLines), as much as the chat preset says.
-  const story = async preset => await readStoryLines(context()?.chat || [], preset, userName(), settings().narration);
+  const story = async preset => await readStoryLines(context()?.chat || [], preset, userName(), settings().narration, {meta: true, floorTime: storyClock?.floorTime});
   const currentStoryFloor = () => {
     const chat = context()?.chat;
     return Array.isArray(chat) && chat.length ? chat.length - 1 : -1;
   };
+  const currentStoryTime = () => String(storyClock?.latestTime?.() || '').trim();
   async function exactFor(preset) {
     const result = preset.storyMode === 'exact' ? await exactReader(context, preset) : null;
     if (result && !result.available) backend.reportDiagnostic?.('正文读取', {message: result.reason + '，已改用跟着酒馆'}, 'warn');
@@ -334,34 +336,9 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
         let recentAfterChat = [];
         const nonSysHistory = thread.messages.filter(m => m.kind !== 'system');
         const curFloor = currentStoryFloor();
-        if (nonSysHistory.length && preset.storyMode !== 'off' && preset.context > 0 && !reading && curFloor >= 0) {
-          let anchorIdx = nonSysHistory.length - 1;
-          if (nonSysHistory[anchorIdx]?.from === 'me') {
-            while (anchorIdx >= 0 && nonSysHistory[anchorIdx].from === 'me') anchorIdx--;
-          }
-          const prevAnchor = anchorIdx >= 0 ? nonSysHistory[anchorIdx] : null;
-          const storyRefFloor = typeof prevAnchor?.story === 'string' && /\|\d+$/.test(prevAnchor.story)
-            ? Number(prevAnchor.story.slice(prevAnchor.story.lastIndexOf('|') + 1))
-            : null;
-          const prevFloor = Number.isInteger(prevAnchor?.storyFloor)
-            ? prevAnchor.storyFloor
-            : Number.isInteger(prevAnchor?.story)
-              ? prevAnchor.story
-              : Number.isInteger(storyRefFloor)
-                ? storyRefFloor
-                : null;
-          const latestStoryTs = Date.parse(ctx?.chat?.[curFloor]?.send_date || '');
-          const storyAdvanced = prevFloor !== null
-            ? curFloor > prevFloor
-            : !prevAnchor
-              ? false
-              : (Number.isFinite(latestStoryTs) && Number(prevAnchor?.at) > 0)
-                ? latestStoryTs > Number(prevAnchor.at) + 3000
-                : (nudge || reroll || nonSysHistory.at(-1)?.from !== 'me');
+        if (nonSysHistory.length && preset.storyMode !== 'off' && (preset.storyMode !== 'recent' || preset.context > 0) && !reading && curFloor >= 0) {
+          const {advanced: storyAdvanced, takeCount} = detectStoryAdvancement(nonSysHistory, ctx?.chat || [], {nudge, reroll, skipTrailingUser: true, defaultTake: preset.context || 2});
           if (storyAdvanced) {
-            const takeCount = prevFloor !== null && curFloor > prevFloor
-              ? Math.min(3, Math.max(1, curFloor - prevFloor))
-              : Math.min(3, Math.max(2, preset.context || 2));
             if (recent.length) {
               recentAfterChat = recent.slice(-takeCount);
             } else if (exact?.available && Array.isArray(ctx?.chat) && ctx.chat.length) {
@@ -370,6 +347,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
                 {...preset, storyMode: 'tavern', context: takeCount, storyEach: 900, storyTotal: 1800},
                 user,
                 s.narration,
+                {meta: true, floorTime: storyClock?.floorTime},
               )).slice(-takeCount);
             }
           }
@@ -393,7 +371,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
         if (!nudge && !reading && !watch) {
           searchOutcome = await runCharacterWebSearch(ctx, thread, people, user, signal);
         }
-        const request = pics => buildChatRequest({exact: exact?.available ? exact.messages : [], prompts: settings().promptRules, preset, thread, members: people, story: recent, recentAfterChat, user, userPersona: userPersona(), voiceFormat, lore, forum, privateChats, groups: shared, memory: remembered, earlier: memory?.storyMemory() || '', images: !!backend.drawReady?.(), stickers: stickersFor(people.map(p => p.name)), nudge, cue, time: time || Date.now(), statuses: statusesOf(people), peeked: peekedNow ? peekedNow.what || true : '', posts, outfit, pats: Object.fromEntries(people.map(p => [p.name, suffixOf(p.name)]).filter(([, s]) => s)), music: {share: s.music?.share !== false, listening: s.music?.share !== false ? backend.listening : null}, pictures: pics});
+        const request = pics => buildChatRequest({exact: exact?.available ? exact.messages : [], prompts: settings().promptRules, preset, thread, members: people, story: recent, recentAfterChat, user, userPersona: userPersona(), voiceFormat, lore, forum, privateChats, groups: shared, memory: remembered, earlier: memory?.storyMemory() || '', images: !!backend.drawReady?.(), stickers: stickersFor(people.map(p => p.name)), nudge, cue, time: time || Date.now(), timeMode: timeSyncMode(settings()), storyTime: currentStoryTime(), statuses: statusesOf(people), peeked: peekedNow ? peekedNow.what || true : '', posts, outfit, pats: Object.fromEntries(people.map(p => [p.name, suffixOf(p.name)]).filter(([, s]) => s)), music: {share: s.music?.share !== false, listening: s.music?.share !== false ? backend.listening : null}, pictures: pics});
         let sharedReading = '';
         if (settings().chat.withCoReading === true && thread.type === 'dm' && !nudge && !reading && preset.history > 0) {
           const contact = backend.contacts().find(c => c.name === thread.members[0]);
@@ -652,9 +630,12 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       out.push({from: item.from, kind: 'notice', target: 'me', text: {opened: '领取了{对方}的红包', accepted: gift ? '收下了{对方}的礼物' : '收下了{对方}的转账', returned: gift ? '退还了{对方}的礼物' : '退还了{对方}的转账'}[state]});
     }
     const curStoryFloor = currentStoryFloor();
-    if (curStoryFloor >= 0) {
+    const curStoryTime = currentStoryTime();
+    if (curStoryFloor >= 0 || curStoryTime) {
       for (const item of out) {
-        if (item && item.story === undefined && item.storyFloor === undefined) item.storyFloor = curStoryFloor;
+        if (!item) continue;
+        if (curStoryFloor >= 0 && item.story === undefined && item.storyFloor === undefined) item.storyFloor = curStoryFloor;
+        if (curStoryTime && item.storyTime === undefined) item.storyTime = curStoryTime;
       }
     }
     if (searchTrace) {
@@ -769,7 +750,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     // A new choice takes the place of the one before (only one goes into the story), and so does its note.
     pending = null; keepBring();
     await dropNote(before);
-    pending = {threadId, name: thread.name, count: chosen.length, ids: chosen.map(m => m.id), text: bringText(preset, {thread, messages: chosen, user: userName()})};
+    pending = {threadId, name: thread.name, count: chosen.length, ids: chosen.map(m => m.id), text: bringText(preset, {thread, messages: chosen, user: userName(), timeMode: timeSyncMode(settings())})};
     keepBring();
     return {...pending, replaced: before ? before.count : 0};
   }
@@ -849,7 +830,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       backend.emit('chat', {threadId, typing: true});
       const exact = await exactFor(preset), recent = exact?.available ? [] : await story(preset);
       const remembered = memory ? (await memory.contextFor(thread, {query: said}).catch(() => ({text: ''}))).text : '';
-      const prompt = buildChatRequest({exact: exact?.available ? exact.messages : [], prompts: settings().promptRules, preset, thread, members: people.map(p => ({...p, voice: false})), story: recent, user, userPersona: userPersona(), voiceFormat: '', memory: remembered, earlier: memory?.storyMemory() || '', images: !!backend.drawReady?.(), stickers: stickersFor(people.map(p => p.name)), asking: said});
+      const prompt = buildChatRequest({exact: exact?.available ? exact.messages : [], prompts: settings().promptRules, preset, thread, members: people.map(p => ({...p, voice: false})), story: recent, user, userPersona: userPersona(), voiceFormat: '', memory: remembered, earlier: memory?.storyMemory() || '', images: !!backend.drawReady?.(), stickers: stickersFor(people.map(p => p.name)), asking: said, timeMode: timeSyncMode(settings()), storyTime: currentStoryTime()});
       const reply = cleanTagged(await backend.generateText(ctx, {use: 'chat', prompt, trimNames: false}), preset.cleanTags);
       const items = parseChatReply(reply, {members: people.map(p => ({...p, voice: false})), user, voiceFormat: '', voiceNames: [], stickers: stickersFor(people.map(p => p.name))});
       const yes = items.findIndex(i => i.kind === 'befriend'), no = items.find(i => i.kind === 'refuse');
@@ -1007,7 +988,9 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     requireChat(valid);
     const before = new Set((await backend.chats.get(threadId))?.messages.map(m => m.id) || []);
     requireChat(valid);
-    if (from) items = items.map(item => ({...item, story: from.story, storyVer: from.ver, ...(receipt && item.kind==='text' ? {storyReceipt:receipt} : {})}));
+    const fromFloor = from && typeof from.story === 'string' && /\|\d+$/.test(from.story) ? Number(from.story.slice(from.story.lastIndexOf('|') + 1)) : -1;
+    const fromTime = fromFloor >= 0 ? String(storyClock?.floorTime?.(fromFloor) || '') : currentStoryTime();
+    if (from) items = items.map(item => ({...item, story: from.story, storyVer: from.ver, ...(fromFloor >= 0 ? {storyFloor: fromFloor} : {}), ...(fromTime ? {storyTime: fromTime} : {}), ...(receipt && item.kind==='text' ? {storyReceipt:receipt} : {})}));
     const saved = await backend.chatMutate(threadId, () => settle(threadId, items, null, {valid, receipt, committed}));
     requireChat(valid);
     const fresh = (saved?.messages || []).filter(m => !before.has(m.id) && m.from !== 'me');

@@ -145,9 +145,25 @@ export function extractStoryTimeFromText(raw) {
     const hasExplicitDate = val => /(?:(?:\d{2,4}\s*年)?\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号]|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|第[一二三四五六七八九十百千\d]+[天日周月年])/.test(val);
     if (metaTime && hasExplicitDate(metaTime)) return metaTime;
 
+    // Structured key-value wrappers (<time>, HTML table cells, JSON fields, Markdown table rows) isolate a single value
+    // that may itself contain `·` (e.g. "Day 4 · 23:10", "星历3025 · 极夜第3日") without sibling fields.
+    const directPatterns = [
+        /<time\b[^>]*>\s*([^<\n]{2,56})\s*<\/time\s*>/i,
+        /<(?:td|th)\b[^>]*>\s*(?:当前|剧情|故事)?(?:日期[与和\/／]时间|时间[与和\/／]日期|日期|时间|时刻|时辰|纪年|年代|date|time|datetime)\s*<\/(?:td|th)\s*>\s*<(?:td|th)\b[^>]*>\s*([^<\n]{2,56})\s*<\/(?:td|th)\s*>/i,
+        /["'“”](?:当前|剧情|故事)?(?:日期[与和\/／]时间|时间[与和\/／]日期|日期|时间|时刻|时辰|纪年|年代|date|time|datetime)["'“”]\s*[:：]\s*["'“”]([^"'”\n]{2,56})["'“”]/i,
+        /\|\s*(?:当前|剧情|故事)?(?:日期[与和\/／]时间|时间[与和\/／]日期|日期|时间|时刻|时辰|纪年|年代|date|time|datetime)\s*\|\s*([^|\n]{2,56})\s*\|/i,
+    ];
+    for (const re of directPatterns) {
+        const dm = source.match(re);
+        if (dm) {
+            const v = cleanStoryTimeValue(dm[1]);
+            if (v) return v;
+        }
+    }
+
     const plain = source
         .replace(/<time\b[^>]*>\s*([^<\n]{1,56})\s*<\/time\s*>/gi, '\n时间：$1\n')
-        .replace(/[【\[]((?:当前|剧情|故事)?(?:日期|时间|时刻|时辰|date|time))[】\]]\s*[：:]?/gi, '\n$1：')
+        .replace(/[【\[]((?:当前|剧情|故事)?(?:日期|时间|时刻|时辰|纪年|年代|date|time))[】\]]\s*[：:]?/gi, '\n$1：')
         .replace(/<br\s*\/?>/gi, '\n')
         .replace(/<\/(?:p|div|li|tr|h[1-6]|summary|details)>/gi, '\n')
         .replace(/<[^>]+>/g, ' ');
@@ -164,11 +180,11 @@ export function extractStoryTimeFromText(raw) {
             if (!timeVal && (m = line.match(/^((?:[01]?\d|2[0-3])[:：][0-5]\d(?:[:：][0-5]\d)?)(?:[】\]]|$)/))) {
                 timeVal = m[1].replace(/：/g, ':');
             }
-            if ((m = line.match(/^(?:当前|剧情|故事)?(?:日期[与和\/／]时间|时间[与和\/／]日期|date\s*(?:&|and|\/)\s*time)\s*[：:]\s*(.+)$/i))) {
+            if ((m = line.match(/^(?:当前|剧情|故事)?(?:日期[与和\/／]时间|时间[与和\/／]日期|date\s*(?:&|and|\/)\s*time|datetime)\s*[：:]\s*(.+)$/i))) {
                 const v = cleanStoryTimeValue(m[1]);
                 if (v) return v;
             }
-            if (!dateVal && (m = line.match(/^(?:当前|剧情|故事)?(?:日期|date)\s*[：:]\s*(.+)$/i))) {
+            if (!dateVal && (m = line.match(/^(?:当前|剧情|故事)?(?:日期|纪年|年代|date)\s*[：:]\s*(.+)$/i))) {
                 dateVal = cleanStoryTimeValue(m[1]);
             } else if (!timeVal && (m = line.match(/^(?:当前|剧情|故事)?(?:时间|时刻|时辰|time)(?:\/时间跨度)?\s*[：:]\s*(.+)$/i))) {
                 timeVal = cleanStoryTimeValue(m[1]);

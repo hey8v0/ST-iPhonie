@@ -127,7 +127,7 @@ export function cleanPost(list) {
     .filter(l => l.from);
 }
 const CALL_STATES = ['answered', 'missed', 'declined', 'cancelled'];
-const spoken = (list, max, withFrom) => (Array.isArray(list) ? list : []).slice(-max).filter(l => l && String(l.text || l.translation || '').trim()).map(l => ({...(withFrom ? {from: clip(l.from, 40).trim() || 'me'} : {}), text: clip(l.text || l.translation, 1000), translation: clip(l.translation || l.text, 1000), emotion: clip(l.emotion || 'calm', 100)}));
+const spoken = (list, max, withFrom) => (Array.isArray(list) ? list : []).slice(-max).filter(l => l && String(l.text || l.translation || '').trim()).map(l => ({...(withFrom ? {from: clip(l.from, 40).trim() || 'me'} : {}), text: clip(l.text || l.translation, 1000), translation: clip(l.translation || l.text, 1000), emotion: clip(l.emotion || 'calm', 100), ...(Number.isFinite(l.at) && l.at > 0 ? {at: l.at} : {})}));
 const STATES = {redpacket: ['sent', 'opened'], transfer: ['sent', 'accepted', 'returned'], gift: ['sent', 'accepted', 'returned']};
 /** The messages that can be edited: their words; a photo keeps its picture. */
 export const EDITABLE_KINDS = Object.freeze(['text', 'voice', 'photo', 'web']);
@@ -328,6 +328,8 @@ function cleanMessage(m, id, at) {
   if (m.quote?.text && ['text', 'voice'].includes(kind)) out.quote = {from: clip(m.quote.from, 40), text: clip(m.quote.text, 200)};
   // Sent by a story reply (正文联动手机): which reply (chat|message) and which version of it.
   if (typeof m.story === 'string' && m.story) { out.story = clip(m.story, 300); out.storyVer = clip(m.storyVer, 40); }
+  if (Number.isInteger(m.storyFloor) && m.storyFloor >= 0) out.storyFloor = m.storyFloor;
+  if (typeof m.storyTime === 'string' && m.storyTime.trim()) out.storyTime = clip(m.storyTime.trim(), 48);
   if (out.story && out.kind === 'text' && typeof m.storyReceipt === 'string' && m.storyReceipt.startsWith('phone:')) out.storyReceipt = clip(m.storyReceipt,600);
   if (m.searchTrace && from !== 'me') {
     const trace = normalizeSearchTrace(m.searchTrace);

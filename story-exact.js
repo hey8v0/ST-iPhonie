@@ -13,8 +13,8 @@ export function createStoryRegex(load = () => import('/scripts/extensions/regex/
   };
 }
 export const storyRegex = createStoryRegex();
-export async function readStoryLines(chat, preset, user, scope = {}) {
-  return storyLines(chat, preset, user, {regex: await storyRegex(), scope});
+export async function readStoryLines(chat, preset, user, scope = {}, options = {}) {
+  return storyLines(chat, preset, user, {...options, regex: await storyRegex(), scope});
 }
 const textOf = value => typeof value === 'string' ? value : Array.isArray(value)
   ? value.filter(p => p?.type === 'text' && typeof p.text === 'string').map(p => p.text).join('\n') : '';

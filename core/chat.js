@@ -18,6 +18,7 @@ import {normalizeBubbleSets, normalizeBubbleOf} from './bubble-css.js';
 import {BOARDS, BOARD_TYPES, boardText, cellName} from './board.js';
 import {ownerName} from './wardrobe.js';
 import {normalizePets} from './pets.js';
+import {formatStoryLine, formatChatTranscript} from './prompt-time.js';
 
 const PERIODS = [[5, '凌晨'], [8, '早上'], [11, '上午'], [13, '中午'], [17, '下午'], [19, '傍晚'], [24, '晚上']];
 /** How long `ms` is, said the way people say it: 40 分钟, 3 个小时, 2 天, 3 个月. */
@@ -84,8 +85,16 @@ export function normalizeVoiceText(v = {}) {
 
 import {defaultWebSearch, normalizeWebSearch, pageContext} from './web-share.js';
 
+export const TIME_SYNC_MODES = Object.freeze(['off', 'story', 'real']);
+/** Active prompt-only timestamp mode: `'real'` when 现实时间 is enabled, else `'story'` or `'off'` (default). */
+export function timeSyncMode(settingsOrChat, prompts = null) {
+  const rules = prompts ?? settingsOrChat?.promptRules ?? null;
+  if (rules && promptOn(rules, 'now')) return 'real';
+  const raw = settingsOrChat?.chat?.timeSync ?? settingsOrChat?.timeSync ?? 'off';
+  return raw === 'story' ? 'story' : 'off';
+}
 export function defaultChat() {
-  return {presets: [{...structuredClone(DEFAULT_PRESET), memory: normalizeMemory()}], activePreset: 'default', contacts: [], voiceText: {...DEFAULT_VOICE_TEXT}, profile: normalizeProfile(), starred: [], avatars: {}, defaultAvatars: true, partition: 'none', pace: true, wallet: defaultWallet(), stickers: [], proactive: normalizeProactive(), remarks: {}, netNames: {}, bubbleSets: [], bubbleOf: {}, roleStickers: {}, bgOf: {}, statusOf: {}, peeked: {}, autoReply: false, withCoReading: false, webSearch: defaultWebSearch(), patOf: {}, pets: normalizePets(), quickReactions: [...REACTIONS], netFace: 'initial'};
+  return {presets: [{...structuredClone(DEFAULT_PRESET), memory: normalizeMemory()}], activePreset: 'default', contacts: [], voiceText: {...DEFAULT_VOICE_TEXT}, profile: normalizeProfile(), starred: [], avatars: {}, defaultAvatars: true, timeSync: 'off', partition: 'none', pace: true, wallet: defaultWallet(), stickers: [], proactive: normalizeProactive(), remarks: {}, netNames: {}, bubbleSets: [], bubbleOf: {}, roleStickers: {}, bgOf: {}, statusOf: {}, peeked: {}, autoReply: false, withCoReading: false, webSearch: defaultWebSearch(), patOf: {}, pets: normalizePets(), quickReactions: [...REACTIONS], netFace: 'initial'};
 }
 
 const text = (value, max) => String(value ?? '').slice(0, max);
@@ -307,7 +316,7 @@ export function normalizeChat(value) {
   const presets = (Array.isArray(value.presets) && value.presets.length ? value.presets : base.presets).map(normalizeChatPreset);
   const contacts = (Array.isArray(value.contacts) ? value.contacts : []).slice(0, CHAT_LIMITS.contacts).map(normalizeContact).filter(c => c.name);
   const starred = [...new Set((Array.isArray(value.starred) ? value.starred : []).map(n => text(n, 40).trim()).filter(Boolean))].slice(0, CHAT_LIMITS.contacts);
-  return {presets, activePreset: presets.some(p => p.id === value.activePreset) ? value.activePreset : presets[0].id, contacts, voiceText: normalizeVoiceText(value.voiceText), profile: normalizeProfile(value.profile), wallet: normalizeWallet(value.wallet), starred, avatars: normalizeAvatars(value.avatars), defaultAvatars: value.defaultAvatars !== false, partition: ['card', 'chat'].includes(value.partition) ? value.partition : 'none', ...(value.firstSaves && typeof value.firstSaves === 'object' ? {firstSaves: Object.fromEntries(Object.entries(value.firstSaves).filter(([, v]) => typeof v === 'string').slice(-500))} : {}), pace: value.pace !== false, stickers: normalizeStickers(value.stickers), proactive: normalizeProactive(value.proactive), remarks: normalizeNames(value.remarks, 20), netNames: normalizeNames(value.netNames, 30),
+  return {presets, activePreset: presets.some(p => p.id === value.activePreset) ? value.activePreset : presets[0].id, contacts, voiceText: normalizeVoiceText(value.voiceText), profile: normalizeProfile(value.profile), wallet: normalizeWallet(value.wallet), starred, avatars: normalizeAvatars(value.avatars), defaultAvatars: value.defaultAvatars !== false, timeSync: TIME_SYNC_MODES.includes(value.timeSync) ? value.timeSync : base.timeSync, partition: ['card', 'chat'].includes(value.partition) ? value.partition : 'none', ...(value.firstSaves && typeof value.firstSaves === 'object' ? {firstSaves: Object.fromEntries(Object.entries(value.firstSaves).filter(([, v]) => typeof v === 'string').slice(-500))} : {}), pace: value.pace !== false, stickers: normalizeStickers(value.stickers), proactive: normalizeProactive(value.proactive), remarks: normalizeNames(value.remarks, 20), netNames: normalizeNames(value.netNames, 30),
     // 自定义气泡 (core/bubble-css.js): the sets, and whose set is whose.
     bubbleSets: normalizeBubbleSets(value.bubbleSets), bubbleOf: normalizeBubbleOf(value.bubbleOf), roleStickers: normalizeRoleStickers(value.roleStickers), bgOf: normalizeBgOf(value.bgOf),
     // 状态和签名, 查手机 × 聊天 (0.9.35).
@@ -775,8 +784,9 @@ export function knowsRule(names, user, {prompts = {}, group = false} = {}) {
  * outfit: what they have just changed into (cue 'outfit', 衣柜 × 聊天). cue 'group': a group chats on its own (群里自己聊).
  * A 旁观群 (thread.watch) is talked in without the user.
  */
-export function buildChatRequest({prompts = {}, preset, thread, members, story = [], recentAfterChat = [], exact = [], user = '我', userPersona = '', voiceFormat, lore = '', memory = '', earlier = '', images = false, stickers = [], asking = '', music = null, forum = '', groups = '', privateChats = '', nudge = false, cue = '', pictures = [], time = Date.now(), statuses = {}, peeked = '', posts = [], outfit = '', pats = {}}) {
+export function buildChatRequest({prompts = {}, preset, thread, members, story = [], recentAfterChat = [], exact = [], user = '我', userPersona = '', voiceFormat, lore = '', memory = '', earlier = '', images = false, stickers = [], asking = '', music = null, forum = '', groups = '', privateChats = '', nudge = false, cue = '', pictures = [], time = Date.now(), timeMode = null, storyTime = '', statuses = {}, peeked = '', posts = [], outfit = '', pats = {}}) {
   if (exact.length) { story = []; earlier = ''; }
+  const effectiveTimeMode = TIME_SYNC_MODES.includes(timeMode) ? timeMode : (promptOn(prompts, 'now') ? 'real' : 'off');
   const group = thread.type === 'group', watch = group && thread.watch === true, crowd = group && thread.crowd === true;
   const groupScene = group ? String(thread.scene || '').trim() : '';
   const partner = group ? thread.name : members[0]?.name || thread.name;
@@ -797,7 +807,7 @@ export function buildChatRequest({prompts = {}, preset, thread, members, story =
   const system = promptText(prompts, 'chat', 'system', {
     '预设规则': rules.join('\n\n'), '用户': user, '聊天对象': partner, '谁': group ? '群里每个人' : partner,
     '聊天对象资料': memberProfiles,
-    '世界书': lore.trim(), '用户设定': userPersona.trim(), '更早的剧情': earlier.trim(), '最近的剧情': story.map(s => `${s.name}：${s.text}`).join('\n'),
+    '世界书': lore.trim(), '用户设定': userPersona.trim(), '更早的剧情': earlier.trim(), '最近的剧情': story.map(s => formatStoryLine(s, effectiveTimeMode)).filter(Boolean).join('\n'),
     '论坛': forum.trim() ? promptText(prompts, 'chat-forum', 'text', {'论坛内容': forum.trim()}) : '',
     // a private chat: what was said lately in the groups the contact is in too
     '同群': !group && groups.trim() ? promptText(prompts, 'chat-groups', 'text', {'用户': user, '对象': partner, '群消息': groups.trim()}) : '',
@@ -830,7 +840,7 @@ export function buildChatRequest({prompts = {}, preset, thread, members, story =
   const history = thread.messages.filter(m => m.kind !== 'system').slice(-preset.history).map(m => seen.has(m.id) ? {...m, seen: seen.get(m.id)} : m);
   const last = history.at(-1), now = !nudge && !asking;
   const postChatLines = Array.isArray(recentAfterChat) && recentAfterChat.length
-    ? recentAfterChat.map(s => `${s.name}：${String(s.text || '').trim().slice(0, 700)}`).filter(Boolean).join('\n').slice(-1800)
+    ? recentAfterChat.map(s => formatStoryLine(s, effectiveTimeMode, 700)).filter(Boolean).join('\n').slice(-1800)
     : '';
   const postChatStory = history.length && postChatLines
     ? (watch
@@ -852,9 +862,11 @@ export function buildChatRequest({prompts = {}, preset, thread, members, story =
     '轮到回复': now && last?.from === 'me' ? (group ? '群里的成员' : partner) : '',
     '跟进新剧情': followNewStory ? (group ? '群里有人' : partner) : '',
     '接着说': now && last && last.from !== 'me' && !followNewStory ? (group ? '群里' : partner) : ''});
-  const transcript = history.length ? `【${group ? thread.name + '（群聊）' : '和' + partner}的聊天记录】\n${history.map(m => messageLine(m, user)).filter(Boolean).join('\n')}\n\n` : '';
+  const transcriptBody = history.length ? formatChatTranscript(history, user, effectiveTimeMode, messageLine) : '';
+  const transcript = transcriptBody ? `【${group ? thread.name + '（群聊）' : '和' + partner}的聊天记录】\n${transcriptBody}\n\n` : '';
   // 现实时间, when turned on: ahead of the record, the way a phone shows the time above the messages.
-  const clock = clockText(prompts, {now: time, last: lastTheirs(thread.messages)});
+  const clock = effectiveTimeMode === 'real' ? clockText(prompts, {now: time, last: lastTheirs(thread.messages)}) : '';
+  const storyClock = effectiveTimeMode === 'story' && String(storyTime || '').trim() ? `【当前剧情时间】${String(storyTime).trim()}` : '';
   // 按现实时间主动找你: what the moment is (早上, 睡前, 很久没聊), under the time.
   const moment = clock && nudge && ['morning', 'night', 'quiet'].includes(cue) ? promptText(prompts, 'now', cue, {'对象': partner, '用户': user}) : '';
   // 防复读 (0.9.36): the openers, endings and faces someone here keeps using lately, to be left this time.
@@ -870,7 +882,8 @@ export function buildChatRequest({prompts = {}, preset, thread, members, story =
     !group && nudge && cue === 'outfit' && outfit ? promptText(prompts, 'wardrobe', 'changed', {'用户': user, '对象': partner, '衣着': outfit}) : '',
     atted.length && last?.from === 'me' ? promptText(prompts, 'group-extra', 'at', {'用户': user, '谁': atted.join('、')}) : '',
     repeats.length ? promptText(prompts, 'variety', 'text', {'复读': repeats.map(r => `${r.name}${r.words.length ? '：' + r.words.map(w => `「${w}」`).join('') : ''}${r.quoting ? `${r.words.length ? '，还' : '老'}用引号重复${user}说过的话（别再引用，用自己的话回）` : ''}`).join('；')}) : ''].filter(Boolean).join('\n');
-  const text = (clock ? clock + (moment ? '\n' + moment : '') + '\n\n' : '') + transcript + filesText(history, user) + (postChatStory ? postChatStory + '\n\n' : '') + (games ? games + '\n\n' : '') + turn;
+  const timeHead = clock ? clock + (moment ? '\n' + moment : '') + '\n\n' : (storyClock ? storyClock + '\n\n' : '');
+  const text = timeHead + transcript + filesText(history, user) + (postChatStory ? postChatStory + '\n\n' : '') + (games ? games + '\n\n' : '') + turn;
   return [...exactBackground(exact), {role: 'system', content: [system, ...extra].join('\n\n')}, {role: 'user', content: pictures.length ? [{type: 'text', text}, ...pictures.map(p => ({type: 'image_url', image_url: {url: p.url}}))] : text}];
 }
 
@@ -1116,9 +1129,9 @@ export function wholeChatLine(text) {
 }
 
 /** The text injected into the next story reply when the user brings chat messages into the story. */
-export function bringText(preset, {thread, messages, user = '我'}) {
+export function bringText(preset, {thread, messages, user = '我', timeMode = 'off'}) {
   const partner = thread.type === 'group' ? thread.name : thread.members[0] || thread.name;
-  const lines = messages.map(m => messageLine(m, user)).filter(Boolean).join('\n');
+  const lines = formatChatTranscript(messages, user, timeMode, messageLine);
   return fill(preset.bring, {'用户': user, '对象': partner, '聊天记录': lines});
 }
 

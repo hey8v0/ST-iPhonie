@@ -39,7 +39,7 @@ export function promptRulesSheet(ctx) {
   function edit(id) {
     const block = PROMPT_BLOCKS.find(b => b.id === id), saved = ctx.api.getState().promptRules?.[id];
     const d = ctx.dialog(block.title + ' · 系统提示词', `<div class="group pad"><p class="hint">${esc(block.note)}</p>`
-      + (id === 'now' ? '<p class="hint">同步开关在「设置 → 正文 → 正文和手机 → 现实时间同步」，这里修改规则文字。</p>' : block.optional ? toggle('rule-enabled', '启用', promptOn(saved ? {[id]: saved} : {}, id)) : '')
+      + (id === 'now' ? '<p class="hint">时间同步模式在「设置 → 正文 → 正文和手机 → 时间同步（仅发给模型）」，这里修改现实时间的规则文字。</p>' : block.optional ? toggle('rule-enabled', '启用', promptOn(saved ? {[id]: saved} : {}, id)) : '')
       + block.parts.map(p => {
         const text = saved?.parts?.[p.key] ?? shippedText(id, p), rows = Math.min(14, Math.max(3, Math.ceil(text.length / 24) + text.split('\n').length));
         return field(p.label, textArea('part-' + p.key, text, `rows="${rows}" spellcheck="false"`));

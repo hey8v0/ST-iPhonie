@@ -601,9 +601,13 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     return `排队中，前面还有 ${job.position} 张`;
   }
 
-  function frame(inner) { return `<span class="sttts-pic-frame">${inner}</span>`; }
+  function frame(inner, pic = null) {
+    const w = Number(pic?.width), h = Number(pic?.height);
+    const ratio = Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0 ? ` style="aspect-ratio:${Math.round(w)}/${Math.round(h)}"` : '';
+    return `<span class="sttts-pic-frame"${ratio}>${inner}</span>`;
+  }
   const paidButtons = new WeakMap();
-  function fill(el, id, message, tag) {
+  function fill(el, id, message, tag, {eager = false} = {}) {
     const record = stored(message, tag.hash), pic = shown(message, tag.hash), key = jobKey(id, tag), job = jobs.get(key);
     const s = settings(), folded = folds.get(id + ':' + tag.hash) ?? s.draw.fold;
     const state = job?.state || (pic ? 'done' : record?.removed ? 'removed' : 'idle');
@@ -615,21 +619,24 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const paidSource = state === 'idle' && s.draw.enabled && s.draw.mode !== 'manual' && s.draw.auto && backend.drawReady() &&
       (s.draw.engine === 'gpt' || quote?.free === false || quote?.free === null) ? storyDrawSource(s.draw) : '';
     const refNote = plan.pending ? '正在读取角色参考图' : quote?.referenceAnlas ? `${plan.name} · 参考图额外 +${quote.referenceAnlas} Anlas` : '';
-    const signature = JSON.stringify([refNote, paidSource, state, pic?.url, pic?.count, folded, waiting, job?.message, reason]);
+    const signature = JSON.stringify([refNote, paidSource, state, pic?.url, pic?.count, pic?.width, pic?.height, folded, waiting, job?.message, reason]);
     if (el.dataset.stttsRendered === signature) return;
     el.dataset.stttsRendered = signature;
     el.dataset.state = state;
     el.toggleAttribute('data-folded', state === 'done' && folded);
+    const w = Number(pic?.width), h = Number(pic?.height);
+    const dims = Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0 ? ` width="${Math.round(w)}" height="${Math.round(h)}"` : '';
+    const loadAttr = eager ? '' : ' loading="lazy"';
     if (state === 'done' && folded) {
       el.innerHTML = `<button type="button" class="sttts-pic-fold" data-sttts-pic-action="tap" aria-label="展开图片，双击放大查看"><span class="sttts-pic-fold-mark" aria-hidden="true">▸</span>图片已收起${pic.count > 1 ? ` · ${pic.count} 个版本` : ''} · 点一下展开</button>`;
     } else if (state === 'done') {
-      el.innerHTML = frame(`<button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看${pic.count > 1 ? `（${pic.count} 个版本）` : ''}、参数和操作"><img src="${esc(pic.url)}" alt="${esc(tag.prompt)}" loading="lazy"></button>`);
+      el.innerHTML = frame(`<button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看${pic.count > 1 ? `（${pic.count} 个版本）` : ''}、参数和操作"><img src="${esc(pic.url)}" alt="${esc(tag.prompt)}"${dims}${loadAttr}></button>`, pic);
     } else if (state === 'removed') {
       el.innerHTML = `<span class="sttts-pic-removed">图片已删除<button type="button" data-sttts-pic-action="draw">重新生成</button></span>`;
     } else if (state === 'generating') {
       // Redrawing keeps the current picture on screen with a small note over it.
       el.innerHTML = pic
-        ? frame(`<button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看"><img src="${esc(pic.url)}" alt="${esc(tag.prompt)}" loading="lazy"></button><span class="sttts-pic-note">${esc(waiting)}<button type="button" data-sttts-pic-action="cancel">取消</button></span>`)
+        ? frame(`<button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看"><img src="${esc(pic.url)}" alt="${esc(tag.prompt)}"${dims}${loadAttr}></button><span class="sttts-pic-note">${esc(waiting)}<button type="button" data-sttts-pic-action="cancel">取消</button></span>`, pic)
         : frame(`<span class="sttts-pic-wait">${esc(waiting)}<br><button type="button" data-sttts-pic-action="cancel">取消</button></span>`);
     } else if (state === 'error') {
       el.innerHTML = frame(`<span class="sttts-pic-wait">${esc(job.message)}<br><button type="button" data-sttts-pic-action="draw">重试</button></span>`);
@@ -683,10 +690,46 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       return;
     }
     if (first && !first.done) { clearTimeout(first.timer); toggle(first); }
-    const t = first = {key, id, message, tag, was: folds.get(key) ?? settings().draw.fold, at: Date.now(), rect: source.getBoundingClientRect?.(), done: false};
+    const t = first = {key, id, message, tag, source, was: folds.get(key) ?? settings().draw.fold, at: Date.now(), rect: source.getBoundingClientRect?.(), done: false};
     t.timer = setTimeout(() => toggle(t), DOUBLE_TAP);
   }
-  function toggle(t) { t.done = true; act(t.was ? 'unfold' : 'fold', t.id, t.message, t.tag); }
+  function toggle(t) { t.done = true; act(t.was ? 'unfold' : 'fold', t.id, t.message, t.tag, t.source); }
+  function findPicBox(id, hash, source = null) {
+    const direct = source?.closest?.('[data-sttts-pic]');
+    if (direct && direct.isConnected && direct.dataset.stttsToken === marker && direct.dataset.stttsHash === hash) return direct;
+    const mes = document.querySelector?.(`#chat .mes[mesid="${id}"]`);
+    if (!mes) return null;
+    for (const node of mes.querySelectorAll('[data-sttts-pic]')) {
+      if (node.dataset.stttsToken === marker && node.dataset.stttsHash === hash) return node;
+    }
+    return null;
+  }
+  function toggleFoldPinned(action, id, message, tag, source = null) {
+    const box = findPicBox(id, tag.hash, source);
+    const scroller = box?.closest?.('#chat') || document.querySelector?.('#chat');
+    const canPin = !!(box && scroller && typeof box.getBoundingClientRect === 'function' && typeof scroller.getBoundingClientRect === 'function');
+    const beforeTop = canPin ? box.getBoundingClientRect().top - scroller.getBoundingClientRect().top : null;
+    folds.set(id + ':' + tag.hash, action === 'fold');
+    if (!box) { scheduleRender([id]); return; }
+    fill(box, id, message, tag, {eager: action === 'unfold'});
+    if (!canPin) return;
+    // Keep the tapped picture anchored in the viewport: on fold from partway down a tall image, pull the collapsed
+    // pill cleanly to the top edge instead of letting it fly off-screen while the next floor slams into view.
+    const targetTop = action === 'fold' && beforeTop < 0 ? 12 : beforeTop;
+    const pin = () => {
+      if (!box.isConnected || !scroller.isConnected) return;
+      const delta = (box.getBoundingClientRect().top - scroller.getBoundingClientRect().top) - targetTop;
+      if (Math.abs(delta) > 1) scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+    };
+    pin();
+    const pinnedAt = scroller.scrollTop;
+    const img = action === 'unfold' ? box.querySelector('img') : null;
+    if (img && (!img.complete || !(Number(img.getAttribute('width')) > 0 && Number(img.getAttribute('height')) > 0))) {
+      img.addEventListener('load', () => {
+        if (Math.abs(scroller.scrollTop - pinnedAt) < 4) pin();
+      }, {once: true});
+    }
+  }
   /** A second tap that came after the picture already folded or unfolded, on the spot where it was tapped first. */
   function lateSecondTap(event) {
     const t = first, r = t?.rect, x = event.clientX, y = event.clientY;
@@ -715,7 +758,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     }
     if (action === 'cancel') backend.drawQueue?.cancel?.(jobKey(id, tag));
     if (action === 'open') Promise.resolve(wardrobeReady?.()).catch(() => null).then(() => openDraw({...inputsFor(settings(), tag, message.mes, message), tag: tag.prompt, seed: pic?.seed}));
-    if (action === 'fold' || action === 'unfold') { folds.set(id + ':' + tag.hash, action === 'fold'); scheduleRender([id]); }
+    if (action === 'fold' || action === 'unfold') { toggleFoldPinned(action, id, message, tag, source); }
     if ((action === 'prev' || action === 'next') && pic) {
       keep(message, tag.hash, versionsOf(stored(message, tag.hash)), pic.index + (action === 'next' ? 1 : -1));
       saveSoon();

@@ -4,17 +4,24 @@
 // the private chat with that contact. Nothing is written into the story.
 import {currentDm} from './core/chats.js';
 import {buildCallRequest, parseCallReply, CALL_LIMITS} from './core/call.js';
-import {chatContacts, activeChatPreset, messageLine, scanTurns, cleanTagged} from './core/chat.js';
+import {chatContacts, activeChatPreset, messageLine, scanTurns, cleanTagged, timeSyncMode} from './core/chat.js';
+import {detectStoryAdvancement} from './core/prompt-time.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
-import {readStoryLines} from './story-exact.js';
+import {readStoryLines, readStoryExact} from './story-exact.js';
 import {modelRules} from './core/state.js';
 
 const DAY_KEY = 'st-iphonie-calls-day';
 const today = () => new Date().toLocaleDateString('en-CA');
 
 // timing (tests only): ring(), pick() give milliseconds instead of settings().calls.ring and a few random rings.
-export function createCallHost({context, settings, backend, notice, ringing = () => {}, timing = {}, memory = null}) {
+export function createCallHost({context, settings, backend, notice, ringing = () => {}, timing = {}, memory = null, journal = null, storyClock = null, exactReader = readStoryExact}) {
   let call = null, since = 0, ringTimer = 0, pickTimer = 0, seq = 0;
+
+  const currentStoryFloor = () => {
+    const chat = context()?.chat;
+    return Array.isArray(chat) && chat.length ? chat.length - 1 : -1;
+  };
+  const currentStoryTime = () => String(storyClock?.latestTime?.() || '').trim();
 
   const userName = () => context()?.name1 || '我';
   const userPersona = () => String(context()?.powerUserSettings?.persona_description || '').slice(0, 1500);
@@ -66,7 +73,9 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
   async function keep(c, voicemail = []) {
     const thread = await dmThread(c.name);
     const duration = c.answeredAt ? Math.round((c.endedAt - c.answeredAt) / 1000) : 0;
-    const message = {from: c.dir === 'in' ? c.name : 'me', kind: 'call', dir: c.dir, state: c.ended.state, duration, lines: c.lines, voicemail};
+    const message = {from: c.dir === 'in' ? c.name : 'me', kind: 'call', dir: c.dir, state: c.ended.state, duration, lines: c.lines, voicemail,
+      ...(Number.isInteger(c.storyFloor) && c.storyFloor >= 0 ? {storyFloor: c.storyFloor} : {}),
+      ...(c.storyTime ? {storyTime: c.storyTime} : {})};
     const saved = await backend.chatMutate(thread.id, () => backend.chats.append(thread.id, [message], {read: !(c.dir === 'in' && c.ended.state === 'missed')}));
     memory?.after(thread.id);
     return saved;
@@ -76,7 +85,7 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
     if (call && call.state !== 'ended') throw Error(call.name === name ? `正在和${name}通话` : `正在和${call.name}通话，先挂断再打`);
     const contact = contactOf(name);
     clearTimeout(ringTimer); clearTimeout(pickTimer);
-    call = {id: ++seq, name, dir, state: 'ringing', since: Date.now(), answeredAt: 0, lines: [], thinking: false, speaking: false, voiced: contact.voice, error: '', reason, auto, contact};
+    call = {id: ++seq, name, dir, state: 'ringing', since: Date.now(), answeredAt: 0, lines: [], thinking: false, speaking: false, voiced: contact.voice, error: '', reason, auto, contact, storyFloor: currentStoryFloor(), storyTime: currentStoryTime()};
     return call;
   }
 
@@ -125,7 +134,7 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
     if (!words) throw Error('先说点什么');
     if (!call || call.state !== 'talking') throw Error('通话已经结束了');
     if (call.speaking) backend.player.stop('你插话了');
-    call.lines.push({from: 'me', text: words, translation: words, emotion: 'calm'});
+    call.lines.push({from: 'me', text: words, translation: words, emotion: 'calm', at: Date.now()});
     if (call.lines.length > CALL_LIMITS.lines) call.lines = call.lines.slice(-CALL_LIMITS.lines);
     emit();
     return Promise.resolve(snapshot());
@@ -146,21 +155,49 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
   async function ask(mode, c) {
     const ctx = context();
     const s = settings(), preset = activeChatPreset(s.chat), user = userName(), thread = currentDm(await backend.threads(), c.name);
-    const history = thread ? (await backend.chats.get(thread.id)).messages.filter(m => m.kind !== 'system' && m.kind !== 'call').slice(-CALL_LIMITS.history) : [];
-    const voiceFormat = backend.voiceFormat(), story = await readStoryLines(ctx.chat || [], preset, user, settings().narration);
-    const lore = preset.lore === false ? '' : await worldInfoFor(context, {...loreOptions(preset), report: (...args) => backend.reportDiagnostic?.(...args), persona: userPersona(), characters: c.contact.persona || c.contact.card || '',
+    const fullThread = thread ? await backend.chats.get(thread.id) : null;
+    const nonSysHistory = (fullThread?.messages || []).filter(m => m.kind !== 'system');
+    const history = nonSysHistory.slice(-CALL_LIMITS.history);
+    const voiceFormat = backend.voiceFormat();
+    const exact = preset.storyMode === 'exact' ? await exactReader(context, preset) : null;
+    if (exact && !exact.available) backend.reportDiagnostic?.('正文读取', {message: exact.reason + '，已改用跟着酒馆'}, 'warn');
+    const floorTime = storyClock?.floorTime;
+    const story = exact?.available ? [] : await readStoryLines(ctx.chat || [], preset, user, s.narration, {meta: true, floorTime});
+    let recentAfterChat = [];
+    if (nonSysHistory.length && preset.storyMode !== 'off' && (preset.storyMode !== 'recent' || preset.context > 0)) {
+      const {advanced, takeCount} = detectStoryAdvancement(nonSysHistory, ctx.chat || [], {skipTrailingUser: false, defaultTake: preset.context || 2});
+      if (advanced) {
+        if (story.length) {
+          recentAfterChat = story.slice(-takeCount);
+        } else if (exact?.available && Array.isArray(ctx?.chat) && ctx.chat.length) {
+          recentAfterChat = (await readStoryLines(
+            ctx.chat.filter(m => !m?.extra?.isHidden),
+            {...preset, storyMode: 'tavern', context: takeCount, storyEach: 900, storyTotal: 1800},
+            user,
+            s.narration,
+            {meta: true, floorTime},
+          )).slice(-takeCount);
+        }
+      }
+    }
+    const lore = preset.lore === false ? '' : await worldInfoFor(context, {...loreOptions(preset), ...(exact?.available ? {excludeText: exact.messages.map(m => m.content).join('\n\n'), onlyBooks: preset.loreExtraBooks || []} : {}), report: (...args) => backend.reportDiagnostic?.(...args), persona: userPersona(), characters: c.contact.persona || c.contact.card || '',
       // (By turns, the chat before and what was said on the call: the tavern's 扫描深度 covers whole turns.)
       texts: [...story.map(r => `${r.name}: ${r.text}`), ...scanTurns([...history.map(m => ({me: m.from === 'me', text: messageLine(m, user)})),
         ...c.lines.map(l => ({me: l.from === 'me', text: `${l.from === 'me' ? user : c.name}: ${l.translation || l.text}`}))])],
       // (Who is calling and why, however deep the tavern scans.)
       always: [c.name, c.reason]});
     // 记忆: looked up on the call's first turn (with why the call was made and the last chat) and kept for the call.
-    if (c.memory === undefined && memory && thread) {
-      const full = await backend.chats.get(thread.id);
-      c.memory = (await memory.contextFor(full, {query: [c.reason, ...history.slice(-4).map(m => messageLine(m, user))].filter(Boolean).join('\n')}).catch(() => ({text: ''}))).text;
+    if (c.memory === undefined && memory && fullThread) {
+      c.memory = (await memory.contextFor(fullThread, {query: [c.reason, ...history.slice(-4).map(m => messageLine(m, user))].filter(Boolean).join('\n')}).catch(() => ({text: ''}))).text;
     }
-    const prompt = buildCallRequest({prompts: settings().promptRules, preset, mode, contact: c.contact, lines: c.lines, history, story, user, userPersona: userPersona(),
-      voiceFormat, voiceRules: c.voiced ? modelRules(s, [c.name]) : '', reason: c.reason, lore, memory: c.memory || '', earlier: memory?.storyMemory() || ''});
+    let journalNote = '';
+    if (journal?.chatContextFor) {
+      try { journalNote = await journal.chatContextFor([c.name]); } catch { /* optional */ }
+    }
+    const timeMode = timeSyncMode(s);
+    const storyTime = currentStoryTime() || c.storyTime || '';
+    const prompt = buildCallRequest({exact: exact?.available ? exact.messages : [], prompts: s.promptRules, preset, mode, contact: c.contact, lines: c.lines, history, story, recentAfterChat, journal: journalNote, user, userPersona: userPersona(),
+      voiceFormat, voiceRules: c.voiced ? modelRules(s, [c.name]) : '', reason: c.reason, lore, memory: c.memory || '', earlier: exact?.available ? '' : (memory?.storyMemory() || ''), timeMode, storyTime});
     const text = cleanTagged(await backend.generateText(ctx, {use: 'call', prompt, trimNames: false}), preset.cleanTags);
     return parseCallReply(text, {name: c.name, user, voiceFormat, voiced: c.voiced});
   }
@@ -182,7 +219,8 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
     }
     if (!live(id)) return;
     c.thinking = false;
-    const lines = found.lines.map(l => ({from: c.name, ...l, ...(c.voiced ? {heard: 'pending'} : {})}));
+    const spokenAt = Date.now();
+    const lines = found.lines.map(l => ({from: c.name, ...l, at: spokenAt, ...(c.voiced ? {heard: 'pending'} : {})}));
     c.lines.push(...lines);
     if (c.lines.length > CALL_LIMITS.lines) c.lines = c.lines.slice(-CALL_LIMITS.lines);
     if (c.voiced && lines.length) await speak(c, lines);
