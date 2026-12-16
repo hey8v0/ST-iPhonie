@@ -1,4 +1,5 @@
 import {storyDrawSource, storyRefCandidates} from './core/draw.js';
+import {findChatScroller, preserveChatScroll} from './host-scroll.js';
 import {replacePicture,storyPickerContext} from './ui/replace-picture.js';
 import {replyBody, replyRevision} from './core/reply-revision.js';
 import {storyScope, skippedRanges, mapStory, cleanBody, cleanSkip, NARRATION_BODY, NARRATION_SKIP} from './core/story-scope.js';
@@ -607,7 +608,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     return `<span class="sttts-pic-frame"${ratio}>${inner}</span>`;
   }
   const paidButtons = new WeakMap();
-  function fill(el, id, message, tag, {eager = false} = {}) {
+  function fill(el, id, message, tag, {eager = false, pinScroll = false} = {}) {
     const record = stored(message, tag.hash), pic = shown(message, tag.hash), key = jobKey(id, tag), job = jobs.get(key);
     const s = settings(), folded = folds.get(id + ':' + tag.hash) ?? s.draw.fold;
     const state = job?.state || (pic ? 'done' : record?.removed ? 'removed' : 'idle');
@@ -621,29 +622,36 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const refNote = plan.pending ? '正在读取角色参考图' : quote?.referenceAnlas ? `${plan.name} · 参考图额外 +${quote.referenceAnlas} Anlas` : '';
     const signature = JSON.stringify([refNote, paidSource, state, pic?.url, pic?.count, pic?.width, pic?.height, folded, waiting, job?.message, reason]);
     if (el.dataset.stttsRendered === signature) return;
-    el.dataset.stttsRendered = signature;
-    el.dataset.state = state;
-    el.toggleAttribute('data-folded', state === 'done' && folded);
-    const w = Number(pic?.width), h = Number(pic?.height);
-    const dims = Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0 ? ` width="${Math.round(w)}" height="${Math.round(h)}"` : '';
-    const loadAttr = eager ? '' : ' loading="lazy"';
-    if (state === 'done' && folded) {
-      el.innerHTML = `<button type="button" class="sttts-pic-fold" data-sttts-pic-action="tap" aria-label="展开图片，双击放大查看"><span class="sttts-pic-fold-mark" aria-hidden="true">▸</span>图片已收起${pic.count > 1 ? ` · ${pic.count} 个版本` : ''} · 点一下展开</button>`;
-    } else if (state === 'done') {
-      el.innerHTML = frame(`<button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看${pic.count > 1 ? `（${pic.count} 个版本）` : ''}、参数和操作"><img src="${esc(pic.url)}" alt="${esc(tag.prompt)}"${dims}${loadAttr}></button>`, pic);
-    } else if (state === 'removed') {
-      el.innerHTML = `<span class="sttts-pic-removed">图片已删除<button type="button" data-sttts-pic-action="draw">重新生成</button></span>`;
-    } else if (state === 'generating') {
-      // Redrawing keeps the current picture on screen with a small note over it.
-      el.innerHTML = pic
-        ? frame(`<button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看"><img src="${esc(pic.url)}" alt="${esc(tag.prompt)}"${dims}${loadAttr}></button><span class="sttts-pic-note">${esc(waiting)}<button type="button" data-sttts-pic-action="cancel">取消</button></span>`, pic)
-        : frame(`<span class="sttts-pic-wait">${esc(waiting)}<br><button type="button" data-sttts-pic-action="cancel">取消</button></span>`);
-    } else if (state === 'error') {
-      el.innerHTML = frame(`<span class="sttts-pic-wait">${esc(job.message)}<br><button type="button" data-sttts-pic-action="draw">重试</button></span>`);
-    } else {
-      el.innerHTML = frame(`<span class="sttts-pic-wait">${esc([reason, refNote].filter(Boolean).join(' · '))}<br><button type="button" data-sttts-pic-action="draw">${paidSource ? '同意可能扣点并生成' : '点击生成'}</button></span>`);
-      if (paidSource) paidButtons.set(el.querySelector('button'), {source: paidSource, plan});
-    }
+    const apply = () => {
+      el.querySelector?.(':focus')?.blur?.();
+      el.dataset.stttsRendered = signature;
+      el.dataset.state = state;
+      el.toggleAttribute('data-folded', state === 'done' && folded);
+      const w = Number(pic?.width), h = Number(pic?.height);
+      const dims = Number.isFinite(w) && w > 0 && Number.isFinite(h) && h > 0 ? ` width="${Math.round(w)}" height="${Math.round(h)}"` : '';
+      const loadAttr = eager ? '' : ' loading="lazy"';
+      if (state === 'done' && folded) {
+        el.innerHTML = `<button type="button" class="sttts-pic-fold" data-sttts-pic-action="tap" aria-label="展开图片，双击放大查看"><span class="sttts-pic-fold-mark" aria-hidden="true">▸</span>图片已收起${pic.count > 1 ? ` · ${pic.count} 个版本` : ''} · 点一下展开</button>`;
+      } else if (state === 'done') {
+        el.innerHTML = frame(`<button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看${pic.count > 1 ? `（${pic.count} 个版本）` : ''}、参数和操作"><img src="${esc(pic.url)}" alt="${esc(tag.prompt)}"${dims}${loadAttr}></button>`, pic);
+      } else if (state === 'removed') {
+        el.innerHTML = `<span class="sttts-pic-removed">图片已删除<button type="button" data-sttts-pic-action="draw">重新生成</button></span>`;
+      } else if (state === 'generating') {
+        // Redrawing keeps the current picture on screen with a small note over it.
+        el.innerHTML = pic
+          ? frame(`<button type="button" class="sttts-pic-zoom" data-sttts-pic-action="tap" aria-label="点一下收起，双击放大查看"><img src="${esc(pic.url)}" alt="${esc(tag.prompt)}"${dims}${loadAttr}></button><span class="sttts-pic-note">${esc(waiting)}<button type="button" data-sttts-pic-action="cancel">取消</button></span>`, pic)
+          : frame(`<span class="sttts-pic-wait">${esc(waiting)}<br><button type="button" data-sttts-pic-action="cancel">取消</button></span>`);
+      } else if (state === 'error') {
+        el.innerHTML = frame(`<span class="sttts-pic-wait">${esc(job.message)}<br><button type="button" data-sttts-pic-action="draw">重试</button></span>`);
+      } else {
+        el.innerHTML = frame(`<span class="sttts-pic-wait">${esc([reason, refNote].filter(Boolean).join(' · '))}<br><button type="button" data-sttts-pic-action="draw">${paidSource ? '同意可能扣点并生成' : '点击生成'}</button></span>`);
+        if (paidSource) paidButtons.set(el.querySelector('button'), {source: paidSource, plan});
+      }
+    };
+    if (!pinScroll) { apply(); return; }
+    const scroller = findChatScroller(el.ownerDocument || globalThis.document, el);
+    const guard = preserveChatScroll(scroller, apply, {target: el});
+    if (state === 'done' && !folded) guard.watchImages(el);
   }
 
   /** Fills every picture placeholder in the rendered chat (scoped to `only` message IDs when provided).
@@ -661,7 +669,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       for (const el of placeholders) {
         if (el.dataset.stttsToken !== marker) continue;
         const tag = tags.find(t => t.hash === el.dataset.stttsHash);
-        if (tag) fill(el, id, message, tag);
+        if (tag) fill(el, id, message, tag, {pinScroll: true});
       }
     }
   }

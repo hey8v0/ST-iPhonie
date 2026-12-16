@@ -1,33 +1,123 @@
 import {paragraphs} from './core/draw.js';
+import {phoneTagSpans} from './core/phone-tags.js';
 import {blockRanges, cleanSkip, NARRATION_SKIP, NARRATION_BODY, storyScope} from './core/story-scope.js';
 import {icon} from './ui/icons.js';
 import {storyMessage, storyReply} from './core/outgoing.js';
 
-// Match rendered words to the original story, without guessing through a regex replacement.
+// Match rendered words to the original story, tolerating Markdown syntax/entities without guessing through a regex replacement.
 const compact = (doc, text) => {
-  const box=doc.createElement('textarea');box.innerHTML=String(text).replace(/<[^>]*>/g,'');
-  return box.value.replace(/[\s*_~`]+/g,'');
+  const box=doc.createElement('textarea');
+  box.innerHTML=String(text ?? '').replace(/<[^>]*>/g,'').replace(/\\([\\`*_{}\[\]()#+\-.!~|>"'])/g,'$1');
+  return box.value
+    .replace(/[\u200B-\u200D\uFEFF]/g,'')
+    .replace(/^[ \t]*(?:>+|#{1,6}|[-+*]|\d+[.)])[ \t]+/gm,'')
+    .replace(/[“”]/g,'"')
+    .replace(/[‘’]/g,"'")
+    .replace(/[\s*_~`]+/g,'');
 };
+const blankKeepLines = s => s.replace(/[^\r\n]/g, ' ');
+const stripVoiceTags = s => s.replace(/<(?:i-tts|tts)(?=[\s/>])[^>]*>[\s\S]*?<\/(?:i-tts|tts)\s*>/gi, blankKeepLines);
+
 // Manual selections can also belong to an expanded extra outside the narration scope.
+// Returns {target} when matched inside a literal <details>, {ambiguous: true} when multiple literal <details> match,
+// or {none: true} when no literal <details> in raw contains the text (e.g., a display regex wrapped the story in <details open>).
 function foldedTarget(doc, snap, panel, text, scope) {
-  if (!panel.open || panel.parentElement?.closest('details:not([open])')) return null;
+  if (!panel.open || panel.parentElement?.closest('details:not([open])')) return {ambiguous: true};
   const skip=cleanSkip(scope.skip ?? NARRATION_SKIP).filter(tag=>!['details','小剧场','theater'].includes(tag));
   const masked=storyScope(snap.raw,{body:[],skip}).masked;
   const needle=compact(doc,text);
-  if (!needle) return null;
+  if (!needle) return {ambiguous: true};
   const title=compact(doc,panel.querySelector(':scope > summary')?.textContent || '');
   const stack=[], matches=[];
+  let anyMatch=0;
   for (const tag of masked.matchAll(/<(\/?)(details)(?=[\s>])[^<>]*>/gi)) {
     if (!tag[1]) { stack.push(tag.index+tag[0].length); continue; }
     const start=stack.pop();
     if (start===undefined) continue;
     const raw=snap.raw.slice(start,tag.index);
     const heading=raw.match(/^\s*<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i)?.[1];
+    const content=stripVoiceTags(masked.slice(start,tag.index));
+    if (!compact(doc,content).includes(needle)) continue;
+    anyMatch++;
     if (title && heading && compact(doc,heading)!==title) continue;
-    const content=masked.slice(start,tag.index).replace(/<(?:i-tts|tts)\b[^>]*>[\s\S]*?<\/(?:i-tts|tts)\s*>/gi,' ');
-    if (compact(doc,content).includes(needle)) matches.push(tag.index);
+    matches.push(tag.index);
   }
-  return matches.length===1 ? {snap,text,end:matches[0],context:''} : null;
+  if (matches.length===1) return {target: {snap,text,end:matches[0],context:''}};
+  if (anyMatch>0) return {ambiguous: true};
+  return {none: true};
+}
+
+// Fallback mask for manual user selection when storyScope hid the selected text (e.g., inside <time>, outside <content>,
+// or caught by an unclosed status tag). Still strictly excludes comments, code fences, thinking chains, styles/scripts, and plugin tags.
+function manualFallbackMask(raw, {excludeDetails = true} = {}) {
+  const text = String(raw ?? ''), ranges = [];
+  const addRe = re => { for (const m of text.matchAll(re)) ranges.push([m.index, m.index + m[0].length]); };
+  addRe(/<!--[\s\S]*?(?:-->|$)/g);
+  addRe(/```[\s\S]*?(?:```|$)/g);
+  addRe(/<(?:i-img|img)(?=[\s/>])[^<>]*>[^<]*<\/(?:i-img|img)\s*>|<(?:i-img|img)(?=[\s/>])[^<>]*\/?>/gi);
+  addRe(/<(?:i-tts|tts)(?=[\s/>])[^>]*>[\s\S]*?<\/(?:i-tts|tts)\s*>/gi);
+  addRe(/<(?:think_nya|report_nya)~?(?=[\s>/])[^>]*>[\s\S]*?(?:<\/(?:think_nya|report_nya)~?\s*>(?:\s*<!--\s*<\/think>\s*-->)?|$)/gi);
+  addRe(/<think(?=[\s>/])[^>]*>[\s\S]*?(?:<\/think\s*>|<!--\s*<\/think>\s*-->|(?=<(?:think_nya|report_nya)~?(?:[\s>/]|$))|$)/gi);
+  addRe(/<(thinking|reasoning|thought|analysis|style|script|sfx|ambience|bgm|outfit|bbi_image)(?=[\s>/])[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi);
+  if (excludeDetails) addRe(/<details(?=[\s>/])[^>]*>[\s\S]*?<\/details\s*>/gi);
+  for (const span of phoneTagSpans(text)) ranges.push([span.start, span.end]);
+  ranges.sort((a, b) => a[0] - b[0]);
+  let masked = '', at = 0;
+  for (const [start, end] of ranges) {
+    if (end <= at) continue;
+    const a = Math.max(at, start);
+    masked += text.slice(at, a) + blankKeepLines(text.slice(a, end));
+    at = end;
+  }
+  return masked + text.slice(at);
+}
+
+function lineParagraphs(masked) {
+  const out = [];
+  let offset = 0;
+  for (const line of masked.split('\n')) {
+    const clean = line.replace(/<[^>]+>/g, '').trim();
+    if (clean) out.push({end: offset + line.trimEnd().length});
+    offset += line.length + 1;
+  }
+  return out;
+}
+
+function locateInMasked(doc, snap, masked, rawParts, {first, last, needle, text, scope}) {
+  let offset = 0, normalized = '';
+  const parts = rawParts.map(p => {
+    const content = masked.slice(offset, p.end);
+    offset = p.end;
+    const start = normalized.length;
+    normalized += compact(doc, content);
+    return {start, stop: normalized.length, end: p.end, text: content.trim()};
+  });
+  // A whole paragraph disambiguates a short phrase repeated elsewhere in the same reply.
+  // If display regexes or extra DOM nodes inside the <p> prevent whole-paragraph matching, fall back to the exact selection needle.
+  const context = first && first === last ? compact(doc, first.textContent) : '';
+  let hit = -1, len = 0;
+  if (context && context !== needle && context.includes(needle)) {
+    const ctxHit = normalized.indexOf(context);
+    if (ctxHit >= 0) {
+      if (normalized.indexOf(context, ctxHit + 1) >= 0) return null;
+      hit = ctxHit; len = context.length;
+    }
+  }
+  if (hit < 0) {
+    const needleHit = normalized.indexOf(needle);
+    // Identical fragments without a unique location must not write into the wrong paragraph.
+    if (needleHit < 0 || normalized.indexOf(needle, needleHit + 1) >= 0) return null;
+    hit = needleHit; len = needle.length;
+  }
+  const firstPart = parts.findIndex(p => hit < p.stop), lastPart = parts.findIndex(p => hit + len <= p.stop);
+  if (firstPart < 0 || lastPart < 0) return null;
+  let insertion = parts[lastPart].end;
+  const wrappers = new Set((scope.body ?? NARRATION_BODY).map(x => String(x).replace(/[<>/\s]/g, '').toLowerCase()));
+  for (const [a, b, name] of blockRanges(snap.raw).sort((x, y) => y[0] - x[0])) {
+    if (a < insertion && insertion < b && !wrappers.has(name)) insertion = b;
+  }
+  const nearby = parts.slice(Math.max(0, firstPart - 1), lastPart + 2).map(p => p.text.replace(/<[^>]*>/g, '')).join('\n');
+  return {snap, text, end: insertion, context: nearby.slice(0, 4000)};
 }
 
 function storyRange(snap, range) {
@@ -72,34 +162,20 @@ export function selectedStoryTarget(doc, snap, range, scope = {}) {
   const found = storyRange(snap, range);
   if (!found) return null;
   const {start, end, panel, text} = found;
-  if (panel) return foldedTarget(doc,snap,panel,text,scope);
-  const masked=storyScope(snap.raw,scope).masked.replace(/<(?:i-tts|tts)(?=[\s/>])[^>]*>[\s\S]*?<\/(?:i-tts|tts)\s*>/gi, tag=>tag.replace(/[^\r\n]/g,' '));
-  const needle=compact(doc,text);
-  if (!needle) return null;
-  let offset=0, normalized='';
-  const parts=paragraphs(snap.raw,scope).map(p=>{
-    const content=masked.slice(offset,p.end);
-    offset=p.end;
-    const start=normalized.length;
-    normalized+=compact(doc,content);
-    return {start, stop:normalized.length, end:p.end, text:content.trim()};
-  });
-  // A whole paragraph disambiguates a short phrase repeated elsewhere in the same reply.
-  const first=start.closest('p,li,blockquote'),last=end.closest('p,li,blockquote');
-  const context=first && first===last ? compact(doc,first.textContent) : needle;
-  const search=context.includes(needle)?context:needle;
-  const hit=normalized.indexOf(search);
-  // Identical fragments without a unique location must not write into the wrong paragraph.
-  if(hit<0 || normalized.indexOf(search,hit+1)>=0)return null;
-  const firstPart=parts.findIndex(p=>hit<p.stop), lastPart=parts.findIndex(p=>hit+search.length<=p.stop);
-  if(firstPart<0 || lastPart<0)return null;
-  let insertion=parts[lastPart].end;
-  const wrappers=new Set((scope.body??NARRATION_BODY).map(x=>String(x).replace(/[<>/\s]/g,'').toLowerCase()));
-  for(const [a,b,name] of blockRanges(snap.raw).sort((x,y)=>y[0]-x[0])) {
-    if(a<insertion && insertion<b && !wrappers.has(name)) insertion=b;
+  if (panel) {
+    const folded = foldedTarget(doc, snap, panel, text, scope);
+    if (folded.target) return folded.target;
+    if (folded.ambiguous) return null;
   }
-  const nearby=parts.slice(Math.max(0,firstPart-1),lastPart+2).map(p=>p.text.replace(/<[^>]*>/g,'')).join('\n');
-  return {snap,text,end:insertion,context:nearby.slice(0,4000)};
+  const needle = compact(doc, text);
+  if (!needle) return null;
+  const first = start.closest('p,li,blockquote'), last = end.closest('p,li,blockquote');
+  const primaryMasked = stripVoiceTags(storyScope(snap.raw, scope).masked);
+  const primary = locateInMasked(doc, snap, primaryMasked, paragraphs(snap.raw, scope), {first, last, needle, text, scope});
+  if (primary) return primary;
+  const fallbackMasked = manualFallbackMask(snap.raw, {excludeDetails: !panel});
+  if (fallbackMasked === primaryMasked) return null;
+  return locateInMasked(doc, snap, fallbackMasked, lineParagraphs(fallbackMasked), {first, last, needle, text, scope});
 }
 
 function toolbarPosition(range, win, width) {

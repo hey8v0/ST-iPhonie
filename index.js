@@ -6,6 +6,7 @@ import {storyIdle} from './core/story-idle.js';
 import {probeStorage} from './core/idb.js';
 import {createStoryTools} from './host-tools.js';
 import {selectionMessage, validSelectionMessage} from './host-selection.js';
+import {findChatScroller, preserveChatScroll} from './host-scroll.js';
 import {saveFile} from './download.js';
 import './core/compat.js';
 import {withRoles} from './core/routes.js';
@@ -51,7 +52,7 @@ import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
 import { createRoleExtractHost } from './host-role-extract.js';
 import { extractStoryTimeFromText, resolveStoryClock } from './core/story/facts/scene-frame.js';
-const RUNTIME_VERSION='1.1.21';
+const RUNTIME_VERSION='1.1.22';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -431,7 +432,7 @@ function keepFrontends(id,redraw){const box=()=>document.querySelector(`#chat .m
  redraw();const after=box();if(!after||!had)return;const pres=[...after.querySelectorAll('pre')];
  if(pres.length===wraps.length)wraps.forEach((w,i)=>{if(w&&pres[i].parentElement===after)pres[i].replaceWith(w);});
  if(after.querySelectorAll('iframe').length<had){const ctx=context();ctx.eventSource?.emit(ctx.eventTypes.MESSAGE_UPDATED,id);}}
-function redrawMessage(id,message){if(editing(document.querySelector(`#chat .mes[mesid="${id}"]`)))return;keepFrontends(id,()=>context().updateMessageBlock(id,message));}
+function redrawMessage(id,message){const mes=document.querySelector(`#chat .mes[mesid="${id}"]`);if(editing(mes))return;preserveChatScroll(findChatScroller(document,mes),()=>keepFrontends(id,()=>context().updateMessageBlock(id,message)),{avoid:mes,holdMs:140});}
 // Changes inside one reply (a streamed chunk, a frontend drawn by 酒馆助手) redraw only that reply; anything else redraws
 // all of them. While a long reply streams in, going through every earlier reply each time made phones freeze.
 let renderAll=false,vnRenderPending=false;const renderIds=new Set();
@@ -458,7 +459,7 @@ function chatChanged(records){try{carryOver(records);}catch{}const changed=recor
 const liveId=()=>streaming()||storyGeneration.running?(context()?.chat?.length||0)-1:-1;
 const placeholderReply=element=>{const box=element?.querySelector?.('.mes_text');if(!box)return true;if(box.querySelector?.('.typing_indicator'))return true;const text=String(box.textContent||'').trim();return !text||text==='...'||text==='…';};
 const redrawn=t=>t.nodeType===1&&t.classList.contains('mes_text')&&Number(t.closest('.mes')?.getAttribute('mesid'))!==liveId();
-function legacyFormat(only=null){if(!legacy)return;const ctx=context(),live=liveId();const nodes=only?[...only].map(id=>document.querySelector(`#chat .mes[mesid="${id}"]`)).filter(Boolean):document.querySelectorAll('#chat .mes[mesid]');for(const element of nodes){const id=Number(element.getAttribute('mesid')),message=ctx.chat[id],box=element.querySelector('.mes_text');if(!box||!storyReply(message)||id===live||placeholderReply(element)||box.querySelector('textarea'))continue;const mesRaw=message.mes||'',dispRaw=message.extra?.display_text||'',raw=dispRaw&&!(/(?:<|&lt;)(?:i-img|img)\b/i.test(mesRaw)&&!/(?:<|&lt;)(?:i-img|img)\b/i.test(dispRaw))?dispRaw:mesRaw,drawn=box.stttsDrawn;if(drawn&&drawn.raw===raw&&drawn.voice===storyWavesOn()&&drawn.anchor?.isConnected&&box.contains(drawn.anchor))continue;let out;try{out=transform(raw,false,id);}catch{continue;}if(out===raw)continue;keepFrontends(id,()=>{box.innerHTML=ctx.messageFormatting(out,message.name,message.is_system,message.is_user,id,message.extra?.uses_system_ui?{MESSAGE_ALLOW_SYSTEM_UI:true}:{},false);});const anchor=document.createElement('span');anchor.hidden=true;anchor.dataset.stttsDrawn=marker;box.append(anchor);box.stttsDrawn={raw,voice:storyWavesOn(),anchor};}}
+function legacyFormat(only=null){if(!legacy)return;const ctx=context(),live=liveId();const nodes=only?[...only].map(id=>document.querySelector(`#chat .mes[mesid="${id}"]`)).filter(Boolean):document.querySelectorAll('#chat .mes[mesid]');for(const element of nodes){const id=Number(element.getAttribute('mesid')),message=ctx.chat[id],box=element.querySelector('.mes_text');if(!box||!storyReply(message)||id===live||placeholderReply(element)||box.querySelector('textarea'))continue;const mesRaw=message.mes||'',dispRaw=message.extra?.display_text||'',raw=dispRaw&&!(/(?:<|&lt;)(?:i-img|img)\b/i.test(mesRaw)&&!/(?:<|&lt;)(?:i-img|img)\b/i.test(dispRaw))?dispRaw:mesRaw,drawn=box.stttsDrawn;if(drawn&&drawn.raw===raw&&drawn.voice===storyWavesOn()&&drawn.anchor?.isConnected&&box.contains(drawn.anchor))continue;let out;try{out=transform(raw,false,id);}catch{continue;}if(out===raw)continue;preserveChatScroll(findChatScroller(document,element),()=>keepFrontends(id,()=>{box.innerHTML=ctx.messageFormatting(out,message.name,message.is_system,message.is_user,id,message.extra?.uses_system_ui?{MESSAGE_ALLOW_SYSTEM_UI:true}:{},false);}),{avoid:element,holdMs:100});const anchor=document.createElement('span');anchor.hidden=true;anchor.dataset.stttsDrawn=marker;box.append(anchor);box.stttsDrawn={raw,voice:storyWavesOn(),anchor};}}
 function animateLines(){cancelAnimationFrame(lineRaf);document.querySelectorAll('[data-sttts-bar]').forEach(el=>el.style.removeProperty('transform'));if(!active||vnHost?.showing||player.phase!=='playing'||!settings.general.waveformEnabled||lineMedia?.matches||document.hidden)return;// Scope bar lookup to the active playback message instead of scanning all 1,000 floors every 400 ms.
 let previous=0,looked=-1e9,bars=[];const draw=now=>{if(now-previous>=32){if(now-looked>400){const scope=Number.isInteger(playbackMessage?.id)?document.querySelector(`#chat .mes[mesid="${playbackMessage.id}"]`)||document:document;const playing=[...scope.querySelectorAll('[data-sttts-state="playing"] [data-sttts-bar]')];for(const bar of bars)if(!playing.includes(bar))bar.style.removeProperty('transform');bars=playing;looked=now;}const levels=player.sink.levels();bars.forEach((bar,i)=>bar.style.transform='scaleY('+(.2+.8*(levels[i%5]||0))+')');previous=now;}lineRaf=requestAnimationFrame(draw);};lineRaf=requestAnimationFrame(draw);}
 // A reply drawn without its waves (another extension or a card's script drew it again on its own) is drawn again, a few
