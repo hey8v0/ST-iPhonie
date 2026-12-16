@@ -198,6 +198,31 @@ button.chat-photo.described > .ph-art, button.chat-photo.described > .ph-cap { w
 .call-lines .cl.is-new{animation:call-line-in .36s cubic-bezier(.22,1.18,.36,1) both}
 @keyframes call-line-in{from{opacity:0;transform:translateY(14px) scale(.97)}to{opacity:1;transform:none}}
 
+/* Clip scrolling sheet content cleanly to the rounded bottom corners across all skins and WebKit browsers. */
+.overlay:not(.top):not(.pop) .sheet,
+.overlay-out:not(.top):not(.pop) .sheet { overflow:hidden; isolation:isolate }
+.overlay:not(.top):not(.pop) .sheet-body,
+.overlay-out:not(.top):not(.pop) .sheet-body { border-bottom-left-radius:inherit; border-bottom-right-radius:inherit }
+
+/* Story-phone sheet (正文和手机): clean paired controls and inset status sub-cards */
+.sp-pair { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; padding:4px 0 6px }
+.sp-pair .field { margin:0; min-width:0 }
+.sp-pair .field > span { font-size:13px; white-space:nowrap }
+.sp-pair .field input:disabled { opacity:.55 }
+.sp-note { margin:2px 0 8px; font-size:12.5px; line-height:1.5; color:var(--ink2) }
+.sp-inline-btn { margin:0 0 6px }
+.sp-inset { display:grid; gap:6px; margin:4px 0 10px; padding:11px 12px; border-radius:14px; background:var(--card2); border:1px solid var(--line) }
+.sp-inset-head { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px }
+.sp-inset-kicker { font-size:12px; font-weight:700; color:var(--ink2) }
+.sp-inset-actions { display:inline-flex; flex-wrap:wrap; gap:6px }
+.sp-inset-actions .chip-button { min-height:32px; padding:4px 10px; font-size:12.5px }
+.sp-inset-val { font-size:14px; font-weight:800; line-height:1.4; color:var(--ink); overflow-wrap:anywhere }
+.sp-inset-meta { font-size:12px; line-height:1.45; color:var(--ink2); overflow-wrap:anywhere }
+@media (max-width:335px) {
+  .sp-pair { grid-template-columns:minmax(0,1fr); gap:8px }
+}
+
+
 @media (prefers-reduced-motion:reduce){
   .call-aura i,.call-av .avatar,.call-lines .cl.is-new{animation:none !important;transition:none !important}
 }

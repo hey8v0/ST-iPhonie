@@ -317,11 +317,13 @@ export function chatApp(ctx) {
     const rows = threads.filter(t => !(t.type === 'dm' && t.friend?.by === 'me')).filter(t => q ? [t.name, t.label, ...t.members, ...t.members.map(shown), preview(t.last, you)].some(x => String(x || '').toLowerCase().includes(q)) : inUse(t)).map(t => ({...t, unread: q ? t.unread : unreadOf(t)}));
     const people = q ? api.chatContacts().filter(c => [c.name, shown(c.name)].some(name => name.toLowerCase().includes(q)) && !away.has(c.name) && !threads.some(t => t.type === 'dm' && t.members[0] === c.name)) : [];
     const bring = pendingBring();
+    const cardAway = !q ? [...new Set((api.phoneSpace?.()?.members || []).filter(n => away.has(n) && stillHere(n)))] : [];
     listEmpty = !rows.length && !people.length;
     const known = hits?.q === q;
     v.draw(frame(`<header class="qq-top"><button type="button" class="qq-me" data-action="me" aria-label="我的资料和个性装扮">${myAvatar(42)}<span class="qq-me-text"><strong>${esc(me)}</strong><small>${statusLine()}</small></span></button>${btn('plus-menu', icon('add'), 'round-button', 'aria-label="发起聊天、添加联系人"')}</header>
       <label class="qq-search">${icon('search')}<input data-field="chat-search" type="search" value="${esc(search)}" placeholder="搜索聊天和联系人" aria-label="搜索" autocomplete="off"></label>`
       + (bring ? `<div class="banner bring-banner">${icon('book')}<span>和${esc(bring.name)}的 ${bring.count} 条消息会带进下一次正文</span>${btn('cancel-bring', '取消', 'chip-button')}</div>` : '')
+      + (cardAway.length ? `<div class="banner">${icon('person')}<span>已将 ${esc(cardAway.map(shown).join('、'))} 删好友（在「新的朋友」可加回）</span>${btn('new-friends', '去处理', 'chip-button')}</div>` : '')
       + (live ? '' : '<div class="banner">' + icon('alert') + '<span>在酒馆里打开小手机时，联系人才会回复。</span></div>')
       + (rows.length ? `<div class="conv-list qq-list" data-conversations>${rows.map(t => convRow(t, me)).join('')}</div>` : q ? '' : empty('还没有聊天', '点右上角的加号，和角色私聊，或者拉一个群。联系人来自角色 App，也可以手动添加。', 'chat'))
       + (people.length ? groupTitle('联系人') + `<div class="group">${people.map(c => `<button class="list-row" data-action="dm-open" data-name="${esc(c.name)}">${avatar(c.name, c.engine, 40)}<span><strong>${esc(shown(c.name))}</strong><small>发消息</small></span>${icon('next')}</button>`).join('')}</div>` : '')
@@ -2379,7 +2381,8 @@ export function chatApp(ctx) {
       case 'play-song': api.musicPlay?.({title: el.dataset.title, artist: el.dataset.artist, from: 'share'}).catch(error => ctx.notify(error.message, {error: true})); break;
       case 'unfriend': {
         const name = profileOf;
-        if (!await ctx.confirm(`删除好友「${name}」？`, `和 TA 的聊天会从消息列表收起来（记录还在），TA 也不在好友列表里了。之后 TA 给你发的消息会变成好友申请，可在「新的朋友」加回。要彻底移除角色，请到角色 App。`)) break;
+        const syncNote = api.getState().chat.syncFriends !== false ? '「正文和手机」开着好友关系同步时，也会把已删好友的状态写进正文提示词。' : '';
+        if (!await ctx.confirm(`删除好友「${name}」？`, `和 TA 的聊天会从消息列表收起来（记录还在），TA 也不在好友列表里了。之后 TA 给你发的消息会变成好友申请，可在「新的朋友」加回。${syncNote}要彻底移除角色，请到角色 App。`)) break;
         try { await api.unfriend(name); ctx.notify(`已删除好友 ${name}`); mode = 'list'; tab = 'contacts'; render(); }
         catch (error) { ctx.notify(error.message, {error: true}); }
         break;

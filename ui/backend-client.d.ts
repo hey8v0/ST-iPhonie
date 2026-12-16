@@ -488,6 +488,8 @@ export interface ChatSettings { /** 表情包 */ stickers?: Sticker[]; presets: 
     avatars: Record<string, AvatarChoice>;
     /** Auto-assign sticky non-repeating built-in universal avatars for groups/contacts/strangers without explicit photos (default true). */
     defaultAvatars?: boolean;
+    /** Whether phone unfriending / blocking / friend-request outcomes are injected into the story prompt (default true). */
+    syncFriends?: boolean;
     /** One wallet for the whole phone. */
     wallet: Wallet;
     /** 逐条显示回复: an open chat shows a reply's messages one by one, after a typing bubble as long as each message. */
@@ -1318,7 +1320,7 @@ export interface BackendFacade {
     /** Takes (or returns) what a contact sent: red packet, transfer or gift. Money goes into the wallet, a gift into 收到的礼物. */
     takeSent(threadId: string, messageId: string, accept?: boolean): Promise<ChatThread>;
     shopCatalog(): { premium: Record<'bubble' | 'frame' | 'background', Record<string, [string, number]>>; kinds: Record<string, string>; gifts: ShopGift[]; ledgerKinds: Record<string, string> };
-    saveChatOptions(patch: { pace?: boolean; defaultAvatars?: boolean; stickers?: Sticker[]; voiceText?: Partial<VoiceTextOptions>; profile?: Partial<ChatProfile>; starred?: string[]; /** null: back to the tavern's avatar */ avatars?: Record<string, AvatarChoice | null>;
+    saveChatOptions(patch: { pace?: boolean; defaultAvatars?: boolean; timeSync?: 'off' | 'story' | 'real'; syncFriends?: boolean; stickers?: Sticker[]; voiceText?: Partial<VoiceTextOptions>; profile?: Partial<ChatProfile>; starred?: string[]; /** null: back to the tavern's avatar */ avatars?: Record<string, AvatarChoice | null>;
         /** whose 自定义气泡 is whose (a person's own key → set id; null: as the user's) */ bubbleOf?: Record<string, string | null>;
         /** 角色专属表情包: a role's own key → their stickers (null or []: none) */ roleStickers?: Record<string, { name: string; photoId: string }[] | null>;
         /** 状态和签名 (0.9.35): a person's own key → what they set (merged; null takes it away) */ statusOf?: Record<string, { status?: string; text?: string; signature?: string } | null>;
@@ -1495,9 +1497,11 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     chatPendingBring(): { threadId: string; name: string; count: number } | null;
     chatCancelBring(): Promise<void>;
     /** Current effective story clock info (live floor detection or manual override). */
-    storyClockInfo?(): { time: string; floor: number; manual: boolean; detectedTime: string; detectedFloor: number };
-    /** Sets or clears (empty string) a per-chat manual story time override (auto-expires when next story floor provides a new time). */
-    setManualStoryTime?(value: string): { time: string; floor: number; manual: boolean; detectedTime: string; detectedFloor: number };
+    storyClockInfo?(): { time: string; floor: number; manual: boolean; locked?: boolean; snippet?: string; detectedTime: string; detectedFloor: number; detectedSnippet?: string };
+    /** Sets or clears (empty string) a per-chat manual story time override (optionally locked across new floors). */
+    setManualStoryTime?(value: string, options?: { locked?: boolean }): { time: string; floor: number; manual: boolean; locked?: boolean; snippet?: string; detectedTime: string; detectedFloor: number; detectedSnippet?: string };
+    /** Active phone friend/block relations eligible for injection into the current story prompt. */
+    storyFriendsStatus?(): { enabled: boolean; items: Array<{ threadId: string; name: string; by: string; blocked: boolean; refused: number; reason: string; accepted: number }> };
     /** True while a reply for this chat is being generated. */
     chatTyping(threadId: string): boolean;
     /** 发送好友申请 to a contact who deleted the user: the contact decides (one model request). */
