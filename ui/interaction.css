@@ -222,6 +222,9 @@ button.chat-photo.described > .ph-art, button.chat-photo.described > .ph-cap { w
   .sp-pair { grid-template-columns:minmax(0,1fr); gap:8px }
 }
 
+/* Android WebView / kiosk file-button hit-testing */
+.list-row.file-button { display:flex }
+.file-button > input[type="file"] { z-index:1; font-size:0 }
 
 @media (prefers-reduced-motion:reduce){
   .call-aura i,.call-av .avatar,.call-lines .cl.is-new{animation:none !important;transition:none !important}

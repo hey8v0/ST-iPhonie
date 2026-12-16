@@ -610,7 +610,7 @@ export function settingsApp(ctx) {
       + syncBanner()
       + `<div class="group">${syncRows()}
           <button class="list-row" data-action="backup">${rowIco('download')}<span><strong>备份到文件</strong><small>换设备或误删时能找回</small></span>${icon('next')}</button>
-          <label class="list-row file-button">${rowIco('upload')}<span><strong>从文件恢复</strong><small>选一个 ST-iPhonie 备份文件</small></span>${icon('next')}<input type="file" data-backup-file accept=".json,application/json" aria-label="选择备份文件"></label>
+          <button type="button" class="list-row" data-action="restore-sheet">${rowIco('upload')}<span><strong>从文件恢复</strong><small>选一个 ST-iPhonie 备份文件</small></span>${icon('next')}</button>
           <button class="list-row" data-action="storage">${rowIco('layers')}<span><strong>存储空间</strong><small>${used ? '用了 ' + used + ' · ' : ''}语音缓存、清理</small></span>${icon('next')}</button></div>`
       + groupTitle('关于')
       + `<div class="group">
@@ -701,17 +701,70 @@ export function settingsApp(ctx) {
     const go = v.root.querySelector('[data-action=make-backup],[data-action=do-restore]');
     if (go) go.disabled = backup ? !canBackup() : !parts.size;
   });
-  v.on('change', '[data-backup-file]', async el => {
-    const file = el.files?.[0];
-    if (!file) return;
-    el.disabled = true;
-    try {
-      const info = await api.inspectBackup(file), sum = info.summary;
-      const parts = new Set(Object.keys(api.backupParts()).filter(key => key === 'settings' ? sum.settings : sum[key] != null));
-      restore = {file, info, parts, replace: false};
-      await render();
-    } finally { if (el.isConnected) { el.value = ''; el.disabled = false; } }
-  });
+  async function loadBackupFile(file) {
+    const info = await api.inspectBackup(file), sum = info.summary;
+    const parts = new Set(Object.keys(api.backupParts()).filter(key => key === 'settings' ? sum.settings : sum[key] != null));
+    restore = {file, info, parts, replace: false};
+    await render();
+  }
+  function openRestoreSheet() {
+    const d = ctx.dialog('从文件恢复', `<div class="group">
+        <label class="list-row file-button">${icon('upload')}<span><strong>选择备份文件</strong><small>从设备选一个 .json 备份文件</small></span>${icon('next')}<input type="file" data-backup-file aria-label="选择备份文件"></label>
+      </div>
+      <details class="tool-fold" data-group="restore-alt"><summary>其他恢复方式<small class="fold-note">点不开选文件时用</small></summary><div class="fold-body">
+        <div class="setting-row"><span class="row-text"><strong>为什么点不开选文件？${help('Fully Kiosk 等全屏/内置浏览器默认拦截网页调起系统文件选择器。\n\n· Fully Kiosk：在设置 → Web Content Settings 开启 Enable File Upload（PLUS 功能）并允许存储权限。\n· 免费版也可先在 Chrome / Edge 打开同一酒馆恢复，再开启「保存到酒馆」，回到本浏览器自动同步。\n· 或直接用下方「从酒馆目录读取」/「粘贴备份内容」恢复。')}</strong><small>Fully Kiosk 等浏览器说明</small></span></div>
+        ${field('从酒馆目录读取', input('alt-file', '', 'text', 'data-alt-file placeholder="例如 ST-iPhonie-备份.json"'), '支持大备份。把备份文件放进酒馆的 data/你的用户名/user/files/（单用户为 data/default-user/user/files/），填入文件名直接读取。')}
+        <div class="actions">${btn('alt-tavern', icon('download') + '读取酒馆目录备份', 'primary', 'data-alt-load="tavern"')}</div>
+        ${field('粘贴备份内容', textArea('alt-json', '', 'rows="4" data-alt-json placeholder="在此粘贴备份 JSON 内容…"'), '适合中小备份。用文件管理器或记事本打开 .json 文件，全选复制后贴在下面。')}
+        <div class="actions">${btn('alt-paste', icon('file') + '解析粘贴的内容', 'secondary', 'data-alt-load="paste"')}</div>
+      </div></details>`);
+    d.body.addEventListener('change', async e => {
+      const el = e.target.closest?.('[data-backup-file]');
+      const file = el?.files?.[0];
+      if (!file) return;
+      el.disabled = true;
+      try {
+        await loadBackupFile(file);
+        d.close();
+      } catch (error) { ctx.notify(error.message, {error: true}); }
+      finally { if (el.isConnected) { el.value = ''; el.disabled = false; } }
+    });
+    d.body.addEventListener('click', async e => {
+      const b = e.target.closest('button[data-alt-load]');
+      if (!b || b.disabled) return;
+      const mode = b.dataset.altLoad;
+      try {
+        await v.busy(b, async () => {
+          if (mode === 'tavern') {
+            const rawName = String(d.body.querySelector('[data-alt-file]')?.value || '').trim();
+            if (!rawName) throw Error('先填写放在酒馆 files 目录里的备份文件名');
+            if (/[\\/]|\.\./.test(rawName)) throw Error('只填文件名即可，不要带路径斜杠');
+            const fetcher = ctx.win?.fetch?.bind(ctx.win) || globalThis.fetch;
+            if (typeof fetcher !== 'function') throw Error('当前环境不支持读取酒馆文件');
+            const candidates = /\.json$/i.test(rawName) ? [rawName] : [rawName, rawName + '.json'];
+            let res = null;
+            for (const name of candidates) {
+              const r = await fetcher('/user/files/' + encodeURIComponent(name), {cache: 'no-store'});
+              if (r.ok) { res = r; break; }
+              if (r.status !== 404) throw Error(`读取酒馆里的 ${name} 失败（${r.status}）`);
+            }
+            if (!res) throw Error(`在酒馆 user/files 里没找到「${rawName}」，请确认文件已放进去且名字完全一致`);
+            const blob = await res.blob();
+            await loadBackupFile(blob);
+            d.close();
+            return;
+          }
+          if (mode === 'paste') {
+            const text = String(d.body.querySelector('[data-alt-json]')?.value || '').trim();
+            if (!text) throw Error('先粘贴备份文件里的 JSON 内容');
+            const BlobCtor = globalThis.Blob || ctx.win?.Blob;
+            await loadBackupFile(new BlobCtor([text], {type: 'application/json'}));
+            d.close();
+          }
+        });
+      } catch (error) { ctx.notify(error.message, {error: true}); }
+    });
+  }
   v.on('change', '[data-personal-file]', async el => {
     const file = el.files?.[0], target = appearance;
     if (!file || !target) return;
@@ -796,6 +849,7 @@ export function settingsApp(ctx) {
         break;
       }
       case 'backup': backup = {parts: new Set(Object.keys(api.backupParts()).filter(part => part !== 'keys')), password: '', again: ''}; await render(); break;
+      case 'restore-sheet': openRestoreSheet(); break;
       case 'sync-quick-enable':
         api.saveSync({enabled: true, phoneAppearance: true, hintDismissed: true});
         await render();

@@ -664,11 +664,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   }
 
   /**
-   * Non-destructively cleans up raw <i-img> tags or unexpanded PUA marks that leaked into .mes_text
-   * when a third-party optimizer/beautifier bypassed or cut off SillyTavern's messageFormatter hooks.
+   * Non-destructively cleans up raw <i-img> tags, unexpanded PUA marks, or DOMPurify-stripped
+   * tagless picture blocks that leaked into .mes_text when a third-party optimizer/beautifier
+   * or legacy ST (<1.19) rendered raw text without our formatter hooks.
    * Never touches <iframe> or calls updateMessageBlock.
    */
-  function scrubLeakedPictureDom(mesText, tags, {externalOnly = false, passive = false} = {}) {
+  function scrubLeakedPictureDom(mesText, tags, {externalOnly = false, passive = false, rawMessage = ''} = {}) {
     if (!mesText || !tags.length) return false;
     const doc = mesText.ownerDocument || globalThis.document;
     let scrubbed = false;
@@ -686,7 +687,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     };
 
     // Pass A: browser-parsed raw <i-img> elements inside .mes_text.
-    const rawEls = [...mesText.querySelectorAll('i-img')].filter(el => !el.closest('pre,code,textarea,[data-sttts-pic]'));
+    const rawEls = [...mesText.querySelectorAll('i-img')].filter(el => !el.closest('pre,code,textarea,.TH-render,[data-sttts-pic]'));
     if (rawEls.length) {
       const used = inlineMounted();
       rawEls.forEach((rawEl, idx) => {
@@ -702,7 +703,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     }
 
     // Pass B: text nodes with stray PUA marks or HTML-escaped <i-img>/<img> blocks.
-    const skipTag = el => !el || !!el.closest?.('script,style,pre,code,textarea,[data-sttts-pic]');
+    const skipTag = el => !el || !!el.closest?.('script,style,pre,code,textarea,.TH-render,[data-sttts-pic]');
     const textNodes = [];
     if (typeof doc.createTreeWalker === 'function') {
       const walker = doc.createTreeWalker(mesText, 4);
@@ -774,7 +775,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
 
     // Pass C: multi-line leaked <i-img>…</i-img> split by <br> inside a leaf <p>/<div>/<span>.
     const leafCandidates = [...mesText.querySelectorAll('p,div,span')].filter(el => {
-      if (skipTag(el) || el.querySelector('iframe,pre,code,textarea,button,input,video,audio,canvas,[data-sttts-pic]')) return false;
+      if (skipTag(el) || el.querySelector('iframe,pre,code,textarea,button,input,video,audio,canvas,.TH-render,[data-sttts-pic]')) return false;
       const t = el.textContent || '';
       return /<(?:i-img|img)\b/i.test(t) && !/\bsrc\s*=/i.test(t);
     });
@@ -818,6 +819,135 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         scrubbed = true;
       }
     }
+
+    // Pass D: DOMPurify-stripped tagless picture blocks (ST strips unknown <i-img> tags while keeping their inner
+    // text lines such as "画幅：竖 / 场景：... / 角色：..." inside <p>/<div> or across consecutive sibling <p>s).
+    const usedD = inlineMounted();
+    const normPicText = s => String(s || '')
+      .replace(/\r\n?/g, '\n')
+      .replace(/[\u200B-\u200D\uFEFF\uE000-\uF8FF]/g, '')
+      .replace(/[*_`~]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const stripHtmlText = html => String(html || '')
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;/gi, "'");
+    const taglessTargets = tags
+      .filter(t => externalOnly || passive || !usedD.has(t.hash))
+      .map(tag => {
+        let body = typeof tag.body === 'string' ? tag.body : '';
+        if (!body && rawMessage && Number.isInteger(tag.start) && Number.isInteger(tag.end) && tag.end > tag.start) {
+          const seg = String(rawMessage).slice(tag.start, tag.end);
+          const inner = seg.replace(/^(?:<|&lt;)(?:i-img|img)\b[^<>]*(?:>|&gt;)/i, '').replace(/(?:<|&lt;)\/(?:i-img|img)\s*(?:>|&gt;)$/i, '').trim();
+          if (inner && inner !== seg.trim()) body = inner;
+        }
+        const norm = normPicText(body);
+        const structured = Boolean(tag.spec) || /(?:画幅|尺寸|场景|基础|描述|角色|人物)\s*[:：]/.test(body);
+        return norm.length >= (structured ? 10 : 24) ? {tag, norm} : null;
+      })
+      .filter(Boolean);
+
+    if (taglessTargets.length) {
+      const hasForbidden = el => !!el.querySelector?.('iframe,pre,code,textarea,button,input,video,audio,canvas,script,style,.TH-render,[data-sttts-pic]');
+      const isSimpleBlock = el => !skipTag(el) && !hasForbidden(el);
+      const blockNorm = el => normPicText(stripHtmlText(el.innerHTML));
+      const replaceOrDrop = (nodes, tag) => {
+        const first = nodes[0];
+        if (!externalOnly && !passive && !usedD.has(tag.hash)) {
+          usedD.add(tag.hash);
+          first.replaceWith(makePicSpan(doc, tag));
+        } else {
+          first.remove();
+        }
+        for (let i = 1; i < nodes.length; i++) nodes[i].remove();
+      };
+      for (const target of taglessTargets) {
+        const blocks = [...mesText.querySelectorAll('p,div,span,blockquote')].filter(isSimpleBlock);
+        let matched = false;
+        // D1: exact leaf block match (innermost matching block first).
+        const exactHits = blocks.filter(el => blockNorm(el) === target.norm);
+        for (const el of exactHits) {
+          if (!el.isConnected) continue;
+          if (exactHits.some(other => other !== el && other.isConnected && el.contains(other))) continue;
+          replaceOrDrop([el], target.tag);
+          scrubbed = true;
+          matched = true;
+          break;
+        }
+        if (matched) continue;
+
+        // D2: consecutive sibling blocks (e.g. blank lines inside <i-img> split by Showdown into multiple <p>s).
+        for (const el of blocks) {
+          if (!el.isConnected) continue;
+          const t0 = blockNorm(el);
+          if (!t0 || !target.norm.startsWith(t0)) continue;
+          const run = [el];
+          let joined = t0, cur = el.nextElementSibling, steps = 0;
+          while (cur && steps < 12 && joined.length < target.norm.length) {
+            steps++;
+            if (!isSimpleBlock(cur)) break;
+            const part = blockNorm(cur);
+            run.push(cur);
+            if (part) joined = joined + ' ' + part;
+            if (joined === target.norm) {
+              replaceOrDrop(run, target.tag);
+              scrubbed = true;
+              matched = true;
+              break;
+            }
+            if (!target.norm.startsWith(joined)) break;
+            cur = cur.nextElementSibling;
+          }
+          if (matched) break;
+        }
+        if (matched) continue;
+
+        // D3: prose + leaked tagless lines mixed inside the same <p>/<div> separated by <br>.
+        const mixedHits = blocks.filter(el =>
+          el.isConnected && !el.querySelector('p,div,blockquote,table,ul,ol') && blockNorm(el).includes(target.norm)
+        );
+        for (const el of mixedHits) {
+          if (!el.isConnected) continue;
+          if (mixedHits.some(other => other !== el && other.isConnected && el.contains(other))) continue;
+          const lines = el.innerHTML.split(/<br\s*\/?>|\r?\n/i);
+          let foundRange = null;
+          for (let i = 0; i < lines.length && !foundRange; i++) {
+            const firstNorm = normPicText(stripHtmlText(lines[i]));
+            if (!firstNorm || !target.norm.startsWith(firstNorm)) continue;
+            let acc = firstNorm;
+            if (acc === target.norm) { foundRange = [i, i]; break; }
+            for (let j = i + 1; j < lines.length; j++) {
+              const part = normPicText(stripHtmlText(lines[j]));
+              if (part) acc = acc + ' ' + part;
+              if (acc === target.norm) { foundRange = [i, j]; break; }
+              if (!target.norm.startsWith(acc)) break;
+            }
+          }
+          if (!foundRange) continue;
+          const [from, to] = foundRange;
+          const kept = [...lines.slice(0, from), ...lines.slice(to + 1)];
+          const keptPlain = normPicText(stripHtmlText(kept.join('\n')));
+          if (!keptPlain) {
+            replaceOrDrop([el], target.tag);
+          } else {
+            el.innerHTML = kept.join('<br>').replace(/^(?:<br>\s*)+|(?:<br>\s*)+$/gi, '');
+            if (!externalOnly && !passive && !usedD.has(target.tag.hash)) {
+              usedD.add(target.tag.hash);
+              if (from === 0) el.before(makePicSpan(doc, target.tag));
+              else el.after(makePicSpan(doc, target.tag));
+            }
+          }
+          scrubbed = true;
+          break;
+        }
+      }
+    }
     return scrubbed;
   }
 
@@ -838,7 +968,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     }
     const doc = element.ownerDocument || globalThis.document;
     if (passive) {
-      const done = wanted.map(tag => ({tag, pic: shown(message, tag.hash)})).filter(x => x.pic?.url);
+      const plainUrls = forceAll ? new Set() : new Set(
+        [...inlineRoot.querySelectorAll('img[data-sttts-plain]')]
+          .filter(n => !n.closest?.('[data-sttts-owned="pic-gallery"]'))
+          .map(n => n.getAttribute('src') || '')
+      );
+      const done = wanted.map(tag => ({tag, pic: shown(message, tag.hash)})).filter(x => x.pic?.url && !plainUrls.has(x.pic.url));
       if (!done.length) { existing?.remove(); return false; }
       const gallery = existing || doc.createElement('div');
       gallery.className = 'sttts-pic-gallery';
@@ -897,8 +1032,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         continue;
       }
       const allowExt = compatGallery || Boolean(allowExternal?.(id, element));
-      const canScrub = !isEditing?.(element) && !isLive?.(id);
-      const scrubbed = canScrub && mesText ? scrubLeakedPictureDom(mesText, tags, {externalOnly: allowExt, passive}) : false;
+      const canScrub = !isEditing?.(element) && !isLive?.(id, element);
+      const scrubbed = canScrub && mesText ? scrubLeakedPictureDom(mesText, tags, {externalOnly: allowExt, passive, rawMessage: message.mes}) : false;
       const inlineRoot = mesText || element;
       const inlinePlaceholders = [...inlineRoot.querySelectorAll('[data-sttts-pic]')].filter(el => !el.closest?.('[data-sttts-owned="pic-gallery"]'));
       if (!compatGallery && !passive) {
@@ -908,12 +1043,14 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
           if (tag) fill(el, id, message, tag, {pinScroll: true});
         }
       }
-      // Avoid creating a duplicate external gallery while an inline stale placeholder is awaiting verified adoption.
+      // Avoid creating a duplicate external gallery while an inline stale placeholder is awaiting verified adoption,
+      // or while the reply is streaming / open in the editor. Otherwise any picture omitted by a third-party
+      // preset/script falls back cleanly to the floor's external gallery without touching .mes_text.
       const awaitingAdopt = !compatGallery && inlinePlaceholders.some(el => el.dataset.stttsToken !== marker);
       syncExternalGallery(element, id, message, tags, {
         passive,
         forceAll: compatGallery,
-        allowMissing: !awaitingAdopt && (allowExt || scrubbed),
+        allowMissing: !awaitingAdopt && canScrub && (allowExt || scrubbed || Boolean(mesText)),
       });
     }
   }

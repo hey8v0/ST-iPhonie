@@ -4,7 +4,9 @@ import {createSelectionDraw} from './host-selection.js';
 export function createStoryTools({doc = document, hidden, selectionEnabled = () => true, collectEnabled = () => true, entry = () => true, message, valid, selectionMessage = message, selectionValid = valid, wave, actions, notice, narration = () => ({})}) {
  let menu = null, anchor = null, hold = null, suppress = null;
  const win = doc.defaultView;
- const selection=createSelectionDraw({doc,hidden,drawEnabled:selectionEnabled,collectEnabled,message:selectionMessage,valid:selectionValid,scope:narration,draw:actions.drawSelection,collect:actions.collectSelection,notice});
+ // Floating text-selection actions (生图 / 收录) do not inject inline buttons into message DOM and each has its own
+ // independent toggle (draw.selectionDraw / general.selectionCollect), so hideStoryWaves must not hide 生图 behind 收录.
+ const selection=createSelectionDraw({doc,hidden:()=>false,drawEnabled:selectionEnabled,collectEnabled,message:selectionMessage,valid:selectionValid,scope:narration,draw:actions.drawSelection,collect:actions.collectSelection,notice});
  function close() { menu?.remove(); menu = null; anchor = null; }
  function cancel() { if (hold) win.clearTimeout(hold.timer); hold = null; }
  function makeItem(label, action, opts = {}) {

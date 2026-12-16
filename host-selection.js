@@ -13,6 +13,8 @@ const compact = (doc, text) => {
     .replace(/^[ \t]*(?:>+|#{1,6}|[-+*]|\d+[.)])[ \t]+/gm,'')
     .replace(/[“”]/g,'"')
     .replace(/[‘’]/g,"'")
+    .replace(/\.{3,}|…+/g,'…')
+    .replace(/—+|--+/g,'—')
     .replace(/[\s*_~`]+/g,'');
 };
 const blankKeepLines = s => s.replace(/[^\r\n]/g, ' ');
@@ -49,13 +51,22 @@ function foldedTarget(doc, snap, panel, text, scope) {
 
 // Fallback mask for manual user selection when storyScope hid the selected text (e.g., inside <time>, outside <content>,
 // or caught by an unclosed status tag). Still strictly excludes comments, code fences, thinking chains, styles/scripts, and plugin tags.
-function manualFallbackMask(raw, {excludeDetails = true} = {}) {
+function manualFallbackMask(raw, {excludeDetails = true, keepVoiceText = false} = {}) {
   const text = String(raw ?? ''), ranges = [];
   const addRe = re => { for (const m of text.matchAll(re)) ranges.push([m.index, m.index + m[0].length]); };
   addRe(/<!--[\s\S]*?(?:-->|$)/g);
   addRe(/```[\s\S]*?(?:```|$)/g);
   addRe(/<(?:i-img|img)(?=[\s/>])[^<>]*>[^<]*<\/(?:i-img|img)\s*>|<(?:i-img|img)(?=[\s/>])[^<>]*\/?>/gi);
-  addRe(/<(?:i-tts|tts)(?=[\s/>])[^>]*>[\s\S]*?<\/(?:i-tts|tts)\s*>/gi);
+  if (keepVoiceText) {
+    for (const m of text.matchAll(/(<(?:i-tts|tts)(?=[\s/>])[^>]*>)([\s\S]*?)(<\/(?:i-tts|tts)\s*>)/gi)) {
+      const openEnd = m.index + m[1].length, body = m[2], closeStart = openEnd + body.length;
+      const sep = Math.max(body.lastIndexOf('|'), body.lastIndexOf('｜'));
+      ranges.push([m.index, sep >= 0 ? openEnd + sep + 1 : openEnd]);
+      ranges.push([closeStart, m.index + m[0].length]);
+    }
+  } else {
+    addRe(/<(?:i-tts|tts)(?=[\s/>])[^>]*>[\s\S]*?<\/(?:i-tts|tts)\s*>/gi);
+  }
   addRe(/<(?:think_nya|report_nya)~?(?=[\s>/])[^>]*>[\s\S]*?(?:<\/(?:think_nya|report_nya)~?\s*>(?:\s*<!--\s*<\/think>\s*-->)?|$)/gi);
   addRe(/<think(?=[\s>/])[^>]*>[\s\S]*?(?:<\/think\s*>|<!--\s*<\/think>\s*-->|(?=<(?:think_nya|report_nya)~?(?:[\s>/]|$))|$)/gi);
   addRe(/<(thinking|reasoning|thought|analysis|style|script|sfx|ambience|bgm|outfit|bbi_image)(?=[\s>/])[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi);
@@ -72,12 +83,14 @@ function manualFallbackMask(raw, {excludeDetails = true} = {}) {
   return masked + text.slice(at);
 }
 
-function lineParagraphs(masked) {
+function lineParagraphs(masked, raw = masked) {
   const out = [];
+  const rawLines = String(raw ?? masked).split('\n');
   let offset = 0;
-  for (const line of masked.split('\n')) {
+  for (const [i, line] of masked.split('\n').entries()) {
     const clean = line.replace(/<[^>]+>/g, '').trim();
-    if (clean) out.push({end: offset + line.trimEnd().length});
+    const rawLine = rawLines[i] ?? line;
+    if (clean) out.push({end: offset + rawLine.trimEnd().length});
     offset += line.length + 1;
   }
   return out;
@@ -174,8 +187,13 @@ export function selectedStoryTarget(doc, snap, range, scope = {}) {
   const primary = locateInMasked(doc, snap, primaryMasked, paragraphs(snap.raw, scope), {first, last, needle, text, scope});
   if (primary) return primary;
   const fallbackMasked = manualFallbackMask(snap.raw, {excludeDetails: !panel});
-  if (fallbackMasked === primaryMasked) return null;
-  return locateInMasked(doc, snap, fallbackMasked, lineParagraphs(fallbackMasked), {first, last, needle, text, scope});
+  if (fallbackMasked !== primaryMasked) {
+    const fallback = locateInMasked(doc, snap, fallbackMasked, lineParagraphs(fallbackMasked, snap.raw), {first, last, needle, text, scope});
+    if (fallback) return fallback;
+  }
+  if (!/<(?:i-tts|tts)(?=[\s/>])/i.test(snap.raw)) return null;
+  const voicedMasked = manualFallbackMask(snap.raw, {excludeDetails: !panel, keepVoiceText: true});
+  return locateInMasked(doc, snap, voicedMasked, lineParagraphs(voicedMasked, snap.raw), {first, last, needle, text, scope});
 }
 
 function toolbarPosition(range, win, width) {
