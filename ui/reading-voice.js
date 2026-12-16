@@ -57,6 +57,7 @@ export function createVoiceEngine({ ctx }) {
     dualVoice: false,
     dialogueVoice: '',
     speed: 1,
+    dialogueSpeed: 0, // 0 = follow narration speed
     autoNextChapter: true,
     castVoices: {}, // speakerName -> voiceId
   };
@@ -214,6 +215,15 @@ export function createVoiceEngine({ ctx }) {
     return vid;
   }
 
+  function resolveSpeedForSegment(seg, { dual = prefs.dualVoice } = {}) {
+    const base = Number(prefs.speed) || 1;
+    if (dual && seg?.kind === 'dialogue') {
+      const dlg = Number(prefs.dialogueSpeed);
+      if (Number.isFinite(dlg) && dlg > 0) return Math.max(0.5, Math.min(2, dlg));
+    }
+    return Math.max(0.5, Math.min(2, base));
+  }
+
   function voiceShortLabel(vid) {
     if (vid === 'system') return '系统朗读';
     if (vid === 'narration') return '旁白';
@@ -263,20 +273,21 @@ export function createVoiceEngine({ ctx }) {
 
   async function fetchSegmentAudio(seg, options) {
     const vid = resolveVoiceForSegment(seg, options);
+    const speed = resolveSpeedForSegment(seg, options);
     if (vid === 'system') {
-      return Promise.resolve({ blob: null, useSystemSpeech: true, rate: Number(prefs.speed) || 1, engine: 'system', free: true });
+      return Promise.resolve({ blob: null, useSystemSpeech: true, rate: speed, engine: 'system', free: true });
     }
     if (!vid.startsWith('edge:') && !authorized.has(vid)) {
       throw Error('当前角色音色不可用，请重新选择配音声线');
     }
-    const key = `${vid}|${prefs.speed}|${seg.emotion}|${seg.text}`;
+    const key = `${vid}|${speed}|${seg.emotion}|${seg.text}`;
     if (prefetchCache.has(key)) return prefetchCache.get(key);
     const input = vid.startsWith('edge:')
-      ? { text: seg.text, edgeVoice: vid.slice(5), speed: Number(prefs.speed) || 1 }
+      ? { text: seg.text, edgeVoice: vid.slice(5), speed }
       : vid === 'narration'
-        ? { text: seg.text, narration: true, emotion: seg.emotion, speed: Number(prefs.speed) || 1 }
-        : { text: seg.text, role: vid.slice(5), emotion: seg.emotion, speed: Number(prefs.speed) || 1 };
-    const job = api.synthesizeBookSpeech(input).catch(err => {
+        ? { text: seg.text, narration: true, emotion: seg.emotion, speed }
+        : { text: seg.text, role: vid.slice(5), emotion: seg.emotion, speed };
+    const job = api.synthesizeBookSpeech(input).then(res => (res && typeof res === 'object' ? { ...res, rate: speed } : res)).catch(err => {
       if (prefetchCache.get(key) === job) prefetchCache.delete(key);
       throw err;
     });
@@ -291,7 +302,7 @@ export function createVoiceEngine({ ctx }) {
   function play(res, seg, { isCurrent = () => true, onStart } = {}) {
     if (disposed || !isCurrent()) return Promise.resolve(false);
     stop();
-    const speed = Math.max(0.5, Math.min(2, Number(res.rate || prefs.speed) || 1));
+    const speed = Math.max(0.5, Math.min(2, Number(res?.rate || resolveSpeedForSegment(seg)) || 1));
     const estimate = Math.max(0.5, [...seg.text].length / (5 * speed));
     return new Promise((resolve, reject) => {
       let started = false, cleanup = () => {};
@@ -369,7 +380,8 @@ export function createVoiceEngine({ ctx }) {
         ${showDualToggle ? toggle('aloud-dual', '旁白 + 对白分声线（有声剧模式）', draft.dualVoice, '本地智能区分旁白与引号里的对话，零文字模型消耗') : ''}
         ${dual ? field('对白默认声线', select('aloud-dlg', draft.dialogueVoice, voiceSelectOptions)) : ''}
         ${castHtml}
-        ${field('朗读语速', select('aloud-speed', String(draft.speed || 1), SPEEDS))}
+        ${field(dual ? '旁白语速' : '朗读语速', select('aloud-speed', String(draft.speed || 1), SPEEDS))}
+        ${dual ? field('对白语速', select('aloud-dlg-speed', String(Number(draft.dialogueSpeed) > 0 ? draft.dialogueSpeed : 0), [['0', '跟随旁白'], ...SPEEDS])) : ''}
         ${showAutoNext ? toggle('aloud-autonext', '读完本章自动续播下一章', draft.autoNextChapter) : ''}
         <div class="actions" style="justify-content:flex-start">${btn('aloud-apply', showDualToggle ? '应用并继续听' : '应用', 'primary')}</div>
       </div>`;
@@ -382,6 +394,7 @@ export function createVoiceEngine({ ctx }) {
       else if (f === 'aloud-dual') { draft.dualVoice = e.target.checked; render(); }
       else if (f === 'aloud-dlg') { draft.dialogueVoice = e.target.value; }
       else if (f === 'aloud-speed') draft.speed = Number(e.target.value) || 1;
+      else if (f === 'aloud-dlg-speed') draft.dialogueSpeed = Number(e.target.value) || 0;
       else if (f === 'aloud-autonext') draft.autoNextChapter = e.target.checked;
       else if (f.startsWith('cast:')) {
         const who = f.slice(5);
@@ -423,7 +436,7 @@ export function createVoiceEngine({ ctx }) {
 
   return {
     prefs, savePrefs, detect: detectVoices, listOptions: listVoiceOptions,
-    resolve: resolveVoiceForSegment, label: voiceShortLabel, confirmPaid,
+    resolve: resolveVoiceForSegment, resolveSpeed: resolveSpeedForSegment, label: voiceShortLabel, confirmPaid,
     fetch: fetchSegmentAudio, clearCache: clearPrefetch, play, stop, unlock,
     openSettings, dispose, notify: (...args) => ctx.notify(...args),
   };

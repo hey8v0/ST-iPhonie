@@ -196,11 +196,56 @@ export async function registerProxyModule(router, ctx) {
     res.end(buf);
   });
 
+  // 5. Frame-friendly web browse proxy (strips X-Frame-Options/CSP for public pages & bridges link clicks via postMessage)
+  const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1';
+  const escAttr = s => String(s || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const rewriteBrowseHtml = (html, finalUrl) => {
+    const cleaned = String(html || '')
+      .replace(/<meta\b[^>]*http-equiv\s*=\s*["']?(?:content-security-policy|x-frame-options)["']?[^>]*>/gi, '')
+      .replace(/<base\b[^>]*>/gi, '');
+    const bridge = `<base href="${escAttr(finalUrl)}"><script>(function(){var BASE=${JSON.stringify(finalUrl)};function send(p){try{window.parent&&window.parent!==window&&window.parent.postMessage(p,'*');}catch(e){}}window.addEventListener('DOMContentLoaded',function(){send({type:'stip-browse-meta',title:document.title||'',url:BASE});});document.addEventListener('click',function(e){var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a)return;var raw=a.getAttribute('href')||'';if(!raw||raw[0]==='#'||/^javascript:/i.test(raw))return;try{var u=new URL(a.href,BASE);if(u.protocol==='http:'||u.protocol==='https:'){e.preventDefault();send({type:'stip-browse-nav',url:u.href,title:(a.textContent||'').trim().slice(0,120)});}}catch(err){}},true);document.addEventListener('submit',function(e){var f=e.target;if(!f||String(f.method||'get').toLowerCase()!=='get')return;try{var u=new URL(f.getAttribute('action')||BASE,BASE);var fd=new FormData(f);fd.forEach(function(v,k){if(typeof v==='string')u.searchParams.set(k,v);});if(u.protocol==='http:'||u.protocol==='https:'){e.preventDefault();send({type:'stip-browse-nav',url:u.href,title:''});}}catch(err){}},true);})();</script>`;
+    if (/<head\b[^>]*>/i.test(cleaned)) return cleaned.replace(/<head\b[^>]*>/i, m => m + bridge);
+    if (/<html\b[^>]*>/i.test(cleaned)) return cleaned.replace(/<html\b[^>]*>/i, m => m + '<head>' + bridge + '</head>');
+    return `<!doctype html><html><head><meta charset="utf-8">${bridge}</head><body>${cleaned}</body></html>`;
+  };
+
+  router.get('/browse', async ({ query, res }) => {
+    const target = assertPublicUrl(query.url);
+    const ua = query.desktop === '1' ? DEFAULT_UA : MOBILE_UA;
+    const upstream = await fetchWithTimeout(target.href, {
+      method: 'GET',
+      redirect: 'follow',
+      headers: {
+        'User-Agent': ua,
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+      },
+    }, 14000, ctx.fetcher);
+    const finalUrl = upstream.url || target.href;
+    const ct = upstream.headers.get('content-type') || 'text/html; charset=utf-8';
+    const raw = new Uint8Array(await upstream.arrayBuffer());
+    const sliced = raw.byteLength > MAX_FETCH_BYTES * 2 ? raw.subarray(0, MAX_FETCH_BYTES * 2) : raw;
+    res.statusCode = upstream.status || 200;
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    if (/text\/html|application\/xhtml/i.test(ct)) {
+      const html = rewriteBrowseHtml(decodeText(sliced, ct), finalUrl);
+      const out = Buffer.from(html, 'utf8');
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.setHeader('Content-Length', String(out.byteLength));
+      res.end(out);
+      return;
+    }
+    res.setHeader('Content-Type', ct);
+    res.setHeader('Content-Length', String(sliced.byteLength));
+    res.end(Buffer.from(sliced));
+  });
+
   return {
     id: 'proxy',
     name: '安全代理、防盗链与搜索',
-    version: '1.0.0',
+    version: '1.1.0',
     mountPath: 'proxy',
-    capabilities: ['proxy', 'proxy.image', 'proxy.fetch', 'proxy.search', 'proxy.forward'],
+    capabilities: ['proxy', 'proxy.image', 'proxy.fetch', 'proxy.search', 'proxy.forward', 'proxy.browse'],
   };
 }

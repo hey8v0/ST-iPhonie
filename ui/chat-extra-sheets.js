@@ -332,13 +332,108 @@ export function createExtraSheets(h) {
   function callLog(m) {
     const thread = getThread();
     const name = m.from === 'me' ? thread.members[0] : m.from, who = l => l.from === 'me' ? '你' : l.from;
-    const said = m.lines?.length ? `<div class="call-log">${m.lines.map(l => `<p><b>${esc(who(l))}：</b>${esc(l.translation || l.text)}</p>`).join('')}</div>` : '';
+    const lines = Array.isArray(m.lines) ? m.lines : [];
+    const said = lines.length ? `<div class="call-log">${lines.map((l, i) => `<p data-call-idx="${i}"><b>${esc(who(l))}：</b>${esc(l.translation || l.text)}</p>`).join('')}</div>` : '';
     const mail = m.voicemail?.length ? `<p class="help-copy"><b>语音留言：</b>${esc(m.voicemail.map(l => l.translation || l.text).join(' '))}</p>` : '';
-    const d = sheet(callSummary(m), `${said || mail ? '' : '<p class="help-copy">这通电话没有说话内容。</p>'}${mail}${said}
-      <div class="actions">${m.voicemail?.length && ctx.routeFor(name)?.voice ? btn('call-mail', icon('play', true) + '听留言', 'secondary') : ''}${api.callDial ? btn('call-back', icon('phone') + '回拨', 'primary') : ''}</div>`, {
-      'call-mail': () => api.speak(m.voicemail.map(l => ({role: name, text: l.text, translation: l.translation, emotion: l.emotion}))),
-      'call-back': async () => { d.close(); await api.callDial(name); }
+    let replayToken = 0, replaying = false, pauseTimer = 0;
+
+    const setHighlight = idx => {
+      if (!d.live) return;
+      for (const el of d.body.querySelectorAll('.call-log p[data-call-idx]')) {
+        const on = Number(el.dataset.callIdx) === idx;
+        el.classList.toggle('is-playing', on);
+        if (on) el.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+      }
+    };
+    const paintReplayBtn = () => {
+      if (!d.live) return;
+      const b = d.body.querySelector('[data-action=call-replay]');
+      if (!b) return;
+      b.innerHTML = replaying ? `${icon('stop', true)}停止` : `${icon('play', true)}回放`;
+      b.setAttribute('aria-pressed', String(replaying));
+    };
+    const stopReplay = ({ stopPlayer = true } = {}) => {
+      replayToken++;
+      replaying = false;
+      ctx.win.clearTimeout(pauseTimer);
+      pauseTimer = 0;
+      setHighlight(-1);
+      paintReplayBtn();
+      if (stopPlayer) {
+        try { api.stop?.(); } catch {}
+      }
+    };
+    const waitMs = (ms, token) => new Promise(resolve => {
+      pauseTimer = ctx.win.setTimeout(() => { pauseTimer = 0; resolve(token === replayToken && d.live); }, ms);
     });
+    const startReplay = async (startIdx = 0) => {
+      if (!lines.length) return;
+      const token = ++replayToken;
+      replaying = true;
+      paintReplayBtn();
+      const slice = lines.slice(startIdx);
+      const effect = api.getState?.().calls?.effect === false ? '' : 'phone';
+      const voicedLines = slice
+        .filter(l => l.from !== 'me' && l.text && ctx.routeFor(l.from || name)?.voice)
+        .map(l => ({ role: l.from || name, text: l.text, translation: l.translation || '', emotion: l.emotion || 'calm' }));
+      let allowSynth = true;
+      if (voicedLines.length && typeof api.voiceCacheStats === 'function') {
+        const stats = await api.voiceCacheStats(voicedLines).catch(() => null);
+        if (token !== replayToken || !d.live) return;
+        if (stats && stats.paidUncached > 0) {
+          const msg = stats.cached > 0
+            ? `这通电话有 ${stats.cached} 句可以直接走本地缓存（不扣费），另外 ${stats.paidUncached} 句缓存已清理或未合成，回放会重新合成这部分语音。\n\n是否继续回放？`
+            : `这通电话有 ${stats.paidUncached} 句需要重新合成语音（缓存未命中），会按字数消耗语音额度。\n\n是否继续回放？`;
+          const ok = await ctx.confirm('重新合成通话语音？', msg, { ok: '继续回放', cancel: '取消', over: true });
+          if (token !== replayToken || !d.live) return;
+          if (!ok) {
+            stopReplay({ stopPlayer: false });
+            return;
+          }
+        }
+      }
+      try {
+        for (let i = startIdx; i < lines.length; i++) {
+          if (token !== replayToken || !d.live) return;
+          const l = lines[i];
+          setHighlight(i);
+          const speaker = l.from === 'me' ? '' : (l.from || name);
+          const hasVoice = Boolean(speaker && l.text && ctx.routeFor(speaker)?.voice);
+          if (l.from === 'me' || !hasVoice || !allowSynth) {
+            // User's own lines (or unvoiced lines): display highlighted text with a short natural pause, no TTS.
+            const chars = String(l.translation || l.text || '').length;
+            const ms = Math.max(950, Math.min(2200, 680 + chars * 48));
+            if (!await waitMs(ms, token)) return;
+          } else {
+            try {
+              await api.speak({ role: speaker, text: l.text, translation: l.translation || '', emotion: l.emotion || 'calm', effect });
+            } catch (err) {
+              if (token !== replayToken || !d.live) return;
+              ctx.notify(err?.message || '语音播放失败，已停止回放', { error: true });
+              stopReplay({ stopPlayer: false });
+              return;
+            }
+            if (token !== replayToken || !d.live) return;
+            if (!await waitMs(220, token)) return;
+          }
+        }
+      } finally {
+        if (token === replayToken) stopReplay({ stopPlayer: false });
+      }
+    };
+
+    const d = sheet(callSummary(m), `${said || mail ? '' : '<p class="help-copy">这通电话没有说话内容。</p>'}${mail}${said}
+      <div class="actions">${lines.length ? btn('call-replay', icon('play', true) + '回放', 'secondary') : ''}${m.voicemail?.length && ctx.routeFor(name)?.voice ? btn('call-mail', icon('play', true) + '听留言', 'secondary') : ''}${api.callDial ? btn('call-back', icon('phone') + '回拨', 'primary') : ''}</div>`, {
+      'call-replay': () => { if (replaying) stopReplay(); else startReplay(0); },
+      'call-mail': () => { stopReplay({ stopPlayer: false }); api.speak(m.voicemail.map(l => ({role: name, text: l.text, translation: l.translation, emotion: l.emotion}))); },
+      'call-back': async () => { stopReplay(); d.close(); await api.callDial(name); }
+    });
+    d.body.addEventListener('click', e => {
+      const p = e.target.closest('.call-log p[data-call-idx]');
+      if (!p) return;
+      startReplay(Number(p.dataset.callIdx) || 0);
+    });
+    d.onClose(() => stopReplay());
   }
 
   return {shareSong, letterSheet, letterView, lettersSheet, outfitSheet, webSheet, forwardPicked, forwardSheet, longImage, reactionsSheet, patSuffixSheet, chatSettingsSheet, groupMembersSheet, noticeSheet, groupSettingsSheet, callLog};

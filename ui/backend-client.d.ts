@@ -1407,6 +1407,8 @@ export interface BackendFacade {
     voiceFormat(): string;
     /** Synthesizes a single Bookshelf novel read-aloud segment (Companion Edge-TTS or configured role/narration engine). */
     synthesizeBookSpeech(input: { text: string; role?: string; narration?: boolean; emotion?: string; speed?: number; edgeVoice?: string }): Promise<{ blob: Blob | null; engine: string; free: boolean; fromCache: boolean; useSystemSpeech: boolean; systemVoice?: string; rate?: number }>;
+    /** Reports how many voiced lines already hit AudioCache vs require fresh synthesis (for call replay cost notice). */
+    voiceCacheStats(lines: { role: string; text: string; translation?: string; emotion?: string }[]): Promise<{ total: number; cached: number; uncached: number; paidUncached: number }>;
 }
 
 export interface LatestMessage { id: number; lines: ParsedDialogueLine[]; }
@@ -1492,6 +1494,10 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     chatBring(threadId: string, messageIds: string[]): Promise<{ threadId: string; name: string; count: number; text: string; ids: string[]; replaced: number }>;
     chatPendingBring(): { threadId: string; name: string; count: number } | null;
     chatCancelBring(): Promise<void>;
+    /** Current effective story clock info (live floor detection or manual override). */
+    storyClockInfo?(): { time: string; floor: number; manual: boolean; detectedTime: string; detectedFloor: number };
+    /** Sets or clears (empty string) a per-chat manual story time override (auto-expires when next story floor provides a new time). */
+    setManualStoryTime?(value: string): { time: string; floor: number; manual: boolean; detectedTime: string; detectedFloor: number };
     /** True while a reply for this chat is being generated. */
     chatTyping(threadId: string): boolean;
     /** 发送好友申请 to a contact who deleted the user: the contact decides (one model request). */

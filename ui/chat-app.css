@@ -412,3 +412,5 @@ button.gift-item[data-short]{opacity:.55}
 @media (max-width:340px){
   .ai-group-wrap .actions{flex-direction:column;align-items:stretch}
 }
+.call-log p[data-call-idx]{padding:6px 10px 6px 12px;margin:3px 0;border-radius:10px;cursor:pointer;transition:background .2s ease}
+.call-log p[data-call-idx].is-playing{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent-btn)}

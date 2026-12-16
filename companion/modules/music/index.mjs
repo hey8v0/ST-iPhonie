@@ -210,15 +210,40 @@ export async function registerMusicModule(router, ctx) {
         try { return await a.recommendPlaylists(); } catch { return []; }
       }),
     );
-    ok(json, { playlists: withGroupMeta(lists.flat()) });
+    ok(json, withGroupMeta(lists.flat()));
   });
 
-  router.get('/api/v1/playlist/categories', ({ json }) => {
-    ok(json, []);
+  let cachedCategories = null;
+  router.get('/api/v1/playlist/categories', async ({ query, json }) => {
+    const picked = parseSourcesParam(query.sources, allIds);
+    const key = picked.join(',');
+    if (cachedCategories && cachedCategories.key === key && Date.now() - cachedCategories.at < 30 * 60 * 1000) {
+      return ok(json, cachedCategories.data);
+    }
+    const entries = await Promise.all(
+      picked.map(async id => {
+        const a = adapters.get(id);
+        if (!a || typeof a.playlistCategories !== 'function') return null;
+        try {
+          const categories = await a.playlistCategories();
+          return Array.isArray(categories) && categories.length ? { source: id, categories } : null;
+        } catch { return null; }
+      }),
+    );
+    const data = entries.filter(Boolean);
+    if (data.length) cachedCategories = { key, at: Date.now(), data };
+    ok(json, data);
   });
 
-  router.get('/api/v1/playlist/category', ({ json }) => {
-    ok(json, { playlists: [] });
+  router.get('/api/v1/playlist/category', async ({ query, json }) => {
+    const source = String(query.source || 'netease').trim().toLowerCase();
+    const categoryId = String(query.category_id || query.cat || '全部').trim();
+    const page = Math.max(1, Number(query.page) || 1);
+    const limit = Math.max(6, Math.min(50, Number(query.limit) || 24));
+    const adapter = adapters.get(source);
+    if (!adapter || typeof adapter.categoryPlaylists !== 'function') return ok(json, { playlists: [] });
+    const list = await adapter.categoryPlaylists(categoryId, page, limit).catch(() => []);
+    ok(json, { playlists: withGroupMeta(list) });
   });
 
   return {

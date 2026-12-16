@@ -222,8 +222,10 @@ function cachedStoryTimeForObject(obj, text) {
     return time;
 }
 
-export function resolveFloorStoryTime(state, floor, chat = []) {
+export function resolveFloorStoryTime(state, floor, chat = [], { isSummaryValid = null } = {}) {
     if (!Number.isInteger(floor) || floor < 0) return '';
+    const hasChat = Array.isArray(chat) && chat.length > 0;
+    if (hasChat && floor >= chat.length) return '';
     const msg = Array.isArray(chat) ? chat[floor] : null;
     if (msg?.mes) {
         const fromMsg = cachedStoryTimeForObject(msg, msg.mes);
@@ -231,6 +233,14 @@ export function resolveFloorStoryTime(state, floor, chat = []) {
     }
     const coversFloor = item => {
         if (!item) return false;
+        if (hasChat) {
+            if (Array.isArray(item.sourceMessageIds) && item.sourceMessageIds.some(id => Number.isInteger(Number(id)) && Number(id) >= chat.length)) return false;
+            const endNum = Number(item.sourceEnd);
+            if (Number.isInteger(endNum) && endNum < Number.MAX_SAFE_INTEGER && endNum >= chat.length) return false;
+            const msgId = Number(item.messageId);
+            if (Number.isInteger(msgId) && msgId < Number.MAX_SAFE_INTEGER && msgId >= chat.length) return false;
+        }
+        if (typeof isSummaryValid === 'function' && !isSummaryValid(item)) return false;
         if (Array.isArray(item.sourceMessageIds) && item.sourceMessageIds.map(Number).includes(floor)) return true;
         if (Number.isInteger(Number(item.messageId)) && Number(item.messageId) === floor) return true;
         const s = Number(item.sourceStart), e = Number(item.sourceEnd);
@@ -252,6 +262,44 @@ export function resolveFloorStoryTime(state, floor, chat = []) {
         if (t) return t;
     }
     return '';
+}
+
+/**
+ * Resolves the effective story clock from recent live floors + optional per-chat manual override.
+ * Manual override auto-expires as soon as a newer floor (or an edited floor) provides a new detected story time.
+ */
+export function resolveStoryClock(chat = [], { floorTime = null, manual = null, onClearManual = null } = {}) {
+    const list = Array.isArray(chat) ? chat : [];
+    let detectedTime = '';
+    let detectedFloor = -1;
+    for (let i = list.length - 1, checked = 0; i >= 0 && checked < 4; i--) {
+        const m = list[i];
+        if (!m || m.is_system) continue;
+        checked++;
+        const t = String((typeof floorTime === 'function' ? floorTime(i) : (m.mes ? extractStoryTimeFromText(m.mes) : '')) || '').trim();
+        if (t) {
+            detectedTime = t;
+            detectedFloor = i;
+            break;
+        }
+    }
+    const manualText = String(manual?.text || '').trim().slice(0, 48);
+    if (manualText) {
+        const setAt = Number.isInteger(manual?.setAtFloor) ? manual.setAtFloor : -1;
+        const base = String(manual?.baselineTime || '').trim();
+        const truncated = list.length === 0 || (setAt >= 0 && setAt >= list.length);
+        const newerDetected = Boolean(detectedTime) && (
+            detectedFloor > setAt
+            || (detectedFloor >= 0 && detectedTime !== base)
+            || truncated
+        );
+        if (newerDetected || list.length === 0) {
+            onClearManual?.();
+            return { time: detectedTime, floor: detectedFloor, manual: false, detectedTime, detectedFloor };
+        }
+        return { time: manualText, floor: setAt, manual: true, detectedTime, detectedFloor };
+    }
+    return { time: detectedTime, floor: detectedFloor, manual: false, detectedTime, detectedFloor };
 }
 
 function escapeRegExp(value) {

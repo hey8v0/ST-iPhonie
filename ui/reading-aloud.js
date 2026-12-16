@@ -162,8 +162,9 @@ export function createReadingAloud({
     const sub = barEl.querySelector('[data-aloud-sub]');
     if (sub) {
       const vid = seg ? resolveVoiceForSegment(seg) : prefs.voice;
+      const spd = engine.resolveSpeed ? engine.resolveSpeed(seg) : (Number(prefs.speed) || 1);
       const modeTag = prefs.dualVoice ? '分声线 · ' : '';
-      sub.textContent = `${modeTag}${voiceShortLabel(vid)} · ${prefs.speed}× · ${segIndex + 1}/${Math.max(1, segments.length)}`;
+      sub.textContent = `${modeTag}${voiceShortLabel(vid)} · ${spd}× · ${segIndex + 1}/${Math.max(1, segments.length)}`;
     }
     const tm = barEl.querySelector('[data-aloud-timer]');
     if (tm) tm.textContent = formatSleepBadge();

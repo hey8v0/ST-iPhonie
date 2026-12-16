@@ -4513,7 +4513,42 @@ export class TTSBackend {
     speak(line) {
         const lines = (Array.isArray(line) ? line : [line]).filter(l => l?.role && l.text);
         if (!lines.length) throw Error('这条语音没有内容');
-        return this.player.start(lines.map(l => ({ role: l.role, emotion: l.emotion || 'calm', text: l.text, translation: l.translation || '', ...(l.narration ? { narration: true } : {}) })), () => !this.closed);
+        return this.player.start(lines.map(l => ({ role: l.role, emotion: l.emotion || 'calm', text: l.text, translation: l.translation || '', ...(l.narration ? { narration: true } : {}), ...(l.effect ? { effect: l.effect } : {}) })), () => !this.closed);
+    }
+    /** Reports how many voiced lines already exist in AudioCache vs require fresh synthesis (for call replay cost notice). */
+    async voiceCacheStats(lines = []) {
+        this.assertOpen();
+        const s = this.seen;
+        let total = 0, cached = 0, uncached = 0, paidUncached = 0;
+        const customUrl = String(s.connections.custom?.params?.url || '');
+        const localCustom = /^https?:\/\/(?:127\.|localhost|0\.0\.0\.0|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|\[::1\])/i.test(customUrl);
+        for (const raw of Array.isArray(lines) ? lines : []) {
+            const role = String(raw?.role || '').trim();
+            const text = String(raw?.text || '').trim();
+            if (!role || !text) continue;
+            const route = findRoute(s.routes, role);
+            const hasVoice = Boolean(
+                route?.voice?.trim()
+                || (route?.engine === 'fish' && s.connections.fish?.params?.references?.length)
+                || (route?.engine === 'mini' && s.connections.mini?.params?.timbre_weights?.length),
+            );
+            if (!route || !hasVoice) continue;
+            total++;
+            let hit = false;
+            if (s.general.cacheEnabled) {
+                try {
+                    const line = { role: route.name, emotion: String(raw?.emotion || 'calm'), text, translation: String(raw?.translation || '') };
+                    const { key } = await this.player.requestOf(line, route, s);
+                    hit = this.player.readyAudio.has(key) || Boolean(await this.cache.get(key));
+                } catch { hit = false; }
+            }
+            if (hit) cached++;
+            else {
+                uncached++;
+                if (!(route.engine === 'custom' && localCustom)) paidUncached++;
+            }
+        }
+        return { total, cached, uncached, paidUncached };
     }
     /**
      * Synthesizes a single audiobook segment into an audio Blob without interrupting chat dialogue playback.
@@ -5192,6 +5227,7 @@ export class TTSBackend {
             chatShowVersion: (id, index) => this.chatShowVersion(id, index),
             speak: line => this.speak(clone(line)), retakeVoice: line => this.retakeVoice(clone(line)), voiceFormat: () => this.voiceFormat(),
             synthesizeBookSpeech: input => this.synthesizeBookSpeech(clone(input || {})),
+            voiceCacheStats: lines => this.voiceCacheStats(clone(lines || [])),
         };
         const settings = () => this.settings;
         return Object.freeze({ apiVersion: BACKEND_API_VERSION, defaultPrompt: DEFAULT_PROMPT, get defaultFormat() { return builtinVoiceFormat(DEFAULT_FORMAT,settings().general.shortTags); },

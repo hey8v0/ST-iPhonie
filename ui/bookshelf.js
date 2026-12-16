@@ -987,10 +987,12 @@ export function bookshelfApp(ctx) {
     const view = pane.getBoundingClientRect();
     const rect = target.getBoundingClientRect();
     if (book?.settings?.mode === 'pages') {
-      const delta = Math.floor((rect.left - view.left) / Math.max(1, pane.clientWidth));
-      if (delta !== 0) {
-        page = Math.max(0, Math.min(pages - 1, page + delta));
-        content.style.transform = `translateX(${-page * pane.clientWidth}px)`;
+      const w = Math.max(1, pane.clientWidth);
+      const baseLeft = content.getBoundingClientRect().left;
+      const targetPage = Math.max(0, Math.min(pages - 1, Math.floor((rect.left - baseLeft + 2) / w)));
+      if (targetPage !== page) {
+        page = targetPage;
+        content.style.transform = `translateX(${-page * w}px)`;
         savePosition(page / Math.max(1, pages - 1), true).catch(() => {});
       }
     } else if (rect.top < view.top + 24 || rect.bottom > view.bottom - 64) {
@@ -1149,6 +1151,20 @@ export function bookshelfApp(ctx) {
     // Each block gets its number: 书摘 and notes remember where they sit by it (0.9.52).
     blocks = [...content.children];
     blocks.forEach((el, i) => { el.dataset.para = String(i); });
+    if (s.mode === 'scroll' && book.type !== 'comic') {
+      const nav = doc.createElement('div');
+      nav.className = 'reading-chapter-nav';
+      nav.dataset.readingExtra = '1';
+      const hasPrev = index > 0, hasNext = index + 1 < book.chapters.length;
+      nav.innerHTML = `<button type="button" data-ch-step="-1"${hasPrev ? '' : ' disabled'}>${icon('back')}<span>上一章</span></button><button type="button" class="is-next" data-ch-step="1"${hasNext ? '' : ' disabled'}><span>${hasNext ? '下一章' : '已是最后一章'}</span>${hasNext ? icon('next') : ''}</button>`;
+      nav.addEventListener('click', e => {
+        const b = e.target.closest('[data-ch-step]');
+        if (!b || b.disabled) return;
+        e.stopPropagation();
+        turn(Number(b.dataset.chStep)).catch(fail);
+      });
+      content.append(nav);
+    }
     for (const img of content.querySelectorAll('[data-book-image]')) { const blob = await reader.image(img.dataset.bookImage); if (token !== epoch) return; if (blob) {
         img.src=url(blob);
         if(book.type==='comic' && s.trim) {
@@ -1162,11 +1178,37 @@ export function bookshelfApp(ctx) {
     paintMarks(); showNotes();
     await new Promise(resolve => win.requestAnimationFrame(resolve)); if (token !== epoch) return;
     let laidOut = false;
+    const measurePages = () => {
+      const w = pane.clientWidth;
+      if (s.mode === 'pages') {
+        content.style.columnCount = 'auto';
+        content.style.columnGap = '0px';
+        if (w > 0) {
+          content.style.width = w + 'px';
+          content.style.columnWidth = w + 'px';
+        }
+      } else {
+        content.style.width = '';
+        content.style.columnWidth = '';
+        content.style.columnCount = '';
+        content.style.columnGap = '';
+        return 1;
+      }
+      if (w <= 0) return 1;
+      let spanWidth = content.scrollWidth;
+      if (blocks.length) {
+        const baseLeft = content.getBoundingClientRect().left;
+        const lastRight = blocks[blocks.length - 1].getBoundingClientRect().right;
+        if (Number.isFinite(lastRight - baseLeft) && lastRight > baseLeft) {
+          spanWidth = Math.max(spanWidth, Math.ceil(lastRight - baseLeft));
+        }
+      }
+      return Math.max(1, Math.ceil((spanWidth - 2) / w));
+    };
     const layout = () => {
       if (token !== epoch || leaf) return;
       const fraction = book.position.fraction;
-      content.style.width = pane.clientWidth + 'px';
-      const count = s.mode === 'pages' ? Math.max(1,Math.round(content.scrollWidth / Math.max(1,pane.clientWidth))) : 1;
+      const count = measurePages();
       const changed = !laidOut || pages !== count;
       pages = count; page = Math.round(fraction * (pages - 1));
       if (s.mode === 'pages') content.style.transform = `translateX(${-page * pane.clientWidth}px)`;
@@ -1178,7 +1220,23 @@ export function bookshelfApp(ctx) {
     if (win.ResizeObserver) { resize = new win.ResizeObserver(layout); resize.observe(pane); }
     paintRibbon();
     enableSelection(pane);
-    let start = null, swiped = false, drag = 0;
+    let start = null, swiped = false, drag = 0, touchPull = null;
+    pane.addEventListener('touchstart', e => {
+      if (s.mode !== 'scroll' || token !== epoch || e.touches.length !== 1 || e.target.closest('[data-reading-extra]')) { touchPull = null; return; }
+      const atTop = pane.scrollTop <= 2;
+      const atBottom = pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 4;
+      touchPull = (atTop || atBottom) ? { y: e.touches[0].clientY, x: e.touches[0].clientX, atTop, atBottom } : null;
+    }, { passive: true });
+    pane.addEventListener('touchend', e => {
+      if (!touchPull || s.mode !== 'scroll' || token !== epoch || !win.getSelection()?.isCollapsed) { touchPull = null; return; }
+      const t = e.changedTouches?.[0];
+      const info = touchPull; touchPull = null;
+      if (!t) return;
+      const dy = t.clientY - info.y, dx = t.clientX - info.x;
+      if (Math.abs(dy) < 64 || Math.abs(dy) < Math.abs(dx) * 1.2) return;
+      if (dy < 0 && info.atBottom && pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 6) turn(1).catch(fail);
+      else if (dy > 0 && info.atTop && pane.scrollTop <= 2) turn(-1).catch(fail);
+    }, { passive: true });
     pane.addEventListener('pointerdown', e => {
       if (token !== epoch || turning || e.target.closest('[data-reading-extra]')) return;
       activeAt = Date.now(); start = {x:e.clientX,y:e.clientY}; swiped = false; drag = 0;
@@ -1220,9 +1278,17 @@ export function bookshelfApp(ctx) {
     });
     pane.addEventListener('toggle', e => { if (e.target.matches('.reading-note-inline')) layout(); }, true);
     pane.addEventListener('keyup', e => { if (e.key === 'ArrowRight') turn(1); if (e.key === 'ArrowLeft') turn(-1); });
-    let timer = 0;
+    let timer = 0, wheelAcc = 0, wheelReset = 0;
+    const chapterEnteredAt = Date.now();
     pane.addEventListener('scroll', () => { activeAt = Date.now(); if (s.mode !== 'scroll') return; win.clearTimeout(timer); timer = win.setTimeout(() => { if (token !== epoch) return; savePosition(pane.scrollTop / Math.max(1, pane.scrollHeight - pane.clientHeight), true).catch(fail); }, 180); });
-    pane.addEventListener('wheel', e => { if (s.mode === 'scroll' && e.deltaY > 0 && pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 2) turn(1); });
+    pane.addEventListener('wheel', e => {
+      if (s.mode !== 'scroll' || e.deltaY <= 0 || Date.now() - chapterEnteredAt < 650) { wheelAcc = 0; return; }
+      if (pane.scrollTop < pane.scrollHeight - pane.clientHeight - 2) { wheelAcc = 0; return; }
+      wheelAcc += e.deltaY;
+      win.clearTimeout(wheelReset);
+      wheelReset = win.setTimeout(() => { wheelAcc = 0; }, 320);
+      if (wheelAcc >= 140) { wheelAcc = 0; turn(1); }
+    }, { passive: true });
     if (!session) session = {at: Date.now(), overall: overall()};
     activeAt = Date.now();
     if (syncAloud && aloud.isActive()) {
@@ -1299,7 +1365,20 @@ export function bookshelfApp(ctx) {
   async function turn(step) {
     if (!book || !content || turning) return;
     activeAt = Date.now();
-    const next = page + step, pane = $('.reading-page'), token = epoch;
+    const pane = $('.reading-page'), token = epoch;
+    if (book.settings.mode === 'pages' && book.type !== 'comic' && pane?.clientWidth > 0) {
+      // Guard against stale pages=1 before fonts/columns finished laying out
+      const w = pane.clientWidth;
+      let spanW = content.scrollWidth;
+      if (blocks.length) {
+        const lastRight = blocks[blocks.length - 1].getBoundingClientRect().right;
+        const baseLeft = content.getBoundingClientRect().left;
+        if (Number.isFinite(lastRight - baseLeft) && lastRight > baseLeft) spanW = Math.max(spanW, Math.ceil(lastRight - baseLeft));
+      }
+      const measured = Math.max(1, Math.ceil((spanW - 2) / w));
+      if (measured > pages) pages = measured;
+    }
+    const next = page + step;
     if (book.settings.mode === 'pages' && book.type !== 'comic' && next >= 0 && next < pages) {
       turning = true;
       try {
@@ -1319,7 +1398,8 @@ export function bookshelfApp(ctx) {
       if (index < 0 || index >= book.chapters.length) { ctx.notify(step > 0 ? '已经是最后一页' : '已经是第一页'); return; }
       const sheet = pane && paperEnabled() && paperTurn(win,pane,content,page,step);
       try {
-        await showChapter(index,step < 0 ? 1 : 0,true);
+        const nextFraction = book.settings.mode === 'scroll' ? 0 : (step < 0 ? 1 : 0);
+        await showChapter(index, nextFraction, true);
         if (sheet && epoch === token + 1 && $('.reading-page')) {
           turning = true; leaf = sheet;
           sheet.attach($('.reading-page')); await sheet.finish(true);

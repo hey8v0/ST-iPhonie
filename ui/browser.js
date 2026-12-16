@@ -5,7 +5,7 @@ import {btn, copyText, createView, esc, field, heading, input, menu, toggle} fro
 import {icon} from './icons.js';
 import {mountSwipeList, swipeRow} from './swipe-list.js';
 import {detectMediaEmbed} from '../core/web-client.js';
-import {extractBiliTarget} from '../core/companion.js';
+import {companionEndpoint, extractBiliTarget} from '../core/companion.js';
 import {publicWebUrl, sanitizeShareUrl} from '../core/web-share.js';
 import {createReaderLifecycle, highlightInReader, renderDocumentView, renderSearchView} from './browser-reader.js';
 import {createBrowserBilibili} from './browser-bilibili.js';
@@ -44,10 +44,19 @@ export function browserTarget(value, tavernHome) {
 
 const MAX_RECENT = 40;
 const MAX_BOOKMARKS = 100;
+const MAX_QUICK_SITES = 16;
 const MAX_TABS = 16;
 const TERMUX_VIEW = 'http://127.0.0.1:6089/vnc.html?autoconnect=1&resize=scale';
 const ACTION_REMOVE = {key: 'delete', label: '删除', icon: 'trash', danger: true};
 const ACTION_EDIT = {key: 'edit', label: '改名', icon: 'edit'};
+const DEFAULT_QUICK_SITES = Object.freeze([
+  {url: 'https://zh.wikipedia.org/', title: '维基百科', site: 'zh.wikipedia.org', icon: ''},
+  {url: 'https://m.baidu.com/', title: '百度', site: 'm.baidu.com', icon: ''},
+  {url: 'https://www.zhihu.com/', title: '知乎', site: 'zhihu.com', icon: ''},
+  {url: 'https://m.douban.com/', title: '豆瓣', site: 'm.douban.com', icon: ''},
+  {url: 'https://github.com/', title: 'GitHub', site: 'github.com', icon: ''},
+  {url: 'https://www.xiaohongshu.com/', title: '小红书', site: 'xiaohongshu.com', icon: ''},
+]);
 
 function currentTavernHome(win) {
   try {
@@ -86,12 +95,22 @@ function normalizeStoredSite(item) {
   };
 }
 
-function createBlankTab(entry = null) {
+function quickBadgeHtml(item) {
+  const src = String(item?.icon || '');
+  const safe = (src.length <= 4096 && /^data:image\/(?:png|jpeg|gif|webp|x-icon|vnd\.microsoft\.icon);base64,[a-z0-9+/=]+$/i.test(src))
+    || Boolean(publicWebUrl(src, {publicOnly: true}));
+  if (safe) return `<span class="browser-quick-ico" aria-hidden="true"><img src="${esc(src)}" alt="" loading="lazy"></span>`;
+  const label = String(item?.title || item?.site || '').trim();
+  const mark = label ? ([...label][0] || '').toUpperCase() : '';
+  return `<span class="browser-quick-ico" aria-hidden="true">${mark ? esc(mark) : icon('browser')}</span>`;
+}
+
+function createBlankTab(entry = null, mode = 'smart') {
   return {
     id: crypto.randomUUID(),
     entries: entry ? [entry] : [],
     index: entry ? 0 : -1,
-    mode: 'smart', // 'smart' | 'embed'
+    mode: mode === 'embed' || mode === 'proxy' ? mode : 'smart', // 'smart' | 'proxy' | 'embed'
     desktop: false,
     cache: null, // cached parsed doc or search result for current entry
   };
@@ -118,7 +137,11 @@ export function browserApp(ctx) {
 
   let recent = readJson(legacyRecentKey, []).map(normalizeStoredSite).filter(Boolean).slice(0, MAX_RECENT);
   let bookmarks = readJson(scopeKey + ':bookmarks', []).map(normalizeStoredSite).filter(Boolean).slice(0, MAX_BOOKMARKS);
-  let prefs = {autoHide: true, showTermux: false, ...readJson(scopeKey + ':prefs', {})};
+  const rawQuick = readJson(scopeKey + ':quickSites', null);
+  let quickSites = Array.isArray(rawQuick)
+    ? rawQuick.map(normalizeStoredSite).filter(Boolean).slice(0, MAX_QUICK_SITES)
+    : DEFAULT_QUICK_SITES.map(x => ({...x}));
+  let prefs = {autoHide: true, showTermux: false, preferProxy: false, ...readJson(scopeKey + ':prefs', {})};
 
   const savedSession = readJson(scopeKey + ':session', null);
   let tabs = [];
@@ -134,7 +157,7 @@ export function browserApp(ctx) {
         id: String(rawTab.id || crypto.randomUUID()),
         entries,
         index: idx,
-        mode: rawTab.mode === 'embed' ? 'embed' : 'smart',
+        mode: rawTab.mode === 'embed' || rawTab.mode === 'proxy' ? rawTab.mode : 'smart',
         desktop: rawTab.desktop === true,
         cache: null,
       });
@@ -158,7 +181,9 @@ export function browserApp(ctx) {
   let lastScrollTop = 0;
   let lastImmersiveToggle = 0;
   let biliMode = null;
+  let activeProxyFrame = null;
   let companionSnap = null;
+  const hasBrowseProxy = () => Boolean(companionSnap?.connected && companionSnap.capabilities?.includes('proxy.browse'));
   const readerLifecycle = createReaderLifecycle(win);
   const healthReady = api.companionHealth?.().then(h => {
     companionSnap = h;
@@ -241,6 +266,10 @@ export function browserApp(ctx) {
     writeJson(scopeKey + ':bookmarks', bookmarks);
   }
 
+  function saveQuickSites() {
+    writeJson(scopeKey + ':quickSites', quickSites);
+  }
+
   function savePrefs() {
     writeJson(scopeKey + ':prefs', prefs);
   }
@@ -249,10 +278,47 @@ export function browserApp(ctx) {
     return Boolean(url && bookmarks.some(b => b.url === url));
   }
 
-  function setStatus(msg = '') {
-    statusEl.textContent = msg;
-    statusEl.hidden = !msg;
+  function setStatus(msg = '', actions = []) {
+    if (!msg && !actions.length) {
+      statusEl.innerHTML = '';
+      statusEl.hidden = true;
+      return;
+    }
+    statusEl.innerHTML = `<span class="browser-status-text">${esc(msg)}</span>${actions.length
+      ? `<span class="browser-status-actions">${actions.map(a => a.href
+        ? `<a class="browser-status-btn" href="${esc(a.href)}" target="_blank" rel="noopener noreferrer">${esc(a.label)}</a>`
+        : `<button type="button" class="browser-status-btn${a.primary ? ' is-primary' : ''}" data-status-act="${esc(a.key)}">${esc(a.label)}</button>`).join('')}</span>`
+      : ''}`;
+    statusEl.hidden = false;
   }
+
+  function onProxyMessage(e) {
+    if (view.disposed || !activeProxyFrame || e.source !== activeProxyFrame.contentWindow) return;
+    const data = e.data;
+    if (!data || typeof data !== 'object') return;
+    if (data.type === 'stip-browse-meta') {
+      const entry = activeEntry();
+      const title = String(data.title || '').trim().slice(0, 140);
+      if (entry && title && entry.title !== title) {
+        entry.title = title;
+        saveRecentItem({url: entry.url, title: entry.title, site: entry.site, icon: entry.icon || ''});
+        syncChrome();
+        persistSession();
+      }
+      return;
+    }
+    if (data.type === 'stip-browse-nav') {
+      const next = webAddress(data.url);
+      if (!next) return;
+      const biliHit = extractBiliTarget(next.href);
+      if (biliHit && !biliHit.home && companionSnap?.connected && companionSnap.capabilities?.includes('bilibili')) {
+        enterBiliMode(biliHit);
+        return;
+      }
+      navigateInTab({url: next.href, title: String(data.title || '').trim().slice(0, 140)}, {mode: 'proxy'});
+    }
+  }
+  win.addEventListener('message', onProxyMessage);
 
   function setImmersive(on) {
     if (on && onHome) return;
@@ -395,6 +461,7 @@ export function browserApp(ctx) {
 
   function enterBiliMode(initialTarget = null) {
     if (loadingAbort) { loadSeq++; loadingAbort.abort(); loadingAbort = null; }
+    activeProxyFrame = null;
     disposeHomeSwipes();
     readerLifecycle.dispose();
     if (biliMode) { biliMode.dispose(); biliMode = null; }
@@ -410,6 +477,7 @@ export function browserApp(ctx) {
   function renderHome() {
     rememberScroll();
     if (loadingAbort) { loadSeq++; loadingAbort.abort(); loadingAbort = null; }
+    activeProxyFrame = null;
     disposeHomeSwipes();
     biliMode?.dispose();
     biliMode = null;
@@ -448,6 +516,16 @@ export function browserApp(ctx) {
       `<button type="button" class="browser-site-row" data-recent="${i}">${siteIconHtml(r.icon)}<span class="browser-site-text"><strong>${esc(r.title)}</strong><small>${esc(r.site)}</small></span></button>`,
       [ACTION_REMOVE], {label: r.title})).join('');
 
+    const quickTilesHtml = quickSites.map((q, i) => `<button type="button" class="browser-quick-tile" data-quick-site="${i}" title="${esc(q.url)}">
+      ${quickBadgeHtml(q)}
+      <span class="browser-quick-name">${esc(q.title)}</span>
+    </button>`).join('') + (quickSites.length < MAX_QUICK_SITES
+      ? `<button type="button" class="browser-quick-tile is-add" data-action="add-quick" aria-label="添加快捷网站">
+          <span class="browser-quick-ico" aria-hidden="true">${icon('add')}</span>
+          <span class="browser-quick-name">添加</span>
+        </button>`
+      : '');
+
     const biliReady = Boolean(companionSnap?.connected && companionSnap.capabilities?.includes('bilibili'));
     const hostBili = api.biliState?.();
     const biliEntryHtml = `<div class="browser-bili-banner">
@@ -469,6 +547,13 @@ export function browserApp(ctx) {
       ${biliEntryHtml}
       ${resumeHtml}
       ${termuxHtml}
+      <section>
+        <div class="browser-section-head">
+          <h2>快捷网站</h2>
+          <button type="button" class="browser-mini-link" data-action="manage-quick">管理</button>
+        </div>
+        <div class="browser-quick-grid" data-home-quick>${quickTilesHtml}</div>
+      </section>
       ${bookmarks.length ? `<section>
         <div class="browser-section-head"><h2>书签收藏</h2></div>
         <div class="group" data-home-bookmarks>${bmRows}</div>
@@ -544,20 +629,116 @@ export function browserApp(ctx) {
     });
   }
 
+  function editQuickSiteDialog(index = -1, {onSaved} = {}) {
+    const existing = index >= 0 ? quickSites[index] : null;
+    const d = ctx.dialog(existing ? '编辑快捷网站' : '添加快捷网站', `<div class="group pad">
+      ${field('名称', input('qs-title', existing?.title || '', 'text', 'maxlength="40" placeholder="例如：豆瓣"'))}
+      ${field('网址', input('qs-url', existing?.url || '', 'url', 'autocomplete="off" placeholder="https://example.com"'))}
+    </div><div class="actions">${btn('qs-save', '保存', 'primary')}</div>`, {over: Boolean(onSaved)});
+    d.body.addEventListener('click', e => {
+      if (!e.target.closest('[data-action=qs-save]')) return;
+      const rawUrl = d.body.querySelector('[data-field=qs-url]')?.value.trim() || '';
+      const parsed = browserTarget(rawUrl, tavernHome);
+      const nextUrl = parsed && !parsed.query ? webAddress(parsed.url) : null;
+      if (!nextUrl) { ctx.notify('请输入有效的网址（如 example.com 或 http://...）', {error: true}); return; }
+      const host = nextUrl.hostname.replace(/^www\./i, '');
+      const nextTitle = (d.body.querySelector('[data-field=qs-title]')?.value.trim() || host).slice(0, 40);
+      const item = {url: nextUrl.href, title: nextTitle, site: host, icon: existing?.icon || ''};
+      if (index >= 0) quickSites[index] = item;
+      else quickSites = [...quickSites.filter(q => q.url !== item.url), item].slice(0, MAX_QUICK_SITES);
+      saveQuickSites();
+      d.close();
+      if (onHome) renderHome();
+      onSaved?.();
+    });
+  }
+
+  function openQuickSitesManager() {
+    const d = ctx.dialog('管理快捷网站', '');
+    const paint = () => {
+      if (!d.live) return;
+      d.body.innerHTML = `${quickSites.length
+        ? `<div class="group">${quickSites.map((q, i) => `<div class="browser-quick-manage-row">
+            <div><strong>${esc(q.title)}</strong><small>${esc(q.url)}</small></div>
+            <span class="browser-quick-manage-acts">
+              ${btn('qs-edit', '编辑', 'secondary small', `data-qs-idx="${i}"`)}
+              ${btn('qs-del', '删除', 'secondary small', `data-qs-idx="${i}"`)}
+            </span>
+          </div>`).join('')}</div>`
+        : `<p class="hint">当前没有快捷网站，可添加常用网址或恢复默认。</p>`}
+      <div class="actions" style="margin-top:12px">
+        ${quickSites.length < MAX_QUICK_SITES ? btn('qs-add', '添加网站', 'primary') : ''}
+        ${btn('qs-reset', '恢复默认', 'secondary')}
+      </div>`;
+    };
+    paint();
+    d.body.addEventListener('click', e => {
+      const addBtn = e.target.closest('[data-action=qs-add]');
+      if (addBtn) { editQuickSiteDialog(-1, {onSaved: paint}); return; }
+      const resetBtn = e.target.closest('[data-action=qs-reset]');
+      if (resetBtn) {
+        quickSites = DEFAULT_QUICK_SITES.map(x => ({...x}));
+        saveQuickSites();
+        if (onHome) renderHome();
+        paint();
+        ctx.notify('已恢复默认快捷网站');
+        return;
+      }
+      const editBtn = e.target.closest('[data-action=qs-edit]');
+      if (editBtn) { editQuickSiteDialog(Number(editBtn.dataset.qsIdx), {onSaved: paint}); return; }
+      const delBtn = e.target.closest('[data-action=qs-del]');
+      if (delBtn) {
+        const idx = Number(delBtn.dataset.qsIdx);
+        if (quickSites[idx]) {
+          quickSites.splice(idx, 1);
+          saveQuickSites();
+          if (onHome) renderHome();
+          paint();
+        }
+      }
+    });
+  }
+
+  function mountProxyFrame(entry, tab) {
+    readerLifecycle.dispose();
+    const proxyUrl = companionEndpoint(api.getState().companion, '/proxy/browse', {
+      url: entry.url,
+      desktop: tab.desktop ? '1' : '0',
+    });
+    const iframe = doc.createElement('iframe');
+    iframe.title = entry.title || '伴侣原网页';
+    iframe.referrerPolicy = 'no-referrer';
+    // Strict opaque sandbox: NEVER add allow-same-origin or allow-top-navigation for third-party proxied HTML!
+    iframe.setAttribute('sandbox', 'allow-scripts allow-forms allow-popups');
+    iframe.setAttribute('allow', "fullscreen *; autoplay; camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'");
+    iframe.allowFullscreen = true;
+    iframe.dataset.stipProxy = '';
+    iframe.src = proxyUrl;
+    activeProxyFrame = iframe;
+    content.replaceChildren(iframe);
+    setStatus('伴侣原网页', [
+      {key: 'to-smart', label: '智能阅读'},
+      {key: 'open-ext', label: '外部打开', href: entry.url},
+    ]);
+  }
+
   function mountEmbedFrame(url, {allowSameOrigin = false} = {}) {
     readerLifecycle.dispose();
+    activeProxyFrame = null;
     const iframe = doc.createElement('iframe');
     iframe.title = '正在浏览的网页';
     iframe.referrerPolicy = 'no-referrer';
     const perms = ['allow-scripts', 'allow-forms', 'allow-popups'];
     const target = new URL(url);
-    if (allowSameOrigin || (tavernHome && target.href === tavernHome.href)) {
-      if (tavernHome && target.href === tavernHome.href) {
-        iframe.dataset.stipTavern = '';
-        target.searchParams.set('stip-view', 'tavern');
-      }
-      perms.push('allow-same-origin');
-    } else if (target.origin !== win.location.origin) {
+    const sameOrigin = target.origin === win.location.origin;
+    const isProxyRoute = target.pathname.includes('/proxy/browse');
+    const isTavernPage = (tavernHome && target.href === tavernHome.href)
+      || (sameOrigin && !isProxyRoute && /(?:\/|\/index\.html)$/.test(target.pathname));
+    if (isTavernPage) {
+      iframe.dataset.stipTavern = '';
+      target.searchParams.set('stip-view', 'tavern');
+    }
+    if (!isProxyRoute && (allowSameOrigin || isTavernPage || (sameOrigin && localHost(target.hostname)) || !sameOrigin)) {
       perms.push('allow-same-origin');
     }
     iframe.setAttribute('sandbox', perms.join(' '));
@@ -567,14 +748,25 @@ export function browserApp(ctx) {
     content.replaceChildren(iframe);
     if (localHost(target.hostname)) {
       if (target.protocol === 'https:' && target.port) {
-        setStatus('若提示 SSL 协议错误，请核对端口，或在「⋯」里改用 HTTP。');
+        setStatus('本地 HTTPS 可能证书不匹配', [
+          {key: 'to-http', label: '改用 HTTP', primary: true},
+          {key: 'open-ext', label: '外部打开', href: target.href},
+        ]);
       } else if (target.protocol === 'http:' && win.location.protocol === 'https:') {
-        setStatus('当前酒馆使用 HTTPS，可能无法内嵌 HTTP 页面。可在「⋯」里外部打开。');
+        setStatus('HTTPS 酒馆可能阻止内嵌 HTTP', [
+          {key: 'open-ext', label: '外部打开', href: target.href},
+        ]);
       } else {
-        setStatus('正在直连本地网页。无法显示时可在「⋯」里外部打开。');
+        setStatus('本地直连', [
+          {key: 'open-ext', label: '外部打开', href: target.href},
+        ]);
       }
     } else {
-      setStatus('正在显示原网页。若网站拒绝嵌入，可在「⋯」里切回智能阅读或外部打开。');
+      setStatus('原始内嵌 · 若白屏可切换模式', [
+        ...(hasBrowseProxy() ? [{key: 'to-proxy', label: '伴侣原网页', primary: true}] : []),
+        {key: 'to-smart', label: '智能阅读'},
+        {key: 'open-ext', label: '外部打开', href: target.href},
+      ]);
     }
   }
 
@@ -582,6 +774,7 @@ export function browserApp(ctx) {
     const seq = ++loadSeq;
     loadingAbort?.abort();
     loadingAbort = null;
+    activeProxyFrame = null;
     disposeHomeSwipes();
     biliMode?.dispose();
     biliMode = null;
@@ -609,12 +802,30 @@ export function browserApp(ctx) {
       return;
     }
 
-    // 2. Local services stay on this device. Public sites can also opt into raw mode.
-    if (!entry.query && (localHost(new URL(entry.url).hostname) || tab.mode === 'embed')) {
+    // 2. Local or same-origin services stay direct (never bypass sandbox for /proxy/browse). Public sites can opt into raw embed mode.
+    const parsedEntryUrl = !entry.query ? new URL(entry.url) : null;
+    const isLocalEntry = Boolean(parsedEntryUrl && (
+      localHost(parsedEntryUrl.hostname)
+      || (parsedEntryUrl.origin === win.location.origin && !parsedEntryUrl.pathname.includes('/proxy/browse'))
+    ));
+    if (isLocalEntry || (!entry.query && tab.mode === 'embed')) {
       syncChrome();
       mountEmbedFrame(entry.url);
       persistSession();
       return;
+    }
+
+    // 2b. Companion Web Browse Proxy mode (full original webpage via companion, bypassing X-Frame-Options)
+    if (!entry.query && tab.mode === 'proxy') {
+      if (!companionSnap) await healthReady;
+      if (seq !== loadSeq || view.disposed) return;
+      if (hasBrowseProxy()) {
+        syncChrome();
+        mountProxyFrame(entry, tab);
+        persistSession();
+        return;
+      }
+      tab.mode = 'smart';
     }
 
     // 3. Cached result on Back/Forward navigation without network re-fetch
@@ -632,7 +843,7 @@ export function browserApp(ctx) {
           onNavigate: url => navigateInTab({url}),
           onNewTab: url => { openInNewTab({url}, {background: true}); ctx.notify('已在后台新建标签页'); },
           onShare: () => shareCurrentPage(),
-          onSwitchEmbed: () => { tab.mode = 'embed'; loadActiveTab(); },
+          onSwitchEmbed: () => { tab.mode = hasBrowseProxy() ? 'proxy' : 'embed'; loadActiveTab(); },
           onFullVideo: () => setFull(true, true),
         });
       }
@@ -650,6 +861,14 @@ export function browserApp(ctx) {
     try {
       await healthReady;
       if (seq !== loadSeq || view.disposed || controller.signal.aborted) return;
+      if (!entry.query && prefs.preferProxy && tab.mode === 'smart' && hasBrowseProxy() && !detectMediaEmbed(entry.url)) {
+        loadingAbort = null;
+        tab.mode = 'proxy';
+        syncChrome();
+        mountProxyFrame(entry, tab);
+        persistSession();
+        return;
+      }
       if (entry.query) {
         const data = await api.searchWeb(entry.query, {signal: controller.signal});
         if (seq !== loadSeq || view.disposed) return;
@@ -675,7 +894,6 @@ export function browserApp(ctx) {
       } catch (fetchErr) {
         if (controller.signal.aborted) throw fetchErr;
         if (mediaHint) {
-          const u = new URL(entry.url);
           parsed = {
             url: entry.url,
             title: entry.title || `${mediaHint.siteName} 视频 (${mediaHint.videoId})`,
@@ -708,7 +926,7 @@ export function browserApp(ctx) {
         onNavigate: url => navigateInTab({url}),
         onNewTab: url => { openInNewTab({url}, {background: true}); ctx.notify('已在后台新建标签页'); },
         onShare: () => shareCurrentPage(),
-        onSwitchEmbed: () => { tab.mode = 'embed'; loadActiveTab(); },
+        onSwitchEmbed: () => { tab.mode = hasBrowseProxy() ? 'proxy' : 'embed'; loadActiveTab(); },
         onFullVideo: () => setFull(true, true),
       });
       restoreScroll(entry);
@@ -721,34 +939,38 @@ export function browserApp(ctx) {
         setStatus('已停止加载');
         return;
       }
+      const proxyAvail = !entry.query && hasBrowseProxy();
       content.innerHTML = `<div class="browser-reader">
         <div class="browser-empty-card">
           <p><strong>未能直接读取该页面</strong></p>
           <p style="margin-top:6px">${esc(error.message || '目标网站限制了内置访问。')}</p>
           <div class="browser-inline-actions">
-            ${btn('err-retry', icon('refresh') + '重试', 'primary small')}
-            ${!entry.query ? btn('err-embed', '尝试内嵌原网页', 'secondary small') : ''}
+            ${proxyAvail ? btn('err-proxy', '伴侣原网页打开', 'primary small') : ''}
+            ${btn('err-retry', icon('refresh') + '重试', proxyAvail ? 'secondary small' : 'primary small')}
+            ${!entry.query ? btn('err-embed', '尝试直连内嵌', 'secondary small') : ''}
             <a class="secondary small" href="${esc(entry.url)}" target="_blank" rel="noopener noreferrer">${icon('share')}外部浏览器打开</a>
           </div>
         </div>
       </div>`;
       content.onclick = e => {
-        if (e.target.closest('[data-action=err-retry]')) loadActiveTab({forceRefresh: true});
+        if (e.target.closest('[data-action=err-proxy]')) { tab.mode = 'proxy'; loadActiveTab(); }
+        else if (e.target.closest('[data-action=err-retry]')) loadActiveTab({forceRefresh: true});
         else if (e.target.closest('[data-action=err-embed]')) { tab.mode = 'embed'; loadActiveTab(); }
       };
     }
   }
 
-  function navigateInTab(rawEntry) {
+  function navigateInTab(rawEntry, {mode = null} = {}) {
     const entry = {
       url: rawEntry.url,
       ...(rawEntry.query ? {query: rawEntry.query} : {}),
       title: rawEntry.title || rawEntry.query || new URL(rawEntry.url).hostname.replace(/^www\./i, ''),
       site: new URL(rawEntry.url).hostname.replace(/^www\./i, ''),
     };
+    const nextMode = mode || 'smart';
     let tab = activeTab();
     if (!tab) {
-      tab = createBlankTab(entry);
+      tab = createBlankTab(entry, nextMode);
       tabs.push(tab);
       activeTabId = tab.id;
     } else {
@@ -758,7 +980,7 @@ export function browserApp(ctx) {
         if (tab.entries.length > 25) tab.entries.shift();
         tab.index = tab.entries.length - 1;
       }
-      tab.mode = 'smart';
+      tab.mode = nextMode;
       tab.cache = null;
     }
     onHome = false;
@@ -914,6 +1136,7 @@ export function browserApp(ctx) {
       if (!d.live) return;
       d.body.innerHTML = `<div class="group pad">
         ${toggle('br-autohide', '滚动时自动收起工具栏', prefs.autoHide !== false, '向下阅读网页时自动隐藏顶部地址栏和底部导航栏，向上滑动立即恢复。')}
+        ${toggle('br-prefer-proxy', '优先用伴侣原网页打开网页', prefs.preferProxy === true, '连接伴侣后端后，打开公开网站优先直接显示原网页排版；未连接伴侣时自动回到智能阅读。')}
         ${localAndroid ? toggle('br-termux', '在首页显示本机 Termux Firefox 入口', prefs.showTermux === true, '供已在 Termux 启动本机 6089 远程画面的进阶场景连接使用；平时无需开启。') : ''}
         <button type="button" class="list-row" data-action="br-web-search">
           ${icon('browser')}
@@ -926,6 +1149,7 @@ export function browserApp(ctx) {
     d.body.addEventListener('change', e => {
       const f = e.target.dataset.field;
       if (f === 'br-autohide') { prefs.autoHide = e.target.checked; savePrefs(); }
+      if (f === 'br-prefer-proxy') { prefs.preferProxy = e.target.checked; savePrefs(); }
       if (f === 'br-termux') { prefs.showTermux = e.target.checked; savePrefs(); if (onHome) renderHome(); }
     });
     d.body.addEventListener('click', e => {
@@ -982,22 +1206,35 @@ export function browserApp(ctx) {
     const starred = isBookmarked(cleanUrl);
     const target = new URL(entry.url);
     const local = localHost(target.hostname);
-    const isEmbed = local || tab.mode === 'embed';
+    const isFrame = local || tab.mode === 'embed' || tab.mode === 'proxy';
+    const proxyReady = !local && !entry.query && entry.url !== TERMUX_VIEW && hasBrowseProxy();
     const picked = await menu(ctx, entry.title || '网页菜单', [
       !entry.query && entry.url !== TERMUX_VIEW && {key: 'share', label: '分享给角色', icon: 'share', note: '发到私聊或群聊一起看'},
       !entry.query && cleanUrl && {key: 'bookmark', label: starred ? '取消书签收藏' : '加入书签收藏', icon: 'bookmark'},
       {key: 'refresh', label: '刷新页面', icon: 'refresh'},
       local && target.protocol === 'https:' && target.port && {key: 'use-http', label: '改用 HTTP 打开', note: '仅适用于可信的本地 HTTP 服务', icon: 'browser'},
-      !local && !entry.query && entry.url !== TERMUX_VIEW && {
-        key: 'toggle-mode',
-        label: isEmbed ? '切换智能阅读视图' : '切换原始内嵌网页',
-        icon: 'eye',
-        note: isEmbed ? '防白屏提取正文与视频' : '直接用 iframe 嵌入原网页',
+      proxyReady && tab.mode !== 'proxy' && {
+        key: 'mode-proxy',
+        label: '切换伴侣原网页视图',
+        icon: 'browser',
+        note: '绕过网站禁止嵌入限制，保留原站排版',
       },
-      !isEmbed && {key: 'find', label: '页内查找', icon: 'search'},
-      !entry.query && !isEmbed && {
+      !local && !entry.query && entry.url !== TERMUX_VIEW && tab.mode !== 'smart' && {
+        key: 'mode-smart',
+        label: '切换智能阅读视图',
+        icon: 'eye',
+        note: '防白屏提取正文与视频',
+      },
+      !local && !entry.query && entry.url !== TERMUX_VIEW && tab.mode !== 'embed' && {
+        key: 'mode-embed',
+        label: '尝试直连内嵌网页',
+        icon: 'eye',
+        note: '直接用 iframe 嵌入原网页',
+      },
+      !isFrame && {key: 'find', label: '页内查找', icon: 'search'},
+      !entry.query && (!isFrame || tab.mode === 'proxy') && {
         key: 'desktop',
-        label: tab.desktop ? '切换手机版排版' : '切换宽版阅读排版',
+        label: tab.desktop ? '切换手机版排版' : (tab.mode === 'proxy' ? '切换电脑版页面' : '切换宽版阅读排版'),
         icon: 'board',
       },
       {key: 'immersive', label: immersive ? '显示工具栏' : '隐藏工具栏（沉浸）', icon: 'expand'},
@@ -1012,7 +1249,9 @@ export function browserApp(ctx) {
       case 'bookmark': toggleBookmarkCurrent(); break;
       case 'refresh': await loadActiveTab({forceRefresh: true}); break;
       case 'use-http': target.protocol = 'http:'; navigateInTab({url: target.href}); break;
-      case 'toggle-mode': tab.mode = isEmbed ? 'smart' : 'embed'; await loadActiveTab(); break;
+      case 'mode-proxy': tab.mode = 'proxy'; await loadActiveTab(); break;
+      case 'mode-smart': tab.mode = 'smart'; await loadActiveTab(); break;
+      case 'mode-embed': tab.mode = 'embed'; await loadActiveTab(); break;
       case 'find':
         findBar.hidden = false;
         findInput.value = '';
@@ -1076,6 +1315,39 @@ export function browserApp(ctx) {
     return true;
   }
 
+  view.on('click', '[data-quick-site]', el => {
+    const item = quickSites[Number(el.dataset.quickSite)];
+    if (item) navigateInTab(item);
+  });
+
+  view.on('click', '[data-status-act]', el => {
+    const tab = activeTab();
+    const entry = activeEntry();
+    if (!tab || !entry) return;
+    switch (el.dataset.statusAct) {
+      case 'to-http': {
+        try {
+          const u = new URL(entry.url);
+          u.protocol = 'http:';
+          navigateInTab({url: u.href});
+        } catch {}
+        break;
+      }
+      case 'to-proxy':
+        tab.mode = 'proxy';
+        loadActiveTab();
+        break;
+      case 'to-smart':
+        tab.mode = 'smart';
+        loadActiveTab();
+        break;
+      case 'to-embed':
+        tab.mode = 'embed';
+        loadActiveTab();
+        break;
+    }
+  });
+
   view.on('click', '[data-recent]', el => {
     const item = recent[Number(el.dataset.recent)];
     if (item) navigateInTab(item);
@@ -1088,6 +1360,12 @@ export function browserApp(ctx) {
 
   view.on('click', '[data-action]', async el => {
     switch (el.dataset.action) {
+      case 'add-quick':
+        editQuickSiteDialog(-1);
+        break;
+      case 'manage-quick':
+        openQuickSitesManager();
+        break;
       case 'clear-input':
         address.value = '';
         clearBtn.hidden = true;
@@ -1174,6 +1452,8 @@ export function browserApp(ctx) {
     view.leave();
     loadingAbort?.abort();
     loadingAbort = null;
+    activeProxyFrame = null;
+    win.removeEventListener('message', onProxyMessage);
     doc.removeEventListener('fullscreenchange', onFullscreenChange);
     disposeHomeSwipes();
     biliMode?.dispose();

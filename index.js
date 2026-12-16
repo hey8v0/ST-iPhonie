@@ -50,8 +50,8 @@ import { createSongHost } from './host-song.js';
 import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
 import { createRoleExtractHost } from './host-role-extract.js';
-import { extractStoryTimeFromText } from './core/story/facts/scene-frame.js';
-const RUNTIME_VERSION='1.1.20';
+import { extractStoryTimeFromText, resolveStoryClock } from './core/story/facts/scene-frame.js';
+const RUNTIME_VERSION='1.1.21';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -59,10 +59,15 @@ let songHost=null,musicHost=null,biliPlayerHost=null,musicIsland=null,voiceIslan
 let voiceWindowMessage=null,voiceWindowTail=null;
 let dialogueMessage=null,dialogueRevision=0,speech=null,noteIsland=null,momentsWatch=null,vnHost=null,bookHost=null,storyTools=null,storyHost=null,journalHost=null,roleExtractHost=null;
  const listeners=[],prompts=new Set();
+const MANUAL_STORY_TIME_KEY='stIphonieManualStoryTime';
 const storyClock={
  floor(){const chat=context()?.chat;return Array.isArray(chat)&&chat.length?chat.length-1:-1;},
- floorTime(floor){if(!Number.isInteger(floor)||floor<0)return '';const fromStory=storyHost?.floorStoryTime?.(floor);if(fromStory)return fromStory;const msg=context()?.chat?.[floor];return msg?.mes?extractStoryTimeFromText(msg.mes):'';},
- latestTime(){const chat=context()?.chat||[];for(let i=chat.length-1,checked=0;i>=0&&checked<4;i--){const m=chat[i];if(!m||m.is_system)continue;checked++;const t=storyClock.floorTime(i);if(t)return t;}return '';},
+ floorTime(floor){if(!Number.isInteger(floor)||floor<0)return '';const chat=context()?.chat;const msg=Array.isArray(chat)?chat[floor]:null;if(msg?.mes){const live=extractStoryTimeFromText(msg.mes);if(live)return live;}return storyHost?.floorStoryTime?.(floor)||'';},
+ readManual(){const meta=context()?.chatMetadata||context()?.chat_metadata;const m=meta?.[MANUAL_STORY_TIME_KEY];return m&&typeof m==='object'&&typeof m.text==='string'&&m.text.trim()?m:null;},
+ writeManual(entry){const ctx=context();const meta=ctx?.chatMetadata||ctx?.chat_metadata;if(!meta)return;if(entry){meta[MANUAL_STORY_TIME_KEY]=entry;}else{delete meta[MANUAL_STORY_TIME_KEY];}try{ctx?.saveMetadataDebounced?.();}catch{}},
+ info(){const chat=context()?.chat||[];return resolveStoryClock(chat,{floorTime:i=>storyClock.floorTime(i),manual:storyClock.readManual(),onClearManual:()=>storyClock.writeManual(null)});},
+ setManual(raw){const clean=String(raw||'').replace(/[\r\n]+/g,' ').replace(/\s+/g,' ').trim().slice(0,48);if(!clean){storyClock.writeManual(null);return storyClock.info();}const detected=resolveStoryClock(context()?.chat||[],{floorTime:i=>storyClock.floorTime(i)});const entry={text:clean,setAtFloor:Math.max(storyClock.floor(),detected.detectedFloor),baselineTime:detected.detectedTime||'',at:Date.now()};storyClock.writeManual(entry);return storyClock.info();},
+ latestTime(){return storyClock.info().time;},
  stamp(messages){const floor=storyClock.floor(),time=storyClock.latestTime();if(floor<0&&!time)return messages;return (Array.isArray(messages)?messages:[]).map(m=>m&&typeof m==='object'&&m.kind!=='system'?{...m,...(floor>=0&&m.storyFloor===undefined&&m.story===undefined?{storyFloor:floor}:{}),...(time&&m.storyTime===undefined?{storyTime:time}:{})}:m);}
 };
 // Every copy of the plugin that loads adds its folder here, so the self-check can tell when it is installed twice.
@@ -874,6 +879,8 @@ function connect(source){
   chatBring:(threadId,ids)=>{check();return chats.bring(threadId,ids);},
   chatPendingBring:()=>{check();return chats.pendingBring();},
   chatCancelBring:()=>{check();return chats.cancelBring();},
+  storyClockInfo:()=>{check();return storyClock.info();},
+  setManualStoryTime:value=>{check();return storyClock.setManual(value);},
   chatTyping:threadId=>{check();return chats.typing(threadId);},
   chatAskFriend:(threadId,text)=>{check();return chats.askFriend(threadId,text);},
   chatSeesPictures:()=>{check();return chats.seesPictures();},

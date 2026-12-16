@@ -150,10 +150,68 @@ export function createNeteaseAdapter({ cookies, fetcher = globalThis.fetch }) {
     },
 
     async recommendPlaylists() {
-      const { json } = await fetchJson('https://music.163.com/api/personalized/playlist?limit=12', { headers: await headers() }, 10000, fetcher);
-      return (json?.result || []).map(p => ({
+      const hdrs = await headers();
+      const { json } = await fetchJson('https://music.163.com/api/personalized/playlist?limit=18', { headers: hdrs }, 10000, fetcher).catch(() => ({ json: null }));
+      const rec = (json?.result || []).map(p => ({
         id: String(p.id),
         name: String(p.name || ''),
+        artist: String(p.copywriter || '网易云推荐'),
+        count: Number(p.trackCount || 0),
+        source: 'netease',
+      }));
+      if (rec.length) return rec;
+      const { json: hot } = await fetchJson('https://music.163.com/api/playlist/list?cat=%E5%85%A8%E9%83%A8&order=hot&limit=18&offset=0', { headers: hdrs }, 10000, fetcher).catch(() => ({ json: null }));
+      return (hot?.playlists || []).map(p => ({
+        id: String(p.id),
+        name: String(p.name || ''),
+        artist: String(p.creator?.nickname || ''),
+        count: Number(p.trackCount || 0),
+        source: 'netease',
+      }));
+    },
+
+    async playlistCategories() {
+      const { json } = await fetchJson('https://music.163.com/api/playlist/catalogue', { headers: await headers() }, 10000, fetcher).catch(() => ({ json: null }));
+      const groups = json?.categories || {};
+      const subs = Array.isArray(json?.sub) ? json.sub : [];
+      if (!subs.length) {
+        return [
+          { id: '全部', name: '全部', group: '热门' },
+          { id: '华语', name: '华语', group: '语种' },
+          { id: '欧美', name: '欧美', group: '语种' },
+          { id: '日语', name: '日语', group: '语种' },
+          { id: '流行', name: '流行', group: '风格' },
+          { id: '民谣', name: '民谣', group: '风格' },
+          { id: '轻音乐', name: '轻音乐', group: '风格' },
+          { id: '古风', name: '古风', group: '风格' },
+          { id: 'ACG', name: 'ACG', group: '主题' },
+          { id: '夜晚', name: '夜晚', group: '场景' },
+          { id: '学习', name: '学习', group: '场景' },
+        ];
+      }
+      const list = [{ id: '全部', name: '全部', group: '热门' }];
+      for (const item of subs) {
+        const name = String(item?.name || '').trim();
+        if (!name || name === '全部') continue;
+        list.push({ id: name, name, group: String(groups[item.category] || '分类') });
+      }
+      return list;
+    },
+
+    async categoryPlaylists(categoryId, page = 1, limit = 24) {
+      const cat = String(categoryId || '全部').trim() || '全部';
+      const safeLimit = Math.max(6, Math.min(50, Number(limit) || 24));
+      const offset = Math.max(0, (Math.max(1, Number(page) || 1) - 1) * safeLimit);
+      const { json } = await fetchJson(
+        `https://music.163.com/api/playlist/list?cat=${encodeURIComponent(cat)}&order=hot&limit=${safeLimit}&offset=${offset}`,
+        { headers: await headers() },
+        10000,
+        fetcher,
+      );
+      return (json?.playlists || []).map(p => ({
+        id: String(p.id),
+        name: String(p.name || ''),
+        artist: String(p.creator?.nickname || ''),
         count: Number(p.trackCount || 0),
         source: 'netease',
       }));

@@ -16,7 +16,7 @@
 .reading-bar button{border:0;background:none;color:inherit;padding:8px}
 .reading-bar svg{width:20px;height:20px}
 .reading-page{flex:1;min-height:0;overflow:hidden;margin:10px var(--read-margin) 12px;touch-action:pan-y;outline:none}
-.reading-content{height:100%;column-width:auto;column-count:1;column-gap:0;column-fill:auto;font-size:var(--read-size);font-family:var(--read-font);line-height:var(--read-line);transition:transform .3s ease;overflow-wrap:break-word;user-select:text;-webkit-user-select:text}
+.reading-content{height:100%;column-width:100vw;column-count:auto;column-gap:0;column-fill:auto;font-size:var(--read-size);font-family:var(--read-font);line-height:var(--read-line);transition:transform .3s ease;overflow-wrap:break-word;user-select:text;-webkit-user-select:text}
 .reading-content p{margin:0 0 1em;text-indent:2em}
 .reading-content h1,.reading-content h2{font-size:1.25em;margin:0 0 1.2em}
 .reading-content img{max-width:100%;max-height:100%;object-fit:contain;break-inside:avoid}
@@ -29,6 +29,12 @@
 .reading-hidden .reading-bar,.reading-hidden .reading-bottom{opacity:0;pointer-events:none}
 .reading-reader[data-mode=scroll] .reading-page{overflow-y:auto}
 .reading-reader[data-mode=scroll] .reading-content{height:auto;columns:auto;transform:none!important;transition:none}
+.reading-chapter-nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:28px 0 56px;padding-top:16px;border-top:1px solid var(--line,rgba(128,128,128,.22))}
+.reading-reader.has-aloud .reading-chapter-nav{margin-bottom:84px}
+.reading-chapter-nav button{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:44px;padding:10px 12px;border:1px solid var(--line,rgba(128,128,128,.24));border-radius:14px;background:transparent;color:var(--print);font:600 13.5px/1 "PingFang SC",system-ui,sans-serif;cursor:pointer}
+.reading-chapter-nav button.is-next{border-color:var(--accent-btn,#5b8fc4);color:var(--accent-ink,var(--accent-btn,#5b8fc4))}
+.reading-chapter-nav button[disabled]{opacity:.38;cursor:default}
+.reading-chapter-nav svg{width:15px;height:15px;flex:none}
 .reading-toc{display:flex;flex-direction:column}
 .reading-toc button{border:0;background:none;color:var(--ink);text-align:left;padding:14px 4px;border-bottom:1px solid var(--line)}
 .reading-toc [aria-current]{color:var(--accent-ink)}

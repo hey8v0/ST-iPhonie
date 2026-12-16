@@ -112,6 +112,31 @@ export function createBiliExtraApi({ session, fetcher = globalThis.fetch }) {
   async function getLiveList(page = 1) {
     const headers = await session.buildHeaders({ Referer: 'https://live.bilibili.com/' });
     const pn = Math.max(1, Number(page) || 1);
+    const normalizeRoom = r => ({
+      kind: 'live',
+      roomId: Number(r.roomid || r.room_id) || 0,
+      title: String(r.title || ''),
+      author: String(r.uname || ''),
+      cover: normalizeImg(r.cover || r.user_cover || r.system_cover || r.keyframe || ''),
+      online: Number(r.online || 0),
+      area: String(r.area_name || r.areaName || r.parent_name || ''),
+    });
+
+    // Primary: room/v1/Area/getListByAreaID (stable, not blocked by -352 risk control)
+    try {
+      const { json } = await fetchJson(
+        `https://api.live.bilibili.com/room/v1/Area/getListByAreaID?areaId=0&sort=online&pageSize=20&page=${pn}`,
+        { headers },
+        12000,
+        fetcher,
+      );
+      if (json?.code === 0 && Array.isArray(json.data) && json.data.length) {
+        const items = json.data.map(normalizeRoom).filter(x => x.roomId && x.title);
+        if (items.length) return { tab: 'live', page: pn, hasMore: json.data.length >= 20, items };
+      }
+    } catch { /* fall through to secondary endpoint */ }
+
+    // Fallback: xlive/web-interface/v1/second/getList
     const { json } = await fetchJson(
       `https://api.live.bilibili.com/xlive/web-interface/v1/second/getList?platform=web&parent_area_id=0&area_id=0&sort_type=online&page=${pn}`,
       { headers },
@@ -119,15 +144,7 @@ export function createBiliExtraApi({ session, fetcher = globalThis.fetch }) {
       fetcher,
     );
     const list = json?.data?.list || [];
-    const items = list.map(r => ({
-      kind: 'live',
-      roomId: Number(r.roomid) || 0,
-      title: String(r.title || ''),
-      author: String(r.uname || ''),
-      cover: normalizeImg(r.cover || r.user_cover || r.system_cover || ''),
-      online: Number(r.online || 0),
-      area: String(r.area_name || ''),
-    })).filter(x => x.roomId && x.title);
+    const items = list.map(normalizeRoom).filter(x => x.roomId && x.title);
     return { tab: 'live', page: pn, hasMore: Boolean(json?.data?.has_more), items };
   }
 
