@@ -364,7 +364,7 @@ export function defaultDraw() {
   return {enabled: false, auto: true, guard: true, fold: false, mode: 'separate', strip: true, engine: 'nai', gpt: defaultGpt(), comfy: defaultComfy(),
     connections: {nai: normalizeImageConnections('nai'), gpt: normalizeImageConnections('gpt')},
     queue: {gap: 3, retries: 4, cloud: {enabled: false, kind: 'room', url: '', room: ''}}, relay: {url: '', assumeOpus: false}, vibe: defaultVibe(), params: defaultDrawParams(),
-    chunks: [], chunkGroups: [], storyNaiRef: false, selectionDraw: true, stream: false, autoDownload: false, locks: [], grid: normalizeGrid(), positionGrid: normalizePositionGrid(), maskLook: normalizeMaskLook(), styles: [structuredClone(DEFAULT_STYLE)], styleGroups: [], activeStyle: 'default', presets: [structuredClone(DEFAULT_PRESET)], activePreset: 'default'};
+    chunks: [], chunkGroups: [], storyNaiRef: false, selectionDraw: true, compatGallery: false, stream: false, autoDownload: false, locks: [], grid: normalizeGrid(), positionGrid: normalizePositionGrid(), maskLook: normalizeMaskLook(), styles: [structuredClone(DEFAULT_STYLE)], styleGroups: [], activeStyle: 'default', presets: [structuredClone(DEFAULT_PRESET)], activePreset: 'default'};
 }
 
 /** 画风 groups made tidy, in place. */
@@ -430,6 +430,7 @@ export function normalizeDraw(value) {
   d.enabled = !!d.enabled;
   d.auto = d.auto !== false;
   d.selectionDraw = d.selectionDraw !== false;
+  d.compatGallery = d.compatGallery === true;
   d.storyNaiRef = d.storyNaiRef === true;
   d.guard = d.guard !== false;
   d.fold = !!d.fold;
@@ -1060,19 +1061,82 @@ export function assistantBlocks(message) {
   return found;
 }
 
+// Two-stage invisible picture marks (same strategy as core/protocol.js markDialogue / waveMarks):
+// Before SillyTavern's regex scripts run, picture blocks become 3-char Private Use Area marks with zero HTML
+// brackets or quotes so frontend beautifiers (JS templates, regex card wrappers, HTML attributes) are never broken.
+// After Regex & Markdown, safe marks expand to <span class="sttts-pic"> while marks inside framed code/HTML/script
+// zones are stripped cleanly and rendered in the floor's external gallery below .mes_text instead.
+const PIC_MARK_OPEN = '\uE010';
+const PIC_MARK_CLOSE = '\uE011';
+const PIC_MARK_BASE = 0xE900;
+const PIC_MARK_MAX = 0x03FF; // 1024 slots: U+E900..U+ECFF
+export const PIC_MARK_RE = /\uE010([\uE900-\uECFF])\uE011/g;
+const PIC_MARK_LEFT_RE = /\uE010[\uE900-\uECFF]?|\uE011/g;
+const FRAMED_PIC_BLOCK_RE = /```[\s\S]*?(?:```|$)|<(?:!doctype\s+html|html)\b[\s\S]*?(?:<\/html\s*>|$)/gi;
+const LEGACY_PIC_SPAN_RE = /<span\b[^>]*\bdata-sttts-pic="[^"]*"[^>]*><\/span\s*>/gi;
+const UNSAFE_HTML_ZONE_RE = /<(script|style|pre|code|textarea)\b[^>]*>[\s\S]*?<\/\1\s*>|<!--[\s\S]*?-->|<[^>]+>/gi;
+
+function picturePlaceholderHtml(tag, marker, {passive = false, pictures = {}} = {}) {
+  if (passive) {
+    const record = pictures[tag.hash], versions = record?.versions || (record?.url ? [record] : []);
+    const picture = versions[Math.min(versions.length - 1, Math.max(0, record?.index ?? versions.length - 1))];
+    return picture?.url ? `<img data-sttts-plain src="${escapeHTML(picture.url)}" alt="${escapeHTML(tag.prompt)}" loading="lazy">` : '';
+  }
+  return `<span class="sttts-pic" data-sttts-pic="${tag.index}" data-sttts-hash="${escapeHTML(tag.hash)}" data-sttts-token="${escapeHTML(marker)}"></span>`;
+}
+
+/** Replaces picture blocks with invisible PUA marks before regex beautifiers run; returns `{text, tags}`. */
+export function markPictures(message) {
+  const source = String(message ?? '');
+  const tags = parsePictures(source);
+  if (!tags.length) return {text: source, tags: []};
+  let out = '', at = 0;
+  for (const tag of tags) {
+    const mark = tag.index <= PIC_MARK_MAX ? PIC_MARK_OPEN + String.fromCharCode(PIC_MARK_BASE + tag.index) + PIC_MARK_CLOSE : '';
+    out += source.slice(at, tag.start) + mark;
+    at = tag.end;
+  }
+  return {text: out + source.slice(at), tags};
+}
+
+/** Strips all invisible picture marks (e.g. inside framed code/HTML pages or when disabled). */
+export const unmarkPictures = text => String(text ?? '').replace(PIC_MARK_RE, '').replace(PIC_MARK_LEFT_RE, '');
+
+/** Strips picture marks & legacy placeholders that landed inside fenced code blocks or full HTML pages. */
+export function unframePictures(text) {
+  return String(text ?? '').replace(FRAMED_PIC_BLOCK_RE, block => unmarkPictures(block).replace(LEGACY_PIC_SPAN_RE, ''));
+}
+
+/** Restores picture marks to placeholders after Regex & Markdown, stripping any mark inside unsafe HTML/script/code zones. */
+export function pictureMarks(html, tags = [], marker = '', {passive = false, pictures = {}} = {}) {
+  const source = String(html ?? '');
+  if (!source.includes(PIC_MARK_OPEN) && !source.includes(PIC_MARK_CLOSE)) return source;
+  const byIndex = new Map((Array.isArray(tags) ? tags : []).map(t => [t.index, t]));
+  const expandSafe = chunk => chunk
+    .replace(PIC_MARK_RE, (_, ch) => {
+      const tag = byIndex.get(ch.charCodeAt(0) - PIC_MARK_BASE);
+      return tag ? picturePlaceholderHtml(tag, marker, {passive, pictures}) : '';
+    })
+    .replace(PIC_MARK_LEFT_RE, '');
+  let out = '', at = 0;
+  UNSAFE_HTML_ZONE_RE.lastIndex = 0;
+  let m;
+  while ((m = UNSAFE_HTML_ZONE_RE.exec(source))) {
+    if (m.index > at) out += expandSafe(source.slice(at, m.index));
+    out += unmarkPictures(m[0]);
+    at = m.index + m[0].length;
+  }
+  if (at < source.length) out += expandSafe(source.slice(at));
+  return out;
+}
+
 /** Replaces picture blocks with placeholders that the host fills in after rendering. */
 export function renderPictures(message, marker, {passive = false, pictures = {}} = {}) {
   const tags = parsePictures(message);
   if (!tags.length) return message;
   let out = '', at = 0;
   for (const tag of tags) {
-    if (passive) {
-      const record = pictures[tag.hash], versions = record?.versions || (record?.url ? [record] : []);
-      const picture = versions[Math.min(versions.length - 1, Math.max(0, record?.index ?? versions.length - 1))];
-      out += message.slice(at, tag.start) + (picture?.url ? `<img data-sttts-plain src="${escapeHTML(picture.url)}" alt="${escapeHTML(tag.prompt)}" loading="lazy">` : '');
-      at = tag.end; continue;
-    }
-    out += message.slice(at, tag.start) + `<span class="sttts-pic" data-sttts-pic="${tag.index}" data-sttts-hash="${escapeHTML(tag.hash)}" data-sttts-token="${escapeHTML(marker)}"></span>`;
+    out += message.slice(at, tag.start) + picturePlaceholderHtml(tag, marker, {passive, pictures});
     at = tag.end;
   }
   return out + message.slice(at);

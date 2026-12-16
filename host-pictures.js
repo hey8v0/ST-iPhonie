@@ -16,7 +16,7 @@ import {storyScope, skippedRanges, mapStory, cleanBody, cleanSkip, NARRATION_BOD
 // When the last version is deleted the record becomes {removed: true, versions: []}, so it is not drawn again
 // automatically. Older records ({url, seed, …}) read as a single version.
 import {storyReply} from './core/outgoing.js';
-import {tavernPicture, sizeFor, parsePictures, pictureInputs, planRequest, planLength, tagTextRequest, tagTextAnswer, insertPlanned, withoutPictures, sameExact, suggestRequest, writeRequest, promptLength, readSuggestion, selectionRequest, selectionBlock, budgetNumbers, fillUpRequest, sameName, sentenceCount} from './core/draw.js';
+import {tavernPicture, sizeFor, parsePictures, pictureInputs, planRequest, planLength, tagTextRequest, tagTextAnswer, insertPlanned, withoutPictures, sameExact, suggestRequest, writeRequest, promptLength, readSuggestion, selectionRequest, selectionBlock, budgetNumbers, fillUpRequest, sameName, sentenceCount, PIC_MARK_RE, unmarkPictures} from './core/draw.js';
 import {tokenBudget, loadCounter, countField, tagCost, estimateTokens} from './core/tokens.js';
 import {editTags} from './host-ask.js';
 import {downloadAction} from './download.js';
@@ -654,23 +654,267 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (state === 'done' && !folded) guard.watchImages(el);
   }
 
+  function makePicSpan(doc, tag) {
+    const span = doc.createElement('span');
+    span.className = 'sttts-pic';
+    span.dataset.stttsPic = String(tag.index);
+    span.dataset.stttsHash = tag.hash;
+    span.dataset.stttsToken = marker;
+    return span;
+  }
+
+  /**
+   * Non-destructively cleans up raw <i-img> tags or unexpanded PUA marks that leaked into .mes_text
+   * when a third-party optimizer/beautifier bypassed or cut off SillyTavern's messageFormatter hooks.
+   * Never touches <iframe> or calls updateMessageBlock.
+   */
+  function scrubLeakedPictureDom(mesText, tags, {externalOnly = false, passive = false} = {}) {
+    if (!mesText || !tags.length) return false;
+    const doc = mesText.ownerDocument || globalThis.document;
+    let scrubbed = false;
+    const inlineMounted = () => new Set(
+      [...mesText.querySelectorAll('[data-sttts-pic]')].filter(n => n.dataset?.stttsToken === marker).map(n => n.dataset.stttsHash)
+    );
+    const matchTag = (candidateText, used, fallbackIndex) => {
+      const parsed = parsePictures(candidateText)[0];
+      if (parsed) {
+        const exact = tags.find(t => t.hash === parsed.hash && !used.has(t.hash))
+          || tags.find(t => t.prompt === parsed.prompt && !used.has(t.hash));
+        if (exact) return exact;
+      }
+      return tags[fallbackIndex] || tags.find(t => !used.has(t.hash)) || null;
+    };
+
+    // Pass A: browser-parsed raw <i-img> elements inside .mes_text.
+    const rawEls = [...mesText.querySelectorAll('i-img')].filter(el => !el.closest('pre,code,textarea,[data-sttts-pic]'));
+    if (rawEls.length) {
+      const used = inlineMounted();
+      rawEls.forEach((rawEl, idx) => {
+        const tag = matchTag(`<i-img>${rawEl.textContent || ''}</i-img>`, used, idx);
+        if (!externalOnly && !passive && tag && !used.has(tag.hash)) {
+          used.add(tag.hash);
+          rawEl.replaceWith(makePicSpan(doc, tag));
+        } else {
+          rawEl.remove();
+        }
+        scrubbed = true;
+      });
+    }
+
+    // Pass B: text nodes with stray PUA marks or HTML-escaped <i-img>/<img> blocks.
+    const skipTag = el => !el || !!el.closest?.('script,style,pre,code,textarea,[data-sttts-pic]');
+    const textNodes = [];
+    if (typeof doc.createTreeWalker === 'function') {
+      const walker = doc.createTreeWalker(mesText, 4);
+      let node;
+      while ((node = walker.nextNode())) {
+        const val = node.nodeValue || '';
+        if (!val) continue;
+        if (val.includes('\uE010') || val.includes('\uE011') || /<(?:i-img|img)\b/i.test(val)) {
+          if (!skipTag(node.parentElement)) textNodes.push(node);
+        }
+      }
+    }
+    if (textNodes.length) {
+      const used = inlineMounted();
+      const byIndex = new Map(tags.map(t => [t.index, t]));
+      for (const tn of textNodes) {
+        if (!tn.isConnected) continue;
+        const val = tn.nodeValue || '';
+        if (val.includes('\uE010') || val.includes('\uE011')) {
+          if (externalOnly || passive) {
+            const cleaned = unmarkPictures(val);
+            if (cleaned !== val) { tn.nodeValue = cleaned; scrubbed = true; }
+          } else {
+            const frag = doc.createDocumentFragment();
+            let at = 0;
+            PIC_MARK_RE.lastIndex = 0;
+            let m;
+            while ((m = PIC_MARK_RE.exec(val))) {
+              if (m.index > at) frag.append(doc.createTextNode(unmarkPictures(val.slice(at, m.index))));
+              const tag = byIndex.get(m[1].charCodeAt(0) - 0xE900);
+              if (tag && !used.has(tag.hash)) {
+                used.add(tag.hash);
+                frag.append(makePicSpan(doc, tag));
+              }
+              at = m.index + m[0].length;
+            }
+            if (at < val.length) frag.append(doc.createTextNode(unmarkPictures(val.slice(at))));
+            tn.replaceWith(frag);
+            scrubbed = true;
+          }
+          continue;
+        }
+        const leaked = parsePictures(val);
+        if (!leaked.length) continue;
+        if (externalOnly || passive) {
+          let next = '', at = 0;
+          for (const item of leaked) { next += val.slice(at, item.start); at = item.end; }
+          next += val.slice(at);
+          tn.nodeValue = next;
+          scrubbed = true;
+        } else {
+          const frag = doc.createDocumentFragment();
+          let at = 0;
+          for (const item of leaked) {
+            if (item.start > at) frag.append(doc.createTextNode(val.slice(at, item.start)));
+            const tag = matchTag(val.slice(item.start, item.end), used, item.index);
+            if (tag && !used.has(tag.hash)) {
+              used.add(tag.hash);
+              frag.append(makePicSpan(doc, tag));
+            }
+            at = item.end;
+          }
+          if (at < val.length) frag.append(doc.createTextNode(val.slice(at)));
+          tn.replaceWith(frag);
+          scrubbed = true;
+        }
+      }
+    }
+
+    // Pass C: multi-line leaked <i-img>…</i-img> split by <br> inside a leaf <p>/<div>/<span>.
+    const leafCandidates = [...mesText.querySelectorAll('p,div,span')].filter(el => {
+      if (skipTag(el) || el.querySelector('iframe,pre,code,textarea,button,input,video,audio,canvas,[data-sttts-pic]')) return false;
+      const t = el.textContent || '';
+      return /<(?:i-img|img)\b/i.test(t) && !/\bsrc\s*=/i.test(t);
+    });
+    if (leafCandidates.length) {
+      const used = inlineMounted();
+      for (const el of leafCandidates) {
+        if (!el.isConnected) continue;
+        // Skip ancestor wrappers if a tighter child block already matched.
+        if (leafCandidates.some(other => other !== el && other.isConnected && el.contains(other))) continue;
+        const normalized = el.innerHTML.replace(/<br\s*\/?>/gi, '\n');
+        const leaked = parsePictures(normalized);
+        if (!leaked.length) continue;
+        let remainder = '', at = 0;
+        const matched = [];
+        for (const item of leaked) {
+          remainder += normalized.slice(at, item.start);
+          const tag = matchTag(normalized.slice(item.start, item.end), used, item.index);
+          if (tag) matched.push(tag);
+          at = item.end;
+        }
+        remainder += normalized.slice(at);
+        const plainLeft = remainder.replace(/<[^>]+>/g, '').trim();
+        if (!plainLeft) {
+          if (!externalOnly && !passive && matched.length) {
+            const frag = doc.createDocumentFragment();
+            for (const tag of matched) {
+              if (!used.has(tag.hash)) { used.add(tag.hash); frag.append(makePicSpan(doc, tag)); }
+            }
+            if (frag.childNodes.length) el.replaceWith(frag); else el.remove();
+          } else {
+            el.remove();
+          }
+        } else {
+          el.innerHTML = remainder.replace(/\n/g, '<br>');
+          if (!externalOnly && !passive && matched.length) {
+            for (const tag of matched) {
+              if (!used.has(tag.hash)) { used.add(tag.hash); el.after(makePicSpan(doc, tag)); }
+            }
+          }
+        }
+        scrubbed = true;
+      }
+    }
+    return scrubbed;
+  }
+
+  /** Renders pictures that belong outside .mes_text (compatGallery mode or framed/iframe floors) cleanly below .mes_text. */
+  function syncExternalGallery(element, id, message, tags, {passive = false, forceAll = false, allowMissing = false} = {}) {
+    const existing = [...element.querySelectorAll('[data-sttts-owned="pic-gallery"]')].find(n => n.closest('.mes[mesid]') === element) || null;
+    const mesText = element.querySelector('.mes_text');
+    const inlineRoot = mesText || element;
+    const inlineHashes = new Set(
+      [...inlineRoot.querySelectorAll('[data-sttts-pic]')]
+        .filter(n => !n.closest?.('[data-sttts-owned="pic-gallery"]') && n.dataset?.stttsToken === marker)
+        .map(n => n.dataset.stttsHash)
+    );
+    const wanted = !tags.length ? [] : forceAll ? tags : allowMissing ? tags.filter(t => !inlineHashes.has(t.hash)) : [];
+    if (!wanted.length) {
+      existing?.remove();
+      return false;
+    }
+    const doc = element.ownerDocument || globalThis.document;
+    if (passive) {
+      const done = wanted.map(tag => ({tag, pic: shown(message, tag.hash)})).filter(x => x.pic?.url);
+      if (!done.length) { existing?.remove(); return false; }
+      const gallery = existing || doc.createElement('div');
+      gallery.className = 'sttts-pic-gallery';
+      gallery.dataset.stttsOwned = 'pic-gallery';
+      gallery.dataset.stttsToken = marker;
+      const sig = 'passive|' + done.map(x => `${x.tag.hash}:${x.pic.url}`).join(',');
+      if (gallery.dataset.stttsGallery !== sig) {
+        gallery.dataset.stttsGallery = sig;
+        gallery.innerHTML = done.map(({tag, pic}) => `<img data-sttts-plain src="${esc(pic.url)}" alt="${esc(tag.prompt)}" loading="lazy">`).join('');
+      }
+      if (!gallery.isConnected) { if (mesText?.parentElement) mesText.after(gallery); else element.append(gallery); }
+      return true;
+    }
+    const gallery = existing || doc.createElement('div');
+    gallery.className = 'sttts-pic-gallery';
+    gallery.dataset.stttsOwned = 'pic-gallery';
+    gallery.dataset.stttsToken = marker;
+    const sig = wanted.map(t => t.hash).join(',') + '|' + marker;
+    if (gallery.dataset.stttsGallery !== sig) {
+      const byHash = new Map([...gallery.querySelectorAll(':scope > [data-sttts-pic]')].filter(n => n.dataset?.stttsToken === marker).map(n => [n.dataset.stttsHash, n]));
+      const nextNodes = wanted.map(tag => byHash.get(tag.hash) || makePicSpan(doc, tag));
+      gallery.replaceChildren(...nextNodes);
+      gallery.dataset.stttsGallery = sig;
+    }
+    if (!gallery.isConnected) {
+      if (mesText?.parentElement) mesText.after(gallery);
+      else element.append(gallery);
+    }
+    for (const el of gallery.querySelectorAll('[data-sttts-pic]')) {
+      if (el.dataset.stttsToken !== marker) continue;
+      const tag = wanted.find(t => t.hash === el.dataset.stttsHash);
+      if (tag) fill(el, id, message, tag, {pinScroll: true});
+    }
+    return true;
+  }
+
   /** Fills every picture placeholder in the rendered chat (scoped to `only` message IDs when provided).
    *  The tavern's sanitizer renames classes in messages (sttts-pic becomes custom-sttts-pic), so placeholders are found by their data attributes. */
-  function decorate(currentMessage, only = null) {
+  function decorate(currentMessage, only = null, {allowExternal = null, isEditing = null, isLive = null} = {}) {
     const elements = only
       ? [...only].map(id => document.querySelector(`#chat .mes[mesid="${id}"]`)).filter(Boolean)
       : document.querySelectorAll('#chat .mes[mesid]');
+    const compatGallery = settings().draw?.compatGallery === true;
+    const passive = settings().general?.hideStoryWaves === true;
     for (const element of elements) {
-      const placeholders = element.querySelectorAll('[data-sttts-pic]');
-      if (!placeholders.length) continue;
       const id = Number(element.getAttribute('mesid')), message = context().chat[id];
-      if (!message || !currentMessage(id)) continue;
-      const tags = messagePics(message);
-      for (const el of placeholders) {
-        if (el.dataset.stttsToken !== marker) continue;
-        const tag = tags.find(t => t.hash === el.dataset.stttsHash);
-        if (tag) fill(el, id, message, tag, {pinScroll: true});
+      const mesText = element.querySelector('.mes_text');
+      const hasGallery = !!element.querySelector('[data-sttts-owned="pic-gallery"]');
+      if (!message || !currentMessage(id)) {
+        if (hasGallery) element.querySelectorAll('[data-sttts-owned="pic-gallery"]').forEach(n => n.remove());
+        continue;
       }
+      const tags = messagePics(message);
+      if (!tags.length) {
+        if (hasGallery) element.querySelectorAll('[data-sttts-owned="pic-gallery"]').forEach(n => n.remove());
+        continue;
+      }
+      const allowExt = compatGallery || Boolean(allowExternal?.(id, element));
+      const canScrub = !isEditing?.(element) && !isLive?.(id);
+      const scrubbed = canScrub && mesText ? scrubLeakedPictureDom(mesText, tags, {externalOnly: allowExt, passive}) : false;
+      const inlineRoot = mesText || element;
+      const inlinePlaceholders = [...inlineRoot.querySelectorAll('[data-sttts-pic]')].filter(el => !el.closest?.('[data-sttts-owned="pic-gallery"]'));
+      if (!compatGallery && !passive) {
+        for (const el of inlinePlaceholders) {
+          if (el.dataset.stttsToken !== marker) continue;
+          const tag = tags.find(t => t.hash === el.dataset.stttsHash);
+          if (tag) fill(el, id, message, tag, {pinScroll: true});
+        }
+      }
+      // Avoid creating a duplicate external gallery while an inline stale placeholder is awaiting verified adoption.
+      const awaitingAdopt = !compatGallery && inlinePlaceholders.some(el => el.dataset.stttsToken !== marker);
+      syncExternalGallery(element, id, message, tags, {
+        passive,
+        forceAll: compatGallery,
+        allowMissing: !awaitingAdopt && (allowExt || scrubbed),
+      });
     }
   }
 

@@ -111,13 +111,14 @@ export function settingsApp(ctx) {
           ${w.mode !== 'manual' && w.auto && storyDrawSource(w) ? toggle('storyPaid', '允许自动扣点出图', w.storyPaidSource === storyDrawSource(w), '仅限当前绘图连接的正文配图，包括中转无法确认免费额度的图片。每张图都可能计费。') : ''}
           <button class="list-row" data-action="draw-rules"><span><strong>编辑出图规则</strong><small>每条回复出 ${rules?.count ?? 1} 张图</small></span>${icon('next')}</button>` : ''}</div>
         <div class="group pad">${toggle('selectionDraw', '划选文字生图', w.selectionDraw !== false, '在酒馆正文和书架的文字选择菜单中显示生图入口。')}
+          ${toggle('drawCompatGallery', '美化兼容（插图放楼层底部）', !!w.compatGallery, '打开后，小手机不再往正文 HTML 里插入图片占位，而是把插图统一显示在每层楼的正文下方。搭配复杂前端美化预设或鸡尾酒等优化插件出现渲染异常时，打开此项即可兼容。')}
           ${toggle('drawFold', '正文图片默认收起', w.fold, '收起后正文里只留一个小缩略图，点开再看，手机上不占地方。每张图也可以单独收起或展开。')}
           ${toggle('drawStrip', '发给模型时去掉旧出图块', w.strip, '出图块留在聊天记录里（图片靠它显示），但之后每次请求模型时会把它们去掉，省下上下文。正文出图关着时也照样去掉。')}</div>`;
       restoreScroll(d.body, saved);
     };
     paint();
     d.onClose(afterSheet);
-    const KEYS = {storyNaiRef:'storyNaiRef', selectionDraw:'selectionDraw', drawEnabled: 'enabled', drawAuto: 'auto', drawFold: 'fold', drawStrip: 'strip'};
+    const KEYS = {storyNaiRef:'storyNaiRef', selectionDraw:'selectionDraw', drawCompatGallery: 'compatGallery', drawEnabled: 'enabled', drawAuto: 'auto', drawFold: 'fold', drawStrip: 'strip'};
     d.body.addEventListener('change', async e => {
       if (e.target.dataset.field === 'storyPaid') {
         const source = storyDrawSource(api.getState().draw), box = e.target, enable = box.checked;
