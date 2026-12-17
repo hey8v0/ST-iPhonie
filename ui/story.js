@@ -1381,8 +1381,18 @@ export function storyApp(ctx) {
         if (action.startsWith('hide') || action === 'rangeHide') {
           if (!await ctx.confirm('隐藏酒馆消息？','此操作会修改酒馆楼层状态。未总结的楼层也可能从模型上下文中消失，可在这里恢复。',{over:true})) return;
         }
-        await ctx.api.storyHideFloors({ action, preserveRecent, range });
-        ctx.notify('楼层状态已更新');
+        const beforeHidden = Number(a.hiddenCount || 0);
+        const nextSnap = await ctx.api.storyHideFloors({ action, preserveRecent, range });
+        const afterHidden = Number(nextSnap?.archive?.hiddenCount ?? beforeHidden);
+        if (action === 'hideCovered') {
+          const delta = Math.max(0, afterHidden - beforeHidden);
+          ctx.notify(delta > 0 ? `已隐藏 ${delta} 个已总结旧楼` : '没有可隐藏的新增已总结旧楼（请先保存阶段总结，或已在保留范围内）');
+        } else if (action === 'restoreAll') {
+          const delta = Math.max(0, beforeHidden - afterHidden);
+          ctx.notify(delta > 0 ? `已恢复 ${delta} 个隐藏楼层` : '当前没有可恢复的隐藏楼层');
+        } else {
+          ctx.notify('楼层状态已更新');
+        }
         d.close();
         refresh();
       } catch (error) {

@@ -25,27 +25,51 @@ export function createArchiveController({
 } = {}) {
     let autoHideRecentTimer = null;
 
+    function isCarriedOverSummary(item) {
+        return !!(item?.carriedOver || item?.metadata?.carriedOver);
+    }
+
+    function getStageCoveredMessageIds(targetState = ensureState()) {
+        const state = targetState || ensureState();
+        const graph = resolveSummaryGraph(state);
+        const covered = graph.coveredStoryHashes;
+        const rawFloors = new Set();
+        const addFloors = item => {
+            if (!item || isCarriedOverSummary(item)) return;
+            for (const id of summarySourceFloors(state, item, graph)) rawFloors.add(id);
+        };
+        for (const node of graph.nodes || []) {
+            if ((node.type === blockTypes.STAGE || node.type === blockTypes.EPIC) && graph.result?.get(node.key)?.valid) {
+                addFloors(node);
+            }
+        }
+        const stories = [
+            ...(state.storySummaries || []),
+            ...(state.blocks || []).filter(block => block?.type === blockTypes.STORY),
+        ];
+        for (const story of stories) {
+            if (story?.hash && covered.has(story.hash)) addFloors(story);
+        }
+        return new Set(collectHideMessageIds([...rawFloors]));
+    }
+
     async function hideCoveredMessages(options = {}) {
         scanBakemonoBlocks({ persist: false });
         const state = ensureState();
-        const graph = resolveSummaryGraph(state);
-        const covered = graph.coveredStoryHashes;
-        const summaryMessageIds = unique(state.blocks
-            .filter(block => block.type === blockTypes.STORY && covered.has(block.hash))
-            .flatMap(block => summarySourceFloors(state, block, graph)));
+        const chatList = getChat() || [];
         const preserveRecent = Math.max(0, Number(options.preserveRecent || 0));
-        const maxHideId = (getChat()?.length || 0) - preserveRecent - 1;
-        const messageIds = collectHideMessageIds(summaryMessageIds)
-            .filter(messageId => preserveRecent <= 0 || messageId <= maxHideId);
-    
+        const maxHideId = chatList.length - preserveRecent - 1;
+        const messageIds = [...getStageCoveredMessageIds(state)]
+            .filter(messageId => (preserveRecent <= 0 || messageId <= maxHideId) && !chatList[messageId]?.is_system);
+
         if (!messageIds.length) {
             if (!options.silent) {
                 renderWorkbenchScope(workbenchRenderScopes.ARCHIVE, '没有可隐藏的已总结楼层。');
                 toastr.info('没有可隐藏的已总结楼层。');
             }
-            return;
+            return [];
         }
-    
+
         if (options.confirm !== false) {
             const confirmed = await confirmDanger(
                 `隐藏 ${messageIds.length} 个已总结楼层？`,
@@ -57,14 +81,14 @@ export function createArchiveController({
             );
             if (!confirmed) {
                 renderWorkbenchScope(workbenchRenderScopes.ARCHIVE, '已取消隐藏楼层。');
-                return;
+                return [];
             }
         }
-    
+
         for (const messageId of messageIds) {
-            await hideChatMessageRange(messageId, messageId, false);
+            await hideChatMessageRange(messageId, messageId, false, { save: false, emit: false });
         }
-    
+
         state.hiddenMessageIds = unique([...state.hiddenMessageIds, ...messageIds]);
         await saveChatConditional();
         saveState();
@@ -131,7 +155,7 @@ export function createArchiveController({
         }
     
         for (const messageId of messageIds) {
-            await hideChatMessageRange(messageId, messageId, true);
+            await hideChatMessageRange(messageId, messageId, true, { save: false, emit: false });
         }
     
         state.hiddenMessageIds = [];
@@ -176,29 +200,32 @@ export function createArchiveController({
         return { ids: [...ids].sort((a, b) => a - b), invalid };
     }
     
-    function getSummaryCoveredMessageIds() {
-        const state = ensureState();
+    function getSummaryCoveredMessageIds(targetState = ensureState()) {
+        const state = targetState || ensureState();
+        const graph = resolveSummaryGraph(state);
         const ids = new Set();
-        for (const summary of [...state.storySummaries, ...state.stageSummaries, ...state.epicSummaries]) {
-            for (const id of getFiniteMessageIds(summary.sourceMessageIds || [])) {
-                ids.add(id);
-            }
+        const addResolved = item => {
+            if (!item || isCarriedOverSummary(item)) return;
+            for (const id of summarySourceFloors(state, item, graph)) ids.add(id);
+            for (const id of getFiniteMessageIds(item.sourceMessageIds || [])) ids.add(id);
+        };
+        for (const summary of [...(state.storySummaries || []), ...(state.stageSummaries || []), ...(state.epicSummaries || [])]) {
+            addResolved(summary);
         }
-        for (const stage of state.stageSummaries) {
+        for (const stage of state.stageSummaries || []) {
+            if (isCarriedOverSummary(stage)) continue;
             for (const hash of stage.sourceHashes || []) {
-                const story = state.storySummaries.find(item => item.hash === hash);
-                for (const id of getFiniteMessageIds(story?.sourceMessageIds || [])) {
-                    ids.add(id);
-                }
+                const story = (state.storySummaries || []).find(item => item.hash === hash);
+                addResolved(story);
             }
         }
-        for (const epic of state.epicSummaries) {
+        for (const epic of state.epicSummaries || []) {
+            if (isCarriedOverSummary(epic)) continue;
             for (const hash of [...(epic.sourceStageHashes || []), ...(epic.sourceHashes || [])]) {
-                const stage = state.stageSummaries.find(item => item.hash === hash);
-                const story = state.storySummaries.find(item => item.hash === hash);
-                for (const id of getFiniteMessageIds([...(stage?.sourceMessageIds || []), ...(story?.sourceMessageIds || [])])) {
-                    ids.add(id);
-                }
+                const stage = (state.stageSummaries || []).find(item => item.hash === hash);
+                const story = (state.storySummaries || []).find(item => item.hash === hash);
+                addResolved(stage);
+                addResolved(story);
             }
         }
         return ids;
@@ -598,6 +625,7 @@ export function createArchiveController({
         getActualHiddenMessageIds,
         getAutoHideRecentPlan,
         getAutoHideRecentPreviewText,
+        getStageCoveredMessageIds,
         getSummaryCoveredMessageIds,
         hideBeforeRecentMessages,
         hideCoveredMessages,

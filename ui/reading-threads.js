@@ -11,7 +11,7 @@ const room = () => ({id:crypto.randomUUID(), messages:[]});
 const roomName = (r, fallback) => r.label || r.messages[0]?.text || fallback;
 const nearEnd = log => log.scrollHeight - log.scrollTop - log.clientHeight <= 24;
 
-export async function openReadingThreads(ctx,{book,key,companion,quote,visible,respond,openSettings}) {
+export async function openReadingThreads(ctx,{book,key,companion,quote,visible,respond,openSettings,occasionalNotes,requestNote}) {
   const lock=JSON.stringify([book.id,key]);
   if(writing.has(lock)){ctx.notify('正在保存或等待这次回复');return;}
   const saved=await ctx.api.getReadingBook(book.id);
@@ -61,7 +61,7 @@ export async function openReadingThreads(ctx,{book,key,companion,quote,visible,r
     d.body.classList.add('bs-chat-room');
     const name=roomName(active, '新会话');
     const glyph=(key,label,image)=>btn(key,icon(image),'round-button','aria-label="'+label+'" title="'+label+'"');
-    if (!d.body.querySelector('form')) d.body.innerHTML='<header class="bs-chat-head">'+avatar(companion,'none',38)+'<div class="bs-chat-name"><strong>'+esc(companion)+'</strong><small>'+esc(name)+'</small></div>'+glyph('options','更多','more')+'</header>'
+    if (!d.body.querySelector('form')) d.body.innerHTML='<header class="bs-chat-head">'+avatar(companion,'none',38)+'<div class="bs-chat-name"><strong>'+esc(companion)+'</strong><small>'+esc(name)+'</small></div>'+(requestNote ? glyph('note','让 TA 给这一页留批注','edit') : '')+glyph('options','更多','more')+'</header>'
       +'<div class="reading-chat" role="log"></div><form class="composer" data-reading-compose>'+btn('attach',icon('add'),'round-button plus','aria-label="添加图片附件"')+'<input class="field-in" aria-label="共读消息" placeholder="聊聊这一页…" maxlength="3000" enterkeyhint="send" autocomplete="off"><button class="round-button send" type="submit"></button></form>';
     d.body.querySelector('.bs-chat-name small').textContent=name;
     const log=d.body.querySelector('.reading-chat');
@@ -199,14 +199,30 @@ export async function openReadingThreads(ctx,{book,key,companion,quote,visible,r
       input.checked=active.remember!==false;input.disabled=false;
     };
   }
+  async function makeNote(){
+    if(!requestNote || writing.has(lock))return;
+    writing.add(lock);
+    paint();
+    try{
+      await requestNote();
+    }catch(error){
+      ctx.notify(error.message || String(error), {error:true});
+    }finally{
+      writing.delete(lock);
+      paint();
+    }
+  }
   async function options(){
+    const autoNoteState = typeof occasionalNotes === 'function' ? (occasionalNotes() ? '偶尔留评：已开' : '偶尔留评：未开') : '';
     const choice=await menu(ctx,'共读选项',[
+      requestNote && {key:'note',icon:'edit',label:'让 TA 评一下这一页',note:'留一句页边批注'},
       {key:'reroll',icon:'refresh',label:'重新回复'},
       {key:'rooms',icon:'layers',label:'聊天窗口'},
       {key:'memory',icon:'book',label:'记忆'},
-      {key:'settings',icon:'sliders',label:'设置'}
+      {key:'settings',icon:'sliders',label:'设置',note:autoNoteState}
     ],{over:true});
     if(!d.live)return;
+    if(choice==='note')await makeNote();
     if(choice==='rooms')rooms();
     if(choice==='memory')memory();
     if(choice==='settings')openSettings()?.onClose(()=>{if(book.companion!==companion)d.close();});
@@ -247,7 +263,7 @@ export async function openReadingThreads(ctx,{book,key,companion,quote,visible,r
   d.onClose(cancelHold);
   d.body.addEventListener('contextmenu',e=>{const b=e.target.closest('[data-msg]');if(b){e.preventDefault();cancelHold();actions(b);}});
   d.body.addEventListener('click',e=>{const b=e.target.closest('button');if(!b || writing.has(lock))return;
-    const task=b.dataset.action==='options'?options:b.dataset.action==='attach'?attach:null;
+    const task=b.dataset.action==='options'?options:b.dataset.action==='note'?makeNote:b.dataset.action==='attach'?attach:null;
     if(task)task().catch(error=>ctx.notify(error.message || String(error)));
     if(b.dataset.msg!==undefined && e.detail===0)actions(b);
   });paint();

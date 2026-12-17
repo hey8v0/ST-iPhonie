@@ -1427,6 +1427,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   const {
     getActualHiddenMessageIds,
     getAutoHideRecentPlan,
+    getStageCoveredMessageIds,
     getSummaryCoveredMessageIds,
     hideBeforeRecentMessages,
     hideCoveredMessages,
@@ -2660,7 +2661,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const sceneFrame = deriveCurrentSceneFrame(state, { factsData });
     const summaries = buildSummariesSnapshot(state);
     const hiddenIds = getActualHiddenMessageIds();
-    const coveredIds = getSummaryCoveredMessageIds(state);
+    const coveredIds = getStageCoveredMessageIds(state);
     const hidePlan = getAutoHideRecentPlan(state.autoHideRecent?.preserveRecent ?? defaultState.autoHideRecent.preserveRecent, state);
     const vector = state.vectorMemory || defaultVectorMemory;
     const vectorSources = vectorMemoryService.getVectorSourceMessages(state);
@@ -2760,7 +2761,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       archive: {
         totalMessages: getChat().length,
         hiddenCount: hiddenIds.length,
-        coveredCount: coveredIds.length,
+        coveredCount: coveredIds.size,
         autoHideEnabled: !!state.autoHideRecent?.enabled,
         preserveRecent: state.autoHideRecent?.preserveRecent ?? defaultState.autoHideRecent.preserveRecent,
         toHideCount: hidePlan?.hideIds?.length || 0,
@@ -3768,7 +3769,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   async function hideFloors({ action, preserveRecent, range } = {}) {
     const state = requireActive();
     if (action === 'hideCovered') {
-      await hideCoveredMessages();
+      await hideCoveredMessages({ preserveRecent: state.automation?.autoHidePreserveRecent ?? 2 });
     } else if (action === 'hideBeforeRecent') {
       const keep = Math.max(2, Math.round(Number(preserveRecent ?? state.autoHideRecent?.preserveRecent) || 2));
       await hideBeforeRecentMessages({ keep });

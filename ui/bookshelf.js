@@ -14,6 +14,7 @@ import {openBook, bookImports, bookFileAccept, readerDefaults, annotationDue, na
   cleanBookTitleMeta, spineDisplayTitle} from '../core/bookshelf.js';
 import {readingSend, readingSources, readingContext, readingThreadsKey} from '../core/reading-chat.js';
 import {swipeRow, mountSwipeList} from './swipe-list.js';
+import {layerSort} from './layer-sort.js';
 import {openReadingThreads} from './reading-threads.js';
 import {openAlbum} from './album-viewer.js';
 import {openOnlineBooksSheet} from './bookshelf-online.js';
@@ -28,11 +29,16 @@ import {createReadingAloud} from './reading-aloud.js';
 
 const ALL = '', RECENT = '\u0001recent', LOOSE = '\u0001loose';
 const VIEW_KEY = 'st-iphonie-bookshelf-view';
+const CAT_ORDER_KEY = 'st-iphonie-bookshelf-cat-order';
+const NOTES_PREF_KEY = 'st-iphonie-reading-occasional-notes';
 const IDLE = 120000;   // not reading any more after two minutes without a touch (0.9.52)
+const NOTE_DWELL_MS = 8000;        // natural reading pause on a page before triggering an automatic margin note
+const NOTE_COOLDOWN_MS = 240000;   // minimum gap (4 min) between automatic margin notes
+const NOTE_OVERDUE_TURNS = 3;      // if fast-flipping without pausing 8s, fire directly after 3 extra turns past due
 
 export function bookshelfApp(ctx) {
   const {api, win, doc} = ctx, v = createView(ctx, 'bookshelf');
-  let books = [], book = null, reader = null, chapter = null, page = 0, pages = 1, epoch = 0, album = null, noteBusy = false, resize = null;
+  let books = [], book = null, reader = null, chapter = null, page = 0, pages = 1, epoch = 0, album = null, noteBusy = false, resize = null, opening = false;
   let shelfLayout = null, coverObserver = null, pulledId;
   let shelfAnchor = null, readerFlight = null;
   let stage = null, filter = ALL, importing = null, lastPosition = null, theater = null;
@@ -49,7 +55,7 @@ export function bookshelfApp(ctx) {
   const fail = error => ctx.notify(error.message, {error: true});
   const progress = b => Math.round(((b.position?.chapter || 0) + (b.position?.fraction || 0)) / Math.max(1, b.chapters.length) * 100);
   const $ = sel => (stage || v.root).querySelector(sel);
-  let detachSelection = () => {}, noteTimer;
+  let detachSelection = () => {}, noteTimer, freshNoteId = '';
   let refreshLayout = () => {}, leaf = null, turning = false;
   const art = readingArt(ctx, () => content && book ? {book,blocks} : null, () => refreshLayout());
   function resetPage() {
@@ -60,7 +66,18 @@ export function bookshelfApp(ctx) {
   const preferenceKey='st-iphonie-reading-defaults';
   const sharedKeys=new Set('mode rtl theme size line margin font effect ai trim run noise skip device clean limit percent model'.split(' '));
   const globalPrefs=()=>{try{return JSON.parse(win.localStorage.getItem(preferenceKey))||{};}catch{return {};}};
-  const readerSettings=row=>({...readerDefaults,...row.settings,...(row.settings?.scope==='book'?{}:globalPrefs())});
+  const globalOccasionalNotes=()=>{try{const raw=win.localStorage.getItem(NOTES_PREF_KEY);return raw==='1'?true:raw==='0'?false:null;}catch{return null;}};
+  const setGlobalOccasionalNotes=on=>{try{win.localStorage.setItem(NOTES_PREF_KEY,on?'1':'0');}catch{}};
+  const readerSettings=row=>{
+    const base={...readerDefaults,...row.settings,...(row.settings?.scope==='book'?{}:globalPrefs())};
+    if(row.settings?.scope!=='book'){
+      const globalNote=globalOccasionalNotes();
+      if(globalNote!==null) base.occasionalNotes=globalNote;
+    }
+    return base;
+  };
+  const savedCategoryOrder=()=>{try{const raw=JSON.parse(win.localStorage.getItem(CAT_ORDER_KEY)||'[]');return Array.isArray(raw)?raw.map(x=>String(x||'').trim()).filter(Boolean):[];}catch{return [];}};
+  const saveCategoryOrder=order=>{try{const clean=[...new Set((Array.isArray(order)?order:[]).map(x=>String(x||'').trim()).filter(Boolean))];win.localStorage.setItem(CAT_ORDER_KEY,JSON.stringify(clean));}catch{}};
   let endCompare;
   function comparePage(){
     if(!shownPair)return;
@@ -93,7 +110,7 @@ export function bookshelfApp(ctx) {
     if(full)setFull(false);clearProcessed();quality.clear();
     shelfLayout?.disconnect(); shelfLayout = null;
     coverObserver?.disconnect(); coverObserver = null;
-    resetPage(); detachSelection(); win.clearTimeout(noteTimer);
+    resetPage(); detachSelection(); win.clearTimeout(noteTimer); freshNoteId = '';
     aloud?.stop({silent: true});
     const stats = book ? flushRead() : null;
     if (stats && book) api.updateReadingBook(book.id, {stats}).catch(() => {});
@@ -367,13 +384,24 @@ export function bookshelfApp(ctx) {
       } catch(error){fail(error);} finally{start.disabled=false;}
     };
   }
-  const categories = () => [...new Set(books.map(b => b.shelf).filter(Boolean))].sort(naturalCompare);
+  const categories = () => {
+    const live = [...new Set(books.map(b => b.shelf).filter(Boolean))];
+    const saved = savedCategoryOrder();
+    const rank = new Map(saved.map((name, i) => [name, i]));
+    return live.sort((a, b) => {
+      const ra = rank.has(a) ? rank.get(a) : Infinity;
+      const rb = rank.has(b) ? rank.get(b) : Infinity;
+      return ra !== rb ? ra - rb : naturalCompare(a, b);
+    });
+  };
   function inView() {
     let list;
     if (filter === RECENT) list = books.filter(b => b.lastRead).sort((a, b) => b.lastRead - a.lastRead);
     else {
       const sub = filter === ALL ? books : filter === LOOSE ? books.filter(b => !b.shelf) : books.filter(b => b.shelf === filter);
-      list = sub.slice().sort((a, b) => naturalCompare(a.shelf || '\uffff', b.shelf || '\uffff') || naturalCompare(a.title, b.title));
+      const rank = new Map(categories().map((name, i) => [name, i]));
+      const shelfRank = s => s && rank.has(s) ? rank.get(s) : Infinity;
+      list = sub.slice().sort((a, b) => (shelfRank(a.shelf) - shelfRank(b.shelf)) || naturalCompare(a.shelf || '\uffff', b.shelf || '\uffff') || naturalCompare(a.title, b.title));
     }
     const q = shelfQuery.trim().toLowerCase();
     if (!q) return list;
@@ -483,25 +511,99 @@ export function bookshelfApp(ctx) {
     }
     return {shelf: key.slice(2)};
   }
-  /** 多选 → 放进分类: the same category for every picked book. */
-  function manageCategories(){
-    const d=ctx.dialog('管理分类', categories().map(name=>swipeRow(name,'<strong>'+esc(name)+'</strong>',[{key:'rename',label:'改名',icon:'edit'},{key:'remove',label:'解散',icon:'trash',danger:true}],{label:name})).join(''));
+  /** 管理分类：支持左滑改名/解散与长按拖动排序，同步影响书架顶部标签栏与分组顺序。 */
+  function manageCategories() {
+    let order = categories();
+    let working = false, dirty = false;
+    const prefix = 'cat:';
+    const actions = [{key: 'rename', label: '改名', icon: 'edit'}, {key: 'remove', label: '解散', icon: 'trash', danger: true}];
+    const d = ctx.dialog('管理分类', '<div class="style-list"></div>');
     d.body.classList.add('bs-category-manager');
-    const control=mountSwipeList(d.body,{ctx,onAction:async(action,name)=>{
-      const ids=books.filter(b=>b.shelf===name).map(b=>b.id);
-      d.close();
-      if(action==='remove'){
-        if(!await ctx.confirm('解散「'+name+'」？','这 '+ids.length+' 本书将移到未分类。')) return;
-        await api.updateReadingBooks(ids,{shelf:''});
-      } else {
-        const form=ctx.dialog('分类改名',field('分类名',input('rename',name,'text','maxlength="20"'))+btn('save-name','保存','primary'));
-        const next=await new Promise(resolve=>{form.onClose(()=>resolve('')); form.body.querySelector('button[data-action=save-name]').onclick=()=>{const value=form.body.querySelector('input').value.trim();if(!value)return;resolve(value);form.close();};});
-        if(!next || next===name)return;
-        if(categories().includes(next)){ctx.notify('这个分类名已经存在');return;}
-        await api.updateReadingBooks(ids,{shelf:next}); if(filter===name)filter=next;
-      }
-      await shelf();
-    }}); d.onClose(()=>control.dispose());
+    const list = d.body.querySelector('.style-list');
+    function paint() {
+      if (!d.live) return;
+      const counts = new Map();
+      for (const b of books) if (b.shelf) counts.set(b.shelf, (counts.get(b.shelf) || 0) + 1);
+      list.innerHTML = order.map(name => swipeRow(prefix + name,
+        `<div class="list-row">${icon('layers')}<span><strong>${esc(name)}</strong><small>${counts.get(name) || 0} 本</small></span></div>`,
+        actions, {label: name})).join('') || '<p class="hint">还没有分类。在书籍菜单里点「放进分类」即可新建。</p>';
+    }
+    function commitOrder(nextOrder) {
+      order = [...nextOrder];
+      saveCategoryOrder(order);
+      dirty = true;
+    }
+    const sort = layerSort({
+      ctx, list, paint,
+      tree: () => order.map(name => ({style: prefix + name})),
+      commit: next => commitOrder(next.map(row => row.style.slice(prefix.length))),
+    });
+    paint();
+    list.addEventListener('keydown', e => {
+      if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') || working) return;
+      const row = e.target.closest('.sw-row[data-swipe]');
+      if (!row) return;
+      const name = row.dataset.swipe.slice(prefix.length);
+      const idx = order.indexOf(name);
+      const target = e.key === 'ArrowUp' ? idx - 1 : idx + 1;
+      if (idx < 0 || target < 0 || target >= order.length) return;
+      e.preventDefault();
+      const next = order.slice();
+      [next[idx], next[target]] = [next[target], next[idx]];
+      commitOrder(next);
+      paint();
+      [...list.querySelectorAll('.sw-row[data-swipe]')].find(r => r.dataset.swipe === prefix + name)?.querySelector('.sw-more')?.focus();
+    });
+    const control = mountSwipeList(list, {
+      ctx, leftOnly: true,
+      hint: '左滑改名或解散，长按拖动排序。',
+      mouseHint: '点行尾「⋯」改名或解散，按住拖动排序。',
+      sort: {start: (row, point, picked) => working ? null : sort.lift(row, point, picked)},
+      onAction: async (action, id) => {
+        if (working) return;
+        const name = id.slice(prefix.length);
+        const ids = books.filter(b => b.shelf === name).map(b => b.id);
+        working = true;
+        try {
+          if (action === 'remove') {
+            if (!await ctx.confirm('解散「' + name + '」？', '这 ' + ids.length + ' 本书将移到未分类。', {over: true})) return;
+            await api.updateReadingBooks(ids, {shelf: ''});
+            for (const b of books) if (b.shelf === name) b.shelf = '';
+            commitOrder(order.filter(item => item !== name));
+            if (filter === name) filter = ALL;
+          } else {
+            const form = ctx.dialog('分类改名', field('分类名', input('rename', name, 'text', 'maxlength="20"')) + `<div class="actions">${btn('save-name', '保存', 'primary')}</div>`, {over: true});
+            const next = await new Promise(resolve => {
+              form.onClose(() => resolve(''));
+              form.body.querySelector('button[data-action=save-name]').onclick = () => {
+                const value = form.body.querySelector('input').value.trim();
+                if (!value) return;
+                resolve(value);
+                form.close();
+              };
+            });
+            if (!next || next === name) return;
+            if (categories().includes(next)) { ctx.notify('这个分类名已经存在'); return; }
+            await api.updateReadingBooks(ids, {shelf: next});
+            for (const b of books) if (b.shelf === name) b.shelf = next;
+            commitOrder(order.map(item => item === name ? next : item));
+            if (filter === name) filter = next;
+          }
+          if (d.live) {
+            if (!order.length) d.close();
+            else paint();
+          }
+        } catch (error) {
+          fail(error);
+        } finally {
+          working = false;
+        }
+      },
+    });
+    d.onClose(() => {
+      control.dispose();
+      if (dirty && !book && !v.disposed) shelf().catch(fail);
+    });
   }
   async function shelfPicked() {
     const ids = [...mark]; if (!ids.length) return;
@@ -634,7 +736,7 @@ export function bookshelfApp(ctx) {
           + toggle('withLore','世界书',refs.lore,'扫描本页和角色名，沿用聊天预设的书目、条目筛选和预算。')
           + toggle('withStory','酒馆剧情',refs.story,'读取当前酒馆聊天的可见正文，按聊天预设的字数范围截取。')
           + toggle('withHistory','最近私聊',refs.history,'读取你和这位角色的手机私聊，条数跟随聊天预设。'))
-        + group('页边批注',toggle('occasionalNotes','偶尔留评',s.occasionalNotes === true) + toggle('annotations','显示已留的批注',s.annotations));
+        + group('页边批注', toggle('occasionalNotes', '偶尔留评', s.occasionalNotes === true, '开启后，选定共读角色并正常翻页阅读时，TA 会隔几页自动在页边留一句短评（每次消耗一次文字模型请求）；默认对所有书生效。') + toggle('annotations', '显示已留的批注', s.annotations));
       const imageOptions=()=>{
         if(target.type!=='comic')return '';
         const curModel=['hq','standard','span'].includes(s.model)?s.model:'hq';
@@ -696,6 +798,7 @@ export function bookshelfApp(ctx) {
       const id = target.id;
       const value = el.type === 'checkbox' ? el.checked : el.type === 'range' ? Number(el.value) : el.value;
       if(sharedKeys.has(key) && target.settings?.scope!=='book')win.localStorage.setItem(preferenceKey,JSON.stringify({...globalPrefs(),[key]:value}));
+      if(key==='occasionalNotes' && target.settings?.scope!=='book') setGlobalOccasionalNotes(value);
       const patch = key === 'mate' ? {companion:value} : {settingsPatch:key==='scope'?{...readerSettings(target),scope:value}:{[key]:value}};
       if (key === 'mate') target.companion = value;
       else target.settings = {...target.settings,[key]:value};
@@ -822,9 +925,17 @@ export function bookshelfApp(ctx) {
     const folio = $('[data-folio-page]'); if (folio) folio.textContent = book.settings.mode === 'pages' ? `${page + 1} / ${pages}` : `${Math.round(p.fraction * 100)}%`;
     if (turn) {
       win.clearTimeout(noteTimer);
-      if (book.settings.occasionalNotes && book.companion) noteTimer = win.setTimeout(() => {
-        if (position === lastPosition && !doc.hidden && stage?.isConnected !== false && !doc.querySelector('.sheet') && stillReading()) maybeNote().catch(fail);
-      }, 60000);
+      if (book.settings.occasionalNotes && book.companion) {
+        const dueTurns = book.nextNote || 6;
+        const cooldownOk = Date.now() - (book.annotations?.at(-1)?.at || 0) >= NOTE_COOLDOWN_MS;
+        if ((book.turns || 0) >= dueTurns + NOTE_OVERDUE_TURNS && cooldownOk && !doc.hidden && stage?.isConnected !== false && !doc.querySelector('.sheet') && stillReading()) {
+          maybeNote().catch(fail);
+        } else {
+          noteTimer = win.setTimeout(() => {
+            if (position === lastPosition && !doc.hidden && stage?.isConnected !== false && !doc.querySelector('.sheet') && stillReading()) maybeNote().catch(fail);
+          }, NOTE_DWELL_MS);
+        }
+      }
     }
   }
   /** The character's notes, tucked in after the paragraph each one is about: the words make room, nothing is covered. */
@@ -834,38 +945,58 @@ export function bookshelfApp(ctx) {
     if (book.settings.annotations === false) return;
     const notes = normalizeAnnotations(book.annotations).filter(n => n.chapter === book.position.chapter);
     for (const n of notes) {
-      if (!n.para && !Number.isInteger(n.offset)) continue;
+      if (!Number.isInteger(n.para) && !Number.isInteger(n.offset)) continue;
       const el = doc.createElement('details');
       el.dataset.readingExtra = '';
       el.className = 'reading-note-inline';
+      if (freshNoteId && n.id === freshNoteId) el.open = true;
       el.innerHTML = `<summary>${esc(n.who || book.companion || '读书')}的批注</summary><p>${esc(n.text)}</p>`;
       el.addEventListener('click', e => e.stopPropagation());
       const target = blocks[n.para];
-      const p = target && Number.isInteger(n.offset) && point(target,n.offset);
+      const p = target && Number.isInteger(n.offset) && n.offset > 0 && point(target,n.offset);
       if (p) { const r = doc.createRange(); r.setStart(...p); r.collapse(true); r.insertNode(el); } else if (target) target.after(el);
     }
   }
-  async function maybeNote() {
-    if (noteBusy || !book?.settings.occasionalNotes || !annotationDue(book) || Date.now() - (book.annotations?.at(-1)?.at || 0) < 600000) return;
+  async function maybeNote({manual = false} = {}) {
+    if (noteBusy) { if (manual) ctx.notify('TA 正在写这一页的批注…'); return null; }
+    if (!book?.companion) { if (manual) ctx.notify('先选一个一起看书的人'); return null; }
+    if (!manual && (!book.settings.occasionalNotes || !annotationDue(book, {random: 0}) || Date.now() - (book.annotations?.at(-1)?.at || 0) < NOTE_COOLDOWN_MS)) return null;
     noteBusy = true;
     const target = book, view = visible(), source = reader, image = chapter?.images[0], day = new Date().toLocaleDateString('sv-SE');
     const companion = target.companion, sources = readingSources(target.settings);
-    const samePreferences = b => b?.id === target.id && b.companion === companion && b.settings?.occasionalNotes === true
-      && Object.entries(readingSources(b.settings)).every(([key, value]) => sources[key] === value);
+    const samePreferences = b => {
+      if (!b || b.id !== target.id || b.companion !== companion) return false;
+      const rs = readerSettings(b);
+      return (manual || rs.occasionalNotes === true)
+        && Object.entries(readingSources(rs)).every(([key, value]) => sources[key] === value);
+    };
     try {
-      const reserved = await api.updateReadingBook(target.id, {nextNote: (target.turns || 0) + 6 + Math.floor(Math.random() * 5), daily: {day, count: (target.daily?.day === day ? target.daily.count : 0) + 1}});
-      if (!samePreferences(book)) return;
-      book = {...book, nextNote: reserved.nextNote, daily: reserved.daily};
+      if (!manual) {
+        const reserved = await api.updateReadingBook(target.id, {nextNote: (target.turns || 0) + 5 + Math.floor(Math.random() * 4), daily: {day, count: (target.daily?.day === day ? target.daily.count : 0) + 1}});
+        if (!samePreferences(book)) return null;
+        book = {...book, nextNote: reserved.nextNote, daily: reserved.daily};
+      }
       const blob = target.type === 'comic' && image ? await source.image(image) : null;
-      if (!samePreferences(book)) return;
+      if (!samePreferences(book)) return null;
       const text = await readingSend(api, target, view, '', {blob, annotation: true});
       if (text) {
         const current = await api.getReadingBook(target.id);
-        if (!samePreferences(current) || (book?.id === target.id && !samePreferences(book))) return;
-        const note = {chapter: view.chapter, para: view.para, offset:view.offset, text: text.slice(0, 120), who: companion, at: Date.now()};
+        if (!samePreferences(current) || (book?.id === target.id && !samePreferences(book))) return null;
+        const note = {id: crypto.randomUUID(), chapter: view.chapter, para: view.para, ...(Number.isInteger(view.offset) ? {offset: view.offset} : {}), text: text.slice(0, 120), who: companion, at: Date.now()};
         const saved = await api.updateReadingBook(target.id, {annotations: normalizeAnnotations([...(current.annotations || []), note])});
-        if (book?.id === target.id && book.companion === target.companion) { book = {...book, annotations: saved.annotations}; showNotes(); }
+        if (book?.id === target.id && book.companion === target.companion) {
+          freshNoteId = note.id;
+          book = {...book, annotations: saved.annotations};
+          showNotes();
+          refreshLayout();
+          ctx.notify(target.type === 'comic' || book.settings.annotations === false
+            ? `${companion} 留了批注：${note.text.slice(0, 32)}${note.text.length > 32 ? '…' : ''}`
+            : `${companion} 在这一页留了批注`);
+        }
+        return note;
       }
+      if (manual) ctx.notify('没有收到可显示的批注，可以重试');
+      return null;
     } finally { noteBusy = false; }
   }
   async function chatPanel(quote = '') {
@@ -873,7 +1004,7 @@ export function bookshelfApp(ctx) {
     const target=book, source=reader, companion=target.companion;
     const contact=api.chatContacts().find(c=>c.name===companion);
     const key=readingThreadsKey(companion, contact?.id);
-    await openReadingThreads(ctx,{book:target,key,companion,quote,visible,openSettings:()=>bookOptions(target.id,'together',{over:true}), async respond(messages,view,memoryText){
+    await openReadingThreads(ctx,{book:target,key,companion,quote,visible,occasionalNotes:()=>book?.settings?.occasionalNotes===true,requestNote:()=>maybeNote({manual:true}),openSettings:()=>bookOptions(target.id,'together',{over:true}), async respond(messages,view,memoryText){
       const blob=target.type==='comic' ? await source.image((await source.chapter(view.chapter)).images[0]) : null;
       if(target.type==='comic' && !blob) throw Error('未读到这页漫画，可以重试');
       return api.readingReply({companion,sources:readingSources(target.settings),messages,blob,memoryText,
@@ -1424,26 +1555,31 @@ export function bookshelfApp(ctx) {
     return (await api.updateReadingBook(book.id, {chapters: rows, position: {chapter: 0, fraction: 0}})).chapters;
   }
   async function open(id, anchor = null, coverRect = null) {
-    leave(); const token = epoch; await preferenceWrites; if (token !== epoch) return; const next = await api.getReadingBook(id); if (token !== epoch) return; book = next; if (!book) return shelf();
-    book.settings = readerSettings(book); book.stats = normalizeStats(book.stats);
-    const saved = await api.updateReadingBook(id, {settings: book.settings});
-    if (token !== epoch) return;
-    book = {...book, ...saved};
-    book.highlights = normalizeHighlights(book.highlights); book.annotations = normalizeAnnotations(book.annotations);
-    const f = await api.readingBookFile(id); if (token !== epoch) return; if (!f?.blob) throw Error('原书文件不在这台设备上，请重新导入');
-    const opened = await openBook(f.blob, book.name, win.DOMParser); if (token !== epoch) return; reader = opened;
-    if (!book.estimatedPages && reader.estimatedPages) {
-      await api.updateReadingBook(book.id, {estimatedPages: reader.estimatedPages});
+    leave(); const token = epoch; opening = true;
+    try {
+      await preferenceWrites; if (token !== epoch) return; const next = await api.getReadingBook(id); if (token !== epoch) return; book = next; if (!book) return shelf();
+      book.settings = readerSettings(book); book.stats = normalizeStats(book.stats);
+      const saved = await api.updateReadingBook(id, {settings: book.settings});
       if (token !== epoch) return;
-      book.estimatedPages = reader.estimatedPages;
+      book = {...book, ...saved};
+      book.highlights = normalizeHighlights(book.highlights); book.annotations = normalizeAnnotations(book.annotations);
+      const f = await api.readingBookFile(id); if (token !== epoch) return; if (!f?.blob) throw Error('原书文件不在这台设备上，请重新导入');
+      const opened = await openBook(f.blob, book.name, win.DOMParser); if (token !== epoch) return; reader = opened;
+      if (!book.estimatedPages && reader.estimatedPages) {
+        await api.updateReadingBook(book.id, {estimatedPages: reader.estimatedPages});
+        if (token !== epoch) return;
+        book.estimatedPages = reader.estimatedPages;
+      }
+      if (book.type === 'comic' && !book.chapters[0]?.image) { const pos = book.position; const rows = await comicPages(token); if (!rows) return; book.chapters = rows; book.position = pos?.chapter < rows.length ? pos : {chapter: 0, fraction: 0}; }
+      if (book.type === 'comic' && book.chapters[0]?.image) { const base = reader.chapter, rows = book.chapters; reader.chapter = async i => { const c = await base(rows[i].source); return {...c, images: [rows[i].image], html: `<img data-book-image="${esc(rows[i].image)}" alt="漫画页">`}; }; }
+      shelfAnchor = anchor;
+      const openingBook = book;
+      await showChapter(book.position.chapter, book.position.fraction);
+      const layer = album?.root || stage;
+      if (book === openingBook && layer) readerFlight = moveReader(layer, coverRect, false);
+    } finally {
+      if (token === epoch) opening = false;
     }
-    if (book.type === 'comic' && !book.chapters[0]?.image) { const pos = book.position; const rows = await comicPages(token); if (!rows) return; book.chapters = rows; book.position = pos?.chapter < rows.length ? pos : {chapter: 0, fraction: 0}; }
-    if (book.type === 'comic' && book.chapters[0]?.image) { const base = reader.chapter, rows = book.chapters; reader.chapter = async i => { const c = await base(rows[i].source); return {...c, images: [rows[i].image], html: `<img data-book-image="${esc(rows[i].image)}" alt="漫画页">`}; }; }
-    shelfAnchor = anchor;
-    const openingBook = book;
-    await showChapter(book.position.chapter, book.position.fraction);
-    const layer = album?.root || stage;
-    if (book === openingBook && layer) readerFlight = moveReader(layer, coverRect, false);
   }
   v.on('click', '[data-read]', el => {
     if (!picking) return details(el.dataset.read, el);
@@ -1482,7 +1618,7 @@ export function bookshelfApp(ctx) {
     else if (picked === 'pick-start') { picking = 'pick'; mark.clear(); shelf().catch(fail); }
   }
   v.on('click', '[data-action]', el => ({'shelf-menu': () => openShelfMenu().catch(fail), import: importFiles, 'online-books': () => openOnlineBooksSheet(ctx, {onImportFile: file => runImport([file]).catch(fail)}), 'manage-categories':manageCategories, 'pick-start': () => { picking = 'pick'; mark.clear(); shelf().catch(fail); }, 'pick-done': () => { picking = null; mark.clear(); shelf().catch(fail); }, 'pick-clean': () => cleanPickedTitles().catch(fail), 'pick-shelf': shelfPicked, 'pick-delete': deletePicked, shelf: () => shelf().catch(fail)})[el.dataset.action]?.());
-  v.back = () => { if (theater && !theater.closed) { theater.close(); return true; } if (!book && filter!==ALL && !picking) { filter=ALL; shelf().catch(fail); return true; } if (!book) return false; returnToShelf(); return true; }; v.refresh = () => { if (!book) shelf().catch(fail); }; v.edit = id => open(id).catch(fail);
+  v.back = () => { if (theater && !theater.closed) { theater.close(); return true; } if (!book && filter!==ALL && !picking) { filter=ALL; shelf().catch(fail); return true; } if (!book) return false; returnToShelf(); return true; }; v.refresh = () => { if (!book && !opening) shelf().catch(fail); }; v.edit = id => open(id).catch(fail);
   const dispose = v.dispose; v.dispose = () => { doc.removeEventListener('fullscreenchange',fullscreenChanged); leave(); aloud.dispose(); voice.dispose(); art.dispose(); dispose(); };
   // A temporary system overlay hides the document without navigating away.
   v.suspend = () => {

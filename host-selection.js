@@ -19,6 +19,119 @@ const compact = (doc, text) => {
 };
 const blankKeepLines = s => s.replace(/[^\r\n]/g, ' ');
 const stripVoiceTags = s => s.replace(/<(?:i-tts|tts)(?=[\s/>])[^>]*>[\s\S]*?<\/(?:i-tts|tts)\s*>/gi, blankKeepLines);
+const INLINE_UI_SELECTOR = '.sttts-sound,.sttts-bgm,.sttts-play,[data-sttts-sound],[data-sttts-bgm],[data-sttts-pic],[data-sttts-action],button,input,textarea,select,style,script';
+const PASS_THROUGH_CHIP = '.sttts-sound,.sttts-bgm,.sttts-play,[data-sttts-sound],[data-sttts-bgm]';
+
+function cleanRangeText(range) {
+  if (typeof range?.cloneContents === 'function') {
+    const frag = range.cloneContents();
+    for (const node of [...frag.querySelectorAll(INLINE_UI_SELECTOR)]) node.remove();
+    return String(frag.textContent ?? '').trim();
+  }
+  return String(range?.toString?.() ?? '').trim();
+}
+
+function cleanElementText(el) {
+  if (!el) return '';
+  if (typeof el.cloneNode === 'function') {
+    const clone = el.cloneNode(true);
+    for (const node of [...clone.querySelectorAll(INLINE_UI_SELECTOR)]) node.remove();
+    return String(clone.textContent ?? '');
+  }
+  return String(el.textContent ?? '');
+}
+
+// Ordered chunk alignment for selections where a display-only regex deleted or tweaked words inside the rendered text
+// (e.g., removing filler words like 「稳稳地」) while raw chat[id].mes still keeps them.
+function alignInSlice(needle, slice, maxJump) {
+  let ni = 0, si = 0, matched = 0, firstHit = -1, lastHit = -1;
+  while (ni < needle.length && si < slice.length) {
+    if (ni + 1 < needle.length) {
+      const two = needle.slice(ni, ni + 2);
+      const at = slice.indexOf(two, si);
+      if (at >= 0 && at - si <= maxJump) {
+        let run = 2;
+        while (ni + run < needle.length && at + run < slice.length && needle[ni + run] === slice[at + run]) run++;
+        if (firstHit < 0) firstHit = at;
+        lastHit = at + run;
+        matched += run;
+        ni += run;
+        si = at + run;
+        continue;
+      }
+    }
+    if (needle[ni] === slice[si]) {
+      if (firstHit < 0) firstHit = si;
+      lastHit = si + 1;
+      matched += 1;
+      ni += 1;
+      si += 1;
+    } else {
+      ni += 1;
+    }
+  }
+  if (firstHit < 0 || lastHit <= firstHit) return null;
+  return {matched, start: firstHit, end: lastHit};
+}
+
+function fuzzyLocateInNormalized(normalized, needle, parts) {
+  if (needle.length < 6 || !normalized.length) return null;
+  const maxSlack = Math.max(24, Math.round(needle.length * 0.55));
+  const minSpan = Math.max(4, needle.length - maxSlack);
+  const maxSpan = needle.length + maxSlack;
+  const aLen = Math.min(6, Math.max(3, Math.floor(needle.length / 4)));
+  const probeOffsets = [...new Set([
+    0,
+    Math.max(0, Math.floor(needle.length / 3)),
+    Math.max(0, Math.floor((needle.length * 2) / 3) - aLen),
+    Math.max(0, needle.length - aLen),
+  ])];
+  const starts = [];
+  const seenBucket = new Set();
+  const pushStart = pos => {
+    const s = Math.max(0, Math.min(normalized.length - 1, pos));
+    const bucket = Math.floor(s / 2);
+    if (seenBucket.has(bucket) || starts.length >= 64) return;
+    seenBucket.add(bucket);
+    starts.push(s);
+  };
+  for (const off of probeOffsets) {
+    const probe = needle.slice(off, off + aLen);
+    if (probe.length < 3) continue;
+    let at = normalized.indexOf(probe);
+    let hits = 0;
+    while (at >= 0 && hits < 24) {
+      pushStart(at - off);
+      if (off > 0) pushStart(at - off - Math.min(16, Math.floor(maxSlack / 2)));
+      at = normalized.indexOf(probe, at + 1);
+      hits++;
+    }
+  }
+  if (!starts.length) return null;
+  const byLastPart = new Map();
+  for (const estStart of starts) {
+    const estEnd = Math.min(normalized.length, estStart + maxSpan + 16);
+    const slice = normalized.slice(estStart, estEnd);
+    const res = alignInSlice(needle, slice, maxSlack);
+    if (!res) continue;
+    const coverage = res.matched / needle.length;
+    const spanLen = res.end - res.start;
+    if (coverage < 0.72 || spanLen < minSpan || spanLen > maxSpan) continue;
+    const hit = estStart + res.start;
+    const firstPart = parts.findIndex(p => hit < p.stop);
+    const lastPart = parts.findIndex(p => hit + spanLen <= p.stop);
+    if (firstPart < 0 || lastPart < 0) continue;
+    const gap = Math.abs(spanLen - needle.length);
+    const prev = byLastPart.get(lastPart);
+    if (!prev || coverage > prev.coverage + 1e-6 || (Math.abs(coverage - prev.coverage) <= 1e-6 && gap < prev.gap)) {
+      byLastPart.set(lastPart, {hit, len: spanLen, coverage, gap, firstPart, lastPart});
+    }
+  }
+  if (!byLastPart.size) return null;
+  const ranked = [...byLastPart.values()].sort((a, b) => b.coverage - a.coverage || a.gap - b.gap);
+  if (ranked.length > 1 && ranked[0].coverage - ranked[1].coverage < 0.15) return null;
+  return {hit: ranked[0].hit, len: ranked[0].len};
+}
 
 // Manual selections can also belong to an expanded extra outside the narration scope.
 // Returns {target} when matched inside a literal <details>, {ambiguous: true} when multiple literal <details> match,
@@ -39,7 +152,10 @@ function foldedTarget(doc, snap, panel, text, scope) {
     const raw=snap.raw.slice(start,tag.index);
     const heading=raw.match(/^\s*<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i)?.[1];
     const content=stripVoiceTags(masked.slice(start,tag.index));
-    if (!compact(doc,content).includes(needle)) continue;
+    const normContent=compact(doc,content);
+    const matched = normContent.includes(needle)
+      || (needle.length >= 6 && !!fuzzyLocateInNormalized(normContent, needle, [{start: 0, stop: normContent.length, end: tag.index}]));
+    if (!matched) continue;
     anyMatch++;
     if (title && heading && compact(doc,heading)!==title) continue;
     matches.push(tag.index);
@@ -106,8 +222,9 @@ function locateInMasked(doc, snap, masked, rawParts, {first, last, needle, text,
     return {start, stop: normalized.length, end: p.end, text: content.trim()};
   });
   // A whole paragraph disambiguates a short phrase repeated elsewhere in the same reply.
-  // If display regexes or extra DOM nodes inside the <p> prevent whole-paragraph matching, fall back to the exact selection needle.
-  const context = first && first === last ? compact(doc, first.textContent) : '';
+  // If display regexes or extra DOM nodes inside the <p> prevent whole-paragraph matching, fall back to the exact selection needle,
+  // and when a display-only regex deleted/tweaked words inside the selection, locate uniquely via ordered chunk alignment.
+  const context = first && first === last ? compact(doc, cleanElementText(first)) : '';
   let hit = -1, len = 0;
   if (context && context !== needle && context.includes(needle)) {
     const ctxHit = normalized.indexOf(context);
@@ -118,9 +235,16 @@ function locateInMasked(doc, snap, masked, rawParts, {first, last, needle, text,
   }
   if (hit < 0) {
     const needleHit = normalized.indexOf(needle);
-    // Identical fragments without a unique location must not write into the wrong paragraph.
-    if (needleHit < 0 || normalized.indexOf(needle, needleHit + 1) >= 0) return null;
-    hit = needleHit; len = needle.length;
+    if (needleHit >= 0) {
+      // Identical fragments without a unique location must not write into the wrong paragraph.
+      if (normalized.indexOf(needle, needleHit + 1) >= 0) return null;
+      hit = needleHit; len = needle.length;
+    } else {
+      const fuzzy = fuzzyLocateInNormalized(normalized, needle, parts)
+        || (context && context !== needle && context.includes(needle) ? fuzzyLocateInNormalized(normalized, context, parts) : null);
+      if (!fuzzy) return null;
+      hit = fuzzy.hit; len = fuzzy.len;
+    }
   }
   const firstPart = parts.findIndex(p => hit < p.stop), lastPart = parts.findIndex(p => hit + len <= p.stop);
   if (firstPart < 0 || lastPart < 0) return null;
@@ -140,10 +264,12 @@ function storyRange(snap, range) {
   const body = start?.closest('#chat .mes[mesid] .mes_text');
   if (!body || !body.contains(end) || Number(body.closest('.mes').getAttribute('mesid')) !== snap.id) return null;
   const controls = 'button,input,textarea,[contenteditable=true],[data-sttts-pic],summary';
-  if (start.closest(controls) || end.closest(controls)) return null;
+  const startCtrl = start.closest(controls), endCtrl = end.closest(controls);
+  if (startCtrl && endCtrl && startCtrl === endCtrl) return null;
+  if ((startCtrl && !start.closest(PASS_THROUGH_CHIP)) || (endCtrl && !end.closest(PASS_THROUGH_CHIP))) return null;
   const panel = start.closest('details');
   if (panel !== end.closest('details') || start.closest('details:not([open])') || end.closest('details:not([open])')) return null;
-  const text = range.toString().trim();
+  const text = cleanRangeText(range);
   return text && text.length <= 12000 ? {start, end, panel, text} : null;
 }
 
@@ -246,8 +372,7 @@ export function createSelectionDraw({doc, hidden, drawEnabled = () => true, coll
       const mes = node?.closest('#chat .mes[mesid]'), snap = mes && message(Number(mes.getAttribute('mesid')));
       const picked = storyRange(snap, range);
       if (!picked || !valid(snap)) { hide(); return; }
-      const text = selection.toString().trim();
-      target = {snap, text: text && text.length <= 12000 ? text : picked.text, draw: undefined, saved: false};
+      target = {snap, text: picked.text, draw: undefined, saved: false};
       matchedRange = {startContainer: range.startContainer, endContainer: range.endContainer,
         startOffset: range.startOffset, endOffset: range.endOffset};
     }

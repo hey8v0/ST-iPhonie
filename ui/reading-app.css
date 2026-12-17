@@ -202,7 +202,7 @@
 @keyframes turn-sheet{from{opacity:.25;transform:translateX(0)}to{opacity:0;transform:translateX(76%)}}
 @media (prefers-reduced-motion:reduce){.reading-page.turn-next::after,.reading-page.turn-prev::after{animation:none;content:none}}
 .reading-reader[data-effect=page] .reading-content{transition:transform .3s cubic-bezier(.3,.9,.3,1)}
-.reading-note-inline{position:relative;margin:2px 0 1.1em 6px;padding:10px 12px 9px;max-width:88%;border-radius:4px 12px 12px 12px;transform:rotate(-.7deg);
+.reading-note-inline{position:relative;margin:2px 0 1.1em 6px;padding:10px 12px 9px;max-width:88%;border-radius:4px 12px 12px 12px;transform:rotate(-.7deg);text-indent:0;
   background:linear-gradient(170deg,#fdf6e3,#f6ecd2);color:#4a3f2e;box-shadow:0 5px 14px -8px rgba(70,50,20,.6),inset 0 0 0 1px rgba(150,120,70,.18);cursor:pointer}
 .reading-note-inline::before{content:"";position:absolute;top:-6px;left:14px;width:36px;height:13px;border-radius:2px;transform:rotate(-4deg);background:rgba(226,214,180,.75);box-shadow:0 1px 2px rgba(0,0,0,.12)}
 .reading-note-inline small{display:block;font-size:9.5px;letter-spacing:.1em;opacity:.55;margin-bottom:3px}
