@@ -82,7 +82,7 @@ export default {
         if (next.lastMove?.capture) captured[aiColor()].push(next.lastMove.capture);
         state = next;
         picked = -1;
-        api.sound(state.inCheck ? 'warn' : state.lastMove?.capture ? 'match' : 'drop');
+        api.sound(state.inCheck ? 'check' : state.lastMove?.capture ? 'chessCap' : 'chessMove');
         if (!syncResult()) {
           statusText = state.inCheck ? '将军！轮到你应对' : `手机走了 ${state.lastMove.san}，轮到你`;
           render();
@@ -98,7 +98,7 @@ export default {
       state = next;
       picked = -1;
       promoPending = null;
-      api.sound(state.inCheck ? 'warn' : state.lastMove?.capture ? 'match' : 'tap');
+      api.sound(state.inCheck ? 'check' : state.lastMove?.capture ? 'chessCap' : 'chessMove');
       if (!syncResult()) {
         api.save();
         scheduleAI();
@@ -119,7 +119,7 @@ export default {
       promoPending = null;
       api.score(playerSteps());
       statusText = state.turn === playerColor ? '已悔棋，轮到你' : '已悔棋';
-      api.sound('tap');
+      api.sound('undo');
       render();
       api.save();
       if (state.turn === aiColor() && !state.winner) scheduleAI();

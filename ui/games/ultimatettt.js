@@ -151,7 +151,7 @@ export default {
         if (!m) return;
         const prevMacro = g.macro[m.b];
         g = applyMove(g, m.b, m.c);
-        api.sound?.(g.macro[m.b] && !prevMacro ? 'match' : 'place');
+        api.sound?.(g.macro[m.b] && !prevMacro ? 'combo' : 'stone', {step: 3});
         if (!checkEnd()) { render(); api.save?.(); }
       }, 320);
     }
@@ -165,7 +165,7 @@ export default {
       const wonSub = next.macro[b] === 1 && g.macro[b] === 0;
       g = next;
       api.score(g.moves);
-      api.sound?.(wonSub ? 'chime' : 'place', {step: 6});
+      api.sound?.(wonSub ? 'combo' : 'stone', {step: 5});
       if (!checkEnd()) {
         api.save?.();
         runAI();
@@ -176,7 +176,7 @@ export default {
       if (thinking || g.winner || !history.length) return;
       g = history.pop();
       api.score(g.moves);
-      api.sound?.('tap');
+      api.sound?.('undo');
       render();
       api.save?.();
     }

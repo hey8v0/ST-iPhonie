@@ -280,26 +280,20 @@ export function rolesApp(ctx) {
     const saved = api.getState().routes.findIndex(x => x.id === r.id), pending = api.pendingRole() === r.name && !!r.name;
     const voiced = !!r.voice, model = r.model || c.model;
     const mimo = r.engine !== 'mimo' ? '' : /voicedesign$/.test(model) ? 'design' : /voiceclone$/.test(model) ? 'clone' : 'preset';
-    const hasLook = Boolean(r.appearance?.trim()), hasRef = Boolean(r.ref);
     v.draw(heading(r.id ? '角色配音' : '新增角色', '', 'Voice Route')
       + (pending ? `<div class="banner">${icon('alert')}<span>播放停在「${esc(r.name)}」这里，选好音色后可以继续。</span></div>` : '')
       + (r.autoVoice && voiced ? `<div class="banner auto-banner">${icon('wave')}<span>这个音色是自动挑的${r.autoReason ? `（${esc(r.autoReason)}）` : ''}。不满意可以从列表换一个，或者${api.autoPickVoice ? '' : '在酒馆里打开小手机后'}「重新挑」。</span>${api.autoPickVoice && r.id ? btn('repick-voice', '重新挑', 'chip-button') : ''}</div>` : '')
       + `<div class="id-card${voiced ? '' : ' none'}" data-engine="${r.engine}">
           <div class="id-top"><span>VOICE ID CARD</span>${plate(saved >= 0 ? number(saved) : 'NEW')}</div>
-          <div class="id-main"><span class="id-photo">${halo()}${avatar(r.name || '新', voiced ? r.engine : 'none', 76, r.ownKey || r.name || '新')}</span>
+          <div class="id-main"><span class="id-photo">${halo()}<span data-role-avatar-slot>${avatar(r.name || '新', voiced ? r.engine : 'none', 76, r.ownKey || r.name || '新')}</span></span>
             <div style="min-width:0;flex:1"><div class="id-name" data-id-name>${esc(r.name || '新角色')}</div>
             <div class="id-fields"><span>ENGINE</span><span>${engines[r.engine]}</span><span>VOICE</span><span data-id-voice>${esc(voiced ? voiceLabel(r.voice) : '未选择')}</span><span>LANG</span><span>${esc(r.language ? languageName(r.language) : '跟随默认')}</span></div></div></div>
           <div class="barcode">${barcode((r.name || '') + r.engine + (r.voice || ''))}</div><span class="id-stamp">${voiced ? '已配音' : '待配音'}</span>
         </div>
-        <div class="role-link-strip">
-          <div class="role-link-meta">
-            <span class="role-link-pill" data-ready="${hasLook}"><i></i>${hasLook ? '外貌已写' : '未写外貌'}</span>
-            <span class="role-link-pill" data-ready="${hasRef}"><i></i>${hasRef ? '有参考图' : '无参考图'}</span>
-          </div>
-          <div class="role-link-jumps">
-            <button type="button" class="role-jump-btn" data-action="jump-vn">${icon('image')}<span>立绘</span></button>
-            <button type="button" class="role-jump-btn" data-action="jump-wardrobe">${icon('layers')}<span>衣柜</span></button>
-          </div>
+        <div class="role-quick-bar" role="group" aria-label="角色形象与关联">
+          <button type="button" class="role-quick-btn" data-action="role-avatar">${icon('person')}<span>换头像</span></button>
+          <button type="button" class="role-quick-btn" data-action="jump-vn">${icon('image')}<span>立绘</span></button>
+          <button type="button" class="role-quick-btn" data-action="jump-wardrobe">${icon('layers')}<span>衣柜</span></button>
         </div>
         <div class="group pad">${field('角色名称', input('name', r.name, 'text', 'placeholder="与台词里的说话者一致"'))}
           ${field('别名', input('aliases', Array.isArray(r.aliases) ? r.aliases.join('、') : r.aliases || '', 'text', 'placeholder="正文里的其他叫法，用逗号隔开"'), '正文里有时写全名、有时只写名或姓，比如「夏尔」和「夏尔·凡多姆海恩」：把其他叫法填在这里，都用这个角色的音色，不会再多出一个角色。全名里带「·」的会自动认出来。')}
@@ -923,6 +917,41 @@ export function rolesApp(ctx) {
   let listScroll = 0;
   v.back = () => { if (!current) return false; current = null; render(); v.root.scrollTop = listScroll; showPlaying(); return true; };
   v.refresh = () => { if (!current) { render(); showPlaying(); } };
+  v.onAvatars = () => {
+    if (!current) { listDrawn = ''; render(); showPlaying(); return; }
+    const slot = v.root.querySelector('[data-role-avatar-slot]');
+    if (slot) slot.innerHTML = avatar(current.name || '新', current.voice ? current.engine : 'none', 76, current.ownKey || current.name || '新');
+  };
+
+  async function pickRoleAvatar() {
+    if (!current) return;
+    const target = current;
+    const name = String(target.name || '').trim();
+    const store = target.ownKey || name;
+    if (!store) { ctx.notify('先填角色名称，再换头像', {error: true}); return; }
+    const cur = api.getState().chat?.avatars?.[store];
+    const {pickReplacement} = await import('./replacement-album.js');
+    const selected = await pickReplacement(ctx, api, {
+      title: `${name || '角色'}的头像`,
+      accept: 'image/*',
+      selected: cur?.kind === 'photo' ? cur.photoId : '',
+      selectedBuiltin: cur?.kind === 'builtin' ? cur.avatarId : '',
+      builtinAvatars: true,
+      actions: [{value: 'tavern', label: '用酒馆的头像'}, {value: 'text', label: '只显示文字'}],
+    });
+    if (!selected || v.disposed || current !== target) return;
+    let value;
+    if (typeof selected === 'string') value = {kind: 'photo', photoId: selected};
+    else if (selected.builtinId) value = {kind: 'builtin', avatarId: selected.builtinId};
+    else if (selected.action) value = selected.action === 'text' ? {kind: 'text'} : null;
+    else {
+      if (selected.type && !/^image\//.test(selected.type)) { ctx.notify('请选择图片文件', {error: true}); return; }
+      const photo = await api.addPhoto({name: selected.name || `${name}-头像.png`, blob: selected});
+      value = {kind: 'photo', photoId: photo.id};
+    }
+    api.saveChatOptions?.({avatars: {[store]: value}});
+    ctx.notify('头像已换好');
+  }
 
   v.on('input', '[data-role-search]', el => { query = el.value; swipe?.done(); paintRows(); });
   const dispose = v.dispose;
@@ -1025,6 +1054,9 @@ export function rolesApp(ctx) {
         changed();
         break;
       }
+      case 'role-avatar':
+        await pickRoleAvatar();
+        break;
       case 'jump-vn':
         ctx.open('vn', undefined, null, {returnTo: {app: 'roles', roleId: current?.id, label: '角色'}});
         break;

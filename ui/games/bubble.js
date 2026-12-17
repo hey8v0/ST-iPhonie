@@ -347,8 +347,10 @@ export default {
 
     const runner = loop(win, step);
 
-    function aimFromEvent(e) {
-      const rect = c.getBoundingClientRect();
+    let cachedRect = null;
+    function aimFromEvent(e, refresh = false) {
+      if (refresh || !cachedRect || !cachedRect.width) cachedRect = c.getBoundingClientRect();
+      const rect = cachedRect;
       if (!rect.width || !rect.height) return null;
       const x = ((e.clientX - rect.left) / rect.width) * W;
       const y = ((e.clientY - rect.top) / rect.height) * H;
@@ -364,7 +366,7 @@ export default {
 
     c.addEventListener('pointerdown', e => {
       if (over) return;
-      const pt = aimFromEvent(e);
+      const pt = aimFromEvent(e, true);
       if (!pt) return;
       if (Math.hypot(pt.x - 44, pt.y - (SHOOTER_Y + 2)) < 26) { swapBubbles(); return; }
       aiming = true;

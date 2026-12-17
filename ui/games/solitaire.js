@@ -194,7 +194,7 @@ export default {
           c.up = true;
           g.waste.push(c);
         }
-        api.sound?.('flip');
+        api.sound?.('deal');
       }
       render();
       api.save?.();
@@ -294,7 +294,7 @@ export default {
       if (act === 'undo' && undoStack.length) {
         const prev = undoStack.pop();
         g = prev.g; score = prev.score; sel = null; hint = null;
-        api.score(score); api.sound?.('tap'); render(); api.save?.();
+        api.score(score); api.sound?.('undo'); render(); api.save?.();
         return;
       }
       if (act === 'hint') {

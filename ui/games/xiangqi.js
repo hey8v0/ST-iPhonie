@@ -192,18 +192,20 @@ function orderScore(m) {
   return s;
 }
 
-export function chooseXiangqiMove(b, color = 'b', {hard = true, rand = Math.random} = {}) {
+export function chooseXiangqiMove(b, color = 'b', {hard = true, rand = Math.random, maxMs = hard ? 55 : 18} = {}) {
   const moves = legalXiangqiMoves(b, color);
   if (!moves.length) return null;
   if (moves.length === 1) return moves[0];
 
   const depth = hard ? 3 : 2;
-  const maxNodes = hard ? 6500 : 1800;
-  let nodes = 0;
+  const maxNodes = hard ? 4800 : 1400;
+  const deadline = Date.now() + Math.max(8, maxMs);
+  let nodes = 0, timedOut = false;
+  const stop = () => timedOut || nodes >= maxNodes || ((nodes & 63) === 0 && Date.now() >= deadline && (timedOut = true));
 
   function negamax(board, turn, d, alpha, beta) {
     nodes++;
-    if (d <= 0 || nodes >= maxNodes) return evaluateXiangqi(board, turn);
+    if (d <= 0 || stop()) return evaluateXiangqi(board, turn);
     const ms = legalXiangqiMoves(board, turn);
     if (!ms.length) return -(9000 + d * 100);
     ms.sort((a, b2) => orderScore(b2) - orderScore(a));
@@ -213,7 +215,7 @@ export function chooseXiangqiMove(b, color = 'b', {hard = true, rand = Math.rand
       const sc = -negamax(applyRaw(board, m), opp, d - 1, -beta, -alpha);
       if (sc > best) best = sc;
       if (sc > alpha) alpha = sc;
-      if (alpha >= beta || nodes >= maxNodes) break;
+      if (alpha >= beta || stop()) break;
     }
     return best;
   }
@@ -223,6 +225,7 @@ export function chooseXiangqiMove(b, color = 'b', {hard = true, rand = Math.rand
   const scored = [];
   let alpha = -1e9;
   for (const m of moves) {
+    if (scored.length > 0 && stop()) break;
     const sc = -negamax(applyRaw(b, m), opp, depth - 1, -1e9, hard ? -alpha : 1e9);
     scored.push({m, sc});
     if (sc > alpha) alpha = sc;
@@ -294,7 +297,7 @@ export default {
         lastMove = {from: mv.from, to: mv.to};
         turn = 'r';
         const chk = isInCheck(board, 'r');
-        api.sound(chk ? 'warn' : mv.capture ? 'match' : 'drop');
+        api.sound(chk ? 'check' : mv.capture ? 'xqCap' : 'xqMove');
         if (!checkEnd('r')) {
           statusText = chk ? '将军！轮到你（红）应对' : '轮到你（红方）';
           render();
@@ -313,7 +316,7 @@ export default {
       turn = 'b';
       api.score(moves);
       const chk = isInCheck(board, 'b');
-      api.sound(chk ? 'warn' : m.capture ? 'match' : 'tap');
+      api.sound(chk ? 'check' : m.capture ? 'xqCap' : 'xqMove');
       if (!checkEnd('b')) {
         api.save();
         scheduleAI();
@@ -330,7 +333,7 @@ export default {
       turn = 'r';
       statusText = '已悔棋，轮到你（红方）';
       api.score(moves);
-      api.sound('tap');
+      api.sound('undo');
       render();
       api.save();
     }

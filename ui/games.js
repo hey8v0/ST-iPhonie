@@ -37,11 +37,14 @@ import xiangqi from './games/xiangqi.js';
 import connect4 from './games/connect4.js';
 import blackjack from './games/blackjack.js';
 import infinitettt from './games/infinitettt.js';
+import balatro from './games/balatro.js';
+import sudoku from './games/sudoku.js';
+import flow from './games/flow.js';
 
 // Featured arcade, roguelike, AI board/card & decompression games first, then casual hits and classics.
 export const GAMES = [
   minecart, fidget, plinko, landlord, blockblast, bubble, mahjong, nonogram, solitaire,
-  chess, xiangqi, connect4, blackjack, infinitettt,
+  balatro, sudoku, flow, chess, xiangqi, connect4, blackjack, infinitettt,
   stack3, parking, water, suika, tower, hop, jelly,
   g2048, snake, tetris, gomoku, reversi, ultimatettt, mines, memory, slide, breakout,
 ];
@@ -191,16 +194,18 @@ export function gamesApp(ctx) {
   };
   v.resume = () => { if (suspended) { suspended = false; play?.resume?.(); } };
   ctx.win.addEventListener('pagehide', persist, {signal: keys.signal});
-  // Keep stateful games persisted on input, debounced during live action so rapid taps/jumps never block the main thread with sync localStorage writes.
+  // Keep stateful games persisted on input, debounced so rapid taps/moves never block the main thread with sync storage writes.
   const later = () => {
     if (!game || !play?.state || paused || !overEl?.hidden) return;
-    if (persistTimer && (game.live || game.continuous)) return;
-    cancelPersist();
-    persistTimer = ctx.win.setTimeout(persist, game.live || (game.continuous && game !== jelly) ? 900 : 80);
+    if (persistTimer) return;
+    const delay = game.live || (game.continuous && game !== jelly) ? 950 : 420;
+    persistTimer = ctx.win.setTimeout(() => {
+      persistTimer = 0;
+      persist();
+    }, delay);
   };
-  v.root.addEventListener('pointerup', later);
+  v.root.addEventListener('pointerup', later, {signal: keys.signal});
   ctx.doc.addEventListener('keyup', e => { if (play && !paused && !e.target.closest?.('input, textarea')) later(); }, {signal: keys.signal});
-  v.root.addEventListener('click', e => { if (e.target.closest?.('[data-game-host]')) later(); }, {signal: keys.signal});
   v.refresh = () => { if (!game) renderList(); else if (ctx.visible?.('games') !== false) v.resume(); };
   const dispose = v.dispose;
   v.dispose = () => { close(); keys.abort(); sounds.close(); dispose(); };

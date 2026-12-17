@@ -295,7 +295,7 @@ export default {
       coins += ev.total;
       totalEarned += ev.total;
       api.score(totalEarned);
-      api.sound?.('coin', {combo: Math.min(8, Math.floor(ev.total / 10))});
+      api.sound?.(ev.total >= 25 ? 'jackpot' : 'coin', {combo: Math.min(8, Math.floor(ev.total / 10))});
 
       if (spinsLeft === 0) {
         phase = 'rent';
@@ -447,7 +447,7 @@ export default {
       else if (act === 'pay') payRent();
       else if (act === 'skip') pickDraft('');
       else if (act === 'reroll' && rerolls > 0 && phase === 'draft') {
-        rerolls--; draft = rollDraft(deck, relics, cycle); api.sound?.('slide'); render(); api.save?.();
+        rerolls--; draft = rollDraft(deck, relics, cycle); api.sound?.('reel'); render(); api.save?.();
       } else if (act === 'bag') { bagOpen = !bagOpen; api.sound?.('tap'); render(); }
     });
 

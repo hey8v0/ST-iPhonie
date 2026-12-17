@@ -220,23 +220,6 @@ export function buildJournalView({
     chapter: m?.world?.chapter || '',
     extras: m?.world?.extras || [],
   };
-  const hero = {
-    name: userName || '我',
-    wear: heroWear,
-    meters: m?.hero?.meters || [],
-    stats: m?.hero?.stats || [],
-    tags: m?.hero?.tags || [],
-  };
-
-  // Characters / Bonds (with smart short/full name alias merging — e.g. 夏尔 + 夏尔·凡多姆海恩)
-  const charMap = new Map();
-  const findRole = candidate => roleList.find(r => normName(r?.name) === normName(candidate))
-    || roleList.find(r => isAliasMatch(candidate, r?.name))
-    || null;
-  const findWear = candidate => wearList.find(w => {
-    const owner = String(w?.owner || '').replace(/^role:/, '');
-    return owner && (normName(owner) === normName(candidate) || isAliasMatch(candidate, owner));
-  })?.text || '';
   const lookupSprite = candidates => {
     const tried = new Set();
     for (const raw of candidates) {
@@ -254,6 +237,24 @@ export function buildJournalView({
     }
     return '';
   };
+  const hero = {
+    name: userName || '我',
+    sprite: lookupSprite([userName, 'me', '主角']),
+    wear: heroWear,
+    meters: m?.hero?.meters || [],
+    stats: m?.hero?.stats || [],
+    tags: m?.hero?.tags || [],
+  };
+
+  // Characters / Bonds (with smart short/full name alias merging — e.g. 夏尔 + 夏尔·凡多姆海恩)
+  const charMap = new Map();
+  const findRole = candidate => roleList.find(r => normName(r?.name) === normName(candidate))
+    || roleList.find(r => isAliasMatch(candidate, r?.name))
+    || null;
+  const findWear = candidate => wearList.find(w => {
+    const owner = String(w?.owner || '').replace(/^role:/, '');
+    return owner && (normName(owner) === normName(candidate) || isAliasMatch(candidate, owner));
+  })?.text || '';
   const findExistingChar = clean => {
     const key = normName(clean);
     if (charMap.has(key)) return charMap.get(key);
@@ -277,9 +278,10 @@ export function buildJournalView({
       existing.aliases.add(key);
       existing.aliasNames.add(clean);
       existing.name = pickDisplayName(existing.name, clean);
-      if (existing.engine === 'none') {
+      if (existing.engine === 'none' || !existing.persona) {
         const route = findRole(clean);
-        if (route?.voice) existing.engine = route.engine;
+        if (existing.engine === 'none' && route?.voice) existing.engine = route.engine;
+        if (!existing.persona && route?.persona) existing.persona = clip(route.persona, 240);
       }
       if (!existing.wear) existing.wear = findWear(clean);
       if (!existing.sprite) existing.sprite = lookupSprite([existing.name, clean, ...existing.aliasNames]);
@@ -296,6 +298,7 @@ export function buildJournalView({
       aliasNames,
       engine: route?.voice ? route.engine : 'none',
       sprite: lookupSprite([displayName, clean, route?.name || '']),
+      persona: clip(route?.persona || '', 240),
       meters: [],
       stats: [],
       tags: [],

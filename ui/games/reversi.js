@@ -168,7 +168,7 @@ export default {
         lastMove = [m.x, m.y];
         flippedSet = new Set(res.flips.map(([fx, fy]) => `${fx},${fy}`));
         api.score(countDiscs(board).black);
-        api.sound?.('flip');
+        api.sound?.('flipDisc', {step: Math.min(8, res.flips.length)});
         advanceTurn(1);
         api.save?.();
       }, 340);
@@ -184,7 +184,7 @@ export default {
       lastMove = [x, y];
       flippedSet = new Set(res.flips.map(([fx, fy]) => `${fx},${fy}`));
       api.score(countDiscs(board).black);
-      api.sound?.(res.flips.length >= 3 ? 'match' : 'place');
+      api.sound?.(res.flips.length >= 2 ? 'flipDisc' : 'stone', {step: Math.min(8, res.flips.length)});
       advanceTurn(2);
       api.save?.();
     }
@@ -198,7 +198,7 @@ export default {
       turn = 1;
       statusText = '已悔一步，轮到你（黑）';
       api.score(countDiscs(board).black);
-      api.sound?.('tap');
+      api.sound?.('undo');
       render();
       api.save?.();
     }

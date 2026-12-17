@@ -102,10 +102,14 @@ export function bestColumn(b, who = 2, hard = true, rand = Math.random) {
   }
 
   const maxDepth = hard ? 5 : 2;
+  const deadline = Date.now() + (hard ? 45 : 15);
+  let nodes = 0, timedOut = false;
   function negamax(depth, turn, alpha, beta) {
+    nodes++;
+    if ((nodes & 63) === 0 && Date.now() >= deadline) timedOut = true;
     const cols = COL_ORDER.filter(c => dropRow(b, c) >= 0);
     if (!cols.length) return 0;
-    if (depth === 0) return evaluate(b, turn);
+    if (depth === 0 || timedOut) return evaluate(b, turn);
     const other = turn === 1 ? 2 : 1;
     let best = -1e9;
     for (const c of cols) {
@@ -115,7 +119,7 @@ export function bestColumn(b, who = 2, hard = true, rand = Math.random) {
       b[r][c] = 0;
       if (sc > best) best = sc;
       if (sc > alpha) alpha = sc;
-      if (alpha >= beta) break;
+      if (alpha >= beta || timedOut) break;
     }
     return best;
   }
@@ -171,7 +175,7 @@ export default {
       lastCell = [r, c];
       if (who === 1) moves++;
       api.score(moves);
-      api.sound(who === 1 ? 'drop' : 'tap');
+      api.sound('c4Drop');
       const line = findWinLine(board, r, c);
       if (line) { finish(who, line); return true; }
       if (isFull(board)) { finish(0, null); return true; }
@@ -215,7 +219,7 @@ export default {
       turn = 1;
       statusText = '已悔棋，轮到你（红子）';
       api.score(moves);
-      api.sound('tap');
+      api.sound('undo');
       render();
       api.save();
     }

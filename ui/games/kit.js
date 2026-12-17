@@ -2,11 +2,15 @@
 // sharp on any screen, and a loop that stops when the game is left.
 
 const KEY = 'st-iphonie-games';
-/** Best scores and saved games, per browser (only a convenience: a private window keeps none). */
+const SAVE_PREFIX = 'st-iphonie-game:';
+/** Best scores and saved games, per browser (only a convenience: a private window keeps none).
+ *  Each game's active board snapshot is stored under its own key (`st-iphonie-game:<id>`) so saving one move never
+ *  re-serializes all 34 games into a single giant localStorage write. */
 export function store(win, report = () => {}) {
   // A storage that fails is told once (to the 日志), not on every move.
   let readFailed = false, writeFailed = false;
   let lastRaw = null, cached = null;
+  const savedCache = new Map();
   const read = () => {
     try {
       const raw = win.localStorage.getItem(KEY) || '{}';
@@ -29,12 +33,47 @@ export function store(win, report = () => {}) {
       if (!writeFailed) { writeFailed = true; report({kind: '小游戏存档保存', message: error.message}); }
     }
   };
+  const readSaved = id => {
+    try {
+      const raw = win.localStorage.getItem(SAVE_PREFIX + id);
+      if (raw !== null) {
+        const prev = savedCache.get(id);
+        if (prev && prev.raw === raw) return prev.val;
+        const val = JSON.parse(raw);
+        savedCache.set(id, {raw, val});
+        return val;
+      }
+    } catch (error) {
+      if (!readFailed) { readFailed = true; report({kind: '小游戏存档读取', message: error.message}); }
+    }
+    return read()[id]?.saved || null;
+  };
+  const writeSaved = (id, state) => {
+    try {
+      if (state) {
+        const raw = JSON.stringify(state);
+        const prev = savedCache.get(id);
+        if (prev && prev.raw === raw && !writeFailed) return;
+        win.localStorage.setItem(SAVE_PREFIX + id, raw);
+        savedCache.set(id, {raw, val: state});
+      } else {
+        savedCache.delete(id);
+        win.localStorage.removeItem(SAVE_PREFIX + id);
+      }
+      writeFailed = false;
+    } catch (error) {
+      if (!writeFailed) { writeFailed = true; report({kind: '小游戏存档保存', message: error.message}); }
+    }
+  };
   return {
     best: id => Number(read()[id]?.best) || 0,
     // One storage read for the entire shelf, even with large saved boards.
     summary(ids) {
       const all = read();
-      return new Map(ids.map(id => [id, {best: Number(all[id]?.best) || 0, saved: !!all[id]?.saved}]));
+      return new Map(ids.map(id => {
+        const meta = all[id];
+        return [id, {best: Number(meta?.best) || 0, saved: !!(meta?.has || meta?.saved)}];
+      }));
     },
     /** Keeps the score when it beats the best; true when it did. lower: smaller is better (times, moves). */
     offer(id, score, {lower = false} = {}) {
@@ -44,13 +83,24 @@ export function store(win, report = () => {}) {
     },
     played(id) { const all = read(); all[id] = {...all[id], plays: (Number(all[id]?.plays) || 0) + 1}; write(all); },
     /** The game left off (its state), to go on with next time; null when there is none. */
-    saved: id => read()[id]?.saved || null,
+    saved: id => readSaved(id),
     keep(id, state, high = 0) {
+      writeSaved(id, state);
       const all = read();
-      if (high > (Number(all[id]?.best) || 0)) all[id] = {...all[id], best: high};
-      if (state) all[id] = {...all[id], saved: state};
-      else if (all[id]) delete all[id].saved;
-      write(all);
+      const prev = all[id] || {};
+      let metaDirty = false;
+      const next = {...prev};
+      if (high > (Number(prev.best) || 0)) { next.best = high; metaDirty = true; }
+      const wantHas = state ? 1 : 0;
+      if (wantHas && !prev.has) { next.has = 1; metaDirty = true; }
+      else if (!wantHas && prev.has) { delete next.has; metaDirty = true; }
+      // Clear any legacy inline saved blob so the index stays tiny and fast.
+      if ('saved' in next) { delete next.saved; metaDirty = true; }
+      if (metaDirty) {
+        if (Object.keys(next).length) all[id] = next;
+        else delete all[id];
+        write(all);
+      }
     },
   };
 }

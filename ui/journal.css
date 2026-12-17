@@ -443,6 +443,33 @@
   text-overflow:ellipsis;
   white-space:nowrap;
 }
+.view[data-app=journal] .jn-hero-edit-tag{
+  position:absolute;
+  top:8px;
+  left:8px;
+  z-index:2;
+  display:inline-flex;
+  align-items:center;
+  gap:3px;
+  padding:3px 7px;
+  border-radius:999px;
+  background:color-mix(in srgb, var(--card) 82%, transparent);
+  color:var(--accent-ink);
+  font-size:10px;
+  font-weight:800;
+  box-shadow:inset 0 0 0 1px var(--jn-frame);
+  backdrop-filter:blur(6px);
+  -webkit-backdrop-filter:blur(6px);
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=journal] .jn-hero-edit-tag{background:var(--card)}
+}
+.view[data-app=journal] .jn-hero-edit-tag svg{width:11px;height:11px;flex:none}
+.view[data-app=journal] .jn-camp-lead-pill{
+  cursor:pointer;
+  transition:transform .16s ease;
+}
+.view[data-app=journal] .jn-camp-lead-pill:active{transform:scale(.95)}
 
 .view[data-app=journal] .jn-camp-hud{
   position:relative;
@@ -468,6 +495,9 @@
   display:grid;
   grid-template-columns:repeat(2,minmax(0,1fr));
   gap:6px;
+}
+.view[data-app=journal] .jn-camp-stats.is-single{
+  grid-template-columns:1fr;
 }
 .view[data-app=journal] .jn-stat-chip{
   padding:5px 8px;
@@ -942,6 +972,8 @@
 .view[data-app=journal] .jn-expand-btn{
   display:inline-flex;
   align-items:center;
+  flex:none;
+  white-space:nowrap;
   gap:2px;
   padding:2px 7px;
   border-radius:8px;
@@ -953,6 +985,66 @@
 }
 .view[data-app=journal] .jn-expand-btn svg{width:11px;height:11px}
 .view[data-app=journal] .jn-rpg-meta{display:flex;flex-wrap:wrap;gap:4px}
+
+/* Non-MVU Character Profile Summary Cards inside Right Column */
+.view[data-app=journal] .jn-profile-cards{
+  display:grid;
+  gap:6px;
+  min-width:0;
+}
+.view[data-app=journal] .jn-profile-card{
+  padding:6px 8px;
+  border-radius:11px;
+  background:color-mix(in srgb, var(--card2) 84%, transparent);
+  box-shadow:inset 0 0 0 1px var(--line);
+  display:grid;
+  gap:2px;
+  min-width:0;
+}
+@supports not (color:color-mix(in srgb,#000,#fff)){
+  .view[data-app=journal] .jn-profile-card{background:var(--card2)}
+}
+.view[data-app=journal] .jn-profile-card small{
+  font-size:9.5px;
+  font-weight:800;
+  letter-spacing:.04em;
+  color:var(--accent-ink);
+}
+.view[data-app=journal] .jn-profile-card p{
+  margin:0;
+  font-size:11.5px;
+  line-height:1.42;
+  color:var(--ink);
+  display:-webkit-box;
+  -webkit-line-clamp:2;
+  -webkit-box-orient:vertical;
+  overflow:hidden;
+  word-break:break-word;
+}
+.view[data-app=journal] .jn-profile-cards.is-single .jn-profile-card p{
+  -webkit-line-clamp:4;
+}
+.view[data-app=journal] .jn-profile-empty{
+  padding:10px 9px;
+  border-radius:12px;
+  background:var(--card2);
+  box-shadow:inset 0 0 0 1px var(--line);
+  display:grid;
+  gap:8px;
+  text-align:center;
+}
+.view[data-app=journal] .jn-profile-empty p{
+  margin:0;
+  font-size:11.5px;
+  color:var(--ink2);
+  line-height:1.4;
+}
+.view[data-app=journal] .jn-profile-empty-acts{
+  display:flex;
+  flex-wrap:wrap;
+  justify-content:center;
+  gap:6px;
+}
 
 /* Character Held & Linked Items Mini Inventory right next to the Sprite! */
 .view[data-app=journal] .jn-char-bag{
@@ -1511,6 +1603,57 @@
 }
 .view[data-app=journal] .jn-empty-acts{display:grid;gap:8px;margin-top:4px}
 .jn-sprite-preview{display:block;width:100%;max-height:66vh;object-fit:contain;margin:0 auto;border-radius:14px}
+
+/* Hero Portrait Picker Dialog (Two-tier Global/Per-Chat + Recent Quick Switch) */
+.jn-hero-picker{display:grid;gap:12px}
+.jn-hero-scope .segmented{margin:0}
+.jn-hero-recent{
+  padding:10px 11px;
+  border-radius:14px;
+  background:var(--card2);
+  box-shadow:inset 0 0 0 1px var(--line);
+  display:grid;
+  gap:8px;
+}
+.jn-hero-recent-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  font-size:11.5px;
+  font-weight:800;
+  color:var(--ink2);
+}
+.jn-hero-recent-strip{
+  display:flex;
+  gap:8px;
+  overflow-x:auto;
+  padding:2px 0;
+  scrollbar-width:none;
+}
+.jn-hero-recent-strip::-webkit-scrollbar{display:none}
+.jn-hero-thumb{
+  flex:none;
+  width:52px;
+  height:68px;
+  padding:0;
+  border-radius:10px;
+  overflow:hidden;
+  display:grid;
+  place-items:center;
+  background:var(--card);
+  color:var(--ink2);
+  box-shadow:inset 0 0 0 1px var(--line);
+}
+.jn-hero-thumb[aria-pressed=true]{
+  box-shadow:0 0 0 2px var(--accent-btn);
+}
+.jn-hero-thumb img{
+  width:100%;
+  height:100%;
+  object-fit:cover;
+  object-position:top center;
+  display:block;
+}
 
 /* ---------- 8. Narrow Screen (320px Container Safety) ---------- */
 @media (max-width: 340px){

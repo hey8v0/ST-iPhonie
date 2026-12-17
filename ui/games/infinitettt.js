@@ -132,7 +132,7 @@ export default {
       const res = applyBoltMove(q1, q2, cell, 1);
       if (!res) return;
       q1 = res.q1; q2 = res.q2;
-      api.sound(res.vanished >= 0 ? 'match' : 'tap');
+      api.sound(res.vanished >= 0 ? 'vanish' : 'stone');
       if (res.winLine) { finishRound(1, res.winLine); return; }
       turn = 2; thinking = true;
       statusText = '手机思考中……';
@@ -148,7 +148,7 @@ export default {
         const aiRes = applyBoltMove(q1, q2, aiCell, 2);
         if (!aiRes) { turn = 1; render(); return; }
         q1 = aiRes.q1; q2 = aiRes.q2;
-        api.sound(aiRes.vanished >= 0 ? 'drop' : 'tap');
+        api.sound(aiRes.vanished >= 0 ? 'vanish' : 'stone');
         if (aiRes.winLine) { finishRound(2, aiRes.winLine); return; }
         turn = 1;
         statusText = q1.length >= 3 ? '轮到你（✕）· 虚线那颗下一步消失' : '轮到你（✕）';

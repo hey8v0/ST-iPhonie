@@ -528,25 +528,27 @@ function moveOrderScore(m) {
 }
 
 /** Chooses a legal move for the side to move. Levels: 'easy' (休闲), 'normal' (聊天兜底), 'hard' (高手). */
-export function chooseChessMove(state, {level = 'normal', rand = Math.random} = {}) {
+export function chooseChessMove(state, {level = 'normal', rand = Math.random, maxMs = level === 'hard' ? 55 : level === 'easy' ? 18 : 35} = {}) {
   const moves = legalMoves(state, {withSan: true});
   if (!moves.length) return null;
   if (moves.length === 1) return moves[0];
 
   const depth = level === 'hard' ? 3 : 2;
-  const maxNodes = level === 'hard' ? 9000 : 2500;
-  let nodes = 0;
+  const maxNodes = level === 'hard' ? 6000 : 1800;
+  const deadline = Date.now() + Math.max(8, maxMs);
+  let nodes = 0, timedOut = false;
+  const stop = () => timedOut || nodes >= maxNodes || ((nodes & 63) === 0 && Date.now() >= deadline && (timedOut = true));
 
   function quiesce(st, alpha, beta, qDepth) {
     nodes++;
     const stand = evaluate(st.board, st.turn);
     if (stand >= beta) return beta;
     if (stand > alpha) alpha = stand;
-    if (qDepth <= 0 || nodes >= maxNodes) return alpha;
+    if (qDepth <= 0 || stop()) return alpha;
     const caps = legalMoves(st).filter(m => m.capture || m.promo);
     caps.sort((a, b) => moveOrderScore(b) - moveOrderScore(a));
     for (const m of caps) {
-      if (nodes >= maxNodes) break;
+      if (stop()) break;
       const sc = -quiesce(quickApply(st, m), -beta, -alpha, qDepth - 1);
       if (sc >= beta) return beta;
       if (sc > alpha) alpha = sc;
@@ -556,7 +558,7 @@ export function chooseChessMove(state, {level = 'normal', rand = Math.random} = 
 
   function negamax(st, d, alpha, beta) {
     nodes++;
-    if (d <= 0 || nodes >= maxNodes) return level === 'hard' ? quiesce(st, alpha, beta, 2) : evaluate(st.board, st.turn);
+    if (d <= 0 || stop()) return level === 'hard' && !timedOut ? quiesce(st, alpha, beta, 1) : evaluate(st.board, st.turn);
     const ms = legalMoves(st);
     if (!ms.length) {
       const kSq = findKing(st.board, st.turn);
@@ -569,7 +571,7 @@ export function chooseChessMove(state, {level = 'normal', rand = Math.random} = 
       const sc = -negamax(quickApply(st, m), d - 1, -beta, -alpha);
       if (sc > best) best = sc;
       if (sc > alpha) alpha = sc;
-      if (alpha >= beta || nodes >= maxNodes) break;
+      if (alpha >= beta || stop()) break;
     }
     return best;
   }
@@ -578,6 +580,7 @@ export function chooseChessMove(state, {level = 'normal', rand = Math.random} = 
   const scored = [];
   let alpha = -999999;
   for (const m of moves) {
+    if (scored.length > 0 && stop()) break;
     const sc = -negamax(quickApply(state, m), depth - 1, -999999, level === 'easy' ? 999999 : -alpha);
     scored.push({move: m, score: sc});
     if (sc > alpha) alpha = sc;

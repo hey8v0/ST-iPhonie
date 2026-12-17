@@ -133,8 +133,82 @@ export function gameSounds(win) {
       tone(a, {freq: NOTE(note), type: 'sine', len: big ? .28 : .13, level: big ? .11 : .07});
       if (big) tone(a, {freq: NOTE(note + 12), type: 'triangle', at: .035, len: .22, level: .06});
     },
+    // Board, card, roguelike & puzzle tactile foley (v1.1.28)
+    stone: a => {
+      noise(a, {freq: 2600, len: .028, level: .26, q: 2.6});
+      tone(a, {freq: 520, to: 210, type: 'triangle', len: .055, level: .11});
+    },
+    flipDisc: (a, {step = 0} = {}) => {
+      const f = 440 + Math.min(8, Math.max(0, step)) * 45;
+      noise(a, {freq: 2200, len: .022, level: .16, q: 2.0});
+      tone(a, {freq: f, to: f * 1.28, type: 'sine', len: .065, level: .08});
+    },
+    chessMove: a => {
+      noise(a, {freq: 1200, len: .032, level: .24, q: 1.8});
+      tone(a, {freq: 260, to: 150, type: 'triangle', len: .065, level: .13});
+    },
+    chessCap: a => {
+      noise(a, {freq: 820, len: .065, level: .36, q: 1.2});
+      tone(a, {freq: 195, to: 92, type: 'triangle', len: .1, level: .16});
+      tone(a, {freq: 480, to: 290, type: 'sine', at: .015, len: .06, level: .06});
+    },
+    check: a => {
+      notes(a, [81, 88], {type: 'triangle', gap: .075, len: .14, level: .11});
+    },
+    xqMove: a => {
+      noise(a, {freq: 1450, len: .035, level: .3, q: 2.0});
+      tone(a, {freq: 310, to: 175, type: 'triangle', len: .075, level: .15});
+      tone(a, {freq: 680, to: 420, type: 'sine', len: .035, level: .06});
+    },
+    xqCap: a => {
+      noise(a, {freq: 980, len: .07, level: .42, q: 1.3});
+      tone(a, {freq: 240, to: 105, type: 'triangle', len: .12, level: .18});
+      tone(a, {freq: 620, to: 320, type: 'sine', at: .01, len: .07, level: .08});
+    },
+    c4Drop: a => {
+      noise(a, {freq: 1650, len: .028, level: .2, q: 2.2});
+      tone(a, {freq: 380, to: 220, type: 'sine', len: .07, level: .11});
+      tone(a, {freq: 260, to: 190, type: 'triangle', at: .075, len: .05, level: .07});
+    },
+    vanish: a => {
+      tone(a, {freq: 660, to: 320, type: 'sine', len: .11, level: .08});
+      noise(a, {freq: 3200, len: .03, level: .1, q: 2.4});
+    },
+    deal: a => {
+      noise(a, {freq: 2900, len: .042, level: .2, q: .9});
+      tone(a, {freq: 420, to: 680, type: 'triangle', len: .035, level: .045});
+    },
+    chip: a => {
+      noise(a, {freq: 4400, len: .018, level: .18, q: 3.8});
+      tone(a, {freq: 1850, to: 2240, type: 'sine', len: .055, level: .065});
+      tone(a, {freq: 2640, type: 'sine', at: .022, len: .05, level: .045});
+    },
+    blackjack: a => notes(a, [72, 76, 79, 84, 88, 91], {type: 'triangle', gap: .055, len: .22, level: .1}),
+    reel: a => {
+      noise(a, {freq: 2400, len: .02, level: .18, q: 2.6});
+      tone(a, {freq: 540, to: 360, type: 'square', len: .03, level: .035});
+    },
+    jackpot: a => notes(a, [76, 81, 84, 88, 93, 96], {type: 'sine', gap: .05, len: .19, level: .09}),
+    combo: (a, {step = 1} = {}) => {
+      const pent = [64, 67, 69, 72, 74, 76, 79, 81, 84, 86, 88];
+      const base = pent[Math.max(0, Math.min(pent.length - 3, Math.floor(step)))];
+      notes(a, [base, base + 4, base + 7], {type: 'triangle', gap: .045, len: .15, level: .085});
+    },
+    undo: a => tone(a, {freq: 520, to: 340, type: 'triangle', len: .08, level: .07}),
+    clear: a => notes(a, [72, 76, 79, 83, 88], {type: 'sine', gap: .055, len: .24, level: .095}),
+    connect: (a, {step = 0} = {}) => {
+      const pent = [67, 69, 72, 74, 76, 79, 81, 84, 86];
+      const n = pent[Math.max(0, Math.min(pent.length - 1, Math.floor(step)))];
+      tone(a, {freq: NOTE(n), type: 'sine', len: .14, level: .09});
+      tone(a, {freq: NOTE(n + 7), type: 'triangle', at: .035, len: .15, level: .065});
+    },
+    pencil: a => {
+      noise(a, {freq: 3600, len: .018, level: .12, q: 2.2});
+      tone(a, {freq: 1120, type: 'sine', len: .025, level: .04});
+    },
+    warn: a => notes(a, [62, 58], {type: 'triangle', gap: .07, len: .11, level: .085}),
   };
-  const THROTTLE_S = {coin: .028, bounce: .025, brick: .028, pop: .025, merge: .03, chime: .025};
+  const THROTTLE_S = {coin: .028, bounce: .025, brick: .028, pop: .025, merge: .03, chime: .025, flipDisc: .03, deal: .03, chip: .03, reel: .03, pencil: .025, tap: .025, connect: .03};
   return {
     unlock() {
       if (gestureUnlocked && audio && audio.state === 'running') return;

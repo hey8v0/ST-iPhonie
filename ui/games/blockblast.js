@@ -286,8 +286,8 @@ export default {
         renderBoard(flashSet);
         win.clearTimeout(flashTimer);
         flashTimer = win.setTimeout(() => renderBoard(), 280);
-        api.sound?.('line', {count: Math.min(3, res.lines)});
-        if (res.allClear) { api.sound?.('star'); showBanner(`全盘清空！+${res.points}`); }
+        api.sound?.('combo', {step: Math.min(8, streak + res.lines)});
+        if (res.allClear) { api.sound?.('clear'); showBanner(`全盘清空！+${res.points}`); }
         else if (streak >= 2) showBanner(`${streak} 连击 · ${res.lines > 1 ? `${res.lines} 排同消 ` : ''}+${res.points}`);
         else if (res.lines >= 2) showBanner(`${res.lines} 排同消！+${res.points}`);
         else showBanner(`+${res.points}`);
@@ -305,8 +305,7 @@ export default {
       return true;
     }
 
-    function dropAnchorForPointer(piece, clientX, clientY, isTouch) {
-      const rect = boardEl.getBoundingClientRect();
+    function dropAnchorForPointer(piece, clientX, clientY, isTouch, rect = boardEl.getBoundingClientRect()) {
       if (!rect.width || !rect.height) return null;
       const cellW = rect.width / BOARD_N, cellH = rect.height / BOARD_N;
       const {w, h} = pieceBounds(piece.cells);
@@ -328,6 +327,8 @@ export default {
       const piece = tray[slotIndex];
       if (!piece) return;
       const isTouch = e.pointerType === 'touch' || e.pointerType === 'pen';
+      const boardRect = boardEl.getBoundingClientRect();
+      const rootRect = root.getBoundingClientRect();
       drag = {
         slot: slotIndex,
         piece,
@@ -336,7 +337,12 @@ export default {
         startY: e.clientY,
         moved: false,
         isTouch,
+        boardRect,
+        rootRect,
+        cellPx: Math.max(22, (boardRect.width || 280) / BOARD_N),
+        pieceH: pieceBounds(piece.cells).h,
         anchor: null,
+        lastKey: '',
       };
       e.target.closest?.('[data-slot]')?.setPointerCapture?.(e.pointerId);
     }
@@ -351,23 +357,24 @@ export default {
         slotEl?.classList.add('is-dragging');
         ghost = doc.createElement('div');
         ghost.className = 'bb-floating';
-        const cellPx = Math.max(22, (boardEl.getBoundingClientRect().width || 280) / BOARD_N);
-        ghost.style.setProperty('--cell-px', `${cellPx}px`);
+        ghost.style.setProperty('--cell-px', `${drag.cellPx}px`);
         ghost.innerHTML = miniPieceHTML(drag.piece);
         root.append(ghost);
         api.sound?.('tap');
       }
       if (!drag.moved || !ghost) return;
-      const {h} = pieceBounds(drag.piece.cells);
-      const cellPx = Math.max(22, (boardEl.getBoundingClientRect().width || 280) / BOARD_N);
-      const liftY = drag.isTouch ? Math.max(46, h * cellPx * 0.55 + 24) : 0;
-      const rr = root.getBoundingClientRect();
+      const liftY = drag.isTouch ? Math.max(46, drag.pieceH * drag.cellPx * 0.55 + 24) : 0;
+      const rr = drag.rootRect;
       ghost.style.left = `${e.clientX - rr.left}px`;
       ghost.style.top = `${e.clientY - liftY - rr.top}px`;
-      const hit = dropAnchorForPointer(drag.piece, e.clientX, e.clientY, drag.isTouch);
+      const hit = dropAnchorForPointer(drag.piece, e.clientX, e.clientY, drag.isTouch, drag.boardRect);
       drag.anchor = hit;
-      if (hit) paintPreview(drag.piece, hit.ox, hit.oy);
-      else clearPreview();
+      const key = hit ? `${hit.ox},${hit.oy}` : '';
+      if (key !== drag.lastKey) {
+        drag.lastKey = key;
+        if (hit) paintPreview(drag.piece, hit.ox, hit.oy);
+        else clearPreview();
+      }
     }
 
     function onUp(e) {

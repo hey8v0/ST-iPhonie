@@ -83,11 +83,14 @@ export default {
       chips += res.payout;
       outcome = res.result;
       banner = res.text;
-      if (res.result === 'bj' || res.result === 'win') {
+      if (res.result === 'bj') {
         streak++;
-        api.sound('win');
+        api.sound('blackjack');
+      } else if (res.result === 'win') {
+        streak++;
+        api.sound('jackpot');
       } else if (res.result === 'push') {
-        api.sound('tap');
+        api.sound('chip');
       } else {
         streak = 0;
         api.sound('lose');
@@ -111,7 +114,7 @@ export default {
         const dv = handValue(dealer);
         if (dv.total < 17) {
           dealer.push(drawCard());
-          api.sound('drop');
+          api.sound('deal');
           render();
           timer = win.setTimeout(step, 340);
         } else {
@@ -133,7 +136,7 @@ export default {
       outcome = '';
       banner = '要牌、停牌还是加倍？';
       phase = 'play';
-      api.sound('drop');
+      api.sound('deal');
       api.score(chips);
       const pv = handValue(player), dv = handValue(dealer);
       if (pv.blackjack || dv.blackjack) {
@@ -147,7 +150,7 @@ export default {
     function hit() {
       if (phase !== 'play') return;
       player.push(drawCard());
-      api.sound('drop');
+      api.sound('deal');
       const pv = handValue(player);
       if (pv.bust) {
         finishRound();
@@ -171,7 +174,7 @@ export default {
       chips -= activeBet;
       activeBet *= 2;
       player.push(drawCard());
-      api.sound('match');
+      api.sound('chip');
       api.score(chips);
       const pv = handValue(player);
       if (pv.bust) finishRound();
@@ -225,7 +228,7 @@ export default {
       const b = e.target.closest('[data-bet]');
       if (b && !b.disabled) {
         bet = b.dataset.bet === 'all' ? chips : Number(b.dataset.bet);
-        api.sound('tap');
+        api.sound('chip');
         render();
         return;
       }
