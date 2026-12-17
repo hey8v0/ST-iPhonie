@@ -1,13 +1,27 @@
-// 小游戏对战 (0.9.35): 井字棋 and 五子棋 in a private chat, the user against the contact. No DOM or network here.
-// A game is kept as its moves ({by: 'me' | the contact's name, at: the cell's index}), whose turn and who won worked out
-// from them each time (so they cannot disagree). Cells are named by row letter and column number: A1 is the top left.
+// 小游戏对战 (0.9.35+): 井字棋, 五子棋, 黑白棋 and 国际象棋 in a private chat, the user against the contact. No DOM or network here.
+// A game is kept as its moves ({by, at} for grid games; {by, uci} for chess), whose turn and who won worked out from them
+// each time (so they cannot disagree). Grid cells are named by row letter and column number: A1 is the top left.
+import {
+  createChessState,
+  applyChessMove,
+  replayChess,
+  legalMoves as chessLegalMoves,
+  parseChessMove,
+  extractChessMoveWords,
+  chessBoardText,
+  chooseChessMove,
+} from './chess.js';
+
 export const BOARDS = Object.freeze({
   ttt: Object.freeze({size: 3, win: 3, name: '井字棋'}),
   gomoku: Object.freeze({size: 9, win: 5, name: '五子棋'}),
+  reversi: Object.freeze({size: 8, name: '黑白棋'}),
+  chess: Object.freeze({size: 8, name: '国际象棋'}),
 });
 export const BOARD_TYPES = Object.freeze(Object.keys(BOARDS));
 const ROWS = 'ABCDEFGHI';
 const DIRS = [[0, 1], [1, 0], [1, 1], [1, -1]];
+const ALL_DIRS = [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]];
 
 /** A cell's name: B3 is the second row, third column. */
 export const cellName = (index, size) => `${ROWS[Math.floor(index / size)]}${index % size + 1}`;
@@ -41,12 +55,73 @@ export function moveWords(text) {
   const m = s.match(/^[\s「“"]*(第?\s*[1-9一二三四五六七八九]\s*行\s*第?\s*[1-9一二三四五六七八九]\s*列|[A-Ia-i]\s*[-－,，]?\s*[1-9](?![0-9])|[1-9]\s*[-－,，]?\s*[A-Ia-i](?![a-z])|正中间?|中间|中心|天元|[左右][上下]角?)[」”"]?/i);
   return m ? {cell: m[1], rest: s.slice(m[0].length).replace(/^[\s，。,.！!~～、；;：:]+/, '').trim()} : {cell: s, rest: ''};
 }
-/** Who is on each cell ('' when empty), after the moves. */
+
+// ---------- Reversi helpers ----------
+function reversiFlips(cells, at, who) {
+  if (at < 0 || at >= 64 || cells[at]) return [];
+  const r = at >> 3, c = at & 7, flips = [];
+  for (const [dr, dc] of ALL_DIRS) {
+    const line = [];
+    for (let rr = r + dr, cc = c + dc; rr >= 0 && rr < 8 && cc >= 0 && cc < 8; rr += dr, cc += dc) {
+      const idx = (rr << 3) | cc, v = cells[idx];
+      if (!v) { line.length = 0; break; }
+      if (v === who) { flips.push(...line); break; }
+      line.push(idx);
+    }
+  }
+  return flips;
+}
+
+function reversiLegal(cells, who) {
+  const out = [];
+  for (let i = 0; i < 64; i++) if (!cells[i] && reversiFlips(cells, i, who).length) out.push(i);
+  return out;
+}
+
+function replayReversi(first, second, rawMoves = []) {
+  const cells = Array(64).fill('');
+  cells[27] = second; cells[36] = second;
+  cells[28] = first; cells[35] = first;
+  const moves = [];
+  let expected = first, winner = '';
+  for (const m of Array.isArray(rawMoves) ? rawMoves : []) {
+    const at = Math.round(Number(m?.at));
+    if (winner || m?.by !== expected || !(at >= 0 && at < 64)) break;
+    const flips = reversiFlips(cells, at, expected);
+    if (!flips.length) break;
+    cells[at] = expected;
+    for (const f of flips) cells[f] = expected;
+    moves.push({by: expected, at});
+    const other = expected === first ? second : first;
+    if (reversiLegal(cells, other).length) expected = other;
+    else if (!reversiLegal(cells, expected).length) {
+      const c1 = cells.filter(x => x === first).length, c2 = cells.filter(x => x === second).length;
+      winner = c1 === c2 ? 'draw' : c1 > c2 ? first : second;
+    }
+  }
+  const legal = winner ? [] : reversiLegal(cells, expected);
+  return {cells, moves, expected, winner, legal};
+}
+
+/** Replays a chat chess game into a full chess engine state. */
+export function chessStateOf(game) {
+  const ucis = (Array.isArray(game?.moves) ? game.moves : []).map(m => m?.uci).filter(Boolean);
+  return replayChess(ucis).state;
+}
+
+/** Who is on each cell ('' when empty), after the moves. (For chess, returns piece letters via chessStateOf.) */
 export function cellsOf(game) {
+  if (game.type === 'chess') return chessStateOf(game).board;
+  if (game.type === 'reversi') {
+    const players = ['me', game.them], first = players.includes(game.first) ? game.first : 'me';
+    const second = players.find(p => p !== first);
+    return replayReversi(first, second, game.moves).cells;
+  }
   const {size} = BOARDS[game.type], cells = Array(size * size).fill('');
   for (const m of game.moves || []) cells[m.at] = m.by;
   return cells;
 }
+
 /** The cells of a line of `win` through `at` held by the one there, or null. */
 function lineThrough(cells, size, win, at) {
   const who = cells[at];
@@ -63,20 +138,56 @@ function lineThrough(cells, size, win, at) {
   }
   return null;
 }
+
 /**
- * A game checked and its state worked out: the moves kept while they are on the board, on empty cells, taking turns from
- * the one who goes first, and none after the game was won. {type, them, first, moves, resigned, turn, winner, line, open}
- * — winner: 'me', the contact's name, 'draw' or ''; resigned: who gave up ('').
+ * A game checked and its state worked out: the moves kept while legal, taking turns, and none after the game was won.
+ * {type, them, first, moves, resigned, turn, winner, line, open, ...extras}
  */
 export function cleanBoard(g, fail = message => Error(message)) {
   const type = String(g?.type || ''), board = BOARD_TYPES.includes(type) ? BOARDS[type] : null;
   if (!board) throw fail('不认识的棋');
   const them = String(g.them ?? '').slice(0, 40).trim();
   if (!them || them === 'me') throw fail('不知道和谁下');
-  const players = ['me', them], first = players.includes(g.first) ? g.first : 'me', cells = Array(board.size * board.size).fill(''), moves = [];
+  const players = ['me', them], first = players.includes(g.first) ? g.first : 'me';
+  const second = players.find(p => p !== first);
+
+  if (type === 'chess') {
+    let state = createChessState();
+    const moves = [];
+    for (const m of Array.isArray(g.moves) ? g.moves : []) {
+      const expected = state.turn === 'w' ? first : second;
+      const uci = String(m?.uci || '').trim().toLowerCase();
+      if (state.winner || m?.by !== expected || !uci) break;
+      const next = applyChessMove(state, uci);
+      if (!next) break;
+      moves.push({by: expected, uci: next.lastMove.uci});
+      state = next;
+    }
+    let winner = state.winner === 'w' ? first : state.winner === 'b' ? second : state.winner === 'draw' ? 'draw' : '';
+    const resigned = !winner && players.includes(g.resigned) ? g.resigned : '';
+    if (resigned) winner = players.find(p => p !== resigned);
+    const turn = winner ? '' : (state.turn === 'w' ? first : second);
+    const lastMove = state.lastMove ? {from: state.lastMove.from, to: state.lastMove.to, uci: state.lastMove.uci, san: state.lastMove.san} : null;
+    return {type, them, first, moves, resigned, turn, winner, line: [], open: !winner, inCheck: !winner && state.inCheck, reason: state.reason || '', lastMove};
+  }
+
+  if (type === 'reversi') {
+    const rev = replayReversi(first, second, g.moves);
+    let winner = rev.winner;
+    const resigned = !winner && players.includes(g.resigned) ? g.resigned : '';
+    if (resigned) winner = players.find(p => p !== resigned);
+    const turn = winner ? '' : rev.expected;
+    const counts = {
+      me: rev.cells.filter(x => x === 'me').length,
+      them: rev.cells.filter(x => x === them).length,
+    };
+    return {type, them, first, moves: rev.moves, resigned, turn, winner, line: [], open: !winner, counts, legal: winner ? [] : rev.legal};
+  }
+
+  const cells = Array(board.size * board.size).fill(''), moves = [];
   let winner = '', line = [];
   for (const m of Array.isArray(g.moves) ? g.moves : []) {
-    const at = Math.round(Number(m?.at)), by = moves.length % 2 ? players.find(p => p !== first) : first;
+    const at = Math.round(Number(m?.at)), by = moves.length % 2 ? second : first;
     if (winner || m?.by !== by || !(at >= 0 && at < cells.length) || cells[at]) break;
     cells[at] = by; moves.push({by, at});
     const won = lineThrough(cells, board.size, board.win, at);
@@ -85,21 +196,83 @@ export function cleanBoard(g, fail = message => Error(message)) {
   const resigned = !winner && players.includes(g.resigned) ? g.resigned : '';
   if (resigned) winner = players.find(p => p !== resigned);
   if (!winner && moves.length === cells.length) winner = 'draw';
-  const turn = winner ? '' : moves.length % 2 ? players.find(p => p !== first) : first;
+  const turn = winner ? '' : moves.length % 2 ? second : first;
   return {type, them, first, moves, resigned, turn, winner, line, open: !winner};
 }
 
-/** The board as the model reads it: a row of column numbers, then each row with its letter; × goes first, ○ second. */
+/** The board as the model reads it. */
 export function boardText(game) {
-  const {size} = BOARDS[game.type], cells = cellsOf(game), mark = who => !who ? '·' : who === game.first ? '×' : '○';
+  if (game.type === 'chess') return chessBoardText(chessStateOf(game));
+  const {size} = BOARDS[game.type], cells = cellsOf(game);
+  const mark = game.type === 'reversi'
+    ? (who => !who ? '·' : who === game.first ? '●' : '○')
+    : (who => !who ? '·' : who === game.first ? '×' : '○');
   return [`  ${Array.from({length: size}, (_, i) => i + 1).join(' ')}`, ...Array.from({length: size}, (_, r) => `${ROWS[r]} ${cells.slice(r * size, r * size + size).map(mark).join(' ')}`)].join('\n');
 }
 
+/** Parses a contact's move text against the current board type, returning {move, rest}. */
+export function parseBoardMove(game, rawText, by = game?.turn) {
+  if (!game?.open || !by) return {move: null, rest: ''};
+  if (game.type === 'chess') {
+    const {move: token, rest} = extractChessMoveWords(rawText);
+    const state = chessStateOf(game);
+    const parsed = parseChessMove(state, token) || parseChessMove(state, rawText);
+    return {move: parsed ? {by, uci: parsed.uci} : null, rest};
+  }
+  const {cell, rest} = moveWords(rawText);
+  const at = parseCell(cell, BOARDS[game.type].size);
+  if (at < 0) return {move: null, rest};
+  if (game.type === 'reversi') {
+    const legal = Array.isArray(game.legal) ? game.legal : reversiLegal(cellsOf(game), by);
+    return {move: legal.includes(at) ? {by, at} : null, rest};
+  }
+  return {move: !cellsOf(game)[at] ? {by, at} : null, rest};
+}
+
+/** Compact list of legal move coordinates/SANs to help an LLM make valid moves on complex boards. */
+export function boardLegalHint(game, limit = 24) {
+  if (!game?.open) return '';
+  if (game.type === 'chess') {
+    const ms = chessLegalMoves(chessStateOf(game), {withSan: true});
+    const list = ms.slice(0, limit).map(m => m.uci);
+    return list.join('、') + (ms.length > limit ? ` 等共 ${ms.length} 种` : '');
+  }
+  if (game.type === 'reversi') {
+    const legal = Array.isArray(game.legal) ? game.legal : reversiLegal(cellsOf(game), game.turn);
+    return legal.map(i => cellName(i, 8)).join('、');
+  }
+  return '';
+}
+
+const REVERSI_WEIGHTS = [
+  120, -25, 20,  5,  5, 20, -25, 120,
+  -25, -45, -5, -5, -5, -5, -45, -25,
+   20,  -5, 15,  3,  3, 15,  -5,  20,
+    5,  -5,  3,  3,  3,  3,  -5,   5,
+    5,  -5,  3,  3,  3,  3,  -5,   5,
+   20,  -5, 15,  3,  3, 15,  -5,  20,
+  -25, -45, -5, -5, -5, -5, -45, -25,
+  120, -25, 20,  5,  5, 20, -25, 120,
+];
+
 /**
- * A move for `who` when the contact's reply named none that fits: one that wins, else one that stops the other from
- * winning, else the best by a small count of lines (五子棋) or the middle, a corner, a side (井字棋). -1 when the board is full.
+ * A cell index for `who` on grid boards (ttt / gomoku / reversi) when the contact's reply named none that fits.
+ * -1 when no legal cell exists.
  */
 export function fallbackMove(game, who) {
+  if (game.type === 'chess') return -1;
+  if (game.type === 'reversi') {
+    const cells = cellsOf(game);
+    const legal = reversiLegal(cells, who);
+    if (!legal.length) return -1;
+    let best = legal[0], top = -Infinity;
+    for (const i of legal) {
+      const flips = reversiFlips(cells, i, who).length;
+      const sc = REVERSI_WEIGHTS[i] + flips * 2;
+      if (sc > top) { top = sc; best = i; }
+    }
+    return best;
+  }
   const {size, win} = BOARDS[game.type], cells = cellsOf(game), other = who === 'me' ? game.them : 'me';
   const empty = cells.map((c, i) => c ? -1 : i).filter(i => i >= 0);
   if (!empty.length) return -1;
@@ -129,4 +302,15 @@ export function fallbackMove(game, who) {
   let best = pool[0], top = -1;
   for (const i of pool) { const s = run(i, who) * 1.1 + run(i, other); if (s > top) { top = s; best = i; } }
   return best;
+}
+
+/** Unified fallback move object for all board types ({by, at} or {by, uci}), or null when none exists. */
+export function fallbackBoardMove(game, who) {
+  if (!game?.open || !who) return null;
+  if (game.type === 'chess') {
+    const best = chooseChessMove(chessStateOf(game), {level: 'normal'});
+    return best ? {by: who, uci: best.uci} : null;
+  }
+  const at = fallbackMove(game, who);
+  return at >= 0 ? {by: who, at} : null;
 }

@@ -17,7 +17,7 @@ import {promptOn, promptText} from './core/prompt-rules.js';
 import {activeText} from './core/llm.js';
 import {requestAssistantText, hasCompletionService, loadCompletionModule} from './host-assistant.js';
 import {remindAt, remindLabel} from './core/remind.js';
-import {BOARDS, BOARD_TYPES, parseCell, fallbackMove, moveWords, cellsOf} from './core/board.js';
+import {BOARD_TYPES, moveWords, parseBoardMove, fallbackBoardMove} from './core/board.js';
 import {ownerKey} from './core/wardrobe.js';
 import {sha256Hex} from './core/hash.js';
 import {cleanSearchQuery, normalizeSearchResults, normalizeSearchTrace, normalizeWebPage, parseSearchDecision, threadWebSearchMode} from './core/web-share.js';
@@ -564,12 +564,11 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
           if (at >= 0 && !undone) { undone = true; latest = await backend.chats.updateMessage(threadId, card.id, {game: {moves: g.moves.slice(0, at)}}); out.push({from: item.from, kind: 'notice', target: 'me', text: '悔了一步棋'}); }
           continue;
         }
-        const {cell, rest} = moveWords(item.cell);
+        const {move: parsedMove, rest} = parseBoardMove(g, item.cell, item.from);
         if (g.turn === item.from) {
-          let at = parseCell(cell, BOARDS[g.type].size);
-          // A cell that is not there or not free: the move made for them instead.
-          if (at < 0 || cellsOf(g)[at]) at = fallbackMove(g, item.from);
-          if (at >= 0) latest = await backend.chats.updateMessage(threadId, card.id, {game: {moves: [...g.moves, {by: item.from, at}]}});
+          // A cell/move that is not valid or not legal: the engine picks a legal move for them instead.
+          const applied = parsedMove || fallbackBoardMove(g, item.from);
+          if (applied) latest = await backend.chats.updateMessage(threadId, card.id, {game: {moves: [...g.moves, applied]}});
         }
         if (worth(rest)) out.push({from: item.from, kind: 'text', text: rest});
         continue;
@@ -643,11 +642,14 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       if (firstReply) firstReply.searchTrace = searchTrace;
     }
     requireChat(valid);
-    // 小游戏对战: still their turn after a reply that was asked for (no cell of theirs fitted, or they named none): a move
+    // 小游戏对战: still their turn after a reply that was asked for (no move fitted, or they named none): a move
     // made for them, so the game goes on.
     if (board && thread.type === 'dm') {
       const card = latest.messages.findLast(m => m.kind === 'game' && BOARD_TYPES.includes(m.game?.type) && m.game.open);
-      if (card && card.game.turn === card.game.them) { const at = fallbackMove(card.game, card.game.them); if (at >= 0) latest = await backend.chats.updateMessage(threadId, card.id, {game: {moves: [...card.game.moves, {by: card.game.them, at}]}}); }
+      if (card && card.game.turn === card.game.them) {
+        const applied = fallbackBoardMove(card.game, card.game.them);
+        if (applied) latest = await backend.chats.updateMessage(threadId, card.id, {game: {moves: [...card.game.moves, applied]}});
+      }
     }
     // Their pictures are drawn the way 朋友圈's own are (onPosts).
     requireChat(valid);

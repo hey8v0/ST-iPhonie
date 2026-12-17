@@ -261,9 +261,39 @@ export function enginesApp(ctx) {
    * a moment later: the box was left for another one, which has the cursor by then and keeps it.
    */
   function saveImageField(patch, note) {
-    const id = api.getState().draw.connections[engine].active;
-    api.saveImageConnection(engine, {id, ...patch});
-    ctx.notify(note); later(imageSaved);
+    const targetEngine = engine, id = api.getState().draw.connections[targetEngine].active;
+    api.saveImageConnection(targetEngine, {id, ...patch});
+    later(imageSaved);
+    if ('key' in patch) return confirmKeySaved(targetEngine, note);
+    ctx.notify(note);
+  }
+  async function confirmKeySaved(targetEngine, okMessage) {
+    if (typeof api.flushKeys === 'function') {
+      try { await api.flushKeys([targetEngine]); }
+      catch (error) {
+        if (!v.disposed) { render(); ctx.notify(error.message, {error: true}); }
+        return false;
+      }
+    }
+    if (!v.disposed) {
+      const ks = api.keyStoreStatus?.();
+      ctx.notify(ks?.fallback ? `${okMessage}（已暂存到备用存储）` : okMessage);
+    }
+    return true;
+  }
+  function keyStoreBanner() {
+    const ks = api.keyStoreStatus?.();
+    if (!ks) return '';
+    if (ks.fallback) {
+      const detail = ks.canRetry
+        ? '原有密钥未被清空（清后台或重启后偶发占用）。先别重复覆盖，点「重新读取」即可恢复。'
+        : '当前浏览器无法打开密钥数据库，密钥暂存在备用存储中。';
+      return `<div class="vault-banner is-warn" role="status" data-engines-keystore="fallback"><span class="vault-banner-ico" aria-hidden="true">${icon('alert')}</span><div class="vault-banner-copy"><strong>密钥库暂时读不到</strong><small>${detail}</small></div>${ks.canRetry ? btn('keystore-recover', icon('refresh') + '重新读取', 'chip-button') : ''}</div>`;
+    }
+    if (ks.failedEngines?.length) {
+      return `<div class="vault-banner is-warn" role="status" data-engines-keystore="failed"><span class="vault-banner-ico" aria-hidden="true">${icon('alert')}</span><div class="vault-banner-copy"><strong>有 ${ks.failedEngines.length} 个引擎密钥尚未写入数据库</strong><small>本次打开可用，但强杀后台或刷新后可能丢失。建议点「重试写入」。</small></div>${btn('keystore-recover', icon('refresh') + '重试写入', 'chip-button')}</div>`;
+    }
+    return '';
   }
   const later = fn => ctx.win.setTimeout(() => { if (!v.disposed) fn(); }, 0);
   /** 自己的接口: which of its saved sets is in use, a row once there is more than one. */
@@ -342,6 +372,7 @@ export function enginesApp(ctx) {
     const saved = api.keyStatus('nai'), d = api.getState().draw;
     v.root.dataset.engine = 'nai';
     v.draw(heading('NovelAI', moreButton(), 'Image Card')
+      + keyStoreBanner()
       + card('nai', 'div')
       + groupTitle('连接', help('自己搭的 NovelAI 中转：路径要和官方一样（出图 /ai/generate-image，查订阅 /user/subscription），插件把请求原样发到「中转地址 + 路径」。留空就直连 NovelAI。\n\n中转不让网页直接访问（没开跨域 CORS）时，酒馆的 config.yaml 里 enableCorsProxy 是 true 的话，会自动经酒馆转发。酒馆用 HTTPS 打开时，中转也要用 HTTPS。连不上时，右上角「⋯」里的测试连接会说是哪里不通。填完点一下别处就保存了。'))
       + `<div class="group pad">${imageConnectionRow('nai')}
@@ -369,6 +400,7 @@ export function enginesApp(ctx) {
     const saved = api.keyStatus('gpt'), g = api.getState().draw.gpt;
     v.root.dataset.engine = 'gpt';
     v.draw(heading('GPT 生图', moreButton(), 'Image Card')
+      + keyStoreBanner()
       + card('gpt', 'div')
       + groupTitle('连接', help('接口地址留空就直连 OpenAI（https://api.openai.com/v1）。用中转时填中转给的地址，写到 /v1 为止；插件请求的是「地址/images/generations」。中转要允许跨域（CORS）；酒馆用 HTTPS 打开时，中转也要用 HTTPS。填完点一下别处就保存了。\n\nGPT 读不懂 NovelAI 的写法：插件会把出图块里的英文 tag 和每个人的外貌整理成一段英文描述再发过去；画师串、权重括号和负面不会发。GPT 的内容审核比较严，被拒时会显示它给的原因。画质、画幅和要不要每张先问，在绘图 App 的「参数」里改。'))
       + `<div class="group pad">${drawingWith('gpt')}${imageConnectionRow('gpt')}
@@ -669,6 +701,7 @@ export function enginesApp(ctx) {
       ? `<div class="vault-banner" data-engines-vault><span class="vault-banner-ico" aria-hidden="true">${icon('lock')}</span><div class="vault-banner-copy"><strong>酒馆里有加密保存的 ${vault.remote?.count || 0} 个密钥</strong><small>${vault.passwordChanged ? '另一台设备已更换主密码，重新输入主密码即可恢复。' : '不用一个个重填，输入主密码一键恢复全部引擎密钥。'}</small></div>${btn('vault-unlock', icon('unlock') + '恢复密钥', 'chip-button')}</div>`
       : '';
     v.draw(heading('引擎', help('卡片分四个卡包：音乐（写歌时唱歌的服务，在音乐 App 的「写歌」里用；ElevenLabs 和 MiniMax 也能唱，用语音卡的密钥）、图像（绘图用的 NovelAI、GPT 生图、ComfyUI，绘图 App 里选用哪个画）、语音（Fish Audio、MiniMax、ElevenLabs、小米 MiMo）、文字（写手机里的字的文字模型，和给聊天记忆找旧聊天的向量模型）。点一张卡片把它抽到这个卡包的最前面，再点一下打开，查看连接和全部参数。ElevenLabs 和 Fish 的卡片上显示剩余额度。\n卡片只显示密钥是否保存，不显示内容；“已保存”不代表鉴权成功。'), `Wallet · ${String(GROUPS.reduce((n, g) => n + g.ids.length, 0)).padStart(2, '0')}`)
+      + keyStoreBanner()
       + vaultCard
       + GROUPS.map(g => {
         const [note, count] = pocketNote(g), stack = g.ids.slice().sort((a, b) => order.indexOf(a) - order.indexOf(b));
@@ -758,6 +791,7 @@ export function enginesApp(ctx) {
     const tags = ['doubao', 'custom'].includes(engine) || engine === 'eleven' && !/^eleven_v[34]/.test(c.model) ? [] : engine === 'fish' && !['s1', 'drama-3'].includes(c.model) ? ['happy', 'whispers sweetly', 'slightly sad'] : schema.tags;
     const unsupported = schema.models.filter(m => !m.supported).map(m => m.id + '：' + m.reason).join('\n');
     v.draw(heading(engines[engine], moreButton(), 'Engine Card')
+      + keyStoreBanner()
       + card(engine, 'div')
       + groupTitle(fish ? '配音设置' : '连接')
       + `<div class="group pad">
@@ -919,6 +953,7 @@ export function enginesApp(ctx) {
     const all = embedDraft, e = embedPreset(), hint = api.embedKeyHint?.(e.id) || '', saved = !!hint;
     v.root.dataset.engine = 'embed';
     v.draw(heading('向量模型', (saved || all.presets.length > 1) ? moreButton() : '', 'Vector Card')
+      + keyStoreBanner()
       + card('embed', 'div')
       + groupTitle('做什么用', help('聊天的「记忆」和剧情 App（选复用小手机向量模型时）会用这里的接口把旧消息编成语义向量。\n不开：在本地按字词找，人名、地名、说过的原话找得准，不花钱。\n开了：按意思找旧剧情（比如“上次吵架”能找到没出现“吵架”两个字的那段），每次多一次很便宜的 Embedding 请求；换模型后旧聊天会重新建索引。'))
       + `<div class="group pad">${toggle('embed-enabled', '记忆用向量模型找旧聊天', all.enabled)}</div>`
@@ -966,6 +1001,7 @@ export function enginesApp(ctx) {
     const modeHelp = '· 填写接口地址（浏览器直连）：从当前浏览器直接请求你的 OpenAI 兼容接口。\n· 填写接口地址（经酒馆后端转发）：经酒馆原生后端接口转发聊天与读取模型，不走 /proxy/，既能解决跨域（CORS），也不会与云酒馆的 Basic Auth 账号密码登录冲突，也无需手动开启 enableCorsProxy。\n· 使用酒馆连接配置（Connection Profile）：直接选用酒馆「API 连接 → 连接配置」里保存的其他模型，全程走酒馆后端，不影响正文主模型，也不必重复填密钥。\n\n三种方式都会将请求与回复完整记录在小手机「日志」中。';
     v.root.dataset.engine = 'llm';
     v.draw(heading('文字模型', custom && (saved || all.presets.length > 1) ? moreButton() : '', 'Text Card')
+      + keyStoreBanner()
       + card('llm', 'div')
       + groupTitle('谁来写手机里的字', help('手机里的字：聊天回复、朋友圈、来电，以及正文配图时挑画面。正文本身始终用酒馆的模型。\n酒馆主模型：和正文一样，用酒馆当前连接的模型，换了酒馆的模型手机也跟着换。\n自定义接口：用你自己的 OpenAI 兼容接口（可选浏览器直连或经酒馆后端转发），或直接选用酒馆里保存的其他「连接配置（Connection Profile）」，正文和手机可以用不同的模型。'))
       + `<div class="group pad"><div class="segmented" style="margin:0">${[['tavern', '酒馆主模型'], ['custom', '自定义接口']].map(([k, l]) => `<button type="button" data-action="text-source" data-source="${k}" aria-pressed="${all.source === k}">${l}</button>`).join('')}</div>
@@ -1004,6 +1040,7 @@ export function enginesApp(ctx) {
     }[id];
     v.root.dataset.engine = id;
     v.draw(heading(nameOf(id), saved ? moreButton() : '', 'Music Card')
+      + keyStoreBanner()
       + card(id, 'div')
       + groupTitle('连接', help(about))
       + `<div class="group pad">${keyBox('API Key', saved && hint, {stepfun: '阶跃星辰开放平台的 API Key', lyria: 'Google AI Studio 的 API Key', replicate: 'r8_ 开头的 API Token'}[id], keep)}
@@ -1204,17 +1241,31 @@ export function enginesApp(ctx) {
     draft()[el.dataset.field] = el.value; changed(); if(el.dataset.field==='model' && v.root.querySelector('[data-field=model]')?.tagName==='INPUT')return; render();
   });
   /** A key is saved when its box is left (several, one per line, on a voice engine). */
-  function saveTypedKey(el) {
+  async function saveTypedKey(el) {
     const typed = el.value.trim();
     if (!typed) return;
+    const targetEngine = engine;
+    let note = '密钥已保存';
     try {
-      if (engine === 'nai' || engine === 'gpt') { saveImageField({key: typed}, '密钥已保存'); return; }
-      if (song(engine)) api.setKey(engine, typed);
-      else if (engine === 'embed') api.setEmbedKey(embedDraft.active, typed);
-      else if (engine === 'llm') api.setTextKey(textDraft.active, typed);
-      else { const added = api.addKeys(engine, typed); balances.delete(engine); ctx.notify(added > 1 ? `已添加 ${added} 个密钥` : '密钥已保存'); later(render); loadBalance(engine, true); if (engine === 'custom') later(findVoices); return; }
+      if (targetEngine === 'nai' || targetEngine === 'gpt') { await saveImageField({key: typed}, '密钥已保存'); return; }
+      if (song(targetEngine)) api.setKey(targetEngine, typed);
+      else if (targetEngine === 'embed') api.setEmbedKey(embedDraft.active, typed);
+      else if (targetEngine === 'llm') api.setTextKey(textDraft.active, typed);
+      else {
+        const added = api.addKeys(targetEngine, typed);
+        balances.delete(targetEngine);
+        note = added > 1 ? `已添加 ${added} 个密钥` : '密钥已保存';
+        later(render);
+        const ok = await confirmKeySaved(targetEngine, note);
+        if (ok && !v.disposed && engine === targetEngine) {
+          loadBalance(targetEngine, true);
+          if (targetEngine === 'custom') later(findVoices);
+        }
+        return;
+      }
     } catch (error) { ctx.notify(error.message, {error: true}); return; }
-    later(render); ctx.notify('密钥已保存');
+    later(render);
+    await confirmKeySaved(targetEngine, note);
   }
   async function saveFishRelay(value) {
     api.saveConnection('fish', {relay: value});
@@ -1306,6 +1357,22 @@ export function enginesApp(ctx) {
   v.on('click', '[data-action]', (el, event) => act(el.dataset.action, el, event));
   async function act(action, el, event) {
     switch (action) {
+      case 'keystore-recover': {
+        await v.busy(el, async () => {
+          const res = await api.recoverKeyStore?.();
+          if (v.disposed) return;
+          for (const id of PRICED) balances.delete(id);
+          if (api.keyStatus('nai')) loadSubscription(true);
+          render();
+          if (res?.recovered) {
+            if (res.failedEngines?.length) ctx.notify('密钥库已重连，但仍有未写入的密钥，请检查存储空间', {error: true});
+            else ctx.notify(res.count ? `已重新读取密钥库（共 ${res.count} 个引擎）` : '密钥库已恢复连接');
+          } else {
+            ctx.notify(res?.reason ? `仍无法读取密钥库：${res.reason}` : '仍无法读取密钥库，请完全关闭后重新打开酒馆', {error: true});
+          }
+        });
+        break;
+      }
       case 'vault-unlock': {
         const vault = api.syncStatus?.()?.vault || {};
         const d = ctx.dialog('恢复酒馆加密密钥', `<p class="help-copy" data-keep-hint>酒馆里加密保存着 ${vault.remote?.count || 0} 个引擎的密钥${vault.remote?.deviceName ? `（来自 ${esc(vault.remote.deviceName)}）` : ''}。输入主密码即可恢复到当前浏览器。</p>
@@ -1538,13 +1605,19 @@ export function enginesApp(ctx) {
         // A key typed in the box is kept too: people expect the big button to save everything on the page.
         clearSaveMark();
         const typed = v.root.querySelector('[data-field=key]')?.value || '';
-        if (typed.trim()) { api.addKeys(engine, typed); balances.delete(engine); }
-        api.saveConnection(engine, draft()); dirty = false; render(); ctx.notify(typed.trim() ? '密钥和引擎配置都已保存' : '引擎配置已保存');
+        const targetEngine = engine;
+        if (typed.trim()) { api.addKeys(targetEngine, typed); balances.delete(targetEngine); }
+        api.saveConnection(targetEngine, draft()); dirty = false; render();
         // Saved: the tick in the button is drawn in, in the place the icon already held, so the words do not move.
         // A failure is left to the usual error note (act()'s catch), which is why nothing is marked before this line.
         const mark = v.root.querySelector('[data-action=save-connection] .save-mark');
         if (mark) { mark.classList.add('saved'); nudge(ctx.win, mark, [{transform: 'scale(.4)', opacity: 0}, {transform: 'scale(1.18)', opacity: 1, offset: .6}, {transform: 'none', opacity: 1}], {duration: 420, easing: 'bounce'}); }
-        if (typed.trim()) loadBalance(engine, true);
+        if (typed.trim()) {
+          const ok = await confirmKeySaved(targetEngine, '密钥和引擎配置都已保存');
+          if (ok && !v.disposed && engine === targetEngine) loadBalance(targetEngine, true);
+        } else {
+          ctx.notify('引擎配置已保存');
+        }
         break;
       }
       case 'refresh-subscription': await v.busy(el, () => loadSubscription(true)); break;
@@ -1739,6 +1812,16 @@ export function enginesApp(ctx) {
   const baseDispose = v.dispose;
   v.dispose = () => { customVoiceSwipe?.dispose(); customVoiceSwipe = null; baseDispose(); };
   render();
+  // If cold launch hit a transient WebView IndexedDB lock (e.g. TauriTavern right after force-kill), try recovering once when Engines opens.
+  if (api.keyStoreStatus?.().fallback && api.keyStoreStatus?.().canRetry && typeof api.recoverKeyStore === 'function') {
+    api.recoverKeyStore().then(res => {
+      if (v.disposed || !res?.recovered) return;
+      for (const id of PRICED) balances.delete(id);
+      if (api.keyStatus('nai')) loadSubscription(true);
+      render();
+      if (res.count) ctx.notify(`已从密钥库重新读取 ${res.count} 个引擎密钥`);
+    }).catch(() => {});
+  }
   v.onBalance = event => {
     if (!event.stale || !PRICED.includes(event.engine)) return;
     if (engine === event.engine || (engine === null && (balances.has(event.engine) || event.engine === 'fish' && api.fishSubscriptionStatus?.().connected))) loadBalance(event.engine, true);

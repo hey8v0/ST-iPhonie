@@ -9,7 +9,8 @@ import {saveFile, downloadAction, shareFile, canShareFiles} from '../download.js
 import {momentsPanel, momentsNew, momentsSeen} from './moments.js';
 import {PROFILE_STATUS, BUBBLES, FRAMES, BACKGROUNDS, contactStatus, statusText} from '../core/chat.js';
 import {builtinAvatarById, releaseBuiltinAvatar} from '../core/builtin-avatars.js';
-import {BOARDS, BOARD_TYPES, cellsOf, cellName} from '../core/board.js';
+import {BOARDS, BOARD_TYPES, cellsOf, cellName, chessStateOf} from '../core/board.js';
+import {legalMoves as chessLegalMoves, chessPieceSVG, pieceColor, sqToAlg, findKing, pieceNameCN} from '../core/chess.js';
 import {NARRATOR} from '../core/narration.js';
 import {wornSet} from '../core/bubble-css.js';
 import {callSummary} from '../core/call.js';
@@ -83,7 +84,7 @@ export function chatApp(ctx) {
   let hits = null, hitTimer = 0, hitTurn = 0, jump = null, knownThreads = [], listEmpty = false;
   let mode = 'list', tab = 'msgs', search = '', searching = false, profileOf = '', threadId = null, thread = null, selecting = null, pickFor = 'bring', contactDraft = null, epoch = 0, stick = false;
   let unreadTotal = 0, freshMoments = 0;
-  let panel = null, quote = null;
+  let panel = null, quote = null, chessPick = null;
   const distanceFromEnd = list => list.scrollHeight - list.scrollTop - list.clientHeight;
   let sizedList = null, listHeight = 0;
   const listResize = typeof ctx.win.ResizeObserver === 'function' ? new ctx.win.ResizeObserver(([{target}]) => {
@@ -1369,13 +1370,45 @@ export function chatApp(ctx) {
   // ---------- 群游戏 (0.9.34): cards in a group chat; the members play by the 群游戏 block of 系统提示词 ----------
   function gameHTML(m) {
     const g = m.game, mid = `data-mid="${esc(m.id)}"`, name = n => n === 'me' ? myName() : shown(n);
-    // 小游戏对战 (0.9.35): the board; the user's cells can be tapped on the user's turn.
+    // 小游戏对战 (0.9.35+): the board; the user's cells/pieces can be tapped on the user's turn.
     if (BOARD_TYPES.includes(g.type)) {
-      const size = BOARDS[g.type].size, cells = cellsOf(g), last = g.moves.at(-1)?.at, line = new Set(g.line || []), mark = who => who === g.first ? 'x' : 'o';
       const mine = g.open && g.turn === 'me' && !typing();
+      if (g.type === 'chess') {
+        const st = chessStateOf(g), myColor = g.first === 'me' ? 'w' : 'b', flipped = myColor === 'b';
+        const allMoves = mine ? chessLegalMoves(st) : [];
+        const pickedFrom = mine && chessPick?.mid === m.id ? chessPick.from : -1;
+        const targets = new Set(pickedFrom >= 0 ? allMoves.filter(mv => mv.from === pickedFrom).map(mv => mv.to) : []);
+        const checkedKing = st.inCheck ? findKing(st.board, st.turn) : -1;
+        const sideTag = myColor === 'w' ? '你执白' : '你执黑';
+        const state = g.winner === 'draw' ? (g.reason === 'stalemate' ? '逼和平局' : '平局')
+          : g.resigned ? `${g.resigned === 'me' ? '你' : name(g.resigned)}认输了`
+          : g.winner ? (g.winner === 'me' ? (g.reason === 'checkmate' ? '将死 · 你赢了' : '你赢了') : (g.reason === 'checkmate' ? `将死 · ${name(g.winner)}赢了` : `${name(g.winner)}赢了`))
+          : g.turn === 'me' ? (g.inCheck ? '被将军 · 轮到你' : `${sideTag} · 轮到你`)
+          : `${name(g.them)}在想……`;
+        const squares = [];
+        for (let vr = 0; vr < 8; vr++) for (let vc = 0; vc < 8; vc++) {
+          const r = flipped ? 7 - vr : vr, c = flipped ? 7 - vc : vc, sq = (r << 3) | c;
+          const p = st.board[sq], isTarget = targets.has(sq), isOwn = !!p && pieceColor(p) === myColor;
+          const isLast = !!(g.lastMove && (sq === g.lastMove.from || sq === g.lastMove.to));
+          const rankLbl = vc === 0 ? `<i class="ch-r" aria-hidden="true">${8 - r}</i>` : '';
+          const fileLbl = vr === 7 ? `<i class="ch-f" aria-hidden="true">${'abcdefgh'[c]}</i>` : '';
+          const enabled = mine && (isTarget || isOwn || sq === pickedFrom);
+          const label = `${sqToAlg(sq)}${p ? ` ${pieceColor(p) === 'w' ? '白' : '黑'}${pieceNameCN(p)}` : ''}`;
+          squares.push(`<button type="button" class="board-cell ch-sq" data-action="chess-sq" ${mid} data-sq="${sq}" data-tone="${(r + c) & 1 ? 'd' : 'l'}"${sq === pickedFrom ? ' data-picked' : ''}${isTarget ? (p ? ' data-target="cap"' : ' data-target="move"') : ''}${isLast ? ' data-last' : ''}${sq === checkedKing ? ' data-check' : ''} aria-label="${esc(label)}"${enabled ? '' : ' disabled'}>${rankLbl}${fileLbl}${p ? chessPieceSVG(p) : ''}</button>`);
+        }
+        return `<div class="cg-card game-board" data-board="chess"><span class="game-kind">${icon('crown')}国际象棋<em class="board-meta">${g.lastMove?.san ? esc(`上步 ${g.lastMove.san}`) : esc(sideTag)}</em></span>`
+          + `<div class="board-grid" style="--n:8" role="group" aria-label="国际象棋棋盘">${squares.join('')}</div>`
+          + `<span class="cg-foot"><span>${esc(state)}</span>${g.open ? btn('board-resign', '认输', 'text-button', mid) : btn('board-again', '再来一局', 'text-button', mid)}</span></div>`;
+      }
+      const size = BOARDS[g.type].size, cells = cellsOf(g), last = g.moves.at(-1)?.at, line = new Set(g.line || []), mark = who => who === g.first ? 'x' : 'o';
+      const legalSet = g.type === 'reversi' ? new Set(g.legal || []) : null;
       const state = g.winner === 'draw' ? '平局' : g.resigned ? `${g.resigned === 'me' ? '你' : name(g.resigned)}认输了` : g.winner ? (g.winner === 'me' ? '你赢了' : `${name(g.winner)}赢了`) : g.turn === 'me' ? '轮到你了' : `${name(g.them)}在想……`;
-      return `<div class="cg-card game-board" data-board="${esc(g.type)}"><span class="game-kind">${icon(g.type === 'ttt' ? 'grid' : 'board')}${BOARDS[g.type].name}</span>`
-        + `<div class="board-grid" style="--n:${size}" role="group" aria-label="${BOARDS[g.type].name}的棋盘">${cells.map((who, i) => `<button type="button" class="board-cell" data-action="board-cell" ${mid} data-at="${i}"${who ? ` data-mark="${mark(who)}"` : ''}${i === last ? ' data-last' : ''}${line.has(i) ? ' data-win' : ''} aria-label="${cellName(i, size)}${who ? ' ' + esc(who === 'me' ? '你的' : name(who) + '的') : ''}"${mine && !who ? '' : ' disabled'}></button>`).join('')}</div>`
+      const meta = g.type === 'reversi' && g.counts ? `<em class="board-meta">你 ${g.counts.me} : ${g.counts.them} ${esc(name(g.them))}</em>` : '';
+      return `<div class="cg-card game-board" data-board="${esc(g.type)}"><span class="game-kind">${icon(g.type === 'ttt' ? 'grid' : 'board')}${BOARDS[g.type].name}${meta}</span>`
+        + `<div class="board-grid" style="--n:${size}" role="group" aria-label="${BOARDS[g.type].name}的棋盘">${cells.map((who, i) => {
+          const canTap = mine && (legalSet ? legalSet.has(i) : !who);
+          return `<button type="button" class="board-cell" data-action="board-cell" ${mid} data-at="${i}"${who ? ` data-mark="${mark(who)}"` : ''}${legalSet && canTap ? ' data-legal' : ''}${i === last ? ' data-last' : ''}${line.has(i) ? ' data-win' : ''} aria-label="${cellName(i, size)}${who ? ' ' + esc(who === 'me' ? '你的' : name(who) + '的') : ''}"${canTap ? '' : ' disabled'}></button>`;
+        }).join('')}</div>`
         + `<span class="cg-foot"><span>${esc(state)}</span>${g.open ? btn('board-resign', '认输', 'text-button', mid) : btn('board-again', '再来一局', 'text-button', mid)}</span></div>`;
     }
     if (g.type === 'vote') {
@@ -1476,17 +1509,21 @@ export function chatApp(ctx) {
     });
   }
 
-  /** 小游戏对战 (0.9.35): 井字棋 or 五子棋 with the one of this private chat, and who goes first. */
+  /** 小游戏对战 (0.9.35+): 国际象棋, 黑白棋, 五子棋 or 井字棋 with the one of this private chat, and who goes first. */
   function playSheet() {
     if (thread?.type !== 'dm') return;
     const them = thread.members[0];
     let first = 'me';
     const d = sheet('小游戏', `<div class="segmented" role="group" aria-label="谁先下">${[['me', '我先'], ['them', `${shown(them)}先`]].map(([k, t]) => `<button type="button" data-play-first="${k}" aria-pressed="${k === first}">${esc(t)}</button>`).join('')}</div>
       <div class="pick-list game-pick">
-      <button type="button" class="list-row" data-action="p-ttt">${icon('grid')}<span><strong>井字棋</strong><small>三个连成一线就赢</small></span></button>
-      <button type="button" class="list-row" data-action="p-gomoku">${icon('board')}<span><strong>五子棋</strong><small>九路棋盘，五个连成一线就赢</small></span></button></div>`, {
-      'p-ttt': async () => { d.close(); await startBoard('ttt', first === 'me' ? 'me' : them); },
-      'p-gomoku': async () => { d.close(); await startBoard('gomoku', first === 'me' ? 'me' : them); }
+      <button type="button" class="list-row" data-action="p-chess">${icon('crown')}<span><strong>国际象棋</strong><small>标准 8×8 棋盘，完整规则对弈</small></span></button>
+      <button type="button" class="list-row" data-action="p-reversi">${icon('board')}<span><strong>黑白棋</strong><small>夹住对方棋子翻转，终局子多者胜</small></span></button>
+      <button type="button" class="list-row" data-action="p-gomoku">${icon('board')}<span><strong>五子棋</strong><small>九路棋盘，五个连成一线就赢</small></span></button>
+      <button type="button" class="list-row" data-action="p-ttt">${icon('grid')}<span><strong>井字棋</strong><small>三个连成一线就赢</small></span></button></div>`, {
+      'p-chess': async () => { d.close(); await startBoard('chess', first === 'me' ? 'me' : them); },
+      'p-reversi': async () => { d.close(); await startBoard('reversi', first === 'me' ? 'me' : them); },
+      'p-gomoku': async () => { d.close(); await startBoard('gomoku', first === 'me' ? 'me' : them); },
+      'p-ttt': async () => { d.close(); await startBoard('ttt', first === 'me' ? 'me' : them); }
     });
     d.body.addEventListener('click', e => {
       const b = e.target.closest('[data-play-first]');
@@ -1497,6 +1534,7 @@ export function chatApp(ctx) {
   }
   async function startBoard(type, first) {
     if (thread?.type !== 'dm') return;
+    chessPick = null;
     await post([{from: 'me', kind: 'game', game: {type, them: thread.members[0], first, moves: []}}]);
     if (first !== 'me') requestReply();
   }
@@ -2589,15 +2627,50 @@ export function chatApp(ctx) {
       // 群公告 (0.9.36): read it; fold it away until a new one comes.
       case 'notice-open': if (thread?.notice) noticeSheet(thread); break;
       case 'notice-hide': { try { ctx.win.localStorage.setItem(noticeKey(thread), String(thread.notice?.at || 0)); } catch { /* shown again next time */ } render(); break; }
-      // 小游戏对战 (0.9.35): the user's move, then the other one answers (and moves).
+      // 小游戏对战 (0.9.35+): the user's move, then the other one answers (and moves).
       case 'board-cell': {
         const m = find(), g = m?.game, at = Number(el.dataset.at);
-        if (!g?.open || g.turn !== 'me' || typing() || cellsOf(g)[at]) break;
+        if (!g?.open || g.turn !== 'me' || typing()) break;
+        if (g.type === 'reversi' ? !(g.legal || []).includes(at) : cellsOf(g)[at]) break;
         await api.updateChatMessage(threadId, m.id, {game: {moves: [...g.moves, {by: 'me', at}]}});
         requestReply();
         break;
       }
-      case 'board-resign': { const m = find(); if (m?.game?.open && await ctx.confirm('认输？', '这一盘算你输。')) { await api.updateChatMessage(threadId, m.id, {game: {resigned: 'me'}}); requestReply(); } break; }
+      case 'chess-sq': {
+        const m = find(), g = m?.game, sq = Number(el.dataset.sq);
+        if (!g?.open || g.type !== 'chess' || g.turn !== 'me' || typing()) break;
+        const st = chessStateOf(g), myColor = g.first === 'me' ? 'w' : 'b', moves = chessLegalMoves(st);
+        const commitChess = async uci => {
+          chessPick = null;
+          await api.updateChatMessage(threadId, m.id, {game: {moves: [...g.moves, {by: 'me', uci}]}});
+          requestReply();
+        };
+        if (chessPick?.mid === m.id) {
+          if (sq === chessPick.from) { chessPick = null; render(); break; }
+          const cands = moves.filter(mv => mv.from === chessPick.from && mv.to === sq);
+          if (cands.length === 1) { await commitChess(cands[0].uci); break; }
+          if (cands.length > 1) {
+            const labels = {q: '后', r: '车', b: '象', n: '马'};
+            const d = sheet('兵升变', `<div class="chess-promo-pick">${cands.map(mv => {
+              const p = myColor === 'w' ? mv.promo.toUpperCase() : mv.promo;
+              return `<button type="button" class="chess-promo-btn" data-promo="${mv.uci}">${chessPieceSVG(p)}<span>${labels[mv.promo] || mv.promo}</span></button>`;
+            }).join('')}</div>`);
+            d.body.addEventListener('click', async ev => {
+              const btnEl = ev.target.closest('[data-promo]');
+              if (!btnEl) return;
+              d.close();
+              await commitChess(btnEl.dataset.promo);
+            });
+            break;
+          }
+        }
+        if (st.board[sq] && pieceColor(st.board[sq]) === myColor) {
+          chessPick = {mid: m.id, from: sq};
+          render();
+        }
+        break;
+      }
+      case 'board-resign': { const m = find(); if (m?.game?.open && await ctx.confirm('认输？', '这一盘算你输。')) { chessPick = null; await api.updateChatMessage(threadId, m.id, {game: {resigned: 'me'}}); requestReply(); } break; }
       case 'board-again': { const g = find()?.game; if (g && BOARD_TYPES.includes(g.type)) await startBoard(g.type, g.first === 'me' ? g.them : 'me'); break; }
       case 'post-open': { const m = find(); if (m?.post?.id) ctx.openForumPost?.(m.post.id); else if (m) messageMenu(m); break; }
       case 'outfit-open': { const m = find(); if (m) outfitSheet(m); break; }

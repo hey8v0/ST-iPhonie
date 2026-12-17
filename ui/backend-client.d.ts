@@ -775,6 +775,14 @@ export type BackendEvent =
     | ({ type: 'bedtime'; revision: number } & Partial<ReturnType<BackendAPI['bedtimeStatus']>>);
 
 /** Framework-independent facade. Methods may throw validation/lifecycle errors. */
+export interface KeyStoreStatus {
+    mode: string;
+    fallback: boolean;
+    canRetry: boolean;
+    reason: string;
+    failedEngines: string[];
+    count: number;
+}
 export interface BackendFacade {
     listReadingBooks(): Promise<any[]>;
     getReadingBook(id: string): Promise<any>;
@@ -890,6 +898,12 @@ export interface BackendFacade {
     useKey(engine: Engine, index: number): void;
     setKey(engine: KeyEngine, key: string): void;
     clearKey(engine: KeyEngine): void;
+    /** Current health and persistence status of the local browser key store. */
+    keyStoreStatus(): KeyStoreStatus;
+    /** Waits for pending key store writes to commit to IndexedDB (rejecting if persistence fails). */
+    flushKeys(engines?: string[] | null): Promise<KeyStoreStatus>;
+    /** Re-opens IndexedDB after a transient cold-start/background failure and re-hydrates/flushes keys. */
+    recoverKeyStore(): Promise<KeyStoreStatus & { recovered: boolean }>;
     saveDraw(patch: DrawSettingsPatch): DrawSettings;
     imageConnectionList(engine: 'nai' | 'gpt'): ImageConnectionInfo[];
     saveImageConnection(engine: 'nai' | 'gpt', patch?: Partial<ImageConnection> & {key?: string}): ImageConnectionInfo;

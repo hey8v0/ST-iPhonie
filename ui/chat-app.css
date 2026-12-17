@@ -414,3 +414,33 @@ button.gift-item[data-short]{opacity:.55}
 }
 .call-log p[data-call-idx]{padding:6px 10px 6px 12px;margin:3px 0;border-radius:10px;cursor:pointer;transition:background .2s ease}
 .call-log p[data-call-idx].is-playing{background:var(--accent-soft);box-shadow:inset 3px 0 0 var(--accent-btn)}
+/* 私聊小游戏扩展：黑白棋与国际象棋 */
+.game-board .board-meta{margin-left:auto;font-style:normal;font-size:11px;font-weight:700;color:var(--ink2)}
+.game-board[data-board=reversi] .board-grid{gap:1px;padding:3px;border-radius:10px;background:#164a34}
+.game-board[data-board=reversi] .board-cell{border-radius:2px;box-shadow:none;background:#237352}
+.game-board[data-board=reversi] .board-cell[data-mark]::before{content:"";inset:12%;border-radius:50%}
+.game-board[data-board=reversi] .board-cell[data-mark=x]::before{background:radial-gradient(circle at 35% 30%,#626874,#15181e 66%);box-shadow:0 1px 2px #0006}
+.game-board[data-board=reversi] .board-cell[data-mark=o]::before{background:radial-gradient(circle at 35% 30%,#fff,#d9dee6 74%);box-shadow:0 1px 2px #0005}
+.game-board[data-board=reversi] .board-cell[data-legal]::after{content:"";position:absolute;left:50%;top:50%;width:28%;height:28%;transform:translate(-50%,-50%);border-radius:50%;background:rgba(255,255,255,.32);border:1.5px solid rgba(255,255,255,.65)}
+.game-board[data-board=reversi] .board-cell[data-last]::after{content:"";position:absolute;left:50%;top:50%;width:5px;height:5px;margin:-2.5px;border-radius:50%;background:#f7b944}
+.game-board[data-board=chess] .board-grid{gap:0;padding:3px;border-radius:10px;background:#5e4632;overflow:hidden}
+.game-board[data-board=chess] .ch-sq{border-radius:0;box-shadow:none;display:grid;place-items:center}
+.game-board[data-board=chess] .ch-sq[data-tone=l]{background:#f0d9b5;color:#7a5638}
+.game-board[data-board=chess] .ch-sq[data-tone=d]{background:#b58863;color:#f5e4c8}
+.game-board[data-board=chess] .ch-sq[data-last][data-tone=l]{background:#f6ea7c}
+.game-board[data-board=chess] .ch-sq[data-last][data-tone=d]{background:#d7c34c}
+.game-board[data-board=chess] .ch-sq[data-picked]{box-shadow:inset 0 0 0 2.5px #2e7cf6;background:#9cc5ff}
+.game-board[data-board=chess] .ch-sq[data-check]{background:radial-gradient(circle,#ff6b6b 0%,#c92a2a 85%)}
+.game-board[data-board=chess] .ch-sq[data-target=move]::after{content:"";position:absolute;width:30%;height:30%;border-radius:50%;background:rgba(20,25,35,.32);pointer-events:none}
+.game-board[data-board=chess] .ch-sq[data-target=cap]::after{content:"";position:absolute;inset:7%;border-radius:50%;border:2.5px solid rgba(20,25,35,.42);pointer-events:none}
+.game-board[data-board=chess] .ch-svg{width:86%;height:86%;display:block;pointer-events:none;position:relative;z-index:1}
+.game-board[data-board=chess] .ch-svg.ch-w{fill:#ffffff;stroke:#241c15;stroke-width:1.65;stroke-linejoin:round;filter:drop-shadow(0 1px 1px rgba(0,0,0,.28))}
+.game-board[data-board=chess] .ch-svg.ch-b{fill:#232024;stroke:#f7efe4;stroke-width:1.15;stroke-linejoin:round;filter:drop-shadow(0 1px 1px rgba(0,0,0,.28))}
+.game-board[data-board=chess] .ch-r,.game-board[data-board=chess] .ch-f{position:absolute;font-style:normal;font-size:8px;font-weight:800;line-height:1;opacity:.72;pointer-events:none;z-index:0}
+.game-board[data-board=chess] .ch-r{top:1px;left:2px}
+.game-board[data-board=chess] .ch-f{right:2px;bottom:1px}
+.chess-promo-pick{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:4px 0}
+.chess-promo-btn{display:grid;justify-items:center;gap:4px;padding:10px 6px;border-radius:12px;background:var(--card2);box-shadow:inset 0 0 0 1px var(--line);color:var(--ink);font-size:12px;font-weight:700}
+.chess-promo-btn .ch-svg{width:34px;height:34px}
+.chess-promo-btn .ch-svg.ch-w{fill:#ffffff;stroke:#241c15;stroke-width:1.65;stroke-linejoin:round}
+.chess-promo-btn .ch-svg.ch-b{fill:#232024;stroke:#9aa0a8;stroke-width:1.15;stroke-linejoin:round}

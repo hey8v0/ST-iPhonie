@@ -7,7 +7,7 @@ export const ROLE_EXTRACT_LIMITS = Object.freeze({
   maxAliases: 8,
   maxRelation: 40,
   maxPersona: 600,
-  maxAppearance: 500,
+  maxAppearance: 900,
 });
 
 export const GROUP_SUGGEST_LIMITS = Object.freeze({
@@ -111,7 +111,9 @@ export function buildRoleExtractRequest({material, existingNames = [], existingG
     '- gender: "女"、"男"、"其他" 或 ""（未知留空）',
     '- relation: 与主角或核心角色的关系（如 姐姐、同学、挚友、上司、宿敌，20字以内）',
     '- persona: 80-200字人物资料，概括身份、性格、背景、关系和说话风格（用于手机聊天与朋友圈）',
-    ...(includeAppearance ? ['- appearance: 仅当原文有明确外貌描述时，输出英文 danbooru 外貌 tag（发色、发型、瞳色、特征，逗号分隔，不含衣服）；原文没写外貌则留空字符串 ""'] : []),
+    ...(includeAppearance ? [
+      '- appearance: 为该人物生成尽量详细、完整的英文 danbooru 固定外貌 tag（逗号分隔，不含衣服、配饰和临时表情动作），不要写人种或国籍词（如 east asian、japanese、chinese）。按以下顺序尽量写全原文给出的固定特征：① 主体性别（1girl / 1boy）；② 具体年龄与年龄段（如 19yo, teenage / young woman / mature female / child / middle-aged man，务必与原文岁数一致）；③ 肤色（如 fair skin / pale skin / tan / dark skin）；④ 发色、发长、发型、刘海（如 black hair, long hair, straight hair, blunt bangs, sidelocks）；⑤ 瞳色与眼型（如 brown eyes, tareme / tsurime）；⑥ 脸型与五官气质（如 sweet face, delicate features, sharp eyes）；⑦ 体型、身高与身材特征（如 petite, slender, tall, medium breasts, long legs, muscular）；⑧ 固定身体标记（如 mole under eye, beauty mark, glasses, scar, animal ears）。跨条目继承规则：若原文写到「与某某长得一模一样」「双胞胎」「继承某人的发色瞳色」等，必须结合同批资料里对应人物的发色、瞳色与五官特征补齐，不可留空或只写零碎局部；仅当原文完全没有任何外貌、性别、年龄或可继承线索时才留空字符串 ""',
+    ] : []),
   ];
   if (!includeGroups) {
     const system = [
@@ -232,7 +234,7 @@ function normalizeRoleItems(list, {existingRoles = [], includeAppearance = false
     const gender = /^女|female|girl/i.test(genderRaw) ? '女' : /^男|male|boy/i.test(genderRaw) ? '男' : /其他|非二元|other/i.test(genderRaw) ? '其他' : '';
     const relation = clip(item.relation, ROLE_EXTRACT_LIMITS.maxRelation);
     const persona = clip(item.persona || item.description || item.summary, ROLE_EXTRACT_LIMITS.maxPersona);
-    const rawLook = includeAppearance ? clip(item.appearance, ROLE_EXTRACT_LIMITS.maxAppearance) : '';
+    const rawLook = includeAppearance ? clip(item.appearance, ROLE_EXTRACT_LIMITS.maxAppearance).replace(/^[,\s]+|[,\s]+$/g, '').replace(/\s*,\s*/g, ', ') : '';
     const appearance = rawLook && validEnglishTags(rawLook) ? rawLook : '';
 
     const hit = matchExisting({name, aliases}, existingRoles);
@@ -244,7 +246,9 @@ function normalizeRoleItems(list, {existingRoles = [], includeAppearance = false
       persona,
       ...(appearance ? {appearance} : {}),
       exists: !!hit,
+      existingId: hit?.id || '',
       existingName: hit?.name || '',
+      existingAppearance: hit?.appearance || '',
     });
     if (out.length >= ROLE_EXTRACT_LIMITS.maxRoles) break;
   }

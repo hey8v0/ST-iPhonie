@@ -15,7 +15,7 @@ import {NARRATOR} from './narration.js';
 import {storyText, NARRATION_SKIP} from './story-scope.js';
 import {phoneTagSpans, stripPhoneComments, cleanPhoneLine} from './phone-tags.js';
 import {normalizeBubbleSets, normalizeBubbleOf} from './bubble-css.js';
-import {BOARDS, BOARD_TYPES, boardText, cellName} from './board.js';
+import {BOARDS, BOARD_TYPES, boardText, cellName, boardLegalHint} from './board.js';
 import {ownerName} from './wardrobe.js';
 import {normalizePets} from './pets.js';
 import {formatStoryLine, formatChatTranscript} from './prompt-time.js';
@@ -649,20 +649,47 @@ export function gameNotes(prompts, messages, user = '我') {
   if (vote) { const g = vote.game; out.push(promptText(prompts, 'games', 'vote', {'用户': user, '问题': g.question, '选项': g.options.map(o => `「${o}」`).join('、'), '已投': g.votes.map(v => nameOf(v.from, user)).join('、')})); }
   if (truth && messages.indexOf(truth) >= messages.length - 8) { const g = truth.game; out.push(promptText(prompts, 'games', 'truth', {'用户': user, '谁': nameOf(g.target, user), '是用户': g.target === 'me', '已选': g.choice})); }
   if (chain) { const g = chain.game; out.push(promptText(prompts, 'games', 'chain', {'用户': user, '玩法': CHAIN_MODES[g.mode], '最后一句': `${nameOf(g.entries.at(-1).from, user)}：${g.entries.at(-1).text}`, '成语': g.mode === 'idiom'})); }
-  // 小游戏对战 (0.9.35): the board going on (or just over: they may say something about it), as it stands.
+  // 小游戏对战 (0.9.35+): the board going on (or just over: they may say something about it), as it stands.
   const board = games.findLast(m => BOARD_TYPES.includes(m.game.type));
   if (board && (board.game.open || messages.indexOf(board) >= messages.length - 4)) {
     const g = board.game, last = g.moves.at(-1), size = BOARDS[g.type].size;
-    out.push(promptText(prompts, 'games', 'board', {'用户': user, '对象': g.them, '棋': BOARDS[g.type].name, '五子棋': g.type === 'gomoku',
-      '棋子': g.first === g.them ? '×' : '○', '对方棋子': g.first === 'me' ? '×' : '○', '棋盘': boardText(g),
-      '刚下': last ? `${nameOf(last.by, user)}下在了 ${cellName(last.at, size)}` : '', '结果': boardResult(g, user), '轮到': g.turn === g.them, '等用户': g.turn === 'me'}));
+    if (g.type === 'chess') {
+      const lastDesc = last ? `${nameOf(last.by, user)}走了 ${g.lastMove?.san ? `${g.lastMove.san}（${last.uci}）` : last.uci}` : '';
+      out.push(promptText(prompts, 'games', 'chess', {
+        '用户': user, '对象': g.them,
+        '棋子': g.first === g.them ? '白棋（大写）' : '黑棋（小写）',
+        '对方棋子': g.first === 'me' ? '白棋（大写）' : '黑棋（小写）',
+        '棋盘': boardText(g),
+        '刚下': lastDesc,
+        '将军': !!g.inCheck,
+        '合法走法': g.turn === g.them ? boardLegalHint(g, 28) : '',
+        '结果': boardResult(g, user), '轮到': g.turn === g.them, '等用户': g.turn === 'me',
+      }));
+    } else if (g.type === 'reversi') {
+      const score = g.counts ? `${user} ${g.counts.me} : ${g.counts.them} ${g.them}` : '';
+      out.push(promptText(prompts, 'games', 'reversi', {
+        '用户': user, '对象': g.them,
+        '棋子': g.first === g.them ? '● 黑棋' : '○ 白棋',
+        '对方棋子': g.first === 'me' ? '● 黑棋' : '○ 白棋',
+        '棋盘': boardText(g),
+        '比分': score,
+        '刚下': last ? `${nameOf(last.by, user)}下在了 ${cellName(last.at, size)}` : '',
+        '合法走法': g.turn === g.them ? boardLegalHint(g, 24) : '',
+        '结果': boardResult(g, user), '轮到': g.turn === g.them, '等用户': g.turn === 'me',
+      }));
+    } else {
+      out.push(promptText(prompts, 'games', 'board', {'用户': user, '对象': g.them, '棋': BOARDS[g.type].name, '五子棋': g.type === 'gomoku',
+        '棋子': g.first === g.them ? '×' : '○', '对方棋子': g.first === 'me' ? '×' : '○', '棋盘': boardText(g),
+        '刚下': last ? `${nameOf(last.by, user)}下在了 ${cellName(last.at, size)}` : '', '结果': boardResult(g, user), '轮到': g.turn === g.them, '等用户': g.turn === 'me'}));
+    }
   }
   return out.join('\n');
 }
 /** How a board game ended, said for the record: 「小林赢了」「平局」「凛认输了」 ('' while it goes on). */
 export function boardResult(g, user = '我') {
-  if (g.winner === 'draw') return '平局';
+  if (g.winner === 'draw') return g.reason === 'stalemate' ? '逼和平局' : '平局';
   if (g.resigned) return `${nameOf(g.resigned, user)}认输了`;
+  if (g.winner && g.type === 'chess' && g.reason === 'checkmate') return `将死，${nameOf(g.winner, user)}赢了`;
   return g.winner ? `${nameOf(g.winner, user)}赢了` : '';
 }
 /**
@@ -999,8 +1026,8 @@ function special(from, content, {names, user, stickers = []}) {
       return {from, kind: 'status', status: key, text: (more || (PROFILE_STATUS[key] === word.trim() ? '' : word.trim())).slice(0, 20)};
     }
     case '个性签名': case '改签名': case '签名': return all && all.length <= 80 && !/[:：]\s*$/.test(all) ? {from, kind: 'sign', text: all.replace(/^[「“"]|[」”"]$/g, '').trim()} : null;
-    // 小游戏对战 (0.9.35): 「[落子] B2」 on the open board (the host finds the cell); 「[悔棋]」 takes back one's own last move.
-    case '落子': case '下棋': return all ? {from, kind: 'move', cell: all.slice(0, 60)} : null;
+    // 小游戏对战 (0.9.35+): 「[落子] B2」 / 「[落子] e7e5」 / 「[走子] Nf6」 on the open board; 「[悔棋]」 takes back one's own last move.
+    case '落子': case '下棋': case '走子': return all ? {from, kind: 'move', cell: all.slice(0, 60)} : null;
     case '悔棋': return {from, kind: 'undo'};
     // 备忘录 × 聊天 (0.9.35): 「[备忘] 要记的事｜什么时候提醒」 — into the user's 备忘录, reminded at that time.
     case '备忘录': case '记备忘': case '备忘': case '提醒': { const [what, ...when] = all.split(/[|｜]/); return what.trim() ? {from, kind: 'memo', text: what.trim().slice(0, 200), when: when.join(' ').trim().slice(0, 40)} : null; }

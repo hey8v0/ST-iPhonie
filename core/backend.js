@@ -278,9 +278,46 @@ export class TTSBackend {
         });
         this.providers.fishMcp = new FishMcp({scope: this.settings.scope, fetcher: this.providers.fetcher, notice: this.notify, proxy: fishTavernProxy({fetcher: imageFetch, headers: tavernHeaders}), audioProxy: fishAudioProxy({fetcher: this.requestLog.fetch(imageFetch, 'Fish 音频取回'), headers: tavernHeaders})});
     }
+    #hydrateKeysFromStore() {
+        const loaded = this.keyStore.load();
+        for (const [engine, key] of loaded) {
+            if (engine === 'nai' || engine === 'gpt') this.imageKeys[engine] = parseTextKeys(key);
+            else if (engine === 'llm') this.textKeys = parseTextKeys(key);
+            else if (engine === 'embed') this.embedKeys = parseTextKeys(key);
+            else if (engine === 'brave') this.braveKey = String(key).trim();
+            else if (SONG_KEYS.includes(engine)) this.songKeys[engine] = key;
+            else if (engine === 'custom') this.providers.customKeys = parseTextKeys(key);
+            else this.providers.setKey(engine, key);
+        }
+        this.activateImageKeys();
+        return loaded.size;
+    }
+    keyStoreStatus() {
+        if (typeof this.keyStore.status === 'function') return clone(this.keyStore.status());
+        const fallback = this.keyStore.fallback === true;
+        return { mode: fallback ? 'fallback' : 'indexedDB', fallback, canRetry: false, reason: '', failedEngines: [], count: this.keyStore.load().size };
+    }
+    async flushKeys(engines = null) {
+        this.assertOpen();
+        const wanted = Array.isArray(engines) && engines.length ? engines.map(String) : undefined;
+        await this.keyStore.flush?.({ strict: true, ...(wanted ? { engines: wanted } : {}) });
+        return this.keyStoreStatus();
+    }
+    async recoverKeyStore() {
+        this.assertOpen();
+        if (typeof this.keyStore.recover !== 'function') return { recovered: false, ...this.keyStoreStatus() };
+        const result = await this.keyStore.recover();
+        if (result.recovered) {
+            this.#hydrateKeysFromStore();
+            const vaultMaterial = await this.keyStore.loadVaultMaterial?.().catch(() => null);
+            if (vaultMaterial && !this.closed) this.vaultState.unlocked = true;
+            this.emit('keys', { recovered: true });
+        }
+        return { ...clone(result), ...this.keyStoreStatus() };
+    }
     async initialize() {
         this.assertOpen();
-        try { await this.keyStore.open?.(); for (const [engine, key] of this.keyStore.load()) { if (engine === 'nai' || engine === 'gpt') this.imageKeys[engine] = parseTextKeys(key); else if (engine === 'llm') this.textKeys = parseTextKeys(key); else if (engine === 'embed') this.embedKeys = parseTextKeys(key); else if (engine === 'brave') this.braveKey = String(key).trim(); else if (SONG_KEYS.includes(engine)) this.songKeys[engine] = key; else if (engine === 'custom') this.providers.customKeys = parseTextKeys(key); else this.providers.setKey(engine, key); } this.activateImageKeys(); }
+        try { await this.keyStore.open?.(); this.#hydrateKeysFromStore(); }
         catch (error) { this.notify(error.message); }
         try {
             const phone = await this.library.getPhone();
@@ -5071,7 +5108,7 @@ export class TTSBackend {
             savePreset: preset => this.savePreset(preset), deletePreset: id => this.deletePreset(id), selectPreset: id => this.selectPreset(id),
             validatePreset: preset => { try { validatePreset(preset); return ''; } catch (error) { return message(error); } },
             previewPrompt: preset => this.previewPrompt(preset), promptPlan: () => clone(promptPlan(this.seen, modelRules(this.seen))), rolesHere: () => clone(this.seen.routes), parse: text => this.parse(text),
-            voiceBalance: (engine, refresh) => this.voiceBalance(engine, refresh), keyStatus: engine => this.keyStatus(engine), keyHint: engine => this.keyHint(engine), keyPool: engine => this.keyPool(engine), keyList: engine => this.keyList(engine), keyNote: (engine, selector) => this.keyNote(engine, selector), setKeyNote: (engine, note, selector) => this.setKeyNote(engine, note, selector), addKeys: (engine, value) => this.addKeys(engine, value), removeKey: (engine, index) => this.removeKey(engine, index), useKey: (engine, index) => this.useKey(engine, index), setKey: (engine, key) => this.setKey(engine, key), clearKey: engine => this.clearKey(engine),
+            voiceBalance: (engine, refresh) => this.voiceBalance(engine, refresh), keyStatus: engine => this.keyStatus(engine), keyHint: engine => this.keyHint(engine), keyPool: engine => this.keyPool(engine), keyList: engine => this.keyList(engine), keyNote: (engine, selector) => this.keyNote(engine, selector), setKeyNote: (engine, note, selector) => this.setKeyNote(engine, note, selector), addKeys: (engine, value) => this.addKeys(engine, value), removeKey: (engine, index) => this.removeKey(engine, index), useKey: (engine, index) => this.useKey(engine, index), setKey: (engine, key) => this.setKey(engine, key), clearKey: engine => this.clearKey(engine), keyStoreStatus: () => this.keyStoreStatus(), flushKeys: engines => this.flushKeys(engines), recoverKeyStore: () => this.recoverKeyStore(),
             setStyleCover: (id, blob) => this.setStyleCover(String(id), blob), clearStyleCover: id => this.clearStyleCover(String(id)),
             setRoleRef: (id, blob) => this.setRoleRef(String(id), blob), clearRoleRef: id => this.clearRoleRef(String(id)),
             arrangeRoles: tree => this.arrangeRoles(clone(tree)), sortRolesByCard: cards => this.sortRolesByCard(clone(cards || [])), deleteRoutes: ids => this.deleteRoutes(clone(ids || [])), mergeRoutes: ids => this.mergeRoutes(clone(ids || [])), saveDraw: patch => this.saveDraw(patch), importStylePack: data => this.importStylePack(data), saveStyle: style => this.saveStyle(style), deleteStyle: id => this.deleteStyle(id), deleteStyles: ids => this.deleteStyles(clone(ids || [])), arrangeStyles: tree => this.arrangeStyles(clone(tree)), arrangeChunks: tree => this.arrangeChunks(clone(tree)),

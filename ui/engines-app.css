@@ -101,7 +101,11 @@
 .vault-banner-copy strong{font-size:13.5px;font-weight:800;line-height:1.3;color:var(--ink)}
 .vault-banner-copy small{font-size:12px;line-height:1.4;color:var(--ink2);overflow-wrap:anywhere}
 .vault-banner .chip-button{flex:none;min-height:36px;padding:6px 11px;font-size:12px;white-space:nowrap}
-@media (max-width:340px){.vault-banner{flex-wrap:wrap}.vault-banner .chip-button{margin-left:44px}}
+@media (max-width:360px){.vault-banner{display:grid;grid-template-columns:34px minmax(0,1fr);align-items:start;column-gap:10px;row-gap:8px}.vault-banner .chip-button{grid-column:2;justify-self:start;margin-left:0}}
+.vault-banner.is-warn{background:color-mix(in srgb,var(--danger) 10%,var(--card));border-color:color-mix(in srgb,var(--danger) 36%,var(--line))}
+@supports not (color:color-mix(in srgb,#000,#fff)){.vault-banner.is-warn{background:var(--card);border-color:var(--danger)}}
+.vault-banner.is-warn .vault-banner-ico{background:color-mix(in srgb,var(--danger) 15%,var(--card2));color:var(--danger)}
+@supports not (color:color-mix(in srgb,#000,#fff)){.vault-banner.is-warn .vault-banner-ico{background:var(--card2);color:var(--danger)}}
 /* 模型列表筛选与窄屏完整折行展示 */
 .model-picker-tools{display:flex;flex-direction:column;gap:8px;margin-top:10px}
 .model-picker-scope{display:flex;flex-wrap:wrap;gap:6px}

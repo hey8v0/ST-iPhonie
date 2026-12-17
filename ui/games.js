@@ -23,11 +23,28 @@ import hop from './games/hop.js';
 import minecart from './games/minecart.js';
 import fidget from './games/fidget.js';
 import plinko from './games/plinko.js';
-
 import jelly from './games/jelly.js';
+import blockblast from './games/blockblast.js';
+import nonogram from './games/nonogram.js';
+import mahjong from './games/mahjong.js';
+import solitaire from './games/solitaire.js';
+import bubble from './games/bubble.js';
+import landlord from './games/landlord.js';
+import reversi from './games/reversi.js';
+import ultimatettt from './games/ultimatettt.js';
+import chess from './games/chess.js';
+import xiangqi from './games/xiangqi.js';
+import connect4 from './games/connect4.js';
+import blackjack from './games/blackjack.js';
+import infinitettt from './games/infinitettt.js';
 
-// Featured arcade & decompression games first, then casual hits and classics.
-export const GAMES = [minecart, fidget, plinko, stack3, parking, water, suika, tower, hop, g2048, snake, tetris, gomoku, mines, memory, slide, breakout, jelly];
+// Featured arcade, roguelike, AI board/card & decompression games first, then casual hits and classics.
+export const GAMES = [
+  minecart, fidget, plinko, landlord, blockblast, bubble, mahjong, nonogram, solitaire,
+  chess, xiangqi, connect4, blackjack, infinitettt,
+  stack3, parking, water, suika, tower, hop, jelly,
+  g2048, snake, tetris, gomoku, reversi, ultimatettt, mines, memory, slide, breakout,
+];
 const scoreText = (game, n) => game.unit === '秒' ? `${n} 秒` : game.unit === '步' ? `${n} 步` : String(n);
 
 export function gamesApp(ctx) {
