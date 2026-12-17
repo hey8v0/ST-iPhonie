@@ -97,9 +97,9 @@ function safeStorage(storage) {
  * - Once assigned to a slotKey (character / netizen / crowd speaker / group) in an environment, it stays fixed.
  * - New entities in the same environment strictly prefer unused avatars before ever repeating.
  */
-export function createAvatarAllocator({storage, storageKey = STORAGE_KEY} = {}) {
+export function createAvatarAllocator({storage, storageKey = STORAGE_KEY, defer = false} = {}) {
   const envs = new Map(); // envKey -> Map<slotKey, avatarId>
-  let loaded = false;
+  let loaded = false, persistQueued = false;
 
   function load() {
     if (loaded) return;
@@ -122,7 +122,8 @@ export function createAvatarAllocator({storage, storageKey = STORAGE_KEY} = {}) 
     } catch { /* ignore corrupt storage */ }
   }
 
-  function persist() {
+  function persistNow() {
+    persistQueued = false;
     const store = safeStorage(storage);
     if (!store) return;
     try {
@@ -132,6 +133,15 @@ export function createAvatarAllocator({storage, storageKey = STORAGE_KEY} = {}) 
       }
       store.setItem(storageKey, JSON.stringify(out));
     } catch { /* ignore quota / private mode */ }
+  }
+
+  function persist() {
+    if (!defer) { persistNow(); return; }
+    if (persistQueued) return;
+    persistQueued = true;
+    (typeof queueMicrotask === 'function' ? queueMicrotask : fn => Promise.resolve().then(fn))(() => {
+      if (persistQueued) persistNow();
+    });
   }
 
   function envMapFor(envKey) {
@@ -204,13 +214,13 @@ export function createAvatarAllocator({storage, storageKey = STORAGE_KEY} = {}) 
     load();
     if (envKey) envs.delete(String(envKey).trim().slice(0, 120) || 'default');
     else envs.clear();
-    persist();
+    persistNow();
   }
 
-  return {allocate, assigned, release, reset};
+  return {allocate, assigned, release, reset, flush: persistNow};
 }
 
-const defaultAllocator = createAvatarAllocator();
+const defaultAllocator = createAvatarAllocator({defer: true});
 
 export const allocateBuiltinAvatar = (slotKey, options) => defaultAllocator.allocate(slotKey, options);
 export const assignedBuiltinAvatar = (slotKey, envKey) => defaultAllocator.assigned(slotKey, envKey);

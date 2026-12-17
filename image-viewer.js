@@ -14,9 +14,9 @@ const CSS = `
 .sttts-viewer:fullscreen{width:100%;height:100%}
 .sttts-viewer img{position:absolute;left:0;top:0;max-width:none;max-height:none;transform-origin:0 0;will-change:transform;cursor:grab;-webkit-user-drag:none}
 .sttts-viewer[data-dragging] img{cursor:grabbing}
-.sttts-viewer-top{position:absolute;top:max(12px,env(safe-area-inset-top));left:12px;right:12px;display:flex;align-items:center;gap:8px;pointer-events:none}
+.sttts-viewer-top{position:absolute;top:max(12px,env(safe-area-inset-top));left:12px;right:12px;min-height:44px;display:flex;align-items:center;gap:8px;pointer-events:none}
 .sttts-viewer-top>*{pointer-events:auto}
-.sttts-viewer-top .sttts-viewer-count{margin:0 auto;padding:6px 12px;border-radius:999px;background:rgba(20,24,40,.7);font-variant-numeric:tabular-nums;font-weight:700}
+.sttts-viewer-top .sttts-viewer-count{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);margin:0;padding:6px 12px;border-radius:999px;background:rgba(20,24,40,.7);font-variant-numeric:tabular-nums;font-weight:700;pointer-events:none}
 .sttts-viewer-bar{position:absolute;left:50%;bottom:max(14px,env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;align-items:center;gap:2px;padding:4px;border-radius:24px;background:rgba(20,24,40,.8);box-shadow:0 8px 24px rgba(0,0,0,.4);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);max-width:calc(100vw - 24px);flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
 .sttts-viewer-bar::-webkit-scrollbar{display:none}
 .sttts-viewer-top,.sttts-viewer-bar,.sttts-viewer-info,.sttts-viewer-caption{transition:opacity .2s}
@@ -99,7 +99,7 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], fr
     root.toggleAttribute('data-expanded', expanded);
   }
 
-  let s = 1, tx = 0, ty = 0, fit = 1, base = 1, closed = false, opened = false, chrome = true, tapTimer = 0, wheelTimer = 0;
+  let s = 1, tx = 0, ty = 0, fit = 1, base = 1, closed = false, opened = false, chrome = true, tapTimer = 0, wheelTimer = 0, pendingZoomRatio = 0;
   let start = expand ? null : from?.getBoundingClientRect?.();
   let nativeFull = false;
   const fullscreenChanged = () => {
@@ -163,7 +163,19 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], fr
   /** Back to the opening size: the whole band, centred. */
   function home(animate = false) { measure(); s = base; tx = 0; ty = 0; apply(animate); }
   function reset() {
-    if (opened) { home(); return; }
+    if (opened) {
+      if (pendingZoomRatio > 1.05) {
+        const keep = pendingZoomRatio;
+        pendingZoomRatio = 0;
+        measure();
+        s = Math.min(Math.max(4, fit * 8, base * 8), Math.max(base, base * keep));
+        apply();
+        return;
+      }
+      pendingZoomRatio = 0;
+      home();
+      return;
+    }
     opened = true;
     measure();
     s = base;
@@ -174,6 +186,7 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], fr
   const center = () => { const {w} = size(), {top, bottom} = band(); return [w / 2, (top + bottom) / 2]; };
 
   function show(i) {
+    pendingZoomRatio = 0;
     index = i;
     paintActions();
     const item = items[index];
@@ -356,7 +369,15 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], fr
       if (result !== false) close(); else paintActions();
     }
   });
+  function setSrc(i, nextSrc) {
+    if (closed || !nextSrc || !items[i]) return;
+    items[i].src = nextSrc;
+    if (i === index && img.getAttribute('src') !== nextSrc) {
+      pendingZoomRatio = opened && base > 0 ? s / base : 0;
+      img.src = nextSrc;
+    }
+  }
   root.dataset.chrome = 'on';
   root.querySelector('[data-v=close]').focus({preventScroll: true});
-  return {close, get scale() { return s; }, get index() { return index; }};
+  return {close, setSrc, get scale() { return s; }, get index() { return index; }};
 }

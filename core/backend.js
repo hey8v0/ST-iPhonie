@@ -4712,7 +4712,7 @@ export class TTSBackend {
     #previewSoon(id) {
         if (!id || typeof createImageBitmap !== 'function' || this.#previewing.has(id)) return;
         this.#previewing.add(id);
-        const idle = () => new Promise(resolve => typeof requestIdleCallback === 'function' ? requestIdleCallback(() => resolve(), { timeout: 2000 }) : setTimeout(resolve, 50));
+        const idle = () => new Promise(resolve => typeof requestIdleCallback === 'function' ? requestIdleCallback(() => resolve(), { timeout: 2000 }) : setTimeout(resolve, 250));
         this.#previews = this.#previews.then(idle).then(async () => {
             if (this.closed || await this.library.getPreview?.(id)) return;
             const photo = await this.library.getPhoto(id);

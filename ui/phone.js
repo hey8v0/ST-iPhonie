@@ -609,6 +609,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     active = null;
     home.hidden = false;
     syncWallpaper();
+    if (todayDirty) { todayDirty = false; todayLater(); }
     screen.dataset.view = 'home';
     placeHome();
     syncInert();
@@ -641,8 +642,13 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   if (win.ResizeObserver) { const watch = new win.ResizeObserver(() => { placeHome(); if (placed) watch.disconnect(); }); watch.observe($('.home-pages')); signal.addEventListener('abort', () => watch.disconnect()); }
   /** The app page showing (0: the first), 今天 not counted; -1 on 今天. */
   function pageNow() { const el = $('.home-pages'); return Math.round(el.scrollLeft / (el.clientWidth || 1)) - (today ? 1 : 0); }
-  let todayTimer = 0;
-  function todayLater() { win.clearTimeout(todayTimer); todayTimer = win.setTimeout(() => run(() => today?.refresh()), 300); }
+  let todayTimer = 0, todayDirty = false;
+  function todayLater() {
+    if (home.hidden) { todayDirty = true; win.clearTimeout(todayTimer); todayTimer = 0; return; }
+    todayDirty = false;
+    win.clearTimeout(todayTimer);
+    todayTimer = win.setTimeout(() => run(() => today?.refresh()), 300);
+  }
   // Icons and widgets come in one after another when the home screen appears (not when a badge redraws it).
   let homeTimer = 0;
   function homeIn() {
@@ -1023,6 +1029,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     try { tavern = api.tavernAvatars?.() || tavern; } catch { /* outside the tavern */ }
     const map = {...tavern.characters, ...(tavern.me ? {me: tavern.me} : {})}, used = new Set();
     const textOnly = [], reservedIds = [];
+    const photoAvatars = [];
     for (const [name, a] of Object.entries(chosen)) {
       if (a.kind === 'text') { delete map[name]; textOnly.push(name); continue; }
       if (a.kind === 'builtin') {
@@ -1031,13 +1038,24 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
         continue;
       }
       used.add(a.photoId);
-      if (!avatarURLs.has(a.photoId)) {
-        // an avatar is a few dozen pixels wide: the photo's small picture (ui/thumbs.js)
-        const blob = await thumbBlob(api, {id: a.photoId});
-        if (run !== avatarRun || disposed) return;
-        avatarURLs.set(a.photoId, blob ? win.URL.createObjectURL(blob) : '');
+      photoAvatars.push([name, a.photoId]);
+    }
+    const missingIds = [...new Set(photoAvatars.map(([, id]) => id).filter(id => !avatarURLs.has(id)))];
+    if (missingIds.length && typeof api.photoThumbs === 'function') {
+      const kept = await Promise.resolve().then(() => api.photoThumbs(missingIds)).catch(() => []) || [];
+      if (run !== avatarRun || disposed) return;
+      for (const row of kept) {
+        if (row?.id && row?.blob && !avatarURLs.has(row.id)) avatarURLs.set(row.id, win.URL.createObjectURL(row.blob));
       }
-      if (avatarURLs.get(a.photoId)) map[name] = avatarURLs.get(a.photoId);
+    }
+    for (const [name, photoId] of photoAvatars) {
+      if (!avatarURLs.has(photoId)) {
+        // an avatar is a few dozen pixels wide: the photo's small picture (ui/thumbs.js)
+        const blob = await thumbBlob(api, {id: photoId});
+        if (run !== avatarRun || disposed) return;
+        avatarURLs.set(photoId, blob ? win.URL.createObjectURL(blob) : '');
+      }
+      if (avatarURLs.get(photoId)) map[name] = avatarURLs.get(photoId);
     }
     for (const [id, url] of avatarURLs) if (!used.has(id)) { if (url) win.URL.revokeObjectURL(url); avatarURLs.delete(id); }
     // A role with a key of its own (another card has someone of that name) shows its own choice, not the other one's.
