@@ -90,18 +90,29 @@ export function step(fruits, {w, h, k = 1, dt = 1}) {
   return merged;
 }
 
-/** Pre-bakes all 11 fruit spheres + color emoji once onto DPR offscreen canvases (eliminates 1,800+ fillText/sec CPU rasterization). */
+/** Pre-bakes all 11 fruit spheres + color emoji once onto ONE single DPR atlas canvas (1 GPU texture instead of 11 separate canvases). */
 function buildFruitSprites(doc, k, ratio) {
-  const sprites = [];
+  const pad = 2, gap = 2;
+  const cells = [];
+  let cursorX = 0, maxH = 0;
   for (let kind = 0; kind < FRUITS.length; kind++) {
     const r = SIZE[kind] * k;
-    const pad = 2;
     const logical = Math.ceil((r + pad) * 2);
-    const off = doc.createElement('canvas');
-    off.width = Math.ceil(logical * ratio);
-    off.height = Math.ceil(logical * ratio);
-    const og = off.getContext?.('2d');
-    if (!og) { sprites.push(null); continue; }
+    const px = Math.ceil(logical * ratio);
+    cells.push({kind, r, logical, px, sx: cursorX});
+    cursorX += px + gap;
+    if (px > maxH) maxH = px;
+  }
+  const atlas = doc.createElement('canvas');
+  atlas.width = Math.max(1, cursorX);
+  atlas.height = Math.max(1, maxH);
+  const og = atlas.getContext?.('2d');
+  if (!og) return null;
+  const items = [];
+  for (const cell of cells) {
+    const {kind, r, logical, px, sx} = cell;
+    og.save?.();
+    og.translate?.(sx, 0);
     og.scale?.(ratio, ratio);
     const cx = logical * 0.5, cy = logical * 0.5;
     og.fillStyle = TINTS[kind];
@@ -112,14 +123,15 @@ function buildFruitSprites(doc, k, ratio) {
     // Subtle glossy highlight
     og.fillStyle = 'rgba(255,255,255,0.34)';
     og.beginPath(); og.arc(cx - r * 0.28, cy - r * 0.3, Math.max(2, r * 0.24), 0, Math.PI * 2); og.fill();
-    // Pre-rasterized emoji glyph (baked once, drawn via GPU drawImage thereafter!)
+    // Pre-rasterized emoji glyph (baked once, drawn via single-atlas GPU drawImage thereafter!)
     og.font = `${Math.round(r * 1.28)}px system-ui, "Segoe UI Emoji", "Apple Color Emoji", sans-serif`;
     og.textAlign = 'center';
     og.textBaseline = 'middle';
     og.fillText(FRUITS[kind], cx, cy + r * 0.06);
-    sprites.push({canvas: off, size: logical, half: logical * 0.5});
+    og.restore?.();
+    items.push({sx, sy: 0, sw: px, sh: px, size: logical, half: logical * 0.5});
   }
-  return sprites;
+  return {atlas, items};
 }
 
 export default {
@@ -127,7 +139,7 @@ export default {
   how: '左右拖动选位置，松手（或点一下）把水果扔下去；相同水果碰到会合成。每合成 3 次就能和下一个水果交换，别让水果堆过红线。',
   make({doc, win, host, api, saved}) {
     const w = Math.min(340, Math.max(240, host.clientWidth || 300)), h = Math.round(w * 1.35), k = w / 320, line = 70 * k;
-    const {canvas: c, g} = canvas(doc, w, h);
+    const {canvas: c, g} = canvas(doc, w, h, {alpha: false});
     c.className = 'game-canvas';
     c.style.touchAction = 'none';
     host.append(c);
@@ -232,11 +244,11 @@ export default {
     });
 
     function drawFruit(x, y, kind, pop = 0) {
-      const spr = sprites?.[kind];
+      const spr = sprites?.items?.[kind];
       if (spr) {
         const scale = pop > 0 && !reduced ? 1 + Math.sin(pop * Math.PI) * 0.14 : 1;
         const size = spr.size * scale, half = size * 0.5;
-        g.drawImage(spr.canvas, x - half, y - half, size, size);
+        g.drawImage(sprites.atlas, spr.sx, spr.sy, spr.sw, spr.sh, Math.round(x - half), Math.round(y - half), Math.round(size), Math.round(size));
         return;
       }
       const r = SIZE[kind] * k;
@@ -303,7 +315,7 @@ export default {
       api.score(score); draw();
     } else restart();
     return {
-      restart, state: () => over ? null : {fruits: fruits.map(({x,y,kind,vx,vy,born}) => ({x,y,kind,vx,vy,born})), next, queued, charge, width: w, score},
+      restart, active: () => tick.running, state: () => over ? null : {fruits: fruits.map(({x,y,kind,vx,vy,born}) => ({x,y,kind,vx,vy,born})), next, queued, charge, width: w, score},
       pause() { if (over || paused) return false; down = false; paused = true; tick.stop(); }, resume() { paused = false; if (!over) tick.start(); },
       key(e) { if (e.key === 'ArrowLeft') aim = Math.max(SIZE[next] * k, aim - 14); else if (e.key === 'ArrowRight') aim = Math.min(w - SIZE[next] * k, aim + 14); else if (e.key === ' ' || e.key === 'ArrowDown') drop(); else return false; if (!tick.running) draw(); return true; },
       dispose() { tick.stop(); if (aimFrame) win.cancelAnimationFrame(aimFrame); c.remove(); },

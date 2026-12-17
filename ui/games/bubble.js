@@ -118,7 +118,7 @@ export default {
   accent: '#15aabf', accentLight: '#99e9f2', note: '瞄准反射三消坠落', live: true, continuous: true,
   how: '拖动或点击屏幕瞄准发射泡泡（可借左右墙壁反弹），3 个同色即爆破并让悬空整串坠落。点底部下一颗可互换颜色；键盘 ←/→ 瞄准、空格发射、↓ 换色。',
   make({doc, win, host, api, saved}) {
-    const {canvas: c, g} = canvas(doc, W, H);
+    const {canvas: c, g} = canvas(doc, W, H, {alpha: false});
     c.className = 'game-canvas bubble-canvas';
     c.tabIndex = 0;
     host.append(c);

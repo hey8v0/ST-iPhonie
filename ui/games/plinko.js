@@ -69,7 +69,7 @@ export default {
     const stage = wrap.querySelector('[data-pk-stage]');
     const ballsEl = wrap.querySelector('[data-pk-balls]');
     const comboEl = wrap.querySelector('[data-pk-combo]');
-    const {canvas: c, g} = canvas(doc, BOARD_W, BOARD_H);
+    const {canvas: c, g} = canvas(doc, BOARD_W, BOARD_H, {alpha: false});
     c.className = 'pk-canvas';
     stage.append(c);
 

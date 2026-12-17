@@ -210,7 +210,8 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
       </div>
     </div>`;
   const $ = s => mount.querySelector(s);
-  const screen = $('.screen'), home = $('.home'), frame = $('.app-frame'), content = $('.app-content'), lockscreen = $('.lockscreen');
+  const screen = $('.screen'), wallpaper = $('.wallpaper'), home = $('.home'), frame = $('.app-frame'), content = $('.app-content'), lockscreen = $('.lockscreen');
+  const syncWallpaper = () => { if (wallpaper) wallpaper.hidden = !!(home.hidden && !locked); };
   const hideFastScroll = installFastScroll(win, screen, signal);
 
   /** A short note out of the island (it grows out of it and goes back in). Errors stay longer (20 s), can be closed
@@ -581,10 +582,11 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     if (grown) {
       screen.dataset.carrying = '';
       carrying = [grown]; launching = grown;
-      grown.finished.then(ok => { if (!ok || launching !== grown) return; if (active === name) home.hidden = true; grown.cancel(); delete screen.dataset.carrying; carrying = []; launching = null; });
+      grown.finished.then(ok => { if (!ok || launching !== grown) return; if (active === name) { home.hidden = true; syncWallpaper(); } grown.cancel(); delete screen.dataset.carrying; carrying = []; launching = null; });
     } else {
       // Not out of an icon: the page rises in.
       home.hidden = true;
+      syncWallpaper();
       screen.dataset.opening = 'true';
       win.clearTimeout(openTimer);
       openTimer = win.setTimeout(() => delete screen.dataset.opening, 600);
@@ -606,6 +608,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     if (leaving) views.get(leaving)?.leave?.();
     active = null;
     home.hidden = false;
+    syncWallpaper();
     screen.dataset.view = 'home';
     placeHome();
     syncInert();
@@ -670,6 +673,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     closeSheets();
     if (active) views.get(active)?.leave?.();
     locked = true;
+    syncWallpaper();
     renderLock();
     lockscreen.hidden = false;
     syncInert();
@@ -679,6 +683,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     if (!locked) return;
     locked = false;
     lockscreen.hidden = true;
+    syncWallpaper();
     syncInert();
     if (!active) homeIn();
     if (active && panelVisible && !doc.hidden) run(() => views.get(active)?.resume?.());

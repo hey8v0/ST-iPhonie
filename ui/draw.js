@@ -47,7 +47,7 @@ const guideHTML = g => { const [across, down] = guideLines(g); return across.map
 
 export function drawApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'draw'), urls = new Map();
-  let tab = 'prompt', idea = '', prompt = '', negative = '', characters = [], seed = -1, results = [], current = -1, newest = false, busy = false, subscription = null, epoch = 0;
+  let tab = 'prompt', idea = '', prompt = '', negative = '', characters = [], seed = -1, results = [], current = -1, newest = false, busy = false, subscription = null, epoch = 0, lastCharGroup = 'all';
   const workspace = drawWorkspace(ctx.win, api.getState().scope), pinned = new Set();
   const blankOnOpen = () => { try { return ctx.win.localStorage?.getItem?.(BLANK_ON_OPEN_KEY) === '1'; } catch { return false; } };
   const setBlankOnOpen = on => { try { if (on) ctx.win.localStorage?.setItem?.(BLANK_ON_OPEN_KEY, '1'); else ctx.win.localStorage?.removeItem?.(BLANK_ON_OPEN_KEY); } catch { /* ignore */ } };
@@ -1164,11 +1164,77 @@ export function drawApp(ctx) {
   }
   function pickCharacter() {
     // The card in the tavern now first: with dozens of roles from other cards the ones wanted are otherwise far down.
-    const space = api.phoneSpace?.() || {}, here = r => !!space.key && ((space.members || []).includes(r.name) || !!r.cards?.includes(space.key)), all = api.getState().routes;
+    const st = api.getState();
+    const space = api.phoneSpace?.() || {};
+    const here = r => !!space.key && ((space.members || []).includes(r.name) || !!r.cards?.includes(space.key));
+    const all = st.routes || [];
+    const roleGroups = Array.isArray(st.roleGroups) ? st.roleGroups : [];
+    const groupById = new Map(roleGroups.map(g => [g.id, g]));
     const routes = [...all.filter(here), ...all.filter(r => !here(r))];
+    const hereCount = routes.filter(here).length;
+    const ungroupedCount = routes.filter(r => !r.group || !groupById.has(r.group)).length;
+
+    const groupChips = [];
+    if (roleGroups.length > 0 || (hereCount > 0 && hereCount < routes.length)) {
+      groupChips.push({id: 'all', label: '全部', count: routes.length});
+      if (hereCount > 0 && hereCount < routes.length) {
+        groupChips.push({id: '__here__', label: '当前卡', count: hereCount});
+      }
+      const orderedGroups = [...roleGroups].sort((a, b) => Number(!!space.key && b.card === space.key) - Number(!!space.key && a.card === space.key));
+      for (const g of orderedGroups) {
+        const count = routes.filter(r => r.group === g.id).length;
+        if (count > 0) groupChips.push({id: g.id, label: g.name, count});
+      }
+      if (roleGroups.length > 0 && ungroupedCount > 0) {
+        groupChips.push({id: '__none__', label: '未分组', count: ungroupedCount});
+      }
+    }
+
+    let activeGroup = groupChips.some(c => c.id === lastCharGroup) ? lastCharGroup : 'all';
+    let word = '';
+
+    const matchGroup = (r, gid) => {
+      if (gid === 'all') return true;
+      if (gid === '__here__') return here(r);
+      if (gid === '__none__') return !r.group || !groupById.has(r.group);
+      return r.group === gid;
+    };
+    const matchWord = (r, q) => {
+      if (!q) return true;
+      const hay = [r.name, ...(r.aliases || []), r.appearance || '', groupById.get(r.group)?.name || ''].join(' ').toLowerCase();
+      return hay.includes(q);
+    };
+    const rowsHTML = () => {
+      const q = word.trim().toLowerCase();
+      const shown = routes.filter(r => matchGroup(r, activeGroup) && matchWord(r, q));
+      if (!shown.length) {
+        const otherHits = activeGroup !== 'all' && q ? routes.filter(r => !matchGroup(r, activeGroup) && matchWord(r, q)).length : 0;
+        return `<p class="hint draw-pick-empty">${otherHits ? `当前分组没有匹配角色（其他分组有 ${otherHits} 位）` : '这个分组里还没有匹配的角色'}${otherHits ? ' <button type="button" class="text-button" data-pick-reset-group>看全部分组</button>' : ''}</p>`;
+      }
+      return `<div class="group">${shown.map(r => {
+        const gName = activeGroup === 'all' ? (groupById.get(r.group)?.name || '') : '';
+        return `<button class="list-row" data-pick="${esc(r.id)}">${avatar(r.name, r.voice ? r.engine : 'none', 36, r.ownKey || r.name)}<span><strong>${esc(r.name)}${gName ? ` <small class="chip">${esc(gName)}</small>` : ''}${r.appearances?.length > 1 ? ` <small class="chip">${r.appearances.length} 套外貌</small>` : ''}</strong><small>${esc(r.appearance?.trim() || '还没有填写外貌 tag')}</small></span>${icon('add')}</button>`;
+      }).join('')}</div>`;
+    };
+
+    const groupBarHTML = groupChips.length > 1
+      ? `<div class="draw-char-groups" role="tablist" aria-label="按分组筛选角色" data-hscroll>${groupChips.map(c =>
+          `<button type="button" class="draw-char-group-chip" role="tab" data-pick-group="${esc(c.id)}" aria-selected="${activeGroup === c.id}" aria-pressed="${activeGroup === c.id}"><span>${esc(c.label)}</span><small>${c.count}</small></button>`).join('')}</div>`
+      : '';
+
     const d = ctx.dialog('从角色里添加', routes.length
-      ? `${routes.length > 8 ? '<div class="field"><input class="search" type="search" data-pick-search placeholder="搜索名字" aria-label="搜索角色"></div>' : ''}<div class="group">${routes.map(r => `<button class="list-row" data-pick="${esc(r.id)}" data-name="${esc([r.name, ...(r.aliases || [])].join(' ').toLowerCase())}">${avatar(r.name, r.voice ? r.engine : 'none', 36)}<span><strong>${esc(r.name)}${r.appearances?.length > 1 ? ` <small class="chip">${r.appearances.length} 套外貌</small>` : ''}</strong><small>${esc(r.appearance?.trim() || '还没有填写外貌 tag')}</small></span>${icon('add')}</button>`).join('')}</div>`
+      ? `${routes.length > 6 ? '<div class="field draw-pick-search"><input class="search" type="search" data-pick-search placeholder="搜索名字、别名或外貌" aria-label="搜索角色"></div>' : ''}${groupBarHTML}<div data-pick-list>${rowsHTML()}</div>`
       : '<p class="hint">还没有角色。可以先在角色 App 里新增，并填写外貌 tag。</p>');
+
+    const paintList = () => {
+      const box = d.body.querySelector('[data-pick-list]');
+      if (box) box.innerHTML = rowsHTML();
+      for (const chip of d.body.querySelectorAll('[data-pick-group]')) {
+        const on = chip.dataset.pickGroup === activeGroup;
+        chip.setAttribute('aria-pressed', String(on));
+        chip.setAttribute('aria-selected', String(on));
+      }
+    };
     const addPicked = (r, look = null) => {
       const appearance = look ? (look.appearance || '') : (r.appearance || '');
       const neg = look ? (look.negative || '') : (r.negative || '');
@@ -1177,6 +1243,20 @@ export function drawApp(ctx) {
       render();
     };
     d.body.addEventListener('click', e => {
+      const resetBtn = e.target.closest('[data-pick-reset-group]');
+      if (resetBtn) {
+        activeGroup = 'all';
+        lastCharGroup = 'all';
+        paintList();
+        return;
+      }
+      const gBtn = e.target.closest('[data-pick-group]');
+      if (gBtn) {
+        activeGroup = gBtn.dataset.pickGroup || 'all';
+        lastCharGroup = activeGroup;
+        paintList();
+        return;
+      }
       const b = e.target.closest('[data-pick]');
       if (!b) return;
       const r = routes.find(x => x.id === b.dataset.pick);
@@ -1196,9 +1276,12 @@ export function drawApp(ctx) {
     });
     d.body.addEventListener('input', e => {
       if (e.target.dataset?.pickSearch === undefined) return;
-      const word = e.target.value.trim().toLowerCase();
-      for (const b of d.body.querySelectorAll('[data-pick]')) b.hidden = !!word && !b.dataset.name.includes(word);
+      word = e.target.value;
+      paintList();
     });
+    if (activeGroup !== 'all') {
+      d.body.querySelector('[data-pick-group][aria-pressed=true]')?.scrollIntoView?.({block: 'nearest', inline: 'center'});
+    }
   }
 
   const launchArtistLab = () => openArtistLab({

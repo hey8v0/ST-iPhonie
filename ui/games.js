@@ -196,11 +196,12 @@ export function gamesApp(ctx) {
   ctx.win.addEventListener('pagehide', persist, {signal: keys.signal});
   // Keep stateful games persisted on input, debounced so rapid taps/moves never block the main thread with sync storage writes.
   const later = () => {
-    if (!game || !play?.state || paused || !overEl?.hidden) return;
+    if (!game || !play?.state || paused || !overEl?.hidden || play.active?.()) return;
     if (persistTimer) return;
     const delay = game.live || (game.continuous && game !== jelly) ? 950 : 420;
     persistTimer = ctx.win.setTimeout(() => {
       persistTimer = 0;
+      if (play?.active?.()) return;
       persist();
     }, delay);
   };

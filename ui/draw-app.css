@@ -102,3 +102,15 @@
 .style-detail .sheet-header h2{flex:0 1 auto;min-width:0;background:var(--card2);border-radius:4px;padding:2px 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:17px}
 .overlay.style-detail:not(.overlay-out) .sheet .sheet-header [data-sheet-close]{position:static;flex:none;width:40px;height:40px;margin:0 0 0 auto;clip:auto;overflow:visible}
 .overlay.style-detail .sheet-body{display:flex;flex-direction:column;min-height:0;padding:0;overflow:hidden}
+
+/* Draw studio: role picker group filter bar */
+.draw-pick-search{margin:0 0 8px}
+.draw-char-groups{display:flex;align-items:center;gap:6px;overflow-x:auto;padding:0 0 10px;scrollbar-width:none;min-width:0}
+.draw-char-groups::-webkit-scrollbar{display:none}
+.draw-char-group-chip{flex:none;display:inline-flex;align-items:center;gap:5px;min-height:36px;padding:6px 11px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink2);font:700 12.5px/1 inherit;cursor:pointer;white-space:nowrap}
+.draw-char-group-chip small{font-size:11px;font-weight:700;opacity:.75}
+.draw-char-group-chip[aria-pressed=true]{background:var(--accent-soft);color:var(--accent-ink);border-color:transparent}
+.draw-char-group-chip[aria-pressed=true] small{opacity:.9}
+.draw-char-group-chip:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.draw-pick-empty{margin:10px 2px;text-align:center}
+.draw-pick-empty .text-button{display:inline-flex;min-height:32px;padding:2px 6px;font-size:12.5px}

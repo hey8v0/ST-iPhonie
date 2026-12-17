@@ -106,12 +106,30 @@ export function store(win, report = () => {}) {
 }
 
 const colorCache = new WeakMap();
-/** A colour of the theme (CSS variable on the phone), cached per theme/skin epoch so 60fps draw loops never force style recalcs. */
+const styleEpoch = new WeakMap();
+function rootStyleRev(doc) {
+  let rec = styleEpoch.get(doc);
+  if (rec) return rec;
+  rec = {v: 1, obs: null};
+  styleEpoch.set(doc, rec);
+  const root = doc?.documentElement, MO = doc?.defaultView?.MutationObserver;
+  if (root && MO) {
+    try {
+      const obs = new MO(() => { rec.v += 1; });
+      obs.observe(root, {attributes: true, attributeFilter: ['style']});
+      rec.obs = obs;
+    } catch { /* fallback below */ }
+  }
+  return rec;
+}
+/** A colour of the theme (CSS variable on the phone), cached per theme/skin + style-mutation epoch so 60fps draw loops never force style recalcs or cssText serializations. */
 export function color(el, name, fallback) {
   const doc = el?.ownerDocument, win = doc?.defaultView;
   if (!win) return fallback;
   const root = doc.documentElement;
-  const epoch = `${root?.dataset?.theme || ''}|${root?.dataset?.skin || ''}|${root?.style?.cssText || ''}`;
+  const rec = rootStyleRev(doc);
+  const styleKey = rec.obs ? rec.v : (root?.style?.cssText || '');
+  const epoch = `${root?.dataset?.theme || ''}|${root?.dataset?.skin || ''}|${styleKey}`;
   let bucket = colorCache.get(el);
   if (!bucket || bucket.epoch !== epoch) {
     bucket = {epoch, map: new Map()};
@@ -128,11 +146,11 @@ export function density(win) {
   const mobile = win.matchMedia?.('(pointer: coarse)')?.matches || win.navigator?.maxTouchPoints > 0;
   return Math.min(mobile ? 1.5 : 2, win.devicePixelRatio || 1);
 }
-export function canvas(doc, w, h) {
+export function canvas(doc, w, h, {alpha = true} = {}) {
   const c = doc.createElement('canvas'), ratio = density(doc.defaultView);
   c.width = Math.round(w * ratio); c.height = Math.round(h * ratio);
   c.style.width = w + 'px'; c.style.height = h + 'px';
-  const g = c.getContext('2d');
+  const g = alpha ? c.getContext('2d') : (c.getContext('2d', {alpha: false}) || c.getContext('2d'));
   g?.scale?.(c.width / w, c.height / h);
   return {canvas: c, g};
 }
