@@ -13,23 +13,18 @@ import gomoku from './games/gomoku.js';
 import mines from './games/mines.js';
 import memory from './games/memory.js';
 import slide from './games/slide.js';
-import breakout from './games/breakout.js';
 import stack3 from './games/stack3.js';
-import parking from './games/parking.js';
 import water from './games/water.js';
 import suika from './games/suika.js';
 import tower from './games/tower.js';
 import hop from './games/hop.js';
 import minecart from './games/minecart.js';
-import fidget from './games/fidget.js';
-import plinko from './games/plinko.js';
 import jelly from './games/jelly.js';
 import blockblast from './games/blockblast.js';
 import nonogram from './games/nonogram.js';
 import mahjong from './games/mahjong.js';
 import solitaire from './games/solitaire.js';
 import bubble from './games/bubble.js';
-import landlord from './games/landlord.js';
 import reversi from './games/reversi.js';
 import ultimatettt from './games/ultimatettt.js';
 import chess from './games/chess.js';
@@ -40,13 +35,31 @@ import infinitettt from './games/infinitettt.js';
 import balatro from './games/balatro.js';
 import sudoku from './games/sudoku.js';
 import flow from './games/flow.js';
+import scoundrel from './games/scoundrel.js';
+import survivor from './games/survivor.js';
+import ballz from './games/ballz.js';
+import match3 from './games/match3.js';
+import battleship from './games/battleship.js';
 
-// Featured arcade, roguelike, AI board/card & decompression games first, then casual hits and classics.
+// Featured arcade, roguelike, strategy & puzzle games first; ordered across the 2-column grid so adjacent cards stay >=75deg apart in hue.
 export const GAMES = [
-  minecart, fidget, plinko, landlord, blockblast, bubble, mahjong, nonogram, solitaire,
-  balatro, sudoku, flow, chess, xiangqi, connect4, blackjack, infinitettt,
-  stack3, parking, water, suika, tower, hop, jelly,
-  g2048, snake, tetris, gomoku, reversi, ultimatettt, mines, memory, slide, breakout,
+  minecart, scoundrel,
+  balatro, sudoku,
+  survivor, ballz,
+  match3, flow,
+  battleship, g2048,
+  stack3, hop,
+  memory, nonogram,
+  mines, infinitettt,
+  reversi, xiangqi,
+  ultimatettt, water,
+  blackjack, connect4,
+  jelly, bubble,
+  solitaire, chess,
+  mahjong, blockblast,
+  snake, gomoku,
+  tower, tetris,
+  slide, suika,
 ];
 const scoreText = (game, n) => game.unit === '秒' ? `${n} 秒` : game.unit === '步' ? `${n} 步` : String(n);
 

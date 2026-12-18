@@ -488,15 +488,67 @@ const PST_K = [
 ];
 const PST = Object.freeze({p: PST_P, n: PST_N, b: PST_B, r: PST_R, q: PST_Q, k: PST_K});
 
+function nonPawnMaterial(board) {
+  let w = 0, b = 0, wk = -1, bk = -1;
+  for (let sq = 0; sq < 64; sq++) {
+    const p = board[sq];
+    if (!p) continue;
+    const t = pieceType(p), c = pieceColor(p);
+    if (t === 'k') { if (c === 'w') wk = sq; else bk = sq; }
+    else if (t !== 'p') { if (c === 'w') w += VAL[t]; else b += VAL[t]; }
+  }
+  return {w, b, wk, bk};
+}
+
+function centerDist(sq) {
+  const r = sq >> 3, c = sq & 7;
+  return Math.max(Math.abs(r - 3.5), Math.abs(c - 3.5));
+}
+
+function manhattanDist(a, b) {
+  return Math.abs((a >> 3) - (b >> 3)) + Math.abs((a & 7) - (b & 7));
+}
+
+function kingEscapeSquares(board, kSq, oppColor) {
+  const kr = kSq >> 3, kc = kSq & 7;
+  const myColor = oppColor === 'w' ? 'b' : 'w';
+  let free = 0;
+  for (let dr = -1; dr <= 1; dr++) {
+    for (let dc = -1; dc <= 1; dc++) {
+      if (!dr && !dc) continue;
+      const r = kr + dr, c = kc + dc;
+      if (r < 0 || r > 7 || c < 0 || c > 7) continue;
+      const sq = (r << 3) | c;
+      if (board[sq] && pieceColor(board[sq]) === myColor) continue;
+      if (!isSquareAttacked(board, sq, oppColor)) free++;
+    }
+  }
+  return free;
+}
+
 function evaluate(board, perspective) {
   let score = 0;
+  const {w: wMat, b: bMat, wk, bk} = nonPawnMaterial(board);
+  const endgame = (wMat <= 1300 && bMat <= 1300) || Math.min(wMat, bMat) <= 350;
   for (let sq = 0; sq < 64; sq++) {
     const p = board[sq];
     if (!p) continue;
     const t = pieceType(p), c = pieceColor(p);
     const idx = c === 'w' ? sq : (((7 - (sq >> 3)) << 3) | (sq & 7));
-    const v = VAL[t] + PST[t][idx];
+    let v = VAL[t] + (t === 'k' && endgame ? Math.round((3.5 - centerDist(sq)) * 10) : PST[t][idx]);
+    if (endgame && t === 'p') {
+      const rankAdv = c === 'w' ? (7 - (sq >> 3)) : (sq >> 3);
+      v += rankAdv * 12;
+    }
     score += c === 'w' ? v : -v;
+  }
+  // Endgame mop-up: drive the losing king to the corner, shrink its escape box, and bring the winning king in.
+  if (wk >= 0 && bk >= 0) {
+    if (wMat - bMat >= 400 && bMat <= 350) {
+      score += Math.round(centerDist(bk) * 26) + (14 - manhattanDist(wk, bk)) * 10 + (8 - kingEscapeSquares(board, bk, 'w')) * 22;
+    } else if (bMat - wMat >= 400 && wMat <= 350) {
+      score -= Math.round(centerDist(wk) * 26) + (14 - manhattanDist(wk, bk)) * 10 + (8 - kingEscapeSquares(board, wk, 'b')) * 22;
+    }
   }
   return perspective === 'w' ? score : -score;
 }
@@ -528,14 +580,30 @@ function moveOrderScore(m) {
 }
 
 /** Chooses a legal move for the side to move. Levels: 'easy' (休闲), 'normal' (聊天兜底), 'hard' (高手). */
-export function chooseChessMove(state, {level = 'normal', rand = Math.random, maxMs = level === 'hard' ? 55 : level === 'easy' ? 18 : 35} = {}) {
+export function chooseChessMove(state, {level = 'normal', rand = Math.random, maxMs = level === 'hard' ? 55 : level === 'easy' ? 24 : 35} = {}) {
   const moves = legalMoves(state, {withSan: true});
   if (!moves.length) return null;
   if (moves.length === 1) return moves[0];
 
-  const depth = level === 'hard' ? 3 : 2;
-  const maxNodes = level === 'hard' ? 6000 : 1800;
-  const deadline = Date.now() + Math.max(8, maxMs);
+  // Always deliver an immediate checkmate (mate-in-1) at every difficulty so winning endgames finish cleanly.
+  const oppColor = state.turn === 'w' ? 'b' : 'w';
+  for (const m of moves) {
+    const next = quickApply(state, m);
+    const oppK = findKing(next.board, oppColor);
+    if (oppK >= 0 && isSquareAttacked(next.board, oppK, state.turn) && legalMoves(next).length === 0) {
+      return m;
+    }
+  }
+
+  const mat = nonPawnMaterial(state.board);
+  const myMat = state.turn === 'w' ? mat.w : mat.b;
+  const oppMat = state.turn === 'w' ? mat.b : mat.w;
+  const standEval = evaluate(state.board, state.turn);
+  const mopUpMode = myMat - oppMat >= 400 && oppMat <= 350 && standEval >= 500;
+
+  const depth = level === 'hard' || mopUpMode ? 3 : 2;
+  const maxNodes = level === 'hard' ? 6000 : mopUpMode ? 3600 : 1800;
+  const deadline = Date.now() + Math.max(8, mopUpMode ? Math.max(maxMs, 40) : maxMs);
   let nodes = 0, timedOut = false;
   const stop = () => timedOut || nodes >= maxNodes || ((nodes & 63) === 0 && Date.now() >= deadline && (timedOut = true));
 
@@ -558,7 +626,16 @@ export function chooseChessMove(state, {level = 'normal', rand = Math.random, ma
 
   function negamax(st, d, alpha, beta) {
     nodes++;
-    if (d <= 0 || stop()) return level === 'hard' && !timedOut ? quiesce(st, alpha, beta, 1) : evaluate(st.board, st.turn);
+    if (d <= 0 || stop()) {
+      if (!timedOut) {
+        const kSq = findKing(st.board, st.turn);
+        const opp = st.turn === 'w' ? 'b' : 'w';
+        if (kSq >= 0 && isSquareAttacked(st.board, kSq, opp) && legalMoves(st).length === 0) {
+          return -(19000 + d * 100);
+        }
+      }
+      return level === 'hard' && !timedOut ? quiesce(st, alpha, beta, 1) : evaluate(st.board, st.turn);
+    }
     const ms = legalMoves(st);
     if (!ms.length) {
       const kSq = findKing(st.board, st.turn);
@@ -579,19 +656,30 @@ export function chooseChessMove(state, {level = 'normal', rand = Math.random, ma
   moves.sort((a, b) => moveOrderScore(b) - moveOrderScore(a));
   const scored = [];
   let alpha = -999999;
+  const prevMove = state.history?.length >= 2 ? state.history[state.history.length - 2] : '';
+  const prevFrom = prevMove.length >= 4 ? prevMove.slice(0, 2) : '';
+  const prevTo = prevMove.length >= 4 ? prevMove.slice(2, 4) : '';
   for (const m of moves) {
     if (scored.length > 0 && stop()) break;
-    const sc = -negamax(quickApply(state, m), depth - 1, -999999, level === 'easy' ? 999999 : -alpha);
+    const next = quickApply(state, m);
+    let sc = -negamax(next, depth - 1, -999999, (level === 'easy' && !mopUpMode) ? 999999 : -alpha);
+    // Avoid aimless repetition or king/piece shuffling when ahead.
+    if (standEval > 150 && sc < 18000) {
+      if (prevFrom && prevTo && m.uci.slice(0, 2) === prevTo && m.uci.slice(2, 4) === prevFrom) sc -= 60;
+      const pk = positionKey(next.board, next.turn, next.castle, next.ep);
+      if ((state.posCounts?.[pk] || 0) >= 1) sc -= 120;
+    }
     scored.push({move: m, score: sc});
     if (sc > alpha) alpha = sc;
   }
   scored.sort((a, b) => b.score - a.score);
-  if (level === 'easy') {
-    const topScore = scored[0].score;
+  const topScore = scored[0].score;
+  // Never pass up a forced checkmate line even on easy difficulty.
+  if (topScore >= 18000) return scored[0].move;
+  if (level === 'easy' && !mopUpMode) {
     const pool = scored.filter(x => x.score >= topScore - 75).slice(0, 4);
     return pool[Math.floor(rand() * pool.length)].move;
   }
-  const topScore = scored[0].score;
-  const tied = scored.filter(x => x.score >= topScore - 6);
+  const tied = scored.filter(x => x.score >= topScore - (mopUpMode && level === 'easy' ? 14 : 6));
   return tied[Math.floor(rand() * tied.length)].move;
 }

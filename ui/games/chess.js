@@ -28,7 +28,7 @@ function materialAdvantage(board, myColor) {
 }
 
 export default {
-  id: 'chess', name: '国际象棋', icon: 'crown', art: '♞',
+  id: 'chess', name: '国际象棋', icon: 'crown', art: '👑',
   accent: '#8d5b3c', accentLight: '#f0d9b5', unit: '步', lower: true,
   note: '完整规则人机对弈',
   how: '点击己方棋子查看可走格，再点目标格落子；支持王车易位、吃过路兵与兵底线升变。可切执白/执黑与休闲/高手难度，赢下步数越少纪录越好。',
@@ -65,6 +65,14 @@ export default {
       return true;
     }
 
+    const moveSound = st => {
+      if (st.winner === 'w' || st.winner === 'b') { api.sound('checkmate', {win: st.winner === playerColor}); return; }
+      if (st.lastMove?.promo) { api.sound('promote'); return; }
+      if (st.lastMove?.castle) { api.sound('castle'); return; }
+      if (st.inCheck) { api.sound('check'); return; }
+      api.sound(st.lastMove?.capture ? 'chessCap' : 'chessMove');
+    };
+
     function scheduleAI() {
       if (state.winner || state.turn !== aiColor()) return;
       thinking = true;
@@ -82,7 +90,7 @@ export default {
         if (next.lastMove?.capture) captured[aiColor()].push(next.lastMove.capture);
         state = next;
         picked = -1;
-        api.sound(state.inCheck ? 'check' : state.lastMove?.capture ? 'chessCap' : 'chessMove');
+        moveSound(state);
         if (!syncResult()) {
           statusText = state.inCheck ? '将军！轮到你应对' : `手机走了 ${state.lastMove.san}，轮到你`;
           render();
@@ -98,7 +106,7 @@ export default {
       state = next;
       picked = -1;
       promoPending = null;
-      api.sound(state.inCheck ? 'check' : state.lastMove?.capture ? 'chessCap' : 'chessMove');
+      moveSound(state);
       if (!syncResult()) {
         api.save();
         scheduleAI();
@@ -179,7 +187,7 @@ export default {
       if (act === 'undo') { undo(); return; }
       if (act === 'diff') {
         hard = !hard;
-        api.sound('tap');
+        api.sound('select');
         statusText = hard ? '已切换为高手 AI' : '已切换为休闲 AI';
         render();
         api.save();
@@ -199,11 +207,11 @@ export default {
         if (sq === picked) { picked = -1; render(); return; }
         const cands = moves.filter(m => m.from === picked && m.to === sq);
         if (cands.length === 1) { commitMove(cands[0].uci); return; }
-        if (cands.length > 1) { promoPending = cands; api.sound('tap'); render(); return; }
+        if (cands.length > 1) { promoPending = cands; api.sound('select'); render(); return; }
       }
       if (state.board[sq] && pieceColor(state.board[sq]) === playerColor) {
         picked = sq;
-        api.sound('tap');
+        api.sound('select');
         render();
       }
     });

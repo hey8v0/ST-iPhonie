@@ -87,7 +87,7 @@ const cloneGame = g => ({
 });
 
 export default {
-  id: 'solitaire', name: '纸牌接龙', icon: 'copy', art: '🂡',
+  id: 'solitaire', name: '纸牌接龙', icon: 'copy', art: '🎴',
   accent: '#2b8a3e', accentLight: '#b2f2bb', note: '经典克朗代克接龙', continuous: true,
   how: '红黑交替降序接龙，A 到 K 按花色归入右上角。点一张牌选中后再点目标列，连点同一张牌可自动归位；全部翻开后可一键收牌。',
   make({doc, win, host, api, saved}) {

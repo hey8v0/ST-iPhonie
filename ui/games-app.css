@@ -32,7 +32,7 @@
 .slide-tile.slide-placed{background:var(--accent-soft);color:var(--accent-ink)}
 .slide-hole{border-radius:12px}
 .stack3{display:flex;flex-direction:column;align-items:center;gap:10px;width:100%}
-.stack3-level,.parking-level,.water-level{font-size:12.5px;font-weight:800;color:var(--ink2)}
+.stack3-level,.water-level{font-size:12.5px;font-weight:800;color:var(--ink2)}
 .stack3-board{position:relative;margin:4px auto}
 .stack3-tile{position:absolute;width:var(--tile);height:var(--tile);display:grid;place-items:center;font-size:calc(var(--tile) * .58);border-radius:10px;background:#fffdf5;border:1.5px solid #c9b78f;box-shadow:0 3px 0 #b39a68;padding:0;cursor:pointer;transition:filter .15s}
 .stack3-tile.under{filter:brightness(.55) saturate(.6);cursor:default}
@@ -43,20 +43,6 @@
 .stack3-tools,.water-tools{display:flex;gap:8px}
 .stack3-tools .chip-button,.water-tools .chip-button{border:0;cursor:pointer}
 .stack3-tools .chip-button:disabled,.water-tools .chip-button:disabled{opacity:.4}
-.parking-lot{position:relative;border-radius:14px;background:#5f6672;background-image:linear-gradient(rgba(255,255,255,.08) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.08) 1px,transparent 1px);background-size:var(--cell) var(--cell);overflow:hidden;box-shadow:inset 0 0 0 3px #f8f9fa}
-.parking-car{position:absolute;padding:3px;border:0;background:none;cursor:pointer;transition:transform .32s cubic-bezier(.5,0,.75,0),opacity .32s}
-.parking-car i{display:block;width:100%;height:100%;border-radius:10px;background:var(--car);box-shadow:inset 0 -4px 0 rgba(0,0,0,.18),0 2px 4px rgba(0,0,0,.3);position:relative}
-.parking-car[data-dir=right] i{background:linear-gradient(90deg,var(--car) 58%,rgba(255,255,255,.6) 58% 74%,var(--car) 74%)}
-.parking-car[data-dir=left] i{background:linear-gradient(270deg,var(--car) 58%,rgba(255,255,255,.6) 58% 74%,var(--car) 74%)}
-.parking-car[data-dir=down] i{background:linear-gradient(180deg,var(--car) 58%,rgba(255,255,255,.6) 58% 74%,var(--car) 74%)}
-.parking-car[data-dir=up] i{background:linear-gradient(0deg,var(--car) 58%,rgba(255,255,255,.6) 58% 74%,var(--car) 74%)}
-.parking-car i::after{content:'';position:absolute;inset:0;margin:auto;width:0;height:0;border:8px solid transparent}
-.parking-car[data-dir=right] i::after{border-left:11px solid rgba(255,255,255,.9);transform:translateX(5px)}
-.parking-car[data-dir=left] i::after{border-right:11px solid rgba(255,255,255,.9);transform:translateX(-5px)}
-.parking-car[data-dir=down] i::after{border-top:11px solid rgba(255,255,255,.9);transform:translateY(5px)}
-.parking-car[data-dir=up] i::after{border-bottom:11px solid rgba(255,255,255,.9);transform:translateY(-5px)}
-.parking-car.bump{animation:parking-bump .3s}
-@keyframes parking-bump{25%{translate:-3px 0}50%{translate:3px 0}75%{translate:-2px 0}}
 .water{display:flex;flex-direction:column;align-items:center;gap:12px}
 .water-tubes{display:flex;flex-wrap:wrap;justify-content:center;gap:10px 8px;max-width:330px}
 .water-tube{width:34px;height:118px;display:flex;flex-direction:column-reverse;padding:3px 3px 4px;border-radius:6px 6px 17px 17px;border:2px solid rgba(120,140,170,.55);background:rgba(255,255,255,.35);cursor:pointer;transition:transform .18s;overflow:hidden}
@@ -64,7 +50,7 @@
 .water-tube i:first-child{border-radius:0 0 13px 13px}
 .water-tube.picked{transform:translateY(-12px)}
 .water-tube.full{border-color:#51cf66}
-@media (prefers-reduced-motion:reduce){.parking-car,.water-tube{transition:none}.parking-car.bump{animation:none}}
+@media (prefers-reduced-motion:reduce){.water-tube{transition:none}}
 /* In-game controls and narrow screens. The shelf uses the phone's original skin rules. */
 .arc-title,.fruit-tools{display:flex;align-items:center;gap:8px;width:100%;justify-content:space-between}
 .arc-title{margin-bottom:6px;min-height:44px}
@@ -226,52 +212,6 @@
 .bubble-canvas{border-radius:16px;border:1px solid var(--line);box-shadow:var(--shadow)}
 .bubble-tools{display:flex;align-items:center;justify-content:space-between;gap:8px;width:min(100%,320px);font-size:12.5px;font-weight:800;color:var(--ink2)}
 .bubble-tools .chip-button{min-height:40px}
-
-/* 6. 幸运房客 (Mini Luck be a Landlord) */
-.ll-wrap{display:flex;flex-direction:column;gap:8px;width:min(100%,344px);user-select:none;-webkit-user-select:none}
-.ll-hud{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
-.ll-hud span{display:flex;flex-direction:column;align-items:center;padding:7px 4px;border-radius:12px;background:var(--card);border:1px solid var(--line)}
-.ll-hud b{font-size:15px;font-weight:900;color:var(--ink)}
-.ll-hud small{font-size:11px;font-weight:700;color:var(--ink2)}
-.ll-relics{display:flex;flex-wrap:wrap;gap:5px}
-.ll-relic{font-size:11.5px;font-weight:800;padding:3px 8px;border-radius:999px;background:var(--accent-soft);color:var(--accent-ink)}
-.ll-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px;padding:7px;border-radius:16px;background:var(--card2);border:1px solid var(--line);box-shadow:var(--shadow)}
-.ll-cell{position:relative;aspect-ratio:1;border-radius:11px;background:var(--card);border:1.5px solid var(--line);display:grid;place-items:center}
-.ll-cell.is-empty{opacity:.35;border-style:dashed}
-.ll-cell.r2{border-color:#339af0}
-.ll-cell.r3{border-color:#ae3ec9}
-.ll-cell.r4{border-color:#f59f00;box-shadow:0 0 0 1px rgba(245,159,0,.35)}
-.ll-cell.is-boost,.ll-cell.is-big{background:var(--accent-soft)}
-.ll-art{font-size:24px;line-height:1}
-.ll-pop,.ll-bank{position:absolute;right:2px;bottom:2px;font-style:normal;font-size:10.5px;font-weight:900;padding:1px 4px;border-radius:6px;line-height:1.1}
-.ll-pop{background:#f59f00;color:#fff}
-.ll-bank{background:var(--card2);color:var(--ink2)}
-.ll-log{min-height:18px;font-size:12px;font-weight:800;color:var(--accent-ink);text-align:center}
-.ll-actions{display:flex;gap:8px;align-items:stretch}
-.ll-actions .ll-spin{flex:1;min-height:46px;font-size:15px}
-.ll-actions .chip-button{min-height:46px;padding:0 12px}
-.ll-panel{display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:16px;background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow)}
-.ll-panel-head{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:13px}
-.ll-mini-acts{display:flex;gap:6px}
-.ll-mini-acts .chip-button{min-height:34px;font-size:12px;padding:4px 9px}
-.ll-choices{display:flex;flex-direction:column;gap:6px}
-.ll-choice{display:flex;flex-direction:column;align-items:flex-start;gap:3px;width:100%;padding:9px 11px;border-radius:12px;border:1.5px solid var(--line);background:var(--card2);color:var(--ink);text-align:left;cursor:pointer}
-.ll-choice.r2{border-color:#339af0}
-.ll-choice.r3{border-color:#ae3ec9}
-.ll-choice.r4{border-color:#f59f00}
-.ll-c-top{display:flex;align-items:center;gap:6px;width:100%}
-.ll-c-top i{font-style:normal;font-size:19px}
-.ll-c-top b{font-size:14px;font-weight:900}
-.ll-c-top em{margin-left:auto;font-style:normal;font-size:11px;font-weight:800;color:var(--ink2)}
-.ll-choice small{font-size:12px;color:var(--ink2);line-height:1.35}
-.ll-rent-box{align-items:center;text-align:center}
-.ll-rent-box small{font-size:12.5px;color:var(--ink2)}
-.ll-bag-list{display:flex;flex-direction:column;gap:6px;max-height:220px;overflow-y:auto}
-.ll-bag-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:10px;background:var(--card2)}
-.ll-bag-row span{display:flex;flex-direction:column;gap:1px;min-width:0}
-.ll-bag-row b{font-size:13px}
-.ll-bag-row small{font-size:11.5px;color:var(--ink2)}
-@media(max-width:345px){.ll-art{font-size:20px}}
 
 /* 7. 黑白棋 (Reversi / Othello) */
 .rev-wrap{display:flex;flex-direction:column;align-items:center;gap:10px;width:min(100%,336px);user-select:none;-webkit-user-select:none}
@@ -531,4 +471,104 @@
 .fl-win-toast{position:absolute;inset:0;z-index:4;display:grid;place-items:center;background:rgba(16,22,36,.72);color:#fff;font-size:16px;font-weight:900}
 .fl-tools{display:flex;justify-content:center;gap:6px;flex-wrap:wrap}
 .fl-tools .chip-button{min-height:38px;padding:0 11px;font-size:12px}
-@media(prefers-reduced-motion:reduce){.bb-cell.is-flash,.rev-disc.is-flip,.c4-disc.is-last,.ittt-cell.is-fading{animation:none}.bb-banner,.mj-tile,.uttt-sub,.bal-card,.bal-bar i{transition:none}}
+/* ---- 单人扑克地牢 (scoundrel.js) ---- */
+.sc-wrap{width:100%;display:grid;gap:8px;user-select:none;-webkit-user-select:none}
+.sc-hud{display:grid;grid-template-columns:1.35fr 1fr;gap:8px;align-items:center}
+.sc-hp{display:grid;gap:4px;padding:7px 10px;border-radius:12px;background:var(--card);box-shadow:inset 0 0 0 1px var(--line)}
+.sc-hp-top{display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:700;color:var(--ink2)}
+.sc-hp-top b{color:var(--ink);font-weight:900}
+.sc-hp-bar{height:7px;border-radius:999px;background:var(--card2);overflow:hidden}
+.sc-hp-bar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#fa5252,#40c057);transition:width .22s ease}
+.sc-meta{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+.sc-pill{text-align:center;padding:8px 4px;border-radius:12px;background:var(--card2);box-shadow:inset 0 0 0 1px var(--line);font-size:11px;font-weight:700;color:var(--ink2)}
+.sc-pill b{color:var(--ink);font-weight:900}
+.sc-equip{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;border-radius:12px;background:var(--card);box-shadow:inset 0 0 0 1px var(--line);font-size:12px;color:var(--ink2)}
+.sc-wep-info b{color:var(--ink);font-weight:800}
+.sc-mode-btn{min-height:32px;padding:0 10px;font-size:11.5px}
+.sc-banner{text-align:center;padding:6px 10px;border-radius:10px;background:var(--accent-soft);color:var(--accent-ink);font-size:12px;font-weight:700;line-height:1.35}
+.sc-room{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.sc-card,.sc-slot{position:relative;min-height:126px;padding:10px 8px;border-radius:16px;display:flex;flex-direction:column;align-items:center;justify-content:space-between;gap:4px;text-align:center}
+.sc-slot.is-empty{border:1.5px dashed var(--line);background:var(--card2);color:var(--ink2);justify-content:center;font-size:12px;font-weight:700;opacity:.65}
+.sc-card{border:1.5px solid var(--line);background:var(--card);color:var(--ink);box-shadow:0 3px 0 var(--line);cursor:pointer;transition:transform .1s ease}
+.sc-card:active{transform:translateY(2px)}
+.sc-card.is-red{color:#d6336c}
+:root[data-theme=dark] .sc-card.is-red{color:#ff8787}
+.sc-card.is-weapon{border-color:#fab005}
+.sc-card.is-potion{border-color:#40c057}
+.sc-card.is-dull{border-style:dashed}
+.sc-corner{align-self:flex-start;display:inline-flex;align-items:center;gap:2px;font-size:15px;font-weight:900;line-height:1}
+.sc-corner i{font-style:normal}
+.sc-emblem{font-size:30px;line-height:1;font-weight:900}
+.sc-role{font-size:12px;font-weight:800;color:var(--ink)}
+.sc-hint{font-size:11px;font-weight:700;padding:2px 8px;border-radius:999px;background:var(--card2);color:var(--ink2);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sc-tools{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.sc-tools .chip-button{min-height:38px;padding:0 12px;font-size:12px}
+.sc-progress{font-size:12px;font-weight:700;color:var(--ink2)}
+/* ---- 经典海战 (battleship.js) ---- */
+.bs-wrap{width:100%;display:grid;gap:6px;user-select:none;-webkit-user-select:none}
+.bs-hud{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.bs-pill{text-align:center;padding:6px 4px;border-radius:10px;background:var(--card2);box-shadow:inset 0 0 0 1px var(--line);font-size:11.5px;font-weight:700;color:var(--ink2)}
+.bs-pill b{color:var(--ink);font-weight:900}
+.bs-banner{text-align:center;padding:6px 10px;border-radius:10px;background:var(--accent-soft);color:var(--accent-ink);font-size:12px;font-weight:700;line-height:1.35}
+.bs-fleet-pick{display:flex;flex-wrap:wrap;justify-content:center;gap:5px}
+.bs-ship-chip{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0 9px;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink);font-size:11.5px;font-weight:700;cursor:pointer}
+.bs-ship-chip b{color:var(--accent-ink);font-weight:900}
+.bs-ship-chip.is-sel{background:var(--accent-btn);color:var(--on-accent);border-color:transparent}
+.bs-ship-chip.is-sel b{color:var(--on-accent)}
+.bs-grid{display:grid;grid-template-columns:repeat(var(--bs-n),minmax(0,1fr));grid-template-rows:repeat(var(--bs-n),minmax(0,1fr));gap:2px;width:min(100%,272px);margin:0 auto;aspect-ratio:1;padding:5px;border-radius:14px;background:#102a43;box-shadow:inset 0 0 0 1.5px rgba(116,192,252,.28)}
+.bs-cell{position:relative;aspect-ratio:1;min-width:0;min-height:0;border:0;padding:0;border-radius:5px;background:#1c4966;cursor:pointer;display:grid;place-items:center}
+.bs-cell:disabled{cursor:default}
+.bs-cell.is-ship{background:#748ffc;box-shadow:inset 0 0 0 1.5px rgba(255,255,255,.45)}
+.bs-cell.is-sel{background:#ffd43b;box-shadow:inset 0 0 0 2px #fff}
+.bs-cell.is-miss{background:#15364d}
+.bs-cell.is-miss::after{content:"";width:32%;height:32%;border-radius:50%;background:rgba(165,216,255,.55)}
+.bs-cell.is-hit{background:#e8590c}
+.bs-cell.is-hit::after{content:"";width:44%;height:44%;border-radius:50%;background:#fff3bf;box-shadow:0 0 6px #ffd43b}
+.bs-cell.is-sunk{background:#c92a2a}
+.bs-cell.is-sunk::after{content:"×";width:auto;height:auto;background:none;box-shadow:none;color:#fff;font-size:15px;font-weight:900;line-height:1}
+.bs-cell.is-reveal{background:rgba(116,143,252,.5);box-shadow:inset 0 0 0 1px rgba(255,255,255,.45)}
+.bs-cell.is-last{box-shadow:inset 0 0 0 2px #ffe066}
+.bs-tools{display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap}
+.bs-tools .chip-button,.bs-tools .bs-go{min-height:40px;padding:0 12px;font-size:12.5px}
+.bs-lower{display:grid;grid-template-columns:104px 1fr;gap:8px;align-items:stretch;width:min(100%,272px);margin:0 auto}
+.bs-mini-box,.bs-status-box{padding:6px;border-radius:12px;background:var(--card);box-shadow:inset 0 0 0 1px var(--line);display:flex;flex-direction:column;gap:4px}
+.bs-sub{font-size:11px;font-weight:800;color:var(--ink2)}
+.bs-mini-grid{display:grid;grid-template-columns:repeat(var(--bs-n),minmax(0,1fr));gap:1px;width:100%;aspect-ratio:1;padding:2px;border-radius:6px;background:#102a43}
+.bs-mini-cell{display:block;border-radius:1.5px;background:#1c4966}
+.bs-mini-cell.is-ship{background:#748ffc}
+.bs-mini-cell.is-miss{background:#335c75}
+.bs-mini-cell.is-hit{background:#fd7e14}
+.bs-mini-cell.is-sunk{background:#e03131}
+.bs-mini-cell.is-last{box-shadow:inset 0 0 0 1px #ffe066}
+.bs-tags{display:grid;gap:3px}
+.bs-tag{display:flex;align-items:center;justify-content:space-between;font-size:11.5px;font-weight:700;color:var(--ink)}
+.bs-tag i{font-style:normal;letter-spacing:1px;font-size:10px;color:#339af0}
+.bs-tag.is-sunk{opacity:.48;text-decoration:line-through}
+.bs-tag.is-sunk i{color:#fa5252}
+/* ---- 星夜幸存者 / 弹球破砖 / 宝石工坊 (survivor.js, ballz.js, match3.js) ---- */
+.sv-wrap,.bz-wrap,.m3-wrap{width:100%;display:grid;gap:8px;user-select:none;-webkit-user-select:none}
+.sv-hud,.bz-hud,.m3-hud{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;align-items:center}
+.sv-pill,.bz-pill,.m3-pill{text-align:center;padding:6px 4px;border-radius:10px;background:var(--card2);box-shadow:inset 0 0 0 1px var(--line);font-size:11.5px;font-weight:700;color:var(--ink2)}
+.sv-pill b,.bz-pill b,.m3-pill b{color:var(--ink);font-weight:900}
+.bz-recall{min-height:32px;padding:0 8px;font-size:11.5px;justify-content:center;text-align:center}
+.sv-stage,.bz-stage,.m3-stage{position:relative;width:100%;display:flex;justify-content:center;border-radius:14px;overflow:hidden;border:1.5px solid var(--line);background:#0f1324;box-shadow:var(--shadow)}
+.sv-stage canvas{display:block;width:100%!important;max-width:320px;height:auto!important;aspect-ratio:300/380;touch-action:none}
+.bz-stage canvas{display:block;width:100%!important;max-width:316px;height:auto!important;aspect-ratio:294/376;touch-action:none}
+.m3-stage canvas{display:block;width:100%!important;max-width:320px;height:auto!important;aspect-ratio:1;touch-action:none}
+.sv-modal{position:absolute;inset:0;z-index:4;display:grid;place-items:center;padding:12px;background:rgba(10,12,26,.78)}
+.sv-modal[hidden]{display:none}
+.sv-up-card{width:100%;max-width:272px;display:grid;gap:8px;padding:12px;border-radius:16px;background:var(--card);border:1.5px solid var(--line);box-shadow:0 12px 28px rgba(0,0,0,.4)}
+.sv-up-title{text-align:center;font-size:13.5px;font-weight:900;color:var(--ink)}
+.sv-up-list{display:grid;gap:6px}
+.sv-up-btn{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;padding:9px 11px;border-radius:12px;border:1.5px solid var(--line);background:var(--card2);color:var(--ink);text-align:left;cursor:pointer}
+.sv-up-btn strong{font-size:13px;font-weight:800;color:var(--accent-ink)}
+.sv-up-btn small{font-size:11.5px;color:var(--ink2);line-height:1.3}
+.m3-tools{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.m3-tools .chip-button{min-height:36px;padding:0 12px;font-size:12px;flex:none}
+.m3-note{font-size:12px;font-weight:700;color:var(--ink2);text-align:right;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:340px){
+  .sc-card,.sc-slot{min-height:112px;padding:8px 6px}
+  .sc-emblem{font-size:26px}
+  .bs-lower{grid-template-columns:100px 1fr}
+}
+@media(prefers-reduced-motion:reduce){.bb-cell.is-flash,.rev-disc.is-flip,.c4-disc.is-last,.ittt-cell.is-fading{animation:none}.bb-banner,.mj-tile,.uttt-sub,.bal-card,.bal-bar i,.sc-hp-bar i,.sc-card{transition:none}}

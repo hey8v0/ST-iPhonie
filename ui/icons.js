@@ -113,7 +113,8 @@ const LINES = {
   story: 'M4 9h16v11H4zM4 9l2-5h12l2 5M9 4l-1.5 5M15 4l-1.5 5M8 14h8M8 17h5',
   compass: 'M12 21a9 9 0 1 1 0-18 9 9 0 0 1 0 18zM15.8 8.2l-2 5.6-5.6 2 2-5.6z',
   bag: 'M6 9h12l1 11H5zM9 9V7a3 3 0 0 1 6 0v2M9.5 13h5',
-  crown: 'M4 18h16M5 15l-1-8 5 4 3-6 3 6 5-4-1 8z'
+  crown: 'M4 18h16M5 15l-1-8 5 4 3-6 3 6 5-4-1 8z',
+  gem: 'M6 4h12l4 6-10 11L2 10zM2 10h20M12 21 8 10l4-6 4 6z'
 };
 
 export function icon(key, filled = false) {

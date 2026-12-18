@@ -254,7 +254,7 @@ function boardLinesSVG() {
 }
 
 export default {
-  id: 'xiangqi', name: '中国象棋', icon: 'board', art: '帥',
+  id: 'xiangqi', name: '中国象棋', icon: 'board', art: '🏯',
   accent: '#c92a2a', accentLight: '#ffe3e3', unit: '步', lower: true,
   note: '楚河汉界人机对弈',
   how: '你执红先行，点击己方棋子查看合法落点再点目标格落子；完整支持马蹩脚、象塞眼、炮隔打与飞将规则。',

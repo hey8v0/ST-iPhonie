@@ -153,7 +153,9 @@ export function gameSounds(win) {
       tone(a, {freq: 480, to: 290, type: 'sine', at: .015, len: .06, level: .06});
     },
     check: a => {
-      notes(a, [81, 88], {type: 'triangle', gap: .075, len: .14, level: .11});
+      noise(a, {freq: 3400, len: .02, level: .14, q: 3.0});
+      notes(a, [81, 88], {type: 'triangle', gap: .075, len: .16, level: .115});
+      tone(a, {freq: NOTE(93), type: 'sine', at: .075, len: .14, level: .05});
     },
     xqMove: a => {
       noise(a, {freq: 1450, len: .035, level: .3, q: 2.0});
@@ -171,8 +173,9 @@ export function gameSounds(win) {
       tone(a, {freq: 260, to: 190, type: 'triangle', at: .075, len: .05, level: .07});
     },
     vanish: a => {
-      tone(a, {freq: 660, to: 320, type: 'sine', len: .11, level: .08});
-      noise(a, {freq: 3200, len: .03, level: .1, q: 2.4});
+      tone(a, {freq: 780, to: 310, type: 'sine', len: .14, level: .09});
+      tone(a, {freq: 1180, to: 620, type: 'triangle', at: .02, len: .11, level: .05});
+      noise(a, {freq: 3600, len: .045, level: .13, q: 2.2});
     },
     deal: a => {
       noise(a, {freq: 2900, len: .042, level: .2, q: .9});
@@ -207,8 +210,182 @@ export function gameSounds(win) {
       tone(a, {freq: 1120, type: 'sine', len: .025, level: .04});
     },
     warn: a => notes(a, [62, 58], {type: 'triangle', gap: .07, len: .11, level: .085}),
+    // Rich arcade, dungeon, survivor, ballz, match3, naval & board foley (v1.1.32)
+    select: a => {
+      noise(a, {freq: 2200, len: .016, level: .13, q: 2.6});
+      tone(a, {freq: 680, to: 840, type: 'triangle', len: .04, level: .065});
+    },
+    castle: a => {
+      noise(a, {freq: 1200, len: .028, level: .22, q: 1.8});
+      tone(a, {freq: 250, to: 150, type: 'triangle', len: .06, level: .12});
+      noise(a, {freq: 1420, at: .085, len: .03, level: .24, q: 1.8});
+      tone(a, {freq: 310, to: 185, type: 'triangle', at: .085, len: .065, level: .13});
+    },
+    promote: a => {
+      notes(a, [72, 76, 79, 84], {type: 'triangle', gap: .055, len: .18, level: .095});
+      tone(a, {freq: NOTE(96), type: 'sine', at: .17, len: .22, level: .065});
+    },
+    checkmate: (a, {win = true} = {}) => {
+      if (win) {
+        notes(a, [60, 67, 72, 76, 79, 84], {type: 'triangle', gap: .06, len: .28, level: .105});
+        tone(a, {freq: NOTE(91), type: 'sine', at: .3, len: .34, level: .07});
+      } else {
+        notes(a, [64, 60, 57, 52], {type: 'triangle', gap: .11, len: .26, level: .1});
+        tone(a, {freq: NOTE(45), type: 'sine', at: .33, len: .32, level: .09});
+      }
+    },
+    streak: (a, {step = 1} = {}) => {
+      const shift = Math.min(7, Math.max(0, Math.floor(step) - 1));
+      notes(a, [72 + shift, 76 + shift, 79 + shift, 84 + shift], {type: 'triangle', gap: .055, len: .2, level: .1});
+    },
+    // Dungeon / Card (scoundrel)
+    sword: a => {
+      noise(a, {freq: 3200, len: .055, level: .28, q: 1.4});
+      tone(a, {freq: 1480, to: 520, type: 'triangle', len: .085, level: .095});
+      tone(a, {freq: 2240, to: 980, type: 'sine', at: .012, len: .07, level: .06});
+    },
+    equip: a => {
+      noise(a, {freq: 4200, len: .03, level: .18, q: 3.0});
+      notes(a, [76, 83, 88], {type: 'sine', gap: .042, len: .12, level: .08});
+    },
+    potion: a => {
+      tone(a, {freq: 520, to: 780, type: 'sine', at: 0, len: .075, level: .09});
+      tone(a, {freq: 660, to: 990, type: 'sine', at: .06, len: .08, level: .09});
+      tone(a, {freq: 880, to: 1320, type: 'triangle', at: .12, len: .12, level: .085});
+    },
+    punch: a => {
+      noise(a, {freq: 540, len: .075, level: .36, q: .9});
+      tone(a, {freq: 195, to: 62, type: 'triangle', len: .11, level: .16});
+    },
+    flee: a => {
+      noise(a, {freq: 1650, len: .05, level: .15, q: 1.1});
+      noise(a, {freq: 2300, at: .065, len: .055, level: .14, q: 1.2});
+      tone(a, {freq: 540, to: 290, type: 'sine', len: .13, level: .075});
+    },
+    roomClear: a => notes(a, [67, 71, 74, 79], {type: 'sine', gap: .045, len: .16, level: .085}),
+    // Survivor bullet-heaven
+    shoot: a => {
+      tone(a, {freq: 1080, to: 540, type: 'sine', len: .045, level: .042});
+      noise(a, {freq: 3800, len: .016, level: .06, q: 2.4});
+    },
+    xp: (a, {combo = 0} = {}) => {
+      const pent = [79, 81, 84, 86, 88, 91, 93, 96];
+      const n = pent[Math.max(0, Math.min(pent.length - 1, Math.floor(combo) % pent.length))];
+      tone(a, {freq: NOTE(n), to: NOTE(n + 5), type: 'sine', len: .075, level: .068});
+    },
+    zap: a => {
+      noise(a, {freq: 4200, len: .05, level: .24, q: 2.0});
+      tone(a, {freq: 2200, to: 620, type: 'sawtooth', len: .075, level: .05});
+      tone(a, {freq: 1450, to: 420, type: 'square', at: .035, len: .055, level: .038});
+    },
+    nova: a => {
+      noise(a, {freq: 1500, len: .14, level: .18, q: 1.0});
+      tone(a, {freq: 260, to: 720, type: 'sine', len: .14, level: .095});
+      tone(a, {freq: 720, to: 210, type: 'triangle', at: .08, len: .16, level: .07});
+    },
+    levelUp: a => {
+      notes(a, [72, 76, 79, 84, 88], {type: 'triangle', gap: .055, len: .22, level: .1});
+      tone(a, {freq: NOTE(96), type: 'sine', at: .22, len: .26, level: .065});
+    },
+    bossWarn: a => {
+      tone(a, {freq: 138, to: 112, type: 'sawtooth', at: 0, len: .24, level: .085});
+      tone(a, {freq: 138, to: 104, type: 'sawtooth', at: .28, len: .3, level: .09});
+      noise(a, {freq: 260, at: .02, len: .22, level: .2, q: .8});
+    },
+    bossDown: a => {
+      noise(a, {freq: 220, len: .35, level: .42, q: .6});
+      notes(a, [67, 72, 76, 79, 84, 91], {type: 'triangle', gap: .06, len: .26, level: .11});
+    },
+    // Ballz brick-breaker
+    launch: a => {
+      tone(a, {freq: 290, to: 660, type: 'triangle', len: .075, level: .085});
+      noise(a, {freq: 2400, len: .022, level: .12, q: 1.8});
+    },
+    brickHit: (a, {combo = 0} = {}) => {
+      const pent = [67, 69, 72, 74, 76, 79, 81, 84, 86, 88, 91];
+      const n = pent[Math.max(0, Math.min(pent.length - 1, Math.floor(combo)))];
+      tone(a, {freq: NOTE(n), to: NOTE(n + 2), type: 'triangle', len: .055, level: .078});
+      tone(a, {freq: NOTE(n + 12), type: 'sine', len: .03, level: .035});
+    },
+    brickBreak: a => {
+      noise(a, {freq: 3100, len: .048, level: .24, q: 1.6});
+      tone(a, {freq: 1260, to: 640, type: 'triangle', len: .075, level: .085});
+      tone(a, {freq: 420, to: 210, type: 'sine', len: .06, level: .075});
+    },
+    plusBall: a => {
+      notes(a, [79, 86], {type: 'sine', gap: .045, len: .11, level: .088});
+      tone(a, {freq: NOTE(91), type: 'triangle', at: .08, len: .09, level: .05});
+    },
+    recall: a => tone(a, {freq: 1180, to: 300, type: 'triangle', len: .12, level: .075}),
+    // Match-3 gem workshop
+    gemSwap: a => {
+      tone(a, {freq: 620, to: 940, type: 'sine', len: .065, level: .075});
+      noise(a, {freq: 3200, len: .025, level: .09, q: 2.2});
+    },
+    gemBad: a => {
+      tone(a, {freq: 290, to: 210, type: 'triangle', at: 0, len: .065, level: .085});
+      tone(a, {freq: 230, to: 175, type: 'triangle', at: .07, len: .07, level: .08});
+    },
+    gemClear: (a, {combo = 1} = {}) => {
+      const pent = [69, 72, 74, 76, 79, 81, 84, 86, 88, 91];
+      const base = pent[Math.max(0, Math.min(pent.length - 3, Math.floor(combo) - 1))];
+      notes(a, [base, base + 4, base + 7], {type: 'sine', gap: .038, len: .17, level: .092});
+      tone(a, {freq: NOTE(base + 12), type: 'triangle', at: .075, len: .15, level: .055});
+    },
+    stripe: a => {
+      noise(a, {freq: 3600, len: .11, level: .2, q: 1.5});
+      tone(a, {freq: 1620, to: 460, type: 'triangle', len: .12, level: .09});
+      tone(a, {freq: 780, to: 1860, type: 'sine', at: .04, len: .11, level: .07});
+    },
+    bomb: a => {
+      noise(a, {freq: 240, len: .26, level: .46, q: .7});
+      tone(a, {freq: 135, to: 42, type: 'sine', len: .24, level: .15});
+      notes(a, [84, 88, 91], {type: 'sine', gap: .03, len: .11, level: .05});
+    },
+    rainbow: a => {
+      notes(a, [72, 76, 79, 83, 86, 91, 96], {type: 'sine', gap: .038, len: .22, level: .095});
+      noise(a, {freq: 4200, len: .14, level: .14, q: 2.0});
+    },
+    stageClear: a => notes(a, [72, 76, 79, 84, 83, 88, 91], {type: 'triangle', gap: .058, len: .22, level: .1}),
+    // Battleship naval combat
+    shipPlace: a => {
+      noise(a, {freq: 2100, len: .028, level: .24, q: 2.2});
+      tone(a, {freq: 330, to: 185, type: 'triangle', len: .065, level: .12});
+    },
+    radar: a => {
+      tone(a, {freq: 1318, type: 'sine', at: 0, len: .26, level: .09});
+      tone(a, {freq: 1318, type: 'sine', at: .17, len: .22, level: .038});
+    },
+    cannon: a => {
+      noise(a, {freq: 620, len: .08, level: .3, q: .9});
+      tone(a, {freq: 175, to: 58, type: 'triangle', len: .1, level: .14});
+    },
+    splash: a => {
+      noise(a, {freq: 980, len: .11, level: .22, q: 1.0});
+      noise(a, {freq: 1780, at: .045, len: .09, level: .16, q: 1.3});
+      tone(a, {freq: 420, to: 250, type: 'sine', at: .02, len: .065, level: .075});
+      tone(a, {freq: 320, to: 620, type: 'sine', at: .08, len: .06, level: .055});
+    },
+    shipHit: a => {
+      noise(a, {freq: 480, len: .18, level: .42, q: .8});
+      noise(a, {freq: 2100, at: .02, len: .09, level: .24, q: 1.4});
+      tone(a, {freq: 130, to: 46, type: 'triangle', len: .2, level: .16});
+    },
+    shipSink: a => {
+      noise(a, {freq: 180, len: .42, level: .55, q: .6});
+      tone(a, {freq: 100, to: 34, type: 'sine', len: .42, level: .16});
+      notes(a, [64, 59, 55, 50], {type: 'sine', gap: .075, len: .14, level: .075});
+    },
+    hullHit: a => {
+      noise(a, {freq: 520, len: .14, level: .34, q: .9});
+      tone(a, {freq: 185, to: 85, type: 'sawtooth', len: .16, level: .08});
+      notes(a, [69, 64], {type: 'triangle', gap: .07, len: .11, level: .08});
+    },
   };
-  const THROTTLE_S = {coin: .028, bounce: .025, brick: .028, pop: .025, merge: .03, chime: .025, flipDisc: .03, deal: .03, chip: .03, reel: .03, pencil: .025, tap: .025, connect: .03};
+  const THROTTLE_S = {
+    coin: .028, bounce: .025, brick: .028, pop: .025, merge: .03, chime: .025, flipDisc: .03, deal: .03, chip: .03,
+    reel: .03, pencil: .025, tap: .025, connect: .03, select: .025, shoot: .075, xp: .04, brickHit: .026, brickBreak: .035,
+  };
   return {
     unlock() {
       if (gestureUnlocked && audio && audio.state === 'running') return;

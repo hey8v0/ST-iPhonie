@@ -56,7 +56,7 @@ function cardHTML(card, hidden = false) {
 }
 
 export default {
-  id: 'blackjack', name: '21 点', icon: 'dice', art: '🃏',
+  id: 'blackjack', name: '21 点', icon: 'dice', art: '🎰',
   accent: '#2b8a3e', accentLight: '#b2f2bb', continuous: true,
   note: '和 AI 庄家比点数',
   how: '选好筹码后发牌：点数尽量接近 21 且不能超过。A 可算 1 或 11，庄家小于 17 点必补牌；起手 21 点按 3:2 派彩。',

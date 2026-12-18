@@ -43,19 +43,56 @@ function evalQueues(q1, q2, turn) {
   return score;
 }
 
-/** Exact queue-aware alpha-beta AI for Infinity Tic-Tac-Toe. */
+/** Exact queue-aware alpha-beta AI for Infinity Tic-Tac-Toe.
+ *  - hard (高手 AI): depth-6 exact negamax over both fading queues.
+ *  - easy (休闲 AI): relaxed human-like play that only blocks ~45% of 1-move threats and skips deep lookahead so players can genuinely win. */
 export function bestBoltMove(q1, q2, who = 2, hard = true, rand = Math.random) {
   const empty = [];
   for (let i = 0; i < 9; i++) if (!q1.includes(i) && !q2.includes(i)) empty.push(i);
   if (!empty.length) return -1;
 
+  const opp = who === 1 ? 2 : 1;
+
   // Immediate win check
+  const winMoves = [];
   for (const cell of empty) {
     const res = applyBoltMove(q1, q2, cell, who);
-    if (res?.winLine) return cell;
+    if (res?.winLine) winMoves.push(cell);
+  }
+  if (winMoves.length && (hard || rand() < 0.65)) {
+    return winMoves[Math.floor(rand() * winMoves.length)];
   }
 
-  const maxDepth = hard ? 6 : 2;
+  // Casual AI: plays lightly like a friend focused on its own line, blocking immediate threats ~40% of the time.
+  if (!hard) {
+    const oppWins = [];
+    for (const cell of empty) {
+      const r = applyBoltMove(q1, q2, cell, opp);
+      if (r?.winLine) oppWins.push(cell);
+    }
+    if (oppWins.length && rand() < 0.4) {
+      return oppWins[Math.floor(rand() * oppWins.length)];
+    }
+    const nonBlock = empty.filter(c => !oppWins.includes(c));
+    const candidates = nonBlock.length ? nonBlock : empty;
+    const casual = candidates.map(cell => {
+      const r = applyBoltMove(q1, q2, cell, who);
+      const myQ = who === 1 ? r.q1 : r.q2;
+      const myStay = new Set(myQ.length >= 3 ? myQ.slice(1) : myQ);
+      let offense = myStay.has(4) ? 4 : 0;
+      for (const line of LINES) {
+        const m = line.filter(i => myStay.has(i)).length;
+        if (m === 2) offense += 10;
+        else if (m === 1) offense += 2;
+      }
+      return {cell, sc: offense + (rand() - 0.5) * 18};
+    });
+    casual.sort((a, b) => b.sc - a.sc);
+    const pool = casual.slice(0, Math.min(3, casual.length));
+    return pool[Math.floor(rand() * pool.length)].cell;
+  }
+
+  const maxDepth = 6;
   function negamax(a1, a2, turn, depth, alpha, beta) {
     const avail = [];
     for (let i = 0; i < 9; i++) if (!a1.includes(i) && !a2.includes(i)) avail.push(i);
@@ -72,15 +109,14 @@ export function bestBoltMove(q1, q2, who = 2, hard = true, rand = Math.random) {
     return best;
   }
 
-  const opp = who === 1 ? 2 : 1;
   const scored = empty.map(cell => {
     const r = applyBoltMove(q1, q2, cell, who);
     const sc = -negamax(r.q1, r.q2, opp, maxDepth - 1, -1e9, 1e9);
-    return {cell, sc: sc + (hard ? 0 : (rand() - 0.5) * 40)};
+    return {cell, sc};
   });
   scored.sort((a, b) => b.sc - a.sc);
   const top = scored[0].sc;
-  const pool = scored.filter(x => x.sc >= top - (hard ? 2 : 16));
+  const pool = scored.filter(x => x.sc >= top - 2);
   return pool[Math.floor(rand() * pool.length)].cell;
 }
 
@@ -112,7 +148,7 @@ export default {
       if (winner === 1) {
         streak++; wins++;
         api.score(streak);
-        api.sound('win');
+        api.sound('streak', {step: streak});
         statusText = `赢啦！当前 ${streak} 连胜`;
         render();
         api.save();
@@ -151,7 +187,7 @@ export default {
         api.sound(aiRes.vanished >= 0 ? 'vanish' : 'stone');
         if (aiRes.winLine) { finishRound(2, aiRes.winLine); return; }
         turn = 1;
-        statusText = q1.length >= 3 ? '轮到你（✕）· 虚线那颗下一步消失' : '轮到你（✕）';
+        statusText = q1.length >= 3 ? '轮到你（✕）· 你的「将消」落子后先消失' : '轮到你（✕）';
         render();
         api.save();
       }, 220);
