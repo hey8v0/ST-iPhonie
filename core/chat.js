@@ -15,7 +15,7 @@ import {NARRATOR} from './narration.js';
 import {storyText, NARRATION_SKIP} from './story-scope.js';
 import {phoneTagSpans, stripPhoneComments, cleanPhoneLine} from './phone-tags.js';
 import {normalizeBubbleSets, normalizeBubbleOf} from './bubble-css.js';
-import {BOARDS, BOARD_TYPES, boardText, cellName, boardLegalHint, activeBoardMessage} from './board.js';
+import {BOARDS, BOARD_TYPES, boardText, cellName, boardLegalHint, activeBoardMessage, formatMMCode} from './board.js';
 import {ownerName} from './wardrobe.js';
 import {normalizePets} from './pets.js';
 import {formatStoryLine, formatChatTranscript} from './prompt-time.js';
@@ -678,8 +678,52 @@ export function gameNotes(prompts, messages, user = '我') {
         '合法走法': g.turn === g.them ? boardLegalHint(g, 24) : '',
         '结果': boardResult(g, user), '轮到': g.turn === g.them, '等用户': g.turn === 'me',
       }));
+    } else if (g.type === 'connect4') {
+      out.push(promptText(prompts, 'games', 'connect4', {
+        '用户': user, '对象': g.them,
+        '棋子': g.first === g.them ? '● 红子' : '○ 黄子',
+        '对方棋子': g.first === 'me' ? '● 红子' : '○ 黄子',
+        '棋盘': boardText(g),
+        '刚下': last ? `${nameOf(last.by, user)}落在了第 ${last.col + 1} 列` : '',
+        '合法走法': g.turn === g.them ? boardLegalHint(g) : '',
+        '结果': boardResult(g, user), '轮到': g.turn === g.them, '等用户': g.turn === 'me',
+      }));
+    } else if (g.type === 'hex') {
+      out.push(promptText(prompts, 'games', 'hex', {
+        '用户': user, '对象': g.them,
+        '棋子': g.first === g.them ? '● 红子（连上下边 A↔G）' : '○ 蓝子（连左右边 1↔7）',
+        '对方棋子': g.first === 'me' ? '● 红子（连上下边 A↔G）' : '○ 蓝子（连左右边 1↔7）',
+        '棋盘': boardText(g),
+        '刚下': last ? `${nameOf(last.by, user)}下在了 ${cellName(last.at, size)}` : '',
+        '结果': boardResult(g, user), '轮到': g.turn === g.them, '等用户': g.turn === 'me',
+      }));
+    } else if (g.type === 'quoridor') {
+      out.push(promptText(prompts, 'games', 'quoridor', {
+        '用户': user, '对象': g.them,
+        '棋子': g.first === g.them ? '▲（目标走到 A 行）' : '▼（目标走到 G 行）',
+        '对方棋子': g.first === 'me' ? '▲（目标走到 A 行）' : '▼（目标走到 G 行）',
+        '棋盘': boardText(g),
+        '刚下': last ? `${nameOf(last.by, user)}执行了 ${last.act}` : '',
+        '合法走法': g.turn === g.them ? boardLegalHint(g) : '',
+        '结果': boardResult(g, user), '轮到': g.turn === g.them, '等用户': g.turn === 'me',
+      }));
+    } else if (g.type === 'mastermind') {
+      const charIsSetter = g.first === 'me';
+      out.push(promptText(prompts, 'games', 'mastermind', {
+        '用户': user, '对象': g.them,
+        '密底': charIsSetter ? formatMMCode(g.secret) : '',
+        '棋盘': boardText(g),
+        '刚下': last ? `${nameOf(last.by, user)}猜了「${formatMMCode(last.code)}」，得到 ${last.exact} 绿 ${last.misplaced} 白` : '',
+        '结果': boardResult(g, user),
+        '轮到': g.turn === g.them,
+        '等用户': g.turn === 'me',
+      }));
     } else {
+      const ruleExtra = g.type === 'infinitettt'
+        ? '每人棋盘上最多同时留 3 颗子！落第 4 颗时，最早那颗子会立刻消失，绝无平局；横、竖、斜连成三个就赢。'
+        : '';
       out.push(promptText(prompts, 'games', 'board', {'用户': user, '对象': g.them, '棋': BOARDS[g.type].name, '五子棋': g.type === 'gomoku',
+        '规则说明': ruleExtra,
         '棋子': g.first === g.them ? '×' : '○', '对方棋子': g.first === 'me' ? '×' : '○', '棋盘': boardText(g),
         '刚下': last ? `${nameOf(last.by, user)}下在了 ${cellName(last.at, size)}` : '', '结果': boardResult(g, user), '轮到': g.turn === g.them, '等用户': g.turn === 'me'}));
     }

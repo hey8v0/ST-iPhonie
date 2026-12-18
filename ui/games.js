@@ -53,37 +53,47 @@ import tides from './games/tides.js';
 import nighttown from './games/nighttown.js';
 import fuse from './games/fuse.js';
 import railmap from './games/railmap.js';
+import mastermind from './games/mastermind.js';
+import klotski from './games/klotski.js';
+import loopover from './games/loopover.js';
+import lightsout from './games/lightsout.js';
+import quoridor from './games/quoridor.js';
+import hex from './games/hex.js';
 
-// Featured arcade, roguelike, strategy & puzzle games first; ordered across the 2-column grid so adjacent cards stay >=62deg apart in hue across all, solo, and versus tabs.
+// Featured arcade, roguelike, strategy & puzzle games first; ordered across the 2-column grid so adjacent cards stay >=64deg apart in hue across all, solo, and versus tabs.
 export const GAMES = [
   minecart, scoundrel,
   balatro, sudoku,
   survivor, ballz,
   match3, flow,
-  battleship, mines,
-  orchard, blackjack,
-  reversi, tides,
-  connect4, tablemj,
-  liars, auction,
-  doudizhu, hop,
-  nighttown, railmap,
-  outpost, jelly,
-  blockblast, solitaire,
-  memory, fuse,
-  pocket, gomoku,
-  ultimatettt, squad,
-  water, suika,
-  tower, slide,
-  stack3, chess,
-  g2048, bubble,
-  nonogram, mahjong,
-  xiangqi, infinitettt,
-  tetris, snake,
+  battleship, ultimatettt,
+  snake, orchard,
+  auction, mastermind,
+  tower, infinitettt,
+  loopover, hex,
+  suika, jelly,
+  water, quoridor,
+  lightsout, squad,
+  blackjack, tides,
+  doudizhu, liars,
+  nighttown, g2048,
+  gomoku, railmap,
+  stack3, hop,
+  bubble, klotski,
+  mahjong, slide,
+  reversi, fuse,
+  mines, memory,
+  solitaire, blockblast,
+  tetris, chess,
+  outpost, tablemj,
+  pocket, xiangqi,
+  connect4, nonogram,
 ];
 const filters = {all: '全部', recent: '最近', solo: '单人', versus: '人机'};
 const versus = new Set([
   battleship, liars, pocket, auction, doudizhu, tablemj, squad, tides, nighttown, fuse,
   infinitettt, reversi, xiangqi, ultimatettt, blackjack, connect4, chess, gomoku,
+  mastermind, quoridor, hex,
 ]);
 const scoreText = (game, n) => game.unit === '秒' ? `${n} 秒` : game.unit === '步' ? `${n} 步` : String(n);
 

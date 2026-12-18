@@ -52,24 +52,58 @@ export function gameSounds(win) {
   const notes = (a, list, {type = 'triangle', gap = .09, len = .16, level = .1} = {}) => list.forEach((n, i) => tone(a, {freq: NOTE(n), type, at: i * gap, len, level}));
   const SOUNDS = {
     tap: a => tone(a, {freq: 880, type: 'triangle', len: .05, level: .06}),
-    slide: a => { noise(a, {freq: 900, len: .06, level: .12}); tone(a, {freq: 330, to: 420, type: 'triangle', len: .07, level: .05}); },
-    // 2048: higher for bigger tiles.
-    merge: (a, {value = 4} = {}) => { const n = 60 + Math.min(14, Math.log2(value)) * 2; tone(a, {freq: NOTE(n), to: NOTE(n + 7), type: 'sine', len: .12, level: .12}); },
+    slide: a => {
+      noise(a, {freq: 1050, len: .055, level: .13, q: 1.4});
+      tone(a, {freq: 340, to: 460, type: 'triangle', len: .07, level: .06});
+      tone(a, {freq: 680, to: 820, type: 'sine', at: .015, len: .045, level: .028});
+    },
+    // 2048: higher for bigger tiles with subtle harmonic shimmer.
+    merge: (a, {value = 4} = {}) => {
+      const n = 60 + Math.min(14, Math.log2(value)) * 2;
+      tone(a, {freq: NOTE(n), to: NOTE(n + 7), type: 'sine', len: .125, level: .12});
+      tone(a, {freq: NOTE(n + 12), type: 'triangle', at: .025, len: .09, level: .048});
+    },
     eat: a => notes(a, [76, 83], {type: 'square', gap: .05, len: .07, level: .045}),
     turn: a => tone(a, {freq: 620, type: 'square', len: .035, level: .035}),
-    drop: a => { noise(a, {freq: 300, len: .12, level: .25}); tone(a, {freq: 150, to: 70, len: .14, level: .12}); },
-    line: (a, {count = 1} = {}) => notes(a, [72, 76, 79, 84].slice(0, 1 + count), {type: 'square', gap: .06, len: .12, level: .05}),
-    bounce: a => tone(a, {freq: 440, type: 'square', len: .04, level: .05}),
-    brick: a => tone(a, {freq: 990, to: 1250, type: 'triangle', len: .06, level: .07}),
-    miss: a => notes(a, [64, 60], {type: 'triangle', gap: .1, len: .16, level: .08}),
-    flip: a => noise(a, {freq: 2400, len: .05, level: .16, q: .8}),
-    match: a => notes(a, [79, 84], {type: 'sine', gap: .07, len: .18, level: .1}),
-    place: a => { noise(a, {freq: 1800, len: .04, level: .3, q: 2}); tone(a, {freq: 220, to: 180, len: .07, level: .08}); },
-    open: a => tone(a, {freq: 700, type: 'triangle', len: .04, level: .06}),
-    flag: a => notes(a, [81, 86], {type: 'square', gap: .04, len: .05, level: .04}),
+    drop: a => {
+      noise(a, {freq: 320, len: .11, level: .26, q: .9});
+      tone(a, {freq: 160, to: 68, type: 'triangle', len: .14, level: .13});
+      tone(a, {freq: 92, to: 48, type: 'sine', len: .12, level: .09});
+    },
+    line: (a, {count = 1} = {}) => notes(a, [72, 76, 79, 84, 88].slice(0, 1 + Math.min(4, count)), {type: 'triangle', gap: .055, len: .14, level: .085}),
+    bounce: a => {
+      tone(a, {freq: 460, to: 520, type: 'triangle', len: .045, level: .06});
+      noise(a, {freq: 2200, len: .016, level: .08, q: 2.0});
+    },
+    brick: a => {
+      tone(a, {freq: 990, to: 1280, type: 'triangle', len: .065, level: .075});
+      noise(a, {freq: 3100, len: .022, level: .11, q: 2.2});
+    },
+    miss: a => notes(a, [64, 60], {type: 'triangle', gap: .095, len: .15, level: .085}),
+    flip: a => {
+      noise(a, {freq: 2500, len: .048, level: .17, q: .9});
+      tone(a, {freq: 520, to: 760, type: 'sine', len: .04, level: .045});
+    },
+    match: a => {
+      notes(a, [79, 84], {type: 'sine', gap: .065, len: .18, level: .1});
+      tone(a, {freq: NOTE(91), type: 'triangle', at: .09, len: .14, level: .045});
+    },
+    place: a => {
+      noise(a, {freq: 1850, len: .036, level: .28, q: 2.1});
+      tone(a, {freq: 235, to: 165, type: 'triangle', len: .07, level: .1});
+      tone(a, {freq: 540, to: 380, type: 'sine', len: .03, level: .04});
+    },
+    open: a => {
+      tone(a, {freq: 720, to: 880, type: 'triangle', len: .042, level: .065});
+      noise(a, {freq: 2800, len: .014, level: .07, q: 2.4});
+    },
+    flag: a => notes(a, [81, 86], {type: 'triangle', gap: .042, len: .065, level: .075}),
     boom: a => { noise(a, {freq: 140, len: .6, level: .7, q: .5}); tone(a, {freq: 90, to: 35, len: .5, level: .15}); },
-    win: a => notes(a, [72, 76, 79, 84, 88], {type: 'triangle', gap: .08, len: .24, level: .1}),
-    lose: a => notes(a, [67, 63, 60, 55], {type: 'triangle', gap: .12, len: .22, level: .09}),
+    win: a => {
+      notes(a, [72, 76, 79, 84, 88], {type: 'triangle', gap: .075, len: .24, level: .105});
+      tone(a, {freq: NOTE(96), type: 'sine', at: .32, len: .32, level: .065});
+    },
+    lose: a => notes(a, [67, 63, 60, 55], {type: 'triangle', gap: .115, len: .24, level: .095}),
     // Minecart retro chiptune & decompression tactile foley
     jump: a => tone(a, {freq: 250, to: 590, type: 'square', len: .095, level: .048}),
     coin: (a, {combo = 0} = {}) => {
@@ -361,11 +395,110 @@ export function gameSounds(win) {
       tone(a,{freq:210,to:100,len:.08,type:'triangle'});
       tone(a,{freq:1250,at:.09,len:.23,level:.048});
     },
-    cue: a => {noise(a,{freq:830,len:.055,level:.37});tone(a,{freq:460,to:185,len:.062});},
-    clack: a => {tone(a,{freq:1150,to:780,len:.028,level:.095});noise(a,{freq:2200,q:2,len:.034,level:.22});},
-    sink: a => {noise(a,{freq:350,len:.14,level:.32});notes(a,[55,48],{gap:.06,len:.14});},
+    cue: (a, {power = .6} = {}) => {
+      const k = Math.max(.35, Math.min(1.15, Number(power) || .6));
+      noise(a, {freq: 1450 + k * 650, len: .038, level: .28 * k, q: 1.7});
+      tone(a, {freq: 460 + k * 140, to: 165, type: 'triangle', len: .065, level: .13 * k});
+      tone(a, {freq: 1850, to: 1120, type: 'sine', len: .024, level: .06 * k});
+    },
+    clack: (a, {force = .6} = {}) => {
+      const k = Math.max(.25, Math.min(1.2, Number(force) || .6));
+      noise(a, {freq: 3400, len: .022, level: .26 * k, q: 2.8});
+      tone(a, {freq: 2680, to: 2150, type: 'sine', len: .034, level: .105 * k});
+      tone(a, {freq: 4460, to: 3680, type: 'triangle', len: .022, level: .058 * k});
+      tone(a, {freq: 980, to: 620, type: 'triangle', len: .028, level: .065 * k});
+    },
+    cushion: (a, {force = .5} = {}) => {
+      const k = Math.max(.2, Math.min(1, Number(force) || .5));
+      noise(a, {freq: 520, len: .055, level: .18 * k, q: 1.1});
+      tone(a, {freq: 175, to: 88, type: 'sine', len: .075, level: .11 * k});
+    },
+    sink: a => {
+      noise(a, {freq: 420, len: .09, level: .26, q: .9});
+      noise(a, {freq: 620, at: .065, len: .075, level: .2, q: 1.2});
+      tone(a, {freq: 310, to: 180, type: 'triangle', len: .08, level: .1});
+      notes(a, [62, 57, 52], {type: 'sine', gap: .055, len: .12, level: .085});
+    },
     tile: a => {noise(a,{freq:1600,len:.042,q:2,level:.3});tone(a,{freq:740,to:480,at:.025,len:.035});},
     rail: a => notes(a,[76,83],{type:'sine',gap:.086,len:.2,level:.065}),
+    // Hardcore handheld & strategy board foley (v1.1.34)
+    ledKey: (a, {step = 0} = {}) => {
+      const scale = [69, 71, 74, 76, 79, 81, 84];
+      const n = scale[Math.abs(Math.floor(step)) % scale.length];
+      noise(a, {freq: 3600, len: .018, level: .18, q: 3.0});
+      tone(a, {freq: NOTE(n), type: 'sine', len: .085, level: .085});
+      tone(a, {freq: NOTE(n + 12), type: 'triangle', at: .01, len: .05, level: .035});
+    },
+    dialConfirm: a => {
+      noise(a, {freq: 1200, len: .028, level: .26, q: 2.2});
+      tone(a, {freq: 320, to: 190, type: 'triangle', len: .055, level: .13});
+      tone(a, {freq: 760, to: 1080, type: 'sine', at: .022, len: .065, level: .075});
+    },
+    clueReveal: (a, {exact = 0, misplaced = 0} = {}) => {
+      const ex = Math.min(5, Math.max(0, Math.floor(exact)));
+      const mi = Math.min(5, Math.max(0, Math.floor(misplaced)));
+      let at = 0;
+      for (let i = 0; i < ex; i++) {
+        tone(a, {freq: NOTE(81 + i * 2), type: 'sine', at, len: .11, level: .09});
+        tone(a, {freq: NOTE(93 + i * 2), type: 'triangle', at: at + .012, len: .075, level: .04});
+        at += .065;
+      }
+      for (let i = 0; i < mi; i++) {
+        tone(a, {freq: NOTE(74 + i), type: 'triangle', at, len: .075, level: .065});
+        at += .055;
+      }
+      if (!ex && !mi) notes(a, [57, 53], {type: 'triangle', gap: .07, len: .1, level: .075});
+    },
+    vaultUnlock: a => {
+      noise(a, {freq: 1400, len: .035, level: .24, q: 2.4});
+      notes(a, [72, 76, 79, 84, 88, 91], {type: 'sine', gap: .05, len: .22, level: .095});
+      tone(a, {freq: NOTE(96), type: 'triangle', at: .26, len: .3, level: .07});
+    },
+    woodSlide: (a, {heavy = false} = {}) => {
+      noise(a, {freq: heavy ? 780 : 1280, len: heavy ? .065 : .045, level: heavy ? .26 : .2, q: 1.7});
+      tone(a, {freq: heavy ? 220 : 340, to: heavy ? 145 : 230, type: 'triangle', len: heavy ? .09 : .06, level: heavy ? .14 : .11});
+      tone(a, {freq: heavy ? 460 : 690, to: heavy ? 320 : 510, type: 'sine', at: .028, len: .035, level: .05});
+    },
+    cubeTurn: (a, {step = 0} = {}) => {
+      const f = 520 + (Math.abs(Math.floor(step)) % 5) * 65;
+      noise(a, {freq: 2800, len: .028, level: .22, q: 2.2});
+      tone(a, {freq: f, to: f * 1.24, type: 'triangle', len: .055, level: .08});
+      noise(a, {freq: 4100, at: .03, len: .018, level: .16, q: 3.1});
+    },
+    ledPulse: (a, {state = 1, step = 0} = {}) => {
+      const base = 67 + (Math.abs(Math.floor(step)) % 8) * 2;
+      if (state === 0) {
+        tone(a, {freq: NOTE(base), to: NOTE(base - 5), type: 'sine', len: .08, level: .075});
+      } else if (state === 2) {
+        tone(a, {freq: NOTE(base + 4), type: 'sine', len: .14, level: .09});
+        tone(a, {freq: NOTE(base + 11), type: 'triangle', at: .018, len: .12, level: .06});
+      } else {
+        tone(a, {freq: NOTE(base + 2), type: 'sine', len: .12, level: .085});
+        tone(a, {freq: NOTE(base + 14), type: 'sine', at: .015, len: .08, level: .04});
+      }
+      noise(a, {freq: 3200, len: .015, level: .11, q: 2.8});
+    },
+    wallDrop: a => {
+      noise(a, {freq: 720, len: .055, level: .32, q: 1.5});
+      tone(a, {freq: 210, to: 98, type: 'triangle', len: .11, level: .16});
+      tone(a, {freq: 480, to: 260, type: 'sine', at: .018, len: .05, level: .065});
+    },
+    pawnJump: a => {
+      tone(a, {freq: 380, to: 660, type: 'triangle', len: .075, level: .095});
+      tone(a, {freq: 540, to: 290, type: 'triangle', at: .07, len: .07, level: .1});
+      noise(a, {freq: 1900, at: .08, len: .024, level: .18, q: 2.2});
+    },
+    hexPlace: (a, {side = 1} = {}) => {
+      const base = side === 1 ? 74 : 79;
+      noise(a, {freq: 3100, len: .02, level: .2, q: 3.0});
+      tone(a, {freq: NOTE(base), to: NOTE(base - 2), type: 'sine', len: .09, level: .1});
+      tone(a, {freq: NOTE(base + 12), type: 'triangle', at: .01, len: .055, level: .045});
+    },
+    hexSwap: a => notes(a, [74, 79, 86, 83], {type: 'sine', gap: .05, len: .16, level: .09}),
+    hintPing: a => {
+      tone(a, {freq: NOTE(83), type: 'sine', len: .14, level: .08});
+      tone(a, {freq: NOTE(90), type: 'triangle', at: .065, len: .18, level: .075});
+    },
     // Battleship naval combat
     shipPlace: a => {
       noise(a, {freq: 2100, len: .028, level: .24, q: 2.2});
@@ -402,7 +535,7 @@ export function gameSounds(win) {
     },
   };
   const THROTTLE_S = {
-    juice: .045, clack: .045, tile: .05, rail: .085,
+    juice: .045, clack: .035, cushion: .045, tile: .05, rail: .085, ledKey: .025, cubeTurn: .035, ledPulse: .025, woodSlide: .04, hexPlace: .03,
     coin: .028, bounce: .025, brick: .028, pop: .025, merge: .03, chime: .025, flipDisc: .03, deal: .03, chip: .03,
     reel: .03, pencil: .025, tap: .025, connect: .03, select: .025, shoot: .075, xp: .04, brickHit: .026, brickBreak: .035,
   };

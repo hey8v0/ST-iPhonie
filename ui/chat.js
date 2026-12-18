@@ -9,7 +9,7 @@ import {saveFile, downloadAction, shareFile, canShareFiles} from '../download.js
 import {momentsPanel, momentsNew, momentsSeen} from './moments.js';
 import {PROFILE_STATUS, BUBBLES, FRAMES, BACKGROUNDS, contactStatus, statusText} from '../core/chat.js';
 import {builtinAvatarById, releaseBuiltinAvatar} from '../core/builtin-avatars.js';
-import {BOARDS, BOARD_TYPES, cellsOf, cellName, chessStateOf} from '../core/board.js';
+import {BOARDS, BOARD_TYPES, cellsOf, cellName, chessStateOf, CHAT_MM_COLORS, quoridorStateOf, quoridorLegalMoves, quoridorCanWall, randomMMCode, formatMMCode} from '../core/board.js';
 import {legalMoves as chessLegalMoves, chessPieceSVG, pieceColor, sqToAlg, findKing, pieceNameCN} from '../core/chess.js';
 import {NARRATOR} from '../core/narration.js';
 import {wornSet} from '../core/bubble-css.js';
@@ -84,7 +84,8 @@ export function chatApp(ctx) {
   let hits = null, hitTimer = 0, hitTurn = 0, jump = null, knownThreads = [], listEmpty = false;
   let mode = 'list', tab = 'msgs', search = '', searching = false, profileOf = '', threadId = null, thread = null, selecting = null, pickFor = 'bring', contactDraft = null, epoch = 0, stick = false;
   let unreadTotal = 0, freshMoments = 0;
-  let panel = null, quote = null, chessPick = null;
+  let panel = null, quote = null, chessPick = null, quoridorTool = 'move';
+  const mmDrafts = new Map();
   let dockBoard = {thread: null, mid: null, open: false};
   const distanceFromEnd = list => list.scrollHeight - list.scrollTop - list.clientHeight;
   let sizedList = null, listHeight = 0;
@@ -1174,7 +1175,7 @@ export function chatApp(ctx) {
   }
   /** at: a message to show in it (from a search), not the latest. */
   function open(id, at = null) {
-    if (id !== threadId) { recordingSheet?.close(); stopRecordingPlayback(); dockBoard = {thread: id, mid: null, open: false}; chessPick = null; }
+    if (id !== threadId) { recordingSheet?.close(); stopRecordingPlayback(); dockBoard = {thread: id, mid: null, open: false}; chessPick = null; quoridorTool = 'move'; }
     threadId = id; mode = 'thread'; selecting = null; stick = !at; jump = at; panel = null; quote = null; drawn.thread = null;
     return render();
   }
@@ -1372,12 +1373,18 @@ export function chatApp(ctx) {
   const rollDice = () => post([{from: 'me', kind: 'dice', text: String(1 + Math.floor(Math.random() * 6))}]);
 
   function boardIconName(type) {
-    return type === 'chess' ? 'crown' : type === 'ttt' ? 'grid' : 'board';
+    if (type === 'chess') return 'crown';
+    if (type === 'ttt' || type === 'infinitettt') return 'grid';
+    if (type === 'mastermind') return 'arcmastermind';
+    if (type === 'quoridor') return 'arcquoridor';
+    if (type === 'hex') return 'archex';
+    return 'board';
   }
   function boardShortState(g) {
     if (g.winner === 'draw') return '平局';
     if (g.resigned) return g.resigned === 'me' ? '你认输' : '对方认输';
     if (g.winner) return g.winner === 'me' ? '你赢了' : '对方赢';
+    if (g.type === 'mastermind') return g.first === 'me' ? `猜 ${g.moves.length}/7` : `TA猜 ${g.moves.length}/7`;
     if (g.turn === 'me') return g.inCheck ? '被将军' : '轮到你';
     return '在想…';
   }
@@ -1439,14 +1446,133 @@ export function chatApp(ctx) {
           + `<div class="board-grid" style="--n:8" role="group" aria-label="国际象棋棋盘">${squares.join('')}</div>`
           + `<span class="cg-foot"><span>${esc(state)}${dock && g.lastMove?.san ? ` · ${esc(g.lastMove.san)}` : ''}</span><span class="cg-foot-acts">${!dock && g.open ? btn('board-dock-open', '置顶下棋', 'text-button', mid) : ''}${g.open ? btn('board-resign', '认输', 'text-button', mid) : btn('board-again', '再来一局', 'text-button', mid)}</span></span></div>`;
       }
+      if (g.type === 'connect4') {
+        const cells = cellsOf(g), last = g.moves.at(-1)?.at, line = new Set(g.line || []), legalCols = new Set(g.legalCols || []);
+        const mark = who => who === g.first ? 'x' : 'o';
+        const state = g.winner === 'draw' ? '平局' : g.resigned ? `${g.resigned === 'me' ? '你' : name(g.resigned)}认输了` : g.winner ? (g.winner === 'me' ? '你赢了' : `${name(g.winner)}赢了`) : g.turn === 'me' ? '轮到你落子' : `${name(g.them)}在想……`;
+        const gridHTML = cells.map((who, i) => {
+          const c = i % 7, canDrop = mine && legalCols.has(c);
+          return `<button type="button" class="board-cell c4-sq" data-action="c4-col" ${mid} data-col="${c}"${who ? ` data-mark="${mark(who)}"` : ''}${i === last ? ' data-last' : ''}${line.has(i) ? ' data-win' : ''} aria-label="第 ${c + 1} 列${who ? ' ' + esc(who === 'me' ? '你的子' : name(who) + '的子') : ''}"${canDrop ? '' : ' disabled'}></button>`;
+        }).join('');
+        return `<div class="cg-card game-board${dock ? ' is-docked' : ''}" data-board="connect4">${dock ? '' : `<span class="game-kind">${icon('board')}四子棋<em class="board-meta">${g.first === 'me' ? '你执红先手' : '你执黄后手'}</em></span>`}`
+          + `<div class="board-grid c4-chat-grid" role="group" aria-label="四子棋棋盘">${gridHTML}</div>`
+          + `<span class="cg-foot"><span>${esc(state)}</span><span class="cg-foot-acts">${!dock && g.open ? btn('board-dock-open', '置顶下棋', 'text-button', mid) : ''}${g.open ? btn('board-resign', '认输', 'text-button', mid) : btn('board-again', '再来一局', 'text-button', mid)}</span></span></div>`;
+      }
+      if (g.type === 'hex') {
+        const n = BOARDS.hex.size, cells = cellsOf(g), last = g.moves.at(-1)?.at, line = new Set(g.line || []);
+        const state = g.resigned ? `${g.resigned === 'me' ? '你' : name(g.resigned)}认输了` : g.winner ? (g.winner === 'me' ? '你赢了' : `${name(g.winner)}赢了`) : g.turn === 'me' ? (g.first === 'me' ? '轮到你（红·上下）' : '轮到你（蓝·左右）') : `${name(g.them)}在想……`;
+        const R = 16, W_H = Math.sqrt(3) * R, H_S = 1.5 * R, px = 20, py = 18;
+        const pos = (r, c) => ({x: px + (c + r * 0.5) * W_H + W_H / 2, y: py + r * H_S + R});
+        const vbW = Math.ceil(px * 2 + (n + (n - 1) * 0.5) * W_H), vbH = Math.ceil(py * 2 + (n - 1) * H_S + R * 2);
+        const poly = (cx, cy, rad) => Array.from({length: 6}, (_, k) => {
+          const a = (Math.PI / 180) * (60 * k - 30);
+          return `${(cx + rad * Math.cos(a)).toFixed(1)},${(cy + rad * Math.sin(a)).toFixed(1)}`;
+        }).join(' ');
+        const tl = pos(0, 0), tr = pos(0, n - 1), bl = pos(n - 1, 0), br = pos(n - 1, n - 1);
+        const parts = [
+          `<line x1="${(tl.x - R * 0.7).toFixed(1)}" y1="${(tl.y - R * 1.15).toFixed(1)}" x2="${(tr.x + R * 0.5).toFixed(1)}" y2="${(tr.y - R * 1.15).toFixed(1)}" class="chx-edge-r"/>`,
+          `<line x1="${(bl.x - R * 0.5).toFixed(1)}" y1="${(bl.y + R * 1.15).toFixed(1)}" x2="${(br.x + R * 0.7).toFixed(1)}" y2="${(br.y + R * 1.15).toFixed(1)}" class="chx-edge-r"/>`,
+          `<line x1="${(tl.x - R * 1.1).toFixed(1)}" y1="${(tl.y - R * 0.4).toFixed(1)}" x2="${(bl.x - R * 1.1).toFixed(1)}" y2="${(bl.y + R * 0.5).toFixed(1)}" class="chx-edge-b"/>`,
+          `<line x1="${(tr.x + R * 1.1).toFixed(1)}" y1="${(tr.y - R * 0.5).toFixed(1)}" x2="${(br.x + R * 1.1).toFixed(1)}" y2="${(br.y + R * 0.4).toFixed(1)}" class="chx-edge-b"/>`,
+        ];
+        for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+          const i = r * n + c, who = cells[i], {x, y} = pos(r, c);
+          const canTap = mine && !who, isWin = line.has(i);
+          parts.push(`<polygon points="${poly(x, y, R - 1.1)}" class="chx-cell${canTap ? ' is-open' : ''}${isWin ? ' is-win' : ''}"${canTap ? ` data-action="board-cell" ${mid} data-at="${i}"` : ''} role="button" aria-label="${cellName(i, n)}"/>`);
+          if (who) {
+            const pCls = who === g.first ? 'is-r' : 'is-b';
+            parts.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(R * 0.56).toFixed(1)}" class="chx-stone ${pCls}${isWin ? ' is-win' : ''}"/>`);
+            if (i === last) parts.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3" class="chx-last"/>`);
+          }
+        }
+        return `<div class="cg-card game-board${dock ? ' is-docked' : ''}" data-board="hex">${dock ? '' : `<span class="game-kind">${icon('archex')}蜂巢连棋<em class="board-meta">${g.first === 'me' ? '红·上下' : '蓝·左右'}</em></span>`}`
+          + `<div class="board-grid chx-wrap"><svg class="chx-svg" viewBox="0 0 ${vbW} ${vbH}" role="group" aria-label="蜂巢连棋棋盘">${parts.join('')}</svg></div>`
+          + `<span class="cg-foot"><span>${esc(state)}</span><span class="cg-foot-acts">${!dock && g.open ? btn('board-dock-open', '置顶下棋', 'text-button', mid) : ''}${g.open ? btn('board-resign', '认输', 'text-button', mid) : btn('board-again', '再来一局', 'text-button', mid)}</span></span></div>`;
+      }
+      if (g.type === 'quoridor') {
+        const st = g.qState || quoridorStateOf(g), n = st.size;
+        const mySide = g.first === 'me' ? 1 : 2, myWalls = mySide === 1 ? st.p1.walls : st.p2.walls;
+        const legal = mine ? quoridorLegalMoves(st, mySide) : [];
+        const legalSet = new Set(legal.map(x => `${x.r},${x.c}`));
+        const state = g.resigned ? `${g.resigned === 'me' ? '你' : name(g.resigned)}认输了` : g.winner ? (g.winner === 'me' ? '你赢了' : `${name(g.winner)}赢了`) : g.turn === 'me' ? (mySide === 1 ? '轮到你（向上冲线）' : '轮到你（向下冲线）') : `${name(g.them)}在想……`;
+        const CELL = 32, GAP = 8, PAD = 10, STEP = CELL + GAP, W = PAD * 2 + n * CELL + (n - 1) * GAP;
+        const parts = [
+          `<rect x="${PAD}" y="2" width="${W - PAD * 2}" height="5" rx="2.5" class="cqr-g1"/>`,
+          `<rect x="${PAD}" y="${W - 7}" width="${W - PAD * 2}" height="5" rx="2.5" class="cqr-g2"/>`,
+        ];
+        for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) {
+          const x = PAD + c * STEP, y = PAD + r * STEP;
+          const isLeg = mine && quoridorTool === 'move' && legalSet.has(`${r},${c}`);
+          const act = cellName(r * n + c, n);
+          parts.push(`<rect x="${x}" y="${y}" width="${CELL}" height="${CELL}" rx="5" class="cqr-cell${r === 0 ? ' is-g1' : r === n - 1 ? ' is-g2' : ''}${isLeg ? ' is-leg' : ''}"${isLeg ? ` data-action="qr-act" ${mid} data-act="${act}"` : ''}/>`);
+          if (isLeg) parts.push(`<circle cx="${x + CELL / 2}" cy="${y + CELL / 2}" r="5.5" class="cqr-dot"/>`);
+        }
+        for (const w of st.walls) {
+          const [o, rc] = w.split(':'), [wr, wc] = rc.split(',').map(Number);
+          if (o === 'H') parts.push(`<rect x="${PAD + wc * STEP}" y="${PAD + wr * STEP + CELL + 1}" width="${CELL * 2 + GAP}" height="${GAP - 2}" rx="3" class="cqr-wall"/>`);
+          else parts.push(`<rect x="${PAD + wc * STEP + CELL + 1}" y="${PAD + wr * STEP}" width="${GAP - 2}" height="${CELL * 2 + GAP}" rx="3" class="cqr-wall"/>`);
+        }
+        if (mine && (quoridorTool === 'H' || quoridorTool === 'V') && myWalls > 0) {
+          for (let r = 0; r < n - 1; r++) for (let c = 0; c < n - 1; c++) {
+            if (!quoridorCanWall(st, quoridorTool, r, c, mySide)) continue;
+            const cx = PAD + c * STEP + CELL + GAP / 2, cy = PAD + r * STEP + CELL + GAP / 2;
+            const act = `${quoridorTool}:${'ABCDEFG'[r]}${c + 1}`;
+            parts.push(`<circle cx="${cx}" cy="${cy}" r="11" class="cqr-jhit" data-action="qr-act" ${mid} data-act="${act}"/>`);
+            parts.push(`<circle cx="${cx}" cy="${cy}" r="3.6" class="cqr-jdot"/>`);
+          }
+        }
+        const p1x = PAD + st.p1.c * STEP + CELL / 2, p1y = PAD + st.p1.r * STEP + CELL / 2;
+        const p2x = PAD + st.p2.c * STEP + CELL / 2, p2y = PAD + st.p2.r * STEP + CELL / 2;
+        parts.push(`<circle cx="${p2x}" cy="${p2y}" r="11" class="cqr-p2"/>`);
+        parts.push(`<circle cx="${p1x}" cy="${p1y}" r="11" class="cqr-p1"/>`);
+        const toolBar = mine
+          ? `<div class="cqr-tools"><button type="button" data-action="qr-tool" data-tool="move" aria-pressed="${quoridorTool === 'move'}">走子</button><button type="button" data-action="qr-tool" data-tool="H" aria-pressed="${quoridorTool === 'H'}"${myWalls <= 0 ? ' disabled' : ''}>横墙(${myWalls})</button><button type="button" data-action="qr-tool" data-tool="V" aria-pressed="${quoridorTool === 'V'}"${myWalls <= 0 ? ' disabled' : ''}>竖墙</button></div>`
+          : '';
+        return `<div class="cg-card game-board${dock ? ' is-docked' : ''}" data-board="quoridor">${dock ? '' : `<span class="game-kind">${icon('arcquoridor')}步步为营<em class="board-meta">墙 ${st.p1.walls}:${st.p2.walls}</em></span>`}`
+          + `<div class="board-grid cqr-wrap"><svg class="cqr-svg" viewBox="0 0 ${W} ${W}" role="group" aria-label="步步为营 7×7 棋盘">${parts.join('')}</svg></div>${toolBar}`
+          + `<span class="cg-foot"><span>${esc(state)}</span><span class="cg-foot-acts">${!dock && g.open ? btn('board-dock-open', '置顶下棋', 'text-button', mid) : ''}${g.open ? btn('board-resign', '认输', 'text-button', mid) : btn('board-again', '再来一局', 'text-button', mid)}</span></span></div>`;
+      }
+      if (g.type === 'mastermind') {
+        const meGuessing = g.first === 'me';
+        const showSecret = !g.open || !meGuessing;
+        const draft = mmDrafts.get(m.id) || [-1, -1, -1, -1];
+        const peg = (cid, {secretHidden = false, pos = -1} = {}) => {
+          const col = cid >= 0 ? CHAT_MM_COLORS[cid] : null;
+          const st = col ? ` style="--cmm-c:${col.hex};--cmm-g:${col.glow}"` : '';
+          const inner = secretHidden ? '?' : col ? col.sym : '';
+          if (pos >= 0) return `<button type="button" class="cmm-peg${col ? ' is-lit' : ''}" data-action="cmm-slot" ${mid} data-pos="${pos}"${st}>${inner}</button>`;
+          return `<span class="cmm-peg${col ? ' is-lit' : ''}${secretHidden ? ' is-sec' : ''}"${st}>${inner}</span>`;
+        };
+        const clues = (ex, mi) => `<span class="cmm-clues">${Array.from({length: 4}, (_, k) => `<i class="${k < ex ? 'is-ex' : k < ex + mi ? 'is-mi' : ''}"></i>`).join('')}</span>`;
+        const secRow = `<div class="cmm-sec"><span>${showSecret ? (meGuessing ? '密码揭晓' : '你的密码') : `${esc(name(g.them))}藏着`}</span><div class="cmm-pegs">${Array.from({length: 4}, (_, k) => peg(showSecret ? g.secret[k] : -1, {secretHidden: !showSecret})).join('')}</div></div>`;
+        const rows = [];
+        for (let r = 0; r < 7; r++) {
+          const past = g.moves[r];
+          const isCur = mine && meGuessing && r === g.moves.length;
+          const pHtml = Array.from({length: 4}, (_, c) => past ? peg(past.code[c]) : isCur ? peg(draft[c], {pos: c}) : peg(-1)).join('');
+          rows.push(`<div class="cmm-row${isCur ? ' is-cur' : ''}"><div class="cmm-pegs">${pHtml}</div>${past ? clues(past.exact, past.misplaced) : clues(0, 0)}</div>`);
+        }
+        const palette = mine && meGuessing
+          ? `<div class="cmm-pal">${CHAT_MM_COLORS.map(c => `<button type="button" class="cmm-sw${draft.includes(c.id) ? ' is-used' : ''}" data-action="cmm-pick" ${mid} data-col="${c.id}" style="--cmm-c:${c.hex};--cmm-g:${c.glow}">${c.name}</button>`).join('')}<button type="button" class="cmm-sw cmm-clr" data-action="cmm-clear" ${mid}>清</button><button type="button" class="cmm-go" data-action="cmm-submit" ${mid}${draft.every(v => v >= 0) ? '' : ' disabled'}>确认</button></div>`
+          : '';
+        const state = g.resigned ? `${g.resigned === 'me' ? '你' : name(g.resigned)}认输了`
+          : g.winner ? (g.winner === 'me' ? (meGuessing ? `你 ${g.moves.length} 步破译了！` : `你守住了密码！`) : (meGuessing ? `${name(g.them)}守住了密码` : `${name(g.them)} ${g.moves.length} 步破译了！`))
+          : meGuessing ? (dock ? `第 ${g.moves.length + 1}/7 次 · 绿=全对 白=位错` : `第 ${g.moves.length + 1}/7 次`) : `等 ${name(g.them)} 破译 (${g.moves.length}/7)`;
+        const askBtn = g.open && !meGuessing && !typing() ? btn('cmm-ask', '让TA猜', 'text-button', mid) : '';
+        return `<div class="cg-card game-board${dock ? ' is-docked' : ''}" data-board="mastermind">${dock ? '' : `<span class="game-kind">${icon('arcmastermind')}超级密码机<em class="board-meta">${g.moves.length}/7</em></span>`}`
+          + `<div class="cmm-body">${secRow}<div class="cmm-rows">${rows.join('')}</div>${palette}</div>`
+          + `<span class="cg-foot"><span>${esc(state)}</span><span class="cg-foot-acts">${askBtn}${!dock && g.open ? btn('board-dock-open', '置顶玩', 'text-button', mid) : ''}${g.open ? btn('board-resign', '认输', 'text-button', mid) : btn('board-again', '再来一局', 'text-button', mid)}</span></span></div>`;
+      }
       const size = BOARDS[g.type].size, cells = cellsOf(g), last = g.moves.at(-1)?.at, line = new Set(g.line || []), mark = who => who === g.first ? 'x' : 'o';
       const legalSet = g.type === 'reversi' ? new Set(g.legal || []) : null;
+      const fadingSet = g.type === 'infinitettt' && g.fading ? new Set([g.fading.me, g.fading[g.them]].filter(x => x >= 0)) : null;
       const state = g.winner === 'draw' ? '平局' : g.resigned ? `${g.resigned === 'me' ? '你' : name(g.resigned)}认输了` : g.winner ? (g.winner === 'me' ? '你赢了' : `${name(g.winner)}赢了`) : g.turn === 'me' ? '轮到你了' : `${name(g.them)}在想……`;
-      const meta = g.type === 'reversi' && g.counts ? `你 ${g.counts.me} : ${g.counts.them} ${name(g.them)}` : '';
+      const meta = g.type === 'reversi' && g.counts ? `你 ${g.counts.me} : ${g.counts.them} ${name(g.them)}` : g.type === 'infinitettt' ? '每人限3子' : '';
       return `<div class="cg-card game-board${dock ? ' is-docked' : ''}" data-board="${esc(g.type)}">${dock ? '' : `<span class="game-kind">${icon(boardIconName(g.type))}${BOARDS[g.type].name}${meta ? `<em class="board-meta">${esc(meta)}</em>` : ''}</span>`}`
         + `<div class="board-grid" style="--n:${size}" role="group" aria-label="${BOARDS[g.type].name}的棋盘">${cells.map((who, i) => {
           const canTap = mine && (legalSet ? legalSet.has(i) : !who);
-          return `<button type="button" class="board-cell" data-action="board-cell" ${mid} data-at="${i}"${who ? ` data-mark="${mark(who)}"` : ''}${legalSet && canTap ? ' data-legal' : ''}${i === last ? ' data-last' : ''}${line.has(i) ? ' data-win' : ''} aria-label="${cellName(i, size)}${who ? ' ' + esc(who === 'me' ? '你的' : name(who) + '的') : ''}"${canTap ? '' : ' disabled'}></button>`;
+          const fading = fadingSet?.has(i);
+          return `<button type="button" class="board-cell" data-action="board-cell" ${mid} data-at="${i}"${who ? ` data-mark="${mark(who)}"` : ''}${legalSet && canTap ? ' data-legal' : ''}${fading ? ' data-fading' : ''}${i === last ? ' data-last' : ''}${line.has(i) ? ' data-win' : ''} aria-label="${cellName(i, size)}${who ? ' ' + esc(who === 'me' ? '你的' : name(who) + '的') : ''}${fading ? ' 将消' : ''}"${canTap ? '' : ' disabled'}>${fading ? '<em class="ittt-tag">将消</em>' : ''}</button>`;
         }).join('')}</div>`
         + `<span class="cg-foot"><span>${esc(state)}${dock && meta ? ` · ${esc(meta)}` : ''}</span><span class="cg-foot-acts">${!dock && g.open ? btn('board-dock-open', '置顶下棋', 'text-button', mid) : ''}${g.open ? btn('board-resign', '认输', 'text-button', mid) : btn('board-again', '再来一局', 'text-button', mid)}</span></span></div>`;
     }
@@ -1548,17 +1674,31 @@ export function chatApp(ctx) {
     });
   }
 
-  /** 小游戏对战 (0.9.35+): 国际象棋, 黑白棋, 五子棋 or 井字棋 with the one of this private chat, and who goes first. */
+  /** 小游戏对战 (0.9.35+): 9 two-player games in private chat with the contact, and who goes first. */
   function playSheet() {
     if (thread?.type !== 'dm') return;
     const them = thread.members[0];
     let first = 'me';
     const d = sheet('小游戏', `<div class="segmented" role="group" aria-label="谁先下">${[['me', '我先'], ['them', `${shown(them)}先`]].map(([k, t]) => `<button type="button" data-play-first="${k}" aria-pressed="${k === first}">${esc(t)}</button>`).join('')}</div>
       <div class="pick-list game-pick">
+      <button type="button" class="list-row" data-action="p-mastermind">${icon('arcmastermind')}<span><strong>超级密码机</strong><small>6色4位 LED 破译 · 猜 TA 密码或让 TA 猜你设的</small></span></button>
+      <button type="button" class="list-row" data-action="p-quoridor">${icon('arcquoridor')}<span><strong>步步为营</strong><small>7×7 筑墙迷宫竞速，每人 5 面木墙</small></span></button>
+      <button type="button" class="list-row" data-action="p-hex">${icon('archex')}<span><strong>蜂巢连棋</strong><small>7×7 六边形连通博弈，绝无平局</small></span></button>
+      <button type="button" class="list-row" data-action="p-connect4">${icon('board')}<span><strong>四子棋</strong><small>6×7 重力落子，四子连线即胜</small></span></button>
+      <button type="button" class="list-row" data-action="p-infinitettt">${icon('grid')}<span><strong>无限三子棋</strong><small>每人限留 3 颗子，永不平局</small></span></button>
       <button type="button" class="list-row" data-action="p-chess">${icon('crown')}<span><strong>国际象棋</strong><small>标准 8×8 棋盘，完整规则对弈</small></span></button>
       <button type="button" class="list-row" data-action="p-reversi">${icon('board')}<span><strong>黑白棋</strong><small>夹住对方棋子翻转，终局子多者胜</small></span></button>
       <button type="button" class="list-row" data-action="p-gomoku">${icon('board')}<span><strong>五子棋</strong><small>九路棋盘，五个连成一线就赢</small></span></button>
       <button type="button" class="list-row" data-action="p-ttt">${icon('grid')}<span><strong>井字棋</strong><small>三个连成一线就赢</small></span></button></div>`, {
+      'p-mastermind': async () => {
+        d.close();
+        if (first === 'me') await startBoard('mastermind', 'me', {secret: randomMMCode()});
+        else mastermindSecretSheet(them);
+      },
+      'p-quoridor': async () => { d.close(); await startBoard('quoridor', first === 'me' ? 'me' : them); },
+      'p-hex': async () => { d.close(); await startBoard('hex', first === 'me' ? 'me' : them); },
+      'p-connect4': async () => { d.close(); await startBoard('connect4', first === 'me' ? 'me' : them); },
+      'p-infinitettt': async () => { d.close(); await startBoard('infinitettt', first === 'me' ? 'me' : them); },
       'p-chess': async () => { d.close(); await startBoard('chess', first === 'me' ? 'me' : them); },
       'p-reversi': async () => { d.close(); await startBoard('reversi', first === 'me' ? 'me' : them); },
       'p-gomoku': async () => { d.close(); await startBoard('gomoku', first === 'me' ? 'me' : them); },
@@ -1571,12 +1711,44 @@ export function chatApp(ctx) {
       for (const x of d.body.querySelectorAll('[data-play-first]')) x.setAttribute('aria-pressed', String(x === b));
     });
   }
-  async function startBoard(type, first) {
+  function mastermindSecretSheet(them) {
+    let pick = [-1, -1, -1, -1];
+    const renderBody = () => `<p class="help-copy">挑 4 种不重复颜色作为秘密密码，让 ${esc(shown(them))} 在 7 次内破译！</p>
+      <div class="cmm-setup-slots">${pick.map((cid, i) => {
+        const col = cid >= 0 ? CHAT_MM_COLORS[cid] : null;
+        return `<button type="button" class="cmm-peg${col ? ' is-lit' : ''}" data-ms-slot="${i}"${col ? ` style="--cmm-c:${col.hex};--cmm-g:${col.glow}"` : ''}>${col ? col.sym : i + 1}</button>`;
+      }).join('')}</div>
+      <div class="cmm-pal">${CHAT_MM_COLORS.map(c => `<button type="button" class="cmm-sw${pick.includes(c.id) ? ' is-used' : ''}" data-ms-col="${c.id}" style="--cmm-c:${c.hex};--cmm-g:${c.glow}">${c.name}</button>`).join('')}<button type="button" class="cmm-sw cmm-clr" data-ms-rand="1">随机</button></div>
+      <div class="actions">${btn('ms-go', '锁定并开始', 'primary', pick.every(v => v >= 0) ? '' : 'disabled')}</div>`;
+    const d = sheet('设定密码', renderBody(), {
+      'ms-go': async () => {
+        if (!pick.every(v => v >= 0)) return;
+        d.close();
+        await startBoard('mastermind', them, {secret: pick.slice()});
+      }
+    });
+    d.body.addEventListener('click', e => {
+      const cBtn = e.target.closest('[data-ms-col]');
+      if (cBtn) {
+        const cid = Number(cBtn.dataset.msCol);
+        const dup = pick.indexOf(cid);
+        if (dup >= 0) pick[dup] = -1;
+        else { const empty = pick.indexOf(-1); if (empty >= 0) pick[empty] = cid; }
+        d.body.innerHTML = renderBody();
+        return;
+      }
+      const sBtn = e.target.closest('[data-ms-slot]');
+      if (sBtn) { pick[Number(sBtn.dataset.msSlot)] = -1; d.body.innerHTML = renderBody(); return; }
+      if (e.target.closest('[data-ms-rand]')) { pick = randomMMCode(); d.body.innerHTML = renderBody(); }
+    });
+  }
+  async function startBoard(type, first, extra = {}) {
     if (thread?.type !== 'dm') return;
     chessPick = null;
+    quoridorTool = 'move';
     const tid = threadId;
     let createdId = null;
-    await post([{from: 'me', kind: 'game', game: {type, them: thread.members[0], first, moves: []}}], {
+    await post([{from: 'me', kind: 'game', game: {type, them: thread.members[0], first, moves: [], ...extra}}], {
       save: async (id, items) => {
         const saved = await api.appendChat(id, items, {read: true});
         const added = saved?.messages?.findLast?.(m => m.kind === 'game' && m.game?.type === type);
@@ -2693,6 +2865,67 @@ export function chatApp(ctx) {
         requestReply();
         break;
       }
+      case 'c4-col': {
+        const m = find(), g = m?.game, col = Number(el.dataset.col);
+        if (!g?.open || g.type !== 'connect4' || g.turn !== 'me' || typing()) break;
+        if (!(g.legalCols || []).includes(col)) break;
+        await api.updateChatMessage(threadId, m.id, {game: {moves: [...g.moves, {by: 'me', col}]}});
+        requestReply();
+        break;
+      }
+      case 'qr-tool': {
+        quoridorTool = el.dataset.tool || 'move';
+        render();
+        break;
+      }
+      case 'qr-act': {
+        const m = find(), g = m?.game, act = String(el.dataset.act || '').trim();
+        if (!g?.open || g.type !== 'quoridor' || g.turn !== 'me' || typing() || !act) break;
+        quoridorTool = 'move';
+        await api.updateChatMessage(threadId, m.id, {game: {moves: [...g.moves, {by: 'me', act}]}});
+        requestReply();
+        break;
+      }
+      case 'cmm-pick': {
+        const m = find(), g = m?.game, col = Number(el.dataset.col);
+        if (!g?.open || g.type !== 'mastermind' || g.first !== 'me' || typing()) break;
+        const cur = (mmDrafts.get(m.id) || [-1, -1, -1, -1]).slice();
+        const dup = cur.indexOf(col);
+        if (dup >= 0) cur[dup] = -1;
+        else { const emp = cur.indexOf(-1); if (emp >= 0) cur[emp] = col; }
+        mmDrafts.set(m.id, cur);
+        render();
+        break;
+      }
+      case 'cmm-slot': {
+        const m = find(), g = m?.game, pos = Number(el.dataset.pos);
+        if (!g?.open || g.type !== 'mastermind' || g.first !== 'me' || typing()) break;
+        const cur = (mmDrafts.get(m.id) || [-1, -1, -1, -1]).slice();
+        if (pos >= 0 && pos < 4) cur[pos] = -1;
+        mmDrafts.set(m.id, cur);
+        render();
+        break;
+      }
+      case 'cmm-clear': {
+        const m = find();
+        if (m) { mmDrafts.set(m.id, [-1, -1, -1, -1]); render(); }
+        break;
+      }
+      case 'cmm-submit': {
+        const m = find(), g = m?.game;
+        if (!g?.open || g.type !== 'mastermind' || g.first !== 'me' || typing()) break;
+        const cur = mmDrafts.get(m.id) || [-1, -1, -1, -1];
+        if (!cur.every(v => v >= 0) || new Set(cur).size !== 4) break;
+        mmDrafts.delete(m.id);
+        await api.updateChatMessage(threadId, m.id, {game: {moves: [...g.moves, {by: 'me', code: cur}]}});
+        requestReply();
+        break;
+      }
+      case 'cmm-ask': {
+        const m = find(), g = m?.game;
+        if (g?.open && g.type === 'mastermind' && g.turn === g.them && !typing()) requestReply();
+        break;
+      }
       case 'chess-sq': {
         const m = find(), g = m?.game, sq = Number(el.dataset.sq);
         if (!g?.open || g.type !== 'chess' || g.turn !== 'me' || typing()) break;
@@ -2756,7 +2989,18 @@ export function chatApp(ctx) {
         break;
       }
       case 'board-resign': { const m = find(); if (m?.game?.open && await ctx.confirm('认输？', '这一盘算你输。')) { chessPick = null; await api.updateChatMessage(threadId, m.id, {game: {resigned: 'me'}}); requestReply(); } break; }
-      case 'board-again': { const g = find()?.game; if (g && BOARD_TYPES.includes(g.type)) await startBoard(g.type, g.first === 'me' ? g.them : 'me'); break; }
+      case 'board-again': {
+        const g = find()?.game;
+        if (!g || !BOARD_TYPES.includes(g.type)) break;
+        const nextFirst = g.first === 'me' ? g.them : 'me';
+        if (g.type === 'mastermind') {
+          if (nextFirst === 'me') await startBoard('mastermind', 'me', {secret: randomMMCode()});
+          else mastermindSecretSheet(g.them);
+        } else {
+          await startBoard(g.type, nextFirst);
+        }
+        break;
+      }
       case 'post-open': { const m = find(); if (m?.post?.id) ctx.openForumPost?.(m.post.id); else if (m) messageMenu(m); break; }
       case 'outfit-open': { const m = find(); if (m) outfitSheet(m); break; }
       case 'web-open': { const m = find(); if (m) webSheet(m); break; }

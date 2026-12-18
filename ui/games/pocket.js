@@ -4,7 +4,7 @@ const ball=(x,y,id)=>({x,y,id,vx:0,vy:0});
 function start(){
   const balls=[ball(170,308,0)];
   for(let i=0;i<4;i++)for(let j=0;j<=i;j++)balls.push(ball(170+(j-i/2)*21,160-i*18.2,balls.length));
-  return {balls,sinking:[],score:0,phase:'aim',turn:0,points:[0,0],msg:'向后拉杆，瞄准幽灵球击球',count:0,streak:0};
+  return {balls,sinking:[],score:0,phase:'aim',turn:0,points:[0,0],msg:'向后拉杆，瞄准幽灵球击球',count:0,streak:0,guide:true};
 }
 export function collide(a,b){
   const d=dist(a,b);if(!d||d>=20)return;
@@ -15,29 +15,74 @@ export function collide(a,b){
   const v=.98*rel;
   a.vx-=x*v;a.vy-=y*v;b.vx+=x*v;b.vy+=y*v;return rel;
 }
-// Raycast for exact ghost-ball collision (rail or first object ball!)
-function traceAim(cue,others,angle){
-  const dx=Math.cos(angle),dy=Math.sin(angle);
-  let bestT=420,hitBall=null,wallNormal=null;
-  if(dx<-1e-4){const t=(38-cue.x)/dx;if(t>0&&t<bestT){bestT=t;wallNormal={x:1,y:0};}}
-  if(dx>1e-4){const t=(302-cue.x)/dx;if(t>0&&t<bestT){bestT=t;wallNormal={x:-1,y:0};}}
-  if(dy<-1e-4){const t=(68-cue.y)/dy;if(t>0&&t<bestT){bestT=t;wallNormal={x:0,y:1};}}
-  if(dy>1e-4){const t=(380-cue.y)/dy;if(t>0&&t<bestT){bestT=t;wallNormal={x:0,y:-1};}}
-  for(const o of others){
-    if(o.dead)continue;
-    const fx=o.x-cue.x,fy=o.y-cue.y,proj=fx*dx+fy*dy;
-    if(proj<=0)continue;
-    const perp2=fx*fx+fy*fy-proj*proj;
-    if(perp2>=400)continue;
-    const t=proj-Math.sqrt(400-perp2);
-    if(t>0&&t<bestT){bestT=t;hitBall=o;wallNormal=null;}
+// Raycast from `origin` along unit vector (dx, dy) against pockets, inner rails, and remaining balls.
+function traceRay(origin, others, dx, dy, maxDist = 420) {
+  let bestT = maxDist, hitBall = null, wallNormal = null, hitPocket = null;
+  if (dx < -1e-4) { const t = (38 - origin.x) / dx; if (t > 0 && t < bestT) { bestT = t; wallNormal = {x: 1, y: 0}; } }
+  if (dx > 1e-4) { const t = (302 - origin.x) / dx; if (t > 0 && t < bestT) { bestT = t; wallNormal = {x: -1, y: 0}; } }
+  if (dy < -1e-4) { const t = (68 - origin.y) / dy; if (t > 0 && t < bestT) { bestT = t; wallNormal = {x: 0, y: 1}; } }
+  if (dy > 1e-4) { const t = (380 - origin.y) / dy; if (t > 0 && t < bestT) { bestT = t; wallNormal = {x: 0, y: -1}; } }
+  // Check pockets along the ray (pocket capture radius = 15, generous visual funnel = 16.5)
+  for (const pk of pockets) {
+    const fx = pk.x - origin.x, fy = pk.y - origin.y, proj = fx * dx + fy * dy;
+    if (proj <= 0 || proj > bestT + 18) continue;
+    const perp2 = fx * fx + fy * fy - proj * proj;
+    if (perp2 <= 16.5 * 16.5) {
+      const t = Math.max(0, proj - Math.sqrt(Math.max(0, 16.5 * 16.5 - perp2)));
+      if (t <= bestT + 6) { bestT = proj; hitPocket = pk; wallNormal = null; }
+    }
   }
-  const gx=cue.x+dx*bestT,gy=cue.y+dy*bestT;
-  return {gx,gy,hitBall,wallNormal,dx,dy,t:bestT};
+  for (const o of others) {
+    if (o.dead) continue;
+    const fx = o.x - origin.x, fy = o.y - origin.y, proj = fx * dx + fy * dy;
+    if (proj <= 0) continue;
+    const perp2 = fx * fx + fy * fy - proj * proj;
+    if (perp2 >= 400) continue;
+    const t = proj - Math.sqrt(400 - perp2);
+    if (t > 0 && t < bestT) { bestT = t; hitBall = o; wallNormal = null; hitPocket = null; }
+  }
+  return {gx: origin.x + dx * bestT, gy: origin.y + dy * bestT, hitBall, wallNormal, hitPocket, dx, dy, t: bestT};
+}
+
+// Full aim prediction: cue -> ghost ball + object ball trajectory (with pocket lock) or rail rebound.
+export function traceAim(cue, others, angle) {
+  const dx = Math.cos(angle), dy = Math.sin(angle);
+  const first = traceRay(cue, others, dx, dy, 420);
+  let targetTrace = null;
+  let reboundTrace = null;
+  if (first.hitBall) {
+    const ob = first.hitBall;
+    const od = dist({x: first.gx, y: first.gy}, ob) || 1;
+    const ox = (ob.x - first.gx) / od, oy = (ob.y - first.gy) / od;
+    const rest = others.filter(b => b !== ob && !b.dead);
+    targetTrace = traceRay(ob, rest, ox, oy, 260);
+  } else if (first.wallNormal) {
+    const rx = first.wallNormal.x ? -dx : dx, ry = first.wallNormal.y ? -dy : dy;
+    reboundTrace = traceRay({x: first.gx, y: first.gy}, others, rx, ry, 130);
+  }
+  return {...first, targetTrace, reboundTrace};
+}
+
+function drawDashedBeam(p, x1, y1, x2, y2, dash, gap, col, width, shadowCol = '#061a1690') {
+  const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy);
+  if (len < 3) return;
+  const ux = dx / len, uy = dy / len, step = dash + gap;
+  for (let d = 0; d < len; d += step) {
+    const d2 = Math.min(len, d + dash);
+    const ax = x1 + ux * d, ay = y1 + uy * d, bx = x1 + ux * d2, by = y1 + uy * d2;
+    if (shadowCol) p.line(ax, ay, bx, by, shadowCol, width + 2.2);
+    p.line(ax, ay, bx, by, col, width);
+  }
+}
+
+function drawArrowHead(p, tipX, tipY, ux, uy, size, col, shadowCol = '#061a16b0') {
+  const bx = tipX - ux * size, by = tipY - uy * size;
+  const px = -uy * (size * 0.62), py = ux * (size * 0.62);
+  p.poly([tipX, tipY, bx + px, by + py, bx - px, by - py], col, shadowCol);
 }
 function shot(s,a,v,f){
   const c=s.balls[0];c.vx=Math.cos(a)*v;c.vy=Math.sin(a)*v;
-  s.phase='roll';s.aim=null;s.scratch=false;s.count=0;f.sound('cue');
+  s.phase='roll';s.aim=null;s.scratch=false;s.count=0;f.sound('cue',{power:clamp((v-80)/680,.25,1.1)});
 }
 function plan(s){
   const [cue,...rest]=s.balls;
@@ -70,11 +115,19 @@ function settle(s,f){
   s.phase='aim';if(s.turn)wait(s);
 }
 export default arcade({id:'pocket',name:'迷你台球',art:'🎱',accent:'#1db09c',light:'#e9ffbf',note:'幽灵球瞄准 · 连进清台',live:true,
-  how:'在桌面任意处往反方向拉杆蓄力，松手击球。瞄准时会显示幽灵球落点与目标球折射路线。进球连杆，白球落袋扣分换手。'},{
+  how:'在桌面任意处往反方向拉杆蓄力，松手击球。球桌底边铜牌可随时开关「辅助线」切换新手瞄准或高难度无辅助挑战。进球连杆，白球落袋扣分换手。'},{
   start,moving:s=>s.phase==='roll'||(s.sinking&&s.sinking.length>0),cancel(s){s.aim=null;},
-  act(s,k,f){if(k==='cpu')shot(s,...plan(s),f);},
+  act(s,k,f){
+    if(k==='cpu')shot(s,...plan(s),f);
+    else if(k==='guide'){
+      s.guide=s.guide===false;
+      s.aim=null;
+      s.msg=s.guide?'已开启瞄准辅助线':'已关闭辅助线 · 进阶手感挑战';
+      f.sound('click',{style:'toggle-metal',on:s.guide});
+    }
+  },
   drag(s,type,pos,down,f){
-    if(s.turn||s.phase!=='aim')return;
+    if(s.turn||s.phase!=='aim'||down?.key==='guide')return;
     const a=Math.atan2(down.y-pos.y,down.x-pos.x),v=Math.min(1,dist(down,pos)/120);
     if(type==='up'&&v>.075)shot(s,a,80+680*v,f);
     else s.aim=type==='cancel'||type==='up'?null:{a,v};
@@ -95,8 +148,8 @@ export default arcade({id:'pocket',name:'迷你台球',art:'🎱',accent:'#1db09
           if(b.id){s.points[s.turn]++;s.count++;}else s.scratch=true;
           f.sound('sink');f.ring(pk.x,pk.y,b.id?gold:rose,30,.34);f.burst(pk.x,pk.y,b.id?gold:rose,b.id?'+1':'犯规',10);continue;
         }
-        if(b.x<38||b.x>302){b.vx=(b.x<38?1:-1)*Math.abs(b.vx)*.87;b.x=clamp(b.x,38,302);}
-        if(b.y<68||b.y>380){b.vy=(b.y<68?1:-1)*Math.abs(b.vy)*.87;b.y=clamp(b.y,68,380);}
+        if(b.x<38||b.x>302){const spd=Math.abs(b.vx);b.vx=(b.x<38?1:-1)*spd*.87;b.x=clamp(b.x,38,302);if(spd>42)f.sound('cushion',{force:clamp(spd/420,.25,1)});}
+        if(b.y<68||b.y>380){const spd=Math.abs(b.vy);b.vy=(b.y<68?1:-1)*spd*.87;b.y=clamp(b.y,68,380);if(spd>42)f.sound('cushion',{force:clamp(spd/420,.25,1)});}
         const v=Math.hypot(b.vx,b.vy),scale=v>3?Math.max(0,1-d*(.69+58/v)):0;
         b.vx*=scale;b.vy*=scale;
       }
@@ -104,7 +157,7 @@ export default arcade({id:'pocket',name:'迷你台球',art:'🎱',accent:'#1db09
         const a=s.balls[j],b=s.balls[k];
         if(!a.dead&&!b.dead){
           const imp=collide(a,b);
-          if(imp>33){f.sound('clack');if(imp>220){f.shake(3.4,.13);f.burst((a.x+b.x)/2,(a.y+b.y)/2,cream,'',6,'spark');}}
+          if(imp>33){f.sound('clack',{force:clamp(imp/360,.3,1.15)});if(imp>220){f.shake(3.4,.13);f.burst((a.x+b.x)/2,(a.y+b.y)/2,cream,'',6,'spark');}}
         }
       }
     }
@@ -126,45 +179,45 @@ export default arcade({id:'pocket',name:'迷你台球',art:'🎱',accent:'#1db09
     line(30,308,310,308,'#ffffff34',1);dot(170,160,3.2,'#ffffff54');
     for(let i=1;i<8;i++)for(const x of [15,325])dot(x,59+i*41,2.2,cream);
     for(const a of pockets){dot(a.x,a.y,16.5,'#c99f6c');dot(a.x,a.y,13,'#08121f');}
+    // Subtle inlaid brass nameplate toggle on the bottom mahogany rail (zero extra layout space!)
+    const guideOn=s.guide!==false;
+    box(122,391.5,96,16,'#3a2013',8,guideOn?'#e2b778a8':'#9c7a5672');
+    dot(132.5,399.5,2.7,guideOn?'#5ef2a8':'#7e6c5e');
+    txt(guideOn?'辅助线 · 开':'辅助线 · 关',175,399.8,10.2,guideOn?'#f7e4bc':'#b8a594',76);
+    p.hit('guide',114,387,112,25,guideOn?'关闭瞄准辅助线':'开启瞄准辅助线');
     // Shrinking pocket fall-in animations
     for(const q of s.sinking||[]){
       const k=q.t/.26,x=q.px+(q.x-q.px)*k,y=q.py+(q.y-q.py)*k,r=10*k;
       dot(x,y,r,q.id===8?ink:q.id?colors[q.id%6]:cream);
     }
     const c=s.balls[0];
-    if(s.aim&&!c.dead){
-      const {a,v}=s.aim,tr=traceAim(c,s.balls.slice(1),a);
-      // Dashed cue aim line up to ghost ball
-      const steps=Math.max(2,Math.floor(tr.t/9));
-      for(let j=1;j<steps;j++)dot(c.x+tr.dx*j*9,c.y+tr.dy*j*9,1.5,'#fff7dfbb');
-      // Ghost cue ball circle
-      ring(tr.gx,tr.gy,10,cream,1.6,.82);
-      if(tr.hitBall){
-        // Object ball predicted path!
-        const ob=tr.hitBall,od=dist({x:tr.gx,y:tr.gy},ob)||1;
-        const ox=(ob.x-tr.gx)/od,oy=(ob.y-tr.gy)/od;
-        line(ob.x,ob.y,ob.x+ox*76,ob.y+oy*76,gold,2.4);
-        dot(ob.x+ox*76,ob.y+oy*76,3,gold);
-        // Cue tangent deflection line
-        const dotP=tr.dx*ox+tr.dy*oy;
-        const tx=tr.dx-ox*dotP,ty=tr.dy-oy*dotP,tl=Math.hypot(tx,ty);
-        if(tl>.05)line(tr.gx,tr.gy,tr.gx+tx/tl*34,tr.gy+ty/tl*34,blue,1.6);
-      }else if(tr.wallNormal){
-        // Wall reflection vector
-        const rx=tr.wallNormal.x?-tr.dx:tr.dx,ry=tr.wallNormal.y?-tr.dy:tr.dy;
-        line(tr.gx,tr.gy,tr.gx+rx*52,tr.gy+ry*52,'#fff7df88',1.6);
+    const aimTr=s.aim&&!c.dead?traceAim(c,s.balls.slice(1),s.aim.a):null;
+    // Highlight target pocket glow underneath balls if shot is lined straight into a pocket (only when guide is ON)
+    if(guideOn&&aimTr?.targetTrace?.hitPocket){
+      const pk=aimTr.targetTrace.hitPocket;
+      glow(pk.x,pk.y,26,'#5ef2a8',.55);
+      ring(pk.x,pk.y,15.5,'#5ef2a8',2.6,.95);
+    }else if(guideOn&&aimTr?.hitPocket){
+      const pk=aimTr.hitPocket;
+      glow(pk.x,pk.y,24,rose,.5);
+      ring(pk.x,pk.y,15.5,rose,2.4,.9);
+    }
+    if(aimTr){
+      const {a,v}=s.aim;
+      if(guideOn){
+        // 1. High-contrast white dashed cue beam (cue rim -> ghost ball center)
+        const startD=Math.min(aimTr.t,11);
+        drawDashedBeam(p,c.x+aimTr.dx*startD,c.y+aimTr.dy*startD,aimTr.gx,aimTr.gy,9,6,'#ffffff',2.3,'#061a1695');
+      }else{
+        // Pro / hard mode: minimal 26px sight tick right off the white ball, no ghost ball or bounce helpers
+        const stub=Math.min(aimTr.t,36);
+        if(stub>12)drawDashedBeam(p,c.x+aimTr.dx*12,c.y+aimTr.dy*12,c.x+aimTr.dx*stub,c.y+aimTr.dy*stub,5,4,'#fff7dfaa',1.7,'#061a1655');
       }
-      // Wooden cue stick
+      // 2. Cue stick behind cue ball
       p.at(c.x,c.y,a,()=>{
         const x=-16-v*38;
         line(x,0,x-148,0,'#e8b679',6);line(x-100,0,x-152,0,ink,8);line(x,0,x-5,0,cream,6);
       });
-      const pc=v>.75?rose:v>.4?gold:mint;
-      bar(24,424,228,v,pc,11);
-      txt(v>.75?'大力':v>.4?'中力':'轻推',290,429.5,13,pc);
-    }else{
-      box(44,418,252,26,'#111c32c0',12,'#ffffff1c');
-      txt(s.msg,170,431,13.5,cream,242);
     }
     for(const {x,y,id,dead} of s.balls){
       if(dead)continue;
@@ -175,6 +228,53 @@ export default arcade({id:'pocket',name:'迷你台球',art:'🎱',accent:'#1db09
       if(stripe)box(x-9.2,y-4.6,18.4,9.2,col,4);
       if(id){dot(x,y,5.6,cream);txt(id,x,y+.4,9,ink,11);}
       dot(x-3.8,y-4.6,2.4,'#ffffffc8');
+    }
+    // 3. Draw crisp ghost ball, target lock ring & predicted trajectory ABOVE balls (when guide is ON)
+    if(aimTr){
+      const {v}=s.aim;
+      const inPocket=guideOn&&!!aimTr.targetTrace?.hitPocket;
+      const scratchWarn=guideOn&&!!aimTr.hitPocket;
+      if(guideOn){
+        // Frosted ghost ball + double-contrast ring + center crosshair dot
+        dot(aimTr.gx,aimTr.gy,10,scratchWarn?'#ff6b8138':'#ffffff30');
+        ring(aimTr.gx,aimTr.gy,10,'#061a1695',3.8,.95);
+        ring(aimTr.gx,aimTr.gy,10,scratchWarn?rose:'#ffffff',2,.98);
+        dot(aimTr.gx,aimTr.gy,2.3,scratchWarn?rose:'#ffffff');
+        if(aimTr.hitBall&&aimTr.targetTrace){
+          const ob=aimTr.hitBall,tt=aimTr.targetTrace;
+          const pathCol=inPocket?'#5ef2a8':'#ffd84d';
+          // Target ball lock halo
+          ring(ob.x,ob.y,11.6,'#061a1690',3.6,.9);
+          ring(ob.x,ob.y,11.6,pathCol,2.1,.98);
+          // Bold full-length object ball trajectory ray with dark outline + arrowhead (always visible even on tight rack breaks!)
+          const sx=ob.x+tt.dx*10,sy=ob.y+tt.dy*10;
+          const rayLen=Math.max(24,tt.t-10);
+          const ex=sx+tt.dx*rayLen,ey=sy+tt.dy*rayLen;
+          line(sx,sy,ex,ey,'#061a1695',5);
+          line(sx,sy,ex,ey,pathCol,2.7);
+          drawArrowHead(p,ex,ey,tt.dx,tt.dy,9,pathCol);
+          // Subtle cue deflection stub (clearly shorter & cyan-tinted so it never confuses with white cue beam or bold target arrow)
+          const dotP=aimTr.dx*tt.dx+aimTr.dy*tt.dy;
+          const tx=aimTr.dx-tt.dx*dotP,ty=aimTr.dy-tt.dy*dotP,tl=Math.hypot(tx,ty);
+          if(tl>.18){
+            const ux=tx/tl,uy=ty/tl;
+            drawDashedBeam(p,aimTr.gx+ux*11,aimTr.gy+uy*11,aimTr.gx+ux*30,aimTr.gy+uy*30,4,4,'#7ce8ffcc',1.6,'#061a1668');
+          }
+        }else if(aimTr.reboundTrace){
+          const rt=aimTr.reboundTrace;
+          drawDashedBeam(p,aimTr.gx,aimTr.gy,rt.gx,rt.gy,7,6,'#fff4cc',2,'#061a1680');
+          dot(rt.gx,rt.gy,2.8,'#fff4cc');
+        }
+      }
+      // Power bar + live aim lock status
+      const cancel=v<=.075;
+      const pc=cancel?'#8c9bb3':inPocket?'#5ef2a8':v>.75?rose:v>.4?gold:mint;
+      bar(24,424,206,v,pc,11);
+      const lbl=cancel?'取消':scratchWarn?'防落袋':inPocket?'锁袋!':v>.75?'大力':v>.4?'中力':'轻推';
+      txt(lbl,280,429.5,13,scratchWarn?rose:pc,92);
+    }else{
+      box(44,418,252,26,'#111c32c0',12,'#ffffff1c');
+      txt(s.msg,170,431,13.5,cream,242);
     }
   }
 });

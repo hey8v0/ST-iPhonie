@@ -481,3 +481,76 @@ button.gift-item[data-short]{opacity:.55}
 @media (prefers-reduced-motion:reduce){
   .board-dock-pill{transition:none}
 }
+/* 私聊新增 5 款双人小游戏：四子棋 / 无限三子棋 / 蜂巢连棋 / 步步为营 / 超级密码机 */
+.game-board[data-board=connect4] .c4-chat-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;padding:6px;border-radius:12px;background:linear-gradient(180deg,#2563c9,#1c4fa6);box-shadow:inset 0 2px 4px rgba(255,255,255,.22)}
+.game-board[data-board=connect4] .c4-sq{aspect-ratio:1;border-radius:50%;background:var(--card);box-shadow:inset 0 2px 4px rgba(10,24,60,.36)}
+.game-board[data-board=connect4] .c4-sq[data-mark=x]{background:radial-gradient(circle at 34% 30%,#ff7584,#e0314b 72%);box-shadow:inset 0 1px 2px rgba(255,255,255,.55)}
+.game-board[data-board=connect4] .c4-sq[data-mark=o]{background:radial-gradient(circle at 34% 30%,#ffe678,#f0a818 72%);box-shadow:inset 0 1px 2px rgba(255,255,255,.6)}
+.game-board[data-board=connect4] .c4-sq[data-last]{outline:2px solid #fff;outline-offset:-2px}
+.game-board[data-board=connect4] .c4-sq[data-win]{box-shadow:0 0 0 2.5px #fff,0 0 10px #ffe066}
+.game-board[data-board=infinitettt] .board-cell[data-fading]{border:1.5px dashed var(--accent-btn);opacity:.72}
+.game-board[data-board=infinitettt] .ittt-tag{position:absolute;right:2px;bottom:1px;font-style:normal;font-size:8.5px;font-weight:900;line-height:1;color:var(--accent-ink)}
+.game-board[data-board=hex] .chx-wrap{display:block;width:100%;padding:2px 0;background:transparent;box-shadow:none}
+.chx-svg,.cqr-svg{display:block;width:100%;height:auto;touch-action:manipulation}
+.chx-edge-r{stroke:#e84b63;stroke-width:5;stroke-linecap:round}
+.chx-edge-b{stroke:#2d7cf5;stroke-width:5;stroke-linecap:round}
+.chx-cell{fill:var(--card2);stroke:var(--line);stroke-width:1.3}
+.chx-cell.is-open{cursor:pointer}
+.chx-cell.is-win{fill:#fff3bf;stroke:#f59f00;stroke-width:2}
+:root[data-theme=dark] .chx-cell.is-win{fill:#4e3e12;stroke:#ffd43b}
+.chx-stone.is-r{fill:#e84b63;stroke:#fff;stroke-width:1.4;pointer-events:none}
+.chx-stone.is-b{fill:#2d7cf5;stroke:#fff;stroke-width:1.4;pointer-events:none}
+.chx-stone.is-win{stroke:#ffd43b;stroke-width:2.4}
+.chx-last{fill:#fff;pointer-events:none}
+.game-board[data-board=quoridor] .cqr-wrap{display:block;padding:5px;border-radius:12px;background:#e4d1b4}
+:root[data-theme=dark] .game-board[data-board=quoridor] .cqr-wrap{background:#352a21}
+.cqr-g1{fill:#e85d4a}
+.cqr-g2{fill:#3b82f6}
+.cqr-cell{fill:#faf3e7;stroke:rgba(116,80,44,.22);stroke-width:1}
+:root[data-theme=dark] .cqr-cell{fill:#4a3c30;stroke:rgba(255,230,200,.14)}
+.cqr-cell.is-g1{fill:#fdeae6}
+.cqr-cell.is-g2{fill:#e7f0fe}
+:root[data-theme=dark] .cqr-cell.is-g1{fill:#5a3733}
+:root[data-theme=dark] .cqr-cell.is-g2{fill:#2d3f59}
+.cqr-cell.is-leg{fill:#d7f5e1;stroke:#2f9e5a;stroke-width:1.6;cursor:pointer}
+:root[data-theme=dark] .cqr-cell.is-leg{fill:#234d37;stroke:#4fd684}
+.cqr-dot{fill:#2b9e56;pointer-events:none}
+.cqr-wall{fill:#8c4a1d;stroke:#572a0b;stroke-width:1}
+:root[data-theme=dark] .cqr-wall{fill:#d68d47;stroke:#6b3e14}
+.cqr-jhit{fill:transparent;cursor:pointer}
+.cqr-jdot{fill:#2eb868;pointer-events:none}
+.cqr-p1{fill:#e8523f;stroke:#fff;stroke-width:2;pointer-events:none}
+.cqr-p2{fill:#2f7bf6;stroke:#fff;stroke-width:2;pointer-events:none}
+.cqr-tools{display:flex;gap:4px;padding:3px;border-radius:10px;background:var(--card2);border:1px solid var(--line)}
+.cqr-tools button{flex:1;min-height:28px;border:0;border-radius:7px;background:transparent;color:var(--ink2);font:700 11px/1 inherit;cursor:pointer}
+.cqr-tools button[aria-pressed="true"]{background:var(--accent-btn);color:var(--on-accent)}
+.cqr-tools button:disabled{opacity:.42;cursor:not-allowed}
+.cmm-body{display:flex;flex-direction:column;gap:5px;padding:7px;border-radius:14px;background:linear-gradient(155deg,#99cc3b,#7bb327)}
+:root[data-theme=dark] .cmm-body{background:linear-gradient(155deg,#628a26,#49691a)}
+.cmm-sec{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 7px;border-radius:8px;background:#1b1f27;color:#c2cde0;font-size:10.5px;font-weight:800}
+.cmm-rows{display:flex;flex-direction:column;gap:3px;padding:5px;border-radius:10px;background:#242932}
+.cmm-row{display:flex;align-items:center;gap:6px;padding:2px 4px;border-radius:6px}
+.cmm-row.is-cur{background:rgba(164,214,68,.16);box-shadow:inset 0 0 0 1px rgba(164,214,68,.55)}
+.cmm-pegs{flex:1;display:grid;grid-template-columns:repeat(4,24px);gap:4px;justify-content:center}
+.cmm-peg{width:24px;height:24px;border-radius:6px;border:1px solid #3f4654;background:#191d24;color:#fff;font:800 11px/1 inherit;display:grid;place-items:center;padding:0}
+button.cmm-peg{cursor:pointer}
+.cmm-peg.is-sec{color:#8c98ad}
+.cmm-peg.is-lit{border-color:rgba(255,255,255,.55);background:radial-gradient(circle at 32% 28%,var(--cmm-g),var(--cmm-c) 70%);box-shadow:0 0 6px var(--cmm-c)}
+.cmm-clues{width:24px;display:grid;grid-template-columns:repeat(2,7px);gap:3px;justify-content:center}
+.cmm-clues i{width:7px;height:7px;border-radius:50%;background:#323846}
+.cmm-clues i.is-ex{background:#3cf278;box-shadow:0 0 5px #2ed573}
+.cmm-clues i.is-mi{background:#f7f8fb;box-shadow:0 0 4px #fff}
+.cmm-pal{display:flex;flex-wrap:wrap;gap:4px;justify-content:center;padding-top:2px}
+.cmm-sw{min-height:28px;padding:2px 7px;border:0;border-radius:8px;background:radial-gradient(circle at 32% 28%,var(--cmm-g),var(--cmm-c) 72%);color:#fff;font:800 11px/1 inherit;cursor:pointer;text-shadow:0 1px 1px rgba(0,0,0,.35)}
+.cmm-sw.is-used{opacity:.42}
+.cmm-sw.cmm-clr{background:#2d3340;text-shadow:none}
+.cmm-go{min-height:28px;padding:2px 10px;border:0;border-radius:999px;background:#f15a24;color:#fff;font:800 11.5px/1 inherit;cursor:pointer}
+.cmm-go:disabled{opacity:.42;cursor:not-allowed}
+.cmm-setup-slots{display:flex;justify-content:center;gap:8px;margin:8px 0 12px}
+.cmm-setup-slots .cmm-peg{width:38px;height:38px;border-radius:10px;font-size:15px}
+.chat-board-stage .game-board.is-docked[data-board=mastermind] .cmm-body{width:min(100%,266px);margin:0 auto;padding:6px;gap:4px}
+.chat-board-stage .game-board.is-docked[data-board=mastermind] .cmm-pegs{grid-template-columns:repeat(4,21px)}
+.chat-board-stage .game-board.is-docked[data-board=mastermind] .cmm-peg{width:21px;height:21px;font-size:10px}
+.chat-board-stage .game-board.is-docked[data-board=hex] .chx-wrap{width:min(100%,286px);margin:0 auto}
+.chat-board-stage .game-board.is-docked[data-board=infinitettt] .board-grid{width:min(100%,172px,25dvh)}
+.chat-board-stage .game-board.is-docked[data-board=connect4] .c4-chat-grid{width:min(100%,248px,34dvh)}
