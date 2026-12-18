@@ -284,6 +284,7 @@ export default {
       if (res.lines > 0) {
         const flashSet = new Set(res.clearedCells);
         renderBoard(flashSet);
+        api.flyScore?.(boardEl.querySelector('.is-flash'), res.points);
         win.clearTimeout(flashTimer);
         flashTimer = win.setTimeout(() => renderBoard(), 280);
         api.sound?.('combo', {step: Math.min(8, streak + res.lines)});

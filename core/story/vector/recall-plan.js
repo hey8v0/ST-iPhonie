@@ -195,7 +195,7 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
     const summaryFloor = Math.min(threshold * 0.58, 0.26);
     const maxWeak = Math.min(2, maxSummary);
     let summaries = 0, floorSummaries = 0, milestones = 0, fulls = 0, totalCore = 0, weakPicked = 0, chapters = 0, causalExpanded = 0;
-    let topFloorScore = 0, topMilestoneScore = 0, used = heading.length;
+    let topSummaryScore = 0, topMilestoneScore = 0, used = heading.length;
 
     const entries = (groups || []).map(group => {
         const weakOnly = isWeakOnlyGroup(group, requireEvidence);
@@ -245,14 +245,14 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         let summaryEligible = !!group.summaryText && summaries < maxSummary && bucketCount < bucketCap;
         if (!isChapter && !weakOnly && summaryEligible && !group.guaranteed && !group.graphRelation) {
             const gScore = Number(group.rerankScore ?? group.score ?? 0);
-            // Floor summaries and short milestones use independent drop-off baselines so ultra-short high-scoring
-            // milestones never crowd out or drop-off-kill normal floor summaries (and vice versa).
-            const categoryPicked = isMilestone ? milestones : (fulls + floorSummaries);
-            const categoryTopScore = isMilestone ? topMilestoneScore : topFloorScore;
-            if (gScore < summaryFloor && !(categoryPicked < 2 && textSupported && gScore >= summaryFloor * 0.65)) {
+            // A high-scoring full body must not set the drop-off baseline for medium summaries.
+            // Keep the low-score grace limited to the first two grounded floor hits.
+            const earlyHit = (isMilestone ? milestones : fulls + floorSummaries) < 2;
+            const categoryTopScore = isMilestone ? topMilestoneScore : topSummaryScore;
+            if (gScore < summaryFloor && !(earlyHit && textSupported && gScore >= summaryFloor * 0.65)) {
                 summaryEligible = false;
                 summaryCutoffReason = '相关度偏低，未带入';
-            } else if (categoryPicked >= 2 && categoryTopScore > 0 && gScore < threshold) {
+            } else if (bucketCount >= 2 && categoryTopScore > 0 && gScore < threshold) {
                 const dropOffFloor = Math.min(threshold, categoryTopScore * 0.58);
                 if (gScore < dropOffFloor) {
                     summaryEligible = false;
@@ -333,7 +333,7 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
             expansionSeeds.add(hit);
             const gScore = Number(group.rerankScore ?? group.score ?? 0);
             if (isMilestone) topMilestoneScore = Math.max(topMilestoneScore, gScore);
-            else if (hit.recallTier !== 'event') topFloorScore = Math.max(topFloorScore, gScore);
+            else if (hit.recallTier === 'summary') topSummaryScore = Math.max(topSummaryScore, gScore);
         } else {
             weakPicked++;
         }

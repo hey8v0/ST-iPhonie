@@ -39,10 +39,14 @@ export default {
     // Held, the arrows go on moving; turning and dropping happen once a press.
     const stopPad = padKeys(host, (d, again) => { if (!(again && (d === 'up' || d === 'drop'))) act(d === 'up' ? 'turn' : d); }, {hold: 110});
     let board, piece, bag, next, score, lines, level, wait, over;
+    let trail = null, pulse = 0, rows = [], combo = 0;
     const speed = () => Math.max(90, 800 - (level - 1) * 75);
     const tick = loop(win, dt => {
       wait -= dt;
-      if (wait > 0) return;
+      const dirty = trail || pulse > 0;
+      if (trail && (trail.left -= dt) <= 0) trail = null;
+      pulse = Math.max(0,pulse-dt);
+      if (wait > 0) { if (dirty) draw(); return; }
       wait = speed();
       if (!fall()) settle();
       draw();
@@ -58,8 +62,13 @@ export default {
       if (piece.cells.some(([, y]) => piece.y + y < 0)) { over = true; tick.stop(); draw(); api.over({score, text: `消了 ${lines} 行`}); return; }
       for (const [x, y] of piece.cells) if (piece.y + y >= 0) board[piece.y + y][piece.x + x] = piece.kind;
       const done = clearRows(board);
+      if (done.cleared && !api.lightMotion?.()) {
+        rows = board.flatMap((row,i) => row.every(Boolean) ? [i] : []);
+        pulse = 230;
+      }
       board = done.board;
-      if (done.cleared) { lines += done.cleared; score += POINTS[done.cleared] * level; level = 1 + Math.floor(lines / 10); api.score(score); }
+      combo = done.cleared ? combo+1 : 0;
+      if (done.cleared) { lines += done.cleared; score += (POINTS[done.cleared] + 25*(combo-1)) * level; level = 1 + Math.floor(lines / 10); api.score(score); }
       api.sound?.(done.cleared ? 'line' : 'drop', {count: done.cleared});
       spawn();
     }
@@ -67,7 +76,9 @@ export default {
       if (over || !tick.running) return;
       if (what === 'left' || what === 'right') { const dx = what === 'left' ? -1 : 1; if (fits(board, piece.cells, piece.x + dx, piece.y)) piece.x += dx; }
       else if (what === 'down') { if (fall()) { score += 1; api.score(score); } else { settle(); } wait = speed(); }
-      else if (what === 'drop') { let n = 0; while (fall()) n++; score += n * 2; api.score(score); settle(); wait = speed(); }
+      else if (what === 'drop') { let n = 0; while (fall()) n++;
+        if (n && !api.lightMotion?.()) trail = {...piece, distance:Math.min(8,n), left:140};
+        score += n * 2; api.score(score); settle(); wait = speed(); }
       else if (what === 'turn') {
         const cells = turned(piece.kind, piece.cells);
         // Against a wall it steps aside to turn.
@@ -93,6 +104,19 @@ export default {
         for (const [x, y] of piece.cells) if (gy + y >= 0) block((piece.x + x) * cell, (gy + y) * cell, piece.kind, cell, .22);
         for (const [x, y] of piece.cells) if (piece.y + y >= 0) block((piece.x + x) * cell, (piece.y + y) * cell, piece.kind);
       }
+      if (trail && !api.lightMotion?.()) {
+        const a = trail.left / 140;
+        for (let i = 1; i <= trail.distance; i++) {
+          for (const [x,y] of trail.cells) if (trail.y+y>=i)
+            block((trail.x+x)*cell,(trail.y+y-i)*cell,trail.kind,cell,.25*a*(1-i/(trail.distance+1)));
+        }
+      }
+      if (pulse && !api.lightMotion?.()) {
+        const a = pulse / 230, spread = 1 - a*a;
+        g.globalAlpha = a; g.fillStyle = '#ffe080';
+        for (const r of rows) g.fillRect((1-spread)*bw/2,(r+.5-.5*a)*cell,spread*bw,cell*a);
+        g.globalAlpha = 1;
+      }
       // Beside the board: what comes next, the rows and the level.
       const ink = color(host, '--ink2', '#56637f'), small = Math.min(14, Math.floor(56 / 4));
       g.fillStyle = ink; g.font = '700 11px system-ui, sans-serif';
@@ -100,18 +124,20 @@ export default {
       for (const [x, y] of PIECES[next]) block(bw + 8 + x * small, 24 + y * small, next, small);
       g.fillStyle = ink; g.fillText('行数', bw + 10, 90); g.font = '800 16px system-ui, sans-serif'; g.fillText(String(lines), bw + 10, 110);
       g.font = '700 11px system-ui, sans-serif'; g.fillText('等级', bw + 10, 136); g.font = '800 16px system-ui, sans-serif'; g.fillText(String(level), bw + 10, 156);
+      if (combo>1) { g.font='800 12px system-ui, sans-serif'; g.fillText(combo+' 连消',bw+8,184); }
     }
     function restart() {
       tick.stop();
+      trail = null; rows = []; pulse = combo = 0;
       board = Array.from({length: H}, () => Array(W).fill('')); bag = []; next = take(); score = 0; lines = 0; level = 1; wait = speed(); over = false;
       spawn(); draw(); api.score(0);
       tick.start();
     }
     swipes(c, d => act(d === 'up' ? 'turn' : d === 'down' ? 'drop' : d), {tap: () => act('turn')});
-    if (saved?.board?.length === H && saved.piece) { ({board, piece, bag, next, score, lines, level} = saved); wait = speed(); over = false; draw(); api.score(score); } else restart();
+    if (saved?.board?.length === H && saved.piece) { ({board, piece, bag, next, score, lines, level, combo = 0} = saved); wait = speed(); over = false; draw(); api.score(score); } else restart();
     return {
       restart,
-      state: () => over ? null : {board, piece, bag, next, score, lines, level},
+      state: () => over ? null : {board, piece, bag, next, score, lines, level, combo},
       key(e) {
         const what = {ArrowLeft: 'left', ArrowRight: 'right', ArrowDown: 'down', ArrowUp: 'turn', ' ': 'drop', a: 'left', d: 'right', s: 'down', w: 'turn', x: 'turn'}[e.key];
         if (!what) return false;

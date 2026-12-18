@@ -52,7 +52,7 @@ import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
 import { createRoleExtractHost } from './host-role-extract.js';
 import { extractStoryTimeDetail, resolveStoryClock } from './core/story/facts/scene-frame.js';
-const RUNTIME_VERSION='1.1.34';
+const RUNTIME_VERSION='1.1.35';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;

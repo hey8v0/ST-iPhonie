@@ -71,7 +71,38 @@ function start(){
   if(s.turn)wait(s);
   return s;
 }
+function choosePlay(s,i,b){
+  const hand=s.hands[i], choices=moves(hand,b), best=choices[0]||[];
+  if(!best.length||best.length===hand.length)return best;
+  if(i!==s.lord){
+    const mate=3-i-s.lord;
+    // Use only public hand sizes and plays. Avoid bombing a teammate's lead.
+    if(b&&s.last===mate&&(b.high>=8||s.hands[mate].length<4||/炸/.test(combo(best).kind)))return [];
+    if(!b&&mate===(i+1)%3&&s.hands[mate].length<=2){
+      const pass=choices.filter(a=>a.length===s.hands[mate].length&&combo(a).high<8);
+      if(pass.length)return pass[0];
+    }
+  }
+  const next=(i+1)%3;
+  if((i===s.lord||next===s.lord)&&s.hands[next].length===1){
+    const block=choices.find(a=>a.length>1&&!/炸/.test(combo(a).kind));
+    return block||choices.filter(a=>a.length===1).at(-1)||best;
+  }
+  return best;
+}
 function takeTurn(s,k,f){
+  if(k==='record'){s.record=!s.record;f.sound('flipDisc');return;}
+  if(k==='puzzle'){
+    const hands=[[0,1,4,8,12,16,20],[24,25,32,44],[28,29,36,48]];
+    Object.assign(s,{hands,bottom:[],lord:0,phase:'game',turn:0,mult:1,challenge:true,note:'残局 · 你当地主，七张牌先出完'});
+    f.motion('deal',.36);f.sound('deal');return;
+  }
+  if(k.startsWith('hand')){
+    const card=+k.slice(4);
+    if(s.selected.includes(card))s.selected=s.selected.filter(c=>c!==card);
+    else s.selected.push(card);
+    f.sound('select');return;
+  }
   if(k==='clear'){s.selected=[];s.note='已取消选牌';f.sound('tap');return;}
   const i=s.turn,h=s.hands[i],cpu=i!==0;
   if(s.phase==='bid'){
@@ -86,6 +117,7 @@ function takeTurn(s,k,f){
       if(s.lord<0){Object.assign(s,start());s.note='没人叫，重新发牌';return;}
       s.phase='game';s.hands[s.lord].push(...s.bottom);sort(s.hands[s.lord]);s.turn=s.lord;
       s.seatTag=['','',''];s.note=people[s.lord]+' 当地主，先出牌';f.sound('deal');
+      f.motion('deal',.36);
       f.banner(people[s.lord]+' 当选地主!',gold,.85,148);
     }else s.turn=(i+1)%3;
   }else{
@@ -94,23 +126,24 @@ function takeTurn(s,k,f){
       const opts=moves(h,b);s.selected=opts[0]||[];
       s.note=opts.length?'已选好 '+combo(s.selected).kind+'，点出牌':'要不起，可以不出';f.sound('select');return;
     }
-    const team=b&&i!==s.lord&&s.last!==s.lord;
-    let cards=cpu?(moves(h,b)[0]||[]):k==='skip'?[]:s.selected;
-    if(cpu&&team&&cards.length<h.length&&(b.high>=8||s.hands[s.last].length<4))cards=[];
+    const cards=cpu?choosePlay(s,i,b):k==='skip'?[]:s.selected;
     if(!cards.length&&(cpu||k==='skip')&&b){
       s.seatPlays[i]=[];s.seatTag[i]='不出';s.note=people[i]+' 不出';f.sound('flipDisc');
       if(++s.pass===2){
+        s.swept=s.table.slice();f.motion('collect',.25);
         s.table=[];s.pass=0;s.seatPlays=[[],[],[]];s.seatTag=['','',''];
         s.note=people[s.last]+' 领出';
       }
     }else{
       const c=combo(cards);
       if(!beats(c,b)){s.note='牌型不对或没有压过上家';f.sound('gemBad');return;}
-      f.motion('throw',.27);s.table=cards;s.last=i;s.plays[i]++;s.pass=0;
+      s.roundLog=[...(s.roundLog||[]),{i,cards:cards.slice()}].slice(-6);
+      s.table=cards;s.last=i;s.plays[i]++;s.pass=0;
       s.seatPlays[i]=cards.slice();s.seatTag[i]=c.kind;
       s.note=people[i]+' · '+c.kind;
       const rocket=c.kind==='王炸',bomb=c.kind==='炸弹'||rocket;
       const fancy=['顺子','连对','飞机','飞机带单','飞机带对'].includes(c.kind);
+      f.motion('throw',(bomb||fancy) ? .58 : .32);
       if(bomb){s.mult*=2;s.bombs=(s.bombs||0)+1;f.flash(rocket?gold:rose,.3,.28);f.shake(rocket?8:6,rocket?.34:.26);f.ring(170,136,rocket?gold:rose,rocket?96:80,.44);f.banner(rocket?'王炸 · 倍率翻倍!':'炸弹 · 倍率 ×'+s.mult,rocket?gold:rose,1.05,142);}
       else if(fancy){f.ring(170,136,mint,66,.36);f.banner(people[i]+' · '+c.kind+'!',mint,.78,142);}
       f.sound(bomb?'bomb':'deal');f.burst(170,147,rocket?gold:bomb?rose:mint,c.kind,bomb?20:10,bomb?'star':'mix');
@@ -118,7 +151,7 @@ function takeTurn(s,k,f){
       if(s.hands[i].length>0&&s.hands[i].length<=2)s.note+='（剩 '+s.hands[i].length+' 张!）';
       if(!s.hands[i].length){
         const spring=i===s.lord?s.plays.every((n,j)=>j===i||!n):s.plays[s.lord]===1;
-        if(spring)s.mult*=2;
+        if(spring){s.mult*=2;s.spring=true;}
         const win=(s.lord===0)===(i===s.lord);
         f.banner(win?(spring?'春天大胜!':'赢得牌局!'):'惜败本局',win?gold:rose,1.2,150);
         f.end(win,(i===s.lord?'地主':'农民')+'获胜 · '+(spring?'春天 · ':'')+s.mult+' 倍',win?100*s.mult:0);return;
@@ -127,6 +160,37 @@ function takeTurn(s,k,f){
     s.selected=[];s.turn=(i+1)%3;
   }
   if(s.turn)wait(s);
+}
+// Effects use the same short clock as the throw, without intercepting the next play.
+function flourish(p,kind,q,spring){
+  const u=1-q;
+  if(kind.startsWith('飞机')){
+    p.at(398*u-27,106-Math.sin(Math.PI*u)*14,-.18,()=>{
+      for(const y of [-3,3])p.line(-44,y,-15,y,'#b0fff6aa',2);
+      p.poly([-18,-3,-8,-3,-15,-17,-8,-17,5,-4,21,0,5,4,-8,17,-15,17,-8,3,-18,3,-23,9,-25,9,-23,-9,-21,-9],cream,mint);
+      p.dot(8,0,2,'#21627e');
+    });
+  }else if(kind==='顺子'||kind==='连对'){
+    for(let i=0;i<5;i++){
+      const x=23+i*73;
+      p.dot(x,97,2+5*Math.max(0,1-Math.abs(i-5*u)*1.6),i<=5*u?gold:mint);
+      if(i)p.line(x-68,97,x-5,97,i<=5*u?gold:mint,1.5);
+    }
+  }else if(kind==='王炸'){
+    for(const d of [-1,1])p.at(170+d*(42+65*u),196-216*u,d*.23,()=>{
+      p.poly([-6,8,0,31,6,8],gold);
+      p.poly([-8,12,-8,-7,0,-20,8,-7,8,12],cream,rose);
+      p.dot(0,-2,4,ink);
+    });
+  }else if(kind==='炸弹'){
+    for(let i=0;i<10;i++)p.at(170,130,i*Math.PI/5,()=>{
+      p.line(38+43*u,0,43+66*u,0,i%2?gold:rose,4*q);
+    });
+  }
+  if(spring)for(let i=0;i<8;i++)p.at(22+i*42,40+u*155+18*Math.sin(i),u*6,()=>{
+    for(let j=0;j<5;j++)p.dot(5*Math.sin(j*1.257),5*Math.cos(j*1.257),3.8,rose);
+    p.dot(0,0,3,gold);
+  },Math.sin(u*Math.PI));
 }
 function card(p,x,y,id,small=false,picked=false){
   const r=rank(id),red=r===14||r<13&&id%2===1,c=red?'#cd3648':ink;
@@ -139,15 +203,24 @@ function card(p,x,y,id,small=false,picked=false){
   if(!small)p.txt(r>12?'★':names[r],x+22,y+50,15,r===13?'#2d4a7c':c);
 }
 export default arcade({id:'doudizhu',name:'斗地主',art:'🃏',accent:'#f05b72',light:'#ffebc2',note:'叫抢、炸弹和春天',
-  how:'三人各一次叫抢机会。点选或横划手牌，提示自动选牌，顶栏可看对手剩多少大牌。两家不出后重新领出，炸弹、王炸和春天翻倍。'},{
+  how:'三人各一次叫抢机会。点选或横划手牌，提示自动选牌，轮到你时点倍数栏看记牌器和最近出牌。叫抢前可选七张残局。两家不出后重新领出，炸弹、王炸和春天翻倍。'},{
   start,act:takeTurn,cancel(s){delete s.stroke;},
   drag(s,type,pos,down,f){
-    if(s.turn||s.phase!=='game')return;
-    if(type==='cancel'||type==='up'){delete s.stroke;return;}
+    if(s.turn||s.phase!=='game'||s.record)return;
+    if(type==='cancel'||type==='up'){
+      const span=s.stroke;
+      if(span&&type==='cancel')s.selected=span.base;
+      if(span&&type==='up'&&span.on&&!span.base.length&&s.selected.length>=5&&!combo(s.selected)){
+        const line=moves(s.selected,combo(s.table)).find(a=>a.length>=5&&/顺子|连对|飞机/.test(combo(a).kind));
+        if(line){s.selected=line;s.note='已整理为'+combo(line).kind;}
+      }
+      delete s.stroke;return;
+    }
     if(pos.y<211||pos.y>368||pos.x<10||pos.x>328)return;
     const row=pos.y<288?0:1;
     const i=row*10+clamp(Math.floor((pos.x-10)/31),0,9),v=s.hands[0][i];
     if(v==null)return;
+    if(type==='down'&&down.key?.startsWith('hand'))down.key=null;
     if(type==='down')s.stroke={first:i,base:s.selected.slice(),on:!s.selected.includes(v)};
     const a=s.stroke;if(!a||Math.floor(a.first/10)!==row||a.last===i)return;
     a.last=i;const span=s.hands[0].slice(Math.min(i,a.first),Math.max(i,a.first)+1);
@@ -179,25 +252,52 @@ export default arcade({id:'doudizhu',name:'斗地主',art:'🃏',accent:'#f05b72
       }else card(p,bx,17,c,true);
     });
     // Multiplier & remaining high-card counter (unseen by player: 大王 小王 2 A)
-    const unseen=[...s.hands[1],...s.hands[2]];
+    const unseen=[...s.hands[1],...s.hands[2],...(s.phase==='bid'?s.bottom:[])];
     const cnt=r=>unseen.filter(c=>rank(c)===r).length;
     box(92,64,156,22,'#091b25cc',11,'#ffce6244');
     txt('×'+s.mult+'  王'+((cnt(14)+cnt(13))||'0')+'  2:'+cnt(12)+'  A:'+cnt(11),170,75,11.5,gold,148);
+    if(s.phase==='game'&&!s.turn)p.hit('record',90,56,160,42,'记牌器与最近出牌');
     // Center played pile with throw motion & spotlight
     if(s.table.length){
       glow(170,132,76,s.table.length>=4?gold:mint,.16);
       const gap=Math.min(25,264/Math.max(1,s.table.length-1));
-      s.table.forEach((c,j)=>card(p,155+(j-(s.table.length-1)/2)*gap+(!s.last?0:s.last===1?-84:84)*p.motion('throw')**2,107+(s.last?-54:128)*p.motion('throw')**2,c,true));
+      const q=p.motion('throw'), kind=s.seatTag[s.last]||'';
+      const lift=Math.max(0,1-(1-q)*((kind.startsWith('飞机')||['顺子','连对','王炸','炸弹'].includes(kind))?1.8:1))**2;
+      s.table.forEach((c,j)=>card(p,155+(j-(s.table.length-1)/2)*gap+(!s.last?0:s.last===1?-84:84)*lift,107+(s.last?-54:128)*lift,c,true));
+      if(q)flourish(p,kind,q,s.spring);
     }else if(s.phase==='game'){
-      txt('新一轮自由出牌',170,132,13,'#cde6de88');
+      const q=p.motion('collect');
+      if(q)s.swept.forEach((c,i)=>card(p,155+(i-(s.swept.length-1)/2)*12*q,108-(1-q)*140,c,true));
+      else txt('新一轮自由出牌',170,132,13,'#cde6de88');
+    }else if(!s.turn){
+      btn('puzzle','试试七张残局',94,104,152,blue,42);
     }
     box(46,166,248,26,'#081b24bb',13,'#ffffff20');
     txt(s.note,170,179,13.5,gold,236);
     // Player hand (2 rows, smooth raise when selected)
     s.hands[0].forEach((c,i)=>{
       const picked=s.selected.includes(c);
-      card(p,10+i%10*31,226+Math.floor(i/10)*76-(picked?15:0),c,false,picked);
+      const x=10+i%10*31,y=226+Math.floor(i/10)*76-(picked?15:0);
+      const q=p.motion('deal')**2;
+      card(p,x+(152-x)*q,y-(130+i*3)*q,c,false,picked);
+      if(!s.turn&&s.phase==='game')p.hit('hand'+c,x,y,31,66,names[rank(c)]+(picked?' 已选':''));
+
     });
+    if(s.record){
+      p.resetHits();
+      box(6,6,328,448,'#102d32',22,gold);
+      txt('对手余牌 · 合计',170,35,17,gold);
+      names.forEach((name,i)=>{
+        const x=24+i%8*41,y=68+Math.floor(i/8)*48;
+        txt(name,x,y,13,cream);txt(cnt(i),x,y+18,15,cnt(i)?mint:'#899c96');
+      });
+      txt('最近出牌',170,165,15,gold);
+      (s.roundLog||[]).forEach(({i,cards},j)=>{
+        txt(people[i],42,198+j*33,12,mint);
+        txt(sort(cards.slice()).map(c=>names[rank(c)]).join(' '),194,198+j*33,14,cream,238);
+      });
+      btn('record','回到牌桌',65,397,210,mint,43);return;
+    }
     // Live combo preview of currently selected cards
     const preview=s.selected.length?combo(s.selected):null;
     const statusText=preview?'已选：'+preview.kind+(beats(preview,combo(s.table))?' ✓':'（压不过）')

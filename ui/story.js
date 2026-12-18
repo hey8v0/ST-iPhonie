@@ -964,8 +964,12 @@ export function storyApp(ctx) {
     const fullWithSummary = hits.some(hit => hit.companionSummary);
     const notes = [];
     if (fullWithSummary) notes.push('已选正文的楼层不再重复带入摘要。点开卡片可对照同楼摘要。');
-    if (!counts.has('摘要') && !fullWithSummary && !counts.has('阶段总结')) {
-      notes.push(info.candidates ? `有 ${info.candidates} 组摘要候选，未单独入选。` : '本轮没有可用的摘要候选。');
+    if (!searching && info.ordinarySummaries) notes.push(`普通剧情摘要另带入 ${info.ordinarySummaries} 条，不计入向量召回。`);
+    if (!searching && info.omittedOrdinarySummaries) notes.push(`另有 ${info.omittedOrdinarySummaries} 条普通剧情摘要超出记忆预算。`);
+    if (!counts.has('摘要') && !fullWithSummary) {
+      if (info.candidates) notes.push(`有 ${info.candidates} 组楼层摘要候选，未单独入选。`);
+      else if (info.indexedSummaries) notes.push('本轮命中的旧楼没有匹配到可单独带入的摘要。');
+      else if (info.indexedSummaries === 0 && !info.ordinarySummaries) notes.push('本轮检索范围内没有可单独召回的楼层摘要。可到「总结」查看已保存的摘要。');
     }
     if (!searching && info.selected > hits.length) notes.push(`有 ${info.selected - hits.length} 条未能放入本轮记忆预算。`);
     if (info.ranking) notes.push(info.ranking);
@@ -1012,7 +1016,7 @@ export function storyApp(ctx) {
         ${!showingSearch && v.lastRecallReused ? `<div><strong>本次复用</strong>：输入与前情未变化，已直接复用上次召回（未重复请求模型）</div>` : ''}
         ${report.lastRewriteIntent ? `<div><strong>检索意图</strong>　${esc(report.lastRewriteIntent)}</div>` : ''}
         ${recallReport(report, hits, showingSearch)}
-        ${!showingSearch && v.graphFunnel?.graphHitCount > 0 ? `<div><strong>图谱漏斗</strong>：命中 ${v.graphFunnel.graphHitCount} 段 → 候选 ${v.graphFunnel.candidateKeptCount} 段 → 归并 ${v.graphFunnel.groupKeptCount} 组 → 注入 ${v.graphFunnel.injectedCount} 组（组注入率 ${Math.round((v.graphFunnel.groupInjectionRate ?? v.graphFunnel.injectionRate ?? 0) * 100)}%${v.graphFunnel.pprExclusiveInjectedCount ? `，图谱独有 ${v.graphFunnel.pprExclusiveInjectedCount} 组${v.graphFunnel.apiRerankActive ? '(精排前)' : ''}` : ''}${v.graphFunnel.droppedByBudgetCount ? `，预算裁掉 ${v.graphFunnel.droppedByBudgetCount} 组` : ''}）· ${v.graphFunnel.pprMs} ms</div>` : ''}
+        ${!showingSearch && v.graphFunnel?.graphHitCount > 0 ? `<div><strong>图谱漏斗</strong>：命中 ${v.graphFunnel.graphHitCount} 段 → 候选 ${v.graphFunnel.candidateKeptCount} 段 → 归并 ${v.graphFunnel.groupKeptCount} 组 → 注入 ${v.graphFunnel.injectedCount} 组（组注入率 ${Math.round((v.graphFunnel.groupInjectionRate ?? v.graphFunnel.injectionRate ?? 0) * 100)}%${v.graphFunnel.pprExclusiveInjectedCount ? `，图谱独有 ${v.graphFunnel.pprExclusiveInjectedCount} 组${v.graphFunnel.apiRerankActive ? '(精排前)' : ''}` : ''}${v.graphFunnel.droppedByLimitCount ? `，名额已满 ${v.graphFunnel.droppedByLimitCount} 组` : ''}${v.graphFunnel.droppedByBudgetCount ? `，预算裁掉 ${v.graphFunnel.droppedByBudgetCount} 组` : ''}）· ${v.graphFunnel.pprMs} ms</div>` : ''}
         ${report.lastRecallSkippedReason ? `<div><strong>召回状态</strong>：${esc(report.lastRecallSkippedReason)}</div>` : ''}
       </div>` : ''}
 

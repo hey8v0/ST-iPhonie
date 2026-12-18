@@ -50,6 +50,25 @@ export function resolveMonsterFight(monsterValue, weapon, barehand = false) {
   return {damage: Math.max(0, monsterValue - weapon.value), usedWeapon: true};
 }
 
+export function buildRunSummary({won, hp, maxHp = MAX_HP, roomNum, slain, clearedCards, healedTotal, dmgTaken, score}) {
+  const rank = !won ? (clearedCards >= 30 ? 'B' : clearedCards >= 18 ? 'C' : 'D') : (hp >= 15 ? 'S' : hp >= 9 ? 'A' : 'B');
+  return {
+    rank,
+    title: won ? `地牢通关 · ${rank} 级冒险者！` : `倒在地牢中 · ${rank} 级`,
+    stats: [
+      {label: '评级', val: rank},
+      {label: '通关房间', val: `${roomNum} 间`},
+      {label: '斩杀怪物', val: `${slain} 只`},
+      {label: '累计回血', val: `+${healedTotal}`},
+      {label: '承受伤害', val: `-${dmgTaken}`},
+      {label: '总分', val: String(score)},
+    ],
+    note: won
+      ? `剩余生命 ${hp}/${maxHp} · 斩杀 ${slain} 只 · 回血 +${healedTotal} · 受伤 -${dmgTaken}`
+      : `倒在第 ${roomNum} 间 · 斩杀 ${slain} 只 · 回血 +${healedTotal} · 受伤 -${dmgTaken}`,
+  };
+}
+
 export default {
   id: 'scoundrel', name: '单人扑克地牢', icon: 'crown', art: '🗡️',
   accent: '#a855d4', accentLight: '#ffe0f0',
@@ -62,8 +81,9 @@ export default {
 
     let deck = [], room = [null, null, null, null], hp = MAX_HP, weapon = null;
     let roomNum = 1, resolvedInRoom = 0, usedPotionInRoom = false, fledLast = false;
-    let barehand = false, slain = 0, clearedCards = 0, score = 0, over = false, won = false;
-    let banner = '挑一张牌开始探索这间地牢', bannerTone = '', dealTick = 0;
+    let barehand = false, slain = 0, clearedCards = 0, healedTotal = 0, dmgTaken = 0, score = 0, over = false, won = false;
+    let banner = '挑一张牌开始探索这间地牢', bannerTone = '', dealTick = 0, hpDelta = null, runSummary = null;
+    const reduced = api.lightMotion || (() => doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 
     function calcScore() {
       return clearedCards * 8 + slain * 12 + (won ? 120 + hp * 10 : 0);
@@ -93,15 +113,15 @@ export default {
       over = true;
       won = victory;
       score = calcScore();
-      const rk = dungeonRank();
+      runSummary = buildRunSummary({won: victory, hp, roomNum, slain, clearedCards, healedTotal, dmgTaken, score});
       api.score(score);
       api.sound(victory ? 'win' : 'lose');
       render();
       api.save();
       api.over({
         score,
-        title: victory ? `地牢通关 · ${rk} 级冒险者！` : `倒在地牢中 · ${rk} 级`,
-        note: victory ? `剩余生命 ${hp}/${MAX_HP} · 斩杀 ${slain} 只怪物 · 闯过 ${roomNum} 间` : `倒在第 ${roomNum} 间 · 斩杀 ${slain} 只怪物 · 剩余 ${deck.length + room.filter(Boolean).length} 张牌`,
+        title: runSummary.title,
+        note: runSummary.note,
       });
     }
 
@@ -142,7 +162,10 @@ export default {
           usedPotionInRoom = true;
           const before = hp;
           hp = Math.min(MAX_HP, hp + card.value);
-          banner = `喝下血瓶 ♥${rankLabel(card.value)}，恢复 +${hp - before} 血`;
+          const gain = hp - before;
+          healedTotal += gain;
+          hpDelta = gain > 0 ? {text: `+${gain}♥`, tone: 'is-heal'} : null;
+          banner = `喝下血瓶 ♥${rankLabel(card.value)}，恢复 +${gain} 血`;
           bannerTone = 'is-heal';
           api.sound('potion');
         }
@@ -151,11 +174,14 @@ export default {
         if (res.usedWeapon) {
           weapon.lastSlain = card.value;
           if (res.damage === 0) {
+            hpDelta = null;
             banner = `持械无伤斩杀 ${SUIT_SYM[card.suit]}${rankLabel(card.value)}！（限斩 < ${card.value}）`;
             bannerTone = 'is-good';
             api.sound('sword');
           } else {
             hp = Math.max(0, hp - res.damage);
+            dmgTaken += res.damage;
+            hpDelta = {text: `-${res.damage}♥`, tone: 'is-dmg'};
             banner = `持械斩杀 ${SUIT_SYM[card.suit]}${rankLabel(card.value)}，受 -${res.damage} 伤（限斩 < ${card.value}）`;
             bannerTone = 'is-dmg';
             api.sound('sword');
@@ -163,6 +189,8 @@ export default {
           }
         } else {
           hp = Math.max(0, hp - res.damage);
+          dmgTaken += res.damage;
+          hpDelta = {text: `-${res.damage}♥`, tone: 'is-dmg'};
           banner = `徒手硬抗 ${SUIT_SYM[card.suit]}${rankLabel(card.value)}，失去 -${res.damage} 血`;
           bannerTone = 'is-dmg';
           api.sound('punch');
@@ -222,7 +250,7 @@ export default {
         const role = card.kind === 'monster' ? `怪物 · ${card.value} 攻` : card.kind === 'weapon' ? `武器 · ${card.value} 攻` : `血瓶 · +${card.value} 血`;
         const prev = cardPreview(card);
         const dull = card.kind === 'monster' && weapon && !barehand && !canUseWeaponOn(weapon, card.value);
-        return `<button type="button" class="sc-card is-${card.kind}${isRed ? ' is-red' : ''}${dull ? ' is-dull' : ''}" style="--sc-i:${i}" data-sc-slot="${i}" data-deal="${dealTick}"${over ? ' disabled' : ''}>
+        return `<button type="button" class="sc-card is-${card.kind}${isRed ? ' is-red' : ''}${dull ? ' is-dull' : ''}${!reduced() && resolvedInRoom === 0 ? ' is-deal-flip' : ''}" style="--sc-i:${i}" data-sc-slot="${i}" data-deal="${dealTick}"${over ? ' disabled' : ''}>
           <span class="sc-corner"><b>${rk}</b><i>${sym}</i></span>
           <span class="sc-emblem">${cardArtwork(card)}</span>
           <span class="sc-role">${role}</span>
@@ -230,9 +258,15 @@ export default {
         </button>`;
       }).join('');
 
+      const deltaHTML = hpDelta ? `<em class="sc-hp-delta ${hpDelta.tone}">${hpDelta.text}</em>` : '';
+      const summaryHTML = over && runSummary ? `<div class="sc-summary" role="status">
+        <div class="sc-summary-head"><strong>${runSummary.title}</strong></div>
+        <div class="sc-summary-grid">${runSummary.stats.map(s => `<span><small>${s.label}</small><b>${s.val}</b></span>`).join('')}</div>
+      </div>` : '';
+
       root.innerHTML = `<div class="sc-hud">
         <div class="sc-hp${lowHp ? ' is-low' : ''}">
-          <div class="sc-hp-top"><span>生命</span><b>${hp} / ${MAX_HP}</b></div>
+          <div class="sc-hp-top"><span>生命${deltaHTML}</span><b>${hp} / ${MAX_HP}</b></div>
           <div class="sc-hp-bar"><i style="width:${hpPct}%"></i></div>
         </div>
         <div class="sc-meta">
@@ -248,11 +282,13 @@ export default {
         ${weapon ? `<button type="button" class="chip-button sc-mode-btn" data-act="barehand" aria-pressed="${barehand}">${barehand ? '当前：徒手' : '当前：持械'}</button>` : ''}
       </div>
       <div class="sc-banner${bannerTone ? ` ${bannerTone}` : ''}">${banner}</div>
+      ${summaryHTML}
       <div class="sc-room">${cardsHTML}</div>
       <div class="sc-tools">
         <button type="button" class="chip-button" data-act="flee"${canFlee ? '' : ' disabled'}>${fledLast ? '不可连逃' : '逃离房间'}</button>
         <span class="sc-progress">本房已解 ${Math.min(3, resolvedInRoom)}/3 · 已斩 ${slain}</span>
       </div>`;
+      hpDelta = null;
     }
 
     root.addEventListener('click', e => {
@@ -280,8 +316,12 @@ export default {
         barehand = !!saved.barehand;
         slain = Number(saved.slain) || 0;
         clearedCards = Number(saved.clearedCards) || 0;
+        healedTotal = Number(saved.healedTotal) || 0;
+        dmgTaken = Number(saved.dmgTaken) || 0;
         over = false;
         won = false;
+        hpDelta = null;
+        runSummary = null;
         banner = saved.banner || '继续探索地牢';
       } else {
         deck = buildScoundrelDeck();
@@ -295,8 +335,12 @@ export default {
         barehand = false;
         slain = 0;
         clearedCards = 0;
+        healedTotal = 0;
+        dmgTaken = 0;
         over = false;
         won = false;
+        hpDelta = null;
+        runSummary = null;
         banner = '挑一张牌开始探索这间地牢';
         fillRoom();
       }
@@ -309,7 +353,7 @@ export default {
     reset(true);
     return {
       restart: () => reset(false),
-      state: () => ({deck, room, hp, weapon, roomNum, resolvedInRoom, usedPotionInRoom, fledLast, barehand, slain, clearedCards, over, won, banner}),
+      state: () => ({deck, room, hp, weapon, roomNum, resolvedInRoom, usedPotionInRoom, fledLast, barehand, slain, clearedCards, healedTotal, dmgTaken, over, won, banner}),
     };
   },
 };

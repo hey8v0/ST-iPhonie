@@ -356,8 +356,11 @@ export function createInjectionService({
             syncGraphFunnelBudget(state, budget, plan);
             const keptHits = Array.isArray(plan.keptVectorHits) ? plan.keptVectorHits : [];
             lastInjectedVectorHitsCache.set(state, keptHits);
-            if (vectorSection) {
-                const prevDisplay = state.vectorMemory.lastDisplayRecall;
+            const prevDisplay = state.vectorMemory.lastDisplayRecall;
+            // Even a search with zero hits may have ordinary summaries. Preserve the last report after reply cleanup.
+            const freshEmptySearch = prevDisplay?.diagnostics?.selected === 0
+                && prevDisplay.diagnostics.ordinarySummaries === undefined && !prevDisplay.hits?.length;
+            if (vectorSection || freshEmptySearch) {
                 state.vectorMemory.lastDisplayRecall = {
                     hits: keptHits.map(hit => ({
                         id: hit.id,
@@ -383,7 +386,11 @@ export function createInjectionService({
                     })),
                     query: String(state.vectorMemory.lastRecallQuery || prevDisplay?.query || ''),
                     rewriteIntent: String(state.vectorMemory.lastRewriteIntent || prevDisplay?.rewriteIntent || ''),
-                    diagnostics: prevDisplay?.diagnostics || null,
+                    diagnostics: prevDisplay?.diagnostics ? {
+                        ...prevDisplay.diagnostics,
+                        ordinarySummaries: plan.keptStoryBlocks.length,
+                        omittedOrdinarySummaries: plan.omittedStoryBlocks.length,
+                    } : null,
                     graphFunnel: state.vectorMemory.lastGraphFunnel ? { ...state.vectorMemory.lastGraphFunnel } : (prevDisplay?.graphFunnel || null),
                     skippedReason: String(state.vectorMemory.lastRecallSkippedReason || ''),
                     at: String(state.vectorMemory.lastRecallAt || prevDisplay?.at || ''),

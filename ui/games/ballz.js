@@ -30,8 +30,10 @@ export function generateBallzRow(round, cols = BZ_COLS, rng = Math.random) {
       row.push({kind: laserKind, col: c, row: 0, used: false});
     } else if (brickCols.has(c)) {
       const elite = round >= 4 && rng() < 0.16;
-      const hp = elite ? round * 2 : round;
-      row.push({kind: 'brick', col: c, row: 0, hp, maxHp: hp, elite, hit: 0});
+      const roll = rng();
+      const special = !elite && round >= 2 && roll < 0.14 ? 'bomb' : !elite && round >= 3 && roll < 0.25 ? 'prism' : '';
+      const hp = elite ? round * 2 : special === 'bomb' ? Math.max(1, Math.ceil(round * 0.8)) : round;
+      row.push({kind: 'brick', col: c, row: 0, hp, maxHp: hp, elite, special, hit: 0});
     }
   }
   return row;
@@ -68,8 +70,8 @@ function brickColor(hp) {
 export default {
   id: 'ballz', name: '弹球破砖', icon: 'breakout', art: '🎯',
   accent: '#f77034', accentLight: '#fff0ba', live: true,
-  note: '反弹连发 + 激光球轰碎砖墙',
-  how: '按住画布瞄准反射虚线、松手连发弹球轰碎数字砖块；吃掉绿色 +1 球越滚越多，碰触青紫激光球触发整行/整列激光扫射！',
+  note: '反弹连发·爆裂砖与棱镜折射',
+  how: '按住画布瞄准反射虚线、松手连发弹球轰碎数字砖块；绿色 +1 增球，青紫激光球横扫整行/列，爆裂砖击碎后 3×3 炸伤邻砖，棱镜砖随机折射击碎远处砖块！',
   make({doc, win, host, api, saved}) {
     const wrap = doc.createElement('div');
     wrap.className = 'bz-wrap';
@@ -89,11 +91,12 @@ export default {
     stage.append(c);
 
     const ac = new win.AbortController();
+    const reduced = api.lightMotion || (() => win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
     let raf = 0, last = 0, paused = false, dead = false;
     let round = 1, ballCount = 1, bonusBalls = 0, score = 0, volleyHits = 0, volleyTime = 0;
     let launchX = W / 2, nextLaunchX = null;
     let shooting = false, toFire = 0, fireTimer = 0, fireDir = {vx: 0, vy: -1};
-    let bricks = [], pickups = [], balls = [], sparks = [], beams = [];
+    let bricks = [], pickups = [], balls = [], sparks = [], beams = [], rings = [];
     let aiming = false, aimId = null, aimDir = {vx: 0, vy: -1};
 
     function syncHud() {
@@ -137,11 +140,33 @@ export default {
     }
 
     function addSpark(x, y, col, n = 6) {
-      if (sparks.length > 72) return;
+      if (reduced() || sparks.length > 64) return;
       for (let i = 0; i < n; i++) {
         const a = Math.random() * Math.PI * 2, sp = 45 + Math.random() * 95;
         sparks.push({x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.28, col});
       }
+    }
+
+    function explodeBombBrick(br) {
+      const rr = brickRect(br);
+      const cx = rr.x + rr.w / 2, cy = rr.y + rr.h / 2;
+      if (!reduced()) rings.push({x: cx, y: cy, r: 10, maxR: CELL_W * 1.65, life: 0.26, col: '#ff922b'});
+      const splash = Math.max(2, Math.ceil(round * 0.65));
+      for (let k = bricks.length - 1; k >= 0; k--) {
+        const other = bricks[k];
+        if (other === br) continue;
+        if (Math.abs(other.row - br.row) <= 1 && Math.abs(other.col - br.col) <= 1) {
+          other.hp -= splash;
+          other.hit = 0.14;
+          score += splash;
+          if (other.hp <= 0) {
+            const or = brickRect(other);
+            addSpark(or.x + or.w / 2, or.y + or.h / 2, brickColor(other.maxHp), 6);
+            bricks.splice(k, 1);
+          }
+        }
+      }
+      api.sound('bomb', {pan: (cx / W) * 2 - 1});
     }
 
     function brickRect(b) {
@@ -180,6 +205,7 @@ export default {
       for (const b of bricks) if (b.hit > 0) b.hit = Math.max(0, b.hit - dt);
       for (const pk of pickups) if (pk.cd > 0) pk.cd = Math.max(0, pk.cd - dt);
       for (let i = beams.length - 1; i >= 0; i--) { beams[i].life -= dt; if (beams[i].life <= 0) beams.splice(i, 1); }
+      for (let i = rings.length - 1; i >= 0; i--) { rings[i].life -= dt; if (rings[i].life <= 0) rings.splice(i, 1); }
       for (let i = sparks.length - 1; i >= 0; i--) {
         const p = sparks[i];
         p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt;
@@ -196,7 +222,7 @@ export default {
         while (toFire > 0 && fireTimer <= 0) {
           toFire--;
           fireTimer += 0.048;
-          balls.push({x: launchX, y: FLOOR_Y - BALL_R, vx: fireDir.vx * BALL_SPD, vy: fireDir.vy * BALL_SPD});
+          balls.push({x: launchX, y: FLOOR_Y - BALL_R, vx: fireDir.vx * BALL_SPD, vy: fireDir.vy * BALL_SPD, trail: []});
         }
       }
 
@@ -204,11 +230,15 @@ export default {
       for (let s = 0; s < sub; s++) {
         for (let i = balls.length - 1; i >= 0; i--) {
           const ball = balls[i];
+          if (s === 0 && !reduced()) {
+            ball.trail.push(ball.x, ball.y);
+            if (ball.trail.length > 10) ball.trail.splice(0, 2);
+          }
           ball.x += ball.vx * h;
           ball.y += ball.vy * h;
 
-          if (ball.x < BALL_R + 2) { ball.x = BALL_R + 2; ball.vx = Math.abs(ball.vx); api.sound('bounce'); }
-          else if (ball.x > W - BALL_R - 2) { ball.x = W - BALL_R - 2; ball.vx = -Math.abs(ball.vx); api.sound('bounce'); }
+          if (ball.x < BALL_R + 2) { ball.x = BALL_R + 2; ball.vx = Math.abs(ball.vx); api.sound('bounce', {pan: -0.9}); }
+          else if (ball.x > W - BALL_R - 2) { ball.x = W - BALL_R - 2; ball.vx = -Math.abs(ball.vx); api.sound('bounce', {pan: 0.9}); }
           if (ball.y < TOP_Y + BALL_R) { ball.y = TOP_Y + BALL_R; ball.vy = Math.abs(ball.vy); api.sound('bounce'); }
 
           if (ball.y >= FLOOR_Y - BALL_R && ball.vy > 0) {
@@ -250,13 +280,26 @@ export default {
               br.hp--;
               br.hit = 0.12;
               score++;
+              const pan = ((r.x + r.w / 2) / W) * 2 - 1;
+              if (br.special === 'prism') {
+                // Prism brick gently refracts ball angle + sparks!
+                const kick = (Math.random() - 0.5) * 0.45;
+                const ang = Math.atan2(ball.vy, ball.vx) + kick;
+                const spd = Math.hypot(ball.vx, ball.vy);
+                ball.vx = Math.cos(ang) * spd;
+                ball.vy = Math.sin(ang) * spd;
+                if (Math.abs(ball.vy) < 60) ball.vy = (ball.vy >= 0 ? 1 : -1) * 70;
+                addSpark(r.x + r.w / 2, r.y + r.h / 2, '#66d9e8', 5);
+              }
               api.score(score);
               if (br.hp <= 0) {
+                const wasBomb = br.special === 'bomb';
                 addSpark(r.x + r.w / 2, r.y + r.h / 2, brickColor(br.maxHp), 8);
                 bricks.splice(j, 1);
-                api.sound('brickBreak');
+                if (wasBomb) explodeBombBrick(br);
+                else api.sound('brickBreak', {pan});
               } else {
-                api.sound('brickHit', {combo: volleyHits++});
+                api.sound(br.special === 'prism' ? 'chime' : 'brickHit', {combo: volleyHits++, step: volleyHits % 10, pan});
               }
               break;
             }
@@ -337,7 +380,7 @@ export default {
         const r = brickRect(b);
         const sq = b.hit > 0 ? 1.5 : 0;
         const bx = r.x + sq, by = r.y + sq, bw = r.w - sq * 2, bh = r.h - sq * 2;
-        const base = b.hit > 0 ? '#ffffff' : brickColor(b.hp);
+        const base = b.hit > 0 ? '#ffffff' : b.special === 'bomb' ? '#e8590c' : b.special === 'prism' ? '#15aabf' : brickColor(b.hp);
         ctx.fillStyle = base;
         ctx.beginPath();
         ctx.roundRect ? ctx.roundRect(bx, by, bw, bh, 6) : ctx.rect(bx, by, bw, bh);
@@ -347,8 +390,9 @@ export default {
         ctx.fillRect(bx + 3, by + 1.5, bw - 6, 3);
         ctx.fillStyle = 'rgba(0,0,0,0.22)';
         ctx.fillRect(bx + 3, by + bh - 3.5, bw - 6, 2.5);
-        if (b.elite) {
-          ctx.strokeStyle = '#ffe066'; ctx.lineWidth = 1.6;
+        if (b.elite || b.special) {
+          ctx.strokeStyle = b.special === 'bomb' ? '#ffd43b' : b.special === 'prism' ? '#c5f6fa' : '#ffe066';
+          ctx.lineWidth = 1.6;
           ctx.beginPath(); ctx.roundRect ? ctx.roundRect(bx + 0.8, by + 0.8, bw - 1.6, bh - 1.6, 5.5) : ctx.rect(bx, by, bw, bh); ctx.stroke();
         }
         // Fracture crack lines when below 45% HP
@@ -359,7 +403,7 @@ export default {
           ctx.stroke();
         }
         ctx.fillStyle = b.hit > 0 ? '#141724' : '#ffffff';
-        ctx.fillText(String(b.hp), bx + bw / 2, by + bh / 2 + 0.5);
+        ctx.fillText(b.special === 'bomb' ? `✦${b.hp}` : b.special === 'prism' ? `◇${b.hp}` : String(b.hp), bx + bw / 2, by + bh / 2 + 0.5);
       }
 
       // +1 Ball pickups & Laser Bonus Orbs
@@ -381,6 +425,14 @@ export default {
         }
       }
 
+      for (const rg of rings) {
+        const k = 1 - rg.life / 0.26;
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, 1 - k);
+        ctx.strokeStyle = rg.col; ctx.lineWidth = 3 * (1 - k * 0.5);
+        ctx.beginPath(); ctx.arc(rg.x, rg.y, rg.r + (rg.maxR - rg.r) * k, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+      }
       for (const p of sparks) {
         ctx.fillStyle = p.col;
         ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
@@ -397,10 +449,16 @@ export default {
         ctx.beginPath(); ctx.arc(nextLaunchX, FLOOR_Y - BALL_R, BALL_R, 0, Math.PI * 2); ctx.fill();
       }
 
-      // Flying balls with short luminous motion trails
+      // Flying balls with luminous multi-node tapered motion trails (respects lightMotion)
       for (const ball of balls) {
-        ctx.strokeStyle = 'rgba(255,212,59,0.38)'; ctx.lineWidth = BALL_R * 1.3;
-        ctx.beginPath(); ctx.moveTo(ball.x, ball.y); ctx.lineTo(ball.x - ball.vx * 0.016, ball.y - ball.vy * 0.016); ctx.stroke();
+        if (!reduced() && ball.trail?.length >= 4) {
+          const pts = ball.trail;
+          for (let ti = 0; ti < pts.length - 2; ti += 2) {
+            const frac = (ti + 2) / pts.length;
+            ctx.fillStyle = `rgba(255,212,59,${(frac * 0.34).toFixed(2)})`;
+            ctx.beginPath(); ctx.arc(pts[ti], pts[ti + 1], BALL_R * (0.45 + frac * 0.45), 0, Math.PI * 2); ctx.fill();
+          }
+        }
         ctx.fillStyle = '#ffd43b';
         ctx.beginPath(); ctx.arc(ball.x, ball.y, BALL_R, 0, Math.PI * 2); ctx.fill();
       }
@@ -461,7 +519,7 @@ export default {
     }, {signal: ac.signal});
 
     function reset(restore) {
-      dead = false; shooting = false; aiming = false; balls = []; sparks = []; beams = []; toFire = 0; bonusBalls = 0; volleyTime = 0; nextLaunchX = null;
+      dead = false; shooting = false; aiming = false; balls = []; sparks = []; beams = []; rings = []; toFire = 0; bonusBalls = 0; volleyTime = 0; nextLaunchX = null;
       if (restore && saved && Number.isInteger(saved.round) && Array.isArray(saved.bricks) && saved.bricks.length) {
         round = Math.max(1, saved.round);
         ballCount = Math.max(1, Number(saved.ballCount) || 1);
@@ -484,7 +542,33 @@ export default {
 
     return {
       restart: () => reset(false),
-      pause: on => { paused = !!on; if (!paused) last = win.performance?.now?.() || Date.now(); },
+      pause: (on = true) => { paused = !!on; if (!paused) last = win.performance?.now?.() || Date.now(); },
+      resume: () => { paused = false; last = win.performance?.now?.() || Date.now(); },
+      setReduced: (on) => { if (on) { sparks.length = 0; rings.length = 0; for (const bl of balls) if (bl.trail) bl.trail.length = 0; } },
+      key: (e) => {
+        if (shooting || dead) return false;
+        const ang = Math.atan2(aimDir.y, aimDir.x);
+        if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
+          const next = Math.max(-Math.PI + 0.19, ang - 0.08);
+          aimDir = clampAimDir(Math.cos(next), Math.sin(next));
+          aiming = true;
+          return true;
+        }
+        if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
+          const next = Math.min(-0.19, ang + 0.08);
+          aimDir = clampAimDir(Math.cos(next), Math.sin(next));
+          aiming = true;
+          return true;
+        }
+        if (e.key === ' ' || e.key === 'Enter') {
+          aiming = false;
+          fireDir = {...aimDir};
+          shooting = true; toFire = ballCount; fireTimer = 0; volleyHits = 0; volleyTime = 0; nextLaunchX = null;
+          syncHud(); api.sound('launch');
+          return true;
+        }
+        return false;
+      },
       state: () => ({round, ballCount, score, launchX, bricks, pickups}),
       dispose: () => { win.cancelAnimationFrame(raf); ac.abort(); },
     };

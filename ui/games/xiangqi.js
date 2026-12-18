@@ -255,6 +255,14 @@ function boardLinesSVG() {
   return `<svg class="xq-lines" viewBox="0 0 90 100" preserveAspectRatio="none" aria-hidden="true">${lines.join('')}<text x="23" y="51.6" class="xq-river">楚 河</text><text x="67" y="51.6" class="xq-river">漢 界</text></svg>`;
 }
 
+export function xiangqiMoveLabel(board, mv) {
+  const p = board[mv.from];
+  const side = xqColor(p) === 'r' ? '红' : '黑';
+  const name = xqLabel(p);
+  const tr = Math.floor(mv.to / 9) + 1, tc = (mv.to % 9) + 1;
+  return mv.capture ? `${side}${name} 吃 ${xqLabel(mv.capture)}` : `${side}${name} → ${tr}行${tc}列`;
+}
+
 export default {
   id: 'xiangqi', name: '中国象棋', icon: 'board', art: '🏯',
   accent: '#e64949', accentLight: '#ffeacc', unit: '步', lower: true,
@@ -266,6 +274,8 @@ export default {
     host.append(root);
 
     let board, turn, hard = true, moves = 0, picked = -1, lastMove = null, history = [], over = false, thinking = false, statusText = '', timer = 0;
+    let replayLog = [], reviewIdx = null, animMove = null;
+    const reduced = api.lightMotion || (() => win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 
     function checkEnd(nextTurn) {
       const ms = legalXiangqiMoves(board, nextTurn);
@@ -295,11 +305,17 @@ export default {
         const mv = chooseXiangqiMove(board, 'b', {hard});
         thinking = false;
         if (!mv) { checkEnd('b'); return; }
+        const lbl = xiangqiMoveLabel(board, mv);
         board = applyRaw(board, mv);
         lastMove = {from: mv.from, to: mv.to};
         turn = 'r';
+        replayLog.push({board: board.slice(), lastMove, turn, label: lbl});
+        if (replayLog.length > 200) replayLog.shift();
+        reviewIdx = null;
+        animMove = !reduced() ? {to: mv.to, cap: !!mv.capture} : null;
         const chk = isInCheck(board, 'r');
-        api.sound(chk ? 'check' : mv.capture ? 'xqCap' : 'xqMove');
+        const pan = ((mv.to % 9) / 8) * 2 - 1;
+        api.sound(chk ? 'check' : mv.capture ? 'xqCap' : 'xqMove', {pan});
         if (!checkEnd('r')) {
           statusText = chk ? '将军！轮到你（红）应对' : '轮到你（红方）';
           render();
@@ -309,16 +325,22 @@ export default {
     }
 
     function playMove(m) {
-      history.push({board: board.slice(), moves, lastMove});
+      history.push({board: board.slice(), moves, lastMove, logLen: replayLog.length});
       if (history.length > 30) history.shift();
+      const lbl = xiangqiMoveLabel(board, m);
       board = applyRaw(board, m);
       lastMove = {from: m.from, to: m.to};
       moves++;
       picked = -1;
       turn = 'b';
+      replayLog.push({board: board.slice(), lastMove, turn, label: lbl});
+      if (replayLog.length > 200) replayLog.shift();
+      reviewIdx = null;
+      animMove = !reduced() ? {to: m.to, cap: !!m.capture} : null;
       api.score(moves);
       const chk = isInCheck(board, 'b');
-      api.sound(chk ? 'check' : m.capture ? 'xqCap' : 'xqMove');
+      const pan = ((m.to % 9) / 8) * 2 - 1;
+      api.sound(chk ? 'check' : m.capture ? 'xqCap' : 'xqMove', {pan});
       if (!checkEnd('b')) {
         api.save();
         scheduleAI();
@@ -331,6 +353,9 @@ export default {
       board = snap.board;
       moves = snap.moves;
       lastMove = snap.lastMove;
+      if (typeof snap.logLen === 'number') replayLog.length = Math.max(1, snap.logLen);
+      reviewIdx = null;
+      animMove = null;
       picked = -1;
       turn = 'r';
       statusText = '已悔棋，轮到你（红方）';
@@ -341,41 +366,76 @@ export default {
     }
 
     function render() {
-      const mine = !over && !thinking && turn === 'r';
+      const reviewing = reviewIdx !== null && replayLog[reviewIdx];
+      const viewBoard = reviewing ? replayLog[reviewIdx].board : board;
+      const viewLast = reviewing ? replayLog[reviewIdx].lastMove : lastMove;
+      const viewTurn = reviewing ? replayLog[reviewIdx].turn : turn;
+      const mine = !reviewing && !over && !thinking && turn === 'r';
       const allMoves = mine ? legalXiangqiMoves(board, 'r') : [];
       const targets = new Set(picked >= 0 ? allMoves.filter(m => m.from === picked).map(m => m.to) : []);
-      const redCheck = isInCheck(board, 'r') ? findGeneral(board, 'r') : -1;
-      const blkCheck = isInCheck(board, 'b') ? findGeneral(board, 'b') : -1;
+      const redCheck = isInCheck(viewBoard, 'r') ? findGeneral(viewBoard, 'r') : -1;
+      const blkCheck = isInCheck(viewBoard, 'b') ? findGeneral(viewBoard, 'b') : -1;
 
       const cells = [];
       for (let sq = 0; sq < 90; sq++) {
-        const p = board[sq], isRed = xqColor(p) === 'r';
+        const p = viewBoard[sq], isRed = xqColor(p) === 'r';
         const isTarget = targets.has(sq);
-        const isLast = !!(lastMove && (sq === lastMove.from || sq === lastMove.to));
+        const isLast = !!(viewLast && (sq === viewLast.from || sq === viewLast.to));
         const isCheck = sq === redCheck || sq === blkCheck;
+        const isDrop = !reviewing && animMove && animMove.to === sq;
         const enabled = mine && (isTarget || isRed || sq === picked);
-        const pieceEl = p ? `<span class="xq-piece is-${isRed ? 'r' : 'b'}${sq === picked ? ' is-picked' : ''}${isCheck ? ' is-check' : ''}">${xqLabel(p)}</span>` : '';
+        const pieceEl = p ? `<span class="xq-piece is-${isRed ? 'r' : 'b'}${sq === picked ? ' is-picked' : ''}${isCheck ? ' is-check' : ''}${isDrop ? (animMove.cap ? ' is-cap-flash' : ' is-drop') : ''}">${xqLabel(p)}</span>` : '';
         cells.push(`<button type="button" class="xq-cell${isLast ? ' is-last' : ''}${isTarget ? (p ? ' is-cap' : ' is-dot') : ''}" data-sq="${sq}" aria-label="第 ${Math.floor(sq / 9) + 1} 行第 ${sq % 9 + 1} 列${p ? ` ${isRed ? '红' : '黑'}${xqLabel(p)}` : ''}"${enabled ? '' : ' disabled'}>${pieceEl}</button>`);
       }
 
+      const maxIdx = Math.max(0, replayLog.length - 1);
+      const reviewBar = reviewing ? `<div class="board-review-bar" role="group" aria-label="象棋复盘控制">
+        <button type="button" class="chip-button" data-act="rev-prev" aria-label="上一步"${reviewIdx <= 0 ? ' disabled' : ''}>◀ 上步</button>
+        <span class="board-review-pos">${reviewIdx}/${maxIdx} · ${replayLog[reviewIdx].label}</span>
+        <button type="button" class="chip-button" data-act="rev-next" aria-label="下一步"${reviewIdx >= maxIdx ? ' disabled' : ''}>下步 ▶</button>
+        <button type="button" class="chip-button" data-act="rev-exit">返回</button>
+      </div>` : '';
+
+      const checkTag = (redCheck >= 0 || blkCheck >= 0) ? '<span class="board-check-badge">将军！</span>' : '';
+
       root.innerHTML = `<div class="xq-hud">
-        <span class="xq-side${turn === 'r' && !over ? ' is-on' : ''}"><i class="xq-badge is-r">紅</i>你</span>
-        <span class="xq-status">${statusText}</span>
-        <span class="xq-side${turn === 'b' && !over ? ' is-on' : ''}"><i class="xq-badge is-b">黑</i>手机</span>
+        <span class="xq-side${viewTurn === 'r' && !over ? ' is-on' : ''}"><i class="xq-badge is-r">紅</i>你</span>
+        <span class="xq-status">${checkTag}${reviewing ? `复盘第 ${reviewIdx}/${maxIdx} 步` : statusText}</span>
+        <span class="xq-side${viewTurn === 'b' && !over ? ' is-on' : ''}"><i class="xq-badge is-b">黑</i>手机</span>
       </div>
-      <div class="xq-board" role="grid" aria-label="中国象棋棋盘">
+      ${reviewBar}
+      <div class="xq-board${reviewing ? ' is-reviewing' : ''}" role="grid" aria-label="中国象棋棋盘">
         ${boardLinesSVG()}
         <div class="xq-grid">${cells.join('')}</div>
       </div>
       <div class="xq-tools">
-        <button type="button" class="chip-button" data-act="undo"${thinking || over || !history.length ? ' disabled' : ''}>悔棋</button>
+        <button type="button" class="chip-button" data-act="undo"${reviewing || thinking || over || !history.length ? ' disabled' : ''}>悔棋</button>
+        <button type="button" class="chip-button" data-act="review"${thinking || replayLog.length <= 1 ? ' disabled' : ''}>${reviewing ? '退出复盘' : '复盘'}</button>
         <button type="button" class="chip-button" data-act="diff">${hard ? '高手 AI' : '休闲 AI'}</button>
       </div>`;
+      animMove = null;
     }
 
     root.addEventListener('click', e => {
       const act = e.target.closest('[data-act]')?.dataset.act;
       if (act === 'undo') { undo(); return; }
+      if (act === 'review') {
+        if (thinking || replayLog.length <= 1) return;
+        reviewIdx = reviewIdx === null ? Math.max(0, replayLog.length - 2) : null;
+        picked = -1;
+        api.sound('tap');
+        render();
+        return;
+      }
+      if (act === 'rev-prev') {
+        if (reviewIdx !== null && reviewIdx > 0) { reviewIdx--; api.sound('tap'); render(); }
+        return;
+      }
+      if (act === 'rev-next') {
+        if (reviewIdx !== null && reviewIdx < replayLog.length - 1) { reviewIdx++; api.sound('tap'); render(); }
+        return;
+      }
+      if (act === 'rev-exit') { reviewIdx = null; api.sound('tap'); render(); return; }
       if (act === 'diff') { hard = !hard; api.sound('tap'); statusText = hard ? '已切换为高手 AI' : '已切换为休闲 AI'; render(); api.save(); return; }
       const cell = e.target.closest('[data-sq]');
       if (!cell || cell.disabled || over || thinking || turn !== 'r') return;
@@ -395,18 +455,22 @@ export default {
 
     function reset(restore) {
       win.clearTimeout(timer); timer = 0;
-      over = false; thinking = false; picked = -1; history = [];
+      over = false; thinking = false; picked = -1; history = []; reviewIdx = null; animMove = null;
       if (restore && Array.isArray(saved?.board) && saved.board.length === 90) {
         board = saved.board.slice();
         moves = Number(saved.moves) || 0;
         hard = saved.hard !== false;
         lastMove = saved.lastMove || null;
         turn = 'r';
+        replayLog = Array.isArray(saved.replayLog) && saved.replayLog.length
+          ? saved.replayLog.slice(-60)
+          : [{board: board.slice(), lastMove, turn, label: '已恢复局面'}];
       } else {
         board = createXiangqiBoard();
         moves = 0;
         lastMove = null;
         turn = 'r';
+        replayLog = [{board: board.slice(), lastMove: null, turn: 'r', label: '开局'}];
       }
       statusText = isInCheck(board, 'r') ? '将军！轮到你（红方）' : '你执红先行，请走子';
       api.score(moves);
@@ -416,7 +480,14 @@ export default {
     reset(true);
     return {
       restart: () => reset(false),
-      state: () => over ? null : {board, moves, hard, lastMove},
+      key(e) {
+        if (reviewIdx === null) return false;
+        if (e.key === 'ArrowLeft' && reviewIdx > 0) { reviewIdx--; api.sound('tap'); render(); return true; }
+        if (e.key === 'ArrowRight' && reviewIdx < replayLog.length - 1) { reviewIdx++; api.sound('tap'); render(); return true; }
+        if (e.key === 'Escape') { reviewIdx = null; render(); return true; }
+        return false;
+      },
+      state: () => over ? null : {board, moves, hard, lastMove, replayLog: replayLog.slice(-40)},
       dispose: () => win.clearTimeout(timer),
     };
   },

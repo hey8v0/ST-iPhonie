@@ -37,6 +37,22 @@ export function xpNeededForLevel(lv) {
   return Math.round(6 + lv * 5 + lv * lv * 1.1);
 }
 
+export function rollCritDamage(baseDmg, rng = Math.random) {
+  const crit = rng() < 0.16;
+  return {dmg: crit ? Math.round(baseDmg * 1.65) : baseDmg, crit};
+}
+
+export function createBossRadialOrbs(bx, by, enraged = false, phaseOffset = 0) {
+  const count = enraged ? 14 : 10;
+  const speed = enraged ? 118 : 96;
+  const orbs = [];
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * Math.PI * 2 + phaseOffset;
+    orbs.push({x: bx, y: by, vx: Math.cos(a) * speed, vy: Math.sin(a) * speed, life: 3.1, r: 5.5, dmg: enraged ? 16 : 12});
+  }
+  return orbs;
+}
+
 const W = 300, H = 380;
 
 export default {
@@ -64,13 +80,13 @@ export default {
     stage.prepend(c);
 
     const ac = new win.AbortController();
-    const reduced = win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    const reduced = api.lightMotion || (() => win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
     let raf = 0, last = 0, paused = false, choosing = false, dead = false;
     let elapsed = 0, kills = 0, score = 0, bossSpawned = false, bossDefeated = false, nextChest = 45;
     let spawnAcc = 0, daggerCd = 0, lightCd = 1.2, novaCd = 1.8, orbitAngle = 0, hurtFlash = 0, shakeT = 0;
     let evoBanner = null;
 
-    let player = null, levels = {}, evolved = {}, enemies = [], bullets = [], gems = [], bolts = [], sparks = [], floats = [], keys = new Set();
+    let player = null, levels = {}, evolved = {}, enemies = [], bullets = [], bossOrbs = [], rings = [], gems = [], bolts = [], sparks = [], floats = [], keys = new Set();
     let joy = {active: false, id: null, ox: 0, oy: 0, dx: 0, dy: 0};
     let lastHudSec = -1, lastHudLv = -1, lastHudKills = -1;
 
@@ -81,7 +97,7 @@ export default {
       player = {x: 0, y: 0, hp: 100, maxHp: 100, lv: 1, xp: 0, need: xpNeededForLevel(1), inv: 0, faceX: 1, faceY: 0};
       levels = {dagger: 1, orbit: 0, lightning: 0, nova: 0, magnet: 0, boots: 0, heart: 0};
       evolved = {};
-      enemies = []; bullets = []; gems = []; bolts = []; sparks = []; floats = [];
+      enemies = []; bullets = []; bossOrbs = []; rings = []; gems = []; bolts = []; sparks = []; floats = [];
       joy = {active: false, id: null, ox: 0, oy: 0, dx: 0, dy: 0};
       modal.hidden = true; modal.innerHTML = '';
       lastHudSec = -1; lastHudLv = -1; lastHudKills = -1;
@@ -109,7 +125,7 @@ export default {
           evolved[ev.id] = true;
           evoBanner = {text: `超武觉醒 · ${ev.name}!`, color: ev.color, t: 1.9};
           api.sound('rainbow');
-          if (!reduced) shakeT = 0.28;
+          if (!reduced()) shakeT = 0.28;
         }
       }
     }
@@ -151,9 +167,12 @@ export default {
         return;
       }
       if (isBoss) {
-        enemies.push({x, y, r: 22, hp: 560, maxHp: 560, speed: 56, dmg: 22, kind: 'boss', hit: 0, xp: 45, score: 320, seed: Math.random() * 6});
+        enemies.push({
+          x, y, r: 22, hp: 560, maxHp: 560, speed: 56, dmg: 22, kind: 'boss', hit: 0, xp: 45, score: 320, seed: Math.random() * 6,
+          kx: 0, ky: 0, enraged: false, aiState: 'chase', aiTimer: 2.4, aiCycle: 0, dashDx: 0, dashDy: 0,
+        });
         evoBanner = {text: '星夜支配者降临！', color: '#ff6b6b', t: 2.0};
-        if (!reduced) shakeT = 0.35;
+        if (!reduced()) shakeT = 0.35;
         return;
       }
       const wave = elapsed;
@@ -169,41 +188,64 @@ export default {
     }
 
     function addSpark(x, y, color, count = 5) {
-      if (sparks.length > 76) return;
+      if (reduced() || sparks.length > 76) return;
       for (let i = 0; i < count; i++) {
         const a = Math.random() * Math.PI * 2, sp = 35 + Math.random() * 90;
         sparks.push({x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.28 + Math.random() * 0.18, color});
       }
     }
 
-    function addFloat(x, y, text, color = '#ffffff') {
-      if (floats.length > 22) floats.shift();
-      floats.push({x, y, text, color, life: 0.55});
+    function addRing(x, y, color, maxR = 24) {
+      if (reduced() || rings.length > 18) return;
+      rings.push({x, y, r: 4, maxR, color, life: 0.22, dur: 0.22});
     }
 
-    function hurtEnemy(e, dmg, showNum = true) {
+    function addFloat(x, y, text, color = '#ffffff', big = false) {
+      if (floats.length > 22) floats.shift();
+      floats.push({x, y, text, color, big, life: big ? 0.72 : 0.55});
+    }
+
+    function hurtEnemy(e, rawDmg, showNum = true, fromX = player.x, fromY = player.y) {
+      const rolled = showNum ? rollCritDamage(rawDmg) : {dmg: rawDmg, crit: false};
+      const dmg = rolled.dmg;
       e.hp -= dmg;
-      e.hit = 0.1;
-      if (showNum && dmg >= 8 && Math.random() < 0.65) {
-        addFloat(e.x + (Math.random() - 0.5) * 10, e.y - e.r - 2, String(Math.round(dmg)), dmg >= 42 ? '#ffe066' : '#f1f3f5');
+      e.hit = 0.12;
+      // Tactile knockback impulse (Boss heavily resists knockback)
+      const kdx = e.x - fromX, kdy = e.y - fromY;
+      const kd = Math.hypot(kdx, kdy) || 1;
+      const kb = e.kind === 'boss' ? 12 : e.kind === 'golem' ? 42 : 82;
+      e.kx = (e.kx || 0) + (kdx / kd) * kb;
+      e.ky = (e.ky || 0) + (kdy / kd) * kb;
+      if (showNum && (rolled.crit || (dmg >= 8 && Math.random() < 0.65))) {
+        addFloat(
+          e.x + (Math.random() - 0.5) * 10,
+          e.y - e.r - 3,
+          rolled.crit ? `暴击 ${Math.round(dmg)}!` : String(Math.round(dmg)),
+          rolled.crit ? '#ffd43b' : dmg >= 42 ? '#ffe066' : '#f1f3f5',
+          rolled.crit
+        );
+        if (rolled.crit) addRing(e.x, e.y, '#ffd43b', e.r + 14);
       }
       if (e.hp <= 0) {
         kills++;
         score += e.score;
         api.score(score);
         addSpark(e.x, e.y, e.kind === 'boss' ? '#ffd43b' : e.kind === 'golem' ? '#da77f2' : '#b197fc', e.kind === 'boss' ? 22 : 6);
+        addRing(e.x, e.y, e.kind === 'boss' ? '#ffd43b' : '#ffffff', e.kind === 'boss' ? 54 : e.r + 12);
         gems.push({x: e.x, y: e.y, xp: e.xp, big: e.kind === 'golem' || e.kind === 'boss' || e.kind === 'chest', heal: e.kind === 'chest' ? false : Math.random() < (e.kind === 'boss' ? 1 : 0.038)});
         if (e.kind === 'chest') {
           player.hp = Math.min(player.maxHp, player.hp + 45);
-          addFloat(e.x, e.y - 12, '宝箱大补给 +45♥', '#ffd43b');
+          addFloat(e.x, e.y - 12, '宝箱大补给 +45♥', '#ffd43b', true);
           api.sound('rainbow');
         } else if (e.kind === 'boss') {
           bossDefeated = true;
+          bossOrbs = [];
           evoBanner = {text: '击破星夜支配者! +320', color: '#ffd43b', t: 2.0};
-          if (!reduced) shakeT = 0.35;
+          if (!reduced()) shakeT = 0.35;
           api.sound('bossDown');
         } else {
-          api.sound('pop');
+          const pan = Math.max(-0.85, Math.min(0.85, (e.x - player.x) / (W * 0.5)));
+          api.sound('pop', {pan});
         }
         return true;
       }
@@ -349,36 +391,112 @@ export default {
           if (b.hitIds.has(e)) continue;
           if (Math.hypot(e.x - b.x, e.y - b.y) <= e.r + b.r) {
             b.hitIds.add(e);
-            if (hurtEnemy(e, b.dmg, true)) enemies.splice(j, 1);
+            if (hurtEnemy(e, b.dmg, true, b.x - b.vx * 0.05, b.y - b.vy * 0.05)) enemies.splice(j, 1);
             b.pierce--;
             if (b.pierce <= 0) { bullets.splice(i, 1); break; }
           }
         }
       }
 
+      function damagePlayer(amount) {
+        if (player.inv > 0 || dead) return;
+        player.hp = Math.max(0, player.hp - amount);
+        player.inv = 0.55;
+        hurtFlash = 0.25;
+        if (!reduced()) shakeT = 0.22;
+        api.sound('hurt');
+        if (player.hp <= 0) {
+          dead = true;
+          api.sound('lose');
+          api.over({
+            score,
+            title: bossDefeated ? '星夜传奇！' : '防线失守',
+            note: `坚持 ${timeEl.textContent} · 等级 Lv.${player.lv} · 击杀 ${kills}`,
+          });
+        }
+      }
+
       for (let i = enemies.length - 1; i >= 0; i--) {
         const e = enemies[i];
         if (e.hit > 0) e.hit = Math.max(0, e.hit - dt);
+        if (e.kx || e.ky) {
+          e.x += (e.kx || 0) * dt;
+          e.y += (e.ky || 0) * dt;
+          const damp = Math.max(0, 1 - dt * 10);
+          e.kx = (e.kx || 0) * damp;
+          e.ky = (e.ky || 0) * damp;
+        }
         const dx = player.x - e.x, dy = player.y - e.y;
         const d = Math.hypot(dx, dy) || 1;
-        e.x += (dx / d) * e.speed * dt;
-        e.y += (dy / d) * e.speed * dt;
-        if (d < e.r + 10 && player.inv <= 0) {
-          player.hp = Math.max(0, player.hp - e.dmg);
-          player.inv = 0.55;
-          hurtFlash = 0.25;
-          if (!reduced) shakeT = 0.22;
-          api.sound('hurt');
-          if (player.hp <= 0) {
-            dead = true;
-            api.sound('lose');
-            api.over({
-              score,
-              title: bossDefeated ? '星夜传奇！' : '防线失守',
-              note: `坚持 ${timeEl.textContent} · 等级 Lv.${player.lv} · 击杀 ${kills}`,
-            });
-            return;
+        if (e.kind === 'boss') {
+          if (!e.enraged && e.hp <= e.maxHp * 0.5) {
+            e.enraged = true;
+            evoBanner = {text: '星夜支配者狂暴 · 弹幕加速!', color: '#ff8787', t: 1.8};
+            api.sound('bossWarn');
+            if (!reduced()) shakeT = 0.26;
           }
+          e.aiTimer = (e.aiTimer ?? 2.2) - dt;
+          if (e.aiState === 'teleDash') {
+            if (e.aiTimer <= 0) {
+              e.aiState = 'dash';
+              e.aiTimer = 0.45;
+              api.sound('boost');
+            }
+          } else if (e.aiState === 'dash') {
+            const dashSpd = e.enraged ? 235 : 195;
+            e.x += (e.dashDx || 0) * dashSpd * dt;
+            e.y += (e.dashDy || 0) * dashSpd * dt;
+            if (e.aiTimer <= 0) {
+              e.aiState = 'chase';
+              e.aiTimer = e.enraged ? 1.55 : 2.15;
+            }
+          } else if (e.aiState === 'teleNova') {
+            if (e.aiTimer <= 0) {
+              bossOrbs.push(...createBossRadialOrbs(e.x, e.y, e.enraged, elapsed));
+              api.sound('nova');
+              addRing(e.x, e.y, '#ff6b6b', 46);
+              e.aiState = 'chase';
+              e.aiTimer = e.enraged ? 1.65 : 2.3;
+            }
+          } else {
+            const chaseSpd = e.enraged ? e.speed * 1.24 : e.speed;
+            e.x += (dx / d) * chaseSpd * dt;
+            e.y += (dy / d) * chaseSpd * dt;
+            if (e.aiTimer <= 0) {
+              e.aiCycle = (e.aiCycle || 0) + 1;
+              if (e.aiCycle % 2 === 1) {
+                e.aiState = 'teleDash';
+                e.aiTimer = e.enraged ? 0.62 : 0.78;
+                e.dashDx = dx / d;
+                e.dashDy = dy / d;
+              } else {
+                e.aiState = 'teleNova';
+                e.aiTimer = e.enraged ? 0.58 : 0.74;
+              }
+              api.sound('tick');
+            }
+          }
+        } else {
+          e.x += (dx / d) * e.speed * dt;
+          e.y += (dy / d) * e.speed * dt;
+        }
+        if (d < e.r + 10) {
+          damagePlayer(e.dmg);
+          if (dead) return;
+        }
+      }
+
+      // Boss radial projectiles
+      for (let i = bossOrbs.length - 1; i >= 0; i--) {
+        const ob = bossOrbs[i];
+        ob.x += ob.vx * dt;
+        ob.y += ob.vy * dt;
+        ob.life -= dt;
+        if (ob.life <= 0) { bossOrbs.splice(i, 1); continue; }
+        if (Math.hypot(player.x - ob.x, player.y - ob.y) < ob.r + 9) {
+          bossOrbs.splice(i, 1);
+          damagePlayer(ob.dmg);
+          if (dead) return;
         }
       }
 
@@ -414,6 +532,12 @@ export default {
       }
 
       for (let i = bolts.length - 1; i >= 0; i--) { bolts[i].life -= dt; if (bolts[i].life <= 0) bolts.splice(i, 1); }
+      for (let i = rings.length - 1; i >= 0; i--) {
+        const rg = rings[i];
+        rg.life -= dt;
+        rg.r = rg.maxR * (1 - Math.max(0, rg.life / rg.dur));
+        if (rg.life <= 0) rings.splice(i, 1);
+      }
       for (let i = sparks.length - 1; i >= 0; i--) {
         const p = sparks[i];
         p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt;
@@ -431,8 +555,27 @@ export default {
       const flash = e.hit > 0;
       const bob = Math.sin(elapsed * 8 + (e.seed || 0));
       if (e.kind === 'boss') {
+        // Boss attack telegraph visuals
+        if (e.aiState === 'teleDash') {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(255,77,109,0.72)';
+          ctx.lineWidth = 4;
+          ctx.setLineDash([7, 5]);
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(sx + (e.dashDx || 0) * 140, sy + (e.dashDy || 0) * 140);
+          ctx.stroke();
+          ctx.restore();
+        } else if (e.aiState === 'teleNova') {
+          ctx.strokeStyle = 'rgba(255,212,59,0.8)';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.arc(sx, sy, e.r + 10 + (1 - Math.max(0, e.aiTimer)) * 28, 0, Math.PI * 2);
+          ctx.stroke();
+        }
         // Crowned Starlight Boss with glowing outer magic ring
-        ctx.strokeStyle = 'rgba(255,107,107,0.42)'; ctx.lineWidth = 2;
+        ctx.strokeStyle = e.enraged ? 'rgba(255,212,59,0.72)' : 'rgba(255,107,107,0.42)';
+        ctx.lineWidth = e.enraged ? 3 : 2;
         ctx.beginPath(); ctx.arc(sx, sy, e.r + 6 + bob * 2, 0, Math.PI * 2); ctx.stroke();
         // Horns
         ctx.fillStyle = '#ffd43b';
@@ -494,7 +637,7 @@ export default {
     function draw() {
       if (!ctx) return;
       ctx.save();
-      if (shakeT > 0 && !reduced) {
+      if (shakeT > 0 && !reduced()) {
         const mag = shakeT * 14;
         ctx.translate(Math.sin(elapsed * 75) * mag, Math.cos(elapsed * 63) * mag);
       }
@@ -507,6 +650,25 @@ export default {
 
       const cx = W / 2, cy = H / 2;
       const offX = cx - player.x, offY = cy - player.y;
+
+      // Far cosmos nebula glows & faint constellation lines (Layer 1, skipped in lightMotion)
+      if (!reduced()) {
+        const nebX1 = (((offX * 0.14 + 80) % (W + 140)) + (W + 140)) % (W + 140) - 70;
+        const nebY1 = (((offY * 0.14 + 90) % (H + 140)) + (H + 140)) % (H + 140) - 70;
+        const n1 = ctx.createRadialGradient(nebX1, nebY1, 10, nebX1, nebY1, 95);
+        n1.addColorStop(0, 'rgba(116,86,230,0.22)');
+        n1.addColorStop(1, 'rgba(116,86,230,0)');
+        ctx.fillStyle = n1;
+        ctx.beginPath(); ctx.arc(nebX1, nebY1, 95, 0, Math.PI * 2); ctx.fill();
+
+        const nebX2 = (((offX * 0.12 + 230) % (W + 140)) + (W + 140)) % (W + 140) - 70;
+        const nebY2 = (((offY * 0.12 + 270) % (H + 140)) + (H + 140)) % (H + 140) - 70;
+        const n2 = ctx.createRadialGradient(nebX2, nebY2, 8, nebX2, nebY2, 82);
+        n2.addColorStop(0, 'rgba(56,217,169,0.16)');
+        n2.addColorStop(1, 'rgba(56,217,169,0)');
+        ctx.fillStyle = n2;
+        ctx.beginPath(); ctx.arc(nebX2, nebY2, 82, 0, Math.PI * 2); ctx.fill();
+      }
 
       // Subtle parallax tile grid & twinkling starfield
       const grid = 44;
@@ -527,7 +689,7 @@ export default {
       }
       // Periodic diagonal shooting star across midnight sky
       const shootPhase = (elapsed * 0.38) % 3.2;
-      if (shootPhase < 0.55 && !reduced) {
+      if (shootPhase < 0.55 && !reduced()) {
         const stX = W * 0.85 - shootPhase * 320, stY = 36 + shootPhase * 150;
         ctx.strokeStyle = 'rgba(255,244,196,0.45)'; ctx.lineWidth = 1.6;
         ctx.beginPath(); ctx.moveTo(stX, stY); ctx.lineTo(stX + 28, stY - 13); ctx.stroke();
@@ -600,6 +762,28 @@ export default {
         ctx.beginPath(); ctx.arc(sx, sy, lt.evo ? 46 : 28, 0, Math.PI * 2); ctx.fill();
       }
 
+      // Boss crimson projectiles
+      for (const ob of bossOrbs) {
+        const sx = ob.x + offX, sy = ob.y + offY;
+        if (sx < -14 || sx > W + 14 || sy < -14 || sy > H + 14) continue;
+        ctx.fillStyle = 'rgba(255,77,109,0.34)';
+        ctx.beginPath(); ctx.arc(sx, sy, ob.r + 3, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#ff6b6b';
+        ctx.beginPath(); ctx.arc(sx, sy, ob.r, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#fff5f5';
+        ctx.beginPath(); ctx.arc(sx - 1.5, sy - 1.5, ob.r * 0.4, 0, Math.PI * 2); ctx.fill();
+      }
+
+      // Impact rings
+      for (const rg of rings) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, rg.life / rg.dur);
+        ctx.strokeStyle = rg.color;
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(rg.x + offX, rg.y + offY, rg.r, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+      }
+
       // Sparks
       for (const p of sparks) {
         ctx.fillStyle = p.color;
@@ -625,8 +809,8 @@ export default {
       // Floating damage & heal numbers
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.font = 'bold 11px system-ui, sans-serif';
       for (const fl of floats) {
+        ctx.font = fl.big ? 'bold 12.5px system-ui, sans-serif' : 'bold 11px system-ui, sans-serif';
         ctx.fillStyle = fl.color;
         ctx.fillText(fl.text, fl.x + offX, fl.y + offY);
       }
@@ -754,7 +938,9 @@ export default {
 
     return {
       restart: () => { initState(); last = win.performance?.now?.() || Date.now(); },
-      pause: on => { paused = !!on; if (!paused) last = win.performance?.now?.() || Date.now(); },
+      pause: (on = true) => { paused = !!on; if (!paused) last = win.performance?.now?.() || Date.now(); },
+      resume: () => { paused = false; last = win.performance?.now?.() || Date.now(); },
+      setReduced: (on) => { if (on) { shakeT = 0; sparks.length = 0; rings.length = 0; } },
       dispose: () => { win.cancelAnimationFrame(raf); ac.abort(); },
     };
   },

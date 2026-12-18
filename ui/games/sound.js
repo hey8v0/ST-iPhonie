@@ -10,9 +10,54 @@ export function gameSounds(win) {
   let audio = null, on = true, gestureUnlocked = false, noiseBuffer = null;
   const lastAt = Object.create(null);
   try { on = win.localStorage.getItem(KEY) !== 'off'; } catch { /* on */ }
+  const configKey = KEY + '-mix';
+  let volume = .8, ambient = false, light = false, active = false, bed, bus, output;
+  const lanes = new Map();
+  try {
+    const mix = JSON.parse(win.localStorage.getItem(configKey));
+    if (Number.isFinite(mix?.volume)) volume = Math.max(0, Math.min(1, mix.volume));
+    ambient = mix?.ambient === true;
+    light = mix?.light === true;
+  } catch { /* use defaults */ }
+  function updateBed() {
+    const enable = ambient && active && on && volume > 0 && !win.document?.hidden;
+    if (!enable && bed) {
+      bed.stop(); bed = null;
+    }
+    if (!enable || !audio || bed || !bus) return;
+    // Filtered moving surf. One looping noise buffer per session, no timers.
+    try {
+      const source = audio.createBufferSource(), filter = audio.createBiquadFilter();
+      const gain = audio.createGain(), lfo = audio.createOscillator(), depth = audio.createGain();
+      source.buffer = sharedNoiseBuffer(audio);
+      source.loop = true;
+      filter.type = 'lowpass'; filter.frequency.value = 530;
+      gain.gain.value = .042; depth.gain.value = .027; lfo.frequency.value = .14;
+      source.connect(filter).connect(gain).connect(bus);
+      lfo.connect(depth).connect(gain.gain);
+      source.start(); lfo.start();
+      bed = {stop() {
+        source.stop(); lfo.stop();
+        for (const node of [source, filter, gain, depth, lfo]) node.disconnect?.();
+      }};
+    } catch { /* optional on older WebViews */ }
+  }
+  function lane(pan) {
+    if (!audio.createStereoPanner || !pan || !bus) return bus || audio.destination;
+    const key = Math.round(Math.max(-1, Math.min(1, pan)) * 3);
+    if (!lanes.has(key)) {
+      const p = audio.createStereoPanner();
+      p.pan.value = key * .23; p.connect(bus); lanes.set(key, p);
+    }
+    return lanes.get(key);
+  }
   const ready = () => {
     if (!Ctx || !on) return null;
     if (!audio) { try { audio = new Ctx(); noiseBuffer = null; } catch { return null; } }
+    if (!bus && audio.createGain) {
+      bus = audio.createGain(); bus.gain.value = volume; bus.connect(audio.destination);
+    }
+    updateBed();
     if (audio.state === 'suspended') audio.resume?.().catch(() => {});
     return audio;
   };
@@ -31,7 +76,7 @@ export function gameSounds(win) {
     osc.type = type; osc.frequency.setValueAtTime(freq, t);
     if (to) osc.frequency.exponentialRampToValueAtTime(to, t + len);
     gain.gain.setValueAtTime(0, t); gain.gain.linearRampToValueAtTime(level, t + .006); gain.gain.exponentialRampToValueAtTime(.0008, t + len);
-    osc.connect(gain).connect(a.destination);
+    osc.connect(gain).connect(output || a.destination);
     osc.onended = () => { try { osc.disconnect?.(); gain.disconnect?.(); } catch { /* ignore */ } };
     osc.start(t); osc.stop(t + len + .02);
   }
@@ -43,7 +88,7 @@ export function gameSounds(win) {
     src.buffer = buf; band.type = 'bandpass'; band.frequency.value = freq; band.Q.value = q;
     gain.gain.setValueAtTime(level, t);
     gain.gain.exponentialRampToValueAtTime(.001, t + Math.max(.015, len));
-    src.connect(band).connect(gain).connect(a.destination);
+    src.connect(band).connect(gain).connect(output || a.destination);
     src.onended = () => { try { src.disconnect?.(); band.disconnect?.(); gain.disconnect?.(); } catch { /* ignore */ } };
     const maxOffset = Math.max(0, (buf.duration || 0.65) - len - 0.01);
     const offset = maxOffset > 0 ? Math.random() * maxOffset : 0;
@@ -65,6 +110,10 @@ export function gameSounds(win) {
     },
     eat: a => notes(a, [76, 83], {type: 'square', gap: .05, len: .07, level: .045}),
     turn: a => tone(a, {freq: 620, type: 'square', len: .035, level: .035}),
+    pour: (a,{count=1}={}) => {
+      noise(a,{freq:850,len:.14,q:1.4,level:.19});
+      for(let i=0;i<Math.min(count+1,5);i++)tone(a,{freq:410+i*95,to:610+i*145,at:i*.048,len:.064,level:.18});
+    },
     drop: a => {
       noise(a, {freq: 320, len: .11, level: .26, q: .9});
       tone(a, {freq: 160, to: 68, type: 'triangle', len: .14, level: .13});
@@ -381,6 +430,17 @@ export function gameSounds(win) {
       noise(a, {freq: 4200, len: .14, level: .14, q: 2.0});
     },
     stageClear: a => notes(a, [72, 76, 79, 84, 83, 88, 91], {type: 'triangle', gap: .058, len: .22, level: .1}),
+    record: a => notes(a,[72,76,79,84,88,91],{type:'triangle',gap:.068,len:.23,level:.1}),
+    blade: (a,{force=.5}={}) => noise(a,{freq:800+force*3400,len:.12,q:.75,level:.05+force*.08}),
+    melon: (a,{combo=1}={}) => {
+      noise(a,{freq:720,len:.14,q:.65,level:.36});
+      tone(a,{freq:240+Math.min(combo,8)*24,to:74,len:.13,level:.16});
+      noise(a,{freq:3400,len:.045,level:.17});
+    },
+    crunch: (a,{combo=1}={}) => {
+      for (let i=0;i<3;i++) noise(a,{freq:3200+i*670,at:i*.019,len:.038,level:.24,q:1.8});
+      tone(a,{freq:650+Math.min(8,combo)*72,to:370,len:.068,level:.08});
+    },
     juice: (a,{combo=1}={}) => {
       noise(a,{freq:2700,len:.09,q:.8,level:.27});
       for(let i=0;i<3;i++)tone(a,{freq:220+170*i,to:510+Math.min(7,combo)*80+90*i,at:i*.025,len:.058,level:.06});
@@ -535,7 +595,7 @@ export function gameSounds(win) {
     },
   };
   const THROTTLE_S = {
-    juice: .045, clack: .035, cushion: .045, tile: .05, rail: .085, ledKey: .025, cubeTurn: .035, ledPulse: .025, woodSlide: .04, hexPlace: .03,
+    blade: .105, melon: .045, crunch: .045, juice: .045, clack: .035, cushion: .045, tile: .05, rail: .085, ledKey: .025, cubeTurn: .035, ledPulse: .025, woodSlide: .04, hexPlace: .03,
     coin: .028, bounce: .025, brick: .028, pop: .025, merge: .03, chime: .025, flipDisc: .03, deal: .03, chip: .03,
     reel: .03, pencil: .025, tap: .025, connect: .03, select: .025, shoot: .075, xp: .04, brickHit: .026, brickBreak: .035,
   };
@@ -561,10 +621,21 @@ export function gameSounds(win) {
         if (a.currentTime - prev < minGap) return;
         lastAt[name] = a.currentTime;
       }
-      try { SOUNDS[name](a, options); } catch { /* a sound is never worth an error */ }
+      try { output = lane(Number(options?.pan) || 0); SOUNDS[name](a, options); } catch { /* a sound is never worth an error */ }
     },
+    get mix() { return {volume, ambient, light}; },
+    configure(next) {
+      if (Number.isFinite(next.volume)) volume = Math.max(0, Math.min(1, next.volume));
+      if (typeof next.ambient === 'boolean') ambient = next.ambient;
+      if (typeof next.light === 'boolean') light = next.light;
+      if (bus) bus.gain.value = volume;
+      if (active && ambient && on) ready();
+      updateBed();
+      try { win.localStorage.setItem(configKey, JSON.stringify({volume, ambient, light})); } catch {}
+    },
+    active(value) { active = !!value; updateBed(); },
     get on() { return on; },
-    set on(value) { on = !!value; try { win.localStorage.setItem(KEY, on ? 'on' : 'off'); } catch { /* this visit only */ } if (!on) audio?.suspend?.().catch(() => {}); },
-    close() { audio?.close?.().catch(() => {}); audio = null; noiseBuffer = null; gestureUnlocked = false; },
+    set on(value) { on = !!value; updateBed(); try { win.localStorage.setItem(KEY, on ? 'on' : 'off'); } catch { /* this visit only */ } if (!on) audio?.suspend?.().catch(() => {}); },
+    close() { active = false; updateBed(); lanes.clear(); bus = output = null; audio?.close?.().catch(() => {}); audio = null; noiseBuffer = null; gestureUnlocked = false; },
   };
 }

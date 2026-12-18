@@ -239,7 +239,9 @@ export default {
     let moveCount = 0;
     let lastIdx = -1;
     let winPath = null;
+    let winPathList = null;
     let winner = 0;
+    const reduced = api.lightMotion || (() => win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
     let thinking = false;
     let pieUsed = false;
     let streak = 0;
@@ -261,6 +263,7 @@ export default {
       moveCount = 0;
       lastIdx = -1;
       winPath = null;
+      winPathList = null;
       winner = 0;
       thinking = false;
       pieUsed = false;
@@ -275,6 +278,7 @@ export default {
 
     function finishGame(w, path) {
       winner = w;
+      winPathList = Array.isArray(path) ? path.slice() : null;
       winPath = new Set(path);
       thinking = false;
       if (mode === 'duo') {
@@ -347,7 +351,8 @@ export default {
         board[aiIdx] = 2;
         lastIdx = aiIdx;
         moveCount++;
-        api.sound('hexPlace', {side: 2});
+        const pan = ((aiIdx % size) / Math.max(1, size - 1)) * 2 - 1;
+        api.sound('hexPlace', {side: 2, pan});
         const path = checkHexWin(board, size, 2);
         if (path) { finishGame(2, path); return; }
         turn = 1;
@@ -363,7 +368,8 @@ export default {
       board[idx] = turn;
       lastIdx = idx;
       moveCount++;
-      api.sound('hexPlace', {side: turn});
+      const pan = ((idx % size) / Math.max(1, size - 1)) * 2 - 1;
+      api.sound('hexPlace', {side: turn, pan});
       const path = checkHexWin(board, size, turn);
       if (path) { finishGame(turn, path); return; }
       turn = turn === 1 ? 2 : 1;
@@ -421,12 +427,22 @@ export default {
           const cls = `hx-cell${v === 1 ? ' is-p1' : v === 2 ? ' is-p2' : ''}${isWin ? ' is-win' : ''}${isLast ? ' is-last' : ''}${canTap && v === 0 ? ' is-open' : ''}`;
           svgParts.push(`<polygon points="${hexPolygon(x, y, R - 1.2)}" class="${cls}"${canTap && v === 0 ? ` data-hx-idx="${idx}"` : ''}><title>${String.fromCharCode(65 + r)}${c + 1}</title></polygon>`);
           if (v > 0) {
-            svgParts.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(R * 0.56).toFixed(1)}" class="hx-stone is-p${v}${isWin ? ' is-win' : ''}"/>`);
+            svgParts.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(R * 0.56).toFixed(1)}" class="hx-stone is-p${v}${isWin ? ' is-win' : ''}${isLast && !reduced() ? ' is-drop' : ''}"/>`);
             if (isLast) {
+              if (!reduced()) svgParts.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(R * 0.78).toFixed(1)}" class="hx-drop-ring"/>`);
               svgParts.push(`<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3.4" class="hx-last-dot"/>`);
             }
           }
         }
+      }
+
+      // Edge-to-edge glowing winning bridge polyline connecting the winning chain
+      if (winPathList && winPathList.length >= 2) {
+        const pts = winPathList.map(idx => {
+          const p = centerOf(Math.floor(idx / n), idx % n);
+          return `${p.x.toFixed(1)},${p.y.toFixed(1)}`;
+        }).join(' ');
+        svgParts.push(`<polyline points="${pts}" class="hx-win-bridge is-p${winner}" fill="none"/>`);
       }
 
       const modeTabs = MODES.map(m =>
@@ -485,8 +501,8 @@ export default {
       wins = Number(saved.wins) || 0;
       losses = Number(saved.losses) || 0;
       const w1 = checkHexWin(board, size, 1), w2 = checkHexWin(board, size, 2);
-      if (w1) { winner = 1; winPath = new Set(w1); }
-      else if (w2) { winner = 2; winPath = new Set(w2); }
+      if (w1) { winner = 1; winPathList = w1; winPath = new Set(w1); }
+      else if (w2) { winner = 2; winPathList = w2; winPath = new Set(w2); }
       api.score(streak * (mode === 'hard' ? 200 : 100));
       statusText = winner ? '本局已结束，点再来一局' : '已恢复对局进度';
       render();

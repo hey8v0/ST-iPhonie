@@ -54,13 +54,16 @@ export default {
         api.over({score: tower.length - 1, text: `叠了 ${tower.length - 1} 层`});
         return;
       }
-      // What hangs over falls off.
-      const cutL = got.left - moving.left, cutR = moving.left + moving.width - (got.left + got.width);
-      if (!got.perfect && cutL > 0) falling.push({left: moving.left, width: cutL, y: yOf(level), vy: 0, vx: -1.5, color: hue(level)});
-      if (!got.perfect && cutR > 0) falling.push({left: got.left + got.width, width: cutR, y: yOf(level), vy: 0, vx: 1.5, color: hue(level)});
+      // What hangs over falls off (skip debris animation in lightMotion).
+      if (!api.lightMotion?.()) {
+        const cutL = got.left - moving.left, cutR = moving.left + moving.width - (got.left + got.width);
+        if (!got.perfect && cutL > 0) falling.push({left: moving.left, width: cutL, y: yOf(level), vy: 0, vx: -1.5, color: hue(level)});
+        if (!got.perfect && cutR > 0) falling.push({left: got.left + got.width, width: cutR, y: yOf(level), vy: 0, vx: 1.5, color: hue(level)});
+      }
       combo = got.perfect ? combo + 1 : 0;
       tower.push({left: got.left, width: got.width});
-      api.score(tower.length - 1); api.sound?.(got.perfect ? 'match' : 'place');
+      const pan = Math.max(-0.85, Math.min(0.85, ((got.left + got.width / 2) / w) * 2 - 1));
+      api.score(tower.length - 1); api.sound?.(got.perfect ? 'match' : 'place', {pan});
       speed = Math.min(7, 2.2 + tower.length * .12);
       dir = tower.length % 2 ? 1 : -1;
       moving = {left: dir > 0 ? -got.width : w - 0, width: got.width};
@@ -71,6 +74,6 @@ export default {
       falling = []; over = false; view = 0; combo = 0; api.score(0); tick.start();
     }
     restart();
-    return {restart, pause() { if (over || !tick.running) return false; tick.stop(); }, resume() { if (!over) tick.start(); }, key(e) { if (e.key === ' ' || e.key === 'Enter' || e.key === 'ArrowDown') { drop(); return true; } return false; }, dispose() { tick.stop(); c.remove(); }};
+    return {restart, setReduced(on) { if (on) { falling = []; draw(); } }, pause() { if (over || !tick.running) return false; tick.stop(); }, resume() { if (!over) tick.start(); }, key(e) { if (e.key === ' ' || e.key === 'Enter' || e.key === 'ArrowDown') { drop(); return true; } return false; }, dispose() { tick.stop(); c.remove(); }};
   },
 };

@@ -4,6 +4,8 @@
 // Reverse-generated 100% solvable puzzles + exact Gaussian elimination over GF(2)/GF(3)
 // enumerating the nullspace to guarantee the true shortest-click hint!
 
+import {dailyKey, dailyRng} from './kit.js';
+
 export const LO_MODES = Object.freeze([
   {key: '3x3', label: '3×3', n: 3, states: 2, scramble: 6, mult: 1},
   {key: '4x4', label: '4×4', n: 4, states: 2, scramble: 10, mult: 2},
@@ -161,7 +163,9 @@ export default {
     let hintIdx = -1;
     let rippleSet = new Set();
     let solved = false;
+    let daily = false;
     let statusText = '';
+    const reduced = api.lightMotion || (() => win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 
     const mode = () => LO_MODES.find(m => m.key === modeKey) || LO_MODES[1];
 
@@ -170,13 +174,14 @@ export default {
       return sol ? sol.reduce((a, v) => a + v, 0) : 0;
     }
 
-    function startNew({nextMode = modeKey, keepScore = false, sameBoard = false} = {}) {
+    function startNew({nextMode = modeKey, keepScore = false, sameBoard = false, isDaily = false} = {}) {
       modeKey = LO_MODES.some(m => m.key === nextMode) ? nextMode : '4x4';
       const m = mode();
+      daily = !!isDaily;
       if (!keepScore) { totalScore = 0; streak = 0; api.score(0); }
       board = sameBoard && initial.length === m.n * m.n
         ? initial.slice()
-        : generateLightsPuzzle(m.n, m.states, m.scramble);
+        : generateLightsPuzzle(m.n, m.states, m.scramble, daily ? dailyRng('lightsout:' + m.key) : Math.random);
       if (!sameBoard) initial = board.slice();
       moves = 0;
       par = calcPar(board);
@@ -184,9 +189,10 @@ export default {
       rippleSet = new Set();
       solved = false;
       api.hideOver();
+      const prefix = daily ? `每日矩阵（${dailyKey()}）· ` : '';
       statusText = m.states === 3
-        ? `三态循环：灭 → 冰蓝 → 琥珀金 · 最优 ${par} 步`
-        : `熄灭全部灯格 · 理论最优 ${par} 步`;
+        ? `${prefix}三态循环：灭 → 冰蓝 → 琥珀金 · 最优 ${par} 步`
+        : `${prefix}熄灭全部灯格 · 理论最优 ${par} 步`;
       render();
       api.save();
     }
@@ -249,29 +255,34 @@ export default {
       const cells = board.map((v, i) => {
         const r = Math.floor(i / m.n) + 1, c = (i % m.n) + 1;
         const stLabel = v === 0 ? '灭' : v === 1 ? (m.states === 3 ? '冰蓝' : '亮') : '琥珀金';
-        return `<button type="button" class="lo-pad is-s${v}${hintIdx === i ? ' is-hint' : ''}${rippleSet.has(i) ? ' is-ripple' : ''}" data-lo-idx="${i}" aria-label="第 ${r} 行第 ${c} 列 ${stLabel}" aria-pressed="${v > 0}">
+        return `<button type="button" class="lo-pad is-s${v}${hintIdx === i ? ' is-hint' : ''}${rippleSet.has(i) && !reduced() ? ' is-ripple' : ''}" data-lo-idx="${i}" aria-label="第 ${r} 行第 ${c} 列 ${stLabel}" aria-pressed="${v > 0}">
           <span class="lo-core"></span>
         </button>`;
       }).join('');
 
+      const totalCells = board.length || 1;
+      const offCount = board.filter(v => v === 0).length;
+      const pct = Math.round((offCount / totalCells) * 100);
       const legend = m.states === 3
         ? `<div class="lo-legend"><span><i class="is-s0"></i>灭</span><span>→</span><span><i class="is-s1"></i>冰蓝</span><span>→</span><span><i class="is-s2"></i>琥珀金</span><span>→ 灭</span></div>`
         : '';
 
       root.innerHTML = `<div class="lo-modes" role="group" aria-label="矩阵模式">${modeTabs}</div>
       <div class="lo-hud">
-        <span class="lo-pill">连胜 <b>${streak}</b></span>
+        <span class="lo-pill">已灭 <b>${offCount}/${totalCells}</b> (${pct}%)</span>
         <span class="lo-pill">步数 <b>${moves}</b> / 最优 ${par}</span>
       </div>
+      <div class="puzzle-prog" aria-hidden="true"><i style="width:${pct}%"></i></div>
       <div class="lo-status" role="status">${statusText}</div>
       <div class="lo-console">
         <div class="lo-grid" style="--lo-n:${m.n}" role="grid" aria-label="灭灯矩阵 ${m.label}">${cells}</div>
         ${legend}
       </div>
       <div class="lo-tools">
-        <button type="button" class="chip-button" data-lo-act="hint"${solved ? ' disabled' : ''}>最优提示</button>
-        <button type="button" class="chip-button" data-lo-act="retry"${solved || moves === 0 ? ' disabled' : ''}>重置本关</button>
-        <button type="button" class="${solved ? 'primary' : 'chip-button'}" data-lo-act="next">${solved ? '下一题 →' : '换一题'}</button>
+        <button type="button" class="chip-button" data-lo-act="hint"${solved ? ' disabled' : ''}>提示</button>
+        <button type="button" class="chip-button" data-lo-act="daily" aria-pressed="${daily}">每日</button>
+        <button type="button" class="chip-button" data-lo-act="retry"${solved || moves === 0 ? ' disabled' : ''}>重置</button>
+        <button type="button" class="${solved ? 'primary' : 'chip-button'}" data-lo-act="next">${solved ? '下一题' : '换一题'}</button>
       </div>`;
     }
 
@@ -288,8 +299,9 @@ export default {
       if (pad) { press(Number(pad.dataset.loIdx)); return; }
       const act = e.target.closest('[data-lo-act]')?.dataset.loAct;
       if (act === 'hint') doHint();
-      else if (act === 'retry') { api.sound('tap'); startNew({keepScore: true, sameBoard: true}); }
-      else if (act === 'next') { api.sound('tap'); startNew({keepScore: true}); }
+      else if (act === 'daily') { api.sound('tap'); startNew({keepScore: true, isDaily: !daily}); }
+      else if (act === 'retry') { api.sound('tap'); startNew({keepScore: true, sameBoard: true, isDaily: daily}); }
+      else if (act === 'next') { api.sound('tap'); startNew({keepScore: true, isDaily: false}); }
     });
 
     if (saved && LO_MODES.some(m => m.key === saved.modeKey) && Array.isArray(saved.board)) {

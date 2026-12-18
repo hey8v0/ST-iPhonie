@@ -1,6 +1,8 @@
 // 彩色连线 (Flow Free): connect matching colored dots without crossing paths while filling 100% of the board.
 // Every level is generated from a verified full-grid disjoint path partition, guaranteeing 100% solvability + hint support.
 
+import {dailyKey, dailyRng} from './kit.js';
+
 const PALETTE = [
   '#fa5252', // 红
   '#228be6', // 蓝
@@ -148,6 +150,12 @@ export function isFlowSolved(puzzle, pipes) {
   return covered.size === puzzle.size * puzzle.size;
 }
 
+export function buildDailyFlowPuzzle(key = dailyKey()) {
+  const rng = dailyRng('flow', key);
+  const seed = Math.max(1, Math.floor(rng() * 900000));
+  return generateFlowPuzzle(6, seed);
+}
+
 export default {
   id: 'flow', name: '彩色连线', icon: 'chain', art: '🌈',
   accent: '#20b8cf', accentLight: '#dcffd6', continuous: true,
@@ -157,10 +165,12 @@ export default {
     const root = doc.createElement('div');
     root.className = 'fl-wrap';
     root.innerHTML = `<div class="fl-hud">
-      <span class="fl-pill">第 <b data-fl-lvl>1</b> 关 (<span data-fl-dim>5×5</span>)</span>
+      <span class="fl-pill"><b data-fl-lvl>第 1 关</b> (<span data-fl-dim>5×5</span>)</span>
       <span class="fl-pill">连线 <b data-fl-conn>0/5</b></span>
       <span class="fl-pill">覆盖 <b data-fl-fill>0%</b></span>
     </div>
+    <div class="puzzle-prog" aria-hidden="true"><i data-fl-bar style="width:0%"></i></div>
+    <div class="fl-hint-msg" data-fl-msg role="status"></div>
     <div class="fl-board" role="application" aria-label="彩色连线棋盘">
       <div class="fl-grid"></div>
       <svg class="fl-svg" viewBox="0 0 5 5" aria-hidden="true"></svg>
@@ -170,6 +180,7 @@ export default {
       <button type="button" class="chip-button" data-act="prev" disabled>上一关</button>
       <button type="button" class="chip-button" data-act="undo" disabled>撤销</button>
       <button type="button" class="chip-button" data-act="hint">提示</button>
+      <button type="button" class="chip-button" data-act="daily" aria-pressed="false">每日一题</button>
       <button type="button" class="chip-button" data-act="next">下一关</button>
     </div>`;
     host.append(root);
@@ -178,6 +189,9 @@ export default {
     const dimEl = root.querySelector('[data-fl-dim]');
     const connEl = root.querySelector('[data-fl-conn]');
     const fillEl = root.querySelector('[data-fl-fill]');
+    const barEl = root.querySelector('[data-fl-bar]');
+    const msgEl = root.querySelector('[data-fl-msg]');
+    const dailyBtn = root.querySelector('[data-act="daily"]');
     const board = root.querySelector('.fl-board');
     const grid = root.querySelector('.fl-grid');
     const svg = root.querySelector('.fl-svg');
@@ -185,7 +199,7 @@ export default {
     const prevBtn = root.querySelector('[data-act="prev"]');
     const undoBtn = root.querySelector('[data-act="undo"]');
 
-    let level = 0, cleared = 0, puzzle, pipes = {}, history = [], activeColor = -1, activePointerId = null, dragRect = null, solvedBanner = false, timer = 0;
+    let level = 0, cleared = 0, daily = false, puzzle, pipes = {}, history = [], activeColor = -1, activePointerId = null, dragRect = null, solvedBanner = false, timer = 0;
     let cellEls = [], dotEls = [];
     const ac = new win.AbortController();
 
@@ -285,6 +299,7 @@ export default {
         const idx = op.indexOf(cell);
         if (idx <= 0) delete pipes[other];
         else pipes[other] = op.slice(0, idx);
+        api.sound?.('slide');
       }
 
       path.push(cell);
@@ -357,7 +372,8 @@ export default {
       timer = win.setTimeout(() => {
         timer = 0;
         solvedBanner = false;
-        loadLevel(level + 1);
+        if (daily) { daily = false; loadLevel(level); }
+        else loadLevel(level + 1);
       }, 850);
     }
 
@@ -373,7 +389,8 @@ export default {
         if (path.some(c => solSet.has(c))) delete pipes[k];
       }
       pipes[unlinked.color] = unlinked.solution.slice();
-      api.sound('connect', {step: 5});
+      if (msgEl) msgEl.textContent = '已为你连好一组路线，继续补全其余颜色！';
+      api.sound('hintPing');
       render();
       api.save();
       checkWin();
@@ -394,16 +411,18 @@ export default {
       dotEls = cellEls.map(el => el.querySelector('.fl-dot'));
     }
 
-    function loadLevel(idx, keepPipes = null) {
+    function loadLevel(idx, keepPipes = null, isDaily = false) {
       win.clearTimeout(timer); timer = 0;
+      daily = !!isDaily;
       level = Math.max(0, idx);
-      puzzle = buildFlowLevel(level);
+      puzzle = daily ? buildDailyFlowPuzzle() : buildFlowLevel(level);
       pipes = keepPipes || {};
       history = [];
       activeColor = -1;
       activePointerId = null;
       dragRect = null;
       solvedBanner = false;
+      if (msgEl) msgEl.textContent = daily ? `今日每日连线（${dailyKey()}）` : '';
       buildBoardDOM();
       render();
       api.save();
@@ -426,12 +445,14 @@ export default {
       }
       const fillPct = Math.round((coveredCount / total) * 100);
 
-      lvlEl.textContent = String(level + 1);
+      lvlEl.textContent = daily ? '每日一题' : `第 ${level + 1} 关`;
       connEl.textContent = `${connectedCount}/${puzzle.pairs.length}`;
       fillEl.textContent = `${fillPct}%`;
+      if (barEl) barEl.style.width = `${fillPct}%`;
+      if (dailyBtn) dailyBtn.setAttribute('aria-pressed', String(daily));
       board.classList.toggle('is-won', solvedBanner);
       winToast.hidden = !solvedBanner;
-      prevBtn.disabled = level <= 0;
+      prevBtn.disabled = daily || level <= 0;
       undoBtn.disabled = !history.length;
 
       // Update cells in-place without destroying the board or dropping pointer capture!
@@ -508,8 +529,9 @@ export default {
 
     root.addEventListener('click', e => {
       const act = e.target.closest('[data-act]')?.dataset.act;
-      if (act === 'prev' && level > 0) { api.sound('tap'); loadLevel(level - 1); }
-      else if (act === 'next') { api.sound('tap'); loadLevel(level + 1); }
+      if (act === 'prev' && !daily && level > 0) { api.sound('tap'); loadLevel(level - 1); }
+      else if (act === 'next') { api.sound('tap'); loadLevel(daily ? level : level + 1, null, false); }
+      else if (act === 'daily') { api.sound('tap'); loadLevel(level, null, !daily); }
       else if (act === 'undo' && history.length) { pipes = history.pop(); api.sound('undo'); render(); api.save(); }
       else if (act === 'hint') hintOne();
     }, {signal: ac.signal});
@@ -519,18 +541,18 @@ export default {
       if (restore && saved && Number.isInteger(saved.level)) {
         cleared = Number(saved.cleared) || 0;
         api.score(cleared);
-        loadLevel(saved.level, saved.pipes && typeof saved.pipes === 'object' ? saved.pipes : {});
+        loadLevel(saved.level, saved.pipes && typeof saved.pipes === 'object' ? saved.pipes : {}, !!saved.daily);
       } else {
         cleared = 0;
         api.score(0);
-        loadLevel(0);
+        loadLevel(0, null, false);
       }
     }
 
     reset(true);
     return {
       restart: () => reset(false),
-      state: () => ({level, cleared, pipes}),
+      state: () => ({level, cleared, daily, pipes}),
       dispose: () => { win.clearTimeout(timer); ac.abort(); },
     };
   },

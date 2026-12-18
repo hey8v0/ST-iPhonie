@@ -1,9 +1,10 @@
-// 数独 (Sudoku): 9×9 unique-solution generator (简单 / 中等 / 困难), pencil notes mode, same-number highlight,
-// conflict detection, hint, undo, timer, and auto-save.
+// 数独 (Sudoku): 9×9 unique-solution generator (简单 / 中等 / 困难 / 每日), pencil notes mode, same-number highlight,
+// conflict shake detection, explanatory smart hint, undo, timer, and auto-save.
+import {dailyKey, dailyRng} from './kit.js';
 
-const CLUES = Object.freeze({easy: 38, medium: 31, hard: 26});
-const DIFF_NAMES = Object.freeze({easy: '简单', medium: '中等', hard: '困难'});
-const DIFF_ORDER = ['easy', 'medium', 'hard'];
+const CLUES = Object.freeze({easy: 38, medium: 31, hard: 26, daily: 31});
+const DIFF_NAMES = Object.freeze({easy: '简单', medium: '中等', hard: '困难', daily: '每日'});
+const DIFF_ORDER = ['easy', 'medium', 'hard', 'daily'];
 
 function shuffle(arr, rand) {
   const a = arr.slice();
@@ -95,6 +96,32 @@ export function isSudokuSolved(grid, solution) {
   return true;
 }
 
+/** Finds an explanatory logic hint (prefers Naked Single cells before falling back to selected/first empty). */
+export function findSmartHint(grid, solution, selected = -1) {
+  // First check if user already placed a wrong number
+  const wrongIdx = grid.findIndex((v, i) => v > 0 && v !== solution[i]);
+  if (wrongIdx >= 0) {
+    const r = Math.floor(wrongIdx / 9) + 1, c = (wrongIdx % 9) + 1;
+    return {idx: wrongIdx, val: solution[wrongIdx], reason: `第 ${r} 行第 ${c} 列数字有误，应为 ${solution[wrongIdx]}`};
+  }
+  // Prefer a Naked Single (only 1 legal candidate)
+  for (let i = 0; i < 81; i++) {
+    if (grid[i] !== 0) continue;
+    const cands = [];
+    for (let n = 1; n <= 9; n++) if (isValidPlacement(grid, i, n)) cands.push(n);
+    if (cands.length === 1 && cands[0] === solution[i]) {
+      const r = Math.floor(i / 9) + 1, c = (i % 9) + 1;
+      return {idx: i, val: solution[i], reason: `第 ${r} 行第 ${c} 列唯一候选数：只能填 ${solution[i]}`};
+    }
+  }
+  const target = (selected >= 0 && grid[selected] !== solution[selected])
+    ? selected
+    : grid.findIndex((v, i) => v !== solution[i]);
+  if (target < 0) return null;
+  const r = Math.floor(target / 9) + 1, c = (target % 9) + 1;
+  return {idx: target, val: solution[target], reason: `第 ${r} 行第 ${c} 列推理提示：填入 ${solution[target]}`};
+}
+
 export default {
   id: 'sudoku', name: '数独', icon: 'grid', art: '🔢',
   accent: '#3b8ff5', accentLight: '#d6f8f5', unit: '秒', lower: true,
@@ -107,6 +134,8 @@ export default {
 
     let diff = 'easy', given = [], grid = [], solution = [], notes = [];
     let selected = -1, noteMode = false, history = [], seconds = 0, over = false, timer = 0;
+    let hintText = '', errShakeIdx = -1;
+    const reduced = api.lightMotion || (() => win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 
     function startClock() {
       win.clearInterval(timer);
@@ -147,8 +176,18 @@ export default {
         notes[selected] = [];
         if (grid[selected]) {
           clearPeerNotes(selected, grid[selected]);
-          api.sound(isValidPlacement(grid, selected, grid[selected]) ? 'stone' : 'warn');
+          const valid = isValidPlacement(grid, selected, grid[selected]);
+          if (valid) {
+            hintText = '';
+            api.sound('stone');
+          } else {
+            errShakeIdx = selected;
+            const r = Math.floor(selected / 9) + 1, c = (selected % 9) + 1;
+            hintText = `第 ${r} 行第 ${c} 列的 ${grid[selected]} 与同行/列/宫冲突！`;
+            api.sound('warn');
+          }
         } else {
+          hintText = '';
           api.sound('undo');
         }
       }
@@ -177,21 +216,20 @@ export default {
 
     function useHint() {
       if (over) return;
-      const target = (selected >= 0 && grid[selected] !== solution[selected])
-        ? selected
-        : grid.findIndex((v, i) => v !== solution[i]);
-      if (target < 0) return;
+      const hint = findSmartHint(grid, solution, selected);
+      if (!hint) return;
       history.push({grid: grid.slice(), notes: notes.map(n => n.slice())});
-      selected = target;
-      grid[target] = solution[target];
-      notes[target] = [];
-      clearPeerNotes(target, grid[target]);
-      api.sound('chime', {step: 6});
+      selected = hint.idx;
+      grid[hint.idx] = hint.val;
+      notes[hint.idx] = [];
+      clearPeerNotes(hint.idx, hint.val);
+      hintText = hint.reason;
+      api.sound('hintPing');
       if (isSudokuSolved(grid, solution)) {
         over = true;
         win.clearInterval(timer);
         render();
-        api.over({score: seconds, win: true, text: `解开${DIFF_NAMES[diff]}数独，用时 ${seconds} 秒！`});
+        api.over({score: seconds, win: true, text: `解开${diff === 'daily' ? `今日每日（${dailyKey()}）` : DIFF_NAMES[diff]}数独，用时 ${seconds} 秒！`});
         return;
       }
       render();
@@ -226,6 +264,7 @@ export default {
         const isPeer = !isSel && selected >= 0 && (r === selR || c === selC || b === selB);
         const isSame = !isSel && selVal > 0 && v === selVal;
         const isErr = v > 0 && !isValidPlacement(grid, i, v);
+        const isShake = i === errShakeIdx && !reduced();
         const borderR = c === 2 || c === 5 ? ' is-br' : '';
         const borderB = r === 2 || r === 5 ? ' is-bb' : '';
         const inner = v
@@ -233,9 +272,10 @@ export default {
           : notes[i]?.length
             ? `<div class="sdk-notes">${Array.from({length: 9}, (_, d) => `<i>${notes[i].includes(d + 1) ? d + 1 : ''}</i>`).join('')}</div>`
             : '';
-        cells.push(`<button type="button" class="sdk-cell${isGiven ? ' is-given' : ''}${isSel ? ' is-sel' : ''}${isPeer ? ' is-peer' : ''}${isSame ? ' is-same' : ''}${isErr ? ' is-err' : ''}${borderR}${borderB}" data-i="${i}" aria-label="第${r + 1}行第${c + 1}列${v ? ` ${v}` : ''}">${inner}</button>`);
+        cells.push(`<button type="button" class="sdk-cell${isGiven ? ' is-given' : ''}${isSel ? ' is-sel' : ''}${isPeer ? ' is-peer' : ''}${isSame ? ' is-same' : ''}${isErr ? ' is-err' : ''}${isShake ? ' is-err-shake' : ''}${borderR}${borderB}" data-i="${i}" aria-label="第${r + 1}行第${c + 1}列${v ? ` ${v}` : ''}">${inner}</button>`);
       }
 
+      const filledCnt = grid.filter(v => v > 0).length;
       const pad = Array.from({length: 9}, (_, idx) => {
         const n = idx + 1, left = Math.max(0, 9 - counts[n]);
         return `<button type="button" class="sdk-num${left === 0 ? ' is-done' : ''}" data-num="${n}"><b>${n}</b><small>${left}</small></button>`;
@@ -244,6 +284,7 @@ export default {
       root.innerHTML = `<div class="sdk-top">
         <div class="sdk-diffs">${DIFF_ORDER.map(k => `<button type="button" class="chip-button" data-diff="${k}" aria-pressed="${diff === k}">${DIFF_NAMES[k]}</button>`).join('')}</div>
       </div>
+      <div class="sdk-hint-msg" role="status">${hintText || `${diff === 'daily' ? `每日一题 (${dailyKey()}) · ` : ''}已填 ${filledCnt}/81`}</div>
       <div class="sdk-board" role="grid" aria-label="数独棋盘">${cells.join('')}</div>
       <div class="sdk-tools">
         <button type="button" class="chip-button" data-act="note" aria-pressed="${noteMode}">笔记：${noteMode ? '开' : '关'}</button>
@@ -252,6 +293,7 @@ export default {
         <button type="button" class="chip-button" data-act="hint">提示</button>
       </div>
       <div class="sdk-pad">${pad}</div>`;
+      errShakeIdx = -1;
     }
 
     root.addEventListener('click', e => {
@@ -269,7 +311,7 @@ export default {
     });
 
     function reset(restore) {
-      over = false; history = []; selected = -1; noteMode = false;
+      over = false; history = []; selected = -1; noteMode = false; hintText = ''; errShakeIdx = -1;
       if (restore && saved && Array.isArray(saved.grid) && saved.grid.length === 81 && Array.isArray(saved.solution)) {
         diff = DIFF_NAMES[saved.diff] ? saved.diff : 'easy';
         given = saved.given.slice(0, 81);
@@ -278,7 +320,9 @@ export default {
         notes = Array.isArray(saved.notes) ? saved.notes.map(a => Array.isArray(a) ? a.slice() : []) : Array.from({length: 81}, () => []);
         seconds = Number(saved.seconds) || 0;
       } else {
-        const gen = generateSudoku(diff);
+        const gen = diff === 'daily'
+          ? generateSudoku('medium', dailyRng('sudoku'))
+          : generateSudoku(diff);
         given = gen.puzzle.slice();
         grid = gen.puzzle.slice();
         solution = gen.solution.slice();
@@ -298,6 +342,13 @@ export default {
       key: e => {
         if (e.key >= '1' && e.key <= '9') { inputDigit(Number(e.key)); return true; }
         if (e.key === 'Backspace' || e.key === 'Delete' || e.key === '0') { eraseCell(); return true; }
+        const stepMap = {ArrowUp: -9, ArrowDown: 9, ArrowLeft: -1, ArrowRight: 1};
+        if (e.key in stepMap) {
+          const cur = selected < 0 ? 40 : selected;
+          const next = cur + stepMap[e.key];
+          if (next >= 0 && next < 81) { selected = next; render(); }
+          return true;
+        }
         return false;
       },
       state: () => over ? null : {diff, given, grid, solution, notes, seconds},

@@ -88,7 +88,7 @@ export default {
         g.fillStyle = '#ffffff75'; g.fillRect(x,ground,p.w,5);
         g.fillStyle = '#69547d'; g.fillRect(x+p.w*.3,ground,p.w*.4,4);
       }
-      const squash = holding ? Math.min(.35, held / 1500 * .35) : 0, bx = me.x - cam, by = ground + me.y;
+      const squash = holding && !api.lightMotion?.() ? Math.min(.35, held / 1500 * .35) : 0, bx = me.x - cam, by = ground + me.y;
       g.fillStyle = '#fff8ed';
       g.beginPath(); g.ellipse(bx, by - 15 * (1 - squash), 9, 15 * (1 - squash), 0, 0, Math.PI * 2); g.fill();
       g.beginPath(); g.arc(bx, by - 34 * (1 - squash), 8, 0, Math.PI * 2); g.fill();
@@ -100,7 +100,7 @@ export default {
       g.beginPath(); g.arc(bx+4,face,1.7,0,Math.PI*2); g.fill();
       g.fillStyle = '#f76587'; g.fillRect(bx-10,face+6,19,4);
       if (holding) { g.fillStyle = '#46317a'; g.fillRect(bx - 20, by + 8, 40 * Math.min(1, held / 1500), 4); }
-      if (pop && pop.t < 700) { g.globalAlpha = 1 - pop.t / 700; g.font = '800 18px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText(pop.text, bx, by - 56 - pop.t / 25); g.globalAlpha = 1; }
+      if (pop && pop.t < 700 && !api.lightMotion?.()) { g.globalAlpha = 1 - pop.t / 700; g.font = '800 18px system-ui, sans-serif'; g.textAlign = 'center'; g.fillText(pop.text, bx, by - 56 - pop.t / 25); g.globalAlpha = 1; }
     }
     function press() { if (over || jump || holding) return; tick.start(); holding = true; held = 0; api.sound?.('tap'); }
     function release() {
@@ -119,6 +119,6 @@ export default {
     }
     let paused = false;
     restart();
-    return {restart, pause() { if (over || paused) return false; paused = true; holding = false; tick.stop(); }, resume() { paused = false; if (!over) tick.start(); }, key(e) { if (e.key === ' ' && !e.repeat) { press(); return true; } return e.key === ' '; }, keyup(e) { if (e.key === ' ') release(); }, dispose() { tick.stop(); c.remove(); }};
+    return {restart, setReduced(on) { if (on) { pop = null; draw(); } }, pause() { if (over || paused) return false; paused = true; holding = false; tick.stop(); }, resume() { paused = false; if (!over) tick.start(); }, key(e) { if (e.key === ' ' && !e.repeat) { press(); return true; } return e.key === ' '; }, keyup(e) { if (e.key === ' ') release(); }, dispose() { tick.stop(); c.remove(); }};
   },
 };

@@ -3,7 +3,14 @@
 // Includes 10 progressive handcrafted classic levels (up to 横刀立马), smooth pointer drag & tap-to-slide,
 // undo stack, star ratings, and a real BFS shortest-path hint solver.
 
+import {dailyKey, dailyRng} from './kit.js';
+
 const COLS = 4, ROWS = 5;
+
+export function dailyKlotskiIndex(key = dailyKey()) {
+  const rng = dailyRng('klotski', key);
+  return Math.floor(rng() * KLOTSKI_LEVELS.length);
+}
 
 // Piece kinds: 'boss' (2×2 曹操), 'v' (1×2 竖将), 'h' (2×1 横将), 's' (1×1 小兵)
 const mk = (id, name, kind, x, y, w, h) => ({id, name, kind, x, y, w, h});
@@ -307,6 +314,9 @@ export default {
     let cleared = {}; // { [levelId]: { best: number, stars: number } }
     let statusText = '';
     let drag = null;
+    let blockedId = '';
+    const dailyIdx = dailyKlotskiIndex();
+    const reduced = api.lightMotion || (() => win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 
     function calcStars(lvl, stepCount) {
       if (stepCount <= lvl.par + 4) return 3;
@@ -343,7 +353,14 @@ export default {
     function doMove(id, dx, dy) {
       if (solved) return false;
       const next = movePiece(pieces, id, dx, dy);
-      if (!next) return false;
+      if (!next) {
+        blockedId = id;
+        api.sound('miss');
+        statusText = '该方向被其他武将挡住了';
+        render();
+        return false;
+      }
+      blockedId = '';
       undoStack.push(clonePieces(pieces));
       if (undoStack.length > 200) undoStack.shift();
       pieces = next;
@@ -419,11 +436,12 @@ export default {
       const tiles = pieces.map(p => {
         const isSel = p.id === selectedId;
         const isHint = hintMove?.id === p.id;
+        const isBlocked = p.id === blockedId && !reduced();
         const style = `left:${p.x * 25}%;top:${p.y * 20}%;width:${p.w * 25}%;height:${p.h * 20}%`;
         const hintArrow = isHint
           ? `<em class="kl-hint-dir">${hintMove.dx === 1 ? '→' : hintMove.dx === -1 ? '←' : hintMove.dy === 1 ? '↓' : '↑'}</em>`
           : '';
-        return `<button type="button" class="kl-piece is-${p.kind}${isSel ? ' is-sel' : ''}${isHint ? ' is-hint' : ''}" data-kl-id="${p.id}" style="${style}" aria-label="${p.name} (${p.w}×${p.h})">
+        return `<button type="button" class="kl-piece is-${p.kind}${isSel ? ' is-sel' : ''}${isHint ? ' is-hint' : ''}${isBlocked ? ' is-err-shake' : ''}" data-kl-id="${p.id}" style="${style}" aria-label="${p.name} (${p.w}×${p.h})">
           <span class="kl-piece-face"><strong>${p.name}</strong>${hintArrow}</span>
         </button>`;
       }).join('');
@@ -443,7 +461,7 @@ export default {
 
       root.innerHTML = `<div class="kl-levels" role="group" aria-label="关卡选择">${levelPills}</div>
       <div class="kl-hud">
-        <span class="kl-pill">第 ${lvl.id} 关 · <b>${lvl.name}</b></span>
+        <span class="kl-pill">第 ${lvl.id} 关 · <b>${lvl.name}</b>${levelIdx === dailyIdx ? ' · 今日' : ''}</span>
         <span class="kl-pill">步数 <b>${moves}</b> / ${lvl.par}</span>
       </div>
       <div class="kl-status" role="status">${statusText}</div>
@@ -458,9 +476,11 @@ export default {
       <div class="kl-tools">
         <button type="button" class="chip-button" data-kl-act="undo"${undoStack.length && !solved ? '' : ' disabled'}>撤回</button>
         <button type="button" class="chip-button" data-kl-act="hint"${solved ? ' disabled' : ''}>提示</button>
+        <button type="button" class="chip-button" data-kl-act="daily" aria-pressed="${levelIdx === dailyIdx}">今日一关</button>
         <button type="button" class="chip-button" data-kl-act="reset-lvl">重玩本关</button>
         ${solved && levelIdx < KLOTSKI_LEVELS.length - 1 ? '<button type="button" class="primary" data-kl-act="next-lvl">下一关 →</button>' : ''}
       </div>`;
+      blockedId = '';
     }
 
     // Pointer drag-to-slide + tap-to-slide
@@ -505,6 +525,7 @@ export default {
         const act = actBtn.dataset.klAct;
         if (act === 'undo') doUndo();
         else if (act === 'hint') doHint();
+        else if (act === 'daily') { api.sound('tap'); loadLevel(dailyIdx); statusText = `今日挑战（${dailyKey()}）：第 ${KLOTSKI_LEVELS[dailyIdx].id} 关「${KLOTSKI_LEVELS[dailyIdx].name}」`; render(); }
         else if (act === 'reset-lvl') { api.sound('tap'); loadLevel(levelIdx); }
         else if (act === 'next-lvl') { api.sound('tap'); loadLevel(levelIdx + 1); }
         return;
@@ -519,6 +540,12 @@ export default {
         const dirs = legalDirsFor(id);
         if (dirs.length === 1) {
           doMove(id, dirs[0][0], dirs[0][1]);
+        } else if (dirs.length === 0) {
+          selectedId = id;
+          blockedId = id;
+          api.sound('miss');
+          statusText = '该武将当前四面受阻，先移开周围滑块';
+          render();
         } else {
           selectedId = id;
           api.sound('select');

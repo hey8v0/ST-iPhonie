@@ -28,6 +28,11 @@ function materialAdvantage(board, myColor) {
   return diff;
 }
 
+export function chessSnapshotAt(history = [], ply = 0) {
+  const n = Math.max(0, Math.min(history.length, Math.floor(ply)));
+  return replayChess(history.slice(0, n));
+}
+
 export default {
   id: 'chess', name: '国际象棋', icon: 'crown', art: '👑',
   accent: '#b88052', accentLight: '#fff0d1', unit: '步', lower: true,
@@ -40,6 +45,8 @@ export default {
 
     let state, captured, playerColor = 'w', hard = true, picked = -1, promoPending = null;
     let thinking = false, timer = 0, statusText = '';
+    let reviewPly = null, animMove = null;
+    const reduced = api.lightMotion || (() => win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 
     const aiColor = () => (playerColor === 'w' ? 'b' : 'w');
     const playerSteps = () => state.history.filter((_, i) => (playerColor === 'w' ? i % 2 === 0 : i % 2 === 1)).length;
@@ -67,11 +74,13 @@ export default {
     }
 
     const moveSound = st => {
-      if (st.winner === 'w' || st.winner === 'b') { api.sound('checkmate', {win: st.winner === playerColor}); return; }
-      if (st.lastMove?.promo) { api.sound('promote'); return; }
-      if (st.lastMove?.castle) { api.sound('castle'); return; }
-      if (st.inCheck) { api.sound('check'); return; }
-      api.sound(st.lastMove?.capture ? 'chessCap' : 'chessMove');
+      const toSq = st.lastMove?.to;
+      const pan = Number.isInteger(toSq) ? ((toSq & 7) / 7) * 2 - 1 : 0;
+      if (st.winner === 'w' || st.winner === 'b') { api.sound('checkmate', {win: st.winner === playerColor, pan}); return; }
+      if (st.lastMove?.promo) { api.sound('promote', {pan}); return; }
+      if (st.lastMove?.castle) { api.sound('castle', {pan}); return; }
+      if (st.inCheck) { api.sound('check', {pan}); return; }
+      api.sound(st.lastMove?.capture ? 'chessCap' : 'chessMove', {pan});
     };
 
     function scheduleAI() {
@@ -90,6 +99,8 @@ export default {
         if (!next) { render(); return; }
         if (next.lastMove?.capture) captured[aiColor()].push(next.lastMove.capture);
         state = next;
+        reviewPly = null;
+        animMove = !reduced() && next.lastMove ? {to: next.lastMove.to, cap: !!next.lastMove.capture} : null;
         picked = -1;
         moveSound(state);
         if (!syncResult()) {
@@ -105,6 +116,8 @@ export default {
       if (!next) return;
       if (next.lastMove?.capture) captured[playerColor].push(next.lastMove.capture);
       state = next;
+      reviewPly = null;
+      animMove = !reduced() && next.lastMove ? {to: next.lastMove.to, cap: !!next.lastMove.capture} : null;
       picked = -1;
       promoPending = null;
       moveSound(state);
@@ -124,6 +137,8 @@ export default {
       const rep = replayChess(hist);
       state = rep.state;
       captured = rep.captured;
+      reviewPly = null;
+      animMove = null;
       picked = -1;
       promoPending = null;
       api.score(playerSteps());
@@ -135,48 +150,66 @@ export default {
     }
 
     function render() {
+      const reviewing = reviewPly !== null;
+      const snap = reviewing ? chessSnapshotAt(state.history, reviewPly) : {state, captured};
+      const view = snap.state;
+      const viewCaps = snap.captured;
       const flipped = playerColor === 'b';
-      const mine = !state.winner && state.turn === playerColor && !thinking && !promoPending;
+      const mine = !reviewing && !state.winner && state.turn === playerColor && !thinking && !promoPending;
       const allMoves = mine ? legalMoves(state) : [];
       const targets = new Set(picked >= 0 ? allMoves.filter(m => m.from === picked).map(m => m.to) : []);
-      const checkedKing = state.inCheck ? findKing(state.board, state.turn) : -1;
-      const adv = materialAdvantage(state.board, playerColor);
-      const myCaps = captured[playerColor].map(p => `<span class="ch-cap-mini">${chessPieceSVG(p)}</span>`).join('');
-      const aiCaps = captured[aiColor()].map(p => `<span class="ch-cap-mini">${chessPieceSVG(p)}</span>`).join('');
+      const checkedKing = view.inCheck ? findKing(view.board, view.turn) : -1;
+      const adv = materialAdvantage(view.board, playerColor);
+      const myCaps = viewCaps[playerColor].map(p => `<span class="ch-cap-mini">${chessPieceSVG(p)}</span>`).join('');
+      const aiCaps = viewCaps[aiColor()].map(p => `<span class="ch-cap-mini">${chessPieceSVG(p)}</span>`).join('');
 
       const squares = [];
       for (let vr = 0; vr < 8; vr++) for (let vc = 0; vc < 8; vc++) {
         const r = flipped ? 7 - vr : vr, c = flipped ? 7 - vc : vc, sq = (r << 3) | c;
-        const p = state.board[sq];
+        const p = view.board[sq];
         const isTarget = targets.has(sq);
         const isOwn = !!p && pieceColor(p) === playerColor;
-        const isLast = !!(state.lastMove && (sq === state.lastMove.from || sq === state.lastMove.to));
+        const isLast = !!(view.lastMove && (sq === view.lastMove.from || sq === view.lastMove.to));
+        const isDrop = !reviewing && animMove && animMove.to === sq;
         const rankLbl = vc === 0 ? `<i class="ch-r" aria-hidden="true">${8 - r}</i>` : '';
         const fileLbl = vr === 7 ? `<i class="ch-f" aria-hidden="true">${'abcdefgh'[c]}</i>` : '';
         const enabled = mine && (isTarget || isOwn || sq === picked);
         const label = `${sqToAlg(sq)}${p ? ` ${pieceColor(p) === 'w' ? '白' : '黑'}${pieceNameCN(p)}` : ''}`;
-        squares.push(`<button type="button" class="ch-cell" data-sq="${sq}" data-tone="${(r + c) & 1 ? 'd' : 'l'}"${sq === picked ? ' data-picked' : ''}${isTarget ? (p ? ' data-target="cap"' : ' data-target="move"') : ''}${isLast ? ' data-last' : ''}${sq === checkedKing ? ' data-check' : ''} aria-label="${label}"${enabled ? '' : ' disabled'}>${rankLbl}${fileLbl}${p ? chessPieceSVG(p) : ''}</button>`);
+        squares.push(`<button type="button" class="ch-cell${isDrop ? (animMove.cap ? ' is-cap-flash' : ' is-drop') : ''}" data-sq="${sq}" data-tone="${(r + c) & 1 ? 'd' : 'l'}"${sq === picked ? ' data-picked' : ''}${isTarget ? (p ? ' data-target="cap"' : ' data-target="move"') : ''}${isLast ? ' data-last' : ''}${sq === checkedKing ? ' data-check' : ''} aria-label="${label}"${enabled ? '' : ' disabled'}>${rankLbl}${fileLbl}${p ? chessPieceSVG(p) : ''}</button>`);
       }
 
-      const promoBar = promoPending ? `<div class="ch-promo-bar" role="group" aria-label="选择兵升变棋子"><span>升变为</span>${promoPending.map(mv => {
+      const promoBar = !reviewing && promoPending ? `<div class="ch-promo-bar" role="group" aria-label="选择兵升变棋子"><span>升变为</span>${promoPending.map(mv => {
         const p = playerColor === 'w' ? mv.promo.toUpperCase() : mv.promo;
         return `<button type="button" class="ch-promo-opt" data-promo="${mv.uci}">${chessPieceSVG(p)}<em>${PROMO_LABELS[mv.promo]}</em></button>`;
       }).join('')}<button type="button" class="chip-button" data-act="cancel-promo">取消</button></div>` : '';
 
+      const totalPlies = state.history.length;
+      const reviewBar = reviewing ? `<div class="board-review-bar" role="group" aria-label="对局复盘控制">
+        <button type="button" class="chip-button" data-act="rev-prev" aria-label="上一步"${reviewPly <= 0 ? ' disabled' : ''}>◀ 上步</button>
+        <span class="board-review-pos">${reviewPly}/${totalPlies}${view.lastMove?.san ? ` · ${view.lastMove.san}` : ' · 开局'}</span>
+        <button type="button" class="chip-button" data-act="rev-next" aria-label="下一步"${reviewPly >= totalPlies ? ' disabled' : ''}>下步 ▶</button>
+        <button type="button" class="chip-button" data-act="rev-exit">返回</button>
+      </div>` : '';
+
+      const checkTag = view.inCheck ? '<span class="board-check-badge">将军！</span>' : '';
+
       root.innerHTML = `<div class="ch-top">
         <div class="ch-side-row">
-          <span class="ch-side-pill${state.turn === aiColor() && !state.winner ? ' is-turn' : ''}"><strong>手机（${aiColor() === 'w' ? '白' : '黑'}）</strong><span class="ch-caps">${aiCaps || '<em>—</em>'}</span>${adv < 0 ? `<b class="ch-adv">+${-adv}</b>` : ''}</span>
-          <span class="ch-side-pill${state.turn === playerColor && !state.winner ? ' is-turn' : ''}"><strong>你（${playerColor === 'w' ? '白' : '黑'}）</strong><span class="ch-caps">${myCaps || '<em>—</em>'}</span>${adv > 0 ? `<b class="ch-adv">+${adv}</b>` : ''}</span>
+          <span class="ch-side-pill${view.turn === aiColor() && !view.winner ? ' is-turn' : ''}"><strong>手机（${aiColor() === 'w' ? '白' : '黑'}）</strong><span class="ch-caps">${aiCaps || '<em>—</em>'}</span>${adv < 0 ? `<b class="ch-adv">+${-adv}</b>` : ''}</span>
+          <span class="ch-side-pill${view.turn === playerColor && !view.winner ? ' is-turn' : ''}"><strong>你（${playerColor === 'w' ? '白' : '黑'}）</strong><span class="ch-caps">${myCaps || '<em>—</em>'}</span>${adv > 0 ? `<b class="ch-adv">+${adv}</b>` : ''}</span>
         </div>
-        <div class="ch-status">${statusText || (state.turn === playerColor ? '轮到你走子' : '手机思考中……')}</div>
+        <div class="ch-status">${checkTag}${reviewing ? `正在复盘第 ${reviewPly} / ${totalPlies} 步` : (statusText || (state.turn === playerColor ? '轮到你走子' : '手机思考中……'))}</div>
       </div>
+      ${reviewBar}
       ${promoBar}
-      <div class="ch-board" role="grid" aria-label="国际象棋棋盘">${squares.join('')}</div>
+      <div class="ch-board${reviewing ? ' is-reviewing' : ''}" role="grid" aria-label="国际象棋棋盘">${squares.join('')}</div>
       <div class="ch-tools">
-        <button type="button" class="chip-button" data-act="undo"${thinking || state.winner || !state.history.length ? ' disabled' : ''}>悔棋</button>
+        <button type="button" class="chip-button" data-act="undo"${reviewing || thinking || state.winner || !totalPlies ? ' disabled' : ''}>悔棋</button>
+        <button type="button" class="chip-button" data-act="review"${thinking || !totalPlies ? ' disabled' : ''}>${reviewing ? '退出复盘' : '复盘'}</button>
         <button type="button" class="chip-button" data-act="side">改执${playerColor === 'w' ? '黑' : '白'}</button>
         <button type="button" class="chip-button" data-act="diff">${hard ? '高手 AI' : '休闲 AI'}</button>
       </div>`;
+      animMove = null;
     }
 
     root.addEventListener('click', e => {
@@ -186,6 +219,23 @@ export default {
       const act = e.target.closest('[data-act]')?.dataset.act;
       if (act === 'cancel-promo') { promoPending = null; picked = -1; render(); return; }
       if (act === 'undo') { undo(); return; }
+      if (act === 'review') {
+        if (!state.history.length || thinking) return;
+        reviewPly = reviewPly === null ? Math.max(0, state.history.length - 1) : null;
+        picked = -1;
+        api.sound('tap');
+        render();
+        return;
+      }
+      if (act === 'rev-prev') {
+        if (reviewPly !== null && reviewPly > 0) { reviewPly--; api.sound('tap'); render(); }
+        return;
+      }
+      if (act === 'rev-next') {
+        if (reviewPly !== null && reviewPly < state.history.length) { reviewPly++; api.sound('tap'); render(); }
+        return;
+      }
+      if (act === 'rev-exit') { reviewPly = null; api.sound('tap'); render(); return; }
       if (act === 'diff') {
         hard = !hard;
         api.sound('select');
@@ -219,7 +269,7 @@ export default {
 
     function reset(restore) {
       win.clearTimeout(timer); timer = 0;
-      thinking = false; picked = -1; promoPending = null;
+      thinking = false; picked = -1; promoPending = null; reviewPly = null; animMove = null;
       if (restore && Array.isArray(saved?.history)) {
         playerColor = saved.playerColor === 'b' ? 'b' : 'w';
         hard = saved.hard !== false;
@@ -239,6 +289,13 @@ export default {
     reset(true);
     return {
       restart: () => reset(false),
+      key(e) {
+        if (reviewPly === null) return false;
+        if (e.key === 'ArrowLeft' && reviewPly > 0) { reviewPly--; api.sound('tap'); render(); return true; }
+        if (e.key === 'ArrowRight' && reviewPly < state.history.length) { reviewPly++; api.sound('tap'); render(); return true; }
+        if (e.key === 'Escape') { reviewPly = null; render(); return true; }
+        return false;
+      },
       state: () => state.winner ? null : {history: state.history, playerColor, hard},
       dispose: () => win.clearTimeout(timer),
     };

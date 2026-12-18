@@ -12,11 +12,12 @@ const SIZE = [11, 15, 20, 25, 31, 37, 43, 51, 59, 68, 78];
  * One step of the box (dt in 1/60 s): gravity, walls, fruit pushing each other apart; two alike that touch merge into
  * the next one (returned in merged as its kind, for the score and a sound). w, h: the box; k: radii scale.
  */
-export function step(fruits, {w, h, k = 1, dt = 1}) {
+export function step(fruits, {w, h, k = 1, dt = 1, onMerge}) {
   const merged = [];
   const n0 = fruits.length;
   for (let i = 0; i < n0; i++) {
     const f = fruits[i];
+    if (f.squash) f.squash = f.squash < .002 ? 0 : f.squash * .74;
     f.vy += 0.35 * dt;
     f.x += f.vx * dt;
     f.y += f.vy * dt;
@@ -32,6 +33,7 @@ export function step(fruits, {w, h, k = 1, dt = 1}) {
       else if (f.x > w - r) { f.x = w - r; f.vx = -Math.abs(f.vx) * 0.28; }
       if (f.y > h - r) {
         f.y = h - r;
+        if (f.vy > 2) f.squash = Math.min(.18, f.vy*.026);
         f.vy = Math.abs(f.vy) < 0.35 ? 0 : -Math.abs(f.vy) * 0.14;
         f.vx *= 0.88;
         if (Math.abs(f.vx) < 0.03) f.vx = 0;
@@ -66,6 +68,7 @@ export function step(fruits, {w, h, k = 1, dt = 1}) {
             pop: 1,
           });
           merged.push(kind);
+          onMerge?.(fruits[fruits.length-1]);
           break;
         }
         const d = Math.sqrt(d2) || 0.01;
@@ -74,6 +77,7 @@ export function step(fruits, {w, h, k = 1, dt = 1}) {
         a.x -= nx * over * share; a.y -= ny * over * share;
         b.x += nx * over * (1 - share); b.y += ny * over * (1 - share);
         const rel = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+        if (rel < -2) a.squash = b.squash = Math.min(.14, -rel * Math.abs(ny)*.022);
         if (rel < 0) {
           const p = rel * 1.08;
           a.vx += nx * p * (1 - share); a.vy += ny * p * (1 - share);
@@ -144,7 +148,7 @@ export default {
     c.style.touchAction = 'none';
     host.append(c);
     const ratio = density(win);
-    const reduced = win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    const reduced = api.lightMotion || (() => win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
     const tools = doc.createElement('div');
     tools.className = 'fruit-tools';
     tools.innerHTML = '<span>下一个 <b></b></span><button type="button" class="chip-button"></button>';
@@ -171,6 +175,7 @@ export default {
     let cachedRect = null;
     const refreshRect = () => { cachedRect = c.getBoundingClientRect(); return cachedRect; };
 
+    function burstAt(f) { if (!reduced()) spawnJuice(f.x, f.y, f.kind); }
     function spawnJuice(x, y, kind) {
       const col = RIMS[kind] || '#ffd43b';
       for (let i = 0; i < 6 && particles.length < 24; i++) {
@@ -195,7 +200,7 @@ export default {
       }
       let scoreChanged = false;
       for (let s = 0; s < totalSteps; s++) {
-        const mergedKinds = step(fruits, {w, h, k});
+        const mergedKinds = step(fruits, {w, h, k, onMerge:burstAt});
         for (let m = 0; m < mergedKinds.length; m++) {
           const kind = mergedKinds[m];
           score += (kind + 1) * 2;
@@ -203,8 +208,6 @@ export default {
           scoreChanged = true;
           api.sound?.('merge', {value: 2 ** (kind + 1)});
           if (kind === FRUITS.length - 1) api.sound?.('win');
-          const newest = fruits[fruits.length - 1];
-          if (newest && !reduced) spawnJuice(newest.x, newest.y, kind);
         }
       }
       if (scoreChanged) { api.score(score); updateTray(); }
@@ -243,12 +246,13 @@ export default {
       if (resting > 350) { tick.stop(); api.save?.(); }
     });
 
-    function drawFruit(x, y, kind, pop = 0) {
+    function drawFruit(x, y, kind, pop = 0, squash = 0) {
       const spr = sprites?.items?.[kind];
       if (spr) {
-        const scale = pop > 0 && !reduced ? 1 + Math.sin(pop * Math.PI) * 0.14 : 1;
-        const size = spr.size * scale, half = size * 0.5;
-        g.drawImage(sprites.atlas, spr.sx, spr.sy, spr.sw, spr.sh, Math.round(x - half), Math.round(y - half), Math.round(size), Math.round(size));
+        const scale = pop > 0 && !reduced() ? 1 + Math.sin(pop * Math.PI) * 0.14 : 1;
+        const size = spr.size * scale, stretch = reduced() ? 1 : 1 + squash;
+        const width = size*stretch, height = size/stretch;
+        g.drawImage(sprites.atlas, spr.sx, spr.sy, spr.sw, spr.sh, Math.round(x - width/2), Math.round(y - height/2), Math.round(width), Math.round(height));
         return;
       }
       const r = SIZE[kind] * k;
@@ -271,7 +275,7 @@ export default {
       }
       for (let i = 0; i < fruits.length; i++) {
         const f = fruits[i];
-        drawFruit(f.x, f.y, f.kind, f.pop || 0);
+        drawFruit(f.x, f.y, f.kind, f.pop || 0, f.squash);
       }
       for (let i = 0; i < particles.length; i++) {
         const p = particles[i];

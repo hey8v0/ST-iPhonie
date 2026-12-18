@@ -256,3 +256,79 @@ button.mm-peg{cursor:pointer}
 @media (prefers-reduced-motion:reduce){
   .mm-row.is-shake,.kl-piece,.lo-pad,.lo-core,.hx-cell{animation:none !important;transition:none !important}
 }
+
+/* ===== Group 1-3 Polish Pack Additions ===== */
+.m3-mission{width:100%;display:flex;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap}
+.m3-mchip{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;background:var(--card2);border:1px solid var(--line);font-size:11.5px;font-weight:700;color:var(--ink2)}
+.m3-mchip.is-done{background:#e6fcf5;border-color:#38d9a9;color:#0b7285}
+:root[data-theme=dark] .m3-mchip.is-done{background:#12352c;border-color:#20c997;color:#96f2d7}
+.m3-mdot{width:9px;height:9px;border-radius:50%;display:inline-block;flex:none;box-shadow:0 0 0 1px rgba(0,0,0,.18)}
+
+/* Board review toolbar, check badge, drop & capture feedback (Chess, Xiangqi, Reversi, Hex) */
+.board-review-bar{width:100%;display:flex;align-items:center;justify-content:center;gap:4px;flex-wrap:nowrap;padding:4px 6px;border-radius:12px;background:var(--card2);border:1px solid var(--line)}
+.board-review-bar .chip-button{min-height:30px;padding:0 9px;font-size:11.5px;white-space:nowrap;flex:none}
+.board-review-pos{flex:1;min-width:0;text-align:center;font-size:11.5px;font-weight:800;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lo-tools .chip-button,.lo-tools .primary{min-height:34px;padding:0 12px;font-size:12px}
+.board-check-badge{display:inline-flex;align-items:center;padding:2px 7px;margin-right:6px;border-radius:999px;background:#e03131;color:#fff;font-size:11px;font-weight:800;letter-spacing:.04em;animation:board-chk-pop .55s ease infinite alternate}
+.ch-board.is-reviewing,.xq-board.is-reviewing{box-shadow:0 0 0 2.5px var(--accent,#5c7cfa)}
+.ch-cell.is-drop svg,.xq-piece.is-drop,.rev-disc.is-drop,.hx-stone.is-drop{animation:board-drop .22s cubic-bezier(.22,1.35,.52,1)}
+.ch-cell.is-cap-flash,.xq-piece.is-cap-flash{animation:board-cap .32s ease}
+.rev-disc.is-win-disc{box-shadow:0 0 0 2.5px #ffd43b,0 0 10px rgba(255,212,59,.55)}
+.hx-drop-ring{fill:none;stroke:#ffd43b;stroke-width:2.4;pointer-events:none;transform-box:fill-box;transform-origin:center;animation:hx-ripple .38s ease-out forwards}
+.hx-win-bridge{stroke:#ffd43b;stroke-width:5;stroke-linecap:round;stroke-linejoin:round;pointer-events:none;opacity:.92}
+@keyframes board-drop{0%{transform:scale(1.22) translateY(-3px)}100%{transform:scale(1) translateY(0)}}
+@keyframes board-cap{0%{box-shadow:inset 0 0 0 4px #ff6b6b,0 0 12px rgba(255,107,107,.7);transform:scale(1.14)}100%{transform:scale(1)}}
+@keyframes board-chk-pop{from{transform:scale(1)}to{transform:scale(1.07)}}
+@keyframes hx-ripple{from{opacity:.95;transform:scale(.68)}to{opacity:0;transform:scale(1.38)}}
+@media (prefers-reduced-motion:reduce){
+  .board-check-badge,.ch-cell.is-drop svg,.xq-piece.is-drop,.rev-disc.is-drop,.hx-stone.is-drop,.ch-cell.is-cap-flash,.xq-piece.is-cap-flash,.hx-drop-ring{animation:none !important}
+}
+
+/* Group 3: Puzzle progress bars, hints, conflict shakes & Scoundrel flip/summary */
+.puzzle-prog{width:100%;max-width:312px;height:6px;border-radius:999px;background:var(--card2);border:1px solid var(--line);overflow:hidden}
+.puzzle-prog i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#38d9a9,#4dabf7);transition:width .22s ease}
+.mines-msg,.sdk-hint-msg,.water-hint-msg,.fl-hint-msg{width:100%;text-align:center;font-size:12px;font-weight:700;color:var(--ink2);min-height:1.3em;margin:0;line-height:1.35}
+.mine.is-overflag{background:#ffe3e3 !important;color:#c92a2a !important;box-shadow:inset 0 0 0 2px #ff6b6b}
+:root[data-theme=dark] .mine.is-overflag{background:#4f1b1b !important;color:#ffa8a8 !important}
+.mine.is-hint-safe{box-shadow:inset 0 0 0 2.5px #2f9e44,0 0 8px rgba(64,192,87,.55) !important}
+.mine.is-hint-mine{box-shadow:inset 0 0 0 2.5px #f59f00,0 0 8px rgba(245,159,0,.55) !important}
+.slide-tools{margin-top:8px;align-items:center;justify-content:center;gap:6px;flex-wrap:wrap}
+.slide-tile.is-hint{box-shadow:0 0 0 3px #40c057,0 4px 12px rgba(64,192,87,.45) !important}
+.water-tube.is-hint-from{box-shadow:0 0 0 2.5px #4dabf7,0 0 12px rgba(77,171,247,.55) !important}
+.water-tube.is-hint-to{box-shadow:0 0 0 2.5px #38d9a9,0 0 12px rgba(56,217,169,.55) !important}
+.is-err-shake{animation:puz-err-shake .32s ease}
+@keyframes puz-err-shake{0%,100%{transform:translateX(0)}22%{transform:translateX(-4px)}48%{transform:translateX(4px)}74%{transform:translateX(-2.5px)}}
+.sc-card.is-deal-flip{animation:sc-deal-flip .28s cubic-bezier(.22,1.15,.52,1) both;animation-delay:calc(var(--sc-i,0) * 45ms)}
+@keyframes sc-deal-flip{from{opacity:0;transform:translateY(8px) rotateY(-28deg) scale(.94)}to{opacity:1;transform:none}}
+.sc-hp-delta{display:inline-block;margin-left:6px;font-style:normal;font-size:11.5px;font-weight:900;padding:1px 6px;border-radius:999px;animation:sc-delta-pop .45s ease}
+.sc-hp-delta.is-dmg{background:#ffe3e3;color:#c92a2a}
+.sc-hp-delta.is-heal{background:#ebfbee;color:#2b8a3e}
+:root[data-theme=dark] .sc-hp-delta.is-dmg{background:#4f1b1b;color:#ffa8a8}
+:root[data-theme=dark] .sc-hp-delta.is-heal{background:#123821;color:#8ce99a}
+@keyframes sc-delta-pop{from{opacity:0;transform:translateY(4px) scale(.9)}to{opacity:1;transform:none}}
+.sc-summary{width:100%;padding:9px 10px;border-radius:14px;background:var(--card);border:1.5px solid var(--line);display:flex;flex-direction:column;gap:6px}
+.sc-summary-head{text-align:center;font-size:13px;color:var(--ink)}
+.sc-summary-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.sc-summary-grid span{display:flex;flex-direction:column;align-items:center;padding:5px 4px;border-radius:10px;background:var(--card2);gap:2px}
+.sc-summary-grid small{font-size:10.5px;color:var(--ink2)}
+.sc-summary-grid b{font-size:13px;color:var(--ink)}
+@media (prefers-reduced-motion:reduce){
+  .puzzle-prog i,.is-err-shake,.sc-card.is-deal-flip,.sc-hp-delta{animation:none !important;transition:none !important}
+}
+.game-light-motion .board-check-badge,
+.game-light-motion .ch-cell.is-drop svg,
+.game-light-motion .xq-piece.is-drop,
+.game-light-motion .rev-disc.is-drop,
+.game-light-motion .hx-stone.is-drop,
+.game-light-motion .ch-cell.is-cap-flash,
+.game-light-motion .xq-piece.is-cap-flash,
+.game-light-motion .hx-drop-ring,
+.game-light-motion .mm-row.is-shake,
+.game-light-motion .kl-piece,
+.game-light-motion .lo-pad,
+.game-light-motion .lo-core,
+.game-light-motion .hx-cell,
+.game-light-motion .puzzle-prog i,
+.game-light-motion .is-err-shake,
+.game-light-motion .sc-card.is-deal-flip,
+.game-light-motion .sc-hp-delta{animation:none !important;transition:none !important}

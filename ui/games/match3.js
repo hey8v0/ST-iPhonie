@@ -6,6 +6,30 @@ export const M3_SIZE = 8;
 export const M3_KINDS = 6;
 const GEM_COLORS = ['#fa5252', '#228be6', '#40c057', '#fab005', '#be4bdb', '#f06595'];
 const GEM_LIGHT = ['#ffa8a8', '#a5d8ff', '#b2f2bb', '#ffec99', '#eebefa', '#fcc2d7'];
+const GEM_NAMES = ['红宝石', '蓝宝石', '翡翠', '黄晶', '紫晶', '粉钻'];
+
+/** Generates per-stage objectives: target score + target gem color count + frost ice cells (Stage 2+). */
+export function createStageMission(lv = 1, size = M3_SIZE, rng = Math.random) {
+  const goal = 500 + lv * 340;
+  const targetKind = (lv - 1) % M3_KINDS;
+  const targetCount = 10 + Math.min(20, lv * 3);
+  const ice = new Uint8Array(size * size);
+  let iceTotal = 0;
+  if (lv >= 2) {
+    const want = Math.min(14, 2 + lv * 2);
+    const pool = [];
+    for (let r = 1; r < size - 1; r++) for (let c = 1; c < size - 1; c++) pool.push(r * size + c);
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    for (let k = 0; k < Math.min(want, pool.length); k++) {
+      ice[pool[k]] = lv >= 4 && k < 3 ? 2 : 1;
+      iceTotal++;
+    }
+  }
+  return {goal, targetKind, targetCount, collected: 0, ice, iceTotal};
+}
 
 function makeGem(kind, special = '') {
   return {kind, special};
@@ -158,6 +182,7 @@ export default {
       <span class="m3-pill">目标 <b data-m3-goal>600</b></span>
       <span class="m3-pill">步数 <b data-m3-moves>18</b></span>
     </div>
+    <div class="m3-mission" data-m3-mission></div>
     <div class="m3-stage"></div>
     <div class="m3-tools">
       <button type="button" class="chip-button" data-m3-hint>提示</button>
@@ -168,6 +193,7 @@ export default {
     const lvlEl = wrap.querySelector('[data-m3-lvl]');
     const goalEl = wrap.querySelector('[data-m3-goal]');
     const movesEl = wrap.querySelector('[data-m3-moves]');
+    const missionEl = wrap.querySelector('[data-m3-mission]');
     const noteEl = wrap.querySelector('[data-m3-note]');
     const hintBtn = wrap.querySelector('[data-m3-hint]');
     const stage = wrap.querySelector('.m3-stage');
@@ -175,18 +201,31 @@ export default {
     stage.append(c);
 
     const ac = new win.AbortController();
-    const reduced = win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    const reduced = api.lightMotion || (() => win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
     let grid = [], level = 1, score = 0, levelScore = 0, goal = 600, movesLeft = 18, charge = 0;
+    let mission = createStageMission(1);
     let selected = -1, hintPair = null, anim = null, busy = false, dead = false;
     let fxList = [], raf = 0, last = 0, dragStart = null, shakeT = 0;
 
-    const goalFor = lv => 500 + lv * 350;
-    const movesFor = lv => Math.max(14, 20 - Math.floor(lv / 3));
+    const movesFor = lv => Math.max(15, 21 - Math.floor(lv / 3));
+    const iceLeft = () => {
+      let n = 0;
+      for (let i = 0; i < mission.ice.length; i++) if (mission.ice[i] > 0) n++;
+      return n;
+    };
+    const missionComplete = () => levelScore >= goal && mission.collected >= mission.targetCount && iceLeft() === 0;
 
     function syncHud(msg = '') {
       lvlEl.textContent = String(level);
       goalEl.textContent = `${levelScore}/${goal}`;
       movesEl.textContent = String(movesLeft);
+      if (missionEl) {
+        const remIce = iceLeft();
+        const gemDone = mission.collected >= mission.targetCount;
+        const dot = `<i class="m3-mdot" style="background:${GEM_COLORS[mission.targetKind]}"></i>`;
+        missionEl.innerHTML = `<span class="m3-mchip${gemDone ? ' is-done' : ''}">${dot}${GEM_NAMES[mission.targetKind]} ${Math.min(mission.collected, mission.targetCount)}/${mission.targetCount}</span>`
+          + (mission.iceTotal ? `<span class="m3-mchip${remIce === 0 ? ' is-done' : ''}">❄ 破冰 ${mission.iceTotal - remIce}/${mission.iceTotal}</span>` : '');
+      }
       if (msg) noteEl.textContent = msg;
     }
 
@@ -235,17 +274,18 @@ export default {
         const found = findMatchGroups(grid, M3_SIZE);
         if (!found.cells.size) {
           busy = false;
-          if (levelScore >= goal) {
-            const bonus = movesLeft * 35;
+          if (missionComplete()) {
+            const bonus = movesLeft * 40 + 120;
             score += bonus;
             level++;
             levelScore = 0;
-            goal = goalFor(level);
+            mission = createStageMission(level);
+            goal = mission.goal;
             movesLeft = movesFor(level);
             api.score(score);
             api.sound('stageClear');
-            addCallout(`过关！进入第 ${level} 关`, '#69db7c', W * 0.48);
-            syncHud(`过关！步数奖励 +${bonus}，进入第 ${level} 关`);
+            addCallout(`关卡达成！进入第 ${level} 关`, '#69db7c', W * 0.48);
+            syncHud(`目标达成！步数奖励 +${bonus}，第 ${level} 关开启`);
             api.save();
             return;
           }
@@ -273,31 +313,43 @@ export default {
       levelScore += gained;
       charge = Math.min(100, charge + toClear.size * 4 + (combo > 1 ? 10 : 0));
       api.score(score);
-      let hadRainbow = false, hadBomb = false, hadStripe = false;
+      let hadRainbow = false, hadBomb = false, hadStripe = false, brokeIce = 0, panSum = 0;
       for (const idx of toClear) {
-        const sp = grid[idx]?.special;
+        panSum += ((idx % M3_SIZE) / (M3_SIZE - 1)) * 2 - 1;
+        const g = grid[idx];
+        const sp = g?.special;
         if (sp === 'rainbow') hadRainbow = true;
         else if (sp === 'bomb') hadBomb = true;
         else if (sp === 'stripe-h' || sp === 'stripe-v') hadStripe = true;
+        if (g && g.kind === mission.targetKind) mission.collected++;
+        if (mission.ice[idx] > 0) {
+          mission.ice[idx]--;
+          brokeIce++;
+        }
       }
-      if (hadRainbow) api.sound('rainbow');
-      else if (hadBomb) api.sound('bomb');
-      else if (hadStripe) api.sound('stripe');
-      api.sound('gemClear', {combo});
-      if ((hadRainbow || hadBomb || combo >= 3) && !reduced) shakeT = Math.max(shakeT, hadRainbow ? 0.28 : 0.18);
+      const pan = toClear.size ? panSum / toClear.size : 0;
+      if (hadRainbow) api.sound('rainbow', {pan});
+      else if (hadBomb) api.sound('bomb', {pan});
+      else if (hadStripe) api.sound('stripe', {pan});
+      if (brokeIce) api.sound('brickBreak', {pan});
+      api.sound('gemClear', {combo, pan});
+      if ((hadRainbow || hadBomb || combo >= 3) && !reduced()) shakeT = Math.max(shakeT, hadRainbow ? 0.28 : 0.18);
       if (calloutText) addCallout(calloutText, '#ffe066');
+      else if (brokeIce && combo === 1) addCallout(`破冰 ×${brokeIce}!`, '#74c0fc');
       else if (combo >= 2) addCallout(combo >= 4 ? `华丽连击 ×${combo}!` : `连击 ×${combo} +${gained}`, combo >= 4 ? '#ff8787' : '#ffe066');
-      syncHud(combo > 1 ? `${combo} 连锁！+${gained}` : `消除 ${toClear.size} 颗宝石 +${gained}`);
+      syncHud(combo > 1 ? `${combo} 连锁！+${gained}` : brokeIce ? `碎冰 ${brokeIce} 格 +${gained}` : `消除 ${toClear.size} 颗宝石 +${gained}`);
 
       for (const idx of toClear) {
         const g = grid[idx];
-        if (g) {
+        if (g && !reduced()) {
           const px = ((idx % M3_SIZE) + 0.5) * CELL, py = (Math.floor(idx / M3_SIZE) + 0.5) * CELL;
           const col = g.special === 'rainbow' ? '#ffffff' : GEM_COLORS[g.kind];
           fxList.push({kind: 'pop', x: px, y: py, life: 0.26, color: col});
-          for (let s = 0; s < 3; s++) {
-            const a = (s * 2.1) + idx * 0.7, sp = 42 + (s * 22);
-            fxList.push({kind: 'shard', x: px, y: py, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 18, life: 0.34, color: s === 0 ? '#ffffff' : col});
+          if (fxList.length < 72) {
+            for (let s = 0; s < 3; s++) {
+              const a = (s * 2.1) + idx * 0.7, sp = 42 + (s * 22);
+              fxList.push({kind: 'shard', x: px, y: py, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 18, life: 0.34, color: s === 0 ? '#ffffff' : col});
+            }
           }
         }
         grid[idx] = null;
@@ -493,7 +545,7 @@ export default {
     function draw(now) {
       if (!ctx) return;
       ctx.save();
-      if (shakeT > 0 && !reduced) {
+      if (shakeT > 0 && !reduced()) {
         const mag = shakeT * 18;
         ctx.translate(Math.sin(now * 0.08) * mag, Math.cos(now * 0.065) * mag);
       }
@@ -502,8 +554,17 @@ export default {
 
       for (let r = 0; r < M3_SIZE; r++) {
         for (let col = 0; col < M3_SIZE; col++) {
+          const idx = r * M3_SIZE + col;
           ctx.fillStyle = (r + col) % 2 === 0 ? '#1f253c' : '#191f33';
           ctx.fillRect(col * CELL, r * CELL, CELL, CELL);
+          const frost = mission.ice[idx];
+          if (frost > 0) {
+            ctx.fillStyle = frost >= 2 ? 'rgba(116,216,255,0.42)' : 'rgba(148,226,255,0.24)';
+            ctx.fillRect(col * CELL + 2, r * CELL + 2, CELL - 4, CELL - 4);
+            ctx.strokeStyle = frost >= 2 ? '#a5f3fc' : 'rgba(165,243,252,0.72)';
+            ctx.lineWidth = frost >= 2 ? 2.2 : 1.3;
+            ctx.strokeRect(col * CELL + 2.5, r * CELL + 2.5, CELL - 5, CELL - 5);
+          }
         }
       }
       // Subtle stage progress strip along top + rainbow charge gauge along bottom
@@ -681,26 +742,57 @@ export default {
         level = Math.max(1, Number(saved.level) || 1);
         score = Math.max(0, Number(saved.score) || 0);
         levelScore = Math.max(0, Number(saved.levelScore) || 0);
-        goal = Math.max(300, Number(saved.goal) || goalFor(level));
+        const defM = createStageMission(level);
+        if (saved.mission && Array.isArray(saved.mission.ice) && saved.mission.ice.length === M3_SIZE * M3_SIZE) {
+          mission = {
+            goal: Math.max(300, Number(saved.mission.goal) || defM.goal),
+            targetKind: Math.max(0, Math.min(M3_KINDS - 1, Number(saved.mission.targetKind) || 0)),
+            targetCount: Math.max(4, Number(saved.mission.targetCount) || defM.targetCount),
+            collected: Math.max(0, Number(saved.mission.collected) || 0),
+            ice: Uint8Array.from(saved.mission.ice, v => Math.max(0, Math.min(2, Number(v) || 0))),
+            iceTotal: Math.max(0, Number(saved.mission.iceTotal) || 0),
+          };
+        } else {
+          mission = defM;
+        }
+        goal = Math.max(300, Number(saved.goal) || mission.goal);
         movesLeft = Math.max(1, Number(saved.movesLeft) || movesFor(level));
         charge = Math.max(0, Math.min(99, Number(saved.charge) || 0));
       } else {
         grid = createMatch3Board(M3_SIZE, M3_KINDS);
-        level = 1; score = 0; levelScore = 0; goal = goalFor(1); movesLeft = movesFor(1); charge = 0;
+        level = 1; score = 0; levelScore = 0;
+        mission = createStageMission(1);
+        goal = mission.goal;
+        movesLeft = movesFor(1);
+        charge = 0;
       }
       api.score(score);
       syncHud('滑动或点选两颗相邻宝石交换');
       api.save();
     }
 
+    let paused = false;
     reset(true);
     last = win.performance?.now?.() || Date.now();
     raf = win.requestAnimationFrame(loop);
 
     return {
-      restart: () => reset(false),
-      state: () => ({grid, level, score, levelScore, goal, movesLeft, charge}),
-      dispose: () => { win.cancelAnimationFrame(raf); ac.abort(); },
+      restart: () => { paused = false; reset(false); if (!raf) { last = win.performance?.now?.() || Date.now(); raf = win.requestAnimationFrame(loop); } },
+      pause: () => { if (dead || paused) return false; paused = true; win.cancelAnimationFrame(raf); raf = 0; },
+      resume: () => { if (!paused) return; paused = false; if (!dead && !raf) { last = win.performance?.now?.() || Date.now(); raf = win.requestAnimationFrame(loop); } },
+      setReduced: (on) => { if (on) { shakeT = 0; fxList = fxList.filter(f => f.kind === 'callout'); } },
+      state: () => ({
+        grid, level, score, levelScore, goal, movesLeft, charge,
+        mission: {
+          goal: mission.goal,
+          targetKind: mission.targetKind,
+          targetCount: mission.targetCount,
+          collected: mission.collected,
+          ice: Array.from(mission.ice),
+          iceTotal: mission.iceTotal,
+        },
+      }),
+      dispose: () => { win.cancelAnimationFrame(raf); raf = 0; ac.abort(); },
     };
   },
 };

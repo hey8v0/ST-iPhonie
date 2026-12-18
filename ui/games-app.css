@@ -629,3 +629,15 @@
   .bs-lower{grid-template-columns:100px 1fr}
 }
 @media(prefers-reduced-motion:reduce){.bb-cell.is-flash,.rev-disc.is-flip,.c4-disc.is-last,.ittt-cell.is-fading{animation:none}.bb-banner,.mj-tile,.uttt-sub,.bal-card,.bal-bar i,.sc-hp-bar i,.sc-card{transition:none}}
+
+/* Score and record feedback inside the arcade only. */
+.view[data-app="games"] .game-sound{touch-action:manipulation;-webkit-touch-callout:none;user-select:none}
+.view[data-app="games"] .game-score b{display:inline-block}
+.view[data-app="games"] .game-over.is-record strong{color:var(--accent-ink)}
+@keyframes arcade-record{0%{transform:scale(.87) translateY(12px);opacity:.2}65%{transform:scale(1.04)}100%{transform:none;opacity:1}}
+@media(prefers-reduced-motion:no-preference){
+  .view[data-app="games"]:not(.game-light-motion) .game-over.is-record .game-over-card{animation:arcade-record .38s ease-out}
+  .view[data-app="games"]:not(.game-light-motion) .game-bar button:active{transform:scale(.94)}
+}
+.view[data-app="games"].game-light-motion :is(.game-page,.game-card) *{animation-duration:.001ms!important;transition-duration:.001ms!important}
+.view[data-app="games"] .game-flying-score{position:absolute;pointer-events:none;z-index:3;padding:3px 9px;border-radius:18px;background:var(--card);color:var(--accent-ink);font-weight:800;box-shadow:var(--shadow)}

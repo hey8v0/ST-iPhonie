@@ -118,7 +118,16 @@ export default {
     root.className = 'rev-wrap';
     host.append(root);
 
-    let board, turn, hard = true, lastMove, flippedSet, history, over, thinking, statusText = '', timer = 0;
+    let board, turn, hard = true, lastMove, flippedMap, history, over, thinking, statusText = '', timer = 0;
+    const reduced = api.lightMotion || (() => win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
+
+    function buildFlipWave(flips, ox, oy) {
+      const m = new Map();
+      if (reduced()) return m;
+      const ordered = flips.slice().sort((a, b) => Math.max(Math.abs(a[0] - ox), Math.abs(a[1] - oy)) - Math.max(Math.abs(b[0] - ox), Math.abs(b[1] - oy)));
+      ordered.forEach(([fx, fy], idx) => m.set(`${fx},${fy}`, Math.min(280, idx * 48)));
+      return m;
+    }
 
     function finishGame() {
       over = true; thinking = false;
@@ -168,9 +177,9 @@ export default {
         const res = applyMove(board, m.x, m.y, 2);
         board = res.board;
         lastMove = [m.x, m.y];
-        flippedSet = new Set(res.flips.map(([fx, fy]) => `${fx},${fy}`));
+        flippedMap = buildFlipWave(res.flips, m.x, m.y);
         api.score(countDiscs(board).black);
-        api.sound?.('flipDisc', {step: Math.min(8, res.flips.length)});
+        api.sound?.('flipDisc', {step: Math.min(8, res.flips.length), pan: (m.x / 7) * 2 - 1});
         advanceTurn(1);
         api.save?.();
       }, thinkDelay({hard, quick: legalMoves(board, 2).length <= 1}));
@@ -184,9 +193,11 @@ export default {
       if (history.length > 40) history.shift();
       board = res.board;
       lastMove = [x, y];
-      flippedSet = new Set(res.flips.map(([fx, fy]) => `${fx},${fy}`));
+      flippedMap = buildFlipWave(res.flips, x, y);
       api.score(countDiscs(board).black);
-      api.sound?.(res.flips.length >= 2 ? 'flipDisc' : 'stone', {step: Math.min(8, res.flips.length)});
+      api.sound?.(res.flips.length >= 2 ? 'flipDisc' : 'stone', {step: Math.min(8, res.flips.length), pan: (x / 7) * 2 - 1});
+      const cellEl = root.querySelector(`[data-rx="${x}"][data-ry="${y}"]`);
+      if (cellEl && res.flips.length >= 2) api.flyScore?.(cellEl, res.flips.length);
       advanceTurn(2);
       api.save?.();
     }
@@ -196,7 +207,7 @@ export default {
       const prev = history.pop();
       board = prev.board;
       lastMove = prev.lastMove;
-      flippedSet = new Set();
+      flippedMap = new Map();
       turn = 1;
       statusText = '已悔一步，轮到你（黑）';
       api.score(countDiscs(board).black);
@@ -207,6 +218,7 @@ export default {
 
     function render() {
       const {black, white} = countDiscs(board);
+      const winColor = over ? (black > white ? 1 : white > black ? 2 : 0) : 0;
       const valid = !over && turn === 1 ? new Map(legalMoves(board, 1).map(m => [`${m.x},${m.y}`, m.flips.length])) : new Map();
       const cells = [];
       for (let y = 0; y < N; y++) {
@@ -214,9 +226,12 @@ export default {
           const v = board[y][x];
           const k = `${x},${y}`;
           const isLast = lastMove && lastMove[0] === x && lastMove[1] === y;
-          const isFlip = flippedSet.has(k);
+          const flipDelay = flippedMap.get(k);
+          const isFlip = flipDelay !== undefined;
+          const isWinDisc = winColor && v === winColor;
           const hint = valid.get(k);
-          cells.push(`<button type="button" class="rev-cell${hint ? ' is-legal' : ''}${isLast ? ' is-last' : ''}" data-rx="${x}" data-ry="${y}" aria-label="第${y + 1}行第${x + 1}列${v === 1 ? '黑子' : v === 2 ? '白子' : hint ? `可落子翻${hint}子` : '空'}">${v ? `<span class="rev-disc ${v === 1 ? 'is-black' : 'is-white'}${isFlip ? ' is-flip' : ''}"></span>` : hint ? '<span class="rev-dot" aria-hidden="true"></span>' : ''}</button>`);
+          const flipStyle = isFlip ? ` style="animation-delay:${flipDelay}ms"` : '';
+          cells.push(`<button type="button" class="rev-cell${hint ? ' is-legal' : ''}${isLast ? ' is-last' : ''}" data-rx="${x}" data-ry="${y}" aria-label="第${y + 1}行第${x + 1}列${v === 1 ? '黑子' : v === 2 ? '白子' : hint ? `可落子翻${hint}子` : '空'}">${v ? `<span class="rev-disc ${v === 1 ? 'is-black' : 'is-white'}${isFlip ? ' is-flip' : ''}${isLast && !reduced() ? ' is-drop' : ''}${isWinDisc ? ' is-win-disc' : ''}"${flipStyle}></span>` : hint ? '<span class="rev-dot" aria-hidden="true"></span>' : ''}</button>`);
         }
       }
       root.innerHTML = `
@@ -242,7 +257,7 @@ export default {
 
     function restart() {
       win.clearTimeout(timer);
-      board = initialBoard(); turn = 1; lastMove = null; flippedSet = new Set(); history = []; over = false; thinking = false;
+      board = initialBoard(); turn = 1; lastMove = null; flippedMap = new Map(); history = []; over = false; thinking = false;
       statusText = '你执黑先下，点圆点落子';
       api.score(2);
       render();
@@ -250,7 +265,7 @@ export default {
 
     if (saved?.board?.length === N) {
       board = saved.board; turn = saved.turn === 2 ? 2 : 1; hard = saved.hard !== false;
-      lastMove = saved.lastMove || null; flippedSet = new Set(); history = []; over = false; thinking = false;
+      lastMove = saved.lastMove || null; flippedMap = new Map(); history = []; over = false; thinking = false;
       api.score(countDiscs(board).black);
       advanceTurn(turn);
     } else restart();

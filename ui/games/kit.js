@@ -248,3 +248,34 @@ export function thinkDelay({fast = false, quick = false, hard = false, rand: r =
   if (fast) return Math.round((hard ? 420 : 340) + u * 480 + ponder);
   return Math.round((hard ? 580 : 450) + u * 760 + ponder);
 }
+
+/** Local calendar date key YYYY-MM-DD for offline deterministic daily puzzles (no login/streak). */
+export function dailyKey(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/** Deterministic Mulberry32 PRNG keyed by game tag + local date. Returns () => [0, 1). */
+export function dailyRng(tag, key = dailyKey()) {
+  const str = `${tag}|${key}`;
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  let a = (h || 1) >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** Deterministic integer generator `(max) => 0..max-1` backed by `dailyRng`. */
+export function dailyInt(tag, key = dailyKey()) {
+  const r = dailyRng(tag, key);
+  return max => Math.floor(r() * max);
+}

@@ -17,7 +17,7 @@ import { recallStep } from '../vector/recall-step.js';
 import { recallDisplayDetails } from '../vector/recall-plan.js';
 import { vectorRuntimeFieldNames } from '../core/config-sync.js';
 import { isMemoryCurrent, activeStoryCoverage, summaryItems, storyTimeContext } from '../memory/story-state.js';
-import { resolveSummaryGraph } from '../memory/summary-provenance.js';
+import { resolveSummaryGraph, summarySourceFloors } from '../memory/summary-provenance.js';
 import { isRpVectorRecord, removeRpVectorCache } from '../vector/source-policy.js';
 import { POST_REPLY_TAGS, stripPostReplyTags } from '../shared/text.js';
 
@@ -1159,7 +1159,7 @@ export function createVectorMemoryService({
             ...getVectorSourceMessages(state, options)
                 .map(({ messageId, variantKey, cleanedHash, summaryHash }) => `${messageId}:${variantKey}:${cleanedHash}:${summaryHash}`),
             ...getVectorSavedSummarySources(state)
-                .map(source => `saved:${source.type}:${source.hash}:${getHash(source.text || '')}`),
+                .map(source => `saved:${source.type}:${source.hash}:${source.sourceMessageIds.join(',')}:${source.sourceStart}-${source.sourceEnd}:${getHash(source.text || '')}`),
             ...milestoneParts,
         ].join('|');
     }
@@ -1219,11 +1219,18 @@ export function createVectorMemoryService({
             if (injectedSummaryHashes.has(summary.hash)) {
                 return;
             }
-            const sourceMessageIds = getFiniteMessageIds(summary.sourceMessageIds || []);
-            const sourceStart = Number.isFinite(summary.sourceStart)
+            // Prefer live floor links over historical positions. Never attach an unresolved link to an old floor.
+            const ids = getFiniteMessageIds(summary.sourceMessageIds || []);
+            const hasRange = Number.isFinite(summary.sourceStart) && Number.isFinite(summary.sourceEnd);
+            // Legacy links can point only to the first floor of a longer summary.
+            const preserveRange = hasRange && !summary.provenance && (!ids.length || summary.sourceEnd - summary.sourceStart > 1);
+            const useFloors = type === blockTypes.STORY && !preserveRange
+                && (summary.provenance || state.chronicle?.links?.[summary.hash] || !ids.length);
+            const sourceMessageIds = useFloors ? summarySourceFloors(state, summary, summaryGraph) : [...new Set(ids)];
+            const sourceStart = !useFloors && Number.isFinite(summary.sourceStart)
                 ? Number(summary.sourceStart)
                 : getSourceStart(sourceMessageIds);
-            const sourceEnd = Number.isFinite(summary.sourceEnd)
+            const sourceEnd = !useFloors && Number.isFinite(summary.sourceEnd)
                 ? Number(summary.sourceEnd)
                 : getSourceEnd(sourceMessageIds);
             const title = summary.title || getBlockTitle(raw, getKindLabel(type));
@@ -1259,7 +1266,7 @@ export function createVectorMemoryService({
         const context = getContext();
         const sourceChat = context.chat || getFallbackChat?.() || [];
         for (const source of getVectorSavedSummarySources(state)) {
-            if (source.type !== blockTypes.STORY || !source.text) continue;
+            if (source.type !== blockTypes.STORY || !source.text || source.sourceEnd - source.sourceStart > 1) continue;
             const ids = Array.isArray(source.sourceMessageIds)
                 ? source.sourceMessageIds.map(Number).filter(n => Number.isInteger(n) && n >= 0)
                 : [];
@@ -1843,7 +1850,9 @@ export function createVectorMemoryService({
                     dimensions = prev.embedding.length;
                     reused++;
                     vectorEmbeddingRuntimeCache.set(prev.embeddingKey, prev.embedding);
-                    finalRecords[i] = prev;
+                    finalRecords[i] = rec.isSavedSummary
+                        ? { ...prev, sourceStart: rec.sourceStart, sourceEnd: rec.sourceEnd, sourceMessageIds: rec.sourceMessageIds }
+                        : prev;
                 }
             } else {
                 dirtySlots.push(i);
@@ -2452,7 +2461,8 @@ export function createVectorMemoryService({
                     : state.vectorMemory.queryMode === 'llm' ? '模型改写'
                     : state.vectorMemory.queryMode === 'local' ? '本地扩展' : '原话检索',
                 ranking: rerankNote,
-                candidates: groups.filter(g => !g.isFactMilestone && g.summaryText).length,
+                indexedSummaries: recallRecords.filter(r => r.kind === 'summary' && !r.isFactMilestone && !['stage', 'epic'].includes(r.summaryType)).length,
+                candidates: groups.filter(g => !g.isFactMilestone && !['stage', 'epic'].includes(g.summaryType) && g.summaryText).length,
                 selected: state.vectorMemory.lastHits.length,
             };
             state.vectorMemory.lastDisplayRecall = buildDisplayRecallSnapshot(state, state.vectorMemory.lastHits, { diagnostics });
@@ -2621,8 +2631,9 @@ export function createVectorMemoryService({
                 }
             }
             const droppedGraph = result.decisions.filter(item => item.recallTier === 'dropped' && isGraphItem(item));
-            const droppedByBudgetCount = droppedGraph.filter(item => /放不下|上限|已满/.test(String(item.decisionReason || ''))).length;
-            const droppedOtherCount = droppedGraph.length - droppedByBudgetCount;
+            const droppedByBudgetCount = droppedGraph.filter(item => item.decisionReason?.startsWith('放不下')).length;
+            const droppedByLimitCount = droppedGraph.filter(item => /已满|已达最多召回条数上限/.test(item.decisionReason)).length;
+            const droppedOtherCount = droppedGraph.length - droppedByBudgetCount - droppedByLimitCount;
             const hitCount = plan.graphFunnelBase.graphHitCount || 0;
             const groupCount = plan.graphFunnelBase.groupKeptCount || 0;
             // Use group-level denominator for groupInjectionRate & injectionRate so chunk merging is never misread as loss.
@@ -2631,6 +2642,7 @@ export function createVectorMemoryService({
                 ...plan.graphFunnelBase,
                 injectedCount,
                 droppedByBudgetCount,
+                droppedByLimitCount,
                 droppedOtherCount,
                 groupInjectionRate,
                 injectionRate: groupInjectionRate,
