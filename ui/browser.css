@@ -138,8 +138,8 @@
 /* Chat web card & search trace fold */
 .share-card.web-card .web-ico{flex:none;width:44px;height:44px;border-radius:11px;display:grid;place-items:center;background:var(--accent-soft);color:var(--accent-ink)}
 .share-card.web-card .web-ico .icon{width:22px;height:22px}
-.chat-web-trace{margin:4px 0 2px;border:1px solid var(--line);border-radius:12px;background:var(--card);font-size:12px;color:var(--ink2);max-width:268px}
-.chat-web-trace summary{display:flex;align-items:center;gap:6px;padding:6px 10px;cursor:pointer;list-style:none;font-weight:600;color:var(--ink2)}
+.chat-web-trace{margin:4px 0 2px;padding:0;border:1px solid var(--line);border-radius:12px;background:var(--card);box-shadow:none;font-size:12px;color:var(--ink2);max-width:268px}
+.chat-web-trace summary{display:flex;align-items:center;gap:6px;min-height:36px;padding:7px 10px;cursor:pointer;list-style:none;font-size:12px;font-weight:600;color:var(--ink2)}
 .chat-web-trace summary::-webkit-details-marker{display:none}
 .chat-web-trace summary .icon{width:14px;height:14px;flex:none;color:var(--accent-ink)}
 .chat-web-trace-body{padding:0 10px 8px;border-top:1px solid var(--line);display:grid;gap:5px}

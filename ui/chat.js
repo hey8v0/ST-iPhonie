@@ -85,6 +85,7 @@ export function chatApp(ctx) {
   let mode = 'list', tab = 'msgs', search = '', searching = false, profileOf = '', threadId = null, thread = null, selecting = null, pickFor = 'bring', contactDraft = null, epoch = 0, stick = false;
   let unreadTotal = 0, freshMoments = 0;
   let panel = null, quote = null, chessPick = null;
+  let dockBoard = {thread: null, mid: null, open: false};
   const distanceFromEnd = list => list.scrollHeight - list.scrollTop - list.clientHeight;
   let sizedList = null, listHeight = 0;
   const listResize = typeof ctx.win.ResizeObserver === 'function' ? new ctx.win.ResizeObserver(([{target}]) => {
@@ -604,7 +605,8 @@ export function chatApp(ctx) {
     if (!api.drawReady?.()) return '';
     return `<button type="button" class="ph-note ph-draw" data-action="photo-draw" data-mid="${esc(m.id)}">${esc(m.imageState === 'failed' && m.imageNote ? m.imageNote + ' · ' : '')}画出来</button>`;
   }
-  function searchTraceHTML(trace) {
+  const openWebTraces = new Set();
+  function searchTraceHTML(trace, mid = '') {
     if (!trace) return '';
     const readCount = trace.readCount || (trace.pages || []).filter(p => p.status === 'read').length;
     const pageCount = (trace.pages || []).length;
@@ -617,7 +619,8 @@ export function chatApp(ctx) {
     const queries = (trace.queries || []).length ? `<div class="chat-web-trace-queries">搜索：${esc(trace.queries.join(' · '))}</div>` : '';
     const pages = (trace.pages || []).map(p => `<button type="button" class="chat-web-trace-link" data-action="web-trace-open" data-url="${esc(p.url)}" data-title="${esc(p.title || p.site || p.url)}">${esc((p.status === 'read' ? '已读 · ' : '') + (p.title || p.site || p.url))}</button>`).join('');
     const err = trace.error && ['failed', 'limited', 'partial'].includes(trace.state) ? `<div class="chat-web-trace-queries">${esc(trace.error)}</div>` : '';
-    return `<details class="chat-web-trace"><summary>${icon('search')}<span>${esc(label)}</span></summary><div class="chat-web-trace-body">${queries}${pages}${err}</div></details>`;
+    const isOpen = mid && openWebTraces.has(mid);
+    return `<details class="chat-web-trace" data-mid="${esc(mid)}"${mid ? ` data-group="web-trace-${esc(mid)}"` : ''}${isOpen ? ' open' : ''}><summary>${icon('search')}<span>${esc(label)}</span></summary><div class="chat-web-trace-body">${queries}${pages}${err}</div></details>`;
   }
   function sameCluster(a, b) {
     if (!a || !b || LINE_KINDS.includes(a.kind) || LINE_KINDS.includes(b.kind)) return false;
@@ -634,7 +637,7 @@ export function chatApp(ctx) {
     const grp = joinPrev && joinNext ? 'mid' : joinPrev ? 'last' : joinNext ? 'first' : '';
     const quoted = m.quote ? `<span class="m-quote">${esc(you(m.quote.from))}：${esc(m.quote.text)}</span>` : '';
     const bset = me ? bsets.mine : bsets.theirs(m.from);
-    return day + (picked && m.id === edges.first ? rangeBar('start') : '') + `<div class="msg${me ? ' me' : ''}${m.id === pace.fresh ? ' fresh' : ''}" data-engine="${me ? 'none' : engine(m.from)}" data-kind="${m.kind}" data-mid="${esc(m.id)}"${grp ? ` data-grp="${grp}"` : ''}${bset ? ` data-bset="${esc(bset)}"` : ''}${picked ? ' data-picked' : ''}>${selecting ? '<span class="pick" aria-hidden="true"></span>' : ''}${me ? `<span class="me-side">${myAvatar(34)}</span>` : `<span class="pat-target" data-pat="${esc(m.from)}" title="双击拍一拍">${avatar(m.from, engine(m.from), 34)}</span>`}<div class="m-body">${group && !me ? `<span class="m-name">${esc(groupName(m.from))}</span>` : ''}${!me && m.searchTrace ? searchTraceHTML(m.searchTrace) : ''}${bodyHTML(m)}${quoted}${reactsHTML(m)}</div></div>` + (picked && m.id === edges.last ? rangeBar('end') : '');
+    return day + (picked && m.id === edges.first ? rangeBar('start') : '') + `<div class="msg${me ? ' me' : ''}${m.id === pace.fresh ? ' fresh' : ''}" data-engine="${me ? 'none' : engine(m.from)}" data-kind="${m.kind}" data-mid="${esc(m.id)}"${grp ? ` data-grp="${grp}"` : ''}${bset ? ` data-bset="${esc(bset)}"` : ''}${picked ? ' data-picked' : ''}>${selecting ? '<span class="pick" aria-hidden="true"></span>' : ''}${me ? `<span class="me-side">${myAvatar(34)}</span>` : `<span class="pat-target" data-pat="${esc(m.from)}" title="双击拍一拍">${avatar(m.from, engine(m.from), 34)}</span>`}<div class="m-body">${group && !me ? `<span class="m-name">${esc(groupName(m.from))}</span>` : ''}${!me && m.searchTrace ? searchTraceHTML(m.searchTrace, m.id) : ''}${bodyHTML(m)}${quoted}${reactsHTML(m)}</div></div>` + (picked && m.id === edges.last ? rangeBar('end') : '');
   }
   /** 消息回应 under a message: each emoji once, how many put it, the user's own marked; a tap puts the user's on or off. */
   function reactsHTML(m) {
@@ -780,6 +783,7 @@ export function chatApp(ctx) {
       <div class="th-head" data-engine="${group ? 'none' : engine(thread.members[0])}">${threadAvatar(thread, 38)}<div class="th-title"><strong>${esc(group ? thread.name : shown(thread.members[0] || thread.name))}</strong><small>${dmStatus ? statusDot(dmStatus) + (voiced ? '' : ' · 只发文字') : esc(sub)}</small></div>
         ${btn('bring', selecting ? '取消' : icon('book') + `<span class="bring-label">${thread.story ? '一直带着' : '带进剧情'}</span>`, 'chip-button', selecting ? '' : `aria-label="带进剧情" title="${thread.story ? '正文一直记得这段聊天' : '带进剧情'}"${thread.story ? ' data-on' : ''}`)}${!group && api.callDial && !thread.blocked ? btn('call', icon('phone'), 'round-button call-go', 'aria-label="语音通话"') : ''}${btn('thread-menu', icon('more'), 'round-button', 'aria-label="更多"')}</div>
       ${group && thread.notice && !noticeHidden(thread) ? `<div class="group-notice"><button type="button" class="gn-main" data-action="notice-open">${icon('bell')}<span class="gn-text">${esc(thread.notice.text)}</span></button>${btn('notice-hide', icon('close'), 'icon-button', 'aria-label="收起群公告"')}</div>` : ''}
+      ${!selecting ? boardDockHTML() : ''}
       <div class="msgs-wrap" data-bg="${esc(bg)}">${scene}<div class="msgs" role="log" aria-live="polite" data-keep-scroll="msgs-${esc(threadId)}"></div>${jumpChips()}</div>
       ${!group && thread.friend ? `<div class="friend-cut" role="status">${icon('alert')}<span>${thread.friend.by === 'me' ? `你已删除了${esc(thread.members[0])}` : `${esc(thread.members[0])}已把你从好友里删除了`}</span>${thread.friend.by === 'me' ? btn('refriend', '加回好友', 'chip-button', `data-id="${esc(thread.id)}"`) : btn('ask-friend', '发送好友申请', 'chip-button')}</div>` : ''}
       ${!group && thread.blocked ? `<div class="friend-cut is-blocked" role="status">${icon('alert')}<span>你已把${esc(shown(thread.members[0]))}拉黑${thread.blocked.held?.length ? ` · 拦截了 ${thread.blocked.held.length} 条` : ''}</span>${thread.blocked.held?.length ? btn('held', '拦截记录', 'chip-button') : ''}${btn('unblock', '移出黑名单', 'chip-button', `data-id="${esc(thread.id)}"`)}</div>` : ''}
@@ -1170,7 +1174,7 @@ export function chatApp(ctx) {
   }
   /** at: a message to show in it (from a search), not the latest. */
   function open(id, at = null) {
-    if (id !== threadId) { recordingSheet?.close(); stopRecordingPlayback(); }
+    if (id !== threadId) { recordingSheet?.close(); stopRecordingPlayback(); dockBoard = {thread: id, mid: null, open: false}; chessPick = null; }
     threadId = id; mode = 'thread'; selecting = null; stick = !at; jump = at; panel = null; quote = null; drawn.thread = null;
     return render();
   }
@@ -1367,12 +1371,47 @@ export function chatApp(ctx) {
   }
   const rollDice = () => post([{from: 'me', kind: 'dice', text: String(1 + Math.floor(Math.random() * 6))}]);
 
+  function boardIconName(type) {
+    return type === 'chess' ? 'crown' : type === 'ttt' ? 'grid' : 'board';
+  }
+  function boardShortState(g) {
+    if (g.winner === 'draw') return '平局';
+    if (g.resigned) return g.resigned === 'me' ? '你认输' : '对方认输';
+    if (g.winner) return g.winner === 'me' ? '你赢了' : '对方赢';
+    if (g.turn === 'me') return g.inCheck ? '被将军' : '轮到你';
+    return '在想…';
+  }
+  function boardDockHTML() {
+    if (!thread || thread.type !== 'dm') return '';
+    const openBoards = thread.messages.filter(m => m.kind === 'game' && BOARD_TYPES.includes(m.game?.type) && m.game.open);
+    if (dockBoard.thread !== threadId) dockBoard = {thread: threadId, mid: null, open: false};
+    const dockedMsg = dockBoard.mid ? thread.messages.find(m => m.id === dockBoard.mid && m.kind === 'game' && BOARD_TYPES.includes(m.game?.type)) : null;
+    if (dockBoard.open && !dockedMsg) { dockBoard.open = false; dockBoard.mid = null; }
+    const pills = [...openBoards];
+    if (dockBoard.open && dockedMsg && !dockedMsg.game.open) pills.push(dockedMsg);
+    if (!pills.length) return '';
+    const pillsHTML = pills.map(bm => {
+      const g = bm.game;
+      const active = dockBoard.open && dockBoard.mid === bm.id;
+      const myTurn = g.open && g.turn === 'me' && !typing();
+      return `<button type="button" class="board-dock-pill${active ? ' is-active' : ''}${myTurn ? ' is-turn' : ''}" data-action="board-dock-toggle" data-mid="${esc(bm.id)}" aria-expanded="${active}" aria-pressed="${active}">${icon(boardIconName(g.type))}<span class="bdp-name">${esc(BOARDS[g.type].name)}</span><small class="bdp-state">${esc(boardShortState(g))}</small></button>`;
+    }).join('');
+    return `<div class="chat-board-dock${dockBoard.open ? ' is-open' : ''}">
+      <div class="chat-board-bar" role="region" aria-label="进行中的棋局"><div class="chat-board-pills" data-hscroll>${pillsHTML}</div>${dockBoard.open ? `<button type="button" class="board-dock-close" data-action="board-dock-close" aria-label="收起棋盘" title="收起棋盘">${icon('up')}</button>` : ''}</div>
+      ${dockBoard.open && dockedMsg ? `<div class="chat-board-stage">${gameHTML(dockedMsg, {dock: true})}</div>` : ''}
+    </div>`;
+  }
   // ---------- 群游戏 (0.9.34): cards in a group chat; the members play by the 群游戏 block of 系统提示词 ----------
-  function gameHTML(m) {
+  function gameHTML(m, {dock = false} = {}) {
     const g = m.game, mid = `data-mid="${esc(m.id)}"`, name = n => n === 'me' ? myName() : shown(n);
     // 小游戏对战 (0.9.35+): the board; the user's cells/pieces can be tapped on the user's turn.
     if (BOARD_TYPES.includes(g.type)) {
+      const isDockedHere = !dock && dockBoard.open && dockBoard.thread === threadId && dockBoard.mid === m.id;
       const mine = g.open && g.turn === 'me' && !typing();
+      if (isDockedHere) {
+        const sub = g.type === 'chess' && g.lastMove?.san ? `上步 ${g.lastMove.san}` : g.type === 'reversi' && g.counts ? `你 ${g.counts.me} : ${g.counts.them} ${name(g.them)}` : boardShortState(g);
+        return `<div class="cg-card game-board-docked" data-board="${esc(g.type)}"><span class="game-kind">${icon(boardIconName(g.type))}<span>${esc(BOARDS[g.type].name)}</span><em class="board-meta">${esc(sub)}</em></span><span class="cg-foot"><span>已在顶部展开对弈</span>${btn('board-dock-close', '收起回这里', 'text-button', mid)}</span></div>`;
+      }
       if (g.type === 'chess') {
         const st = chessStateOf(g), myColor = g.first === 'me' ? 'w' : 'b', flipped = myColor === 'b';
         const allMoves = mine ? chessLegalMoves(st) : [];
@@ -1396,20 +1435,20 @@ export function chatApp(ctx) {
           const label = `${sqToAlg(sq)}${p ? ` ${pieceColor(p) === 'w' ? '白' : '黑'}${pieceNameCN(p)}` : ''}`;
           squares.push(`<button type="button" class="board-cell ch-sq" data-action="chess-sq" ${mid} data-sq="${sq}" data-tone="${(r + c) & 1 ? 'd' : 'l'}"${sq === pickedFrom ? ' data-picked' : ''}${isTarget ? (p ? ' data-target="cap"' : ' data-target="move"') : ''}${isLast ? ' data-last' : ''}${sq === checkedKing ? ' data-check' : ''} aria-label="${esc(label)}"${enabled ? '' : ' disabled'}>${rankLbl}${fileLbl}${p ? chessPieceSVG(p) : ''}</button>`);
         }
-        return `<div class="cg-card game-board" data-board="chess"><span class="game-kind">${icon('crown')}国际象棋<em class="board-meta">${g.lastMove?.san ? esc(`上步 ${g.lastMove.san}`) : esc(sideTag)}</em></span>`
+        return `<div class="cg-card game-board${dock ? ' is-docked' : ''}" data-board="chess">${dock ? '' : `<span class="game-kind">${icon('crown')}国际象棋<em class="board-meta">${g.lastMove?.san ? esc(`上步 ${g.lastMove.san}`) : esc(sideTag)}</em></span>`}`
           + `<div class="board-grid" style="--n:8" role="group" aria-label="国际象棋棋盘">${squares.join('')}</div>`
-          + `<span class="cg-foot"><span>${esc(state)}</span>${g.open ? btn('board-resign', '认输', 'text-button', mid) : btn('board-again', '再来一局', 'text-button', mid)}</span></div>`;
+          + `<span class="cg-foot"><span>${esc(state)}${dock && g.lastMove?.san ? ` · ${esc(g.lastMove.san)}` : ''}</span><span class="cg-foot-acts">${!dock && g.open ? btn('board-dock-open', '置顶下棋', 'text-button', mid) : ''}${g.open ? btn('board-resign', '认输', 'text-button', mid) : btn('board-again', '再来一局', 'text-button', mid)}</span></span></div>`;
       }
       const size = BOARDS[g.type].size, cells = cellsOf(g), last = g.moves.at(-1)?.at, line = new Set(g.line || []), mark = who => who === g.first ? 'x' : 'o';
       const legalSet = g.type === 'reversi' ? new Set(g.legal || []) : null;
       const state = g.winner === 'draw' ? '平局' : g.resigned ? `${g.resigned === 'me' ? '你' : name(g.resigned)}认输了` : g.winner ? (g.winner === 'me' ? '你赢了' : `${name(g.winner)}赢了`) : g.turn === 'me' ? '轮到你了' : `${name(g.them)}在想……`;
-      const meta = g.type === 'reversi' && g.counts ? `<em class="board-meta">你 ${g.counts.me} : ${g.counts.them} ${esc(name(g.them))}</em>` : '';
-      return `<div class="cg-card game-board" data-board="${esc(g.type)}"><span class="game-kind">${icon(g.type === 'ttt' ? 'grid' : 'board')}${BOARDS[g.type].name}${meta}</span>`
+      const meta = g.type === 'reversi' && g.counts ? `你 ${g.counts.me} : ${g.counts.them} ${name(g.them)}` : '';
+      return `<div class="cg-card game-board${dock ? ' is-docked' : ''}" data-board="${esc(g.type)}">${dock ? '' : `<span class="game-kind">${icon(boardIconName(g.type))}${BOARDS[g.type].name}${meta ? `<em class="board-meta">${esc(meta)}</em>` : ''}</span>`}`
         + `<div class="board-grid" style="--n:${size}" role="group" aria-label="${BOARDS[g.type].name}的棋盘">${cells.map((who, i) => {
           const canTap = mine && (legalSet ? legalSet.has(i) : !who);
           return `<button type="button" class="board-cell" data-action="board-cell" ${mid} data-at="${i}"${who ? ` data-mark="${mark(who)}"` : ''}${legalSet && canTap ? ' data-legal' : ''}${i === last ? ' data-last' : ''}${line.has(i) ? ' data-win' : ''} aria-label="${cellName(i, size)}${who ? ' ' + esc(who === 'me' ? '你的' : name(who) + '的') : ''}"${canTap ? '' : ' disabled'}></button>`;
         }).join('')}</div>`
-        + `<span class="cg-foot"><span>${esc(state)}</span>${g.open ? btn('board-resign', '认输', 'text-button', mid) : btn('board-again', '再来一局', 'text-button', mid)}</span></div>`;
+        + `<span class="cg-foot"><span>${esc(state)}${dock && meta ? ` · ${esc(meta)}` : ''}</span><span class="cg-foot-acts">${!dock && g.open ? btn('board-dock-open', '置顶下棋', 'text-button', mid) : ''}${g.open ? btn('board-resign', '认输', 'text-button', mid) : btn('board-again', '再来一局', 'text-button', mid)}</span></span></div>`;
     }
     if (g.type === 'vote') {
       const total = g.votes.length, mine = g.votes.find(x => x.from === 'me')?.option;
@@ -1535,7 +1574,20 @@ export function chatApp(ctx) {
   async function startBoard(type, first) {
     if (thread?.type !== 'dm') return;
     chessPick = null;
-    await post([{from: 'me', kind: 'game', game: {type, them: thread.members[0], first, moves: []}}]);
+    const tid = threadId;
+    let createdId = null;
+    await post([{from: 'me', kind: 'game', game: {type, them: thread.members[0], first, moves: []}}], {
+      save: async (id, items) => {
+        const saved = await api.appendChat(id, items, {read: true});
+        const added = saved?.messages?.findLast?.(m => m.kind === 'game' && m.game?.type === type);
+        if (added?.id) {
+          createdId = added.id;
+          dockBoard = {thread: tid, mid: createdId, open: true};
+        }
+        return saved;
+      },
+    });
+    if (createdId && threadId === tid) render();
     if (first !== 'me') requestReply();
   }
   // ---------- 慢递信件 / 穿搭 / 网页 / 装扮 / 表情包 / 红包 / 礼物 / 钱包 / 商城 / 合并转发 / 长图 (lazy-loaded) ----------
@@ -2252,7 +2304,12 @@ export function chatApp(ctx) {
     bar.addEventListener('pointercancel', up);
     raf = win.requestAnimationFrame(scroll);
   });
-  v.on('click', '.msg[data-mid]', el => {
+  v.root.addEventListener('toggle', e => {
+    const det = e.target;
+    if (!det?.classList?.contains?.('chat-web-trace') || !det.dataset?.mid) return;
+    if (det.open) openWebTraces.add(det.dataset.mid); else openWebTraces.delete(det.dataset.mid);
+  }, true);
+  v.on('click', '.chat-thread.selecting .msg[data-mid]', el => {
     if (!selecting) return;
     const id = el.dataset.mid;
     if (selecting.has(id)) selecting.delete(id); else selecting.add(id);
@@ -2288,7 +2345,7 @@ export function chatApp(ctx) {
   });
   // Long-press works the same on phones that do not send contextmenu (iOS): hold a message for half a second.
   v.on('pointerdown', '.msg[data-mid] .m-body', (el, e) => {
-    if (selecting || e.button > 0) return;
+    if (selecting || e.button > 0 || e.target.closest?.('summary, .chat-web-trace')) return;
     const id = el.closest('.msg').dataset.mid;
     ctx.win.clearTimeout(press?.timer);
     press = {x: e.clientX, y: e.clientY, timer: ctx.win.setTimeout(() => {
@@ -2309,7 +2366,7 @@ export function chatApp(ctx) {
   // The click a swipe ends with is not a tap (it would play a voice message or open a picture).
   v.root.addEventListener('click', e => { if (Date.now() - swipedAt < 350 && e.target.closest?.('.msg[data-mid]')) { e.preventDefault(); e.stopPropagation(); } }, true);
   v.on('pointerdown', '.msg[data-mid] .m-body', (el, e) => {
-    if (selecting || e.button > 0 || thread?.watch) return;
+    if (selecting || e.button > 0 || thread?.watch || e.target.closest?.('summary, .chat-web-trace')) return;
     swipe = {row: el.closest('.msg'), x: e.clientX, y: e.clientY, dx: 0, on: false, ready: false, target: e.target};
   });
   v.on('pointermove', '*', (el, e) => {
@@ -2668,6 +2725,34 @@ export function chatApp(ctx) {
           chessPick = {mid: m.id, from: sq};
           render();
         }
+        break;
+      }
+      case 'board-dock-toggle': {
+        const mid = el.dataset.mid;
+        if (!mid) break;
+        if (dockBoard.open && dockBoard.thread === threadId && dockBoard.mid === mid) {
+          dockBoard = {thread: threadId, mid, open: false};
+        } else {
+          dockBoard = {thread: threadId, mid, open: true};
+          stick = true;
+        }
+        chessPick = null;
+        render();
+        break;
+      }
+      case 'board-dock-open': {
+        const mid = el.dataset.mid;
+        if (!mid) break;
+        dockBoard = {thread: threadId, mid, open: true};
+        stick = true;
+        chessPick = null;
+        render();
+        break;
+      }
+      case 'board-dock-close': {
+        dockBoard = {thread: threadId, mid: dockBoard.mid, open: false};
+        chessPick = null;
+        render();
         break;
       }
       case 'board-resign': { const m = find(); if (m?.game?.open && await ctx.confirm('认输？', '这一盘算你输。')) { chessPick = null; await api.updateChatMessage(threadId, m.id, {game: {resigned: 'me'}}); requestReply(); } break; }

@@ -52,7 +52,7 @@ import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
 import { createRoleExtractHost } from './host-role-extract.js';
 import { extractStoryTimeDetail, resolveStoryClock } from './core/story/facts/scene-frame.js';
-const RUNTIME_VERSION='1.1.30';
+const RUNTIME_VERSION='1.1.31';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -450,7 +450,48 @@ function redrawMessage(id,message){const mes=document.querySelector(`#chat .mes[
 // all of them. While a long reply streams in, going through every earlier reply each time made phones freeze.
 let renderAll=false,vnRenderPending=false;const renderIds=new Set();
 const hostCovered=()=>!!vnHost?.showing||(!!panel?.open&&!panel.classList.contains('floating'));
-function syncHostCover(){if(hostCovered()){if(renderTimer){clearTimeout(renderTimer);renderTimer=0;vnRenderPending=true;}cancelAnimationFrame(lineRaf);return;}if(vnRenderPending&&(renderAll||renderIds.size)){vnRenderPending=false;queueRender([]);}else vnRenderPending=false;animateLines();}
+const KEEP_HOST_TAGS=new Set(['SCRIPT','STYLE','LINK','META','TITLE','TEMPLATE','NOSCRIPT','AUDIO','VIDEO']);
+const isolatedHostEls=new Map();
+function shouldIsolateHostChild(el){
+ if(!el||el.nodeType!==1||el===panel)return false;
+ if(KEEP_HOST_TAGS.has(el.tagName))return false;
+ if(el.id==='sttts-panel'||el.id==='sttts-floating'||el.id==='toast-container')return false;
+ if(el.dataset?.stttsOwned!=null)return false;
+ if(el.matches?.('.sttts-viewer,.sttts-ask,.sttts-vn,.sttts-context-menu,.sttts-selection-actions,.st-bili-dock'))return false;
+ return true;
+}
+function isolateHostEl(el){
+ if(!shouldIsolateHostChild(el)||!el.style||isolatedHostEls.has(el))return;
+ isolatedHostEls.set(el,{
+  cv:el.style.getPropertyValue('content-visibility'),cvPri:el.style.getPropertyPriority('content-visibility'),
+  vis:el.style.getPropertyValue('visibility'),visPri:el.style.getPropertyPriority('visibility'),
+  op:el.style.getPropertyValue('opacity'),opPri:el.style.getPropertyPriority('opacity'),
+  pe:el.style.getPropertyValue('pointer-events'),pePri:el.style.getPropertyPriority('pointer-events'),
+ });
+ el.setAttribute('data-sttts-panel-hidden','1');
+ el.style.setProperty('content-visibility','hidden','important');
+ el.style.setProperty('visibility','hidden','important');
+ el.style.setProperty('opacity','0','important');
+ el.style.setProperty('pointer-events','none','important');
+}
+function restoreIsolatedHost(){
+ for(const [el,prev] of isolatedHostEls){
+  if(!el?.style)continue;
+  el.removeAttribute('data-sttts-panel-hidden');
+  const put=(prop,val,pri)=>val?el.style.setProperty(prop,val,pri):el.style.removeProperty(prop);
+  put('content-visibility',prev.cv,prev.cvPri);
+  put('visibility',prev.vis,prev.visPri);
+  put('opacity',prev.op,prev.opPri);
+  put('pointer-events',prev.pe,prev.pePri);
+ }
+ isolatedHostEls.clear();
+}
+function syncPanelHostIsolation(){
+ const covered=!!panel?.open&&!panel.classList.contains('floating');
+ if(!covered){restoreIsolatedHost();return;}
+ for(const child of document.body?.children||[])isolateHostEl(child);
+}
+function syncHostCover(){syncPanelHostIsolation();if(hostCovered()){if(renderTimer){clearTimeout(renderTimer);renderTimer=0;vnRenderPending=true;}cancelAnimationFrame(lineRaf);return;}if(vnRenderPending&&(renderAll||renderIds.size)){vnRenderPending=false;queueRender([]);}else vnRenderPending=false;animateLines();}
 function scheduleRender(ids=null){if(typeof ids==='number'&&Number.isInteger(ids))return queueRender([ids]);if(ids&&typeof ids[Symbol.iterator]==='function'&&typeof ids!=='string')return queueRender(ids);queueRender(null);}
 function queueRender(ids){if(ids)for(const id of ids)renderIds.add(id);else renderAll=true;if(hostCovered()){vnRenderPending=true;if(renderTimer){clearTimeout(renderTimer);renderTimer=0;}return;}if(renderTimer)return;renderTimer=setTimeout(()=>{renderTimer=0;if(hostCovered()){vnRenderPending=true;return;}const wait=storyWork?.remaining()||0;if(wait){renderTimer=setTimeout(()=>{renderTimer=0;queueRender([]);},Math.ceil(wait));return;}const only=renderAll?null:new Set(renderIds);renderAll=false;renderIds.clear();vnRenderPending=false;decorate(only);voiceIsland?.refresh();},40);}
 function syncVnStage(showing){if(showing){renderEpoch++;if(renderTimer){clearTimeout(renderTimer);renderTimer=0;vnRenderPending=true;}cancelAnimationFrame(lineRaf);floating?.cover(true);floating?.update({phase:'idle',message:'',engine:player?.engine||'',speaker:''});return;}floating?.cover(!!panel?.open&&!panel.classList.contains('floating'));if(player)floating?.update({phase:player.phase,message:player.message,engine:player.engine,speaker:player.speaker});syncHostCover();}
@@ -470,7 +511,7 @@ function carryOver(records){const pics=new Map(),waves=new Map();
  for(const r of records){const id=drawnIn(r);if(id==null)continue;for(const n of r.removedNodes)for(const el of ownedIn(n)){if(el.hasAttribute('data-sttts-pic')){if(el.dataset.stttsRendered)pics.set(id+':'+el.dataset.stttsHash,el);}else{const b=el.querySelector('[data-sttts-action="line"]');if(b)waves.set(waveKey(id,el),b);}}}
  if(!pics.size&&!waves.size)return;
  for(const r of records){const id=drawnIn(r);if(id==null)continue;for(const n of r.addedNodes){if(!n.isConnected)continue;for(const el of ownedIn(n)){if(el.hasAttribute('data-sttts-pic')){const key=id+':'+el.dataset.stttsHash,old=pics.get(key);if(old&&!el.dataset.stttsRendered){pics.delete(key);el.replaceWith(old);}}else{const old=waves.get(waveKey(id,el)),b=el.querySelector('[data-sttts-action="line"]');if(old&&b)for(const k of ['data-sttts-state','title','aria-label','aria-busy'])old.hasAttribute(k)?b.setAttribute(k,old.getAttribute(k)):b.removeAttribute(k);}}}}}
-function chatChanged(records){try{carryOver(records);}catch{}const changed=records.filter(r=>[...r.addedNodes,...r.removedNodes].some(ours)||legacy&&redrawn(r.target)||!legacy&&picMesRedrawn(r));if(!changed.length)return;const ids=new Set();for(const r of changed){const id=drawnIn(r);if(id==null)return queueRender(null);ids.add(Number(id));}queueRender(ids);}
+function chatChanged(records){if(hostCovered()){renderAll=true;vnRenderPending=true;return;}try{carryOver(records);}catch{}const changed=records.filter(r=>[...r.addedNodes,...r.removedNodes].some(ours)||legacy&&redrawn(r.target)||!legacy&&picMesRedrawn(r));if(!changed.length)return;const ids=new Set();for(const r of changed){const id=drawnIn(r);if(id==null)return queueRender(null);ids.add(Number(id));}queueRender(ids);}
 // SillyTavern before 1.19 has no message formatter hook. There a reply is drawn again after the tavern draws it: the
 // transformed text goes through the tavern's own formatting (the steps the hook runs in), and the first node drawn is
 // remembered, so a later redraw by the tavern (edit, swipe, other extensions) is noticed and drawn again.
@@ -787,7 +828,7 @@ const touched=e=>{
 function listenTouches(win){for(const type of ['pointerdown','pointerup','touchend','click','dblclick','keydown'])win.addEventListener?.(type,touched,{capture:false,passive:true});}
 listenTouches(globalThis);
 // The stage, the pictures, the box and the game come and go as children of the page.
-if(globalThis.MutationObserver&&document.body)new MutationObserver(list=>{if(list.some(m=>[...m.addedNodes,...m.removedNodes].some(n=>n.nodeType===1&&n.matches(OVER))))syncBack();}).observe(document.body,{childList:true});
+if(globalThis.MutationObserver&&document.body)new MutationObserver(list=>{let back=false;const isolated=!!panel?.open&&!panel.classList.contains('floating');for(const m of list){for(const n of m.addedNodes){if(n.nodeType!==1)continue;if(n.matches(OVER))back=true;else if(isolated&&typeof isolateHostEl==='function')isolateHostEl(n);}if(!back)for(const n of m.removedNodes)if(n.nodeType===1&&n.matches(OVER)){back=true;break;}}if(back)syncBack();}).observe(document.body,{childList:true});
 // 大游戏 over the whole tavern page: the game in a frame of its own (ui/indie/<name>/play.html), the phone closed meanwhile.
 // The game asks to leave with a message {type:'st-iphonie-game:close'}. 南极结界 keeps its save in the browser and hands it
 // to the phone as well ({type:'st-iphonie-game:save', id, data, savedAt}, answered 'saved'), and on starting asks for the
@@ -1106,6 +1147,6 @@ async function enableInternal(){if(active || window.frameElement?.hasAttribute('
  },vn:id=>vnHost.open(id),resumeAt:resumeLine,playing:id=>playbackMessage?.id===id&&['playing','generating','paused','waiting'].includes(player.phase),stop:()=>player.stop(),play:id=>{if(!voiceOn())throw Error('请先打开正文语音');if(!messageLines(currentMessage(id)).length)throw Error('这层楼还没有配音台词');return playMessage(id);}}});
  document.addEventListener('click',click,true);document.addEventListener('keydown',keyUnlock,true);mountEntry();mountWand();syncFloating();observer=new MutationObserver(chatChanged);const chat=document.querySelector('#chat');if(chat)observer.observe(chat,{childList:true,subtree:true});inject();rerender();}
 export function enable(){if(enabling)return enabling;enabling=enableInternal().finally(()=>{enabling=null;});return enabling;}
-export async function disable(){if(enabling)await enabling;stopDiagnostics?.();stopDiagnostics=null;if(!active)return;active=false;chatIdentity?.close();chatIdentity=null;chatIdentityHost?.close();chatIdentityHost=null;storyGeneration.running=false;storyGeneration.stopped=false;storyGeneration.drawTurn=null;awaitingStoryReplies.clear();for(const t of settleTimers)clearTimeout(t);settleTimers.clear();settleRetries.clear();for(const t of phoneSyncTimers.values())clearTimeout(t);phoneSyncTimers.clear();for(const t of healTimers.values())clearTimeout(t);healTimers.clear();storyWork?.dispose();storyWork=null;clearTimeout(spaceRetry);spaceTurn++;bedtimeHost?.close();bedtimeHost=null;bookHost?.close();bookHost=null;stopChatClock?.();stopChatClock=null;msgIsland?.dispose();msgIsland=null;callIsland?.dispose();callIsland=null;closeGame();renderEpoch++;cancelAnimationFrame(lineRaf);lineMedia?.removeEventListener('change',animateLines);document.removeEventListener('visibilitychange',animateLines);voiceWindowMessage=voiceWindowTail=null;playbackMessage=selectedMessage=dialogueMessage=null;dialogueRevision++;dialogueChoices.clear();healed.clear();player.stop();clearPrompts();for(const [source,event,fn] of listeners)source.removeListener(event,fn);listeners.length=0;observer?.disconnect();clearTimeout(renderTimer);renderTimer=0;if(typeof renderIds!=='undefined'){renderAll=false;vnRenderPending=false;renderIds.clear();}document.removeEventListener('click',click,true);document.removeEventListener('keydown',keyUnlock,true);document.removeEventListener('visibilitychange',flushSync);watchPanelLayout(false);document.querySelector('#sttts-extension-entry')?.remove();document.querySelector('#sttts-wand-entry')?.remove();floating?.destroy();floating=null;document.querySelectorAll('[data-sttts-owned="toolbar"]').forEach(el=>el.remove());panel?.remove();panel=frame=null;delete globalThis.__stIphoniePanelBridge;storyTools?.dispose();storyTools=null;preparing?.abort();floorVoiceJob?.controller.abort();floorVoiceJob=interruptedReply=null;vnHost?.dispose();vnHost=null;pictures=null;closePublicApi(globalThis.stIphonie);delete globalThis.stIphonie;chats=null;momentsHost=null;wardrobeHost=null;generatorHost=null;appsHost=null;assistantHost?.close();assistantHost=null;songHost=null;musicHost?.close();musicHost=null;biliPlayerHost?.dispose();biliPlayerHost=null;musicIsland?.dispose();musicIsland=null;voiceIsland?.dispose();voiceIsland=null;momentsWatch?.dispose();momentsWatch=null;noteIsland?.dispose();noteIsland=null;callHost?.dispose();callHost=null;memoryHost?.close();memoryHost=null;storyHost?.dispose();storyHost=null;journalHost?.dispose();journalHost=null;roleExtractHost=null;voiceHost=null;soundHost?.close();soundHost=null;pendingDraw=null;await backend.close();rerender();}
+export async function disable(){if(enabling)await enabling;stopDiagnostics?.();stopDiagnostics=null;if(!active)return;active=false;chatIdentity?.close();chatIdentity=null;chatIdentityHost?.close();chatIdentityHost=null;storyGeneration.running=false;storyGeneration.stopped=false;storyGeneration.drawTurn=null;awaitingStoryReplies.clear();for(const t of settleTimers)clearTimeout(t);settleTimers.clear();settleRetries.clear();for(const t of phoneSyncTimers.values())clearTimeout(t);phoneSyncTimers.clear();for(const t of healTimers.values())clearTimeout(t);healTimers.clear();storyWork?.dispose();storyWork=null;clearTimeout(spaceRetry);spaceTurn++;bedtimeHost?.close();bedtimeHost=null;bookHost?.close();bookHost=null;stopChatClock?.();stopChatClock=null;msgIsland?.dispose();msgIsland=null;callIsland?.dispose();callIsland=null;closeGame();renderEpoch++;cancelAnimationFrame(lineRaf);lineMedia?.removeEventListener('change',animateLines);document.removeEventListener('visibilitychange',animateLines);voiceWindowMessage=voiceWindowTail=null;playbackMessage=selectedMessage=dialogueMessage=null;dialogueRevision++;dialogueChoices.clear();healed.clear();player.stop();clearPrompts();for(const [source,event,fn] of listeners)source.removeListener(event,fn);listeners.length=0;observer?.disconnect();clearTimeout(renderTimer);renderTimer=0;if(typeof renderIds!=='undefined'){renderAll=false;vnRenderPending=false;renderIds.clear();}document.removeEventListener('click',click,true);document.removeEventListener('keydown',keyUnlock,true);document.removeEventListener('visibilitychange',flushSync);watchPanelLayout(false);document.querySelector('#sttts-extension-entry')?.remove();document.querySelector('#sttts-wand-entry')?.remove();floating?.destroy();floating=null;document.querySelectorAll('[data-sttts-owned="toolbar"]').forEach(el=>el.remove());panel?.remove();panel=frame=null;if(typeof restoreIsolatedHost==='function')restoreIsolatedHost();delete globalThis.__stIphoniePanelBridge;storyTools?.dispose();storyTools=null;preparing?.abort();floorVoiceJob?.controller.abort();floorVoiceJob=interruptedReply=null;vnHost?.dispose();vnHost=null;pictures=null;closePublicApi(globalThis.stIphonie);delete globalThis.stIphonie;chats=null;momentsHost=null;wardrobeHost=null;generatorHost=null;appsHost=null;assistantHost?.close();assistantHost=null;songHost=null;musicHost?.close();musicHost=null;biliPlayerHost?.dispose();biliPlayerHost=null;musicIsland?.dispose();musicIsland=null;voiceIsland?.dispose();voiceIsland=null;momentsWatch?.dispose();momentsWatch=null;noteIsland?.dispose();noteIsland=null;callHost?.dispose();callHost=null;memoryHost?.close();memoryHost=null;storyHost?.dispose();storyHost=null;journalHost?.dispose();journalHost=null;roleExtractHost=null;voiceHost=null;soundHost?.close();soundHost=null;pendingDraw=null;await backend.close();rerender();}
 export const dispose=disable;
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>enable().catch(e=>notice(e.message)),{once:true});else enable().catch(e=>notice(e.message));

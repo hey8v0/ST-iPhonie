@@ -9,6 +9,7 @@
 #sttts-panel:not(.floating){position:fixed;inset:auto;margin:0;box-sizing:border-box;min-width:0;min-height:0;max-width:none;max-height:none;transform:none;translate:none;rotate:none;scale:none;z-index:2147482000;background:#eef3fb;box-shadow:0 0 0 100vmax #eef3fb;overscroll-behavior:none}
 @media (prefers-color-scheme:dark){#sttts-panel:not(.floating):not([data-theme="light"]){background:#0c1222;box-shadow:0 0 0 100vmax #0c1222}}
 #sttts-panel[data-theme="dark"]:not(.floating){background:#0c1222;box-shadow:0 0 0 100vmax #0c1222}
+[data-sttts-panel-hidden="1"]{content-visibility:hidden!important;visibility:hidden!important;opacity:0!important;pointer-events:none!important}
 #sttts-panel::backdrop{background:#0d103088;-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
 /* On a computer: a floating phone beside the story (index.js placePanel). The inner .device owns its box-shadow,
    avoiding a full-iframe alpha-mask filter:drop-shadow pass on every animation frame. */

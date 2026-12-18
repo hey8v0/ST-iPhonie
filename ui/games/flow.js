@@ -156,9 +156,38 @@ export default {
   make({doc, win, host, api, saved}) {
     const root = doc.createElement('div');
     root.className = 'fl-wrap';
+    root.innerHTML = `<div class="fl-hud">
+      <span class="fl-pill">第 <b data-fl-lvl>1</b> 关 (<span data-fl-dim>5×5</span>)</span>
+      <span class="fl-pill">连线 <b data-fl-conn>0/5</b></span>
+      <span class="fl-pill">覆盖 <b data-fl-fill>0%</b></span>
+    </div>
+    <div class="fl-board" role="application" aria-label="彩色连线棋盘">
+      <div class="fl-grid"></div>
+      <svg class="fl-svg" viewBox="0 0 5 5" aria-hidden="true"></svg>
+      <div class="fl-win-toast" hidden>完美连线！进入下一关…</div>
+    </div>
+    <div class="fl-tools">
+      <button type="button" class="chip-button" data-act="prev" disabled>上一关</button>
+      <button type="button" class="chip-button" data-act="undo" disabled>撤销</button>
+      <button type="button" class="chip-button" data-act="hint">提示</button>
+      <button type="button" class="chip-button" data-act="next">下一关</button>
+    </div>`;
     host.append(root);
 
-    let level = 0, cleared = 0, puzzle, pipes = {}, history = [], activeColor = -1, dragRect = null, solvedBanner = false, timer = 0;
+    const lvlEl = root.querySelector('[data-fl-lvl]');
+    const dimEl = root.querySelector('[data-fl-dim]');
+    const connEl = root.querySelector('[data-fl-conn]');
+    const fillEl = root.querySelector('[data-fl-fill]');
+    const board = root.querySelector('.fl-board');
+    const grid = root.querySelector('.fl-grid');
+    const svg = root.querySelector('.fl-svg');
+    const winToast = root.querySelector('.fl-win-toast');
+    const prevBtn = root.querySelector('[data-act="prev"]');
+    const undoBtn = root.querySelector('[data-act="undo"]');
+
+    let level = 0, cleared = 0, puzzle, pipes = {}, history = [], activeColor = -1, activePointerId = null, dragRect = null, solvedBanner = false, timer = 0;
+    let cellEls = [], dotEls = [];
+    const ac = new win.AbortController();
 
     function endpointAt(cell) {
       return puzzle.pairs.find(p => p.a === cell || p.b === cell) || null;
@@ -185,10 +214,12 @@ export default {
     }
 
     function cellFromPointer(e) {
-      const board = root.querySelector('.fl-board');
-      if (!board) return -1;
-      if (!dragRect || !dragRect.width) dragRect = board.getBoundingClientRect();
+      if (!dragRect || !dragRect.width || !dragRect.height) dragRect = board.getBoundingClientRect();
       const r = dragRect;
+      if (!r || !r.width || !r.height) {
+        const hit = e.target?.closest?.('[data-cell]');
+        return hit ? Number(hit.dataset.cell) : -1;
+      }
       const col = Math.floor(((e.clientX - r.left) / r.width) * puzzle.size);
       const row = Math.floor(((e.clientY - r.top) / r.height) * puzzle.size);
       if (row < 0 || row >= puzzle.size || col < 0 || col >= puzzle.size) return -1;
@@ -218,30 +249,34 @@ export default {
       }
     }
 
-    function stepTo(cell) {
-      if (activeColor < 0 || cell < 0 || solvedBanner) return;
+    function canEnter(cell) {
+      if (cell < 0 || cell >= puzzle.size * puzzle.size) return false;
+      const ep = endpointAt(cell);
+      return !ep || ep.color === activeColor;
+    }
+
+    function stepOne(cell) {
+      if (activeColor < 0 || cell < 0 || solvedBanner) return false;
       const path = pipes[activeColor];
-      if (!path?.length) return;
+      if (!path?.length) return false;
       const tip = path[path.length - 1];
-      if (cell === tip) return;
+      if (cell === tip) return false;
 
       // Backtrack along own pipe
       const prevIdx = path.indexOf(cell);
       if (prevIdx >= 0) {
         pipes[activeColor] = path.slice(0, prevIdx + 1);
-        render();
-        return;
+        return true;
       }
 
-      if (!isAdjacent(tip, cell, puzzle.size)) return;
+      if (!isAdjacent(tip, cell, puzzle.size)) return false;
 
       const pair = puzzle.pairs[activeColor];
       // Do not extend past already-reached endpoint
-      if (path.length >= 2 && (tip === pair.a || tip === pair.b)) return;
+      if (path.length >= 2 && (tip === pair.a || tip === pair.b)) return false;
 
       // Do not enter a DIFFERENT color's endpoint
-      const ep = endpointAt(cell);
-      if (ep && ep.color !== activeColor) return;
+      if (!canEnter(cell)) return false;
 
       // Trim any other pipe we cross
       const other = pipeOwnerAt(cell);
@@ -257,13 +292,61 @@ export default {
         const doneCount = puzzle.pairs.filter(pairConnected).length;
         api.sound('connect', {step: doneCount - 1});
       }
-      render();
-      checkWin();
+      return true;
+    }
+
+    function stepTo(target) {
+      if (activeColor < 0 || target < 0 || solvedBanner) return;
+      const path = pipes[activeColor];
+      if (!path?.length) return;
+      const tip = path[path.length - 1];
+      if (target === tip) return;
+
+      let changed = false;
+      if (path.includes(target) || isAdjacent(tip, target, puzzle.size)) {
+        changed = stepOne(target);
+      } else {
+        // Interpolate fast swipes or diagonal corner turns (up to 4 orthogonal steps) so lines never break mid-swipe.
+        const n = puzzle.size;
+        const tr = Math.floor(target / n), tc = target % n;
+        let cur = tip;
+        for (let guard = 0; guard < 4 && cur !== target; guard++) {
+          const cr = Math.floor(cur / n), cc = cur % n;
+          const dr = Math.sign(tr - cr), dc = Math.sign(tc - cc);
+          const cands = [];
+          if (dr && dc) {
+            const c1 = (cr + dr) * n + cc;
+            const c2 = cr * n + (cc + dc);
+            const score = c => (!canEnter(c) ? 99 : pipeOwnerAt(c) >= 0 && pipeOwnerAt(c) !== activeColor ? 2 : 0);
+            cands.push(...(score(c1) <= score(c2) ? [c1, c2] : [c2, c1]));
+          } else if (dr) {
+            cands.push((cr + dr) * n + cc);
+          } else if (dc) {
+            cands.push(cr * n + (cc + dc));
+          }
+          let moved = false;
+          for (const next of cands) {
+            if (stepOne(next)) {
+              changed = true;
+              cur = next;
+              moved = true;
+              break;
+            }
+          }
+          if (!moved) break;
+        }
+      }
+
+      if (changed) {
+        render();
+        checkWin();
+      }
     }
 
     function checkWin() {
       if (!isFlowSolved(puzzle, pipes)) return;
       activeColor = -1;
+      activePointerId = null;
       solvedBanner = true;
       cleared++;
       api.score(cleared);
@@ -296,6 +379,21 @@ export default {
       checkWin();
     }
 
+    function buildBoardDOM() {
+      const n = puzzle.size, total = n * n;
+      board.style.setProperty('--fl-n', String(n));
+      svg.setAttribute('viewBox', `0 0 ${n} ${n}`);
+      dimEl.textContent = `${n}×${n}`;
+      grid.innerHTML = Array.from({length: total}, (_, i) => {
+        const ep = endpointAt(i);
+        const col = ep ? PALETTE[ep.color % PALETTE.length] : '';
+        const dot = ep ? `<span class="fl-dot" style="background:${col}"></span>` : '';
+        return `<div class="fl-cell" data-cell="${i}"${col ? ` style="--fl-c:${col}"` : ''}>${dot}</div>`;
+      }).join('');
+      cellEls = [...grid.children];
+      dotEls = cellEls.map(el => el.querySelector('.fl-dot'));
+    }
+
     function loadLevel(idx, keepPipes = null) {
       win.clearTimeout(timer); timer = 0;
       level = Math.max(0, idx);
@@ -303,7 +401,10 @@ export default {
       pipes = keepPipes || {};
       history = [];
       activeColor = -1;
+      activePointerId = null;
+      dragRect = null;
       solvedBanner = false;
+      buildBoardDOM();
       render();
       api.save();
     }
@@ -312,65 +413,98 @@ export default {
       const n = puzzle.size;
       const total = n * n;
       const connectedCount = puzzle.pairs.filter(pairConnected).length;
-      const covered = new Set();
-      for (const path of Object.values(pipes)) for (const c of path || []) covered.add(c);
-      const fillPct = Math.round((covered.size / total) * 100);
+      const ownerOf = new Int16Array(total).fill(-1);
+      let coveredCount = 0;
+      for (const [k, path] of Object.entries(pipes)) {
+        const colIdx = Number(k);
+        for (const c of path || []) {
+          if (c >= 0 && c < total) {
+            if (ownerOf[c] < 0) coveredCount++;
+            ownerOf[c] = colIdx;
+          }
+        }
+      }
+      const fillPct = Math.round((coveredCount / total) * 100);
 
-      // Build smooth SVG pipe strokes in 0..n coordinate space
-      const polylines = puzzle.pairs.map(pair => {
+      lvlEl.textContent = String(level + 1);
+      connEl.textContent = `${connectedCount}/${puzzle.pairs.length}`;
+      fillEl.textContent = `${fillPct}%`;
+      board.classList.toggle('is-won', solvedBanner);
+      winToast.hidden = !solvedBanner;
+      prevBtn.disabled = level <= 0;
+      undoBtn.disabled = !history.length;
+
+      // Update cells in-place without destroying the board or dropping pointer capture!
+      const connectedColor = new Set(puzzle.pairs.filter(pairConnected).map(p => p.color));
+      for (let i = 0; i < total; i++) {
+        const el = cellEls[i];
+        if (!el) continue;
+        const own = ownerOf[i];
+        el.classList.toggle('is-lit', own >= 0);
+        const dot = dotEls[i];
+        if (dot) {
+          const ep = endpointAt(i);
+          dot.classList.toggle('is-linked', Boolean(ep && connectedColor.has(ep.color)));
+        } else if (own >= 0) {
+          el.style.setProperty('--fl-c', PALETTE[own % PALETTE.length]);
+        } else {
+          el.style.removeProperty('--fl-c');
+        }
+      }
+
+      // Build smooth SVG pipe strokes in 0..n coordinate space (proper SVG namespace, zero innerHTML churn)
+      const SVG_NS = 'http://www.w3.org/2000/svg';
+      const nodes = [];
+      for (const pair of puzzle.pairs) {
         const path = pipes[pair.color];
-        if (!path || path.length < 2) return '';
-        const pts = path.map(cell => `${(cell % n) + 0.5},${Math.floor(cell / n) + 0.5}`).join(' ');
-        return `<polyline points="${pts}" stroke="${PALETTE[pair.color % PALETTE.length]}" stroke-width="0.34" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
-      }).join('');
-
-      const cells = Array.from({length: total}, (_, i) => {
-        const ep = endpointAt(i);
-        const own = pipeOwnerAt(i);
-        const col = ep ? PALETTE[ep.color % PALETTE.length] : (own >= 0 ? PALETTE[own % PALETTE.length] : '');
-        const dot = ep ? `<span class="fl-dot${pairConnected(ep) ? ' is-linked' : ''}" style="background:${col}"></span>` : '';
-        return `<div class="fl-cell${own >= 0 ? ' is-lit' : ''}" data-cell="${i}"${col ? ` style="--fl-c:${col}"` : ''}>${dot}</div>`;
-      }).join('');
-
-      root.innerHTML = `<div class="fl-hud">
-        <span class="fl-pill">第 <b>${level + 1}</b> 关 (${n}×${n})</span>
-        <span class="fl-pill">连线 <b>${connectedCount}/${puzzle.pairs.length}</b></span>
-        <span class="fl-pill">覆盖 <b>${fillPct}%</b></span>
-      </div>
-      <div class="fl-board${solvedBanner ? ' is-won' : ''}" style="--fl-n:${n}" role="application" aria-label="彩色连线棋盘">
-        <div class="fl-grid">${cells}</div>
-        <svg class="fl-svg" viewBox="0 0 ${n} ${n}" aria-hidden="true">${polylines}</svg>
-        ${solvedBanner ? '<div class="fl-win-toast">完美连线！进入下一关…</div>' : ''}
-      </div>
-      <div class="fl-tools">
-        <button type="button" class="chip-button" data-act="prev"${level <= 0 ? ' disabled' : ''}>上一关</button>
-        <button type="button" class="chip-button" data-act="undo"${history.length ? '' : ' disabled'}>撤销</button>
-        <button type="button" class="chip-button" data-act="hint">提示</button>
-        <button type="button" class="chip-button" data-act="next">下一关</button>
-      </div>`;
+        if (!path || path.length < 2) continue;
+        const line = doc.createElementNS(SVG_NS, 'polyline');
+        line.setAttribute('points', path.map(cell => `${(cell % n) + 0.5},${Math.floor(cell / n) + 0.5}`).join(' '));
+        line.setAttribute('stroke', PALETTE[pair.color % PALETTE.length]);
+        line.setAttribute('stroke-width', '0.34');
+        line.setAttribute('fill', 'none');
+        line.setAttribute('stroke-linecap', 'round');
+        line.setAttribute('stroke-linejoin', 'round');
+        nodes.push(line);
+      }
+      svg.replaceChildren(...nodes);
     }
 
-    root.addEventListener('pointerdown', e => {
-      const board = e.target.closest('.fl-board');
-      if (!board) return;
+    const onDown = e => {
+      if (e.button > 0) return;
       dragRect = board.getBoundingClientRect();
       const cell = cellFromPointer(e);
       if (cell >= 0) {
         e.preventDefault();
-        board.setPointerCapture?.(e.pointerId);
+        activePointerId = e.pointerId ?? null;
+        try { board.setPointerCapture?.(e.pointerId); } catch {}
         startAt(cell);
       }
-    });
-    root.addEventListener('pointermove', e => {
+    };
+    const onMove = e => {
       if (activeColor < 0) return;
+      if (activePointerId != null && e.pointerId != null && e.pointerId !== activePointerId) return;
+      e.preventDefault();
       const cell = cellFromPointer(e);
       if (cell >= 0) stepTo(cell);
-    });
-    const endDrag = () => {
+    };
+    const endDrag = e => {
+      if (activePointerId != null && e?.pointerId != null && e.pointerId !== activePointerId) return;
+      if (activePointerId != null) {
+        try { board.releasePointerCapture?.(activePointerId); } catch {}
+      }
+      activePointerId = null;
       if (activeColor >= 0) { activeColor = -1; dragRect = null; api.save(); }
     };
-    root.addEventListener('pointerup', endDrag);
-    root.addEventListener('pointercancel', endDrag);
+
+    board.addEventListener('pointerdown', onDown, {signal: ac.signal});
+    board.addEventListener('pointermove', onMove, {signal: ac.signal});
+    board.addEventListener('pointerup', endDrag, {signal: ac.signal});
+    board.addEventListener('pointercancel', endDrag, {signal: ac.signal});
+    // Fallback listeners on window in case pointer moves outside the board or capture is unavailable
+    win.addEventListener('pointermove', onMove, {signal: ac.signal});
+    win.addEventListener('pointerup', endDrag, {signal: ac.signal});
+    win.addEventListener('pointercancel', endDrag, {signal: ac.signal});
 
     root.addEventListener('click', e => {
       const act = e.target.closest('[data-act]')?.dataset.act;
@@ -378,7 +512,7 @@ export default {
       else if (act === 'next') { api.sound('tap'); loadLevel(level + 1); }
       else if (act === 'undo' && history.length) { pipes = history.pop(); api.sound('undo'); render(); api.save(); }
       else if (act === 'hint') hintOne();
-    });
+    }, {signal: ac.signal});
 
     function reset(restore) {
       win.clearTimeout(timer); timer = 0;
@@ -397,7 +531,7 @@ export default {
     return {
       restart: () => reset(false),
       state: () => ({level, cleared, pipes}),
-      dispose: () => win.clearTimeout(timer),
+      dispose: () => { win.clearTimeout(timer); ac.abort(); },
     };
   },
 };

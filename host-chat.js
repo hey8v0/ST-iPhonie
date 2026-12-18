@@ -17,7 +17,7 @@ import {promptOn, promptText} from './core/prompt-rules.js';
 import {activeText} from './core/llm.js';
 import {requestAssistantText, hasCompletionService, loadCompletionModule} from './host-assistant.js';
 import {remindAt, remindLabel} from './core/remind.js';
-import {BOARD_TYPES, moveWords, parseBoardMove, fallbackBoardMove} from './core/board.js';
+import {BOARD_TYPES, moveWords, parseBoardMove, fallbackBoardMove, activeBoardMessage} from './core/board.js';
 import {ownerKey} from './core/wardrobe.js';
 import {sha256Hex} from './core/hash.js';
 import {cleanSearchQuery, normalizeSearchResults, normalizeSearchTrace, normalizeWebPage, parseSearchDecision, threadWebSearchMode} from './core/web-share.js';
@@ -555,7 +555,15 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       }
       // 小游戏对战: a move on the open board (when it is theirs to make), taking back their own last move, or giving up.
       if (item.kind === 'move' || item.kind === 'undo' || (item.kind === 'chain' && item.give && thread.type === 'dm')) {
-        const card = latest.messages.findLast(m => m.kind === 'game' && BOARD_TYPES.includes(m.game?.type) && m.game.open && m.game.them === item.from);
+        let card = null;
+        if (item.kind === 'move') {
+          const openBoards = latest.messages
+            .map((m, idx) => ({m, idx, ts: Math.max(Number(m.updatedAt) || 0, Number(m.at) || 0)}))
+            .filter(({m}) => m.kind === 'game' && BOARD_TYPES.includes(m.game?.type) && m.game.open && m.game.them === item.from && m.game.turn === item.from)
+            .sort((a, b) => (b.ts - a.ts) || (b.idx - a.idx));
+          card = openBoards.find(({m}) => parseBoardMove(m.game, item.cell, item.from).move)?.m || openBoards[0]?.m || null;
+        }
+        if (!card) card = activeBoardMessage(latest.messages, {them: item.from, preferWaiting: true});
         if (!card) { if (item.kind === 'move' && worth(moveWords(item.cell).rest)) out.push({from: item.from, kind: 'text', text: moveWords(item.cell).rest}); continue; }
         const g = card.game;
         if (item.kind === 'chain') { latest = await backend.chats.updateMessage(threadId, card.id, {game: {resigned: item.from}}); continue; }
@@ -645,7 +653,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     // 小游戏对战: still their turn after a reply that was asked for (no move fitted, or they named none): a move
     // made for them, so the game goes on.
     if (board && thread.type === 'dm') {
-      const card = latest.messages.findLast(m => m.kind === 'game' && BOARD_TYPES.includes(m.game?.type) && m.game.open);
+      const card = activeBoardMessage(latest.messages, {preferWaiting: true});
       if (card && card.game.turn === card.game.them) {
         const applied = fallbackBoardMove(card.game, card.game.them);
         if (applied) latest = await backend.chats.updateMessage(threadId, card.id, {game: {moves: [...card.game.moves, applied]}});

@@ -314,3 +314,34 @@ export function fallbackBoardMove(game, who) {
   const at = fallbackMove(game, who);
   return at >= 0 ? {by: who, at} : null;
 }
+
+/**
+ * Picks the active board-game message when multiple boards coexist in one thread.
+ * Prefers open boards awaiting the contact's move (`preferWaiting`), ranked by most recent `updatedAt`/`at`
+ * (tie-broken by later index), falling back to the most recently active open board, or (when `allowRecentClosed`)
+ * a just-finished board within the last 4 messages.
+ */
+export function activeBoardMessage(messages, {them = '', preferWaiting = false, allowRecentClosed = false} = {}) {
+  const list = Array.isArray(messages) ? messages : [];
+  const boards = [];
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    if (m?.kind !== 'game' || !BOARD_TYPES.includes(m.game?.type)) continue;
+    if (them && m.game.them !== them) continue;
+    boards.push({m, idx: i, ts: Math.max(Number(m.updatedAt) || 0, Number(m.at) || 0)});
+  }
+  const open = boards.filter(x => x.m.game.open);
+  const rank = arr => arr.slice().sort((a, b) => (b.ts - a.ts) || (b.idx - a.idx));
+  if (open.length) {
+    if (preferWaiting) {
+      const waiting = open.filter(x => x.m.game.turn === x.m.game.them);
+      if (waiting.length) return rank(waiting)[0].m;
+    }
+    return rank(open)[0].m;
+  }
+  if (allowRecentClosed && boards.length) {
+    const latest = rank(boards)[0];
+    if (latest.idx >= list.length - 4) return latest.m;
+  }
+  return null;
+}

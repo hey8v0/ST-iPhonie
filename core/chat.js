@@ -15,7 +15,7 @@ import {NARRATOR} from './narration.js';
 import {storyText, NARRATION_SKIP} from './story-scope.js';
 import {phoneTagSpans, stripPhoneComments, cleanPhoneLine} from './phone-tags.js';
 import {normalizeBubbleSets, normalizeBubbleOf} from './bubble-css.js';
-import {BOARDS, BOARD_TYPES, boardText, cellName, boardLegalHint} from './board.js';
+import {BOARDS, BOARD_TYPES, boardText, cellName, boardLegalHint, activeBoardMessage} from './board.js';
 import {ownerName} from './wardrobe.js';
 import {normalizePets} from './pets.js';
 import {formatStoryLine, formatChatTranscript} from './prompt-time.js';
@@ -649,9 +649,10 @@ export function gameNotes(prompts, messages, user = '我') {
   if (vote) { const g = vote.game; out.push(promptText(prompts, 'games', 'vote', {'用户': user, '问题': g.question, '选项': g.options.map(o => `「${o}」`).join('、'), '已投': g.votes.map(v => nameOf(v.from, user)).join('、')})); }
   if (truth && messages.indexOf(truth) >= messages.length - 8) { const g = truth.game; out.push(promptText(prompts, 'games', 'truth', {'用户': user, '谁': nameOf(g.target, user), '是用户': g.target === 'me', '已选': g.choice})); }
   if (chain) { const g = chain.game; out.push(promptText(prompts, 'games', 'chain', {'用户': user, '玩法': CHAIN_MODES[g.mode], '最后一句': `${nameOf(g.entries.at(-1).from, user)}：${g.entries.at(-1).text}`, '成语': g.mode === 'idiom'})); }
-  // 小游戏对战 (0.9.35+): the board going on (or just over: they may say something about it), as it stands.
-  const board = games.findLast(m => BOARD_TYPES.includes(m.game.type));
-  if (board && (board.game.open || messages.indexOf(board) >= messages.length - 4)) {
+  // 小游戏对战 (0.9.35+): prioritize the most recently active open board (preferring one awaiting their turn),
+  // so multiple simultaneous boards (e.g. chess + ttt) route cleanly without getting stuck on a finished or older card.
+  const board = activeBoardMessage(messages, {preferWaiting: true, allowRecentClosed: true});
+  if (board) {
     const g = board.game, last = g.moves.at(-1), size = BOARDS[g.type].size;
     if (g.type === 'chess') {
       const lastDesc = last ? `${nameOf(last.by, user)}走了 ${g.lastMove?.san ? `${g.lastMove.san}（${last.uci}）` : last.uci}` : '';
