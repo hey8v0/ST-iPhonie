@@ -148,8 +148,8 @@ function reshuffleRemaining(board, random = Math.random) {
 }
 
 export default {
-  id: 'mahjong', name: '麻将连连看', icon: 'puzzle', art: '🀄',
-  accent: '#e64980', accentLight: '#fcc2d7', note: '两折以内配对消除', continuous: true,
+  id: 'mahjong', name: '麻将连连看', icon: 'puzzle', art: '🎋',
+  accent: '#ed538c', accentLight: '#ffebd9', note: '两折以内配对消除', continuous: true,
   how: '点两张相同的牌，只要连线拐弯不超过 2 次（可绕外圈）就能消除。连续快速配对有连击加分，僵局会自动洗牌。',
   make({doc, win, host, api, saved}) {
     const root = doc.createElement('div');

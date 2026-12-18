@@ -61,6 +61,18 @@ export function glyph(key) {
 }
 
 const LINES = {
+  arcorchard: 'M3 13a9 9 0 0 0 18 0H3zm4 1a5 5 0 0 0 10 0M8 8a5 5 0 0 0 8 0V6H8zm4-2q1-4 6-4',
+  arcliars: 'M6 3h12q3 0 3 3v12q0 3-3 3H6q-3 0-3-3V6q0-3 3-3zM8 8h.1M16 8h.1M12 12h.1M8 16h.1M16 16h.1',
+  arcpocket: 'M4 14a7 7 0 1 0 14 0 7 7 0 0 0-14 0zm5-2a2 2 0 1 0 4 0 2 2 0 1 0-4 0zm0 4a2 2 0 1 0 4 0 2 2 0 1 0-4 0M15 3l6 6',
+  arcauction: 'M3 20h12M5 17h8M7 8l6-6 7 7-6 6zM10 12l-7 7M10 5l7 7',
+  arcdoudizhu: 'M8 6h13v15H8zM5 17 2 5l12-3M14.5 9l4 5-4 4-4-4z',
+  arctablemj: 'M7 2h10q3 0 3 3v14q0 3-3 3H7q-3 0-3-3V5q0-3 3-3zm1 6h8v6H8zM12 5v13',
+  arcsquad: 'M4 3l4 1 11 13-2 2L4 8zM14 20l6-6m-2 4 3 3M14 9l3-5 4-1-1 5-4 4M4 14l6 6m-7 1 8-8',
+  arcoutpost: 'M5 21l2-11-3-3V3h4v3h3V3h3v3h3V3h3v4l-3 3 2 11H5zm2-11h10M10 21v-5a2 2 0 1 1 4 0v5',
+  arctides: 'M6 3h12v18H6zM12 6q0 5 4 6-4 1-4 6 0-5-4-6 4-1 4-6z',
+  arcnighttown: 'M3 3l6 4h6l6-4-2 12-7 6-7-6zM7 11l2 1m8-1-2 1m-4 4h2',
+  arcfuse: 'M14 8a7 7 0 1 0 3 3l2-2-3-3zM17 7l2-3M14 2v1m7 3h1M6 15q0-3 3-4',
+  arcrailmap: 'M5 16V6q0-4 7-4t7 4v10q0 2-2 2H7q-2 0-2-2zM5 6h14M5 12h14M8 15h.1M16 15h.1M8 18l-3 4m11-4 3 4',
   games: 'M7 8h10a5 5 0 0 1 5 5v1a3 3 0 0 1-5.4 1.8L15 14H9l-1.6 1.8A3 3 0 0 1 2 14v-1a5 5 0 0 1 5-5zM7 10v4M5 12h4M15.5 11h.01M18 13h.01',
   settings: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2',
   plus: 'M12 5v14M5 12h14',

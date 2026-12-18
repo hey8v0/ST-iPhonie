@@ -1,6 +1,8 @@
 // 黑白棋 (Othello / Reversi): player (Black=1) vs phone AI (White=2) on an 8×8 emerald board.
 // Legal-move dots, animated disc flips, auto-pass handling, undo, and 休闲 / 高手 AI (2-ply positional minimax).
 
+import {thinkDelay} from './kit.js';
+
 const N = 8;
 const DIRS = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
 const WEIGHTS = [
@@ -109,7 +111,7 @@ export function bestMove(b, who = 2, hard = true) {
 
 export default {
   id: 'reversi', name: '黑白棋', icon: 'board', art: '⚪',
-  accent: '#37b24d', accentLight: '#b2f2bb', note: '夹子翻盘人机对弈',
+  accent: '#40ba5a', accentLight: '#e5ffc9', note: '夹子翻盘人机对弈',
   how: '你执黑先下，把对手白子夹在中间即可全部翻转。点亮圆点为可落子位置；无子可下时自动让步，棋盘满或双方无子可落时子多者胜。',
   make({doc, win, host, api, saved}) {
     const root = doc.createElement('div');
@@ -171,7 +173,7 @@ export default {
         api.sound?.('flipDisc', {step: Math.min(8, res.flips.length)});
         advanceTurn(1);
         api.save?.();
-      }, 340);
+      }, thinkDelay({hard, quick: legalMoves(board, 2).length <= 1}));
     }
 
     function playAt(x, y) {

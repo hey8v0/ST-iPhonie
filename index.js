@@ -52,7 +52,7 @@ import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
 import { createRoleExtractHost } from './host-role-extract.js';
 import { extractStoryTimeDetail, resolveStoryClock } from './core/story/facts/scene-frame.js';
-const RUNTIME_VERSION='1.1.32';
+const RUNTIME_VERSION='1.1.33';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -82,7 +82,7 @@ const seen=()=>backend?.seen||settings;
 // Generation interceptor (manifest generate_interceptor): picture blocks and voice tags stay in the chat but are left
 // out of the messages sent to the model, so they cost no tokens and users need no regex. The newest voiced reply keeps
 // its tags while voice is on, as an example of the format. Replaced, never mutated.
-globalThis.stIphonieInterceptor=async function(chat,contextSize,abort,type){if(!active)return;let list=[];try{list=formats();}catch{}outgoingChat(chat,{pictures:settings?.draw?.strip!==false,voice:settings?.general?.stripVoice!==false,keepLatest:voiceOn()&&settings.general.voiceMode!=='manual'&&settings?.general?.voiceExample===true,formats:list});if(storyHost)await storyHost.intercept(chat,contextSize,abort,type);};
+globalThis.stIphonieInterceptor=async function(chat,contextSize,abort,type){if(!active)return;if(spaceSig()!==injectedSpaceKey){try{backend?.setSpace?.(openSpace());}catch{}inject();}let list=[];try{list=formats();}catch{}outgoingChat(chat,{pictures:settings?.draw?.strip!==false,voice:settings?.general?.stripVoice!==false,keepLatest:voiceOn()&&settings.general.voiceMode!=='manual'&&settings?.general?.voiceExample===true,formats:list});if(storyHost)await storyHost.intercept(chat,contextSize,abort,type);};
 // A call while the phone is closed: a note that stays until answered, and a tap on it opens the phone on the call.
 function ringing(name){if(panel?.open)return;const title=`${name} 来电`;remember(title);const open=()=>openPanel();if(globalThis.toastr)globalThis.toastr.info('点这里打开小手机接听',title,{timeOut:settings?.calls?.ring*1000||30000,extendedTimeOut:0,tapToDismiss:true,onclick:open});else console.info('[ST-iPhonie]',title);}
 // The tavern's own avatars, for the phone: each character card's picture by name, and the current persona's.
@@ -109,12 +109,13 @@ function saidBy(name){const out=[];for(const m of (context()?.chat||[]).slice(-4
 // Without voice tags a role is still met when the story names it (names of 2+ characters), also one met in other cards.
 function tagSpeakers(messages){if(!active||backend?.here()?.pending)return;const open=openSpace(),key=open.save?`${open.key}#${open.save}`:open.key,names=new Set();if(!key)return;const unmet=(seen().routes||[]).filter(r=>!(Array.isArray(r.cards)&&r.cards.includes(key))&&r.name?.length>=2&&!isPlaceholderRole(r.name)).map(r=>r.name);for(const m of messages){if(!m||m.is_user||m.is_system)continue;const text=String(m.mes||'');for(const line of parsed(text)?.lines||[])if(line.role)names.add(line.role);for(const name of unmet)if(text.includes(name))names.add(name);}try{backend.tagRoles([...names],key);}catch{}}
 /** A chat was opened: close the old scope at once. Some hosts publish CHAT_CHANGED before metadata is ready. */
-let spaceRetry=0,spaceTurn=0;
+let spaceRetry=0,spaceTurn=0,injectedSpaceKey='';
+const spaceSig=()=>{try{const s=openSpace();return `${s.key||''}#${s.save||''}`;}catch{return '';}};
 function refreshSpace(){if(!active||!backend)return;clearTimeout(spaceRetry);const turn=++spaceTurn;
- const follow=(attempt=0)=>{if(!active||!backend||turn!==spaceTurn)return;try{backend.setSpace(openSpace());if(!backend.here()?.pending){for(const id of [...awaitingStoryReplies.keys()]) processReceivedStoryReply(id);memoryHost?.refreshStory();tagSpeakers((context()?.chat||[]).slice(-200));return;}}catch{backend.setSpace({key:'',name:'',members:[]});}
+ const follow=(attempt=0)=>{if(!active||!backend||turn!==spaceTurn)return;try{backend.setSpace(openSpace());if(!backend.here()?.pending){for(const id of [...awaitingStoryReplies.keys()]) processReceivedStoryReply(id);memoryHost?.refreshStory();tagSpeakers((context()?.chat||[]).slice(-200));inject();return;}}catch{backend.setSpace({key:'',name:'',members:[]});}
   // Bounded retries only; later host render/receive events can also finish loading the identity. Never invent a fallback key.
   if(attempt<20)spaceRetry=setTimeout(()=>follow(attempt+1),100);};follow();}
-function spaceChanged(){storyGeneration.drawTurn=null;awaitingStoryReplies.clear();for(const t of settleTimers)clearTimeout(t);settleTimers.clear();settleRetries.clear();for(const t of phoneSyncTimers.values())clearTimeout(t);phoneSyncTimers.clear();for(const t of healTimers.values())clearTimeout(t);healTimers.clear();chatIdentity?.change();chatIdentityHost?.change();refreshSpace();}
+function spaceChanged(){clearPrompts();injectedSpaceKey='';storyGeneration.drawTurn=null;awaitingStoryReplies.clear();for(const t of settleTimers)clearTimeout(t);settleTimers.clear();settleRetries.clear();for(const t of phoneSyncTimers.values())clearTimeout(t);phoneSyncTimers.clear();for(const t of healTimers.values())clearTimeout(t);healTimers.clear();chatIdentity?.change();chatIdentityHost?.change();refreshSpace();}
 function pendingSpace(){if(backend?.here()?.pending)refreshSpace();}
 function tavernAvatars(){const ctx=context(),thumb=(type,file)=>typeof ctx?.getThumbnailUrl==='function'?ctx.getThumbnailUrl(type,file):`/thumbnail?type=${type}&file=${encodeURIComponent(file)}`,characters={};
  for(const c of ctx?.characters||[])if(c?.name&&c.avatar&&c.avatar!=='none'&&!characters[c.name])characters[c.name]=thumb('avatar',c.avatar);
@@ -183,8 +184,8 @@ function clearPrompts(){const ctx=context();if(!ctx)return;for(const key of Obje
 function speakers(){const ctx=context(),names=new Set(),add=n=>{if(n&&String(n).trim())names.add(String(n).trim());};if(!ctx)return [];add(ctx.name2);
  if(ctx.groupId){const group=ctx.groups?.find(g=>g.id===ctx.groupId);for(const member of group?.members||[])add(ctx.characters?.find(c=>c.avatar===member)?.name);}
  const recent=(ctx.chat||[]).filter(m=>m&&!m.is_system).slice(-8);for(const m of recent){if(!m.is_user)add(m.name);for(const line of parsed(m.mes||'').lines)add(line.role);}
- const text=recent.slice(-3).map(m=>m.mes||'').join('\n');for(const r of seen().routes)if(r.name&&text.includes(r.name))add(r.name);return [...names];}
-function inject(type,options,dryRun){clearPrompts();if(!active)return;const only=speakers();for(const p of [...(voiceOn()&&settings.general.voiceMode==='inline'?promptPlan(seen(),modelRules(seen(),only),only):[]),...drawPromptPlan(seen(),undefined,backend.drawCast(only)),...(chats?.bringPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(chats?.storyPlan(only)||[]),...(wardrobeHost?.storyPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(journalHost?.storyPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(generatorHost?.storyPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(memoryHost?.storyPlan()||[]),...(soundHost?.promptPlan()||[]),...(musicHost?.promptPlan()||[])]){context().setExtensionPrompt(p.key,p.text,p.position,p.depth,false,p.role);prompts.add(p.key);}
+ const text=recent.slice(-3).map(m=>m.mes||'').join('\n');for(const r of seen().routes)if(r.name&&r.name.length>=2&&text.includes(r.name))add(r.name);return [...names];}
+function inject(type,options,dryRun){clearPrompts();if(!active)return;const only=speakers();injectedSpaceKey=spaceSig();for(const p of [...(voiceOn()&&settings.general.voiceMode==='inline'?promptPlan(seen(),modelRules(seen(),only),only):[]),...drawPromptPlan(seen(),undefined,backend.drawCast(only,{strict:true})),...(chats?.bringPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(chats?.storyPlan(only)||[]),...(wardrobeHost?.storyPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(journalHost?.storyPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(generatorHost?.storyPlan(typeof type==='string'?type:'',dryRun===true)||[]),...(memoryHost?.storyPlan()||[]),...(soundHost?.promptPlan()||[]),...(musicHost?.promptPlan()||[])]){context().setExtensionPrompt(p.key,p.text,p.position,p.depth,false,p.role);prompts.add(p.key);}
  // Last of all: the rules add to the reply and never cut it down (a card's thinking, 状态栏 and 选项 stay).
  if(prompts.size){context().setExtensionPrompt(KEEP_KEY,KEEP_REPLY,1,0,false,0);prompts.add(KEEP_KEY);}}
 const KEEP_KEY='sttts.entry.zz-keep';

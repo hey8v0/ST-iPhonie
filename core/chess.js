@@ -603,9 +603,10 @@ export function chooseChessMove(state, {level = 'normal', rand = Math.random, ma
 
   const depth = level === 'hard' || mopUpMode ? 3 : 2;
   const maxNodes = level === 'hard' ? 6000 : mopUpMode ? 3600 : 1800;
-  const deadline = Date.now() + Math.max(8, mopUpMode ? Math.max(maxMs, 40) : maxMs);
+  const minNodes = mopUpMode ? 1200 : 320;
+  const deadline = Date.now() + Math.max(8, mopUpMode ? Math.max(maxMs, 120) : maxMs);
   let nodes = 0, timedOut = false;
-  const stop = () => timedOut || nodes >= maxNodes || ((nodes & 63) === 0 && Date.now() >= deadline && (timedOut = true));
+  const stop = () => timedOut || nodes >= maxNodes || (nodes >= minNodes && (nodes & 63) === 0 && Date.now() >= deadline && (timedOut = true));
 
   function quiesce(st, alpha, beta, qDepth) {
     nodes++;

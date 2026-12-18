@@ -1,5 +1,6 @@
 // 国际象棋: player vs phone AI on a classic 8×8 board. Full rules (castling, en passant, promotion, checkmate,
 // stalemate, threefold/50-move/insufficient draws) powered by core/chess.js. Best record = fewest moves to win.
+import {thinkDelay} from './kit.js';
 import {
   createChessState,
   applyChessMove,
@@ -29,7 +30,7 @@ function materialAdvantage(board, myColor) {
 
 export default {
   id: 'chess', name: '国际象棋', icon: 'crown', art: '👑',
-  accent: '#8d5b3c', accentLight: '#f0d9b5', unit: '步', lower: true,
+  accent: '#b88052', accentLight: '#fff0d1', unit: '步', lower: true,
   note: '完整规则人机对弈',
   how: '点击己方棋子查看可走格，再点目标格落子；支持王车易位、吃过路兵与兵底线升变。可切执白/执黑与休闲/高手难度，赢下步数越少纪录越好。',
   make({doc, win, host, api, saved}) {
@@ -96,7 +97,7 @@ export default {
           render();
           api.save();
         }
-      }, 220);
+      }, thinkDelay({hard, quick: state.history.length < 2 || legalMoves(state).length <= 1}));
     }
 
     function commitMove(uci) {

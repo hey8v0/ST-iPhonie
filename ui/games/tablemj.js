@@ -1,0 +1,219 @@
+import {arcade,range,rand,shuffle,wait,ink,cream,gold,mint,rose,blue} from './playfield.js';
+const label=k=>k<27?'一二三四五六七八九'[k%9]+'万筒条'[Math.floor(k/9)]:'东南西北中发白'[k-27];
+function counts(h){const a=range(34).fill(0);for(const k of h)a[k]++;return a;}
+export function mahjongWin(h){
+  if(h.length%3!==2)return false;
+  const a=counts(h);
+  if(h.length===14&&a.filter(v=>v===2).length===7)return true;
+  function sets(){
+    const i=a.findIndex(n=>n>0);
+    if(i===-1)return true;
+    if(a[i]>=3){
+      a[i]-=3;const ok=sets();a[i]+=3;if(ok)return true;
+    }
+    if(i<27&&i%9<7&&a[i+1]&&a[i+2]){
+      a[i]--;a[i+1]--;a[i+2]--;const ok=sets();a[i]++;a[i+1]++;a[i+2]++;return ok;
+    }
+    return false;
+  }
+  return a.some((n,i)=>{if(n<2)return false;a[i]-=2;const ok=sets();a[i]+=2;return ok;});
+}
+function waitingTiles(h13){
+  if(h13.length%3!==1)return [];
+  const res=[];
+  for(let k=0;k<34;k++)if(mahjongWin([...h13,k]))res.push(k);
+  return res;
+}
+function isAllTriplets(h){
+  const a=counts(h);
+  let pairs=0;
+  for(const n of a){
+    if(n===2)pairs++;
+    else if(n!==0&&n!==3)return false;
+  }
+  return pairs===1;
+}
+function scoreHand(h,melds,zimo,kongWin){
+  const all=[...h,...melds.flatMap(m=>range(m.n).fill(m.k))];
+  const a=counts(h);
+  const fans=[];
+  let pts=zimo?180:120;
+  if(h.length===14&&a.filter(v=>v===2).length===7){fans.push('七对');pts+=120;}
+  const suits=new Set(all.filter(k=>k<27).map(k=>Math.floor(k/9)));
+  const hasHonor=all.some(k=>k>=27);
+  if(suits.size===1&&!hasHonor){fans.push('清一色');pts+=160;}
+  else if(suits.size===1&&hasHonor){fans.push('混一色');pts+=80;}
+  if(isAllTriplets(h)){fans.push('碰碰胡');pts+=100;}
+  if(!melds.length){fans.push('门前清');pts+=40;}
+  if(zimo)fans.push('自摸');
+  if(kongWin){fans.push('杠上开花');pts+=100;}
+  if(!fans.length)fans.push('平胡');
+  return {fans:fans.join(' · '),pts};
+}
+function start(){
+  const wall=shuffle(range(136).map(i=>i%34)),hands=range(4).map(()=>wall.splice(0,13).sort((a,b)=>a-b));
+  hands[0].push(wall.pop());
+  return {wall,hands,river:[],melds:[[],[],[],[]],turn:0,score:0,sel:-1,stage:'discard',msg:'点牌选中，再点一次打出',kongDraw:false};
+}
+const who=['你','阿梨','小米','球球'];
+function take(s,i,f,fromKong=false){
+  if(!s.wall.length){f.end(false,'流局，牌墙已空');return;}
+  s.turn=i;s.stage='discard';s.sel=-1;s.kongDraw=fromKong;s.hands[i].push(s.wall.pop());f.sound('tile');
+  if(i)wait(s);else s.msg=fromKong?'杠上补牌，请出牌':'轮到你出牌';
+}
+function meld(s,i,k,n,f){
+  const h=s.hands[i],self=s.stage==='discard';
+  for(let j=0;j<n;j++)h.splice(h.indexOf(k),1);
+  if(!self)s.river.pop();
+  if(self&&n===1)s.melds[i].find(a=>a.k===k).n=4;
+  else s.melds[i].push({k,n:self?n:n+1});
+  s.turn=i;s.sel=-1;s.stage='discard';f.sound('rattle');
+  const tag=n===2?'碰':'杠';
+  f.ring(170,175,n===2?blue:gold,70,.38);
+  f.banner(who[i]+' '+tag+' '+label(k)+'!',n===2?blue:gold,.75,148);
+  f.burst(170,180,gold,who[i]+' '+tag+' '+label(k));
+  if(n!==2)take(s,i,f,true);else if(i)wait(s);else s.msg='碰牌后请出一张';
+}
+function next(s,f){
+  for(let step=1;step<4;step++){
+    const i=(s.turn+step)%4;if(!i)continue;
+    const n=counts(s.hands[i])[s.last];
+    if(n>=2&&(n===3||rand(3)>0))return meld(s,i,s.last,Math.min(3,n),f);
+  }
+  take(s,(s.turn+1)%4,f,false);
+}
+function discard(s,j,f){
+  const h=s.hands[s.turn],k=h.splice(j,1)[0];s.sel=-1;s.kongDraw=false;h.sort((a,b)=>a-b);
+  s.stage='claim';s.last=k;s.river.push(k);f.motion('discard',.22);s.msg=who[s.turn]+' 打出 '+label(k);f.sound('tile');
+  for(let d=1;d<=3;d++){
+    const i=(s.turn+d)%4;
+    if(mahjongWin([...s.hands[i],k])){
+      if(i===0){
+        s.canWin=true;
+        s.pendingWin=range(3-d).map(offset=>(s.turn+d+1+offset)%4)
+          .find(q=>mahjongWin([...s.hands[q],k]))??null;
+        f.banner('可胡 '+label(k)+'!',rose,.85,152);
+        return;
+      }
+      f.banner(who[i]+' 胡了 '+label(k),rose,1.1,150);
+      f.end(false,who[i]+' 胡了 '+label(k));return;
+    }
+  }
+  if(s.turn&&counts(s.hands[0])[k]>=2)return;
+  next(s,f);
+}
+function kong(s){
+  const a=counts(s.hands[s.turn]),k=a.indexOf(4);
+  if(k>=0)return [k,4];
+  const add=s.melds[s.turn].find(m=>m.n===3&&a[m.k]);
+  return add?[add.k,1]:null;
+}
+function tile(p,k,x,y,r=1,up=false,tenpaiDot=false){
+  p.at(x,y,0,()=>{
+    p.box(0,4.5,38,50,'#1e7d71',5.5);
+    p.box(0,0,38,50,up?'#fff1b3':cream,5.5,up?gold:'#ccbfa5');
+    p.line(5,2,33,2,'#ffffff88',1.4);
+    if(k<9){p.txt(label(k)[0],19,14,19,ink);p.txt('萬',19,35,18,'#cb3441');}
+    else if(k<27){
+      const n=k%9+1;
+      for(let j=0;j<n;j++){
+        const col=n<=3?1:n<=6?2:3,tx=19+(j%col-(col-1)/2)*10,ty=25+(Math.floor(j/col)-(Math.ceil(n/col)-1)/2)*14;
+        const c=['#247b66','#295088','#d13a40'][j%3];
+        if(k<18){p.dot(tx,ty,n===1?12:4.6,c);p.dot(tx,ty,n===1?6.8:1.9,cream);if(n===1)p.dot(tx,ty,2.6,'#d13a40');}
+        else{p.line(tx,ty-4.5,tx,ty+4.5,c,4.6);p.line(tx-3,ty,tx+3,ty,c,1.8);}
+      }
+    }else if(k===33)p.box(7,9,24,32,null,2.5,'#3371bb');
+    else p.txt(label(k),19,25,25,k===31?'#cd3949':k===32?'#278655':ink);
+    if(tenpaiDot)p.dot(32,7,4.2,gold);
+  },r);
+}
+export default arcade({id:'tablemj',name:'四人麻将',art:'🀄',accent:'#1db59d',light:'#ffefc4',note:'碰杠、听牌提示与番型',
+  how:'四人局，四组牌加一对将或七对可胡，支持碰、明杠、暗杠、加杠及清一色/七对/碰碰胡/杠上开花。带金点的牌打出可听牌，点两次打出。'},{
+  start,act(s,k,f){
+    if(s.wait)return;
+    const i=s.turn,h=s.hands[i];
+    if(k==='hu'){
+      const zimo=!s.canWin,winHand=zimo?h:[...h,s.last];
+      const res=scoreHand(winHand,s.melds[0],zimo,zimo&&s.kongDraw);
+      f.shake(6,.28);f.ring(170,210,gold,95,.46);
+      f.banner('胡牌 · '+res.fans+'!',gold,1.2,150);
+      return f.end(true,(zimo?'自摸':'点炮胡 '+label(s.last))+' · '+res.fans,res.pts);
+    }
+    if(k==='pass'||k==='peng'||k==='gang'){
+      if(s.canWin&&s.pendingWin!=null)return f.end(false,who[s.pendingWin]+' 胡了 '+label(s.last));
+      s.canWin=false;
+      if(k==='pass')return next(s,f);
+    }
+    if(k==='peng'||k==='gang')return meld(s,0,s.last,k==='peng'?2:3,f);
+    if(k==='kong')return meld(s,0,...kong(s),f);
+    if(k==='cpu'){
+      if(mahjongWin(h)){f.banner(who[i]+' 自摸!',rose,1.1,150);return f.end(false,who[i]+' 自摸');}
+      const a=counts(h),extra=kong(s);
+      if(extra)return meld(s,i,...extra,f);
+      const values=h.map(q=>{
+        const near=d=>q<27&&Math.floor((q+d)/9)===Math.floor(q/9)?a[q+d]:0;
+        return a[q]*3+near(-1)+near(1)+.4*(near(-2)+near(2))+Math.random();
+      });
+      return discard(s,values.indexOf(Math.min(...values)),f);
+    }
+    if(k==='out'||s.sel===+k)return discard(s,s.sel,f);
+    s.sel=+k;s.msg='已选 '+label(h[s.sel]);f.sound('select');
+  },
+  draw(s,p,t){
+    const {txt,face,box,btn,hit}=p;p.sky('#155858','#0e2f32',t);
+    for(let i=1;i<=3;i++){
+      const x=i*108-46;
+      face(x-27,30,i,17,s.turn===i?'think':'normal',s.turn===i);
+      txt(who[i],x+15,21,14,s.turn===i?gold:cream);
+      txt(s.hands[i].length+'张·'+s.melds[i].length+'组',x+16,41,11,mint);
+    }
+    box(8,61,324,142,'#07292588',14,'#9dc5a666');
+    txt('余 '+s.wall.length+' 张   ·   '+s.msg,170,78,13.5,gold,308);
+    const river=s.river.slice(-36);
+    river.forEach((k,j)=>tile(p,k,18+j%12*25.5,93+Math.floor(j/12)*35+(j===river.length-1?34*p.motion('discard')**2:0),.62,j===river.length-1));
+    // Melds row
+    s.melds[0].forEach((m,j)=>{for(let i=0;i<m.n;i++)tile(p,m.k,12+j*80+i*17,210,.55);});
+    // Live Tenpai helper!
+    const myTurn=!s.wait&&s.stage==='discard'&&s.turn===0;
+    const h0=s.hands[0];
+    const seen=counts([...h0,...s.river,...s.melds.flatMap(ms=>ms.flatMap(m=>range(m.n).fill(m.k)))]);
+    let waits=[],tenpaiSet=new Set();
+    if(myTurn&&h0.length%3===2){
+      const tried=new Set();
+      h0.forEach((k,idx)=>{
+        if(tried.has(k)){if(tenpaiSet.has(k))return;return;}
+        tried.add(k);
+        const sub=h0.slice();sub.splice(idx,1);
+        const w=waitingTiles(sub);
+        if(w.length)tenpaiSet.add(k);
+      });
+      if(s.sel>=0&&s.sel<h0.length){
+        const sub=h0.slice();sub.splice(s.sel,1);waits=waitingTiles(sub);
+      }
+    }else if(h0.length%3===1){
+      waits=waitingTiles(h0);
+    }
+    if(waits.length){
+      const tip='听牌：'+waits.slice(0,5).map(w=>label(w)+'('+Math.max(0,4-seen[w])+')').join(' ')+(waits.length>5?'…':'');
+      box(14,237,312,21,'#102836df',10,gold);
+      txt(tip,170,247.5,11.5,gold,300);
+    }
+    h0.forEach((k,j)=>{
+      const x=13+j%7*45,y=264+Math.floor(j/7)*66;
+      tile(p,k,x,y-(s.sel===j?9:0),1.1,s.sel===j,myTurn&&tenpaiSet.has(k));
+      if(myTurn)hit(String(j),x,y-8,44,66,label(k));
+    });
+    if(s.wait){txt(who[s.turn]+' 在看牌…',170,424,15,cream);return;}
+    if(s.stage==='claim'){
+      const n=counts(h0)[s.last];
+      btn('pass','过',10,404,73,ink);
+      if(n>=2)btn('peng','碰',92,404,73,blue);
+      if(n>=3)btn('gang','杠',174,404,73,gold);
+      if(s.canWin)btn('hu','胡',256,404,73,rose,40,true);
+    }else{
+      if(s.sel>=0)btn('out','打出',12,404,95,mint);
+      const extra=kong(s);if(extra)btn('kong','杠 '+label(extra[0]),120,404,100,gold);
+      if(mahjongWin(h0))btn('hu','自摸',232,404,95,rose,40,true);
+    }
+  }
+});

@@ -126,7 +126,7 @@ function rollShop(ownedIds, rand = Math.random) {
 
 export default {
   id: 'balatro', name: '小丑牌', icon: 'star', art: '🤡',
-  accent: '#d6336c', accentLight: '#fcc2d7', continuous: true,
+  accent: '#ec4d7a', accentLight: '#ffebc2', continuous: true,
   note: '凑牌型叠倍率卡牌肉鸽',
   how: '选 1–5 张牌组成扑克牌型打出得分，在出牌次数用完前达标过关！过关后进商店购买小丑卡叠加筹码与倍率，也可升级牌型。',
   make({doc, host, api, saved}) {

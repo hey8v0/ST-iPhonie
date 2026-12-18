@@ -1,6 +1,8 @@
 // 四子棋 (Connect 4): 7 columns × 6 rows gravity board against phone AI (休闲 / 高手 alpha-beta minimax).
 // Player is Red (1, goes first), Phone AI is Gold (2). Best record = fewest moves to win.
 
+import {thinkDelay} from './kit.js';
+
 export const COLS = 7;
 export const ROWS = 6;
 const DIRS = [[1, 0], [0, 1], [1, 1], [1, -1]];
@@ -139,7 +141,7 @@ export function bestColumn(b, who = 2, hard = true, rand = Math.random) {
 
 export default {
   id: 'connect4', name: '四子棋', icon: 'board', art: '🔴',
-  accent: '#e03131', accentLight: '#ffc9c9', unit: '步', lower: true,
+  accent: '#eb4b4b', accentLight: '#ffebc2', unit: '步', lower: true,
   note: '重力四连人机对弈',
   how: '点击任意一列，棋子沿重力落到底部，先在横、竖或斜向连成 4 颗就赢。键盘按 1–7 也可快速落子。',
   make({doc, win, host, api, saved}) {
@@ -207,7 +209,7 @@ export default {
           render();
           api.save();
         }
-      }, 240);
+      }, thinkDelay({fast: true, hard, quick: moves < 2}));
     }
 
     function undo() {

@@ -3886,8 +3886,41 @@ export class TTSBackend {
     saveKey() { return this.space.key && validChatSave(this.space.save) ? `${this.space.key}#${this.space.save}` : ''; }
     /** What a new thing is marked with. Pending identities must not create shared, untagged data. */
     spaceTag() { this.assertSpaceReady(); return { space: this.cardKey(), ...(this.saveKey() ? { save: this.saveKey() } : {}) }; }
-    /** Who the picture rules name: the open card's people and the given speakers (null: everyone). */
-    drawCast(speakers = []) { return drawCast(this.seen, this.space, speakers); }
+    /** Who the picture rules name: the open card/chat's people and the given speakers (strict: never dump every card). */
+    drawCast(speakers = [], options = {}) { return drawCast(this.seen, this.here() || this.space, speakers, options); }
+    /** Removes the open card (and its chat-save bindings) from a role's cards list without deleting the role itself. */
+    untagRoleCard(id) {
+        const card = this.cardKey();
+        if (!card) return null;
+        const next = this.getState();
+        const route = next.routes.find(r => r.id === String(id));
+        if (!route) return null;
+        const prefix = card + '#';
+        const prev = Array.isArray(route.cards) ? route.cards : [];
+        const kept = prev.filter(k => k !== card && !String(k).startsWith(prefix));
+        if (kept.length !== prev.length) {
+            route.cards = kept;
+            this.save(next);
+        }
+        return clone(route);
+    }
+    /** Contacts eligible for 正文联动手机 story rules: respects active partition, and even with 分区 off excludes roles
+     *  explicitly bound only to OTHER cards so new cards never pull old characters into story group chats. */
+    storyContacts(only = null) {
+        const list = this.contacts();
+        if (this.here()) return list;
+        const card = this.cardKey();
+        if (!card) return list;
+        const members = new Set(this.space?.members || []);
+        const spoken = new Set(Array.isArray(only) ? only.map(n => String(n).trim()).filter(Boolean) : []);
+        const byName = new Map((this.seen.routes || []).map(r => [r.name, r]));
+        return list.filter(c => {
+            if (members.has(c.name) || spoken.has(c.name)) return true;
+            const r = byName.get(c.name);
+            if (!r || !Array.isArray(r.cards) || !r.cards.length) return true;
+            return r.cards.includes(card) || r.cards.some(k => String(k).startsWith(card + '#'));
+        });
+    }
     /** The roles that speak in a card's story belong to that card's contacts. Saved only when something changed. */
     tagRoles(names, key = this.space.key) {
         // Met in a tavern chat: that goes for its card as well.
@@ -5111,7 +5144,7 @@ export class TTSBackend {
             voiceBalance: (engine, refresh) => this.voiceBalance(engine, refresh), keyStatus: engine => this.keyStatus(engine), keyHint: engine => this.keyHint(engine), keyPool: engine => this.keyPool(engine), keyList: engine => this.keyList(engine), keyNote: (engine, selector) => this.keyNote(engine, selector), setKeyNote: (engine, note, selector) => this.setKeyNote(engine, note, selector), addKeys: (engine, value) => this.addKeys(engine, value), removeKey: (engine, index) => this.removeKey(engine, index), useKey: (engine, index) => this.useKey(engine, index), setKey: (engine, key) => this.setKey(engine, key), clearKey: engine => this.clearKey(engine), keyStoreStatus: () => this.keyStoreStatus(), flushKeys: engines => this.flushKeys(engines), recoverKeyStore: () => this.recoverKeyStore(),
             setStyleCover: (id, blob) => this.setStyleCover(String(id), blob), clearStyleCover: id => this.clearStyleCover(String(id)),
             setRoleRef: (id, blob) => this.setRoleRef(String(id), blob), clearRoleRef: id => this.clearRoleRef(String(id)),
-            arrangeRoles: tree => this.arrangeRoles(clone(tree)), sortRolesByCard: cards => this.sortRolesByCard(clone(cards || [])), deleteRoutes: ids => this.deleteRoutes(clone(ids || [])), mergeRoutes: ids => this.mergeRoutes(clone(ids || [])), saveDraw: patch => this.saveDraw(patch), importStylePack: data => this.importStylePack(data), saveStyle: style => this.saveStyle(style), deleteStyle: id => this.deleteStyle(id), deleteStyles: ids => this.deleteStyles(clone(ids || [])), arrangeStyles: tree => this.arrangeStyles(clone(tree)), arrangeChunks: tree => this.arrangeChunks(clone(tree)),
+            arrangeRoles: tree => this.arrangeRoles(clone(tree)), sortRolesByCard: cards => this.sortRolesByCard(clone(cards || [])), untagRoleCard: id => this.untagRoleCard(id), deleteRoutes: ids => this.deleteRoutes(clone(ids || [])), mergeRoutes: ids => this.mergeRoutes(clone(ids || [])), saveDraw: patch => this.saveDraw(patch), importStylePack: data => this.importStylePack(data), saveStyle: style => this.saveStyle(style), deleteStyle: id => this.deleteStyle(id), deleteStyles: ids => this.deleteStyles(clone(ids || [])), arrangeStyles: tree => this.arrangeStyles(clone(tree)), arrangeChunks: tree => this.arrangeChunks(clone(tree)),
             imageConnectionList: engine => this.imageConnectionList(engine), saveImageConnection: (engine, patch) => this.saveImageConnection(engine, patch), selectImageConnection: (engine, id) => this.selectImageConnection(engine, id), deleteImageConnection: (engine, id) => this.deleteImageConnection(engine, id),
             drawReady: () => this.drawReady(), drawMissing: () => this.drawMissing(), paidPrompt: () => this.paidPrompt(), comfyCatalog: url => this.comfyCatalog(url), comfyClips: options => this.comfyClips(options), comfyWorkflows: () => this.comfyWorkflows(), comfyWorkflow: name => this.comfyWorkflow(name),
             saveComfyWorkflow: patch => this.saveComfyWorkflow(patch), selectComfyWorkflow: id => this.selectComfyWorkflow(id), deleteComfyWorkflow: id => this.deleteComfyWorkflow(id),

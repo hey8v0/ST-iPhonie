@@ -975,12 +975,13 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     const s = settings();
     return s.chat.proactive?.on === true && ((s.general.voiceEnabled !== false && s.general.voiceMode === 'separate') || (s.draw.enabled && s.draw.mode === 'separate'));
   }
+  const storyContactNames = (only = null) => (backend.storyContacts ? backend.storyContacts(only) : backend.contacts()).map(c => c.name);
   /** The phone part's rule for that request; '' when there is no one to send anything, or it is not the phone's turn. */
   async function phoneAfterPlan() {
     if (!phoneTurn()) return '';
     const list = await backend.chats.list().catch(() => null);
     if (list) groups = list.filter(t => t.type === 'group');
-    return phoneAfterRule(activeChatPreset(settings().chat), {user: userName(), names: backend.contacts().map(c => c.name), groups: groupDescriptors(), images: !!backend.drawReady?.(), ...lifeRules()}) + (groupLimits() ? '\n' + groupLimits() : '');
+    return phoneAfterRule(activeChatPreset(settings().chat), {user: userName(), names: storyContactNames(), groups: groupDescriptors(), images: !!backend.drawReady?.(), ...lifeRules()}) + (groupLimits() ? '\n' + groupLimits() : '');
   }
   /** The 正文 rule for the story request while 正文联动手机 is on: who can send what, and how (<phone>). */
   function storyPlan(only = null) {
@@ -988,7 +989,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     if (!s.chat.proactive?.on || phoneAfter() || !phoneTurn()) return friends;
     refreshCuts();
     const preset = activeChatPreset(s.chat);
-    const options = {shortTags: s.general?.shortTags, user: userName(), names: backend.contacts().map(c => c.name),
+    const options = {shortTags: s.general?.shortTags, user: userName(), names: storyContactNames(only),
       groups: groupDescriptors(), images: !!backend.drawReady?.(), ...lifeRules()};
     return [...storyPhonePlan(preset, options, groupLimits()), ...friends];
   }

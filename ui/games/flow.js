@@ -150,7 +150,7 @@ export function isFlowSolved(puzzle, pipes) {
 
 export default {
   id: 'flow', name: '彩色连线', icon: 'chain', art: '🌈',
-  accent: '#15aabf', accentLight: '#99e9f2', continuous: true,
+  accent: '#20b8cf', accentLight: '#dcffd6', continuous: true,
   note: '一笔连同色，铺满全盘',
   how: '单指按住彩色圆点拖动到同色终点连线；所有线条不能交叉，并且铺满 100% 格子即可过关！',
   make({doc, win, host, api, saved}) {

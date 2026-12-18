@@ -2,6 +2,8 @@
 // Placing a 4th piece automatically removes your oldest piece (highlighted before disappearing) — draws are impossible!
 // Uses exact-state alpha-beta minimax over (p1Queue, p2Queue) so the AI understands vanishing forks.
 
+import {thinkDelay} from './kit.js';
+
 const LINES = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
 
 export function winningLine(queue) {
@@ -122,7 +124,7 @@ export function bestBoltMove(q1, q2, who = 2, hard = true, rand = Math.random) {
 
 export default {
   id: 'infinitettt', name: '无限三子棋', icon: 'grid', art: '⚡',
-  accent: '#7950f2', accentLight: '#e5dbff', continuous: true,
+  accent: '#845ef7', accentLight: '#e3edff', continuous: true,
   note: '消失井字棋，绝不平局',
   how: '每人棋盘上最多留 3 颗子！落第 4 颗时，最早那颗（带虚线闪烁标记）会立刻消失。三连即胜，连胜越多分越高。',
   make({doc, win, host, api, saved}) {
@@ -190,7 +192,7 @@ export default {
         statusText = q1.length >= 3 ? '轮到你（✕）· 你的「将消」落子后先消失' : '轮到你（✕）';
         render();
         api.save();
-      }, 220);
+      }, thinkDelay({fast: true, hard, quick: q2.length === 0}));
     }
 
     function render() {

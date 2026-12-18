@@ -837,6 +837,8 @@ export interface BackendFacade {
     /** Matches existing contacts, character card, user persona and world-info sources to a natural-language group idea. */
     groupSuggestRun?(options?: { wish?: string; includeChar?: boolean; includeUser?: boolean; books?: string[]; signal?: AbortSignal }): Promise<{ groups: Array<{ name: string; watch: boolean; crowd: boolean; members: string[]; missingMembers: string[]; scene: string; reason: string; exists: boolean }>; newRoles: Array<{ name: string; aliases: string[]; gender: string; relation: string; persona: string; exists: boolean; existingName: string }>; stats: { truncated: boolean; totalChars: number; loreCount: number } }>;
     deleteRoute(id: string): Settings;
+    /** Unbinds a role from the open card (and its saves) without deleting the role itself. */
+    untagRoleCard(id: string): Route | null;
     /** Several at once: one save. */
     deleteRoutes(ids: string[]): Settings;
     /** Roles that are one person: the first with a voice stays, the others' names become its 别名. Returns the one kept. */

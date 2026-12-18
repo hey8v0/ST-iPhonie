@@ -1,6 +1,8 @@
 // 中国象棋 (Xiangqi / Chinese Chess): full 9×10 official rules — 蹩马腿, 塞象眼, 炮隔山打牛, 士象不出九宫,
 // 兵卒过河可横走, 将帅不得照面 (飞将), 将死与困毙判定, plus fast alpha-beta AI (休闲 / 高手).
 
+import {thinkDelay} from './kit.js';
+
 const INIT = [
   'rnbakabnr',
   '.........',
@@ -255,7 +257,7 @@ function boardLinesSVG() {
 
 export default {
   id: 'xiangqi', name: '中国象棋', icon: 'board', art: '🏯',
-  accent: '#c92a2a', accentLight: '#ffe3e3', unit: '步', lower: true,
+  accent: '#e64949', accentLight: '#ffeacc', unit: '步', lower: true,
   note: '楚河汉界人机对弈',
   how: '你执红先行，点击己方棋子查看合法落点再点目标格落子；完整支持马蹩脚、象塞眼、炮隔打与飞将规则。',
   make({doc, win, host, api, saved}) {
@@ -303,7 +305,7 @@ export default {
           render();
           api.save();
         }
-      }, 220);
+      }, thinkDelay({hard, quick: moves < 2}));
     }
 
     function playMove(m) {

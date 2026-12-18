@@ -1,10 +1,11 @@
-// 宝石工坊 (Match-3 with Specials): 8×8 jewel swapping with Striped beams, 3×3 Bombs, Rainbow stars & cascading combos!
+// 宝石工坊 (Match-3 with Specials): 8×8 jewel swapping with Striped beams, 3×3 Bombs, Rainbow stars, Special+Special Mega Combos & cascading callouts!
 
 import {canvas} from './kit.js';
 
 export const M3_SIZE = 8;
 export const M3_KINDS = 6;
 const GEM_COLORS = ['#fa5252', '#228be6', '#40c057', '#fab005', '#be4bdb', '#f06595'];
+const GEM_LIGHT = ['#ffa8a8', '#a5d8ff', '#b2f2bb', '#ffec99', '#eebefa', '#fcc2d7'];
 
 function makeGem(kind, special = '') {
   return {kind, special};
@@ -146,9 +147,9 @@ function drawGemShape(ctx, kind, cx, cy, rad) {
 
 export default {
   id: 'match3', name: '宝石工坊', icon: 'gem', art: '💎',
-  accent: '#d6336c', accentLight: '#faa2c1',
-  note: '4连条纹·5连彩虹·连锁爆破',
-  how: '滑动或点选相邻宝石交换消除：4 连合成条纹激光、L/T 字合成 3×3 炸弹、5 连合成彩虹星核，特殊宝石互换直接引爆全盘！',
+  accent: '#ec488a', accentLight: '#ffe6cc',
+  note: '4连条纹·5连彩虹·超级合体爆破',
+  how: '滑动或点选相邻宝石交换消除：4 连合成条纹激光、L/T 字合成 3×3 炸弹、5 连合成彩虹星核。条纹+炸弹触发 3×3 超级十字激光，双炸弹触发 5×5 核爆！',
   make({doc, win, host, api, saved}) {
     const wrap = doc.createElement('div');
     wrap.className = 'm3-wrap';
@@ -174,9 +175,10 @@ export default {
     stage.append(c);
 
     const ac = new win.AbortController();
-    let grid = [], level = 1, score = 0, levelScore = 0, goal = 600, movesLeft = 18;
+    const reduced = win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    let grid = [], level = 1, score = 0, levelScore = 0, goal = 600, movesLeft = 18, charge = 0;
     let selected = -1, hintPair = null, anim = null, busy = false, dead = false;
-    let fxList = [], raf = 0, last = 0, dragStart = null;
+    let fxList = [], raf = 0, last = 0, dragStart = null, shakeT = 0;
 
     const goalFor = lv => 500 + lv * 350;
     const movesFor = lv => Math.max(14, 20 - Math.floor(lv / 3));
@@ -188,6 +190,10 @@ export default {
       if (msg) noteEl.textContent = msg;
     }
 
+    function addCallout(text, color = '#ffe066', y = W * 0.44) {
+      fxList.push({kind: 'callout', text, color, x: W / 2, y, life: 0.78, dur: 0.78});
+    }
+
     function expandSpecials(seedSet) {
       const cleared = new Set(seedSet);
       const queue = [...seedSet];
@@ -197,19 +203,19 @@ export default {
         if (!g?.special) continue;
         const r = Math.floor(idx / M3_SIZE), col = idx % M3_SIZE;
         if (g.special === 'stripe-h') {
-          fxList.push({kind: 'beam-h', row: r, life: 0.24, color: GEM_COLORS[g.kind]});
+          fxList.push({kind: 'beam-h', row: r, life: 0.28, color: GEM_COLORS[g.kind]});
           for (let x = 0; x < M3_SIZE; x++) {
             const ni = r * M3_SIZE + x;
             if (!cleared.has(ni)) { cleared.add(ni); queue.push(ni); }
           }
         } else if (g.special === 'stripe-v') {
-          fxList.push({kind: 'beam-v', col, life: 0.24, color: GEM_COLORS[g.kind]});
+          fxList.push({kind: 'beam-v', col, life: 0.28, color: GEM_COLORS[g.kind]});
           for (let y = 0; y < M3_SIZE; y++) {
             const ni = y * M3_SIZE + col;
             if (!cleared.has(ni)) { cleared.add(ni); queue.push(ni); }
           }
         } else if (g.special === 'bomb') {
-          fxList.push({kind: 'ring', x: (col + 0.5) * CELL, y: (r + 0.5) * CELL, life: 0.28, color: '#ffd43b'});
+          fxList.push({kind: 'ring', x: (col + 0.5) * CELL, y: (r + 0.5) * CELL, life: 0.32, color: '#ffd43b'});
           for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) {
             const nr = r + dr, nc = col + dc;
             if (nr >= 0 && nr < M3_SIZE && nc >= 0 && nc < M3_SIZE) {
@@ -222,7 +228,7 @@ export default {
       return cleared;
     }
 
-    function runCascade(combo = 1, forcedClear = null, forcedSpawns = []) {
+    function runCascade(combo = 1, forcedClear = null, forcedSpawns = [], calloutText = '') {
       let toClear = forcedClear;
       let spawns = forcedSpawns;
       if (!toClear) {
@@ -238,6 +244,7 @@ export default {
             movesLeft = movesFor(level);
             api.score(score);
             api.sound('stageClear');
+            addCallout(`过关！进入第 ${level} 关`, '#69db7c', W * 0.48);
             syncHud(`过关！步数奖励 +${bonus}，进入第 ${level} 关`);
             api.save();
             return;
@@ -250,6 +257,7 @@ export default {
           }
           if (!findValidMoves(grid, M3_SIZE).length) {
             grid = createMatch3Board(M3_SIZE, M3_KINDS);
+            addCallout('重排宝石！', '#74c0fc');
             syncHud('已无可用步，自动重排宝石！');
             api.sound('deal');
           }
@@ -263,6 +271,7 @@ export default {
       const gained = toClear.size * 15 * combo;
       score += gained;
       levelScore += gained;
+      charge = Math.min(100, charge + toClear.size * 4 + (combo > 1 ? 10 : 0));
       api.score(score);
       let hadRainbow = false, hadBomb = false, hadStripe = false;
       for (const idx of toClear) {
@@ -275,17 +284,39 @@ export default {
       else if (hadBomb) api.sound('bomb');
       else if (hadStripe) api.sound('stripe');
       api.sound('gemClear', {combo});
+      if ((hadRainbow || hadBomb || combo >= 3) && !reduced) shakeT = Math.max(shakeT, hadRainbow ? 0.28 : 0.18);
+      if (calloutText) addCallout(calloutText, '#ffe066');
+      else if (combo >= 2) addCallout(combo >= 4 ? `华丽连击 ×${combo}!` : `连击 ×${combo} +${gained}`, combo >= 4 ? '#ff8787' : '#ffe066');
       syncHud(combo > 1 ? `${combo} 连锁！+${gained}` : `消除 ${toClear.size} 颗宝石 +${gained}`);
 
-      // Spawn burst sparks & clear
       for (const idx of toClear) {
         const g = grid[idx];
-        if (g) fxList.push({kind: 'pop', x: ((idx % M3_SIZE) + 0.5) * CELL, y: (Math.floor(idx / M3_SIZE) + 0.5) * CELL, life: 0.22, color: g.special === 'rainbow' ? '#ffffff' : GEM_COLORS[g.kind]});
+        if (g) {
+          const px = ((idx % M3_SIZE) + 0.5) * CELL, py = (Math.floor(idx / M3_SIZE) + 0.5) * CELL;
+          const col = g.special === 'rainbow' ? '#ffffff' : GEM_COLORS[g.kind];
+          fxList.push({kind: 'pop', x: px, y: py, life: 0.26, color: col});
+          for (let s = 0; s < 3; s++) {
+            const a = (s * 2.1) + idx * 0.7, sp = 42 + (s * 22);
+            fxList.push({kind: 'shard', x: px, y: py, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 18, life: 0.34, color: s === 0 ? '#ffffff' : col});
+          }
+        }
         grid[idx] = null;
       }
       for (const sp of spawns) grid[sp.at] = makeGem(sp.kind, sp.special);
+      // Full rainbow charge gifts a free Rainbow Star Core on a random plain gem!
+      if (charge >= 100) {
+        const plains = [];
+        for (let i = 0; i < M3_SIZE * M3_SIZE; i++) if (grid[i] && !grid[i].special) plains.push(i);
+        if (plains.length) {
+          charge = 0;
+          const giftIdx = plains[Math.floor(Math.random() * plains.length)];
+          grid[giftIdx].special = 'rainbow';
+          fxList.push({kind: 'ring', x: ((giftIdx % M3_SIZE) + 0.5) * CELL, y: (Math.floor(giftIdx / M3_SIZE) + 0.5) * CELL, life: 0.38, color: '#ffffff'});
+          addCallout('充能满格 · 赐予彩虹星核!', '#74c0fc', W * 0.3);
+          api.sound('rainbow');
+        }
+      }
 
-      // Gravity drop + refill top
       const drops = [];
       for (let col = 0; col < M3_SIZE; col++) {
         let write = M3_SIZE - 1;
@@ -337,26 +368,58 @@ export default {
         type: 'swap', a, b, t: 0, dur: 0.13,
         next: () => {
           if (hasRainbow) {
-            const targetKind = ga.special === 'rainbow' ? gb.kind : ga.kind;
+            const other = ga.special === 'rainbow' ? gb : ga;
+            const targetKind = other.kind;
             const hit = new Set([a, b]);
+            let label = '彩虹星核清色！';
             if (ga.special === 'rainbow' && gb.special === 'rainbow') {
               for (let i = 0; i < M3_SIZE * M3_SIZE; i++) hit.add(i);
+              label = '双彩虹全盘大爆破！';
             } else {
               for (let i = 0; i < M3_SIZE * M3_SIZE; i++) {
-                if (grid[i] && grid[i].kind === targetKind) hit.add(i);
+                if (grid[i] && grid[i].kind === targetKind) {
+                  if (other.special === 'bomb') grid[i].special = 'bomb';
+                  else if (other.special?.startsWith('stripe')) grid[i].special = i % 2 ? 'stripe-h' : 'stripe-v';
+                  hit.add(i);
+                }
               }
+              if (other.special) label = '彩虹 × 特殊连锁狂爆！';
             }
-            fxList.push({kind: 'ring', x: ((b % M3_SIZE) + 0.5) * CELL, y: (Math.floor(b / M3_SIZE) + 0.5) * CELL, life: 0.34, color: '#ffffff'});
-            runCascade(1, expandSpecials(hit), []);
+            fxList.push({kind: 'ring', x: ((b % M3_SIZE) + 0.5) * CELL, y: (Math.floor(b / M3_SIZE) + 0.5) * CELL, life: 0.36, color: '#ffffff'});
+            runCascade(1, expandSpecials(hit), [], label);
           } else if (bothSpecial) {
             const hit = new Set([a, b]);
             const r = Math.floor(b / M3_SIZE), col = b % M3_SIZE;
-            // Cross mega-blast
-            for (let x = 0; x < M3_SIZE; x++) hit.add(r * M3_SIZE + x);
-            for (let y = 0; y < M3_SIZE; y++) hit.add(y * M3_SIZE + col);
-            fxList.push({kind: 'beam-h', row: r, life: 0.28, color: '#ffd43b'});
-            fxList.push({kind: 'beam-v', col, life: 0.28, color: '#ffd43b'});
-            runCascade(1, expandSpecials(hit), []);
+            const bothBomb = ga.special === 'bomb' && gb.special === 'bomb';
+            const hasBomb = ga.special === 'bomb' || gb.special === 'bomb';
+            if (bothBomb) {
+              // 5x5 nuclear bomb blast!
+              for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) {
+                const nr = r + dr, nc = col + dc;
+                if (nr >= 0 && nr < M3_SIZE && nc >= 0 && nc < M3_SIZE) hit.add(nr * M3_SIZE + nc);
+              }
+              fxList.push({kind: 'ring', x: (col + 0.5) * CELL, y: (r + 0.5) * CELL, life: 0.38, color: '#ff8787'});
+              runCascade(1, expandSpecials(hit), [], '双炸弹 5×5 核爆！');
+            } else if (hasBomb) {
+              // 3-row x 3-col giant cross laser!
+              for (let d = -1; d <= 1; d++) {
+                if (r + d >= 0 && r + d < M3_SIZE) {
+                  fxList.push({kind: 'beam-h', row: r + d, life: 0.32, color: '#ffd43b'});
+                  for (let x = 0; x < M3_SIZE; x++) hit.add((r + d) * M3_SIZE + x);
+                }
+                if (col + d >= 0 && col + d < M3_SIZE) {
+                  fxList.push({kind: 'beam-v', col: col + d, life: 0.32, color: '#ffd43b'});
+                  for (let y = 0; y < M3_SIZE; y++) hit.add(y * M3_SIZE + (col + d));
+                }
+              }
+              runCascade(1, expandSpecials(hit), [], '3×3 超级十字激光！');
+            } else {
+              for (let x = 0; x < M3_SIZE; x++) hit.add(r * M3_SIZE + x);
+              for (let y = 0; y < M3_SIZE; y++) hit.add(y * M3_SIZE + col);
+              fxList.push({kind: 'beam-h', row: r, life: 0.3, color: '#74c0fc'});
+              fxList.push({kind: 'beam-v', col, life: 0.3, color: '#74c0fc'});
+              runCascade(1, expandSpecials(hit), [], '十字激光齐射！');
+            }
           } else {
             runCascade(1);
           }
@@ -364,29 +427,56 @@ export default {
       };
     }
 
-    function drawOneGem(g, x, y, pulse = 0) {
+    function drawOneGem(g, x, y, pulse = 0, now = 0) {
       if (!g) return;
-      const cx = x + CELL / 2, cy = y + CELL / 2, rad = CELL * 0.37;
+      const cx = x + CELL / 2, cy = y + CELL / 2, rad = CELL * 0.38;
       if (g.special === 'rainbow') {
+        const spin = now / 450;
         const grad = ctx.createRadialGradient(cx, cy, 2, cx, cy, rad);
         grad.addColorStop(0, '#ffffff');
-        grad.addColorStop(0.45, '#ffd43b');
-        grad.addColorStop(0.75, '#f06595');
+        grad.addColorStop(0.4, '#ffd43b');
+        grad.addColorStop(0.72, '#f06595');
         grad.addColorStop(1, '#339af0');
         ctx.fillStyle = grad;
         ctx.beginPath(); ctx.arc(cx, cy, rad * (0.95 + pulse * 0.08), 0, Math.PI * 2); ctx.fill();
-        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2; ctx.stroke();
+        // Rotating prismatic star rays
+        ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        for (let i = 0; i < 6; i++) {
+          const a = spin + (i * Math.PI) / 3;
+          ctx.moveTo(cx + Math.cos(a) * rad * 0.32, cy + Math.sin(a) * rad * 0.32);
+          ctx.lineTo(cx + Math.cos(a) * rad * 0.96, cy + Math.sin(a) * rad * 0.96);
+        }
+        ctx.stroke();
+        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.8;
+        ctx.beginPath(); ctx.arc(cx, cy, rad * 0.96, 0, Math.PI * 2); ctx.stroke();
         return;
       }
-      ctx.fillStyle = GEM_COLORS[g.kind % GEM_COLORS.length];
-      drawGemShape(ctx, g.kind, cx, cy, rad * (1 + pulse * 0.06));
+      const k = g.kind % GEM_COLORS.length;
+      const r = rad * (1 + pulse * 0.06);
+      // Soft drop shadow
+      ctx.fillStyle = 'rgba(6,10,24,0.34)';
+      drawGemShape(ctx, k, cx, cy + 2, r);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-      ctx.lineWidth = 1.4;
+      // Luminous gradient facet fill
+      const grd = ctx.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+      grd.addColorStop(0, GEM_LIGHT[k]);
+      grd.addColorStop(0.42, GEM_COLORS[k]);
+      grd.addColorStop(1, GEM_COLORS[k]);
+      ctx.fillStyle = grd;
+      drawGemShape(ctx, k, cx, cy, r);
+      ctx.fill();
+      // Inner carved table facet
+      ctx.fillStyle = 'rgba(255,255,255,0.18)';
+      drawGemShape(ctx, k, cx, cy, r * 0.56);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+      ctx.lineWidth = 1.3;
+      drawGemShape(ctx, k, cx, cy, r);
       ctx.stroke();
-      // Facet highlight
-      ctx.fillStyle = 'rgba(255,255,255,0.34)';
-      ctx.beginPath(); ctx.arc(cx - rad * 0.24, cy - rad * 0.26, rad * 0.24, 0, Math.PI * 2); ctx.fill();
+      // Specular glint
+      ctx.fillStyle = 'rgba(255,255,255,0.52)';
+      ctx.beginPath(); ctx.arc(cx - r * 0.28, cy - r * 0.28, r * 0.2, 0, Math.PI * 2); ctx.fill();
 
       if (g.special === 'stripe-h') {
         ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.6;
@@ -395,23 +485,38 @@ export default {
         ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2.6;
         ctx.beginPath(); ctx.moveTo(cx - 3, cy - rad * 0.85); ctx.lineTo(cx - 3, cy + rad * 0.85); ctx.moveTo(cx + 3, cy - rad * 0.85); ctx.lineTo(cx + 3, cy + rad * 0.85); ctx.stroke();
       } else if (g.special === 'bomb') {
-        ctx.strokeStyle = '#fff3bf'; ctx.lineWidth = 2.5;
-        ctx.beginPath(); ctx.arc(cx, cy, rad * 0.96, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = '#fff3bf'; ctx.lineWidth = 2.6;
+        ctx.beginPath(); ctx.arc(cx, cy, rad * (0.94 + Math.sin(now / 150) * 0.06), 0, Math.PI * 2); ctx.stroke();
       }
     }
 
     function draw(now) {
       if (!ctx) return;
-      ctx.fillStyle = '#181c2c';
+      ctx.save();
+      if (shakeT > 0 && !reduced) {
+        const mag = shakeT * 18;
+        ctx.translate(Math.sin(now * 0.08) * mag, Math.cos(now * 0.065) * mag);
+      }
+      ctx.fillStyle = '#151929';
       ctx.fillRect(0, 0, W, W);
 
-      // Subtle checkerboard grid
       for (let r = 0; r < M3_SIZE; r++) {
         for (let col = 0; col < M3_SIZE; col++) {
-          ctx.fillStyle = (r + col) % 2 === 0 ? '#20263b' : '#1b2033';
+          ctx.fillStyle = (r + col) % 2 === 0 ? '#1f253c' : '#191f33';
           ctx.fillRect(col * CELL, r * CELL, CELL, CELL);
         }
       }
+      // Subtle stage progress strip along top + rainbow charge gauge along bottom
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.fillRect(0, 0, W, 3);
+      ctx.fillStyle = '#ff922b';
+      ctx.fillRect(0, 0, W * Math.min(1, levelScore / Math.max(1, goal)), 3);
+      ctx.fillStyle = 'rgba(255,255,255,0.08)';
+      ctx.fillRect(0, W - 3, W, 3);
+      const rg = ctx.createLinearGradient(0, W - 3, W, W - 3);
+      rg.addColorStop(0, '#74c0fc'); rg.addColorStop(0.5, '#f06595'); rg.addColorStop(1, '#ffd43b');
+      ctx.fillStyle = rg;
+      ctx.fillRect(0, W - 3, W * (charge / 100), 3);
 
       const pulse = Math.sin(now / 180);
       const dropMap = new Map();
@@ -432,7 +537,6 @@ export default {
           const ox = (other % M3_SIZE) * CELL, oy = Math.floor(other / M3_SIZE) * CELL;
           const p = Math.min(1, anim.t / anim.dur);
           if (anim.type === 'swap') {
-            // Grid already swapped; interpolate from other -> self
             x = ox + (x - ox) * p;
             y = oy + (y - oy) * p;
           } else {
@@ -443,42 +547,63 @@ export default {
         }
 
         if (i === selected) {
-          ctx.fillStyle = 'rgba(255,255,255,0.16)';
+          ctx.fillStyle = 'rgba(255,255,255,0.18)';
           ctx.fillRect((i % M3_SIZE) * CELL + 2, Math.floor(i / M3_SIZE) * CELL + 2, CELL - 4, CELL - 4);
         }
         if (hintPair && (i === hintPair[0] || i === hintPair[1])) {
           ctx.strokeStyle = '#ffe066'; ctx.lineWidth = 2.5;
           ctx.strokeRect((i % M3_SIZE) * CELL + 3, Math.floor(i / M3_SIZE) * CELL + 3, CELL - 6, CELL - 6);
         }
-        drawOneGem(g, x, y, i === selected ? 0.8 + pulse * 0.2 : 0);
+        drawOneGem(g, x, y, i === selected ? 0.8 + pulse * 0.2 : 0, now);
       }
 
-      // Special beams & blast rings
+      // Special beams, blast rings, pops & floating callouts
       for (const fx of fxList) {
         const alpha = Math.min(1, fx.life * 4);
         ctx.save();
         ctx.globalAlpha = alpha;
         if (fx.kind === 'beam-h') {
           ctx.fillStyle = fx.color;
-          ctx.fillRect(0, fx.row * CELL + CELL * 0.28, W, CELL * 0.44);
+          ctx.fillRect(0, fx.row * CELL + CELL * 0.22, W, CELL * 0.56);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, fx.row * CELL + CELL * 0.4, W, CELL * 0.2);
         } else if (fx.kind === 'beam-v') {
           ctx.fillStyle = fx.color;
-          ctx.fillRect(fx.col * CELL + CELL * 0.28, 0, CELL * 0.44, W);
+          ctx.fillRect(fx.col * CELL + CELL * 0.22, 0, CELL * 0.56, W);
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(fx.col * CELL + CELL * 0.4, 0, CELL * 0.2, W);
         } else if (fx.kind === 'ring') {
           ctx.strokeStyle = fx.color; ctx.lineWidth = 4;
-          ctx.beginPath(); ctx.arc(fx.x, fx.y, (0.35 - fx.life) * 240 + 18, 0, Math.PI * 2); ctx.stroke();
+          ctx.beginPath(); ctx.arc(fx.x, fx.y, (0.38 - fx.life) * 260 + 18, 0, Math.PI * 2); ctx.stroke();
         } else if (fx.kind === 'pop') {
           ctx.fillStyle = fx.color;
-          ctx.beginPath(); ctx.arc(fx.x, fx.y, (0.24 - fx.life) * 60 + 6, 0, Math.PI * 2); ctx.fill();
+          ctx.beginPath(); ctx.arc(fx.x, fx.y, (0.26 - fx.life) * 65 + 6, 0, Math.PI * 2); ctx.fill();
+        } else if (fx.kind === 'shard') {
+          const r = 5.5 * Math.min(1, fx.life * 3.5);
+          ctx.fillStyle = fx.color;
+          ctx.beginPath();
+          ctx.moveTo(fx.x, fx.y - r); ctx.lineTo(fx.x + r * 0.4, fx.y); ctx.lineTo(fx.x, fx.y + r); ctx.lineTo(fx.x - r * 0.4, fx.y);
+          ctx.closePath(); ctx.fill();
+        } else if (fx.kind === 'callout') {
+          const rise = (1 - fx.life / fx.dur) * 24;
+          ctx.fillStyle = 'rgba(10,14,32,0.88)';
+          ctx.beginPath(); ctx.roundRect(W / 2 - 110, fx.y - rise - 15, 220, 30, 15); ctx.fill();
+          ctx.strokeStyle = fx.color; ctx.lineWidth = 1.8; ctx.stroke();
+          ctx.fillStyle = fx.color;
+          ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+          ctx.font = 'bold 14px system-ui, sans-serif';
+          ctx.fillText(fx.text, fx.x, fx.y - rise + 0.5);
         }
         ctx.restore();
       }
+      ctx.restore();
     }
 
     function loop(now) {
       raf = win.requestAnimationFrame(loop);
       const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
       last = now;
+      if (shakeT > 0) shakeT = Math.max(0, shakeT - dt);
       if (anim) {
         anim.t += dt;
         if (anim.t >= anim.dur) {
@@ -488,8 +613,10 @@ export default {
         }
       }
       for (let i = fxList.length - 1; i >= 0; i--) {
-        fxList[i].life -= dt;
-        if (fxList[i].life <= 0) fxList.splice(i, 1);
+        const fx = fxList[i];
+        fx.life -= dt;
+        if (fx.kind === 'shard') { fx.x += fx.vx * dt; fx.y += fx.vy * dt; fx.vy += 120 * dt; }
+        if (fx.life <= 0) fxList.splice(i, 1);
       }
       draw(now);
     }
@@ -548,7 +675,7 @@ export default {
     }, {signal: ac.signal});
 
     function reset(restore) {
-      anim = null; busy = false; dead = false; selected = -1; hintPair = null; fxList = []; dragStart = null;
+      anim = null; busy = false; dead = false; selected = -1; hintPair = null; fxList = []; dragStart = null; shakeT = 0; charge = 0;
       if (restore && saved && Array.isArray(saved.grid) && saved.grid.length === M3_SIZE * M3_SIZE && saved.movesLeft > 0) {
         grid = saved.grid.map(g => g ? {...g} : makeGem(0));
         level = Math.max(1, Number(saved.level) || 1);
@@ -556,9 +683,10 @@ export default {
         levelScore = Math.max(0, Number(saved.levelScore) || 0);
         goal = Math.max(300, Number(saved.goal) || goalFor(level));
         movesLeft = Math.max(1, Number(saved.movesLeft) || movesFor(level));
+        charge = Math.max(0, Math.min(99, Number(saved.charge) || 0));
       } else {
         grid = createMatch3Board(M3_SIZE, M3_KINDS);
-        level = 1; score = 0; levelScore = 0; goal = goalFor(1); movesLeft = movesFor(1);
+        level = 1; score = 0; levelScore = 0; goal = goalFor(1); movesLeft = movesFor(1); charge = 0;
       }
       api.score(score);
       syncHud('滑动或点选两颗相邻宝石交换');
@@ -571,7 +699,7 @@ export default {
 
     return {
       restart: () => reset(false),
-      state: () => ({grid, level, score, levelScore, goal, movesLeft}),
+      state: () => ({grid, level, score, levelScore, goal, movesLeft, charge}),
       dispose: () => { win.cancelAnimationFrame(raf); ac.abort(); },
     };
   },

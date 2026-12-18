@@ -5,7 +5,7 @@ const KEY = 'st-iphonie-games';
 const SAVE_PREFIX = 'st-iphonie-game:';
 /** Best scores and saved games, per browser (only a convenience: a private window keeps none).
  *  Each game's active board snapshot is stored under its own key (`st-iphonie-game:<id>`) so saving one move never
- *  re-serializes all 34 games into a single giant localStorage write. */
+ *  re-serializes all games into a single giant localStorage write. */
 export function store(win, report = () => {}) {
   // A storage that fails is told once (to the 日志), not on every move.
   let readFailed = false, writeFailed = false;
@@ -72,7 +72,9 @@ export function store(win, report = () => {}) {
       const all = read();
       return new Map(ids.map(id => {
         const meta = all[id];
-        return [id, {best: Number(meta?.best) || 0, saved: !!(meta?.has || meta?.saved)}];
+        const record = {best: Number(meta?.best) || 0, saved: !!(meta?.has || meta?.saved)};
+        if (Number.isFinite(meta?.lastPlayed)) record.lastPlayed = meta.lastPlayed;
+        return [id, record];
       }));
     },
     /** Keeps the score when it beats the best; true when it did. lower: smaller is better (times, moves). */
@@ -81,7 +83,12 @@ export function store(win, report = () => {}) {
       if (!(score > 0) || (was && (lower ? score >= was : score <= was))) return false;
       all[id] = {...all[id], best: score}; write(all); return true;
     },
-    played(id) { const all = read(); all[id] = {...all[id], plays: (Number(all[id]?.plays) || 0) + 1}; write(all); },
+    played(id, {resume = false} = {}) {
+      const all = read(), meta = {...all[id], lastPlayed: Date.now()};
+      if (!resume) meta.plays = (Number(meta.plays) || 0) + 1;
+      all[id] = meta;
+      write(all);
+    },
     /** The game left off (its state), to go on with next time; null when there is none. */
     saved: id => readSaved(id),
     keep(id, state, high = 0) {
@@ -233,3 +240,11 @@ export function loop(win, step) {
 export const rand = max => Math.floor(Math.random() * max);
 /** The list in a random order (a new list). */
 export function shuffle(list, random = rand) { const out = [...list]; for (let i = out.length - 1; i > 0; i--) { const j = random(i + 1); [out[i], out[j]] = [out[j], out[i]]; } return out; }
+/** Human-like irregular thinking pause (ms) for turn-based AI opponents: soft bell curve + occasional deeper-thought bump. */
+export function thinkDelay({fast = false, quick = false, hard = false, rand: r = Math.random} = {}) {
+  const u = (r() + r()) * 0.5;
+  if (quick) return Math.round(300 + u * 260);
+  const ponder = r() < 0.16 ? (fast ? 160 + r() * 220 : 240 + r() * 380) : 0;
+  if (fast) return Math.round((hard ? 420 : 340) + u * 480 + ponder);
+  return Math.round((hard ? 580 : 450) + u * 760 + ponder);
+}

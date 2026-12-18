@@ -135,7 +135,7 @@ function buildFruitSprites(doc, k, ratio) {
 }
 
 export default {
-  id: 'suika', name: '合成大西瓜', icon: 'melon', art: '🍉', accent: '#40a845', accentLight: '#c3f0a8', note: '两个一样的合成大的', live: true,
+  id: 'suika', name: '合成大西瓜', icon: 'melon', art: '🍉', accent: '#49bf58', accentLight: '#f2ffc4', note: '两个一样的合成大的', live: true,
   how: '左右拖动选位置，松手（或点一下）把水果扔下去；相同水果碰到会合成。每合成 3 次就能和下一个水果交换，别让水果堆过红线。',
   make({doc, win, host, api, saved}) {
     const w = Math.min(340, Math.max(240, host.clientWidth || 300)), h = Math.round(w * 1.35), k = w / 320, line = 70 * k;

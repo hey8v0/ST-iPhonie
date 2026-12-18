@@ -1244,7 +1244,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     if (!b || b.disabled) return;
     if (b.dataset.app) { run(() => open(b.dataset.app, undefined, b.closest('.island-card') || b.querySelector('.icon-tile') || b)); closeCard({now: true}); return; }
     if (b.dataset.openRole) { run(() => open('roles', b.dataset.openRole)); return; }
-    if (b.hasAttribute('data-slot')) { notify('这个位置留给以后的新 App'); return; }
+    if (b.matches('.app-icon[data-slot]')) { notify('这个位置留给以后的新 App'); return; }
     if (!b.dataset.system) return;
     run(() => {
       switch (b.dataset.system) {

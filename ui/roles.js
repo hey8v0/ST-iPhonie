@@ -343,7 +343,7 @@ export function rolesApp(ctx) {
           ${refField(r)}</div></details>
         <div class="savebar" data-engine="${r.engine}"><span class="save-state" data-save-state>草稿</span>${btn('audition', icon('play', true) + '试听', 'secondary')}${btn('save-role', '保存', 'primary')}</div>
         ${pending ? `<div class="actions" data-engine="${r.engine}">${btn('continue-role', '保存并继续朗读', 'primary')}</div>` : ''}
-        ${r.id ? `<div class="actions">${btn('delete-role', icon('trash') + '删除角色配音', 'text-button danger-text')}</div>` : ''}`);
+        ${r.id ? `<div class="actions">${(() => { const sp = space(); const boundHere = !!(sp.key && Array.isArray(r.cards) && r.cards.some(k => k === sp.key || String(k).startsWith(sp.key + '#'))); return boundHere && api.untagRoleCard ? btn('untag-role-card', icon('close') + '从当前卡移出', 'text-button') : ''; })()}${btn('delete-role', icon('trash') + '删除角色配音', 'text-button danger-text')}</div>` : ''}`);
     lockSliders(v.root, ctx.win);
   }
 
@@ -1158,6 +1158,17 @@ export function rolesApp(ctx) {
         api.audition(current, draft.text.trim() || draft.emotion.trim() ? {text: draft.text, emotion: draft.emotion} : undefined);
         break;
       }
+      case 'untag-role-card':
+        if (current?.id && await ctx.confirm(`把「${current.name}」从当前卡移出？`, '仅移出当前卡片的出图和联动名单，角色配音与外貌资料本身会保留。')) {
+          const updated = api.untagRoleCard?.(current.id);
+          if (updated) {
+            current = updated;
+            drafts.delete(current.id);
+            render();
+            ctx.notify(`已将「${current.name}」移出当前卡名单`);
+          }
+        }
+        break;
       case 'delete-role':
         if (await ctx.confirm('删除角色配音？', '其他角色的音色和预设会保留。')) {
           api.deleteRoute(current.id);

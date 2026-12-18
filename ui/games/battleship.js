@@ -1,6 +1,8 @@
 // 经典海战 (Battleship vs AI): 8×8 fleet deployment + Hunt-and-Target tactical AI.
 // Place 5 ships (or random deploy), then fire on enemy radar to sink all 5 enemy vessels first.
 
+import {thinkDelay} from './kit.js';
+
 export const BS_SIZE = 8;
 export const FLEET_SPEC = Object.freeze([
   {id: 'cv', name: '航母', len: 4},
@@ -140,7 +142,7 @@ export function chooseAiShot(shots, playerShips, size = BS_SIZE, rng = Math.rand
 
 export default {
   id: 'battleship', name: '经典海战', icon: 'compass', art: '🚢',
-  accent: '#1864ab', accentLight: '#74c0fc',
+  accent: '#367ce0', accentLight: '#d4f1ff',
   note: '排兵布阵，雷达盲打沉敌舰',
   how: '先在 8×8 海域排好 5 艘战舰（可点船改位置或一键随机），开战后点击敌方雷达开炮，率先击沉对方全部 5 艘战舰即胜！',
   make({doc, win, host, api, saved}) {
@@ -152,7 +154,7 @@ export default {
     let playerShips = [], enemyShips = [];
     let playerShots = {}, enemyShots = {};
     let selectedShipId = 'cv', horiz = true, busy = false, timer = 0;
-    let lastPlayerShot = -1, lastEnemyShot = -1;
+    let lastPlayerShot = -1, lastEnemyShot = -1, sonarLeft = 1, sonarArmed = false, sonarCells = [];
     let banner = '点选战舰并轻点海域布阵，或直接随机布阵开战';
 
     const aliveCount = (ships, shots) => ships.filter(s => !isShipSunk(s, shots)).length;
@@ -221,8 +223,11 @@ export default {
       enemyShots = {};
       lastPlayerShot = -1;
       lastEnemyShot = -1;
+      sonarLeft = 1;
+      sonarArmed = false;
+      sonarCells = [];
       busy = false;
-      banner = '雷达就绪！点击敌方海域开炮';
+      banner = '雷达就绪！点击敌方海域开炮（含 1 次声呐侦察）';
       api.sound('radar');
       api.score(0);
       render();
@@ -247,7 +252,23 @@ export default {
     }
 
     function fireAt(cell) {
-      if (phase !== 'battle' || busy || playerShots[cell]) return;
+      if (phase !== 'battle' || busy) return;
+      if (sonarArmed && sonarLeft > 0) {
+        sonarArmed = false;
+        sonarLeft--;
+        const r = Math.min(BS_SIZE - 2, Math.floor(cell / BS_SIZE));
+        const c = Math.min(BS_SIZE - 2, cell % BS_SIZE);
+        sonarCells = [r * BS_SIZE + c, r * BS_SIZE + c + 1, (r + 1) * BS_SIZE + c, (r + 1) * BS_SIZE + c + 1];
+        const enemySet = new Set(enemyShips.flatMap(s => s.cells));
+        const found = sonarCells.filter(idx => enemySet.has(idx)).length;
+        api.sound('radar');
+        banner = found > 0 ? `声呐侦察回波：该 2×2 海域内发现 ${found} 格敌舰信号！请开炮` : '声呐侦察：该 2×2 海域内风平浪静，请开炮';
+        render();
+        api.save();
+        return;
+      }
+      if (playerShots[cell]) return;
+      sonarCells = [];
       const target = shipAt(enemyShips, cell);
       playerShots[cell] = target ? 'hit' : 'miss';
       lastPlayerShot = cell;
@@ -293,7 +314,14 @@ export default {
         }
         render();
         api.save();
-      }, 300);
+      }, thinkDelay({fast: true}));
+    }
+
+    function hullClasses(ship, cellIdx) {
+      if (!ship) return '';
+      const pos = ship.cells.indexOf(cellIdx);
+      const part = pos === 0 ? 'is-bow' : pos === ship.cells.length - 1 ? 'is-stern' : 'is-mid';
+      return ` is-ship ${ship.horiz ? 'is-horiz' : 'is-vert'} ${part}`;
     }
 
     function render() {
@@ -303,7 +331,7 @@ export default {
         const cells = Array.from({length: BS_SIZE * BS_SIZE}, (_, i) => {
           const s = shipMap.get(i);
           const sel = s && s.id === selectedShipId;
-          return `<button type="button" class="bs-cell${s ? ' is-ship' : ''}${sel ? ' is-sel' : ''}" data-setup="${i}" aria-label="${s ? s.name : '海域格'}"></button>`;
+          return `<button type="button" class="bs-cell${hullClasses(s, i)}${sel ? ' is-sel' : ''}" data-setup="${i}" aria-label="${s ? s.name : '海域格'}"></button>`;
         }).join('');
         const picker = FLEET_SPEC.map(s => `<button type="button" class="bs-ship-chip${s.id === selectedShipId ? ' is-sel' : ''}" data-pick="${s.id}">${s.name}<b>${s.len}</b></button>`).join('');
         root.innerHTML = `<div class="bs-banner">${banner}</div>
@@ -320,26 +348,29 @@ export default {
       const enemyAlive = aliveCount(enemyShips, playerShots);
       const myAlive = aliveCount(playerShips, enemyShots);
       const shots = shotCount(playerShots);
-      const sunkEnemySet = new Set();
-      for (const s of enemyShips) if (isShipSunk(s, playerShots)) for (const c of s.cells) sunkEnemySet.add(c);
-      const enemyReveal = phase === 'over' ? new Set(enemyShips.flatMap(s => s.cells)) : null;
+      const sunkEnemyMap = new Map();
+      for (const s of enemyShips) if (isShipSunk(s, playerShots)) for (const c of s.cells) sunkEnemyMap.set(c, s);
+      const enemyReveal = phase === 'over' ? new Map(enemyShips.flatMap(s => s.cells.map(c => [c, s]))) : null;
 
+      const sonarSet = new Set(sonarCells);
       const enemyCells = Array.from({length: BS_SIZE * BS_SIZE}, (_, i) => {
         const st = playerShots[i] || '';
-        const sunk = sunkEnemySet.has(i);
-        const reveal = !st && enemyReveal?.has(i);
+        const sunkShip = sunkEnemyMap.get(i);
+        const revShip = !st ? enemyReveal?.get(i) : null;
         const last = i === lastPlayerShot;
-        return `<button type="button" class="bs-cell${st ? ` is-${st}` : ''}${sunk ? ' is-sunk' : ''}${reveal ? ' is-reveal' : ''}${last ? ' is-last' : ''}" data-fire="${i}"${st || phase !== 'battle' ? ' disabled' : ''} aria-label="敌方海域 ${i + 1}"></button>`;
+        const ping = sonarSet.has(i);
+        return `<button type="button" class="bs-cell${st ? ` is-${st}` : ''}${sunkShip ? `${hullClasses(sunkShip, i)} is-sunk` : ''}${revShip ? `${hullClasses(revShip, i)} is-reveal` : ''}${ping ? ' is-sonar' : ''}${last ? ' is-last' : ''}" data-fire="${i}"${(!sonarArmed && st) || phase !== 'battle' ? ' disabled' : ''} aria-label="敌方海域 ${i + 1}"></button>`;
       }).join('');
 
-      const myShipSet = new Set(playerShips.flatMap(s => s.cells));
+      const myShipMap = new Map();
+      for (const s of playerShips) for (const c of s.cells) myShipMap.set(c, s);
       const mySunkSet = new Set();
       for (const s of playerShips) if (isShipSunk(s, enemyShots)) for (const c of s.cells) mySunkSet.add(c);
       const miniCells = Array.from({length: BS_SIZE * BS_SIZE}, (_, i) => {
         const st = enemyShots[i] || '';
-        const has = myShipSet.has(i);
+        const ship = myShipMap.get(i);
         const sunk = mySunkSet.has(i);
-        return `<i class="bs-mini-cell${has ? ' is-ship' : ''}${st ? ` is-${st}` : ''}${sunk ? ' is-sunk' : ''}${i === lastEnemyShot ? ' is-last' : ''}"></i>`;
+        return `<i class="bs-mini-cell${hullClasses(ship, i)}${st ? ` is-${st}` : ''}${sunk ? ' is-sunk' : ''}${i === lastEnemyShot ? ' is-last' : ''}"></i>`;
       }).join('');
 
       const enemyTags = enemyShips.map(s => {
@@ -350,7 +381,7 @@ export default {
       root.innerHTML = `<div class="bs-hud">
           <span class="bs-pill">敌舰余 <b>${enemyAlive}/5</b></span>
           <span class="bs-pill">炮弹 <b>${shots}</b></span>
-          <span class="bs-pill">我舰余 <b>${myAlive}/5</b></span>
+          <button type="button" class="chip-button bs-sonar-btn${sonarArmed ? ' is-armed' : ''}" data-act="sonar"${phase !== 'battle' || busy || sonarLeft <= 0 ? ' disabled' : ''}>${sonarArmed ? '点海域扫描' : `声呐 ×${sonarLeft}`}</button>
         </div>
         <div class="bs-banner">${banner}</div>
         <div class="bs-grid is-radar" style="--bs-n:${BS_SIZE}" role="grid" aria-label="敌方雷达海域">${enemyCells}</div>
@@ -389,6 +420,12 @@ export default {
         render();
         api.save();
       } else if (act === 'start') startBattle();
+      else if (act === 'sonar' && phase === 'battle' && !busy && sonarLeft > 0) {
+        sonarArmed = !sonarArmed;
+        api.sound('radar');
+        banner = sonarArmed ? '声呐已就绪！点击敌方任意海域扫描 2×2 区域（不耗回合）' : '已取消声呐，点击海域开炮';
+        render();
+      }
     });
 
     function reset(restore) {
@@ -403,6 +440,8 @@ export default {
         horiz = saved.horiz !== false;
         lastPlayerShot = Number.isInteger(saved.lastPlayerShot) ? saved.lastPlayerShot : -1;
         lastEnemyShot = Number.isInteger(saved.lastEnemyShot) ? saved.lastEnemyShot : -1;
+        sonarLeft = Number.isInteger(saved.sonarLeft) ? saved.sonarLeft : 1;
+        sonarArmed = false; sonarCells = [];
         banner = saved.banner || (phase === 'battle' ? '继续指挥作战！' : '调整布阵或点击开战');
       } else {
         phase = 'setup';
@@ -414,6 +453,7 @@ export default {
         horiz = true;
         lastPlayerShot = -1;
         lastEnemyShot = -1;
+        sonarLeft = 1; sonarArmed = false; sonarCells = [];
         banner = '点选战舰并轻点海域布阵，或直接随机布阵开战';
       }
       api.score(phase === 'battle' ? currentScore(false) : 0);
@@ -424,7 +464,7 @@ export default {
     reset(true);
     return {
       restart: () => reset(false),
-      state: () => ({phase, playerShips, enemyShips, playerShots, enemyShots, selectedShipId, horiz, lastPlayerShot, lastEnemyShot, banner}),
+      state: () => ({phase, playerShips, enemyShips, playerShots, enemyShots, selectedShipId, horiz, lastPlayerShot, lastEnemyShot, sonarLeft, banner}),
       dispose: () => win.clearTimeout(timer),
     };
   },

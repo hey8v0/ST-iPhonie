@@ -41,30 +41,55 @@ import ballz from './games/ballz.js';
 import match3 from './games/match3.js';
 import battleship from './games/battleship.js';
 
-// Featured arcade, roguelike, strategy & puzzle games first; ordered across the 2-column grid so adjacent cards stay >=75deg apart in hue.
+import orchard from './games/orchard.js';
+import liars from './games/liars.js';
+import pocket from './games/pocket.js';
+import auction from './games/auction.js';
+import doudizhu from './games/doudizhu.js';
+import tablemj from './games/tablemj.js';
+import squad from './games/squad.js';
+import outpost from './games/outpost.js';
+import tides from './games/tides.js';
+import nighttown from './games/nighttown.js';
+import fuse from './games/fuse.js';
+import railmap from './games/railmap.js';
+
+// Featured arcade, roguelike, strategy & puzzle games first; ordered across the 2-column grid so adjacent cards stay >=62deg apart in hue across all, solo, and versus tabs.
 export const GAMES = [
   minecart, scoundrel,
   balatro, sudoku,
   survivor, ballz,
   match3, flow,
-  battleship, g2048,
-  stack3, hop,
-  memory, nonogram,
-  mines, infinitettt,
-  reversi, xiangqi,
-  ultimatettt, water,
-  blackjack, connect4,
-  jelly, bubble,
-  solitaire, chess,
-  mahjong, blockblast,
-  snake, gomoku,
-  tower, tetris,
-  slide, suika,
+  battleship, mines,
+  orchard, blackjack,
+  reversi, tides,
+  connect4, tablemj,
+  liars, auction,
+  doudizhu, hop,
+  nighttown, railmap,
+  outpost, jelly,
+  blockblast, solitaire,
+  memory, fuse,
+  pocket, gomoku,
+  ultimatettt, squad,
+  water, suika,
+  tower, slide,
+  stack3, chess,
+  g2048, bubble,
+  nonogram, mahjong,
+  xiangqi, infinitettt,
+  tetris, snake,
 ];
+const filters = {all: '全部', recent: '最近', solo: '单人', versus: '人机'};
+const versus = new Set([
+  battleship, liars, pocket, auction, doudizhu, tablemj, squad, tides, nighttown, fuse,
+  infinitettt, reversi, xiangqi, ultimatettt, blackjack, connect4, chess, gomoku,
+]);
 const scoreText = (game, n) => game.unit === '秒' ? `${n} 秒` : game.unit === '步' ? `${n} 步` : String(n);
 
 export function gamesApp(ctx) {
   const v = createView(ctx, 'games'), best = store(ctx.win, detail => ctx.api.reportDiagnostic?.('小游戏', detail, 'warn')), keys = new ctx.win.AbortController(), sounds = gameSounds(ctx.win);
+  let category = 'all';
   let pendingBest = 0, suspended = false;
   let game = null, play = null, paused = false, persistTimer = 0;
   let scoreEl = null, bestEl = null, overEl = null, lastScoreText = '', lastBestText = '';
@@ -72,12 +97,22 @@ export function gamesApp(ctx) {
 
   function renderList() {
     const records = best.summary(GAMES.map(g => g.id));
+    const lastPlayed = g => records.get(g.id).lastPlayed || 0;
+    let visible = GAMES;
+    if (category === 'recent') {
+      visible = GAMES.filter(lastPlayed).sort((a, b) => lastPlayed(b) - lastPlayed(a)).slice(0, 12);
+    } else if (category !== 'all') {
+      visible = GAMES.filter(g => versus.has(g) === (category === 'versus'));
+    }
+    const tabs = Object.entries(filters).map(([id, title]) =>
+      `<button type="button" data-game-filter="${id}" aria-pressed="${category === id}">${title}</button>`).join('');
     v.draw(heading('小游戏', '', 'Arcade')
-      + `<div class="game-list">${GAMES.map(g => {
+      + `<div class="segmented" role="group" aria-label="游戏分类">${tabs}</div>`
+      + `<div class="game-list">${visible.map(g => {
         const b = records.get(g.id).best;
         return `<button type="button" class="game-card" data-game="${g.id}" style="--game-accent:${g.accent};--game-accent-light:${g.accentLight}"><span class="game-icon" aria-hidden="true">${icon(g.icon)}<span class="game-art">${esc(g.art)}</span></span><strong>${esc(g.name)}</strong><small>${b ? `${g.lower ? '最好' : '最高'} ${esc(scoreText(g, b))}` : esc(g.note)}</small></button>`;
       }).join('')}</div>`
-      + '<p class="hint game-foot">最高分记在这个浏览器里。</p>');
+      + `<p class="hint game-foot">${visible.length ? '最高分记在这个浏览器里。' : '还没有最近玩过的游戏，去「全部」挑一款吧。'}</p>`);
   }
   function bar() {
     const b = best.best(game.id);
@@ -107,7 +142,7 @@ export function gamesApp(ctx) {
     lastBestText = bestEl ? bestEl.textContent : '';
     paused = suspended = false;
     let recordBefore = best.best(game.id);
-    if (!saved) best.played(game.id);
+    best.played(game.id, {resume: !!saved});
     play = game.make({doc: ctx.doc, win: ctx.win, host, saved, api: {
       /** A sound of the game (ui/games/sound.js), when sound is on. */
       sound: (name, options) => sounds.play(name, options),
@@ -161,6 +196,13 @@ export function gamesApp(ctx) {
   }
 
   v.root.addEventListener('pointerdown', () => sounds.unlock(), {signal: keys.signal});
+  v.on('click', '[data-game-filter]', el => {
+    if (category === el.dataset.gameFilter) return;
+    const focus = el.matches(':focus-visible');
+    category = el.dataset.gameFilter;
+    renderList();
+    if (focus) v.root.querySelector('[data-game-filter][aria-pressed=true]')?.focus({preventScroll: true});
+  });
   v.on('click', '[data-game]', el => open(el.dataset.game));
   v.on('click', '[data-action=game-pause]', () => {
     if (game?.live && !paused && play?.pause?.() !== false) { paused = true; showPause(); persist(); }

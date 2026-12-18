@@ -1,6 +1,6 @@
 // 五子棋: you (black) against the phone (white); five in a row wins. The phone weighs every free point near the stones
 // by the lines it would make for itself and the ones it would break for you. The best is the fewest moves to a win.
-import {canvas, color} from './kit.js';
+import {canvas, color, thinkDelay} from './kit.js';
 
 const N = 15, DIRS = [[1, 0], [0, 1], [1, 1], [1, -1]];
 const at = (b, x, y) => x < 0 || y < 0 || x >= N || y >= N ? -1 : b[y][x];
@@ -47,7 +47,7 @@ export function bestMove(b, who) {
 }
 
 export default {
-  id: 'gomoku', name: '五子棋', icon: 'board', art: '⚫', accent: '#b9844a', accentLight: '#f3d9a4', note: '和手机下一盘', unit: '步', lower: true,
+  id: 'gomoku', name: '五子棋', icon: 'board', art: '⚫', accent: '#cc964e', accentLight: '#fff2c9', note: '和手机下一盘', unit: '步', lower: true,
   how: '你执黑先下，点交叉点落子；先连成五个的赢。最好成绩是用最少的步数赢。',
   make({doc, win, host, api, saved}) {
     const size = Math.min(340, Math.max(240, host.clientWidth || 300)), gap = size / N;
@@ -84,7 +84,7 @@ export default {
         place(m[0], m[1], 2); api.sound?.('place'); draw();
         if (five(b, m[0], m[1])) { over = true; say('手机赢了'); api.over({text: '手机连成了五个，再来一局？'}); return; }
         say('轮到你（黑）');
-      }, 260);
+      }, thinkDelay({quick: moves.length < 2}));
     }
     function tap(e) {
       if (over || thinking) return;

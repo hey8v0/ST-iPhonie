@@ -546,14 +546,20 @@ export function castList(settings, only = null) {
  * now. Every registered role across all cards made a long list to pick from. null (everyone) when there is no card
  * and nobody speaks. space: the card open now ({key, members}); speakers: names from the recent story.
  */
-export function drawCast(settings, space, speakers = []) {
+export function drawCast(settings, space, speakers = [], {strict = false} = {}) {
   const names = new Set((speakers || []).map(n => String(n).trim()).filter(Boolean));
+  if (space?.pending) return strict ? [...names] : null;
   if (space?.key) {
     for (const n of space.members || []) names.add(String(n));
-    for (const r of settings.routes || []) if (Array.isArray(r.cards) && r.cards.includes(space.key)) names.add(r.name);
+    for (const r of settings.routes || []) {
+      if (Array.isArray(r.cards) && (r.cards.includes(space.key) || (!!space.first && space.card && r.cards.includes(space.card)))) {
+        names.add(r.name);
+      }
+    }
   }
-  return names.size || space?.key ? [...names] : null;
+  return names.size || space?.key || strict ? [...names] : null;
 }
+const CAST_NO_CAMEO = '以上角色名单仅用于给本段正文已自然出场的角色核对外貌与性别，严禁把未在本卡或当前剧情出场的名单角色凭空拉进正文或群聊客串。';
 function ruleText(settings, p, format, contract, only = null) {
   const count = countOf(p), list = castList(settings, only);
   const fill = t => t.replaceAll('{{出图格式}}', format).replaceAll('{{角色列表}}', list).replaceAll('{{出图数量}}', String(count));
@@ -561,7 +567,8 @@ function ruleText(settings, p, format, contract, only = null) {
   const budget = budgetText(settings, only);
   const gpt = engine === 'gpt' ? '把场景、画风和外貌写成可独立生图的描述。不要写「按参考图」「见附图」「照着图 1」等指令。实际参考图由插件在出图时附上。' : '';
   const appearance = storyAppearanceRule(settings.routes, only);
-  return {entries, fill, tail: [fill(contract(count, settings.promptRules)), budget, gpt, appearance].filter(Boolean).join('\n\n')};
+  const noCameo = Array.isArray(only) && !list.startsWith('（') ? CAST_NO_CAMEO : '';
+  return {entries, fill, tail: [fill(contract(count, settings.promptRules)), noCameo, budget, gpt, appearance].filter(Boolean).join('\n\n')};
 }
 /**
  * What the 助手 needs to write pictures the way this plugin draws them: the engine and 画风 in use, the user's own

@@ -2,6 +2,8 @@
 // Playing in cell `c` of a sub-board forces the opponent into sub-board `c`. If that sub-board is already
 // won or full, the opponent may play in ANY open sub-board. Win 3 sub-boards in a row to win the match!
 
+import {thinkDelay} from './kit.js';
+
 const LINES = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
 
 /** Returns 1 or 2 if someone has 3 in a row, 'D' if full draw, or 0 if still open. */
@@ -113,7 +115,7 @@ export function bestMove(g, hard = true) {
 
 export default {
   id: 'ultimatettt', name: '终极井字棋', icon: 'grid', art: '⭕',
-  accent: '#ae3ec9', accentLight: '#eebefa', note: '九宫套九宫烧脑对决', unit: '步', lower: true,
+  accent: '#b954de', accentLight: '#ffe2f0', note: '九宫套九宫烧脑对决', unit: '步', lower: true,
   how: '你执 ✕ 先手。你在小九宫格里落子的位置，会决定对手下一步必须进入的大九宫格！高亮发光的小格就是当前必须落的区域；先在大九宫连成三格者胜。',
   make({doc, win, host, api, saved}) {
     const root = doc.createElement('div');
@@ -153,7 +155,7 @@ export default {
         g = applyMove(g, m.b, m.c);
         api.sound?.(g.macro[m.b] && !prevMacro ? 'combo' : 'stone', {step: 3});
         if (!checkEnd()) { render(); api.save?.(); }
-      }, 320);
+      }, thinkDelay({fast: true, hard, quick: g.moves < 2}));
     }
 
     function playAt(b, c) {

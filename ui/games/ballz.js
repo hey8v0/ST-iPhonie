@@ -1,11 +1,11 @@
-// 弹球破砖肉鸽 (Ballz): aim & fire growing streams of bouncing balls to shatter numbered bricks before they reach the floor.
+// 弹球破砖肉鸽 (Ballz): aim & fire growing streams of bouncing balls with bevel bricks, laser bonus orbs & fast-forward!
 
 import {canvas} from './kit.js';
 
 export const BZ_COLS = 7;
 export const BZ_ROWS = 8;
 
-/** Generates one new top row of numbered bricks + a guaranteed +1 ball pickup. */
+/** Generates one new top row of numbered bricks + a guaranteed +1 ball pickup + occasional laser orb. */
 export function generateBallzRow(round, cols = BZ_COLS, rng = Math.random) {
   const row = [];
   const pickupCol = Math.floor(rng() * cols);
@@ -19,13 +19,19 @@ export function generateBallzRow(round, cols = BZ_COLS, rng = Math.random) {
     [slots[i], slots[j]] = [slots[j], slots[i]];
   }
   const brickCols = new Set(slots.slice(0, wanted));
+  const spareCols = slots.slice(wanted);
+  const laserCol = round >= 3 && spareCols.length && rng() < 0.34 ? spareCols[0] : -1;
+  const laserKind = rng() < 0.5 ? 'laser-h' : 'laser-v';
+
   for (let c = 0; c < cols; c++) {
     if (c === pickupCol) {
       row.push({kind: 'plus', col: c, row: 0});
+    } else if (c === laserCol) {
+      row.push({kind: laserKind, col: c, row: 0, used: false});
     } else if (brickCols.has(c)) {
       const elite = round >= 4 && rng() < 0.16;
       const hp = elite ? round * 2 : round;
-      row.push({kind: 'brick', col: c, row: 0, hp, maxHp: hp, hit: 0});
+      row.push({kind: 'brick', col: c, row: 0, hp, maxHp: hp, elite, hit: 0});
     }
   }
   return row;
@@ -60,10 +66,10 @@ function brickColor(hp) {
 }
 
 export default {
-  id: 'ballz', name: '弹球破砖', icon: 'breakout', art: '🎱',
-  accent: '#e8590c', accentLight: '#ffc078', live: true,
-  note: '瞄准反弹，几十颗弹球轰碎砖墙',
-  how: '按住画布瞄准反射虚线、松手连发弹球轰碎数字砖块；吃掉绿色 +1 球越滚越多，砖块压到底线就结束！',
+  id: 'ballz', name: '弹球破砖', icon: 'breakout', art: '🎯',
+  accent: '#f77034', accentLight: '#fff0ba', live: true,
+  note: '反弹连发 + 激光球轰碎砖墙',
+  how: '按住画布瞄准反射虚线、松手连发弹球轰碎数字砖块；吃掉绿色 +1 球越滚越多，碰触青紫激光球触发整行/整列激光扫射！',
   make({doc, win, host, api, saved}) {
     const wrap = doc.createElement('div');
     wrap.className = 'bz-wrap';
@@ -84,10 +90,10 @@ export default {
 
     const ac = new win.AbortController();
     let raf = 0, last = 0, paused = false, dead = false;
-    let round = 1, ballCount = 1, bonusBalls = 0, score = 0, volleyHits = 0;
+    let round = 1, ballCount = 1, bonusBalls = 0, score = 0, volleyHits = 0, volleyTime = 0;
     let launchX = W / 2, nextLaunchX = null;
     let shooting = false, toFire = 0, fireTimer = 0, fireDir = {vx: 0, vy: -1};
-    let bricks = [], pickups = [], balls = [], sparks = [];
+    let bricks = [], pickups = [], balls = [], sparks = [], beams = [];
     let aiming = false, aimId = null, aimDir = {vx: 0, vy: -1};
 
     function syncHud() {
@@ -99,7 +105,7 @@ export default {
     function spawnNewRow() {
       for (const b of bricks) b.row++;
       for (const p of pickups) p.row++;
-      pickups = pickups.filter(p => p.row < BZ_ROWS - 1);
+      pickups = pickups.filter(p => p.row < BZ_ROWS - 1 && !p.used);
       const added = generateBallzRow(round);
       for (const item of added) {
         if (item.kind === 'brick') bricks.push(item);
@@ -118,6 +124,7 @@ export default {
     function finishVolley() {
       shooting = false;
       toFire = 0;
+      volleyTime = 0;
       balls = [];
       if (nextLaunchX != null) launchX = Math.max(16, Math.min(W - 16, nextLaunchX));
       nextLaunchX = null;
@@ -129,11 +136,11 @@ export default {
       if (!dead) api.save();
     }
 
-    function addSpark(x, y, col) {
-      if (sparks.length > 60) return;
-      for (let i = 0; i < 5; i++) {
-        const a = Math.random() * Math.PI * 2, sp = 40 + Math.random() * 90;
-        sparks.push({x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.25, col});
+    function addSpark(x, y, col, n = 6) {
+      if (sparks.length > 72) return;
+      for (let i = 0; i < n; i++) {
+        const a = Math.random() * Math.PI * 2, sp = 45 + Math.random() * 95;
+        sparks.push({x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.28, col});
       }
     }
 
@@ -146,9 +153,33 @@ export default {
       };
     }
 
+    function triggerLaser(pk) {
+      pk.used = true;
+      pk.cd = 0.08;
+      const horiz = pk.kind === 'laser-h';
+      beams.push({horiz, row: pk.row, col: pk.col, life: 0.16, color: horiz ? '#66d9e8' : '#da77f2'});
+      for (let j = bricks.length - 1; j >= 0; j--) {
+        const br = bricks[j];
+        if ((horiz && br.row === pk.row) || (!horiz && br.col === pk.col)) {
+          br.hp--;
+          br.hit = 0.1;
+          score++;
+          if (br.hp <= 0) {
+            const r = brickRect(br);
+            addSpark(r.x + r.w / 2, r.y + r.h / 2, brickColor(br.maxHp), 7);
+            bricks.splice(j, 1);
+          }
+        }
+      }
+      api.score(score);
+      api.sound('stripe');
+    }
+
     function step(dt) {
       if (paused || dead) return;
       for (const b of bricks) if (b.hit > 0) b.hit = Math.max(0, b.hit - dt);
+      for (const pk of pickups) if (pk.cd > 0) pk.cd = Math.max(0, pk.cd - dt);
+      for (let i = beams.length - 1; i >= 0; i--) { beams[i].life -= dt; if (beams[i].life <= 0) beams.splice(i, 1); }
       for (let i = sparks.length - 1; i >= 0; i--) {
         const p = sparks[i];
         p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt;
@@ -156,9 +187,12 @@ export default {
       }
 
       if (!shooting) return;
+      volleyTime += dt;
+      const speedMult = volleyTime > 5 ? 1.85 : 1;
+      const effDt = dt * speedMult;
 
       if (toFire > 0) {
-        fireTimer -= dt;
+        fireTimer -= effDt;
         while (toFire > 0 && fireTimer <= 0) {
           toFire--;
           fireTimer += 0.048;
@@ -166,8 +200,7 @@ export default {
         }
       }
 
-      // Sub-step physics (3 steps per frame) to prevent fast-ball tunneling through thin bricks
-      const sub = 3, h = dt / sub;
+      const sub = speedMult > 1 ? 5 : 3, h = effDt / sub;
       for (let s = 0; s < sub; s++) {
         for (let i = balls.length - 1; i >= 0; i--) {
           const ball = balls[i];
@@ -178,23 +211,26 @@ export default {
           else if (ball.x > W - BALL_R - 2) { ball.x = W - BALL_R - 2; ball.vx = -Math.abs(ball.vx); api.sound('bounce'); }
           if (ball.y < TOP_Y + BALL_R) { ball.y = TOP_Y + BALL_R; ball.vy = Math.abs(ball.vy); api.sound('bounce'); }
 
-          // Floor return
           if (ball.y >= FLOOR_Y - BALL_R && ball.vy > 0) {
             if (nextLaunchX == null) nextLaunchX = ball.x;
             balls.splice(i, 1);
             continue;
           }
 
-          // Pickup +1 ball check
+          // Pickups (+1 Ball & Laser Orbs)
           for (let p = pickups.length - 1; p >= 0; p--) {
             const pk = pickups[p];
             const px = PAD + (pk.col + 0.5) * CELL_W;
             const py = TOP_Y + (pk.row + 0.5) * CELL_H;
-            if (Math.hypot(ball.x - px, ball.y - py) < BALL_R + 9) {
-              pickups.splice(p, 1);
-              bonusBalls++;
-              api.sound('plusBall');
-              addSpark(px, py, '#51cf66');
+            if (Math.hypot(ball.x - px, ball.y - py) < BALL_R + 9.5) {
+              if (pk.kind === 'plus') {
+                pickups.splice(p, 1);
+                bonusBalls++;
+                api.sound('plusBall');
+                addSpark(px, py, '#51cf66', 7);
+              } else if (!(pk.cd > 0)) {
+                triggerLaser(pk);
+              }
             }
           }
 
@@ -210,14 +246,13 @@ export default {
               } else {
                 ball.vy = dy >= 0 ? Math.abs(ball.vy) : -Math.abs(ball.vy);
               }
-              // Gentle vertical nudge so balls never bounce forever near horizontal
               if (Math.abs(ball.vy) < 40) ball.vy = (ball.vy >= 0 ? 1 : -1) * 55;
               br.hp--;
-              br.hit = 0.1;
+              br.hit = 0.12;
               score++;
               api.score(score);
               if (br.hp <= 0) {
-                addSpark(r.x + r.w / 2, r.y + r.h / 2, brickColor(br.maxHp));
+                addSpark(r.x + r.w / 2, r.y + r.h / 2, brickColor(br.maxHp), 8);
                 bricks.splice(j, 1);
                 api.sound('brickBreak');
               } else {
@@ -236,13 +271,13 @@ export default {
       let x = launchX, y = FLOOR_Y - BALL_R;
       let vx = aimDir.vx, vy = aimDir.vy;
       ctx.save();
-      ctx.strokeStyle = 'rgba(255,255,255,0.75)';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([5, 6]);
+      ctx.strokeStyle = 'rgba(255,232,128,0.85)';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([5, 5]);
       ctx.beginPath();
       ctx.moveTo(x, y);
       let bounces = 0;
-      for (let stepIdx = 0; stepIdx < 48; stepIdx++) {
+      for (let stepIdx = 0; stepIdx < 54; stepIdx++) {
         x += vx * 8;
         y += vy * 8;
         if (x < BALL_R + 2) { x = BALL_R + 2; vx = Math.abs(vx); bounces++; }
@@ -256,57 +291,103 @@ export default {
         })) break;
       }
       ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#ffe066';
+      ctx.beginPath(); ctx.arc(x, y, 3.8, 0, Math.PI * 2); ctx.fill();
       ctx.restore();
     }
 
-    function draw() {
+    function draw(now) {
       if (!ctx) return;
-      ctx.fillStyle = '#141724';
+      const bg = ctx.createLinearGradient(0, 0, 0, H);
+      bg.addColorStop(0, '#121626'); bg.addColorStop(1, '#1a1f36');
+      ctx.fillStyle = bg;
       ctx.fillRect(0, 0, W, H);
 
-      // Top bar & danger line
+      // Top bar & fast-forward indicator
       ctx.strokeStyle = 'rgba(255,255,255,0.12)';
       ctx.lineWidth = 1;
       ctx.beginPath(); ctx.moveTo(0, TOP_Y); ctx.lineTo(W, TOP_Y); ctx.stroke();
-      ctx.strokeStyle = 'rgba(250,82,82,0.38)';
+      if (shooting && volleyTime > 5) {
+        ctx.fillStyle = '#ffd43b';
+        ctx.font = 'bold 11px system-ui, sans-serif';
+        ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+        ctx.fillText('⚡ 2× 加速中', W - 8, 13);
+      }
+      ctx.strokeStyle = 'rgba(250,82,82,0.42)';
       ctx.setLineDash([4, 4]);
       ctx.beginPath(); ctx.moveTo(PAD, TOP_Y + (BZ_ROWS - 1) * CELL_H); ctx.lineTo(W - PAD, TOP_Y + (BZ_ROWS - 1) * CELL_H); ctx.stroke();
       ctx.setLineDash([]);
 
-      // Bricks
+      // Laser beams
+      for (const bm of beams) {
+        ctx.save();
+        ctx.globalAlpha = Math.min(1, bm.life * 7);
+        ctx.fillStyle = bm.color;
+        if (bm.horiz) ctx.fillRect(PAD, TOP_Y + (bm.row + 0.34) * CELL_H, W - PAD * 2, CELL_H * 0.32);
+        else ctx.fillRect(PAD + (bm.col + 0.34) * CELL_W, TOP_Y, CELL_W * 0.32, FLOOR_Y - TOP_Y);
+        ctx.restore();
+      }
+
+      // Beveled bricks with hit-squash & damage cracks!
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.font = 'bold 13px system-ui, sans-serif';
       for (const b of bricks) {
         const r = brickRect(b);
-        ctx.fillStyle = b.hit > 0 ? '#ffffff' : brickColor(b.hp);
+        const sq = b.hit > 0 ? 1.5 : 0;
+        const bx = r.x + sq, by = r.y + sq, bw = r.w - sq * 2, bh = r.h - sq * 2;
+        const base = b.hit > 0 ? '#ffffff' : brickColor(b.hp);
+        ctx.fillStyle = base;
         ctx.beginPath();
-        ctx.roundRect ? ctx.roundRect(r.x, r.y, r.w, r.h, 6) : ctx.rect(r.x, r.y, r.w, r.h);
+        ctx.roundRect ? ctx.roundRect(bx, by, bw, bh, 6) : ctx.rect(bx, by, bw, bh);
         ctx.fill();
+        // Top gloss bevel & bottom depth rim
+        ctx.fillStyle = 'rgba(255,255,255,0.22)';
+        ctx.fillRect(bx + 3, by + 1.5, bw - 6, 3);
+        ctx.fillStyle = 'rgba(0,0,0,0.22)';
+        ctx.fillRect(bx + 3, by + bh - 3.5, bw - 6, 2.5);
+        if (b.elite) {
+          ctx.strokeStyle = '#ffe066'; ctx.lineWidth = 1.6;
+          ctx.beginPath(); ctx.roundRect ? ctx.roundRect(bx + 0.8, by + 0.8, bw - 1.6, bh - 1.6, 5.5) : ctx.rect(bx, by, bw, bh); ctx.stroke();
+        }
+        // Fracture crack lines when below 45% HP
+        if (b.maxHp >= 4 && b.hp <= b.maxHp * 0.45 && b.hit <= 0) {
+          ctx.strokeStyle = 'rgba(15,20,40,0.5)'; ctx.lineWidth = 1.3;
+          ctx.beginPath();
+          ctx.moveTo(bx + 5, by + 4); ctx.lineTo(bx + bw * 0.36, by + bh * 0.45); ctx.lineTo(bx + bw * 0.28, by + bh - 5);
+          ctx.stroke();
+        }
         ctx.fillStyle = b.hit > 0 ? '#141724' : '#ffffff';
-        ctx.fillText(String(b.hp), r.x + r.w / 2, r.y + r.h / 2 + 0.5);
+        ctx.fillText(String(b.hp), bx + bw / 2, by + bh / 2 + 0.5);
       }
 
-      // +1 Ball pickups
+      // +1 Ball pickups & Laser Bonus Orbs
+      const pulse = Math.sin((now || 0) / 200);
       for (const pk of pickups) {
         const px = PAD + (pk.col + 0.5) * CELL_W, py = TOP_Y + (pk.row + 0.5) * CELL_H;
-        ctx.strokeStyle = '#51cf66';
-        ctx.lineWidth = 2;
-        ctx.beginPath(); ctx.arc(px, py, 9.5, 0, Math.PI * 2); ctx.stroke();
-        ctx.fillStyle = '#51cf66';
-        ctx.beginPath(); ctx.arc(px, py, 4.5, 0, Math.PI * 2); ctx.fill();
+        if (pk.kind === 'plus') {
+          ctx.strokeStyle = '#51cf66'; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(px, py, 9.5 + pulse * 1.1, 0, Math.PI * 2); ctx.stroke();
+          ctx.fillStyle = '#51cf66';
+          ctx.beginPath(); ctx.arc(px, py, 4.5, 0, Math.PI * 2); ctx.fill();
+        } else {
+          const col = pk.kind === 'laser-h' ? '#66d9e8' : '#da77f2';
+          ctx.strokeStyle = col; ctx.lineWidth = 2;
+          ctx.beginPath(); ctx.arc(px, py, 10 + pulse * 1.1, 0, Math.PI * 2); ctx.stroke();
+          ctx.fillStyle = col;
+          ctx.font = 'bold 12px system-ui, sans-serif';
+          ctx.fillText(pk.kind === 'laser-h' ? '↔' : '↕', px, py + 0.5);
+        }
       }
 
-      // Sparks
       for (const p of sparks) {
         ctx.fillStyle = p.col;
         ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
       }
 
-      // Aim preview
       if (aiming && !shooting && !dead) drawAimRay();
 
-      // Launcher origin ball
       if (!shooting || toFire > 0) {
         ctx.fillStyle = '#ffffff';
         ctx.beginPath(); ctx.arc(launchX, FLOOR_Y - BALL_R, BALL_R, 0, Math.PI * 2); ctx.fill();
@@ -316,13 +397,14 @@ export default {
         ctx.beginPath(); ctx.arc(nextLaunchX, FLOOR_Y - BALL_R, BALL_R, 0, Math.PI * 2); ctx.fill();
       }
 
-      // Flying balls
-      ctx.fillStyle = '#ffd43b';
+      // Flying balls with short luminous motion trails
       for (const ball of balls) {
+        ctx.strokeStyle = 'rgba(255,212,59,0.38)'; ctx.lineWidth = BALL_R * 1.3;
+        ctx.beginPath(); ctx.moveTo(ball.x, ball.y); ctx.lineTo(ball.x - ball.vx * 0.016, ball.y - ball.vy * 0.016); ctx.stroke();
+        ctx.fillStyle = '#ffd43b';
         ctx.beginPath(); ctx.arc(ball.x, ball.y, BALL_R, 0, Math.PI * 2); ctx.fill();
       }
 
-      // Subtle floor strip
       ctx.fillStyle = 'rgba(255,255,255,0.08)';
       ctx.fillRect(0, FLOOR_Y, W, H - FLOOR_Y);
     }
@@ -332,7 +414,7 @@ export default {
       const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
       last = now;
       step(dt);
-      draw();
+      draw(now);
     }
 
     function updateAim(e) {
@@ -340,7 +422,6 @@ export default {
       const px = ((e.clientX - r.left) / (r.width || 1)) * W;
       const py = ((e.clientY - r.top) / (r.height || 1)) * H;
       const dx = px - launchX, dy = py - (FLOOR_Y - BALL_R);
-      // Direct aim when pointing upward; slingshot mirror when pulling downward!
       aimDir = dy < -10 ? clampAimDir(dx, dy) : clampAimDir(-dx, -Math.abs(dy || 30));
     }
 
@@ -365,6 +446,7 @@ export default {
       toFire = ballCount;
       fireTimer = 0;
       volleyHits = 0;
+      volleyTime = 0;
       nextLaunchX = null;
       syncHud();
       api.sound('launch');
@@ -379,14 +461,14 @@ export default {
     }, {signal: ac.signal});
 
     function reset(restore) {
-      dead = false; shooting = false; aiming = false; balls = []; sparks = []; toFire = 0; bonusBalls = 0; nextLaunchX = null;
+      dead = false; shooting = false; aiming = false; balls = []; sparks = []; beams = []; toFire = 0; bonusBalls = 0; volleyTime = 0; nextLaunchX = null;
       if (restore && saved && Number.isInteger(saved.round) && Array.isArray(saved.bricks) && saved.bricks.length) {
         round = Math.max(1, saved.round);
         ballCount = Math.max(1, Number(saved.ballCount) || 1);
         score = Math.max(0, Number(saved.score) || 0);
         launchX = Math.max(16, Math.min(W - 16, Number(saved.launchX) || W / 2));
         bricks = saved.bricks.map(b => ({...b, hit: 0}));
-        pickups = Array.isArray(saved.pickups) ? saved.pickups.map(p => ({...p})) : [];
+        pickups = Array.isArray(saved.pickups) ? saved.pickups.map(p => ({...p, used: false})) : [];
       } else {
         round = 1; ballCount = 1; score = 0; launchX = W / 2; bricks = []; pickups = [];
         spawnNewRow();

@@ -347,6 +347,25 @@ export function gameSounds(win) {
       noise(a, {freq: 4200, len: .14, level: .14, q: 2.0});
     },
     stageClear: a => notes(a, [72, 76, 79, 84, 83, 88, 91], {type: 'triangle', gap: .058, len: .22, level: .1}),
+    juice: (a,{combo=1}={}) => {
+      noise(a,{freq:2700,len:.09,q:.8,level:.27});
+      for(let i=0;i<3;i++)tone(a,{freq:220+170*i,to:510+Math.min(7,combo)*80+90*i,at:i*.025,len:.058,level:.06});
+    },
+    rattle: a => {
+      for(let i=0;i<6;i++)noise(a,{freq:1400+i%3*620,at:i*.039,len:.034,q:3,level:.3});
+    },
+    dawn: a => notes(a,[74,81,86,85],{type:'sine',gap:.098,len:.28,level:.07}),
+    midnight: a => notes(a,[56,51,44],{type:'triangle',gap:.15,len:.35,level:.085}),
+    hammer: a => {
+      noise(a,{freq:470,len:.1,level:.4});
+      tone(a,{freq:210,to:100,len:.08,type:'triangle'});
+      tone(a,{freq:1250,at:.09,len:.23,level:.048});
+    },
+    cue: a => {noise(a,{freq:830,len:.055,level:.37});tone(a,{freq:460,to:185,len:.062});},
+    clack: a => {tone(a,{freq:1150,to:780,len:.028,level:.095});noise(a,{freq:2200,q:2,len:.034,level:.22});},
+    sink: a => {noise(a,{freq:350,len:.14,level:.32});notes(a,[55,48],{gap:.06,len:.14});},
+    tile: a => {noise(a,{freq:1600,len:.042,q:2,level:.3});tone(a,{freq:740,to:480,at:.025,len:.035});},
+    rail: a => notes(a,[76,83],{type:'sine',gap:.086,len:.2,level:.065}),
     // Battleship naval combat
     shipPlace: a => {
       noise(a, {freq: 2100, len: .028, level: .24, q: 2.2});
@@ -383,6 +402,7 @@ export function gameSounds(win) {
     },
   };
   const THROTTLE_S = {
+    juice: .045, clack: .045, tile: .05, rail: .085,
     coin: .028, bounce: .025, brick: .028, pop: .025, merge: .03, chime: .025, flipDisc: .03, deal: .03, chip: .03,
     reel: .03, pencil: .025, tap: .025, connect: .03, select: .025, shoot: .075, xp: .04, brickHit: .026, brickBreak: .035,
   };

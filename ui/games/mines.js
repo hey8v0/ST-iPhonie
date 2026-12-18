@@ -33,7 +33,7 @@ export function openAt(grid, x, y) {
 }
 
 export default {
-  id: 'mines', name: '扫雷', icon: 'bomb', art: '💣', accent: '#6a7b99', accentLight: '#c9d3e3', note: `${N}×${N}，${MINES} 个雷`, unit: '秒', lower: true,
+  id: 'mines', name: '扫雷', icon: 'bomb', art: '💣', accent: '#7d8ca3', accentLight: '#e6effc', note: `${N}×${N}，${MINES} 个雷`, unit: '秒', lower: true,
   how: '点开格子；长按（电脑上右键）或打开「插旗」再点是插旗。数字旁的旗插够了，点数字能一次翻开周围。',
   make({doc, win, host, api, saved}) {
     const el = doc.createElement('div');

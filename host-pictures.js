@@ -274,7 +274,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
 
   const planning = new Set(), selectionJobs = new WeakSet();
   /** Who the rules may name: the open card's people and who speaks now (core/draw.js drawCast). */
-  const castNow = () => backend.drawCast?.(speakers()) ?? null;
+  const castNow = () => backend.drawCast?.(speakers(), {strict: true}) ?? [];
   /** 世界书 for planning pictures: what the tavern would turn on for this story, through the phone's choice of books. */
   async function storyLore(prior, source) {
     const preset = activeChatPreset(settings().chat);

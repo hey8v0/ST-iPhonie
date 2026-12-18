@@ -101,7 +101,7 @@ export function randomPuzzle(size = 5, random = Math.random) {
 
 export default {
   id: 'nonogram', name: '数织填色', icon: 'grid', art: '🎨',
-  accent: '#20c997', accentLight: '#96f2d7', note: '按数字涂出像素画', continuous: true,
+  accent: '#24c99e', accentLight: '#dfffd6', note: '按数字涂出像素画', continuous: true,
   how: '行列数字表示连续涂黑的格数。选「涂黑」或「标 ×」并拖动涂抹（电脑右键直接标 ×）；全部满足数字提示即可揭晓像素画。',
   make({doc, win, host, api, saved}) {
     const root = doc.createElement('div');

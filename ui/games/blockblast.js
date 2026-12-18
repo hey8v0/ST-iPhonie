@@ -168,7 +168,7 @@ function normalizeSavedTray(raw) {
 
 export default {
   id: 'blockblast', name: '方块拼图', icon: 'blocks', art: '🟦',
-  accent: '#4c6ef5', accentLight: '#bac8ff', note: '8×8 拖块连消', continuous: true,
+  accent: '#5774f5', accentLight: '#d6f0ff', note: '8×8 拖块连消', continuous: true,
   how: '把下方 3 个方块拖进 8×8 棋盘（也可先点方块再点棋盘格子）。填满整行或整列即消除，连续消除有连击加分；3 个都不再放得下时结束。',
   make({doc, win, host, api, saved}) {
     const root = doc.createElement('div');
@@ -257,9 +257,9 @@ export default {
 
     function renderTray() {
       trayEl.innerHTML = tray.map((piece, i) => {
-        if (!piece) return `<div class="bb-slot is-empty" data-slot="${i}"></div>`;
+        if (!piece) return `<div class="bb-slot is-empty" data-bb-slot="${i}"></div>`;
         const can = fitsAnywhere(board, piece.cells);
-        return `<button type="button" class="bb-slot${selected === i ? ' is-picked' : ''}${can ? '' : ' is-stuck'}" data-slot="${i}" aria-label="备选方块 ${i + 1}${can ? '' : '（当前放不下）'}" aria-pressed="${selected === i}">${miniPieceHTML(piece)}</button>`;
+        return `<button type="button" class="bb-slot${selected === i ? ' is-picked' : ''}${can ? '' : ' is-stuck'}" data-bb-slot="${i}" aria-label="备选方块 ${i + 1}${can ? '' : '（当前放不下）'}" aria-pressed="${selected === i}">${miniPieceHTML(piece)}</button>`;
       }).join('');
     }
 
@@ -344,7 +344,7 @@ export default {
         anchor: null,
         lastKey: '',
       };
-      e.target.closest?.('[data-slot]')?.setPointerCapture?.(e.pointerId);
+      e.target.closest?.('[data-bb-slot]')?.setPointerCapture?.(e.pointerId);
     }
 
     function onMove(e) {
@@ -353,7 +353,7 @@ export default {
       if (!drag.moved && dist >= 8) {
         drag.moved = true;
         selected = drag.slot;
-        const slotEl = trayEl.querySelector(`[data-slot="${drag.slot}"]`);
+        const slotEl = trayEl.querySelector(`[data-bb-slot="${drag.slot}"]`);
         slotEl?.classList.add('is-dragging');
         ghost = doc.createElement('div');
         ghost.className = 'bb-floating';
@@ -381,7 +381,7 @@ export default {
       if (!drag || e.pointerId !== drag.id) return;
       const cur = drag;
       drag = null;
-      trayEl.querySelector(`[data-slot="${cur.slot}"]`)?.classList.remove('is-dragging');
+      trayEl.querySelector(`[data-bb-slot="${cur.slot}"]`)?.classList.remove('is-dragging');
       removeGhost();
       if (!cur.moved) {
         // Simple tap: toggle selection so user can tap board cell to place.
@@ -396,9 +396,9 @@ export default {
     }
 
     trayEl.addEventListener('pointerdown', e => {
-      const slot = e.target.closest('[data-slot]');
+      const slot = e.target.closest('[data-bb-slot]');
       if (!slot) return;
-      const i = Number(slot.dataset.slot);
+      const i = Number(slot.dataset.bbSlot);
       if (!tray[i]) return;
       e.preventDefault();
       startDrag(e, i);
