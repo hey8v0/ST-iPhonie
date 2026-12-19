@@ -417,7 +417,7 @@ export function enginesApp(ctx) {
           ${field('模型', `<div class="music-selfhost">${input('gpt-model', g.model, 'text', `list="sttts-gpt-models" autocomplete="off" spellcheck="false"`)}${btn('gpt-models', icon('refresh') + '读取', 'secondary small')}</div><datalist id="sttts-gpt-models">${gptModelOptions()}</datalist>`, '「读取」列出当前连接提供的模型（图像模型会排在前面）；没有列出的自定义名称也可以直接手填，以中转或服务方提供的名称为准。')}
           <p class="hint" data-gpt-status aria-live="polite">${esc(gptStatus)}</p>
           <div class="combo-menu model-list" data-gpt-model-list ${gptList.length ? '' : 'hidden'}>${gptModelButtons(g.model)}</div>
-          <details class="tool-fold gpt-templates-fold"><summary>${icon('spark')}常见填法（一键套用）</summary><div class="gpt-template-list">${GPT_TEMPLATES.map(t => `<button type="button" class="gpt-tpl-btn" data-action="gpt-template" data-template="${esc(t.id)}"><strong>${esc(t.name)}</strong><small>${esc(t.note)}</small></button>`).join('')}</div></details>
+          <details class="tool-fold gpt-templates-fold"><summary>${icon('wand')}常见填法（一键套用）</summary><div class="gpt-template-list">${GPT_TEMPLATES.map(t => `<button type="button" class="gpt-tpl-btn" data-action="gpt-template" data-template="${esc(t.id)}"><strong>${esc(t.name)}</strong><small>${esc(t.note)}</small></button>`).join('')}</div></details>
         </div>
         <div class="actions">${btn('open-draw', icon('paint') + '打开绘图', 'secondary')}</div>`);
   }

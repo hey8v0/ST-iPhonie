@@ -467,12 +467,22 @@ export default {
       ctx.fillRect(0, FLOOR_Y, W, H - FLOOR_Y);
     }
 
-    function loop(now) {
+    function stopLoop() {
+      if (raf) { win.cancelAnimationFrame(raf); raf = 0; }
+    }
+    function startLoop() {
+      if (raf || paused || dead) return;
+      last = win.performance?.now?.() || Date.now();
       raf = win.requestAnimationFrame(loop);
+    }
+    function loop(now) {
+      raf = 0;
+      if (paused || dead) return;
       const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
       last = now;
       step(dt);
       draw(now);
+      if (!paused && !dead) raf = win.requestAnimationFrame(loop);
     }
 
     function updateAim(e) {
@@ -537,13 +547,20 @@ export default {
     }
 
     reset(true);
-    last = win.performance?.now?.() || Date.now();
-    raf = win.requestAnimationFrame(loop);
+    draw(win.performance?.now?.() || Date.now());
+    startLoop();
 
     return {
-      restart: () => reset(false),
-      pause: (on = true) => { paused = !!on; if (!paused) last = win.performance?.now?.() || Date.now(); },
-      resume: () => { paused = false; last = win.performance?.now?.() || Date.now(); },
+      restart: () => { paused = false; reset(false); draw(win.performance?.now?.() || Date.now()); startLoop(); },
+      pause: (on = true) => {
+        if (on) {
+          if (dead || paused) return false;
+          paused = true; aiming = false; aimId = null; stopLoop();
+          return true;
+        }
+        paused = false; startLoop();
+      },
+      resume: () => { if (!paused) return; paused = false; startLoop(); },
       setReduced: (on) => { if (on) { sparks.length = 0; rings.length = 0; for (const bl of balls) if (bl.trail) bl.trail.length = 0; } },
       key: (e) => {
         if (shooting || dead) return false;
@@ -570,7 +587,7 @@ export default {
         return false;
       },
       state: () => ({round, ballCount, score, launchX, bricks, pickups}),
-      dispose: () => { win.cancelAnimationFrame(raf); ac.abort(); },
+      dispose: () => { stopLoop(); ac.abort(); },
     };
   },
 };

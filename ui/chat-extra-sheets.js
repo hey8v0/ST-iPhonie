@@ -1,5 +1,5 @@
 // Lazy-loaded settings, group, forwarding, long-image, call-log, letter, song, outfit and web sheets for ui/chat.js.
-import {currentDm, chatWindows, currentWindow, groupKey, forwardLine, REACTIONS} from '../core/chats.js';
+import {currentDm, chatWindows, currentWindow, groupKey, forwardLine, REACTIONS, FORWARD_LIMITS} from '../core/chats.js';
 import {esc, btn, field, input, textArea, select, toggle, groupTitle, avatar, copyText} from './common.js';
 import {songOf} from '../core/music.js';
 import {icon} from './icons.js';
@@ -111,9 +111,12 @@ export function createExtraSheets(h) {
 
   async function forwardPicked() {
     const thread = getThread(), threadId = getThreadId();
-    const picked = pickedMessages();
-    if (!picked.length) return;
+    const snapshot = pickedMessages();
+    if (!snapshot) return;
+    const {picked, valid} = snapshot;
+    if (picked.length > FORWARD_LIMITS.items) return ctx.notify(`每次最多转发 ${FORWARD_LIMITS.items} 条，请分批选择`);
     const threads = await api.listThreads(), away = new Set(threads.filter(t => t.type === 'dm' && (t.friend?.by === 'me' || t.blocked)).map(t => t.members[0]));
+    if (!valid()) return;
     const recent = threads.filter(t => t.id !== threadId && currentWindow(threads, t)?.id === t.id && !(t.type === 'dm' && away.has(t.members[0])));
     const others = api.chatContacts().filter(c => !away.has(c.name) && !threads.some(t => t.type === 'dm' && t.members[0] === c.name));
     const row = (key, face, name, sub) => `<button type="button" class="list-row" data-forward="${esc(key)}">${face}<span><strong>${esc(name)}</strong>${sub ? `<small>${esc(sub)}</small>` : ''}</span></button>`;
@@ -122,15 +125,19 @@ export function createExtraSheets(h) {
       + (recent.length || others.length ? '' : '<p class="hint">还没有别的聊天可以转发。</p>'));
     d.body.addEventListener('click', async e => {
       const key = e.target.closest('[data-forward]')?.dataset.forward;
-      if (!key) return;
+      if (!key || !valid()) return;
       d.close();
       try {
-        const name = key.startsWith('c:') ? key.slice(2) : '', to = name ? (currentDm(await api.listThreads(), name) || await api.createThread({type: 'dm', members: [name]})) : threads.find(t => t.id === key.slice(2));
-        if (!to) return;
-        const toName = to.type === 'group' ? to.name : shown(to.members[0]);
-        if (!await ctx.confirm(`转发给${toName}？`, `${picked.length} 条消息会作为一条聊天记录发过去，${to.type === 'group' ? '群里的人' : 'TA'}能看到里面写了什么。`)) return;
+        const name = key.startsWith('c:') ? key.slice(2) : '';
+        let to = name ? currentDm(await api.listThreads(), name) : threads.find(t => t.id === key.slice(2));
+        if (!valid() || (!to && !name)) return;
+        const toName = name ? shown(name) : to.type === 'group' ? to.name : shown(to.members[0]);
+        if (!await ctx.confirm(`转发给${toName}？`, `${picked.length} 条消息会作为一条聊天记录发过去，${to?.type === 'group' ? '群里的人' : 'TA'}能看到里面写了什么。`) || !valid()) return;
+        if (!to) to = await api.createThread({type: 'dm', members: [name]});
+        if (!to || !valid()) return;
         const items = picked.map(m => ({from: m.from === 'me' ? myName() : shown(m.from), text: forwardLine(m)})).filter(i => i.text.trim());
         await api.appendChat(to.id, [{from: 'me', kind: 'forward', title: `${chatTitle(thread)}的聊天记录`, items}], {read: true});
+        if (!valid()) return;
         setSelecting(null);
         render();
         ctx.notify(`转发给了${toName}，点这里去看看`, {tap: () => open(to.id)});
@@ -145,11 +152,17 @@ export function createExtraSheets(h) {
 
   async function longImage() {
     const thread = getThread();
-    const rows = [...v.root.querySelectorAll('.msgs > .msg[data-picked]')];
-    if (!rows.length) return;
-    ctx.notify(`正在拼 ${rows.length} 条消息的长图……`);
+    const snapshot = pickedMessages();
+    if (!snapshot) return;
+    ctx.notify(`正在拼 ${snapshot.picked.length} 条消息的长图……`);
     await new Promise(resolve => ctx.win.requestAnimationFrame(() => ctx.win.setTimeout(resolve, 0)));
+    if (!snapshot.valid()) return;
+    const rows = [...v.root.querySelectorAll('.msgs > .msg[data-picked]')];
+    if (rows.length !== snapshot.picked.length || rows.some((row, i) => row.dataset.mid !== snapshot.picked[i].id)) {
+      return ctx.notify('部分消息还没显示，暂时无法生成完整长图', {error: true});
+    }
     const blob = await chatLongImage(ctx.doc, {thread: v.root.querySelector('.chat-thread'), rows, title: chatTitle(thread)});
+    if (!snapshot.valid()) return;
     setSelecting(null);
     render();
     const url = ctx.win.URL.createObjectURL(blob), stampDate = new Date(), pad = n => String(n).padStart(2, '0');

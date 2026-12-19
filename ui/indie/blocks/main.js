@@ -363,12 +363,14 @@ function checkReady() {
 function resume() {
   if (!G) return;
   paused = false; screens.hide(); input.enabled = true;
+  G.worker?.postMessage({type: 'pause', paused: false});
   if (input.mode !== 'touch') input.lock();
   tryLandscape();
 }
 function pause() {
   if (!G || paused) return;
   paused = true; input.enabled = false; input.unlock();
+  G.worker?.postMessage({type: 'pause', paused: true});
   invUI.hide();
   saveGame();
   screens.pause();
@@ -3039,8 +3041,13 @@ function boltVerts(view) {
   return v;
 }
 // ---------- the frame ----------
+let frameRaf = 0;
+function stopFrame() { if (frameRaf) { cancelAnimationFrame(frameRaf); frameRaf = 0; } }
+function startFrame() { if (!frameRaf && !document.hidden) { lastFrame = performance.now(); frameRaf = requestAnimationFrame(frame); } }
 function frame(now) {
-  requestAnimationFrame(frame);
+  frameRaf = 0;
+  if (document.hidden) return;
+  frameRaf = requestAnimationFrame(frame);
   const dt = Math.min(0.25, (now - lastFrame) / 1000 || 0);
   lastFrame = now;
   // 光影 on: the picture's resolution follows the frame time (down to half while it runs under ~38 a second)
@@ -3202,13 +3209,16 @@ async function boot() {
   document.addEventListener('pointerlockchange', () => { if (G && G.ready && !paused && !invUI.open && !input.locked() && input.mode === 'keyboard') pause(); });
   addEventListener('pointerdown', () => unlockSound(), {capture: true});
   addEventListener('keydown', e => { unlockSound(); if (screens.open && (!G || paused || G.dead)) { const map = {ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right', Enter: 'ok'}; if (map[e.code] && !e.target.closest?.('input[type=text]')) { screens.nav(map[e.code]); e.preventDefault(); } } }, {capture: true});
-  addEventListener('visibilitychange', () => { if (document.hidden) { if (G && G.ready && !paused) pause(); else saveGame(); } });
-  addEventListener('pagehide', () => saveGame());
+  addEventListener('visibilitychange', () => {
+    if (document.hidden) { stopFrame(); if (G && G.ready && !paused) pause(); else saveGame(); }
+    else startFrame();
+  });
+  addEventListener('pagehide', () => { stopFrame(); saveGame(); G?.worker?.terminate(); });
   setVolume(settings.volume);
   screens.loading('正在准备材质…', 0.3);
   try { await loadTextures(); } catch (e) { showError(`材质没读成：${e.message || e}`); built = buildLayers(null); setAtlas(built); renderer.setTextures(built.size, built.layers); icons = makeIcons(built); }
   screens.title();
-  requestAnimationFrame(frame);
+  startFrame();
 }
 boot();
 // for looking into a running game from the console

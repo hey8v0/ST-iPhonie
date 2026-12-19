@@ -5,6 +5,7 @@
 import {createView, esc, btn, heading, help, empty, avatar, groupTitle, menu, field, select, input, textArea} from './common.js';
 import {icon} from './icons.js';
 import {eachThumb, previewBlob} from './thumbs.js';
+import {objectURLs} from './object-urls.js';
 import {pickReplacement} from './replacement-album.js';
 import {openAlbum} from './album-viewer.js';
 import {openImageViewer} from '../image-viewer.js';
@@ -29,7 +30,7 @@ const fileSafe = name => String(name || '').replace(/[\\/:*?"<>|\s]+/g, '').slic
 const HELP = '衣柜是你和这张卡的角色（角色 App 里的）的，点上面的头像换人。\n放进照片后，能看图的文字模型会认出名字、分类和描述；也可以在单品详情里自己写，还能补充正面、背面或细节图（最多 4 张），以及选填英文绘图 tag（穿上后正文出图会自动带入）。\n点图片或名称查看单品，点详情里的图片看大图并翻看多张。长按衣物打开快捷菜单，点「多选」后点缩略图勾选：「穿上」让下一次正文写进这身衣着（只这一次，之后跟着剧情走）；「去搭配」用选中的衣服搭一套，什么都没选就从整个衣柜挑。\n存过的搭配点 ⋯ → 编辑，可以改描述、填英文绘图 tag，或自己上传 1–4 张实拍配图。\n正文里有人换了衣服，「正在穿」会跟着变。\n试穿图用绘图引擎画，要花钱时先问你。\n放进来的照片在相册的「衣柜」里，试穿图在「衣柜试穿」里。';
 
 export function wardrobeApp(ctx) {
-  const {api, win} = ctx, v = createView(ctx, 'wardrobe'), urls = new Map(), drafts = new Map(), recognizing = new Set();
+  const {api, win} = ctx, v = createView(ctx, 'wardrobe'), urls = objectURLs(win, {max: 120}), drafts = new Map(), recognizing = new Set();
   let setSwipes = [];
   // owner: whose 衣柜 is open ('me' or 'role:<name>'); tab: 衣柜 or 搭配; picked: the pieces tapped (this owner's).
   let owner = 'me', tab = 'closet', filter = '', picked = new Set(), all = {items: [], sets: [], wears: [], categories:[...WARDROBE_CATEGORIES], candidates:[]}, turn = 0, soon = 0, suggesting = false, drawing = false, saving = false;
@@ -304,8 +305,9 @@ export function wardrobeApp(ctx) {
     const want = [...new Set([...root.querySelectorAll('img[data-photo]:not([src])')].map(img => img.dataset.photo))].filter(id => !urls.has(id));
     if (!want.length) return;
     eachThumb(api, want.map(id => ({id})), (id, blob) => {
-      if (!urls.has(id)) urls.set(id, win.URL.createObjectURL(blob));
-      for (const img of root.querySelectorAll('img[data-photo]')) if (img.dataset.photo === id) img.src = urls.get(id);
+      const src = urls.put(id, blob);
+      if (!src) return;
+      for (const img of root.querySelectorAll('img[data-photo]')) if (img.dataset.photo === id) img.src = src;
     }, alive).catch(() => {});
   }
   async function load() {
@@ -1072,7 +1074,7 @@ export function wardrobeApp(ctx) {
   v.refresh = () => load();
   v.leave = () => { cancelHold(); pressedClick = ''; for (const swipe of setSwipes) swipe.close(); };
   const dispose = v.dispose;
-  v.dispose = () => { clearSetSwipes(); cancelHold(); win.clearTimeout(suppressTimer); win.clearTimeout(soon); for (const url of urls.values()) win.URL.revokeObjectURL(url); urls.clear(); dispose(); };
+  v.dispose = () => { clearSetSwipes(); cancelHold(); win.clearTimeout(suppressTimer); win.clearTimeout(soon); urls.dispose(); dispose(); };
   load().catch(error => ctx.notify(error.message, {error: true}));
   return v;
 }

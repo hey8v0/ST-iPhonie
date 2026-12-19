@@ -10,6 +10,7 @@ import { icon, spark } from './icons.js';
 import { currentDm } from '../core/chats.js';
 import { buildBondGraph } from '../core/journal/model.js';
 import { pickReplacement } from './replacement-album.js';
+import { objectURLs } from './object-urls.js';
 
 const PORTRAIT_KEY = 'st-iphonie-journal-portrait';
 const HERO_LOOKS_KEY = 'st-iphonie-journal-hero-looks';
@@ -68,7 +69,7 @@ export function journalApp(ctx) {
   let query = '';
   let loading = false;
   let loadEpoch = 0;
-  const itemUrls = new Map();
+  const itemUrls = objectURLs(win, { max: 80 });
 
   const readPortraitMode = () => {
     try { return win.localStorage.getItem(PORTRAIT_KEY) === 'avatar' ? 'avatar' : 'sprite'; }
@@ -207,7 +208,7 @@ export function journalApp(ctx) {
         const photo = await api.getPhoto?.(pid);
         if (v.disposed) return;
         if (photo?.blob) {
-          itemUrls.set(pid, win.URL.createObjectURL(photo.blob));
+          itemUrls.put(pid, photo.blob);
           changed = true;
         }
       } catch { /* ignore missing photo */ }
@@ -228,6 +229,7 @@ export function journalApp(ctx) {
         graphFocus = 'me';
         selectedItemId = '';
         query = '';
+        itemUrls.clear();
       }
       if (nextChatKey) lastChatKey = nextChatKey;
       snap = next || null;
@@ -1159,8 +1161,7 @@ export function journalApp(ctx) {
   const baseDispose = v.dispose;
   v.dispose = () => {
     try { unsub?.(); } catch { /* ignore */ }
-    for (const url of itemUrls.values()) try { win.URL.revokeObjectURL(url); } catch { /* ignore */ }
-    itemUrls.clear();
+    itemUrls.dispose();
     baseDispose();
   };
 

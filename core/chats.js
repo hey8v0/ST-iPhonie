@@ -453,6 +453,92 @@ export class ChatStore {
     const {scope, _photoRefs, _storyRefs, ...rest} = row;
     return structuredClone({pinned: false, muted: false, ...rest});
   }
+  #meta(row) {
+    if (!row) return null;
+    const {scope, _photoRefs, _storyRefs, messages, alts, readMessages, ...rest} = row;
+    const all = Array.isArray(messages) ? messages : [];
+    const out = structuredClone({pinned: false, muted: false, ...rest});
+    out.totalMessages = all.length;
+    out.lastMessageId = all.length ? all[all.length - 1].id : null;
+    out.partial = true;
+    return out;
+  }
+  #window(row, options = {}) {
+    if (!row) return null;
+    const all = Array.isArray(row.messages) ? row.messages : [];
+    const total = all.length;
+    const limit = Math.max(1, Math.min(5000, Math.round(Number(options?.limit) || 60)));
+    let start = Math.max(0, total - limit), end = total;
+    if (options?.beforeId) {
+      const idx = all.findIndex(m => m.id === String(options.beforeId));
+      if (idx >= 0) { end = idx; start = Math.max(0, end - limit); }
+      else { start = 0; end = 0; }
+    } else if (options?.afterId) {
+      const idx = all.findIndex(m => m.id === String(options.afterId));
+      if (idx >= 0) { start = Math.min(total, idx + 1); end = Math.min(total, start + limit); }
+      else { end = total; start = Math.max(0, total - limit); }
+    } else if (options?.aroundId) {
+      const idx = all.findIndex(m => m.id === String(options.aroundId));
+      if (idx >= 0) {
+        const before = Math.min(5, Math.floor(limit / 4));
+        start = Math.max(0, idx - before);
+        end = Math.min(total, start + limit);
+        if (end === total) start = Math.max(0, total - limit);
+      }
+    } else if (options?.startId) {
+      // Refresh an existing historical slice without adding the search context a second time.
+      const idx = all.findIndex(m => m.id === String(options.startId));
+      const fallback = Number.isInteger(options.fallbackStart) ? options.fallbackStart : start;
+      start = idx >= 0 ? idx : Math.max(0, Math.min(fallback, start));
+      end = Math.min(total, start + limit);
+    } else if (options?.fromId) {
+      const idx = all.findIndex(m => m.id === String(options.fromId));
+      end = total;
+      start = idx >= 0 ? Math.min(idx, Math.max(0, total - limit)) : Math.max(0, total - limit);
+    }
+    const lastMessageId = total ? all[total - 1].id : null;
+    let lastContactAt = 0;
+    if (row.type !== 'group' && row.members?.[0]) {
+      const who = row.members[0];
+      for (let k = total - 1; k >= 0; k--) {
+        if (all[k].from === who) { lastContactAt = all[k].at || 0; break; }
+      }
+    }
+    let unreadAnchorId = null;
+    if (row.unread > 0) {
+      let left = row.unread;
+      for (let k = total - 1; k >= 0 && left > 0; k--) {
+        const m = all[k];
+        if (m.from !== 'me' && !['system', 'notice', 'recall'].includes(m.kind) && !--left) unreadAnchorId = m.id;
+      }
+    }
+    const openBoards = [];
+    for (let k = 0; k < total; k++) {
+      if (k >= start && k < end) continue;
+      const m = all[k];
+      if (m.kind === 'game' && BOARD_TYPES.includes(m.game?.type) && m.game.open) openBoards.push(m);
+    }
+    const {scope, _photoRefs, _storyRefs, messages, alts, readMessages, ...meta} = row;
+    const out = structuredClone({pinned: false, muted: false, ...meta});
+    out.messages = structuredClone(all.slice(start, end));
+    if (alts && end === total) {
+      out.alts = structuredClone(alts);
+      out.lastRoundAfter = lastRound(all).after;
+    }
+    out.totalMessages = total;
+    out.windowStart = start;
+    out.windowEnd = end;
+    out.hasOlder = start > 0;
+    out.olderCount = start;
+    out.hasNewer = end < total;
+    out.newerCount = total - end;
+    out.lastMessageId = lastMessageId;
+    out.lastContactAt = lastContactAt;
+    out.unreadAnchorId = unreadAnchorId;
+    if (openBoards.length) out.openBoards = structuredClone(openBoards);
+    out.partial = start > 0 || end < total;
+    return out;
+  }
   #summary(row) {
     const {scope, _photoRefs, _storyRefs, messages, alts, blocked, ...rest} = row;
     // A blocked chat's 拦截记录 stays out of the list: only how much there is.
@@ -491,6 +577,12 @@ export class ChatStore {
   async get(id) {
     return this.#tx('readonly', (store, done) => this.#get(store, id, row => done(this.#public(row))));
   }
+  async getMeta(id) {
+    return this.#tx('readonly', (store, done) => this.#get(store, id, row => done(this.#meta(row))));
+  }
+  async getWindow(id, options = {}) {
+    return this.#tx('readonly', (store, done) => this.#get(store, id, row => done(this.#window(row, options))));
+  }
   async create({type = 'dm', name = '', members = [], space = '', save = '', windowOf = '', watch = false, crowd = false, scene = ''} = {}) {
     const isGroup = type === 'group', isCrowd = isGroup && crowd === true;
     const list = [...new Set((Array.isArray(members) ? members : []).map(m => clip(m, 40).trim()).filter(Boolean))];
@@ -505,7 +597,7 @@ export class ChatStore {
     await this.#tx('readwrite', (store, done, abort, after) => { store.put(indexedThread(row)); after(list => list.set(row.id, this.#summary(row))); done(); });
     return this.#public(row);
   }
-  async #change(id, change) {
+  async #change(id, change, receiptOnly = false) {
     return this.#tx('readwrite', (store, done, abort, after, recordings) => this.#get(store, id, row => {
       if (!row) { abort(fail('这段聊天已不存在', 'MISSING')); return; }
       const before = this.#recordingIds(row);
@@ -517,7 +609,7 @@ export class ChatStore {
       }
       store.put(indexedThread(row));
       after(list => list.set(row.id, this.#summary(row)));
-      done(this.#public(row));
+      done(receiptOnly ? {id: row.id, unread: row.unread} : this.#public(row));
     }), true);
   }
   #recordingIds(row) {
@@ -862,8 +954,33 @@ export class ChatStore {
       if (row.alts && lastRound(row.messages).after !== row.alts.after) delete row.alts;
     });
   }
-  async markRead(id) {
-    return this.#change(id, row => { row.unread = 0; row.readMessages = row.messages.map(m => m.id); });
+  async markRead(id, options = {}) {
+    const hasUpTo = !!(options && typeof options === 'object' && Object.hasOwn(options, 'upTo'));
+    const upTo = hasUpTo ? options.upTo : undefined;
+    return this.#change(id, row => {
+      if (!hasUpTo) {
+        row.unread = 0;
+        row.readMessages = row.messages.map(m => m.id);
+        return;
+      }
+      if (upTo === null) {
+        if (!row.messages.length) { row.unread = 0; row.readMessages = []; }
+        return;
+      }
+      const key = String(upTo || '');
+      if (!key) return;
+      const at = row.messages.findIndex(m => m.id === key);
+      if (at < 0) return;
+      const readSet = new Set(row.readMessages || []);
+      for (let i = 0; i <= at; i++) readSet.add(row.messages[i].id);
+      row.readMessages = row.messages.filter(m => readSet.has(m.id)).map(m => m.id);
+      let newerUnread = 0;
+      for (let i = at + 1; i < row.messages.length; i++) {
+        const m = row.messages[i];
+        if (m.from !== 'me' && !['system', 'notice', 'recall'].includes(m.kind) && !readSet.has(m.id)) newerUnread++;
+      }
+      row.unread = newerUnread;
+    }, options?.receiptOnly === true);
   }
   async remove(id) {
     return this.#tx('readwrite', (store, done, abort, after, recordings) => this.#get(store, id, row => {
@@ -888,6 +1005,7 @@ export class ChatStore {
     const now = this.#now();
     return threads.map(t => {
       if (!t || typeof t !== 'object' || !t.id) throw fail('备份里的聊天记录无效');
+      if (t.partial === true) throw fail('不能用部分聊天窗口覆盖完整历史记录');
       const isGroup = t.type === 'group', isCrowd = isGroup && t.crowd === true;
       const members = [...new Set((Array.isArray(t.members) ? t.members : []).map(m => clip(m, 40).trim()).filter(Boolean))].slice(0, CHAT_STORE_LIMITS.members);
       const cleanName = clip(t.name, 40).trim();

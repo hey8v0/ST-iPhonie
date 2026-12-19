@@ -292,7 +292,7 @@ export default {
 
     return {
       restart: () => startNew(size, true),
-      pause: () => { stopTimer(); return true; },
+      pause: () => { drag = null; if (solved || !tickTimer) return false; stopTimer(); return true; },
       resume: () => { if (!solved && moves > 0) ensureTimer(); },
       key,
       state: () => solved ? null : {size, grid, moves, elapsed, bestScore},

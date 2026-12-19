@@ -278,7 +278,7 @@ export default {
     root.className = 'sol-wrap';
     host.append(root);
 
-    let g, score, drawCount = 1, sel = null, hint = null, undoStack = [], over = false, autoTimer = 0;
+    let g, score, drawCount = 1, sel = null, hint = null, undoStack = [], over = false, autoTimer = 0, autoPaused = false;
     let statusMsg = '';
 
     function pushUndo() {
@@ -542,7 +542,7 @@ export default {
     });
 
     function restart() {
-      win.clearInterval(autoTimer); autoTimer = 0;
+      win.clearInterval(autoTimer); autoTimer = 0; autoPaused = false;
       g = dealKlondike();
       score = 0; sel = null; hint = null; undoStack = []; over = false; statusMsg = '';
       api.score(0);
@@ -560,8 +560,16 @@ export default {
 
     return {
       restart,
+      pause() {
+        if (!autoTimer) return false;
+        win.clearInterval(autoTimer); autoTimer = 0; autoPaused = true;
+        return true;
+      },
+      resume() {
+        if (autoPaused && !over) { autoPaused = false; startAutoFinish(); }
+      },
       state: () => over ? null : {g, score, drawCount},
-      dispose() { win.clearInterval(autoTimer); root.remove(); },
+      dispose() { win.clearInterval(autoTimer); autoTimer = 0; autoPaused = false; root.remove(); },
     };
   },
 };

@@ -4,9 +4,10 @@ import {World} from './world.js';
 import {openStore} from './db.js';
 import {BY_NAME} from './blocks.js';
 
-let world = null;
+let world = null, workerPaused = false, resumeWake = null;
 const post = (msg, transfer = []) => postMessage(msg, transfer);
 const yieldNow = () => new Promise(r => { const ch = new MessageChannel(); ch.port1.onmessage = r; ch.port2.postMessage(0); });
+const waitUnpaused = () => new Promise(r => { resumeWake = r; });
 
 onmessage = async e => {
   const m = e.data;
@@ -18,10 +19,14 @@ onmessage = async e => {
       world.center = m.center;
       world.wave = m.wave !== false;
       world.lodRadius = m.lod || 0;
-      setInterval(() => world.step(), 50);
-      setInterval(() => world.flush().catch(err => post({type: 'error', message: String(err?.message || err)})), 15000);
+      setInterval(() => { if (!workerPaused) world.step(); }, 50);
+      setInterval(() => { if (!workerPaused) world.flush().catch(err => post({type: 'error', message: String(err?.message || err)})); }, 15000);
       loop();
     } else if (!world) return;
+    else if (m.type === 'pause') {
+      workerPaused = !!m.paused;
+      if (!workerPaused && resumeWake) { const w = resumeWake; resumeWake = null; w(); }
+    }
     else if (m.type === 'center') { world.center = [m.cx, m.cz]; if (m.radius) world.radius = m.radius; }
     else if (m.type === 'set') { world.set(m.x, m.y, m.z, m.v); world.ack = m.seq; }
     else if (m.type === 'day') { world.dayDark = m.dark; world.snowing = !!m.snow; world.fireTick = m.fire !== false; world.redstone.dark = m.dark; if (m.daylight != null) world.redstone.daylight = m.daylight; }
@@ -43,6 +48,7 @@ onmessage = async e => {
 };
 async function loop() {
   for (;;) {
+    if (workerPaused) { await waitUnpaused(); continue; }
     let more = false;
     try { more = await world.work(); } catch (err) { post({type: 'error', message: String(err?.stack || err)}); }
     if (more) await yieldNow(); else await new Promise(r => setTimeout(r, 40));

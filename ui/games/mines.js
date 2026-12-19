@@ -86,9 +86,18 @@ export default {
         '<span class="game-status" data-mines-left></span>' +
       '</div>' +
       '<p class="game-status mines-msg" data-mines-msg></p>');
-    let grid, started, over, flagging = false, daily = false, clock = 0, press = null, hintCell = null, errCell = null, msgText = '';
+    let grid, elapsedMs = 0, segmentStart = 0, isPaused = false, over, flagging = false, daily = false, clock = 0, press = null, hintCell = null, errCell = null, msgText = '';
     const reduced = api.lightMotion || (() => win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
-    const seconds = () => started ? Math.max(1, Math.round((Date.now() - started) / 1000)) : 0;
+    const activeElapsedMs = () => elapsedMs + (segmentStart ? Math.max(0, Date.now() - segmentStart) : 0);
+    const seconds = () => grid ? Math.max(1, Math.round(activeElapsedMs() / 1000)) : 0;
+    const stopClock = () => { if (clock) { win.clearInterval(clock); clock = 0; } };
+    const startClock = () => {
+      stopClock();
+      if (!grid || over || isPaused) return;
+      if (!segmentStart) segmentStart = Date.now();
+      clock = win.setInterval(() => api.score(seconds()), 1000);
+    };
+    const clearPress = () => { if (press) { win.clearTimeout(press.timer); press = null; } };
     const msgEl = host.querySelector('[data-mines-msg]');
     const dailyBtn = host.querySelector('[data-mines="daily"]');
     function setMsg(t = '') { msgText = t; if (msgEl) msgEl.textContent = t; }
@@ -109,7 +118,8 @@ export default {
       errCell = null;
     }
     function finish(won) {
-      over = true; hintCell = null; win.clearInterval(clock); draw();
+      if (segmentStart) { elapsedMs += Math.max(0, Date.now() - segmentStart); segmentStart = 0; }
+      over = true; isPaused = false; hintCell = null; stopClock(); clearPress(); draw();
       if (!won) api.sound?.('boom');
       else api.sound?.('stageClear');
       api.over(won ? {score: seconds(), win: true, text: `${daily ? `今日每日扫雷（${dailyKey()}）通关！` : ''}用了 ${seconds()} 秒排完了雷`} : {text: '踩到雷了'});
@@ -118,12 +128,14 @@ export default {
     function ensureBoard(x, y) {
       if (grid) return;
       grid = daily ? layMines(x, y, MINES, dailyInt('mines')) : layMines(x, y);
-      started = Date.now();
-      clock = win.setInterval(() => api.score(seconds()), 1000);
+      elapsedMs = 0;
+      segmentStart = Date.now();
+      isPaused = false;
+      startClock();
       api.score(1);
     }
     function open(x, y) {
-      if (over) return;
+      if (over || isPaused) return;
       ensureBoard(x, y);
       hintCell = null;
       const c = grid[y][x];
@@ -152,9 +164,9 @@ export default {
       if (openAt(grid, x, y) < 0) return finish(false);
       api.sound?.('open'); setMsg(''); draw(); check();
     }
-    function flag(x, y) { if (over || !grid || grid[y][x].open) return; hintCell = null; grid[y][x].flag = !grid[y][x].flag; api.sound?.('flag'); setMsg(''); draw(); }
+    function flag(x, y) { if (over || isPaused || !grid || grid[y][x].open) return; hintCell = null; grid[y][x].flag = !grid[y][x].flag; api.sound?.('flag'); setMsg(''); draw(); }
     function doHint() {
-      if (over) return;
+      if (over || isPaused) return;
       if (!grid) { ensureBoard(4, 4); openAt(grid, 4, 4); api.sound?.('open'); setMsg('已为你开出安全起手区域'); draw(); check(); return; }
       const h = findMinesHint(grid);
       if (!h) return;
@@ -182,15 +194,15 @@ export default {
       }
     });
     function restart(isDaily = daily) {
-      win.clearInterval(clock);
+      stopClock(); clearPress();
       daily = !!isDaily;
-      grid = null; started = 0; over = false; hintCell = null; errCell = null;
+      grid = null; elapsedMs = 0; segmentStart = 0; isPaused = false; over = false; hintCell = null; errCell = null;
       api.score(0);
       if (daily) {
         grid = layMines(4, 4, MINES, dailyInt('mines'));
         openAt(grid, 4, 4);
-        started = Date.now();
-        clock = win.setInterval(() => api.score(seconds()), 1000);
+        segmentStart = Date.now();
+        startClock();
         api.score(1);
         setMsg(`今日每日扫雷（${dailyKey()}）已开局`);
       } else {
@@ -198,13 +210,29 @@ export default {
       }
       draw();
     }
+    function pause() {
+      clearPress();
+      if (over || !grid || isPaused) { stopClock(); return false; }
+      if (segmentStart) { elapsedMs += Math.max(0, Date.now() - segmentStart); segmentStart = 0; }
+      isPaused = true;
+      stopClock();
+      return true;
+    }
+    function resume() {
+      if (over || !isPaused) return;
+      isPaused = false;
+      if (!grid) return;
+      segmentStart = Date.now();
+      startClock();
+      api.score(seconds());
+    }
     // The game left off: its time goes on from where it was.
     if (saved?.grid?.length === N) {
-      grid = saved.grid; daily = !!saved.daily; started = Date.now() - (Number(saved.elapsed) || 0); over = false;
-      clock = win.setInterval(() => api.score(seconds()), 1000); api.score(seconds());
+      grid = saved.grid; daily = !!saved.daily; elapsedMs = Math.max(0, Number(saved.elapsed) || 0); segmentStart = Date.now(); isPaused = false; over = false;
+      startClock(); api.score(seconds());
       setMsg(daily ? `继续今日每日扫雷` : '');
       draw();
     } else restart(false);
-    return {restart: () => restart(daily), state: () => over || !grid ? null : {grid, daily, elapsed: Date.now() - started}, dispose() { win.clearInterval(clock); host.innerHTML = ''; }};
+    return {restart: () => restart(daily), pause, resume, state: () => over || !grid ? null : {grid, daily, elapsed: activeElapsedMs()}, dispose() { stopClock(); clearPress(); host.innerHTML = ''; }};
   },
 };

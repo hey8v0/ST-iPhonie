@@ -72,7 +72,7 @@ const APP_STYLES = {
 const APP_STYLE_TIMEOUT_MS = 2500;
 const APP_STYLE_RETRY_MS = 2000;
 const APP_STYLE_STATE = new WeakMap();
-function ensureAppStyle(doc, name, win = doc?.defaultView) {
+function ensureAppStyle(doc, name, win = doc?.defaultView, {retry = false} = {}) {
   const entry = APP_STYLES[name];
   if (!entry || !doc?.head) return null;
   const sheets = Array.isArray(entry[0]) ? entry : [entry];
@@ -89,7 +89,7 @@ function ensureAppStyle(doc, name, win = doc?.defaultView) {
       if (record?.state === 'loading' && record.promise) { waiting.push(record.promise); continue; }
       continue;
     }
-    if (record?.state === 'failed' && now < record.retryAt) continue;
+    if (record?.state === 'failed' && !retry && now < record.retryAt) continue;
     const link = doc.createElement('link');
     link.rel = 'stylesheet';
     link.href = href;
@@ -179,7 +179,8 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   doc.addEventListener('focusout', e => { if (typing(e.target)) win.requestAnimationFrame(resetRootScroll); }, {signal});
   let today = null;
   const media = win.matchMedia('(prefers-color-scheme: dark)'), motion = win.matchMedia('(prefers-reduced-motion: reduce)');
-  let panelVisible = true, active = null, locked = false, sheet = null, disposed = false, wanted = null;
+  let panelVisible = true, active = null, opening = null, locked = false, sheet = null, disposed = false, wanted = null;
+  const isVisible = name => !disposed && panelVisible && !doc.hidden && ((active === name && !locked) || opening === name);
   // Apps whose slow load was already said (once a page).
   const slowSaid = new Set();
   let clearIcons = new Set(), lastPhase = '', preferences = null, appearanceKey = '', appearanceEpoch = 0, toastTimer, animation, openTimer, unread = 0, unreadTimer, fresh = 0, freshTimer;
@@ -467,7 +468,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   };
   const routeFor = name => findRoute(roleList(), name);
   const engineOf = name => { const r = routeFor(name); return r?.voice ? r.engine : 'none'; };
-  const ctx = {api, doc, win, notify, dialog, confirm, help, lock, open, routeFor, engineOf, previewSide: side => previewSide(side), openPendingRole: name => openPendingRole(name), visible: name => active === name && !locked,
+  const ctx = {api, doc, win, notify, dialog, confirm, help, lock, open, routeFor, engineOf, previewSide: side => previewSide(side), openPendingRole: name => openPendingRole(name), visible: isVisible,
     editEngine: id => withView('engines', v => v.edit?.(id)), showSongDraft: id => { open('music'); withView('music', v => v.showDraft?.(id)); }, showPresetKind: kind => withView('presets', v => v.showKind?.(kind)), openDraw: request => { open('draw'); withView('draw', v => v.load?.(request)); },
     paintBase: (picture, done) => {
       open('paint');
@@ -524,29 +525,58 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   function stopCarry() { const o = launching ? {at: launching.openness(), speed: launching.speed()} : null; for (const a of carrying) a?.cancel(); carrying = []; launching = null; delete screen.dataset.carrying; return o; }
   const iconOf = name => home.querySelector(`.app-icon[data-app="${name}"] .icon-tile`);
   const pendingViewCallbacks = new Map();
+  let openToken = 0, loadingMark = null, cancelSlowNote = null;
+  function cancelWanted({keepCallbacks = false} = {}) {
+    if (wanted && !keepCallbacks) pendingViewCallbacks.delete(wanted);
+    wanted = null;
+    openToken++;
+    cancelSlowNote?.(); cancelSlowNote = null;
+    loadingMark?.removeAttribute?.('data-loading');
+    loadingMark = null;
+  }
   function open(name, roleId, from = null, opts = null) {
     if (!LOADERS[name]) return;
-    if (wanted && wanted !== name) pendingViewCallbacks.delete(wanted);
-    const styleWait = ensureAppStyle(doc, name, win);
+    if (wanted && wanted !== name) cancelWanted();
+    const styleWait = ensureAppStyle(doc, name, win, {retry: !opts?._reopen});
     if (!FACTORIES[name] || styleWait) {
       // Its module or stylesheet has not come yet (a tap in the first moment after the phone opened, or a tavern that answers slowly):
       // wait for JS and CSS in parallel, then open the app, unless another was asked for meanwhile. The icon breathes until then; past a few
       // seconds the phone says why (a tavern held back by a phone's power saving answers every file slowly).
+      cancelWanted({keepCallbacks: true});
+      const myToken = openToken;
       wanted = name;
       const mark = from || iconOf(name);
+      loadingMark = mark || null;
       mark?.setAttribute?.('data-loading', '');
-      const said = slowSaid.has(name) ? () => {} : waitNote(win, SLOW_APP_MS, () => wanted === name && !FACTORIES[name] && !disposed, () => {
+      const said = slowSaid.has(name) ? () => {} : waitNote(win, SLOW_APP_MS, () => myToken === openToken && wanted === name && !FACTORIES[name] && !disposed, () => {
         slowSaid.add(name);
         notify(`「${APPS[name]?.name || name}」还在下载：酒馆这会儿回得很慢（手机开了省电模式、酒馆在后台被限制时常见）。下载好了会自己打开。`);
       });
+      cancelSlowNote = said;
       const pending = [];
       if (!FACTORIES[name]) pending.push(loadApp(name));
       if (styleWait) pending.push(styleWait);
-      Promise.all(pending).then(() => { said(); mark?.removeAttribute?.('data-loading'); if (wanted !== name || disposed) return; wanted = null; open(name, roleId, from, opts); },
-        error => { said(); mark?.removeAttribute?.('data-loading'); pendingViewCallbacks.delete(name); if (wanted !== name || disposed) return; wanted = null; notify('这个 App 没有打开：' + (error?.message || '加载失败'), {error: true}); });
+      Promise.all(pending).then(() => {
+        said();
+        if (cancelSlowNote === said) cancelSlowNote = null;
+        mark?.removeAttribute?.('data-loading');
+        if (loadingMark === mark) loadingMark = null;
+        if (myToken !== openToken || wanted !== name || disposed) return;
+        wanted = null;
+        open(name, roleId, from, {...(opts || {}), _reopen: true});
+      }, error => {
+        said();
+        if (cancelSlowNote === said) cancelSlowNote = null;
+        mark?.removeAttribute?.('data-loading');
+        if (loadingMark === mark) loadingMark = null;
+        pendingViewCallbacks.delete(name);
+        if (myToken !== openToken || wanted !== name || disposed) return;
+        wanted = null;
+        notify('这个 App 没有打开：' + (error?.message || '加载失败'), {error: true});
+      });
       return;
     }
-    wanted = null;
+    cancelWanted({keepCallbacks: true});
     if (opts?.returnTo?.app) {
       const top = returnStack.at(-1);
       if (!top || top.app !== opts.returnTo.app || top.roleId !== opts.returnTo.roleId) {
@@ -557,19 +587,17 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     }
     // Build before leaving the current app: a failed factory must not strand navigation half-open.
     let v = views.get(name);
+    const created = !v;
     if (!v) {
+      opening = name;
       try { v = FACTORIES[name](ctx); content.append(v.root); views.set(name, v); }
       catch (error) { pendingViewCallbacks.delete(name); fail(error); return; }
-    } else run(() => v.refresh());
-    const queued = pendingViewCallbacks.get(name);
-    if (queued?.length) {
-      pendingViewCallbacks.delete(name);
-      for (const fn of queued) if (!disposed) fn(v);
+      finally { opening = null; }
     }
     hideFastScroll();
     closeSheets();
     if (sidePreview) previewSide(null);
-    unlock();
+    unlock(true);
     const source = from || (!active && !home.hidden ? iconOf(name) : null);
     const was = stopCarry();
     if (active && active !== name) views.get(active)?.leave?.();
@@ -594,10 +622,17 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     syncInert();
     syncReturnCue();
     $('.app-nav [data-system=back]').focus({preventScroll: true});
+    if (!created) run(() => v.refresh());
+    const queued = pendingViewCallbacks.get(name);
+    if (queued?.length) {
+      pendingViewCallbacks.delete(name);
+      for (const fn of queued) if (!disposed) fn(v);
+    }
     if (roleId && v.edit) v.edit(roleId);
-    v.onPlayback?.(playback);
+    if (isVisible(name)) v.onPlayback?.(playback);
   }
   function showHome(immediate = false) {
+    cancelWanted();
     returnStack = [];
     syncReturnCue();
     hideFastScroll();
@@ -675,6 +710,8 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     showHome();
   }
   function lock() {
+    cancelPreload();
+    cancelWanted();
     hideFastScroll();
     closeSheets();
     if (active) views.get(active)?.leave?.();
@@ -685,16 +722,18 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     syncInert();
     lockscreen.querySelector('[data-system=unlock]').focus({preventScroll: true});
   }
-  function unlock() {
+  function unlock(silent = false) {
     if (!locked) return;
     locked = false;
     lockscreen.hidden = true;
     syncWallpaper();
     syncInert();
+    if (silent) return;
     if (!active) homeIn();
     if (active && panelVisible && !doc.hidden) run(() => views.get(active)?.resume?.());
     if (active) $('.app-nav [data-system=back]').focus({preventScroll: true});
     else home.querySelector('.app-icon')?.focus({preventScroll: true});
+    schedulePreload(600);
   }
   function openPendingRole(name) {
     const route = routeFor(name);
@@ -710,22 +749,63 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     if (!queue) { queue = []; pendingViewCallbacks.set(name, queue); }
     queue.push(fn);
   }
-  /** Warm only the dock apps' JS modules in idle moments once the phone is up — avoids parsing all 28 apps and
-   *  injecting dozens of unused stylesheets into CSSOM on mobile devices. */
-  function preloadApps() {
-    const order = [...new Set(HOME.dock)].filter(n => LOADERS[n]);
-    const idle = fn => win.requestIdleCallback ? win.requestIdleCallback(fn, {timeout: 3000}) : win.setTimeout(fn, 250);
-    let i = 0;
-    const next = () => {
-      // An app the user is waiting for goes first: on a slow tavern the files queue behind one another.
-      if (wanted && LOADERS[wanted] && !FACTORIES[wanted] && !disposed) { ensureAppStyle(doc, wanted, win); loadApp(wanted).catch(() => {}).finally(() => idle(next)); return; }
-      while (i < order.length && FACTORIES[order[i]]) i++;
-      if (disposed || i >= order.length) return;
-      const nextApp = order[i++];
+  /** Warm only the dock apps' JS modules in idle moments once the phone is up and visible — never initiates new
+   *  background fetches while the panel is closed, document is hidden, or screen is locked. */
+  const PRELOAD_ORDER = [...new Set(HOME.dock)].filter(n => LOADERS[n]);
+  let readyDone = false, preloadTimer = 0, preloadIdle = 0, preloadIdleKind = '', preloadScheduled = false, preloadDone = false, preloadIndex = 0;
+  const canPreload = () => readyDone && !disposed && !preloadDone && panelVisible && !doc.hidden && !locked;
+  function cancelPreload() {
+    if (preloadTimer) { win.clearTimeout(preloadTimer); preloadTimer = 0; }
+    if (preloadIdle) {
+      if (preloadIdleKind === 'idle') win.cancelIdleCallback?.(preloadIdle);
+      else win.clearTimeout(preloadIdle);
+      preloadIdle = 0; preloadIdleKind = '';
+    }
+    preloadScheduled = false;
+  }
+  function queuePreloadStep() {
+    if (!canPreload()) { preloadScheduled = false; return; }
+    preloadScheduled = true;
+    const step = () => {
+      preloadIdle = 0; preloadIdleKind = ''; preloadScheduled = false;
+      if (!canPreload()) return;
+      // An app the user is waiting for goes first: yield to the user-initiated open instead of competing on bandwidth.
+      if (wanted && LOADERS[wanted] && !FACTORIES[wanted]) {
+        ensureAppStyle(doc, wanted, win);
+        loadApp(wanted).catch(() => {}).finally(() => { if (canPreload()) schedulePreload(250); });
+        return;
+      }
+      const hasStyle = name => {
+        const entry = APP_STYLES[name];
+        if (!entry || !doc?.head) return true;
+        const sheets = Array.isArray(entry[0]) ? entry : [entry];
+        return sheets.every(([href]) => !!doc.head.querySelector(`link[rel="stylesheet"][href="${href}"]`));
+      };
+      while (preloadIndex < PRELOAD_ORDER.length && FACTORIES[PRELOAD_ORDER[preloadIndex]] && hasStyle(PRELOAD_ORDER[preloadIndex])) preloadIndex++;
+      if (preloadIndex >= PRELOAD_ORDER.length) { preloadDone = true; return; }
+      const nextApp = PRELOAD_ORDER[preloadIndex++];
       ensureAppStyle(doc, nextApp, win);
-      loadApp(nextApp).catch(() => {}).finally(() => idle(next));
+      loadApp(nextApp).catch(() => {}).finally(() => { if (canPreload()) schedulePreload(0); });
     };
-    idle(next);
+    if (win.requestIdleCallback) {
+      preloadIdleKind = 'idle';
+      preloadIdle = win.requestIdleCallback(step, {timeout: 3000});
+    } else {
+      preloadIdleKind = 'timeout';
+      preloadIdle = win.setTimeout(step, 250);
+    }
+  }
+  function schedulePreload(delay = 0) {
+    if (!canPreload() || preloadScheduled) return;
+    if (delay > 0) {
+      preloadScheduled = true;
+      preloadTimer = win.setTimeout(() => {
+        preloadTimer = 0; preloadScheduled = false;
+        if (canPreload()) queuePreloadStep();
+      }, delay);
+      return;
+    }
+    queuePreloadStep();
   }
 
   // ---------- Clock and theme ----------
@@ -1014,7 +1094,10 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
       el.innerHTML = icon(state.phase === 'playing' ? 'pause' : 'play', true);
       el.disabled = !['playing', 'paused', 'generating'].includes(state.phase);
     }
-    for (const v of views.values()) v.onPlayback?.(state);
+    for (const [id, v] of views) {
+      if (isVisible(id)) v.onPlayback?.(state);
+      else v.onPlaybackHidden?.(state);
+    }
     animate();
   }
 
@@ -1316,7 +1399,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     }
   }, {signal});
   doc.addEventListener('pointerdown', () => delete doc.documentElement.dataset.keyboard, {signal});
-  doc.addEventListener('visibilitychange', () => { if (doc.hidden && active) { const view=views.get(active); (view?.suspend || view?.leave)?.call(view); } else if (active && !locked && panelVisible) run(() => views.get(active)?.resume?.()); animate(); }, {signal});
+  doc.addEventListener('visibilitychange', () => { syncClockTimer(); if (doc.hidden) { cancelPreload(); if (active) { const view=views.get(active); (view?.suspend || view?.leave)?.call(view); } } else { if (panelVisible) clock(true); if (active && !locked && panelVisible) run(() => views.get(active)?.resume?.()); schedulePreload(600); } animate(); }, {signal});
   media.addEventListener('change', theme, {signal});
   motion.addEventListener('change', animate, {signal});
 
@@ -1328,16 +1411,21 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
       lastPhase = event.phase;
       paintPlayback(event);
     }
-    if (event.type === 'settings') { theme(); renderWidgets(); today?.paint(['cast', 'wallet']); animate(); wallMotion(); quietly(refreshAvatars); }
+    if (event.type === 'settings') { theme(); renderWidgets(); today?.paint(['cast', 'wallet']); animate(); wallMotion(); quietly(refreshAvatars); views.get('listen')?.onSettings?.(); }
     if (event.type === 'phone') run(() => appearance(event.preferences));
     if (['chat', 'library', 'space', 'journal', 'story'].includes(event.type)) todayLater();
     if (event.type === 'library') {
       if (event.collection === 'photos') today?.albumChanged();
+      if (event.collection === 'cache') { views.get('listen')?.onCacheChange?.(); views.get('chat')?.onCacheChange?.(); }
       const key = ({favorites: 'library', cache: 'library', photos: 'gallery', notes: 'notes', books: 'picbook'})[event.collection];
       if (active === key) run(() => views.get(key)?.refresh());
     }
     if (event.type === 'albums') { if (active === 'gallery') run(() => views.get('gallery')?.refresh()); views.get('draw')?.onAlbums?.(); }
-    if (event.type === 'audio-ready') views.get('listen')?.onPlayback?.(api.status());
+    if (event.type === 'audio-ready') {
+      const listenView = views.get('listen');
+      if (listenView) (listenView.onAudioReady ? listenView.onAudioReady(event) : isVisible('listen') && listenView.onPlayback?.(api.status()));
+      views.get('chat')?.onAudioReady?.(event);
+    }
     if (event.type === 'draw') views.get('draw')?.onDraw?.(event);
     if (event.type === 'logs') views.get('logs')?.onLogs?.();
     if (event.type === 'assistant') run(() => views.get('assistant')?.onAssistant?.(event));
@@ -1346,7 +1434,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     if (event.type === 'generator') run(() => views.get('generator')?.onGenerator?.(event));
     if (event.type === 'theater') run(() => views.get('generator')?.onTheater?.(event));
     if (event.type === 'balance') run(() => views.get('engines')?.onBalance?.(event));
-    if (event.type === 'chat') { run(() => views.get('chat')?.onChat?.(event)); countUnread(); if (event.incoming && !(active === 'chat' && views.get('chat')?.showing?.() === event.threadId)) notify(`${event.incoming.from}：${event.incoming.kind === 'text' ? event.incoming.text : '发来' + (event.incoming.count > 1 ? ` ${event.incoming.count} 条` : '一条') + '消息'}`.slice(0, 80), {tap: () => { open('chat'); withView('chat', v => v.openThread?.(event.threadId)); }}); }
+    if (event.type === 'chat') { run(() => views.get('chat')?.onChat?.(event)); countUnread(); if (event.incoming && panelVisible && !doc.hidden && !(isVisible('chat') && views.get('chat')?.showing?.() === event.threadId)) notify(`${event.incoming.from}：${event.incoming.kind === 'text' ? event.incoming.text : '发来' + (event.incoming.count > 1 ? ` ${event.incoming.count} 条` : '一条') + '消息'}`.slice(0, 80), {tap: () => { open('chat'); withView('chat', v => v.openThread?.(event.threadId)); }}); }
     if (event.type === 'moments') { views.get('chat')?.onMoments?.(event); countMoments(); }
     if (event.type === 'call') calls.update(event.call);
     if (event.type === 'forum' || event.type === 'peek' || event.type === 'bookshelf') { const app = event.type; if (active === app) run(() => views.get(app)?.refresh()); }
@@ -1448,18 +1536,22 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     const reopening = visible && !panelVisible;
     panelVisible = visible;
     if (visible) { clock(true); callState(); run(refreshAvatars); floatingBar(); }
-    if (!visible) { closeSheets(); if (active) { const view = views.get(active); (view?.suspend || view?.leave)?.call(view); } }
+    if (!visible) { cancelPreload(); cancelWanted(); closeSheets(); if (active) { const view = views.get(active); (view?.suspend || view?.leave)?.call(view); } }
     else if (takeDraw()) { /* opened from a chat picture */ }
     else if (takeThread()) { /* opened from a message card */ }
     else if (takeApp()) { /* opened from the music island */ }
     else if (preferences?.lockOnOpen && !api.pendingRole()) lock();
     else if (reopening && !preserveView && !preferences?.lockOnOpen && !api.pendingRole()) { unlock(); showHome(true); }
     else if (active && !locked && !doc.hidden) run(() => views.get(active)?.resume?.());
+    if (visible) schedulePreload(600);
+    syncClockTimer();
     animate();
   };
   function dispose() {
     if (disposed) return;
     disposed = true;
+    cancelPreload();
+    cancelWanted();
     pendingViewCallbacks.clear();
     appearanceEpoch++;
     unsubscribe();
@@ -1473,7 +1565,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     setAvatarBuiltinConfig({enabled: true, envKey: 'default', textOnly: [], reservedIds: []});
     for (const url of [...assets.values(), wallURL]) if (url) win.URL.revokeObjectURL(url);
     assets.clear(); wallURL = '';
-    win.clearInterval(clockTimer); win.clearTimeout(todayTimer);
+    win.clearInterval(clockTimer); clockTimer = 0; win.clearTimeout(todayTimer);
     today?.dispose();
     win.clearTimeout(toastTimer);
     win.clearTimeout(openTimer);
@@ -1494,7 +1586,13 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   applyThemeMode();
   renderHome();
   run(() => today.refresh());
-  const clockTimer = win.setInterval(clock, 15000);
+  let clockTimer = 0;
+  function syncClockTimer() {
+    const want = !disposed && panelVisible && !doc.hidden;
+    if (want && !clockTimer) clockTimer = win.setInterval(clock, 15000);
+    else if (!want && clockTimer) { win.clearInterval(clockTimer); clockTimer = 0; }
+  }
+  syncClockTimer();
   paintDevice();
   countUnread();
   countMoments();
@@ -1521,8 +1619,8 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     notify(error.message, {error: true});
     return appearance(fallback);
   });
-  // Once the phone is up, the other apps come in idle moments.
-  ready.then(() => { if (!disposed) win.setTimeout(preloadApps, 600); });
+  // Once the phone is up, warm dock apps in idle moments while visible (pauses when closed/hidden/locked).
+  ready.then(() => { if (disposed) return; readyDone = true; schedulePreload(600); });
   return {ready, open, home: showHome, back, lock, unlock, dispose, views, loadApps: () => Promise.all(Object.keys(LOADERS).map(loadApp)), get active() { return active; }, get locked() { return locked; }};
 }
 

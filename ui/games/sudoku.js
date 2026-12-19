@@ -137,8 +137,12 @@ export default {
     let hintText = '', errShakeIdx = -1;
     const reduced = api.lightMotion || (() => win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches);
 
+    function stopClock() {
+      if (timer) { win.clearInterval(timer); timer = 0; }
+    }
     function startClock() {
-      win.clearInterval(timer);
+      stopClock();
+      if (over) return;
       timer = win.setInterval(() => {
         if (!over) { seconds++; api.score(seconds); }
       }, 1000);
@@ -193,7 +197,7 @@ export default {
       }
       if (isSudokuSolved(grid, solution)) {
         over = true;
-        win.clearInterval(timer);
+        stopClock();
         api.score(seconds);
         render();
         api.over({score: seconds, win: true, text: `解开${DIFF_NAMES[diff]}数独，用时 ${seconds} 秒！`});
@@ -227,7 +231,7 @@ export default {
       api.sound('hintPing');
       if (isSudokuSolved(grid, solution)) {
         over = true;
-        win.clearInterval(timer);
+        stopClock();
         render();
         api.over({score: seconds, win: true, text: `解开${diff === 'daily' ? `今日每日（${dailyKey()}）` : DIFF_NAMES[diff]}数独，用时 ${seconds} 秒！`});
         return;
@@ -337,8 +341,8 @@ export default {
     reset(true);
     return {
       restart: () => reset(false),
-      pause: () => { win.clearInterval(timer); return true; },
-      resume: () => { if (!over) startClock(); },
+      pause: () => { if (over || !timer) return false; stopClock(); return true; },
+      resume: () => { if (!over && !timer) startClock(); },
       key: e => {
         if (e.key >= '1' && e.key <= '9') { inputDigit(Number(e.key)); return true; }
         if (e.key === 'Backspace' || e.key === 'Delete' || e.key === '0') { eraseCell(); return true; }
@@ -352,7 +356,7 @@ export default {
         return false;
       },
       state: () => over ? null : {diff, given, grid, solution, notes, seconds},
-      dispose: () => win.clearInterval(timer),
+      dispose: stopClock,
     };
   },
 };

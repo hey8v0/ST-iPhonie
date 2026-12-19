@@ -6,6 +6,7 @@ import {rowWindow} from './row-window.js';
 import {esc, btn, empty, avatar, field, textArea, input, toggle, help} from './common.js';
 import {icon} from './icons.js';
 import {previewBlob} from './thumbs.js';
+import {objectURLs} from './object-urls.js';
 import {pickReplacement} from './replacement-album.js';
 import {openImageViewer} from '../image-viewer.js';
 import {viewerHeart} from './photo-heart.js';
@@ -31,25 +32,16 @@ function ago(at) {
  * visible(): whether the 动态 tab is on screen (only then does it count as seen).
  */
 export function momentsPanel(ctx, {v, frame, me, visible}) {
-  const {api} = ctx, urls = new Map(), shown = new Map(), sizes = new Map();
+  const {api} = ctx, urls = objectURLs(ctx.win, {max: 80}), shown = objectURLs(ctx.win, {max: 80}), sizes = new Map();
   let epoch = 0, posts = [], author = '', justLikedId = '', justLikedAt = 0, burstId = '', burstAt = 0;
   let lastPhotoTap = null, dockEl = null, dockKey = '';
   const haptic = (ms = 12) => { try { if (ctx.win.navigator?.userActivation?.hasBeenActive !== false) ctx.win.navigator?.vibrate?.(ms); } catch { /* unsupported */ } };
   const HEART_BURST_SVG = `<span class="moment-heart-burst" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none"><path d="M32 54S10 40.6 10 24.4A12.4 12.4 0 0 1 32 16.8a12.4 12.4 0 0 1 22 7.6C54 40.6 32 54 32 54Z" fill="#ff4d6d" stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/><g stroke="#ffd166" stroke-width="2.6" stroke-linecap="round"><path d="M32 4v5"/><path d="M12 10l4 4"/><path d="M52 10l-4 4"/><path d="M4 28h5"/><path d="M55 28h5"/><path d="M14 48l3-3"/><path d="M50 48l-3-3"/></g></svg></span>`;
   const PTR_RING_SVG = `<svg class="ptr-ring" viewBox="0 0 28 28" fill="none" aria-hidden="true"><circle cx="14" cy="14" r="10.5" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3.4"/><circle cx="14" cy="14" r="4.2" stroke="currentColor" stroke-width="1.8"/><circle cx="14" cy="7.2" r="1.4" fill="currentColor"/><circle cx="14" cy="20.8" r="1.4" fill="currentColor"/><circle cx="7.2" cy="14" r="1.4" fill="currentColor"/><circle cx="20.8" cy="14" r="1.4" fill="currentColor"/></svg>`;
   const nameOf = who => who === 'me' ? me().name : who;
-  const urlFor = async id => {
-    if (urls.has(id)) return urls.get(id);
-    const photo = await api.getPhoto(id);
-    const url = photo ? ctx.win.URL.createObjectURL(photo.blob) : '';
-    urls.set(id, url);
-    return url;
-  };
+  const urlFor = id => urls.load(id, async () => (await api.getPhoto(id))?.blob);
   // In the list a post shows its photo's middle-sized picture once one was made (ui/thumbs.js); opened, the photo itself.
-  const listURL = async id => {
-    if (!shown.has(id)) { const blob = await previewBlob(api, id); shown.set(id, blob ? ctx.win.URL.createObjectURL(blob) : await urlFor(id)); }
-    return shown.get(id);
-  };
+  const listURL = id => shown.load(id, async () => (await previewBlob(api, id)) || await urlFor(id));
   const face = (who, size) => who === 'me' ? me().avatar(size) : avatar(who, ctx.engineOf(who), size);
 
   function picture(p) {
@@ -404,6 +396,13 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
     render, click, closeDock,
     /** Shows one person's posts (their profile's 「TA 的动态」), or everyone's. */
     only(name = '') { closeDock(); author = name; },
+    clear() {
+      epoch++;
+      if (lastPhotoTap) { ctx.win.clearTimeout(lastPhotoTap.timer); lastPhotoTap = null; }
+      closeDock();
+      feed.stop();
+      urls.clear(); shown.clear();
+    },
     dispose() {
       epoch++;
       if (lastPhotoTap) { ctx.win.clearTimeout(lastPhotoTap.timer); lastPhotoTap = null; }
@@ -413,8 +412,7 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
       v.root.removeEventListener('pointerup', onPtrEnd);
       v.root.removeEventListener('pointercancel', onPtrEnd);
       feed.stop();
-      for (const url of new Set([...urls.values(), ...shown.values()])) if (url) ctx.win.URL.revokeObjectURL(url);
-      urls.clear(); shown.clear();
+      urls.dispose(); shown.dispose();
     }
   };
 }

@@ -881,12 +881,22 @@ export default {
       ctx.restore();
     }
 
-    function loop(now) {
+    function stopLoop() {
+      if (raf) { win.cancelAnimationFrame(raf); raf = 0; }
+    }
+    function startLoop() {
+      if (raf || paused || dead) return;
+      last = win.performance?.now?.() || Date.now();
       raf = win.requestAnimationFrame(loop);
+    }
+    function loop(now) {
+      raf = 0;
+      if (paused || dead) return;
       const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
       last = now;
       step(dt);
       draw();
+      if (!paused && !dead) raf = win.requestAnimationFrame(loop);
     }
 
     function pt(e) {
@@ -933,15 +943,22 @@ export default {
     }, {signal: ac.signal});
 
     initState();
-    last = win.performance?.now?.() || Date.now();
-    raf = win.requestAnimationFrame(loop);
+    draw();
+    startLoop();
 
     return {
-      restart: () => { initState(); last = win.performance?.now?.() || Date.now(); },
-      pause: (on = true) => { paused = !!on; if (!paused) last = win.performance?.now?.() || Date.now(); },
-      resume: () => { paused = false; last = win.performance?.now?.() || Date.now(); },
+      restart: () => { paused = false; initState(); draw(); startLoop(); },
+      pause: (on = true) => {
+        if (on) {
+          if (dead || paused) return false;
+          paused = true; keys.clear(); joy.active = false; joy.dx = 0; joy.dy = 0; joy.id = null; stopLoop();
+          return true;
+        }
+        paused = false; startLoop();
+      },
+      resume: () => { if (!paused) return; paused = false; startLoop(); },
       setReduced: (on) => { if (on) { shakeT = 0; sparks.length = 0; rings.length = 0; } },
-      dispose: () => { win.cancelAnimationFrame(raf); ac.abort(); },
+      dispose: () => { stopLoop(); ac.abort(); },
     };
   },
 };

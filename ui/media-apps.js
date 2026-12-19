@@ -334,14 +334,131 @@ export function notesApp(ctx) {
 
 export function listenApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'listen');
-  let latest = {id: -1, lines: []}, epoch = 0, playbackRevision = 0, currentIndex = -1;
+  let latest = {id: -1, lines: []}, epoch = 0, rowEpoch = 0, currentIndex = -1, prevIndex = -1;
+  let dirtyPlayback = false, dirtyAllStates = false, lastState = api.status();
+  const activeRows = new Set(), pendingIndices = new Set(), rowRevs = new Map();
   const selected = () => api.currentDialogue?.() || api.latest();
-  const sameReply = (a, b) => JSON.stringify({...a, resumeAt:undefined}) === JSON.stringify({...b, resumeAt:undefined});
+  const isListenVisible = () => !v.disposed && !ctx.doc.hidden && ctx.visible?.('listen') !== false;
+  const sameReply = (a, b) => {
+    if (a === b) return true;
+    if (!a || !b || a.id !== b.id || a.revision !== b.revision || a.token !== b.token) return false;
+    const ak = Object.keys(a).filter(k => k !== 'resumeAt' && k !== 'lines');
+    const bk = Object.keys(b).filter(k => k !== 'resumeAt' && k !== 'lines');
+    if (ak.length !== bk.length) return false;
+    for (const k of ak) if (a[k] !== b[k]) return false;
+    const al = a.lines || [], bl = b.lines || [];
+    if (al.length !== bl.length) return false;
+    for (let i = 0; i < al.length; i++) {
+      const x = al[i], y = bl[i];
+      if (x === y) continue;
+      if (!x || !y || x.role !== y.role || x.text !== y.text || x.translation !== y.translation || x.emotion !== y.emotion || x.uiIndex !== y.uiIndex) return false;
+    }
+    return true;
+  };
   const ACTIVE = ['playing', 'paused', 'generating', 'waiting'];
-  const indexOf = state => state.source !== 'dialogue' || !state.line ? -1 : latest.lines.findIndex((l, i) => l.role === state.line.role && l.text === state.line.text && (state.line.uiIndex === undefined || state.line.uiIndex === i));
+  const indexOf = state => state?.source !== 'dialogue' || !state.line ? -1 : latest.lines.findIndex((l, i) => l.role === state.line.role && l.text === state.line.text && (state.line.uiIndex === undefined || state.line.uiIndex === i));
+  const indicesForLine = line => {
+    if (!line) return [];
+    const out = [];
+    for (let i = 0; i < latest.lines.length; i++) {
+      const l = latest.lines[i];
+      if (l.role === line.role && l.text === line.text && (line.uiIndex === undefined || line.uiIndex === i)) out.push(i);
+    }
+    return out;
+  };
+  const buttonAt = i => i >= 0 ? v.root.querySelector(`[data-action=play-line][data-index="${i}"]`) : null;
+
+  function refreshRowState(i, expectedRowEpoch = rowEpoch) {
+    const line = latest.lines[i];
+    if (!line || !isListenVisible()) return;
+    const b = buttonAt(i);
+    if (!b) return;
+    const rev = (rowRevs.get(i) || 0) + 1;
+    rowRevs.set(i, rev);
+    Promise.resolve(api.lineState(line)).then(value => {
+      if (v.disposed || expectedRowEpoch !== rowEpoch || rowRevs.get(i) !== rev || !b.isConnected) return;
+      if (i === currentIndex && ACTIVE.includes(lastState?.phase)) return;
+      b.dataset.state = value;
+    }).catch(() => {});
+  }
+
+  function applyPlayback(state, {skipRowQueries = false, extraIndices = null} = {}) {
+    lastState = state || api.status();
+    const reply = selected();
+    if (!sameReply(reply, latest)) { render().catch(e => ctx.notify(e.message)); return; }
+    latest = reply;
+    const on = ACTIVE.includes(lastState.phase);
+    const nextIndex = indexOf(lastState);
+    const toRefresh = new Set();
+    if (!skipRowQueries) {
+      if (prevIndex >= 0 && (prevIndex !== nextIndex || !on)) toRefresh.add(prevIndex);
+      for (const idx of activeRows) if (idx !== nextIndex || !on) toRefresh.add(idx);
+      if (extraIndices) for (const idx of extraIndices) if (idx >= 0 && idx < latest.lines.length && !(idx === nextIndex && on)) toRefresh.add(idx);
+    }
+    for (const idx of [...activeRows]) {
+      if (idx === nextIndex && on) continue;
+      const b = buttonAt(idx);
+      b?.closest('.dialogue-row')?.toggleAttribute('data-current', false);
+      activeRows.delete(idx);
+    }
+    if (prevIndex >= 0 && (prevIndex !== nextIndex || !on)) {
+      buttonAt(prevIndex)?.closest('.dialogue-row')?.toggleAttribute('data-current', false);
+    }
+    currentIndex = nextIndex;
+    prevIndex = on ? nextIndex : -1;
+    if (nextIndex >= 0) {
+      const b = buttonAt(nextIndex);
+      if (b) {
+        b.closest('.dialogue-row')?.toggleAttribute('data-current', on);
+        if (on) {
+          b.dataset.state = lastState.phase;
+          activeRows.add(nextIndex);
+        } else if (!skipRowQueries) {
+          toRefresh.add(nextIndex);
+        }
+      }
+    }
+    for (const idx of toRefresh) refreshRowState(idx);
+
+    const speaker = on || lastState.line ? lastState.speaker || lastState.line?.role || '' : '';
+    const engine = speaker ? ctx.engineOf(speaker) : 'none';
+    v.root.dataset.engine = engine;
+    v.root.dataset.phase = lastState.phase;
+    const q = s => v.root.querySelector(s);
+    if (q('[data-portrait]')) q('[data-portrait]').outerHTML = `<span data-portrait>${avatar(speaker || '听', engine, 106)}</span>`;
+    if (q('[data-speaker-plate] span')) q('[data-speaker-plate] span').textContent = speaker || '听取';
+    if (q('[data-engine-label]')) q('[data-engine-label]').textContent = engine === 'none' ? (speaker ? '未配置' : '') : engines[engine];
+    if (q('[data-playback-line]')) q('[data-playback-line]').textContent = lastState.line?.translation ? '“' + lastState.line.translation + '”' : '';
+    if (q('[data-playback-message]')) q('[data-playback-message]').textContent = lastState.message || (currentIndex >= 0 ? `${currentIndex + 1} / ${latest.lines.length}` : '等待播放');
+    const emotion = q('[data-emotion]');
+    if (emotion) { emotion.hidden = !lastState.line?.emotion; emotion.textContent = lastState.line?.emotion || ''; }
+    const whole = q('[data-action=play-all] span');
+    if (whole) whole.textContent = reply.resumeAt === undefined ? '整楼播放' : reply.resumeAt < 0 ? '继续播放' : `从第 ${reply.resumeAt + 1} 句继续`;
+    if (q('[data-waiting]')) q('[data-waiting]').hidden = lastState.phase !== 'waiting';
+    const main = q('[data-action=main-play]');
+    if (main) { main.innerHTML = icon(lastState.phase === 'playing' ? 'pause' : 'play', true); main.setAttribute('aria-label', lastState.phase === 'playing' ? '暂停' : '播放'); }
+    const favorite = q('[data-action=favorite]');
+    if (favorite) favorite.disabled = !api.latestAudio();
+    const download = q('[data-action=download]');
+    if (download) download.disabled = !api.latestAudio();
+    const stop = q('[data-action=stop]');
+    if (stop) stop.disabled = lastState.phase === 'idle';
+    const prev = q('[data-action=prev]'), next = q('[data-action=next]');
+    if (prev) prev.disabled = currentIndex <= 0;
+    if (next) next.disabled = !latest.lines.length || currentIndex >= latest.lines.length - 1;
+  }
 
   async function render() {
+    if (!isListenVisible()) { dirtyAllStates = true; return; }
     const ticket = ++epoch;
+    rowEpoch++;
+    rowRevs.clear();
+    activeRows.clear();
+    pendingIndices.clear();
+    dirtyPlayback = false;
+    dirtyAllStates = false;
+    prevIndex = -1;
+    currentIndex = -1;
     latest = selected();
     v.draw(heading('听取', help('点台词播放单句，也可以整条播放和导出。默认显示最新一条带语音的回复。点对话框右下角的小三角，可以选择其他有语音台词的楼层；选中后整条播放和导出都使用该楼层。隐藏正文点击按钮不影响这里播放。') + btn('refresh', icon('refresh') + '刷新', 'chip-button'), 'Now Playing')
       + `<div class="listen-stage"><div class="portrait"><span class="ring"></span><span class="ring"></span>${halo()}<span data-portrait></span></div><span class="chip emotion" data-emotion hidden></span><div class="visualizer" aria-hidden="true">${'<i></i>'.repeat(32)}</div></div>
@@ -352,57 +469,79 @@ export function listenApp(ctx) {
           ? groupTitle(`回复 #${latest.id}`, `<span class="title-tools">${btn('export-all', icon('download') + '导出', 'chip-button', 'aria-label="导出整条：把这条回复的台词拼成一个音频文件"')}${btn('play-all', icon('play', true) + '<span>整楼播放</span>', 'chip-button')}</span>`)
             + `<div class="group">${latest.lines.map((l, i) => `<div class="dialogue-row" data-row="${i}" data-engine="${ctx.engineOf(l.role)}"><div><small>${esc(l.role)}</small><p>${esc(l.translation)}</p></div>${btn('play-line', wave, 'wave-button', `data-index="${i}" data-state="ungenerated" aria-label="朗读 ${esc(l.role)} 的台词"`)}</div>`).join('')}</div>`
           : empty('还没有可播放的台词')}`);
-    v.onPlayback(api.status());
+    applyPlayback(api.status(), {skipRowQueries: true});
+    const myRowEpoch = rowEpoch;
     for (let i = 0; i < latest.lines.length; i++) {
+      if (v.disposed || ticket !== epoch || myRowEpoch !== rowEpoch) return;
+      if (!isListenVisible()) { dirtyAllStates = true; return; }
+      const b = buttonAt(i);
+      if (!b || ACTIVE.includes(b.dataset.state)) continue;
       const state = await api.lineState(latest.lines[i]);
-      if (v.disposed || ticket !== epoch) return;
-      const b = v.root.querySelector(`[data-action=play-line][data-index="${i}"]`);
-      if (b && !ACTIVE.includes(b.dataset.state)) b.dataset.state = state;
+      if (v.disposed || ticket !== epoch || myRowEpoch !== rowEpoch) return;
+      if (!isListenVisible()) { dirtyAllStates = true; return; }
+      if (b.isConnected && !ACTIVE.includes(b.dataset.state)) b.dataset.state = state;
     }
   }
 
-  v.onPlayback = state => {
+  v.onPlaybackHidden = state => {
+    lastState = state || api.status();
+    dirtyPlayback = true;
     const reply = selected();
-    if (!sameReply(reply, latest)) { render().catch(e => ctx.notify(e.message)); return; }
-    latest = reply;
-    const revision = ++playbackRevision, on = ACTIVE.includes(state.phase);
-    currentIndex = indexOf(state);
-    for (const b of v.root.querySelectorAll('[data-action=play-line]')) {
-      const i = Number(b.dataset.index), line = latest.lines[i];
-      if (!line) continue;
-      const row = b.closest('.dialogue-row');
-      row?.toggleAttribute('data-current', i === currentIndex && on);
-      if (i === currentIndex && on) b.dataset.state = state.phase;
-      else api.lineState(line).then(value => { if (!v.disposed && revision === playbackRevision && b.isConnected) b.dataset.state = value; });
+    if (!sameReply(reply, latest)) {
+      dirtyAllStates = true;
+      pendingIndices.clear();
+      return;
     }
-    const speaker = on || state.line ? state.speaker || state.line?.role || '' : '';
-    const engine = speaker ? ctx.engineOf(speaker) : 'none';
-    v.root.dataset.engine = engine;
-    v.root.dataset.phase = state.phase;
-    const q = s => v.root.querySelector(s);
-    if (q('[data-portrait]')) q('[data-portrait]').outerHTML = `<span data-portrait>${avatar(speaker || '听', engine, 106)}</span>`;
-    if (q('[data-speaker-plate] span')) q('[data-speaker-plate] span').textContent = speaker || '听取';
-    if (q('[data-engine-label]')) q('[data-engine-label]').textContent = engine === 'none' ? (speaker ? '未配置' : '') : engines[engine];
-    if (q('[data-playback-line]')) q('[data-playback-line]').textContent = state.line?.translation ? '“' + state.line.translation + '”' : '';
-    if (q('[data-playback-message]')) q('[data-playback-message]').textContent = state.message || (currentIndex >= 0 ? `${currentIndex + 1} / ${latest.lines.length}` : '等待播放');
-    const emotion = q('[data-emotion]');
-    if (emotion) { emotion.hidden = !state.line?.emotion; emotion.textContent = state.line?.emotion || ''; }
-    const whole = q('[data-action=play-all] span');
-    if (whole) whole.textContent = reply.resumeAt === undefined ? '整楼播放' : reply.resumeAt < 0 ? '继续播放' : `从第 ${reply.resumeAt + 1} 句继续`;
-    if (q('[data-waiting]')) q('[data-waiting]').hidden = state.phase !== 'waiting';
-    const main = q('[data-action=main-play]');
-    if (main) { main.innerHTML = icon(state.phase === 'playing' ? 'pause' : 'play', true); main.setAttribute('aria-label', state.phase === 'playing' ? '暂停' : '播放'); }
-    const favorite = q('[data-action=favorite]');
-    if (favorite) favorite.disabled = !api.latestAudio();
-    const download = q('[data-action=download]');
-    if (download) download.disabled = !api.latestAudio();
-    const stop = q('[data-action=stop]');
-    if (stop) stop.disabled = state.phase === 'idle';
-    const prev = q('[data-action=prev]'), next = q('[data-action=next]');
-    if (prev) prev.disabled = currentIndex <= 0;
-    if (next) next.disabled = !latest.lines.length || currentIndex >= latest.lines.length - 1;
+    if (prevIndex >= 0) pendingIndices.add(prevIndex);
+    const idx = indexOf(lastState);
+    if (idx >= 0) pendingIndices.add(idx);
   };
-  v.refresh = render;
+  v.onPlayback = state => {
+    if (!isListenVisible()) { v.onPlaybackHidden(state); return; }
+    applyPlayback(state);
+  };
+  v.onAudioReady = event => {
+    const matches = indicesForLine(event?.line);
+    if (!isListenVisible()) {
+      dirtyPlayback = true;
+      if (matches.length) for (const idx of matches) pendingIndices.add(idx);
+      else dirtyAllStates = true;
+      return;
+    }
+    const favorite = v.root.querySelector('[data-action=favorite]');
+    if (favorite) favorite.disabled = !api.latestAudio();
+    const download = v.root.querySelector('[data-action=download]');
+    if (download) download.disabled = !api.latestAudio();
+    if (matches.length) {
+      for (const idx of matches) refreshRowState(idx);
+    } else if (!event?.line) {
+      for (let i = 0; i < latest.lines.length; i++) refreshRowState(i);
+    }
+  };
+  v.onSettings = () => {
+    if (!isListenVisible()) { dirtyAllStates = true; return; }
+    render().catch(e => ctx.notify(e.message));
+  };
+  v.onCacheChange = () => {
+    if (!isListenVisible()) { dirtyAllStates = true; return; }
+    for (let i = 0; i < latest.lines.length; i++) refreshRowState(i);
+  };
+  function syncVisible() {
+    if (!isListenVisible()) { dirtyPlayback = true; return; }
+    const reply = selected();
+    const hasDom = !!v.root.querySelector('.dialogue-box');
+    if (!hasDom || !sameReply(reply, latest) || dirtyAllStates) {
+      return render();
+    }
+    if (dirtyPlayback || pendingIndices.size) {
+      const extraIndices = [...pendingIndices];
+      pendingIndices.clear();
+      dirtyPlayback = false;
+      applyPlayback(api.status(), {extraIndices});
+    }
+  }
+  v.refresh = syncVisible;
+  v.resume = syncVisible;
 
   function closeReplies(focus = false) {
     const menu = v.root.querySelector('.reply-picker'), button = v.root.querySelector('[data-action=toggle-replies]');

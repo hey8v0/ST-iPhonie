@@ -6,86 +6,14 @@ import {createView, esc, heading} from './common.js';
 import {icon} from './icons.js';
 import {store} from './games/kit.js';
 import {gameSounds} from './games/sound.js';
-import g2048 from './games/g2048.js';
-import snake from './games/snake.js';
-import tetris from './games/tetris.js';
-import gomoku from './games/gomoku.js';
-import mines from './games/mines.js';
-import memory from './games/memory.js';
-import slide from './games/slide.js';
-import stack3 from './games/stack3.js';
-import water from './games/water.js';
-import suika from './games/suika.js';
-import tower from './games/tower.js';
-import hop from './games/hop.js';
-import minecart from './games/minecart.js';
-import jelly from './games/jelly.js';
-import blockblast from './games/blockblast.js';
-import nonogram from './games/nonogram.js';
-import mahjong from './games/mahjong.js';
-import solitaire from './games/solitaire.js';
-import bubble from './games/bubble.js';
-import reversi from './games/reversi.js';
-import ultimatettt from './games/ultimatettt.js';
-import chess from './games/chess.js';
-import xiangqi from './games/xiangqi.js';
-import connect4 from './games/connect4.js';
-import blackjack from './games/blackjack.js';
-import infinitettt from './games/infinitettt.js';
-import balatro from './games/balatro.js';
-import sudoku from './games/sudoku.js';
-import flow from './games/flow.js';
-import scoundrel from './games/scoundrel.js';
-import survivor from './games/survivor.js';
-import ballz from './games/ballz.js';
-import match3 from './games/match3.js';
-import battleship from './games/battleship.js';
-
-import orchard from './games/orchard.js';
-import liars from './games/liars.js';
-import pocket from './games/pocket.js';
-import doudizhu from './games/doudizhu.js';
-import tablemj from './games/tablemj.js';
-import fuse from './games/fuse.js';
-import mastermind from './games/mastermind.js';
-import klotski from './games/klotski.js';
-import loopover from './games/loopover.js';
-import lightsout from './games/lightsout.js';
-import quoridor from './games/quoridor.js';
-import hex from './games/hex.js';
+import {GAME_CATALOG, getLoadedGame, loadGame, loadAllGames} from './games/catalog.js';
 
 // Featured arcade, roguelike, strategy & puzzle games first; two-column grid with alternating cover colors.
-export const GAMES = [
-  minecart, scoundrel,
-  balatro, sudoku,
-  survivor, ballz,
-  match3, flow,
-  battleship, ultimatettt,
-  snake, orchard,
-  blockblast, nonogram,
-  mahjong, tetris,
-  bubble, g2048,
-  chess, liars,
-  reversi, connect4,
-  quoridor, blackjack,
-  pocket, gomoku,
-  hex, stack3,
-  mastermind, mines,
-  water, memory,
-  tower, slide,
-  loopover, jelly,
-  fuse, suika,
-  klotski, hop,
-  solitaire, xiangqi,
-  lightsout, tablemj,
-  infinitettt, doudizhu,
-];
+// Individual game modules load lazily on first tap (ui/games/catalog.js).
+export const GAMES = GAME_CATALOG;
+export {loadGame, loadAllGames};
 const filters = {all: '全部', recent: '最近', solo: '单人', versus: '人机'};
-const versus = new Set([
-  battleship, liars, pocket, doudizhu, tablemj, fuse,
-  infinitettt, reversi, xiangqi, ultimatettt, blackjack, connect4, chess, gomoku,
-  mastermind, quoridor, hex,
-]);
+const isVersus = g => !!g.versus;
 const scoreText = (game, n) => game.unit === '秒' ? `${n} 秒` : game.unit === '步' ? `${n} 步` : String(n);
 
 export function gamesApp(ctx) {
@@ -104,7 +32,12 @@ export function gamesApp(ctx) {
   const cancelHold = () => { ctx.win.clearTimeout(hold); hold = null; };
   let pendingBest = 0, suspended = false;
   let game = null, play = null, paused = false, persistTimer = 0;
+  let openEpoch = 0, loadingGameId = '';
   let scoreEl = null, bestEl = null, overEl = null, lastScoreText = '', lastBestText = '';
+  const clearLoading = () => {
+    loadingGameId = '';
+    for (const el of v.root.querySelectorAll('.game-card[data-loading]')) el.removeAttribute('data-loading');
+  };
   v.pagePath = () => game ? [game.id] : [];
 
   function renderList() {
@@ -115,7 +48,7 @@ export function gamesApp(ctx) {
     if (category === 'recent') {
       visible = GAMES.filter(lastPlayed).sort((a, b) => lastPlayed(b) - lastPlayed(a)).slice(0, 12);
     } else if (category !== 'all') {
-      visible = GAMES.filter(g => versus.has(g) === (category === 'versus'));
+      visible = GAMES.filter(g => isVersus(g) === (category === 'versus'));
     }
     const tabs = Object.entries(filters).map(([id, title]) =>
       `<button type="button" data-game-filter="${id}" aria-pressed="${category === id}">${title}</button>`).join('');
@@ -140,9 +73,9 @@ export function gamesApp(ctx) {
     else if (pendingBest) best.offer(game.id,pendingBest);
     pendingBest = 0;
   }
-  function open(id) {
+  function mountGame(mod) {
     close();
-    game = GAMES.find(g => g.id === id);
+    game = mod;
     if (!game) return renderList();
     const saved = best.saved(game.id);
     v.draw(`<div class="game-page" data-playing="${game.id}"><div class="arc-title"><h2 class="game-title">${esc(game.name)}</h2>${game.live ? '<button type="button" class="chip-button" data-action="game-pause">暂停</button>' : ''}</div>${bar()}<div class="game-host" data-game-host></div><p class="hint game-how">${esc(game.how)}</p><div class="game-over" data-game-over hidden></div></div>`);
@@ -217,7 +150,28 @@ export function gamesApp(ctx) {
     // A game that runs by itself waits for 继续 when it was left off.
     if (saved && game.live) { paused = true; showPause('上一局还没玩完'); }
   }
-  function close() { cancelHold(); sounds.active(false); persist(); play?.dispose?.(); play = null; game = null; paused = false; scoreEl = bestEl = overEl = null; }
+  function open(id) {
+    const meta = GAMES.find(g => g.id === id);
+    if (!meta) { openEpoch++; clearLoading(); close(); return renderList(); }
+    const cached = getLoadedGame(id);
+    if (cached) { openEpoch++; clearLoading(); mountGame(cached); return; }
+    const myEpoch = ++openEpoch;
+    clearLoading();
+    loadingGameId = id;
+    const card = v.root.querySelector(`.game-card[data-game="${id}"]`);
+    card?.setAttribute('data-loading', '');
+    loadGame(id).then(mod => {
+      if (myEpoch !== openEpoch || v.disposed) return;
+      clearLoading();
+      if (!mod) { ctx.notify?.('没有找到这款小游戏', {error: true}); return; }
+      mountGame(mod);
+    }, error => {
+      if (myEpoch !== openEpoch || v.disposed) return;
+      clearLoading();
+      ctx.notify?.('这款小游戏没加载出来，可以再点一次重试：' + (error?.message || '加载失败'), {error: true});
+    });
+  }
+  function close() { openEpoch++; clearLoading(); cancelHold(); sounds.active(false); persist(); play?.dispose?.(); play = null; game = null; paused = suspended = false; scoreEl = bestEl = overEl = null; }
   function restart() {
     if (!game) return;
     v.root.querySelector('[data-game-over]').hidden = true;
@@ -240,6 +194,7 @@ export function gamesApp(ctx) {
   v.root.addEventListener('pointerdown', () => sounds.unlock(), {signal: keys.signal});
   v.on('click', '[data-game-filter]', el => {
     if (category === el.dataset.gameFilter) return;
+    openEpoch++; clearLoading();
     const focus = el.matches(':focus-visible');
     category = el.dataset.gameFilter;
     renderList();
@@ -254,7 +209,7 @@ export function gamesApp(ctx) {
     if (el.hasAttribute('data-game-replay')) return restart();
     const wasRunning = game.live && !paused && current?.pause && current.pause() !== false;
     if (wasRunning) paused = true;
-    const held = !game.live && current?.pause && current.pause() !== false;
+    const held = !game.live && !suspended && current?.pause && current.pause() !== false;
     const yes = await ctx.confirm(game.resetLabel ? game.resetLabel + '？' : '重新开始这局？', game.resetHint || '这一局的进度会清除，最高纪录会保留。');
     if (play !== current || v.disposed) return;
     if (yes) restart();
@@ -268,7 +223,7 @@ export function gamesApp(ctx) {
   });
   function soundSheet(button) {
     if (!game || settings) return;
-    const owner = play, held = !paused && !!owner?.pause && owner.pause() !== false;
+    const owner = play, held = !paused && !suspended && !!owner?.pause && owner.pause() !== false;
     if (held) paused = true;
     const {volume, ambient, light} = sounds.mix;
     const d = settings = ctx.dialog('游戏声音与动效', `
@@ -334,23 +289,35 @@ export function gamesApp(ctx) {
   }, {signal: keys.signal});
   ctx.doc.addEventListener('keyup', e => { if (play && !paused) play.keyup?.(e); }, {signal: keys.signal});
 
-  v.back = () => { if (!game) return false; if (play?.back?.()) return true; close(); renderList(); return true; };
+  v.back = () => {
+    if (!game) {
+      if (loadingGameId) { openEpoch++; clearLoading(); return true; }
+      return false;
+    }
+    if (play?.back?.()) return true;
+    close(); renderList(); return true;
+  };
   ctx.doc.addEventListener('visibilitychange', () => sounds.active(!!game && !ctx.doc.hidden && !paused && overEl?.hidden && ctx.visible?.('games') !== false), {signal: keys.signal});
   v.leave = () => {
+    if (loadingGameId) { openEpoch++; clearLoading(); }
     cancelHold(); sounds.active(false);
-    if (!paused && play?.pause && play.pause() !== false) {
+    if (!paused && !suspended && play?.pause && play.pause() !== false) {
       if (game?.live) { paused = true; showPause(); }
       else suspended = true;
     }
     persist();
   };
-  v.resume = () => { sounds.active(!!game && !paused && overEl?.hidden); if (suspended) { suspended = false; play?.resume?.(); } };
+  v.resume = () => {
+    if (v.disposed || ctx.doc.hidden || ctx.visible?.('games') === false) return;
+    sounds.active(!!game && !paused && overEl?.hidden);
+    if (suspended && !paused && !settings) { suspended = false; play?.resume?.(); }
+  };
   ctx.win.addEventListener('pagehide', persist, {signal: keys.signal});
   // Keep stateful games persisted on input, debounced so rapid taps/moves never block the main thread with sync storage writes.
   const later = () => {
     if (!game || !play?.state || paused || !overEl?.hidden || play.active?.()) return;
     if (persistTimer) return;
-    const delay = game.live || (game.continuous && game !== jelly) ? 950 : 420;
+    const delay = game.live || (game.continuous && game.id !== 'jelly') ? 950 : 420;
     persistTimer = ctx.win.setTimeout(() => {
       persistTimer = 0;
       if (play?.active?.()) return;

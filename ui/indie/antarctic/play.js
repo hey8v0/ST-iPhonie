@@ -175,8 +175,12 @@ function store() {
 }
 // put away (another tab, the phone locked, the game closed): kept at once
 const putAway = () => { if (started) { store(); tavernSave(true); } };
-addEventListener('pagehide', putAway);
-document.addEventListener('visibilitychange', () => { if (document.hidden) putAway(); audio.pause(document.hidden); });
+addEventListener('pagehide', () => { stopLoop(); putAway(); worker.terminate(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { stopLoop(); putAway(); }
+  else if (started) startLoop();
+  audio.pause(document.hidden);
+});
 for (const type of ['pointerdown', 'keydown', 'touchend']) addEventListener(type, () => audio.unlock(), true);
 async function boot() {
   game = G.load(FIELD); // (keys reach a question asked before the game is chosen)
@@ -205,7 +209,7 @@ async function boot() {
   if (scene === 'town') townArrive();
   await relight(G.hourOf(game));
   $('#loading').remove();
-  started = true; document.body.classList.remove('booting'); hud(); requestAnimationFrame(loop);
+  started = true; document.body.classList.remove('booting'); hud(); startLoop();
 }
 
 // ── tiles ───────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -1871,11 +1875,16 @@ function hud() {
   if (heldKey !== shownSelected) { if (shownSelected !== -1) showTool(); shownSelected = heldKey; }
 }
 
-let last = performance.now();
+let last = performance.now(), loopRaf = 0;
+function stopLoop() { if (loopRaf) { cancelAnimationFrame(loopRaf); loopRaf = 0; } }
+function startLoop() { if (!loopRaf && !document.hidden) { last = performance.now(); loopRaf = requestAnimationFrame(loop); } }
 function loop(now) {
+  loopRaf = 0;
+  if (document.hidden) return;
   const dt = Math.min(.05, (now - last) / 1000); last = now;
   stepRoomLight();
-  update(dt); draw(now / 1000); requestAnimationFrame(loop);
+  update(dt); draw(now / 1000);
+  if (!document.hidden) loopRaf = requestAnimationFrame(loop);
 }
 function fit() {
   const box = $('#stage'), w = box.clientWidth, h = box.clientHeight;
