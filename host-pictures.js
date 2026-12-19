@@ -1,4 +1,4 @@
-import {storyDrawSource, storyRefCandidates} from './core/draw.js';
+import {storyDrawSource, storyRefCandidates, activeStyle, pickRandomStyle} from './core/draw.js';
 import {findChatScroller, preserveChatScroll} from './host-scroll.js';
 import {replacePicture,storyPickerContext} from './ui/replace-picture.js';
 import {replyBody, replyRevision} from './core/reply-revision.js';
@@ -59,7 +59,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     storyLooks.set(message, {text, skip, events});
     return events;
   }
-  function inputsFor(s, tag, text = '', message = null) {
+  let lastRandomStyleId = '';
+  function inputsFor(s, tag, text = '', message = null, styleOverride = null) {
     const appearanceChanges = [];
     if (message && s.routes.some(r => r.storyAppearance === true)) {
       const chat = context()?.chat || [], end = chat.indexOf(message), skip = s.narration?.skip;
@@ -73,7 +74,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         appearanceChanges.push(...event.spec.appearanceChanges);
       }
     }
-    return pictureInputs(s, tag, text, {wardrobeTags: wardrobeTags?.(), appearanceChanges});
+    return pictureInputs(s, tag, text, {wardrobeTags: wardrobeTags?.(), appearanceChanges, styleOverride});
   }
   const jobs = new Map(); // queue key -> {state: 'generating'|'error', message}
   const folds = new Map(); // `${id}:${hash}` -> true/false, this session's fold choice per picture
@@ -229,7 +230,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const ctx = context(), message = ctx.chat[id], key = jobKey(id, tag), swipe = message?.swipe_id;
     if (!message || preparingImages.has(key) || jobs.get(key)?.state === 'generating' || selectionJobs.has(message)) return;
     const source = storyDrawSource(settings().draw);
-    let inputs, plan, current;
+    let inputs, plan, current, pickedStyle = null;
     preparingImages.add(key);
     try {
       if (!prepared) {
@@ -237,7 +238,16 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         const live = context().chat[id];
         if (!sameStoryMsg(live, message) || live.swipe_id !== swipe || storyDrawSource(settings().draw) !== source || (valid && !valid()) || selectionJobs.has(message)) return;
       }
-      inputs = prepared?.inputs ?? inputsFor(settings(), tag, message.mes, message);
+      const curDraw = settings().draw;
+      if (prepared) {
+        pickedStyle = prepared.style || activeStyle(curDraw);
+      } else if (curDraw?.randomStyle === true && (curDraw.styles?.length || 0) >= 2) {
+        pickedStyle = pickRandomStyle(curDraw, {avoidId: lastRandomStyleId});
+        if (pickedStyle?.id) lastRandomStyleId = pickedStyle.id;
+      } else {
+        pickedStyle = activeStyle(curDraw);
+      }
+      inputs = prepared?.inputs ?? inputsFor(settings(), tag, message.mes, message, curDraw?.randomStyle === true && (curDraw.styles?.length || 0) >= 2 ? pickedStyle : null);
       plan = prepared?.plan ?? storyReferences(message, tag, inputs);
       current = () => {
         const live = context().chat[id];
@@ -259,7 +269,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       const now = context().chat[id];
       if (sameStoryMsg(now, message) && now.swipe_id === swipe && parsePictures(now.mes).some(t => t.hash === tag.hash)) {
         const list = versionsOf(stored(now, tag.hash));
-        list.push({url, photoId: result.photoId, seed: result.seed, width: result.params.width, height: result.params.height, model: result.params.model, steps: result.params.steps, prompt: tag.prompt, characters: inputs.names, referenceRole: plan.name, at: Date.now()});
+        list.push({url, photoId: result.photoId, seed: result.seed, width: result.params.width, height: result.params.height, model: result.params.model, steps: result.params.steps, prompt: tag.prompt, characters: inputs.names, referenceRole: plan.name, ...(pickedStyle?.name ? {styleName: pickedStyle.name} : {}), at: Date.now()});
         keep(now, tag.hash, list, list.length - 1);
         await context().saveChat();
         if (settings().general.hideStoryWaves) redrawMessage(id, now);
@@ -1158,35 +1168,72 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       const list = versionsOf(stored(message, tag.hash));
       // Paging in the viewer also changes which version the chat shows.
       const pick = i => { if (i !== shown(message, tag.hash)?.index) { keep(message, tag.hash, list, i); saveSoon(); scheduleRender([id]); } };
+      const canSwitchStyle = () => (settings()?.draw?.styles?.length || 0) >= 2 && typeof backend.saveDraw === 'function';
+      const openStylePanel = async vctx => {
+        const {buildStylePicker} = await import('./host-style-picker.js');
+        const picker = buildStylePicker({
+          doc: document,
+          theme: 'viewer',
+          getDraw: () => settings()?.draw,
+          onPick: style => {
+            backend.saveDraw({activeStyle: style.id, randomStyle: false});
+            vctx.paintActions();
+            notice(`已切换画风：${style.name}`);
+            return true;
+          },
+          onRoll: style => {
+            backend.saveDraw({activeStyle: style.id, randomStyle: false});
+            vctx.paintActions();
+            notice(`随机抽到画风：${style.name}`);
+            return true;
+          },
+          onToggleRandom: on => {
+            backend.saveDraw({randomStyle: on});
+            vctx.paintActions();
+            notice(on ? '已开启：每次正文生图随机换画风' : '已关闭每次随机换画风');
+            return true;
+          },
+          onBack: () => vctx.back(),
+          onRedraw: () => { vctx.close(); act('redo', id, message, tag); },
+        });
+        vctx.showPanel(picker.el, picker.focus);
+      };
       Promise.all([viewerCode(), Promise.resolve(backend.favoritePhotoIds?.()).catch(() => null)]).then(([{openImageViewer}, ids]) => (hearts = new Set(ids || []), viewer=openImageViewer({doc: document, from: source?.querySelector?.('img') || source,
         gallery: {items: list.map(v => ({src: v.url, alt: tag.prompt, info: pictureInfo(v, tag)})), index: pic.index, onIndex: pick},
         actions: [
           {label: i => list[i].photoId && hearts.has(list[i].photoId) ? '♥ 已收藏' : '♡ 收藏', run: i => toggleHeart(message, tag, list, i).then(() => false, error => { notice(error.message); return false; })},
           downloadAction(document, i => ({source: list[i].url, name: [(list[i].characters || []).join('、') || context()?.name2 || 'ST-iPhonie', list[i].seed].filter(v => v !== undefined && v !== '').join('_')}), notice),
-          {label: '重画', run: () => act('redo', id, message, tag)},
-          {label: '改提示词再画', run: () => rewrite(id, tag).then(ok => ok ? undefined : false, error => { notice(error.message); return false; })},
-          {label: '在绘图中打开', run: () => act('open', id, message, tag)},
-          {label: '收起', run: () => act('fold', id, message, tag)},
-          {label: '删除这版', danger: true, run: i => { pick(i); return remove(id, tag).then(done => done ? undefined : false, error => { notice(error.message); return false; }); }},
-          {label:'替换图片',run:()=>replacePicture(storyPickerContext(document,notice),backend.api(),()=>viewer.close(),async photoId=>{
-            const photo=await backend.library.getPhoto(photoId);
-            if(!photo?.blob) throw Error('图片已不存在');
-            const url=await upload(photo.blob,'st-iphonie-'+Date.now());
-            if(context().chat[id]!==message || message.swipe_id!==swipe || !parsePictures(message.mes).some(t=>t.hash===tag.hash)) {
-              await removeFile(url).catch(()=>{});
-              throw Error('正文已变化，请重新打开插图');
-            }
-            const versions=[...versionsOf(stored(message,tag.hash)),{url,photoId,at:Date.now(),prompt:tag.prompt}];
-            const previous=stored(message,tag.hash);
-            keep(message,tag.hash,versions,versions.length-1);
-            const changed=stored(message,tag.hash);
-            try { await context().saveChat(); }
-            catch(error) {
-              if(stored(message,tag.hash)===changed) message.extra.sttts_pics[tag.hash]=previous;
-              throw error;
-            }
-            scheduleRender([id]);
-          }).run()}
+          {label: '重画', run: () => act('redo', id, message, tag)}
+        ],
+        moreActions: [
+          {group: '画面与画风', items: [
+            ...(canSwitchStyle() ? [{label: '切换画风', sub: () => settings()?.draw?.randomStyle ? '每次随机' : (activeStyle(settings().draw)?.name || ''), wide: true, run: (i, vctx) => openStylePanel(vctx).then(() => false, error => { notice(error.message); return false; })}] : []),
+            {label: '改提示词再画', run: () => rewrite(id, tag).then(ok => ok ? undefined : false, error => { notice(error.message); return false; })},
+            {label: '在绘图中打开', run: () => act('open', id, message, tag)}
+          ]},
+          {group: '管理', items: [
+            {label: '替换图片', run: () => replacePicture(storyPickerContext(document, notice), backend.api(), () => viewer.close(), async photoId => {
+              const photo = await backend.library.getPhoto(photoId);
+              if (!photo?.blob) throw Error('图片已不存在');
+              const url = await upload(photo.blob, 'st-iphonie-' + Date.now());
+              if (context().chat[id] !== message || message.swipe_id !== swipe || !parsePictures(message.mes).some(t => t.hash === tag.hash)) {
+                await removeFile(url).catch(() => {});
+                throw Error('正文已变化，请重新打开插图');
+              }
+              const versions = [...versionsOf(stored(message, tag.hash)), {url, photoId, at: Date.now(), prompt: tag.prompt}];
+              const previous = stored(message, tag.hash);
+              keep(message, tag.hash, versions, versions.length - 1);
+              const changed = stored(message, tag.hash);
+              try { await context().saveChat(); }
+              catch (error) {
+                if (stored(message, tag.hash) === changed) message.extra.sttts_pics[tag.hash] = previous;
+                throw error;
+              }
+              scheduleRender([id]);
+            }).run()},
+            {label: '收起', run: () => act('fold', id, message, tag)},
+            {label: '删除这版', wide: true, center: true, danger: true, run: i => { pick(i); return remove(id, tag).then(done => done ? undefined : false, error => { notice(error.message); return false; }); }}
+          ]}
         ]}))).catch(error => notice(error.message));
     }
     if (action === 'delete') remove(id, tag).catch(error => notice(error.message));
@@ -1195,6 +1242,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   function pictureInfo(v, tag) {
     return [
       ['模型', NAI_MODEL_NAMES?.[v.model] || v.model],
+      ...(v.styleName ? [['画风', v.styleName]] : []),
       ['尺寸', v.width && v.height ? `${v.width} × ${v.height}` : ''],
       ...(v.referenceRole ? [['参考角色', v.referenceRole]] : []),
       ['步数', v.steps],

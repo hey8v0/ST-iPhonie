@@ -19,11 +19,11 @@ const CSS = `
 .sttts-viewer-top .sttts-viewer-count{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);margin:0;padding:6px 12px;border-radius:999px;background:rgba(20,24,40,.7);font-variant-numeric:tabular-nums;font-weight:700;pointer-events:none}
 .sttts-viewer-bar{position:absolute;left:50%;bottom:max(14px,env(safe-area-inset-bottom));transform:translateX(-50%);display:flex;align-items:center;gap:2px;padding:4px;border-radius:24px;background:rgba(20,24,40,.8);box-shadow:0 8px 24px rgba(0,0,0,.4);-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);max-width:calc(100vw - 24px);flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
 .sttts-viewer-bar::-webkit-scrollbar{display:none}
-.sttts-viewer-top,.sttts-viewer-bar,.sttts-viewer-info,.sttts-viewer-caption{transition:opacity .2s}
+.sttts-viewer-top,.sttts-viewer-bar,.sttts-viewer-info,.sttts-viewer-menu,.sttts-viewer-caption{transition:opacity .2s}
 .sttts-viewer:not([data-pulling]){transition:background-color .25s}
-.sttts-viewer:is([data-chrome=off],[data-pulling],[data-leaving]) :is(.sttts-viewer-top,.sttts-viewer-bar,.sttts-viewer-info,.sttts-viewer-caption){opacity:0;pointer-events:none}
+.sttts-viewer:is([data-chrome=off],[data-pulling],[data-leaving]) :is(.sttts-viewer-top,.sttts-viewer-bar,.sttts-viewer-info,.sttts-viewer-menu,.sttts-viewer-caption){opacity:0;pointer-events:none}
 .sttts-viewer[data-leaving] img{transition:transform .28s cubic-bezier(.23,1,.32,1),opacity .2s}
-.sttts-viewer[data-info] .sttts-viewer-caption{display:none}
+.sttts-viewer:is([data-info],[data-menu]) .sttts-viewer-caption{display:none}
 .sttts-viewer-caption{position:absolute;left:12px;right:12px;bottom:calc(max(12px,env(safe-area-inset-bottom)) + 66px);max-height:30%;overflow:auto;margin:0;padding:9px 13px;border-radius:14px;background:rgba(20,24,40,.78);color:#fff;font-size:13px;line-height:1.6;white-space:pre-wrap;user-select:text;-webkit-user-select:text}
 /* all:unset makes pointer-events inherit (none from the top bar): buttons say auto themselves, and none while hidden. */
 .sttts-viewer[data-chrome=off] button{pointer-events:none}
@@ -32,7 +32,8 @@ const CSS = `
 .sttts-viewer button:focus-visible{outline:2px solid #7cc4ff;outline-offset:2px}
 .sttts-viewer button:disabled{opacity:.35;cursor:default}
 .sttts-viewer button[data-danger]{color:#ff9cb8}
-.sttts-viewer button[hidden],.sttts-viewer-bar[hidden]{display:none}
+.sttts-viewer [hidden],.sttts-viewer-bar[hidden],.sttts-viewer-menu [hidden]{display:none!important}
+.sttts-viewer button[aria-expanded=true]{background:rgba(124,196,255,.26)}
 .sttts-viewer-top button{background:rgba(20,24,40,.7)}
 .sttts-viewer-top button[aria-pressed=true]{background:rgba(124,196,255,.3)}
 .sttts-viewer .sttts-viewer-close{margin-left:auto;font-size:22px}
@@ -45,7 +46,66 @@ const CSS = `
 .sttts-viewer-info dl{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:0}
 .sttts-viewer-info dt{opacity:.65;white-space:nowrap}
 .sttts-viewer-info dd{margin:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.sttts-viewer-menu{position:absolute;left:50%;bottom:calc(max(14px,env(safe-area-inset-bottom)) + 60px);transform:translateX(-50%);width:min(324px,calc(100vw - 24px));max-height:min(62vh,440px);display:flex;flex-direction:column;overflow:hidden;box-sizing:border-box;padding:10px;border-radius:18px;border:1px solid rgba(255,255,255,.12);background:rgba(20,24,40,.94);box-shadow:0 12px 32px rgba(0,0,0,.48);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);touch-action:pan-y;overscroll-behavior:contain}
+@media(prefers-reduced-motion:no-preference){.sttts-viewer-menu{animation:sttts-menu-sheet .22s cubic-bezier(.23,1,.32,1)}}
+@keyframes sttts-menu-sheet{from{transform:translate(-50%,16px);opacity:0}to{transform:translate(-50%,0);opacity:1}}
+.sttts-viewer-menu-main{display:flex;flex-direction:column;gap:10px;overflow-y:auto;min-height:0}
+.sttts-viewer-menu-sub{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden}
+.sttts-viewer-menu-sec+.sttts-viewer-menu-sec{padding-top:9px;border-top:1px solid rgba(255,255,255,.1)}
+.sttts-viewer-menu-head{font-size:11px;font-weight:700;letter-spacing:.05em;color:rgba(255,255,255,.58);padding:0 4px 6px}
+.sttts-viewer-menu-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.sttts-viewer-menu .sttts-viewer-mbtn{width:100%;min-width:0;min-height:44px;height:auto;padding:9px 11px;border-radius:12px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.06);display:flex;align-items:center;justify-content:center;gap:6px;font-size:13px;font-weight:600;line-height:1.25;white-space:normal;text-align:center}
+.sttts-viewer-menu .sttts-viewer-mbtn:hover{background:rgba(255,255,255,.15)}
+.sttts-viewer-menu .sttts-viewer-mbtn[data-wide]{grid-column:1 / -1;justify-content:space-between;text-align:left;padding:10px 12px}
+.sttts-viewer-menu .sttts-viewer-mbtn[data-wide][data-center]{justify-content:center;text-align:center}
+.sttts-viewer-menu .sttts-viewer-mbtn[data-danger]{color:#ff9cb8;background:rgba(255,105,145,.1);border-color:rgba(255,105,145,.18)}
+.sttts-viewer-menu .sttts-viewer-mbtn[data-danger]:hover{background:rgba(255,105,145,.18)}
+.sttts-viewer-menu .sttts-viewer-mbtn-sub{display:inline-flex;align-items:center;gap:3px;min-width:0;max-width:62%;font-size:12px;font-weight:500;color:rgba(255,255,255,.72)}
+.sttts-viewer-menu .sttts-viewer-mbtn-sub>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sttts-viewer-menu .sttts-viewer-mbtn-sub>svg{flex-shrink:0;opacity:.72}
+.sttts-viewer-menu .sttts-sp-viewer{display:flex;flex-direction:column;gap:8px;color:#fff;flex:1 1 auto;min-height:0;overflow:hidden}
+.sttts-viewer-menu .sttts-sp-head{display:flex;align-items:center;gap:8px;min-height:36px;flex-shrink:0}
+.sttts-viewer-menu .sttts-sp-back{height:34px;min-width:0;padding:0 10px 0 6px;border-radius:10px;background:rgba(255,255,255,.09);display:inline-flex;align-items:center;gap:3px;font-size:12px;font-weight:600}
+.sttts-viewer-menu .sttts-sp-title{font-size:14px;font-weight:700;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sttts-viewer-menu .sttts-sp-roll{height:34px;min-width:0;padding:0 10px;border-radius:10px;background:rgba(124,196,255,.16);border:1px solid rgba(124,196,255,.32);color:#b7e0ff;display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:600;flex-shrink:0}
+.sttts-viewer-menu .sttts-sp-roll:hover{background:rgba(124,196,255,.26)}
+.sttts-viewer-menu .sttts-sp-random{width:100%;min-width:0;min-height:44px;height:auto;padding:7px 10px;border-radius:11px;background:rgba(255,255,255,.06);border:1px dashed rgba(255,255,255,.2);display:flex;align-items:center;gap:9px;text-align:left;flex-shrink:0}
+.sttts-viewer-menu .sttts-sp-random:hover{background:rgba(255,255,255,.12)}
+.sttts-viewer-menu .sttts-sp-random.is-on{background:rgba(124,196,255,.18);border-style:solid;border-color:rgba(124,196,255,.48)}
+.sttts-viewer-menu .sttts-sp-random-ic{width:28px;height:28px;border-radius:8px;background:rgba(124,196,255,.18);color:#9cd4ff;display:inline-grid;place-items:center;flex-shrink:0}
+.sttts-viewer-menu .sttts-sp-pill{width:34px;height:20px;border-radius:999px;background:rgba(255,255,255,.22);padding:2px;box-sizing:border-box;display:inline-flex;align-items:center;flex-shrink:0;transition:background .18s}
+.sttts-viewer-menu .sttts-sp-pill i{width:16px;height:16px;border-radius:50%;background:#fff;display:block;transition:transform .18s}
+.sttts-viewer-menu .sttts-sp-random.is-on .sttts-sp-pill{background:#5aaeff}
+.sttts-viewer-menu .sttts-sp-random.is-on .sttts-sp-pill i{transform:translateX(14px)}
+.sttts-viewer-menu .sttts-sp-search{flex-shrink:0}
+.sttts-viewer-menu .sttts-sp-search input{width:100%;box-sizing:border-box;height:36px;padding:0 11px;border-radius:10px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.08);color:#fff;font:inherit;font-size:13px;outline:none}
+.sttts-viewer-menu .sttts-sp-search input::placeholder{color:rgba(255,255,255,.48)}
+.sttts-viewer-menu .sttts-sp-search input:focus{border-color:#7cc4ff;background:rgba(255,255,255,.12)}
+.sttts-viewer-menu .sttts-sp-list{display:flex;flex-direction:column;gap:5px;flex:1 1 auto;min-height:0;overflow-y:auto;padding-right:2px}
+.sttts-viewer-menu .sttts-sp-group{display:flex;flex-direction:column;gap:4px}
+.sttts-viewer-menu .sttts-sp-group-head{width:100%;min-height:36px;height:auto;padding:6px 8px;border-radius:10px;background:rgba(255,255,255,.05);display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;color:rgba(255,255,255,.82);text-align:left}
+.sttts-viewer-menu .sttts-sp-chev{display:inline-flex;transition:transform .16s}
+.sttts-viewer-menu .sttts-sp-group.is-open .sttts-sp-chev{transform:rotate(90deg)}
+.sttts-viewer-menu .sttts-sp-group-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sttts-viewer-menu .sttts-sp-group-meta{font-size:11px;font-weight:500;color:rgba(255,255,255,.54)}
+.sttts-viewer-menu .sttts-sp-group-body{display:flex;flex-direction:column;gap:4px;padding-left:10px}
+.sttts-viewer-menu .sttts-sp-row{width:100%;min-width:0;min-height:44px;height:auto;padding:7px 10px;border-radius:11px;background:rgba(255,255,255,.07);border:1px solid transparent;display:flex;align-items:center;gap:9px;text-align:left}
+.sttts-viewer-menu .sttts-sp-row:hover{background:rgba(255,255,255,.14)}
+.sttts-viewer-menu .sttts-sp-row.is-active{background:rgba(124,196,255,.18);border-color:rgba(124,196,255,.45)}
+.sttts-viewer-menu .sttts-sp-thumb{width:30px;height:30px;border-radius:7px;overflow:hidden;flex-shrink:0;background:rgba(255,255,255,.1)}
+.sttts-viewer-menu .sttts-sp-thumb img{position:static;width:100%;height:100%;object-fit:cover;display:block;transform:none!important;cursor:pointer}
+.sttts-viewer-menu .sttts-sp-text{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.sttts-viewer-menu .sttts-sp-name{font-size:13px;font-weight:600;color:#fff;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sttts-viewer-menu .sttts-sp-artist{font-size:11px;font-weight:400;color:rgba(255,255,255,.56);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sttts-viewer-menu .sttts-sp-mark{flex-shrink:0;display:inline-flex;align-items:center;gap:3px;font-size:11px;font-weight:700;color:#9cd4ff}
+.sttts-viewer-menu .sttts-sp-empty{margin:12px 0;text-align:center;font-size:12px;color:rgba(255,255,255,.55)}
+.sttts-viewer-menu .sttts-sp-foot{flex-shrink:0;padding-top:6px;border-top:1px solid rgba(255,255,255,.1)}
+.sttts-viewer-menu .sttts-sp-redraw{width:100%;min-width:0;max-width:100%;min-height:42px;height:auto;padding:8px 12px;border-radius:12px;background:#5aaeff;color:#081222;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.sttts-viewer-menu .sttts-sp-redraw-affix{flex-shrink:0;white-space:nowrap}
+.sttts-viewer-menu .sttts-sp-redraw-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sttts-viewer-menu .sttts-sp-redraw:hover{background:#78beff}
 @media(max-width:480px){.sttts-viewer [data-v=full],.sttts-viewer [data-v=in],.sttts-viewer [data-v=out],.sttts-viewer output{display:none}}
+@media(max-width:360px){.sttts-viewer-bar button{min-width:34px;padding:0 9px;font-size:13px}}
 @media(prefers-reduced-motion:no-preference){.sttts-viewer img[data-animate]{transition:transform .3s cubic-bezier(.22,1,.36,1.08)}}
 `;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
@@ -62,15 +122,26 @@ const infoHTML = info => Array.isArray(info)
  * actions: [{label, danger?, run(index)}] extra buttons; `run` may return a promise; the viewer closes after an
  * action unless it returns false. label: words, or label(index) for words that follow the picture shown (收藏 / 已收藏).
  */
-export function openImageViewer({doc = document, src, alt = '', actions = [], from = null, info = null, gallery = null, caption = '', expand = null}) {
+export function openImageViewer({doc = document, src, alt = '', actions = [], moreActions = [], from = null, info = null, gallery = null, caption = '', expand = null}) {
   actions = actions.filter(Boolean);
+  const moreSections = [], moreFlat = [];
+  for (const entry of moreActions.filter(Boolean)) {
+    if (Array.isArray(entry.items)) {
+      const items = entry.items.filter(Boolean);
+      if (items.length) moreSections.push({group: entry.group || '', items});
+    } else {
+      if (!moreSections.length || moreSections.at(-1).group) moreSections.push({group: '', items: []});
+      moreSections.at(-1).items.push(entry);
+    }
+  }
   const win = doc.defaultView;
-  if (!doc.getElementById(STYLE_ID)) {
-    const style = doc.createElement('style');
+  let style = doc.getElementById(STYLE_ID);
+  if (!style) {
+    style = doc.createElement('style');
     style.id = STYLE_ID;
-    style.textContent = CSS;
     doc.head.append(style);
   }
+  if (style.textContent !== CSS) style.textContent = CSS;
   const items = gallery?.items?.length ? gallery.items : [{src, alt, info}];
   let index = gallery?.items?.length ? Math.min(items.length - 1, Math.max(0, gallery.index ?? 0)) : 0;
   const paged = items.length > 1;
@@ -80,17 +151,37 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], fr
   root.setAttribute('role', 'dialog');
   root.setAttribute('aria-modal', 'true');
   root.setAttribute('aria-label', '查看图片');
+  const moreHTML = moreSections.map(sec => {
+    const btns = sec.items.map(a => {
+      const i = moreFlat.length;
+      moreFlat.push(a);
+      return `<button type="button" class="sttts-viewer-mbtn" data-more-action="${i}"${a.wide ? ' data-wide' : ''}${a.center ? ' data-center' : ''}${a.danger ? ' data-danger' : ''}></button>`;
+    }).join('');
+    return `<div class="sttts-viewer-menu-sec">${sec.group ? `<div class="sttts-viewer-menu-head">${esc(sec.group)}</div>` : ''}<div class="sttts-viewer-menu-grid">${btns}</div></div>`;
+  }).join('');
+  const hasMore = moreFlat.length > 0;
   root.innerHTML = `<img alt="">
     <div class="sttts-viewer-top"><button data-v="info" aria-pressed="false" hidden>参数</button>${paged ? '<span class="sttts-viewer-count" aria-live="polite"></span>' : ''}<button class="sttts-viewer-close" data-v="close" aria-label="关闭">×</button></div>
-    <div class="sttts-viewer-info" hidden></div>${caption || items.some(item => item.caption) ? '<p class="sttts-viewer-caption"></p>' : ''}
-    <div class="sttts-viewer-bar">${paged ? '<button data-v="prev" aria-label="上一个版本">‹</button><button data-v="next" aria-label="下一个版本">›</button>' : ''}<button data-v="out" aria-label="缩小">－</button><output aria-live="polite"></output><button data-v="in" aria-label="放大">＋</button><button data-v="full">实际像素</button>${actions.map((a, i) => `<button data-action="${i}"${a.danger ? ' data-danger' : ''}></button>`).join('')}</div>`;
+    <div class="sttts-viewer-info" hidden></div>${hasMore ? `<div class="sttts-viewer-menu" role="menu" aria-label="更多操作" hidden><div class="sttts-viewer-menu-main">${moreHTML}</div><div class="sttts-viewer-menu-sub" hidden></div></div>` : ''}${caption || items.some(item => item.caption) ? '<p class="sttts-viewer-caption"></p>' : ''}
+    <div class="sttts-viewer-bar">${paged ? '<button data-v="prev" aria-label="上一个版本">‹</button><button data-v="next" aria-label="下一个版本">›</button>' : ''}<button data-v="out" aria-label="缩小">－</button><output aria-live="polite"></output><button data-v="in" aria-label="放大">＋</button><button data-v="full">实际像素</button>${actions.map((a, i) => `<button data-action="${i}"${a.danger ? ' data-danger' : ''}></button>`).join('')}${hasMore ? '<button data-v="more" aria-haspopup="menu" aria-expanded="false">更多</button>' : ''}</div>`;
   const img = root.querySelector('img'), label = root.querySelector('output'), bar = root.querySelector('.sttts-viewer-bar');
   const panel = root.querySelector('.sttts-viewer-info'), infoButton = root.querySelector('[data-v=info]'), count = root.querySelector('.sttts-viewer-count');
+  const menuEl = root.querySelector('.sttts-viewer-menu'), menuMain = root.querySelector('.sttts-viewer-menu-main'), menuSub = root.querySelector('.sttts-viewer-menu-sub'), moreButton = root.querySelector('[data-v=more]');
   // On a phone the zoom buttons are hidden: with nothing else on it, there is no bottom bar.
-  const narrow = !!win.matchMedia?.('(max-width:480px)').matches, barKept = paged || actions.length > 0 || !narrow;
+  const narrow = !!win.matchMedia?.('(max-width:480px)').matches, barKept = paged || actions.length > 0 || hasMore || !narrow;
   bar.hidden = !barKept;
   root.toggleAttribute('data-nobar', !barKept);
-  const paintActions = () => actions.forEach((a, i) => { root.querySelector(`[data-action="${i}"]`).textContent = typeof a.label === 'function' ? a.label(index) : a.label; });
+  const paintActions = () => {
+    actions.forEach((a, i) => { root.querySelector(`[data-action="${i}"]`).textContent = typeof a.label === 'function' ? a.label(index) : a.label; });
+    moreFlat.forEach((a, i) => {
+      const el = root.querySelector(`[data-more-action="${i}"]`);
+      if (!el) return;
+      const text = typeof a.label === 'function' ? a.label(index) : a.label;
+      const sub = typeof a.sub === 'function' ? a.sub(index) : a.sub;
+      if (sub) el.innerHTML = `<span>${esc(text)}</span><span class="sttts-viewer-mbtn-sub"><span>${esc(sub)}</span><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span>`;
+      else el.textContent = text;
+    });
+  };
   paintActions();
   doc.body.append(root);
   let expanded = false;
@@ -220,9 +311,46 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], fr
     doc.removeEventListener('keydown', onKey, true);
     if (focus?.isConnected) focus.focus?.({preventScroll: true});
   }
+  function setMenu(open) {
+    if (!menuEl) return false;
+    if (open) {
+      setInfo(false);
+      if (menuSub) { menuSub.hidden = true; menuSub.replaceChildren(); }
+      if (menuMain) menuMain.hidden = false;
+      paintActions();
+    } else if (menuSub) {
+      menuSub.hidden = true; menuSub.replaceChildren();
+      if (menuMain) menuMain.hidden = false;
+    }
+    menuEl.hidden = !open;
+    moreButton?.setAttribute('aria-expanded', String(open));
+    root.toggleAttribute('data-menu', open);
+    if (open && !chrome) setChrome(true);
+    return true;
+  }
+  function showMenuPanel(el, onFocus = null) {
+    if (!menuEl || !menuSub || !menuMain) return;
+    setInfo(false);
+    menuEl.hidden = false;
+    moreButton?.setAttribute('aria-expanded', 'true');
+    root.toggleAttribute('data-menu', true);
+    if (!chrome) setChrome(true);
+    menuMain.hidden = true;
+    menuSub.replaceChildren(el);
+    menuSub.hidden = false;
+    onFocus?.();
+  }
+  function backToMenuMain() {
+    if (!menuSub || !menuMain) return;
+    menuSub.hidden = true;
+    menuSub.replaceChildren();
+    menuMain.hidden = false;
+    paintActions();
+  }
   /** The details (参数) open or shut; the picture makes room for them. false when there are none. */
   function setInfo(open) {
     if (open && !panel.innerHTML) return false;
+    if (open && menuEl && !menuEl.hidden) setMenu(false);
     panel.hidden = !open;
     infoButton.setAttribute('aria-pressed', String(open));
     root.toggleAttribute('data-info', open);
@@ -260,8 +388,19 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], fr
   }
   const onResize = () => home();
   const onKey = e => {
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); }
-    else if (e.key === '+' || e.key === '=') zoomAt(s * 1.25, ...center(), true);
+    const typing = !!e.target?.closest?.('input,textarea,select,[contenteditable]');
+    if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation();
+      if (menuEl && !menuEl.hidden) {
+        if (menuSub && !menuSub.hidden) backToMenuMain();
+        else { setMenu(false); moreButton?.focus({preventScroll: true}); }
+        return;
+      }
+      close();
+      return;
+    }
+    if (typing) return;
+    if (e.key === '+' || e.key === '=') zoomAt(s * 1.25, ...center(), true);
     else if (e.key === '-') zoomAt(s / 1.25, ...center(), true);
     else if (paged && e.key === 'ArrowLeft' && index > 0) { start = null; show(index - 1); }
     else if (paged && e.key === 'ArrowRight' && index < items.length - 1) { start = null; show(index + 1); }
@@ -269,7 +408,7 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], fr
   win.addEventListener('resize', onResize);
   doc.addEventListener('keydown', onKey, true);
 
-  const onChrome = e => e.target.closest('.sttts-viewer-top,.sttts-viewer-bar,.sttts-viewer-info,.sttts-viewer-caption');
+  const onChrome = e => e.target.closest('.sttts-viewer-top,.sttts-viewer-bar,.sttts-viewer-info,.sttts-viewer-menu,.sttts-viewer-caption');
   root.addEventListener('wheel', e => {
     if (onChrome(e)) return;
     e.preventDefault();
@@ -280,6 +419,7 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], fr
   }, {passive: false});
   root.addEventListener('pointerdown', e => {
     if (onChrome(e)) return;
+    if (menuEl && !menuEl.hidden) { setMenu(false); return; }
     pointers.set(e.pointerId, {x: e.clientX, y: e.clientY, x0: e.clientX, y0: e.clientY, t0: Date.now()});
     // A second finger: a pinch, not a pull.
     if (pointers.size > 1) { for (const q of pointers.values()) q.axis = 'free'; if (root.hasAttribute('data-pulling')) { unpull(); apply(); } }
@@ -359,14 +499,30 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], fr
     const v = b.dataset.v;
     if (v === 'close') close();
     else if (v === 'info') setInfo(panel.hidden);
+    else if (v === 'more') setMenu(menuEl?.hidden !== false);
     else if (v === 'prev' && index > 0) { start = null; show(index - 1); }
     else if (v === 'next' && index < items.length - 1) { start = null; show(index + 1); }
     else if (v === 'in') zoomAt(s * 1.5, ...center(), true);
     else if (v === 'out') zoomAt(s / 1.5, ...center(), true);
     else if (v === 'full') zoomAt(1, ...center(), true);
     else if (b.dataset.action !== undefined) {
+      if (menuEl && !menuEl.hidden) setMenu(false);
       const result = await actions[Number(b.dataset.action)].run(index);
       if (result !== false) close(); else paintActions();
+    } else if (b.dataset.moreAction !== undefined) {
+      const action = moreFlat[Number(b.dataset.moreAction)];
+      let openedSub = false;
+      const ctx = {
+        showPanel: (el, onFocus) => { openedSub = true; showMenuPanel(el, onFocus); },
+        back: () => backToMenuMain(),
+        closeMenu: () => setMenu(false),
+        close,
+        paintActions,
+      };
+      const result = await action.run(index, ctx);
+      if (openedSub) return;
+      if (result !== false) close();
+      else { setMenu(false); paintActions(); }
     }
   });
   function setSrc(i, nextSrc) {

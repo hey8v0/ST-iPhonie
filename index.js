@@ -47,7 +47,7 @@ let bedtimeHost = null, stopChatClock = null;
 import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
 import { extractStoryTimeDetail, resolveStoryClock } from './core/story/facts/scene-frame.js';
-const RUNTIME_VERSION='1.1.37';
+const RUNTIME_VERSION='1.1.39';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -1141,7 +1141,7 @@ async function enableInternal(){if(active || window.frameElement?.hasAttribute('
  retake:async(line,snap,button)=>{await player.retake(line);playLine(snap.id,waveIndex(button));},
  // 给这层楼配音: any reply voiced again by the request 回复后单独配音 makes (not only the newest).
  canVoice:voiceOn,generateVoice:generateFloorVoice,voiceLabel:floorVoiceLabel,voice:async id=>{if(!voiceOn())throw Error('请先打开正文语音');const n=await pictures.voiceMessage(id);notice(n?`配好了 ${n} 句台词`:'这层楼里没有找到台词');},
- dialogue:openVoiceWindow,drawLabel:()=>settings.draw.mode==='manual'?'给这层楼配图':'给这层楼生图',draw:id=>pictures.drawMessage(id),drawSelection:selected=>pictures.drawSelection(selected),collectSelection:async ({snap, text})=>{
+ dialogue:openVoiceWindow,drawLabel:()=>settings.draw.mode==='manual'?'给这层楼配图':'给这层楼生图',draw:id=>pictures.drawMessage(id),drawSelection:selected=>pictures.drawSelection(selected),drawState:()=>settings?.draw,pickStyle:(id,opts)=>{const next=backend.saveDraw({activeStyle:id,randomStyle:false});const s=next.styles.find(x=>x.id===id);if(s)notice(`${opts?.rolled?'随机抽到':'已切换'}画风：${s.name}`);return next;},toggleRandomStyle:on=>{const next=backend.saveDraw({randomStyle:!!on});notice(on?'已开启：每次正文生图随机换画风':'已关闭每次随机换画风');return next;},collectSelection:async ({snap, text})=>{
    await backend.mutateLibrary('notes','saveNote',{text,source:snap.source});
    notice('已收录到备忘录');
  },vn:id=>vnHost.open(id),resumeAt:resumeLine,playing:id=>playbackMessage?.id===id&&['playing','generating','paused','waiting'].includes(player.phase),stop:()=>player.stop(),play:id=>{if(!voiceOn())throw Error('请先打开正文语音');if(!messageLines(currentMessage(id)).length)throw Error('这层楼还没有配音台词');return playMessage(id);}}});

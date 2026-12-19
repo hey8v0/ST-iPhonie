@@ -364,7 +364,7 @@ export function defaultDraw() {
   return {enabled: false, auto: true, guard: true, fold: false, mode: 'separate', strip: true, engine: 'nai', gpt: defaultGpt(), comfy: defaultComfy(),
     connections: {nai: normalizeImageConnections('nai'), gpt: normalizeImageConnections('gpt')},
     queue: {gap: 3, retries: 4, cloud: {enabled: false, kind: 'room', url: '', room: ''}}, relay: {url: '', assumeOpus: false}, vibe: defaultVibe(), params: defaultDrawParams(),
-    chunks: [], chunkGroups: [], storyNaiRef: false, selectionDraw: true, compatGallery: false, stream: false, autoDownload: false, locks: [], grid: normalizeGrid(), positionGrid: normalizePositionGrid(), maskLook: normalizeMaskLook(), styles: [structuredClone(DEFAULT_STYLE)], styleGroups: [], activeStyle: 'default', presets: [structuredClone(DEFAULT_PRESET)], activePreset: 'default'};
+    chunks: [], chunkGroups: [], storyNaiRef: false, selectionDraw: true, randomStyle: false, compatGallery: false, stream: false, autoDownload: false, locks: [], grid: normalizeGrid(), positionGrid: normalizePositionGrid(), maskLook: normalizeMaskLook(), styles: [structuredClone(DEFAULT_STYLE)], styleGroups: [], activeStyle: 'default', presets: [structuredClone(DEFAULT_PRESET)], activePreset: 'default'};
 }
 
 /** 画风 groups made tidy, in place. */
@@ -430,6 +430,7 @@ export function normalizeDraw(value) {
   d.enabled = !!d.enabled;
   d.auto = d.auto !== false;
   d.selectionDraw = d.selectionDraw !== false;
+  d.randomStyle = d.randomStyle === true;
   d.compatGallery = d.compatGallery === true;
   d.storyNaiRef = d.storyNaiRef === true;
   d.guard = d.guard !== false;
@@ -522,6 +523,15 @@ export function validateDrawPreset(p) {
  *  ComfyUI start with NovelAI's until one is picked for them. */
 export const styleIdFor = (draw, engine = draw.engine) => (engine === 'nai' ? '' : draw[engine]?.style) || draw.activeStyle;
 export const activeStyle = draw => draw.styles.find(s => s.id === styleIdFor(draw)) || draw.styles[0];
+/** Picks a random style from draw.styles, avoiding avoidId when at least 2 styles exist. */
+export function pickRandomStyle(draw, {avoidId = '', rng = Math.random} = {}) {
+  const styles = Array.isArray(draw?.styles) ? draw.styles : [];
+  if (!styles.length) return null;
+  if (styles.length === 1) return styles[0];
+  const pool = avoidId ? styles.filter(s => s.id !== avoidId) : styles;
+  const list = pool.length ? pool : styles;
+  return list[Math.floor(Math.max(0, Math.min(0.999999, Number(rng()) || 0)) * list.length)];
+}
 const activePreset = (draw, preset) => preset || draw.presets.find(x => x.id === draw.activePreset) || draw.presets[0];
 const countOf = p => Math.min(DRAW_COUNT_MAX, Math.max(1, Math.round(Number(p.count)) || 1));
 
@@ -1353,9 +1363,12 @@ export function sizeFor(params, size) {
  * (fixed appearance from the 角色 App or the block's 新外貌 line, then this picture's tags and sentence).
  * names: the people in the picture. text: the message, used by older one-line tags that name nobody we know.
  */
-export function pictureInputs(settings, tag, text = '', {wardrobeTags = null, appearanceChanges = []} = {}) {
-  const draw = settings.draw, style = activeStyle(draw), spec = tag.spec;
-  const sized = {...draw.params, ...sizeFor(draw.params, spec?.size)};
+export function pictureInputs(settings, tag, text = '', {wardrobeTags = null, appearanceChanges = [], styleOverride = null} = {}) {
+  const draw = settings.draw, style = styleOverride || activeStyle(draw), spec = tag.spec;
+  const baseParams = (styleOverride && draw.engine === 'nai' && styleOverride.params)
+    ? normalizeDrawParams({...draw.params, ...styleOverride.params})
+    : draw.params;
+  const sized = {...baseParams, ...sizeFor(baseParams, spec?.size)};
   const params = draw.guard ? guardParams(sized) : sized;
   const head = [style.artist, style.positive].map(x => (x || '').trim()).filter(Boolean);
   const everyone = settings.routes.filter(r => !isPlaceholderRole(r.name));

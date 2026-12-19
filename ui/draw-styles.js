@@ -50,9 +50,9 @@ export function styleSheets({ctx, state, styleId, style, render, shownPicture = 
 
   function pickStyle() {
     const all = () => state().styles;
-    const d = ctx.dialog('画风', `<div class="style-picker"><div class="picker-search" hidden><input type="search" data-style-search aria-label="搜索画风、画师串" placeholder="搜索画风、画师串…" autocomplete="off"></div><div class="style-list" data-style-list></div><input hidden type="file" accept=".json,application/json" data-pack-file></div>`, {add:'新建或导入画风'});
+    const d = ctx.dialog('画风', `<div class="style-picker"><div class="picker-search" hidden><input type="search" data-style-search aria-label="搜索画风、画师串" placeholder="搜索画风、画师串…" autocomplete="off"></div><div class="style-random-row" data-style-random hidden><span class="style-random-art">${icon('dice')}</span><span class="style-random-copy"><strong>正文出图随机换画风</strong><small>每张自动随机挑，不连重</small></span><input class="switch" type="checkbox" data-field="style-random" aria-label="正文出图随机换画风"></div><div class="style-list" data-style-list></div><input hidden type="file" accept=".json,application/json" data-pack-file></div>`, {add:'新建或导入画风'});
     d.overlay.querySelector('[data-sheet-add]')?.insertAdjacentHTML('beforebegin', btn('style-help', 'i', 'info style-list-info', 'aria-label="画风操作说明"'));
-    const list = d.body.querySelector('[data-style-list]'), search = d.body.querySelector('[data-style-search]');
+    const list = d.body.querySelector('[data-style-list]'), search = d.body.querySelector('[data-style-search]'), randomWrap = d.body.querySelector('[data-style-random]'), randomSwitch = d.body.querySelector('[data-field="style-random"]');
     let query = '';
     const styleActions = () => [{key: 'edit', label: '改', icon: 'edit'}, {key: 'copy', label: '复制', icon: 'copy'}, ...(all().length > 1 ? [{key: 'delete', label: '删除', icon: 'trash', danger: true}] : [])];
     const groupActions = [{key: 'rename', label: '改名', icon: 'edit'}, {key: 'ungroup', label: '解散', icon: 'layers'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}];
@@ -67,6 +67,23 @@ export function styleSheets({ctx, state, styleId, style, render, shownPicture = 
         list.innerHTML = found.map(s => styleRow(s, using)).join('') || '<p class="hint">没有匹配的画风</p>';
       } else list.innerHTML = styleTree(draw).map(e => e.style ? styleRow(e.style, using) : groupRows(e.group, e.styles, using)).join('');
       search.closest('.picker-search').hidden = draw.styles.length <= 6 && !query;
+      if (randomWrap && randomSwitch) {
+        randomWrap.hidden = draw.styles.length < 2 || !!query;
+        randomSwitch.checked = draw.randomStyle === true;
+        randomWrap.classList.toggle('is-on', draw.randomStyle === true);
+      }
+    }
+    if (randomSwitch) {
+      randomSwitch.onchange = () => {
+        try {
+          api.saveDraw({randomStyle: randomSwitch.checked});
+          randomWrap.classList.toggle('is-on', randomSwitch.checked);
+          ctx.notify(randomSwitch.checked ? '已开启：正文出图每次随机换画风' : '已关闭正文随机换画风');
+        } catch (error) {
+          randomSwitch.checked = !randomSwitch.checked;
+          ctx.notify(error.message, {error: true});
+        }
+      };
     }
     const {places, flip, arrange, toggle, rename, makeGroup, lift} = layerSort({ctx, list, tree, commit: next => api.arrangeStyles(next), paint, groupName});
     const again = () => { swipe.dispose(); d.close(); pickStyle(); };
