@@ -54,7 +54,7 @@ export function createInjectionService({
         const stageIndex = onDemandNow ? stageIndexLine(stagePlan.onDemand) : '';
         const shouldInjectStory = state.memoryStrategy === memoryStrategies?.GENERIC;
         const storyBlocks = (state.storySummaries || [])
-            .filter(item => shouldInjectStory || item?.carriedOver || item?.metadata?.carriedOver)
+            .filter(item => shouldInjectStory || item?.carriedOver || item?.metadata?.carriedOver || item?.externalImport || item?.metadata?.externalImport)
             .filter(item => isMemoryCurrent(state, item, graph))
             .filter(item => !coveredStories.has(item.hash));
         return {
@@ -83,7 +83,7 @@ export function createInjectionService({
         const summaryGraph = graph || resolveSummaryGraph(state);
         const recentSceneSummaries = [...(state.storySummaries || []), ...(state.blocks || []).filter(block => !block?.isGeneratedSummary)]
             .map(item => {
-                if (!item?.content || item?.carriedOver || item?.metadata?.carriedOver) return null;
+                if (!item?.content || item?.carriedOver || item?.metadata?.carriedOver || item?.externalImport || item?.metadata?.externalImport) return null;
                 const status = summaryGraph ? getSummaryStatus(state, item, summaryGraph) : null;
                 if (status && (!status.valid || status.driftCode === 'source_missing')) return null;
                 const resolvedFloors = summaryGraph ? summarySourceFloors(state, item, summaryGraph) : [];

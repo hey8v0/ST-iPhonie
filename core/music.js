@@ -257,13 +257,24 @@ export const SELF_HOSTED = Object.freeze([
 /** LRC text as [{at (seconds), text}], in time order; plain lyrics give none. */
 export function parseLyrics(text) {
   const out = [];
-  for (const line of String(text ?? '').split(/\r?\n/)) {
-    const stamps = [...line.matchAll(/\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]/g)];
-    if (!stamps.length) continue;
-    const words = line.replace(/\[[^\]]*\]/g, '').trim();
-    for (const s of stamps) out.push({at: Number(s[1]) * 60 + Number(s[2].replace(':', '.')), text: words});
+  for (const line of String(text ?? '').split(/\r\n?|\n/)) {
+    // Only leading timestamps repeat a line (e.g. a chorus). Inline and trailing
+    // timestamps mark words within it, not additional copies of the whole line.
+    const prefix = line.match(/^(?:\s*\[[^\]]*\])+/)?.[0];
+    if (!prefix) continue;
+    const words = line.slice(prefix.length).replace(/\[[^\]]*\]|<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>/g, '').trim();
+    for (const s of prefix.matchAll(/\[(\d{1,3}):(\d{1,2}(?:[.:]\d{1,3})?)\]/g)) {
+      out.push({at: Number(s[1]) * 60 + Number(s[2].replace(':', '.')), text: words});
+    }
   }
-  return out.filter(l => Number.isFinite(l.at)).sort((a, b) => a.at - b.at);
+  // Some sources repeat identical entries. Keep translations and later repetitions.
+  const seen = new Set();
+  return out.sort((a, b) => a.at - b.at).filter((line, i, lines) => {
+    if (!i || lines[i - 1].at !== line.at) seen.clear();
+    if (seen.has(line.text)) return false;
+    seen.add(line.text);
+    return true;
+  });
 }
 /** The lyric line playing at `seconds` (index, or -1 before the first). */
 export const lyricAt = (lines, seconds) => { let i = -1; for (let k = 0; k < lines.length && lines[k].at <= seconds + 0.2; k++) i = k; return i; };

@@ -1644,7 +1644,9 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     storySendPlan?(): string;
     storyTestModel?(kind: string): Promise<boolean>;
     storyFetchModels?(options?: { kind?: 'llm' | 'queryRewrite' | 'embedding' | 'rerank'; baseUrl?: string; apiKey?: string; viaTavern?: boolean; reuse?: boolean; embeddingProvider?: string }): Promise<{ models: string[]; recommended: string[]; notice: string }>;
-    storyBackfill?(options?: { mode?: 'missing' | 'backfill'; range?: string; batchSize?: number }): Promise<Record<string, any>>;
+    storyPreviewBackfill?(options?: { chatToken?: string; mode?: 'missing' | 'backfill'; range?: string; batchSize?: number; maxChars?: number }): Record<string, any>;
+    storyBackfill?(options?: { chatToken?: string; planKey?: string; mode?: 'missing' | 'backfill'; range?: string; batchSize?: number; maxChars?: number }): Promise<Record<string, any>>;
+    storyImportExternal?(options: { chatToken?: string; text: string; title?: string; range?: string; splitMode?: 'auto' | 'single'; maxChunkChars?: number; consolidateFacts?: boolean }): Promise<Record<string, any>>;
     storyReviewDraft?(options: { id?: string; action: 'apply' | 'applyValid' | 'applyAll' | 'discard' | 'discardAll' | 'edit' | 'reparse' | 'regenerate'; content?: string }): Promise<Record<string, any>>;
     storyQueueAction?(options: { action: 'pause' | 'resume' | 'stop' | 'retry' | 'reparse' | 'remove' | 'clearFinished'; taskId?: string }): Promise<Record<string, any>>;
     storyEditSummary?(options: { hash: string; title?: string; content?: string }): Promise<Record<string, any>>;

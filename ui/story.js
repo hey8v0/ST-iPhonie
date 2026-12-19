@@ -3,6 +3,7 @@ import { btn, copyText, createView, empty, esc, field, groupTitle, heading, help
 import { icon } from './icons.js';
 import { buildPlaceTree, resolvePlaceHierarchy } from '../core/story/facts/model.js';
 import { buildSummaryTree, getSummaryLevelMeta, isActiveSummary } from '../core/story/summary/levels.js';
+import { parseExternalMemoryInput } from '../core/story/features/external-memory-import.js';
 
 const KIND_ICON = {
   person: 'person',
@@ -36,6 +37,12 @@ const formatTime = value => {
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 };
 
+const formatCharCount = value => {
+  const n = Math.max(0, Math.round(Number(value) || 0));
+  if (n >= 10000) return `${(n / 10000).toFixed(1).replace(/\.0$/, '')} 万字`;
+  return `${n.toLocaleString()} 字`;
+};
+
 export function storyApp(ctx) {
   const view = createView(ctx, 'story');
   let tab = 'overview';
@@ -51,6 +58,7 @@ export function storyApp(ctx) {
   let vectorSearchHits = null;
   let vectorSearchReport = null;
   let snap = null;
+  let memorySheet = null;
   let lastStageKey = '';
   // What each search box last showed, so typing only touches the list when it really changes.
   const lastResults = { summary: '', facts: '' };
@@ -88,6 +96,13 @@ export function storyApp(ctx) {
 
   function refresh() {
     loadSnapshot();
+    if (memorySheet && (!memorySheet.dialog.live || memorySheet.chatToken !== snap.chatToken || !snap.activated)) {
+      if (memorySheet.dialog.live) {
+        memorySheet.dialog.close();
+        ctx.notify('聊天已切换，已关闭原聊天的操作窗口。');
+      }
+      memorySheet = null;
+    }
     const focused = ctx.doc.activeElement;
     if (view.root.contains(focused) && focused.matches(searchFields)) {
       refreshWaiting = true;
@@ -459,7 +474,7 @@ export function storyApp(ctx) {
       const openByDefault = needle ? true : (node.depth === 0 && lvl >= 1);
       const countBadge = hasChildren
         ? `<span class="story-pill">${childCount} 段下级${node.descendantCount > childCount ? ` · 共${node.descendantCount}` : ''}</span>`
-        : (node.depth === 0 && isActiveSummary(row) ? '<span class="story-pill accent">当前活跃</span>' : '');
+        : (row.externalImport ? '<span class="story-pill accent">外部导入</span>' : (node.depth === 0 && isActiveSummary(row) ? '<span class="story-pill accent">当前活跃</span>' : ''));
       const cardBtn = `<button type="button" class="story-sum-btn" data-action="open-summary" data-hash="${esc(row.hash)}">
         <span class="story-sum-head">
           <span class="story-lvl-badge" data-level="${lvlTier}">${esc(meta.badge)} · ${esc(row.kindLabel || meta.label)}</span>
@@ -506,6 +521,7 @@ export function storyApp(ctx) {
             <span class="story-card-head">
               <span class="story-lvl-badge" data-level="${lvlTier}">${esc(meta.badge)} · ${esc(row.kindLabel || meta.label)}</span>
               <span class="story-card-title">${esc(row.title)}</span>
+              ${row.externalImport ? '<span class="story-pill accent">外部导入</span>' : ''}
               ${row.covered ? '<span class="story-pill">已并入上级</span>' : ''}
             </span>
             <p class="story-card-body">${esc(row.plain || '（空内容）')}</p>
@@ -1534,25 +1550,260 @@ export function storyApp(ctx) {
     });
   }
 
+  function openImportExternalDialog() {
+    const chatToken = snap.chatToken;
+    let fileTicket = 0;
+    let parsedPreview = { format: 'text', formatLabel: '纯文本', truncated: false, chunks: [], totalChars: 0 };
+    let titleTouched = false;
+    let running = false;
+
+    const previewHtml = () => {
+      if (parsedPreview.error) return `<span class="story-bf-err">${esc(parsedPreview.error)}</span>`;
+      if (!parsedPreview.chunks.length) {
+        return '支持别的记忆插件导出的总结、Markdown 表格、世界书 JSON 或纯文本，<strong>0 API 消耗</strong>直接写入剧情记忆。';
+      }
+      return `已识别 <strong>${esc(parsedPreview.formatLabel)}</strong> · 将拆成 <strong>${parsedPreview.chunks.length}</strong> 条摘要（约 ${esc(formatCharCount(parsedPreview.totalChars))}）· <strong>0 API 入库</strong>`;
+    };
+
+    const d = openSheet('导入外部记忆', `<div class="story-sheet-stack">
+      <div class="story-ext-toolbar">
+        <button type="button" class="secondary story-ext-pick-btn" data-ext-pick>${icon('import')}<span>从文件读取（txt/md/json/csv）</span></button>
+        <input type="file" accept=".txt,.md,.json,.csv,text/*,application/json" data-ext-file hidden>
+      </div>
+      ${field('粘贴外部记忆内容（任意格式均可）', textArea('extText', '', 'rows="6" placeholder="把别的记忆库总结、世界书 JSON、表格或纯文本直接粘在这里…"'))}
+      <div class="story-live-preview" data-ext-preview>${previewHtml()}</div>
+      <div class="story-bf-grid">
+        ${field('记忆标题', input('extTitle', '外部导入记忆', 'text', 'maxlength="40" placeholder="例如：前 1800 楼记忆"'))}
+        ${field('覆盖楼层（可选）', input('extRange', '', 'text', 'placeholder="例如 1-1800"'))}
+      </div>
+      ${field('切分方式', select('extSplit', 'auto', [
+        ['auto', '自动按章节与字数拆分（推荐）'],
+        ['single', '合并为 1 条完整记忆'],
+      ]))}
+      ${toggle('extConsolidate', '提炼新增记忆的事实卡（消耗 API）', false, '仅提炼本次新增的记忆。内容较多时会分批调用文字模型。')}
+    </div>`, [
+      { label: '导入记忆', style: 'primary', disabled: true, onClick: async sheet => {
+        if (running) return;
+        const text = sheet.body.querySelector('[data-field="extText"]')?.value || '';
+        const title = sheet.body.querySelector('[data-field="extTitle"]')?.value || '';
+        const range = sheet.body.querySelector('[data-field="extRange"]')?.value || '';
+        const splitMode = sheet.body.querySelector('[data-field="extSplit"]')?.value || 'auto';
+        const consolidateFacts = Boolean(sheet.body.querySelector('[data-field="extConsolidate"]')?.checked);
+        if (!text.trim()) { ctx.notify('请先粘贴或选择要导入的记忆内容', { error: true }); return; }
+        if (consolidateFacts) {
+          const ok = await ctx.confirm(
+            '导入并提炼事实卡片？',
+            `记忆免费入库。本次预览共 ${parsedPreview.chunks.length} 条，仅提炼新增记忆，可能分多次调用文字模型并产生费用。`,
+            { over: true },
+          );
+          if (!ok || !sheet.live) return;
+        }
+        running = true;
+        sheet.setActionLabel(0, consolidateFacts ? '正在导入并提炼…' : '正在导入…', true);
+        try {
+          const res = await ctx.api.storyImportExternal({ text, title, range, splitMode, consolidateFacts, chatToken });
+          if (!sheet.live) return;
+          const imp = res?.imported || {};
+          const parts = [`已导入 ${imp.added ?? 0} 条外部记忆`];
+          if (imp.linked) parts.push(`已为 ${imp.linked} 条记忆补充来源楼层`);
+          if (imp.skipped) parts.push(`跳过 ${imp.skipped} 条重复`);
+          if (consolidateFacts && imp.consolidated) {
+            if (['failed', 'error'].includes(imp.consolidated.status)) parts.push(`事实提炼失败：${imp.consolidated.message || '请稍后手动整理'}`);
+            else if (imp.consolidated.message) parts.push(imp.consolidated.message);
+            else parts.push('已完成事实卡提炼');
+          }
+          sheet.close();
+          ctx.notify(parts.join('，'));
+          refresh();
+        } catch (error) {
+          running = false;
+          updatePreview();
+          ctx.notify(error?.message || String(error), { error: true });
+        }
+      } },
+      { label: '取消', style: 'secondary', onClick: sheet => sheet.close() },
+    ]);
+
+    const updatePreview = () => {
+      if (!d.live || running) return;
+      const text = d.body.querySelector('[data-field="extText"]')?.value || '';
+      const title = d.body.querySelector('[data-field="extTitle"]')?.value || '';
+      const splitMode = d.body.querySelector('[data-field="extSplit"]')?.value || 'auto';
+      const consolidateFacts = Boolean(d.body.querySelector('[data-field="extConsolidate"]')?.checked);
+      parsedPreview = parseExternalMemoryInput(text, { title, splitMode });
+      const box = d.body.querySelector('[data-ext-preview]');
+      if (box) box.innerHTML = previewHtml();
+      const count = parsedPreview.chunks.length;
+      const btnText = !count
+        ? '导入记忆'
+        : consolidateFacts
+          ? `导入 ${count} 条并提炼卡片`
+          : `导入 ${count} 条记忆（0 API）`;
+      d.setActionLabel(0, btnText, count === 0);
+    };
+
+    memorySheet = { dialog: d, chatToken };
+    d.body.addEventListener('input', e => {
+      if (e.target.matches('[data-field="extText"]')) fileTicket++;
+      if (e.target.matches('[data-field="extTitle"]')) titleTouched = true;
+      if (e.target.matches('[data-field="extText"],[data-field="extTitle"]')) updatePreview();
+    });
+    d.body.addEventListener('change', async e => {
+      if (e.target.matches('[data-field="extSplit"],[data-field="extConsolidate"]')) {
+        updatePreview();
+        return;
+      }
+      if (e.target.matches('[data-ext-file]')) {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const ticket = ++fileTicket;
+        try {
+          const content = typeof file.text === 'function'
+            ? await file.text()
+            : await new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result || ''));
+              reader.onerror = () => reject(new Error('读取文件失败'));
+              reader.readAsText(file);
+            });
+          if (!d.live || running || ticket !== fileTicket || chatToken !== snap.chatToken) return;
+          const textEl = d.body.querySelector('[data-field="extText"]');
+          if (textEl) textEl.value = content;
+          const titleEl = d.body.querySelector('[data-field="extTitle"]');
+          if (titleEl && !titleTouched && file.name) {
+            const cleanName = file.name.replace(/\.[^.]+$/, '').trim().slice(0, 36);
+            if (cleanName) titleEl.value = cleanName;
+          }
+          updatePreview();
+          ctx.notify(`已读取「${file.name}」`);
+        } catch (error) {
+          ctx.notify(error?.message || '读取文件失败', { error: true });
+        } finally {
+          e.target.value = '';
+        }
+      }
+    });
+    d.body.addEventListener('click', e => {
+      if (e.target.closest('[data-ext-pick]')) {
+        d.body.querySelector('[data-ext-file]')?.click();
+      }
+    });
+    updatePreview();
+  }
+
   function openBackfillDialog() {
+    const chatToken = snap.chatToken;
     const missing = snap?.overview?.missingFloors || 0;
-    openSheet('补写旧聊天摘要', `<div class="story-sheet-stack">
-      <div class="story-scene-box"><div>当前检测到 <strong>${missing}</strong> 个助手楼层还没有摘要。</div></div>
-      ${field('补写方式', select('bfMode', 'missing', [['missing', '只补缺失摘要的楼层（推荐）'], ['backfill', '按楼层范围批量补写']]))}
-      ${field('楼层范围（留空表示全部）', input('bfRange', '', 'text', 'placeholder="例如 1-30"'))}
-      ${field('每批处理楼数', input('bfBatch', 5, 'number', 'min="1" max="20"'))}
+    const totalMsgs = snap?.overview?.totalMessages || snap?.messageCount || 0;
+    const defaultMode = (missing > 30 || totalMsgs > 80) ? 'backfill' : 'missing';
+    const modeDefaults = mode => mode === 'backfill'
+      ? { batch: 50, maxBatch: 100, chars: 16000, minChars: 4000, maxChars: 60000, stepChars: 2000 }
+      : { batch: 5, maxBatch: 20, chars: 10000, minChars: 3000, maxChars: 30000, stepChars: 1000 };
+    const initDef = modeDefaults(defaultMode);
+    let latestPreview = null;
+
+    const previewText = pv => {
+      if (!pv) return `当前检测到 <strong>${missing}</strong> 个助手楼层还没有摘要。`;
+      if (pv.error) return `<span class="story-bf-err">${esc(pv.error)}</span>`;
+      if (!pv.floorCount) return '当前范围内没有待补写的楼层。';
+      const avg = pv.avgFloorsPerBatch ? `（均 ${pv.avgFloorsPerBatch} 楼/批）` : '';
+      return `待补写 <strong>${pv.floorCount}</strong> 楼（约 ${esc(formatCharCount(pv.totalChars))}）→ 自适应拆成 <strong>${pv.batchCount}</strong> 批${avg}，预计 <strong>${pv.batchCount}</strong> 次 API${pv.rangeText ? `<span class="story-unit-note">覆盖范围：${esc(pv.rangeText)}</span>` : ''}`;
+    };
+
+    const d = openSheet('补写旧聊天摘要', `<div class="story-sheet-stack">
+      ${field('补写方式', select('bfMode', defaultMode, [
+        ['backfill', '批量压缩（省 API）'],
+        ['missing', '逐楼补写（按楼回写）'],
+      ]))}
+      ${field('楼层范围（留空补写全部缺失楼层）', input('bfRange', '', 'text', 'placeholder="例如 1-500，留空即全部"'))}
+      <div class="story-bf-grid">
+        ${field('每批最多楼数', input('bfBatch', initDef.batch, 'number', `min="1" max="${initDef.maxBatch}"`))}
+        ${field('每批正文字数上限', input('bfChars', initDef.chars, 'number', `min="${initDef.minChars}" max="${initDef.maxChars}" step="${initDef.stepChars}"`))}
+      </div>
+      <div class="story-live-preview" data-bf-preview>${previewText(null)}</div>
+      <button type="button" class="story-bf-tip-link" data-bf-jump-import>
+        ${icon('import')}<span>已有总结？导入外部记忆（0 API）</span>
+      </button>
     </div>`, [
       { label: '开始补写', style: 'primary', onClick: async sheet => {
-        const mode = sheet.body.querySelector('[data-field="bfMode"]')?.value || 'missing';
+        const mode = sheet.body.querySelector('[data-field="bfMode"]')?.value || defaultMode;
         const range = sheet.body.querySelector('[data-field="bfRange"]')?.value || '';
-        const batchSize = Number(sheet.body.querySelector('[data-field="bfBatch"]')?.value || 5);
-        sheet.close();
-        await ctx.api.storyBackfill({ mode, range, batchSize });
-        ctx.notify('补写任务已完成');
+        const def = modeDefaults(mode);
+        const batchSize = Number(sheet.body.querySelector('[data-field="bfBatch"]')?.value || def.batch);
+        const maxChars = Number(sheet.body.querySelector('[data-field="bfChars"]')?.value || def.chars);
+        const planKey = latestPreview?.planKey;
+        if (latestPreview?.error) { ctx.notify(latestPreview.error, { error: true }); return; }
+        if (latestPreview && latestPreview.batchCount === 0) { ctx.notify('当前范围没有待补写楼层'); return; }
+        if (latestPreview && latestPreview.batchCount >= 10) {
+          const ok = await ctx.confirm(
+            `分 ${latestPreview.batchCount} 批补写？`,
+            `预计覆盖 ${latestPreview.floorCount} 楼、调用约 ${latestPreview.batchCount} 次文字模型；生成后先放草稿箱，可随时暂停。`,
+            { over: true },
+          );
+          if (!ok || !sheet.live) return;
+        }
+        sheet.setActionLabel(0, '正在加入队列…', true);
+        try {
+          const request = ctx.api.storyBackfill({ mode, range, batchSize, maxChars, planKey, chatToken });
+          sheet.close();
+          const result = await request;
+          const op = result?.operation;
+          if (!view.disposed && snap.chatToken === chatToken) ctx.notify(op?.message || '请在草稿箱查看补写进度', { error: Boolean(op?.failed) });
+        } catch (err) {
+          ctx.notify(err?.message || '补写未完成，请检查队列', { error: true });
+        }
         refresh();
       } },
       { label: '取消', style: 'secondary', onClick: sheet => sheet.close() },
     ]);
+
+    memorySheet = { dialog: d, chatToken };
+    const updatePreview = () => {
+      if (!d.live) return;
+      const mode = d.body.querySelector('[data-field="bfMode"]')?.value || defaultMode;
+      const range = d.body.querySelector('[data-field="bfRange"]')?.value || '';
+      const def = modeDefaults(mode);
+      const batchSize = Number(d.body.querySelector('[data-field="bfBatch"]')?.value || def.batch);
+      const maxChars = Number(d.body.querySelector('[data-field="bfChars"]')?.value || def.chars);
+      latestPreview = ctx.api.storyPreviewBackfill
+        ? ctx.api.storyPreviewBackfill({ mode, range, batchSize, maxChars, chatToken })
+        : null;
+      const box = d.body.querySelector('[data-bf-preview]');
+      if (box) box.innerHTML = previewText(latestPreview);
+      if (latestPreview) {
+        const disabled = Boolean(latestPreview.error || latestPreview.batchCount <= 0);
+        const label = latestPreview.error ? '请调整补写设置' : latestPreview.batchCount > 0 ? `开始补写（${latestPreview.batchCount} 批）` : '暂无待补写楼层';
+        d.setActionLabel(0, label, disabled);
+      }
+    };
+
+    d.body.addEventListener('change', e => {
+      if (e.target.matches('[data-field="bfMode"]')) {
+        const def = modeDefaults(e.target.value);
+        const batchEl = d.body.querySelector('[data-field="bfBatch"]');
+        const charsEl = d.body.querySelector('[data-field="bfChars"]');
+        if (batchEl) { batchEl.max = String(def.maxBatch); batchEl.value = String(def.batch); }
+        if (charsEl) {
+          charsEl.min = String(def.minChars);
+          charsEl.max = String(def.maxChars);
+          charsEl.step = String(def.stepChars);
+          charsEl.value = String(def.chars);
+        }
+      }
+      updatePreview();
+    });
+    d.body.addEventListener('input', e => {
+      if (e.target.matches('[data-field="bfRange"],[data-field="bfBatch"],[data-field="bfChars"]')) {
+        updatePreview();
+      }
+    });
+    d.body.addEventListener('click', e => {
+      if (e.target.closest('[data-bf-jump-import]')) {
+        d.close();
+        openImportExternalDialog();
+      }
+    });
+    updatePreview();
   }
 
   function openSummaryDetail(hash) {
@@ -1567,6 +1818,7 @@ export function storyApp(ctx) {
     const d = openSheet(item.title || item.kindLabel, `<div class="story-sheet-stack">
       <div class="story-card-meta">
         <span class="story-lvl-badge" data-level="${Math.min(4, lvl)}">${esc(lvlMeta.badge)} · ${esc(item.kindLabel || lvlMeta.label)}</span>
+        ${item.externalImport ? '<span class="story-pill accent">外部导入</span>' : ''}
         ${item.range ? `<span class="story-frame-code">${esc(item.range)}</span>` : ''}
         ${item.covered ? '<span class="story-pill">已并入上级总结</span>' : ''}
         ${item.updatedAt || item.createdAt ? `<span>${esc(formatTime(item.updatedAt || item.createdAt))}</span>` : ''}
@@ -2282,6 +2534,7 @@ export function storyApp(ctx) {
     const capShort = cap ? [cap.summaryCount ? `${cap.summaryCount}总结` : '', cap.factCount ? `${cap.factCount}卡` : '', cap.hasJournal ? '手账' : ''].filter(Boolean).join('/') : '';
     const items = [
       ...(cap && !cap.isSameChat ? [{ key: 'apply-capsule', icon: 'import', label: '承接前情记忆胶囊', note: `来自「${cap.sourceCardName}」${capShort ? ` · ${capShort}` : ''}` }] : []),
+      { key: 'import-external', icon: 'import', label: '导入外部记忆', note: '粘贴别的记忆库/世界书/表格，0 API 入库' },
       { key: 'carry-over', icon: 'branch', label: '带着记忆开启新窗口 / 跨卡', note: '本卡重开新窗，或打包带去其他角色卡' },
       { key: 'settings', icon: 'sliders', label: '模式与设置', note: '配置预设、模型拉取与全聊天通用设置' },
       { key: 'inspector', icon: 'eye', label: '查看上一轮提示词', note: '核对发给模型的记忆注入' },
@@ -2290,6 +2543,7 @@ export function storyApp(ctx) {
     ];
     const choice = await menu(ctx, '剧情 · 更多', items);
     if (choice === 'apply-capsule') openApplyCapsuleDialog();
+    else if (choice === 'import-external') openImportExternalDialog();
     else if (choice === 'carry-over') openCarryOverDialog();
     else if (choice === 'settings') openSettingsDialog();
     else if (choice === 'inspector') openPromptInspector();

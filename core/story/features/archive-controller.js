@@ -178,7 +178,7 @@ export function createArchiveController({
         const maxId = Math.max(0, (getChat()?.length || 1) - 1);
         const ids = new Set();
         const invalid = [];
-        for (const rawPart of String(value || '').split(/[,，\s]+/).map(item => item.trim()).filter(Boolean)) {
+        for (const rawPart of String(value || '').replace(/(\d)\s*[-–—~～]\s*(?=\d)/g, '$1-').split(/[,，\s]+/).map(item => item.trim()).filter(Boolean)) {
             const match = rawPart.match(/^(\d+)(?:\s*-\s*(\d+))?$/);
             if (!match) {
                 invalid.push(rawPart);

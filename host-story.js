@@ -15,7 +15,7 @@ import {
   verifySameChatOwnership,
 } from './core/story/core/chat-ready.js';
 import { captureChronicle, storyTimeContext } from './core/story/memory/story-state.js';
-import { getSummaryStatus, registerSummaryChat, resolveSummaryGraph, summarySourceFloors } from './core/story/memory/summary-provenance.js';
+import { getSummaryStatus, invalidateSummaryGraph, newSummaryId, registerSummaryChat, resolveSummaryGraph, summarySourceFloors } from './core/story/memory/summary-provenance.js';
 import { createSendTrim } from './core/story/features/send-trim.js';
 import { factsRecallHints } from './core/story/facts/recall.js';
 import { summarizeFactsChanges } from './core/story/facts/diff.js';
@@ -70,6 +70,7 @@ import { createContentBlockService } from './core/story/features/content-block-s
 import { createScanController } from './core/story/features/scan-controller.js';
 import { createSummaryGenerationController, selectEpicSourcePool } from './core/story/features/summary-generation-controller.js';
 import { createSummaryBackfillController } from './core/story/features/summary-backfill-controller.js';
+import { distributeFloorIds, parseExternalMemoryInput } from './core/story/features/external-memory-import.js';
 import { createConfigurationService } from './core/story/features/configuration-service.js';
 import { createOverviewTokenManifest } from './core/story/features/overview-token-manifest.js';
 import { createWorkflowOverviewModel } from './core/story/features/workflow-overview-model.js';
@@ -1619,13 +1620,12 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     workbenchRenderScopes: RENDER_SCOPES,
     toastr: toastrAdapter,
     confirmDanger: async () => true,
-    confirm: async () => true,
   });
   const {
     createMissingSummaryDraftFromBatchItem,
-    generateBackfillQueue,
-    generateMissingSummaryQueue,
+    hydrateBackfillTask,
     messageHasConfiguredSummary,
+    planBackfill, enqueuePlan,
   } = summaryBackfillController;
 
   const runDirectGeneration = async (labelOrOptions, fn, doneLabel = '', scope = RENDER_SCOPES.ALL) => {
@@ -1859,6 +1859,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     },
     summarySources,
     rebuildMissingTask: task => summaryBackfillController.rebuildMissingTask(task),
+    hydrateTask: (task, state) => hydrateBackfillTask(task, state),
     getTaskSourceSignature: task => task.kind === blockTypes.FACTS
       ? factsController.sourceSignature(task)
       : JSON.stringify((task.sourceMessageIds || []).map(id => [id, getChat()[id] ? getMessageVariantKey(getChat()[id]) : null, getHash(stripPostReplyTags(getChat()[id]?.mes || '').trim())])),
@@ -2116,7 +2117,17 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     }
   }
 
+  let storyDialogEpoch = 0;
+  function dialogToken() {
+    return storyDialogEpoch + ':' + getChatIdentity();
+  }
+
+  function assertDialogOwner(token) {
+    if (token !== undefined && token !== dialogToken()) throw new Error('聊天已切换，请重新打开操作窗口。');
+  }
+
   function chatChanged() {
+    storyDialogEpoch++;
     capturedLastPrompt = null;
     if (lastVerifiedSnapshot) {
       const verdict = verifyCapturedOwnership(lastVerifiedSnapshot.ownership);
@@ -2404,8 +2415,13 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         title: cleanSummaryTitle(item.title || getBlockTitle(item.content || '', kindLabel), item.content || '', kindLabel, { userTitle: item.metadata?.userTitle || '' }),
         content: String(item.content || ''),
         plain: toPlainPreview(getBlockPlainText(item.content || '') || stripHtml(item.content || ''), 240),
-        range: ids.length ? formatSourceRange(ids) : (item.carriedOver || item.metadata?.carriedOver ? '前情继承' : ''),
+        range: ids.length
+          ? formatSourceRange(ids)
+          : (item.externalImport || item.metadata?.externalImport
+            ? '外部导入'
+            : (item.carriedOver || item.metadata?.carriedOver ? '前情继承' : '')),
         carriedOver: !!(item.carriedOver || item.metadata?.carriedOver),
+        externalImport: !!(item.externalImport || item.metadata?.externalImport),
         sourceMessageIds: ids,
         sourceStart: Number.isFinite(item.sourceStart) ? item.sourceStart : getSourceStart(ids),
         sourceEnd: Number.isFinite(item.sourceEnd) ? item.sourceEnd : getSourceEnd(ids),
@@ -2713,6 +2729,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       chatOpen: true,
       chatName,
       activated: true,
+      chatToken: dialogToken(),
       syncing: Boolean(syncing),
       autoActivateNewChats,
       mode: detectMode(state),
@@ -3589,31 +3606,185 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     };
   }
 
-  async function backfill({ mode = 'missing', range = '', batchSize = 5 } = {}) {
-    const state = requireActive();
-    if (state.taskQueuePaused) {
-      state.taskQueuePaused = false;
-      saveState();
+  function selectedFloors(range) {
+    if (!String(range ?? '').trim()) return [];
+    const { ids, invalid } = parseMessageRangeInput(range);
+    if (invalid.length || !ids.length) throw new Error('楼层范围无效，请填写当前聊天中的楼层，例如 1-200。');
+    return ids;
+  }
+
+  function prepareBackfill({ mode = 'missing', range, batchSize, maxChars, chatToken }) {
+    assertDialogOwner(chatToken);
+    const ids = selectedFloors(range);
+    return planBackfill({ mode, rangeIds: ids.length ? new Set(ids) : null, batchSize, maxChars });
+  }
+
+  function previewBackfill(options = {}) {
+    try {
+      requireActive({ mutating: true });
+      return prepareBackfill(options).preview;
+    } catch (err) {
+      return { mode: options.mode || 'missing', batchCount: 0, floorCount: 0, error: err.message };
     }
-    const size = Math.max(1, Math.min(20, Number(batchSize) || 5));
-    state.automation.backfillBatchSize = size;
-    const trimmedRange = String(range || '').trim();
-    let rangeIds = null;
-    if (trimmedRange) {
-      const parsed = parseMessageRangeInput(trimmedRange);
-      if (!parsed.ids.length) {
-        throw new Error(parsed.error || '请填写有效的楼层范围，例如 1-30');
-      }
-      rangeIds = new Set(parsed.ids);
+  }
+
+  async function backfill(options = {}) {
+    const state = requireActive({ mutating: true });
+    const owner = captureCurrentOwnership();
+    const plan = prepareBackfill(options);
+    const { preview } = plan;
+    if (preview.error) throw new Error(preview.error);
+    if (options.planKey !== undefined && options.planKey !== preview.planKey) {
+      throw new Error('补写范围或内容已变化，请重新预览后再开始。');
     }
-    if (mode === 'backfill') {
-      await generateBackfillQueue({ rangeIds, batchSize: size });
-    } else {
-      await generateMissingSummaryQueue({ rangeIds, batchSize: size });
+    if (!preview.batchCount) {
+      return { ...snapshot(), operation: { done: 0, failed: 0, pending: 0, message: '当前范围没有待补写楼层。' } };
     }
+    if (state.taskQueuePaused) throw new Error('队列已暂停，请先到草稿箱继续队列。');
+    if (isBusy || summaryTaskQueue.isRunning()) throw new Error('上一个任务还在进行，请稍后再试。');
+    const { mode, batchSize, maxChars } = preview;
+    state.automation.backfillBatchSize = batchSize;
+    if (mode === 'backfill') state.automation.backfillMaxChars = maxChars;
+    else state.automation.missingMaxChars = maxChars;
+    const tasks = enqueuePlan(plan);
     await waitQueueIdle();
+    if (!verifyCapturedOwnership(owner).same) throw new Error('聊天已切换，请回原聊天查看补写结果。');
+    const current = ensureState();
+    const byId = new Map(current.taskQueue.map(t => [t.id, t]));
+    const statuses = tasks.map(t => (byId.get(t.id) || t).status);
+    const done = statuses.filter(s => s === 'done').length;
+    const pending = statuses.filter(s => s === 'running' || s === 'queued').length;
+    const failed = statuses.length - done - pending;
+    const paused = pending > 0 && current.taskQueuePaused;
+    const message = [
+      (failed && !done ? '补写未成功' : '已补写 ' + done + '/' + statuses.length + ' 批'),
+      failed ? failed + ' 批未完成，请到草稿箱查看或重试' : '',
+      pending ? pending + (paused ? ' 批已暂停' : ' 批仍在队列中') : '',
+    ].filter(Boolean).join('，');
     emitStory({ scope: RENDER_SCOPES.SUMMARY });
-    return snapshot();
+    return { ...snapshot(), operation: { done, pending, failed, paused, message } };
+  }
+
+  async function importExternalMemory({
+    text = '',
+    title = '',
+    range = '',
+    splitMode = 'auto',
+    maxChunkChars = 3600,
+    consolidateFacts: shouldConsolidate = false,
+    chatToken,
+  } = {}) {
+    const state = requireActive({ mutating: true });
+    assertDialogOwner(chatToken);
+    const parsed = parseExternalMemoryInput(text, { title, splitMode, maxChunkChars });
+    if (parsed.error) throw new Error(parsed.error);
+    if (!parsed.chunks.length) {
+      throw new Error('请先粘贴或选择要导入的记忆内容');
+    }
+    const trimmedRange = String(range || '').trim();
+    const rangeIds = selectedFloors(trimmedRange);
+    const floorSlices = distributeFloorIds(rangeIds, parsed.chunks.length);
+    const existing = new Map(state.storySummaries.map(item => [item.hash, item]));
+    const occurrences = new Map();
+    const importedIds = [];
+    let linked = 0;
+    const nowMs = Date.now();
+    let added = 0;
+    let skipped = 0;
+
+    for (let i = 0; i < parsed.chunks.length; i++) {
+      const chunk = parsed.chunks[i];
+      const floorSlice = floorSlices[i] || [];
+      const content = String(chunk.content || '').trim();
+      if (!content) continue;
+      const baseHash = getHash(`external-import|${content}`);
+      const occurrence = occurrences.get(baseHash) || 0;
+      occurrences.set(baseHash, occurrence + 1);
+      // Keep identical passages from different parts of one file distinct.
+      const hash = occurrence ? baseHash + '-' + occurrence : baseHash;
+      const match = existing.get(hash);
+      if (match) {
+        if (floorSlice.length && !match.sourceMessageIds?.length && match.content === content
+            && (match.externalImport || match.metadata?.externalImport)) {
+          const start = getSourceStart(floorSlice);
+          Object.assign(match, {
+            sourceMessageIds: floorSlice, sourceRange: formatSourceRange(floorSlice),
+            sourceStart: start, sourceEnd: getSourceEnd(floorSlice), sourceSortKey: start,
+            updatedAt: new Date(nowMs).toISOString(),
+          });
+          linked++;
+        } else skipped++;
+        continue;
+      }
+      const id = newSummaryId();
+      importedIds.push(id);
+      const stamp = new Date(nowMs + i).toISOString();
+      const sourceStart = getSourceStart(floorSlice);
+      const sourceEnd = getSourceEnd(floorSlice);
+      state.storySummaries.push({
+        id,
+        hash,
+        type: blockTypes.STORY,
+        level: 0,
+        title: chunk.title,
+        content,
+        plain: toPlainPreview(getBlockPlainText(content) || stripHtml(content), 240),
+        externalImport: true,
+        sourceKind: 'external_import',
+        sourceHashes: [],
+        sourceMessageIds: floorSlice,
+        sourceRange: floorSlice.length ? formatSourceRange(floorSlice) : '外部导入',
+        sourceStart,
+        sourceEnd,
+        sourceSortKey: sourceStart,
+        createdAt: stamp,
+        updatedAt: stamp,
+        metadata: {
+          externalImport: true,
+          sourceKind: 'external_import',
+          format: parsed.format,
+          formatLabel: parsed.formatLabel,
+          importedAt: stamp,
+          userTitle: chunk.title,
+          chunkIndex: i + 1,
+          chunkTotal: parsed.chunks.length,
+        },
+      });
+      added += 1;
+    }
+
+    if (added || linked) {
+      sortSummariesBySource(state.storySummaries);
+      invalidateSummaryGraph(state);
+      markVectorIndexDirty('外部记忆导入', state);
+      updateInjectionFromSummaries();
+      saveState();
+      emitStory({ scope: RENDER_SCOPES.ALL });
+    }
+
+    let consolidated = null;
+    if (shouldConsolidate && added > 0) {
+      try {
+        const res = await consolidateFacts({}, importedIds);
+        consolidated = res?.operation || { status: 'done' };
+      } catch (error) {
+        consolidated = { status: 'error', message: error?.message || String(error) };
+      }
+    }
+
+    return {
+      ...snapshot(),
+      imported: {
+        added,
+        skipped,
+        linked,
+        format: parsed.format,
+        formatLabel: parsed.formatLabel,
+        totalChars: parsed.totalChars,
+        truncated: Boolean(parsed.truncated),
+        consolidated,
+      },
+    };
   }
 
   function summaryReviewState(owner) {
@@ -3820,7 +3991,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
             quarantined: meta.factsQuarantinedCount || meta.parse?.quarantinedCount || 0};
     }
 
-    async function consolidateFacts({ deep = false, inspect = false } = {}) {
+    async function consolidateFacts({ deep = false, inspect = false } = {}, importedIds = null) {
         let state = requireActive();
         // A prior automatic save may rotate the tavern's metadata object.
         // Wait only for that write, then recheck ownership and material.
@@ -3842,7 +4013,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         const owner = captureCurrentOwnership();
         const same = () => (!owner || verifyCapturedOwnership(owner)?.same) && isSameSaveState(state,ensureState());
         const switched = {operation:{status:'chat_switched',message:'聊天已切换，请回原聊天查看结果'}};
-        const task = deep ? await factsController.runDeepManual() : await factsController.runManual();
+        const task = deep ? await factsController.runDeepManual() : await factsController.runManual(importedIds);
         if (!same()) return switched;
         if (!task) return result({status:'skipped', message:deep ? '没有可对账的在场卡片，或已有任务正在处理' : '未加入队列，请检查材料和任务状态'});
         let operation = factOutcome(ensureState(), task);
@@ -5254,7 +5425,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     previewTagRules,
     testStoryModel,
     fetchModels,
+    previewBackfill,
     backfill,
+    importExternalMemory,
     reviewDraft,
     queueAction,
     editSummary,

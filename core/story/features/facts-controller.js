@@ -83,7 +83,7 @@ export function createFactsController({
         if (current.integrated == null && isChatReady()) {
             current.integrated = {};
             if (current.lastIntegratedFloor >= 0) {
-                for (const entry of summaryEntries(state)) if (entry.floorEnd <= current.lastIntegratedFloor) current.integrated[entry.item.hash] = entry.revision;
+                for (const entry of summaryEntries(state)) if (entry.floorEnd != null && entry.floorEnd <= current.lastIntegratedFloor) current.integrated[entry.item.hash] = entry.revision;
             }
         }
         // Pre-v1.45 chats have no deepDoneStages: mark already-saved stage summaries once so loading an old chat never triggers sweeps on old chapters.
@@ -115,10 +115,16 @@ export function createFactsController({
         }
         const byHash = new Map();
         for (const item of [...(state.storySummaries || []), ...(state.blocks || []).filter(b => b?.type === blockTypes.STORY && !b.isGeneratedSummary && b.sourceKind !== 'raw')]) {
+            const isExternal = Boolean(item?.externalImport || item?.metadata?.externalImport);
             const floors = floorsOf(item);
-            const entry = {item, floors, floorStart:floors.length ? Math.min(...floors) : null,
-                floorEnd:floors.length ? Math.max(...floors) : null, revision:revisionOf(item)};
-            if (!item?.hash || !floors.length) { excluded?.(entry, 'invalid'); continue; }
+            const entry = {
+                item,
+                floors,
+                floorStart: floors.length ? Math.min(...floors) : null,
+                floorEnd: floors.length ? Math.max(...floors) : null,
+                revision: revisionOf(item),
+            };
+            if (!item?.hash || (!floors.length && !isExternal)) { excluded?.(entry, 'invalid'); continue; }
             if (!item.content) { excluded?.(entry, 'empty'); continue; }
             const prev = byHash.get(item.hash);
             if (prev) {
@@ -152,10 +158,11 @@ export function createFactsController({
             counts.valid++;
             if (current.integrated?.[item.hash] === revision) { note(entry, 'integrated'); continue; }
             counts.unprocessed++;
-            const revised = Object.hasOwn(current.integrated || {}, item.hash), backfill = floorEnd <= current.lastIntegratedFloor;
+            const revised = Object.hasOwn(current.integrated || {}, item.hash), backfill = floorEnd != null && floorEnd <= current.lastIntegratedFloor;
             if (revised) counts.revised++;
             if (backfill && !revised) counts.backfill++;
-            const reason = tasks.has(item.hash) ? 'task' : drafts.has(item.hash) ? 'draft' : floorEnd === open ? 'latest' : 'ready';
+            const isExternal = Boolean(item?.externalImport || item?.metadata?.externalImport);
+            const reason = tasks.has(item.hash) ? 'task' : drafts.has(item.hash) ? 'draft' : (!isExternal && floorEnd === open) ? 'latest' : 'ready';
             note(entry, reason);
             if (reason === 'ready' && current.integrated) pending.push({...entry, revised, backfill});
         }
@@ -676,7 +683,7 @@ export function createFactsController({
         };
     }
 
-    function enqueueBatch(entries, { trigger = 'auto', pendingTotal = entries.length, groupId } = {}) {
+    function enqueueBatch(entries, { trigger = 'auto', pendingTotal = entries.length, groupId, importScope } = {}) {
         const state = getState();
         const current = facts(state), settings = current.settings;
         auditStaleEvidence(state);
@@ -690,14 +697,16 @@ export function createFactsController({
             taken.push({ ...entry, plain });
         }
         if (!taken.some(entry => entry.plain)) return null;
-        const floorFrom = Math.min(...taken.map(entry => entry.floorStart)), floorTo = Math.max(...taken.map(entry => entry.floorEnd));
-        const range = entry => entry.floorStart === entry.floorEnd ? `${entry.floorStart}` : `${entry.floorStart}–${entry.floorEnd}`;
-        const older = taken.filter(entry => entry.floorEnd <= current.lastIntegratedFloor);
+        const floors = taken.flatMap(entry => entry.floors);
+        const floorFrom = floors.length ? Math.min(...floors) : null;
+        const floorTo = floors.length ? Math.max(...floors) : null;
+        const range = (from, to) => from == null ? '外部记忆' : `第 ${from === to ? from : from + '–' + to} 楼`;
+        const older = taken.filter(entry => entry.floorEnd != null && entry.floorEnd <= current.lastIntegratedFloor);
         const note = older.length
             ? `（注意：标了“补写”或“改过”的 ${older.length} 条摘要早于已整理到的第 ${current.lastIntegratedFloor} 楼。卡片可能已有更晚的即时更新，这些材料只用来补充当时的信息或改正记错的地方，不要把处境、持有者等现状改回更早的样子。）\n\n`
             : '';
         const material = note + taken.filter(entry => entry.plain)
-            .map(entry => `第 ${range(entry)} 楼${entry.revised ? '（改过）' : entry.backfill ? '（补写）' : ''}：${entry.plain}`).join('\n\n');
+            .map(entry => `${range(entry.floorStart, entry.floorEnd)}${entry.revised ? '（改过）' : entry.backfill ? '（补写）' : ''}：${entry.plain}`).join('\n\n');
         const chatList = getChat() || [];
         const userName = String(getUserName() || [...chatList].reverse().find(m => m?.is_user && typeof m.name === 'string' && m.name.trim())?.name || '').trim();
         const { prompt, systemPrompt, cardIds } = buildFactsPrompt(current, material, {
@@ -706,23 +715,23 @@ export function createFactsController({
         const remaining = Math.max(0, pendingTotal - taken.length);
         return enqueueSummaryTask({
             kind: blockTypes.FACTS,
-            label: `整理事实 · 第 ${floorFrom === floorTo ? floorFrom : `${floorFrom}–${floorTo}`} 楼 · ${taken.length} 条摘要${remaining ? ` · 还剩 ${remaining} 条` : ''}`,
+            label: `整理事实 · ${range(floorFrom, floorTo)} · ${taken.length} 条摘要${remaining ? ` · 还剩 ${remaining} 条` : ''}`,
             prompt, systemPrompt,
             sourceHashes: sources.map(source => source.hash),
             sourceMessageIds: [...new Set(taken.flatMap(entry => entry.floors))].sort((a, b) => a - b),
             trigger: `facts_${trigger}`,
-            metadata: { groupId, factsStamp: factStamp(current), requireConfirmation: templateIsStock(state), factsFloorFrom: floorFrom, factsFloorTo: floorTo, factsCount: taken.length, factsRemaining: remaining, factsCardIds: cardIds, factsSources: sources, factsBatch: batchSignature(taken), promptChars: prompt.length + String(systemPrompt || '').length },
+            metadata: { groupId, ...(importScope ? { importScope } : {}), factsStamp: factStamp(current), requireConfirmation: templateIsStock(state), factsFloorFrom: floorFrom, factsFloorTo: floorTo, factsCount: taken.length, factsRemaining: remaining, factsCardIds: cardIds, factsSources: sources, factsBatch: batchSignature(taken), promptChars: prompt.length + String(systemPrompt || '').length },
             silent: trigger !== 'manual',
         });
     }
 
     // Sends one batch of what is pending: `auto` exactly everySummaries of them, idle and manual up to maxBatch.
-    function runBatch(trigger, { state = getState(), exceptTaskId = null, pending = null, limit = 0, groupId } = {}) {
+    function runBatch(trigger, { state = getState(), exceptTaskId = null, pending = null, limit = 0, groupId, importScope } = {}) {
         if (hasOpenTask(state, exceptTaskId)) return null;
-        const list = pending || pendingSummaries(state);
+        const list = pending || scopedPending(state, importScope);
         if (!list.length) return null;
         const batch = selectBatch(trigger, list, facts(state).settings.everySummaries);
-        const task = enqueueBatch(limit ? batch.slice(0, limit) : batch, { trigger, groupId, pendingTotal: list.length });
+        const task = enqueueBatch(limit ? batch.slice(0, limit) : batch, { trigger, groupId, importScope, pendingTotal: list.length });
         if (task && isSameSaveState(state, getState())) saveState();
         return task;
     }
@@ -859,7 +868,7 @@ export function createFactsController({
             for (const entry of [...recent].reverse()) {
                 const plain = stageBodyText(entry.item);
                 if (!plain) continue;
-                const floorLabel = `第 ${entry.floorStart === entry.floorEnd ? entry.floorEnd : `${entry.floorStart}–${entry.floorEnd}`} 楼`;
+                const floorLabel = entry.floorStart == null ? '外部记忆' : `第 ${entry.floorStart === entry.floorEnd ? entry.floorEnd : `${entry.floorStart}–${entry.floorEnd}`} 楼`;
                 let line = `${floorLabel}：${plain}`;
                 if (pieces.length && used + line.length + 2 > budget) break;
                 if (!pieces.length && line.length > budget) {
@@ -1008,19 +1017,26 @@ export function createFactsController({
 
     // 整理事实 by hand: up to maxBatch now; the rest follows batch by batch through the queue (pause the queue to stop),
     // except with 先审再用, where the next batch waits until this one is applied or discarded.
-    async function runManual() {
+    function scopedPending(state, importScope) {
+        const pending = pendingSummaries(state);
+        if (!importScope) return pending;
+        const ids = new Set(importScope);
+        return pending.filter(entry => ids.has(entry.item.id));
+    }
+
+    async function runManual(importScope = null) {
         const state = getState();
         if (!facts(state).settings.enabled) {
             toastr.info?.('先在这一页打开"记录剧情事实"。', '剧情剪辑台');
             return null;
         }
         if (hasOpenTask(state)) { toastr.info?.('已经有一个整理任务在队列里。', '剧情剪辑台'); return null; }
-        const pending = pendingSummaries(state);
+        const pending = scopedPending(state, importScope);
         if (!pending.length) {
             toastr.info?.('没有新的剧情摘要要整理；最新一楼会等下一条消息后再算。', '剧情剪辑台');
             return null;
         }
-        const task = runBatch('manual', { state, pending, limit: shrunkBatchSize(state, pending) });
+        const task = runBatch('manual', { state, pending, importScope, limit: shrunkBatchSize(state, pending) });
         if (task && isSameSaveState(state, getState())) {
             const { factsCount: count, factsRemaining: remaining } = task.metadata;
             const message = !remaining ? `已加入整理：${count} 条摘要。`
@@ -1172,7 +1188,7 @@ export function createFactsController({
         if (!isSameSaveState(state, getState())) return entry;
         if (local) return entry; // Local recovery never authorizes the next paid batch.
         const liveState = getState();
-        if (task.trigger === 'facts_manual') { if (remaining > 0) runBatch('manual', { state: liveState, exceptTaskId: task.id, groupId: task.metadata.groupId || task.id }); }
+        if (task.trigger === 'facts_manual') { if (remaining > 0) runBatch('manual', { state: liveState, exceptTaskId: task.id, importScope: task.metadata.importScope, groupId: task.metadata.groupId || task.id }); }
         else if (isDeep) {
             // Hard stop condition: only continue auto-queuing when this batch actually completed at least one stage or advanced a chunk!
             if (task.trigger === 'facts_deep' && deepRemaining > 0 && (deepStages.length > 0 || chunkAdvanced)) {

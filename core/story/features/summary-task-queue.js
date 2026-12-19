@@ -26,6 +26,7 @@ export function createSummaryTaskQueue({
     getTaskSourceSignature = () => '',
     summarySources,
     rebuildMissingTask,
+    hydrateTask = null,
     // Task kinds whose result is not a summary draft (整理事实): the handler consumes the raw reply.
     resultHandlers = {},
     // A failure as the user reads it (summary/request-overflow.js says what to change when the request was too long).
@@ -73,7 +74,11 @@ export function createSummaryTaskQueue({
     function saveSoon() {
         if (savePending) return;
         savePending = true;
-        queueMicrotask(() => { savePending = false; saveState(); });
+        queueMicrotask(() => {
+            if (!savePending) return;
+            savePending = false;
+            saveState();
+        });
     }
 
     function classifySourceValidationError(cause, { task, automatic, stage, state }) {
@@ -124,8 +129,9 @@ export function createSummaryTaskQueue({
             }
             return null;
         }
+        const idSeed = prompt || `${label}|${(sourceMessageIds || []).join(',')}`;
         const task = {
-            id: `task-${getHash(`${kind}|${Date.now()}|${state.taskQueue.length}|${prompt}`)}`,
+            id: `task-${getHash(`${kind}|${Date.now()}|${state.taskQueue.length}|${idSeed}`)}`,
             kind,
             label: label || getKindLabel(kind),
             prompt,
@@ -145,7 +151,7 @@ export function createSummaryTaskQueue({
         state.taskQueue.push(task);
         // Batches queue several tasks in one go; one save after the loop is enough.
         if (silent && !autoStart) saveSoon();
-        else saveState();
+        else { savePending = false; saveState(); }
         if (!silent) {
             renderWorkbenchScope(workbenchRenderScopes.DRAFTS, '任务已加入队列。');
         }
@@ -251,12 +257,21 @@ export function createSummaryTaskQueue({
                         throw classifySourceValidationError(reason, { task, automatic, stage: 'pre_request_signature', state });
                     }
                     const existingDraft = (state.drafts || []).find(draft => draft.metadata?.queueTaskId === task.id);
+                    let requestPrompt = task.prompt;
+                    let requestSystemPrompt = task.systemPrompt;
+                    if (!local && !existingDraft && !requestPrompt && typeof hydrateTask === 'function') {
+                        const hydrated = await hydrateTask(task, state);
+                        if (!isCurrentRun()) return;
+                        requestPrompt = String(hydrated?.prompt || '');
+                        if (hydrated?.systemPrompt !== undefined) requestSystemPrompt = hydrated.systemPrompt;
+                        if (!requestPrompt) throw new Error('任务材料已为空，无法构建提示词。');
+                    }
                     activeController = new AbortController();
                     const controller = activeController;
                     rawResult = local ? replies.get(task.id)?.raw : existingDraft ? existingDraft.content : await callGenerationModel({
                         requestKind: task.kind, trace,
-                        prompt: task.prompt,
-                        systemPrompt: task.systemPrompt,
+                        prompt: requestPrompt,
+                        systemPrompt: requestSystemPrompt,
                         signal: controller.signal,
                         onUsage: usage => { task.metadata = { ...(task.metadata || {}), usage }; },
                     });
@@ -318,7 +333,7 @@ export function createSummaryTaskQueue({
                         const createdMessageIds = new Set(task.metadata?.completedMessageIds || []);
                         for (const item of items) {
                             if (createdMessageIds.has(Number(item.target.messageId))) continue;
-                            createMissingSummaryDraftFromBatchItem(item, task);
+                            createMissingSummaryDraftFromBatchItem(item, requestPrompt ? { ...task, prompt: requestPrompt } : task);
                             createdMessageIds.add(Number(item.target.messageId));
                             task.metadata.completedMessageIds = [...createdMessageIds];
                         }
@@ -348,7 +363,7 @@ export function createSummaryTaskQueue({
                         sourceHashes: task.sourceHashes || [],
                         sourceStageHashes: task.sourceStageHashes || [],
                         sourceMessageIds: task.sourceMessageIds || [],
-                        prompt: task.prompt,
+                        prompt: requestPrompt || task.prompt,
                         trigger: task.trigger || 'manual',
                         metadata: { ...task.metadata, queueTaskId: task.id },
                     });

@@ -47,7 +47,7 @@ let bedtimeHost = null, stopChatClock = null;
 import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
 import { extractStoryTimeDetail, resolveStoryClock } from './core/story/facts/scene-frame.js';
-const RUNTIME_VERSION='1.1.39';
+const RUNTIME_VERSION='1.1.40';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -981,7 +981,9 @@ function connect(source){
         storyPreviewTags:options=>{check();return storyHost.previewTagRules(options);},
         storySendPlan:()=>{check();return storyHost.sendPlan();},
         storyTestModel:kind=>{check();return storyHost.testStoryModel(kind);},
+  storyPreviewBackfill:options=>{check();return storyHost.previewBackfill(options||{});},
   storyBackfill:options=>{check();return storyHost.backfill(options||{});},
+  storyImportExternal:options=>{check();return storyHost.importExternalMemory(options||{});},
   storyReviewDraft:options=>{check();return storyHost.reviewDraft(options||{});},
   storyQueueAction:options=>{check();return storyHost.queueAction(options||{});},
   storyEditSummary:options=>{check();return storyHost.editSummary(options||{});},

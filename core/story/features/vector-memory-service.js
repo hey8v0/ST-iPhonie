@@ -885,8 +885,10 @@ export function createVectorMemoryService({
             return baseRecords;
         }
         return baseRecords.filter(record => {
-            // Historical milestones without a concrete floor anchor (messageId < 0) or from retired cards
+            // Historical milestones without a concrete floor anchor (messageId < 0) or from retired cards,
+            // plus externally imported / carried-over summaries (which aren't part of live visible prose),
             // are independent long-term records and must not be dropped by the raw recent-floor window.
+            if (record.externalImport || record.carriedOver) return true;
             if (record.isFactMilestone && (Number(record.messageId) < 0 || record.cardRetired)) return true;
             return !recentVisibleIds.has(Number(record.messageId));
         });
@@ -1177,7 +1179,7 @@ export function createVectorMemoryService({
         const epicBlocks = getActiveEpicMemoryBlocks(state) || [];
         const graph = resolveSummaryGraph(state);
         const storyBlocks = (state.storySummaries || [])
-            .filter(summary => (state.memoryStrategy === memoryStrategies.GENERIC || summary?.carriedOver || summary?.metadata?.carriedOver)
+            .filter(summary => (state.memoryStrategy === memoryStrategies.GENERIC || summary?.carriedOver || summary?.metadata?.carriedOver || summary?.externalImport || summary?.metadata?.externalImport)
                 && summary.hash && isMemoryCurrent(state, summary, graph) && !coveredStoryHashes.has(summary.hash));
         const activeStageBlocks = stagePlan.always.filter(summary => summary.hash && isMemoryCurrent(state, summary, graph));
         const memoryBudget = Number(state.injection?.memoryBudgetChars) > 0 ? Number(state.injection.memoryBudgetChars) : 0;
@@ -1242,6 +1244,8 @@ export function createVectorMemoryService({
                 id: `vec-saved-${type}-${summary.hash}`,
                 hash: summary.hash,
                 type,
+                externalImport: Boolean(summary.externalImport || summary.metadata?.externalImport),
+                carriedOver: Boolean(summary.carriedOver || summary.metadata?.carriedOver),
                 messageId: Number.isFinite(sourceStart) && sourceStart < Number.MAX_SAFE_INTEGER ? sourceStart : Number.MAX_SAFE_INTEGER,
                 sourceStart,
                 sourceEnd,
@@ -1771,6 +1775,8 @@ export function createVectorMemoryService({
                 role: 'memory',
                 isHidden: false,
                 isSavedSummary: true,
+                ...(source.externalImport ? { externalImport: true } : {}),
+                ...(source.carriedOver ? { carriedOver: true } : {}),
                 summaryType: source.type,
                 sourceStart: source.sourceStart,
                 sourceEnd: source.sourceEnd,
@@ -1851,7 +1857,7 @@ export function createVectorMemoryService({
                     reused++;
                     vectorEmbeddingRuntimeCache.set(prev.embeddingKey, prev.embedding);
                     finalRecords[i] = rec.isSavedSummary
-                        ? { ...prev, sourceStart: rec.sourceStart, sourceEnd: rec.sourceEnd, sourceMessageIds: rec.sourceMessageIds }
+                        ? { ...prev, sourceStart: rec.sourceStart, sourceEnd: rec.sourceEnd, sourceMessageIds: rec.sourceMessageIds, ...(rec.externalImport ? { externalImport: true } : {}), ...(rec.carriedOver ? { carriedOver: true } : {}) }
                         : prev;
                 }
             } else {
@@ -2303,7 +2309,7 @@ export function createVectorMemoryService({
         if (!embeddingCandidates.length && !fallbackReason) {
             const contextWindowMessages = Math.max(0, Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages));
             const recentVisibleIds = getRecentVisibleConversationMessageIds(contextWindowMessages, queryScope);
-            const fallbackCandidates = lexicallyScored.filter(item => item.isHidden || !recentVisibleIds.has(Number(item.messageId)));
+            const fallbackCandidates = lexicallyScored.filter(item => item.isHidden || item.externalImport || item.carriedOver || !recentVisibleIds.has(Number(item.messageId)));
             if (fallbackCandidates.length) {
                 embeddingCandidates = selectHybridCandidates(fallbackCandidates, queries, keywords, {
                     lexicalIndex: getLexicalIndex(state),
