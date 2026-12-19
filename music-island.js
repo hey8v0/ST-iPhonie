@@ -11,6 +11,7 @@ import {hasWords} from './core/music.js';
 const KEY = 'sttts.musicIsland';
 const PLAY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>';
 const PAUSE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 5h4v14H7zM13 5h4v14h-4z"/></svg>';
+const PREV = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6 6h2v12H6zM18 6l-8.5 6L18 18z"/></svg>';
 const NEXT = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6 6l8.5 6L6 18zM16 6h2v12h-2z"/></svg>';
 const CLOSE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M7 7l10 10M17 7 7 17"/></svg>';
 const TAP = 260;
@@ -54,16 +55,17 @@ function movingLine(box, win) {
 }
 
 /** status(): musicHost.status(). phoneOpen(), callShown(): whether to step aside. open(): the phone's 音乐. */
-export function createMusicIsland({doc = document, status, phoneOpen, callShown = () => false, open, toggle, next}) {
+export function createMusicIsland({doc = document, status, phoneOpen, callShown = () => false, open, prev, toggle, next}) {
   const win = doc.defaultView;
   const el = doc.createElement('div');
   el.className = 'sttts-music-island';
   el.hidden = true;
   el.setAttribute('role', 'region');
   el.innerHTML = `<div class="mi-pill"><span class="mi-disc" aria-hidden="true"><i></i></span><span class="mi-line" data-mi-box><span data-mi-line></span></span><span class="mi-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span></div>
-    <div class="mi-card"><div class="mi-row"><span class="mi-disc big" aria-hidden="true"><i></i></span><span class="mi-text"><b data-mi-title></b><small data-mi-sub></small></span>
-      <button type="button" class="mi-btn" data-mi="toggle"></button><button type="button" class="mi-btn" data-mi="next" aria-label="下一首">${NEXT}</button><button type="button" class="mi-btn mi-close" data-mi="close" aria-label="收起">${CLOSE}</button></div>
-      <div class="mi-lyrics" aria-live="polite"><p data-mi-prev></p><p class="now" data-mi-now-box><span data-mi-now></span></p><p data-mi-next></p></div></div>`;
+    <div class="mi-card"><div class="mi-row"><span class="mi-disc big" aria-hidden="true"><i></i></span><span class="mi-text"><b data-mi-title></b><small data-mi-sub></small></span><button type="button" class="mi-btn mi-close" data-mi="close" aria-label="收起">${CLOSE}</button></div>
+      <div class="mi-lyrics" aria-live="polite"><p data-mi-prev></p><p class="now" data-mi-now-box><span data-mi-now></span></p><p data-mi-next></p></div>
+      <div class="mi-prog" data-mi-prog hidden><i data-mi-prog-fill></i></div>
+      <div class="mi-controls" role="group" aria-label="播放控制"><button type="button" class="mi-ctl" data-mi="prev" aria-label="上一首">${PREV}</button><button type="button" class="mi-ctl mi-ctl-main" data-mi="toggle"></button><button type="button" class="mi-ctl" data-mi="next" aria-label="下一首">${NEXT}</button></div></div>`;
   doc.body.append(el);
   let place = null, dismissed = '', now = null, built = '', expanded = false, tapTimer = 0, width = 0;
   const pillLine = movingLine(el.querySelector('[data-mi-box]'), win), cardLine = movingLine(el.querySelector('[data-mi-now-box]'), win);
@@ -102,6 +104,13 @@ export function createMusicIsland({doc = document, status, phoneOpen, callShown 
     text('[data-mi-line]', s.phase === 'loading' ? '正在找这首歌……' : s.phase === 'error' ? s.message : plain ? '' : sung || (t.artist ? `${t.title} - ${t.artist}` : t.title));
     if (words) { text('[data-mi-prev]', lines[i - 1]?.text || ''); text('[data-mi-now]', i >= 0 ? lines[i].text || '♪' : '♪'); text('[data-mi-next]', lines[i + 1]?.text || ''); }
     else { text('[data-mi-prev]', ''); text('[data-mi-now]', s.phase === 'error' ? s.message : s.phase === 'loading' ? '正在找这首歌……' : ''); text('[data-mi-next]', ''); }
+    const prog = el.querySelector('[data-mi-prog]'), fill = el.querySelector('[data-mi-prog-fill]');
+    if (prog && fill) {
+      const dur = Number(s.duration), pos = Number(s.position);
+      const valid = Number.isFinite(dur) && dur > 0 && Number.isFinite(pos) && pos >= 0;
+      prog.hidden = !valid;
+      if (valid) fill.style.width = `${Math.min(100, Math.max(0, (pos / dur) * 100)).toFixed(1)}%`;
+    }
     el.setAttribute('aria-label', `正在放 ${t.title}${t.artist ? ' - ' + t.artist : ''}。点一下展开，双击打开音乐`);
   }
   function setExpanded(on) {
@@ -155,6 +164,7 @@ export function createMusicIsland({doc = document, status, phoneOpen, callShown 
   el.addEventListener('click', e => {
     const b = e.target.closest('[data-mi]');
     if (!b) return;
+    if (b.dataset.mi === 'prev' && prev) Promise.resolve().then(prev).catch(() => {});
     if (b.dataset.mi === 'toggle') Promise.resolve().then(toggle).catch(() => {});
     if (b.dataset.mi === 'next') Promise.resolve().then(next).catch(() => {});
     if (b.dataset.mi === 'close') { dismissed = key(now); el.hidden = true; setExpanded(false); }

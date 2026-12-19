@@ -17,6 +17,9 @@ import {getArkModelCatalog, getRecentModels, mergeModelCandidates} from '../core
 import {isLikelyEmbeddingModel} from '../core/llm.js';
 import {normalizeEmbed} from '../core/embed.js';
 import {countExtraParams, normalizeExtraParams, parseExtraParams} from '../core/extra-params.js';
+import {GEMINI_BASE, GPT_PROTOCOLS, GPT_PROTOCOL_NAMES, GPT_TEMPLATES, resolveGptProtocol} from '../core/image-engines.js';
+
+const GPT_PROTO_SHORT = {auto: '自动', images: '图像', chat: '对话', gemini: 'Gemini'};
 
 export function enginesApp(ctx) {
   const {api} = ctx, v = createView(ctx, 'engines'), drafts = new Map();
@@ -169,7 +172,7 @@ export function enginesApp(ctx) {
   /** The embedding model preset being edited (the draft's active one). */
   const embedPreset = () => embedDraft.presets.find(p => p.id === embedDraft.active) || embedDraft.presets[0];
   const song = id => SONG_KEYS.includes(id);
-  const nameOf = id => song(id) ? SING_NAMES[id] : id === 'nai' ? 'NovelAI' : id === 'gpt' ? 'GPT 生图' : id === 'comfy' ? 'ComfyUI' : id === 'llm' ? '文字模型' : id === 'embed' ? '向量模型' : engines[id];
+  const nameOf = id => song(id) ? SING_NAMES[id] : id === 'nai' ? 'NovelAI' : id === 'gpt' ? '通用生图' : id === 'comfy' ? 'ComfyUI' : id === 'llm' ? '文字模型' : id === 'embed' ? '向量模型' : engines[id];
   function card(id, tag = 'button') {
     // the settings once per card (each read is a copy of all of them)
     const st = api.getState();
@@ -182,7 +185,7 @@ export function enginesApp(ctx) {
     const activeProfileInfo = activeTextPreset?.profile ? (api.tavernConnectionProfiles?.()?.profiles || []).find(p => p.id === activeTextPreset.profile) : null;
     const fields = song(id) ? [['MODEL', id === 'lyria' ? st.music.sing.lyriaModel : id === 'replicate' ? st.music.sing.replicateModel : 'StepAudio 3'], ['USE', '写歌']]
       : vector ? [['MODEL', activeEmbedPreset?.model || '未填写'], ['MEMORY', em.enabled ? '语义检索' : '本地检索']]
-      : id === 'gpt' ? [['MODEL', d.gpt.model], ['QUALITY', d.gpt.quality.toUpperCase()]]
+      : id === 'gpt' ? [['MODEL', d.gpt.model], ['API', (d.gpt.protocol || 'auto') === 'auto' ? `自动 · ${GPT_PROTO_SHORT[resolveGptProtocol(d.gpt)]}` : (GPT_PROTO_SHORT[d.gpt.protocol] || '图像')]]
       // A workflow that names its own model has nothing left to choose.
       : comfy ? [['MODEL', d.comfy.workflow && !d.comfy.workflow.includes('"%model%"') ? '工作流决定' : d.comfy.model ? d.comfy.model.replace(/\.[^.]*$/, '').slice(0, 18) : '未选'], ['WORKFLOW', d.comfy.workflows.find(p => p.id === d.comfy.activeWorkflow)?.name || '默认工作流']]
       : llm
@@ -349,7 +352,7 @@ export function enginesApp(ctx) {
   /** The image engine's saved connections: a tap uses one; swiped left 改名 / 删除; 「＋」 makes a new one. */
   function imageConnectionMenu() {
     const list = api.imageConnectionList(engine);
-    const d = ctx.dialog('连接', `<div class="pick-list" data-conn-list>${list.map(p => swipeRow(p.id, `<div class="list-row">${icon(p.current ? 'check' : 'next')}<span><strong>${esc(p.name)}</strong><small>${esc((p.url || (engine === 'nai' ? '直连 NovelAI' : '直连 OpenAI')) + ' · ' + (p.configured ? '•••• ' + (p.tail || '已存') : '未填密钥'))}</small></span></div>`,
+    const d = ctx.dialog('连接', `<div class="pick-list" data-conn-list>${list.map(p => swipeRow(p.id, `<div class="list-row">${icon(p.current ? 'check' : 'next')}<span><strong>${esc(p.name)}</strong><small>${esc((p.url || (engine === 'nai' ? '直连 NovelAI' : p.protocol === 'gemini' ? '直连 Gemini' : '直连 OpenAI')) + ' · ' + (p.configured ? '•••• ' + (p.tail || '已存') : '未填密钥'))}</small></span></div>`,
       [{key: 'rename', label: '改名', icon: 'edit'}, ...(list.length > 1 ? [{key: 'delete', label: '删除', icon: 'trash', danger: true}] : [])], {label: p.name})).join('')}</div>`, {add: '新建一组连接'});
     const swipe = mountSwipeList(d.body.querySelector('[data-conn-list]'), {ctx,
       onTap: id => { d.close(); if (id !== list.find(p => p.current)?.id) { api.selectImageConnection(engine, id); imageSaved(); ctx.notify('已切换生图连接'); } },
@@ -398,17 +401,23 @@ export function enginesApp(ctx) {
   };
   function renderGpt() {
     const saved = api.keyStatus('gpt'), g = api.getState().draw.gpt;
+    const proto = g.protocol || 'auto', resolved = resolveGptProtocol(g);
+    const isGeminiOfficial = resolved === 'gemini' && (!g.url || g.url === GEMINI_BASE);
+    const keyLabel = isGeminiOfficial ? 'Gemini API Key' : g.url ? '接口密钥' : 'OpenAI API Key';
+    const keyPlaceholder = isGeminiOfficial ? 'AIza 开头（Google AI Studio 获取）' : g.url ? '填中转或反代要求的密钥' : 'sk- 开头';
     v.root.dataset.engine = 'gpt';
-    v.draw(heading('GPT 生图', moreButton(), 'Image Card')
+    v.draw(heading('通用生图', moreButton(), 'Image Card')
       + keyStoreBanner()
       + card('gpt', 'div')
-      + groupTitle('连接', help('接口地址留空就直连 OpenAI（https://api.openai.com/v1）。用中转时填中转给的地址，写到 /v1 为止；插件请求的是「地址/images/generations」。中转要允许跨域（CORS）；酒馆用 HTTPS 打开时，中转也要用 HTTPS。填完点一下别处就保存了。\n\nGPT 读不懂 NovelAI 的写法：插件会把出图块里的英文 tag 和每个人的外貌整理成一段英文描述再发过去；画师串、权重括号和负面不会发。GPT 的内容审核比较严，被拒时会显示它给的原因。画质、画幅和要不要每张先问，在绘图 App 的「参数」里改。'))
+      + groupTitle('连接', help('支持 OpenAI 官方、Gemini 原生，以及各类中转/反代（如 pg 反代的 Nano Banana / gemini-image、OpenRouter、NewAPI）。\n\n· 自动识别：填 Google 官方或 /v1beta 地址走 Gemini 原生；模型名含 nano-banana / gemini-*-image 走对话生图（/chat/completions）；其他走 OpenAI 图像接口（/images/generations）。识别不准时可在下方「接口格式」手动指定。\n· 接口地址：留空直连 OpenAI，中转填到 /v1 为止，Gemini 原生填到 /v1beta 为止。填完点一下别处即自动保存。\n· 画幅、画质和「每张先问」在绘图 App 的「参数」里改；多套中转或账号可在右上角「⋯ → 连接」里分组保存。'))
       + `<div class="group pad">${drawingWith('gpt')}${imageConnectionRow('gpt')}
-          ${keyBox(g.url ? '中转密钥' : 'OpenAI API Key', saved && (api.keyHint('gpt') || '已保存'), g.url ? '填中转要求的密钥' : 'sk- 开头', '插件从浏览器直接请求 OpenAI（或你填的中转），密钥只保存在当前浏览器和酒馆地址。每张图都按对方的价格收费。')}
-          ${field('接口地址', input('gpt-url', g.url, 'url', 'autocomplete="off" placeholder="留空直连 OpenAI，例如 https://relay.example.com/v1"'))}
-          ${field('模型', `<div class="music-selfhost">${input('gpt-model', g.model, 'text', `list="sttts-gpt-models" autocomplete="off" spellcheck="false"`)}${btn('gpt-models', icon('refresh') + '读取', 'secondary small')}</div><datalist id="sttts-gpt-models">${gptModelOptions()}</datalist>`, '「读取」列出这组连接提供的模型；列表可能包含文字模型，请选择支持 images 接口的模型。中转的自定义名称（例如 image2.5）也可以直接填，名称以中转提供的为准。')}
+          ${keyBox(keyLabel, saved && (api.keyHint('gpt') || '已保存'), keyPlaceholder, '插件从浏览器直接请求你填写的接口，密钥只保存在当前浏览器和酒馆地址。费用按对应接口方计费。')}
+          ${field('接口地址', input('gpt-url', g.url, 'url', 'autocomplete="off" placeholder="留空直连官方，或填中转 /v1 地址"'))}
+          ${field('接口格式', select('gpt-protocol', proto, GPT_PROTOCOLS.map(k => [k, GPT_PROTOCOL_NAMES[k]])), '· 自动识别：根据地址和模型名自动匹配，绝大多数中转不用改。\n· OpenAI 图像接口：走 /images/generations（gpt-image、dall-e、flux 等）。\n· OpenAI 对话生图：走 /chat/completions（pg 反代 / OpenRouter / NewAPI 的 Nano Banana、gemini-*-image）。\n· Gemini 原生接口：走 :generateContent（Google AI Studio 官方或 Gemini 原生反代）。')}
+          ${field('模型', `<div class="music-selfhost">${input('gpt-model', g.model, 'text', `list="sttts-gpt-models" autocomplete="off" spellcheck="false"`)}${btn('gpt-models', icon('refresh') + '读取', 'secondary small')}</div><datalist id="sttts-gpt-models">${gptModelOptions()}</datalist>`, '「读取」列出当前连接提供的模型（图像模型会排在前面）；没有列出的自定义名称也可以直接手填，以中转或服务方提供的名称为准。')}
           <p class="hint" data-gpt-status aria-live="polite">${esc(gptStatus)}</p>
           <div class="combo-menu model-list" data-gpt-model-list ${gptList.length ? '' : 'hidden'}>${gptModelButtons(g.model)}</div>
+          <details class="tool-fold gpt-templates-fold"><summary>${icon('spark')}常见填法（一键套用）</summary><div class="gpt-template-list">${GPT_TEMPLATES.map(t => `<button type="button" class="gpt-tpl-btn" data-action="gpt-template" data-template="${esc(t.id)}"><strong>${esc(t.name)}</strong><small>${esc(t.note)}</small></button>`).join('')}</div></details>
         </div>
         <div class="actions">${btn('open-draw', icon('paint') + '打开绘图', 'secondary')}</div>`);
   }
@@ -678,7 +687,7 @@ export function enginesApp(ctx) {
   function pocketNote(g) {
     const s = api.getState();
     if (g.id === 'image') {
-      const names = {nai: 'NovelAI', gpt: 'GPT 生图', comfy: 'ComfyUI'};
+      const names = {nai: 'NovelAI', gpt: '通用生图', comfy: 'ComfyUI'};
       const ready = g.ids.filter(id => id === 'comfy' ? !!s.draw.comfy.url : api.keyStatus(id)).length;
       return [`正在用 ${names[s.draw.engine] || 'NovelAI'}`, `${ready}/${g.ids.length}`];
     }
@@ -700,7 +709,7 @@ export function enginesApp(ctx) {
     const vaultCard = vault?.needsUnlock
       ? `<div class="vault-banner" data-engines-vault><span class="vault-banner-ico" aria-hidden="true">${icon('lock')}</span><div class="vault-banner-copy"><strong>酒馆里有加密保存的 ${vault.remote?.count || 0} 个密钥</strong><small>${vault.passwordChanged ? '另一台设备已更换主密码，重新输入主密码即可恢复。' : '不用一个个重填，输入主密码一键恢复全部引擎密钥。'}</small></div>${btn('vault-unlock', icon('unlock') + '恢复密钥', 'chip-button')}</div>`
       : '';
-    v.draw(heading('引擎', help('卡片分四个卡包：音乐（写歌时唱歌的服务，在音乐 App 的「写歌」里用；ElevenLabs 和 MiniMax 也能唱，用语音卡的密钥）、图像（绘图用的 NovelAI、GPT 生图、ComfyUI，绘图 App 里选用哪个画）、语音（Fish Audio、MiniMax、ElevenLabs、小米 MiMo）、文字（写手机里的字的文字模型，和给聊天记忆找旧聊天的向量模型）。点一张卡片把它抽到这个卡包的最前面，再点一下打开，查看连接和全部参数。ElevenLabs 和 Fish 的卡片上显示剩余额度。\n卡片只显示密钥是否保存，不显示内容；“已保存”不代表鉴权成功。'), `Wallet · ${String(GROUPS.reduce((n, g) => n + g.ids.length, 0)).padStart(2, '0')}`)
+    v.draw(heading('引擎', help('卡片分四个卡包：音乐（写歌时唱歌的服务，在音乐 App 的「写歌」里用；ElevenLabs 和 MiniMax 也能唱，用语音卡的密钥）、图像（绘图用的 NovelAI、通用生图、ComfyUI，绘图 App 里选用哪个画）、语音（Fish Audio、MiniMax、ElevenLabs、小米 MiMo）、文字（写手机里的字的文字模型，和给聊天记忆找旧聊天的向量模型）。点一张卡片把它抽到这个卡包的最前面，再点一下打开，查看连接和全部参数。ElevenLabs 和 Fish 的卡片上显示剩余额度。\n卡片只显示密钥是否保存，不显示内容；“已保存”不代表鉴权成功。'), `Wallet · ${String(GROUPS.reduce((n, g) => n + g.ids.length, 0)).padStart(2, '0')}`)
       + keyStoreBanner()
       + vaultCard
       + GROUPS.map(g => {
@@ -1222,8 +1231,9 @@ export function enginesApp(ctx) {
       return;
     }
     if (el.dataset.field === 'gpt-model') { api.saveDraw({gpt: {model: el.value.trim()}}); updateGptModels(); return; }
+    if (el.dataset.field === 'gpt-protocol') { saveImageField({protocol: el.value}, '接口格式已保存'); return; }
     if (el.dataset.field === 'comfy-transport') { api.saveDraw({comfy: {loraTransport: el.value}}); return; }
-    if (el.dataset.field === 'gpt-url') { saveImageField({url: el.value}, el.value.trim() ? '接口地址已保存' : '已改回直连 OpenAI'); return; }
+    if (el.dataset.field === 'gpt-url') { saveImageField({url: el.value}, el.value.trim() ? '接口地址已保存' : '已改回默认官方地址'); return; }
     if (el.dataset.field === 'comfy-url') { api.saveDraw({comfy: {url: el.value}}); later(render); ctx.notify('ComfyUI 地址已保存'); return; }
     if (el.dataset.field === 'guard') { api.saveDraw({guard: el.checked}); return; }
     if (el.dataset.field === 'relayOpus') { api.saveDraw({relay: {assumeOpus: el.checked}}); return; }
@@ -1555,12 +1565,12 @@ export function enginesApp(ctx) {
         break;
       }
       case 'gpt-models': {
-        const saved = api.getState().draw, id = saved.connections.gpt.active, url = saved.gpt.url;
+        const saved = api.getState().draw, id = saved.connections.gpt.active, url = saved.gpt.url, proto = saved.gpt.protocol || 'auto';
         if (v.root.querySelector('[data-field=gpt-url]')?.value.trim() !== url || v.root.querySelector('[data-field=key]')?.value.trim()) {
           resetGptModels(); gptStatus = '地址或密钥还没保存：填完点一下别处就会保存，再点「读取」'; updateGptModels(); break;
         }
         const token = ++gptRequest;
-        const current = () => !v.disposed && engine === 'gpt' && token === gptRequest && api.getState().draw.connections.gpt.active === id && api.getState().draw.gpt.url === url;
+        const current = () => !v.disposed && engine === 'gpt' && token === gptRequest && api.getState().draw.connections.gpt.active === id && api.getState().draw.gpt.url === url && (api.getState().draw.gpt.protocol || 'auto') === proto;
         gptList = []; gptStatus = '正在读取模型列表…'; updateGptModels();
         await v.busy(el, async () => {
           try {
@@ -1575,10 +1585,21 @@ export function enginesApp(ctx) {
       }
       case 'gpt-pick': {
         api.saveDraw({gpt: {model: el.dataset.model}});
-        const input = v.root.querySelector('[data-field=gpt-model]');
-        if (input) input.value = el.dataset.model;
-        for (const chip of v.root.querySelectorAll('[data-action=gpt-pick]')) chip.setAttribute('aria-pressed', String(chip === el));
+        render();
         ctx.notify('已选 ' + el.dataset.model);
+        break;
+      }
+      case 'gpt-template': {
+        const tpl = GPT_TEMPLATES.find(t => t.id === el.dataset.template);
+        if (!tpl) break;
+        const st = api.getState().draw, id = st.connections.gpt.active, curUrl = st.gpt.url || '';
+        const nextUrl = tpl.id === 'relay-chat' ? (curUrl === GEMINI_BASE ? '' : curUrl) : tpl.url;
+        api.saveImageConnection('gpt', {id, url: nextUrl, protocol: tpl.protocol});
+        api.saveDraw({gpt: {model: tpl.model}});
+        resetGptModels();
+        render();
+        if (tpl.id === 'relay-chat' && !nextUrl) v.root.querySelector('[data-field=gpt-url]')?.focus();
+        ctx.notify(`已套用「${tpl.name}」`);
         break;
       }
       case 'text-models': {

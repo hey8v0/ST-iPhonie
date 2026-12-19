@@ -3,7 +3,7 @@ import {storyDrawSource} from './draw.js';
 // The drawing settings of the backend (core/backend.js): ComfyUI workflows and their LoRAs, 绘图 settings, 画风
 // (with the NovelAI parameters each one keeps), 绘图预设, the prompt preview, the NovelAI subscription and what a
 // picture costs. Methods of TTSBackend, kept in a file of their own (installDrawSettings puts them on its prototype).
-import { DRAW_ENGINES, GPT_MAX_REFS, gptTakesRefs, normalizeGpt, gptBase, normalizeComfy, comfyUrl, checkWorkflow, workflowPlaceholders, COMFY_LIMITS, defaultWorkflow, COMFY_PARAM_KEYS, applyComfyWorkflow, comfyParams, comfySpecs, comfySavedList, comfySavedRead, comfyRecent, comfyUpload } from './image-engines.js';
+import { DRAW_ENGINES, GPT_MAX_REFS, gptTakesRefs, normalizeGpt, gptBase, resolveGptProtocol, normalizeComfy, comfyUrl, checkWorkflow, workflowPlaceholders, COMFY_LIMITS, defaultWorkflow, COMFY_PARAM_KEYS, applyComfyWorkflow, comfyParams, comfySpecs, comfySavedList, comfySavedRead, comfyRecent, comfyUpload } from './image-engines.js';
 import { readPictureWorkflow, parseWorkflow, uiToApi, uiNodeTypes, mapWorkflow, promptCandidates, promptWords, describeNodes, setNodeValues, switchNodesOff, findProblems, nodeTypes, modelKindOf } from './comfy-graph.js';
 import { activeLoraWorkflow, normalizeDisabledLoras, inspectLoras, editLoras, pickLoraSource } from './comfy-loras.js';
 import { relayUrl, guardParams, isFree, isV5, normalizeDrawParams, activeReferences, takesReference, MAX_REFERENCES, REFERENCE_ANLAS } from './novelai.js';
@@ -254,6 +254,8 @@ class DrawSettings {
             if ('url' in g) g.url = gptBase(g.url);
             if ('model' in g && !/^[\w.:/-]{1,80}$/.test(String(g.model).trim())) throw Error('模型名称无效');
             draw.gpt = normalizeGpt({ ...draw.gpt, ...g });
+            const activeConn = draw.connections?.gpt?.presets?.find(p => p.id === draw.connections.gpt.active);
+            if (activeConn && 'protocol' in g) activeConn.protocol = draw.gpt.protocol;
         }
         if ('comfy' in patch) {
             const c = patch.comfy && typeof patch.comfy === 'object' ? clone(patch.comfy) : {};
@@ -410,8 +412,8 @@ class DrawSettings {
      * this address (the tavern's /proxy/ carries no files) or this relay (no /images/edits) cannot take them.
      */
     async roleReferences(roleRefs = [], characters = []) {
-        const gpt = this.settings.draw.gpt;
-        if (!roleRefs.some(r => r?.path) || !gptTakesRefs(gpt.model) || proxyAddress(gpt.url || '') || this.gptNoEdits?.has((gpt.url || '') + '|' + gpt.model) || !this.syncFiles?.readPath) return null;
+        const gpt = this.settings.draw.gpt, proto = resolveGptProtocol(gpt);
+        if (!roleRefs.some(r => r?.path) || (proto === 'images' && (!gptTakesRefs(gpt.model) || proxyAddress(gpt.url || ''))) || this.gptNoEdits?.has((gpt.url || '') + '|' + gpt.model + '|' + proto) || !this.syncFiles?.readPath) return null;
         const refs = [], at = new Map(), people = characters.map(c => ({ ...c }));
         for (let i = 0; i < roleRefs.length; i++) {
             const r = roleRefs[i];

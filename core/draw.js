@@ -404,10 +404,10 @@ export function normalizeImageConnections(engine, value, legacy = {}) {
     if (!/^[\w-]{1,64}$/.test(id) || ids.has(id)) id = crypto.randomUUID();
     ids.add(id);
     const name = String(row.name || '未命名连接').trim().slice(0, 60) || '未命名连接';
-    if (engine === 'gpt') { const g = normalizeGpt(row); presets.push({id, name, url: g.url, model: g.model}); }
+    if (engine === 'gpt') { const g = normalizeGpt(row); presets.push({id, name, url: g.url, model: g.model, protocol: g.protocol}); }
     else { let url = ''; try { url = relayUrl(row.url, ''); } catch { /* an address that does not read: straight to NovelAI */ } presets.push({id, name, url, assumeOpus: !!row.assumeOpus}); }
   }
-  if (!presets.length) presets.push(engine === 'gpt' ? {id: 'default', name: '默认连接', url: '', model: 'gpt-image-1'} : {id: 'default', name: '默认连接', url: '', assumeOpus: false});
+  if (!presets.length) presets.push(engine === 'gpt' ? {id: 'default', name: '默认连接', url: '', model: 'gpt-image-1', protocol: 'auto'} : {id: 'default', name: '默认连接', url: '', assumeOpus: false});
   return {active: presets.some(p => p.id === value?.active) ? value.active : presets[0].id, presets};
 }
 
@@ -415,7 +415,7 @@ export function normalizeImageConnections(engine, value, legacy = {}) {
 export function applyImageConnection(draw, engine) {
   const group = draw.connections[engine], p = group.presets.find(p => p.id === group.active);
   if (engine === 'nai') draw.relay = {url: p.url, assumeOpus: p.assumeOpus};
-  else Object.assign(draw.gpt, {url: p.url, model: p.model});
+  else Object.assign(draw.gpt, {url: p.url, model: p.model, protocol: p.protocol || 'auto'});
 }
 
 const text = (value, max) => String(value ?? '').slice(0, max);
@@ -450,7 +450,7 @@ export function normalizeDraw(value) {
     const group = d.connections[engine], p = group.presets.find(p => p.id === group.active);
     // Existing settings editors still write these fields; they belong to the selected preset.
     if (engine === 'nai' && value.relay) Object.assign(p, d.relay);
-    if (engine === 'gpt' && value.gpt) Object.assign(p, {url: d.gpt.url, model: d.gpt.model});
+    if (engine === 'gpt' && value.gpt) Object.assign(p, {url: d.gpt.url, model: d.gpt.model, protocol: d.gpt.protocol || 'auto'});
     applyImageConnection(d, engine);
   }
   d.vibe = normalizeVibeSettings(d.vibe);

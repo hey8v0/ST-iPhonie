@@ -21,6 +21,7 @@ import {drawWorkspace} from './draw-workspace.js';
 import {pixelSheet} from './draw-pixels.js';
 import {lockSliders} from './slider-lock.js';
 import {openArtistLab} from './draw-artist-lab.js';
+import {resolveGptProtocol} from '../core/image-engines.js';
 
 const SIZES = [['portrait', '竖图', 832, 1216], ['landscape', '横图', 1216, 832], ['square', '方图', 1024, 1024], ['tall', '大竖图', 1024, 1536]];
 /** The rest of NovelAI's sizes (small, large, wallpaper). */
@@ -414,15 +415,16 @@ export function drawApp(ctx) {
     }
   }
 
-  /** GPT: quality, default 画幅 (正文出图 follows each block's own) and whether to ask before every paid picture. */
+  /** Universal cloud image: quality (OpenAI images only), default 画幅 and whether to ask before every paid picture. */
   function gptParams(g) {
+    const proto = resolveGptProtocol(g);
     const seg = (action, value, list) => `<div class="segmented" style="margin:0">${list.map(([k, l]) => `<button data-action="${action}" data-value="${k}" aria-pressed="${value === k}">${l}</button>`).join('')}</div>`;
     return `<div class="group pad">
         <div class="setting-row"><span>模型</span><small>${esc(g.model)}</small>${btn('go-key', '在引擎卡包里改', 'text-button')}</div>
-        <div class="field"><span>画质${help('low 最便宜最快，high 最贵最细。auto 让 GPT 自己定。dall-e-3 只分普通和高清（high）。')}</span>${seg('gpt-quality', g.quality, [['auto', '自动'], ['low', '低'], ['medium', '中'], ['high', '高']])}</div>
-        <div class="field"><span>画幅${help('这里单独生图用的画幅。正文出图按每个出图块写的画幅来。GPT 只能画 1024×1024、1024×1536、1536×1024 这几种（dall-e-3 是 1792 的）。')}</span>${seg('gpt-orientation', g.orientation, [['portrait', '竖图'], ['landscape', '横图'], ['square', '方图']])}</div>
+        ${proto === 'images' ? `<div class="field"><span>画质${help('low 最便宜最快，high 最贵最细。auto 让模型自己定。dall-e-3 只分普通和高清（high）。')}</span>${seg('gpt-quality', g.quality, [['auto', '自动'], ['low', '低'], ['medium', '中'], ['high', '高']])}</div>` : ''}
+        <div class="field"><span>画幅${help('这里单独生图用的画幅；正文出图按每个出图块写的画幅来。OpenAI 图像模型对应 1024×1536 / 1536×1024 / 1024×1024，Gemini 与对话生图对应 3:4 / 4:3 / 1:1。')}</span>${seg('gpt-orientation', g.orientation, [['portrait', '竖图'], ['landscape', '横图'], ['square', '方图']])}</div>
       </div>
-      <div class="group">${toggle('gptAsk', '每张先问', g.ask, 'GPT 生图每张都要花钱。打开时，每张图画之前都先问你，新回复也不会自动画（正文里显示“点击生成”）。关掉后不再问，新回复会自动画，费用自己留意。')}</div>`;
+      <div class="group">${toggle('gptAsk', '每张先问', g.ask, '通用生图每张都按接口价格计费。打开时，每张图画之前都先问你，新回复也不会自动画（正文里显示“点击生成”）。关掉后不再问，新回复会自动画，费用自己留意。')}</div>`;
   }
   /** ComfyUI: model, size, steps, CFG, sampler, scheduler and seed (the workflow decides what it uses). */
   function comfyParams(c, {controls, modelKind}) {

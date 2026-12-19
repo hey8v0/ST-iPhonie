@@ -6,7 +6,7 @@ export const FAVORITES = 'albums:favorites';
 export const ALBUM_LIMITS = Object.freeze({albums: 100, name: 30});
 /** The photos the phone drew, told apart by the name they are given: [key, label, pattern]. */
 export const DRAWN_SOURCES = Object.freeze([
-  ['draw', '绘图 App', /^(?:NovelAI|GPT ?生图|ComfyUI)-\d+\.(?:png|jpe?g|webp)$/],
+  ['draw', '绘图 App', /^(?:NovelAI|GPT ?生图|通用生图|ComfyUI)-\d+\.(?:png|jpe?g|webp)$/],
   ['chat', '正文图片', /^chat-\d+\.(?:png|jpe?g|webp)$/],
   ['peek', '查手机', /^查手机-.+-\d+\.(?:png|jpe?g|webp)$/],
   ['moments', '朋友圈', /^朋友圈-.+-\d+\.(?:png|jpe?g|webp)$/],
@@ -18,7 +18,7 @@ export const DRAWN_SOURCES = Object.freeze([
   ['plugin', '其他插件', /^插件-\d+\.(?:png|jpe?g|webp)$/],
 ]);
 /** What the drawing app's tools make (放大, 去背景, 网格 …) is the drawing app's too, though 清除绘图 has never counted it. */
-const FROM_DRAW = /^(?:NovelAI|GPT ?生图|ComfyUI)-/;
+const FROM_DRAW = /^(?:NovelAI|GPT ?生图|通用生图|ComfyUI)-/;
 export const OWN_SOURCE = Object.freeze(['own', '自己导入的']);
 /**
  * Photos kept by an app, told apart the same way, that 清除绘图 never counts: the 衣柜's are the user's own clothes; a

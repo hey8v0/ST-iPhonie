@@ -202,7 +202,7 @@
 .sttts-music-island[data-dragging]{cursor:grabbing}
 .sttts-music-island .mi-pill{display:flex;align-items:center;gap:8px;height:26px}
 .sttts-music-island .mi-card{display:none}
-.sttts-music-island[data-expanded="1"]{width:min(300px,calc(100vw - 16px));max-width:min(300px,calc(100vw - 16px));padding:10px 12px 12px;border-radius:28px}
+.sttts-music-island[data-expanded="1"]{width:min(300px,calc(100vw - 16px));max-width:min(300px,calc(100vw - 16px));padding:12px 14px 10px;border-radius:28px}
 .sttts-music-island[data-expanded="1"] .mi-pill{display:none}
 .sttts-music-island[data-expanded="1"] .mi-card{display:block;animation:sttts-mi-open .3s ease}
 .sttts-music-island .mi-disc{flex:none;width:26px;height:26px;border-radius:50%;background:conic-gradient(from 0deg,#ff8ab3,#8fd8ff,#ffd36a,#ff8ab3);display:grid;place-items:center;animation:sttts-mi-spin 6s linear infinite;animation-play-state:paused}
@@ -223,19 +223,32 @@
 .sttts-music-island .mi-text b,.sttts-music-island .mi-text small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sttts-music-island .mi-text b{font-size:13px}
 .sttts-music-island .mi-text small{color:rgba(255,255,255,.6);font-size:11px}
-.sttts-music-island .mi-btn{flex:none;width:30px;height:30px;border:0;border-radius:50%;background:rgba(255,255,255,.12);color:#fff;display:grid;place-items:center;cursor:pointer;padding:0}
+.sttts-music-island .mi-btn{flex:none;width:30px;height:30px;border:0;border-radius:50%;background:rgba(255,255,255,.12);color:#fff;display:grid;place-items:center;cursor:pointer;padding:0;transition:background .15s ease,color .15s ease}
 .sttts-music-island .mi-btn svg{width:16px;height:16px}
-.sttts-music-island .mi-close{background:transparent;color:rgba(255,255,255,.55)}
-.sttts-music-island .mi-lyrics{margin-top:8px;text-align:center;overflow:hidden}
+.sttts-music-island .mi-close{background:transparent;color:rgba(255,255,255,.52)}
+.sttts-music-island .mi-close:hover{background:rgba(255,255,255,.1);color:#fff}
+.sttts-music-island .mi-lyrics{margin-top:9px;text-align:center;overflow:hidden}
 .sttts-music-island .mi-lyrics p{margin:0;font-size:11px;line-height:1.5;color:rgba(255,255,255,.4);min-height:1.5em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sttts-music-island .mi-lyrics p.now{font-size:14px;font-weight:700;color:#fff}
+.sttts-music-island .mi-prog{height:2.5px;margin:10px 4px 2px;border-radius:99px;background:rgba(255,255,255,.16);overflow:hidden}
+.sttts-music-island .mi-prog[hidden]{display:none}
+.sttts-music-island .mi-prog i{display:block;height:100%;width:0;border-radius:99px;background:rgba(255,255,255,.78);transition:width .35s linear}
+.sttts-music-island .mi-controls{display:flex;align-items:center;justify-content:center;gap:22px;margin-top:8px}
+.sttts-music-island .mi-ctl{flex:none;width:38px;height:38px;border:0;border-radius:50%;background:transparent;color:rgba(255,255,255,.92);display:grid;place-items:center;cursor:pointer;padding:0;transition:background .15s ease,transform .12s ease,color .15s ease}
+.sttts-music-island .mi-ctl svg{width:20px;height:20px}
+.sttts-music-island .mi-ctl:hover{background:rgba(255,255,255,.11);color:#fff}
+.sttts-music-island .mi-ctl:active{transform:scale(.9)}
+.sttts-music-island .mi-ctl-main{width:42px;height:42px;background:rgba(255,255,255,.16);color:#fff}
+.sttts-music-island .mi-ctl-main svg{width:22px;height:22px}
+.sttts-music-island .mi-ctl-main:hover{background:rgba(255,255,255,.24)}
+.sttts-music-island .mi-btn:focus-visible,.sttts-music-island .mi-ctl:focus-visible{outline:2px solid rgba(255,255,255,.75);outline-offset:2px}
 .sttts-music-island[data-plain="1"] .mi-line,.sttts-music-island[data-plain="1"] .mi-lyrics{display:none}
-.sttts-music-island[data-plain="1"][data-expanded="1"]{width:min(260px,calc(100vw - 16px));max-width:min(260px,calc(100vw - 16px));padding:10px 12px}
+.sttts-music-island[data-plain="1"][data-expanded="1"]{width:min(264px,calc(100vw - 16px));max-width:min(264px,calc(100vw - 16px));padding:12px 14px 10px}
 @keyframes sttts-mi-in{from{opacity:0;transform:var(--mi-from,translateX(-50%)) scale(.6)}}
 @keyframes sttts-mi-open{from{opacity:0}}
 @keyframes sttts-mi-spin{to{transform:rotate(360deg)}}
 @keyframes sttts-mi-bar{0%,100%{transform:scaleY(.35)}50%{transform:scaleY(1.6)}}
-@media (prefers-reduced-motion:reduce){.sttts-music-island,.sttts-music-island .mi-disc,.sttts-music-island .mi-bars i,.sttts-music-island .mi-card{animation:none!important;transition:none}}
+@media (prefers-reduced-motion:reduce){.sttts-music-island,.sttts-music-island .mi-disc,.sttts-music-island .mi-bars i,.sttts-music-island .mi-card,.sttts-music-island .mi-prog i,.sttts-music-island .mi-ctl,.sttts-music-island .mi-btn{animation:none!important;transition:none}}
 /* 台词小窗: the latest reply's lines, to hear one by one (over a visual-novel sprite too). */
 .sttts-voice-island{box-sizing:border-box;position:fixed;z-index:30995;width:max-content;max-width:min(260px,calc(100vw - 16px));padding:5px 12px 5px 5px;border-radius:999px;background:#000;color:#fff;box-shadow:0 8px 24px -8px rgba(0,0,0,.55),inset 0 0 0 1px rgba(255,255,255,.08);font:12px/1.35 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;animation:sttts-mi-in .45s cubic-bezier(.34,1.3,.64,1);transition:max-width .35s cubic-bezier(.34,1.2,.64,1),padding .35s cubic-bezier(.34,1.2,.64,1),border-radius .35s ease}
 .sttts-voice-island[hidden]{display:none}

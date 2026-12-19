@@ -947,7 +947,7 @@ export function settingsApp(ctx) {
         await guide.start();
         break;
       }
-      case 'about': ctx.help('ST-iPhonie\n酒馆里的小手机：聊天与朋友圈、角色配音与听取、正文出图（NovelAI、GPT 生图、ComfyUI）、视觉小说、书架文字剧场、剧情摘要树与手账、音效混音台、绘本、音乐、衣柜与离线大小游戏。\n\n密钥和本地资料保存在当前浏览器与酒馆地址。状态栏的信号和电量是装饰。语音只在你点击播放或试听后生成。'); break;
+      case 'about': ctx.help('ST-iPhonie\n酒馆里的小手机：聊天与朋友圈、角色配音与听取、正文出图（NovelAI、通用生图、ComfyUI）、视觉小说、书架文字剧场、剧情摘要树与手账、音效混音台、绘本、音乐、衣柜与离线大小游戏。\n\n密钥和本地资料保存在当前浏览器与酒馆地址。状态栏的信号和电量是装饰。语音只在你点击播放或试听后生成。'); break;
     }
   });
   render().catch(e => ctx.notify(e.message));

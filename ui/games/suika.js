@@ -119,19 +119,34 @@ function buildFruitSprites(doc, k, ratio) {
     og.translate?.(sx, 0);
     og.scale?.(ratio, ratio);
     const cx = logical * 0.5, cy = logical * 0.5;
-    og.fillStyle = TINTS[kind];
+    const grad = og.createRadialGradient?.(cx - r * 0.3, cy - r * 0.35, r * 0.1, cx, cy, r);
+    if (grad) {
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(0.28, TINTS[kind]);
+      grad.addColorStop(1, TINTS[kind]);
+      og.fillStyle = grad;
+    } else {
+      og.fillStyle = TINTS[kind];
+    }
     og.beginPath(); og.arc(cx, cy, r, 0, Math.PI * 2); og.fill();
     og.strokeStyle = RIMS[kind];
-    og.lineWidth = Math.max(1, r * 0.055);
+    og.lineWidth = Math.max(1.2, r * 0.06);
     og.stroke();
-    // Subtle glossy highlight
-    og.fillStyle = 'rgba(255,255,255,0.34)';
-    og.beginPath(); og.arc(cx - r * 0.28, cy - r * 0.3, Math.max(2, r * 0.24), 0, Math.PI * 2); og.fill();
+    // Reset fillStyle to opaque so color emoji glyphs are not faded by translucent highlight alpha.
+    og.fillStyle = '#000';
     // Pre-rasterized emoji glyph (baked once, drawn via single-atlas GPU drawImage thereafter!)
     og.font = `${Math.round(r * 1.28)}px system-ui, "Segoe UI Emoji", "Apple Color Emoji", sans-serif`;
     og.textAlign = 'center';
     og.textBaseline = 'middle';
     og.fillText(FRUITS[kind], cx, cy + r * 0.06);
+    // Crisp glossy glass highlight on top of the sphere (baked once into the atlas — zero runtime cost).
+    og.fillStyle = 'rgba(255,255,255,0.42)';
+    og.beginPath();
+    if (og.ellipse) og.ellipse(cx - r * 0.3, cy - r * 0.34, r * 0.24, r * 0.14, -0.55, 0, Math.PI * 2);
+    else og.arc(cx - r * 0.28, cy - r * 0.3, Math.max(2, r * 0.22), 0, Math.PI * 2);
+    og.fill();
+    og.fillStyle = 'rgba(255,255,255,0.28)';
+    og.beginPath(); og.arc(cx - r * 0.44, cy - r * 0.12, Math.max(1.5, r * 0.07), 0, Math.PI * 2); og.fill();
     og.restore?.();
     items.push({sx, sy: 0, sw: px, sh: px, size: logical, half: logical * 0.5});
   }

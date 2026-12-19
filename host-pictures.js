@@ -162,7 +162,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const quote = backend.drawQuote(params, {refs});
     if (quote.free === true) return 'free';
     if (!interactive) return false;
-    const why = (who ? `「${who}」想用小手机画一张图。\n` : '') + (engine === 'gpt' ? 'GPT 生图每张都要花钱（按 OpenAI 或中转的价格）。' : quote.free === null ? '暂时读不到 NovelAI 订阅信息，无法确认是否免费。' : '按当前参数和订阅，这张图会扣 Anlas。');
+    const why = (who ? `「${who}」想用小手机画一张图。\n` : '') + (engine === 'gpt' ? '通用生图每张都要花钱（按所连接口的价格）。' : quote.free === null ? '暂时读不到 NovelAI 订阅信息，无法确认是否免费。' : '按当前参数和订阅，这张图会扣 Anlas。');
     const note = batchNote || (quote.referenceAnlas ? `参考图额外 +${quote.referenceAnlas} Anlas。` : '');
     return globalThis.confirm([why, note, '确定要生成吗？'].filter(Boolean).join('\n')) ? 'paid' : false;
   }
@@ -587,7 +587,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
 
   /** What the queue says about a job, for the placeholder. */
   function queueText(key) {
-    const engine = jobs.get(key)?.engine || settings().draw.engine, name = {nai: 'NovelAI', gpt: 'GPT 生图', comfy: 'ComfyUI'}[engine] || '绘图服务';
+    const engine = jobs.get(key)?.engine || settings().draw.engine, name = {nai: 'NovelAI', gpt: '通用生图', comfy: 'ComfyUI'}[engine] || '绘图服务';
     if (engine !== 'nai') return `${name} 正在画……`;
     const job = backend.drawQueue?.get?.(key);
     if (!job) return `${name} 正在画……`;
@@ -616,7 +616,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const inputs = state === 'idle' && s.draw.enabled && backend.drawReady() ? inputsFor(s,tag,message.mes,message) : null;
     const plan = inputs ? storyReferences(message, tag, inputs) : noReferences;
     const quote = inputs && !plan.pending ? backend.drawQuote?.(inputs.params, {refs:plan.refs}) : null;
-    const reason = state === 'idle' ? (!s.draw.enabled ? '正文出图没有开启' : !backend.drawReady() ? backend.drawMissing() : s.draw.mode === 'manual' ? '等待手动配图' : !s.draw.auto ? '自动出图已关闭' : s.draw.engine === 'gpt' ? 'GPT 生图每张都要花钱' : quote?.free === false || quote?.paid ? '这张图预计会扣点' : quote?.free === null ? '当前连接无法确认免费额度' : '这张图没有自动生成') : '';
+    const reason = state === 'idle' ? (!s.draw.enabled ? '正文出图没有开启' : !backend.drawReady() ? backend.drawMissing() : s.draw.mode === 'manual' ? '等待手动配图' : !s.draw.auto ? '自动出图已关闭' : s.draw.engine === 'gpt' ? '通用生图每张都要花钱' : quote?.free === false || quote?.paid ? '这张图预计会扣点' : quote?.free === null ? '当前连接无法确认免费额度' : '这张图没有自动生成') : '';
     const paidSource = state === 'idle' && s.draw.enabled && s.draw.mode !== 'manual' && s.draw.auto && backend.drawReady() &&
       (s.draw.engine === 'gpt' || quote?.free === false || quote?.free === null) ? storyDrawSource(s.draw) : '';
     const refNote = plan.pending ? '正在读取角色参考图' : quote?.referenceAnlas ? `${plan.name} · 参考图额外 +${quote.referenceAnlas} Anlas` : '';

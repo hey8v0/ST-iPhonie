@@ -12,28 +12,72 @@ import {normalizeDisabledLoras} from './comfy-loras.js';
 import {expandChunks} from './novelai.js';
 
 export const DRAW_ENGINES = ['nai', 'gpt', 'comfy'];
-export const DRAW_ENGINE_NAMES = {nai: 'NovelAI', gpt: 'GPT 生图', comfy: 'ComfyUI'};
+export const DRAW_ENGINE_NAMES = {nai: 'NovelAI', gpt: '通用生图', comfy: 'ComfyUI'};
 
-// ---------- GPT ----------
+// ---------- Universal Cloud Image (OpenAI Images / OpenAI Chat Image / Google Gemini Native) ----------
 export const OPENAI_BASE = 'https://api.openai.com/v1';
-export const GPT_IMAGE_MODELS = ['gpt-image-2.5-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2', 'gpt-image-1.5', 'gpt-image-1', 'gpt-image-1-mini', 'dall-e-3'];
+export const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+export const GPT_PROTOCOLS = ['auto', 'images', 'chat', 'gemini'];
+export const GPT_PROTOCOL_NAMES = Object.freeze({
+  auto: '自动识别（推荐）',
+  images: 'OpenAI 图像接口',
+  chat: 'OpenAI 对话生图',
+  gemini: 'Gemini 原生接口',
+});
+export const GPT_IMAGE_MODELS = [
+  'gpt-image-2.5-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2', 'gpt-image-1.5', 'gpt-image-1', 'gpt-image-1-mini', 'dall-e-3',
+  'gemini-2.5-flash-image', 'gemini-3-pro-image-preview', 'nano-banana', 'nano-banana-pro',
+];
+export const GPT_TEMPLATES = Object.freeze([
+  {id: 'openai', name: 'OpenAI 官方', url: '', model: 'gpt-image-2', protocol: 'images', note: '填 OpenAI API Key（sk- 开头）即可直连官方。'},
+  {id: 'relay-chat', name: '中转 / 反代（Nano Banana）', url: '', model: 'nano-banana', protocol: 'chat', note: '填入反代或中转地址（如 https://xxx/v1）与密钥，点「读取」挑选 nano-banana / gemini-*-image 模型；走对话生图接口。'},
+  {id: 'gemini', name: 'Gemini 官方', url: GEMINI_BASE, model: 'gemini-2.5-flash-image', protocol: 'gemini', note: '填 Google AI Studio API Key 直连 Gemini 原生生图；也支持换成你自己的 Gemini 原生反代地址。'},
+]);
 export const GPT_QUALITIES = ['auto', 'low', 'medium', 'high'];
 export const GPT_ORIENTATIONS = ['portrait', 'landscape', 'square'];
-export const defaultGpt = () => ({url: '', model: 'gpt-image-2', quality: 'auto', orientation: 'portrait', ask: true, style: ''});
-/** Reference pictures one GPT picture can take (/images/edits takes up to 16). */
+export const defaultGpt = () => ({url: '', model: 'gpt-image-2', protocol: 'auto', quality: 'auto', orientation: 'portrait', ask: true, style: ''});
+/** Reference pictures one universal cloud picture can take (/images/edits takes up to 16). */
 export const GPT_MAX_REFS = 16;
 
-/** A GPT address: '' for OpenAI itself; a relay's address ends at /v1 (a pasted …/images/generations is cut off). */
+const GEMINI_HOST_RE = /(?:^|\/\/)generativelanguage\.googleapis\.com(?:\/|$)/i;
+const CHAT_IMAGE_MODEL_RE = /(?:^|[/:])(?:gemini[-.\d].*image|gemini-2\.0-flash-(?:exp-)?image|nano[-_]?banana)/i;
+
+/** Resolves effective request protocol for the universal cloud image engine: 'images' | 'chat' | 'gemini'. */
+export function resolveGptProtocol(settings = {}) {
+  const p = String(settings?.protocol || 'auto');
+  if (p === 'images' || p === 'chat' || p === 'gemini') return p;
+  const url = String(settings?.url || '').trim();
+  const model = String(settings?.model || '').trim();
+  if (GEMINI_HOST_RE.test(url) || (/\/v1(?:beta|alpha)\b/i.test(url) && !/\/openai\b/i.test(url))) return 'gemini';
+  if (CHAT_IMAGE_MODEL_RE.test(model)) return 'chat';
+  return 'images';
+}
+
+/** Aspect ratio string (3:4 / 4:3 / 1:1) for Gemini native imageConfig and chat-image guidance. */
+export function gptAspectRatio(size = '', orientation = '') {
+  const m = /^(\d+)x(\d+)$/.exec(String(size || ''));
+  if (m) {
+    const w = Number(m[1]), h = Number(m[2]);
+    if (w > 0 && h > 0) return w === h ? '1:1' : w < h ? '3:4' : '4:3';
+  }
+  return orientation === 'landscape' ? '4:3' : orientation === 'square' ? '1:1' : '3:4';
+}
+
+/** A cloud image address: '' for OpenAI itself; strips pasted endpoint paths (/images/generations, /chat/completions, :generateContent). */
 export function gptBase(value, pageProtocol = globalThis.location?.protocol) {
   const raw = String(value ?? '').trim();
   if (!raw) return '';
+  const stripEnd = p => p
+    .replace(/\/+$/, '')
+    .replace(/\/(?:images\/(?:generations|edits)|chat\/completions|models(?:\/[^/]+:generateContent)?)$/i, '');
+  const versioned = p => /\/v\d+(?:beta\d*|alpha\d*)?$/i.test(p);
   const proxy = proxyAddress(raw);
-  if (proxy) { let path = proxy.replace(/\/+$/, '').replace(/\/images\/(generations|edits)$/i, ''); if (!/\/v\d+$/i.test(path)) path += '/v1'; return path; }
+  if (proxy) { let path = stripEnd(proxy); if (!versioned(path)) path += '/v1'; return path; }
   let url; try { url = new URL(raw); } catch { throw Error('接口地址格式不对，要以 https:// 开头'); }
   if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw Error('接口地址格式不对：以 https:// 开头，不带 ? 和 #');
   if (url.protocol === 'http:' && pageProtocol === 'https:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) throw Error('酒馆是用 HTTPS 打开的，浏览器不允许连 http:// 的接口，请换成 HTTPS 地址');
-  let path = url.pathname.replace(/\/+$/, '').replace(/\/images\/(generations|edits)$/i, '');
-  if (!/\/v\d+$/i.test(path)) path += '/v1';
+  let path = stripEnd(url.pathname);
+  if (!versioned(path)) path += GEMINI_HOST_RE.test(url.origin) ? '/v1beta' : '/v1';
   return url.origin + path;
 }
 export function normalizeGpt(value) {
@@ -42,6 +86,7 @@ export function normalizeGpt(value) {
   return {
     url: (() => { try { return gptBase(g.url, ''); } catch { return ''; } })(),
     model: /^[\w.:/-]{1,80}$/.test(model) ? model : base.model,
+    protocol: GPT_PROTOCOLS.includes(g.protocol) ? g.protocol : base.protocol,
     quality: GPT_QUALITIES.includes(g.quality) ? g.quality : base.quality,
     orientation: GPT_ORIENTATIONS.includes(g.orientation) ? g.orientation : base.orientation,
     ask: g.ask !== false,
@@ -124,12 +169,12 @@ export function gptFailure(status, text, relay = false, referenceCount = 0) {
       : `${who}报告缺少参考图。${GPT_NO_REFERENCE}`;
     return Object.assign(Error(message), {status});
   }
-  const message = status === 401 ? `${who}拒绝了密钥（401）：请检查 GPT 生图的密钥`
-    : status === 403 ? `${who}不允许这次请求（403）${detail ? '：' + detail : ''}。新账号用 gpt-image 可能要先在 OpenAI 后台完成组织验证`
-    : status === 404 ? `${who}返回 404：地址不对，或者没有这个模型（${detail || '没有说明'}）`
+  const message = status === 401 ? `${who}拒绝了密钥（401）：请检查通用生图的密钥`
+    : status === 403 ? `${who}不允许这次请求（403）${detail ? '：' + detail : ''}。如用 OpenAI 官方 gpt-image，新账号可能要先完成组织验证`
+    : status === 404 ? `${who}返回 404：地址不对、模型名不对，或当前接口格式不匹配（${detail || '没有说明'}）`
     : status === 429 ? `${who}说请求太多或额度用完了（429）${detail ? '：' + detail : ''}`
-    : status === 400 && blocked ? 'GPT 拒绝画这张（内容审核）：' + detail
-    : status === 400 ? 'GPT 拒绝了这次请求：' + (detail || '参数无效')
+    : status === 400 && blocked ? '模型拒绝画这张（内容审核）：' + detail
+    : status === 400 ? '接口拒绝了这次请求：' + (detail || '参数无效')
     : `${who}暂时不可用（${status}）${detail ? '：' + detail : ''}`;
   return Object.assign(Error(message), {status});
 }
@@ -146,8 +191,10 @@ const imageType = format => ({jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'imag
  * banana… Keep other names too: a relay may name its image models its own way.
  */
 export async function gptModels({fetch = globalThis.fetch, settings, key}) {
-  const base = settings.url || OPENAI_BASE, url = base + '/models';
-  const headers = key ? {Authorization: 'Bearer ' + key} : {};
+  const proto = resolveGptProtocol(settings);
+  const isGemini = proto === 'gemini';
+  const base = settings.url || (isGemini ? GEMINI_BASE : OPENAI_BASE), url = base + '/models';
+  const headers = key ? (isGemini ? {'x-goog-api-key': key} : {Authorization: 'Bearer ' + key}) : {};
   let response, relayed = false;
   try { response = await fetch(url, {headers}); }
   catch {
@@ -162,7 +209,7 @@ export async function gptModels({fetch = globalThis.fetch, settings, key}) {
   if (!response.ok) throw Error(`读不到模型列表（${response.status}）：这个接口可能没有模型列表，直接在「模型」里填模型名就行`);
   let json; try { json = JSON.parse(raw); } catch { throw Error('读不到模型列表：返回的不是列表，直接在「模型」里填模型名就行'); }
   const list = Array.isArray(json?.data) ? json.data : Array.isArray(json?.models) ? json.models : Array.isArray(json) ? json : [];
-  const names = [...new Set(list.map(m => typeof m === 'string' ? m : m?.id || m?.name).filter(Boolean).map(String))].sort();
+  const names = [...new Set(list.map(m => typeof m === 'string' ? m : m?.id || m?.name).filter(Boolean).map(s => String(s).replace(/^models\//, '')))].sort();
   const drawing = n => /image|dall-?e|imagen|flux|seedream|banana|kolors|ideogram|recraft|midjourney|\bmj\b|sdxl|stable-?diffusion|cogview|wanx|hunyuan-?image|jimeng/i.test(n);
   return [...names.filter(drawing), ...names.filter(n => !drawing(n))].slice(0, 500);
 }
@@ -230,16 +277,219 @@ function editForm(fields, pictures) {
   pictures.forEach((p, i) => { const type = p.type || 'image/png'; form.append(name, base64Blob(p.image, type), `reference-${i + 1}.${type === 'image/jpeg' ? 'jpg' : type.split('/')[1]}`); });
   return form;
 }
-/** Draws one picture with a GPT image model. Returns a Blob. refs: reference pictures [{image (base64), type}] — with
- *  them the picture is asked of /images/edits. */
+function parseDataImageUrl(str) {
+  const m = /^data:(image\/[\w.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i.exec(String(str || '').trim());
+  if (!m) return null;
+  return {kind: 'b64', type: m[1].toLowerCase(), data: m[2].replace(/\s+/g, '')};
+}
+
+function extractImageFromText(text) {
+  const s = String(text || '');
+  if (!s) return null;
+  const dataHit = /data:(image\/[\w.+-]+);base64,([A-Za-z0-9+/=]+)/i.exec(s);
+  if (dataHit) return {kind: 'b64', type: dataHit[1].toLowerCase(), data: dataHit[2]};
+  const mdUrl = /!\[[^\]]*\]\(\s*(https?:\/\/[^\s)]+)\s*\)/i.exec(s);
+  if (mdUrl) return {kind: 'url', url: mdUrl[1]};
+  const bareUrl = /\b(https?:\/\/[^\s<>"'`)]+\.(?:png|jpe?g|webp|gif|avif)(?:\?[^\s<>"'`)]*)?)/i.exec(s);
+  if (bareUrl) return {kind: 'url', url: bareUrl[1]};
+  return null;
+}
+
+/** Extracts an image payload `{kind: 'b64', data, type}` or `{kind: 'url', url}` from Gemini generateContent JSON. */
+export function extractGeminiImage(data) {
+  const candidates = Array.isArray(data?.candidates) ? data.candidates : [];
+  for (const cand of candidates) {
+    const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
+    for (const part of parts) {
+      const inline = part?.inlineData || part?.inline_data;
+      if (inline?.data) {
+        return {kind: 'b64', data: String(inline.data).replace(/\s+/g, ''), type: inline.mimeType || inline.mime_type || 'image/png'};
+      }
+      if (part?.text) {
+        const hit = extractImageFromText(part.text);
+        if (hit) return hit;
+      }
+    }
+  }
+  return null;
+}
+
+/** Extracts an image payload from OpenAI /chat/completions JSON (supports OpenRouter message.images, multimodal parts, Markdown data/URL, and Gemini fallback). */
+export function extractChatImage(data) {
+  if (!data || typeof data !== 'object') return null;
+  // Standard /images/generations fallback if proxy returns data[]
+  const first = data?.data?.[0];
+  if (first?.b64_json) return {kind: 'b64', data: first.b64_json, type: imageType(data.output_format)};
+  if (first?.url) return parseDataImageUrl(first.url) || {kind: 'url', url: first.url};
+  // Native Gemini JSON fallback
+  const gem = extractGeminiImage(data);
+  if (gem) return gem;
+  const choices = Array.isArray(data.choices) ? data.choices : [];
+  for (const ch of choices) {
+    const msg = ch?.message || ch?.delta || {};
+    // OpenRouter / NewAPI / LiteLLM `message.images`
+    const imgs = Array.isArray(msg.images) ? msg.images : [];
+    for (const img of imgs) {
+      if (img?.b64_json) return {kind: 'b64', data: img.b64_json, type: imageType(img.format)};
+      const rawUrl = typeof img === 'string' ? img : (img?.image_url?.url || img?.url || '');
+      if (rawUrl) return parseDataImageUrl(rawUrl) || {kind: 'url', url: rawUrl};
+    }
+    // Multimodal array content
+    if (Array.isArray(msg.content)) {
+      for (const part of msg.content) {
+        const inline = part?.inlineData || part?.inline_data;
+        if (inline?.data) return {kind: 'b64', data: String(inline.data).replace(/\s+/g, ''), type: inline.mimeType || inline.mime_type || 'image/png'};
+        const imgUrl = part?.image_url?.url || (part?.type === 'image' && part?.url) || '';
+        if (imgUrl) return parseDataImageUrl(imgUrl) || {kind: 'url', url: imgUrl};
+        if (part?.type === 'image' && part?.source?.data) {
+          return {kind: 'b64', data: part.source.data, type: part.source.media_type || 'image/png'};
+        }
+        if (typeof part?.text === 'string') {
+          const hit = extractImageFromText(part.text);
+          if (hit) return hit;
+        }
+      }
+    } else if (typeof msg.content === 'string') {
+      const hit = extractImageFromText(msg.content);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+/** Parses SSE stream text (some proxies ignore stream:false) into a synthetic chat completion object. */
+function parseSseChatResponse(text) {
+  const raw = String(text || '');
+  if (!/^\s*data:\s*/m.test(raw)) return null;
+  let content = '';
+  const images = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('data:')) continue;
+    const payload = trimmed.slice(5).trim();
+    if (!payload || payload === '[DONE]') continue;
+    try {
+      const obj = JSON.parse(payload);
+      const direct = extractChatImage(obj);
+      if (direct) return obj;
+      const delta = obj?.choices?.[0]?.delta || obj?.choices?.[0]?.message;
+      if (typeof delta?.content === 'string') content += delta.content;
+      if (Array.isArray(delta?.images)) images.push(...delta.images);
+    } catch { /* ignore partial SSE chunk */ }
+  }
+  return content || images.length ? {choices: [{message: {content, images}}]} : null;
+}
+
+/** Draws one picture with the universal cloud image engine (OpenAI Images, OpenAI Chat Image, or Gemini Native). Returns a Blob. */
 export async function gptGenerate({fetch = globalThis.fetch, settings, key, prompt, size, refs = [], signal}) {
-  if (!key) throw Error('还没有填写 GPT 生图的密钥');
-  const base = settings.url || OPENAI_BASE, relay = base !== OPENAI_BASE;
+  if (!key) throw Error('还没有填写通用生图的密钥');
+  const proto = resolveGptProtocol(settings);
   const pictures = (refs || []).filter(r => r?.image).slice(0, GPT_MAX_REFS);
   if (!pictures.length && needsGptReference(prompt)) throw Error(GPT_NO_REFERENCE);
-  if (pictures.length && !gptTakesRefs(settings.model)) throw Error(`${settings.model} 不能带参考图：在「参数」里换成 gpt-image 模型，或者去掉参考图`);
+
+  const read = async response => {
+    try { const text = await response.text(); signal?.throwIfAborted(); return text; }
+    catch (error) { signal?.throwIfAborted(); if (error?.name === 'AbortError') throw error; throw Error('图片接口的响应读取中断，请检查网络'); }
+  };
+  const deliver = async found => {
+    if (found.kind === 'b64') return base64Blob(found.data, found.type || 'image/png');
+    return gptPicture({fetch, url: found.url, signal});
+  };
+
+  // --- Path 1: Google Gemini Native generateContent ---
+  if (proto === 'gemini') {
+    const base = settings.url || GEMINI_BASE;
+    const relay = !GEMINI_HOST_RE.test(base);
+    const modelId = String(settings.model || 'gemini-2.5-flash-image').replace(/^models\//, '');
+    const endpoint = `${base}/models/${encodeURIComponent(modelId)}:generateContent`;
+    const parts = [{text: prompt}, ...pictures.map(p => ({inlineData: {mimeType: p.type || 'image/png', data: p.image}}))];
+    const ratio = gptAspectRatio(size, settings.orientation);
+    const makeBody = withCfg => ({
+      contents: [{role: 'user', parts}],
+      generationConfig: withCfg
+        ? {responseModalities: ['IMAGE', 'TEXT'], imageConfig: {aspectRatio: ratio}}
+        : {responseModalities: ['IMAGE', 'TEXT']},
+    });
+    const postGem = async bodyObj => {
+      signal?.throwIfAborted();
+      try {
+        return await fetch(endpoint, {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
+          body: JSON.stringify(bodyObj),
+          signal,
+        });
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (error?.name === 'AbortError') throw error;
+        throw Error(relay ? '连不上 Gemini 反代：请确认地址正确并允许跨域（CORS）' : '连不上 Google Gemini，请检查网络或改填反代地址');
+      }
+    };
+    let response = await postGem(makeBody(true)), text = await read(response);
+    if (!response.ok && [400, 422].includes(response.status) && /imageConfig|aspectRatio|unknown name/i.test(text)) {
+      response = await postGem(makeBody(false));
+      text = await read(response);
+    }
+    if (!response.ok) throw gptFailure(response.status, text, relay, pictures.length);
+    let data; try { data = JSON.parse(text); } catch { throw Error('Gemini 返回的内容不是有效的 JSON'); }
+    const found = extractGeminiImage(data);
+    if (found) return deliver(found);
+    const block = data?.promptFeedback?.blockReason || data?.candidates?.[0]?.finishReason;
+    if (block && /SAFETY|PROHIBITED|BLOCK/i.test(String(block))) throw Error(`Gemini 拒绝画这张（内容审核：${block}）`);
+    const replyText = data?.candidates?.[0]?.content?.parts?.map(p => p?.text || '').join(' ').trim().slice(0, 140);
+    throw Error('Gemini 没有返回图片' + (replyText ? `（模型回复：${replyText}）` : '：请确认所选模型支持图像输出'));
+  }
+
+  // --- Path 2: OpenAI-compatible Chat Image (/chat/completions — pg 反代 / OpenRouter / NewAPI Nano Banana) ---
+  if (proto === 'chat') {
+    const base = settings.url || OPENAI_BASE, relay = base !== OPENAI_BASE;
+    const ratio = gptAspectRatio(size, settings.orientation);
+    const chatPrompt = `${prompt}\nAspect ratio: ${ratio}. Output the generated image directly.`;
+    const content = pictures.length
+      ? [{type: 'text', text: chatPrompt}, ...pictures.map(p => ({type: 'image_url', image_url: {url: `data:${p.type || 'image/png'};base64,${p.image}`}}))]
+      : chatPrompt;
+    const wantModalities = /openrouter\.ai/i.test(base) || /gemini|banana/i.test(settings.model || '');
+    const makeBody = withMod => ({
+      model: settings.model,
+      messages: [{role: 'user', content}],
+      stream: false,
+      ...(withMod ? {modalities: ['image', 'text']} : {}),
+    });
+    const postChat = async bodyObj => {
+      signal?.throwIfAborted();
+      try {
+        return await fetch(base + '/chat/completions', {
+          method: 'POST',
+          headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'},
+          body: JSON.stringify(bodyObj),
+          signal,
+        });
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (error?.name === 'AbortError') throw error;
+        throw Error(relay ? '连不上中转：请确认地址正确、中转允许跨域（CORS）' : '连不上接口，请检查网络');
+      }
+    };
+    let response = await postChat(makeBody(wantModalities)), text = await read(response);
+    if (wantModalities && !response.ok && [400, 422].includes(response.status) && /modalit/i.test(text)) {
+      response = await postChat(makeBody(false));
+      text = await read(response);
+    }
+    if (!response.ok) throw gptFailure(response.status, text, relay, pictures.length);
+    let data;
+    try { data = JSON.parse(text); } catch { data = parseSseChatResponse(text); }
+    if (!data) throw Error((relay ? '中转' : '接口') + '返回的内容无法解析为图片数据');
+    const found = extractChatImage(data);
+    if (found) return deliver(found);
+    const msgTxt = typeof data?.choices?.[0]?.message?.content === 'string' ? data.choices[0].message.content.trim().slice(0, 140) : '';
+    throw Error((relay ? '中转' : '接口') + '没有返回图片' + (msgTxt ? `（模型回复：${msgTxt}）` : data?.error?.message ? '：' + data.error.message : '：如该中转使用 /images 接口，请把「接口格式」切为 OpenAI 图像接口'));
+  }
+
+  // --- Path 3: Standard OpenAI Images API (/images/generations & /images/edits) ---
+  const base = settings.url || OPENAI_BASE, relay = base !== OPENAI_BASE;
+  if (pictures.length && !gptTakesRefs(settings.model)) throw Error(`${settings.model} 不能带参考图：在「参数」里换成支持参考图的模型，或者去掉参考图`);
   // The tavern's proxy sends a body on as JSON: files do not survive it.
-  if (pictures.length && proxyAddress(base)) throw Error('参考图要按文件上传，酒馆的转发（/proxy/ 开头的地址）只能转文字、带不了图：用参考图时，GPT 的接口地址要填直连的中转');
+  if (pictures.length && proxyAddress(base)) throw Error('参考图要按文件上传，酒馆的转发（/proxy/ 开头的地址）只能转文字、带不了图：用参考图时，接口地址要填直连的中转，或改用「对话生图」格式');
   const body = {model: settings.model, prompt, n: 1, size};
   if (dalle(settings.model)) { body.response_format = 'b64_json'; if (/dall-e-3/i.test(settings.model)) body.quality = settings.quality === 'high' ? 'hd' : 'standard'; }
   else if (settings.quality !== 'auto') body.quality = settings.quality;
@@ -250,10 +500,6 @@ export async function gptGenerate({fetch = globalThis.fetch, settings, key, prom
     const init = pictures.length ? {headers: {Authorization: 'Bearer ' + key}, body: editForm(payload, pictures)} : {headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'}, body: JSON.stringify(payload)};
     try { return await fetch(base + (pictures.length ? '/images/edits' : '/images/generations'), {method: 'POST', ...init, signal}); }
     catch (error) { signal?.throwIfAborted(); if (error?.name === 'AbortError') throw error; throw Error(relay ? '连不上中转：请确认地址正确、中转允许跨域（CORS）' : '连不上 OpenAI，请检查网络'); }
-  };
-  const read = async response => {
-    try { const text = await response.text(); signal?.throwIfAborted(); return text; }
-    catch (error) { signal?.throwIfAborted(); if (error?.name === 'AbortError') throw error; throw Error('图片接口的响应读取中断，请检查网络'); }
   };
   let response = await post(body), text = await read(response);
   if (relay && !dalle(settings.model) && rejectsResponseFormat(response.status, text)) {

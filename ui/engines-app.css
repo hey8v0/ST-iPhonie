@@ -124,3 +124,12 @@
 .extra-params-body .hint{margin:0;padding:0}
 .extra-params-body .field{margin:0}
 .extra-params-body textarea{font-family:"JetBrains Mono",ui-monospace,Consolas,monospace;font-size:12.5px;line-height:1.5;min-height:74px}
+/* 通用生图常见填法模板 */
+.gpt-templates-fold{margin-top:8px}
+.gpt-template-list{display:flex;flex-direction:column;gap:8px;padding-top:4px}
+.gpt-tpl-btn{display:flex;flex-direction:column;align-items:flex-start;gap:3px;width:100%;min-height:48px;padding:10px 12px;border-radius:14px;border:1px solid var(--line);background:var(--card);color:var(--ink);text-align:left;cursor:pointer;transition:background .15s,border-color .15s,transform .12s}
+.gpt-tpl-btn:hover,.gpt-tpl-btn:active{background:var(--e-soft,var(--accent-soft));border-color:var(--e,var(--accent))}
+.gpt-tpl-btn:active{transform:scale(.99)}
+.gpt-tpl-btn:focus-visible{outline:2px solid var(--e,var(--accent));outline-offset:1px}
+.gpt-tpl-btn strong{font-size:13.5px;font-weight:800;line-height:1.3;color:var(--ink)}
+.gpt-tpl-btn small{font-size:12px;line-height:1.45;color:var(--ink2);overflow-wrap:anywhere}
