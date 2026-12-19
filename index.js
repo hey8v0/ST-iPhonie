@@ -52,7 +52,7 @@ import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
 import { createRoleExtractHost } from './host-role-extract.js';
 import { extractStoryTimeDetail, resolveStoryClock } from './core/story/facts/scene-frame.js';
-const RUNTIME_VERSION='1.1.36';
+const RUNTIME_VERSION='1.1.37';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null;
 let active=false,hooked=false,settings,player,panel,frame,observer,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
@@ -776,14 +776,12 @@ function preparePanel(){if(panel||!active)return;const make=()=>{if(!panel&&acti
 let oldCopyNoted=false;
 function openPanel(roleId,preserveView=false){setTimeout(()=>{callIsland?.refresh();msgIsland?.refresh();noteIsland?.refresh();musicIsland?.refresh();voiceIsland?.refresh();},0);floating?.setMode('docked');if(globalThis.__stTtsPanelBridge&&!oldCopyNoted){oldCopyNoted=true;notice('这个酒馆里还装着旧版「ST-TTS · 角色对白」，会和 ST-iPhonie 互相干扰：请在扩展管理里删除它，然后刷新页面');}if(settings?.sync?.enabled&&!panel?.open)setTimeout(()=>{const run=()=>backend?.syncNow().catch(()=>{}),idle=globalThis.requestIdleCallback;idle?idle(run,{timeout:1500}):run();},900);if(!panel)createPanel();if(!panel.open){placePanel();panel.show();if(!panel.classList.contains('floating')){floating?.cover(true);if(typeof syncHostCover==='function')syncHostCover();requestAnimationFrame(()=>{if(panel?.open)try{frame.focus({preventScroll:true});}catch{}});}frame.contentWindow?.stTtsPanelVisibility?.(true,{preserveView});settlePanelLayout();}armBack();if(roleId)frame.contentWindow?.stTtsOpenRole?.(roleId);}
 // 手机上从屏幕边缘滑（浏览器的返回）: while something of ours is open over the tavern (the phone, the 视觉小说 stage,
-// a 大游戏, a picture or the 改提示词 box on the tavern page) a few history entries of ours lie on top, so the browser's
-// back (the edge swipe, Android's back) steps back inside it — the way Esc does, one layer at a time — and the tavern
-// is left only once all of ours is closed. Touch screens only.
-// They are laid only while the user touches the page: Chrome skips, on back, an entry a page added without the user's
-// touch. Each back uses one; every touch (and going one level deeper always takes one) lays them full again; when all
-// of ours is closed the rest are taken away. Entries left from before a reload are skipped on their own.
-const BACK_SPARE=6,OVER='.sttts-vn,.sttts-viewer,.sttts-ask,[data-sttts-owned=game]';
-let guards=0,unwinding=false;
+// a 大游戏, a picture or the 改提示词 box on the tavern page) a single reusable history slot lies on top, so the browser's
+// back (the edge swipe, Android's back) steps back inside it — the way Esc does, one layer at a time.
+// Never call history.go(-n) or history.back() to unwind: if the tavern, a beautification theme, or an iframe pushed or
+// navigated anything in joint session history, programmatic back jumps can overshoot to a previous URL and reload the
+// whole tavern page. Keeping at most 1 reusable slot avoids history bloat and makes accidental reloads impossible.
+const BACK_SPARE=1,OVER='.sttts-vn,.sttts-viewer,.sttts-ask,[data-sttts-owned=game]';
 // A touch screen. Some Android browsers and app web views do not say (pointer: coarse): any touch point counts too.
 const touchBack=()=>!!(globalThis.matchMedia?.('(pointer: coarse)').matches||globalThis.matchMedia?.('(any-pointer: coarse)').matches||globalThis.navigator?.maxTouchPoints>0||'ontouchstart' in globalThis);
 // Live class collections stay current without querying the whole chat on every
@@ -791,10 +789,10 @@ const touchBack=()=>!!(globalThis.matchMedia?.('(pointer: coarse)').matches||glo
 // full-page selector scans slow enough to interfere with other gesture handlers.
 const overlayLayers=['sttts-vn','sttts-viewer','sttts-ask','sttts-game'].map(name=>document.getElementsByClassName?.(name)||[]);
 const oursOpen=()=>!!panel?.open||overlayLayers.some(list=>list.length>0);
-function armBack(force=false){if(unwinding||!(force||oursOpen())||!touchBack())return;try{while(guards<BACK_SPARE){history.pushState({...(history.state&&typeof history.state==='object'?history.state:{}),stttsPhone:marker},'');guards++;}}catch{}}
-function unarmBack(){const n=guards;guards=0;if(n&&history.state?.stttsPhone===marker){unwinding=true;try{history.go(-n);}catch{unwinding=false;}}}
-// Something of ours opened or closed: lay the entries (an opening comes from a touch), or take them away when all is closed.
-function syncBack(){if(oursOpen())armBack();else unarmBack();}
+const backSlotReady=()=>history.state?.stttsPhone===marker;
+function armBack(force=false){if(!(force||oursOpen())||!touchBack()||backSlotReady())return;try{history.pushState({...(history.state&&typeof history.state==='object'?history.state:{}),stttsPhone:marker},'');}catch{}}
+// Something of ours opened: lay the single reusable slot if not already on top. Closing never calls history.go/back.
+function syncBack(){if(oursOpen())armBack();}
 /** One step back in what is on top: the stage, a picture or the box on the tavern page, a game, else the phone. */
 function stepBack(){
  const over=[...document.querySelectorAll(OVER)].at(-1);
@@ -805,25 +803,21 @@ function stepBack(){
  if(!inside)panel.close();
 }
 globalThis.addEventListener?.('popstate',()=>{
- if(unwinding){unwinding=false;syncBack();return;}
- // An entry of ours from before a reload: nothing to step back in, go on back.
- if(!guards){if(history.state?.stttsPhone&&history.state.stttsPhone!==marker)history.back();return;}
- guards--;
+ if(!oursOpen())return;
  stepBack();
- setTimeout(()=>{if(!oursOpen())unarmBack();},0);
+ if(oursOpen())armBack();
 });
-// A touch anywhere (the tavern page, or inside the phone's frame: see openPanel) lays the used entries again.
-// Laid while the touch is still being handled: Safari only keeps an entry added during the user's own touch, not one a
-// moment later. A touch opening something (a double tap opening a picture, a tap on 改提示词再画) has opened it by the
-// time the event reaches the window, so the window hears it last (and once more right after, for what opens late).
-// What opens something of ours on the tavern page (a picture, the tools of a reply, a wave, the phone): touched, the
-// entries are laid before it opens (a handler may keep the event from the window); nothing opened, they go again.
+// Touch inside our open phone/overlay keeps the single reusable slot armed (with fresh user activation for Chrome/Safari).
+// Pre-arming on #sttts-floating skips the docked edge bar (first tap only expands the bar and preloads the iframe).
 const OPENERS='.sttts-pic,.sttts-pic-zoom,[data-sttts-pic-action],[data-sttts-action],[data-sttts-tools],.sttts-context-menu,#sttts-open,#sttts-wand-entry,#sttts-floating,[data-sttts-owned]';
-let preArmed=0;
 const touched=e=>{
  const opened=oursOpen();
- if(e?.type==='pointerdown'&&!opened&&!guards&&e.target?.closest?.(OPENERS)){armBack(true);clearTimeout(preArmed);preArmed=setTimeout(()=>{if(!oursOpen())unarmBack();},1500);return;}
- if(opened&&guards<BACK_SPARE){armBack();setTimeout(armBack,0);}
+ if(e?.type==='pointerdown'&&!opened&&!backSlotReady()){
+  const opener=e.target?.closest?.(OPENERS);
+  if(opener&&!(opener.id==='sttts-floating'&&opener.querySelector?.('.float')?.dataset?.mode==='docked'))armBack(true);
+  return;
+ }
+ if(opened&&!backSlotReady()){armBack();setTimeout(armBack,0);}
 };
 // touchend too: on a touch screen it is the lifting of the finger that counts as the user's own touch for the browser.
 function listenTouches(win){for(const type of ['pointerdown','pointerup','touchend','click','dblclick','keydown'])win.addEventListener?.(type,touched,{capture:false,passive:true});}
