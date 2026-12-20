@@ -683,6 +683,17 @@ export function createJournalHost({
     emit({ kind: 'story' });
   }
 
+  function protectedPhotoIds() {
+    const out = new Set();
+    const collect = obj => {
+      if (!obj || typeof obj !== 'object') return;
+      for (const pid of Object.values(obj)) if (typeof pid === 'string' && pid.trim()) out.add(pid.trim());
+    };
+    try { collect(ctxOf()?.chatMetadata?.[META_KEY]?.itemPhotos); } catch { /* ignore */ }
+    for (const store of memoryManualByChat.values()) collect(store?.itemPhotos);
+    return [...out];
+  }
+
   function dispose() {
     disposed = true;
     pendingByChat.clear();
@@ -702,6 +713,7 @@ export function createJournalHost({
     extractFromStory,
     jumpFloor,
     notifyStoryChanged,
+    protectedPhotoIds,
     dispose,
   };
 }

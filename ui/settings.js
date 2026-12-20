@@ -474,8 +474,8 @@ export function settingsApp(ctx) {
   async function clearDrawn() {
     const drawn = await api.generatedPhotos();
     const rows = Object.entries(drawn.sources).filter(([, x]) => x.count);
-    if (!rows.length) { ctx.notify('相册里没有画出来的图'); return; }
-    const d = ctx.dialog('清除相册里的绘图', `<p class="help-copy">勾上要清的。自己导入的照片不会动；正文里的图片存在酒馆，不受影响。清掉的朋友圈配图和查手机照片会变回「没画」，想要可以再画。</p>
+    if (!rows.length) { ctx.notify('相册里没有可清除的绘图副本（正在用作头像、壁纸等的图片会自动保留）'); return; }
+    const d = ctx.dialog('清除相册里的绘图', `<p class="help-copy">勾上要清的。正在用作头像、壁纸、图标、聊天背景、表情包、衣柜、书摘插图或手账的图片会自动保留；自己导入的照片不会动；正文里的图片存在酒馆，不受影响。清掉的朋友圈配图和查手机照片会变回「没画」，想要可以再画。</p>
       <div class="group">${rows.map(([key, x]) => `<label class="setting-row"><span>${esc(x.label)}<small> · ${x.count} 张 · ${size(x.bytes)}</small></span><input type="checkbox" data-drawn="${key}" checked></label>`).join('')}</div>
       <div class="actions">${btn('drawn-go', icon('trash') + '清除', 'danger')}</div>`);
     d.body.addEventListener('click', async e => {
@@ -924,7 +924,7 @@ export function settingsApp(ctx) {
         }
         break;
       case 'clear-drawn': {
-        const key=await menu(ctx,'清理相册照片',[{key:'unkept',icon:'trash',label:'清理未收藏的散图',note:'保留收藏和自建相簿内的图片，先查看数量与空间'},{key:'drawn',icon:'image',label:'按来源清除绘图副本',note:'原有清除功能，包含收藏或相簿内的绘图',danger:true}]);
+        const key=await menu(ctx,'清理相册照片',[{key:'unkept',icon:'trash',label:'清理未收藏的散图',note:'保留收藏、自建相簿及头像、壁纸、表情包等使用中的图片'},{key:'drawn',icon:'image',label:'按来源清除绘图副本',note:'包含收藏或相簿内的绘图；头像、壁纸、表情包等使用中的图片会自动保留',danger:true}]);
         if(key==='unkept')await photoCleanup(ctx,render);
         else if(key==='drawn')await clearDrawn();
         break;

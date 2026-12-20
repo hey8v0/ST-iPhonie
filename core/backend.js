@@ -4060,12 +4060,40 @@ export class TTSBackend {
         const [wardrobe, books] = await Promise.all([this.apps.listFrom('wardrobe:'),this.bookshelf.list()]);
         return new Set([...wardrobe.flatMap(wardrobePhotos),...books.flatMap(book => (book.illustrations || []).flatMap(pic => [pic.photoId, ...(pic.versions || []).map(version => version.photoId)]))].filter(Boolean));
     }
+    /** Active photos pinned by avatars, wallpapers, icons, chat backgrounds, stickers, apps or journal. */
+    async protectedPhotoIds() {
+        const [phone, appIds] = await Promise.all([this.getPhone(), this.appPhotoIds()]);
+        const chat = this.settings.chat || {};
+        const shown = a => a?.kind === 'photo' ? a.photoId : null;
+        const bgPhoto = v => typeof v === 'string' && v.startsWith('photo:') ? v.slice(6) : null;
+        const journalHeroPhotos = () => {
+            try {
+                const raw = globalThis.localStorage?.getItem?.('st-iphonie-journal-hero-looks');
+                if (!raw) return [];
+                const parsed = JSON.parse(raw);
+                const entries = [parsed?.default, ...Object.values(parsed?.byChat || {}), ...(Array.isArray(parsed?.recent) ? parsed.recent : [])];
+                return entries.filter(x => x?.kind === 'photo' && x.value).map(x => String(x.value));
+            } catch { return []; }
+        };
+        const extra = typeof this.extraProtectedPhotos === 'function' ? ((await Promise.resolve(this.extraProtectedPhotos()).catch(() => [])) || []) : [];
+        return new Set([
+            shown(phone.wallpaper),
+            shown(phone.wallpaperNight),
+            ...Object.values(phone.icons || {}).map(shown),
+            ...Object.values(chat.avatars || {}).map(shown),
+            chat.profile?.backgroundPhoto,
+            ...Object.values(chat.bgOf || {}).map(bgPhoto),
+            ...(Array.isArray(chat.stickers) ? chat.stickers.map(s => s?.photoId) : []),
+            ...Object.values(chat.roleStickers || {}).flatMap(list => Array.isArray(list) ? list.map(s => s?.photoId) : []),
+            ...appIds,
+            ...journalHeroPhotos(),
+            ...extra,
+        ].filter(Boolean));
+    }
     async unkeptPhotos() {
         this.assertOpen();
-        const [photos,albums,phone]=await Promise.all([this.library.listPhotos(),this.listAlbums(),this.getPhone()]);
-        const chat=this.settings.chat||{},shown=a=>a?.kind==='photo'?a.photoId:null;
-        const keep=new Set([...albums.flatMap(a=>a.photos||[]),shown(phone.wallpaper),shown(phone.wallpaperNight),...Object.values(phone.icons||{}).map(shown),...Object.values(chat.avatars||{}).map(shown),chat.profile?.backgroundPhoto].filter(Boolean));
-        for (const id of await this.appPhotoIds()) keep.add(id);
+        const [photos,albums,protectedIds]=await Promise.all([this.library.listPhotos(),this.listAlbums(),this.protectedPhotoIds()]);
+        const keep=new Set([...albums.flatMap(a=>a.photos||[]),...protectedIds].filter(Boolean));
         const rows=photos.filter(p=>!keep.has(p.id));
         return {photos:rows.map(({id,name,size})=>({id,name,size})),count:rows.length,bytes:rows.reduce((n,p)=>n+(p.size||0),0),kept:photos.length-rows.length};
     }
@@ -4476,10 +4504,11 @@ export class TTSBackend {
     }
     /**
      * Album photos the phone drew, by where they were drawn (told apart by the name generateImage gives them):
-     * {count, bytes, ids, sources: {draw|chat|peek|moments: {label, count, bytes, ids}}}. Imported photos are not here.
+     * {count, bytes, ids, sources: {draw|chat|peek|moments: {label, count, bytes, ids}}}. Imported photos and photos
+     * actively used as avatars, wallpapers, icons, chat backgrounds, stickers, wardrobe/bookshelf or journal are kept.
      */
     async generatedPhotos() {
-        const kept = await this.appPhotoIds();
+        const kept = await this.protectedPhotoIds();
         const rows = await this.library.listPhotos(), sources = {}, all = [];
         for (const [key, label, pattern] of DRAWN_SOURCES) {
             const mine = rows.filter(row => !kept.has(row.id) && pattern.test(row.name || ''));
@@ -4489,9 +4518,9 @@ export class TTSBackend {
         return { count: all.length, bytes: all.reduce((n, row) => n + (row.size || 0), 0), ids: all.map(row => row.id), sources };
     }
     /**
-     * Deletes the drawn photos of the given sources (all when none are given). Whatever showed them lets go: a 朋友圈
-     * post's picture and a 查手机 photo go back to «not drawn» (they can be drawn again), an avatar or a chat background
-     * that used one goes back to the default.
+     * Deletes the drawn photos of the given sources (all when none are given), skipping actively used photos (avatars,
+     * wallpapers, icons, chat backgrounds, stickers, wardrobe, bookshelf, journal). Whatever showed a deleted photo lets
+     * go: a 朋友圈 post's picture and a 查手机 photo go back to «not drawn» (they can be drawn again).
      */
     async deleteGeneratedPhotos(sources = null) {
         const found = await this.generatedPhotos();
@@ -4552,7 +4581,8 @@ export class TTSBackend {
         this.assertOpen();
         const phone = await this.getPhone(), chat = this.getState().chat || {};
         const shown = a => a?.kind === 'photo' ? a.photoId : null;
-        const used = new Set([shown(phone.wallpaper), shown(phone.wallpaperNight), ...Object.values(phone.icons || {}).map(shown), ...Object.values(chat.avatars || {}).map(shown), chat.profile?.backgroundPhoto].filter(Boolean));
+        const bgPhoto = v => typeof v === 'string' && v.startsWith('photo:') ? v.slice(6) : null;
+        const used = new Set([shown(phone.wallpaper), shown(phone.wallpaperNight), ...Object.values(phone.icons || {}).map(shown), ...Object.values(chat.avatars || {}).map(shown), chat.profile?.backgroundPhoto, ...Object.values(chat.bgOf || {}).map(bgPhoto)].filter(Boolean));
         const before = Date.now() - Math.max(0, Number(days) || 0) * 864e5;
         const rows = (await this.library.listPhotos()).filter(r => r.type === 'image/png' && !r.packed && r.packTried !== r.size && !used.has(r.id) && (!days || (r.createdAt || 0) <= before));
         return { photos: rows.map(({ id, name, size }) => ({ id, name, size })), count: rows.length, bytes: rows.reduce((n, r) => n + (r.size || 0), 0) };
@@ -4626,11 +4656,12 @@ export class TTSBackend {
                 return copy;
             })));
         }
-        const next = this.getState(), avatars = { ...next.chat.avatars };
+        const next = this.getState(), avatars = { ...next.chat.avatars }, bgOf = { ...(next.chat.bgOf || {}) };
         let changed = false;
         for (const [key, a] of Object.entries(avatars)) if (a.kind === 'photo' && gone.has(a.photoId)) { delete avatars[key]; changed = true; }
         if (gone.has(next.chat.profile.backgroundPhoto)) { next.chat.profile = { ...next.chat.profile, backgroundPhoto: '' }; changed = true; }
-        if (changed) { next.chat.avatars = avatars; this.save(next); }
+        for (const [key, bg] of Object.entries(bgOf)) if (typeof bg === 'string' && bg.startsWith('photo:') && gone.has(bg.slice(6))) { delete bgOf[key]; changed = true; }
+        if (changed) { next.chat.avatars = avatars; next.chat.bgOf = bgOf; this.save(next); }
     }
     /** The shared cloud queue from the drawing settings, or null when it is off or incomplete. */
     cloudQueue() {
