@@ -63,7 +63,7 @@ import { createArchiveController } from './core/story/features/archive-controlle
 import { createMemoryOrchestrator, mergeMode } from './core/story/features/memory-orchestrator.js';
 import { createVectorAutoRecall } from './core/story/features/vector-auto-recall.js';
 import { createTurnProcessingController } from './core/story/features/turn-processing-controller.js';
-import { shouldRunTurnProcessing } from './core/story/features/turn-trigger-policy.js';
+import { normalizeTurnSummaryTriggerTiming, shouldRunTurnProcessing } from './core/story/features/turn-trigger-policy.js';
 import { createGenerationClient } from './core/story/features/generation-client.js';
 import { createSummaryDraftService } from './core/story/features/summary-draft-service.js';
 import { createContentBlockService } from './core/story/features/content-block-service.js';
@@ -212,13 +212,13 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     },
     warning(message) {
       lastStatusText = String(message || '');
-      notice?.(`剧情：${lastStatusText}`);
+      notice?.(`小手机 · 剧情：${lastStatusText}`);
       scheduleEmit({ status: lastStatusText });
       return null;
     },
     error(message) {
       lastStatusText = String(message || '');
-      notice?.(`剧情：${lastStatusText}`);
+      notice?.(`小手机 · 剧情：${lastStatusText}`);
       scheduleEmit({ status: lastStatusText });
       return null;
     },
@@ -1767,6 +1767,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   const {
     captureInlineGenerationFromLatestMessage,
     findLatestAssistantTurn,
+    healMissingTurnSummaries,
     processLatestTurnSummary,
     scheduleInlineGenerationCapture,
     cancelInlineCapture,
@@ -1950,6 +1951,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     generateStageDraft,
     turnProcessingModes,
     processLatestTurnSummary,
+    healMissingTurnSummaries,
     getCurrentFloorMemoryIndex,
     getMemoryOrchestrationPlan,
     captureInlineGenerationFromLatestMessage,
@@ -3211,6 +3213,16 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       const nextTurn = { ...state.turnSummary, ...patch.turnSummary };
       if ('enabled' in patch.turnSummary && !('auto' in patch.turnSummary)) {
         nextTurn.auto = Boolean(patch.turnSummary.enabled);
+      }
+      if ('triggerTiming' in patch.turnSummary) {
+        nextTurn.triggerTiming = normalizeTurnSummaryTriggerTiming(patch.turnSummary.triggerTiming);
+      }
+      if ('retryCount' in patch.turnSummary) {
+        const rawRetry = Number(patch.turnSummary.retryCount);
+        nextTurn.retryCount = Number.isFinite(rawRetry) ? Math.max(0, Math.min(3, Math.round(rawRetry))) : 2;
+      }
+      if ('autoHealGaps' in patch.turnSummary) {
+        nextTurn.autoHealGaps = patch.turnSummary.autoHealGaps !== false;
       }
       if (nextTurn.enabled && !state.turnSummary?.enabled && !('saveMode' in patch.turnSummary)) nextTurn.saveMode = 'commit';
       delete nextTurn.mode;

@@ -81,7 +81,10 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
       home,
       page('source', `${choiceCards(sources,'summary-source',summarySource)}
         <div class="group pad" data-turn-options>
+          ${field('生成时机', select('turnTiming', st.turnSummary?.triggerTiming === 'next_user' ? 'next_user' : 'immediate', [['immediate', '回复后立即'], ['next_user', '发下一条前']]))}
           ${field('每轮摘要生成后', select('turnSave', st.turnSummary?.enabled ? st.turnSummary.saveMode : 'commit', modes.slice(0,2)))}
+          ${field('失败自动重试', select('turnRetry', String(st.turnSummary?.retryCount ?? 2), [['0', '关闭'], ['1', '重试 1 次'], ['2', '重试 2 次'], ['3', '重试 3 次']]))}
+          ${toggle('turnAutoHeal', '自动补齐少量缺失摘要', st.turnSummary?.autoHealGaps !== false, '自动阶段总结遇到 ≤ 5 楼缺口时先自动补齐再总结；同一楼连续失败 2 次自动停止，防止重复扣费。')}
           ${note('只有保存后的摘要才计入阶段总结。')}
         </div>
         <div class="group" data-source-tags-box>${link('tags')}</div>
@@ -276,7 +279,14 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
           ...(touched || val('includeTags') !== (st.scanRules?.includeTags || '') ? { mode:'tag' } : {}),
           includeTags: include.join(', '), excludeTags: exclude.join(', '),
         },
-        turnSummary: { enabled: independent, auto: independent, saveMode: val('turnSave') },
+        turnSummary: {
+          enabled: independent,
+          auto: independent,
+          saveMode: val('turnSave'),
+          triggerTiming: val('turnTiming') === 'next_user' ? 'next_user' : 'immediate',
+          retryCount: clamp(val('turnRetry'), 0, 3),
+          autoHealGaps: checked('turnAutoHeal'),
+        },
         inlineGeneration: { summaryEnabled: summarySource === 'inline' },
         automation: {
           summarySource: manual ? 'manual' : summarySource,

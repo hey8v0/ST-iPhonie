@@ -115,9 +115,16 @@
 .draw-pick-empty{margin:10px 2px;text-align:center}
 .draw-pick-empty .text-button{display:inline-flex;min-height:32px;padding:2px 6px;font-size:12.5px}
 .draw-pick-group{padding:0;overflow:hidden}
+.draw-pick-swipe{position:relative;overflow:hidden;touch-action:pan-y}
+.draw-pick-swipe+.draw-pick-swipe{border-top:1px solid var(--line)}
+.draw-pick-swipe-check{position:absolute;left:16px;top:50%;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:var(--accent-btn,var(--accent));color:#fff;pointer-events:none;opacity:calc(var(--sw-r,0));transform:translateY(-50%) scale(calc(.55 + .45 * var(--sw-r,0)));transition:opacity .12s}
+.draw-pick-swipe-check svg{width:14px;height:14px;stroke-width:2.6}
+.draw-pick-swipe.is-swiping .draw-pick-swipe-check{transition:none}
+.draw-pick-slide{position:relative;z-index:1;background:var(--card);transition:transform .32s cubic-bezier(.22,1,.36,1)}
+.draw-pick-swipe.is-swiping .draw-pick-slide:active{transform:none}
 .draw-pick-row{min-height:58px;padding:10px 14px;gap:10px;align-items:center;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 .draw-pick-row.is-multi.is-picked{background:var(--accent-soft)}
-@supports (color:color-mix(in srgb,#000,#fff)){.draw-pick-row.is-multi.is-picked{background:color-mix(in srgb,var(--accent) 11%,transparent)}}
+@supports (color:color-mix(in srgb,#000,#fff)){.draw-pick-row.is-multi.is-picked{background:color-mix(in srgb,var(--accent) 11%,var(--card))}}
 .draw-pick-row.has-looks{padding:0 12px;gap:6px}
 .draw-pick-row.has-looks:active{transform:none}
 .draw-pick-main{flex:1;min-width:0;display:flex;align-items:center;gap:9px;min-height:58px;padding:10px 0;background:none;border:0;color:inherit;font:inherit;text-align:left;cursor:pointer}
@@ -147,7 +154,7 @@
 .draw-pick-footer-meta{flex:1;min-width:0;font-size:13px;color:var(--ink2);line-height:1.35}
 .draw-pick-footer-meta strong{color:var(--ink);font-weight:900}
 .draw-pick-confirm{flex:none;min-height:44px;padding:0 18px;white-space:nowrap}
-@media (prefers-reduced-motion:reduce){.draw-pick-check{transition:none}}
+@media (prefers-reduced-motion:reduce){.draw-pick-check,.draw-pick-slide,.draw-pick-swipe-check{transition:none}}
 .style-random-row{display:flex;align-items:center;gap:10px;padding:9px 12px;margin:0 0 8px;border-radius:14px;background:var(--card2);border:1px dashed var(--line);min-height:44px}
 .style-random-row[hidden]{display:none}
 .style-random-row.is-on{border-style:solid;border-color:var(--accent-ink);background:var(--accent-soft)}

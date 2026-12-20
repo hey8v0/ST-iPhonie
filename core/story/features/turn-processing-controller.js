@@ -2,6 +2,22 @@ import { storyTimeContext } from '../memory/story-state.js';
 import { firstUserFloor, openingFloors } from '../shared/opening.js';
 import { POST_REPLY_TAGS, stripPostReplyTags } from '../shared/text.js';
 
+export const TURN_RETRY_DELAYS = Object.freeze([3000, 8000, 15000]);
+export const MAX_AUTO_HEAL_GAPS = 5;
+export const MAX_HEAL_ATTEMPTS_PER_FLOOR = 2;
+
+const NON_RETRYABLE_TURN_ERROR_RE = /已取消|已停止|聊天已切换|提取期间聊天已切换|回复版本已变化|输入或回复版本已变化|来源核验未通过|来源已变化|\b(?:401|402|403|404)\b|unauthorized|forbidden|invalid.?api.?key|insufficient|quota|balance|余额|密钥|api\s*key|需要填写接口地址|未配置|模型输出达到长度上限|output_limit|context_length|maximum context|token limit|too long|超出.*上限/i;
+const TRANSIENT_TURN_ERROR_RE = /\b(?:408|429|500|502|503|504|520|522|524)\b|network|failed to fetch|load failed|timeout|timed out|econnreset|etimedout|socket|connection|rate.?limit|too many requests|overloaded|busy|service unavailable|bad gateway|gateway|暂不可用|超时|网络|限流|拥挤|繁忙|断开|未返回摘要内容|未正常完成输出|空回答|empty/i;
+
+export function isTransientTurnError(error) {
+    if (!error) return false;
+    if (error.name === 'AbortError') return false;
+    if (error.code === 'output_limit' || error.code === 'chat_switched' || error.code === 'chat_not_ready') return false;
+    const msg = String(error.message || error || '');
+    if (!msg || NON_RETRYABLE_TURN_ERROR_RE.test(msg)) return false;
+    return TRANSIENT_TURN_ERROR_RE.test(msg);
+}
+
 export function createTurnProcessingController({
     getContext,
     getChat,
@@ -40,8 +56,11 @@ export function createTurnProcessingController({
     isChatReady = () => true,
     captureOwnership = () => null,
     verifyOwnership = () => null,
+    wait = ms => new Promise(resolve => setTimeout(resolve, ms)),
+    retryDelays = TURN_RETRY_DELAYS,
 } = {}) {
     let inlineCaptureTimer = null;
+    const healAttempts = new Map();
     // Replies of older versions carry a <rpEvents> block; it is never summary material.
     const stripRpProtocol = text => String(text || '').replace(/<rpEvents\b[^>]*>[\s\S]*?(?:<\/rpEvents\s*>|$)/gi, '').trim();
 
@@ -74,34 +93,35 @@ export function createTurnProcessingController({
         return stripPostProcessNoise(filtered);
     }
 
+    function buildAssistantTurnAt(index, sourceChat = getContext().chat || getChat() || []) {
+        const message = sourceChat[index];
+        if (!message || message.is_user || message.is_system || !String(message.mes || '').trim()) {
+            return null;
+        }
+        const sourceMessageIds = [index];
+        let userMessage = null;
+        for (let userIndex = index - 1; userIndex >= 0; userIndex--) {
+            const candidate = sourceChat[userIndex];
+            if (!candidate) continue;
+            if (candidate.is_user) {
+                userMessage = { ...candidate, messageId: userIndex };
+                sourceMessageIds.unshift(userIndex);
+                break;
+            }
+            if (!candidate.is_system) break;
+        }
+        return {
+            assistantMessage: { ...message, messageId: index },
+            userMessage,
+            sourceMessageIds,
+        };
+    }
+
     function findLatestAssistantTurn() {
         const sourceChat = getContext().chat || getChat() || [];
         for (let index = sourceChat.length - 1; index >= 0; index--) {
-            const message = sourceChat[index];
-            if (!message || message.is_user || message.is_system || !String(message.mes || '').trim()) {
-                continue;
-            }
-            const sourceMessageIds = [index];
-            let userMessage = null;
-            for (let userIndex = index - 1; userIndex >= 0; userIndex--) {
-                const candidate = sourceChat[userIndex];
-                if (!candidate) {
-                    continue;
-                }
-                if (candidate.is_user) {
-                    userMessage = { ...candidate, messageId: userIndex };
-                    sourceMessageIds.unshift(userIndex);
-                    break;
-                }
-                if (!candidate.is_system) {
-                    break;
-                }
-            }
-            return {
-                assistantMessage: { ...message, messageId: index },
-                userMessage,
-                sourceMessageIds,
-            };
+            const turn = buildAssistantTurnAt(index, sourceChat);
+            if (turn) return turn;
         }
         return null;
     }
@@ -113,12 +133,16 @@ export function createTurnProcessingController({
             && (item.sourceMessageIds || []).some(id => Number(id) === targetId)
         ));
     }
-    
-    function buildLatestTurnBlocks(state = ensureState()) {
-        const turn = findLatestAssistantTurn();
-        if (!turn) {
-            return [];
-        }
+
+    function hasAnySummaryForMessage(messageId, state = ensureState()) {
+        const targetId = Number(messageId);
+        return [...(state.drafts || []), ...(state.storySummaries || [])].some(item => (
+            (item?.sourceMessageIds || []).some(id => Number(id) === targetId)
+        ));
+    }
+
+    function buildTurnBlocksForTurn(turn, state = ensureState()) {
+        if (!turn) return [];
         const blocks = [];
         // First turn: the 开场白 before the first user message was never recorded, so it goes into this request.
         const sourceChat = getContext().chat || getChat() || [];
@@ -162,6 +186,10 @@ export function createTurnProcessingController({
             sourceFilter:'turn-v1',sourceExcludeTags:getTurnExcludeTags(state),sourceIncludeTags:parseList(state.turnSummary?.includeTags || ''),
         });
         return blocks.filter(block => block.content.trim());
+    }
+
+    function buildLatestTurnBlocks(state = ensureState()) {
+        return buildTurnBlocksForTurn(findLatestAssistantTurn(), state);
     }
     
     async function captureInlineGenerationFromLatestMessage() {
@@ -395,6 +423,167 @@ export function createTurnProcessingController({
     
     
     
+    function turnSignatureOf(blocks) {
+        const sourceInputs = blocks.map(block => ({
+            ...block,
+            isUser: !!getChat()[block.messageId]?.is_user,
+            variant: getChat()[block.messageId]?.swipe_id ?? getChat()[block.messageId]?.swipeId ?? 0,
+        }));
+        return {
+            sourceInputs,
+            signature: getHash(JSON.stringify(sourceInputs.map(input => [input.messageId, input.content, input.variant, input.isUser]))),
+        };
+    }
+
+    async function processTurnForFloor(turn, options = {}) {
+        const state = ensureState();
+        const floorId = turn.assistantMessage.messageId;
+        const blocks = buildTurnBlocksForTurn(turn, state);
+        if (!blocks.length) {
+            if (options.manual) toastr.info('最新正文为空，无法摘要。');
+            return { status: 'empty', floorId };
+        }
+
+        const capturedOwner = captureOwnership();
+        const inputSnapshot = summarySources?.capture(blocks, state);
+        const { sourceInputs, signature } = turnSignatureOf(blocks);
+        if (!options.manual && !options.isHeal && state.turnSummary.lastRun?.status === 'failed' && state.turnSummary.lastRun.signature === signature) {
+            return { status: 'skipped_failed', floorId };
+        }
+
+        const assertInputs = () => {
+            if (!isSameTurnSave(state, capturedOwner)) throw new Error('摘要生成期间聊天已切换，本次结果未写入');
+            const live = ensureState();
+            if (inputSnapshot) return summarySources.validate(inputSnapshot, live);
+            for (const input of sourceInputs) {
+                const message = getChat()[input.messageId];
+                const content = stripPostProcessNoise(filterTextByConfiguredTags(stripPostReplyTags(message?.mes || ''), {
+                    includeTags: input.sourceIncludeTags, excludeTags: input.sourceExcludeTags,
+                }));
+                if (!message || !!message.is_user !== input.isUser || content !== input.content
+                    || (message.swipe_id ?? message.swipeId ?? 0) !== input.variant) {
+                    throw new Error('第 ' + input.messageId + ' 楼的摘要输入或回复版本已变化，请重新处理该楼');
+                }
+            }
+        };
+
+        const rawRetry = state.turnSummary?.retryCount;
+        const maxRetries = options.manual
+            ? 0
+            : (rawRetry === undefined || rawRetry === null || rawRetry === ''
+                ? 2
+                : Math.max(0, Math.min(3, Number.isFinite(Number(rawRetry)) ? Math.round(Number(rawRetry)) : 2)));
+
+        const startLabel = options.manual
+            ? '正在处理最新正文...'
+            : options.isHeal
+                ? `正在自动补写第 ${floorId} 楼缺失摘要...`
+                : '正在自动生成正文摘要草稿...';
+        const doneLabel = options.manual
+            ? '最新正文已处理'
+            : options.isHeal
+                ? `第 ${floorId} 楼缺失摘要已补齐`
+                : '正文摘要草稿已生成';
+
+        let outcome = { status: 'done', floorId, committed: false };
+        await runGeneration(startLabel, async () => {
+            if (!options.isHeal) {
+                state.turnSummary.lastRun = { status: 'running', messageId: floorId, signature };
+            }
+            try {
+                let summaryContent = '';
+                let lastError = null;
+                for (let attempt = 0; attempt <= maxRetries; attempt++) {
+                    if (attempt > 0) {
+                        const delay = retryDelays[Math.min(attempt - 1, retryDelays.length - 1)] ?? 3000;
+                        renderWorkbenchScope(workbenchRenderScopes.TABLES, `第 ${floorId} 楼摘要重试中（第 ${attempt}/${maxRetries} 次）...`);
+                        await wait(delay);
+                    }
+                    try {
+                        assertInputs();
+                        const liveBeforeCall = ensureState();
+                        const summaryResult = await callGenerationModel({
+                            prompt: buildTurnSummaryPrompt(blocks, liveBeforeCall),
+                            systemPrompt: await buildTurnReferenceSystemPrompt(blocks, 'summary', liveBeforeCall),
+                        });
+                        if (!isSameTurnSave(state, capturedOwner)) throw new Error('提取期间聊天已切换');
+                        const summaryText = stripRpProtocol(summaryResult);
+                        assertInputs();
+                        const parsed = normalizeGeneratedBakemono(extractTaggedContent(summaryText, 'summaryDraft') || summaryText);
+                        if (!String(parsed).trim()) throw new Error('本轮未返回摘要内容');
+                        summaryContent = parsed;
+                        lastError = null;
+                        break;
+                    } catch (err) {
+                        lastError = err;
+                        if (attempt >= maxRetries || !isTransientTurnError(err) || !isSameTurnSave(state, capturedOwner)) {
+                            throw err;
+                        }
+                    }
+                }
+                if (lastError) throw lastError;
+                if (!isSameTurnSave(state, capturedOwner)) throw new Error('提取期间聊天已切换');
+
+                const liveBeforeDraft = ensureState();
+                const summaryDraft = createDraft({
+                    kind: blockTypes.STORY,
+                    content: summaryContent,
+                    sourceHashes: [],
+                    sourceMessageIds: getSourceMessageIdsFromBlocks(blocks),
+                    prompt: buildTurnSummaryPrompt(blocks, liveBeforeDraft),
+                    trigger: options.manual ? 'turn_manual' : options.isHeal ? 'turn_heal' : 'turn_auto',
+                    metadata: {
+                        inputSnapshot,
+                        sourceKind: 'turn',
+                        sourceRange: formatSourceRange(getSourceMessageIdsFromBlocks(blocks)),
+                        sourceSortKey: getSourceStart(getSourceMessageIdsFromBlocks(blocks)),
+                    },
+                });
+                let committedSummary = null;
+                if (liveBeforeDraft.turnSummary.saveMode === 'commit') {
+                    committedSummary = await commitDraft(summaryDraft.id, summaryDraft.content, { silent: true });
+                    if (!committedSummary) {
+                        throw new Error(summaryDraft.metadata?.inputError || '摘要自动保存未通过来源核验，已保留在草稿箱');
+                    }
+                }
+
+                const liveAfterCommit = ensureState();
+                if (!liveAfterCommit?.__detached && liveAfterCommit?.turnSummary) {
+                    const prevId = Number(liveAfterCommit.turnSummary.lastProcessedMessageId);
+                    if (!Number.isFinite(prevId) || floorId >= prevId) {
+                        liveAfterCommit.turnSummary.lastProcessedMessageId = floorId;
+                    }
+                    if (!options.isHeal || liveAfterCommit.turnSummary.lastRun?.messageId === floorId) {
+                        liveAfterCommit.turnSummary.lastRun = { status: 'done', messageId: floorId };
+                    }
+                }
+                healAttempts.delete(`${floorId}|${signature}`);
+                saveState();
+                updateInjectionFromSummaries();
+                await saveChatConditional();
+                const savedText = liveAfterCommit.turnSummary?.saveMode === 'commit' ? '已保存到长期记忆。' : '摘要进入草稿箱。';
+                renderWorkbenchScope(
+                    workbenchRenderScopes.TABLES,
+                    options.manual
+                        ? `最新正文已处理，${savedText}`
+                        : options.isHeal
+                            ? `第 ${floorId} 楼缺失摘要已自动补齐，${savedText}`
+                            : `正文摘要已自动生成，${savedText}`,
+                );
+                outcome = { status: 'done', floorId, committed: Boolean(committedSummary) };
+            } catch (error) {
+                if (!options.isHeal && isSameTurnSave(state, capturedOwner)) {
+                    const liveOnErr = ensureState();
+                    if (liveOnErr?.turnSummary) {
+                        liveOnErr.turnSummary.lastRun = { status: 'failed', messageId: floorId, signature, error: error?.message || '摘要处理失败' };
+                    }
+                }
+                throw error;
+            }
+        }, doneLabel, workbenchRenderScopes.TABLES);
+        return outcome;
+    }
+
     async function processLatestTurnSummary(options = {}) {
         const state = ensureState();
         const mode = state.turnSummary.processingMode || turnProcessingModes.BOTH;
@@ -419,90 +608,59 @@ export function createTurnProcessingController({
             await saveChatConditional();
             return;
         }
-        const blocks = buildLatestTurnBlocks(state);
-        if (!blocks.length) {
-            toastr.info('最新正文为空，无法摘要。');
-            return;
+        return await processTurnForFloor(turn, options);
+    }
+
+    async function healMissingTurnSummaries(floorIds = []) {
+        const state = ensureState();
+        const mode = state.turnSummary?.processingMode || turnProcessingModes.BOTH;
+        if (mode === turnProcessingModes.TABLE || !state.turnSummary?.enabled || !state.turnSummary?.auto || state.turnSummary?.autoHealGaps === false) {
+            return { healed: [], drafted: [], failed: [], exhausted: [], aborted: false };
         }
-    
+        const uniqueFloors = [...new Set((Array.isArray(floorIds) ? floorIds : []).map(Number).filter(Number.isInteger))]
+            .sort((a, b) => a - b);
+        if (!uniqueFloors.length || uniqueFloors.length > MAX_AUTO_HEAL_GAPS) {
+            return { healed: [], drafted: [], failed: [], exhausted: [], aborted: false };
+        }
+
         const capturedOwner = captureOwnership();
-        const inputSnapshot=summarySources?.capture(blocks,state);
-        const sourceInputs = blocks.map(block => ({ ...block, isUser: !!getChat()[block.messageId]?.is_user,
-            variant: getChat()[block.messageId]?.swipe_id ?? getChat()[block.messageId]?.swipeId ?? 0 }));
-        const signature = getHash(JSON.stringify(sourceInputs.map(input => [input.messageId, input.content, input.variant, input.isUser])));
-        if (!options.manual && state.turnSummary.lastRun?.status === 'failed' && state.turnSummary.lastRun.signature === signature) return;
-        const assertInputs = () => {
-            if (!isSameTurnSave(state, capturedOwner)) throw new Error('摘要生成期间聊天已切换，本次结果未写入');
+        const healed = [];
+        const drafted = [];
+        const failed = [];
+        const exhausted = [];
+        let aborted = false;
+
+        for (const floorId of uniqueFloors) {
+            if (!isSameTurnSave(state, capturedOwner)) { aborted = true; break; }
             const live = ensureState();
-            if (inputSnapshot) return summarySources.validate(inputSnapshot, live);
-            for (const input of sourceInputs) {
-                const message = getChat()[input.messageId];
-                const content = stripPostProcessNoise(filterTextByConfiguredTags(stripPostReplyTags(message?.mes || ''), {
-                    includeTags: input.sourceIncludeTags, excludeTags: input.sourceExcludeTags,
-                }));
-                if (!message || !!message.is_user !== input.isUser || content !== input.content
-                    || (message.swipe_id ?? message.swipeId ?? 0) !== input.variant)
-                    throw new Error('第 ' + input.messageId + ' 楼的摘要输入或回复版本已变化，请重新处理该楼');
+            if (hasAnySummaryForMessage(floorId, live)) continue;
+            const turn = buildAssistantTurnAt(floorId);
+            if (!turn) continue;
+            const blocks = buildTurnBlocksForTurn(turn, live);
+            if (!blocks.length) continue;
+            const { signature } = turnSignatureOf(blocks);
+            const attemptKey = `${floorId}|${signature}`;
+            const tried = healAttempts.get(attemptKey) || 0;
+            if (tried >= MAX_HEAL_ATTEMPTS_PER_FLOOR) {
+                exhausted.push(floorId);
+                continue;
             }
-        };
-        await runGeneration(options.manual ? '正在处理最新正文...' : '正在自动生成正文摘要草稿...', async () => {
-            state.turnSummary.lastRun = { status: 'running', messageId: turn.assistantMessage.messageId, signature };
+            healAttempts.set(attemptKey, tried + 1);
             try {
-            assertInputs();
-            const liveBeforeCall = ensureState();
-            const summaryResult = await callGenerationModel({
-                prompt: buildTurnSummaryPrompt(blocks, liveBeforeCall),
-                systemPrompt: await buildTurnReferenceSystemPrompt(blocks, 'summary', liveBeforeCall),
-            });
-            if (!isSameTurnSave(state, capturedOwner)) throw new Error('提取期间聊天已切换');
-            const summaryText = stripRpProtocol(summaryResult);
-            assertInputs();
-            const summaryContent = normalizeGeneratedBakemono(extractTaggedContent(summaryText, 'summaryDraft') || summaryText);
-            if (!String(summaryContent).trim()) throw new Error('本轮未返回摘要内容');
-            if (!isSameTurnSave(state, capturedOwner)) throw new Error('提取期间聊天已切换');
-            const liveBeforeDraft = ensureState();
-            const summaryDraft = createDraft({
-                kind: blockTypes.STORY,
-                content: summaryContent,
-                sourceHashes: [],
-                sourceMessageIds: getSourceMessageIdsFromBlocks(blocks),
-                prompt: buildTurnSummaryPrompt(blocks, liveBeforeDraft),
-                trigger: options.manual ? 'turn_manual' : 'turn_auto',
-                metadata: {
-                    inputSnapshot,
-                    sourceKind: 'turn',
-                    sourceRange: formatSourceRange(getSourceMessageIdsFromBlocks(blocks)),
-                    sourceSortKey: getSourceStart(getSourceMessageIdsFromBlocks(blocks)),
-                },
-            });
-            let committedSummary = null;
-            if (liveBeforeDraft.turnSummary.saveMode === 'commit') {
-                committedSummary = await commitDraft(summaryDraft.id, summaryDraft.content, { silent: true });
-                if (!committedSummary) {
-                    throw new Error(summaryDraft.metadata?.inputError || '摘要自动保存未通过来源核验，已保留在草稿箱');
+                const res = await processTurnForFloor(turn, { manual: false, isHeal: true });
+                if (res?.status === 'done') {
+                    if (res.committed) healed.push(floorId);
+                    else drafted.push(floorId);
                 }
-            }
-    
-            const liveAfterCommit = ensureState();
-            if (!liveAfterCommit?.__detached && liveAfterCommit?.turnSummary) {
-                liveAfterCommit.turnSummary.lastProcessedMessageId = turn.assistantMessage.messageId;
-                liveAfterCommit.turnSummary.lastRun = { status: 'done', messageId: turn.assistantMessage.messageId };
-            }
-            saveState();
-            updateInjectionFromSummaries();
-            await saveChatConditional();
-            const savedText = liveAfterCommit.turnSummary?.saveMode === 'commit' ? '已保存到长期记忆。' : '摘要进入草稿箱。';
-            renderWorkbenchScope(workbenchRenderScopes.TABLES, options.manual ? `最新正文已处理，${savedText}` : `正文摘要已自动生成，${savedText}`);
             } catch (error) {
-                if (isSameTurnSave(state, capturedOwner)) {
-                    const liveOnErr = ensureState();
-                    if (liveOnErr?.turnSummary) {
-                        liveOnErr.turnSummary.lastRun = { status: 'failed', messageId: turn.assistantMessage.messageId, signature, error: error?.message || '摘要处理失败' };
-                    }
+                failed.push({ floorId, error: error?.message || String(error) });
+                if (!isTransientTurnError(error) || !isSameTurnSave(state, capturedOwner)) {
+                    aborted = true;
+                    break;
                 }
-                throw error;
             }
-        }, options.manual ? '最新正文已处理' : '正文摘要草稿已生成', workbenchRenderScopes.TABLES);
+        }
+        return { healed, drafted, failed, exhausted, aborted };
     }
 
     return {
@@ -516,6 +674,7 @@ export function createTurnProcessingController({
         getCurrentCharacterForReference,
         getWorldInfoGlobalScanData,
         getWorldInfoReferenceContext,
+        healMissingTurnSummaries,
         processLatestTurnSummary,
         scheduleInlineGenerationCapture,
         cancelInlineCapture,

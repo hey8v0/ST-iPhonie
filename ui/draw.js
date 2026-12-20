@@ -1250,7 +1250,13 @@ export function drawApp(ctx) {
     const pickedIds = [];
     const pickedSet = new Set();
     const pickedLooks = new Map();
-    let pressTimer = 0, pressStart = null, suppressRoleId = '', suppressTimer = 0;
+    const PICK_SWIPE = 56;
+    const rubber = (over, room = 110) => room * (1 - Math.exp(-over / room));
+    const clampNum = (v, a, b) => Math.max(a, Math.min(b, v));
+    const reducedMotion = () => !!ctx.win.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const isMouseDevice = () => !!ctx.win.matchMedia?.('(hover: hover) and (pointer: fine)').matches;
+    const buzz = () => { try { ctx.win.navigator?.vibrate?.(8); } catch { /* ignore */ } };
+    let swipe = null, suppressRoleId = '', suppressAt = 0;
 
     const matchGroup = (r, gid) => {
       if (gid === 'all') return true;
@@ -1303,15 +1309,15 @@ export function drawApp(ctx) {
         const headTags = `${showGroup ? `<span class="draw-pick-tag">${esc(gName)}</span>` : ''}${!multi && hasLooks ? `<span class="draw-pick-tag is-look">${r.appearances.length} 套外貌</span>` : ''}${stateBadge}`;
         const bodyHTML = `${avatar(r.name, r.voice ? r.engine : 'none', 36, r.ownKey || r.name)}<span class="draw-pick-body"><span class="draw-pick-head"><strong>${esc(r.name)}</strong>${headTags}</span><span class="draw-pick-look${lookText ? '' : ' is-empty'}">${esc(lookText || '还没有填写外貌 tag')}</span></span>`;
         if (!multi) {
-          return `<button type="button" class="list-row draw-pick-row" data-pick="${esc(r.id)}">${bodyHTML}${icon('add')}</button>`;
+          return `<div class="draw-pick-swipe" data-pick-swipe="${esc(r.id)}"><span class="draw-pick-swipe-check" aria-hidden="true">${icon('check')}</span><button type="button" class="list-row draw-pick-row draw-pick-slide" data-pick="${esc(r.id)}">${bodyHTML}${icon('add')}</button></div>`;
         }
         const checkBox = `<span class="draw-pick-check${checked ? ' is-on' : ''}" aria-hidden="true">${checked ? icon('check') : ''}</span>`;
         if (hasLooks) {
           const lookLabel = activeLook?.name || `${r.appearances.length} 套外貌`;
-          return `<div class="list-row draw-pick-row is-multi has-looks${checked ? ' is-picked' : ''}"><button type="button" class="draw-pick-main" data-pick="${esc(r.id)}" aria-pressed="${checked}">${checkBox}${bodyHTML}</button><button type="button" class="draw-pick-look-btn" data-pick-role-look="${esc(r.id)}" aria-label="切换「${esc(r.name)}」的外貌"><span>${esc(lookLabel)}</span>${icon('down')}</button></div>`;
+          return `<div class="draw-pick-swipe${checked ? ' is-picked' : ''}" data-pick-swipe="${esc(r.id)}"><span class="draw-pick-swipe-check" aria-hidden="true">${icon('check')}</span><div class="list-row draw-pick-row draw-pick-slide is-multi has-looks${checked ? ' is-picked' : ''}"><button type="button" class="draw-pick-main" data-pick="${esc(r.id)}" aria-pressed="${checked}">${checkBox}${bodyHTML}</button><button type="button" class="draw-pick-look-btn" data-pick-role-look="${esc(r.id)}" aria-label="切换「${esc(r.name)}」的外貌"><span>${esc(lookLabel)}</span>${icon('down')}</button></div></div>`;
         }
-        return `<button type="button" class="list-row draw-pick-row is-multi${checked ? ' is-picked' : ''}" data-pick="${esc(r.id)}" aria-pressed="${checked}">${checkBox}${bodyHTML}</button>`;
-      }).join('')}</div>${!multi && routes.length > 1 ? '<p class="hint draw-pick-tip">点一下直接添加，长按可多选</p>' : ''}`;
+        return `<div class="draw-pick-swipe${checked ? ' is-picked' : ''}" data-pick-swipe="${esc(r.id)}"><span class="draw-pick-swipe-check" aria-hidden="true">${icon('check')}</span><button type="button" class="list-row draw-pick-row draw-pick-slide is-multi${checked ? ' is-picked' : ''}" data-pick="${esc(r.id)}" aria-pressed="${checked}">${checkBox}${bodyHTML}</button></div>`;
+      }).join('')}</div>${!multi && routes.length > 1 ? `<p class="hint draw-pick-tip">${isMouseDevice() ? '点一下直接添加，右滑或按住 Ctrl 点击可多选' : '点一下直接添加，右滑可多选'}</p>` : ''}`;
     };
 
     const groupBarHTML = groupChips.length > 1
@@ -1330,18 +1336,30 @@ export function drawApp(ctx) {
     footerEl.innerHTML = `<span class="draw-pick-footer-meta" data-pick-meta></span><button type="button" class="primary draw-pick-confirm" data-pick-confirm disabled>添加已选</button>`;
     if (sheetEl) sheetEl.append(footerEl);
 
-    const cancelPress = () => {
-      if (pressTimer) { ctx.win.clearTimeout(pressTimer); pressTimer = 0; }
-      pressStart = null;
+    const swipeAc = new ctx.win.AbortController();
+    const {signal: swipeSignal} = swipeAc;
+    const settleSwipe = shell => {
+      if (!shell) return;
+      const slide = shell.querySelector('.draw-pick-slide');
+      shell.classList.remove('is-swiping');
+      shell.style.setProperty('--sw-r', '0');
+      if (slide) {
+        slide.style.transition = reducedMotion() ? 'none' : '';
+        slide.style.transform = '';
+      }
     };
-    const clearSuppressSoon = (ms = 280) => {
-      if (suppressTimer) ctx.win.clearTimeout(suppressTimer);
-      suppressTimer = ctx.win.setTimeout(() => { suppressRoleId = ''; suppressTimer = 0; }, ms);
+    const clearSwipe = () => {
+      if (!swipe) return;
+      const s = swipe;
+      swipe = null;
+      try { if (s.slide?.hasPointerCapture?.(s.pid)) s.slide.releasePointerCapture(s.pid); } catch { /* ignore */ }
+      settleSwipe(s.shell);
     };
     d.onClose(() => {
-      cancelPress();
-      if (suppressTimer) { ctx.win.clearTimeout(suppressTimer); suppressTimer = 0; }
+      clearSwipe();
+      swipeAc.abort();
       suppressRoleId = '';
+      suppressAt = 0;
     });
 
     const syncChrome = () => {
@@ -1450,32 +1468,93 @@ export function drawApp(ctx) {
     });
 
     d.body.addEventListener('pointerdown', e => {
-      if (multi || routes.length <= 1 || (e.button !== undefined && e.button !== 0)) return;
-      const b = e.target.closest('[data-pick]');
-      if (!b) return;
-      const id = b.dataset.pick;
-      cancelPress();
-      pressStart = {x: e.clientX || 0, y: e.clientY || 0, id};
-      pressTimer = ctx.win.setTimeout(() => {
-        pressTimer = 0;
-        if (!d.live || multi) return;
-        suppressRoleId = id;
-        clearSuppressSoon(800);
-        try { ctx.win.navigator?.vibrate?.(12); } catch { /* ignore */ }
-        enterMultiWith(id);
-      }, 420);
-    });
+      if (routes.length <= 1 || swipe || (e.button !== undefined && e.button !== 0)) return;
+      if (e.target.closest('[data-pick-role-look], input, button[data-pick-group], button[data-pick-group-all], button[data-pick-clear], button[data-pick-exit]')) return;
+      const shell = e.target.closest('[data-pick-swipe]');
+      const slide = shell?.querySelector('.draw-pick-slide');
+      if (!shell || !slide) return;
+      const now = e.timeStamp || Date.now();
+      swipe = {
+        pid: e.pointerId,
+        roleId: shell.dataset.pickSwipe,
+        shell,
+        slide,
+        x: e.clientX || 0,
+        y: e.clientY || 0,
+        mode: '',
+        x2: 0,
+        vx: 0,
+        last: {x: e.clientX || 0, t: now},
+        crossed: false,
+      };
+    }, {signal: swipeSignal});
     d.body.addEventListener('pointermove', e => {
-      if (!pressStart) return;
-      if (Math.hypot((e.clientX || 0) - pressStart.x, (e.clientY || 0) - pressStart.y) > 10) cancelPress();
-    });
-    d.body.addEventListener('pointerup', () => { cancelPress(); if (suppressRoleId) clearSuppressSoon(260); });
-    d.body.addEventListener('pointercancel', () => { cancelPress(); if (suppressRoleId) clearSuppressSoon(260); });
-    d.body.addEventListener('contextmenu', e => {
-      if ((pressTimer || suppressRoleId) && e.target.closest('[data-pick]')) e.preventDefault();
-    });
+      const s = swipe;
+      if (!s || (e.pointerId !== undefined && s.pid !== undefined && e.pointerId !== s.pid)) return;
+      const cx = e.clientX || 0, cy = e.clientY || 0;
+      const dx = cx - s.x, dy = cy - s.y;
+      if (!s.mode) {
+        if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+          if (dx <= 0) { swipe = null; return; }
+          s.mode = 'swipe';
+          s.shell.classList.add('is-swiping');
+          s.slide.style.transition = 'none';
+          try { s.slide.setPointerCapture?.(s.pid); } catch { /* ignore */ }
+        } else if (Math.abs(dy) > 8) {
+          swipe = null;
+          return;
+        } else {
+          return;
+        }
+      }
+      const x = dx > 0 ? rubber(dx, 110) : 0;
+      s.x2 = x;
+      s.slide.style.transform = x ? `translateX(${x}px)` : '';
+      s.shell.style.setProperty('--sw-r', String(clampNum(x / PICK_SWIPE, 0, 1)));
+      const past = x >= PICK_SWIPE;
+      if (past !== s.crossed) { s.crossed = past; if (past) buzz(); }
+      const t = e.timeStamp || Date.now();
+      if (t > s.last.t) { s.vx = (cx - s.last.x) / (t - s.last.t); s.last = {x: cx, t}; }
+    }, {signal: swipeSignal});
+    d.body.addEventListener('touchmove', e => {
+      if (swipe?.mode === 'swipe' && e.cancelable) e.preventDefault();
+    }, {passive: false, signal: swipeSignal});
+    const finishSwipe = e => {
+      const s = swipe;
+      if (!s || (e.pointerId !== undefined && s.pid !== undefined && e.pointerId !== s.pid)) return;
+      swipe = null;
+      try { if (s.slide?.hasPointerCapture?.(s.pid)) s.slide.releasePointerCapture(s.pid); } catch { /* ignore */ }
+      if (s.mode !== 'swipe') return;
+      settleSwipe(s.shell);
+      suppressRoleId = s.roleId;
+      suppressAt = Date.now();
+      if (e.type === 'pointercancel') return;
+      const dx = (e.clientX || 0) - s.x;
+      const x = s.x2 || (dx > 0 ? rubber(dx, 110) : 0);
+      const fresh = (e.timeStamp || Date.now()) - s.last.t < 90;
+      const v = fresh ? s.vx : 0;
+      if (x >= PICK_SWIPE || (v > 0.5 && x > 16)) {
+        buzz();
+        if (!multi) {
+          enterMultiWith(s.roleId);
+        } else {
+          const nextOn = !pickedSet.has(s.roleId);
+          const res = setPicked(s.roleId, nextOn);
+          if (res === 'full') ctx.notify(`这个模型还能再添加 ${remaining} 个角色`);
+          else paintList({preserveScroll: true});
+        }
+      }
+    };
+    ctx.doc.addEventListener('pointerup', finishSwipe, {capture: true, signal: swipeSignal});
+    ctx.doc.addEventListener('pointercancel', finishSwipe, {capture: true, signal: swipeSignal});
 
     d.body.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && multi) {
+        e.preventDefault();
+        e.stopPropagation();
+        exitMulti();
+        return;
+      }
       if (multi || routes.length <= 1 || !e.shiftKey || e.key !== 'Enter') return;
       const b = e.target.closest?.('[data-pick]');
       if (!b) return;
@@ -1484,16 +1563,18 @@ export function drawApp(ctx) {
     });
 
     d.body.addEventListener('click', e => {
-      if (suppressRoleId) {
+      if (suppressRoleId && Date.now() - suppressAt < 350) {
         const clickedPick = e.target.closest('[data-pick]');
         const sameRole = clickedPick && !e.target.closest('[data-pick-role-look]') && clickedPick.dataset.pick === suppressRoleId;
         suppressRoleId = '';
-        if (suppressTimer) { ctx.win.clearTimeout(suppressTimer); suppressTimer = 0; }
+        suppressAt = 0;
         if (sameRole) {
           e.preventDefault();
           return;
         }
       }
+      suppressRoleId = '';
+      suppressAt = 0;
       const exitBtn = e.target.closest('[data-pick-exit]');
       if (exitBtn) {
         exitMulti();

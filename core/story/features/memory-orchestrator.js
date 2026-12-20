@@ -29,6 +29,7 @@ export function createMemoryOrchestrator({
     workbenchRenderScopes,
     generateStageDraft,
     processLatestTurnSummary,
+    healMissingTurnSummaries = null,
     getCurrentFloorMemoryIndex,
     getMemoryOrchestrationPlan,
     captureInlineGenerationFromLatestMessage,
@@ -152,6 +153,45 @@ export function createMemoryOrchestrator({
         pendingAutoSummaries.add(state);
         try {
             if (state.automation.mode === 'draft' || state.automation.mode === 'commit_hide' || state.automation.mode === 'commit') {
+                const preStatus = typeof getStageAutomationStatus === 'function' ? getStageAutomationStatus(state) : null;
+                if (
+                    preStatus?.code === 'gap'
+                    && state.turnSummary?.enabled
+                    && state.turnSummary?.auto
+                    && state.turnSummary?.autoHealGaps !== false
+                    && typeof healMissingTurnSummaries === 'function'
+                    && Array.isArray(preStatus.batchGaps)
+                    && preStatus.batchGaps.length > 0
+                    && preStatus.batchGaps.length <= 5
+                ) {
+                    const healResult = await healMissingTurnSummaries(preStatus.batchGaps);
+                    if (ensureState() !== state) return;
+                    scanBakemonoBlocks({ persist: false });
+                    if (healResult?.failed?.length || healResult?.exhausted?.length) {
+                        const failedFloors = [
+                            ...(healResult.failed || []).map(item => `第 ${item.floorId} 楼`),
+                            ...(healResult.exhausted || []).map(id => `第 ${id} 楼`),
+                        ].slice(0, 6).join('、');
+                        const reason = healResult.failed?.[0]?.error ? `（${healResult.failed[0].error}）` : '';
+                        const warnMsg = `${failedFloors}摘要自动补齐失败${reason}，自动阶段总结已暂停，请去剧情页查看。`;
+                        renderWorkbenchScope(workbenchRenderScopes.AUTOMATION, warnMsg);
+                        toastr.warning(warnMsg);
+                        state.automation.lastSignature = signature;
+                        saveState();
+                        return;
+                    }
+                    if (healResult?.drafted?.length && !healResult?.healed?.length) {
+                        const draftMsg = `已自动补出第 ${healResult.drafted.join('、')} 楼摘要草稿，审核保存后将继续自动阶段总结。`;
+                        renderWorkbenchScope(workbenchRenderScopes.AUTOMATION, draftMsg);
+                        toastr.info(draftMsg);
+                        state.automation.lastSignature = signature;
+                        saveState();
+                        return;
+                    }
+                    if (healResult?.healed?.length) {
+                        toastr.info(`已自动补齐第 ${healResult.healed.join('、')} 楼缺失摘要，继续自动阶段总结。`);
+                    }
+                }
                 const task = await generateStageDraft({ automatic: true });
                 // Validation/refusal before enqueue must not consume this trigger.
                 if (!task || ensureState() !== state) return;
@@ -181,7 +221,13 @@ export function createMemoryOrchestrator({
             onDeferredWhileBusy('每轮摘要等待前序任务完成');
             return;
         }
-        await processLatestTurnSummary({ manual: false });
+        try {
+            await processLatestTurnSummary({ manual: false });
+        } catch (error) {
+            const floor = ensureState()?.turnSummary?.lastRun?.messageId;
+            const prefix = Number.isInteger(floor) ? `第 ${floor} 楼每轮摘要失败` : '每轮摘要失败';
+            toastr.error(`${prefix}：${error?.message || String(error)}`);
+        }
     }
 
     async function runMemoryOrchestrator(reason = '更新', options = {}) {

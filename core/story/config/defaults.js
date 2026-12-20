@@ -792,6 +792,8 @@ export function createDefaultConfiguration({
             enabled: false,
             auto: false,
             triggerTiming: 'immediate',
+            retryCount: 2,
+            autoHealGaps: true,
             processingMode: turnProcessingModes.BOTH,
             saveMode: 'draft',
             includeUserMessage: true,
