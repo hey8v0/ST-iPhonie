@@ -1,6 +1,7 @@
 import {createView, esc, heading, copyText} from './common.js';
 import {icon} from './icons.js';
 import {saveFile} from '../download.js';
+import {openContextXrayDialog} from './context-xray.js';
 
 export function colorJSON(value) {
   const text = JSON.stringify(value, null, 2) ?? 'null';
@@ -24,14 +25,16 @@ export function logsApp(ctx) {
   // One formatter for every line: making one costs far more than using it.
   const CLOCK = new Intl.DateTimeFormat('zh-CN', {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
   const clock = at => { const d = new Date(at); return Number.isNaN(d.getTime()) ? '' : CLOCK.format(d); };
-  const controls = scope => `<button class="icon-btn" data-log="time" aria-label="显示时间" aria-pressed="${times}">${icon('clock')}</button><button class="icon-btn" data-log="copy" data-scope="${scope}" aria-label="复制">${icon('copy')}</button><button class="icon-btn" data-log="download" data-scope="${scope}" aria-label="下载">${icon('download')}</button>`;
+  const controls = scope => `${scope === 'all'
+    ? (api.inspectContextXray ? `<button class="icon-btn" data-log="xray" aria-label="提示词检查器" title="提示词检查器">${icon('eye')}</button>` : '')
+    : `<button class="icon-btn" data-log="time" aria-label="显示时间" aria-pressed="${times}">${icon('clock')}</button>`}<button class="icon-btn" data-log="copy" data-scope="${scope}" aria-label="复制">${icon('copy')}</button><button class="icon-btn" data-log="download" data-scope="${scope}" aria-label="下载">${icon('download')}</button>`;
   function contents(row) {
     const lines = colorJSON({source: row.source, state: row.state, duration: row.duration, request: row.request, response: row.response});
     return `<pre class="log-code${times ? '' : ' logs-hide-time'}">${lines.map(line => `<span class="log-code-line"><span class="log-time">${esc(clock(row.at))}</span><code>${line || ' '}</code></span>`).join('')}</pre>`;
   }
   function paintRows() {
     const target = v.root.querySelector('[data-log-rows]'); if (!target) return;
-    target.innerHTML = filtered().reverse().map(r => `<button type="button" class="log-row" data-log-id="${esc(r.id)}" data-level="${r.level}"><span class="log-time"${times ? '' : ' hidden'}>${esc(clock(r.at))}</span><span><strong>${esc(r.source)}</strong><small>${esc(r.state === 'pending' ? '进行中' : labels[r.level])}${r.duration !== undefined ? ` · ${r.duration} ms` : ''}</small></span>${icon('next')}</button>`).join('') || '<p class="hint">没有日志</p>';
+    target.innerHTML = filtered().reverse().map(r => `<button type="button" class="log-row" data-log-id="${esc(r.id)}" data-level="${r.level}"><span class="log-time">${esc(clock(r.at))}</span><span><strong>${esc(r.source)}</strong><small>${esc(r.state === 'pending' ? '进行中' : labels[r.level])}${r.duration !== undefined ? ` · ${r.duration} ms` : ''}</small></span>${icon('next')}</button>`).join('') || '<p class="hint">没有日志</p>';
     for (const b of v.root.querySelectorAll('[data-log-level]')) {
       const key = b.dataset.logLevel; b.setAttribute('aria-pressed', String(level === key));
       b.querySelector('small').textContent = rows().filter(r => key === 'all' || r.level === key).length;
@@ -49,7 +52,8 @@ export function logsApp(ctx) {
   async function action(e) {
     const b = e.target.closest('[data-log]'); if (!b) return;
     const type = b.dataset.log;
-    if (type === 'time') { times = !times; for (const root of [v.root, detail?.body].filter(Boolean)) for (const x of root.querySelectorAll('[data-log=time]')) x.setAttribute('aria-pressed', String(times)); paintRows(); return; }
+    if (type === 'xray') { openContextXrayDialog(ctx); return; }
+    if (type === 'time') { times = !times; if (detail?.body) for (const x of detail.body.querySelectorAll('[data-log=time]')) x.setAttribute('aria-pressed', String(times)); paintRows(); return; }
     if (type === 'clear') { if (await ctx.confirm('清空日志？')) { api.clearRequestLogs(); paintRows(); } return; }
     const data = b.dataset.scope === 'one' ? rows().find(r => r.id === selected) : filtered();
     if (!data) return;

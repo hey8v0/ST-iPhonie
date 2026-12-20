@@ -1668,6 +1668,8 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     storyVectorIndex?(options?: { rebuild?: boolean }): Promise<Record<string, any>>;
     storyVectorSearch?(query?: string): Promise<{ query: string; hits: Array<Record<string, any>> }>;
     storyInspectPrompt?(): Record<string, any>;
+    /** Full-prompt Context X-Ray / Token Checkup (works even when Story memory is off). */
+    inspectContextXray?(): Record<string, any>;
     storyGetFloor?(floor: number): { floor: number; name: string; isUser: boolean; hidden: boolean; text: string } | null;
     storyScrollFloor?(floor: number): boolean;
     storyExportConfig?(): string;
@@ -1768,6 +1770,23 @@ export interface DiagnosticFacts {
     tavern: { version: string; mode: 'hook' | 'legacy' };
     browser: { secure: boolean; audio: boolean; indexedDB: boolean; storage: { usage: number; quota: number } | null; agent: string };
     extensions: string[];
+    perf?: {
+        totalFloors: number;
+        renderedFloors: number;
+        domNodes: number;
+        iframes: number;
+        thRenders: number;
+        inlineBase64Images: number;
+        totalImages: number;
+        backdropBlurCount: number;
+        lazyPending: number;
+        longTaskCount: number;
+        worstLongTaskMs: number;
+        pressure: number;
+        grade: 'smooth' | 'moderate' | 'heavy';
+        gradeLabel: string;
+        bottlenecks: Array<{ level: string; label: string; detail: string }>;
+    };
     voice: { enabled: boolean; preset: string; format: string; injection: string; roles: { name: string; voice: boolean }[] };
     keys: Partial<Record<'fish' | 'mini' | 'eleven' | 'mimo' | 'doubao' | 'custom' | 'nai', { set: boolean; needed: string; check?: 'ok' | 'error'; detail?: string }>>;
     reply: { id: number; name: string; lines: number; tags: boolean; problems: { at: number; role: string; reason: string; snippet: string }[];

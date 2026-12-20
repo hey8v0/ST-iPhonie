@@ -1,0 +1,90 @@
+/* 提示词检查器 · Token 体检 (ui/context-xray.js) — native phone tokens & 320px/390px responsive layout */
+
+.xray-stack{display:flex;flex-direction:column;gap:12px;color:var(--ink)}
+.xray-hero{display:flex;flex-direction:column;gap:10px;padding:14px 15px;border-radius:20px;background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow)}
+.xray-hero-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.xray-hero-total{display:flex;flex-direction:column;gap:2px;min-width:0}
+.xray-hero-total strong{font-size:18px;font-weight:800;line-height:1.2;color:var(--ink);font-variant-numeric:tabular-nums}
+.xray-hero-total small{font-size:11.5px;color:var(--ink2);overflow-wrap:anywhere}
+.xray-usage-pill{flex:none;display:inline-flex;align-items:center;gap:4px;padding:4px 9px;border-radius:999px;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;background:color-mix(in srgb,var(--accent-btn) 12%,var(--card2));color:var(--accent-ink);border:1px solid color-mix(in srgb,var(--accent-btn) 24%,var(--line))}
+.xray-usage-pill[data-level="warn"]{background:color-mix(in srgb,#d97706 16%,var(--card2));color:#b45309;border-color:color-mix(in srgb,#d97706 34%,var(--line))}
+.xray-usage-pill[data-level="error"]{background:color-mix(in srgb,#dc2626 16%,var(--card2));color:#b91c1c;border-color:color-mix(in srgb,#dc2626 36%,var(--line))}
+[data-theme="dark"] .xray-usage-pill[data-level="warn"]{color:#fbbf24}
+[data-theme="dark"] .xray-usage-pill[data-level="error"]{color:#f87171}
+
+/* 6-bucket stacked proportional bar */
+.xray-bar{display:flex;width:100%;height:12px;border-radius:999px;overflow:hidden;background:var(--card2);border:1px solid var(--line);gap:1px}
+.xray-seg{height:100%;min-width:3px;transition:width .24s ease}
+.xray-seg[data-tone="indigo"],.xray-dot[data-tone="indigo"]{background:#6366f1}
+.xray-seg[data-tone="slate"],.xray-dot[data-tone="slate"]{background:#64748b}
+.xray-seg[data-tone="emerald"],.xray-dot[data-tone="emerald"]{background:#10b981}
+.xray-seg[data-tone="accent"],.xray-dot[data-tone="accent"]{background:var(--accent-btn,#e27c98)}
+.xray-seg[data-tone="amber"],.xray-dot[data-tone="amber"]{background:#f59e0b}
+.xray-seg[data-tone="rose"],.xray-dot[data-tone="rose"]{background:#f43f5e}
+
+.xray-legend{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.xray-chip{display:flex;flex-direction:column;align-items:stretch;gap:4px;min-height:48px;padding:7px 9px;border-radius:11px;border:1px solid var(--line);background:var(--card2);color:var(--ink);font:600 11.5px/1.2 inherit;cursor:pointer;text-align:left;transition:border-color .15s ease,background .15s ease}
+.xray-chip[aria-pressed="true"]{border-color:color-mix(in srgb,var(--accent-btn) 45%,var(--line));background:color-mix(in srgb,var(--accent-btn) 11%,var(--card))}
+.xray-chip-left{display:flex;align-items:center;gap:5px;min-width:0}
+.xray-chip-left span:last-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.xray-dot{width:8px;height:8px;border-radius:50%;flex:none}
+.xray-chip-sub{display:flex;align-items:baseline;justify-content:space-between;gap:4px;padding-left:13px;min-width:0}
+.xray-chip-val{font-size:11px;font-weight:700;color:var(--ink);font-variant-numeric:tabular-nums;opacity:.84;white-space:nowrap}
+.xray-chip-pct{flex:none;font-size:10.5px;font-weight:700;color:var(--ink2);font-variant-numeric:tabular-nums}
+
+/* Findings strip */
+.xray-findings{display:flex;flex-direction:column;gap:6px}
+.xray-finding{display:flex;align-items:flex-start;gap:8px;padding:10px 12px;border-radius:16px;background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow)}
+.xray-finding[data-level="warn"]{border-color:color-mix(in srgb,#d97706 38%,var(--line));background:color-mix(in srgb,#d97706 7%,var(--card))}
+.xray-finding[data-level="error"]{border-color:color-mix(in srgb,#dc2626 42%,var(--line));background:color-mix(in srgb,#dc2626 8%,var(--card))}
+.xray-finding[data-level="ok"]{border-color:color-mix(in srgb,#10b981 36%,var(--line));background:color-mix(in srgb,#10b981 6%,var(--card))}
+.xray-finding-ico{width:18px;height:18px;flex:none;display:grid;place-items:center;margin-top:1px;color:var(--accent-ink)}
+.xray-finding[data-level="warn"] .xray-finding-ico{color:#d97706}
+.xray-finding[data-level="error"] .xray-finding-ico{color:#dc2626}
+.xray-finding[data-level="ok"] .xray-finding-ico{color:#10b981}
+.xray-finding-ico svg{width:15px;height:15px}
+.xray-finding-body{min-width:0;display:flex;flex-direction:column;gap:2px}
+.xray-finding-body strong{font-size:12.5px;font-weight:700;color:var(--ink);line-height:1.35}
+.xray-finding-body small{font-size:11.5px;color:var(--ink2);line-height:1.45;overflow-wrap:anywhere}
+
+/* Sections & collapsible rows (aligned with phone.css native details/code-preview) */
+.xray-sec-title{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;font-weight:800;color:var(--ink2);padding:2px 4px 0}
+.xray-list{display:flex;flex-direction:column;gap:8px}
+.xray-row{margin:0;padding:0 14px;border-radius:20px;border:1px solid var(--line);background:var(--card);box-shadow:var(--shadow)}
+.xray-row > summary{list-style:none;display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:48px;padding:10px 0;font-size:inherit;font-weight:inherit;cursor:pointer;user-select:none}
+.xray-row > summary::-webkit-details-marker{display:none}
+.xray-row > summary:after{margin-left:2px;flex-shrink:0}
+.xray-floor-row{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:48px;padding:10px 14px;border-radius:20px;border:1px solid var(--line);background:var(--card);box-shadow:var(--shadow)}
+.xray-row-head{display:flex;flex-direction:column;gap:3px;min-width:0;flex:1}
+.xray-row-head strong{font-size:13.5px;font-weight:800;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.xray-row-meta{display:flex;align-items:center;gap:5px;flex-wrap:wrap;font-size:11px;color:var(--ink2)}
+.xray-row-right{flex:none;display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;color:var(--ink2);font-variant-numeric:tabular-nums}
+.xray-badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;font-size:10.5px;font-weight:700;background:var(--card2);color:var(--ink2);border:1px solid var(--line)}
+.xray-badge.accent{background:color-mix(in srgb,var(--accent-btn) 12%,var(--card2));color:var(--accent-ink);border-color:color-mix(in srgb,var(--accent-btn) 24%,var(--line))}
+.xray-row-body{padding:0 0 12px}
+.xray-code-box{position:relative;border-radius:14px;background:var(--card2);border:1px solid var(--line);overflow:hidden}
+.xray-copy-btn{position:absolute;top:6px;right:6px;z-index:2;width:30px;height:30px;padding:0;border-radius:10px;border:1px solid var(--line);background:color-mix(in srgb,var(--card) 88%,transparent);color:var(--ink2);display:grid;place-items:center;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,.06);transition:color .15s ease,border-color .15s ease,transform .12s ease}
+.xray-copy-btn:hover,.xray-copy-btn:focus-visible{color:var(--accent-ink);border-color:color-mix(in srgb,var(--accent-btn) 42%,var(--line))}
+.xray-copy-btn:active{transform:scale(.93)}
+.xray-copy-btn svg{width:14px;height:14px}
+.xray-pre{margin:0;padding:11px 40px 11px 12px;background:transparent;color:var(--ink);font:12px/1.65 "JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;user-select:text;-webkit-user-select:text}
+
+/* Raw messages filter toolbar */
+.xray-raw-tools{display:flex;flex-direction:column;gap:8px}
+.xray-filter-pills{display:flex;gap:6px;flex-wrap:wrap}
+.xray-filter-pill{min-height:32px;padding:4px 10px;border-radius:999px;border:1px solid var(--line);background:var(--card2);color:var(--ink2);font:600 11.5px/1 inherit;cursor:pointer}
+.xray-filter-pill[aria-pressed="true"]{background:color-mix(in srgb,var(--accent-btn) 14%,var(--card));border-color:color-mix(in srgb,var(--accent-btn) 42%,var(--line));color:var(--accent-ink)}
+.xray-empty{margin:0;padding:12px;border-radius:12px;background:var(--card2);color:var(--ink2);font-size:12px;line-height:1.5;text-align:center}
+
+@media (max-width:340px){
+  .xray-hero{padding:11px 12px}
+  .xray-hero-total strong{font-size:16px}
+  .xray-legend{grid-template-columns:1fr}
+  .xray-chip{flex-direction:row;align-items:center;justify-content:space-between;min-height:38px;padding:6px 10px}
+  .xray-chip-sub{padding-left:0;gap:6px;flex:none}
+  .xray-row{padding:0 11px}
+  .xray-floor-row{padding:9px 11px}
+}
+@media (prefers-reduced-motion:reduce){
+  .xray-seg,.xray-chip,.xray-copy-btn{transition:none}
+}

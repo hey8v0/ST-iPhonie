@@ -16,6 +16,7 @@ import {themeEditor} from './theme-editor.js';
 import {photoCleanup} from './photo-cleanup.js';
 import {menu} from './common.js';
 import {lockSliders} from './slider-lock.js';
+import {openContextXrayDialog} from './context-xray.js';
 
 const MARKS = {ok: '✓', warn: '!', error: '✕', info: '·'};
 // the 大游戏 whose saves a backup can hold, by the game's id
@@ -214,10 +215,23 @@ export function settingsApp(ctx) {
   // The self-check page: what core/diagnostics.js found, grouped, with the plain report to copy, save or send.
   function renderCheck() {
     const intro = '';
-    if (check.loading) { v.draw(heading('自检', help('自检会看插件、酒馆、浏览器、密钥和最近一条回复有没有问题。出问题时可以把报告复制给帮你的人，报告里没有密钥。'), 'Self-check') + '<div class="group pad"><p class="help-copy">正在检查……</p></div>' + intro); return; }
+    if (check.loading) { v.draw(heading('自检', help('自检会看插件、酒馆、浏览器、密钥、页面流畅度和最近一条回复有没有问题。出问题时可以把报告复制给帮你的人，报告里没有密钥。'), 'Self-check') + '<div class="group pad"><p class="help-copy">正在检查……</p></div>' + intro); return; }
     const {sections, counts, text} = check.report, level = counts.error ? 'error' : counts.warn ? 'warn' : 'ok';
-    v.draw(heading('自检', help('自检会看插件、酒馆、浏览器、密钥和最近一条回复有没有问题。出问题时可以把报告复制给帮你的人，报告里没有密钥。'), 'Self-check')
+    const pf = check.facts?.perf;
+    const perfStrip = pf ? `<section class="set-perf-card" data-grade="${esc(pf.grade || 'smooth')}" aria-label="卡顿体检">
+      <div class="set-perf-head"><strong>卡顿体检 · ${esc(pf.gradeLabel || '流畅')}</strong><small>${pf.lazyPending > 0 ? `视口懒加载已暂缓 ${pf.lazyPending} 层` : '主线程实时检测'}</small></div>
+      <div class="set-perf-grid">
+        <div class="set-perf-cell"><small>渲染楼层</small><b>${pf.renderedFloors}/${pf.totalFloors}</b></div>
+        <div class="set-perf-cell"><small>聊天 DOM</small><b>${(pf.domNodes || 0).toLocaleString()}</b></div>
+        <div class="set-perf-cell"><small>前端内嵌</small><b>${Math.max(pf.iframes || 0, pf.thRenders || 0)} 处</b></div>
+        <div class="set-perf-cell"><small>最长卡顿</small><b>${pf.worstLongTaskMs ? `${pf.worstLongTaskMs} ms` : '无明显阻塞'}</b></div>
+      </div>
+    </section>` : '';
+    const xrayRow = api.inspectContextXray ? `<div class="group"><button type="button" class="list-row" data-action="open-context-xray"><span class="set-ico" aria-hidden="true">${icon('eye')}</span><span><strong>提示词检查器</strong><small>查看上一轮世界书命中、各模块占比与原文</small></span>${icon('next')}</button></div>` : '';
+    v.draw(heading('自检', help('自检会看插件、酒馆、浏览器、密钥、页面流畅度和最近一条回复有没有问题。出问题时可以把报告复制给帮你的人，报告里没有密钥。'), 'Self-check')
       + `<div class="check-summary" data-level="${level}"><strong>${counts.error ? `发现 ${counts.error} 个问题` : counts.warn ? `有 ${counts.warn} 条提醒` : '一切正常'}</strong><small>问题 ${counts.error} · 提醒 ${counts.warn} · 正常 ${counts.ok}</small></div>`
+      + perfStrip
+      + xrayRow
       + sections.map(s => groupTitle(s.title) + `<div class="group pad">${s.items.map(i => `<div class="check-row" data-level="${i.level}"><span class="check-mark" aria-hidden="true">${MARKS[i.level]}</span><div><strong>${esc(i.label)}</strong>${i.detail ? `<small>${esc(i.detail)}</small>` : ''}${checkActionFor(i)}</div></div>`).join('')}</div>`).join('')
       + `<div class="actions">${btn('copy-report', icon('copy') + '复制报告', 'primary')}${btn('save-report', icon('download') + '下载报告', 'secondary')}</div>`
       + `<div class="actions">${btn('run-check', icon('refresh') + '再查一次', 'secondary')}</div>`
@@ -493,7 +507,7 @@ export function settingsApp(ctx) {
   async function runCheck() {
     check = {loading: true};
     await render();
-    try { const facts = await api.diagnose(); if (check) check = {report: buildReport(facts)}; }
+    try { const facts = await api.diagnose(); if (check) check = {facts, report: buildReport(facts)}; }
     catch (error) { check = null; await render(); throw error; }
     await render();
   }
@@ -842,6 +856,7 @@ export function settingsApp(ctx) {
       case 'save-appearance': await v.busy(el, async () => { const {theme, themeHue, wallSide, ...look} = appearance; await api.savePhone(look); appearance = null; await render(); ctx.notify('外观已应用'); }); break;
       case 'storage': storage = true; await render(); break;
       case 'self-check': case 'run-check': await runCheck(); break;
+      case 'open-context-xray': openContextXrayDialog(ctx); break;
       case 'check-go': {
         const target = el.dataset.target;
         if (target === 'storage') { check = null; storage = true; await render(); }

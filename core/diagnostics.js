@@ -52,6 +52,22 @@ export function buildReport(f) {
     add('当前聊天与存档隔离', chatItems);
   }
 
+  const pf = f.perf;
+  if (pf && typeof pf === 'object') {
+    const perfItems = [
+      item(
+        pf.grade === 'heavy' ? 'warn' : 'ok',
+        `页面流畅度评估：${pf.gradeLabel || (pf.grade === 'heavy' ? '负载偏重' : pf.grade === 'moderate' ? '轻微负载' : '流畅')}`,
+        `已渲染 ${pf.renderedFloors || 0} 层 / 共 ${pf.totalFloors || 0} 楼 · 聊天区 DOM ${(pf.domNodes || 0).toLocaleString()} 个${pf.iframes || pf.thRenders ? ` · 前端内嵌 ${Math.max(pf.iframes || 0, pf.thRenders || 0)} 处` : ''}${pf.worstLongTaskMs ? ` · 最长主线程阻塞 ${pf.worstLongTaskMs} ms` : ''}`,
+      ),
+      ...(pf.lazyPending > 0
+        ? [item('ok', `视口懒加载已生效（屏幕外暂缓 ${pf.lazyPending} 层）`, '滚到对应楼层时才会按需装饰声波与图片，避免千楼存档一次性卡顿。')]
+        : []),
+      ...(Array.isArray(pf.bottlenecks) ? pf.bottlenecks.map(b => item(b.level || 'info', b.label, b.detail)) : []),
+    ];
+    add('性能与卡顿体检', perfItems);
+  }
+
   const b = f.browser || {};
   const storage = b.storage?.quota ? b.storage.usage / b.storage.quota : null;
   add('浏览器', [

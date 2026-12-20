@@ -215,11 +215,37 @@ export function parseProseStatusBlock(text) {
   return found ? out : null;
 }
 
+const mvuExtractCache = new WeakMap();
+
 /** Extracts latest + previous variable snapshots from a SillyTavern chat array & chat_metadata. */
 export function extractMvuFromChat(chat = [], chatMetadata = null) {
   const list = Array.isArray(chat) ? chat : [];
+  const len = list.length;
+  const last0 = len > 0 ? list[len - 1] : null;
+  const last1 = len > 1 ? list[len - 2] : null;
+  const last2 = len > 2 ? list[len - 3] : null;
+  const metaVarsRef = isPlainObject(chatMetadata) ? (chatMetadata.variables || chatMetadata.stat_data || null) : null;
+  if (len >= 60) {
+    const cached = mvuExtractCache.get(list);
+    if (
+      cached
+      && cached.len === len
+      && cached.first === list[0]
+      && cached.last0 === last0
+      && cached.last1 === last1
+      && cached.last2 === last2
+      && cached.last0Mes === (last0?.mes || '')
+      && cached.last1Mes === (last1?.mes || '')
+      && cached.last0Vars === (last0?.variables || null)
+      && cached.last1Vars === (last1?.variables || null)
+      && cached.metaVarsRef === metaVarsRef
+      && (cached.floor < 0 || list[cached.floor]?.variables === cached.floorVarsRef)
+    ) {
+      return cached.result;
+    }
+  }
   let current = null, previous = null, floor = -1, prevFloor = -1, source = '';
-  for (let i = list.length - 1; i >= 0; i--) {
+  for (let i = len - 1; i >= 0; i--) {
     const data = messageVariablesAt(list[i]);
     if (!data) continue;
     if (!current) {
@@ -236,12 +262,12 @@ export function extractMvuFromChat(chat = [], chatMetadata = null) {
     const metaVars = pickStatData(chatMetadata.variables) || pickStatData(chatMetadata.stat_data);
     if (metaVars) {
       current = metaVars;
-      floor = Math.max(0, list.length - 1);
+      floor = Math.max(0, len - 1);
       source = 'mvu';
     }
   }
   if (!current) {
-    for (let i = list.length - 1, scanned = 0; i >= 0 && scanned < 40; i--) {
+    for (let i = len - 1, scanned = 0; i >= 0 && scanned < 40; i--) {
       const m = list[i];
       if (!m || m.is_user || m.is_system) continue;
       scanned++;
@@ -258,7 +284,25 @@ export function extractMvuFromChat(chat = [], chatMetadata = null) {
       }
     }
   }
-  return { current, previous, floor, prevFloor, source };
+  const result = { current, previous, floor, prevFloor, source };
+  if (len >= 60) {
+    mvuExtractCache.set(list, {
+      len,
+      first: list[0],
+      last0,
+      last1,
+      last2,
+      last0Mes: last0?.mes || '',
+      last1Mes: last1?.mes || '',
+      last0Vars: last0?.variables || null,
+      last1Vars: last1?.variables || null,
+      metaVarsRef,
+      floor,
+      floorVarsRef: floor >= 0 ? (list[floor]?.variables || null) : null,
+      result,
+    });
+  }
+  return result;
 }
 
 function flattenLeaves(obj, prefix = '', out = new Map(), depth = 0) {

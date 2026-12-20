@@ -86,6 +86,7 @@ import { createGlobalSettingsService } from './core/story/core/global-settings-s
 import { createChatStateService } from './core/story/core/chat-state-service.js';
 import { createDefaultConfiguration } from './core/story/config/defaults.js';
 import { roughTokens } from './core/ledger.js';
+import { buildContextXray } from './core/context-xray.js';
 
 export const STORY_STORAGE_KEY = 'bakemonoMemory';
 export const STORY_INJECTION_KEY = 'bakemono_memory';
@@ -4395,7 +4396,31 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     };
   }
 
-  function inspectPrompt() {
+  function getXraySources() {
+    if (isConflicted() || !isActivated() || !chatGate.isReady()) {
+      return {
+        storyActivated: false,
+        storySources: null,
+        sendTrim: null,
+        maxContext: hostContextTokens(),
+        capturedLastPrompt,
+      };
+    }
+    const state = ensureState();
+    let storySources = null;
+    try { storySources = overviewTokenManifest.getOverviewInjectionSources(state); } catch {}
+    let trimInfo = null;
+    try { trimInfo = sendTrim.estimate(state, getChat()); } catch {}
+    return {
+      storyActivated: true,
+      storySources,
+      sendTrim: trimInfo,
+      maxContext: hostContextTokens(),
+      capturedLastPrompt,
+    };
+  }
+
+  function inspectPrompt(extra = {}) {
     const state = requireActive();
     const sources = overviewTokenManifest.getOverviewInjectionSources(state);
     const items = [
@@ -4411,9 +4436,10 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       chars: item.text.length,
     }));
 
-    const rawPrompts = getCtx()?.itemizedPrompts;
+    const ctx = getCtx();
+    const rawPrompts = ctx?.itemizedPrompts;
     const lastEntry = Array.isArray(rawPrompts) && rawPrompts.length ? rawPrompts.at(-1) : null;
-    const raw = capturedLastPrompt?.raw ?? lastEntry?.rawPrompt ?? lastEntry?.prompt ?? lastEntry?.messages ?? null;
+    const raw = extra.rawPrompt ?? capturedLastPrompt?.raw ?? lastEntry?.rawPrompt ?? lastEntry?.prompt ?? lastEntry?.messages ?? null;
     let lastMessages = [];
     if (raw) {
       if (Array.isArray(raw)) {
@@ -4440,12 +4466,31 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
     const totalInjectedTokens = items.reduce((sum, i) => sum + i.tokens, 0);
     const totalLastTokens = lastMessages.reduce((sum, m) => sum + m.tokens, 0);
+    let trimInfo = null;
+    try { trimInfo = sendTrim.estimate(state, getChat()); } catch {}
+    const ch = ctx?.characters?.[ctx?.characterId] || null;
+    const xray = buildContextXray({
+      rawPrompt: raw,
+      capturedAt: extra.capturedAt || capturedLastPrompt?.at || 0,
+      model: extra.model || '',
+      maxContext: extra.maxContext || hostContextTokens(),
+      worldInfoEntries: extra.worldInfoEntries || [],
+      storyActivated: true,
+      storySources: sources,
+      sendTrim: trimInfo,
+      phonePrompts: extra.phonePrompts || [],
+      chat: getChat(),
+      characterName: String(ch?.name || ctx?.name2 || ''),
+      characterDescription: String(ch?.description || ch?.data?.description || ''),
+      userName: String(ctx?.name1 || ''),
+    });
     return {
       injected: items,
       totalInjectedTokens,
       lastMessages,
       totalLastTokens,
       hasLastPrompt: lastMessages.length > 0,
+      xray,
     };
   }
 
@@ -5716,6 +5761,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     importLegacyFacts,
     vectorIndex,
     vectorSearch,
+    getXraySources,
     inspectPrompt,
     getFloorExcerpt,
     scrollToFloor,

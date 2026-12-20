@@ -54,12 +54,25 @@
 .view[data-app=settings] .check-row > div{flex:1;min-width:0}
 .set-check-fix{margin-top:6px;min-height:30px;padding:4px 10px;font-size:12px}
 
+/* Lag-checkup summary card inside 自检 */
+.set-perf-card{display:flex;flex-direction:column;gap:8px;margin:0 0 12px;padding:11px 12px;border-radius:16px;background:var(--card);border:1px solid var(--line);box-shadow:var(--shadow)}
+.set-perf-card[data-grade="heavy"]{border-color:color-mix(in srgb,#d97706 42%,var(--line));background:color-mix(in srgb,#d97706 6%,var(--card))}
+.set-perf-card[data-grade="smooth"]{border-color:color-mix(in srgb,#10b981 30%,var(--line))}
+.set-perf-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.set-perf-head strong{font-size:13px;font-weight:800;color:var(--ink)}
+.set-perf-head small{font-size:11px;color:var(--ink2)}
+.set-perf-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.set-perf-cell{display:flex;flex-direction:column;gap:2px;padding:7px 9px;border-radius:11px;background:var(--card2);border:1px solid var(--line);min-width:0}
+.set-perf-cell small{font-size:10.5px;color:var(--ink2)}
+.set-perf-cell b{font-size:12.5px;font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
 @media (max-width:340px){
   .set-hero{padding:10px 11px;gap:8px}
   .set-bento{gap:7px}
   .set-tile{padding:10px;min-height:88px}
   .set-tile-body strong{font-size:13px}
   .set-sync-card{padding:11px 12px}
+  .set-perf-card{padding:10px}
 }
 @media (prefers-reduced-motion:reduce){
   .set-check-pill,.set-tile{transition:none}

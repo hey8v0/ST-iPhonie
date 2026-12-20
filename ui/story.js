@@ -4,6 +4,7 @@ import { icon } from './icons.js';
 import { buildPlaceTree, resolvePlaceHierarchy } from '../core/story/facts/model.js';
 import { buildSummaryTree, getSummaryLevelMeta, isActiveSummary } from '../core/story/summary/levels.js';
 import { parseExternalMemoryInput } from '../core/story/features/external-memory-import.js';
+import { openContextXrayDialog } from './context-xray.js';
 
 const KIND_ICON = {
   person: 'person',
@@ -1135,65 +1136,7 @@ export function storyApp(ctx) {
 
   function openPromptInspector() {
     const data = ctx.api.storyInspectPrompt();
-    let keyword = '';
-    const renderBody = () => {
-      const q = keyword.trim().toLowerCase();
-      const injected = (data.injected || []).filter(item => !q || `${item.label} ${item.text}`.toLowerCase().includes(q));
-      const messages = (data.lastMessages || []).filter(item => !q || `${item.role} ${item.text}`.toLowerCase().includes(q));
-      return `<div class="story-sheet-stack">
-        <div class="story-search-row">
-          <input type="search" class="search" data-inspector-search aria-label="搜索提示词" placeholder="在提示词里查找关键词…" value="${esc(keyword)}">
-        </div>
-        <div class="story-scene-box">
-          <div><strong>本插件预计注入</strong>：约 ${(data.totalInjectedTokens || 0).toLocaleString()} tokens（${(data.injected || []).length} 段）</div>
-          ${data.hasLastPrompt ? `<div><strong>酒馆上一轮总上下文</strong>：约 ${(data.totalLastTokens || 0).toLocaleString()} tokens（${(data.lastMessages || []).length} 段）</div>` : '<div>还没有捕获到酒馆上一轮完整提示词，发一条新消息后即可查看。</div>'}
-        </div>
-        ${injected.length ? `${groupTitle('本插件组装的注入段')}${injected.map((item, idx) => `<div class="story-prompt-item is-story">
-          <div class="story-prompt-head">
-            <span class="story-prompt-head-left"><span class="story-pill accent">${esc(item.label)}</span><span>≈ ${item.tokens} tok</span></span>
-            <button type="button" class="story-prompt-copy" data-copy-prompt="inj:${idx}">复制</button>
-          </div>
-          <pre class="story-prompt-text">${esc(item.text)}</pre>
-        </div>`).join('')}` : ''}
-        ${messages.length ? `${groupTitle('酒馆上一轮发送明细')}${messages.map((m, idx) => `<div class="story-prompt-item${m.fromStory ? ' is-story' : ''}">
-          <div class="story-prompt-head">
-            <span class="story-prompt-head-left"><span>#${m.index + 1} · ${esc(m.role)}</span>${m.fromStory ? '<span class="story-pill accent">含剧情记忆</span>' : ''}<span>≈ ${m.tokens} tok</span></span>
-            <button type="button" class="story-prompt-copy" data-copy-prompt="msg:${idx}">复制</button>
-          </div>
-          <pre class="story-prompt-text">${esc(m.text)}</pre>
-        </div>`).join('')}` : ''}
-      </div>`;
-    };
-    const d = openSheet('提示词检查器', renderBody(), [
-      { label: '复制注入全文', style: 'primary', onClick: async () => {
-        const all = (data.injected || []).map(i => `【${i.label}】\n${i.text}`).join('\n\n');
-        await copyText(ctx.win, all || '（暂无注入内容）');
-        ctx.notify('已复制本插件注入内容');
-      } },
-      { label: '关闭', style: 'secondary', onClick: sheet => sheet.close() },
-    ]);
-    d.body.addEventListener('input', e => {
-      if (e.target.matches('[data-inspector-search]')) {
-        keyword = e.target.value;
-        d.setContent(renderBody());
-        const box = d.body.querySelector('[data-inspector-search]');
-        if (box) { box.focus(); box.setSelectionRange(keyword.length, keyword.length); }
-      }
-    });
-    d.body.addEventListener('click', async e => {
-      const copyBtn = e.target.closest('[data-copy-prompt]');
-      if (!copyBtn) return;
-      const [part, idxStr] = copyBtn.dataset.copyPrompt.split(':');
-      const q = keyword.trim().toLowerCase();
-      const list = part === 'inj'
-        ? (data.injected || []).filter(item => !q || `${item.label} ${item.text}`.toLowerCase().includes(q))
-        : (data.lastMessages || []).filter(item => !q || `${item.role} ${item.text}`.toLowerCase().includes(q));
-      const picked = list[Number(idxStr)];
-      if (picked?.text) {
-        await copyText(ctx.win, picked.text);
-        ctx.notify('已复制该段内容');
-      }
-    });
+    openContextXrayDialog(ctx, { initialData: data });
   }
 
   function openGenerationDialog(kind = 'stage') {
@@ -2537,7 +2480,7 @@ export function storyApp(ctx) {
       { key: 'import-external', icon: 'import', label: '导入外部记忆', note: '粘贴别的记忆库/世界书/表格，0 API 入库' },
       { key: 'carry-over', icon: 'branch', label: '带着记忆开启新窗口 / 跨卡', note: '本卡重开新窗，或打包带去其他角色卡' },
       { key: 'settings', icon: 'sliders', label: '模式与设置', note: '配置预设、模型拉取与全聊天通用设置' },
-      { key: 'inspector', icon: 'eye', label: '查看上一轮提示词', note: '核对发给模型的记忆注入' },
+      { key: 'inspector', icon: 'eye', label: '提示词检查器', note: '核对世界书命中、各模块占比与上一轮原文' },
       { key: 'archive', icon: 'layers', label: '发送精简与楼层收纳', note: '省 token 与隐藏已总结楼层' },
       { key: 'disable', icon: 'stop', label: '在当前聊天停用', note: '保留数据但停止注入与后台任务', danger: true },
     ];
