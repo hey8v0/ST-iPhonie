@@ -909,10 +909,17 @@ export function musicApp(ctx) {
         try {
           const {songs: got} = await api.groupSongs(g.source, 'playlist', g.id);
           if (!got.length) throw Error(`「${g.name}」里没读到歌`);
-          const list = await api.savePlaylist({name: g.name});
+          const cleanName = String(g.name || '').trim().slice(0, 40);
+          const existing = (await api.listPlaylists()).find(p => p.name === cleanName);
+          const list = existing || await api.savePlaylist({name: g.name});
           const {kept} = await api.addSongsTo(list.id, got.map(s => ({title: s.title, artist: s.artist, source: s.source, songId: s.id})));
           a.done.add(i);
-          ctx.notify(`「${g.name}」导入了 ${kept} 首，在「歌单」里`);
+          const partial = g.count > 0 && got.length < g.count ? `（后端返回 ${got.length}/${g.count} 首）` : '';
+          if (existing) {
+            ctx.notify(kept ? `「${g.name}」已补充导入 ${kept} 首，在「歌单」里${partial}` : `「${g.name}」已是最新（共 ${existing.songs.length} 首）${partial}`);
+          } else {
+            ctx.notify(`「${g.name}」导入了 ${kept} 首，在「歌单」里${partial}`);
+          }
         } catch (error) { ctx.notify(error.message, {error: true}); }
         a.importing = undefined;
         if (!v.disposed && mode === 'source') renderSource();

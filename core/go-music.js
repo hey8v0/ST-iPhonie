@@ -25,7 +25,7 @@ export function goLoginMethods(ways) {
 export const GO_QR_NAMES = Object.freeze({soda:'按音源提示扫描', netease: '用网易云音乐扫', qq: '用 QQ 扫', qq_wx: '用微信扫', kugou: '用酷狗音乐扫', bilibili: '用哔哩哔哩扫'});
 /** The platforms whose own playlists (我喜欢, made, kept) the backend reads once logged in. */
 export const GO_ACCOUNT_LISTS = Object.freeze(['qq', 'netease', 'kugou']);
-export const GO_LIMITS = Object.freeze({songs: 1000, lists: 200});
+export const GO_LIMITS = Object.freeze({songs: 5000, lists: 200});
 export const isGoMusic = source => source?.kind === GO_MUSIC;
 
 const clip = (value, max) => String(value ?? '').slice(0, max);

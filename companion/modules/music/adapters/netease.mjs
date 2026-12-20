@@ -115,14 +115,79 @@ export function createNeteaseAdapter({ cookies, fetcher = globalThis.fetch }) {
     async playlistDetail(id) {
       const cleanId = String(id || '').replace(/\D+/g, '');
       if (!cleanId) return [];
-      const { json } = await fetchJson(`https://music.163.com/api/v6/playlist/detail?id=${cleanId}&n=200`, { headers: await headers() }, 10000, fetcher);
-      return (json?.playlist?.tracks || []).map(s => ({
+      const hdrs = await headers();
+      const { json } = await fetchJson(
+        `https://music.163.com/api/v6/playlist/detail?id=${cleanId}&n=1000`,
+        { headers: hdrs },
+        15000,
+        fetcher,
+      );
+      const mapTrack = s => ({
         id: String(s.id),
         name: String(s.name || ''),
         artist: joinArtists(s.ar || s.artists),
+        album: String(s.al?.name || s.album?.name || ''),
         duration: Math.round((Number(s.dt || s.duration || 0)) / 1000),
         source: 'netease',
-      }));
+        extra: { fee: Number(s.fee || 0) },
+      });
+      const initialTracks = Array.isArray(json?.playlist?.tracks) ? json.playlist.tracks : [];
+      const rawTrackIds = Array.isArray(json?.playlist?.trackIds) ? json.playlist.trackIds : [];
+      const MAX_TRACKS = 5000;
+      const orderedIds = [];
+      const seenIds = new Set();
+      for (const item of rawTrackIds) {
+        const tid = String(item?.id ?? '').replace(/\D+/g, '');
+        if (!tid || seenIds.has(tid)) continue;
+        seenIds.add(tid);
+        orderedIds.push(tid);
+        if (orderedIds.length >= MAX_TRACKS) break;
+      }
+      if (!orderedIds.length) {
+        return initialTracks.slice(0, MAX_TRACKS).map(mapTrack);
+      }
+
+      const byId = new Map();
+      for (const s of initialTracks) {
+        if (s?.id != null) byId.set(String(s.id), mapTrack(s));
+      }
+
+      // NetEase /api/v6/playlist/detail truncates playlist.tracks to 10-20 songs while returning every
+      // track ID in playlist.trackIds. Fetch the missing track details in batches via /api/v3/song/detail.
+      const missingIds = orderedIds.filter(tid => !byId.has(tid));
+      if (missingIds.length) {
+        const BATCH_SIZE = 350;
+        const chunks = [];
+        for (let i = 0; i < missingIds.length; i += BATCH_SIZE) {
+          chunks.push(missingIds.slice(i, i + BATCH_SIZE));
+        }
+        const fetchChunk = async chunk => {
+          const body = new URLSearchParams({
+            c: JSON.stringify(chunk.map(tid => ({ id: Number(tid) }))),
+          });
+          const send = () => fetchJson('https://music.163.com/api/v3/song/detail', {
+            method: 'POST',
+            headers: { ...hdrs, 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: body.toString(),
+          }, 15000, fetcher);
+          let detail = null;
+          try { ({ json: detail } = await send()); }
+          catch { try { ({ json: detail } = await send()); } catch { detail = null; } }
+          for (const s of detail?.songs || []) {
+            if (s?.id != null) byId.set(String(s.id), mapTrack(s));
+          }
+        };
+        const CONCURRENCY = 3;
+        let cursor = 0;
+        await Promise.all(Array.from({ length: Math.min(CONCURRENCY, chunks.length) }, async () => {
+          while (cursor < chunks.length) {
+            const next = chunks[cursor++];
+            await fetchChunk(next);
+          }
+        }));
+      }
+
+      return orderedIds.map(tid => byId.get(tid)).filter(Boolean);
     },
 
     async userPlaylists() {
