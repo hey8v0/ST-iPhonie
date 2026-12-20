@@ -161,7 +161,10 @@ export function createAppsHost({context, settings, backend, memory = null, notic
       const thread = currentDm(await backend.threads(), name);
       const history = thread ? (await backend.chats.get(thread.id)).messages.filter(m => m.kind !== 'system').slice(-20) : [];
       const story = await readStoryLines(ctx.chat, preset, user, settings().narration);
-      const remembered = memory ? await memory.aboutPeople([name]).catch(() => '') : '';
+      const remembered = [
+        memory ? await memory.aboutPeople([name]).catch(() => '') : '',
+        backend.lifeMemoryContext?.({audience: 'peek', members: [name]}) || '',
+      ].filter(Boolean).join('\n\n');
       let before = keep ? (await backend.apps.get(peekId(name, key))) || (key ? await backend.apps.get(peekId(name)) : null) : null;
       const routes = backend.seen?.routes || settings().routes;
       if (before?.ownerKey && before.ownerKey !== (roleStore(findRoute(routes, name)) || name)) before = null;

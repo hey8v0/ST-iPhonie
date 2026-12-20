@@ -220,6 +220,14 @@ class WardrobeMethods {
             return [...rows.filter(row => !oldIds.has(row.id)), ...(saved ? [saved] : [])];
         }));
         if (gone.length) this.noteGone('wardrobe', gone.map(row => row.id), Math.max(...gone.map(row => row.updatedAt || 0)));
+        if (saved && saved.text && from === 'phone' && !remove) {
+            if (owner === 'me') {
+                this.recordLifeEvent?.({ kind: 'outfit', scope: 'public', text: `在衣柜换上了新穿搭：${saved.text.slice(0, 42)}`, dedupKey: 'outfit:me' });
+            } else if (owner.startsWith('role:')) {
+                const who = owner.slice(5).trim();
+                if (who) this.recordLifeEvent?.({ kind: 'outfit', scope: 'direct', actors: [who], text: `在衣柜帮${who}搭配了新衣服：${saved.text.slice(0, 38)}`, dedupKey: `outfit:${who}` });
+            }
+        }
         return saved || null;
     }
     /** 脱下: no longer told anything about. */

@@ -227,7 +227,7 @@ export function createExtraSheets(h) {
     function paint() {
       if (!d.live) return;
       const s = api.getState(), c = s.chat, vt = voiceText();
-      const checks = {'cs-auto': c.autoReply === true, 'cs-pace': c.pace !== false, 'cs-reading': c.withCoReading === true, 'cs-default-avatars': c.defaultAvatars !== false};
+      const checks = {'cs-auto': c.autoReply === true, 'cs-pace': c.pace !== false, 'cs-reading': c.withCoReading === true, 'cs-life': c.withLifeMemory !== false, 'cs-default-avatars': c.defaultAvatars !== false};
       const items = [
         ['cs-voice', 'book', '语音消息', `${{translation: '显示译文', original: '显示原文', both: '原文和译文'}[vt.mode] || '显示译文'}${vt.auto ? ' · 自动转文字' : ''}`],
         ['cs-calls', 'phone', '来电', s.calls?.auto ? '角色会自己打来' : '角色不会自己打来'],
@@ -238,7 +238,7 @@ export function createExtraSheets(h) {
         ['cs-presets', 'edit', '聊天预设', '怎么回消息、朋友圈怎么发、电话里怎么说'],
       ];
       if (!switches) {
-        d.body.innerHTML = groupTitle('回复') + `<div class="group pad">${toggle('cs-auto', '自动回复', checks['cs-auto'], '打开后，你发完消息停下几秒，对方会自己回，不用点右下角的气泡；连着发好几条也行，你停下来才回。想马上让 TA 回，照样点气泡。每次回复是一次文字模型请求。')}${toggle('cs-pace', '逐条显示回复', checks['cs-pace'], '对方的消息像真人打字一样一条条出来；关掉就一次全显示。')}${toggle('cs-reading', '私聊参考共读对话', checks['cs-reading'], '开启后，角色回复私聊时，可以参考你们最近一起看书时聊过的内容。')}${toggle('cs-default-avatars', '默认通用头像', checks['cs-default-avatars'], '没有酒馆头像的群聊、配角、氛围群路人、论坛网友和查手机联系人，自动分配固定且尽量不重样的内置头像；关闭后恢复首字圆圈与成员拼图。')}</div>`
+        d.body.innerHTML = groupTitle('回复') + `<div class="group pad">${toggle('cs-auto', '自动回复', checks['cs-auto'], '打开后，你发完消息停下几秒，对方会自己回，不用点右下角的气泡；连着发好几条也行，你停下来才回。想马上让 TA 回，照样点气泡。每次回复是一次文字模型请求。')}${toggle('cs-pace', '逐条显示回复', checks['cs-pace'], '对方的消息像真人打字一样一条条出来；关掉就一次全显示。')}${toggle('cs-reading', '私聊参考共读对话', checks['cs-reading'], '开启后，角色回复私聊时，可以参考你们最近一起看书时聊过的内容。')}${toggle('cs-life', '跨 App 共同生活记忆', checks['cs-life'], '0 API 自动记住你们在手机里的共同生活（私聊下棋输赢、衣柜换装、书架共读、一起听歌看视频、日历邀约与小游戏新纪录），并严格遵守知情范围，只在聊天、通话、朋友圈和查手机里自然提起，不会串卡也不会泄密。')}${toggle('cs-default-avatars', '默认通用头像', checks['cs-default-avatars'], '没有酒馆头像的群聊、配角、氛围群路人、论坛网友和查手机联系人，自动分配固定且尽量不重样的内置头像；关闭后恢复首字圆圈与成员拼图。')}</div>`
           + groupTitle('更多') + '<div class="group">' + items.map(args => row(...args)).join('') + '</div>';
         switches = new Map(Array.from(d.body.querySelectorAll('input[data-field]'), el=>[el.dataset.field, el]));
         subtitles = new Map(Array.from(d.body.querySelectorAll('button[data-action]'), el=>[el.dataset.action, el.querySelector('small')]));
@@ -260,6 +260,7 @@ export function createExtraSheets(h) {
         if (key === 'cs-auto') api.saveChatOptions({autoReply: e.target.checked});
         if (key === 'cs-pace') setPace(e.target.checked);
         if (key === 'cs-reading') api.saveChatOptions({withCoReading: e.target.checked});
+        if (key === 'cs-life') api.saveChatOptions({withLifeMemory: e.target.checked});
         if (key === 'cs-default-avatars') api.saveChatOptions({defaultAvatars: e.target.checked});
       } catch (error) { ctx.notify(error.message, {error: true}); }
       paint();

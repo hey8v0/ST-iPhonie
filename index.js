@@ -49,7 +49,7 @@ let bedtimeHost = null, stopChatClock = null;
 import { createStoryHost } from './host-story.js';
 import { createJournalHost } from './host-journal.js';
 import { extractStoryTimeDetail, resolveStoryClock } from './core/story/facts/scene-frame.js';
-const RUNTIME_VERSION='1.1.47';
+const RUNTIME_VERSION='1.1.48';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
 let stopDiagnostics=null,storyWork=null,viewportDecorator=null,longTaskMonitor=null,cancelIdleCover=null,lastContextCapture=null;
 function cleanupPerfAndXray(){viewportDecorator?.dispose?.();viewportDecorator=null;longTaskMonitor?.dispose?.();longTaskMonitor=null;cancelIdleCover?.();cancelIdleCover=null;lastContextCapture=null;}

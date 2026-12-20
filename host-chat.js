@@ -367,11 +367,13 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
           try { shared = await sharedGroups(thread.members[0], user); } catch (error) { backend.reportDiagnostic?.('聊天 · 同群消息', error, 'warn'); }
         }
         const remembered = memory ? (await memory.contextFor(thread, {query}).catch(() => ({text: ''}))).text : '';
+        const lifeNote = !reading ? (backend.lifeMemoryContext?.({audience: 'chat', members: people.map(p => p.name)}) || '') : '';
+        const combinedMemory = [remembered, lifeNote].filter(Boolean).join('\n\n');
         const privateChats = thread.type === 'group' && promptOn(s.promptRules, 'knows') ? await memberChats(people, preset, query, user) : '';
         if (!nudge && !reading && !watch) {
           searchOutcome = await runCharacterWebSearch(ctx, thread, people, user, signal);
         }
-        const request = pics => buildChatRequest({exact: exact?.available ? exact.messages : [], prompts: settings().promptRules, preset, thread, members: people, story: recent, recentAfterChat, user, userPersona: userPersona(), voiceFormat, lore, forum, privateChats, groups: shared, memory: remembered, earlier: memory?.storyMemory() || '', images: !!backend.drawReady?.(), stickers: stickersFor(people.map(p => p.name)), nudge, cue, time: time || Date.now(), timeMode: timeSyncMode(settings()), storyTime: currentStoryTime(), statuses: statusesOf(people), peeked: peekedNow ? peekedNow.what || true : '', posts, outfit, pats: Object.fromEntries(people.map(p => [p.name, suffixOf(p.name)]).filter(([, s]) => s)), music: {share: s.music?.share !== false, listening: s.music?.share !== false ? backend.listening : null}, pictures: pics});
+        const request = pics => buildChatRequest({exact: exact?.available ? exact.messages : [], prompts: settings().promptRules, preset, thread, members: people, story: recent, recentAfterChat, user, userPersona: userPersona(), voiceFormat, lore, forum, privateChats, groups: shared, memory: combinedMemory, earlier: memory?.storyMemory() || '', images: !!backend.drawReady?.(), stickers: stickersFor(people.map(p => p.name)), nudge, cue, time: time || Date.now(), timeMode: timeSyncMode(settings()), storyTime: currentStoryTime(), statuses: statusesOf(people), peeked: peekedNow ? peekedNow.what || true : '', posts, outfit, pats: Object.fromEntries(people.map(p => [p.name, suffixOf(p.name)]).filter(([, s]) => s)), music: {share: s.music?.share !== false, listening: s.music?.share !== false ? backend.listening : null}, pictures: pics});
         let sharedReading = '';
         if (settings().chat.withCoReading === true && thread.type === 'dm' && !nudge && !reading && preset.history > 0) {
           const contact = backend.contacts().find(c => c.name === thread.members[0]);
@@ -465,6 +467,14 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     const items = parseChatReply(cleanTagged(result, preset.cleanTags), {members:people, user, voiceFormat:''});
     const texts = items.filter(item => item.kind === 'text' || item.kind === 'quote').map(item => item.text);
     if (!texts.length) throw Error('没有收到可显示的共读消息，可以重试');
+    const bookHit = /《([^》]{1,28})》/.exec(String(reading || ''));
+    backend.recordLifeEvent?.({
+      kind: 'bookshelf',
+      scope: 'direct',
+      actors: [companion],
+      text: bookHit ? `在书架和${companion}一起共读了《${bookHit[1]}》` : `在书架和${companion}一起共读讨论书页`,
+      dedupKey: `book:${companion}:${bookHit?.[1] || ''}`,
+    });
     return texts.join('\n');
   }
 
@@ -576,7 +586,11 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
         if (g.turn === item.from) {
           // A cell/move that is not valid or not legal: the engine picks a legal move for them instead.
           const applied = parsedMove || fallbackBoardMove(g, item.from);
-          if (applied) latest = await backend.chats.updateMessage(threadId, card.id, {game: {moves: [...g.moves, applied]}});
+          if (applied) {
+            const beforeBoard = latest;
+            latest = await backend.chats.updateMessage(threadId, card.id, {game: {moves: [...g.moves, applied]}});
+            backend.recordBoardFinishIfNew?.(beforeBoard, latest, card.id).catch?.(() => {});
+          }
         }
         if (worth(rest)) out.push({from: item.from, kind: 'text', text: rest});
         continue;
@@ -656,7 +670,11 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       const card = activeBoardMessage(latest.messages, {preferWaiting: true});
       if (card && card.game.turn === card.game.them) {
         const applied = fallbackBoardMove(card.game, card.game.them);
-        if (applied) latest = await backend.chats.updateMessage(threadId, card.id, {game: {moves: [...card.game.moves, applied]}});
+        if (applied) {
+          const beforeBoard = latest;
+          latest = await backend.chats.updateMessage(threadId, card.id, {game: {moves: [...card.game.moves, applied]}});
+          backend.recordBoardFinishIfNew?.(beforeBoard, latest, card.id).catch?.(() => {});
+        }
       }
     }
     // Their pictures are drawn the way 朋友圈's own are (onPosts).

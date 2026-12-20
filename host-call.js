@@ -194,9 +194,11 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
     if (journal?.chatContextFor) {
       try { journalNote = await journal.chatContextFor([c.name]); } catch { /* optional */ }
     }
+    const lifeNote = backend.lifeMemoryContext?.({audience: 'call', members: [c.name]}) || '';
+    const combinedJournal = [journalNote, lifeNote].filter(Boolean).join('\n\n');
     const timeMode = timeSyncMode(s);
     const storyTime = currentStoryTime() || c.storyTime || '';
-    const prompt = buildCallRequest({exact: exact?.available ? exact.messages : [], prompts: s.promptRules, preset, mode, contact: c.contact, lines: c.lines, history, story, recentAfterChat, journal: journalNote, user, userPersona: userPersona(),
+    const prompt = buildCallRequest({exact: exact?.available ? exact.messages : [], prompts: s.promptRules, preset, mode, contact: c.contact, lines: c.lines, history, story, recentAfterChat, journal: combinedJournal, user, userPersona: userPersona(),
       voiceFormat, voiceRules: c.voiced ? modelRules(s, [c.name]) : '', reason: c.reason, lore, memory: c.memory || '', earlier: exact?.available ? '' : (memory?.storyMemory() || ''), timeMode, storyTime});
     const text = cleanTagged(await backend.generateText(ctx, {use: 'call', prompt, trimNames: false}), preset.cleanTags);
     return parseCallReply(text, {name: c.name, user, voiceFormat, voiced: c.voiced});

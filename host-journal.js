@@ -473,6 +473,10 @@ export function createJournalHost({
       totalFloors: liveChat.length,
       spriteOf: name => vn?.bookSprite?.(name) || '',
     });
+    for (const ch of (view.characters || [])) {
+      const customPid = manualStore.itemPhotos?.[normItemKey(`char_${ch.name}`)] || '';
+      if (customPid) ch.customPhotoId = customPid;
+    }
 
     const cardObj = liveCtx?.characters?.[liveCtx?.characterId] || null;
     const cardText = [
@@ -908,6 +912,16 @@ export function createJournalHost({
       };
       const idx = cal.invites.findIndex(x => x.id === id);
       if (idx >= 0) cal.invites[idx] = entry; else cal.invites.unshift(entry);
+      const who = entry.direction === 'incoming' ? entry.from : entry.to;
+      if (who) {
+        backend?.recordLifeEvent?.({
+          kind: 'calendar',
+          scope: 'direct',
+          actors: [who],
+          text: `在手账日历与${who}定下了约定「${entry.title.slice(0, 36)}」`,
+          dedupKey: `invite:${id}`,
+        });
+      }
     });
   }
 

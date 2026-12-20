@@ -180,6 +180,14 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
       audioOnly: state.audioOnly,
       prompt: text,
     } : null;
+    if (backend.biliWatching?.title) {
+      backend.recordLifeEvent?.({
+        kind: 'bilibili',
+        scope: 'public',
+        text: `在 B 站一起看视频：《${String(backend.biliWatching.title).slice(0, 36)}》`,
+        dedupKey: `bili:${backend.biliWatching.bvid || backend.biliWatching.title}`,
+      });
+    }
     try {
       const ctx = context?.();
       if (ctx?.setExtensionPrompt) ctx.setExtensionPrompt(PROMPT_KEY, text, 1, 0, false, 0);

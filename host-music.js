@@ -134,7 +134,16 @@ export function createMusicHost({context, settings, backend, notice = () => {}, 
     index = Math.min(Math.max(0, at), queue.length - 1);
     shuffled = [index];
     if (which) from = which;
-    return start(queue[index]);
+    const picked = queue[index];
+    if (picked?.title && settings().music?.share !== false) {
+      backend.recordLifeEvent?.({
+        kind: 'music',
+        scope: 'public',
+        text: `在音乐里听《${String(picked.title).slice(0, 32)}》${picked.artist ? `（${String(picked.artist).slice(0, 18)}）` : ''}`,
+        dedupKey: `music:${picked.title}`,
+      });
+    }
+    return start(picked);
   }
   /** The songs of a kind of list as tracks: the 歌单 (all of it, or one the user made: 'playlist:…'), 正文点的歌, or
    *  both ('mixed', or 'playlist:…+heard'); each song once. */

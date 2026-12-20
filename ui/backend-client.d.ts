@@ -497,6 +497,8 @@ export interface ChatSettings { /** 表情包 */ stickers?: Sticker[]; presets: 
     wallet: Wallet;
     /** 逐条显示回复: an open chat shows a reply's messages one by one, after a typing bubble as long as each message. */
     pace: boolean;
+    /** 跨 App 共同生活记忆联动（默认开启，严格按知情范围与分区隔离）。 */
+    withLifeMemory?: boolean;
     /** 角色联网搜索设置 */
     webSearch?: WebSearchSettings; }
 /** 零钱 and its 明细 (newest first), decorations bought ('bubble:aurora'), the user's own shop gifts, gifts taken from characters. */
@@ -765,7 +767,7 @@ export type BackendEvent =
     | { type: 'draw'; revision: number; phase?: 'generating' | 'done' | 'error' | 'cancelled'; message?: string; subscription?: NovelAISubscription; queue?: DrawJob[]; /** Why the cloud queue could not be used, when it could not. */ cloud?: string }
     /** A chat changed; typing is set while a reply is being generated. threadId is null when a chat was created. */
     | { type: 'chat'; revision: number; threadId: string | null; reason?: 'read'; typing?: boolean; searchStatus?: string; bring?: boolean; friend?: boolean; request?: boolean; held?: boolean; incoming?: {from: string; text: string; kind: string; count: number} }
-    | { type: 'albums' | 'looks' | 'logs' | 'paint' | 'ledger' | 'wardrobe' | 'theater' | 'partition' | 'references' | 'journal'; revision: number }
+    | { type: 'albums' | 'looks' | 'logs' | 'paint' | 'ledger' | 'wardrobe' | 'theater' | 'partition' | 'references' | 'journal' | 'life-memory'; revision: number }
     | { type: 'forum' | 'peek'; revision: number; busy?: boolean }
     | { type: 'sounds'; revision: number; busy?: boolean; missing?: boolean }
     | { type: 'moments'; revision: number; busy?: boolean; drawn?: boolean; kind?: string }
@@ -1426,6 +1428,10 @@ export interface BackendFacade {
     deleteChatMessages(id: string, ids: string[]): Promise<ChatThread>;
     /** {state, openedBy} for a red packet or transfer, or {recall: true} to withdraw a message. */
     updateChatMessage(id: string, messageId: string, patch: { text?: string; translation?: string; state?: string; openedBy?: string; recall?: boolean; photoId?: string; imageTags?: string; imageVersions?: string[] }): Promise<ChatThread>;
+    recordLifeEvent(event: { kind?: string; scope?: 'direct' | 'public' | 'private'; actors?: string[]; text: string; dedupKey?: string }): Record<string, any> | null;
+    listLifeEvents(limit?: number): Array<Record<string, any>>;
+    clearLifeEvents(): boolean;
+    journalDrawRequest(options?: { target?: 'hero' | 'character' | 'item'; name?: string; appearance?: string; wear?: string; desc?: string; extra?: string; seed?: number }): Record<string, any>;
     markThreadRead: { (id: string, options: { upTo?: string | null; receiptOnly: true }): Promise<Pick<ChatThread, 'id' | 'unread'>>; (id: string, options?: { upTo?: string | null; receiptOnly?: false }): Promise<ChatThread>; };
     /** Plays a voice message through the normal player. */
     /** Plays one voice line, or several in a row (a voicemail). */

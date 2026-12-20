@@ -12,6 +12,7 @@ import { buildBondGraph } from '../core/journal/model.js';
 import { pickReplacement } from './replacement-album.js';
 import { objectURLs } from './object-urls.js';
 import { createJournalCalendarController } from './journal-calendar.js';
+import { openJournalDrawDialog } from './journal-draw.js';
 
 const PORTRAIT_KEY = 'st-iphonie-journal-portrait';
 const HERO_LOOKS_KEY = 'st-iphonie-journal-hero-looks';
@@ -211,7 +212,11 @@ export function journalApp(ctx) {
       ck ? looks.byChat[ck] : null,
       ...(looks.recent || []),
     ].filter(x => x?.kind === 'photo' && x.value).map(x => x.value);
-    const ids = [...new Set([...(snap?.items || []).map(it => it.photoId).filter(Boolean), ...heroPhotoIds])];
+    const ids = [...new Set([
+      ...(snap?.items || []).map(it => it.photoId).filter(Boolean),
+      ...(snap?.characters || []).map(c => c.customPhotoId).filter(Boolean),
+      ...heroPhotoIds,
+    ])];
     let changed = false;
     for (const pid of ids) {
       if (itemUrls.has(pid)) continue;
@@ -473,7 +478,9 @@ export function journalApp(ctx) {
 
   /* ---------- Shared Side-by-Side JRPG Character Stage (Left Sprite + Right Stats/Intro/Held Items) ---------- */
   function characterStageHTML(c, { isSubpage = false } = {}) {
-    const showSprite = portraitMode === 'sprite' && !!c.sprite;
+    const customCharUrl = c.customPhotoId ? (itemUrls.get(c.customPhotoId) || '') : '';
+    const effectiveSprite = customCharUrl || c.sprite;
+    const showSprite = portraitMode === 'sprite' && !!effectiveSprite;
     const heldItems = charItemsFor(c);
     const orderedKeys = ['处境', '目标', '认知', '态度', '性格', '偏好', '持有', '外貌', '备注', '手账备注'];
     const factEntries = [];
@@ -536,8 +543,9 @@ export function journalApp(ctx) {
     const stageCard = `<section class="jn-rpg-stage jn-bond-card${showSprite ? ' has-sprite' : ''}">${spark()}
       <div class="jn-rpg-left${showSprite ? ' jn-portrait' : ''}">
         ${STAGE_ORBIT_SVG}
+        <button type="button" class="jn-char-draw-tag" data-action="draw-char" data-name="${esc(c.name)}" aria-label="一键画 ${esc(c.name)} 立绘">${icon('paint')}<span>${showSprite ? '换立绘' : '画立绘'}</span></button>
         ${showSprite
-          ? `<button type="button" class="jn-standing-btn" data-action="preview-sprite" data-url="${esc(c.sprite)}" data-name="${esc(c.name)}" aria-label="放大查看 ${esc(c.name)} 立绘"><img src="${esc(c.sprite)}" alt="${esc(c.name)} 立绘" draggable="false"></button>`
+          ? `<button type="button" class="jn-standing-btn" data-action="preview-sprite" data-url="${esc(effectiveSprite)}" data-name="${esc(c.name)}" aria-label="放大查看 ${esc(c.name)} 立绘"><img src="${esc(effectiveSprite)}" alt="${esc(c.name)} 立绘" draggable="false"></button>`
           : `<div class="jn-standee-avatar">${avatar(c.name, c.engine || 'none', 72)}</div>`}
         <div class="jn-standing-plate">
           <div class="jn-standing-name"><strong>${esc(c.name)}</strong>${c.present ? '<i class="jn-present-dot" aria-label="当前在场"></i>' : ''}</div>
@@ -863,7 +871,7 @@ export function journalApp(ctx) {
       ${recentHTML}
       <div class="pick-list">
         <button type="button" class="list-row" data-hero-act="album">${icon('album')}<span><strong>从相册 / 设备选一张立绘</strong><small>支持图库、相簿或直接上传本地图片</small></span></button>
-        <button type="button" class="list-row" data-hero-act="draw">${icon('wand')}<span><strong>去绘图画一张主角立绘</strong><small>自动预填立绘提示词，画好后即可选用</small></span></button>
+        <button type="button" class="list-row" data-hero-act="draw">${icon('paint')}<span><strong>一键生成主角立绘</strong><small>V5 直出透明底，其余自动抠图并直接写回主角立绘</small></span></button>
         ${current.url ? `<button type="button" class="list-row" data-hero-act="preview">${icon('image')}<span><strong>放大查看当前立绘</strong><small>全屏欣赏当前展示的主角形象</small></span></button>` : ''}
         ${hasChatOverride ? `<button type="button" class="list-row" data-hero-act="clear-chat">${icon('refresh')}<span><strong>恢复跟随全局默认 / 视觉小说</strong><small>清除当前聊天的单独设定</small></span></button>` : ''}
         ${current.url ? `<button type="button" class="list-row" data-hero-act="use-avatar">${icon('person')}<span><strong>暂用圆形头像</strong><small>${scope === 'global' ? '清空全局默认立绘，改用头像' : '本聊天改用圆形头像显示'}</small></span></button>` : ''}
@@ -918,8 +926,22 @@ export function journalApp(ctx) {
         ctx.notify(scope === 'global' ? '已设为全局默认主角立绘' : '已设为本聊天主角立绘');
       } else if (act === 'draw') {
         d.close();
-        const prompt = `solo, upper body portrait, rpg character sprite, clean simple background, detailed face, ${heroName}`;
-        ctx.openDraw?.({ prompt });
+        const heroRoute = (api.getState?.()?.routes || []).find(r => r.name === heroName || (r.aliases || []).includes(heroName));
+        openJournalDrawDialog(ctx, {
+          target: 'hero',
+          name: heroName,
+          appearance: heroRoute?.appearance || '',
+          wear: snap?.hero?.wear || '',
+          onOpenFullDraw: prompt => ctx.openDraw?.({ prompt }),
+          onApply: async ({ blob }) => {
+            const added = await api.addPhoto?.({ name: `${heroName}-手账立绘.png`, blob });
+            const pid = added?.id || '';
+            if (!pid) throw Error('未能保存到相册');
+            applyHeroLook({ kind: 'photo', value: pid, label: `${heroName}立绘` }, scope);
+            api.recordLifeEvent?.({ kind: 'photo', scope: 'public', text: `在手账给自己画了一张新立绘`, dedupKey: `hero-draw:${heroName}` });
+            ctx.notify(scope === 'global' ? '已设为全局默认主角立绘（已加入相册保护）' : '已设为本聊天主角立绘（已加入相册保护）');
+          },
+        });
       } else if (act === 'preview') {
         d.close();
         ctx.dialog(`${heroName} · 主角立绘`, `<img class="jn-sprite-preview" src="${esc(current.url)}" alt="${esc(heroName)}">`);
@@ -939,7 +961,7 @@ export function journalApp(ctx) {
   function openItemArtMenu(name, desc, photoId) {
     const d = ctx.dialog(`「${name}」道具配图`, `<div class="pick-list">
       <button type="button" class="list-row" data-art="album">${icon('album')}<span><strong>从相册选一张图</strong><small>作为背包格子与检视台的专属图标</small></span></button>
-      <button type="button" class="list-row" data-art="draw">${icon('wand')}<span><strong>去绘图画一张 RPG 图标</strong><small>自动预填道具描述，画好后可从相册绑定</small></span></button>
+      <button type="button" class="list-row" data-art="draw">${icon('paint')}<span><strong>一键生成 RPG 道具图标</strong><small>V5 直出透明底，其余自动抠图并直接写回背包格子</small></span></button>
       ${photoId ? `<button type="button" class="list-row" data-art="clear">${icon('trash')}<span><strong>恢复默认纹章</strong><small>取消当前绑定的相册图片</small></span></button>` : ''}
     </div>`);
     d.body.addEventListener('click', async e => {
@@ -956,8 +978,22 @@ export function journalApp(ctx) {
         ctx.notify(`已为「${name}」绑定道具图标`);
         render();
       } else if (mode === 'draw') {
-        const prompt = `no humans, rpg item icon, game inventory prop, centered, clean background, ${name}${desc ? ', ' + desc : ''}`;
-        ctx.openDraw?.({ prompt });
+        openJournalDrawDialog(ctx, {
+          target: 'item',
+          name,
+          desc,
+          onOpenFullDraw: prompt => ctx.openDraw?.({ prompt }),
+          onApply: async ({ blob }) => {
+            const added = await api.addPhoto?.({ name: `手账道具-${name}.png`, blob });
+            const pid = added?.id || '';
+            if (!pid) throw Error('未能保存到相册');
+            snap = await api.journalSetItemPhoto?.(name, pid);
+            hydrateItemPhotos();
+            api.recordLifeEvent?.({ kind: 'photo', scope: 'public', text: `在手账给道具「${name.slice(0, 20)}」画了专属图标`, dedupKey: `item-draw:${name}` });
+            ctx.notify(`已为「${name}」应用透明底道具图标（已加入相册保护）`);
+            render();
+          },
+        });
       } else if (mode === 'clear') {
         snap = await api.journalSetItemPhoto?.(name, '');
         ctx.notify('已恢复默认纹章');
@@ -1109,6 +1145,40 @@ export function journalApp(ctx) {
       case 'bag-filter': bagFilter = el.dataset.value; render(); break;
       case 'pick-item': selectedItemId = el.dataset.id; render(); break;
       case 'item-art': openItemArtMenu(el.dataset.name, el.dataset.desc, el.dataset.photo); break;
+      case 'draw-char': {
+        const cname = el.dataset.name || '';
+        const ch = (snap?.characters || []).find(x => x.name === cname);
+        const route = (api.getState?.()?.routes || []).find(r => r.name === cname || (r.aliases || []).includes(cname));
+        openJournalDrawDialog(ctx, {
+          target: 'character',
+          name: cname,
+          appearance: route?.appearance || '',
+          wear: ch?.wear || '',
+          onOpenFullDraw: prompt => ctx.openDraw?.({ prompt }),
+          onApply: async ({ blob, seed }) => {
+            let appliedViaVn = false;
+            if (typeof api.vnSprite === 'function') {
+              try {
+                await api.vnSprite(cname, blob, { look: '', outfit: '', seed, add: false });
+                appliedViaVn = true;
+                if (ch?.customPhotoId) await api.journalSetItemPhoto?.(`char_${cname}`, '').catch(() => {});
+                await load();
+              } catch { /* fallback to local protected album photo below */ }
+            }
+            if (!appliedViaVn) {
+              const added = await api.addPhoto?.({ name: `手账立绘-${cname}.png`, blob });
+              const pid = added?.id || '';
+              if (!pid) throw Error('未能保存到相册');
+              snap = await api.journalSetItemPhoto?.(`char_${cname}`, pid);
+              hydrateItemPhotos();
+              render();
+            }
+            api.recordLifeEvent?.({ kind: 'photo', scope: 'direct', actors: [cname], text: `在手账为${cname}画了一张新立绘`, dedupKey: `char-draw:${cname}` });
+            ctx.notify(`已为「${cname}」应用新立绘`);
+          },
+        });
+        break;
+      }
       case 'open-char': detailCharId = el.dataset.id; activeCharId = el.dataset.id; render(); break;
       case 'go-calendar': tab = 'world'; worldSub = 'calendar'; detailCharId = ''; render(); break;
       case 'go-quests': tab = 'world'; worldSub = 'quests'; render(); break;

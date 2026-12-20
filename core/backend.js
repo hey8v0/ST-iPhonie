@@ -6,6 +6,9 @@ import { normalizeNarration, NARRATOR } from './narration.js';
 import {RequestLog} from './request-log.js';
 import {PROMPT_BLOCKS, normalizePromptRules} from './prompt-rules.js';
 import { actorActions, normalizeVn, spriteRequest, castFiles, moveCastFiles } from './vn.js';
+import { createLifeMemoryStore, formatLifeMemoryForPrompt } from './life-memory.js';
+import { BOARDS, BOARD_TYPES } from './board.js';
+import { buildJournalDrawRequest } from './journal/draw-bridge.js';
 import { currentModel } from './model-files.js';
 import { MomentStore } from './moments-store.js';
 import { isGoMusic, GO_MUSIC, goUrl, goData, goErrorDetail, goItem, goSearchList, goSongs, goGroups, goCategories, goQrSession, goQrState, goLogins, goSongParams, readGoId, GO_PLATFORMS, GO_LOGINS, GO_LIMITS } from './go-music.js';
@@ -206,6 +209,7 @@ export class TTSBackend {
         this.library = library || new LocalLibrary(this.settings.scope, { indexedDB, limit: this.budget.library, keep: this.budget.keep });
         this.keyStore = keyStore || new KeyStore(this.settings.scope, { indexedDB, onError: message => this.notify(message) });
         this.novelai = novelai || new NovelAIClient();
+        this.lifeMemory = createLifeMemoryStore({ storage: (() => { try { return typeof syncStorage === 'function' ? syncStorage() : null; } catch { return null; } })() });
         this.requestLog = new RequestLog({change: () => this.emit('logs', {}), secrets: () => [
             ...this.keyStore.load().values(), ...(this.textKeys?.values() || []), ...(this.embedKeys?.values() || []), this.gptKey, this.braveKey, this.novelai.key,
             ...(this.imageKeys?.nai?.values() || []), ...(this.imageKeys?.gpt?.values() || []),
@@ -2927,6 +2931,7 @@ export class TTSBackend {
         // 0.9.36: autoReply (自动回复); patOf — 拍一拍后缀 {person's own key: words | '' | null}; pets — the whole of them.
         if (patch?.autoReply !== undefined) next.chat.autoReply = patch.autoReply === true;
         if (patch?.withCoReading !== undefined) next.chat.withCoReading = patch.withCoReading === true;
+        if (patch?.withLifeMemory !== undefined) next.chat.withLifeMemory = patch.withLifeMemory !== false;
         if (patch?.webSearch !== undefined) next.chat.webSearch = normalizeWebSearch(typeof patch.webSearch === 'boolean' ? patch.webSearch : { ...normalizeWebSearch(next.chat.webSearch), ...patch.webSearch });
         if (patch?.patOf && typeof patch.patOf === 'object') {
             const merged = { ...next.chat.patOf };
@@ -5174,7 +5179,16 @@ export class TTSBackend {
                 return valid() ? blob : null;
             },
             deleteChatMessages: (id, ids) => this.chatMutate(id, async () => { const before = await this.chats.get(id); const thread = await this.chats.removeMessages(id, clone(ids)); this.noteGone('chats', (ids || []).map(m => `${id}/${m}`)); await this.memoryAfterDelete(id, before, thread).catch(() => {}); return thread; }),
-            updateChatMessage: (id, messageId, patch) => this.chatMutate(id, () => this.chats.updateMessage(id, messageId, clone(patch || {}))),
+            updateChatMessage: (id, messageId, patch) => this.chatMutate(id, async () => {
+                const before = await this.chats.get(id).catch(() => null);
+                const after = await this.chats.updateMessage(id, messageId, clone(patch || {}));
+                this.recordBoardFinishIfNew(before, after, messageId).catch(() => {});
+                return after;
+            }),
+            recordLifeEvent: event => clone(this.recordLifeEvent(clone(event || {}))),
+            listLifeEvents: limit => clone(this.listLifeEvents(limit)),
+            clearLifeEvents: () => this.clearLifeEvents(),
+            journalDrawRequest: options => clone(buildJournalDrawRequest(this.seen, clone(options || {}))),
             markThreadRead: (id, options) => this.chatMutate(id, () => this.chats.markRead(id, options ? clone(options) : undefined), { reason: 'read' }),
             chatShowVersion: (id, index) => this.chatShowVersion(id, index),
             speak: line => this.speak(clone(line)), retakeVoice: line => this.retakeVoice(clone(line)), voiceFormat: () => this.voiceFormat(),
@@ -5190,6 +5204,40 @@ export class TTSBackend {
             phoneCatalog: Object.freeze({ apps: PHONE_APPS, wallpapers: PHONE_WALLPAPERS, glyphs: PHONE_GLYPHS, skins: PHONE_SKINS }),
             ...Object.fromEntries(Object.entries(methods).map(([name, fn]) => [name, (...args) => { if(name==='reportDiagnostic'&&this.closed)return; this.assertOpen(); const failed = error => { if (!['reportDiagnostic','getRequestLogs','clearRequestLogs'].includes(name)) this.reportDiagnostic('小手机操作', {operation: name, message: error?.message || String(error), stack: error?.stack}, error?.name === 'AbortError'||error?.operation==='subscription' ? 'warn' : 'error'); throw error; }; try { const result = fn(...args); return result?.catch ? result.catch(failed) : result; } catch (error) { return failed(error); } }])),
         });
+    }
+    lifeSpaceKey() {
+        return this.spaceKey?.() || this.cardKey?.() || 'default';
+    }
+    recordLifeEvent(event) {
+        if (this.closed || !this.lifeMemory || !event) return null;
+        const saved = this.lifeMemory.record(event, this.lifeSpaceKey());
+        if (saved) this.emit('life-memory', { event: saved });
+        return saved;
+    }
+    lifeMemoryContext({ audience = 'chat', members = [], maxItems = 6 } = {}) {
+        if (this.closed || !this.lifeMemory || this.settings?.chat?.withLifeMemory === false) return '';
+        const list = this.lifeMemory.forAudience(this.lifeSpaceKey(), { audience, members, maxItems });
+        return formatLifeMemoryForPrompt(list, { audience });
+    }
+    listLifeEvents(limit = 24) {
+        return this.lifeMemory ? this.lifeMemory.list(this.lifeSpaceKey(), { limit }) : [];
+    }
+    clearLifeEvents() {
+        if (!this.lifeMemory) return false;
+        const ok = this.lifeMemory.clear(this.lifeSpaceKey());
+        if (ok) this.emit('life-memory', { cleared: true });
+        return ok;
+    }
+    async recordBoardFinishIfNew(beforeThread, afterThread, messageId) {
+        const beforeMsg = beforeThread?.messages?.find(m => m.id === messageId);
+        const afterMsg = afterThread?.messages?.find(m => m.id === messageId);
+        if (!afterMsg || afterMsg.kind !== 'game' || !BOARD_TYPES.includes(afterMsg.game?.type)) return;
+        if (beforeMsg?.game?.winner || !afterMsg.game?.winner) return;
+        const g = afterMsg.game, who = String(g.them || '').trim();
+        if (!who) return;
+        const name = BOARDS[g.type]?.name || '棋类小游戏';
+        const outcome = g.winner === 'draw' ? '打成平局' : g.winner === 'me' ? '你赢了' : `${who}赢了`;
+        this.recordLifeEvent({ kind: 'game', scope: 'direct', actors: [who], text: `在私聊和${who}下了一局${name}（${outcome}）`, dedupKey: `board:${messageId}` });
     }
     async close() {
         if (this.closing) return this.closing;

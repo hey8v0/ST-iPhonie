@@ -142,6 +142,16 @@ export function gamesApp(ctx) {
           overEl.querySelector('button')?.focus({preventScroll:true});
         }
         if (record && bestEl) { const bt = scoreText(game, score); lastBestText = bt; bestEl.textContent = bt; }
+        if (record || win) {
+          ctx.api.recordLifeEvent?.({
+            kind: 'game',
+            scope: 'public',
+            text: record
+              ? `在小游戏「${game.name}」刷新了新纪录${score ? `（${scoreText(game, score)}）` : ''}`
+              : `在小游戏「${game.name}」赢了一局${score ? `（${scoreText(game, score)}）` : ''}`,
+            dedupKey: `game:${game.id}`,
+          });
+        }
         best.keep(game.id, null);
         return record;
       },

@@ -11,8 +11,11 @@ import {requestAssistantText, hasCompletionService, loadCompletionModule} from '
 import {pictureUrl} from './host-chat.js';
 
 export function createMomentsHost({context, settings, backend, notice, memory = null, ask: askVision = requestAssistantText, loadCompletion = loadCompletionModule, picture = pictureUrl}) {
-  // 记忆: what each of them talked about with the user in private (written-up layers only).
-  const remembered = names => memory ? memory.aboutPeople(names).catch(() => '') : Promise.resolve('');
+  // 记忆: what each of them talked about with the user in private (written-up layers only) + cross-app shared life memory.
+  const remembered = async names => [
+    memory ? await memory.aboutPeople(names).catch(() => '') : '',
+    backend.lifeMemoryContext?.({audience: 'moments', members: names}) || '',
+  ].filter(Boolean).join('\n\n');
   let busy = null, since = 0;
   const pending = new Map();
   const blind = new Set();

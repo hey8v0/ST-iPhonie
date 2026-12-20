@@ -70,6 +70,8 @@
   display:grid;
   gap:1px;
   min-width:0;
+  flex:1;
+  overflow:hidden;
 }
 .view[data-app=journal] .jn-hud-chapter{
   font-size:10px;
@@ -89,6 +91,7 @@
   font-weight:800;
   color:var(--ink);
   min-width:0;
+  overflow:hidden;
 }
 .view[data-app=journal] .jn-hud-loc strong svg{
   width:13px;
@@ -97,12 +100,18 @@
   color:var(--accent-ink);
 }
 .view[data-app=journal] .jn-hud-loc strong span{
+  flex:0 1 auto;
+  min-width:0;
   overflow:hidden;
   text-overflow:ellipsis;
   white-space:nowrap;
 }
 .view[data-app=journal] .jn-hud-loc strong em{
-  flex:none;
+  flex:0 2 auto;
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
   font-style:normal;
   font-size:11px;
   font-weight:700;
