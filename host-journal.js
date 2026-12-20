@@ -26,6 +26,23 @@ import {
   buildJournalExtractPrompt,
   parseJournalExtractReply,
 } from './core/journal/model.js';
+import {
+  CALENDAR_PRESETS,
+  defaultCalendarConfig,
+  emptyCalendarStore,
+  normalizeCalendarStore,
+  guessWorldCalendar,
+  advanceCalendarDate,
+  makeDateKey,
+  formatCalendarDate,
+  rollOfflineWorldEvents,
+  buildCalendarAmbientPrompt,
+  buildCalendarSetupPrompt,
+  parseCalendarSetupReply,
+  buildWorldDicePrompt,
+  parseWorldDiceReply,
+  buildChronicleByDate,
+} from './core/journal/calendar.js';
 
 const META_KEY = 'stIphonieJournal';
 const CHAT_SYNC_KEY = 'st-iphonie-journal-chat-sync';
@@ -60,6 +77,7 @@ export function createJournalHost({
   backend,
   storyHost = () => null,
   vnHost = () => null,
+  storyClock = null,
   notice = () => {},
 } = {}) {
   const pendingByChat = new Map();
@@ -188,6 +206,7 @@ export function createJournalHost({
         store.quests = [];
         store.places = [];
         store.notes = {};
+        store.calendar = emptyCalendarStore();
       } else {
         store.items = store.items.filter(x => x?.from === 'manual');
         store.quests = store.quests.filter(x => x?.from === 'manual');
@@ -439,10 +458,11 @@ export function createJournalHost({
       }
     }
 
+    const manualStore = readManualStore();
     const view = buildJournalView({
       mvu,
       facts: storyFacts,
-      manual: readManualStore(),
+      manual: manualStore,
       roles,
       wears,
       chatNames,
@@ -453,7 +473,82 @@ export function createJournalHost({
       totalFloors: liveChat.length,
       spriteOf: name => vn?.bookSprite?.(name) || '',
     });
-    return {...view, extracting, chatSync: chatSyncPref, chatKey: activeKey};
+
+    const cardObj = liveCtx?.characters?.[liveCtx?.characterId] || null;
+    const cardText = [
+      cardName(),
+      cardObj?.description || cardObj?.data?.description || '',
+      cardObj?.scenario || cardObj?.data?.scenario || '',
+    ].filter(Boolean).join('\n');
+    const liveTimeText = view.world?.time || storyClock?.latestTime?.() || '';
+    const liveWeatherText = view.world?.weather || '';
+    const calStored = normalizeCalendarStore(manualStore.calendar);
+    let effectiveCal = calStored;
+    if (!calStored.configured) {
+      const guessed = guessWorldCalendar({
+        cardText,
+        timeText: liveTimeText,
+        weatherText: liveWeatherText,
+        recentText: recentCorpus.slice(-1200),
+      });
+      effectiveCal = normalizeCalendarStore({
+        ...calStored,
+        config: guessed.config,
+        atmosphere: {
+          env: calStored.atmosphere.env || guessed.atmosphere.env || liveWeatherText,
+          omen: calStored.atmosphere.omen || guessed.atmosphere.omen,
+          note: calStored.atmosphere.note || '',
+        },
+      });
+    } else if (!calStored.atmosphere.env && liveWeatherText) {
+      effectiveCal = { ...calStored, atmosphere: { ...calStored.atmosphere, env: liveWeatherText } };
+    }
+
+    let storySummaries = [];
+    try { storySummaries = storyHost?.()?.getChronicleSummaries?.() || []; } catch { /* optional */ }
+    const chronicleByDate = buildChronicleByDate({
+      chat: liveChat,
+      storySummaries,
+      config: effectiveCal.config,
+      floorTimeOf: i => storyClock?.floorTime?.(i) || '',
+      notesByDate: effectiveCal.notesByDate,
+    });
+    const ownPlotTitles = new Set((effectiveCal.plotlines || []).map(p => normRoleKey(p.title)));
+    const linkedThreads = storyFacts
+      .filter(f => f && f.kind === 'thread' && f.name && !ownPlotTitles.has(normRoleKey(f.name)))
+      .slice(0, 12)
+      .map(f => ({
+        id: String(f.id || f.name),
+        title: clip(f.name, 70),
+        stage: clip(f.fields?.['状态'] || f.status || '剧情线索', 18),
+        surface: clip(f.summary || f.fields?.['进展'] || f.fields?.['现状'] || '', 200),
+        deadline: clip(f.fields?.['期限'] || '', 40),
+        who: clip(f.fields?.['相关人物'] || '', 60),
+        from: 'story',
+      }));
+    const todayKey = makeDateKey(effectiveCal.config);
+    const formattedDate = formatCalendarDate(effectiveCal.config, todayKey, { includePeriod: true });
+    const shortDate = formatCalendarDate(effectiveCal.config, todayKey, { short: true });
+    const countdownLeft = effectiveCal.config.skeleton === 'counter' && effectiveCal.config.countdownDay > 0
+      ? effectiveCal.config.countdownDay - effectiveCal.config.day
+      : null;
+
+    return {
+      ...view,
+      calendar: {
+        ...effectiveCal,
+        guessed: !calStored.configured,
+        todayKey,
+        formattedDate,
+        shortDate,
+        countdownLeft,
+        chronicleByDate,
+        linkedThreads,
+      },
+      extracting,
+      chatSync: chatSyncPref,
+      chatKey: activeKey,
+    };
   }
 
   function setChatSync(enabled) {
@@ -484,7 +579,7 @@ export function createJournalHost({
   }
 
   function setAction({ kind, label, note = '', remove = false } = {}) {
-    const cleanKind = ['item', 'place', 'quest'].includes(kind) ? kind : '';
+    const cleanKind = ['item', 'place', 'quest', 'calendar', 'plotline', 'invite', 'timeskip'].includes(kind) ? kind : '';
     const cleanLabel = clip(label, 80);
     if (!cleanKind || !cleanLabel) return actionsFor();
     const key = chatKey();
@@ -511,21 +606,31 @@ export function createJournalHost({
     return [];
   }
 
-  /** One-shot injection hook called by index.js inject(type, options, dryRun). */
+  /** One-shot action queue + optional ambient world-calendar anchor called by index.js inject(type, options, dryRun). */
   function storyPlan(type = '', dryRun = false) {
     const key = chatKey();
-    const list = pendingByChat.get(key) || [];
-    if (!list.length) return [];
-    const text = journalActionPrompt(list, userName());
-    if (!text) return [];
-    if (type && !['quiet', 'impersonate'].includes(type) && !dryRun) {
-      const used = [...list];
-      pendingByChat.delete(key);
-      const summary = used.map(a => `${a.kind === 'item' ? '出示' : a.kind === 'place' ? '前往' : '推进'}「${a.label}」`).join('、');
-      try { notice(`手账行动已带进这次正文：${summary}`); } catch { /* ignore */ }
-      emit({ kind: 'actions' });
+    const out = [];
+    const store = readManualStore();
+    if (store.calendar && store.calendar.injectMode !== 'off') {
+      const calText = buildCalendarAmbientPrompt(store.calendar, { userName: userName() });
+      if (calText) out.push({ key: 'sttts.entry.journal-cal', text: calText, position: 1, depth: 1, role: 0 });
     }
-    return [{ key: 'sttts.entry.journal', text, position: 1, depth: 1, role: 0 }];
+    const list = pendingByChat.get(key) || [];
+    if (list.length) {
+      const text = journalActionPrompt(list, userName());
+      if (text) {
+        if (type && !['quiet', 'impersonate'].includes(type) && !dryRun) {
+          const used = [...list];
+          pendingByChat.delete(key);
+          const labels = { item: '出示', place: '前往', quest: '推进', calendar: '触发事件', plotline: '推进暗线', invite: '赴约', timeskip: '推进时间' };
+          const summary = used.map(a => `${labels[a.kind] || '推进'}「${a.label}」`).join('、');
+          try { notice(`手账行动已带进这次正文：${summary}`); } catch { /* ignore */ }
+          emit({ kind: 'actions' });
+        }
+        out.push({ key: 'sttts.entry.journal', text, position: 1, depth: 1, role: 0 });
+      }
+    }
+    return out;
   }
 
   function saveManual(payload = {}) {
@@ -651,6 +756,11 @@ export function createJournalHost({
       merged.places = [...prev.places.filter(x => x.from === 'manual'), ...parsed.places];
       merged.notes = { ...parsed.notes };
       merged.itemPhotos = { ...(prev.itemPhotos || {}) };
+      merged.calendar = normalizeCalendarStore(prev.calendar);
+      if (merged.calendar.aiSyncOnExtract && parsed.world?.weather) {
+        merged.calendar.atmosphere.env = clip(parsed.world.weather, 48);
+        merged.calendar.updatedAt = Date.now();
+      }
       for (const [k, v] of Object.entries(prev.notes)) if (v?.from === 'manual') merged.notes[k] = v;
       writeManualStore(merged);
       notice('已根据最近正文更新手账');
@@ -659,6 +769,237 @@ export function createJournalHost({
       extracting = false;
       emit({ kind: 'extracting', extracting: false });
     }
+  }
+
+  function mutateCalendar(mutator) {
+    const store = readManualStore();
+    const cal = normalizeCalendarStore(store.calendar);
+    mutator(cal, store);
+    cal.configured = true;
+    cal.updatedAt = Date.now();
+    store.calendar = normalizeCalendarStore(cal);
+    store.updatedAt = Date.now();
+    writeManualStore(store);
+    emit({ kind: 'calendar' });
+    return snapshot();
+  }
+
+  function calendarSaveConfig(patch = {}) {
+    return mutateCalendar(cal => {
+      if (patch.applyPreset && CALENDAR_PRESETS[patch.applyPreset]) {
+        const baseCfg = defaultCalendarConfig(patch.applyPreset);
+        cal.config = { ...baseCfg, ...(patch.config || {}) };
+      } else if (patch.config && typeof patch.config === 'object') {
+        cal.config = { ...cal.config, ...patch.config };
+      }
+      if (['off', 'ambient', 'director'].includes(patch.injectMode)) cal.injectMode = patch.injectMode;
+      if (typeof patch.aiSyncOnExtract === 'boolean') cal.aiSyncOnExtract = patch.aiSyncOnExtract;
+      if (patch.atmosphere && typeof patch.atmosphere === 'object') {
+        cal.atmosphere = { ...cal.atmosphere, ...patch.atmosphere };
+      }
+    });
+  }
+
+  function calendarAdvance({ periods = 0, days = 0, queueToStory = false } = {}) {
+    let nextLabel = '';
+    const res = mutateCalendar(cal => {
+      cal.config = advanceCalendarDate(cal.config, { periods, days });
+      const dk = makeDateKey(cal.config);
+      nextLabel = formatCalendarDate(cal.config, dk, { includePeriod: true });
+    });
+    if (nextLabel) {
+      try {
+        if (storyClock?.setManual && !readManualStore().calendar?.config?.locked) {
+          storyClock.setManual(nextLabel, { locked: false });
+        }
+      } catch { /* ignore */ }
+      if (queueToStory) {
+        setAction({ kind: 'timeskip', label: nextLabel, note: days ? `快进 ${days} 天` : `推进至下一时段` });
+      }
+    }
+    return res;
+  }
+
+  function calendarSaveSchedule(item = {}) {
+    const title = clip(item.title, 70);
+    if (!title) throw Error('请填写日程标题');
+    return mutateCalendar(cal => {
+      const id = clip(item.id || '', 64) || `sch_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const entry = {
+        id,
+        dateKey: item.kind === 'routine' ? '' : clip(item.dateKey || makeDateKey(cal.config), 24),
+        timeSlot: clip(item.timeSlot || '', 16),
+        title,
+        who: clip(item.who || '', 40),
+        place: clip(item.place || '', 40),
+        kind: ['routine', 'event', 'holiday', 'birthday', 'invite'].includes(item.kind) ? item.kind : 'event',
+        note: clip(item.note || '', 180),
+        repeatAnnual: item.repeatAnnual === true,
+        done: item.done === true,
+        from: 'manual',
+        at: Date.now(),
+      };
+      const idx = cal.schedules.findIndex(s => s.id === id);
+      if (idx >= 0) cal.schedules[idx] = entry; else cal.schedules.unshift(entry);
+    });
+  }
+
+  function calendarDeleteSchedule(id) {
+    return mutateCalendar(cal => { cal.schedules = cal.schedules.filter(s => s.id !== id); });
+  }
+
+  function calendarToggleSchedule(id) {
+    return mutateCalendar(cal => {
+      const hit = cal.schedules.find(s => s.id === id);
+      if (hit) hit.done = !hit.done;
+    });
+  }
+
+  function calendarSavePlotline(item = {}) {
+    const title = clip(item.title, 70);
+    if (!title) throw Error('请填写暗线标题');
+    return mutateCalendar(cal => {
+      const id = clip(item.id || '', 64) || `pl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const existing = cal.plotlines.find(p => p.id === id);
+      const entry = {
+        id,
+        title,
+        stage: clip(item.stage || existing?.stage || '草蛇灰线', 18),
+        progress: Math.max(0, Math.min(100, Math.round(Number(item.progress ?? existing?.progress ?? 15) || 0))),
+        surface: clip(item.surface ?? existing?.surface ?? '', 200),
+        truth: clip(item.truth ?? existing?.truth ?? '', 260),
+        trigger: clip(item.trigger ?? existing?.trigger ?? '', 160),
+        clues: clip(item.clues ?? existing?.clues ?? '', 200),
+        deadline: clip(item.deadline ?? existing?.deadline ?? '', 40),
+        deadlineDateKey: clip(item.deadlineDateKey ?? existing?.deadlineDateKey ?? '', 24),
+        who: clip(item.who ?? existing?.who ?? '', 60),
+        revealed: item.revealed ?? existing?.revealed ?? false,
+        status: ['active', 'resolved', 'failed'].includes(item.status) ? item.status : (existing?.status || 'active'),
+        from: 'manual',
+        at: Date.now(),
+      };
+      const idx = cal.plotlines.findIndex(p => p.id === id);
+      if (idx >= 0) cal.plotlines[idx] = entry; else cal.plotlines.unshift(entry);
+    });
+  }
+
+  function calendarDeletePlotline(id) {
+    return mutateCalendar(cal => { cal.plotlines = cal.plotlines.filter(p => p.id !== id); });
+  }
+
+  function calendarSaveInvite(item = {}) {
+    const title = clip(item.title, 70);
+    if (!title) throw Error('请填写邀约主题');
+    return mutateCalendar(cal => {
+      const id = clip(item.id || '', 64) || `inv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const entry = {
+        id,
+        from: clip(item.from || (item.direction === 'incoming' ? cardName() : userName()), 40),
+        to: clip(item.to || (item.direction === 'incoming' ? userName() : cardName()), 40),
+        direction: item.direction === 'incoming' ? 'incoming' : 'outgoing',
+        title,
+        dateKey: clip(item.dateKey || makeDateKey(cal.config), 24),
+        timeSlot: clip(item.timeSlot || cal.config.period || '', 16),
+        place: clip(item.place || '', 48),
+        note: clip(item.note || '', 180),
+        status: ['pending', 'accepted', 'done', 'declined'].includes(item.status) ? item.status : 'pending',
+        sentToChat: item.sentToChat === true,
+        at: Date.now(),
+      };
+      const idx = cal.invites.findIndex(x => x.id === id);
+      if (idx >= 0) cal.invites[idx] = entry; else cal.invites.unshift(entry);
+    });
+  }
+
+  function calendarUpdateInvite(id, patch = {}) {
+    return mutateCalendar(cal => {
+      const hit = cal.invites.find(x => x.id === id);
+      if (!hit) return;
+      if (['pending', 'accepted', 'done', 'declined'].includes(patch.status)) hit.status = patch.status;
+      if (typeof patch.sentToChat === 'boolean') hit.sentToChat = patch.sentToChat;
+    });
+  }
+
+  function calendarDeleteInvite(id) {
+    return mutateCalendar(cal => { cal.invites = cal.invites.filter(x => x.id !== id); });
+  }
+
+  function calendarSaveDateNote(dateKey, note = '') {
+    const dk = clip(dateKey, 24);
+    if (!dk) throw Error('请先选择日期');
+    return mutateCalendar(cal => {
+      const clean = clip(note, 320);
+      if (clean) cal.notesByDate[dk] = clean;
+      else delete cal.notesByDate[dk];
+    });
+  }
+
+  async function calendarRollWorldEvents({ useAi = false } = {}) {
+    const snap = await snapshot();
+    const cal = snap.calendar;
+    const charNames = (snap.characters || []).map(c => c.name).filter(Boolean);
+    if (!useAi) {
+      return rollOfflineWorldEvents({
+        preset: cal?.config?.preset || 'modern',
+        characters: charNames,
+        location: snap.world?.location || '',
+        seed: Date.now() + Math.floor(Math.random() * 997),
+      });
+    }
+    const c = ctxOf(), key = chatKey(c);
+    const capturedOwnership = captureChatOwnership(c);
+    const chat = Array.isArray(c?.chat) ? c.chat : [];
+    const recent = chat.slice(-6).filter(m => m && !m.is_system && !m.extra?.isHidden).map((m, i) => ({
+      floor: Math.max(0, chat.length - 6) + i,
+      speaker: m.is_user ? userName() : String(m.name || cardName() || '角色'),
+      text: String(m.mes || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+    })).filter(m => m.text);
+    const prompt = buildWorldDicePrompt({
+      cardName: cardName(),
+      dateLabel: cal?.formattedDate || '',
+      location: snap.world?.location || '',
+      atmosphere: cal?.atmosphere || {},
+      characters: charNames,
+      plotlines: cal?.plotlines || [],
+      recentMessages: recent,
+    });
+    const answer = await backend.generateText(c, { use: 'journal', prompt, trimNames: false, responseLength: 1024 });
+    ensureSameJournalChat(capturedOwnership, key);
+    return parseWorldDiceReply(answer);
+  }
+
+  async function calendarAiSetup() {
+    const c = ctxOf(), key = chatKey(c);
+    const capturedOwnership = captureChatOwnership(c);
+    const chat = Array.isArray(c?.chat) ? c.chat : [];
+    const recent = chat.slice(-6).filter(m => m && !m.is_system && !m.extra?.isHidden).map((m, i) => ({
+      floor: Math.max(0, chat.length - 6) + i,
+      speaker: m.is_user ? userName() : String(m.name || cardName() || '角色'),
+      text: String(m.mes || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(),
+    })).filter(m => m.text);
+    const cardObj = c?.characters?.[c?.characterId] || null;
+    const cardDescription = [
+      cardObj?.description || cardObj?.data?.description || '',
+      cardObj?.scenario || cardObj?.data?.scenario || '',
+    ].filter(Boolean).join('\n');
+    const prev = readManualStore();
+    const prompt = buildCalendarSetupPrompt({
+      cardName: cardName(),
+      cardDescription,
+      recentMessages: recent,
+      userName: userName(),
+      currentConfig: prev.calendar?.config || null,
+    });
+    const answer = await backend.generateText(c, { use: 'journal', prompt, trimNames: false, responseLength: 2048 });
+    ensureSameJournalChat(capturedOwnership, key);
+    const nextCal = parseCalendarSetupReply(answer, prev.calendar);
+    const latest = readManualStore();
+    latest.calendar = nextCal;
+    latest.updatedAt = Date.now();
+    writeManualStore(latest);
+    notice('已根据当前世界观生成剧情日历与初始日程');
+    emit({ kind: 'calendar' });
+    return snapshot();
   }
 
   function jumpFloor(floor) {
@@ -711,6 +1052,19 @@ export function createJournalHost({
     setChatSync,
     chatContextFor,
     extractFromStory,
+    calendarSaveConfig,
+    calendarAdvance,
+    calendarSaveSchedule,
+    calendarDeleteSchedule,
+    calendarToggleSchedule,
+    calendarSavePlotline,
+    calendarDeletePlotline,
+    calendarSaveInvite,
+    calendarUpdateInvite,
+    calendarDeleteInvite,
+    calendarSaveDateNote,
+    calendarRollWorldEvents,
+    calendarAiSetup,
     jumpFloor,
     notifyStoryChanged,
     protectedPhotoIds,

@@ -11,6 +11,7 @@ import { currentDm } from '../core/chats.js';
 import { buildBondGraph } from '../core/journal/model.js';
 import { pickReplacement } from './replacement-album.js';
 import { objectURLs } from './object-urls.js';
+import { createJournalCalendarController } from './journal-calendar.js';
 
 const PORTRAIT_KEY = 'st-iphonie-journal-portrait';
 const HERO_LOOKS_KEY = 'st-iphonie-journal-hero-looks';
@@ -25,7 +26,7 @@ const HELP = '手账是面向游玩的 RPG 随身游戏面板，自动融合四�
 
 const SOURCE_LABELS = { mvu: 'MVU', status: '状态栏', story: '剧情', manual: '手账', extract: '整理', card: '角色卡', role: '角色' };
 const QUEST_STATUS_LABELS = { active: '进行中', done: '已了结', failed: '已失效' };
-const ACTION_PREFIX = { item: '出示/使用', place: '前往', quest: '推进' };
+const ACTION_PREFIX = { item: '出示/使用', place: '前往', quest: '推进', calendar: '事件', plotline: '暗线', invite: '赴约', timeskip: '时间' };
 const STAGE_ORBIT_SVG = `<svg class="jn-stage-orbit" viewBox="0 0 220 220" fill="none" aria-hidden="true">
   <circle cx="110" cy="110" r="88" stroke="currentColor" stroke-width="1" stroke-dasharray="4 6" opacity=".45"/>
   <circle cx="110" cy="110" r="62" stroke="currentColor" stroke-width="1" opacity=".28"/>
@@ -172,6 +173,16 @@ export function journalApp(ctx) {
     return (snap?.pendingActions || []).find(a => a.id === id) || null;
   };
 
+  const calCtrl = createJournalCalendarController({
+    ctx,
+    api,
+    getSnap: () => snap,
+    setSnap: next => { snap = next; },
+    render: () => render(),
+    pendingAction,
+    setPendingActions: next => { if (snap) snap = { ...snap, pendingActions: next }; },
+  });
+
   /** Picks the active standing character (currently selected in this chat, else highest-ranked character). */
   function pickActiveChar(list = snap?.characters || []) {
     if (!list.length) return null;
@@ -274,6 +285,7 @@ export function journalApp(ctx) {
     const chapter = w.chapter || (snap?.totalFloors ? `第 ${snap.totalFloors} 幕` : '冒险手账');
     const loc = w.location || '尚未标定地点';
     const metaParts = [w.time, w.weather].filter(Boolean).join(' · ');
+    const calShort = snap?.calendar?.shortDate || '日历';
     return `<div class="jn-hud-bar" role="region" aria-label="当前场景坐标">
       <div class="jn-hud-brand">
         <span class="jn-hud-act">${esc(actNum)}</span>
@@ -282,6 +294,7 @@ export function journalApp(ctx) {
           <strong>${icon('pin')}<span>${esc(loc)}</span>${metaParts ? `<em>${esc(metaParts)}</em>` : ''}</strong>
         </div>
       </div>
+      <button type="button" class="jn-hud-cal-btn" data-action="go-calendar" aria-label="打开剧情日历">${icon('calendar')}<span>${esc(calShort)}</span></button>
     </div>`;
   }
 
@@ -685,17 +698,22 @@ export function journalApp(ctx) {
     return tools + inspectTray + grid;
   }
 
-  /* ---------- Screen 4: RPG Quest Bounty Board & Waypoint Trail (委托/路标) ---------- */
+  /* ---------- Screen 4: Living World Calendar, RPG Quest Bounty Board & Waypoint Trail ---------- */
   function worldHTML() {
     const quests = snap?.quests || [];
     const places = snap?.places || [];
     const header = `<div class="jn-subtabs">
-      <div class="segmented" role="group" aria-label="委托或路标">
+      <div class="segmented" role="group" aria-label="日历、委托或路标">
+        <button type="button" data-action="world-sub" data-value="calendar" aria-pressed="${worldSub === 'calendar'}">日历</button>
         <button type="button" data-action="world-sub" data-value="quests" aria-pressed="${worldSub === 'quests'}">委托 ${quests.length}</button>
         <button type="button" data-action="world-sub" data-value="places" aria-pressed="${worldSub === 'places'}">路标 ${places.length}</button>
       </div>
-      ${btn(worldSub === 'quests' ? 'add-quest' : 'add-place', icon('plus') + '新增', 'chip-button')}
+      ${worldSub !== 'calendar' ? btn(worldSub === 'quests' ? 'add-quest' : 'add-place', icon('plus') + '新增', 'chip-button') : ''}
     </div>`;
+
+    if (worldSub === 'calendar') {
+      return header + calCtrl.renderHTML();
+    }
 
     if (worldSub === 'quests') {
       if (!quests.length) return header + empty('委托板还是空的', 'MVU 任务栏与剧情线索卡会自动贴在这里，也可以手动新增一条想推进的目标。', 'flag');
@@ -758,6 +776,12 @@ export function journalApp(ctx) {
   function openMenu() {
     const syncOn = snap?.chatSync === true;
     const d = ctx.dialog('手账选项', `<div class="pick-list">
+      <button type="button" class="list-row" data-menu="cal-config">
+        ${icon('calendar')}<span><strong>剧情日历与历法设置</strong><small>切换公历/架空历法/副本倒计时，控制是否影响正文</small></span>
+      </button>
+      <button type="button" class="list-row" data-menu="cal-dice">
+        ${icon('dice')}<span><strong>世界事件骰子</strong><small>0 API 离线摇 3 条偶发事件，或让 AI 结合剧情定制</small></span>
+      </button>
       <button type="button" class="list-row" data-menu="hero-look">
         ${icon('person')}<span><strong>主角立绘设置</strong><small>支持全局默认或按当前聊天单独设置，换卡互不干扰</small></span>
       </button>
@@ -781,7 +805,11 @@ export function journalApp(ctx) {
       if (!b) return;
       const act = b.dataset.menu;
       d.close();
-      if (act === 'hero-look') {
+      if (act === 'cal-config') {
+        tab = 'world'; worldSub = 'calendar'; render(); calCtrl.openConfigDialog();
+      } else if (act === 'cal-dice') {
+        tab = 'world'; worldSub = 'calendar'; render(); await calCtrl.openDiceDialog();
+      } else if (act === 'hero-look') {
         openHeroLookDialog();
       } else if (act === 'portrait') {
         setPortraitMode(portraitMode === 'sprite' ? 'avatar' : 'sprite');
@@ -1082,6 +1110,7 @@ export function journalApp(ctx) {
       case 'pick-item': selectedItemId = el.dataset.id; render(); break;
       case 'item-art': openItemArtMenu(el.dataset.name, el.dataset.desc, el.dataset.photo); break;
       case 'open-char': detailCharId = el.dataset.id; activeCharId = el.dataset.id; render(); break;
+      case 'go-calendar': tab = 'world'; worldSub = 'calendar'; detailCharId = ''; render(); break;
       case 'go-quests': tab = 'world'; worldSub = 'quests'; render(); break;
       case 'go-places': tab = 'world'; worldSub = 'places'; render(); break;
       case 'open-wardrobe': ctx.open('wardrobe'); break;
@@ -1152,6 +1181,10 @@ export function journalApp(ctx) {
         break;
       }
     }
+  });
+
+  v.on('click', '[data-cal-act]', async el => {
+    await calCtrl.handleClick(el);
   });
 
   const unsub = api.subscribe?.(event => {

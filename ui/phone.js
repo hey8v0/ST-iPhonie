@@ -56,7 +56,7 @@ const APP_STYLES = {
   browser: ['browser.css', false],
   music: [['music-app.css', 'phone'], ['music.css', false]],
   story: [['story.css', false], ['context-xray.css', false]],
-  journal: ['journal.css', false],
+  journal: [['journal.css', false], ['journal-calendar.css', false]],
   ledger: [['ledger.css', true], ['ledger-book.css', false]],
   vn: [['vn-app.css', 'phone'], ['vn.css', false]],
   games: [['games-app.css', 'phone'], ['games-extra.css', false]],

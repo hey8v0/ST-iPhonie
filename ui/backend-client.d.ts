@@ -1674,15 +1674,28 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     storyScrollFloor?(floor: number): boolean;
     storyExportConfig?(): string;
     storyImportConfig?(json: string): Promise<Record<string, any>>;
-    /** 手账 App (host-journal.js): RPG HUD snapshot, queued one-shot story actions, manual entries, on-demand extract & floor jump. */
+    /** 手账 App (host-journal.js): RPG HUD snapshot, queued one-shot story actions, manual entries, world calendar, on-demand extract & floor jump. */
     journalSnapshot?(): Promise<Record<string, any>>;
-    journalSetAction?(options: { kind: 'item' | 'place' | 'quest'; label: string; note?: string; remove?: boolean }): Array<{ id: string; kind: 'item' | 'place' | 'quest'; label: string; note?: string; at?: number }>;
+    journalSetAction?(options: { kind: 'item' | 'place' | 'quest' | 'calendar' | 'plotline' | 'invite' | 'timeskip'; label: string; note?: string; remove?: boolean }): Array<{ id: string; kind: 'item' | 'place' | 'quest' | 'calendar' | 'plotline' | 'invite' | 'timeskip'; label: string; note?: string; at?: number }>;
     journalClearActions?(): Array<Record<string, any>>;
     journalSaveManual?(payload: Record<string, any>): Promise<Record<string, any>>;
     journalDeleteManual?(kind: string, id: string): Promise<Record<string, any>>;
     journalSetItemPhoto?(itemName: string, photoId?: string): Promise<Record<string, any>>;
     journalSetChatSync?(enabled?: boolean): boolean;
     journalExtractFromStory?(): Promise<Record<string, any>>;
+    journalCalendarSaveConfig?(patch: Record<string, any>): Promise<Record<string, any>>;
+    journalCalendarAdvance?(options?: { periods?: number; days?: number; queueToStory?: boolean }): Promise<Record<string, any>>;
+    journalCalendarSaveSchedule?(item: Record<string, any>): Promise<Record<string, any>>;
+    journalCalendarDeleteSchedule?(id: string): Promise<Record<string, any>>;
+    journalCalendarToggleSchedule?(id: string): Promise<Record<string, any>>;
+    journalCalendarSavePlotline?(item: Record<string, any>): Promise<Record<string, any>>;
+    journalCalendarDeletePlotline?(id: string): Promise<Record<string, any>>;
+    journalCalendarSaveInvite?(item: Record<string, any>): Promise<Record<string, any>>;
+    journalCalendarUpdateInvite?(id: string, patch?: Record<string, any>): Promise<Record<string, any>>;
+    journalCalendarDeleteInvite?(id: string): Promise<Record<string, any>>;
+    journalCalendarSaveDateNote?(dateKey: string, note?: string): Promise<Record<string, any>>;
+    journalCalendarRollEvents?(options?: { useAi?: boolean }): Promise<Array<Record<string, any>>>;
+    journalCalendarAiSetup?(): Promise<Record<string, any>>;
     journalJumpFloor?(floor: number): boolean;
     peekBusy(): boolean;
     /** Draws one album photo of a character's phone with NovelAI; allowPaid when it would cost Anlas. */

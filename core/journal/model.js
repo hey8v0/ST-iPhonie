@@ -5,6 +5,14 @@
 
 import { extractJsonObjectSlice, hasUnclosedReasoningBlock, parseLooseObject } from '../story/shared/loose-json.js';
 import { isPlaceholderRole } from '../protocol.js';
+import {
+  emptyCalendarStore,
+  normalizeCalendarStore,
+  formatCalendarDirectorLine,
+  formatCalendarDate,
+  makeDateKey,
+  itemsForDate,
+} from './calendar.js';
 
 const normName = s => String(s || '').trim().toLowerCase().replace(/[\s「」『』“”"'·・•‧,，。.、()（）【】[\]]+/g, '');
 const PLACEHOLDER_CHAR_NAMES = new Set([
@@ -72,7 +80,7 @@ function pickDisplayName(currentName, incomingName) {
 export const JOURNAL_ACTION_MAX = 3;
 
 export function emptyManualStore() {
-  return { version: 1, updatedAt: 0, extractedFloor: -1, world: { time: '', weather: '', location: '' }, items: [], quests: [], places: [], notes: {}, itemPhotos: {} };
+  return { version: 1, updatedAt: 0, extractedFloor: -1, world: { time: '', weather: '', location: '' }, items: [], quests: [], places: [], notes: {}, itemPhotos: {}, calendar: emptyCalendarStore() };
 }
 
 export function normalizeManualStore(raw) {
@@ -140,6 +148,7 @@ export function normalizeManualStore(raw) {
       location: clip(raw.world?.location || '', 60),
     },
     items, quests, places, notes, itemPhotos,
+    calendar: normalizeCalendarStore(raw.calendar),
   };
 }
 
@@ -649,6 +658,17 @@ export function journalChatContext(view, memberNames = []) {
     view.world?.location ? `地点：${view.world.location}` : '',
   ].filter(Boolean);
   if (env.length) parts.push(env.join(' · '));
+  if (view.calendar?.configured) {
+    const cfg = view.calendar.config;
+    const todayKey = makeDateKey(cfg);
+    const calLine = `当前历法日期：${formatCalendarDate(cfg, todayKey, { includePeriod: true })}`;
+    const todayItems = itemsForDate(view.calendar, todayKey);
+    const pub = [
+      ...todayItems.schedules.filter(s => !s.done).slice(0, 2).map(s => s.title),
+      ...todayItems.invites.filter(iv => iv.status === 'pending' || iv.status === 'accepted').slice(0, 2).map(iv => `约定：${iv.title}`),
+    ];
+    parts.push(pub.length ? `${calLine}（今日公开日程：${pub.join('、')}）` : calLine);
+  }
   const wanted = new Set((Array.isArray(memberNames) ? memberNames : []).map(normName).filter(Boolean));
   const chars = (view.characters || []).filter(c => !wanted.size || wanted.has(normName(c.name))).slice(0, 4);
   for (const c of chars) {
@@ -728,6 +748,8 @@ export function journalActionPrompt(actions = [], userName = '我') {
     const note = a.note ? `（${clip(a.note, 80)}）` : '';
     if (a.kind === 'item') return `- ${userName}打算在接下来的互动中出示或使用「${clip(a.label, 60)}」${note}`;
     if (a.kind === 'place') return `- ${userName}打算前往「${clip(a.label, 50)}」${note}`;
+    if (a.kind === 'quest') return `- ${userName}打算推进线索/任务「${clip(a.label, 80)}」${note}`;
+    if (['calendar', 'plotline', 'invite', 'timeskip'].includes(a.kind)) return formatCalendarDirectorLine(a, userName);
     return `- ${userName}打算推进线索/任务「${clip(a.label, 80)}」${note}`;
   });
   return `【手账行动意向（仅本轮参考）】\n${lines.join('\n')}\n请自然地把以上行动融入本轮剧情发展，无需生硬复述本提示。`;

@@ -19,6 +19,7 @@ const PHONE_PROMPT_LABELS = Object.freeze({
   'sttts.entry.chat-story': '正文与手机联动',
   'sttts.entry.wardrobe': '衣柜当前穿着',
   'sttts.entry.journal': '手账行动提示',
+  'sttts.entry.journal-cal': '世界历与日程',
   'sttts.entry.generator': '生成器指令',
   'sttts.entry.memory': '手机聊天记忆',
   'sttts.entry.sound': '正文音效规则',

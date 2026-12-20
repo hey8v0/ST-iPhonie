@@ -1,0 +1,497 @@
+/* 剧情日历 · 活世界 & 暗线编排 (ui/journal-calendar.js)
+   Scoped cleanly to .view[data-app=journal] and dialog sheets, using ST-iPhonie theme tokens. */
+
+.view[data-app=journal] .jn-hud-cal-btn{
+  flex:none;
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  min-height:34px;
+  padding:5px 10px;
+  border-radius:999px;
+  border:1px solid var(--jn-frame,var(--line));
+  background:color-mix(in srgb,var(--accent-btn) 11%,var(--card));
+  color:var(--accent-ink);
+  font:700 11.5px/1 inherit;
+  cursor:pointer;
+  white-space:nowrap;
+  max-width:128px;
+}
+.view[data-app=journal] .jn-hud-cal-btn svg{width:13px;height:13px;flex:none}
+.view[data-app=journal] .jn-hud-cal-btn span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+.view[data-app=journal] .jcal-wrap{display:flex;flex-direction:column;gap:11px;min-width:0}
+
+/* Hero World Clock & Atmosphere Card */
+.view[data-app=journal] .jcal-hero{
+  display:flex;
+  flex-direction:column;
+  gap:9px;
+  padding:13px 14px;
+  border-radius:20px;
+  background:linear-gradient(145deg,color-mix(in srgb,var(--accent-soft) 42%,var(--card)),var(--card) 72%);
+  border:1px solid var(--jn-frame,var(--line));
+  box-shadow:var(--shadow);
+}
+.view[data-app=journal] .jcal-hero-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.view[data-app=journal] .jcal-hero-meta{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.view[data-app=journal] .jcal-inject-pill{
+  display:inline-flex;
+  align-items:center;
+  min-height:26px;
+  padding:3px 9px;
+  border-radius:999px;
+  border:1px solid var(--line);
+  background:var(--card2);
+  color:var(--ink2);
+  font:700 11px/1 inherit;
+  cursor:pointer;
+}
+.view[data-app=journal] .jcal-inject-pill[data-mode="ambient"]{
+  background:color-mix(in srgb,#10b981 14%,var(--card));
+  border-color:color-mix(in srgb,#10b981 36%,var(--line));
+  color:#047857;
+}
+.view[data-app=journal] .jcal-inject-pill[data-mode="director"]{
+  background:color-mix(in srgb,var(--accent-btn) 15%,var(--card));
+  border-color:color-mix(in srgb,var(--accent-btn) 38%,var(--line));
+  color:var(--accent-ink);
+}
+:root[data-theme=dark] .view[data-app=journal] .jcal-inject-pill[data-mode="ambient"]{color:#34d399}
+.view[data-app=journal] .jcal-gear-btn{
+  flex:none;
+  width:34px;
+  height:34px;
+  border-radius:11px;
+  border:1px solid var(--line);
+  background:var(--card2);
+  color:var(--ink2);
+  display:grid;
+  place-items:center;
+  cursor:pointer;
+}
+.view[data-app=journal] .jcal-gear-btn svg{width:16px;height:16px}
+.view[data-app=journal] .jcal-date-row{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.view[data-app=journal] .jcal-date-title{font-size:16px;font-weight:900;color:var(--ink);line-height:1.3;letter-spacing:-.01em}
+.view[data-app=journal] .jcal-countdown{
+  display:inline-flex;
+  align-items:center;
+  gap:4px;
+  padding:3px 8px;
+  border-radius:999px;
+  font-size:11px;
+  font-weight:700;
+  background:color-mix(in srgb,#f59e0b 14%,var(--card2));
+  color:#b45309;
+  border:1px solid color-mix(in srgb,#f59e0b 32%,var(--line));
+}
+.view[data-app=journal] .jcal-countdown.urgent{
+  background:color-mix(in srgb,#ef4444 15%,var(--card2));
+  color:#b91c1c;
+  border-color:color-mix(in srgb,#ef4444 36%,var(--line));
+}
+:root[data-theme=dark] .view[data-app=journal] .jcal-countdown{color:#fbbf24}
+:root[data-theme=dark] .view[data-app=journal] .jcal-countdown.urgent{color:#f87171}
+.view[data-app=journal] .jcal-countdown svg{width:12px;height:12px}
+
+/* 2-Slot World-Agnostic Atmosphere Strip */
+.view[data-app=journal] .jcal-atmo-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+.view[data-app=journal] .jcal-atmo-row.is-single{grid-template-columns:1fr}
+.view[data-app=journal] .jcal-atmo-chip{
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+  padding:7px 10px;
+  border-radius:13px;
+  border:1px solid var(--line);
+  background:color-mix(in srgb,var(--card) 82%,var(--card2));
+  text-align:left;
+  cursor:pointer;
+  min-width:0;
+}
+.view[data-app=journal] .jcal-atmo-chip small{font-size:10.5px;font-weight:700;color:var(--ink2)}
+.view[data-app=journal] .jcal-atmo-chip strong{font-size:12.5px;font-weight:700;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.view[data-app=journal] .jcal-atmo-empty{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  padding:7px 10px;
+  border-radius:12px;
+  border:1px dashed var(--line);
+  background:transparent;
+  color:var(--ink2);
+  font:600 11.5px/1.2 inherit;
+  cursor:pointer;
+}
+.view[data-app=journal] .jcal-atmo-empty svg{width:13px;height:13px;flex:none}
+.view[data-app=journal] .jcal-step-bar{display:flex;gap:6px;flex-wrap:wrap}
+.view[data-app=journal] .jcal-step-bar .jn-act-btn{flex:1 1 auto;justify-content:center}
+
+/* Calendar Grid Card */
+.view[data-app=journal] .jcal-grid-card{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  padding:12px;
+  border-radius:20px;
+  background:var(--card);
+  border:1px solid var(--line);
+  box-shadow:var(--shadow);
+}
+.view[data-app=journal] .jcal-grid-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.view[data-app=journal] .jcal-grid-title{font-size:14px;font-weight:800;color:var(--ink);text-align:center;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.view[data-app=journal] .jcal-grid-right{display:flex;align-items:center;gap:4px;flex:none}
+.view[data-app=journal] .jcal-nav-ico{
+  width:32px;
+  height:32px;
+  border-radius:10px;
+  border:1px solid var(--line);
+  background:var(--card2);
+  color:var(--ink);
+  display:grid;
+  place-items:center;
+  cursor:pointer;
+}
+.view[data-app=journal] .jcal-nav-ico svg{width:15px;height:15px}
+.view[data-app=journal] .jcal-today-btn{
+  min-height:32px;
+  padding:0 9px;
+  border-radius:10px;
+  border:1px solid var(--line);
+  background:var(--card2);
+  color:var(--accent-ink);
+  font:700 11.5px/1 inherit;
+  cursor:pointer;
+}
+.view[data-app=journal] .jcal-weekdays{display:grid;gap:4px;text-align:center;font-size:11px;font-weight:700;color:var(--ink2)}
+.view[data-app=journal] .jcal-cells{display:grid;gap:4px}
+.view[data-app=journal] .jcal-wrap .jn-act-btn{
+  min-height:34px;
+  padding:0 10px;
+  font-size:11.5px;
+  transition:transform .16s ease;
+}
+.view[data-app=journal] .jcal-wrap .jn-act-btn.danger{
+  width:34px;
+  padding:0;
+  justify-content:center;
+}
+.view[data-app=journal] .jcal-cell{
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:2px;
+  min-height:40px;
+  padding:3px 2px;
+  border-radius:12px;
+  border:1px solid transparent;
+  background:var(--card2);
+  color:var(--ink);
+  font:700 12.5px/1 inherit;
+  font-variant-numeric:tabular-nums;
+  cursor:pointer;
+}
+.view[data-app=journal] .jcal-cell.is-empty{background:transparent;cursor:default;pointer-events:none}
+.view[data-app=journal] .jcal-cell.is-past{opacity:.76}
+.view[data-app=journal] .jcal-cell.is-today{border-color:var(--accent-btn);box-shadow:inset 0 0 0 1px var(--accent-btn)}
+.view[data-app=journal] .jcal-cell.is-selected{background:var(--accent-btn);color:var(--on-accent);opacity:1}
+.view[data-app=journal] .jcal-cell.is-countdown:not(.is-selected){border-color:#ef4444}
+.view[data-app=journal] .jcal-cell-dots{display:flex;align-items:center;justify-content:center;gap:2.5px;height:5px}
+.view[data-app=journal] .jcal-dot{display:inline-block;width:5px;height:5px;border-radius:50%}
+.view[data-app=journal] .jcal-dot.ev{background:#10b981}
+.view[data-app=journal] .jcal-dot.mem{background:#6366f1}
+.view[data-app=journal] .jcal-dot.dl{background:#f43f5e}
+.view[data-app=journal] .jcal-cell.is-selected .jcal-dot{background:currentColor;opacity:.92}
+.view[data-app=journal] .jcal-grid-legend{display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;font-size:11px;color:var(--ink2);padding-top:2px}
+.view[data-app=journal] .jcal-grid-legend span{display:inline-flex;align-items:center;gap:4px}
+
+/* Selected Day Drawer */
+.view[data-app=journal] .jcal-day-card{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  padding:13px 14px;
+  border-radius:20px;
+  background:var(--card);
+  border:1px solid var(--line);
+  box-shadow:var(--shadow);
+}
+.view[data-app=journal] .jcal-day-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.view[data-app=journal] .jcal-day-head > div:first-child{display:flex;align-items:center;gap:6px;min-width:0}
+.view[data-app=journal] .jcal-day-head strong{font-size:14px;font-weight:800;color:var(--ink)}
+.view[data-app=journal] .jcal-day-tools{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.view[data-app=journal] .jcal-tiny-btn{
+  display:inline-flex;
+  align-items:center;
+  gap:3px;
+  min-height:30px;
+  padding:4px 8px;
+  border-radius:9px;
+  border:1px solid var(--line);
+  background:var(--card2);
+  color:var(--ink);
+  font:700 11px/1 inherit;
+  cursor:pointer;
+}
+.view[data-app=journal] .jcal-tiny-btn svg{width:12px;height:12px;color:var(--accent-ink)}
+.view[data-app=journal] .jcal-empty-day{margin:0;padding:8px 10px;border-radius:12px;background:var(--card2);color:var(--ink2);font-size:12px;line-height:1.55}
+.view[data-app=journal] .jcal-deadline-strip{
+  display:flex;
+  align-items:center;
+  gap:6px;
+  padding:7px 10px;
+  border-radius:11px;
+  background:color-mix(in srgb,#f43f5e 10%,var(--card2));
+  border:1px solid color-mix(in srgb,#f43f5e 30%,var(--line));
+  font-size:12px;
+  color:var(--ink);
+}
+.view[data-app=journal] .jcal-deadline-strip svg{width:14px;height:14px;flex:none;color:#e11d48}
+
+/* Invites, Schedules & Chronicle */
+.view[data-app=journal] .jcal-invite-card{
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  padding:10px 12px;
+  border-radius:15px;
+  background:color-mix(in srgb,var(--accent-soft) 36%,var(--card2));
+  border:1px solid var(--jn-frame,var(--line));
+}
+.view[data-app=journal] .jcal-invite-card.is-done{opacity:.72}
+.view[data-app=journal] .jcal-invite-top{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.view[data-app=journal] .jcal-invite-title{font-size:13.5px;font-weight:800;color:var(--ink)}
+.view[data-app=journal] .jcal-invite-meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11.5px;color:var(--ink2)}
+.view[data-app=journal] .jcal-invite-meta span{display:inline-flex;align-items:center;gap:3px}
+.view[data-app=journal] .jcal-invite-meta svg{width:12px;height:12px}
+.view[data-app=journal] .jcal-invite-note{margin:0;font-size:12px;color:var(--ink2);line-height:1.45}
+
+.view[data-app=journal] .jcal-sch-list{display:flex;flex-direction:column;gap:7px}
+.view[data-app=journal] .jcal-sch-row{
+  display:flex;
+  align-items:flex-start;
+  gap:8px;
+  padding:8px 10px;
+  border-radius:13px;
+  background:var(--card2);
+  border:1px solid var(--line);
+}
+.view[data-app=journal] .jcal-sch-row.is-done .jcal-sch-head strong{text-decoration:line-through;opacity:.6}
+.view[data-app=journal] .jcal-check-btn{
+  flex:none;
+  width:22px;
+  height:22px;
+  margin-top:1px;
+  border-radius:7px;
+  border:1.5px solid var(--accent-btn);
+  background:var(--card);
+  color:var(--accent-ink);
+  display:grid;
+  place-items:center;
+  cursor:pointer;
+}
+.view[data-app=journal] .jcal-check-btn svg{width:13px;height:13px}
+.view[data-app=journal] .jcal-sch-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.view[data-app=journal] .jcal-sch-head{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.view[data-app=journal] .jcal-sch-head strong{font-size:12.5px;font-weight:700;color:var(--ink)}
+.view[data-app=journal] .jcal-sch-sub{font-size:11.5px;color:var(--ink2);line-height:1.4;overflow-wrap:anywhere}
+.view[data-app=journal] .jcal-sch-right{flex:none;display:flex;align-items:center;gap:4px}
+.view[data-app=journal] .jcal-mini-ico{
+  width:28px;
+  height:28px;
+  border-radius:8px;
+  border:1px solid var(--line);
+  background:var(--card);
+  color:var(--ink2);
+  display:grid;
+  place-items:center;
+  cursor:pointer;
+}
+.view[data-app=journal] .jcal-mini-ico.is-on{background:var(--accent-btn);color:var(--on-accent);border-color:var(--accent-btn)}
+.view[data-app=journal] .jcal-mini-ico.danger{color:var(--danger,#dc2626)}
+.view[data-app=journal] .jcal-mini-ico svg{width:13px;height:13px}
+
+.view[data-app=journal] .jcal-chronicle{display:flex;flex-direction:column;gap:7px;padding-top:4px;border-top:1px dashed var(--line)}
+.view[data-app=journal] .jcal-note-box,.view[data-app=journal] .jcal-chr-item{
+  padding:8px 10px;
+  border-radius:12px;
+  background:var(--card2);
+  display:flex;
+  flex-direction:column;
+  gap:3px;
+}
+.view[data-app=journal] .jcal-note-box small{font-size:10.5px;font-weight:700;color:var(--accent-ink)}
+.view[data-app=journal] .jcal-note-box p,.view[data-app=journal] .jcal-chr-item p{margin:0;font-size:12px;color:var(--ink);line-height:1.5;overflow-wrap:anywhere}
+.view[data-app=journal] .jcal-chr-head{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.view[data-app=journal] .jcal-chr-head strong{font-size:12px;font-weight:800;color:var(--ink)}
+.view[data-app=journal] .jcal-floor-link{
+  border:0;
+  background:transparent;
+  color:var(--accent-ink);
+  font:700 11px/1 inherit;
+  cursor:pointer;
+  padding:2px 4px;
+}
+.view[data-app=journal] .jcal-chr-photos{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px}
+.view[data-app=journal] .jcal-chr-thumb{
+  flex:none;
+  width:56px;
+  height:56px;
+  padding:0;
+  border-radius:10px;
+  border:1px solid var(--line);
+  overflow:hidden;
+  cursor:pointer;
+  background:var(--card2);
+}
+.view[data-app=journal] .jcal-chr-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+
+/* Lower Section: Secret Plotlines (Spoiler Curtain) & Routines */
+.view[data-app=journal] .jcal-lower-bar{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.view[data-app=journal] .jcal-lower-bar .segmented{flex:1;margin:0}
+.view[data-app=journal] .jcal-soft-empty{
+  padding:14px;
+  border-radius:18px;
+  background:var(--card);
+  border:1px solid var(--line);
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+}
+.view[data-app=journal] .jcal-soft-empty p{margin:0;font-size:12.5px;color:var(--ink2);line-height:1.55}
+.view[data-app=journal] .jcal-soft-acts{display:flex;gap:7px;flex-wrap:wrap}
+
+.view[data-app=journal] .jcal-plot-list{display:flex;flex-direction:column;gap:9px}
+.view[data-app=journal] .jcal-plot-card{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  padding:12px 13px;
+  border-radius:18px;
+  background:var(--card);
+  border:1px solid var(--line);
+  box-shadow:var(--shadow);
+}
+.view[data-app=journal] .jcal-plot-card.is-resolved{opacity:.78}
+.view[data-app=journal] .jcal-plot-top{display:flex;align-items:flex-start;justify-content:space-between;gap:8px}
+.view[data-app=journal] .jcal-plot-title{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.view[data-app=journal] .jcal-plot-title strong{font-size:13.5px;font-weight:800;color:var(--ink)}
+.view[data-app=journal] .jcal-plot-pct{flex:none;font-size:12px;font-weight:800;color:var(--accent-ink);font-variant-numeric:tabular-nums}
+.view[data-app=journal] .jcal-progress{height:7px;border-radius:999px;background:var(--card2);overflow:hidden}
+.view[data-app=journal] .jcal-progress-fill{height:100%;border-radius:999px;background:linear-gradient(90deg,var(--accent-btn),var(--accent));transition:width .25s ease}
+.view[data-app=journal] .jcal-plot-surface{margin:0;font-size:12.5px;color:var(--ink);line-height:1.5;overflow-wrap:anywhere}
+.view[data-app=journal] .jcal-plot-surface small{display:inline-block;margin-right:6px;padding:1px 6px;border-radius:6px;background:var(--card2);color:var(--ink2);font-size:10.5px;font-weight:700}
+.view[data-app=journal] .jcal-plot-who{font-size:11.5px;color:var(--ink2)}
+
+/* Spoiler Curtain */
+.view[data-app=journal] .jcal-curtain{
+  border-radius:13px;
+  border:1px dashed color-mix(in srgb,var(--jn-secret,#c9563c) 40%,var(--line));
+  background:color-mix(in srgb,var(--jn-secret,#c9563c) 6%,var(--card2));
+  overflow:hidden;
+}
+.view[data-app=journal] .jcal-curtain-toggle{
+  width:100%;
+  display:flex;
+  align-items:center;
+  gap:6px;
+  min-height:36px;
+  padding:7px 10px;
+  border:0;
+  background:transparent;
+  color:var(--jn-secret,#c9563c);
+  font:700 11.5px/1.3 inherit;
+  text-align:left;
+  cursor:pointer;
+}
+.view[data-app=journal] .jcal-curtain-toggle svg{width:14px;height:14px;flex:none}
+.view[data-app=journal] .jcal-curtain-body{
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  padding:0 10px 10px;
+  border-top:1px solid color-mix(in srgb,var(--jn-secret,#c9563c) 18%,var(--line));
+}
+.view[data-app=journal] .jcal-curtain-body small{display:block;font-size:10.5px;font-weight:700;color:var(--jn-secret,#c9563c);margin-top:6px}
+.view[data-app=journal] .jcal-curtain-body p{margin:2px 0 0;font-size:12px;color:var(--ink);line-height:1.5;overflow-wrap:anywhere}
+
+.view[data-app=journal] .jcal-card-acts{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.view[data-app=journal] .jcal-card-acts .jn-act-btn{min-height:32px;padding:0 8px;gap:4px;font-size:11px;white-space:nowrap}
+.view[data-app=journal] .jcal-card-acts .jn-act-btn.danger{width:32px;padding:0;margin-left:auto;justify-content:center}
+
+/* Routines accordion */
+.view[data-app=journal] .jcal-routine-groups{display:flex;flex-direction:column;gap:8px}
+.view[data-app=journal] .jcal-routine-group{margin:0;padding:0 13px;border-radius:18px;border:1px solid var(--line);background:var(--card);box-shadow:var(--shadow)}
+.view[data-app=journal] .jcal-routine-group > summary{min-height:46px;padding:10px 0;gap:8px}
+.view[data-app=journal] .jcal-routine-group > summary small{margin-left:auto;font-size:11.5px;color:var(--ink2);font-weight:600}
+.view[data-app=journal] .jcal-routine-items{display:flex;flex-direction:column;gap:7px;padding:0 0 12px}
+
+/* Dialog helpers (live inside .sheet, outside .view[data-app=journal]) */
+.jcal-cfg-stack,.jcal-dice-stack{display:flex;flex-direction:column;gap:12px}
+.jcal-preset-grid{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.jcal-preset-pill{
+  min-height:34px;
+  padding:5px 10px;
+  border-radius:999px;
+  border:1px solid var(--line);
+  background:var(--card2);
+  color:var(--ink);
+  font:600 12px/1 inherit;
+  cursor:pointer;
+}
+.jcal-preset-pill[aria-pressed="true"]{
+  background:color-mix(in srgb,var(--accent-btn) 16%,var(--card));
+  border-color:color-mix(in srgb,var(--accent-btn) 46%,var(--line));
+  color:var(--accent-ink);
+}
+.jcal-form-2col{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.jcal-form-3col{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.jcal-dice-bar{display:flex;gap:8px;flex-wrap:wrap}
+.jcal-dice-bar button{flex:1 1 120px;justify-content:center}
+.jcal-dice-card{
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  padding:12px 13px;
+  border-radius:16px;
+  background:var(--card);
+  border:1px solid var(--line);
+  box-shadow:var(--shadow);
+}
+.jcal-dice-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.jcal-dice-card strong{font-size:13.5px;font-weight:800;color:var(--ink)}
+.jcal-dice-card p{margin:0;font-size:12.5px;color:var(--ink2);line-height:1.5}
+.jcal-dice-card .jcal-card-acts{display:flex;gap:6px;flex-wrap:wrap;margin-top:2px}
+.jcal-dice-card .jn-act-btn,.jcal-dice-bar .jn-act-btn{
+  display:inline-flex;
+  align-items:center;
+  gap:5px;
+  min-height:36px;
+  padding:6px 11px;
+  border-radius:11px;
+  border:1px solid var(--line);
+  background:var(--card2);
+  color:var(--ink);
+  font:700 12px/1 inherit;
+  white-space:nowrap;
+  cursor:pointer;
+}
+.jcal-dice-card .jn-act-btn.primary-act,.jcal-dice-bar .jn-act-btn.primary-act{
+  background:var(--accent-btn);
+  color:var(--on-accent);
+  border-color:var(--accent-btn);
+}
+.jcal-dice-card .jn-act-btn svg,.jcal-dice-bar .jn-act-btn svg{width:14px;height:14px}
+
+@media (max-width:340px){
+  .view[data-app=journal] .jcal-hero,.view[data-app=journal] .jcal-day-card{padding:11px}
+  .view[data-app=journal] .jcal-grid-card{padding:10px 8px}
+  .view[data-app=journal] .jcal-cell{min-height:36px;font-size:11.5px;border-radius:10px}
+  .view[data-app=journal] .jcal-atmo-row{grid-template-columns:1fr}
+  .jcal-form-2col,.jcal-form-3col{grid-template-columns:1fr}
+}
+@media (prefers-reduced-motion:reduce){
+  .view[data-app=journal] .jcal-cell,.view[data-app=journal] .jcal-progress-fill{transition:none}
+}

@@ -5706,6 +5706,27 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       if (isRawStoredStateForeign(state, getCtx(), rawMeta, getChat())) return [];
       return Array.isArray(state?.facts?.cards) ? state.facts.cards : [];
     },
+    getChronicleSummaries() {
+      if (!isActivated()) return [];
+      const rawMeta = getChatMetadata();
+      const state = rawMeta?.[STORY_STORAGE_KEY];
+      const chat = getChat();
+      if (!state || isRawStoredStateForeign(state, getCtx(), rawMeta, chat)) return [];
+      const items = Array.isArray(state?.summaries) ? state.summaries : [];
+      return items
+        .filter(item => item && item.text && item.status !== 'draft' && item.status !== 'deleted')
+        .slice(-80)
+        .map(item => ({
+          id: String(item.id || ''),
+          title: String(item.title || item.label || '').slice(0, 60),
+          text: String(item.text || '').slice(0, 220),
+          time: String(item.storyTime || item.time || item.sceneTime || '').slice(0, 60),
+          floor: Number.isInteger(item.toFloor) ? item.toFloor
+            : Number.isInteger(item.floor) ? item.floor
+              : Number.isInteger(item.messageId) ? item.messageId
+                : null,
+        }));
+    },
     floorStoryTimeDetail(floor) {
       if (!isActivated() || !Number.isInteger(floor) || floor < 0) return { time: '', snippet: '' };
       const rawMeta = getChatMetadata();
