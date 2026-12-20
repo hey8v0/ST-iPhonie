@@ -34,6 +34,7 @@ export function createSummaryTaskQueue({
     isChatReady = () => true,
     captureOwnership = () => null,
     verifyOwnership = () => null,
+    waitUntilIdle = null,
     recordDiagnostic = () => {},
 } = {}) {
     let isQueueRunning = false;
@@ -268,6 +269,11 @@ export function createSummaryTaskQueue({
                     }
                     activeController = new AbortController();
                     const controller = activeController;
+                    if (!local && !existingDraft && typeof waitUntilIdle === 'function') {
+                        await waitUntilIdle({ signal: controller.signal, task, automatic });
+                        if (!isCurrentRun()) return;
+                        if (controller.signal.aborted) throw new Error('当前任务已停止，返回内容未写入；可以稍后重试。');
+                    }
                     rawResult = local ? replies.get(task.id)?.raw : existingDraft ? existingDraft.content : await callGenerationModel({
                         requestKind: task.kind, trace,
                         prompt: requestPrompt,

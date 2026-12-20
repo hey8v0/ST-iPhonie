@@ -56,6 +56,7 @@ export function createTurnProcessingController({
     isChatReady = () => true,
     captureOwnership = () => null,
     verifyOwnership = () => null,
+    waitUntilIdle = null,
     wait = ms => new Promise(resolve => setTimeout(resolve, ms)),
     retryDelays = TURN_RETRY_DELAYS,
 } = {}) {
@@ -500,6 +501,9 @@ export function createTurnProcessingController({
                         await wait(delay);
                     }
                     try {
+                        if (typeof waitUntilIdle === 'function') {
+                            await waitUntilIdle({ manual: !!options.manual });
+                        }
                         assertInputs();
                         const liveBeforeCall = ensureState();
                         const summaryResult = await callGenerationModel({

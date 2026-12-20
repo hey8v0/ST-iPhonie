@@ -754,6 +754,10 @@ export function createFactsController({
         if (trigger === 'auto' && pending.length < settings.everySummaries) return null;
         const signature = batchSignature(selectBatch(trigger, pending, settings.everySummaries));
         if (failures(state, signature) >= maxAutoFailures || overLimit(state, signature)) return null;
+        if (trigger === 'idle' && isGenerating()) {
+            armIdle(state, 5000);
+            return null;
+        }
         return runBatch(trigger, { state, exceptTaskId, pending });
     }
 
@@ -770,6 +774,10 @@ export function createFactsController({
         idleTimer = setTimer(() => {
             idleTimer = null;
             if (!isSameSaveState(state, getState())) return;
+            if (isGenerating()) {
+                armIdle(state, 5000);
+                return;
+            }
             maybeRun({ trigger: 'idle' }) || maybeRunDeep();
         }, wait);
     }

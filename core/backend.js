@@ -1848,21 +1848,68 @@ export class TTSBackend {
         }
         if (!context?.generateRaw) throw Error('当前酒馆版本不支持后台生成');
         const valid = this.spaceGuard(), visit = this.space;
-        return (this.textTasks ||= new TextTasks()).run(() => this.generateTavernText(context, request, story), {signal, background: request.background === true, valid: () => !this.closed && this.space === visit && valid()});
+        return (this.textTasks ||= new TextTasks()).run(() => this.generateTavernText(context, request, story, signal), {signal, background: request.background === true, valid: () => !this.closed && this.space === visit && valid()});
     }
-    async generateTavernText(context, request, story) {
+    async waitForTavernIdle(context, { signal, maxWaitMs = 90000, pollMs = 250 } = {}) {
+        const busy = () => Boolean(context && (
+            context.is_send_press === true
+            || context.is_generating === true
+            || context.isGenerating === true
+            || (context.streamingProcessor && !context.streamingProcessor.isFinished)
+        ));
+        if (!busy()) return;
+        const abortError = () => Object.assign(Error('已停止'), { name: 'AbortError' });
+        if (signal?.aborted) throw abortError();
+        const deadline = Date.now() + Math.max(1000, Number(maxWaitMs) || 90000);
+        const source = context?.eventSource;
+        const endEvents = [context?.eventTypes?.GENERATION_ENDED, context?.eventTypes?.GENERATION_STOPPED].filter(Boolean);
+        await new Promise((resolve, reject) => {
+            let timer = null;
+            let done = false;
+            const cleanup = () => {
+                if (timer) { clearTimeout(timer); timer = null; }
+                signal?.removeEventListener?.('abort', onAbort);
+                if (source?.removeListener) for (const ev of endEvents) source.removeListener(ev, onEvent);
+            };
+            const finish = (err = null) => {
+                if (done) return;
+                done = true;
+                cleanup();
+                if (err) reject(err);
+                else resolve();
+            };
+            const onAbort = () => finish(abortError());
+            const check = () => {
+                if (done) return;
+                if (signal?.aborted || this.closed) { finish(abortError()); return; }
+                if (!busy() || Date.now() >= deadline) { finish(); return; }
+                timer = setTimeout(check, pollMs);
+            };
+            const onEvent = () => {
+                if (!done && !busy()) finish();
+            };
+            signal?.addEventListener?.('abort', onAbort, { once: true });
+            if (source?.on) for (const ev of endEvents) source.on(ev, onEvent);
+            timer = setTimeout(check, pollMs);
+        });
+    }
+    async generateTavernText(context, request, story, signal) {
         // The chat-completion request the tavern builds is kept, so an empty answer can be asked again as a stream:
         // "假流式" channels only answer streamed requests, and the tavern's background generation never streams.
         // A length the task asks for replaces the tavern's own for that request: the tavern's, when longer, is kept.
-        const own = context?.mainApi === 'openai' ? context.chatCompletionSettings?.openai_max_tokens : 0;
-        const {background, ...localRequest} = request;
+        const {background, waitForIdle, allowDuringGeneration, ...localRequest} = request;
         request = localRequest;
+        if (waitForIdle === true && !allowDuringGeneration) {
+            await this.waitForTavernIdle(context, { signal });
+        }
+        const own = context?.mainApi === 'openai' ? context.chatCompletionSettings?.openai_max_tokens : 0;
         const outgoing=tavernTextRequest(request.responseLength ? {...request, responseLength: answerRoom(request.responseLength, own)} : request);
         const source = context.eventSource, event = context.eventTypes?.CHAT_COMPLETION_SETTINGS_READY, last = JSON.stringify(asMessages(outgoing.prompt).at(-1)?.content ?? '');
         let payload = null;
         const keep = data => { if (!payload && data?.type === 'quiet' && JSON.stringify(data.messages?.at?.(-1)?.content ?? '') === last) { payload = clone(data); if (story) { story.trace.model = data.model; this.requestLog.annotate(story.trace.id, {outgoing:data}); return; } const id = this.requestLog.add('酒馆最终请求', data); this.requestLog.finish(id, {state: '已交给酒馆发送'}); } };
         if (source?.on && event) source.on(event, keep);
         let empty = false;
+        this.ownTavernRawCount = (this.ownTavernRawCount || 0) + 1;
         try {
             const text = await context.generateRaw(outgoing);
             if (String(text ?? '').trim() || !payload) return text;
@@ -1870,7 +1917,10 @@ export class TTSBackend {
         } catch (error) {
             if (!payload || !/no message generated|empty/i.test(String(error?.message || ''))) throw error;
             empty = true;
-        } finally { source?.removeListener?.(event, keep); }
+        } finally {
+            this.ownTavernRawCount = Math.max(0, (this.ownTavernRawCount || 1) - 1);
+            source?.removeListener?.(event, keep);
+        }
     if (empty && story) {
       this.requestLog.annotate(story.trace.id, {generation:'空回复'}, true);
       story.trace.retry = '普通请求为空，改用流式';

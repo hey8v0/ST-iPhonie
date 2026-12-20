@@ -165,7 +165,7 @@ function collectMessageIdsFromArgs(args) {
  * - 全新聊天默认不激活，零额外提示词与零后台消耗，直到用户在「剧情」App 里一键启用；
  * - 若同时启用了独立版 BakemonoMemory，自动退让为只读防冲突模式，避免双重注入。
  */
-export function createStoryHost({ context, backend, notice, fetchImpl = globalThis.fetch?.bind(globalThis), detectConflict } = {}) {
+export function createStoryHost({ context, backend, notice, fetchImpl = globalThis.fetch?.bind(globalThis), detectConflict, postReplySettleMs = 1500 } = {}) {
   const getCtx = () => (typeof context === 'function' ? context() : context) || {};
   const getChat = () => Array.isArray(getCtx().chat) ? getCtx().chat : [];
   const getChatMetadata = () => getCtx().chatMetadata || null;
@@ -184,8 +184,96 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   let metadataSaveTimerOwner = null;
   let foregroundResumeTimer = null;
   let foregroundResumeWhenIdle = false;
+  let hostGenerationActive = false;
+  let postReplySettleTimer = null;
+  let postReplyPending = false;
+  let postReplyMeta = null;
+  let deferredWhileGenerating = false;
+  let deferredTurnTrigger = null;
+  let deferredTurnFloorId = null;
+  let externalQuietUntil = 0;
   let disposed = false;
   const factsTimers = new Set();
+  const hostIdleWaiters = new Set();
+
+  const isHostGenerating = () => {
+    if (hostGenerationActive) return true;
+    const ctx = getCtx();
+    return Boolean(
+      ctx && (
+        ctx.is_send_press === true
+        || ctx.is_generating === true
+        || ctx.isGenerating === true
+        || (ctx.streamingProcessor && !ctx.streamingProcessor.isFinished)
+      )
+    );
+  };
+
+  function isUsingTavernMainModel(state = null) {
+    const cur = state || getChatMetadata()?.[STORY_STORAGE_KEY] || null;
+    if (cur?.automation?.apiProvider === 'custom') return false;
+    const textCfg = backend?.settings?.text;
+    const activeTxt = Array.isArray(textCfg?.presets)
+      ? (textCfg.presets.find(p => p.id === textCfg.active) || textCfg.presets[0])
+      : textCfg;
+    return activeTxt?.source !== 'custom';
+  }
+
+  function notifyHostIdleWaiters(abort = false) {
+    if (!hostIdleWaiters.size) return;
+    for (const waiter of [...hostIdleWaiters]) {
+      waiter(abort);
+    }
+  }
+
+  async function waitForHostIdle({ signal, pollMs = 200, maxWaitMs = 90000 } = {}) {
+    if (!isHostGenerating()) return;
+    const abortError = () => Object.assign(new Error('已停止'), { name: 'AbortError' });
+    if (disposed || signal?.aborted) throw abortError();
+    const deadline = Date.now() + Math.max(1000, Number(maxWaitMs) || 90000);
+    await new Promise((resolve, reject) => {
+      let timer = null;
+      let done = false;
+      const finish = (err = null) => {
+        if (done) return;
+        done = true;
+        if (timer) { clearTimeout(timer); timer = null; }
+        hostIdleWaiters.delete(onSignalIdle);
+        signal?.removeEventListener?.('abort', onAbort);
+        if (err) reject(err);
+        else resolve();
+      };
+      const onAbort = () => finish(abortError());
+      const onSignalIdle = forceAbort => {
+        if (forceAbort || disposed || signal?.aborted) { finish(abortError()); return; }
+        if (!isHostGenerating()) finish();
+      };
+      const poll = () => {
+        if (done) return;
+        if (disposed || signal?.aborted) { finish(abortError()); return; }
+        if (!isHostGenerating() || Date.now() >= deadline) { finish(); return; }
+        timer = setTimeout(poll, pollMs);
+      };
+      hostIdleWaiters.add(onSignalIdle);
+      signal?.addEventListener?.('abort', onAbort, { once: true });
+      timer = setTimeout(poll, pollMs);
+    });
+  }
+
+  function clearPostReplySettle({ resetGeneration = false } = {}) {
+    if (postReplySettleTimer) {
+      clearTimeout(postReplySettleTimer);
+      postReplySettleTimer = null;
+    }
+    postReplyPending = false;
+    postReplyMeta = null;
+    externalQuietUntil = 0;
+    deferredWhileGenerating = false;
+    deferredTurnTrigger = null;
+    deferredTurnFloorId = null;
+    if (resetGeneration) hostGenerationActive = false;
+    notifyHostIdleWaiters(resetGeneration);
+  }
 
   const emitStory = (detail = {}) => {
     if (disposed) return;
@@ -1232,8 +1320,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   }
 
   // Bridge to ST-iPhonie's unified text engine (supports tavern main, custom direct, /proxy/, and Tavern Connection Profile, with full Logs & Ledger!).
-  async function generateViaPhone({ prompt, systemPrompt, signal, storyTrace = {kind:"查询改写"} }) {
+  async function generateViaPhone({ prompt, systemPrompt, signal, storyTrace = {kind:"查询改写"}, allowDuringGeneration = false }) {
     const ctx = getCtx();
+    if (!allowDuringGeneration) {
+      await waitForHostIdle({ signal });
+    }
     if (backend?.generateText) {
       const messages = systemPrompt
         ? [{ role: 'system', content: String(systemPrompt) }, { role: 'user', content: String(prompt || '') }]
@@ -1243,6 +1334,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         prompt: messages,
         plainText: true,
         responseLength: 4000,
+        waitForIdle: !allowDuringGeneration,
+        allowDuringGeneration,
         signal, storyTrace,
       });
     }
@@ -1355,7 +1448,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     normalizeCustomApiBaseUrl,
     getCustomChatCompletionsUrl,
     extractChatCompletionText,
-    rewriteWithTavern: generateViaPhone,
+    rewriteWithTavern: opts => generateViaPhone({ ...opts, allowDuringGeneration: true, storyTrace: { kind: '查询改写' } }),
     rewriteWithStory: opts => callGenerationModel({ ...opts, requestKind: 'rewrite' }),
     parseVectorQueryRewritePayload,
     getClippedVectorText,
@@ -1763,6 +1856,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     isChatReady,
     captureOwnership: captureCurrentOwnership,
     verifyOwnership: verifyCapturedOwnership,
+    waitUntilIdle: async ({ manual = false } = {}) => {
+      if (!manual || isUsingTavernMainModel()) await waitForHostIdle();
+    },
   });
   const {
     captureInlineGenerationFromLatestMessage,
@@ -1779,7 +1875,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     getUserName: () => String(getCtx()?.name1 || '').trim(),
     getChat,
     isChatReady,
-    isGenerating: () => Boolean(getCtx()?.is_send_press || getCtx()?.streamingProcessor),
+    isGenerating: isHostGenerating,
     getCardEmbeddings: state => vectorMemoryService.getCachedFactCardEmbeddingsSync(state),
     prepareCardEmbeddings: state => vectorMemoryService.warmFactCardEmbeddings(state),
     ensureScannedBlocks: () => scanBakemonoBlocks({ persist: false, render: false, inject: false }),
@@ -1847,11 +1943,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     explainFailure: (error, task) => {
       const base = explainContextOverflow(error?.message || String(error), task?.kind);
       if (error?.code === 'missing_json') {
-        const textCfg = backend?.settings?.text;
-        const activeTxt = Array.isArray(textCfg?.presets)
-          ? (textCfg.presets.find(p => p.id === textCfg.active) || textCfg.presets[0])
-          : textCfg;
-        const usingTavernMain = ensureState().automation?.apiProvider !== 'custom' && activeTxt?.source !== 'custom';
+        const usingTavernMain = isUsingTavernMainModel(ensureState());
         if (usingTavernMain && !base.includes('酒馆主模型')) {
           return `${base} 当前走的是酒馆主模型，若回复成了正文或被预设改写，建议在剧情设置里切换独立文字模型。`;
         }
@@ -1894,6 +1986,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     isChatReady,
     captureOwnership: captureCurrentOwnership,
     verifyOwnership: verifyCapturedOwnership,
+    waitUntilIdle: async ({ signal, automatic = true } = {}) => {
+      if (automatic || isUsingTavernMainModel()) await waitForHostIdle({ signal });
+    },
     recordDiagnostic: recordStoryDiagnostic,
   });
 
@@ -1917,6 +2012,10 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     clearTimeout(mergeTimer);
     mergeTimer = setTimeout(async () => {
       if (disposed || !isActivated() || !chatGate.isReady() || owner !== ensureState() || isConflicted()) return;
+      if (isHostGenerating()) {
+        deferredWhileGenerating = true;
+        return;
+      }
       try { await memoryOrchestrator.maybeRunAutoEpic(); }
       catch (error) { toastrAdapter.warning(error?.message || '长期总结暂未合并'); }
     }, 300);
@@ -2057,12 +2156,16 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return recovery;
   }
 
-  function scheduleForegroundResume(reason = '返回前台') {
+  function scheduleForegroundResume(reason = '返回前台', delayMs = 500) {
     clearTimeout(foregroundResumeTimer);
     foregroundResumeTimer = setTimeout(async () => {
       foregroundResumeTimer = null;
       if (disposed || isConflicted() || !isActivated() || !chatGate.isReady()) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      if (isHostGenerating()) {
+        deferredWhileGenerating = true;
+        return;
+      }
       if (isBusy) {
         foregroundResumeWhenIdle = true;
         return;
@@ -2072,8 +2175,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         reconcileRecovery(state);
         recoverNewerSharedConfigurationFromState(state);
         syncGlobalActiveConfigToState(state);
+        const resumeTrigger = deferredTurnTrigger === 'user' ? 'user' : 'assistant';
+        deferredTurnTrigger = null;
+        deferredTurnFloorId = null;
         await runMemoryOrchestrator('恢复前台', {
-          turnTrigger: 'assistant',
+          turnTrigger: resumeTrigger,
           scheduleInlineCapture: true,
           vectorDirtyReason: reason,
           render: true,
@@ -2082,7 +2188,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       } catch (error) {
         console.warn('[ST-iPhonie][Story] foreground resume failed', error);
       }
-    }, 500);
+    }, Math.max(0, Number(delayMs) || 500));
   }
 
   // ---- Lifecycle hooks wired by staging/extension/index.js ----
@@ -2140,6 +2246,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     clearTimeout(foregroundResumeTimer); foregroundResumeTimer = null;
     clearTimeout(mergeTimer);
     clearTimeout(metadataSaveTimer); metadataSaveTimer = null; metadataSaveTimerOwner = null;
+    clearPostReplySettle({ resetGeneration: true });
     foregroundResumeWhenIdle = false;
     factsController.clearIdle?.();
     cancelAutoHideRecent?.();
@@ -2201,6 +2308,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         clearTimeout(foregroundResumeTimer); foregroundResumeTimer = null;
     clearTimeout(mergeTimer);
         clearTimeout(metadataSaveTimer); metadataSaveTimer = null;
+        clearPostReplySettle({ resetGeneration: true });
         foregroundResumeWhenIdle = false;
         factsController.clearIdle?.();
         cancelAutoHideRecent?.();
@@ -2220,16 +2328,99 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return false;
   }
 
+  function armPostReplySettle(delay) {
+    if (postReplySettleTimer) {
+      clearTimeout(postReplySettleTimer);
+      postReplySettleTimer = null;
+    }
+    postReplySettleTimer = setTimeout(async () => {
+      postReplySettleTimer = null;
+      if (disposed || isConflicted() || !isActivated() || !postReplyMeta || !chatGate.sameAs(postReplyMeta.owner)) {
+        clearPostReplySettle();
+        return;
+      }
+      const elapsed = Date.now() - postReplyMeta.startedAt;
+      if (isHostGenerating() && elapsed < 90000) {
+        postReplyPending = true;
+        armPostReplySettle(Math.min(600, Math.max(30, postReplyMeta.settleMs || 200)));
+        return;
+      }
+      const nowText = postReplyMeta.readFloorText();
+      if (nowText !== postReplyMeta.getLastText() && elapsed < postReplyMeta.maxWaitMs) {
+        postReplyMeta.setLastText(nowText);
+        armPostReplySettle(postReplyMeta.settleMs);
+        return;
+      }
+      if (externalQuietUntil > Date.now() && elapsed < postReplyMeta.maxWaitMs) {
+        const remain = Math.min(postReplyMeta.maxWaitMs - elapsed, externalQuietUntil - Date.now() + 80);
+        armPostReplySettle(Math.max(40, remain));
+        return;
+      }
+      postReplyPending = false;
+      postReplyMeta = null;
+      externalQuietUntil = 0;
+      try {
+        await messageReceived();
+      } catch (error) {
+        backend?.reportDiagnostic?.('剧情自动整理', error, 'warn');
+      }
+    }, Math.max(0, Number(delay) || 0));
+  }
+
+  function scheduleMessageReceived({ settleMs = postReplySettleMs, maxWaitMs = 20000 } = {}) {
+    syncIfChatDrifted();
+    if (!isConflicted() && !isActivated() && chatGate.isReady()) maybeAutoActivateCurrentChat();
+    if (disposed || isConflicted() || !isActivated()) return;
+    const owner = chatGate.token();
+    if (!owner) return;
+    const chat = getChat();
+    let floorId = -1;
+    for (let i = chat.length - 1; i >= 0; i--) {
+      if (chat[i] && !chat[i].is_user && !chat[i].is_system) {
+        floorId = i;
+        break;
+      }
+    }
+    const readFloorText = () => (floorId >= 0 ? String(getChat()?.[floorId]?.mes || '') : '');
+    let lastText = readFloorText();
+    const quietDelay = Math.max(0, Number(settleMs) || 0);
+    postReplyPending = true;
+    postReplyMeta = {
+      owner,
+      floorId,
+      startedAt: Date.now(),
+      maxWaitMs: Math.max(quietDelay * 2, Number(maxWaitMs) || 20000),
+      settleMs: quietDelay,
+      readFloorText,
+      getLastText: () => lastText,
+      setLastText: value => { lastText = value; },
+    };
+    armPostReplySettle(quietDelay);
+  }
+
   async function messageReceived() {
     syncIfChatDrifted();
     if (!isConflicted() && !isActivated() && chatGate.isReady()) maybeAutoActivateCurrentChat();
     if (isConflicted() || !isActivated()) return;
+    if (isHostGenerating()) {
+      await waitForHostIdle();
+      if (disposed || isConflicted() || !isActivated()) return;
+    }
     await runMemoryOrchestrator('收到新回复', {
       turnTrigger: 'assistant',
       scheduleInlineCapture: true,
       vectorDirtyReason: '收到新消息',
       render: true,
     });
+    if (deferredTurnTrigger === 'user' && Number.isInteger(deferredTurnFloorId)) {
+      const targetFloor = deferredTurnFloorId;
+      deferredTurnTrigger = null;
+      deferredTurnFloorId = null;
+      const latestTurn = findLatestAssistantTurn();
+      if (!disposed && !isConflicted() && isActivated() && latestTurn && targetFloor < latestTurn.assistantMessage.messageId) {
+        await healMissingTurnSummaries([targetFloor]);
+      }
+    }
   }
 
   async function messageSent() {
@@ -2238,6 +2429,12 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     if (isConflicted() || !isActivated()) return;
     const state = ensureState();
     if (!shouldRunTurnProcessing(state.turnSummary, 'user')) return;
+    if (isHostGenerating() && isUsingTavernMainModel(state)) {
+      deferredWhileGenerating = true;
+      deferredTurnTrigger = 'user';
+      deferredTurnFloorId = findLatestAssistantTurn()?.assistantMessage?.messageId ?? null;
+      return;
+    }
     await runMemoryOrchestrator('开始新一轮', {
       scan: false,
       turnOnly: true,
@@ -2265,12 +2462,19 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         const lastRunId = Number(state.turnSummary.lastRun?.messageId);
         if (messageIds.includes(lastId)) state.turnSummary.lastProcessedMessageId = null;
         if (messageIds.includes(lastRunId) || !messageIds.length) state.turnSummary.lastRun = null;
-        if (state.turnSummary.enabled && state.turnSummary.auto) scheduleForegroundResume('消息更新');
+        if (postReplyPending && postReplyMeta) {
+          postReplyMeta.setLastText(postReplyMeta.readFloorText());
+          if (!isHostGenerating()) armPostReplySettle(postReplyMeta.settleMs);
+        } else if (isHostGenerating()) {
+          if (state.turnSummary.enabled && state.turnSummary.auto) deferredWhileGenerating = true;
+        } else if (state.turnSummary.enabled && state.turnSummary.auto) {
+          scheduleForegroundResume('消息更新');
+        }
       }
     } else {
       scanBakemonoBlocks({ persist: false, render: false });
     }
-    if (factsController.auditStaleEvidence(state)?.mutated) saveState();
+    if (factsController.auditStaleEvidence(state)?.mutated && !isHostGenerating()) saveState();
     markVectorIndexDirty('消息变更');
     syncInjection();
     scheduleEmit({ scope: RENDER_SCOPES.ALL });
@@ -2299,9 +2503,59 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return await vectorAutoRecall.intercept(coreChat, contextSize, abort, type);
   }
 
+  function generationStarted(type, _options, dryRun) {
+    if (dryRun || disposed || isConflicted()) return;
+    if (type === 'quiet' && (backend?.ownTavernRawCount || 0) > 0) return;
+    hostGenerationActive = true;
+    if (postReplySettleTimer) {
+      clearTimeout(postReplySettleTimer);
+      postReplySettleTimer = null;
+    }
+  }
+
+  function generationEnded() {
+    hostGenerationActive = false;
+    notifyHostIdleWaiters(false);
+    if (disposed || isConflicted() || !isActivated()) return;
+    if (postReplyPending && postReplyMeta) {
+      postReplyMeta.setLastText(postReplyMeta.readFloorText());
+      armPostReplySettle(postReplyMeta.settleMs);
+      return;
+    }
+    if (deferredWhileGenerating) {
+      deferredWhileGenerating = false;
+      scheduleForegroundResume('生成结束', Math.max(500, postReplySettleMs));
+    }
+  }
+
   function generationStopped() {
+    hostGenerationActive = false;
+    notifyHostIdleWaiters(false);
     if (isConflicted() || !isActivated()) return;
     vectorAutoRecall.cancel();
+    if (postReplyPending && postReplyMeta) {
+      postReplyMeta.setLastText(postReplyMeta.readFloorText());
+      armPostReplySettle(postReplyMeta.settleMs);
+      return;
+    }
+    if (deferredWhileGenerating) {
+      deferredWhileGenerating = false;
+      scheduleForegroundResume('生成已停止', Math.max(500, postReplySettleMs));
+    }
+  }
+
+  function noteCompletionSettingsReady(data) {
+    if (disposed || isConflicted() || !isActivated()) return;
+    if (data?.type !== 'quiet' || (backend?.ownTavernRawCount || 0) > 0) return;
+    const quietExtend = Math.max(200, Math.min(4000, Math.round((Number(postReplySettleMs) || 1500) * 2.7)));
+    externalQuietUntil = Math.max(externalQuietUntil, Date.now() + quietExtend);
+    if (postReplyPending && postReplyMeta) {
+      const elapsed = Date.now() - postReplyMeta.startedAt;
+      if (elapsed < postReplyMeta.maxWaitMs && !isHostGenerating()) {
+        const waitMs = Math.min(postReplyMeta.maxWaitMs - elapsed, Math.max(postReplyMeta.settleMs, externalQuietUntil - Date.now() + 80));
+        armPostReplySettle(waitMs);
+      }
+    }
   }
 
   function dispose() {
@@ -2310,6 +2564,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     clearTimeout(metadataSaveTimer); metadataSaveTimer = null; metadataSaveTimerOwner = null;
     clearTimeout(foregroundResumeTimer); foregroundResumeTimer = null;
     clearTimeout(mergeTimer);
+    clearPostReplySettle({ resetGeneration: true });
     for (const id of factsTimers) clearTimeout(id);
     factsTimers.clear();
     cancelAutoHideRecent?.();
@@ -3174,6 +3429,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   async function disableForChat() {
     const meta = getChatMetadata();
+    clearPostReplySettle();
     if (meta?.[STORY_STORAGE_KEY]) {
       meta[STORY_STORAGE_KEY].disabledByUser = true;
       cancelAutoHideRecent?.();
@@ -5381,10 +5637,14 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     isConflicted,
     chatChanged,
     chatLoaded,
+    scheduleMessageReceived,
     messageReceived,
     messageSent,
     messageChanged,
+    generationStarted,
+    generationEnded,
     generationStopped,
+    noteCompletionSettingsReady,
     recordLastPrompt,
     intercept,
     foregroundResume: () => scheduleForegroundResume('返回前台'),
