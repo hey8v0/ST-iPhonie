@@ -60,6 +60,15 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     return events;
   }
   let lastRandomStyleId = '';
+  function chooseStyle(curDraw) {
+    if (curDraw?.randomStyle === true && (curDraw.styles?.length || 0) >= 2) {
+      const avoidId = lastRandomStyleId || activeStyle(curDraw)?.id || '';
+      const picked = pickRandomStyle(curDraw, {avoidId});
+      if (picked?.id) lastRandomStyleId = picked.id;
+      return {style: picked, override: picked};
+    }
+    return {style: activeStyle(curDraw), override: null};
+  }
   function inputsFor(s, tag, text = '', message = null, styleOverride = null) {
     const appearanceChanges = [];
     if (message && s.routes.some(r => r.storyAppearance === true)) {
@@ -179,7 +188,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (!backend.drawReady()) throw Object.assign(Error(backend.drawMissing()), {code: 'NOT_READY'});
     const s = settings(), own = {...sizeFor(s.draw.params, size), ...(Number.isInteger(seed) && seed >= 0 ? {seed} : {})};
     await wardrobeReady?.().catch(() => null);
-    const inputs = inputsFor({...s, draw: {...s.draw, params: {...s.draw.params, ...own}}}, {prompt: words, characters: characters.map(String), spec: null});
+    const chosen = chooseStyle(s.draw);
+    const inputs = inputsFor({...s, draw: {...s.draw, params: {...s.draw.params, ...own}}}, {prompt: words, characters: characters.map(String), spec: null}, '', null, chosen.override);
     const permission = await allowed(ask, inputs.params, who || '其他插件');
     if (!permission) throw Object.assign(Error(ask ? '这张图要花钱，没有确认' : '这张图要花钱，需要确认后再画'), {code: 'PAID'});
     if (signal?.aborted) throw Object.assign(Error('已取消'), {cancelled: true});
@@ -187,7 +197,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     signal?.addEventListener('abort', stop, {once: true});
     try {
       const unwanted = String(negative ?? '').trim();
-      const result = await backend.generateImage({...inputs, ...(unwanted ? {negative: [inputs.negative, unwanted].filter(Boolean).join(', ')} : {}), allowPaid: permission === 'paid', name: '插件', key, label: `${who || '其他插件'} · ${words.slice(0, 24)}`});
+      const result = await backend.generateImage({...inputs, ...(unwanted ? {negative: [inputs.negative, unwanted].filter(Boolean).join(', ')} : {}), ...(chosen.style?.name ? {styleName: chosen.style.name} : {}), allowPaid: permission === 'paid', name: '插件', key, label: `${who || '其他插件'} · ${words.slice(0, 24)}`});
       // The picture is in the album either way: no address is no reason to lose it.
       const url = await upload(result.blob, 'st-iphonie-' + Date.now(), 'ST-iPhonie').catch(() => '');
       return {url, blob: result.blob, photoId: result.photoId, seed: result.seed, width: result.params.width, height: result.params.height, model: result.params.model, engine: result.engine, prompt: result.prompt};
@@ -239,15 +249,9 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         if (!sameStoryMsg(live, message) || live.swipe_id !== swipe || storyDrawSource(settings().draw) !== source || (valid && !valid()) || selectionJobs.has(message)) return;
       }
       const curDraw = settings().draw;
-      if (prepared) {
-        pickedStyle = prepared.style || activeStyle(curDraw);
-      } else if (curDraw?.randomStyle === true && (curDraw.styles?.length || 0) >= 2) {
-        pickedStyle = pickRandomStyle(curDraw, {avoidId: lastRandomStyleId});
-        if (pickedStyle?.id) lastRandomStyleId = pickedStyle.id;
-      } else {
-        pickedStyle = activeStyle(curDraw);
-      }
-      inputs = prepared?.inputs ?? inputsFor(settings(), tag, message.mes, message, curDraw?.randomStyle === true && (curDraw.styles?.length || 0) >= 2 ? pickedStyle : null);
+      const chosen = prepared ? {style: prepared.style || activeStyle(curDraw), override: prepared.style || null} : chooseStyle(curDraw);
+      pickedStyle = chosen.style;
+      inputs = prepared?.inputs ?? inputsFor(settings(), tag, message.mes, message, chosen.override);
       plan = prepared?.plan ?? storyReferences(message, tag, inputs);
       current = () => {
         const live = context().chat[id];
@@ -263,7 +267,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     jobs.set(key, {state: 'generating', engine: settings().draw.engine});
     scheduleRender([id]);
     try {
-      const result = await backend.generateImage({...inputs, refs: plan.refs, allowPaid: permission === 'paid', valid: current, name: 'chat', key, label: '正文图片 · ' + tag.prompt.slice(0, 24)});
+      const result = await backend.generateImage({...inputs, refs: plan.refs, ...(pickedStyle?.name ? {styleName: pickedStyle.name} : {}), allowPaid: permission === 'paid', valid: current, name: 'chat', key, label: '正文图片 · ' + tag.prompt.slice(0, 24)});
       const url = await upload(result.blob, 'st-iphonie-' + Date.now());
       // Only store the picture when the same message is still there with this tag (tolerating setChatMessages object clones).
       const now = context().chat[id];
@@ -575,7 +579,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       if (s.draw.engine === 'nai') try { await backend.naiSubscription(); } catch { /* A relay may omit subscription details. */ }
       const latestMsg = liveMsg();
       if (!valid() || !latestMsg || stored(latestMsg,tag.hash) || jobs.has(jobKey(id,tag))) continue;
-      const inputs = inputsFor(settings(),tag,latestMsg.mes,latestMsg), params = inputs.params;
+      const liveSettings = settings(), chosen = chooseStyle(liveSettings.draw);
+      const inputs = inputsFor(liveSettings, tag, latestMsg.mes, latestMsg, chosen.override), params = inputs.params;
       const plan = storyReferences(latestMsg, tag, inputs);
       await plan.ready;
       const postRefMsg = liveMsg();
@@ -591,7 +596,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         const currentQuote = backend.drawQuote(params, {refs:plan.refs});
         return currentQuote.free === true && !currentQuote.paid;
       };
-      await generate(id,tag,{permission:isFree?'free':'paid', valid:stillWanted, prepared:{inputs, plan}});
+      await generate(id, tag, {permission:isFree?'free':'paid', valid:stillWanted, prepared:{inputs, plan, style: chosen.style}});
     }
   }
 
@@ -1379,21 +1384,22 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       const block=selectionBlock(state,reply);
       const addition='\n\n'+block+'\n', raw=snap.raw.slice(0,end)+addition+snap.raw.slice(end), tags=parsePictures(raw), tag=tags.find(t=>t.start===end+2);
       if(!tag)throw Error('这次提示词无法作为正文图片保存');
-      const inputs=inputsFor(settings(),tag,raw,message);
-      const plan=storyReferences(message, tag, inputs);
+      const selSettings = settings(), chosen = chooseStyle(selSettings.draw);
+      const inputs = inputsFor(selSettings, tag, raw, message, chosen.override);
+      const plan = storyReferences(message, tag, inputs);
       await plan.ready;
       const current=()=>valid() && storyDrawSource(settings().draw)===source && (!plan.key || settings().draw.storyNaiRef);
       if (!current()) return;
       permission ??= await allowed(true, inputs.params, '', plan.refs);
       if (!permission || !current()) return;
-      const result=await backend.generateImage({...inputs,refs:plan.refs,valid:current,allowPaid:permission==='paid',name:'chat',key:'selection:'+snap.id+':'+end,label:'选段生图 · '+text.slice(0,24)});
+      const result=await backend.generateImage({...inputs,refs:plan.refs,...(chosen.style?.name ? {styleName: chosen.style.name} : {}),valid:current,allowPaid:permission==='paid',name:'chat',key:'selection:'+snap.id+':'+end,label:'选段生图 · '+text.slice(0,24)});
       if(!valid()){notice('正文已变化，生成的图片已保留在相册，没有插入旧位置');return;}
       const url=await upload(result.blob,'st-iphonie-'+Date.now());
       if(!valid()){notice('正文已变化，生成的图片已保留在相册，没有插入旧位置');return;}
       const previous=structuredClone(message.extra?.sttts_pics||{}),pics={...previous};
       for(const t of old)delete pics[t.hash];
       for(const t of old){const next=tags.find(n=>n.start===t.start+(t.start>=end?addition.length:0));if(next && previous[t.hash])pics[next.hash]=previous[t.hash];}
-      pics[tag.hash]={versions:[{url,photoId:result.photoId,seed:result.seed,width:result.params.width,height:result.params.height,model:result.params.model,prompt:tag.prompt,characters:inputs.names,referenceRole:plan.name,at:Date.now()}],index:0};
+      pics[tag.hash]={versions:[{url,photoId:result.photoId,seed:result.seed,width:result.params.width,height:result.params.height,model:result.params.model,prompt:tag.prompt,characters:inputs.names,referenceRole:plan.name,...(chosen.style?.name ? {styleName: chosen.style.name} : {}),at:Date.now()}],index:0};
       message.mes=raw;message.extra??={};message.extra.sttts_pics=pics;
       if(Array.isArray(message.swipes))message.swipes[message.swipe_id??0]=raw;
       try{await context().saveChat();}catch(error){
@@ -1518,10 +1524,11 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (!valid()) return false;
     const shots = [];
     for (const tag of tags) {
-      const inputs = inputsFor(settings(), tag, raw, message), plan = storyReferences(message, tag, inputs);
+      const liveSettings = settings(), chosen = chooseStyle(liveSettings.draw);
+      const inputs = inputsFor(liveSettings, tag, raw, message, chosen.override), plan = storyReferences(message, tag, inputs);
       await plan.ready;
       if (!valid()) return false;
-      shots.push({tag, inputs, plan});
+      shots.push({tag, inputs, plan, style: chosen.style});
     }
     if (draw.engine === 'nai') try { await backend.naiSubscription(); } catch { /* unknown cost also needs consent */ }
     if (!valid()) return false;

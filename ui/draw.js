@@ -11,7 +11,7 @@ import {tokenBudget, loadCounter, countPicture, countField, tagCost} from '../co
 import {refPanel} from './draw-refs.js';
 import {pictureData, readNovelAI, fitBase, scaledPicture, enhanceSizes, composeFocused, composeGrid, canCopyPicture, copyPicture} from './draw-images.js';
 import {DIRECTOR_TOOLS, DIRECTOR_WORDS, EMOTIONS, upscaleBy, UPSCALE_MAX, naiFeatures, referenceTitle, samplersFor, schedulesFor, qualityPresets, ucPresets, finalWords, NAI_SAMPLER_NAMES, maxEnhanceSize, usageImages, usageRefillPerDay} from '../core/novelai.js';
-import {LOCKS, unlockedParams, POSITION_GRIDS} from '../core/draw.js';
+import {LOCKS, unlockedParams, POSITION_GRIDS, pickRandomStyle} from '../core/draw.js';
 import {embeddedVibeFile} from '../core/vibes.js';
 import {randomPicture} from '../core/nai-random.js';
 import {wordHelper, chunkSheet, markedBox} from './draw-words.js';
@@ -321,10 +321,10 @@ export function drawApp(ctx) {
       + `<div class="segmented draw-engines" role="group" aria-label="用哪个画">${api.drawCatalog.engines.map(k => `<button data-action="draw-engine" data-pick="${k}" aria-pressed="${k === e}">${esc(engineName(k))}</button>`).join('')}</div>`
       + (keyed ? '' : `<div class="banner">${icon('key')}<span>${esc(api.drawMissing())}。</span>${btn('go-key', '去填写', 'chip-button')}</div>`)
       + queueCard()
-      + `<div class="draw-meta draw-meta-single">${btn('pick-style', (style().cover ? `<img class="chip-cover" src="${esc(style().cover.thumb)}" alt="" draggable="false">` : icon('layers')) + `<span class="style-chip-name">${esc(style().name)}</span>` + icon('down'), 'chip-button')}${e === 'nai' ? btn('artist-lab', icon('vial') + '炼丹', 'chip-button artist-lab-btn', 'title="画师炼丹"') : ''}${e === 'nai' ? `<label class="chip-button file-button read-png" title="从 NovelAI 画的 PNG 读回提示词、角色和参数">${icon('import')}读图<input type="file" data-read-png accept="image/png,image/jpeg,image/webp" aria-label="从 NovelAI 的图读参数" hidden></label>` : ''}</div>
+      + `<div class="draw-meta draw-meta-single">${btn('pick-style', (d.randomStyle && d.styles.length >= 2 ? icon('dice') + '<span class="style-chip-name">随机画风</span>' : (style().cover ? `<img class="chip-cover" src="${esc(style().cover.thumb)}" alt="" draggable="false">` : icon('layers')) + `<span class="style-chip-name">${esc(style().name)}</span>`) + icon('down'), 'chip-button', d.randomStyle && d.styles.length >= 2 ? 'title="每次生图随机换画风（点击管理）"' : '')}${e === 'nai' ? btn('artist-lab', icon('vial') + '炼丹', 'chip-button artist-lab-btn', 'title="画师炼丹"') : ''}${e === 'nai' ? `<label class="chip-button file-button read-png" title="从 NovelAI 画的 PNG 读回提示词、角色和参数">${icon('import')}读图<input type="file" data-read-png accept="image/png,image/jpeg,image/webp" aria-label="从 NovelAI 的图读参数" hidden></label>` : ''}</div>
         <div class="canvas-card"><div class="canvas-main${main ? '' : ' empty'}" style="aspect-ratio:${canvasWidth}/${canvasHeight}">${main ? `<button type="button" class="canvas-zoom" data-action="zoom" aria-label="放大查看"></button><button type="button" class="canvas-clear" data-action="canvas-clear" aria-label="清空画布" title="清空画布">${icon('close')}</button><button type="button" class="canvas-heart" data-action="heart" aria-pressed="${hearts.has(shown?.photoId)}" aria-label="${hearts.has(shown?.photoId) ? '取消收藏' : '收藏'}">${icon('heart', hearts.has(shown?.photoId))}</button>` : `<div class="canvas-empty-copy"><span>${comfy && !(comfy.controls.includes('width') && comfy.controls.includes('height')) ? '尺寸由工作流决定' : `${p.width} × ${p.height}`}<br>还没有图</span>${blankOnOpen() ? `<button type="button" class="canvas-blank-pill" data-action="canvas-clear">重开时保持空白 · 设置</button>` : ''}</div>`}${busy ? `<span class="canvas-busy">${esc(engineName(e))} 正在画……</span>` : ''}</div>
           ${results.length ? `<div class="canvas-side" data-keep-scroll="results">${thumbs.map((url, i) => `<button class="thumb" data-action="thumb" data-index="${i}" aria-pressed="${i === current}" aria-label="第 ${i + 1} 张${pinned.has(results[i].photoId) ? '，已固定' : ''}"${pinned.has(results[i].photoId) ? ' data-pinned' : ''}${hearts.has(results[i].photoId) ? ' data-fav' : ''}>${url ? `<img src="${esc(url)}" alt="">` : ''}</button>`).join('')}</div>` : ''}</div>
-        ${shown ? `<div class="draw-result-bar"><p class="hint canvas-meta">${[shown.tool ? (shown.prompt || '') : shown.params.model, `${shown.params.width}×${shown.params.height}`, shown.params.steps ? shown.params.steps + ' 步' : '', shown.seed >= 0 ? '种子 ' + shown.seed : ''].filter(Boolean).map(esc).join(' · ')}</p>${main ? `<div class="draw-result-actions">${btn('pin-result', icon('tack') + (pinned.has(shown.photoId) ? '已固定' : '固定这张'), 'chip-button', `aria-pressed="${pinned.has(shown.photoId)}"`)}${pinned.size >= 2 ? btn('compare-results', icon('layers') + `对比 ${pinned.size} 张`, 'chip-button') : ''}</div>` : ''}</div>` : ''}
+        ${shown ? `<div class="draw-result-bar"><p class="hint canvas-meta">${[shown.tool ? (shown.prompt || '') : shown.params.model, shown.styleName || '', `${shown.params.width}×${shown.params.height}`, shown.params.steps ? shown.params.steps + ' 步' : '', shown.seed >= 0 ? '种子 ' + shown.seed : ''].filter(Boolean).map(esc).join(' · ')}</p>${main ? `<div class="draw-result-actions">${btn('pin-result', icon('tack') + (pinned.has(shown.photoId) ? '已固定' : '固定这张'), 'chip-button', `aria-pressed="${pinned.has(shown.photoId)}"`)}${pinned.size >= 2 ? btn('compare-results', icon('layers') + `对比 ${pinned.size} 张`, 'chip-button') : ''}</div>` : ''}</div>` : ''}
         ${shown && e === 'nai' ? toolsHTML(keyed) : ''}
         <div class="segmented draw-tabs">${tabs.map(([k, l]) => `<button data-action="tab" data-tab="${k}" aria-pressed="${k === tab}">${l}</button>`).join('')}</div>
         ${body}
@@ -850,16 +850,20 @@ export function drawApp(ctx) {
    * NovelAI's own batch). A fixed seed goes seed, seed+1…; each picture joins the column as it is done. The request is
    * kept with the picture, for 变体 and 增强.
    */
-  async function drawMany(request, n = 1, allowPaid = false) {
+  async function drawMany(requestOrList, n = 1, allowPaid = false) {
     busy = true;
     render();
-    const fixed = Number.isInteger(request.params?.seed) && request.params.seed >= 0;
-    const {focus, source, comesBack, ...asked} = request;
-    const jobs = Array.from({length: n}, (_, i) => api.generateImage({...asked, preview: true, params: {...request.params, seed: fixed ? (request.params.seed + i) % 4294967295 : -1}, allowPaid,
-      label: request.label + (n > 1 ? ` · ${i + 1}/${n}` : '')}).then(async made => {
-      await keepPicture(comesBack ? {...made, params: {...made.params, ...comesBack}} : made, {focus, source, request});
-      if (n > 1 && i < n - 1) render();
-    }));
+    const list = Array.isArray(requestOrList) ? requestOrList : Array.from({length: n}, () => requestOrList);
+    const total = list.length;
+    const jobs = list.map((req, i) => {
+      const fixed = Number.isInteger(req.params?.seed) && req.params.seed >= 0;
+      const {focus, source, comesBack, ...asked} = req;
+      return api.generateImage({...asked, preview: true, params: {...req.params, seed: fixed ? (req.params.seed + (Array.isArray(requestOrList) ? 0 : i)) % 4294967295 : -1}, allowPaid,
+        label: req.label + (total > 1 ? ` · ${i + 1}/${total}` : '')}).then(async made => {
+        await keepPicture(comesBack ? {...made, params: {...made.params, ...comesBack}} : made, {focus, source, request: req});
+        if (total > 1 && i < total - 1) render();
+      });
+    });
     const failed = (await Promise.allSettled(jobs)).find(s => s.status === 'rejected' && !s.reason?.cancelled);
     if (failed) ctx.notify(failed.reason.message);
     if (allowPaid && eng() === 'nai') refreshSubscription(true);
@@ -867,23 +871,47 @@ export function drawApp(ctx) {
     render();
   }
   const joinWords = list => list.map(x => (x || '').trim()).filter(Boolean).join(', ');
+  let lastRandomStyleId = '';
+  function pickStyleForShot(d) {
+    if (d.randomStyle === true && (d.styles?.length || 0) >= 2) {
+      const avoidId = lastRandomStyleId || style().id || '';
+      const picked = pickRandomStyle(d, {avoidId}) || style();
+      if (picked?.id) lastRandomStyleId = picked.id;
+      return {style: picked, random: true};
+    }
+    return {style: style(), random: false};
+  }
   async function generate() {
     if (busy || submitting) return;
     submitting = true;
     try {
-      const s = style(), q = quote(), extra = eng() !== 'comfy' ? await refs.payload() : {base: null, refs: []};
-      const paid = await askPaid(q, count);
-      if (paid === false) return;
+      const d = state(), e = eng(), extra = e !== 'comfy' ? await refs.payload() : {base: null, refs: []};
       // 随机提示词 only exists for NovelAI; it is drawn in place of what is written.
-      const words = eng() === 'nai' && randomText || prompt, people = eng() === 'nai' && randomChars || characters;
-      await drawMany({
-        prompt: joinWords([s.artist, s.positive, words]),
-        negative: joinWords([s.negative, negative]),
-        characters: people.filter(c => c.prompt.trim()).map(({name, ...c}) => ({...c})),
-        params: eng() === 'nai' ? {...state().params, seed} : {seed}, name: engineName().replace(/\s+/g, ''), label: '绘图 App · ' + (words.trim().slice(0, 24) || s.name),
-        source: {prompt: words, negative, characters: structuredClone(people), params: {...state().params}, styleId: styleId()},
-        ...(extra.base ? {base: extra.base} : {}), ...(extra.refs.length ? {refs: extra.refs} : {}), ...(extra.focus ? {focus: extra.focus} : {})
-      }, count, paid === true);
+      const words = e === 'nai' && randomText || prompt, people = e === 'nai' && randomChars || characters;
+      const fixedSeed = Number.isInteger(seed) && seed >= 0;
+      const shots = Array.from({length: count}, (_, i) => {
+        const picked = pickStyleForShot(d), s = picked.style;
+        const shotSeed = fixedSeed ? (seed + i) % 4294967295 : -1;
+        const baseParams = e === 'nai'
+          ? (picked.random && s.params ? {...d.params, ...s.params, seed: shotSeed} : {...d.params, seed: shotSeed})
+          : {seed: shotSeed};
+        return {
+          prompt: joinWords([s.artist, s.positive, words]),
+          negative: joinWords([s.negative, negative]),
+          characters: people.filter(c => c.prompt.trim()).map(({name, ...c}) => ({...c})),
+          params: baseParams,
+          styleName: s.name,
+          name: engineName().replace(/\s+/g, ''),
+          label: '绘图 App · ' + (words.trim().slice(0, 24) || s.name),
+          source: {prompt: words, negative, characters: structuredClone(people), params: {...baseParams}, styleId: s.id},
+          ...(extra.base ? {base: extra.base} : {}), ...(extra.refs.length ? {refs: extra.refs} : {}), ...(extra.focus ? {focus: extra.focus} : {}),
+        };
+      });
+      const quotes = shots.map(req => api.drawQuote(e === 'nai' ? req.params : (req.params.seed >= 0 ? {seed: req.params.seed} : {}), e === 'nai' ? refs.extra() : {}));
+      const paidQuote = quotes.find(item => item.free === false) || quotes[0];
+      const paid = await askPaid(paidQuote, count);
+      if (paid === false) return;
+      await drawMany(shots, count, paid === true);
     } finally {
       submitting = false;
     }

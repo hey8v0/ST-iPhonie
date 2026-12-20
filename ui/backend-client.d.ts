@@ -373,7 +373,7 @@ export interface DrawQuote { params: DrawParams; clamped: boolean; /** null when
     /** GPT / ComfyUI only: which engine; paid: GPT (every picture costs money). */
     engine?: DrawEngine; paid?: boolean; }
 export interface DrawCharacter { prompt: string; negative?: string; /** 0-24 on a 5x5 grid, -1 lets the model decide. */ position: number; /** V5: anywhere in the picture, 0-1 (other models take the nearest grid cell). */ center?: { x: number; y: number }; /** false: left out of this picture. */ enabled?: boolean; }
-export interface DrawInput { prompt: string; negative?: string; characters?: DrawCharacter[]; params?: Partial<DrawParams>; allowPaid?: boolean; name?: string; /** Queue key; the same key joins the waiting job. */ key?: string; label?: string;
+export interface DrawInput { prompt: string; negative?: string; characters?: DrawCharacter[]; params?: Partial<DrawParams>; allowPaid?: boolean; name?: string; /** Queue key; the same key joins the waiting job. */ key?: string; label?: string; /** Optional style preset name recorded in album photo metadata. */ styleName?: string;
     /** GPT: the 角色参考图 of the people in it (pictureInputs), by the characters' order; null for one with none. */
     roleRefs?: Array<{ name: string; path: string } | null>;
     /** NovelAI: 图生图 (no mask) or 局部重绘 (mask: white where it is drawn again); the picture is drawn at the base's size. */
@@ -385,7 +385,7 @@ export interface DrawInput { prompt: string; negative?: string; characters?: Dra
     /** NovelAI 角色参考 / 精准参考 (fitted pictures). */
     refs?: Array<{ image: string; kind: 'character' | 'style' | 'both' | 'outfit'; strength: number; fidelity?: number; sameOutfit?: boolean }>; }
 /** seed is -1 for GPT (it takes none); params are what the engine used (GPT has no steps). */
-export interface DrawResult { blob: Blob; info: Array<[string, string | number]>; photoId: string; seed: number; params: DrawParams; prompt: string; engine: DrawEngine; actual?: Pick<DrawInput, 'prompt' | 'negative' | 'characters'>; }
+export interface DrawResult { blob: Blob; info: Array<[string, string | number]>; photoId: string; seed: number; params: DrawParams; prompt: string; engine: DrawEngine; styleName?: string; actual?: Pick<DrawInput, 'prompt' | 'negative' | 'characters'>; }
 export interface SettingsSnapshot { state: Settings; revision: number; }
 
 /** 聊天预设: how phone contacts reply, how much they see, and how a chat is brought into the story. */

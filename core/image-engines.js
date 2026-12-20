@@ -39,8 +39,16 @@ export const defaultGpt = () => ({url: '', model: 'gpt-image-2', protocol: 'auto
 /** Reference pictures one universal cloud picture can take (/images/edits takes up to 16). */
 export const GPT_MAX_REFS = 16;
 
+const OPENAI_HOST_RE = /(?:^|\/\/)api\.openai\.com(?:\/|$)/i;
 const GEMINI_HOST_RE = /(?:^|\/\/)generativelanguage\.googleapis\.com(?:\/|$)/i;
 const CHAT_IMAGE_MODEL_RE = /(?:^|[/:])(?:gemini[-.\d].*image|gemini-2\.0-flash-(?:exp-)?image|nano[-_]?banana)/i;
+
+/** Official OpenAI / Google Gemini endpoints require an API key; custom relays & local reverse proxies may be keyless. */
+export function gptNeedsKey(settings = {}) {
+  const url = String(settings?.url || '').trim();
+  if (!url) return true;
+  return OPENAI_HOST_RE.test(url) || GEMINI_HOST_RE.test(url);
+}
 
 /** Resolves effective request protocol for the universal cloud image engine: 'images' | 'chat' | 'gemini'. */
 export function resolveGptProtocol(settings = {}) {
@@ -195,9 +203,11 @@ export async function gptModels({fetch = globalThis.fetch, settings, key}) {
   const isGemini = proto === 'gemini';
   const base = settings.url || (isGemini ? GEMINI_BASE : OPENAI_BASE), url = base + '/models';
   const headers = key ? (isGemini ? {'x-goog-api-key': key} : {Authorization: 'Bearer ' + key}) : {};
-  let response, relayed = false;
-  try { response = await fetch(url, {headers}); }
+  const alreadyProxied = !!proxyAddress(base);
+  let response, relayed = alreadyProxied;
+  try { response = await fetch(url, {headers, ...(alreadyProxied ? {credentials: 'same-origin'} : {})}); }
   catch {
+    if (alreadyProxied) throw Error('读不到模型列表：酒馆代理连不上这个地址，请检查反代是否已启动，或直接在「模型」里填模型名');
     relayed = true;
     try { response = await fetch('/proxy/' + encodeURIComponent(url), {headers, credentials: 'same-origin'}); }
     catch { throw Error('读不到模型列表：连不上这个接口，或者它不允许网页直接访问（CORS），酒馆代理也无法连接。也可以直接在「模型」里填模型名'); }
@@ -382,7 +392,7 @@ function parseSseChatResponse(text) {
 
 /** Draws one picture with the universal cloud image engine (OpenAI Images, OpenAI Chat Image, or Gemini Native). Returns a Blob. */
 export async function gptGenerate({fetch = globalThis.fetch, settings, key, prompt, size, refs = [], signal}) {
-  if (!key) throw Error('还没有填写通用生图的密钥');
+  if (!key && gptNeedsKey(settings)) throw Error('还没有填写通用生图的密钥');
   const proto = resolveGptProtocol(settings);
   const pictures = (refs || []).filter(r => r?.image).slice(0, GPT_MAX_REFS);
   if (!pictures.length && needsGptReference(prompt)) throw Error(GPT_NO_REFERENCE);
@@ -394,6 +404,45 @@ export async function gptGenerate({fetch = globalThis.fetch, settings, key, prom
   const deliver = async found => {
     if (found.kind === 'b64') return base64Blob(found.data, found.type || 'image/png');
     return gptPicture({fetch, url: found.url, signal});
+  };
+  // Mirrors gptModels(): try direct browser fetch first; on network/CORS failure (e.g. VPS local reverse proxy
+  // or no-CORS relay), automatically retry through SillyTavern's /proxy/ with same-origin credentials.
+  const postJson = async ({endpoint, headers, body, directErr}) => {
+    signal?.throwIfAborted();
+    const alreadyProxied = !!proxyAddress(endpoint);
+    const send = async (target, viaProxy) => {
+      const res = await fetch(target, {
+        method: 'POST',
+        headers,
+        body,
+        signal,
+        ...(viaProxy ? {credentials: 'same-origin'} : {}),
+      });
+      if (viaProxy) {
+        const probe = typeof res?.clone === 'function' ? await res.clone().text().catch(() => '') : '';
+        if (noTavernProxy(probe)) {
+          throw Object.assign(Error('这个接口无法浏览器直连（CORS 或仅本机可访问），而当前酒馆没有转发功能（如 TauriTavern），请为反代开启跨域或换用支持跨域的地址'), {proxyDiagnostic: true});
+        }
+        if (!res.ok && /CORS proxy is disabled/i.test(probe)) {
+          throw Object.assign(Error('接口无法浏览器直连（CORS 或仅本机可访问），且酒馆代理尚未开启：请在酒馆 config.yaml 设置 enableCorsProxy: true 后重启酒馆'), {proxyDiagnostic: true});
+        }
+      }
+      return res;
+    };
+    try {
+      return await send(endpoint, alreadyProxied);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error?.name === 'AbortError' || error?.proxyDiagnostic) throw error;
+      if (alreadyProxied) throw Error(directErr);
+      try {
+        return await send('/proxy/' + encodeURIComponent(endpoint), true);
+      } catch (proxyError) {
+        signal?.throwIfAborted();
+        if (proxyError?.name === 'AbortError' || proxyError?.proxyDiagnostic) throw proxyError;
+        throw Error(directErr);
+      }
+    }
   };
 
   // --- Path 1: Google Gemini Native generateContent ---
@@ -410,21 +459,13 @@ export async function gptGenerate({fetch = globalThis.fetch, settings, key, prom
         ? {responseModalities: ['IMAGE', 'TEXT'], imageConfig: {aspectRatio: ratio}}
         : {responseModalities: ['IMAGE', 'TEXT']},
     });
-    const postGem = async bodyObj => {
-      signal?.throwIfAborted();
-      try {
-        return await fetch(endpoint, {
-          method: 'POST',
-          headers: {'Content-Type': 'application/json', 'x-goog-api-key': key},
-          body: JSON.stringify(bodyObj),
-          signal,
-        });
-      } catch (error) {
-        signal?.throwIfAborted();
-        if (error?.name === 'AbortError') throw error;
-        throw Error(relay ? '连不上 Gemini 反代：请确认地址正确并允许跨域（CORS）' : '连不上 Google Gemini，请检查网络或改填反代地址');
-      }
-    };
+    const gemHeaders = {'Content-Type': 'application/json', ...(key ? {'x-goog-api-key': key} : {})};
+    const postGem = bodyObj => postJson({
+      endpoint,
+      headers: gemHeaders,
+      body: JSON.stringify(bodyObj),
+      directErr: relay ? '连不上 Gemini 反代：请确认地址正确、反代已启动，或在酒馆开启 enableCorsProxy 转发' : '连不上 Google Gemini，请检查网络或改填反代地址',
+    });
     let response = await postGem(makeBody(true)), text = await read(response);
     if (!response.ok && [400, 422].includes(response.status) && /imageConfig|aspectRatio|unknown name/i.test(text)) {
       response = await postGem(makeBody(false));
@@ -455,21 +496,13 @@ export async function gptGenerate({fetch = globalThis.fetch, settings, key, prom
       stream: false,
       ...(withMod ? {modalities: ['image', 'text']} : {}),
     });
-    const postChat = async bodyObj => {
-      signal?.throwIfAborted();
-      try {
-        return await fetch(base + '/chat/completions', {
-          method: 'POST',
-          headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'},
-          body: JSON.stringify(bodyObj),
-          signal,
-        });
-      } catch (error) {
-        signal?.throwIfAborted();
-        if (error?.name === 'AbortError') throw error;
-        throw Error(relay ? '连不上中转：请确认地址正确、中转允许跨域（CORS）' : '连不上接口，请检查网络');
-      }
-    };
+    const chatHeaders = {'Content-Type': 'application/json', ...(key ? {Authorization: 'Bearer ' + key} : {})};
+    const postChat = bodyObj => postJson({
+      endpoint: base + '/chat/completions',
+      headers: chatHeaders,
+      body: JSON.stringify(bodyObj),
+      directErr: relay ? '连不上中转：请确认地址正确、反代已启动，且允许跨域（CORS）或已开启酒馆代理' : '连不上接口，请检查网络',
+    });
     let response = await postChat(makeBody(wantModalities)), text = await read(response);
     if (wantModalities && !response.ok && [400, 422].includes(response.status) && /modalit/i.test(text)) {
       response = await postChat(makeBody(false));
@@ -497,9 +530,17 @@ export async function gptGenerate({fetch = globalThis.fetch, settings, key, prom
   if (relay) body.response_format = 'b64_json';
   const post = async payload => {
     signal?.throwIfAborted();
-    const init = pictures.length ? {headers: {Authorization: 'Bearer ' + key}, body: editForm(payload, pictures)} : {headers: {Authorization: 'Bearer ' + key, 'Content-Type': 'application/json'}, body: JSON.stringify(payload)};
-    try { return await fetch(base + (pictures.length ? '/images/edits' : '/images/generations'), {method: 'POST', ...init, signal}); }
-    catch (error) { signal?.throwIfAborted(); if (error?.name === 'AbortError') throw error; throw Error(relay ? '连不上中转：请确认地址正确、中转允许跨域（CORS）' : '连不上 OpenAI，请检查网络'); }
+    if (pictures.length) {
+      const headers = key ? {Authorization: 'Bearer ' + key} : {};
+      try { return await fetch(base + '/images/edits', {method: 'POST', headers, body: editForm(payload, pictures), signal}); }
+      catch (error) { signal?.throwIfAborted(); if (error?.name === 'AbortError') throw error; throw Error(relay ? '连不上中转：请确认地址正确、中转允许跨域（CORS）' : '连不上 OpenAI，请检查网络'); }
+    }
+    return postJson({
+      endpoint: base + '/images/generations',
+      headers: {'Content-Type': 'application/json', ...(key ? {Authorization: 'Bearer ' + key} : {})},
+      body: JSON.stringify(payload),
+      directErr: relay ? '连不上中转：请确认地址正确、反代已启动，且允许跨域（CORS）或已开启酒馆代理' : '连不上 OpenAI，请检查网络',
+    });
   };
   let response = await post(body), text = await read(response);
   if (relay && !dalle(settings.model) && rejectsResponseFormat(response.status, text)) {

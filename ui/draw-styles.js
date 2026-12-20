@@ -50,7 +50,7 @@ export function styleSheets({ctx, state, styleId, style, render, shownPicture = 
 
   function pickStyle() {
     const all = () => state().styles;
-    const d = ctx.dialog('画风', `<div class="style-picker"><div class="picker-search" hidden><input type="search" data-style-search aria-label="搜索画风、画师串" placeholder="搜索画风、画师串…" autocomplete="off"></div><div class="style-random-row" data-style-random hidden><span class="style-random-art">${icon('dice')}</span><span class="style-random-copy"><strong>正文出图随机换画风</strong><small>每张自动随机挑，不连重</small></span><input class="switch" type="checkbox" data-field="style-random" aria-label="正文出图随机换画风"></div><div class="style-list" data-style-list></div><input hidden type="file" accept=".json,application/json" data-pack-file></div>`, {add:'新建或导入画风'});
+    const d = ctx.dialog('画风', `<div class="style-picker"><div class="picker-search" hidden><input type="search" data-style-search aria-label="搜索画风、画师串" placeholder="搜索画风、画师串…" autocomplete="off"></div><div class="style-random-row" data-style-random hidden><span class="style-random-art">${icon('dice')}</span><span class="style-random-copy"><strong>每次生图随机换画风</strong><small>正文与绘图每张自动挑，不连重</small></span><input class="switch" type="checkbox" data-field="style-random" aria-label="每次生图随机换画风"></div><div class="style-list" data-style-list></div><input hidden type="file" accept=".json,application/json" data-pack-file></div>`, {add:'新建或导入画风'});
     d.overlay.querySelector('[data-sheet-add]')?.insertAdjacentHTML('beforebegin', btn('style-help', 'i', 'info style-list-info', 'aria-label="画风操作说明"'));
     const list = d.body.querySelector('[data-style-list]'), search = d.body.querySelector('[data-style-search]'), randomWrap = d.body.querySelector('[data-style-random]'), randomSwitch = d.body.querySelector('[data-field="style-random"]');
     let query = '';
@@ -78,7 +78,8 @@ export function styleSheets({ctx, state, styleId, style, render, shownPicture = 
         try {
           api.saveDraw({randomStyle: randomSwitch.checked});
           randomWrap.classList.toggle('is-on', randomSwitch.checked);
-          ctx.notify(randomSwitch.checked ? '已开启：正文出图每次随机换画风' : '已关闭正文随机换画风');
+          render();
+          ctx.notify(randomSwitch.checked ? '已开启：每次生图随机换画风' : '已关闭随机换画风');
         } catch (error) {
           randomSwitch.checked = !randomSwitch.checked;
           ctx.notify(error.message, {error: true});
@@ -162,7 +163,7 @@ export function styleSheets({ctx, state, styleId, style, render, shownPicture = 
         try {
           if (id.startsWith('g:')) { toggle(id.slice(2)); return; }
           if (!all().some(item => item.id === id)) return;
-          api.saveDraw({activeStyle:id});
+          api.saveDraw({activeStyle: id, randomStyle: false});
           d.close(); render();
         } catch (error) { ctx.notify(error.message, {error:true}); }
       },
@@ -238,7 +239,7 @@ export function styleSheets({ctx, state, styleId, style, render, shownPicture = 
   function showCovers(which, from, closeSheet = () => {}) {
     const covered = styleTree(state()).flatMap(e => e.style ? [e.style] : e.styles).filter(x => x.cover);
     openImageViewer({doc: ctx.doc, from, gallery: {items: covered.map(x => ({src: x.cover.full, alt: x.name, caption: x.name})), index: Math.max(0, covered.findIndex(x => x.id === which.id))},
-      actions: [{label: '用这个', run: i => { api.saveDraw({activeStyle: covered[i].id}); closeSheet(); leaveList(); afterCover(); render(); }}, {label: '换图', run: i => { closeSheet(); coverSheet(covered[i]); }}]});
+      actions: [{label: '用这个', run: i => { api.saveDraw({activeStyle: covered[i].id, randomStyle: false}); closeSheet(); leaveList(); afterCover(); render(); }}, {label: '换图', run: i => { closeSheet(); coverSheet(covered[i]); }}]});
   }
   /**
    * Adding or changing a 画风's 效果图: any picture, the one on show, or one drawn now with this 画风. It opens over the list

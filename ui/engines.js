@@ -17,7 +17,7 @@ import {getArkModelCatalog, getRecentModels, mergeModelCandidates} from '../core
 import {isLikelyEmbeddingModel} from '../core/llm.js';
 import {normalizeEmbed} from '../core/embed.js';
 import {countExtraParams, normalizeExtraParams, parseExtraParams} from '../core/extra-params.js';
-import {GEMINI_BASE, GPT_PROTOCOLS, GPT_PROTOCOL_NAMES, GPT_TEMPLATES, resolveGptProtocol} from '../core/image-engines.js';
+import {GEMINI_BASE, GPT_PROTOCOLS, GPT_PROTOCOL_NAMES, GPT_TEMPLATES, resolveGptProtocol, gptNeedsKey} from '../core/image-engines.js';
 
 const GPT_PROTO_SHORT = {auto: '自动', images: '图像', chat: '对话', gemini: 'Gemini'};
 
@@ -204,8 +204,8 @@ export function enginesApp(ctx) {
     const activeKeyNote = !comfy && (vector ? embedSaved : saved) ? (llm && activeTextPreset ? api.keyNote?.('llm', activeTextPreset.id) : vector && activeEmbedPreset ? api.keyNote?.('embed', activeEmbedPreset.id) : api.keyNote?.(id)) || '' : '';
     const activeHint = comfy ? '' : vector && activeEmbedPreset ? api.embedKeyHint?.(activeEmbedPreset.id) : llm && activeTextPreset ? api.textKeyHint?.(activeTextPreset.id) : api.keyHint?.(id);
     const dots = comfy ? '' : (activeKeyNote ? `${esc(activeKeyNote)} · •••• ${activeHint || '••••'}` : `•••• •••• •••• ${activeHint || '••••'}`);
-    const ownApi = id === 'custom' ? (st.connections.custom.params.url || '').replace(/^https?:\/\//, '') : '';
-    const number = fishSubscribed ? '已连接 Fish 账户 · 订阅积分' : id === 'custom' ? (ownApi || '还没填接口地址 · 点卡片去填写') : vector ? (em.enabled ? (embedSaved ? dots : '未绑定密钥 · 本地接口可以不填') : '没开 · 记忆用本地检索') : comfy ? d.comfy.url.replace(/^https?:\/\//, '') : llm ? (custom ? (activeTextPreset?.profile ? (activeProfileInfo ? `酒馆连接：${activeProfileInfo.name}` : '酒馆连接配置') : saved ? dots : '未绑定密钥 · 点卡片去填写') : '用酒馆当前连接的模型') : saved ? dots : '未绑定密钥 · 点卡片去填写';
+    const ownApi = id === 'custom' ? (st.connections.custom.params.url || '').replace(/^https?:\/\//, '') : (id === 'gpt' && !saved && !gptNeedsKey(d.gpt) ? d.gpt.url.replace(/^\/proxy\//, '').replace(/^https?:\/\//, '') : '');
+    const number = fishSubscribed ? '已连接 Fish 账户 · 订阅积分' : id === 'custom' ? (ownApi || '还没填接口地址 · 点卡片去填写') : id === 'gpt' && ownApi ? `${ownApi} · 无密钥反代` : vector ? (em.enabled ? (embedSaved ? dots : '未绑定密钥 · 本地接口可以不填') : '没开 · 记忆用本地检索') : comfy ? d.comfy.url.replace(/^https?:\/\//, '') : llm ? (custom ? (activeTextPreset?.profile ? (activeProfileInfo ? `酒馆连接：${activeProfileInfo.name}` : '酒馆连接配置') : saved ? dots : '未绑定密钥 · 点卡片去填写') : '用酒馆当前连接的模型') : saved ? dots : '未绑定密钥 · 点卡片去填写';
     return `<${tag} class="bank-card${tag === 'div' ? ' detail-card' : ''}" ${attrs}>${spark()}
       <span class="card-top"><span class="card-name">${name}</span><span class="card-kind">${IMAGE.includes(id) ? 'IMAGE' : song(id) ? 'MUSIC' : llm ? 'TEXT' : vector ? 'VECTOR' : 'VOICE'}${icon('nfc')}</span></span>
       <span class="card-chip"></span>
@@ -403,15 +403,16 @@ export function enginesApp(ctx) {
     const saved = api.keyStatus('gpt'), g = api.getState().draw.gpt;
     const proto = g.protocol || 'auto', resolved = resolveGptProtocol(g);
     const isGeminiOfficial = resolved === 'gemini' && (!g.url || g.url === GEMINI_BASE);
-    const keyLabel = isGeminiOfficial ? 'Gemini API Key' : g.url ? '接口密钥' : 'OpenAI API Key';
-    const keyPlaceholder = isGeminiOfficial ? 'AIza 开头（Google AI Studio 获取）' : g.url ? '填中转或反代要求的密钥' : 'sk- 开头';
+    const optionalKey = !gptNeedsKey(g);
+    const keyLabel = isGeminiOfficial ? 'Gemini API Key' : optionalKey ? '接口密钥（可留空）' : 'OpenAI API Key';
+    const keyPlaceholder = isGeminiOfficial ? 'AIza 开头（Google AI Studio 获取）' : optionalKey ? '本地无密钥反代可留空；有密钥再填' : 'sk- 开头';
     v.root.dataset.engine = 'gpt';
     v.draw(heading('通用生图', moreButton(), 'Image Card')
       + keyStoreBanner()
       + card('gpt', 'div')
-      + groupTitle('连接', help('支持 OpenAI 官方、Gemini 原生，以及各类中转/反代（如 pg 反代的 Nano Banana / gemini-image、OpenRouter、NewAPI）。\n\n· 自动识别：填 Google 官方或 /v1beta 地址走 Gemini 原生；模型名含 nano-banana / gemini-*-image 走对话生图（/chat/completions）；其他走 OpenAI 图像接口（/images/generations）。识别不准时可在下方「接口格式」手动指定。\n· 接口地址：留空直连 OpenAI，中转填到 /v1 为止，Gemini 原生填到 /v1beta 为止。填完点一下别处即自动保存。\n· 画幅、画质和「每张先问」在绘图 App 的「参数」里改；多套中转或账号可在右上角「⋯ → 连接」里分组保存。'))
+      + groupTitle('连接', help('支持 OpenAI 官方、Gemini 原生，以及各类中转/反代（如 pg 反代的 Nano Banana / gemini-image、OpenRouter、NewAPI）。\n\n· 自动识别：填 Google 官方或 /v1beta 地址走 Gemini 原生；模型名含 nano-banana / gemini-*-image 走对话生图（/chat/completions）；其他走 OpenAI 图像接口（/images/generations）。识别不准时可在下方「接口格式」手动指定。\n· 本地无密钥反代：填完自定义反代地址后，密钥可以留空（尤其在带密码的云酒馆上，不填多余的假密钥可避免与云酒馆登录验证冲突）；浏览器无法直连或无 CORS 时会自动经酒馆 /proxy/ 转发（需开启酒馆 enableCorsProxy: true）。\n· 接口地址：留空直连 OpenAI，中转填到 /v1 为止，Gemini 原生填到 /v1beta 为止。填完点一下别处即自动保存。\n· 画幅、画质和「每张先问」在绘图 App 的「参数」里改；多套中转或账号可在右上角「⋯ → 连接」里分组保存。'))
       + `<div class="group pad">${drawingWith('gpt')}${imageConnectionRow('gpt')}
-          ${keyBox(keyLabel, saved && (api.keyHint('gpt') || '已保存'), keyPlaceholder, '插件从浏览器直接请求你填写的接口，密钥只保存在当前浏览器和酒馆地址。费用按对应接口方计费。')}
+          ${keyBox(keyLabel, saved && (api.keyHint('gpt') || '已保存'), keyPlaceholder, optionalKey ? '你的本地反代如果没有设密钥，直接留空即可（云酒馆带密码时留空可避免授权冲突）。直连不通时会自动经酒馆代理转发。' : '插件从浏览器请求你填写的接口，直连不通时会自动经酒馆代理转发；密钥只保存在当前浏览器和酒馆地址。费用按对应接口方计费。')}
           ${field('接口地址', input('gpt-url', g.url, 'url', 'autocomplete="off" placeholder="留空直连官方，或填中转 /v1 地址"'))}
           ${field('接口格式', select('gpt-protocol', proto, GPT_PROTOCOLS.map(k => [k, GPT_PROTOCOL_NAMES[k]])), '· 自动识别：根据地址和模型名自动匹配，绝大多数中转不用改。\n· OpenAI 图像接口：走 /images/generations（gpt-image、dall-e、flux 等）。\n· OpenAI 对话生图：走 /chat/completions（pg 反代 / OpenRouter / NewAPI 的 Nano Banana、gemini-*-image）。\n· Gemini 原生接口：走 :generateContent（Google AI Studio 官方或 Gemini 原生反代）。')}
           ${field('模型', `<div class="music-selfhost">${input('gpt-model', g.model, 'text', `list="sttts-gpt-models" autocomplete="off" spellcheck="false"`)}${btn('gpt-models', icon('refresh') + '读取', 'secondary small')}</div><datalist id="sttts-gpt-models">${gptModelOptions()}</datalist>`, '「读取」列出当前连接提供的模型（图像模型会排在前面）；没有列出的自定义名称也可以直接手填，以中转或服务方提供的名称为准。')}
