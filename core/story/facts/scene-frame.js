@@ -6,8 +6,9 @@
  */
 import { cardMatchesName, cardMentions, clip, isSentChatMessage, isUserPersonaCard, resolvePlaceHierarchy } from './model.js';
 
-const unknownValue = /^(?:未知|无|暂无|未说明|地点(?:\/状态)?|本[轮楼批]出现角色|在场角色|时间(?:\/时间跨度)?)$/;
-const departureVerb = '(?:(?:先行|转身|起身|独自|已经|已|匆匆|推门|拂袖)?(?:离开|离去|走了|告别|告辞|退下|走出|前往|赶往|动身去|回房休息)|\\s+(?:has\\s+|had\\s+)?(?:left|departed|walked\\s+out|went\\s+away|stepped\\s+out|headed\\s+(?:out|to))\\b|(?:は|が)?[^，、。！？!?；;\\n]{0,8}(?:去った|出て行った|立ち去った|帰った|離れた|帰っていった))';
+const unknownValue = /^(?:未知|无|暂无|未说明|地点(?:\/状态)?|本[轮楼批](?:出现|在场)角色|在场角色|时间(?:\/时间跨度)?)$/;
+const departureVerb = '(?:(?:先行|转身|起身|独自|已经|已|匆匆|推门|拂袖|拱手)?(?:离开|离去|走了|告别|告辞|退下|走出|前往|赶往|动身去|回房休息)|\\s+(?:has\\s+|had\\s+)?(?:left|departed|walked\\s+out|went\\s+away|stepped\\s+out|headed\\s+(?:out|to))\\b|(?:は|が)?[^，、。！？!?；;\\n]{0,8}(?:去った|出て行った|立ち去った|帰った|離れた|帰っていった))';
+const DEPARTURE_OBSERVER_GAP_RE = /(?:目送|送别|看着|望着|盯着|听见|听说|以为|劝|催|拦住|挽留|得知|发现|见|看)/;
 const locationArrivalCue = /(?:来到|抵达|赶到|走进|步入|踏入|回到|转往|潜入|留在|仍在|就在)([^\s，。！？；：“”"'、（）()]{2,18})/g;
 const QUESTION_SENTENCE_RE = /[？?][”"'」』）)\s]*$|吗[。！？!?“”"'」』）)\s]*$|か[。！？!?“”"'」』）)\s]*$|有没有|是否|是不是|去了吗|来了吗|离开了吗|走了吗|在不在|见到.{0,12}了吗|^(?:did|does|has|have|is|are|was|were|where|when|why)\b/i;
 const PAST_OR_HYPO_CLAUSE_RE = /(?:上次|以前|之前|从前|当初|当年|曾经|那次|那天|昨天|昨晚|前天|早先|回忆起?|想起|提到|说起|聊起|谈起|打听|听说|据说|传闻|如果|假如|要是|倘若|万一|打算|准备(?:明天|明日|次日|明早|明晚|后天|今晚|今夜|今天|今日|改天|改日|稍后|待会儿|去|走|回|前往|动身|离开|搬)|决定(?:明天|明日|次日|明早|明晚|后天|今晚|今夜|今天|今日|改天|改日|稍后|待会儿|要|去|走|回|前往|动身|搬)|约定(?:明天|明日|次日|明早|明晚|后天|今晚|今夜|改天|改日|去|走|回|前往)|明天|明日|明早|明晚|后天|改天|改日|来日|日后|以后再|到时候|稍后再?(?:去|走|回|前往)|待会儿再?(?:去|走|回|前往)|想要(?:去|走|回|前往)|\b(?:yesterday|last\s+time|earlier|before|ago|if|supposedly|rumor|heard\s+that|tomorrow|next\s+time|plan(?:s|ned|ning)?\s+to|intend(?:s|ed)?\s+to|decide[ds]?\s+to|will\s+(?:go|head|walk|visit|leave|move))\b|昨日|昨夜|前回|以前|もし|噂では|明日|今度|また今度|行くつもり|予定)/i;
@@ -25,10 +26,14 @@ function isProspectiveIntentBeforeContrast(prefix) {
     }
     return true;
 }
+const FLASHBACK_CUE_RE = /(?:回忆起?|回想起?|想起|梦(?:见|到|里|中)|脑海里(?:浮现|闪过|回荡)|眼前浮现|记忆(?:里|中)|往事|(?:[一二三四五六七八九十百千\d]+|几|多)年前|当年|从前|当初|曾经|那时(?:候)?|当时|\b(?:recalled|remembered|flashback|dreamed|years?\s+ago|back\s+then)\b|思い出|夢の中)/i;
+const FLASHBACK_EXIT_RE = /(?:思绪收回|收回思绪|回过神|回到现实|醒来|睁开眼)/;
+const PLANNED_OR_WAITING_RE = /(?:打算|准备(?:明天|明日|次日|明早|明晚|后天|今晚|今夜|今天|今日|改天|改日|稍后|待会儿|去|走|回|前往|动身|离开|搬)|决定(?:明天|明日|次日|明早|明晚|后天|今晚|今夜|今天|今日|改天|改日|稍后|待会儿|要|去|走|回|前往|动身|搬)|约定(?:明天|明日|次日|明早|明晚|后天|今晚|今夜|今天|今日|改天|改日|去|走|回|前往)|明天|明日|明早|明晚|后天|改天|改日|来日|日后|以后再|到时候|稍后再?(?:去|走|回|前往|来|到)|待会儿再?(?:去|走|回|前往|来|到)|快到了|应该快到|很快(?:就|会)?到|马上(?:就|要)?到|还没到|尚未到达|\b(?:tomorrow|next\s+time|plan(?:s|ned|ning)?\s+to|intend(?:s|ed)?\s+to|decide[ds]?\s+to|will\s+(?:arrive|come|go|head|walk|visit|leave|move)|on\s+(?:his|her|their)\s+way)\b|明日|今度|また今度|行くつもり|予定)/i;
+const REPORTED_SPEECH_CUE_RE = /(?:(?:替|代|帮|托)[^，。！？!?；;\n]{1,14}(?:带话|转告|传话|转达)|转告|转述|带话说?|传话说?|转达|据[^，。！？!?；;\n]{1,12}(?:说|称|言|透露)|按[^，。！？!?；;\n]{1,12}(?:说的|的话|的意思)|听[^，。！？!?；;\n]{1,12}说过)/;
 function isPastOrHypoClause(clauseText) {
     const raw = String(clauseText || '');
     if (!raw) return false;
-    if (PAST_OR_HYPO_CLAUSE_RE.test(raw)) return true;
+    if (PAST_OR_HYPO_CLAUSE_RE.test(raw) || FLASHBACK_CUE_RE.test(raw) || PLANNED_OR_WAITING_RE.test(raw)) return true;
     // Distinguish prospective planning ("计划明天走进灯塔") from actual plan execution ("按照计划走进了灯塔").
     PROSPECTIVE_PLAN_RE.lastIndex = 0;
     let m;
@@ -40,6 +45,7 @@ function isPastOrHypoClause(clauseText) {
 }
 const PRESENT_CONTRAST_RE = /(?:现在|如今|此刻|目前|眼下|今天|今日|今晚|仍在|还在|就在|一直坐|一直站|一直陪|一直待|一直留|一直跟|\b(?:now|today|currently|still|right\s+here)\b|今は|今こそ|今日|現在|今も)/i;
 const PLACE_ARRIVAL_OR_STAY_PREFIX = '(?:来到|抵达|赶到|走进|步入|踏入|进入|回到|返回|转往|潜入|落脚|身处|位于|留在|待在|呆在|仍在|还在|就在|正身处|正留在|置身于|坐落在|推门进了|推门进入|踏进了|来到了|回到了|走进了|回了)';
+const INITIAL_PLACE_STAY_PREFIX = '(?:(?:^|[我咱]|我们|咱们|独自|并肩|一起|一同)?(?:靠|坐|站|立|停|躲|住|睡|躺|蹲)?在)';
 const PLACE_NEG_OR_DEPART_PREFIX = '(?:离开|离去|走出|退出|逃离|远离|没去|没到|未去|未到|不去|不到|从未去|从未到|并非在|不在)';
 const ABSENCE_VERB_PART = '(?:(?:今天|今日|今晚|现在|此刻|目前|暂时|还|依然|仍然|也|并|压根|根本|一直)?(?:没来|未来|不在场|不在此处|不在|没在|未到|还没来|还没到|未出现|缺席|没来过|失踪|早走了|已走)|\\s+(?:is\\s+not\\s+here|isn\'t\\s+here|didn\'t\\s+come|never\\s+showed\\s+up|is\\s+absent|isn\'t\\s+around)\\b|(?:は|が)?(?:来ていない|来なかった|不在|いない|居ない))';
 const PRONOUN_ABSENCE_SENTENCE_RE = /^(?:他|她|对方|那人|此人)(?:今天|今日|今晚|现在|此刻|还|也|并|压根|根本)?(?:没来|未来|不在场|不在|没在|未到|还没来|还没到|未出现|缺席)|^(?:he|she|they)\s+(?:didn't\s+come|isn't\s+here|is\s+not\s+here|is\s+absent)/i;
@@ -54,20 +60,260 @@ function cleanToken(value, max = 40) {
     return clip(out, max);
 }
 
-function splitNames(raw) {
-    const cleaned = String(raw || '')
-        .replace(/^(?:本[轮楼批]出现角色|在场(?:人物|角色)?|出场(?:人物|角色)?|人物|角色)\s*[：:]\s*/, '')
+const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+const ASCII_ONLY_RE = /^[\x20-\x7e]+$/;
+const INLINE_VISUAL_BLOCK_RE = /<(?:i-img|img-prompt|img|outfit|sfx|bgm|ambience|script|style)\b[^>]*>[\s\S]*?<\/(?:i-img|img-prompt|img|outfit|sfx|bgm|ambience|script|style)\s*>/gi;
+const PROMPT_TAG_TOKEN_RE = /^(?:\d+(?:girl|boy|solo|people|person|other|male|female)s?|[\d.]+::.*|.*::[\d.]+|[a-z0-9]+_[a-z0-9_]+|solo|multiple\s+girls?|multiple\s+boys?|1girl|1boy)$/i;
+const NAME_PARTICLE_WORDS = new Set(['de', 'del', 'della', 'di', 'da', 'du', 'des', 'la', 'le', 'van', 'von', 'der', 'den', 'ter', 'al', 'bin', 'ibn', 'of', 'the', 'and', 'el']);
+const NAME_TITLE_PREFIX_RE = /^(?:Dr|Mr|Mrs|Ms|Miss|Sir|Lady|Lord|Prof|St|Capt|Sgt|Lt|Gen|Rev)\.?$/i;
+// Structural English pose/expression/garment/prop descriptors (replaces blanket `/ing$/` which falsely killed
+// Chinese pinyin nicknames like `xiaoming`/`yuning`/`qingling`, and avoids banning standalone names `White`/`Black`).
+const VISUAL_POSE_ACTION_WORDS = new Set([
+    'kneeling', 'standing', 'sitting', 'smiling', 'crying', 'blushing', 'frowning', 'lying', 'leaning',
+    'running', 'walking', 'holding', 'wearing', 'looking', 'staring', 'pointing', 'reaching', 'sleeping',
+    'reading', 'eating', 'drinking', 'smoking', 'waving', 'hugging', 'kissing', 'floating', 'flying',
+    'falling', 'glaring', 'grinning', 'pouting', 'sweating', 'trembling', 'crouching', 'squatting',
+    'bowing', 'saluting', 'praying', 'dancing', 'singing', 'playing', 'working', 'fighting', 'bleeding',
+    'glowing', 'shining', 'raining', 'snowing', 'panting', 'sighing', 'weeping', 'laughing', 'smirking',
+]);
+const VISUAL_APPAREL_PROP_NOUNS = new Set([
+    'shirt', 'blouse', 'vest', 'waistcoat', 'jacket', 'coat', 'cloak', 'cape', 'robe', 'gown', 'dress',
+    'skirt', 'pants', 'trousers', 'jeans', 'shorts', 'hoodie', 'sweater', 'cardigan', 'blazer', 'suit',
+    'uniform', 'kimono', 'yukata', 'hanfu', 'cheongsam', 'qipao', 'armor', 'armour', 'apron', 'tunic',
+    'necktie', 'tie', 'bowtie', 'ribbon', 'bow', 'scarf', 'shawl', 'collar', 'choker', 'belt', 'sash',
+    'hat', 'cap', 'beret', 'hood', 'veil', 'crown', 'tiara', 'headband', 'hairpin', 'glasses', 'spectacles',
+    'monocle', 'eyepatch', 'mask', 'gloves', 'mittens', 'boots', 'shoes', 'heels', 'sandals', 'socks',
+    'stockings', 'tights', 'earrings', 'necklace', 'bracelet', 'ring', 'brooch', 'pendant', 'umbrella',
+    'parasol', 'lantern', 'sword', 'katana', 'blade', 'dagger', 'spear', 'staff', 'wand', 'gun', 'pistol',
+    'rifle', 'book', 'scroll', 'bag', 'handbag', 'backpack', 'satchel', 'fan', 'pipe', 'cigarette',
+    'hair', 'eyes', 'smile', 'tears', 'blush', 'pose', 'background', 'lighting', 'shadow', 'portrait',
+    'closeup', 'fullbody', 'cowboy', 'monochrome', 'indoors', 'outdoors', 'night', 'day', 'rain', 'snow',
+]);
+
+function stripAttachedParentheticals(raw) {
+    let s = String(raw || '')
+        .replace(INLINE_VISUAL_BLOCK_RE, ' ')
+        .replace(/<[^>]+>/g, ' ')
         .trim();
-    if (!cleaned || unknownValue.test(cleaned)) return [];
-    return [...new Set(cleaned
-        .split(/[、,，/／&\s]+/)
-        .map(item => item.replace(/^[【\[（(「『]+|[】\]）)」』]+$/g, '').replace(/（[^）]*）|\([^)]*\)/g, '').trim())
-        .filter(item => item.length >= 1 && item.length <= 24 && !unknownValue.test(item)))];
+    if (!s) return '';
+    // If the entire string is wrapped in one balanced pair of outer brackets, unwrap it once.
+    const unwrapOuter = str => {
+        const pairs = [['(', ')'], ['（', '）'], ['[', ']'], ['【', '】']];
+        for (const [open, close] of pairs) {
+            if (!str.startsWith(open) || !str.endsWith(close)) continue;
+            let depth = 0;
+            let wrapsAll = true;
+            for (let i = 0; i < str.length; i++) {
+                if (str[i] === open) depth++;
+                else if (str[i] === close) depth--;
+                if (depth === 0 && i < str.length - 1) { wrapsAll = false; break; }
+            }
+            if (wrapsAll && depth === 0) return str.slice(1, -1).trim();
+        }
+        return str;
+    };
+    s = unwrapOuter(s);
+    // Remove balanced parenthetical annotations attached to names/phrases, e.g. `Nana（white dress shirt, black vest）`.
+    let out = '';
+    let parenDepth = 0;
+    for (let i = 0; i < s.length; i++) {
+        const ch = s[i];
+        if (ch === '(' || ch === '（') {
+            parenDepth++;
+            continue;
+        }
+        if (ch === ')' || ch === '）') {
+            if (parenDepth > 0) parenDepth--;
+            continue;
+        }
+        if (parenDepth === 0) out += ch;
+    }
+    return out.replace(/\s{2,}/g, ' ').trim();
+}
+
+function isLowercaseMultiWordPhrase(tok) {
+    if (!ASCII_ONLY_RE.test(tok) || !/\s/.test(tok)) return false;
+    const words = tok.split(/\s+/).filter(Boolean);
+    if (words.length < 2) return false;
+    return words.every(w => /^[a-z0-9][a-z0-9'-]*$/.test(w) && /[a-z]/.test(w));
+}
+
+function isLowercaseParticipleTag(tok) {
+    const low = String(tok || '').trim().toLowerCase();
+    return VISUAL_POSE_ACTION_WORDS.has(low);
+}
+
+function isVisualDescriptorPhrase(tok) {
+    const clean = String(tok || '').trim();
+    if (!clean || !ASCII_ONLY_RE.test(clean)) return false;
+    const words = clean.split(/\s+/).map(w => w.toLowerCase()).filter(Boolean);
+    if (!words.length) return false;
+    if (words.length === 1) {
+        return VISUAL_POSE_ACTION_WORDS.has(words[0]) || VISUAL_APPAREL_PROP_NOUNS.has(words[0]);
+    }
+    // Multi-word phrase (lowercase OR Title-Case like `White Dress Shirt`, `Black Vest`, `Red Ribbon`):
+    // classify as visual descriptor ONLY when head noun / word is a garment/prop/pose descriptor.
+    return VISUAL_APPAREL_PROP_NOUNS.has(words[words.length - 1])
+        || VISUAL_POSE_ACTION_WORDS.has(words[0])
+        || VISUAL_POSE_ACTION_WORDS.has(words[words.length - 1]);
+}
+
+function isAllLowerSingleAscii(tok) {
+    return /^[a-z][a-z0-9'-]{1,23}$/.test(tok);
+}
+
+function isTitleCaseAsciiWord(w) {
+    return NAME_TITLE_PREFIX_RE.test(w)
+        || /^[A-Z]\.$/.test(w)
+        || /^[A-Z][a-zA-Z0-9'-]*$/.test(w);
+}
+
+function isTitleCaseNamePhrase(tok) {
+    if (!ASCII_ONLY_RE.test(tok)) return false;
+    const words = tok.split(/\s+/).filter(Boolean);
+    if (!words.length || words.length > 4) return false;
+    let capCount = 0;
+    for (let i = 0; i < words.length; i++) {
+        const w = words[i];
+        if (isTitleCaseAsciiWord(w)) {
+            capCount++;
+            continue;
+        }
+        if (i > 0 && i < words.length - 1 && NAME_PARTICLE_WORDS.has(w.toLowerCase())) continue;
+        return false;
+    }
+    return capCount >= 1;
+}
+
+function splitWhitespaceChunk(chunk, knownCards = []) {
+    const clean = String(chunk || '').replace(/^[【\[（(「『]+|[】\]）)」』]+$/g, '').trim();
+    if (!clean || unknownValue.test(clean)) return [];
+    const matchesKnownExact = val => Array.isArray(knownCards) && knownCards.some(c => cardMatchesName(c, val));
+    if (matchesKnownExact(clean)) return [clean];
+    if (!/\s/.test(clean)) return [clean];
+    if (isLowercaseMultiWordPhrase(clean)) return [];
+
+    // Pure ASCII multi-word segment: preserve full English names (`Mary Jane Watson`, `Elena Vance`, `Dr. Watson`)
+    // unless every individual word matches a distinct existing person card.
+    if (ASCII_ONLY_RE.test(clean)) {
+        const words = clean.split(/\s+/).filter(Boolean);
+        if (words.length >= 2 && words.length <= 4 && isTitleCaseNamePhrase(clean)) {
+            if (Array.isArray(knownCards) && knownCards.length && words.every(w => matchesKnownExact(w))) {
+                return words;
+            }
+            return [clean];
+        }
+        return [];
+    }
+
+    // Segment contains CJK (legacy space-separated format like `夏尔 塞巴斯蒂安 林晚` or mixed `夏尔 Mary Jane Watson`):
+    // emit each CJK token individually while keeping adjacent ASCII Title-Case runs intact as one full name.
+    const words = clean.split(/\s+/).filter(Boolean);
+    const out = [];
+    let asciiBuf = [];
+    const flushAscii = () => {
+        if (!asciiBuf.length) return;
+        const joined = asciiBuf.join(' ');
+        asciiBuf = [];
+        if (matchesKnownExact(joined)) { out.push(joined); return; }
+        if (isLowercaseMultiWordPhrase(joined)) return;
+        if (joined.includes(' ')) {
+            if (isTitleCaseNamePhrase(joined)) out.push(joined);
+        } else if (!PROMPT_TAG_TOKEN_RE.test(joined) && !isLowercaseParticipleTag(joined)) {
+            out.push(joined);
+        }
+    };
+    for (const w of words) {
+        if (CJK_CHAR_RE.test(w)) {
+            flushAscii();
+            out.push(w);
+        } else {
+            asciiBuf.push(w);
+        }
+    }
+    flushAscii();
+    return out;
+}
+
+function splitNames(raw, { knownCards = [] } = {}) {
+    const pre = stripAttachedParentheticals(
+        String(raw || '').replace(/^(?:本[轮楼批](?:出现|在场)角色|在场(?:人物|角色)?|出场(?:人物|角色)?|人物|角色)\s*[：:]\s*/, ''),
+    );
+    if (!pre || unknownValue.test(pre)) return [];
+    const matchesKnownExact = val => Array.isArray(knownCards) && knownCards.some(c => cardMatchesName(c, val));
+
+    // Stage A: split by strong non-ASCII-comma enumerators first so inline English tag runs attached to one
+    // entry (`Nana, white dress shirt, black vest, necktie, kneeling`) stay isolated from following entries (`、Mary`).
+    const strongChunks = pre.split(/[、，/／;；&｜|]+/).map(s => s.trim()).filter(Boolean);
+    const out = [];
+    const pushName = val => {
+        const clean = String(val || '').replace(/^[【\[（(「『]+|[】\]）)」』]+$/g, '').trim();
+        if (!clean || clean.length > 36 || unknownValue.test(clean)) return;
+        if (!out.includes(clean)) out.push(clean);
+    };
+
+    for (const chunk of strongChunks) {
+        const subItems = chunk.split(/\s*,\s*/).map(s => s.trim()).filter(Boolean);
+        if (subItems.length <= 1) {
+            for (const tok of splitWhitespaceChunk(chunk, knownCards)) {
+                if (matchesKnownExact(tok)) { pushName(tok); continue; }
+                if (PROMPT_TAG_TOKEN_RE.test(tok) || isLowercaseMultiWordPhrase(tok) || isLowercaseParticipleTag(tok)) continue;
+                pushName(tok);
+            }
+            continue;
+        }
+
+        // Stage B: detect structural inline visual/appearance/pose tag clusters inside an ASCII comma list
+        // WITHOUT banning English names (`White`, `Black`, `Mary Jane Watson`) or lowercase nicknames (`kuro`, `hitomi`, `mary`).
+        const hasTagClusterSignal = subItems.some((t, idx) =>
+            !matchesKnownExact(t) && (
+                PROMPT_TAG_TOKEN_RE.test(t)
+                || isLowercaseMultiWordPhrase(t)
+                || isLowercaseParticipleTag(t)
+                || (idx > 0 && isVisualDescriptorPhrase(t))
+            ),
+        );
+
+        let tagRunStarted = false;
+        for (let i = 0; i < subItems.length; i++) {
+            const sub = subItems[i];
+            if (matchesKnownExact(sub)) {
+                pushName(sub);
+                continue;
+            }
+            const isExplicitTag = PROMPT_TAG_TOKEN_RE.test(sub)
+                || isLowercaseMultiWordPhrase(sub)
+                || isLowercaseParticipleTag(sub)
+                || (i > 0 && isVisualDescriptorPhrase(sub));
+            if (isExplicitTag) {
+                tagRunStarted = true;
+                continue;
+            }
+            if (hasTagClusterSignal && tagRunStarted && isAllLowerSingleAscii(sub)) {
+                continue;
+            }
+            for (const tok of splitWhitespaceChunk(sub, knownCards)) {
+                if (matchesKnownExact(tok)) { pushName(tok); continue; }
+                if (PROMPT_TAG_TOKEN_RE.test(tok)
+                    || isLowercaseMultiWordPhrase(tok)
+                    || isLowercaseParticipleTag(tok)
+                    || (i > 0 && isVisualDescriptorPhrase(tok))) {
+                    tagRunStarted = true;
+                    continue;
+                }
+                pushName(tok);
+            }
+        }
+    }
+
+    return out;
 }
 
 // Parses one structured summary block (<bakemono> header or Markdown bullet metadata) into { time, location, state, people }.
-export function parseSummarySceneMeta(raw) {
-    const source = String(raw || '').replace(/\r\n/g, '\n');
+export function parseSummarySceneMeta(raw, { knownCards = [] } = {}) {
+    // P1-1: Strip paired visual/audio tag blocks (`<i-img>...</i-img>`, `<outfit>...</outfit>`)
+    // BEFORE generic tag-shell stripping so inner prompt words never fuse onto adjacent character names!
+    const source = String(raw || '').replace(/\r\n/g, '\n').replace(INLINE_VISUAL_BLOCK_RE, ' ');
     if (!source.trim()) return null;
     let time = '', location = '', immediateState = '';
     const people = [];
@@ -92,7 +338,7 @@ export function parseSummarySceneMeta(raw) {
                     const stateJoined = stateParts.filter(s => !unknownValue.test(s)).join('·');
                     if (stateJoined) immediateState = cleanToken(stateJoined, 40);
                 }
-                for (const p of splitNames(right)) if (!people.includes(p)) people.push(p);
+                for (const p of splitNames(right, { knownCards })) if (!people.includes(p)) people.push(p);
                 continue;
             }
             if (/^(?:地点|场景)\s*[：:]/.test(seg)) {
@@ -102,19 +348,45 @@ export function parseSummarySceneMeta(raw) {
         }
     }
 
-    // 2. Plain / generic summary metadata lines.
-    for (const rawLine of source.split('\n')) {
-        const line = rawLine.replace(/<[^>]+>/g, '').replace(/^(?:[-*•➤]|\d+[.、])\s*/, '').trim();
-        if (!line) continue;
+    // 2. Plain / generic & custom-preset summary metadata lines (including single-line pipe/semicolon headers like
+    //    `[时间：次日清晨 | 地点：北港灯塔 | 在场：沈砚、林晚]` or `【地点：旧港口｜人物：沈砚、苏明】`).
+    const parseMetaToken = rawToken => {
+        const line = String(rawToken || '')
+            .replace(INLINE_VISUAL_BLOCK_RE, ' ')
+            .replace(/<[^>]+>/g, '')
+            .replace(/^[【\[（(\s★☆*•➤\-]+|[】\]）)\s★☆]+$/g, '')
+            .replace(/^(?:\d+[.、])\s*/, '')
+            .trim();
+        if (!line) return;
         let m;
-        if (!time && (m = line.match(/^(?:当前)?时间(?:\/时间跨度)?\s*[：:]\s*(.+)$/))) {
+        if (!time && (m = line.match(/^(?:当前)?(?:时间|日期)(?:\/时间跨度)?\s*[：:]\s*(.+)$/))) {
             time = cleanToken(m[1], 40);
-        } else if (!location && (m = line.match(/^(?:当前)?(?:地点|位置|场景)\s*[：:]\s*(.+)$/))) {
-            location = cleanToken(m[1], 32);
-        } else if ((m = line.match(/^(?:在场(?:人物|角色)?|本[轮楼批]出现角色)\s*[：:]\s*(.+)$/))) {
-            for (const p of splitNames(m[1])) if (!people.includes(p)) people.push(p);
-        } else if (!immediateState && (m = line.match(/^(?:即时状态|当前态势|气氛)\s*[：:]\s*(.+)$/))) {
+        } else if (!location && (m = line.match(/^(?:当前)?(?:地点|位置|场景)(?:\/状态)?\s*[：:]\s*(.+)$/))) {
+            const locParts = String(m[1] || '').split(/[\/／]/).map(s => s.trim()).filter(Boolean);
+            const locVal = cleanToken(locParts[0] || '', 32);
+            if (locVal) location = locVal;
+            if (!immediateState && locParts.length > 1) {
+                const stVal = cleanToken(locParts.slice(1).join('·'), 40);
+                if (stVal) immediateState = stVal;
+            }
+        } else if ((m = line.match(/^(?:在场(?:人物|角色)?|出场(?:人物|角色)?|本[轮楼批](?:出现|在场)角色|人物|角色)\s*[：:]\s*(.+)$/))) {
+            for (const p of splitNames(m[1], { knownCards })) if (!people.includes(p)) people.push(p);
+        } else if (!immediateState && (m = line.match(/^(?:即时状态|当前态势|当前状态|状态|气氛)\s*[：:]\s*(.+)$/))) {
             immediateState = cleanToken(m[1], 40);
+        }
+    };
+    const inlineMetaKeyRe = /(?:当前)?(?:时间|日期|地点|位置|场景|在场(?:人物|角色)?|出场(?:人物|角色)?|本[轮楼批](?:出现|在场)角色|人物|角色|即时状态|当前态势|当前状态|气氛)\s*[：:]/g;
+    for (const rawLine of source.split('\n')) {
+        const cleanedLine = rawLine.replace(INLINE_VISUAL_BLOCK_RE, ' ').replace(/<[^>]+>/g, '').replace(/^(?:[-*•➤]|\d+[.、])\s*/, '').trim();
+        if (!cleanedLine) continue;
+        const unwrapped = cleanedLine.replace(/^[【\[（(]\s*/, '').replace(/\s*[】\]）)]$/, '');
+        const keyMatches = unwrapped.match(inlineMetaKeyRe);
+        if (keyMatches && keyMatches.length >= 2 && /[|｜；;★]/.test(unwrapped)) {
+            for (const part of unwrapped.split(/[|｜；;★]+/)) {
+                parseMetaToken(part);
+            }
+        } else {
+            parseMetaToken(cleanedLine);
         }
     }
 
@@ -454,16 +726,70 @@ function stripSummaryTags(raw) {
     return String(raw || '')
         .replace(/<bakemono\b[^>]*>[\s\S]*?<\/bakemono\s*>/gi, ' ')
         .replace(/<summaryDraft\b[^>]*>[\s\S]*?<\/summaryDraft\s*>/gi, ' ')
-        .replace(/<(?:thinking|think|reasoning)\b[^>]*>[\s\S]*?<\/(?:thinking|think|reasoning)\s*>/gi, ' ')
+        .replace(/<(?:thinking|think|reasoning|i-img|img-prompt|outfit|sfx|bgm|ambience|script|style)\b[^>]*>[\s\S]*?<\/(?:thinking|think|reasoning|i-img|img-prompt|outfit|sfx|bgm|ambience|script|style)\s*>/gi, ' ')
         .replace(/<[^>]+>/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
 }
 
+const QUOTE_PAIRS = { '“': '”', '「': '」', '『': '』', '"': '"' };
+
+function segmentQuotedRuns(text) {
+    const src = String(text || '');
+    const runs = [];
+    let buf = '';
+    let i = 0;
+    while (i < src.length) {
+        const ch = src[i];
+        const closer = QUOTE_PAIRS[ch];
+        if (closer) {
+            const nlIdx = src.indexOf('\n', i + 1);
+            const limit = nlIdx >= 0 ? nlIdx : src.length;
+            const closeIdx = src.indexOf(closer, i + 1);
+            if (closeIdx > i && closeIdx < limit) {
+                if (buf) { runs.push({ text: buf, inQuote: false }); buf = ''; }
+                runs.push({ text: src.slice(i, closeIdx + 1), inQuote: true });
+                i = closeIdx + 1;
+                continue;
+            }
+        }
+        buf += ch;
+        i++;
+    }
+    if (buf) runs.push({ text: buf, inQuote: false });
+    return runs;
+}
+
 function splitProseSentences(prose) {
-    return (String(prose || '').match(/(?:[^。！？!?；;\n.]+|\.(?!\s|$))+[。！？!?；;\n.]?/g) || [])
-        .map(s => s.trim())
-        .filter(Boolean);
+    const src = String(prose || '');
+    if (!src.trim()) return [];
+    const out = [];
+    let start = 0;
+    let i = 0;
+    while (i < src.length) {
+        const ch = src[i];
+        const closer = QUOTE_PAIRS[ch];
+        if (closer) {
+            const nlIdx = src.indexOf('\n', i + 1);
+            const limit = nlIdx >= 0 ? nlIdx : src.length;
+            const closeIdx = src.indexOf(closer, i + 1);
+            if (closeIdx > i && closeIdx < limit) {
+                i = closeIdx + 1;
+                continue;
+            }
+        }
+        const isEndPunct = ch === '。' || ch === '！' || ch === '？' || ch === '!' || ch === '?' || ch === '；' || ch === ';' || ch === '\n'
+            || (ch === '.' && (i + 1 >= src.length || /\s/.test(src[i + 1])));
+        if (isEndPunct) {
+            const piece = src.slice(start, i + 1).trim();
+            if (piece) out.push(piece);
+            start = i + 1;
+        }
+        i++;
+    }
+    const tail = src.slice(start).trim();
+    if (tail) out.push(tail);
+    return out;
 }
 
 const PARALLEL_CUT_CUE_RE = /(?:与此同时|同一时间|同一时刻|就在此时|就在这时|另一边|另一头|另一处|彼时|此时在|而在(?![我咱])|\b(?:meanwhile|elsewhere|at\s+the\s+same\s+time)\b|一方|その頃)/i;
@@ -486,6 +812,26 @@ function cleanOffscreenPlaceFragment(raw) {
     return stripped.length >= 2 ? stripped : head.trim();
 }
 
+function isAsciiWordCode(code) {
+    return (code >= 48 && code <= 57) || (code >= 97 && code <= 122) || code === 95;
+}
+
+function lowerTextContainsToken(lowerText, entry) {
+    const needle = entry.str;
+    if (!entry.asciiStart && !entry.asciiEnd) return lowerText.includes(needle);
+    let from = 0;
+    const len = needle.length;
+    while (from <= lowerText.length - len) {
+        const idx = lowerText.indexOf(needle, from);
+        if (idx < 0) return false;
+        const okStart = !entry.asciiStart || idx === 0 || !isAsciiWordCode(lowerText.charCodeAt(idx - 1));
+        const okEnd = !entry.asciiEnd || idx + len >= lowerText.length || !isAsciiWordCode(lowerText.charCodeAt(idx + len));
+        if (okStart && okEnd) return true;
+        from = idx + 1;
+    }
+    return false;
+}
+
 const cardLowerCache = new WeakMap();
 function cardLowerNames(card) {
     if (!card || typeof card !== 'object') return [];
@@ -494,26 +840,78 @@ function cardLowerNames(card) {
     const sig = aliases.length ? `${name}\0${aliases.join('\0')}` : name;
     const hit = cardLowerCache.get(card);
     if (hit && hit.sig === sig) return hit.names;
+    const seen = new Set();
     const names = [];
-    if (name.length >= 2) names.push(name.toLowerCase());
-    for (let i = 0; i < aliases.length; i++) {
-        const a = String(aliases[i] || '').trim();
-        if (a.length >= 2) {
-            const lower = a.toLowerCase();
-            if (!names.includes(lower)) names.push(lower);
-        }
-    }
+    const pushName = raw => {
+        const clean = String(raw || '').trim();
+        if (clean.length < 2) return;
+        const lower = clean.toLowerCase();
+        if (seen.has(lower)) return;
+        seen.add(lower);
+        names.push({
+            str: lower,
+            asciiStart: isAsciiWordCode(lower.charCodeAt(0)),
+            asciiEnd: isAsciiWordCode(lower.charCodeAt(lower.length - 1)),
+        });
+    };
+    pushName(name);
+    for (let i = 0; i < aliases.length; i++) pushName(aliases[i]);
     cardLowerCache.set(card, { sig, names });
     return names;
 }
 
-function cardMatchesLowerText(card, lowerText) {
+function cardMatchesLowerText(card, lowerText, superNames = null) {
     if (!lowerText) return false;
+    let target = lowerText;
+    if (superNames && superNames.length) {
+        for (let s = 0; s < superNames.length; s++) {
+            const sup = superNames[s];
+            if (target.includes(sup)) target = target.replaceAll(sup, ' ');
+        }
+    }
     const names = cardLowerNames(card);
     for (let i = 0; i < names.length; i++) {
-        if (lowerText.includes(names[i])) return true;
+        if (lowerTextContainsToken(target, names[i])) return true;
     }
     return false;
+}
+
+function buildSuperNameMap(candidateCards = []) {
+    const map = new Map();
+    if (!Array.isArray(candidateCards) || candidateCards.length < 2) return map;
+    const entries = candidateCards.map(card => ({
+        card,
+        names: cardLowerNames(card).map(n => n.str),
+    }));
+    for (let i = 0; i < entries.length; i++) {
+        const own = entries[i];
+        const supers = [];
+        for (let j = 0; j < entries.length; j++) {
+            if (i === j) continue;
+            const other = entries[j];
+            for (const otherName of other.names) {
+                if (own.names.some(ownName => otherName.length > ownName.length && otherName.includes(ownName))) {
+                    if (!supers.includes(otherName)) supers.push(otherName);
+                }
+            }
+        }
+        if (supers.length) {
+            supers.sort((a, b) => b.length - a.length);
+            map.set(own.card, supers);
+        }
+    }
+    return map;
+}
+
+function maskSuperNamesInText(text, superNames) {
+    if (!text || !superNames || !superNames.length) return text;
+    let out = text;
+    for (let i = 0; i < superNames.length; i++) {
+        const sup = superNames[i];
+        const re = new RegExp(escapeRegExp(sup), 'gi');
+        out = out.replace(re, ' ');
+    }
+    return out;
 }
 
 function cardNameAlternation(card) {
@@ -521,7 +919,13 @@ function cardNameAlternation(card) {
         .map(s => String(s || '').trim())
         .filter(s => s.length >= 2)
         .sort((a, b) => b.length - a.length);
-    return names.length ? `(?:${names.map(escapeRegExp).join('|')})` : '';
+    if (!names.length) return '';
+    return `(?:${names.map(n => {
+        const esc = escapeRegExp(n);
+        const pre = /^[a-z0-9_]/i.test(n) ? '\\b' : '';
+        const suf = /[a-z0-9_]$/i.test(n) ? '\\b' : '';
+        return `${pre}${esc}${suf}`;
+    }).join('|')})`;
 }
 
 const personRegexCache = new WeakMap();
@@ -535,13 +939,17 @@ function getPersonRegexBundle(card) {
     const alt = cardNameAlternation(card);
     const bundle = alt ? {
         alt,
-        departureRe: new RegExp(`${alt}${departureVerb}`, 'i'),
+        departureRe: new RegExp(`${alt}([^，。！？!?；;\\n]{0,16})${departureVerb}`, 'i'),
         directAbsenceRe: new RegExp(`${alt}[^，。！？!?；;\\n]{0,12}${ABSENCE_VERB_PART}`, 'i'),
         reenteredRe: new RegExp(`${alt}[^，。！？!?；;\\n]{0,12}(?:回来|折返|追上来|赶来|现身|推门进来|走进来|刚到|来了|\\s+(?:returned|came\\s+back|walked\\s+back\\s+in)\\b|(?:は|が)?(?:戻った|戻ってきた))`, 'i'),
         vocativeRe: new RegExp(`(?:^|[「『“"'（(])${alt}[，,！!]`, 'i'),
+        topicPronounRe: new RegExp(`${alt}[，,]\\s*(?:他|她|对方|那人|这人)`),
         directActionRe: new RegExp(`${alt}[^，。！？!?；;\\n]{0,8}${DIRECT_PRESENCE_VERB_PART}`, 'i'),
         arrivalPresenceRe: new RegExp(`(?:${alt}[^，。！？!?；;\\n]{0,10}(?:来到|走进|步入|推门|出现|现身|坐在|站在|就在|也在|陪在|跟在|迎了?上来|凑近|\\s+(?:entered|arrived|appeared|is\\s+here)\\b|(?:は|が)?(?:現れた|やってきた|ここにいる))|(?:与|和|同|跟)${alt}(?:并肩|同坐|对坐|一起在|正在))`, 'i'),
         nonPresentRefRe: new RegExp(`${NON_PRESENT_REF_PREFIX}[^，。！？!?；;\\n]{0,10}${alt}`, 'i'),
+        waitingTargetRe: new RegExp(`(?:正在等|等着|等待|等|盼着|盼)[^，。！？!?；;\\n]{0,6}${alt}|\\bwaiting\\s+for\\s+${alt}`, 'i'),
+        reportedRefRe: new RegExp(`(?:(?:替|代|帮|托)[^，。！？!?；;\\n]{0,4}${alt}[^，。！？!?；;\\n]{0,4}(?:带话|转告|传话|转达)|(?:据|按|听)${alt}(?:说|称|言|透露|的话|的意思|说过))`, 'i'),
+        possessiveRefRe: new RegExp(`${alt}(?:留下|寄来|送来|开的|写的|画的|托人带|送的)`, 'i'),
     } : null;
     personRegexCache.set(card, { sig, bundle });
     return bundle;
@@ -559,6 +967,7 @@ function getPlaceRegexBundle(place) {
     const bundle = alt ? {
         alt,
         stayRe: new RegExp(`${PLACE_ARRIVAL_OR_STAY_PREFIX}[^，。！？!?；;\\n]{0,10}${alt}`, 'g'),
+        initialStayRe: new RegExp(`${INITIAL_PLACE_STAY_PREFIX}[^，。！？!?；;\\n]{0,6}${alt}`, 'g'),
         negRe: new RegExp(`${PLACE_NEG_OR_DEPART_PREFIX}[^，。！？!?；;\\n]{0,4}${alt}`),
     } : null;
     placeRegexCache.set(place, { sig, bundle });
@@ -633,15 +1042,34 @@ const REMOTE_COMM_PREP_RE = /(?:给|向|朝|对)([^，,。！？!?；;\n]{1,28}?
 const REMOTE_COMM_POST_RE = /(?:发(?:了|过|去|出)?[^，,。！？!?；;\n]{0,6}(?:消息|短信|信息|微信|私信|语音|邮件|信件?|电报|传讯|传音)|打(?:了|过|去|通)?[^，,。！？!?；;\n]{0,4}(?:电话|语音|视频|通讯)|寄(?:了|过|去|出)?[^，,。！？!?；;\n]{0,4}信|写(?:了|过|去|出)?[^，,。！？!?；;\n]{0,4}信|回(?:了|过)?(?:消息|短信|信|电))给([^，,。！？!?；;\n]{1,28})/;
 const REMOTE_COMM_DIRECT_RE = /(?:拨通|联系|致电|传音给|传讯给|留言给)(?:了|过)?([^，,。！？!?；;\n]{1,28})/;
 const REMOTE_COMM_RECEIVED_RE = /(?:收到|接到|接通|看到|听见)(?:了|过)?([^，,。！？!?；;\n]{1,28}?)(?:发来(?:了)?[^，,。！？!?；;\n]{0,6}(?:消息|短信|信息|微信|私信|语音|邮件|信件?|传讯|传音)|打来(?:了)?[^，,。！？!?；;\n]{0,4}(?:电话|语音|视频)|的(?:消息|短信|微信|来信|来电|电话|邮件|传音|传讯|留言))/;
+const REMOTE_COMM_CHANNEL_PREFIX_RE = /(?:电话(?:那头|里|中)|听筒里(?:传来|响起)?|话筒里(?:传来|响起)?|对讲机(?:那头|里)|通讯器(?:那头|里)|语音(?:那头|里)|视频(?:那头|里|通话中|画面里)|屏幕(?:上)?(?:弹出|亮起|显示)|手机(?:上|屏幕)?(?:弹出|收到|显示|亮起))([^，,。！？!?；;\n]{0,28})/;
+const REMOTE_COMM_IN_CHANNEL_RE = /^([^，,。！？!?；;\n]{1,20}?)(?:在(?:微信|电话|手机|语音|视频|群里|聊天框|消息里|短信里|信里|邮件里|通讯器里|电话那头|语音那头|视频那头)|通过(?:电话|微信|手机|语音|视频|短信|邮件|书信))/;
+const REMOTE_COMM_WITH_RE = /(?:与|和|同|跟)([^，,。！？!?；;\n]{1,20}?)(?:通(?:了|着|过)?电话|通话|打(?:了|着|过)?(?:电话|语音|视频)|视频通话|连线|聊(?:了|着|过)?微信|发消息)/;
 const REMOTE_COMM_INCOMING_RE = /^([^，,。！？!?；;\n]{1,20}?)(?:发来(?:了)?[^，,。！？!?；;\n]{0,6}(?:消息|短信|信息|微信|私信|语音|邮件|信件?|传讯|传音)|打来(?:了)?[^，,。！？!?；;\n]{0,4}(?:电话|语音|视频)|来电|回了(?:条|封|个)?(?:消息|短信|信))/;
-const REMOTE_COMM_EN_RE = /\b(?:texted|messaged|called|phoned|emailed|sent\s+a\s+(?:message|text|letter|email)\s+to|wrote\s+to)\s+([^,.!?;]{1,36})/i;
+const REMOTE_COMM_EN_RE = /\b(?:texted|messaged|called|phoned|emailed|sent\s+a\s+(?:message|text|letter|email)\s+to|wrote\s+to|on\s+the\s+(?:phone|call|line)\s+with)\s+([^,.!?;]{1,36})/i;
 const ATTRIBUTIVE_PERSON_AFTER_DE_RE = /^(?:里|内|中|旁|边|门口|外面?)?的(?!(?:时候|那一刻|瞬间|那天|那晚|路上|方向|途中|门|窗|屋|房|厅|楼|院|店|街|镇|城|村|山|林|灯|船|车))([^\s，,。！？!?；;]{1,12})/;
 const GENERIC_PERSON_HEAD_RE = /^(?:他|她|对方|那人|此人|众人|大家|同伴|朋友|故人|家人|亲友|熟人|掌柜|老板|店员|侍者|大夫|医生|先生|小姐|姑娘|公子|少年|少女|老人)/;
 
 function extractRemoteCommInfo(clause) {
     const raw = String(clause || '');
     if (!raw) return { isRemote: false, senderSpan: raw, recipientSpan: '' };
-    for (const re of [REMOTE_COMM_PREP_RE, REMOTE_COMM_POST_RE, REMOTE_COMM_RECEIVED_RE, REMOTE_COMM_DIRECT_RE, REMOTE_COMM_EN_RE]) {
+    // Check explicit subject-in-remote-channel ("周伯在语音那头叮嘱小心" / "周伯发来消息") BEFORE
+    // generic channel-prefix splitting so the remote speaker is never mistaken for the local sender!
+    for (const re of [REMOTE_COMM_IN_CHANNEL_RE, REMOTE_COMM_INCOMING_RE]) {
+        const inc = re.exec(raw);
+        if (inc && inc[1]) {
+            return { isRemote: true, senderSpan: '', recipientSpan: inc[1].trim(), fullMatch: inc[0] };
+        }
+    }
+    for (const re of [
+        REMOTE_COMM_PREP_RE,
+        REMOTE_COMM_POST_RE,
+        REMOTE_COMM_RECEIVED_RE,
+        REMOTE_COMM_CHANNEL_PREFIX_RE,
+        REMOTE_COMM_WITH_RE,
+        REMOTE_COMM_DIRECT_RE,
+        REMOTE_COMM_EN_RE,
+    ]) {
         const m = re.exec(raw);
         if (m && m[1]) {
             const senderSpan = raw.slice(0, m.index).trim();
@@ -649,58 +1077,144 @@ function extractRemoteCommInfo(clause) {
             return { isRemote: true, senderSpan, recipientSpan, fullMatch: m[0] };
         }
     }
-    const inc = REMOTE_COMM_INCOMING_RE.exec(raw);
-    if (inc && inc[1]) {
-        return { isRemote: true, senderSpan: '', recipientSpan: inc[1].trim(), fullMatch: inc[0] };
-    }
     return { isRemote: false, senderSpan: raw, recipientSpan: '' };
 }
 
-// Shared clause-level tense, question & parallel-cutaway analyzer used across presence, absence, departure, and location paths.
+// Shared clause-level quote, tense, flashback, planned, reported-speech, question & parallel-cutaway analyzer
+// used across presence, absence, departure, and location paths.
 function analyzeProseClauses(prose) {
     const sentences = splitProseSentences(prose);
     const clauses = [];
     let order = 0;
+    let paragraphFlashback = false;
     for (let sentenceIdx = 0; sentenceIdx < sentences.length; sentenceIdx++) {
         const sentence = sentences[sentenceIdx];
-        const isQuestion = QUESTION_SENTENCE_RE.test(sentence);
-        const rawClauses = sentence.split(/[，,：:]+/).map(c => c.trim()).filter(Boolean);
+        if (FLASHBACK_EXIT_RE.test(sentence)) paragraphFlashback = false;
+        const runs = segmentQuotedRuns(sentence);
         let pastOrHypoScope = false;
+        let flashbackScope = paragraphFlashback;
+        let plannedScope = false;
+        let reportedSpeechScope = false;
         let parallelCutScope = false;
-        for (const rawClause of rawClauses) {
-            let text = rawClause;
-            let hasPresentContrast = false;
-            if (PARALLEL_CUT_CUE_RE.test(rawClause)) {
-                parallelCutScope = true;
-            }
-            const contrast = text.match(PRESENT_CONTRAST_RE);
-            if (contrast) {
-                const prefixBeforeContrast = text.slice(0, contrast.index);
-                const afterContrast = text.slice(contrast.index);
-                if (isProspectiveIntentBeforeContrast(prefixBeforeContrast) || isPastOrHypoClause(afterContrast)) {
-                    // Prospective intent governing a near-future time word ("我打算今晚走进灯塔" / "我今晚打算走进灯塔") stays planned.
-                    pastOrHypoScope = true;
-                } else {
-                    pastOrHypoScope = false;
-                    hasPresentContrast = true;
-                    if (isPastOrHypoClause(prefixBeforeContrast)) {
-                        text = afterContrast;
+        let prevNarrativeRemote = false;
+
+        for (const run of runs) {
+            if (run.inQuote) {
+                const innerSubSents = (run.text.match(/[^。！？!?；;\n]+[。！？!?；;\n]?/g) || [run.text]).map(s => s.trim()).filter(Boolean);
+                for (const sub of innerSubSents) {
+                    const subIsQuestion = QUESTION_SENTENCE_RE.test(sub);
+                    let qPast = pastOrHypoScope;
+                    let qFlashback = flashbackScope;
+                    let qPlanned = plannedScope;
+                    const rawClauses = sub.split(/[，,：:]+/).map(c => c.trim()).filter(Boolean);
+                    for (const rawClause of rawClauses) {
+                        let text = rawClause;
+                        let hasPresentContrast = false;
+                        if (FLASHBACK_CUE_RE.test(rawClause)) qFlashback = true;
+                        if (PLANNED_OR_WAITING_RE.test(rawClause)) qPlanned = true;
+                        const contrast = text.match(PRESENT_CONTRAST_RE);
+                        if (contrast) {
+                            const prefixBeforeContrast = text.slice(0, contrast.index);
+                            const afterContrast = text.slice(contrast.index);
+                            if (isProspectiveIntentBeforeContrast(prefixBeforeContrast) || isPastOrHypoClause(afterContrast)) {
+                                qPast = true;
+                                if (PLANNED_OR_WAITING_RE.test(afterContrast) || isProspectiveIntentBeforeContrast(prefixBeforeContrast)) qPlanned = true;
+                            } else {
+                                qPast = false;
+                                qFlashback = false;
+                                qPlanned = false;
+                                hasPresentContrast = true;
+                                if (isPastOrHypoClause(prefixBeforeContrast)) text = afterContrast;
+                            }
+                        } else if (isPastOrHypoClause(text)) {
+                            qPast = true;
+                        }
+                        clauses.push({
+                            order: order++,
+                            sentenceIdx,
+                            sentence,
+                            rawClause,
+                            text,
+                            inQuote: true,
+                            inRemoteQuote: prevNarrativeRemote,
+                            isQuestion: subIsQuestion,
+                            pastOrHypoScope: qPast,
+                            flashbackScope: qFlashback,
+                            plannedScope: qPlanned,
+                            reportedSpeechScope,
+                            hasPresentContrast,
+                            parallelCutScope,
+                        });
                     }
                 }
-            } else if (isPastOrHypoClause(text)) {
-                pastOrHypoScope = true;
+                continue;
             }
-            clauses.push({
-                order: order++,
-                sentenceIdx,
-                sentence,
-                rawClause,
-                text,
-                isQuestion,
-                pastOrHypoScope,
-                hasPresentContrast,
-                parallelCutScope,
-            });
+
+            const runIsQuestion = QUESTION_SENTENCE_RE.test(run.text);
+            const rawClauses = run.text.split(/[，,：:]+/).map(c => c.trim()).filter(Boolean);
+            for (const rawClause of rawClauses) {
+                let text = rawClause;
+                let hasPresentContrast = false;
+                if (FLASHBACK_EXIT_RE.test(rawClause)) {
+                    flashbackScope = false;
+                    paragraphFlashback = false;
+                    pastOrHypoScope = false;
+                }
+                if (PARALLEL_CUT_CUE_RE.test(rawClause)) parallelCutScope = true;
+                if (FLASHBACK_CUE_RE.test(rawClause)) {
+                    flashbackScope = true;
+                    if (/(?:脑海里(?:浮现|闪过|回荡)|眼前浮现|回忆起?|回想起?|梦(?:见|到|里|中))/.test(rawClause)) {
+                        paragraphFlashback = true;
+                    }
+                }
+                if (PLANNED_OR_WAITING_RE.test(rawClause)) plannedScope = true;
+                const isReportedTrigger = REPORTED_SPEECH_CUE_RE.test(rawClause);
+                const remoteCheck = extractRemoteCommInfo(rawClause);
+                if (remoteCheck.isRemote) prevNarrativeRemote = true;
+                else if (/(?:挂断|挂掉|收起手机|放下手机|放下电话|合上信)/.test(rawClause)) {
+                    prevNarrativeRemote = false;
+                    reportedSpeechScope = false;
+                }
+
+                const contrast = text.match(PRESENT_CONTRAST_RE);
+                if (contrast) {
+                    const prefixBeforeContrast = text.slice(0, contrast.index);
+                    const afterContrast = text.slice(contrast.index);
+                    if (isProspectiveIntentBeforeContrast(prefixBeforeContrast) || isPastOrHypoClause(afterContrast)) {
+                        pastOrHypoScope = true;
+                        if (PLANNED_OR_WAITING_RE.test(afterContrast) || isProspectiveIntentBeforeContrast(prefixBeforeContrast)) {
+                            plannedScope = true;
+                        }
+                    } else {
+                        pastOrHypoScope = false;
+                        flashbackScope = false;
+                        plannedScope = false;
+                        hasPresentContrast = true;
+                        if (isPastOrHypoClause(prefixBeforeContrast)) {
+                            text = afterContrast;
+                        }
+                    }
+                } else if (isPastOrHypoClause(text)) {
+                    pastOrHypoScope = true;
+                }
+                clauses.push({
+                    order: order++,
+                    sentenceIdx,
+                    sentence,
+                    rawClause,
+                    text,
+                    inQuote: false,
+                    inRemoteQuote: false,
+                    isQuestion: runIsQuestion,
+                    pastOrHypoScope,
+                    flashbackScope,
+                    plannedScope,
+                    reportedSpeechScope,
+                    hasPresentContrast,
+                    parallelCutScope,
+                });
+                if (isReportedTrigger) reportedSpeechScope = true;
+            }
         }
     }
     return { sentences, clauses };
@@ -712,11 +1226,20 @@ function prepareProseContext(prose, allPersonCards = [], { currentLocation = '',
     const text = String(prose || '');
     if (!text) return null;
     const lowerText = text.toLowerCase();
-    const mentionedCards = [];
+    const rawCandidateCards = [];
     const list = Array.isArray(allPersonCards) ? allPersonCards : [];
     for (let i = 0; i < list.length; i++) {
         const card = list[i];
         if (card && cardMatchesLowerText(card, lowerText)) {
+            rawCandidateCards.push(card);
+        }
+    }
+    const superNameMap = buildSuperNameMap(rawCandidateCards);
+    const mentionedCards = [];
+    for (let i = 0; i < rawCandidateCards.length; i++) {
+        const card = rawCandidateCards[i];
+        const supers = superNameMap.get(card) || null;
+        if (!supers || cardMatchesLowerText(card, lowerText, supers)) {
             mentionedCards.push(card);
         }
     }
@@ -751,7 +1274,7 @@ function prepareProseContext(prose, allPersonCards = [], { currentLocation = '',
         const remoteInfo = extractRemoteCommInfo(c.text);
         const lowerRecipient = remoteInfo.isRemote ? remoteInfo.recipientSpan.toLowerCase() : '';
         const lowerSender = remoteInfo.isRemote ? remoteInfo.senderSpan.toLowerCase() : '';
-        const directOffscreen = isClauseOffscreen(c.text, {
+        const directOffscreen = !c.inQuote && isClauseOffscreen(c.text, {
             parallelCutScope: c.parallelCutScope,
             currentLocation,
             placeCards,
@@ -759,9 +1282,7 @@ function prepareProseContext(prose, allPersonCards = [], { currentLocation = '',
         });
         if (directOffscreen) {
             sentenceOffscreen = true;
-        } else if (sentenceOffscreen) {
-            // A later clause in the same sentence can only exit offscreen cutaway if it explicitly returns/arrives at the current scene
-            // (e.g. "刚才还远在西渡口的纪聆，此刻已经赶到灯塔推门而入").
+        } else if (sentenceOffscreen && !c.inQuote) {
             const returnsToCurrent = Boolean(
                 currentLocation
                 && ARRIVE_AT_CURRENT_CUE_RE.test(c.text)
@@ -775,8 +1296,9 @@ function prepareProseContext(prose, allPersonCards = [], { currentLocation = '',
         const mentionedSet = new Set();
         for (let j = 0; j < mentionedCards.length; j++) {
             const card = mentionedCards[j];
-            if (cardMatchesLowerText(card, lowerRaw)) rawMentionedSet.add(card);
-            if (lowerClause === lowerRaw ? rawMentionedSet.has(card) : cardMatchesLowerText(card, lowerClause)) {
+            const supers = superNameMap.get(card) || null;
+            if (cardMatchesLowerText(card, lowerRaw, supers)) rawMentionedSet.add(card);
+            if (lowerClause === lowerRaw ? rawMentionedSet.has(card) : cardMatchesLowerText(card, lowerClause, supers)) {
                 mentionedSet.add(card);
             }
         }
@@ -797,6 +1319,7 @@ function prepareProseContext(prose, allPersonCards = [], { currentLocation = '',
         lowerText,
         mentionedCards,
         mentionedSet: new Set(mentionedCards),
+        superNameMap,
         sentences,
         sentenceLowers,
         sentenceNextPronounAbsence,
@@ -805,25 +1328,36 @@ function prepareProseContext(prose, allPersonCards = [], { currentLocation = '',
     };
 }
 
-// Unified presence/departure/absence evaluator sharing the exact same clause-level tense, question & offscreen rules.
+// Unified 7-state presence/departure/absence evaluator sharing the exact same quote, tense, remote & offscreen rules.
+// Classifies each mentioned character into: present | mentioned | remote | flashback | departed | planned | uncertain.
 // Later explicit present-tense presence/return cleanly overrides earlier absence or departure.
 function evaluatePersonInProse(card, proseOrCtx, allPersonCards = [], options = {}) {
-    if (!card || !proseOrCtx) return { present: false, departed: false, absent: false };
+    const empty = { present: false, departed: false, absent: false, inProse: false, status: 'uncertain' };
+    if (!card || !proseOrCtx) return empty;
     const ctx = typeof proseOrCtx === 'string'
         ? prepareProseContext(proseOrCtx, allPersonCards, options)
         : proseOrCtx;
-    if (!ctx) return { present: false, departed: false, absent: false };
-    const inCtx = ctx.mentionedSet.has(card) || cardMatchesLowerText(card, ctx.lowerText);
-    if (!inCtx) return { present: false, departed: false, absent: false };
-    const bundle = getPersonRegexBundle(card);
-    if (!bundle) return { present: false, departed: false, absent: false };
-    const { departureRe, directAbsenceRe, reenteredRe, vocativeRe, directActionRe, arrivalPresenceRe, nonPresentRefRe } = bundle;
-    const { sentences, sentenceLowers, sentenceNextPronounAbsence, firstClauseOrderBySentence, clauses } = ctx;
+    if (!ctx) return empty;
+    const supers = ctx.superNameMap?.get(card) || null;
     const isIndexedCard = ctx.mentionedSet.has(card);
+    const inCtx = isIndexedCard || cardMatchesLowerText(card, ctx.lowerText, supers);
+    if (!inCtx) return empty;
+    const bundle = getPersonRegexBundle(card);
+    if (!bundle) return empty;
+    const {
+        departureRe, directAbsenceRe, reenteredRe, vocativeRe, topicPronounRe,
+        directActionRe, arrivalPresenceRe, nonPresentRefRe, waitingTargetRe, reportedRefRe, possessiveRefRe,
+    } = bundle;
+    const { sentences, sentenceLowers, sentenceNextPronounAbsence, firstClauseOrderBySentence, clauses } = ctx;
 
     let lastDepartPos = -1;
     let lastAbsentPos = -1;
     let lastPresentPos = -1;
+    let lastRemotePos = -1;
+    let lastFlashbackPos = -1;
+    let lastPlannedPos = -1;
+    let lastMentionedPos = -1;
+    let lastUncertainPos = -1;
     let currentSentenceIdx = -1;
     let sentenceSubjectIsCard = false;
 
@@ -833,75 +1367,173 @@ function evaluatePersonInProse(card, proseOrCtx, allPersonCards = [], options = 
             currentSentenceIdx = c.sentenceIdx;
             sentenceSubjectIsCard = false;
         }
-        const rawMentionsCard = isIndexedCard ? c.rawMentionedSet.has(card) : cardMatchesLowerText(card, c.lowerRaw);
-        const mentionsCard = isIndexedCard ? c.mentionedSet.has(card) : cardMatchesLowerText(card, c.lowerText);
+        const rawMentionsCard = isIndexedCard ? c.rawMentionedSet.has(card) : cardMatchesLowerText(card, c.lowerRaw, supers);
+        const mentionsCard = isIndexedCard ? c.mentionedSet.has(card) : cardMatchesLowerText(card, c.lowerText, supers);
         const mentionsOther = c.mentionedSet.size > (isIndexedCard && mentionsCard ? 1 : 0);
-        if (rawMentionsCard && !mentionsOther) {
-            sentenceSubjectIsCard = true;
-        } else if (mentionsOther && !rawMentionsCard) {
-            sentenceSubjectIsCard = false;
+        if (!c.inQuote) {
+            if (rawMentionsCard && !mentionsOther) {
+                sentenceSubjectIsCard = true;
+            } else if (mentionsOther && !rawMentionsCard) {
+                sentenceSubjectIsCard = false;
+            }
         }
 
-        // Questions, past/hypothetical clauses, and offscreen/distant-narration cutaways never place someone in the current scene.
-        if (c.pastOrHypoScope || c.offscreen) continue;
+        const evalText = supers ? maskSuperNamesInText(c.text, supers) : c.text;
 
         if (mentionsCard) {
+            if (c.flashbackScope) {
+                lastFlashbackPos = c.order;
+                continue;
+            }
+            if (c.offscreen) {
+                lastMentionedPos = c.order;
+                continue;
+            }
             const remoteInfo = c.remoteInfo;
-            if (remoteInfo.isRemote && cardMatchesLowerText(card, c.lowerRecipient) && !cardMatchesLowerText(card, c.lowerSender)) {
-                // Character appears solely as the remote recipient/caller of a message/call/letter, not physically in the room.
+            if (remoteInfo.isRemote && cardMatchesLowerText(card, c.lowerRecipient, supers) && !cardMatchesLowerText(card, c.lowerSender, supers)) {
+                lastRemotePos = c.order;
+                continue;
+            }
+
+            // Dialogue quotes: spoken mentions of third parties are NOT physical presence unless it is a direct
+            // in-room vocative ("林晚，过来") outside a remote call / future plan / past recall.
+            if (c.inQuote) {
+                if (c.inRemoteQuote) {
+                    lastRemotePos = c.order;
+                    continue;
+                }
+                if (c.plannedScope || waitingTargetRe.test(evalText)) {
+                    lastPlannedPos = c.order;
+                    continue;
+                }
+                if (c.pastOrHypoScope) {
+                    lastMentionedPos = c.order;
+                    continue;
+                }
+                if (!c.isQuestion && directAbsenceRe.test(evalText)) {
+                    lastAbsentPos = c.order;
+                    continue;
+                }
+                if (!c.isQuestion && vocativeRe.test(evalText) && !topicPronounRe.test(evalText)
+                    && !nonPresentRefRe.test(evalText) && !possessiveRefRe.test(evalText)) {
+                    lastPresentPos = c.order;
+                    continue;
+                }
+                if (c.isQuestion) {
+                    lastUncertainPos = c.order;
+                    continue;
+                }
+                lastMentionedPos = c.order;
+                continue;
+            }
+
+            // Narrative clauses (outside quoted speech):
+            // Distinguish present physical action mentioning a future object ("林晚晴独自坐在窗边安排明日行程")
+            // from prospective arrival/plans where the character is NOT physically here ("周屿明天一早才会赶到").
+            const hasPhysicalBeforePlan = (() => {
+                if (!c.plannedScope) return false;
+                const planM = PLANNED_OR_WAITING_RE.exec(evalText);
+                if (!planM) return false;
+                const beforePlan = evalText.slice(0, planM.index);
+                if (!beforePlan || isProspectiveIntentBeforeContrast(beforePlan) || PAST_OR_HYPO_CLAUSE_RE.test(beforePlan) || FLASHBACK_CUE_RE.test(beforePlan)) {
+                    return false;
+                }
+                return arrivalPresenceRe.test(beforePlan) || directActionRe.test(beforePlan);
+            })();
+            if ((c.plannedScope && !hasPhysicalBeforePlan) || waitingTargetRe.test(evalText)) {
+                lastPlannedPos = c.order;
+                continue;
+            }
+            if (c.pastOrHypoScope && !hasPhysicalBeforePlan) {
+                lastMentionedPos = c.order;
+                continue;
+            }
+            if (c.reportedSpeechScope || reportedRefRe.test(evalText)) {
+                lastMentionedPos = c.order;
                 continue;
             }
             if (!c.isQuestion) {
-                const depMatch = c.text.match(departureRe);
+                const depMatch = evalText.match(departureRe);
                 if (depMatch) {
-                    const before = c.text.slice(Math.max(0, depMatch.index - 12), depMatch.index);
-                    if (!/(?:从未|并未|没有|不会|还没|[没未不]|(?:didn't|hasn't|hadn't|never|not)\s+)$/i.test(before)) {
+                    const before = evalText.slice(Math.max(0, depMatch.index - 12), depMatch.index);
+                    const gap = depMatch[1] || '';
+                    const isFarewellTarget = /(?:向|朝|对|跟|和|同|与)着?$/.test(before)
+                        && /(?:告辞|告别|道别|辞别)/.test(depMatch[0]);
+                    if (!isFarewellTarget
+                        && !/(?:从未|并未|没有|不会|还没|[没未不]|(?:didn't|hasn't|hadn't|never|not)\s+)$/i.test(before)
+                        && !DEPARTURE_OBSERVER_GAP_RE.test(gap)) {
                         lastDepartPos = c.order;
                         continue;
                     }
                 }
-                if (directAbsenceRe.test(c.text)) {
+                if (directAbsenceRe.test(evalText)) {
                     lastAbsentPos = c.order;
                     continue;
                 }
             }
-            if (nonPresentRefRe.test(c.text)) continue;
-            // Direct vocative address, active narrative verb, explicit return/arrival in present tense counts as present.
-            if (reenteredRe.test(c.text) || vocativeRe.test(c.text) || directActionRe.test(c.text) || arrivalPresenceRe.test(c.text)) {
+            if (nonPresentRefRe.test(evalText) || possessiveRefRe.test(evalText)) {
+                lastMentionedPos = c.order;
+                continue;
+            }
+            if (reenteredRe.test(evalText) || (vocativeRe.test(evalText) && !topicPronounRe.test(evalText))
+                || directActionRe.test(evalText) || arrivalPresenceRe.test(evalText)) {
                 lastPresentPos = c.order;
                 continue;
             }
-            if (!c.isQuestion) {
-                if (sentenceNextPronounAbsence[c.sentenceIdx]) {
-                    continue;
-                }
-                lastPresentPos = c.order;
+            if (c.isQuestion) {
+                lastUncertainPos = c.order;
+                continue;
             }
-        } else if (!c.isQuestion && sentenceSubjectIsCard && !mentionsOther
+            if (sentenceNextPronounAbsence[c.sentenceIdx]) {
+                lastAbsentPos = c.order;
+                continue;
+            }
+            lastPresentPos = c.order;
+        } else if (!c.inQuote && !c.isQuestion && !c.pastOrHypoScope && !c.flashbackScope && !c.plannedScope && !c.offscreen
+            && sentenceSubjectIsCard && !mentionsOther
             && (c.hasPresentContrast || CONTINUATION_SUBJECT_PREFIX_RE.test(c.rawClause))
             && CONTINUATION_PRESENCE_CUE_RE.test(c.text)) {
-            // Omitted-subject contrast clause in the same sentence, e.g. "林晚昨天没来，但今天一直坐在我身边。"
             lastPresentPos = c.order;
         }
     }
 
-    // Cross-sentence pronoun absence right after a sentence mentioning `card`, e.g. "你上次见到林晚了吗？她今天没来。"
     for (let i = 0; i + 1 < sentences.length; i++) {
         if (!sentenceNextPronounAbsence[i]) continue;
-        if (!cardMatchesLowerText(card, sentenceLowers[i])) continue;
+        if (!cardMatchesLowerText(card, sentenceLowers[i], supers)) continue;
         const nextClauseOrder = firstClauseOrderBySentence[i + 1] >= 0 ? firstClauseOrderBySentence[i + 1] : (clauses.length + i);
         if (nextClauseOrder > lastAbsentPos) lastAbsentPos = nextClauseOrder;
     }
 
     const lastAwayPos = Math.max(lastDepartPos, lastAbsentPos);
     if (lastAwayPos >= 0 && lastAwayPos >= lastPresentPos) {
+        const departed = lastDepartPos >= lastAbsentPos && lastDepartPos >= 0;
+        const absent = lastAbsentPos > lastDepartPos;
         return {
             present: false,
-            departed: lastDepartPos >= lastAbsentPos && lastDepartPos >= 0,
-            absent: lastAbsentPos > lastDepartPos,
+            departed,
+            absent,
+            inProse: true,
+            status: departed ? 'departed' : (lastPlannedPos >= 0 ? 'planned' : 'departed'),
         };
     }
-    return { present: lastPresentPos >= 0, departed: false, absent: false };
+    if (lastPresentPos >= 0) {
+        return { present: true, departed: false, absent: false, inProse: true, status: 'present' };
+    }
+    const candidates = [
+        ['remote', lastRemotePos],
+        ['flashback', lastFlashbackPos],
+        ['planned', lastPlannedPos],
+        ['mentioned', lastMentionedPos],
+        ['uncertain', lastUncertainPos],
+    ].filter(([, pos]) => pos >= 0);
+    candidates.sort((a, b) => b[1] - a[1]);
+    return {
+        present: false,
+        departed: false,
+        absent: false,
+        inProse: true,
+        status: candidates[0]?.[0] || 'uncertain',
+    };
 }
 
 function hasDepartedInProse(card, prose, allPersonCards = []) {
@@ -998,7 +1630,7 @@ function detectNarrativeLocation(prose, placeCards = [], { hasExistingLocation =
             curSent = c.sentenceIdx;
             sentenceOffscreen = false;
         }
-        if (c.isQuestion || c.pastOrHypoScope) continue;
+        if (c.inQuote || c.isQuestion || c.pastOrHypoScope || c.flashbackScope || c.plannedScope || c.reportedSpeechScope) continue;
         if (isClauseOffscreen(c.text, {
             parallelCutScope: c.parallelCutScope,
             currentLocation: activeLoc,
@@ -1018,19 +1650,22 @@ function detectNarrativeLocation(prose, placeCards = [], { hasExistingLocation =
         for (let pIdx = 0; pIdx < mentionedPlaces.length; pIdx++) {
             const { place, bundle } = mentionedPlaces[pIdx];
             if (!cardMatchesLowerText(place, lowerClause)) continue;
-            bundle.stayRe.lastIndex = 0;
-            let m;
-            while ((m = bundle.stayRe.exec(clause))) {
-                const before = clause.slice(Math.max(0, m.index - 3), m.index);
-                if (/(?:从未|并未|没有|并非|绝不|[没未不])$/.test(before)) continue;
-                const after = clause.slice(m.index + m[0].length);
-                if (isAttributivePersonLocation(after)) continue;
-                if (m.index >= bestPos) {
-                    bestPos = m.index;
-                    bestName = place.name;
+            const patterns = activeLoc ? [bundle.stayRe] : [bundle.stayRe, bundle.initialStayRe];
+            for (const re of patterns) {
+                re.lastIndex = 0;
+                let m;
+                while ((m = re.exec(clause))) {
+                    const before = clause.slice(Math.max(0, m.index - 3), m.index);
+                    if (/(?:从未|并未|没有|并非|绝不|远|[没未不])$/.test(before)) continue;
+                    const after = clause.slice(m.index + m[0].length);
+                    if (isAttributivePersonLocation(after)) continue;
+                    if (m.index >= bestPos) {
+                        bestPos = m.index;
+                        bestName = place.name;
+                    }
                 }
             }
-            if (!bestName && !hasExistingLocation && !bundle.negRe.test(clause)) {
+            if (!bestName && !hasExistingLocation && !activeLoc && !bundle.negRe.test(clause)) {
                 fallbackBarePlace = place.name;
             }
         }
@@ -1104,9 +1739,38 @@ function detectNarrativeLocation(prose, placeCards = [], { hasExistingLocation =
                 begin -= 1;
             }
         }
+        let postTransitionProse = joinClauseRange(begin, clauses.length);
+        // Carry over an explicit leading grammatical subject from an immediately preceding same-sentence departure clause
+        // (e.g. "随后沈砚独自离开书房，冒雨赶到雾港栈桥") ONLY when the arrival clause has NO subject of its own (e.g. not "我独自走进...").
+        if (begin === startIdx && begin > 0 && Array.isArray(personCards) && personCards.length) {
+            const prev = clauses[begin - 1];
+            if (prev.sentenceIdx === target.sentenceIdx && !prev.isQuestion && !prev.pastOrHypoScope) {
+                const targetTrim = String(target.text || '').trim();
+                const targetLower = targetTrim.toLowerCase();
+                const targetHasOwnSubject = FIRST_PERSON_SUBJECT_RE.test(targetTrim)
+                    || /^(?:他|她|他们|她们|众人|大家|对方|你|你们|我们|咱们|\b(?:i|we|he|she|they|you)\b)/i.test(targetTrim)
+                    || personCards.some(p => p && cardMatchesLowerText(p, targetLower));
+                if (!targetHasOwnSubject) {
+                    const prevLead = String(prev.text || '')
+                        .replace(/^(?:随后|接着|然后|之后|随即|旋即|于是|这时|此时|不久|片刻后|很快|便|又|也|却|但|不过)\s*/, '')
+                        .trim();
+                    const prevHasDepartureMotion = /(?:离开|走出|起身|迈出|转身|离去|出屋|出门|推门而出|启程|出发|动身|披衣|抓起|拿上)/.test(prevLead);
+                    if (prevHasDepartureMotion) {
+                        const subjectCard = personCards.find(p => {
+                            if (!p?.name) return false;
+                            const names = [p.name, ...(Array.isArray(p.aliases) ? p.aliases : [])].filter(Boolean);
+                            return names.some(n => prevLead.startsWith(n));
+                        });
+                        if (subjectCard && !postTransitionProse.includes(subjectCard.name)) {
+                            postTransitionProse = `${subjectCard.name}${postTransitionProse}`;
+                        }
+                    }
+                }
+            }
+        }
         return {
             preTransitionProse: joinClauseRange(0, begin),
-            postTransitionProse: joinClauseRange(begin, clauses.length),
+            postTransitionProse,
         };
     };
 
@@ -1136,11 +1800,15 @@ export function deriveSceneFrame({ chat = [], summaries = [], facts = null, user
     const snapshots = [];
     const byFloorSummary = new Map();
     for (const item of Array.isArray(summaries) ? summaries : []) {
-        const floor = Number.isInteger(item?.floorEnd) ? item.floorEnd : Number.isInteger(item?.messageId) ? item.messageId : null;
+        const srcIds = Array.isArray(item?.sourceMessageIds) ? item.sourceMessageIds.map(Number).filter(Number.isInteger) : [];
+        const floor = Number.isInteger(item?.floorEnd) ? item.floorEnd
+            : Number.isInteger(item?.messageId) ? item.messageId
+                : Number.isInteger(item?.sourceEnd) ? item.sourceEnd
+                    : (srcIds.length ? Math.max(...srcIds) : null);
         if (floor == null || floor < minFloor) continue;
         const drifted = Boolean(item?.drifted);
         if (drifted && (floor >= chat.length || !chat[floor])) continue;
-        const meta = parseSummarySceneMeta(item.text || item.content || '');
+        const meta = parseSummarySceneMeta(item.text || item.content || '', { knownCards: personCards });
         if (!meta) continue;
         const existing = byFloorSummary.get(floor);
         // Prefer a fresh (non-drifted) summary over a drifted summary on the same floor.
@@ -1149,7 +1817,8 @@ export function deriveSceneFrame({ chat = [], summaries = [], facts = null, user
     }
     for (const floor of windowFloors) {
         const rawMes = String(chat[floor]?.mes || '');
-        const inlineMeta = /<bakemono\b|『[^』]+』.*★/.test(rawMes) ? parseSummarySceneMeta(rawMes) : null;
+        const hasStructuredHeader = /<bakemono\b|『[^』]+』.*★|(?:^|\n)\s*[【\[（(]?(?:当前)?(?:时间|地点|场景|在场(?:人物|角色)?)\s*[：:]/.test(rawMes);
+        const inlineMeta = hasStructuredHeader ? parseSummarySceneMeta(rawMes, { knownCards: personCards }) : null;
         const meta = inlineMeta ? { ...inlineMeta, drifted: false } : (byFloorSummary.get(floor) || null);
         if (meta) snapshots.push({ floor, ...meta });
     }
@@ -1228,7 +1897,26 @@ export function deriveSceneFrame({ chat = [], summaries = [], facts = null, user
                 anchorFloor = floor;
             }
             if (snap.immediateState) immediateState = snap.immediateState;
-            for (const name of snap.people) stickyPeople.add(name);
+            // Verify summary-header names against this floor's own live prose when available:
+            // - Silent bystanders not mentioned in rawProse stay anchored in stickyPeople.
+            // - Characters mentioned in rawProse ONLY as departed/absent/mentioned/remote/flashback/planned
+            //   must NOT be forced into stickyPeople by an overly broad summary header ("本轮出现角色").
+            if (snap.people.length) {
+                const snapProseCtx = rawProse
+                    ? prepareProseContext(rawProse, personCards, { currentLocation: location, placeCards, isSamePlace })
+                    : null;
+                for (const name of snap.people) {
+                    if (snapProseCtx) {
+                        const matchedCard = personCards.find(c => cardMatchesName(c, name)) || { name, aliases: [] };
+                        const evalSnap = evaluatePersonInProse(matchedCard, snapProseCtx);
+                        if (evalSnap.inProse && !evalSnap.present) {
+                            stickyPeople.delete(name);
+                            continue;
+                        }
+                    }
+                    stickyPeople.add(name);
+                }
+            }
         }
 
         if (!rawProse) continue;
@@ -1321,7 +2009,7 @@ export function deriveSceneFrame({ chat = [], summaries = [], facts = null, user
         : sceneTurnSegments.filter(seg => latestTwoFloorSet.has(seg.floor) && (!sceneChanged || anchorFloor < 0 || seg.floor >= anchorFloor));
     const presenceProse = activePresenceSegments.map(seg => seg.text).filter(Boolean).join('\n');
     const postSnapProse = sceneTurnSegments
-        .filter(seg => seg.floor > latestSnapFloor)
+        .filter(seg => seg.floor >= latestSnapFloor)
         .map(seg => seg.text)
         .filter(Boolean)
         .join('\n');
@@ -1334,14 +2022,63 @@ export function deriveSceneFrame({ chat = [], summaries = [], facts = null, user
     const stickyList = stickyPeople.size ? [...stickyPeople] : [];
     const hasRecentSignal = Boolean(latestProse || stickyList.length);
     const departedNames = [];
+    const mentionedNames = [];
+    const remoteNames = [];
+    const flashbackNames = [];
+    const plannedNames = [];
+    const uncertainNames = [];
     const presentNames = [];
-    const addPresent = name => { if (name && !presentNames.includes(name)) presentNames.push(name); };
+    const presenceStatus = {};
+    const pushUnique = (arr, name) => { if (name && !arr.includes(name)) arr.push(name); };
+    const recordStatus = (name, status) => {
+        if (!name) return;
+        presenceStatus[name] = status;
+        if (status === 'present') pushUnique(presentNames, name);
+        else if (status === 'departed') pushUnique(departedNames, name);
+        else if (status === 'remote') pushUnique(remoteNames, name);
+        else if (status === 'flashback') pushUnique(flashbackNames, name);
+        else if (status === 'planned') pushUnique(plannedNames, name);
+        else if (status === 'mentioned') pushUnique(mentionedNames, name);
+        else pushUnique(uncertainNames, name);
+    };
+
+    // Match sticky summary-header names cleanly: prefer exact card match first so e.g. "林晚晴" never activates "林晚".
+    const exactStickyCardIds = new Set();
+    const stickyExactMap = new Map();
+    for (const rawName of stickyList) {
+        const exact = personCards.find(c => cardMatchesName(c, rawName)) || null;
+        if (exact) {
+            exactStickyCardIds.add(exact.id);
+            stickyExactMap.set(rawName, exact.id);
+        }
+    }
+    const isCardInSticky = card => {
+        if (!stickyList.length) return false;
+        if (exactStickyCardIds.has(card.id)) return true;
+        return stickyList.some(rawName => {
+            if (stickyExactMap.has(rawName)) return false;
+            if (cardMatchesName(card, rawName)) return true;
+            if (card.name.length >= 2 && rawName.length > card.name.length && rawName.includes(card.name)) {
+                return !personCards.some(other => other !== card && other.name.length > card.name.length && rawName.includes(other.name));
+            }
+            return false;
+        });
+    };
+
+    // P2-1(c): Track per-character current-turn salience so >10-person scenes prioritize active / newly
+    // debuting core characters in the 10-person UI display (`presentNames`) while preserving the full list
+    // in `allPresentNames` for retrieval, entity matching, and epistemic judgment.
+    const salienceTierByName = new Map();
+    const markSalience = (name, tier) => {
+        if (!name) return;
+        const prev = salienceTierByName.get(name);
+        if (prev == null || tier < prev) salienceTierByName.set(name, tier);
+    };
 
     for (let i = 0; i < personCards.length; i++) {
         const card = personCards[i];
         const mentionedInPresence = Boolean(presenceCtx && presenceCtx.mentionedSet.has(card));
-        const inSticky = stickyList.length > 0
-            && stickyList.some(name => cardMatchesName(card, name) || name.includes(card.name) || card.name.includes(name));
+        const inSticky = isCardInSticky(card);
         const isUser = hasRecentSignal && isUserPersonaCard(card, userName);
         if (!mentionedInPresence && !inSticky && !isUser) continue;
         let presenceEval = null;
@@ -1350,17 +2087,25 @@ export function deriveSceneFrame({ chat = [], summaries = [], facts = null, user
             presenceEval = evaluatePersonInProse(card, presenceCtx);
             inLatest = presenceEval.present;
         }
-        if (!inLatest && !inSticky && !isUser) continue;
+        if (!inLatest && !inSticky && !isUser) {
+            if (presenceEval?.inProse) recordStatus(card.name, presenceEval.status || 'mentioned');
+            continue;
+        }
         if (!isUser && departureCtx) {
             const evalCheck = (departureCtx === presenceCtx && presenceEval)
                 ? presenceEval
                 : evaluatePersonInProse(card, departureCtx);
             if (evalCheck.departed || evalCheck.absent) {
-                departedNames.push(card.name);
+                recordStatus(card.name, evalCheck.status || 'departed');
+                continue;
+            }
+            if (!inLatest && inSticky && evalCheck.inProse && !evalCheck.present) {
+                recordStatus(card.name, evalCheck.status || 'mentioned');
                 continue;
             }
         }
-        addPresent(card.name);
+        recordStatus(card.name, 'present');
+        markSalience(card.name, (inLatest || isUser) ? 0 : 2);
     }
     // Also keep raw names from structured summary headers even before their person card is consolidated!
     const norm = value => String(value || '').trim().toLowerCase().replace(/[\s·・•\-_.]/g, '');
@@ -1372,12 +2117,36 @@ export function deriveSceneFrame({ chat = [], summaries = [], facts = null, user
             const en = norm(existing);
             return en === rn || (rn.length >= 2 && (en.includes(rn) || rn.includes(en)));
         })) continue;
+        let activeInLatest = false;
         if (rawName.length >= 2 && departureCtx) {
             const evalRaw = evaluatePersonInProse({ name: rawName, aliases: [] }, departureCtx);
-            if (evalRaw.departed || evalRaw.absent) continue;
+            if (evalRaw.departed || evalRaw.absent || (evalRaw.inProse && !evalRaw.present)) {
+                recordStatus(rawName, evalRaw.status || 'mentioned');
+                continue;
+            }
+            activeInLatest = Boolean(evalRaw.present || evalRaw.inProse);
         }
-        addPresent(rawName);
+        recordStatus(rawName, 'present');
+        markSalience(rawName, activeInLatest ? 0 : 1);
     }
+
+    const allPresentNames = [...presentNames];
+    const displayPresentNames = allPresentNames.length > 10
+        ? allPresentNames
+            .map((name, idx) => ({ name, idx, tier: salienceTierByName.get(name) ?? 2 }))
+            .sort((a, b) => a.tier - b.tier || a.idx - b.idx)
+            .slice(0, 10)
+            .map(x => x.name)
+        : allPresentNames;
+
+    const nonPresentNames = [...new Set([
+        ...departedNames,
+        ...mentionedNames,
+        ...remoteNames,
+        ...flashbackNames,
+        ...plannedNames,
+        ...uncertainNames,
+    ])].filter(name => !allPresentNames.includes(name));
 
     const placeCard = location ? placeCards.find(place => cardMatchesName(place, location) || location.includes(place.name) || place.name.includes(location)) || null : null;
     const placeHierarchy = placeCard ? resolvePlaceHierarchy(placeCard, placeCards) : null;
@@ -1388,8 +2157,16 @@ export function deriveSceneFrame({ chat = [], summaries = [], facts = null, user
         location,
         locationPath,
         placeCardId: placeCard?.id || null,
-        presentNames: presentNames.slice(0, 10),
+        presentNames: displayPresentNames,
+        allPresentNames,
         departedNames,
+        mentionedNames,
+        remoteNames,
+        flashbackNames,
+        plannedNames,
+        uncertainNames,
+        nonPresentNames,
+        presenceStatus,
         immediateState,
         sceneChanged,
         anchorFloor,

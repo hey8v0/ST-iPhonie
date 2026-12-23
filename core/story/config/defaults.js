@@ -1,5 +1,6 @@
 import { createDefaultFacts } from '../facts/model.js';
 import { defaultFactsPrompt } from '../facts/prompt.js';
+import { createEmptySummaryOverlay } from '../veins/summary-events.js';
 
 export function createDefaultConfiguration({
     memoryStrategies,
@@ -60,13 +61,14 @@ export function createDefaultConfiguration({
     要求：
     - 摘要只记录已经发生的内容，不要剧透、不要续写。
     - 如果你无法判断时间、地点或角色状态，就写“未知”。
+    - 角色栏只写本轮实际物理在场的角色，仅在对话中口头提及、远程通讯、回忆或计划未来到场的人物不要写入在场角色。
     - 摘要块要放在正文之后，正文仍然正常扮演。
     
     推荐格式：
     <bakemono>
     <details>
     <summary>📋 剧情摘要</summary>
-    【☆『正文摘要』★时间/时间跨度：未知★地点/状态|本轮出现角色☆】
+    【☆『正文摘要』★时间/时间跨度：未知★地点/状态|本轮在场角色☆】
     
     ➤ 🎬 【场记打板】
     - 本轮事件过程。
@@ -115,15 +117,15 @@ export function createDefaultConfiguration({
     </tableEdit>`;
     
     const legacyInjectionTemplate = `【剧情剪辑台：长期剧情记忆】
-    以下内容是已经压缩整理过的剧情记忆。请把它当作已发生事实与长期线索参考，不要复述给用户，也不要替代当前回合正文。
-    
-    {{memory}}`;
-    
+以下内容是已经压缩整理过的剧情记忆。请把它当作已发生事实与长期线索参考，不要复述给用户，也不要替代当前回合正文。
+
+{{memory}}`;
+
     const defaultInjectionTemplate = `【剧情剪辑台：长期剧情记忆】
-    以下内容是已经压缩整理过的剧情记忆。请把它当作已发生事实与长期线索参考，不要复述给用户，也不要替代当前回合正文。
-    
-    {{memory}}
-    【剧情剪辑台：长期剧情记忆结束】`;
+以下为截至当前的剧情记录。历史片段仅保留当时的情境，不替代当前场景状态；人物可依自身所知自然回应，无需逐条复述。
+
+{{memory}}
+【剧情剪辑台：长期剧情记忆结束】`;
     
     const defaultTurnSummaryPrompt = `你是剧情剪辑台的正文摘要器。你会看到刚刚结束的一轮聊天正文，请只基于输入内容生成一份可保存进长期记忆的本轮摘要。
     
@@ -131,11 +133,12 @@ export function createDefaultConfiguration({
     - 不续写剧情，不扮演角色，不添加正文中没有发生的事件。
     - 记录完整过程、关键台词、角色状态变化、地点/时间、伏笔、隐藏信息。
     - 如果无法判断时间或地点，写“未知”，不要编造。
+    - 角色栏只写本轮实际物理在场的角色，仅被口头提及、远程通讯、回忆或计划到场的人物不要写入。
     - 输出必须放在 <summaryDraft></summaryDraft> 中。
     
     推荐格式：
     <summaryDraft>
-    【☆『{{suggestedTitle}}』★时间/时间跨度：从正文可判断的时间，未知则写未知★{{sourceRange}}★地点/状态|本轮出现角色☆】
+    【☆『{{suggestedTitle}}』★时间/时间跨度：从正文可判断的时间，未知则写未知★{{sourceRange}}★地点/状态|本轮在场角色☆】
     
     ➤ 🎬 【场记打板】
     - 本轮发生的事件过程。
@@ -170,6 +173,7 @@ export function createDefaultConfiguration({
     - 每个楼层只输出一个完整的 <bakemono>...</bakemono> 摘要块。
     - 标题必须使用原楼层号 + 本楼剧情短标题，例如“第123楼：雨夜重逢”或“第123楼：密室里的交易”；不要固定写“正文摘要”，不要猜章节号，不要写“第x章”。
     - 无法判断时间、地点、天气或角色时写“未知”，不要猜测。
+    - 角色栏只写本楼实际物理在场的角色，仅在对话中口头提及、远程通讯或回忆中人物不要写入。
     - 不要输出寒暄、解释、总说明或 Markdown 代码围栏。
     
     每个楼层必须严格使用以下格式：
@@ -177,7 +181,7 @@ export function createDefaultConfiguration({
     <bakemono>
     <details>
     <summary>📋 剧情摘要</summary>
-    【☆『第原楼层数字楼：根据本楼正文提炼的短标题』★时间/时间跨度：从正文可判断，未知则写未知★地点/状态|本楼出现角色☆】
+    【☆『第原楼层数字楼：根据本楼正文提炼的短标题』★时间/时间跨度：从正文可判断，未知则写未知★地点/状态|本楼在场角色☆】
     
     ➤ 🎬 【场记打板】（流水账形式记录，不得升华主题，记录本回合推进的全部事件，信息密度高且详细，这是后续👾记忆的前提）
     - 此处为剧情摘要
@@ -364,7 +368,7 @@ export function createDefaultConfiguration({
     把以下旧聊天正文整理成一个可继续用于“阶段总结 / 多次总结”的剧情摘要块。请尽量保留：
     - 本批次实际发生的事件过程；
     - 关键对话、心理活动和关系变化；
-    - 当前时间、地点、在场角色、状态变化；
+    - 当前时间、地点、实际在场角色（不含仅口头提及或远程通讯人物）、状态变化；
     - 已出现但尚未解决的伏笔、秘密、任务或悬念；
     - 角色不知道但读者/系统已经知道的隐藏信息。
     
@@ -372,7 +376,7 @@ export function createDefaultConfiguration({
     <bakemono>
     <details>
     <summary>📋 剧情摘要</summary>
-    【☆『{{suggestedTitle}}』★时间/时间跨度：从正文可判断的时间，未知则写未知★{{sourceRange}}★地点/状态|本批出现角色☆】
+    【☆『{{suggestedTitle}}』★时间/时间跨度：从正文可判断的时间，未知则写未知★{{sourceRange}}★地点/状态|本批在场角色☆】
     
     ➤ 🎬 【场记打板】（流水账形式记录本批次已经发生的全部事件，每个事件要有清楚的起因、过程和结果；不得升华主题，不得续写）
     - 此处为剧情摘要
@@ -677,6 +681,19 @@ export function createDefaultConfiguration({
         keywordBoost: 0.18,
         graphRecallEnabled: true,
         graphWeight: 0.24,
+        sceneReadbackEnabled: false,
+        hierarchyRecallEnabled: false,
+        temporalResolutionEnabled: false,
+        adaptiveSchedulingEnabled: false,
+        // Phase 4 unified experimental toggle (4B–4F), strictly default OFF for lossless rollback.
+        summaryVeinsEnabled: false,
+        // Phase 4E recall granularity preference ('balanced' default | 'summary_first').
+        recallStrategy: 'balanced',
+        // Phase 5B structured memory expression mode ('structured' default | 'legacy' for A/B comparison & safe rollback).
+        memoryExpressionMode: 'structured',
+        // Phase 5E lightweight bounded scene continuity & chunked async cold build (dev/test A/B & rollback).
+        sceneContinuityEnabled: true,
+        chunkedColdBuildEnabled: true,
         maxInjectChars: 26000,
         recallSafetyChars: 26000,
         summaryMaxChars: 520,
@@ -743,6 +760,7 @@ export function createDefaultConfiguration({
         storySummaries: [],
         stageSummaries: [],
         epicSummaries: [],
+        summaryOverlay: createEmptySummaryOverlay(),
         drafts: [],
         history: [],
         taskQueue: [],
@@ -847,6 +865,11 @@ export function createDefaultConfiguration({
             lastPrunedAt: null,
             lastPrunedCount: 0,
             lastPrunedReason: '',
+        },
+        archiveView: {
+            version: 1,
+            bookmarks: {},
+            motifOverrides: {},
         },
     };
     

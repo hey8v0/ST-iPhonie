@@ -5,6 +5,7 @@ const recoveryStateKeys = [
     'storySummaries',
     'stageSummaries',
     'epicSummaries',
+    'summaryOverlay',
     'drafts',
     'history',
     'coveredBlockHashes',
@@ -26,6 +27,7 @@ const essentialRecoveryStateKeys = new Set([
     'storySummaries',
     'stageSummaries',
     'epicSummaries',
+    'summaryOverlay',
     'drafts',
     'coveredBlockHashes',
     'coveredStageHashes',
@@ -139,6 +141,165 @@ function compactRecoveryTableDatabase(value, recoveryLevel = 'full') {
     };
 }
 
+function isIrreplaceableOverlayLink(link) {
+    if (!link || typeof link !== 'object') return false;
+    return link.establishedBy === 'user' || link.establishedBy === 'llm';
+}
+
+function isIrreplaceableOverlaySummary(entry) {
+    if (!entry || typeof entry !== 'object') return false;
+    return Boolean(
+        (entry.derivedBy && entry.derivedBy !== 'local')
+        || entry.enrichmentMeta
+        || (Array.isArray(entry.searchHints) && entry.searchHints.length > 0)
+        || (Array.isArray(entry.verificationHints) && entry.verificationHints.length > 0),
+    );
+}
+
+function isIrreplaceableOverlayEvent(ev) {
+    if (!ev || typeof ev !== 'object') return false;
+    return Boolean(ev.derivedBy && ev.derivedBy !== 'local');
+}
+
+function compactRecoverySummaryOverlay(value, recoveryLevel = 'full') {
+    const out = {
+        version: Number(value?.version || 1),
+        bySummary: {},
+        events: {},
+        links: {},
+        rejectedLinks: {},
+        userNotes: {},
+    };
+    if (!value || typeof value !== 'object') return out;
+
+    // 1. Always preserve user rejection tombstones (prevents manual unlinks from resurrecting after crash).
+    if (value.rejectedLinks && typeof value.rejectedLinks === 'object') {
+        const entries = Object.entries(value.rejectedLinks).filter(([, v]) => v && typeof v === 'object');
+        entries.sort((a, b) => String(b[1].rejectedAt || '').localeCompare(String(a[1].rejectedAt || '')));
+        for (const [k, v] of entries.slice(0, 600)) {
+            out.rejectedLinks[k] = {
+                pairKey: String(v.pairKey || k),
+                fromSummaryKey: String(v.fromSummaryKey || ''),
+                toSummaryKey: String(v.toSummaryKey || ''),
+                type: String(v.type || ''),
+                reason: String(v.reason || '').slice(0, 64),
+                rejectedAt: String(v.rejectedAt || ''),
+            };
+        }
+    }
+
+    // 2. Always preserve user notes.
+    if (value.userNotes && typeof value.userNotes === 'object') {
+        for (const [k, v] of Object.entries(value.userNotes).slice(0, 400)) {
+            if (typeof v === 'string' && v.trim()) out.userNotes[k] = v.slice(0, 400);
+            else if (v && typeof v === 'object') out.userNotes[k] = v;
+        }
+    }
+
+    // 3. Preserve ONLY irreplaceable user/LLM links; NEVER dump locally-recomputable bulk links into WAL.
+    const linkCap = recoveryLevel === 'essential' ? 200 : 400;
+    if (value.links && typeof value.links === 'object') {
+        const irreplaceableLinks = Object.entries(value.links).filter(([, link]) => isIrreplaceableOverlayLink(link));
+        irreplaceableLinks.sort((a, b) => {
+            const userDiff = (a[1].establishedBy === 'user' ? 0 : 1) - (b[1].establishedBy === 'user' ? 0 : 1);
+            if (userDiff !== 0) return userDiff;
+            return String(b[1].updatedAt || '').localeCompare(String(a[1].updatedAt || ''));
+        });
+        for (const [linkId, link] of irreplaceableLinks.slice(0, linkCap)) {
+            out.links[linkId] = {
+                ...link,
+                ...(typeof link.evidence === 'string' ? { evidence: link.evidence.slice(0, 160) } : {}),
+                ...(Array.isArray(link.sharedEntities) ? { sharedEntities: link.sharedEntities.slice(0, 8) } : {}),
+            };
+        }
+    }
+
+    // 4. Preserve ONLY non-local LLM/user enriched summary/event metadata (skip purely local rebuildable caches).
+    if (recoveryLevel !== 'essential') {
+        if (value.bySummary && typeof value.bySummary === 'object') {
+            let kept = 0;
+            for (const [key, entry] of Object.entries(value.bySummary)) {
+                if (kept >= 120) break;
+                if (!isIrreplaceableOverlaySummary(entry)) continue;
+                out.bySummary[key] = {
+                    summaryKey: entry.summaryKey || key,
+                    summaryHash: entry.summaryHash || '',
+                    summaryType: entry.summaryType || 'story',
+                    sourceRevision: entry.sourceRevision || '',
+                    sourceKind: entry.sourceKind || 'generic_summary',
+                    sourceFloors: Array.isArray(entry.sourceFloors) ? entry.sourceFloors.slice(0, 12) : [],
+                    primaryFloor: entry.primaryFloor ?? null,
+                    derivedBy: entry.derivedBy || 'llm',
+                    title: String(entry.title || '').slice(0, 48),
+                    eventIds: Array.isArray(entry.eventIds) ? entry.eventIds.slice(0, 12) : [],
+                    ...(entry.overview ? { overview: String(entry.overview).slice(0, 120) } : {}),
+                    ...(Array.isArray(entry.searchHints) && entry.searchHints.length ? { searchHints: entry.searchHints.slice(0, 8) } : {}),
+                    ...(Array.isArray(entry.verificationHints) && entry.verificationHints.length ? { verificationHints: entry.verificationHints.slice(0, 4) } : {}),
+                    ...(entry.enrichmentMeta ? { enrichmentMeta: entry.enrichmentMeta } : {}),
+                };
+                kept += 1;
+            }
+        }
+        if (value.events && typeof value.events === 'object') {
+            let kept = 0;
+            for (const [evId, ev] of Object.entries(value.events)) {
+                if (kept >= 120) break;
+                if (!isIrreplaceableOverlayEvent(ev)) continue;
+                out.events[evId] = ev;
+                kept += 1;
+            }
+        }
+    }
+    return out;
+}
+
+function mergeRecoveredSummaryOverlay(currentOverlay, recoveredOverlay) {
+    const base = currentOverlay && typeof currentOverlay === 'object' ? cloneSerializable(currentOverlay) : {};
+    const rec = recoveredOverlay && typeof recoveredOverlay === 'object' ? cloneSerializable(recoveredOverlay) : {};
+    const nextRejected = rec.rejectedLinks && typeof rec.rejectedLinks === 'object' ? rec.rejectedLinks : {};
+    const nextUserNotes = rec.userNotes && typeof rec.userNotes === 'object' ? rec.userNotes : {};
+    const nextBySummary = {
+        ...(base.bySummary && typeof base.bySummary === 'object' ? base.bySummary : {}),
+        ...(rec.bySummary && typeof rec.bySummary === 'object' ? rec.bySummary : {}),
+    };
+    const nextEvents = {
+        ...(base.events && typeof base.events === 'object' ? base.events : {}),
+        ...(rec.events && typeof rec.events === 'object' ? rec.events : {}),
+    };
+    const nextLinks = {};
+    const isRejected = link => {
+        if (!link || typeof link !== 'object') return true;
+        const fromKey = String(link.fromSummaryKey || '');
+        const toKey = String(link.toSummaryKey || '');
+        const pairKey = String(link.pairKey || `${fromKey}->${toKey}|${String(link.type || '')}`);
+        const wildcardKey = `${fromKey}->${toKey}|*`;
+        return Boolean(nextRejected[pairKey] || nextRejected[wildcardKey]);
+    };
+    // Keep existing non-rejected local links, drop any link invalidated by recovered rejection tombstones,
+    // and replace irreplaceable user/LLM links authoritatively from WAL.
+    for (const [linkId, link] of Object.entries(base.links && typeof base.links === 'object' ? base.links : {})) {
+        if (!link || typeof link !== 'object') continue;
+        if (isRejected(link)) continue;
+        if (isIrreplaceableOverlayLink(link) && !Object.hasOwn(rec.links || {}, linkId)) continue;
+        nextLinks[linkId] = link;
+    }
+    for (const [linkId, link] of Object.entries(rec.links && typeof rec.links === 'object' ? rec.links : {})) {
+        if (!link || typeof link !== 'object') continue;
+        if (isRejected(link)) continue;
+        nextLinks[linkId] = link;
+    }
+    return {
+        version: Number(rec.version || base.version || 1),
+        bySummary: nextBySummary,
+        events: nextEvents,
+        links: nextLinks,
+        rejectedLinks: nextRejected,
+        userNotes: nextUserNotes,
+        lastSyncRevision: Math.max(0, Number(base.lastSyncRevision || 0)) + 1,
+        linksSyncedRevision: null,
+    };
+}
+
 function makeRecoveryState(state, { clone = true, recoveryLevel = 'full' } = {}) {
     const snapshot = {};
     for (const key of recoveryStateKeys) {
@@ -150,6 +311,8 @@ function makeRecoveryState(state, { clone = true, recoveryLevel = 'full' } = {})
                 ? compactRecoveryTasks(value)
                 : key === 'tableDatabase'
                     ? compactRecoveryTableDatabase(value, recoveryLevel)
+                    : key === 'summaryOverlay'
+                        ? compactRecoverySummaryOverlay(value, recoveryLevel)
                 : value ?? (['chronicle', 'rpCore'].includes(key) ? null : key === 'turnSummary' ? {} : []);
         snapshot[key] = clone ? cloneSerializable(selected) : selected;
     }
@@ -368,10 +531,19 @@ export function createSummaryRecoveryJournal({
             return { status: pendingRevision === savedRevision ? 'verified' : 'stale', revision: savedRevision };
         }
 
+        const payloadLevel = payload.recoveryLevel === 'essential' ? 'essential' : 'full';
         const changedStateKeys = recoveryStateKeys.filter(key => (
             Object.hasOwn(payload.state || {}, key)
             && stableValueHash(key === 'taskQueuePaused' ? payload.state[key] === true : payload.state[key])
-                !== stableValueHash(key === 'taskQueuePaused' ? state?.[key] === true : ['chronicle', 'rpCore'].includes(key) ? state?.[key] ?? null : state?.[key])
+                !== stableValueHash(
+                    key === 'taskQueuePaused'
+                        ? state?.[key] === true
+                        : key === 'summaryOverlay'
+                            ? compactRecoverySummaryOverlay(state?.[key], payloadLevel)
+                            : ['chronicle', 'rpCore'].includes(key)
+                                ? state?.[key] ?? null
+                                : state?.[key],
+                )
         ));
         const changedMessageIds = [];
         for (const patch of payload.messagePatches || []) {
@@ -385,7 +557,12 @@ export function createSummaryRecoveryJournal({
             }
         }
         for (const key of [...recoveryStateKeys, 'persistenceRevision']) {
-            if (Object.hasOwn(payload.state || {}, key)) state[key] = cloneSerializable(payload.state[key]);
+            if (!Object.hasOwn(payload.state || {}, key)) continue;
+            if (key === 'summaryOverlay') {
+                state.summaryOverlay = mergeRecoveredSummaryOverlay(state.summaryOverlay, payload.state.summaryOverlay);
+            } else {
+                state[key] = cloneSerializable(payload.state[key]);
+            }
         }
         for (const patch of payload.messagePatches || []) {
             const message = chat?.[Number(patch.messageId)];
@@ -410,8 +587,22 @@ export function createSummaryRecoveryJournal({
         };
     }
 
+    function markCommitted(state, committedRevision = null) {
+        const existing = read();
+        const savedRev = Math.max(0, Number(committedRevision ?? state?.persistenceRevision ?? 0));
+        if (existing && Number(existing.revision || 0) <= savedRev) {
+            remove();
+        }
+        if (state && typeof state === 'object') {
+            pendingStateRevisions.delete(state);
+            rememberBaseline(state);
+        }
+        return true;
+    }
+
     return {
         getKey,
+        markCommitted,
         peek: read,
         reconcile,
         remove,

@@ -162,6 +162,7 @@ export function createPresetRegistry({
             skipVectorSchedule: true,
             skipRender: true,
             skipSave: true,
+            preservePerChatInjection: true,
         });
         markActiveConfigApplied(state, config);
     }

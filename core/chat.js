@@ -856,8 +856,8 @@ export function knowsRule(names, user, {prompts = {}, group = false} = {}) {
  * outfit: what they have just changed into (cue 'outfit', 衣柜 × 聊天). cue 'group': a group chats on its own (群里自己聊).
  * A 旁观群 (thread.watch) is talked in without the user.
  */
-export function buildChatRequest({prompts = {}, preset, thread, members, story = [], recentAfterChat = [], exact = [], user = '我', userPersona = '', voiceFormat, lore = '', memory = '', earlier = '', images = false, stickers = [], asking = '', music = null, forum = '', groups = '', privateChats = '', nudge = false, cue = '', pictures = [], time = Date.now(), timeMode = null, storyTime = '', statuses = {}, peeked = '', posts = [], outfit = '', pats = {}}) {
-  if (exact.length) { story = []; earlier = ''; }
+export function buildChatRequest({prompts = {}, preset, thread, members, story = [], recentAfterChat = [], exact = [], exactActive = false, user = '我', userPersona = '', voiceFormat, lore = '', memory = '', earlier = '', images = false, stickers = [], asking = '', music = null, forum = '', groups = '', privateChats = '', nudge = false, cue = '', pictures = [], time = Date.now(), timeMode = null, storyTime = '', statuses = {}, peeked = '', posts = [], outfit = '', pats = {}}) {
+  if (exactActive || exact.length) { story = []; earlier = ''; }
   const effectiveTimeMode = TIME_SYNC_MODES.includes(timeMode) ? timeMode : (promptOn(prompts, 'now') ? 'real' : 'off');
   const group = thread.type === 'group', watch = group && thread.watch === true, crowd = group && thread.crowd === true;
   const groupScene = group ? String(thread.scene || '').trim() : '';

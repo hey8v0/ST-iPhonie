@@ -2,6 +2,7 @@
 // backend's (core/backend-song.js). Nothing is written into the story. One request at a time; the phone shows it as busy.
 import {buildSongRequest, parseSongReply, normalizeSongForm, SONG_LENGTHS} from './core/song.js';
 import {readStoryLines} from './story-exact.js';
+import {filterStoryLinesForAudience} from './core/memory.js';
 import {activeChatPreset, cleanTagged, messageLine} from './core/chat.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
 
@@ -28,11 +29,20 @@ export function createSongHost({context, settings, backend, memory = null}) {
   /** Asks the text model, from what the form says and what the story knows; {title, style, lyrics}. */
   async function compose(ctx, form, {before = null, wish = '', history = []} = {}) {
     const s = settings(), preset = activeChatPreset(s.chat), user = userName(), who = owner(form.who), useStory = form.story !== false;
-    const story = useStory ? await readStoryLines(ctx.chat, preset, user, settings().narration) : [];
+    // Distinguish player's own omniscient songwriting (`!who`) from character-authored songwriting (`who`):
+    // character-authored songs MUST respect that character's epistemic audience across story, lore, and earlier memory.
+    const songAudience = who
+      ? {mode: 'character', character: who.name, characters: [who.name], app: 'song'}
+      : {mode: 'omniscient', app: 'song_player'};
+    const rawStory = useStory ? await readStoryLines(ctx.chat, preset, user, settings().narration) : [];
+    const story = who
+      ? (memory?.filterStoryLines ? memory.filterStoryLines(rawStory, songAudience) : filterStoryLinesForAudience(rawStory, songAudience, {knownPeople: (backend.contacts?.() || []).map(c => c?.name).filter(Boolean)}))
+      : rawStory;
     const remembered = who && memory ? await memory.aboutPeople([who.name]).catch(() => '') : '';
     const lore = !useStory || preset.lore === false ? '' : await worldInfoFor(context, {...loreOptions(preset), report: (...args) => backend.reportDiagnostic?.(...args), persona: userPersona(), characters: who ? who.persona || who.card : '',
       texts: story.map(r => `${r.name}: ${r.text}`), always: [form.about || '', who?.name || '']});
-    const prompt = buildSongRequest({prompts: s.promptRules, form, owner: who, user, userPersona: userPersona(), story, lore, earlier: useStory ? memory?.storyMemory() || '' : '', memory: remembered, history, before, wish});
+    const earlier = useStory ? (memory?.storyMemory ? memory.storyMemory(songAudience) : '') || '' : '';
+    const prompt = buildSongRequest({prompts: s.promptRules, form, owner: who, user, userPersona: userPersona(), story, lore, earlier, memory: remembered, history, before, wish});
     const written = parseSongReply(cleanTagged(String(await backend.generateText(ctx, {prompt, trimNames: false, use: 'song'}) || ''), preset.cleanTags));
     if (!form.instrumental && !written.lyrics) throw Error('模型没有写歌词，可以再试一次');
     if (!written.title && !written.style) throw Error('模型没有写歌名和风格，可以再试一次');

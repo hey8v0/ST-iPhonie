@@ -1,5 +1,6 @@
 import { isMemoryCurrent, storyTimeContext, refreshMemoryLinks, activeStoryCoverage } from '../memory/story-state.js';
 import { resolveSummaryGraph, getSummaryStatus, summarySourceFloors } from '../memory/summary-provenance.js';
+import { buildSourceValidityScope, collectSummaryDeclaredFloors } from '../memory/source-validity.js';
 import { isFirstReplyTurn, openingFloors, openingNote } from '../shared/opening.js';
 import { recallText } from '../facts/recall.js';
 import { wrapFactsInjection } from '../facts/injection.js';
@@ -8,6 +9,9 @@ import { deriveSceneFrame } from '../facts/scene-frame.js';
 import { planStageInjection, stagesForInjection, recentStageCount, stageIndexLine, stageOnDemandConfigured } from '../memory/stage-on-demand.js';
 import { planMemoryBudget } from '../memory/injection-plan.js';
 import { recallDisplayDetails } from '../vector/recall-plan.js';
+import { filterFactsForPerspective, filterSummariesForPerspective, prepareTemporallyConsistentFacts } from '../temporal/index.js';
+import { perspectiveCacheKey, resolveExplicitPerspective, resolvePerspectivePeople } from '../shared/entity-match.js';
+import { normalizeInjectionDepth } from '../shared/injection-template.js';
 
 export function createInjectionService({
     ensureState,
@@ -33,19 +37,38 @@ export function createInjectionService({
     // Floors left out by send-trim so dynamic facts depth counts the exact messages sent in coreChat.
     getSkippedFloorIds = () => new Set(),
     getUserName = () => '',
+    getExcludeMessageId = () => null,
+    getChatIdentity = () => '',
+    onVectorHitsBudgeted = null,
 } = {}) {
     const baselineFactsCache = new WeakMap();
     const lastRoundPlanCache = new WeakMap();
     const lastBudgetCache = new WeakMap();
     const lastInjectedVectorHitsCache = new WeakMap();
 
-    function collectSummaryCandidates(state, { recallReady = null } = {}) {
+    function buildValidityScope(state, graph = null, { respectActiveExclude = true, excludeMessageId = undefined } = {}) {
+        const chat = getChat?.() || [];
+        const resolvedExclude = excludeMessageId !== undefined
+            ? excludeMessageId
+            : (respectActiveExclude ? (getExcludeMessageId?.() ?? null) : null);
+        return buildSourceValidityScope({
+            state,
+            chat,
+            chatIdentity: getChatIdentity?.() || '',
+            excludeMessageId: resolvedExclude,
+            summaryGraph: graph,
+        });
+    }
+
+    function collectSummaryCandidates(state, { recallReady = null, respectActiveExclude = true, excludeMessageId = undefined } = {}) {
         if (getChat && state.chronicle) refreshMemoryLinks(state, getChat());
         const graph = resolveSummaryGraph(state);
+        const scope = buildValidityScope(state, graph, { respectActiveExclude, excludeMessageId });
         const coveredStories = activeStoryCoverage(state);
-        const activeEpicBlocks = getActiveEpicMemoryBlocks?.(state) || [];
+        const activeEpicBlocks = (getActiveEpicMemoryBlocks?.(state) || []).filter(item => scope.isSummaryValidForUse(item));
         const epicCoveredStageHashes = getActiveCoveredStageHashes?.(state) || new Set();
-        const stageBlocks = stagesForInjection(state, getStageMemoryBlocks?.(state, graph) || [], epicCoveredStageHashes);
+        const stageBlocks = stagesForInjection(state, getStageMemoryBlocks?.(state, graph) || [], epicCoveredStageHashes)
+            .filter(item => scope.isSummaryValidForUse(item));
         const stagePlan = planStageInjection(state, stageBlocks);
         const onDemandNow = recallReady === null
             ? (stagePlan.onDemand.length > 0)
@@ -55,10 +78,11 @@ export function createInjectionService({
         const shouldInjectStory = state.memoryStrategy === memoryStrategies?.GENERIC;
         const storyBlocks = (state.storySummaries || [])
             .filter(item => shouldInjectStory || item?.carriedOver || item?.metadata?.carriedOver || item?.externalImport || item?.metadata?.externalImport)
-            .filter(item => isMemoryCurrent(state, item, graph))
+            .filter(item => isMemoryCurrent(state, item, graph) && scope.isSummaryValidForUse(item))
             .filter(item => !coveredStories.has(item.hash));
         return {
             graph,
+            scope,
             coveredStories,
             activeEpicBlocks,
             stageBlocks,
@@ -71,34 +95,63 @@ export function createInjectionService({
         };
     }
 
-    function buildFactsSection(state, { graph = null, coveredStories, shouldInjectStory, floorHits = [], skippedFloors = new Set(), clockTime = '', previewOnly = false, budgetCharsOverride = null } = {}) {
+    function buildFactsSection(state, { graph = null, scope = null, coveredStories, shouldInjectStory, floorHits = [], skippedFloors = new Set(), clockTime = '', previewOnly = false, budgetCharsOverride = null } = {}) {
         if (state.injection?.enabled === false) return { text: '', factsDepth: Number(state.facts?.settings?.injectDepth ?? 2), factsResult: null };
         const recentFloors = Math.max(1, Number(state.facts?.settings?.recentFloors) || 6);
-        const messages = getChat?.() || [];
+        const rawMessages = getChat?.() || [];
+        const activeScope = scope || buildValidityScope(state, graph);
+        const excludedId = activeScope.excludeMessageId;
+        const messages = excludedId !== null
+            ? rawMessages.slice(0, excludedId)
+            : rawMessages;
         const factsDepth = resolveFactsInjectDepth(state.facts, messages, { skippedFloors });
         const join = list => list.map(message => String(message?.mes || '')).join('\n');
         const lookback = Math.max(recentFloors, Math.min(factsDepth, 16));
         const userName = String(getUserName?.() || [...messages].reverse().find(m => m?.is_user && typeof m.name === 'string' && m.name.trim())?.name || '').trim();
         const minSceneFloor = Math.max(0, messages.length - 12);
-        const summaryGraph = graph || resolveSummaryGraph(state);
+        const summaryGraph = graph || activeScope.summaryGraph || resolveSummaryGraph(state);
         const recentSceneSummaries = [...(state.storySummaries || []), ...(state.blocks || []).filter(block => !block?.isGeneratedSummary)]
             .map(item => {
                 if (!item?.content || item?.carriedOver || item?.metadata?.carriedOver || item?.externalImport || item?.metadata?.externalImport) return null;
                 const status = summaryGraph ? getSummaryStatus(state, item, summaryGraph) : null;
                 if (status && (!status.valid || status.driftCode === 'source_missing')) return null;
+                const declared = collectSummaryDeclaredFloors(state, item, summaryGraph);
+                if (declared.maxFloor !== null && declared.maxFloor > activeScope.effectiveMaxFloor) return null;
                 const resolvedFloors = summaryGraph ? summarySourceFloors(state, item, summaryGraph) : [];
-                const rawFloors = [...(Array.isArray(item?.sourceMessageIds) ? item.sourceMessageIds : []), item?.messageId].map(Number).filter(Number.isInteger);
-                const floors = resolvedFloors.length ? resolvedFloors : rawFloors;
+                const rawFloors = [...(Array.isArray(item?.sourceMessageIds) ? item.sourceMessageIds : []), item?.messageId]
+                    .filter(v => v !== null && v !== undefined && v !== '' && typeof v !== 'boolean')
+                    .map(Number)
+                    .filter(Number.isInteger);
+                const floors = resolvedFloors.length ? resolvedFloors : (declared.floors.length ? declared.floors : rawFloors);
                 if (!floors.length) return null;
                 const floorEnd = Math.max(...floors);
                 if (floorEnd < minSceneFloor || floorEnd >= messages.length || !messages[floorEnd]) return null;
+                if (excludedId !== null && (floors.includes(excludedId) || declared.explicitFloors.has(excludedId))) return null;
+                if (!activeScope.includeHidden) {
+                    if (floors.some(fl => rawMessages[fl]?.is_system === true)) return null;
+                    if (declared.floors.some(fl => rawMessages[fl]?.is_system === true)) return null;
+                    if (!declared.floors.length && declared.minFloor !== null && declared.maxFloor !== null) {
+                        for (let fl = declared.minFloor; fl <= Math.min(declared.maxFloor, activeScope.effectiveMaxFloor); fl++) {
+                            if (rawMessages[fl]?.is_system === true) return null;
+                        }
+                    }
+                }
                 return { floorEnd, content: item.content, drifted: Boolean(status?.drift) };
             })
             .filter(Boolean);
-        const sceneFrame = state.facts?.settings?.enabled === false ? null : deriveSceneFrame({
+        const rawScopedFacts = activeScope.buildScopedFactsState(state.facts);
+        const validFloorHits = (floorHits || []).filter(hit => activeScope.validateRecallRecord(hit, { allowRecent: true }).valid);
+        const explicitPov = resolveExplicitPerspective(state);
+        const scopedFacts = state.vectorMemory?.temporalResolutionEnabled === true
+            ? prepareTemporallyConsistentFacts(rawScopedFacts, {
+                recalledHits: validFloorHits,
+                perspective: explicitPov,
+            })
+            : (explicitPov ? filterFactsForPerspective(rawScopedFacts, explicitPov) : rawScopedFacts);
+        const sceneFrame = scopedFacts?.settings?.enabled === false ? null : deriveSceneFrame({
             chat: messages,
             summaries: recentSceneSummaries,
-            facts: state.facts,
+            facts: scopedFacts,
             userName,
             clockTime,
             lookbackFloors: Math.min(8, Math.max(4, recentFloors)),
@@ -106,11 +159,17 @@ export function createInjectionService({
         const recentParts = {
             scene: join(messages.slice(-2)),
             recent: join(messages.slice(-lookback)),
-            recalled: recallText(floorHits),
-            recalledFloors: floorHits.filter(hit => !hit.memoryHash && Number.isInteger(hit.messageId)).map(hit => hit.messageId),
+            recalled: recallText(validFloorHits),
+            recalledFloors: [...new Set(validFloorHits.flatMap(hit => (
+                Array.isArray(hit.sourceFloors) && hit.sourceFloors.length
+                    ? hit.sourceFloors.filter(Number.isInteger)
+                    : (!hit.memoryHash && Number.isInteger(hit.messageId) ? [hit.messageId] : [])
+            )))],
             coveredHashes: coveredStories,
             genericInjected: shouldInjectStory,
             factsDepth,
+            scopedFacts,
+            sourceValidityScope: activeScope,
             ...(previewOnly ? { previewOnly: true } : {}),
             ...(Number.isFinite(Number(budgetCharsOverride)) && Number(budgetCharsOverride) > 0
                 ? { budgetCharsOverride: Math.floor(Number(budgetCharsOverride)) }
@@ -119,9 +178,9 @@ export function createInjectionService({
             ...(sceneFrame?.hasSignal ? { sceneFrame } : {}),
         };
         const factsResult = renderFactsSection(state, recentParts);
-        const hasCarriedCards = Array.isArray(state.facts?.cards) && state.facts.cards.some(card => card?.carriedOver === true);
+        const hasCarriedCards = Array.isArray(scopedFacts?.cards) && scopedFacts.cards.some(card => card?.carriedOver === true);
         const wrapped = wrapFactsInjection(factsResult?.text || '', {
-            asOfFloor: state.facts?.lastIntegratedFloor,
+            asOfFloor: scopedFacts?.lastIntegratedFloor,
             hasBuffer: !!(factsResult?.plan?.buffered > 0),
             crossStage: Boolean(state.carriedCrossStage && hasCarriedCards),
             carriedFrom: String(state.carriedFromCardName || '').trim(),
@@ -133,11 +192,15 @@ export function createInjectionService({
         if (state.injection?.enabled === false) return { chars: 0, wrapperOverhead: 0 };
         const messages = getChat?.() || [];
         const recentTailKey = messages.slice(-8).map(m => `${m?.swipe_id ?? ''}:${String(m?.mes || '').length}:${String(m?.mes || '').slice(0, 24)}`).join(',');
-        const key = `${state.facts?.revision ?? 0}|${state.facts?.settings?.enabled !== false}|${state.facts?.cards?.length || 0}|${messages.length}|${candidates?.graph?.signature || ''}|${recentTailKey}|${clockTime}|${state.carriedCrossStage ? 1 : 0}|${state.carriedFromCardName || ''}`;
+        const explicitPov = resolveExplicitPerspective(state);
+        const temporalKey = `${state.vectorMemory?.temporalResolutionEnabled === true ? 't1' : 't0'}:${perspectiveCacheKey(explicitPov)}`;
+        const guardKey = `${state.chatGuard?.highWaterLength || 0}:${state.chatGuard?.rollbackEvents?.length || 0}`;
+        const key = `${state.facts?.revision ?? 0}|${state.facts?.settings?.enabled !== false}|${state.facts?.cards?.length || 0}|${messages.length}|${candidates?.graph?.signature || ''}|${candidates?.scope?.historyAnchor || ''}|${candidates?.scope?.cleaningKey || ''}|${candidates?.scope?.excludeMessageId ?? ''}|${guardKey}|${recentTailKey}|${clockTime}|${state.carriedCrossStage ? 1 : 0}|${state.carriedFromCardName || ''}|${temporalKey}`;
         const cached = baselineFactsCache.get(state);
         if (cached?.key === key) return cached;
         const { text, factsResult } = buildFactsSection(state, {
             graph: candidates?.graph || null,
+            scope: candidates?.scope || null,
             coveredStories: candidates.coveredStories,
             shouldInjectStory: candidates.shouldInjectStory,
             floorHits: [],
@@ -154,36 +217,106 @@ export function createInjectionService({
         return info;
     }
 
-    function syncGraphFunnelBudget(state, budget, plan) {
-        const funnel = state?.vectorMemory?.lastGraphFunnel;
-        if (!funnel || typeof funnel !== 'object') return;
-        const isGraphItem = item => Number(item?.graphScore || 0) > 0 || item?.graphRelation === true;
-        if (!Number.isInteger(funnel.preBudgetInjectedCount)) {
-            funnel.preBudgetInjectedCount = Number(funnel.injectedCount || 0);
-        }
-        if (!Number.isInteger(funnel.preBudgetDroppedByBudgetCount)) {
-            funnel.preBudgetDroppedByBudgetCount = Number(funnel.droppedByBudgetCount || 0);
-        }
+    function syncGraphFunnelBudget(state, budget, plan, sources = null) {
         const omittedHits = Array.isArray(plan?.omittedVectorHits) ? plan.omittedVectorHits : [];
         const keptHits = Array.isArray(plan?.keptVectorHits) ? plan.keptVectorHits : null;
-        const budgetDroppedGraphCount = omittedHits.filter(isGraphItem).length;
-        const finalInjectedGraphCount = keptHits
-            ? keptHits.filter(isGraphItem).length
-            : (budget.actualVectorCount === 0 ? 0 : Math.max(0, funnel.preBudgetInjectedCount - budgetDroppedGraphCount));
-        const totalDroppedByBudget = funnel.preBudgetDroppedByBudgetCount + budgetDroppedGraphCount;
-        const groupCount = Number(funnel.groupKeptCount || 0);
-        const hitCount = Number(funnel.graphHitCount || 0);
-        const groupInjectionRate = groupCount > 0 ? Number((finalInjectedGraphCount / groupCount).toFixed(3)) : 0;
-        funnel.budgetDroppedVectorCount = Number(budget.omittedVectorCount || 0);
-        funnel.budgetDroppedGraphCount = budgetDroppedGraphCount;
-        funnel.finalInjectedVectorCount = Number(budget.actualVectorCount || 0);
-        funnel.finalInjectedGraphCount = finalInjectedGraphCount;
-        funnel.injectedCount = finalInjectedGraphCount;
-        funnel.droppedByBudgetCount = totalDroppedByBudget;
-        funnel.groupInjectionRate = groupInjectionRate;
-        funnel.injectionRate = groupInjectionRate;
-        funnel.recordInjectionRate = hitCount > 0 ? Number((finalInjectedGraphCount / hitCount).toFixed(3)) : 0;
-        funnel.budgetDropRate = groupCount > 0 ? Number((totalDroppedByBudget / groupCount).toFixed(3)) : 0;
+        const deliveredHits = keptHits || [];
+        const funnel = state?.vectorMemory?.lastGraphFunnel;
+        if (funnel && typeof funnel === 'object') {
+            const isGraphItem = item => Number(item?.graphScore || 0) > 0 || item?.graphRelation === true;
+            if (!Number.isInteger(funnel.preBudgetInjectedCount)) {
+                funnel.preBudgetInjectedCount = Number(funnel.injectedCount || 0);
+            }
+            if (!Number.isInteger(funnel.preBudgetDroppedByBudgetCount)) {
+                funnel.preBudgetDroppedByBudgetCount = Number(funnel.droppedByBudgetCount || 0);
+            }
+            const budgetDroppedGraphCount = omittedHits.filter(isGraphItem).length;
+            const finalInjectedGraphCount = keptHits
+                ? keptHits.filter(isGraphItem).length
+                : (budget.actualVectorCount === 0 ? 0 : Math.max(0, funnel.preBudgetInjectedCount - budgetDroppedGraphCount));
+            const totalDroppedByBudget = funnel.preBudgetDroppedByBudgetCount + budgetDroppedGraphCount;
+            const groupCount = Number(funnel.groupKeptCount || 0);
+            const hitCount = Number(funnel.graphHitCount || 0);
+            const groupInjectionRate = groupCount > 0 ? Number((finalInjectedGraphCount / groupCount).toFixed(3)) : 0;
+            funnel.budgetDroppedVectorCount = Number(budget.omittedVectorCount || 0);
+            funnel.budgetDroppedGraphCount = budgetDroppedGraphCount;
+            funnel.finalInjectedVectorCount = Number(budget.actualVectorCount || 0);
+            funnel.finalInjectedGraphCount = finalInjectedGraphCount;
+            funnel.injectedCount = finalInjectedGraphCount;
+            funnel.droppedByBudgetCount = totalDroppedByBudget;
+            funnel.groupInjectionRate = groupInjectionRate;
+            funnel.injectionRate = groupInjectionRate;
+            funnel.recordInjectionRate = hitCount > 0 ? Number((finalInjectedGraphCount / hitCount).toFixed(3)) : 0;
+            funnel.budgetDropRate = groupCount > 0 ? Number((totalDroppedByBudget / groupCount).toFixed(3)) : 0;
+            // Separately record post-budget delivered scene & PPR metrics so plan stats never mask budget drops.
+            if (funnel.plannedSceneReadbackCount === undefined) {
+                funnel.plannedSceneReadbackCount = Number(funnel.sceneReadbackCount || 0);
+                funnel.plannedSceneExpandedFloorCount = Number(funnel.sceneExpandedFloorCount || 0);
+                funnel.plannedSceneReadbackComplete = Boolean(funnel.sceneReadbackComplete);
+                funnel.plannedSceneReadbackFloors = Array.isArray(funnel.sceneReadbackFloors) ? [...funnel.sceneReadbackFloors] : [];
+                funnel.plannedPprExclusiveInjectedCount = Number(funnel.pprExclusiveInjectedCount || 0);
+            }
+            const deliveredScenes = deliveredHits.filter(h => h?.isSceneReadback);
+            funnel.actualSceneReadbackCount = deliveredScenes.length;
+            funnel.actualSceneExpandedFloorCount = deliveredScenes.reduce((sum, h) => sum + Math.max(0, (h.sourceFloors?.length || 1) - 1), 0);
+            funnel.actualSceneReadbackComplete = deliveredScenes.some(h => h.sceneComplete === true);
+            funnel.actualSceneReadbackFloors = deliveredScenes.flatMap(h => Array.isArray(h.sourceFloors) ? h.sourceFloors : []);
+            funnel.actualPprExclusiveInjectedCount = deliveredHits.filter(h => h?.pprExclusive === true).length;
+            funnel.sceneReadbackCount = funnel.actualSceneReadbackCount;
+            funnel.sceneExpandedFloorCount = funnel.actualSceneExpandedFloorCount;
+            funnel.sceneReadbackComplete = funnel.actualSceneReadbackComplete;
+            funnel.sceneReadbackFloors = funnel.actualSceneReadbackFloors;
+        }
+
+        // Post-budget synchronization for Phase 2 Hierarchical Directory diagnostics.
+        const hierDiag = state.vectorMemory?.lastHierarchyDiagnostics;
+        if (hierDiag && typeof hierDiag === 'object') {
+            const isHierItem = item => Number(item?.hierarchyScore || 0) > 0 || item?.hierarchyRelation === true || item?.hierarchyExclusive === true;
+            const actualHier = deliveredHits.filter(isHierItem);
+            const actualHierExcl = actualHier.filter(h => h?.hierarchyExclusive === true);
+            const plannedHier = Number(hierDiag.plannedInjectedCount ?? actualHier.length);
+            const budgetDroppedHier = Math.max(0, plannedHier - actualHier.length);
+            hierDiag.actualInjectedCount = actualHier.length;
+            hierDiag.actualExclusiveInjectedCount = actualHierExcl.length;
+            hierDiag.budgetDroppedHierarchyCount = budgetDroppedHier;
+            hierDiag.exclusiveContributionRate = deliveredHits.length > 0
+                ? Number((actualHierExcl.length / deliveredHits.length).toFixed(3))
+                : 0;
+        }
+
+        // Post-budget synchronization for Phase 3B Temporal Diagnostics so budget-dropped hits stay accurate.
+        const tempDiag = state.vectorMemory?.lastTemporalDiagnostics;
+        if (tempDiag && typeof tempDiag === 'object') {
+            tempDiag.injectedTaggedCount = deliveredHits.filter(h => Boolean(h?.temporalTag)).length;
+            tempDiag.injectedRoles = deliveredHits
+                .filter(h => Boolean(h?.temporalRole))
+                .map(h => ({
+                    floor: Number.isInteger(Number(h.messageId)) ? Number(h.messageId) : null,
+                    role: h.temporalRole,
+                    tag: h.temporalTag || '',
+                }));
+        }
+
+        // Post-budget synchronization for Phase 3C Adaptive Diagnostics.
+        const adaptDiag = state.vectorMemory?.lastAdaptiveDiagnostics;
+        if (adaptDiag && typeof adaptDiag === 'object') {
+            adaptDiag.actualInjectedCount = deliveredHits.length;
+            adaptDiag.actualInjectedChars = typeof sources?.vector === 'string'
+                ? sources.vector.length
+                : deliveredHits.reduce((sum, h) => sum + String(h?.text || '').length, 0);
+            adaptDiag.budgetDroppedCount = Number(budget?.omittedVectorCount || 0);
+            adaptDiag.totalMemoryChars = Number(budget?.renderedChars || 0);
+            adaptDiag.memoryBudgetLimit = Number(budget?.limit || 0);
+            if (Array.isArray(adaptDiag.selectedSummary)) {
+                adaptDiag.selectedSummary = deliveredHits.slice(0, 8).map(h => ({
+                    floor: Number.isInteger(Number(h.messageId)) ? Number(h.messageId) : null,
+                    tier: h.isDerivedStateChain ? 'state_chain' : (h.isSceneReadback ? 'scene' : (h.recallTier || 'summary')),
+                    title: h.title || '',
+                    score: Number(h.rerankScore ?? h.score ?? 0),
+                    reason: h.decisionReason || '',
+                }));
+            }
+        }
     }
 
     /**
@@ -193,11 +326,15 @@ export function createInjectionService({
      * - `forVectorIndex: false` reuses the latest round plan when valid so `send-trim` never skips floors whose covering
      *   summary was omitted by `memoryBudgetChars`.
      */
-    function getActiveSummaryPlan(state = ensureState(), { forVectorIndex = false } = {}) {
+    function getActiveSummaryPlan(state = ensureState(), { forVectorIndex = false, excludeMessageId = undefined } = {}) {
         const enabled = state.injection?.enabled !== false;
         const memoryBudget = Number(state.injection?.memoryBudgetChars) > 0 ? Number(state.injection.memoryBudgetChars) : 0;
         const template = String(state.injection?.template || defaultInjectionTemplate);
-        const candidates = collectSummaryCandidates(state, { recallReady: forVectorIndex ? null : isRecallReady(state) });
+        const candidates = collectSummaryCandidates(state, {
+            recallReady: forVectorIndex ? null : isRecallReady(state),
+            respectActiveExclude: !forVectorIndex,
+            excludeMessageId: forVectorIndex ? (excludeMessageId ?? null) : excludeMessageId,
+        });
         const onDemandStageHashes = new Set(candidates.stagePlan.onDemand.map(item => item.hash).filter(Boolean));
         if (!enabled) {
             return {
@@ -215,7 +352,10 @@ export function createInjectionService({
         const hitsKey = !forVectorIndex && state.vectorMemory?.enabled
             ? `${state.vectorMemory.lastHits?.length || 0}:${Number(state.vectorMemory.estimatedChars || 0)}`
             : 'novec';
-        const cacheKey = `${candidates.graph.signature}|${memoryBudget}|${template}|${state.facts?.revision ?? 0}|${candidates.onDemandNow ? 1 : 0}|${hitsKey}`;
+        const explicitPov = resolveExplicitPerspective(state);
+        const temporalKey = `${state.vectorMemory?.temporalResolutionEnabled === true ? 't1' : 't0'}:${perspectiveCacheKey(explicitPov)}`;
+        const guardKey = `${state.chatGuard?.highWaterLength || 0}:${state.chatGuard?.rollbackEvents?.length || 0}`;
+        const cacheKey = `${candidates.graph.signature}|${candidates.scope?.historyAnchor || ''}|${candidates.scope?.cleaningKey || ''}|${candidates.scope?.excludeMessageId ?? ''}|${guardKey}|${memoryBudget}|${template}|${state.facts?.revision ?? 0}|${candidates.onDemandNow ? 1 : 0}|${hitsKey}|${temporalKey}`;
         if (!forVectorIndex) {
             const cachedRound = lastRoundPlanCache.get(state);
             if (cachedRound?.key === cacheKey) return cachedRound.value;
@@ -226,15 +366,30 @@ export function createInjectionService({
         const vectorPlaceholderChars = !forVectorIndex && state.vectorMemory?.enabled
             ? Math.max(0, Number(state.vectorMemory.estimatedChars || 0))
             : 0;
+        const scopedFactsForPlanPov = explicitPov && candidates.scope ? candidates.scope.buildScopedFactsState(state.facts) : state.facts;
+        const planPovPeople = explicitPov ? resolvePerspectivePeople(scopedFactsForPlanPov, explicitPov) : null;
+        const liveChatForPlan = getChat?.() || [];
+        const planEpicBlocks = explicitPov
+            ? filterSummariesForPerspective(candidates.activeEpicBlocks, explicitPov, { knownPeople: planPovPeople.knownPeople, povAliases: planPovPeople.povAliases, chat: liveChatForPlan })
+            : candidates.activeEpicBlocks;
+        const planStageBlocks = explicitPov
+            ? filterSummariesForPerspective(candidates.activeStageBlocks, explicitPov, { knownPeople: planPovPeople.knownPeople, povAliases: planPovPeople.povAliases, chat: liveChatForPlan })
+            : candidates.activeStageBlocks;
+        const planStoryBlocks = explicitPov
+            ? filterSummariesForPerspective(candidates.storyBlocks, explicitPov, { knownPeople: planPovPeople.knownPeople, povAliases: planPovPeople.povAliases, chat: liveChatForPlan })
+            : candidates.storyBlocks;
+        const planStageIndex = explicitPov && candidates.stageIndex
+            ? filterSummariesForPerspective(String(candidates.stageIndex).split('\n'), explicitPov, { knownPeople: planPovPeople.knownPeople, povAliases: planPovPeople.povAliases }).join('\n')
+            : candidates.stageIndex;
         const planned = planMemoryBudget({
             enabled: true,
             memoryBudget,
             template,
             fallbackTemplate: defaultInjectionTemplate,
-            epicBlocks: candidates.activeEpicBlocks,
-            stageBlocks: candidates.activeStageBlocks,
-            storyBlocks: candidates.storyBlocks,
-            stageIndex: candidates.stageIndex,
+            epicBlocks: planEpicBlocks,
+            stageBlocks: planStageBlocks,
+            storyBlocks: planStoryBlocks,
+            stageIndex: planStageIndex,
             timeText,
             factsText: factsChars > 0 ? 'x'.repeat(factsChars) : '',
             vectorText: vectorPlaceholderChars > 0 ? 'v'.repeat(vectorPlaceholderChars) : '',
@@ -242,6 +397,7 @@ export function createInjectionService({
             shrinkFacts: factsChars > 0
                 ? targetWrappedChars => buildFactsSection(state, {
                     graph: candidates.graph,
+                    scope: candidates.scope,
                     coveredStories: candidates.coveredStories,
                     shouldInjectStory: candidates.shouldInjectStory,
                     floorHits: [],
@@ -253,16 +409,71 @@ export function createInjectionService({
                 : null,
             formatEpic: item => `## ${getMultiSummaryLabel(item)}\n${item.content}`,
         });
+        let keptEpicHashes = planned.plan.keptEpicHashes;
+        let keptStageHashes = planned.plan.keptStageHashes;
+        let keptStoryHashes = planned.plan.keptStoryHashes;
+        let keptSummaryHashes = planned.plan.keptSummaryHashes;
+        let omittedHashes = planned.plan.omittedHashes;
+
+        // Phase 4A (U2 Config #5 budget-boundary black-hole fix):
+        // When computing which summaries may skip vector indexing (`forVectorIndex: true`) under a finite `memoryBudget`,
+        // actual per-round vector recall will occupy up to `maxInjectChars` and trim `storyBlocks` (and older `stageBlocks`)
+        // FIRST. Evaluate `storyBlocks` and non-newest `stageBlocks` against a static deterministic vector reserve so
+        // budget-at-risk summaries ALWAYS stay indexed (never falling into a direct-trimmed & unindexed black hole!),
+        // while final-stage render deduplication in `planMemoryBudget` guarantees zero duplicate injection!
+        if (forVectorIndex && memoryBudget > 0 && state.vectorMemory?.enabled && (planStoryBlocks.length > 0 || planStageBlocks.length > 1)) {
+            const configuredMaxVec = Number(state.vectorMemory?.maxInjectChars);
+            const vectorReserveChars = Math.max(
+                400,
+                Number.isFinite(configuredMaxVec) && configuredMaxVec > 0 ? Math.floor(configuredMaxVec) : 2200,
+            );
+            const remainingAfterVector = memoryBudget - vectorReserveChars;
+            let reservedStoryHashes = new Set();
+            let reservedStageHashes = new Set();
+            if (remainingAfterVector > 80) {
+                const reservedPlan = planMemoryBudget({
+                    enabled: true,
+                    memoryBudget: remainingAfterVector,
+                    template,
+                    fallbackTemplate: defaultInjectionTemplate,
+                    epicBlocks: planEpicBlocks,
+                    stageBlocks: planStageBlocks,
+                    storyBlocks: planStoryBlocks,
+                    stageIndex: planStageIndex,
+                    timeText,
+                    factsText: factsChars > 0 ? 'x'.repeat(factsChars) : '',
+                    vectorText: '',
+                    vectorHits: null,
+                    shrinkFacts: null,
+                    formatEpic: item => `## ${getMultiSummaryLabel(item)}\n${item.content}`,
+                });
+                reservedStoryHashes = new Set(reservedPlan.plan.keptStoryHashes);
+                reservedStageHashes = new Set(reservedPlan.plan.keptStageHashes);
+            }
+            keptStoryHashes = reservedStoryHashes;
+            const newestStageHash = planStageBlocks.length ? planStageBlocks[planStageBlocks.length - 1]?.hash : null;
+            keptStageHashes = reservedStageHashes;
+            if (newestStageHash && planned.plan.keptStageHashes.has(newestStageHash)) {
+                keptStageHashes.add(newestStageHash);
+            }
+            keptSummaryHashes = new Set([...keptEpicHashes, ...keptStageHashes, ...keptStoryHashes]);
+            omittedHashes = new Set(
+                [...planEpicBlocks, ...planStageBlocks, ...planStoryBlocks]
+                    .map(item => item?.hash)
+                    .filter(h => h && !keptSummaryHashes.has(h)),
+            );
+        }
+
         const summaryPlan = {
             enabled: true,
-            keptEpicHashes: planned.plan.keptEpicHashes,
-            keptStageHashes: planned.plan.keptStageHashes,
-            keptStoryHashes: planned.plan.keptStoryHashes,
-            keptSummaryHashes: planned.plan.keptSummaryHashes,
-            omittedHashes: planned.plan.omittedHashes,
+            keptEpicHashes,
+            keptStageHashes,
+            keptStoryHashes,
+            keptSummaryHashes,
+            omittedHashes,
             onDemandStageHashes,
             onDemandNow: candidates.onDemandNow,
-            signature: `${cacheKey}|kept:${[...planned.plan.keptSummaryHashes].sort().join(',')}`,
+            signature: `${cacheKey}|kept:${[...keptSummaryHashes].sort().join(',')}`,
         };
         if (!forVectorIndex) {
             lastRoundPlanCache.set(state, { key: cacheKey, value: summaryPlan });
@@ -291,6 +502,7 @@ export function createInjectionService({
         const candidates = collectSummaryCandidates(state, { recallReady: isRecallReady(state) });
         const {
             graph,
+            scope,
             coveredStories,
             activeEpicBlocks,
             stagePlan,
@@ -309,6 +521,7 @@ export function createInjectionService({
         const floorHits = state.vectorMemory?.enabled ? (state.vectorMemory.lastHits || []).filter(hit => hit.recallTier !== 'event') : [];
         const { text: factsText, factsDepth, factsResult } = buildFactsSection(state, {
             graph,
+            scope,
             coveredStories,
             shouldInjectStory,
             floorHits,
@@ -322,6 +535,7 @@ export function createInjectionService({
                 const innerBudget = Math.max(80, Math.floor(targetWrappedChars) - factsWrapperOverhead);
                 return buildFactsSection(state, {
                     graph,
+                    scope,
                     coveredStories,
                     shouldInjectStory,
                     floorHits,
@@ -333,15 +547,40 @@ export function createInjectionService({
             }
             : null;
 
+        const activePov = resolveExplicitPerspective(state);
+        const liveChatForPov = getChat?.() || [];
+        const scopedFactsForPov = activePov && scope ? scope.buildScopedFactsState(state.facts) : state.facts;
+        const { knownPeople: povKnownPeople, povAliases } = activePov
+            ? resolvePerspectivePeople(scopedFactsForPov, activePov)
+            : { knownPeople: [], povAliases: [] };
+        const filteredEpicBlocks = activePov
+            ? filterSummariesForPerspective(activeEpicBlocks, activePov, { knownPeople: povKnownPeople, povAliases, chat: liveChatForPov })
+            : activeEpicBlocks;
+        const filteredStageBlocks = activePov
+            ? filterSummariesForPerspective(activeStageBlocks, activePov, { knownPeople: povKnownPeople, povAliases, chat: liveChatForPov })
+            : activeStageBlocks;
+        const filteredStoryBlocks = activePov
+            ? filterSummariesForPerspective(storyBlocks, activePov, { knownPeople: povKnownPeople, povAliases, chat: liveChatForPov })
+            : storyBlocks;
+        const filteredStageIndex = activePov && stageIndex
+            ? filterSummariesForPerspective(String(stageIndex).split('\n'), activePov, { knownPeople: povKnownPeople, povAliases }).join('\n')
+            : stageIndex;
+
+        const expressionMode = state.vectorMemory?.memoryExpressionMode === 'legacy' ? 'legacy' : 'structured';
+        const wantsVerbatimQuote = Boolean(
+            state.vectorMemory?.lastAdaptiveDiagnostics?.wantsVerbatimQuote
+            || /(?:原话|怎么说的|怎么说来着|复述|一字不差|原句|台词|\b(?:exact\s+words|what\s+did\s+[a-z]+\s+say)\b)/i.test(String(state.vectorMemory?.lastRecallQuery || state.vectorMemory?.lastRewriteIntent || '')),
+        );
+        const ambiguityStatus = String(state.vectorMemory?.lastAdaptiveDiagnostics?.ambiguityStatus || '');
         const planned = planMemoryBudget({
             enabled: state.injection?.enabled !== false,
             memoryBudget,
             template,
             fallbackTemplate: defaultInjectionTemplate,
-            epicBlocks: activeEpicBlocks,
-            stageBlocks: activeStageBlocks,
-            storyBlocks,
-            stageIndex,
+            epicBlocks: filteredEpicBlocks,
+            stageBlocks: filteredStageBlocks,
+            storyBlocks: filteredStoryBlocks,
+            stageIndex: filteredStageIndex,
             timeText,
             factsText,
             vectorText: vectorSection,
@@ -349,13 +588,17 @@ export function createInjectionService({
             maxSummaryRecall: state.vectorMemory?.maxSummaryRecall,
             shrinkFacts,
             formatEpic: item => `## ${getMultiSummaryLabel(item)}\n${item.content}`,
+            expressionMode,
+            wantsVerbatimQuote,
+            ambiguityStatus,
         });
 
         const { memory, sources, budget, plan } = planned;
         if (state.vectorMemory?.enabled) {
-            syncGraphFunnelBudget(state, budget, plan);
+            syncGraphFunnelBudget(state, budget, plan, sources);
             const keptHits = Array.isArray(plan.keptVectorHits) ? plan.keptVectorHits : [];
             lastInjectedVectorHitsCache.set(state, keptHits);
+            try { onVectorHitsBudgeted?.(state, keptHits); } catch {}
             const prevDisplay = state.vectorMemory.lastDisplayRecall;
             // Even a search with zero hits may have ordinary summaries. Preserve the last report after reply cleanup.
             const freshEmptySearch = prevDisplay?.diagnostics?.selected === 0
@@ -374,6 +617,17 @@ export function createInjectionService({
                         graphHops: hit.graphHops ?? 0,
                         graphPath: Array.isArray(hit.graphPath) ? hit.graphPath.slice(0, 6) : [],
                         graphPathText: typeof hit.graphPathText === 'string' ? hit.graphPathText : '',
+                        ...(Number(hit.hierarchyScore || 0) > 0 || hit.hierarchyPathText ? {
+                            hierarchyScore: Number(Number(hit.hierarchyScore || 0).toFixed(4)),
+                            hierarchyPathText: String(hit.hierarchyPathText || ''),
+                            hierarchyReason: String(hit.hierarchyReason || ''),
+                            ...(hit.hierarchyExclusive === true ? { hierarchyExclusive: true } : {}),
+                        } : {}),
+                        ...(hit.temporalRole || hit.temporalTag || hit.temporalNote ? {
+                            ...(hit.temporalRole ? { temporalRole: String(hit.temporalRole) } : {}),
+                            ...(hit.temporalTag ? { temporalTag: String(hit.temporalTag) } : {}),
+                            ...(hit.temporalNote ? { temporalNote: String(hit.temporalNote) } : {}),
+                        } : {}),
                         preview: hit.preview || '',
                         text: hit.text || '',
                         ...recallDisplayDetails(hit),
@@ -383,6 +637,15 @@ export function createInjectionService({
                         recallTier: hit.recallTier || '',
                         ...(hit.budgetFallbackFromFull ? { budgetFallbackFromFull: true } : {}),
                         ...(hit.isFactMilestone ? { isFactMilestone: true, immutable: !!hit.immutable } : {}),
+                        ...(hit.isDerivedStateChain ? { isDerivedStateChain: true } : {}),
+                        ...(hit.isSceneReadback ? {
+                            isSceneReadback: true,
+                            anchorFloor: hit.anchorFloor,
+                            sourceFloors: Array.isArray(hit.sourceFloors) ? [...hit.sourceFloors] : [],
+                            sceneComplete: !!hit.sceneComplete,
+                            ...(hit.degradedFromFullScene ? { degradedFromFullScene: true } : {}),
+                            ...(hit.sceneReadback ? { sceneReadback: hit.sceneReadback } : {}),
+                        } : {}),
                     })),
                     query: String(state.vectorMemory.lastRecallQuery || prevDisplay?.query || ''),
                     rewriteIntent: String(state.vectorMemory.lastRewriteIntent || prevDisplay?.rewriteIntent || ''),
@@ -390,8 +653,21 @@ export function createInjectionService({
                         ...prevDisplay.diagnostics,
                         ordinarySummaries: plan.keptStoryBlocks.length,
                         omittedOrdinarySummaries: plan.omittedStoryBlocks.length,
-                    } : null,
+                        dedupedDirectCount: Number(budget.dedupedDirectCount || 0),
+                        dedupedHybridCount: Number(budget.dedupedHybridCount || 0),
+                        deliveryTrace: plan.deliveryTrace || null,
+                    } : (plan.deliveryTrace ? {
+                        ordinarySummaries: plan.keptStoryBlocks.length,
+                        omittedOrdinarySummaries: plan.omittedStoryBlocks.length,
+                        dedupedDirectCount: Number(budget.dedupedDirectCount || 0),
+                        dedupedHybridCount: Number(budget.dedupedHybridCount || 0),
+                        deliveryTrace: plan.deliveryTrace,
+                    } : null),
                     graphFunnel: state.vectorMemory.lastGraphFunnel ? { ...state.vectorMemory.lastGraphFunnel } : (prevDisplay?.graphFunnel || null),
+                    hierarchyDiagnostics: state.vectorMemory.lastHierarchyDiagnostics ? { ...state.vectorMemory.lastHierarchyDiagnostics } : (prevDisplay?.hierarchyDiagnostics || null),
+                    temporalDiagnostics: state.vectorMemory.lastTemporalDiagnostics ? { ...state.vectorMemory.lastTemporalDiagnostics } : (prevDisplay?.temporalDiagnostics || null),
+                    adaptiveDiagnostics: state.vectorMemory.lastAdaptiveDiagnostics ? { ...state.vectorMemory.lastAdaptiveDiagnostics } : (prevDisplay?.adaptiveDiagnostics || null),
+                    timings: state.vectorMemory.lastRecallTimings ? { ...state.vectorMemory.lastRecallTimings } : (prevDisplay?.timings || null),
                     skippedReason: String(state.vectorMemory.lastRecallSkippedReason || ''),
                     at: String(state.vectorMemory.lastRecallAt || prevDisplay?.at || ''),
                     ...(prevDisplay?.reused ? { reused: true } : {}),
@@ -404,7 +680,10 @@ export function createInjectionService({
         const hitsKey = state.vectorMemory?.enabled
             ? `${state.vectorMemory.lastHits?.length || 0}:${Number(state.vectorMemory.estimatedChars || 0)}`
             : 'novec';
-        const cacheKey = `${graph.signature}|${memoryBudget}|${template}|${state.facts?.revision ?? 0}|${onDemandNow ? 1 : 0}|${hitsKey}`;
+        const explicitPov = resolveExplicitPerspective(state);
+        const temporalKey = `${state.vectorMemory?.temporalResolutionEnabled === true ? 't1' : 't0'}:${perspectiveCacheKey(explicitPov)}`;
+        const guardKey = `${state.chatGuard?.highWaterLength || 0}:${state.chatGuard?.rollbackEvents?.length || 0}`;
+        const cacheKey = `${graph.signature}|${scope?.historyAnchor || ''}|${scope?.cleaningKey || ''}|${scope?.excludeMessageId ?? ''}|${guardKey}|${memoryBudget}|${template}|${state.facts?.revision ?? 0}|${onDemandNow ? 1 : 0}|${hitsKey}|${temporalKey}`;
         lastRoundPlanCache.set(state, {
             key: cacheKey,
             value: {
@@ -464,7 +743,7 @@ export function createInjectionService({
             injectionKey,
             value,
             extensionPromptTypes.IN_CHAT,
-            Number(state.injection.depth ?? defaultState.injection.depth),
+            normalizeInjectionDepth(state.injection?.depth, defaultState.injection.depth),
             false,
             role,
         );

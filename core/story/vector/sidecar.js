@@ -44,24 +44,37 @@ export function collectRemoteSidecarPaths(pointer) {
 }
 
 function encodeRecords(records = []) {
-    return records.map(record => ({
-        ...record,
-        embedding: typeof record.embedding === 'string' ? record.embedding : encodeEmbedding(record.embedding),
-    }));
+    return records.map(record => {
+        if (record?.embeddingFormat === 'lexical-v1') {
+            const { embedding: _drop, ...rest } = record;
+            return rest;
+        }
+        return {
+            ...record,
+            embedding: typeof record.embedding === 'string' ? record.embedding : encodeEmbedding(record.embedding),
+        };
+    });
 }
 
 function decodeRecords(records = []) {
-    return records.map(record => ({
-        ...record,
-        embedding: decodeEmbedding(record.embedding),
-    }));
+    return records.map(record => {
+        if (record?.embeddingFormat === 'lexical-v1') {
+            const { embedding: _drop, ...rest } = record;
+            return rest;
+        }
+        return {
+            ...record,
+            embedding: decodeEmbedding(record.embedding),
+        };
+    });
 }
 
 function recordKeyMap(records = []) {
     const map = new Map();
     for (const record of records) {
         if (!record?.id) continue;
-        map.set(String(record.id), `${record.hash || ''}:${record.embedding?.length || 0}`);
+        const embTag = record.embeddingFormat === 'lexical-v1' ? 'lex' : (record.embedding?.length || 0);
+        map.set(String(record.id), `${record.hash || ''}:${embTag}`);
     }
     return map;
 }

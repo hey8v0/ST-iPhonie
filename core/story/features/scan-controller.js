@@ -43,39 +43,60 @@ export function createScanController({
         }
         const includeHidden = rules.includeHidden !== false;
 
-        sourceChat.forEach((message, messageId) => {
+        for (let messageId = 0; messageId < sourceChat.length; messageId++) {
+            const message = sourceChat[messageId];
             if (!message?.mes || (message.is_system && !includeHidden)) {
-                return;
+                continue;
             }
-            const variantKey = getMessageVariantKey(message);
             let cached = messageCache[messageId];
-            if (!cached || cached.text !== message.mes || cached.variant !== variantKey || cached.hidden !== !!message.is_system) {
-                cached = { text: message.mes, variant: variantKey, hidden: !!message.is_system,
-                    blocks: extractConfiguredSegments(message.mes, rules).map((segment, blockIndex) => {
-                const content = segment.content;
-                const sourceKind = getSegmentSourceKind(segment);
-                const hash = getHash(`${segment.mode}|${segment.matchedTag}|${sourceKind}|${messageId}|${variantKey}|${blockIndex}|${content}`);
-                const type = classifyBlock(content);
-                const block = {
-                    hash,
-                    type,
-                    messageId,
-                    blockIndex,
-                    title: getBlockTitle(content, `#${messageId}.${blockIndex + 1}`),
-                    content,
-                    matchedTag: segment.matchedTag,
-                    scanMode: segment.mode,
-                    sourceKind,
-                    sourceIdentity: `${messageId}:${variantKey}:${segment.mode}:${segment.matchedTag}:${blockIndex}`,
-                    isHidden: !!message?.is_system,
-                    _preview: toPlainPreview(content, 180),
-                };
-                return block;
-                    }),
-                };
-                messageCache[messageId] = cached;
+            const swipeId = message.swipe_id;
+            const swipeIdAlt = message.swipeId;
+            const fastHit = Boolean(
+                cached
+                && cached.message === message
+                && cached.text === message.mes
+                && cached.hidden === !!message.is_system
+                && cached.swipeId === swipeId
+                && cached.swipeIdAlt === swipeIdAlt
+                && (swipeId !== undefined && swipeId !== null && swipeId !== ''
+                    || swipeIdAlt !== undefined && swipeIdAlt !== null && swipeIdAlt !== ''
+                    || !Array.isArray(message.swipes)),
+            );
+            if (!fastHit) {
+                const variantKey = getMessageVariantKey(message);
+                if (!cached || cached.text !== message.mes || cached.variant !== variantKey || cached.hidden !== !!message.is_system) {
+                    cached = { message, swipeId, swipeIdAlt, text: message.mes, variant: variantKey, hidden: !!message.is_system,
+                        blocks: extractConfiguredSegments(message.mes, rules).map((segment, blockIndex) => {
+                    const content = segment.content;
+                    const sourceKind = getSegmentSourceKind(segment);
+                    const hash = getHash(`${segment.mode}|${segment.matchedTag}|${sourceKind}|${messageId}|${variantKey}|${blockIndex}|${content}`);
+                    const type = classifyBlock(content);
+                    const block = {
+                        hash,
+                        type,
+                        messageId,
+                        blockIndex,
+                        title: getBlockTitle(content, `#${messageId}.${blockIndex + 1}`),
+                        content,
+                        matchedTag: segment.matchedTag,
+                        scanMode: segment.mode,
+                        sourceKind,
+                        sourceIdentity: `${messageId}:${variantKey}:${segment.mode}:${segment.matchedTag}:${blockIndex}`,
+                        isHidden: !!message?.is_system,
+                        _preview: toPlainPreview(content, 180),
+                    };
+                    return block;
+                        }),
+                    };
+                    messageCache[messageId] = cached;
+                } else {
+                    cached.message = message;
+                    cached.swipeId = swipeId;
+                    cached.swipeIdAlt = swipeIdAlt;
+                }
             }
-            cached.blocks.forEach(block => {
+            for (let bi = 0; bi < cached.blocks.length; bi++) {
+                const block = cached.blocks[bi];
                 const { hash, type, blockIndex, matchedTag, scanMode, sourceKind } = block;
                 scanned.push(block);
                 if (shouldPersistScannedBlock(block, state)) {
@@ -93,8 +114,8 @@ export function createScanController({
                     isHidden: !!message?.is_system,
                     preview: block._preview ?? (block._preview = toPlainPreview(block.content, 180)),
                 });
-            });
-        });
+            }
+        }
         messageCache.length = sourceChat.length;
 
         state.blocks = mergeBlocks(state.blocks, scannedForBlocks, state, { replaceScanned: true });

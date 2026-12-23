@@ -4,7 +4,7 @@
 // request per summary; searching is local unless a 向量模型 is set up.
 import {embedSpaceKey} from './core/embed.js';
 import {currentDm} from './core/chats.js';
-import {nextBatch, nextMerge, addNode, buildMemoryRequest, parseMemory, memoryText, chunks, recall, recallText, textKey, transcript, roots, storyMemoryText, unwritten, STORY_MEMORY} from './core/memory.js';
+import {nextBatch, nextMerge, addNode, buildMemoryRequest, parseMemory, memoryText, chunks, recall, recallText, textKey, transcript, roots, storyMemoryText, filterStoryLinesForAudience, filterExactMessagesForAudience, scopeExactMessagesForAudience, STORY_DELIVERY_STATUS, unwritten, STORY_MEMORY} from './core/memory.js';
 import {activeChatPreset, messageLine, timeSyncMode} from './core/chat.js';
 import {formatChatTranscript} from './core/prompt-time.js';
 
@@ -12,7 +12,7 @@ import {formatChatTranscript} from './core/prompt-time.js';
 // when the user asks for it more.
 const AUTO_STEPS = 2, MANUAL_STEPS = 12;
 
-export function createMemoryHost({context, settings, backend, notice = () => {}}) {
+export function createMemoryHost({context, settings, backend, notice = () => {}, storyHost = null}) {
   const busy = new Map(), status = new Map(), vectorRuns = new Map();
   let storyText = '', storyTimer = 0, storyRun = 0, storyError = '', storyDone = Promise.resolve(), storyFor = null, storyFinish = null, closed = false;
   // Which card the story memory is for (the open character, or the group).
@@ -236,8 +236,172 @@ export function createMemoryHost({context, settings, backend, notice = () => {}}
     else if (event.type === 'chat' && !event.typing || event.type === 'memory' && event.reset) refreshStory();
   });
 
-  /** 更早的剧情: what the picked memory plugins put into the tavern's extension prompts. */
-  function storyMemory() { if (activeChatPreset(settings().chat).storyMode === 'off') return ''; return storyMemoryText(context()?.extensionPrompts, options().storyKeys); }
+  function audiencePeopleInfo() {
+    let info = null;
+    try { info = typeof storyHost === 'function' ? storyHost()?.getAudiencePeopleInfo?.() : storyHost?.getAudiencePeopleInfo?.(); } catch { info = null; }
+    const contactNames = (backend?.contacts?.() || []).map(c => c?.name).filter(Boolean);
+    const knownPeople = [...new Set([...(info?.knownPeople || []), ...contactNames])];
+    return {
+      knownPeople,
+      aliasesByName: info?.aliasesByName || new Map(),
+      homonymNames: info?.homonymNames || new Set(),
+      boundNames: info?.boundNames || new Set(),
+    };
+  }
+
+  /**
+   * Unified cross-App story memory delivery with explicit status discrimination:
+   * - `ok`: valid audience-scoped content returned
+   * - `empty`: projection/filtering succeeded and legitimately yielded no deliverable content
+   * - `unavailable`: story mode off, storyHost missing/inactive, or chat/save identity mismatch
+   * - `error`: projection or filtering threw an exception
+   * Under any restricted audience, `bakemono_memory` and `bakemono_memory_facts` are STRICTLY fail-closed:
+   * empty / unavailable / error NEVER fall back to reading raw omniscient extensionPrompts!
+   */
+  function storyMemoryResult(audience = null, {cap = 4000, ignoreStoryMode = false, onlyBakemono = false} = {}) {
+    if (!ignoreStoryMode && activeChatPreset(settings().chat).storyMode === 'off') {
+      return {status: STORY_DELIVERY_STATUS.UNAVAILABLE, text: '', reason: 'story_mode_off', sources: []};
+    }
+    const keys = Array.isArray(options().storyKeys) ? options().storyKeys : [];
+    const prompts = context()?.extensionPrompts;
+    if (!audience || audience.mode === 'omniscient') {
+      const omniKeys = onlyBakemono ? keys.filter(k => k === 'bakemono_memory' || k === 'bakemono_memory_facts') : keys;
+      const text = storyMemoryText(prompts, omniKeys, cap);
+      return {
+        status: text ? STORY_DELIVERY_STATUS.OK : STORY_DELIVERY_STATUS.EMPTY,
+        text,
+        reason: text ? '' : 'empty_prompts',
+        sources: omniKeys.map(key => ({key, status: text ? STORY_DELIVERY_STATUS.OK : STORY_DELIVERY_STATUS.EMPTY})),
+      };
+    }
+    const peopleInfo = audiencePeopleInfo();
+    const parts = [];
+    const sourceStatuses = [];
+    const activeStoryHost = typeof storyHost === 'function' ? storyHost() : storyHost;
+    const wantsBakemono = onlyBakemono || keys.includes('bakemono_memory') || keys.includes('bakemono_memory_facts');
+    const otherKeys = onlyBakemono ? [] : keys.filter(k => k !== 'bakemono_memory' && k !== 'bakemono_memory_facts');
+
+    if (wantsBakemono) {
+      let bakRes;
+      if (typeof activeStoryHost?.getStoryMemoryResultForAudience === 'function') {
+        try {
+          const got = activeStoryHost.getStoryMemoryResultForAudience(audience, {cap});
+          bakRes = got && typeof got === 'object'
+            ? {status: got.status || STORY_DELIVERY_STATUS.ERROR, text: String(got.text || ''), reason: String(got.reason || '')}
+            : {status: STORY_DELIVERY_STATUS.ERROR, text: '', reason: 'invalid_projection_result'};
+        } catch (error) {
+          bakRes = {status: STORY_DELIVERY_STATUS.ERROR, text: '', reason: String(error?.message || 'projection_error')};
+        }
+      } else if (typeof activeStoryHost?.getStoryMemoryForAudience === 'function') {
+        try {
+          const gotText = String(activeStoryHost.getStoryMemoryForAudience(audience, {cap}) || '').trim();
+          bakRes = gotText
+            ? {status: STORY_DELIVERY_STATUS.OK, text: gotText, reason: ''}
+            : {status: STORY_DELIVERY_STATUS.EMPTY, text: '', reason: 'filtered_empty'};
+        } catch (error) {
+          bakRes = {status: STORY_DELIVERY_STATUS.ERROR, text: '', reason: String(error?.message || 'projection_error')};
+        }
+      } else {
+        bakRes = {status: STORY_DELIVERY_STATUS.UNAVAILABLE, text: '', reason: 'story_host_unavailable'};
+      }
+      sourceStatuses.push({key: 'bakemono_memory', status: bakRes.status, reason: bakRes.reason, chars: bakRes.text.length});
+      if (bakRes.status === STORY_DELIVERY_STATUS.OK && bakRes.text.trim()) {
+        parts.push(bakRes.text.trim());
+      }
+    }
+
+    if (otherKeys.length) {
+      for (const key of otherKeys) {
+        const rawVal = String(prompts?.[key]?.value || '').trim();
+        if (!rawVal) {
+          sourceStatuses.push({key, status: STORY_DELIVERY_STATUS.UNAVAILABLE, reason: 'empty_slot', chars: 0});
+          continue;
+        }
+        try {
+          const filtered = storyMemoryText(prompts, [key], cap, {audience, ...peopleInfo});
+          if (filtered) {
+            parts.push(filtered);
+            sourceStatuses.push({key, status: STORY_DELIVERY_STATUS.OK, reason: '', chars: filtered.length});
+          } else {
+            sourceStatuses.push({key, status: STORY_DELIVERY_STATUS.EMPTY, reason: 'filtered_empty', chars: 0});
+          }
+        } catch (error) {
+          sourceStatuses.push({key, status: STORY_DELIVERY_STATUS.ERROR, reason: String(error?.message || 'third_party_filter_error'), chars: 0});
+        }
+      }
+    }
+
+    const joined = parts.join('\n\n').trim();
+    const text = joined.length > cap ? '……' + joined.slice(-cap) : joined;
+    if (text) {
+      return {status: STORY_DELIVERY_STATUS.OK, text, reason: '', sources: sourceStatuses};
+    }
+    const errSrc = sourceStatuses.find(s => s.status === STORY_DELIVERY_STATUS.ERROR);
+    if (errSrc) return {status: STORY_DELIVERY_STATUS.ERROR, text: '', reason: errSrc.reason || 'filter_error', sources: sourceStatuses};
+    const emptySrc = sourceStatuses.find(s => s.status === STORY_DELIVERY_STATUS.EMPTY);
+    if (emptySrc) return {status: STORY_DELIVERY_STATUS.EMPTY, text: '', reason: emptySrc.reason || 'filtered_empty', sources: sourceStatuses};
+    const unavailSrc = sourceStatuses.find(s => s.status === STORY_DELIVERY_STATUS.UNAVAILABLE);
+    return {status: STORY_DELIVERY_STATUS.UNAVAILABLE, text: '', reason: unavailSrc?.reason || 'no_sources', sources: sourceStatuses};
+  }
+
+  /** 更早的剧情: what the picked memory plugins put into the tavern's extension prompts, scoped to the target audience. */
+  function storyMemory(audience = null, optionsArg = {}) {
+    const res = storyMemoryResult(audience, optionsArg);
+    return res.status === STORY_DELIVERY_STATUS.OK ? res.text : '';
+  }
+  function filterStoryLines(lines, audience = null) {
+    if (!audience || audience.mode === 'omniscient') return lines;
+    try {
+      return filterStoryLinesForAudience(lines, audience, audiencePeopleInfo());
+    } catch {
+      return [];
+    }
+  }
+  function deliverExactForAudience(exact, audience = null, {cap = 4000} = {}) {
+    if (!exact || !exact.available) {
+      return {
+        status: STORY_DELIVERY_STATUS.UNAVAILABLE,
+        available: false,
+        messages: [],
+        reason: exact?.reason || 'exact_unavailable',
+        filteredOutCount: 0,
+        bakemonoReplaced: false,
+      };
+    }
+    const msgs = Array.isArray(exact.messages) ? exact.messages : [];
+    if (!audience || audience.mode === 'omniscient') {
+      return {
+        status: msgs.length ? STORY_DELIVERY_STATUS.OK : STORY_DELIVERY_STATUS.EMPTY,
+        available: true,
+        messages: msgs,
+        reason: msgs.length ? '' : 'empty_exact',
+        filteredOutCount: 0,
+        bakemonoReplaced: false,
+      };
+    }
+    try {
+      const scoped = scopeExactMessagesForAudience(msgs, audience, {
+        peopleInfo: audiencePeopleInfo(),
+        prompts: context()?.extensionPrompts,
+        keptPresetTexts: exact.keptPresetTexts || [],
+        bakemonoProjection: () => storyMemoryResult(audience, {cap, ignoreStoryMode: true, onlyBakemono: true}),
+      });
+      return {available: true, ...scoped};
+    } catch (error) {
+      return {
+        status: STORY_DELIVERY_STATUS.ERROR,
+        available: true,
+        messages: [],
+        reason: String(error?.message || 'exact_delivery_error'),
+        filteredOutCount: msgs.length,
+        bakemonoReplaced: false,
+      };
+    }
+  }
+  function filterExactMessages(messages, audience = null, optionsArg = {}) {
+    if (!audience || audience.mode === 'omniscient') return messages;
+    return deliverExactForAudience({available: true, messages}, audience, optionsArg).messages;
+  }
   /** Every extension prompt there is now (not the phone's own), for picking which hold story memory. */
   function storySources() {
     const prompts = context()?.extensionPrompts || {}, picked = new Set(options().storyKeys);
@@ -249,7 +413,7 @@ export function createMemoryHost({context, settings, backend, notice = () => {}}
   }
 
   return {
-    storyMemory, storySources,
+    storyMemory, storyMemoryResult, storySources, filterStoryLines, filterExactMessages, deliverExactForAudience,
     tidy, after, contextFor, aboutPeople, storyPlan, storyReady, refreshStory,
     status: threadId => ({...status.get(threadId), busy: busy.has(threadId), ...(storyError ? {storyError} : {})}),
     close() { closed = true; ++storyRun; clearTimeout(storyTimer); storyFinish?.(); storyFinish = null; unsubscribe?.(); }

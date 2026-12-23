@@ -25,6 +25,12 @@ export const vectorRuntimeFieldNames = Object.freeze([
     'lastEmbeddingCandidates',
     'lastRerankCandidates',
     'lastGraphFunnel',
+    'lastHierarchyDiagnostics',
+    'hierarchyStats',
+    'lastTemporalDiagnostics',
+    'lastRecallTimings',
+    'lastAdaptiveDiagnostics',
+    'lastVeinsDiagnostics',
     'lastRecallSkippedReason',
     'lastRecallAt',
     'lastRecallQuery',
@@ -77,12 +83,20 @@ function mergeWithRuntime(current, shared, defaults, fieldNames) {
     return result;
 }
 
+export const vectorChatLocalFieldNames = Object.freeze([
+    ...vectorRuntimeFieldNames,
+    'temporalPerspective',
+    'perspective',
+    'adaptiveAblation',
+    'phase4Ablation',
+]);
+
 export function createSharedVectorConfig(vectorMemory) {
-    return omitFields(vectorMemory, vectorRuntimeFieldNames);
+    return omitFields(vectorMemory, vectorChatLocalFieldNames);
 }
 
 export function mergeSharedVectorConfig(currentVectorMemory, sharedVectorConfig, defaults = {}) {
-    return mergeWithRuntime(currentVectorMemory, sharedVectorConfig, defaults, vectorRuntimeFieldNames);
+    return mergeWithRuntime(currentVectorMemory, sharedVectorConfig, defaults, vectorChatLocalFieldNames);
 }
 
 export function createSharedInlineGenerationConfig(inlineGeneration) {

@@ -44,7 +44,7 @@ import { gptModels, gptNeedsKey, DRAW_ENGINES, DRAW_ENGINE_NAMES, GPT_IMAGE_MODE
 import {activeLoraWorkflow} from './comfy-loras.js';
 import {keepOneOutput, switchNodesOff} from './comfy-graph.js';
 import { normalizeSettings, validateSettings, modelRules, freshState } from './state.js';
-import { normalizeRoute, switchRouteEngine, removeRoute, withRoles, findRoute, cleanAliases, rolesSeen, ownKeyFor, roleStore } from './routes.js';
+import { normalizeRoute, switchRouteEngine, removeRoute, withRoles, findRoute, cleanAliases, rolesSeen, ownKeyFor, roleStore, isNonStoryRole } from './routes.js';
 import { CUSTOM_DEFAULT, CUSTOM_SETS_MAX, officialSpeechService } from './custom-voice.js';
 import { arrangeRows, tidyGroups } from './layers.js';
 import { DEFAULT_PROMPT, DEFAULT_FORMAT, builtinVoiceFormat, promptPlan, validatePreset, parseDialogue, isPlaceholderRole, knownFormats } from './protocol.js';
@@ -799,6 +799,10 @@ export class TTSBackend {
         if ('defaultLanguage' in patch) {
             if (typeof patch.defaultLanguage !== 'string' || !patch.defaultLanguage.trim() || patch.defaultLanguage.length > 40) throw Error('默认语言无效');
             next.general.defaultLanguage = patch.defaultLanguage.trim();
+        }
+        if ('separateRequireTag' in patch) {
+            if (typeof patch.separateRequireTag !== 'string' || patch.separateRequireTag.length > 200) throw Error('检测标签设置无效');
+            next.general.separateRequireTag = patch.separateRequireTag.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/g, '').trim().slice(0, 200);
         }
         return this.save(next);
     }
@@ -3973,19 +3977,23 @@ export class TTSBackend {
         }
         return clone(route);
     }
-    /** Contacts eligible for 正文联动手机 story rules: respects active partition, and even with 分区 off excludes roles
-     *  explicitly bound only to OTHER cards so new cards never pull old characters into story group chats. */
-    storyContacts(only = null) {
+    /** Contacts eligible for 正文联动手机 story rules: respects active partition, excludes roles in manual non-card
+     *  drawing groups or uncarded appearance-only entries unless they belong to this card, spoke in the story, or have
+     *  an active phone chat, and even with 分区 off excludes roles explicitly bound only to OTHER cards. */
+    storyContacts(only = null, { chatted = null } = {}) {
         const list = this.contacts();
-        if (this.here()) return list;
+        const here = this.here();
         const card = this.cardKey();
-        if (!card) return list;
         const members = new Set(this.space?.members || []);
         const spoken = new Set(Array.isArray(only) ? only.map(n => String(n).trim()).filter(Boolean) : []);
+        const talked = chatted instanceof Set ? chatted : new Set(Array.isArray(chatted) ? chatted.map(n => String(n).trim()).filter(Boolean) : []);
         const byName = new Map((this.seen.routes || []).map(r => [r.name, r]));
+        const groups = this.settings?.roleGroups || [];
         return list.filter(c => {
-            if (members.has(c.name) || spoken.has(c.name)) return true;
+            if (members.has(c.name) || spoken.has(c.name) || talked.has(c.name)) return true;
             const r = byName.get(c.name);
+            if (r && isNonStoryRole(r, groups)) return false;
+            if (here || !card) return true;
             if (!r || !Array.isArray(r.cards) || !r.cards.length) return true;
             return r.cards.includes(card) || r.cards.some(k => String(k).startsWith(card + '#'));
         });
@@ -4013,9 +4021,15 @@ export class TTSBackend {
      *  story or added to it, contacts added under it), not the roles no story has met yet, which can be added from
      *  联系人 →「＋」. All contacts when that leaves no one. */
     crowd() {
-        const here = this.here(), all = this.contacts();
-        if (!here) return all;
-        const own = all.filter(c => c.source === 'manual' || (here.members || []).includes(c.name) || this.settings.routes.some(r => r.name === c.name && roleInSpace(r, here)));
+        const here = this.here(), all = this.contacts(), groups = this.settings?.roleGroups || [];
+        const byName = new Map((this.seen.routes || []).map(r => [r.name, r]));
+        const members = new Set(this.space?.members || []);
+        const eligible = c => c.source === 'manual' || members.has(c.name) || !isNonStoryRole(byName.get(c.name), groups);
+        if (!here) {
+            const kept = all.filter(eligible);
+            return kept.length ? kept : all;
+        }
+        const own = all.filter(c => eligible(c) && (c.source === 'manual' || (here.members || []).includes(c.name) || this.settings.routes.some(r => r.name === c.name && roleInSpace(r, here))));
         return own.length ? own : all;
     }
     /** Who the user has blocked here (黑名单): they neither post nor comment in 朋友圈, and their posts stay out of sight. */

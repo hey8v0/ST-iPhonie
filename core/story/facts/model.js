@@ -4,6 +4,7 @@
  */
 import { getHash } from '../shared/text.js';
 import { parsePlaceParentChain, resolvePlaceHierarchyWith, buildPlaceTreeWith } from './place-hierarchy.js';
+import { EVIDENCE_VERIFICATION_LEVELS, verifyFieldEvidenceContent } from './evidence-verify.js';
 export { parsePlaceParentChain };
 
 export const factKinds = Object.freeze(['person', 'relationship', 'place', 'item', 'thread', 'rule', 'note']);
@@ -333,6 +334,8 @@ export function normalizeEvidenceEntry(raw, fallbackFloor = null) {
         ? segments.every(isSegmentStale)
         : (sources.length ? isSourceListStale(sources) : raw.stale === true);
     const staleContradicted = stale && raw.staleContradicted === true;
+    const rawVer = typeof raw.verification === 'string' ? raw.verification.trim().toLowerCase() : '';
+    const verification = EVIDENCE_VERIFICATION_LEVELS.includes(rawVer) ? rawVer : '';
     return {
         ...(quote ? { quote } : {}),
         ...(excerpt && excerpt !== quote ? { excerpt } : {}),
@@ -342,6 +345,7 @@ export function normalizeEvidenceEntry(raw, fallbackFloor = null) {
         ...(parsedSourceFloor != null && parsedSourceFloor >= 0 ? { sourceFloor: parsedSourceFloor } : {}),
         ...(textHash ? { textHash } : {}),
         ...(swipeKey ? { swipeKey } : {}),
+        ...(verification ? { verification } : {}),
         ...(sources.length ? { sources } : {}),
         ...(segments.length ? { segments } : {}),
         ...(stale ? { stale: true } : {}),
@@ -2874,10 +2878,20 @@ function addConflict(facts, data, { now, taskId = null, floorTo = null }) {
     return conflict;
 }
 
+const ASCII_WORD_NEEDLE_RE = /^[a-z0-9_]+$/i;
+const ASCII_WORD_CHAR_RE = /[a-z0-9_]/i;
 const occurrences = (haystack, needle) => {
     if (!needle || needle.length < 2) return 0;
+    const asciiWord = ASCII_WORD_NEEDLE_RE.test(needle);
     let count = 0, index = 0;
-    while ((index = haystack.indexOf(needle, index)) >= 0) { count += 1; index += needle.length; }
+    while ((index = haystack.indexOf(needle, index)) >= 0) {
+        if (!asciiWord
+            || ((index === 0 || !ASCII_WORD_CHAR_RE.test(haystack[index - 1]))
+                && (index + needle.length >= haystack.length || !ASCII_WORD_CHAR_RE.test(haystack[index + needle.length])))) {
+            count += 1;
+        }
+        index += needle.length;
+    }
     return count;
 };
 export function cardMentions(card, textValue) {
@@ -3430,7 +3444,7 @@ const cleanIncoming = (kind, fields) => {
 // true then. A card's status changes only through `retired` / `revived`, never because the card was mentioned.
 // `mentionFloors(card)`: the floors of this result's material that mention the card (the controller reads the
 // summaries); they go onto the card and the changes in its 经过.
-export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = false, stageHash = null, deepStages = [], deepChunkProgress = null, taskId = null, floorFrom = null, floorTo = null, sources = [], mentionFloors = null, evidence = null, evidenceFloors = null, fingerprintForFloor: rawFingerprintForFloor = null, now = new Date().toISOString(), overrideUser = false } = {}) {
+export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = false, stageHash = null, deepStages = [], deepChunkProgress = null, taskId = null, floorFrom = null, floorTo = null, sources = [], batchSourceTexts = null, mentionFloors = null, evidence = null, evidenceFloors = null, fingerprintForFloor: rawFingerprintForFloor = null, now = new Date().toISOString(), overrideUser = false } = {}) {
     // Per-update-call floor fingerprint cache (including missing null floors) so stamping, re-confirm grounding,
     // milestone archival, conflict adjudication, and reflection provenance never re-clean or re-hash the same floor.
     const updateFpCache = typeof rawFingerprintForFloor === 'function' ? new Map() : null;
@@ -3580,6 +3594,62 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
     const conflict = data => { const made = addConflict(facts, data, { now, taskId, floorTo }); if (made) conflictIds.push(made.id); };
     const verifiedEvidenceList = normalizeEvidenceList(evidence, evidenceFloors);
     const isDeepPass = !!deep || trigger === 'deep' || trigger === 'deep_manual' || (trigger === 'review' && (deepStages.length > 0 || verifiedEvidenceList.length > 0 || (Array.isArray(parsed?.resolveConflicts) && parsed.resolveConflicts.length > 0)));
+    const hasExplicitBatchScope = !isDeepPass && Boolean(
+        (batchSourceTexts instanceof Map && batchSourceTexts.size > 0)
+        || (batchSourceTexts && typeof batchSourceTexts === 'object' && Object.keys(batchSourceTexts).length > 0)
+        || (Array.isArray(sources) && sources.length > 0),
+    );
+    // Build authorized per-floor source text map (summary text + cleaned live prose) for semantic evidence verification.
+    const authorizedFloorTexts = new Map();
+    const appendFloorText = (fl, txt) => {
+        if (!Number.isInteger(fl) || fl < 0) return;
+        const clean = String(txt || '').trim();
+        if (!clean) return;
+        const prev = authorizedFloorTexts.get(fl) || '';
+        if (!prev) authorizedFloorTexts.set(fl, clean);
+        else if (!prev.includes(clean)) authorizedFloorTexts.set(fl, `${prev}\n${clean}`);
+    };
+    if (batchSourceTexts instanceof Map) {
+        for (const [fl, txt] of batchSourceTexts.entries()) appendFloorText(Number(fl), txt);
+    } else if (batchSourceTexts && typeof batchSourceTexts === 'object') {
+        for (const [fl, txt] of Object.entries(batchSourceTexts)) appendFloorText(Number(fl), txt);
+    }
+    for (const evItem of verifiedEvidenceList) {
+        if (Number.isInteger(evItem?.floor) && evItem.text) appendFloorText(evItem.floor, evItem.text);
+    }
+    if (typeof fingerprintForFloor === 'function') {
+        const probeFloors = new Set();
+        for (const src of (Array.isArray(sources) ? sources : [])) {
+            if (Number.isInteger(src?.floorEnd)) probeFloors.add(src.floorEnd);
+            if (Array.isArray(src?.floors)) for (const fl of src.floors) if (Number.isInteger(fl)) probeFloors.add(fl);
+        }
+        if (!hasExplicitBatchScope) {
+            if (Number.isInteger(from) && Number.isInteger(floorTo) && floorTo >= from && (floorTo - from) <= 24) {
+                for (let fl = from; fl <= floorTo; fl++) probeFloors.add(fl);
+            }
+            for (const incoming of (Array.isArray(parsed?.cards) ? parsed.cards : [])) {
+                const rawEv = incoming?.fieldEvidence ?? incoming?.evidence;
+                const collectFloor = val => {
+                    if (typeof val === 'string') {
+                        for (const f of extractFloorRefs(val, { max: 2 })) if (floorTo == null || f <= floorTo) probeFloors.add(f);
+                    } else if (val && typeof val === 'object') {
+                        const fl = Number(val.floor);
+                        if (Number.isInteger(fl) && fl >= 0 && (floorTo == null || fl <= floorTo)) probeFloors.add(fl);
+                    }
+                };
+                if (typeof rawEv === 'string') collectFloor(rawEv);
+                else if (rawEv && typeof rawEv === 'object' && !Array.isArray(rawEv)) {
+                    for (const v of Object.values(rawEv)) collectFloor(v);
+                }
+            }
+        }
+        for (const fl of probeFloors) {
+            const fp = fingerprintForFloor(fl);
+            if (fp?.cleaned) appendFloorText(fl, fp.cleaned);
+        }
+    }
+    const authorizedBatchText = [...authorizedFloorTexts.values()].join('\n');
+    const hasContentVerificationScope = !overrideUser && trigger !== 'user' && authorizedFloorTexts.size > 0;
     // Open-conflict guard: disputed fields cannot be silently overwritten or promoted to `fact` via plain `cards` writes
     // in the same reply; they must pass the evidence-gated `resolveConflicts` path below.
     const openConflictsByCardField = new Map();
@@ -3651,32 +3721,143 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
             targetKind
         );
         const incomingEvidenceRaw = incoming.fieldEvidence ?? incoming.evidence;
-        const incomingFieldEv = incomingEvidenceRaw && typeof incomingEvidenceRaw === 'object' && !Array.isArray(incomingEvidenceRaw)
-            ? Object.fromEntries(
-                Object.entries(normalizeFieldEvidence(incomingEvidenceRaw, targetKind, floorTo))
-                    .map(([k, v]) => [k, stampEvidenceFingerprint(v, incomingEvidenceRaw[k])])
-            )
+        const rawNormalizedFieldEv = incomingEvidenceRaw && typeof incomingEvidenceRaw === 'object' && !Array.isArray(incomingEvidenceRaw)
+            ? normalizeFieldEvidence(incomingEvidenceRaw, targetKind, floorTo)
             : {};
-        const incomingScalarEv = typeof incomingEvidenceRaw === 'string'
-            ? stampEvidenceFingerprint(normalizeEvidenceEntry(incomingEvidenceRaw, floorTo), incomingEvidenceRaw)
+        const rawNormalizedScalarEv = typeof incomingEvidenceRaw === 'string'
+            ? normalizeEvidenceEntry(incomingEvidenceRaw, floorTo)
             : null;
+        const fieldVerifications = {};
+        const incomingFieldEv = {};
+        for (const [k, ev] of Object.entries(rawNormalizedFieldEv)) {
+            const valForKey = fields[k] ?? added[k] ?? '';
+            if (hasContentVerificationScope && valForKey) {
+                const ver = verifyFieldEvidenceContent({
+                    card,
+                    kind: targetKind,
+                    field: k,
+                    value: valForKey,
+                    evidenceEntry: ev,
+                    rawEvidence: incomingEvidenceRaw?.[k],
+                    authorizedFloorTexts,
+                    authorizedBatchText,
+                    strictBatchFloors: hasExplicitBatchScope,
+                    maxAuthorizedFloor: floorTo,
+                    allCards: facts.cards,
+                });
+                fieldVerifications[k] = ver;
+                if (ver.status === 'verbatim' || ver.status === 'paraphrase') {
+                    const stamped = stampEvidenceFingerprint(ev, incomingEvidenceRaw[k]);
+                    incomingFieldEv[k] = { ...stamped, verification: ver.status };
+                } else if (ver.status === 'unverified' && !hasExplicitBatchScope) {
+                    // Without full batch summary texts (direct unit call / deep sweep), keep floor edit-staleness
+                    // hash and caller-supplied confidence while marking verification='unverified'.
+                    const stamped = stampEvidenceFingerprint(ev, incomingEvidenceRaw[k]);
+                    incomingFieldEv[k] = { ...stamped, verification: ver.status };
+                } else {
+                    // Explicit-batch unverified or contradicted quotes MUST NOT receive a verified floor textHash fingerprint!
+                    incomingFieldEv[k] = { ...ev, verification: ver.status };
+                    if (ver.status === 'unverified') incomingFieldConf[k] = 'guess';
+                }
+            } else {
+                incomingFieldEv[k] = stampEvidenceFingerprint(ev, incomingEvidenceRaw[k]);
+            }
+        }
+        // P1-6: Semantically verify substantive fields even when the model omitted `evidence[k]`!
+        if (hasContentVerificationScope) {
+            const checkKeys = hasExplicitBatchScope
+                ? ['持有者', '当前关系', '状态', '处境', '认知', '描述', '持有', '目标', '意义', '内容']
+                : ['持有者', '当前关系', '状态'];
+            for (const k of checkKeys) {
+                const valForKey = fields[k];
+                if (!valForKey || fieldVerifications[k]) continue;
+                const ver = verifyFieldEvidenceContent({
+                    card,
+                    kind: targetKind,
+                    field: k,
+                    value: valForKey,
+                    evidenceEntry: rawNormalizedScalarEv,
+                    rawEvidence: incomingEvidenceRaw,
+                    authorizedFloorTexts,
+                    authorizedBatchText,
+                    strictBatchFloors: hasExplicitBatchScope,
+                    maxAuthorizedFloor: floorTo,
+                    allCards: facts.cards,
+                });
+                fieldVerifications[k] = ver;
+                if (hasExplicitBatchScope && (ver.status === 'unverified' || ver.status === 'contradicted')) {
+                    incomingFieldConf[k] = 'guess';
+                }
+            }
+        }
+        let incomingScalarEv = null;
+        if (rawNormalizedScalarEv) {
+            const firstFieldKey = Object.keys(fields)[0] || Object.keys(added)[0] || '';
+            const scalarVal = firstFieldKey ? (fields[firstFieldKey] ?? added[firstFieldKey] ?? '') : '';
+            if (hasContentVerificationScope && scalarVal) {
+                const ver = verifyFieldEvidenceContent({
+                    card,
+                    kind: targetKind,
+                    field: firstFieldKey,
+                    value: scalarVal,
+                    evidenceEntry: rawNormalizedScalarEv,
+                    rawEvidence: incomingEvidenceRaw,
+                    authorizedFloorTexts,
+                    authorizedBatchText,
+                    strictBatchFloors: hasExplicitBatchScope,
+                    maxAuthorizedFloor: floorTo,
+                    allCards: facts.cards,
+                });
+                if (!fieldVerifications[firstFieldKey]) fieldVerifications[firstFieldKey] = ver;
+                incomingScalarEv = (ver.status === 'verbatim' || ver.status === 'paraphrase' || (ver.status === 'unverified' && !hasExplicitBatchScope))
+                    ? { ...stampEvidenceFingerprint(rawNormalizedScalarEv, incomingEvidenceRaw), verification: ver.status }
+                    : { ...rawNormalizedScalarEv, verification: ver.status };
+            } else {
+                incomingScalarEv = stampEvidenceFingerprint(rawNormalizedScalarEv, incomingEvidenceRaw);
+            }
+        }
         const incomingReliableFloors = {};
         for (const [k, ev] of Object.entries(incomingFieldEv)) {
+            if (ev?.verification === 'unverified' || ev?.verification === 'contradicted') continue;
             if (isReliableFieldEvidenceFloor(ev, incomingEvidenceRaw?.[k])) {
                 incomingReliableFloors[k] = ev.floor;
                 batchCardEvidenceFloors.add(ev.floor);
             }
         }
-        const scalarReliableFloor = incomingScalarEv && isReliableFieldEvidenceFloor(incomingScalarEv, incomingEvidenceRaw)
+        const scalarReliableFloor = incomingScalarEv
+            && incomingScalarEv.verification !== 'unverified'
+            && incomingScalarEv.verification !== 'contradicted'
+            && isReliableFieldEvidenceFloor(incomingScalarEv, incomingEvidenceRaw)
             ? incomingScalarEv.floor
             : null;
         if (Number.isInteger(scalarReliableFloor)) batchCardEvidenceFloors.add(scalarReliableFloor);
         if (!card) {
             for (const [key, value] of Object.entries(added)) fields[key] = appendText(fields[key], value);
-            const initRelations = normalizeRelations(incoming.relations, name, aliases);
-            if (!Object.keys(fields).length && !initRelations.length) { warnings.push(`「${name}」没有任何内容，已跳过`); return; }
             const initEvidence = { ...incomingFieldEv };
             const initReliableFloors = { ...incomingReliableFloors };
+            // Block contradicted high-impact fields on brand-new cards (e.g. fabricated "第2楼 周伯收下钥匙" -> 持有者: 周伯)
+            // so a fabricated citation never installs a false holder or verified floor fingerprint.
+            for (const [k, ver] of Object.entries(fieldVerifications)) {
+                if (ver?.status !== 'contradicted') continue;
+                if (['持有者', '当前关系', '处境', '状态'].includes(k) && fields[k]) {
+                    const rejectedVal = fields[k];
+                    delete fields[k];
+                    delete initEvidence[k];
+                    delete initReliableFloors[k];
+                    delete incomingFieldConf[k];
+                    conflict({
+                        cardId: null,
+                        name,
+                        kind: targetKind,
+                        field: k,
+                        current: '',
+                        says: `${rejectedVal}（${ver.reason}）`,
+                    });
+                    warnings.push(`「${name}」的${k}（${rejectedVal}）与所引楼层内容矛盾，未写入并已转入待裁决`);
+                }
+            }
+            const initRelations = normalizeRelations(incoming.relations, name, aliases);
+            if (!Object.keys(fields).length && !initRelations.length) { warnings.push(`「${name}」没有任何内容，已跳过`); return; }
             if (incomingScalarEv && !Object.keys(initEvidence).length) {
                 const primaryKey = factFields[targetKind].find(key => fields[key]);
                 if (primaryKey) {
@@ -3748,6 +3929,40 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
             if (!overrideUser && card.userFields.includes(key) && card.fields[key] && card.fields[key] !== value) { kept.push(key); rejectedFields.add(key); continue; }
             if (isDisputedField(key) && card.fields[key] !== value) { blockedConflictFields.add(key); rejectedFields.add(key); continue; }
             if (stale(key, value)) { rejectedFields.add(key); continue; }
+            // Semantic evidence verification gate:
+            // - Contradicted claims are always blocked into open conflicts.
+            // - Unverified claims in an explicit batch OR in deep consolidation when the cited floor's live prose
+            //   WAS actually read and failed grounding MUST NOT overwrite an existing reliable `fact` field!
+            const ver = fieldVerifications[key];
+            if (!overrideUser && trigger !== 'user' && ver && card.fields[key] !== value) {
+                const existingReliable = Boolean(
+                    card.fields[key]
+                    && effectiveFieldConfidence(card, key) === 'fact'
+                    && !isFieldEvidenceStale(card, key),
+                );
+                const citedFloorForKey = incomingFieldEv[key]?.floor ?? rawNormalizedFieldEv[key]?.floor ?? null;
+                const deepCitedLiveUnverified = Boolean(
+                    isDeepPass
+                    && ver.status === 'unverified'
+                    && ver.reason !== 'no_live_floor_text'
+                    && ver.reason !== 'no_authorized_material'
+                    && Number.isInteger(citedFloorForKey)
+                    && authorizedFloorTexts.has(citedFloorForKey),
+                );
+                if (ver.status === 'contradicted' || ((hasExplicitBatchScope || deepCitedLiveUnverified) && ver.status === 'unverified' && existingReliable && ['持有者', '当前关系', '处境', '状态', '认知', '描述'].includes(key))) {
+                    rejectedFields.add(key);
+                    conflict({
+                        cardId: card.id,
+                        name: card.name,
+                        kind: card.kind,
+                        field: key,
+                        current: card.fields[key] || '',
+                        says: value,
+                    });
+                    warnings.push(`「${card.name}」的${key}变更未通过来源语义核实（${ver.reason}），已保留原现状并转入待裁决`);
+                    continue;
+                }
+            }
             // Unified live-prose ownership gate: when changing an item's 持有者 with readable live prose on the cited
             // floor, verify ownership transfer BEFORE mutating the card so card state, milestone & prompt stay consistent.
             if (!overrideUser && trigger !== 'user' && card.kind === 'item' && key === '持有者' && card.fields[key] && card.fields[key] !== value) {

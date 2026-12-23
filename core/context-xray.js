@@ -15,16 +15,23 @@ export const XRAY_BUCKETS = Object.freeze([
 const PHONE_PROMPT_LABELS = Object.freeze({
   'sttts.entry.voice': '正文语音规则',
   'sttts.entry.draw': '正文配图规则',
+  'sttts.entry.bring': '带进剧情的手机聊天',
   'sttts.entry.chat-bring': '带进剧情的手机聊天',
   'sttts.entry.chat-story': '正文与手机联动',
+  'sttts.entry.phone': '正文与手机联动',
+  'sttts.entry.friends': '手机好友关系',
   'sttts.entry.wardrobe': '衣柜当前穿着',
+  'sttts.entry.outfit': '衣柜穿搭规则',
   'sttts.entry.journal': '手账行动提示',
   'sttts.entry.journal-cal': '世界历与日程',
   'sttts.entry.generator': '生成器指令',
+  'sttts.entry.direction': '生成器剧情走向',
   'sttts.entry.memory': '手机聊天记忆',
   'sttts.entry.sound': '正文音效规则',
   'sttts.entry.music': '背景音乐规则',
+  'sttts.entry.bgm': '背景音乐规则',
   'sttts.entry.zz-keep': '兼容保底提示',
+  stTtsBiliWatch: '一起看 B 站',
 });
 
 /** CJK-aware token estimate aligned with Story overview-token-manifest.js. */
@@ -38,17 +45,30 @@ export function estimateXrayTokens(text) {
 
 export function labelPhonePromptKey(key) {
   const k = String(key || '').trim();
+  if (!k) return '小手机注入';
   if (PHONE_PROMPT_LABELS[k]) return PHONE_PROMPT_LABELS[k];
-  if (k.includes('voice') || k.includes('tts') || k.includes('reading')) return '正文语音规则';
-  if (k.includes('draw') || k.includes('pic')) return '正文配图规则';
-  if (k.includes('journal')) return '手账行动提示';
-  if (k.includes('wardrobe') || k.includes('outfit')) return '衣柜当前穿着';
-  if (k.includes('sound')) return '正文音效规则';
-  if (k.includes('music') || k.includes('bgm')) return '背景音乐规则';
-  if (k.includes('chat') || k.includes('phone') || k.includes('bring')) return '手机聊天联动';
-  if (k.includes('memory')) return '手机聊天记忆';
-  if (k.includes('keep')) return '兼容保底提示';
-  return k.replace(/^sttts\.entry\./, '小手机 · ') || '小手机注入';
+  // Strip the shared `sttts.entry.` prefix before keyword matching — otherwise the
+  // `tts` inside `sttts` falsely matches every non-exact key as `正文语音规则`.
+  const sub = k.replace(/^sttts\.entry\./i, '').toLowerCase();
+  if (/^\d+$/.test(sub)) return '正文语音规则';
+  if (sub === 'draw' || sub.startsWith('draw.') || sub.includes('draw') || sub.includes('pic')) return '正文配图规则';
+  if (sub === 'phone' || sub.startsWith('phone.')) return '正文与手机联动';
+  if (sub === 'bring' || sub.startsWith('bring.') || sub.includes('bring')) return '带进剧情的手机聊天';
+  if (sub === 'friends' || sub.startsWith('friends.') || sub.includes('friend')) return '手机好友关系';
+  if (sub.includes('voice') || sub.includes('tts') || sub.includes('reading')) return '正文语音规则';
+  if (sub.includes('journal-cal') || sub.includes('calendar')) return '世界历与日程';
+  if (sub.includes('journal')) return '手账行动提示';
+  if (sub.includes('wardrobe')) return '衣柜当前穿着';
+  if (sub.includes('outfit')) return '衣柜穿搭规则';
+  if (sub.includes('direction')) return '生成器剧情走向';
+  if (sub.includes('generator')) return '生成器指令';
+  if (sub.includes('sound')) return '正文音效规则';
+  if (sub.includes('music') || sub.includes('bgm')) return '背景音乐规则';
+  if (sub.includes('bili')) return '一起看 B 站';
+  if (sub.includes('chat')) return '正文与手机联动';
+  if (sub.includes('memory')) return '手机聊天记忆';
+  if (sub.includes('keep')) return '兼容保底提示';
+  return sub ? `小手机 · ${sub}` : '小手机注入';
 }
 
 export function normalizeWorldInfoEntries(raw) {
@@ -209,10 +229,13 @@ function collectPluginItems(storySources, phonePrompts) {
     const text = String(p?.text || p?.value || '').trim();
     if (!text) continue;
     const key = String(p?.key || '');
+    const baseLabel = String(p?.label || labelPhonePromptKey(key));
+    const subTitle = String(p?.title || '').trim();
+    const label = subTitle && !baseLabel.includes(subTitle) ? `${baseLabel} · ${subTitle}` : baseLabel;
     items.push({
       key: `phone:${key || items.length}`,
       group: 'phone',
-      label: String(p?.label || labelPhonePromptKey(key)),
+      label,
       text,
       chars: text.length,
       tokens: estimateXrayTokens(text),
@@ -264,6 +287,7 @@ function detectDuplicateBlocks(messages) {
 export function buildContextXray({
   rawPrompt = null,
   capturedAt = 0,
+  captureSource = '',
   model = '',
   maxContext = 0,
   worldInfoEntries = [],
@@ -278,6 +302,9 @@ export function buildContextXray({
 } = {}) {
   const messages = normalizePromptMessages(rawPrompt);
   const hasCapture = messages.length > 0;
+  const effectiveCaptureSource = !hasCapture
+    ? 'none'
+    : (captureSource === 'itemized' ? 'itemized' : 'captured');
   const wiList = normalizeWorldInfoEntries(worldInfoEntries);
   const pluginItems = collectPluginItems(storySources, phonePrompts);
   const totalEstimatedPluginTokens = pluginItems.reduce((sum, it) => sum + it.tokens, 0);
@@ -536,6 +563,7 @@ export function buildContextXray({
 
   return {
     hasCapture,
+    captureSource: effectiveCaptureSource,
     capturedAt: capturedAt || 0,
     model: String(model || '').trim(),
     storyActivated: Boolean(storyActivated),

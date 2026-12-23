@@ -1,7 +1,7 @@
 import {storyDrawSource, storyRefCandidates, activeStyle, pickRandomStyle} from './core/draw.js';
 import {findChatScroller, preserveChatScroll} from './host-scroll.js';
 import {replacePicture,storyPickerContext} from './ui/replace-picture.js';
-import {replyBody, replyRevision} from './core/reply-revision.js';
+import {replyBody, replyRevision, hasCompletionTag} from './core/reply-revision.js';
 import {storyScope, skippedRanges, mapStory, cleanBody, cleanSkip, NARRATION_BODY, NARRATION_SKIP} from './core/story-scope.js';
 // In-chat pictures: fills the placeholders left by <img>…</img> tags, generates them with NovelAI,
 // uploads the result to the tavern's image folder and remembers it on the message (message.extra.sttts_pics),
@@ -520,14 +520,16 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
    * saved and, when automatic drawing is on and free, all its pictures are queued.
    */
   const afterReplies = new WeakMap(), replyTasks = new Map();
-  function prepareReply(id, {retry = false, canDraw = () => true} = {}) {
+  function prepareReply(id, {retry = false, canDraw = () => true, respectRequireTag = true} = {}) {
     const ctx = context(), message = ctx.chat[id], s = settings(), chat = ctx.getCurrentChatId?.() ?? ctx.chatId;
     if (!message || message.is_user || message.is_system) return Promise.resolve();
     const sibling = replyTasks.get(id);
     const old = afterReplies.get(message) || (sibling?.revision?.current() === message ? sibling : null);
     if (old?.running) return old.promise;
-    if (old && !retry && old.raw === message.mes && old.swipe === message.swipe_id && old.key === scopeKey()) return old.state === 'failed' ? Promise.resolve({failed: true}) : old.promise;
-    const task = {raw: message.mes, swipe: message.swipe_id, running: true, state: 'running', key: scopeKey(), revision: replyRevision(context,id,s.narration,()=>backend.closed?null:backend.space)};
+    const requireTag = respectRequireTag ? String(settings().general?.separateRequireTag || '').trim() : '';
+    const taskKey = scopeKey() + '\u0001' + requireTag;
+    if (old && !retry && old.raw === message.mes && old.swipe === message.swipe_id && old.key === taskKey) return old.state === 'failed' ? Promise.resolve({failed: true}) : old.promise;
+    const task = {raw: message.mes, swipe: message.swipe_id, running: true, state: 'running', key: taskKey, revision: replyRevision(context,id,s.narration,()=>backend.closed?null:backend.space)};
     afterReplies.set(message, task); replyTasks.set(id, task);
     while(replyTasks.size > 16) replyTasks.delete(replyTasks.keys().next().value);
     task.promise = Promise.resolve().then(async () => {
@@ -538,6 +540,11 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       const wantPictures = canDraw() && draw.enabled && draw.mode === 'separate' && !parsePictures(live.mes).length;
       const wantSounds = !!audio?.soundsWanted?.() && !parseSounds(live.mes).length;
       const wantBgm = !!audio?.bgmWanted?.() && !parseBgm(live.mes).length;
+      if (requireTag && (wantVoice || wantPictures || wantSounds || wantBgm) && !hasCompletionTag(live.mes, requireTag, context()?.powerUserSettings?.reasoning)) {
+        stage(id, '未检测到完成标签，已跳过本次自动单独配音/配图（防流式截断）', {requireTag});
+        task.state = 'skipped';
+        return {voiced: 0, pictured: 0, bgm: 0, sounds: 0, written: false, skipped: true, reason: 'missing_tag'};
+      }
       if (!wantVoice && !storyScope(live.mes, s.narration).masked.replace(/<[^>]+>/g, '').trim()) return;
       const result = wantVoice || wantPictures || wantSounds || wantBgm
         ? await planReply(id, {voiced: wantVoice, pictured: wantPictures, sounded: wantSounds, bgmed: wantBgm, phoned: true})
@@ -557,7 +564,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       return sameStoryMsg(cur, message) && cur.swipe_id === swipe && samePicChatId(now.getCurrentChatId?.() ?? now.chatId, chat) ? cur : null;
     };
     const current = () => !!liveMsg();
-    await prepareReply(id,{canDraw});
+    const prep = await prepareReply(id,{canDraw});
+    if (prep?.reason === 'missing_tag') return;
     const activeAfterPrepare = liveMsg();
     if (!activeAfterPrepare) return;
     if (!s.draw.enabled) return;
@@ -684,7 +692,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
    * or legacy ST (<1.19) rendered raw text without our formatter hooks.
    * Never touches <iframe> or calls updateMessageBlock.
    */
-  function scrubLeakedPictureDom(mesText, tags, {externalOnly = false, passive = false, rawMessage = ''} = {}) {
+  function scrubLeakedPictureDom(mesText, tags, {externalOnly = false, passive = false, rawMessage = '', strictMatch = false} = {}) {
     if (!mesText || !tags.length) return false;
     const doc = mesText.ownerDocument || globalThis.document;
     let scrubbed = false;
@@ -698,6 +706,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
           || tags.find(t => t.prompt === parsed.prompt && !used.has(t.hash));
         if (exact) return exact;
       }
+      if (strictMatch) return null;
       return tags[fallbackIndex] || tags.find(t => !used.has(t.hash)) || null;
     };
 
@@ -707,6 +716,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       const used = inlineMounted();
       rawEls.forEach((rawEl, idx) => {
         const tag = matchTag(`<i-img>${rawEl.textContent || ''}</i-img>`, used, idx);
+        if (strictMatch && !tag) return;
         if (!externalOnly && !passive && tag && !used.has(tag.hash)) {
           used.add(tag.hash);
           rawEl.replaceWith(makePicSpan(doc, tag));
@@ -764,23 +774,31 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         const leaked = parsePictures(val);
         if (!leaked.length) continue;
         if (externalOnly || passive) {
-          let next = '', at = 0;
-          for (const item of leaked) { next += val.slice(at, item.start); at = item.end; }
+          let next = '', at = 0, changed = false;
+          for (const item of leaked) {
+            const matched = strictMatch ? matchTag(val.slice(item.start, item.end), used, item.index) : item;
+            if (strictMatch && !matched) continue;
+            next += val.slice(at, item.start); at = item.end; changed = true;
+          }
+          if (!changed) continue;
           next += val.slice(at);
           tn.nodeValue = next;
           scrubbed = true;
         } else {
           const frag = doc.createDocumentFragment();
-          let at = 0;
+          let at = 0, changed = false;
           for (const item of leaked) {
-            if (item.start > at) frag.append(doc.createTextNode(val.slice(at, item.start)));
             const tag = matchTag(val.slice(item.start, item.end), used, item.index);
+            if (strictMatch && !tag) continue;
+            if (item.start > at) frag.append(doc.createTextNode(val.slice(at, item.start)));
             if (tag && !used.has(tag.hash)) {
               used.add(tag.hash);
               frag.append(makePicSpan(doc, tag));
             }
             at = item.end;
+            changed = true;
           }
+          if (!changed) continue;
           if (at < val.length) frag.append(doc.createTextNode(val.slice(at)));
           tn.replaceWith(frag);
           scrubbed = true;
@@ -803,14 +821,17 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         const normalized = el.innerHTML.replace(/<br\s*\/?>/gi, '\n');
         const leaked = parsePictures(normalized);
         if (!leaked.length) continue;
-        let remainder = '', at = 0;
+        let remainder = '', at = 0, changed = false;
         const matched = [];
         for (const item of leaked) {
-          remainder += normalized.slice(at, item.start);
           const tag = matchTag(normalized.slice(item.start, item.end), used, item.index);
+          if (strictMatch && !tag) continue;
+          remainder += normalized.slice(at, item.start);
           if (tag) matched.push(tag);
           at = item.end;
+          changed = true;
         }
+        if (!changed) continue;
         remainder += normalized.slice(at);
         const plainLeft = remainder.replace(/<[^>]+>/g, '').trim();
         if (!plainLeft) {
@@ -1041,16 +1062,23 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         if (hasGallery) element.querySelectorAll('[data-sttts-owned="pic-gallery"]').forEach(n => n.remove());
         continue;
       }
-      const tags = messagePics(message);
+      const drawEnabled = settings().draw?.enabled === true;
+      const allTags = messagePics(message);
+      const inlineRoot = mesText || element;
+      const inlinePlaceholders = [...inlineRoot.querySelectorAll('[data-sttts-pic]')].filter(el => !el.closest?.('[data-sttts-owned="pic-gallery"]'));
+      const mountedHashes = !drawEnabled && inlinePlaceholders.length
+        ? new Set(inlinePlaceholders.filter(el => el.dataset.stttsToken === marker && el.dataset.stttsHash).map(el => el.dataset.stttsHash))
+        : null;
+      const tags = drawEnabled
+        ? allTags
+        : allTags.filter(t => t.tagName === 'i-img' || !!shown(message, t.hash) || mountedHashes?.has(t.hash));
       if (!tags.length) {
         if (hasGallery) element.querySelectorAll('[data-sttts-owned="pic-gallery"]').forEach(n => n.remove());
         continue;
       }
       const allowExt = compatGallery || Boolean(allowExternal?.(id, element));
       const canScrub = !isEditing?.(element) && !isLive?.(id, element);
-      const scrubbed = canScrub && mesText ? scrubLeakedPictureDom(mesText, tags, {externalOnly: allowExt, passive, rawMessage: message.mes}) : false;
-      const inlineRoot = mesText || element;
-      const inlinePlaceholders = [...inlineRoot.querySelectorAll('[data-sttts-pic]')].filter(el => !el.closest?.('[data-sttts-owned="pic-gallery"]'));
+      const scrubbed = canScrub && mesText ? scrubLeakedPictureDom(mesText, tags, {externalOnly: allowExt, passive, rawMessage: message.mes, strictMatch: !drawEnabled}) : false;
       if (!compatGallery && !passive) {
         for (const el of inlinePlaceholders) {
           if (el.dataset.stttsToken !== marker) continue;

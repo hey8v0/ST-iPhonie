@@ -7,10 +7,26 @@
 import {promptText} from './prompt-rules.js';
 
 export const POOL_LIMIT = 200;
+export const VOICE_TAG_MAX = 16;
 export const VOICE_GENDERS = Object.freeze({female: '女', male: '男'});
 export const VOICE_AGES = Object.freeze({child: '孩子', young: '少年少女', adult: '成年', old: '老年'});
 const ENGINES = ['fish', 'mini', 'eleven', 'mimo', 'doubao', 'custom'];
 const text = (value, max) => String(value ?? '').trim().slice(0, max);
+export function cleanVoiceTrait(value, builtinMap = {}) {
+  const raw = String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, VOICE_TAG_MAX);
+  if (!raw || raw === '__custom__') return '';
+  if (Object.hasOwn(builtinMap, raw)) return raw;
+  for (const [key, label] of Object.entries(builtinMap)) if (label === raw) return key;
+  return raw;
+}
+export const voiceGenderLabel = value => {
+  const clean = cleanVoiceTrait(value, VOICE_GENDERS);
+  return clean ? (VOICE_GENDERS[clean] || clean) : '';
+};
+export const voiceAgeLabel = value => {
+  const clean = cleanVoiceTrait(value, VOICE_AGES);
+  return clean ? (VOICE_AGES[clean] || clean) : '';
+};
 export const poolKey = v => JSON.stringify([v.engine, v.engine === 'custom' ? (v.model && v.model !== 'custom' ? v.model : 'default') : '', v.voice]);
 
 export function normalizePool(list) {
@@ -21,7 +37,7 @@ export function normalizePool(list) {
     if (!engine || !voice || seen.has(key)) continue;
     seen.add(key);
     out.push({engine, voice, model: text(v.model, 120), name: text(v.name, 60) || voice.slice(0, 24),
-      gender: VOICE_GENDERS[v.gender] ? v.gender : '', age: VOICE_AGES[v.age] ? v.age : '', style: text(v.style, 120),
+      gender: cleanVoiceTrait(v.gender, VOICE_GENDERS), age: cleanVoiceTrait(v.age, VOICE_AGES), style: text(v.style, 120),
       ...(text(v.group, 80) ? {group: text(v.group, 80)} : {})});
     if (out.length >= POOL_LIMIT) break;
   }
@@ -54,7 +70,9 @@ export function readPoolFile(source) {
     const language = LANGUAGE_WORDS[String(v.category || v.language || '').toLowerCase()] || '';
     const style = text(v.style, 120) || [v.sub, v.desc && v.desc !== v.name ? v.desc : '', language].map(x => text(x, 60)).filter(Boolean).join(' · ');
     const guess = guessVoice([v.name, v.sub, v.desc, v.style].join(' '));
-    return {engine, voice: v.voice || v.id || v.reference_id || v.voice_id, model: v.model, name: v.name, gender: VOICE_GENDERS[v.gender] ? v.gender : guess.gender, age: VOICE_AGES[v.age] ? v.age : guess.age, style};
+    const gender = cleanVoiceTrait(v.gender, VOICE_GENDERS) || guess.gender;
+    const age = cleanVoiceTrait(v.age, VOICE_AGES) || guess.age;
+    return {engine, voice: v.voice || v.id || v.reference_id || v.voice_id, model: v.model, name: v.name, gender, age, style};
   }));
   if (!out.length) throw Error('这个文件里没有能用的音色（要有音色 ID）');
   return out;
@@ -63,7 +81,7 @@ export function readPoolFile(source) {
 export const poolFile = pool => JSON.stringify({type: 'st-iphonie-voice-pool', version: 1, voices: normalizePool(pool)}, null, 2);
 
 /** A pool entry as one line for the model: name, gender, age, style. */
-export const poolLine = v => [v.name, VOICE_GENDERS[v.gender], VOICE_AGES[v.age], v.style].filter(Boolean).join(' · ');
+export const poolLine = v => [v.name, voiceGenderLabel(v.gender), voiceAgeLabel(v.age), v.style].filter(Boolean).join(' · ');
 
 /**
  * What is known of a character, for picking a voice: their card (when the tavern has one by that name), what they

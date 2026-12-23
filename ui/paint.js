@@ -35,7 +35,7 @@ const stamp = at => new Date(at).toLocaleString('zh-CN', {hour12: false, month: 
 const toSlider = px => Math.round(Math.sqrt((px - 1) / 399) * 1000);
 const fromSlider = v => Math.max(1, Math.round(1 + 399 * (v / 1000) ** 2));
 // A phone in the tavern is the whole screen already; 全屏 is for the floating phone on a computer or a tablet.
-const PHONE_SCREEN = '(pointer: coarse) and (max-width: 540px), (max-width: 360px)';
+const PHONE_SCREEN = '(pointer: coarse) and (max-width: 540px), (max-width: 360px), (pointer: coarse) and (max-height: 540px) and (orientation: landscape), (max-height: 440px) and (orientation: landscape)';
 
 /** 对称辅助's choices: [kind, name, note]. */
 const SYMMETRY = [['', '关闭', '只画一处'], ['v', '左右对称', '沿竖直的中线对称'], ['h', '上下对称', '沿水平的中线对称'], ['quad', '四向对称', '左右和上下一起'], ['radial', '径向对称', '绕中心转六份，像万花筒']];

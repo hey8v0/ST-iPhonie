@@ -4,7 +4,24 @@ import { icon } from './icons.js';
 import { buildPlaceTree, resolvePlaceHierarchy } from '../core/story/facts/model.js';
 import { buildSummaryTree, getSummaryLevelMeta, isActiveSummary } from '../core/story/summary/levels.js';
 import { parseExternalMemoryInput } from '../core/story/features/external-memory-import.js';
+import { buildLocalDiagnosticReport } from '../core/story/adaptive/diagnostic-report.js';
+import { buildCardDossier, buildCardStoryTeaser, buildHumanHitReason, formatSearchHitReadableText, parseSummaryReadableMeta } from '../core/story/shared/archive-view.js';
+import { ensureSouvenirSymbols, renderSouvenirSvg } from '../core/story/shared/souvenir-art-catalog.js';
+import {
+  bindV3AvatarFallbacks,
+  isSummaryBookmarked,
+  renderFullPersonArchiveHTML,
+  renderMotifPickerHTML,
+  renderPersonPeekHTML,
+  renderPortraitMediaHTML,
+  resolveLinkSouvenir,
+  resolvePersonBoundAvatar,
+  resolveSceneSouvenir,
+} from './story-person-archive.js';
+import { saveFile } from '../download.js';
 import { openContextXrayDialog } from './context-xray.js';
+
+export { formatSearchHitReadableText };
 
 const KIND_ICON = {
   person: 'person',
@@ -46,20 +63,27 @@ const formatCharCount = value => {
 
 export function storyApp(ctx) {
   const view = createView(ctx, 'story');
+  const nextFrame = fn => (typeof ctx.win?.requestAnimationFrame === 'function' ? ctx.win.requestAnimationFrame(fn) : setTimeout(fn, 0));
   let tab = 'overview';
   let pickedMode = 'tagged';
   let summaryFilter = 'all';
   let summaryOrder = 'desc';
-  let summaryViewMode = 'tree';
+  let summaryViewMode = 'chapters'; // 'chapters' | 'timeline' | 'tree'
   let summaryQuery = '';
+  const expandedVolumes = new Set();
   let factKind = 'all';
   let factQuery = '';
   let placeViewMode = 'tree';
   let vectorQuery = '';
   let vectorSearchHits = null;
   let vectorSearchReport = null;
+  let proDiagOpen = false;
   let snap = null;
   let memorySheet = null;
+  let activePeekSheet = null;
+  let personArchive = null;
+  let lastPersonArchiveScopedHashes = [];
+  let personArchivePendingRestore = null;
   let lastStageKey = '';
   // What each search box last showed, so typing only touches the list when it really changes.
   const lastResults = { summary: '', facts: '' };
@@ -104,14 +128,65 @@ export function storyApp(ctx) {
       }
       memorySheet = null;
     }
+    if (activePeekSheet && (!activePeekSheet.dialog.live || activePeekSheet.chatToken !== snap.chatToken || !snap.activated)) {
+      if (activePeekSheet.dialog.live) activePeekSheet.dialog.close();
+      activePeekSheet = null;
+    }
+    if (personArchive && (personArchive.chatToken !== snap.chatToken || !snap.activated || snap.conflict || !snap.chatOpen)) {
+      personArchive = null;
+      lastPersonArchiveScopedHashes = [];
+      personArchivePendingRestore = null;
+    }
     const focused = ctx.doc.activeElement;
-    if (view.root.contains(focused) && focused.matches(searchFields)) {
+    if (!personArchive && view.root.contains(focused) && focused.matches(searchFields)) {
       refreshWaiting = true;
       if (!composing && snap.chatOpen && snap.activated && !snap.conflict) patchResults(tab);
       return;
     }
     render();
   }
+
+  view.pagePath = () => personArchive ? ['person', personArchive.cardId] : [];
+  view.back = () => {
+    if (!personArchive) return false;
+    if (personArchive.editingField) {
+      const prevField = personArchive.editingField;
+      personArchive.editingField = null;
+      personArchivePendingRestore = {
+        scrollTop: view.root.scrollTop,
+        focusSelector: `[data-v3-quick-edit="${prevField}"]`,
+      };
+      render();
+      return true;
+    }
+    const current = personArchive;
+    const prevStack = Array.isArray(current.backStack) ? current.backStack : [];
+    if (prevStack.length > 0) {
+      personArchive = null;
+      lastPersonArchiveScopedHashes = [];
+      render();
+      popBackRecord(prevStack);
+      return true;
+    }
+    const originId = current.cardId;
+    const shouldReopenPeek = Boolean(current.openedFromPeek);
+    personArchive = null;
+    lastPersonArchiveScopedHashes = [];
+    personArchivePendingRestore = null;
+    render();
+    if (shouldReopenPeek) {
+      const card = (snap?.facts?.cards || []).find(c => c.id === originId && c.kind === 'person');
+      if (card) {
+        openPersonPeek(card, { originFocusCardId: originId });
+        return true;
+      }
+    }
+    nextFrame(() => {
+      const el = view.root.querySelector(`[data-action="open-fact"][data-id="${originId}"]`);
+      if (el) el.focus({ preventScroll: true });
+    });
+    return true;
+  };
 
   const unsubscribe = ctx.api.subscribe?.(event => {
     if (event?.type === 'story' || event?.type === 'space' || event?.type === 'settings') {
@@ -127,23 +202,70 @@ export function storyApp(ctx) {
   view.refresh = refresh;
 
   function primaryRecommendationAction(s) {
-    if (s.drafts?.length) return { action: 'open-drafts', label: `去审核草稿（${s.drafts.length}）` };
-    if (s.facts?.conflicts?.length) return { action: 'open-conflicts', label: `裁决事实冲突（${s.facts.conflicts.length}）` };
-    if (s.overview?.missingFloors > 0) return { action: 'open-backfill', label: `补写缺失摘要（${s.overview.missingFloors} 楼）` };
-    if (s.overview?.unsummarizedStoryCount >= (s.settings?.automation?.floorInterval || 10)) {
-      return { action: 'gen-stage', label: `生成阶段总结（${s.overview.unsummarizedStoryCount} 条）` };
+    const ov = s.overview || {};
+    const total = Math.max(0, Number(ov.assistantFloors || 0));
+    const covered = Math.max(0, Number(ov.coveredFloors || 0));
+    const coverageNote = total > 0 ? `楼层摘要已覆盖 ${covered}/${total} 楼` : '当前聊天还没有助手正文';
+    if (s.drafts?.length) {
+      return {
+        action: 'open-drafts',
+        label: `去审核草稿（${s.drafts.length}）`,
+        guide: `有 ${s.drafts.length} 条生成草稿等待确认，审核后才会写入正式记忆。`,
+      };
+    }
+    if (s.facts?.conflicts?.length) {
+      return {
+        action: 'open-conflicts',
+        label: `裁决档案冲突（${s.facts.conflicts.length}）`,
+        guide: `发现 ${s.facts.conflicts.length} 处档案信息分歧，确认后再继续自动更新。`,
+      };
+    }
+    if (ov.missingFloors > 0) {
+      return {
+        action: 'open-backfill',
+        label: `补写缺失摘要（${ov.missingFloors} 楼）`,
+        guide: `${coverageNote}，还有 ${ov.missingFloors} 楼正文缺少摘要；补齐后记忆更连贯。`,
+      };
+    }
+    const interval = s.settings?.automation?.floorInterval || 10;
+    if (ov.unsummarizedStoryCount >= interval) {
+      return {
+        action: 'gen-stage',
+        label: `生成阶段总结（${ov.unsummarizedStoryCount} 条）`,
+        guide: `${coverageNote}；已累计 ${ov.unsummarizedStoryCount} 条剧情摘要，达到阶段归档阈值，可合并成阶段总结以压缩上下文。`,
+      };
     }
     if (s.facts?.enabled && s.facts.pendingCount > 0) {
-      return { action: 'consolidate-facts', label: `整理剧情事实（${s.facts.pendingCount} 条）` };
+      const stageBit = ov.unsummarizedStoryCount > 0 ? `（另累计 ${ov.unsummarizedStoryCount} 条摘要待汇总阶段）` : '';
+      return {
+        action: 'consolidate-facts',
+        label: `整理档案（${s.facts.pendingCount} 条）`,
+        guide: `${coverageNote}；有 ${s.facts.pendingCount} 条新摘要可按需提炼为人物与线索档案${stageBit}，不整理也能正常继续聊天。`,
+      };
     }
-    if (s.overview?.unsummarizedStoryCount > 0) {
-      return { action: 'gen-stage', label: `整理阶段总结（${s.overview.unsummarizedStoryCount} 条）` };
+    if (ov.unsummarizedStoryCount > 0) {
+      return {
+        action: 'gen-stage',
+        label: `整理阶段总结（${ov.unsummarizedStoryCount} 条）`,
+        guide: `${coverageNote}；当前累计 ${ov.unsummarizedStoryCount} 条未合并摘要，可按需提前整理为阶段总结，或继续聊天等待自动累计。`,
+      };
     }
-    return { action: 'scan', label: '立即扫描当前聊天' };
+    if (!s.settings?.injection?.enabled) {
+      return {
+        action: 'scan',
+        label: '扫描正文',
+        guide: `${coverageNote}；当前已关闭记忆注入，已保存的摘要与档案仍保留在本地，不会发送给模型。`,
+      };
+    }
+    return {
+      action: 'scan',
+      label: '立即扫描当前聊天',
+      guide: total > 0 ? `${coverageNote}，阶段总结与档案均已同步，可继续正常对话。` : '发一条消息或点下方扫描即可开始建立剧情记录。',
+    };
   }
 
   function renderHeader(s) {
-    const infoText = '「剧情」直接接管当前酒馆聊天的长期记忆：分层摘要、人物与世界事实卡片、向量检索和旧楼层发送精简。设置默认全聊天通用；数据保存在酒馆聊天元数据中，老聊天自动无损接管，新聊天默认不启用、不增加任何提示词。';
+    const infoText = '「剧情」是当前聊天的故事档案馆与记忆剪辑台：概览掌握故事近况，总结翻阅章节与时间线，档案记录人物经历、关系演变与物品流转，记忆透视 AI 记住了什么与本轮想起了什么。数据保存在酒馆聊天元数据中，老聊天自动无损接管，新聊天默认不启用、不增加任何提示词。';
     const actions = `${help(infoText)}${s?.activated ? `<button type="button" class="round-button" data-action="more" aria-label="更多操作">${icon('more')}</button>` : ''}`;
     return heading('剧情', actions, s?.chatName ? `Story · ${s.chatName}` : 'Story');
   }
@@ -241,8 +363,8 @@ export function storyApp(ctx) {
     const tabs = [
       ['overview', '概览', 'story', ''],
       ['summary', '总结', 'layers', draftsBadge],
-      ['facts', '事实', 'book', conflictBadge],
-      ['vector', '检索', 'search', ''],
+      ['facts', '档案', 'book', conflictBadge],
+      ['vector', '记忆', 'star', ''],
     ];
     return `<div class="segmented story-tabs story-console-tabs" role="tablist" aria-label="剧情工作区">
       ${tabs.map(([id, label, glyph, badge]) => `<button type="button" role="tab" data-action="tab" data-value="${id}" aria-pressed="${tab === id}" aria-selected="${tab === id}">${icon(glyph)}<span>${label}</span>${badge}</button>`).join('')}
@@ -322,26 +444,28 @@ export function storyApp(ctx) {
       actsHtml = `<div class="story-auto-acts"><button type="button" class="secondary" data-action="tab" data-value="summary">去总结页检查</button></div>`;
     }
 
-    return `<section class="story-auto-card" data-auto-code="${esc(sa.code)}" aria-label="自动阶段总结状态">
-      <div class="story-auto-head">
-        <strong>${icon('layers')}<span>自动阶段总结</span></strong>
-        <span class="story-pill ${badgeTone}">${esc(badgeText)}</span>
-      </div>
-      <div class="story-auto-meter">
-        <div class="story-auto-meter-row">
-          <span>累计未汇总材料</span>
-          <b>${current.toLocaleString()} / ${threshold.toLocaleString()} ${unit}</b>
+    const needsAttention = ['running', 'draft', 'failed', 'paused', 'queued', 'invalid', 'gap', 'remind'].includes(sa.code);
+
+    return `<details class="story-auto-card story-auto-fold" data-auto-code="${esc(sa.code)}" aria-label="自动阶段总结状态"${needsAttention ? ' open' : ''}>
+      <summary class="story-auto-summary">
+        <span class="story-auto-head">
+          <strong>${icon('layers')}<span>自动归档进度 · ${current.toLocaleString()}/${threshold.toLocaleString()} ${unit}</span></strong>
+          <span class="story-pill ${badgeTone}">${esc(badgeText)}</span>
+        </span>
+      </summary>
+      <div class="story-auto-body">
+        <div class="story-auto-meter">
+          <div class="story-auto-bar" aria-hidden="true"><i style="width:${pct}%"></i></div>
         </div>
-        <div class="story-auto-bar" aria-hidden="true"><i style="width:${pct}%"></i></div>
+        <div class="story-auto-rows">
+          <div class="story-auto-row"><span>数量条件</span>${countValHtml}</div>
+          <div class="story-auto-row"><span>触发方式</span><span class="story-auto-val ${sa.code === 'remind' ? 'is-note' : ''}">${esc(modeText)}</span></div>
+          <div class="story-auto-row"><span>摘要连续性</span>${continuityHtml}</div>
+        </div>
+        ${sa.hint ? `<p class="story-auto-hint">${esc(sa.hint)}</p>` : ''}
+        ${actsHtml}
       </div>
-      <div class="story-auto-rows">
-        <div class="story-auto-row"><span>数量条件</span>${countValHtml}</div>
-        <div class="story-auto-row"><span>触发方式</span><span class="story-auto-val ${sa.code === 'remind' ? 'is-note' : ''}">${esc(modeText)}</span></div>
-        <div class="story-auto-row"><span>摘要连续性</span>${continuityHtml}</div>
-      </div>
-      ${sa.hint ? `<p class="story-auto-hint">${esc(sa.hint)}</p>` : ''}
-      ${actsHtml}
-    </section>`;
+    </details>`;
   }
 
   function renderOverviewTab(s) {
@@ -353,7 +477,21 @@ export function storyApp(ctx) {
     const activeSections = (ov.sections || []).filter(sec => sec.chars > 0);
     const totalSecTokens = Math.max(1, activeSections.reduce((sum, sec) => sum + (Number(sec.tokens) || 0), 0));
     const modeLabel = MODE_LABELS[s.mode] || '自定义模式';
-    const guideText = ov.recommendation?.copy || ov.health?.copy || s.status || '记忆已准备就绪，随新剧情自动更新。';
+    const guideText = s.syncing
+      ? '正在同步当前存档状态，已有记忆已受保护…'
+      : (primary.guide || ov.health?.copy || s.status || '记忆已准备就绪，随新剧情自动更新。');
+    const latestStage = [...(s.summaries?.stage || []), ...(s.summaries?.epic || [])]
+      .filter(r => r && r.valid !== false)
+      .sort((a, b) => Number(b.sourceEnd ?? 0) - Number(a.sourceEnd ?? 0))[0] || null;
+    const latestStory = (s.summaries?.story || [])
+      .filter(r => r && r.valid !== false)
+      .sort((a, b) => Number(b.sourceEnd ?? 0) - Number(a.sourceEnd ?? 0))[0] || null;
+    const latestTime = latestStory ? parseSummaryReadableMeta(latestStory).time : '';
+    const sceneNowHtml = renderSceneSlateHTML(s.facts || {}, {
+      volumeTitle: latestStage ? parseSummaryReadableMeta(latestStage).cleanTitle : '',
+      volumeHash: latestStage?.hash || '',
+      storyTime: latestTime,
+    });
 
     return `<div class="story-stage">
       ${renderCarryCapsuleBanner(s, { onboarding: false })}
@@ -364,12 +502,12 @@ export function storyApp(ctx) {
         </div>
         <div class="story-hero-head">
           <strong>${esc(s.syncing ? '正在同步当前存档状态…' : (ov.health?.title || '剧情记忆运行中'))}</strong>
-          <button type="button" class="story-pill accent" data-action="open-settings" title="切换模式或调整设置" ${s.syncing ? 'disabled' : ''}>${esc(modeLabel)}</button>
+          <button type="button" class="story-pill accent story-pill-btn" data-action="open-settings" title="切换模式或调整设置" ${s.syncing ? 'disabled' : ''}>${esc(modeLabel)}</button>
         </div>
         <div class="story-metrics">
           <div class="story-metric"><span class="story-metric-ico">${icon('layers')}</span><b>${covered}/${total}</b><small>已覆盖楼层</small></div>
-          <div class="story-metric"><span class="story-metric-ico">${icon('wave')}</span><b>${(ov.totalTokens || 0).toLocaleString()}</b><small>预计注入 token</small></div>
-          <div class="story-metric"><span class="story-metric-ico">${icon('book')}</span><b>${(s.facts?.cards || []).filter(c => c.status === 'active').length}</b><small>活跃事实卡</small></div>
+          <div class="story-metric"><span class="story-metric-ico">${icon('wave')}</span><b>${(ov.totalTokens || 0).toLocaleString()}</b><small>预计 token</small></div>
+          <div class="story-metric"><span class="story-metric-ico">${icon('book')}</span><b>${(s.facts?.cards || []).filter(c => c.status === 'active').length}</b><small>活跃档案</small></div>
         </div>
         <div class="story-film-wrap">
           <div class="story-progress story-film-track" aria-label="楼层摘要覆盖率"><i style="width:${pct}%"></i></div>
@@ -381,6 +519,7 @@ export function storyApp(ctx) {
         </div>
       </div>
 
+      ${sceneNowHtml}
       ${renderStageAutomationCard(s)}
 
       ${(() => {
@@ -390,7 +529,7 @@ export function storyApp(ctx) {
           : mb?.trimmed
             ? `<span class="story-pill" title="已按总预算 ${Number(mb.limit || 0).toLocaleString()} 字省略更早记忆">已按预算精简</span>`
             : '';
-        return groupTitle('本轮注入内容', `<span class="story-group-pills">
+        return groupTitle('预计下轮注入内容', `<span class="story-group-pills">
           ${budgetPill}
           <button type="button" class="story-pill story-pill-btn ${s.archive?.sendTrimSkipCovered ? 'accent' : ''}" data-action="open-archive" title="管理发送精简与楼层收纳">${s.archive?.sendTrimSkipCovered ? '精简已开' : '精简未开'}${s.archive?.hiddenCount ? ` · 藏${s.archive.hiddenCount}楼` : ''}</button>
           <span class="story-pill ${s.settings?.injection?.enabled ? 'accent' : ''}">${s.settings?.injection?.enabled ? '注入已开' : '注入已关'}</span>
@@ -409,6 +548,10 @@ export function storyApp(ctx) {
             <p class="story-section-preview">${esc(sec.preview || sec.text.slice(0, 96).replace(/\s+/g, ' '))}</p>
           </button>`;
         }).join('') : '<div class="setting-row"><span class="switch-label">当前还没有可注入的记忆内容</span></div>'}
+        <div class="story-overview-links">
+          <button type="button" class="text-button" data-action="tab" data-value="vector">去「记忆」页查看回忆与四层透视 ›</button>
+          <button type="button" class="text-button" data-action="open-inspector">提示词检查器 ›</button>
+        </div>
       </div>
     </div>`;
   }
@@ -435,7 +578,9 @@ export function storyApp(ctx) {
     const filtered = allRows.filter(row => {
       if (!matchLevel(row)) return false;
       if (!needle) return true;
-      return `${row.title} ${row.plain} ${row.range} ${row.kindLabel} L${row.level ?? 0}`.toLowerCase().includes(needle);
+      const meta = parseSummaryReadableMeta(row);
+      const peopleText = meta.participants.map(p => p.name).join(' ');
+      return `${meta.cleanTitle} ${meta.cleanBody} ${meta.time} ${meta.location} ${peopleText} ${row.title} ${row.plain} ${row.range} ${row.kindLabel} L${row.level ?? 0}`.toLowerCase().includes(needle);
     });
     const orderSign = summaryOrder === 'asc' ? 1 : -1;
     const sorted = [...filtered].sort((a, b) => {
@@ -448,7 +593,125 @@ export function storyApp(ctx) {
     return { allRows, counts, sorted };
   }
 
-  /** Renders arbitrary-depth Summary Tree (L0 摘要 → L1 阶段 → L2 多次 → L3 长期总览 → L4+ 再总结…). */
+  function renderReadableSceneRowHTML(row, { compact = false, showActiveBadge = false } = {}) {
+    const meta = parseSummaryReadableMeta(row);
+    const lvl = Math.max(0, Number(row.level ?? 0));
+    const lvlTier = Math.min(4, lvl);
+    const lvlMeta = getSummaryLevelMeta(lvl);
+    const presentNames = meta.participants.filter(p => !p.role || p.role === 'present').slice(0, 4);
+    return `<button type="button" class="${compact ? 'story-chapter-scene' : 'story-card story-reel-card'}" data-reel-kind="${esc(row.kind)}" data-level="${lvlTier}" data-action="open-summary" data-hash="${esc(row.hash)}">
+      <span class="story-card-head">
+        ${row.range ? `<span class="story-frame-code">${esc(row.range)}</span>` : `<span class="story-lvl-badge" data-level="${lvlTier}">${esc(lvlMeta.badge)}</span>`}
+        ${meta.time ? `<span class="story-meta-chip">${esc(meta.time)}</span>` : ''}
+        ${meta.location ? `<span class="story-meta-chip is-loc">${icon('pin')}<span>${esc(meta.location)}</span></span>` : ''}
+        ${row.externalImport ? '<span class="story-pill accent">外部导入</span>' : ''}
+        ${row.valid === false ? '<span class="story-pill warn">已失效</span>' : (showActiveBadge && isActiveSummary(row) ? '<span class="story-pill accent">当前活跃</span>' : '')}
+      </span>
+      <span class="story-chapter-scene-title">${esc(meta.cleanTitle)}</span>
+      <p class="story-card-body">${esc(meta.excerpt || '（空内容）')}</p>
+      ${presentNames.length ? `<span class="story-chapter-tags">${presentNames.map(p => `<span class="story-meta-chip">${esc(p.name)}</span>`).join('')}</span>` : ''}
+    </button>`;
+  }
+
+  /** Renders Storybook Chapters view (default): Volumes/Stages as chapter covers with nested clean scenes + standalone active scenes. */
+  function renderSummaryChaptersHTML(s, filteredRows) {
+    const tree = buildSummaryTree(s.summaries || {}, { order: summaryOrder });
+    const needle = summaryQuery.trim().toLowerCase();
+    const keepHashes = new Set(filteredRows.map(r => r.hash));
+    const prune = nodes => nodes.map(node => {
+      const children = prune(node.children || []);
+      const selfKeep = keepHashes.has(node.row.hash);
+      if (!selfKeep && !children.length) return null;
+      return { ...node, children, matchedSelf: selfKeep };
+    }).filter(Boolean);
+    const visibleRoots = prune(tree.roots);
+    if (!visibleRoots.length) {
+      return empty('还没有匹配的剧情记录', needle ? '换个关键词试试，或清空搜索查看全部。' : '点「整理 → 扫描正文」读取已有标签，或用「补写旧聊天」批量补齐。', 'book');
+    }
+
+    const collectLeafScenes = node => {
+      const out = [];
+      for (const ch of node.children || []) {
+        if (ch.level === 0 || !ch.children?.length) out.push(ch.row);
+        else out.push(...collectLeafScenes(ch));
+      }
+      return out;
+    };
+
+    const blocks = [];
+    const standalone = [];
+
+    for (const root of visibleRoots) {
+      if (root.level >= 1) {
+        const row = root.row;
+        const meta = parseSummaryReadableMeta(row);
+        const lvlTier = Math.min(4, root.level);
+        const lvlMeta = root.meta || getSummaryLevelMeta(root.level);
+        const scenes = collectLeafScenes(root);
+        const isExpanded = Boolean(needle) || expandedVolumes.has(row.hash);
+        const cap = 6;
+        const visibleScenes = isExpanded ? scenes : scenes.slice(0, cap);
+        const hiddenCount = Math.max(0, scenes.length - visibleScenes.length);
+        blocks.push(`<article class="story-chapter-book" data-level="${lvlTier}" data-volume-hash="${esc(row.hash)}">
+          <button type="button" class="story-chapter-cover" data-action="open-summary" data-hash="${esc(row.hash)}">
+            <span class="story-chapter-kicker">
+              <span class="story-lvl-badge" data-level="${lvlTier}">${esc(row.kindLabel || lvlMeta.label)}</span>
+              ${row.range ? `<span class="story-frame-code">${esc(row.range)}</span>` : ''}
+              ${scenes.length ? `<span class="story-pill">${scenes.length} 幕</span>` : ''}
+            </span>
+            <strong class="story-chapter-title">${esc(meta.cleanTitle)}</strong>
+            <p class="story-chapter-blurb">${esc(meta.excerpt || '（空内容）')}</p>
+          </button>
+          ${visibleScenes.length ? `<div class="story-chapter-scenes">
+            ${visibleScenes.map(sc => renderReadableSceneRowHTML(sc, { compact: true })).join('')}
+            ${hiddenCount > 0 ? `<button type="button" class="story-chapter-more" data-action="expand-volume" data-hash="${esc(row.hash)}">展开本卷其余 ${hiddenCount} 幕</button>` : ''}
+          </div>` : ''}
+        </article>`);
+      } else {
+        standalone.push(root.row);
+      }
+    }
+
+    const standaloneHtml = standalone.length
+      ? `<div class="story-list story-reel-list">
+          ${blocks.length ? '<div class="story-chapter-section-label">近期场次与独立记录</div>' : ''}
+          ${standalone.map(row => renderReadableSceneRowHTML(row, { compact: false, showActiveBadge: false })).join('')}
+        </div>`
+      : '';
+
+    const orderedHtml = summaryOrder === 'desc'
+      ? `${standaloneHtml}${blocks.length ? `<div class="story-list story-chapter-stack">${blocks.join('')}</div>` : ''}`
+      : `${blocks.length ? `<div class="story-list story-chapter-stack">${blocks.join('')}</div>` : ''}${standaloneHtml}`;
+
+    return `<div class="story-chapters-wrap" data-story-summary-chapters>${orderedHtml}</div>`;
+  }
+
+  /** Renders Vertical Story Timeline view. */
+  function renderSummaryTimelineHTML(s, sortedRows) {
+    if (!sortedRows.length) {
+      return empty('还没有匹配的剧情记录', summaryQuery ? '换个关键词试试，或切回「全部」查看。' : '点「整理 → 扫描正文」读取已有标签，或用「补写旧聊天」批量补齐。', 'book');
+    }
+    return `<div class="story-timeline" data-story-summary-timeline>
+      ${sortedRows.map(row => {
+        const meta = parseSummaryReadableMeta(row);
+        const lvl = Math.max(0, Number(row.level ?? 0));
+        const lvlTier = Math.min(4, lvl);
+        const lvlMeta = getSummaryLevelMeta(lvl);
+        return `<button type="button" class="story-card story-tl-item${lvl >= 1 ? ' is-milestone' : ''}" data-level="${lvlTier}" data-action="open-summary" data-hash="${esc(row.hash)}">
+          <span class="story-card-head">
+            <span class="story-lvl-badge" data-level="${lvlTier}">${esc(row.kindLabel || lvlMeta.label)}</span>
+            ${row.range ? `<span class="story-frame-code">${esc(row.range)}</span>` : ''}
+            ${meta.time ? `<span class="story-meta-chip">${esc(meta.time)}</span>` : ''}
+            ${meta.location ? `<span class="story-meta-chip is-loc">${icon('pin')}<span>${esc(meta.location)}</span></span>` : ''}
+          </span>
+          <span class="story-chapter-scene-title">${esc(meta.cleanTitle)}</span>
+          <p class="story-card-body">${esc(meta.excerpt || '（空内容）')}</p>
+        </button>`;
+      }).join('')}
+    </div>`;
+  }
+
+  /** Renders arbitrary-depth Summary Tree (L0 → L1 → L2 → L3 → L4+…), collapsed by default. */
   function renderSummaryTreeHTML(s, filteredRows) {
     const tree = buildSummaryTree(s.summaries || {}, { order: summaryOrder });
     const needle = summaryQuery.trim().toLowerCase();
@@ -461,30 +724,33 @@ export function storyApp(ctx) {
     }).filter(Boolean);
     const visibleRoots = prune(tree.roots);
     if (!visibleRoots.length) {
-      return empty('还没有匹配的摘要', needle ? '换个关键词试试，或切回「全部」查看。' : '点「扫描正文」读取已有标签，或用「补写旧聊天」批量补齐。', 'book');
+      return empty('还没有匹配的摘要', needle ? '换个关键词试试，或切回「全部」查看。' : '点「整理 → 扫描正文」读取已有标签，或用「补写旧聊天」批量补齐。', 'book');
     }
 
     const renderNode = node => {
       const row = node.row;
+      const meta = parseSummaryReadableMeta(row);
       const lvl = Math.max(0, Number(node.level || 0));
       const lvlTier = Math.min(4, lvl);
       const depthTier = Math.min(4, node.depth);
-      const meta = node.meta || getSummaryLevelMeta(lvl);
+      const lvlMeta = node.meta || getSummaryLevelMeta(lvl);
       const childCount = node.children.length;
       const hasChildren = childCount > 0;
-      const openByDefault = needle ? true : (node.depth === 0 && lvl >= 1);
+      // Default collapsed so long archives stay compact and scannable; auto-expand only when searching.
+      const openByDefault = Boolean(needle);
       const countBadge = hasChildren
         ? `<span class="story-pill">${childCount} 段下级${node.descendantCount > childCount ? ` · 共${node.descendantCount}` : ''}</span>`
-        : (row.externalImport ? '<span class="story-pill accent">外部导入</span>' : (node.depth === 0 && isActiveSummary(row) ? '<span class="story-pill accent">当前活跃</span>' : ''));
+        : (row.valid === false ? '<span class="story-pill warn">已失效</span>' : (row.externalImport ? '<span class="story-pill accent">外部导入</span>' : ''));
       const cardBtn = `<button type="button" class="story-sum-btn" data-action="open-summary" data-hash="${esc(row.hash)}">
         <span class="story-sum-head">
-          <span class="story-lvl-badge" data-level="${lvlTier}">${esc(meta.badge)} · ${esc(row.kindLabel || meta.label)}</span>
-          <strong class="story-sum-title">${esc(row.title)}</strong>
+          <span class="story-lvl-badge" data-level="${lvlTier}">${esc(lvlMeta.badge)} · ${esc(row.kindLabel || lvlMeta.label)}</span>
+          <strong class="story-sum-title">${esc(meta.cleanTitle)}</strong>
           ${countBadge}
         </span>
-        <span class="story-sum-excerpt">${esc(row.plain || '（空内容）')}</span>
+        <span class="story-sum-excerpt">${esc(meta.excerpt || '（空内容）')}</span>
         <span class="story-sum-meta">
           ${row.range ? `<span class="story-frame-code">${esc(row.range)}</span>` : ''}
+          ${meta.time ? `<span>${esc(meta.time)}</span>` : ''}
           ${row.updatedAt || row.createdAt ? `<span>${esc(formatTime(row.updatedAt || row.createdAt))}</span>` : ''}
         </span>
       </button>`;
@@ -510,30 +776,13 @@ export function storyApp(ctx) {
   /** The list of summaries (or what to do when none match): the only part of the page a search redraws. */
   function summaryListHTML(s) {
     const { sorted } = summaryRows(s);
+    if (summaryViewMode === 'chapters' && summaryFilter === 'all') {
+      return renderSummaryChaptersHTML(s, sorted);
+    }
     if (summaryViewMode === 'tree' && summaryFilter === 'all') {
       return renderSummaryTreeHTML(s, sorted);
     }
-    return sorted.length ? `<div class="story-list story-reel-list">
-        ${sorted.map(row => {
-          const lvl = Math.max(0, Number(row.level ?? 0));
-          const lvlTier = Math.min(4, lvl);
-          const meta = getSummaryLevelMeta(lvl);
-          return `<button type="button" class="story-card story-reel-card" data-reel-kind="${esc(row.kind)}" data-level="${lvlTier}" data-action="open-summary" data-hash="${esc(row.hash)}">
-            <span class="story-card-head">
-              <span class="story-lvl-badge" data-level="${lvlTier}">${esc(meta.badge)} · ${esc(row.kindLabel || meta.label)}</span>
-              <span class="story-card-title">${esc(row.title)}</span>
-              ${row.externalImport ? '<span class="story-pill accent">外部导入</span>' : ''}
-              ${row.covered ? '<span class="story-pill">已并入上级</span>' : ''}
-            </span>
-            <p class="story-card-body">${esc(row.plain || '（空内容）')}</p>
-            <span class="story-card-meta">
-              ${row.range ? `<span class="story-frame-code">${esc(row.range)}</span>` : ''}
-              ${row.childHashes?.length ? `<span>汇总 ${row.childHashes.length} 段</span>` : ''}
-              ${row.updatedAt || row.createdAt ? `<span>${esc(formatTime(row.updatedAt || row.createdAt))}</span>` : ''}
-            </span>
-          </button>`;
-        }).join('')}
-      </div>` : empty('还没有匹配的摘要', summaryQuery ? '换个关键词试试，或切回「全部」查看。' : '点「扫描正文」读取已有标签，或用「补写旧聊天」批量补齐。', 'book');
+    return renderSummaryTimelineHTML(s, sorted);
   }
 
   function renderSummaryTab(s) {
@@ -552,17 +801,18 @@ export function storyApp(ctx) {
       </div>
     </div>` : '';
 
-    const { counts } = summaryRows(s);
+    const { allRows, counts } = summaryRows(s);
     const treeMeta = buildSummaryTree(s.summaries || {}, { order: summaryOrder });
     const isDesc = summaryOrder === 'desc';
-    const isTree = summaryViewMode === 'tree';
     const list = summaryListHTML(s);
     lastResults.summary = list;
 
-    const ladderHtml = treeMeta.levels.length ? `<div class="story-ladder" aria-label="摘要树层级结构">
+    const toolNoticeCount = drafts.length + (queue.failedCount || 0) + (s.overview?.missingFloors > 0 ? 1 : 0);
+    const showQuickJump = allRows.length >= 6 || treeMeta.levels.length >= 2;
+    const ladderHtml = summaryViewMode === 'tree' && treeMeta.levels.length ? `<div class="story-ladder" aria-label="摘要树层级结构">
       <div class="story-ladder-head">
         <span class="story-ladder-kicker">${icon('branch')}<span>摘要压缩树 · 最高 ${esc(getSummaryLevelMeta(treeMeta.maxLevel).badge)}</span></span>
-        <span class="story-ladder-hint">可逐级向上再总结</span>
+        <span class="story-ladder-hint">默认折叠 · 点节点展开</span>
       </div>
       <div class="story-ladder-chain">
         ${treeMeta.levels.map((lv, idx) => `${idx > 0 ? '<span class="story-ladder-arrow" aria-hidden="true">›</span>' : ''}<button type="button" class="story-ladder-node" data-level="${Math.min(4, lv.level)}" data-action="summary-filter" data-value="${summaryFilter === `L${lv.level}` ? 'all' : `L${lv.level}`}" aria-pressed="${summaryFilter === `L${lv.level}`}">
@@ -571,26 +821,32 @@ export function storyApp(ctx) {
       </div>
     </div>` : '';
 
+    const levelFilterHtml = summaryViewMode !== 'chapters' ? `<div class="story-filters" role="group" aria-label="摘要层级筛选">
+      ${SUMMARY_LEVELS.map(([id, label]) => `<button type="button" class="story-filter" data-action="summary-filter" data-value="${id}" aria-pressed="${summaryFilter === id}">${esc(label)} ${counts[id] || 0}</button>`).join('')}
+    </div>` : '';
+
     return `<div class="story-stage">
       ${banner}
-      ${ladderHtml}
-      <div class="story-action-bar">
-        <button type="button" class="secondary" data-action="scan" ${s.busy ? 'disabled' : ''}>${icon('refresh')}<span>扫描正文</span></button>
-        <button type="button" class="secondary" data-action="gen-stage" ${s.busy ? 'disabled' : ''}>${icon('layers')}<span>生成阶段总结</span></button>
-        <button type="button" class="secondary" data-action="gen-epic" ${s.busy ? 'disabled' : ''}>${icon('book')}<span>生成多次/再总结</span></button>
-        <button type="button" class="secondary" data-action="open-backfill" ${s.busy ? 'disabled' : ''}>${icon('wand')}<span>补写旧聊天</span></button>
-      </div>
-
-      <div class="story-filters" role="group" aria-label="摘要层级筛选">
-        ${SUMMARY_LEVELS.map(([id, label]) => `<button type="button" class="story-filter" data-action="summary-filter" data-value="${id}" aria-pressed="${summaryFilter === id}">${esc(label)} ${counts[id] || 0}</button>`).join('')}
-      </div>
 
       <div class="story-search-row">
-        <input type="search" class="search" data-field="summary-search" aria-label="搜索摘要" placeholder="按标题、楼层、层级或关键词筛选…" value="${esc(summaryQuery)}">
-        <button type="button" class="secondary story-sort-btn" data-action="summary-view-toggle" aria-pressed="${isTree}" title="切换摘要树与平铺列表">${icon(isTree ? 'branch' : 'grid')}<span>${isTree ? '摘要树' : '平铺'}</span></button>
-        <button type="button" class="secondary story-sort-btn" data-action="summary-sort" aria-pressed="${isDesc}" aria-label="切换摘要排序：当前${isDesc ? '最新在前' : '最早在前'}" title="切换最新在前 / 最早在前">${icon(isDesc ? 'down' : 'up')}<span>${isDesc ? '最新' : '最早'}</span></button>
-        ${s.canUndoSummary ? btn('undo-summary', '撤回', 'secondary') : ''}
+        <input type="search" class="search" data-field="summary-search" aria-label="搜索剧情总结：支持章节标题、人物、地点、正文与楼层" placeholder="搜章节、人物或地点" value="${esc(summaryQuery)}">
+        <button type="button" class="secondary story-tool-btn" data-action="summary-tools" ${s.busy ? 'disabled' : ''}>${icon('wand')}<span>整理</span>${toolNoticeCount > 0 ? `<span class="story-tab-badge">${toolNoticeCount}</span>` : ''}</button>
       </div>
+
+      <div class="story-view-toolbar">
+        <div class="story-mini-seg" role="group" aria-label="总结阅读方式">
+          <button type="button" data-action="summary-view" data-value="chapters" aria-pressed="${summaryViewMode === 'chapters'}">章节读本</button>
+          <button type="button" data-action="summary-view" data-value="timeline" aria-pressed="${summaryViewMode === 'timeline'}">时间线</button>
+          <button type="button" data-action="summary-view" data-value="tree" aria-pressed="${summaryViewMode === 'tree'}">摘要树</button>
+        </div>
+        <div class="story-view-toolbar-acts">
+          ${showQuickJump ? `<button type="button" class="secondary story-sort-btn" data-action="summary-jump" title="长篇快跳：直达卷章或楼层">${icon('compass')}<span>快跳</span></button>` : ''}
+          <button type="button" class="secondary story-sort-btn" data-action="summary-sort" aria-pressed="${isDesc}" aria-label="切换摘要排序：当前${isDesc ? '最新在前' : '最早在前'}" title="切换最新在前 / 最早在前">${icon(isDesc ? 'down' : 'up')}<span>${isDesc ? '最新' : '最早'}</span></button>
+        </div>
+      </div>
+
+      ${ladderHtml}
+      ${levelFilterHtml}
 
       <div class="story-results" data-story-results="summary">${list}</div>
     </div>`;
@@ -620,7 +876,7 @@ export function storyApp(ctx) {
               <span class="story-place-title-row">
                 <strong>${esc(card.name)}</strong>
                 ${childCount ? `<span class="story-pill">${childCount} 处下级</span>` : ''}
-                ${card.pinned ? '<span class="story-pill solid">置顶</span>' : card.injected ? '<span class="story-pill accent">本轮注入</span>' : ''}
+                ${card.pinned ? '<span class="story-pill solid">置顶</span>' : (snap?.settings?.injection?.enabled ? (card.sentInjected ? '<span class="story-pill accent">上轮已发</span>' : (card.plannedInjected ? '<span class="story-pill accent">预计带入</span>' : '')) : '')}
                 ${card.status === 'retired' ? '<span class="story-pill">已结束</span>' : ''}
               </span>
               ${desc ? `<small>${esc(desc)}</small>` : ''}
@@ -674,14 +930,29 @@ export function storyApp(ctx) {
   };
   const splitMilestones = raw => String(raw || '').split(/[；;]+/).map(s => s.trim()).filter(Boolean);
 
-  /** Renders a fact card with a distinct visual archetype per kind so users tell kinds apart at a glance. */
-  function renderFactCardHTML(card, placeCards) {
+  /** Renders a fact card with a distinct visual archetype per kind + grounded story-depth footer. */
+  function renderFactCardHTML(card, placeCards, snapCtx = null) {
     const f = card.fields || {};
     const confPill = confPillHTML(card.confidence, { showFact: false });
-    const statusPills = `${card.pinned ? '<span class="story-pill solid">置顶</span>' : card.injected ? '<span class="story-pill accent">已注入</span>' : ''}${confPill}${card.status === 'retired' ? '<span class="story-pill">已结束</span>' : ''}`;
-    const footerMeta = (card.aliases?.length || card.userFields?.length) ? `<span class="story-card-meta">
-      ${card.aliases?.length ? `<span>别名：${esc(card.aliases.slice(0, 3).join(' / '))}</span>` : ''}
-      ${card.userFields?.length ? `<span>已锁定 ${card.userFields.length} 项</span>` : ''}
+    const injOn = (snapCtx || snap)?.settings?.injection?.enabled !== false;
+    const injBadge = !injOn
+      ? ''
+      : (card.sentInjected
+        ? '<span class="story-pill accent">上轮已发</span>'
+        : (card.plannedInjected ? '<span class="story-pill accent">预计带入</span>' : ''));
+    const statusPills = `${card.pinned ? '<span class="story-pill solid">置顶</span>' : injBadge}${confPill}${card.status === 'retired' ? '<span class="story-pill">已结束</span>' : ''}`;
+    const teaser = buildCardStoryTeaser(card, {
+      allCards: snapCtx?.facts?.cards || placeCards || [],
+      summaries: snapCtx?.summaries || {},
+      epistemicByPerson: snapCtx?.facts?.epistemicByPerson || null,
+    });
+    const footerParts = [];
+    if (teaser.summary) footerParts.push(teaser.summary);
+    if (card.aliases?.length) footerParts.push(`别名：${card.aliases.slice(0, 2).join(' / ')}`);
+    if (card.userFields?.length) footerParts.push(`锁定 ${card.userFields.length} 项`);
+    const footerMeta = footerParts.length ? `<span class="story-dossier-foot">
+      <span>${esc(footerParts.join(' · '))}</span>
+      <span class="story-dossier-foot-act">${esc(teaser.action)} ›</span>
     </span>` : '';
 
     if (card.kind === 'person') {
@@ -836,17 +1107,17 @@ export function storyApp(ctx) {
       return renderPlaceTreeHTML(placeCards, filtered);
     }
     return filtered.length ? `<div class="story-list">
-        ${filtered.map(card => renderFactCardHTML(card, placeCards)).join('')}
-      </div>` : empty('还没有事实卡片', '点「整理事实」从已有摘要里自动提炼，或点「新建卡片」手动添加人物、地点、线索与便签。', 'person');
+        ${filtered.map(card => renderFactCardHTML(card, placeCards, s)).join('')}
+      </div>` : empty('还没有档案卡片', '点右上「维护 → 整理剧情档案」从已有摘要里自动提炼，或点「手动新建档案卡」补充人物、地点、物品与线索。', 'person');
   }
 
-  /** Renders the upgraded Live Scene Monitor Slate at the top of the Facts tab. */
-  function renderSceneSlateHTML(f) {
+  /** Renders the upgraded Live Scene / Story-Now Monitor Slate (shown on Overview). */
+  function renderSceneSlateHTML(f, { volumeTitle = '', volumeHash = '', storyTime = '' } = {}) {
     const cards = f.cards || [];
     const sceneLoc = f.sceneFrame?.locationPath || f.sceneFrame?.location || '';
     const presentNames = Array.isArray(f.sceneFrame?.presentNames) ? f.sceneFrame.presentNames.filter(Boolean) : [];
     const mainline = String(f.reflection?.mainline || '').trim();
-    if (!sceneLoc && !presentNames.length && !mainline) return '';
+    if (!sceneLoc && !presentNames.length && !mainline && !volumeTitle) return '';
 
     const findCardByName = (kind, rawName) => {
       const target = String(rawName || '').trim().toLowerCase();
@@ -859,6 +1130,13 @@ export function storyApp(ctx) {
 
     const locSegments = sceneLoc ? sceneLoc.split(/\s*[›→>\/]\s*/).map(s => s.trim()).filter(Boolean) : [];
     const matchedPlace = locSegments.length ? findCardByName('place', locSegments.at(-1)) : null;
+
+    const volumeRow = (volumeTitle || storyTime) ? `<div class="story-scene-vol">
+      ${volumeTitle ? (volumeHash
+        ? `<button type="button" class="story-scene-vol-btn" data-action="open-summary" data-hash="${esc(volumeHash)}">${icon('layers')}<span>${esc(volumeTitle)}</span></button>`
+        : `<span class="story-scene-vol-text">${icon('layers')}<span>${esc(volumeTitle)}</span></span>`) : '<span></span>'}
+      ${storyTime ? `<span class="story-pill">${esc(storyTime)}</span>` : ''}
+    </div>` : '';
 
     const locRow = locSegments.length ? `<div class="story-scene-row">
       <span class="story-scene-ico is-place" aria-hidden="true">${icon('pin')}</span>
@@ -889,11 +1167,12 @@ export function storyApp(ctx) {
       <p>${esc(mainline)}</p>
     </div>` : '';
 
-    return `<section class="story-scene-slate" aria-label="当前场景监视卡">
+    return `<section class="story-scene-slate" aria-label="故事近况">
       <div class="story-scene-slate-head">
-        <span class="story-scene-kicker"><i class="story-rec-dot" aria-hidden="true"></i>LIVE SCENE · 当前场次</span>
+        <span class="story-scene-kicker"><i class="story-rec-dot" aria-hidden="true"></i>LIVE SCENE · 故事近况</span>
         ${presentNames.length ? `<span class="story-pill accent">${presentNames.length} 人在场</span>` : ''}
       </div>
+      ${volumeRow}
       ${locRow}
       ${castRow}
       ${plotRow}
@@ -904,45 +1183,31 @@ export function storyApp(ctx) {
     const f = s.facts || {};
     const conflicts = f.conflicts || [];
     const banner = conflicts.length ? `<div class="story-banner">
-      <div class="story-banner-head"><strong>${icon('alert')}<span>有 ${conflicts.length} 条事实冲突待你裁决</span></strong></div>
+      <div class="story-banner-head"><strong>${icon('alert')}<span>有 ${conflicts.length} 条档案冲突待你裁决</span></strong></div>
       <p>新剧情与之前记录的说法不一致，插件没有擅自覆盖。点这里决定采用新剧情还是保留现状。</p>
       <div class="story-banner-acts">${btn('open-conflicts', `处理冲突（${conflicts.length}）`, 'primary')}</div>
     </div>` : '';
-
-    const sceneStrip = renderSceneSlateHTML(f);
 
     const cards = f.cards || [];
     const kinds = [{ id: 'all', label: '全部' }, ...(f.kinds || [])];
     const list = factsListHTML(s);
     lastResults.facts = list;
+    const maintBadgeCount = Number(f.pendingCount || 0) + conflicts.length;
 
     return `<div class="story-stage">
       ${banner}
-      ${sceneStrip}
-      <div class="story-action-bar">
-        <button type="button" class="primary" data-action="consolidate-facts" ${s.busy ? 'disabled' : ''}>${icon('wand')}<span>整理事实${f.pendingCount ? `（${f.pendingCount}）` : ''}</span></button>
-        <button type="button" class="secondary" data-action="new-fact">${icon('plus')}<span>新建卡片</span></button>
-        ${cards.length ? `<button type="button" class="secondary" data-action="deep-facts" ${s.busy ? 'disabled' : ''}>${icon('layers')}<span>深度对账</span></button>` : ''}
-        <button type="button" class="secondary" data-action="open-facts-history">${icon('undo')}<span>变化与撤回</span></button>
-      </div>
-      <div class="story-fact-status">
-        <span>${esc(f.recent ? (f.recent.deep ? '深度对账 · ' : '普通整理 · ') + f.recent.message : f.eligibility?.message || ('有 ' + (f.pendingCount || 0) + ' 条摘要可整理'))}</span>
-        <div class="story-draft-acts">
-          <button type="button" class="secondary" data-action="fact-check">整理详情</button>
-          <button type="button" class="secondary" data-action="open-drafts">任务与草稿</button>
-        </div>
+
+      <div class="story-search-row">
+        <input type="search" class="search" data-field="fact-search" aria-label="搜索故事档案：支持人物、关系、物品、地点、线索、别名与备注" placeholder="${factKind === 'place' ? '搜地点或层级路径' : '搜人物、地点或物品'}" value="${esc(factQuery)}">
+        ${factKind === 'place' ? `<button type="button" class="secondary story-sort-btn" data-action="place-view-toggle" aria-pressed="${placeViewMode === 'tree'}" title="切换层级树与平铺视图">${icon(placeViewMode === 'tree' ? 'branch' : 'grid')}<span>${placeViewMode === 'tree' ? '树状' : '平铺'}</span></button>` : ''}
+        <button type="button" class="secondary story-tool-btn" data-action="archive-tools" ${s.busy ? 'disabled' : ''}>${icon('sliders')}<span>维护</span>${maintBadgeCount > 0 ? `<span class="story-tab-badge">${maintBadgeCount}</span>` : ''}</button>
       </div>
 
-      <div class="story-filters" role="group" aria-label="事实分类筛选">
+      <div class="story-filters" role="group" aria-label="档案分类筛选">
         ${kinds.map(k => {
           const count = k.id === 'all' ? cards.length : cards.filter(c => c.kind === k.id).length;
           return `<button type="button" class="story-filter" data-kind="${esc(k.id)}" data-action="fact-kind" data-value="${esc(k.id)}" aria-pressed="${factKind === k.id}">${k.id !== 'all' ? icon(KIND_ICON[k.id] || 'book') : ''}<span>${esc(k.label)} ${count}</span></button>`;
         }).join('')}
-      </div>
-
-      <div class="story-search-row">
-        <input type="search" class="search" data-field="fact-search" aria-label="搜索事实卡片" placeholder="${factKind === 'place' ? '搜索大/中/小任意层级地点…' : '按名字、别名或内容筛选…'}" value="${esc(factQuery)}">
-        ${factKind === 'place' ? `<button type="button" class="secondary story-sort-btn" data-action="place-view-toggle" aria-pressed="${placeViewMode === 'tree'}" title="切换层级树与平铺视图">${icon(placeViewMode === 'tree' ? 'branch' : 'grid')}<span>${placeViewMode === 'tree' ? '层级树' : '平铺'}</span></button>` : ''}
       </div>
 
       <div class="story-results" data-story-results="facts">${list}</div>
@@ -954,9 +1219,11 @@ export function storyApp(ctx) {
     const sim = Number(hit?.similarity || 0);
     const lex = Number(hit?.lexicalScore || 0);
     const graph = Number(hit?.graphScore || 0);
+    const hier = Number(hit?.hierarchyScore || 0);
     if (sim > 0) bits.push(`<span class="story-score-chip">向量 ${sim.toFixed(2)}</span>`);
     if (lex > 0) bits.push(`<span class="story-score-chip">词法 ${lex.toFixed(2)}</span>`);
     if (graph > 0) bits.push(`<span class="story-score-chip is-graph" title="图谱分是本轮候选排序的加分">图谱 +${graph.toFixed(2)}</span>`);
+    if (hier > 0) bits.push(`<span class="story-score-chip is-graph" title="层级目录检索定位得分">${hit?.hierarchyExclusive ? '目录独有' : '目录'} ${hier.toFixed(2)}</span>`);
     return bits.length ? `<span class="story-score-chips">${bits.join('')}</span>` : '';
   }
 
@@ -968,7 +1235,170 @@ export function storyApp(ctx) {
     return `<span class="story-graph-path${detail ? ' is-detail' : ''}">${icon('branch')}<span><strong>${prefix}</strong>：${esc(pathText)}</span></span>`;
   }
 
-  const recallLabel = hit => hit.isFactMilestone ? '里程碑' : hit.recallTier === 'full' ? '正文'
+  function renderHierarchyPath(hit, { detail = false } = {}) {
+    const pathText = String(hit?.hierarchyPathText || '').trim();
+    if (!pathText) return '';
+    const reason = String(hit?.hierarchyReason || '').trim();
+    const floorTag = Number.isInteger(Number(hit?.messageId)) && Number(hit.messageId) >= 0 ? ` · 来源 #${hit.messageId}` : '';
+    const extra = detail && reason ? `（${reason}${floorTag}）` : (detail && floorTag ? `（${floorTag.slice(3)}）` : '');
+    return `<span class="story-graph-path${detail ? ' is-detail' : ''}">${icon('layers')}<span><strong>${hit?.hierarchyExclusive ? '目录独有定位' : '目录位置'}</strong>：${esc(pathText)}${esc(extra)}</span></span>`;
+  }
+
+  const HIERARCHY_MODE_LABELS = {
+    cached: '缓存复用',
+    incremental_append: '增量追加',
+    incremental_edit: '局部更新',
+    incremental_truncate: '回退裁剪',
+    incremental_meta: '摘要联动',
+    full_build: '首次构建',
+    safe_rebuild: '安全重建',
+  };
+
+  const HIERARCHY_FILTER_LABELS = {
+    summary_invalid: '摘要已失效',
+    summary_missing: '摘要缺失',
+    scene_all_out_of_scope_or_recent: '近窗或越界场景',
+    floor_in_recent_window: '近窗楼层',
+    stage_diversity_cap: '阶段多样上限',
+    weak_ungrounded_floor: '弱关联楼层',
+    empty_floor: '空楼层',
+  };
+
+  const TEMPORAL_INTENT_LABELS = {
+    current_state: '询问当前状态',
+    origin_state: '追溯初始状态',
+    intermediate_state: '中间状态变化',
+    historical_time: '指定历史时段',
+    state_transition: '状态演进轨迹',
+    cause: '追溯变更起因',
+    comparison: '前后状态对比',
+    who_knows_what: '角色认知核查',
+    fact_correction: '真伪冲突核实',
+    normal_rp: '常规剧情衔接',
+    general: '常规剧情衔接',
+  };
+
+  function renderAdaptiveDiagnosticsBox(diag, timings) {
+    if (!diag?.enabled && !timings) return '';
+    const rows = [];
+    if (diag?.enabled) {
+      const intentLabel = TEMPORAL_INTENT_LABELS[diag.intent] || diag.intent || '常规剧情衔接';
+      const needTag = `${diag.needLabel || diag.needLevel || '未知'}（${Math.round(Number(diag.needScore || 0) * 100)}%）`;
+      rows.push(`<div><strong>自适应调度</strong>：${esc(intentLabel)} · ${esc(needTag)}${diag.shouldRecall === false ? ' · 本轮 0 额外历史' : ''}</div>`);
+      if (diag.primaryClues?.length || diag.weakClues?.length) {
+        const clueParts = [];
+        if (diag.primaryClues?.length) clueParts.push(`主线索 ${diag.primaryClues.slice(0, 5).join('、')}`);
+        if (diag.weakClues?.length) clueParts.push(`弱线索 ${diag.weakClues.slice(0, 3).join('、')}`);
+        rows.push(`<div><strong>查询线索</strong>：${esc(clueParts.join(' · '))}</div>`);
+      }
+      const ti = diag.topicInheritance;
+      if (ti && (ti.inherited || ti.topicSwitched || ti.earlierUserDetached)) {
+        const tiParts = [];
+        if (ti.inherited) tiParts.push(`继承上文「${ti.triggerPhrase || '衔接'}」→ ${ti.inheritedEntities?.length ? ti.inheritedEntities.join('、') : '近期话题'}`);
+        if (ti.topicSwitched) tiParts.push(`检测到话题切换（${ti.topicSwitchReason || '新主题'}），已隔离旧上下文`);
+        if (ti.earlierUserDetached) tiParts.push('已剥离无关前序用户消息');
+        rows.push(`<div><strong>多轮话题</strong>：${esc(tiParts.join('；'))}</div>`);
+      }
+      if (diag.falsePremise?.detected) {
+        rows.push(`<div><strong>前提核验</strong>：${esc(diag.falsePremise.reason || '检测到无依据查询前提')}（降权 ${Number(diag.falsePremise.downgradedCount || 0)} 条）</div>`);
+      }
+      if (diag.turnDedupe?.dedupedCount || diag.turnDedupe?.bypassedCount) {
+        rows.push(`<div><strong>连续去重</strong>：降权重复 ${Number(diag.turnDedupe.dedupedCount || 0)} 条 · 触发重召回 ${Number(diag.turnDedupe.bypassedCount || 0)} 条</div>`);
+      }
+      if (diag.budget) {
+        const b = diag.budget;
+        const hardCap = Number(b.hardLimits?.capChars || 0);
+        const actualChars = Number(diag.actualInjectedChars || 0);
+        rows.push(`<div><strong>动态预算</strong>：实注 ${actualChars} 字 / 上限 ${hardCap ? `${hardCap} 字` : '不限'}（${esc(b.granularityMode || 'standard')} · 比例 ${Math.round(Number(b.budgetRatio ?? 1) * 100)}%${b.distinctClusters ? ` · 独立事件簇 ${b.distinctClusters}` : ''}）</div>`);
+      }
+      const cc = diag.channelContributions;
+      if (cc) {
+        const activeCh = [
+          cc.bm25 ? `BM25 ${cc.bm25}` : '',
+          cc.vector ? `向量 ${cc.vector}` : '',
+          cc.ppr ? `PPR ${cc.ppr}` : '',
+          cc.hierarchy ? `目录 ${cc.hierarchy}` : '',
+          cc.temporal ? `时序 ${cc.temporal}` : '',
+          cc.stateChain ? `状态链 ${cc.stateChain}` : '',
+          cc.sceneReadback ? `场景回读 ${cc.sceneReadback}` : '',
+        ].filter(Boolean);
+        if (activeCh.length) rows.push(`<div><strong>通道贡献</strong>：${esc(activeCh.join(' · '))}</div>`);
+      }
+      if (diag.droppedCandidates?.length) {
+        rows.push(`<details class="story-query-details"><summary>候选淘汰原因（${diag.droppedCandidates.length} 条）</summary><ol>${diag.droppedCandidates.slice(0, 6).map(d => `<li>${esc(d.title || (d.floor != null ? `楼层 #${d.floor}` : '候选'))}：${esc(d.reason || '未入选')}</li>`).join('')}</ol></details>`);
+      }
+    }
+    if (timings && Number(timings.totalMs) >= 0) {
+      const segs = [
+        ['作用域', timings.scopeValidityMs],
+        ['索引', timings.indexCheckMs],
+        ['词法', timings.bm25Ms],
+        ['图谱', timings.pprMs],
+        ['目录', timings.hierarchyMs],
+        ['时序', timings.temporalMs],
+        ['调度', timings.planAndSceneMs],
+      ].filter(([, ms]) => Number(ms) > 0).map(([k, ms]) => `${k} ${ms}ms`);
+      rows.push(`<div><strong>分段耗时</strong>：总计 ${Number(timings.totalMs || 0)} ms${segs.length ? `（${esc(segs.join(' / '))}）` : ''}</div>`);
+    }
+    return rows.join('');
+  }
+
+  function renderTemporalDiagnosticsBox(diag) {
+    if (!diag || !diag.enabled) return '';
+    const intentLabel = TEMPORAL_INTENT_LABELS[diag.primaryIntent] || diag.primaryIntent || '常规剧情衔接';
+    const notes = [];
+    if (diag.transitionChainCount) notes.push(`演进链 ${diag.transitionChainCount}`);
+    if (diag.resolvedConflictCount) notes.push(`已消解冲突 ${diag.resolvedConflictCount}`);
+    if (diag.suppressedRumorCount) notes.push(`压制反驳谣言 ${diag.suppressedRumorCount}`);
+    if (diag.openDisputeCount) notes.push(`保留争议 ${diag.openDisputeCount}`);
+    if (diag.perspectiveFilteredCount) notes.push(`视角过滤 ${diag.perspectiveFilteredCount}`);
+    if (diag.injectedTaggedCount) notes.push(`来源标注 ${diag.injectedTaggedCount}`);
+    const states = Array.isArray(diag.resolvedStates) ? diag.resolvedStates : [];
+    const stateSummary = states.length
+      ? states.slice(0, 3).map(st => `${st.entity}→${st.currentValue || '未决'}${Number.isInteger(st.currentFloor) ? `(#${st.currentFloor})` : ''}`).join('；')
+      : '';
+    return `<div><strong>时序与冲突消解</strong>：${esc(intentLabel)} · ${Number(diag.elapsedMs || 0)} ms${notes.length ? ` · ${esc(notes.join(' · '))}` : ''}</div>
+      ${stateSummary ? `<div><strong>当前演进状态</strong>：${esc(stateSummary)}</div>` : ''}`;
+  }
+
+  function renderHierarchyDiagnosticsBox(diag) {
+    if (!diag || !diag.enabled) return '';
+    const chapters = Array.isArray(diag.matchedChapters) ? diag.matchedChapters : [];
+    const scenes = Array.isArray(diag.matchedScenes) ? diag.matchedScenes : [];
+    const chSummary = chapters.length
+      ? chapters.slice(0, 3).map(c => `「${c.title}」`).join('、')
+      : '';
+    const scSummary = scenes.length
+      ? scenes.slice(0, 3).map(sc => sc.startFloor >= 0 ? `「${sc.title}」` : `独立「${sc.title}」`).join('、')
+      : '';
+    const injected = Number(diag.actualInjectedCount ?? diag.plannedInjectedCount ?? 0);
+    const exclusive = Number(diag.actualExclusiveInjectedCount ?? diag.plannedExclusiveInjectedCount ?? 0);
+    const modeLabel = HIERARCHY_MODE_LABELS[diag.buildMode] || diag.buildMode || '就绪';
+    const filterNotes = [];
+    if (diag.filteredOutCount > 0 && diag.filteredReasons && typeof diag.filteredReasons === 'object') {
+      const topReasons = Object.entries(diag.filteredReasons)
+        .filter(([, cnt]) => cnt > 0)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([k, cnt]) => `${HIERARCHY_FILTER_LABELS[k] || k} ${cnt}`);
+      if (topReasons.length) filterNotes.push(`过滤 ${diag.filteredOutCount}（${topReasons.join('、')}）`);
+    }
+    if (diag.droppedByLimitCount) filterNotes.push(`名额已满 ${diag.droppedByLimitCount} 组`);
+    if (diag.budgetDroppedHierarchyCount || diag.droppedByBudgetCount) {
+      filterNotes.push(`预算裁掉 ${Number(diag.budgetDroppedHierarchyCount || diag.droppedByBudgetCount)} 组`);
+    }
+    if (diag.skipReason && !scenes.length) {
+      filterNotes.push(diag.skipReason === 'no_grounded_topic' ? '本轮无明确主题线索' : '本轮未命中有效目录节点');
+    }
+    return `<div><strong>目录检索</strong>：${esc(modeLabel)} ${Number(diag.buildMs || 0)} ms · 检索 ${Number(diag.searchMs || 0)} ms · 命中 ${chapters.length} 篇章 / ${scenes.length} 场景 → 注入 ${injected} 组${exclusive ? `（目录独有贡献 ${exclusive} 组）` : ''}${filterNotes.length ? ` · ${esc(filterNotes.join('，'))}` : ''}</div>
+      ${chSummary ? `<div><strong>命中篇章</strong>：${esc(chSummary)}</div>` : ''}
+      ${scSummary ? `<div><strong>定位场景</strong>：${esc(scSummary)}</div>` : ''}`;
+  }
+
+  const recallLabel = hit => hit.isDerivedStateChain ? '状态链摘要'
+    : (hit.cardId || hit.recallTier === 'fact') ? '档案'
+    : hit.isFactMilestone ? '里程碑'
+    : hit.recallTier === 'full' ? '正文'
     : hit.recallTier === 'event' ? '阶段总结' : '摘要';
 
   function recallReport(report, hits, searching) {
@@ -978,26 +1408,46 @@ export function storyApp(ctx) {
     for (const hit of hits) counts.set(recallLabel(hit), (counts.get(recallLabel(hit)) || 0) + 1);
     const tiers = [...counts].map(([name, count]) => `${name} ${count}`).join(' · ');
     const queries = info.queries || [];
-    const fullWithSummary = hits.some(hit => hit.companionSummary);
+    const fullWithSummaryCount = hits.filter(hit => hit.companionSummary).length;
     const notes = [];
-    if (fullWithSummary) notes.push('已选正文的楼层不再重复带入摘要。点开卡片可对照同楼摘要。');
-    if (!searching && info.ordinarySummaries) notes.push(`普通剧情摘要另带入 ${info.ordinarySummaries} 条，不计入向量召回。`);
-    if (!searching && info.omittedOrdinarySummaries) notes.push(`另有 ${info.omittedOrdinarySummaries} 条普通剧情摘要超出记忆预算。`);
-    if (!counts.has('摘要') && !fullWithSummary) {
-      if (info.candidates) notes.push(`有 ${info.candidates} 组楼层摘要候选，未单独入选。`);
-      else if (info.indexedSummaries) notes.push('本轮命中的旧楼没有匹配到可单独带入的摘要。');
-      else if (info.indexedSummaries === 0 && !info.ordinarySummaries) notes.push('本轮检索范围内没有可单独召回的楼层摘要。可到「总结」查看已保存的摘要。');
+    if (fullWithSummaryCount > 0) {
+      notes.push(`已有 ${fullWithSummaryCount} 条正文附带同楼摘要（不重复单独注入；点开卡片可对照）。`);
+    }
+    if (!searching && info.ordinarySummaries) notes.push(`普通剧情摘要另带入 ${info.ordinarySummaries} 条，不计入向量召回（直接进入长期记忆区）。`);
+    if (!searching && info.omittedOrdinarySummaries) notes.push(`另有 ${info.omittedOrdinarySummaries} 条普通剧情摘要超出记忆预算，已转入按需检索池。`);
+    if (!counts.has('摘要')) {
+      const remainingSumCandidates = Math.max(0, Number(info.candidates || 0) - fullWithSummaryCount);
+      if (remainingSumCandidates > 0) {
+        notes.push(`另有 ${remainingSumCandidates} 组楼层摘要进入候选（共索引 ${info.indexedSummaries || 0} 条），本轮因条数/分数竞争未单独入选。`);
+      } else if (!fullWithSummaryCount) {
+        if (info.indexedSummaries) notes.push(`本轮命中的旧楼未匹配到可单独带入的摘要（索引池共 ${info.indexedSummaries} 条楼层摘要）。`);
+        else if (info.indexedSummaries === 0 && !info.ordinarySummaries) notes.push('本轮检索范围内没有可单独召回的楼层摘要。可到「总结」查看已保存的摘要。');
+      }
     }
     if (!searching && info.selected > hits.length) notes.push(`有 ${info.selected - hits.length} 条未能放入本轮记忆预算。`);
     if (info.ranking) notes.push(info.ranking);
+    const trace = !searching ? info.deliveryTrace : null;
+    const traceHtml = trace && trace.counts ? (() => {
+      const c = trace.counts;
+      const dropped = (trace.vectorHits || []).filter(v => v.status !== 'sent');
+      const sentDirect = (trace.summaries || []).filter(s => s.status === 'direct');
+      return `<details class="story-query-details"><summary>送出与淘汰明细（直注 ${c.directSummaries || 0} · 召回 ${c.sentVectorHits || 0}${c.dedupedDirectHits || c.dedupedHybridHits ? ` · 去重 ${(c.dedupedDirectHits || 0) + (c.dedupedHybridHits || 0)}` : ''}${c.droppedVectorHits ? ` · 淘汰 ${c.droppedVectorHits}` : ''}）</summary>
+        <div class="story-vein-diag-list">
+          ${sentDirect.length ? `<div class="story-vein-diag-sec"><strong>直接注入摘要（${sentDirect.length}）</strong>${sentDirect.slice(0, 6).map(s => `<div>${esc(s.title || s.type)}${s.floor != null ? ` · 第 ${s.floor} 楼` : ''} — ${esc(s.reason)}</div>`).join('')}</div>` : ''}
+          ${dropped.length ? `<div class="story-vein-diag-sec"><strong>未选中 / 去重说明（${dropped.length}）</strong>${dropped.slice(0, 8).map(v => `<div>${esc(v.title || v.id)}${v.floor != null ? ` · 第 ${v.floor} 楼` : ''} — ${esc(v.reason)}</div>`).join('')}</div>` : ''}
+        </div>
+      </details>`;
+    })() : '';
     return `<div><strong>${searching ? '试搜命中' : '本轮带入'}</strong>　${esc(tiers || '0 条')}</div>
       ${notes.map(note => `<div>${esc(note)}</div>`).join('')}
+      ${traceHtml}
       ${queries.length ? `<details class="story-query-details"><summary>${esc(info.rewrite)} · 查看 ${queries.length} 条检索句</summary>
       <ol>${queries.map(text => `<li>${esc(text)}</li>`).join('')}</ol></details>` : ''}`;
   }
 
   function renderVectorTab(s) {
     const v = s.vector || {};
+    const ov = s.overview || {};
     const providerTag = v.effectiveProvider === 'phone'
       ? '小手机向量模型'
       : v.effectiveProvider === 'custom-openai'
@@ -1007,58 +1457,198 @@ export function storyApp(ctx) {
     const hits = vectorSearchHits !== null ? vectorSearchHits : (v.lastRecallHits || []);
     const showingSearch = vectorSearchHits !== null;
     const report = showingSearch ? vectorSearchReport || {} : v;
+    const activeSumCount = (s.summaries?.story?.length || 0) + (s.summaries?.stage?.length || 0) + (s.summaries?.epic?.length || 0);
+    const activeCardCount = (s.facts?.cards || []).filter(c => c.status === 'active').length;
+    const statusSub = v.indexing
+      ? `正在建索引：${v.progress?.done || 0} / ${v.progress?.total || 0}`
+      : v.enabled
+        ? `已索引 ${v.indexedCount || 0} 段 · 覆盖 ${v.sourceCount || 0} 楼 · ${providerTag}${v.dirty ? '（待刷新）' : ''}`
+        : `自动联想已关 · 可直接本地免费搜摘要、档案与楼层`;
+
+    const hasDiagTelemetry = Boolean(
+      report.recallDiagnostics || report.lastRecallSkippedReason || (!showingSearch && v.lastRecallReused)
+      || report.lastRewriteIntent || (!showingSearch && v.graphFunnel?.graphHitCount > 0)
+      || report.hierarchyDiagnostics?.enabled || report.temporalDiagnostics?.enabled
+      || report.adaptiveDiagnostics?.enabled || report.recallTimings
+      || (!showingSearch && v.lastInjectedMemoryText)
+    );
+
+    const recallLayerSub = v.enabled
+      ? (v.lastRecallReused ? '已复用上次回忆' : (v.lastRecallHits?.length ? '已进入本轮上下文' : (v.lastRecallSkippedReason ? '本轮无需翻找' : '等待下轮触发')))
+      : '上方可免费本地直搜';
+
+    const promptSource = ov.lastPromptSource || (ov.lastPromptAvailable ? 'captured' : 'none');
+    const lastSendTitle = promptSource === 'captured'
+      ? '已捕获实发请求'
+      : (promptSource === 'itemized' ? '仅有历史简录' : '尚无实发记录');
+    const lastSendSub = promptSource === 'captured'
+      ? (ov.lastPromptChangedSinceSend
+        ? '发包后有新改动 · 核对 ›'
+        : (ov.lastPromptMessageCount ? `已抓 ${ov.lastPromptMessageCount} 段发包原文 ›` : '核对上次实际发包 ›'))
+      : (promptSource === 'itemized'
+        ? '酒馆简录，未抓实发全包 ›'
+        : '发一条消息后捕获，看槽位 ›');
+
+    const injEnabled = s.settings?.injection?.enabled !== false;
+    const fourLayersHtml = `${groupTitle('记忆四层透视', `<button type="button" class="text-button" data-action="open-inspector">提示词检查器 ›</button>`)}
+      <div class="story-layer-grid" aria-label="记忆四层状态区分">
+        <button type="button" class="story-layer-tile" data-action="tab" data-value="summary">
+          <small>① 已保存记忆</small>
+          <strong>${activeSumCount} 段总结 · ${activeCardCount} 档案</strong>
+          <span>覆盖 ${ov.coveredFloors || 0}/${ov.assistantFloors || 0} 楼 ›</span>
+        </button>
+        <button type="button" class="story-layer-tile" data-action="open-planned-injection">
+          <small>② 预计下轮带入</small>
+          <strong>${injEnabled ? `≈ ${(ov.totalTokens || 0).toLocaleString()} tok` : '注入已关闭'}</strong>
+          <span>${injEnabled ? '已选入当前注入槽位 ›' : '已保存记忆不自动带入 ›'}</span>
+        </button>
+        <button type="button" class="story-layer-tile" data-action="open-inspector">
+          <small>③ 上次实际发送</small>
+          <strong>${esc(lastSendTitle)}</strong>
+          <span>${esc(lastSendSub)}</span>
+        </button>
+        <button type="button" class="story-layer-tile" data-action="vector-clear-search">
+          <small>④ 本轮召回内容</small>
+          <strong>${v.enabled ? `${(v.lastRecallHits || []).length} 段回忆` : '未启用'}</strong>
+          <span>${esc(recallLayerSub)}</span>
+        </button>
+      </div>`;
+
+    const showRecallSection = showingSearch || v.enabled;
+    const hitsSectionHtml = showRecallSection ? `${groupTitle(
+        showingSearch
+          ? (report.localDirectSearch ? `本地直搜结果（${hits.length}）` : `搜索结果（${hits.length}）`)
+          : `本轮相关前情（${hits.length}）`,
+        showingSearch
+          ? `<button type="button" class="text-button" data-action="vector-clear-search">回到本轮回忆</button>`
+          : (v.enabled && !v.lastRecallSkippedReason && hits.length ? `<span class="story-pill accent">正在影响正文</span>` : '')
+      )}
+
+      ${hits.length ? `<div class="story-list">
+        ${hits.map((hit, idx) => {
+          const cleanTitle = formatSearchHitReadableText(hit.title || `楼层 #${hit.messageId}`, { singleLine: true }) || `楼层 #${hit.messageId}`;
+          const cleanPreview = formatSearchHitReadableText(hit.preview || hit.text || '');
+          const reasonText = buildHumanHitReason(hit);
+          return `<button type="button" class="story-card story-mem-hit-card" data-action="open-hit" data-index="${idx}">
+            <span class="story-card-head">
+              <span class="story-pill accent">${esc(recallLabel(hit))}</span>
+              ${hit.temporalTag && !hit.isDerivedStateChain ? `<span class="story-pill">${esc(hit.temporalTag)}</span>` : ''}
+              ${Number.isInteger(Number(hit.messageId)) && Number(hit.messageId) >= 0 ? `<span class="story-frame-code">#${hit.messageId}</span>` : ''}
+              <span class="story-card-title story-hit-title">${esc(cleanTitle)}</span>
+            </span>
+            ${reasonText ? `<span class="story-hit-reason">${icon('star')}<span>${esc(reasonText)}</span></span>` : ''}
+            <p class="story-card-body">${esc(cleanPreview)}</p>
+            ${renderGraphPath(hit)}
+          </button>`;
+        }).join('')}
+      </div>` : empty(
+        showingSearch ? '没有找到匹配的旧剧情' : (report.lastRecallSkippedReason ? '本轮没有额外带入旧剧情' : '还没有本轮回忆记录'),
+        showingSearch ? '换个人名、地点、物品或楼层号（如 #12）试试。' : (report.lastRecallSkippedReason || '下次在酒馆发消息时会自动按当下话题翻找相关前情，也可以直接用上方搜索框核对。'),
+        'search'
+      )}` : '';
 
     return `<div class="story-stage">
       <div class="group">
-        ${toggle('vector-enabled', '启用向量记忆与自动召回', v.enabled, '发消息前自动检索旧剧情里与当下最相关的片段并注入上下文。')}
+        ${toggle('vector-enabled', '自动联想旧剧情', v.enabled, '发消息前自动检索相关旧剧情并注入上下文。')}
         <div class="setting-row">
-          <span class="switch-label">索引状态<small style="display:block;font-weight:500;color:var(--ink2)">${v.indexing ? `正在建索引：${v.progress?.done || 0} / ${v.progress?.total || 0}` : `已索引 ${v.indexedCount || 0} 段 · 来源 ${v.sourceCount || 0} 楼 · ${providerTag}${v.dirty ? '（待刷新）' : ''}`}</small></span>
+          <span class="switch-label story-mem-status-line"><small>${esc(statusSub)}</small></span>
         </div>
         ${v.lastIndexError ? `<div class="setting-row"><span class="switch-label" style="color:var(--danger,#c43b52)">${esc(v.lastIndexError)}</span></div>` : ''}
       </div>
 
-      <div class="story-action-bar">
-        <button type="button" class="primary" data-action="vector-index" ${s.busy || v.indexing ? 'disabled' : ''}>${icon('refresh')}<span>更新索引</span></button>
-        <button type="button" class="secondary" data-action="vector-rebuild" ${s.busy || v.indexing ? 'disabled' : ''}>${icon('layers')}<span>重建索引</span></button>
-      </div>
-
-      ${groupTitle('试搜旧剧情')}
       <div class="story-search-row">
-        <input type="search" class="search" data-field="vector-query" aria-label="试搜旧剧情" placeholder="输入关键词或一句话，测试能召回哪几段…" value="${esc(vectorQuery)}">
+        <input type="search" class="search" data-field="vector-query" aria-label="搜索旧剧情：本地免费搜已保存摘要、档案、历程与正文楼层" placeholder="搜人物、物品或 #楼层" value="${esc(vectorQuery)}">
         ${btn('vector-search', '搜索', 'primary', s.busy ? 'disabled' : '')}
       </div>
 
-      ${groupTitle(showingSearch ? `试搜结果（${hits.length}）` : `上次自动召回（${hits.length}）`, showingSearch ? `<button type="button" class="text-button" data-action="vector-clear-search">回到上次召回</button>` : '')}
-      ${(report.recallDiagnostics || report.lastRecallSkippedReason || (!showingSearch && v.lastRecallReused) || (report.lastRewriteIntent) || (!showingSearch && v.graphFunnel?.graphHitCount > 0)) ? `<div class="story-scene-box">
-        ${!showingSearch && v.lastRecallReused ? `<div><strong>本次复用</strong>：输入与前情未变化，已直接复用上次召回（未重复请求模型）</div>` : ''}
-        ${report.lastRewriteIntent ? `<div><strong>检索意图</strong>　${esc(report.lastRewriteIntent)}</div>` : ''}
-        ${recallReport(report, hits, showingSearch)}
-        ${!showingSearch && v.graphFunnel?.graphHitCount > 0 ? `<div><strong>图谱漏斗</strong>：命中 ${v.graphFunnel.graphHitCount} 段 → 候选 ${v.graphFunnel.candidateKeptCount} 段 → 归并 ${v.graphFunnel.groupKeptCount} 组 → 注入 ${v.graphFunnel.injectedCount} 组（组注入率 ${Math.round((v.graphFunnel.groupInjectionRate ?? v.graphFunnel.injectionRate ?? 0) * 100)}%${v.graphFunnel.pprExclusiveInjectedCount ? `，图谱独有 ${v.graphFunnel.pprExclusiveInjectedCount} 组${v.graphFunnel.apiRerankActive ? '(精排前)' : ''}` : ''}${v.graphFunnel.droppedByLimitCount ? `，名额已满 ${v.graphFunnel.droppedByLimitCount} 组` : ''}${v.graphFunnel.droppedByBudgetCount ? `，预算裁掉 ${v.graphFunnel.droppedByBudgetCount} 组` : ''}）· ${v.graphFunnel.pprMs} ms</div>` : ''}
-        ${report.lastRecallSkippedReason ? `<div><strong>召回状态</strong>：${esc(report.lastRecallSkippedReason)}</div>` : ''}
-      </div>` : ''}
+      ${hitsSectionHtml}
+      ${fourLayersHtml}
 
-      ${hits.length ? `<div class="story-list">
-        ${hits.map((hit, idx) => `<button type="button" class="story-card" data-action="open-hit" data-index="${idx}">
-          <span class="story-card-head">
-            <span class="story-pill accent">${recallLabel(hit)} · ${Number(hit.score || 0).toFixed(2)}</span>
-            <span class="story-card-title story-hit-title">${esc(hit.title || `楼层 #${hit.messageId}`)}</span>
-          </span>
-          <p class="story-card-body">${esc(hit.preview || hit.text || '')}</p>
-          ${renderGraphPath(hit)}
-          ${renderHitBreakdown(hit)}
-          <span class="story-card-meta">
-            ${hit.matchedKeywords?.length ? `<span>命中：${esc(hit.matchedKeywords.join('、'))}</span>` : ''}
-            ${hit.decisionReason ? `<span>${esc(hit.decisionReason)}</span>` : ''}
-          </span>
-        </button>`).join('')}
-      </div>` : empty(showingSearch ? '没有找到匹配的旧剧情' : report.recallDiagnostics || report.lastRecallSkippedReason ? '本轮没有带入旧剧情' : '还没有召回记录', report.recallDiagnostics || report.lastRecallSkippedReason ? '可以用人名、地点或物品试搜相关剧情。' : '打开开关并点「更新索引」后，就可以直接试搜或在发消息时自动召回。', 'search')}
+      <details class="story-details story-pro-diag" data-pro-diag${proDiagOpen ? ' open' : ''}>
+        <summary>专业检索诊断与索引维护（高级）</summary>
+        <div class="story-details-body">
+          <div class="story-action-bar">
+            <button type="button" class="primary" data-action="vector-index" ${s.busy || v.indexing ? 'disabled' : ''}>${icon('refresh')}<span>更新索引</span></button>
+            <button type="button" class="secondary" data-action="vector-rebuild" ${s.busy || v.indexing ? 'disabled' : ''}>${icon('layers')}<span>重建索引</span></button>
+            ${v.hierarchyRecallEnabled ? `<button type="button" class="secondary" data-action="vector-rebuild-hierarchy" ${s.busy || v.indexing ? 'disabled' : ''}>${icon('branch')}<span>重建目录索引</span></button>` : ''}
+            <button type="button" class="secondary" data-action="vector-export-diag">${icon('download')}<span>导出诊断</span></button>
+          </div>
+          ${v.hierarchyRecallEnabled || v.hierarchyStats?.ready ? `<div class="story-scene-box">
+            <div><strong>目录索引</strong>：${v.hierarchyStats?.ready ? `长篇 ${v.hierarchyStats.epicCount || 0} · 阶段 ${v.hierarchyStats.stageCount || 0} · 场景 ${v.hierarchyStats.sceneCount || 0}${v.hierarchyStats.independentCount ? ` · 独立来源 ${v.hierarchyStats.independentCount}` : ''}（${HIERARCHY_MODE_LABELS[v.hierarchyStats.lastBuildMode] || '就绪'} · ${Number(v.hierarchyStats.lastBuildMs || 0)} ms）` : '已启用实验开关 · 首次召回或点击上方按钮即可增量构建（0 模型请求）'}</div>
+          </div>` : ''}
+          ${hasDiagTelemetry ? `<div class="story-scene-box">
+            ${!showingSearch && v.lastRecallReused ? `<div><strong>本次复用</strong>：输入与前情未变化，已直接复用上次召回（未重复请求模型）</div>` : ''}
+            ${report.lastRewriteIntent ? `<div><strong>检索意图</strong>　${esc(report.lastRewriteIntent)}</div>` : ''}
+            ${recallReport(report, hits, showingSearch)}
+            ${renderAdaptiveDiagnosticsBox(report.adaptiveDiagnostics, report.recallTimings || report.timings)}
+            ${renderHierarchyDiagnosticsBox(report.hierarchyDiagnostics)}
+            ${renderTemporalDiagnosticsBox(report.temporalDiagnostics)}
+            ${!showingSearch && v.graphFunnel?.graphHitCount > 0 ? `<div><strong>图谱漏斗</strong>：命中 ${v.graphFunnel.graphHitCount} 段 → 候选 ${v.graphFunnel.candidateKeptCount} 段 → 归并 ${v.graphFunnel.groupKeptCount} 组 → 注入 ${v.graphFunnel.injectedCount} 组（组注入率 ${Math.round((v.graphFunnel.groupInjectionRate ?? v.graphFunnel.injectionRate ?? 0) * 100)}%${v.graphFunnel.pprExclusiveInjectedCount ? `，图谱独有 ${v.graphFunnel.pprExclusiveInjectedCount} 组${v.graphFunnel.apiRerankActive ? '(精排前)' : ''}` : ''}${v.graphFunnel.droppedByLimitCount ? `，名额已满 ${v.graphFunnel.droppedByLimitCount} 组` : ''}${v.graphFunnel.droppedByBudgetCount ? `，预算裁掉 ${v.graphFunnel.droppedByBudgetCount} 组` : ''}）· ${v.graphFunnel.pprMs} ms</div>` : ''}
+            ${!showingSearch && v.lastInjectedMemoryText ? `<details class="story-query-details"><summary>查看最终注入模型的记忆文本（${v.lastInjectedMemoryText.length} 字）</summary><pre class="story-diag-pre" style="white-space:pre-wrap;word-break:break-word;margin:6px 0 0;font-size:12px;max-height:180px;overflow:auto">${esc(v.lastInjectedMemoryText)}</pre></details>` : ''}
+            ${report.lastRecallSkippedReason ? `<div><strong>召回状态</strong>：${esc(report.lastRecallSkippedReason)}</div>` : ''}
+          </div>` : '<p class="story-preset-note">发一次带自动召回的对话或执行搜索后，这里会保留完整的通道贡献、耗时与送出明细。</p>'}
+        </div>
+      </details>
     </div>`;
+  }
+
+  function loadCardDossier(targetCard) {
+    if (!targetCard) return null;
+    const allCards = snap?.facts?.cards || [];
+    return (typeof ctx.api.storyGetCardDossier === 'function' ? ctx.api.storyGetCardDossier(targetCard.id) : null)
+      || buildCardDossier(targetCard, {
+        summaries: snap?.summaries || {},
+        allCards,
+        cardHistory: typeof ctx.api.storyFactCardHistory === 'function' ? (ctx.api.storyFactCardHistory(targetCard.id) || []) : [],
+        userName: snap?.facts?.userName || '',
+      });
   }
 
   function render() {
     refreshWaiting = false;
     composing = false;
     const s = snap || loadSnapshot();
+    if (personArchive && s.activated && !s.conflict && s.chatOpen) {
+      const liveCard = (s.facts?.cards || []).find(c => c.id === personArchive.cardId && c.kind === 'person');
+      if (liveCard) {
+        const dossier = loadCardDossier(liveCard);
+        const avatarInfo = resolvePersonBoundAvatar(liveCard, { allCards: s.facts?.cards || [], api: ctx.api });
+        const openDetails = [...view.root.querySelectorAll('details[data-v3-dossier-section]')].filter(el => el.open).map(el => el.dataset.v3DossierSection);
+        const rendered = renderFullPersonArchiveHTML({
+          snap: s,
+          card: liveCard,
+          dossier,
+          uiState: personArchive,
+          avatarInfo,
+          confPillHTML,
+          hasJournalBridge: typeof ctx.open === 'function',
+          doc: ctx.doc,
+        });
+        lastPersonArchiveScopedHashes = rendered.visibleScopedHashes || [];
+        lastStageKey = `person:${liveCard.id}`;
+        const pending = personArchivePendingRestore;
+        personArchivePendingRestore = null;
+        view.draw(rendered.html, rootEl => {
+          bindV3AvatarFallbacks(rootEl);
+          for (const sec of openDetails) {
+            const det = rootEl.querySelector(`details[data-v3-dossier-section="${sec}"]`);
+            if (det) det.open = true;
+          }
+        });
+        if (pending) {
+          if (Number.isFinite(pending.scrollTop)) {
+            view.root.scrollTop = pending.scrollTop;
+          }
+          if (pending.focusSelector) {
+            const target = view.root.querySelector(pending.focusSelector);
+            if (target) target.focus({ preventScroll: true });
+          }
+        }
+        return;
+      }
+      personArchive = null;
+      lastPersonArchiveScopedHashes = [];
+    }
     const stageKey = s.conflict ? 'conflict' : !s.chatOpen ? 'closed' : !s.activated ? 'onboarding' : tab;
     const entering = stageKey !== lastStageKey;
     lastStageKey = stageKey;
@@ -1749,50 +2339,698 @@ export function storyApp(ctx) {
     updatePreview();
   }
 
-  function openSummaryDetail(hash) {
-    const all = [...(snap?.summaries?.epic || []), ...(snap?.summaries?.stage || []), ...(snap?.summaries?.story || [])];
-    const item = all.find(r => r.hash === hash);
-    if (!item) return;
-    const lvl = Math.max(0, Number(item.level ?? 0));
-    const lvlMeta = getSummaryLevelMeta(lvl);
-    const parentItems = (item.parentHashes || []).map(h => all.find(r => r.hash === h)).filter(Boolean);
-    const childItems = (item.childHashes || []).map(h => all.find(r => r.hash === h)).filter(Boolean);
-    const readable = String(item.content || '').replace(/<\/?bakemono>/gi, '').trim() || item.plain || '（空内容）';
-    const d = openSheet(item.title || item.kindLabel, `<div class="story-sheet-stack">
-      <div class="story-card-meta">
-        <span class="story-lvl-badge" data-level="${Math.min(4, lvl)}">${esc(lvlMeta.badge)} · ${esc(item.kindLabel || lvlMeta.label)}</span>
-        ${item.externalImport ? '<span class="story-pill accent">外部导入</span>' : ''}
-        ${item.range ? `<span class="story-frame-code">${esc(item.range)}</span>` : ''}
-        ${item.covered ? '<span class="story-pill">已并入上级总结</span>' : ''}
-        ${item.updatedAt || item.createdAt ? `<span>${esc(formatTime(item.updatedAt || item.createdAt))}</span>` : ''}
-      </div>
-      ${item.valid === false && item.statusReason ? `<p>${esc(item.statusReason)}</p>` : ''}
-      ${parentItems.length ? `<div class="story-fact-block">
-        <div class="story-fact-block-label"><span>所属上级总结</span></div>
-        <div class="story-subplace-chips">${parentItems.map(p => `<button type="button" class="story-subplace-chip" data-jump-summary="${esc(p.hash)}">${icon('layers')}<span>${esc(getSummaryLevelMeta(p.level ?? 0).badge)} · ${esc(p.title)}</span></button>`).join('')}</div>
-      </div>` : ''}
-      <div class="story-summary-body">${esc(readable)}</div>
-      ${childItems.length ? `<div class="story-fact-block">
-        <div class="story-fact-block-label"><span>由以下 ${childItems.length} 段下级总结压缩而来</span></div>
-        <div class="story-subplace-chips">${childItems.map(ch => `<button type="button" class="story-subplace-chip" data-jump-summary="${esc(ch.hash)}">${icon('branch')}<span>${esc(getSummaryLevelMeta(ch.level ?? 0).badge)} · ${esc(ch.title)}${ch.range ? `（${esc(ch.range)}）` : ''}</span></button>`).join('')}</div>
-      </div>` : ''}
-    </div>`, [], {
+  function renderSummaryVeinsSections(veins) {
+    if (!veins?.enabled || !veins?.found) return '';
+    const parts = [];
+    const events = Array.isArray(veins.events) ? veins.events : [];
+    const causes = Array.isArray(veins.causes) ? veins.causes : [];
+    const followUps = Array.isArray(veins.followUps) ? veins.followUps : [];
+    const participants = Array.isArray(veins.participants) ? veins.participants : [];
+    const verifyHints = Array.isArray(veins.verificationHints) ? veins.verificationHints : [];
+
+    // 1. 本楼事件 (default collapsed; simplified for 1 event; omitted if empty)
+    if (events.length === 1) {
+      const ev = events[0];
+      const metaBits = [ev.time, ev.location, ev.floors?.length > 1 ? `跨 ${ev.floors.length} 楼` : ''].filter(Boolean);
+      parts.push(`<details class="story-details story-vein-details" data-vein-section="events">
+        <summary>本楼事件（单事件）</summary>
+        <div class="story-details-body">
+          <div class="story-vein-card">
+            <div class="story-vein-card-head">
+              <strong class="story-vein-title">${esc(ev.title || '本楼事件')}</strong>
+              ${metaBits.length ? `<span class="story-pill">${esc(metaBits.join(' · '))}</span>` : ''}
+            </div>
+            ${ev.snippet ? `<p class="story-vein-text">${esc(ev.snippet)}</p>` : ''}
+            ${ev.floors?.length ? `<div class="story-subplace-chips">${ev.floors.map(fl => `<button type="button" class="story-subplace-chip" data-jump-floor="${fl}">${icon('file')}<span>第 ${fl} 楼原文</span></button>`).join('')}</div>` : ''}
+          </div>
+        </div>
+      </details>`);
+    } else if (events.length >= 2) {
+      parts.push(`<details class="story-details story-vein-details" data-vein-section="events">
+        <summary>本楼事件（${events.length} 件）</summary>
+        <div class="story-details-body">
+          ${events.map((ev, idx) => `<div class="story-vein-card">
+            <div class="story-vein-card-head">
+              <span class="story-pill accent">事件 ${idx + 1}</span>
+              <strong class="story-vein-title">${esc(ev.title || `事件 ${idx + 1}`)}</strong>
+              ${ev.floors?.length > 1 ? `<span class="story-pill">跨 ${ev.floors.length} 楼</span>` : ''}
+            </div>
+            ${ev.snippet ? `<p class="story-vein-text">${esc(ev.snippet)}</p>` : ''}
+            ${ev.floors?.length ? `<div class="story-subplace-chips">${ev.floors.map(fl => `<button type="button" class="story-subplace-chip" data-jump-floor="${fl}">${icon('file')}<span>第 ${fl} 楼原文</span></button>`).join('')}</div>` : ''}
+          </div>`).join('')}
+        </div>
+      </details>`);
+    }
+
+    // 2. 剧情脉络 (default collapsed; causes & followUps; confirmed vs tentative; jump, return, correct & dismiss; omitted if empty)
+    if (causes.length || followUps.length) {
+      const renderLinkItem = link => `<div class="story-vein-card" data-vein-link-id="${esc(link.linkId)}">
+        <div class="story-vein-card-head">
+          <span class="story-pill accent">${esc(link.label || '关联')}</span>
+          <span class="story-conf-badge ${link.status === 'confirmed' ? 'is-fact' : 'is-guess'}">${esc(link.statusLabel || (link.status === 'confirmed' ? '已证实' : '待确认'))}</span>
+          ${link.peerFloor != null ? `<span class="story-frame-code">第 ${link.peerFloor} 楼</span>` : ''}
+        </div>
+        <div class="story-vein-peer-title">${esc(link.peerTitle || '关联摘要')}</div>
+        ${link.evidence ? `<p class="story-vein-text">${esc(link.evidence)}</p>` : ''}
+        <div class="story-vein-actions">
+          ${link.peerSummaryHash ? `<button type="button" class="story-subplace-chip" data-jump-summary="${esc(link.peerSummaryHash)}">${icon('branch')}<span>查看摘要</span></button>` : ''}
+          ${link.peerFloor != null ? `<button type="button" class="story-subplace-chip" data-jump-floor="${link.peerFloor}">${icon('file')}<span>跳转原文</span></button>` : ''}
+          <button type="button" class="story-subplace-chip" data-vein-correct="${esc(link.linkId)}">${icon('edit')}<span>更正</span></button>
+          <button type="button" class="story-subplace-chip is-danger" data-vein-reject="${esc(link.linkId)}">${icon('close')}<span>解除关联</span></button>
+        </div>
+      </div>`;
+      const countsLabel = [causes.length ? `前因 ${causes.length}` : '', followUps.length ? `后续 ${followUps.length}` : ''].filter(Boolean).join(' · ');
+      parts.push(`<details class="story-details story-vein-details" data-vein-section="veins">
+        <summary>剧情脉络（${esc(countsLabel)}）</summary>
+        <div class="story-details-body">
+          ${causes.length ? `<div class="story-vein-group"><div class="story-vein-group-label">前因</div>${causes.map(renderLinkItem).join('')}</div>` : ''}
+          ${followUps.length ? `<div class="story-vein-group"><div class="story-vein-group-label">后续</div>${followUps.map(renderLinkItem).join('')}</div>` : ''}
+        </div>
+      </details>`);
+    }
+
+    // 3. 记忆信息 (default collapsed; omitted if no info)
+    const sourceKindLabels = {
+      inline: '正文自带摘要', generic: '普通剧情摘要', manual: '手写摘要',
+      legacy: '旧档兼容摘要', missing: '无摘要本地补位', external_import: '外部导入', branch_inherited: '分支继承',
+    };
+    const roleLabels = {
+      present: '在场',
+      mentioned: '提及',
+      remote: '远程',
+      departed: '离场',
+      flashback: '回忆',
+      planned: '计划到来',
+      uncertain: '待确认',
+    };
+    const hasMeta = Boolean(veins.time || veins.location || participants.length || verifyHints.length || veins.derivedBy);
+    if (hasMeta) {
+      parts.push(`<details class="story-details story-vein-details" data-vein-section="meta">
+        <summary>记忆信息</summary>
+        <div class="story-details-body">
+          <div class="story-vein-meta-grid">
+            <div><small>来源类型</small><span>${esc(sourceKindLabels[veins.sourceKind] || '剧情摘要')}</span></div>
+            <div><small>结构来源</small><span>${esc(veins.derivedBy === 'llm' ? '整理顺带增强' : '本地零请求派生')}</span></div>
+            ${veins.time ? `<div><small>剧情时间</small><span>${esc(veins.time)}</span></div>` : ''}
+            ${veins.location ? `<div><small>地点</small><span>${esc(veins.location)}</span></div>` : ''}
+          </div>
+          ${participants.length ? `<div class="story-vein-group"><div class="story-vein-group-label">涉及人物</div><div class="story-subplace-chips">${participants.map(p => `<span class="story-pill">${esc(p.name)}${p.role ? ` · ${esc(roleLabels[p.role] || p.role)}` : ''}</span>`).join('')}</div></div>` : ''}
+          ${verifyHints.length ? `<div class="story-vein-group"><div class="story-vein-group-label">核验提示（不覆盖原摘要）</div>${verifyHints.map(h => `<div class="story-vein-hint">${esc(h.kind === 'conflict' ? '疑似冲突' : '疑似遗漏')}：${esc(h.note)}</div>`).join('')}</div>` : ''}
+        </div>
+      </details>`);
+    }
+    return parts.join('');
+  }
+
+  function findCardByNameLoose(kind, rawName) {
+    const target = String(rawName || '').trim().toLowerCase();
+    if (!target) return null;
+    const cards = snap?.facts?.cards || [];
+    return cards.find(c => (!kind || c.kind === kind) && (
+      String(c.name || '').trim().toLowerCase() === target
+      || (c.aliases || []).some(a => String(a || '').trim().toLowerCase() === target)
+    )) || null;
+  }
+
+  function findSummaryByFloor(floorNum) {
+    if (!Number.isInteger(floorNum) || floorNum < 0) return null;
+    const storyList = (snap?.summaries?.story || []).filter(r => r && r.valid !== false);
+    const stageList = (snap?.summaries?.stage || []).filter(r => r && r.valid !== false);
+    for (const pool of [storyList, stageList]) {
+      const hit = pool.find(r => (
+        Array.isArray(r.sourceMessageIds) && r.sourceMessageIds.map(Number).includes(floorNum)
+      ) || (Number(r.sourceStart) <= floorNum && floorNum <= Number(r.sourceEnd)));
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  function popBackRecord(backStack) {
+    if (!Array.isArray(backStack) || !backStack.length) return;
+    const prev = backStack[backStack.length - 1];
+    const rest = backStack.slice(0, -1);
+    if (prev.kind === 'person-full') {
+      const target = (snap?.facts?.cards || []).find(c => c.id === prev.cardId && c.kind === 'person');
+      if (target) {
+        openPersonFull(target, {
+          tab: prev.tab || 'timeline',
+          roleFilter: prev.roleFilter || '',
+          favOnly: Boolean(prev.favOnly),
+          sortAsc: Boolean(prev.sortAsc),
+          pageSize: Number(prev.pageSize || 20),
+          openedFromPeek: Boolean(prev.openedFromPeek),
+          backStack: Array.isArray(prev.parentBackStack) ? prev.parentBackStack : rest,
+          restoreScrollTop: prev.scrollTop,
+          restoreFocusSelector: prev.focusSelector || '',
+        });
+      }
+      return;
+    }
+    if (prev.kind === 'person-peek') {
+      const target = (snap?.facts?.cards || []).find(c => c.id === prev.cardId && c.kind === 'person');
+      if (target) {
+        openPersonPeek(target, { backStack: rest });
+      }
+      return;
+    }
+    if (prev.kind === 'fact') {
+      const target = (snap?.facts?.cards || []).find(c => c.id === prev.cardId);
+      if (target) {
+        openFactPreview(target, {
+          backStack: rest,
+          restoreScrollTop: prev.scrollTop,
+          personSceneTab: prev.personSceneTab || 'shared',
+        });
+      }
+      return;
+    }
+    if (prev.hash) {
+      openSummaryDetail(prev.hash, {
+        backStack: rest,
+        restoreScrollTop: prev.scrollTop,
+        openVeinSections: prev.openVeinSections || null,
+        rawMode: !!prev.rawMode,
+        personContext: prev.personContext || null,
+        scopedHashes: prev.scopedHashes || null,
+      });
+    }
+  }
+
+  function openMotifPickerDialog({
+    targetKey = '',
+    summaryRow = null,
+    card = null,
+    currentMotif = null,
+    onApplied = null,
+  } = {}) {
+    let selectedCategory = 'all';
+    let searchQuery = '';
+    const renderBody = () => renderMotifPickerHTML({
+      currentMotif,
+      selectedCategory,
+      searchQuery,
+      doc: ctx.doc,
+    });
+    const d = openSheet('选择纪念插画', renderBody(), [
+      { label: '关闭', style: 'secondary', onClick: sh => sh.close() },
+    ], { dialogOptions: { over: true } });
+
+    const redrawPicker = (refocusSearch = false) => {
+      const curScroll = d.body.scrollTop;
+      d.setContent(renderBody());
+      d.body.scrollTop = curScroll;
+      if (refocusSearch) {
+        const el = d.body.querySelector('[data-v3-picker-search]');
+        if (el) { el.focus({ preventScroll: true }); try { el.setSelectionRange(el.value.length, el.value.length); } catch {} }
+      }
+    };
+
+    d.body.addEventListener('input', e => {
+      if (e.target.matches('[data-v3-picker-search]')) {
+        searchQuery = e.target.value;
+        redrawPicker(true);
+      }
+    });
+    d.body.addEventListener('click', async e => {
+      const catBtn = e.target.closest('[data-v3-picker-cat]');
+      if (catBtn) {
+        selectedCategory = catBtn.dataset.v3PickerCat || 'all';
+        redrawPicker(false);
+        return;
+      }
+      const pickBtn = e.target.closest('[data-v3-pick-motif]');
+      if (!pickBtn || pickBtn.disabled) return;
+      const motifId = String(pickBtn.dataset.v3PickMotif ?? '');
+      if (typeof ctx.api.storySetArchiveMotif !== 'function') {
+        ctx.notify('当前环境暂不支持保存插画设置', { error: true });
+        return;
+      }
+      try {
+        const payload = card
+          ? { targetKey: targetKey || `card:${card.id}`, cardId: card.id, motifId }
+          : {
+            targetKey: targetKey || `summary:${summaryRow?.key || summaryRow?.hash || ''}`,
+            summaryKey: summaryRow?.key || summaryRow?.hash || '',
+            summaryHash: summaryRow?.hash || '',
+            sourceRevision: summaryRow?.sourceRevision || '',
+            swipeVariant: summaryRow?.swipeVariant || '',
+            sourceFloors: summaryRow?.sourceMessageIds || [],
+            motifId,
+          };
+        const res = await ctx.api.storySetArchiveMotif(payload);
+        if (res?.snapshot) snap = res.snapshot;
+        else loadSnapshot();
+        ctx.notify(motifId === 'none' ? '已隐藏本条纪念插画' : (!motifId ? '已恢复自动匹配插画' : '已更新纪念插画'));
+        d.close();
+        if (typeof onApplied === 'function') onApplied();
+        render();
+      } catch (error) {
+        ctx.notify(error?.message || String(error), { error: true });
+      }
+    });
+  }
+
+  async function toggleBookmarkForSummaryRow(row) {
+    if (!row || typeof ctx.api.storyToggleArchiveBookmark !== 'function') {
+      ctx.notify('当前环境暂不支持书签收藏', { error: true });
+      return null;
+    }
+    const res = await ctx.api.storyToggleArchiveBookmark({
+      summaryKey: row.key || row.summaryKey || row.hash,
+      summaryHash: row.hash || row.summaryHash,
+      sourceRevision: row.sourceRevision || '',
+      swipeVariant: row.swipeVariant || '',
+      sourceFloors: row.sourceMessageIds || row.sourceFloors || [],
+    });
+    if (res?.snapshot) snap = res.snapshot;
+    else loadSnapshot();
+    ctx.notify(res?.bookmarked ? '已收藏这一幕' : '已取消收藏');
+    return res;
+  }
+
+  async function openCardActionsMenu(card, { over = true, onAfterEdit = null, onAfterChange = null, onAfterDelete = null } = {}) {
+    if (!card) return;
+    const allCards = snap?.facts?.cards || [];
+    const allPlaceCards = allCards.filter(c => c.kind === 'place');
+    const placeInfo = card.kind === 'place' ? resolvePlaceHierarchy(card, allPlaceCards) : null;
+    const choice = await menu(ctx, `${card.name} · 操作`, [
+      { key: 'edit', icon: 'edit', label: '编辑卡片', note: '修改名称、别名、字段或合并重复卡' },
+      ...(card.kind !== 'person' && typeof ctx.api.storySetArchiveMotif === 'function' ? [{ key: 'motif', icon: 'paint', label: '更换纪念插画', note: '为这张关联卡指定图案、恢复自动或隐藏' }] : []),
+      ...(card.kind === 'place' ? [{ key: 'add-child', icon: 'plus', label: '新建下级子地点', note: `在「${card.name}」下继续细分地点层级` }] : []),
+      { key: 'pin', icon: 'tack', label: card.pinned ? '取消置顶' : '置顶常驻', note: card.pinned ? '恢复按剧情相关性自动带入' : '每轮对话都强制注入这张卡片' },
+      { key: 'history', icon: 'clock', label: '查看变化经过', note: '浏览这张卡片历次修改记录' },
+      { key: 'status', icon: 'check', label: card.status === 'retired' ? '恢复为活跃' : '标记为已结束', note: card.status === 'retired' ? '重新参与剧情注入' : '归档保留，不再优先占用注入预算' },
+      { key: 'delete', icon: 'trash', label: '删除卡片', note: '从档案卡片列表中移除', danger: true },
+    ], { over });
+    if (!choice) return;
+    if (choice === 'edit') {
+      if (typeof onAfterEdit === 'function') onAfterEdit();
+      openFactEditor(card);
+    } else if (choice === 'motif') {
+      const curMotif = resolveLinkSouvenir(snap, {
+        cardId: card.id,
+        target: card.name,
+        kind: card.kind,
+        summaryText: Object.values(card.fields || {}).filter(Boolean).join(' '),
+      });
+      openMotifPickerDialog({
+        targetKey: `card:${card.id}`,
+        card,
+        currentMotif: curMotif,
+        onApplied: () => { if (typeof onAfterChange === 'function') onAfterChange(); },
+      });
+    } else if (choice === 'add-child') {
+      if (typeof onAfterEdit === 'function') onAfterEdit();
+      openFactEditor(null, { kind: 'place', parentPath: placeInfo?.chain?.join(' → ') || card.name });
+    } else if (choice === 'pin') {
+      await ctx.api.storySaveFactCard({ id: card.id, pinned: !card.pinned });
+      ctx.notify(card.pinned ? '已取消置顶' : '已置顶常驻');
+      refresh();
+      if (typeof onAfterChange === 'function') onAfterChange();
+    } else if (choice === 'history') {
+      openCardHistory(card);
+    } else if (choice === 'status') {
+      const nextStatus = card.status === 'retired' ? 'active' : 'retired';
+      await ctx.api.storySaveFactCard({ id: card.id, status: nextStatus });
+      ctx.notify(nextStatus === 'retired' ? '已标记为已结束' : '已恢复为活跃');
+      refresh();
+      if (typeof onAfterChange === 'function') onAfterChange();
+    } else if (choice === 'delete') {
+      if (!await ctx.confirm(`删除「${card.name}」？`, '删除后可在「维护 → 变化与撤回」中查看记录。', { over: true })) return;
+      await ctx.api.storyDeleteFactCard(card.id);
+      ctx.notify('卡片已删除');
+      if (typeof onAfterDelete === 'function') onAfterDelete();
+      refresh();
+    }
+  }
+
+  function openPersonFull(card, {
+    tab: initialTab = 'timeline',
+    roleFilter = '',
+    favOnly = false,
+    sortAsc = false,
+    pageSize = 20,
+    openedFromPeek = false,
+    backStack = [],
+    restoreScrollTop = 0,
+    restoreFocusSelector = '',
+  } = {}) {
+    if (!card || card.kind !== 'person') return;
+    if (activePeekSheet?.dialog?.live) {
+      activePeekSheet.dialog.close();
+      activePeekSheet = null;
+    }
+    tab = 'facts';
+    personArchive = {
+      cardId: card.id,
+      chatToken: snap?.chatToken || '',
+      tab: initialTab,
+      roleFilter,
+      favOnly,
+      sortAsc,
+      pageSize: Math.max(20, Number(pageSize) || 20),
+      editingField: null,
+      openedFromPeek: Boolean(openedFromPeek),
+      backStack: Array.isArray(backStack) ? [...backStack] : [],
+    };
+    personArchivePendingRestore = {
+      scrollTop: Number.isFinite(restoreScrollTop) ? restoreScrollTop : 0,
+      focusSelector: restoreFocusSelector || '',
+    };
+    render();
+  }
+
+  function openPersonPeek(initialCard, { backStack = [], originFocusCardId = '' } = {}) {
+    let card = initialCard;
+    if (!card || card.kind !== 'person') return;
+    const prevRecord = backStack.length ? backStack[backStack.length - 1] : null;
+    const prevBackLabel = prevRecord
+      ? (prevRecord.kind === 'summary' ? `返回：${prevRecord.title || '原摘要'}` : `返回：${prevRecord.title || '原档案'}`)
+      : '';
+    const dossier = loadCardDossier(card);
+    const avatarInfo = resolvePersonBoundAvatar(card, { allCards: snap?.facts?.cards || [], api: ctx.api });
+    const d = ctx.dialog(`${card.name} · 人物速览`, renderPersonPeekHTML(card, dossier, { avatarInfo, prevBackLabel }));
+    const sheetEl = d.overlay?.querySelector?.('.sheet');
+    if (sheetEl) sheetEl.classList.add('story-v3-peek-sheet', 'story-v3-scope');
+    bindV3AvatarFallbacks(d.overlay);
+    activePeekSheet = { dialog: d, chatToken: snap?.chatToken || '', cardId: card.id };
+    d.onClose(() => {
+      if (activePeekSheet?.dialog === d) activePeekSheet = null;
+      if (originFocusCardId && !personArchive) {
+        nextFrame(() => {
+          const el = view.root.querySelector(`[data-action="open-fact"][data-id="${originFocusCardId}"]`);
+          if (el) el.focus({ preventScroll: true });
+        });
+      }
+    });
+
+    const expandToFull = () => {
+      if (!d.live) return;
+      d.close();
+      openPersonFull(card, { openedFromPeek: true, backStack });
+    };
+
+    // Swipe up on drag handle / peek header / folder -> smoothly expand to full Person Archive.
+    // Swipe down -> close peek. Does NOT hijack scrollable lists or phone horizontal gestures.
+    let swipeState = null;
+    const onPointerDown = e => {
+      if (e.button !== undefined && e.button !== 0) return;
+      if (e.target.closest('button, a, input, textarea')) return;
+      if (!e.target.closest('.story-v3-drag, .story-v3-peek-head, .story-v3-folder')) return;
+      swipeState = { id: e.pointerId, x: e.clientX, y: e.clientY, lifted: false };
+    };
+    const onPointerMove = e => {
+      if (!swipeState || e.pointerId !== swipeState.id) return;
+      const dx = e.clientX - swipeState.x;
+      const dy = e.clientY - swipeState.y;
+      if (dy < -12 && Math.abs(dy) > Math.abs(dx)) {
+        swipeState.lifted = true;
+        if (sheetEl) sheetEl.style.transform = `translateY(${Math.max(-28, dy * 0.35)}px)`;
+        e.stopPropagation();
+      }
+    };
+    const onPointerEnd = e => {
+      if (!swipeState || e.pointerId !== swipeState.id) return;
+      const dx = e.clientX - swipeState.x;
+      const dy = e.clientY - swipeState.y;
+      swipeState = null;
+      if (sheetEl) sheetEl.style.transform = '';
+      if (Math.abs(dy) > Math.abs(dx)) {
+        if (dy < -32) expandToFull();
+        else if (dy > 48 && d.live) d.close();
+      }
+    };
+    d.body.addEventListener('pointerdown', onPointerDown);
+    d.body.addEventListener('pointermove', onPointerMove);
+    d.body.addEventListener('pointerup', onPointerEnd);
+    d.body.addEventListener('pointercancel', () => {
+      swipeState = null;
+      if (sheetEl) sheetEl.style.transform = '';
+    });
+
+    d.body.addEventListener('click', async e => {
+      if (e.target.closest('[data-v3-peek-back]') && prevRecord) {
+        d.close();
+        popBackRecord(backStack);
+        return;
+      }
+      if (e.target.closest('[data-v3-expand-full]')) {
+        expandToFull();
+        return;
+      }
+      if (e.target.closest('[data-v3-card-more]')) {
+        await openCardActionsMenu(card, {
+          over: true,
+          onAfterEdit: () => d.close(),
+          onAfterDelete: () => d.close(),
+          onAfterChange: () => {
+            if (!d.live) return;
+            const fresh = (snap?.facts?.cards || []).find(c => c.id === card.id);
+            if (fresh) {
+              card = fresh;
+              const freshDossier = loadCardDossier(card);
+              const freshAvatar = resolvePersonBoundAvatar(card, { allCards: snap?.facts?.cards || [], api: ctx.api });
+              d.body.innerHTML = renderPersonPeekHTML(card, freshDossier, { avatarInfo: freshAvatar, prevBackLabel });
+              bindV3AvatarFallbacks(d.overlay);
+            }
+          },
+        });
+        return;
+      }
+      const sceneBtn = e.target.closest('[data-v3-open-scene]');
+      if (sceneBtn && sceneBtn.dataset.v3OpenScene) {
+        const targetHash = sceneBtn.dataset.v3OpenScene;
+        const allScenes = dossier?.allPersonScenes || [];
+        const matchedSc = allScenes.find(x => x.summaryHash === targetHash);
+        const scopedHashes = allScenes.map(x => x.summaryHash).filter(Boolean);
+        const nextStack = [...backStack, { kind: 'person-peek', cardId: card.id, title: card.name }];
+        d.close();
+        openSummaryDetail(targetHash, {
+          backStack: nextStack,
+          personContext: { cardId: card.id, name: card.name, roleTag: matchedSc?.roleTag || '' },
+          scopedHashes,
+        });
+      }
+    });
+  }
+
+  function openSummaryDetail(hash, {
+    backStack = [],
+    restoreScrollTop = null,
+    openVeinSections = null,
+    rawMode = false,
+    personContext = null,
+    scopedHashes = null,
+  } = {}) {
+    const findSummaryItem = h => {
+      const all = [...(snap?.summaries?.epic || []), ...(snap?.summaries?.stage || []), ...(snap?.summaries?.story || [])];
+      return { all, item: all.find(r => r.hash === h) || null };
+    };
+    const { all: initAll, item: initItem } = findSummaryItem(hash);
+    if (!initItem) return;
+
+    const prevRecord = backStack.length ? backStack[backStack.length - 1] : null;
+    const prevBackLabel = prevRecord
+      ? (prevRecord.kind === 'person-full'
+        ? `返回人物档案：${prevRecord.title || '原人物'}`
+        : prevRecord.kind === 'person-peek'
+          ? `返回速览：${prevRecord.title || '原人物'}`
+          : prevRecord.kind === 'fact'
+            ? `返回档案：${prevRecord.title || '原卡片'}`
+            : `返回原记录：${prevRecord.title || '上一条摘要'}`)
+      : '';
+
+    let curRawMode = Boolean(rawMode);
+
+    const buildDetailView = () => {
+      const { all, item } = findSummaryItem(hash);
+      if (!item) return null;
+      const lvl = Math.max(0, Number(item.level ?? 0));
+      const lvlMeta = getSummaryLevelMeta(lvl);
+      const parentItems = (item.parentHashes || []).map(h => all.find(r => r.hash === h)).filter(Boolean);
+      const childItems = (item.childHashes || []).map(h => all.find(r => r.hash === h)).filter(Boolean);
+      const parsedMeta = parseSummaryReadableMeta(item);
+      const rawReadable = String(item.content || '').trim() || item.plain || '（空内容）';
+      const displayBody = curRawMode ? rawReadable : parsedMeta.cleanBody;
+      const veins = typeof ctx.api.storyGetSummaryVeins === 'function' ? ctx.api.storyGetSummaryVeins(hash) : null;
+
+      // Strictly navigate within current visible scoped list when provided (never jump to invalid/out-of-scope records!).
+      let earlierItem = null;
+      let laterItem = null;
+      if (Array.isArray(scopedHashes) && scopedHashes.length > 0) {
+        const validScoped = scopedHashes
+          .map(h => all.find(r => r && r.hash === h && r.valid !== false))
+          .filter(Boolean)
+          .sort((a, b) => Number(a.sourceStart ?? a.sourceEnd ?? 0) - Number(b.sourceStart ?? b.sourceEnd ?? 0));
+        const curIdx = validScoped.findIndex(r => r.hash === hash);
+        if (curIdx >= 0) {
+          earlierItem = curIdx > 0 ? validScoped[curIdx - 1] : null;
+          laterItem = curIdx < validScoped.length - 1 ? validScoped[curIdx + 1] : null;
+        }
+      } else {
+        const samePool = (item.kind === 'story' ? (snap?.summaries?.story || []) : item.kind === 'stage' ? (snap?.summaries?.stage || []) : (snap?.summaries?.epic || []))
+          .filter(r => r && r.hash && r.valid !== false)
+          .slice()
+          .sort((a, b) => Number(a.sourceStart ?? a.sourceEnd ?? 0) - Number(b.sourceStart ?? b.sourceEnd ?? 0));
+        const curPoolIdx = samePool.findIndex(r => r.hash === hash);
+        earlierItem = curPoolIdx > 0 ? samePool[curPoolIdx - 1] : null;
+        laterItem = curPoolIdx >= 0 && curPoolIdx < samePool.length - 1 ? samePool[curPoolIdx + 1] : null;
+      }
+
+      const anchorFloor = Array.isArray(item.sourceMessageIds) && item.sourceMessageIds.length
+        ? Number(item.sourceMessageIds[item.sourceMessageIds.length - 1])
+        : (Number.isInteger(Number(item.sourceEnd)) && Number(item.sourceEnd) >= 0 ? Number(item.sourceEnd) : null);
+
+      const motif = resolveSceneSouvenir(snap, {
+        summaryKey: item.key || item.hash,
+        summaryHash: item.hash,
+        title: parsedMeta.cleanTitle,
+        location: parsedMeta.location,
+        body: parsedMeta.cleanBody,
+        excerpt: parsedMeta.excerpt,
+      });
+      if (!motif.hidden && motif.motifId) ensureSouvenirSymbols(ctx.doc, [motif.motifId]);
+      const bookmarked = isSummaryBookmarked(snap, item);
+
+      const locCard = parsedMeta.location ? findCardByNameLoose('place', parsedMeta.location) : null;
+      const peopleChips = parsedMeta.participants.slice(0, 8).map(p => {
+        const hitCard = findCardByNameLoose('person', p.name);
+        const roleNote = p.role === 'mentioned' ? ' · 提及' : (p.role === 'remote' ? ' · 远程' : '');
+        return hitCard
+          ? `<button type="button" class="story-subplace-chip is-arch-link" data-jump-card="${esc(hitCard.id)}">${icon('person')}<span>${esc(p.name)}${esc(roleNote)}</span></button>`
+          : `<span class="story-pill">${esc(p.name)}${esc(roleNote)}</span>`;
+      }).join('');
+
+      const ctxPersonCard = personContext?.cardId
+        ? (snap?.facts?.cards || []).find(c => c.id === personContext.cardId && c.kind === 'person')
+        : null;
+      const ctxAvatar = ctxPersonCard
+        ? resolvePersonBoundAvatar(ctxPersonCard, { allCards: snap?.facts?.cards || [], api: ctx.api })
+        : null;
+      const signatureHtml = ctxPersonCard ? `<div class="story-v3-signature">
+        <button type="button" class="story-v3-sign-btn" data-v3-letter-person="${esc(ctxPersonCard.id)}">
+          <span class="story-v3-sign-av">${renderPortraitMediaHTML(ctxAvatar)}</span>
+          <strong>${esc(ctxPersonCard.name)}</strong>
+          ${icon('next')}
+        </button>
+        ${personContext.roleTag ? `<small>${esc(personContext.roleTag)}</small>` : ''}
+      </div>` : '';
+
+      const metaSublineParts = [
+        parsedMeta.time ? `<span>${esc(parsedMeta.time)}</span>` : '',
+        parsedMeta.location ? (locCard
+          ? `<button type="button" class="story-v3-loc-inline" data-jump-card="${esc(locCard.id)}">${icon('pin')}<span>${esc(parsedMeta.location)}</span></button>`
+          : `<span class="story-v3-loc-inline">${icon('pin')}<span>${esc(parsedMeta.location)}</span></span>`) : '',
+      ].filter(Boolean);
+
+      const navBarHtml = (earlierItem || laterItem || !item.fromFloor) ? `<div class="story-reader-nav">
+        <button type="button" class="secondary story-reader-step" ${earlierItem ? `data-step-summary="${esc(earlierItem.hash)}"` : 'disabled'}>${icon('back')}<span>上一幕</span></button>
+        ${!item.fromFloor ? `<button type="button" class="secondary story-reader-edit" data-inline-summary-edit>${icon('edit')}<span>编辑</span></button>` : ''}
+        <button type="button" class="secondary story-reader-step" ${laterItem ? `data-step-summary="${esc(laterItem.hash)}"` : 'disabled'}><span>下一幕</span>${icon('next')}</button>
+      </div>` : '';
+
+      const headerStamp = [
+        `${lvlMeta.badge} · ${item.kindLabel || lvlMeta.label}`,
+        item.range || (Number.isInteger(anchorFloor) ? `第 ${anchorFloor} 楼` : ''),
+      ].filter(Boolean).join('　/　');
+
+      return {
+        item,
+        parsedMeta,
+        rawReadable,
+        motif,
+        html: `<div class="story-sheet-stack story-v3-scope">
+          ${prevRecord ? `<button type="button" class="story-vein-back" data-vein-back>${icon('back')}<span>${esc(prevBackLabel)}</span></button>` : ''}
+          <article class="story-v3-letter">
+            <div class="story-v3-letter-top">
+              <div class="story-v3-letter-stamp">
+                <small>${esc(headerStamp)}</small>
+                ${item.externalImport ? '<span class="story-pill accent">外部导入</span>' : ''}
+                ${item.covered ? '<span class="story-pill">已并入上级</span>' : ''}
+              </div>
+              ${item.valid !== false && typeof ctx.api.storyToggleArchiveBookmark === 'function'
+                ? `<button type="button" class="story-v3-mark${bookmarked ? ' is-kept' : ''}" data-v3-letter-mark aria-pressed="${bookmarked}" aria-label="${bookmarked ? '移除书签' : '收藏这一幕'}">${icon('star')}</button>`
+                : ''}
+            </div>
+            ${!motif.hidden ? `<div class="story-v3-drawing">${renderSouvenirSvg(motif.motifId, { className: 'story-v3-letter-art', useSprite: true })}</div>` : ''}
+            <h3 class="story-v3-letter-title">${esc(parsedMeta.cleanTitle || item.title || item.kindLabel)}</h3>
+            ${metaSublineParts.length ? `<div class="story-v3-letter-sub">${metaSublineParts.join('<i aria-hidden="true">·</i>')}</div>` : ''}
+            ${parsedMeta.hasRawMarkup ? `<div class="story-v3-letter-mode"><div class="story-mini-seg story-read-mode-seg" role="group" aria-label="摘要阅读格式">
+              <button type="button" data-summary-raw-mode="clean" aria-pressed="${!curRawMode}">洁净阅读</button>
+              <button type="button" data-summary-raw-mode="raw" aria-pressed="${curRawMode}">原始标签</button>
+            </div></div>` : ''}
+            ${item.valid === false && item.statusReason ? `<p class="story-inline-warn">${esc(item.statusReason)}</p>` : ''}
+            <div class="story-summary-body story-v3-letter-body${curRawMode ? ' is-raw' : ''}">${esc(displayBody)}</div>
+            ${signatureHtml}
+          </article>
+          ${parentItems.length ? `<div class="story-fact-block">
+            <div class="story-fact-block-label"><span>所属上级总结</span></div>
+            <div class="story-subplace-chips">${parentItems.map(p => `<button type="button" class="story-subplace-chip" data-jump-summary="${esc(p.hash)}">${icon('layers')}<span>${esc(getSummaryLevelMeta(p.level ?? 0).badge)} · ${esc(parseSummaryReadableMeta(p).cleanTitle)}</span></button>`).join('')}</div>
+          </div>` : ''}
+          ${peopleChips ? `<div class="story-fact-block">
+            <div class="story-fact-block-label"><span>本幕人物（点人物直达档案）</span></div>
+            <div class="story-subplace-chips">${peopleChips}</div>
+          </div>` : ''}
+          ${Number.isInteger(anchorFloor) && typeof ctx.api.storyGetFloor === 'function' ? `<button type="button" class="story-subplace-chip story-floor-jump-bar" data-jump-floor="${anchorFloor}">${icon('file')}<span>查看第 ${anchorFloor} 楼正文原文</span></button>` : ''}
+          ${renderSummaryVeinsSections(veins)}
+          ${childItems.length ? `<div class="story-fact-block">
+            <div class="story-fact-block-label"><span>由以下 ${childItems.length} 段下级总结压缩而来</span></div>
+            <div class="story-subplace-chips">${childItems.map(ch => `<button type="button" class="story-subplace-chip" data-jump-summary="${esc(ch.hash)}">${icon('branch')}<span>${esc(getSummaryLevelMeta(ch.level ?? 0).badge)} · ${esc(parseSummaryReadableMeta(ch).cleanTitle)}${ch.range ? `（${esc(ch.range)}）` : ''}</span></button>`).join('')}</div>
+          </div>` : ''}
+          ${navBarHtml}
+        </div>`,
+      };
+    };
+
+    let built = buildDetailView();
+    if (!built) return;
+
+    const d = openSheet(built.parsedMeta.cleanTitle || built.item.title || built.item.kindLabel, built.html, [], {
       headerMoreLabel: '摘要操作',
       headerMore: async previewDialog => {
-        const choice = await menu(ctx, `${item.title || item.kindLabel} · 操作`, [
-          ...(!item.fromFloor ? [{ key: 'edit', icon: 'edit', label: '编辑摘要', note: '修改这条摘要的正文内容' }] : []),
+        const latest = buildDetailView() || built;
+        const motifNote = latest.motif.hidden
+          ? '当前已隐藏 · 点此自选或恢复自动'
+          : (latest.motif.source === 'manual' ? `已自选：${latest.motif.label}` : `自动匹配：${latest.motif.label}`);
+        const choice = await menu(ctx, `${latest.parsedMeta.cleanTitle || latest.item.title || latest.item.kindLabel} · 操作`, [
+          ...(latest.item.valid !== false && typeof ctx.api.storySetArchiveMotif === 'function'
+            ? [{ key: 'motif', icon: 'paint', label: '更换纪念插画', note: motifNote }]
+            : []),
+          ...(!latest.item.fromFloor ? [{ key: 'edit', icon: 'edit', label: '编辑摘要', note: '修改这条摘要的正文内容' }] : []),
           { key: 'copy', icon: 'copy', label: '复制正文', note: '复制到剪贴板' },
-          ...(!item.fromFloor ? [{ key: 'delete', icon: 'trash', label: '删除摘要', note: '从已保存记忆中移除', danger: true }] : []),
+          ...(!latest.item.fromFloor ? [{ key: 'delete', icon: 'trash', label: '删除摘要', note: '从已保存记忆中移除', danger: true }] : []),
         ], { over: true });
         if (!choice) return;
-        if (choice === 'edit') {
+        if (choice === 'motif') {
+          openMotifPickerDialog({
+            targetKey: `summary:${latest.item.key || latest.item.hash}`,
+            summaryRow: latest.item,
+            currentMotif: latest.motif,
+            onApplied: () => {
+              if (!previewDialog.live) return;
+              const curScroll = previewDialog.body.scrollTop;
+              const openSecs = captureOpenVeinSections();
+              const next = buildDetailView();
+              if (next) {
+                built = next;
+                previewDialog.setContent(next.html);
+                bindV3AvatarFallbacks(previewDialog.overlay);
+                for (const sec of openSecs) {
+                  const el = previewDialog.body.querySelector(`details[data-vein-section="${sec}"]`);
+                  if (el) el.open = true;
+                }
+                previewDialog.body.scrollTop = curScroll;
+              }
+            },
+          });
+        } else if (choice === 'edit') {
           previewDialog.close();
-          openSummaryEditor(item);
+          openSummaryEditor(latest.item);
         } else if (choice === 'copy') {
-          await copyText(ctx.win, item.content || readable);
+          await copyText(ctx.win, curRawMode ? latest.rawReadable : latest.parsedMeta.cleanBody);
           ctx.notify('已复制摘要内容');
         } else if (choice === 'delete') {
-          if (!await ctx.confirm('删除这条摘要？', '删除后会从已保存记忆中移除，可在需要时重新补写。')) return;
+          if (!await ctx.confirm('删除这条摘要？', '删除后会从已保存记忆中移除，可在需要时重新补写。', { over: true }) || !previewDialog.live) return;
           await ctx.api.storyDeleteSummary({ hash });
           ctx.notify('已删除摘要');
           previewDialog.close();
@@ -1800,11 +3038,181 @@ export function storyApp(ctx) {
         }
       },
     });
-    d.body.addEventListener('click', e => {
+    if (d.body?.closest?.('.sheet')) d.body.closest('.sheet').classList.add('story-detail-sheet');
+    bindV3AvatarFallbacks(d.overlay);
+
+    // Clicking backdrop / close / Esc when opened from Person Archive restores exact scroll & focus cleanly.
+    let closedByNavigation = false;
+    d.onClose(() => {
+      if (closedByNavigation) return;
+      if (prevRecord?.kind === 'person-full' && personArchive?.cardId === prevRecord.cardId) {
+        if (Number.isFinite(prevRecord.scrollTop)) view.root.scrollTop = prevRecord.scrollTop;
+        if (prevRecord.focusSelector) {
+          nextFrame(() => {
+            const el = view.root.querySelector(prevRecord.focusSelector);
+            if (el) el.focus({ preventScroll: true });
+          });
+        }
+      }
+    });
+
+    if (Array.isArray(openVeinSections) && openVeinSections.length) {
+      for (const sec of openVeinSections) {
+        const el = d.body.querySelector(`details[data-vein-section="${sec}"]`);
+        if (el) el.open = true;
+      }
+    }
+    if (Number.isFinite(restoreScrollTop) && restoreScrollTop > 0) {
+      nextFrame(() => { try { d.body.scrollTop = restoreScrollTop; } catch {} });
+    }
+    const captureOpenVeinSections = () => [...d.body.querySelectorAll('details[data-vein-section]')].filter(el => el.open).map(el => el.dataset.veinSection).filter(Boolean);
+    const redrawDetailInPlace = ({ focusSelector = '' } = {}) => {
+      const curScroll = d.body.scrollTop;
+      const openSecs = captureOpenVeinSections();
+      const next = buildDetailView();
+      if (!next) return;
+      built = next;
+      d.setContent(next.html);
+      bindV3AvatarFallbacks(d.overlay);
+      for (const sec of openSecs) {
+        const el = d.body.querySelector(`details[data-vein-section="${sec}"]`);
+        if (el) el.open = true;
+      }
+      d.body.scrollTop = curScroll;
+      if (focusSelector) {
+        const el = d.body.querySelector(focusSelector);
+        if (el) el.focus({ preventScroll: true });
+      }
+    };
+
+    d.body.addEventListener('click', async e => {
+      const backBtn = e.target.closest('[data-vein-back]');
+      if (backBtn && prevRecord) {
+        closedByNavigation = true;
+        d.close();
+        popBackRecord(backStack);
+        return;
+      }
+      const markBtn = e.target.closest('[data-v3-letter-mark]');
+      if (markBtn) {
+        await toggleBookmarkForSummaryRow(built.item);
+        redrawDetailInPlace({ focusSelector: '[data-v3-letter-mark]' });
+        if (personArchive) render();
+        return;
+      }
+      const letterPersonBtn = e.target.closest('[data-v3-letter-person]');
+      if (letterPersonBtn) {
+        const targetId = letterPersonBtn.dataset.v3LetterPerson;
+        // Loop guard: if we came straight from this person's full archive, pop back cleanly!
+        if (prevRecord?.kind === 'person-full' && prevRecord.cardId === targetId) {
+          closedByNavigation = true;
+          d.close();
+          popBackRecord(backStack);
+          return;
+        }
+        const targetCard = (snap?.facts?.cards || []).find(c => c.id === targetId && c.kind === 'person');
+        if (targetCard) {
+          closedByNavigation = true;
+          const nextStack = prevRecord?.kind === 'person-peek' && prevRecord.cardId === targetId
+            ? backStack.slice(0, -1)
+            : [...backStack, { kind: 'summary', hash, title: built.parsedMeta.cleanTitle || built.item.title || built.item.kindLabel, scrollTop: d.body.scrollTop, openVeinSections: captureOpenVeinSections(), rawMode: curRawMode, personContext, scopedHashes }];
+          d.close();
+          openPersonFull(targetCard, { openedFromPeek: prevRecord?.kind === 'person-peek' && prevRecord.cardId === targetId, backStack: nextStack });
+        }
+        return;
+      }
+      const modeBtn = e.target.closest('[data-summary-raw-mode]');
+      if (modeBtn) {
+        const nextRaw = modeBtn.dataset.summaryRawMode === 'raw';
+        if (nextRaw !== curRawMode) {
+          curRawMode = nextRaw;
+          const bodyEl = d.body.querySelector('.story-summary-body');
+          if (bodyEl) {
+            bodyEl.textContent = curRawMode ? built.rawReadable : built.parsedMeta.cleanBody;
+            bodyEl.classList.toggle('is-raw', curRawMode);
+          }
+          for (const b of d.body.querySelectorAll('[data-summary-raw-mode]')) {
+            b.setAttribute('aria-pressed', String((b.dataset.summaryRawMode === 'raw') === curRawMode));
+          }
+        }
+        return;
+      }
+      const stepBtn = e.target.closest('[data-step-summary]');
+      if (stepBtn && stepBtn.dataset.stepSummary) {
+        closedByNavigation = true;
+        d.close();
+        openSummaryDetail(stepBtn.dataset.stepSummary, { backStack, rawMode: curRawMode, personContext, scopedHashes });
+        return;
+      }
+      if (e.target.closest('[data-inline-summary-edit]') && !built.item.fromFloor) {
+        closedByNavigation = true;
+        d.close();
+        openSummaryEditor(built.item);
+        return;
+      }
+      const cardJump = e.target.closest('[data-jump-card]');
+      if (cardJump) {
+        const target = (snap?.facts?.cards || []).find(c => c.id === cardJump.dataset.jumpCard);
+        if (target) {
+          // Circular-jump guard: if jumping back to the exact person on top of backStack, pop cleanly!
+          if ((prevRecord?.kind === 'person-full' || prevRecord?.kind === 'person-peek') && prevRecord.cardId === target.id) {
+            closedByNavigation = true;
+            d.close();
+            popBackRecord(backStack);
+            return;
+          }
+          closedByNavigation = true;
+          const nextStack = [...backStack, { kind: 'summary', hash, title: built.parsedMeta.cleanTitle || built.item.title || built.item.kindLabel, scrollTop: d.body.scrollTop, openVeinSections: captureOpenVeinSections(), rawMode: curRawMode, personContext, scopedHashes }];
+          d.close();
+          openFactPreview(target, { backStack: nextStack });
+        }
+        return;
+      }
+      const floorJump = e.target.closest('[data-jump-floor]');
+      if (floorJump) {
+        const fl = Number(floorJump.dataset.jumpFloor);
+        if (Number.isInteger(fl)) openFloorExcerptDialog(fl, '', { over: true });
+        return;
+      }
+      const rejectBtn = e.target.closest('[data-vein-reject]');
+      if (rejectBtn && typeof ctx.api.storyRejectVeinLink === 'function') {
+        const linkId = rejectBtn.dataset.veinReject;
+        const ok = await ctx.confirm('解除这条剧情关联？', '解除后该关联不会在后续自动恢复，原摘要内容保持不变。', { over: true });
+        if (!ok || !d.live) return;
+        const res = await ctx.api.storyRejectVeinLink(linkId, { reason: '用户手动解除关联' });
+        if (res?.ok) {
+          ctx.notify('已解除关联并记录偏好');
+          redrawDetailInPlace();
+        }
+        return;
+      }
+      const correctBtn = e.target.closest('[data-vein-correct]');
+      if (correctBtn && typeof ctx.api.storyCorrectVeinLink === 'function') {
+        const linkId = correctBtn.dataset.veinCorrect;
+        const nextType = await menu(ctx, '确认或更正脉络类型', [
+          { key: 'confirm', icon: 'check', label: '标为「已证实」', note: '保留原类型并确认可靠' },
+          { key: 'continuation', icon: 'branch', label: '改为「延续」' },
+          { key: 'causal', icon: 'branch', label: '改为「因果」' },
+          { key: 'correction', icon: 'edit', label: '改为「纠正」' },
+          { key: 'plan_fulfilled', icon: 'check', label: '改为「计划兑现」' },
+          { key: 'plan_cancelled', icon: 'close', label: '改为「计划取消」' },
+          { key: 'epistemic_shift', icon: 'info', label: '改为「认知变化」' },
+        ], { over: true });
+        if (!nextType) return;
+        const patch = nextType === 'confirm' ? { status: 'confirmed' } : { type: nextType, status: 'confirmed' };
+        const res = await ctx.api.storyCorrectVeinLink(linkId, patch);
+        if (res?.ok) {
+          ctx.notify('已更新剧情脉络');
+          redrawDetailInPlace();
+        }
+        return;
+      }
       const jump = e.target.closest('[data-jump-summary]');
       if (!jump) return;
+      closedByNavigation = true;
+      const nextStack = [...backStack, { kind: 'summary', hash, title: built.parsedMeta.cleanTitle || built.item.title || built.item.kindLabel, scrollTop: d.body.scrollTop, openVeinSections: captureOpenVeinSections(), rawMode: curRawMode, personContext, scopedHashes }];
       d.close();
-      openSummaryDetail(jump.dataset.jumpSummary);
+      openSummaryDetail(jump.dataset.jumpSummary, { backStack: nextStack });
     });
   }
 
@@ -1827,7 +3235,7 @@ export function storyApp(ctx) {
     ]);
   }
 
-  function openFloorExcerptDialog(floorNum, quoteText = '') {
+  function openFloorExcerptDialog(floorNum, quoteText = '', { over = false } = {}) {
     const data = typeof ctx.api.storyGetFloor === 'function' ? ctx.api.storyGetFloor(floorNum) : null;
     if (!data) {
       ctx.notify(`未能读取第 ${floorNum} 楼原文，可能已被删除或尚未载入`);
@@ -1858,123 +3266,461 @@ export function storyApp(ctx) {
         },
       }] : []),
       { label: '关闭', onClick: d => d.close() },
-    ]);
+    ], { dialogOptions: { over } });
   }
 
-  function openFactPreview(card) {
-    const kinds = snap?.facts?.kinds || [];
-    const meta = kinds.find(k => k.id === card.kind);
-    const fieldOrder = meta?.fields || Object.keys(card.fields || {});
-    const locked = new Set(card.userFields || []);
-    const allPlaceCards = (snap?.facts?.cards || []).filter(c => c.kind === 'place');
-    const placeInfo = card.kind === 'place' ? resolvePlaceHierarchy(card, allPlaceCards) : null;
-    const childPlaces = card.kind === 'place'
-      ? allPlaceCards.filter(other => other.id !== card.id && resolvePlaceHierarchy(other, allPlaceCards).ancestors.at(-1) === card.name)
-      : [];
-    const entries = fieldOrder
-      .map(key => [key, String(card.fields?.[key] || '').trim()])
-      .filter(([, val]) => val);
+  function renderSceneJumpListHTML(items = [], emptyHint = '') {
+    if (!items.length) return emptyHint ? `<p class="story-preset-note">${esc(emptyHint)}</p>` : '';
+    return `<div class="story-dossier-timeline">${items.map(sc => `
+      <button type="button" class="story-dossier-tl-item" ${sc.summaryHash ? `data-jump-summary="${esc(sc.summaryHash)}"` : (Number.isInteger(sc.floor) ? `data-jump-floor="${sc.floor}"` : '')}>
+        <span class="story-card-head">
+          ${Number.isInteger(sc.floor) ? `<span class="story-frame-code">#${sc.floor}</span>` : (sc.range ? `<span class="story-frame-code">${esc(sc.range)}</span>` : '')}
+          ${sc.time ? `<span class="story-meta-chip">${esc(sc.time)}</span>` : ''}
+          ${sc.roleTag ? `<span class="story-pill accent">${esc(sc.roleTag)}</span>` : ''}
+        </span>
+        <strong class="story-dossier-tl-title">${esc(sc.title || '剧情记录')}</strong>
+        ${sc.excerpt ? `<span class="story-dossier-tl-desc">${esc(sc.excerpt)}</span>` : ''}
+      </button>
+    `).join('')}</div>`;
+  }
 
-    const previewHtml = `<div class="story-fact-view">
-      <div class="story-fact-tags">
-        <span class="story-kind-badge" data-kind="${esc(card.kind)}">${icon(KIND_ICON[card.kind] || 'book')}<span>${esc(card.kindLabel)}</span></span>
-        ${card.pinned ? '<span class="story-pill solid">置顶常驻</span>' : ''}
-        ${card.injected ? '<span class="story-pill accent">本轮已注入</span>' : ''}
-        ${confPillHTML(card.confidence, { showFact: true })}
-        ${card.status === 'retired' ? '<span class="story-pill">已结束</span>' : ''}
-      </div>
-      ${placeInfo?.pathText ? `<div class="story-place-crumb is-detail">${icon('pin')}<span>${esc(placeInfo.pathText)}</span></div>` : ''}
-      ${card.aliases?.length || card.triggers?.length || card.relations?.length ? `<div class="story-scene-box">
-        ${card.aliases?.length ? `<div><strong>别名</strong>：${esc(card.aliases.join('、'))}</div>` : ''}
-        ${card.triggers?.length ? `<div><strong>触发词</strong>：${esc(card.triggers.join('、'))}</div>` : ''}
-        ${card.relations?.length ? `<div><strong>关联</strong>：${esc(card.relations.map(r => `${r.rel || '关联'} → ${r.target}`).join('、'))}</div>` : ''}
-      </div>` : ''}
-      ${entries.length ? `<div class="story-fact-fields">
-        ${entries.map(([key, val]) => {
-          const fEv = card.fieldEvidence?.[key];
-          const fConf = (fEv?.stale && !locked.has(key)) ? 'guess' : (card.fieldConfidence?.[key] || '');
-          const milestones = card.kind === 'relationship' && key === '经历' ? splitMilestones(val) : [];
-          const bodyHtml = milestones.length > 1
-            ? `<ul class="story-milestone-list">${milestones.map(item => `<li>${esc(item)}</li>`).join('')}</ul>`
-            : `<p>${esc(val)}</p>`;
-          const evNote = fEv?.note && fEv.note !== fEv.quote ? `（${fEv.note}）` : '';
-          const evStale = fEv?.stale && !locked.has(key) ? ' · 原文已变，待复核' : '';
-          const evFloorLabel = Number.isInteger(fEv?.floor)
-            ? `（第 ${fEv.floor} 楼）`
-            : (Number.isInteger(fEv?.sourceFloor) ? `（前情第 ${fEv.sourceFloor} 楼）` : '');
-          const evLabel = `依据${evFloorLabel}：${fEv?.quote || ''}${evNote}${evStale}`;
-          const evHtml = fEv?.quote
-            ? (Number.isInteger(fEv.floor)
-              ? `<button type="button" class="story-field-evidence is-clickable" data-jump-floor="${fEv.floor}" data-jump-quote="${esc(fEv.quote)}" title="点击查看第 ${fEv.floor} 楼原文">${icon('book')}<span>${esc(evLabel)}</span></button>`
-              : `<div class="story-field-evidence">${icon('book')}<span>${esc(evLabel)}</span></div>`)
-            : '';
-          return `<div class="story-fact-block">
-            <div class="story-fact-block-label">
-              <span>${esc(key)}</span>
-              <span class="story-fact-block-badges">${confPillHTML(fConf, { showFact: true })}${locked.has(key) ? '<span class="story-field-lock">手动锁定</span>' : ''}</span>
+  function openFactPreview(initialCard, { backStack = [], restoreScrollTop = null, personSceneTab: initialPersonTab = 'shared', editingField: initialEditingField = null, openFull = false } = {}) {
+    if (initialCard?.kind === 'person') {
+      if (openFull) openPersonFull(initialCard, { backStack });
+      else openPersonPeek(initialCard, { backStack, originFocusCardId: initialCard.id });
+      return;
+    }
+    let card = initialCard;
+    let personSceneTab = initialPersonTab;
+    let editingField = initialEditingField;
+    let placeEventsExpanded = false;
+
+    const prevRecord = backStack.length ? backStack[backStack.length - 1] : null;
+    const prevBackLabel = prevRecord
+      ? (prevRecord.kind === 'person-full'
+        ? `返回人物档案：${prevRecord.title || '原人物'}`
+        : prevRecord.kind === 'person-peek'
+          ? `返回速览：${prevRecord.title || '原人物'}`
+          : prevRecord.kind === 'summary'
+            ? `返回总结：${prevRecord.title || '原摘要'}`
+            : `返回档案：${prevRecord.title || '原卡片'}`)
+      : '';
+
+    const loadDossier = targetCard => loadCardDossier(targetCard);
+
+    let dossier = loadDossier(card);
+
+    const buildStoryDepthHTML = () => {
+      if (!dossier) return '';
+      const blocks = [];
+
+      if (card.kind === 'person') {
+        if (dossier.hasRoleDistinction) {
+          const shared = dossier.sharedScenes || [];
+          const other = [...(dossier.soloScenes || []), ...(dossier.mentionedScenes || [])];
+          const activeTab = personSceneTab === 'other' && other.length ? 'other' : (shared.length ? 'shared' : 'other');
+          const shown = activeTab === 'shared' ? shared : other;
+          if (shared.length || other.length) {
+            blocks.push(`<div class="story-fact-block story-dossier-section">
+              <div class="story-fact-block-label">
+                <span>相关剧情经历</span>
+                <div class="story-mini-seg" role="group" aria-label="人物经历分类">
+                  <button type="button" data-person-scene-tab="shared" aria-pressed="${activeTab === 'shared'}">共同在场 ${shared.length}</button>
+                  <button type="button" data-person-scene-tab="other" aria-pressed="${activeTab === 'other'}">独自/提及 ${other.length}</button>
+                </div>
+              </div>
+              ${renderSceneJumpListHTML(shown, activeTab === 'shared' ? '暂无已标注的共同在场记录。' : '暂无独自出场或被提及记录。')}
+            </div>`);
+          }
+        } else if (dossier.relatedScenes?.length) {
+          blocks.push(`<div class="story-fact-block story-dossier-section">
+            <div class="story-fact-block-label"><span>相关剧情记录（${dossier.relatedScenes.length}）</span></div>
+            ${dossier.roleDistinctionNote ? `<p class="story-preset-note">${esc(dossier.roleDistinctionNote)}</p>` : ''}
+            ${renderSceneJumpListHTML(dossier.relatedScenes)}
+          </div>`);
+        }
+
+        if (dossier.epistemic?.length) {
+          blocks.push(`<details class="story-details story-vein-details" data-dossier-section="epistemic">
+            <summary>人物认知与信息差（${dossier.epistemic.length} 条）</summary>
+            <div class="story-details-body">
+              ${dossier.epistemic.map(ep => {
+                const pillTone = ep.tone === 'known' ? 'accent' : (ep.tone === 'warn' || ep.tone === 'partial' ? 'warn' : '');
+                return `<div class="story-epistemic-row">
+                  <span class="story-pill ${pillTone}">${esc(ep.status)}</span>
+                  <div class="story-epistemic-body">
+                    <span class="story-epistemic-text">${esc(ep.text)}</span>
+                    ${ep.hiddenPart ? `<span class="story-epistemic-hidden">未知部分：${esc(ep.hiddenPart)}</span>` : ''}
+                  </div>
+                  ${ep.summaryHash ? `<button type="button" class="story-inline-link" data-jump-summary="${esc(ep.summaryHash)}">${Number.isInteger(ep.floor) ? `#${ep.floor}` : '来源'} ›</button>` : (Number.isInteger(ep.floor) ? `<button type="button" class="story-inline-link" data-jump-floor="${ep.floor}">#${ep.floor} ›</button>` : '')}
+                </div>`;
+              }).join('')}
             </div>
-            ${bodyHtml}
-            ${evHtml}
-          </div>`;
-        }).join('')}
-      </div>` : '<div class="story-scene-box"><div>这张卡片还没有填写具体内容，点右上角「⋯ → 编辑卡片」即可补充。</div></div>'}
-      ${childPlaces.length ? `<div class="story-fact-block">
-        <div class="story-fact-block-label"><span>下级地点（${childPlaces.length}）</span></div>
-        <div class="story-subplace-chips">${childPlaces.map(ch => `<button type="button" class="story-subplace-chip" data-jump-place="${esc(ch.id)}">${icon('pin')}<span>${esc(ch.name)}</span></button>`).join('')}</div>
-      </div>` : ''}
-      ${card.evidenceFloors?.length ? `<div class="story-card-meta"><span>来源楼层：第 ${esc(card.evidenceFloors.slice(-8).join('、'))} 楼</span></div>` : ''}
-    </div>`;
+          </details>`);
+        }
+        if (typeof ctx.open === 'function') {
+          blocks.push(`<div class="story-journal-bridge">
+            <span>立绘、好感度与穿着保存在「手账」</span>
+            <button type="button" class="text-button" data-open-journal>去手账 ↗</button>
+          </div>`);
+        }
+      } else if (card.kind === 'relationship') {
+        if (dossier.evolution?.length) {
+          blocks.push(`<div class="story-fact-block story-dossier-section">
+            <div class="story-fact-block-label"><span>关系演进轨迹（${dossier.evolution.length}）</span></div>
+            <div class="story-dossier-timeline">${dossier.evolution.map(st => `<button type="button" class="story-dossier-tl-item" ${st.summaryHash ? `data-jump-summary="${esc(st.summaryHash)}"` : (Number.isInteger(st.floor) ? `data-jump-floor="${st.floor}"` : 'disabled')}>
+              <span class="story-card-head">
+                <span class="story-pill accent">${esc(st.stage || '历程')}</span>
+                ${Number.isInteger(st.floor) ? `<span class="story-frame-code">第 ${st.floor} 楼</span>` : ''}
+              </span>
+              <span class="story-dossier-tl-desc">${esc(st.text)}</span>
+            </button>`).join('')}</div>
+          </div>`);
+        }
+        if (dossier.relatedScenes?.length) {
+          blocks.push(`<details class="story-details story-vein-details">
+            <summary>相关场次（${dossier.relatedScenes.length}）</summary>
+            <div class="story-details-body">${renderSceneJumpListHTML(dossier.relatedScenes)}</div>
+          </details>`);
+        }
+      } else if (card.kind === 'item') {
+        if (dossier.transfers?.length) {
+          blocks.push(`<div class="story-fact-block story-dossier-section">
+            <div class="story-fact-block-label"><span>来历与流转履历（${dossier.transfers.length}）</span></div>
+            <div class="story-dossier-timeline">${dossier.transfers.map(tr => `<button type="button" class="story-dossier-tl-item${tr.current ? ' is-now' : ''}" ${tr.summaryHash ? `data-jump-summary="${esc(tr.summaryHash)}"` : (Number.isInteger(tr.floor) ? `data-jump-floor="${tr.floor}"` : 'disabled')}>
+              <span class="story-card-head">
+                <span class="story-pill ${tr.current ? 'solid' : 'accent'}">${esc(tr.label || '记录')}</span>
+                ${Number.isInteger(tr.floor) ? `<span class="story-frame-code">第 ${tr.floor} 楼</span>` : ''}
+              </span>
+              <strong class="story-dossier-tl-title">${esc(tr.holder)}</strong>
+              ${tr.note ? `<span class="story-dossier-tl-desc">${esc(tr.note)}</span>` : ''}
+            </button>`).join('')}</div>
+          </div>`);
+        }
+        if (dossier.relatedScenes?.length) {
+          blocks.push(`<details class="story-details story-vein-details">
+            <summary>相关剧情场次（${dossier.relatedScenes.length}）</summary>
+            <div class="story-details-body">${renderSceneJumpListHTML(dossier.relatedScenes)}</div>
+          </details>`);
+        }
+      } else if (card.kind === 'place') {
+        const previewEvents = dossier.placeEvents || [];
+        const overflowEvents = dossier.placeOverflowEvents || [];
+        const totalEvents = Number(dossier.placeEventsTotal ?? previewEvents.length);
+        const shownEvents = placeEventsExpanded ? [...previewEvents, ...overflowEvents] : previewEvents;
+        const remainingCount = Math.max(0, totalEvents - shownEvents.length);
+        if (shownEvents.length) {
+          const countLabel = remainingCount > 0
+            ? `共 ${totalEvents} 幕 · 显示最近 ${shownEvents.length} 幕`
+            : `共 ${totalEvents} 幕`;
+          blocks.push(`<div class="story-fact-block story-dossier-section">
+            <div class="story-fact-block-label"><span>在此发生过的剧情（${countLabel}）</span></div>
+            ${renderSceneJumpListHTML(shownEvents)}
+            ${!placeEventsExpanded && overflowEvents.length > 0 ? `<button type="button" class="story-dossier-more-btn" data-expand-place-events>展开其余 ${overflowEvents.length} 幕${totalEvents > previewEvents.length + overflowEvents.length ? `（总计 ${totalEvents} 幕）` : ''}</button>` : ''}
+            ${placeEventsExpanded && totalEvents > shownEvents.length ? `<p class="story-preset-note">已展开最近 ${shownEvents.length} 幕（该地点共记录 ${totalEvents} 幕）。</p>` : ''}
+          </div>`);
+        }
+        const mentionedEvents = dossier.placeMentionedEvents || [];
+        const mentionedTotal = Number(dossier.placeMentionedTotal ?? mentionedEvents.length);
+        if (mentionedEvents.length) {
+          blocks.push(`<details class="story-details story-vein-details" data-dossier-section="place-mentioned">
+            <summary>仅提及 / 计划前往（${mentionedTotal} 幕）</summary>
+            <div class="story-details-body">
+              <p class="story-preset-note">以下场次实际发生在别处或尚未抵达，不计入本处发生幕数。</p>
+              ${renderSceneJumpListHTML(mentionedEvents)}
+            </div>
+          </details>`);
+        }
+      } else if (card.kind === 'thread') {
+        if (dossier.progress?.length) {
+          blocks.push(`<div class="story-fact-block story-dossier-section">
+            <div class="story-fact-block-label"><span>伏笔产生与进展（${dossier.progress.length}）</span></div>
+            <div class="story-dossier-timeline">${dossier.progress.map(pr => `<button type="button" class="story-dossier-tl-item" ${pr.summaryHash ? `data-jump-summary="${esc(pr.summaryHash)}"` : (Number.isInteger(pr.floor) ? `data-jump-floor="${pr.floor}"` : 'disabled')}>
+              <span class="story-card-head">
+                <span class="story-pill accent">${esc(pr.tag || '进展')}</span>
+                ${Number.isInteger(pr.floor) ? `<span class="story-frame-code">第 ${pr.floor} 楼</span>` : ''}
+              </span>
+              <span class="story-dossier-tl-desc">${esc(pr.text)}</span>
+            </button>`).join('')}</div>
+          </div>`);
+        }
+        if (dossier.participantCards?.length) {
+          blocks.push(`<div class="story-fact-block">
+            <div class="story-fact-block-label"><span>牵涉人物</span></div>
+            <div class="story-subplace-chips">${dossier.participantCards.map(p => p.cardId
+              ? `<button type="button" class="story-subplace-chip" data-jump-place="${esc(p.cardId)}">${icon('person')}<span>${esc(p.name)}</span></button>`
+              : `<span class="story-pill">${esc(p.name)}</span>`).join('')}</div>
+          </div>`);
+        }
+      } else if (dossier.relatedScenes?.length) {
+        blocks.push(`<details class="story-details story-vein-details">
+          <summary>相关剧情记录（${dossier.relatedScenes.length}）</summary>
+          <div class="story-details-body">${renderSceneJumpListHTML(dossier.relatedScenes)}</div>
+        </details>`);
+      }
 
-    const previewSheet = openSheet(card.name, previewHtml, [], {
+      if (dossier.linkedCards?.length) {
+        blocks.push(`<div class="story-fact-block">
+          <div class="story-fact-block-label"><span>关联档案</span></div>
+          <div class="story-subplace-chips">${dossier.linkedCards.map(lc => lc.cardId
+            ? `<button type="button" class="story-subplace-chip" data-jump-place="${esc(lc.cardId)}">${icon(KIND_ICON[lc.kind] || 'branch')}<span>${esc(lc.rel)} → ${esc(lc.target)}</span></button>`
+            : `<span class="story-pill">${esc(lc.rel)} → ${esc(lc.target)}</span>`).join('')}</div>
+        </div>`);
+      }
+
+      return blocks.join('');
+    };
+
+    const buildPreviewHtml = () => {
+      const kinds = snap?.facts?.kinds || [];
+      const meta = kinds.find(k => k.id === card.kind);
+      const fieldOrder = meta?.fields || Object.keys(card.fields || {});
+      const locked = new Set(card.userFields || []);
+      const allCards = snap?.facts?.cards || [];
+      const allPlaceCards = allCards.filter(c => c.kind === 'place');
+      const placeInfo = card.kind === 'place' ? resolvePlaceHierarchy(card, allPlaceCards) : null;
+      const childPlaces = card.kind === 'place'
+        ? allPlaceCards.filter(other => other.id !== card.id && resolvePlaceHierarchy(other, allPlaceCards).ancestors.at(-1) === card.name)
+        : [];
+      const entries = fieldOrder
+        .map(key => [key, String(card.fields?.[key] || '').trim()])
+        .filter(([, val]) => val);
+      const injOn = snap?.settings?.injection?.enabled !== false;
+      const detailInjPill = !injOn
+        ? ''
+        : (card.sentInjected
+          ? '<span class="story-pill accent">上轮已发</span>'
+          : (card.plannedInjected ? '<span class="story-pill accent">预计下轮带入</span>' : ''));
+
+      return `<div class="story-fact-view">
+        ${prevRecord ? `<button type="button" class="story-vein-back" data-vein-back>${icon('back')}<span>${esc(prevBackLabel)}</span></button>` : ''}
+        <div class="story-fact-tags">
+          <span class="story-kind-badge" data-kind="${esc(card.kind)}">${icon(KIND_ICON[card.kind] || 'book')}<span>${esc(card.kindLabel)}</span></span>
+          ${card.pinned ? '<span class="story-pill solid">置顶常驻</span>' : ''}
+          ${detailInjPill}
+          ${confPillHTML(card.confidence, { showFact: true })}
+          ${card.status === 'retired' ? '<span class="story-pill">已结束</span>' : ''}
+        </div>
+        ${placeInfo?.pathText ? `<div class="story-place-crumb is-detail">${icon('pin')}<span>${esc(placeInfo.pathText)}</span></div>` : ''}
+        ${card.aliases?.length || card.triggers?.length ? `<div class="story-scene-box">
+          ${card.aliases?.length ? `<div><strong>别名</strong>：${esc(card.aliases.join('、'))}</div>` : ''}
+          ${card.triggers?.length ? `<div><strong>触发词</strong>：${esc(card.triggers.join('、'))}</div>` : ''}
+        </div>` : ''}
+        ${entries.length ? `<div class="story-fact-fields">
+          ${entries.map(([key, val]) => {
+            const fEv = card.fieldEvidence?.[key];
+            const fConf = (fEv?.stale && !locked.has(key)) ? 'guess' : (card.fieldConfidence?.[key] || '');
+            const milestones = card.kind === 'relationship' && key === '经历' ? splitMilestones(val) : [];
+            const isEditingThis = editingField === key;
+            const bodyHtml = isEditingThis
+              ? `<div class="story-quick-edit-box">
+                  <textarea class="story-draft-textarea story-quick-edit-area" data-quick-edit-input rows="3" aria-label="编辑${esc(key)}">${esc(val)}</textarea>
+                  <div class="story-quick-edit-acts">
+                    <button type="button" class="secondary" data-quick-edit-cancel="${esc(key)}">取消</button>
+                    <button type="button" class="primary" data-quick-edit-save="${esc(key)}">保存并锁定</button>
+                  </div>
+                </div>`
+              : (milestones.length > 1
+                ? `<ul class="story-milestone-list">${milestones.map(item => `<li>${esc(item)}</li>`).join('')}</ul>`
+                : `<p>${esc(val)}</p>`);
+            const evNote = fEv?.note && fEv.note !== fEv.quote ? `（${fEv.note}）` : '';
+            const evStale = fEv?.stale && !locked.has(key) ? ' · 原文已变，待复核' : '';
+            const evFloorLabel = Number.isInteger(fEv?.floor)
+              ? `（第 ${fEv.floor} 楼）`
+              : (Number.isInteger(fEv?.sourceFloor) ? `（前情第 ${fEv.sourceFloor} 楼）` : '');
+            const evLabel = `依据${evFloorLabel}：${fEv?.quote || ''}${evNote}${evStale}`;
+            const evHtml = fEv?.quote
+              ? (Number.isInteger(fEv.floor)
+                ? `<button type="button" class="story-field-evidence is-clickable" data-jump-floor="${fEv.floor}" data-jump-quote="${esc(fEv.quote)}" title="点击查看第 ${fEv.floor} 楼原文">${icon('book')}<span>${esc(evLabel)}</span></button>`
+                : `<div class="story-field-evidence">${icon('book')}<span>${esc(evLabel)}</span></div>`)
+              : '';
+            return `<div class="story-fact-block">
+              <div class="story-fact-block-label">
+                <span>${esc(key)}</span>
+                <span class="story-fact-block-badges">
+                  ${confPillHTML(fConf, { showFact: true })}
+                  ${locked.has(key) ? '<span class="story-field-lock">手动锁定</span>' : ''}
+                  ${!isEditingThis ? `<button type="button" class="story-quick-edit-btn" data-quick-edit-field="${esc(key)}" aria-label="速改${esc(key)}" title="速改">${icon('edit')}</button>` : ''}
+                </span>
+              </div>
+              ${bodyHtml}
+              ${evHtml}
+            </div>`;
+          }).join('')}
+        </div>` : '<div class="story-scene-box"><div>这张档案卡片还没有填写具体内容，点右上角「⋯ → 编辑卡片」即可补充。</div></div>'}
+        ${buildStoryDepthHTML()}
+        ${childPlaces.length ? `<div class="story-fact-block">
+          <div class="story-fact-block-label"><span>下级地点（${childPlaces.length}）</span></div>
+          <div class="story-subplace-chips">${childPlaces.map(ch => `<button type="button" class="story-subplace-chip" data-jump-place="${esc(ch.id)}">${icon('pin')}<span>${esc(ch.name)}</span></button>`).join('')}</div>
+        </div>` : ''}
+        ${card.evidenceFloors?.length ? `<div class="story-card-meta"><span>来源楼层：第 ${esc(card.evidenceFloors.slice(-8).join('、'))} 楼</span></div>` : ''}
+      </div>`;
+    };
+
+    const previewSheet = openSheet(card.name, buildPreviewHtml(), [], {
       headerMoreLabel: '卡片操作',
       headerMore: async previewDialog => {
-        const choice = await menu(ctx, `${card.name} · 操作`, [
-          { key: 'edit', icon: 'edit', label: '编辑卡片', note: '修改名称、别名、字段或合并重复卡' },
-          ...(card.kind === 'place' ? [{ key: 'add-child', icon: 'plus', label: '新建下级子地点', note: `在「${card.name}」下继续细分地点层级` }] : []),
-          { key: 'pin', icon: 'tack', label: card.pinned ? '取消置顶' : '置顶常驻', note: card.pinned ? '恢复按剧情相关性自动带入' : '每轮对话都强制注入这张卡片' },
-          { key: 'history', icon: 'clock', label: '查看变化经过', note: '浏览这张卡片历次修改记录' },
-          { key: 'status', icon: 'check', label: card.status === 'retired' ? '恢复为活跃' : '标记为已结束', note: card.status === 'retired' ? '重新参与剧情注入' : '归档保留，不再优先占用注入预算' },
-          { key: 'delete', icon: 'trash', label: '删除卡片', note: '从事实卡片列表中移除', danger: true },
-        ], { over: true });
-        if (!choice) return;
-        if (choice === 'edit') {
-          previewDialog.close();
-          openFactEditor(card);
-        } else if (choice === 'add-child') {
-          previewDialog.close();
-          openFactEditor(null, { kind: 'place', parentPath: placeInfo?.chain?.join(' → ') || card.name });
-        } else if (choice === 'pin') {
-          await ctx.api.storySaveFactCard({ id: card.id, pinned: !card.pinned });
-          ctx.notify(card.pinned ? '已取消置顶' : '已置顶常驻');
-          previewDialog.close();
-          refresh();
-        } else if (choice === 'history') {
-          openCardHistory(card);
-        } else if (choice === 'status') {
-          const nextStatus = card.status === 'retired' ? 'active' : 'retired';
-          await ctx.api.storySaveFactCard({ id: card.id, status: nextStatus });
-          ctx.notify(nextStatus === 'retired' ? '已标记为已结束' : '已恢复为活跃');
-          previewDialog.close();
-          refresh();
-        } else if (choice === 'delete') {
-          if (!await ctx.confirm(`删除「${card.name}」？`, '删除后可在「变化与撤回」中查看记录。')) return;
-          await ctx.api.storyDeleteFactCard(card.id);
-          ctx.notify('卡片已删除');
-          previewDialog.close();
-          refresh();
-        }
+        await openCardActionsMenu(card, {
+          over: true,
+          onAfterEdit: () => previewDialog.close(),
+          onAfterDelete: () => previewDialog.close(),
+          onAfterChange: () => {
+            if (!previewDialog.live) return;
+            const freshCard = (snap?.facts?.cards || []).find(c => c.id === card.id);
+            if (freshCard) {
+              card = freshCard;
+              dossier = loadDossier(card);
+              redrawInPlace();
+            }
+          },
+        });
       },
     });
-    previewSheet.body.addEventListener('click', e => {
+    if (previewSheet.body?.closest?.('.sheet')) previewSheet.body.closest('.sheet').classList.add('story-detail-sheet');
+    let previewClosedByNav = false;
+    previewSheet.onClose(() => {
+      if (previewClosedByNav) return;
+      if (prevRecord?.kind === 'person-full' && personArchive?.cardId === prevRecord.cardId) {
+        if (Number.isFinite(prevRecord.scrollTop)) view.root.scrollTop = prevRecord.scrollTop;
+        if (prevRecord.focusSelector) {
+          nextFrame(() => {
+            const el = view.root.querySelector(prevRecord.focusSelector);
+            if (el) el.focus({ preventScroll: true });
+          });
+        }
+      }
+    });
+    if (Number.isFinite(restoreScrollTop) && restoreScrollTop > 0) {
+      nextFrame(() => { try { previewSheet.body.scrollTop = restoreScrollTop; } catch {} });
+    }
+
+    const redrawInPlace = ({ focusSelector = '' } = {}) => {
+      const curScroll = previewSheet.body.scrollTop;
+      const openSections = [...previewSheet.body.querySelectorAll('details[data-dossier-section]')].filter(el => el.open).map(el => el.dataset.dossierSection);
+      previewSheet.setContent(buildPreviewHtml());
+      for (const sec of openSections) {
+        const el = previewSheet.body.querySelector(`details[data-dossier-section="${sec}"]`);
+        if (el) el.open = true;
+      }
+      previewSheet.body.scrollTop = curScroll;
+      if (focusSelector) {
+        const targetEl = previewSheet.body.querySelector(focusSelector);
+        if (targetEl) targetEl.focus({ preventScroll: true });
+      }
+    };
+
+    previewSheet.body.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && editingField && e.target?.matches?.('[data-quick-edit-input]')) {
+        e.preventDefault();
+        e.stopPropagation();
+        const prevField = editingField;
+        editingField = null;
+        redrawInPlace({ focusSelector: `[data-quick-edit-field="${prevField}"]` });
+      }
+    });
+
+    previewSheet.body.addEventListener('click', async e => {
+      const backBtn = e.target.closest('[data-vein-back]');
+      if (backBtn && prevRecord) {
+        previewClosedByNav = true;
+        previewSheet.close();
+        popBackRecord(backStack);
+        return;
+      }
+      const quickBtn = e.target.closest('[data-quick-edit-field]');
+      if (quickBtn) {
+        editingField = quickBtn.dataset.quickEditField;
+        redrawInPlace({ focusSelector: '[data-quick-edit-input]' });
+        return;
+      }
+      const cancelBtn = e.target.closest('[data-quick-edit-cancel]');
+      if (cancelBtn) {
+        const prevField = cancelBtn.dataset.quickEditCancel || editingField;
+        editingField = null;
+        redrawInPlace({ focusSelector: prevField ? `[data-quick-edit-field="${prevField}"]` : '' });
+        return;
+      }
+      const saveBtn = e.target.closest('[data-quick-edit-save]');
+      if (saveBtn) {
+        const fieldKey = saveBtn.dataset.quickEditSave;
+        const inputEl = previewSheet.body.querySelector('[data-quick-edit-input]');
+        const nextVal = String(inputEl?.value ?? '');
+        const prevVal = String(card.fields?.[fieldKey] || '');
+        if (nextVal.trim() === prevVal.trim()) {
+          editingField = null;
+          ctx.notify(`「${fieldKey}」未改动`);
+          redrawInPlace({ focusSelector: `[data-quick-edit-field="${fieldKey}"]` });
+          return;
+        }
+        saveBtn.disabled = true;
+        try {
+          // Send ONLY the edited field so untouched fields can never be accidentally locked or altered.
+          await ctx.api.storySaveFactCard({
+            id: card.id,
+            fields: { [fieldKey]: nextVal },
+          });
+          refresh();
+          const freshCard = (snap?.facts?.cards || []).find(c => c.id === card.id);
+          if (freshCard) {
+            card = freshCard;
+            dossier = loadDossier(card);
+          }
+          editingField = null;
+          ctx.notify(`已保存「${fieldKey}」并锁定`);
+          redrawInPlace({ focusSelector: `[data-quick-edit-field="${fieldKey}"]` });
+        } catch (error) {
+          saveBtn.disabled = false;
+          ctx.notify(error?.message || `保存「${fieldKey}」失败，请重试`, { error: true });
+        }
+        return;
+      }
+      if (e.target.closest('[data-expand-place-events]')) {
+        placeEventsExpanded = true;
+        redrawInPlace();
+        return;
+      }
+      const tabBtn = e.target.closest('[data-person-scene-tab]');
+      if (tabBtn) {
+        const nextTab = tabBtn.dataset.personSceneTab || 'shared';
+        if (nextTab !== personSceneTab) {
+          personSceneTab = nextTab;
+          redrawInPlace({ focusSelector: `[data-person-scene-tab="${nextTab}"]` });
+        }
+        return;
+      }
+      if (e.target.closest('[data-open-journal]') && typeof ctx.open === 'function') {
+        previewSheet.close();
+        ctx.open('journal');
+        return;
+      }
+      const sumJump = e.target.closest('[data-jump-summary]');
+      if (sumJump && sumJump.dataset.jumpSummary) {
+        previewClosedByNav = true;
+        const nextStack = [...backStack, { kind: 'fact', cardId: card.id, title: card.name, scrollTop: previewSheet.body.scrollTop, personSceneTab }];
+        previewSheet.close();
+        openSummaryDetail(sumJump.dataset.jumpSummary, { backStack: nextStack });
+        return;
+      }
       const floorBtn = e.target.closest('[data-jump-floor]');
       if (floorBtn) {
-        openFloorExcerptDialog(Number(floorBtn.dataset.jumpFloor), String(floorBtn.dataset.jumpQuote || '').trim());
+        openFloorExcerptDialog(Number(floorBtn.dataset.jumpFloor), String(floorBtn.dataset.jumpQuote || '').trim(), { over: true });
         return;
       }
       const jump = e.target.closest('[data-jump-place]');
       if (!jump) return;
       const target = (snap?.facts?.cards || []).find(c => c.id === jump.dataset.jumpPlace);
-      if (target) { previewSheet.close(); openFactPreview(target); }
+      if (target) {
+        if ((prevRecord?.kind === 'person-full' || prevRecord?.kind === 'person-peek') && prevRecord.cardId === target.id) {
+          previewClosedByNav = true;
+          previewSheet.close();
+          popBackRecord(backStack);
+          return;
+        }
+        previewClosedByNav = true;
+        const nextStack = [...backStack, { kind: 'fact', cardId: card.id, title: card.name, scrollTop: previewSheet.body.scrollTop, personSceneTab }];
+        previewSheet.close();
+        openFactPreview(target, { backStack: nextStack });
+      }
     });
   }
 
@@ -2103,7 +3849,7 @@ export function storyApp(ctx) {
     historySheet.body.addEventListener('click', e => {
       const floorBtn = e.target.closest('[data-jump-floor]');
       if (!floorBtn) return;
-      openFloorExcerptDialog(Number(floorBtn.dataset.jumpFloor), String(floorBtn.dataset.jumpQuote || '').trim());
+      openFloorExcerptDialog(Number(floorBtn.dataset.jumpFloor), String(floorBtn.dataset.jumpQuote || '').trim(), { over: true });
     });
   }
 
@@ -2559,10 +4305,267 @@ export function storyApp(ctx) {
   view.on('click', '[data-action="queue-pause"]', async () => { await ctx.api.storyQueueAction({ action: 'pause' }); refresh(); });
   view.on('click', '[data-action="queue-resume"]', async () => { await ctx.api.storyQueueAction({ action: 'resume' }); refresh(); });
 
+  async function openSummaryToolsMenu() {
+    const s = snap || loadSnapshot();
+    const missing = Number(s?.overview?.missingFloors || 0);
+    const draftsCount = (s?.drafts || []).length;
+    const choice = await menu(ctx, '总结 · 整理', [
+      { key: 'scan', icon: 'refresh', label: '扫描正文', note: '读取正文里已有的摘要标签' },
+      { key: 'gen-stage', icon: 'layers', label: '生成阶段总结', note: '把散幕摘要整理成章节卷' },
+      { key: 'gen-epic', icon: 'book', label: '生成多次 / 再总结', note: '把多卷阶段总结继续向上合并' },
+      { key: 'open-backfill', icon: 'wand', label: missing > 0 ? `补写旧聊天（缺 ${missing} 楼）` : '补写旧聊天', note: '批量补齐缺失楼层的摘要' },
+      { key: 'open-drafts', icon: 'edit', label: draftsCount > 0 ? `草稿与任务队列（${draftsCount}）` : '草稿与任务队列', note: '查看待审核草稿与后台队列状态' },
+      { key: 'import-external', icon: 'import', label: '导入外部记忆', note: '粘贴别处记忆或世界书，0 API 入库' },
+      ...(s?.canUndoSummary ? [{ key: 'undo-summary', icon: 'undo', label: '撤回上一次总结保存', note: '恢复到上一次保存前的总结状态' }] : []),
+    ]);
+    if (!choice) return;
+    if (choice === 'scan') {
+      const result = await ctx.api.storyScan();
+      const { counts, sorted } = summaryRows(result);
+      if (counts.all && !sorted.length) { summaryFilter = 'all'; summaryQuery = ''; }
+      const matches = result.scanMatchCount;
+      const rules = result.settings?.scanRules;
+      if (matches === 0 && rules?.mode !== 'full') ctx.notify(`未找到匹配的摘要标签 · ${rules?.includeTags || 'bakemono'}`);
+      else if (matches === 0) ctx.notify('未找到符合全文扫描规则的片段');
+      else ctx.notify(Number.isInteger(matches) ? `已扫描到 ${matches} 个片段` : '已完成正文扫描');
+      refresh();
+    } else if (choice === 'gen-stage') openGenerationDialog('stage');
+    else if (choice === 'gen-epic') openGenerationDialog('epic');
+    else if (choice === 'open-backfill') openBackfillDialog();
+    else if (choice === 'open-drafts') openDraftsDialog();
+    else if (choice === 'import-external') openImportExternalDialog();
+    else if (choice === 'undo-summary') {
+      await ctx.api.storyUndoSummary();
+      ctx.notify('已撤回上一次总结保存');
+      refresh();
+    }
+  }
+
+  function openSummaryJumpDialog() {
+    const s = snap || loadSnapshot();
+    const { allRows } = summaryRows(s);
+    const chrono = [...allRows].sort((a, b) => Number(a.sourceStart ?? 0) - Number(b.sourceStart ?? 0));
+    const earliest = chrono[0] || null;
+    const latest = chrono.at(-1) || null;
+    const volumes = [...(s.summaries?.epic || []), ...(s.summaries?.stage || [])]
+      .filter(r => r && r.valid !== false)
+      .sort((a, b) => Number(a.sourceStart ?? 0) - Number(b.sourceStart ?? 0));
+
+    const html = `<div class="story-sheet-stack">
+      <div class="story-search-row">
+        <input type="number" min="0" class="search" data-field="jumpFloorInput" aria-label="输入楼层号直达" placeholder="输入楼层号（如 42）直达对应记录…">
+        <button type="button" class="primary" data-jump-go-floor>直达</button>
+      </div>
+      <div class="story-action-bar">
+        ${latest ? `<button type="button" class="secondary" data-jump-open-hash="${esc(latest.hash)}">${icon('down')}<span>最新一幕</span></button>` : ''}
+        ${earliest ? `<button type="button" class="secondary" data-jump-open-hash="${esc(earliest.hash)}">${icon('up')}<span>最早一幕</span></button>` : ''}
+      </div>
+      ${volumes.length ? `<div class="story-fact-block">
+        <div class="story-fact-block-label"><span>按卷章目录快跳（${volumes.length} 卷）</span></div>
+        <div class="story-dossier-timeline">${volumes.map(v => {
+          const m = parseSummaryReadableMeta(v);
+          return `<button type="button" class="story-dossier-tl-item" data-jump-open-hash="${esc(v.hash)}">
+            <span class="story-card-head">
+              <span class="story-lvl-badge" data-level="${Math.min(4, Number(v.level || 1))}">${esc(v.kindLabel || '阶段总结')}</span>
+              ${v.range ? `<span class="story-frame-code">${esc(v.range)}</span>` : ''}
+            </span>
+            <strong class="story-dossier-tl-title">${esc(m.cleanTitle)}</strong>
+          </button>`;
+        }).join('')}</div>
+      </div>` : ''}
+    </div>`;
+
+    const d = openSheet('长篇快跳', html, [{ label: '关闭', style: 'secondary', onClick: sh => sh.close() }]);
+    d.body.addEventListener('click', e => {
+      const openHashBtn = e.target.closest('[data-jump-open-hash]');
+      if (openHashBtn) {
+        const h = openHashBtn.dataset.jumpOpenHash;
+        d.close();
+        openSummaryDetail(h);
+        return;
+      }
+      if (e.target.closest('[data-jump-go-floor]')) {
+        const raw = d.body.querySelector('[data-field="jumpFloorInput"]')?.value;
+        const fl = Number(raw);
+        if (!Number.isInteger(fl) || fl < 0) {
+          ctx.notify('请输入有效的楼层数字（如 0、12、42）', { error: true });
+          return;
+        }
+        const hit = findSummaryByFloor(fl);
+        d.close();
+        if (hit) openSummaryDetail(hit.hash);
+        else openFloorExcerptDialog(fl);
+      }
+    });
+  }
+
+  async function openFactCheckDialog() {
+    const { diagnostic: d } = await ctx.api.storyConsolidateFacts({ inspect: true });
+    if (!d || view.disposed) return;
+    const recent = loadSnapshot().facts?.recent;
+    const labels = {
+      total: '识别到', valid: '有效', integrated: '已整理', unprocessed: '未整理', revised: '内容已修改',
+      backfill: '旧楼补写', latest: '最新楼暂缓', invalid: '来源失效', task: '任务占用', draft: '草稿占用',
+      empty: '正文为空', duplicate: '重复', ready: '可整理',
+    };
+    const stats = recent?.stats;
+    const details = d.rows.map(row => '<div>' + (row.floor == null ? '楼层未知' : '第 ' + row.floor + ' 楼')
+      + ' · ' + labels[row.reason] + ' · ' + esc(row.hash) + '</div>').join('');
+    openSheet('整理详情', `<div class="story-sheet-stack story-fact-report">
+      <strong>普通整理 · ${esc(d.message || ('当前可整理 ' + d.counts.ready + ' 条摘要'))}</strong>
+      <div>批量摘要进度 · ${d.cursor >= 0 ? '第 ' + d.cursor + ' 楼' : '尚未整理'}<br>上次整理 · ${d.lastRunAt ? esc(new Date(d.lastRunAt).toLocaleString()) : '暂无'}</div>
+      ${recent ? '<div>' + (recent.deep ? '最近一次深度对账' : '最近一次普通整理') + '<br>' + esc(recent.message) + (recent.briefCount ? '<br>共 ' + recent.included + ' 张，其中 ' + recent.briefCount + ' 张仅提供简表' : '')
+        + (stats && recent.completed ? '<br>新增 ' + stats.added + ' · 修改 ' + stats.edited + ' · 合并 ' + stats.merged + ' · 退场 ' + stats.retired : '')
+        + (recent.parse?.recovery?.length ? '<br>本地修复 · ' + esc(recent.parse.recovery.join('、')) : '')
+        + (recent.quarantined ? '<br>隔离存疑 · ' + recent.quarantined + ' 项（在草稿中审核）' : '') + '</div>' : ''}
+      <div class="story-fact-counts">${Object.entries(labels).map(([key, label]) => '<span>' + label + ' ' + (d.counts[key] || 0) + '</span>').join('')}</div>
+      ${details ? '<details><summary>逐条查看材料</summary>' + details + '</details>' : ''}
+    </div>`, [
+      { label: '请求日志', onClick: sheet => { sheet.close(); ctx.open('logs', undefined, null, { returnTo: { app: 'story', label: '剧情' } }); } },
+      { label: '关闭', onClick: sheet => sheet.close() },
+    ]);
+  }
+
+  async function openArchiveToolsMenu() {
+    const s = snap || loadSnapshot();
+    const f = s?.facts || {};
+    const cards = f.cards || [];
+    const statusNote = f.recent
+      ? `${f.recent.deep ? '深度对账' : '普通整理'} · ${f.recent.message}`
+      : (f.eligibility?.message || `当前有 ${f.pendingCount || 0} 条摘要可整理`);
+    const choice = await menu(ctx, '档案 · 维护', [
+      { key: 'consolidate-facts', icon: 'wand', label: f.pendingCount ? `整理剧情档案（${f.pendingCount}）` : '整理剧情档案', note: statusNote },
+      { key: 'new-fact', icon: 'plus', label: '新建档案卡', note: '手动添加人物、关系、物品、地点、线索或便签' },
+      ...(cards.length ? [{ key: 'deep-facts', icon: 'layers', label: '全卷深度对账', note: '通盘核对阶段总结与档案卡片' }] : []),
+      { key: 'open-facts-history', icon: 'undo', label: '变化与撤回', note: '查看整理历史并支持撤回上一次整理' },
+      { key: 'fact-check', icon: 'eye', label: '整理详情', note: '核对摘要整理进度与逐条材料状态' },
+      { key: 'open-drafts', icon: 'edit', label: '任务与草稿', note: '审阅待确认草案或查看后台队列' },
+    ]);
+    if (!choice) return;
+    if (choice === 'consolidate-facts' || choice === 'deep-facts') {
+      const { operation } = await ctx.api.storyConsolidateFacts({ deep: choice === 'deep-facts' });
+      ctx.notify(operation?.message || '请查看任务与草稿', { error: operation?.status === 'failed' });
+      refresh();
+    } else if (choice === 'new-fact') openFactEditor(null);
+    else if (choice === 'open-facts-history') openFactsHistoryDialog();
+    else if (choice === 'fact-check') await openFactCheckDialog();
+    else if (choice === 'open-drafts') openDraftsDialog();
+  }
+
+  function openPlannedInjectionSheet() {
+    const s = snap || loadSnapshot();
+    const secs = (s?.overview?.sections || []).filter(sec => sec.chars > 0);
+    const totalTok = Number(s?.overview?.totalTokens || 0);
+    const body = secs.length
+      ? `<div class="story-sheet-stack">
+          <div class="story-scene-box"><div>下一次在酒馆发送消息时，小手机预计向模型拼入以下 <strong>${secs.length}</strong> 块记忆（合计约 <strong>${totalTok.toLocaleString()} tok</strong>）。点击任一块可查看完整预览。</div></div>
+          <div class="group story-track-rack">${secs.map(sec => `<button type="button" class="story-section-row" data-planned-sec="${esc(sec.key)}">
+            <span class="story-section-head"><strong>${esc(sec.label)}</strong><span class="story-section-right"><span class="story-section-val">≈ ${sec.tokens.toLocaleString()} tok</span>${icon('next')}</span></span>
+            <p class="story-section-preview">${esc(sec.preview || sec.text.slice(0, 96))}</p>
+          </button>`).join('')}</div>
+        </div>`
+      : '<div class="story-scene-box"><div>当前没有预计注入的记忆内容。</div></div>';
+    const d = openSheet('预计下轮注入内容', body, [
+      { label: '打开提示词检查器', style: 'primary', onClick: sh => { sh.close(); openPromptInspector(); } },
+      { label: '关闭', style: 'secondary', onClick: sh => sh.close() },
+    ]);
+    d.body.addEventListener('click', e => {
+      const btnEl = e.target.closest('[data-planned-sec]');
+      if (!btnEl) return;
+      d.close();
+      openSectionPreview(btnEl.dataset.plannedSec);
+    });
+  }
+
+  function runClientLocalSearchFallback(query) {
+    const cleanQ = String(query || '').trim();
+    if (!cleanQ) return { query: '', hits: [], localDirectSearch: true };
+    const low = cleanQ.toLowerCase();
+    const s = snap || loadSnapshot();
+    const out = [];
+    const allSums = [...(s?.summaries?.story || []), ...(s?.summaries?.stage || []), ...(s?.summaries?.epic || [])]
+      .filter(r => r && r.valid !== false);
+    for (const row of allSums) {
+      const meta = parseSummaryReadableMeta(row);
+      const hay = `${meta.cleanTitle} ${meta.cleanBody} ${meta.location} ${meta.time} ${row.range || ''}`.toLowerCase();
+      if (!hay.includes(low)) continue;
+      const fl = Number.isInteger(Number(row.sourceEnd)) ? Number(row.sourceEnd) : (Number.isInteger(Number(row.sourceStart)) ? Number(row.sourceStart) : -1);
+      out.push({
+        id: `local:sum:${row.hash}`,
+        title: meta.cleanTitle,
+        messageId: fl,
+        score: 0.85,
+        preview: meta.excerpt.slice(0, 220),
+        text: meta.cleanBody,
+        summaryHash: row.hash,
+        matchedKeywords: [cleanQ],
+        decisionReason: '本地档案直搜（0 费用）',
+        recallTier: row.kind === 'story' ? 'summary' : 'event',
+        localDirectSearch: true,
+      });
+    }
+    for (const card of (s?.facts?.cards || [])) {
+      const body = Object.entries(card.fields || {}).filter(([, v]) => String(v || '').trim()).map(([k, v]) => `${k}：${v}`).join('\n');
+      if (!`${card.name} ${(card.aliases || []).join(' ')} ${body}`.toLowerCase().includes(low)) continue;
+      const evFl = (card.evidenceFloors || card.floors || []).map(Number).filter(n => Number.isInteger(n) && n >= 0);
+      out.push({
+        id: `local:card:${card.id}`,
+        title: `${card.kindLabel || card.kind} · ${card.name}`,
+        messageId: evFl.length ? Math.max(...evFl) : -1,
+        score: 0.8,
+        preview: formatSearchHitReadableText(body || card.name, { singleLine: true }).slice(0, 220),
+        text: body || card.name,
+        cardId: card.id,
+        isFactMilestone: true,
+        matchedKeywords: [cleanQ],
+        decisionReason: '本地档案直搜（0 费用）',
+        recallTier: 'fact',
+        localDirectSearch: true,
+      });
+    }
+    return { query: cleanQ, hits: out.slice(0, 12), localDirectSearch: true };
+  }
+
+  async function executeMemorySearch() {
+    const q = String(vectorQuery || '').trim();
+    if (!q) {
+      vectorSearchHits = null;
+      vectorSearchReport = null;
+      render();
+      return;
+    }
+    const s = snap || loadSnapshot();
+    let res;
+    if (s?.vector?.enabled && typeof ctx.api.storyVectorSearch === 'function') {
+      res = await ctx.api.storyVectorSearch(q);
+    } else if (typeof ctx.api.storyLocalSearch === 'function') {
+      res = await ctx.api.storyLocalSearch(q);
+    } else {
+      res = runClientLocalSearchFallback(q);
+    }
+    vectorSearchHits = res?.hits || [];
+    vectorSearchReport = res || { query: q, hits: [] };
+    render();
+  }
+
+  view.on('click', '[data-action="summary-tools"]', () => openSummaryToolsMenu());
+  view.on('click', '[data-action="summary-jump"]', () => openSummaryJumpDialog());
+  view.on('click', '[data-action="expand-volume"]', el => {
+    const h = el.dataset.hash;
+    if (h) { expandedVolumes.add(h); render(); }
+  });
   view.on('click', '[data-action="summary-filter"]', el => { summaryFilter = el.dataset.value || 'all'; render(); });
+  view.on('click', '[data-action="summary-view"]', el => {
+    const next = el.dataset.value || 'chapters';
+    if (next !== summaryViewMode) {
+      summaryViewMode = next;
+      if (next === 'chapters' || next === 'tree') summaryFilter = 'all';
+      render();
+    }
+  });
   view.on('click', '[data-action="summary-view-toggle"]', () => {
-    summaryViewMode = summaryViewMode === 'tree' ? 'flat' : 'tree';
-    if (summaryViewMode === 'tree') summaryFilter = 'all';
+    summaryViewMode = summaryViewMode === 'tree' ? 'chapters' : 'tree';
+    summaryFilter = 'all';
     render();
   });
   view.on('click', '[data-action="summary-sort"]', () => { summaryOrder = summaryOrder === 'desc' ? 'asc' : 'desc'; render(); });
@@ -2591,6 +4594,7 @@ export function storyApp(ctx) {
     });
   });
 
+  view.on('click', '[data-action="archive-tools"]', () => openArchiveToolsMenu());
   view.on('click', '[data-action="fact-kind"]', el => { factKind = el.dataset.value || 'all'; render(); });
   view.on('click', '[data-action="place-view-toggle"]', () => { placeViewMode = placeViewMode === 'tree' ? 'flat' : 'tree'; render(); });
   view.on('click', '[data-action="new-fact"]', () => openFactEditor(null));
@@ -2609,31 +4613,243 @@ export function storyApp(ctx) {
     const card = (snap?.facts?.cards || []).find(c => c.id === el.dataset.id);
     if (card) openFactPreview(card);
   });
+
+  // ---- Person Archive V3 Full Subpage Interactions ----
+  view.on('click', '[data-v3-full-back]', () => { view.back(); });
+  view.on('click', '[data-v3-back-to-list]', () => {
+    const prevId = personArchive?.cardId || '';
+    personArchive = null;
+    lastPersonArchiveScopedHashes = [];
+    personArchivePendingRestore = null;
+    render();
+    if (prevId) {
+      nextFrame(() => {
+        const el = view.root.querySelector(`[data-action="open-fact"][data-id="${prevId}"]`);
+        if (el) el.focus({ preventScroll: true });
+      });
+    }
+  });
+  view.on('click', '[data-v3-card-more]', async () => {
+    if (!personArchive) return;
+    const card = (snap?.facts?.cards || []).find(c => c.id === personArchive.cardId);
+    if (!card) return;
+    await openCardActionsMenu(card, {
+      over: false,
+      onAfterDelete: () => {
+        personArchive = null;
+        lastPersonArchiveScopedHashes = [];
+      },
+      onAfterChange: () => {
+        if (personArchive) {
+          personArchivePendingRestore = { scrollTop: view.root.scrollTop };
+          render();
+        }
+      },
+    });
+  });
+  view.on('click', '[data-v3-tab]', el => {
+    if (!personArchive) return;
+    const nextTab = el.dataset.v3Tab || 'timeline';
+    if (nextTab === personArchive.tab) return;
+    personArchive.tab = nextTab;
+    personArchive.editingField = null;
+    personArchivePendingRestore = {
+      scrollTop: Math.min(view.root.scrollTop, 160),
+      focusSelector: `[data-v3-tab="${nextTab}"]`,
+    };
+    render();
+  });
+  view.on('click', '[data-v3-role-filter]', el => {
+    if (!personArchive) return;
+    const label = el.dataset.v3RoleFilter || '';
+    personArchive.favOnly = false;
+    personArchive.roleFilter = label;
+    personArchive.pageSize = 20;
+    personArchivePendingRestore = {
+      scrollTop: view.root.scrollTop,
+      focusSelector: `[data-v3-role-filter="${label}"]`,
+    };
+    render();
+  });
+  view.on('click', '[data-v3-toggle-fav]', () => {
+    if (!personArchive) return;
+    personArchive.favOnly = !personArchive.favOnly;
+    personArchive.pageSize = 20;
+    personArchivePendingRestore = {
+      scrollTop: view.root.scrollTop,
+      focusSelector: '[data-v3-toggle-fav]',
+    };
+    render();
+  });
+  view.on('click', '[data-v3-toggle-sort]', () => {
+    if (!personArchive) return;
+    personArchive.sortAsc = !personArchive.sortAsc;
+    personArchivePendingRestore = {
+      scrollTop: view.root.scrollTop,
+      focusSelector: '[data-v3-toggle-sort]',
+    };
+    render();
+  });
+  view.on('click', '[data-v3-load-more]', () => {
+    if (!personArchive) return;
+    personArchive.pageSize = Math.max(20, Number(personArchive.pageSize || 20)) + 20;
+    personArchivePendingRestore = { scrollTop: view.root.scrollTop };
+    render();
+  });
+  view.on('click', '[data-v3-toggle-mark]', async (el, e) => {
+    e?.stopPropagation?.();
+    if (!personArchive) return;
+    const targetHash = el.dataset.v3ToggleMark;
+    const all = [...(snap?.summaries?.story || []), ...(snap?.summaries?.stage || []), ...(snap?.summaries?.epic || [])];
+    const row = all.find(r => r && r.hash === targetHash);
+    if (!row) return;
+    const curScroll = view.root.scrollTop;
+    await toggleBookmarkForSummaryRow(row);
+    personArchivePendingRestore = {
+      scrollTop: curScroll,
+      focusSelector: `[data-v3-toggle-mark="${targetHash}"]`,
+    };
+    render();
+  });
+  view.on('click', '[data-v3-open-scene]', el => {
+    if (!personArchive) return;
+    const targetHash = el.dataset.v3OpenScene;
+    if (!targetHash) return;
+    const card = (snap?.facts?.cards || []).find(c => c.id === personArchive.cardId);
+    const dossier = card ? loadCardDossier(card) : null;
+    const matchedSc = (dossier?.allPersonScenes || []).find(x => x.summaryHash === targetHash);
+    const scoped = lastPersonArchiveScopedHashes.length
+      ? [...lastPersonArchiveScopedHashes]
+      : (dossier?.allPersonScenes || []).map(x => x.summaryHash).filter(Boolean);
+    const savedState = {
+      kind: 'person-full',
+      cardId: personArchive.cardId,
+      title: card?.name || '人物档案',
+      tab: personArchive.tab,
+      roleFilter: personArchive.roleFilter,
+      favOnly: personArchive.favOnly,
+      sortAsc: personArchive.sortAsc,
+      pageSize: personArchive.pageSize,
+      openedFromPeek: personArchive.openedFromPeek,
+      parentBackStack: personArchive.backStack,
+      scrollTop: view.root.scrollTop,
+      focusSelector: `[data-v3-open-scene="${targetHash}"]`,
+    };
+    openSummaryDetail(targetHash, {
+      backStack: [savedState],
+      personContext: card ? { cardId: card.id, name: card.name, roleTag: matchedSc?.roleTag || '' } : null,
+      scopedHashes: scoped,
+    });
+  });
+  view.on('click', '[data-v3-open-link]', el => {
+    if (!personArchive) return;
+    const targetId = el.dataset.v3OpenLink;
+    if (!targetId) return;
+    const target = (snap?.facts?.cards || []).find(c => c.id === targetId);
+    if (!target) return;
+    const curCard = (snap?.facts?.cards || []).find(c => c.id === personArchive.cardId);
+    const savedState = {
+      kind: 'person-full',
+      cardId: personArchive.cardId,
+      title: curCard?.name || '人物档案',
+      tab: personArchive.tab,
+      roleFilter: personArchive.roleFilter,
+      favOnly: personArchive.favOnly,
+      sortAsc: personArchive.sortAsc,
+      pageSize: personArchive.pageSize,
+      openedFromPeek: personArchive.openedFromPeek,
+      parentBackStack: personArchive.backStack,
+      scrollTop: view.root.scrollTop,
+      focusSelector: `[data-v3-open-link="${targetId}"]`,
+    };
+    if (target.kind === 'person') {
+      if (target.id === personArchive.cardId) return;
+      openPersonFull(target, { backStack: [savedState] });
+    } else {
+      openFactPreview(target, { backStack: [savedState] });
+    }
+  });
+  view.on('click', '[data-v3-quick-edit]', el => {
+    if (!personArchive) return;
+    personArchive.editingField = el.dataset.v3QuickEdit || null;
+    personArchivePendingRestore = {
+      scrollTop: view.root.scrollTop,
+      focusSelector: '[data-v3-edit-input]',
+    };
+    render();
+  });
+  view.on('click', '[data-v3-edit-cancel]', el => {
+    if (!personArchive) return;
+    const prevField = el.dataset.v3EditCancel || personArchive.editingField || '';
+    personArchive.editingField = null;
+    personArchivePendingRestore = {
+      scrollTop: view.root.scrollTop,
+      focusSelector: prevField ? `[data-v3-quick-edit="${prevField}"]` : '',
+    };
+    render();
+  });
+  view.on('keydown', '[data-v3-edit-input]', (el, e) => {
+    if (e.key === 'Escape' && personArchive?.editingField) {
+      e.preventDefault();
+      e.stopPropagation();
+      const prevField = personArchive.editingField;
+      personArchive.editingField = null;
+      personArchivePendingRestore = {
+        scrollTop: view.root.scrollTop,
+        focusSelector: `[data-v3-quick-edit="${prevField}"]`,
+      };
+      render();
+    }
+  });
+  view.on('click', '[data-v3-edit-save]', async el => {
+    if (!personArchive) return;
+    const fieldKey = el.dataset.v3EditSave;
+    const card = (snap?.facts?.cards || []).find(c => c.id === personArchive.cardId);
+    if (!card || !fieldKey) return;
+    const inputEl = view.root.querySelector('[data-v3-edit-input]');
+    const nextVal = String(inputEl?.value ?? '');
+    const prevVal = String(card.fields?.[fieldKey] || '');
+    const curScroll = view.root.scrollTop;
+    if (nextVal.trim() === prevVal.trim()) {
+      personArchive.editingField = null;
+      ctx.notify(`「${fieldKey}」未改动`);
+      personArchivePendingRestore = {
+        scrollTop: curScroll,
+        focusSelector: `[data-v3-quick-edit="${fieldKey}"]`,
+      };
+      render();
+      return;
+    }
+    el.disabled = true;
+    try {
+      // Single-field patch: NEVER locks untouched fields!
+      await ctx.api.storySaveFactCard({
+        id: card.id,
+        fields: { [fieldKey]: nextVal },
+      });
+      loadSnapshot();
+      personArchive.editingField = null;
+      ctx.notify(`已保存「${fieldKey}」并锁定`);
+      personArchivePendingRestore = {
+        scrollTop: curScroll,
+        focusSelector: `[data-v3-quick-edit="${fieldKey}"]`,
+      };
+      render();
+    } catch (error) {
+      el.disabled = false;
+      ctx.notify(error?.message || `保存「${fieldKey}」失败，请重试`, { error: true });
+    }
+  });
+  view.on('click', '[data-v3-jump-floor]', el => {
+    const fl = Number(el.dataset.v3JumpFloor);
+    if (Number.isInteger(fl)) openFloorExcerptDialog(fl, String(el.dataset.v3JumpQuote || '').trim(), { over: false });
+  });
+  view.on('click', '[data-v3-open-journal]', () => {
+    if (typeof ctx.open === 'function') ctx.open('journal');
+  });
   view.on('click', '[data-action="open-facts-history"]', () => openFactsHistoryDialog());
   view.on('click', '[data-action="fact-check"]', async el => {
-    await view.busy(el, async () => {
-      const {diagnostic:d} = await ctx.api.storyConsolidateFacts({inspect:true});
-      if (!d || view.disposed) return;
-      const recent = loadSnapshot().facts?.recent;
-      const labels = {total:'识别到',valid:'有效',integrated:'已整理',unprocessed:'未整理',revised:'内容已修改',
-        backfill:'旧楼补写',latest:'最新楼暂缓',invalid:'来源失效',task:'任务占用',draft:'草稿占用',empty:'正文为空',duplicate:'重复',ready:'可整理'};
-      const stats = recent?.stats;
-      const details = d.rows.map(row => '<div>' + (row.floor == null ? '楼层未知' : '第 ' + row.floor + ' 楼') +
-        ' · ' + labels[row.reason] + ' · ' + esc(row.hash) + '</div>').join('');
-      openSheet('整理详情', `<div class="story-sheet-stack story-fact-report">
-        <strong>普通整理 · ${esc(d.message || ('当前可整理 ' + d.counts.ready + ' 条摘要'))}</strong>
-        <div>批量摘要进度 · ${d.cursor >= 0 ? '第 ' + d.cursor + ' 楼' : '尚未整理'}<br>上次整理 · ${d.lastRunAt ? esc(new Date(d.lastRunAt).toLocaleString()) : '暂无'}</div>
-        ${recent ? '<div>' + (recent.deep ? '最近一次深度对账' : '最近一次普通整理') + '<br>' + esc(recent.message) + (recent.briefCount ? '<br>共 ' + recent.included + ' 张，其中 ' + recent.briefCount + ' 张仅提供简表' : '') +
-          (stats && recent.completed ? '<br>新增 ' + stats.added + ' · 修改 ' + stats.edited + ' · 合并 ' + stats.merged + ' · 退场 ' + stats.retired : '') +
-          (recent.parse?.recovery?.length ? '<br>本地修复 · ' + esc(recent.parse.recovery.join('、')) : '') +
-          (recent.quarantined ? '<br>隔离存疑 · ' + recent.quarantined + ' 项（在草稿中审核）' : '') + '</div>' : ''}
-        <div class="story-fact-counts">${Object.entries(labels).map(([key,label])=>'<span>'+label+' '+(d.counts[key] || 0)+'</span>').join('')}</div>
-        ${details ? '<details><summary>逐条查看材料</summary>' + details + '</details>' : ''}
-      </div>`, [
-        {label:'请求日志',onClick:sheet=>{sheet.close(); ctx.open('logs',undefined,null,{returnTo:{app:'story',label:'剧情'}});}},
-        {label:'关闭',onClick:sheet=>sheet.close()},
-      ]);
-    });
+    await view.busy(el, () => openFactCheckDialog());
   });
   for (const action of ['consolidate-facts','deep-facts']) {
     view.on('click', '[data-action="' + action + '"]', async el => {
@@ -2645,10 +4861,13 @@ export function storyApp(ctx) {
     });
   }
 
+  view.on('click', '[data-action="open-planned-injection"]', () => openPlannedInjectionSheet());
+  view.on('toggle', '[data-pro-diag]', el => { proDiagOpen = !!el.open; });
+
   view.on('change', '[data-field="vector-enabled"]', async el => {
     const enabled = !!el.checked;
-      await ctx.api.storySaveSettings({ vector: { enabled } });
-    ctx.notify(enabled ? '已开启向量记忆' : '已关闭向量记忆');
+    await ctx.api.storySaveSettings({ vector: { enabled } });
+    ctx.notify(enabled ? '已开启自动联想旧剧情' : '已关闭自动联想（下方仍可本地直搜）');
     refresh();
   });
 
@@ -2668,34 +4887,112 @@ export function storyApp(ctx) {
       refresh();
     });
   });
-  view.on('input', '[data-field="vector-query"]', el => { vectorQuery = el.value; });
-  view.on('click', '[data-action="vector-search"]', async el => {
+  view.on('click', '[data-action="vector-rebuild-hierarchy"]', async el => {
     await view.busy(el, async () => {
-      const res = await ctx.api.storyVectorSearch(vectorQuery);
-      vectorSearchHits = res?.hits || [];
-        vectorSearchReport = res;
-      render();
+      await ctx.api.storyVectorIndex({ rebuild: true, hierarchyOnly: true });
+      vectorSearchHits = vectorSearchReport = null;
+      ctx.notify('目录索引已安全重建');
+      refresh();
     });
+  });
+  view.on('click', '[data-action="vector-export-diag"]', () => {
+    const currentSnap = loadSnapshot();
+    const buildJson = sheet => {
+      const includePrivateProse = !!sheet.body.querySelector('[data-field="diagIncludeProse"]')?.checked;
+      return JSON.stringify(buildLocalDiagnosticReport({ snapshot: currentSnap, includePrivateProse }), null, 2);
+    };
+    openSheet('导出本地诊断报告', `<div class="story-sheet-stack">
+      <p style="margin:0;font-size:13px;color:var(--ink2);line-height:1.5">报告仅在你的设备上本地生成 JSON，<strong>绝不自动上传</strong>。API 密钥、授权头、接口地址与敏感凭据在任何情况下都会被自动移除。</p>
+      <div class="group">${toggle('diagIncludeProse', '包含正文、查询句与最终注入原文（默认脱敏）', false, '默认仅导出意图、需求等级、通道贡献、预算与分段耗时；勾选后才会附带具体剧情正文。')}</div>
+    </div>`, [
+      {
+        label: '下载 JSON 报告',
+        style: 'primary',
+        onClick: async sheet => {
+          const text = buildJson(sheet);
+          const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+          await saveFile(ctx.doc, new ctx.win.Blob([text], { type: 'application/json' }), `ST-iPhonie-剧情诊断-${stamp}.json`);
+          ctx.notify('诊断报告已保存到本地');
+          sheet.close();
+        },
+      },
+      {
+        label: '复制 JSON',
+        style: 'secondary',
+        onClick: async sheet => {
+          const text = buildJson(sheet);
+          if (!await copyText(ctx.win, text)) throw Error('复制失败');
+          ctx.notify('诊断 JSON 已复制');
+          sheet.close();
+        },
+      },
+      { label: '取消', onClick: sheet => sheet.close() },
+    ]);
+  });
+  view.on('input', '[data-field="vector-query"]', el => { vectorQuery = el.value; });
+  view.on('keydown', '[data-field="vector-query"]', async (el, e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      await executeMemorySearch();
+    }
+  });
+  view.on('click', '[data-action="vector-search"]', async el => {
+    await view.busy(el, () => executeMemorySearch());
   });
   view.on('click', '[data-action="vector-clear-search"]', () => { vectorSearchHits = null; vectorSearchReport = null; render(); });
   view.on('click', '[data-action="open-hit"]', el => {
     const list = vectorSearchHits !== null ? vectorSearchHits : (snap?.vector?.lastRecallHits || []);
     const hit = list[Number(el.dataset.index)];
     if (!hit) return;
-    openSheet(hit.title || `楼层 #${hit.messageId}`, `<div class="story-sheet-stack">
+    const cleanTitle = formatSearchHitReadableText(hit.title || `楼层 #${hit.messageId}`, { singleLine: true }) || `楼层 #${hit.messageId}`;
+    const cleanMain = formatSearchHitReadableText(hit.text || hit.preview || '');
+    const cleanCompanion = hit.companionSummary ? formatSearchHitReadableText(hit.companionSummary) : '';
+    const reasonText = buildHumanHitReason(hit);
+    const linkedSummary = hit.summaryHash
+      ? [...(snap?.summaries?.story || []), ...(snap?.summaries?.stage || []), ...(snap?.summaries?.epic || [])].find(r => r.hash === hit.summaryHash)
+      : (Number.isInteger(Number(hit.messageId)) && Number(hit.messageId) >= 0 ? findSummaryByFloor(Number(hit.messageId)) : null);
+    const linkedCard = hit.cardId ? (snap?.facts?.cards || []).find(c => c.id === hit.cardId) : null;
+    const hasFloor = Number.isInteger(Number(hit.messageId)) && Number(hit.messageId) >= 0 && typeof ctx.api.storyGetFloor === 'function';
+    const breakdownHtml = renderHitBreakdown(hit);
+    const hierDetailHtml = renderHierarchyPath(hit, { detail: true });
+    const graphDetailHtml = renderGraphPath(hit, { detail: true });
+    const hasProMeta = Boolean(breakdownHtml || hierDetailHtml || graphDetailHtml || hit.decisionReason || hit.score);
+
+    const actions = [];
+    if (linkedCard) {
+      actions.push({ label: '打开档案卡', style: 'primary', onClick: sh => { sh.close(); openFactPreview(linkedCard); } });
+    } else if (linkedSummary) {
+      actions.push({ label: '查看该幕总结', style: 'primary', onClick: sh => { sh.close(); openSummaryDetail(linkedSummary.hash); } });
+    }
+    if (hasFloor) {
+      actions.push({ label: `第 ${hit.messageId} 楼原文`, style: actions.length ? 'secondary' : 'primary', onClick: () => openFloorExcerptDialog(Number(hit.messageId), '', { over: true }) });
+    }
+    actions.push({ label: '复制', style: 'secondary', onClick: async () => { await copyText(ctx.win, cleanMain); ctx.notify('已复制'); } });
+
+    openSheet(cleanTitle, `<div class="story-sheet-stack">
       <div class="story-card-meta">
-        <span class="story-pill accent">综合分 ${Number(hit.score || 0).toFixed(3)}</span>
-        ${hit.decisionReason ? `<span>${esc(hit.decisionReason)}</span>` : ''}
+        <span class="story-pill accent">${esc(recallLabel(hit))}</span>
+        ${hit.temporalTag ? `<span class="story-pill">${esc(hit.temporalTag)}</span>` : ''}
+        ${Number.isInteger(Number(hit.messageId)) && Number(hit.messageId) >= 0 ? `<span class="story-frame-code">第 ${hit.messageId} 楼</span>` : ''}
       </div>
-      ${renderHitBreakdown(hit)}
-      ${renderGraphPath(hit, { detail: true })}
-        <strong>${recallLabel(hit)}${hit.budgetFallbackFromFull ? ' · 正文超出预算' : ''}</strong>
-        <pre class="story-code-box">${esc(hit.text || hit.preview || '')}</pre>
-        ${hit.companionSummary ? `<strong>同楼摘要 · 仅供对照</strong><pre class="story-code-box">${esc(hit.companionSummary)}</pre>` : ''}
-    </div>`, [
-      { label: '复制片段', style: 'primary', onClick: async () => { await copyText(ctx.win, hit.text || hit.preview || ''); ctx.notify('已复制'); } },
-      { label: '关闭', style: 'secondary', onClick: sheet => sheet.close() },
-    ]);
+      ${reasonText ? `<span class="story-hit-reason">${icon('star')}<span>${esc(reasonText)}</span></span>` : ''}
+      ${hit.temporalNote ? `<div class="story-scene-box"><strong>状态说明</strong>：${esc(hit.temporalNote)}</div>` : ''}
+      <strong>${esc(recallLabel(hit))}${hit.budgetFallbackFromFull ? ' · 正文超出预算' : ''}</strong>
+      <pre class="story-code-box">${esc(cleanMain)}</pre>
+      ${cleanCompanion ? `<strong>同楼摘要 · 仅供对照</strong><pre class="story-code-box">${esc(cleanCompanion)}</pre>` : ''}
+      ${hasProMeta ? `<details class="story-details story-vein-details">
+        <summary>评分、路径与来源明细（高级）</summary>
+        <div class="story-details-body">
+          <div class="story-card-meta">
+            <span class="story-pill accent">综合分 ${Number(hit.score || 0).toFixed(3)}</span>
+            ${hit.decisionReason ? `<span>${esc(hit.decisionReason)}</span>` : ''}
+          </div>
+          ${breakdownHtml}
+          ${hierDetailHtml}
+          ${graphDetailHtml}
+        </div>
+      </details>` : ''}
+    </div>`, actions);
   });
 
   refresh();

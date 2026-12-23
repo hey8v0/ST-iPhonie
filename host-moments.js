@@ -1,4 +1,5 @@
 import {readStoryLines} from './story-exact.js';
+import {filterStoryLinesForAudience} from './core/memory.js';
 // 朋友圈, tavern side. Posts, reactions and replies are generated separately from the story with the tavern's connected
 // model (generateRaw), like phone chat replies; nothing is written into the story. Pictures go through the drawing
 // queue and only when they are free (NovelAI's free tier); others wait for the user to ask.
@@ -123,7 +124,11 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
       const space = backend.cardKey(), save = backend.saveKey(), {s, preset, everyone, user} = await base();
       const feed = await here(), recent = await Promise.all(feed.slice(0, 6).map(enrichPost));
       const story = await readStoryLines(ctx.chat, preset, user, settings().narration), {crowd, names} = pick(everyone, story, feed);
-      const request = buildMomentsRequest({prompts: settings().promptRules, preset, earlier: memory?.storyMemory() || '', mode: 'posts', people: crowd, story, user, userPersona: userPersona(), recent, images: s.moments.images, memory: await remembered(crowd.map(p => p.name)), lore: await lore(preset, crowd, story, recent.map(p => `${p.author}: ${p.text}`))});
+      const momentsAudience = names.length === 1
+        ? {mode: 'character', character: names[0], characters: names, app: 'moments_author'}
+        : {mode: 'group_intersection', characters: names, app: 'moments_feed'};
+      const scopedStory = memory?.filterStoryLines ? memory.filterStoryLines(story, momentsAudience) : filterStoryLinesForAudience(story, momentsAudience, {knownPeople: everyone.map(p => p.name)});
+      const request = buildMomentsRequest({prompts: settings().promptRules, preset, earlier: memory?.storyMemory(momentsAudience) || '', mode: 'posts', people: crowd, story: scopedStory, user, userPersona: userPersona(), recent, images: s.moments.images, memory: await remembered(crowd.map(p => p.name)), lore: await lore(preset, crowd, scopedStory, recent.map(p => `${p.author}: ${p.text}`))});
       const found = parseMoments(await ask(ctx, request), {names, user, mode: 'posts'});
       if (!found.posts.length) throw Error('这次没有收到新动态，可以再刷新一次');
       const posts = await backend.momentsMutate(() => backend.moments.add(found.posts.map(p => ({...p, space, ...(save ? {save} : {}), source: auto ? 'auto' : 'manual', imageState: p.imageTags && s.moments.images ? 'waiting' : undefined}))));
@@ -144,9 +149,13 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
       const post = await enrichPost(rawPost);
       const picUrl = await postPicture(ctx, post);
       const story = await readStoryLines(ctx.chat, preset, user, settings().narration), {crowd, names} = pick(everyone, story, await here());
+      const reactAudience = names.length === 1
+        ? {mode: 'character', character: names[0], characters: names, app: 'moments_author'}
+        : {mode: 'group_intersection', characters: names, app: 'moments_feed'};
+      const scopedStory = memory?.filterStoryLines ? memory.filterStoryLines(story, reactAudience) : filterStoryLinesForAudience(story, reactAudience, {knownPeople: everyone.map(p => p.name)});
       const memText = await remembered(crowd.map(p => p.name));
-      const loreText = await lore(preset, crowd, story, [post.text, post.imageCaption || post.imageTags || ''].filter(Boolean));
-      const makeRequest = pic => buildMomentsRequest({prompts: settings().promptRules, preset, earlier: memory?.storyMemory() || '', mode: 'react', people: crowd, story, user, userPersona: userPersona(), post, memory: memText, lore: loreText, picture: pic});
+      const loreText = await lore(preset, crowd, scopedStory, [post.text, post.imageCaption || post.imageTags || ''].filter(Boolean));
+      const makeRequest = pic => buildMomentsRequest({prompts: settings().promptRules, preset, earlier: memory?.storyMemory(reactAudience) || '', mode: 'react', people: crowd, story: scopedStory, user, userPersona: userPersona(), post, memory: memText, lore: loreText, picture: pic});
       const found = parseMoments(await ask(ctx, makeRequest, picUrl), {names, user, mode: 'react'});
       return backend.momentsMutate(() => backend.moments.react(postId, found));
     });
@@ -161,9 +170,13 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
       const picUrl = await postPicture(ctx, post);
       // The post's author, whom the comment answers and who already spoke under it are in the answer's list.
       const story = await readStoryLines(ctx.chat, preset, user, settings().narration), {crowd, names} = pick(everyone, story, await here(), [post.author, comment.to, ...post.comments.map(c => c.from)]);
+      const replyAudience = names.length === 1
+        ? {mode: 'character', character: names[0], characters: names, app: 'moments_author'}
+        : {mode: 'group_intersection', characters: names, app: 'moments_feed'};
+      const scopedStory = memory?.filterStoryLines ? memory.filterStoryLines(story, replyAudience) : filterStoryLinesForAudience(story, replyAudience, {knownPeople: everyone.map(p => p.name)});
       const memText = await remembered(crowd.map(p => p.name));
-      const loreText = await lore(preset, crowd, story, [post.text, post.imageCaption || post.imageTags || '', comment.text].filter(Boolean));
-      const makeRequest = pic => buildMomentsRequest({prompts: settings().promptRules, preset, earlier: memory?.storyMemory() || '', mode: 'reply', people: crowd, story, user, userPersona: userPersona(), post, comment, memory: memText, lore: loreText, picture: pic});
+      const loreText = await lore(preset, crowd, scopedStory, [post.text, post.imageCaption || post.imageTags || '', comment.text].filter(Boolean));
+      const makeRequest = pic => buildMomentsRequest({prompts: settings().promptRules, preset, earlier: memory?.storyMemory(replyAudience) || '', mode: 'reply', people: crowd, story: scopedStory, user, userPersona: userPersona(), post, comment, memory: memText, lore: loreText, picture: pic});
       const found = parseMoments(await ask(ctx, makeRequest, picUrl), {names, user, mode: 'reply'});
       return backend.momentsMutate(() => backend.moments.react(postId, {comments: found.comments}));
     });

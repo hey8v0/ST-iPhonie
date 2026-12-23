@@ -1,4 +1,5 @@
 import { serializeVectorMemory, hydrateVectorRecords } from '../vector/storage.js';
+import { compactSummaryOverlayForPersist } from '../veins/summary-events.js';
 
 const rebuildableStateKeys = new Set(['blocks', 'scanPreview', 'memoryRecords']);
 
@@ -49,6 +50,10 @@ export function buildPersistedChatState(state, options = {}) {
         if (rebuildableStateKeys.has(key)) continue;
         if (key === 'vectorMemory' && value) {
             snapshot.vectorMemory = serializeVectorMemory(value);
+            continue;
+        }
+        if (key === 'summaryOverlay' && value && typeof value === 'object') {
+            snapshot.summaryOverlay = compactSummaryOverlayForPersist(value);
             continue;
         }
         if (key === 'injection' && value && typeof value === 'object') {

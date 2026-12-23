@@ -1,0 +1,41 @@
+/* Phone landscape full-screen layout (lazy-loaded on demand by ui/phone.js for short landscape viewports).
+   Drops the vertical floating bezel & compacts chrome without altering portrait/desktop visual design. */
+@media (pointer:coarse) and (max-height:540px) and (orientation:landscape),(any-pointer:coarse) and (max-height:540px) and (orientation:landscape),(max-height:440px) and (orientation:landscape){
+  :root:not([data-floating]) body{background:var(--page)}
+  :root:not([data-floating]) .stage{padding:0}
+  :root:not([data-floating]) .stage-bar,:root:not([data-floating]) .power-key,:root:not([data-floating]) .statusbar{display:none}
+  :root:not([data-floating]) .pull-tab{display:block;right:max(56px,calc(env(safe-area-inset-right,0px) + 48px))}
+  :root:not([data-floating]) .device{width:100%;flex:1;aspect-ratio:auto;border-radius:0;padding:0;background:none!important;box-shadow:none!important}
+  :root:not([data-floating]) .screen{border-radius:0}
+  :root:not([data-floating]) .home-close{display:grid;top:calc(env(safe-area-inset-top,0px) + 8px);right:max(12px,env(safe-area-inset-right,0px))}
+  :root:not([data-floating]) .home{--home-foot:88px}
+  :root:not([data-floating]) .home-page{padding:calc(env(safe-area-inset-top,0px) + 6px) max(12px,env(safe-area-inset-right,0px)) calc(var(--home-foot) + 8px) max(12px,env(safe-area-inset-left,0px))}
+  :root:not([data-floating]) .clock-block{padding:0 0 6px}
+  :root:not([data-floating]) .home-clock{font-size:38px}
+  :root:not([data-floating]) .home-date{font-size:12px}
+  :root:not([data-floating]) .widgets{max-width:720px;margin-inline:auto;padding:0 12px 8px;gap:10px}
+  :root:not([data-floating]) .widget{min-height:76px;padding:8px 12px;border-radius:18px}
+  :root:not([data-floating]) .apps-grid{grid-template-columns:repeat(8,minmax(0,1fr));max-width:740px;margin-inline:auto;gap:8px 6px;padding:2px 10px 6px}
+  :root:not([data-floating]) .app-icon{min-height:62px;gap:4px}
+  :root:not([data-floating]) .icon-tile{width:46px;height:46px;border-radius:14px}
+  :root:not([data-floating]) .icon-tile .glyph{width:34px;height:34px}
+  :root:not([data-floating]) .app-label{font-size:11px}
+  :root:not([data-floating]) .phone-dock{width:min(360px,calc(100% - 24px));margin:0 auto calc(env(safe-area-inset-bottom,0px) + 10px);padding:6px 4px;border-radius:22px}
+  :root:not([data-floating]) .phone-dock .app-icon{min-height:46px}
+  :root:not([data-floating]) .dots{padding:2px 0 4px}
+  :root:not([data-floating]) .app-nav{height:calc(env(safe-area-inset-top,0px) + 44px);padding:env(safe-area-inset-top,0px) max(8px,env(safe-area-inset-right,0px)) 0 max(8px,env(safe-area-inset-left,0px))}
+  :root:not([data-floating]) .view{padding:0 max(18px,env(safe-area-inset-right,0px)) 28px max(18px,env(safe-area-inset-left,0px))}
+  :root:not([data-floating]) .view:before{top:-44px}
+  :root:not([data-floating]) .page-heading{margin:0 4px 12px}
+  :root:not([data-floating]) .island{top:calc(env(safe-area-inset-top,0px) + 4px);display:none;box-shadow:0 8px 20px -6px rgba(0,0,0,.5)}
+  :root:not([data-floating]) .island[data-active]{display:flex}
+  :root:not([data-floating]) .island-card{top:calc(env(safe-area-inset-top,0px) + 6px)}
+  :root:not([data-floating]) .today-page{padding-top:calc(env(safe-area-inset-top,0px) + 24px)}
+  :root:not([data-floating]) .today-top{margin-right:46px}
+  :root:not([data-floating]) .toast{top:calc(env(safe-area-inset-top,0px) + 4px)}
+  :root:not([data-floating]) .home-indicator{bottom:calc(env(safe-area-inset-bottom,0px) + 1px);height:16px}
+  :root:not([data-floating]) .savebar{padding-bottom:calc(env(safe-area-inset-bottom,0px) + 16px)}
+  :root:not([data-floating]) .sheet{max-height:92%;max-width:640px;margin-inline:auto}
+  :root:not([data-floating]) .lockscreen{padding-top:calc(env(safe-area-inset-top,0px) + 18px)}
+  :root:not([data-floating]) .overlay.top{padding-top:calc(env(safe-area-inset-top,0px) + 8px)}
+}

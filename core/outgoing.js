@@ -1,7 +1,7 @@
 // What the story model is sent: the tavern's chat keeps every tag (waves and pictures are drawn from them),
 // but the copies handed to the model can leave the tags out, so users need no regex of their own.
 import {parseDialogue} from './protocol.js';
-import {withoutPictures} from './draw.js';
+import {withoutPictures, hasSavedPicture} from './draw.js';
 import {withoutSounds} from './sounds.js';
 import {withoutOutfits} from './wardrobe.js';
 
@@ -43,7 +43,7 @@ export function withoutVoice(message, formats) {
  * pictures: drop picture blocks. voice: drop voice tags; keepLatest leaves the newest reply that has voice lines
  * as it is, so the model still sees one example of the format. sounds: drop 音效 tags (the rule says how to write them).
  */
-export function outgoingChat(chat, {pictures = true, voice = true, keepLatest = true, formats = [], sounds = true, outfits = true} = {}) {
+export function outgoingChat(chat, {pictures = true, picturesOnlySaved = false, voice = true, keepLatest = true, formats = [], sounds = true, outfits = true} = {}) {
   if (!Array.isArray(chat) || (!pictures && !sounds && !outfits && !(voice && formats.length))) return chat;
   const voiced = m => !m?.is_user && typeof m?.mes === 'string' && withoutVoice(m.mes, formats) !== m.mes;
   let keep = -1;
@@ -53,7 +53,11 @@ export function outgoingChat(chat, {pictures = true, voice = true, keepLatest = 
     if (typeof m?.mes !== 'string') continue;
     let mes = m.mes;
     if (mes.includes('sttts-')) mes = unbakeStaleDom(mes);
-    if (pictures && /<(?:i-img|img)(?=[\s/>])/i.test(mes)) mes = withoutPictures(mes);
+    if (pictures && /<(?:i-img|img)(?=[\s/>])/i.test(mes)) {
+      mes = picturesOnlySaved
+        ? withoutPictures(mes, {keep: tag => tag.tagName === 'i-img' || hasSavedPicture(m.extra?.sttts_pics, tag.hash)})
+        : withoutPictures(mes);
+    }
     if (outfits && /<outfit\b/i.test(mes)) mes = withoutOutfits(mes);
     if (sounds && /<(?:sfx|ambience)\b/i.test(mes)) mes = withoutSounds(mes);
     if (voice && formats.length && i !== keep) mes = withoutVoice(mes, formats);

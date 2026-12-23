@@ -1,4 +1,6 @@
 import { renderRecallPlan } from '../vector/recall-plan.js';
+import { clipStructuredEntryAtomically, renderSingleRecallHit } from '../delivery/memory-expression.js';
+import { buildSummaryDeliveryTrace, coordinateHybridRecallHits } from '../veins/recall-coordinator.js';
 
 const VECTOR_HEADING = '## 向量召回记忆\n';
 const normalizeHitText = text => String(text || '').normalize('NFKC').replace(/\s+/g, ' ').trim();
@@ -34,14 +36,69 @@ function compareVectorHitChronological(a, b) {
     return a.idx - b.idx;
 }
 
-function hitSourceIdentity(hit) {
-    if (hit?.sourceGroup) return String(hit.sourceGroup);
-    if (hit?.isFactMilestone) return `milestone:${hit.id || ''}`;
-    if (hit?.isSavedSummary || hit?.memoryHash) return `memory:${hit.memoryHash || hit.id || ''}`;
-    if (hit?.messageId !== undefined && hit?.messageId !== null && Number.isFinite(Number(hit.messageId))) {
-        return `floor:${Number(hit.messageId)}`;
+function hitSourceKeys(hit) {
+    // Derived compact state chains are cross-floor non-verbatim summaries: key by their own chain identity
+    // so they NEVER collide with and evict verbatim primary floors sharing a provenance floor!
+    if (hit?.isDerivedStateChain) {
+        return [String(hit.sourceGroup || `state-chain:${hit.id || ''}`)];
     }
-    return hit?.id ? `id:${hit.id}` : '';
+    if (hit?.isEventProjection && hit?.eventId) {
+        return [`event:${hit.summaryKey || ''}:${hit.eventId}`];
+    }
+    const keys = [];
+    if (Array.isArray(hit?.sourceFloors) && hit.sourceFloors.length) {
+        for (const fl of hit.sourceFloors) {
+            const n = Number(fl);
+            if (Number.isInteger(n)) keys.push(`floor:${n}`);
+        }
+        if (hit?.sourceGroup) keys.push(String(hit.sourceGroup));
+        return keys;
+    }
+    if (hit?.isFactMilestone) return [`milestone:${hit.id || ''}`];
+    if (hit?.isSavedSummary || hit?.memoryHash) return [`memory:${hit.memoryHash || hit.id || ''}`];
+    if (hit?.sourceGroup) return [String(hit.sourceGroup)];
+    if (hit?.messageId !== undefined && hit?.messageId !== null && Number.isFinite(Number(hit.messageId))) {
+        return [`floor:${Number(hit.messageId)}`];
+    }
+    return hit?.id ? [`id:${hit.id}`] : [];
+}
+
+function hasSourceOverlap(hit, pickedSources) {
+    const keys = hitSourceKeys(hit);
+    if (keys.some(k => pickedSources.has(k))) return true;
+    // A local single-floor / story summary whose EVERY floor is already injected verbatim is redundant.
+    if (hit?.isSavedSummary && hit.summaryType === 'story' && !hit.externalImport && !hit.carriedOver) {
+        let sIds = Array.isArray(hit.sourceMessageIds)
+            ? hit.sourceMessageIds.map(Number).filter(Number.isInteger)
+            : [];
+        if (!sIds.length && hit.sourceStart !== null && hit.sourceStart !== undefined && hit.sourceEnd !== null && hit.sourceEnd !== undefined) {
+            const st = Number(hit.sourceStart), en = Number(hit.sourceEnd);
+            if (Number.isInteger(st) && Number.isInteger(en) && st >= 0 && en >= st && en - st <= 6) {
+                sIds = Array.from({ length: en - st + 1 }, (_, i) => st + i);
+            }
+        }
+        if (sIds.length && sIds.every(fl => pickedSources.has(`floor:${fl}`))) return true;
+    }
+    return false;
+}
+
+function markSourceKeys(hit, pickedSources) {
+    for (const k of hitSourceKeys(hit)) pickedSources.add(k);
+}
+
+function makeSceneDegradedHits(hit, { reasonSuffix = '总预算适配', keepRemainingVariants = false } = {}) {
+    if (!hit?.isSceneReadback || !Array.isArray(hit.sceneFallbackVariants) || !hit.sceneFallbackVariants.length) {
+        return [];
+    }
+    return hit.sceneFallbackVariants.map((variant, vi) => ({
+        ...hit,
+        ...variant,
+        kind: 'message',
+        recallTier: 'full',
+        truncated: false,
+        sceneFallbackVariants: keepRemainingVariants ? hit.sceneFallbackVariants.slice(vi + 1) : [],
+        decisionReason: `${variant.decisionReason || '场景回读降级'}（${reasonSuffix}）`,
+    }));
 }
 
 function resolveEffectiveSummaryCap(hit, explicitCap) {
@@ -63,16 +120,30 @@ function makeSummaryFallbackHit(hit, explicitCap = null) {
     const summaryText = String(hit.summaryText || '').trim();
     if (!summaryText) return null;
     if (normalizeHitText(summaryText) === normalizeHitText(hit.text)) return null;
+    const anchorId = hit.isSceneReadback && Number.isInteger(hit.anchorFloor)
+        ? hit.anchorFloor
+        : hit.messageId;
     const fallbackTitle = String(
         hit.summaryTitle
-        || (hit.role === 'user' ? `用户摘要 #${hit.messageId}` : hit.isHidden ? `隐藏摘要 #${hit.messageId}` : `助手摘要 #${hit.messageId}`),
+        || (hit.role === 'user' ? `用户摘要 #${anchorId}` : hit.isHidden ? `隐藏摘要 #${anchorId}` : `助手摘要 #${anchorId}`),
     );
     const prevReason = String(hit.decisionReason || '').trim();
     const fallbackReason = prevReason
         ? `${prevReason}；总预算放不下正文，回退到同楼摘要`
         : '总预算放不下正文，回退到同楼摘要';
+    const {
+        isSceneReadback: _dropScene,
+        sceneComplete: _dropComplete,
+        degradedFromFullScene: _dropDegraded,
+        sourceFloors: _dropFloors,
+        sceneFallbackVariants: _dropVariants,
+        sceneReadback: _dropMeta,
+        floorFingerprints: _dropFps,
+        ...rest
+    } = hit;
     return {
-        ...hit,
+        ...rest,
+        ...(Number.isInteger(anchorId) ? { messageId: anchorId, sourceGroup: `floor:${anchorId}`, sourceMessageIds: [anchorId] } : {}),
         kind: 'summary',
         recallTier: 'summary',
         title: fallbackTitle,
@@ -184,8 +255,40 @@ function splitWholeVectorBlocks(vectorText) {
     if (!raw) return { header: '', items: [] };
     const hasHeading = raw.startsWith('## 向量召回记忆');
     const body = hasHeading ? raw.replace(/^## 向量召回记忆\n?/, '') : raw;
-    const items = body.split(/\n\n(?=- 来源：)/).map(part => part.trim()).filter(Boolean);
+    // Split ONLY on `- 来源：` boundaries OUTSIDE `<history_excerpt>...</history_excerpt>` blocks!
+    const lines = body.split('\n');
+    const items = [];
+    let current = [];
+    let excerptDepth = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        const trimmed = line.trim();
+        if (excerptDepth === 0 && current.length > 0 && /^- 来源：/.test(line) && lines[i - 1]?.trim() === '') {
+            const block = current.join('\n').trim();
+            if (block) items.push(block);
+            current = [line];
+        } else {
+            current.push(line);
+        }
+        if (trimmed === '<history_excerpt>') excerptDepth += 1;
+        else if (trimmed === '</history_excerpt>' && excerptDepth > 0) excerptDepth -= 1;
+    }
+    const lastBlock = current.join('\n').trim();
+    if (lastBlock) items.push(lastBlock);
     return { header: hasHeading ? VECTOR_HEADING : '', items };
+}
+
+function extractCustomTemplateBoundaryMarkers(template = '', fallbackTemplate = '') {
+    const active = String(template || fallbackTemplate || '');
+    if (!active || active === '{{memory}}') return [];
+    const lines = active.replaceAll('{{memory}}', '\n').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+    const markers = [];
+    for (const ln of lines) {
+        if (/^(?:<\/?[a-zA-Z][a-zA-Z0-9_-]{1,32}>|\[\/?[^\]\n]{2,32}\]|【[^】\n]{2,32}】)$/.test(ln)) {
+            markers.push(ln);
+        }
+    }
+    return markers;
 }
 
 /**
@@ -211,7 +314,14 @@ export function planMemoryBudget({
     maxSummaryRecall = null,
     shrinkFacts = null,
     formatEpic = item => String(item?.content || ''),
+    expressionMode = 'structured',
+    wantsVerbatimQuote = false,
+    ambiguityStatus = '',
+    allowAtomicClip = false,
 } = {}) {
+    const customTemplateMarkers = extractCustomTemplateBoundaryMarkers(template, fallbackTemplate);
+    const renderOpts = { expressionMode, wantsVerbatimQuote: Boolean(wantsVerbatimQuote), ambiguityStatus: String(ambiguityStatus || ''), customTemplateMarkers };
+    const renderHits = list => renderRecallPlan(list, renderOpts);
     const rawBudget = Number(memoryBudget);
     const unlimited = memoryBudget === 0 || (Number.isFinite(rawBudget) && rawBudget === 0);
     const budget = unlimited ? Infinity : (Number.isFinite(rawBudget) && rawBudget > 0 ? rawBudget : 60000);
@@ -260,26 +370,39 @@ export function planMemoryBudget({
             let pickedSummaries = 0;
             for (const entry of strongEntries) {
                 const hit = entry.hit;
-                const srcId = hitSourceIdentity(hit);
-                if (srcId && pickedSources.has(srcId)) continue;
-                const cand = renderRecallPlan([...picked, hit]);
+                if (hasSourceOverlap(hit, pickedSources)) continue;
+                const cand = renderHits([...picked, hit]);
                 const renderedCand = layout.measure(combinedMemoryLength(0, 0, timeStr.length, cand.length));
                 const capForCand = picked.length === 0 ? singleHitHardCap : strongReserveCap;
                 if (renderedCand <= capForCand) {
                     picked.push(hit);
-                    if (srcId) pickedSources.add(srcId);
+                    markSourceKeys(hit, pickedSources);
                     if (hit.recallTier === 'summary' && !hit.causalExpansion) pickedSummaries += 1;
                     reservedStrongVecLen = cand.length;
                     continue;
                 }
+                let placedSceneFallback = false;
+                for (const sceneFb of makeSceneDegradedHits(hit)) {
+                    if (hasSourceOverlap(sceneFb, pickedSources)) continue;
+                    const fbCand = renderHits([...picked, sceneFb]);
+                    const renderedFb = layout.measure(combinedMemoryLength(0, 0, timeStr.length, fbCand.length));
+                    if (renderedFb <= capForCand) {
+                        picked.push(sceneFb);
+                        markSourceKeys(sceneFb, pickedSources);
+                        reservedStrongVecLen = fbCand.length;
+                        placedSceneFallback = true;
+                        break;
+                    }
+                }
+                if (placedSceneFallback) continue;
                 if (pickedSummaries < preSummaryCap) {
                     const fallback = makeSummaryFallbackHit(hit, preExplicitCap);
-                    if (fallback) {
-                        const fbCand = renderRecallPlan([...picked, fallback]);
+                    if (fallback && !hasSourceOverlap(fallback, pickedSources)) {
+                        const fbCand = renderHits([...picked, fallback]);
                         const renderedFb = layout.measure(combinedMemoryLength(0, 0, timeStr.length, fbCand.length));
                         if (renderedFb <= capForCand) {
                             picked.push(fallback);
-                            if (srcId) pickedSources.add(srcId);
+                            markSourceKeys(fallback, pickedSources);
                             pickedSummaries += 1;
                             reservedStrongVecLen = fbCand.length;
                         }
@@ -456,15 +579,100 @@ export function planMemoryBudget({
 
     if (enabled) trimEmptySummaryShells();
 
-    // Whole-entry vector trimming: never slice mid-sentence (which could truncate negation words).
-    // When a full-text hit exceeds the total budget, allow falling back to its verified same-source summary
-    // (respecting maxSummaryRecall, summaryFallbackAllowed, deduplication, and full template/header overhead).
-    const allHits = Array.isArray(vectorHits) ? vectorHits : null;
-    let keptVectorHits = allHits ? [...allHits] : null;
+    // Phase 4A: Final-stage deduplication & hybrid coordination before vector trimming:
+    // 1. Any recalled saved summary whose `memoryHash` is ALREADY direct-injected in this round is dropped immediately
+    //    so indexing budget-at-risk summaries NEVER creates duplicate injection and frees vector budget for other hits.
+    // 2. Coordinate overlapping hybrid materials (summary + milestone + prose) so pure duplicates collapse while
+    //    independent quotes, promises, numbers, and past-vs-current contrasts are preserved.
+    let allHits = Array.isArray(vectorHits) ? vectorHits : null;
     let omittedVectorHits = [];
-    let vectorTrimmed = false;
+    const omittedVectorEntries = [];
+    const dedupedDirectHits = [];
+    let hybridDedupedHits = [];
+
+    if (enabled && allHits && allHits.length) {
+        const directKeptSummaryHashes = new Set([
+            ...materializeKeptIndices(epicPick).map(idx => epicBlocks[idx]?.hash),
+            ...materializeKeptIndices(stagePick).map(idx => stageBlocks[idx]?.hash),
+            ...materializeKeptIndices(storyPick).map(idx => storyBlocks[idx]?.hash),
+        ].filter(Boolean));
+        if (directKeptSummaryHashes.size) {
+            const keptAfterDirect = [];
+            for (const hit of allHits) {
+                if (hit?.isSavedSummary && hit.memoryHash && !hit.isEventProjection && directKeptSummaryHashes.has(hit.memoryHash)) {
+                    dedupedDirectHits.push({
+                        hit,
+                        status: 'deduped_direct',
+                        reason: '同源摘要已在本轮直接注入，最终阶段去重避免重复',
+                    });
+                    continue;
+                }
+                keptAfterDirect.push(hit);
+            }
+            if (dedupedDirectHits.length) {
+                allHits = keptAfterDirect;
+                finalVector = renderHits(allHits);
+            }
+        }
+        if (allHits.length > 1 || (allHits.length === 1 && (storyPick.count > 0 || stagePick.count > 0))) {
+            const directSummaryTexts = [
+                ...materializeKeptIndices(epicPick).map(idx => epicTexts[idx]),
+                ...materializeKeptIndices(stagePick).map(idx => stageTexts[idx]),
+                ...materializeKeptIndices(storyPick).map(idx => storyTexts[idx]),
+            ];
+            const coordinated = coordinateHybridRecallHits(allHits, {
+                directSummaryTexts,
+                factsText: factsStr,
+            });
+            if (coordinated.deduped.length) {
+                hybridDedupedHits = coordinated.deduped;
+                allHits = coordinated.hits;
+                finalVector = renderHits(allHits);
+            }
+        }
+    }
+
+    const needsVectorBudgetTrim = Boolean(enabled && finalVector && measureBuiltRendered(summarySection, storySection, finalVector) > budget);
+    if (!needsVectorBudgetTrim && allHits && allHits.length > 1 && allHits.some(h => h?.isSceneReadback || (Array.isArray(h?.sourceFloors) && h.sourceFloors.length > 1))) {
+        const prioritizedAll = allHits.map((hit, idx) => ({ hit, idx })).sort(compareVectorHitPriority);
+        const dedupKept = [];
+        const dedupSources = new Set();
+        const dedupOmitted = new Set();
+        let dedupChanged = false;
+        for (const entry of prioritizedAll) {
+            if (hasSourceOverlap(entry.hit, dedupSources)) {
+                let degradedPlaced = false;
+                if (entry.hit?.isSceneReadback) {
+                    for (const sceneFb of makeSceneDegradedHits(entry.hit, { reasonSuffix: '避免重复楼层', keepRemainingVariants: true })) {
+                        if (!hasSourceOverlap(sceneFb, dedupSources)) {
+                            dedupKept.push({ idx: entry.idx, hit: sceneFb });
+                            markSourceKeys(sceneFb, dedupSources);
+                            degradedPlaced = true;
+                            dedupChanged = true;
+                            break;
+                        }
+                    }
+                }
+                if (!degradedPlaced) {
+                    dedupOmitted.add(entry.idx);
+                    omittedVectorEntries.push({ hit: entry.hit, status: 'dropped_overlap', reason: '与更高优先级场景/楼层证据重叠' });
+                    dedupChanged = true;
+                }
+                continue;
+            }
+            dedupKept.push(entry);
+            markSourceKeys(entry.hit, dedupSources);
+        }
+        if (dedupChanged) {
+            omittedVectorHits = allHits.filter((_, idx) => dedupOmitted.has(idx));
+            allHits = dedupKept.sort(compareVectorHitChronological).map(e => e.hit);
+            finalVector = renderHits(allHits);
+        }
+    }
+    let keptVectorHits = allHits ? [...allHits] : null;
+    let vectorTrimmed = omittedVectorHits.length > 0;
     let actualVectorCount = finalVector ? (allHits ? allHits.length : (splitWholeVectorBlocks(finalVector).items.length || 1)) : 0;
-    let omittedVectorCount = 0;
+    let omittedVectorCount = omittedVectorHits.length;
     let fallbackVectorCount = 0;
 
     if (enabled && finalVector && measureBuiltRendered(summarySection, storySection, finalVector) > budget) {
@@ -494,39 +702,59 @@ export function planMemoryBudget({
             let keptRegularSummaries = 0;
             for (const entry of prioritized) {
                 const hit = entry.hit;
-                const srcId = hitSourceIdentity(hit);
-                if (srcId && keptSources.has(srcId)) {
+                const overlapsFull = hasSourceOverlap(hit, keptSources);
+                if (overlapsFull && !hit?.isSceneReadback) {
                     omittedSet.add(entry.idx);
+                    omittedVectorEntries.push({ hit, status: 'dropped_overlap', reason: '与已选证据来源重叠' });
                     continue;
                 }
                 const isExistingRegularSummary = hit?.recallTier === 'summary' && !hit?.causalExpansion;
                 if (isExistingRegularSummary && fallbackVectorCount > 0 && keptRegularSummaries >= roundSummaryCap) {
                     omittedSet.add(entry.idx);
+                    omittedVectorEntries.push({ hit, status: 'dropped_cap', reason: `超出摘要召回条数上限（${roundSummaryCap} 条）` });
                     continue;
                 }
                 const normFull = normalizeHitText(hit?.text);
                 let placed = false;
-                if (!normFull || !keptTexts.has(normFull)) {
+                if (!overlapsFull && (!normFull || !keptTexts.has(normFull))) {
                     const trial = [...keptEntries, entry].sort(compareVectorHitChronological).map(e => e.hit);
-                    const candidate = renderRecallPlan(trial);
+                    const candidate = renderHits(trial);
                     if (measureBuiltRendered(summarySection, storySection, candidate) <= budget) {
                         keptEntries.push(entry);
-                        if (srcId) keptSources.add(srcId);
+                        markSourceKeys(hit, keptSources);
                         if (normFull) keptTexts.add(normFull);
                         if (isExistingRegularSummary) keptRegularSummaries += 1;
                         placed = true;
                     }
                 }
+                if (!placed && hit?.isSceneReadback) {
+                    for (const sceneFb of makeSceneDegradedHits(hit)) {
+                        if (hasSourceOverlap(sceneFb, keptSources)) continue;
+                        const normSceneFb = normalizeHitText(sceneFb.text);
+                        if (normSceneFb && keptTexts.has(normSceneFb)) continue;
+                        const fbEntry = { idx: entry.idx, hit: sceneFb };
+                        const trial = [...keptEntries, fbEntry].sort(compareVectorHitChronological).map(e => e.hit);
+                        const candidate = renderHits(trial);
+                        if (measureBuiltRendered(summarySection, storySection, candidate) <= budget) {
+                            keptEntries.push(fbEntry);
+                            markSourceKeys(sceneFb, keptSources);
+                            if (normSceneFb) keptTexts.add(normSceneFb);
+                            fallbackVectorCount += 1;
+                            placed = true;
+                            break;
+                        }
+                    }
+                }
                 if (!placed && hit?.recallTier === 'full' && keptRegularSummaries < roundSummaryCap) {
                     const fallbackHit = makeSummaryFallbackHit(hit, explicitSummaryCap);
                     const normFb = fallbackHit ? normalizeHitText(fallbackHit.text) : '';
-                    if (fallbackHit && (!normFb || !keptTexts.has(normFb))) {
+                    if (fallbackHit && !hasSourceOverlap(fallbackHit, keptSources) && (!normFb || !keptTexts.has(normFb))) {
                         const fbEntry = { idx: entry.idx, hit: fallbackHit };
                         const trial = [...keptEntries, fbEntry].sort(compareVectorHitChronological).map(e => e.hit);
-                        const candidate = renderRecallPlan(trial);
+                        const candidate = renderHits(trial);
                         if (measureBuiltRendered(summarySection, storySection, candidate) <= budget) {
                             keptEntries.push(fbEntry);
-                            if (srcId) keptSources.add(srcId);
+                            markSourceKeys(fallbackHit, keptSources);
                             if (normFb) keptTexts.add(normFb);
                             keptRegularSummaries += 1;
                             fallbackVectorCount += 1;
@@ -536,13 +764,32 @@ export function planMemoryBudget({
                 }
                 if (!placed) {
                     omittedSet.add(entry.idx);
+                    omittedVectorEntries.push({ hit, status: 'dropped_budget', reason: `超出总记忆字符预算（上限 ${budget} 字）` });
                 }
             }
             const kept = keptEntries.sort(compareVectorHitChronological).map(e => e.hit);
-            omittedVectorHits = allHits.filter((_, idx) => omittedSet.has(idx));
+            omittedVectorHits = [...omittedVectorHits, ...allHits.filter((_, idx) => omittedSet.has(idx))];
             keptVectorHits = kept;
-            finalVector = renderRecallPlan(kept);
-            actualVectorCount = kept.length;
+            finalVector = renderHits(kept);
+            // Tight-budget single-hit atomic fallback (opt-in via `allowAtomicClip: true` so default whole-entry
+            // trimming & stage summary backfill contracts remain 100% preserved).
+            if (allowAtomicClip && !kept.length && prioritized.length && expressionMode !== 'legacy') {
+                const topEntry = prioritized[0];
+                const renderedSingle = renderSingleRecallHit(topEntry.hit, renderOpts);
+                const baseOverhead = measureBuiltRendered(summarySection, storySection, VECTOR_HEADING);
+                const availForEntry = Math.floor((budget - baseOverhead) / Math.max(1, layout.multiplier));
+                if (availForEntry >= 48) {
+                    const atomicClipped = clipStructuredEntryAtomically(renderedSingle, availForEntry);
+                    if (atomicClipped && measureBuiltRendered(summarySection, storySection, VECTOR_HEADING + atomicClipped) <= budget) {
+                        const clippedHit = { ...topEntry.hit, truncated: true, decisionReason: '紧预算原子裁剪保留关键记忆' };
+                        keptVectorHits = [clippedHit];
+                        omittedVectorHits = omittedVectorHits.filter(h => h !== topEntry.hit);
+                        finalVector = VECTOR_HEADING + atomicClipped;
+                        fallbackVectorCount += 1;
+                    }
+                }
+            }
+            actualVectorCount = keptVectorHits.length;
             omittedVectorCount = omittedVectorHits.length;
             vectorTrimmed = omittedVectorCount > 0 || fallbackVectorCount > 0;
         } else {
@@ -567,13 +814,21 @@ export function planMemoryBudget({
     // Backfill complete summaries newest-to-oldest when dropping oversized whole vector hits freed up budget
     // or when an oversized newer chapter left a tier empty — skip oversized single chapters and continue
     // backward so smaller older complete chapters still fit, then emit kept blocks in chronological order.
+    // Phase 4A: skip backfilling any summary hash ALREADY sent via vector recall so the same summary never duplicates!
     if (enabled && (epicPick.start > 0 || stagePick.start > 0 || storyPick.start > 0)) {
+        const recalledSummaryHashes = new Set(
+            (Array.isArray(keptVectorHits) ? keptVectorHits : [])
+                .filter(hit => hit?.isSavedSummary && hit.memoryHash && !hit.isEventProjection)
+                .map(hit => hit.memoryHash),
+        );
         let backfilled = false;
-        const backfillTier = (pick, lens, makeMeasureArgs) => {
+        const backfillTier = (pick, lens, blocks, makeMeasureArgs) => {
             if (pick.start <= 0) return;
-            const shouldScan = vectorTrimmed || pick.count === 0 || lens[pick.start - 1] > budget;
+            const shouldScan = vectorTrimmed || dedupedDirectHits.length > 0 || pick.count === 0 || lens[pick.start - 1] > budget;
             if (!shouldScan) return;
             for (let idx = pick.start - 1; idx >= 0; idx -= 1) {
+                const hash = blocks?.[idx]?.hash;
+                if (hash && recalledSummaryHashes.has(hash)) continue;
                 const len = lens[idx];
                 if (len > budget) continue;
                 const nextJoined = pick.count > 0 ? pick.joinedLen + 2 + len : len;
@@ -592,9 +847,9 @@ export function planMemoryBudget({
                 }
             }
         };
-        backfillTier(epicPick, epicLens, cand => [cand, stagePick, storyPick]);
-        backfillTier(stagePick, stageLens, cand => [epicPick, cand, storyPick]);
-        backfillTier(storyPick, storyLens, cand => [epicPick, stagePick, cand]);
+        backfillTier(epicPick, epicLens, epicBlocks, cand => [cand, stagePick, storyPick]);
+        backfillTier(stagePick, stageLens, stageBlocks, cand => [epicPick, cand, storyPick]);
+        backfillTier(storyPick, storyLens, storyBlocks, cand => [epicPick, stagePick, cand]);
         if (backfilled) {
             const rebuilt = buildSummarySections({ omitEmptyNotes: false });
             summarySection = rebuilt.summary;
@@ -646,6 +901,19 @@ export function planMemoryBudget({
     const omittedEpics = omittedEpicBlocks.length;
     const trimmed = omittedStories > 0 || omittedStages > 0 || omittedEpics > 0 || vectorTrimmed || factsTrimmed;
 
+    const deliveryTrace = buildSummaryDeliveryTrace({
+        epicBlocks,
+        stageBlocks,
+        storyBlocks,
+        keptEpicHashes,
+        keptStageHashes,
+        keptStoryHashes,
+        keptVectorHits,
+        omittedVectorHits: omittedVectorEntries.length ? omittedVectorEntries : omittedVectorHits,
+        dedupedDirectHits,
+        hybridDedupedHits,
+    });
+
     return {
         memory,
         sources,
@@ -667,6 +935,8 @@ export function planMemoryBudget({
             actualVectorCount,
             omittedVectorCount,
             fallbackVectorCount,
+            dedupedDirectCount: dedupedDirectHits.length,
+            dedupedHybridCount: hybridDedupedHits.length,
         },
         plan: {
             enabled: Boolean(enabled),
@@ -683,6 +953,9 @@ export function planMemoryBudget({
             omittedHashes,
             keptVectorHits,
             omittedVectorHits,
+            dedupedDirectHits,
+            hybridDedupedHits,
+            deliveryTrace,
             actualVectorCount,
             omittedVectorCount,
             fallbackVectorCount,

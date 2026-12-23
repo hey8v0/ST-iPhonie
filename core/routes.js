@@ -219,3 +219,23 @@ export const roleStore=r=>r?.ownKey||r?.name||'';
 export const ownKeyFor=(name,id)=>`${String(name).slice(0,30)}#${String(id).replace(/[^0-9a-z]/gi,'').slice(0,8)}`;
 /** The person a key of roleStore is about. */
 export const storeName=key=>String(key).replace(/#[0-9a-z]{1,8}$/i,'');
+/** Whether a role sits inside a manually created non-card group (e.g. a drawing-only group like 「群u画图」). */
+export function isCustomRoleGroup(route, roleGroups = []) {
+  if (!route?.group || !Array.isArray(roleGroups) || !roleGroups.length) return false;
+  const g = roleGroups.find(x => x && x.id === route.group);
+  return Boolean(g && !g.card);
+}
+/**
+ * Whether a role is a drawing/non-story entry (placed in a manual non-card group, or an uncarded appearance-only
+ * entry with neither voice nor chat persona) so prose substring scans and default story phone rules never pull it
+ * into unrelated cards unless it is a card member, spoke in the story, or has an active phone chat.
+ */
+export function isNonStoryRole(route, roleGroups = []) {
+  if (!route) return false;
+  if (isCustomRoleGroup(route, roleGroups)) return true;
+  const hasCards = Array.isArray(route.cards) && route.cards.length > 0;
+  const hasVoice = Boolean(String(route.voice || '').trim());
+  const hasPersona = Boolean(String(route.persona || '').trim());
+  const hasLook = Boolean(String(route.appearance || '').trim());
+  return !hasCards && !hasVoice && !hasPersona && hasLook;
+}

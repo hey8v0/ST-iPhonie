@@ -480,9 +480,20 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   installMotion(win, mount, signal);
   // On a computer the phone is a floating window: its top bar moves it.
   const stageBar = $('.stage-bar'), sizeButton = $('[data-system=size]');
+  function ensureLandscapeStyle() {
+    if (!doc.head || doc.head.querySelector('link[rel="stylesheet"][href="phone-landscape.css"]')) return;
+    const link = doc.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = 'phone-landscape.css';
+    const anchor = doc.head.querySelector('link[rel="stylesheet"][href="aura.css"]');
+    if (anchor) anchor.before(link); else doc.head.append(link);
+  }
   function floatingBar() {
     let float = false;
     try { float = !!api.panelFloating?.(); } catch { /* outside the tavern */ }
+    if (!float && win.innerWidth > win.innerHeight && win.innerHeight > 0 && win.innerHeight <= 540) {
+      ensureLandscapeStyle();
+    }
     if (stageBar.hasAttribute('data-draggable') === float && doc.documentElement.hasAttribute('data-floating') === float) return;
     stageBar.toggleAttribute('data-draggable', float);
     doc.documentElement.toggleAttribute('data-floating', float);

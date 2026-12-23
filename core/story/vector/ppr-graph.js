@@ -390,9 +390,47 @@ export function findPotentialDuplicateCards(facts = null, { cardEmbeddings = nul
         .map(pair => ({ ...pair, cardA: pair.a, cardB: pair.b }));
 }
 
-function buildRecordBigramIndex(recordMeta) {
+function collectCardProbeBigrams(cardMeta) {
+    const wanted = new Set();
+    const addNeedle = needle => {
+        if (!needle || needle.length < 2) return;
+        const p0 = needle.slice(0, 2);
+        if (!p0.includes(' ') && !p0.includes('\n')) wanted.add(p0);
+        if (needle.length >= 3) {
+            const p1 = needle.slice(-2);
+            if (!p1.includes(' ') && !p1.includes('\n')) wanted.add(p1);
+        }
+        if (needle.length >= 5) {
+            const mid = Math.floor(needle.length / 2) - 1;
+            const p2 = needle.slice(mid, mid + 2);
+            if (!p2.includes(' ') && !p2.includes('\n')) wanted.add(p2);
+        }
+    };
+    for (let i = 0; i < cardMeta.length; i++) {
+        const cm = cardMeta[i];
+        for (const n of cm.names) addNeedle(n);
+        for (const t of cm.triggers) addNeedle(t);
+    }
+    return wanted;
+}
+
+function buildRecordBigramIndex(recordMeta, wantedBigrams = null) {
     if (recordMeta.length <= 40) return null;
     const postings = new Map();
+    const filterSet = wantedBigrams && wantedBigrams.size > 0 ? wantedBigrams : null;
+    if (filterSet) {
+        // Ultra-fast card-targeted inverted scan: only indexes bigrams that actually belong to a card name/alias/trigger
+        // (eliminates ~800k wasted bigram Map allocations & 575ms CPU/GC overhead on 20k-floor chats!).
+        for (const bg of filterSet) postings.set(bg, []);
+        for (let idx = 0; idx < recordMeta.length; idx++) {
+            const text = recordMeta[idx].docLower;
+            if (!text || text.length < 2) continue;
+            for (const [bg, list] of postings) {
+                if (text.includes(bg)) list.push(idx);
+            }
+        }
+        return postings;
+    }
     for (let idx = 0; idx < recordMeta.length; idx++) {
         const text = recordMeta[idx].docLower;
         if (!text || text.length < 2) continue;
@@ -435,34 +473,36 @@ function candidateRecordIndices(postings, needle, totalCount) {
     return result;
 }
 
+function recomputeNodeTransition(nodes, adj, outTransitions, u) {
+    const edges = adj[u];
+    if (!edges || !edges.length) {
+        outTransitions[u] = null;
+        return;
+    }
+    let denom = 0;
+    const eff = new Float64Array(edges.length);
+    for (let j = 0; j < edges.length; j++) {
+        const dst = nodes[edges[j].to];
+        const dstSpec = dst.type === 'entity' ? dst.specificity : 1.0;
+        const w = edges[j].weight * dstSpec;
+        eff[j] = w;
+        denom += w;
+    }
+    if (denom <= 1e-9) {
+        outTransitions[u] = null;
+        return;
+    }
+    outTransitions[u] = edges.map((edge, j) => ({
+        to: edge.to,
+        prob: eff[j] / denom,
+        edge,
+    }));
+}
+
 function precomputeTransitions(nodes, adj) {
     const n = nodes.length;
     const outTransitions = new Array(n);
-    for (let u = 0; u < n; u++) {
-        const edges = adj[u];
-        if (!edges.length) {
-            outTransitions[u] = null;
-            continue;
-        }
-        let denom = 0;
-        const eff = new Float64Array(edges.length);
-        for (let j = 0; j < edges.length; j++) {
-            const dst = nodes[edges[j].to];
-            const dstSpec = dst.type === 'entity' ? dst.specificity : 1.0;
-            const w = edges[j].weight * dstSpec;
-            eff[j] = w;
-            denom += w;
-        }
-        if (denom <= 1e-9) {
-            outTransitions[u] = null;
-            continue;
-        }
-        outTransitions[u] = edges.map((edge, j) => ({
-            to: edge.to,
-            prob: eff[j] / denom,
-            edge,
-        }));
-    }
+    for (let u = 0; u < n; u++) recomputeNodeTransition(nodes, adj, outTransitions, u);
     return outTransitions;
 }
 
@@ -471,7 +511,9 @@ function precomputeTransitions(nodes, adj) {
  * Nodes are indexed 0..N-1 for fast Float64Array power iteration.
  */
 export function buildStoryRecallGraph({ facts = null, records = [], causalLinks = [], userName = '', cardEmbeddings = null } = {}) {
-    const cards = (Array.isArray(facts?.cards) ? facts.cards : []).filter(card => card && card.kind !== 'note' && card.name);
+    // Retired cards retain on-demand historical milestone recall separately,
+    // and must not act as live active entity bridges in PPR graph propagation.
+    const cards = (Array.isArray(facts?.cards) ? facts.cards : []).filter(card => card && card.kind !== 'note' && card.name && card.status !== 'retired');
     const memRecords = Array.isArray(records) ? records.filter(r => r && r.id) : [];
     const openConflicts = (Array.isArray(facts?.conflicts) ? facts.conflicts : []).filter(c => c?.status === 'open');
     const openConflictIds = new Set();
@@ -485,6 +527,7 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
 
     const nodes = [];
     const adj = [];
+    const adjMaps = []; // Lazy Map<to, edge> per high-degree node (>= 16 edges) to avoid O(N^2) scans on 50k-floor hubs!
     const entityIndexById = new Map();
     const recordIndexById = new Map();
     const recordIndicesByFloor = new Map();
@@ -493,12 +536,37 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
         const idx = nodes.length;
         nodes.push({ idx, ...node });
         adj.push([]);
+        adjMaps.push(null);
         return idx;
     };
 
     const addDirectedEdge = (from, to, weight, label = '', dir = 'sym') => {
         if (from === to || weight <= 0) return;
         const list = adj[from];
+        let map = adjMaps[from];
+        if (!map && list.length >= 16) {
+            map = new Map();
+            for (let i = 0; i < list.length; i++) map.set(list[i].to, list[i]);
+            adjMaps[from] = map;
+        }
+        if (map) {
+            const edge = map.get(to);
+            if (edge) {
+                if (weight > edge.weight) {
+                    edge.weight = weight;
+                    edge.label = label || edge.label;
+                    edge.dir = dir;
+                } else if (!edge.label && label) {
+                    edge.label = label;
+                    edge.dir = dir;
+                }
+                return;
+            }
+            const nextEdge = { to, weight, label, dir };
+            list.push(nextEdge);
+            map.set(to, nextEdge);
+            return;
+        }
         for (let i = 0; i < list.length; i++) {
             const edge = list[i];
             if (edge.to === to) {
@@ -554,7 +622,10 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
     });
 
     // 2. Register memory nodes + floor index (FULL text — no 640-char truncation!)
-    const recordMeta = memRecords.map(record => {
+    // Use per-record cached lowercase text so repeated rebuilds avoid re-concatenating 20k strings.
+    const recordMeta = new Array(memRecords.length);
+    for (let mi = 0; mi < memRecords.length; mi++) {
+        const record = memRecords[mi];
         const floors = recordFloorsOf(record);
         const idx = addNode({
             type: 'memory',
@@ -565,15 +636,18 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
             specificity: 1,
         });
         recordIndexById.set(record.id, idx);
-        for (const floor of floors) {
-            if (!recordIndicesByFloor.has(floor)) recordIndicesByFloor.set(floor, []);
-            recordIndicesByFloor.get(floor).push(idx);
+        for (let fi = 0; fi < floors.length; fi++) {
+            const floor = floors[fi];
+            let arr = recordIndicesByFloor.get(floor);
+            if (!arr) { arr = []; recordIndicesByFloor.set(floor, arr); }
+            arr.push(idx);
         }
         const docLower = `${record.title || ''}\n${record.summary || ''}\n${String(record.text || '')}`.toLowerCase();
-        return { idx, record, floors, docLower };
-    });
+        recordMeta[mi] = { idx, record, floors, docLower };
+    }
 
-    const bigramPostings = buildRecordBigramIndex(recordMeta);
+    const wantedBigrams = cardMeta.length <= 240 ? collectCardProbeBigrams(cardMeta) : null;
+    const bigramPostings = buildRecordBigramIndex(recordMeta, wantedBigrams);
     const matchingMemoryIndices = needles => {
         const matched = new Set();
         for (const needle of needles) {
@@ -715,6 +789,24 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
     }
 
     // 6. Layer D: Entity ↔ Memory floor provenance & full-text mentions (bigram-accelerated)
+    const isEventProjectionHiddenFrom = (rec, names) => {
+        if (!rec?.isEventProjection || !Array.isArray(rec.hiddenFrom) || !rec.hiddenFrom.length) return false;
+        const hiddenLower = rec.hiddenFrom.map(v => String(v || '').trim().toLowerCase()).filter(Boolean);
+        if (!hiddenLower.length) return false;
+        return names.some(n => hiddenLower.some(h => h === n || h.includes(n) || n.includes(h)));
+    };
+    const eventProjectionIncludesCard = (rec, metaObj, srcCard) => {
+        if (!rec?.isEventProjection) return true;
+        if (isEventProjectionHiddenFrom(rec, srcCard.names)) return false;
+        if (Array.isArray(rec.entities) && rec.entities.length) {
+            const entLower = rec.entities.map(v => String(v || '').trim().toLowerCase());
+            if (srcCard.names.some(n => entLower.some(e => e === n || e.includes(n) || n.includes(e)))) return true;
+        }
+        return textMentionsAny(metaObj?.docLower || '', srcCard.names);
+    };
+    const recordMetaByNodeIdx = new Map();
+    for (let mi = 0; mi < recordMeta.length; mi++) recordMetaByNodeIdx.set(recordMeta[mi].idx, recordMeta[mi]);
+
     for (const src of cardMeta) {
         const linkedFloors = new Set();
         for (const floor of src.floors) {
@@ -722,12 +814,17 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
             if (!memList?.length) continue;
             linkedFloors.add(floor);
             for (const mIdx of memList) {
+                const memMeta = recordMetaByNodeIdx.get(mIdx);
+                if (memMeta?.record?.isEventProjection && !eventProjectionIncludesCard(memMeta.record, memMeta, src)) {
+                    continue;
+                }
                 addEdge(src.idx, mIdx, 1.75 * src.confidence, '出场', '出场', false);
             }
         }
         const nameHitSet = matchingMemoryIndices(src.names);
         for (const mPos of nameHitSet) {
             const mem = recordMeta[mPos];
+            if (isEventProjectionHiddenFrom(mem.record, src.names)) continue;
             for (const f of mem.floors) linkedFloors.add(f);
             addEdge(src.idx, mem.idx, 1.45 * src.confidence, '提及', '提及', false);
         }
@@ -736,6 +833,7 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
             for (const mPos of trigHitSet) {
                 if (nameHitSet.has(mPos)) continue;
                 const mem = recordMeta[mPos];
+                if (isEventProjectionHiddenFrom(mem.record, src.names)) continue;
                 for (const f of mem.floors) linkedFloors.add(f);
                 addEdge(src.idx, mem.idx, 1.05 * src.confidence, '触发', '触发', false);
             }
@@ -747,6 +845,8 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
         let spec = 1 / Math.pow(1 + memDegree, 0.55);
         if (entityNode.isUserPersona) spec *= 0.35;
         entityNode.specificity = spec;
+        src.linkedFloors = linkedFloors;
+        src.floorSet = new Set(src.floors);
     }
 
     // 7. Layer E: Semantic synonymy bridges between near-duplicate/same-kind entities (HippoRAG Synonymy Edges)
@@ -768,13 +868,216 @@ export function buildStoryRecallGraph({ facts = null, records = [], causalLinks 
     return {
         nodes,
         adj,
+        adjMaps,
         outTransitions,
         cardMeta,
         recordMeta,
         entityIndexById,
         recordIndexById,
+        recordIndicesByFloor,
         synonymPairs,
     };
+}
+
+function extendStoryRecallGraphTail(graph, newRecords = [], causalLinks = []) {
+    if (!graph || !Array.isArray(newRecords) || !newRecords.length) return;
+    const { nodes, adj, outTransitions, cardMeta, recordMeta, entityIndexById, recordIndexById, recordIndicesByFloor } = graph;
+    const adjMaps = graph.adjMaps || (graph.adjMaps = new Array(adj.length).fill(null));
+    const addDirectedEdge = (from, to, weight, label = '', dir = 'sym') => {
+        if (from === to || weight <= 0) return false;
+        const list = adj[from];
+        let map = adjMaps[from];
+        if (!map && list.length >= 16) {
+            map = new Map();
+            for (let i = 0; i < list.length; i++) map.set(list[i].to, list[i]);
+            adjMaps[from] = map;
+        }
+        if (map) {
+            const edge = map.get(to);
+            if (edge) {
+                if (weight > edge.weight) {
+                    edge.weight = weight;
+                    edge.label = label || edge.label;
+                    edge.dir = dir;
+                    return true;
+                } else if (!edge.label && label) {
+                    edge.label = label;
+                    edge.dir = dir;
+                    return true;
+                }
+                return false;
+            }
+            const nextEdge = { to, weight, label, dir };
+            list.push(nextEdge);
+            map.set(to, nextEdge);
+            return true;
+        }
+        for (let i = 0; i < list.length; i++) {
+            const edge = list[i];
+            if (edge.to === to) {
+                if (weight > edge.weight) {
+                    edge.weight = weight;
+                    edge.label = label || edge.label;
+                    edge.dir = dir;
+                    return true;
+                } else if (!edge.label && label) {
+                    edge.label = label;
+                    edge.dir = dir;
+                    return true;
+                }
+                return false;
+            }
+        }
+        list.push({ to, weight, label, dir });
+        return true;
+    };
+    const dirtyTransitions = new Set();
+    const dirtySpecEntities = new Set();
+    const addEdge = (a, b, weight, forwardLabel = '', reverseLabel = forwardLabel, directed = false) => {
+        if (a === b || weight <= 0) return false;
+        const c1 = addDirectedEdge(a, b, weight, forwardLabel, directed ? 'fwd' : 'sym');
+        const c2 = addDirectedEdge(b, a, weight, reverseLabel, directed ? 'rev' : 'sym');
+        if (c1) dirtyTransitions.add(a);
+        if (c2) dirtyTransitions.add(b);
+        return c1 || c2;
+    };
+
+    const addedEntries = [];
+    for (let i = 0; i < newRecords.length; i++) {
+        const record = newRecords[i];
+        if (!record || !record.id) continue;
+        const floors = recordFloorsOf(record);
+        const idx = nodes.length;
+        nodes.push({
+            idx,
+            type: 'memory',
+            id: record.id,
+            label: Number.isInteger(Number(record.messageId)) ? `#${record.messageId}` : (record.title || record.id),
+            messageId: Number.isInteger(Number(record.messageId)) ? Number(record.messageId) : null,
+            record,
+            specificity: 1,
+        });
+        adj.push([]);
+        adjMaps.push(null);
+        outTransitions.push(null);
+        recordIndexById.set(record.id, idx);
+        for (let fi = 0; fi < floors.length; fi++) {
+            const floor = floors[fi];
+            let arr = recordIndicesByFloor.get(floor);
+            if (!arr) { arr = []; recordIndicesByFloor.set(floor, arr); }
+            arr.push(idx);
+        }
+        const docLower = `${record.title || ''}\n${record.summary || ''}\n${String(record.text || '')}`.toLowerCase();
+        const entry = { idx, record, floors, docLower };
+        recordMeta.push(entry);
+        addedEntries.push(entry);
+        dirtyTransitions.add(idx);
+    }
+
+    if (!addedEntries.length) return;
+    const addedFloorSet = new Set();
+    for (const e of addedEntries) for (const f of e.floors) addedFloorSet.add(f);
+
+    // Layer C incremental causal edges touching any newly added floor
+    for (const link of Array.isArray(causalLinks) ? causalLinks : []) {
+        const oFloors = link?.originFloors || [];
+        const tFloors = link?.triggerFloors || [];
+        const touchesOrigin = oFloors.some(f => addedFloorSet.has(Number(f)));
+        const touchesTrigger = tFloors.some(f => addedFloorSet.has(Number(f)));
+        if (!touchesOrigin && !touchesTrigger) continue;
+        const cardIdx = link?.cardId && entityIndexById.has(link.cardId) ? entityIndexById.get(link.cardId) : -1;
+        const cardConf = cardIdx >= 0 ? (nodes[cardIdx].confidence ?? 1) : 1;
+        const originMems = [];
+        for (const floor of oFloors) {
+            for (const mIdx of recordIndicesByFloor.get(Number(floor)) || []) {
+                originMems.push(mIdx);
+                if (cardIdx >= 0) addEdge(cardIdx, mIdx, 2.2 * cardConf, '起因', '起因', true);
+            }
+        }
+        const triggerMems = [];
+        for (const floor of tFloors) {
+            for (const mIdx of recordIndicesByFloor.get(Number(floor)) || []) {
+                triggerMems.push(mIdx);
+                if (cardIdx >= 0) addEdge(cardIdx, mIdx, 1.8 * cardConf, '经过', '经过', false);
+            }
+        }
+        const causeLabel = link?.name ? `起因:${clipLabel(link.name, 8)}` : '起因';
+        for (const tIdx of triggerMems) {
+            for (const oIdx of originMems) {
+                addEdge(tIdx, oIdx, 1.85 * cardConf, causeLabel, causeLabel, true);
+            }
+        }
+    }
+
+    // Layer A fallback: explicit relations targeting non-card entities appearing in newly added records
+    const cardsList = cardMeta.map(cm => cm.card);
+    for (let ci = 0; ci < cardMeta.length; ci++) {
+        const src = cardMeta[ci];
+        for (const relItem of src.card.relations || []) {
+            const targetName = String(relItem?.target || '').trim();
+            const relLabel = clipLabel(relItem?.rel || '关联', 10);
+            if (!targetName || targetName.length < 2) continue;
+            const targetCard = resolveRelationTarget(cardsList, targetName, relLabel);
+            if (targetCard && entityIndexById.has(targetCard.id)) continue;
+            const targetLower = targetName.toLowerCase();
+            const edgeConf = relationItemConfidenceFactor(relItem);
+            for (let ai = 0; ai < addedEntries.length; ai++) {
+                const mem = addedEntries[ai];
+                if (textMentionsTerm(mem.docLower, targetLower)) {
+                    addEdge(src.idx, mem.idx, 1.65 * src.confidence * edgeConf, relLabel, relLabel, !GENERIC_EDGE_LABELS.has(relLabel));
+                }
+            }
+        }
+    }
+
+    // Layer D incremental entity ↔ new memory edges
+    for (let ci = 0; ci < cardMeta.length; ci++) {
+        const src = cardMeta[ci];
+        let touched = false;
+        for (let ai = 0; ai < addedEntries.length; ai++) {
+            const mem = addedEntries[ai];
+            let floorMatch = false;
+            for (let fi = 0; fi < mem.floors.length; fi++) {
+                if (src.floorSet?.has(mem.floors[fi])) {
+                    floorMatch = true;
+                    src.linkedFloors?.add(mem.floors[fi]);
+                }
+            }
+            if (floorMatch) {
+                addEdge(src.idx, mem.idx, 1.75 * src.confidence, '出场', '出场', false);
+                touched = true;
+            }
+            const nameHit = src.names.length > 0 && textMentionsAny(mem.docLower, src.names);
+            if (nameHit) {
+                for (const f of mem.floors) src.linkedFloors?.add(f);
+                addEdge(src.idx, mem.idx, 1.45 * src.confidence, '提及', '提及', false);
+                touched = true;
+            } else if (src.triggers.length > 0 && textMentionsAny(mem.docLower, src.triggers)) {
+                for (const f of mem.floors) src.linkedFloors?.add(f);
+                addEdge(src.idx, mem.idx, 1.05 * src.confidence, '触发', '触发', false);
+                touched = true;
+            }
+        }
+        if (touched) dirtySpecEntities.add(src.idx);
+    }
+
+    for (const eIdx of dirtySpecEntities) {
+        const src = cardMeta.find(c => c.idx === eIdx);
+        const entityNode = nodes[eIdx];
+        const prevSpec = entityNode.specificity;
+        const memDegree = (src?.linkedFloors?.size) || adj[eIdx].filter(e => nodes[e.to].type === 'memory').length;
+        entityNode.memDegree = memDegree;
+        let spec = 1 / Math.pow(1 + memDegree, 0.55);
+        if (entityNode.isUserPersona) spec *= 0.35;
+        entityNode.specificity = spec;
+        if (Math.abs(spec - prevSpec) > 1e-12) {
+            for (const edge of adj[eIdx]) dirtyTransitions.add(edge.to);
+        }
+    }
+
+    for (const u of dirtyTransitions) {
+        recomputeNodeTransition(nodes, adj, outTransitions, u);
+    }
 }
 
 function fnvMixStr(h, str) {
@@ -979,10 +1282,14 @@ function computeGraphSignature(facts, records, causalLinks, userName, cardEmbedd
     }
 
     const embSig = cardEmbeddingsSignature ? `fast:${cardEmbeddingsSignature}` : hashEmbeddingMap(cardEmbeddings);
-    return `${facts?.revision ?? 0}|${activeCardCount}:${fnvHex(hCards)}|${fnvHex(hConf)}|${recSigPart}|${fnvHex(hCausal)}|${userName || ''}|${embSig}`;
+    const nonRecordSig = `${facts?.revision ?? 0}|${activeCardCount}:${fnvHex(hCards)}|${fnvHex(hConf)}|${fnvHex(hCausal)}|${userName || ''}|${embSig}`;
+    return {
+        signature: `${facts?.revision ?? 0}|${activeCardCount}:${fnvHex(hCards)}|${fnvHex(hConf)}|${recSigPart}|${fnvHex(hCausal)}|${userName || ''}|${embSig}`,
+        nonRecordSig,
+    };
 }
 
-const storyGraphCache = new WeakMap(); // facts -> { signature, graph }
+const storyGraphCache = new WeakMap(); // facts -> { signature, nonRecordSig, graph, recordIds, recordTexts, recordSummaries, recordTitles }
 
 export function getCachedStoryRecallGraph({
     facts = null,
@@ -996,16 +1303,57 @@ export function getCachedStoryRecallGraph({
     if (!facts || typeof facts !== 'object') {
         return { graph: buildStoryRecallGraph({ facts, records, causalLinks, userName, cardEmbeddings }), cacheHit: false };
     }
-    const signature = computeGraphSignature(facts, records, causalLinks, userName, cardEmbeddings, {
+    const cacheOwner = (facts.__graphCacheOwner && typeof facts.__graphCacheOwner === 'object')
+        ? facts.__graphCacheOwner
+        : facts;
+    const { signature, nonRecordSig } = computeGraphSignature(facts, records, causalLinks, userName, cardEmbeddings, {
         recordsSignature,
         cardEmbeddingsSignature,
     });
-    const cached = storyGraphCache.get(facts);
+    const cached = storyGraphCache.get(cacheOwner);
     if (cached && cached.signature === signature) {
         return { graph: cached.graph, cacheHit: true, fastPath: Boolean(recordsSignature || cardEmbeddingsSignature) };
     }
-    const graph = buildStoryRecallGraph({ facts, records, causalLinks, userName, cardEmbeddings });
-    storyGraphCache.set(facts, { signature, graph });
+    const validRecs = Array.isArray(records) ? records.filter(r => r && r.id) : [];
+    // O(delta) append-only tail extension when facts/cards/causalLinks/embeddings are unchanged!
+    if (cached && cached.nonRecordSig === nonRecordSig
+        && cached.recordIds && validRecs.length > cached.recordIds.length
+        && (validRecs.length - cached.recordIds.length) <= 64) {
+        const prevLen = cached.recordIds.length;
+        let prefixIntact = true;
+        for (let i = 0; i < prevLen; i++) {
+            const r = validRecs[i];
+            if (r.id !== cached.recordIds[i]
+                || r.text !== cached.recordTexts[i]
+                || (r.summary || '') !== cached.recordSummaries[i]
+                || r.title !== cached.recordTitles[i]) {
+                prefixIntact = false;
+                break;
+            }
+        }
+        if (prefixIntact) {
+            const tail = validRecs.slice(prevLen);
+            extendStoryRecallGraphTail(cached.graph, tail, causalLinks);
+            for (let i = 0; i < tail.length; i++) {
+                cached.recordIds.push(tail[i].id);
+                cached.recordTexts.push(tail[i].text);
+                cached.recordSummaries.push(tail[i].summary || '');
+                cached.recordTitles.push(tail[i].title);
+            }
+            cached.signature = signature;
+            return { graph: cached.graph, cacheHit: true, incremental: true, fastPath: Boolean(recordsSignature || cardEmbeddingsSignature) };
+        }
+    }
+    const graph = buildStoryRecallGraph({ facts, records: validRecs, causalLinks, userName, cardEmbeddings });
+    storyGraphCache.set(cacheOwner, {
+        signature,
+        nonRecordSig,
+        graph,
+        recordIds: validRecs.map(r => r.id),
+        recordTexts: validRecs.map(r => r.text),
+        recordSummaries: validRecs.map(r => r.summary || ''),
+        recordTitles: validRecs.map(r => r.title),
+    });
     return { graph, cacheHit: false, fastPath: Boolean(recordsSignature || cardEmbeddingsSignature) };
 }
 
@@ -1060,6 +1408,7 @@ export function runStoryPpr({
     iterations = 14,
     maxPathHops = 4,
     minRawScore = 0.003,
+    allowEmbeddingSeeds = true,
 } = {}) {
     const results = new Map();
     if (!facts || facts?.settings?.enabled === false) return results;
@@ -1080,8 +1429,23 @@ export function runStoryPpr({
     if (!n) return results;
 
     // Map live query-time scores (embeddingScore / lexicalScore) onto the cached graph's memory nodes.
-    const liveById = new Map();
-    for (const r of records) if (r?.id) liveById.set(r.id, r);
+    // Fast-path: when `records` aligns directly with `recordMeta` (common case), skip allocating a 20k Map!
+    let directAligned = records.length === recordMeta.length;
+    if (directAligned && records.length > 0) {
+        if (records[0]?.id !== recordMeta[0].record.id
+            || records[records.length - 1]?.id !== recordMeta[recordMeta.length - 1].record.id
+            || records[records.length >> 1]?.id !== recordMeta[recordMeta.length >> 1].record.id) {
+            directAligned = false;
+        }
+    }
+    let liveById = null;
+    if (!directAligned) {
+        liveById = new Map();
+        for (let i = 0; i < records.length; i++) {
+            const r = records[i];
+            if (r?.id) liveById.set(r.id, r);
+        }
+    }
 
     // 1. Build seed personalization vector
     const sourceText = String(seedText || '');
@@ -1110,21 +1474,38 @@ export function runStoryPpr({
         }
     }
 
-    // Soft secondary memory seeds: top records with strong initial semantic/lexical scores radiate outward
-    const memCandidates = recordMeta
-        .map(m => {
-            const live = liveById.get(m.record.id) || m.record;
-            return {
-                idx: m.idx,
-                strength: Math.max(
-                    Number(live.embeddingScore || 0) >= 0.32 ? Number(live.embeddingScore || 0) : 0,
-                    Number(live.lexicalScore || 0) >= 0.35 ? Number(live.lexicalScore || 0) * 0.85 : 0,
-                ),
-            };
-        })
-        .filter(item => item.strength > 0)
-        .sort((a, b) => b.strength - a.strength)
-        .slice(0, 3);
+    // Soft secondary memory seeds: single-pass top-3 tracker (0 array allocations on 20k records!)
+    const ensureLiveById = () => {
+        if (!liveById) {
+            liveById = new Map();
+            for (let j = 0; j < records.length; j++) {
+                const r = records[j];
+                if (r?.id) liveById.set(r.id, r);
+            }
+        }
+        return liveById;
+    };
+    const memCandidates = [];
+    for (let i = 0; i < recordMeta.length; i++) {
+        const m = recordMeta[i];
+        let live;
+        if (directAligned && records[i]?.id === m.record.id) {
+            live = records[i];
+        } else {
+            directAligned = false;
+            live = ensureLiveById().get(m.record.id) || m.record;
+        }
+        const emb = allowEmbeddingSeeds && Number(live.embeddingScore || 0) >= 0.32 ? Number(live.embeddingScore || 0) : 0;
+        const lex = Number(live.lexicalScore || 0) >= 0.35 ? Number(live.lexicalScore || 0) * 0.85 : 0;
+        const strength = emb > lex ? emb : lex;
+        if (strength <= 0) continue;
+        if (memCandidates.length < 3 || strength > memCandidates[memCandidates.length - 1].strength) {
+            let pos = memCandidates.length;
+            while (pos > 0 && strength > memCandidates[pos - 1].strength) pos--;
+            memCandidates.splice(pos, 0, { idx: m.idx, strength });
+            if (memCandidates.length > 3) memCandidates.length = 3;
+        }
+    }
 
     if (memCandidates.length) {
         const memSum = memCandidates.reduce((acc, item) => acc + item.strength, 0);

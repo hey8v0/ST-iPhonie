@@ -2,6 +2,7 @@ import { embedLimitFields, embedFormatChoices, embedProtocolChoices } from './em
 import { btn, copyText, esc, field, groupTitle, input, select, textArea, toggle } from './common.js';
 import { icon } from './icons.js';
 import { getSummaryLevel, getSummaryLevelMeta, isActiveSummary } from '../core/story/summary/levels.js';
+import { DEFAULT_INJECTION_DEPTH, normalizeInjectionDepth } from '../core/story/shared/injection-template.js';
 import { tagRules, tagRuleConflicts } from '../core/story/shared/tag-preview.js';
 import { bindTagPreview } from './story-tags.js';
 import { getRecentModels, mergeModelCandidates } from '../core/llm-catalog.js';
@@ -183,9 +184,20 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
             ${field('召回总字数上限（0 不限）', input('vecMaxChars', vec.maxInjectChars ?? 26000, 'number', 'min="0" max="200000"'))}
           </div>
           ${field('自定义触发词（可选）', input('vecKeywords', vec.keywordTriggers || '', 'text', 'placeholder="逗号分隔，命中时强制检索"'))}
+          ${field('召回粒度偏好', select('vecRecallStrategy', vec.recallStrategy || 'balanced', [['balanced', '均衡（正文与摘要兼顾）'], ['summary_first', '摘要优先（长剧情优先覆盖更多独立事件）']]))}
+          <details class="story-details" data-group="vector-experimental">
+            <summary>检索增强模块（实验 · 默认保持关闭）</summary>
+            <div class="story-details-body">
+              ${toggle('vecSceneReadback', '场景原文回读（实验）', !!vec.sceneReadbackEnabled, '命中旧剧情原文后，仅在本地按需补读同幕紧邻原话（不增加模型请求，默认关闭）。')}
+              ${toggle('vecHierarchyRecall', '层级目录联合检索（实验）', !!vec.hierarchyRecallEnabled, '在本地增量构建「长篇→阶段→场景→楼层」目录并与现有召回联合定位（不增加模型请求，默认关闭）。')}
+              ${toggle('vecTemporalResolution', '时序状态与冲突消解（实验）', !!vec.temporalResolutionEnabled, '追踪物品归属、人物关系与传闻/实证的时序演进，优先保留有效终态并标注冲突与认知边界（0 模型请求，默认关闭）。')}
+              ${toggle('vecAdaptiveScheduling', '情境感知与自适应调度（实验）', !!vec.adaptiveSchedulingEnabled, '按多轮话题与记忆需求动态决定是否翻找旧剧情及预算配额，拦截无依据前提并减少连续重复注入（0 模型请求，默认关闭）。')}
+              ${toggle('vecSummaryVeins', '摘要事件与剧情脉络（实验）', !!vec.summaryVeinsEnabled, '原摘要与派生事件、前因后续脉络分开维护，支持一楼多事件隔离、详情折叠查看与按需增量增强（0 额外请求，默认关闭；关闭即无损回退）。')}
+            </div>
+          </details>
           ${note('嵌入模型、查询改写与记忆重排请在「模型与接口」中设置。')}</div>
         </div>
-        <button type="button" class="secondary" data-pref-tool="vector">索引管理与检索测试</button>`),
+        <button type="button" class="secondary" data-pref-tool="vector">去「记忆」页查看召回与维护</button>`),
       page('rewrite',`<div class="story-subcard">
         ${note('将当前发言改写成更适合查找前情的检索句。使用模型会增加请求。')}
                   ${field('查询改写方式', select('vecQueryMode', vec.queryMode || 'off', [['off', '直接按最新发言查'], ['local', '本地关键词扩展'], ['llm', '模型改写检索句']]))}
@@ -229,7 +241,7 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
       page('advanced',`<div class="story-subcard">
         <div class="story-subcard-title">发送与注入</div>
         ${field('记忆总字数预算（0 为不限制）',input('memoryBudgetChars',inj.memoryBudgetChars ?? 0,'number','min="0"'),'填 0 不截断记忆，由逐层合并树自动控长；填正数则在超出时从最旧摘要温和裁剪。')}
-        ${field('注入深度（0 为末尾）', input('injDepth', inj.depth ?? 1, 'number', 'min="0" max="999"'))}
+        ${field('注入深度（0 为末尾）', input('injDepth', normalizeInjectionDepth(inj.depth, DEFAULT_INJECTION_DEPTH), 'number', 'min="0" max="999"'))}
         ${field('注入角色', select('injRole', inj.role ?? 0, [['0', 'System'], ['1', 'User'], ['2', 'Assistant']]))}
         ${field('注入模板（需保留 {{memory}}）', textArea('injTemplate', inj.template || '', 'rows="4"'))}
       </div>`),
@@ -311,8 +323,8 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
         injection: {
           enabled: inj.enabled !== false,
           memoryBudgetChars: (() => { const raw = Number(val('memoryBudgetChars')); return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : 0; })(),
-          stageOnDemand: false, recentStages: inj.recentStages ?? 3,
-          depth: Math.max(0, Number(val('injDepth') || 1)),
+          recentStages: inj.recentStages ?? 3,
+          depth: normalizeInjectionDepth(val('injDepth'), DEFAULT_INJECTION_DEPTH),
           role: Number(val('injRole') || 0),
           template: val('injTemplate') || inj.template,
         },
@@ -338,6 +350,12 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
           maxInjectChars: (() => { const raw = Number(val('vecMaxChars')); return Number.isFinite(raw) && raw === 0 ? 0 : clamp(raw || 26000, 200, 200000); })(),
           keywordTriggers: String(val('vecKeywords') || ''),
           graphRecallEnabled: true,
+          sceneReadbackEnabled: chk('vecSceneReadback'),
+          hierarchyRecallEnabled: chk('vecHierarchyRecall'),
+          temporalResolutionEnabled: chk('vecTemporalResolution'),
+          adaptiveSchedulingEnabled: chk('vecAdaptiveScheduling'),
+          summaryVeinsEnabled: chk('vecSummaryVeins'),
+          recallStrategy: val('vecRecallStrategy') === 'summary_first' ? 'summary_first' : 'balanced',
           rerankEnabled: chk('vecRerank'),
           customApi: {
             baseUrl: String(val('vecCustomUrl') || '').trim(),
@@ -499,7 +517,13 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
         tree:on ? (chars ? `${auto.charInterval} 字` : `${n} 条摘要`) : '手动',
         facts:!factsOn ? '已停用' : freq === 'manual' ? '仅手动' : `每 ${clamp(val('factsEvery'),1,99)} 条摘要`,
         original:floorPolicy === 'trim_only' ? `发前精简 · 留 ${clamp(val('trimRecent'),2,200)} 条` : floorPolicy === 'hide_covered' ? `总结后隐藏 · 留 ${keep} 条` : `只留最近 ${keep} 条`,
-        vector:vecOn ? '已开启' : off, models:'文字与检索',
+        vector:vecOn ? (() => {
+          const tags = [];
+          if (checked('vecHierarchyRecall')) tags.push('目录检索');
+          if (checked('vecSceneReadback')) tags.push('场景回读');
+          if (checked('vecTemporalResolution')) tags.push('时序消解');
+          return tags.length ? `已开启 · ${tags.join('+')}` : '已开启';
+        })() : off, models:'文字与检索',
         llm:val('apiProvider') === 'custom' ? val('customModel') || '待配置' : '沿用小手机',
         embedding:val('vecProvider') === 'local' ? '本地检索' : val('vecProvider') === 'phone' ? '沿用小手机' : val('vecCustomModel') || '待配置',
         rewrite: val('vecQueryMode') === 'off' ? off : val('vecQueryMode') === 'llm' ? '模型改写' : '本地扩展',

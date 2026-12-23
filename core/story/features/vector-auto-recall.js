@@ -8,7 +8,7 @@ export function createVectorAutoRecall({ getState, retrieve, clear, cancelRecall
         previous?.controller.abort();
         cancelRecall();
     }
-    async function intercept(_chat, _contextSize, _abort, type = 'normal') {
+    async function intercept(_chat, _contextSize, _abort, type = 'normal', extra = null) {
         if (!['normal', 'regenerate', 'swipe', 'continue', ''].includes(type)) return;
         cancel();
         const state = getState();
@@ -18,7 +18,8 @@ export function createVectorAutoRecall({ getState, retrieve, clear, cancelRecall
         const run = { state, controller: new AbortController(), ownsRecall: () => true };
         let phase = '准备检索';
         const options = {
-            coreChat: _chat, generationType: type, automatic: true,
+            coreChat: _chat, contextSize: _contextSize, generationType: type, automatic: true,
+            ...(extra && extra.excludeResolved ? { excludeResolved: true, excludeMessageId: extra.excludeMessageId ?? null } : {}),
             deadline: Date.now() + timeoutMs - Math.min(1500, timeoutMs / 5),
             onPhase: name => { phase = name; },
             onStart: owns => { run.ownsRecall = owns; },

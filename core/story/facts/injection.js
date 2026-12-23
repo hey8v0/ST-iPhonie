@@ -139,7 +139,11 @@ const cardHead = card => {
 };
 // Every field, and the last `timeline` changes.
 export function renderFactCardLine(card, { timeline = 2 } = {}) {
-    const fieldsBody = factFields[card.kind]
+    const keys = [...new Set([
+        ...(factFields[card.kind] || []),
+        ...Object.keys(card.fields || {}).filter(k => typeof card.fields[k] === 'string'),
+    ])];
+    const fieldsBody = keys
         .map(key => [key, formatFieldValue(card, key)])
         .filter(([, val]) => val)
         .map(([key, val]) => `${key} ${val}`).join('；');
@@ -151,11 +155,63 @@ export function renderFactCardLine(card, { timeline = 2 } = {}) {
 // closed threads show status/outcome without acting as an open to-do reminder.
 const shortFields = { person: ['处境', '心境', '目标', '认知'], relationship: ['当前关系', '态度'], place: ['所属', '常在此处'], item: ['持有者'], thread: ['状态', '结果', '起因', '参与者'], rule: ['说明'], note: ['内容'] };
 const openThreadShortFields = ['状态', '内容', '期限', '参与者', '起因'];
-export function renderFactCardShort(card) {
+const privateBackgroundCogRe = /【(?:只有[^】\n]{1,14}知道|秘密)】|(?:只有[^，,。！？!?\n]{1,12}知道|瞒着|隐瞒|偷偷|暗中|私下|背地里|绝不让|不让[^，,。！？!?\n]{1,10}知道)/;
+function isPrivateCognitionRelevantToContext(cognitionVal, cardName, contextText, personNames = []) {
+    const val = String(cognitionVal || '').trim();
+    if (!val || !privateBackgroundCogRe.test(val)) return true;
+    const ctx = String(contextText || '').toLowerCase();
+    if (!ctx) return false;
+    // Strip the secrecy tag, owner's own name, AND other known character names so merely mentioning
+    // another character in an unrelated context never unhides a private secret involving that character.
+    let body = val
+        .replace(/【[^】\n]{1,18}】/g, ' ')
+        .replace(/(?:只有|知道|瞒着|隐瞒|偷偷|暗中|私下|背地里|藏在|藏进|放进|烧掉|夹层|绝不让|不让|知道此事)/g, ' ');
+    const namesToStrip = [...new Set([cardName, ...(Array.isArray(personNames) ? personNames : [])])]
+        .map(s => String(s || '').trim())
+        .filter(s => s.length >= 2)
+        .sort((a, b) => b.length - a.length);
+    for (const nm of namesToStrip) {
+        body = body.split(nm).join(' ');
+    }
+    const runs = body.match(/[\u4e00-\u9fff]{2,}|[a-z0-9_-]{3,}/gi) || [];
+    for (const run of runs) {
+        const lowerRun = run.toLowerCase();
+        if (lowerRun.length <= 4 && ctx.includes(lowerRun)) return true;
+        if (/^[\u4e00-\u9fff]{5,}$/.test(run)) {
+            for (let i = 0; i <= run.length - 3; i += 1) {
+                if (ctx.includes(run.slice(i, i + 3).toLowerCase())) return true;
+            }
+        }
+    }
+    return false;
+}
+export function renderFactCardShort(card, { hideUnrelatedPrivateCognition = false, contextText = '', personNames = [] } = {}) {
     const preferred = card.kind === 'thread' && isOpenThread(card) ? openThreadShortFields : (shortFields[card.kind] || []);
-    let pairs = preferred.map(key => [key, formatFieldValue(card, key)]).filter(([, val]) => val);
+    let pairs = preferred
+        .map(key => [key, formatFieldValue(card, key)])
+        .filter(([key, val]) => {
+            if (!val) return false;
+            if (hideUnrelatedPrivateCognition && card.kind === 'person' && key === '认知'
+                && !isPrivateCognitionRelevantToContext(val, card.name, contextText, personNames)) {
+                return false;
+            }
+            return true;
+        });
     if (!pairs.length) {
-        const first = factFields[card.kind].map(key => [key, formatFieldValue(card, key)]).find(([, val]) => val);
+        const allKeys = [...new Set([
+            ...(factFields[card.kind] || []),
+            ...Object.keys(card.fields || {}).filter(k => typeof card.fields[k] === 'string'),
+        ])];
+        const first = allKeys
+            .map(key => [key, formatFieldValue(card, key)])
+            .find(([key, val]) => {
+                if (!val) return false;
+                if (hideUnrelatedPrivateCognition && card.kind === 'person' && key === '认知'
+                    && !isPrivateCognitionRelevantToContext(val, card.name, contextText, personNames)) {
+                    return false;
+                }
+                return true;
+            });
         pairs = first ? [first] : [];
     }
     const body = pairs.map(([key, rendered]) => {
@@ -216,12 +272,34 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
     const userName = String(parts.userName || '').trim();
     const sceneFrame = parts.sceneFrame && typeof parts.sceneFrame === 'object' ? parts.sceneFrame : null;
     const sceneFrameLine = formatSceneFrameLine(sceneFrame);
-    const presentSet = new Set((sceneFrame?.presentNames || []).map(normalizeName).filter(Boolean));
+    const presentSet = new Set((sceneFrame?.allPresentNames || sceneFrame?.presentNames || []).map(normalizeName).filter(Boolean));
     const departedSet = new Set((sceneFrame?.departedNames || []).map(normalizeName).filter(Boolean));
+    const nonPresentSet = new Set([
+        ...(sceneFrame?.departedNames || []),
+        ...(sceneFrame?.nonPresentNames || []),
+    ].map(normalizeName).filter(Boolean));
     const matchesKeySet = (card, set) => set.size > 0 && (set.has(normalizeName(card.name)) || card.aliases.some(alias => set.has(normalizeName(alias))));
     // Floors recall brought back: the 线索 told there (or causally linked to there) come along, closed ones too.
     const recalledFloors = new Set(parts.recalledFloors || []);
     const cards = facts.cards || [];
+    // Mask longer known person names before counting mentions of shorter-named person cards in `scene`
+    // so e.g. "林晚晴" never falsely triggers `inScene > 0` for "林晚".
+    const personSurfaces = cards
+        .filter(c => c.kind === 'person')
+        .flatMap(c => [c.name, ...(c.aliases || [])].map(s => String(s || '').trim()).filter(s => s.length >= 2).map(s => ({ id: c.id, lower: s.toLowerCase() })));
+    const sceneMentionsForCard = card => {
+        if (!scene) return 0;
+        if (card.kind !== 'person') return cardMentions(card, scene);
+        const ownLowers = [card.name, ...(card.aliases || [])].map(s => String(s || '').trim().toLowerCase()).filter(s => s.length >= 2);
+        const supers = personSurfaces
+            .filter(p => p.id !== card.id && ownLowers.some(own => p.lower.length > own.length && p.lower.includes(own)))
+            .map(p => p.lower)
+            .sort((a, b) => b.length - a.length);
+        if (!supers.length) return cardMentions(card, scene);
+        let masked = scene.toLowerCase();
+        for (const sup of supers) masked = masked.replaceAll(sup, ' ');
+        return cardMentions(card, masked);
+    };
     const entries = new Map();
     const add = (card, tier, want, priority) => {
         const previous = entries.get(card.id);
@@ -230,22 +308,24 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
     };
     const isUserInScene = card => card.status === 'active' && isUserPersonaCard(card, userName) && !!(scene.trim() || userName || presentSet.size);
     const isDeparted = card => card.kind === 'person' && matchesKeySet(card, departedSet);
-    const isFramePresent = card => card.status === 'active' && !isDeparted(card)
+    const isNonPresent = card => card.kind === 'person' && !isUserInScene(card) && !matchesKeySet(card, presentSet) && matchesKeySet(card, nonPresentSet);
+    const isFramePresent = card => card.status === 'active' && !isDeparted(card) && !isNonPresent(card)
         && ((card.kind === 'person' && matchesKeySet(card, presentSet)) || (card.kind === 'place' && sceneFrame?.placeCardId === card.id));
     // After an explicit scene transition, characters who appeared only in the previous location stay background-related
     // rather than active witnesses in the new scene.
     const isLeftBehind = card => Boolean(sceneFrame?.sceneChanged && card.kind === 'person' && !isUserInScene(card) && !isFramePresent(card));
-    const scenePeople = cards.filter(card => card.kind === 'person' && !isDeparted(card) && !isLeftBehind(card)
-        && (cardMentions(card, scene) > 0 || isUserInScene(card) || isFramePresent(card)));
+    const isNonActivePlace = card => Boolean(card.kind === 'place' && sceneFrame?.placeCardId && card.id !== sceneFrame.placeCardId);
+    const scenePeople = cards.filter(card => card.kind === 'person' && !isDeparted(card) && !isNonPresent(card) && !isLeftBehind(card)
+        && (sceneMentionsForCard(card) > 0 || isUserInScene(card) || isFramePresent(card)));
     const involves = cardInvolvesPerson;
     for (const card of cards) {
         if (card.kind === 'note') { if (card.status === 'active' && card.fields.内容) add(card, 'note', 'full', 1e7); continue; }
         const active = card.status === 'active';
-        const inScene = cardMentions(card, scene), around = cardMentions(card, wide);
+        const inScene = sceneMentionsForCard(card), around = cardMentions(card, wide);
         const trigScene = active ? cardTriggerHits(card, scene) : 0, trigWide = active ? cardTriggerHits(card, wide) : 0;
         if (active && card.pinned) add(card, 'scene', 'full', 1e6 + inScene);
-        if (inScene && !isDeparted(card) && !isLeftBehind(card)) add(card, 'scene', 'full', (active ? 1e5 : 5e4) + inScene * 10 + around);
-        else if (inScene && (isDeparted(card) || isLeftBehind(card))) add(card, 'related', 'short', 4.8e4 + inScene * 5 + around);
+        if (inScene && !isDeparted(card) && !isNonPresent(card) && !isLeftBehind(card) && !isNonActivePlace(card)) add(card, 'scene', 'full', (active ? 1e5 : 5e4) + inScene * 10 + around);
+        else if (inScene && (isDeparted(card) || isNonPresent(card) || isLeftBehind(card) || isNonActivePlace(card))) add(card, 'related', 'short', 4.8e4 + inScene * 5 + around);
         else if (isUserInScene(card)) add(card, 'scene', 'full', 9.5e4 + around);
         else if (isFramePresent(card)) add(card, 'scene', 'full', 9.2e4 + around);
         if (active && card.kind === 'relationship') {
@@ -274,15 +354,23 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
     let otherThreads = cards.filter(card => isOpenThread(card) && !shownThreads.has(card.id))
         .map((card, index) => ({ card, index })).sort((a, b) => latestFloor(b.card) - latestFloor(a.card) || a.index - b.index).map(({ card }) => card.name);
     const legacyThreads = cards.some(card => card.kind === 'thread') ? '' : effectiveReflectionValue(facts, 'threads');
+    const allPersonNames = cards
+        .filter(c => c.kind === 'person')
+        .flatMap(c => [c.name, ...(c.aliases || [])])
+        .filter(Boolean);
     const lines = new Map();
     const lineOf = entry => {
-        const key = `${entry.card.id}|${entry.level}`;
+        const key = `${entry.card.id}|${entry.level}|${entry.tier}`;
         if (!lines.has(key)) {
             lines.set(key, entry.level === 'full'
                 ? renderFactCardLine(entry.card, { timeline: 1 })
                 : entry.level === 'brief'
                     ? renderOpenThreadBrief(entry.card)
-                    : renderFactCardShort(entry.card));
+                    : renderFactCardShort(entry.card, {
+                        hideUnrelatedPrivateCognition: entry.tier === 'related',
+                        contextText: wide,
+                        personNames: allPersonNames,
+                    }));
         }
         return lines.get(key);
     };

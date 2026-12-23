@@ -1,4 +1,5 @@
 import {readStoryLines} from './story-exact.js';
+import {filterStoryLinesForAudience} from './core/memory.js';
 // 论坛 and 查手机, tavern side. Like 朋友圈, they are generated apart from the story with the tavern's connected model (or
 // the phone's own text model) and nothing is written into the story. One model request per app at a time.
 import {currentDm} from './core/chats.js';
@@ -71,8 +72,11 @@ export function createAppsHost({context, settings, backend, memory = null, notic
       const space = backend.cardKey(), save = backend.saveKey(), hotId = backend.hotId(), {s, preset, everyone, user} = base(), handles = netNames();
       const imagesOn = s.forum?.images !== false;
       const posts = await feed(), recent = posts.slice(0, 8), hot = (await backend.apps.get(hotId))?.topics || [];
-      const story = await readStoryLines(ctx.chat, preset, user, settings().narration), crowd = pick(everyone, story, posts);
-      const prompt = buildForumRequest({prompts: settings().promptRules, preset, handles, images: imagesOn, earlier: memory?.storyMemory() || '', mode: 'posts', people: crowd, story, user, userPersona: userPersona(), recent, hot, lore: await lore(preset, crowd, story, [...hot, ...recent.map(p => p.title)])});
+      const forumAudience = {mode: 'public_only', characters: [], app: 'forum'};
+      const rawStory = await readStoryLines(ctx.chat, preset, user, settings().narration);
+      const story = memory?.filterStoryLines ? memory.filterStoryLines(rawStory, forumAudience) : filterStoryLinesForAudience(rawStory, forumAudience, {knownPeople: everyone.map(p => p.name)});
+      const crowd = pick(everyone, story, posts);
+      const prompt = buildForumRequest({prompts: settings().promptRules, preset, handles, images: imagesOn, earlier: memory?.storyMemory(forumAudience) || '', mode: 'posts', people: crowd, story, user, userPersona: userPersona(), recent, hot, lore: await lore(preset, crowd, story, [...hot, ...recent.map(p => p.title)])});
       const found = parseForum(await ask(ctx, prompt, preset, 'forum'), {user, mode: 'posts', handles});
       if(!valid())throw Error('酒馆聊天已切换，这次论坛刷新没有写入');
       await keepNames(found.names, crowd);
@@ -125,8 +129,11 @@ export function createAppsHost({context, settings, backend, memory = null, notic
       const {preset, everyone, user} = base(), handles = netNames();
       const post = await backend.apps.get(postId);
       if (!post) throw Error('这个帖子已经不在了');
-      const story = await readStoryLines(ctx.chat, preset, user, settings().narration), crowd = pick(everyone, story, await feed());
-      const prompt = buildForumRequest({prompts: settings().promptRules, preset, handles, earlier: memory?.storyMemory() || '', mode: 'react', people: crowd, story, user, userPersona: userPersona(), post, lore: await lore(preset, crowd, story, [postLines(post, user)])});
+      const forumAudience = {mode: 'public_only', characters: [], app: 'forum'};
+      const rawStory = await readStoryLines(ctx.chat, preset, user, settings().narration);
+      const story = memory?.filterStoryLines ? memory.filterStoryLines(rawStory, forumAudience) : filterStoryLinesForAudience(rawStory, forumAudience, {knownPeople: everyone.map(p => p.name)});
+      const crowd = pick(everyone, story, await feed());
+      const prompt = buildForumRequest({prompts: settings().promptRules, preset, handles, earlier: memory?.storyMemory(forumAudience) || '', mode: 'react', people: crowd, story, user, userPersona: userPersona(), post, lore: await lore(preset, crowd, story, [postLines(post, user)])});
       const found = parseForum(await ask(ctx, prompt, preset, 'forum'), {user, mode: 'react', handles});
       await keepNames(found.names, crowd);
       if (!found.replies.length) throw Error('这次没有人回复，可以再试一次');
@@ -140,10 +147,13 @@ export function createAppsHost({context, settings, backend, memory = null, notic
       const post = await backend.apps.get(postId), mine = post?.replies.find(r => r.id === replyId);
       if (!post || !mine) throw Error('这条回复已经不在了');
       // The post's author, whom the reply answers and who already spoke under it are in the answer's list.
-      const story = await readStoryLines(ctx.chat, preset, user, settings().narration), crowd = pick(everyone, story, await feed(), [post.author, mine.to, ...post.replies.map(r => r.from)]);
+      const forumAudience = {mode: 'public_only', characters: [], app: 'forum'};
+      const rawStory = await readStoryLines(ctx.chat, preset, user, settings().narration);
+      const story = memory?.filterStoryLines ? memory.filterStoryLines(rawStory, forumAudience) : filterStoryLinesForAudience(rawStory, forumAudience, {knownPeople: everyone.map(p => p.name)});
+      const crowd = pick(everyone, story, await feed(), [post.author, mine.to, ...post.replies.map(r => r.from)]);
       // Keep the topic in one scan unit: even a shallow scan needs the original question and recent discussion.
       const discussion = postLines(post, user) + `\n本次回复${mine.to ? '（回复 ' + mine.to + '）' : ''}：${mine.text}`;
-      const prompt = buildForumRequest({prompts: settings().promptRules, preset, handles, earlier: memory?.storyMemory() || '', mode: 'reply', people: crowd, story, user, userPersona: userPersona(), post, reply: mine, lore: await lore(preset, crowd, story, [discussion])});
+      const prompt = buildForumRequest({prompts: settings().promptRules, preset, handles, earlier: memory?.storyMemory(forumAudience) || '', mode: 'reply', people: crowd, story, user, userPersona: userPersona(), post, reply: mine, lore: await lore(preset, crowd, story, [discussion])});
       const found = parseForum(await ask(ctx, prompt, preset, 'forum'), {user, mode: 'reply', handles});
       await keepNames(found.names, crowd);
       if (!found.replies.length) throw Error('这次没有人接话，点这条回帖的 ⋯ → 重试');
@@ -160,7 +170,9 @@ export function createAppsHost({context, settings, backend, memory = null, notic
       const person = {name, persona: contact.persona, card: contact.persona ? '' : card(name)};
       const thread = currentDm(await backend.threads(), name);
       const history = thread ? (await backend.chats.get(thread.id)).messages.filter(m => m.kind !== 'system').slice(-20) : [];
-      const story = await readStoryLines(ctx.chat, preset, user, settings().narration);
+      const peekAudience = {mode: 'character', character: name, characters: [name], app: 'peek'};
+      const rawStory = await readStoryLines(ctx.chat, preset, user, settings().narration);
+      const story = memory?.filterStoryLines ? memory.filterStoryLines(rawStory, peekAudience) : filterStoryLinesForAudience(rawStory, peekAudience, {knownPeople: (backend.contacts?.() || []).map(c => c?.name).filter(Boolean)});
       const remembered = [
         memory ? await memory.aboutPeople([name]).catch(() => '') : '',
         backend.lifeMemoryContext?.({audience: 'peek', members: [name]}) || '',
@@ -170,7 +182,7 @@ export function createAppsHost({context, settings, backend, memory = null, notic
       if (before?.ownerKey && before.ownerKey !== (roleStore(findRoute(routes, name)) || name)) before = null;
       const snapshots = (await backend.apps.list('peek')).filter(p => (p.space || '') === key);
       const shared = sharedPeekChats(name, snapshots, routes);
-      const prompt = buildPeekRequest({prompts: settings().promptRules, preset, before, earlier: memory?.storyMemory() || '', person, story, user, userPersona: userPersona(), history, memory: remembered, images: !!backend.drawReady(), lore: await lore(preset, [person], story, history.map(m => m.text || ''))});
+      const prompt = buildPeekRequest({prompts: settings().promptRules, preset, before, earlier: memory?.storyMemory(peekAudience) || '', person, story, user, userPersona: userPersona(), history, memory: remembered, images: !!backend.drawReady(), lore: await lore(preset, [person], story, history.map(m => m.text || ''))});
       if (shared.length) prompt[0].content += '\n【双方已看到的共同聊天，保持原样，不要重写】\n' + shared.map(c => `【聊天】${c.with}\n${c.lines.map(l => `${l.from}：${l.text}`).join('\n')}`).join('\n');
       const found = parsePeek(await ask(ctx, prompt, preset, 'peek'), {name, user});
       for (const c of found.chats) {

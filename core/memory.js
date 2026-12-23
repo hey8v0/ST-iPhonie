@@ -10,6 +10,7 @@
 // No DOM, storage or network here: the plans, the prompts, the parsers, the search and the texts sent to the model.
 import {promptText, promptOn} from './prompt-rules.js';
 import {messageLine} from './chat.js';
+import {filterTextForAudience} from './story/temporal/conflict-epistemic.js';
 
 export const MEMORY_LIMITS = Object.freeze({batch: [10, 200], stage: [2, 20], epic: [2, 20], recall: [0, 10], text: 6000, nodes: 600, chunk: 8, cap: 8000});
 export function defaultMemory() {
@@ -19,16 +20,397 @@ export function defaultMemory() {
 }
 /** Extension prompts of memory plugins the phone knows by name (any other can be picked by hand). */
 export const STORY_MEMORY = Object.freeze({bakemono_memory: '剧情剪辑台', '1_memory': '酒馆总结', '2_floating_prompt': '作者注释', '3_vectors': '向量存储（聊天）', '4_vectors_data_bank': '向量存储（资料库）', chromadb: '智能上下文', DEPTH_PROMPT: '角色备注'});
+export const STORY_DELIVERY_STATUS = Object.freeze({OK: 'ok', EMPTY: 'empty', UNAVAILABLE: 'unavailable', ERROR: 'error'});
+
+const BAKEMONO_OWNED_KEYS = new Set(['bakemono_memory', 'bakemono_memory_facts']);
+// Production & legacy 剧情剪辑台 paired wrappers:
+// - defaultInjectionTemplate: 【剧情剪辑台：长期剧情记忆】...【剧情剪辑台：长期剧情记忆结束】
+// - wrapFactsInjection:       【剧情剪辑台：当前局面】...【剧情剪辑台：当前局面结束】
+// - legacy/alternate variants:【剧情剪辑台：长期剧情记忆开始】/【剧情剪辑台：长期记忆与事实开始】...结束】
+const BAKEMONO_PAIRED_BLOCK_RE = /【剧情剪辑台[：:]([^】\n]{1,24}?)(?:开始)?】[\s\S]*?【剧情剪辑台[：:]\1结束】/g;
+const BAKEMONO_GENERIC_PAIRED_RE = /【剧情剪辑台[：:][^】\n]{1,24}】(?:(?!【剧情剪辑台[：:])[\s\S])*?【剧情剪辑台[：:][^】\n]{1,24}结束】/g;
+const BAKEMONO_UNCLOSED_OPEN_RE = /^【剧情剪辑台[：:][^】\n]{1,28}】\s*$/;
+const BAKEMONO_CLOSE_ONLY_RE = /^【剧情剪辑台[：:][^】\n]{1,28}结束】\s*$/;
+const BAKEMONO_TAG_BLOCK_RE = /<bakemono\b[^>]*>[\s\S]*?<\/bakemono\s*>/gi;
+const BAKEMONO_DETAILS_BLOCK_RE = /<details\b[^>]*>\s*<summary[^>]*>[\s\S]*?(?:剧情摘要|剧集终了|剧情剪辑台)[\s\S]*?<\/details\s*>/gi;
+const FOURTH_WALL_BLOCK_RE = /(?:^|\n)\s*(?:➤\s*[^\n]*第四面墙[\s\S]*?(?=\n\s*(?:➤|##|【)|$)|\*?[^\n]*第四面墙[^\n]*\*?)/g;
+const BAKEMONO_EXCLUSIVE_HEADING_RE = /^#{1,3}\s*(?:长期总览|普通剧情摘要|向量召回记忆|剧情脉络|剧情事实与状态|剧情事实|主线与伏笔|剧情摘要|近期隐藏楼层动态[^\n]*)\s*$/;
+const BAKEMONO_AMBIGUOUS_HEADING_RE = /^#{1,3}\s*(?:阶段总结|当前局面|其他相关)\s*$/;
+const OMNISCIENT_HEADING_RE = /^#{1,3}\s*(?:长期总览|阶段总结|普通剧情摘要|向量召回记忆|剧情脉络|剧情事实与状态|剧情事实|主线与伏笔|剧情摘要|当前局面|其他相关|近期隐藏楼层动态[^\n]*)\s*$/;
+const BAKEMONO_BODY_LINE_RE = /^(?:[-*•·]\s+|(?:\d{1,2})[.)、]\s+|(?:人物|物品|地点|线索|关系|设定|便签)\s+\S+[：:]|当前场景帧[：:]|主线[：:]|弧线[：:]|信息差[：:]|以下内容是已经压缩整理过的剧情记忆|第\s*\d+\s*[-–—~至到]?\s*\d*\s*楼|【(?:第\d+日|☆|👑|剧集终了|剧情摘要)|➤\s*)/;
+const EXTERNAL_CARD_OR_LORE_RE = /(?:是(?:一位|一名|一个)|(?:性格|外貌|身世|背景|职业|年龄|设定|世界观)[：:，, ]|以[^，,。！？!?\n]{1,12}闻名|常年在|每年[^，,。！？!?\n]{1,8}(?:都会|举办)|请扮演|角色设定|世界书)/;
+const NON_BAKEMONO_OUTER_HEADER_RE = /^【(?!剧情剪辑台|只有|秘密|推测|自述|传闻|已推翻|声称|猜测)[^】\n]{1,28}】/;
+const PRESERVED_PLACEHOLDER_RE = /^__ST_(?:TP_BLOCK|KEPT_PRESET)_\d+__$/;
+const OMNISCIENT_META_BLOCK_RE = /(?:第四面墙|上帝视角|全知视角|仅GM可见|幕后真相|剧透备忘|【机密世界书】)/;
+const SPEAKER_PREFIX_RE = /^([^:：\n]{1,32})[：:]\s*([\s\S]*)$/;
+
+function decodeStoryMemoryEntities(text = '') {
+  return String(text || '')
+    .replace(/&lt;(\/?history_excerpt\b[^&>\n]*?)&gt;/gi, '')
+    .replace(/&lt;(\/?history_excerpt\b)/gi, '<$1')
+    .replace(/&#x3010;(剧情剪辑台[：:])/g, '【$1')
+    .replace(/&#x2d;(\s*来源[：:])/g, '-$1')
+    .replace(/&#x23;(#\s*(?:向量召回记忆|普通剧情摘要|阶段总结|剧情事实|主线与伏笔))/g, '#$1')
+    .replace(/&((?:amp;)*)amp;(lt|#x3010|#x2d|#x23);/gi, '&$1$2;');
+}
+
+/**
+ * Strips omniscient 剧情剪辑台 / `<bakemono>` / fourth-wall blocks from raw text regardless of whether
+ * current `extensionPrompts` still match historical snapshots:
+ * - Paired blocks (`【剧情剪辑台：长期剧情记忆】...结束】`, `【剧情剪辑台：当前局面】...结束】`, etc.)
+ *   are stripped strictly between their own start and end markers so outer text is never swallowed.
+ * - Unclosed legacy templates (`legacyInjectionTemplate`) and standalone omniscient markdown sections
+ *   are stripped across blank lines until an explicit non-Bakemono outer header, kept preset, or end of message.
+ */
+export function stripBakemonoAndFourthWallBlocks(text = '', {keptPresetTexts = []} = {}) {
+  const raw = decodeStoryMemoryEntities(String(text || ''));
+  if (!raw) return {text: '', strippedBakemono: false};
+  let strippedBakemono = false;
+
+  // Protect explicitly user-kept preset entries before stripping unclosed blocks.
+  const presetTokens = new Map();
+  let presetSeq = 0;
+  let working = raw;
+  const sortedPresets = [...new Set((Array.isArray(keptPresetTexts) ? keptPresetTexts : []).map(t => String(t || '').trim()).filter(Boolean))]
+    .sort((a, b) => b.length - a.length);
+  for (const presetText of sortedPresets) {
+    if (working.includes(presetText)) {
+      const tok = `__ST_KEPT_PRESET_${++presetSeq}__`;
+      presetTokens.set(tok, presetText);
+      working = working.split(presetText).join(`\n\n${tok}\n\n`);
+    }
+  }
+
+  let cleaned = working
+    .replace(BAKEMONO_PAIRED_BLOCK_RE, () => { strippedBakemono = true; return ''; })
+    .replace(BAKEMONO_GENERIC_PAIRED_RE, () => { strippedBakemono = true; return ''; })
+    .replace(BAKEMONO_TAG_BLOCK_RE, () => { strippedBakemono = true; return ''; })
+    .replace(BAKEMONO_DETAILS_BLOCK_RE, () => { strippedBakemono = true; return ''; })
+    .replace(FOURTH_WALL_BLOCK_RE, () => { strippedBakemono = true; return ''; });
+
+  // Strip unclosed legacy `【剧情剪辑台：...】` blocks and standalone omniscient markdown sections
+  // across internal blank lines without swallowing outer character cards, world info entries with
+  // matching generic headings (`## 当前局面`), non-Bakemono outer headers, or kept presets.
+  const lines = cleaned.split(/\r?\n/);
+  const looksLikeBakemonoSectionBody = startIdx => {
+    for (let j = startIdx + 1; j < lines.length && j <= startIdx + 8; j++) {
+      const nextTrim = lines[j].trim();
+      if (!nextTrim) continue;
+      if (BAKEMONO_BODY_LINE_RE.test(nextTrim) || BAKEMONO_EXCLUSIVE_HEADING_RE.test(nextTrim) || BAKEMONO_AMBIGUOUS_HEADING_RE.test(nextTrim)) {
+        return true;
+      }
+      return false;
+    }
+    return false;
+  };
+  const isExternalPlainParagraph = startIdx => {
+    const paraLines = [];
+    for (let j = startIdx; j < lines.length; j++) {
+      const t = lines[j].trim();
+      if (!t) break;
+      paraLines.push(t);
+    }
+    if (!paraLines.length) return false;
+    if (paraLines.some(l => BAKEMONO_BODY_LINE_RE.test(l) || BAKEMONO_EXCLUSIVE_HEADING_RE.test(l) || BAKEMONO_AMBIGUOUS_HEADING_RE.test(l) || BAKEMONO_UNCLOSED_OPEN_RE.test(l) || BAKEMONO_CLOSE_ONLY_RE.test(l))) {
+      return false;
+    }
+    const joined = paraLines.join('\n');
+    if (EXTERNAL_CARD_OR_LORE_RE.test(joined)) return true;
+    // Multi-line prose paragraph after a blank line with zero Bakemono structural cues belongs to outer card/lore.
+    if (paraLines.length >= 2 && !/(?:严禁告知|瞒着|隐瞒|密匣|暗格|秘密|第四面墙)/.test(joined)) return true;
+    return false;
+  };
+
+  const keptLines = [];
+  let skippingUnclosed = false;
+  let sawBlankInUnclosed = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (BAKEMONO_CLOSE_ONLY_RE.test(trimmed)) {
+      strippedBakemono = true;
+      skippingUnclosed = false;
+      sawBlankInUnclosed = false;
+      continue;
+    }
+    if (BAKEMONO_UNCLOSED_OPEN_RE.test(trimmed) || BAKEMONO_EXCLUSIVE_HEADING_RE.test(trimmed)) {
+      strippedBakemono = true;
+      skippingUnclosed = true;
+      sawBlankInUnclosed = false;
+      continue;
+    }
+    if (BAKEMONO_AMBIGUOUS_HEADING_RE.test(trimmed)) {
+      if (skippingUnclosed || looksLikeBakemonoSectionBody(i)) {
+        strippedBakemono = true;
+        skippingUnclosed = true;
+        sawBlankInUnclosed = false;
+        continue;
+      }
+      // Standalone world-info entry using a generic heading like `## 当前局面` with normal prose body: preserve!
+      keptLines.push(line);
+      continue;
+    }
+    if (skippingUnclosed) {
+      if (!trimmed) {
+        sawBlankInUnclosed = true;
+        continue;
+      }
+      if (PRESERVED_PLACEHOLDER_RE.test(trimmed)
+        || NON_BAKEMONO_OUTER_HEADER_RE.test(trimmed)
+        || (/^#{1,3}\s+/.test(trimmed) && !OMNISCIENT_HEADING_RE.test(trimmed))
+        || (sawBlankInUnclosed && isExternalPlainParagraph(i))) {
+        skippingUnclosed = false;
+        sawBlankInUnclosed = false;
+        keptLines.push(line);
+        continue;
+      }
+      sawBlankInUnclosed = false;
+      continue;
+    }
+    keptLines.push(line);
+  }
+  cleaned = keptLines.join('\n');
+  for (const [tok, val] of presetTokens.entries()) {
+    cleaned = cleaned.split(tok).join(val);
+  }
+  cleaned = cleaned.replace(/\n{3,}/g, '\n\n').trim();
+  return {text: cleaned, strippedBakemono};
+}
+
+/**
+ * Conservatively filters a third-party memory prompt (`1_memory`, `3_vectors`, `chromadb`, etc.)
+ * line-by-line for a restricted audience: removes embedded `<bakemono>`/fourth-wall blocks, drops
+ * secret/excluded lines, preserves legitimate public/known lines, and fails closed on error.
+ */
+export function filterThirdPartyMemoryTextForAudience(text = '', audience = null, peopleInfo = null) {
+  const raw = String(text || '');
+  if (!raw) return '';
+  if (!audience || audience.mode === 'omniscient') return raw.trim();
+  try {
+    const {text: withoutBakemono} = stripBakemonoAndFourthWallBlocks(raw);
+    const plain = withoutBakemono.replace(/<[^>]+>/g, '').replace(/\n{3,}/g, '\n\n').trim();
+    if (!plain) return '';
+    const lines = plain.split(/\r?\n/);
+    const out = [];
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed) { out.push(''); continue; }
+      if (OMNISCIENT_META_BLOCK_RE.test(trimmed)) continue;
+      const res = filterTextForAudience(trimmed, audience, peopleInfo);
+      if (res.allowed && String(res.text || '').trim()) {
+        out.push(String(res.text).trim());
+      }
+    }
+    return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  } catch {
+    return '';
+  }
+}
+
+/** Filters recent mainline story lines (`[{name, text, ...}]`) for a cross-App audience without mutating input (fail-closed). */
+export function filterStoryLinesForAudience(lines = [], audience = null, peopleInfo = null) {
+  if (!Array.isArray(lines) || !lines.length || !audience || audience.mode === 'omniscient') return lines;
+  try {
+    const out = [];
+    for (const entry of lines) {
+      if (!entry) continue;
+      const {text: cleanText} = stripBakemonoAndFourthWallBlocks(String(entry.text || ''));
+      if (!cleanText) continue;
+      const res = filterTextForAudience(cleanText, audience, peopleInfo, {speaker: String(entry.name || '')});
+      if (!res.allowed || !String(res.text || '').trim()) continue;
+      out.push((res.redacted || res.text !== entry.text) ? {...entry, text: res.text} : entry);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function filterSystemParagraphForAudience(paragraph, audience, peopleInfo, keptPresetNormSet) {
+  const trimmed = String(paragraph || '').trim();
+  if (!trimmed) return '';
+  if (keptPresetNormSet.has(trimmed) && !OMNISCIENT_META_BLOCK_RE.test(trimmed)) {
+    return trimmed;
+  }
+  const lines = trimmed.split(/\r?\n/);
+  const out = [];
+  for (const line of lines) {
+    const t = line.trim();
+    if (!t) continue;
+    if (OMNISCIENT_META_BLOCK_RE.test(t)) continue;
+    if (keptPresetNormSet.has(t)) { out.push(t); continue; }
+    const res = filterTextForAudience(t, audience, peopleInfo);
+    if (res.allowed && String(res.text || '').trim()) out.push(String(res.text).trim());
+  }
+  return out.join('\n').trim();
+}
+
+/**
+ * Source-aware audience scoping for exact-mode saved prompts (`[{role, content}]`).
+ * - Strips omniscient `bakemono_memory` / `bakemono_memory_facts` / `<bakemono>` / fourth-wall blocks
+ *   and replaces them ONLY via structured `bakemonoProjection` (strict fail-closed).
+ * - Separates & conservatively filters embedded third-party extension prompts (`1_memory`, `3_vectors`, ...).
+ * - Preserves explicitly kept user preset entries while conservatively filtering mixed system blocks,
+ *   other character cards, world info, and story turns (`user`/`assistant`).
+ * - Returns `{status, messages, reason, filteredOutCount, bakemonoReplaced}`.
+ */
+export function scopeExactMessagesForAudience(messages = [], audience = null, {
+  peopleInfo = null,
+  prompts = null,
+  keptPresetTexts = [],
+  bakemonoProjection = null,
+} = {}) {
+  if (!Array.isArray(messages)) {
+    return {status: STORY_DELIVERY_STATUS.UNAVAILABLE, messages: [], reason: 'no_messages', filteredOutCount: 0, bakemonoReplaced: false};
+  }
+  if (!audience || audience.mode === 'omniscient') {
+    return {status: messages.length ? STORY_DELIVERY_STATUS.OK : STORY_DELIVERY_STATUS.EMPTY, messages, reason: '', filteredOutCount: 0, bakemonoReplaced: false};
+  }
+  try {
+    const bakemonoRawTexts = ['bakemono_memory', 'bakemono_memory_facts']
+      .map(k => String(prompts?.[k]?.value || '').trim())
+      .filter(v => v.length >= 12)
+      .sort((a, b) => b.length - a.length);
+    const thirdPartyEntries = Object.entries(prompts || {})
+      .filter(([k, p]) => !k.startsWith('sttts.') && !BAKEMONO_OWNED_KEYS.has(k) && typeof p?.value === 'string' && p.value.trim().length >= 12)
+      .map(([k, p]) => [k, p.value.trim()])
+      .sort((a, b) => b[1].length - a[1].length);
+    const keptPresetNormSet = new Set(
+      (Array.isArray(keptPresetTexts) ? keptPresetTexts : []).map(t => String(t || '').trim()).filter(Boolean),
+    );
+
+    const out = [];
+    let filteredOutCount = 0;
+    let sawBakemonoBlock = false;
+    let firstTurnIdx = -1;
+
+    for (const msg of messages) {
+      if (!msg || typeof msg.content !== 'string') {
+        filteredOutCount++;
+        continue;
+      }
+      const role = msg.role || 'system';
+      if (role === 'user' || role === 'assistant') {
+        const {text: stripped, strippedBakemono} = stripBakemonoAndFourthWallBlocks(msg.content, {keptPresetTexts});
+        if (strippedBakemono) sawBakemonoBlock = true;
+        if (!stripped) { filteredOutCount++; continue; }
+        const spkMatch = stripped.match(SPEAKER_PREFIX_RE);
+        const speaker = String(msg.speaker || (spkMatch ? spkMatch[1] : '') || '').trim();
+        const res = filterTextForAudience(stripped, audience, peopleInfo, {speaker});
+        if (!res.allowed || !String(res.text || '').trim()) {
+          filteredOutCount++;
+          continue;
+        }
+        if (firstTurnIdx < 0) firstTurnIdx = out.length;
+        out.push({role, content: String(res.text).trim()});
+        continue;
+      }
+
+      // System message: strip omniscient bakemono slots (both live-slot matches AND historical/legacy
+      // production blocks regardless of current extensionPrompts), separate embedded third-party prompts,
+      // preserve kept user presets, and conservatively filter all remaining mixed blocks.
+      let body = msg.content;
+      for (const rawBak of bakemonoRawTexts) {
+        if (body.includes(rawBak)) {
+          body = body.split(rawBak).join('');
+          sawBakemonoBlock = true;
+        }
+      }
+      const tpTokens = new Map();
+      let tpSeq = 0;
+      for (const [, tpRaw] of thirdPartyEntries) {
+        if (body.includes(tpRaw)) {
+          const filteredTp = filterThirdPartyMemoryTextForAudience(tpRaw, audience, peopleInfo);
+          const token = `__ST_TP_BLOCK_${++tpSeq}__`;
+          tpTokens.set(token, filteredTp);
+          body = body.split(tpRaw).join(`\n\n${token}\n\n`);
+        }
+      }
+      const strippedRes = stripBakemonoAndFourthWallBlocks(body, {keptPresetTexts});
+      if (strippedRes.strippedBakemono) sawBakemonoBlock = true;
+      body = strippedRes.text;
+
+      const paragraphs = body.split(/\n{2,}/);
+      const keptParagraphs = [];
+      for (const para of paragraphs) {
+        const trimmed = para.trim();
+        if (!trimmed) continue;
+        if (tpTokens.has(trimmed)) {
+          const val = tpTokens.get(trimmed);
+          if (val) keptParagraphs.push(val);
+          continue;
+        }
+        const safePara = filterSystemParagraphForAudience(trimmed, audience, peopleInfo, keptPresetNormSet);
+        if (safePara) keptParagraphs.push(safePara);
+      }
+      const finalContent = keptParagraphs.join('\n\n').trim();
+      if (!finalContent) {
+        filteredOutCount++;
+        continue;
+      }
+      out.push({role, content: finalContent});
+    }
+
+    let bakemonoReplaced = false;
+    if (sawBakemonoBlock && typeof bakemonoProjection === 'function') {
+      const proj = bakemonoProjection();
+      if (proj && proj.status === STORY_DELIVERY_STATUS.OK && String(proj.text || '').trim()) {
+        const injected = {role: 'system', content: String(proj.text).trim()};
+        if (firstTurnIdx >= 0) out.splice(firstTurnIdx, 0, injected);
+        else out.push(injected);
+        bakemonoReplaced = true;
+      }
+    }
+
+    return {
+      status: out.length ? STORY_DELIVERY_STATUS.OK : STORY_DELIVERY_STATUS.EMPTY,
+      messages: out,
+      reason: out.length ? '' : 'filtered_empty',
+      filteredOutCount,
+      bakemonoReplaced,
+    };
+  } catch (error) {
+    return {
+      status: STORY_DELIVERY_STATUS.ERROR,
+      messages: [],
+      reason: String(error?.message || 'exact_filter_error'),
+      filteredOutCount: messages.length,
+      bakemonoReplaced: false,
+    };
+  }
+}
+
+/** Filters exact mainline messages (`[{role, content, ...}]`) for a cross-App audience without mutating input (fail-closed). */
+export function filterExactMessagesForAudience(messages = [], audience = null, peopleInfo = null, options = {}) {
+  if (!Array.isArray(messages) || !messages.length || !audience || audience.mode === 'omniscient') return messages;
+  return scopeExactMessagesForAudience(messages, audience, {peopleInfo, ...options}).messages;
+}
+
 /** The story memory other plugins put into the tavern's extension prompts, for the phone's requests ('' without). */
-export function storyMemoryText(prompts, keys, cap = 4000) {
-  const clean = key => String(prompts?.[key]?.value ?? '').replace(/<[^>]+>/g, '').replace(/\n{3,}/g, '\n\n').trim();
+export function storyMemoryText(prompts, keys, cap = 4000, options = null) {
+  const audience = options?.audience || null;
+  const peopleInfo = options && typeof options === 'object' ? options : null;
+  const isRestricted = Boolean(audience && audience.mode !== 'omniscient');
+  const clean = key => {
+    const raw = decodeStoryMemoryEntities(String(prompts?.[key]?.value ?? '').replace(/<[^>]+>/g, ''))
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    if (!raw) return '';
+    if (!isRestricted) return raw;
+    return filterThirdPartyMemoryTextForAudience(raw, audience, peopleInfo);
+  };
   const list = Array.isArray(keys) ? [...keys] : [];
   const parts = [];
   for (const key of list) {
+    // Under any restricted audience, raw omniscient bakemono_memory & bakemono_memory_facts slots
+    // MUST NEVER be read directly: structured storyHost projection is their sole authority (fail-closed).
+    if (isRestricted && BAKEMONO_OWNED_KEYS.has(key)) continue;
     const value = clean(key);
     if (value) parts.push(value);
   }
-  const facts = list.includes('bakemono_memory') && !list.includes('bakemono_memory_facts') ? clean('bakemono_memory_facts') : '';
+  const facts = !isRestricted && list.includes('bakemono_memory') && !list.includes('bakemono_memory_facts')
+    ? clean('bakemono_memory_facts')
+    : '';
   if (!facts) {
     const text = parts.join('\n\n');
     return text.length > cap ? '……' + text.slice(-cap) : text;

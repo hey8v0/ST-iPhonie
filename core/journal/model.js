@@ -5,6 +5,7 @@
 
 import { extractJsonObjectSlice, hasUnclosedReasoningBlock, parseLooseObject } from '../story/shared/loose-json.js';
 import { isPlaceholderRole } from '../protocol.js';
+import { filterTextForAudience } from '../story/temporal/conflict-epistemic.js';
 import {
   emptyCalendarStore,
   normalizeCalendarStore,
@@ -103,6 +104,9 @@ export function normalizeManualStore(raw) {
     description: clip(x.description || '', 260),
     deadline: clip(x.deadline || '', 40),
     participants: Array.isArray(x.participants) ? x.participants.map(p => clip(p, 30)).filter(p => p && !isPlaceholderJournalName(p)).slice(0, 8) : [],
+    ...(x.visibility === 'public' || x.visibility === 'private' || x.visibility === 'participants' ? { visibility: x.visibility } : {}),
+    ...(x.public === true ? { public: true } : {}),
+    ...(x.isSecret === true ? { isSecret: true } : {}),
     from: x.from === 'extract' ? 'extract' : 'manual',
     at: Number(x.at) || 0,
   })) : [];
@@ -470,7 +474,7 @@ export function buildJournalView({
 
   // Quests / Threads
   const questMap = new Map();
-  const addQuest = ({ id, name, status = 'active', description = '', deadline = '', cause = '', result = '', participants = [], source = 'mvu', manualId = '', evidenceFloors = [] }) => {
+  const addQuest = ({ id, name, status = 'active', description = '', deadline = '', cause = '', result = '', participants = [], visibility = '', public: isPublic = false, isSecret = false, source = 'mvu', manualId = '', evidenceFloors = [] }) => {
     const clean = clip(name, 80);
     const key = normName(clean);
     if (!key || (source !== 'manual' && isPlaceholderEntityName(clean))) return;
@@ -481,6 +485,9 @@ export function buildJournalView({
       if (!existing.cause && cause) existing.cause = cause;
       if (!existing.result && result) existing.result = result;
       existing.participants = [...new Set([...existing.participants, ...participants])];
+      if (!existing.visibility && visibility) existing.visibility = visibility;
+      if (isPublic) existing.public = true;
+      if (isSecret) existing.isSecret = true;
       if (manualId) existing.manualId = manualId;
       existing.sources.add(source);
       if (evidenceFloors.length) existing.evidenceFloors.push(...evidenceFloors);
@@ -495,6 +502,9 @@ export function buildJournalView({
       cause: clip(cause, 140),
       result: clip(result, 140),
       participants: participants.filter(Boolean),
+      ...(visibility ? { visibility } : {}),
+      ...(isPublic ? { public: true } : {}),
+      ...(isSecret ? { isSecret: true } : {}),
       manualId,
       evidenceFloors: [...evidenceFloors],
       sources: new Set([source]),
@@ -648,9 +658,41 @@ export function buildJournalView({
   };
 }
 
+const JOURNAL_PUBLIC_PARTICIPANT_RE = /^(?:全员|所有人|全体|大家|众人|公开|公共|全体成员|everyone|all|public)$/i;
+const JOURNAL_PUBLIC_SCOPE_RE = /(?:全城|公开|公告|全员|众人|大家|庙会|集市|庆典|祭典|公开活动|广播|通告)/;
+const JOURNAL_SECRET_QUEST_RE = /(?:暗中|偷偷|私下|悄悄|秘密|隐瞒|瞒着|密室|潜入|暗语|密信|密谋|第四面墙|不知情|仅.{1,10}(?:知情|知道|知晓)|偷取|灭口)/;
+
 /** Compact RPG status snippet fed into phone chat replies so contacts stay aware of MVU affection, time & place. */
-export function journalChatContext(view, memberNames = []) {
+export function journalChatContext(view, memberNames = [], options = {}) {
   if (!view || !view.hasContent) return '';
+  const members = [...new Set((Array.isArray(memberNames) ? memberNames : []).map(n => String(n || '').trim()).filter(Boolean))];
+  const viewCharNames = (view.characters || []).map(c => String(c?.name || '').trim()).filter(Boolean);
+  const knownPeople = [...new Set([...viewCharNames, ...(Array.isArray(options?.knownPeople) ? options.knownPeople : [])])];
+  const aliasesByName = options?.aliasesByName instanceof Map ? options.aliasesByName : new Map();
+  const homonymNames = options?.homonymNames instanceof Set
+    ? options.homonymNames
+    : new Set(Array.isArray(options?.homonymNames) ? options.homonymNames : []);
+  const boundNames = options?.boundNames instanceof Set
+    ? options.boundNames
+    : new Set([...viewCharNames.map(normName).filter(Boolean), ...(Array.isArray(options?.boundNames) ? options.boundNames : [])]);
+
+  const memberTokensFor = name => {
+    const norm = normName(name);
+    if (!norm) return new Set();
+    if (homonymNames.has(norm)) return new Set();
+    const list = aliasesByName.get(norm) || [name];
+    return new Set([norm, ...list.map(normName).filter(Boolean)]);
+  };
+  const memberTokenSets = members.map(name => ({ name, norm: normName(name), tokens: memberTokensFor(name), bound: boundNames.has(normName(name)) }));
+  const wanted = new Set(memberTokenSets.flatMap(m => [m.norm, ...m.tokens]).filter(Boolean));
+  const audienceMode = !members.length
+    ? 'omniscient'
+    : (options?.mode || (members.length > 1 ? 'group_intersection' : 'character'));
+  const audience = audienceMode === 'omniscient'
+    ? null
+    : { mode: audienceMode, character: members[0], characters: members };
+  const peopleInfo = { knownPeople, aliasesByName, homonymNames, boundNames };
+
   const parts = [];
   const env = [
     view.world?.time ? `时间：${view.world.time}` : '',
@@ -663,23 +705,132 @@ export function journalChatContext(view, memberNames = []) {
     const todayKey = makeDateKey(cfg);
     const calLine = `当前历法日期：${formatCalendarDate(cfg, todayKey, { includePeriod: true })}`;
     const todayItems = itemsForDate(view.calendar, todayKey);
+    const visibleSchedules = todayItems.schedules.filter(s => {
+      if (s.done) return false;
+      if (!audience) return true;
+      return filterTextForAudience(`${s.title || ''} ${s.note || ''}`, audience, peopleInfo).allowed;
+    }).slice(0, 2);
+    const visibleInvites = todayItems.invites.filter(iv => {
+      if (iv.status !== 'pending' && iv.status !== 'accepted') return false;
+      if (!memberTokenSets.length) return true;
+      const fromNorm = normName(iv.from || '');
+      const toNorm = normName(iv.to || '');
+      const userNorm = normName(view.userName || '我');
+      const otherParties = [fromNorm, toNorm].filter(n => n && n !== userNorm && n !== normName('我') && n !== normName('你'));
+      if (!otherParties.length) {
+        return filterTextForAudience(`${iv.title || ''} ${iv.note || ''}`, audience, peopleInfo).allowed;
+      }
+      // Every member in this DM / group must be party to the invite so private invites never leak across contacts.
+      return memberTokenSets.every(m => m.tokens.size > 0 && otherParties.some(p => m.tokens.has(p)))
+        && filterTextForAudience(`${iv.title || ''} ${iv.note || ''}`, audience, peopleInfo).allowed;
+    }).slice(0, 2);
     const pub = [
-      ...todayItems.schedules.filter(s => !s.done).slice(0, 2).map(s => s.title),
-      ...todayItems.invites.filter(iv => iv.status === 'pending' || iv.status === 'accepted').slice(0, 2).map(iv => `约定：${iv.title}`),
+      ...visibleSchedules.map(s => s.title),
+      ...visibleInvites.map(iv => `约定：${iv.title}`),
     ];
     parts.push(pub.length ? `${calLine}（今日公开日程：${pub.join('、')}）` : calLine);
   }
-  const wanted = new Set((Array.isArray(memberNames) ? memberNames : []).map(normName).filter(Boolean));
   const chars = (view.characters || []).filter(c => !wanted.size || wanted.has(normName(c.name))).slice(0, 4);
   for (const c of chars) {
     const bits = [];
     if (c.primaryMeter) bits.push(`${c.primaryMeter.label} ${c.primaryMeter.display}`);
-    if (c.relation) bits.push(c.relation);
+    if (c.relation) {
+      const relCheck = audience ? filterTextForAudience(c.relation, audience, peopleInfo) : { allowed: true, text: c.relation };
+      if (relCheck.allowed && relCheck.text) bits.push(relCheck.text);
+    }
     if (c.mood) bits.push(`情绪：${c.mood}`);
-    if (c.situation) bits.push(clip(c.situation, 48));
+    if (c.situation) {
+      const sitCheck = audience ? filterTextForAudience(c.situation, audience, peopleInfo) : { allowed: true, text: c.situation };
+      if (sitCheck.allowed && sitCheck.text) bits.push(clip(sitCheck.text, 48));
+    }
     if (bits.length) parts.push(`${c.name}（${bits.join('，')}）`);
   }
-  const activeQuests = (view.quests || []).filter(q => q.status === 'active').slice(0, 2);
+
+  const questAllowedForMembers = q => {
+    if (!memberTokenSets.length) return true;
+    const questFullText = [q.name, q.description, q.cause, q.result].filter(Boolean).join('；');
+    const rawParts = (Array.isArray(q.participants) ? q.participants : []).map(p => String(p || '').trim()).filter(Boolean);
+    const isExplicitPublic = q.visibility === 'public' || q.public === true || rawParts.some(p => JOURNAL_PUBLIC_PARTICIPANT_RE.test(p));
+    const isExplicitPrivate = q.visibility === 'private' || q.isSecret === true;
+
+    if (rawParts.length > 0) {
+      if (isExplicitPublic && !isExplicitPrivate) {
+        return !audience || filterTextForAudience(questFullText, audience, peopleInfo).allowed;
+      }
+      const partNorms = new Set(rawParts.map(normName).filter(Boolean));
+      const allParticipating = memberTokenSets.every(m => m.tokens.size > 0 && [...m.tokens].some(tok => partNorms.has(tok)));
+      if (!allParticipating) return false;
+      if (!audience) return true;
+      // Members are explicitly listed as participants: pass participant context so legitimate shared
+      // covert quests (e.g. "暗中护送...") stay visible to their own participants while still blocking
+      // explicit exclusions like "瞒着林晚".
+      return filterTextForAudience(`${rawParts.join('、')}共同参与并知情：${questFullText}`, audience, peopleInfo).allowed;
+    }
+
+    if (audience) {
+      const textCheck = filterTextForAudience(questFullText, audience, peopleInfo);
+      if (!textCheck.allowed) return false;
+    }
+
+    // Empty `participants`: NEVER blindly infer public! Check explicit visibility, secrecy cues,
+    // character mentions, and legacy bound-scene linkage conservatively.
+    if (isExplicitPrivate) return false;
+    if (isExplicitPublic) return !JOURNAL_SECRET_QUEST_RE.test(questFullText);
+    if (JOURNAL_SECRET_QUEST_RE.test(questFullText)) return false;
+
+    const normText = normName(questFullText);
+    const textMentionsMember = m => m.tokens.size > 0 && [...m.tokens].some(tok => tok.length >= 2 && normText.includes(tok));
+    const allMembersMentioned = memberTokenSets.every(textMentionsMember);
+    if (allMembersMentioned) return true;
+
+    // Reject if quest text explicitly names other story characters not in this chat/group.
+    const otherKnownNames = knownPeople.filter(n => {
+      const nn = normName(n);
+      return nn.length >= 2 && !wanted.has(nn);
+    });
+    if (otherKnownNames.some(n => normText.includes(normName(n)))) return false;
+
+    // Unbound contacts (not present in story cast) never receive unattributed quests without explicit public scope.
+    if (memberTokenSets.some(m => !m.bound || m.tokens.size === 0)) return false;
+
+    // Explicit public world-level event wording without secrecy cues.
+    if (JOURNAL_PUBLIC_SCOPE_RE.test(questFullText)) return true;
+
+    // Legacy MVU / extracted scene-linked non-secret quest: allow only when EVERY member is linked
+    // to a place/location named in the quest (e.g. legacy "查清仓库异响" while member is at "旧仓库").
+    const places = Array.isArray(view.places) ? view.places : [];
+    const currentLoc = normName(view.world?.location || '');
+    const memberPlaces = m => {
+      const set = new Set();
+      for (const p of places) {
+        const pPeople = (Array.isArray(p.people) ? p.people : []).map(normName);
+        if (pPeople.some(pn => m.tokens.has(pn))) {
+          const pn = normName(p.name);
+          if (pn.length >= 2) set.add(pn);
+        }
+      }
+      const ch = (view.characters || []).find(c => m.tokens.has(normName(c.name)));
+      if (ch?.location) {
+        const ln = normName(ch.location);
+        if (ln.length >= 2) set.add(ln);
+      }
+      if (ch?.present && currentLoc.length >= 2) set.add(currentLoc);
+      return set;
+    };
+    const placeOverlap = (placeNorm, textNorm) => {
+      if (textNorm.includes(placeNorm)) return true;
+      // Match meaningful 2+ char suffix/stem of place name (e.g., "旧仓库" <-> "仓库")
+      if (placeNorm.length >= 3 && textNorm.includes(placeNorm.slice(1))) return true;
+      return false;
+    };
+    return memberTokenSets.every(m => {
+      if (textMentionsMember(m)) return true;
+      const pSet = memberPlaces(m);
+      return [...pSet].some(pNorm => placeOverlap(pNorm, normText));
+    });
+  };
+
+  const activeQuests = (view.quests || []).filter(q => q.status === 'active' && questAllowedForMembers(q)).slice(0, 2);
   if (activeQuests.length) parts.push(`进行中目标：${activeQuests.map(q => q.name).join('、')}`);
   if (!parts.length) return '';
   return `【当前手账状态 · 仅作背景参考】\n${parts.join('\n')}`;

@@ -59,6 +59,7 @@ export function settingsApp(ctx) {
    * 正文语音: every switch of how the story is voiced, in one sheet (0.9.31: 自动挑音色 came from the 角色 App and
    * 去掉旧配音标签 from 更多). 去掉旧配音标签 stays with the voice off, as old replies still carry their tags.
    */
+  const requireTagField = g => field('完成后才触发的标签', input('separateRequireTag', g?.separateRequireTag || '', 'text', 'maxlength="200" placeholder="例如：</content>、</status>"'), '留空不限制。流式输出中途截断时可填回复结尾才会出现的闭合标签或标记（多个用逗号隔开），检测到才自动调用单独配音、配图及随附音效/BGM；若只填 <content> 也会自动检测闭合标签 </content>。正文语音与正文出图共用此项，点楼层手动操作不受限制。');
   function voiceSheet() {
     const d = ctx.dialog('正文语音', '');
     sheetCombos(d);
@@ -69,6 +70,7 @@ export function settingsApp(ctx) {
       d.body.innerHTML = `<div class="group pad">${toggle('voiceEnabled', '正文语音', on, '关掉后，聊天请求里不再加入语音规则，模型只写普通对白；正文里已有的语音标签只显示中文译文，不显示声波；手机聊天里的联系人也只发文字。打开后恢复。')}
         ${on ? `${languageField('defaultLanguage', g.defaultLanguage, false, typedLanguages(s))}
           <div class="field"><span>配音方式${help('正文里顺手写：把配音规则加进正文请求，模型写故事时顺手把台词写成配音格式。只要一次请求，但规则较长，有时会影响正文，或者和破限、文风预设打架、漏写格式。\n\n回复后单独配音：正文模型只管写故事，不带任何配音规则；回复写完后，插件用同一个模型再单独请求一次，把正文里的台词配上音（声波稍等一会儿才出来）。格式更稳，不挤占正文，每条回复多一次请求。\n\n正文出图也选了「回复后单独配图」，或音乐/音效选了「随回复后单独请求一起出」的话，都会合并进同一次请求，不会多发。\n\n手动给楼层配音：选好要保留的回复后，在该楼层的小手机工具里点「整楼生成语音」。')}</span><div class="segmented voice-modes">${[['inline', '正文里顺手写'], ['separate', '回复后单独配音'], ['manual', '手动给楼层配音']].map(([k, l]) => `<button type="button" data-action="voice-mode" data-value="${k}" aria-pressed="${(g.voiceMode || 'inline') === k}">${l}</button>`).join('')}</div>${g.voiceMode === 'manual' ? '<small class="hint">选好回复后，点该楼层的小手机工具 → 整楼生成语音。刷回复时不会调用配音。</small>' : ''}${g.voiceMode === 'separate' && api.planLatestVoice ? `<div class="actions" style="margin:6px 0 0">${btn('voice-latest', icon('wave') + '给最新回复配音', 'text-button')}</div>` : ''}</div>
+          ${g.voiceMode === 'separate' ? requireTagField(g) : ''}
           ${toggle('manualVoiceBundleAudio', '手动配音时一并标注 BGM 与音效', g.manualVoiceBundleAudio === true, '打开后，点楼层小手机工具里的「给这层楼配音」或「整楼生成语音」（未配音楼层）时，只要背景音乐或正文音效处于开启状态且该楼尚未标过，就会把它们和台词配音合并进同一次请求里一起标出，不多调一次模型。')}
           ${toggle('pregenerate', '提前生成语音', g.pregenerate === true, g.voiceMode === 'manual' ? '手动模式可用楼层工具的「整楼生成语音」生成并缓存本楼语音。' : '打开后，每条新回复写完，插件就在后台按顺序把里面的台词都生成好、存进缓存，不会自己播放；点声波时直接就能听，不用再等。\n\n会多花语音额度：没去听的回复、重 roll 掉的那一版也会生成。要开着「存储空间」里的「保存语音缓存」。\n\n不开也没关系：点「整条播放」时，播这一句的同时就在做下一句，句子之间不用等。')}
           ${toggle('autoVoice', '自动挑音色', g.autoVoice === true, '大世界卡里角色多，可以打开这个：新角色第一次说话时，文字模型按 TA 在正文里的样子（角色卡、说过的话、剧情里的描写）挑一个音色填上，标「自动挑的」，不满意在角色 App 里换或重新挑。\n\n先从角色 App 的「音色收藏夹」里挑（标好男女、年龄的更容易挑中）；收藏夹里没有对得上的，再去引擎的音色库里搜（Fish 用公开音色库，MiniMax 用系统音色，ElevenLabs 用你账号里的音色）。挑一次会调用一两次文字模型。')}` : ''}</div>
@@ -80,10 +82,10 @@ export function settingsApp(ctx) {
     d.onClose(afterSheet);
     d.body.addEventListener('change', e => {
       const el = e.target, key = el.dataset.field;
-      if (!['voiceEnabled', 'defaultLanguage', 'manualVoiceBundleAudio', 'pregenerate', 'autoVoice', 'stripVoice', 'voiceExample'].includes(key)) return;
+      if (!['voiceEnabled', 'defaultLanguage', 'separateRequireTag', 'manualVoiceBundleAudio', 'pregenerate', 'autoVoice', 'stripVoice', 'voiceExample'].includes(key)) return;
       try {
-        // The language box keeps its list where it is: no repaint.
-        if (key === 'defaultLanguage') { api.updateGeneral({defaultLanguage: el.value}); return; }
+        // The text/language inputs keep focus & caret where they are: no repaint.
+        if (key === 'defaultLanguage' || key === 'separateRequireTag') { api.updateGeneral({[key]: el.value}); return; }
         api.updateGeneral({[key]: el.checked});
         if (key === 'autoVoice') ctx.notify(el.checked ? '新角色第一次说话时会自动挑音色' : '已关闭自动挑音色');
       } catch (error) { ctx.notify(error.message, {error: true}); }
@@ -104,9 +106,10 @@ export function settingsApp(ctx) {
     const paint = () => {
       if (!d.live) return;
       const saved = captureScroll(d.body);
-      const w = api.getState().draw, on = !!w.enabled, rules = w.presets.find(p => p.id === w.activePreset) || w.presets[0];
+      const st = api.getState(), w = st.draw, g = st.general, on = !!w.enabled, rules = w.presets.find(p => p.id === w.activePreset) || w.presets[0];
       d.body.innerHTML = `<div class="group pad">${toggle('drawEnabled', '正文出图', on, '开启后，按所选方式给正文配图。手动模式在点楼层工具后使用当前配图预设。用哪个引擎、什么画风在绘图 App 里选；免费档守卫在绘图 App 的「参数」里。')}
         ${on ? `<div class="field"><span>配图方式${help('单独配图：正文模型只管写故事；回复写完后，插件用同一个模型再单独请求一次，读这条回复、挑画面、写出图块，再把图插到对应的段落后面。出图规则不会挤占正文，张数和格式更稳，每条回复多一次请求。正文语音也选了「回复后单独配音」的话，配音和配图合成一次请求。\n\n正文里顺手写：把出图规则加进正文请求，模型写故事时顺手写出图块。只要一次请求，但规则较长，偶尔会影响正文或漏写。\n\n手动给楼层配图：选好要保留的回复后，点楼层的小手机工具 → 给这层楼配图，按当前规则挑画面并生成。')}</span><div class="segmented voice-modes">${[['inline', '正文里顺手写'], ['separate', '回复后单独配图'], ['manual', '手动给楼层配图']].map(([k, l]) => `<button type="button" data-action="draw-mode" data-value="${k}" aria-pressed="${w.mode === k}">${l}</button>`).join('')}</div>${w.mode === 'manual' ? '<small class="hint">选好回复后，点该楼层的小手机工具 → 给这层楼配图。生成或重刷回复时不会自动配图。</small>' : ''}${api.planLatestPictures ? `<div class="actions" style="margin:6px 0 0">${btn('draw-latest', icon('image') + '给最新回复配图', 'text-button')}</div>` : ''}</div>
+          ${w.mode === 'separate' ? requireTagField(g) : ''}
           ${w.mode !== 'manual' ? toggle('drawAuto', '新回复自动出图', w.auto, '正文写好后开始生成配图。可能扣点的图片按下方的授权设置处理。') : ''}
           ${w.engine === 'nai' ? toggle('storyNaiRef', '使用 NovelAI 角色参考图', w.storyNaiRef, `从角色 App 取出镜角色的参考图，每张配图最多带一张，额外 ${REFERENCE_ANLAS} Anlas（V3 模型不支持会自动跳过）。自动生成沿用当前连接的扣点授权，手动生成会先提示确认。`) : ''}
           ${w.mode !== 'manual' && w.auto && storyDrawSource(w) ? toggle('storyPaid', '允许自动扣点出图', w.storyPaidSource === storyDrawSource(w), '仅限当前绘图连接的正文配图，包括中转无法确认免费额度的图片。每张图都可能计费。') : ''}
@@ -114,13 +117,17 @@ export function settingsApp(ctx) {
         <div class="group pad">${toggle('selectionDraw', '划选文字生图', w.selectionDraw !== false, '在酒馆正文和书架的文字选择菜单中显示生图入口。')}
           ${toggle('drawCompatGallery', '美化兼容（插图放楼层底部）', !!w.compatGallery, '打开后，小手机不再往正文 HTML 里插入图片占位，而是把插图统一显示在每层楼的正文下方。搭配复杂前端美化预设或鸡尾酒等优化插件出现渲染异常时，打开此项即可兼容。')}
           ${toggle('drawFold', '正文图片默认收起', w.fold, '收起后正文里只留一个小缩略图，点开再看，手机上不占地方。每张图也可以单独收起或展开。')}
-          ${toggle('drawStrip', '发给模型时去掉旧出图块', w.strip, '出图块留在聊天记录里（图片靠它显示），但之后每次请求模型时会把它们去掉，省下上下文。正文出图关着时也照样去掉。')}</div>`;
+          ${toggle('drawStrip', '发给模型时去掉旧出图块', w.strip, '出图块留在聊天记录里（图片靠它显示），但之后每次请求模型时会把它们去掉，省下上下文。正文出图关着时只去掉小手机自己已画过的出图块，不碰其他生图插件的标签。')}</div>`;
       restoreScroll(d.body, saved);
     };
     paint();
     d.onClose(afterSheet);
     const KEYS = {storyNaiRef:'storyNaiRef', selectionDraw:'selectionDraw', drawCompatGallery: 'compatGallery', drawEnabled: 'enabled', drawAuto: 'auto', drawFold: 'fold', drawStrip: 'strip'};
     d.body.addEventListener('change', async e => {
+      if (e.target.dataset.field === 'separateRequireTag') {
+        try { api.updateGeneral({separateRequireTag: e.target.value}); } catch (error) { ctx.notify(error.message, {error: true}); }
+        return;
+      }
       if (e.target.dataset.field === 'storyPaid') {
         const source = storyDrawSource(api.getState().draw), box = e.target, enable = box.checked;
         box.disabled = true;

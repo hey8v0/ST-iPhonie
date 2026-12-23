@@ -1671,8 +1671,15 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     storyUndoFacts?(): Promise<Record<string, any>>;
     storyFactCardHistory?(id: string): Array<Record<string, any>>;
     storyImportLegacyFacts?(): Promise<Record<string, any>>;
-    storyVectorIndex?(options?: { rebuild?: boolean }): Promise<Record<string, any>>;
+    storyVectorIndex?(options?: { rebuild?: boolean; hierarchyOnly?: boolean }): Promise<Record<string, any>>;
     storyVectorSearch?(query?: string): Promise<{ query: string; hits: Array<Record<string, any>> }>;
+    storyLocalSearch?(query?: string): { query: string; hits: Array<Record<string, any>>; localDirectSearch: boolean };
+    storyGetCardDossier?(cardId: string): Record<string, any> | null;
+    storyToggleArchiveBookmark?(options?: Record<string, any>): Promise<Record<string, any>>;
+    storySetArchiveMotif?(options?: Record<string, any>): Promise<Record<string, any>>;
+    storyGetSummaryVeins?(summaryHash: string, options?: { maxFloor?: number; perspective?: string | { mode: string; character?: string } }): Record<string, any> | null;
+    storyRejectVeinLink?(linkId: string, options?: { reason?: string }): Promise<Record<string, any>> | Record<string, any>;
+    storyCorrectVeinLink?(linkId: string, patch: { type?: string; status?: 'confirmed' | 'tentative'; evidence?: string; reason?: string }): Promise<Record<string, any>> | Record<string, any>;
     storyInspectPrompt?(): Record<string, any>;
     /** Full-prompt Context X-Ray / Token Checkup (works even when Story memory is off). */
     inspectContextXray?(): Record<string, any>;

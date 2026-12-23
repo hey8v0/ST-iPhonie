@@ -22,6 +22,7 @@
    phone, and the page inside reads 跟随系统 from this element's scheme. */
 #sttts-panel iframe{border:0;width:100%;height:100%;display:block;color-scheme:light dark;background:transparent}
 @media(max-width:540px){#sttts-panel{width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border:0;border-radius:0}}
+@media(max-height:540px) and (orientation:landscape){#sttts-panel:not(.floating){width:100vw;max-width:100vw;height:100dvh;max-height:100dvh;border:0;border-radius:0}}
 
 /* ---------- Extension drawer ---------- */
 #sttts-extension-entry{width:100%;flex:0 0 auto;min-width:0;height:auto;min-height:0}

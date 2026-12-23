@@ -626,6 +626,7 @@ export function drawPromptPlan(settings, preset, only = null) {
     const i = e.injection || p.injection;
     return {
       key: 'sttts.entry.draw.' + String(index).padStart(4, '0'),
+      title: String(e.title || '').trim(),
       text: fill(e.text) + (index === entries.length - 1 ? '\n\n' + tail + primaryRoleRule(draw) : ''),
       position: {in_chat: 1, in_prompt: 0, before_prompt: 2}[i.position],
       depth: i.position === 'in_chat' ? Number(i.depth) : 0,
@@ -857,8 +858,23 @@ export function insertPlanned(message, reply, scope = {}) {
     out = out.slice(0, end) + '\n\n' + pictures.join('\n\n') + '\n' + out.slice(end);
   return {text: out, count: blocks.length};
 }
+/** Whether a stored sttts_pics map has at least one saved image URL for this picture hash. */
+export function hasSavedPicture(pictures, hash) {
+  const record = pictures?.[hash];
+  if (!record) return false;
+  if (Array.isArray(record.versions)) return record.versions.some(v => Boolean(v?.url));
+  return Boolean(record.url);
+}
 /** The reply without picture blocks, for prompts ('strip' setting) and for planning again. */
-export const withoutPictures = message => String(message).replace(IMG_BLOCK, m => /\bsrc\s*=/i.test(m) ? m : '').replace(/\n{3,}/g, '\n\n').trim();
+export function withoutPictures(message, {keep = null} = {}) {
+  const source = String(message);
+  if (typeof keep !== 'function') return source.replace(IMG_BLOCK, m => /\bsrc\s*=/i.test(m) ? m : '').replace(/\n{3,}/g, '\n\n').trim();
+  const tags = parsePictures(source).filter(keep);
+  if (!tags.length) return source;
+  let out = '', at = 0;
+  for (const tag of tags) { out += source.slice(at, tag.start); at = tag.end; }
+  return (out + source.slice(at)).replace(/\n{3,}/g, '\n\n').trim();
+}
 
 // ---------- <img> blocks in chat text ----------
 // Current form: the block above. Earlier forms, still read so old replies keep their pictures:
@@ -991,17 +1007,18 @@ export function parsePictures(message) {
   message = String(message);
   const tags = [];
   const pushPaired = (m, {decode = false} = {}) => {
+    const tagName = String(m.groups.tag || 'img').toLowerCase();
     const attrs = decode ? m.groups.attrs.replace(/&quot;/gi, '"').replace(/&#39;/g, "'").replace(/&amp;/gi, '&') : m.groups.attrs;
     if (/\bsrc\s*=/i.test(attrs)) return;
     const rawBody = decode ? m.groups.body.replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;/g, "'").replace(/&amp;/gi, '&') : m.groups.body;
     // Never swallow huge non-picture HTML blocks (e.g. accidental unclosed <img> spanning a full reply).
     if (rawBody.length > 6000) return;
     const spec = parseBlock(rawBody);
-    if (spec) { tags.push({start: m.index, end: m.index + m[0].length, prompt: spec.tags, who: spec.cast.map(c => c.name).join(','), spec, body: rawBody.trim()}); return; }
+    if (spec) { tags.push({start: m.index, end: m.index + m[0].length, tagName, prompt: spec.tags, who: spec.cast.map(c => c.name).join(','), spec, body: rawBody.trim()}); return; }
     // If body contains other HTML tags and is not a structured picture block, ignore it.
     if (/<[a-z/]/i.test(rawBody)) return;
     const [body, ...who] = rawBody.split(/[|｜]/);
-    tags.push({start: m.index, end: m.index + m[0].length, prompt: attribute(attrs, 'prompt') ?? body.trim(), who: attribute(attrs, 'characters') ?? who.join(',')});
+    tags.push({start: m.index, end: m.index + m[0].length, tagName, prompt: attribute(attrs, 'prompt') ?? body.trim(), who: attribute(attrs, 'characters') ?? who.join(',')});
   };
   for (const m of message.matchAll(FENCED_PAIRED)) pushPaired(m);
   for (const m of message.matchAll(PAIRED)) {
@@ -1014,14 +1031,15 @@ export function parsePictures(message) {
   }
   for (const m of message.matchAll(SINGLE)) {
     if (tags.some(t => t.start <= m.index && m.index < t.end) || /\bsrc\s*=/i.test(m[1])) continue;
-    tags.push({start: m.index, end: m.index + m[0].length, prompt: attribute(m[1], 'prompt'), who: attribute(m[1], 'characters') || ''});
+    const tagName = /^<i-img\b/i.test(m[0]) ? 'i-img' : 'img';
+    tags.push({start: m.index, end: m.index + m[0].length, tagName, prompt: attribute(m[1], 'prompt'), who: attribute(m[1], 'characters') || ''});
   }
   const found = [];
   for (const tag of tags.sort((a, b) => a.start - b.start)) {
     if (!tag.prompt && !tag.spec?.cast.length) continue;
     const characters = tag.who.split(/[,，、]/).map(x => x.trim()).filter(Boolean), index = found.length;
     const hash = tag.spec ? hashText(index + '|' + tag.body) : hashText(index + '|' + tag.prompt + '|' + characters.join(','));
-    found.push({index, start: tag.start, end: tag.end, prompt: (tag.prompt || '').slice(0, 4000), characters, hash, spec: tag.spec || null, ...(tag.spec ? {body: tag.body} : {})});
+    found.push({index, start: tag.start, end: tag.end, tagName: tag.tagName || 'img', prompt: (tag.prompt || '').slice(0, 4000), characters, hash, spec: tag.spec || null, ...(tag.spec ? {body: tag.body} : {})});
   }
   return found;
 }
@@ -1103,9 +1121,10 @@ function picturePlaceholderHtml(tag, marker, {passive = false, pictures = {}} = 
 }
 
 /** Replaces picture blocks with invisible PUA marks before regex beautifiers run; returns `{text, tags}`. */
-export function markPictures(message) {
+export function markPictures(message, {keep = null} = {}) {
   const source = String(message ?? '');
-  const tags = parsePictures(source);
+  const all = parsePictures(source);
+  const tags = typeof keep === 'function' ? all.filter(keep) : all;
   if (!tags.length) return {text: source, tags: []};
   let out = '', at = 0;
   for (const tag of tags) {
@@ -1148,8 +1167,9 @@ export function pictureMarks(html, tags = [], marker = '', {passive = false, pic
 }
 
 /** Replaces picture blocks with placeholders that the host fills in after rendering. */
-export function renderPictures(message, marker, {passive = false, pictures = {}} = {}) {
-  const tags = parsePictures(message);
+export function renderPictures(message, marker, {passive = false, pictures = {}, keep = null} = {}) {
+  const all = parsePictures(message);
+  const tags = typeof keep === 'function' ? all.filter(keep) : all;
   if (!tags.length) return message;
   let out = '', at = 0;
   for (const tag of tags) {

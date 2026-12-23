@@ -79,9 +79,14 @@ export function openContextXrayDialog(ctx, { initialData = null } = {}) {
   }
 
   function renderHero() {
+    const isItemizedOnly = raw.captureSource === 'itemized' || initialData?.observationLayer === 'itemized_history_fallback';
+    const obsLayer = initialData?.observationLayer || (raw.hasCapture ? (isItemizedOnly ? 'itemized_history_fallback' : 'L5_st_prompt_capture') : 'L3_plugin_slot_preview');
+    const obsLabel = raw.hasCapture
+      ? (isItemizedOnly ? '酒馆历史简录（未抓实发全包）' : '已捕获完整发包')
+      : (obsLayer.startsWith('L3') || obsLayer.includes('local') ? '仅插件槽位预览（非酒馆最终总包）' : '等待捕获新一轮发送');
     const subParts = [
       raw.model ? `模型：${raw.model}` : '',
-      raw.hasCapture ? `${raw.messageCount} 段提示词` : '等待捕获新一轮发送',
+      raw.hasCapture ? `${isItemizedOnly ? '历史简录 ' : ''}${raw.messageCount} 段提示词` : obsLabel,
       raw.sentHistoryFloors ? `含 ${raw.sentHistoryFloors} 层正文` : '',
       raw.capturedAt ? `捕获于 ${fmtClock(raw.capturedAt)}` : '',
     ].filter(Boolean);
@@ -156,7 +161,7 @@ export function openContextXrayDialog(ctx, { initialData = null } = {}) {
       sections.push(`<div class="xray-list">${plugins.map((item, idx) => `<details class="xray-row">
         <summary>
           <div class="xray-row-head">
-            <strong>${esc(item.label)}</strong>
+            <strong title="${esc(item.label)}">${esc(item.label)}</strong>
             <span class="xray-row-meta">
               <span class="xray-badge${item.group === 'story' ? ' accent' : ''}">${item.group === 'story' ? '剧情记忆' : '小手机功能'}</span>
               ${raw.hasCapture ? `<span>${item.inPrompt ? '已确认进入本轮' : '预计下轮带入'}</span>` : ''}

@@ -375,7 +375,7 @@ export function createJournalHost({
     return { scoped, ownRoleNames, activeKeys };
   }
 
-  async function snapshot() {
+  async function snapshot({ includeStory = true } = {}) {
     const c = ctxOf(), key = chatKey(c);
     const capturedOwnership = captureChatOwnership(c);
     const chat = Array.isArray(c?.chat) ? c.chat : [];
@@ -385,15 +385,17 @@ export function createJournalHost({
       : (backend?.rolesHere?.() || backend?.seen?.routes || settings?.()?.routes || []);
     const { scoped: roles, ownRoleNames, activeKeys } = scopeRolesForCard(rawRoles, c);
     let storyFacts = [];
-    try {
-      const host = storyHost?.();
-      if (typeof host?.getFactCards === 'function') {
-        storyFacts = host.getFactCards();
-      } else {
-        const st = host?.snapshot?.();
-        if (st?.activated && Array.isArray(st.facts?.cards)) storyFacts = st.facts.cards;
-      }
-    } catch { /* Story App optional */ }
+    if (includeStory) {
+      try {
+        const host = storyHost?.();
+        if (typeof host?.getFactCards === 'function') {
+          storyFacts = host.getFactCards();
+        } else {
+          const st = host?.snapshot?.();
+          if (st?.activated && Array.isArray(st.facts?.cards)) storyFacts = st.facts.cards;
+        }
+      } catch { /* Story App optional */ }
+    }
 
     const knownNames = [
       cardName(),
@@ -509,7 +511,9 @@ export function createJournalHost({
     }
 
     let storySummaries = [];
-    try { storySummaries = storyHost?.()?.getChronicleSummaries?.() || []; } catch { /* optional */ }
+    if (includeStory) {
+      try { storySummaries = storyHost?.()?.getChronicleSummaries?.() || []; } catch { /* optional */ }
+    }
     const chronicleByDate = buildChronicleByDate({
       chat: liveChat,
       storySummaries,
@@ -562,11 +566,14 @@ export function createJournalHost({
     return chatSyncPref;
   }
 
-  async function chatContextFor(memberNames = []) {
+  async function chatContextFor(memberNames = [], options = {}) {
     if (!chatSyncPref || disposed) return '';
     try {
-      const view = await snapshot();
-      return chatSyncPref && !disposed ? journalChatContext(view, memberNames) : '';
+      const includeStory = options?.includeStory !== false;
+      const view = await snapshot({ includeStory });
+      let peopleInfo = null;
+      try { peopleInfo = storyHost?.()?.getAudiencePeopleInfo?.() || null; } catch { peopleInfo = null; }
+      return chatSyncPref && !disposed ? journalChatContext(view, memberNames, { ...(peopleInfo || {}), ...(options || {}) }) : '';
     } catch { return ''; }
   }
 

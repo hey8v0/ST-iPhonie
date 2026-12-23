@@ -39,14 +39,35 @@ export function decodeEmbedding(value) {
     } catch { return []; }
 }
 
+const hydratedRecordArrays = new WeakMap();
+
 export function hydrateVectorRecords(vectorMemory) {
-    for (const record of vectorMemory?.records || []) {
+    const records = vectorMemory?.records;
+    if (!Array.isArray(records) || !records.length) return;
+    const cached = hydratedRecordArrays.get(records);
+    if (cached && cached.len === records.length && cached.first === records[0] && cached.last === records[records.length - 1]) {
+        return;
+    }
+    const startIdx = (cached && records.length > cached.len && cached.first === records[0] && cached.last === records[cached.len - 1])
+        ? cached.len
+        : 0;
+    let allReady = true;
+    for (let i = startIdx; i < records.length; i++) {
+        const record = records[i];
+        if (record?.embeddingFormat === 'lexical-v1') {
+            if ('embedding' in record) delete record.embedding;
+            continue;
+        }
         if (typeof record.embedding !== 'string') continue;
         record.embedding = decodeEmbedding(record.embedding);
         if (!record.embedding.length) {
             vectorMemory.dirty = true;
             vectorMemory.lastIndexedSignature = '';
+            allReady = false;
         }
+    }
+    if (allReady) {
+        hydratedRecordArrays.set(records, { len: records.length, first: records[0], last: records[records.length - 1] });
     }
 }
 
@@ -59,11 +80,18 @@ function hashText(text) {
 }
 export function vectorRecordsSignature(records = []) {
     // Order-free, so records read back from several files still match the chat's pointer.
-    return hashText((records || []).map(record => (
-        record?.isFactMilestone
-            ? `${record.id}:${record.hash || ''}:${record.embedding?.length || 0}:${record.messageId ?? ''}:${record.cardRetired ? 1 : 0}:${record.immutable ? 1 : 0}:${record.verified ? 1 : 0}:${record.confidence || ''}`
-            : `${record.id}:${record.hash || ''}:${record.embedding?.length || 0}`
-    )).sort().join('|'));
+    return hashText((records || []).map(record => {
+        const embTag = record?.embeddingFormat === 'lexical-v1' ? 'lex' : (record?.embedding?.length || 0);
+        return record?.isFactMilestone
+            ? `${record.id}:${record.hash || ''}:${embTag}:${record.messageId ?? ''}:${record.cardRetired ? 1 : 0}:${record.immutable ? 1 : 0}:${record.verified ? 1 : 0}:${record.confidence || ''}`
+            : `${record.id}:${record.hash || ''}:${embTag}`;
+    }).sort().join('|'));
+}
+
+function stripTransientHitFields(hit) {
+    if (!hit || typeof hit !== 'object' || !('sceneFallbackVariants' in hit)) return hit;
+    const { sceneFallbackVariants: _drop, ...rest } = hit;
+    return rest;
 }
 
 export function serializeVectorMemory(vectorMemory) {
@@ -72,13 +100,22 @@ export function serializeVectorMemory(vectorMemory) {
     const currentSignature = records.length ? vectorRecordsSignature(records) : '';
     const hasRemoteMatch = Boolean(vectorMemory?.sidecar?.signature && (!records.length || vectorMemory.sidecar.signature === currentSignature));
     const hasLocalMatch = Boolean(vectorMemory?.localSidecar?.signature && (!records.length || vectorMemory.localSidecar.signature === currentSignature));
+    const serializedLastHits = Array.isArray(vectorMemory?.lastHits)
+        ? vectorMemory.lastHits.map(stripTransientHitFields)
+        : vectorMemory?.lastHits;
     if (hasRemoteMatch || hasLocalMatch) {
-        return { ...vectorMemory, embeddingCache: {}, records: [] };
+        return { ...vectorMemory, lastHits: serializedLastHits, embeddingCache: {}, records: [] };
     }
-    return { ...vectorMemory, embeddingCache: {},
-        records: records.map(record => ({
-            ...record, embedding: typeof record.embedding === 'string' ? record.embedding : encodeEmbedding(record.embedding),
-        })),
+    return { ...vectorMemory, lastHits: serializedLastHits, embeddingCache: {},
+        records: records.map(record => {
+            if (record?.embeddingFormat === 'lexical-v1') {
+                const { embedding: _drop, ...rest } = record;
+                return rest;
+            }
+            return {
+                ...record, embedding: typeof record.embedding === 'string' ? record.embedding : encodeEmbedding(record.embedding),
+            };
+        }),
     };
 }
 
@@ -96,28 +133,64 @@ export function slimVectorMemoryForSave(vectorMemory = null, defaults = fallback
     const textLimit = Math.max(240, Number(vectorMemory.maxStoredTextChars || defaults.maxStoredTextChars));
     vectorMemory.embeddingCache = {};
     vectorMemory.records = Array.isArray(vectorMemory.records)
-        ? vectorMemory.records.map(record => ({
-            ...record,
-            // Summaries are injected from the stored text, so they are kept whole; bodies are re-read from the chat.
-            text: record.kind === 'summary' ? record.text : getClippedVectorText(record.text, textLimit),
-            matchedText: getClippedVectorText(record.matchedText, Math.min(textLimit, 480)),
-            embedding: record.embeddingFormat === 'native-v1' ? record.embedding : compactEmbedding(record.embedding, dimensions),
-        }))
+        ? vectorMemory.records.map(record => {
+            const base = {
+                ...record,
+                // Summaries are injected from the stored text, so they are kept whole; bodies are re-read from the chat.
+                text: record.kind === 'summary' ? record.text : getClippedVectorText(record.text, textLimit),
+                matchedText: getClippedVectorText(record.matchedText, Math.min(textLimit, 480)),
+            };
+            if (record.embeddingFormat === 'lexical-v1') {
+                delete base.embedding;
+                return base;
+            }
+            base.embedding = record.embeddingFormat === 'native-v1' ? record.embedding : compactEmbedding(record.embedding, dimensions);
+            return base;
+        })
         : [];
+    const baseHitLimit = Math.max(textLimit, Number(vectorMemory.perMessageMaxChars || defaults.perMessageMaxChars));
+    const hitTextLimit = hit => (hit?.isSceneReadback && Array.isArray(hit.sourceFloors) && hit.sourceFloors.length > 1
+        ? Math.max(baseHitLimit, Math.min(6400, baseHitLimit * hit.sourceFloors.length))
+        : baseHitLimit);
     vectorMemory.lastHits = Array.isArray(vectorMemory.lastHits)
         ? vectorMemory.lastHits.map(hit => ({
             ...hit,
-            text: getClippedVectorText(hit.text, Math.max(textLimit, Number(vectorMemory.perMessageMaxChars || defaults.perMessageMaxChars))),
+            text: getClippedVectorText(hit.text, hitTextLimit(hit)),
             matchedText: getClippedVectorText(hit.matchedText, Math.min(textLimit, 480)),
         }))
         : [];
+    const slimHierDiag = d => (d && typeof d === 'object' ? {
+        ...d,
+        matchedChapters: Array.isArray(d.matchedChapters) ? d.matchedChapters.slice(0, 5) : [],
+        matchedScenes: Array.isArray(d.matchedScenes) ? d.matchedScenes.slice(0, 8) : [],
+        candidateFloors: Array.isArray(d.candidateFloors)
+            ? d.candidateFloors.slice(0, 8).map(c => ({
+                messageId: c.messageId,
+                memoryHash: c.memoryHash || '',
+                score: c.score,
+                grounded: Boolean(c.grounded),
+            }))
+            : [],
+    } : d);
+    const slimTemporalDiag = d => (d && typeof d === 'object' ? {
+        ...d,
+        resolvedStates: Array.isArray(d.resolvedStates) ? d.resolvedStates.slice(0, 6) : [],
+    } : d);
+    if (vectorMemory.lastHierarchyDiagnostics && typeof vectorMemory.lastHierarchyDiagnostics === 'object') {
+        vectorMemory.lastHierarchyDiagnostics = slimHierDiag(vectorMemory.lastHierarchyDiagnostics);
+    }
+    if (vectorMemory.lastTemporalDiagnostics && typeof vectorMemory.lastTemporalDiagnostics === 'object') {
+        vectorMemory.lastTemporalDiagnostics = slimTemporalDiag(vectorMemory.lastTemporalDiagnostics);
+    }
     if (vectorMemory.lastDisplayRecall && typeof vectorMemory.lastDisplayRecall === 'object') {
         vectorMemory.lastDisplayRecall = {
             ...vectorMemory.lastDisplayRecall,
+            ...(vectorMemory.lastDisplayRecall.hierarchyDiagnostics ? { hierarchyDiagnostics: slimHierDiag(vectorMemory.lastDisplayRecall.hierarchyDiagnostics) } : {}),
+            ...(vectorMemory.lastDisplayRecall.temporalDiagnostics ? { temporalDiagnostics: slimTemporalDiag(vectorMemory.lastDisplayRecall.temporalDiagnostics) } : {}),
             hits: Array.isArray(vectorMemory.lastDisplayRecall.hits)
                 ? vectorMemory.lastDisplayRecall.hits.map(hit => ({
                     ...hit,
-                    text: getClippedVectorText(hit.text, Math.max(textLimit, Number(vectorMemory.perMessageMaxChars || defaults.perMessageMaxChars))),
+                    text: getClippedVectorText(hit.text, hitTextLimit(hit)),
                     matchedText: getClippedVectorText(hit.matchedText, Math.min(textLimit, 480)),
                 }))
                 : [],

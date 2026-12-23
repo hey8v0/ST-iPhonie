@@ -6,6 +6,7 @@
  */
 import { parseList, stripConfiguredTags, POST_REPLY_TAGS, stripPostReplyTags } from '../shared/text.js';
 import { cardCausalFloors, clip, effectiveFieldConfidence, effectiveFieldValue, factFields, findCard, hearsayMarker, isOpenThread, isTimelineItemActive, latestFloor } from './model.js';
+export { verifyFieldEvidenceContent, EVIDENCE_VERIFICATION_LEVELS } from './evidence-verify.js';
 
 const builtInStripTags = ['bakemono', 'summaryDraft', 'thinking', 'think', 'reasoning', 'rpEvents', 'tableThink', 'tableEdit', 'script', 'style', ...POST_REPLY_TAGS];
 
@@ -140,6 +141,86 @@ export function selectEvidenceSnippets(facts, chat = [], { excludeTags = [], max
             reason: cand.reasons.slice(0, 2).join('；'),
             text: excerpt,
         });
+    }
+    return out.sort((a, b) => a.floor - b.floor);
+}
+
+const HIGH_IMPACT_OWNERSHIP_RE = /(?:交给|交予|递给|托付|暂借|借给|借出|归还|还给|送修|修理|取回|收回|拿走|保管|持有|藏在|暗箱|查出|调查)/;
+const HIGH_IMPACT_EPISTEMIC_RE = /(?:不可告知|不得告知|瞒着|隐瞒|保密|告知|告诉|透露|坦白|说漏嘴|骗|谎称|惊喜|策划|传闻|谣传|误以为|不知|隐情|秘密)/;
+const HIGH_IMPACT_REL_THREAD_RE = /(?:分手|绝交|相恋|暗恋|告白|订婚|约定|承诺|取消|作废|违约|毁约|单方面)/;
+
+/**
+ * Selects a small, strictly budget-bounded set of raw-prose floor excerpts for an already-scheduled
+ * normal fact consolidation batch (`facts-controller.js:enqueueBatch`).
+ * Only picks floors whose summary touches high-impact state (ownership/custody, epistemic boundary,
+ * relationship/promise changes) or is very terse, adding 0 extra API calls and never duplicating
+ * prose across mundane floors.
+ */
+export function selectBatchEvidenceExcerpts(takenEntries = [], chat = [], {
+    excludeTags = [],
+    maxFloors = 3,
+    perFloorChars = 240,
+    maxTotalChars = 720,
+    minFloorChars = 16,
+} = {}) {
+    if (!Array.isArray(takenEntries) || !takenEntries.length || !Array.isArray(chat) || !chat.length) return [];
+    const cap = Math.max(0, Math.floor(Number(maxTotalChars) || 0));
+    if (cap < 60) return [];
+    const ranked = [];
+    const seenFloors = new Set();
+
+    for (const entry of takenEntries) {
+        if (!entry?.item || entry.item.externalImport || entry.item.carriedOver) continue;
+        const plain = String(entry.plain || entry.item.content || '').trim();
+        const floors = Array.isArray(entry.floors) ? entry.floors.filter(f => Number.isInteger(f) && f >= 0 && f < chat.length) : [];
+        if (!floors.length) continue;
+        const primaryFloor = floors[floors.length - 1];
+        if (seenFloors.has(primaryFloor)) continue;
+        seenFloors.add(primaryFloor);
+
+        let score = 0;
+        const reasons = [];
+        if (HIGH_IMPACT_OWNERSHIP_RE.test(plain)) { score += 50; reasons.push('归属/保管变动'); }
+        if (HIGH_IMPACT_EPISTEMIC_RE.test(plain)) { score += 45; reasons.push('知情/传闻边界'); }
+        if (HIGH_IMPACT_REL_THREAD_RE.test(plain)) { score += 40; reasons.push('关系/约定变化'); }
+        if (plain.length < 95) { score += 20; reasons.push('摘要较简略'); }
+        if (score <= 0) continue;
+
+        const msg = chat[primaryFloor];
+        if (!msg?.mes) continue;
+        const cleaned = cleanFloorEvidenceText(msg.mes, excludeTags);
+        if (cleaned.length < minFloorChars) continue;
+        // Skip if the summary already contains virtually the full prose verbatim.
+        if (plain.length >= cleaned.length && plain.includes(cleaned.slice(0, Math.min(40, cleaned.length)))) continue;
+
+        const terms = (plain.match(/[\u4e00-\u9fff]{2,8}|[A-Za-z][A-Za-z0-9_-]{2,}/g) || []).slice(0, 8);
+        const excerpt = excerptAroundTerms(cleaned, terms, perFloorChars);
+        if (!excerpt) continue;
+        ranked.push({
+            floor: primaryFloor,
+            role: msg.is_user ? '用户' : '正文',
+            reason: reasons.slice(0, 2).join('、'),
+            text: excerpt,
+            score,
+        });
+    }
+
+    ranked.sort((a, b) => b.score - a.score || a.floor - b.floor);
+    const out = [];
+    let used = 0;
+    for (const item of ranked) {
+        if (out.length >= maxFloors) break;
+        const lineLen = item.text.length + 28;
+        if (out.length > 0 && used + lineLen > cap) continue;
+        if (used + lineLen > cap) {
+            const avail = cap - 28;
+            if (avail < 48) break;
+            out.push({ floor: item.floor, role: item.role, reason: item.reason, text: clip(item.text, avail) });
+            used += avail + 28;
+            break;
+        }
+        out.push({ floor: item.floor, role: item.role, reason: item.reason, text: item.text });
+        used += lineLen;
     }
     return out.sort((a, b) => a.floor - b.floor);
 }

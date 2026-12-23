@@ -55,8 +55,8 @@ export function callTranscript(lines, user, {timeMode = 'off', storyTime = ''} =
  * picked up), 'reply' (the user said something), 'voicemail' (the user did not answer; the contact leaves a message).
  * contact: {name, persona, card, voice, language}; voiceRules: how this contact's lines are read (engine tags).
  */
-export function buildCallRequest({prompts = {}, preset, mode, contact, lines = [], history = [], story = [], recentAfterChat = [], exact = [], journal = '', user = '我', userPersona = '', voiceFormat, voiceRules = '', reason = '', lore = '', memory = '', earlier = '', time = Date.now(), timeMode = null, storyTime = ''}) {
-  if (exact.length) { story = []; earlier = ''; }
+export function buildCallRequest({prompts = {}, preset, mode, contact, lines = [], history = [], story = [], recentAfterChat = [], exact = [], exactActive = false, journal = '', user = '我', userPersona = '', voiceFormat, voiceRules = '', reason = '', lore = '', memory = '', earlier = '', time = Date.now(), timeMode = null, storyTime = ''}) {
+  if (exactActive || exact.length) { story = []; earlier = ''; }
   const effectiveTimeMode = TIME_SYNC_MODES.includes(timeMode) ? timeMode : (promptOn(prompts, 'now') ? 'real' : 'off');
   const name = contact.name, voiced = !!contact.voice && !!voiceFormat;
   const spoken = languageName(contact.language || 'zh');

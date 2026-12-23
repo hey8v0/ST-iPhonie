@@ -543,7 +543,7 @@ export function journalApp(ctx) {
     const stageCard = `<section class="jn-rpg-stage jn-bond-card${showSprite ? ' has-sprite' : ''}">${spark()}
       <div class="jn-rpg-left${showSprite ? ' jn-portrait' : ''}">
         ${STAGE_ORBIT_SVG}
-        <button type="button" class="jn-char-draw-tag" data-action="draw-char" data-name="${esc(c.name)}" aria-label="一键画 ${esc(c.name)} 立绘">${icon('paint')}<span>${showSprite ? '换立绘' : '画立绘'}</span></button>
+        ${isSubpage ? `<button type="button" class="jn-char-draw-tag" data-action="draw-char" data-name="${esc(c.name)}" aria-label="一键画 ${esc(c.name)} 立绘">${icon('paint')}<span>${showSprite ? '换立绘' : '画立绘'}</span></button>` : ''}
         ${showSprite
           ? `<button type="button" class="jn-standing-btn" data-action="preview-sprite" data-url="${esc(effectiveSprite)}" data-name="${esc(c.name)}" aria-label="放大查看 ${esc(c.name)} 立绘"><img src="${esc(effectiveSprite)}" alt="${esc(c.name)} 立绘" draggable="false"></button>`
           : `<div class="jn-standee-avatar">${avatar(c.name, c.engine || 'none', 72)}</div>`}

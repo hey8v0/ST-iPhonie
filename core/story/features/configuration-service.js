@@ -2,6 +2,123 @@ import { applySummarySourceChoice, summarySourceChoice, workflowForSummarySource
 
 import { normalizeFactSettings } from '../facts/model.js';
 import { defaultFactsPrompt } from '../facts/prompt.js';
+import { normalizeInjectionDepth } from '../shared/injection-template.js';
+
+const CONFIG_SECRET_KEY_RE = /^(?:api[_-]?key|apikey|secret|secret[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|id[_-]?token|bearer(?:[_-]?token)?|token|password|passwd|client[_-]?secret|private[_-]?key|authorization|proxy[-_]?authorization|x[-_]?api[-_]?key|x[-_]?auth[-_]?token|cookie|set[-_]?cookie|csrf(?:[-_]?token)?|custom_include_headers|credentials?)$/i;
+const CONFIG_HEADERS_KEY_RE = /^(?:headers|extraHeaders|authHeaders|customHeaders|defaultHeaders)$/i;
+const CONFIG_QUERY_SECRET_RE = /^(?:key|api[_-]?key|apikey|token|access[_-]?token|auth[_-]?token|secret|secret[_-]?key|password|passwd|auth)$/i;
+const CONFIG_INLINE_SECRET_RE = /\b(?:Bearer|Basic)\s+[^\s"',}]+|\bsk-[a-zA-Z0-9_-]{8,}\b/gi;
+const URL_WITH_SCHEME_RE = /^(?:https?|wss?):\/\//i;
+
+function sanitizeUrlSecrets(raw) {
+    const str = String(raw ?? '');
+    if (!URL_WITH_SCHEME_RE.test(str)) return str;
+    try {
+        const parsed = new URL(str);
+        let changed = false;
+        if (parsed.username || parsed.password) {
+            parsed.username = '';
+            parsed.password = '';
+            changed = true;
+        }
+        const toDelete = [];
+        for (const [k] of parsed.searchParams.entries()) {
+            if (CONFIG_QUERY_SECRET_RE.test(k) || CONFIG_SECRET_KEY_RE.test(k)) {
+                toDelete.push(k);
+            }
+        }
+        if (toDelete.length) {
+            for (const k of toDelete) parsed.searchParams.delete(k);
+            changed = true;
+        }
+        return changed ? parsed.toString() : str;
+    } catch {
+        return str
+            .replace(/^((?:https?|wss?):\/\/)([^/@\s]+)@/i, '$1')
+            .replace(/([?&])([^=&#\s]+)=([^&#\s]*)/g, (all, sep, name) => (
+                (CONFIG_QUERY_SECRET_RE.test(name) || CONFIG_SECRET_KEY_RE.test(name)) ? '' : all
+            ));
+    }
+}
+
+export function stripStoryConfigSecrets(input, seen = new WeakSet(), depth = 0) {
+    if (depth > 16 || input === null || input === undefined) return input;
+    if (typeof input === 'string') {
+        if (URL_WITH_SCHEME_RE.test(input)) return sanitizeUrlSecrets(input);
+        return input.replace(CONFIG_INLINE_SECRET_RE, '[REDACTED]');
+    }
+    if (typeof input !== 'object') return input;
+    if (seen.has(input)) return undefined;
+    seen.add(input);
+    if (Array.isArray(input)) {
+        return input.map(item => stripStoryConfigSecrets(item, seen, depth + 1));
+    }
+    const out = {};
+    for (const [key, val] of Object.entries(input)) {
+        if (CONFIG_SECRET_KEY_RE.test(key)) continue;
+        if (CONFIG_HEADERS_KEY_RE.test(key)) {
+            if (val && typeof val === 'object' && !Array.isArray(val)) {
+                const safeHeaders = {};
+                for (const [hk, hv] of Object.entries(val)) {
+                    if (CONFIG_SECRET_KEY_RE.test(hk)) continue;
+                    if (typeof hv === 'string' && CONFIG_INLINE_SECRET_RE.test(hv)) {
+                        CONFIG_INLINE_SECRET_RE.lastIndex = 0;
+                        continue;
+                    }
+                    CONFIG_INLINE_SECRET_RE.lastIndex = 0;
+                    safeHeaders[hk] = stripStoryConfigSecrets(hv, seen, depth + 1);
+                }
+                out[key] = safeHeaders;
+            }
+            continue;
+        }
+        out[key] = stripStoryConfigSecrets(val, seen, depth + 1);
+    }
+    return out;
+}
+
+export function collectStoryConfigSecrets(input, out = new Set(), seen = new WeakSet(), depth = 0) {
+    if (depth > 12 || !input || typeof input !== 'object') return [...out];
+    if (seen.has(input)) return [...out];
+    seen.add(input);
+    if (Array.isArray(input)) {
+        for (const item of input) collectStoryConfigSecrets(item, out, seen, depth + 1);
+        return [...out];
+    }
+    for (const [key, val] of Object.entries(input)) {
+        if (CONFIG_SECRET_KEY_RE.test(key)) {
+            if (typeof val === 'string') {
+                const trimmed = val.trim();
+                if (trimmed.length >= 4) {
+                    out.add(trimmed);
+                    const bearer = /^(?:Bearer|Basic)\s+(\S+)$/i.exec(trimmed);
+                    if (bearer?.[1] && bearer[1].length >= 4) out.add(bearer[1]);
+                }
+            }
+            continue;
+        }
+        if (CONFIG_HEADERS_KEY_RE.test(key) && val && typeof val === 'object') {
+            collectStoryConfigSecrets(val, out, seen, depth + 1);
+            continue;
+        }
+        if (typeof val === 'string' && URL_WITH_SCHEME_RE.test(val)) {
+            try {
+                const parsed = new URL(val);
+                if (parsed.password && parsed.password.length >= 4) out.add(parsed.password);
+                for (const [qk, qv] of parsed.searchParams.entries()) {
+                    if ((CONFIG_QUERY_SECRET_RE.test(qk) || CONFIG_SECRET_KEY_RE.test(qk)) && qv.length >= 4) {
+                        out.add(qv);
+                    }
+                }
+            } catch { /* ignore invalid URL */ }
+            continue;
+        }
+        if (val && typeof val === 'object') {
+            collectStoryConfigSecrets(val, out, seen, depth + 1);
+        }
+    }
+    return [...out];
+}
 
 export function createConfigurationService({
     query,
@@ -238,9 +355,9 @@ export function createConfigurationService({
             injection: {
                 enabled: !!state.injection.enabled,
                 memoryBudgetChars: Math.max(0, Math.round(Number(state.injection.memoryBudgetChars ?? 0) || 0)),
-                stageOnDemand: !!state.injection.stageOnDemand,
+                ...(options.includePerChatInjection === false ? {} : { stageOnDemand: !!state.injection.stageOnDemand }),
                 recentStages: Math.min(50, Math.max(1, Math.round(Number(state.injection.recentStages)) || 3)),
-                depth: Math.max(0, Number(state.injection.depth ?? defaultState.injection.depth)),
+                depth: normalizeInjectionDepth(state.injection.depth, defaultState.injection.depth),
                 role: Number(state.injection.role ?? extensionPromptRoles.SYSTEM),
                 template: String(state.injection.template || defaultInjectionTemplate),
             },
@@ -288,6 +405,7 @@ export function createConfigurationService({
             {
                 id: sharedGlobalConfigId,
                 createdAt: currentShared?.createdAt,
+                includePerChatInjection: false,
             },
         );
         const config = setActiveGlobalConfig(payload);

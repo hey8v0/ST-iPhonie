@@ -3,10 +3,11 @@ import { adaptFactOutput } from '../facts/parser.js';
 import { summarizeFactsChanges } from '../facts/diff.js';
 import { buildLegacyImport, importCards } from '../facts/migration.js';
 import { buildDeepFactsPrompt, buildFactsPrompt, effectiveFactsPrompt } from '../facts/prompt.js';
-import { cleanFloorEvidenceText, selectEvidenceSnippets } from '../facts/evidence.js';
+import { cleanFloorEvidenceText, selectBatchEvidenceExcerpts, selectEvidenceSnippets } from '../facts/evidence.js';
 import { findPotentialDuplicateCards } from '../vector/ppr-graph.js';
 import { storyTimeContext as defaultStoryTimeContext } from '../memory/story-state.js';
 import { getHash } from '../shared/text.js';
+import { applyValidatedSummaryEnrichment, buildSummaryEnrichmentRequest, parseAndValidateSummaryEnrichment } from '../veins/llm-enrichment.js';
 
 // 整理事实 runs on its own cadence, not the chapter's: once `everySummaries` new 剧情摘要 have gathered, or after
 // the chat has been idle for `idleMinutes` with anything pending. Each run reads a batch of summaries not yet
@@ -48,6 +49,7 @@ export function createFactsController({
     deepSettleMs = 6000,
     getCardEmbeddings = null,
     prepareCardEmbeddings = null,
+    onFactsMutated = null,
 } = {}) {
     // One request reads at most this many summaries; a longer backlog is worked through batch by batch.
     const maxBatch = 20;
@@ -185,7 +187,7 @@ export function createFactsController({
     // Blind-spot fallback only: summaries newer than `lastIntegratedFloor` whose source floors are all hidden (`is_system`)
     // and not covered by any stage/epic summary or generic story injection. Visible floors (including X-floor summary-only
     // regex setups) already follow right after the dynamically placed 剧情事实 block and are never duplicated here.
-    function unconsolidatedSummaries(state = getState(), { coveredHashes = null, genericInjected = false } = {}) {
+    function unconsolidatedSummaries(state = getState(), { coveredHashes = null, genericInjected = false, validityScope = null } = {}) {
         const current = facts(state);
         if (!current.settings.enabled || !current.integrated) return [];
         const chat = getChat() || [];
@@ -199,7 +201,8 @@ export function createFactsController({
                 && !covered.has(entry.item.hash)
                 && !(savedIds && savedIds.has(entry.item.hash))
                 && entry.floors.every(floor => !isSentChatMessage(chat[floor]))
-                && summaryStatus(state, entry.item, graph)?.valid !== false)
+                && summaryStatus(state, entry.item, graph)?.valid !== false
+                && (!validityScope || validityScope.isSummaryValidForUse(entry.item)))
             .sort((a, b) => a.floorEnd - b.floorEnd || a.floorStart - b.floorStart)
             .map(entry => ({ floorStart: entry.floorStart, floorEnd: entry.floorEnd, text: getBlockPlainText(entry.item.content).trim() }))
             .filter(item => item.text);
@@ -325,9 +328,29 @@ export function createFactsController({
     }
 
     // What one result would change, computed on a copy; shown in 待确认 when results are held for review.
-    function previewUpdate(current, parsed, { floorFrom = null, floorTo = null, taskId = null, sources = [], deep = false, deepStages = [], deepChunkProgress = null, evidence = null, evidenceFloors = null, fingerprintForFloor = null } = {}) {
+    function previewUpdate(current, parsed, { floorFrom = null, floorTo = null, taskId = null, sources = [], batchSourceTexts = null, deep = false, deepStages = [], deepChunkProgress = null, evidence = null, evidenceFloors = null, fingerprintForFloor = null } = {}) {
         const copy = structuredClone(current);
-        return applyFactsUpdate(copy, parsed, { trigger: 'review', deep, floorFrom, floorTo, taskId, sources, deepStages, deepChunkProgress, evidence, evidenceFloors, fingerprintForFloor, now: now() }) || { changes: [], warnings: [], reflectionAfter: null, floorTo, sources, deepStages };
+        return applyFactsUpdate(copy, parsed, { trigger: 'review', deep, floorFrom, floorTo, taskId, sources, batchSourceTexts, deepStages, deepChunkProgress, evidence, evidenceFloors, fingerprintForFloor, now: now() }) || { changes: [], warnings: [], reflectionAfter: null, floorTo, sources, deepStages };
+    }
+
+    // Build authorized floor -> summary plain-text map for semantic source verification inside applyFactsUpdate.
+    function buildBatchSourceTexts(state, sources = []) {
+        const map = new Map();
+        const byHash = new Map(summaryEntries(state).map(entry => [entry.item.hash, entry]));
+        for (const source of (Array.isArray(sources) ? sources : [])) {
+            const entry = byHash.get(source?.hash);
+            if (!entry) continue;
+            const plain = getBlockPlainText(entry.item?.content || '').trim();
+            if (!plain) continue;
+            const fls = Array.isArray(entry.floors) && entry.floors.length
+                ? entry.floors
+                : (Number.isInteger(source?.floorEnd) ? [source.floorEnd] : []);
+            for (const fl of fls) {
+                const prev = map.get(fl) || '';
+                map.set(fl, prev ? `${prev}\n${plain}` : plain);
+            }
+        }
+        return map;
     }
 
     // The floors of a result's material that mention or trigger a card, read from the summaries themselves.
@@ -705,14 +728,47 @@ export function createFactsController({
         const note = older.length
             ? `（注意：标了“补写”或“改过”的 ${older.length} 条摘要早于已整理到的第 ${current.lastIntegratedFloor} 楼。卡片可能已有更晚的即时更新，这些材料只用来补充当时的信息或改正记错的地方，不要把处境、持有者等现状改回更早的样子。）\n\n`
             : '';
-        const material = note + taken.filter(entry => entry.plain)
+        const baseMaterial = note + taken.filter(entry => entry.plain)
             .map(entry => `${range(entry.floorStart, entry.floorEnd)}${entry.revised ? '（改过）' : entry.backfill ? '（补写）' : ''}：${entry.plain}`).join('\n\n');
         const chatList = getChat() || [];
+        // On-demand, strictly budget-bounded raw-prose excerpts ONLY for high-impact batch floors
+        // (ownership/custody, epistemic boundary, relationship/promise changes, or terse summaries). 0 extra requests.
+        const excerptHeadroom = Math.max(0, Number(settings.materialChars || 24000) - baseMaterial.length - 80);
+        const batchExcerpts = excerptHeadroom >= 120
+            ? selectBatchEvidenceExcerpts(taken, chatList, {
+                excludeTags: state.scanRules?.excludeTags,
+                maxFloors: 3,
+                perFloorChars: 240,
+                maxTotalChars: Math.min(720, excerptHeadroom),
+            })
+            : [];
+        const excerptBlock = batchExcerpts.length
+            ? `\n\n【本批关键楼层原文核对节选（仅用于核实物品归属、人物知情、关系与约定，禁止编造未出现内容）】\n${batchExcerpts.map(ex => `- 第 ${ex.floor} 楼${ex.role || '正文'}${ex.reason ? `（${ex.reason}）` : ''}：${ex.text}`).join('\n')}`
+            : '';
+        const material = `${baseMaterial}${excerptBlock}`;
         const userName = String(getUserName() || [...chatList].reverse().find(m => m?.is_user && typeof m.name === 'string' && m.name.trim())?.name || '').trim();
-        const { prompt, systemPrompt, cardIds } = buildFactsPrompt(current, material, {
-            template: effectiveFactsPrompt(state.generationPrompts?.facts), timeContext: storyTimeContext(state), directory: true, userName });
         const sources = taken.map(entry => ({ hash: entry.item.hash, revision: entry.revision, floorEnd: entry.floorEnd }));
         const remaining = Math.max(0, pendingTotal - taken.length);
+        const batchSig = batchSignature(taken);
+        const maxTotalPromptChars = Math.max(6000, Number(settings.materialChars || 24000) + 12000);
+        const effectiveTpl = effectiveFactsPrompt(state.generationPrompts?.facts);
+        const allowEnrichmentByTpl = templateIsStock(state) || /<summaryEnrichment>/i.test(effectiveTpl);
+        const draftPromptCheck = buildFactsPrompt(current, material, {
+            template: effectiveTpl, timeContext: storyTimeContext(state), directory: true, userName });
+        const enrichmentReq = allowEnrichmentByTpl
+            ? buildSummaryEnrichmentRequest(state, taken, {
+                basePromptChars: draftPromptCheck.prompt.length + String(draftPromptCheck.systemPrompt || '').length,
+                maxTotalPromptChars,
+                chat: chatList,
+                chatId: String(state.chatId || ''),
+                batchStamp: batchSig,
+            })
+            : { included: false, reason: 'custom_template_incompatible', mode: 'none', promptAddendum: '', extraInputChars: 0, extraOutputBudgetChars: 0, estimatedInputTokensDelta: 0, requestMeta: null };
+        const { prompt: basePrompt, systemPrompt, cardIds } = enrichmentReq.included
+            ? buildFactsPrompt(current, material, {
+                template: effectiveTpl, timeContext: storyTimeContext(state), directory: true, userName, allowEnrichmentBlock: true })
+            : draftPromptCheck;
+        const prompt = enrichmentReq.included ? `${basePrompt}${enrichmentReq.promptAddendum}` : basePrompt;
         return enqueueSummaryTask({
             kind: blockTypes.FACTS,
             label: `整理事实 · ${range(floorFrom, floorTo)} · ${taken.length} 条摘要${remaining ? ` · 还剩 ${remaining} 条` : ''}`,
@@ -720,7 +776,23 @@ export function createFactsController({
             sourceHashes: sources.map(source => source.hash),
             sourceMessageIds: [...new Set(taken.flatMap(entry => entry.floors))].sort((a, b) => a - b),
             trigger: `facts_${trigger}`,
-            metadata: { groupId, ...(importScope ? { importScope } : {}), factsStamp: factStamp(current), requireConfirmation: templateIsStock(state), factsFloorFrom: floorFrom, factsFloorTo: floorTo, factsCount: taken.length, factsRemaining: remaining, factsCardIds: cardIds, factsSources: sources, factsBatch: batchSignature(taken), promptChars: prompt.length + String(systemPrompt || '').length },
+            metadata: {
+                groupId,
+                ...(importScope ? { importScope } : {}),
+                factsStamp: factStamp(current),
+                requireConfirmation: templateIsStock(state),
+                factsFloorFrom: floorFrom,
+                factsFloorTo: floorTo,
+                factsCount: taken.length,
+                factsRemaining: remaining,
+                factsCardIds: cardIds,
+                factsSources: sources,
+                factsBatch: batchSig,
+                ...(batchExcerpts.length ? { batchEvidenceFloors: batchExcerpts.map(e => e.floor), batchEvidenceChars: excerptBlock.length } : {}),
+                promptChars: prompt.length + String(systemPrompt || '').length,
+                ...(enrichmentReq.included ? { summaryEnrichmentReq: enrichmentReq.requestMeta } : {}),
+                ...(state.vectorMemory?.summaryVeinsEnabled === true ? { summaryEnrichmentBudgetReason: enrichmentReq.reason } : {}),
+            },
             silent: trigger !== 'manual',
         });
     }
@@ -1103,12 +1175,13 @@ export function createFactsController({
         if (staleFloors.length && task.metadata.factsStamp) throw fault('stale_evidence', '原文版本已经改变，请重新对账。');
         const remaining = Number(task.metadata?.factsRemaining) || 0;
         const floorFingerprint = floor => evidenceFloorFingerprint((getChat() || [])[floor], state.scanRules?.excludeTags);
+        const batchSourceTexts = buildBatchSourceTexts(state, sources);
         const needsQuarantineReview = adapted.verdict === 'partial_review' && adapted.quarantined.length > 0;
         if (needsQuarantineReview && !createDraft) {
             throw fault('needs_review', `结果包含 ${adapted.quarantined.length} 条存疑操作（${adapted.quarantined[0]?.reason || '待核对'}），当前无草稿审核入口，未自动写入。`);
         }
         if ((current.settings.review || needsQuarantineReview) && createDraft) {
-            const preview = previewUpdate(current, parsed, { floorFrom, floorTo, taskId: task.id, sources, deep: isDeep, deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, evidence, evidenceFloors, fingerprintForFloor: floorFingerprint });
+            const preview = previewUpdate(current, parsed, { floorFrom, floorTo, taskId: task.id, sources, batchSourceTexts, deep: isDeep, deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, evidence, evidenceFloors, fingerprintForFloor: floorFingerprint });
             validateAppliedPlan(preview, diagnostic);
             if (staleFloors.length) preview.warnings = [...(preview.warnings || []), `第 ${staleFloors.join('、')} 楼正文或回复版本已变化，基于该楼的自动裁决未生效，请重新核查`];
             const serializedQuarantined = serializeQuarantinedOps(adapted.quarantined);
@@ -1141,6 +1214,7 @@ export function createFactsController({
                     factsValidCount: adapted.validOps.length,
                     ...(adapted.repairs.length ? { factsRepairs: adapted.repairs } : {}),
                     ...(serializedQuarantined.length ? { factsQuarantined: serializedQuarantined, factsPartialReview: true } : {}),
+                    ...(task.metadata?.summaryEnrichmentReq ? { summaryEnrichmentReq: task.metadata.summaryEnrichmentReq, summaryEnrichmentBatchStamp: String(task.metadata.factsBatch || '') } : {}),
                     suggestedTitle: needsQuarantineReview ? `${task.label} · 含 ${serializedQuarantined.length} 项待审` : task.label,
                     lockTitle: true,
                 },
@@ -1154,6 +1228,7 @@ export function createFactsController({
             };
             await commitFacts(state, null, { task, addDraft: draft });
             delete task.metadata.factsEvidence;
+            delete task.metadata.summaryEnrichmentReq;
             task.metadata.result = {
                 message: needsQuarantineReview
                     ? `已保留 ${adapted.validOps.length} 项有效提案并隔离 ${serializedQuarantined.length} 项存疑操作，等待审核`
@@ -1169,7 +1244,7 @@ export function createFactsController({
         }
         const entryTrigger = isDeep ? (task.trigger === 'facts_deep_manual' ? 'deep_manual' : 'deep') : (task.trigger === 'facts_manual' ? 'manual' : 'facts');
         const nextFacts = structuredClone(current);
-        const entry = applyFactsUpdate(nextFacts, parsed, { trigger: entryTrigger, deep: isDeep, deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, floorFrom, floorTo, taskId: task.id, sources, mentionFloors: mentionFloorsFor(state, sources), evidence, evidenceFloors, fingerprintForFloor: floorFingerprint, now: now() });
+        const entry = applyFactsUpdate(nextFacts, parsed, { trigger: entryTrigger, deep: isDeep, deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, floorFrom, floorTo, taskId: task.id, sources, batchSourceTexts, mentionFloors: mentionFloorsFor(state, sources), evidence, evidenceFloors, fingerprintForFloor: floorFingerprint, now: now() });
         const chunkAdvanced = !!(isDeep && deepChunkProgress && entry && !entry.noOp);
         if (entry && staleFloors.length) entry.warnings.push(`第 ${staleFloors.join('、')} 楼正文或回复版本在整理期间已变化，基于该楼的自动裁决未应用，请重新核查`);
         validateAppliedPlan(entry, diagnostic);
@@ -1184,6 +1259,51 @@ export function createFactsController({
         };
         delete task.metadata.factsEvidence;
         if (!isSameSaveState(state, getState())) return entry;
+        // Phase 4C: Parse & apply optional piggybacked summary enrichment in a strict fault-isolated block.
+        // Failure here NEVER rolls back valid facts, NEVER overwrites original summaries, NEVER retries or stalls the queue!
+        if (task.metadata?.summaryEnrichmentReq) {
+            try {
+                const enrichVerdict = parseAndValidateSummaryEnrichment(
+                    rawResult,
+                    task.metadata.summaryEnrichmentReq,
+                    state,
+                    {
+                        chat: getChat() || [],
+                        chatId: String(state.chatId || ''),
+                        currentBatchStamp: String(task.metadata.factsBatch || ''),
+                        cancelled: task.status === 'cancelled',
+                    },
+                );
+                const appliedEnrich = enrichVerdict.ok
+                    ? applyValidatedSummaryEnrichment(state, enrichVerdict)
+                    : { appliedCount: 0, touchedSummaryKeys: [] };
+                task.metadata.summaryEnrichmentMetrics = {
+                    status: enrichVerdict.status,
+                    reason: enrichVerdict.reason,
+                    detail: enrichVerdict.detail,
+                    appliedCount: appliedEnrich.appliedCount,
+                    rejectedCount: enrichVerdict.rejected.length,
+                    rejectedCodes: [...new Set(enrichVerdict.rejected.map(r => r.code).filter(Boolean))],
+                    ...enrichVerdict.metrics,
+                };
+                if (state.vectorMemory) {
+                    state.vectorMemory.lastVeinsDiagnostics = {
+                        ...(state.vectorMemory.lastVeinsDiagnostics || {}),
+                        lastEnrichment: task.metadata.summaryEnrichmentMetrics,
+                    };
+                }
+                if (appliedEnrich.appliedCount > 0) saveState();
+            } catch (enrichErr) {
+                task.metadata.summaryEnrichmentMetrics = {
+                    status: 'error_isolated',
+                    reason: 'exception_isolated',
+                    detail: String(enrichErr?.message || '增强解析异常已隔离'),
+                    appliedCount: 0,
+                };
+            }
+            delete task.metadata.summaryEnrichmentReq;
+        }
+        try { onFactsMutated?.(state, { reason: 'consolidation' }); } catch {}
         syncInjection();
         const labelPrefix = isDeep ? '深度整理完成' : '整理完成';
         const message = !entry?.changes.length && !entry?.reflectionAfter && !entry?.resolvedConflicts?.length
@@ -1226,6 +1346,7 @@ export function createFactsController({
         const entry = undoFactsUpdate(nextFacts, latest.id, now());
         if (!entry) return null;
         await commitFacts(state, nextFacts);
+        try { onFactsMutated?.(state, { reason: 'undo' }); } catch {}
         syncInjection();
         renderWorkbenchScope(workbenchRenderScopes.DRAFTS, '已撤回上一次整理。');
         return entry;
@@ -1250,6 +1371,7 @@ export function createFactsController({
             ? revalidateDeepEvidence(state, rawEvidence, rawEvidenceFloors)
             : { validEvidence: rawEvidence, validEvidenceFloors: rawEvidenceFloors };
         const floorFingerprint = floor => evidenceFloorFingerprint((getChat() || [])[floor], state.scanRules?.excludeTags);
+        const batchSourceTexts = buildBatchSourceTexts(state, sources);
         const diagnostic = {};
         try {
             const adapted = adaptAndValidate(draft.content, current, diagnostic, {
@@ -1258,7 +1380,7 @@ export function createFactsController({
                 mode: draft.metadata?.factsCompatMode || 'smart',
             });
             const preview = previewUpdate(current, adapted.plan, {
-                floorFrom, floorTo, taskId: draft.metadata?.queueTaskId || null, sources, deep: isDeep,
+                floorFrom, floorTo, taskId: draft.metadata?.queueTaskId || null, sources, batchSourceTexts, deep: isDeep,
                 deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, evidence, evidenceFloors, fingerprintForFloor: floorFingerprint,
             });
             const serializedQuarantined = serializeQuarantinedOps(adapted.quarantined);
@@ -1319,6 +1441,7 @@ export function createFactsController({
             : { validEvidence: rawEvidence, validEvidenceFloors: rawEvidenceFloors, staleFloors: [] };
         const revisionBefore = current.revision;
         const floorFingerprint = floor => evidenceFloorFingerprint((getChat() || [])[floor], state.scanRules?.excludeTags);
+        const batchSourceTexts = buildBatchSourceTexts(state, sources);
         if (staleFloors.length && draft.metadata?.factsStamp) {
             const warning = '第 ' + staleFloors.join('、') + ' 楼原文有变化，未应用。请丢弃后重新对账。';
             draft.metadata.inputError = warning;
@@ -1343,7 +1466,7 @@ export function createFactsController({
         const serializedQuarantined = serializeQuarantinedOps(adapted.quarantined);
         if (adapted.verdict === 'partial_review' && serializedQuarantined.length && !options.acceptValidOnly) {
             const refreshedPreview = previewUpdate(current, adapted.plan, {
-                floorFrom, floorTo, taskId: draft.metadata?.queueTaskId || null, sources, deep: isDeep,
+                floorFrom, floorTo, taskId: draft.metadata?.queueTaskId || null, sources, batchSourceTexts, deep: isDeep,
                 deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, evidence, evidenceFloors, fingerprintForFloor: floorFingerprint,
             });
             const holdMsg = `仍有 ${serializedQuarantined.length} 条存疑操作未处理：请在下方编辑修正，或明确点击“仅应用有效部分”`;
@@ -1362,7 +1485,7 @@ export function createFactsController({
         }
         const parsed = adapted.plan;
         const nextFacts = structuredClone(current);
-        const entry = applyFactsUpdate(nextFacts, parsed, { trigger: 'review', deep: isDeep, deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, floorFrom, floorTo, taskId: null, sources, mentionFloors: mentionFloorsFor(state, sources), evidence, evidenceFloors, fingerprintForFloor: floorFingerprint, now: now() });
+        const entry = applyFactsUpdate(nextFacts, parsed, { trigger: 'review', deep: isDeep, deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, floorFrom, floorTo, taskId: null, sources, batchSourceTexts, mentionFloors: mentionFloorsFor(state, sources), evidence, evidenceFloors, fingerprintForFloor: floorFingerprint, now: now() });
         if (entry) entry.draftSig = draftSig;
         validateAppliedPlan(entry, diagnostic);
         if (entry && serializedQuarantined.length && options.acceptValidOnly) {
@@ -1383,6 +1506,53 @@ export function createFactsController({
             });
             saveState();
         }
+        // Phase 4C: When `review: true` draft is confirmed, apply any piggybacked `<summaryEnrichment>` in strict fault isolation!
+        if (draft.metadata?.summaryEnrichmentReq && isSameSaveState(state, getState())) {
+            try {
+                const enrichVerdict = parseAndValidateSummaryEnrichment(
+                    draft.content,
+                    draft.metadata.summaryEnrichmentReq,
+                    state,
+                    {
+                        chat: getChat() || [],
+                        chatId: String(state.chatId || ''),
+                        currentBatchStamp: String(draft.metadata.summaryEnrichmentBatchStamp || ''),
+                        cancelled: false,
+                    },
+                );
+                const appliedEnrich = enrichVerdict.ok
+                    ? applyValidatedSummaryEnrichment(state, enrichVerdict)
+                    : { appliedCount: 0, touchedSummaryKeys: [] };
+                const metrics = {
+                    status: enrichVerdict.status,
+                    reason: enrichVerdict.reason,
+                    detail: enrichVerdict.detail,
+                    appliedCount: appliedEnrich.appliedCount,
+                    rejectedCount: enrichVerdict.rejected.length,
+                    rejectedCodes: [...new Set(enrichVerdict.rejected.map(r => r.code).filter(Boolean))],
+                    ...enrichVerdict.metrics,
+                };
+                if (sourceTask?.metadata) sourceTask.metadata.summaryEnrichmentMetrics = metrics;
+                if (state.vectorMemory) {
+                    state.vectorMemory.lastVeinsDiagnostics = {
+                        ...(state.vectorMemory.lastVeinsDiagnostics || {}),
+                        lastEnrichment: metrics,
+                    };
+                }
+                if (appliedEnrich.appliedCount > 0) saveState();
+            } catch (enrichErr) {
+                if (sourceTask?.metadata) {
+                    sourceTask.metadata.summaryEnrichmentMetrics = {
+                        status: 'error_isolated',
+                        reason: 'exception_isolated',
+                        detail: String(enrichErr?.message || '增强解析异常已隔离'),
+                        appliedCount: 0,
+                    };
+                }
+            }
+            delete draft.metadata.summaryEnrichmentReq;
+        }
+        try { onFactsMutated?.(state, { reason: 'draft_apply' }); } catch {}
         syncInjection();
         const finalWarnings = entry?.warnings?.length
             ? entry.warnings
@@ -1410,8 +1580,10 @@ export function createFactsController({
         return true;
     }
 
-    function afterCardChange(message) {
+    function afterCardChange(message, reason = 'card_edit') {
+        const state = getState();
         saveState();
+        try { onFactsMutated?.(state, { reason }); } catch {}
         syncInjection();
         if (message) renderWorkbenchScope(workbenchRenderScopes.DRAFTS, message);
     }
@@ -1498,6 +1670,7 @@ export function createFactsController({
         if (!ok) return null;
         const entry = importCards(facts(state), cards, now());
         saveState();
+        try { onFactsMutated?.(state, { reason: 'import_legacy' }); } catch {}
         syncInjection();
         renderWorkbenchScope(workbenchRenderScopes.DRAFTS, entry ? `已导入：${summarizeFactsChanges(entry)}。` : '没有新内容需要导入。');
         return entry;

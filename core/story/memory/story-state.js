@@ -1,5 +1,5 @@
 import { getHash, stripConfiguredTags, parseList, POST_REPLY_TAGS, stripPostReplyTags } from '../shared/text.js';
-import { registerSummaryChat, resolveSummaryGraph, getSummaryStatus, swipeSpellings } from './summary-provenance.js';
+import { registerSummaryChat, resolveSummaryGraph, getSummaryStatus, swipeSpellings, registerCapturedSourcesDigest } from './summary-provenance.js';
 
 export const semanticKinds = ['text', 'person', 'item', 'plan', 'location'];
 const clone = value => JSON.parse(JSON.stringify(value));
@@ -31,6 +31,31 @@ export function messageRevision(message) {
 // Hashing every floor is the slow part of a source check, and it runs several times per click on long chats.
 // Remember each message's hashes until its text, swipe, role or the excluded tags change.
 const hashCache = new WeakMap();
+const capturedSourcesMeta = new WeakMap();
+
+function fnvMixSourceEntry(h, s) {
+    const str = `${s.id || ''}:${s.floor ?? ''}:${s.revision || ''}:${s.memoryRevision || ''}:${s.variant ?? ''}:${s.ambiguous ? 1 : 0}|`;
+    for (let i = 0; i < str.length; i++) {
+        h ^= str.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+    }
+    return h >>> 0;
+}
+
+/**
+ * Returns the exact cached FNV-1a rolling digest of a `captureSources()` array when intact,
+ * or `null` if the array was constructed/mutated externally.
+ */
+export function getCapturedSourcesDigest(sources) {
+    if (!Array.isArray(sources)) return null;
+    const meta = capturedSourcesMeta.get(sources);
+    if (!meta || meta.length !== sources.length) return null;
+    if (sources.length > 0 && (sources[0] !== meta.firstSource || sources[sources.length - 1] !== meta.lastSource)) {
+        return null;
+    }
+    return meta.digest;
+}
+
 function messageHashes(message, excludes, excludeKey) {
     const hit = message && typeof message === 'object' ? hashCache.get(message) : null;
     if (hit && hit.mes === message.mes && hit.swipe === message.swipe_id && hit.user === !!message.is_user
@@ -46,10 +71,99 @@ function messageHashes(message, excludes, excludeKey) {
 }
 
 function captureSources(previous = [], chat = [], state = {}) {
+    const prevList = Array.isArray(previous) ? previous : [];
+    const liveChat = Array.isArray(chat) ? chat : [];
+    const excludes = [...new Set([...parseList(state.scanRules?.excludeTags), ...parseList(state.vectorMemory?.excludeTags), ...POST_REPLY_TAGS, 'script', 'style'])];
+    const excludeKey = excludes.join('|');
+
+    // Exact O(N) pointer+field fast-path (no hash/Map/object allocation):
+    // 1. If every floor in [0..prevLen-1] is byte-identical & lengths match, return `prevList` directly.
+    // 2. If append-only (new tail messages), reuse `prevList[0..prevLen-1]` verbatim and only hash new tail floors.
+    const prevMeta = capturedSourcesMeta.get(prevList);
+    if (prevMeta && prevMeta.excludeKey === excludeKey && prevList.length > 0 && liveChat.length >= prevList.length) {
+        const prevLen = prevList.length;
+        let prefixIntact = true;
+        for (let i = 0; i < prevLen; i++) {
+            const m = liveChat[i];
+            if (m !== prevMeta.msgs[i]
+                || m?.mes !== prevMeta.mes[i]
+                || m?.swipe_id !== prevMeta.swipe[i]
+                || !!m?.is_user !== prevMeta.user[i]
+                || m?.send_date !== prevMeta.date[i]
+                || m?.name !== prevMeta.name[i]) {
+                prefixIntact = false;
+                break;
+            }
+        }
+        if (prefixIntact) {
+            if (liveChat.length === prevLen) return prevList;
+            // Append-only fast-path: preserve exact identity and ambiguity counts across existing prefix + new tail.
+            const sources = prevList.slice();
+            const msgs = prevMeta.msgs.slice();
+            const mes = prevMeta.mes.slice();
+            const swipe = prevMeta.swipe.slice();
+            const user = prevMeta.user.slice();
+            const date = prevMeta.date.slice();
+            const name = prevMeta.name.slice();
+            const nextKeyCounts = new Map(prevMeta.keyCounts);
+            let digest = prevMeta.digest;
+            let rebuiltDigestNeeded = false;
+            for (let floor = prevLen; floor < liveChat.length; floor++) {
+                const message = liveChat[floor];
+                const { revision, bareRevision, memoryRevision, anchor } = messageHashes(message, excludes, excludeKey);
+                const k1 = `${anchor}:${revision}`;
+                const k2 = bareRevision ? `${anchor}:${bareRevision}` : '';
+                const existingCount = (nextKeyCounts.get(k1) || 0) + (k2 ? (nextKeyCounts.get(k2) || 0) : 0);
+                const ambiguous = existingCount > 0;
+                if (ambiguous) {
+                    // Mark colliding earlier floor(s) ambiguous in place without rebuilding all 20k sources!
+                    for (let j = 0; j < sources.length; j++) {
+                        const s = sources[j];
+                        if (!s.ambiguous && s.anchor === anchor && (s.revision === revision || (bareRevision && s.revision === bareRevision))) {
+                            sources[j] = { ...s, ambiguous: true };
+                            rebuiltDigestNeeded = true;
+                        }
+                    }
+                }
+                const variant = String(message?.swipe_id ?? message?.swipeId ?? (Array.isArray(message?.swipes) ? message.swipes.indexOf(message.mes) : ''));
+                const src = { id: uid('source'), floor, anchor, revision, memoryRevision, variant, ambiguous };
+                sources.push(src);
+                msgs.push(message);
+                mes.push(message?.mes);
+                swipe.push(message?.swipe_id);
+                user.push(!!message?.is_user);
+                date.push(message?.send_date);
+                name.push(message?.name);
+                nextKeyCounts.set(k1, (nextKeyCounts.get(k1) || 0) + 1);
+                if (!rebuiltDigestNeeded) digest = fnvMixSourceEntry(digest, src);
+            }
+            if (rebuiltDigestNeeded) {
+                digest = 2166136261;
+                for (let j = 0; j < sources.length; j++) digest = fnvMixSourceEntry(digest, sources[j]);
+            }
+            capturedSourcesMeta.set(sources, {
+                excludeKey,
+                length: sources.length,
+                firstSource: sources[0] || null,
+                lastSource: sources[sources.length - 1] || null,
+                digest,
+                msgs,
+                mes,
+                swipe,
+                user,
+                date,
+                name,
+                keyCounts: nextKeyCounts,
+            });
+            registerCapturedSourcesDigest(sources, digest);
+            return sources;
+        }
+    }
+
     const used = new Set();
     const exact = new Map(), exactPos = new Map(), anchors = new Map(), anchorUnusedCount = new Map();
-    for (let i = 0; i < previous.length; i++) {
-        const item = previous[i];
+    for (let i = 0; i < prevList.length; i++) {
+        const item = prevList[i];
         const key = `${item.anchor}:${item.revision}`;
         let exList = exact.get(key);
         if (!exList) { exList = []; exact.set(key, exList); exactPos.set(key, 0); }
@@ -71,16 +185,28 @@ function captureSources(previous = [], chat = [], state = {}) {
         exactPos.set(key, idx);
         return idx < list.length ? list[idx] : null;
     };
-    const excludes = [...new Set([...parseList(state.scanRules?.excludeTags), ...parseList(state.vectorMemory?.excludeTags), ...POST_REPLY_TAGS, 'script', 'style'])];
-    const excludeKey = excludes.join('|');
-    const sources = chat.map((message, floor) => {
+    const msgs = new Array(liveChat.length);
+    const mes = new Array(liveChat.length);
+    const swipe = new Array(liveChat.length);
+    const user = new Array(liveChat.length);
+    const date = new Array(liveChat.length);
+    const name = new Array(liveChat.length);
+    const keyCounts = new Map();
+    let digest = 2166136261;
+    const sources = liveChat.map((message, floor) => {
+        msgs[floor] = message;
+        mes[floor] = message?.mes;
+        swipe[floor] = message?.swipe_id;
+        user[floor] = !!message?.is_user;
+        date[floor] = message?.send_date;
+        name[floor] = message?.name;
         const { revision, bareRevision, memoryRevision, anchor } = messageHashes(message, excludes, excludeKey);
         const k1 = `${anchor}:${revision}`;
         const k2 = bareRevision ? `${anchor}:${bareRevision}` : '';
         const k1Count = exact.get(k1)?.length || 0;
         const k2Count = k2 ? (exact.get(k2)?.length || 0) : 0;
         // O(1) in-place fast-path when this floor matches its previous source unambiguously.
-        const prevAtFloor = previous[floor];
+        const prevAtFloor = prevList[floor];
         let match = null;
         if (prevAtFloor && !used.has(prevAtFloor.id) && prevAtFloor.anchor === anchor
             && (prevAtFloor.revision === revision || (bareRevision && prevAtFloor.revision === bareRevision))
@@ -100,9 +226,27 @@ function captureSources(previous = [], chat = [], state = {}) {
         const id = match?.id || uid('source');
         if (!match) used.add(id);
         const variant = String(message?.swipe_id ?? message?.swipeId ?? (Array.isArray(message?.swipes) ? message.swipes.indexOf(message.mes) : ''));
-        return { id, floor, anchor, revision, memoryRevision, variant,
+        const src = { id, floor, anchor, revision, memoryRevision, variant,
             ambiguous: k1Count > 1 || k2Count > 1 };
+        keyCounts.set(k1, (keyCounts.get(k1) || 0) + 1);
+        digest = fnvMixSourceEntry(digest, src);
+        return src;
     });
+    capturedSourcesMeta.set(sources, {
+        excludeKey,
+        length: sources.length,
+        firstSource: sources[0] || null,
+        lastSource: sources[sources.length - 1] || null,
+        digest,
+        msgs,
+        mes,
+        swipe,
+        user,
+        date,
+        name,
+        keyCounts,
+    });
+    registerCapturedSourcesDigest(sources, digest);
     return sources;
 }
 
@@ -335,7 +479,7 @@ export function remapChronicleAndSummaryFloorShifts(state, shiftMap, chat = []) 
         return changed ? out.sort((a, b) => a - b) : list;
     };
     const remapSummaryItem = item => {
-        if (!item || typeof item !== 'object' || item.carriedOver || item.metadata?.carriedOver) return;
+        if (!item || typeof item !== 'object' || item.carriedOver || item.metadata?.carriedOver || item.externalImport || item.metadata?.externalImport) return;
         if (Number.isInteger(item.messageId) && shiftMap.has(item.messageId)) {
             item.messageId = mapFloor(item.messageId);
         }
@@ -413,6 +557,42 @@ export function remapChronicleAndSummaryFloorShifts(state, shiftMap, chat = []) 
             registerSummaryChat(state, chat);
         }
     }
+    if (state.chatGuard?.floorMutations && typeof state.chatGuard.floorMutations === 'object') {
+        const targetFloors = new Set(shiftMap.values());
+        const liveLen = Array.isArray(chat) ? chat.length : Infinity;
+        const nextMuts = {};
+        let mutShifted = false;
+        for (const [k, v] of Object.entries(state.chatGuard.floorMutations)) {
+            const n = Number(k);
+            if (!Number.isInteger(n) || n < 0) continue;
+            if (shiftMap.has(n)) {
+                const mapped = shiftMap.get(n);
+                if (mapped >= 0 && mapped < liveLen) {
+                    nextMuts[mapped] = v;
+                    if (mapped !== n) {
+                        mutShifted = true;
+                        shiftedCount += 1;
+                    }
+                } else {
+                    mutShifted = true;
+                }
+            } else if (!targetFloors.has(n) && n < liveLen) {
+                nextMuts[n] = v;
+            } else {
+                mutShifted = true;
+            }
+        }
+        if (mutShifted) {
+            state.chatGuard.floorMutations = nextMuts;
+        }
+    }
+    const nextSeq = Number(state._floorShiftSeq || 0) + 1;
+    Object.defineProperty(state, '_floorShiftSeq', {
+        value: nextSeq,
+        enumerable: false,
+        configurable: true,
+        writable: true,
+    });
     return { mutated: shiftedCount > 0 || shiftMap.size > 0, shiftedCount };
 }
 
@@ -534,8 +714,13 @@ export function refreshMemoryLinks(state, chat = []) {
     if (!c) return {};
     c.sources = captureSources(c.sources, chat, state);
     const items = summaryItems(state);
+    const linkKeys = c.links ? Object.keys(c.links) : [];
+    registerSummaryChat(state, chat);
+    // Fast-path when there are no saved summaries or legacy links to maintain: skip 20k-entry Map build!
+    if (!items.length && !linkKeys.length) {
+        return c.links;
+    }
     const byHash = new Map(items.filter(item => item.hash).map(item => [item.hash, item]));
-    const current = new Map(c.sources.map(source => [source.id, source]));
     for (const item of items) {
         if (!item.hash) continue;
         const revision = getHash(item.content || '');
@@ -548,12 +733,17 @@ export function refreshMemoryLinks(state, chat = []) {
             c.links[item.hash].binding = clone({refs:c.links[item.hash].refs,children:c.links[item.hash].children});
         }
     }
-    // Upgrade only an unchanged legacy source; never rebind after an output edit.
-    for (const link of Object.values(c.links)) for (const ref of link.refs || []) {
-        const source = current.get(ref.id);
-        if (!ref.memoryRevision && source?.revision === ref.revision) ref.memoryRevision = source.memoryRevision;
+    // Upgrade only an unchanged legacy source; build `current` Map ONLY if any legacy ref lacks `memoryRevision`.
+    const linkValues = Object.values(c.links);
+    const needsLegacyUpgrade = linkValues.some(link => (link.refs || []).some(ref => ref && !ref.memoryRevision));
+    if (needsLegacyUpgrade) {
+        const current = new Map(c.sources.map(source => [source.id, source]));
+        for (const link of linkValues) for (const ref of link.refs || []) {
+            if (!ref || ref.memoryRevision) continue;
+            const source = current.get(ref.id);
+            if (source?.revision === ref.revision) ref.memoryRevision = source.memoryRevision;
+        }
     }
-    registerSummaryChat(state, chat);
     const graph = resolveSummaryGraph(state);
     for (const node of graph.nodes.filter(item => item.saved)) {
         const status = graph.result.get(node.key);

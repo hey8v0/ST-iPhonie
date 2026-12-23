@@ -196,7 +196,7 @@
 .pp-sum{margin-left:auto;font-size:13.5px}
 .pp-sum b{color:#ff5000;font-size:17px}
 .pp-checkout button{padding:9px 18px;border-radius:20px;background:linear-gradient(90deg,#ff9000,#ff5000);color:#fff;font-weight:600;font-size:14px}
-@media (pointer:coarse) and (max-width:540px),(max-width:360px){
+@media (pointer:coarse) and (max-width:540px),(max-width:360px),(pointer:coarse) and (max-height:540px) and (orientation:landscape),(max-height:440px) and (orientation:landscape){
   :root:not([data-floating]) .peek-phone{--pp-top:calc(env(safe-area-inset-top,0px) + 8px)}
   :root:not([data-floating]) .pp-status{display:none}
   :root:not([data-floating]) .pp-homebar{bottom:calc(env(safe-area-inset-bottom,0px) + 2px)}

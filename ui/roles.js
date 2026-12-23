@@ -8,7 +8,7 @@ import {openCustomCatalog, modelPicker} from './custom-catalog.js';
 import {voiceModelControl, chooseVoiceModel, readVoiceModelChoices} from './voice-model-picker.js';
 import {voiceFromLink, customSetOf, customParams, customSlots} from '../core/custom-voice.js';
 import {pickPicture} from './draw-images.js';
-import {VOICE_GENDERS, VOICE_AGES, poolLine, poolKey, readPoolFile, poolFile, guessVoice} from '../core/auto-voice.js';
+import {VOICE_GENDERS, VOICE_AGES, voiceGenderLabel, voiceAgeLabel, poolLine, poolKey, readPoolFile, poolFile, guessVoice} from '../core/auto-voice.js';
 import {saveFile} from '../download.js';
 import {icon, halo} from './icons.js';
 import {lockSliders} from './slider-lock.js';
@@ -431,14 +431,32 @@ export function rolesApp(ctx) {
    * entry: {engine, voice, model, name, ...}; index: its place when it is already kept. done(saved) after saving.
    */
   function favoriteForm(entry, {index = -1, done = () => {}} = {}) {
-    const fresh = index < 0, manual = fresh && !entry.voice;
+    const fresh = index < 0, manual = fresh && !entry.voice, CUSTOM = '__custom__';
+    const genderCustom = Boolean(entry.gender && !Object.hasOwn(VOICE_GENDERS, entry.gender));
+    const ageCustom = Boolean(entry.age && !Object.hasOwn(VOICE_AGES, entry.age));
     const d = ctx.dialog(manual ? '添加音色' : fresh ? '收藏音色' : '收藏的音色', `<div class="group pad">
       ${manual ? field('引擎', select('fav-engine', entry.engine || 'fish', Object.entries(engines))) + field('音色 ID', input('fav-voice', '', 'text', 'autocomplete="off" placeholder="粘贴音色 ID"')) : `<div class="field"><span>音色 ID</span><small class="mono fav-id">${esc(engines[entry.engine])} · ${esc(entry.voice)}</small></div>`}
       ${field('名字', input('fav-name', entry.name || '', 'text', 'maxlength="60" placeholder="自己认得出的名字"'))}
       ${field('备注', input('fav-style', entry.style || '', 'text', 'maxlength="120" placeholder="例如：温柔、清亮、适合姐姐角色"'), '写什么都行；自动挑音色时也会参考这里的描述。')}
-      ${field('性别', select('fav-gender', entry.gender || '', [['', '不限'], ...Object.entries(VOICE_GENDERS)]))}
-      ${field('年龄', select('fav-age', entry.age || '', [['', '不限'], ...Object.entries(VOICE_AGES)]), '自动挑音色时，性别和年龄对得上才会选这个音色。')}</div>
+      ${field('性别', select('fav-gender', genderCustom ? CUSTOM : (entry.gender || ''), [['', '不限'], ...Object.entries(VOICE_GENDERS), [CUSTOM, '自定义…']]))}
+      <div class="field" data-fav-gender-custom-wrap${genderCustom ? '' : ' hidden'}><span>自定义性别</span>${input('fav-gender-custom', genderCustom ? entry.gender : '', 'text', 'maxlength="16" placeholder="例如：无性别、中性、非人"')}</div>
+      ${field('年龄', select('fav-age', ageCustom ? CUSTOM : (entry.age || ''), [['', '不限'], ...Object.entries(VOICE_AGES), [CUSTOM, '自定义…']]), '自动挑音色时，性别和年龄对得上才会选这个音色；也可选择自定义。')}
+      <div class="field" data-fav-age-custom-wrap${ageCustom ? '' : ' hidden'}><span>自定义年龄</span>${input('fav-age-custom', ageCustom ? entry.age : '', 'text', 'maxlength="16" placeholder="例如：非人、机械、幼兽、中老年"')}</div></div>
       <div class="actions">${fresh ? '' : btn('fav-remove', icon('trash') + '取消收藏', 'danger')}${btn('fav-save', fresh ? '收藏' : '保存', 'primary')}</div>`);
+    d.body.addEventListener('change', e => {
+      const f = e.target.dataset?.field;
+      if (f === 'fav-gender') {
+        const show = e.target.value === CUSTOM;
+        const wrap = d.body.querySelector('[data-fav-gender-custom-wrap]');
+        if (wrap) wrap.hidden = !show;
+        if (show) d.body.querySelector('[data-field=fav-gender-custom]')?.focus();
+      } else if (f === 'fav-age') {
+        const show = e.target.value === CUSTOM;
+        const wrap = d.body.querySelector('[data-fav-age-custom-wrap]');
+        if (wrap) wrap.hidden = !show;
+        if (show) d.body.querySelector('[data-field=fav-age-custom]')?.focus();
+      }
+    });
     d.body.addEventListener('click', e => {
       const value = k => d.body.querySelector(`[data-field=${k}]`)?.value.trim() || '';
       const list = [...favorites()];
@@ -447,7 +465,10 @@ export function rolesApp(ctx) {
       const engine = manual ? value('fav-engine') : entry.engine, voice = manual ? value('fav-voice') : entry.voice;
       if (!voice) { ctx.notify('先填音色 ID', {error: true}); return; }
       if (fresh && isFavorite(engine, voice, entry.model)) { ctx.notify('这个音色已经在收藏夹里了', {error: true}); return; }
-      const next = {...entry, engine, voice, model: favoriteModel(engine, entry.model), name: value('fav-name'), style: value('fav-style'), gender: value('fav-gender'), age: value('fav-age')};
+      const genderSel = value('fav-gender'), ageSel = value('fav-age');
+      const gender = genderSel === CUSTOM ? value('fav-gender-custom') : genderSel;
+      const age = ageSel === CUSTOM ? value('fav-age-custom') : ageSel;
+      const next = {...entry, engine, voice, model: favoriteModel(engine, entry.model), name: value('fav-name'), style: value('fav-style'), gender, age};
       if (fresh) list.unshift(next); else list[index] = next;
       const saved = api.saveVoicePool(list);
       if (!saved.some(f => poolKey(f) === poolKey(next))) { ctx.notify('收藏夹已满，未能保存这个音色', {error: true}); return; }
@@ -459,7 +480,7 @@ export function rolesApp(ctx) {
   function pickFavorite() {
     const target = current, list = favorites().filter(f => f.engine === target.engine);
     const presets = api.readState().connections.custom.configs.presets;
-    const matchText = f => [f.name, f.style, f.voice, VOICE_GENDERS[f.gender], VOICE_AGES[f.age], f.engine === 'custom' ? presets.find(p => p.id === f.model)?.name || f.model : ''].filter(Boolean).join(' ').toLowerCase();
+    const matchText = f => [f.name, f.style, f.voice, voiceGenderLabel(f.gender), voiceAgeLabel(f.age), f.engine === 'custom' ? presets.find(p => p.id === f.model)?.name || f.model : ''].filter(Boolean).join(' ').toLowerCase();
     const renderRows = query => {
       const q = query.trim().toLowerCase();
       const rows = list.map((f, i) => [f, i]).filter(([f]) => !q || matchText(f).includes(q));
@@ -490,7 +511,7 @@ export function rolesApp(ctx) {
     const poolTree = () => layerTree(favorites(), poolGroups()).map(e => e.style ? {style: poolKey(e.style)} : {group: {...e.group}, styles: e.styles.map(poolKey)});
     const poolGroupName = () => { const taken = new Set(poolGroups().map(g => g.name)); for (let n = 1; ; n++) { const name = n === 1 ? '新建组' : `新建组 ${n}`; if (!taken.has(name)) return name; } };
     const poolKeysOf = ids => [...new Set(ids.flatMap(id => id.startsWith('g:') ? poolTree().find(e => e.group?.id === id.slice(2))?.styles || [] : [id]))];
-    const matchPool = v => [v.name, v.style, v.voice, engines[v.engine], VOICE_GENDERS[v.gender], VOICE_AGES[v.age]].filter(Boolean).join(' ').toLowerCase();
+    const matchPool = v => [v.name, v.style, v.voice, engines[v.engine], voiceGenderLabel(v.gender), voiceAgeLabel(v.age)].filter(Boolean).join(' ').toLowerCase();
     const poolRowHtml = v => swipeRow(poolKey(v), `<div class="list-row" data-engine="${v.engine}"><span style="flex:none">${plate(engines[v.engine])}</span><span style="flex:1;min-width:0"><strong>${esc(v.name)}</strong><small>${esc(poolLine({...v, name: ''}) || '没有备注')}</small><small class="mono">${esc(v.voice)}</small></span></div>`,
       [{key: 'audition', label: '试听', icon: 'play'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}], {label: v.name});
     const draw = () => {

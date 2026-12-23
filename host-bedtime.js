@@ -1,5 +1,6 @@
 // The host owns audio resources; the reading view stops them on exit.
 import {bedtimeRequest, parseBedtime, createBedtimePlayer} from './core/bedtime.js';
+import {filterExactMessagesForAudience} from './core/memory.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
 import {activeChatPreset} from './core/chat.js';
 import {modelRules} from './core/state.js';
@@ -20,6 +21,7 @@ export function createBedtimeHost({
   doc = globalThis.document,
   lore = worldInfoFor,
   storyContext,
+  memory = null,
   soundFactory = createSoundHost,
   musicFactory = createMusicHost,
   AudioClass = globalThis.Audio,
@@ -263,9 +265,15 @@ export function createBedtimeHost({
       if (!form.sourceId && form.plot === 'story') {
         if (ctx.streamingProcessor && !ctx.streamingProcessor.isFinished) throw Error('请等正文生成结束再开始故事');
         const snapshot = await storyContext(ctx, {settings:s});
-        reference = snapshot.messages.map(m => typeof m.content === 'string' ? m.content : (Array.isArray(m.content) ? m.content.filter(p=>p.type==='text').map(p=>p.text).join(' ') : '')).filter(Boolean).join('\n\n');
-        if (!reference.trim()) throw Error('没有可用的正文文字，请先生成一条正文或选择独立故事');
-        reference = '【正文参考资料，仅参考人物、记忆和情节】\n' + reference;
+        const bedtimeAudience = {mode: 'character', character: role.name, characters: [role.name], app: 'bedtime'};
+        const rawMessages = Array.isArray(snapshot?.messages) ? snapshot.messages : [];
+        const keptPresetTexts = Array.isArray(snapshot?.keptPresetTexts) ? snapshot.keptPresetTexts : [];
+        const scopedMessages = memory?.deliverExactForAudience
+          ? memory.deliverExactForAudience({available: true, messages: rawMessages, keptPresetTexts}, bedtimeAudience).messages
+          : filterExactMessagesForAudience(rawMessages, bedtimeAudience, {knownPeople: (backend.contacts?.() || []).map(c => c?.name).filter(Boolean)}, {prompts: ctx?.extensionPrompts, keptPresetTexts});
+        reference = scopedMessages.map(m => typeof m.content === 'string' ? m.content : (Array.isArray(m.content) ? m.content.filter(p=>p.type==='text').map(p=>p.text).join(' ') : '')).filter(Boolean).join('\n\n');
+        if (!reference.trim() && !rawMessages.length) throw Error('没有可用的正文文字，请先生成一条正文或选择独立故事');
+        if (reference.trim()) reference = '【正文参考资料，仅参考人物、记忆和情节】\n' + reference;
       } else if (!form.sourceId && form.world !== false) {
         const world = await lore(() => ctx, {...loreOptions(preset), texts:[], extraBooks:[...new Set([...(preset.loreExtraBooks || []), ...(form.extraBooks || [])])], skipBooks:form.skipBooks || [], skipEntries:form.skipEntries || [], strictFilter:true,
           always: [role.name, form.kind, form.wish], characters: role.persona || ''});

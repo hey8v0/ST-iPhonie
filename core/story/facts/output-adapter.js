@@ -81,7 +81,9 @@ export function extractFactCardsBlock(raw, diagnostic = {}, { mode = 'smart' } =
     const strict = compatMode === 'strict';
     const source = modelAnswer(raw);
     if (hasUnclosedReasoningBlock(source)) throw makeOutputLimitError();
-    const final = stripReasoningBlocks(source);
+    const final = stripReasoningBlocks(source)
+        .replace(/<summaryEnrichment\b[^>]*>[\s\S]*?(?:<\/summaryEnrichment\s*>|$)/gi, ' ')
+        .trim();
     if (!final) throw makeParseError('reasoning_only', '模型只返回了思考，没有最终回答。');
     const tagPairRe = strict
         ? /<(factCards)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi

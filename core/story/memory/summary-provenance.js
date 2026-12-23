@@ -3,6 +3,41 @@ import {stripPostProcessNoise} from '../shared/prompt-utils.js';
 
 const cache = new WeakMap();
 const chats = new WeakMap();
+const capturedSourcesDigestCache = new WeakMap();
+const sourcesByIdCache = new WeakMap();
+
+export function registerCapturedSourcesDigest(sources, digest) {
+    if (!Array.isArray(sources)) return;
+    capturedSourcesDigestCache.set(sources, {
+        length: sources.length,
+        first: sources[0] || null,
+        last: sources[sources.length - 1] || null,
+        digest,
+    });
+}
+
+function getCapturedSourcesDigest(sources) {
+    if (!Array.isArray(sources)) return null;
+    const meta = capturedSourcesDigestCache.get(sources);
+    if (!meta || meta.length !== sources.length) return null;
+    if (sources.length > 0 && (sources[0] !== meta.first || sources[sources.length - 1] !== meta.last)) return null;
+    return meta.digest;
+}
+
+function getSourcesByIdMap(sources) {
+    if (!Array.isArray(sources) || !sources.length) return new Map();
+    const cached = sourcesByIdCache.get(sources);
+    if (cached && cached.length === sources.length && cached.first === sources[0] && cached.last === sources[sources.length - 1]) {
+        return cached.map;
+    }
+    const map = new Map();
+    for (let i = 0; i < sources.length; i++) {
+        const s = sources[i];
+        if (s && s.id) map.set(s.id, s);
+    }
+    sourcesByIdCache.set(sources, { length: sources.length, first: sources[0], last: sources[sources.length - 1], map });
+    return map;
+}
 const kindKeys = {story:'storySummaries',stage:'stageSummaries',epic:'epicSummaries'};
 export const newSummaryId = () => 'summary-' + (globalThis.crypto?.randomUUID?.() || Date.now()+'-'+Math.random().toString(36).slice(2));
 export const summaryKey = item => item?.id || item?.hash;
@@ -119,29 +154,64 @@ function fnvMixStr(h, str) {
     }
     return h >>> 0;
 }
+function mixSourceEntry(h, s) {
+    return fnvMixStr(h, `${s.id || ''}:${s.floor ?? ''}:${s.revision || ''}:${s.memoryRevision || ''}:${s.variant ?? ''}:${s.ambiguous ? 1 : 0}|`);
+}
 function computeGraphInputSignature(nodes, sources, links, excludes) {
     let h = 2166136261;
-    h = fnvMixStr(h, `n:${nodes.length}|s:${Array.isArray(sources) ? sources.length : 0}|e:${excludes.join(',')}|`);
+    const srcLen = Array.isArray(sources) ? sources.length : 0;
+    h = fnvMixStr(h, `n:${nodes.length}|s:${srcLen}|e:${excludes.join(',')}|`);
+    const referencedSourceIds = nodes.length > 0 ? new Set() : null;
     for (let i = 0; i < nodes.length; i++) {
         const n = nodes[i];
         h = fnvMixStr(h, `${n.id || ''}\x1f${n.type || ''}\x1f${n.hash || ''}\x1f${n.saved ? 1 : 0}\x1f${n.carriedOver || n.metadata?.carriedOver ? 1 : 0}\x1f${n.messageId ?? ''}\x1f${n.matchedTag || ''}\x1f${getHash(n.content || '')}\x1f`);
         if (n.sourceMessageIds?.length) h = fnvMixStr(h, `${n.sourceMessageIds.join(',')}\x1f`);
         if (n.sourceHashes?.length) h = fnvMixStr(h, `${n.sourceHashes.join(',')}\x1f`);
         if (n.sourceStageHashes?.length) h = fnvMixStr(h, `${n.sourceStageHashes.join(',')}\x1f`);
-        if (n.provenance) h = fnvMixStr(h, `${inputSignature(n.provenance)}\x1f`);
+        if (n.provenance) {
+            h = fnvMixStr(h, `${inputSignature(n.provenance)}\x1f`);
+            for (const inp of n.provenance.inputs || []) {
+                if (inp?.sourceId) referencedSourceIds.add(inp.sourceId);
+            }
+        }
     }
-    if (Array.isArray(sources)) {
-        for (let i = 0; i < sources.length; i++) {
-            const s = sources[i];
-            if (!s) continue;
-            h = fnvMixStr(h, `${s.id || ''}:${s.floor ?? ''}:${s.revision || ''}:${s.memoryRevision || ''}:${s.variant ?? ''}:${s.ambiguous ? 1 : 0}|`);
+    if (srcLen > 0) {
+        const cachedDigest = getCapturedSourcesDigest(sources);
+        if (cachedDigest !== null) {
+            h = fnvMixStr(h, `sd:${cachedDigest.toString(36)}|`);
+            // Directly mix live fields of every source referenced by summary nodes/links so in-place mutations are always detected.
+            if (nodes.length > 0) {
+                if (links && typeof links === 'object') {
+                    for (const link of Object.values(links)) {
+                        for (const ref of link?.refs || []) if (ref?.id) referencedSourceIds.add(ref.id);
+                    }
+                }
+                if (referencedSourceIds.size > 0) {
+                    const byId = getSourcesByIdMap(sources);
+                    for (const sid of referencedSourceIds) {
+                        const s = byId.get(sid);
+                        if (s) h = mixSourceEntry(h, s);
+                    }
+                }
+            }
+        } else if (nodes.length > 0 || srcLen <= 256) {
+            for (let i = 0; i < srcLen; i++) {
+                const s = sources[i];
+                if (!s) continue;
+                h = mixSourceEntry(h, s);
+            }
+        } else {
+            for (const idx of [0, srcLen >> 1, srcLen - 1]) {
+                const s = sources[idx];
+                if (s) h = mixSourceEntry(h, s);
+            }
         }
     }
     if (links && typeof links === 'object') {
         const linkKeys = Object.keys(links);
         if (linkKeys.length) h = fnvMixStr(h, getHash(JSON.stringify(links)));
     }
-    return `g-${h.toString(36)}-${nodes.length}-${Array.isArray(sources) ? sources.length : 0}`;
+    return `g-${h.toString(36)}-${nodes.length}-${srcLen}`;
 }
 export function resolveSummaryGraph(state) {
     if (held.has(state) && cache.has(state)) return cache.get(state);
@@ -149,7 +219,7 @@ export function resolveSummaryGraph(state) {
     const signature = computeGraphInputSignature(nodes, state.chronicle?.sources, state.chronicle?.links, currentExcludes(state));
     if (cache.get(state)?.signature === signature) return cache.get(state);
     const byKey = new Map(), byHash = new Map();
-    const sourcesById = new Map((state.chronicle?.sources || []).filter(s => s && s.id).map(s => [s.id, s]));
+    const sourcesById = nodes.length ? getSourcesByIdMap(state.chronicle?.sources) : new Map();
     for (const node of nodes) {
         // Type is part of legacy identity, until explicit repair assigns stable IDs.
         node.key = node.id || node.type+':'+node.hash;

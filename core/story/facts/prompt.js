@@ -11,12 +11,12 @@ export const defaultFactsPrompt = `你是剧情剪辑台的事实整理器。请
 - 只按材料里明确发生的事更新；不续写、不猜测、不编造。
 - 只输出有变化或新增的卡，只写变了的字段；没变的勿写勿抄。补一句写 "add":{"备注":"新句"}。
 - 卡片只写现状：现状一两句，性格外貌只写稳定特征，备注只留后续有用的，不超字数；事件经过交给剧情摘要。
-- 人物区分客观「处境」（位置/伤势/行动）与内心「心境」（情绪走向、动摇、心结与未出口的想法，50 字内）。
-- 关系卡的「经历」只记重大共同经历与情感拐点，带楼层锚点（如 第12楼并肩突围），至多保留 5 条用分号隔开；日常琐事勿写。
+- 人物区分客观「处境」（位置/伤势/行动）与内心「心境」（情绪走向、动摇、心结与未出口的想法，50 字内）；仅被口头提及、远程通讯、回忆或计划未来到场的人物，严禁将其「处境」改写为当前主角所在地点。
+- 物品「持有者」区分所有权与暂借/送修/调查，借出或送修保留原主归属，仅调查用途不得改为持有者。关系卡「当前关系」只写双方现状，单向态度写进「态度」，分手后回忆往事不得改回相恋；「经历」只记重大共同经历与情感拐点，带楼层锚点（如 第12楼并肩突围），至多保留 5 条用分号隔开；日常琐事勿写。
 - 不要在卡片里留“昨天、明晚、刚才”等相对时间或当场动作；时间改楼层锚点，处境只写跨场景状态。
 - "请精简"的卡压缩所列字段到字数内（留【】标记）。"用户填写"的字段不动，除非明确推翻。
 - 目标或心境换了直接写新值，旧值自动记进“经过”，不用自写“曾经”。“经过”等元信息只读勿改回。
-- 现状字段只写明确事实；说法猜测进备注标【声称】【猜测】【某某认为】，推翻标【已推翻】，隐情标【只有某某知道】【秘密】。人物（含主角）认知写知晓秘密、被瞒或误解（揭开写 null）；偏好写稳定喜好禁忌。
+- 现状字段只写明确事实；说法猜测进备注标【声称】【猜测】【某某认为】，推翻标【已推翻】，隐情标【只有某某知道】【秘密】。人物（含主角）认知区分已知与未知边界，禁止告知不等于已知，部分告知只记已告知部分（揭开写 null）；偏好写稳定喜好禁忌。
 - 关键变更可附简短证据 "evidence":{"字段":"第N楼关键原句/动作(30字内)"}；若尚属人物自述或推测，可标 "confidence":"claim|guess" 或 "fieldConfidence":{"字段":"guess"}（明确实锤可省略）。
 - 难辨真假的矛盾不改字段，写进 conflicts。
 - 按名对应已有卡，换称呼进 aliases；不常直呼的设定线索物品可加 "triggers":["场景词"]。确认同体的代称马甲写 merge；同名不同类分建卡，存疑写 conflicts（field 填“身份”）。
@@ -53,13 +53,16 @@ ${buildProtocolExample({ deep: false })}
 </factCards>`;
 
 const responseRules = '最终只交一个严格 JSON 对象，检查括号配对，不重复示例。无变化写 {"cards":[],"noChange":true}。较新且可靠的字段证据优先，旧材料只补历史。';
+const responseRulesWithEnrichment = '先输出一个完整的 <factCards> 严格 JSON 块（检查括号配对，不重复示例，无变化写 {"cards":[],"noChange":true}）；若用户消息末尾附有【可选增量摘要结构增强】或【可选知情变化增强】且输出余量充足，可在 </factCards> 之后追加一个可选的 <summaryEnrichment> JSON 块（若无补充可直接省略，不影响 <factCards>）。较新且可靠的字段证据优先，旧材料只补历史。';
 export const factsSystemPrompt = '你是剧情剪辑台的事实整理器。只根据提供的材料更新事实卡片，不续写剧情，不扮演角色，不编造材料里没有的事。每张卡只写变了的字段，不要抄没变的内容。输出一个 <factCards> 块，不要解释或 Markdown 代码围栏。' + responseRules;
+export const factsSystemPromptWithEnrichment = '你是剧情剪辑台的事实整理器。只根据提供的材料更新事实卡片，不续写剧情，不扮演角色，不编造材料里没有的事。每张卡只写变了的字段，不要抄没变的内容。不要解释或 Markdown 代码围栏。' + responseRulesWithEnrichment;
+export const factsSystemPromptCustomProtocol = '你是剧情剪辑台的事实整理器。只根据提供的材料更新事实卡片，不续写剧情，不扮演角色，不编造材料里没有的事。严格遵守用户消息中指定的输出格式与协议，不要擅自添加未要求的标签、解释或 Markdown 代码围栏。' + responseRules;
 
 // Every default this prompt has had (hash:length of the text), the current one included. A chat or a saved configuration
 // keeps the text of its day; that is not a choice anyone made, so it reads as the current default and rule changes
-// reach it. A changed default goes on this list (tests/facts-request.test.mjs checks); the saved text is not rewritten.
-const stockFactsPrompts = new Set(['4f89005e:1189', '02c88bcf:1382', '61dd7e4f:1517', '3a6ad119:1481', '305999cd:1319', '3797ebcb:1255', 'a73972b8:1170', '90fbac11:1066', '413617db:677', '48a8f240:1301', '9d6a1f4a:1392', 'd2e8fb94:1698', 'da011938:1761', 'fa66d36a:2092']);
+// reach it. A changed default goes on this list; the saved text is not rewritten.
 const promptKey = value => { const source = String(value || '').replace(/\r\n/g, '\n').trim(); return `${getHash(source)}:${source.length}`; };
+const stockFactsPrompts = new Set(['4f89005e:1189', '02c88bcf:1382', '61dd7e4f:1517', '3a6ad119:1481', '305999cd:1319', '3797ebcb:1255', 'a73972b8:1170', '90fbac11:1066', '413617db:677', '48a8f240:1301', '9d6a1f4a:1392', 'd2e8fb94:1698', 'da011938:1761', 'fa66d36a:2092', '0c223585:2137', promptKey(defaultFactsPrompt)]);
 export const isStockFactsPrompt = value => stockFactsPrompts.has(promptKey(value));
 export const effectiveFactsPrompt = saved => !String(saved || '').trim() || isStockFactsPrompt(saved) ? defaultFactsPrompt : String(saved);
 
@@ -138,7 +141,7 @@ export function directoryRow(card) {
     return `- [${factKindLabels[card.kind]}] ${card.name}${aliases}${gist}`;
 }
 
-export function buildFactsPrompt(facts, material, { template = defaultFactsPrompt, maxCards = facts.settings?.maxCards || 40, timeContext = '', directory = false, userName = '', mode = 'smart' } = {}) {
+export function buildFactsPrompt(facts, material, { template = defaultFactsPrompt, maxCards = facts.settings?.maxCards || 40, timeContext = '', directory = false, userName = '', mode = 'smart', allowEnrichmentBlock = false } = {}) {
     const nonNotes = facts.cards.filter(card => card.kind !== 'note');
     const cleanUser = String(userName || '').trim();
     // Only what the material names goes whole, most named first; plus the active user persona card when present, and relationships whose two parties are both in the material.
@@ -188,10 +191,17 @@ export function buildFactsPrompt(facts, material, { template = defaultFactsPromp
         material: String(material || '').trim(),
     };
     let prompt = String(template || defaultFactsPrompt);
-    if (mode === 'compat' && isStockFactsPrompt(prompt)) {
+    const usingStockTemplate = isStockFactsPrompt(prompt);
+    if (mode === 'compat' && usingStockTemplate) {
         prompt = prompt
             .replace(describeProtocolRules({ deep: false }), describeProtocolRules({ deep: false, compat: true }))
             .replace(buildProtocolExample({ deep: false }), buildProtocolExample({ deep: false, compat: true }));
+    }
+    if (allowEnrichmentBlock && usingStockTemplate) {
+        prompt = prompt.replace(
+            '- 只输出一个 <factCards> JSON 块，无解释无围栏。',
+            '- 必须先输出一个完整 <factCards> JSON 块（无解释无围栏）；若末尾附有可选增强清单且余量充足，可在 </factCards> 后追加一个可选 <summaryEnrichment> JSON 块，否则省略。',
+        );
     }
     for (const [key, value] of Object.entries(replacements)) prompt = prompt.replaceAll(`{{${key}}}`, value);
     if (directoryText) {
@@ -201,7 +211,23 @@ export function buildFactsPrompt(facts, material, { template = defaultFactsPromp
     if (!String(template || '').includes('{{material}}')) prompt += `\n\n材料：\n${replacements.material}`;
     const userContext = cleanUser ? `当前主角／玩家角色：${cleanUser}（材料里的“你/我”若指主角，对应其人物卡）` : '';
     const header = [timeContext, userContext].filter(Boolean).join('\n');
-    return { prompt: [header, prompt].filter(Boolean).join('\n\n'), systemPrompt: factsSystemPrompt, cardIds: relevant.map(card => card.id) };
+    const customForbidsXml = !usingStockTemplate && (
+        /(?:严禁|不要|禁止|切勿|勿)[^，,。！？!?\n]{0,12}(?:XML|标签)/i.test(prompt)
+        || (/纯\s*JSON/i.test(prompt) && !/<factCards>/i.test(prompt))
+    );
+    const effectiveAllowEnrichment = Boolean(
+        allowEnrichmentBlock
+        && !customForbidsXml
+        && (usingStockTemplate || /<summaryEnrichment>/i.test(prompt)),
+    );
+    const resolvedSystemPrompt = customForbidsXml
+        ? factsSystemPromptCustomProtocol
+        : (effectiveAllowEnrichment ? factsSystemPromptWithEnrichment : factsSystemPrompt);
+    return {
+        prompt: [header, prompt].filter(Boolean).join('\n\n'),
+        systemPrompt: resolvedSystemPrompt,
+        cardIds: relevant.map(card => card.id),
+    };
 }
 
 export const defaultDeepFactsPrompt = `你是剧情剪辑台的全局记忆对账器（深度整理与跨章巩固）。下面是一段阶段总结背景，以及目前记录的全部在场事实卡片。请对整套卡片做一次全局对账、合卡、冲突复核与跨章提纯。

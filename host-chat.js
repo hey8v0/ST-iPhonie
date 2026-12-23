@@ -12,6 +12,7 @@ import {detectStoryAdvancement} from './core/prompt-time.js';
 import {worldInfoFor, loreTry, loreOptions} from './host-lore.js';
 import {pictureInputs, photoPicture, descriptionTagsRequest, englishTagsAnswer, hasEnglishTags, sizeFor} from './core/draw.js';
 import {readStoryLines, readStoryExact} from './story-exact.js';
+import {filterStoryLinesForAudience, filterExactMessagesForAudience} from './core/memory.js';
 import {forumContext, screenName} from './core/forum.js';
 import {promptOn, promptText} from './core/prompt-rules.js';
 import {activeText} from './core/llm.js';
@@ -111,8 +112,23 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     return Array.isArray(chat) && chat.length ? chat.length - 1 : -1;
   };
   const currentStoryTime = () => String(storyClock?.latestTime?.() || '').trim();
-  async function exactFor(preset) {
-    const result = preset.storyMode === 'exact' ? await exactReader(context, preset) : null;
+  const fallbackPeopleInfo = () => ({knownPeople: (backend.contacts?.() || []).map(c => c?.name).filter(Boolean)});
+  const scopeStoryLines = (lines, audience) => {
+    if (!audience || audience.mode === 'omniscient') return lines;
+    if (memory?.filterStoryLines) return memory.filterStoryLines(lines, audience);
+    return filterStoryLinesForAudience(lines, audience, fallbackPeopleInfo());
+  };
+  const scopeExact = (exact, audience) => {
+    if (!exact?.available) return {available: false, messages: []};
+    if (!audience || audience.mode === 'omniscient') return {available: true, messages: exact.messages || []};
+    if (memory?.deliverExactForAudience) return memory.deliverExactForAudience(exact, audience);
+    if (memory?.filterExactMessages) return {available: true, messages: memory.filterExactMessages(exact.messages, audience)};
+    return {available: true, messages: filterExactMessagesForAudience(exact.messages, audience, fallbackPeopleInfo(), {prompts: context()?.extensionPrompts, keptPresetTexts: exact.keptPresetTexts || []})};
+  };
+  async function exactFor(preset, audience = null) {
+    const result = preset.storyMode === 'exact'
+      ? await exactReader(context, preset, audience && audience.mode !== 'omniscient' ? {audience, filterAdded: lines => scopeStoryLines(lines, audience)} : {})
+      : null;
     if (result && !result.available) backend.reportDiagnostic?.('正文读取', {message: result.reason + '，已改用跟着酒馆'}, 'warn');
     return result;
   }
@@ -278,9 +294,12 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     const s = settings(), preset = activeChatPreset(s.chat), user = userName();
     const history = sources.history === true ? (thread?.messages || []).filter(m => m.kind !== 'system').slice(-preset.history) : [];
     const persona = sources.persona === false ? '' : person.persona || person.card;
-    // An exact saved prompt may already contain lore and character cards. Read visible story text independently.
-    const recent = sources.story === true ? await readStoryLines((context()?.chat || []).filter(m => !m?.extra?.isHidden),
+    const readingAudience = {mode: 'character', character: person?.name || '', characters: person?.name ? [person.name] : [], app: 'reading'};
+    // An exact saved prompt may already contain lore and character cards. Read visible story text independently
+    // and strictly filter for the co-reading companion's audience before building story text or scanning world info.
+    const rawRecent = sources.story === true ? await readStoryLines((context()?.chat || []).filter(m => !m?.extra?.isHidden),
       {...preset, storyMode: 'tavern'}, user, s.narration) : [];
+    const recent = scopeStoryLines(rawRecent, readingAudience);
     const storyText = recent.map(r => r.name + '：' + r.text).join('\n');
     const transcript = history.map(m => messageLine(m, user)).filter(Boolean).join('\n');
     const lore = sources.lore === true ? await worldInfoFor(context, {...loreOptions(preset), strictFilter: true,
@@ -331,8 +350,12 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
         if (signal.aborted) throw stopped();
         answer = cleanTagged(await answerFor(ctx, request, pics, signal), preset.cleanTags);
       } else {
-        const exact = await exactFor(preset);
-        const recent = exact?.available ? [] : await story(preset), forumSpace = forumSpaceOf(thread), watch = thread.type === 'group' && thread.watch === true;
+        const chatAudience = thread.type === 'group'
+          ? {mode: 'group_intersection', characters: people.map(p => p.name), app: 'chat_group'}
+          : {mode: 'character', character: people[0]?.name || thread.members[0] || '', characters: people.map(p => p.name), app: 'chat_dm'};
+        const exact = await exactFor(preset, chatAudience);
+        const exactActive = Boolean(exact?.available);
+        const recent = exactActive ? [] : await story(preset), forumSpace = forumSpaceOf(thread), watch = thread.type === 'group' && thread.watch === true;
         let recentAfterChat = [];
         const nonSysHistory = thread.messages.filter(m => m.kind !== 'system');
         const curFloor = currentStoryFloor();
@@ -341,7 +364,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
           if (storyAdvanced) {
             if (recent.length) {
               recentAfterChat = recent.slice(-takeCount);
-            } else if (exact?.available && Array.isArray(ctx?.chat) && ctx.chat.length) {
+            } else if (exactActive && Array.isArray(ctx?.chat) && ctx.chat.length) {
               recentAfterChat = (await readStoryLines(
                 ctx.chat.filter(m => !m?.extra?.isHidden),
                 {...preset, storyMode: 'tavern', context: takeCount, storyEach: 900, storyTotal: 1800},
@@ -352,13 +375,15 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
             }
           }
         }
+        const scopedRecent = scopeStoryLines(recent, chatAudience);
+        const scopedRecentAfterChat = scopeStoryLines(recentAfterChat, chatAudience);
+        const scopedExactMessages = exactActive ? scopeExact(exact, chatAudience).messages : [];
         const {forum, posts} = await forumFor(thread, s, user);
         // 查手机 × 聊天 (0.9.35): told once, in the next private chat with them.
-        // 世界书: scanned over the recent story and the chat itself, as the story's own request would be, and who is in the
-        // chat however deep the tavern scans.
-        const lore = preset.lore === false ? '' : await worldInfoFor(context, {...loreOptions(preset), ...(exact?.available ? {excludeText: exact.messages.map(m => m.content).join('\n\n'), onlyBooks: preset.loreExtraBooks || []} : {}), report: (...args) => backend.reportDiagnostic?.(...args), persona: userPersona(), characters: people.map(p => p.persona || p.card).join('\n'),
+        // 世界书: scanned ONLY over audience-scoped recent story and this chat itself, so excluded secrets cannot trigger secret lore entries.
+        const lore = preset.lore === false ? '' : await worldInfoFor(context, {...loreOptions(preset), ...(exactActive ? {excludeText: scopedExactMessages.map(m => m.content).join('\n\n'), onlyBooks: preset.loreExtraBooks || []} : {}), report: (...args) => backend.reportDiagnostic?.(...args), persona: userPersona(), characters: people.map(p => p.persona || p.card).join('\n'),
           // (By turns: the lines one side sent in a row are one entry, so the tavern's 扫描深度 covers whole turns.)
-          texts: [forum, ...recent.map(r => `${r.name}: ${r.text}`), ...scanTurns(thread.messages.slice(-preset.history).map(m => ({me: m.from === 'me', text: messageLine(m, user)})))], always: [people.map(p => p.name).join('、')]});
+          texts: [forum, ...scopedRecent.map(r => `${r.name}: ${r.text}`), ...scanTurns(thread.messages.slice(-preset.history).map(m => ({me: m.from === 'me', text: messageLine(m, user)})))], always: [people.map(p => p.name).join('、')]});
         // 记忆: the written-up older chat, and older messages that match the latest ones.
         const query = thread.messages.filter(m => m.kind !== 'system').slice(-6).map(m => messageLine(m, user)).join('\n');
         // 私聊带同群消息: what was said lately in the groups the contact is in too
@@ -373,7 +398,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
         if (!nudge && !reading && !watch) {
           searchOutcome = await runCharacterWebSearch(ctx, thread, people, user, signal);
         }
-        const request = pics => buildChatRequest({exact: exact?.available ? exact.messages : [], prompts: settings().promptRules, preset, thread, members: people, story: recent, recentAfterChat, user, userPersona: userPersona(), voiceFormat, lore, forum, privateChats, groups: shared, memory: combinedMemory, earlier: memory?.storyMemory() || '', images: !!backend.drawReady?.(), stickers: stickersFor(people.map(p => p.name)), nudge, cue, time: time || Date.now(), timeMode: timeSyncMode(settings()), storyTime: currentStoryTime(), statuses: statusesOf(people), peeked: peekedNow ? peekedNow.what || true : '', posts, outfit, pats: Object.fromEntries(people.map(p => [p.name, suffixOf(p.name)]).filter(([, s]) => s)), music: {share: s.music?.share !== false, listening: s.music?.share !== false ? backend.listening : null}, pictures: pics});
+        const request = pics => buildChatRequest({exact: scopedExactMessages, exactActive, prompts: settings().promptRules, preset, thread, members: people, story: exactActive ? [] : scopedRecent, recentAfterChat: scopedRecentAfterChat, user, userPersona: userPersona(), voiceFormat, lore, forum, privateChats, groups: shared, memory: combinedMemory, earlier: exactActive ? '' : (memory?.storyMemory(chatAudience) || ''), images: !!backend.drawReady?.(), stickers: stickersFor(people.map(p => p.name)), nudge, cue, time: time || Date.now(), timeMode: timeSyncMode(settings()), storyTime: currentStoryTime(), statuses: statusesOf(people), peeked: peekedNow ? peekedNow.what || true : '', posts, outfit, pats: Object.fromEntries(people.map(p => [p.name, suffixOf(p.name)]).filter(([, s]) => s)), music: {share: s.music?.share !== false, listening: s.music?.share !== false ? backend.listening : null}, pictures: pics});
         let sharedReading = '';
         if (settings().chat.withCoReading === true && thread.type === 'dm' && !nudge && !reading && preset.history > 0) {
           const contact = backend.contacts().find(c => c.name === thread.members[0]);
@@ -384,7 +409,12 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
         }
         let journalNote = '';
         if (journal?.chatContextFor && !reading) {
-          try { journalNote = await journal.chatContextFor(people.map(p => p.name)); } catch { /* optional */ }
+          try {
+            journalNote = await journal.chatContextFor(people.map(p => p.name), {
+              mode: chatAudience.mode,
+              includeStory: preset.storyMode !== 'off',
+            });
+          } catch { /* optional */ }
         }
         const readingRequest = pics => {
           const messages = request(pics);
@@ -856,9 +886,12 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       const name = thread.members[0], s = settings(), preset = activeChatPreset(s.chat), people = members(thread), user = userName();
       await backend.chatMutate(threadId, () => backend.chats.append(threadId, [{from: 'me', kind: 'system', text: `你发送了好友申请：「${said}」`}], {read: true}));
       backend.emit('chat', {threadId, typing: true});
-      const exact = await exactFor(preset), recent = exact?.available ? [] : await story(preset);
+      const askAudience = {mode: 'character', character: name, characters: [name], app: 'chat_dm'};
+      const exact = await exactFor(preset, askAudience), exactActive = Boolean(exact?.available), recent = exactActive ? [] : await story(preset);
       const remembered = memory ? (await memory.contextFor(thread, {query: said}).catch(() => ({text: ''}))).text : '';
-      const prompt = buildChatRequest({exact: exact?.available ? exact.messages : [], prompts: settings().promptRules, preset, thread, members: people.map(p => ({...p, voice: false})), story: recent, user, userPersona: userPersona(), voiceFormat: '', memory: remembered, earlier: memory?.storyMemory() || '', images: !!backend.drawReady?.(), stickers: stickersFor(people.map(p => p.name)), asking: said, timeMode: timeSyncMode(settings()), storyTime: currentStoryTime()});
+      const askExact = exactActive ? scopeExact(exact, askAudience).messages : [];
+      const askRecent = scopeStoryLines(recent, askAudience);
+      const prompt = buildChatRequest({exact: askExact, exactActive, prompts: settings().promptRules, preset, thread, members: people.map(p => ({...p, voice: false})), story: exactActive ? [] : askRecent, user, userPersona: userPersona(), voiceFormat: '', memory: remembered, earlier: exactActive ? '' : (memory?.storyMemory(askAudience) || ''), images: !!backend.drawReady?.(), stickers: stickersFor(people.map(p => p.name)), asking: said, timeMode: timeSyncMode(settings()), storyTime: currentStoryTime()});
       const reply = cleanTagged(await backend.generateText(ctx, {use: 'chat', prompt, trimNames: false}), preset.cleanTags);
       const items = parseChatReply(reply, {members: people.map(p => ({...p, voice: false})), user, voiceFormat: '', voiceNames: [], stickers: stickersFor(people.map(p => p.name))});
       const yes = items.findIndex(i => i.kind === 'befriend'), no = items.find(i => i.kind === 'refuse');
@@ -895,6 +928,20 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       refreshCuts();
     }
   });
+  const chattedNames = () => {
+    const here = backend.here?.(), out = new Set();
+    for (const t of dmRows) {
+      if (!inSpace(t, here) || !t.members?.[0]) continue;
+      if (t.last || (Array.isArray(t.messages) && t.messages.length)) out.add(t.members[0]);
+    }
+    for (const g of groups) {
+      if (!inSpace(g, here)) continue;
+      if (g.last || (Array.isArray(g.messages) && g.messages.length)) {
+        for (const m of g.members || []) if (m) out.add(m);
+      }
+    }
+    return out;
+  };
   function storyCastSet(only = null) {
     const names = new Set();
     const add = n => { const s = String(n || '').trim(); if (s) names.add(s); };
@@ -913,7 +960,8 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     for (const m of recent) if (!m.is_user) add(m.name);
     const text = recent.slice(-3).map(m => m.mes || '').join('\n');
     if (text) {
-      for (const c of backend.contacts?.() || []) if (c?.name && text.includes(c.name)) add(c.name);
+      const pool = backend.storyContacts ? backend.storyContacts([], {chatted: chattedNames()}) : (backend.contacts?.() || []);
+      for (const c of pool) if (c?.name && text.includes(c.name)) add(c.name);
     }
     return names;
   }
@@ -993,13 +1041,17 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     const s = settings();
     return s.chat.proactive?.on === true && ((s.general.voiceEnabled !== false && s.general.voiceMode === 'separate') || (s.draw.enabled && s.draw.mode === 'separate'));
   }
-  const storyContactNames = (only = null) => (backend.storyContacts ? backend.storyContacts(only) : backend.contacts()).map(c => c.name);
+  const storyContactNames = (only = null) => (backend.storyContacts ? backend.storyContacts(only, {chatted: chattedNames()}) : backend.contacts()).map(c => c.name);
   /** The phone part's rule for that request; '' when there is no one to send anything, or it is not the phone's turn. */
-  async function phoneAfterPlan() {
+  async function phoneAfterPlan(only = null) {
     if (!phoneTurn()) return '';
     const list = await backend.chats.list().catch(() => null);
-    if (list) groups = list.filter(t => t.type === 'group');
-    return phoneAfterRule(activeChatPreset(settings().chat), {user: userName(), names: storyContactNames(), groups: groupDescriptors(), images: !!backend.drawReady?.(), ...lifeRules()}) + (groupLimits() ? '\n' + groupLimits() : '');
+    if (list) {
+      dmRows = list.filter(t => t.type === 'dm');
+      groups = list.filter(t => t.type === 'group');
+    }
+    const cast = Array.isArray(only) ? only : [...storyCastSet()];
+    return phoneAfterRule(activeChatPreset(settings().chat), {user: userName(), names: storyContactNames(cast), groups: groupDescriptors(), images: !!backend.drawReady?.(), ...lifeRules()}) + (groupLimits() ? '\n' + groupLimits() : '');
   }
   /** The 正文 rule for the story request while 正文联动手机 is on: who can send what, and how (<phone>). */
   function storyPlan(only = null) {
@@ -1439,7 +1491,8 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     // Not someone who is not friends with the user right now (either way).
     const apart = new Set((await backend.threads()).filter(t => t.type === 'dm' && (t.friend || t.blocked)).map(t => t.members[0]));
     if (!valid()) return false;
-    const roles = backend.contacts().filter(c => c.source === 'role' && !apart.has(c.name)), now = ctx?.name2;
+    const storyList = backend.storyContacts ? backend.storyContacts(null, {chatted: chattedNames()}) : backend.contacts();
+    const roles = storyList.filter(c => c.source === 'role' && !apart.has(c.name)), now = ctx?.name2;
     const name = wanted ? (backend.contacts().some(c => c.name === wanted) && !apart.has(wanted) ? wanted : '') : roles.find(c => c.name === now)?.name || roles[Math.floor(random() * roles.length)]?.name;
     if (!name) return false;
     try {
@@ -1550,14 +1603,17 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
   const letterFailed = new Map();
   async function writeLetter(thread, m, now) {
     const s = settings(), preset = activeChatPreset(s.chat), user = userName(), person = members(thread)[0];
+    const letterAudience = {mode: 'character', character: person.name, characters: [person.name], app: 'chat_letter'};
     const remembered = memory ? (await memory.contextFor(thread, {query: m.letter.text.slice(0, 200)}).catch(() => ({text: ''}))).text : '';
-    const exact = await exactFor(preset), recent = exact?.available ? [] : await story(preset), history = thread.messages.slice(-30);
-    // 世界书 (0.9.37; letters were written without it): scanned over the letter, the chat lately and the story.
-    const lore = preset.lore === false ? '' : await worldInfoFor(context, {...loreOptions(preset), ...(exact?.available ? {excludeText: exact.messages.map(m => m.content).join('\n\n'), onlyBooks: preset.loreExtraBooks || []} : {}), report: (...args) => backend.reportDiagnostic?.(...args), persona: userPersona(), characters: person.persona || person.card || '',
-      texts: [...recent.slice(-6).map(r => `${r.name}: ${r.text}`), ...scanTurns(history.slice(-12).map(x => ({me: x.from === 'me', text: messageLine(x, user)}))), m.letter.text], always: [person.name]});
+    const exact = await exactFor(preset, letterAudience), exactActive = Boolean(exact?.available), recent = exactActive ? [] : await story(preset), history = thread.messages.slice(-30);
+    const letterRecent = scopeStoryLines(recent, letterAudience);
+    const letterExact = exactActive ? scopeExact(exact, letterAudience).messages : [];
+    // 世界书 (0.9.37; letters were written without it): scanned ONLY over audience-scoped story, this chat, and the letter.
+    const lore = preset.lore === false ? '' : await worldInfoFor(context, {...loreOptions(preset), ...(exactActive ? {excludeText: letterExact.map(x => x.content).join('\n\n'), onlyBooks: preset.loreExtraBooks || []} : {}), report: (...args) => backend.reportDiagnostic?.(...args), persona: userPersona(), characters: person.persona || person.card || '',
+      texts: [...letterRecent.slice(-6).map(r => `${r.name}: ${r.text}`), ...scanTurns(history.slice(-12).map(x => ({me: x.from === 'me', text: messageLine(x, user)}))), m.letter.text], always: [person.name]});
     const prompt = letterRequest({prompts: s.promptRules, partner: person.name, persona: person.persona || person.card, user, userPersona: userPersona(), lore, memory: remembered,
-      earlier: exact?.available ? '' : memory?.storyMemory() || '', story: recent, history, letter: m.letter.text, sentAt: m.at, now});
-    if (exact?.available) prompt.unshift(...exactBackground(exact.messages));
+      earlier: exactActive ? '' : (memory?.storyMemory(letterAudience) || ''), story: exactActive ? [] : letterRecent, history, letter: m.letter.text, sentAt: m.at, now});
+    if (exactActive && letterExact.length) prompt.unshift(...exactBackground(letterExact));
     return letterText(await backend.generateText(context(), {use: 'chat', prompt, plainText: true, trimNames: false, responseLength: 2000}));
   }
   // The user's letters are looked for every five minutes (every chat read); letters on their way, every half minute
@@ -1734,9 +1790,13 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     if (!thread) return loreTry(context, {...loreOptions(preset), persona: userPersona(), texts: [line]});
     const people = members(thread), lines = thread.messages.slice(-preset.history).map(m => ({me: m.from === 'me', text: messageLine(m, user)}));
     if (line) lines.push({me: true, text: `${user}：${line}`});
+    const testAudience = thread.type === 'group'
+      ? {mode: 'group_intersection', characters: people.map(p => p.name), app: 'chat_group'}
+      : {mode: 'character', character: people[0]?.name || thread.members[0] || '', characters: people.map(p => p.name), app: 'chat_dm'};
+    const scopedStory = scopeStoryLines(await story(preset), testAudience);
     const {forum} = await forumFor(thread, s, user);
     return loreTry(context, {...loreOptions(preset), persona: userPersona(), characters: people.map(p => p.persona || p.card).join('\n'),
-      texts: [forum, ...(await story(preset)).map(r => `${r.name}: ${r.text}`), ...scanTurns(lines)], always: [people.map(p => p.name).join('、')]});
+      texts: [forum, ...scopedStory.map(r => `${r.name}: ${r.text}`), ...scanTurns(lines)], always: [people.map(p => p.name).join('、')]});
   }
 
   return {

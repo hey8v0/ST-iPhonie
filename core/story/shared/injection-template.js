@@ -1,12 +1,48 @@
+export const DEFAULT_INJECTION_DEPTH = 999;
+
+export function normalizeInjectionDepth(value, fallback = DEFAULT_INJECTION_DEPTH) {
+    if (value !== '' && value !== null && value !== undefined && typeof value !== 'boolean') {
+        const parsed = Number(typeof value === 'string' ? value.trim() : value);
+        if (typeof value === 'string' && !value.trim()) {
+            // Treat whitespace-only strings as unset so they fall back to engine default.
+        } else if (Number.isFinite(parsed) && parsed >= 0) {
+            return Math.round(parsed);
+        }
+    }
+    const fb = Number(fallback);
+    return Number.isFinite(fb) && fb >= 0 ? Math.round(fb) : DEFAULT_INJECTION_DEPTH;
+}
+
 export function normalizeLineEndings(value) {
     return String(value || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
 }
 
+const PRIOR_BUILTIN_TEMPLATES = [
+    `【剧情剪辑台：长期剧情记忆】
+以下内容是已经压缩整理过的剧情记忆。请把它当作已发生事实与长期线索参考，不要复述给用户，也不要替代当前回合正文。
+
+{{memory}}`,
+    `【剧情剪辑台：长期剧情记忆】
+以下内容是已经压缩整理过的剧情记忆。请把它当作已发生事实与长期线索参考，不要复述给用户，也不要替代当前回合正文。
+
+{{memory}}
+【剧情剪辑台：长期剧情记忆结束】`,
+];
+
+function normalizeTemplateForMatch(value) {
+    return normalizeLineEndings(value || '')
+        .split('\n')
+        .map(line => line.trim())
+        .join('\n')
+        .trim();
+}
+
 export function migrateBuiltInInjectionDefaults(injection, legacyTemplate, nextTemplate, options = {}) {
     if (!injection || typeof injection !== 'object') return false;
-    const currentTemplate = normalizeLineEndings(injection.template || '').trim();
-    const recognizedLegacyTemplate = normalizeLineEndings(legacyTemplate || '').trim();
-    if (!recognizedLegacyTemplate || currentTemplate !== recognizedLegacyTemplate) return false;
+    const currentTemplate = normalizeTemplateForMatch(injection.template || '');
+    const recognizedList = Array.isArray(legacyTemplate) ? legacyTemplate : [legacyTemplate, ...PRIOR_BUILTIN_TEMPLATES];
+    const recognizedSet = new Set(recognizedList.map(normalizeTemplateForMatch).filter(Boolean));
+    if (!recognizedSet.size || !recognizedSet.has(currentTemplate)) return false;
     const legacyDepth = Number(options.legacyDepth ?? 4);
     const nextDepth = Number(options.nextDepth ?? 999);
     injection.template = String(nextTemplate || legacyTemplate);
