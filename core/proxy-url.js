@@ -1,12 +1,33 @@
-// Same-origin SillyTavern CORS proxy, with an explicit HTTP(S) upstream.
+// Same-origin SillyTavern CORS proxy, with an explicit HTTP(S) upstream (plain or percent-encoded).
+export function proxyUpstream(value) {
+ const raw = String(value || '').trim();
+ if (!raw.startsWith('/proxy/')) return '';
+ const part = raw.slice(7);
+ let target = part;
+ if (/^https?%3a%2f%2f/i.test(part)) {
+  try { target = decodeURIComponent(part); } catch { return ''; }
+ }
+ if (!/^https?:\/\//i.test(target) || /\s/.test(target)) return '';
+ let url; try { url = new URL(target); } catch { return ''; }
+ if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash) return '';
+ return target;
+}
+
 export function proxyAddress(value) {
  const raw = String(value || '').trim();
  if (!raw.startsWith('/proxy/')) return null;
- const target = raw.slice(7);
+ const part = raw.slice(7);
+ let target = part;
+ if (/^https?%3a%2f%2f/i.test(part)) {
+  try { target = decodeURIComponent(part); } catch { throw Error('代理地址格式不对，例如 /proxy/https://example.com/v1'); }
+ }
  let url; try { url = new URL(target); } catch { throw Error('代理地址格式不对，例如 /proxy/https://example.com/v1'); }
  if (!/^https?:\/\//i.test(target) || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || /\s/.test(target) || url.hash) throw Error('代理地址需要是 /proxy/http:// 或 /proxy/https:// 开头的网址');
  return raw;
 }
+
+/** Whether a tavern proxy response actually returned a tavern login redirect or HTML login page instead of upstream data. */
+export const isTavernLoginResponse = r => !!r && (r.redirected || (r.status === 401 && /text\/html/i.test(r.headers?.get?.('content-type') || '')));
 
 /**
  * What a tavern with no /proxy/ answers (TauriTavern for now): its own page, or that it knows no such path. Told by what came back and

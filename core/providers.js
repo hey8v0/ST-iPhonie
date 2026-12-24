@@ -1,12 +1,13 @@
 import {parseVoiceModels, mergeVoiceModels, voiceModelId, voiceTransport} from './model-catalog.js';
 import {elevenTurboSpeech} from './eleven-dialogue.js';
 import {buildDoubaoRequest,doubaoAudio,DOUBAO_VOICES} from './doubao.js';
-import {proxyAddress, noTavernProxy, tavernLogin} from './proxy-url.js';
+import {proxyAddress, proxyUpstream, noTavernProxy, tavernLogin, isTavernLoginResponse} from './proxy-url.js';
 import { validateKey, MULTI_KEY, keyTail, parseTextKeys } from './keys.js';
 import { languageCode } from './languages.js';
 import { TTSParameters as P, CUSTOM_NO_PROXY, FISH_PROXY_NOTE, FISH_NATIVE_REFS, FISH_API, FISH_TAURI_NOTE, FISH_PROXY_PAGE, FISH_CHANNEL_NOTE, DOUBAO_PROXY_NOTE, DOUBAO_DIRECT_NOTE, DOUBAO_RELAY_NOTE, DOUBAO_PROXY_PAGE, tauriTavern, setFishCompat, roleSpeechSpeed } from './parameters.js';
 import { speakable } from './voice-fx.js';
-import { buildCustomRequest, customInit, readCustomAnswer, customVoices, catalogOptions, catalogPage, gradioRoot, referenceFile, serviceSaid, usesId, customSetOf, customParams, CUSTOM_DEFAULT } from './custom-voice.js';
+import { buildCustomRequest, customInit, customAuthHeaders, readCustomAnswer, customVoices, catalogOptions, catalogPage, gradioRoot, referenceFile, serviceSaid, usesId, customSetOf, customParams, CUSTOM_DEFAULT } from './custom-voice.js';
+import { checkCustomKeyAuthorization, customUpstreamOrigin, parseBalanceCatalog, readCustomBalance } from './custom-preset.js';
 import { unpacked, audioKind } from './audio-bytes.js';
 const names={fish:'Fish Audio',mini:'MiniMax',eleven:'ElevenLabs',mimo:'小米 MiMo',doubao:'豆包语音',custom:'自己的接口'};
 export const miniBase=c=>'https://'+(c.region==='cn'?'api.minimaxi.com':c.region==='uw'?'api-uw.minimax.io':'api.minimax.io');
@@ -155,6 +156,8 @@ export async function httpError(engine,response,what='',secrets=[],relay=false){
 const KEY_SWITCH=new Set([401,402,403,429]);
 const KEY_BEHIND_LOGIN='这个酒馆开了密码登录：带密钥的请求经酒馆转发会顶掉登录（浏览器会一直要密码），所以没有转发。这个服务要自己允许网页直接访问（跨域 CORS），或者换一个没开密码登录的酒馆';
 const originOf=target=>{try{return new URL(target,globalThis.location?.href).origin;}catch{return '';}};
+const upstreamOriginOf=target=>{const up=proxyUpstream(target);return originOf(up||target);};
+const hasAuthorizationHeader=headers=>Object.keys(headers||{}).some(h=>/^authorization$/i.test(h));
 /** A pause that ends early, as stopped, when the signal says so. */
 const pause=(ms,signal)=>new Promise((resolve,reject)=>{if(signal?.aborted){reject(new DOMException('已停止','AbortError'));return;}const t=setTimeout(()=>{signal?.removeEventListener('abort',stop);resolve();},ms),stop=()=>{clearTimeout(t);reject(new DOMException('已停止','AbortError'));};signal?.addEventListener('abort',stop,{once:true});});
 export class Providers{
@@ -162,8 +165,8 @@ export class Providers{
  constructor(fetcher=globalThis.fetch.bind(globalThis)){this.fetcher=fetcher;this.keys=new Map();this.references=new Map();this.refused=new Map();this.pools=new Map();
   // 自己的接口: the {{id}} of lines that got no answer (sent again with it), the services only the tavern's proxy reaches.
   this.unsettled=new Map();this.customVia=new Set();this.page=globalThis.location;
-  // 自己的接口's keys, one per set (the backend keeps them).
-  this.customKeys=new Map();this.modelCache=new Map();}
+  // 自己的接口's keys and bound authorized origins, one per set (the backend keeps them).
+  this.customKeys=new Map();this.customKeyOrigins=new Map();this.modelCache=new Map();}
  setKey(engine,key){key=validateKey(engine,key);
   // 自己的接口: one key a set (lines of "<set id><tab><key>"); a plain key is the first set's, as one saved before sets.
   if(engine==='custom'){this.customKeys=key.includes('	')?parseTextKeys(key):key?new Map([[CUSTOM_DEFAULT,key]]):new Map();return;}
@@ -173,8 +176,9 @@ export class Providers{
  pool(engine){const keys=(this.keys.get(engine)||'').split('\n').filter(Boolean);let p=this.pools.get(engine);if(!p){p={current:'',refused:new Set()};this.pools.set(engine,p);}
   for(const key of p.refused)if(!keys.includes(key))p.refused.delete(key);if(!keys.includes(p.current))p.current=keys.find(key=>!p.refused.has(key))||keys[0]||'';return {keys,p};}
  currentKey(engine){return this.pool(engine).p.current;}
- /** 自己的接口: a set's key ('' without one). */
+ /** 自己的接口: a set's key ('' without one) and its bound authorized upstream origin ('' if legacy unbound). */
  customKey(set=CUSTOM_DEFAULT){return this.customKeys.get(set||CUSTOM_DEFAULT)||'';}
+ customKeyOrigin(set=CUSTOM_DEFAULT,params=null){return String(params?.keyOrigin||this.customKeyOrigins.get(set||CUSTOM_DEFAULT)||'').trim().toLowerCase();}
  /** {count, current (1-based), refused} for an engine with keys, else null. */
  keyPool(engine){const {keys,p}=this.pool(engine);return keys.length?{count:keys.length,current:keys.indexOf(p.current)+1,refused:p.refused.size}:null;}
  /** Each saved key as the UI may show it: its last characters, whether it is in use, whether it was refused this time. */
@@ -239,31 +243,47 @@ export class Providers{
   const turn=(this.customTurn||Promise.resolve()).catch(()=>{}).then(()=>this.speakCustomNow(request,signal));
   this.customTurn=turn;return turn;
  }
+ /** Checks a tavern proxy response for login redirect/page, disabled proxy, or tavern without /proxy/. */
+ async checkCustomProxyResponse(r){
+  if(isTavernLoginResponse(r))throw Object.assign(Error('酒馆转发返回了登录页面，可能是酒馆登录失效或转发接口受限；请先重新登录酒馆后再试'),{code:'TAVERN_AUTH',status:r.status});
+  const said=await r.clone().text().catch(()=>'');
+  if(/CORS proxy is disabled/i.test(said))throw Error('自己的接口不让网页直接访问：在酒馆的 config.yaml 里把 enableCorsProxy 改成 true 再重启酒馆');
+  if(noTavernProxy(said))throw Object.assign(Error(CUSTOM_NO_PROXY),{code:'TAVERN_PROXY'});
+  return r;
+ }
  async speakCustomNow(request,signal){
-  const key=this.customKey(request.config),audio=request.refFile?this.references.get(request.refFile):'';
+  const setId=request.config||CUSTOM_DEFAULT,key=this.customKey(setId),keyOrigin=this.customKeyOrigin(setId);
+  const audio=request.refFile?this.references.get(request.refFile):'';
   if(request.refFile&&!audio)throw Error('参考音频读不出来了：在引擎 App「自己的接口」的音色里重新上传一段');
   const uploaded=audio&&request.answer==='gradio'?await this.gradioUpload(request,audio,signal):'';
   // {{id}}: a line that got no answer last time goes again with the same one, so a service that keeps them
   // (Idempotency-Key) answers with what it made instead of making and charging it twice. An answered line gets a new one.
   const which=JSON.stringify([request.url,request.headers,request.body??null]),id=this.unsettled.get(which)||crypto.randomUUID();
-  const {url,init}=customInit(request,key,{audio,uploaded,id});
+  const {url,init}=customInit(request,key,{audio,uploaded,id,keyOrigin});
   // Links and later steps are read with the same headers, less the head of a body they do not have.
   const asked=Object.fromEntries(Object.entries(init.headers).filter(([h])=>h.toLowerCase()!=='content-type'));
-  // What came through the tavern's proxy, asked by the plugin or written in the address: a tavern with none answers with its own page.
-  const passed=async r=>{const said=await r.clone().text().catch(()=>'');if(/CORS proxy is disabled/i.test(said))throw Error('自己的接口不让网页直接访问：在酒馆的 config.yaml 里把 enableCorsProxy 改成 true 再重启酒馆');if(noTavernProxy(said))throw Error(CUSTOM_NO_PROXY);return r;};
+  const passed=r=>this.checkCustomProxyResponse(r);
   const tavern=async(target,how)=>{
    // The tavern's proxy passes JSON on and nothing else.
    if(how.body&&typeof how.body!=='string')throw Error('连不上自己的接口。这种接口收表单或文件，酒馆的转发传不了：服务开着吗？地址和端口对吗？它要自己允许跨域');
    const relayed=await this.tavern(target,how,signal).catch(error=>{if(error?.login||signal?.aborted)throw error;return null;});if(!relayed)throw Error('连不上自己的接口：地址不对、服务没开，或者它不让网页直接访问（可以在酒馆的 config.yaml 里把 enableCorsProxy 改成 true 再重启酒馆）');
    return passed(relayed);};
   // A service only the tavern's proxy reaches is asked there at once from then on (while the page is open).
-  const send=async(target,how=init)=>{const at=originOf(target);if(this.proxy&&at&&this.customVia.has(at))return tavern(target,how);
+  // Manual /proxy/ URLs never double-wrap through this.tavern and apply the same Basic Auth & proxy response checks.
+  const send=async(target,how=init)=>{
+   const manualProxy=!!proxyAddress(target);
+   if(manualProxy){
+    if(hasAuthorizationHeader(how?.headers)&&await(this.behindLogin??=tavernLogin(this.fetcher,this.page)))throw Object.assign(Error(KEY_BEHIND_LOGIN),{login:true});
+    let r;try{r=await fetchWithPolicy(this.fetcher,target,how,signal);}catch(error){if(signal?.aborted)throw error;throw Error('连不上酒馆的转发：'+error.message);}
+    return passed(r);
+   }
+   const at=upstreamOriginOf(target);if(this.proxy&&at&&this.customVia.has(at))return tavern(target,how);
    let r;try{r=await fetchWithPolicy(this.fetcher,target,how,signal);}catch(error){if(signal?.aborted||!this.proxy||!/无法连接/.test(error.message))throw error;const relayed=await tavern(target,how);if(at)this.customVia.add(at);return relayed;}
-   return proxyAddress(target)?passed(r):r;};
+   return r;};
   // 换模型: only when this voice's model is not the one loaded last.
   const loaded=(request.before||[]).join('\n');
-  if(loaded&&this.customLoaded!==loaded){this.customLoaded='';for(const step of request.before){const {url:target,init:get}=customInit({...request,url:step,method:'GET',body:undefined},key,{id});const r=await send(target,get).catch(e=>{throw Error('换模型失败：'+e.message);});
-   if(!r.ok){const said=(await r.text().catch(()=>'')).replace(/\s+/g,' ').slice(0,160);throw Error('换模型失败（HTTP '+r.status+'）'+(said?'：'+said:'')+'：检查音色里模型的路径');}await r.body?.cancel?.().catch(()=>{});}this.customLoaded=loaded;}
+  if(loaded&&this.customLoaded!==loaded){this.customLoaded='';for(const step of request.before){const {url:target,init:get}=customInit({...request,url:step,method:'GET',body:undefined},key,{id,keyOrigin});const r=await send(target,get).catch(e=>{throw Error('换模型失败：'+e.message);});
+   if(!r.ok){const said=serviceSaid(await r.text().catch(()=>''),key?[key]:[]).slice(0,160);throw Error('换模型失败（HTTP '+r.status+'）'+(said?'：'+said:'')+'：检查音色里模型的路径');}await r.body?.cancel?.().catch(()=>{});}this.customLoaded=loaded;}
   let answered=false;
   try{
    let response=await send(url);
@@ -272,10 +292,12 @@ export class Providers{
    for(const wait of this.retryWaits||[5000,10000,20000,40000]){if(response.status!==504||!usesId(request))break;await response.body?.cancel?.().catch(()=>{});await pause(wait,signal);response=await send(url);}
    if(response.status===504&&usesId(request)){await response.body?.cancel?.().catch(()=>{});throw Error('自己的接口那边排队太久：等了好几分钟还没做好，这句先跳过。过一会儿再播，会用同一个编号去要，不用重做');}
    answered=true;
-   // A signed download URL can point at a separate media host. Service credentials belong to the API origin.
-   const load = link => send(link, {method: 'GET', headers: originOf(link) === originOf(url) ? asked : {}});
-   const blob=await readCustomAnswer(response,request,{read:limitedBytes,load,wave:wavePCM});
-   this.unsettled.delete(which);return blob;
+   // A signed download URL can point at a separate media host. Service credentials belong to the API origin only.
+   const load = link => send(link, {method: 'GET', headers: upstreamOriginOf(link) === upstreamOriginOf(url) ? asked : {}});
+   const blob=await readCustomAnswer(response,request,{read:limitedBytes,load,wave:wavePCM,secrets:key?[key]:[]});
+   this.unsettled.delete(which);
+   try{this.onSpend?.('custom',setId);}catch{}
+   return blob;
   }catch(error){
    if(request.answer==='gradio')this.gradioFiles?.clear();
    // No answer, or not the end of one (cut off, stopped, still being made): the same id next time.
@@ -287,11 +309,17 @@ export class Providers{
   * The tavern's proxy, for 自己的接口. A key sent as Authorization through a tavern behind a password login takes the
   * login's place, and the browser asks for the tavern's password again and again: such a request is not sent.
   */
- async tavern(url,init,signal){if(Object.keys(init?.headers||{}).some(h=>/^authorization$/i.test(h))&&await(this.behindLogin??=tavernLogin(this.fetcher,this.page)))throw Object.assign(Error(KEY_BEHIND_LOGIN),{login:true});return this.proxy(url,init,signal);}
- /** How a service is asked while it is being set up (core/custom-detect.js): quickly, with the key if there is one. */
- customTools(set){const key=this.customKey(set),headers=key?{Authorization:'Bearer '+key}:{};
-  return {direct:(url,init={})=>this.fetcher(url,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(init.mode?2500:6000),...init,...(init.mode?{}:{headers:{...headers,...init.headers}})}),
-   proxy:this.proxy?(url,init={})=>this.tavern(url,{method:'GET',...init,headers:{...headers,...init.headers}},AbortSignal.timeout(8000)):null};}
+ async tavern(url,init,signal){if(hasAuthorizationHeader(init?.headers)&&await(this.behindLogin??=tavernLogin(this.fetcher,this.page)))throw Object.assign(Error(KEY_BEHIND_LOGIN),{login:true});return this.proxy(url,init,signal);}
+ /** How a service is asked while it is being set up (core/custom-detect.js): quickly, with the configured auth header if authorized. */
+ customTools(set,headerTemplate=''){
+  const key=this.customKey(set),keyOrigin=this.customKeyOrigin(set);
+  const authFor=target=>{
+   if(!key)return {};
+   if(keyOrigin&&!checkCustomKeyAuthorization({keyOrigin},target,true).ok)return {};
+   return customAuthHeaders(headerTemplate,key);
+  };
+  return {direct:(url,init={})=>this.fetcher(url,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(init.mode?2500:6000),...init,...(init.mode?{}:{headers:{...authFor(url),...init.headers}})}),
+   proxy:this.proxy?(url,init={})=>this.tavern(url,{method:'GET',...init,headers:{...authFor(url),...init.headers}},AbortSignal.timeout(8000)):null};}
  /** A Gradio app takes a reference audio by where it keeps it: uploaded once a page, asked again after anything failed. */
  async gradioUpload(request,audio,signal){
   const root=gradioRoot(request.url),slot=root+'|'+request.refFile;this.gradioFiles??=new Map();
@@ -309,6 +337,7 @@ export class Providers{
   const local=models ? String(params.modelChoices||'').split(/[,\s]+/).filter(Boolean).map(id=>({id,name:id}))
     : customVoices({params});
   const address=models?params.modelUrl:params.listUrl;
+  const label=models?'模型列表':'音色列表';
   let result={voices:[],more:false,token:''},note='',failed=false,remoteSearch=false;
   if(address){
     try {
@@ -318,15 +347,43 @@ export class Providers{
       if(options.cursor && token)query.set(options.cursor,token);
       if(options.page)query.set(options.page,String(page+1));
       const suffix=query.size?(address.includes('?')?'&':'?')+query:'';
-      const headers=String(params.headers||'').split('\n').filter(line=>!/\{\{\s*model\s*\}\}/.test(line)).join('\n');
-      const {url,init}=customInit({url:address+suffix,method:'GET',headers},this.customKey(set));
-      let response=await fetchWithPolicy(this.fetcher,url,init).catch(()=>null);
-      if(!response && this.proxy){
-        response=await this.tavern(url,init).catch(()=>null);
-        if(response && noTavernProxy(await response.clone().text().catch(()=>'')))response=null;
+      const baseOrigin=params.url?upstreamOriginOf(params.url):'';
+      const targetOrigin=upstreamOriginOf(address);
+      // Never forward API credentials to an unrelated third-party domain.
+      const sameOrigin=!baseOrigin || !targetOrigin || baseOrigin===targetOrigin;
+      const headers=sameOrigin ? String(params.headers||'').split('\n').filter(line=>!/\{\{\s*model\??\s*\}\}/i.test(line)).join('\n') : '';
+      const key=sameOrigin ? this.customKey(set) : '';
+      const keyOrigin=sameOrigin ? this.customKeyOrigin(set,params) : '';
+      const {url,init}=customInit({url:address+suffix,method:'GET',headers},key,{keyOrigin});
+      const manualProxy=!!proxyAddress(url);
+      let response=null;
+      if(manualProxy){
+        if(hasAuthorizationHeader(init.headers)&&await(this.behindLogin??=tavernLogin(this.fetcher,this.page)))throw Object.assign(Error(KEY_BEHIND_LOGIN),{login:true});
+        response=await fetchWithPolicy(this.fetcher,url,init).catch(()=>null);
+        if(!response)throw Error(label+'地址连不上');
+        try{await this.checkCustomProxyResponse(response);}catch(err){if(err?.code==='TAVERN_PROXY')throw Error(label+'地址连不上：当前酒馆没有可用的转发功能');throw err;}
+      }else{
+        const at=upstreamOriginOf(url);
+        const viaTavern=async()=>{
+          const relayed=await this.tavern(url,init);
+          try{await this.checkCustomProxyResponse(relayed);}catch(err){if(err?.code==='TAVERN_PROXY')throw Error(label+'地址连不上：当前酒馆没有可用的转发功能');throw err;}
+          return relayed;
+        };
+        if(this.proxy && at && this.customVia.has(at)){
+          response=await viaTavern().catch(err=>{if(err?.login||err?.code==='TAVERN_AUTH'||/enableCorsProxy|没有可用的转发功能/.test(err?.message||''))throw err;return null;});
+        }else{
+          response=await fetchWithPolicy(this.fetcher,url,init).catch(()=>null);
+          if(!response && this.proxy){
+            response=await viaTavern().catch(err=>{if(err?.login||err?.code==='TAVERN_AUTH'||/enableCorsProxy|没有可用的转发功能/.test(err?.message||''))throw err;return null;});
+            if(response && at)this.customVia.add(at);
+          }
+        }
       }
-      if(!response)throw Error((models?'模型':'音色')+'列表地址连不上');
-      if(!response.ok)throw Error([401,403].includes(response.status)?'目录访问被拒绝，请检查密钥和读取权限（HTTP '+response.status+'）':'读取目录失败（HTTP '+response.status+'）');
+      if(!response)throw Error(label+'地址连不上');
+      if(!response.ok){
+        const said=serviceSaid(await response.text().catch(()=>''),key?[key]:[]);
+        throw Error([401,403].includes(response.status)?'目录访问被拒绝，请检查密钥和读取权限（HTTP '+response.status+'）'+(said?'：'+said:''):'读取目录失败（HTTP '+response.status+'）'+(said?'：'+said:''));
+      }
       let json;
       try {json=await response.json();} catch {throw Error('目录返回的内容不是 JSON');}
       result=catalogPage(json,models?'':params.listPath,options,{token});
@@ -335,8 +392,13 @@ export class Providers{
   const all=new Map();
   const q=search.trim().toLowerCase();
   const matches=row=>!q || [row.id,row.name,row.info].join(' ').toLowerCase().includes(q);
-  for(const row of page?[]:local)if(matches(row))all.set(row.id,row);
-  for(const row of result.voices)if((remoteSearch || matches(row)) && !all.has(row.id))all.set(row.id,row);
+  if(models){
+    for(const row of result.voices)if(remoteSearch || matches(row))all.set(row.id,row);
+    for(const row of page?[]:local)if(matches(row) && !all.has(row.id))all.set(row.id,row);
+  }else{
+    for(const row of page?[]:local)if(matches(row))all.set(row.id,row);
+    for(const row of result.voices)if((remoteSearch || matches(row)) && !all.has(row.id))all.set(row.id,row);
+  }
   const voices=[...all.values()];
   return {...result,voices,...(failed?{error:note}:{}),note:note||(!voices.length?'没有找到匹配项':models?'':`自己添加的 ${local.length} 个，服务列出的 ${result.voices.length} 个`)};
  }
@@ -414,10 +476,61 @@ export class Providers{
   const headers=this.headers(engine);let url,init={headers};if(engine==='fish'){url=new URL(P.fishBase(c)+'/model');url.searchParams.set('page_size','50');url.searchParams.set('page_number',String(page+1));if(search)url.searchParams.set('title',search);}else if(engine==='mini'){url=miniBase(c)+'/v1/get_voice';init={method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({voice_type:'all'})};}else{url=new URL(P.elevenBase(c)+'/v2/voices');url.searchParams.set('page_size','100');if(search)url.searchParams.set('search',search);if(token)url.searchParams.set('next_page_token',token);}
  const response=await this.fetch(String(url),init);if(!response.ok)throw await httpError(engine,response,'音色读取失败',[this.currentKey(engine)],viaRelay(engine,String(url)));const data=await response.json();if(engine==='mini')checkMini(data);const source=engine==='fish'?data.items:engine==='mini'?[...(data.system_voice||[]),...(data.voice_cloning||[]),...(data.voice_generation||[])]:data.voices;if(!Array.isArray(source))throw Error('音色列表格式不符');return {voices:source.map(v=>({id:v._id||v.voice_id,name:v.title||v.voice_name||v.name||v.voice_id,info:Providers.voiceInfo(engine,v),likes:Number(v.like_count)||0})).filter(v=>typeof v.id==='string'),more:engine==='fish'?source.length===50:!!data.has_more,token:data.next_page_token||'',note:engine==='fish'?'已读取公开音色；此结果不能确认密钥有效':'音色列表已读取'};}
  /**
-  * What is left on the account. ElevenLabs: {kind:'characters', used, limit, left, resetAt, tier, status} from
+  * Universal declarative balance/quota/usage query for 自己的接口 (balanceUrl + balanceCatalog).
+  * Enforces same-origin & bound keyOrigin checks (including through /proxy/) and never affects synthesis.
+  */
+ async customBalance(connection={}){
+  const set=customSetOf(connection,connection?.model);
+  const params={...P.defaults('custom'),...customParams(connection,set)};
+  const address=String(params.balanceUrl||'').trim();
+  const spec=parseBalanceCatalog(params.balanceCatalog);
+  if(!address||!spec)return {engine:'custom',setId:set,kind:'unsupported',note:'当前接口不支持余额查询'};
+  const baseOrigin=customUpstreamOrigin(params.url);
+  const targetOrigin=customUpstreamOrigin(address);
+  if(baseOrigin&&targetOrigin&&baseOrigin!==targetOrigin)throw Error('余额查询地址与主接口域名不一致，为保护密钥未发送请求');
+  const key=this.customKey(set),keyOrigin=this.customKeyOrigin(set,params);
+  const headers=String(params.headers||'').split('\n').filter(line=>!/\{\{\s*model\??\s*\}\}/i.test(line)).join('\n');
+  const {url,init}=customInit({url:address,method:'GET',headers},key,{keyOrigin});
+  const manualProxy=!!proxyAddress(url);
+  let response=null;
+  if(manualProxy){
+   if(hasAuthorizationHeader(init.headers)&&await(this.behindLogin??=tavernLogin(this.fetcher,this.page)))throw Object.assign(Error(KEY_BEHIND_LOGIN),{login:true});
+   response=await fetchWithPolicy(this.fetcher,url,init).catch(()=>null);
+   if(!response)throw Error('余额查询地址连不上');
+   try{await this.checkCustomProxyResponse(response);}catch(err){if(err?.code==='TAVERN_PROXY')throw Error('余额查询地址连不上：当前酒馆没有可用的转发功能');throw err;}
+  }else{
+   const at=upstreamOriginOf(url);
+   const viaTavern=async()=>{
+    const relayed=await this.tavern(url,init);
+    try{await this.checkCustomProxyResponse(relayed);}catch(err){if(err?.code==='TAVERN_PROXY')throw Error('余额查询地址连不上：当前酒馆没有可用的转发功能');throw err;}
+    return relayed;
+   };
+   if(this.proxy&&at&&this.customVia.has(at)){
+    response=await viaTavern().catch(err=>{if(err?.login||err?.code==='TAVERN_AUTH'||/enableCorsProxy|没有可用的转发功能/.test(err?.message||''))throw err;return null;});
+   }else{
+    response=await fetchWithPolicy(this.fetcher,url,init).catch(()=>null);
+    if(!response&&this.proxy){
+     response=await viaTavern().catch(err=>{if(err?.login||err?.code==='TAVERN_AUTH'||/enableCorsProxy|没有可用的转发功能/.test(err?.message||''))throw err;return null;});
+     if(response&&at)this.customVia.add(at);
+    }
+   }
+  }
+  if(!response)throw Error('余额查询地址连不上');
+  if(!response.ok){
+   const said=serviceSaid(await response.text().catch(()=>''),key?[key]:[]);
+   throw Error([401,403].includes(response.status)?'余额查询被拒绝，请检查密钥或查询权限（HTTP '+response.status+'）'+(said?'：'+said:''):'余额读取失败（HTTP '+response.status+'）'+(said?'：'+said:''));
+  }
+  let json;
+  try{json=await response.json();}catch{throw Error('余额接口返回的内容不是 JSON');}
+  return {...readCustomBalance(json,spec),setId:set};
+ }
+ /**
+  * What is left on a account. ElevenLabs: {kind:'characters', used, limit, left, resetAt, tier, status} from
   * /v1/user/subscription (credits of the current period). Fish: {kind:'credit', credit, free} from /wallet/self/api-credit.
+  * Custom: declarative balanceUrl + balanceCatalog (balance / quota / usage / unsupported).
   */
  async balance(engine,c={}){
+  if(engine==='custom')return this.customBalance(c);
   if(!['eleven','fish'].includes(engine))throw Error('这家引擎没有提供余额查询');
   const headers=this.headers(engine),key=this.currentKey(engine);
   if(engine==='eleven'){
@@ -449,5 +562,5 @@ export class Providers{
   const voices=detected==='openai'?{status:0,ok:false}:await status(base+'/model?page_size=1',{headers});
   return {relay,base,openaiUrl:P.openaiSpeech(base),api:P.fishOpenAI(c)?'openai':'fish',detected,speech:detected==='openai'?openai:compat,compat,openai,voices};
  }
- clear(){this.keys.clear();this.references.clear();this.refused.clear();this.pools.clear();this.modelCache.clear();}
+ clear(){this.keys.clear();this.customKeys.clear();this.customKeyOrigins.clear();this.references.clear();this.refused.clear();this.pools.clear();this.modelCache.clear();}
 }

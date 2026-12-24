@@ -665,10 +665,17 @@ export interface EngineSchema {
     /** Fish S1 tone and sound tags (empty for other models). */
     sounds: string[];
 }
-/** What is left on a voice account. ElevenLabs: credits of the current period. Fish: API balance in US dollars. */
+/** What is left on a custom TTS account when the preset declares a balance endpoint. */
+export type CustomBalance =
+    | { engine: 'custom'; setId?: string; kind: 'balance'; value: number; prefix: string; unit: string; decimals: number; pending: boolean | null; free: boolean | null; tier: string; status: string }
+    | { engine: 'custom'; setId?: string; kind: 'quota'; used: number; limit: number; left: number; prefix: string; unit: string; decimals: number; resetAt: number | null; tier: string; status: string }
+    | { engine: 'custom'; setId?: string; kind: 'usage'; used: number; prefix: string; unit: string; decimals: number; period: string; tier: string; status: string }
+    | { engine: 'custom'; setId?: string; kind: 'unsupported'; note: string };
+/** What is left on a voice account. ElevenLabs: credits of the current period. Fish: API balance in US dollars. Custom: declarative balance. */
 export type VoiceBalance =
     | { engine: 'eleven'; kind: 'characters'; used: number; limit: number; left: number; resetAt: number | null; tier: string; status: string }
-    | { engine: 'fish'; kind: 'credit'; credit: number; free: boolean };
+    | { engine: 'fish'; kind: 'credit'; credit: number; free: boolean }
+    | CustomBalance;
 export interface VoiceQuery { kind?: 'voice' | 'model'; search?: string; page?: number; token?: string; }
 export interface VoiceList {
     error?: string;
@@ -874,8 +881,8 @@ export interface BackendFacade {
     previewPrompt(preset?: Preset): string;
     promptPlan(): PromptPlanEntry[];
     parse(text: string): ParsedDialogue;
-    /** ElevenLabs or Fish balance; null without a key. Cached for a minute unless `refresh`. */
-    voiceBalance(engine: 'eleven' | 'fish', refresh?: boolean): Promise<VoiceBalance | null>;
+    /** ElevenLabs, Fish, or declarative Custom balance; null without a key. Cached for a minute unless `refresh`. */
+    voiceBalance(engine: 'eleven' | 'fish' | 'custom', refresh?: boolean): Promise<VoiceBalance | null>;
     keyStatus(engine: KeyEngine): boolean;
     fishSubscriptionStatus(): {connected: boolean; transport?: 'tt-mcp'};
     fishSubscriptionConnect(): Promise<{connected: boolean}>;
@@ -1047,6 +1054,16 @@ export interface BackendFacade {
     selectCustomSet(id: string): void;
     /** Its key goes too; roles that used it follow the set in use. At least one set stays. */
     deleteCustomSet(id: string): void;
+    /** Binds the active (or specified) custom set's saved API key to its current upstream origin. */
+    authorizeCustomKeyOrigin(setId?: string): { id: string; keyOrigin: string };
+    /** Whitelist-rebuilt, credential-scrubbed declarative preset JSON export (never includes keys or personal overrides). */
+    exportCustomPreset(setId?: string): { envelope: { kind: string; schemaVersion: number; preset: Record<string, unknown> }; json: string; warnings: string[] };
+    /** Pure validation preview of a community custom preset JSON (zero writes, zero network calls). */
+    inspectCustomPresetImport(source: string | Record<string, unknown>): { name: string; note: string; origin: string; templateId: string; templateVersion: string; params: Record<string, unknown>; controlsCount: number; hasBalance: boolean; warnings: string[]; matchingSet: { id: string; name: string; version: string } | null; activeSet: { id: string; name: string; hasKey: boolean; origin: string } | null; originChanged: boolean; prevOrigin: string };
+    /** Imports a declarative custom preset JSON without issuing any network requests, preserving User Overrides on update. */
+    importCustomPreset(source: string | Record<string, unknown>, options?: { mode?: 'auto' | 'update' | 'new'; targetSetId?: string }): { mode: 'updated' | 'created'; set: { id: string; name: string; current: boolean; url: string; service: string; voices: number; configured: boolean; tail: string } | undefined; originChanged: boolean; prevOrigin: string; nextOrigin: string; warnings: string[] };
+    /** Declarative custom balance/quota/usage query for the active or specified set. */
+    customBalance(refresh?: boolean, setId?: string): Promise<CustomBalance | null>;
     lineState(line: DialogueLine): Promise<LineState>;
     /** Persists the volume; valid values are 0 through 1. */
     setVolume(value: number): Promise<PhonePreferences>;

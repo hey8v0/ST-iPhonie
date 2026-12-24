@@ -4,13 +4,13 @@ import {TTSParameters} from './parameters.js';
 // what they take. A FastAPI service publishes /openapi.json, a Gradio app /gradio_api/info; a service known by its paths
 // gets its one-click format; anything else can be told by a curl command from its docs. What cannot be read is also
 // told apart here: a service that is not running, one that lets no web page ask it, an address that means this device.
-import {CUSTOM_TEMPLATES, readVoiceList, officialSpeechService} from './custom-voice.js';
+import {CUSTOM_TEMPLATES, readVoiceList, officialSpeechService, customSlots} from './custom-voice.js';
 import {reachService} from './proxy-url.js';
 export {reachService};
 
 const LOOPBACK = /^(localhost|127(\.\d+){3}|\[::1\])$/i;
 // What people paste after the address: the docs page, or the path of the speech call itself.
-const TAIL = /\/(docs\/api|api-docs|api\/docs|docs|redoc|swagger(-ui)?(\.html)?|api-reference|openapi\.json|login|tts|tts_to_audio|v1\/audio\/speech|audio\/speech|v1\/tts|v1|voice(\/\w+)?|inference_\w+|api\/tts-generate|gradio_api(\/.*)?|ui|index\.html)\/?$/i;
+const TAIL = /\/(docs\/api|api-docs|api\/docs|docs|redoc|swagger(-ui)?(\.html)?|api-reference|openapi\.json|login|tts|tts_to_audio|v\d+\/text-to-speech(\/[^/?#]*)?|v\d+\/audio\/speech|audio\/speech|v\d+\/tts|v\d+\/voices|v\d+\/models|v1|voice(\/\w+)?|inference_\w+|api\/tts-generate|gradio_api(\/.*)?|ui|index\.html)\/?$/i;
 
 /** An address as people type it, made one that can be asked: {base, notes} or {error}. */
 export function cleanAddress(raw) {
@@ -30,7 +30,7 @@ export function cleanAddress(raw) {
 // Whether and how a service can be asked: reachService, in core/proxy-url.js (the NovelAI relay asks it too).
 
 const TURN_ON = '在酒馆文件夹的 config.yaml 里把 enableCorsProxy 改成 true，重启酒馆，再点一次。云酒馆找服务商开。';
-const NO_PROXY = '这个酒馆没有转发功能（TauriTavern 这类 App 酒馆现在没有），服务要自己允许跨域（CORS），或者套一个允许跨域的中转。';
+const NO_PROXY = '这个酒馆没有转发功能（部分 App 酒馆或旧版本不支持 /proxy/ 转发），服务要自己允许跨域（CORS），或者套一个允许跨域的中转。';
 const LOGIN = '这个酒馆开了密码登录，带着密钥经酒馆转发会顶掉登录，所以不走酒馆：要服务自己允许跨域（CORS），或者换一个没开密码登录的酒馆。';
 /** What a failed reachService means, in plain words: {message, hint, address (a better one to try)}. */
 export function explainReach(r, base, page = globalThis.location) {
@@ -40,7 +40,7 @@ export function explainReach(r, base, page = globalThis.location) {
     : r.proxy === 'missing' ? {message: '服务开着，但它不让网页直接访问（没开跨域）。', hint: NO_PROXY}
     : r.proxy === 'login' ? {message: '服务开着，但它不让网页直接访问（没开跨域）。', hint: LOGIN}
     : {message: '服务开着，但它不让网页直接访问（没开跨域），酒馆的转发也没开。', hint: TURN_ON};
-  if (r.state === 'mixed') return {message: '酒馆是 https 打开的，浏览器不让它连 http 地址。', hint: r.proxy === 'on' ? '酒馆的转发也连不上它：看看地址对不对、服务开着没有，或者给服务配上 https。' : r.proxy === 'missing' ? '这个酒馆没有转发功能（TauriTavern 这类 App 酒馆现在没有）：给服务配上 https。' : r.proxy === 'login' ? '这个酒馆开了密码登录，带着密钥经酒馆转发会顶掉登录，所以不走酒馆：要给服务配上 https，让它自己允许跨域（CORS）。' : TURN_ON + '或者给服务配上 https。'};
+  if (r.state === 'mixed') return {message: '酒馆是 https 打开的，浏览器不让它连 http 地址。', hint: r.proxy === 'on' ? '酒馆的转发也连不上它：看看地址对不对、服务开着没有，或者给服务配上 https。' : r.proxy === 'missing' ? '这个酒馆没有转发功能（部分 App 酒馆或旧版本不支持 /proxy/ 转发）：给服务配上 https。' : r.proxy === 'login' ? '这个酒馆开了密码登录，带着密钥经酒馆转发会顶掉登录，所以不走酒馆：要给服务配上 https，让它自己允许跨域（CORS）。' : TURN_ON + '或者给服务配上 https。'};
   if (r.state === 'loopback') return {message: '127.0.0.1 指的是正在用的这台设备自己，这里连不到。', hint: `服务在电脑上的话，要写电脑的地址${elsewhere ? `（可能就是 ${elsewhere}）` : ''}，服务启动时要监听 0.0.0.0（GPT-SoVITS 加 -a 0.0.0.0），防火墙要放行这个端口。`, ...(elsewhere ? {address: elsewhere} : {})};
   return {message: '连不上：服务没开，或者地址、端口不对。', hint: LOOPBACK.test(target.hostname) ? '先看看服务的窗口有没有跑起来，窗口里会写端口。' : '服务开着的话，它要监听 0.0.0.0，那台电脑的防火墙要放行这个端口，两台设备要在同一个网络里。'};
 }
@@ -72,18 +72,52 @@ function schemaOf(doc, schema, depth = 0) {
   }
   return schema;
 }
-/** The fields a call takes, and how they are sent. */
-function fieldsOf(doc, op) {
-  const query = (op.parameters || []).map(p => schemaOf(doc, p)).filter(p => p.in === 'query').map(p => ({name: p.name, schema: schemaOf(doc, p.schema), required: !!p.required}));
+/** The fields a call takes, and how they are sent (body/query + path parameters). */
+function fieldsOf(doc, op, item = {}) {
+  const mergedParams = [...(item.parameters || []), ...(op.parameters || [])].map(p => schemaOf(doc, p));
+  const query = mergedParams.filter(p => p.in === 'query').map(p => ({name: p.name, schema: schemaOf(doc, p.schema), required: !!p.required}));
+  const pathParams = mergedParams.filter(p => p.in === 'path').map(p => ({name: p.name, schema: schemaOf(doc, p.schema), required: p.required !== false}));
   const content = schemaOf(doc, op.requestBody)?.content || {};
   for (const [type, kind] of [['application/json', 'json'], ['multipart/form-data', 'multipart'], ['application/x-www-form-urlencoded', 'form']]) {
     if (!content[type]) continue;
     const body = schemaOf(doc, content[type].schema), required = new Set(body.required || []);
-    return {kind, list: Object.entries(body.properties || {}).map(([name, s]) => ({name, schema: schemaOf(doc, s), required: required.has(name)}))};
+    return {kind, pathParams, list: Object.entries(body.properties || {}).map(([name, s]) => ({name, schema: schemaOf(doc, s), required: required.has(name)}))};
   }
-  return {kind: 'query', list: query};
+  return {kind: 'query', pathParams, list: query};
 }
-const PLACE = /tts|speech|synth|speak|generat|infer|voice|say|audio/i, NOT_THIS = /set_|switch|load|train|upload|list|histor|delet|health|status|g2p|webhook|stream|refresh|preview|download|model|speaker/i;
+/** Resolves OpenAPI 3.x security (operation-level overrides document-level; [] means no auth; {} allows anonymous). */
+function resolveOpenApiSecurity(doc, op) {
+  const requirements = Array.isArray(op?.security) ? op.security : Array.isArray(doc?.security) ? doc.security : null;
+  if (!requirements || !requirements.length) return {headers: '', queryAuth: null, needsKey: false, unsupported: false, alternatives: []};
+  const schemes = doc?.components?.securitySchemes || {};
+  const allowsAnonymous = requirements.some(req => req && typeof req === 'object' && Object.keys(req).length === 0);
+  const supported = [], unsupported = [];
+  for (const req of requirements) {
+    if (!req || typeof req !== 'object') continue;
+    const keys = Object.keys(req);
+    if (!keys.length) continue;
+    // Prefer single-scheme alternatives (multi-key AND requirements are noted if any piece is unsupported).
+    const parts = keys.map(k => ({key: k, def: schemaOf(doc, schemes[k])}));
+    const headerParts = parts.filter(p => p.def?.type === 'apiKey' && p.def?.in === 'header' && p.def?.name);
+    const bearerParts = parts.filter(p => p.def?.type === 'http' && /^bearer$/i.test(String(p.def?.scheme || '')));
+    const queryParts = parts.filter(p => p.def?.type === 'apiKey' && p.def?.in === 'query' && p.def?.name);
+    if (parts.length === 1 && headerParts.length === 1) supported.push({kind: 'header', name: headerParts[0].def.name, score: 3});
+    else if (parts.length === 1 && bearerParts.length === 1) supported.push({kind: 'bearer', name: 'Authorization', score: 2});
+    else if (parts.length === 1 && queryParts.length === 1) supported.push({kind: 'query', name: queryParts[0].def.name, score: 1});
+    else unsupported.push(keys.join('+'));
+  }
+  supported.sort((a, b) => b.score - a.score);
+  const picked = supported[0] || null;
+  if (!picked) return {headers: '', queryAuth: null, needsKey: !allowsAnonymous && unsupported.length > 0, unsupported: !allowsAnonymous && unsupported.length > 0, alternatives: []};
+  return {
+    headers: picked.kind === 'header' ? `${picked.name}: {{key}}` : '',
+    queryAuth: picked.kind === 'query' ? picked.name : null,
+    needsKey: !allowsAnonymous,
+    unsupported: false,
+    alternatives: supported.map(s => s.kind === 'header' ? s.name : s.kind === 'bearer' ? 'Authorization: Bearer' : `?${s.name}`)
+  };
+}
+const PLACE = /tts|speech|synth|speak|generat|infer|voice|say|audio/i, NOT_THIS = /set_|switch|load|train|upload|list|histor|delet|health|status|g2p|webhook|stream|refresh|preview|download|model|speaker|enhance/i;
 /** The call that makes speech, from what a FastAPI service publishes: params, and what could not be worked out. */
 export function fromOpenApi(doc, base) {
   let best = null;
@@ -91,15 +125,28 @@ export function fromOpenApi(doc, base) {
     for (const method of ['post', 'get']) {
       const op = item?.[method];
       if (!op) continue;
-      const fields = fieldsOf(doc, op);
+      const fields = fieldsOf(doc, op, item);
       if (!fields.list.some(f => kindOf(f.name) === 'text')) continue;
-      const kinds = fields.list.map(f => kindOf(f.name)), said = Object.keys(schemaOf(doc, op.responses?.['200'])?.content || {}).join(' ');
+      const pathNames = [...new Set([...fields.pathParams.map(p => p.name), ...[...path.matchAll(/\{([^}]+)\}/g)].map(m => m[1])])];
+      const kinds = [...fields.list.map(f => kindOf(f.name)), ...pathNames.map(n => kindOf(n))];
+      const said = Object.keys(schemaOf(doc, op.responses?.['200'])?.content || {}).join(' ');
       const score = (PLACE.test(path) ? 6 : 0) - (NOT_THIS.test(path) ? 8 : 0) + (/\/v1\/audio\/speech$/.test(path) ? 6 : 0) + (kinds.includes('voice') || kinds.includes('refAudio') ? 3 : 0) + (/audio/i.test(said) ? 3 : 0) + (method === 'post' ? 1 : 0);
-      if (!best || score > best.score) best = {score, path, method, fields};
+      if (!best || score > best.score) best = {score, path, method, fields, op, pathNames};
     }
   }
   if (!best || best.score < 0) return null;
   const values = {}, unknown = [];
+  let cloudModel = '', optionalModel = false, hasModelSlot = false;
+  // Convert OpenAPI path templates ({voice_id} etc.) into standard slots; report unknown path params for confirmation.
+  const resolvedPath = best.path.replace(/\{([^{}]+)\}/g, (raw, rawName) => {
+    const name = rawName.trim();
+    const kind = kindOf(name);
+    if (kind === 'voice') return '{{voice}}';
+    if (/^(model|model_id)$/i.test(name)) { hasModelSlot = true; return '{{model}}'; }
+    if (kind === 'lang') return '{{lang}}';
+    if (!unknown.includes(name)) unknown.push(name);
+    return raw;
+  });
   for (const {name, schema, required} of best.fields.list) {
     const kind = kindOf(name), array = schema.type === 'array', file = schema.format === 'binary' || (array && schemaOf(doc, schema.items).format === 'binary');
     if (kind === 'text') values[name] = '{{text}}';
@@ -111,7 +158,17 @@ export function fromOpenApi(doc, base) {
     else if (kind === 'voice') values[name] = '{{voice}}';
     else if (kind === 'format') values[name] = bestFormat(schema.enum);
     else if (kind === 'stream') values[name] = schema.type === 'integer' ? 0 : false;
-    else if (required) {
+    else if (/^(model|model_id)$/i.test(name) && best.fields.kind !== 'query' && schema.type === 'string') {
+      hasModelSlot = true;
+      if (required) {
+        values[name] = '{{model}}';
+        cloudModel = String(schema.default ?? schema.enum?.[0] ?? (name === 'model' ? 'tts-1' : ''));
+        if (!cloudModel) unknown.push(name);
+      } else {
+        optionalModel = true;
+        values[name] = '{{model?}}';
+      }
+    } else if (required) {
       if (schema.default !== undefined) values[name] = schema.default;
       else if (schema.enum?.length) values[name] = schema.enum[0];
       else if (schema.type === 'boolean') values[name] = false;
@@ -119,10 +176,42 @@ export function fromOpenApi(doc, base) {
       else { values[name] = name === 'model' ? 'tts-1' : ''; if (name !== 'model') unknown.push(name); }
     }
   }
-  const url = base + best.path, query = best.fields.kind === 'query';
-  const flat = Object.entries(values).map(([k, v]) => `${encodeURIComponent(k)}=${typeof v === 'string' && v.startsWith('{{') ? v : encodeURIComponent(v)}`).join('&');
-  return {params: {service: `FastAPI 接口 ${best.path}`, url: query ? `${url}?${flat}` : url, method: best.method.toUpperCase(), body: query ? '' : JSON.stringify(values, null, 2), bodyType: query ? 'json' : best.fields.kind,
-    answer: 'audio', path: '', headers: '', before: '', pcmRate: 24000, langMap: '', listUrl: '', listPath: ''}, unknown};
+  const sec = resolveOpenApiSecurity(doc, best.op);
+  if (sec.unsupported) unknown.push('认证方式');
+  const query = best.fields.kind === 'query';
+  const queryParts = query ? Object.entries(values).map(([k, v]) => `${encodeURIComponent(k)}=${typeof v === 'string' && v.startsWith('{{') ? v : encodeURIComponent(v)}`) : [];
+  if (sec.queryAuth) queryParts.push(`${encodeURIComponent(sec.queryAuth)}={{key}}`);
+  const url = base + resolvedPath + (queryParts.length ? '?' + queryParts.join('&') : '');
+  // Infer sibling catalog endpoints published in the same OpenAPI document.
+  const docPaths = doc?.paths || {};
+  let listUrl = '', modelUrl = '', modelCatalog = '';
+  const hasVoiceName = /\{\{\s*voice\??\s*\}\}/.test(resolvedPath + '\n' + (query ? '' : JSON.stringify(values))) && !/\{\{\s*ref_(text|audio)/.test(JSON.stringify(values));
+  if (hasVoiceName) {
+    const vp = ['/v2/voices', '/v1/voices', '/v1/audio/voices', '/voices'].find(p => docPaths[p]?.get);
+    if (vp) listUrl = base + vp;
+  }
+  if (hasModelSlot && docPaths['/v1/models']?.get) {
+    modelUrl = base + '/v1/models';
+    const mSchema = schemaOf(doc, docPaths['/v1/models'].get.responses?.['200']?.content?.['application/json']?.schema);
+    if (mSchema?.type === 'array') {
+      const itemProps = schemaOf(doc, mSchema.items)?.properties || {};
+      const idKey = itemProps.model_id ? 'model_id' : itemProps.id ? 'id' : '';
+      if (idKey) modelCatalog = JSON.stringify({id: idKey, ...(itemProps.name ? {name: 'name'} : {}), ...(itemProps.languages ? {language: 'languages'} : {}), ...(optionalModel ? {allowAuto: true} : {})}, null, 2);
+    } else if (mSchema?.properties?.data) {
+      modelCatalog = JSON.stringify({path: 'data', id: 'id', ...(optionalModel ? {allowAuto: true} : {})}, null, 2);
+    }
+  }
+  return {
+    params: {
+      service: `FastAPI 接口 ${best.path}`, url, method: best.method.toUpperCase(),
+      body: query ? '' : JSON.stringify(values, null, 2), bodyType: query ? 'json' : best.fields.kind,
+      answer: 'audio', path: '', headers: sec.headers, before: '', pcmRate: 24000, langMap: '', listUrl, listPath: '',
+      ...(cloudModel ? {cloudModel} : {}), ...(modelUrl ? {modelUrl} : {}), ...(modelCatalog ? {modelCatalog} : {})
+    },
+    unknown,
+    ...(sec.needsKey ? {needsKey: true} : {}),
+    ...(sec.alternatives.length > 1 ? {authAlternatives: sec.alternatives} : {})
+  };
 }
 
 // ---------- Gradio: /gradio_api/info ----------
@@ -253,8 +342,15 @@ export function fromCurl(source) {
   if (!/^https?:\/\//i.test(url)) url = 'http://' + url;
   let target;
   try { target = new URL(url); } catch { return {error: '命令里的地址读不出来：' + url.slice(0, 60)}; }
-  // The headers: a key goes to the key store; one written as a stand-in ($VOICE_KEY, your-key) is asked for.
-  const kept = [], standIn = value => /^(your|xxx|\$|<)/i.test(value);
+  // The headers: a key goes to the key store; one written as a stand-in ($VOICE_KEY, your-key, brz_your_api_key_here) is asked for.
+  const kept = [], standIn = value => {
+    const v = String(value || '').trim();
+    if (!v) return true;
+    if (/^(your|xxx|\$|<|\{)/i.test(v)) return true;
+    if (/(?:^|[_-])(?:your|xxx+|placeholder|example|changeme|replace[_-]?me|paste[_-]?here|api[_-]?key[_-]?here)(?:$|[_-])/i.test(v)) return true;
+    if (/your[_-]?(?:api[_-]?)?(?:key|token|secret)/i.test(v)) return true;
+    return false;
+  };
   let wanted = false;
   for (const line of headers) {
     const m = line.match(/^\s*([\w-]+)\s*:\s*(.*)$/);
@@ -314,8 +410,12 @@ export function fromCurl(source) {
   const relay = target.pathname.match(/^(.*)\/v1\/audio\/speech\/?$/i);
   const defaults = service ? service.fill(service.origin) : relay
     ? CUSTOM_TEMPLATES.find(template => template.id === 'openai').fill(target.origin + relay[1]) : {};
-  let pathname=target.pathname;
-  if (service?.id==='eleven-cloud') pathname=pathname.replace(/(\/v1\/text-to-speech\/)\w[\w-]*/, '$1{{voice}}');
+  let pathname=target.pathname
+    .replace(/(?:%7b|\{){1,2}\s*(?:voice_id|voice|speaker_id)\s*(?:%7d|\}){1,2}/gi, '{{voice}}')
+    .replace(/(?:%7b|\{){1,2}\s*(?:model_id|model)\s*(?:%7d|\}){1,2}/gi, '{{model}}');
+  if (/\/v1\/text-to-speech\/(?!\{\{|enhance(?:\/|$)|stream(?:\/|$))[^/]+/i.test(pathname)) {
+    pathname = pathname.replace(/(\/v1\/text-to-speech\/)([^/]+)/i, '$1{{voice}}');
+  }
   let cloudModel=defaults.cloudModel || '';
   if (service?.id === 'fish-cloud' && pathname.replace(/\/$/, '') === '/v1/tts') {
     const catalog = TTSParameters.catalogs.fish;
@@ -328,14 +428,19 @@ export function fromCurl(source) {
   }
   if (mappedBody) for (const field of ['model','model_id']) {
     if (typeof mappedBody[field]==='string' && mappedBody[field] && !mappedBody[field].includes('{{')) {
-      cloudModel=mappedBody[field]; mappedBody[field]='{{model}}'; break;
+      if (/^\{(?:model|model_id)\}$/i.test(mappedBody[field])) {
+        mappedBody[field] = service?.id === 'breeze-blue' ? '{{model?}}' : '{{model}}';
+      } else {
+        cloudModel=mappedBody[field]; mappedBody[field]=service?.id === 'breeze-blue' ? '{{model?}}' : '{{model}}';
+      }
+      break;
     }
   }
   const address = target.origin + pathname + (flat ? '?' + flat : '');
   const notes = [];
   if (key) notes.push('命令里的密钥存好了');
   else if (wanted) notes.push('命令里的密钥只是个占位，在上面「密钥」里粘贴自己的');
-  return {params: {...defaults,cloudModel,service: defaults.service || '粘贴的 curl 命令', url: address, method: method === 'GET' || (!method && !mappedBody) ? 'GET' : 'POST', body: mappedBody ? JSON.stringify(mappedBody, null, 2) : '', bodyType, headers: kept.join('\n'), answer: 'audio', path: '', before: '', pcmRate: 24000, langMap: '', listUrl: defaults.listUrl || '', listPath: defaults.listPath || ''}, key, notes};
+  return {params: {...defaults,cloudModel,service: defaults.service || '粘贴的 curl 命令', url: address, method: method === 'GET' || (!method && !mappedBody) ? 'GET' : 'POST', body: mappedBody ? JSON.stringify(mappedBody, null, 2) : '', bodyType, headers: kept.join('\n'), answer: 'audio', path: '', before: '', pcmRate: 24000, langMap: defaults.langMap || '', listUrl: defaults.listUrl || '', listPath: defaults.listPath || ''}, key, notes};
 }
 
 // ---------- telling which service it is ----------
@@ -362,7 +467,10 @@ export async function findVoiceList(base, ask) {
  */
 export const API_PROBES = Object.freeze([['/v1/audio/speech', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}], ['/openapi.json'], ['/gradio_api/info']]);
 /** Whether a settings' {{voice}} is a name the service knows (so a list of them helps), not a reference audio. */
-export const voiceIsName = params => /\{\{\s*voice\s*\}\}/.test([params?.url, params?.body].join('\n')) && !/\{\{\s*ref_(text|audio)/.test([params?.url, params?.body].join('\n'));
+export const voiceIsName = params => {
+  const slots = customSlots(params || {});
+  return slots.has('voice') && !slots.has('ref_text') && !slots.has('ref_audio') && !slots.has('ref_audio_base64');
+};
 /** Refused for want of a key: a 401 or 403 (one the tavern passed on as 400 「Unauthorized」 too), or a key named in the words. */
 function wantsKey(r) {
   if (!r) return false;
@@ -396,11 +504,13 @@ const MODEL_WORD = /tts|speech|audio|voice|kokoro|sovits|cosy|fish|moss/i;
  * {id, name, params, unknown, voices (how many it lists)} or null.
  */
 export async function detectService(base, ask) {
-  const read = async path => { const r = await ask(path); try { return r ? {...r, data: JSON.parse(r.text)} : null; } catch { return r ? {...r, data: null} : null; } };
+  const read = async (path, init) => { const r = await ask(path, init); try { return r ? {...r, data: JSON.parse(r.text)} : null; } catch { return r ? {...r, data: null} : null; } };
   const finish = async (found, extra = {}) => {
     const out = {...found, unknown: found.unknown || [], ...extra};
-    if (out.params.listUrl) { const list = await read(out.params.listUrl); if (list?.ok && list.data) out.voices = readVoiceList(list.data, out.params.listPath).length; }
-    else if (voiceIsName(out.params)) { const list = await findVoiceList(base, ask); if (list) { out.params = {...out.params, listUrl: list.listUrl, listPath: ''}; out.voices = list.count; } }
+    const headerTemplate = out.params?.headers || '';
+    const askWithAuth = (path, init) => headerTemplate ? ask(path, {...init, headerTemplate}) : ask(path, init);
+    if (out.params.listUrl) { const list = await read(out.params.listUrl, headerTemplate ? {headerTemplate} : undefined); if (list?.ok && list.data) out.voices = readVoiceList(list.data, out.params.listPath).length; }
+    else if (voiceIsName(out.params)) { const list = await findVoiceList(base, askWithAuth); if (list) { out.params = {...out.params, listUrl: list.listUrl, listPath: ''}; out.voices = list.count; } }
     return out;
   };
   const known = (id, more = {}) => { const t = template(id); return finish({id, name: t.name, params: {...t.fill(base), ...more}}); };

@@ -7,11 +7,15 @@ export function modelPicker(action,label,value) {
 }
 
 // Read a catalog without running a synthesis. A late response belongs to the dialog and set that requested it.
-export function openCustomCatalog(ctx, connection, kind, isCurrent, choose, selected = '', follow = false) {
+export function openCustomCatalog(ctx, connection, kind, isCurrent, choose, selected = '', follow = false, {allowAuto = false, autoValue = ''} = {}) {
   const noun = kind === 'model' ? '模型' : '音色';
+  const autoSelected = allowAuto && selected === autoValue;
+  const autoBlock = choose && kind === 'model' && allowAuto
+    ? '<div class="group catalog-results"><button type="button" class="catalog-row" data-action="auto" aria-pressed="' + autoSelected + '"><span class="catalog-symbol" aria-hidden="true">' + icon('sliders') + '</span><span class="catalog-label"><strong>自动选择（按语言）</strong><small>不指定固定模型，由服务端按角色语言自动匹配</small></span>' + (autoSelected ? icon('check') : '') + '</button></div>'
+    : '';
   const dialog = ctx.dialog(choose ? '选择' + noun : '浏览' + noun,
     '<div class="field catalog-input"><input class="search" type="search" data-query aria-label="搜索" placeholder="搜索名称或 ID">' +
-    btn('search', '搜索', 'secondary small') + '</div>' + (choose && kind === 'model' ? '<div class="field catalog-input"><input data-manual aria-label="模型 ID" placeholder="输入模型 ID">' + btn('manual','使用','secondary small') + (follow ? btn('reset','跟随接口','text-button') : '') + '</div>' : '') + '<div class="group catalog-results" data-results></div><p data-note class="hint"></p>');
+    btn('search', '搜索', 'secondary small') + '</div>' + (choose && kind === 'model' ? '<div class="field catalog-input"><input data-manual aria-label="模型 ID" placeholder="输入模型 ID">' + btn('manual','使用','secondary small') + (follow ? btn('reset','跟随接口','text-button') : '') + '</div>' : '') + autoBlock + '<div class="group catalog-results" data-results></div><p data-note class="hint"></p>');
   const list = dialog.body.querySelector('[data-results]');
   const note = dialog.body.querySelector('[data-note]');
   const seen = new Set();
@@ -61,6 +65,7 @@ export function openCustomCatalog(ctx, connection, kind, isCurrent, choose, sele
     if (!button || !isCurrent()) return;
     if (button.hasAttribute('data-more')) load(true);
     else if (button.dataset.action === 'search') load(false);
+    else if (button.dataset.action === 'auto') { dialog.close(); choose(autoValue); }
     else if (button.dataset.action === 'reset') { dialog.close(); choose(''); }
     else if (button.dataset.action === 'manual') { const id = dialog.body.querySelector('[data-manual]').value.trim(); if (id) { dialog.close(); choose(id); } else { note.textContent='请先输入模型 ID'; dialog.body.querySelector('[data-manual]').focus(); } }
     else if (choose && button.dataset.id) { dialog.close(); choose(button.dataset.id); }

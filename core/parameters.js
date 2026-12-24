@@ -54,9 +54,11 @@ const custom={model:'custom',models:['custom'],source:'',groups:[
    t('modelUrl','模型列表地址','服务列出语音模型的 GET 地址。'),
    t('modelChoices','预设模型','没有模型列表接口时，每行填一个型号。','lines'),
    t('modelCatalog','模型目录字段（JSON）','例如 {"path":"data","id":"model_id","name":"name"}。','textarea'),
-   t('voiceCatalog','音色目录字段（JSON）','例如 {"id":"voice_id","name":"name","language":"language","search":"query","cursor":"token","next":"next_token"}。页码分页可用 {"page":"page_number","pageSize":50}，并在列表地址指定每页条数。','textarea')
+   t('voiceCatalog','音色目录字段（JSON）','例如 {"id":"voice_id","name":"name","language":"language","search":"query","cursor":"token","next":"next_token"}。页码分页可用 {"page":"page_number","pageSize":50}，并在列表地址指定每页条数。','textarea'),
+   t('balanceUrl','余额查询地址','服务提供余额或用量查询的 GET 地址（留空不查询）。'),
+   t('balanceCatalog','余额字段映射（JSON）','支持 balance（余额型）、quota（额度型）、usage（已用量型）。','textarea')
  ]),
- group('hidden','',[t('service','现在用的服务')])
+ group('hidden','',[t('service','现在用的服务'),t('templateId','预设 ID'),t('templateVersion','预设版本'),t('presetControls','声明式高级参数'),t('controlValues','用户参数覆盖'),t('keyOrigin','密钥授权域名')])
 ]};
 const doubao={model:'seed-tts-2.0',models:['seed-tts-2.0','seed-tts-1.0','seed-tts-1.0-concurr','seed-icl-2.0','seed-icl-1.0','seed-icl-1.0-concurr'],source:'https://docs.volcengine.com/docs/DoubaoVoice/HTTPChunkedSSEUnidirectionalStreaming-V3?lang=zh',groups:[
  group('connection','连接',[t('url','接口地址','默认借酒馆转发，酒馆要开着 enableCorsProxy（云酒馆找服务商开）；开不了就填自己搭的中转的完整地址，做法见使用说明「豆包语音」。豆包官方地址不能直接填，网页访问不了。'),t('appId','旧版 App ID（可不填）','新版控制台只需 API Key。旧版填 App ID，并把 Access Token 存在上面的密钥中。')]),
@@ -133,7 +135,7 @@ export const DOUBAO_DIRECT_NOTE='豆包的服务器不让网页直接访问，�
 export const DOUBAO_RELAY_NOTE='连不上「接口地址」里的中转：地址填错了、中转没开、网络不通（workers.dev 在国内常常打不开，要绑自己的域名），或者中转没加跨域许可（CORS）。使用说明「豆包语音」里的中转已经加好了。';
 export const DOUBAO_PROXY_PAGE='酒馆的转发返回的是网页而不是声音：这个酒馆没有能用的转发（TauriTavern 这类手机酒馆 App 没有这个功能）。在豆包的「接口地址」填自己搭的中转，做法在使用说明的「豆包语音」里。';
 /** 自己的接口 could not be reached, and this tavern has no proxy to try. */
-export const CUSTOM_NO_PROXY='连不上自己的接口，这个酒馆又没有转发功能（TauriTavern 这类 App 酒馆现在没有）。按顺序检查：① 手机有没有联网；② 接口地址直接写 http:// 或 https:// 开头，不要 /proxy/；③ 服务在电脑上时不能写 127.0.0.1，要写电脑的局域网 IP，服务也要开放局域网访问（GPT-SoVITS 启动时加 -a 0.0.0.0）；④ 服务要允许跨域（CORS），或者套一个允许跨域的中转。';
+export const CUSTOM_NO_PROXY='连不上自己的接口，这个酒馆又没有转发功能（部分 App 酒馆或旧版本不支持 /proxy/ 转发）。按顺序检查：① 手机有没有联网；② 接口地址直接写 http:// 或 https:// 开头，不要 /proxy/；③ 服务在电脑上时不能写 127.0.0.1，要写电脑的局域网 IP，服务也要开放局域网访问（GPT-SoVITS 启动时加 -a 0.0.0.0）；④ 服务要允许跨域（CORS），或者套一个允许跨域的中转。';
 /** A /v1/tts request without a relay goes through the tavern's proxy: what to do when that is off. */
 export const FISH_PROXY_NOTE='这个模型现在只在 Fish 自己的接口上，网页不能直接调用，要借酒馆转发：在酒馆的 config.yaml 里把 enableCorsProxy 改成 true，然后重启酒馆。用中转的不用改。';
 /** TauriTavern (the tavern as a phone and desktop app, Rust instead of Node) has no /proxy/ yet, and gives extensions

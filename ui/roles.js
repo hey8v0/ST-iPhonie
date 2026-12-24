@@ -6,7 +6,7 @@ import {lookTest} from '../core/draw.js';
 import {roleSpeechSpeed} from '../core/parameters.js';
 import {openCustomCatalog, modelPicker} from './custom-catalog.js';
 import {voiceModelControl, chooseVoiceModel, readVoiceModelChoices} from './voice-model-picker.js';
-import {voiceFromLink, customSetOf, customParams, customSlots} from '../core/custom-voice.js';
+import {voiceFromLink, customSetOf, customParams, customSlots, allowsAutoModel, AUTO_MODEL} from '../core/custom-voice.js';
 import {pickPicture} from './draw-images.js';
 import {VOICE_GENDERS, VOICE_AGES, voiceGenderLabel, voiceAgeLabel, poolLine, poolKey, readPoolFile, poolFile, guessVoice} from '../core/auto-voice.js';
 import {saveFile} from '../download.js';
@@ -1220,9 +1220,9 @@ export function rolesApp(ctx) {
         }
         break;
       case 'pick-custom-model': {
-        const target=current, c=api.readState().connections.custom,set=customSetOf(c,target.model);
+        const target=current, c=api.readState().connections.custom,set=customSetOf(c,target.model),params=customParams(c,set) || {},autoModel=allowsAutoModel(params);
         openCustomCatalog(ctx,{...c,model:set},'model',()=>!v.disposed && current===target && target.engine==='custom' && customSetOf(api.readState().connections.custom,target.model)===set,
-          id=>{target.customModel=id;target.customModelSet=set;render();changed();},target.customModel,true);
+          id=>{target.customModel=id;target.customModelSet=set;render();changed();},target.customModel,true,{allowAuto:autoModel,autoValue:params.cloudModel?AUTO_MODEL:''});
         break;
       }
       case 'pick-voice': pickVoice(); break;
@@ -1252,8 +1252,11 @@ export function rolesApp(ctx) {
   }
   function modelNote(r) {
     if (r.engine !== 'custom') return r.model || '跟随引擎';
-    const sets = customSets(r);
-    return sets.length > 1 ? sets.find(s => s.id === r.model)?.name || '跟随引擎' : '';
+    const sets = customSets(r), c = api.readState().connections.custom, set = customSetOf(c, r.model);
+    const setLabel = sets.length > 1 ? sets.find(s => s.id === r.model)?.name || '跟随引擎' : '';
+    const override = (!r.customModelSet || r.customModelSet === set) ? r.customModel || '' : '';
+    const modelLabel = override === AUTO_MODEL ? '自动选择' : override;
+    return [setLabel, modelLabel].filter(Boolean).join(' · ');
   }
   /** The model; for 自己的接口 with several sets, which one this role uses ('' follows the one in use). */
   function modelField(r, c, schema) {
@@ -1261,7 +1264,10 @@ export function rolesApp(ctx) {
     const sets = customSets(r);
     const set=customSetOf(c,r.model),params=customParams(c,set) || {};
     const override=(!r.customModelSet || r.customModelSet===set) ? r.customModel || '' : '';
-    const model=customSlots(params).has('model') ? modelPicker('pick-custom-model','角色模型',override || '跟随接口 · '+(params.cloudModel || '未设置')) : '';
+    const autoModel=allowsAutoModel(params);
+    const defaultLabel=params.cloudModel || (autoModel ? '自动选择（按语言）' : '未设置');
+    const pickedLabel=override===AUTO_MODEL ? '自动选择（按语言）' : (override || '跟随接口 · '+defaultLabel);
+    const model=customSlots(params).has('model') ? modelPicker('pick-custom-model','角色模型',pickedLabel) : '';
     if (sets.length < 2) return model;
     return field('用哪一套接口', select('model', sets.some(s => s.id === r.model) ? r.model : '', [['', '跟随引擎 · ' + (sets.find(s => s.current)?.name || '')], ...sets.map(s => [s.id, s.name])]),
       '引擎里「自己的接口」存了好几套时，选这个角色用哪一套：音色从那一套里选，台词也发给那一套。「跟随引擎」就是那边正在用的那套。') + model;

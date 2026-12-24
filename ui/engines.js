@@ -9,9 +9,13 @@ import {swipeRow, mountSwipeList} from './swipe-list.js';
 import {layerSort} from './layer-sort.js';
 import {layerTree, tidyGroups, arrangeRows} from '../core/layers.js';
 import {fly, nudge} from './carry.js';
+import {lockSliders} from './slider-lock.js';
+import {saveFile} from '../download.js';
 import {openCustomCatalog, modelPicker} from './custom-catalog.js';
 import {voiceModelControl, chooseVoiceModel, readVoiceModelChoices} from './voice-model-picker.js';
-import {catalogDefaults, officialSpeechService, CUSTOM_TEMPLATES, voicesFromFolder, shortLanguage, customHint, customSlots, voiceFromLink} from '../core/custom-voice.js';
+import {catalogDefaults, officialSpeechService, CUSTOM_TEMPLATES, voicesFromFolder, shortLanguage, customHint, customSlots, allowsAutoModel, diagnoseCustomConfig, voiceFromLink} from '../core/custom-voice.js';
+import {applyPresetDefinition, checkCustomKeyAuthorization, parsePresetControls, parseControlValues, coerceControlValue, formatControlValue, parseBalanceCatalog} from '../core/custom-preset.js';
+import {proxyUpstream} from '../core/proxy-url.js';
 import {cleanAddress, fromCurl} from '../core/custom-detect.js';
 import {getArkModelCatalog, getRecentModels, mergeModelCandidates} from '../core/llm-catalog.js';
 import {isLikelyEmbeddingModel} from '../core/llm.js';
@@ -82,9 +86,22 @@ export function enginesApp(ctx) {
     }
   }
   const IMAGE = ['nai', 'gpt', 'comfy'];
-  // Voice balances shown on the ElevenLabs and Fish cards: engine -> {value, error, loading}.
+  // Voice balances shown on the ElevenLabs, Fish, and balance-capable Custom cards: key -> {value, error, loading}.
   const balances = new Map(), PRICED = ['eleven', 'fish'];
   const number = n => Number(n).toLocaleString('zh-CN');
+  const customSetId = () => api.customSetList?.().find(p => p.current)?.id || 'default';
+  const balanceKey = id => id === 'custom' ? `custom:${customSetId()}` : id;
+  const customHasBalance = (params = null) => {
+    const p = params || (engine === 'custom' ? draft()?.params : api.getState().connections.custom?.params);
+    return !!(String(p?.balanceUrl || '').trim() && parseBalanceCatalog(p?.balanceCatalog));
+  };
+  const customBalanceNeedsKey = params => /\{\{\s*(?:key|api_key)\s*\}\}/i.test([params?.headers, params?.balanceUrl].join('\n'));
+  const formatCustomAmount = (value, {prefix = '', unit = '', decimals = 2} = {}) => {
+    const n = Number(value);
+    const digits = Number.isInteger(decimals) ? Math.max(0, Math.min(4, decimals)) : 2;
+    const formatted = Number.isFinite(n) ? n.toLocaleString('zh-CN', {minimumFractionDigits: digits, maximumFractionDigits: digits}) : '—';
+    return `${prefix || ''}${formatted}${unit ? (prefix ? '' : ' ') + unit : ''}`;
+  };
   let fishCredits = {}, fishCreditLoad = 0, fishCreditRefreshQueued = false;
   const fishCreditText = () => fishCredits.loading ? '读取中…' : fishCredits.error ? '读取失败' : fishCredits.value?.remaining != null ? number(fishCredits.value.remaining) : fishCredits.value ? '未返回数值' : '—';
   const fishCreditNote = () => fishCredits.error || (fishCredits.value?.remaining === null ? '服务返回了积分明细，但没有可识别的剩余数值，可尝试刷新积分。' : '这里是 Fish 网页订阅积分，不是 API 美元余额；配音后自动更新。');
@@ -122,6 +139,22 @@ export function enginesApp(ctx) {
   };
   async function loadBalance(id, refresh = false) {
     if (id === 'fish' && fishChannelNow() === 'subscription') return loadFishCredits(refresh);
+    if (id === 'custom') {
+      const c = engine === 'custom' ? draft() : api.getState().connections.custom;
+      if (!customHasBalance(c?.params)) return;
+      const saved = api.keyStatus('custom');
+      if (customBalanceNeedsKey(c.params) && !saved) return;
+      if (saved && !checkCustomKeyAuthorization(c.params, c.params.balanceUrl, true).ok) return;
+      const key = balanceKey('custom'), entry = balances.get(key) || {};
+      balances.set(key, {...entry, loading: true});
+      try { balances.set(key, {value: await api.voiceBalance('custom', refresh), error: '', loading: false}); }
+      catch (error) { balances.set(key, {value: entry.value || null, error: error.message, loading: false}); }
+      if (!v.disposed && engine === 'custom' && balanceKey('custom') === key) {
+        const group = v.root.querySelector('[data-voice-balance-group]');
+        if (group) group.outerHTML = balanceGroup();
+      }
+      return;
+    }
     if (!PRICED.includes(id) || !api.keyStatus(id)) return;
     const entry = balances.get(id) || {};
     balances.set(id, {...entry, loading: true});
@@ -316,13 +349,13 @@ export function enginesApp(ctx) {
     const d = ctx.dialog('几套接口', `<div class="pick-list" data-set-list>${list.map(p => swipeRow(p.id, `<div class="list-row">${icon(p.current ? 'check' : 'next')}<span><strong>${esc(p.name)}</strong><small>${esc([p.url ? host(p.url) : '还没填地址', p.voices ? p.voices + ' 个音色' : '', p.configured ? (p.tail === '••••' ? '有密钥' : '•••• ' + p.tail) : '没填密钥'].filter(Boolean).join(' · '))}</small></span></div>`,
       [{key: 'rename', label: '改名', icon: 'edit'}, ...(list.length > 1 ? [{key: 'delete', label: '删除', icon: 'trash', danger: true}] : [])], {label: p.name})).join('')}</div>`, {add: '新建一套接口'});
     const keep = () => { try { if (dirty) api.saveConnection('custom', draft()); return true; } catch (error) { ctx.notify(error.message, {error: true}); return false; } };
-    const fresh = note => { drafts.delete('custom'); customAddress = null; customFound = null; customNote = ''; dirty = false; render(); ctx.notify(note); };
+    const fresh = (note, loadBal = false) => { drafts.delete('custom'); customAddress = null; customFound = null; customNote = ''; dirty = false; render(); ctx.notify(note); if (loadBal && customHasBalance(draft()?.params)) loadBalance('custom', false); };
     const swipe = mountSwipeList(d.body.querySelector('[data-set-list]'), {ctx,
       onTap: id => {
         d.close();
         if (id === list.find(p => p.current)?.id) return;
         if (!keep()) return;
-        try { api.selectCustomSet(id); fresh(`改用「${list.find(p => p.id === id)?.name}」`); } catch (error) { ctx.notify(error.message, {error: true}); }
+        try { api.selectCustomSet(id); fresh(`改用「${list.find(p => p.id === id)?.name}」`, true); } catch (error) { ctx.notify(error.message, {error: true}); }
       },
       onAction: async (key, id) => {
         const p = list.find(x => x.id === id);
@@ -754,6 +787,39 @@ export function enginesApp(ctx) {
   }
   function balanceGroup() {
     if (engine === 'fish' && fishChannelNow() === 'subscription') return '';
+    if (engine === 'custom') {
+      const c = draft();
+      if (!customHasBalance(c?.params)) return '';
+      const key = balanceKey('custom'), saved = api.keyStatus('custom'), needsKey = customBalanceNeedsKey(c.params);
+      const auth = checkCustomKeyAuthorization(c.params, c.params.balanceUrl, saved);
+      const canQuery = (!needsKey || saved) && auth.ok;
+      const entry = balances.get(key) || {}, b = entry.value;
+      const state = !auth.ok ? '需先确认新域名授权' : needsKey && !saved ? '填写密钥后可以查看' : entry.loading && !b ? '读取中' : entry.error && !b ? '读取失败' : '点右上角刷新查看';
+      const fmtStatus = s => ({active: '生效中', trialing: '试用中', past_due: '待付款', incomplete: '未完成付款', free_disabled: '免费额度已停用'}[String(s || '').toLowerCase()] || s || '');
+      const fmtTier = t => t ? t.charAt(0).toUpperCase() + t.slice(1).replace(/_/g, ' ') : '';
+      let rows;
+      if (b?.kind === 'balance') {
+        rows = `<div class="setting-row"><span>当前余额</span><strong>${esc(formatCustomAmount(b.value, b))}</strong></div>`
+          + (b.tier || b.status ? `<div class="setting-row"><span>账户状态</span><small>${esc([fmtTier(b.tier), fmtStatus(b.status)].filter(Boolean).join(' · '))}</small></div>` : '')
+          + (b.pending === true ? `<div class="setting-row"><span>结算状态</span><small>有待结算款项</small></div>` : '')
+          + (typeof b.free === 'boolean' ? `<div class="setting-row"><span>免费额度</span><small>${b.free ? '还有' : '没有或已用完'}</small></div>` : '');
+      } else if (b?.kind === 'quota') {
+        const ratio = b.limit ? Math.min(1, b.used / b.limit) : 0;
+        const unit = b.unit ? ' ' + b.unit : '';
+        rows = (b.tier || b.status ? `<div class="setting-row"><span>档位</span><small>${esc([fmtTier(b.tier), fmtStatus(b.status)].filter(Boolean).join(' · '))}</small></div>` : '')
+          + `<div class="field balance-meter"><div class="meter-label"><span>本期已用</span><output>${esc(number(b.used))}${b.limit ? ' / ' + esc(number(b.limit)) : ''}${esc(unit)}</output></div><span class="meter-track" role="img" aria-label="已用 ${Math.round(ratio * 100)}%"><i style="width:${(ratio * 100).toFixed(1)}%"></i></span></div>`
+          + `<div class="setting-row"><span>剩余额度</span><strong>${esc(number(b.left))}${esc(unit)}</strong></div>`
+          + (b.resetAt ? `<div class="setting-row"><span>下次重置</span><small>${esc(billingDate(b.resetAt) || '—')}</small></div>` : '');
+      } else if (b?.kind === 'usage') {
+        rows = `<div class="setting-row"><span>当前已用</span><strong>${esc(formatCustomAmount(b.used, b))}</strong></div>`
+          + (b.period ? `<div class="setting-row"><span>统计周期</span><small>${esc(b.period)}</small></div>` : '')
+          + (b.tier || b.status ? `<div class="setting-row"><span>账户状态</span><small>${esc([fmtTier(b.tier), fmtStatus(b.status)].filter(Boolean).join(' · '))}</small></div>` : '');
+      } else {
+        rows = `<div class="setting-row"><span>账户额度</span><small>${esc(state)}</small></div>`;
+      }
+      return '<section data-voice-balance-group>' + groupTitle('额度', help('按当前预设声明的余额接口读取（支持余额、额度进度、已用量三种模式）；配音后自动更新，查询失败不会影响正常配音。') + btn('refresh-balance', icon('refresh') + '刷新', 'chip-button', canQuery ? '' : 'disabled'))
+        + `<div class="group${b?.kind === 'quota' ? ' pad' : ''}">${rows}</div>${entry.error ? `<p class="error-copy hint">${esc(entry.error)}</p>` : ''}` + '</section>';
+    }
     if (!PRICED.includes(engine)) return '';
     const saved = api.keyStatus(engine), entry = balances.get(engine) || {}, b = entry.value;
     const state = !saved ? '填写密钥后可以查看' : entry.loading && !b ? '读取中' : entry.error && !b ? '读取失败' : '';
@@ -809,8 +875,8 @@ export function enginesApp(ctx) {
           ${fishSubscription ? fishAccount(api.fishSubscriptionStatus?.(), fishCredits) : ''}
           ${engine === 'custom' ? customSetRow() + customAddressRow() : ''}
           ${fishSubscription ? '' : keyRows(engine)}
-          ${fishSubscription ? '' : engine === 'custom' ? customKeyField(saved) : field(saved ? '再加一个密钥' : 'API Key', textArea('key', '', `rows="1" class="code key-paste" autocomplete="off" spellcheck="false" placeholder="${saved ? '粘贴新的密钥' : '粘贴密钥，多个就每行一个'}"`), '粘贴完点一下别处就保存了。可以保存多个账号的密钥，新加的排在后面，不用的可以单独删掉。先用排在前面的；某个密钥被拒（401、403）、额度用完（402）或请求太频繁（429）时，自动换下一个重试，这次打开页面里不再用它。想手动换，点那个密钥的「用这个」：马上改用它，并把它排到第一个，以后打开也先用它。\n\n密钥只保存在当前浏览器和酒馆地址，按账户分别保存。')}
-          ${engine==='custom' && c.params.url ? (customSlots(c.params).has('model') ? modelPicker('custom-models','默认模型',c.params.cloudModel || '选择模型') : '') + btn('custom-voices','浏览音色','secondary small') : ''}
+          ${fishSubscription ? '' : engine === 'custom' ? customKeyField(saved) + customKeyAuthBanner(c, saved) : field(saved ? '再加一个密钥' : 'API Key', textArea('key', '', `rows="1" class="code key-paste" autocomplete="off" spellcheck="false" placeholder="${saved ? '粘贴新的密钥' : '粘贴密钥，多个就每行一个'}"`), '粘贴完点一下别处就保存了。可以保存多个账号的密钥，新加的排在后面，不用的可以单独删掉。先用排在前面的；某个密钥被拒（401、403）、额度用完（402）或请求太频繁（429）时，自动换下一个重试，这次打开页面里不再用它。想手动换，点那个密钥的「用这个」：马上改用它，并把它排到第一个，以后打开也先用它。\n\n密钥只保存在当前浏览器和酒馆地址，按账户分别保存。')}
+          ${engine==='custom' && c.params.url ? (customSlots(c.params).has('model') ? modelPicker('custom-models','默认模型',c.params.cloudModel || (allowsAutoModel(c.params) ? '自动选择（按语言）' : '选择模型')) : '') + btn('custom-voices','浏览音色','secondary small') : ''}
           ${(fish || schema.models.length > 1) ? field('默认模型', voiceModelControl(c.model), [unsupported ? '这个通道不能保证用这些模型：\n' + unsupported : '', schema.modelNote, fishSubscription ? '' : voiceDirectories.get(engine)?.note, '手动填写模型 ID，或点箭头读取当前通道的模型。新模型若需要不同的 API 协议，还须更新插件适配。角色没有单独指定模型时使用这里的模型。'].filter(Boolean).join('\n\n')) : ''}
           ${engine === 'mini' ? field('服务区域', select('region', c.region, [['cn', '国内'], ['global', '国际'], ['uw', '国际 · 低延迟入口']])) : ''}
         </div>`
@@ -818,13 +884,14 @@ export function enginesApp(ctx) {
       + (engine === 'eleven' ? `<details data-group="eleven-relay"><summary>接口地址<small class="fold-note">${c.relay ? esc(c.relay.replace(/^https?:\/\//, '')) : '直连 ElevenLabs'}</small></summary><div class="fold-body">${field('兼容接口地址', input('eleven-relay', c.relay || '', 'url', 'placeholder="留空使用官方接口" autocomplete="off" spellcheck="false"'), '填写 ElevenLabs 官方格式兼容接口的根地址，密钥填该接口要求的密钥。配音、音色、余额和音效共用这个地址；不支持列表或余额时仍可手填音色 ID。')}</div></details>` : '')
       + (engine === 'custom' ? customServices() + (!c.params.url || /GPT-SoVITS/i.test(c.params.service || '') ? customImport() : '') : '')
       + balanceGroup()
-      + (engine === 'custom' ? '' : groupTitle('参数'))
+      + (engine === 'custom' ? customControlsFold(c) : groupTitle('参数'))
       + (engine === 'custom' ? customGroups(schema, c) : schema.groups).map((g, i) => `<details data-group="${engine}:${g.id}" ${i === 0 ? 'open' : ''}><summary>${esc(g.title)}</summary><div>${g.fields.map(f => control(f, c)).join('')}</div></details>`).join('')
       + (tags.length || schema.sounds?.length ? `<details data-group="tags"><summary>情绪与语气标签</summary><div><div class="tags">${tags.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div>${engine === 'mini' && c.model.startsWith('speech-2.8') ? '<div class="tags">' + ['laughs', 'chuckle', 'coughs', 'clear-throat', 'groans', 'breath', 'pant', 'inhale', 'exhale', 'gasps', 'sniffs', 'sighs', 'snorts', 'burps', 'lip-smacking', 'humming', 'hissing', 'emm', 'sneezes'].map(x => `<span class="tag">(${x})</span>`).join('') + '</div>' : ''}${schema.sounds?.length ? '<div class="tags">' + schema.sounds.map(x => `<span class="tag">(${esc(x)})</span>`).join('') + '</div>' : ''}<a href="${esc(schema.source)}" target="_blank" rel="noopener noreferrer">查看官方文档</a></div></details>` : '')
       + (engine === 'custom' ? `<div class="actions">${btn('custom-test', icon('play', true) + '试一试', 'secondary')}</div><p class="hint" data-custom-test style="white-space:pre-line"></p>` : '')
       + `<div class="savebar"><span class="save-state" data-save-state>${dirty ? '未保存' : '已保存'}</span>${btn('save-connection', '<span class="save-mark" aria-hidden="true">' + icon('check') + '</span><span>保存配置</span>', 'primary')}</div>`);
     paintFishCredits();
     mountCustomVoiceSwipe();
+    lockSliders(v.root, ctx.win);
   }
 
   const FOLDER_KEY = 'sttts.voiceFolder';
@@ -845,11 +912,19 @@ export function enginesApp(ctx) {
   }
   // ---------- 自己的接口: where the service is, and what it is ----------
   let customAddress = null, customFound = null, customNote = '', detectionEpoch=0;
-  const customBaseOf = p => { const m = String(p.url || '').replace(/^\/proxy\//, '').match(/^https?:\/\/[^/?#]+/i); return m ? m[0] : ''; };
+  const customBaseOf = p => { const raw = proxyUpstream(p.url) || String(p.url || '').replace(/^\/proxy\//, ''); const m = raw.match(/^https?:\/\/[^/?#]+/i); return m ? m[0] : ''; };
+  function customRepairReport(params) {
+    const diag = diagnoseCustomConfig(params);
+    if (!diag) return '';
+    if (diag.kind === 'official-repair') {
+      return `<div class="custom-report" data-custom-repair><p>检测到「${esc(diag.service.name)}」当前配置有误：${esc(diag.reason)}。</p><p class="hint">可一键恢复官方预设，已保存的密钥和角色绑定不会丢失。</p><div class="actions">${btn('custom-restore-preset', `恢复 ${esc(diag.service.short)} 官方预设`, 'secondary small', `data-template="${esc(diag.service.id)}"`)}${btn('custom-detect', '重新识别', 'text-button small')}</div></div>`;
+    }
+    return `<div class="custom-report" data-custom-repair><p>${esc(diag.reason)}，发请求前无法自动替换。</p><div class="actions">${btn('custom-detect', '重新识别', 'secondary small')}</div></div>`;
+  }
   function customAddressRow() {
     const c = draft(), address = customAddress ?? customBaseOf(c.params);
     return field('服务地址', `<div class="music-selfhost">${textArea('custom-base', address, 'rows="1" class="custom-box" autocomplete="off" spellcheck="false" placeholder="http://127.0.0.1:9880，或者整条 curl 命令"')}${btn('custom-detect', '自动识别', 'secondary small')}</div>`, '粘贴服务的地址（自己电脑上的服务，或者公益站的网址），或者它的接口说明里整条 curl 命令。粘贴完插件马上开始认，把下面都填好；它要密钥、哪里找音色，认完会告诉你。空着点「自动识别」，会在这台电脑和酒馆那台电脑上找常见的端口。\n\n手机上用的话，地址不能写 127.0.0.1（那是手机自己），要写电脑的局域网 IP。')
-      + (customFound ? customReport(customFound) : c.params.service ? `<p class="hint custom-now">现在用的：${esc(c.params.service)}</p>` : '');
+      + (customFound ? customReport(customFound) : customRepairReport(c.params) + (c.params.service ? `<p class="hint custom-now">现在用的：${esc(c.params.service)}</p>` : ''));
   }
   function customReport(r) {
     const notes = (r.notes || []).map(n => `<p class="hint">${esc(n)}</p>`).join('');
@@ -861,7 +936,7 @@ export function enginesApp(ctx) {
     if (r.found.needsKey && !api.keyStatus('custom')) steps.push('它要密钥：粘贴到上面的「密钥」里');
     steps.push(r.found.voices ? `服务列出了 ${r.found.voices} 个音色，角色 App 里能直接选` : r.found.params.listUrl ? '点「浏览音色」查看可用音色，也可以在角色里选' : slots.has('ref_audio') || slots.has('ref_audio_base64') ? '在下面的「音色」里上传参考音频' : slots.has('ref_text') ? '在下面的「音色」里填参考音频' : '它没有列出音色：在下面的「音色」里添加，音色 ID 填服务里的（粘贴音色页的网址也行）');
     steps.push('点「试一试」，再到角色 App 把角色的引擎换成「自己的接口」');
-    return notes + `<div class="custom-report good"><p>✓ 认出来了：${esc(r.found.name.replace(/（\/[^）]*）$/, ''))}${r.via === 'proxy' ? '（走酒馆转发）' : ''}</p><ol class="custom-steps">${steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>${r.found.unknown?.length ? `<p class="hint">这几项没认出来，到高级设置的请求体里补：${esc(r.found.unknown.join('、'))}</p>` : ''}</div>`;
+    return notes + `<div class="custom-report good"><p>✓ 认出来了：${esc(r.found.name.replace(/（\/[^）]*）$/, ''))}${r.via === 'proxy' ? '（走酒馆转发）' : ''}</p><ol class="custom-steps">${steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>${r.found.unknown?.length ? `<p class="hint">这几项没认出来，到高级设置里核对或补充：${esc(r.found.unknown.join('、'))}</p>` : ''}</div>`;
   }
   /** Common services, for when one cannot be read. */
   function customServices() {
@@ -876,12 +951,171 @@ export function enginesApp(ctx) {
     const columns = rows.columns.filter(shown).map(col => col.key === 'voice' ? {...col, label: used.has('ref_text') ? '参考音频路径（在跑服务的电脑上）' : '音色 ID（空着就用名字）'} : col);
     return [{...voices, fields: [{...rows, columns}]}, {...by('api'), title: '高级设置', fields:[...by('api').fields,...by('catalog').fields.filter(f=>f.key!=='cloudModel')]}];
   }
-  /** Settings found or picked: kept right away, so nothing is lost by not pressing 保存. */
+  /** Domain-bound key safety banner: warns and blocks credential sending whenever upstream host changes. */
+  function customKeyAuthBanner(c, saved) {
+    if (!saved) return '';
+    const auth = checkCustomKeyAuthorization(c.params, c.params.url, true);
+    if (auth.ok) return '';
+    return `<div class="custom-report bad" data-custom-key-auth role="alert"><p><strong>已拦截密钥发送：接口域名已变化</strong></p><p class="hint">当前密钥授权给 <code>${esc(auth.bound)}</code>，新地址指向 <code>${esc(auth.current)}</code>。确认前不会向新域名发送已保存密钥，也不会绕过代理检查。</p><div class="actions">${btn('custom-authorize-origin', icon('unlock') + '确认授权新域名', 'secondary small')}${btn('clear-key', icon('trash') + '清除旧密钥', 'text-button small')}</div></div>`;
+  }
+  /** Declarative collapsible advanced controls: rendered ONLY when the preset declares controls; sliders carry 滑动锁. */
+  function customControlsFold(c) {
+    const controls = parsePresetControls(c.params?.presetControls);
+    if (!controls.length) return '';
+    const overrides = parseControlValues(c.params?.controlValues);
+    const setId = customSetId();
+    let modified = 0;
+    const rows = controls.map(ctl => {
+      const hasOverride = Object.prototype.hasOwnProperty.call(overrides, ctl.id);
+      const val = hasOverride ? coerceControlValue(ctl, overrides[ctl.id]).value : ctl.default;
+      const isDef = ctl.type === 'number' ? Math.abs(Number(val) - Number(ctl.default)) < 1e-9 : val === ctl.default;
+      if (!isDef) modified++;
+      if (ctl.type === 'number') {
+        return `<div class="field"><div class="meter-label"><span>${esc(ctl.label)}${ctl.help ? ' ' + help(ctl.help) : ''}</span><output data-custom-ctl-out="${esc(ctl.id)}">${esc(formatControlValue(ctl, val))}</output></div><input class="slider" type="range" min="${ctl.min}" max="${ctl.max}" step="${ctl.step}" value="${val}" data-custom-control="${esc(ctl.id)}" data-id="${esc(setId)}" aria-label="${esc(ctl.label)}"></div>`;
+      }
+      if (ctl.type === 'select') {
+        return field(ctl.label, `<span class="select"><select data-custom-control="${esc(ctl.id)}" aria-label="${esc(ctl.label)}">${ctl.options.map(([opt, label]) => `<option value="${esc(opt)}"${String(val) === opt ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select></span>`, ctl.help);
+      }
+      if (ctl.type === 'boolean') {
+        return `<div class="setting-row"><span>${esc(ctl.label)}${ctl.help ? ' ' + help(ctl.help) : ''}</span><input type="checkbox" class="switch" data-custom-control="${esc(ctl.id)}" aria-label="${esc(ctl.label)}"${val ? ' checked' : ''}></div>`;
+      }
+      return field(ctl.label, `<input type="text" data-custom-control="${esc(ctl.id)}" value="${esc(val)}" placeholder="${esc(ctl.placeholder || '')}" autocomplete="off" aria-label="${esc(ctl.label)}">`, ctl.help);
+    });
+    return `<details data-group="custom:controls"><summary>高级参数<small class="fold-note" data-custom-ctl-summary>${modified ? `已调 ${modified} 项` : '默认'}</small></summary><div class="fold-body">${rows.join('')}<div class="actions">${btn('custom-controls-reset', icon('refresh') + '恢复预设默认值', 'secondary small', modified ? '' : 'disabled')}</div></div></details>`;
+  }
+  function updateCustomControl(el) {
+    if (engine !== 'custom') return;
+    const c = draft(), controls = parsePresetControls(c.params?.presetControls);
+    const ctl = controls.find(x => x.id === el.dataset.customControl);
+    if (!ctl) return;
+    const raw = ctl.type === 'boolean' ? el.checked : ctl.type === 'number' ? Number(el.value) : el.value;
+    const {valid, value} = coerceControlValue(ctl, raw);
+    if (!valid) return;
+    const overrides = parseControlValues(c.params?.controlValues);
+    const isDef = ctl.type === 'number' ? Math.abs(Number(value) - Number(ctl.default)) < 1e-9 : value === ctl.default;
+    if (isDef) delete overrides[ctl.id];
+    else overrides[ctl.id] = value;
+    c.params.controlValues = Object.keys(overrides).length ? JSON.stringify(overrides) : '';
+    const out = v.root.querySelector(`[data-custom-ctl-out="${ctx.win.CSS?.escape ? ctx.win.CSS.escape(ctl.id) : ctl.id}"]`);
+    if (out) out.textContent = formatControlValue(ctl, value);
+    let modified = 0;
+    for (const item of controls) {
+      if (!Object.prototype.hasOwnProperty.call(overrides, item.id)) continue;
+      const cur = coerceControlValue(item, overrides[item.id]).value;
+      const def = item.type === 'number' ? Math.abs(Number(cur) - Number(item.default)) < 1e-9 : cur === item.default;
+      if (!def) modified++;
+    }
+    const badge = v.root.querySelector('[data-custom-ctl-summary]');
+    if (badge) badge.textContent = modified ? `已调 ${modified} 项` : '默认';
+    const resetBtn = v.root.querySelector('[data-action=custom-controls-reset]');
+    if (resetBtn) resetBtn.disabled = modified === 0;
+    changed();
+  }
+  function openCustomPresetExport() {
+    try {
+      if (dirty) { api.saveConnection('custom', draft()); dirty = false; }
+      const out = api.exportCustomPreset();
+      const d = ctx.dialog('导出语音预设', `<p class="help-copy">已按白名单重建：仅包含接口地址、请求格式、余额字段映射与高级参数定义；不包含 API 密钥、个人音色或你调整的参数值。</p>`
+        + (out.warnings.length ? `<div class="custom-report"><p>导出时已自动脱敏：</p><ul class="custom-steps">${out.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : '')
+        + `<div class="group pad">${field('预设 JSON', `<textarea class="code" rows="9" readonly data-preset-export-json spellcheck="false">${esc(out.json)}</textarea>`)}</div>`
+        + `<div class="actions">${btn('preset-copy', icon('copy') + '复制 JSON', 'secondary')}${btn('preset-download', icon('download') + '下载文件', 'primary')}</div>`);
+      d.body.addEventListener('click', async e => {
+        if (e.target.closest('[data-action=preset-copy]')) {
+          try { await ctx.win.navigator.clipboard.writeText(out.json); ctx.notify('已复制预设 JSON'); }
+          catch {
+            const box = d.body.querySelector('[data-preset-export-json]');
+            box?.select?.();
+            ctx.notify('请长按或 Ctrl+C 手动复制上方内容');
+          }
+        }
+        if (e.target.closest('[data-action=preset-download]')) {
+          try {
+            const blob = new ctx.win.Blob([out.json], {type: 'application/json'});
+            const name = await saveFile(ctx.doc, blob, (out.envelope.preset.id || 'custom-tts-preset') + '.json');
+            ctx.notify('已下载 ' + name);
+          } catch (error) { ctx.notify(error.message, {error: true}); }
+        }
+      });
+    } catch (error) { ctx.notify(error.message, {error: true}); }
+  }
+  function openCustomPresetImport() {
+    const d = ctx.dialog('导入语音预设', `<p class="help-copy">仅读取静态 JSON 预设定义，不执行脚本，导入后<strong>不会自动发起网络请求</strong>。更新已有预设时，你的音色、模型和已调参数会被保留。</p>`
+      + `<div class="group pad">${field('粘贴预设 JSON 或选择文件', `<textarea class="code" rows="7" data-preset-import-text placeholder="粘贴 st-iphonie-custom-tts-preset JSON 内容" spellcheck="false"></textarea>`)}`
+      + `<div class="actions">${btn('preset-pick-file', icon('import') + '选择 JSON 文件', 'secondary small')}${btn('preset-preview', '解析预览', 'secondary small')}</div>`
+      + `<input type="file" accept=".json,application/json" data-preset-file hidden></div>`
+      + `<div data-preset-import-preview></div>`);
+    let latestRaw = '';
+    const renderPreview = raw => {
+      const box = d.body.querySelector('[data-preset-import-preview]');
+      if (!box) return;
+      latestRaw = String(raw || '').trim();
+      if (!latestRaw) { box.innerHTML = ''; return; }
+      try {
+        const info = api.inspectCustomPresetImport(latestRaw);
+        const matchRow = info.matchingSet ? `匹配已有预设「${esc(info.matchingSet.name)}」${info.matchingSet.version ? `（当前 v${esc(info.matchingSet.version)}）` : ''}` : '';
+        box.innerHTML = `<div class="group pad" data-preset-preview-card>`
+          + `<div class="setting-row"><span>预设名称</span><strong>${esc(info.name)} · v${esc(info.templateVersion)}</strong></div>`
+          + `<div class="setting-row"><span>目标域名</span><small class="mono">${esc(info.origin || '—')}</small></div>`
+          + `<div class="setting-row"><span>附加能力</span><small>${esc([info.controlsCount ? `${info.controlsCount} 项高级参数` : '无额外高级参数', info.hasBalance ? '支持余额查询' : '不含余额查询'].join(' · '))}</small></div>`
+          + (info.note ? `<p class="hint" style="white-space:pre-line">${esc(info.note)}</p>` : '')
+          + (matchRow ? `<p class="hint">${matchRow}</p>` : '')
+          + (info.warnings.length ? `<div class="custom-report"><p>安全检查提示：</p><ul class="custom-steps">${info.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : '')
+          + (info.originChanged ? `<div class="custom-report bad" data-preset-origin-warning><p><strong>注意：接口域名已变化</strong></p><p class="hint">已保存密钥原授权给 <code>${esc(info.prevOrigin)}</code>，新预设指向 <code>${esc(info.origin)}</code>。更新后将暂停向新域名发送旧密钥，需你手动确认授权。</p></div>` : '')
+          + `<div class="actions">`
+          + (info.matchingSet ? btn('preset-apply-update', `更新「${esc(info.matchingSet.name)}」（保留配置）`, 'primary', `data-target="${esc(info.matchingSet.id)}"`) : info.activeSet ? btn('preset-apply-update', `更新当前「${esc(info.activeSet.name)}」（保留配置）`, 'secondary', `data-target="${esc(info.activeSet.id)}"`) : '')
+          + btn('preset-apply-new', '新建一套接口导入', info.matchingSet ? 'secondary' : 'primary')
+          + `</div></div>`;
+      } catch (error) {
+        box.innerHTML = `<div class="custom-report bad"><p>✗ ${esc(error.message)}</p></div>`;
+      }
+    };
+    const fileInput = d.body.querySelector('[data-preset-file]');
+    const textBox = d.body.querySelector('[data-preset-import-text]');
+    fileInput?.addEventListener('change', async () => {
+      const file = fileInput.files?.[0];
+      fileInput.value = '';
+      if (!file) return;
+      const text = await file.text();
+      if (textBox) textBox.value = text;
+      renderPreview(text);
+    });
+    textBox?.addEventListener('paste', () => ctx.win.setTimeout(() => { if (d.live && textBox.value.trim()) renderPreview(textBox.value); }, 0));
+    d.body.addEventListener('click', e => {
+      if (e.target.closest('[data-action=preset-pick-file]')) { fileInput?.click(); return; }
+      if (e.target.closest('[data-action=preset-preview]')) { renderPreview(textBox?.value || ''); return; }
+      const applyUpdate = e.target.closest('[data-action=preset-apply-update]');
+      const applyNew = e.target.closest('[data-action=preset-apply-new]');
+      if (!applyUpdate && !applyNew) return;
+      try {
+        const res = api.importCustomPreset(latestRaw || textBox?.value || '', applyNew ? {mode: 'new'} : {mode: 'update', targetSetId: applyUpdate.dataset.target || ''});
+        drafts.delete('custom');
+        customAddress = null; customFound = null; customNote = ''; dirty = false;
+        balances.delete(balanceKey('custom'));
+        d.close();
+        render();
+        ctx.notify(res.originChanged
+          ? `已更新预设定义；因域名变化，发送旧密钥前需确认授权`
+          : res.mode === 'updated' ? '已更新预设定义，你的音色与已调参数均已保留' : `已导入新接口「${res.set?.name || '新预设'}」（未发起任何网络请求）`);
+      } catch (error) { ctx.notify(error.message, {error: true}); }
+    });
+  }
+  /** Settings found or picked: replaces Preset Definition while preserving User Overrides & keyOrigin guard. */
   function keepCustom(params, voices = []) {
     const c = draft();
-    c.params = {...c.params, ...(params.url ? catalogDefaults : {}), ...params};
-    if (voices.length && !(c.params.voices || []).length) c.params.voices = voices;
-    try { api.saveConnection('custom', c); dirty = false; } catch (error) { changed(); dirty = true; ctx.notify(error.message, {error: true}); }
+    const nextPreset = params.url ? {...catalogDefaults, ...params} : params;
+    const applied = applyPresetDefinition(c.params, nextPreset, {
+      hasSavedKey: api.keyStatus('custom'),
+      preserveUserOverrides: true,
+      fallbackVoices: voices
+    });
+    c.params = applied.params;
+    balances.delete(balanceKey('custom'));
+    try {
+      const saved = api.saveConnection('custom', c);
+      c.params = structuredClone(saved.params);
+      dirty = false;
+    } catch (error) { changed(); dirty = true; ctx.notify(error.message, {error: true}); }
+    return applied;
   }
   async function customDetect(address) {
     const ticket=++detectionEpoch;
@@ -907,9 +1141,14 @@ export function enginesApp(ctx) {
   async function customFromCurl(text) {
     const read = fromCurl(text);
     if (read.error) { ctx.notify(read.error, {error: true}); return; }
-    if (read.key) { try { api.addKeys('custom', read.key); } catch { /* it can be typed below */ } }
     customFound = null; customAddress = null; customNote = '';
     keepCustom(read.params);
+    if (read.key) {
+      try {
+        api.addKeys('custom', read.key);
+        draft().params.keyOrigin = api.getState().connections.custom.params.keyOrigin;
+      } catch { /* it can be typed below */ }
+    }
     render();
     ctx.notify(['接口填好了', ...read.notes].join('，'));
     await findVoices();
@@ -1077,6 +1316,7 @@ export function enginesApp(ctx) {
     if (id === 'fish' && fishChannelNow() === 'api') api.fishCatalog?.().then(changed => { if (changed && engine === 'fish') render(); }).catch(() => {});
     if (['eleven','mini','mimo','doubao'].includes(id) || id === 'fish' && fishChannelNow() === 'api') refreshVoiceModels(id, false);
     if (id === 'fish') { fishConnected = !!api.fishSubscriptionStatus?.().connected; if (fishConnected || fishChannelNow() === 'api') loadBalance('fish'); }
+    if (id === 'custom' && customHasBalance(draft()?.params)) loadBalance('custom', false);
     if (id === 'fish' && api.getState().connections.fish.channel !== 'api' && !api.fishSubscriptionStatus?.().connected) api.fishSubscriptionResume?.().then(status => {
       if (status?.connected && !v.disposed && engine === 'fish') fishLinked('Fish 订阅账户已连接（补上了刚才那次登录）');
     }).catch(() => {});
@@ -1133,6 +1373,7 @@ export function enginesApp(ctx) {
   v.back = () => {
     if (!engine) return false;
     const id = engine, from = v.root.querySelector('.detail-card')?.getBoundingClientRect();
+    if (!dirty) drafts.delete(id);
     resetGptModels();
     engine = null; render(); v.root.scrollTop = listScroll;
     fly(ctx.win, v.root.querySelector(`.wallet [data-engine="${id}"]`), from, {duration: 340, easing: 'bounce'});
@@ -1264,7 +1505,10 @@ export function enginesApp(ctx) {
       else if (targetEngine === 'llm') api.setTextKey(textDraft.active, typed);
       else {
         const added = api.addKeys(targetEngine, typed);
-        balances.delete(targetEngine);
+        balances.delete(balanceKey(targetEngine));
+        if (targetEngine === 'custom' && drafts.has('custom')) {
+          drafts.get('custom').params.keyOrigin = api.getState().connections.custom.params.keyOrigin;
+        }
         note = added > 1 ? `已添加 ${added} 个密钥` : '密钥已保存';
         later(render);
         const ok = await confirmKeySaved(targetEngine, note);
@@ -1294,6 +1538,8 @@ export function enginesApp(ctx) {
     const picked = await menu(ctx, nameOf(engine), [
       image && {key: 'image-connections', icon: 'swap', label: '连接', note: '新建、切换、改名、删除保存的几组连接'},
       engine === 'custom' && {key: 'custom-sets', icon: 'swap', label: '几套接口', note: '新建、切换、改名、删除存着的几套接口'},
+      engine === 'custom' && {key: 'custom-import-preset', icon: 'import', label: '导入语音预设', note: '导入静态 JSON 预设；不自动联网，保留你的音色与参数'},
+      engine === 'custom' && draft()?.params?.url && {key: 'custom-export-preset', icon: 'share', label: '导出语音预设', note: '仅导出接口定义，自动剔除密钥、音色与个人参数'},
       engine === 'nai' && saved && {key: 'test-relay', icon: 'refresh', label: '测试连接', note: '发一个空请求试探出图接口，不出图、不扣 Anlas'},
       voice && !['custom','doubao'].includes(engine) && !(engine === 'fish' && fishChannelNow() === 'subscription') && {key: 'read-voices', icon: 'refresh', label: '测试连接', note: '读一次音色列表，看密钥能不能用'},
       engine === 'fish' && fishChannelNow() === 'api' && api.getState().connections.fish.relay && saved && {key: 'test-fish-relay', icon: 'refresh', label: '测试中转', note: '看中转转发了哪些接口，格式不对会自动切换'},
@@ -1349,6 +1595,8 @@ export function enginesApp(ctx) {
   });
   v.on('input', '[data-param]', el => { if (!['checkbox', 'file'].includes(el.type) && el.tagName !== 'SELECT') return updateParam(el, false); });
   v.on('change', '[data-param]', el => updateParam(el, true));
+  v.on('input', '[data-custom-control]', el => { if (el.type !== 'checkbox' && el.tagName !== 'SELECT') updateCustomControl(el); });
+  v.on('change', '[data-custom-control]', el => updateCustomControl(el));
   // 从文件夹导入: the picked folder's file names → voices; saved at once, then roles named alike may take them.
   v.on('change', '[data-voice-folder]', async el => {
     const files = [...(el.files || [])], root = v.root.querySelector('[data-field="voice-folder"]')?.value.trim() || lastFolder();
@@ -1628,8 +1876,16 @@ export function enginesApp(ctx) {
         clearSaveMark();
         const typed = v.root.querySelector('[data-field=key]')?.value || '';
         const targetEngine = engine;
-        if (typed.trim()) { api.addKeys(targetEngine, typed); balances.delete(targetEngine); }
-        api.saveConnection(targetEngine, draft()); dirty = false; render();
+        if (targetEngine === 'custom') {
+          api.saveConnection('custom', draft());
+          if (typed.trim()) api.addKeys('custom', typed);
+          balances.delete(balanceKey('custom'));
+          drafts.set('custom', structuredClone(api.getState().connections.custom));
+        } else {
+          if (typed.trim()) { api.addKeys(targetEngine, typed); balances.delete(targetEngine); }
+          api.saveConnection(targetEngine, draft());
+        }
+        dirty = false; render();
         // Saved: the tick in the button is drawn in, in the place the icon already held, so the words do not move.
         // A failure is left to the usual error note (act()'s catch), which is why nothing is marked before this line.
         const mark = v.root.querySelector('[data-action=save-connection] .save-mark');
@@ -1718,7 +1974,7 @@ export function enginesApp(ctx) {
       }
       case 'clear-key': if (engine === 'embed') { if (await ctx.confirm('清除这套向量接口的密钥？', '其他向量接口的密钥不受影响。')) { api.clearEmbedKey(embedDraft.active); render(); } break; }
         if (engine === 'llm') { if (await ctx.confirm('清除这套接口的密钥？', '其他接口预设的密钥不受影响。')) { api.clearTextKey(textDraft.active); render(); } break; }
-        if (engine === 'custom') { if (await ctx.confirm('清除这套接口的密钥？', '其他几套的密钥保留。')) { api.clearKey('custom'); render(); } break; }
+        if (engine === 'custom') { if (await ctx.confirm('清除这套接口的密钥？', '其他几套的密钥保留。')) { api.clearKey('custom'); balances.delete(balanceKey('custom')); if (drafts.has('custom')) drafts.get('custom').params.keyOrigin = ''; render(); } break; }
         if (engine === 'nai' || engine === 'gpt') { if (await ctx.confirm('清除这组连接的密钥？', '其他连接的密钥保留，这组之后需要重新填写。')) { api.clearKey(engine); imageSaved(); } break; }
         if (await ctx.confirm(['nai', 'gpt'].includes(engine) ? '清除密钥？' : '清除全部密钥？', '之后使用这个引擎需要重新填写。')) { api.clearKey(engine); if (engine === 'nai') subscription = null; balances.delete(engine); render(); } break;
       case 'song-pick': api.saveMusic({sing: {replicateModel: el.dataset.model}}); render(); break;
@@ -1741,7 +1997,41 @@ export function enginesApp(ctx) {
         const c=draft(), set=api.customSetList().find(p=>p.current)?.id;
         const current=()=>!v.disposed && engine==='custom' && draft()===c && api.customSetList().find(p=>p.current)?.id===set;
         const models=el.dataset.action==='custom-models';
-        openCustomCatalog(ctx,c,models?'model':'voice',current,models?id=>{c.params.cloudModel=id;changed();render();}:null,c.params.cloudModel);
+        openCustomCatalog(ctx,c,models?'model':'voice',current,models?id=>{c.params.cloudModel=id;changed();render();}:null,c.params.cloudModel,false,{allowAuto:models&&allowsAutoModel(c.params),autoValue:''});
+        break;
+      }
+      case 'custom-export-preset': openCustomPresetExport(); break;
+      case 'custom-import-preset': openCustomPresetImport(); break;
+      case 'custom-authorize-origin': {
+        const c = draft(), auth = checkCustomKeyAuthorization(c.params, c.params.url, api.keyStatus('custom'));
+        if (auth.ok) break;
+        if (!await ctx.confirm('确认授权新域名使用当前密钥？', `原授权域名：${auth.bound}\n新接口域名：${auth.current}\n\n仅在确认新地址是你信任的服务或自建中转时再继续；否则请点「取消」并清除旧密钥。`)) break;
+        if (dirty) { api.saveConnection('custom', c); dirty = false; }
+        const res = api.authorizeCustomKeyOrigin();
+        draft().params.keyOrigin = res.keyOrigin;
+        balances.delete(balanceKey('custom'));
+        render();
+        ctx.notify(`已授权 ${res.keyOrigin} 使用当前密钥`);
+        if (customHasBalance(draft()?.params)) loadBalance('custom', true);
+        break;
+      }
+      case 'custom-controls-reset': {
+        draft().params.controlValues = '';
+        changed();
+        render();
+        ctx.notify('已恢复预设默认值（记得点下方保存配置）');
+        break;
+      }
+      case 'custom-restore-preset': {
+        ++detectionEpoch;
+        const t = CUSTOM_TEMPLATES.find(x => x.id === el.dataset.template);
+        if (!t || !t.fill) break;
+        const base = t.fixed || t.origin || '';
+        if (!base) break;
+        customNote = t.note; customFound = null; customAddress = base;
+        const applied = keepCustom(t.fill(base), t.voices || []);
+        render();
+        ctx.notify(applied?.originChanged ? `已恢复「${t.name}」官方预设；因域名变化，发送旧密钥前需确认授权` : `已恢复「${t.name}」官方预设，密钥和角色绑定已保留`);
         break;
       }
       case 'custom-detect': await v.busy(el, async () => { el.textContent = '正在看…'; try { await customDetect(v.root.querySelector('[data-field=custom-base]')?.value); } finally { el.textContent = '自动识别'; } }); break;
@@ -1757,10 +2047,13 @@ export function enginesApp(ctx) {
         customNote = t.note; customFound = null; customAddress = base || null;
         if (t.detect) { await v.busy(el, () => customDetect(base)); if (customFound) { customNote = t.note; render(); } break; }
         if (!base) { render(); ctx.notify('先填服务的地址，比如 ' + t.example, {error: true}); break; }
-        keepCustom(t.fill(base), t.voices || []);
+        const applied = keepCustom(t.fill(base), t.voices || []);
         render();
-        ctx.notify('接口填好了');
-        await findVoices();
+        ctx.notify(applied?.originChanged ? '接口已更新；因域名变化，发送旧密钥前需确认授权' : '接口填好了');
+        if (!applied?.originChanged) {
+          await findVoices();
+          if (customHasBalance(draft()?.params)) loadBalance('custom', false);
+        }
         break;
       }
       case 'custom-test': {
@@ -1772,7 +2065,7 @@ export function enginesApp(ctx) {
             if (out()) out().textContent = `✓ 接口通了，${r.voice ? `用音色「${r.voice}」` : ''}念了一句（${Math.round(r.bytes / 1024)} KB）。记得保存配置。`;
           } catch (error) {
             // Could not be asked: why, from the service itself.
-            const lost = /连不上|无法连接/.test(error.message) && draft().params.url ? await api.customReach(draft().params.url).catch(() => null) : null;
+            const lost = /连不上|无法连接/.test(error.message) && draft().params.url ? await api.customReach(draft().params.url, draft().params.headers).catch(() => null) : null;
             if (lost && !lost.ok && lost.base) { customFound = lost; render(); if (out()) out().textContent = ''; return; }
             const hint = customHint(error.message);
             if (out()) out().textContent = '✗ ' + error.message + (hint ? '\n' + hint : '');
@@ -1845,7 +2138,14 @@ export function enginesApp(ctx) {
     }).catch(() => {});
   }
   v.onBalance = event => {
-    if (!event.stale || !PRICED.includes(event.engine)) return;
+    if (!event.stale) return;
+    if (event.engine === 'custom') {
+      const key = `custom:${event.setId || customSetId()}`;
+      if (engine === 'custom' && (!event.setId || event.setId === customSetId())) loadBalance('custom', true);
+      else balances.delete(key);
+      return;
+    }
+    if (!PRICED.includes(event.engine)) return;
     if (engine === event.engine || (engine === null && (balances.has(event.engine) || event.engine === 'fish' && api.fishSubscriptionStatus?.().connected))) loadBalance(event.engine, true);
     else { balances.delete(event.engine); if (event.engine === 'fish') clearFishCredits(); }
   };

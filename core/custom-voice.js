@@ -7,14 +7,18 @@
 // The body is sent as JSON, as a form or as multipart. The answer is found out from what comes back: the audio itself,
 // raw PCM, or JSON with a link to it or the audio in base64; a Gradio app's answer comes in two steps. The voices are the
 // user's own list (parameters.js, 自己的接口 → 音色). core/custom-detect.js works all this out from the service.
-import {proxyAddress} from './proxy-url.js';
+import {proxyAddress, proxyUpstream} from './proxy-url.js';
 import {languageCode} from './languages.js';
 import {pick} from './music.js';
 import {audioKind} from './audio-bytes.js';
+import {redactSecrets} from './secrets.js';
+import {applyPresetControls, checkCustomKeyAuthorization, safeGetPath, safePathSegments} from './custom-preset.js';
 
 const tidy = o => JSON.stringify(o, null, 2);
+export const AUTO_MODEL = '__auto__';
+const BREEZE_SUPPORTED_LANGUAGES = Object.freeze(['af','ar','bg','bn','bs','ca','cs','da','de','el','en','es','et','eu','fa','fi','fr','gl','he','hi','hu','id','is','it','ja','kn','ko','lt','mr','ms','ne','nl','no','pl','pt','ro','ru','sk','sl','sq','sv','sw','ta','te','th','tl','tr','uk','ur','vi','zh']);
 /** A format with what it does not say cleared, so nothing of the one used before is left behind. */
-export const catalogDefaults = {cloudModel:'', modelChoices:'', modelUrl:'', modelCatalog:'', voiceCatalog:''};
+export const catalogDefaults = {templateId:'', templateVersion:'', cloudModel:'', modelChoices:'', modelUrl:'', modelCatalog:'', voiceCatalog:'', balanceUrl:'', balanceCatalog:'', presetControls:''};
 const format = (service, base, more) => ({...catalogDefaults, service, method: 'POST', answer: 'audio', path: '', headers: '', before: '', body: '', bodyType: 'json', pcmRate: 24000, langMap: '', listUrl: '', listPath: '', url: base, ...more});
 /**
  * One-click formats of services people run: only the user's own address goes in. Which paths a service has tells them
@@ -24,21 +28,56 @@ const format = (service, base, more) => ({...catalogDefaults, service, method: '
 export const CUSTOM_TEMPLATES = Object.freeze([
   {id:'heygen', short:'HeyGen', name:'HeyGen Voice', origin:'https://api.heygen.com', hosts:['platform.heygen.com','api.heygen.com'],
     note:'填写 HeyGen API Key，可以从公共音色库选择音色。', fill:base=>format('HeyGen Voice',base+'/v3/models/audio/tts',{
+      templateId:'heygen', templateVersion:'1.0.0',
       headers:'X-Api-Key: {{key}}', body:tidy({model:'{{model}}',voice_id:'{{voice}}',text:'{{text}}'}),
       cloudModel:'heygen-voice-1-turbo-free',modelChoices:'heygen-voice-1-turbo-free\nheygen-voice-1-turbo\nheygen-voice-1',
       listUrl:base+'/v3/models/audio/voices?type=public&limit=50', listPath:'data',
       voiceCatalog:tidy({id:'voice_id',name:'name',language:'language',search:'query',cursor:'token',next:'next_token',filter:{status:'ACTIVE'}})})},
   {id:'eleven-cloud',short:'ElevenLabs',name:'ElevenLabs',origin:'https://api.elevenlabs.io',hosts:['api.elevenlabs.io'],
     note:'填写 ElevenLabs API Key，读取有文字转语音能力的模型和账户音色。',fill:base=>format('ElevenLabs',base+'/v1/text-to-speech/{{voice}}',{
+      templateId:'eleven-cloud', templateVersion:'1.0.0',
       headers:'xi-api-key: {{key}}',body:tidy({model_id:'{{model}}',text:'{{text}}'}),cloudModel:'eleven_multilingual_v2',
       modelUrl:base+'/v1/models',modelCatalog:tidy({id:'model_id',name:'name',filter:{can_do_text_to_speech:true}}),
       listUrl:base+'/v2/voices?page_size=100',listPath:'voices',
-      voiceCatalog:tidy({id:'voice_id',name:'name',language:'labels.language',search:'search',cursor:'next_page_token',next:'next_page_token'})})},
+      voiceCatalog:tidy({id:'voice_id',name:'name',language:'labels.language',search:'search',cursor:'next_page_token',next:'next_page_token'}),
+      balanceUrl:base+'/v1/user/subscription',
+      balanceCatalog:tidy({kind:'quota',used:'character_count',limit:'character_limit',unit:'字符',resetAt:'next_character_count_reset_unix',resetUnit:'unix',tier:'tier',status:'status'}),
+      presetControls:tidy([
+        {id:'stability',label:'稳定性',type:'number',path:'voice_settings.stability',min:0,max:1,step:0.05,default:0.5,decimals:2,omitDefault:true,help:'数值越低越有表现力，越高越平稳。'},
+        {id:'similarity_boost',label:'音色相似度',type:'number',path:'voice_settings.similarity_boost',min:0,max:1,step:0.05,default:0.75,decimals:2,omitDefault:true},
+        {id:'speed',label:'语速',type:'number',path:'voice_settings.speed',min:0.7,max:1.2,step:0.05,default:1,unit:'x',decimals:2,omitDefault:true}
+      ])})},
+  {id:'breeze-blue',short:'Breeze Blue',name:'Breeze Blue',origin:'https://api.breeze.blue',hosts:['api.breeze.blue','breezeblue.ai','www.breezeblue.ai','docs.breezeblue.ai'],
+    note:'填写 Breeze Blue API Key（brz_ 开头）。默认按角色语言自动选择模型（中/英文由服务端选用 breeze-tts-2，日语等 51 语种自动选用 breeze-tts-2-multilingual）；也可以在「默认模型」或角色页手动指定模型。服务不带跨域头，需经酒馆转发。',
+    fill:base=>format('Breeze Blue',base+'/v1/text-to-speech/{{voice}}',{
+      templateId:'breeze-blue', templateVersion:'1.0.0',
+      headers:'xi-api-key: {{key}}',
+      body:tidy({text:'{{text}}',model_id:'{{model?}}',language_code:'{{lang?}}',instructions:'{{emotion?}}'}),
+      langMap:'yue=zh',
+      cloudModel:'',
+      modelChoices:'breeze-tts-2\nbreeze-tts-2-multilingual',
+      modelUrl:base+'/v1/models',
+      modelCatalog:tidy({id:'model_id',name:'name',language:'languages',allowAuto:true,supportedLanguages:[...BREEZE_SUPPORTED_LANGUAGES],modelLanguages:{'breeze-tts-2':['en','zh']}}),
+      listUrl:base+'/v1/voices?page_size=100',
+      listPath:'voices',
+      voiceCatalog:tidy({id:'voice_id',name:'name',language:'language_code',info:['language_code','gender','age','tone','accent'],search:'search',cursor:'next_page_token',next:'next_page_token'}),
+      balanceUrl:base+'/v1/balance',
+      balanceCatalog:tidy({kind:'balance',value:'balance',unit:'点数',decimals:2,pending:'settlement_pending'}),
+      presetControls:tidy([
+        {id:'speed',label:'语速',type:'number',path:'voice_settings.speed',min:0.5,max:2,step:0.05,default:1,unit:'x',decimals:2,omitDefault:true,help:'不改变音高的语速倍率（0.5–2.0）。'},
+        {id:'volume',label:'音量',type:'number',path:'voice_settings.volume',min:0.05,max:2,step:0.05,default:1,unit:'x',decimals:2,omitDefault:true,help:'线性增益倍率；高于 1.0 可能轻微削波。'},
+        {id:'guidance_scale',label:'指令强度',type:'number',path:'voice_settings.guidance_scale',min:1,max:10,step:0.1,default:1,decimals:1,omitDefault:true,help:'数值越高越贴近情绪/语音指令，日常建议 1.0–4.0。'},
+        {id:'use_speaker_boost',label:'增强原声特征',type:'select',path:'voice_settings.use_speaker_boost',default:'',valueType:'boolean',omitEmpty:true,options:[['','由服务决定'],['true','开启'],['false','关闭']],help:'默认由服务端自动决定（有语音指令时关闭，无指令时开启）。'},
+        {id:'output_format',label:'音频格式',type:'select',target:'query',path:'output_format',default:'mp3_24000_128',omitDefault:true,options:[['mp3_24000_128','MP3 · 24 kHz 128 kbps（默认）'],['mp3','MP3（服务端默认）'],['mp3_24000_96','MP3 · 24 kHz 96 kbps'],['mp3_24000_160','MP3 · 24 kHz 160 kbps'],['wav_24000','WAV · 24 kHz'],['wav','WAV（服务端默认）'],['flac_24000','FLAC · 24 kHz'],['opus','Opus']]}
+      ])})},
   {id:'fish-cloud',short:'Fish Audio 云端',name:'Fish Audio 云端 API',origin:'https://api.fish.audio',hosts:['api.fish.audio'],
     note:'使用 Fish API Key。选择兼容接口列出的语音模型。',fill:base=>format('Fish Audio 云端 API',base+'/compat/v1/audio/speech',{
+      templateId:'fish-cloud', templateVersion:'1.0.0',
       body:tidy({model:'{{model}}',input:'{{text}}',voice:'{{voice}}',response_format:'mp3'}),cloudModel:'fish-audio/s2.1-pro',
       modelUrl:base+'/compat/v1/models',modelCatalog:tidy({path:'data',id:'id'}),
-      listUrl:base+'/model?page_size=50',listPath:'items',voiceCatalog:tidy({id:'_id',name:'title',language:'languages',search:'title',page:'page_number',pageSize:50})})},
+      listUrl:base+'/model?page_size=50',listPath:'items',voiceCatalog:tidy({id:'_id',name:'title',language:'languages',search:'title',page:'page_number',pageSize:50}),
+      balanceUrl:base+'/wallet/self/api-credit?check_free_credit=true',
+      balanceCatalog:tidy({kind:'balance',value:'credit',prefix:'$',decimals:2,free:'has_free_credit'})})},
   {id: 'gpt-sovits', name: 'GPT-SoVITS（api_v2）', short: 'GPT-SoVITS', port: 9880, example: 'http://127.0.0.1:9880', paths: ['/set_gpt_weights'],
     note: '在 GPT-SoVITS 文件夹里运行 api_v2.py（默认端口 9880）。音色的「参考音频」填参考音频在那台电脑上的路径，再填参考文本和参考语言。它不带跨域许可，要开酒馆转发。',
     fill: base => format('GPT-SoVITS（api_v2）', base + '/tts', {before: `${base}/set_gpt_weights?weights_path={{model1}}\n${base}/set_sovits_weights?weights_path={{model2}}`,
@@ -107,14 +146,99 @@ export const CUSTOM_TEMPLATES = Object.freeze([
     fill: base => format('硅基流动', base + '/v1/audio/speech', {body: tidy({model: 'FunAudioLLM/CosyVoice2-0.5B', input: '{{text}}', voice: '{{voice}}', response_format: 'mp3', stream: false}), listUrl: base + '/v1/audio/voice/list'})},
 ]);
 
-const SLOT = /\{\{\s*(text|lang|emotion|voice|ref_text|ref_lang|model|model1|model2)\s*\}\}/g;
+const DOUBLE_SLOT = /\{\{\s*([a-zA-Z][a-zA-Z0-9_]*)(\??)\s*\}\}/g;
+const SINGLE_PLACEHOLDER = /\{([a-zA-Z][a-zA-Z0-9_]*)\}/g;
+const EXACT_SINGLE_PLACEHOLDER = /^\{([a-zA-Z][a-zA-Z0-9_]*)\}$/;
+const ENCODED_PLACEHOLDER = /%(?:7[bB])(?:%(?:7[bB]))?\s*([a-zA-Z][a-zA-Z0-9_]*\??)\s*%(?:7[dD])(?:%(?:7[dD]))?/g;
 const KEY_SLOT = /\{\{\s*key\s*\}\}/g, ID_SLOT = /\{\{\s*id\s*\}\}/g;
-const FILE_SLOT = /\{\{\s*ref_audio\s*\}\}/g, BASE64_SLOT = /\{\{\s*ref_audio_base64\s*\}\}/g, REF_SLOT = /\{\{\s*ref_audio(?:_base64)?\s*\}\}/, ONLY_FILE = /^\s*\{\{\s*ref_audio\s*\}\}\s*$/;
+const FILE_SLOT = /\{\{\s*ref_audio\s*\}\}/g, BASE64_SLOT = /\{\{\s*ref_audio_base64\s*\}\}/g, ONLY_FILE = /^\s*\{\{\s*ref_audio\s*\}\}\s*$/;
+const RUNTIME_SLOTS = new Set(['key', 'id', 'ref_audio', 'ref_audio_base64']);
+const OPTIONAL_SLOTS = new Set(['model', 'lang', 'emotion']);
+const AUTH_HEADER = /^(authorization|xi-api-key|x-api-key|api-key|apikey|x-auth-token|x-access-token|x-token|token)$/i;
+const SLOT_ALIASES = Object.freeze({
+  text: 'text', lang: 'lang', language_code: 'lang', emotion: 'emotion',
+  voice: 'voice', voice_id: 'voice', speaker_id: 'voice',
+  ref_text: 'ref_text', ref_lang: 'ref_lang', ref_audio: 'ref_audio', ref_audio_base64: 'ref_audio_base64',
+  model: 'model', model_id: 'model', model1: 'model1', model2: 'model2',
+  key: 'key', api_key: 'key', id: 'id'
+});
+const URL_SINGLE_ALIASES = Object.freeze({
+  voice: 'voice', voice_id: 'voice', speaker_id: 'voice',
+  model: 'model', model_id: 'model', text: 'text',
+  lang: 'lang', language_code: 'lang', key: 'key', api_key: 'key'
+});
+const BODY_SINGLE_ALIASES = Object.freeze({
+  voice: 'voice', voice_id: 'voice', model: 'model', model_id: 'model',
+  text: 'text', lang: 'lang', language_code: 'lang', emotion: 'emotion',
+  key: 'key', api_key: 'key'
+});
+const HEADER_SINGLE_ALIASES = Object.freeze({
+  key: 'key', api_key: 'key', model: 'model', model_id: 'model', id: 'id'
+});
+const canonicalSlot = name => SLOT_ALIASES[String(name || '').toLowerCase()] || '';
+const decodeUrlBraces = raw => String(raw || '').replace(ENCODED_PLACEHOLDER, (all, inner) => {
+  const dbl = /^%7b%7b/i.test(all) && /%7d%7d$/i.test(all);
+  return dbl ? `{{${inner}}}` : `{${inner}}`;
+});
+function parseModelCatalogSafe(raw) {
+  if (!String(raw || '').trim()) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch { return {}; }
+}
 /** Which slots these settings use: what they do not use is not asked for. */
 export function customSlots(p) {
   const used = new Set();
-  for (const m of [p.url, p.method === 'GET' ? '' : p.body, p.before, p.headers].join('\n').matchAll(/\{\{\s*(\w+)\s*\}\}/g)) used.add(m[1]);
+  const scanDouble = text => {
+    for (const m of String(text || '').matchAll(DOUBLE_SLOT)) {
+      const slot = canonicalSlot(m[1]);
+      if (slot) used.add(slot);
+    }
+  };
+  const url = decodeUrlBraces(p?.url || ''), before = decodeUrlBraces(p?.before || '');
+  scanDouble(url);
+  scanDouble(before);
+  scanDouble(p?.headers || '');
+  for (const m of url.replace(DOUBLE_SLOT, '').matchAll(SINGLE_PLACEHOLDER)) {
+    const slot = URL_SINGLE_ALIASES[m[1].toLowerCase()];
+    if (slot) used.add(slot);
+  }
+  for (const m of String(p?.headers || '').replace(DOUBLE_SLOT, '').matchAll(SINGLE_PLACEHOLDER)) {
+    const slot = HEADER_SINGLE_ALIASES[m[1].toLowerCase()];
+    if (slot) used.add(slot);
+  }
+  if (p?.method !== 'GET' && String(p?.body || '').trim()) {
+    scanDouble(p.body);
+    try {
+      const parsed = JSON.parse(String(p.body).replace(DOUBLE_SLOT, ''));
+      const walk = v => {
+        if (typeof v === 'string') {
+          const hit = v.match(EXACT_SINGLE_PLACEHOLDER);
+          if (hit) { const slot = BODY_SINGLE_ALIASES[hit[1].toLowerCase()]; if (slot) used.add(slot); }
+        } else if (Array.isArray(v)) v.forEach(walk);
+        else if (v && typeof v === 'object') Object.values(v).forEach(walk);
+      };
+      walk(parsed);
+    } catch { /* malformed JSON is reported on build */ }
+  }
   return used;
+}
+/** Whether this custom config supports leaving the model empty so the service chooses automatically. */
+export function allowsAutoModel(p) {
+  const catalog = parseModelCatalogSafe(p?.modelCatalog);
+  if (catalog.allowAuto === true) return true;
+  let hasOptional = false, hasRequired = false;
+  const check = text => {
+    for (const m of String(text || '').matchAll(DOUBLE_SLOT)) {
+      if (canonicalSlot(m[1]) !== 'model') continue;
+      if (m[2] === '?') hasOptional = true; else hasRequired = true;
+    }
+  };
+  check(decodeUrlBraces(p?.url || ''));
+  if (p?.method !== 'GET') check(p?.body || '');
+  check(p?.headers || '');
+  return hasOptional && !hasRequired;
 }
 /** 语言写法: a service that writes its languages its own way (zh=zh-cn, one per line). */
 function ownLanguage(map, code) {
@@ -129,42 +253,240 @@ export function shortLanguage(value) {
 /** What goes into the slots for a line said by a role. */
 export function customValues(c, route, line) {
   const name = String(route.voice || '').trim(), row = (c.params.voices || []).find(r => String(r.name || '').trim() === name);
-  const code = shortLanguage(route.language) || 'zh', lang = ownLanguage(c.params.langMap, code);
+  const rawLang = String(route.language ?? '').trim(), autoLang = /^(auto|自动|自动检测)$/i.test(rawLang);
+  const parsedLang = shortLanguage(rawLang), code = parsedLang || 'zh', lang = ownLanguage(c.params.langMap, code);
+  const optionalLang = autoLang ? '' : ownLanguage(c.params.langMap, parsedLang || 'zh');
   const usesRoleModel = !route.customModelSet || route.customModelSet === customSetOf(c, route.model);
-  const model = String((usesRoleModel && route.customModel) || c.params.cloudModel || '').trim();
-  return {model, text: String(line.text || ''), lang, emotion: String(line.emotion || ''), voice: row ? String(row.voice || '').trim() || name : name,
+  const roleModel = usesRoleModel ? String(route.customModel || '').trim() : '';
+  const model = roleModel === AUTO_MODEL ? '' : String(roleModel || c.params.cloudModel || '').trim();
+  return {model, text: String(line.text || ''), lang, optionalLang, emotion: String(line.emotion || ''), voice: row ? String(row.voice || '').trim() || name : name,
     ref_text: row ? String(row.ref_text || '') : '', ref_lang: row && shortLanguage(row.ref_lang) ? ownLanguage(c.params.langMap, shortLanguage(row.ref_lang)) : lang,
     model1: row ? String(row.model1 || '').trim() : '', model2: row ? String(row.model2 || '').trim() : ''};
 }
-const jsonText = value => JSON.stringify(String(value)).slice(1, -1);
-const fill = (template, values, as) => String(template || '').replace(SLOT, (m, key) => as(values[key] ?? ''));
+const slotValue = (values, slot, optional, supportedLanguages) => {
+  if (slot === 'lang' && optional) {
+    const lang = values.optionalLang ?? '';
+    if (!lang) return '';
+    if (Array.isArray(supportedLanguages) && supportedLanguages.length && !supportedLanguages.includes(lang.toLowerCase())) return '';
+    return lang;
+  }
+  return values[slot] ?? '';
+};
+function resolveUrlTemplate(rawUrl, values, fieldLabel, {requiredSlots, supportedLanguages, encodeAs = encodeURIComponent}) {
+  const normalized = decodeUrlBraces(rawUrl);
+  const doubleEncodedProxy = /^\/proxy\/https?%3a%2f%2f/i.test(normalized);
+  const enc = value => {
+    const once = encodeAs(String(value ?? ''));
+    return doubleEncodedProxy ? encodeURIComponent(once) : once;
+  };
+  let out = '', cursor = 0;
+  const token = /\{\{\s*([a-zA-Z][a-zA-Z0-9_]*)(\??)\s*\}\}|\{([a-zA-Z][a-zA-Z0-9_]*)\}/g;
+  for (const m of normalized.matchAll(token)) {
+    out += normalized.slice(cursor, m.index);
+    cursor = m.index + m[0].length;
+    if (m[1]) {
+      const slot = canonicalSlot(m[1]), optional = m[2] === '?' && OPTIONAL_SLOTS.has(slot);
+      if (!slot) throw Error(`${fieldLabel}中存在无法识别的占位符「${m[0]}」：请到引擎 App「自己的接口 → 高级设置 → ${fieldLabel}」将其改为插件支持的占位符（如 {{voice}}、{{model}}、{{text}}）或填写实际值`);
+      if (!optional) requiredSlots.add(slot);
+      out += RUNTIME_SLOTS.has(slot) ? `{{${slot}}}` : enc(slotValue(values, slot, optional, supportedLanguages));
+    } else {
+      const slot = URL_SINGLE_ALIASES[m[3].toLowerCase()];
+      if (!slot) throw Error(`${fieldLabel}中存在未替换的占位符「${m[0]}」：请到引擎 App「自己的接口 → 高级设置 → ${fieldLabel}」将其改为插件支持的占位符（如 {{voice}}、{{model}}）或填写实际值`);
+      requiredSlots.add(slot);
+      out += RUNTIME_SLOTS.has(slot) ? `{{${slot}}}` : enc(slotValue(values, slot, false, supportedLanguages));
+    }
+  }
+  return out + normalized.slice(cursor);
+}
+function resolveHeaderTemplate(rawHeaders, values, {requiredSlots}) {
+  const lines = [];
+  for (const rawLine of String(rawHeaders || '').split('\n')) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    const colon = rawLine.indexOf(':');
+    if (colon < 0) { lines.push(rawLine); continue; }
+    const name = rawLine.slice(0, colon).trim(), val = rawLine.slice(colon + 1);
+    let dropLine = false, outVal = '', cursor = 0;
+    const token = /\{\{\s*([a-zA-Z][a-zA-Z0-9_]*)(\??)\s*\}\}|\{([a-zA-Z][a-zA-Z0-9_]*)\}/g;
+    for (const m of val.matchAll(token)) {
+      outVal += val.slice(cursor, m.index);
+      cursor = m.index + m[0].length;
+      if (m[1]) {
+        const slot = canonicalSlot(m[1]), optional = m[2] === '?' && OPTIONAL_SLOTS.has(slot);
+        if (!slot) throw Error(`额外请求头中存在无法识别的占位符「${m[0]}」：请到引擎 App「自己的接口 → 高级设置 → 额外请求头」检查拼写或填写实际值`);
+        if (!optional) requiredSlots.add(slot);
+        if (RUNTIME_SLOTS.has(slot)) outVal += `{{${slot}}}`;
+        else {
+          const filled = String(values[slot] ?? '');
+          if (optional && !filled && val.trim() === m[0]) dropLine = true;
+          outVal += filled;
+        }
+      } else {
+        const slot = HEADER_SINGLE_ALIASES[m[3].toLowerCase()];
+        if (!slot) throw Error(`额外请求头中存在未替换的占位符「${m[0]}」：请到引擎 App「自己的接口 → 高级设置 → 额外请求头」将其改为 {{key}}、{{model}} 或填写实际值`);
+        requiredSlots.add(slot);
+        outVal += RUNTIME_SLOTS.has(slot) ? `{{${slot}}}` : String(values[slot] ?? '');
+      }
+    }
+    if (!dropLine) lines.push(`${name}: ${(outVal + val.slice(cursor)).trim()}`);
+  }
+  return lines.join('\n');
+}
+function resolveBodyTemplate(rawBody, values, {requiredSlots, supportedLanguages}) {
+  const slots = [];
+  let marker = '__ST_CUSTOM_SLOT_';
+  while (rawBody.includes(marker)) marker += '_';
+  const prepared = rawBody.replace(DOUBLE_SLOT, (raw, name, opt) => {
+    const slot = canonicalSlot(name);
+    if (!slot) throw Error(`请求体中存在无法识别的占位符「${raw}」：请到引擎 App「自己的接口 → 高级设置 → 请求体」检查拼写或改为实际值`);
+    const optional = opt === '?' && OPTIONAL_SLOTS.has(slot);
+    if (!optional) requiredSlots.add(slot);
+    const index = slots.length;
+    slots.push({raw, slot, optional, runtime: RUNTIME_SLOTS.has(slot)});
+    return `${marker}${index}__`;
+  });
+  let parsed;
+  try { parsed = JSON.parse(prepared); } catch { throw Error('自己的接口：请求体不是有效的 JSON，检查一下引号和逗号'); }
+  const sentinelRe = new RegExp(`${marker}(\\d+)__`, 'g');
+  const exactSentinelRe = new RegExp(`^${marker}(\\d+)__$`);
+  const OMIT = Symbol('omit');
+  const resolveString = (text, canOmit) => {
+    const exact = text.match(exactSentinelRe);
+    if (exact) {
+      const info = slots[Number(exact[1])];
+      if (info.runtime) return `{{${info.slot}}}`;
+      const val = String(slotValue(values, info.slot, info.optional, supportedLanguages));
+      if (canOmit && info.optional && val === '') return OMIT;
+      return val;
+    }
+    if (text.includes(marker)) {
+      return text.replace(sentinelRe, (_, idx) => {
+        const info = slots[Number(idx)];
+        return info.runtime ? `{{${info.slot}}}` : String(slotValue(values, info.slot, info.optional, supportedLanguages));
+      });
+    }
+    const single = text.match(EXACT_SINGLE_PLACEHOLDER);
+    if (single) {
+      const slot = BODY_SINGLE_ALIASES[single[1].toLowerCase()];
+      if (!slot) throw Error(`请求体中存在未替换的占位符「${text}」：请到引擎 App「自己的接口 → 高级设置 → 请求体」将其改为实际值或插件支持的占位符`);
+      requiredSlots.add(slot);
+      return RUNTIME_SLOTS.has(slot) ? `{{${slot}}}` : String(slotValue(values, slot, false, supportedLanguages));
+    }
+    return text;
+  };
+  const walk = (node, canOmit = false) => {
+    if (typeof node === 'string') return resolveString(node, canOmit);
+    if (Array.isArray(node)) return node.map(item => walk(item, false));
+    if (node && typeof node === 'object') {
+      const out = {};
+      for (const [k, v] of Object.entries(node)) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+        const next = walk(v, true);
+        if (next !== OMIT) out[k] = next;
+      }
+      return out;
+    }
+    return node;
+  };
+  return walk(parsed, false);
+}
 
 /** The request for a line (the key is put in only when it is sent, so it never reaches the cache key or the preview). */
 export function buildCustomRequest(c, route, line) {
   const p = c.params, url = String(p.url || '').trim();
   if (!proxyAddress(url) && !/^https?:\/\/[^\s/]+/i.test(url)) throw Error('自己的接口：先在引擎 App 里填好接口地址（http:// 或 https:// 开头）');
-  const values = customValues(c, route, line), method = p.method === 'GET' ? 'GET' : 'POST', template = url + (method === 'POST' ? p.body : '');
-  if (/\{\{\s*voice\s*\}\}/.test(template) && !values.voice) throw Error('请先选择角色音色');
-  if (customSlots(p).has('model') && !values.model) throw Error('请先填写接口默认模型，或给角色选择模型');
+  const values = customValues(c, route, line), method = p.method === 'GET' ? 'GET' : 'POST';
   if (/[\r\n{}]/.test(values.model)) throw Error('模型 ID 不能包含换行或花括号');
+  const modelCatalog = parseModelCatalogSafe(p.modelCatalog);
+  const supportedLanguages = Array.isArray(modelCatalog.supportedLanguages) ? modelCatalog.supportedLanguages.map(x => String(x).toLowerCase()) : null;
+  const requiredSlots = new Set();
+  const resolvedUrl = resolveUrlTemplate(url, values, '接口地址', {requiredSlots, supportedLanguages});
+  const resolvedHeaders = resolveHeaderTemplate(p.headers, values, {requiredSlots});
+  let body;
+  if (method === 'POST' && String(p.body || '').trim()) {
+    body = resolveBodyTemplate(String(p.body), values, {requiredSlots, supportedLanguages});
+  }
+  if (requiredSlots.has('voice') && !values.voice) throw Error('请先选择角色音色');
+  if (requiredSlots.has('model') && !values.model) throw Error('请先填写接口默认模型，或给角色选择模型');
+  // Explicit model vs language compatibility check (never silently overrides user-chosen model).
+  const explicitModel = values.model || (body && typeof body === 'object' && typeof body.model_id === 'string' ? body.model_id.trim() : '');
+  const effectiveLang = String((body && typeof body === 'object' && typeof body.language_code === 'string' && body.language_code.trim()) || values.optionalLang || values.lang || '').toLowerCase();
+  if (explicitModel && effectiveLang && modelCatalog.modelLanguages && Array.isArray(modelCatalog.modelLanguages[explicitModel])) {
+    const allowed = modelCatalog.modelLanguages[explicitModel].map(x => String(x).toLowerCase());
+    if (allowed.length && !allowed.includes(effectiveLang)) {
+      const choices = String(p.modelChoices || '').split(/[\s,]+/).filter(Boolean).filter(id => id !== explicitModel && (!Array.isArray(modelCatalog.modelLanguages[id]) || modelCatalog.modelLanguages[id].map(x => String(x).toLowerCase()).includes(effectiveLang)));
+      const suggest = choices[0] ? `（如 ${choices[0]}）` : '';
+      throw Error(`模型「${explicitModel}」不支持当前语言（${effectiveLang}），仅支持 ${allowed.join('、')}。请将默认模型或该角色模型改回「自动选择」，或改选支持多语言的模型${suggest}`);
+    }
+  }
   // A reference audio uploaded here goes in when it is sent; its id tells a line said with another one from this.
   let refFile = '';
-  if (REF_SLOT.test(template)) {
+  if (requiredSlots.has('ref_audio') || requiredSlots.has('ref_audio_base64')) {
     const name = String(route.voice || '').trim();
     if (!name) throw Error('请先选择角色音色');
     refFile = String((p.voices || []).find(r => String(r.name || '').trim() === name)?.ref_file || '');
     if (!refFile) throw Error(`这个接口要参考音频：在引擎 App「自己的接口」的音色里，给「${name}」上传一段`);
   }
-  let body;
-  if (method === 'POST' && String(p.body || '').trim()) {
-    try { body = JSON.parse(fill(p.body, values, jsonText)); } catch { throw Error('自己的接口：请求体不是有效的 JSON，检查一下引号和逗号'); }
-  }
+  const controlled = applyPresetControls(p, resolvedUrl, body);
   // 换模型: the addresses that load this voice's model (a line whose model slot is empty is left out).
   const before = String(p.before || '').split('\n').map(l => l.trim()).filter(l => proxyAddress(l) || /^https?:\/\//i.test(l))
-    .filter(l => [...l.matchAll(SLOT)].every(([, key]) => !/^model/.test(key) || values[key])).map(l => fill(l, values, encodeURIComponent));
-  return {engine: 'custom', url: fill(url, values, encodeURIComponent), method, ...(body !== undefined ? {body} : {}), headers: String(p.headers || '').replace(/\{\{\s*model\s*\}\}/g,()=>values.model), before,
+    .filter(l => [...decodeUrlBraces(l).matchAll(DOUBLE_SLOT)].every(([, key]) => !/^model/.test(key) || values[key]))
+    .map(l => resolveUrlTemplate(l, values, '换模型地址', {requiredSlots: new Set(), supportedLanguages}));
+  return {engine: 'custom', url: controlled.url, method, ...(controlled.body !== undefined ? {body: controlled.body} : {}), headers: resolvedHeaders, before,
     answer: ['url', 'base64', 'gradio'].includes(p.answer) ? p.answer : 'audio', path: String(p.path || '').trim(), format: 'auto',
     ...(['form', 'multipart'].includes(p.bodyType) ? {bodyType: p.bodyType} : {}), ...(refFile ? {refFile} : {}), ...(Number(p.pcmRate) && Number(p.pcmRate) !== 24000 ? {pcmRate: Number(p.pcmRate)} : {})};
+}
+
+/** Auth headers derived from a custom header template and saved key, respecting explicit auth headers without duplicating Authorization. */
+export function customAuthHeaders(headerTemplate = '', key = '') {
+  const headers = {}, seen = new Map();
+  const hasKeySlot = /\{\{\s*(?:key|api_key)\s*\}\}|\{(?:key|api_key)\}/i.test(String(headerTemplate || ''));
+  for (const line of String(headerTemplate || '').split('\n')) {
+    const m = line.match(/^\s*([!#$%&'*+.^_`|~0-9A-Za-z-]+)\s*:\s*(.*)$/);
+    if (!m) continue;
+    const rawVal = m[2];
+    if (/\{\{\s*(?:model|id)\s*\}\}/i.test(rawVal)) continue;
+    const filled = rawVal.replace(/\{\{\s*(?:key|api_key)\s*\}\}|\{(?:key|api_key)\}/gi, key).trim();
+    if (!filled) continue;
+    const lower = m[1].toLowerCase();
+    if (seen.has(lower)) delete headers[seen.get(lower)];
+    seen.set(lower, m[1]);
+    headers[m[1]] = filled;
+  }
+  const hasAuthHeader = Object.keys(headers).some(h => AUTH_HEADER.test(h));
+  if (key && !hasKeySlot && !hasAuthHeader) headers.Authorization = 'Bearer ' + key;
+  return headers;
+}
+
+/** Diagnoses broken placeholders or misdetected official-service configs without modifying saved settings. */
+export function diagnoseCustomConfig(params) {
+  const url = String(params?.url || '').trim();
+  if (!url) return null;
+  const upstream = proxyUpstream(url) || url;
+  const decodedUrl = decodeUrlBraces(url);
+  const badUrlPlaceholders = [...decodedUrl.replace(DOUBLE_SLOT, '').matchAll(SINGLE_PLACEHOLDER)].map(m => m[0]);
+  const badDoublePlaceholders = [...[decodedUrl, params?.method === 'GET' ? '' : params?.body, params?.headers].join('\n').matchAll(DOUBLE_SLOT)]
+    .filter(m => !canonicalSlot(m[1])).map(m => m[0]);
+  const service = officialSpeechService(upstream);
+  if (service) {
+    const expected = service.fill(service.origin);
+    const expectedAuth = (expected.headers || '').match(/^\s*([!#$%&'*+.^_`|~0-9A-Za-z-]+)\s*:/m)?.[1] || '';
+    const hasExpectedAuth = !expectedAuth || new RegExp(`^\\s*${expectedAuth.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:`, 'im').test(String(params?.headers || ''));
+    const looksGenericDetect = /^FastAPI 接口\s+\//.test(String(params?.service || ''));
+    if (badUrlPlaceholders.length || badDoublePlaceholders.length || looksGenericDetect || (!hasExpectedAuth && !String(params?.headers || '').trim())) {
+      const reasons = [];
+      if (badUrlPlaceholders.length) reasons.push(`地址里有未替换的 ${badUrlPlaceholders.join('、')}`);
+      if (!hasExpectedAuth && expectedAuth) reasons.push(`缺少 ${expectedAuth} 认证头`);
+      if (looksGenericDetect && !reasons.length) reasons.push('此前按通用接口自动识别生成，缺少官方预设的音色/模型目录配置');
+      return {kind: 'official-repair', service, reason: reasons.join('，') || `当前配置与 ${service.name} 官方预设不一致`};
+    }
+    return null;
+  }
+  const allBad = [...new Set([...badUrlPlaceholders, ...badDoublePlaceholders])];
+  if (allBad.length) {
+    return {kind: 'placeholder-repair', placeholders: allBad, reason: `当前配置里包含未转换的占位符 ${allBad.join('、')}`};
+  }
+  return null;
 }
 
 /** Every string under a value, changed. */
@@ -186,13 +508,25 @@ export function referenceFile(audio) { const bytes = bytesOf(audio); return new 
  * uploaded: where a Gradio app keeps it after it was uploaded there; id: what {{id}} becomes (a new one, unless this
  * line is being sent again).
  */
-export function customInit(request, key = '', {audio = '', uploaded = '', id = crypto.randomUUID()} = {}) {
-  const headers = {}, stamp = text => text.replace(ID_SLOT, id).replace(KEY_SLOT, key);
-  for (const line of request.headers.split('\n')) {
-    const m = line.match(/^\s*([!#$%&'*+.^_`|~0-9A-Za-z-]+)\s*:\s*(.*)$/);
-    if (m) headers[m[1]] = stamp(m[2].replace(KEY_SLOT, key)).trim();
+export function customInit(request, key = '', {audio = '', uploaded = '', id = crypto.randomUUID(), keyOrigin = ''} = {}) {
+  const combined = [request.headers || '', request.url || '', JSON.stringify(request.body ?? '')].join('\n');
+  const needsKey = /\{\{\s*key\s*\}\}/.test(combined);
+  if (needsKey && !String(key || '').trim()) throw Error('请先在引擎 App「自己的接口」中填写这套接口的 API Key');
+  if (key && keyOrigin) {
+    const authCheck = checkCustomKeyAuthorization({keyOrigin}, request.url, true);
+    if (!authCheck.ok) throw Object.assign(Error(authCheck.message), {code: authCheck.code, bound: authCheck.bound, current: authCheck.current});
   }
-  if (key && !/\{\{\s*key\s*\}\}/.test([request.headers, request.url, JSON.stringify(request.body)].join('\n')) && !Object.keys(headers).some(h => h.toLowerCase() === 'authorization')) headers.Authorization = 'Bearer ' + key;
+  const headers = {}, seen = new Map(), stamp = text => text.replace(ID_SLOT, id).replace(KEY_SLOT, key);
+  for (const line of String(request.headers || '').split('\n')) {
+    const m = line.match(/^\s*([!#$%&'*+.^_`|~0-9A-Za-z-]+)\s*:\s*(.*)$/);
+    if (!m) continue;
+    const lower = m[1].toLowerCase();
+    if (seen.has(lower)) delete headers[seen.get(lower)];
+    seen.set(lower, m[1]);
+    headers[m[1]] = stamp(m[2].replace(KEY_SLOT, key)).trim();
+  }
+  const hasAuthHeader = Object.keys(headers).some(h => AUTH_HEADER.test(h));
+  if (key && !needsKey && !hasAuthHeader) headers.Authorization = 'Bearer ' + key;
   const init = {method: request.method, headers};
   if (request.method === 'POST' && request.body !== undefined) {
     const named = Object.keys(headers).find(h => h.toLowerCase() === 'content-type');
@@ -227,9 +561,10 @@ export function audioType(bytes, said = '') {
 }
 const fromBase64 = bytesOf;
 const decode = bytes => new TextDecoder().decode(bytes);
-/** What a service said when it refused, in a line: FastAPI's detail (what is missing), or its own message. */
-export function serviceSaid(text) {
-  const raw = String(text || '').trim();
+/** What a service said when it refused, in a line: FastAPI's detail (what is missing), or its own message. Redacts secrets before truncating. */
+export function serviceSaid(text, secrets = []) {
+  const scrubbed = redactSecrets(String(text || ''), secrets).replace(/[A-Za-z0-9_-]{24,}/g, t => /\d/.test(t) && /[A-Za-z]/.test(t) ? '[已隐藏]' : t);
+  const raw = scrubbed.trim();
   if (!raw) return '';
   let json;
   try { json = JSON.parse(raw); } catch { return /^<(!doctype|html)/i.test(raw) ? (raw.match(/<title[^>]*>([^<]*)/i)?.[1] || '一个网页').trim().slice(0, 80) : raw.replace(/\s+/g, ' ').slice(0, 200); }
@@ -267,7 +602,7 @@ export function findAudio(json) {
   return null;
 }
 /** The audio an answer of bytes holds, whichever way it came. tools: as in readCustomAnswer. */
-async function audioFrom(bytes, type, request, {load, read, wave}) {
+async function audioFrom(bytes, type, request, {load, read, wave, secrets = []}) {
   if (!bytes.length) throw Error('自己的接口没有回声音');
   const kind = audioKind(bytes);
   if (kind && !['text', 'gzip', 'zstd'].includes(kind)) return new Blob([bytes], {type: audioType(bytes, type)});
@@ -277,18 +612,19 @@ async function audioFrom(bytes, type, request, {load, read, wave}) {
     let json = null;
     try { json = JSON.parse(decode(bytes)); } catch { /* said below, if it said it was JSON */ }
     const found = json && findAudio(json);
-    if (found?.base64) { const inner = fromBase64(found.base64); return audioFrom(inner, /^data:([^;,]+)/.exec(found.base64)?.[1] || '', request, {load, read, wave}); }
+    if (found?.base64) { const inner = fromBase64(found.base64); return audioFrom(inner, /^data:([^;,]+)/.exec(found.base64)?.[1] || '', request, {load, read, wave, secrets}); }
     if (found?.link) return fromLink(found.link, request, {load, read});
-    if (json || typedJson) throw Error('自己的接口回的不是音频（是 ' + (type.split(';')[0] || 'JSON') + '）' + (json ? '：' + serviceSaid(decode(bytes)) : ''));
+    if (json || typedJson) throw Error('自己的接口回的不是音频（是 ' + (type.split(';')[0] || 'JSON') + '）' + (json ? '：' + serviceSaid(decode(bytes), secrets) : ''));
   }
-  if (/text\//i.test(type) || kind === 'text') throw Error('自己的接口回的不是音频（是 ' + (type.split(';')[0] || '文字') + '）：' + serviceSaid(decode(bytes)));
+  if (/text\//i.test(type) || kind === 'text') throw Error('自己的接口回的不是音频（是 ' + (type.split(';')[0] || '文字') + '）：' + serviceSaid(decode(bytes), secrets));
   // No head at all: raw samples, as CosyVoice sends them. How fast they go is not in them.
   if (!/^audio\//i.test(type) || /pcm|l16|raw/i.test(type)) return new Blob([wave(bytes.length % 2 ? bytes.subarray(0, bytes.length - 1) : bytes, request.pcmRate || 24000)], {type: 'audio/wav'});
   return new Blob([bytes], {type: audioType(bytes, type)});
 }
 async function fromLink(value, request, {load, read}) {
   let link;
-  try { link = new URL(String(value).trim(), new URL(request.url, globalThis.location?.href).href).href; } catch { throw Error('回答里的音频链接不是网址'); }
+  const base = proxyUpstream(request.url) || request.url;
+  try { link = new URL(String(value).trim(), new URL(base, globalThis.location?.href).href).href; } catch { throw Error('回答里的音频链接不是网址'); }
   const audio = await load(link);
   if (!audio.ok) throw Error(`音频链接打不开（HTTP ${audio.status}）`);
   const bytes = await read(audio);
@@ -311,16 +647,16 @@ function gradioFile(value, depth = 0) {
   return gradioFile(value.value, depth + 1);
 }
 /** A Gradio call is two steps: asked, it gives a number; that number's address gives the result when it is done. */
-async function readGradio(response, request, {read, load}) {
+async function readGradio(response, request, {read, load, secrets = []}) {
   let first;
   try { first = JSON.parse(decode(await read(response))); } catch { throw Error('Gradio 没有回排队号：检查高级设置里的接口地址'); }
-  if (!first?.event_id) throw Error('Gradio 没有回排队号：' + serviceSaid(JSON.stringify(first)));
+  if (!first?.event_id) throw Error('Gradio 没有回排队号：' + serviceSaid(JSON.stringify(first), secrets));
   const stream = await load(`${request.url.replace(/\/+$/, '')}/${first.event_id}`);
   if (!stream.ok) throw Error(`Gradio 的结果读不出来（HTTP ${stream.status}）`);
   const events = readEvents(decode(await read(stream))), done = events.filter(e => e.event === 'complete').at(-1);
   if (!done) {
     const said = events.find(e => e.event === 'error')?.data;
-    throw Error('自己的接口（Gradio）出错了' + (said && said !== 'null' ? '：' + serviceSaid(said) : '：看看服务窗口里报了什么；常见原因是有个框没填对，到高级设置的请求体里对一下'));
+    throw Error('自己的接口（Gradio）出错了' + (said && said !== 'null' ? '：' + serviceSaid(said, secrets) : '：看看服务窗口里报了什么；常见原因是有个框没填对，到高级设置的请求体里对一下'));
   }
   let data;
   try { data = JSON.parse(done.data); } catch { throw Error('Gradio 的结果读不出来'); }
@@ -332,17 +668,23 @@ async function readGradio(response, request, {read, load}) {
   return fromLink(file.url, request, {read, load});
 }
 
-// What services shaped like OpenAI's put in error.code, in plain words (OpenAI's own, and ones speech services use).
-const CODES = {invalid_api_key: '密钥不对、过期了或者被撤销了', insufficient_quota: '额度用完了', quota_exhausted: '额度用完了',
-  rate_limit_exceeded: '请求太频繁了', concurrent_limit: '上一句还没合成完，同时只能合成一句', queue_full: '服务那边排队满了，过一会儿再试',
+// What services put in error.code / code, matched case-insensitively in plain words.
+const CODES = {invalid_api_key: '密钥不对、过期了或者被撤销了', auth_required: '密钥不对或没有带上密钥', auth_invalid_session: '密钥无效或会话已失效', auth_session_expired: '密钥已过期或被停用',
+  unauthorized: '密钥没有通过验证', forbidden: '这个账户或密钥没有权限访问该资源', auth_user_unavailable: '该账户不可用或已被停用',
+  insufficient_quota: '额度用完了', quota_exhausted: '额度用完了', billing_insufficient_credits: '账户余额或额度不足', api_key_credit_limit_exceeded: '当前密钥已达到额度上限',
+  rate_limit_exceeded: '请求太频繁了', rate_limited: '请求太频繁了', concurrent_limit: '上一句还没合成完，同时只能合成一句', generation_concurrency_exceeded: '已达到平台并发生成上限，稍后再试',
+  queue_full: '服务那边排队满了，过一会儿再试', generation_capacity_exceeded: '服务当前繁忙，请稍后再试',
   input_too_long: '这句太长了', empty_input: '台词是空的', voice_required: '没有填音色', voice_not_found: '没有这个音色，或者它还没公开',
-  unsupported_format: '不支持这个音频格式', cancelled: '这句在服务那边被取消了', timeout: '合成太久，服务那边不等了'};
+  resource_not_found: '找不到对应的音色或接口资源（检查音色 ID 和接口地址）', validation_error: '请求参数不被服务端接受（检查语言、模型或参数范围）', bad_request: '请求参数有误',
+  unsupported_format: '不支持这个音频格式', cancelled: '这句在服务那边被取消了', timeout: '合成太久，服务那边不等了', generation_timeout: '语音生成超时，请稍后再试',
+  dispatch_timeout: '排队调度超时，请稍后再试', generation_failed: '语音生成失败，请稍后重试', internal_error: '服务端内部错误，请稍后再试'};
 /** A refusal as an error: the status, what the service said (in plain words when its code is known), and its code. */
-export async function refusal(response) {
-  const text = await response.text().catch(() => ''), said = serviceSaid(text);
+export async function refusal(response, secrets = []) {
+  const text = await response.text().catch(() => ''), said = serviceSaid(text, secrets);
   let code = '';
   try { const json = JSON.parse(text); code = [json?.error?.code, json?.code].find(c => typeof c === 'string') || ''; } catch { /* not JSON */ }
-  const plain = Object.hasOwn(CODES, code) ? CODES[code] : '', words = plain ? plain + (said ? `（${said}）` : '') : said;
+  const normalized = code.toLowerCase();
+  const plain = Object.hasOwn(CODES, normalized) ? CODES[normalized] : '', words = plain ? plain + (said ? `（${said}）` : '') : said;
   return Object.assign(Error(`自己的接口回答 HTTP ${response.status}${words ? '：' + words : ''}`), {status: response.status, ...(code ? {code} : {})});
 }
 /** Whether a request carries {{id}}: then it may be sent again with the same one. */
@@ -352,14 +694,14 @@ export const usesId = request => /\{\{\s*id\s*\}\}/.test([request.url, request.h
  * The audio from an answer. read(response) → Uint8Array (size-limited); load(url) → a Response for a link the answer
  * gave; wave(bytes, rate) → raw samples as a WAV.
  */
-export async function readCustomAnswer(response, request, {read, load, wave}) {
-  if (!response.ok) throw await refusal(response);
+export async function readCustomAnswer(response, request, {read, load, wave, secrets = []}) {
+  if (!response.ok) throw await refusal(response, secrets);
   const type = response.headers.get('content-type') || '';
-  if (request.answer === 'gradio') return readGradio(response, request, {read, load});
-  if (request.answer === 'audio') return audioFrom(await read(response), type, request, {load, read, wave});
+  if (request.answer === 'gradio') return readGradio(response, request, {read, load, secrets});
+  if (request.answer === 'audio') return audioFrom(await read(response), type, request, {load, read, wave, secrets});
   let json;
   try { json = JSON.parse(decode(await read(response))); } catch { throw Error('自己的接口回的不是 JSON：检查「回答是什么」'); }
-  const value = request.path ? pick(json, request.path) : json;
+  const value = request.path ? safeGetPath(json, request.path) : json;
   if (typeof value !== 'string' || !value.trim()) throw Error(`回答的「${request.path || '（没填位置）'}」里没有${request.answer === 'url' ? '音频链接' : '音频'}：检查「在 JSON 的哪里」`);
   if (request.answer === 'base64') {
     const bytes = fromBase64(value), said = value.match(/^data:([^;,]+)/)?.[1] || '';
@@ -375,8 +717,9 @@ export async function readCustomAnswer(response, request, {read, load, wave}) {
 // set (route.model; '' follows the one in use). Each set has its own key, by id (core/backend.js).
 export function officialSpeechService(address) {
   let host;
-  try { host=new URL(address).hostname; } catch { return null; }
-  return CUSTOM_TEMPLATES.find(template=>template.hosts?.includes(host)) || null;
+  const target = proxyUpstream(address) || String(address || '').trim();
+  try { host=new URL(target).hostname.toLowerCase(); } catch { return null; }
+  return CUSTOM_TEMPLATES.find(template=>template.hosts?.some(h => h.toLowerCase() === host)) || null;
 }
 
 export function catalogOptions(raw) {
@@ -388,18 +731,42 @@ export function catalogOptions(raw) {
   throw Error('目录字段映射需要填写 JSON 对象');
 }
 
+function formatCatalogField(value) {
+  if (value === null || value === undefined) return '';
+  if (Array.isArray(value)) {
+    const parts = value.map(item => {
+      if (typeof item === 'string' || typeof item === 'number') return String(item).trim();
+      if (item && typeof item === 'object') return String(item.language_id ?? item.code ?? item.id ?? item.name ?? '').trim();
+      return '';
+    }).filter(Boolean);
+    if (parts.length > 6) return parts.slice(0, 5).join(' / ') + ` 等 ${parts.length} 项`;
+    return parts.join(' / ');
+  }
+  if (typeof value === 'object') return String(value.name ?? value.label ?? value.id ?? '').trim();
+  return String(value).trim();
+}
+
 export function catalogPage(json, path, options, query) {
-  const source=pick(json,path || options.path);
+  const readField = (obj, fieldPath) => {
+    if (!fieldPath) return obj;
+    safePathSegments(fieldPath);
+    return safeGetPath(obj, fieldPath);
+  };
+  const source=readField(json,path || options.path);
   if (!Array.isArray(source) && (options.id || ((path || options.path) && (!source || typeof source !== 'object')))) throw Error('目录列表路径没有指向数组，请检查字段映射');
   const rows=Array.isArray(source)?source:[];
-  const matches=row=>Object.entries(options.filter || {}).every(([key,value])=>pick(row,key)===value);
+  const matches=row=>Object.entries(options.filter || {}).every(([key,value])=>readField(row,key)===value);
   const mapped=options.id ? rows.filter(matches).map(row=>{
-    const id=pick(row,options.id), name=options.name && pick(row,options.name);
-    const language=options.language && pick(row,options.language);
-    return {id:typeof id==='string'||typeof id==='number'?String(id):'',name:String(name || id || ''),
-      info:Array.isArray(language)?language.join(' / '):String(language || '')};
+    const id=readField(row,options.id), name=options.name && readField(row,options.name);
+    let info='';
+    if (Array.isArray(options.info) && options.info.length) {
+      info = options.info.map(field => formatCatalogField(readField(row, field))).filter(Boolean).join(' · ');
+    } else if (options.language) {
+      info = formatCatalogField(readField(row, options.language));
+    }
+    return {id:typeof id==='string'||typeof id==='number'?String(id):'',name:String(name || id || ''),info};
   }).filter(row=>row.id && (!options.speechOnly || /tts|speech|voice|kokoro|sovits|cosy|fish|moss/i.test(row.id))) : readVoiceList(json,path || options.path);
-  const token=options.next ? String(pick(json,options.next) ?? '') : '';
+  const token=options.next ? String(readField(json,options.next) ?? '') : '';
   const more=options.cursor ? !!token && token!==query.token && json?.has_more!==false
     : !!options.page && rows.length>=Number(options.pageSize || 50);
   return {voices:mapped,more,token};
@@ -524,11 +891,11 @@ export function customHint(message) {
   if (/连不上自己的接口|无法连接/.test(m)) return '服务开着吗？地址和端口对吗？在手机上用的话，地址里不能写 127.0.0.1，要写电脑的局域网 IP（比如 192.168.1.5），GPT-SoVITS 启动时加 -a 0.0.0.0。';
   if (/enableCorsProxy/.test(m)) return '';
   if (/请求超时/.test(m)) return '第一次换模型可能要等一阵，再点一次试试；还是超时就看看服务的窗口有没有报错。';
-  if (/密码登录|排队太久/.test(m)) return '';
-  if (/没有这个音色/.test(m)) return '「音色」里填的要和服务网站上写的一模一样（比如音色页地址最后那一段），而且那个音色要已经公开。';
-  if (/额度用完/.test(m)) return '等额度恢复，或者到服务的网站上看看还剩多少。';
+  if (/密码登录|排队太久|登录页面|占位符|不支持当前语言|API Key|授权新域名/.test(m)) return '';
+  if (/没有这个音色|找不到对应的音色/.test(m)) return '「音色」里填的要和服务网站上写的一模一样（比如音色页地址最后那一段），而且那个音色要已经公开。';
+  if (/额度用完|余额或额度不足|额度上限/.test(m)) return '等额度恢复，或者到服务的网站上看看还剩多少。';
   if (/HTTP 429/.test(m)) return '请求太频繁了：过一会儿再试。';
-  if (/HTTP 40[13]|密钥不对、过期了或者被撤销了/.test(m)) return '服务拒绝了：密钥不对或者没填，检查上面的密钥。';
+  if (/HTTP 40[13]|密钥不对、过期了或者被撤销了|密钥无效|密钥不对/.test(m)) return '服务拒绝了：密钥不对或者没填，检查上面的密钥。';
   if (/HTTP 404/.test(m)) return '地址的路径不对：检查接口地址后面那段（比如 GPT-SoVITS 是 /tts）。';
   if (/HTTP 405/.test(m)) return '请求方式不对：试试把 POST 换成 GET，或者反过来。';
   if (/text_lang|prompt_lang|is not supported in version/i.test(m)) return '这个语言这版 GPT-SoVITS 不认：v1 模型不支持粤语、韩语。';

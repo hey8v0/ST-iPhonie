@@ -256,6 +256,10 @@
 .custom-report.bad{background:color-mix(in srgb,var(--danger) 10%,var(--card2))}
 @supports not (color:color-mix(in srgb,#000,#fff)){.custom-report.bad{background:var(--danger-soft)}}
 .custom-report .grid-choices,.custom-report .actions{margin-top:8px}
+.custom-report .actions{flex-wrap:wrap;align-items:center}
+.custom-report .actions button{flex:1 1 auto;min-height:40px;white-space:nowrap}
+.custom-report .actions .text-button{flex:0 0 auto;padding:8px 10px}
+.custom-report code{overflow-wrap:anywhere;word-break:break-word}
 .custom-now{margin:-4px 0 12px}
 .custom-services{margin-bottom:6px}
 /* 画风列表：和图层一样的卡片，左边是效果图（没有图也是同样大小的格子，排起来整齐），在用的整行换颜色 */
