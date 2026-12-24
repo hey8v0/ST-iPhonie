@@ -1307,14 +1307,6 @@ export function storyApp(ctx) {
       )}` : '';
 
     return `<div class="story-stage">
-      <div class="group">
-        ${toggle('vector-enabled', '自动联想旧剧情', v.enabled, '发消息前自动检索相关旧剧情并注入上下文。')}
-        <div class="setting-row">
-          <span class="switch-label story-mem-status-line"><small>${esc(statusSub)}</small></span>
-        </div>
-        ${v.lastIndexError ? `<div class="setting-row"><span class="switch-label" style="color:var(--danger,#c43b52)">${esc(v.lastIndexError)}</span></div>` : ''}
-      </div>
-
       <div class="story-search-row">
         <input type="search" class="search" data-field="vector-query" aria-label="搜索旧剧情：本地免费搜已保存摘要、档案、历程与正文楼层" placeholder="搜人物、物品或 #楼层" value="${esc(vectorQuery)}">
         ${btn('vector-search', '搜索', 'primary', s.busy ? 'disabled' : '')}
@@ -1325,6 +1317,10 @@ export function storyApp(ctx) {
       <details class="story-details story-pro-diag" data-pro-diag${proDiagOpen ? ' open' : ''}>
         <summary>专业检索诊断与索引维护（高级）</summary>
         <div class="story-details-body">
+          <div class="story-scene-box">
+            <div><strong>索引状态</strong>：${esc(statusSub)}</div>
+            ${v.lastIndexError ? `<div style="color:var(--danger,#c43b52)"><strong>上次异常</strong>：${esc(v.lastIndexError)}</div>` : ''}
+          </div>
           <div class="story-action-bar">
             <button type="button" class="primary" data-action="vector-index" ${s.busy || v.indexing ? 'disabled' : ''}>${icon('refresh')}<span>更新索引</span></button>
             <button type="button" class="secondary" data-action="vector-rebuild" ${s.busy || v.indexing ? 'disabled' : ''}>${icon('layers')}<span>重建索引</span></button>
@@ -3731,9 +3727,6 @@ export function storyApp(ctx) {
     const missing = Number(s?.overview?.missingFloors || 0);
     const draftsCount = (s?.drafts || []).length;
     const choice = await menu(ctx, '总结 · 整理', [
-      { key: 'summary-jump', icon: 'compass', label: '长篇快跳', note: '按楼层号或卷章目录直达指定记录' },
-      { key: 'summary-sort', icon: summaryOrder === 'desc' ? 'down' : 'up', label: summaryOrder === 'desc' ? '排序：当前最新在前' : '排序：当前最早在前', note: summaryOrder === 'desc' ? '点击切换为最早在前' : '点击切换为最新在前' },
-      { key: 'scan', icon: 'refresh', label: '扫描正文', note: '读取正文里已有的摘要标签' },
       { key: 'gen-stage', icon: 'layers', label: '生成阶段总结', note: '把散幕摘要整理成章节卷' },
       { key: 'gen-epic', icon: 'book', label: '生成多次 / 再总结', note: '把多卷阶段总结继续向上合并' },
       { key: 'open-backfill', icon: 'wand', label: missing > 0 ? `补写旧聊天（缺 ${missing} 楼）` : '补写旧聊天', note: '批量补齐缺失楼层的摘要' },
@@ -3742,24 +3735,7 @@ export function storyApp(ctx) {
       ...(s?.canUndoSummary ? [{ key: 'undo-summary', icon: 'undo', label: '撤回上一次总结保存', note: '恢复到上一次保存前的总结状态' }] : []),
     ]);
     if (!choice) return;
-    if (choice === 'summary-jump') { openSummaryJumpDialog(); return; }
-    if (choice === 'summary-sort') {
-      summaryOrder = summaryOrder === 'desc' ? 'asc' : 'desc';
-      ctx.notify(summaryOrder === 'desc' ? '已切换为最新在前' : '已切换为最早在前');
-      render();
-      return;
-    }
-    if (choice === 'scan') {
-      const result = await ctx.api.storyScan();
-      const { counts, sorted } = summaryRows(result);
-      if (counts.all && !sorted.length) { summaryFilter = 'all'; summaryQuery = ''; }
-      const matches = result.scanMatchCount;
-      const rules = result.settings?.scanRules;
-      if (matches === 0 && rules?.mode !== 'full') ctx.notify(`未找到匹配的摘要标签 · ${rules?.includeTags || 'bakemono'}`);
-      else if (matches === 0) ctx.notify('未找到符合全文扫描规则的片段');
-      else ctx.notify(Number.isInteger(matches) ? `已扫描到 ${matches} 个片段` : '已完成正文扫描');
-      refresh();
-    } else if (choice === 'gen-stage') openGenerationDialog('stage');
+    if (choice === 'gen-stage') openGenerationDialog('stage');
     else if (choice === 'gen-epic') openGenerationDialog('epic');
     else if (choice === 'open-backfill') openBackfillDialog();
     else if (choice === 'open-drafts') openDraftsDialog();
@@ -3769,64 +3745,6 @@ export function storyApp(ctx) {
       ctx.notify('已撤回上一次总结保存');
       refresh();
     }
-  }
-
-  function openSummaryJumpDialog() {
-    const s = snap || loadSnapshot();
-    const { allRows } = summaryRows(s);
-    const chrono = [...allRows].sort((a, b) => Number(a.sourceStart ?? 0) - Number(b.sourceStart ?? 0));
-    const earliest = chrono[0] || null;
-    const latest = chrono.at(-1) || null;
-    const volumes = [...(s.summaries?.epic || []), ...(s.summaries?.stage || [])]
-      .filter(r => r && r.valid !== false)
-      .sort((a, b) => Number(a.sourceStart ?? 0) - Number(b.sourceStart ?? 0));
-
-    const html = `<div class="story-sheet-stack">
-      <div class="story-search-row">
-        <input type="number" min="0" class="search" data-field="jumpFloorInput" aria-label="输入楼层号直达" placeholder="输入楼层号（如 42）直达对应记录…">
-        <button type="button" class="primary" data-jump-go-floor>直达</button>
-      </div>
-      <div class="story-action-bar">
-        ${latest ? `<button type="button" class="secondary" data-jump-open-hash="${esc(latest.hash)}">${icon('down')}<span>最新一幕</span></button>` : ''}
-        ${earliest ? `<button type="button" class="secondary" data-jump-open-hash="${esc(earliest.hash)}">${icon('up')}<span>最早一幕</span></button>` : ''}
-      </div>
-      ${volumes.length ? `<div class="story-fact-block">
-        <div class="story-fact-block-label"><span>按卷章目录快跳（${volumes.length} 卷）</span></div>
-        <div class="story-dossier-timeline">${volumes.map(v => {
-          const m = parseSummaryReadableMeta(v);
-          return `<button type="button" class="story-dossier-tl-item" data-jump-open-hash="${esc(v.hash)}">
-            <span class="story-card-head">
-              <span class="story-lvl-badge" data-level="${Math.min(4, Number(v.level || 1))}">${esc(v.kindLabel || '阶段总结')}</span>
-              ${v.range ? `<span class="story-frame-code">${esc(v.range)}</span>` : ''}
-            </span>
-            <strong class="story-dossier-tl-title">${esc(m.cleanTitle)}</strong>
-          </button>`;
-        }).join('')}</div>
-      </div>` : ''}
-    </div>`;
-
-    const d = openSheet('长篇快跳', html, [{ label: '关闭', style: 'secondary', onClick: sh => sh.close() }]);
-    d.body.addEventListener('click', e => {
-      const openHashBtn = e.target.closest('[data-jump-open-hash]');
-      if (openHashBtn) {
-        const h = openHashBtn.dataset.jumpOpenHash;
-        d.close();
-        openSummaryDetail(h);
-        return;
-      }
-      if (e.target.closest('[data-jump-go-floor]')) {
-        const raw = d.body.querySelector('[data-field="jumpFloorInput"]')?.value;
-        const fl = Number(raw);
-        if (!Number.isInteger(fl) || fl < 0) {
-          ctx.notify('请输入有效的楼层数字（如 0、12、42）', { error: true });
-          return;
-        }
-        const hit = findSummaryByFloor(fl);
-        d.close();
-        if (hit) openSummaryDetail(hit.hash);
-        else openFloorExcerptDialog(fl);
-      }
-    });
   }
 
   async function openFactCheckDialog() {
@@ -3979,9 +3897,7 @@ export function storyApp(ctx) {
   }
 
   view.on('click', '[data-action="summary-tools"]', () => openSummaryToolsMenu());
-  view.on('click', '[data-action="summary-jump"]', () => openSummaryJumpDialog());
   view.on('click', '[data-action="summary-filter"]', el => { summaryFilter = el.dataset.value || 'all'; render(); });
-  view.on('click', '[data-action="summary-sort"]', () => { summaryOrder = summaryOrder === 'desc' ? 'asc' : 'desc'; render(); });
   function searchInput(el) {
     if (el.dataset.field === 'summary-search') { summaryQuery = el.value; patchResults('summary'); }
     else { factQuery = el.value; patchResults('facts'); }

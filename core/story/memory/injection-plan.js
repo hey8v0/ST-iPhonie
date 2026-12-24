@@ -1,5 +1,18 @@
 import { renderRecallPlan } from '../vector/recall-plan.js';
-import { clipStructuredEntryAtomically, renderSingleRecallHit } from '../delivery/memory-expression.js';
+import {
+    HISTORY_RAW_INTRO,
+    MEMORY_ITEM_CATEGORIES,
+    XML_HISTORY_RAW_CLOSE,
+    XML_HISTORY_RAW_OPEN,
+    XML_OPEN_MATTERS_CLOSE,
+    XML_OPEN_MATTERS_OPEN,
+    XML_RELATED_EXP_CLOSE,
+    XML_RELATED_EXP_OPEN,
+    buildStructuredMemoryItems,
+    clipStructuredEntryAtomically,
+    composeStructuredLongMemory,
+    renderSingleRecallHit,
+} from '../delivery/memory-expression.js';
 import { buildSummaryDeliveryTrace, coordinateHybridRecallHits } from '../veins/recall-coordinator.js';
 
 const VECTOR_HEADING = '## 向量召回记忆\n';
@@ -254,7 +267,12 @@ function splitWholeVectorBlocks(vectorText) {
     const raw = String(vectorText || '').trim();
     if (!raw) return { header: '', items: [] };
     const hasHeading = raw.startsWith('## 向量召回记忆');
-    const body = hasHeading ? raw.replace(/^## 向量召回记忆\n?/, '') : raw;
+    let body = hasHeading ? raw.replace(/^## 向量召回记忆\n?/, '') : raw;
+    body = body
+        .replace(/<\/?(?:相关经历|历史原文|未决事项)>/g, '')
+        .replace(/^### (?:此前发生的事件|经历之间的联系)\s*$/gm, '')
+        .replace(HISTORY_RAW_INTRO, '')
+        .trim();
     // Split ONLY on `- 来源：` boundaries OUTSIDE `<history_excerpt>...</history_excerpt>` blocks!
     const lines = body.split('\n');
     const items = [];
@@ -284,7 +302,7 @@ function extractCustomTemplateBoundaryMarkers(template = '', fallbackTemplate = 
     const lines = active.replaceAll('{{memory}}', '\n').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
     const markers = [];
     for (const ln of lines) {
-        if (/^(?:<\/?[a-zA-Z][a-zA-Z0-9_-]{1,32}>|\[\/?[^\]\n]{2,32}\]|【[^】\n]{2,32}】)$/.test(ln)) {
+        if (/^(?:<\/?[\p{L}a-zA-Z][\p{L}a-zA-Z0-9_-]{0,32}>|\[\/?[^\]\n]{2,32}\]|【[^】\n]{2,32}】)$/u.test(ln)) {
             markers.push(ln);
         }
     }
@@ -476,6 +494,14 @@ export function planMemoryBudget({
     let stageStart = 0;
     let storyStart = 0;
 
+    const structuredXmlExtra = (sumLen, memLen, tLen) => {
+        if (expressionMode === 'legacy') return 0;
+        let extra = 0;
+        if (tLen > 0) extra += 15; // `<当前场景>\n` + `\n</当前场景>`
+        if (sumLen > 0 || memLen > 0) extra += 27; // `<相关经历>\n### 此前发生的事件\n` + `\n</相关经历>`
+        return extra;
+    };
+
     const measureTotalsRendered = (e, st, sy, vecLen, { omitEmptyNotes = false } = {}) => {
         const { summaryLen, memoryLen } = summarySectionLengthsFromTotals({
             keptEpicLen: e.joinedLen, epicCount: e.count, epicOmitted: e.total - e.count,
@@ -483,7 +509,7 @@ export function planMemoryBudget({
             keptStoryLen: sy.joinedLen, storyCount: sy.count, storyOmitted: sy.total - sy.count,
             omitEmptyNotes,
         });
-        const memLen = combinedMemoryLength(summaryLen, memoryLen, timeStr.length, vecLen);
+        const memLen = combinedMemoryLength(summaryLen, memoryLen, timeStr.length, vecLen) + structuredXmlExtra(summaryLen, memoryLen, timeStr.length);
         return totalRenderedFromMemoryLen(memLen);
     };
 
@@ -493,7 +519,7 @@ export function planMemoryBudget({
             keptStageLen: stageSuffix[stStart] || 0, stageCount: stageLens.length - stStart, stageOmitted: stStart, stageIndexLen: stageIndexStr.length,
             keptStoryLen: storySuffix[syStart] || 0, storyCount: storyLens.length - syStart, storyOmitted: syStart,
         });
-        const memLen = combinedMemoryLength(summaryLen, memoryLen, timeStr.length, vecLen);
+        const memLen = combinedMemoryLength(summaryLen, memoryLen, timeStr.length, vecLen) + structuredXmlExtra(summaryLen, memoryLen, timeStr.length);
         return totalRenderedFromMemoryLen(memLen);
     };
 
@@ -554,9 +580,22 @@ export function planMemoryBudget({
     };
 
     let { summary: summarySection, memory: storySection } = buildSummarySections({ omitEmptyNotes: false });
-    const measureBuiltRendered = (sumStr, storyStr, vecStr) => {
-        const memLen = combinedMemoryLength(sumStr.length, storyStr.length, timeStr.length, vecStr.length);
-        return totalRenderedFromMemoryLen(memLen);
+    const composeMemoryBody = (sumStr, storyStr, vecStr, hitsForVec = null) => {
+        if (expressionMode === 'legacy') {
+            return [sumStr, storyStr, timeStr, vecStr].filter(Boolean).join('\n\n').trim();
+        }
+        return composeStructuredLongMemory({
+            summarySection: sumStr,
+            storySection: storyStr,
+            timeText: timeStr,
+            hits: hitsForVec,
+            rawVectorText: hitsForVec ? '' : vecStr,
+            options: renderOpts,
+        });
+    };
+    const measureBuiltRendered = (sumStr, storyStr, vecStr, hitsForVec = null) => {
+        const composed = composeMemoryBody(sumStr, storyStr, vecStr, hitsForVec);
+        return totalRenderedFromMemoryLen(composed.length);
     };
 
     const trimEmptySummaryShells = () => {
@@ -670,6 +709,7 @@ export function planMemoryBudget({
         }
     }
     let keptVectorHits = allHits ? [...allHits] : null;
+    let atomicClipActive = false;
     let vectorTrimmed = omittedVectorHits.length > 0;
     let actualVectorCount = finalVector ? (allHits ? allHits.length : (splitWholeVectorBlocks(finalVector).items.length || 1)) : 0;
     let omittedVectorCount = omittedVectorHits.length;
@@ -771,27 +811,42 @@ export function planMemoryBudget({
             omittedVectorHits = [...omittedVectorHits, ...allHits.filter((_, idx) => omittedSet.has(idx))];
             keptVectorHits = kept;
             finalVector = renderHits(kept);
+            let usedAtomicClip = false;
             // Tight-budget single-hit atomic fallback (opt-in via `allowAtomicClip: true` so default whole-entry
             // trimming & stage summary backfill contracts remain 100% preserved).
             if (allowAtomicClip && !kept.length && prioritized.length && expressionMode !== 'legacy') {
                 const topEntry = prioritized[0];
                 const renderedSingle = renderSingleRecallHit(topEntry.hit, renderOpts);
-                const baseOverhead = measureBuiltRendered(summarySection, storySection, VECTOR_HEADING);
+                const topItem = buildStructuredMemoryItems([topEntry.hit], renderOpts)[0];
+                const wrapHead = topItem?.isVerbatim
+                    ? `${XML_HISTORY_RAW_OPEN}\n${HISTORY_RAW_INTRO}\n\n`
+                    : topItem?.category === MEMORY_ITEM_CATEGORIES.OPEN_MATTER
+                        ? `${XML_OPEN_MATTERS_OPEN}\n`
+                        : `${XML_RELATED_EXP_OPEN}\n### 此前发生的事件\n`;
+                const wrapTail = topItem?.isVerbatim
+                    ? `\n${XML_HISTORY_RAW_CLOSE}`
+                    : topItem?.category === MEMORY_ITEM_CATEGORIES.OPEN_MATTER
+                        ? `\n${XML_OPEN_MATTERS_CLOSE}`
+                        : `\n${XML_RELATED_EXP_CLOSE}`;
+                const baseOverhead = measureBuiltRendered(summarySection, storySection, wrapHead + wrapTail);
                 const availForEntry = Math.floor((budget - baseOverhead) / Math.max(1, layout.multiplier));
                 if (availForEntry >= 48) {
                     const atomicClipped = clipStructuredEntryAtomically(renderedSingle, availForEntry);
-                    if (atomicClipped && measureBuiltRendered(summarySection, storySection, VECTOR_HEADING + atomicClipped) <= budget) {
+                    const wrappedClipped = atomicClipped ? `${wrapHead}${atomicClipped}${wrapTail}` : '';
+                    if (wrappedClipped && measureBuiltRendered(summarySection, storySection, wrappedClipped) <= budget) {
                         const clippedHit = { ...topEntry.hit, truncated: true, decisionReason: '紧预算原子裁剪保留关键记忆' };
                         keptVectorHits = [clippedHit];
                         omittedVectorHits = omittedVectorHits.filter(h => h !== topEntry.hit);
-                        finalVector = VECTOR_HEADING + atomicClipped;
+                        finalVector = wrappedClipped;
                         fallbackVectorCount += 1;
+                        usedAtomicClip = true;
                     }
                 }
             }
             actualVectorCount = keptVectorHits.length;
             omittedVectorCount = omittedVectorHits.length;
             vectorTrimmed = omittedVectorCount > 0 || fallbackVectorCount > 0;
+            if (usedAtomicClip) atomicClipActive = true;
         } else {
             const { header, items } = splitWholeVectorBlocks(finalVector);
             const kept = [];
@@ -865,7 +920,12 @@ export function planMemoryBudget({
         time: timeStr,
         vector: finalVector,
     };
-    const memory = [sources.summary, sources.memory, sources.time, sources.vector].filter(Boolean).join('\n\n').trim();
+    const memory = composeMemoryBody(
+        sources.summary,
+        sources.memory,
+        sources.vector,
+        (!atomicClipActive && Array.isArray(keptVectorHits) && keptVectorHits.length) ? keptVectorHits : null,
+    );
     const rawChars = [sources.summary, sources.memory, sources.time, sources.vector, sources.facts]
         .reduce((sum, part) => sum + String(part || '').length, 0);
     const renderedMemoryChars = layout.measure(memory.length);

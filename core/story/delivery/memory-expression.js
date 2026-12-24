@@ -33,8 +33,27 @@ export const MEMORY_ITEM_CATEGORIES = Object.freeze({
 
 export const HISTORY_EXCERPT_OPEN = '<history_excerpt>';
 export const HISTORY_EXCERPT_CLOSE = '</history_excerpt>';
+export const XML_MEMORY_OPEN = '<剧情记忆>';
+export const XML_MEMORY_CLOSE = '</剧情记忆>';
+export const XML_CURRENT_SCENE_OPEN = '<当前场景>';
+export const XML_CURRENT_SCENE_CLOSE = '</当前场景>';
+export const XML_ONGOING_FACTS_OPEN = '<持续事实>';
+export const XML_ONGOING_FACTS_CLOSE = '</持续事实>';
+export const XML_RELATED_EXP_OPEN = '<相关经历>';
+export const XML_RELATED_EXP_CLOSE = '</相关经历>';
+export const XML_HISTORY_RAW_OPEN = '<历史原文>';
+export const XML_HISTORY_RAW_CLOSE = '</历史原文>';
+export const XML_OPEN_MATTERS_OPEN = '<未决事项>';
+export const XML_OPEN_MATTERS_CLOSE = '</未决事项>';
+export const HISTORY_RAW_INTRO = '以下为过去场景的原始记录，保留当时的叙述、人物对话、行为与情境。';
 export const VECTOR_SECTION_HEADING = '## 向量召回记忆\n';
 export const AMBIGUITY_GUARD_LINE = '（以下存在多条可能相关的历史记录，未能唯一对应，人物可按自身所知自然确认，无需强行下结论。）\n';
+
+const STRUCTURAL_XML_TAG_NAMES = '(?:history_excerpt|剧情记忆|当前场景|持续事实|相关经历|历史原文|未决事项)';
+const ESCAPED_STRUCTURAL_XML_RE = new RegExp(`&((?:amp;)*)lt;(\\/?${STRUCTURAL_XML_TAG_NAMES}(?=[\\s>/]|$))`, 'gi');
+const RAW_STRUCTURAL_XML_RE = new RegExp(`<(\\/?${STRUCTURAL_XML_TAG_NAMES}(?=[\\s>/]|$))`, 'gi');
+const UNESCAPE_STRUCTURAL_XML_RE = new RegExp(`&lt;(\\/?${STRUCTURAL_XML_TAG_NAMES}(?=[\\s>/]|$))`, 'gi');
+const UNESCAPE_AMP_STRUCTURAL_XML_RE = new RegExp(`&((?:amp;)*)amp;lt;(\\/?${STRUCTURAL_XML_TAG_NAMES}(?=[\\s>/]|$))`, 'gi');
 
 const FLASHBACK_CONTENT_RE = /(?:回忆起?|回想起?|想起(?:当年|从前|过去|去年|前年|昔日|曾经|那年|那晚|那天|往事)|翻出[^，,。！？!?]{0,12}(?:旧信|旧日记)|(?:旧信|旧日记)(?:中|里)(?:写着|记着)|多年前|三年前|五年前|十年前|回忆中|回忆里|倒叙|\b(?:flashback|remembered\s+when|recalled\s+how)\b)/i;
 const PRESENT_ACTION_ANCHOR_RE = /(?:此刻|眼下|如今已|后来已|实际已|所以今天|随即|当即|单膝跪地|向[^，,。！？!?\n]{1,6}求婚|当场|今天决定|亲手把|亲手递)/;
@@ -84,12 +103,12 @@ export function escapeHistoryExcerpt(raw = '', { customMarkers = [] } = {}) {
     let text = String(raw || '');
     if (!text) return '';
     // 1. Escape existing entity-like forms of our target markers so unescape is strictly bijective.
-    text = text.replace(/&((?:amp;)*)lt;(\/?history_excerpt\b)/gi, '&$1amp;lt;$2');
+    text = text.replace(ESCAPED_STRUCTURAL_XML_RE, '&$1amp;lt;$2');
     text = text.replace(/&((?:amp;)*)#x3010;(剧情剪辑台[：:])/g, '&$1amp;#x3010;$2');
     text = text.replace(/(^|\n)&((?:amp;)*)#x2d;(\s*来源[：:])/g, '$1&$2amp;#x2d;$3');
     text = text.replace(/(^|\n)&((?:amp;)*)#x23;(#\s*(?:向量召回记忆|普通剧情摘要|阶段总结|剧情事实|主线与伏笔))/g, '$1&$2amp;#x23;$3');
-    // 2. Neutralize literal opening/closing history_excerpt tags, outer frame markers, and pseudo section/item lines.
-    text = text.replace(/<(\/?history_excerpt\b)/gi, '&lt;$1');
+    // 2. Neutralize literal opening/closing structural XML tags, outer frame markers, and pseudo section/item lines.
+    text = text.replace(RAW_STRUCTURAL_XML_RE, '&lt;$1');
     text = text.replace(/【(剧情剪辑台[：:])/g, '&#x3010;$1');
     text = text.replace(/(^|\n)-(\s*来源[：:])/g, '$1&#x2d;$2');
     text = text.replace(/(^|\n)#(#\s*(?:向量召回记忆|普通剧情摘要|阶段总结|剧情事实|主线与伏笔))/g, '$1&#x23;$2');
@@ -120,11 +139,11 @@ export function unescapeHistoryExcerpt(escaped = '', { customMarkers = [] } = {}
         const ampRe = new RegExp(`&((?:amp;)*)amp;#x${firstHex};(${tailEsc})`, 'g');
         text = text.replace(ampRe, `&$1#x${firstHex};$2`);
     }
-    text = text.replace(/&lt;(\/?history_excerpt\b)/gi, '<$1');
+    text = text.replace(UNESCAPE_STRUCTURAL_XML_RE, '<$1');
     text = text.replace(/&#x3010;(剧情剪辑台[：:])/g, '【$1');
     text = text.replace(/(^|\n)&#x2d;(\s*来源[：:])/g, '$1-$2');
     text = text.replace(/(^|\n)&#x23;(#\s*(?:向量召回记忆|普通剧情摘要|阶段总结|剧情事实|主线与伏笔))/g, '$1#$2');
-    text = text.replace(/&((?:amp;)*)amp;lt;(\/?history_excerpt\b)/gi, '&$1lt;$2');
+    text = text.replace(UNESCAPE_AMP_STRUCTURAL_XML_RE, '&$1lt;$2');
     text = text.replace(/&((?:amp;)*)amp;#x3010;(剧情剪辑台[：:])/g, '&$1#x3010;$2');
     text = text.replace(/(^|\n)&((?:amp;)*)amp;#x2d;(\s*来源[：:])/g, '$1&$2#x2d;$3');
     text = text.replace(/(^|\n)&((?:amp;)*)amp;#x23;(#\s*(?:向量召回记忆|普通剧情摘要|阶段总结|剧情事实|主线与伏笔))/g, '$1&$2#x23;$3');
@@ -392,40 +411,185 @@ export function renderSingleRecallHit(hit, options = {}) {
     return item ? formatStructuredHit(item, options) : '';
 }
 
+export function partitionStructuredMemoryItems(items = []) {
+    const eventItems = [];
+    const linkItems = [];
+    const verbatimItems = [];
+    const openMatterItems = [];
+    for (const item of items) {
+        if (!item) continue;
+        if (item.isVerbatim) {
+            verbatimItems.push(item);
+        } else if (item.category === MEMORY_ITEM_CATEGORIES.OPEN_MATTER) {
+            openMatterItems.push(item);
+        } else if (item.isStateChain || item.hit?.causalExpansion === true || item.hit?.graphRelation === true) {
+            linkItems.push(item);
+        } else {
+            eventItems.push(item);
+        }
+    }
+    return { eventItems, linkItems, verbatimItems, openMatterItems };
+}
+
+/**
+ * Composes the modular XML + Markdown long-memory body (`{{memory}}`):
+ * - `<当前场景>`: only when explicit story clock/scene text is present
+ * - `<相关经历>`: only when summaries, recalled events (`### 此前发生的事件`), or causal/evolution links (`### 经历之间的联系`) exist
+ * - `<历史原文>`: only when verbatim `<history_excerpt>` records exist
+ * - `<未决事项>`: only when recalled open-matter items exist
+ * Empty modules and sub-headings are strictly omitted; nothing is ever inferred to pad a section.
+ */
+export function composeStructuredLongMemory({
+    summarySection = '',
+    storySection = '',
+    timeText = '',
+    hits = null,
+    rawVectorText = '',
+    options = {},
+} = {}) {
+    const mode = resolveExpressionMode(options);
+    const sumStr = String(summarySection || '').trim();
+    const storyStr = String(storySection || '').trim();
+    const timeStr = String(timeText || '').trim();
+    if (mode === EXPRESSION_MODES.LEGACY) {
+        const vecStr = Array.isArray(hits) && hits.length
+            ? renderStructuredRecallPlan(hits, { ...options, expressionMode: EXPRESSION_MODES.LEGACY })
+            : String(rawVectorText || '').trim();
+        return [sumStr, storyStr, timeStr, vecStr].filter(Boolean).join('\n\n').trim();
+    }
+
+    const sections = [];
+    if (timeStr) {
+        sections.push(`${XML_CURRENT_SCENE_OPEN}\n${timeStr}\n${XML_CURRENT_SCENE_CLOSE}`);
+    }
+
+    const directEvents = [sumStr, storyStr].filter(Boolean);
+    if (Array.isArray(hits) && hits.length) {
+        const items = buildStructuredMemoryItems(hits, options);
+        const { eventItems, linkItems, verbatimItems, openMatterItems } = partitionStructuredMemoryItems(items);
+        const ambiguityNote = options?.ambiguityStatus === 'ambiguous_multiple' && items.length >= 2
+            ? AMBIGUITY_GUARD_LINE.trim()
+            : '';
+        let ambiguityPlaced = false;
+        const takeAmbiguity = () => {
+            if (!ambiguityNote || ambiguityPlaced) return '';
+            ambiguityPlaced = true;
+            return ambiguityNote;
+        };
+
+        const allEventBodies = [...directEvents, ...eventItems.map(it => formatStructuredHit(it, options))];
+        const allLinkBodies = linkItems.map(it => formatStructuredHit(it, options));
+        if (allEventBodies.length || allLinkBodies.length) {
+            const relParts = [];
+            if (eventItems.length + linkItems.length >= 2 && verbatimItems.length < 2) {
+                const amb = takeAmbiguity();
+                if (amb) relParts.push(amb);
+            }
+            if (allEventBodies.length) {
+                relParts.push(`### 此前发生的事件\n${allEventBodies.join('\n\n')}`);
+            }
+            if (allLinkBodies.length) {
+                relParts.push(`### 经历之间的联系\n${allLinkBodies.join('\n\n')}`);
+            }
+            sections.push(`${XML_RELATED_EXP_OPEN}\n${relParts.join('\n\n')}\n${XML_RELATED_EXP_CLOSE}`);
+        }
+        if (verbatimItems.length) {
+            const rawParts = [HISTORY_RAW_INTRO];
+            const amb = takeAmbiguity();
+            if (amb) rawParts.push(amb);
+            rawParts.push(...verbatimItems.map(it => formatStructuredHit(it, options)));
+            sections.push(`${XML_HISTORY_RAW_OPEN}\n${rawParts.join('\n\n')}\n${XML_HISTORY_RAW_CLOSE}`);
+        }
+        if (openMatterItems.length) {
+            const openParts = [];
+            const amb = takeAmbiguity();
+            if (amb) openParts.push(amb);
+            openParts.push(...openMatterItems.map(it => formatStructuredHit(it, options)));
+            sections.push(`${XML_OPEN_MATTERS_OPEN}\n${openParts.join('\n\n')}\n${XML_OPEN_MATTERS_CLOSE}`);
+        }
+        return sections.join('\n\n').trim();
+    }
+
+    const rawVec = String(rawVectorText || '').trim();
+    if (rawVec) {
+        const hasXmlBlock = /^<(?:相关经历|历史原文|未决事项|当前场景|持续事实)>/.test(rawVec);
+        if (hasXmlBlock) {
+            if (directEvents.length && rawVec.startsWith(`${XML_RELATED_EXP_OPEN}\n`)) {
+                const closeIdx = rawVec.indexOf(`\n${XML_RELATED_EXP_CLOSE}`);
+                if (closeIdx > 0) {
+                    const existingInner = rawVec.slice(XML_RELATED_EXP_OPEN.length + 1, closeIdx);
+                    const rest = rawVec.slice(closeIdx + XML_RELATED_EXP_CLOSE.length + 1).trim();
+                    const mergedInner = existingInner.startsWith('### 此前发生的事件\n')
+                        ? `### 此前发生的事件\n${directEvents.join('\n\n')}\n\n${existingInner.slice('### 此前发生的事件\n'.length)}`
+                        : `### 此前发生的事件\n${directEvents.join('\n\n')}\n\n${existingInner}`;
+                    sections.push(`${XML_RELATED_EXP_OPEN}\n${mergedInner}\n${XML_RELATED_EXP_CLOSE}`);
+                    if (rest) sections.push(rest);
+                    return sections.join('\n\n').trim();
+                }
+            }
+            if (directEvents.length) {
+                sections.push(`${XML_RELATED_EXP_OPEN}\n### 此前发生的事件\n${directEvents.join('\n\n')}\n${XML_RELATED_EXP_CLOSE}`);
+            }
+            sections.push(rawVec);
+            return sections.join('\n\n').trim();
+        }
+        const strippedVec = rawVec.replace(/^## 向量召回记忆\n?/, '').trim();
+        if (strippedVec.includes(HISTORY_EXCERPT_OPEN)) {
+            if (directEvents.length) {
+                sections.push(`${XML_RELATED_EXP_OPEN}\n### 此前发生的事件\n${directEvents.join('\n\n')}\n${XML_RELATED_EXP_CLOSE}`);
+            }
+            if (strippedVec) {
+                sections.push(`${XML_HISTORY_RAW_OPEN}\n${HISTORY_RAW_INTRO}\n\n${strippedVec}\n${XML_HISTORY_RAW_CLOSE}`);
+            }
+            return sections.join('\n\n').trim();
+        }
+        const allEvents = [...directEvents, ...(strippedVec ? [strippedVec] : [])];
+        if (allEvents.length) {
+            sections.push(`${XML_RELATED_EXP_OPEN}\n### 此前发生的事件\n${allEvents.join('\n\n')}\n${XML_RELATED_EXP_CLOSE}`);
+        }
+        return sections.join('\n\n').trim();
+    }
+
+    if (directEvents.length) {
+        sections.push(`${XML_RELATED_EXP_OPEN}\n### 此前发生的事件\n${directEvents.join('\n\n')}\n${XML_RELATED_EXP_CLOSE}`);
+    }
+    return sections.join('\n\n').trim();
+}
+
 export function renderStructuredRecallPlan(hits = [], options = {}) {
     if (!Array.isArray(hits) || !hits.length) return '';
     const mode = resolveExpressionMode(options);
     if (mode === EXPRESSION_MODES.LEGACY) {
         return VECTOR_SECTION_HEADING + hits.map(hit => renderSingleRecallHit(hit, { ...options, expressionMode: EXPRESSION_MODES.LEGACY })).join('\n\n');
     }
-    const items = buildStructuredMemoryItems(hits, options);
-    const ambiguityPrefix = options?.ambiguityStatus === 'ambiguous_multiple' && items.length >= 2
-        ? AMBIGUITY_GUARD_LINE
-        : '';
-    return VECTOR_SECTION_HEADING + ambiguityPrefix + items.map(it => formatStructuredHit(it, options)).join('\n\n');
+    return composeStructuredLongMemory({ hits, options });
 }
 
 /**
- * Composes an optional multi-section structured memory bundle omitting empty sections
- * and merging compactly when multiple sections are absent.
+ * Composes an optional multi-section structured memory bundle using modular XML tags,
+ * strictly omitting empty sections and never inferring facts to fill missing categories.
  */
 export function formatStructuredMemoryBundle({
     currentScene = '',
     ongoingFacts = '',
     pastExperiences = [],
+    experienceLinks = [],
     verbatimExcerpts = [],
     openMatters = [],
 } = {}) {
     const sections = [];
-    const pushIf = (heading, body) => {
-        const clean = String(body || '').trim();
-        if (clean) sections.push(heading ? `${heading}\n${clean}` : clean);
-    };
-    pushIf('## 当前场景', currentScene);
-    pushIf('## 持续事实', ongoingFacts);
-    if (Array.isArray(pastExperiences) && pastExperiences.length) {
-        pushIf('## 过去经历', pastExperiences.filter(Boolean).join('\n\n'));
-    }
+    const sceneClean = String(currentScene || '').trim();
+    if (sceneClean) sections.push(`${XML_CURRENT_SCENE_OPEN}\n${sceneClean}\n${XML_CURRENT_SCENE_CLOSE}`);
+    const factsClean = String(ongoingFacts || '').trim();
+    if (factsClean) sections.push(`${XML_ONGOING_FACTS_OPEN}\n${factsClean}\n${XML_ONGOING_FACTS_CLOSE}`);
+
+    const expParts = [];
+    const cleanExp = Array.isArray(pastExperiences) ? pastExperiences.map(x => String(x || '').trim()).filter(Boolean) : [];
+    const cleanLinks = Array.isArray(experienceLinks) ? experienceLinks.map(x => String(x || '').trim()).filter(Boolean) : [];
+    if (cleanExp.length) expParts.push(`### 此前发生的事件\n${cleanExp.join('\n\n')}`);
+    if (cleanLinks.length) expParts.push(`### 经历之间的联系\n${cleanLinks.join('\n\n')}`);
+    if (expParts.length) sections.push(`${XML_RELATED_EXP_OPEN}\n${expParts.join('\n\n')}\n${XML_RELATED_EXP_CLOSE}`);
+
     if (Array.isArray(verbatimExcerpts) && verbatimExcerpts.length) {
         const formatted = verbatimExcerpts
             .filter(Boolean)
@@ -436,10 +600,11 @@ export function formatStructuredMemoryBundle({
                     isVerbatim: true,
                     rawText: String(item.text || '').trim(),
                 })));
-        pushIf('## 历史原文片段', formatted.join('\n\n'));
+        if (formatted.length) {
+            sections.push(`${XML_HISTORY_RAW_OPEN}\n${HISTORY_RAW_INTRO}\n\n${formatted.join('\n\n')}\n${XML_HISTORY_RAW_CLOSE}`);
+        }
     }
-    if (Array.isArray(openMatters) && openMatters.length) {
-        pushIf('## 未决事项', openMatters.filter(Boolean).join('\n'));
-    }
+    const cleanOpen = Array.isArray(openMatters) ? openMatters.map(x => String(x || '').trim()).filter(Boolean) : [];
+    if (cleanOpen.length) sections.push(`${XML_OPEN_MATTERS_OPEN}\n${cleanOpen.join('\n')}\n${XML_OPEN_MATTERS_CLOSE}`);
     return sections.join('\n\n');
 }

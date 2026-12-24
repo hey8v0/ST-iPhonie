@@ -13,18 +13,18 @@ import { cardCausalFloors, cardEffectFloors, cardInvolvesPerson, cardMentions, c
 import { formatSceneFrameLine } from './scene-frame.js';
 
 // The section goes near the latest message as a block of its own (it changes from round to round, and whatever follows
-// a changed block in a prompt cannot be cached), so it says what it is.
-export const factsInjectionOpening = '【剧情剪辑台：当前局面】';
+// a changed block in a prompt cannot be cached), so it stays modular and compact with zero empty XML tags.
+export const factsInjectionOpening = '<剧情记忆>\n以下为截至当前时间线的现状记录';
 export const wrapFactsInjection = (text, { asOfFloor = -1, hasBuffer = false, crossStage = false, carriedFrom = '' } = {}) => {
     if (!text) return '';
     const cutoff = Number.isInteger(asOfFloor) && asOfFloor >= 0
-        ? `（卡片截至第 ${asOfFloor} 楼；第 ${asOfFloor + 1} 楼起的新变化以${hasBuffer ? '下方隐藏楼层动态及' : ''}后面的摘要与对话为准）`
+        ? `（截至第 ${asOfFloor} 楼；第 ${asOfFloor + 1} 楼起的新变化以${hasBuffer ? '下方近期动态及' : ''}最新正文为准）`
         : '';
     const fromLabel = String(carriedFrom || '').trim();
     const crossStageNote = crossStage
         ? `（含承接自${fromLabel ? `前序角色卡「${fromLabel}」` : '前序阶段'}的历史记忆；若发生时间跳跃或设定变更，当前时间、地点、外貌与即时状态以本卡设定、开场白与最新正文为准）`
         : '';
-    return `${factsInjectionOpening}\n以下是记录的现状${cutoff}${crossStageNote}，只作参考，不要复述给用户。\n\n${text}\n【剧情剪辑台：当前局面结束】`;
+    return `${factsInjectionOpening}${cutoff}${crossStageNote}，供自然延续参考，无需逐条复述。\n\n${text}\n</剧情记忆>`;
 };
 
 // Compact one-line state digest from a 剧情摘要 not yet consolidated into cards (0 extra requests).
@@ -403,37 +403,71 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
         tensions: Boolean(injectReflection && effTensions),
     };
     const compose = () => {
-        const shown = level => tier => ordered.filter(entry => entry.tier === tier && (level ? entry.level === level : ['full', 'short', 'brief'].includes(entry.level))).map(lineOf);
-        const notes = shown()('note'), now = shown()('scene'), related = shown()('related');
+        const isActiveLevel = entry => ['full', 'short', 'brief'].includes(entry.level);
+        const isOpenThreadEntry = entry => entry.card.kind === 'thread' && isOpenThread(entry.card);
+        const shownEntries = (tier, predicate = () => true) => ordered
+            .filter(entry => entry.tier === tier && isActiveLevel(entry) && predicate(entry))
+            .map(lineOf);
+        const notes = shownEntries('note');
+        const nowFacts = shownEntries('scene', entry => !isOpenThreadEntry(entry));
+        const relatedFacts = shownEntries('related', entry => !isOpenThreadEntry(entry));
+        const activeOpenThreads = [
+            ...shownEntries('scene', isOpenThreadEntry),
+            ...shownEntries('related', isOpenThreadEntry),
+        ];
         const named = ordered.filter(entry => entry.level === 'name').map(entry => entry.card.name);
-        const cardLines = [...notes, ...now, ...related];
+        const allCardLines = [...notes, ...nowFacts, ...relatedFacts, ...activeOpenThreads];
+
+        // 1. <当前场景> (only rendered when live scene frame or unconsolidated recent floors exist)
         const bufferHead = buffered.length
             ? `### 近期隐藏楼层动态（第 ${buffered[0].from === buffered.at(-1).to ? buffered[0].from : `${buffered[0].from}–${buffered.at(-1).to}`} 楼，待归档）`
             : '';
-        const body = [
-            ...notes,
-            ...((now.length || sceneFrameLine) ? ['### 当前局面', ...(sceneFrameLine ? [sceneFrameLine] : []), ...now] : []),
-            ...(related.length ? ['### 其他相关', ...related] : []),
-            ...(named.length ? [`另有：${named.join('、')}（这一轮没写详情，提到时会写出）`] : []),
+        const sceneLines = [
+            ...(sceneFrameLine ? [sceneFrameLine] : []),
             ...(buffered.length ? [bufferHead, ...buffered.map(item => item.line)] : []),
         ];
-        const hasVisibleCognitive = ordered.some(entry => ['full', 'short', 'brief'].includes(entry.level) && entry.card.kind === 'person' && Boolean(effectiveFieldValue(entry.card, '认知')));
-        const hasSecretTag = cardLines.some(line => /【(?:只有[^】\n]{1,12}知道|秘密)】/.test(line));
+        const currentSceneBlock = sceneLines.length
+            ? `<当前场景>\n${sceneLines.join('\n')}\n</当前场景>`
+            : '';
+
+        // 2. <持续事实> (only rendered when notes, ongoing facts, or mainline/arcs/tensions exist)
+        const hasVisibleCognitive = ordered.some(entry => isActiveLevel(entry) && entry.card.kind === 'person' && Boolean(effectiveFieldValue(entry.card, '认知')));
+        const hasSecretTag = allCardLines.some(line => /【(?:只有[^】\n]{1,12}知道|秘密)】/.test(line));
         const hasEpistemic = hasVisibleCognitive || reflectionState.tensions || hasSecretTag || (hasRecalledContext && hasHiddenCharacterSecret);
         const guardLines = [
-            ...(cardLines.some(line => /【[^】\n]{1,14}】/.test(line)) ? [marksLine] : []),
+            ...(allCardLines.some(line => /【[^】\n]{1,14}】/.test(line)) ? [marksLine] : []),
             ...(hasEpistemic ? [epistemicLine] : []),
         ];
-        const factsText = body.length ? ['## 剧情事实', ...guardLines, ...body].join('\n') : '';
-        const threads = otherThreads.length ? otherThreads.join('、') : legacyThreads;
-        const reflectionLines = injectReflection ? [
+        const ongoingReflectionLines = injectReflection ? [
             ['主线', reflectionState.mainline ? effMainline : ''],
-            ['伏笔与约定', threads],
             ['人物弧线', reflectionState.arcs ? effArcs : ''],
             ['信息差', reflectionState.tensions ? effTensions : ''],
         ].filter(([, value]) => value).map(([label, value]) => `${label}：${value}`) : [];
-        const reflectionText = reflectionLines.length ? '## 主线与伏笔\n' + reflectionLines.join('\n') : '';
-        return [factsText, reflectionText].filter(Boolean).join('\n\n');
+
+        const ongoingBody = [
+            ...notes,
+            ...(nowFacts.length ? ['### 当前在场与近况', ...nowFacts] : []),
+            ...(relatedFacts.length ? ['### 其他相关', ...relatedFacts] : []),
+            ...(named.length ? [`另有：${named.join('、')}（这一轮没写详情，提到时会写出）`] : []),
+            ...(ongoingReflectionLines.length ? ['### 主线与关系脉络', ...ongoingReflectionLines] : []),
+        ];
+        const ongoingFactsBlock = ongoingBody.length
+            ? `<持续事实>\n${[...guardLines, ...ongoingBody].join('\n')}\n</持续事实>`
+            : '';
+
+        // 3. <未决事项> (only rendered when open threads or pending reminders actually exist)
+        const threads = otherThreads.length ? otherThreads.join('、') : legacyThreads;
+        const pendingLines = [
+            ...activeOpenThreads,
+            ...(injectReflection && threads ? [`伏笔与约定：${threads}`] : []),
+        ];
+        // If no ongoingFactsBlock carried the epistemic/marks guard lines, keep them attached to pendingLines if needed.
+        const pendingGuards = (!ongoingBody.length && pendingLines.length) ? guardLines : [];
+        const openMattersBlock = pendingLines.length
+            ? `<未决事项>\n${[...pendingGuards, ...pendingLines].join('\n')}\n</未决事项>`
+            : '';
+
+        return [currentSceneBlock, ongoingFactsBlock, openMattersBlock].filter(Boolean).join('\n\n');
     };
     // Steps down, least relevant first: other cards to a name, the open-thread names past the five most recent, older
     // buffered lines past the latest two, the scene to one line, the remaining thread names, other names out, remaining

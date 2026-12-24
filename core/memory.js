@@ -24,19 +24,24 @@ export const STORY_DELIVERY_STATUS = Object.freeze({OK: 'ok', EMPTY: 'empty', UN
 
 const BAKEMONO_OWNED_KEYS = new Set(['bakemono_memory', 'bakemono_memory_facts']);
 // Production & legacy 剧情剪辑台 paired wrappers:
-// - defaultInjectionTemplate: 【剧情剪辑台：长期剧情记忆】...【剧情剪辑台：长期剧情记忆结束】
-// - wrapFactsInjection:       【剧情剪辑台：当前局面】...【剧情剪辑台：当前局面结束】
+// - current modular XML:      <剧情记忆>...</剧情记忆> (and nested <当前场景>/<持续事实>/<相关经历>/<历史原文>/<未决事项>)
+// - legacy default template:  【剧情剪辑台：长期剧情记忆】...【剧情剪辑台：长期剧情记忆结束】
+// - legacy facts wrapper:     【剧情剪辑台：当前局面】...【剧情剪辑台：当前局面结束】
 // - legacy/alternate variants:【剧情剪辑台：长期剧情记忆开始】/【剧情剪辑台：长期记忆与事实开始】...结束】
+const XML_STORY_MEMORY_PAIRED_RE = /<剧情记忆(?:\s[^>]*)?>[\s\S]*?<\/剧情记忆\s*>/g;
+const XML_STORY_MODULE_PAIRED_RE = /<(当前场景|持续事实|相关经历|历史原文|未决事项)(?:\s[^>]*)?>[\s\S]*?<\/\1\s*>/g;
+const XML_STORY_UNCLOSED_OPEN_RE = /^<(?:剧情记忆|当前场景|持续事实|相关经历|历史原文|未决事项)(?:\s[^>]*)?>\s*$/;
+const XML_STORY_CLOSE_ONLY_RE = /^<\/(?:剧情记忆|当前场景|持续事实|相关经历|历史原文|未决事项)\s*>\s*$/;
 const BAKEMONO_PAIRED_BLOCK_RE = /【剧情剪辑台[：:]([^】\n]{1,24}?)(?:开始)?】[\s\S]*?【剧情剪辑台[：:]\1结束】/g;
 const BAKEMONO_GENERIC_PAIRED_RE = /【剧情剪辑台[：:][^】\n]{1,24}】(?:(?!【剧情剪辑台[：:])[\s\S])*?【剧情剪辑台[：:][^】\n]{1,24}结束】/g;
 const BAKEMONO_UNCLOSED_OPEN_RE = /^【剧情剪辑台[：:][^】\n]{1,28}】\s*$/;
 const BAKEMONO_CLOSE_ONLY_RE = /^【剧情剪辑台[：:][^】\n]{1,28}结束】\s*$/;
 const BAKEMONO_TAG_BLOCK_RE = /<bakemono\b[^>]*>[\s\S]*?<\/bakemono\s*>/gi;
 const BAKEMONO_DETAILS_BLOCK_RE = /<details\b[^>]*>\s*<summary[^>]*>[\s\S]*?(?:剧情摘要|剧集终了|剧情剪辑台)[\s\S]*?<\/details\s*>/gi;
-const FOURTH_WALL_BLOCK_RE = /(?:^|\n)\s*(?:➤\s*[^\n]*第四面墙[\s\S]*?(?=\n\s*(?:➤|##|【)|$)|\*?[^\n]*第四面墙[^\n]*\*?)/g;
-const BAKEMONO_EXCLUSIVE_HEADING_RE = /^#{1,3}\s*(?:长期总览|普通剧情摘要|向量召回记忆|剧情脉络|剧情事实与状态|剧情事实|主线与伏笔|剧情摘要|近期隐藏楼层动态[^\n]*)\s*$/;
+const FOURTH_WALL_BLOCK_RE = /(?:^|\n)\s*(?:➤\s*[^\n]*第四面墙[\s\S]*?(?=\n\s*(?:➤|##|【|<\/?(?:剧情记忆|当前场景|持续事实|相关经历|历史原文|未决事项))|$)|\*?[^\n]*第四面墙[^\n]*\*?)/g;
+const BAKEMONO_EXCLUSIVE_HEADING_RE = /^#{1,3}\s*(?:长期总览|普通剧情摘要|向量召回记忆|剧情脉络|剧情事实与状态|剧情事实|主线与伏笔|主线与关系脉络|当前在场与近况|此前发生的事件|经历之间的联系|剧情摘要|近期隐藏楼层动态[^\n]*)\s*$/;
 const BAKEMONO_AMBIGUOUS_HEADING_RE = /^#{1,3}\s*(?:阶段总结|当前局面|其他相关)\s*$/;
-const OMNISCIENT_HEADING_RE = /^#{1,3}\s*(?:长期总览|阶段总结|普通剧情摘要|向量召回记忆|剧情脉络|剧情事实与状态|剧情事实|主线与伏笔|剧情摘要|当前局面|其他相关|近期隐藏楼层动态[^\n]*)\s*$/;
+const OMNISCIENT_HEADING_RE = /^#{1,3}\s*(?:长期总览|阶段总结|普通剧情摘要|向量召回记忆|剧情脉络|剧情事实与状态|剧情事实|主线与伏笔|主线与关系脉络|当前在场与近况|此前发生的事件|经历之间的联系|剧情摘要|当前局面|其他相关|近期隐藏楼层动态[^\n]*)\s*$/;
 const BAKEMONO_BODY_LINE_RE = /^(?:[-*•·]\s+|(?:\d{1,2})[.)、]\s+|(?:人物|物品|地点|线索|关系|设定|便签)\s+\S+[：:]|当前场景帧[：:]|主线[：:]|弧线[：:]|信息差[：:]|以下内容是已经压缩整理过的剧情记忆|第\s*\d+\s*[-–—~至到]?\s*\d*\s*楼|【(?:第\d+日|☆|👑|剧集终了|剧情摘要)|➤\s*)/;
 const EXTERNAL_CARD_OR_LORE_RE = /(?:是(?:一位|一名|一个)|(?:性格|外貌|身世|背景|职业|年龄|设定|世界观)[：:，, ]|以[^，,。！？!?\n]{1,12}闻名|常年在|每年[^，,。！？!?\n]{1,8}(?:都会|举办)|请扮演|角色设定|世界书)/;
 const NON_BAKEMONO_OUTER_HEADER_RE = /^【(?!剧情剪辑台|只有|秘密|推测|自述|传闻|已推翻|声称|猜测)[^】\n]{1,28}】/;
@@ -47,7 +52,7 @@ const SPEAKER_PREFIX_RE = /^([^:：\n]{1,32})[：:]\s*([\s\S]*)$/;
 function decodeStoryMemoryEntities(text = '') {
   return String(text || '')
     .replace(/&lt;(\/?history_excerpt\b[^&>\n]*?)&gt;/gi, '')
-    .replace(/&lt;(\/?history_excerpt\b)/gi, '<$1')
+    .replace(/&lt;(\/?(?:history_excerpt|剧情记忆|当前场景|持续事实|相关经历|历史原文|未决事项)(?=[\s>/]|$))/gi, '<$1')
     .replace(/&#x3010;(剧情剪辑台[：:])/g, '【$1')
     .replace(/&#x2d;(\s*来源[：:])/g, '-$1')
     .replace(/&#x23;(#\s*(?:向量召回记忆|普通剧情摘要|阶段总结|剧情事实|主线与伏笔))/g, '#$1')
@@ -82,6 +87,8 @@ export function stripBakemonoAndFourthWallBlocks(text = '', {keptPresetTexts = [
   }
 
   let cleaned = working
+    .replace(XML_STORY_MEMORY_PAIRED_RE, () => { strippedBakemono = true; return ''; })
+    .replace(XML_STORY_MODULE_PAIRED_RE, () => { strippedBakemono = true; return ''; })
     .replace(BAKEMONO_PAIRED_BLOCK_RE, () => { strippedBakemono = true; return ''; })
     .replace(BAKEMONO_GENERIC_PAIRED_RE, () => { strippedBakemono = true; return ''; })
     .replace(BAKEMONO_TAG_BLOCK_RE, () => { strippedBakemono = true; return ''; })
@@ -127,13 +134,13 @@ export function stripBakemonoAndFourthWallBlocks(text = '', {keptPresetTexts = [
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const trimmed = line.trim();
-    if (BAKEMONO_CLOSE_ONLY_RE.test(trimmed)) {
+    if (BAKEMONO_CLOSE_ONLY_RE.test(trimmed) || XML_STORY_CLOSE_ONLY_RE.test(trimmed)) {
       strippedBakemono = true;
       skippingUnclosed = false;
       sawBlankInUnclosed = false;
       continue;
     }
-    if (BAKEMONO_UNCLOSED_OPEN_RE.test(trimmed) || BAKEMONO_EXCLUSIVE_HEADING_RE.test(trimmed)) {
+    if (BAKEMONO_UNCLOSED_OPEN_RE.test(trimmed) || XML_STORY_UNCLOSED_OPEN_RE.test(trimmed) || BAKEMONO_EXCLUSIVE_HEADING_RE.test(trimmed)) {
       strippedBakemono = true;
       skippingUnclosed = true;
       sawBlankInUnclosed = false;

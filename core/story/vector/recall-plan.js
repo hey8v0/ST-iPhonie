@@ -330,17 +330,18 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         wantsOriginTiming: Boolean(config?.wantsOriginTiming),
         ambiguityStatus: String(config?.ambiguityStatus || ''),
     };
-    const ambiguityOverhead = (renderOpts.expressionMode !== 'legacy' && renderOpts.ambiguityStatus === 'ambiguous_multiple')
-        ? AMBIGUITY_GUARD_LINE.length
-        : 0;
-    const measureHitCost = item => (hits.length ? 2 : 0) + renderSingleRecallHit(item, renderOpts).length;
+    const isLegacyExpr = renderOpts.expressionMode === 'legacy';
     const hits = [], seen = new Set();
+    const currentRenderedLen = () => (hits.length ? renderRecallPlan(hits, renderOpts).length : 0);
+    const measureHitCost = item => isLegacyExpr
+        ? (hits.length ? 2 : 0) + renderSingleRecallHit(item, renderOpts).length
+        : Math.max(0, renderRecallPlan([...hits, item], renderOpts).length - currentRenderedLen());
     const sceneCoveredFloors = new Set();
     const expansionSeeds = new Set();
     const summaryFloor = Math.min(threshold * 0.58, 0.26);
     const maxWeak = Math.min(2, maxSummary);
     let summaries = 0, floorSummaries = 0, milestones = 0, fulls = 0, totalCore = 0, weakPicked = 0, chapters = 0, causalExpanded = 0;
-    let topSummaryScore = 0, topMilestoneScore = 0, topFullScore = 0, used = heading.length + ambiguityOverhead;
+    let topSummaryScore = 0, topMilestoneScore = 0, topFullScore = 0, used = isLegacyExpr ? heading.length : 0;
     const coveredFullTerms = new Set();
     const recordFullCoverage = item => {
         const sc = Number(item?.rerankScore ?? item?.score ?? 0);

@@ -27,6 +27,11 @@ const PRIOR_BUILTIN_TEMPLATES = [
 
 {{memory}}
 【剧情剪辑台：长期剧情记忆结束】`,
+    `【剧情剪辑台：长期剧情记忆】
+以下为截至当前的剧情记录。历史片段仅保留当时的情境，不替代当前场景状态；人物可依自身所知自然回应，无需逐条复述。
+
+{{memory}}
+【剧情剪辑台：长期剧情记忆结束】`,
 ];
 
 function normalizeTemplateForMatch(value) {

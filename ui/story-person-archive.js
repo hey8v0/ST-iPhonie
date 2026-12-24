@@ -370,8 +370,6 @@ export function renderFullPersonArchiveHTML({
       ? `<button type="button" class="story-v3-tool-btn is-fav${tl.favOnly ? ' is-active' : ''}" data-v3-toggle-fav aria-pressed="${tl.favOnly}" aria-label="只看已收藏的记录">${icon('star')}<span>${tl.favScenes.length}</span></button>`
       : '';
 
-    const sortBtn = `<button type="button" class="story-v3-tool-btn is-sort" data-v3-toggle-sort aria-label="切换排序">${icon('fastScroll')}<span>${uiState.sortAsc ? '最早' : '最新'}</span></button>`;
-
     const noteBanner = !tl.structured && dossier?.roleDistinctionNote
       ? `<div class="story-v3-note">${esc(dossier.roleDistinctionNote)}</div>`
       : '';
@@ -412,7 +410,7 @@ export function renderFullPersonArchiveHTML({
       ? `<button type="button" class="story-v3-load-more" data-v3-load-more>显示更多记录（已显示 ${tl.visibleRows.length} / 共 ${tl.rows.length} 幕）</button>`
       : '';
 
-    bodyHtml = `<div class="story-v3-tools">${filterControls}${favChip}${sortBtn}</div>
+    bodyHtml = `<div class="story-v3-tools">${filterControls}${favChip}</div>
       ${noteBanner}
       ${momentsHtml}
       ${loadMoreBtn}`;
