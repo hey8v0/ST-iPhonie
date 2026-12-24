@@ -145,7 +145,6 @@ export function openContextXrayDialog(ctx, { initialData = null } = {}) {
         </summary>
         <div class="xray-row-body">
           <div class="xray-code-box">
-            <button type="button" class="xray-copy-btn" data-xray-copy="wi:${idx}" data-copy-prompt="wi:${idx}" aria-label="复制条目" title="复制条目">${icon('copy')}</button>
             <pre class="xray-pre">${esc(entry.content)}</pre>
           </div>
         </div>
@@ -171,7 +170,6 @@ export function openContextXrayDialog(ctx, { initialData = null } = {}) {
         </summary>
         <div class="xray-row-body">
           <div class="xray-code-box">
-            <button type="button" class="xray-copy-btn" data-xray-copy="plugin:${idx}" data-copy-prompt="inj:${idx}" aria-label="复制该段" title="复制该段">${icon('copy')}</button>
             <pre class="xray-pre">${esc(item.text)}</pre>
           </div>
         </div>
@@ -218,7 +216,6 @@ export function openContextXrayDialog(ctx, { initialData = null } = {}) {
           </summary>
           <div class="xray-row-body">
             <div class="xray-code-box">
-              <button type="button" class="xray-copy-btn" data-xray-copy="msg:${idx}" data-copy-prompt="msg:${idx}" aria-label="复制原文" title="复制原文">${icon('copy')}</button>
               <pre class="xray-pre">${esc(m.text)}</pre>
             </div>
           </div>
@@ -293,19 +290,6 @@ export function openContextXrayDialog(ctx, { initialData = null } = {}) {
       bucketFilter = filterBtn.dataset.xrayFilter || 'all';
       redrawPanels();
       return;
-    }
-    const copyBtn = e.target.closest('[data-xray-copy]');
-    if (copyBtn) {
-      const [kind, idxStr] = copyBtn.dataset.xrayCopy.split(':');
-      const idx = Number(idxStr);
-      let text = '';
-      if (kind === 'wi') text = filteredWorldInfo()[idx]?.content || '';
-      else if (kind === 'plugin') text = filteredPlugins()[idx]?.text || '';
-      else if (kind === 'msg') text = filteredMessages()[idx]?.text || '';
-      if (text) {
-        await copyText(ctx.win, text);
-        ctx.notify('已复制该段内容');
-      }
     }
   });
 

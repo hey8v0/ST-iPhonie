@@ -63,11 +63,7 @@
 .xray-badge.accent{background:color-mix(in srgb,var(--accent-btn) 12%,var(--card2));color:var(--accent-ink);border-color:color-mix(in srgb,var(--accent-btn) 24%,var(--line))}
 .xray-row-body{padding:0 0 12px}
 .xray-code-box{position:relative;border-radius:14px;background:var(--card2);border:1px solid var(--line);overflow:hidden}
-.xray-copy-btn{position:absolute;top:6px;right:6px;z-index:2;width:30px;height:30px;padding:0;border-radius:10px;border:1px solid var(--line);background:color-mix(in srgb,var(--card) 88%,transparent);color:var(--ink2);display:grid;place-items:center;cursor:pointer;box-shadow:0 2px 6px rgba(0,0,0,.06);transition:color .15s ease,border-color .15s ease,transform .12s ease}
-.xray-copy-btn:hover,.xray-copy-btn:focus-visible{color:var(--accent-ink);border-color:color-mix(in srgb,var(--accent-btn) 42%,var(--line))}
-.xray-copy-btn:active{transform:scale(.93)}
-.xray-copy-btn svg{width:14px;height:14px}
-.xray-pre{margin:0;padding:11px 40px 11px 12px;background:transparent;color:var(--ink);font:12px/1.65 "JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;user-select:text;-webkit-user-select:text}
+.xray-pre{margin:0;padding:11px 12px;background:transparent;color:var(--ink);font:12px/1.65 "JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:220px;overflow:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain;touch-action:pan-y;user-select:text;-webkit-user-select:text}
 
 /* Raw messages filter toolbar */
 .xray-raw-tools{display:flex;flex-direction:column;gap:8px}
@@ -86,5 +82,5 @@
   .xray-floor-row{padding:9px 11px}
 }
 @media (prefers-reduced-motion:reduce){
-  .xray-seg,.xray-chip,.xray-copy-btn{transition:none}
+  .xray-seg,.xray-chip{transition:none}
 }

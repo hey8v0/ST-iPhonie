@@ -913,9 +913,10 @@ button.story-meta-chip.is-clickable{border:0;cursor:pointer;font-family:inherit;
 /* ---------- Full Person Archive Subpage ---------- */
 .story-v3-full{display:flex;flex-direction:column;gap:0;padding-bottom:calc(44px + env(safe-area-inset-bottom,0px));animation:story-v3-slide .22s ease-out}
 @keyframes story-v3-slide{from{opacity:.55;transform:translateY(10px)}to{opacity:1;transform:none}}
-.story-v3-full-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:46px;margin:-2px -4px 6px}
+.story-v3-full-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:46px;margin:-2px -4px 6px;position:relative;z-index:2}
 .story-v3-back-pill{display:inline-flex;align-items:center;gap:3px;min-height:38px;padding:0 10px 0 6px;border-radius:19px;background:var(--v3-pale);color:var(--v3-blue);font-size:12.5px;font-weight:800;flex:none}
 .story-v3-back-pill .icon{width:15px;height:15px}
+.story-v3-full-head .nav-button{width:38px;height:38px;min-width:38px;min-height:38px;border-radius:19px;background:var(--v3-pale);color:var(--v3-blue);flex:none}
 .story-v3-full-head-title{flex:1;min-width:0;text-align:center;line-height:1.25}
 .story-v3-full-head-title strong{display:block;font-size:15px;font-weight:900;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .story-v3-full-head-title small{display:block;font-size:11px;font-weight:700;color:var(--v3-sub);letter-spacing:.08em}
@@ -1061,4 +1062,174 @@ button.story-meta-chip.is-clickable{border:0;cursor:pointer;font-family:inherit;
   .story-v3-letter-art{width:100px;height:78px}
   .story-v3-letter-body{font-size:14.5px;line-height:28px;background:repeating-linear-gradient(transparent 0 27px,color-mix(in srgb,var(--v3-line) 75%,transparent) 27px 28px)}
   .story-v3-picker-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+
+/* ==========================================================================
+   Unified Archival Stationery List Cards & Full-Page Entity Archives
+   ========================================================================== */
+.story-ent-list{gap:12px}
+.story-ent-list-btn{display:block;width:100%;padding:0;text-align:left;background:transparent;border:none;color:inherit;cursor:pointer}
+.story-ent-list-btn:active .story-v3-archive,.story-ent-card:active{transform:scale(.992)}
+
+/* Person Folder directly in Archive List (compact, no bottom index row) */
+.story-v3-folder.is-list-card{margin-top:2px;padding-top:21px}
+.story-v3-folder.is-list-card:before{top:5px;right:7px;width:60%;height:42px}
+.story-v3-folder.is-list-card .story-v3-tabtop{font-size:10.5px;line-height:26px;padding:0 13px}
+.story-v3-folder.is-list-card .story-v3-tabtop:after{height:23px}
+.story-v3-folder-badges{position:absolute;top:0;right:2px;display:inline-flex;align-items:center;gap:4px;z-index:2;max-width:52%;overflow:hidden}
+.story-v3-folder.is-list-card .story-v3-archive{padding:13px 14px 12px;border-radius:0 16px 16px 16px;transition:transform .14s ease}
+.story-v3-folder.is-list-card .story-v3-archive-row{padding-bottom:0;gap:12px;align-items:center}
+.story-v3-folder.is-list-card .story-v3-portrait{width:62px;height:66px;padding:3px}
+.story-v3-folder.is-list-card .story-v3-portrait:before{top:-6px;height:12px}
+.story-v3-folder.is-list-card .story-v3-monogram{font-size:24px}
+.story-v3-folder.is-list-card .story-v3-identity h2{font-size:17.5px;line-height:1.28}
+.story-v3-folder.is-list-card .story-v3-identity p{font-size:12.5px;margin-top:4px;line-height:1.58;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.story-v3-muted-p{opacity:.72}
+.story-v3-list-mood{display:inline-flex;align-items:baseline;gap:5px;margin-top:5px;padding:2px 8px;border-radius:8px;background:var(--v3-pale);font-size:11.5px;color:var(--v3-sub);max-width:100%}
+.story-v3-list-mood strong{color:var(--v3-blue);font-weight:800;flex:none}
+.story-v3-list-mood span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* Shared Base for Non-Person Archival Stationery Cards */
+.story-ent-card{position:relative;display:flex;flex-direction:column;gap:7px;width:100%;min-height:44px;padding:13px 14px;text-align:left;border-radius:16px;background:var(--v3-card);border:1px solid var(--v3-line);box-shadow:var(--v3-shadow);color:var(--v3-ink);overflow:hidden;transition:transform .14s ease,border-color .15s ease}
+.story-ent-kicker-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px;min-width:0}
+.story-ent-serial{display:inline-flex;align-items:center;gap:4px;font-size:11px;font-weight:800;letter-spacing:.06em;color:var(--v3-blue)}
+.story-ent-serial .icon{width:13px;height:13px;flex:none}
+.story-ent-stamp-mini{display:inline-flex;align-items:center;padding:1px 7px;border-radius:7px;font-size:11px;font-weight:700;background:var(--v3-pale);color:var(--v3-blue);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.story-ent-title{display:block;font-size:16px;font-weight:850;line-height:1.32;color:var(--v3-ink);overflow-wrap:anywhere}
+.story-ent-body{margin:0;font-size:12.5px;line-height:1.62;color:var(--v3-sub);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.story-ent-body.is-muted{opacity:.72}
+.story-ent-meta-line{font-size:11.5px;color:var(--v3-sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.story-ent-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:2px;padding-top:6px;border-top:1px dashed var(--v3-line);font-size:11.5px;color:var(--v3-sub)}
+.story-ent-foot-note{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.story-ent-go{color:var(--v3-blue);display:inline-flex;align-items:center;flex:none}
+.story-ent-go .icon{width:14px;height:14px}
+
+/* Relationship: Dual-Seal Postage Thread Card */
+.story-ent-card.is-relationship{background:linear-gradient(155deg,var(--v3-stamp) 0,var(--v3-card) 48%);padding-top:16px}
+.story-ent-card.is-relationship:before,.story-ent-hero.is-relationship:before{content:"";position:absolute;top:0;left:0;right:0;height:4px;background:repeating-linear-gradient(-50deg,var(--v3-acc) 0 8px,transparent 8px 14px,var(--v3-faint) 14px 22px,transparent 22px 28px);opacity:.78;pointer-events:none}
+.story-ent-rel-bridge{display:flex;align-items:center;gap:8px;margin:2px 0}
+.story-ent-actor-chip{display:inline-flex;align-items:center;gap:6px;min-width:0;max-width:44%;padding:3px 9px 3px 4px;border-radius:18px;background:var(--v3-card);border:1px solid var(--v3-line);box-shadow:0 1px 3px rgba(0,0,0,.04)}
+.story-ent-actor-chip strong{font-size:13.5px;font-weight:800;color:var(--v3-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.story-ent-seal-av{width:26px;height:26px;border-radius:50%;overflow:hidden;flex:none;display:grid;place-items:center;border:1px solid var(--v3-line);background:var(--v3-pale)}
+.story-ent-seal-av img{width:100%;height:100%;object-fit:cover;display:block}
+.story-ent-seal-av .story-v3-monogram{font-size:12px;border-radius:50%}
+.story-ent-thread-line{flex:1;min-width:20px;display:inline-flex;align-items:center;gap:4px;color:var(--v3-blue)}
+.story-ent-thread-line i{flex:1;height:0;border-top:1.5px dashed var(--v3-faint)}
+.story-ent-thread-line .icon{width:13px;height:13px;flex:none}
+.story-ent-rel-badge{display:inline-flex;align-self:flex-start;padding:2px 9px;border-radius:8px;font-size:12px;font-weight:800;background:var(--v3-apricot);color:var(--v3-warm);border:1px dashed color-mix(in srgb,var(--v3-warm) 35%,transparent)}
+.story-ent-rel-badge.is-lg{font-size:13px;padding:3px 11px}
+.story-ent-milestone-bar{display:flex;align-items:baseline;gap:6px;padding:5px 9px;border-radius:10px;background:var(--v3-mute);font-size:12px;color:var(--v3-sub);min-width:0}
+.story-ent-milestone-bar strong{color:var(--v3-blue);font-weight:800;flex:none}
+.story-ent-milestone-bar span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* Place: Landmark Postcard with Circular Postmark */
+.story-ent-card.is-place{flex-direction:row;align-items:flex-start;gap:10px;background:linear-gradient(125deg,var(--v3-card) 62%,var(--v3-stamp))}
+.story-ent-place-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
+.story-ent-crumb{font-size:11.5px;color:var(--v3-sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.story-ent-postmark{flex:none;width:62px;height:62px;border-radius:50%;border:1.5px dashed var(--v3-faint);background:var(--v3-stamp);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;transform:rotate(-7deg);box-shadow:inset 0 0 0 3px var(--v3-card);color:var(--v3-blue);margin-top:2px}
+.story-ent-postmark .icon{width:20px;height:20px}
+.story-ent-postmark small{font-size:8.5px;font-weight:900;letter-spacing:.14em;opacity:.75;line-height:1}
+.story-ent-postmark-art{width:38px;height:30px}
+.story-ent-postmark.is-hero{width:76px;height:76px}
+.story-ent-postmark.is-hero .story-ent-hero-art{width:48px;height:38px}
+
+/* Item: Museum Specimen Luggage Tag */
+.story-ent-card.is-item{flex-direction:row;align-items:center;gap:10px;padding:12px 13px 12px 30px;background:linear-gradient(90deg,var(--v3-mute) 0 21px,transparent 21px),var(--v3-card)}
+.story-ent-card.is-item:before{content:"";position:absolute;top:10px;bottom:10px;left:21px;border-left:1px dashed var(--v3-faint);pointer-events:none}
+.story-ent-tag-hole{position:absolute;left:5px;top:50%;transform:translateY(-50%);width:11px;height:11px;border-radius:50%;background:var(--v3-paper);border:1.5px solid var(--v3-faint);box-shadow:inset 0 1px 2px rgba(0,0,0,.12)}
+.story-ent-tag-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px}
+.story-ent-holder-stamp{display:inline-flex;align-items:center;gap:3px;padding:1px 8px;border-radius:7px;font-size:11px;font-weight:800;background:var(--v3-apricot);color:var(--v3-warm);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.story-ent-holder-stamp.is-link{min-height:28px;padding:2px 10px;cursor:pointer}
+.story-ent-tag-stamp{flex:none;width:54px;height:54px;border-radius:10px;background:var(--v3-stamp);border:1px dashed var(--v3-faint);display:grid;place-items:center;transform:rotate(3deg)}
+.story-ent-tag-art{width:46px;height:36px}
+
+/* Thread: Case-File Pin Tracking Card */
+.story-ent-card.is-thread{border-left:3.5px solid var(--v3-acc);padding-left:13px;background:linear-gradient(140deg,var(--v3-card) 68%,var(--v3-pale))}
+.story-ent-card.is-thread.is-done{border-left-color:var(--v3-line);opacity:.86}
+.story-ent-pin-dot{width:8px;height:8px;border-radius:50%;background:var(--v3-acc);box-shadow:0 0 0 3px var(--v3-pale);flex:none}
+.story-ent-pin-dot.is-done{background:var(--v3-sub);box-shadow:none;opacity:.55}
+.story-ent-case-stamp{display:inline-flex;align-items:center;padding:1px 8px;border-radius:6px;font-size:11px;font-weight:800;color:var(--v3-warm);background:var(--v3-apricot);border:1px solid color-mix(in srgb,var(--v3-warm) 36%,transparent)}
+.story-ent-case-stamp.is-done{color:var(--v3-sub);background:var(--v3-mute);border-color:var(--v3-line)}
+
+/* Rule: Loose-Leaf Binder Index Card */
+.story-ent-card.is-rule{padding-left:28px;background:linear-gradient(90deg,transparent 18px,var(--v3-margin-line) 18px 19px,transparent 19px),var(--v3-card)}
+.story-ent-card.is-rule:before{content:"";position:absolute;width:8px;top:14px;bottom:10px;left:5px;background:radial-gradient(circle at center,var(--v3-paper) 2.5px,var(--v3-line) 3px,transparent 3.8px) center top/8px 24px;pointer-events:none}
+
+/* Note: Washi-Tape Sticky Memo Paper */
+.story-ent-card.is-note{padding-top:18px;background:linear-gradient(180deg,color-mix(in srgb,var(--v3-apricot) 46%,var(--v3-card)) 0,var(--v3-card) 66%);border-color:color-mix(in srgb,var(--v3-warm) 22%,var(--v3-line))}
+.story-ent-tape{position:absolute;top:0;left:50%;transform:translateX(-50%) rotate(-1.5deg);width:54px;height:12px;background:var(--v3-tape);border-radius:0 0 4px 4px;border-left:2px dotted rgba(255,255,255,.38);border-right:2px dotted rgba(255,255,255,.38);pointer-events:none}
+
+/* ---------- Full-Page Non-Person Entity Archive ---------- */
+.story-ent-hero{position:relative;border-radius:18px;background:linear-gradient(158deg,var(--v3-sheet) 0 24%,var(--v3-card) 86%);border:1px solid color-mix(in srgb,var(--v3-line) 78%,transparent);box-shadow:var(--v3-shadow);padding:15px 15px 0;overflow:hidden}
+.story-ent-hero.is-item{padding-left:30px;background:linear-gradient(90deg,var(--v3-mute) 0 20px,transparent 20px),linear-gradient(158deg,var(--v3-sheet) 0 24%,var(--v3-card) 86%)}
+.story-ent-hero.is-item:before{content:"";position:absolute;top:12px;bottom:12px;left:20px;border-left:1px dashed var(--v3-faint);pointer-events:none}
+.story-ent-tag-hole.is-hero{left:4px;top:24px;transform:none;width:12px;height:12px}
+.story-ent-hero.is-thread{border-left:4px solid var(--v3-acc)}
+.story-ent-hero.is-thread.is-done{border-left-color:var(--v3-line)}
+.story-ent-hero.is-rule{padding-left:30px;background:linear-gradient(90deg,transparent 20px,var(--v3-margin-line) 20px 21px,transparent 21px),linear-gradient(158deg,var(--v3-sheet) 0 20%,var(--v3-card) 84%)}
+.story-ent-hero.is-rule:before{content:"";position:absolute;width:9px;top:16px;bottom:12px;left:6px;background:radial-gradient(circle at center,var(--v3-paper) 3px,var(--v3-line) 3.5px,transparent 4.3px) center top/9px 28px;pointer-events:none}
+.story-ent-hero.is-note{padding-top:20px;background:linear-gradient(180deg,color-mix(in srgb,var(--v3-apricot) 55%,var(--v3-card)) 0,var(--v3-card) 75%)}
+.story-ent-hero-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.story-ent-hero-title{margin:0 0 5px;font-size:21px;font-weight:900;line-height:1.28;color:var(--v3-ink);overflow-wrap:anywhere}
+.story-ent-hero-split{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;padding-bottom:14px}
+.story-ent-hero-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+.story-ent-hero-copy p,.story-ent-hero-note-p{margin:0;font-size:13.5px;line-height:1.72;color:var(--v3-sub);overflow-wrap:anywhere;white-space:pre-wrap}
+.story-ent-hero-note-p{padding-bottom:14px}
+.story-ent-hero-postage{width:68px;height:76px;transform:rotate(3deg);margin-top:2px}
+.story-ent-hero-art{width:58px;height:46px}
+.story-ent-hero-pair{display:flex;align-items:center;gap:8px;margin:4px 0 10px}
+.story-ent-hero-actor{display:inline-flex;align-items:center;gap:7px;min-width:0;max-width:45%;min-height:40px;padding:4px 10px 4px 5px;border-radius:20px;background:var(--v3-card);border:1px solid var(--v3-line);color:var(--v3-ink);font-size:14px}
+.story-ent-hero-actor.is-link{border-color:var(--v3-faint);cursor:pointer}
+.story-ent-hero-actor strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.story-ent-crumb-bar{display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin:0 0 6px;font-size:12px;color:var(--v3-sub)}
+.story-ent-crumb-bar i{font-style:normal;opacity:.55}
+.story-ent-crumb-btn{min-height:28px;padding:2px 7px;border-radius:8px;background:var(--v3-pale);color:var(--v3-blue);font-size:12px;font-weight:700}
+.story-ent-spacer{height:12px}
+
+.story-ent-sec-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:14px 2px 9px}
+.story-ent-sec-head:first-child{margin-top:2px}
+.story-ent-sec-head strong{font-size:13.5px;font-weight:850;color:var(--v3-ink)}
+.story-ent-sec-head small{font-size:12px;color:var(--v3-sub);font-weight:600}
+
+.story-ent-subplaces{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.story-ent-subplace-chip{display:inline-flex;align-items:center;gap:5px;min-height:40px;padding:0 12px;border-radius:12px;background:var(--v3-card);border:1px solid var(--v3-line);box-shadow:var(--v3-shadow);color:var(--v3-ink);font-size:13px;font-weight:700}
+.story-ent-subplace-chip .icon{width:14px;height:14px;color:var(--v3-blue);flex:none}
+
+.story-ent-step-slip.is-current{border-color:var(--v3-acc);background:linear-gradient(110deg,var(--v3-card) 52%,var(--v3-pale))}
+.story-ent-step-btn{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;min-height:44px;padding:12px 14px;text-align:left;color:var(--v3-ink)}
+.story-ent-step-copy{flex:1;min-width:0}
+.story-ent-step-copy strong{display:block;font-size:14px;font-weight:800;line-height:1.45;overflow-wrap:anywhere}
+.story-ent-step-copy p{margin:4px 0 0;font-size:12.5px;line-height:1.65;color:var(--v3-sub);overflow-wrap:anywhere}
+
+.story-ent-note-paper{position:relative;padding:10px 15px 12px;border-radius:16px;box-shadow:var(--v3-shadow);border:1px solid color-mix(in srgb,var(--v3-warm) 22%,var(--v3-line));margin:4px 0 13px;background:linear-gradient(180deg,color-mix(in srgb,var(--v3-apricot) 42%,var(--v3-card)) 0,var(--v3-card) 58%)}
+
+/* Seamless tap-text-to-edit inline trigger (no pencil icon clutter) */
+.story-inline-edit-trigger{display:block;width:100%;cursor:text;border-radius:9px;padding:3px 6px;margin:-3px -6px;transition:background .15s ease}
+.story-inline-edit-trigger:hover,.story-inline-edit-trigger:focus-visible{background:color-mix(in srgb,var(--v3-pale) 55%,transparent);outline:none}
+.story-quick-edit-acts[hidden]{display:none}
+
+/* Aero skin glass harmony for new stationery cards */
+:root[data-skin=aero] .story-v3-scope .story-ent-card,
+:root[data-skin=aero] .story-v3-scope .story-ent-hero{
+  -webkit-backdrop-filter:blur(10px);
+  backdrop-filter:blur(10px);
+}
+
+@media (prefers-reduced-motion:reduce){
+  .story-ent-card,.story-v3-folder.is-list-card .story-v3-archive{transition:none}
+}
+
+@media (max-width:350px){
+  .story-v3-folder.is-list-card .story-v3-portrait{width:54px;height:58px}
+  .story-v3-folder.is-list-card .story-v3-identity h2{font-size:16px}
+  .story-ent-card{padding:11px 12px}
+  .story-ent-card.is-item{padding:11px 11px 11px 26px}
+  .story-ent-card.is-rule{padding-left:24px}
+  .story-ent-postmark{width:52px;height:52px}
+  .story-ent-postmark-art{width:32px;height:25px}
+  .story-ent-tag-stamp{width:46px;height:46px}
+  .story-ent-tag-art{width:38px;height:30px}
+  .story-ent-hero-title{font-size:18.5px}
+  .story-ent-hero-postage{width:56px;height:64px}
+  .story-ent-hero-art{width:48px;height:38px}
 }

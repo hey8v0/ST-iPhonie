@@ -195,17 +195,24 @@ export function formatFloorRef(scene) {
 }
 
 /**
- * Renders the confirmed V3 Person Folder block (blue slanted tab, stacked paper,
- * halftone dots, tilted taped portrait, name/alias/situation, and earliest/latest record index).
+ * Renders the confirmed V3 Person Folder block (slanted tab, stacked paper,
+ * halftone dots, tilted taped portrait, name/alias/situation, and optional earliest/latest record index).
  */
-export function renderPersonFolderHTML(card, dossier, { avatarInfo, compact = false } = {}) {
+export function renderPersonFolderHTML(card, dossier, {
+  avatarInfo,
+  compact = false,
+  showIndex = true,
+  listMode = false,
+  statusPills = '',
+  extraMeta = '',
+} = {}) {
   const orderLabel = padArchiveOrder(dossier?.personOrder || 1);
   const aliases = Array.isArray(card?.aliases) ? card.aliases.filter(Boolean) : [];
   const blurb = String(
     card?.fields?.处境 || card?.fields?.目标 || card?.fields?.性格 || card?.fields?.心境 || ''
   ).trim();
-  const earliest = dossier?.earliestScene || null;
-  const latest = dossier?.latestScene || null;
+  const earliest = showIndex ? (dossier?.earliestScene || null) : null;
+  const latest = showIndex ? (dossier?.latestScene || null) : null;
 
   const indexRow = (earliest || latest) ? `<div class="story-v3-index">
     ${earliest ? `<button type="button" class="story-v3-idx-btn" data-v3-open-scene="${esc(earliest.summaryHash)}"><span>最早记录</span><strong>${esc(formatFloorRef(earliest))}</strong>${icon('next')}</button>` : '<span></span>'}
@@ -213,14 +220,16 @@ export function renderPersonFolderHTML(card, dossier, { avatarInfo, compact = fa
     ${latest ? `<button type="button" class="story-v3-idx-btn" data-v3-open-scene="${esc(latest.summaryHash)}"><span>最近记录</span><strong>${esc(formatFloorRef(latest))}</strong>${icon('next')}</button>` : '<span></span>'}
   </div>` : '';
 
-  return `<div class="story-v3-folder${compact ? ' is-compact' : ''}">
+  return `<div class="story-v3-folder${compact ? ' is-compact' : ''}${listMode ? ' is-list-card' : ''}">
     <span class="story-v3-tabtop" aria-hidden="true">人物档案　/　${esc(orderLabel)}</span>
+    ${statusPills ? `<span class="story-v3-folder-badges">${statusPills}</span>` : ''}
     <div class="story-v3-archive">
       <div class="story-v3-archive-row">
         <div class="story-v3-portrait">${renderPortraitMediaHTML(avatarInfo)}</div>
         <div class="story-v3-identity">
           <h2>${esc(card?.name || '未命名人物')}${aliases.length ? `<span class="story-v3-alias">又名 ${esc(aliases.join('、'))}</span>` : ''}</h2>
-          ${blurb ? `<p>${esc(blurb)}</p>` : ''}
+          ${blurb ? `<p>${esc(blurb)}</p>` : (listMode ? '<p class="story-v3-muted-p">点击打开人物档案与经历</p>' : '')}
+          ${extraMeta}
         </div>
       </div>
       ${indexRow}
@@ -476,16 +485,15 @@ export function renderFullPersonArchiveHTML({
           <span class="story-fact-block-badges">
             ${confPillHTML ? confPillHTML(fConf, { showFact: true }) : ''}
             ${locked.has(key) ? '<span class="story-field-lock">手动锁定</span>' : ''}
-            ${!isEditingThis ? `<button type="button" class="story-quick-edit-btn" data-v3-quick-edit="${esc(key)}" aria-label="速改${esc(key)}" title="速改">${icon('edit')}</button>` : ''}
           </span>
         </div>
-        ${isEditingThis ? `<div class="story-quick-edit-box">
-          <textarea class="story-draft-textarea story-quick-edit-area" data-v3-edit-input rows="3" aria-label="编辑${esc(key)}">${esc(val)}</textarea>
-          <div class="story-quick-edit-acts">
+        ${isEditingThis ? `<div class="story-quick-edit-box" data-inline-edit-box>
+          <textarea class="story-draft-textarea story-quick-edit-area" data-v3-edit-input data-orig-val="${esc(val)}" rows="3" aria-label="编辑${esc(key)}">${esc(val)}</textarea>
+          <div class="story-quick-edit-acts" data-v3-edit-acts hidden>
             <button type="button" class="secondary" data-v3-edit-cancel="${esc(key)}">取消</button>
             <button type="button" class="primary" data-v3-edit-save="${esc(key)}">保存并锁定</button>
           </div>
-        </div>` : `<p>${esc(val)}</p>`}
+        </div>` : `<div class="story-inline-edit-trigger" role="button" tabindex="0" data-v3-quick-edit="${esc(key)}" aria-label="点击修改${esc(key)}" title="点击文字可直接修改"><p>${esc(val)}</p></div>`}
         ${evHtml}
       </div>`;
     }).join('') : `<div class="story-v3-rule">

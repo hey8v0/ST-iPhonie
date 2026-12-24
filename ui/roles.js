@@ -434,6 +434,8 @@ export function rolesApp(ctx) {
     const fresh = index < 0, manual = fresh && !entry.voice, CUSTOM = '__custom__';
     const genderCustom = Boolean(entry.gender && !Object.hasOwn(VOICE_GENDERS, entry.gender));
     const ageCustom = Boolean(entry.age && !Object.hasOwn(VOICE_AGES, entry.age));
+    const poolGroups = api.getState().voicePoolGroups || [];
+    const initialGroup = poolGroups.some(g => g.id === entry.group) ? entry.group : '';
     const d = ctx.dialog(manual ? '添加音色' : fresh ? '收藏音色' : '收藏的音色', `<div class="group pad">
       ${manual ? field('引擎', select('fav-engine', entry.engine || 'fish', Object.entries(engines))) + field('音色 ID', input('fav-voice', '', 'text', 'autocomplete="off" placeholder="粘贴音色 ID"')) : `<div class="field"><span>音色 ID</span><small class="mono fav-id">${esc(engines[entry.engine])} · ${esc(entry.voice)}</small></div>`}
       ${field('名字', input('fav-name', entry.name || '', 'text', 'maxlength="60" placeholder="自己认得出的名字"'))}
@@ -441,7 +443,8 @@ export function rolesApp(ctx) {
       ${field('性别', select('fav-gender', genderCustom ? CUSTOM : (entry.gender || ''), [['', '不限'], ...Object.entries(VOICE_GENDERS), [CUSTOM, '自定义…']]))}
       <div class="field" data-fav-gender-custom-wrap${genderCustom ? '' : ' hidden'}><span>自定义性别</span>${input('fav-gender-custom', genderCustom ? entry.gender : '', 'text', 'maxlength="16" placeholder="例如：无性别、中性、非人"')}</div>
       ${field('年龄', select('fav-age', ageCustom ? CUSTOM : (entry.age || ''), [['', '不限'], ...Object.entries(VOICE_AGES), [CUSTOM, '自定义…']]), '自动挑音色时，性别和年龄对得上才会选这个音色；也可选择自定义。')}
-      <div class="field" data-fav-age-custom-wrap${ageCustom ? '' : ' hidden'}><span>自定义年龄</span>${input('fav-age-custom', ageCustom ? entry.age : '', 'text', 'maxlength="16" placeholder="例如：非人、机械、幼兽、中老年"')}</div></div>
+      <div class="field" data-fav-age-custom-wrap${ageCustom ? '' : ' hidden'}><span>自定义年龄</span>${input('fav-age-custom', ageCustom ? entry.age : '', 'text', 'maxlength="16" placeholder="例如：非人、机械、幼兽、中老年"')}</div>
+      ${poolGroups.length ? field('分组', select('fav-group', initialGroup, [['', '不分组'], ...poolGroups.map(g => [g.id, g.name])])) : ''}</div>
       <div class="actions">${fresh ? '' : btn('fav-remove', icon('trash') + '取消收藏', 'danger')}${btn('fav-save', fresh ? '收藏' : '保存', 'primary')}</div>`);
     d.body.addEventListener('change', e => {
       const f = e.target.dataset?.field;
@@ -468,8 +471,16 @@ export function rolesApp(ctx) {
       const genderSel = value('fav-gender'), ageSel = value('fav-age');
       const gender = genderSel === CUSTOM ? value('fav-gender-custom') : genderSel;
       const age = ageSel === CUSTOM ? value('fav-age-custom') : ageSel;
+      const group = poolGroups.length ? value('fav-group') : (entry.group || '');
       const next = {...entry, engine, voice, model: favoriteModel(engine, entry.model), name: value('fav-name'), style: value('fav-style'), gender, age};
-      if (fresh) list.unshift(next); else list[index] = next;
+      if (group) next.group = group; else delete next.group;
+      if (fresh) {
+        const firstInGroup = group ? list.findIndex(v => v.group === group) : -1;
+        if (firstInGroup >= 0) list.splice(firstInGroup, 0, next);
+        else list.unshift(next);
+      } else {
+        list[index] = next;
+      }
       const saved = api.saveVoicePool(list);
       if (!saved.some(f => poolKey(f) === poolKey(next))) { ctx.notify('收藏夹已满，未能保存这个音色', {error: true}); return; }
       d.close(); ctx.notify(fresh ? '已收藏' : '已保存'); done();
