@@ -163,3 +163,8 @@
 .style-random-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
 .style-random-copy strong{font-size:13px;font-weight:700;color:var(--ink)}
 .style-random-copy small{font-size:11px;color:var(--ink2)}
+.prompt-field-head{display:flex;align-items:center;justify-content:space-between;gap:6px 10px;flex-wrap:wrap;min-width:0}
+.prompt-field-head>span:first-child{font-size:13px;font-weight:800;display:inline-flex;align-items:center;gap:6px;min-width:0}
+.field-char-count{font-size:11.5px;font-weight:700;color:var(--ink2);font-variant-numeric:tabular-nums;white-space:nowrap;margin-inline-start:auto}
+.field-char-count[data-over=true]{color:var(--danger)}
+.field textarea[aria-invalid=true]{border-color:var(--danger);box-shadow:0 0 0 1px var(--danger) inset}

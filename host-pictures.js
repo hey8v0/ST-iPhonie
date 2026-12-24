@@ -1,4 +1,4 @@
-import {storyDrawSource, storyRefCandidates, activeStyle, pickRandomStyle} from './core/draw.js';
+import {storyDrawSource, storyRefCandidates, activeStyle, pickRandomStyle, DRAW_PROMPT_LIMITS} from './core/draw.js';
 import {findChatScroller, preserveChatScroll} from './host-scroll.js';
 import {replacePicture,storyPickerContext} from './ui/replace-picture.js';
 import {replyBody, replyRevision, hasCompletionTag} from './core/reply-revision.js';
@@ -183,8 +183,11 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
    * its address. signal: an AbortSignal, to take it back.
    */
   async function drawFor({prompt, negative, characters = [], size, seed, ask = true, signal, from}) {
-    const words = String(prompt ?? '').trim().slice(0, 4000), who = String(from ?? '').trim().slice(0, 40);
+    const words = String(prompt ?? '').trim(), who = String(from ?? '').trim().slice(0, 40);
     if (!words) throw Object.assign(Error('请先写提示词'), {code: 'NO_PROMPT'});
+    if (words.length > DRAW_PROMPT_LIMITS.picturePrompt) throw Object.assign(Error(`提示词超出上限（当前 ${words.length} 字符，上限 ${DRAW_PROMPT_LIMITS.picturePrompt} 字符）`), {code: 'PROMPT_TOO_LONG'});
+    const unwanted = String(negative ?? '').trim();
+    if (unwanted.length > DRAW_PROMPT_LIMITS.picturePrompt) throw Object.assign(Error(`负面提示词超出上限（当前 ${unwanted.length} 字符，上限 ${DRAW_PROMPT_LIMITS.picturePrompt} 字符）`), {code: 'PROMPT_TOO_LONG'});
     if (!backend.drawReady()) throw Object.assign(Error(backend.drawMissing()), {code: 'NOT_READY'});
     const s = settings(), own = {...sizeFor(s.draw.params, size), ...(Number.isInteger(seed) && seed >= 0 ? {seed} : {})};
     await wardrobeReady?.().catch(() => null);
@@ -196,7 +199,6 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     const key = 'plugin-' + crypto.randomUUID(), stop = () => backend.drawQueue?.cancel(key);
     signal?.addEventListener('abort', stop, {once: true});
     try {
-      const unwanted = String(negative ?? '').trim();
       const result = await backend.generateImage({...inputs, ...(unwanted ? {negative: [inputs.negative, unwanted].filter(Boolean).join(', ')} : {}), ...(chosen.style?.name ? {styleName: chosen.style.name} : {}), allowPaid: permission === 'paid', name: '插件', key, label: `${who || '其他插件'} · ${words.slice(0, 24)}`});
       // The picture is in the album either way: no address is no reason to lose it.
       const url = await upload(result.blob, 'st-iphonie-' + Date.now(), 'ST-iPhonie').catch(() => '');

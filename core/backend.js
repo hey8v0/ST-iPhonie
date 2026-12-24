@@ -5,7 +5,7 @@ import { ownBlob } from './compat.js';
 import { normalizeNarration, NARRATOR } from './narration.js';
 import {RequestLog} from './request-log.js';
 import {PROMPT_BLOCKS, normalizePromptRules} from './prompt-rules.js';
-import { actorActions, normalizeVn, spriteRequest, castFiles, moveCastFiles } from './vn.js';
+import { actorActions, normalizeVn, assertVnPrompts, spriteRequest, castFiles, moveCastFiles } from './vn.js';
 import { createLifeMemoryStore, formatLifeMemoryForPrompt } from './life-memory.js';
 import { BOARDS, BOARD_TYPES } from './board.js';
 import { buildJournalDrawRequest } from './journal/draw-bridge.js';
@@ -44,7 +44,7 @@ import { gptModels, gptNeedsKey, DRAW_ENGINES, DRAW_ENGINE_NAMES, GPT_IMAGE_MODE
 import {activeLoraWorkflow} from './comfy-loras.js';
 import {keepOneOutput, switchNodesOff} from './comfy-graph.js';
 import { normalizeSettings, validateSettings, modelRules, freshState } from './state.js';
-import { normalizeRoute, switchRouteEngine, removeRoute, withRoles, findRoute, cleanAliases, rolesSeen, ownKeyFor, roleStore, isNonStoryRole } from './routes.js';
+import { normalizeRoute, assertRoutePrompts, switchRouteEngine, removeRoute, withRoles, findRoute, cleanAliases, rolesSeen, ownKeyFor, roleStore, isNonStoryRole } from './routes.js';
 import { CUSTOM_DEFAULT, CUSTOM_SETS_MAX, officialSpeechService } from './custom-voice.js';
 import { arrangeRows, tidyGroups } from './layers.js';
 import { DEFAULT_PROMPT, DEFAULT_FORMAT, builtinVoiceFormat, promptPlan, validatePreset, parseDialogue, isPlaceholderRole, knownFormats } from './protocol.js';
@@ -767,6 +767,7 @@ export class TTSBackend {
     /** 视觉小说: its settings (the 立绘 of each character are in cast). */
     saveVn(patch) {
         if (!patch || typeof patch !== 'object') throw Error('设置格式无效');
+        assertVnPrompts(patch);
         const next = this.getState();
         next.vn = normalizeVn({ ...next.vn, ...clone(patch) });
         return clone(this.save(next).vn);
@@ -809,6 +810,7 @@ export class TTSBackend {
     saveRoute(value, {mergeIds = []} = {}) {
         let next = this.getState();
         if (!value || typeof value.name !== 'string' || !value.name.trim() || isPlaceholderRole(value.name)) throw Error('请填写实际角色名');
+        assertRoutePrompts(value);
         const id = value.id || crypto.randomUUID(), index = next.routes.findIndex(route => route.id === id);
         const route = normalizeRoute({ ...(index >= 0 ? next.routes[index] : { engine: 'fish', voice: '', model: '', language: '' }), ...clone(value), id, name: value.name.trim() });
         // 参考图 changes only by setRoleRef / clearRoleRef: a page saving a role it read earlier keeps the one there is now.
@@ -816,7 +818,7 @@ export class TTSBackend {
         // 角色资料: who they are, for the phone's apps when the tavern has no card for them.
         if (typeof route.persona === 'string') { route.persona = route.persona.slice(0, 4000); if (!route.persona.trim()) delete route.persona; } else delete route.persona;
         // 固定负面: the tags kept away from this person in every picture.
-        if (typeof route.negative === 'string') { route.negative = route.negative.slice(0, 1000); if (!route.negative.trim()) delete route.negative; } else delete route.negative;
+        if (typeof route.negative === 'string') { if (!route.negative.trim()) delete route.negative; } else delete route.negative;
         // 不分组, picked: it stays out of the group of its card too.
         if (route.group) delete route.loose; else { delete route.group; if (value.group === '') route.loose = true; }
         // A new role belongs to the card it was made in (分区), and goes in that card's group unless it was given one

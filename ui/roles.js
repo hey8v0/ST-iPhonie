@@ -12,7 +12,7 @@ import {VOICE_GENDERS, VOICE_AGES, voiceGenderLabel, voiceAgeLabel, poolLine, po
 import {saveFile} from '../download.js';
 import {icon, halo} from './icons.js';
 import {lockSliders} from './slider-lock.js';
-import {activeAppearancePreset, syncActiveAppearancePreset, selectAppearancePreset, addAppearancePreset, renameAppearancePreset, deleteAppearancePreset, roleVolume} from '../core/routes.js';
+import {activeAppearancePreset, syncActiveAppearancePreset, selectAppearancePreset, addAppearancePreset, renameAppearancePreset, deleteAppearancePreset, roleVolume, ROLE_PROMPT_LIMITS} from '../core/routes.js';
 
 function barcode(seed) {
   let h = 0, bars = '';
@@ -335,9 +335,9 @@ export function rolesApp(ctx) {
           ${languageField('language', r.language || '', true, typedLanguages(api.getState()))}
         </div></details>
         <details data-group="role-persona"><summary>角色资料<small class="fold-note">${r.persona?.trim() ? r.persona.trim().length + ' 字' : '没写（读角色卡）'}</small></summary><div class="fold-body">${field('角色资料', textArea('persona', r.persona || '', 'rows="4" maxlength="4000" placeholder="例如：Hina，17 岁，学生会会长，嘴硬心软，和小春是青梅竹马"'), '聊天、论坛、朋友圈、查手机和电话写这个人时用的资料：身份、性格、说话方式、和谁是什么关系。\n\n酒馆里有这个人的角色卡时，不写也会读角色卡；写了就用这里的。没出场过、也没有角色卡的人（比如只在别的卡里出现的），在这里写几句，模型就不用凭空猜了。世界书照常按名字去找，最近的剧情也一直会带上。')}</div></details>
-        <details data-group="role-look"><summary>外貌 tag<small class="fold-note">${esc((() => { const ap = activeAppearancePreset(r); const count = r.appearances?.length || 0; const head = ap ? `${ap.name}${count > 1 ? `（共 ${count} 套）` : ''}` : (r.appearance?.trim() ? r.appearance.trim().slice(0, 24) : '没写'); return head; })())}${r.negative?.trim() ? ' · 有固定负面' : ''}${r.ref ? ' · 有参考图' : ''}</small></summary><div class="fold-body">${appearancePresetsHTML(r)}<div class="field"><div class="row-heading"><span>外貌 tag${help('这个角色入画时会自动补上这些 tag，让长相保持一致。写英文 danbooru tag，逗号分隔，只写不会变的特征：1girl 或 1boy、发型发色、瞳色、体型、显眼的特征；衣服、表情、动作让模型按剧情写。已有作品里的角色，把识别 tag 放最前，比如 hatsune miku (vocaloid)。\n\n新角色第一次入画时，模型写的外貌会自动填到这里，可以随时改。')}</span>${!(Array.isArray(r.appearances) && r.appearances.length) ? btn('look-add', icon('add') + '存多套', 'text-button', 'style="font-size:12.5px;padding:4px 6px"') : ''}</div>${textArea('appearance', r.appearance || '', 'class="code" rows="3" placeholder="例如 1girl, long silver hair, blue eyes, slender"')}</div>
+        <details data-group="role-look"><summary>外貌 tag<small class="fold-note">${esc((() => { const ap = activeAppearancePreset(r); const count = r.appearances?.length || 0; const head = ap ? `${ap.name}${count > 1 ? `（共 ${count} 套）` : ''}` : (r.appearance?.trim() ? r.appearance.trim().slice(0, 24) : '没写'); return head; })())}${r.negative?.trim() ? ' · 有固定负面' : ''}${r.ref ? ' · 有参考图' : ''}</small></summary><div class="fold-body">${appearancePresetsHTML(r)}${(() => { const appText = String(r.appearance || ''), appOver = appText.length > ROLE_PROMPT_LIMITS.appearance, negText = String(r.negative || ''), negOver = negText.length > ROLE_PROMPT_LIMITS.negative, countOf = (len, max) => len > max ? `${len.toLocaleString()} / ${max.toLocaleString()} 字符 · 超出上限` : `${len.toLocaleString()} 字符`; return `<div class="field"><div class="prompt-field-head"><span>外貌 tag${help('这个角色入画时会自动补上这些 tag，让长相保持一致。写英文 danbooru tag，逗号分隔，只写不会变的特征：1girl 或 1boy、发型发色、瞳色、体型、显眼的特征；衣服、表情、动作让模型按剧情写。已有作品里的角色，把识别 tag 放最前，比如 hatsune miku (vocaloid)。\n\n新角色第一次入画时，模型写的外貌会自动填到这里，可以随时改。')}</span><span class="prompt-field-tools"><output class="field-char-count" data-char-count="appearance"${appOver ? ' data-over="true"' : ''}>${countOf(appText.length, ROLE_PROMPT_LIMITS.appearance)}</output>${!(Array.isArray(r.appearances) && r.appearances.length) ? btn('look-add', icon('add') + '存多套', 'text-button', 'style="font-size:12.5px;padding:4px 6px"') : ''}</span></div>${textArea('appearance', appText, `class="code" rows="3" placeholder="例如 1girl, long silver hair, blue eyes, slender"${appOver ? ' aria-invalid="true"' : ''}`).replace(/aria-label="[^"]*"/, 'aria-label="外貌 tag"')}</div>
           ${toggle('storyAppearance', '外貌随剧情变化', r.storyAppearance === true, '默认关闭。开启后，正文配图会跟随剧情明确写出的发色、发长、发型、瞳色、体态和孕态变化。变化沿用在当前聊天的后续配图，角色页里保存的固定 tag 会保留。衣服和配饰仍在衣柜管理。漏掉变化时，可以重新规划对应的正文配图。固定参考图仍可能影响画出来的样子。')}
-          ${field('固定负面', textArea('negative', r.negative || '', 'class="code" rows="2" maxlength="1000" placeholder="例如 glasses, short hair, freckles"'), '这个角色每次入画都不要出现的 tag，写总被画错的地方。\n\nNovelAI V4 以后这是这个人自己的负面；V3 和 ComfyUI 没有分人的负面，会合进整张图的。多人同框时，性别和人数类的词会自动去掉，不然会把别人也压掉。通用生图不读负面。')}
+          <div class="field"><div class="prompt-field-head"><span>固定负面${help('这个角色每次入画都不要出现的 tag，写总被画错的地方。\n\nNovelAI V4 以后这是这个人自己的负面；V3 和 ComfyUI 没有分人的负面，会合进整张图的。多人同框时，性别和人数类的词会自动去掉，不然会把别人也压掉。通用生图不读负面。')}</span><output class="field-char-count" data-char-count="negative"${negOver ? ' data-over="true"' : ''}>${countOf(negText.length, ROLE_PROMPT_LIMITS.negative)}</output></div>${textArea('negative', negText, `class="code" rows="2" placeholder="例如 glasses, short hair, freckles"${negOver ? ' aria-invalid="true"' : ''}`).replace(/aria-label="[^"]*"/, 'aria-label="固定负面"')}</div>`; })()}
           <div class="actions role-try">${btn('role-try', icon('paint') + '试画一张', 'secondary')}${help('用现在写的外貌和负面、在用的画风画一张半身像，看看对不对，不用先保存。图也会存进相册。要扣 Anlas 或花钱时会先问。')}</div>
           ${tried && tried.id === (r.id || 'new') ? `<div class="role-tried"><img src="${esc(tried.url)}" alt="试画的图"></div>` : ''}
           ${refField(r)}</div></details>
@@ -994,7 +994,17 @@ export function rolesApp(ctx) {
   v.on('input', '[data-field]:not([type=checkbox])', el => {
     if (!current) return;
     current[el.dataset.field] = el.value;
-    if (el.dataset.field === 'appearance' || el.dataset.field === 'negative') syncActiveAppearancePreset(current);
+    if (el.dataset.field === 'appearance' || el.dataset.field === 'negative') {
+      syncActiveAppearancePreset(current);
+      const max = el.dataset.field === 'appearance' ? ROLE_PROMPT_LIMITS.appearance : ROLE_PROMPT_LIMITS.negative;
+      const counter = v.root.querySelector(`[data-char-count="${el.dataset.field}"]`);
+      if (counter) {
+        const len = el.value.length, over = len > max;
+        counter.textContent = over ? `${len.toLocaleString()} / ${max.toLocaleString()} 字符 · 超出上限` : `${len.toLocaleString()} 字符`;
+        if (over) { counter.dataset.over = 'true'; el.setAttribute('aria-invalid', 'true'); }
+        else { delete counter.dataset.over; el.removeAttribute('aria-invalid'); }
+      }
+    }
     if (el.dataset.field === 'customModel') current.customModelSet=customSetOf(api.readState().connections.custom,current.model);
     if (el.dataset.field === 'voice') current.autoVoice = false;
     if (el.dataset.field === 'model') v.root.querySelector('[data-role-speed-label]').textContent = speedLabel(speedFor(current));

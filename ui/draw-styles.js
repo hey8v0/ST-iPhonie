@@ -11,10 +11,10 @@ import {saveFile} from '../download.js';
 // Each 画风 keeps its NovelAI parameters (core/draw.js STYLE_PARAM_KEYS): shown in its row and its editor, and put back
 // when it is picked.
 import {swipeRow, mountSwipeList} from './swipe-list.js';
-import {esc, btn, field, input, textArea} from './common.js';
+import {esc, btn, field, input, textArea, help} from './common.js';
 import {icon} from './icons.js';
 import {layerSort} from './layer-sort.js';
-import {styleTree, styleOfWords, styleSample} from '../core/draw.js';
+import {styleTree, styleOfWords, styleSample, DRAW_PROMPT_LIMITS} from '../core/draw.js';
 import {openImageViewer} from '../image-viewer.js';
 import {pickPicture} from './draw-images.js';
 
@@ -303,10 +303,16 @@ export function styleSheets({ctx, state, styleId, style, render, shownPicture = 
   /** A style (the one in use unless another is given), in a sheet: saved with its button, left as it was when the sheet is closed. */
   function editStyle(which = style()) {
     const s = {...which};
+    const maxChars = DRAW_PROMPT_LIMITS.style;
+    const countCopy = len => len > maxChars ? `${len.toLocaleString()} / ${maxChars.toLocaleString()} 字符 · 超出上限` : `${len.toLocaleString()} 字符`;
+    const promptField = (label, key, value, attrs, info = '') => {
+      const text = String(value || ''), over = text.length > maxChars;
+      return `<div class="field"><div class="prompt-field-head"><span>${esc(label)}${info ? help(info) : ''}</span><output class="field-char-count" data-char-count="${esc(key)}"${over ? ' data-over="true"' : ''}>${countCopy(text.length)}</output></div>${textArea(key, text, `${attrs}${over ? ' aria-invalid="true"' : ''}`).replace(/aria-label="[^"]*"/, 'aria-label="' + esc(label) + '"')}</div>`;
+    };
     const d = ctx.dialog('画风', `<div class="style-edit-cover" data-edit-cover></div>${field('名字', input('name', s.name, 'text', 'maxlength="40"'))}
-      ${field('画师串', textArea('artist', s.artist, 'class="code" rows="3" placeholder="例如 artist:wlop, artist:ciloranko"'), '正文出图和这里单独生图都会带上画风。每个引擎记住自己用的画风；GPT 不读画师串和固定负面。')}
-      ${field('固定正面', textArea('positive', s.positive, 'class="code" rows="3"'))}
-      ${field('固定负面', textArea('negative-fixed', s.negative, 'class="code" rows="3"'))}
+      ${promptField('画师串', 'artist', s.artist, 'class="code" rows="3" placeholder="例如 artist:wlop, artist:ciloranko"', '正文出图和这里单独生图都会带上画风。每个引擎记住自己用的画风；GPT 不读画师串和固定负面。\n\n右上角显示的是精确字符数（单字段本地保存上限 32,768 字符），不代表模型 token 数；NovelAI 实际 token 占用在绘图页提示词下方单独计算。')}
+      ${promptField('固定正面', 'positive', s.positive, 'class="code" rows="3"')}
+      ${promptField('固定负面', 'negative-fixed', s.negative, 'class="code" rows="3"')}
       ${s.params ? field('NovelAI 参数', `<p class="style-param-line">${esc(line(s.params))}</p>`, '这个画风记住的模型、步数、CFG、采样器和噪声调度。选这个画风时自动换上；它在用的时候，在绘图里改这些参数会记到它身上。尺寸和种子是每张图自己的，不跟画风走。') : ''}
       <div class="actions">${btn('save-style', '保存画风', 'primary')}</div>`);
     // Its 效果图 changes at once, whatever becomes of the rest.
@@ -316,7 +322,18 @@ export function styleSheets({ctx, state, styleId, style, render, shownPicture = 
     const before = afterCover;
     afterCover = () => { before(); if (d.live !== false) tile(); };
     d.onClose?.(() => { afterCover = before; });
-    d.body.addEventListener('input', e => { const key = e.target.dataset.field; if (key) s[key === 'negative-fixed' ? 'negative' : key] = e.target.value; });
+    d.body.addEventListener('input', e => {
+      const key = e.target.dataset.field;
+      if (!key) return;
+      s[key === 'negative-fixed' ? 'negative' : key] = e.target.value;
+      const counter = d.body.querySelector(`[data-char-count="${key}"]`);
+      if (counter) {
+        const len = e.target.value.length, over = len > maxChars;
+        counter.textContent = countCopy(len);
+        if (over) { counter.dataset.over = 'true'; e.target.setAttribute('aria-invalid', 'true'); }
+        else { delete counter.dataset.over; e.target.removeAttribute('aria-invalid'); }
+      }
+    });
     d.body.addEventListener('click', e => {
       const art = e.target.closest('[data-style-cover]');
       if (art) { const now = state().styles.find(x => x.id === s.id) || s; if (now.cover && art.querySelector('img')) showCovers(now, art); else coverSheet(now); return; }

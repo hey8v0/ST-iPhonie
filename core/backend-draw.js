@@ -7,7 +7,7 @@ import { DRAW_ENGINES, GPT_MAX_REFS, gptTakesRefs, normalizeGpt, gptBase, resolv
 import { readPictureWorkflow, parseWorkflow, uiToApi, uiNodeTypes, mapWorkflow, promptCandidates, promptWords, describeNodes, setNodeValues, switchNodesOff, findProblems, nodeTypes, modelKindOf } from './comfy-graph.js';
 import { activeLoraWorkflow, normalizeDisabledLoras, inspectLoras, editLoras, pickLoraSource } from './comfy-loras.js';
 import { relayUrl, guardParams, isFree, isV5, normalizeDrawParams, activeReferences, takesReference, MAX_REFERENCES, REFERENCE_ANLAS } from './novelai.js';
-import { PRESET_REV as DRAW_PRESET_REV, drawPromptPlan, planRequest, validateDrawPreset, normalizeDraw, normalizeVibeSettings, normalizeChunks, tidyChunkGroups, normalizeLocks, normalizePositionGrid, normalizeMaskLook, styleParams } from './draw.js';
+import { PRESET_REV as DRAW_PRESET_REV, drawPromptPlan, planRequest, validateDrawPreset, normalizeDraw, normalizeVibeSettings, normalizeChunks, tidyChunkGroups, normalizeLocks, normalizePositionGrid, normalizeMaskLook, styleParams, assertStylePrompts, assertChunksLength, assertDrawPresetLength } from './draw.js';
 import { activeChatPreset } from './chat.js';
 import { VIBE_ANLAS } from './vibes.js';
 import { normalizeGrid } from './nai-grid.js';
@@ -230,7 +230,7 @@ class DrawSettings {
         if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw Error('绘图设置格式无效');
         const next = this.getState(), draw = next.draw;
         if ('queue' in patch) draw.queue = normalizeDraw({ queue: { ...draw.queue, ...clone(patch.queue) } }).queue;
-        if ('chunks' in patch) { draw.chunks = normalizeChunks(clone(patch.chunks)); tidyChunkGroups(draw); }
+        if ('chunks' in patch) { assertChunksLength(patch.chunks); draw.chunks = normalizeChunks(clone(patch.chunks)); tidyChunkGroups(draw); }
         if ('locks' in patch) draw.locks = normalizeLocks(patch.locks);
         if ('grid' in patch) draw.grid = normalizeGrid(clone(patch.grid));
         if ('positionGrid' in patch) draw.positionGrid = normalizePositionGrid(clone(patch.positionGrid));
@@ -303,7 +303,8 @@ class DrawSettings {
     }
     saveStyle(value) {
         if (!value || typeof value !== 'object' || !String(value.name || '').trim()) throw Error('请填写画风名称');
-        const next = this.getState(), style = { id: value.id || crypto.randomUUID(), name: String(value.name).trim(), artist: String(value.artist || ''), positive: String(value.positive || ''), negative: String(value.negative || '') };
+        const next = this.getState(), style = { id: value.id || crypto.randomUUID(), name: String(value.name).trim(), artist: value.artist == null ? '' : value.artist, positive: value.positive == null ? '' : value.positive, negative: value.negative == null ? '' : value.negative };
+        assertStylePrompts(style);
         const index = next.draw.styles.findIndex(s => s.id === style.id), was = next.draw.styles[index];
         // Its parameters: the ones given (a copy keeps the original's), else the ones it had.
         const params = value.params && typeof value.params === 'object' ? value.params : was?.params;
@@ -459,6 +460,7 @@ class DrawSettings {
     }
     saveDrawPreset(value) {
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('绘图预设格式无效');
+        assertDrawPresetLength(value);
         // What is saved is what the user wrote: no entries are added to it as to a preset from an older version.
         const next = this.getState(), preset = normalizeDraw({ presets: [{ ...clone(value), id: value.id || crypto.randomUUID(), rev: DRAW_PRESET_REV }] }).presets[0];
         validateDrawPreset(preset);

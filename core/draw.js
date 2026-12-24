@@ -318,8 +318,55 @@ export function normalizeVibeSettings(value) {
   const use = kind === 'group' && groups.some(g => g.id === id) || kind === 'vibe' && /^[0-9a-f]{64}$/.test(id) ? {kind, id} : {kind: '', id: ''};
   return {enabled: !!v.enabled, use, groups, normalize: v.normalize !== false};
 }
+/**
+ * Local storage safety ceilings (characters, NOT model token budgets).
+ * Model token budgets are tracked separately in core/tokens.js.
+ * Normal user prompts must never be silently truncated; write entry points reject over-limit inputs explicitly.
+ */
+export const DRAW_PROMPT_LIMITS = Object.freeze({
+  style: 32768,
+  chunk: 32768,
+  presetEntry: 65536,
+  roleAppearance: 32768,
+  roleNegative: 32768,
+  picturePrompt: 32768,
+  photoInfo: 65536,
+});
+export const STYLE_FIELD_LABELS = Object.freeze({
+  artist: '画师串',
+  positive: '固定正面',
+  negative: '固定负面',
+});
+export function assertStylePrompts(style, styleName = '') {
+  const prefix = styleName ? `画风「${styleName}」的` : '';
+  for (const key of ['artist', 'positive', 'negative']) {
+    if (style?.[key] === undefined) continue;
+    if (typeof style[key] !== 'string') throw Error(`${prefix}${STYLE_FIELD_LABELS[key]}格式无效`);
+    if (style[key].length > DRAW_PROMPT_LIMITS.style) {
+      throw Error(`${prefix}${STYLE_FIELD_LABELS[key]}超出单字段本地保存上限（当前 ${style[key].length} 字符，上限 ${DRAW_PROMPT_LIMITS.style} 字符），已保留原内容未覆盖`);
+    }
+  }
+}
+export function assertChunksLength(chunks) {
+  if (!Array.isArray(chunks)) return;
+  for (const c of chunks) {
+    if (typeof c?.text === 'string' && c.text.length > DRAW_PROMPT_LIMITS.chunk) {
+      const label = String(c.name || '').trim() ? `提示词片段「${String(c.name).trim()}」` : '提示词片段';
+      throw Error(`${label}超出本地保存上限（当前 ${c.text.length} 字符，上限 ${DRAW_PROMPT_LIMITS.chunk} 字符），已保留原内容未覆盖`);
+    }
+  }
+}
+export function assertDrawPresetLength(preset) {
+  if (!Array.isArray(preset?.entries)) return;
+  for (const e of preset.entries) {
+    if (typeof e?.text === 'string' && e.text.length > DRAW_PROMPT_LIMITS.presetEntry) {
+      const label = String(e.title || '').trim() ? `绘图预设条目「${String(e.title).trim()}」` : '绘图预设条目';
+      throw Error(`${label}超出本地保存上限（当前 ${e.text.length} 字符，上限 ${DRAW_PROMPT_LIMITS.presetEntry} 字符），已保留原内容未覆盖`);
+    }
+  }
+}
 /** 提示词片段 (NovelAI's Prompt Chunks): words kept under a name, written as !macro:名字! or picked after typing @. */
-export const CHUNK_LIMITS = {count: 200, name: 40, text: 8000};
+export const CHUNK_LIMITS = {count: 200, name: 40, text: DRAW_PROMPT_LIMITS.chunk};
 export function normalizeChunks(value) {
   const out = [], names = new Set();
   for (const c of Array.isArray(value) ? value : []) {
@@ -464,7 +511,7 @@ export function normalizeDraw(value) {
   d.positionGrid = normalizePositionGrid(d.positionGrid);
   d.maskLook = normalizeMaskLook(d.maskLook);
   d.params = normalizeDrawParams(d.params);
-  d.styles = (Array.isArray(d.styles) && d.styles.length ? d.styles : base.styles).map(s => ({id: String(s.id || crypto.randomUUID()), name: text(s.name, 60) || '画风', artist: text(s.artist, 4000), positive: text(s.positive, 4000), negative: text(s.negative, 4000),
+  d.styles = (Array.isArray(d.styles) && d.styles.length ? d.styles : base.styles).map(s => ({id: String(s.id || crypto.randomUUID()), name: text(s.name, 60) || '画风', artist: text(s.artist, DRAW_PROMPT_LIMITS.style), positive: text(s.positive, DRAW_PROMPT_LIMITS.style), negative: text(s.negative, DRAW_PROMPT_LIMITS.style),
     ...(s.params && typeof s.params === 'object' ? {params: styleParams({...d.params, ...s.params})} : {}), ...(s.group ? {group: String(s.group)} : {}), ...(COVER_PATH.test(s.cover?.thumb) && COVER_PATH.test(s.cover?.full) ? {cover: {thumb: tavernPicture(String(s.cover.thumb)), full: tavernPicture(String(s.cover.full))}} : {})}));
   tidyStyleGroups(d);
   d.activeStyle = d.styles.some(s => s.id === d.activeStyle) ? d.activeStyle : d.styles[0].id;
@@ -501,7 +548,7 @@ export function normalizeDraw(value) {
       id: String(p.id || crypto.randomUUID()), name: text(p.name, 60) || '出图规则', rev: PRESET_REV,
       count: Math.min(DRAW_COUNT_MAX, Math.max(1, Math.round(Number(p.count)) || 1)),
       injection: {...DEFAULT_PRESET.injection, ...p.injection},
-      entries: entries.map(e => ({id: String(e.id || crypto.randomUUID()), title: text(e.title, 80), enabled: e.enabled !== false, text: text(e.text, 20000), ...entryEngines(e.engines), ...(e.injection ? {injection: {...DEFAULT_PRESET.injection, ...e.injection}} : {})}))
+      entries: entries.map(e => ({id: String(e.id || crypto.randomUUID()), title: text(e.title, 80), enabled: e.enabled !== false, text: text(e.text, DRAW_PROMPT_LIMITS.presetEntry), ...entryEngines(e.engines), ...(e.injection ? {injection: {...DEFAULT_PRESET.injection, ...e.injection}} : {})}))
     };
   });
   d.activePreset = d.presets.some(p => p.id === d.activePreset) ? d.activePreset : d.presets[0].id;
@@ -1012,7 +1059,7 @@ export function parsePictures(message) {
     if (/\bsrc\s*=/i.test(attrs)) return;
     const rawBody = decode ? m.groups.body.replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;/g, "'").replace(/&amp;/gi, '&') : m.groups.body;
     // Never swallow huge non-picture HTML blocks (e.g. accidental unclosed <img> spanning a full reply).
-    if (rawBody.length > 6000) return;
+    if (rawBody.length > DRAW_PROMPT_LIMITS.picturePrompt) return;
     const spec = parseBlock(rawBody);
     if (spec) { tags.push({start: m.index, end: m.index + m[0].length, tagName, prompt: spec.tags, who: spec.cast.map(c => c.name).join(','), spec, body: rawBody.trim()}); return; }
     // If body contains other HTML tags and is not a structured picture block, ignore it.
@@ -1039,7 +1086,7 @@ export function parsePictures(message) {
     if (!tag.prompt && !tag.spec?.cast.length) continue;
     const characters = tag.who.split(/[,，、]/).map(x => x.trim()).filter(Boolean), index = found.length;
     const hash = tag.spec ? hashText(index + '|' + tag.body) : hashText(index + '|' + tag.prompt + '|' + characters.join(','));
-    found.push({index, start: tag.start, end: tag.end, tagName: tag.tagName || 'img', prompt: (tag.prompt || '').slice(0, 4000), characters, hash, spec: tag.spec || null, ...(tag.spec ? {body: tag.body} : {})});
+    found.push({index, start: tag.start, end: tag.end, tagName: tag.tagName || 'img', prompt: (tag.prompt || '').slice(0, DRAW_PROMPT_LIMITS.picturePrompt), characters, hash, spec: tag.spec || null, ...(tag.spec ? {body: tag.body} : {})});
   }
   return found;
 }
@@ -1089,7 +1136,7 @@ export function assistantBlocks(message) {
       continue;
     }
     const [tags, ...names] = (body.trim() || said).split(/[|｜]/);
-    const prompt = tags.split(/\r?\n/).map(l => l.trim()).filter(Boolean).join(', ').slice(0, 4000);
+    const prompt = tags.split(/\r?\n/).map(l => l.trim()).filter(Boolean).join(', ').slice(0, DRAW_PROMPT_LIMITS.picturePrompt);
     // (「用 <img> 开头、</img> 结尾」 is not something to draw.)
     if (prompt.length >= 4 && !/[、，,：:]$/.test(prompt)) found.push({start, end, prompt, characters: (who || names.join(',')).split(/[,，、]/).map(x => x.trim()).filter(Boolean), spec: null, negative: ''});
   }

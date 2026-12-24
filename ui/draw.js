@@ -403,7 +403,7 @@ export function drawApp(ctx) {
     if (ticket !== meterTicket || v.disposed) return;
     const st = style(), join = list => list.map(x => (x || '').trim()).filter(Boolean).join(', ');
     const sent = finalWords({prompt: join([st.artist, st.positive, randomText || prompt]), negative: join([st.negative, negative]), characters: randomChars || characters, params: state().params, chunks: state().chunks});
-    const used = countPicture(count, {prompt: sent.prompt, negative: sent.negative, characters: sent.characters.map(c => ({prompt: c.prompt}))}, budget);
+    const used = countPicture(count, {prompt: sent.prompt, negative: sent.negative, characters: sent.characters.map(c => ({prompt: c.prompt, negative: c.negative}))}, budget);
     const head = countField(count, join([st.artist, st.positive])), tag = tagCost(count);
     for (const box of boxes) {
       const negativeSide = box.dataset.tokenMeter === 'negative', n = negativeSide ? used.negative : used.used, ratio = n / budget.limit, left = budget.limit - n;

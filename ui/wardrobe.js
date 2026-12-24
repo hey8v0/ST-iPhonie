@@ -589,7 +589,7 @@ export function wardrobeApp(ctx) {
       ${field('年龄段',input('age',old?.age || '','text','maxlength="24" placeholder="不限，例如：儿童"'))}</div>
       ${field('风格标签',input('collections',(old?.collections || []).join('、'),'text','placeholder="例如：古风、冬装"'),'同一风格填同一个名字。多个标签用顿号隔开，例如「古风、冬装」。')}
       ${field('描述', textArea('description', old?.description || '', `rows="4" maxlength="${WARDROBE_LIMITS.description}" placeholder="颜色、款式、材质、图案……"`))}
-      ${field('绘图 tag（选填）', textArea('naiTags', old?.naiTags || '', 'rows="2" maxlength="3000" placeholder="例如：black jacket, grey shirt, boots"'), '填英文标签。穿上后正文出图会自动带入当前穿着的服装 tag；留空则按正文提示词出图。')}
+      ${field('绘图 tag（选填）', textArea('naiTags', old?.naiTags || '', 'rows="2" placeholder="例如：black jacket, grey shirt, boots"'), '填英文标签。穿上后正文出图会自动带入当前穿着的服装 tag；留空则按正文提示词出图。')}
       <div class="actions">${canRecognize ? btn('item-recognize', old?.description ? '重新识别' : '识别衣物', 'secondary', initialPhotos.length ? '' : 'hidden') : ''}${btn('item-save', '保存', 'primary')}</div>
       ${old ? `<div class="actions wardrobe-edit-more">${btn('item-draw', old.photoId ? '重画' : '画出来', 'secondary')}${btn('item-delete', icon('trash') + '拿出衣柜', 'text-button danger-text')}</div>` : ''}</div>`, {over:sharedCatalog});
     d.body.querySelector('[data-field=shared]').onchange=e=>{d.body.querySelector('[data-sharing]').hidden=!e.target.checked;};
@@ -856,7 +856,7 @@ export function wardrobeApp(ctx) {
       const d = ctx.dialog('编辑搭配', `<div class="wardrobe-edit"><div class="wardrobe-edit-gallery" data-photo-gallery></div>
         ${field('名字', input('name', s.name, 'text', `maxlength="${WARDROBE_LIMITS.name}"`))}
         ${field('描述', textArea('description', s.description, `rows="3" maxlength="${WARDROBE_LIMITS.wear}"`))}
-        ${field('绘图 tag（选填）', textArea('tags', s.tags || '', 'rows="2" maxlength="6000" placeholder="例如：red sleeveless dress, back bow, white socks"'), '填英文标签。穿上这套后，正文出图会自动带入这里的服装 tag；留空则按单品或正文提示词出图。')}
+        ${field('绘图 tag（选填）', textArea('tags', s.tags || '', 'rows="2" placeholder="例如：red sleeveless dress, back bow, white socks"'), '填英文标签。穿上这套后，正文出图会自动带入这里的服装 tag；留空则按单品或正文提示词出图。')}
         <div class="actions">${btn('rename-save', '保存', 'primary')}</div></div>`);
       const gallery = mountPhotoGallery(d, {
         initial: wardrobePhotos(s).map(pid => ({photoId: pid})),

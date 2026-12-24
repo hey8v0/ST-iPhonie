@@ -1,6 +1,29 @@
 const engines=['fish','mini','eleven','mimo','doubao','custom'];
 const MAX_APPEARANCE_PRESETS = 20;
+export const ROLE_PROMPT_LIMITS = Object.freeze({appearance: 32768, negative: 32768});
 const makePresetId = () => 'ap-' + Math.random().toString(36).slice(2, 10);
+
+export function assertRoutePrompts(route) {
+  if (!route || typeof route !== 'object') return;
+  if (typeof route.appearance === 'string' && route.appearance.length > ROLE_PROMPT_LIMITS.appearance) {
+    throw Error(`角色外貌 tag 超出本地保存上限（当前 ${route.appearance.length} 字符，上限 ${ROLE_PROMPT_LIMITS.appearance} 字符），已保留原内容未覆盖`);
+  }
+  if (typeof route.negative === 'string' && route.negative.length > ROLE_PROMPT_LIMITS.negative) {
+    throw Error(`角色固定负面超出本地保存上限（当前 ${route.negative.length} 字符，上限 ${ROLE_PROMPT_LIMITS.negative} 字符），已保留原内容未覆盖`);
+  }
+  if (Array.isArray(route.appearances)) {
+    for (const preset of route.appearances) {
+      if (!preset || typeof preset !== 'object') continue;
+      const label = String(preset.name || '').trim() ? `外貌方案「${String(preset.name).trim()}」` : '外貌方案';
+      if (typeof preset.appearance === 'string' && preset.appearance.length > ROLE_PROMPT_LIMITS.appearance) {
+        throw Error(`${label}的外貌 tag 超出本地保存上限（当前 ${preset.appearance.length} 字符，上限 ${ROLE_PROMPT_LIMITS.appearance} 字符），已保留原内容未覆盖`);
+      }
+      if (typeof preset.negative === 'string' && preset.negative.length > ROLE_PROMPT_LIMITS.negative) {
+        throw Error(`${label}的固定负面超出本地保存上限（当前 ${preset.negative.length} 字符，上限 ${ROLE_PROMPT_LIMITS.negative} 字符），已保留原内容未覆盖`);
+      }
+    }
+  }
+}
 
 /** Sanitizes a role's saved appearance presets list (up to 20 entries). */
 export function cleanAppearancePresets(value) {
@@ -13,8 +36,8 @@ export function cleanAppearancePresets(value) {
     if (seen.has(id)) continue;
     seen.add(id);
     const name = String(raw.name || '').trim().slice(0, 40) || `外貌 ${out.length + 1}`;
-    const appearance = String(raw.appearance ?? '').slice(0, 2000);
-    const negative = String(raw.negative ?? '').slice(0, 1000);
+    const appearance = String(raw.appearance ?? '').slice(0, ROLE_PROMPT_LIMITS.appearance);
+    const negative = String(raw.negative ?? '').slice(0, ROLE_PROMPT_LIMITS.negative);
     out.push({id, name, appearance, ...(negative.trim() ? {negative} : {})});
     if (out.length >= MAX_APPEARANCE_PRESETS) break;
   }
@@ -26,8 +49,8 @@ export function syncActiveAppearancePreset(route) {
   if (!route || !Array.isArray(route.appearances) || !route.activeAppearance) return route;
   const active = route.appearances.find(p => p.id === route.activeAppearance);
   if (!active) return route;
-  active.appearance = String(route.appearance ?? '').slice(0, 2000);
-  const neg = String(route.negative ?? '').slice(0, 1000);
+  active.appearance = String(route.appearance ?? '');
+  const neg = String(route.negative ?? '');
   if (neg.trim()) active.negative = neg;
   else delete active.negative;
   return route;
@@ -58,6 +81,7 @@ export function selectAppearancePreset(route, presetId) {
  */
 export function addAppearancePreset(route, {name = '', appearance, negative, copyCurrent = false} = {}) {
   if (!route) return null;
+  assertRoutePrompts({appearance: appearance !== undefined ? String(appearance) : route.appearance, negative: negative !== undefined ? String(negative) : route.negative});
   route.appearances = cleanAppearancePresets(route.appearances);
   if (route.appearances.length >= MAX_APPEARANCE_PRESETS) throw Error(`最多保存 ${MAX_APPEARANCE_PRESETS} 套外貌方案`);
   syncActiveAppearancePreset(route);
@@ -65,8 +89,8 @@ export function addAppearancePreset(route, {name = '', appearance, negative, cop
     route.appearances.push({
       id: makePresetId(),
       name: '默认外貌',
-      appearance: String(route.appearance || '').slice(0, 2000),
-      ...(String(route.negative || '').trim() ? {negative: String(route.negative).slice(0, 1000)} : {}),
+      appearance: String(route.appearance || '').slice(0, ROLE_PROMPT_LIMITS.appearance),
+      ...(String(route.negative || '').trim() ? {negative: String(route.negative).slice(0, ROLE_PROMPT_LIMITS.negative)} : {}),
     });
   }
   const taken = new Set(route.appearances.map(p => p.name));
@@ -77,8 +101,8 @@ export function addAppearancePreset(route, {name = '', appearance, negative, cop
       if (!taken.has(cand)) { finalName = cand; break; }
     }
   }
-  const nextAppearance = appearance !== undefined ? String(appearance).slice(0, 2000) : (copyCurrent ? String(route.appearance || '').slice(0, 2000) : '');
-  const nextNegative = negative !== undefined ? String(negative).slice(0, 1000) : (copyCurrent ? String(route.negative || '').slice(0, 1000) : '');
+  const nextAppearance = appearance !== undefined ? String(appearance).slice(0, ROLE_PROMPT_LIMITS.appearance) : (copyCurrent ? String(route.appearance || '').slice(0, ROLE_PROMPT_LIMITS.appearance) : '');
+  const nextNegative = negative !== undefined ? String(negative).slice(0, ROLE_PROMPT_LIMITS.negative) : (copyCurrent ? String(route.negative || '').slice(0, ROLE_PROMPT_LIMITS.negative) : '');
   const created = {
     id: makePresetId(),
     name: finalName,

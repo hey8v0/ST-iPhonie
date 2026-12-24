@@ -8,7 +8,7 @@ import {isPlaceholderRole} from './protocol.js';
 
 export const SHARED_OWNER = 'shared';
 export const WARDROBE_CATEGORIES = Object.freeze(['上衣', '下装', '外套', '连衣裙', '鞋', '配饰', '整套']);
-export const WARDROBE_LIMITS = Object.freeze({items: 600, sets: 200, name: 40, description: 1000, summary: 180, wear: 600, wish: 300, pool: 60, pieces: 12});
+export const WARDROBE_LIMITS = Object.freeze({items: 600, sets: 200, name: 40, description: 1000, summary: 180, wear: 600, wish: 300, pool: 60, pieces: 12, tags: 32768});
 export const WARDROBE_DRAW_MAX = 8;
 export const WARDROBE_PHOTO_MAX = 4;
 export const sameWardrobeDrawing = (a, b) => a.name === b.name && a.category === b.category && a.description === b.description;
@@ -36,7 +36,7 @@ export const clothing = values => (Array.isArray(values) ? values : []).slice(0,
   const description = clip(piece?.description, WARDROBE_LIMITS.description);
   if (!description) return [];
   return [{name: clip(piece.name, WARDROBE_LIMITS.name) || description.slice(0, 12), category: categoryName(piece.category), description,
-    ...(validClothingTags(piece.tags) ? {tags: clip(piece.tags, 3000)} : {}), ...(itemId.test(piece.itemId) ? {itemId: piece.itemId} : {})}];
+    ...(validClothingTags(piece.tags) ? {tags: clip(piece.tags, WARDROBE_LIMITS.tags)} : {}), ...(itemId.test(piece.itemId) ? {itemId: piece.itemId} : {})}];
 });
 const time = (value, fallback) => Number.isFinite(value) && value > 0 ? value : fallback;
 const owner = value => /^(?:me|role:.{1,40})$/.test(String(value || '')) ? String(value) : '';
@@ -62,10 +62,13 @@ export function cleanItem(doc, now = Date.now()) {
   if (!who) throw Error('这件衣服不知道是谁的');
   const description = clip(doc?.description, WARDROBE_LIMITS.description), photos = wardrobePhotos(doc), photoId = photos[0] || '';
   if (!photoId && !description) throw Error('写一下这件衣服是什么样的');
+  if (typeof doc?.naiTags === 'string' && doc.naiTags.length > WARDROBE_LIMITS.tags) {
+    throw Error(`衣物绘图 tag 超出本地保存上限（当前 ${doc.naiTags.length} 字符，上限 ${WARDROBE_LIMITS.tags} 字符），已保留原内容未覆盖`);
+  }
   const id = /^wardrobe:item:[\w-]{4,80}$/.test(doc?.id) ? doc.id : 'wardrobe:item:' + (globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2));
   return {id, kind: 'wardrobe-item', owner: who, name: clip(doc?.name, WARDROBE_LIMITS.name) || (description ? description.slice(0, 12) : '衣物'),
     category: categoryName(doc?.category), description, ...(photoId ? {photoId} : {}), ...(photos.length > 1 ? {photoIds: photos} : {}),
-    ...(validClothingTags(doc?.naiTags) ? {naiTags: clip(doc.naiTags, 3000)} : {}),
+    ...(validClothingTags(doc?.naiTags) ? {naiTags: clip(doc.naiTags, WARDROBE_LIMITS.tags)} : {}),
     ...(doc.shared || who === SHARED_OWNER ? {shared:true} : {}),
     collections: [...new Set((Array.isArray(doc.collections)?doc.collections:[]).map(x=>clip(x,32)).filter(Boolean))].slice(0,12),
     cut:['男装','女装','中性'].includes(doc.cut)?doc.cut:'', age:clip(doc.age,24),
@@ -76,10 +79,13 @@ export function cleanSet(doc, now = Date.now()) {
   const who = owner(doc?.owner), description = clip(doc?.description, WARDROBE_LIMITS.wear);
   if (!who) throw Error('这套衣服不知道是谁的');
   if (!description) throw Error('这套衣服还没有描述');
+  if (typeof doc?.tags === 'string' && doc.tags.length > WARDROBE_LIMITS.tags) {
+    throw Error(`搭配绘图 tag 超出本地保存上限（当前 ${doc.tags.length} 字符，上限 ${WARDROBE_LIMITS.tags} 字符），已保留原内容未覆盖`);
+  }
   const id = /^wardrobe:set:[\w-]{4,80}$/.test(doc?.id) ? doc.id : 'wardrobe:set:' + (globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2));
   const items = [...new Set((Array.isArray(doc?.items) ? doc.items : []).filter(x => /^wardrobe:item:/.test(x)))].slice(0, 30);
   const photos = wardrobePhotos(doc), photoId = photos[0] || '';
-  return {id, kind: 'wardrobe-set', owner: who, name: clip(doc?.name, WARDROBE_LIMITS.name) || '一套搭配', description, items, ...(Number.isFinite(doc.recordedAt) && doc.recordedAt > 0 ? {recordedAt:doc.recordedAt} : {}), ...(validClothingTags(doc?.tags) ? {tags: clip(doc.tags, 6000)} : {}), ...(photoId ? {photoId} : {}), ...(photos.length > 1 ? {photoIds: photos} : {}), at: time(doc?.at, now), updatedAt: time(doc?.updatedAt, now), ...space(doc)};
+  return {id, kind: 'wardrobe-set', owner: who, name: clip(doc?.name, WARDROBE_LIMITS.name) || '一套搭配', description, items, ...(Number.isFinite(doc.recordedAt) && doc.recordedAt > 0 ? {recordedAt:doc.recordedAt} : {}), ...(validClothingTags(doc?.tags) ? {tags: clip(doc.tags, WARDROBE_LIMITS.tags)} : {}), ...(photoId ? {photoId} : {}), ...(photos.length > 1 ? {photoIds: photos} : {}), at: time(doc?.at, now), updatedAt: time(doc?.updatedAt, now), ...space(doc)};
 }
 /**
  * What someone wears now: put on from the phone (pending until the next story reply has it) or changed by the story. One
@@ -93,7 +99,7 @@ export function cleanWear(doc, now = Date.now()) {
     pending: doc?.pending === true, at: time(doc?.at, now), updatedAt: time(doc?.updatedAt, now),
     ...(wardrobeRefs(doc.items).length ? {items: wardrobeRefs(doc.items)} : {}),
     ...(setId.test(doc.setId) ? {setId: doc.setId} : {}),
-    ...(validClothingTags(doc?.tags) ? {tags: clip(doc.tags, 6000)} : {}),
+    ...(validClothingTags(doc?.tags) ? {tags: clip(doc.tags, WARDROBE_LIMITS.tags)} : {}),
     ...(clothing(doc.pieces).length ? {pieces: clothing(doc.pieces)} : {}),
     ...(clip(doc.layering, 240) ? {layering: clip(doc.layering, 240)} : {}), ...space(doc)};
 }

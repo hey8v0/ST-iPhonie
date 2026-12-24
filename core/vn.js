@@ -22,7 +22,24 @@ export const VN_FONTS = Object.freeze({s: '小', m: '中', l: '大'});
 export const VN_BOXES = Object.freeze({night: '夜幕', day: '晴空', sakura: '樱色', ink: '墨染', tavern: '跟随酒馆', phone: '跟随小手机'});
 /** 对白版式: classic bottom frame, comic speech bubble (upper half, follows speaker), or vertical manga strip. */
 export const VN_LAYOUTS = Object.freeze({classic: '经典底框', comic: '漫画气泡', vertical: '竖排对白'});
-const LIMIT = {cast: 200, rule: 1000, url: 1000, name: 60, actions: 24, words: 20, label: 12, tags: 300, alts: 8, outfits: 6, appearance: 1500};
+const LIMIT = {cast: 200, rule: 16384, url: 1000, name: 60, actions: 24, words: 20, label: 12, tags: 300, alts: 8, outfits: 6, appearance: 32768};
+export const VN_PROMPT_LIMITS = Object.freeze({rule: LIMIT.rule, appearance: LIMIT.appearance});
+export function assertVnPrompts(patch) {
+  if (!patch || typeof patch !== 'object') return;
+  if (typeof patch.rule === 'string' && patch.rule.length > LIMIT.rule) {
+    throw Error(`立绘规则超出本地保存上限（当前 ${patch.rule.length} 字符，上限 ${LIMIT.rule} 字符），已保留原内容未覆盖`);
+  }
+  if (patch.cast && typeof patch.cast === 'object') {
+    for (const [name, entry] of Object.entries(patch.cast)) {
+      for (const outfit of Array.isArray(entry?.outfits) ? entry.outfits : []) {
+        if (typeof outfit?.appearance === 'string' && outfit.appearance.length > LIMIT.appearance) {
+          const label = String(outfit.label || '').trim() ? `「${name} · ${String(outfit.label).trim()}」` : `「${name}」`;
+          throw Error(`立绘形象${label}的外貌 tag 超出本地保存上限（当前 ${outfit.appearance.length} 字符，上限 ${LIMIT.appearance} 字符），已保留原内容未覆盖`);
+        }
+      }
+    }
+  }
+}
 
 /**
  * 表情: one 立绘 each, picked by a line's 情绪 (a word or a director's note, English or Chinese). tags: what is added

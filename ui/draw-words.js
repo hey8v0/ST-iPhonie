@@ -3,7 +3,7 @@ import {esc, btn, field, input, textArea, help} from './common.js';
 import {icon} from './icons.js';
 import {swipeRow, mountSwipeList} from './swipe-list.js';
 import {layerSort} from './layer-sort.js';
-import {chunkTree} from '../core/draw.js';
+import {chunkTree, CHUNK_LIMITS} from '../core/draw.js';
 
 const TYPED_IN = new Set(['prompt', 'negative', 'char', 'char-neg']);
 const countText = n => n >= 10000 ? (n / 10000).toFixed(n >= 100000 ? 0 : 1) + '万' : String(n);
@@ -160,13 +160,24 @@ export function chunkSheet({ctx, api, onPick}) {
     drawEditor();
   }
   function back() { editing = null; editPage.hidden = true; listPage.hidden = false; paint(); }
+  const countCopy = len => len > CHUNK_LIMITS.text ? `${len.toLocaleString()} / ${CHUNK_LIMITS.text.toLocaleString()} 字符 · 超出上限` : `${len.toLocaleString()} 字符`;
   function drawEditor() {
+    const body = String(editing.text || ''), over = body.length > CHUNK_LIMITS.text;
     editPage.innerHTML = `<div class="group pad">${field('名字', input('chunk-name', editing.name, 'text', 'maxlength="40" autocomplete="off"'))}
-      ${field('内容', textArea('chunk-text', editing.text, 'rows="5" spellcheck="false" maxlength="8000" placeholder="一串 tag，或者随机语法 ||from above|from side||"'))}
+      <div class="field"><div class="prompt-field-head"><span>内容</span><output class="field-char-count" data-char-count="chunk-text"${over ? ' data-over="true"' : ''}>${countCopy(body.length)}</output></div>${textArea('chunk-text', body, `rows="5" spellcheck="false" placeholder="一串 tag，或者随机语法 ||from above|from side||"${over ? ' aria-invalid="true"' : ''}`).replace(/aria-label="[^"]*"/, 'aria-label="内容"')}</div>
       <div class="field"><span>颜色</span><div class="chunk-colors"><button type="button" data-chunk-color="" aria-pressed="${!editing.color}" aria-label="不要颜色"></button>${CHUNK_COLORS.map(color => `<button type="button" data-chunk-color="${color}" style="background:${color}" aria-pressed="${editing.color === color}" aria-label="颜色 ${color}"></button>`).join('')}</div></div>
       <div class="actions">${btn('chunk-save', '保存', 'primary')}${btn('chunk-back', '返回', 'secondary')}${editing.id ? btn('chunk-delete', icon('trash') + '删除', 'danger') : ''}</div></div>`;
   }
   const remember = () => { editing.name = editPage.querySelector('[data-field=chunk-name]').value; editing.text = editPage.querySelector('[data-field=chunk-text]').value; };
+  editPage.addEventListener('input', e => {
+    if (e.target.dataset.field !== 'chunk-text') return;
+    const counter = editPage.querySelector('[data-char-count="chunk-text"]');
+    if (!counter) return;
+    const len = e.target.value.length, over = len > CHUNK_LIMITS.text;
+    counter.textContent = countCopy(len);
+    if (over) { counter.dataset.over = 'true'; e.target.setAttribute('aria-invalid', 'true'); }
+    else { delete counter.dataset.over; e.target.removeAttribute('aria-invalid'); }
+  });
   paint();
   const swipe = mountSwipeList(list, {ctx,
     hint: '点一下放进提示词，按住可以拖动排序；左滑：改、删除；右滑：多选、建分类；点分类：展开或收起',

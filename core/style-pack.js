@@ -1,4 +1,4 @@
-import {styleParams} from './draw.js';
+import {styleParams, DRAW_PROMPT_LIMITS, STYLE_FIELD_LABELS} from './draw.js';
 
 // A portable pack contains prompt text and drawing parameters. Covers and local IDs belong to the source library.
 export function stylePack(name, styles, grouped = false) {
@@ -7,7 +7,10 @@ export function stylePack(name, styles, grouped = false) {
     if (!style || typeof style.name !== 'string' || !style.name.trim()) throw Error('画风缺少名称');
     const row = {name: style.name.trim().slice(0, 60)};
     for (const key of ['artist', 'positive', 'negative']) {
-      if (typeof style[key] !== 'string' || style[key].length > 4000) throw Error('画风提示词格式无效');
+      if (typeof style[key] !== 'string') throw Error('画风提示词格式无效');
+      if (style[key].length > DRAW_PROMPT_LIMITS.style) {
+        throw Error(`画风「${row.name}」的${STYLE_FIELD_LABELS[key]}超出单字段本地保存上限（当前 ${style[key].length} 字符，上限 ${DRAW_PROMPT_LIMITS.style} 字符）`);
+      }
       row[key] = style[key];
     }
     if (style.params != null) {

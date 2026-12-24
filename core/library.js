@@ -79,7 +79,7 @@ function blobValue(blob,max,label,kind,name='') {
  return blob;
 }
 /** How a drawn picture was made, [[label, value]], as kept with a photo. */
-const infoRows=list=>(Array.isArray(list)?list:[]).filter(r=>Array.isArray(r)&&r[1]!==undefined&&r[1]!==null&&String(r[1]).trim()).slice(0,20).map(([k,v])=>[String(k).slice(0,20),String(v).slice(0,4000)]);
+const infoRows=list=>(Array.isArray(list)?list:[]).filter(r=>Array.isArray(r)&&r[1]!==undefined&&r[1]!==null&&String(r[1]).trim()).slice(0,20).map(([k,v])=>[String(k).slice(0,20),String(v).slice(0,65536)]);
 /** 压缩旧图's mark on a photo: {at, size} (when, and how big the original was), or null. */
 const packedMark=p=>p&&Number.isFinite(p.at)&&p.at>0?{at:p.at,size:Number.isFinite(p.size)&&p.size>=0?p.size:0}:null;
 const PICTURE_EXT={'image/webp':'.webp','image/jpeg':'.jpg','image/png':'.png'};
