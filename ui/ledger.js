@@ -4,7 +4,7 @@ import {createView, esc, btn, heading, help, groupTitle, empty} from './common.j
 import {icon} from './icons.js';
 import {TEXT_USES, dayOf, totalOf, headline} from '../core/ledger.js';
 
-const VOICES = {fish: 'Fish Audio', mini: 'MiniMax', eleven: 'ElevenLabs', mimo: '小米 MiMo', doubao: '豆包语音', custom: '自己的接口'};
+const VOICES = {fish: 'Fish Audio', mini: 'MiniMax', eleven: 'ElevenLabs', mimo: '小米 MiMo', doubao: '豆包语音', breeze: 'Breeze Blue', custom: '自己的接口'};
 const PICTURES = {nai: 'NovelAI', gpt: '通用生图', comfy: 'ComfyUI'};
 const METRICS = [['text', '文字模型', '次'], ['voice', '配音', '字'], ['image', '出图', '张'], ['anlas', 'Anlas', '']];
 /** Big numbers the way they are said: 3.2 万. */

@@ -3,7 +3,7 @@ import {plainImage} from '../download.js';
 import {allocateBuiltinAvatar, builtinAvatarUrl} from '../core/builtin-avatars.js';
 
 export const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-export const engines = {fish: 'Fish Audio', mini: 'MiniMax', eleven: 'ElevenLabs', mimo: '小米 MiMo', doubao: '豆包语音', custom: '自己的接口'};
+export const engines = {fish: 'Fish Audio', mini: 'MiniMax', eleven: 'ElevenLabs', mimo: '小米 MiMo', doubao: '豆包语音', breeze: 'Breeze Blue', custom: '自己的接口'};
 import {LANGUAGES, customLanguages} from '../core/languages.js';
 export const languages = LANGUAGES;
 /** Languages typed in by the user anywhere in the settings (default language and every role), for the chip list. */

@@ -1,5 +1,6 @@
 import { embedLimitFields, embedFormatChoices, embedProtocolChoices } from './embed-settings.js';
 import {SONG_KEYS, SING_NAMES, LYRIA_MODELS, REPLICATE_MODELS} from '../core/song-engines.js';
+import {BREEZE_API, BREEZE_PROXY_URL, BREEZE_KEYS_PAGE, BREEZE_USAGE_PAGE, BREEZE_PRICING_PAGE, BREEZE_OFFICIAL_LABEL, breezeOfficial} from '../core/breeze.js';
 import {createView, esc, engines, btn, field, input, select, textArea, toggle, heading, help, groupTitle, plate, menu} from './common.js';
 
 const TIERS = {0: '未订阅', 1: 'Tablet', 2: 'Scroll', 3: 'Opus'};
@@ -83,7 +84,7 @@ export function enginesApp(ctx) {
   }
   const IMAGE = ['nai', 'gpt', 'comfy'];
   // Voice balances shown on the ElevenLabs and Fish cards: engine -> {value, error, loading}.
-  const balances = new Map(), PRICED = ['eleven', 'fish'];
+  const balances = new Map(), PRICED = ['eleven', 'fish', 'breeze'];
   const number = n => Number(n).toLocaleString('zh-CN');
   let fishCredits = {}, fishCreditLoad = 0, fishCreditRefreshQueued = false;
   const fishCreditText = () => fishCredits.loading ? '读取中…' : fishCredits.error ? '读取失败' : fishCredits.value?.remaining != null ? number(fishCredits.value.remaining) : fishCredits.value ? '未返回数值' : '—';
@@ -118,7 +119,7 @@ export function enginesApp(ctx) {
   const balanceText = id => {
     const b = balances.get(id)?.value;
     if (!b) return '—';
-    return b.kind === 'characters' ? number(b.left) : '$' + b.credit.toFixed(2);
+    return b.kind === 'characters' ? number(b.left) : id === 'breeze' ? number(Math.round(b.credit)) + ' 点' : '$' + b.credit.toFixed(2);
   };
   async function loadBalance(id, refresh = false) {
     if (id === 'fish' && fishChannelNow() === 'subscription') return loadFishCredits(refresh);
@@ -767,10 +768,13 @@ export function enginesApp(ctx) {
         <div class="setting-row"><span>剩余额度</span><strong>${number(b.left)}</strong></div>
         <div class="setting-row"><span>下次重置</span><small>${b.resetAt ? billingDate(b.resetAt) || '—' : '—'}</small></div>`;
     } else if (b?.kind === 'credit') {
-      rows = `<div class="setting-row"><span>API 余额</span><strong>$${b.credit.toFixed(2)}</strong></div>
+      rows = engine === 'breeze'
+        ? `<div class="setting-row"><span>剩余点数</span><strong>${number(Math.round(b.credit))}</strong></div>
+        <div class="setting-row"><span>待结算</span><small>${b.pending ? '有，刚才的用量还没扣' : '没有'}</small></div>`
+        : `<div class="setting-row"><span>API 余额</span><strong>$${b.credit.toFixed(2)}</strong></div>
         <div class="setting-row"><span>免费额度</span><small>${b.free ? '还有' : '没有或已用完'}</small></div>`;
     } else rows = `<div class="setting-row"><span>额度</span><small>${state || '—'}</small></div>`;
-    return '<section data-voice-balance-group>' + groupTitle('额度', help(engine === 'eleven' ? '每生成一句新语音后自动重新读取。ElevenLabs 按字符扣积分，v3/v4 等模型的倍率以官网为准。' : '每生成一句新语音后自动重新读取。金额是 Fish Audio 后台的 API 余额。') + btn('refresh-balance', icon('refresh') + '刷新', 'chip-button', saved ? '' : 'disabled'))
+    return '<section data-voice-balance-group>' + groupTitle('额度', help(engine === 'eleven' ? '每生成一句新语音后自动重新读取。ElevenLabs 按字符扣积分，v3/v4 等模型的倍率以官网为准。' : engine === 'breeze' ? '每生成一句新语音后自动重新读取。点数在 Breeze Blue 的 Studio 和开发者 API 之间共用，以官网用量页为准：10 个计费单位是 1 点，中日韩文字每个算 2 个单位，其他字符算 1 个。' : '每生成一句新语音后自动重新读取。金额是 Fish Audio 后台的 API 余额。') + btn('refresh-balance', icon('refresh') + '刷新', 'chip-button', saved ? '' : 'disabled'))
       + `<div class="group${b?.kind === 'characters' ? ' pad' : ''}">${rows}</div>${entry.error ? `<p class="error-copy hint">${esc(entry.error)}</p>` : ''}` + '</section>';
   }
 
@@ -792,8 +796,31 @@ export function enginesApp(ctx) {
         : (hasKey ? '配音、试听都走 API 密钥（或中转），按 API 余额计费；订阅账户保持连接，不用解绑。' : '选的是 API，但还没有填写 API Key：请先填写，或改成订阅积分。');
     return field('计费通道', select('fish-channel', channel, [['subscription', '网页订阅积分'], ['api', 'API（含中转）']]), note);
   }
+  /** Breeze Blue's own pages, as links on its card: the platform, where keys are made, where credits are counted. */
+  function breezeLinks() {
+    return `<div class="breeze-links"><span class="breeze-site">官方平台 <a href="https://breezeblue.ai/zh/app/home" target="_blank" rel="noopener noreferrer">breezeblue.ai</a></span><a href="${esc(BREEZE_KEYS_PAGE)}" target="_blank" rel="noopener noreferrer">创建 API 密钥</a><a href="${esc(BREEZE_USAGE_PAGE)}" target="_blank" rel="noopener noreferrer">用量与点数</a><a href="${esc(BREEZE_PRICING_PAGE)}" target="_blank" rel="noopener noreferrer">价格</a></div>`;
+  }
+  /** Breeze Blue's 接口地址, folded as ElevenLabs' is: the official service (built in, through the tavern) unless a relay is written. */
+  function breezeRelayRow() {
+    const url = String(draft().params.url || ''), own = !breezeOfficial(draft());
+    const shown = own ? url.replace(/^https?:\/\//, '') : BREEZE_OFFICIAL_LABEL;
+    return `<details data-group="breeze-relay"><summary>接口地址<small class="fold-note">${esc(shown)}</small></summary><div class="fold-body">${field('中转地址（可不填）', input('breeze-relay', own ? url : '', 'url', 'placeholder="留空使用内置的官方接口" autocomplete="off" spellcheck="false"'), '官方接口已经内置在插件里，平时不用填。Breeze Blue 的服务器不让网页直接访问，插件默认让酒馆代为转发：TauriTavern 直接可用，普通酒馆要开着 enableCorsProxy（config.yaml 里改，云酒馆找服务商）。\n\n酒馆开不了转发时，才需要自己搭一个中转，把它的完整地址填在这里，做法见使用说明的「Breeze Blue」。')}
+    <p class="hint">内置的官方接口：<span class="mono">${esc(BREEZE_API)}</span>（经酒馆转发 <span class="mono">${esc(BREEZE_PROXY_URL)}</span>）</p></div></details>`;
+  }
+  /** A Breeze relay written in the box is saved as it is left; an empty box is the built-in official address again. */
+  function saveBreezeRelay(value) {
+    const url = String(value || '').trim();
+    if (!url) { api.saveConnection('breeze', {params: {url: ''}}); draft().params.url = ''; render(); ctx.notify('已改回内置的 Breeze Blue 官方接口'); return; }
+    try { api.saveConnection('breeze', {params: {url}}); }
+    catch (error) { ctx.notify('✗ ' + error.message, {error: true}); const box = v.root.querySelector('[data-field=breeze-relay]'); if (box) box.value = draft().params.url && !breezeOfficial(draft()) ? draft().params.url : ''; return; }
+    draft().params.url = api.getState().connections.breeze.params.url;
+    render();
+    ctx.notify('Breeze Blue 中转地址已保存');
+  }
   function renderDetail() {
+    // Breeze's address has a fold of its own (as ElevenLabs' does), so its card does not draw it again as a field.
     const schema = api.engineSchema(engine, draft());
+    if (engine === 'breeze') schema.groups = schema.groups.map(g => g.id === 'connection' ? {...g, fields: []} : g).filter(g => g.fields.length);
     drafts.set(engine, schema.connection);
     const c = draft(), saved = api.keyStatus(engine), fish = engine === 'fish' ? api.getState().connections.fish : null;
     const fishSubscription = !!fish && fishChannelNow() === 'subscription';
@@ -808,6 +835,7 @@ export function enginesApp(ctx) {
           ${fish ? fishChannelRow() : ''}
           ${fishSubscription ? fishAccount(api.fishSubscriptionStatus?.(), fishCredits) : ''}
           ${engine === 'custom' ? customSetRow() + customAddressRow() : ''}
+          ${engine === 'breeze' ? breezeLinks() : ''}
           ${fishSubscription ? '' : keyRows(engine)}
           ${fishSubscription ? '' : engine === 'custom' ? customKeyField(saved) : field(saved ? '再加一个密钥' : 'API Key', textArea('key', '', `rows="1" class="code key-paste" autocomplete="off" spellcheck="false" placeholder="${saved ? '粘贴新的密钥' : '粘贴密钥，多个就每行一个'}"`), '粘贴完点一下别处就保存了。可以保存多个账号的密钥，新加的排在后面，不用的可以单独删掉。先用排在前面的；某个密钥被拒（401、403）、额度用完（402）或请求太频繁（429）时，自动换下一个重试，这次打开页面里不再用它。想手动换，点那个密钥的「用这个」：马上改用它，并把它排到第一个，以后打开也先用它。\n\n密钥只保存在当前浏览器和酒馆地址，按账户分别保存。')}
           ${engine==='custom' && c.params.url ? (customSlots(c.params).has('model') ? modelPicker('custom-models','默认模型',c.params.cloudModel || '选择模型') : '') + btn('custom-voices','浏览音色','secondary small') : ''}
@@ -816,6 +844,7 @@ export function enginesApp(ctx) {
         </div>`
       + (fish && !fishSubscription ? `<details data-group="fish-relay"><summary>中转<small class="fold-note">${fish.relay ? esc(fish.relay.replace(/^https?:\/\//, '')) : '直连 Fish Audio'}</small></summary><div class="fold-body">${fishRelay()}</div></details>` : '')
       + (engine === 'eleven' ? `<details data-group="eleven-relay"><summary>接口地址<small class="fold-note">${c.relay ? esc(c.relay.replace(/^https?:\/\//, '')) : '直连 ElevenLabs'}</small></summary><div class="fold-body">${field('兼容接口地址', input('eleven-relay', c.relay || '', 'url', 'placeholder="留空使用官方接口" autocomplete="off" spellcheck="false"'), '填写 ElevenLabs 官方格式兼容接口的根地址，密钥填该接口要求的密钥。配音、音色、余额和音效共用这个地址；不支持列表或余额时仍可手填音色 ID。')}</div></details>` : '')
+      + (engine === 'breeze' ? breezeRelayRow() : '')
       + (engine === 'custom' ? customServices() + (!c.params.url || /GPT-SoVITS/i.test(c.params.service || '') ? customImport() : '') : '')
       + balanceGroup()
       + (engine === 'custom' ? '' : groupTitle('参数'))
@@ -1075,7 +1104,7 @@ export function enginesApp(ctx) {
     v.root.scrollTop = 0;
     // Fish: which models web pages may call now (drama-3 moves there once Fish adds it); drawn again when that changed.
     if (id === 'fish' && fishChannelNow() === 'api') api.fishCatalog?.().then(changed => { if (changed && engine === 'fish') render(); }).catch(() => {});
-    if (['eleven','mini','mimo','doubao'].includes(id) || id === 'fish' && fishChannelNow() === 'api') refreshVoiceModels(id, false);
+    if (['eleven','mini','mimo','doubao','breeze'].includes(id) || id === 'fish' && fishChannelNow() === 'api') refreshVoiceModels(id, false);
     if (id === 'fish') { fishConnected = !!api.fishSubscriptionStatus?.().connected; if (fishConnected || fishChannelNow() === 'api') loadBalance('fish'); }
     if (id === 'fish' && api.getState().connections.fish.channel !== 'api' && !api.fishSubscriptionStatus?.().connected) api.fishSubscriptionResume?.().then(status => {
       if (status?.connected && !v.disposed && engine === 'fish') fishLinked('Fish 订阅账户已连接（补上了刚才那次登录）');
@@ -1240,6 +1269,8 @@ export function enginesApp(ctx) {
     if (el.dataset.field === 'relayOpus') { api.saveDraw({relay: {assumeOpus: el.checked}}); return; }
     if (el.dataset.field === 'relay') { if (engine === 'nai') saveImageField({url: el.value}, el.value.trim() ? '中转地址已保存' : '已改回直连 NovelAI'); else return saveFishRelay(el.value); return; }
     if (el.dataset.field === 'eleven-relay') { api.saveConnection('eleven', {relay: el.value}); draft().relay = api.getState().connections.eleven.relay; balances.delete('eleven'); render(); ctx.notify(draft().relay ? 'ElevenLabs 接口地址已保存' : '已改回 ElevenLabs 官方接口'); return; }
+    // Breeze Blue: the official address is built in; this box is for a relay of one's own, and is saved when it is left.
+    if (el.dataset.field === 'breeze-relay') { saveBreezeRelay(el.value); return; }
     if (el.dataset.field === 'relayApi') { api.saveConnection('fish', {relayApi: el.value}); draft().relayApi = el.value; balances.delete('fish'); render(); return; }
     if (el.dataset.field === 'fish-channel') {
       // Saved at once, like the relay: which balance pays for the next line is not something to leave half-applied.

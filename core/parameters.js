@@ -1,4 +1,5 @@
 import {buildDoubaoRequest} from './doubao.js';
+import {breezeCatalog, buildBreezeRequest, breezeRoute, breezeAddress, BREEZE_TAGS_ZH, BREEZE_EMOTIONS, BREEZE_TAG_NOTE, BREEZE_API} from './breeze.js';
 import {proxyAddress} from './proxy-url.js';
 'use strict';
 // Official TTS parameter snapshot: 2026-09-30 (Eleven v4 added 2026-09-28). See research/engine-parameters/README.md.
@@ -64,8 +65,10 @@ const doubao={model:'seed-tts-2.0',models:['seed-tts-2.0','seed-tts-1.0','seed-t
  group('style','语气',[t('context','语音指令','仅合成 2.0 和复刻 2.0 表现力版支持。可写「你可以说得温柔一点吗」。台词情绪会附在指令里，不当作正文朗读。'),s('cloneModel','复刻 2.0 效果','seed-tts-2.0-standard',[['seed-tts-2.0-standard','标准'],['seed-tts-2.0-expressive','表现力增强']])]),
  group('voices','自己的音色',[rows('voices','音色',[t('name','名字'),t('id','音色 ID')],200,'从火山控制台音色库复制 ID；模型版本需与音色对应。复刻音色也可添加。')])
 ]};
-const catalogs={fish,mini,eleven,mimo,doubao,custom};
-function defaults(key){const value = Object.fromEntries(catalogs[key].groups.flatMap(g=>g.fields.map(f=>[f.key,structuredClone(f.value)])));if(key==='doubao')value.url='/proxy/https://openspeech.bytedance.com/api/v3/tts/unidirectional';return value;}
+// Breeze Blue's card is written in core/breeze.js (docs checked 2026-12-24).
+const breeze=breezeCatalog({group,n,s,t,rows});
+const catalogs={fish,mini,eleven,mimo,doubao,breeze,custom};
+function defaults(key){const value = Object.fromEntries(catalogs[key].groups.flatMap(g=>g.fields.map(f=>[f.key,structuredClone(f.value)])));if(key==='doubao')value.url='/proxy/https://openspeech.bytedance.com/api/v3/tts/unidirectional';if(key==='breeze')value.url='/proxy/https://api.breeze.blue';return value;}
 function allowed(key,field,c){let list=field.options||[];const p=c.params;
  if(key==='fish'&&field.key==='sample_rate'){const rates=p.format==='mp3'?[32000,44100]:p.format==='opus'?[48000]:[8000,16000,24000,32000,44100];list=list.filter(([v])=>rates.includes(v));}
  if(key==='mini'&&field.key==='voice_setting.emotion'&&!c.model.startsWith('speech-2.6'))list=list.filter(([v])=>!['fluent','whisper'].includes(v));
@@ -101,7 +104,7 @@ function unavailable(key,f,c){const p=c.params,k=f.key;
  }
  return '';
 }
-const SPEED_PARAMS = {fish: 'prosody.speed', mini: 'voice_setting.speed', eleven: 'voice_settings.speed', doubao: 'speech_rate'};
+const SPEED_PARAMS = {fish: 'prosody.speed', mini: 'voice_setting.speed', eleven: 'voice_settings.speed', doubao: 'speech_rate', breeze: 'speed'};
 
 /** Role speed is an absolute rate, with the provider's own range and model restrictions. */
 export function roleSpeechSpeed(route, connection, {fishSubscription = false} = {}) {
@@ -132,6 +135,13 @@ export const DOUBAO_PROXY_NOTE='这个酒馆关着转发（enableCorsProxy），
 export const DOUBAO_DIRECT_NOTE='豆包的服务器不让网页直接访问，「接口地址」不能直接填 openspeech.bytedance.com：改回默认的 /proxy/https://openspeech.bytedance.com/api/v3/tts/unidirectional（酒馆要开着 enableCorsProxy），或者填自己搭的中转，做法在使用说明的「豆包语音」里。';
 export const DOUBAO_RELAY_NOTE='连不上「接口地址」里的中转：地址填错了、中转没开、网络不通（workers.dev 在国内常常打不开，要绑自己的域名），或者中转没加跨域许可（CORS）。使用说明「豆包语音」里的中转已经加好了。';
 export const DOUBAO_PROXY_PAGE='酒馆的转发返回的是网页而不是声音：这个酒馆没有能用的转发（TauriTavern 这类手机酒馆 App 没有这个功能）。在豆包的「接口地址」填自己搭的中转，做法在使用说明的「豆包语音」里。';
+/** 自己的接口 could not be reached, and this tavern has no proxy to try. */
+/** Breeze Blue's server sends no CORS headers (no web page may call it): through the tavern's proxy, or through a relay. */
+export const BREEZE_PROXY_NOTE='这个酒馆关着转发（enableCorsProxy），Breeze Blue 的服务器又不让网页直接访问，所以连不上。两个办法任选一个：① 请酒馆的管理员（云酒馆就找服务商）在 config.yaml 里把 enableCorsProxy 改成 true，再重启酒馆；② 自己搭一个中转，把地址填进 Breeze Blue 的「接口地址」，做法在使用说明的「Breeze Blue」里。';
+export const BREEZE_DIRECT_NOTE='Breeze Blue 的官方接口已经内置，不用再填：「接口地址」留空就是它（插件让酒馆代为转发，酒馆要开着 enableCorsProxy）。直接填 api.breeze.blue 是不行的，Breeze Blue 的服务器不让网页直接访问。酒馆开不了转发时，填自己搭的中转的完整地址，做法在使用说明「Breeze Blue」里。';
+export const BREEZE_RELAY_NOTE='连不上「接口地址」里的中转：地址填错了、中转没开、网络不通，或者中转没加跨域许可（CORS）。使用说明「Breeze Blue」里的中转已经加好了。';
+/** Said by what came back and not by which tavern this is: an older app's tavern answers with its own page, a current one passes the request on. */
+export const BREEZE_PROXY_PAGE='酒馆的转发返回的是网页而不是声音：这个酒馆版本没有能用的转发。可以更新酒馆后再试（新版 TauriTavern 自带转发，直接可用）；还是不行，就在 Breeze Blue 的「接口地址」填自己搭的中转，做法在使用说明「Breeze Blue」里。';
 /** 自己的接口 could not be reached, and this tavern has no proxy to try. */
 export const CUSTOM_NO_PROXY='连不上自己的接口，这个酒馆又没有转发功能（TauriTavern 这类 App 酒馆现在没有）。按顺序检查：① 手机有没有联网；② 接口地址直接写 http:// 或 https:// 开头，不要 /proxy/；③ 服务在电脑上时不能写 127.0.0.1，要写电脑的局域网 IP，服务也要开放局域网访问（GPT-SoVITS 启动时加 -a 0.0.0.0）；④ 服务要允许跨域（CORS），或者套一个允许跨域的中转。';
 /** A /v1/tts request without a relay goes through the tavern's proxy: what to do when that is off. */
@@ -164,6 +174,7 @@ function setPath(target,key,value){const parts=key.split('.');let node=target;fo
 const ELEVEN_DEFAULTS={apply_text_normalization:'auto',apply_language_text_normalization:false,use_pvc_as_ivc:false,enable_logging:true};
 function requestPreview(key,c,voice='角色音色 ID',text='雨还没停。再坐一会儿吧。',model=c.model){c=structuredClone(c);c.model=model;normalize(key,c);const values=activeParameters(key,c);let body={},query={};for(let [k,v] of Object.entries(values)){if(['dictionary_mode','inline_dictionary'].includes(k))continue;if(key==='eleven'&&Object.hasOwn(ELEVEN_DEFAULTS,k)&&ELEVEN_DEFAULTS[k]===v)continue;if(key==='eleven'&&['output_format','enable_logging','optimize_streaming_latency'].includes(k)){query[k]=v;continue;}const f=catalogs[key].groups.flatMap(g=>g.fields).find(f=>f.key===k);if(f?.type==='lines')v=String(v).split('\n').map(x=>x.trim()).filter(Boolean);setPath(body,k,v);}
  if(key==='doubao')return buildDoubaoRequest(c,{voice},{text});
+ if(key==='breeze'){const r=buildBreezeRequest(c,{voice},{text,emotion:'委屈'}),where=breezeRoute(c);return {url:breezeAddress(where,r.path,r.query),body:r.body,...(where.viaTavern?{viaTavern:true}:{})};}
  if(key==='fish'){if(c.params.dictionary_mode==='inline'&&c.params.inline_dictionary.length)body.pronunciation_dictionary=[{items:c.params.inline_dictionary}];if(body.references)body.references=body.references.map(r=>({audio:'[本地参考音频：'+r.audio+']',text:r.text}));const format=body.format;delete body.format;const compat={url:fishBase(c)+'/compat/v1/audio/speech',body:{model:'fish-audio/'+model,input:text,voice:body.references?'':voice,response_format:format,provider:{options:{'fish-audio':structuredClone(body)}}}};
  // Fish's own /v1/tts: the model in a header, the same fields at the top (the compat request is kept for the cache).
  if(!fishNative({...c,model}))return compat;return {url:fishBase(c)+'/v1/tts',headers:{model},native:true,compat,body:{text,...(body.references||!voice?{}:{reference_id:voice}),format,...body}};}
@@ -173,6 +184,15 @@ function requestPreview(key,c,voice='角色音色 ID',text='雨还没停。再�
  if(key==='mini'){body.model=model;body.text=text;body.voice_setting??={};body.voice_setting.voice_id=body.timbre_weights?.length?'':voice;return {url:'https://'+(c.region==='cn'?'api.minimaxi.com':c.region==='uw'?'api-uw.minimax.io':'api.minimax.io')+'/v1/t2a_v2',body};}
  if(model.startsWith('eleven_v3')&&typeof body.voice_settings?.stability==='number')body.voice_settings.stability=[0,.5,1].reduce((a,b)=>Math.abs(b-body.voice_settings.stability)<Math.abs(a-body.voice_settings.stability)?b:a);
  body.model_id=model;body.text=text;return {url:elevenBase(c)+'/v1/text-to-speech/'+encodeURIComponent(voice),query,body};
+}
+/**
+ * Breeze Blue's 接口地址 as the settings are saved: '' when a request can go there. Asked only when saving (never
+ * when settings are loaded, so a wrong address never keeps the plugin from opening); a line says the same when it is read.
+ */
+export function breezeAddressError(c){
+ const where=breezeRoute(c);
+ if(!where.url)return '接口地址格式不对：官方接口已经内置，这里留空即可；要用自己搭的中转，填它的完整地址（http:// 或 https:// 开头）';
+ return !where.viaTavern&&where.url===BREEZE_API?BREEZE_DIRECT_NOTE:'';
 }
 function validate(key,c){for(const f of catalogs[key].groups.flatMap(g=>g.fields)){if(unavailable(key,f,c))continue;const v=c.params[f.key];if(f.type==='number'&&v!==''){if(!Number.isFinite(v)||f.min!==undefined&&v<f.min||f.max!==undefined&&v>f.max||f.step===1&&!Number.isInteger(v))return f.label+'数值无效';}if(f.type==='rows'){if(v.length>f.max)return f.label+'条目过多';for(const row of v)for(const col of f.columns){const x=row[col.key];if(!col.optional&&col.type!=='boolean'&&(x===undefined||String(x).trim()===''))return f.label+'：请填写'+col.label;if(col.type==='number'&&(!Number.isFinite(x)||x<col.min||x>col.max||!Number.isInteger(x)))return f.label+'：'+col.label+'数值无效';}}if(['previous_request_ids','next_request_ids'].includes(f.key)&&String(v).split('\n').filter(x=>x.trim()).length>3)return f.label+'最多三个';}return '';}
 // Official tag vocabularies (2026-09-30). Fish S1 and MiniMax take a fixed list; Fish S2 and Eleven v3/v4 read
@@ -194,11 +214,11 @@ const elevenTagged=model=>/^eleven_v[34]/.test(model);
 // any language, before the words it is for; sounds and pauses in brackets where they happen; paired tags for some words.
 const FISH_DRAMA_PAIRS=['whisper','emphasis','soft','fast','slow','stress','forceful'],FISH_DRAMA_SOUNDS=['sigh','small laugh','shaky breath','pause','gasp','sniff'];
 const fishDirected=model=>['drama-3','s3-pro','s3-pro-free'].includes(model);
-function tags(key,model){if(key==='fish'&&fishDirected(model))return [...FISH_DRAMA_SOUNDS.map(x=>'['+x+']'),...FISH_DRAMA_PAIRS.map(x=>'<'+x+'>…</'+x+'>')];return key==='doubao'?['一整句语音指令，如「用颤抖沙哑、带着哭腔的语气说」']:key==='custom'?[]:key==='mimo'?MIMO_STYLES:key==='mini'?['happy','sad','angry','fearful','disgusted','surprised','calm',...(model.startsWith('speech-2.6')?['fluent','whisper']:[])]:key==='eleven'?(elevenTagged(model)?ELEVEN_TAGS:['通过文字和标点表达情绪']):fishS1(model)?FISH_S1_EMOTIONS:[...FISH_S1_EMOTIONS,...FISH_S2_TONES,...FISH_S2_SOUNDS].map(x=>'['+x+']');}
+function tags(key,model){if(key==='fish'&&fishDirected(model))return [...FISH_DRAMA_SOUNDS.map(x=>'['+x+']'),...FISH_DRAMA_PAIRS.map(x=>'<'+x+'>…</'+x+'>')];return key==='doubao'?['一整句语音指令，如「用颤抖沙哑、带着哭腔的语气说」']:key==='breeze'?[...BREEZE_EMOTIONS.map(x=>'「'+x+'」'),...BREEZE_TAGS_ZH.map(x=>'['+x+']')]:key==='custom'?[]:key==='mimo'?MIMO_STYLES:key==='mini'?['happy','sad','angry','fearful','disgusted','surprised','calm',...(model.startsWith('speech-2.6')?['fluent','whisper']:[])]:key==='eleven'?(elevenTagged(model)?ELEVEN_TAGS:['通过文字和标点表达情绪']):fishS1(model)?FISH_S1_EMOTIONS:[...FISH_S1_EMOTIONS,...FISH_S2_TONES,...FISH_S2_SOUNDS].map(x=>'['+x+']');}
 // What the 情绪 field of a line may say, in Chinese or English, and the MiniMax emotion it means.
 const MINI_EMOTION_WORDS={happy:['happy','joyful','excited','cheerful','delighted','开心','高兴','快乐','喜悦','兴奋','愉快','欣喜','得意','雀跃','幸福','激动'],sad:['sad','upset','depressed','sorrowful','crying','难过','伤心','悲伤','沮丧','失落','委屈','哭泣','哽咽','低落','心疼'],angry:['angry','furious','annoyed','mad','生气','愤怒','恼火','不满','暴怒','气愤','不耐烦','烦躁'],fearful:['fearful','scared','afraid','nervous','anxious','害怕','恐惧','紧张','担心','不安','惊恐','慌张','焦虑'],disgusted:['disgusted','contemptuous','disdainful','厌恶','嫌弃','恶心','鄙视','轻蔑','不屑'],surprised:['surprised','shocked','astonished','惊讶','吃惊','震惊','意外','诧异','惊喜'],calm:['calm','gentle','neutral','soft','relaxed','平静','冷静','温柔','淡然','冷淡','平淡','轻声','温和','沉稳','认真','严肃'],fluent:['fluent','流畅','生动'],whisper:['whisper','whispering','whispers','低语','耳语','悄悄','小声']};
 /** One line for the engine card: how this model reads emotion and tags. */
-function tagNote(key,model){if(key==='doubao')return '合成 2.0：台词的情绪会作为语音指令发过去，像给配音演员说戏，如「用颤抖沙哑、带着哭腔，夹杂着质问的语气说」，不会读出来；只写了一个词（如「委屈」）时插件补成「用委屈的语气说」。原文里不放标签，用标点表达停顿和情绪。1.0 不支持语音指令。';
+function tagNote(key,model){if(key==='breeze')return BREEZE_TAG_NOTE;if(key==='doubao')return '合成 2.0：台词的情绪会作为语音指令发过去，像给配音演员说戏，如「用颤抖沙哑、带着哭腔，夹杂着质问的语气说」，不会读出来；只写了一个词（如「委屈」）时插件补成「用委屈的语气说」。原文里不放标签，用标点表达停顿和情绪。1.0 不支持语音指令。';
  if(key==='custom')return '台词的情绪不会写进台词里，要用就在请求体里写 {{emotion}}（比如接口有情绪参数时）。';
  if(key==='mimo')return '台词的情绪会自动写成句首的圆括号标签，如 (开心)，中文最准；原文里还可以在任意位置插方括号的细节标签，如 [轻笑]、[叹气]。'+(mimoMode(model)==='design'?'音色设计模型：角色的「音色」一栏写音色描述。':mimoMode(model)==='clone'?'声音克隆模型：角色的「音色」一栏写克隆样本的名字。':'');
  if(key==='mini')return '台词里的情绪会自动对应到下面这几个（中文也行）；对应不上时由模型自己判断。'+(model.startsWith('speech-2.8')?'原文里还能插下面这些圆括号语气声。':'');
@@ -225,7 +245,7 @@ function namedEmotion(value){
 function miniEmotion(model,emotion){const found=namedEmotion(emotion);return tags('mini',model).includes(found)?found:'';}
 /** Puts a line's 情绪 at the start of the text as the model's own tag, when the model reads tags and the text has none there. */
 const ENGLISH={fearful:'scared',whisper:'whispering',fluent:''};
-function emotionTag(key,model,emotion,text){let word=String(emotion||'').trim();if(key==='custom'||key==='doubao'||!word||/^\s*[[(]/.test(text))return text;
+function emotionTag(key,model,emotion,text){let word=String(emotion||'').trim();if(key==='custom'||key==='doubao'||key==='breeze'||!word||/^\s*[[(]/.test(text))return text;
  // Drama 3 takes the direction as written, in any language: a whole sentence is fine (one already in brackets keeps them).
  if(key==='fish'&&fishDirected(model)){word=word.replace(/^\[([^\]]*)\]$/,'$1').replace(/[[\]]/g,'').trim();return word&&word.length<=120?`[${word}] ${text}`:text;}
  // MiMo reads Chinese style words best: the 情绪 goes in as written.
@@ -235,4 +255,4 @@ function emotionTag(key,model,emotion,text){let word=String(emotion||'').trim();
  if(key==='fish'&&fishS1(model)){const w=word.toLowerCase();return FISH_S1_EMOTIONS.includes(w)||FISH_S1_TONES.includes(w)?`(${w}) ${text}`:text;}
  if(key==='fish'||key==='eleven'&&elevenTagged(model))return /^[a-z][a-z ,'-]{1,40}$/i.test(word)?`[${word.toLowerCase()}] ${text}`:text;
  return text;}
-export const TTSParameters={elevenBase,fishBase,fishOpenAI,fishNative,fishChannel,openaiSpeech,catalogs,defaults,allowed,unavailable,normalize,activeParameters,requestPreview,validate,tags,tagNote,miniEmotion,emotionTag,vocab:{FISH_DRAMA_PAIRS,FISH_DRAMA_SOUNDS,FISH_S1_EMOTIONS,FISH_S2_TONES,FISH_S2_SOUNDS,FISH_S1_TONES,FISH_S1_SOUNDS,MINI_SOUNDS,ELEVEN_TAGS,MIMO_STYLES,MIMO_SOUNDS,MIMO_VOICES},mimoMode};
+export const TTSParameters={breezeAddressError,BREEZE_PROXY_NOTE,BREEZE_DIRECT_NOTE,BREEZE_RELAY_NOTE,BREEZE_PROXY_PAGE,elevenBase,fishBase,fishOpenAI,fishNative,fishChannel,openaiSpeech,catalogs,defaults,allowed,unavailable,normalize,activeParameters,requestPreview,validate,tags,tagNote,miniEmotion,emotionTag,vocab:{FISH_DRAMA_PAIRS,FISH_DRAMA_SOUNDS,FISH_S1_EMOTIONS,FISH_S2_TONES,FISH_S2_SOUNDS,FISH_S1_TONES,FISH_S1_SOUNDS,MINI_SOUNDS,ELEVEN_TAGS,MIMO_STYLES,MIMO_SOUNDS,MIMO_VOICES},mimoMode};

@@ -26,6 +26,7 @@
   --stepfun:#3b4cb0;--stepfun-ink:#27357f;--stepfun-soft:#e4e7f8;--stepfun-btn:#1f2c74;--stepfun-on:#fff;
   --lyria:#35c4e3;--lyria-ink:#0b6f88;--lyria-soft:#d9f5fb;--lyria-btn:#12a5c9;--lyria-on:#03272f;
   --replicate:#b9385a;--replicate-ink:#8e1f3c;--replicate-soft:#fbe4ea;--replicate-btn:#8e1f3c;--replicate-on:#fff;
+  --breeze:#19b3c9;--breeze-ink:#0a6675;--breeze-soft:#d9f4f8;--breeze-btn:#0d8fa6;--breeze-on:#fff;
   font-family:"PingFang SC","HarmonyOS Sans SC","MiSans","Microsoft YaHei",system-ui,sans-serif;font-size:15px;
 }
 :root[data-theme=dark]{
@@ -48,6 +49,7 @@
   --stepfun:#6f83e8;--stepfun-ink:#b8c4ff;--stepfun-soft:#1f2650;--stepfun-btn:#2f3fa6;--stepfun-on:#fff;
   --lyria:#4fd2ee;--lyria-ink:#a5ebfa;--lyria-soft:#123a47;--lyria-btn:#4fd2ee;--lyria-on:#03272f;
   --replicate:#e8688a;--replicate-ink:#ffb3c6;--replicate-soft:#46202e;--replicate-btn:#b03358;--replicate-on:#fff;
+  --breeze:#4fd0df;--breeze-ink:#a6e8ef;--breeze-soft:#123a42;--breeze-btn:#4fd0df;--breeze-on:#03222a;
 }
 [data-engine=fish]{--e:var(--fish);--e-ink:var(--fish-ink);--e-soft:var(--fish-soft);--e-btn:var(--fish-btn);--e-on:var(--fish-on)}
 [data-engine=mini]{--e:var(--mini);--e-ink:var(--mini-ink);--e-soft:var(--mini-soft);--e-btn:var(--mini-btn);--e-on:var(--mini-on)}
@@ -62,6 +64,7 @@
 [data-engine=stepfun]{--e:var(--stepfun);--e-ink:var(--stepfun-ink);--e-soft:var(--stepfun-soft);--e-btn:var(--stepfun-btn);--e-on:var(--stepfun-on)}
 [data-engine=lyria]{--e:var(--lyria);--e-ink:var(--lyria-ink);--e-soft:var(--lyria-soft);--e-btn:var(--lyria-btn);--e-on:var(--lyria-on)}
 [data-engine=replicate]{--e:var(--replicate);--e-ink:var(--replicate-ink);--e-soft:var(--replicate-soft);--e-btn:var(--replicate-btn);--e-on:var(--replicate-on)}
+[data-engine=breeze]{--e:var(--breeze);--e-ink:var(--breeze-ink);--e-soft:var(--breeze-soft);--e-btn:var(--breeze-btn);--e-on:var(--breeze-on)}
 [data-engine=none]{--e:var(--ink2);--e-ink:var(--ink2);--e-soft:var(--card2);--e-btn:var(--ink2);--e-on:var(--card)}
 
 /* ---------- Base ---------- */
@@ -491,6 +494,12 @@ details>div{padding-bottom:10px}
 .setting-row>span:first-child:has(+.key-state){flex-shrink:0}
 .setting-row>.key-state{text-align:right;justify-content:flex-end}
 .key-list{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin:2px 0 12px}
+/* Breeze Blue's card: the platform's own pages, as links (the service's address is built in, so there is nothing to type). */
+.breeze-links{display:flex;flex-wrap:wrap;align-items:center;gap:4px 14px;margin:0 0 10px;padding:8px 12px;border-radius:12px;background:var(--card2);font-size:12.5px;font-weight:700}
+.breeze-links a{text-decoration:none;white-space:nowrap}
+.breeze-links a:hover,.breeze-links a:focus-visible{text-decoration:underline}
+.breeze-links .breeze-site{color:var(--ink2)}
+.breeze-links .breeze-site a{color:var(--ink);font-weight:900}
 .key-row{display:flex;align-items:center;gap:8px;min-width:0;min-height:40px;padding:6px 4px 6px 8px;border-radius:12px;background:var(--card2);font-size:13px}
 /* The key row on its way to the top (点「用这个」) travels above the rows it passes, not under them. */
 .key-row{position:relative}

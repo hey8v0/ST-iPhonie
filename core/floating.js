@@ -28,7 +28,7 @@ const PLAYED = ['float', 'shape', 'orb', 'pill', 'lift', 'icon'];
 const TIPS = 'sttts-floating-tips';
 // The glow colours of floating.css (--glow-rgb), for the waves' canvas. Kept here: reading them from the page's styles
 // makes the browser work out the whole tavern page's styles in the middle of a frame.
-export const FLOAT_GLOW = Object.freeze({idle: '58,156,240', fish: '34,104,196', mini: '242,169,59', eleven: '194,68,122', mimo: '228,85,42', doubao: '96,120,19', custom: '46,148,100'});
+export const FLOAT_GLOW = Object.freeze({idle: '58,156,240', fish: '34,104,196', mini: '242,169,59', eleven: '194,68,122', mimo: '228,85,42', doubao: '96,120,19', breeze: '95,184,201', custom: '46,148,100'});
 const clamp = (v, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
 
 function ensureStyle() {

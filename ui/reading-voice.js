@@ -25,6 +25,7 @@ const ENGINE_LABELS = {
   mini: 'MiniMax',
   eleven: 'ElevenLabs',
   doubao: '豆包语音',
+  breeze: 'Breeze Blue',
   mimo: 'MiMo',
   custom: '自定义接口',
   edge: '免费 Edge-TTS',
