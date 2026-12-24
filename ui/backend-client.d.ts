@@ -1,7 +1,7 @@
 /** Public API returned by the installed ST-iPhonie panel bridge (backend API 1.0.0 plus drawing). */
 type ReadingSources = {userPersona?: boolean; persona: boolean; lore: boolean; story: boolean; history: boolean};
 
-export type Engine = 'fish' | 'mini' | 'eleven' | 'mimo' | 'doubao' | 'custom';
+export type Engine = 'fish' | 'mini' | 'eleven' | 'mimo' | 'doubao' | 'breeze' | 'custom';
 /** Keys cover the voice engines and NovelAI. */
 /** llm: the key of the phone's own text model (an OpenAI-compatible API). */
 export type KeyEngine = Engine | 'nai' | 'llm' | 'embed' | 'gpt' | 'stepfun' | 'lyria' | 'replicate' | 'brave';
@@ -751,7 +751,7 @@ export interface AudioMetadata {
 }
 export interface CachedAudio { key: string; at: number; bytes: number; metadata: AudioMetadata; }
 export interface CacheStats { count: number; bytes: number; /** The most it keeps before the oldest go. */ limit: number; available: boolean; }
-export interface VoicePoolEntry { engine: 'fish' | 'mini' | 'eleven' | 'mimo' | 'doubao' | 'custom'; voice: string; model: string; name: string; gender: 'female' | 'male' | ''; age: 'child' | 'young' | 'adult' | 'old' | ''; style: string; group?: string; }
+export interface VoicePoolEntry { engine: 'fish' | 'mini' | 'eleven' | 'mimo' | 'doubao' | 'breeze' | 'custom'; voice: string; model: string; name: string; gender: 'female' | 'male' | ''; age: 'child' | 'young' | 'adult' | 'old' | ''; style: string; group?: string; }
 export interface LibraryStats { bytes: number; limit: number; notes: number; photos: number; favorites: number; references: number; vibes: number; /** Bytes by kind: notes, photos, favorites, references, vibes, phone. */ sizes: Record<string, number>; }
 export type GeneratedPhotoSource = 'draw' | 'chat' | 'peek' | 'moments' | 'chatapp' | 'assistant' | 'book' | 'wardrobe' | 'plugin';
 export type LibraryCollection = 'favorites' | 'cache' | 'photos' | 'notes' | 'books';
@@ -1814,7 +1814,7 @@ export interface DiagnosticFacts {
         bottlenecks: Array<{ level: string; label: string; detail: string }>;
     };
     voice: { enabled: boolean; preset: string; format: string; injection: string; roles: { name: string; voice: boolean }[] };
-    keys: Partial<Record<'fish' | 'mini' | 'eleven' | 'mimo' | 'doubao' | 'custom' | 'nai', { set: boolean; needed: string; check?: 'ok' | 'error'; detail?: string }>>;
+    keys: Partial<Record<'fish' | 'mini' | 'eleven' | 'mimo' | 'doubao' | 'breeze' | 'custom' | 'nai', { set: boolean; needed: string; check?: 'ok' | 'error'; detail?: string }>>;
     reply: { id: number; name: string; lines: number; tags: boolean; problems: { at: number; role: string; reason: string; snippet: string }[];
         inChat: boolean; waves: number; stale: number; iframes: number; covered: string; streaming: boolean } | null;
     errors: { at: number; kind: 'notice' | 'error'; message: string }[];

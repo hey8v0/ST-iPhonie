@@ -83,7 +83,7 @@ const loadAudioJoin = () => (_audioJoin ||= import('./audio-join.js'));
 const loadCustomDetect = () => (_customDetect ||= import('./custom-detect.js'));
 
 export const BACKEND_API_VERSION = '1.0.0';
-const ENGINES = ['fish', 'mini', 'eleven', 'mimo', 'doubao', 'custom'];
+const ENGINES = ['fish', 'mini', 'eleven', 'mimo', 'doubao', 'breeze', 'custom'];
 /** A small JPEG data URI of a base64 picture, for the vibe list; '' where pictures cannot be drawn (no canvas). */
 async function vibeThumbnail(base64) {
     try {
@@ -969,6 +969,8 @@ export class TTSBackend {
         delete patch.configs;
         const next = this.getState();
         next.connections[engine] = { ...next.connections[engine], ...patch, params: { ...next.connections[engine].params, ...clone(patch.params || {}) } };
+        // Breeze Blue's own address lets no web page call it: said here, when the address is saved, and not only when a line is read.
+        if (engine === 'breeze') { const error = TTSParameters.breezeAddressError(next.connections[engine]); if (error) throw Error(error); }
         this.save(next);
         return clone(this.settings.connections[engine]);
     }
@@ -1232,10 +1234,10 @@ export class TTSBackend {
         this.noteKeyChanged(engine);
         this.emit('keys', { engine, configured: false });
     }
-    /** What is left on a voice account (ElevenLabs credits, Fish API balance); null without a key. Cached for a minute. */
+    /** What is left on a voice account (ElevenLabs credits, Fish API balance, Breeze Blue credits); null without a key. Cached for a minute. */
     async voiceBalance(engine, refresh = false) {
         keyCheck(engine);
-        if (!['eleven', 'fish'].includes(engine)) throw Error('这家引擎没有提供余额查询');
+        if (!['eleven', 'fish', 'breeze'].includes(engine)) throw Error('这家引擎没有提供余额查询');
         if (!this.keyStatus(engine)) return null;
         const cached = this.balances.get(engine);
         if (!refresh && cached && Date.now() - cached.checkedAt < 60 * 1000) return clone(cached.value);
@@ -4826,7 +4828,7 @@ export class TTSBackend {
             ...(field.key === 'references' ? { help: '参考音频保存在当前浏览器，按酒馆账户隔离。' } : {}),
             ...(field.key === 'samples' ? { help: '上传 mp3 或 wav（编码后不超过 10 MB），起个名字，角色的音色填这个名字。保存在当前浏览器，按酒馆账户隔离。' } : {}),
         })) }));
-        return { engine, ...catalog, connection: current, tags: TTSParameters.tags(engine, current.model), tagNote: TTSParameters.tagNote(engine, current.model), sounds: current.model === 's1' && engine === 'fish' ? [...TTSParameters.vocab.FISH_S1_TONES, ...TTSParameters.vocab.FISH_S1_SOUNDS] : [], sourceDate: engine==='doubao'?'2026-10-18':'2026-09-30' };
+        return { engine, ...catalog, connection: current, tags: TTSParameters.tags(engine, current.model), tagNote: TTSParameters.tagNote(engine, current.model), sounds: current.model === 's1' && engine === 'fish' ? [...TTSParameters.vocab.FISH_S1_TONES, ...TTSParameters.vocab.FISH_S1_SOUNDS] : [], sourceDate: engine==='doubao'?'2026-10-18':engine==='breeze'?'2026-12-24':'2026-09-30' };
     }
     audioInfo(audio) {
         return { key: audio.key, line: clone(audio.line), route: clone(audio.route), bytes: audio.blob.size, fromCache: audio.fromCache };
@@ -5063,7 +5065,7 @@ export class TTSBackend {
             cloudQueueError: () => this.drawQueue.remoteError, testCloudQueue: value => this.testCloudQueue(value), newRoomCode: () => newRoomCode(),
             reference: (file, options) => this.reference(file, clone(options || {})), listReferences: () => this.library.listReferences(), deleteReference: id => this.deleteReference(id),
             engineSchema: (engine, connection) => this.getEngineSchema(engine, connection),
-            validateConnection: (engine, connection) => { try { modelCheck(engine, connection.model); return TTSParameters.validate(engine, connection); } catch (error) { return message(error); } },
+            validateConnection: (engine, connection) => { try { modelCheck(engine, connection.model); const error = TTSParameters.validate(engine, connection); return error || (engine === 'breeze' ? TTSParameters.breezeAddressError(connection) : ''); } catch (error) { return message(error); } },
             voices: (engine, connection, query) => { engineCheck(engine); return this.providers.voices(engine, connection || this.settings.connections[engine], query); },
             previewRequest: (engine, connection, route, line) => { const request = this.player.buildVoiceRequest(engine, connection || this.settings.connections[engine], route, line); if (request.body.provider?.options?.['fish-audio']?.references) for (const ref of request.body.provider.options['fish-audio'].references) ref.audio = '[本地参考音频]'; if (request.body.audio?.voice?.startsWith?.('data:')) request.body.audio.voice = '[本地克隆样本：' + route.voice + ']'; return request; },
             fishSubscriptionStatus: () => this.providers.fishMcp.status(), fishSubscriptionConnect: () => this.providers.fishMcp.connect(), fishSubscriptionResume: () => this.providers.fishMcp.resume(), fishSubscriptionCompleteManual: text => this.providers.fishMcp.completeManual(text), fishSubscriptionTrace: () => this.providers.fishMcp.trace(), fishSubscriptionDisconnect: () => this.providers.fishMcp.disconnect(), fishSubscriptionBalance: () => this.providers.fishMcp.balance(), fishSubscriptionCredits: refresh => this.providers.fishMcp.credits(refresh),

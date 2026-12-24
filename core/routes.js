@@ -1,4 +1,4 @@
-const engines=['fish','mini','eleven','mimo','doubao','custom'];
+const engines=['fish','mini','eleven','mimo','doubao','breeze','custom'];
 const MAX_APPEARANCE_PRESETS = 20;
 export const ROLE_PROMPT_LIMITS = Object.freeze({appearance: 32768, negative: 32768});
 const makePresetId = () => 'ap-' + Math.random().toString(36).slice(2, 10);

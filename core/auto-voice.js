@@ -10,7 +10,7 @@ export const POOL_LIMIT = 200;
 export const VOICE_TAG_MAX = 16;
 export const VOICE_GENDERS = Object.freeze({female: '女', male: '男'});
 export const VOICE_AGES = Object.freeze({child: '孩子', young: '少年少女', adult: '成年', old: '老年'});
-const ENGINES = ['fish', 'mini', 'eleven', 'mimo', 'doubao', 'custom'];
+const ENGINES = ['fish', 'mini', 'eleven', 'mimo', 'doubao', 'breeze', 'custom'];
 const text = (value, max) => String(value ?? '').trim().slice(0, max);
 export function cleanVoiceTrait(value, builtinMap = {}) {
   const raw = String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, VOICE_TAG_MAX);

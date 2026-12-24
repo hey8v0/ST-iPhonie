@@ -2,18 +2,19 @@
 // exists, not which HTTP/WebSocket protocol a newly released model speaks.
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$/;
 export const voiceModelId = (engine, id) =>
-  ['fish', 'mini', 'eleven', 'mimo', 'doubao'].includes(engine) &&
+  ['fish', 'mini', 'eleven', 'mimo', 'doubao', 'breeze'].includes(engine) &&
   typeof id === 'string' && ID.test(id);
 
 /** Models seen on a provider's directory; no API keys or account data are retained. */
 export function parseVoiceModels(engine, json) {
-  const rows = engine === 'eleven' ? json : json?.data;
+  // ElevenLabs and Breeze Blue answer with a bare list of {model_id, name}; Fish with {data: [{id}]}.
+  const rows = engine === 'eleven' || engine === 'breeze' ? json : json?.data;
   if (!Array.isArray(rows)) throw Error('模型目录不是列表');
   const byId = new Map();
   for (const entry of rows.slice(0, 500)) {
     if (!entry || typeof entry !== 'object') continue;
     if (engine === 'eleven' && entry.can_do_text_to_speech !== true) continue;
-    const raw = String(engine === 'eleven' ? entry.model_id || '' : entry.id || '');
+    const raw = String(engine === 'eleven' || engine === 'breeze' ? entry.model_id || '' : entry.id || '');
     const id = engine === 'fish' ? raw.replace(/^fish-audio\//, '') : raw;
     if (!voiceModelId(engine, id)) continue;
     byId.set(id, {id, name: String(entry.name || entry.title || id).slice(0, 100)});

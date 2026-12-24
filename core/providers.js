@@ -1,6 +1,7 @@
 import {parseVoiceModels, mergeVoiceModels, voiceModelId, voiceTransport} from './model-catalog.js';
 import {elevenTurboSpeech} from './eleven-dialogue.js';
 import {buildDoubaoRequest,doubaoAudio,DOUBAO_VOICES} from './doubao.js';
+import {buildBreezeRequest as breezeLine,breezeRoute,breezeAddress,breezeVoiceInfo} from './breeze.js';
 import {proxyAddress, noTavernProxy, tavernLogin} from './proxy-url.js';
 import { validateKey, MULTI_KEY, keyTail, parseTextKeys } from './keys.js';
 import { languageCode } from './languages.js';
@@ -8,7 +9,7 @@ import { TTSParameters as P, CUSTOM_NO_PROXY, FISH_PROXY_NOTE, FISH_NATIVE_REFS,
 import { speakable } from './voice-fx.js';
 import { buildCustomRequest, customInit, readCustomAnswer, customVoices, catalogOptions, catalogPage, gradioRoot, referenceFile, serviceSaid, usesId, customSetOf, customParams, CUSTOM_DEFAULT } from './custom-voice.js';
 import { unpacked, audioKind } from './audio-bytes.js';
-const names={fish:'Fish Audio',mini:'MiniMax',eleven:'ElevenLabs',mimo:'小米 MiMo',doubao:'豆包语音',custom:'自己的接口'};
+const names={fish:'Fish Audio',mini:'MiniMax',eleven:'ElevenLabs',mimo:'小米 MiMo',doubao:'豆包语音',breeze:'Breeze Blue',custom:'自己的接口'};
 export const miniBase=c=>'https://'+(c.region==='cn'?'api.minimaxi.com':c.region==='uw'?'api-uw.minimax.io':'api.minimax.io');
 const object=value=>Object.prototype.toString.call(value)==='[object Object]';
 function checkedConnection(engine,connection,route,line,references,options){
@@ -48,6 +49,7 @@ export function buildRequest(engine,connection,route,line,references=new Map(),o
  if(engine==='custom'){if(!object(connection)||!object(connection.params))throw Error('引擎设置格式无效，请重新保存引擎设置');const set=customSetOf(connection,route?.model),request=buildCustomRequest({...connection,params:{...P.defaults('custom'),...customParams(connection,set)}},route,line);return set===CUSTOM_DEFAULT?request:{...request,config:set};}
  const c=checkedConnection(engine,connection,route,line,references,options);
  if(engine==='doubao'){P.normalize(engine,c);const error=P.validate(engine,c);if(error)throw Error(error);return buildDoubaoRequest(c,route,line);}
+ if(engine==='breeze'){P.normalize(engine,c);const error=P.validate(engine,c);if(error)throw Error(error);return buildBreezeRequest(c,route,line);}
  // MiMo's preset model knows only its own voices. A 音色 that names a clone sample is drawn with the clone model;
  // any other name is explained here instead of MiMo's English "Unknown voice".
  if(engine==='mimo'&&P.mimoMode(c.model)==='preset'&&route.voice?.trim()){const v=route.voice.trim();if(!P.vocab.MIMO_VOICES.some(([id])=>id===v)){if((c.params.samples||[]).some(x=>String(x.name).trim()===v))c.model=P.catalogs.mimo.models.find(m=>P.mimoMode(m)==='clone');else throw Error('小米 MiMo：「'+v+'」不是预置音色（预置音色有：'+P.vocab.MIMO_VOICES.map(([id])=>id).join('、')+'）。想用自己的声音，就在 MiMo 引擎的「克隆样本」里上传一段，名字填「'+v+'」；想用文字描述声音，就把这个角色的模型换成 voicedesign，音色里写描述。');}}
@@ -80,6 +82,15 @@ export function buildRequest(engine,connection,route,line,references=new Map(),o
  // one (a cached take must not stand in for the other after the channel is switched) and synthesize() sends it the
  // way it was built, whichever entry asked for it.
  return {engine,transport,url:url.href,body:request.body,voice:route.voice,...(official?{official}:{}),...extra,...(engine==='fish'&&options.channel?{channel:options.channel}:{}),format:engine==='mimo'?'wav':engine==='fish'?c.params.format:engine==='mini'?c.params['audio_setting.format']:c.params.output_format,sampleRate:engine==='mimo'?24000:engine==='fish'?c.params.sample_rate:engine==='mini'?c.params['audio_setting.sample_rate']:Number(c.params.output_format.split('_')[1]),channels:engine==='mini'?c.params['audio_setting.channel']:1};
+}
+/**
+ * Breeze Blue's request for one line, with the address it goes to: the service's own, and whether it is the tavern
+ * that asks (through its /proxy/, which must be switched on).
+ */
+export function buildBreezeRequest(c, route, line) {
+ const request = breezeLine(c, route, line), where = breezeRoute(c);
+ if (!where.url) throw Error('请填写 Breeze Blue 的接口地址：留空或填 /proxy/https://api.breeze.blue（借酒馆转发），或者填自己搭的中转的完整地址');
+ return {...request, url: breezeAddress(where, request.path, request.query), ...(where.viaTavern ? {viaTavern: true} : {})};
 }
 export function hexBytes(hex){if(typeof hex!=='string'||!hex.length||hex.length%2||!/^[\da-f]+$/i.test(hex))throw Error('返回的音频数据无效');return Uint8Array.from(hex.match(/../g),x=>parseInt(x,16));}
 export function wavePCM(bytes,rate=24000,channels=1){if(bytes.length%2||!Number.isFinite(rate)||rate<8000||rate>192000||![1,2].includes(channels))throw Error('PCM 音频参数无效');const out=new Uint8Array(44+bytes.length),v=new DataView(out.buffer),ascii=(p,s)=>[...s].forEach((x,i)=>v.setUint8(p+i,x.charCodeAt(0)));ascii(0,'RIFF');v.setUint32(4,36+bytes.length,true);ascii(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,channels,true);v.setUint32(24,rate,true);v.setUint32(28,rate*channels*2,true);v.setUint16(32,channels*2,true);v.setUint16(34,16,true);ascii(36,'data');v.setUint32(40,bytes.length,true);out.set(bytes,44);return out;}
@@ -125,7 +136,25 @@ const REASONS={
  rate_limit_exceeded:'请求太频繁，稍等一会儿再试。',
  concurrent_limit_exceeded:'同时生成的太多了，等前面的生成完再试。',
  too_many_concurrent_requests:'同时生成的太多了，等前面的生成完再试。',
- system_busy:'服务正忙，稍后再试。'
+ system_busy:'服务正忙，稍后再试。',
+ // Breeze Blue (its error reference, checked 2026-12-24).
+ // Seen for a wrong key as well as for none (checked against the service on 2026-12-24).
+ AUTH_REQUIRED:"密钥不对，或者没有带上密钥：请回 Breeze Blue 的开发者页面重新复制密钥（brz_ 开头，卡片上有「创建 API 密钥」的链接），粘贴后点「保存密钥」。",
+ AUTH_INVALID_SESSION:"密钥无效。请回 Breeze Blue 的 API keys 页面重新复制密钥（brz_ 开头），粘贴后点「保存密钥」。",
+ AUTH_SESSION_EXPIRED:"密钥已失效或被停用，请回 Breeze Blue 的 API keys 页面新建一把。",
+ AUTH_USER_UNAVAILABLE:"这个账户不可用：密钥所属的 Breeze Blue 账户已被停用或删除。",
+ BILLING_INSUFFICIENT_CREDITS:"Breeze Blue 的点数用完了。点数在 Studio 和开发者 API 之间共用，余额以官网的用量页为准；充值后再试。",
+ API_KEY_CREDIT_LIMIT_EXCEEDED:"这把密钥的点数预算用完了（API keys 页面可以给每把密钥设上限），换一把密钥或调高它的预算。",
+ FORBIDDEN:"这个账户没有权限：密钥可能已被停用，或者没有使用这个音色的权限。",
+ RESOURCE_NOT_FOUND:"找不到这个音色或模型：音色 ID 填错了、已经删除，或者不属于这个密钥的账号。",
+ VALIDATION_ERROR:"请求里有服务不接受的内容：多半是台词太长（一次最多 1000 字）、语速或音量超出了范围，或者所选模型不支持这门语言。",
+ GENERATION_CONCURRENCY_EXCEEDED:"同时生成的太多了（已达到账户的并发上限），等前面的生成完再试。",
+ GENERATION_CAPACITY_EXCEEDED:"Breeze Blue 现在繁忙，稍等一会儿再试。",
+ RATE_LIMITED:"请求太频繁，稍等一会儿再试。",
+ GENERATION_TIMEOUT:"Breeze Blue 生成超时了，请再试一次。",
+ GENERATION_FAILED:"Breeze Blue 生成失败，请再试一次；一直失败就看看官网的开发者日志页。",
+ INTERNAL_ERROR:"Breeze Blue 自己出错了，稍后再试。",
+ DISPATCH_TIMEOUT:"Breeze Blue 排队超时了，稍后再试。",
 };
 const FALLBACK={400:'请求里有服务不接受的内容',401:'密钥没有通过验证。请回官网重新复制密钥，粘贴后点「保存密钥」；卡片上显示已保存密钥的末尾 4 位，可以和官网的对一下',402:'需要付费档或额度不足',403:'这个账户没有权限',404:'找不到这个音色或模型',422:'请求里有服务不接受的内容',429:'请求太频繁或额度不足，稍后再试'};
 /**
@@ -136,11 +165,11 @@ const FALLBACK={400:'请求里有服务不接受的内容',401:'密钥没有通�
 const viaRelay=(engine,url)=>engine==='fish'&&typeof url==='string'&&!url.startsWith('https://api.fish.audio/');
 export async function httpError(engine,response,what='',secrets=[],relay=false){
  let detail={};
- try{const text=(await response.text()).slice(0,4000);try{const json=JSON.parse(text);const d=json.detail??json.error??json;detail=typeof d==='string'?{message:d}:Array.isArray(d)?{message:d.map(x=>x.msg||x.message).filter(Boolean).join('；')}:d||{};if(!detail.message&&json.message)detail.message=json.message;}catch{detail={message:text.trim()};}}catch{}
+ try{const text=(await response.text()).slice(0,4000);try{const json=JSON.parse(text);const d=json.detail??json.error??json;detail=typeof d==='string'?{message:d,...(typeof json.code==='string'?{code:json.code}:{})}:Array.isArray(d)?{message:d.map(x=>x.msg||x.message).filter(Boolean).join('；')}:d||{};if(!detail.message&&json.message)detail.message=json.message;}catch{detail={message:text.trim()};}}catch{}
  const code=[detail.code,detail.status,detail.type].find(x=>typeof x==='string'&&REASONS[x])||(typeof detail.code==='string'?detail.code:typeof detail.status==='string'?detail.status:'');
  // 「Providing X is not supported with the 'M' model」names the field: say that plainly.
  const refused=typeof detail.message==='string'&&detail.message.match(/Providing (\S+) is not supported with the '([^']+)' model/);
- if(/CORS proxy is disabled/i.test(detail.message||''))return Error(engine==='doubao'?DOUBAO_PROXY_NOTE:'酒馆的跨域代理未开启：把 config.yaml 的 enableCorsProxy 改成 true 后重启酒馆');
+ if(/CORS proxy is disabled/i.test(detail.message||''))return Error(engine==='doubao'?DOUBAO_PROXY_NOTE:engine==='breeze'?P.BREEZE_PROXY_NOTE:'酒馆的跨域代理未开启：把 config.yaml 的 enableCorsProxy 改成 true 后重启酒馆');
  const reason=refused?`${refused[2]} 不接受 ${refused[1]} 这一项设置`:REASONS[code]||FALLBACK[response.status]||'请求失败';
  const hide=text=>secrets.filter(k=>typeof k==='string'&&k.length>=4).reduce((t,k)=>t.split(k).join('***'),String(text)).replace(/[A-Za-z0-9_-]{24,}/g,t=>/\d/.test(t)&&/[A-Za-z]/.test(t)?'***':t);
  const said=hide([code,typeof detail.message==='string'?detail.message.slice(0,200):'',detail.param?'参数 '+detail.param:''].filter(Boolean).join('：'));
@@ -183,7 +212,7 @@ export class Providers{
  nextKey(engine){const {keys,p}=this.pool(engine);p.refused.add(p.current);const at=keys.indexOf(p.current);for(let i=1;i<keys.length;i++){const key=keys[(at+i)%keys.length];if(!p.refused.has(key)){p.current=key;try{this.onKeySwitch?.(engine);}catch{}return true;}}p.refused.clear();return false;}
  /** Uses this saved key from now on (the user picked it); it is no longer counted as refused. */
  useKey(engine,key){const {keys,p}=this.pool(engine);if(!keys.includes(key))throw Error('这个密钥已经不在了');p.refused.delete(key);if(p.current!==key){p.current=key;try{this.onKeySwitch?.(engine);}catch{}}}
- headers(engine){const key=this.currentKey(engine);if(!key)throw Error('请先填写 '+names[engine]+' 的 API Key');return engine==='eleven'?{'xi-api-key':key}:engine==='doubao'?{'X-Api-Key':key}:{Authorization:'Bearer '+key};}
+ headers(engine){const key=this.currentKey(engine);if(!key)throw Error('请先填写 '+names[engine]+' 的 API Key');return engine==='eleven'||engine==='breeze'?{'xi-api-key':key}:engine==='doubao'?{'X-Api-Key':key}:{Authorization:'Bearer '+key};}
  async fetch(url,init,signal){return fetchWithPolicy(this.fetcher,url,init,signal);}
  /**
   * One synthesis request. When ElevenLabs answers 400 「Providing X is not supported with the 'M' model」 for a field
@@ -228,6 +257,8 @@ export class Providers{
   if(request.engine==='doubao'&&proxyAddress(request.url)&&/text\/html/i.test(response.headers.get('Content-Type')||'')){await response.body?.cancel?.().catch(()=>{});throw Error(DOUBAO_PROXY_PAGE);}
   if(request.engine==='doubao'){try{return audioBlob(doubaoAudio(await limitedBytes(response)),request);}catch(error){for(const key of (this.keys.get('doubao')||'').split('\n').filter(Boolean))error.message=error.message.split(key).join('***');throw error;}}
   if(request.engine==='mimo')return decodeMimo(response,request);
+  // Breeze Blue answers with the sound itself; its refusals are JSON and were read above.
+  if(request.engine==='breeze'){if(/json/i.test(response.headers.get('Content-Type')||''))throw Error('Breeze Blue 未返回音频');return audioBlob(await limitedBytes(response),request);}
   if(request.engine==='mini')return decodeMini(response,request,this.fetcher,signal);if(response.headers.get('Content-Type')?.includes('json'))throw Error(names[request.engine]+' 未返回音频');const bytes=await limitedBytes(response);return audioBlob(await unpacked(bytes)||bytes,request);}
  /**
   * 自己的接口: the request as the templates say, the key (optional) put in now. A service that does not let web pages
@@ -360,7 +391,10 @@ export class Providers{
   const bytes=await limitedBytes(response);if(!bytes.length)throw Error('ElevenLabs 没有返回声音');
   return {blob:new Blob([bytes],{type:/^wav_/.test(String(format))?'audio/wav':/^opus_/.test(String(format))?'audio/ogg':'audio/mpeg'}),cost:Number.isFinite(cost)&&cost>=0?cost:null};}
  post(request,body,signal){if(request.engine==='doubao'){const key=this.currentKey('doubao'),headers={'Content-Type':'application/json','X-Api-Resource-Id':request.resourceId,'X-Api-Request-Id':crypto.randomUUID(),...(request.appId?{'X-Api-App-Id':request.appId,'X-Api-Access-Key':key}:{'X-Api-Key':key})};if(!key)throw Error('请先填写豆包语音的 API Key');return this.fetch(request.url,{method:'POST',headers,body:JSON.stringify(body)},signal).catch(error=>{if(!/无法连接/.test(error.message)||proxyAddress(request.url))throw error;throw Error(/^https?:\/\/openspeech\.bytedance\.com\//i.test(request.url)?DOUBAO_DIRECT_NOTE:DOUBAO_RELAY_NOTE);});}
- const init={method:'POST',headers:{...this.headers(request.engine),'Content-Type':'application/json',...request.headers},body:JSON.stringify(body)};return request.viaTavern?this.viaTavern(request.url,init,signal):this.fetch(request.url,init,signal);}
+ const init={method:'POST',headers:{...this.headers(request.engine),'Content-Type':'application/json',...request.headers},body:JSON.stringify(body)};
+ // Breeze's server lets no web page call it: a relay that cannot be reached is said to be one, not a key problem.
+ if(request.engine==='breeze')return (request.viaTavern?this.throughTavern(request.url,init,signal):this.fetch(request.url,init,signal)).catch(error=>{if(signal?.aborted||!/无法连接/.test(error.message))throw error;throw Error(P.BREEZE_RELAY_NOTE);});
+ return request.viaTavern?this.viaTavern(request.url,init,signal):this.fetch(request.url,init,signal);}
  /** Fish's own /v1/tts lets no web page call it: asked through the tavern's proxy, which must be switched on. */
  async viaTavern(url,init,signal){if(!this.proxy)throw Error(FISH_PROXY_NOTE);const r=await this.proxy(url,init,signal).catch(error=>{if(signal?.aborted)throw error;throw Error('连不上酒馆的转发。'+FISH_PROXY_NOTE);});
   if(r.redirected||r.status===401&&/text\/html/i.test(r.headers?.get('content-type')||''))throw Object.assign(Error('酒馆转发返回了登录页面，可能是云酒馆登录失效或转发接口限制；这不是音色不存在。请先重新登录酒馆，仍失败时查看日志中的酒馆转发请求'),{code:'TAVERN_AUTH',status:r.status});
@@ -371,15 +405,46 @@ export class Providers{
   // Fish's own answer, said as such further on).
   if(r.ok&&!/json/i.test(r.headers?.get('content-type')||'')&&audioKind(new Uint8Array(await r.clone().arrayBuffer().catch(()=>new ArrayBuffer(0))).subarray(0,64))==='text')throw none;
   return r;}
+  /**
+   * A Breeze call through the tavern's /proxy/: what comes back is the service's own answer, or the tavern's words
+   * about itself (no proxy here; the proxy switched off), said as such. Breeze's refusals are JSON, read further on.
+   */
+  async throughTavern(url,init,signal){
+   if(!this.proxy)throw Error(P.BREEZE_PROXY_NOTE);
+   const r=await this.proxy(url,init,signal).catch(error=>{if(signal?.aborted)throw error;throw Error('连不上酒馆的转发。'+P.BREEZE_PROXY_NOTE);});
+   if(r.redirected||r.status===401&&/text\/html/i.test(r.headers?.get('content-type')||''))throw Object.assign(Error('酒馆转发返回了登录页面，可能是云酒馆登录失效或转发接口限制。请先重新登录酒馆，仍失败时查看日志中的酒馆转发请求'),{code:'TAVERN_AUTH',status:r.status});
+   const said=r.ok?await r.clone().text().catch(()=>''):'';
+   if(/CORS proxy is disabled/i.test(said))throw Error(P.BREEZE_PROXY_NOTE);
+   // A tavern without the proxy (an app's tavern) answers its own page instead of asking: words, not a sound or JSON.
+   if(noTavernProxy(said))throw Object.assign(Error(P.BREEZE_PROXY_PAGE),{code:'TAVERN_PROXY'});
+   return r;
+  }
  /** Shared discovery entry: official catalog when it exists, otherwise verified presets.
   * In-memory caching avoids repeated requests; failure never destroys the last useful list. */
  async voiceModels(engine, connection = {}, refresh = false) {
-  if(!['fish','mini','eleven','mimo','doubao'].includes(engine)) throw Error('引擎不支持模型发现');
+  if(!['fish','mini','eleven','mimo','doubao','breeze'].includes(engine)) throw Error('引擎不支持模型发现');
   const fallback=P.catalogs[engine].models;
   const saved=connection.model||'';
   const cached=this.modelCache.get(engine);
   if(!refresh && cached && Date.now()-cached.at<30*60*1000)
     return {...cached, models:mergeVoiceModels(engine,fallback,cached.models,saved)};
+  // Breeze lists its models at /v1/models (a bare list, as ElevenLabs does), read the way its lines are sent.
+  if(engine==='breeze'){
+   // As below for Fish and ElevenLabs: when the list cannot be read, the shipped models stay and the reason is told.
+   try {
+    const where=breezeRoute(connection);if(!where.url)throw Error('接口地址无效');
+    const url=breezeAddress(where,'/v1/models'),init={headers:this.headers('breeze')};
+    const response=await (where.viaTavern?this.throughTavern(url,init):this.fetch(url,init));
+    if(!response.ok)throw await httpError('breeze',response,'模型目录读取失败',[this.currentKey('breeze')]);
+    const models=parseVoiceModels('breeze',await response.json());
+    if(!models.length)throw Error('未返回可识别的语音模型');
+    const entry={models,source:'official',at:Date.now(),note:''};
+    this.modelCache.set(engine,entry);
+    return {...entry,models:mergeVoiceModels(engine,fallback,models,saved)};
+   } catch(error) {
+    return {models:mergeVoiceModels(engine,fallback,cached?.models||[],saved),source:cached?'cache':'preset',note:'模型目录读取失败：'+error.message};
+   }
+  }
   if(engine!=='fish' && engine!=='eleven')
     return {models:mergeVoiceModels(engine,fallback,[],saved),source:'preset',note:'服务暂无已适配的模型目录接口，可手动填写新模型 ID'};
   try {
@@ -400,6 +465,18 @@ export class Providers{
    return {models:mergeVoiceModels(engine,fallback,previous,saved),source:cached?'cache':'preset',note:'模型目录读取失败：'+error.message};
   }
  }
+  /**
+   * Breeze Blue's voices (the public catalog and the account's own), a page at a time, as the role picker reads them.
+   */
+  async breezeVoices(c,search='',page=0,token=''){
+   const where=breezeRoute(c);if(!where.url)throw Error('接口地址无效');
+   const query=new URLSearchParams({page_size:'100'});if(token)query.set('next_page_token',token);else query.set('page',String(page+1));if(search)query.set('search',search);
+   const url=breezeAddress(where,'/v1/voices',query),init={headers:this.headers('breeze')};
+   const response=await (where.viaTavern?this.throughTavern(url,init):this.fetch(url,init));
+   if(!response.ok)throw await httpError('breeze',response,'音色读取失败',[this.currentKey('breeze')]);
+   const data=await response.json();if(!Array.isArray(data.voices))throw Error('音色列表格式不符');
+   return {voices:data.voices.map(v=>({id:v.voice_id,name:v.name||v.voice_id,info:breezeVoiceInfo(v)})).filter(v=>typeof v.id==='string'),more:!!data.has_more,token:data.next_page_token||'',note:Number(data.total)?`共 ${data.total} 个音色`:'音色列表已读取'};
+  }
  /** The models Fish's compat endpoint serves (no key needed), read once a page and again after half an hour; true when what goes where changed. */
  fishCatalog(){const now=Date.now();if(this.catalogRead&&now-this.catalogAt<30*60*1000)return this.catalogRead;this.catalogAt=now;
   return this.catalogRead=fetchWithPolicy(this.fetcher,FISH_API+'/compat/v1/models',{}).then(async r=>{if(!r.ok)throw Error('HTTP '+r.status);const json=await r.json();return setFishCompat((json?.data||[]).map(m=>m?.id).filter(id=>typeof id==='string'));}).catch(()=>{this.catalogRead=null;return false;});}
@@ -407,6 +484,7 @@ export class Providers{
  static voiceInfo(engine,v){const list=x=>Array.isArray(x)?x.filter(y=>typeof y==='string'):[];const parts=engine==='fish'?[v.description,list(v.tags).join(' '),list(v.languages).join('/')]:engine==='mini'?[Array.isArray(v.description)?list(v.description).join('；'):v.description]:[Object.values(v.labels&&typeof v.labels==='object'?v.labels:{}).filter(x=>typeof x==='string').join(' '),v.description];return parts.filter(x=>typeof x==='string'&&x.trim()).map(x=>x.trim().replace(/\s+/g,' ')).join(' · ').slice(0,240);}
  async voices(engine,c,{search='',page=0,token='',kind='voice'}={}){
   if(engine==='doubao'){const q=search.trim().toLowerCase(),saved=(c.params.voices||[]).filter(v=>v.id?.trim()).map(v=>({id:v.id.trim(),name:v.name.trim()||v.id.trim()})),all=[...saved,...(c.model==='seed-tts-2.0'?DOUBAO_VOICES:[])].filter((v,i,rows)=>rows.findIndex(x=>x.id===v.id)===i);return {voices:all.filter(v=>!q||(v.id+' '+v.name).toLowerCase().includes(q)),more:false,token:'',note:'本地音色列表；可直接粘贴控制台的音色 ID，这里不校验密钥或音色授权'};}
+  if(engine==='breeze')return this.breezeVoices(c,search,page,token);
   if(engine==='custom')return this.customVoiceList(c,search,page,token,kind);
   if(engine==='fish'&&P.fishOpenAI(c))throw Error('这个中转（OpenAI 格式）没有音色列表：在角色的「音色」里直接填 Fish 的音色 ID（fish.audio 网站上音色页面地址里那串字母数字）');
   if(engine==='mimo'){const mode=P.mimoMode(c.model),q=search.trim().toLowerCase();const all=mode==='preset'?P.vocab.MIMO_VOICES.map(([id,name])=>({id,name})):mode==='clone'?c.params.samples.filter(x=>String(x.name).trim()).map(x=>({id:String(x.name).trim(),name:String(x.name).trim()+' · 克隆样本'})):[];
@@ -418,13 +496,22 @@ export class Providers{
   * /v1/user/subscription (credits of the current period). Fish: {kind:'credit', credit, free} from /wallet/self/api-credit.
   */
  async balance(engine,c={}){
-  if(!['eleven','fish'].includes(engine))throw Error('这家引擎没有提供余额查询');
+  if(!['eleven','fish','breeze'].includes(engine))throw Error('这家引擎没有提供余额查询');
   const headers=this.headers(engine),key=this.currentKey(engine);
   if(engine==='eleven'){
    const response=await this.fetch(P.elevenBase(c)+'/v1/user/subscription',{headers});
    if(!response.ok)throw await httpError(engine,response,'额度读取失败',[key]);
    const d=await response.json(),used=Number(d.character_count)||0,limit=Number(d.character_limit)||0;
    return {engine,kind:'characters',used,limit,left:Math.max(0,limit-used),resetAt:Number(d.next_character_count_reset_unix)>0?Number(d.next_character_count_reset_unix)*1000:null,tier:String(d.tier||''),status:String(d.status||'')};
+  }
+  // Breeze Blue: credits, shared between its Studio and the Developer API (10 billable units are 1 credit).
+  if(engine==='breeze'){
+   const where=breezeRoute(c);if(!where.url)throw Error('接口地址无效');
+   const url=breezeAddress(where,'/v1/balance'),response=await (where.viaTavern?this.throughTavern(url,{headers}):this.fetch(url,{headers}));
+   if(!response.ok)throw await httpError('breeze',response,'余额读取失败',[key]);
+   const data=await response.json(),credit=Number(data?.balance);
+   if(!Number.isFinite(credit))throw Error('Breeze Blue 返回的余额格式不符');
+   return {engine,kind:'credit',credit,pending:data?.settlement_pending===true};
   }
   if(engine==='fish'){
    if(P.fishOpenAI(c))throw Error('这个中转不提供余额查询，额度以中转网站上显示的为准');

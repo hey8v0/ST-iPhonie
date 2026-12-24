@@ -82,6 +82,7 @@
   --stepfun:#4a45a8;--stepfun-ink:#27256a;--stepfun-soft:#e6e6f0;--stepfun-btn:#3a3690;--stepfun-on:#fff;
   --lyria:#4fc0b8;--lyria-ink:#175d5a;--lyria-soft:#e0f0ee;--lyria-btn:#44a39f;--lyria-on:#fff;
   --replicate:#a8445f;--replicate-ink:#581d31;--replicate-soft:#f3e3e7;--replicate-btn:#8e3a50;--replicate-on:#fff;
+  --breeze:#5aa7b5;--breeze-ink:#2f5f68;--breeze-soft:#e0eef0;--breeze-btn:#4a93a1;--breeze-on:#fff;
   font-family:"PingFang SC","HarmonyOS Sans SC","MiSans","Microsoft YaHei",system-ui,sans-serif;
 }
 :root[data-skin=fresh][data-theme=dark]{
@@ -103,6 +104,7 @@
   --stepfun:#6f70c8;--stepfun-ink:#c5c9ec;--stepfun-soft:#2b2d45;--stepfun-btn:#4a5094;--stepfun-on:#fff;
   --lyria:#68d8e0;--lyria-ink:#c5ebe8;--lyria-soft:#22393a;--lyria-btn:#68d8e0;--lyria-on:#122020;
   --replicate:#c8707f;--replicate-ink:#ecc4cc;--replicate-soft:#3b2a2e;--replicate-btn:#9c5568;--replicate-on:#fff;
+  --breeze:#8fd3dc;--breeze-ink:#c9ecef;--breeze-soft:#22393c;--breeze-btn:#8fd3dc;--breeze-on:#12262a;
 }
 :root[data-skin=fresh] .device{background:linear-gradient(135deg,#fbf9f2,#e3ddcc 34%,#f6f2e7 56%,#d7d0bd 80%,#f1ece0);box-shadow:0 0 0 1px #c9c1ab,0 24px 50px -22px rgba(70,70,50,.45)}
 :root[data-skin=fresh][data-theme=dark] .device{background:linear-gradient(135deg,#3a342d,#1c1915 36%,#2d2822 60%,#141210);box-shadow:0 0 0 1px #3d372f,0 24px 50px -20px #000}
