@@ -2190,6 +2190,8 @@ summary:has(.fold-note):after{margin-left:8px;flex-shrink:0}
 .style-group-body{display:grid;grid-template-rows:1fr;transition:grid-template-rows .36s cubic-bezier(.2,.9,.25,1.04)}
 .style-group-body[data-closed]{grid-template-rows:0fr}
 .style-group-inner{min-height:0;overflow:hidden}
+.style-list.sorting{overflow:visible;touch-action:none}
+.style-list.sorting .sw-main{touch-action:none}
 .style-list.sorting .style-group-body:not([data-closed])>.style-group-inner{overflow:visible}
 .style-group-inner .sw-body{position:relative;padding-left:22px}
 .style-group-inner .sw-body::before{content:"";position:absolute;left:8px;top:12px;bottom:12px;width:2px;border-radius:2px;background:color-mix(in srgb,var(--accent) 32%,transparent)}

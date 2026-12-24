@@ -98,14 +98,22 @@ export function layerSort({ctx, list, tree, commit, paint, groupName, scroller =
     if (!carried.length) return null;
     const wholeGroups = carried.some(x => x.head);
     const movingRows = new Set(carried.map(x => x.head ? 'g:' + x.head : x.style));
-    const box = scroller?.() || list.closest('.sheet-body') || list.parentElement, frame = box.getBoundingClientRect();
+    const box = scroller?.() || list.closest('.sheet-body') || list.parentElement;
+    const frameOf = () => box.getBoundingClientRect();
+    const scaleY = () => {
+      const h = box.offsetHeight, rh = frameOf().height;
+      return h > 0 && rh > 0 ? rh / h : 1;
+    };
+    const rowViewportBefore = row.getBoundingClientRect().top;
+    const fingerOffset = point.y - rowViewportBefore;
     const bodies = new Map([...list.querySelectorAll('[data-group-body]')].map(el => [el.dataset.groupBody, el]));
     const closed = g => !!bodies.get(g)?.hasAttribute('data-closed');
-    // A group is carried shut, its 画风 under it.
+    // Apply sorting/lifted/collapse/hide state BEFORE measuring so content-visibility:auto rows and folded groups
+    // resolve to their final layout heights first, then compensate scrollTop so the lifted row never jumps.
+    list.classList.add('sorting');
     const own = gid ? bodyOf(gid) : null, wasOpen = !!own && !own.hasAttribute('data-closed');
     if (wasOpen) { own.style.transition = 'none'; own.setAttribute('data-closed', ''); void own.offsetHeight; own.style.transition = ''; }
-    const at = el => { const r = el.getBoundingClientRect(); return {top: r.top - frame.top + box.scrollTop, height: r.height}; };
-    const origin = at(row), hidden = [], allRows = rows();
+    const hidden = [], allRows = rows();
     for (const el of allRows) {
       if (el === row || !movingRows.has(el.dataset.swipe)) continue;
       const other = el.dataset.swipe;
@@ -113,6 +121,17 @@ export function layerSort({ctx, list, tree, commit, paint, groupName, scroller =
         if (node && !node.hidden) { node.hidden = true; hidden.push(node); }
       }
     }
+    row.style.transform = '';
+    row.classList.add('lifted');
+    if (carried.length > 1) row.dataset.dragCount = String(carried.length);
+    const sy0 = scaleY();
+    const rowViewportAfter = row.getBoundingClientRect().top;
+    const layoutDelta = (rowViewportAfter - rowViewportBefore) / sy0;
+    if (Math.abs(layoutDelta) > 0.5 && box.scrollHeight > box.clientHeight) {
+      box.scrollTop = clamp(box.scrollTop + layoutDelta, 0, Math.max(0, box.scrollHeight - box.clientHeight));
+    }
+    const f0 = frameOf(), scroll0 = box.scrollTop;
+    const at = el => { const r = el.getBoundingClientRect(); return {top: (r.top - f0.top) / sy0 + scroll0, height: r.height / sy0}; };
     const self = at(row), from0 = row.closest('[data-group-body]')?.dataset.groupBody || '', items = [];
     for (const r of allRows) {
       if (movingRows.has(r.dataset.swipe)) continue;
@@ -121,15 +140,13 @@ export function layerSort({ctx, list, tree, commit, paint, groupName, scroller =
       const rid = r.dataset.swipe, kind = rid.startsWith('g:') ? 'group' : 'style';
       items.push({el: r, kind, id: rid, group: kind === 'group' ? rid.slice(2) : inGroup, ...at(r), shift: 0});
     }
-    const from = items.filter(it => it.top < self.top).length, grab = point.y - frame.top + box.scrollTop - origin.top;
+    const from = items.filter(it => it.top < self.top).length;
     let last = point, k = from, group = from0, into = '', over = null, raf = 0, over0 = '';
-    // The row itself follows the finger at once; its face lifts (and is set in for a group) on its own spring.
-    list.classList.add('sorting');
-    row.classList.add('lifted');
-    if (carried.length > 1) row.dataset.dragCount = String(carried.length);
+    let upEdgeArmed = point.y >= f0.top + EDGE, downEdgeArmed = point.y <= f0.bottom - EDGE;
     /** Where the row would land for the finger now: the others moved aside to make room. */
     function follow() {
-      const top = last.y - frame.top + box.scrollTop - grab, middle = top + self.height / 2;
+      const f = frameOf(), sy = scaleY();
+      const top = (last.y - fingerOffset - f.top) / sy + box.scrollTop, middle = top + self.height / 2;
       let n = 0;
       while (n < items.length && items[n].top + items[n].height / 2 < middle) n++;
       into = '';
@@ -151,7 +168,7 @@ export function layerSort({ctx, list, tree, commit, paint, groupName, scroller =
         else if (above?.kind === 'group' && !closed(above.group)) group = above.group;
         else if (above?.kind === 'style' && above.group) {
           // Just after a group's last 画风: it stays as it came (in or out) unless the finger goes sideways.
-          const dx = last.x - point.x;
+          const dx = (last.x - point.x) / sy;
           group = above.group === from0 ? (dx < -SIDEWAYS ? '' : above.group) : (dx > SIDEWAYS ? above.group : '');
         } else group = '';
       }
@@ -174,10 +191,17 @@ export function layerSort({ctx, list, tree, commit, paint, groupName, scroller =
     /** Near the top or bottom of the sheet the list scrolls, faster the nearer the finger is. */
     function scroll() {
       raf = 0;
-      const y = last.y, v = y < frame.top + EDGE ? -(frame.top + EDGE - y) : y > frame.bottom - EDGE ? y - (frame.bottom - EDGE) : 0;
+      const f = frameOf(), y = last.y;
+      if (y >= f.top + EDGE) upEdgeArmed = true;
+      if (y <= f.bottom - EDGE) downEdgeArmed = true;
+      const wantUp = y < f.top + EDGE && (upEdgeArmed || y < point.y - 6);
+      const wantDown = y > f.bottom - EDGE && (downEdgeArmed || y > point.y + 6);
+      const v = wantUp ? -(f.top + EDGE - y) : wantDown ? y - (f.bottom - EDGE) : 0;
       if (!v) return;
       const was = box.scrollTop;
-      box.scrollTop = clamp(was + v / 3, 0, box.scrollHeight - box.clientHeight);
+      const ratio = Math.min(1, Math.abs(v) / EDGE);
+      const step = Math.sign(v) * Math.max(1.5, ratio * ratio * 12);
+      box.scrollTop = clamp(was + step, 0, Math.max(0, box.scrollHeight - box.clientHeight));
       // at the end of the list it stops (the next move starts it again)
       if (box.scrollTop === was) return;
       follow();

@@ -1,5 +1,7 @@
 // Logical coordinates stay fixed when the phone is scaled or rotated.
-import {canvas, loop, rand, shuffle, thinkDelay} from './kit.js';
+import {canvas, density, loop, rand, shuffle, thinkDelay} from './kit.js';
+import {esc} from '../common.js';
+import {icon} from '../icons.js';
 export {rand, shuffle};
 export const ink='#17243e', cream='#fff7df', gold='#ffce62', mint='#73eed2', rose='#ff8194', blue='#89c8ff', lilac='#c6a4ff';
 export const colors=[mint,rose,gold,blue,lilac,'#ffab70'];
@@ -9,7 +11,7 @@ export const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
 export const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
 export const wait=s=>{s.wait=thinkDelay({fast:true})/1000;};
 
-function painter(g,hits,getPressed) {
+function painter(g,hits,getPressed,getSize=()=>({w:340,h:460})) {
   function box(x,y,w,h,c,r=10,stroke) {
     g.beginPath();g.roundRect(x,y,w,h,r);
     if(c){g.fillStyle=c;g.fill();}
@@ -85,12 +87,13 @@ function painter(g,hits,getPressed) {
     glow(x+w/2,y+h*.34,Math.max(w,h)*.55,'#ffffff',.075);
   }
   function sky(a='#334069',b='#141d37',t=0){
-    box(0,0,340,460,grad(0,460,a,b),0);
-    glow(170,62,195,'#ffffff',.11);
-    glow(56,145+Math.sin(t*.7)*8,92,'#a8d8ff',.06);
-    glow(292,395,148,'#000000',.18);
+    const {w:W,h:H}=getSize();
+    box(0,0,W,H,grad(0,H,a,b),0);
+    glow(W/2,H*.135,Math.max(W,H)*.42,'#ffffff',.11);
+    glow(W*.16,H*.315+Math.sin(t*.7)*8,Math.min(W,H)*.28,'#a8d8ff',.06);
+    glow(W*.86,H*.86,Math.max(W,H)*.34,'#000000',.18);
     for(let i=1;i<46;i++){
-      const sx=(i*157)%340,sy=(i*i*43)%460,base=i%3*.58+.42;
+      const sx=(i*157)%W,sy=(i*i*43)%H,base=i%3*.58+.42;
       const tw=t?(.62+.38*Math.sin(t*2.1+i*1.3)):1;
       g.save();g.globalAlpha=.2*tw;
       if(i%11===0&&tw>.72)star(sx,sy,base*2.8,'#ffffff');
@@ -178,25 +181,55 @@ function painter(g,hits,getPressed) {
 export function arcade(meta,rules) {
   return {...meta,icon:'arc'+meta.id,accentLight:meta.light||'#ffe9b8',begin:rules.start,
     make({win,doc,host,saved,api}) {
+      const landCfg=meta.landscape||null;
+      let W=340,H=460,landscape=false,rot90=false,confirmRestart=false,overState=null;
       const wrap=doc.createElement('div');
       wrap.className='arc-field';
-      const {canvas:screen,g}=canvas(doc,340,460,{alpha:false});
+      const {canvas:screen,g}=canvas(doc,W,H,{alpha:false});
       screen.setAttribute('aria-label',meta.name+'。'+meta.how);
-      wrap.append(screen);host.replaceChildren(wrap);
+      let rootNode=wrap,boxEl=wrap,orientBtn=null,overBox=null;
+      if(landCfg){
+        rootNode=doc.createElement('div');
+        rootNode.className='arc-shell';
+        const topBar=doc.createElement('div');
+        topBar.className='arc-top';
+        topBar.innerHTML=`<span class="arc-top-hint">${esc(landCfg.hint||'横屏视野更宽敞')}</span>`
+          +`<button type="button" class="arc-orient" data-arc-orient aria-pressed="false">${icon('swap')}<span>${esc(landCfg.label||'横屏模式')}</span></button>`;
+        orientBtn=topBar.querySelector('[data-arc-orient]');
+        boxEl=doc.createElement('div');
+        boxEl.className='arc-canvas-box';
+        const landBar=doc.createElement('div');
+        landBar.className='arc-land-bar';
+        landBar.innerHTML=`<button type="button" class="arc-land-btn arc-land-restart" data-arc-land-restart>${icon('refresh')}<span>重开</span></button>`
+          +`<button type="button" class="arc-land-btn arc-land-exit" data-arc-land-exit>${icon('swap')}<span>竖屏</span></button>`;
+        boxEl.append(screen,landBar);
+        overBox=doc.createElement('div');
+        overBox.className='arc-over';
+        overBox.dataset.arcOver='';
+        overBox.hidden=true;
+        wrap.append(boxEl,overBox);
+        rootNode.append(topBar,wrap);
+      }else{
+        wrap.append(screen);
+      }
+      host.replaceChildren(rootNode);
       let activeKey=null;
-      const hits=[],p=painter(g,hits,()=>activeKey),fx=[],controls=new Map();
+      const hits=[],p=painter(g,hits,()=>activeKey,()=>({w:W,h:H})),fx=[],controls=new Map();
       let reduced=api.lightMotion?.() ?? win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
       const trimFx=()=>{ if(fx.length>96)fx.splice(0,fx.length-96); };
       let s=saved?.version===1?structuredClone(saved):rules.start(win);
       let paused=!!(saved&&meta.live),ended=false,disposed=false,pointer=null,down=null,dirty=true;
       let score=-1,clock=0,press=null,anim=null,shakeFx=null,bannerFx=null,flashFx=null;
       const play={
+        get w(){return W;},
+        get h(){return H;},
+        get landscape(){return landscape;},
         get reduced(){return reduced;},
         sound:(name,o)=>api.sound?.(name,o),
         motion(name,duration=.35){if(!reduced)anim={name,duration,time:duration};},
         shake(amp=5,dur=.24){if(!reduced)shakeFx={amp,dur,t:dur};},
         flash(color=gold,alpha=.28,dur=.24){if(!reduced)flashFx={color,alpha,dur,t:dur};},
-        banner(text,color=gold,dur=.95,y=152){
+        banner(text,color=gold,dur=.95,y=Math.round(H*.34)){
           bannerFx={text:String(text),color,dur:reduced?Math.min(.5,dur):dur,t:reduced?Math.min(.5,dur):dur,y};
         },
         ring(x,y,c=cream,maxR=44,dur=.36){
@@ -211,10 +244,10 @@ export function arcade(meta,rules) {
             fx.push({kind:shape,x,y,c:i%4===0&&n>=12?cream:c,dx:Math.sin(a)*v,dy:Math.cos(a)*v-58,t:.52,size:3.4+(i%3)});
           }
           if(label){
-            const width=Math.min(156,Array.from(label).length*13.5+22);
-            const left=clamp(x,width/2+4,336-width/2);
+            const width=Math.min(180,Array.from(label).length*13.5+22);
+            const left=clamp(x,width/2+4,W-4-width/2);
             for(const q of fx)if(q.label&&Math.abs(q.x-left)<(q.width+width)/2&&Math.abs(q.y-(y-16))<26)q.t=0;
-            fx.push({x:left,y:clamp(y-16,56,412),width,c,label,t:.8,dur:.8,dy:reduced?0:-36,dx:0});
+            fx.push({x:left,y:clamp(y-16,44,H-44),width,c,label,t:.8,dur:.8,dy:reduced?0:-36,dx:0});
           }
           trimFx();
         },
@@ -224,8 +257,101 @@ export function arcade(meta,rules) {
           s.finish=reduced ? .35 : 1.25;
         },
       };
+      function resizeCanvas(w,h){
+        W=w;H=h;
+        const ratio=density(win);
+        screen.width=Math.round(W*ratio);
+        screen.height=Math.round(H*ratio);
+        screen.style.width=W+'px';
+        screen.style.height=H+'px';
+        g?.setTransform?.(screen.width/W,0,0,screen.height/H,0,0);
+      }
+      function syncLandscapeBounds(){
+        if(!landCfg)return;
+        if(!landscape){
+          rot90=false;
+          wrap.classList.remove('arc-rot90');
+          wrap.style.removeProperty('--arc-sw');
+          wrap.style.removeProperty('--arc-sh');
+          boxEl.style.width='';
+          boxEl.style.height='';
+          return;
+        }
+        const hostBox=wrap.closest?.('.screen');
+        const sw=hostBox?.clientWidth||win.innerWidth||0;
+        const sh=hostBox?.clientHeight||win.innerHeight||0;
+        if(sw>0&&sh>0){
+          wrap.style.setProperty('--arc-sw',`${Math.round(sw)}px`);
+          wrap.style.setProperty('--arc-sh',`${Math.round(sh)}px`);
+          rot90=sw<sh;
+          const padX=rot90?48:24,padY=12;
+          const availW=Math.max(120,(rot90?sh:sw)-padX);
+          const availH=Math.max(120,(rot90?sw:sh)-padY);
+          const sc=Math.min(availW/W,availH/H);
+          boxEl.style.width=`${Math.round(W*sc)}px`;
+          boxEl.style.height=`${Math.round(H*sc)}px`;
+        }else{
+          rot90=false;
+          boxEl.style.width='';
+          boxEl.style.height='';
+        }
+        wrap.classList.toggle('arc-rot90',rot90);
+      }
+      function renderOver(){
+        if(!overBox)return;
+        if(confirmRestart){
+          overBox.innerHTML=`<div class="arc-over-card"><strong>重新开始这局？</strong><p>这一局的进度会清除，最高纪录会保留。</p><div class="arc-over-actions"><button type="button" class="arc-over-btn" data-arc-confirm-no>继续玩</button><button type="button" class="arc-over-btn arc-over-primary" data-arc-confirm-yes>重新开始</button></div></div>`;
+          overBox.hidden=false;
+          overBox.querySelector('[data-arc-confirm-yes]')?.focus({preventScroll:true});
+          return;
+        }
+        if(overState){
+          const title=overState.record?'新纪录！':overState.win?'赢啦！':'游戏结束';
+          overBox.innerHTML=`<div class="arc-over-card${overState.record?' is-record':''}"><strong>${title}</strong>${overState.text?`<p>${esc(overState.text)}</p>`:''}${overState.score?`<p class="arc-over-score">${overState.score}</p>`:''}<div class="arc-over-actions">${landscape?'<button type="button" class="arc-over-btn" data-arc-land-exit>退出横屏</button>':''}<button type="button" class="arc-over-btn arc-over-primary" data-arc-replay>再来一局</button></div></div>`;
+          overBox.hidden=false;
+          overBox.querySelector('[data-arc-replay]')?.focus({preventScroll:true});
+          return;
+        }
+        overBox.hidden=true;
+        overBox.innerHTML='';
+      }
+      function setLandscape(on){
+        if(!landCfg)return;
+        const next=!!on;
+        if(next===landscape){syncLandscapeBounds();return;}
+        landscape=next;
+        confirmRestart=false;
+        resetInput();
+        resizeCanvas(landscape?landCfg.w:340,landscape?landCfg.h:460);
+        wrap.classList.toggle('arc-landscape',landscape);
+        syncLandscapeBounds();
+        if(orientBtn){
+          orientBtn.setAttribute('aria-pressed',String(landscape));
+          const span=orientBtn.querySelector('span');
+          if(span)span.textContent=landscape?'退出横屏':(landCfg.label||'横屏模式');
+        }
+        for(const el of controls.values())el.rect='';
+        dirty=true;
+        paint();
+        renderOver();
+      }
+      const onResize=()=>{if(landscape)syncLandscapeBounds();};
+      if(landCfg){
+        win.addEventListener?.('resize',onResize);
+        rootNode.addEventListener('click',e=>{
+          if(e.target.closest('[data-arc-orient]')){api.sound?.('tap');setLandscape(!landscape);return;}
+          if(e.target.closest('[data-arc-land-exit]')){api.sound?.('tap');setLandscape(false);return;}
+          if(e.target.closest('[data-arc-land-restart]')){
+            api.sound?.('tap');
+            if(ended){restart();return;}
+            confirmRestart=true;renderOver();return;
+          }
+          if(e.target.closest('[data-arc-confirm-no]')){api.sound?.('tap');confirmRestart=false;renderOver();return;}
+          if(e.target.closest('[data-arc-confirm-yes]')||e.target.closest('[data-arc-replay]')){api.sound?.('tap');restart();}
+        });
+      }
       function interact(key) {
-        if(paused||ended||s.finish||disposed||s.wait>0)return;
+        if(paused||ended||s.finish||disposed||s.wait>0||confirmRestart)return;
         rules.act?.(s,key,play);dirty=true;paint();api.save?.();wake();
       }
       function controlsForHits(){
@@ -235,11 +361,12 @@ export function arcade(meta,rules) {
           let el=controls.get(key);
           if(!el){
             el=doc.createElement('button');el.type='button';el.dataset.arc=key;
-            el.onclick=()=>interact(key);wrap.append(el);controls.set(key,el);
+            el.onclick=()=>interact(key);boxEl.append(el);controls.set(key,el);
           }
-          if(el.getAttribute('aria-label')===String(label)&&el.rect===x+','+y+','+w+','+h)continue;
-          el.rect=x+','+y+','+w+','+h;el.setAttribute('aria-label',label);
-          el.style.cssText='left:'+x/3.4+'%;top:'+y/4.6+'%;width:'+w/3.4+'%;height:'+h/4.6+'%';
+          const sig=W+','+H+':'+x+','+y+','+w+','+h;
+          if(el.getAttribute('aria-label')===String(label)&&el.rect===sig)continue;
+          el.rect=sig;el.setAttribute('aria-label',label);
+          el.style.cssText='left:'+(x*100/W)+'%;top:'+(y*100/H)+'%;width:'+(w*100/W)+'%;height:'+(h*100/H)+'%';
         }
         for(const [key,el] of controls)if(!seen.has(key)){el.remove();controls.delete(key);}
       }
@@ -251,12 +378,13 @@ export function arcade(meta,rules) {
           const k=shakeFx.t/shakeFx.dur,mag=shakeFx.amp*k;
           g.translate((Math.sin(clock*82)*mag),(Math.cos(clock*67)*mag*.85));
         }
+        p.w=W;p.h=H;p.landscape=landscape;
         p.reduced=reduced;
         p.motion=name=>anim?.name===name?anim.time/anim.duration:0;
         rules.draw(s,p,reduced?0:clock);
         if(flashFx){
           g.save();g.globalAlpha=flashFx.alpha*(flashFx.t/flashFx.dur);
-          p.box(0,0,340,460,flashFx.color,0);
+          p.box(0,0,W,H,flashFx.color,0);
           g.restore();
         }
         if(press){
@@ -293,7 +421,7 @@ export function arcade(meta,rules) {
           const prog=1-bannerFx.t/bannerFx.dur;
           const alpha=prog<.14?prog/.14:bannerFx.t<.22?bannerFx.t/.22:1;
           const sc=prog<.16?.82+prog/.16*.22:1;
-          p.at(170,bannerFx.y,0,()=>{
+          p.at(W/2,bannerFx.y,0,()=>{
             g.globalAlpha=clamp(alpha,0,1);
             p.glow(0,0,126,bannerFx.color,.32);
             p.box(-138,-22,276,44,'#091028ee',22,bannerFx.color);
@@ -315,7 +443,17 @@ export function arcade(meta,rules) {
         if(flashFx&&(flashFx.t-=dt)<=0)flashFx=null;
         if(s.finish){
           s.finish-=dt;
-          if(s.finish<=0){ended=true;timer.stop();api.over(s.result);return;}
+          if(s.finish<=0){
+            ended=true;timer.stop();
+            if(landCfg&&landscape){
+              const record=!!api.over({...s.result,inline:true});
+              overState={...s.result,record};
+              renderOver();
+            }else{
+              api.over(s.result);
+            }
+            return;
+          }
         }else if(s.wait>0){
           s.wait-=dt;
           if(s.wait<=0){s.wait=0;rules.act(s,'cpu',play);dirty=true;api.save?.();}
@@ -331,10 +469,12 @@ export function arcade(meta,rules) {
       });
       function point(e){
         const b=screen.getBoundingClientRect();
-        return {x:(e.clientX-b.left)*340/b.width,y:(e.clientY-b.top)*460/b.height};
+        if(!b.width||!b.height)return {x:0,y:0};
+        if(rot90)return {x:(e.clientY-b.top)*W/b.height,y:(b.right-e.clientX)*H/b.width};
+        return {x:(e.clientX-b.left)*W/b.width,y:(e.clientY-b.top)*H/b.height};
       }
       function gesture(type,e){
-        if(paused||ended||disposed||s.finish)return;
+        if(paused||ended||disposed||s.finish||confirmRestart)return;
         const pos=point(e);
         if(type==='down'){
           if(pointer!==null||e.button>0)return;
@@ -359,17 +499,36 @@ export function arcade(meta,rules) {
         if(ended||s.result)return null;
         const out=structuredClone(s);rules.cancel?.(out);return {...out,version:1};
       }
+      function restart(){
+        s=rules.start(win);resetInput();fx.length=0;press=anim=shakeFx=bannerFx=flashFx=null;
+        ended=paused=confirmRestart=false;overState=null;renderOver();api.hideOver?.();
+        dirty=true;paint();wake();
+      }
       paint();wake();
       return {state:snapshot,
+        setLandscape,
+        get landscape(){return landscape;},
         setReduced(value){
           reduced=value;
           if(value){press=anim=shakeFx=flashFx=null;fx.length=0;}
           paint();
         },
-        pause(){if(ended||paused)return false;paused=true;resetInput();timer.stop();return true;},
+        back(){
+          if(confirmRestart){confirmRestart=false;renderOver();return true;}
+          if(landscape){setLandscape(false);return true;}
+          return false;
+        },
+        key(e){
+          if(e.key==='Escape'){
+            if(confirmRestart){confirmRestart=false;renderOver();return true;}
+            if(landscape){setLandscape(false);return true;}
+          }
+          return false;
+        },
+        pause(){if(ended||paused)return false;paused=true;if(landscape)setLandscape(false);resetInput();timer.stop();return true;},
         resume(){paused=false;paint();wake();},
-        restart(){s=rules.start(win);resetInput();fx.length=0;press=anim=shakeFx=bannerFx=flashFx=null;ended=paused=false;dirty=true;paint();wake();},
-        dispose(){disposed=true;timer.stop();wrap.remove();controls.clear();},
+        restart,
+        dispose(){disposed=true;timer.stop();if(landCfg)win.removeEventListener?.('resize',onResize);rootNode.remove();controls.clear();},
       };
     }};
 }

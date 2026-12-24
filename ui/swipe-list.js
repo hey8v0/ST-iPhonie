@@ -100,14 +100,17 @@ export function mountSwipeList(list, {ctx, onAction = () => {}, onTap = null, bu
     if (!main || e.button > 0 || press || e.target.closest('.sw-more, input, textarea, select, [contenteditable]')) return;
     if (deliberatePick) suppress = 0;
     const row = main.closest('.sw-row');
-    const p = press = {id: e.pointerId, x: e.clientX, y: e.clientY, row, main, target: e.target, mode: '', start: open === row ? -room(row) : 0, at: Date.now(), vx: 0, last: {x: e.clientX, t: e.timeStamp || Date.now()}, crossed: false};
+    const scrollEl = row.closest('.sheet-body, .view') || list.parentElement;
+    const p = press = {id: e.pointerId, x: e.clientX, y: e.clientY, cx: e.clientX, cy: e.clientY, scrollEl, scrollTop: scrollEl?.scrollTop ?? 0, row, main, target: e.target, mode: '', start: open === row ? -room(row) : 0, at: Date.now(), vx: 0, last: {x: e.clientX, t: e.timeStamp || Date.now()}, crossed: false};
     // Hold a selected row to carry the selection. With no selection, any closed row can be moved.
     if (sort && (!chosen || chosen.has(row.dataset.swipe)) && open !== row) p.timer = win.setTimeout(() => {
       if (press !== p || p.mode) return;
-      const session = sort.start(row, {x: p.x, y: p.y}, chosen ? [...chosen] : undefined);
+      if (p.scrollEl && Math.abs(p.scrollEl.scrollTop - p.scrollTop) > 6) { press = null; return; }
+      close();
+      const session = sort.start(row, {x: p.cx, y: p.cy}, chosen ? [...chosen] : undefined);
       if (!session) return;
       p.mode = 'drag'; p.session = session;
-      close(); buzz();
+      buzz();
       try { list.setPointerCapture(p.id); } catch { /* fine */ }
     }, HOLD);
   }, {signal});
@@ -115,8 +118,10 @@ export function mountSwipeList(list, {ctx, onAction = () => {}, onTap = null, bu
     const p = press;
     if (!p || e.pointerId !== p.id) return;
     if (p.mode === 'drag') { p.session.move(e.clientX, e.clientY); return; }
+    p.cx = e.clientX; p.cy = e.clientY;
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
     if (!p.mode) {
+      if (p.scrollEl && Math.abs(p.scrollEl.scrollTop - p.scrollTop) > 6) { win.clearTimeout(p.timer); if (deliberatePick) suppress = Date.now(); press = null; return; }
       if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy) * 1.2) {
         win.clearTimeout(p.timer);
         p.mode = 'swipe';

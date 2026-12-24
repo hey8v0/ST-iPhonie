@@ -51,10 +51,34 @@
 }
 
 /* Illustrated game boards. The DOM controls mirror the painted hit regions for keyboard access. */
+.arc-shell{width:100%;display:flex;flex-direction:column;align-items:center;gap:8px}
+.arc-top{width:min(100%,394px);display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.arc-top-hint{font-size:12px;font-weight:600;color:var(--ink2);line-height:1.3;min-width:0;flex:1 1 130px}
+.arc-orient{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:700 12.5px/1 inherit;padding:0 12px;border-radius:999px;cursor:pointer;min-height:36px;flex:none;box-shadow:0 2px 8px -4px rgba(10,20,40,.22)}
+.arc-orient svg{width:15px;height:15px}
+.arc-orient[aria-pressed="true"]{background:var(--accent-btn,var(--accent));color:var(--on-accent,#fff);border-color:transparent}
 .game-host .arc-field{width:min(100%,394px,77dvh);position:relative;aspect-ratio:340/460;isolation:isolate;overflow:hidden;border-radius:20px;box-shadow:var(--shadow),0 14px 28px -16px rgba(10,18,40,.42),inset 0 0 0 1px rgba(255,255,255,.18);background:#17243e;touch-action:none}
+.arc-canvas-box{position:relative;width:100%;height:100%}
 .arc-field canvas{display:block;width:100%!important;height:100%!important;touch-action:none;cursor:pointer}
 .game-host .arc-field button[data-arc]{position:absolute;pointer-events:none;min-width:0;min-height:0;opacity:0;border:0;padding:0;margin:0}
 .game-host .arc-field button[data-arc]:focus-visible{opacity:1;background:transparent;box-shadow:inset 0 0 0 3px #fff;outline:2px solid #152541;border-radius:9px}
+.arc-land-bar{display:none;position:absolute;top:6px;right:10px;z-index:4;align-items:center;gap:6px}
+.arc-land-btn{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0 10px;border-radius:999px;border:1px solid rgba(255,255,255,.26);background:rgba(7,34,34,.86);color:#fff7df;font:700 12px/1 inherit;cursor:pointer;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
+.arc-land-btn svg{width:14px;height:14px}
+.arc-land-btn.arc-land-restart{color:#ffe082}
+.game-host .arc-field.arc-landscape{position:fixed;z-index:80;left:50%;top:50%;width:var(--arc-sw,100dvw);height:var(--arc-sh,100dvh);max-width:none;aspect-ratio:auto;border-radius:0;border:0;box-shadow:none;transform:translate(-50%,-50%);background:#0d2f32;display:flex;align-items:center;justify-content:center;padding:6px 12px;box-sizing:border-box;animation:none}
+.game-host .arc-field.arc-landscape.arc-rot90{width:var(--arc-sh,100dvh);height:var(--arc-sw,100dvw);transform:translate(-50%,-50%) rotate(90deg);padding:6px 24px}
+.game-host .arc-field.arc-landscape .arc-canvas-box{position:relative;flex:none;max-width:100%;max-height:100%;border-radius:14px;overflow:hidden;box-shadow:0 10px 28px rgba(0,0,0,.38),inset 0 0 0 1px rgba(255,255,255,.16)}
+.game-host .arc-field.arc-landscape .arc-land-bar{display:flex}
+.arc-over{position:absolute;inset:0;z-index:6;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(6,24,28,.76);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px)}
+.arc-over[hidden]{display:none}
+.arc-over-card{width:min(340px,88%);padding:16px 18px;border-radius:16px;background:rgba(12,44,48,.96);border:1.5px solid rgba(255,206,98,.48);box-shadow:0 14px 32px rgba(0,0,0,.48);text-align:center;color:#fff7df;display:flex;flex-direction:column;align-items:center;gap:8px}
+.arc-over-card strong{font-size:18px;line-height:1.25;color:#ffce62}
+.arc-over-card p{margin:0;font-size:12.5px;line-height:1.45;color:rgba(255,247,223,.88)}
+.arc-over-score{font:800 22px/1.1 ui-monospace,"Cascadia Mono",Consolas,monospace;color:#73eed2 !important}
+.arc-over-actions{display:flex;align-items:center;justify-content:center;gap:8px;margin-top:4px;flex-wrap:wrap;width:100%}
+.arc-over-btn{min-height:40px;padding:0 16px;border-radius:11px;border:1px solid rgba(255,255,255,.24);background:rgba(255,255,255,.12);color:#fff7df;font:700 13.5px/1 inherit;cursor:pointer}
+.arc-over-btn.arc-over-primary{background:linear-gradient(180deg,#73eed2,#23bfa2);color:#092427;border-color:transparent}
 @media(prefers-reduced-motion:no-preference){.arc-field{animation:arc-board-in .24s ease-out}@keyframes arc-board-in{from{opacity:.5;transform:translateY(5px)}}}
 
 /* ===== 1. 超级密码机 (Mastermind LED Handheld) ===== */

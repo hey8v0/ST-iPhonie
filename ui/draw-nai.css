@@ -259,8 +259,8 @@
 .custom-now{margin:-4px 0 12px}
 .custom-services{margin-bottom:6px}
 /* 画风列表：和图层一样的卡片，左边是效果图（没有图也是同样大小的格子，排起来整齐），在用的整行换颜色 */
-.style-picker .style-list .sw-row{border-top:0;padding-bottom:6px;content-visibility:auto;contain-intrinsic-size:auto 94px}
-.style-picker .style-list .sw-row.style-group{contain-intrinsic-size:auto 62px}
+.style-picker .style-list .sw-row{border-top:0;padding-bottom:6px;content-visibility:auto;contain-intrinsic-size:auto 88px}
+.style-picker .style-list .sw-row.style-group{contain-intrinsic-size:auto 68px}
 .style-picker .style-list.sorting .sw-row,.style-picker .style-list .sw-row.lifted{content-visibility:visible}
 .style-picker .style-list .sw-actions{bottom:6px}
 .style-picker .style-list .sw-main,.style-picker .style-list .sw-open .sw-main{border-radius:16px;background:var(--card)}
