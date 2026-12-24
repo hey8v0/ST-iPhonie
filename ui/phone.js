@@ -1548,7 +1548,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     const reopening = visible && !panelVisible;
     panelVisible = visible;
     if (visible) { clock(true); callState(); run(refreshAvatars); floatingBar(); }
-    if (!visible) { cancelPreload(); cancelWanted(); closeSheets(); if (active) { const view = views.get(active); (view?.suspend || view?.leave)?.call(view); } }
+    if (!visible) { cancelPreload(); cancelWanted(); closeSheets(); if (active) { const view = views.get(active); (view?.suspend || view?.leave)?.call(view); } releaseViews(); }
     else if (takeDraw()) { /* opened from a chat picture */ }
     else if (takeThread()) { /* opened from a message card */ }
     else if (takeApp()) { /* opened from the music island */ }
@@ -1559,6 +1559,24 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     syncClockTimer();
     animate();
   };
+  // The Apps whose page is only a look at what the tavern page keeps (lists, settings, a chat, a drawing's
+  // workspace): closing them breaks nothing, and opening one again only draws its page again. Every other App —
+  // the ones that play, read or run something of their own (音乐, 听取, 书架, 浏览器, 绘本, 小游戏, 大游戏, 视觉小说,
+  // 音效, 画画) — is never closed here, whether or not it is doing anything now.
+  const RELEASED = new Set(['chat', 'roles', 'engines', 'settings', 'story', 'journal', 'gallery', 'wardrobe', 'generator', 'peek', 'forum', 'logs', 'ledger', 'presets', 'library', 'notes', 'assistant', 'draw']);
+  // The phone closed: the Apps left open behind it (their pages, listeners and cached lists) are let go now
+  // instead of staying in memory until the tavern page is reloaded. Work that goes on in the tavern page (a chat's
+  // reply, a song being written, a summary, a drawing) is not touched: it never ran in these pages.
+  function releaseViews() {
+    for (const name of RELEASED) {
+      const view = views.get(name);
+      if (!view || name === active || !view?.dispose) continue;
+      views.delete(name);
+      try { view.dispose(); } catch (error) { ctx.api.reportDiagnostic?.('应用 · ' + name, error); }
+      view.root?.remove?.();
+    }
+    returnStack = returnStack.filter(step => step.app === active);
+  }
   function dispose() {
     if (disposed) return;
     disposed = true;
