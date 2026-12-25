@@ -204,6 +204,28 @@ export interface BiliHostPlayerState {
     queueIndex?: number;
     video: { bvid?: string; aid?: number; cid?: number; title?: string; author?: string; cover?: string; desc?: string; pages?: Array<{ page: number; cid: number; part: string; duration: number }>; related?: Array<Record<string, unknown>> } | null;
 }
+export interface PronunciationEntry {
+    id: string;
+    find: string;
+    replace: string;
+    enabled: boolean;
+    caseSensitive: boolean;
+    wholeWord: boolean;
+    group?: string;
+    note?: string;
+}
+export interface PronunciationGroup {
+    id: string;
+    name: string;
+    open: boolean;
+    enabled: boolean;
+    roles: string[];
+    languages: string[];
+}
+export interface PronunciationState {
+    groups: PronunciationGroup[];
+    entries: PronunciationEntry[];
+}
 export interface Settings {
     /** 系统提示词 the user changed: per block, parts by key; legacy = sentence-level changes from before 0.8.23 (not used). */
     promptRules: Record<string, {enabled?: boolean; parts?: Record<string, string>}> & {legacy?: {id: string; text: string; enabled: boolean}[]};
@@ -215,6 +237,8 @@ export interface Settings {
     /** 候选音色池 for 自动挑音色. */
     voicePool?: VoicePoolEntry[];
     voicePoolGroups?: DrawStyleGroup[];
+    /** Cross-engine unified pronunciation dictionary (Procreate-style groups with master switch and optional role/language scope). */
+    pronunciation?: PronunciationState;
     selected: string;
     roleGroups: RoleGroup[];
     /** The roles from before there were groups have been sorted by card. */
@@ -863,6 +887,10 @@ export interface BackendFacade {
     mergeRoutes(ids: string[]): Route;
     /** The role list in a new order with its groups (a role's id under `style`). */
     arrangeRoles(tree: Array<{style: string} | {group: Partial<RoleGroup>; styles: string[]}>): Route[];
+    /** Saves the unified cross-engine pronunciation dictionary. */
+    savePronunciation(value: PronunciationState): PronunciationState;
+    /** Reorders and groups the unified pronunciation dictionary while preserving group master switches and scopes. */
+    arrangePronunciation(tree: Array<{style: string} | {group: Partial<PronunciationGroup>; styles: string[]}>): PronunciationState;
     /** Once: roles met before there were groups go in a group of the card they were first met in. Whether anything was done. */
     sortRolesByCard(cards?: Array<{key: string; name: string}>): boolean;
     /** The tavern's cards and group chats, by the key roles remember them by (in the tavern). */

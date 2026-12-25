@@ -8,6 +8,8 @@ import {cleanTagged} from './core/chat.js';
 
 // The most of it a phone request takes unless the chat preset says (loreMax; 0: none of our own): whole entries only.
 const LORE_MAX = 30000;
+/** Resolves SillyTavern's world-info module even under subpath mounts or forks. */
+export const defaultLoadWorldInfo = () => import('/scripts/world-info.js').catch(() => import(new URL('../../../world-info.js', import.meta.url).href));
 
 /**
  * texts: what to scan, oldest first (recent story, the phone conversation by turns): the tavern scans the newest of them
@@ -20,7 +22,7 @@ const LORE_MAX = 30000;
  * cleanTags: tags whose blocks are taken out of the text (a status bar the story asks for, which the phone must not copy).
  * Returns '' when the tavern has no World Info for this (or is older than 1.12.14).
  */
-export async function worldInfoFor(context, {strictFilter = false, texts = [], always = [], persona = '', characters = '', skipBooks = [], skipEntries = [], extraBooks = [], cleanTags = [], excludeText = '', onlyBooks = null, max: most = LORE_MAX, report = () => {}, load = () => import('/scripts/world-info.js'), main = () => import('/script.js'), random = Math.random} = {}) {
+export async function worldInfoFor(context, {strictFilter = false, texts = [], always = [], persona = '', characters = '', skipBooks = [], skipEntries = [], extraBooks = [], cleanTags = [], excludeText = '', onlyBooks = null, max: most = LORE_MAX, report = () => {}, load = defaultLoadWorldInfo, main = () => import('/script.js'), random = Math.random} = {}) {
   const note = (kind, error, level = 'error') => { try { report('世界书读取', {kind, message: error?.message || String(error), stack: error?.stack}, level); } catch {} };
   try {
     const ctx = context();
@@ -122,7 +124,12 @@ export const entryId = (book, uid) => `${book}#${uid}`;
 function activeBooks(ctx, wi) {
   const from = new Map();
   const add = (name, where) => { if (typeof name === 'string' && name.trim()) from.set(name, [...new Set([...(from.get(name) || []), where])]); };
-  for (const name of wi?.selected_world_info || []) add(name, '全局');
+  const globalList = Array.isArray(wi?.selected_world_info) && wi.selected_world_info.length
+    ? wi.selected_world_info
+    : Array.isArray(ctx?.worldInfo?.selected_world_info) && ctx.worldInfo.selected_world_info.length
+      ? ctx.worldInfo.selected_world_info
+      : Array.isArray(globalThis?.selected_world_info) ? globalThis.selected_world_info : [];
+  for (const name of globalList) add(name, '全局');
   const character = ctx?.characters?.[ctx?.characterId];
   add(character?.data?.extensions?.world, '角色卡');
   const file = String(character?.avatar || '').replace(/\.[^.]+$/, '');
@@ -190,7 +197,7 @@ const titleOf = e => String(e?.comment || '').trim() || (Array.isArray(e?.key) ?
  * or cooldown, a probability, the tavern's own budget. Nothing is asked of a model; nothing is changed (a dry run).
  * texts, always: as worldInfoFor's. Answers {depth, scanned, budget, kept, over, others}.
  */
-export async function loreTry(context, {texts = [], always = [], persona = '', characters = '', skipBooks = [], skipEntries = [], extraBooks = [], cleanTags = [], max: most = LORE_MAX, load = () => import('/scripts/world-info.js'), main = () => import('/script.js'), random = Math.random} = {}) {
+export async function loreTry(context, {texts = [], always = [], persona = '', characters = '', skipBooks = [], skipEntries = [], extraBooks = [], cleanTags = [], max: most = LORE_MAX, load = defaultLoadWorldInfo, main = () => import('/script.js'), random = Math.random} = {}) {
   const ctx = context();
   if (typeof ctx?.getWorldInfoPrompt !== 'function') throw Error('这个酒馆没有世界书扫描接口（要 1.12.14 以后的版本）');
   let wi = null;
@@ -268,7 +275,7 @@ function whyNot(e, {skipBooks, skipEntries, near, all, depth, keysOf, defaults, 
 }
 
 /** Every book the tavern has, for picking ones the phone alone reads (sorted, as the tavern lists them). */
-export async function loreNames(load = () => import('/scripts/world-info.js')) {
+export async function loreNames(load = defaultLoadWorldInfo) {
   const wi = await load();
   return [...new Set((wi?.world_names || []).filter(n => typeof n === 'string' && n.trim()))];
 }
@@ -278,7 +285,7 @@ export async function loreNames(load = () => import('/scripts/world-info.js')) {
  * the ones the phone alone reads (extra: from 只给手机), each with its entries that are not switched off: what the
  * phone could read, for picking what it leaves out.
  */
-export async function loreBooks(context, load = () => import('/scripts/world-info.js'), {extra = [], full = false} = {}) {
+export async function loreBooks(context, load = defaultLoadWorldInfo, {extra = [], full = false} = {}) {
   const ctx = context();
   let wi = null;
   try { wi = await load(); } catch { /* without the module only the character, chat and persona books are known */ }

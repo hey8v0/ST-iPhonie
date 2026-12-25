@@ -100,7 +100,11 @@ export function presetsApp(ctx) {
   async function pickLore() {
     const d = ctx.dialog('手机读哪些世界书', '<p class="hint">正在读取世界书……</p>');
     let books = [];
-    const read = async () => { books = await api.loreBooks?.({extra: current.loreExtraBooks || []}) || []; };
+    const read = async () => {
+      const list = await api.loreBooks?.({extra: current.loreExtraBooks || []}) || [];
+      const rank = b => (b.from || []).includes('全局') ? 0 : 1;
+      books = [...list].sort((a, b) => rank(a) - rank(b));
+    };
     try { await read(); } catch (error) { d.body.innerHTML = `<p class="hint error-copy">${esc(error.message)}</p>`; return; }
     if (!d.live) return;
     const skipBooks = new Set(current.loreSkipBooks || []), skipEntries = new Set(current.loreSkipEntries || []);

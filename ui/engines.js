@@ -12,6 +12,8 @@ import {fly, nudge} from './carry.js';
 import {lockSliders} from './slider-lock.js';
 import {saveFile} from '../download.js';
 import {openCustomCatalog, modelPicker} from './custom-catalog.js';
+import {openPronunciationSheet} from './pronunciation.js';
+import {countActivePronunciation} from '../core/pronunciation.js';
 import {voiceModelControl, chooseVoiceModel, readVoiceModelChoices} from './voice-model-picker.js';
 import {catalogDefaults, officialSpeechService, CUSTOM_TEMPLATES, voicesFromFolder, shortLanguage, customHint, customSlots, allowsAutoModel, diagnoseCustomConfig, voiceFromLink} from '../core/custom-voice.js';
 import {applyPresetDefinition, checkCustomKeyAuthorization, parsePresetControls, parseControlValues, coerceControlValue, formatControlValue, parseBalanceCatalog} from '../core/custom-preset.js';
@@ -673,26 +675,41 @@ export function enginesApp(ctx) {
     });
   }
 
+  const pronSummaryText = () => {
+    const c = countActivePronunciation(api.getState().pronunciation);
+    return c.total ? `已启用 ${c.active}/${c.total} 条` : '全引擎共用';
+  };
+  const pronunciationCard = () => {
+    const c = countActivePronunciation(api.getState().pronunciation);
+    const meta = c.total ? `已启用 ${c.active}/${c.total} 条 · ${c.groups} 个分组 · 全引擎共用` : '分组开关、角色/语言限定、导入导出；全引擎共用';
+    return `<div class="dict-entry-card"><span><strong>统一发音词典</strong><small data-pron-meta>${esc(meta)}</small></span>${btn('open-pronunciation', '管理', 'chip-button small')}</div>`;
+  };
   function control(f, c, rowIndex = null, parent = null) {
-    const value = rowIndex === null ? c.params[f.key] : c.params[parent.key][rowIndex][f.key];
-    const reason = parent?.unavailable || f.unavailable || '';
-    const attrs = `data-param="${esc(parent?.key || f.key)}" ${rowIndex !== null ? `data-row="${rowIndex}" data-column="${esc(f.key)}"` : ''} aria-label="${esc(f.label)}" ${reason ? 'disabled' : ''}`;
-    const note = [f.help, reason, '官方字段：' + (parent ? parent.key + '.' : '') + f.key].filter(Boolean).join('\n');
-    if (f.type === 'rows') {
-      if (engine === 'custom' && f.key === 'voices') {
-        return `<div class="parameter-field" aria-disabled="${!!reason}"><div class="row-heading"><span>${esc(f.label)}${value.length ? `（${value.length}）` : ''}${help(note)}</span>${btn('add-row', icon('add') + '增加', 'chip-button', `data-param-key="${esc(f.key)}" ${reason || value.length >= f.max ? 'disabled' : ''}`)}</div><div class="field" data-custom-voice-search-wrap ${value.length ? '' : 'hidden'}><input class="search" type="search" data-custom-voice-search value="${esc(customVoiceQuery)}" placeholder="搜索音色名字、ID 或参考文本" aria-label="搜索音色"></div><div data-custom-voice-box>${customVoiceRowsHtml(c)}</div></div>`;
+    const orig = (() => {
+      const value = rowIndex === null ? c.params[f.key] : c.params[parent.key][rowIndex][f.key];
+      const reason = parent?.unavailable || f.unavailable || '';
+      const attrs = `data-param="${esc(parent?.key || f.key)}" ${rowIndex !== null ? `data-row="${rowIndex}" data-column="${esc(f.key)}"` : ''} aria-label="${esc(f.label)}" ${reason ? 'disabled' : ''}`;
+      const note = [f.help, reason, '官方字段：' + (parent ? parent.key + '.' : '') + f.key].filter(Boolean).join('\n');
+      if (f.type === 'rows') {
+        if (engine === 'custom' && f.key === 'voices') {
+          return `<div class="parameter-field" aria-disabled="${!!reason}"><div class="row-heading"><span>${esc(f.label)}${value.length ? `（${value.length}）` : ''}${help(note)}</span>${btn('add-row', icon('add') + '增加', 'chip-button', `data-param-key="${esc(f.key)}" ${reason || value.length >= f.max ? 'disabled' : ''}`)}</div><div class="field" data-custom-voice-search-wrap ${value.length ? '' : 'hidden'}><input class="search" type="search" data-custom-voice-search value="${esc(customVoiceQuery)}" placeholder="搜索音色名字、ID 或参考文本" aria-label="搜索音色"></div><div data-custom-voice-box>${customVoiceRowsHtml(c)}</div></div>`;
+        }
+        return `<div class="parameter-field" aria-disabled="${!!reason}"><div class="row-heading"><span>${esc(f.label)}${help(note)}</span>${btn('add-row', icon('add') + '增加', 'chip-button', `data-param-key="${esc(f.key)}" ${reason || value.length >= f.max ? 'disabled' : ''}`)}</div>${value.map((row, i) => `<div class="parameter-row">${f.columns.map(col => control(col, c, i, f)).join('')}${btn('remove-row', '删除这一条', 'text-button', `data-param-key="${esc(f.key)}" data-index="${i}" ${reason ? 'disabled' : ''}`)}</div>`).join('')}</div>`;
       }
-      return `<div class="parameter-field" aria-disabled="${!!reason}"><div class="row-heading"><span>${esc(f.label)}${help(note)}</span>${btn('add-row', icon('add') + '增加', 'chip-button', `data-param-key="${esc(f.key)}" ${reason || value.length >= f.max ? 'disabled' : ''}`)}</div>${value.map((row, i) => `<div class="parameter-row">${f.columns.map(col => control(col, c, i, f)).join('')}${btn('remove-row', '删除这一条', 'text-button', `data-param-key="${esc(f.key)}" data-index="${i}" ${reason ? 'disabled' : ''}`)}</div>`).join('')}</div>`;
+      if (f.type === 'boolean') return `<div class="setting-row"><span>${esc(f.label)}${help(note)}</span><input type="checkbox" class="switch" ${attrs} ${value ? 'checked' : ''}></div>`;
+      let html;
+      if (f.type === 'select') html = `<span class="select"><select ${attrs}>${f.options.map(([option, label]) => `<option value="${esc(option)}" ${value === option ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></span>`;
+      // The browser's own file box says 「未选择任何文件」 again once the page redraws, although the audio is kept: a button
+      // that says what is there instead.
+      else if (f.type === 'file') html = `<label class="file-pick${value ? ' done' : ''}"><input type="file" accept="audio/*,.wav,.mp3,.flac,.m4a,.ogg,.opus" ${attrs}><span>${value ? '✓ 已存好 · 点这里换一个' : '选择音频文件'}</span></label>`;
+      else if (['textarea', 'lines'].includes(f.type)) html = `<textarea rows="4" ${attrs}>${esc(value)}</textarea>`;
+      else html = `<input type="${f.type === 'number' ? 'number' : 'text'}" ${attrs} value="${esc(value)}" ${f.min !== undefined ? `min="${f.min}"` : ''} ${f.max !== undefined ? `max="${f.max}"` : ''} ${f.step !== undefined ? `step="${f.step}"` : ''}>`;
+      return field(f.label, html, note);
+    })();
+    if (rowIndex === null && !parent && ((engine === 'fish' && f.key === 'dictionary_mode') || (engine === 'eleven' && f.key === 'pronunciation_dictionary_locators') || (engine === 'mini' && f.key === 'pronunciation_dict.tone'))) {
+      return pronunciationCard() + orig;
     }
-    if (f.type === 'boolean') return `<div class="setting-row"><span>${esc(f.label)}${help(note)}</span><input type="checkbox" class="switch" ${attrs} ${value ? 'checked' : ''}></div>`;
-    let html;
-    if (f.type === 'select') html = `<span class="select"><select ${attrs}>${f.options.map(([option, label]) => `<option value="${esc(option)}" ${value === option ? 'selected' : ''}>${esc(label)}</option>`).join('')}</select></span>`;
-    // The browser's own file box says 「未选择任何文件」 again once the page redraws, although the audio is kept: a button
-    // that says what is there instead.
-    else if (f.type === 'file') html = `<label class="file-pick${value ? ' done' : ''}"><input type="file" accept="audio/*,.wav,.mp3,.flac,.m4a,.ogg,.opus" ${attrs}><span>${value ? '✓ 已存好 · 点这里换一个' : '选择音频文件'}</span></label>`;
-    else if (['textarea', 'lines'].includes(f.type)) html = `<textarea rows="4" ${attrs}>${esc(value)}</textarea>`;
-    else html = `<input type="${f.type === 'number' ? 'number' : 'text'}" ${attrs} value="${esc(value)}" ${f.min !== undefined ? `min="${f.min}"` : ''} ${f.max !== undefined ? `max="${f.max}"` : ''} ${f.step !== undefined ? `step="${f.step}"` : ''}>`;
-    return field(f.label, html, note);
+    return orig;
   }
 
   /** Draws a card to the front of the stack: the cards move from where they were to where they end up (FLIP). */
@@ -886,6 +903,7 @@ export function enginesApp(ctx) {
       + balanceGroup()
       + (engine === 'custom' ? customControlsFold(c) : groupTitle('参数'))
       + (engine === 'custom' ? customGroups(schema, c) : schema.groups).map((g, i) => `<details data-group="${engine}:${g.id}" ${i === 0 ? 'open' : ''}><summary>${esc(g.title)}</summary><div>${g.fields.map(f => control(f, c)).join('')}</div></details>`).join('')
+      + (['mimo', 'doubao', 'custom'].includes(engine) ? `<details data-group="voice-dict"><summary>发音词典<small class="fold-note" data-pron-count>${pronSummaryText()}</small></summary><div class="fold-body">${pronunciationCard()}</div></details>` : '')
       + (tags.length || schema.sounds?.length ? `<details data-group="tags"><summary>情绪与语气标签</summary><div><div class="tags">${tags.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div>${engine === 'mini' && c.model.startsWith('speech-2.8') ? '<div class="tags">' + ['laughs', 'chuckle', 'coughs', 'clear-throat', 'groans', 'breath', 'pant', 'inhale', 'exhale', 'gasps', 'sniffs', 'sighs', 'snorts', 'burps', 'lip-smacking', 'humming', 'hissing', 'emm', 'sneezes'].map(x => `<span class="tag">(${x})</span>`).join('') + '</div>' : ''}${schema.sounds?.length ? '<div class="tags">' + schema.sounds.map(x => `<span class="tag">(${esc(x)})</span>`).join('') + '</div>' : ''}<a href="${esc(schema.source)}" target="_blank" rel="noopener noreferrer">查看官方文档</a></div></details>` : '')
       + (engine === 'custom' ? `<div class="actions">${btn('custom-test', icon('play', true) + '试一试', 'secondary')}</div><p class="hint" data-custom-test style="white-space:pre-line"></p>` : '')
       + `<div class="savebar"><span class="save-state" data-save-state>${dirty ? '未保存' : '已保存'}</span>${btn('save-connection', '<span class="save-mark" aria-hidden="true">' + icon('check') + '</span><span>保存配置</span>', 'primary')}</div>`);
@@ -1906,6 +1924,13 @@ export function enginesApp(ctx) {
         ctx.dialog('测试连接', probeReport(result));
       }); break;
       case 'refresh-balance': await v.busy(el, () => loadBalance(engine, true)); break;
+      case 'open-pronunciation': openPronunciationSheet(ctx, { onSaved: () => {
+        const c = countActivePronunciation(api.getState().pronunciation);
+        const note = v.root.querySelector('[data-pron-count]');
+        if (note) note.textContent = c.total ? `已启用 ${c.active}/${c.total} 条` : '全引擎共用';
+        const meta = v.root.querySelector('[data-pron-meta]');
+        if (meta) meta.textContent = c.total ? `已启用 ${c.active}/${c.total} 条 · ${c.groups} 个分组 · 全引擎共用` : '分组开关、角色/语言限定、导入导出；全引擎共用';
+      } }); break;
       case 'open-draw': ctx.open('draw'); break;
       case 'use-draw-engine': api.saveDraw({engine: el.dataset.engine}); render(); ctx.notify(`绘图改用 ${nameOf(el.dataset.engine)} 画`); break;
       case 'comfy-test': await v.busy(el, loadComfy); break;

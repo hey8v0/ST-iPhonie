@@ -22,7 +22,7 @@ export function publicVoice(backend, ask) {
     let missing = closed || backend.closed ? '小手机现在没有启用' : s.general.voiceEnabled === false ? '请先打开正文语音' : !route ? '请先在角色 App 里添加这个角色' : '';
     if (!missing) {
       try {
-        buildRequest(route.engine, s.connections[route.engine], {...route, language: route.language || s.general.defaultLanguage}, {role: route.name, text: '预览', emotion: ''}, backend.providers.references);
+        buildRequest(route.engine, s.connections[route.engine], {...route, language: route.language || s.general.defaultLanguage}, {role: route.name, text: '预览', emotion: ''}, backend.providers.references, {pronunciation: s.pronunciation});
         // Custom services may be local and anonymous; their own template and provider validate authentication.
         // Fish: ready when the channel this line would be paid through is the one that is set up.
         const fishChannel = route.engine === 'fish' ? fishChannelOf(s.connections.fish, !!backend.providers.fishMcp?.status().connected) : '';

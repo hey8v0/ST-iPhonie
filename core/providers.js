@@ -6,6 +6,7 @@ import { validateKey, MULTI_KEY, keyTail, parseTextKeys } from './keys.js';
 import { languageCode } from './languages.js';
 import { TTSParameters as P, CUSTOM_NO_PROXY, FISH_PROXY_NOTE, FISH_NATIVE_REFS, FISH_API, FISH_TAURI_NOTE, FISH_PROXY_PAGE, FISH_CHANNEL_NOTE, DOUBAO_PROXY_NOTE, DOUBAO_DIRECT_NOTE, DOUBAO_RELAY_NOTE, DOUBAO_PROXY_PAGE, tauriTavern, setFishCompat, roleSpeechSpeed } from './parameters.js';
 import { speakable } from './voice-fx.js';
+import { applyPronunciation } from './pronunciation.js';
 import { buildCustomRequest, customInit, customAuthHeaders, readCustomAnswer, customVoices, catalogOptions, catalogPage, gradioRoot, referenceFile, serviceSaid, usesId, customSetOf, customParams, CUSTOM_DEFAULT } from './custom-voice.js';
 import { checkCustomKeyAuthorization, customUpstreamOrigin, parseBalanceCatalog, readCustomBalance } from './custom-preset.js';
 import { unpacked, audioKind } from './audio-bytes.js';
@@ -43,6 +44,7 @@ function checkedConnection(engine,connection,route,line,references,options){
  return c;
 }
 export function buildRequest(engine,connection,route,line,references=new Map(),options={}){line=speakable(line);// 心声/电话 are played, not read: off the emotion before the engine sees it.
+ if(options?.pronunciation?.entries?.length&&typeof line?.text==='string'){const spoken=applyPronunciation(line.text,options.pronunciation,{role:route?.name||line?.role||'',language:route?.language||options.language||''});if(spoken!==line.text&&spoken.trim())line={...line,text:spoken};}
  // 自己的接口: the user's templates (core/custom-voice.js).
  // One of several sets: the role's own, else the one in use. A set other than the first says which (its key is its own),
  // so a request of the first set is what it always was and its saved audio is still found.

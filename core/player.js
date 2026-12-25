@@ -355,17 +355,17 @@ export class DialoguePlayer {
    return joinAudio(audio);
   }
  }
- buildVoiceRequest(engine, connection, route, line) {
+ buildVoiceRequest(engine, connection, route, line, pronunciation = this.settings?.()?.pronunciation) {
   // Which way this Fish line is paid for: the channel the user chose, or (for a connection saved before the choice
   // existed) the subscription while it is connected. Every entry — 正式配音, 试听, 提前生成, a role following the
   // engine or naming its own model — is built here, so they all agree.
   const channel = engine === 'fish' ? TTSParameters.fishChannel(connection, !!this.providers.fishMcp?.status().connected) : '';
-  return buildRequest(engine, connection, route, line, this.providers.references, {fishSubscription: channel === 'subscription', channel});
+  return buildRequest(engine, connection, route, line, this.providers.references, {fishSubscription: channel === 'subscription', channel, pronunciation});
  }
  /** What a line asks its engine with its speaker's voice settings now, and the cache key of that (make() and retake()). */
  async requestOf(line, route, s) {
   const effective = { ...structuredClone(route), language: route.language || s.general.defaultLanguage, model: route.model || s.connections[route.engine].model };
-  const request = this.buildVoiceRequest(route.engine, s.connections[route.engine], effective, line);
+  const request = this.buildVoiceRequest(route.engine, s.connections[route.engine], effective, line, s?.pronunciation);
   return { effective, request, key: await requestHash(request) };
  }
  /**
@@ -404,7 +404,7 @@ export class DialoguePlayer {
      if (route.engine === 'fish' && TTSParameters.fishNative({ ...s.connections.fish, model: effective.model })) {
       await this.providers.fishCatalog?.();
       if (!still()) return null;
-      request = this.buildVoiceRequest(route.engine, s.connections[route.engine], effective, line);
+      request = this.buildVoiceRequest(route.engine, s.connections[route.engine], effective, line, s?.pronunciation);
      }
      const audio = await this.say(route.engine, s.connections[route.engine], effective, line, request, signal);
      // Made anew, not from the cache: what the 账本 counts.

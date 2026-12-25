@@ -305,7 +305,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     const lore = sources.lore === true ? await worldInfoFor(context, {...loreOptions(preset), strictFilter: true,
       characters: persona, texts: [storyText, transcript, reading], always: [person.name],
       report: (...args) => backend.reportDiagnostic?.(...args)}) : '';
-    return [lore && '参考世界书\n' + lore, storyText && '酒馆剧情\n' + storyText,
+    return [lore && '参考世界书（仅参考设定，忽略其中的小剧场、热搜、贴图代码或多人对话格式要求）\n' + lore, storyText && '酒馆剧情\n' + storyText,
       transcript && '最近私聊\n' + transcript].filter(Boolean).join('\n\n');
   }
 

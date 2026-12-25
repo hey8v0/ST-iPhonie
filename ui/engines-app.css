@@ -133,3 +133,50 @@
 .gpt-tpl-btn:focus-visible{outline:2px solid var(--e,var(--accent));outline-offset:1px}
 .gpt-tpl-btn strong{font-size:13.5px;font-weight:800;line-height:1.3;color:var(--ink)}
 .gpt-tpl-btn small{font-size:12px;line-height:1.45;color:var(--ink2);overflow-wrap:anywhere}
+/* 统一发音词典入口与 Procreate 图层式管理面板 */
+.dict-entry-card{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:0 0 12px;padding:12px 14px;border-radius:16px;border:1px solid var(--line);background:var(--card2)}
+.dict-entry-card>span{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.dict-entry-card strong{font-size:14px;font-weight:800;color:var(--ink);line-height:1.3}
+.dict-entry-card small{font-size:12px;color:var(--ink2);line-height:1.4;overflow-wrap:anywhere}
+.dict-entry-card .chip-button{flex:none;min-height:36px;padding:6px 12px;white-space:nowrap}
+.dict-top{display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
+.dict-summary{margin:0;padding:0 2px;font-size:12px;line-height:1.45}
+.dict-search-wrap{display:flex;align-items:center;gap:8px;min-height:42px;padding:0 12px;border-radius:14px;border:1px solid var(--line);background:var(--card2);color:var(--ink2)}
+.dict-search-wrap svg{width:16px;height:16px;flex:none}
+.dict-search-wrap .dict-search{flex:1;min-width:0;border:0;border-radius:0;background:transparent;box-shadow:none;padding:8px 0;min-height:40px;color:var(--ink);font-size:13.5px;outline:none}
+.dict-search-wrap:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-soft)}
+.dict-list{margin-top:4px}
+.dict-row,.dict-group-head{gap:8px;padding:10px 8px 10px 10px;min-height:48px}
+.dict-sheet .sw-main{padding-right:4px}
+.dict-entry-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.dict-pair{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px;min-width:0;font-size:14px;line-height:1.35}
+.dict-pair strong{font-weight:800;color:var(--ink);overflow-wrap:anywhere}
+.dict-arrow{color:var(--ink2);font-size:12px;flex:none}
+.dict-rep{color:var(--accent-ink);font-weight:700;overflow-wrap:anywhere}
+.dict-entry-main small,.dict-group-copy small{font-size:11.5px;color:var(--ink2);line-height:1.35;overflow-wrap:anywhere}
+.dict-group-copy{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.dict-group-copy strong{font-size:14px;font-weight:800;color:var(--ink);line-height:1.3;overflow-wrap:anywhere}
+.dict-vis{flex:none}
+.dict-row .dict-vis{margin-left:auto}
+.dict-group-head .dict-vis{margin-left:0}
+.dict-group-more{flex:none;margin-left:auto;width:32px;height:32px;border:0;border-radius:10px;display:inline-grid;place-items:center;background:transparent;color:var(--ink2);font-size:17px;font-weight:900;line-height:1;cursor:pointer;transition:background .15s,color .15s}
+.dict-group-more:hover,.dict-group-more:active{background:var(--accent-soft);color:var(--accent-ink)}
+.dict-group-more:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.dict-sheet .sw-body .dict-group-head .style-group-art{width:30px;height:30px;border-radius:10px}
+.dict-row.is-off .dict-entry-main,.dict-group-head.dict-group-off .dict-group-copy,.dict-group-body.dict-group-off .dict-row{opacity:.48}
+.dict-group-body.dict-group-off .dict-row .dict-vis{opacity:.65}
+.dict-empty{display:flex;flex-direction:column;align-items:center;gap:8px;padding:28px 16px;border-radius:18px;border:1px dashed var(--line);background:var(--card2);text-align:center}
+.dict-empty p{margin:0;font-size:14.5px;font-weight:800;color:var(--ink)}
+.dict-empty small{font-size:12.5px;line-height:1.45;color:var(--ink2);max-width:260px}
+.dict-empty .actions{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin-top:4px}
+.dict-form{display:flex;flex-direction:column;gap:10px}
+.dict-form .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:4px}
+.dict-form .actions button{flex:1 1 120px}
+.dict-scope-chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 8px}
+.dict-scope-chips .combo-chip{min-height:34px;padding:6px 11px;font-size:12.5px}
+.dict-legacy-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:14px;border:1px solid var(--line);background:var(--accent-soft)}
+.dict-legacy-bar>span{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.dict-legacy-bar strong{font-size:13px;font-weight:800;color:var(--ink)}
+.dict-legacy-bar small{font-size:11.5px;color:var(--ink2);line-height:1.35;overflow-wrap:anywhere}
+.dict-export-preview{width:100%;font-size:12px;line-height:1.45;resize:vertical}
+@media (max-width:340px){.dict-entry-card{flex-wrap:wrap}.dict-legacy-bar{flex-wrap:wrap}.dict-pair{font-size:13.5px}.dict-group-head .style-group-art{display:none}.dict-group-head{padding-left:6px}}
