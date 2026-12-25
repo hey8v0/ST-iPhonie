@@ -41,7 +41,7 @@ export const NAI_MAX_PIXELS = 3145728;
 export function naiFeatures(model) {
   const m = String(model || ''), v5 = isV5(m), v45 = /^nai-diffusion-4-5/.test(m), v4 = /^nai-diffusion-4(?!-5)/.test(m), v3 = /^nai-diffusion-(furry-)?3/.test(m), captions = v5 || v45 || v4;
   return {v5, v45, v4, v3, captions, characters: v5 ? 32 : captions ? 6 : 0, freePosition: v5, positionOne: v5, schedule: !v5, variety: !v5, varietySigma: v45 ? 58 : 19, smea: v3, decrisper: v3,
-    mode: captions, transparent: v5, reference: takesReference(m), effort: m === 'nai-diffusion-5-full', inpaintStrength: captions, enhanceWords: v5 || v45, autoText: v5, legacyUc: v4, maxEnhance: v5};
+    mode: captions, transparent: v5, reference: takesReference(m), effort: m === 'nai-diffusion-5-full', inpaintStrength: captions, enhanceWords: v5 || v45, autoText: v5, legacyUc: v4, maxEnhance: v5, stream: !v3};
 }
 export const samplersFor = model => naiFeatures(model).v3 ? NAI_SAMPLERS : NAI_SAMPLERS.slice(0, 6);
 /** The noise schedules a sampler takes on a model; none on V5 (always karras) and for DDIM and DPM Fast. */
@@ -581,11 +581,17 @@ export class NovelAIClient {
    * that does not pass it on) the plain request is made instead: nothing has been drawn or paid for by then.
    */
   async generateStream(body, signal, onFrame = () => {}) {
+    if (body?.model && !naiFeatures(body.model).stream) return this.generate(body, signal);
     const request = {...body, parameters: {...body.parameters, stream: 'msgpack'}};
     let response;
     try { response = await this.call('/ai/generate-image-stream', {method: 'POST', headers: this.headers(), body: JSON.stringify(request), signal}); }
     // A relay without the stream may also answer its address with no CORS headers, at once: the empty request got through then.
-    catch (error) { if ([404, 405, 501].includes(error?.status) || error?.unread && error.again) return this.generate(body, signal); throw error; }
+    // Older models (e.g. V3 / Furry V3) reject /ai/generate-image-stream with 400 "Streaming is not allowed for this model".
+    catch (error) {
+      const streamDenied = error?.status === 400 && /stream(?:ing)?\s+(?:is\s+)?(?:not\s+(?:allowed|supported)|disabled|unsupported)|(?:not\s+(?:allowed|supported)|unsupported|unknown)[^.]{0,24}\bstream(?:ing)?\b/i.test(String(error?.message || ''));
+      if ([404, 405, 501].includes(error?.status) || streamDenied || error?.unread && error.again) return this.generate(body, signal);
+      throw error;
+    }
     const reader = response.body?.getReader?.();
     if (!reader) return unzipFirstImage(await response.arrayBuffer());
     const steps = body.parameters.steps;

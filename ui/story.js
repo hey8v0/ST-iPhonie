@@ -3210,8 +3210,9 @@ export function storyApp(ctx) {
         ${currentKind !== 'note' ? field('整体置信度（可选）', select('cardConfidence', existingCard?.confidence || '', [['', '默认（按字段判断）'], ['fact', '实锤（明确事实）'], ['claim', '自述（人物说法/传闻）'], ['guess', '推测（尚待核实）']])) : ''}
         ${(meta.fields || []).map(k => {
           const hint = meta.hints?.[k] || '';
-          const lockTag = locked.has(k) ? '<span class="story-field-lock">手动锁定</span>' : '';
-          return `<div class="field"><span>${esc(k)}${lockTag}</span><textarea data-fact-field="${esc(k)}" aria-label="${esc(k)}" rows="2" placeholder="${esc(hint)}">${esc(fieldValue(k))}</textarea></div>`;
+          const isLocked = locked.has(k);
+          const lockBtn = `<button type="button" class="story-field-lock-btn${isLocked ? ' is-locked' : ''}" data-editor-field-lock="${esc(k)}" data-locked="${isLocked ? '1' : '0'}" aria-pressed="${isLocked ? 'true' : 'false'}" title="${isLocked ? '已锁定，AI 整理不会覆盖（点击解锁）' : '未锁定，AI 可继续更新（点击锁定）'}" aria-label="${esc(k)}${isLocked ? '已锁定，点击解锁' : '未锁定，点击锁定'}">${icon(isLocked ? 'lock' : 'unlock')}</button>`;
+          return `<div class="field"><span class="story-editor-field-head"><span>${esc(k)}</span>${lockBtn}</span><textarea data-fact-field="${esc(k)}" aria-label="${esc(k)}" rows="2" placeholder="${esc(hint)}">${esc(fieldValue(k))}</textarea></div>`;
         }).join('')}
         <div class="group">
           ${toggle('cardPinned', '置顶常驻（每轮必注入）', !!existingCard?.pinned)}
@@ -3233,6 +3234,10 @@ export function storyApp(ctx) {
         for (const el of sheet.body.querySelectorAll('[data-fact-field]')) {
           fields[el.dataset.factField] = el.value;
         }
+        const fieldLocks = {};
+        for (const el of sheet.body.querySelectorAll('[data-editor-field-lock]')) {
+          fieldLocks[el.dataset.editorFieldLock] = el.dataset.locked === '1';
+        }
         const relInput = sheet.body.querySelector('[data-field="cardRelations"]');
         const relations = relInput ? split(relInput.value) : undefined;
         const confInput = sheet.body.querySelector('[data-field="cardConfidence"]');
@@ -3246,6 +3251,8 @@ export function storyApp(ctx) {
           ...(relations !== undefined ? { relations } : {}),
           ...(confidence !== undefined ? { confidence } : {}),
           fields,
+          fieldLocks,
+          lockChangedFields: false,
           pinned: !!sheet.body.querySelector('[data-field="cardPinned"]')?.checked,
           status: sheet.body.querySelector('[data-field="cardEnded"]')?.checked ? 'retired' : 'active',
         });
@@ -3265,6 +3272,19 @@ export function storyApp(ctx) {
       }
     });
     d.body.addEventListener('click', async e => {
+      const lockBtn = e.target.closest('[data-editor-field-lock]');
+      if (lockBtn) {
+        e.preventDefault();
+        const nextLocked = lockBtn.dataset.locked !== '1';
+        const fieldKey = lockBtn.dataset.editorFieldLock || '';
+        lockBtn.dataset.locked = nextLocked ? '1' : '0';
+        lockBtn.setAttribute('aria-pressed', nextLocked ? 'true' : 'false');
+        lockBtn.classList.toggle('is-locked', nextLocked);
+        lockBtn.title = nextLocked ? '已锁定，AI 整理不会覆盖（点击解锁）' : '未锁定，AI 可继续更新（点击锁定）';
+        lockBtn.setAttribute('aria-label', `${fieldKey}${nextLocked ? '已锁定，点击解锁' : '未锁定，点击锁定'}`);
+        lockBtn.innerHTML = icon(nextLocked ? 'lock' : 'unlock');
+        return;
+      }
       if (e.target.closest('[data-action="merge-card"]')) {
         const targetId = d.body.querySelector('[data-field="mergeTarget"]')?.value;
         if (!targetId) { ctx.notify('请先选择要合并进去的目标卡片', { error: true }); return; }
@@ -4294,17 +4314,49 @@ export function storyApp(ctx) {
       openFactPreview(target, { backStack: [savedState] });
     }
   });
-  const syncInlineEditDirty = (inputEl, actsSelector) => {
-    const acts = view.root.querySelector(actsSelector);
-    if (!acts || !inputEl) return false;
-    const dirty = String(inputEl.value ?? '').trim() !== String(inputEl.dataset.origVal ?? '').trim();
-    acts.hidden = !dirty;
-    return dirty;
+  const getInlineEditInfo = mode => {
+    const inputEl = view.root.querySelector(`[data-${mode}-edit-input]`);
+    const lockBtn = view.root.querySelector(`[data-${mode}-lock-toggle]`);
+    const acts = view.root.querySelector(`[data-${mode}-edit-acts]`);
+    const textChanged = Boolean(inputEl) && String(inputEl.value ?? '').trim() !== String(inputEl.dataset.origVal ?? '').trim();
+    const origLocked = lockBtn ? lockBtn.dataset.origLocked === '1' : false;
+    const curLocked = lockBtn ? lockBtn.dataset.locked === '1' : false;
+    const lockChanged = Boolean(lockBtn) && curLocked !== origLocked;
+    return {
+      inputEl,
+      lockBtn,
+      acts,
+      textChanged,
+      lockChanged,
+      origLocked,
+      curLocked,
+      dirty: textChanged || lockChanged,
+    };
+  };
+  const syncInlineEditDirty = mode => {
+    const info = getInlineEditInfo(mode);
+    if (info.acts) info.acts.hidden = !info.dirty;
+    return info.dirty;
+  };
+  const toggleInlineLockBtn = (el, mode) => {
+    const nextLocked = el.dataset.locked !== '1';
+    el.dataset.locked = nextLocked ? '1' : '0';
+    el.setAttribute('aria-pressed', nextLocked ? 'true' : 'false');
+    el.classList.toggle('is-locked', nextLocked);
+    el.title = nextLocked ? '已锁定，AI 整理不会覆盖（点击解锁）' : '未锁定，AI 可继续更新（点击锁定）';
+    el.setAttribute('aria-label', nextLocked ? '已锁定，点击解锁' : '未锁定，点击锁定');
+    el.innerHTML = icon(nextLocked ? 'lock' : 'unlock');
+    syncInlineEditDirty(mode);
+  };
+  const inlineSaveToast = (fieldKey, { textChanged, lockChanged, actualLocked }) => {
+    if (textChanged && lockChanged) return actualLocked ? `已保存并锁定「${fieldKey}」` : `已保存并解锁「${fieldKey}」`;
+    if (textChanged) return `已保存「${fieldKey}」`;
+    if (lockChanged) return actualLocked ? `已锁定「${fieldKey}」` : `已解锁「${fieldKey}」`;
+    return `「${fieldKey}」未改动`;
   };
   const closeInlineEditIfClean = () => {
     if (personArchive?.editingField) {
-      const inputEl = view.root.querySelector('[data-v3-edit-input]');
-      if (!inputEl || String(inputEl.value ?? '').trim() === String(inputEl.dataset.origVal ?? '').trim()) {
+      if (!getInlineEditInfo('v3').dirty) {
         personArchive.editingField = null;
         personArchivePendingRestore = { scrollTop: view.root.scrollTop };
         render();
@@ -4312,8 +4364,7 @@ export function storyApp(ctx) {
       }
     }
     if (entityArchive?.editingField) {
-      const inputEl = view.root.querySelector('[data-ent-edit-input]');
-      if (!inputEl || String(inputEl.value ?? '').trim() === String(inputEl.dataset.origVal ?? '').trim()) {
+      if (!getInlineEditInfo('ent').dirty) {
         entityArchive.editingField = null;
         entityArchivePendingRestore = { scrollTop: view.root.scrollTop };
         render();
@@ -4339,15 +4390,23 @@ export function storyApp(ctx) {
       el.click();
     }
   });
-  view.on('input', '[data-v3-edit-input]', el => {
-    syncInlineEditDirty(el, '[data-v3-edit-acts]');
+  view.on('input', '[data-v3-edit-input]', () => {
+    syncInlineEditDirty('v3');
   });
-  view.on('focusout', '[data-v3-edit-input]', el => {
-    if (String(el.value ?? '').trim() !== String(el.dataset.origVal ?? '').trim()) return;
+  view.on('mousedown', '[data-v3-lock-toggle]', (el, e) => {
+    e?.preventDefault?.();
+  });
+  view.on('click', '[data-v3-lock-toggle]', (el, e) => {
+    e?.stopPropagation?.();
+    if (!personArchive) return;
+    toggleInlineLockBtn(el, 'v3');
+  });
+  view.on('focusout', '[data-v3-edit-input],[data-v3-lock-toggle]', () => {
+    if (getInlineEditInfo('v3').dirty) return;
     ctx.win.setTimeout(() => {
       if (!personArchive?.editingField) return;
-      const box = view.root.querySelector('[data-inline-edit-box]');
-      if (box && box.contains(ctx.doc.activeElement)) return;
+      const scope = view.root.querySelector('[data-inline-edit-scope]');
+      if (scope && scope.contains(ctx.doc.activeElement)) return;
       closeInlineEditIfClean();
     }, 0);
   });
@@ -4361,7 +4420,7 @@ export function storyApp(ctx) {
     };
     render();
   });
-  view.on('keydown', '[data-v3-edit-input]', (el, e) => {
+  view.on('keydown', '[data-v3-edit-input],[data-v3-lock-toggle]', (el, e) => {
     if (e.key === 'Escape' && personArchive?.editingField) {
       e.preventDefault();
       e.stopPropagation();
@@ -4379,11 +4438,10 @@ export function storyApp(ctx) {
     const fieldKey = el.dataset.v3EditSave;
     const card = (snap?.facts?.cards || []).find(c => c.id === personArchive.cardId);
     if (!card || !fieldKey) return;
-    const inputEl = view.root.querySelector('[data-v3-edit-input]');
-    const nextVal = String(inputEl?.value ?? '');
-    const prevVal = String(card.fields?.[fieldKey] || '');
+    const info = getInlineEditInfo('v3');
+    const nextVal = String(info.inputEl?.value ?? '');
     const curScroll = view.root.scrollTop;
-    if (nextVal.trim() === prevVal.trim()) {
+    if (!info.dirty) {
       personArchive.editingField = null;
       ctx.notify(`「${fieldKey}」未改动`);
       personArchivePendingRestore = {
@@ -4395,14 +4453,17 @@ export function storyApp(ctx) {
     }
     el.disabled = true;
     try {
-      // Single-field patch: NEVER locks untouched fields!
+      const actualLocked = Boolean(nextVal.trim()) && info.curLocked;
+      // Single-field patch: NEVER auto-locks edited text unless the lock toggle is on.
       await ctx.api.storySaveFactCard({
         id: card.id,
-        fields: { [fieldKey]: nextVal },
+        ...(info.textChanged ? { fields: { [fieldKey]: nextVal } } : {}),
+        fieldLocks: { [fieldKey]: info.curLocked },
+        lockChangedFields: false,
       });
       loadSnapshot();
       personArchive.editingField = null;
-      ctx.notify(`已保存「${fieldKey}」并锁定`);
+      ctx.notify(inlineSaveToast(fieldKey, { textChanged: info.textChanged, lockChanged: info.lockChanged, actualLocked }));
       personArchivePendingRestore = {
         scrollTop: curScroll,
         focusSelector: `[data-v3-quick-edit="${fieldKey}"]`,
@@ -4511,21 +4572,29 @@ export function storyApp(ctx) {
       el.click();
     }
   });
-  view.on('input', '[data-ent-edit-input]', el => {
-    syncInlineEditDirty(el, '[data-ent-edit-acts]');
+  view.on('input', '[data-ent-edit-input]', () => {
+    syncInlineEditDirty('ent');
   });
-  view.on('focusout', '[data-ent-edit-input]', el => {
-    if (String(el.value ?? '').trim() !== String(el.dataset.origVal ?? '').trim()) return;
+  view.on('mousedown', '[data-ent-lock-toggle]', (el, e) => {
+    e?.preventDefault?.();
+  });
+  view.on('click', '[data-ent-lock-toggle]', (el, e) => {
+    e?.stopPropagation?.();
+    if (!entityArchive) return;
+    toggleInlineLockBtn(el, 'ent');
+  });
+  view.on('focusout', '[data-ent-edit-input],[data-ent-lock-toggle]', () => {
+    if (getInlineEditInfo('ent').dirty) return;
     ctx.win.setTimeout(() => {
       if (!entityArchive?.editingField) return;
-      const box = view.root.querySelector('[data-inline-edit-box]');
-      if (box && box.contains(ctx.doc.activeElement)) return;
+      const scope = view.root.querySelector('[data-inline-edit-scope]');
+      if (scope && scope.contains(ctx.doc.activeElement)) return;
       closeInlineEditIfClean();
     }, 0);
   });
   view.root.addEventListener('click', e => {
     if (!personArchive?.editingField && !entityArchive?.editingField) return;
-    if (e.target.closest?.('[data-inline-edit-box],[data-v3-quick-edit],[data-ent-quick-edit]')) return;
+    if (e.target.closest?.('[data-inline-edit-scope],[data-inline-edit-box],[data-v3-quick-edit],[data-ent-quick-edit]')) return;
     closeInlineEditIfClean();
   });
   view.on('click', '[data-ent-edit-cancel]', el => {
@@ -4538,7 +4607,7 @@ export function storyApp(ctx) {
     };
     render();
   });
-  view.on('keydown', '[data-ent-edit-input]', (el, e) => {
+  view.on('keydown', '[data-ent-edit-input],[data-ent-lock-toggle]', (el, e) => {
     if (e.key === 'Escape' && entityArchive?.editingField) {
       e.preventDefault();
       e.stopPropagation();
@@ -4556,11 +4625,10 @@ export function storyApp(ctx) {
     const fieldKey = el.dataset.entEditSave;
     const card = (snap?.facts?.cards || []).find(c => c.id === entityArchive.cardId);
     if (!card || !fieldKey) return;
-    const inputEl = view.root.querySelector('[data-ent-edit-input]');
-    const nextVal = String(inputEl?.value ?? '');
-    const prevVal = String(card.fields?.[fieldKey] || '');
+    const info = getInlineEditInfo('ent');
+    const nextVal = String(info.inputEl?.value ?? '');
     const curScroll = view.root.scrollTop;
-    if (nextVal.trim() === prevVal.trim()) {
+    if (!info.dirty) {
       entityArchive.editingField = null;
       ctx.notify(`「${fieldKey}」未改动`);
       entityArchivePendingRestore = {
@@ -4572,13 +4640,16 @@ export function storyApp(ctx) {
     }
     el.disabled = true;
     try {
+      const actualLocked = Boolean(nextVal.trim()) && info.curLocked;
       await ctx.api.storySaveFactCard({
         id: card.id,
-        fields: { [fieldKey]: nextVal },
+        ...(info.textChanged ? { fields: { [fieldKey]: nextVal } } : {}),
+        fieldLocks: { [fieldKey]: info.curLocked },
+        lockChangedFields: false,
       });
       loadSnapshot();
       entityArchive.editingField = null;
-      ctx.notify(`已保存「${fieldKey}」并锁定`);
+      ctx.notify(inlineSaveToast(fieldKey, { textChanged: info.textChanged, lockChanged: info.lockChanged, actualLocked }));
       entityArchivePendingRestore = {
         scrollTop: curScroll,
         focusSelector: `[data-ent-quick-edit="${fieldKey}"]`,

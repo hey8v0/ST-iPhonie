@@ -632,24 +632,31 @@ export function renderFullEntityArchiveHTML({
           : `<div class="story-field-evidence">${icon('book')}<span>${esc(evLabel)}</span></div>`)
         : '';
 
+      const isLocked = locked.has(key);
+      const lockHtml = isEditingThis
+        ? `<button type="button" class="story-field-lock-btn${isLocked ? ' is-locked' : ''}" data-ent-lock-toggle="${esc(key)}" data-orig-locked="${isLocked ? '1' : '0'}" data-locked="${isLocked ? '1' : '0'}" aria-pressed="${isLocked ? 'true' : 'false'}" title="${isLocked ? '已锁定，AI 整理不会覆盖（点击解锁）' : '未锁定，AI 可继续更新（点击锁定）'}" aria-label="${isLocked ? '已锁定，点击解锁' : '未锁定，点击锁定'}">${icon(isLocked ? 'lock' : 'unlock')}</button>`
+        : (isLocked
+          ? `<span class="story-field-lock-badge" title="已锁定，AI 整理不会覆盖（点击文字进入编辑后可解锁）" aria-label="已锁定">${icon('lock')}</span>`
+          : '');
+
       const valHtml = isEditingThis
         ? `<div class="story-quick-edit-box" data-inline-edit-box>
             <textarea class="story-draft-textarea story-quick-edit-area" data-ent-edit-input data-orig-val="${esc(val)}" rows="3" aria-label="编辑${esc(key)}">${esc(val)}</textarea>
             <div class="story-quick-edit-acts" data-ent-edit-acts hidden>
               <button type="button" class="secondary" data-ent-edit-cancel="${esc(key)}">取消</button>
-              <button type="button" class="primary" data-ent-edit-save="${esc(key)}">保存并锁定</button>
+              <button type="button" class="primary" data-ent-edit-save="${esc(key)}">保存</button>
             </div>
           </div>`
         : `<div class="story-inline-edit-trigger" role="button" tabindex="0" data-ent-quick-edit="${esc(key)}" aria-label="点击修改${esc(key)}" title="点击文字可直接修改">${milestones.length > 1
           ? `<ul class="story-milestone-list">${milestones.map(item => `<li>${esc(item)}</li>`).join('')}</ul>`
           : `<p>${esc(val)}</p>`}</div>`;
 
-      return `<div class="story-v3-rule">
+      return `<div class="story-v3-rule${isEditingThis ? ' is-editing' : ''}"${isEditingThis ? ' data-inline-edit-scope' : ''}>
         <div class="story-v3-rule-head">
           <small>${esc(key)}</small>
           <span class="story-fact-block-badges">
             ${confPillHTML ? confPillHTML(fConf, { showFact: true }) : ''}
-            ${locked.has(key) ? '<span class="story-field-lock">手动锁定</span>' : ''}
+            ${lockHtml}
           </span>
         </div>
         ${valHtml}

@@ -5541,8 +5541,10 @@ export function resolveConflict(facts, conflictId, choice, now = new Date().toIS
     return conflict;
 }
 
-// A user edit of one card: fields are the new values; a changed field is protected from later 整理.
-export function editCard(facts, cardId, { name, aliases, triggers, relations, confidence, fieldConfidence, fieldEvidence, fields = {}, status, pinned } = {}, now = new Date().toISOString()) {
+// A user edit of one card: fields are the new values.
+// By default (legacy callers / conflict resolution), changed fields are locked in userFields;
+// callers passing lockChangedFields: false or explicit fieldLocks control lock state directly.
+export function editCard(facts, cardId, { name, aliases, triggers, relations, confidence, fieldConfidence, fieldEvidence, fields = {}, fieldLocks = null, lockChangedFields = true, status, pinned } = {}, now = new Date().toISOString()) {
     const card = facts.cards.find(item => item.id === cardId);
     if (!card) return null;
     const before = { ...card.fields }, statusBefore = card.status;
@@ -5577,7 +5579,8 @@ export function editCard(facts, cardId, { name, aliases, triggers, relations, co
         const value = text(fields[key]);
         if (value === card.fields[key]) continue;
         card.fields[key] = value;
-        if (!card.userFields.includes(key)) card.userFields.push(key);
+        const explicitLock = fieldLocks && typeof fieldLocks === 'object' && key in fieldLocks;
+        if (lockChangedFields !== false && !explicitLock && !card.userFields.includes(key)) card.userFields.push(key);
         if (card.fieldConfidence?.[key] && card.fieldConfidence[key] !== 'fact') {
             card.fieldConfidence = { ...card.fieldConfidence, [key]: 'fact' };
         }
@@ -5590,6 +5593,15 @@ export function editCard(facts, cardId, { name, aliases, triggers, relations, co
             if (Object.keys(nextFe).length) card.fieldEvidence = nextFe;
             else delete card.fieldEvidence;
         }
+    }
+    if (fieldLocks && typeof fieldLocks === 'object') {
+        const nextLocked = new Set(Array.isArray(card.userFields) ? card.userFields : []);
+        for (const key of factFields[card.kind]) {
+            if (!(key in fieldLocks)) continue;
+            if (fieldLocks[key] && card.fields[key]) nextLocked.add(key);
+            else nextLocked.delete(key);
+        }
+        card.userFields = [...nextLocked];
     }
     if ((status === 'active' || status === 'retired') && status !== card.status) { card.status = status; card.statusBy = 'user'; }
     if (typeof pinned === 'boolean') card.pinned = pinned;
@@ -5604,11 +5616,17 @@ export function editCard(facts, cardId, { name, aliases, triggers, relations, co
     return card;
 }
 
-export function createCard(facts, { kind, name, aliases = [], triggers = [], relations = [], fields = {}, pinned = false }, now = new Date().toISOString()) {
+export function createCard(facts, { kind, name, aliases = [], triggers = [], relations = [], fields = {}, fieldLocks = null, lockChangedFields = true, pinned = false }, now = new Date().toISOString()) {
     const card = normalizeCard({ kind, name, aliases, triggers, triggersBy: triggers?.length ? 'user' : 'facts', relations, fields, pinned, updatedAt: now, updatedBy: 'user' }, facts.cards.length);
     if (!card) return null;
     card.id = `fact-${getHash(`${kind}|${name}|${now}|${facts.cards.length}`)}`;
-    card.userFields = Object.keys(card.fields).filter(key => card.fields[key]);
+    if (fieldLocks && typeof fieldLocks === 'object') {
+        card.userFields = factFields[card.kind].filter(key => card.fields[key] && fieldLocks[key]);
+    } else if (lockChangedFields === false) {
+        card.userFields = [];
+    } else {
+        card.userFields = Object.keys(card.fields).filter(key => card.fields[key]);
+    }
     facts.cards.push(card);
     facts.revision += 1;
     facts.history.push({ id: `facts-${getHash(`${now}|${facts.revision}|${card.id}`)}`, at: now, trigger: 'user', stageHash: null, taskId: null,

@@ -138,6 +138,18 @@
 .story-field-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;align-items:end;min-width:0}
 @media (max-width:340px){.story-field-grid{grid-template-columns:minmax(0,1fr)}}
 .story-field-lock{margin-left:6px;padding:1px 6px;border-radius:999px;background:var(--accent-soft);color:var(--accent-ink);font-size:10px;font-weight:800}
+.story-field-lock-badge{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:999px;background:var(--accent-soft);color:var(--accent-ink);pointer-events:none;flex:none}
+.story-field-lock-badge .icon{width:11.5px;height:11.5px;flex:none}
+.story-field-lock-btn{position:relative;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;padding:0;border-radius:999px;border:1px solid var(--line);background:var(--card);color:var(--ink2);cursor:pointer;flex:none;transition:background .15s ease,border-color .15s ease,color .15s ease,transform .14s ease}
+.story-field-lock-btn::before{content:"";position:absolute;inset:-9px}
+.story-field-lock-btn:hover{border-color:var(--accent-btn);color:var(--accent-ink)}
+.story-field-lock-btn:active{transform:scale(.92)}
+.story-field-lock-btn:focus-visible{outline:2px solid var(--accent-btn);outline-offset:2px}
+.story-field-lock-btn.is-locked{background:var(--accent-soft);border-color:var(--accent-btn);color:var(--accent-ink)}
+.story-field-lock-btn .icon{width:13px;height:13px;flex:none}
+.story-editor-field-head{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-width:0}
+.story-editor-field-head>span{min-width:0;overflow-wrap:anywhere}
+@media (prefers-reduced-motion:reduce){.story-field-lock-btn{transition:none}}
 
 /* ---------- 「剧情剪辑台」Director Cutting Room & Multi-Level Place Atlas Craft ---------- */
 /* Tactile studio console tabs with glyph + active LED indicator */
