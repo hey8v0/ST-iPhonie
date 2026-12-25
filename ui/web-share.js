@@ -177,6 +177,7 @@ export function openWebSearchSettings(ctx, {threadId = '', threadName = '', over
     const hint = hasBrave ? api.keyHint('brave') || '已保存' : '';
     const threadAllowed = threadId ? !ws.disabledThreads.includes(threadId) : true;
 
+    const textPresets = Array.isArray(api.getState().text?.presets) ? api.getState().text.presets : [];
     d.body.innerHTML = `<div class="group pad">
       <div class="field">
         <span>联网模式${help('关闭：角色不联网搜索。\n\n按需搜索：只有你问起现实中的资料、教程、百科或近况时，角色才会联网查询。\n\n自主搜索：角色会根据聊天内容和自身设定主动判断是否查资料。\n\n搜索与你的私人浏览完全隔离，不会读取你的浏览记录或账号 Cookie。')}</span>
@@ -185,6 +186,14 @@ export function openWebSearchSettings(ctx, {threadId = '', threadName = '', over
         </div>
       </div>
       ${ws.mode !== 'off' && threadId ? toggle('ws-thread', `允许在「${threadName || '当前会话'}」中联网`, threadAllowed, '只控制当前这个聊天窗口；关掉后其他聊天不受影响。') : ''}
+      ${ws.mode !== 'off' ? field('判断方式', select('ws-judge-mode', ws.judgeMode || 'inline', [
+        ['inline', '随回复自动判断（省额度，推荐）'],
+        ['preset', '单独用轻量模型先判断'],
+      ]), '随回复自动判断：日常闲聊只发 1 次请求，不额外耗额度，只有真的要查资料时才搜索并回复。\n\n单独用轻量模型先判断：可指定一个便宜快速的文字模型预设先判断，超过 15 秒未返回会自动跳过，不卡住聊天。') : ''}
+      ${ws.mode !== 'off' && ws.judgeMode === 'preset' ? field('判定模型', select('ws-judge-preset', ws.judgePresetId || '', [
+        ['', '跟随当前文字模型'],
+        ...textPresets.map(p => [p.id, `${p.name}${p.model ? `（${p.model}）` : ''}`]),
+      ]), '从「引擎 → 文字模型」已保存的预设里选一个快且省的模型专门做联网判定；不会改变聊天主力模型。') : ''}
       ${ws.mode !== 'off' ? field('搜索方式', select('ws-provider', ws.provider, [
         ['auto', '内置浏览器免密钥搜索（推荐）'],
         ['tavily', '酒馆已配置的 Tavily'],
@@ -229,7 +238,13 @@ export function openWebSearchSettings(ctx, {threadId = '', threadName = '', over
     const key = e.target.dataset.field;
     if (!key) return;
     const ws = normalizeWebSearch(api.getState().chat.webSearch);
-    if (key === 'ws-provider') {
+    if (key === 'ws-judge-mode') {
+      api.saveChatOptions({webSearch: {...ws, judgeMode: e.target.value}});
+      paint();
+    } else if (key === 'ws-judge-preset') {
+      api.saveChatOptions({webSearch: {...ws, judgePresetId: e.target.value}});
+      paint();
+    } else if (key === 'ws-provider') {
       const typedKey = d.body.querySelector('[data-field=ws-brave-key]')?.value.trim();
       if (typedKey) { try { api.setKey('brave', typedKey); } catch {} }
       api.saveChatOptions({webSearch: {...ws, provider: e.target.value}});

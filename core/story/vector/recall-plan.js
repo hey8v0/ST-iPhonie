@@ -341,11 +341,12 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
     const summaryFloor = Math.min(threshold * 0.58, 0.26);
     const maxWeak = Math.min(2, maxSummary);
     let summaries = 0, floorSummaries = 0, milestones = 0, fulls = 0, totalCore = 0, weakPicked = 0, chapters = 0, causalExpanded = 0;
-    let topSummaryScore = 0, topMilestoneScore = 0, topFullScore = 0, used = isLegacyExpr ? heading.length : 0;
+    let topSummaryScore = 0, topMilestoneScore = 0, topFullScore = 0, topFullLex = 0, used = isLegacyExpr ? heading.length : 0;
     const coveredFullTerms = new Set();
     const recordFullCoverage = item => {
         const sc = Number(item?.rerankScore ?? item?.score ?? 0);
         if (sc > topFullScore) topFullScore = sc;
+        topFullLex = Math.max(topFullLex, Number(item?.lexicalScore || 0));
         for (const t of item?.matchedTerms || []) {
             if (t) coveredFullTerms.add(t);
         }
@@ -454,16 +455,18 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
                         && gScore >= Math.min(summaryFloor, threshold * 0.60)
                         && (newQueryTerms >= 2 || (newQueryTerms >= 1 && gScore >= threshold * 0.65)),
                     );
+                    const hasComplementaryCoverage = !sceneReadback.queryText || newQueryTerms > 0 || gScore > anchorScore + 0.05;
                     const strongPeerScene = Boolean(
                         gValidHierarchy
                         && gScore >= Math.max(threshold, 0.55)
                         && gScore >= anchorScore - 0.18
+                        && hasComplementaryCoverage
                         && (newQueryTerms > 0 || g.lexicalEvidence === true || Number(g.hierarchyScore || 0) >= 0.55),
                     );
                     const tempBucket = Number(g.temporalPriorityBucket || 0);
                     const gLex = Number(g.lexicalScore || 0);
                     const hasRealQueryRelevance = Boolean(gLex >= 0.18 || g.vectorEvidence === true || gScore >= threshold + 0.18);
-                    const protectsExactStrongLex = Boolean(!g.summaryOnlyMatch && !gApiVetoed && gScore >= 0.85 && gLex >= 0.50);
+                    const protectsExactStrongLex = Boolean(!g.summaryOnlyMatch && !gApiVetoed && gScore >= 0.85 && gLex >= 0.50 && hasComplementaryCoverage);
                     const protectsPrimaryTemporal = Boolean(tempBucket >= 2 && hasRealQueryRelevance && !g.summaryOnlyMatch && !gApiVetoed);
                     const protectsTemporalTarget = Boolean(tempBucket >= 1 && hasRealQueryRelevance && !g.summaryOnlyMatch && !gApiVetoed);
                     const protectsGraphOrStronger = Boolean(
@@ -840,7 +843,7 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
             return;
         }
         if (sceneCoveredFloors.size > 0) {
-            if (!group.isSavedSummary && !group.memoryHash && !group.isFactMilestone && sceneCoveredFloors.has(Number(group.messageId))) {
+            if (!group.isSavedSummary && !group.memoryHash && !group.isFactMilestone && !group.isDerivedStateChain && sceneCoveredFloors.has(Number(group.messageId))) {
                 drop('已由场景回读覆盖，避免重复注入');
                 return;
             }
@@ -875,12 +878,22 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         const groupMatchedTerms = Array.isArray(group.matchedTerms) ? group.matchedTerms : [];
         const hasNewLexCoverage = !coveredFullTerms.size || !groupMatchedTerms.length
             || groupMatchedTerms.some(t => !coveredFullTerms.has(t));
+        const strictLexicalSubset = Boolean(
+            groupMatchedTerms.length > 0
+            && !hasNewLexCoverage
+            && coveredFullTerms.size > groupMatchedTerms.length
+            && topFullLex >= 0.85
+            && Number(group.lexicalScore || 0) > 0
+            && Number(group.lexicalScore || 0) < topFullLex * 0.72,
+        );
         const subsumedPartialDecoy = fulls > 0
             && topFullScore > 0
-            && gFullScore < topFullScore * 0.78
             && !hasNewLexCoverage
+            && (
+                (gFullScore < topFullScore * 0.78 && !group.hierarchyExclusive)
+                || strictLexicalSubset
+            )
             && !group.graphRelation
-            && !effectiveHierarchyRelation
             && !effectiveTemporalGrounded
             && !group.guaranteed
             && !group.vectorEvidence

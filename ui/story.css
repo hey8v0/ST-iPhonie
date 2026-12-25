@@ -1233,3 +1233,21 @@ button.story-meta-chip.is-clickable{border:0;cursor:pointer;font-family:inherit;
   .story-ent-hero-postage{width:56px;height:64px}
   .story-ent-hero-art{width:48px;height:38px}
 }
+
+/* 总结页批量多选删除工具栏与复选框 */
+.story-batch-bar{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;padding:12px 13px;border-radius:16px;background:var(--card);border:1.5px solid var(--accent-btn);box-shadow:var(--shadow);min-width:0}
+.story-batch-meta{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 10px;min-width:0}
+.story-batch-meta strong{font-size:13.5px;font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums}
+.story-batch-meta span{font-size:11.5px;color:var(--ink2);line-height:1.4;overflow-wrap:anywhere}
+.story-batch-acts{display:flex;flex-wrap:wrap;gap:6px;min-width:0}
+.story-batch-btn{min-height:36px;padding:6px 11px;border-radius:12px;font-size:12.5px;font-weight:700;flex:1 1 auto;white-space:nowrap}
+.story-batch-btn.is-danger{flex:1 1 130px;background:var(--danger,#c84b4b);color:#fff;border-color:transparent}
+.story-batch-btn.is-danger:disabled{opacity:.45;cursor:not-allowed}
+.story-sum-check{flex:none;width:22px;height:22px;border-radius:7px;border:1.5px solid var(--line);background:var(--card2);display:inline-flex;align-items:center;justify-content:center;color:var(--on-accent);transition:background .15s,border-color .15s}
+.story-sum-check .icon{width:14px;height:14px}
+.story-sum-check.is-checked{background:var(--accent-btn);border-color:var(--accent-btn)}
+.story-sum-btn.is-selected{border-radius:12px;padding:6px 8px;margin:-4px -6px;background:var(--accent-soft)}
+.story-tl-item.is-selected{border-color:var(--accent-btn);background:var(--accent-soft)}
+.story-sum-btn.is-unselectable,.story-tl-item.is-unselectable{opacity:.62}
+.story-sum-tag-chip{flex:none;font-size:10.5px;padding:2px 6px}
+@media (max-width:340px){.story-batch-btn{font-size:12px;padding:6px 9px}}

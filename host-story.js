@@ -23,7 +23,7 @@ import { summarizeFactsChanges } from './core/story/facts/diff.js';
 import { deriveSceneFrame, resolveFloorStoryTime, resolveFloorStoryTimeDetail } from './core/story/facts/scene-frame.js';
 import { recallDisplayDetails } from './core/story/vector/recall-plan.js';
 import { createSummarySourceService } from './core/story/features/summary-source-service.js';
-import { createSharedInlineGenerationConfig, createSharedVectorConfig, isStateConfigNewerThanActive, markActiveConfigApplied, mergeSharedInlineGenerationConfig, mergeSharedVectorConfig, readActiveConfig, sharedConfigVersion, shouldBootstrapSharedConfig, shouldSyncActiveConfig } from './core/story/core/config-sync.js';
+import { createSharedInlineGenerationConfig, createSharedVectorConfig, isSmartMemoryEnhanced, isStateConfigNewerThanActive, markActiveConfigApplied, mergeSharedInlineGenerationConfig, mergeSharedVectorConfig, migrateLegacySmartEnhanceDefaults, readActiveConfig, sharedConfigVersion, shouldBootstrapSharedConfig, shouldSyncActiveConfig, SMART_ENHANCE_FLAG_KEYS, SMART_ENHANCE_MIGRATION_VERSION } from './core/story/core/config-sync.js';
 import { persistChatState, persistGlobalSettings } from './core/story/core/persistence.js';
 import { installCompactStateSerializer, stageFactWrite } from './core/story/core/persisted-chat-state.js';
 import { createVectorSidecar } from './core/story/vector/sidecar.js';
@@ -1896,6 +1896,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     commitMissingSummaryDraft,
     createDraft,
     deleteSavedSummary,
+    deleteSavedSummariesBatch,
     discardDraft,
     findSavedSummaryByHash,
     markAffectedAutoSummaryTransactions,
@@ -3550,6 +3551,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         temporalResolutionEnabled: !!vector.temporalResolutionEnabled,
         adaptiveSchedulingEnabled: !!vector.adaptiveSchedulingEnabled,
         summaryVeinsEnabled: !!vector.summaryVeinsEnabled,
+        smartEnhanceEnabled: isSmartMemoryEnhanced(vector),
         recallStrategy: vector.recallStrategy === 'summary_first' ? 'summary_first' : 'balanced',
         hierarchyStats: vectorMemoryService.getHierarchyStats(state),
         topK: vector.topK ?? defaultVectorMemory.topK,
@@ -3699,6 +3701,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           temporalResolutionEnabled: !!vector.temporalResolutionEnabled,
           adaptiveSchedulingEnabled: !!vector.adaptiveSchedulingEnabled,
           summaryVeinsEnabled: !!vector.summaryVeinsEnabled,
+          smartEnhanceEnabled: isSmartMemoryEnhanced(vector),
           recallStrategy: vector.recallStrategy === 'summary_first' ? 'summary_first' : 'balanced',
           topK: vector.topK ?? defaultVectorMemory.topK,
           maxInjectChars: vector.maxInjectChars ?? defaultVectorMemory.maxInjectChars,
@@ -4054,6 +4057,17 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         rest.maxSummaryRecall = null;
         rest.fullRecallCount = null;
         rest.explicitTierLimits = false;
+      }
+      if (typeof rest.smartEnhanceEnabled === 'boolean') {
+        const on = rest.smartEnhanceEnabled;
+        for (const key of SMART_ENHANCE_FLAG_KEYS) {
+          if (!Object.hasOwn(rest, key)) rest[key] = on;
+        }
+        delete rest.smartEnhanceEnabled;
+        rest.smartEnhanceVersion = SMART_ENHANCE_MIGRATION_VERSION;
+      }
+      if (SMART_ENHANCE_FLAG_KEYS.some(key => Object.hasOwn(rest, key))) {
+        rest.smartEnhanceVersion = SMART_ENHANCE_MIGRATION_VERSION;
       }
       state.vectorMemory = { ...state.vectorMemory, ...rest };
       if (customApi && typeof customApi === 'object') {
@@ -4721,8 +4735,13 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return snapshot();
   }
 
-  async function deleteSummary({ hash } = {}) {
+  async function deleteSummary({ hash, hashes } = {}) {
     requireActive();
+    if (Array.isArray(hashes)) {
+      const batchResult = await deleteSavedSummariesBatch(hashes, { confirmed: true });
+      emitStory({ scope: RENDER_SCOPES.SUMMARY });
+      return { ...snapshot(), batchResult };
+    }
     await deleteSavedSummary(hash, { confirmed: true });
     emitStory({ scope: RENDER_SCOPES.SUMMARY });
     return snapshot();
@@ -4886,7 +4905,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     if (rebuild) state.vectorMemory.dirty = true;
     await buildVectorMemoryIndex({ silent: false, rebuild });
     if (state.vectorMemory?.hierarchyRecallEnabled === true) {
-      await vectorMemoryService.rebuildHierarchyIndex(state, { silent: true });
+      await vectorMemoryService.rebuildHierarchyIndex(state, {
+        silent: true,
+        forceRebuild: Boolean(rebuild),
+        invalidateCache: Boolean(rebuild),
+      });
     }
     emitStory({ scope: RENDER_SCOPES.VECTOR });
     return snapshot();
@@ -5655,6 +5678,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     else if (parsed.facts && typeof parsed.facts === 'object' && !Array.isArray(parsed.facts.cards)) patch.facts = clone(parsed.facts);
     if (parsed.vectorMemory && typeof parsed.vectorMemory === 'object') {
       const nextVec = clone(parsed.vectorMemory);
+      migrateLegacySmartEnhanceDefaults(nextVec);
       if (nextVec.customApi && typeof nextVec.customApi === 'object') {
         nextVec.customApi = preserveImportedEndpoint(nextVec.customApi, state.vectorMemory?.customApi);
       }
@@ -5672,12 +5696,135 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   /**
    * 打包当前聊天的记忆快照，供「本卡开新窗」与「跨卡记忆胶囊」共用。
    */
+  function normalizeCarryCutoffFloor(maxFloor, chatLen) {
+    if (maxFloor === null || maxFloor === undefined || maxFloor === '') return null;
+    const n = Number(maxFloor);
+    if (!Number.isFinite(n) || n < 0) return null;
+    if (!chatLen || chatLen <= 0) return Math.floor(n);
+    return Math.min(chatLen - 1, Math.floor(n));
+  }
+
+  function summaryWithinCutoff(item, cutoffFloor) {
+    if (cutoffFloor === null || !item || typeof item !== 'object') return true;
+    const rawIds = getFiniteMessageIds(item.sourceMessageIds || (Number.isInteger(item.messageId) ? [item.messageId] : []));
+    const hasEnd = Number.isInteger(Number(item.sourceEnd)) && Number(item.sourceEnd) > 0;
+    const hasStart = Number.isInteger(Number(item.sourceStart)) && Number(item.sourceStart) > 0;
+    if (!rawIds.length && !hasEnd && !hasStart) {
+      return Boolean(item.carriedOver || item.externalImport || item.metadata?.carriedOver || item.metadata?.externalImport);
+    }
+    const maxFromIds = rawIds.length ? Math.max(...rawIds) : -1;
+    const end = Math.max(maxFromIds, hasEnd ? Number(item.sourceEnd) : -1, hasStart ? Number(item.sourceStart) : -1);
+    return end >= 0 && end <= cutoffFloor;
+  }
+
+  function pruneCarriedFactsAfterFloor(rawFacts, cutoffFloor) {
+    if (!rawFacts || typeof rawFacts !== 'object' || cutoffFloor === null) return rawFacts;
+    const f = clone(rawFacts);
+    const within = fl => !Number.isInteger(fl) || fl <= cutoffFloor;
+    const keepEvidence = (ev, locked = false) => {
+      if (!ev || typeof ev !== 'object') return null;
+      if (locked) return ev;
+      if (Number.isInteger(ev.floor) && ev.floor > cutoffFloor) return null;
+      const next = { ...ev };
+      if (Array.isArray(ev.sources)) {
+        next.sources = ev.sources.filter(s => s && within(s.floor));
+        if (ev.sources.length && !next.sources.length && !Number.isInteger(ev.floor)) return null;
+      }
+      if (Array.isArray(ev.segments)) {
+        next.segments = ev.segments
+          .filter(seg => seg && (seg.userLocked || within(seg.floor)))
+          .map(seg => Array.isArray(seg.sources)
+            ? { ...seg, sources: seg.sources.filter(s => s && (seg.userLocked || within(s.floor))) }
+            : seg);
+        if (ev.segments.length && !next.segments.length) return null;
+        const lastSeg = [...next.segments].reverse().find(seg => seg?.quote);
+        if (lastSeg?.quote) next.quote = lastSeg.quote;
+      }
+      return next;
+    };
+    if (f.reflection && typeof f.reflection === 'object' && f.reflection.evidence && typeof f.reflection.evidence === 'object') {
+      const nextRef = {};
+      for (const [k, ev] of Object.entries(f.reflection.evidence)) {
+        const kept = keepEvidence(ev, false);
+        if (kept) nextRef[k] = kept;
+      }
+      if (Object.keys(nextRef).length) f.reflection.evidence = nextRef;
+      else delete f.reflection.evidence;
+    }
+    if (Array.isArray(f.history)) {
+      f.history = f.history.filter(item => item && within(item.floor));
+    }
+    if (Array.isArray(f.conflicts)) {
+      f.conflicts = f.conflicts.filter(item => item && within(item.floor));
+    }
+    f.cards = (f.cards || []).map(card => {
+      if (!card || typeof card !== 'object') return null;
+      const origFloors = Array.isArray(card.floors) ? card.floors.filter(Number.isInteger) : [];
+      const keptFloors = origFloors.filter(within);
+      if (origFloors.length > 0 && keptFloors.length === 0 && !card.carriedOver && card.source !== 'user') return null;
+      const userFieldSet = new Set(Array.isArray(card.userFields) ? card.userFields : []);
+      const timeline = (Array.isArray(card.timeline) ? card.timeline : [])
+        .filter(t => t && within(t.floor))
+        .map(t => Array.isArray(t.floors) ? { ...t, floors: t.floors.filter(within) } : t);
+      const nextFields = { ...(card.fields || {}) };
+      const nextAsOf = {};
+      for (const [k, fl] of Object.entries(card.asOf || {})) {
+        if (Number.isInteger(fl) && fl > cutoffFloor) {
+          if (!userFieldSet.has(k)) {
+            const prev = [...timeline].reverse().find(t => t.field === k && String(t.to || '').trim());
+            if (prev) nextFields[k] = String(prev.to).trim();
+            else delete nextFields[k];
+          }
+        } else {
+          nextAsOf[k] = fl;
+        }
+      }
+      const nextEv = {};
+      for (const [k, ev] of Object.entries(card.fieldEvidence || {})) {
+        const kept = keepEvidence(ev, userFieldSet.has(k));
+        if (kept) nextEv[k] = kept;
+      }
+      const filterMs = list => (Array.isArray(list) ? list : [])
+        .filter(ms => ms && within(ms.floor))
+        .map(ms => keepEvidence(ms, ms.userLocked === true) || ms)
+        .filter(Boolean);
+      return {
+        ...card,
+        fields: nextFields,
+        floors: keptFloors,
+        causalFloors: (Array.isArray(card.causalFloors) ? card.causalFloors : []).filter(within),
+        asOf: nextAsOf,
+        timeline,
+        ...(card.fieldEvidence ? { fieldEvidence: nextEv } : {}),
+        ...(Array.isArray(card.milestones) ? { milestones: filterMs(card.milestones) } : {}),
+        ...(Array.isArray(card.milestoneArchive) ? { milestoneArchive: filterMs(card.milestoneArchive) } : {}),
+      };
+    }).filter(Boolean);
+    return f;
+  }
+
+  function pruneCarriedJournalAfterFloor(journal, cutoffFloor) {
+    if (!journal || typeof journal !== 'object' || cutoffFloor === null) return journal;
+    const within = e => {
+      if (!e || typeof e !== 'object') return false;
+      const fl = Number.isInteger(e.floor) ? e.floor : (Number.isInteger(e.sourceFloor) ? e.sourceFloor : null);
+      return fl === null || fl <= cutoffFloor;
+    };
+    return {
+      ...journal,
+      items: Array.isArray(journal.items) ? journal.items.filter(within) : journal.items,
+      quests: Array.isArray(journal.quests) ? journal.quests.filter(within) : journal.quests,
+      places: Array.isArray(journal.places) ? journal.places.filter(within) : journal.places,
+    };
+  }
+
   async function prepareCarryOverSource({
     includeFacts = true,
     includeSummaries = true,
     includeJournal = true,
     keepRecentMessages = 0,
     uncoveredMode = 'carry',
+    maxFloor = null,
     sourceRangeLabel = '前情继承',
   } = {}) {
     const state = requireActive();
@@ -5685,6 +5832,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const oldIdentity = getChatIdentity();
     const oldMeta = getChatMetadata();
     const oldChat = [...getChat()];
+    const cutoffFloor = normalizeCarryCutoffFloor(maxFloor, oldChat.length);
+    const effectiveRangeLabel = cutoffFloor !== null ? `${sourceRangeLabel}（截止第 ${cutoffFloor} 楼）` : sourceRangeLabel;
     const nowIso = new Date().toISOString();
     const isGroup = Boolean(oldCtx?.groupId !== undefined && oldCtx?.groupId !== null && oldCtx.groupId !== '');
     const sourceCardName = String(
@@ -5699,8 +5848,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     scanBakemonoBlocks({ persist: false, render: false });
 
     // Optional: consolidate uncovered recent summaries (including custom-tagged blocks) into stage summary before carrying over.
+    // Never mutate the original chat when branching from an intermediate cutoffFloor.
     let stagedBeforeCarry = 0;
-    const normalizedUncoveredMode = uncoveredMode === 'stage' ? 'stage' : 'carry';
+    const normalizedUncoveredMode = (cutoffFloor === null && uncoveredMode === 'stage') ? 'stage' : 'carry';
     if (includeSummaries && normalizedUncoveredMode === 'stage') {
       const uncoveredBefore = getUnsummarizedStoryBlocks({ includeCovered: false });
       if (uncoveredBefore.length > 0) {
@@ -5733,7 +5883,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     }
 
     const configPayload = getConfigPayloadFromState(state);
-    const rawCarriedFacts = includeFacts ? clone(factsController.facts(state)) : null;
+    const rawCarriedFacts = includeFacts
+      ? pruneCarriedFactsAfterFloor(clone(factsController.facts(state)), cutoffFloor)
+      : null;
     const oldSourceChatId = String(oldIdentity || resolveChatId(oldCtx) || 'previous-chat').trim();
     const oldExcludeTags = state.scanRules?.excludeTags;
     // Lazily fingerprint only floors actually referenced by carried facts/evidence (O(referenced) instead of O(chat.length)).
@@ -5790,18 +5942,47 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           sourceEnd: 0,
           createdAt: item.createdAt || nowIso,
           updatedAt: nowIso,
-          metadata: { ...(item.metadata || {}), carriedOver: true, level, sourceRange: sourceRangeLabel },
+          metadata: { ...(item.metadata || {}), carriedOver: true, level, sourceRange: effectiveRangeLabel },
         };
       };
-      const epics = (getActiveEpicMemoryBlocks(state) || []).map(item => makeCarried(item, blockTypes.EPIC)).filter(Boolean);
-      const coveredStages = getActiveCoveredStageHashes(state) || new Set();
-      const stages = (getStageMemoryBlocks(state) || [])
-        .filter(item => !coveredStages.has(item.hash))
-        .map(item => makeCarried(item, blockTypes.STAGE))
-        .filter(Boolean);
-      // Include ALL uncovered recent story summaries — both generated storySummaries and scanned custom-tag floor blocks.
-      const uncoveredStories = getUnsummarizedStoryBlocks({ includeCovered: false })
-        .filter(item => String(item?.content || '').trim())
+      const allEpics = (getActiveEpicMemoryBlocks(state) || []).filter(item => summaryWithinCutoff(item, cutoffFloor));
+      const keptEpicCoveredStages = new Set();
+      for (const ep of allEpics) {
+        for (const h of [...(ep.sourceStageHashes || []), ...(ep.sourceHashes || [])]) {
+          if (h) keptEpicCoveredStages.add(h);
+        }
+      }
+      const epics = allEpics.map(item => makeCarried(item, blockTypes.EPIC)).filter(Boolean);
+      const stagesRaw = (getStageMemoryBlocks(state) || [])
+        .filter(item => summaryWithinCutoff(item, cutoffFloor))
+        .filter(item => !keptEpicCoveredStages.has(item.hash));
+      const stages = stagesRaw.map(item => makeCarried(item, blockTypes.STAGE)).filter(Boolean);
+      // Recompute covered story hashes strictly from kept epics/stages within cutoffFloor so a spanning
+      // excluded stage (e.g. 300-360 at cutoffFloor=340) never hides its valid <=340 L0 summaries.
+      const keptCoveredStoryHashes = new Set();
+      for (const st of [...allEpics, ...stagesRaw]) {
+        for (const h of st.sourceHashes || []) if (h) keptCoveredStoryHashes.add(h);
+      }
+      const allStoryCandidates = cutoffFloor !== null
+        ? [
+            ...(state.storySummaries || []),
+            ...((state.blocks || []).filter(b => b && b.type === blockTypes.STORY)),
+          ]
+        : getUnsummarizedStoryBlocks({ includeCovered: false });
+      const seenStory = new Set();
+      const uncoveredStories = allStoryCandidates
+        .filter(item => {
+          const content = String(item?.content || '').trim();
+          if (!content) return false;
+          if (cutoffFloor !== null) {
+            if (!summaryWithinCutoff(item, cutoffFloor)) return false;
+            if (item.hash && keptCoveredStoryHashes.has(item.hash)) return false;
+          }
+          const key = item.hash || content;
+          if (seenStory.has(key)) return false;
+          seenStory.add(key);
+          return true;
+        })
         .slice(-60);
       const stories = uncoveredStories.map(item => makeCarried(item, blockTypes.STORY)).filter(Boolean);
       carriedSummaries.epic = epics;
@@ -5809,9 +5990,10 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       carriedSummaries.story = stories;
     }
 
+    const eligibleChat = cutoffFloor !== null ? oldChat.slice(0, cutoffFloor + 1) : oldChat;
     const recentN = Math.max(0, Math.min(12, Math.round(Number(keepRecentMessages) || 0)));
     const tailEntries = recentN > 0
-      ? oldChat
+      ? eligibleChat
           .map((m, floorId) => ({ m, floorId }))
           .filter(({ m }) => m && !m.is_system && String(m.mes || '').trim())
           .slice(-recentN)
@@ -5849,7 +6031,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     });
 
     const carriedJournal = includeJournal && oldMeta?.stIphonieJournal && typeof oldMeta.stIphonieJournal === 'object'
-      ? { ...clone(oldMeta.stIphonieJournal), extractedFloor: -1, updatedAt: Date.now() }
+      ? pruneCarriedJournalAfterFloor({ ...clone(oldMeta.stIphonieJournal), extractedFloor: -1, updatedAt: Date.now() }, cutoffFloor)
       : null;
 
     return {
@@ -5861,6 +6043,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       sourceScope,
       nowIso,
       stagedBeforeCarry,
+      cutoffFloor,
       configPayload,
       rawCarriedFacts,
       getOldFloorFp,
@@ -6354,6 +6537,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     includeJournal = true,
     uncoveredMode = 'carry',
     crossStage = true,
+    maxFloor = null,
   } = {}) {
     if (!includeFacts && !includeSummaries && !includeJournal) {
       throw new Error('请至少勾选一项要打包的内容');
@@ -6364,6 +6548,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       includeJournal,
       keepRecentMessages: 0,
       uncoveredMode,
+      maxFloor,
       sourceRangeLabel: '前情继承（跨卡）',
     });
     const remappedFacts = prepared.rawCarriedFacts
@@ -6637,6 +6822,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     includeJournal = true,
     keepRecentMessages = 2,
     uncoveredMode = 'carry',
+    maxFloor = null,
   } = {}) {
     const {
       oldCtx,
@@ -6645,6 +6831,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       oldSourceChatId,
       nowIso,
       stagedBeforeCarry,
+      cutoffFloor,
       configPayload,
       rawCarriedFacts,
       getOldFloorFp,
@@ -6659,6 +6846,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       includeJournal,
       keepRecentMessages,
       uncoveredMode,
+      maxFloor,
       sourceRangeLabel: '前情继承',
     });
 

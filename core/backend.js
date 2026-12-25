@@ -2020,8 +2020,12 @@ export class TTSBackend {
      * when the source is the tavern's model. request: {prompt, responseLength?, ...} as for generateRaw.
      */
     /** signal: the request is let go (停止回复). Kept out of the request log, which keeps copies of the request. */
-    async generateText(context, { use = 'other', signal, storyTrace, ...request }) {
-        const current = activeText(this.settings.text);
+    async generateText(context, { use = 'other', signal, storyTrace, textPresetId = '', ...request }) {
+        const active = activeText(this.settings.text);
+        const overridePreset = textPresetId
+          ? (this.settings.text?.presets || []).find(p => p && p.id === textPresetId)
+          : null;
+        const current = overridePreset ? { source: 'custom', ...overridePreset } : active;
     let result;
     if (storyTrace) {
       const route = current.source !== 'custom' ? '酒馆主模型' : current.profile ? '连接配置' : current.proxy ? '酒馆转发' : '小手机直连';
@@ -2033,7 +2037,7 @@ export class TTSBackend {
       };
       if (current.source !== 'custom') start(request);
       try {
-        result = await this.generateTextRaw(context, request, signal, true, {trace, start, route});
+        result = await this.generateTextRaw(context, request, signal, true, {trace, start, route}, current);
         const meta = result?.meta;
         trace.model = meta?.reportedModel || trace.model || current.model;
         trace.finish = meta?.finish || trace.finish;
@@ -2044,13 +2048,13 @@ export class TTSBackend {
         log.annotate(trace.id, {error:error.message}, true);
         throw error;
       }
-    } else result = await this.requestLog.run('文字模型', {source: current.source, model: current.model, ...(current.proxy ? {proxy: true} : {}), ...(current.profile ? {profile: current.profile} : {}), ...request}, () => this.generateTextRaw(context, {...request, background: ['moments','forum'].includes(use)}, signal, use === 'chat'));
+    } else result = await this.requestLog.run('文字模型', {source: current.source, model: current.model, ...(current.proxy ? {proxy: true} : {}), ...(current.profile ? {profile: current.profile} : {}), ...(overridePreset ? {preset: overridePreset.name} : {}), ...request}, () => this.generateTextRaw(context, {...request, background: ['moments','forum'].includes(use)}, signal, use === 'chat', undefined, current));
         const answer = typeof result === 'object' && result !== null ? String(result.text || '').trimEnd() + (/^(length|max_tokens|MAX_TOKENS)$/.test(result.meta?.finish || '') ? '（回复达到长度上限，末句可能未写完）' : '') : result;
         this.ledger.text(use, request.prompt, answer);
         return answer;
     }
-    async generateTextRaw(context, request, signal, details = false, story) {
-        const text = activeText(this.settings.text);
+    async generateTextRaw(context, request, signal, details = false, story, textOverride = null) {
+        const text = textOverride || activeText(this.settings.text);
         if (text.source === 'custom') {
             if (text.profile) return tavernProfileRequest({ context, text, prompt: request.prompt, responseLength: request.responseLength, signal, details, onRequest:story?.start });
             return customRequest({ text, key: this.textKeys.get(text.id) || '', prompt: request.prompt, responseLength: request.responseLength, fetch: story ? this.requestLog.fetch(this.rawTextFetch, "剧情 · " + (story.trace.label || story.trace.kind), {trace:story.trace, context:{route:story.route}}) : this.textFetch, signal, details });

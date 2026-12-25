@@ -1,6 +1,7 @@
 import { createDefaultFacts } from '../facts/model.js';
 import { defaultFactsPrompt } from '../facts/prompt.js';
 import { createEmptySummaryOverlay } from '../veins/summary-events.js';
+import { SMART_ENHANCE_MIGRATION_VERSION } from '../core/config-sync.js';
 
 export function createDefaultConfiguration({
     memoryStrategies,
@@ -697,12 +698,13 @@ export function createDefaultConfiguration({
         keywordBoost: 0.18,
         graphRecallEnabled: true,
         graphWeight: 0.24,
-        sceneReadbackEnabled: false,
-        hierarchyRecallEnabled: false,
-        temporalResolutionEnabled: false,
-        adaptiveSchedulingEnabled: false,
-        // Phase 4 unified experimental toggle (4B–4F), strictly default OFF for lossless rollback.
-        summaryVeinsEnabled: false,
+        smartEnhanceVersion: SMART_ENHANCE_MIGRATION_VERSION,
+        sceneReadbackEnabled: true,
+        hierarchyRecallEnabled: true,
+        temporalResolutionEnabled: true,
+        adaptiveSchedulingEnabled: true,
+        // Phase 4 unified enhancement toggle (4B–4F), graduated to default ON with lossless individual-key rollback.
+        summaryVeinsEnabled: true,
         // Phase 4E recall granularity preference ('balanced' default | 'summary_first').
         recallStrategy: 'balanced',
         // Phase 5B structured memory expression mode ('structured' default | 'legacy' for A/B comparison & safe rollback).

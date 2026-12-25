@@ -262,7 +262,7 @@ export function createVectorMemoryService({
             hierarchyWarmTimer = setTimer(() => { void runWarm(); }, delayMs);
         }
     }
-    async function rebuildHierarchyIndex(state = ensureState(), { silent = false, signal = null, timeBudgetMs = 10 } = {}) {
+    async function rebuildHierarchyIndex(state = ensureState(), { silent = false, signal = null, timeBudgetMs = 10, forceRebuild = true, invalidateCache = true } = {}) {
         if (!state) return summarizeDirectoryStats(null);
         cancelHierarchyWarmup();
         hierarchyRebuildInFlight.add(state);
@@ -279,7 +279,7 @@ export function createVectorMemoryService({
                 scope: rebuildScope,
                 scopedFacts,
                 getCleanedBody: (raw, s) => getVectorBodyText(raw, s),
-                forceRebuild: true,
+                forceRebuild: Boolean(forceRebuild),
                 signal,
                 isCurrent: () => ensureState() === state && !signal?.aborted,
                 timeBudgetMs,
@@ -288,7 +288,7 @@ export function createVectorMemoryService({
             if (res.cancelled || !res.runtime) return getHierarchyStats(state);
             touchHierarchyRuntime(state, res.runtime);
             state.vectorMemory.hierarchyStats = res.stats;
-            invalidateRecallCache(state);
+            if (invalidateCache !== false) invalidateRecallCache(state);
             renderWorkbenchScope(workbenchRenderScopes.VECTOR, silent ? '' : `目录索引已重建：${res.stats.totalNodes} 个节点（${res.stats.lastBuildMs} ms）。`);
             if (!silent) {
                 toastr.success(`目录索引已安全重建：${res.stats.epicCount} 长篇 / ${res.stats.stageCount} 阶段 / ${res.stats.sceneCount} 场景。`);
@@ -4528,7 +4528,17 @@ export function createVectorMemoryService({
                     droppedCandidates: groups.slice(0, 6).map(g => ({ floor: g.messageId ?? null, title: g.title || '', reason: postNeed.reason })),
                     timings: { ...stageTimings },
                 };
+                const preservedEmbeddingCandidates = Array.isArray(state.vectorMemory.lastEmbeddingCandidates)
+                    ? state.vectorMemory.lastEmbeddingCandidates
+                    : [];
+                const preservedRerankCandidates = groups.map(item => serializeVectorRecallItem({
+                    ...item,
+                    recallTier: 'dropped',
+                    decisionReason: `${postNeed.reason}（正文未带入）`,
+                }, { previewLimit: 240, textLimit: 480 }));
                 clearVectorRecall(postNeed.reason, state, { preserveAdaptiveDiagnostics: true });
+                state.vectorMemory.lastEmbeddingCandidates = preservedEmbeddingCandidates;
+                state.vectorMemory.lastRerankCandidates = preservedRerankCandidates;
                 state.vectorMemory.lastRecallAt = new Date().toISOString();
                 state.vectorMemory.lastRecallQuery = String(explicitQuery || '').trim();
                 state.vectorMemory.lastDisplayRecall = buildDisplayRecallSnapshot(state, [], { skippedReason: postNeed.reason });

@@ -5,6 +5,30 @@ export function readActiveConfig(settings) {
 
 export const sharedConfigVersion = 1;
 
+export const SMART_ENHANCE_MIGRATION_VERSION = 1;
+export const SMART_ENHANCE_FLAG_KEYS = Object.freeze([
+    'sceneReadbackEnabled',
+    'hierarchyRecallEnabled',
+    'temporalResolutionEnabled',
+    'adaptiveSchedulingEnabled',
+    'summaryVeinsEnabled',
+]);
+
+export function isSmartMemoryEnhanced(vectorMemory) {
+    if (!vectorMemory || typeof vectorMemory !== 'object') return true;
+    return SMART_ENHANCE_FLAG_KEYS.some(key => vectorMemory[key] === true);
+}
+
+export function migrateLegacySmartEnhanceDefaults(vectorMemory) {
+    if (!vectorMemory || typeof vectorMemory !== 'object') return false;
+    if (Number(vectorMemory.smartEnhanceVersion || 0) >= SMART_ENHANCE_MIGRATION_VERSION) return false;
+    for (const key of SMART_ENHANCE_FLAG_KEYS) {
+        vectorMemory[key] = true;
+    }
+    vectorMemory.smartEnhanceVersion = SMART_ENHANCE_MIGRATION_VERSION;
+    return true;
+}
+
 export function shouldBootstrapSharedConfig(settings, hasActiveChat) {
     if (!hasActiveChat) {
         return false;
@@ -96,7 +120,15 @@ export function createSharedVectorConfig(vectorMemory) {
 }
 
 export function mergeSharedVectorConfig(currentVectorMemory, sharedVectorConfig, defaults = {}) {
-    return mergeWithRuntime(currentVectorMemory, sharedVectorConfig, defaults, vectorChatLocalFieldNames);
+    const result = mergeWithRuntime(currentVectorMemory, sharedVectorConfig, defaults, vectorChatLocalFieldNames);
+    if (sharedVectorConfig && typeof sharedVectorConfig === 'object'
+        && Number(sharedVectorConfig.smartEnhanceVersion || 0) < SMART_ENHANCE_MIGRATION_VERSION) {
+        for (const key of SMART_ENHANCE_FLAG_KEYS) {
+            result[key] = true;
+        }
+        result.smartEnhanceVersion = SMART_ENHANCE_MIGRATION_VERSION;
+    }
+    return result;
 }
 
 export function createSharedInlineGenerationConfig(inlineGeneration) {

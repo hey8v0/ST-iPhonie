@@ -889,9 +889,14 @@ export function buildSceneReadbackVariants({
         for (const fl of floors) {
             if (scene.floorFingerprints?.[fl]) fps[fl] = scene.floorFingerprints[fl];
         }
+        const rawBodyTitle = String(anchorGroup?.bodyTitle || '').trim();
+        const anchorTimePrefix = rawBodyTitle.includes(' · ')
+            && !/^(?:助手|用户|楼层|旁白)\b/.test(rawBodyTitle)
+            ? rawBodyTitle.split(' · ')[0].trim()
+            : '';
         const title = isMultiFloor
-            ? `场景回读 #${startFloor}-#${endFloor}（锚点 #${scene.anchorFloor}）`
-            : (anchorGroup.bodyTitle || `助手 #${scene.anchorFloor}`);
+            ? `${anchorTimePrefix ? `${anchorTimePrefix} · ` : ''}场景回读 #${startFloor}-#${endFloor}（锚点 #${scene.anchorFloor}）`
+            : (rawBodyTitle || `助手 #${scene.anchorFloor}`);
 
         const variantReason = isMultiFloor
             ? (sceneComplete
@@ -907,7 +912,7 @@ export function buildSceneReadbackVariants({
                 : (anchorGroup.id || `floor-${scene.anchorFloor}`),
             isSceneReadback: true,
             anchorFloor: scene.anchorFloor,
-            messageId: startFloor,
+            messageId: scene.anchorFloor,
             sourceFloors: floors,
             sourceMessageIds: floors,
             sourceGroup: isMultiFloor ? `scene:${scene.anchorFloor}:${startFloor}-${endFloor}` : `floor:${scene.anchorFloor}`,

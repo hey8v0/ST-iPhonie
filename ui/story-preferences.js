@@ -6,6 +6,7 @@ import { DEFAULT_INJECTION_DEPTH, normalizeInjectionDepth } from '../core/story/
 import { tagRules, tagRuleConflicts } from '../core/story/shared/tag-preview.js';
 import { bindTagPreview } from './story-tags.js';
 import { getRecentModels, mergeModelCandidates } from '../core/llm-catalog.js';
+import { isSmartMemoryEnhanced, SMART_ENHANCE_FLAG_KEYS } from '../core/story/core/config-sync.js';
 
   function modelComboField(kind, fieldKey, label, value, placeholder = '可直接输入，或点右侧箭头拉取') {
     return field(label, `<div class="combo" data-model-combo="${kind}">
@@ -22,6 +23,8 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
     const inj = st.injection || {};
     const fs = st.facts || {};
     const vec = st.vector || {};
+    const smartEnhanceInitial = isSmartMemoryEnhanced(vec);
+    let smartEnhanceTouched = false;
     const arch = snap?.archive || {};
     const prompts = st.generationPrompts || {};
     const presetsMeta = snap?.presets || { list: [], selectedId: '' };
@@ -185,16 +188,7 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
           </div>
           ${field('自定义触发词（可选）', input('vecKeywords', vec.keywordTriggers || '', 'text', 'placeholder="逗号分隔，命中时强制检索"'))}
           ${field('召回粒度偏好', select('vecRecallStrategy', vec.recallStrategy || 'balanced', [['balanced', '均衡（正文与摘要兼顾）'], ['summary_first', '摘要优先（长剧情优先覆盖更多独立事件）']]))}
-          <details class="story-details" data-group="vector-experimental">
-            <summary>检索增强模块（实验 · 默认保持关闭）</summary>
-            <div class="story-details-body">
-              ${toggle('vecSceneReadback', '场景原文回读（实验）', !!vec.sceneReadbackEnabled, '命中旧剧情原文后，仅在本地按需补读同幕紧邻原话（不增加模型请求，默认关闭）。')}
-              ${toggle('vecHierarchyRecall', '层级目录联合检索（实验）', !!vec.hierarchyRecallEnabled, '在本地增量构建「长篇→阶段→场景→楼层」目录并与现有召回联合定位（不增加模型请求，默认关闭）。')}
-              ${toggle('vecTemporalResolution', '时序状态与冲突消解（实验）', !!vec.temporalResolutionEnabled, '追踪物品归属、人物关系与传闻/实证的时序演进，优先保留有效终态并标注冲突与认知边界（0 模型请求，默认关闭）。')}
-              ${toggle('vecAdaptiveScheduling', '情境感知与自适应调度（实验）', !!vec.adaptiveSchedulingEnabled, '按多轮话题与记忆需求动态决定是否翻找旧剧情及预算配额，拦截无依据前提并减少连续重复注入（0 模型请求，默认关闭）。')}
-              ${toggle('vecSummaryVeins', '摘要事件与剧情脉络（实验）', !!vec.summaryVeinsEnabled, '原摘要与派生事件、前因后续脉络分开维护，支持一楼多事件隔离、详情折叠查看与按需增量增强（0 额外请求，默认关闭；关闭即无损回退）。')}
-            </div>
-          </details>
+          ${toggle('vecSmartEnhance', '智能记忆增强', smartEnhanceInitial, '自动补读同幕原文、分辨状态变化、梳理因果脉络，并在日常闲聊时减少无效翻找（不增加请求次数）。低配机或只想纯词面检索时可关。')}
           ${note('嵌入模型、查询改写与记忆重排请在「模型与接口」中设置。')}</div>
         </div>
         <button type="button" class="secondary" data-pref-tool="vector">去「记忆」页查看召回与维护</button>`),
@@ -350,11 +344,12 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
           maxInjectChars: (() => { const raw = Number(val('vecMaxChars')); return Number.isFinite(raw) && raw === 0 ? 0 : clamp(raw || 26000, 200, 200000); })(),
           keywordTriggers: String(val('vecKeywords') || ''),
           graphRecallEnabled: true,
-          sceneReadbackEnabled: chk('vecSceneReadback'),
-          hierarchyRecallEnabled: chk('vecHierarchyRecall'),
-          temporalResolutionEnabled: chk('vecTemporalResolution'),
-          adaptiveSchedulingEnabled: chk('vecAdaptiveScheduling'),
-          summaryVeinsEnabled: chk('vecSummaryVeins'),
+          ...(smartEnhanceTouched
+            ? {
+                smartEnhanceEnabled: chk('vecSmartEnhance'),
+                ...Object.fromEntries(SMART_ENHANCE_FLAG_KEYS.map(key => [key, chk('vecSmartEnhance')])),
+              }
+            : Object.fromEntries(SMART_ENHANCE_FLAG_KEYS.map(key => [key, !!vec[key]]))),
           recallStrategy: val('vecRecallStrategy') === 'summary_first' ? 'summary_first' : 'balanced',
           rerankEnabled: chk('vecRerank'),
           customApi: {
@@ -517,13 +512,7 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
         tree:on ? (chars ? `${auto.charInterval} 字` : `${n} 条摘要`) : '手动',
         facts:!factsOn ? '已停用' : freq === 'manual' ? '仅手动' : `每 ${clamp(val('factsEvery'),1,99)} 条摘要`,
         original:floorPolicy === 'trim_only' ? `发前精简 · 留 ${clamp(val('trimRecent'),2,200)} 条` : floorPolicy === 'hide_covered' ? `总结后隐藏 · 留 ${keep} 条` : `只留最近 ${keep} 条`,
-        vector:vecOn ? (() => {
-          const tags = [];
-          if (checked('vecHierarchyRecall')) tags.push('目录检索');
-          if (checked('vecSceneReadback')) tags.push('场景回读');
-          if (checked('vecTemporalResolution')) tags.push('时序消解');
-          return tags.length ? `已开启 · ${tags.join('+')}` : '已开启';
-        })() : off, models:'文字与检索',
+        vector: vecOn ? (checked('vecSmartEnhance') ? '已开启 · 智能增强' : '已开启 · 基础模式') : off, models:'文字与检索',
         llm:val('apiProvider') === 'custom' ? val('customModel') || '待配置' : '沿用小手机',
         embedding:val('vecProvider') === 'local' ? '本地检索' : val('vecProvider') === 'phone' ? '沿用小手机' : val('vecCustomModel') || '待配置',
         rewrite: val('vecQueryMode') === 'off' ? off : val('vecQueryMode') === 'llm' ? '模型改写' : '本地扩展',
@@ -605,6 +594,7 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
         return;
       }
       if (key === 'floorInterval') intervalChanged = true;
+      if (key === 'vecSmartEnhance') smartEnhanceTouched = true;
       if (key === 'autoMode' || key === 'factFrequency' || (key === 'vecEnabled' && checked('vecEnabled'))) manual = false;
       dirty = true;
       updateLivePreview();

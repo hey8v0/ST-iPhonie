@@ -17,6 +17,7 @@ import { normalizeLexicalText, tokenizeBm25Text } from '../vector/bm25-index.js'
 import { FACT_NATURES, isAllowedForPerspective, redactTextForPerspective } from '../temporal/conflict-epistemic.js';
 import { QUERY_INTENTS } from '../temporal/query-intent.js';
 import { MEMORY_NEED_LEVELS } from './memory-need-gate.js';
+import { milestoneCopy } from '../vector/milestone-time.js';
 
 function clamp(v, lo, hi) {
     return Math.max(lo, Math.min(hi, v));
@@ -33,37 +34,59 @@ function floorOfGroup(group) {
  * or carrying distinct temporal roles / causal pairs / sub-question terms).
  */
 export function countDistinctEvidenceClusters(groups = [], threshold = 0.45, queryProfile = null) {
-    const strong = [];
+    const eligible = [];
     for (let i = 0; i < (groups || []).length; i++) {
         const g = groups[i];
         if (!g || !g.bodyText || g.summaryOnlyMatch || g.falsePremiseDowngraded || g.dedupedRecent) continue;
         const fl = floorOfGroup(g);
         if (fl === null) continue;
         const sc = Number(g.rerankScore ?? g.score ?? 0);
-        const bucket = Number(g.temporalPriorityBucket || 0);
-        const isHighValue = sc >= threshold * 0.85
-            || bucket >= 1
-            || g.graphRelation === true
-            || g.hierarchyRelation === true
-            || g.causalHit === true
-            || g.temporalGrounded === true;
-        if (!isHighValue) continue;
-        strong.push({ floor: fl, score: sc, bucket, role: g.temporalRole || '', group: g });
+        eligible.push({ floor: fl, score: sc, bucket: Number(g.temporalPriorityBucket || 0), role: g.temporalRole || '', group: g });
     }
+    if (eligible.length <= 1) return { clusterCount: eligible.length, anchors: eligible };
+    const strong = eligible.filter(({ score: sc, bucket, group: g }) => (
+        sc >= threshold * 0.85
+        || bucket >= 1
+        || g.graphRelation === true
+        || g.hierarchyRelation === true
+        || g.causalHit === true
+        || g.temporalGrounded === true
+    ));
     if (strong.length <= 1) return { clusterCount: strong.length, anchors: strong };
 
-    // Greedy clustering by floor proximity (distance <= 3 belongs to same local scene unless temporal roles differ!)
+    // Greedy clustering by floor proximity (distance <= 3 belongs to same local scene cluster),
+    // filtering out lexically subsumed weaker echoes that add zero new query-term coverage.
     strong.sort((a, b) => (b.bucket - a.bucket) || (b.score - a.score));
     const clusters = [];
+    const coveredTerms = new Set();
+    const recordTermsAround = floor => {
+        for (const e of eligible) {
+            if (Math.abs(e.floor - floor) > 2) continue;
+            const list = Array.isArray(e.group?.matchedTerms) ? e.group.matchedTerms : [];
+            for (const raw of list) {
+                const t = String(raw || '').trim().toLowerCase();
+                if (t) coveredTerms.add(t);
+            }
+        }
+    };
     for (const item of strong) {
-        const sameCluster = clusters.some(c => {
-            const close = Math.abs(c.floor - item.floor) <= 3;
-            if (!close) return false;
-            // Even close floors with distinct explicit temporal roles (e.g. origin vs current) are kept distinct only if > 1 floor apart
-            if (item.role && c.role && item.role !== c.role && Math.abs(c.floor - item.floor) >= 2) return false;
-            return true;
-        });
-        if (!sameCluster) clusters.push(item);
+        const sameCluster = clusters.some(c => Math.abs(c.floor - item.floor) <= 3);
+        if (sameCluster) continue;
+        if (clusters.length >= 1) {
+            const itemTerms = Array.isArray(item.group?.matchedTerms)
+                ? item.group.matchedTerms.map(t => String(t || '').trim().toLowerCase()).filter(Boolean)
+                : [];
+            const hasNewTerm = !coveredTerms.size || !itemTerms.length || itemTerms.some(t => !coveredTerms.has(t));
+            const isSubsumedEcho = !hasNewTerm
+                && !item.group?.graphRelation
+                && !item.group?.causalHit
+                && !item.group?.vectorEvidence
+                && item.bucket < 1
+                && item.score <= clusters[0].score;
+            if (isSubsumedEcho) continue;
+        }
+        clusters.push(item);
+        recordTermsAround(item.floor);
     }
 
     // Also bump distinctness when a multi-question query has distinct sub-questions hitting separate clusters
@@ -169,8 +192,8 @@ export function computeAdaptiveBudget({
             break;
         case MEMORY_NEED_LEVELS.CURRENT_STATE_PATCH:
             targetRatio = clamp(0.32 + 0.22 * needScore + 0.12 * candidateQuality, 0.30, 0.62);
-            targetFull = Math.min(hard.maxFull, distinctClusters >= 2 ? 2 : 1);
-            targetSummary = Math.min(hard.maxSummary, 3);
+            targetFull = queryProfile?.isExplicit ? hard.maxFull : Math.min(hard.maxFull, distinctClusters >= 2 ? 2 : 1);
+            targetSummary = queryProfile?.isExplicit ? hard.maxSummary : Math.min(hard.maxSummary, 3);
             targetEvents = Math.min(hard.maxEvents, 1);
             allowSceneReadback = distinctClusters <= 1 && queryProfile?.temporalIntent?.primaryIntent !== QUERY_INTENTS.ORIGIN_STATE;
             preferStateChain = true;
@@ -180,7 +203,7 @@ export function computeAdaptiveBudget({
         case MEMORY_NEED_LEVELS.SPECIFIC_EVENT:
             targetRatio = clamp(0.50 + 0.25 * needScore + 0.15 * candidateQuality, 0.48, 0.88);
             targetFull = Math.min(hard.maxFull, Math.max(1, Math.min(hard.maxFull, distinctClusters >= 2 ? 2 : hard.maxFull)));
-            targetSummary = Math.min(hard.maxSummary, 3);
+            targetSummary = queryProfile?.isExplicit ? hard.maxSummary : Math.min(hard.maxSummary, 3);
             targetEvents = Math.min(hard.maxEvents, 1);
             allowSceneReadback = true;
             granularityMode = queryProfile?.wantsVerbatimQuote ? 'verbatim_quote' : 'specific_event';
@@ -404,18 +427,25 @@ export function buildTraceableStateChainCandidate({
     // Deduplicate consecutive identical values while keeping chronological trajectory (max 5 stages)
     const compactSteps = [];
     for (const n of validNodes) {
-        const val = String(n._safeVal || n.value || n.evidenceSnippet || '').replace(/\s+/g, ' ').trim();
-        if (!val) continue;
+        const rawText = String(n._safeVal || n.value || n.evidenceSnippet || '').replace(/\s+/g, ' ').trim();
+        if (!rawText) continue;
+        const val = milestoneCopy(rawText, n._hasFloor ? n._floor : null)
+            .replace(/^(?:【\s*)?(?:第\s*\d+\s*楼|#\d+)(?:\s*】)?[\s：:，,、-]*/g, '')
+            .replace(/\s+/g, ' ')
+            .trim() || rawText;
         const clipped = val.length > 52 ? `${val.slice(0, 52)}…` : val;
         if (compactSteps.length && compactSteps[compactSteps.length - 1].val === clipped) continue;
         const stageTag = n.nature === FACT_NATURES.CURRENT_STATE
             ? '现状'
             : (compactSteps.length === 0 ? '最初' : '经手/变化');
-        const timeStr = n.storyTime ? `${n.storyTime}·` : '';
+        const rawStoryTime = String(n.storyTime || '').trim();
+        const cleanTime = /^(?:第\s*\d+\s*楼|#\d+)$/.test(rawStoryTime) ? '' : rawStoryTime;
+        const timeLabel = cleanTime || (compactSteps.length === 0 ? '早先' : '后来');
+        // NEVER embed OOC `源#N` or `第N楼` in RP prompt text; floor provenance stays on `sourceFloors` metadata.
         compactSteps.push({
             floor: n._hasFloor ? n._floor : null,
             val: clipped,
-            line: `${stageTag}（${timeStr}${n._hasFloor ? `源#${n._floor}` : '已核实记录'}）：${clipped}`,
+            line: `${stageTag}（${timeLabel}）：${clipped}`,
         });
     }
     if (compactSteps.length < 2) return null;

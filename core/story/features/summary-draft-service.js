@@ -1174,20 +1174,108 @@ export function createSummaryDraftService({
         toastr.success('摘要已删除。点这里撤回。', '', { timeOut: 8000, extendedTimeOut: 4000, onclick: () => serial(restoreDeletedSummary)().catch(() => {}) });
     }
 
+    async function deleteSavedSummariesBatch(hashes, { confirmed: preconfirmed = false } = {}) {
+        const uniqueHashes = [...new Set((Array.isArray(hashes) ? hashes : []).map(h => String(h || '').trim()).filter(Boolean))];
+        if (!uniqueHashes.length) {
+            return { deleted: 0, deletedHashes: [], skippedDependents: [], skippedMissing: [] };
+        }
+        const skippedMissing = [];
+        const candidates = [];
+        for (const hash of uniqueHashes) {
+            const found = findSavedSummaryByHash(hash);
+            if (!found) { skippedMissing.push(hash); continue; }
+            candidates.push({ hash, kind: found.kind, summary: found.summary });
+        }
+        if (!candidates.length) {
+            return { deleted: 0, deletedHashes: [], skippedDependents: [], skippedMissing };
+        }
+        // Delete top-down so selected parent summaries are removed before their children.
+        const kindRank = k => (k === blockTypes.EPIC ? 3 : k === blockTypes.STAGE ? 2 : 1);
+        candidates.sort((a, b) => {
+            const rd = kindRank(b.kind) - kindRank(a.kind);
+            if (rd !== 0) return rd;
+            if (a.kind === blockTypes.EPIC) {
+                return Number(getSummaryLevel({ ...b.summary, type: b.kind }) || 0) - Number(getSummaryLevel({ ...a.summary, type: a.kind }) || 0);
+            }
+            return 0;
+        });
+        const confirmed = preconfirmed || await confirm([
+            `删除选中的 ${candidates.length} 条已保存摘要？`,
+            '这不会删除聊天正文，但会更新摘要树和注入内容。',
+            '',
+            '确认批量删除吗？',
+        ].join('\n'));
+        if (!confirmed) {
+            return { deleted: 0, deletedHashes: [], skippedDependents: [], skippedMissing, cancelled: true };
+        }
+
+        const capturedOwner = captureOwnership();
+        const state = ensureState();
+        const stateSnapshot = captureSummaryState(state);
+        const deletedEntries = [];
+        const deletedHashes = [];
+        const skippedDependents = [];
+        for (const cand of candidates) {
+            const live = findSavedSummaryByHash(cand.hash);
+            if (!live) { skippedMissing.push(cand.hash); continue; }
+            const dependents = getSummaryDependents(live.kind, cand.hash);
+            if (dependents.length) {
+                skippedDependents.push({ hash: cand.hash, dependents: dependents.length });
+                continue;
+            }
+            deletedEntries.push({
+                kind: live.kind,
+                index: live.index,
+                summary: live.summary,
+                blocks: state.blocks.filter(block => block.hash === cand.hash),
+                history: state.history.filter(item => item.summaryHash === cand.hash),
+            });
+            removeSummaryByHash(live.kind, cand.hash);
+            state.blocks = state.blocks.filter(block => block.hash !== cand.hash);
+            state.history = state.history.filter(item => item.summaryHash !== cand.hash);
+            deletedHashes.push(cand.hash);
+        }
+        if (!deletedEntries.length) {
+            return { deleted: 0, deletedHashes: [], skippedDependents, skippedMissing };
+        }
+        recomputeCoveredHashes(state);
+        updateInjectionFromSummaries();
+        try {
+            await persistSummaryStateDurably([], state, capturedOwner);
+        } catch (error) {
+            restoreSummaryState(error, stateSnapshot, state, capturedOwner);
+            showDurableSaveFailure(error);
+            return { deleted: 0, deletedHashes: [], skippedDependents, skippedMissing, error: error?.message || String(error) };
+        }
+        lastDeletion = { batch: deletedEntries, state, capturedOwner };
+        renderWorkbenchScope(workbenchRenderScopes.SUMMARY, `已删除 ${deletedEntries.length} 条摘要。`);
+        toastr.success(`已删除 ${deletedEntries.length} 条摘要。点这里撤回。`, '', { timeOut: 8000, extendedTimeOut: 4000, onclick: () => serial(restoreDeletedSummary)().catch(() => {}) });
+        return { deleted: deletedEntries.length, deletedHashes, skippedDependents, skippedMissing };
+    }
+
     async function restoreDeletedSummary() {
         const deletion = lastDeletion;
         lastDeletion = null;
-        if (!deletion || !isSameSaveTarget(deletion.state, deletion.capturedOwner) || findSavedSummaryByHash(deletion.summary.hash)) {
+        if (!deletion || !isSameSaveTarget(deletion.state, deletion.capturedOwner)) {
+            toastr.info('这条摘要已经无法撤回。');
+            return false;
+        }
+        const entries = Array.isArray(deletion.batch) ? deletion.batch : (deletion.summary ? [deletion] : []);
+        const missing = entries.filter(item => item?.summary?.hash && !findSavedSummaryByHash(item.summary.hash));
+        if (!missing.length) {
             toastr.info('这条摘要已经无法撤回。');
             return false;
         }
         const capturedOwner = captureOwnership();
         const state = ensureState();
         const stateSnapshot = captureSummaryState(state);
-        const list = deletion.kind === blockTypes.STORY ? state.storySummaries : deletion.kind === blockTypes.EPIC ? state.epicSummaries : state.stageSummaries;
-        list.splice(Math.min(deletion.index, list.length), 0, deletion.summary);
-        state.blocks = [...state.blocks, ...deletion.blocks];
-        state.history = [...state.history, ...deletion.history];
+        for (let i = missing.length - 1; i >= 0; i--) {
+            const item = missing[i];
+            const list = item.kind === blockTypes.STORY ? state.storySummaries : item.kind === blockTypes.EPIC ? state.epicSummaries : state.stageSummaries;
+            list.splice(Math.min(item.index, list.length), 0, item.summary);
+            state.blocks = [...state.blocks, ...(item.blocks || [])];
+            state.history = [...state.history, ...(item.history || [])];
+        }
         recomputeCoveredHashes(state);
         updateInjectionFromSummaries();
         try {
@@ -1198,7 +1286,7 @@ export function createSummaryDraftService({
             return false;
         }
         renderWorkbenchScope(workbenchRenderScopes.SUMMARY, '已撤回删除。');
-        toastr.success('已撤回删除。');
+        toastr.success(missing.length > 1 ? `已撤回删除（${missing.length} 条）。` : '已撤回删除。');
         return true;
     }
 
@@ -1292,6 +1380,7 @@ export function createSummaryDraftService({
         canRemoveScannedSummaryBlock,
         createDraft,
         deleteSavedSummary: serial(deleteSavedSummary),
+        deleteSavedSummariesBatch: serial(deleteSavedSummariesBatch),
         discardDraft,
         findSavedSummaryByHash,
         getDefaultDraftTitle,

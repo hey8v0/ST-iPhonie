@@ -275,11 +275,18 @@ export function extractConcretePredicateTerms(queryText = '', entityNames = []) 
     for (const name of sortedNames) {
         residual = residual.replaceAll(name, ' ');
     }
+    const protectedHe = [];
     residual = residual
+        .replace(/(?:缓|平|温|柔|附|调|暖|唱)和|和(?:好|解|平|气|睦|约|谈)/g, match => {
+            const idx = protectedHe.length;
+            protectedHe.push(match);
+            return `\u0001H${idx}\u0001`;
+        })
         .replace(GENERIC_QUERY_STOP_RE, ' ')
         .replace(/[你我他她它]/g, ' ')
         .replace(/[\s\p{P}\p{S}]+/gu, ' ')
         .replace(CJK_PARTICLES_RE, ' ')
+        .replace(/\u0001H(\d+)\u0001/g, (_m, idx) => protectedHe[Number(idx)] || '')
         .trim();
     if (!residual) return { terms: [], hasSpecificEventAssertion: false };
 
@@ -1062,7 +1069,7 @@ export function analyzeMultiTurnQuery({
                     rareTerms.push({ term, df });
                 }
             }
-            if (rareTerms.length >= 1 && (isActionOnly || !hasQuestionMark || topic.earlierQuestionPreserved)) {
+            if (rareTerms.length >= 1 && !isExplicit && (isActionOnly || !hasQuestionMark || topic.earlierQuestionPreserved)) {
                 rareTerms.sort((a, b) => a.df - b.df || b.term.length - a.term.length);
                 const entityPrefix = allActiveEntities.filter(e => !e.isHighFreq).slice(0, 2).map(e => e.name).join(' ');
                 const focused = [entityPrefix, ...rareTerms.slice(0, 3).map(r => r.term)].filter(Boolean).join(' ');
@@ -1136,7 +1143,7 @@ export function analyzeMultiTurnQuery({
             for (const q of distinctQuestions) {
                 pushQ(q, 0.96, 'sub_question');
             }
-        } else {
+        } else if (!isExplicit) {
             // Separate action & dialogue clauses when both carry distinct clues so neither drowns the other
             if (dialogue.length && meaningful(dialogue.join(' ')).length >= 4) {
                 pushQ(dialogue.join(' '), 0.82, 'dialogue');
@@ -1379,6 +1386,7 @@ export function evaluateFalsePremiseDefense({
     // 2. Entity + explicit concrete event assertion + >= 4 unseen corpus terms (>= 75% unseen, <= 1 incidental object match)
     // 3. Entity-less query with unseen concrete corpus terms (never blocking cross-language queries when corpus script differs!)
     // Never falsely suppresses ordinary paraphrases or cross-language queries when a predicate already matched!
+    const unseenCorpusRoots = collapsePredicateRoots(unseenInWholeCorpus);
     const unseenCorpusRatio = unseenInWholeCorpus.length / totalPreds;
     const hasGraphRel = candidates.some(c => c?.graphRelation === true);
     const queryHasCjk = /[\u4e00-\u9fff]/.test(queryProfile.effectivePrimaryText || '');
@@ -1386,7 +1394,7 @@ export function evaluateFalsePremiseDefense({
     const sameScriptForShortCheck = queryHasCjk === corpusHasCjk;
     const detected = (hasEntities && matchedInCandidates === 0 && (
         (hasSpecificEvent && unseenInWholeCorpus.length >= (hasGraphRel ? 2 : 1))
-        || (totalPreds >= 3 && unseenInWholeCorpus.length >= 3 && unseenCorpusRatio >= 0.78)
+        || (totalPreds >= 3 && unseenInWholeCorpus.length >= 3 && unseenCorpusRoots.length >= 2 && unseenCorpusRatio >= 0.78)
     )) || (
         hasEntities
         && hasSpecificEvent

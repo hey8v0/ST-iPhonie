@@ -25,6 +25,7 @@ import { cleanFloorEvidenceText } from '../facts/evidence.js';
 import { cardCausalFloors, cardMentions, normalizeFacts, remapFactsFloorShifts, undoFactsUpdate } from '../facts/model.js';
 import { buildSourceValidityScope } from '../memory/source-validity.js';
 import { pruneSummaryOverlayForScope, remapSummaryOverlayFloorShifts } from '../veins/summary-events.js';
+import { migrateLegacySmartEnhanceDefaults } from './config-sync.js';
 
 export function ensureCurrentChatStateSlot({
     getChatMetadata,
@@ -795,6 +796,7 @@ export function createChatStateService({
         fillMissingDefaults(state.inlineGeneration, defaultState.inlineGeneration);
         migrateInlineSummaryPrompt(state.inlineGeneration, defaultInlineSummaryPrompt, migrateBuiltInStructuredPrompt);
         ensureObjectField(state, 'vectorMemory', defaultVectorMemory);
+        migrateLegacySmartEnhanceDefaults(state.vectorMemory);
         fillMissingDefaults(state.vectorMemory, defaultVectorMemory);
         // Migrate untouched legacy tier caps (4/2) from older defaults so UI Top-K controls recall count.
         if (state.vectorMemory.explicitTierLimits !== true

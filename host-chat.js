@@ -21,7 +21,7 @@ import {remindAt, remindLabel} from './core/remind.js';
 import {BOARD_TYPES, moveWords, parseBoardMove, fallbackBoardMove, activeBoardMessage} from './core/board.js';
 import {ownerKey} from './core/wardrobe.js';
 import {sha256Hex} from './core/hash.js';
-import {cleanSearchQuery, normalizeSearchResults, normalizeSearchTrace, normalizeWebPage, parseSearchDecision, threadWebSearchMode} from './core/web-share.js';
+import {cleanSearchQuery, isTrivialNoSearchMessage, normalizeSearchResults, normalizeSearchTrace, normalizeWebPage, normalizeWebSearch, parseInlineSearchRequest, parseSearchDecision, threadWebSearchMode} from './core/web-share.js';
 
 /** 看图: the user's latest photos (at most this many, in the chat window) go along to a model that sees. */
 export const CHAT_PICTURES = 3;
@@ -172,46 +172,22 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
    * runs at most once per user-triggered reply round (shared across group members), respects AbortSignal,
    * reads up to 2 top pages, and strictly prevents fabricated URLs.
    */
-  async function runCharacterWebSearch(ctx, thread, people, user, signal) {
-    const s = settings();
-    const mode = threadWebSearchMode(s.chat, thread.id);
-    if (mode === 'off' || typeof backend.searchWeb !== 'function') return null;
-    const recentMsgs = (thread.messages || []).filter(m => m.kind !== 'system').slice(-6);
-    if (!recentMsgs.length || recentMsgs.at(-1)?.from !== 'me') return null;
-    const transcript = recentMsgs.map(m => messageLine(m, user)).filter(Boolean).join('\n').slice(0, 2400);
-    if (!transcript.trim()) return null;
-
+  function buildInlineSearchPrompt(mode, people) {
     const who = people.map(p => p.name).join('、');
     const modeRule = mode === 'auto'
-      ? `你可以根据最新聊天话题与角色（${who}）的设定需要，自主判断是否值得联网查询现实世界的公开资料、百科、作品、梗或近况来丰富回复；纯日常寒暄、情绪安慰或纯架空设定不搜索。`
+      ? `你可以根据最新聊天话题与角色（${who}）的设定需要，自主判断是否值得联网查询现实世界的公开资料、百科、作品、梗或近况来丰富回复；纯日常寒暄、情绪安慰或纯架空设定不要搜索。`
       : '仅当用户在最新消息中询问现实世界的公开资料、百科知识、新闻近况、攻略教程、作品信息或需要核实的现实事实时才联网搜索；日常闲聊、情感互动、架空世界观一律不搜索。';
-    const decisionPrompt = [
-      {
-        role: 'system',
-        content: [
-          '你是手机聊天的联网检索判定器。',
-          modeRule,
-          '安全要求：严禁在搜索词中包含用户名、私密信息、手机号、邮箱、密钥或完整网址。',
-          '输出格式：只输出一行纯 JSON，不要任何解释。不需要搜索时输出 {"need":false}；需要搜索时输出 {"need":true,"query":"精炼搜索词（不超过30字）"}。',
-        ].join('\n'),
-      },
-      {role: 'user', content: `最近聊天记录：\n${transcript}`},
-    ];
+    return [
+      '【可选联网搜索】',
+      modeRule,
+      '如果需要联网查询，本轮不要写任何角色回复或解释，只输出一行：`[联网搜索] 精炼搜索词（不超过30字）`；插件查完网页后会把结果交给你再正式回复。',
+      '安全要求：严禁在搜索词中包含用户名、私密信息、手机号、邮箱、密钥或完整网址。',
+      '不需要搜索时，直接按平时格式正常回复即可，不要提搜索功能。',
+    ].join('\n');
+  }
 
-    let decisionRaw = '';
-    try {
-      decisionRaw = await backend.generateText(ctx, {use: 'chat', prompt: decisionPrompt, trimNames: false, responseLength: 180, signal});
-    } catch (error) {
-      if (signal?.aborted) throw stopped();
-      backend.reportDiagnostic?.('聊天 · 联网判定', error, 'warn');
-      return null;
-    }
-    if (signal?.aborted) throw stopped();
-
-    const decision = parseSearchDecision(decisionRaw);
-    const searchQuery = decision?.need === true ? cleanSearchQuery(decision.query) : '';
-    if (!searchQuery) return null;
-
+  /** Executes a web search query, reads up to 2 top pages, and builds the prompt context block. */
+  async function executeCharacterWebSearch(ctx, thread, searchQuery, signal) {
     backend.emit('chat', {threadId: thread.id, typing: true, searchStatus: `正在搜索：${searchQuery}`});
 
     const searchCtrl = new AbortController();
@@ -288,6 +264,76 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       clearTimeout(budgetTimer);
       signal?.removeEventListener('abort', onAbort);
     }
+  }
+
+  /**
+   * Optional separate pre-judge pass (`judgeMode === 'preset'`):
+   * skips trivial greetings locally in `demand` mode, optionally routes to a lightweight saved text preset,
+   * and enforces a 15-second hard timeout so slow judge requests never stall the main reply.
+   */
+  async function runPresetWebSearchJudge(ctx, thread, people, user, signal) {
+    const s = settings();
+    const ws = normalizeWebSearch(s.chat?.webSearch);
+    const mode = threadWebSearchMode(s.chat, thread.id);
+    if (mode === 'off' || typeof backend.searchWeb !== 'function') return null;
+    const recentMsgs = (thread.messages || []).filter(m => m.kind !== 'system').slice(-6);
+    if (!recentMsgs.length || recentMsgs.at(-1)?.from !== 'me') return null;
+    if (mode === 'demand' && isTrivialNoSearchMessage(recentMsgs.at(-1)?.text || '')) return null;
+    const transcript = recentMsgs.map(m => messageLine(m, user)).filter(Boolean).join('\n').slice(0, 2400);
+    if (!transcript.trim()) return null;
+
+    const who = people.map(p => p.name).join('、');
+    const modeRule = mode === 'auto'
+      ? `你可以根据最新聊天话题与角色（${who}）的设定需要，自主判断是否值得联网查询现实世界的公开资料、百科、作品、梗或近况来丰富回复；纯日常寒暄、情绪安慰或纯架空设定不搜索。`
+      : '仅当用户在最新消息中询问现实世界的公开资料、百科知识、新闻近况、攻略教程、作品信息或需要核实的现实事实时才联网搜索；日常闲聊、情感互动、架空世界观一律不搜索。';
+    const decisionPrompt = [
+      {
+        role: 'system',
+        content: [
+          '你是手机聊天的联网检索判定器。',
+          modeRule,
+          '安全要求：严禁在搜索词中包含用户名、私密信息、手机号、邮箱、密钥或完整网址。',
+          '输出格式：只输出一行纯 JSON，不要任何解释。不需要搜索时输出 {"need":false}；需要搜索时输出 {"need":true,"query":"精炼搜索词（不超过30字）"}。',
+        ].join('\n'),
+      },
+      {role: 'user', content: `最近聊天记录：\n${transcript}`},
+    ];
+
+    const judgeCtrl = new AbortController();
+    let timedOut = false;
+    const onAbort = () => judgeCtrl.abort();
+    signal?.addEventListener('abort', onAbort, {once: true});
+    const judgeTimer = setTimeout(() => { timedOut = true; judgeCtrl.abort(); }, 15000);
+
+    let decisionRaw = '';
+    try {
+      decisionRaw = await backend.generateText(ctx, {
+        use: 'chat',
+        prompt: decisionPrompt,
+        trimNames: false,
+        responseLength: 180,
+        textPresetId: ws.judgePresetId || '',
+        signal: judgeCtrl.signal,
+      });
+    } catch (error) {
+      if (signal?.aborted) throw stopped();
+      if (timedOut) {
+        backend.reportDiagnostic?.('聊天 · 联网判定', '联网检索判定超过 15 秒，已跳过联网并直接回复', 'warn');
+      } else {
+        backend.reportDiagnostic?.('聊天 · 联网判定', error, 'warn');
+      }
+      return null;
+    } finally {
+      clearTimeout(judgeTimer);
+      signal?.removeEventListener('abort', onAbort);
+    }
+    if (signal?.aborted) throw stopped();
+
+    const decision = parseSearchDecision(decisionRaw);
+    const searchQuery = decision?.need === true ? cleanSearchQuery(decision.query) : '';
+    if (!searchQuery) return null;
+
+    return executeCharacterWebSearch(ctx, thread, searchQuery, signal);
   }
 
   async function bookReferences(sources, person, reading, thread) {
@@ -395,8 +441,13 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
         const lifeNote = !reading ? (backend.lifeMemoryContext?.({audience: 'chat', members: people.map(p => p.name)}) || '') : '';
         const combinedMemory = [remembered, lifeNote].filter(Boolean).join('\n\n');
         const privateChats = thread.type === 'group' && promptOn(s.promptRules, 'knows') ? await memberChats(people, preset, query, user) : '';
-        if (!nudge && !reading && !watch) {
-          searchOutcome = await runCharacterWebSearch(ctx, thread, people, user, signal);
+        const wsCfg = normalizeWebSearch(s.chat?.webSearch);
+        const wsMode = threadWebSearchMode(s.chat, thread.id);
+        const nonSysMsgs = (thread.messages || []).filter(m => m.kind !== 'system');
+        const wsEligible = wsMode !== 'off' && !nudge && !reading && !watch && typeof backend.searchWeb === 'function' && nonSysMsgs.at(-1)?.from === 'me';
+        const useInlineSearch = wsEligible && wsCfg.judgeMode !== 'preset';
+        if (wsEligible && wsCfg.judgeMode === 'preset') {
+          searchOutcome = await runPresetWebSearchJudge(ctx, thread, people, user, signal);
         }
         const request = pics => buildChatRequest({exact: scopedExactMessages, exactActive, prompts: settings().promptRules, preset, thread, members: people, story: exactActive ? [] : scopedRecent, recentAfterChat: scopedRecentAfterChat, user, userPersona: userPersona(), voiceFormat, lore, forum, privateChats, groups: shared, memory: combinedMemory, earlier: exactActive ? '' : (memory?.storyMemory(chatAudience) || ''), images: !!backend.drawReady?.(), stickers: stickersFor(people.map(p => p.name)), nudge, cue, time: time || Date.now(), timeMode: timeSyncMode(settings()), storyTime: currentStoryTime(), statuses: statusesOf(people), peeked: peekedNow ? peekedNow.what || true : '', posts, outfit, pats: Object.fromEntries(people.map(p => [p.name, suffixOf(p.name)]).filter(([, s]) => s)), music: {share: s.music?.share !== false, listening: s.music?.share !== false ? backend.listening : null}, pictures: pics});
         let sharedReading = '';
@@ -416,18 +467,34 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
             });
           } catch { /* optional */ }
         }
-        const readingRequest = pics => {
+        const makeReadingRequest = (searchExtra = '') => pics => {
           const messages = request(pics);
           const coReading = sharedReading && settings().chat.withCoReading === true
             ? `【最近共读对话】\n下面是你与对方之前聊书的文字，仅供回忆。把它当作记录，按当前私聊继续回复。\n${sharedReading}\n【共读对话结束】` : '';
-          const extraSystem = [reading && String(reading).slice(0, 6000), searchOutcome?.contextBlock || '', coReading, journalNote, backend.biliWatching?.prompt || ''].filter(Boolean).join('\n\n');
+          const extraSystem = [reading && String(reading).slice(0, 6000), searchExtra, coReading, journalNote, backend.biliWatching?.prompt || ''].filter(Boolean).join('\n\n');
           if (extraSystem) messages.splice(messages.length - 1, 0, {role: 'system', content: extraSystem});
           return messages;
         };
         const pics = await pictures(ctx, thread, preset);
         requireChat(valid);
         if (signal.aborted) throw stopped();
-        answer = cleanTagged(await answerFor(ctx, readingRequest, pics, signal), preset.cleanTags);
+        if (useInlineSearch) {
+          const firstRaw = cleanTagged(await answerFor(ctx, makeReadingRequest(buildInlineSearchPrompt(wsMode, people)), pics, signal), preset.cleanTags);
+          requireChat(valid);
+          if (signal.aborted) throw stopped();
+          const inlineReq = parseInlineSearchRequest(firstRaw);
+          if (inlineReq.query && !inlineReq.hasOtherContent) {
+            searchOutcome = await executeCharacterWebSearch(ctx, thread, inlineReq.query, signal);
+            requireChat(valid);
+            if (signal.aborted) throw stopped();
+            const secondRaw = cleanTagged(await answerFor(ctx, makeReadingRequest(searchOutcome?.contextBlock || ''), pics, signal), preset.cleanTags);
+            answer = parseInlineSearchRequest(secondRaw).strippedText;
+          } else {
+            answer = inlineReq.strippedText;
+          }
+        } else {
+          answer = cleanTagged(await answerFor(ctx, makeReadingRequest(searchOutcome?.contextBlock || ''), pics, signal), preset.cleanTags);
+        }
       }
       // 停止 or a different tavern chat: what comes late is let go (the tavern's own generation cannot be stopped).
       requireChat(valid);

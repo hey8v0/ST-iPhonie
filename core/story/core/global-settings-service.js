@@ -1,5 +1,6 @@
 import { refreshBuiltInThemePresets, retireBuiltInThemePresets } from '../theme/theme-schema.js';
 import { migrateLegacyRuleDefaults } from '../config/legacy-rule-defaults.js';
+import { migrateLegacySmartEnhanceDefaults } from './config-sync.js';
 
 export function createGlobalSettingsService({
     extensionSettings,
@@ -116,6 +117,9 @@ export function createGlobalSettingsService({
                 preset.workflowMode = defaultPromptPreset.workflowMode;
                 preset.stageSourceMode = defaultPromptPreset.stageSourceMode;
             }
+            if (preset?.vectorMemory && typeof preset.vectorMemory === 'object') {
+                migrateLegacySmartEnhanceDefaults(preset.vectorMemory);
+            }
         }
         if (!extensionSettings[storageKey].selectedPromptPresetId) {
             extensionSettings[storageKey].selectedPromptPresetId = defaultPromptPreset.id;
@@ -131,6 +135,7 @@ export function createGlobalSettingsService({
             };
         }
         if (settings.activeConfig.vectorMemory) {
+            migrateLegacySmartEnhanceDefaults(settings.activeConfig.vectorMemory);
             settings.activeConfig.vectorMemory = createSharedVectorConfig(settings.activeConfig.vectorMemory);
         }
         if (settings.activeConfig.inlineGeneration) {

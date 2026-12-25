@@ -87,19 +87,60 @@ export function pageContext(page, seenScreenshot) {
 
 export const WEB_SEARCH_MODES = Object.freeze(['off', 'demand', 'auto']);
 export const WEB_SEARCH_PROVIDERS = Object.freeze(['auto', 'tavily', 'serper', 'zai', 'brave']);
+export const WEB_SEARCH_JUDGE_MODES = Object.freeze(['inline', 'preset']);
 
 export function defaultWebSearch() {
-  return {mode: 'off', provider: 'auto', disabledThreads: []};
+  return {mode: 'off', provider: 'auto', judgeMode: 'inline', judgePresetId: '', disabledThreads: []};
 }
 
 export function normalizeWebSearch(value) {
-  if (value === true) return {mode: 'demand', provider: 'auto', disabledThreads: []};
+  if (value === true) return {mode: 'demand', provider: 'auto', judgeMode: 'inline', judgePresetId: '', disabledThreads: []};
   if (!value || typeof value !== 'object') return defaultWebSearch();
   const mode = WEB_SEARCH_MODES.includes(value.mode) ? value.mode : 'off';
   const provider = WEB_SEARCH_PROVIDERS.includes(value.provider) ? value.provider : 'auto';
+  const judgeMode = WEB_SEARCH_JUDGE_MODES.includes(value.judgeMode) ? value.judgeMode : 'inline';
+  const judgePresetId = clip(value.judgePresetId, 80);
   const disabledThreads = [...new Set((Array.isArray(value.disabledThreads) ? value.disabledThreads : [])
     .map(id => clip(id, 120)).filter(Boolean))].slice(0, 200);
-  return {mode, provider, disabledThreads};
+  return {mode, provider, judgeMode, judgePresetId, disabledThreads};
+}
+
+/**
+ * Parses an inline `[联网搜索] query` directive emitted by the model on Pass 1.
+ * Allows optional speaker prefix (`名字：[联网搜索] query`) and Chinese/ASCII brackets.
+ */
+export function parseInlineSearchRequest(raw) {
+  const lines = String(raw ?? '').split(/\r?\n/);
+  const re = /^(?:[^\r\n:：]{1,32}[:：]\s*)?(?:\[联网搜索\]|【联网搜索】)\s*(.*)$/;
+  let query = '';
+  const kept = [];
+  let hasOtherContent = false;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed) { kept.push(line); continue; }
+    const m = re.exec(trimmed);
+    if (m) {
+      if (!query) query = cleanSearchQuery(m[1] || '');
+      continue;
+    }
+    hasOtherContent = true;
+    kept.push(line);
+  }
+  return {
+    query,
+    hasOtherContent,
+    strippedText: kept.join('\n').replace(/\n{3,}/g, '\n\n').trim(),
+  };
+}
+
+/** Conservative local fast-skip for `preset` + `demand` mode on short pure social replies. */
+export function isTrivialNoSearchMessage(text) {
+  const s = String(text ?? '').trim();
+  if (!s) return true;
+  if (s.length > 14) return false;
+  if (/[?？]/.test(s)) return false;
+  if (/(怎么|什么|为什么|为何|哪|多少|谁|几|查|搜|推荐|攻略|天气|新闻|百科|最新|价格|时间|官网|意思|是不是|有没有|能否|可以吗|真的吗)/.test(s)) return false;
+  return true;
 }
 
 export function threadWebSearchMode(chatSettings, threadId) {
