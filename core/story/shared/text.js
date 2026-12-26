@@ -25,6 +25,12 @@ export function escapeRegExp(value) {
     return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+export function normalizeChineseWeekdays(value = '') {
+    return String(value || '')
+        .replace(/(?:星期|礼拜)([一二三四五六日天])/g, (_, d) => `周${d === '天' ? '日' : d}`)
+        .replace(/周天/g, '周日');
+}
+
 const PAIR_RULE_RE = /^(.+?)\s*(?:->|→)\s*(.+)$/;
 const XML_TAG_NAME_RE = /^[a-zA-Z_\u3400-\u9fff][\w.\-\u3400-\u9fff]*$/;
 const DECORATIVE_DELIM_RE = /^([▧▨▤▥▦▣◈◆◇❖✦✧★☆■□▪▫▸▹►§¤※]+)([A-Za-z_\u3400-\u9fff][\w.\-\u3400-\u9fff]{0,63})\1$/;
@@ -238,18 +244,18 @@ export function removeExactTextBlock(text, block) {
 }
 
 export const POST_REPLY_TAGS = Object.freeze([
-    'sfx', 'ambience', 'bgm', 'i-img', 'phone', 'iphone', 'iphonie', 'outfit',
+    'sfx', 'ambience', 'bgm', 'i-img', 'phone', 'iphone', 'iphonie', 'outfit', 'economyEvents', 'storySettlement',
 ]);
 
 /**
  * Strips tags injected asynchronously after a story reply finishes (separate voice, sound, BGM, picture planning,
- * phone delivery, wardrobe tags) while keeping dialogue text intact even for tag-only voice formats.
+ * phone delivery, wardrobe tags, inline economy settlement blocks) while keeping dialogue text intact even for tag-only voice formats.
  */
 export function stripPostReplyTags(text) {
     let out = String(text || '');
     if (!out) return '';
     // Strip optional newline right before standalone post-reply tags so appended `\n<sfx>...` restores exact prose.
-    out = out.replace(/(?:[ \t]*\r?\n)?<(sfx|ambience|bgm|i-img|phone|iphone|iphonie|outfit)(?=\s|>)[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
+    out = out.replace(/(?:[ \t]*\r?\n)?<(sfx|ambience|bgm|i-img|phone|iphone|iphonie|outfit|economyEvents|storySettlement)(?=\s|>)[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
     out = stripConfiguredTags(out, POST_REPLY_TAGS, { unpaired: true });
     // Standard voice format appends <tts>...</tts> right after a quoted translation: drop the appended tag cleanly.
     out = out.replace(/([”」』"])\s*<(?:i-tts|tts)\b[^>]*>[\s\S]*?<\/(?:i-tts|tts)\s*>/gi, '$1');

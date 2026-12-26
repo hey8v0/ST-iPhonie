@@ -322,7 +322,7 @@ export function normalizeChat(value) {
     // 状态和签名, 查手机 × 聊天 (0.9.35).
     statusOf: normalizeStatusOf(value.statusOf), peeked: normalizePeeked(value.peeked),
     // 0.9.36: 自动回复 (off unless turned on), 拍一拍后缀 of each person by their own key, 宠物.
-    autoReply: value.autoReply === true, withCoReading: value.withCoReading === true, withLifeMemory: value.withLifeMemory !== false, webSearch: normalizeWebSearch(value.webSearch), patOf: normalizeNames(value.patOf, 20), pets: normalizePets(value.pets),
+    autoReply: value.autoReply === true, withCoReading: value.withCoReading === true, withLifeMemory: value.withLifeMemory !== false, webSearch: normalizeWebSearch(value.webSearch), patOf: normalizePatOf(value.patOf), pets: normalizePets(value.pets),
     // 0.9.47: the six 回应 in a message's menu; how 网名 look on 论坛 (initial: the first character, own: a picture
     // the user set for that 网名 — kept in avatars under 'net:' + 网名 —, role: the person's own picture as before 0.9.43).
     quickReactions: normalizeQuickReactions(value.quickReactions), netFace: ['initial', 'own', 'role'].includes(value.netFace) ? value.netFace : 'initial'};
@@ -341,13 +341,45 @@ export const STATUS_KEEP = 6 * 3600_000;
 const STATUS_WORDS = [[/隐身/, 'hidden'], [/[Qq]我|找我/, 'qme'], [/忙|工作|上班|开会|上课|考试|学习|作业|加班|训练|排练|值班/, 'busy'], [/离开|睡|休息|不在|外出|出门|路上|洗澡|吃饭|勿扰/, 'away'], [/在线|有空|闲/, 'online']];
 /** The status a word means (忙碌 → busy, 睡觉中 → away …); '' when it means none. */
 export const statusWord = word => STATUS_WORDS.find(([re]) => re.test(String(word ?? '')))?.[1] || '';
+/** Storage key for per-person chat state (statusOf / patOf / peeked) isolated by active space. */
+export const scopedContactKey = (ownKey, spaceKey = '') => {
+  const base = String(ownKey || '').trim();
+  if (!base) return '';
+  const sp = String(spaceKey || '').trim();
+  return sp ? `${sp}\u001f${base}` : base;
+};
+/** Reads per-person chat state honoring active space partition; non-first chats never inherit other chats or legacy global entries. */
+export function readScopedMap(map, ownKey, space = null, { legacyFallback = true } = {}) {
+  if (!map || typeof map !== 'object') return undefined;
+  const base = String(ownKey || '').trim();
+  if (!base) return undefined;
+  if (space?.pending) return undefined;
+  if (!space?.key) return map[base];
+  const exact = map[scopedContactKey(base, space.key)];
+  if (exact !== undefined) return exact;
+  if (space.card) {
+    if (!space.first) return undefined;
+    const cardScoped = map[scopedContactKey(base, space.card)];
+    if (cardScoped !== undefined) return cardScoped;
+  }
+  return legacyFallback ? map[base] : undefined;
+}
+export function normalizePatOf(value) {
+  const out = {};
+  if (!value || typeof value !== 'object') return out;
+  for (const [who, words] of Object.entries(value).slice(0, CHAT_LIMITS.contacts * 4)) {
+    const key = text(who, 460).trim(), v = text(words, 20).trim();
+    if (key && v && v !== key) out[key] = v;
+  }
+  return out;
+}
 export function normalizeStatusOf(value) {
   const out = {}, time = v => Number.isFinite(v) && v > 0 ? v : 0;
   for (const [who, s] of Object.entries(value && typeof value === 'object' ? value : {}).slice(0, 400)) {
     if (!who || !s || typeof s !== 'object') continue;
     const status = Object.hasOwn(PROFILE_STATUS, s.status) ? s.status : 'online', words = text(s.text, 20).trim(), signature = text(s.signature, 80).trim(), at = time(s.at), signAt = time(s.signAt);
     const kept = {...(at ? {status, text: words, at} : {}), ...(signature ? {signature, signAt} : {})};
-    if (Object.keys(kept).length) out[String(who).slice(0, 80)] = kept;
+    if (Object.keys(kept).length) out[String(who).slice(0, 460)] = kept;
   }
   return out;
 }
@@ -375,7 +407,7 @@ export function normalizePeeked(value, now = Date.now()) {
   const out = {};
   for (const [who, p] of Object.entries(value && typeof value === 'object' ? value : {}).slice(0, 200)) {
     const at = Number(p?.at);
-    if (who && Number.isFinite(at) && at > 0 && now - at < PEEK_NOTICE_DAYS * 86_400_000) out[String(who).slice(0, 80)] = {at, what: text(p.what, 60).trim()};
+    if (who && Number.isFinite(at) && at > 0 && now - at < PEEK_NOTICE_DAYS * 86_400_000) out[String(who).slice(0, 460)] = {at, what: text(p.what, 60).trim()};
   }
   return out;
 }
@@ -583,8 +615,13 @@ export function chatContacts(settings, space = null) {
 const nameOf = (who, me) => who === 'me' ? me : who;
 export const DEFAULT_BLESSING = '恭喜发财，大吉大利';
 const TRANSFER_STATE = {sent: '待收款', accepted: '已收款', returned: '已退还'};
+const STANDALONE_NOTICE = /^(?:你(?:邀请|退出了群聊|重新加入了群聊)|.+ (?:邀请 .+ 加入了群聊|被移出了群聊|退出了群聊|被禁言 |的禁言解除了))/;
 /** 「X 领取了 Y 的红包」-style lines; `me` is how the user is called (你 on screen, the user's name in prompts). */
-export const noticeText = (m, me) => nameOf(m.from, me) + String(m.text).replaceAll('{对方}', nameOf(m.target, me));
+export const noticeText = (m, me) => {
+  const body = String(m.text || '').replaceAll('{对方}', nameOf(m.target, me));
+  if (!m.target || STANDALONE_NOTICE.test(body)) return body.startsWith('你') ? nameOf('me', me) + body.slice(1) : body;
+  return nameOf(m.from, me) + body;
+};
 export const patText = (m, me) => `${nameOf(m.from, me)}拍了拍${nameOf(m.target, me)}${m.suffix || ''}`;
 
 /** How a chat message reads in a transcript. */
@@ -961,7 +998,7 @@ export function buildChatRequest({prompts = {}, preset, thread, members, story =
 
 const NAME_LINE = /^\s*(?:\*\*)?[[【]?([^\]】:：\n]{1,40}?)[\]】]?(?:\*\*)?\s*[:：]\s*(.*)$/;
 const unquote = s => s.trim().replace(/^[「“"『](.*)[」”"』]$/s, '$1').trim();
-const SPECIAL = /^\s*[[【]\s*(引用|回复|发群公告|群公告|改群名|改群昵称|群昵称|改拍一拍后缀|拍一拍后缀|建群|拉群|改状态|状态|个性签名|改签名|签名|落子|下棋|悔棋|备忘录|记备忘|备忘|提醒|分享帖子|转发帖子|分享网页|转发网页|发网页|穿上|换上|表情回应|贴表情|回应|撤回|投票|接龙|认输|表情包|表情|收下礼物|退还礼物|礼物|送礼|图片|照片|位置|定位|红包|转账|拍一拍|领取红包|领取|收下|收款|退还|退回|朋友圈|发朋友圈|动态|配图|打电话|语音通话|来电|分享歌曲|分享音乐|分享歌|歌曲|音乐|私聊|私信|悄悄话|私发|删除好友|删好友|拉黑|通过好友申请|通过好友|同意好友|接受好友|拒绝好友申请|拒绝好友|发送好友申请|好友申请|申请好友|加好友)\s*((?:[^[\]【】\n]|\[[^[\]\n]*\]|【[^【】\n]*】)*)[\]】]\s*(.*)$/;
+const SPECIAL = /^\s*[[【]\s*(引用|回复|发群公告|群公告|改群名|改群昵称|群昵称|退群|退出群聊|邀请进群|拉人进群|拉进群|邀请入群|拉人|改拍一拍后缀|拍一拍后缀|建群|拉群|改状态|状态|个性签名|改签名|签名|落子|下棋|悔棋|备忘录|记备忘|备忘|提醒|分享帖子|转发帖子|分享网页|转发网页|发网页|穿上|换上|表情回应|贴表情|回应|撤回|投票|接龙|认输|表情包|表情|收下礼物|退还礼物|礼物|送礼|图片|照片|位置|定位|红包|转账|拍一拍|领取红包|领取|收下|收款|退还|退回|朋友圈|发朋友圈|动态|配图|打电话|语音通话|来电|分享歌曲|分享音乐|分享歌|歌曲|音乐|私聊|私信|悄悄话|私发|删除好友|删好友|拉黑|通过好友申请|通过好友|同意好友|接受好友|拒绝好友申请|拒绝好友|发送好友申请|好友申请|申请好友|加好友)\s*((?:[^[\]【】\n]|\[[^[\]\n]*\]|【[^【】\n]*】)*)[\]】]\s*(.*)$/;
 // Transcript-style quote prefixes models often copy from chat history (「回复 名字：原话」回复的话 / 『引用 ...』回复的话).
 const QUOTE_PREFIX = /^\s*(?:「\s*(?:回复|引用)(?:\s+|[:：]\s*)((?:[^「」\n]|「[^「」\n]*」)+)」|『\s*(?:回复|引用)(?:\s+|[:：]\s*)((?:[^『』\n]|『[^『』\n]*』)+)』)\s*[:：]?\s*(.+)$/;
 const cleanQuoteFind = s => String(s || '').trim().replace(/^[:：]\s*/, '').replace(/^[「“"『]|[」”"』]$/g, '').trim().slice(0, 200);
@@ -1056,6 +1093,12 @@ function special(from, content, {names, user, stickers = []}) {
     case '发群公告': case '群公告': return all ? {from, kind: 'board', text: all.slice(0, 300)} : null;
     case '改群名': return all ? {from, kind: 'rename', text: all.replace(/^[「“"]|[」”"]$/g, '').trim().slice(0, 40)} : null;
     case '改群昵称': case '群昵称': return all ? {from, kind: 'nick', text: all.replace(/^[「“"]|[」”"]$/g, '').trim().slice(0, 16)} : null;
+    // 群成员自主退群 / 拉联系人进当前群: 「名字：[退群]」「名字：[拉人] 联系人名」.
+    case '退群': case '退出群聊': return {from, kind: 'leave-group'};
+    case '邀请进群': case '拉人进群': case '拉进群': case '邀请入群': case '拉人': {
+      const list = [...new Set(all.split(/[、,，;；|｜\s]+/).map(n => n.replace(/^@/, '').replace(/^[「“"]|[」”"]$/g, '').trim()).filter(Boolean))].slice(0, 5);
+      return list.length ? {from, kind: 'invite-group', names: list} : null;
+    }
     // 拍一拍后缀 (0.9.36): their own words after a pat (「的小脑袋」), kept as theirs.
     case '改拍一拍后缀': case '拍一拍后缀': return all ? {from, kind: 'pat-suffix', text: all.replace(/^[「“"]|[」”"]$/g, '').trim().slice(0, 20)} : null;
     // 旁观群 and groups a contact makes (0.9.35): 「[建群] 群名｜成员1、成员2」 — the host makes it (the user in it only when named).

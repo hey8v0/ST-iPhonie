@@ -30,6 +30,7 @@ const BRIEF_DIGRESSION_RE = /(?:来电|打来电话|电话响|手机响|接起?�
 const RESUME_AFTER_DIGRESSION_RE = /(?:挂断|挂了|放下手机|收起手机|继续(?:聊|说|问|看|刚才)|接着(?:聊|说|问)|回到刚才|换到|上车|进了车|车内|车里|边走边聊|边走边说|\b(?:hung\s+up|back\s+to|got\s+in\s+the\s+car|continued\s+talking)\b)/i;
 const LOCATION_SHIFT_CUE_RE = /(?:换到|坐进|上了车|上车|车内|车里|走进|回到房间|换个地方|移步|来到阳台|走到窗边|推门走出|出门|\b(?:into\s+the\s+car|moved\s+to|walked\s+outside)\b)/i;
 const SHORT_EMOTIONAL_REACTION_RE = /^(?:[…\.。，,！!？?~～\s「」『』“”"']+|(?:我)?(?:轻轻|静静|默默|缓缓|紧紧|慢慢|只是|下意识|把头|伸手|抬手|轻声)?(?:愣住(?:了)?|怔住(?:了)?|呆住(?:了)?|僵住(?:了)?|沉默(?:了)?|没(?:有)?说话|没有出声|没有发出声音|说不出话(?:来)?|张了张嘴|眼眶红了|红了眼眶|红着眼眶|红了眼|红着眼|鼻尖一酸|擦了擦眼泪|捂住嘴|低下头|垂下眼睫|垂眸|咬了咬唇|咬着唇|点头|点点头|摇摇头|深吸一口气|叹了口气|笑了笑|轻笑一声|抱住[他她你]|紧紧抱住[他她你]|拥抱[他她你]?|扑进[他她你]怀里|靠进[他她你]怀里|靠在[他她你](?:肩上|肩膀上|胸口|怀里|身旁)|依偎在[他她你](?:怀里|身旁|肩上)|握紧[他她你]的手指?|牵住[他她你]的手指?|拉住[他她你]的手|埋进[他她你]怀里|笨蛋|傻瓜|你这人|真是的|讨厌|混蛋|终于回来了|呜+|唔+|嗯[…\.。]+|……|\b(?:idiot|fool|dummy|hugged\s+(?:him|her)|froze|stayed\s+silent)\b)[，,、。！!？?…\.～~\s「」『』“”"']*)+$/i;
+const NEUTRAL_AMBIENT_MICRO_ACTION_RE = /^(?:[我她他])?(?:只是|轻轻|微微|默默|静静|缓缓|顺手|随手|漫不经心地)?(?:点了点头|点点头|摇了摇头|摇摇头|笑了笑|轻笑一声|叹了口气|眨了眨眼|眨眨眼|抿了口茶|放下茶杯|喝了口水|端起杯子|转过头|移开视线|坐了下来|站起身|整理了一下衣袖|嗯了一声|应了一声)[。…！!~～\s]*$/;
 const QUIET_PHYSICAL_EMOTION_CUE_RE = /(?:眼睫|眼眶|眼泪|泪水|红着眼|红了眼|衣角|袖口|呼吸|发颤|颤抖|心跳|屏住|咬唇|咬着唇|半晌|沉默|无言|没说话|没有说话|没有出声|没有发出声音|扑进|抱住|拥抱|靠在|靠进|依偎|埋进|贴在|低头|低下头|垂眸|垂下|愣住|怔住|笨蛋|傻瓜)/;
 const SUBSTANTIVE_INQUIRY_OR_ARTIFACT_RE = /(?:[?？]|伤疤|旧疤|疤痕|那道疤|疤|内侧|背面|刻(?:了|着|的)|原话|准备|多久|什么时候|怎么|为何|为什么|谁|哪|知情|知道|筹备|婚礼|安排|当年|当初|后来|原来|其实|记得|忘记|密信|账本|钥匙|怀表|戒指|玉佩|木匣|望远镜|罗盘|曲谱|手风琴|虎符|玉印|茶盏)/;
 const ANAPHORA_OR_FOLLOWUP_CUE_RE = /(?:他|她|它|这(?:个|件|枚|把|道|块|封|份|里|些)|那(?:个|件|枚|把|道|块|封|份|里|些|次|天|晚|时候)|里面|内侧|背面|手上|掌心|指尖|伤疤|那道疤|旧疤|疤|多久|什么时候|怎么|为何|为什么|原话|刻(?:了|着|的)|写(?:了|着|的)|后来|然后|接着|还有|继续|刚才|刚刚|\b(?:he|she|it|this|that|scar|inside|engraved|how\s+long|what\s+did)\b)/i;
@@ -218,6 +219,16 @@ export function classifyTurnDiscourse(primaryClean = '', {
         return 'location_shift_continuation';
     }
 
+    // 2.5 Phase C (C-05): Neutral ambient micro-action ("她轻轻点了点头。", "他抿了口茶。")
+    // when NOT responding to a direct question from the assistant and carrying zero entities/questions.
+    if (NEUTRAL_AMBIENT_MICRO_ACTION_RE.test(text)
+        && !hasQuestion
+        && !sharesThreadAnchor
+        && !hasDistinctNewSpecificEntity
+        && !(recentAssistantClean && /[?？]/.test(recentAssistantClean))) {
+        return 'neutral_ambient_action';
+    }
+
     // 3. Silence / hug / short emotional or physical reaction (never ends active scene, never forces heavy dump!).
     // Strictly require empty input, explicit emotional reaction, or compact physical-emotion silence reaction
     // with ZERO question marks, ZERO new topic entities, and ZERO artifact/inquiry hooks!
@@ -287,6 +298,7 @@ export function createSceneContinuityStore() {
             lastReplyFloor: -1,
             lastReplySwipeId: 0,
             lastReplyHash: '',
+            prevSnapshot: null,
             threads: [],
         };
     }
@@ -337,6 +349,34 @@ export function createSceneContinuityStore() {
 
     function discardPendingTurn(state) {
         if (state && typeof state === 'object') pendingByState.delete(state);
+    }
+
+    function rollbackTurnForRetry(state, { scopeKey = '', chatLen = null } = {}) {
+        discardPendingTurn(state);
+        if (!state || typeof state !== 'object') return false;
+        const stateMap = byState.get(state);
+        if (!stateMap || !stateMap.size) return false;
+        let rolledBack = false;
+        const targets = scopeKey && stateMap.has(scopeKey)
+            ? [stateMap.get(scopeKey)]
+            : [...stateMap.values()];
+        for (const bucket of targets) {
+            if (!bucket?.prevSnapshot) continue;
+            if (chatLen !== null && Number.isInteger(Number(chatLen))) {
+                const effLen = Number(chatLen);
+                if (bucket.lastChatLen < effLen && bucket.lastReplyFloor < effLen) continue;
+            }
+            const snap = bucket.prevSnapshot;
+            bucket.lastChatLen = snap.lastChatLen;
+            bucket.lastHistoryAnchor = snap.lastHistoryAnchor;
+            bucket.lastReplyFloor = snap.lastReplyFloor;
+            bucket.lastReplySwipeId = snap.lastReplySwipeId;
+            bucket.lastReplyHash = snap.lastReplyHash;
+            bucket.threads = Array.isArray(snap.threads) ? snap.threads.map(t => ({ ...t })) : [];
+            bucket.prevSnapshot = null;
+            rolledBack = true;
+        }
+        return rolledBack;
     }
 
     /**
@@ -547,6 +587,14 @@ export function createSceneContinuityStore() {
         if (!state || !scopeKey) return;
         const bucket = getBucket(state, scopeKey, { chatLen, historyAnchor, liveChat });
         if (!bucket) return;
+        bucket.prevSnapshot = {
+            lastChatLen: bucket.lastChatLen,
+            lastHistoryAnchor: bucket.lastHistoryAnchor,
+            lastReplyFloor: bucket.lastReplyFloor,
+            lastReplySwipeId: bucket.lastReplySwipeId,
+            lastReplyHash: bucket.lastReplyHash,
+            threads: Array.isArray(bucket.threads) ? bucket.threads.map(t => ({ ...t })) : [],
+        };
         bucket.lastChatLen = chatLen;
         bucket.lastHistoryAnchor = historyAnchor;
         const replyInfo = inspectReplyAt(liveChat, chatLen);
@@ -598,6 +646,7 @@ export function createSceneContinuityStore() {
         turnScope = null,
         lexicalIndex = null,
         isExplicit = false,
+        previewOnly = false,
         enabled = true,
     } = {}) {
         const emptyResult = {
@@ -614,8 +663,12 @@ export function createSceneContinuityStore() {
         };
         if (!enabled || !state || isExplicit) return emptyResult;
 
-        applyPendingCommit(state, scopeKey, { chatLen, liveChat });
-        const bucket = getBucket(state, scopeKey, { chatLen, historyAnchor, liveChat });
+        if (!previewOnly) {
+            applyPendingCommit(state, scopeKey, { chatLen, liveChat });
+        }
+        const bucket = previewOnly
+            ? (byState.get(state)?.get(scopeKey) || createEmptyBucket(chatLen, historyAnchor))
+            : getBucket(state, scopeKey, { chatLen, historyAnchor, liveChat });
         if (!bucket) return emptyResult;
 
         let activeThreads = pruneInvalidThreads(bucket.threads, { chatLen, turnScope, overlay });
@@ -744,6 +797,17 @@ export function createSceneContinuityStore() {
             }
             return bestIdx;
         };
+
+        if (discourseType === 'neutral_ambient_action') {
+            return {
+                ...emptyResult,
+                active: false,
+                discourseType,
+                preservedThreads: activeThreads,
+                nextThreads: pruneInvalidThreads(nextThreads, { chatLen, turnScope, overlay }),
+                suppressHeavyDump: true,
+            };
+        }
 
         if (discourseType === 'short_reaction_or_silence') {
             // Preserve active scene thread so next follow-up stays grounded, while preventing heavy multi-floor dump!
@@ -888,6 +952,7 @@ export function createSceneContinuityStore() {
         stageTurn,
         commitPendingTurn,
         discardPendingTurn,
+        rollbackTurnForRetry,
         clearState,
     };
 }

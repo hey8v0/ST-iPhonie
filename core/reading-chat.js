@@ -1,15 +1,34 @@
 import {promptText} from './prompt-rules.js';
 import {currentDm} from './chats.js';
 
-export const readingThreadsKey = (companion, contactId) => 'readingThreads:' + JSON.stringify([contactId || '', companion]);
+export const readingThreadsKey = (companion, contactId, spaceKey = '') =>
+  spaceKey
+    ? 'readingThreads:' + JSON.stringify([contactId || '', companion, spaceKey])
+    : 'readingThreads:' + JSON.stringify([contactId || '', companion]);
 
-/** Recent text from the selected co-reading window of each book, for this exact contact. */
-export function coReadingHistory(books, contact, user, limit) {
-  if (!contact?.name || !(limit > 0)) return '';
-  const key = readingThreadsKey(contact.name, contact.id);
+/** Recent text from the selected co-reading window of each book, for this exact contact (and active partition). */
+export function coReadingHistory(books, contact, user, limit, { space = null } = {}) {
+  if (!contact?.name || !(limit > 0) || space?.pending) return '';
+  const keys = [];
+  if (space?.key) {
+    keys.push(readingThreadsKey(contact.name, contact.id, space.key));
+    if (space.card) {
+      if (space.first) {
+        keys.push(readingThreadsKey(contact.name, contact.id, space.card));
+        keys.push(readingThreadsKey(contact.name, contact.id));
+      }
+    } else {
+      keys.push(readingThreadsKey(contact.name, contact.id));
+    }
+  } else {
+    keys.push(readingThreadsKey(contact.name, contact.id));
+  }
   const rows = [];
   for (const book of books) {
-    const state = book.settings?.[key];
+    let state = null;
+    for (const k of keys) {
+      if (Array.isArray(book.settings?.[k]?.rooms)) { state = book.settings[k]; break; }
+    }
     if (!Array.isArray(state?.rooms)) continue;
     const room = state.rooms.find(r => r?.id === state.active) || state.rooms[0];
     if (!Array.isArray(room?.messages)) continue;

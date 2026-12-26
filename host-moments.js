@@ -3,7 +3,7 @@ import {filterStoryLinesForAudience} from './core/memory.js';
 // 朋友圈, tavern side. Posts, reactions and replies are generated separately from the story with the tavern's connected
 // model (generateRaw), like phone chat replies; nothing is written into the story. Pictures go through the drawing
 // queue and only when they are free (NovelAI's free tier); others wait for the user to ask.
-import {buildMomentsRequest, parseMoments, pickCrowd, activityNames, MOMENTS_LIMITS} from './core/moments.js';
+import {buildMomentsRequest, parseMoments, pickCrowd, activityNames, MOMENTS_LIMITS, canSeeMoment, canAudienceSeeMoment, formatMomentsForStory, normalizeVisibility} from './core/moments.js';
 import {inSpace, activeChatPreset, cleanTagged} from './core/chat.js';
 import {activeText} from './core/llm.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
@@ -11,7 +11,7 @@ import {pictureInputs, photoPicture} from './core/draw.js';
 import {requestAssistantText, hasCompletionService, loadCompletionModule} from './host-assistant.js';
 import {pictureUrl} from './host-chat.js';
 
-export function createMomentsHost({context, settings, backend, notice, memory = null, ask: askVision = requestAssistantText, loadCompletion = loadCompletionModule, picture = pictureUrl}) {
+export function createMomentsHost({context, settings, backend, notice, memory = null, storage = globalThis.localStorage, onStoryChange = null, ask: askVision = requestAssistantText, loadCompletion = loadCompletionModule, picture = pictureUrl}) {
   // 记忆: what each of them talked about with the user in private (written-up layers only) + cross-app shared life memory.
   const remembered = async names => [
     memory ? await memory.aboutPeople(names).catch(() => '') : '',
@@ -20,6 +20,12 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
   let busy = null, since = 0;
   const pending = new Map();
   const blind = new Set();
+  const BRING_KEY = 'sttts.momentBring';
+  const loadBring = () => { try { const v = JSON.parse(storage?.getItem(BRING_KEY) || 'null'); return v?.postId && v?.text ? v : null; } catch { return null; } };
+  let carried = loadBring();
+  let cachedAutoPosts = [];
+  let cachedAutoSpace = '';
+  const keepBring = () => { try { if (carried) storage?.setItem(BRING_KEY, JSON.stringify(carried)); else storage?.removeItem(BRING_KEY); } catch { /* private mode */ } };
 
   const seeKey = ctx => {
     const t = activeText(settings().text);
@@ -122,8 +128,10 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
   function refresh({auto = false} = {}) {
     return run('refresh', async ctx => {
       const space = backend.cardKey(), save = backend.saveKey(), {s, preset, everyone, user} = await base();
-      const feed = await here(), recent = await Promise.all(feed.slice(0, 6).map(enrichPost));
+      const feed = await here();
       const story = await readStoryLines(ctx.chat, preset, user, settings().narration), {crowd, names} = pick(everyone, story, feed);
+      const visibleFeed = feed.filter(p => canAudienceSeeMoment(p, names));
+      const recent = await Promise.all(visibleFeed.slice(0, 6).map(enrichPost));
       const momentsAudience = names.length === 1
         ? {mode: 'character', character: names[0], characters: names, app: 'moments_author'}
         : {mode: 'group_intersection', characters: names, app: 'moments_feed'};
@@ -140,19 +148,21 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
   function drawNew(posts) {
     if (settings().moments.images) for (const post of posts || []) if (post.imageTags && !post.photoId) drawImage(post.id).catch(() => {});
   }
-  /** Friends react to the user's new post. */
+  /** Friends react to the user's new post (respects per-post visibility; private / empty audience skips LLM). */
   function react(postId) {
     return run(`react:${postId}`, async ctx => {
       const {preset, everyone, user} = await base();
       const rawPost = await backend.moments.get(postId);
       if (!rawPost) throw Error('这条动态已经不在了');
+      const viewers = everyone.filter(p => canSeeMoment(rawPost, p.name));
+      if (!viewers.length) return rawPost;
       const post = await enrichPost(rawPost);
       const picUrl = await postPicture(ctx, post);
-      const story = await readStoryLines(ctx.chat, preset, user, settings().narration), {crowd, names} = pick(everyone, story, await here());
+      const story = await readStoryLines(ctx.chat, preset, user, settings().narration), {crowd, names} = pick(viewers, story, await here());
       const reactAudience = names.length === 1
         ? {mode: 'character', character: names[0], characters: names, app: 'moments_author'}
         : {mode: 'group_intersection', characters: names, app: 'moments_feed'};
-      const scopedStory = memory?.filterStoryLines ? memory.filterStoryLines(story, reactAudience) : filterStoryLinesForAudience(story, reactAudience, {knownPeople: everyone.map(p => p.name)});
+      const scopedStory = memory?.filterStoryLines ? memory.filterStoryLines(story, reactAudience) : filterStoryLinesForAudience(story, reactAudience, {knownPeople: viewers.map(p => p.name)});
       const memText = await remembered(crowd.map(p => p.name));
       const loreText = await lore(preset, crowd, scopedStory, [post.text, post.imageCaption || post.imageTags || ''].filter(Boolean));
       const makeRequest = pic => buildMomentsRequest({prompts: settings().promptRules, preset, earlier: memory?.storyMemory(reactAudience) || '', mode: 'react', people: crowd, story: scopedStory, user, userPersona: userPersona(), post, memory: memText, lore: loreText, picture: pic});
@@ -160,20 +170,24 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
       return backend.momentsMutate(() => backend.moments.react(postId, found));
     });
   }
-  /** Answers to the user's comment. */
+  /** Answers to the user's comment (respects per-post visibility; nobody outside audience replies). */
   function reply(postId, commentId) {
     return run(`reply:${postId}:${commentId}`, async ctx => {
       const {preset, everyone, user} = await base();
       const rawPost = await backend.moments.get(postId), comment = rawPost?.comments.find(c => c.id === commentId);
       if (!rawPost || !comment) throw Error('这条评论已经不在了');
+      const viewers = everyone.filter(p => canSeeMoment(rawPost, p.name));
+      if (!viewers.length) return rawPost;
       const post = await enrichPost(rawPost);
       const picUrl = await postPicture(ctx, post);
       // The post's author, whom the comment answers and who already spoke under it are in the answer's list.
-      const story = await readStoryLines(ctx.chat, preset, user, settings().narration), {crowd, names} = pick(everyone, story, await here(), [post.author, comment.to, ...post.comments.map(c => c.from)]);
+      const viewerSet = new Set(viewers.map(p => p.name));
+      const must = [post.author, comment.to, ...post.comments.map(c => c.from)].filter(n => viewerSet.has(n));
+      const story = await readStoryLines(ctx.chat, preset, user, settings().narration), {crowd, names} = pick(viewers, story, await here(), must);
       const replyAudience = names.length === 1
         ? {mode: 'character', character: names[0], characters: names, app: 'moments_author'}
         : {mode: 'group_intersection', characters: names, app: 'moments_feed'};
-      const scopedStory = memory?.filterStoryLines ? memory.filterStoryLines(story, replyAudience) : filterStoryLinesForAudience(story, replyAudience, {knownPeople: everyone.map(p => p.name)});
+      const scopedStory = memory?.filterStoryLines ? memory.filterStoryLines(story, replyAudience) : filterStoryLinesForAudience(story, replyAudience, {knownPeople: viewers.map(p => p.name)});
       const memText = await remembered(crowd.map(p => p.name));
       const loreText = await lore(preset, crowd, scopedStory, [post.text, post.imageCaption || post.imageTags || '', comment.text].filter(Boolean));
       const makeRequest = pic => buildMomentsRequest({prompts: settings().promptRules, preset, earlier: memory?.storyMemory(replyAudience) || '', mode: 'reply', people: crowd, story: scopedStory, user, userPersona: userPersona(), post, comment, memory: memText, lore: loreText, picture: pic});
@@ -220,5 +234,101 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
     } catch { /* A failed automatic post is not worth interrupting the story. */ }
   }
 
-  return {refresh, react, reply, drawImage, drawNew, storyReplied, busy: () => !!busy};
+  /** Preloads current-space recent public/scoped posts and validates any pending 「带进剧情」 post before sync inject(). */
+  async function storyReady() {
+    const spaceKey = backend.spaceKey?.() || '';
+    try {
+      const [feed, blocked] = await Promise.all([here(), backend.blockedNames?.().catch(() => []) || []]);
+      const blockedSet = new Set(blocked || []);
+      if (carried) {
+        const live = feed.find(p => p.id === carried.postId);
+        if (!live) {
+          carried = null;
+          keepBring();
+          emit({bring: false});
+        } else {
+          const enriched = await enrichPost(live);
+          const refreshed = formatMomentsForStory([enriched], {user: userName(), single: true});
+          if (refreshed && refreshed !== carried.text) {
+            carried = {...carried, text: refreshed};
+            keepBring();
+          }
+        }
+      }
+      if (settings().moments?.toStory === true) {
+        const eligible = feed.filter(p => {
+          if (p.author !== 'me' && blockedSet.has(p.author)) return false;
+          const vis = normalizeVisibility(p.visibility);
+          return vis?.mode !== 'private' && !(vis?.mode === 'only' && !vis.names?.length);
+        }).slice(0, 3);
+        cachedAutoPosts = await Promise.all(eligible.map(enrichPost));
+        cachedAutoSpace = spaceKey;
+      } else {
+        cachedAutoPosts = [];
+        cachedAutoSpace = spaceKey;
+      }
+    } catch { /* keep last safe state */ }
+  }
+
+  /** Selects one moment to be carried once into the next story reply. */
+  async function bring(postId) {
+    const raw = await backend.moments.get(postId);
+    if (!raw) throw Error('这条动态已经不在了');
+    const post = await enrichPost(raw);
+    const text = formatMomentsForStory([post], {user: userName(), single: true});
+    if (!text) throw Error('这条动态没有可带进剧情的内容');
+    carried = {postId: post.id, space: backend.spaceKey?.() || '', text};
+    keepBring();
+    emit({bring: post.id});
+    onStoryChange?.();
+    return {...carried};
+  }
+  function pendingBring() {
+    if (!carried) return null;
+    const spaceKey = backend.spaceKey?.() || '';
+    if (carried.space && spaceKey && carried.space !== spaceKey) return null;
+    return {...carried};
+  }
+  function cancelBring() {
+    if (!carried) return false;
+    carried = null;
+    keepBring();
+    emit({bring: false});
+    onStoryChange?.();
+    return true;
+  }
+
+  /** Sync prompt entries for inject(): single carried moment (consumed once) + optional auto-synced recent moments. */
+  function storyPlan(type = '', dryRun = false) {
+    const i = activeChatPreset(settings().chat).injection || {position: 'in_chat', depth: 1, role: 'system'};
+    const inChat = i.position === 'in_chat';
+    const placement = {position: {in_chat: 1, in_prompt: 0, before_prompt: 2}[i.position] ?? 1, depth: inChat ? i.depth : 0, role: inChat ? ({system: 0, user: 1, assistant: 2}[i.role] ?? 0) : 0};
+    const out = [];
+    const curSpace = backend.spaceKey?.() || '';
+    let carriedId = '';
+    if (carried && (!carried.space || !curSpace || carried.space === curSpace)) {
+      carriedId = carried.postId;
+      out.push({key: 'sttts.entry.moment-bring', title: '朋友圈 · 带进剧情', text: carried.text, ...placement});
+      if (type && !['quiet', 'impersonate'].includes(type) && !dryRun) {
+        carried = null;
+        keepBring();
+        notice('这条朋友圈已带进这次正文');
+        emit({bring: false});
+      }
+    }
+    if (settings().moments?.toStory === true && cachedAutoPosts.length && (!cachedAutoSpace || !curSpace || cachedAutoSpace === curSpace)) {
+      const rest = cachedAutoPosts.filter(p => p.id !== carriedId);
+      const text = formatMomentsForStory(rest, {user: userName(), single: false});
+      if (text) out.push({key: 'sttts.entry.moments-auto', title: '朋友圈 · 最近动态', text, ...placement});
+    }
+    return out;
+  }
+
+  backend.subscribe?.(event => {
+    if (event?.type === 'moments' && event.bring === undefined && event.busy === undefined) {
+      storyReady().then(() => onStoryChange?.()).catch(() => {});
+    }
+  });
+
+  return {refresh, react, reply, drawImage, drawNew, storyReplied, storyReady, bring, pendingBring, cancelBring, storyPlan, busy: () => !!busy};
 }

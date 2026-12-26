@@ -19,7 +19,7 @@ import { ASSISTANT_LIMITS, ASSISTANT_IMAGE_SLOT, normalizeAssistant, validateAss
 import { FORUM_LIMITS, normalizeForum, buildForumRequest, cleanPost as cleanForumPost, cleanReply as cleanForumReply, startingHeat } from './forum.js';
 import { buildPeekRequest, cleanPeek, peekId } from './peek.js';
 import { languageCode } from './languages.js';
-import { normalizeMoments, buildMomentsRequest } from './moments.js';
+import { normalizeMoments, buildMomentsRequest, canAudienceSeeMoment, formatMomentsForPhone } from './moments.js';
 import { normalizeCalls, buildCallRequest } from './call.js';
 import { normalizeText, activeText, customRequest, tavernProfileRequest, listModels, streamText, asMessages, tavernTextRequest, answerRoom, TEXT_PRESET_ID } from './llm.js';
 import { normalizeEmbed, activeEmbed, embedReady, embedTexts, rememberEmbeddingModels, EMBED_PRESET_ID } from './embed.js';
@@ -68,7 +68,7 @@ import { makeThumb, makePreview, packPicture } from './thumbnail.js';
 import { NovelAIClient, relayUrl, FISH_PATHS, NAI_MODELS, NAI_MODEL_NAMES, NAI_SAMPLERS, NAI_SCHEDULES, buildImageRequest, naiFeatures, ucPresets, qualityPresets, upscaleBody, isV5, referenceTitle, activeReferences, augmentBody, upscaleBy, UPSCALE_MAX, DIRECTOR_TOOLS } from './novelai.js';
 import { PIC_TAG_FORMAT, DEFAULT_DRAW_RULE, DRAW_COUNT_MAX, drawCast, defaultDraw, normalizeVibeSettings, applyImageConnection, tavernPicture } from './draw.js';
 import { normalizeBubbleSet, normalizeBubbleSets, normalizeBubbleOf, BUBBLE_LIMITS } from './bubble-css.js';
-import { normalizeStickers, defaultChat, normalizeChatPreset, normalizeContact, validateChatPreset, validateContact, chatContacts, inSpace, activeSpace, validChatSave, roleInSpace, buildChatRequest, activeChatPreset, normalizeVoiceText, normalizeProfile , normalizeAvatars, normalizeNames, normalizeProactive, normalizeRoleStickers, normalizeBgOf, normalizeStatusOf, normalizePeeked, normalizeQuickReactions } from './chat.js';
+import { normalizeStickers, defaultChat, normalizeChatPreset, normalizeContact, validateChatPreset, validateContact, chatContacts, inSpace, activeSpace, validChatSave, roleInSpace, buildChatRequest, activeChatPreset, normalizeVoiceText, normalizeProfile , normalizeAvatars, normalizeNames, normalizePatOf, normalizeProactive, normalizeRoleStickers, normalizeBgOf, normalizeStatusOf, normalizePeeked, normalizeQuickReactions, scopedContactKey } from './chat.js';
 import { normalizeWebSearch, publicWebUrl } from './web-share.js';
 import { normalizePets } from './pets.js';
 import { ChatStore, money, currentDm, searchThreads } from './chats.js';
@@ -3145,7 +3145,7 @@ export class TTSBackend {
         if (patch?.patOf && typeof patch.patOf === 'object') {
             const merged = { ...next.chat.patOf };
             for (const [who, words] of Object.entries(patch.patOf)) { if (words) merged[who] = words; else delete merged[who]; }
-            next.chat.patOf = normalizeNames(merged, 20);
+            next.chat.patOf = normalizePatOf(merged);
         }
         if (patch?.pets && typeof patch.pets === 'object') next.chat.pets = normalizePets(patch.pets);
         // peeked (0.9.35, 查手机 × 聊天): {person's own key: {at, what} | null}.
@@ -4111,9 +4111,9 @@ export class TTSBackend {
         return true;
     }
     // ---------- 朋友圈 ----------
-    /** Moments options: {auto, every, dailyMax, images, replyToMe}. */
+    /** Moments options: {auto, every, dailyMax, images, replyToMe, toStory}. */
     saveMoments(patch) {
-        const next = this.getState(), allowed = ['auto', 'every', 'dailyMax', 'images', 'replyToMe'];
+        const next = this.getState(), allowed = ['auto', 'every', 'dailyMax', 'images', 'replyToMe', 'toStory'];
         next.moments = normalizeMoments({ ...next.moments, ...Object.fromEntries(Object.entries(patch || {}).filter(([key]) => allowed.includes(key))) });
         return this.save(next).moments;
     }
@@ -5345,7 +5345,8 @@ export class TTSBackend {
             syncStatus: () => this.syncStatus(), saveSync: patch => this.saveSync(clone(patch)), syncNow: () => this.syncNow().then(() => this.syncStatus()), clearSyncFiles: () => this.clearSyncFiles(),
             inspectKeyVault: () => this.inspectKeyVault(), enableKeyVault: password => this.enableKeyVault(String(password ?? '')), unlockKeyVault: (password, options) => this.unlockKeyVault(String(password ?? ''), clone(options || {})), changeKeyVaultPassword: password => this.changeKeyVaultPassword(String(password ?? '')), disableKeyVault: options => this.disableKeyVault(clone(options || {})), clearKeyVault: () => this.clearKeyVault(), syncKeyVaultNow: () => this.syncKeyVaultNow(),
             listMoments: async () => { const here = this.here(); return (await this.moments.list()).filter(p => inSpace(p, here)); }, getMoment: id => this.moments.get(id),
-            postMoment: ({ text, photoId, imageCaption } = {}) => this.momentsMutate(async () => (await this.moments.add([{ author: 'me', source: 'me', text, photoId, ...(imageCaption ? { imageCaption } : {}), ...this.spaceTag() }]))[0]),
+            postMoment: ({ text, photoId, imageCaption, visibility } = {}) => this.momentsMutate(async () => (await this.moments.add([{ author: 'me', source: 'me', text, photoId, ...(imageCaption ? { imageCaption } : {}), ...(visibility ? { visibility } : {}), ...this.spaceTag() }]))[0]),
+            updateMomentVisibility: (id, visibility) => this.momentsMutate(() => this.moments.updateVisibility(id, visibility)),
             likeMoment: (id, on = true) => this.momentsMutate(() => this.moments.like(id, 'me', on)),
             // One of the pictures drawn for a post becomes the one shown.
             momentsPickImage: (id, photoId, replace=false) => this.momentsMutate(async () => { const post = await this.moments.get(id); if (replace && post && await this.library.getPhoto(photoId)) return this.moments.setImage(id,{photoId,imageState:'done',imageVersions:[...new Set([...(post.imageVersions||[]),post.photoId,photoId].filter(Boolean))]}); if (!post || ![post.photoId, ...(post.imageVersions || [])].includes(photoId)) throw Error('这张配图已经不在了'); return this.moments.setImage(id, { photoId }); }),
@@ -5372,7 +5373,17 @@ export class TTSBackend {
             listPeeks: async () => { const here = this.here(); return (await this.apps.list('peek')).filter(p => inSpace(p, here)); },
             getPeek: async name => (await this.apps.get(peekId(name, this.spaceKey()))) || (this.spaceKey() ? this.apps.get(peekId(name)) : null),
             /** 查手机 × 聊天 (0.9.35): the user looked into this one's phone (what: the parts opened); the next private chat is told. */
-            markPeeked: (name, what = '') => { const who = String(name || '').trim(); if (!who) return false; this.saveChatOptions({ peeked: { [roleStore(findRoute(this.seen.routes, who)) || who]: { at: Date.now(), what: String(what || '').slice(0, 60) } } }); this.emit('peeked', { name: who }); return true; },
+            markPeeked: (name, what = '') => {
+                const who = String(name || '').trim();
+                if (!who) return false;
+                const here = this.here();
+                if (here?.pending) return false;
+                const base = roleStore(findRoute(this.seen.routes, who)) || who;
+                const key = scopedContactKey(base, here?.key || '');
+                this.saveChatOptions({ peeked: { [key]: { at: Date.now(), what: String(what || '').slice(0, 60) } } });
+                this.emit('peeked', { name: who, spaceKey: here?.key || '' });
+                return true;
+            },
             deletePeek: name => this.appsMutate('peek', async () => { await this.apps.remove(peekId(name, this.spaceKey())); if (this.spaceKey()) await this.apps.remove(peekId(name)); this.noteGone('peek', [peekId(name, this.spaceKey()), peekId(name)]); return true; }),
             /** 分区: the card open now ({key, name}) and whether 分区 is on. */
             phoneSpace: () => ({ ...clone(this.space), on: !!this.here(), ...(this.here()?.pending ? {pending: true} : {}) }),
@@ -5441,25 +5452,53 @@ export class TTSBackend {
         });
     }
     lifeSpaceKey() {
-        return this.spaceKey?.() || this.cardKey?.() || 'default';
+        const here = this.here?.();
+        if (here?.pending) return '';
+        return here?.key || this.cardKey?.() || 'default';
     }
     recordLifeEvent(event) {
-        if (this.closed || !this.lifeMemory || !event) return null;
-        const saved = this.lifeMemory.record(event, this.lifeSpaceKey());
+        const key = this.lifeSpaceKey();
+        if (this.closed || !this.lifeMemory || !event || !key) return null;
+        const saved = this.lifeMemory.record(event, key);
         if (saved) this.emit('life-memory', { event: saved });
         return saved;
     }
     lifeMemoryContext({ audience = 'chat', members = [], maxItems = 6 } = {}) {
-        if (this.closed || !this.lifeMemory || this.settings?.chat?.withLifeMemory === false) return '';
-        const list = this.lifeMemory.forAudience(this.lifeSpaceKey(), { audience, members, maxItems });
+        const key = this.lifeSpaceKey();
+        if (this.closed || !this.lifeMemory || !key || this.settings?.chat?.withLifeMemory === false) return '';
+        const list = this.lifeMemory.forAudience(key, { audience, members, maxItems });
         return formatLifeMemoryForPrompt(list, { audience });
     }
+    /** Recent 朋友圈 posts visible to the given phone audience (0-API, live-filtered by visibility & blacklist). */
+    async momentsContextFor({ audience = 'chat', members = [], user = '我', max = 3, maxAgeHours = 168 } = {}) {
+        if (this.closed || !this.moments || this.settings?.chat?.withLifeMemory === false) return '';
+        const list = (Array.isArray(members) ? members : []).map(m => String(m || '').trim()).filter(Boolean);
+        if (!list.length) return '';
+        const here = this.here();
+        const [allPosts, blocked] = await Promise.all([
+            this.moments.list().catch(() => []),
+            this.blockedNames?.().catch(() => []) || [],
+        ]);
+        const cutoff = Date.now() - Math.max(1, maxAgeHours) * 3600 * 1000;
+        const blockedSet = new Set(blocked || []);
+        const visible = [];
+        for (const p of allPosts) {
+            if (visible.length >= max) break;
+            if (!inSpace(p, here)) continue;
+            if (Number.isFinite(p.at) && p.at < cutoff) continue;
+            if (!canAudienceSeeMoment(p, list, { blocked: blockedSet })) continue;
+            visible.push(p);
+        }
+        return formatMomentsForPhone(visible, { user, max, blocked: blockedSet });
+    }
     listLifeEvents(limit = 24) {
-        return this.lifeMemory ? this.lifeMemory.list(this.lifeSpaceKey(), { limit }) : [];
+        const key = this.lifeSpaceKey();
+        return this.lifeMemory && key ? this.lifeMemory.list(key, { limit }) : [];
     }
     clearLifeEvents() {
-        if (!this.lifeMemory) return false;
-        const ok = this.lifeMemory.clear(this.lifeSpaceKey());
+        const key = this.lifeSpaceKey();
+        if (!this.lifeMemory || !key) return false;
+        const ok = this.lifeMemory.clear(key);
         if (ok) this.emit('life-memory', { cleared: true });
         return ok;
     }

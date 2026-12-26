@@ -34,3 +34,8 @@ export {
     stripSensitiveCredentials,
     buildLocalDiagnosticReport,
 } from './diagnostic-report.js';
+
+export {
+    buildCandidateVersionKey,
+    selectEvidenceWithModel,
+} from './model-evidence-selector.js';

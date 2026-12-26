@@ -29,8 +29,18 @@ import {
 } from '../hierarchy/directory-index.js';
 import { searchHierarchyDirectory } from '../hierarchy/directory-search.js';
 import { fuseDirectoryWithHybridCandidates } from '../hierarchy/joint-fusion.js';
-import { applyTemporalSelectionToGroups, buildTemporalStateLedger, filterFactsForPerspective, filterSummariesForPerspective, isAllowedForPerspective, redactTextForPerspective } from '../temporal/index.js';
-import { perspectiveCacheKey, resolveExplicitPerspective, resolvePerspectivePeople } from '../shared/entity-match.js';
+import {
+    applyTemporalSelectionToGroups,
+    buildGranularEpistemicState,
+    buildTemporalStateLedger,
+    computeForbiddenFloorsForPerspective,
+    filterFactsForPerspective,
+    filterSummariesForPerspective,
+    HOST_LEAK_RISK_CHANNELS,
+    isAllowedForPerspective,
+    redactTextForPerspective,
+} from '../temporal/index.js';
+import { isRestrictedPerspective, perspectiveCacheKey, resolveExplicitPerspective, resolvePerspectivePeople } from '../shared/entity-match.js';
 import {
     VERBATIM_QUOTE_RE,
     analyzeMultiTurnQuery,
@@ -41,6 +51,7 @@ import {
     computeAdaptiveBudget,
     createTurnDedupeStore,
     evaluateFalsePremiseDefense,
+    selectEvidenceWithModel,
 } from '../adaptive/index.js';
 import {
     buildEventRecallProjections,
@@ -49,6 +60,13 @@ import {
 } from '../veins/summary-events.js';
 import { syncPlotVeinLinks, syncPlotVeinLinksAsync } from '../veins/plot-links.js';
 import { createSceneContinuityStore } from '../delivery/scene-continuity.js';
+import {
+    composeStructuredLongMemory,
+    detectPremiseAttributionCorrection,
+    hasDirectQuoteOrSpeech,
+    matchesVerbatimAnchorText,
+    verifyVerbatimQuoteEvidence,
+} from '../delivery/memory-expression.js';
 
 const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
 const roundMs = value => Number(Math.max(0, Number(value) || 0).toFixed(2));
@@ -1389,6 +1407,7 @@ export function createVectorMemoryService({
             hierarchyDiagnostics: state.vectorMemory?.lastHierarchyDiagnostics ? { ...state.vectorMemory.lastHierarchyDiagnostics } : null,
             temporalDiagnostics: state.vectorMemory?.lastTemporalDiagnostics ? { ...state.vectorMemory.lastTemporalDiagnostics } : null,
             adaptiveDiagnostics: state.vectorMemory?.lastAdaptiveDiagnostics ? { ...state.vectorMemory.lastAdaptiveDiagnostics } : null,
+            recallTrace: state.vectorMemory?.lastRecallTrace ? { ...state.vectorMemory.lastRecallTrace } : null,
             timings: state.vectorMemory?.lastRecallTimings ? { ...state.vectorMemory.lastRecallTimings } : null,
             skippedReason: extra.skippedReason !== undefined
                 ? String(extra.skippedReason || '')
@@ -1423,8 +1442,12 @@ export function createVectorMemoryService({
         state.vectorMemory.lastGraphFunnel = null;
         state.vectorMemory.lastHierarchyDiagnostics = null;
         state.vectorMemory.lastTemporalDiagnostics = null;
+        state.vectorMemory.lastRecallTrace = null;
         if (!options.preserveAdaptiveDiagnostics) {
             state.vectorMemory.lastAdaptiveDiagnostics = null;
+        }
+        if (!options.preserveVerificationNotices) {
+            state.vectorMemory.lastVerificationNotices = null;
         }
         state.vectorMemory.lastQuery = '';
         state.vectorMemory.estimatedChars = 0;
@@ -1456,6 +1479,7 @@ export function createVectorMemoryService({
             } : {}),
             ...(item.isFactMilestone ? { isFactMilestone: true, cardId: item.cardId || '', milestoneId: item.milestoneId || '', ...(item.milestoneBodyHash ? { milestoneBodyHash: item.milestoneBodyHash } : {}), ...(item.immutable ? { immutable: true } : {}) } : {}),
             ...(item.isDerivedStateChain ? { isDerivedStateChain: true } : {}),
+            ...(item.isOpenMatter ? { isOpenMatter: true } : {}),
             summaryType: item.summaryType || '',
             guaranteed: item.guaranteed || '',
             factsHint: !!item.factsHint,
@@ -2807,8 +2831,8 @@ export function createVectorMemoryService({
         const vector = state.vectorMemory;
         const fields = ['lastHits', 'lastQuery', 'lastQueries', 'lastRewriteIntent', 'lastInferredKeywords',
             'lastFactsKeywords', 'lastFactsFloors', 'lastEmbeddingCandidates', 'lastRerankCandidates',
-            'lastGraphFunnel', 'lastHierarchyDiagnostics', 'hierarchyStats', 'lastTemporalDiagnostics',
-            'lastRecallTimings', 'lastAdaptiveDiagnostics', 'lastRecallSkippedReason', 'lastRecallAt', 'lastRecallQuery',
+            'lastGraphFunnel', 'lastHierarchyDiagnostics', 'hierarchyStats', 'lastTemporalDiagnostics', 'lastRecallTrace',
+            'lastRecallTimings', 'lastAdaptiveDiagnostics', 'lastVerificationNotices', 'lastRecallSkippedReason', 'lastRecallAt', 'lastRecallQuery',
             'lastDisplayRecall', 'estimatedChars', 'trimmedHitCount'];
         const saved = Object.fromEntries(fields.map(key => [key, vector[key]]));
         const plan = recallPlans.get(state), cached = lastAutoRecallCache.get(state);
@@ -2958,6 +2982,19 @@ export function createVectorMemoryService({
                 };
                 recallPlans.set(state, reusedPlan);
                 applyRecallPlan(state, reusedPlan);
+                if (!options.previewOnly && cached.dedupeStage) {
+                    turnDedupeStore.stageTurn({
+                        ...cached.dedupeStage,
+                        state,
+                        hits: state.vectorMemory.lastHits,
+                    });
+                }
+                if (!options.previewOnly && cached.sceneStage) {
+                    sceneContinuityStore.stageTurn({
+                        ...cached.sceneStage,
+                        state,
+                    });
+                }
                 state.vectorMemory.lastRecallSkippedReason = state.vectorMemory.lastHits.length
                     ? ''
                     : (cached.skippedReason || '没有找到够像的内容。');
@@ -3030,23 +3067,80 @@ export function createVectorMemoryService({
         const rawFactsState = getFactsState ? getFactsState(state) : state.facts;
         const explicitPov = resolveExplicitPerspective(state, options);
         const rawScopedFacts = turnScope.buildScopedFactsState(rawFactsState);
-        const scopedFactsState = explicitPov ? filterFactsForPerspective(rawScopedFacts, explicitPov) : rawScopedFacts;
+        const liveChatForPov = getContext().chat || getFallbackChat?.() || [];
+        const povPeopleInfo = isRestrictedPerspective(explicitPov) ? resolvePerspectivePeople(rawScopedFacts, explicitPov) : null;
+        const prePovPeople = povPeopleInfo?.knownPeople || [];
+        const prePovAliases = povPeopleInfo?.povAliases || [];
+        const liveForbiddenInfo = isRestrictedPerspective(explicitPov)
+            ? computeForbiddenFloorsForPerspective(liveChatForPov, explicitPov, {
+                knownPeople: prePovPeople,
+                povAliases: prePovAliases,
+                scopedFacts: rawScopedFacts,
+                scope: turnScope,
+            })
+            : { forbiddenFloors: new Set(), redactedFloors: new Map() };
+        const liveForbiddenFloors = liveForbiddenInfo.forbiddenFloors;
+        const liveRedactedFloors = liveForbiddenInfo.redactedFloors || new Map();
+        const liveEpistemicState = isRestrictedPerspective(explicitPov)
+            ? buildGranularEpistemicState({
+                chat: liveChatForPov,
+                scope: turnScope,
+                scopedFacts: rawScopedFacts,
+                summaryOverlay: state.summaryOverlay || null,
+                knownPeople: prePovPeople,
+            })
+            : null;
+        const scopedFactsState = isRestrictedPerspective(explicitPov)
+            ? filterFactsForPerspective(rawScopedFacts, explicitPov, {
+                forbiddenFloors: liveForbiddenFloors,
+                epistemicState: liveEpistemicState,
+                chat: liveChatForPov,
+                scope: turnScope,
+            })
+            : rawScopedFacts;
         let recallRecords = getVectorRecallSourceRecords(state, fallbackReason ? collectVectorRecords(state, { ...queryScope, validityScope: turnScope }) : undefined, { ...queryScope, validityScope: turnScope });
         let prePovFilteredCount = 0;
-        // Phase 5C hard pre-ranking epistemic isolation: filter unauthorized records BEFORE BM25 / PPR / Directory / Rerank,
-        // and cross-check compressed summaries/events against their backing live floor prose so omitted secrecy clauses never leak!
-        if (explicitPov && recallRecords.length) {
-            const { knownPeople: prePovPeople, povAliases: prePovAliases } = resolvePerspectivePeople(rawScopedFacts, explicitPov);
-            const liveChatForPov = getContext().chat || getFallbackChat?.() || [];
+        // Phase 5C + Phase B hard pre-ranking epistemic isolation:
+        // Drop unauthorized floors/records (including synonym-paraphrased summaries/milestones backed by
+        // `liveForbiddenFloors` or uncorroborated `liveRedactedFloors`) BEFORE BM25 / PPR / Directory / Causal / Rerank!
+        if (isRestrictedPerspective(explicitPov) && recallRecords.length) {
             const filteredRecords = [];
             for (let i = 0; i < recallRecords.length; i++) {
                 const rec = recallRecords[i];
                 if (!rec) continue;
+                const flNo = Number(rec.messageId);
+                const srcFls = Array.isArray(rec.sourceMessageIds) && rec.sourceMessageIds.length
+                    ? rec.sourceMessageIds.map(Number).filter(Number.isInteger)
+                    : (Number.isInteger(flNo) ? [flNo] : []);
+                if (!rec.externalImport && !rec.carriedOver && liveForbiddenFloors.size > 0) {
+                    if ((Number.isInteger(flNo) && liveForbiddenFloors.has(flNo))
+                        || (srcFls.length > 0 && srcFls.every(f => liveForbiddenFloors.has(f)))) {
+                        prePovFilteredCount += 1;
+                        continue;
+                    }
+                }
+                // For saved summaries / milestones / event projections backed ONLY by partially-redacted floors,
+                // delegate through `filterSummariesForPerspective` against live chat so synonym paraphrases of
+                // stripped secret clauses are caught BEFORE ranking!
+                if ((rec.isSavedSummary || rec.kind === 'summary' || rec.isFactMilestone || rec.isEventProjection)
+                    && !rec.externalImport && !rec.carriedOver && liveRedactedFloors.size > 0
+                    && srcFls.length > 0 && srcFls.every(f => liveForbiddenFloors.has(f) || liveRedactedFloors.has(f))) {
+                    const checked = filterSummariesForPerspective([rec], explicitPov, {
+                        knownPeople: prePovPeople,
+                        povAliases: prePovAliases,
+                        chat: liveChatForPov,
+                        forbiddenFloors: liveForbiddenFloors,
+                        scopedFacts: rawScopedFacts,
+                    });
+                    if (!checked.length) {
+                        prePovFilteredCount += 1;
+                        continue;
+                    }
+                }
                 const recText = String(rec.text || rec.summary || '');
                 let extraKnown = Array.isArray(rec.knownBy) ? rec.knownBy : [];
                 let extraHidden = Array.isArray(rec.hiddenFrom) ? rec.hiddenFrom : [];
                 let extraSecret = Boolean(rec.privacyRestricted);
-                const flNo = Number(rec.messageId);
                 if ((rec.isSavedSummary || rec.kind === 'summary' || rec.isEventProjection)
                     && !rec.externalImport && !rec.carriedOver
                     && Number.isInteger(flNo) && flNo >= 0 && flNo < liveChatForPov.length && liveChatForPov[flNo]?.mes) {
@@ -3068,21 +3162,33 @@ export function createVectorMemoryService({
                             : null,
                     },
                     explicitPov,
-                    { knownPeople: prePovPeople, povAliases: prePovAliases },
+                    { knownPeople: prePovPeople, povAliases: prePovAliases, scopedFacts: rawScopedFacts },
                 );
                 if (!perm.allowed) {
                     prePovFilteredCount += 1;
                     continue;
                 }
+                let nextRec = rec;
                 if (perm.redacted && perm.redactedText) {
-                    filteredRecords.push({
-                        ...rec,
+                    nextRec = {
+                        ...nextRec,
                         text: perm.redactedText,
-                        ...(rec.summary ? { summary: perm.redactedText } : {}),
-                    });
-                } else {
-                    filteredRecords.push(rec);
+                        ...(nextRec.summary ? { summary: perm.redactedText } : {}),
+                    };
                 }
+                if (nextRec.title) {
+                    const tPerm = isAllowedForPerspective({ text: String(nextRec.title) }, explicitPov, {
+                        knownPeople: prePovPeople,
+                        povAliases: prePovAliases,
+                        scopedFacts: rawScopedFacts,
+                    });
+                    if (!tPerm.allowed) {
+                        nextRec = { ...nextRec, title: Number.isInteger(flNo) ? `此前记录 #${flNo}` : '此前记录' };
+                    } else if (tPerm.redacted && tPerm.redactedText) {
+                        nextRec = { ...nextRec, title: tPerm.redactedText };
+                    }
+                }
+                filteredRecords.push(nextRec);
             }
             recallRecords = filteredRecords;
         }
@@ -3208,6 +3314,7 @@ export function createVectorMemoryService({
                 turnScope,
                 lexicalIndex: preLex,
                 isExplicit: Boolean(String(explicitQuery || '').trim()),
+                previewOnly: Boolean(options.previewOnly),
                 enabled: sceneContinuityEnabled,
             });
             adaptiveQueryProfile = analyzeMultiTurnQuery({
@@ -3936,6 +4043,9 @@ export function createVectorMemoryService({
                     queryText: evidenceQuery,
                     recentContext: effectiveRecentContext,
                     perspective: explicitPov,
+                    chat: liveChatForPov,
+                    forbiddenFloors: liveForbiddenFloors,
+                    epistemicState: liveEpistemicState,
                     config: { ...defaultVectorMemory, ...state.vectorMemory },
                 });
                 groups = temporalRes.groups;
@@ -3947,10 +4057,10 @@ export function createVectorMemoryService({
                     }
                     : null;
                 const activePov = temporalRes.perspective || null;
-                const forbiddenFloors = temporalRes.forbiddenFloors || new Set();
+                const forbiddenFloors = new Set([...liveForbiddenFloors, ...(temporalRes.forbiddenFloors || [])]);
                 const suppressedFloors = temporalRes.suppressedFloors || new Set();
-                const guardKnownPeople = temporalRes.knownPeople || [];
-                const guardPovAliases = temporalRes.povAliases || [];
+                const guardKnownPeople = [...new Set([...(temporalRes.knownPeople || []), ...(prePovPeople || [])])];
+                const guardPovAliases = temporalRes.povAliases?.length ? temporalRes.povAliases : (prePovAliases || []);
                 // Enforce HARD perspective & suppressed-rumor guard on causalPool so causal expansion
                 // can NEVER resurrect a forbidden secret floor or a suppressed refuted rumor!
                 if (causalPool.size && (activePov || forbiddenFloors.size || suppressedFloors.size)) {
@@ -3963,7 +4073,7 @@ export function createVectorMemoryService({
                             const perm = isAllowedForPerspective(
                                 { text: cand.bodyText || cand.summaryText || cand.matchedText || '', speaker: cand.speaker || '' },
                                 activePov,
-                                { knownPeople: guardKnownPeople, povAliases: guardPovAliases },
+                                { knownPeople: guardKnownPeople, povAliases: guardPovAliases, scopedFacts: rawScopedFacts },
                             );
                             if (!perm.allowed) {
                                 causalPool.delete(flNo);
@@ -3981,13 +4091,14 @@ export function createVectorMemoryService({
                         suppressedFloors,
                         knownPeople: guardKnownPeople,
                         povAliases: guardPovAliases,
+                        scopedFacts: rawScopedFacts,
                         isFloorAllowed: (flId, meta) => {
                             if (forbiddenFloors.has(flId) || suppressedFloors.has(flId)) return false;
                             if (!activePov) return true;
                             const perm = isAllowedForPerspective(
                                 { text: meta?.text || '', speaker: meta?.speaker || '' },
                                 activePov,
-                                { knownPeople: guardKnownPeople, povAliases: guardPovAliases },
+                                { knownPeople: guardKnownPeople, povAliases: guardPovAliases, scopedFacts: rawScopedFacts },
                             );
                             if (!perm.allowed) {
                                 forbiddenFloors.add(flId);
@@ -3997,10 +4108,12 @@ export function createVectorMemoryService({
                         },
                         transformFloorText: activePov
                             ? (flId, rawText, meta) => {
+                                if (forbiddenFloors.has(flId)) return '';
                                 const red = redactTextForPerspective(rawText, activePov, {
                                     knownPeople: guardKnownPeople,
                                     speaker: meta?.speaker || '',
                                     povAliases: guardPovAliases,
+                                    scopedFacts: rawScopedFacts,
                                 });
                                 if (!red.allowed) {
                                     forbiddenFloors.add(flId);
@@ -4016,45 +4129,62 @@ export function createVectorMemoryService({
             }
         } else {
             state.vectorMemory.lastTemporalDiagnostics = null;
-            if (explicitPov) {
-                const { knownPeople: guardKnownPeople, povAliases: guardPovAliases } = resolvePerspectivePeople(factsState, explicitPov);
-                const forbiddenFloors = new Set();
+            state.vectorMemory.lastRecallTrace = null;
+            if (isRestrictedPerspective(explicitPov)) {
+                const guardKnownPeople = prePovPeople;
+                const guardPovAliases = prePovAliases;
+                const forbiddenFloors = new Set(liveForbiddenFloors);
                 const filteredGroups = [];
                 for (let i = 0; i < groups.length; i++) {
                     const g = groups[i];
+                    const fl = Number(g.messageId);
+                    const srcFls = Array.isArray(g.sourceMessageIds) && g.sourceMessageIds.length
+                        ? g.sourceMessageIds.map(Number).filter(Number.isInteger)
+                        : (Number.isInteger(fl) ? [fl] : []);
+                    if ((Number.isInteger(fl) && forbiddenFloors.has(fl))
+                        || (srcFls.length > 0 && srcFls.every(f => forbiddenFloors.has(f)))) {
+                        continue;
+                    }
                     const perm = isAllowedForPerspective(
                         { text: g.bodyText || g.summaryText || g.matchedText || g.text || '', speaker: g.speaker || '' },
                         explicitPov,
-                        { knownPeople: guardKnownPeople, povAliases: guardPovAliases },
+                        { knownPeople: guardKnownPeople, povAliases: guardPovAliases, scopedFacts: rawScopedFacts },
                     );
                     if (!perm.allowed) {
-                        const fl = Number(g.messageId);
                         if (Number.isInteger(fl) && !g.isSavedSummary && !g.isFactMilestone) forbiddenFloors.add(fl);
                         continue;
                     }
+                    let nextGroup = g;
                     if (perm.redacted && perm.redactedText) {
-                        const nextGroup = { ...g };
+                        nextGroup = { ...g };
                         if (nextGroup.bodyText) {
-                            const r = redactTextForPerspective(nextGroup.bodyText, explicitPov, { knownPeople: guardKnownPeople, povAliases: guardPovAliases, speaker: nextGroup.speaker || '' });
+                            const r = redactTextForPerspective(nextGroup.bodyText, explicitPov, { knownPeople: guardKnownPeople, povAliases: guardPovAliases, speaker: nextGroup.speaker || '', scopedFacts: rawScopedFacts });
                             nextGroup.bodyText = r.allowed ? r.text : '';
                         }
                         if (nextGroup.summaryText) {
-                            const r = redactTextForPerspective(nextGroup.summaryText, explicitPov, { knownPeople: guardKnownPeople, povAliases: guardPovAliases, speaker: nextGroup.speaker || '' });
+                            const r = redactTextForPerspective(nextGroup.summaryText, explicitPov, { knownPeople: guardKnownPeople, povAliases: guardPovAliases, speaker: nextGroup.speaker || '', scopedFacts: rawScopedFacts });
                             nextGroup.summaryText = r.allowed ? r.text : '';
                         }
                         if (nextGroup.text) {
-                            const r = redactTextForPerspective(nextGroup.text, explicitPov, { knownPeople: guardKnownPeople, povAliases: guardPovAliases, speaker: nextGroup.speaker || '' });
+                            const r = redactTextForPerspective(nextGroup.text, explicitPov, { knownPeople: guardKnownPeople, povAliases: guardPovAliases, speaker: nextGroup.speaker || '', scopedFacts: rawScopedFacts });
                             nextGroup.text = r.allowed ? r.text : '';
                         }
                         if (!nextGroup.bodyText && !nextGroup.summaryText && !nextGroup.text) {
-                            const fl = Number(g.messageId);
                             if (Number.isInteger(fl) && !g.isSavedSummary && !g.isFactMilestone) forbiddenFloors.add(fl);
                             continue;
                         }
-                        filteredGroups.push(nextGroup);
-                    } else {
-                        filteredGroups.push(g);
                     }
+                    for (const tk of ['title', 'bodyTitle', 'summaryTitle']) {
+                        const tv = String(nextGroup[tk] || '').trim();
+                        if (!tv) continue;
+                        const tp = isAllowedForPerspective({ text: tv }, explicitPov, { knownPeople: guardKnownPeople, povAliases: guardPovAliases, scopedFacts: rawScopedFacts });
+                        if (!tp.allowed) {
+                            nextGroup = { ...nextGroup, [tk]: Number.isInteger(fl) ? `此前记录 #${fl}` : '此前记录' };
+                        } else if (tp.redacted && tp.redactedText) {
+                            nextGroup = { ...nextGroup, [tk]: tp.redactedText };
+                        }
+                    }
+                    filteredGroups.push(nextGroup);
                 }
                 groups = filteredGroups;
                 if (causalPool.size) {
@@ -4063,7 +4193,7 @@ export function createVectorMemoryService({
                         const perm = isAllowedForPerspective(
                             { text: cand.bodyText || cand.summaryText || cand.matchedText || '', speaker: cand.speaker || '' },
                             explicitPov,
-                            { knownPeople: guardKnownPeople, povAliases: guardPovAliases },
+                            { knownPeople: guardKnownPeople, povAliases: guardPovAliases, scopedFacts: rawScopedFacts },
                         );
                         if (!perm.allowed) {
                             causalPool.delete(flNo);
@@ -4079,12 +4209,13 @@ export function createVectorMemoryService({
                     suppressedFloors: new Set(),
                     knownPeople: guardKnownPeople,
                     povAliases: guardPovAliases,
+                    scopedFacts: rawScopedFacts,
                     isFloorAllowed: (flId, meta) => {
                         if (forbiddenFloors.has(flId)) return false;
                         const perm = isAllowedForPerspective(
                             { text: meta?.text || '', speaker: meta?.speaker || '' },
                             explicitPov,
-                            { knownPeople: guardKnownPeople, povAliases: guardPovAliases },
+                            { knownPeople: guardKnownPeople, povAliases: guardPovAliases, scopedFacts: rawScopedFacts },
                         );
                         if (!perm.allowed) {
                             forbiddenFloors.add(flId);
@@ -4093,10 +4224,12 @@ export function createVectorMemoryService({
                         return true;
                     },
                     transformFloorText: (flId, rawText, meta) => {
+                        if (forbiddenFloors.has(flId)) return '';
                         const red = redactTextForPerspective(rawText, explicitPov, {
                             knownPeople: guardKnownPeople,
                             speaker: meta?.speaker || '',
                             povAliases: guardPovAliases,
+                            scopedFacts: rawScopedFacts,
                         });
                         if (!red.allowed) {
                             forbiddenFloors.add(flId);
@@ -4474,6 +4607,7 @@ export function createVectorMemoryService({
                 queryProfile: adaptiveQueryProfile,
                 groups,
                 falsePremise: fpRes,
+                temporalDiag: temporalDiagBase,
                 threshold: limits.threshold,
                 ablation: adaptiveAblation,
             });
@@ -4536,12 +4670,75 @@ export function createVectorMemoryService({
                     recallTier: 'dropped',
                     decisionReason: `${postNeed.reason}（正文未带入）`,
                 }, { previewLimit: 240, textLimit: 480 }));
-                clearVectorRecall(postNeed.reason, state, { preserveAdaptiveDiagnostics: true });
+                // Phase C (P1-1 / C-02): If a verbatim query had its anchor/quote edited or swiped away
+                // so live BM25/false-premise blocked recall, STILL run verbatim verification (including
+                // checking direct summaries whose live floors lack any direct quote!) so `无可靠原句`
+                // is delivered AND stale summaries cannot resurrect deleted wording!
+                let earlyVerbatimNotices = null;
+                if (adaptiveQueryProfile?.wantsVerbatimQuote) {
+                    const earlyCheck = verifyVerbatimQuoteEvidence({
+                        queryText: evidenceQuery,
+                        hits: [],
+                        quotedSnippets: adaptiveQueryProfile.quotedSnippets || [],
+                    });
+                    const earlyStaleFloors = new Set(earlyCheck.staleSummaryFloors || []);
+                    const vAnc = earlyCheck.anchor || '';
+                    const qProbeTerms = [
+                        ...(adaptiveQueryProfile.primaryClues || []),
+                        ...(adaptiveQueryProfile.predicateTerms || []),
+                    ].filter(t => String(t || '').length >= 2);
+                    const liveChatForCheck = getContext().chat || getFallbackChat?.() || [];
+                    let foundUnquotedDirectSummary = false;
+                    for (const list of [state.storySummaries, state.stageSummaries, state.epicSummaries]) {
+                        for (const item of Array.isArray(list) ? list : []) {
+                            if (!item) continue;
+                            const content = String(item.content || item.text || '');
+                            const anchorHit = Boolean(vAnc && matchesVerbatimAnchorText(content, vAnc));
+                            const queryHit = !anchorHit && qProbeTerms.some(t => content.includes(t));
+                            if (!anchorHit && !queryHit) continue;
+                            const itemFloors = summarySourceFloors(item);
+                            const st = Number(item.sourceStart), en = Number(item.sourceEnd);
+                            if (!itemFloors.length && Number.isInteger(st) && Number.isInteger(en) && st >= 0 && en >= st) {
+                                for (let fl = st; fl <= en && fl <= st + 24; fl += 1) itemFloors.push(fl);
+                            }
+                            if (anchorHit) {
+                                for (const fl of itemFloors) earlyStaleFloors.add(fl);
+                            } else if (queryHit && itemFloors.length) {
+                                const anyLiveQuote = itemFloors.some(fl => hasDirectQuoteOrSpeech(liveChatForCheck[fl]?.mes || ''));
+                                if (!anyLiveQuote) {
+                                    foundUnquotedDirectSummary = true;
+                                    for (const fl of itemFloors) earlyStaleFloors.add(fl);
+                                }
+                            }
+                        }
+                    }
+                    const finalEarlyNotice = (earlyCheck.checked && !earlyCheck.verified && earlyCheck.notice)
+                        ? earlyCheck.notice
+                        : (foundUnquotedDirectSummary
+                            ? '【原话核验】现存历史原文中未包含可核实的直接对话或原句引述，当前无可靠原句，请如实说明无可靠原句，切勿借用旧摘要冒充原话。'
+                            : '');
+                    if (finalEarlyNotice) {
+                        earlyVerbatimNotices = {
+                            verbatimNotice: finalEarlyNotice,
+                            premiseCorrectionNotice: '',
+                            verbatimAnchor: vAnc,
+                            staleSummaryFloors: [...earlyStaleFloors],
+                        };
+                    }
+                }
+                clearVectorRecall(earlyVerbatimNotices ? '' : postNeed.reason, state, {
+                    preserveAdaptiveDiagnostics: true,
+                    preserveVerificationNotices: Boolean(earlyVerbatimNotices),
+                });
+                if (earlyVerbatimNotices) {
+                    state.vectorMemory.lastVerificationNotices = earlyVerbatimNotices;
+                    state.vectorMemory.estimatedChars = earlyVerbatimNotices.verbatimNotice.length;
+                }
                 state.vectorMemory.lastEmbeddingCandidates = preservedEmbeddingCandidates;
                 state.vectorMemory.lastRerankCandidates = preservedRerankCandidates;
                 state.vectorMemory.lastRecallAt = new Date().toISOString();
                 state.vectorMemory.lastRecallQuery = String(explicitQuery || '').trim();
-                state.vectorMemory.lastDisplayRecall = buildDisplayRecallSnapshot(state, [], { skippedReason: postNeed.reason });
+                state.vectorMemory.lastDisplayRecall = buildDisplayRecallSnapshot(state, [], { skippedReason: earlyVerbatimNotices ? '' : postNeed.reason });
                 return [];
             }
 
@@ -4563,9 +4760,74 @@ export function createVectorMemoryService({
                 visibilityChecked: Boolean(!adaptiveAblation.legacyTurnDedupe),
                 recentVisibleText: recentBeforeLines.slice(-4).join('\n'),
                 contextWindowMessages: state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages,
+                previewOnly: Boolean(options.previewOnly),
                 ablation: adaptiveAblation,
             });
             groups = dedupeRes.groups;
+
+            // Phase C (C-05): When every surviving non-downgraded candidate is ALREADY visibly covered
+            // in THIS turn's recent `coreChat` on a non-question / non-verbatim turn, skip redundant injection!
+            if (dedupeRes.diagnostics?.allCoveredByRecentProse === true
+                && !adaptiveQueryProfile.hasQuestionMark
+                && !adaptiveQueryProfile.wantsVerbatimQuote
+                && !adaptiveQueryProfile.explicitFollowUp) {
+                const coveredReason = '近期可见正文已完整覆盖相关前情，本轮无需重复注入旧事。';
+                if (sceneContinuityEnabled && sceneContinuityRes && !options.previewOnly) {
+                    sceneContinuityStore.stageTurn({
+                        state,
+                        scopeKey: dedupeScopeKey,
+                        chatLen: liveChatLen,
+                        historyAnchor: startHistoryAnchor,
+                        isExplicit: adaptiveQueryProfile.isExplicit,
+                        threads: sceneContinuityRes.nextThreads || [],
+                    });
+                }
+                stageTimings.planAndSceneMs = roundMs(nowMs() - tPlan0);
+                stageTimings.totalMs = roundMs(nowMs() - tRecallStart);
+                state.vectorMemory.lastRecallTimings = stageTimings;
+                const hardCaps = recallLimits({ ...defaultVectorMemory, ...state.vectorMemory });
+                state.vectorMemory.lastAdaptiveDiagnostics = {
+                    enabled: true,
+                    intent: adaptiveQueryProfile.temporalIntent?.primaryIntent || 'normal_rp',
+                    needLevel: adaptivePreNeed?.level || 'none',
+                    needLabel: adaptivePreNeed?.label || '无需额外历史召回',
+                    needScore: adaptivePreNeed?.needScore || 0,
+                    shouldRecall: false,
+                    skipReason: coveredReason,
+                    needReasons: [...(adaptivePreNeed?.reasons || []), coveredReason],
+                    primaryClues: adaptiveQueryProfile.primaryClues,
+                    weakClues: adaptiveQueryProfile.weakClues,
+                    topicInheritance: adaptiveQueryProfile.topicInheritance,
+                    sceneContinuity: sceneContinuityRes ? {
+                        enabled: sceneContinuityRes.enabled,
+                        active: sceneContinuityRes.active,
+                        discourseType: sceneContinuityRes.discourseType,
+                        threadCount: (sceneContinuityRes.nextThreads || []).length,
+                        suppressHeavyDump: Boolean(sceneContinuityRes.suppressHeavyDump),
+                        releasedReason: sceneContinuityRes.releasedReason || '',
+                    } : null,
+                    falsePremise: { detected: fpRes.detected, reason: fpRes.reason, unseenTerms: fpRes.unseenTerms, downgradedCount: fpRes.downgradedCount },
+                    turnDedupe: dedupeRes.diagnostics,
+                    budget: {
+                        hardLimits: { maxFull: hardCaps.maxFull, maxSummary: hardCaps.maxSummary, capChars: Number.isFinite(hardCaps.cap) ? hardCaps.cap : 26000 },
+                        targetLimits: { maxFull: 0, maxSummary: 0, capChars: 0 },
+                        granularityMode: 'zero',
+                        budgetRatio: 0,
+                        reason: coveredReason,
+                    },
+                    channelContributions: { bm25: 0, vector: 0, ppr: 0, hierarchy: 0, temporal: 0, stateChain: 0, sceneReadback: 0 },
+                    selectedCount: 0,
+                    actualInjectedCount: 0,
+                    actualInjectedChars: 0,
+                    droppedCandidates: groups.slice(0, 6).map(g => ({ floor: g.messageId ?? null, title: g.title || '', reason: coveredReason })),
+                    timings: { ...stageTimings },
+                };
+                clearVectorRecall(coveredReason, state, { preserveAdaptiveDiagnostics: true });
+                state.vectorMemory.lastRecallAt = new Date().toISOString();
+                state.vectorMemory.lastRecallQuery = String(explicitQuery || '').trim();
+                state.vectorMemory.lastDisplayRecall = buildDisplayRecallSnapshot(state, [], { skippedReason: coveredReason });
+                return [];
+            }
 
             adaptiveBudget = computeAdaptiveBudget({
                 needAssessment: adaptivePreNeed,
@@ -4580,9 +4842,19 @@ export function createVectorMemoryService({
                 let effectiveLedger = temporalLedger;
                 if (!effectiveLedger && groups.length) {
                     try {
+                        const ledgerCandidates = groups.slice(0, 24).map(g => {
+                            if (!g || g.swipeKey) return g;
+                            const fl = Number(g.messageId);
+                            if (!Number.isInteger(fl) || fl < 0) return g;
+                            const info = turnScope?.sourceMessagesByFloor instanceof Map
+                                ? turnScope.sourceMessagesByFloor.get(fl)
+                                : (typeof turnScope?.getFloorInfo === 'function' ? turnScope.getFloorInfo(fl) : null);
+                            const liveVariant = String(info?.variantKey || '');
+                            return liveVariant ? { ...g, swipeKey: liveVariant } : g;
+                        });
                         effectiveLedger = buildTemporalStateLedger({
                             scopedFacts: factsState,
-                            candidateRecords: groups.slice(0, 24),
+                            candidateRecords: ledgerCandidates,
                             perspective: explicitPov,
                             queryText: evidenceQuery,
                         });
@@ -4611,6 +4883,25 @@ export function createVectorMemoryService({
             });
             groups = compRes.groups.map((g, idx) => ({ ...g, adaptiveOrder: idx }));
 
+            // Phase C: Optional default-OFF model-assisted evidence selector.
+            // Receives ONLY already permission-filtered small candidate pool; validates IDs + versions;
+            // falls back cleanly on timeout/error and protects high-confidence locally-verified hits.
+            let modelSelectorDiag = null;
+            if (state.vectorMemory?.modelEvidenceSelectorEnabled === true && typeof options.modelSelector === 'function' && groups.length > 1) {
+                const msRes = await selectEvidenceWithModel({
+                    enabled: true,
+                    query: evidenceQuery,
+                    queryProfile: adaptiveQueryProfile,
+                    candidates: groups,
+                    selectFn: options.modelSelector,
+                    timeoutMs: Number(state.vectorMemory?.modelEvidenceSelectorTimeoutMs) || 4000,
+                    signal: controller.signal,
+                });
+                if (!isCurrent()) return [];
+                groups = msRes.candidates;
+                modelSelectorDiag = msRes.diagnostics;
+            }
+
             adaptiveDiagBase = {
                 enabled: true,
                 intent: adaptiveQueryProfile.temporalIntent?.primaryIntent || 'normal_rp',
@@ -4627,6 +4918,7 @@ export function createVectorMemoryService({
                 ambiguityStatus: postNeed.ambiguityStatus || 'clear',
                 wantsVerbatimQuote: Boolean(adaptiveQueryProfile.wantsVerbatimQuote),
                 recallStrategy: state.vectorMemory?.recallStrategy === 'summary_first' ? 'summary_first' : 'balanced',
+                ...(modelSelectorDiag ? { modelSelector: modelSelectorDiag } : {}),
                 sceneContinuity: sceneContinuityRes ? {
                     enabled: sceneContinuityRes.enabled,
                     active: sceneContinuityRes.active,
@@ -4684,29 +4976,60 @@ export function createVectorMemoryService({
             sceneRecentContext: effectiveRecentContext,
             sceneHasTopic: evidence.hasTopic,
             wantsOriginTiming,
+            quotedSnippets: Array.isArray(adaptiveQueryProfile?.quotedSnippets) ? [...adaptiveQueryProfile.quotedSnippets] : [],
+            knownPeopleForVerify: [...new Set([
+                ...(Array.isArray(rawScopedFacts?.cards) ? rawScopedFacts.cards.filter(c => c?.kind === 'person' && c?.name).map(c => c.name) : []),
+                ...(Array.isArray(prePovPeople) ? prePovPeople : []),
+            ])],
+            nonPersonNamesForVerify: Array.isArray(rawScopedFacts?.cards)
+                ? rawScopedFacts.cards.filter(c => c && c.kind !== 'person' && c.name).map(c => c.name)
+                : [],
+            includePlaintextTrace: options?.includePlaintextTrace === true,
+            traceMeta: {
+                requestId: `recall-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+                observationLayer: options?.observationLayer || 'plugin_injection_payload',
+                userFloorPolicy: {
+                    includeUser: state.vectorMemory?.includeUser === true,
+                    skippedUserFloorsCount: state.vectorMemory?.includeUser === true
+                        ? 0
+                        : (getContext().chat || getFallbackChat?.() || []).filter((m, idx) => m?.is_user && idx !== excludeMessageId && !turnScope.isFloorRecentVisible(idx)).length,
+                    note: state.vectorMemory?.includeUser === true
+                        ? '已开启用户楼索引，历史用户消息纳入检索与状态追踪'
+                        : '默认未开启用户楼索引（includeUser=false），历史用户楼不参与检索，如需采纳用户楼状态声明请显式开启',
+                },
+                sourcePresence: {
+                    totalIndexed: recallRecords.length,
+                    factCardsCount: Array.isArray(factsState?.cards) ? factsState.cards.length : 0,
+                    summariesCount: recallRecords.filter(r => r.kind === 'summary' && !r.isFactMilestone).length,
+                },
+                filteredBy: [
+                    ...(temporalGuard?.forbiddenFloors ? [...temporalGuard.forbiddenFloors].map(fl => ({ floor: fl, stage: 'perspective', reason: '受限视角过滤' })) : []),
+                    ...(temporalGuard?.suppressedFloors ? [...temporalGuard.suppressedFloors].map(fl => ({ floor: fl, stage: 'suppressed_rumor', reason: '已反驳传闻抑权' })) : []),
+                ],
+            },
             lastHits: null,
         };
         recallPlans.set(state, plan);
         applyRecallPlan(state, plan);
-        if (adaptiveEnabled && adaptiveQueryProfile && !options.previewOnly) {
-            turnDedupeStore.stageTurn({
-                state,
-                scopeKey: dedupeScopeKey,
-                chatLen: liveChatLen,
-                historyAnchor: startHistoryAnchor,
-                queryProfile: adaptiveQueryProfile,
-                hits: state.vectorMemory.lastHits,
-                bodies,
-            });
-            if (sceneContinuityEnabled && sceneContinuityRes) {
-                sceneContinuityStore.stageTurn({
-                    state,
-                    scopeKey: dedupeScopeKey,
-                    chatLen: liveChatLen,
-                    historyAnchor: startHistoryAnchor,
-                    isExplicit: adaptiveQueryProfile.isExplicit,
-                    threads: sceneContinuityRes.nextThreads || [],
-                });
+        const dedupeStagePayload = (adaptiveEnabled && adaptiveQueryProfile) ? {
+            scopeKey: dedupeScopeKey,
+            chatLen: liveChatLen,
+            historyAnchor: startHistoryAnchor,
+            queryProfile: adaptiveQueryProfile,
+            hits: state.vectorMemory.lastHits,
+            bodies,
+        } : null;
+        const sceneStagePayload = (adaptiveEnabled && adaptiveQueryProfile && sceneContinuityEnabled && sceneContinuityRes) ? {
+            scopeKey: dedupeScopeKey,
+            chatLen: liveChatLen,
+            historyAnchor: startHistoryAnchor,
+            isExplicit: adaptiveQueryProfile.isExplicit,
+            threads: sceneContinuityRes.nextThreads || [],
+        } : null;
+        if (dedupeStagePayload && !options.previewOnly) {
+            turnDedupeStore.stageTurn({ ...dedupeStagePayload, state });
+            if (sceneStagePayload) {
+                sceneContinuityStore.stageTurn({ ...sceneStagePayload, state });
             }
         }
         stageTimings.planAndSceneMs = roundMs(nowMs() - tPlan0);
@@ -4716,7 +5039,7 @@ export function createVectorMemoryService({
             state.vectorMemory.lastAdaptiveDiagnostics.timings = { ...stageTimings };
         }
         state.vectorMemory.lastRecallSkippedReason = fallbackReason
-            || (state.vectorMemory.lastHits.length ? rewriteTimeoutNote : (rewriteTimeoutNote ? `${rewriteTimeoutNote}没有找到够像的内容。` : '没有找到够像的内容。'));
+            || (state.vectorMemory.lastHits.length || state.vectorMemory.lastVerificationNotices?.verbatimNotice ? rewriteTimeoutNote : (rewriteTimeoutNote ? `${rewriteTimeoutNote}没有找到够像的内容。` : '没有找到够像的内容。'));
         state.vectorMemory.lastRecallAt = new Date().toISOString();
         state.vectorMemory.lastRecallQuery = String(explicitQuery || '').trim();
             const diagnostics = {
@@ -4731,7 +5054,7 @@ export function createVectorMemoryService({
                 selected: state.vectorMemory.lastHits.length,
             };
             state.vectorMemory.lastDisplayRecall = buildDisplayRecallSnapshot(state, state.vectorMemory.lastHits, { diagnostics });
-            if (!explicitQuery && !fallbackReason && !rerankNote && !requestState.vectorMemory._rewriteFallback) {
+            if (!options.previewOnly && !explicitQuery && !fallbackReason && !rerankNote && !requestState.vectorMemory._rewriteFallback) {
             const cacheKey = buildAutoRecallInputKey(state, { ...queryScope, validityScope: turnScope, prefixSignature: signature });
             lastAutoRecallCache.set(state, {
                 inputKey: cacheKey.inputKey,
@@ -4739,6 +5062,8 @@ export function createVectorMemoryService({
                 chatIdentity: startChatIdentity,
                 cleaningKey: startCleaningKey,
                 plan: { ...plan, lastHits: state.vectorMemory.lastHits, allowedExcludeMessageId: null, validityScope: null },
+                dedupeStage: dedupeStagePayload,
+                sceneStage: sceneStagePayload,
                 skippedByGateOrWindow: false,
                 skippedReason: state.vectorMemory.lastRecallSkippedReason || '',
                 meta: {
@@ -4822,10 +5147,14 @@ export function createVectorMemoryService({
             excludeMessageId: planScope.excludeMessageId,
             validityScope: planScope,
         }).filter(source => source.type === blockTypes.STAGE);
+        const liveChatForPlan = getContext().chat || getFallbackChat?.() || [];
         const stageEvents = plan.temporalGuard?.perspective
             ? filterSummariesForPerspective(rawStageEvents, plan.temporalGuard.perspective, {
                 knownPeople: plan.temporalGuard.knownPeople,
                 povAliases: plan.temporalGuard.povAliases,
+                chat: liveChatForPlan,
+                forbiddenFloors: plan.temporalGuard.forbiddenFloors,
+                scopedFacts: plan.temporalGuard.scopedFacts || null,
             })
             : rawStageEvents;
         const queryTextForPlan = plan.sceneQueryText || state.vectorMemory.lastRecallQuery || state.vectorMemory.lastQuery || '';
@@ -4880,6 +5209,131 @@ export function createVectorMemoryService({
             sceneReadback: sceneReadbackConfig,
             preserveAdaptiveOrder: Boolean(plan.adaptiveEnabled && !plan.adaptiveAblation?.disableSlotCompetition),
         });
+
+        // Phase C (C-02 & C-03): Verbatim quote verification + false-attribution premise correction.
+        // - Verifies verbatim quotes strictly against live unmodified prose; never lets stale summaries
+        //   resurrect deleted/edited wording or masquerade as direct quotes.
+        // - Detects false person-object attribution (e.g. "许晴的银哨" when evidence shows "沈桥买银哨").
+        let verifiedHits = result.hits;
+        let finalRenderedText = result.text;
+        let verbatimNotice = '';
+        let premiseCorrectionNotice = '';
+        let verbatimAnchor = '';
+        let staleSummaryFloors = [];
+        if (effectivePlanConfig.wantsVerbatimQuote) {
+            const vCheck = verifyVerbatimQuoteEvidence({
+                queryText: queryTextForPlan,
+                hits: verifiedHits,
+                quotedSnippets: plan.quotedSnippets || [],
+            });
+            if (vCheck.checked && !vCheck.verified) {
+                verbatimNotice = vCheck.notice || '';
+                verbatimAnchor = vCheck.anchor || '';
+                const staleFlSet = new Set(Array.isArray(vCheck.staleSummaryFloors) ? vCheck.staleSummaryFloors : []);
+                // Also capture floors from saved summaries & fact milestones matching the anchor (including synonym abbreviations)
+                if (verbatimAnchor) {
+                    for (const list of [state.storySummaries, state.stageSummaries, state.epicSummaries]) {
+                        for (const item of Array.isArray(list) ? list : []) {
+                            if (!item || !matchesVerbatimAnchorText(item.content || item.text || '', verbatimAnchor)) continue;
+                            for (const fl of (Array.isArray(item.sourceMessageIds) ? item.sourceMessageIds : [])) {
+                                if (Number.isInteger(Number(fl))) staleFlSet.add(Number(fl));
+                            }
+                            if (Number.isInteger(Number(item.sourceStart)) && Number.isInteger(Number(item.sourceEnd))) {
+                                for (let fl = Number(item.sourceStart); fl <= Number(item.sourceEnd) && fl <= Number(item.sourceStart) + 24; fl += 1) {
+                                    staleFlSet.add(fl);
+                                }
+                            }
+                        }
+                    }
+                    for (const card of Array.isArray(state.facts?.cards) ? state.facts.cards : []) {
+                        for (const ms of allCardMilestones(card)) {
+                            const msBody = `${effectiveMilestoneText(ms) || ''} ${effectiveMilestoneExcerpt(ms) || ''}`;
+                            if (!matchesVerbatimAnchorText(msBody, verbatimAnchor)) continue;
+                            if (Number.isInteger(Number(ms.floor))) staleFlSet.add(Number(ms.floor));
+                            if (Number.isInteger(Number(ms.sourceFloor))) staleFlSet.add(Number(ms.sourceFloor));
+                        }
+                    }
+                }
+                staleSummaryFloors = [...staleFlSet];
+                verifiedHits = verifiedHits.filter(h => {
+                    if (!h) return false;
+                    const isVerbatim = !h.isDerivedStateChain && !h.isSavedSummary && !h.isFactMilestone && !h.isEventProjection
+                        && (h.recallTier === 'full' || h.isSceneReadback === true);
+                    if (isVerbatim) return true;
+                    const hFloors = [
+                        ...(Number.isInteger(Number(h.messageId)) ? [Number(h.messageId)] : []),
+                        ...(Array.isArray(h.sourceFloors) ? h.sourceFloors.map(Number).filter(Number.isInteger) : []),
+                        ...(Array.isArray(h.sourceMessageIds) ? h.sourceMessageIds.map(Number).filter(Number.isInteger) : []),
+                    ];
+                    if (hFloors.some(fl => staleFlSet.has(fl))) return false;
+                    if (verbatimAnchor && matchesVerbatimAnchorText(h.text || '', verbatimAnchor)) return false;
+                    return true;
+                });
+            } else if (!verifiedHits.length && /(?:原话|原句|一字不差|逐字|整句话|全句|那句原话|\b(?:exact\s+words|full\s+quote)\b)/i.test(queryTextForPlan)) {
+                const staleFlSet = new Set();
+                const qTerms = String(queryTextForPlan || '').replace(/[\s\p{P}\p{S}]+/gu, ' ').split(/\s+/).filter(Boolean);
+                const probeBigrams = [];
+                for (const seg of qTerms) {
+                    const clean = seg.replace(/(?:那天|当时|说的|原话|原句|是什么|怎么说|一字不差|请问)/g, '');
+                    for (let i = 0; i <= clean.length - 2; i += 2) {
+                        const bg = clean.slice(i, i + 2);
+                        if (bg.length === 2 && !probeBigrams.includes(bg)) probeBigrams.push(bg);
+                    }
+                }
+                for (const list of [state.storySummaries, state.stageSummaries, state.epicSummaries]) {
+                    for (const item of Array.isArray(list) ? list : []) {
+                        if (!item) continue;
+                        const content = String(item.content || item.text || '');
+                        if (!probeBigrams.some(bg => content.includes(bg))) continue;
+                        const itemFloors = summarySourceFloors(item);
+                        const st = Number(item.sourceStart), en = Number(item.sourceEnd);
+                        if (!itemFloors.length && Number.isInteger(st) && Number.isInteger(en) && st >= 0 && en >= st) {
+                            for (let fl = st; fl <= en && fl <= st + 24; fl += 1) itemFloors.push(fl);
+                        }
+                        if (itemFloors.length && !itemFloors.some(fl => hasDirectQuoteOrSpeech(liveChatForPlan[fl]?.mes || ''))) {
+                            for (const fl of itemFloors) staleFlSet.add(fl);
+                        }
+                    }
+                }
+                if (staleFlSet.size > 0) {
+                    verbatimNotice = '【原话核验】现存历史原文中未包含可核实的直接对话或原句引述，当前无可靠原句，请如实说明无可靠原句，切勿借用旧摘要冒充原话。';
+                    staleSummaryFloors = [...staleFlSet];
+                }
+            }
+        }
+        if (verifiedHits.length > 0 && queryTextForPlan) {
+            const pCheck = detectPremiseAttributionCorrection({
+                queryText: queryTextForPlan,
+                hits: verifiedHits,
+                knownPeople: plan.knownPeopleForVerify || [],
+                nonPersonNames: plan.nonPersonNamesForVerify || [],
+            });
+            if (pCheck.detected && pCheck.notice) {
+                premiseCorrectionNotice = pCheck.notice;
+            }
+        }
+        state.vectorMemory.lastVerificationNotices = (verbatimNotice || premiseCorrectionNotice)
+            ? {
+                verbatimNotice,
+                premiseCorrectionNotice,
+                verbatimAnchor,
+                staleSummaryFloors,
+            }
+            : null;
+        if (verbatimNotice || premiseCorrectionNotice || verifiedHits.length !== result.hits.length) {
+            finalRenderedText = composeStructuredLongMemory({
+                hits: verifiedHits,
+                options: {
+                    expressionMode: effectivePlanConfig.memoryExpressionMode,
+                    wantsVerbatimQuote: effectivePlanConfig.wantsVerbatimQuote,
+                    ambiguityStatus: effectivePlanConfig.ambiguityStatus,
+                    verbatimNotice,
+                    premiseCorrectionNotice,
+                },
+            });
+        }
+        result.hits = verifiedHits;
+        result.text = finalRenderedText;
         state.vectorMemory.lastRerankCandidates = result.decisions.map(item => serializeVectorRecallItem(item, {
             recallTier: item.recallTier, previewLimit: 260, textLimit: 520,
         }));
@@ -5057,6 +5511,7 @@ export function createVectorMemoryService({
             };
         } else if (state.vectorMemory?.temporalResolutionEnabled !== true) {
             state.vectorMemory.lastTemporalDiagnostics = null;
+        state.vectorMemory.lastRecallTrace = null;
         }
         if (plan.adaptiveDiagBase) {
             const hitsList = result.hits || [];
@@ -5095,6 +5550,57 @@ export function createVectorMemoryService({
         } else if (state.vectorMemory?.adaptiveSchedulingEnabled !== true) {
             state.vectorMemory.lastAdaptiveDiagnostics = null;
         }
+        const traceHits = result.hits || [];
+        const traceDropped = (result.decisions || []).filter(d => d.recallTier === 'dropped');
+        const droppedByBudget = traceDropped.filter(d => String(d.decisionReason || '').startsWith('放不下') || /已满|上限/.test(String(d.decisionReason || '')));
+        const droppedOther = traceDropped.filter(d => !droppedByBudget.includes(d));
+        state.vectorMemory.lastRecallTrace = {
+            requestId: plan.traceMeta?.requestId || `recall-${Date.now().toString(36)}`,
+            observationLayer: plan.traceMeta?.observationLayer || 'plugin_injection_payload',
+            userFloorPolicy: plan.traceMeta?.userFloorPolicy || {
+                includeUser: state.vectorMemory?.includeUser === true,
+                skippedUserFloorsCount: 0,
+                note: '',
+            },
+            sourcePresence: plan.traceMeta?.sourcePresence || { totalIndexed: 0, factCardsCount: 0, summariesCount: 0 },
+            successorLinks: Array.isArray(plan.temporalDiagBase?.successorLinks) ? plan.temporalDiagBase.successorLinks.slice(0, 12) : [],
+            selected: traceHits.slice(0, 10).map(h => ({
+                floor: Number.isInteger(Number(h.messageId)) ? Number(h.messageId) : null,
+                sourceFloors: Array.isArray(h.sourceFloors) ? [...h.sourceFloors] : [],
+                tier: h.isDerivedStateChain ? 'state_chain' : (h.isSceneReadback ? 'scene' : (h.recallTier || 'summary')),
+                role: h.temporalRole || '',
+                tag: h.temporalTag || '',
+                chars: String(h.text || '').length,
+                reason: h.decisionReason || '',
+            })),
+            filteredBy: Array.isArray(plan.traceMeta?.filteredBy) ? plan.traceMeta.filteredBy.slice(0, 16) : [],
+            perspectiveAudit: {
+                mode: plan.temporalGuard?.perspective?.mode || 'omniscient',
+                isolationMode: plan.temporalGuard?.perspective?.mode === 'public_only'
+                    ? 'hard_plugin_public_only'
+                    : (plan.temporalGuard?.perspective?.mode === 'group_intersection'
+                        ? 'hard_plugin_group_intersection'
+                        : (plan.temporalGuard?.perspective?.mode === 'character'
+                            ? 'hard_plugin_single_pov'
+                            : 'soft_omniscient_annotated')),
+                forbiddenFloors: plan.temporalGuard?.forbiddenFloors ? [...plan.temporalGuard.forbiddenFloors].sort((a, b) => a - b) : [],
+                hostLeakRisks: HOST_LEAK_RISK_CHANNELS,
+            },
+            droppedByBudget: droppedByBudget.slice(0, 10).map(d => ({
+                floor: Number.isInteger(Number(d.messageId)) ? Number(d.messageId) : null,
+                title: d.title || '',
+                score: Number(d.rerankScore ?? d.score ?? 0),
+                reason: d.decisionReason || '',
+            })),
+            droppedOther: droppedOther.slice(0, 10).map(d => ({
+                floor: Number.isInteger(Number(d.messageId)) ? Number(d.messageId) : null,
+                title: d.title || '',
+                score: Number(d.rerankScore ?? d.score ?? 0),
+                reason: d.decisionReason || '',
+            })),
+            finalPayloadChars: result.text.length,
+            ...(plan.includePlaintextTrace ? { finalPayloadPreview: result.text.slice(0, 2400) } : {}),
+        };
         plan.outputKey = recallOutputKey(state.vectorMemory.lastHits);
         return result.text;
     }
@@ -5115,7 +5621,8 @@ export function createVectorMemoryService({
         let plan = recallPlans.get(state);
         // Explicit clearing, chat cleanup or imported state must not resurrect a cached plan.
         if (plan && plan.outputKey !== recallOutputKey(hits)) { recallPlans.delete(state); plan = null; }
-        if (!hits.length && !plan) return '';
+        const hasVerifyNotice = Boolean(state.vectorMemory?.lastVerificationNotices?.verbatimNotice);
+        if (!hits.length && !plan && !hasVerifyNotice) return '';
         if (!plan?.fallback && !state.vectorMemory.records?.length) { clearVectorRecall('', state); return ''; }
         try {
             if (auditStaleEvidence?.(state)?.mutated) saveState();
@@ -5144,6 +5651,15 @@ export function createVectorMemoryService({
             return '';
         }
         if (!plan) {
+            if (!hits.length && hasVerifyNotice) {
+                return composeStructuredLongMemory({
+                    hits: [],
+                    options: {
+                        expressionMode: state.vectorMemory?.memoryExpressionMode === 'legacy' ? 'legacy' : 'structured',
+                        verbatimNotice: String(state.vectorMemory?.lastVerificationNotices?.verbatimNotice || ''),
+                    },
+                });
+            }
             // Rebuild the saved selection against verified current sources, not
             // a previously truncated preview. No new candidates are retrieved.
             const byId = new Map(state.vectorMemory.records.map(record => [record.id, record]));
@@ -5338,6 +5854,11 @@ export function createVectorMemoryService({
         discardPendingDedupeTurn: (st = ensureState()) => {
             turnDedupeStore.discardPendingTurn(st);
             sceneContinuityStore.discardPendingTurn(st);
+        },
+        rollbackPendingOrLastTurnForRetry: (st = ensureState(), opts = {}) => {
+            const dRolled = turnDedupeStore.rollbackTurnForRetry(st, opts);
+            const sRolled = sceneContinuityStore.rollbackTurnForRetry(st, opts);
+            return Boolean(dRolled || sRolled);
         },
         cancelOverlayWarmup,
         scheduleOverlayWarmup: (st = ensureState(), { timeBudgetMs = 12 } = {}) => {

@@ -69,6 +69,381 @@ const OPEN_MATTER_RE = /(?:未回收伏笔|未解|待办|尚未兑现|约定|承
 const EXPLICIT_TIME_IN_TITLE_RE = /(?:第[一二三四五六七八九十百千0-9]+[天日夜周月年]|(?:1\d|20)\d{2}年\d{1,2}月\d{1,2}日(?:\s*\d{1,2}:\d{2})?|(?:正|二|三|四|五|六|七|八|九|十|冬|腊|\d{1,2})月(?:初[一二三四五六七八九十]|十[一二三四五六七八九]|廿[一二三四五六七八九]?|三十|\d{1,2}[日号])|清明|谷雨|立春|立夏|立秋|立冬|夏至|冬至|中秋|除夕|初春|深秋|寒冬|盛夏|次日|翌日|当晚|清晨|午后|傍晚|深夜)/;
 const INTERNAL_AM_ID_RE = /\bAM[-_#]?\d+\b/g;
 
+const VERBATIM_FRAGMENT_AFTER_RE = /(?:后半句|下半句|下一句|后面那句|后半段)/;
+const VERBATIM_FRAGMENT_BEFORE_RE = /(?:前半句|上一句|前面那句|前半段)/;
+const VERBATIM_GENERIC_ANCHOR_RE = /^(?:那句话|这句话|那句|这句|原话|原句|原文|当时|原来|刚才|上次|之前|他|她|我|你|他们|她们|我们|你们|它|这个|那个)$/;
+const VERBATIM_STRICT_ASK_RE = /(?:原话|原句|一字不差|逐字|后半句|下半句|下一句|前面那句|后面那句|前半句|上一句|整句话|全句|那句原话|\b(?:exact\s+words|full\s+quote|second\s+half)\b)/i;
+const DIRECT_QUOTE_OR_SPEECH_RE = /[「『“"][^「」『』“”"\n]{2,}[」』”"]|"[^"\n]{3,}"|(?:说道|说|问|答|道|喊道|低声道|轻声道|叮嘱道|嘱咐道|写着|写道|写下|刻着|刻道|刻有|字条|纸条)[：:]\s*[^\n。！？!?]{2,}/;
+
+const ATTRIB_PLACE_OR_MOD_SUFFIX_RE = /(?:广场|集市|码头|书社|茶馆|灯塔|医院|学校|车站|修理铺|事务所|办公室|实验室|研究所|委员会|俱乐部|科考队|小队|公会|商行|客栈|酒馆|茶楼|书院|别院|剧社|公园|大街|小巷|北堤|南巷|旧站|老站|城东|城西|城南|城北|村口|门口|里面|外面|上面|下面|前面|后面|旁边|附近|左右|之间|之后|之前|以前|以后|时候|时间|地点|地方|[铺店坊巷街馆楼阁院堂寺庙谷镇村厂社局署行府])$/;
+const ATTRIB_NON_PERSON_RE = /^(?:原来|以前|之前|当初|当年|当时|目前|现在|如今|后来|最后|最近|刚才|刚刚|今天|昨天|明天|大家|众人|有人|别人|自己|我们|你们|他们|她们|那个|这个|哪个|什么|怎么|所有|全部|其他|另外|一直|曾经|已经|真的|确实|那件|那把|那枚|那块|那只|那张|那封|那份|小贩|孩子|掌柜|老板|伙计|路人|老人|少年|少女|女子|男子|夫人|先生|姑娘|老师|医生|师傅|店员|门卫|警卫|侍者|仆人|车夫|船夫|水手|士兵|守卫)$/;
+const ATTRIB_OBJECT_STOP_RE = /^(?:东西|事情|地方|时候|样子|名字|话|原话|原文|消息|地址|时间|日期|结果|真相|原因|理由|问题|打算|计划|主意|反应|表情|声音|背影|心情|态度|习惯|关系|秘密|约定|承诺)$/;
+
+function stripPunctAndEllipsis(text = '') {
+    return String(text || '').replace(/[\s…\.·,，。！？!?；;：:、"'「」『』“”（）()\[\]【】—\-~～]/g, '').trim();
+}
+
+function isLiveVerbatimHit(hit) {
+    return Boolean(
+        hit
+        && !hit.isDerivedStateChain
+        && !hit.isSavedSummary
+        && !hit.isFactMilestone
+        && !hit.isEventProjection
+        && (hit.recallTier === 'full' || hit.isSceneReadback === true),
+    );
+}
+
+function extractVerbatimFragmentQuery(queryText = '', quotedSnippets = []) {
+    const raw = String(queryText || '').trim();
+    if (!raw) return null;
+    const asksAfter = VERBATIM_FRAGMENT_AFTER_RE.test(raw);
+    const asksBefore = !asksAfter && VERBATIM_FRAGMENT_BEFORE_RE.test(raw);
+    if (!asksAfter && !asksBefore) return null;
+    const direction = asksAfter ? 'after' : 'before';
+    const dirLabel = asksAfter ? '后半句' : '前半句';
+
+    // 1. Quoted anchor inside query ("「雾散以前」的后半句是什么？")
+    for (const q of (Array.isArray(quotedSnippets) ? quotedSnippets : [])) {
+        const cleanQ = String(q || '').replace(/[…\.·,，。！？!?\s]+$/g, '').trim();
+        if (cleanQ.length >= 2 && !VERBATIM_GENERIC_ANCHOR_RE.test(cleanQ)) {
+            return { anchor: cleanQ, direction, dirLabel };
+        }
+    }
+    // 2. Leading unquoted clause before comma/particle + 后半句/前半句 ("雾散以前，后半句是什么？" / "陆沉说钟声停下前，后半句是什么？")
+    const m = raw.match(/^(?:请问|那句|当时说的|原话里|原句里|还记得|关于)?\s*[「『“"]?([^，,。！？!?\n「」『』“”"]{2,28})[」』”"]?[，,、\s]*(?:的)?(?:后半句|下半句|下一句|后面那句|后半段|前半句|上一句|前面那句|前半段)/);
+    if (m && m[1]) {
+        const cleanAnchor = String(m[1])
+            .replace(/^(?:请问|还记得|记不记得|你记得|关于|那句|这句|当时|当年|那天|那晚|之前|原来|此前)+/, '')
+            .replace(/^[\u4e00-\u9fff]{1,4}(?:当时|当年|那天|那晚|此前|之前|临走前|临别时|轻声|低声|压低声音|曾|曾经)*(?:说的|说过的|说过|说|问的|问过|问|讲的|讲过|讲|道的|道|叮嘱的|叮嘱过|叮嘱|嘱咐的|嘱咐过|嘱咐|留下的|留下|写的|写过|写|念的|念过|念|提过的|提过)(?:的|那句|这句|一句)?/, '')
+            .replace(/^(?:请问|那句|这句|当时|原来|记得|关于|原话里|原句里)+/, '')
+            .replace(/[…\.·\s]+$/g, '')
+            .trim();
+        if (cleanAnchor.length >= 2 && !VERBATIM_GENERIC_ANCHOR_RE.test(cleanAnchor)) {
+            return { anchor: cleanAnchor, direction, dirLabel };
+        }
+    }
+    return null;
+}
+
+export function hasDirectQuoteOrSpeech(text = '') {
+    return DIRECT_QUOTE_OR_SPEECH_RE.test(String(text || ''));
+}
+
+/**
+ * Checks whether a summary/milestone text overlaps a verbatim quote anchor either verbatim
+ * or via synonym/abbreviated paraphrase (e.g. anchor "钟声停下前" vs summary "钟声停前").
+ */
+export function matchesVerbatimAnchorText(text = '', anchor = '') {
+    const src = String(text || '');
+    const anc = String(anchor || '').trim();
+    if (!src || !anc || anc.length < 2) return false;
+    if (src.includes(anc)) return true;
+    const cleanAnc = anc.replace(/[\s\p{P}\p{S}]/gu, '');
+    if (cleanAnc.length < 3) return false;
+    const bigrams = [];
+    for (let i = 0; i <= cleanAnc.length - 2; i += 1) {
+        const bg = cleanAnc.slice(i, i + 2);
+        if (!bigrams.includes(bg)) bigrams.push(bg);
+    }
+    if (bigrams.length < 2) return false;
+    let hits = 0;
+    for (const bg of bigrams) {
+        if (src.includes(bg)) hits += 1;
+    }
+    return hits >= 2 || (cleanAnc.length >= 4 && hits >= 1 && src.includes(cleanAnc[cleanAnc.length - 1]) && src.includes(cleanAnc.slice(0, 2)));
+}
+
+function collectHitFloors(list = []) {
+    const floors = new Set();
+    for (const hit of Array.isArray(list) ? list : []) {
+        if (!hit) continue;
+        if (Number.isInteger(Number(hit.messageId)) && Number(hit.messageId) >= 0) {
+            floors.add(Number(hit.messageId));
+        }
+        for (const fl of (Array.isArray(hit.sourceFloors) ? hit.sourceFloors : [])) {
+            if (Number.isInteger(Number(fl)) && Number(fl) >= 0) floors.add(Number(fl));
+        }
+        for (const fl of (Array.isArray(hit.sourceMessageIds) ? hit.sourceMessageIds : [])) {
+            if (Number.isInteger(Number(fl)) && Number(fl) >= 0) floors.add(Number(fl));
+        }
+        if (Number.isInteger(Number(hit.sourceStart)) && Number.isInteger(Number(hit.sourceEnd))) {
+            const st = Number(hit.sourceStart), en = Number(hit.sourceEnd);
+            if (st >= 0 && en >= st && en - st <= 24) {
+                for (let fl = st; fl <= en; fl += 1) floors.add(fl);
+            }
+        }
+    }
+    return floors;
+}
+
+function hasSubstantiveFragmentContinuation(text = '', anchor = '', direction = 'after') {
+    const src = String(text || '');
+    if (!src || !anchor) return false;
+    let fromIdx = 0;
+    while (fromIdx < src.length) {
+        const idx = src.indexOf(anchor, fromIdx);
+        if (idx < 0) break;
+        fromIdx = idx + anchor.length;
+        // Check if anchor sits inside a quote block first
+        const beforeSlice = src.slice(Math.max(0, idx - 80), idx);
+        const afterSlice = src.slice(idx + anchor.length, idx + anchor.length + 120);
+        if (direction === 'after') {
+            const stopMatch = afterSlice.match(/[」』”"。\n！？!?]/);
+            const segment = stopMatch ? afterSlice.slice(0, stopMatch.index) : afterSlice.slice(0, 60);
+            const cleaned = stripPunctAndEllipsis(segment);
+            if (cleaned.length >= 2) return true;
+        } else {
+            const rev = beforeSlice.split('').reverse().join('');
+            const stopMatch = rev.match(/[「『“"。\n！？!?]/);
+            const segment = stopMatch ? beforeSlice.slice(beforeSlice.length - stopMatch.index) : beforeSlice.slice(-60);
+            const cleaned = stripPunctAndEllipsis(segment);
+            if (cleaned.length >= 2) return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Phase C (C-02): Verifies whether a verbatim quote request is backed by live unmodified prose.
+ * - NEVER accepts a saved summary, state chain, or milestone as a verbatim quote.
+ * - Detects edited/truncated quotes (e.g. "“雾散以前……”" missing its second half) and emits an
+ *   explicit `无可靠原句` notice + identifies floors whose stale summaries must not masquerade as verbatim.
+ */
+export function verifyVerbatimQuoteEvidence({ queryText = '', hits = [], quotedSnippets = [] } = {}) {
+    const raw = String(queryText || '').trim();
+    const list = Array.isArray(hits) ? hits.filter(Boolean) : [];
+    const frag = extractVerbatimFragmentQuery(raw, quotedSnippets);
+    const verbatimHits = list.filter(isLiveVerbatimHit);
+
+    if (frag) {
+        const { anchor, direction, dirLabel } = frag;
+        let foundAnchorInVerbatim = false;
+        let verified = false;
+        const anchorFloors = new Set();
+        for (const hit of verbatimHits) {
+            const text = String(hit.text || '');
+            if (!text.includes(anchor)) continue;
+            foundAnchorInVerbatim = true;
+            for (const fl of collectHitFloors([hit])) anchorFloors.add(fl);
+            if (hasSubstantiveFragmentContinuation(text, anchor, direction)) {
+                verified = true;
+                break;
+            }
+        }
+        if (verified) {
+            return { checked: true, verified: true, anchor, notice: '', staleSummaryFloors: [] };
+        }
+        // Include floors of ALL retrieved hits (including swiped live prose and non-verbatim summaries/milestones)
+        // so stale summaries & milestones on edited/swiped floors are blocked from resurrecting deleted wording.
+        for (const fl of collectHitFloors(list)) anchorFloors.add(fl);
+        const foundAnchorInSummary = list.some(h => !isLiveVerbatimHit(h) && matchesVerbatimAnchorText(h.text || '', anchor));
+        if (foundAnchorInVerbatim) {
+            return {
+                checked: true,
+                verified: false,
+                anchor,
+                notice: `【原话核验】现存历史原文中仅保留「${anchor}……」片段，缺少可核实的${dirLabel}，当前无可靠原句，请如实说明无可靠原句，切勿凭空补全或借用旧摘要冒充原话。`,
+                staleSummaryFloors: [...anchorFloors],
+            };
+        }
+        if (foundAnchorInSummary) {
+            return {
+                checked: true,
+                verified: false,
+                anchor,
+                notice: `【原话核验】现存历史原文中未找到「${anchor}」的可靠${dirLabel}（仅有旧摘要记录），当前无可靠原句，切勿将摘要改写为原话。`,
+                staleSummaryFloors: [...anchorFloors],
+            };
+        }
+        return {
+            checked: true,
+            verified: false,
+            anchor,
+            notice: `【原话核验】现存历史原文中未找到「${anchor}」对应的可靠${dirLabel}，当前无可靠原句，请如实说明无可靠原句，切勿凭空补全或借用旧摘要冒充原话。`,
+            staleSummaryFloors: [...anchorFloors],
+        };
+    }
+
+    // General strict verbatim ask ("原话是什么" / "一字不差"):
+    // 1. If we have non-verbatim hits ONLY (zero live prose), summaries are NOT reliable verbatim quotes.
+    // 2. If live prose hits exist, verify at least one contains a direct quote or speech record (not e.g.
+    //    a swiped version where the character said nothing at all!).
+    if (VERBATIM_STRICT_ASK_RE.test(raw) && list.length > 0) {
+        if (verbatimHits.length === 0) {
+            return {
+                checked: true,
+                verified: false,
+                anchor: '',
+                notice: '【原话核验】当前仅检索到历史摘要或转述记录，缺少对应场景的历史原文，无可靠原句，切勿给摘要加上引号冒充原话。',
+                staleSummaryFloors: [...collectHitFloors(list)],
+            };
+        }
+        const anyDirectQuote = verbatimHits.some(h => DIRECT_QUOTE_OR_SPEECH_RE.test(String(h.text || '')));
+        if (!anyDirectQuote) {
+            return {
+                checked: true,
+                verified: false,
+                anchor: '',
+                notice: '【原话核验】现存历史原文中未包含可核实的直接对话或原句引述，当前无可靠原句，请如实说明无可靠原句，切勿借用旧摘要冒充原话。',
+                staleSummaryFloors: [...collectHitFloors(list)],
+            };
+        }
+    }
+
+    return { checked: false, verified: true, anchor: '', notice: '', staleSummaryFloors: [] };
+}
+
+const ATTRIB_ACTION_SYNONYM_MAP = [
+    { key: '买', re: /(?:买|购|拍下|花钱买)/ },
+    { key: '送', re: /(?:送|赠|转交|交给)/ },
+    { key: '写', re: /(?:写|留信|记下|签)/ },
+    { key: '刻', re: /(?:刻|雕|印)/ },
+    { key: '藏', re: /(?:藏|埋|放进|塞进)/ },
+    { key: '捡', re: /(?:捡|拾|发现)/ },
+];
+
+function isPlausiblePersonToken(token = '', knownPeopleSet = null, nonPersonCardSet = null) {
+    const t = String(token || '').trim();
+    if (!t || t.length < 2 || t.length > 4) return false;
+    if (nonPersonCardSet && nonPersonCardSet.has(t)) return false;
+    if (knownPeopleSet && knownPeopleSet.has(t)) return true;
+    if (!/^[\u4e00-\u9fff]{2,3}$/.test(t)) return false;
+    if (ATTRIB_NON_PERSON_RE.test(t) || ATTRIB_PLACE_OR_MOD_SUFFIX_RE.test(t)) return false;
+    return true;
+}
+
+/**
+ * Phase C (C-03): Detects false-attribution premises like "许晴的银哨是在哪儿买的？" when verified
+ * historical evidence shows the object belongs to / was acted on by another person ("沈桥") and NOT
+ * the queried person ("许晴"). Purely evidence-grounded, zero hardcoded names or items.
+ */
+export function detectPremiseAttributionCorrection({
+    queryText = '',
+    hits = [],
+    knownPeople = [],
+    nonPersonNames = [],
+} = {}) {
+    const raw = String(queryText || '').trim();
+    const list = Array.isArray(hits) ? hits.filter(Boolean) : [];
+    if (!raw || !list.length) return { detected: false, notice: '' };
+
+    const knownPeopleSet = new Set((Array.isArray(knownPeople) ? knownPeople : []).map(n => String(n || '').trim()).filter(Boolean));
+    const nonPersonCardSet = new Set((Array.isArray(nonPersonNames) ? nonPersonNames : []).map(n => String(n || '').trim()).filter(Boolean));
+
+    // Match "<Person>的<Object>" paired with a question/provenance/action query
+    const m = raw.match(/([\u4e00-\u9fff]{2,4})的(?:那[个件把枚块只张封份条串]?|这[个件把枚块只张封份条串]?)?([\u4e00-\u9fff]{2,6}?)(?=是在|在|被|由|有|吗|呢|怎么|哪|什么|谁|买|购|送|赠|写|刻|藏|留|给|收|放|从|落|归|到|[？?。！!，,\s]|$)/);
+    if (!m) return { detected: false, notice: '' };
+    const queriedPerson = String(m[1] || '').trim();
+    const objectName = String(m[2] || '').trim();
+    if (!objectName || objectName.length < 2 || ATTRIB_OBJECT_STOP_RE.test(objectName)) {
+        return { detected: false, notice: '' };
+    }
+    if (!isPlausiblePersonToken(queriedPerson, knownPeopleSet, nonPersonCardSet)) {
+        return { detected: false, notice: '' };
+    }
+    // Determine optional action cue in query (e.g. "买" in "是在哪儿买的")
+    const restAfterObj = raw.slice((m.index || 0) + m[0].length);
+    const matchedAction = ATTRIB_ACTION_SYNONYM_MAP.find(a => a.re.test(restAfterObj)) || null;
+
+    // Inspect reliable evidence hits (live verbatim or state-chain; skip refuted/rumor/dream)
+    const reliableHits = list.filter(h => {
+        if (!h || !String(h.text || '').includes(objectName)) return false;
+        const role = String(h.temporalRole || '');
+        if (role === 'refuted' || role === 'rumor') return false;
+        return isLiveVerbatimHit(h) || Boolean(h.isDerivedStateChain);
+    });
+    if (!reliableHits.length) return { detected: false, notice: '' };
+
+    const objSentences = [];
+    for (const hit of reliableHits) {
+        const sents = String(hit.text || '').split(/[。！？!?\n]+/).map(s => s.trim()).filter(Boolean);
+        for (const s of sents) {
+            if (s.includes(objectName)) objSentences.push({ text: s, hit });
+        }
+    }
+    if (!objSentences.length) return { detected: false, notice: '' };
+
+    const actionSentences = matchedAction
+        ? objSentences.filter(s => matchedAction.re.test(s.text))
+        : [];
+    const targetSentences = actionSentences.length ? actionSentences : objSentences;
+
+    // Check whether queriedPerson is affirmatively confirmed as performing the asked action,
+    // vs merely being a confirmed later gift/transfer recipient/holder while another actor performed the action!
+    const negatedQueriedRe = new RegExp(`(?:不是|并非|并非是|而非|不是由)${escapeRegExpLiteral(queriedPerson)}`);
+    const recipientHolderRe = new RegExp(`(?:(?:送给|赠给|转赠给?|转交给|交给|归|属于|留给|递给)[^，,。！？!?\\n]{0,6}${escapeRegExpLiteral(queriedPerson)}|${escapeRegExpLiteral(queriedPerson)}(?:持有|保管|收着|收下))`);
+    const queriedIsConfirmedHolder = objSentences.some(({ text }) =>
+        recipientHolderRe.test(text) && !negatedQueriedRe.test(text),
+    );
+    const queriedPerformedAction = targetSentences.some(({ text }) => {
+        if (!text.includes(queriedPerson) || negatedQueriedRe.test(text)) return false;
+        if (!matchedAction) return true;
+        const clauses = text.split(/[，,；;]+/).map(c => c.replace(/^[^\n：:]{1,12}[：:]\s*/, '').trim()).filter(Boolean);
+        return clauses.some(clause => {
+            if (!matchedAction.re.test(clause)) return false;
+            const qpIdx = clause.indexOf(queriedPerson);
+            const actMatch = clause.match(matchedAction.re);
+            return qpIdx >= 0 && actMatch && qpIdx < (actMatch.index ?? Infinity);
+        });
+    });
+    if (queriedPerformedAction) return { detected: false, notice: '' };
+
+    // Extract actual person from matching evidence sentence
+    let actualPerson = '';
+    for (const { text } of targetSentences) {
+        // 1. Prefer knownPeople appearing before matchedAction/objectName
+        const objIdx = text.indexOf(objectName);
+        for (const p of knownPeopleSet) {
+            if (p === queriedPerson) continue;
+            const pIdx = text.indexOf(p);
+            if (pIdx >= 0 && (objIdx < 0 || pIdx < objIdx)) {
+                actualPerson = p;
+                break;
+            }
+        }
+        if (actualPerson) break;
+        // 2. Fallback: extract clean 2-3 char Chinese subject before action/preposition verb in the same clause
+        const clauses = text.split(/[，,；;]+/).map(c => c.replace(/^[^\n：:]{1,12}[：:]\s*/, '').trim()).filter(Boolean);
+        for (const clause of clauses) {
+            if (!clause.includes(objectName) && !(matchedAction && matchedAction.re.test(clause))) continue;
+            const subjMatch = clause.match(/^(?:后来|随后|次日|当时|那天|当晚|起初|最初|其实|不过|但是|然而|听说)?\s*([\u4e00-\u9fff]{2,3})(?=(?:在|于|从|把|将|买|购|送|赠|写|刻|藏|留|捡|拾|拿|给|向|对|用|请|托|带|收|正|曾|亲手|自己))/);
+            if (subjMatch && subjMatch[1] && subjMatch[1] !== queriedPerson) {
+                const cand = subjMatch[1].trim();
+                if (isPlausiblePersonToken(cand, knownPeopleSet, nonPersonCardSet)) {
+                    actualPerson = cand;
+                    break;
+                }
+            }
+        }
+        if (actualPerson) break;
+    }
+
+    if (!actualPerson || actualPerson === queriedPerson) {
+        return { detected: false, notice: '' };
+    }
+
+    if (queriedIsConfirmedHolder && matchedAction) {
+        return {
+            detected: true,
+            queriedPerson,
+            actualPerson,
+            objectName,
+            clarificationOnly: true,
+            notice: `【前提澄清】历史记录显示「${objectName}」虽已归「${queriedPerson}」持有/受赠，但当初${matchedAction.key}下它的是「${actualPerson}」，请依据下列历史原文如实说明来历。`,
+        };
+    }
+
+    const actionDesc = matchedAction ? `${matchedAction.key}下或涉及` : '涉及';
+    return {
+        detected: true,
+        queriedPerson,
+        actualPerson,
+        objectName,
+        notice: `【前提核验】历史记录显示${actionDesc}「${objectName}」的是「${actualPerson}」（而非「${queriedPerson}」），请依据下列历史原文如实纠正前提，切勿顺着「${queriedPerson}的${objectName}」延续误判。`,
+    };
+}
+
 export function resolveExpressionMode(configOrState = null) {
     const mode = configOrState?.memoryExpressionMode
         ?? configOrState?.expressionMode
@@ -186,9 +561,10 @@ export function classifyHitExpressionMeta(hit = {}, options = {}) {
     const isChapter = Boolean(hit?.recallTier === 'event' || (hit?.isSavedSummary && ['stage', 'epic'].includes(hit?.summaryType)));
 
     let category = MEMORY_ITEM_CATEGORIES.PAST_EXPERIENCE;
-    if (isStateChain) category = MEMORY_ITEM_CATEGORIES.ONGOING_FACT;
+    if (hit?.isOpenMatter) category = MEMORY_ITEM_CATEGORIES.OPEN_MATTER;
+    else if (isStateChain) category = MEMORY_ITEM_CATEGORIES.ONGOING_FACT;
     else if (isVerbatim) category = MEMORY_ITEM_CATEGORIES.VERBATIM_EXCERPT;
-    else if (hit?.isOpenMatter || (hit?.isFactMilestone && OPEN_MATTER_RE.test(rawText) && !/已了|已兑现|已完成|已取消|已归还/.test(rawText))) {
+    else if (hit?.isFactMilestone && OPEN_MATTER_RE.test(rawText) && !/已了|已兑现|已完成|已取消|已归还/.test(rawText)) {
         category = MEMORY_ITEM_CATEGORIES.OPEN_MATTER;
     }
 
@@ -451,11 +827,13 @@ export function composeStructuredLongMemory({
     const sumStr = String(summarySection || '').trim();
     const storyStr = String(storySection || '').trim();
     const timeStr = String(timeText || '').trim();
+    const verbatimNotice = String(options?.verbatimNotice || '').trim();
+    const premiseCorrectionNotice = String(options?.premiseCorrectionNotice || '').trim();
     if (mode === EXPRESSION_MODES.LEGACY) {
         const vecStr = Array.isArray(hits) && hits.length
             ? renderStructuredRecallPlan(hits, { ...options, expressionMode: EXPRESSION_MODES.LEGACY })
             : String(rawVectorText || '').trim();
-        return [sumStr, storyStr, timeStr, vecStr].filter(Boolean).join('\n\n').trim();
+        return [sumStr, storyStr, timeStr, verbatimNotice, premiseCorrectionNotice, vecStr].filter(Boolean).join('\n\n').trim();
     }
 
     const sections = [];
@@ -467,10 +845,13 @@ export function composeStructuredLongMemory({
     if (Array.isArray(hits) && hits.length) {
         const items = buildStructuredMemoryItems(hits, options);
         const { eventItems, linkItems, verbatimItems, openMatterItems } = partitionStructuredMemoryItems(items);
-        const ambiguityNote = options?.ambiguityStatus === 'ambiguous_multiple' && items.length >= 2
+        const hasMultiFloorItem = items.some(it => Array.isArray(it?.sourceFloors) && it.sourceFloors.length >= 2);
+        const ambiguityNote = options?.ambiguityStatus === 'ambiguous_multiple' && (items.length >= 2 || (items.length >= 1 && hasMultiFloorItem))
             ? AMBIGUITY_GUARD_LINE.trim()
             : '';
         let ambiguityPlaced = false;
+        let premisePlaced = false;
+        let verbatimPlaced = false;
         const takeAmbiguity = () => {
             if (!ambiguityNote || ambiguityPlaced) return '';
             ambiguityPlaced = true;
@@ -481,6 +862,10 @@ export function composeStructuredLongMemory({
         const allLinkBodies = linkItems.map(it => formatStructuredHit(it, options));
         if (allEventBodies.length || allLinkBodies.length) {
             const relParts = [];
+            if (premiseCorrectionNotice && !verbatimItems.length) {
+                relParts.push(premiseCorrectionNotice);
+                premisePlaced = true;
+            }
             if (eventItems.length + linkItems.length >= 2 && verbatimItems.length < 2) {
                 const amb = takeAmbiguity();
                 if (amb) relParts.push(amb);
@@ -495,17 +880,38 @@ export function composeStructuredLongMemory({
         }
         if (verbatimItems.length) {
             const rawParts = [HISTORY_RAW_INTRO];
+            if (verbatimNotice) {
+                rawParts.push(verbatimNotice);
+                verbatimPlaced = true;
+            }
+            if (premiseCorrectionNotice && !premisePlaced) {
+                rawParts.push(premiseCorrectionNotice);
+                premisePlaced = true;
+            }
             const amb = takeAmbiguity();
             if (amb) rawParts.push(amb);
             rawParts.push(...verbatimItems.map(it => formatStructuredHit(it, options)));
             sections.push(`${XML_HISTORY_RAW_OPEN}\n${rawParts.join('\n\n')}\n${XML_HISTORY_RAW_CLOSE}`);
+        } else if (verbatimNotice) {
+            sections.push(`${XML_HISTORY_RAW_OPEN}\n${verbatimNotice}\n${XML_HISTORY_RAW_CLOSE}`);
+            verbatimPlaced = true;
         }
         if (openMatterItems.length) {
             const openParts = [];
+            if (premiseCorrectionNotice && !premisePlaced) {
+                openParts.push(premiseCorrectionNotice);
+                premisePlaced = true;
+            }
             const amb = takeAmbiguity();
             if (amb) openParts.push(amb);
             openParts.push(...openMatterItems.map(it => formatStructuredHit(it, options)));
             sections.push(`${XML_OPEN_MATTERS_OPEN}\n${openParts.join('\n\n')}\n${XML_OPEN_MATTERS_CLOSE}`);
+        }
+        if (verbatimNotice && !verbatimPlaced) {
+            sections.push(`${XML_HISTORY_RAW_OPEN}\n${verbatimNotice}\n${XML_HISTORY_RAW_CLOSE}`);
+        }
+        if (premiseCorrectionNotice && !premisePlaced) {
+            sections.push(`${XML_RELATED_EXP_OPEN}\n${premiseCorrectionNotice}\n${XML_RELATED_EXP_CLOSE}`);
         }
         return sections.join('\n\n').trim();
     }
@@ -552,6 +958,12 @@ export function composeStructuredLongMemory({
 
     if (directEvents.length) {
         sections.push(`${XML_RELATED_EXP_OPEN}\n### 此前发生的事件\n${directEvents.join('\n\n')}\n${XML_RELATED_EXP_CLOSE}`);
+    }
+    if (verbatimNotice) {
+        sections.push(`${XML_HISTORY_RAW_OPEN}\n${verbatimNotice}\n${XML_HISTORY_RAW_CLOSE}`);
+    }
+    if (premiseCorrectionNotice) {
+        sections.push(`${XML_RELATED_EXP_OPEN}\n${premiseCorrectionNotice}\n${XML_RELATED_EXP_CLOSE}`);
     }
     return sections.join('\n\n').trim();
 }

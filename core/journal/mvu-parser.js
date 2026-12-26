@@ -375,9 +375,17 @@ function parseItemEntries(raw, ownerDefault, prevItemsSet, out) {
     const cleanName = cleanText(name, 60);
     if (!cleanName || /^无$|^空$|^none$/i.test(cleanName)) return;
     const key = normKey(cleanName);
+    const isEmptyOrBool = count === null
+      || count === undefined
+      || count === ''
+      || typeof count === 'boolean'
+      || (typeof count === 'string' && !count.trim());
+    const parsedCount = isEmptyOrBool
+      ? null
+      : (Number.isFinite(Number(count)) && Number(count) >= 0 ? Number(count) : null);
     out.push({
       name: cleanName,
-      count: Number.isFinite(Number(count)) && Number(count) > 0 ? Number(count) : 1,
+      count: parsedCount,
       owner: owner || ownerDefault,
       description: cleanText(desc || note, 200),
       note: cleanText(note, 140),

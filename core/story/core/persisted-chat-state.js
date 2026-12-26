@@ -3,12 +3,18 @@ import { compactSummaryOverlayForPersist } from '../veins/summary-events.js';
 
 const rebuildableStateKeys = new Set(['blocks', 'scanPreview', 'memoryRecords']);
 
-// Only the serialized save sees a tentative fact update. Readers, injection and
+// Only the serialized save sees a tentative fact or economy update. Readers, injection and
 // the recovery journal keep using the last confirmed version while it is in flight.
 const factWrites = new WeakMap();
 export function stageFactWrite(state, write) {
     factWrites.set(state, write);
     return () => factWrites.delete(state);
+}
+
+const economyWrites = new WeakMap();
+export function stageEconomyWrite(state, nextEconomyLedger) {
+    economyWrites.set(state, nextEconomyLedger);
+    return () => economyWrites.delete(state);
 }
 
 function compactHistoryEntry(entry, index, keepPromptsFor = 8) {
@@ -80,6 +86,10 @@ export function buildPersistedChatState(state, options = {}) {
         if (pending.addDraft) snapshot.drafts = [pending.addDraft, ...snapshot.drafts];
         if (pending.task) snapshot.taskQueue = snapshot.taskQueue.map(t => t.id === pending.task.id
             ? {...t, status:'done', prompt:'', error:'', metadata:{...t.metadata, phase:'完成', persistence:'已保存'}} : t);
+    }
+    const pendingEconomy = economyWrites.get(state);
+    if (pendingEconomy) {
+        snapshot.economyLedger = pendingEconomy;
     }
     return snapshot;
 }

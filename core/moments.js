@@ -13,18 +13,101 @@ import {isPlaceholderRole} from './protocol.js';
 import {parseTavernDate} from './prompt-time.js';
 import {extractStoryTimeFromText} from './story/facts/scene-frame.js';
 
-export const MOMENTS_LIMITS = Object.freeze({posts: 300, comments: 60, text: 2000, people: 12, story: 40, perRefresh: 5});
+export const MOMENTS_LIMITS = Object.freeze({posts: 300, comments: 60, text: 2000, people: 12, story: 40, perRefresh: 5, visibilityNames: 50});
+export const MOMENT_VISIBILITY_MODES = Object.freeze(['all', 'private', 'only', 'except']);
+
+/** Normalizes per-post visibility; returns null for default public ('all') so legacy & public posts stay clean. */
+export function normalizeVisibility(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const mode = MOMENT_VISIBILITY_MODES.includes(raw.mode) ? raw.mode : 'all';
+  if (mode === 'all') return null;
+  if (mode === 'private') return {mode: 'private'};
+  const names = [...new Set((Array.isArray(raw.names) ? raw.names : []).map(n => String(n ?? '').slice(0, 40).trim()).filter(n => n && n !== 'me'))].slice(0, MOMENTS_LIMITS.visibilityNames);
+  if (mode === 'except' && !names.length) return null;
+  return {mode, names};
+}
+
+/** Whether `name` (character name or 'me') is allowed to see `post`. */
+export function canSeeMoment(post, name, {blocked = []} = {}) {
+  if (!post) return false;
+  const whoName = String(name ?? '').trim();
+  if (!whoName) return false;
+  if (whoName === 'me') return true;
+  const blockedSet = blocked instanceof Set ? blocked : new Set(Array.isArray(blocked) ? blocked : []);
+  if (blockedSet.has(whoName) || (post.author && post.author !== 'me' && blockedSet.has(post.author))) return false;
+  if (post.author === whoName) return true;
+  const vis = normalizeVisibility(post.visibility);
+  if (!vis || vis.mode === 'all') return true;
+  if (vis.mode === 'private') return false;
+  if (vis.mode === 'only') return vis.names.includes(whoName);
+  if (vis.mode === 'except') return !vis.names.includes(whoName);
+  return true;
+}
+
+/** Strict audience intersection: for group chats, every member must be allowed to see the post. */
+export function canAudienceSeeMoment(post, members = [], {blocked = []} = {}) {
+  const list = [...new Set((Array.isArray(members) ? members : []).map(m => String(m ?? '').trim()).filter(Boolean))];
+  if (!list.length) return false;
+  return list.every(m => canSeeMoment(post, m, {blocked}));
+}
+
+/** Concise human badge text for non-public posts ('' for public so cards stay clean). */
+export function visibilitySummary(raw) {
+  const vis = normalizeVisibility(raw);
+  if (!vis || vis.mode === 'all') return '';
+  if (vis.mode === 'private') return '仅自己可见';
+  const names = vis.names || [];
+  if (vis.mode === 'only') {
+    if (!names.length) return '仅自己可见';
+    return `仅 ${names.slice(0, 2).join('、')}${names.length > 2 ? ` 等 ${names.length} 人` : ''} 可见`;
+  }
+  return `不给 ${names.slice(0, 2).join('、')}${names.length > 2 ? ` 等 ${names.length} 人` : ''} 看`;
+}
+
+/** Compact recent moments block for phone apps (private chat, group chat, call, peek). */
+export function formatMomentsForPhone(posts = [], {user = '我', max = 3, blocked = []} = {}) {
+  const blockedSet = blocked instanceof Set ? blocked : new Set(Array.isArray(blocked) ? blocked : []);
+  const picked = (Array.isArray(posts) ? posts : []).slice(0, Math.max(1, max));
+  if (!picked.length) return '';
+  const items = picked.map(p => {
+    const author = who(p.author, user);
+    const body = String(p.text || '').replace(/\s+/g, ' ').trim().slice(0, 140);
+    const picDesc = String(p.imageCaption || p.imageTags || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    const pic = picDesc ? `（配图：${picDesc}）` : (p.photoId || p.imageTags ? '（配了图）' : '');
+    const visComments = (p.comments || []).filter(c => !blockedSet.has(c.from)).slice(-2);
+    const tail = visComments.length
+      ? '｜评论：' + visComments.map(c => `${who(c.from, user)}${c.to ? '回复' + who(c.to, user) : ''}「${String(c.text || '').replace(/\s+/g, ' ').trim().slice(0, 50)}」`).join('；')
+      : '';
+    return `- ${author}发了朋友圈：${body || '（分享了一张图片）'}${pic}${tail}`;
+  });
+  return `【近期可见的朋友圈动态（可自然提起或回应，勿生硬照搬）】\n${items.join('\n')}`;
+}
+
+/** Formats one or more moments for story prompt injection (either single 「带进剧情」 or auto-sync). */
+export function formatMomentsForStory(posts = [], {user = '我', single = false} = {}) {
+  const picked = (Array.isArray(posts) ? posts : []).filter(Boolean);
+  if (!picked.length) return '';
+  const body = picked.map(p => {
+    const scope = visibilitySummary(p.visibility);
+    const scopeNote = scope ? `（可见范围：${scope}，未在可见范围内的角色不知道这条动态）` : '';
+    return `${postLines(p, user)}${scopeNote ? '\n  ' + scopeNote : ''}`;
+  }).join('\n\n');
+  const lead = single
+    ? `以下是${user}在手机朋友圈里选中带进剧情的一条动态与互动。接下来的正文可以自然提及、回应或承接，不要原样复述；注意尊重动态的可见范围：`
+    : `以下是最近手机朋友圈里的动态与互动（供正文自然知晓与呼应，不要原样复述；注意尊重每条动态的可见范围）：`;
+  return `${lead}\n${body}`;
+}
 
 /** 朋友圈 options (the rules live in the chat preset, as rules used in 朋友圈). Automatic posts are off by default:
  *  each costs a model call. */
 export function defaultMoments() {
-  return {auto: false, every: 8, dailyMax: 4, images: true, replyToMe: true};
+  return {auto: false, every: 8, dailyMax: 4, images: true, replyToMe: true, toStory: false};
 }
 const count = (value, min, max, fallback) => { const n = Math.round(Number(value)); return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback; };
 export function normalizeMoments(value) {
   const base = defaultMoments();
   if (!value || typeof value !== 'object') return base;
-  return {auto: value.auto === true, every: count(value.every, 1, 100, base.every), dailyMax: count(value.dailyMax, 1, 30, base.dailyMax), images: value.images !== false, replyToMe: value.replyToMe !== false};
+  return {auto: value.auto === true, every: count(value.every, 1, 100, base.every), dailyMax: count(value.dailyMax, 1, 30, base.dailyMax), images: value.images !== false, replyToMe: value.replyToMe !== false, toStory: value.toStory === true};
 }
 
 const fill = (template, values) => String(template).replace(/\{\{(.+?)\}\}/g, (m, key) => values[key.trim()] ?? m);

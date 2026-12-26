@@ -135,11 +135,11 @@ export function compareStoryTimeRanks(a, b) {
     return a.value < b.value ? -1 : 1;
 }
 
-const CURRENT_CUE_RE = /(?:现在|如今|目前|眼下|此刻|现今|最终|最后|后来到底|到底在谁|现在在谁|现在归谁|现在属于谁|在谁手上|在谁手里|还在谁|还在不在|还有效吗|有效吗|伤好了吗|好了没有|现在在哪|如今在哪|现在关系|目前关系|现状|最新状态|结局|最后落到|\b(?:currently|right now|nowadays|where is .* now|who has .* now|who holds|final state|current status)\b|今は|現在)/i;
-const ORIGIN_CUE_RE = /(?:最初|一开始|最早|起初|原本|本来|原先|最开始|初次|第一次|头一次|当初是谁|最初是谁|最早是谁|源头|来历|最初在谁|最初关系|多久|多长时间|从什么时候(?:开始)?|什么时候(?:开始|做|准备|筹备|种|买|写|建|学|认识|见面|定制|制作)|何时(?:开始|种|做|准备|筹备)|\b(?:originally|at first|initially|first time|started out|in the beginning|how long|since when)\b|最初は|もともと|どのくらい)/i;
+const CURRENT_CUE_RE = /(?:现在|如今|目前|眼下|此刻|现今|最终|最后|后来到底|到底在谁|现在在谁|现在归谁|现在属于谁|在谁手上|在谁手里|还在谁|还在不在|还算数吗|还算不算|算不算|还作数吗|作数吗|还能照旧吗|能照旧吗|还照旧吗|照旧吗|还按原计划|还有效吗|有效吗|还去吗|现在还有约|伤好了吗|好了没有|现在在哪|如今在哪|现在关系|目前关系|现状|最新状态|结局|最后落到|\b(?:currently|right now|nowadays|where is .* now|who has .* now|who holds|final state|current status|still on)\b|今は|現在)/i;
+const ORIGIN_CUE_RE = /(?:最初|一开始|最早|起初|原本|本来|原先|原来|最开始|初次|第一次|头一次|当初是谁|最初是谁|最早是谁|源头|来历|最初在谁|最初关系|多久|多长时间|从什么时候(?:开始)?|什么时候(?:开始|做|准备|筹备|种|买|写|建|学|认识|见面|定制|制作)|何时(?:开始|种|做|准备|筹备)|\b(?:originally|at first|initially|first time|started out|in the beginning|how long|since when)\b|最初は|もともと|どのくらい)/i;
 const MIDDLE_CUE_RE = /(?:中间(?:发生|经历|转给|转交|借给|怎么|有过)|中途|曾经(?:转给|交给|借给|落到|经过|寄存在|暂押)|后来转给过谁|转给过谁|转赠给过谁|借给过谁|经手过谁|转手给过谁|\b(?:in between|middle stage|passed to|along the way)\b)/i;
 const HISTORICAL_TIME_CUE_RE = /(?:第\s*(?:\d+|[一二三四五六七八九十百千]+)\s*[天日周月年]|(?:\d{2,4}\s*年)?\s*(?:\d{1,2}|[一二三四五六七八九十]{1,3}|[\u4e00-\u9fa5]{1,3})\s*月\s*(?:初)?(?:\d{1,2}|[一二三四五六七八九十]{1,3})\s*[日号]|\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|(?:去年|前年|三年前|五年前|十年前|当年|那年|那晚|那天|那次|当时|彼时|早先|从前|在[^，,。！？!?]{1,10}(?:之时|之前|期间|的时候))|第\s*\d+\s*楼(?:时|的时候)?|\b(?:back then|on day \d+|that night|earlier when|at that time|before they)\b)/i;
-const TRANSITION_CUE_RE = /(?:流转|经手|先后(?:经历)?|一路|一步步|历次|所有经过|全过程|变化过程|演变|怎么变成|怎么走到|怎么发展|如何变化|几经转手|转过几手|都经过了谁|经历过哪些|经历了哪些变化|完整经历|变化轨迹|从头到尾|完整经过|来龙去脉|哪几段|态度(?:是怎么|如何)?转折|怎么转折|\b(?:timeline|history of|how did .* change|step by step|all transitions|passed through)\b)/i;
+const TRANSITION_CUE_RE = /(?:流转|经手|先后(?:经历)?|一路|一步步|历次|所有经过|全过程|变化过程|演变|怎么变成|怎么走到|怎么发展|如何变化|几经转手|转过几手|改过几次|改了几次|变过几次|换过几次|都经过了谁|经历过哪些|经历了哪些变化|完整经历|变化轨迹|从头到尾|完整经过|来龙去脉|哪几段|态度(?:是怎么|如何)?转折|怎么转折|\b(?:timeline|history of|how did .* change|step by step|all transitions|passed through|how many times)\b)/i;
 const CAUSE_CUE_RE = /(?:为什么|为何|怎么会|原因|起因|缘由|怎么闹翻|为什么决裂|为什么反目|为什么消失|为什么会这样|为什么会变成|因何|导致|引发|源头是|\b(?:why did|what caused|reason for|because of)\b|なぜ|どうして)/i;
 const COMPARISON_CUE_RE = /(?:以前和现在|前后对比|对比|相比当初|比以前|和当初相比|变化有多大|有什么不同|前后变化|从.*?变成|从.*?再到|\b(?:compare|before and after|compared to|used to .* now)\b)/i;
 const WHO_KNOWS_CUE_RE = /(?:谁知道|知不知道|知道吗|是否知情|知情|隐瞒|瞒着|被瞒|蒙在鼓里|以为|误以为|以为.*?在哪|以为.*?是谁|有没有告诉|告诉了谁|谁揭开|谁发现了真相|认知|相信了什么|怎么看|\b(?:who knows|does .* know|unaware|secret|believes|thinks .* is|told .* about)\b|知っている|知らない)/i;
@@ -156,7 +156,7 @@ const ATTR_HINT_PATTERNS = [
     ['injury', /(?:伤势|受伤|重伤|旧伤|的伤|伤好|好了没有|痊愈|康复|中毒|解毒|治好|昏迷|醒来|伤口)/],
     ['identity', /(?:身份|真实身份|职业|头衔|官职|卧底|冒充|伪装|真身)/],
     ['organization', /(?:组织|阵营|门派|帮派|加入|脱离|叛逃|效力)/],
-    ['promise', /(?:约定|承诺|计划|打算|答应|任务|兑现|取消|作废|违约|完成了吗)/],
+    ['promise', /(?:约(?:定|好|的|在)|定好|承诺|计划|打算|答应|任务|兑现|取消|作废|违约|完成了吗|碰头|会面|见面|改期|改到|算不算|算数|作数|照旧|改过几次)/],
     ['secret', /(?:秘密|隐瞒|瞒着|知情|知道|真相|揭晓|坦白|偷听|蒙在鼓里)/],
 ];
 

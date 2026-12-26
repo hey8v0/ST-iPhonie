@@ -38,11 +38,13 @@ export function buildCurrentVisibleContext(coreChat, {
     contextSize = 0,
     excludeMessageId = null,
     directVisibleText = '',
+    maxMessages = Infinity,
 } = {}) {
     if (!Array.isArray(coreChat)) {
         return { known: false, visibleFloorIndices: new Set(), visibleHashes: new Set(), priorVisibleText: '', directVisibleNorm: '' };
     }
     const maxTokens = Number(contextSize) > 0 ? Math.max(256, Math.floor(Number(contextSize) * 0.78)) : Infinity;
+    const msgCap = Number.isFinite(Number(maxMessages)) && Number(maxMessages) > 0 ? Math.floor(Number(maxMessages)) : Infinity;
     // Exclude the newest trailing user prompt from "model already saw the answer" text!
     let lastIdx = coreChat.length - 1;
     if (lastIdx >= 0 && coreChat[lastIdx]?.is_user) lastIdx -= 1;
@@ -52,7 +54,7 @@ export function buildCurrentVisibleContext(coreChat, {
     const visibleHashes = new Set();
     const priorChunks = [];
 
-    for (let i = lastIdx; i >= 0; i -= 1) {
+    for (let i = lastIdx; i >= 0 && priorChunks.length < msgCap; i -= 1) {
         if (excludeMessageId !== null && i === excludeMessageId) continue;
         const msg = coreChat[i];
         if (!msg || msg.is_system) continue;
@@ -182,7 +184,7 @@ export function createTurnDedupeStore() {
         }
         let bucket = stateMap.get(scopeKey);
         if (!bucket) {
-            bucket = { turn: 0, lastChatLen: chatLen, lastAnchor: historyAnchor, lastReplyFloor: -1, lastReplySwipeId: 0, lastReplyHash: '', entries: new Map() };
+            bucket = { turn: 0, lastChatLen: chatLen, lastAnchor: historyAnchor, lastReplyFloor: -1, lastReplySwipeId: 0, lastReplyHash: '', prevSnapshot: null, entries: new Map() };
             stateMap.set(scopeKey, bucket);
             // Keep max 4 perspective buckets per state
             while (stateMap.size > 4) {
@@ -246,6 +248,39 @@ export function createTurnDedupeStore() {
         if (state && typeof state === 'object') pendingByState.delete(state);
     }
 
+    /**
+     * Phase C (C-04): Restores the pre-turn dedupe snapshot when a generation is retried (`regenerate`/`swipe`),
+     * so retrying Turn N after Turn N already committed never inherits Turn N's dedupe penalty!
+     */
+    function rollbackTurnForRetry(state, { scopeKey = '', chatLen = null } = {}) {
+        discardPendingTurn(state);
+        if (!state || typeof state !== 'object') return false;
+        const stateMap = byState.get(state);
+        if (!stateMap || !stateMap.size) return false;
+        let rolledBack = false;
+        const targets = scopeKey && stateMap.has(scopeKey)
+            ? [stateMap.get(scopeKey)]
+            : [...stateMap.values()];
+        for (const bucket of targets) {
+            if (!bucket?.prevSnapshot) continue;
+            if (chatLen !== null && Number.isInteger(Number(chatLen))) {
+                const effLen = Number(chatLen);
+                if (bucket.lastChatLen < effLen && bucket.lastReplyFloor < effLen) continue;
+            }
+            const snap = bucket.prevSnapshot;
+            bucket.turn = snap.turn;
+            bucket.lastChatLen = snap.lastChatLen;
+            bucket.lastAnchor = snap.lastAnchor;
+            bucket.lastReplyFloor = snap.lastReplyFloor;
+            bucket.lastReplySwipeId = snap.lastReplySwipeId;
+            bucket.lastReplyHash = snap.lastReplyHash;
+            bucket.entries = new Map(snap.entries);
+            bucket.prevSnapshot = null;
+            rolledBack = true;
+        }
+        return rolledBack;
+    }
+
     function commitPendingTurn(state, { liveChat = null } = {}) {
         if (!state || !pendingByState.has(state)) return false;
         const pending = pendingByState.get(state);
@@ -275,38 +310,62 @@ export function createTurnDedupeStore() {
         visibilityChecked = false,
         recentVisibleText = '',
         contextWindowMessages = 8,
+        previewOnly = false,
         ablation = {},
     } = {}) {
         if (ablation?.disableTurnDedupe || !state || !Array.isArray(groups) || !groups.length || queryProfile?.isExplicit) {
             return {
                 groups,
-                diagnostics: { enabled: !ablation?.disableTurnDedupe, visibilityChecked: Boolean(visibilityChecked), dedupedCount: 0, bypassedCount: 0, dedupedItems: [], bypassedItems: [] },
+                diagnostics: { enabled: !ablation?.disableTurnDedupe, visibilityChecked: Boolean(visibilityChecked), dedupedCount: 0, bypassedCount: 0, allCoveredByRecentProse: false, dedupedItems: [], bypassedItems: [] },
             };
         }
-        // If a previous turn had staged post-budget hits and the chat moved forward cleanly (not aborted, not swiped),
-        // auto-commit it now so callers that don't explicitly invoke `generationEnded()` still get exact post-budget dedupe!
-        const pending = pendingByState.get(state);
-        if (pending) {
-            pendingByState.delete(state);
-            const replyInfo = inspectReplyAt(liveChat, pending.chatLen);
-            const replyWasSwiped = Boolean(replyInfo && replyInfo.swipeId > 0);
-            if (pending.scopeKey === scopeKey && chatLen > pending.chatLen && !replyWasSwiped && pending.hits.length > 0) {
-                recordTurn({ ...pending, liveChat });
-            } else if (replyWasSwiped) {
-                const stMap = byState.get(state);
-                stMap?.get(scopeKey)?.entries?.clear();
+        // Phase C (C-04): Preview queries (`previewOnly === true`) MUST be strictly read-only —
+        // NEVER consume `pendingByState` and NEVER mutate `bucket`!
+        if (!previewOnly) {
+            // If a previous turn had staged post-budget hits and the chat moved forward cleanly (not aborted, not swiped),
+            // auto-commit it now so callers that don't explicitly invoke `generationEnded()` still get exact post-budget dedupe!
+            const pending = pendingByState.get(state);
+            if (pending) {
+                pendingByState.delete(state);
+                const replyInfo = inspectReplyAt(liveChat, pending.chatLen);
+                const replyWasSwiped = Boolean(replyInfo && replyInfo.swipeId > 0);
+                if (pending.scopeKey === scopeKey && chatLen > pending.chatLen && !replyWasSwiped && pending.hits.length > 0) {
+                    recordTurn({ ...pending, liveChat });
+                } else if (replyWasSwiped) {
+                    const stMap = byState.get(state);
+                    stMap?.get(scopeKey)?.entries?.clear();
+                }
             }
         }
-        const bucket = getScopeBucket(state, scopeKey, { chatLen, historyAnchor, liveChat });
-        if (!bucket || !bucket.entries.size) {
-            return {
-                groups,
-                diagnostics: { enabled: true, visibilityChecked: Boolean(visibilityChecked), dedupedCount: 0, bypassedCount: 0, dedupedItems: [], bypassedItems: [] },
-            };
-        }
+        const bucket = previewOnly
+            ? (byState.get(state)?.get(scopeKey) || null)
+            : getScopeBucket(state, scopeKey, { chatLen, historyAnchor, liveChat });
         const visibleCtx = visibilityChecked
             ? buildCurrentVisibleContext(coreChat, { contextSize, excludeMessageId, directVisibleText })
             : null;
+        const recentWindowCtx = visibilityChecked
+            ? buildCurrentVisibleContext(coreChat, {
+                contextSize,
+                excludeMessageId,
+                directVisibleText: '',
+                maxMessages: Math.max(2, Number(contextWindowMessages || 8)),
+            })
+            : null;
+        const canCheckFirstTurnRecentCoverage = Boolean(
+            visibilityChecked
+            && recentWindowCtx?.known
+            && recentWindowCtx.visibleFloorIndices.size > 0
+            && !queryProfile?.hasQuestionMark
+            && !queryProfile?.wantsVerbatimQuote
+            && !queryProfile?.explicitFollowUp
+            && !queryProfile?.topicInheritance?.isProgressionFollowUp,
+        );
+        if ((!bucket || !bucket.entries.size) && !canCheckFirstTurnRecentCoverage) {
+            return {
+                groups,
+                diagnostics: { enabled: true, visibilityChecked: Boolean(visibilityChecked), dedupedCount: 0, bypassedCount: 0, allCoveredByRecentProse: false, dedupedItems: [], bypassedItems: [] },
+            };
+        }
         const windowTurns = Math.max(2, Math.min(5, Math.floor(Math.max(4, Number(contextWindowMessages || 8)) / 2)));
         const curTerms = queryTermSet(queryProfile);
         const recentVisNorm = normalizeLexicalText(recentVisibleText || '');
@@ -316,8 +375,36 @@ export function createTurnDedupeStore() {
         const updated = groups.map(group => {
             if (!group) return group;
             const key = group.sourceGroup || group.id || '';
-            const prev = key ? bucket.entries.get(key) : null;
-            if (!prev) return group;
+            const prev = (bucket && key) ? bucket.entries.get(key) : null;
+            if (!prev) {
+                // Phase C (C-05): Even on the first turn a candidate appears, if this is a non-question / non-verbatim
+                // continuation and equivalent content is ALREADY visibly covered inside THIS turn's `coreChat`,
+                // mark it covered so we never re-inject redundant history just to fill budget!
+                if (canCheckFirstTurnRecentCoverage && !group.isDerivedStateChain && isEvidenceVisibleInCurrentContext(group, recentWindowCtx, bodies)) {
+                    const rawScore = Number(group.rerankScore ?? group.score ?? 0);
+                    const penalized = Number((rawScore * 0.62).toFixed(4));
+                    dedupedItems.push({
+                        key: key || String(group.messageId ?? ''),
+                        floor: group.messageId ?? null,
+                        ageTurns: 0,
+                        prevTier: 'visible_recent',
+                        fromScore: Number(rawScore.toFixed(4)),
+                        toScore: penalized,
+                        suppressDuplicateFull: true,
+                        reason: 'already_covered_by_recent_prose',
+                    });
+                    return {
+                        ...group,
+                        rerankScore: penalized,
+                        score: penalized,
+                        hybridScore: penalized,
+                        dedupedRecent: true,
+                        dedupeSuppressFull: true,
+                        alreadyCoveredByRecentProse: true,
+                    };
+                }
+                return group;
+            }
 
             const age = bucket.turn - prev.turn;
             const curHash = canonicalBodyHash(group, bodies);
@@ -444,6 +531,13 @@ export function createTurnDedupeStore() {
             );
         }
 
+        const nonDowngraded = finalGroups.filter(g => g && !g.falsePremiseDowngraded);
+        const allCoveredByRecentProse = Boolean(
+            canCheckFirstTurnRecentCoverage
+            && nonDowngraded.length > 0
+            && nonDowngraded.every(g => g.alreadyCoveredByRecentProse === true),
+        );
+
         return {
             groups: finalGroups,
             diagnostics: {
@@ -452,6 +546,7 @@ export function createTurnDedupeStore() {
                 windowTurns,
                 dedupedCount: dedupedItems.length,
                 bypassedCount: bypassedItems.length,
+                allCoveredByRecentProse,
                 dedupedItems: dedupedItems.slice(0, 8),
                 bypassedItems: bypassedItems.slice(0, 8),
             },
@@ -474,6 +569,16 @@ export function createTurnDedupeStore() {
         if (!state || queryProfile?.isExplicit) return;
         const bucket = getScopeBucket(state, scopeKey, { chatLen, historyAnchor, liveChat });
         if (!bucket) return;
+        // Snapshot prior state before mutating so `rollbackTurnForRetry` can undo this turn cleanly on regenerate/swipe.
+        bucket.prevSnapshot = {
+            turn: bucket.turn,
+            lastChatLen: bucket.lastChatLen,
+            lastAnchor: bucket.lastAnchor,
+            lastReplyFloor: bucket.lastReplyFloor,
+            lastReplySwipeId: bucket.lastReplySwipeId,
+            lastReplyHash: bucket.lastReplyHash,
+            entries: new Map(bucket.entries),
+        };
         // Advance turn counter when chat progressed (do not advance on duplicate reroll of same chatLen+anchor),
         // and ALWAYS bind `lastReplyFloor` on the very first recorded turn so Turn 1 -> Turn 2 swipe checks work!
         if (chatLen !== bucket.lastChatLen || historyAnchor !== bucket.lastAnchor) {
@@ -538,6 +643,7 @@ export function createTurnDedupeStore() {
         updatePendingHits,
         commitPendingTurn,
         discardPendingTurn,
+        rollbackTurnForRetry,
         clearState,
     };
 }

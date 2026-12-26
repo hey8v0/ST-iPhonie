@@ -26,15 +26,17 @@ import {
     storyOrder,
 } from '../facts/model.js';
 import { extractStoryTimeFromText } from '../facts/scene-frame.js';
-import { getHash } from '../shared/text.js';
+import { getHash, normalizeChineseWeekdays } from '../shared/text.js';
 import { parseStoryTimeRank, compareStoryTimeRanks } from './query-intent.js';
 import {
     analyzeProseEpistemicProfile,
     classifyEvidenceRelation,
     EVIDENCE_RELATIONS,
     FACT_NATURES,
+    INNER_THOUGHT_RE,
     isAllowedForPerspective,
 } from './conflict-epistemic.js';
+import { isRestrictedPerspective, resolvePerspectivePeople } from '../shared/entity-match.js';
 
 const escapeRegExp = v => String(v || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -82,7 +84,7 @@ const RESIDENCE_MOVE_RE = /(?:搬到|搬去|搬进了?|迁居|定居(?:在|于)?
 const ORG_CHANGE_RE = /(?:加入(?:了)?|脱离(?:了)?|叛离(?:了)?|退出(?:了)?|被逐出|效忠于?|投靠(?:了)?)([^，,。！？!?；;\n]{2,16})/;
 
 // --- Common Item/Entity Extraction when No Fact Cards Exist ---
-const ITEM_NOUN_RE = /([^\s，,。！？!?；;：:"“”'‘’（）()【】\[\]把将给拿取带借还送丢偷藏留交找看对在的了着过是有和与跟向被由从到这那一某曾又却再仍还已刚正]{0,4}(?:钥匙|密匙|药匙|铜钥|玉佩|玉坠|玉牌|玉印|玉符|玉簪|玉珏|扳指|戒指|银戒|印章|印鉴|印盒|印箱|令牌|舵令|符牌|信物|怀表|匕首|短匕|短剑|短刀|佩剑|长剑|剑穗|手札|手记|日记|账本|账册|地契|金契|密信|密函|地图|卷轴|徽章|舵徽|吊坠|项链|发簪|耳坠|手镯|锦囊|药瓶|药碾|解药|护符|怀刀|铜镜|罗盘|星盘|银哨|铜哨|角哨|警哨|船票|车票|通行证|密钥卡|门禁卡|信号灯|航灯|矿灯|望远镜|指南针|档案袋|U盘|硬盘|契约|盒|匣|酒壶|茶盏|茶壶|算盘|铃铛|驼铃|梳子|折扇|镇纸|水囊|古砚|针匣|香炉|主帆|铜筒|雪参|书签|屏风|沙漏|铁箱|避水珠|六分仪|烟斗|短笛|戒尺))/g;
+const ITEM_NOUN_RE = /([^\s，,。！？!?；;：:"“”'‘’（）()【】\[\]把将给拿取带借还送丢偷藏留交找看对在的了着过是有和与跟向被由从到这那一某曾又却再仍还已刚正]{0,4}(?:钥匙|密匙|药匙|铜钥|玉佩|玉坠|玉牌|玉印|玉符|玉簪|玉珏|扳指|戒指|银戒|印章|印鉴|印盒|印箱|令牌|舵令|符牌|信物|怀表|匕首|短匕|短剑|短刀|佩剑|长剑|剑穗|手札|手记|日记|账本|账册|地契|金契|密信|密函|地图|卷轴|徽章|舵徽|吊坠|项链|发簪|耳坠|手镯|锦囊|药瓶|药碾|解药|护符|怀刀|铜镜|罗盘|星盘|银哨|铜哨|角哨|警哨|铁哨|骨哨|竹哨|哨子|船票|车票|通行证|密钥卡|门禁卡|信号灯|航灯|矿灯|望远镜|指南针|档案袋|U盘|硬盘|契约|盒|匣|酒壶|茶盏|茶壶|算盘|铃铛|驼铃|铜铃|银铃|铁铃|金铃|风铃|梳子|折扇|镇纸|水囊|古砚|针匣|香炉|主帆|铜筒|雪参|书签|屏风|沙漏|铁箱|避水珠|六分仪|烟斗|短笛|戒尺))/g;
 const QUALIFIER_STOP_RE = /^(?:一把|一枚|一块|一件|一只|一支|一柄|一盏|一架|一具|一对|一本|一份|那把|那枚|那块|那件|那柄|那盏|这把|这枚|这块|这件|这柄|这盏|他的|她的|我的|你的|那个|这个|将|把|给|拿|取|带|借|还|送|丢|偷|藏|留|交|找|看|对|在|的|了|着|过|是|有|和|与|把那|将那|把这|将这)+/;
 const EVENT_INTRO_BOUNDARY_RE = /(?:都在议论|都在传|都在说|纷纷议论|纷纷传言|议论|传闻|谣传|传言|风传|流言|听说|据说|听闻|声称|谎称|发誓|断定|咬定|亲眼看见|亲眼目睹|亲眼见到|亲眼查证|亲眼查明|亲耳听到|看见|看到|目睹|发现|查证|查明|证实|确认|坚称|认为|以为|怀疑|提到|关于|起因是|真相是|那场|这场|当年那场|上次那场|所谓)/g;
 
@@ -205,9 +207,261 @@ export function extractEventTopicKey(sentence = '', knownEntities = []) {
     return null;
 }
 
+// Matching depends on labels, trigger cues, participants, time/place cues, and relation parties,
+// even if IDs stay stable. Preserve order because some extraction paths iterate cards in order.
+function observationCardSignature(cards) {
+    if (!Array.isArray(cards) || !cards.length) return 'nocards';
+    const raw = JSON.stringify(cards.map(card => {
+        const f = card?.fields && typeof card.fields === 'object' ? card.fields : null;
+        return [
+            card?.id || '',
+            card?.kind || '',
+            card?.name || '',
+            Array.isArray(card?.aliases) ? card.aliases : [],
+            Array.isArray(card?.triggers) ? card.triggers : [],
+            f ? [
+                f['双方'] || '',
+                f['参与者'] || '',
+                f['人物'] || '',
+                f['涉及人物'] || '',
+                f['期限'] || '',
+                f['时间'] || '',
+                f['日期'] || '',
+                f['地点'] || '',
+                f['内容'] || '',
+                f['起因'] || '',
+            ] : null,
+        ];
+    }));
+    return `${getHash(raw)}:${raw.length}`;
+}
+
+function cloneObservation(obs) {
+    return {
+        ...obs,
+        knownBy: Array.isArray(obs.knownBy) ? obs.knownBy.slice() : [],
+        uninformedBy: Array.isArray(obs.uninformedBy) ? obs.uninformedBy.slice() : [],
+        povRestriction: obs.povRestriction ? {
+            ...obs.povRestriction,
+            restrictedTo: Array.isArray(obs.povRestriction.restrictedTo) ? obs.povRestriction.restrictedTo.slice() : [],
+            hiddenFrom: Array.isArray(obs.povRestriction.hiddenFrom) ? obs.povRestriction.hiddenFrom.slice() : [],
+        } : null,
+        supportingFloors: Array.isArray(obs.supportingFloors) ? obs.supportingFloors.slice() : [],
+        refutingFloors: Array.isArray(obs.refutingFloors) ? obs.refutingFloors.slice() : [],
+        ...(Array.isArray(obs.ambiguousCardIds) ? { ambiguousCardIds: obs.ambiguousCardIds.slice() } : {}),
+        ...(Array.isArray(obs.participants) ? { participants: obs.participants.slice() } : {}),
+        ...(Array.isArray(obs.places) ? { places: obs.places.slice() } : {}),
+        ...(Array.isArray(obs.timeCues) ? { timeCues: obs.timeCues.slice() } : {}),
+    };
+}
+
+const PROMISE_DELAY_RE = /(?:延期到|推迟到|改期至)/;
+const PROMISE_RESCHEDULE_RE = /(?:延期到|推迟到|改期(?:至|到)?|改到|改在|改至|改为|换到|移到|调整到|顺延到|延后到|提前到)/;
+const PROMISE_EVENT_NOUN_RE = /(?:约定|会面|见面|碰头|约会|相约|喝茶|赴约|聚会|面谈|商议|计划|行程|安排)/;
+const HYPO_ITEM_GUARD_RE = /(?:如果|要是|倘若|假如|万一|假设|梦见|做梦|梦里|梦中)/;
+const NON_PERSON_PAIR_STOP_RE = /^(?:原定|原本|原来|原先|之前|后来|今天|明天|后天|昨天|今晚|明晚|周五|周六|周日|周一|周二|周三|周四|上午|下午|晚上|清晨|傍晚|茶馆|渡口|码头|车站|广场|花店|邮局|会面|见面|碰头|约定|计划|事情|时间|地点|消息|电话|短信|大家|众人|他们|她们|我们|你们|自己|对方|停业|取消|别人|外人|路人|有人|没人|这里|那里|那场|这场|旧约|新约)$/;
+
+export function extractProseParticipants(sentence = '', knownPeople = [], { includeQueryPairs = false } = {}) {
+    const out = [];
+    const add = raw => {
+        const clean = String(raw || '').trim();
+        if (clean.length < 2 || clean.length > 6) return;
+        if (NON_PERSON_PAIR_STOP_RE.test(clean)) return;
+        if (/[的了着过在把将到去来有是要没不又再都还已刚正很也与和跟同给向对被由从]/.test(clean)) return;
+        if (!out.includes(clean)) out.push(clean);
+    };
+    for (const p of (Array.isArray(knownPeople) ? knownPeople : [])) {
+        if (p && p.length >= 2 && sentence.includes(p)) add(p);
+    }
+    if (out.length < 2) {
+        const pairPatterns = [
+            /(?:^|[，,。！？!?；;\s])([\u4e00-\u9fa5]{2,3})(?:和|与|跟|同)([\u4e00-\u9fa5]{2,3})(?=(?:彻底|正式|最终|已经|已|又|再度|再次|还是|临时|只好|决定|随后|干脆|直接)?(?:约定|相约|约好|把|将|在|去|取消|改|推迟|延期|决定|打算|一起))/g,
+            /(?:^|[，,。！？!?；;\s])([\u4e00-\u9fa5]{2,3})(?:给|向|对)([\u4e00-\u9fa5]{2,3})(?=打电话|打去电话|发短信|发消息|传话|通知|留话|写信|说)/g,
+        ];
+        if (includeQueryPairs) {
+            pairPatterns.push(
+                /(?:^|[，,。！？!?；;\s])([\u4e00-\u9fa5]{2,3})(?:和|与|跟|同)([\u4e00-\u9fa5]{2,3})(?=(?:周|星期|礼拜|今天|明天|后天|昨天|原定|原本|原先|原来|最初|现在|目前|还|的|那场|那次|那回|之前|早先))/g,
+            );
+        }
+        for (const re of pairPatterns) {
+            re.lastIndex = 0;
+            let m;
+            while ((m = re.exec(sentence))) {
+                add(m[1]);
+                add(m[2]);
+            }
+        }
+    }
+    return out;
+}
+
+function extractProsePlaces(sentence = '') {
+    const out = [];
+    const add = raw => {
+        const clean = String(raw || '').trim().replace(/^[的了着在到于去]+/, '').replace(/[里内中处上下的]$/, '').trim();
+        if (clean.length < 2 || clean.length > 6) return;
+        if (/[的了着过在把将给向对和与跟点分时午]/.test(clean)) return;
+        if (/^(?:周[一二三四五六日天]|星期[一二三四五六日天]|上午|下午|晚上|明天|今天|后天|这里|那里|原定|原来|见面|会面|碰头|约定|时候|时间|地方|打电话|发短信)$/.test(clean)) return;
+        if (!out.includes(clean)) out.push(clean);
+    };
+    const patterns = [
+        /(?:在|于|到|去)([\u4e00-\u9fa5]{2,5}?)(?:碰头|见面|会面|喝茶|吃饭|相见|相约|等候|见)/g,
+        /(?:改到|改在|改至|换到|移到)(?:[^，,。！？!?；;]{0,12}?的)?([\u4e00-\u9fa5]{2,5})(?=[，,。！？!?；;]|$|碰头|见面|会面|喝茶|见)/g,
+        /(?:^|[，,。！？!?；;\s])([\u4e00-\u9fa5]{2,5}?)(?:停业|关门|歇业|封锁|失火|塌方)/g,
+        /(?:^|[，,。！？!?；;\s把将在到于的])([\u4e00-\u9fa5]{2,5}?)(?:的)?(?:会面|见面|碰头|约定)/g,
+    ];
+    for (const re of patterns) {
+        re.lastIndex = 0;
+        let m;
+        while ((m = re.exec(sentence))) add(m[1]);
+    }
+    return out;
+}
+
+function extractProseTimeCues(sentence = '') {
+    const cues = new Set();
+    const norm = normalizeChineseWeekdays(sentence);
+    THREAD_TIME_CUE_RE.lastIndex = 0;
+    let m;
+    while ((m = THREAD_TIME_CUE_RE.exec(norm))) {
+        const tok = String(m[0] || '').trim();
+        if (tok.length >= 2) {
+            cues.add(tok);
+            const wd = tok.match(/^周[一二三四五六日]/);
+            if (wd) cues.add(wd[0]);
+        }
+    }
+    for (const wd of (norm.match(/周[一二三四五六日]/g) || [])) {
+        cues.add(wd);
+    }
+    return [...cues];
+}
+
+const THREAD_TIME_CUE_RE = /(?:(?:周|星期|礼拜)[一二三四五六日天]|第[0-9一二三四五六七八九十百零两]+[日天夜回章幕月]|[0-9一二三四五六七八九十]+月[0-9一二三四五六七八九十]+[日号]|(?:初|十|廿|卅)[一二三四五六七八九十]|(?:上午|下午|晚上|傍晚|清晨|午后|夜间|深夜|凌晨|子时|丑时|寅时|卯时|辰时|巳时|午时|未时|申时|酉时|戌时|亥时)?[0-9一二三四五六七八九十]+点(?:半|[0-9一二三四五六七八九十]+分)?|(?:今|明|后|昨|前)[天日夜早晚]|(?:端午|中秋|元宵|重阳|冬至|除夕|立春|清明))/g;
+
+function extractThreadParticipants(card) {
+    const f = card?.fields && typeof card.fields === 'object' ? card.fields : {};
+    const raw = [f['参与者'], f['人物'], f['涉及人物'], f['双方']].filter(Boolean).join('、');
+    return [...new Set(
+        raw.split(/[与和跟同、,，/&+；;\s]+/)
+            .map(s => s.trim())
+            .filter(s => s.length >= 2),
+    )];
+}
+
+function extractThreadTimeCues(card) {
+    const f = card?.fields && typeof card.fields === 'object' ? card.fields : {};
+    const raw = normalizeChineseWeekdays([f['期限'], f['时间'], f['日期'], f['内容'], card?.name].filter(Boolean).join(' '));
+    const cues = new Set();
+    THREAD_TIME_CUE_RE.lastIndex = 0;
+    let m;
+    while ((m = THREAD_TIME_CUE_RE.exec(raw))) {
+        const tok = String(m[0] || '').trim();
+        if (tok.length >= 2) {
+            cues.add(tok);
+            const wd = tok.match(/^周[一二三四五六日]/);
+            if (wd) cues.add(wd[0]);
+        }
+    }
+    for (const wd of (raw.match(/周[一二三四五六日]/g) || [])) {
+        cues.add(wd);
+    }
+    return [...cues];
+}
+
+function extractThreadPlaceOrContentCues(card) {
+    const f = card?.fields && typeof card.fields === 'object' ? card.fields : {};
+    const out = new Set();
+    for (const tr of (card?.triggers || [])) {
+        const s = String(tr || '').trim();
+        if (s.length >= 2) out.add(s);
+    }
+    for (const raw of [f['地点'], f['起因']]) {
+        for (const part of String(raw || '').split(/[与和跟同、,，。！？!?；;\s]+/)) {
+            const s = part.trim();
+            if (s.length >= 2 && s.length <= 12) out.add(s);
+        }
+    }
+    return [...out];
+}
+
+// Order-independent thread candidate disambiguation: triggers only propose candidates;
+// when multiple thread cards match, require a unique direct name/alias hit or strict
+// dominance on non-shared participants/date/place cues, else leave ambiguous for verification.
+function resolveMatchingThreadCard(threadCards, sentence) {
+    const normSentence = normalizeChineseWeekdays(sentence);
+    const matched = threadCards.filter(tc =>
+        [tc.name, ...(tc.aliases || []), ...(tc.triggers || [])].some(k => k && (sentence.includes(k) || normSentence.includes(normalizeChineseWeekdays(k)))),
+    );
+    if (matched.length === 0) return { card: null, ambiguous: false, candidates: [] };
+    if (matched.length === 1) return { card: matched[0], ambiguous: false, candidates: matched };
+
+    const meta = matched.map(tc => ({
+        card: tc,
+        directNameHit: [tc.name, ...(tc.aliases || [])].some(k => k && k.length >= 2 && (sentence.includes(k) || normSentence.includes(normalizeChineseWeekdays(k)))),
+        participants: extractThreadParticipants(tc),
+        timeCues: extractThreadTimeCues(tc),
+        placeCues: extractThreadPlaceOrContentCues(tc),
+    }));
+
+    const directWinners = meta.filter(m => m.directNameHit);
+    if (directWinners.length === 1) {
+        return { card: directWinners[0].card, ambiguous: false, candidates: matched };
+    }
+    if (directWinners.length > 1) {
+        return { card: null, ambiguous: true, candidates: matched };
+    }
+
+    const totalCands = meta.length;
+    const countShared = getter => {
+        const counts = new Map();
+        for (const item of meta) {
+            for (const cue of new Set(getter(item))) {
+                counts.set(cue, (counts.get(cue) || 0) + 1);
+            }
+        }
+        return counts;
+    };
+    const pCounts = countShared(m => m.participants);
+    const tCounts = countShared(m => m.timeCues);
+    const plCounts = countShared(m => m.placeCues);
+
+    const cueSets = meta.map(m => {
+        const cues = new Set();
+        for (const p of m.participants) {
+            if ((pCounts.get(p) || 0) < totalCands && sentence.includes(p)) cues.add(`p:${p}`);
+        }
+        for (const t of m.timeCues) {
+            const normT = normalizeChineseWeekdays(t);
+            if ((tCounts.get(t) || 0) < totalCands && (sentence.includes(t) || normSentence.includes(normT))) cues.add(`t:${normT}`);
+        }
+        for (const pl of m.placeCues) {
+            if ((plCounts.get(pl) || 0) < totalCands && sentence.includes(pl)) cues.add(`pl:${pl}`);
+        }
+        return { card: m.card, cues };
+    });
+
+    const dominators = cueSets.filter(cand => {
+        if (cand.cues.size === 0) return false;
+        return cueSets.every(other => {
+            if (other === cand) return true;
+            if (other.cues.size >= cand.cues.size) return false;
+            for (const c of other.cues) {
+                if (!cand.cues.has(c)) return false;
+            }
+            return true;
+        });
+    });
+
+    if (dominators.length === 1) {
+        return { card: dominators[0].card, ambiguous: false, candidates: matched };
+    }
+    return { card: null, ambiguous: true, candidates: matched };
+}
+
 /**
  * Extracts structured, evidence-backed state observations from a single floor's prose.
- * Cached by `(floor, textHash, entitySig)` for O(1) warm lookup on repeated turns.
+ * Cached by `(floor, textHash, swipeKey, entitySig, peopleSig)` for O(1) warm lookup on repeated turns.
  */
 export function extractProseStateObservations(floor, rawText, {
     speaker = '',
@@ -216,6 +470,7 @@ export function extractProseStateObservations(floor, rawText, {
     knownPeople = [],
     storyTime = '',
     swipeKey = '',
+    cardSignature = null,
 } = {}) {
     const text = String(rawText || '').trim();
     if (!text) return [];
@@ -225,11 +480,15 @@ export function extractProseStateObservations(floor, rawText, {
         ...cards.filter(c => c?.kind === 'person').flatMap(c => [c.name, ...(c.aliases || [])]),
     ].map(s => String(s || '').trim()).filter(s => s.length >= 2))];
 
-    const entitySig = cards.length ? getHash(cards.map(c => c.id || c.name).sort().join('|')) : 'nocards';
-    const peopleSig = people.length ? getHash(people.slice().sort().join('|')) : 'nopeople';
-    const cacheKey = `${floor}|${getHash(text)}|${speaker}|${isUser ? 1 : 0}|${storyTime || ''}|${entitySig}|${peopleSig}`;
+    const entitySig = cardSignature ?? observationCardSignature(cards);
+    const peopleRaw = people.length ? JSON.stringify(people) : '';
+    const peopleSig = peopleRaw ? `${getHash(peopleRaw)}:${peopleRaw.length}` : 'nopeople';
+    const cacheKey = JSON.stringify([floor, getHash(text), text.length, speaker, Boolean(isUser), storyTime || '', swipeKey || '', entitySig, peopleSig]);
     if (proseObsCache.has(cacheKey)) {
-        return proseObsCache.get(cacheKey);
+        const hit = proseObsCache.get(cacheKey);
+        proseObsCache.delete(cacheKey);
+        proseObsCache.set(cacheKey, hit);
+        return hit.map(cloneObservation);
     }
 
     const floorStoryTime = storyTime || extractStoryTimeFromText(text);
@@ -279,6 +538,13 @@ export function extractProseStateObservations(floor, rawText, {
             refutingFloors: [],
             evidenceSnippet: clip(obs.evidenceSnippet || text, 56),
             sourceOrigin: 'prose_floor',
+            ...(obs.pendingVerification ? { pendingVerification: true } : {}),
+            ...(Array.isArray(obs.ambiguousCardIds) && obs.ambiguousCardIds.length ? { ambiguousCardIds: obs.ambiguousCardIds.slice() } : {}),
+            ...(obs.isTerminalCancel ? { isTerminalCancel: true } : {}),
+            ...(obs.promiseStatus ? { promiseStatus: obs.promiseStatus } : {}),
+            ...(Array.isArray(obs.participants) && obs.participants.length ? { participants: obs.participants.slice() } : {}),
+            ...(Array.isArray(obs.places) && obs.places.length ? { places: obs.places.slice() } : {}),
+            ...(Array.isArray(obs.timeCues) && obs.timeCues.length ? { timeCues: obs.timeCues.slice() } : {}),
         });
     };
 
@@ -390,8 +656,8 @@ export function extractProseStateObservations(floor, rawText, {
                     evidenceSnippet: span,
                 };
 
-                // Guard counterfactual wishes/regrets ("如果他拿走了钥匙就好了", "如果当初没有把钥匙交给他……")
-                if (spanProf.isCounterfactual) return;
+                // Guard counterfactual wishes/regrets, conditional hypotheticals ("要是交给他呢？"), and pure questions ("他接到了吗？")
+                if (spanProf.isCounterfactual || spanProf.isQuestion || (spanProf.isDreamOrHypo && HYPO_ITEM_GUARD_RE.test(span))) return;
 
                 // Partial negation ("钥匙确实被拿走了，但不是他拿的") -> item IS taken, never attribute to negated suspect
                 if (/确实被(?:拿走|偷走|取走|带走)/.test(span) && /(?:但不是|并非|不是[^，,。]{1,6}拿的)/.test(span)) {
@@ -637,7 +903,20 @@ export function extractProseStateObservations(floor, rawText, {
                 evidenceSnippet: sentence,
             };
 
-            if (!isOnlyMinor && !REL_TSUNDERE_GUARD_RE.test(sentence)) {
+            const hasSurfaceWithInnerWary = /(?:表面(?:上)?(?:道歉|握手|和解|和好|客气|微笑|原谅)[^。！？!\n]{0,20}(?:心里|心中|心底|内心|暗自|实则|却)[^。！？!\n]{0,14}(?:戒备|提防|防备|警惕|记恨|不满|放不下|并未原谅|没有原谅|怀疑))/.test(sentence);
+            if (hasSurfaceWithInnerWary) {
+                // Non-mechanical B-04 rule: surface apology/handshake with inner wariness NEVER establishes mutual reconciliation!
+                pushObs({
+                    ...relBase,
+                    attribute: 'relationship_public_action',
+                    value: '公开道歉/握手（表面互动，未确认双方内心和解）',
+                    actionType: 'public_action',
+                    isStateTransitionAction: true,
+                    knownBy: [],
+                    uninformedBy: [],
+                    povRestriction: null,
+                });
+            } else if (!isOnlyMinor && !REL_TSUNDERE_GUARD_RE.test(sentence)) {
                 // Nuanced complex-relationship guards BEFORE generic stage labels!
                 if (REL_FAKE_COUPLE_RE.test(sentence)) {
                     pushObs({ ...relBase, attribute: 'relationship_status', value: '假扮情侣（实为搭档）', actionType: 'ally', isStateTransitionAction: true });
@@ -664,20 +943,33 @@ export function extractProseStateObservations(floor, rawText, {
             if (REL_MISUNDERSTAND_RE.test(sentence)) {
                 pushObs({ ...relBase, attribute: 'misunderstanding', value: clip(sentence, 40), actionType: 'misunderstand', isStateTransitionAction: true });
             }
-            // One-way attitude detection ("A对B信任 / B却私下怀疑A")
+            // Directional attitude detection (emits BOTH `A->B` and `B->A` independently, gating private inner attitudes!)
             if (mentionedPeople.length >= 2) {
                 const [p1, p2] = mentionedPeople;
-                const attRe = new RegExp(`(${escapeRegExp(p1)}|${escapeRegExp(p2)})[^，,。！？!?；;\n]{0,10}?(?:对(${escapeRegExp(p1)}|${escapeRegExp(p2)})|暗中|私下|始终|依然)?[^，,。！？!?；;\n]{0,8}?(信任|怀疑|提防|防备|戒备|怨恨|敌视|倾心|信赖|忌惮|原谅)`);
-                const am = attRe.exec(sentence);
-                if (am && am[1] && am[3]) {
+                const attRe = new RegExp(`(${escapeRegExp(p1)}|${escapeRegExp(p2)})[^，,。！？!?；;\n]{0,14}?(?:对(${escapeRegExp(p1)}|${escapeRegExp(p2)})|心里|心中|内心|暗自|暗中|私下|始终|依然)?[^，,。！？!?；;\n]{0,10}?(信任|怀疑|提防|防备|戒备|警惕|怨恨|敌视|倾心|信赖|忌惮|原谅|释怀|不再计较)`, 'g');
+                const seenDir = new Set();
+                let am;
+                while ((am = attRe.exec(sentence))) {
+                    if (!am[1] || !am[3]) continue;
                     const subj = am[1];
                     const obj = am[2] && am[2] !== subj ? am[2] : (subj === p1 ? p2 : p1);
+                    const dk = `${normalizeName(subj)}->${normalizeName(obj)}`;
+                    if (seenDir.has(dk)) continue;
+                    seenDir.add(dk);
+                    const isPrivateInner = INNER_THOUGHT_RE.test(am[0]) || /(?:心里|心中|内心|暗自|暗中|私下)/.test(am[0]);
                     pushObs({
                         ...relBase,
-                        attribute: `attitude:${normalizeName(subj)}->${normalizeName(obj)}`,
+                        attribute: `attitude:${dk}`,
                         value: `${subj}对${obj}：${am[3]}`,
                         actionType: 'attitude',
                         isStateTransitionAction: true,
+                        ...(isPrivateInner
+                            ? {
+                                knownBy: [subj],
+                                uninformedBy: [obj],
+                                povRestriction: { secret: true, knownBy: [subj], restrictedTo: [subj], hiddenFrom: [obj] },
+                            }
+                            : {}),
                     });
                 }
             }
@@ -745,23 +1037,65 @@ export function extractProseStateObservations(floor, rawText, {
             }
         }
 
-        // Promises / Threads (including delay, re-promise, and completed->follow-up task chains)
+        // Promises / Threads (including schedule, reschedule/replace, pure cancel, re-promise, and follow-up task chains)
         const hasFollowupTask = /(?:引出后续任务|衍生[^，,。]{0,6}任务|新的后续任务)/.test(sentence);
         const hasRePromise = /(?:重新立约|重新承诺|重新约定)/.test(sentence);
-        const hasDelay = /(?:延期到|推迟到|改期至)/.test(sentence);
-        if (sentProfile.isPlanOrPromise || sentProfile.isPlanCancelled || sentProfile.isPlanFulfilled || hasFollowupTask || hasRePromise || hasDelay) {
-            const tCard = threadCards.find(tc => [tc.name, ...(tc.aliases || []), ...(tc.triggers || [])].some(k => k && sentence.includes(k)));
+        const hasLegacyDelay = PROMISE_DELAY_RE.test(sentence);
+        const hasReschedule = PROMISE_RESCHEDULE_RE.test(sentence) && (hasLegacyDelay || PROMISE_EVENT_NOUN_RE.test(sentence));
+        const isHypoOrQuestionPromise = sentProfile.isCounterfactual || sentProfile.isQuestion
+            || (sentProfile.isDreamOrHypo && HYPO_ITEM_GUARD_RE.test(sentence));
+        if (!isHypoOrQuestionPromise && (sentProfile.isPlanOrPromise || sentProfile.isPlanCancelled || sentProfile.isPlanFulfilled || hasFollowupTask || hasRePromise || hasReschedule)) {
+            const threadMatch = resolveMatchingThreadCard(threadCards, sentence);
+            const tCard = threadMatch.card;
+            const ambiguousCardIds = threadMatch.ambiguous
+                ? threadMatch.candidates.map(c => c.id).filter(Boolean).sort()
+                : [];
+            const participants = extractProseParticipants(sentence, people);
+            const places = extractProsePlaces(sentence);
+            const timeCues = extractProseTimeCues(sentence);
+            const pairKey = participants.length >= 2
+                ? `promise:pair:${participants.slice(0, 2).map(normalizeName).sort().join('&')}`
+                : '';
             const topic = tCard
                 ? { key: `thread:${tCard.id}`, name: tCard.name }
-                : extractEventTopicKey(sentence, allEntityNames);
+                : threadMatch.ambiguous
+                    ? {
+                        key: `thread:ambiguous:${ambiguousCardIds.join('+') || 'multi'}`,
+                        name: `待核实约定（${threadMatch.candidates.map(c => c.name).sort().join(' / ')}）`,
+                    }
+                    : pairKey
+                        ? { key: pairKey, name: `${participants[0]}与${participants[1]}的约定` }
+                        : (extractEventTopicKey(sentence, allEntityNames)
+                            || ((places.length || timeCues.length)
+                                ? { key: `promise:orphan:${places[0] || timeCues[0]}`, name: `${places[0] || timeCues[0]}的约定` }
+                                : null));
             if (topic) {
-                const isActiveTransition = hasFollowupTask || hasRePromise || hasDelay || sentProfile.isPlanFulfilled || sentProfile.isPlanCancelled;
+                const isPureCancel = !hasReschedule && !hasRePromise && !hasFollowupTask && !sentProfile.isPlanFulfilled && sentProfile.isPlanCancelled;
+                const isActiveTransition = !threadMatch.ambiguous && !effectiveFlashback
+                    && (hasFollowupTask || hasRePromise || hasReschedule || sentProfile.isPlanFulfilled || isPureCancel);
                 const val = hasFollowupTask ? `衍生后续任务：${clip(sentence, 28)}`
                     : hasRePromise ? `重新立约：${clip(sentence, 28)}`
-                        : hasDelay ? `已延期：${clip(sentence, 28)}`
-                            : sentProfile.isPlanFulfilled ? '已兑现/完成'
-                                : sentProfile.isPlanCancelled ? '已取消/作废'
-                                    : '计划/约定（未兑现）';
+                        : hasLegacyDelay ? `已延期：${clip(sentence, 28)}`
+                            : hasReschedule ? `已改期：${clip(sentence, 36)}`
+                                : sentProfile.isPlanFulfilled ? '已兑现/完成'
+                                    : isPureCancel ? `已取消/作废：${clip(sentence, 36)}`
+                                        : `约定：${clip(sentence, 36)}`;
+                const promiseStatus = hasFollowupTask ? 'followup'
+                    : hasRePromise ? 'repromised'
+                        : hasReschedule ? 'rescheduled'
+                            : sentProfile.isPlanFulfilled ? 'fulfilled'
+                                : isPureCancel ? 'cancelled'
+                                    : 'scheduled';
+                const rawNature = threadMatch.ambiguous
+                    ? FACT_NATURES.DISPUTED_CONFLICT
+                    : (hasFollowupTask || hasRePromise || hasReschedule || sentProfile.isPlanFulfilled)
+                        ? FACT_NATURES.CURRENT_STATE
+                        : isPureCancel
+                            ? FACT_NATURES.RETRACTED_OR_NEGATED
+                            : FACT_NATURES.PLAN_OR_PROMISE;
+                const finalNature = effectiveFlashback && !threadMatch.ambiguous
+                    ? FACT_NATURES.SUPERSEDED_STATE
+                    : rawNature;
                 pushObs({
                     cardId: tCard?.id || '',
                     entityKey: topic.key,
@@ -769,13 +1103,19 @@ export function extractProseStateObservations(floor, rawText, {
                     entityKind: 'thread',
                     attribute: 'promise',
                     value: val,
-                    actionType: hasFollowupTask ? 'followup' : hasRePromise ? 'repromise' : sentProfile.isPlanFulfilled ? 'fulfill' : sentProfile.isPlanCancelled ? 'cancel' : 'plan',
+                    actionType: threadMatch.ambiguous ? 'dispute'
+                        : hasFollowupTask ? 'followup'
+                            : hasRePromise ? 'repromise'
+                                : hasReschedule ? 'reschedule'
+                                    : sentProfile.isPlanFulfilled ? 'fulfill'
+                                        : isPureCancel ? 'cancel'
+                                            : 'plan',
                     isStateTransitionAction: isActiveTransition,
-                    nature: (hasFollowupTask || hasRePromise || hasDelay || sentProfile.isPlanFulfilled) ? FACT_NATURES.CURRENT_STATE
-                        : sentProfile.isPlanCancelled ? FACT_NATURES.RETRACTED_OR_NEGATED
-                            : FACT_NATURES.PLAN_OR_PROMISE,
+                    nature: finalNature,
                     epistemicBasis: sentProfile.epistemicBasis,
-                    credibilityTier: (hasFollowupTask || hasRePromise || hasDelay) ? 3 : (sentProfile.isPlanOrPromise ? 1 : sentProfile.credibilityTier),
+                    credibilityTier: threadMatch.ambiguous ? 1
+                        : (hasFollowupTask || hasRePromise || hasReschedule || isPureCancel) ? (effectiveFlashback ? 2 : 3)
+                            : (sentProfile.isPlanOrPromise ? 1 : sentProfile.credibilityTier),
                     storyTime: sentTime,
                     storyTimeRank: sentTimeRank,
                     isFlashback: effectiveFlashback,
@@ -786,6 +1126,12 @@ export function extractProseStateObservations(floor, rawText, {
                     uninformedBy: sentProfile.secretInfo.hiddenFrom,
                     povRestriction,
                     evidenceSnippet: sentence,
+                    promiseStatus,
+                    ...(isPureCancel && !threadMatch.ambiguous && !effectiveFlashback ? { isTerminalCancel: true } : {}),
+                    ...(participants.length ? { participants } : {}),
+                    ...(places.length ? { places } : {}),
+                    ...(timeCues.length ? { timeCues } : {}),
+                    ...(threadMatch.ambiguous ? { pendingVerification: true, ambiguousCardIds } : {}),
                 });
             }
         }
@@ -829,7 +1175,7 @@ export function extractProseStateObservations(floor, rawText, {
         }
     }
 
-    proseObsCache.set(cacheKey, observations);
+    proseObsCache.set(cacheKey, observations.map(cloneObservation));
     trimProseCache();
     return observations;
 }
@@ -1138,6 +1484,11 @@ export function buildTemporalStateLedger({
             if (conflictCardIds.has(c.id)) return true;
             if (povNorm && c.kind === 'person' && [c.name, ...(c.aliases || [])].some(n => normalizeName(n) === povNorm)) return true;
             if (Array.isArray(c.floors) && c.floors.some(fl => floorBestRecord.has(Number(fl)))) return true;
+            if (c.kind === 'thread' && Array.isArray(c.triggers) && c.triggers.some(t => t && t.length >= 2 && corpus.includes(t))) return true;
+            if (c.kind === 'relationship' && c.fields?.['双方']) {
+                const parties = String(c.fields['双方']).split(/[与和跟同、,，/&+\s]+/).filter(pt => pt.length >= 2);
+                if (parties.length >= 2 && parties.every(pt => corpus.includes(pt))) return true;
+            }
             return [c.name, ...(c.aliases || [])].some(n => n && n.length >= 2 && corpus.includes(n));
         });
     }
@@ -1160,6 +1511,8 @@ export function buildTemporalStateLedger({
     const rawNodes = collectCardStateObservations(activeScopedFacts);
     const disclosureByTopic = new Map(); // normalized entity/topic key -> Set<normalized character>
 
+    // Compute once per scoped card set outside the floor loop.
+    const cardSignature = sortedFloorRecords.length ? observationCardSignature(cards) : null;
     for (const item of sortedFloorRecords) {
         const obsList = extractProseStateObservations(item.floor, item.text, {
             speaker: item.speaker,
@@ -1167,6 +1520,7 @@ export function buildTemporalStateLedger({
             knownCards: cards,
             knownPeople,
             swipeKey: item.swipeKey,
+            cardSignature,
         });
         for (const obs of obsList) {
             rawNodes.push(obs);
@@ -1197,16 +1551,22 @@ export function buildTemporalStateLedger({
     }
 
     // Group observations by (entityKey, attribute) — strictly O(M) with Map lookup!
-    const povCard = perspective?.mode === 'character'
-        ? cards.find(c => c?.kind === 'person' && [c.name, ...(c.aliases || [])].some(n => normalizeName(n) === normalizeName(perspective.character || '')))
+    const povPeopleInfo = isRestrictedPerspective(perspective)
+        ? resolvePerspectivePeople(activeScopedFacts, perspective)
         : null;
-    const povAliases = povCard ? [povCard.name, ...(povCard.aliases || [])] : [];
+    const povAliases = povPeopleInfo?.povAliases || [];
     const chainBuckets = new Map();
     for (const raw of rawNodes) {
-        // Under restricted character perspective, drop disallowed secret nodes BEFORE chain resolution
-        // so forbidden secrets can NEVER affect current state, conflict notes, or rankings!
-        if (perspective?.mode === 'character') {
-            const perm = isAllowedForPerspective(raw, perspective, { disclosureByTopic, knownPeople, povAliases });
+        // Under ANY restricted perspective (`character`, `group_intersection`, `public_only`),
+        // drop disallowed secret/private-correction nodes BEFORE chain resolution so forbidden
+        // disclosures or private corrections NEVER refute an uninformed character's belief or leak!
+        if (isRestrictedPerspective(perspective)) {
+            const perm = isAllowedForPerspective(raw, perspective, {
+                disclosureByTopic,
+                knownPeople,
+                povAliases,
+                scopedFacts: activeScopedFacts,
+            });
             if (!perm.allowed) continue;
         }
         // Canonicalize entityKey via O(1) Map lookup so card-sourced (`item:id`) and prose-sourced (`item:normName`) merge cleanly!
@@ -1243,6 +1603,55 @@ export function buildTemporalStateLedger({
                     targetList.push({ ...moved, entityKey: shortEntKey, entityName: shortEntName });
                 }
                 chainBuckets.delete(longKey);
+            }
+        }
+    }
+
+    // Link un-paired prose promise buckets (`topic:*::promise`) to a UNIQUE matching `thread:*` or `promise:pair:*` bucket
+    // by shared place/time cues (strictly skipping when 0 or >= 2 candidates match so ambiguity is never guessed).
+    const promiseTargets = [...chainBuckets.entries()].filter(([k]) =>
+        k.endsWith('::promise') && (k.startsWith('thread:') || k.startsWith('promise:pair:')) && !k.startsWith('thread:ambiguous:'),
+    );
+    const orphanPromises = [...chainBuckets.keys()].filter(k =>
+        k.endsWith('::promise') && !k.startsWith('thread:') && !k.startsWith('promise:pair:'),
+    );
+    if (promiseTargets.length && orphanPromises.length) {
+        const targetCues = promiseTargets.map(([k, nodes]) => {
+            const places = new Set(nodes.flatMap(n => n.places || []));
+            const times = new Set(nodes.flatMap(n => (n.timeCues || []).map(normalizeChineseWeekdays)));
+            const parts = new Set(nodes.flatMap(n => (n.participants || []).map(normalizeName)));
+            return { key: k, nodes, places, times, parts };
+        });
+        for (const orphanKey of orphanPromises) {
+            const orphanNodes = chainBuckets.get(orphanKey);
+            if (!orphanNodes?.length) continue;
+            const oPlaces = new Set(orphanNodes.flatMap(n => n.places || []));
+            const oTimes = new Set(orphanNodes.flatMap(n => (n.timeCues || []).map(normalizeChineseWeekdays)));
+            const oParts = new Set(orphanNodes.flatMap(n => (n.participants || []).map(normalizeName)));
+            const oSnippetNorm = normalizeName(orphanNodes.map(n => `${n.evidenceSnippet || ''} ${n.value || ''}`).join(' '));
+            if (!oPlaces.size && !oTimes.size && !oParts.size) continue;
+            const matchingTargets = targetCues.filter(t => {
+                if (oParts.size && t.parts.size && ![...oParts].some(p => t.parts.has(p))) return false;
+                const placeHit = [...oPlaces].some(p => t.places.has(p));
+                const timeHit = [...oTimes].some(tm => t.times.has(tm));
+                const partHit = (oParts.size > 0 && [...oParts].some(p => t.parts.has(p)))
+                    || (oSnippetNorm && [...t.parts].some(p => p.length >= 2 && oSnippetNorm.includes(p)));
+                return placeHit || (partHit && timeHit);
+            });
+            if (matchingTargets.length === 1) {
+                const dest = matchingTargets[0];
+                const destEntKey = dest.nodes[0]?.entityKey || dest.key.replace(/::promise$/, '');
+                const destEntName = dest.nodes[0]?.entityName || '';
+                const destCardId = dest.nodes[0]?.cardId || '';
+                for (const moved of orphanNodes) {
+                    dest.nodes.push({
+                        ...moved,
+                        entityKey: destEntKey,
+                        ...(destEntName ? { entityName: destEntName } : {}),
+                        ...(destCardId && !moved.cardId ? { cardId: destCardId } : {}),
+                    });
+                }
+                chainBuckets.delete(orphanKey);
             }
         }
     }
@@ -1349,7 +1758,8 @@ export function buildTemporalStateLedger({
                     resolved: false,
                     winnerFloor: null,
                     loserFloor: node.sourceFloor,
-                    reason: 'open_card_conflict',
+                    reason: node.pendingVerification ? 'ambiguous_thread_match' : 'open_card_conflict',
+                    ...(Array.isArray(node.ambiguousCardIds) && node.ambiguousCardIds.length ? { ambiguousCardIds: node.ambiguousCardIds.slice() } : {}),
                 });
                 touchFloorRole(node.sourceFloor, node, 'disputed_conflict');
                 continue;
@@ -1429,7 +1839,7 @@ export function buildTemporalStateLedger({
                 activeNode.nextNodeId = node.id;
                 node.prevNodeId = activeNode.id;
                 node.nature = node.actionType === 'cancel' ? FACT_NATURES.RETRACTED_OR_NEGATED : FACT_NATURES.CURRENT_STATE;
-                node.isCurrentValid = node.nature === FACT_NATURES.CURRENT_STATE;
+                node.isCurrentValid = node.nature === FACT_NATURES.CURRENT_STATE || Boolean(node.isTerminalCancel);
                 activeNode = node;
                 resolvedNodes.push(node);
             } else if (verdict.relation === EVIDENCE_RELATIONS.REFUTE) {
@@ -1503,11 +1913,12 @@ export function buildTemporalStateLedger({
         }
 
         // Retroactively mark any earlier rumor/speculation nodes in the same chain that were refuted by a verified final node!
+        // Never misclassify superseded states or earlier scheduled promises as refuted rumors.
         const finalVerified = [...resolvedNodes].reverse().find(n => n.isCurrentValid && n.credibilityTier >= 3) || null;
         if (finalVerified) {
             for (const n of resolvedNodes) {
                 if (n === finalVerified) continue;
-                if (n.nature === FACT_NATURES.RUMOR_OR_SPECULATION || (n.credibilityTier <= 1 && n.nature !== FACT_NATURES.PLAN_OR_PROMISE && n.nature !== FACT_NATURES.SUBJECTIVE_BELIEF)) {
+                if (n.nature === FACT_NATURES.RUMOR_OR_SPECULATION || (n.credibilityTier <= 1 && n.nature !== FACT_NATURES.PLAN_OR_PROMISE && n.nature !== FACT_NATURES.SUPERSEDED_STATE && n.nature !== FACT_NATURES.SUBJECTIVE_BELIEF && n.attribute !== 'promise')) {
                     if (finalVerified.isExplicitRefutation || finalVerified.isClarificationOrProof || normalizeName(n.value) !== normalizeName(finalVerified.value)) {
                         n.nature = FACT_NATURES.RETRACTED_OR_NEGATED;
                         n.isCurrentValid = false;
@@ -1533,16 +1944,26 @@ export function buildTemporalStateLedger({
 
         // Assign semantic floor roles across this chain
         const stateNodes = resolvedNodes.filter(n =>
-            n.nature === FACT_NATURES.CURRENT_STATE || n.nature === FACT_NATURES.SUPERSEDED_STATE,
+            n.nature === FACT_NATURES.CURRENT_STATE
+            || n.nature === FACT_NATURES.SUPERSEDED_STATE
+            || n.isTerminalCancel === true
+            || (n.attribute === 'promise' && n.nature === FACT_NATURES.PLAN_OR_PROMISE),
         );
         const originNode = stateNodes[0] || null;
         const currentNode = hasOpenDispute
             ? null
-            : ([...resolvedNodes].reverse().find(n => n.isCurrentValid && n.nature === FACT_NATURES.CURRENT_STATE) || null);
+            : ([...resolvedNodes].reverse().find(n => n.isCurrentValid && (n.nature === FACT_NATURES.CURRENT_STATE || n.isTerminalCancel === true)) || null);
+        const isCancelled = Boolean(currentNode?.isTerminalCancel);
 
         for (const n of resolvedNodes) {
             if (n.nature === FACT_NATURES.DISPUTED_CONFLICT) {
                 touchFloorRole(n.sourceFloor, n, 'disputed_conflict');
+            } else if (n === currentNode) {
+                touchFloorRole(n.sourceFloor, n, 'current_final');
+                if (n.isTerminalCancel) touchFloorRole(n.sourceFloor, n, 'cancelled_terminal');
+                if (stateNodes.length === 1 && n === originNode) {
+                    touchFloorRole(n.sourceFloor, n, 'origin_initial');
+                }
             } else if (n.nature === FACT_NATURES.RETRACTED_OR_NEGATED) {
                 touchFloorRole(n.sourceFloor, n, 'refuted_rumor');
             } else if (n.nature === FACT_NATURES.RUMOR_OR_SPECULATION) {
@@ -1551,11 +1972,6 @@ export function buildTemporalStateLedger({
                 touchFloorRole(n.sourceFloor, n, 'unexecuted_plan');
             } else if (n.nature === FACT_NATURES.SUBJECTIVE_BELIEF) {
                 touchFloorRole(n.sourceFloor, n, 'subjective_belief');
-            } else if (n === currentNode) {
-                touchFloorRole(n.sourceFloor, n, 'current_final');
-                if (stateNodes.length === 1 && n === originNode) {
-                    touchFloorRole(n.sourceFloor, n, 'origin_initial');
-                }
             } else if (n === originNode && stateNodes.length >= 2) {
                 touchFloorRole(n.sourceFloor, n, 'origin_initial');
                 touchFloorRole(n.sourceFloor, n, 'superseded');
@@ -1575,7 +1991,8 @@ export function buildTemporalStateLedger({
             currentNode,
             hasOpenDispute,
             hasTransition: stateNodes.length >= 2,
-            hasRefutedRumor: resolvedNodes.some(n => n.nature === FACT_NATURES.RETRACTED_OR_NEGATED),
+            isCancelled,
+            hasRefutedRumor: resolvedNodes.some(n => n.nature === FACT_NATURES.RETRACTED_OR_NEGATED && !n.isTerminalCancel),
             hasUnconfirmed: resolvedNodes.some(n => n.nature === FACT_NATURES.RUMOR_OR_SPECULATION),
             hasBelief: resolvedNodes.some(n => n.nature === FACT_NATURES.SUBJECTIVE_BELIEF),
         });
@@ -1595,4 +2012,264 @@ export function buildTemporalStateLedger({
             trackedFloors: floorRoles.size,
         },
     };
+}
+
+// --- Phase C (C-06): Multi-Step Task Progress & Unfulfilled Wish Ledger (pure local, 0 LLM, zero lookbehinds) ---
+
+export const FAST_QUEST_WISH_CUE_RE = /(?:第一步|第二步|第三步|步骤[一二三四1-4]|三步|两步|委托|托付|拜托|心愿|遗愿|未达成|遗憾的是|未能如愿|想再听|想再看|想再见)/;
+const NUMBERED_STEP_RE = /(?:第([一二三四五1-5])步|步骤([一二三四五1-5])|([1-5])[.、）)])\s*[：:，,]?\s*(?:先去|先|再去|再|然后去|然后|最后去|最后)?([^，,；;。！？!\n]{2,36})/g;
+const SEQ_TASK_TRIGGER_RE = /(?:委托|托付|拜托|请求|交给[^，,。！？!?\n]{0,8}(?:完成|去办)|任务|营救|救援|解救|寻找|找回|护送|需要(?:先|按步骤)?)/;
+const WISH_CLAUSE_RE = /(?:未达成的心愿|未了的心愿|最大的心愿|平生心愿|临终遗愿|遗愿|心愿|一直想|遗憾的是|未能如愿)(?:[——\-—：:，,\s]*)([^。！？!\n]{3,48})/;
+const EXPLICIT_DEADLINE_RE = /(?:(?:期限|截止(?:时间|日期)?)[：:是为]?\s*([^，,；;。！？!\n]{2,18})|必须在([^，,；;。！？!\n]{2,14}?)(?:之前|以前|前|内)(?:完成|救出|送达|交付))/;
+const STEP_COMPLETE_VERB_RE = /(?:成功|已经|终于|顺利|已)?(?:取到了?|拿到了?|找到了?|寻到了?|买回了?|买到了?|购得了?|换上了?|装上了?|点亮了?|寄出了?|寄回了?|写好了?|修好了?|收集了?|集齐了?|打开了?|推开了?|撬开了?|解开了?|救出了?|救回了?|带回了?|送到了?|交付了?|完成了?|奏响了?|弹奏了?|演奏了?|实现了?|达成了?|修复了?|治好了?)/;
+const STEP_NEGATED_RE = /(?:没有|并未|未曾|还没|尚未|未能|没能|无法|失败|落空|没取到|没拿到|没找到|没打开|没救出)/;
+const EXPLICIT_EXPIRED_RE = /(?:已过期|已经过期|已逾期|已经逾期|错过了?期限|超过期限|过期作废|超时失效)/;
+const EXPLICIT_CANCELLED_RE = /(?:任务(?:已)?(?:取消|作废|放弃)|放弃了?(?:这次)?(?:营救|委托|任务)|取消了?(?:这次)?(?:委托|任务))/;
+
+const STEP_STOP_WORD_RE = /^(?:第一|第二|第三|第四|步骤|先去|再去|然后|最后|用钥|用它|打开|去钟|需要|完成|任务|委托|拜托|大家|自己|这里|那里|一下|一把|那把|这个|那个|被困|里面|其中)$/;
+
+function extractStepKeywords(stepText = '') {
+    const clean = String(stepText || '')
+        .replace(/^(?:先去|先|再去|再|然后去|然后|最后去|最后|用|拿|去|把|将)/, '')
+        .replace(/[的了着过在里中上下那这把枚只件个]/g, ' ')
+        .trim();
+    const out = [];
+    const seen = new Set();
+    for (const seg of clean.split(/[\s，,、；;：:（）()]+/)) {
+        const s = seg.trim();
+        if (s.length < 2) continue;
+        if (s.length <= 4 && !STEP_STOP_WORD_RE.test(s) && !seen.has(s)) {
+            seen.add(s);
+            out.push(s);
+        }
+        for (let i = 0; i <= s.length - 2; i += 1) {
+            const bg = s.slice(i, i + 2);
+            if (!STEP_STOP_WORD_RE.test(bg) && !seen.has(bg)) {
+                seen.add(bg);
+                out.push(bg);
+            }
+        }
+    }
+    return out.slice(0, 8);
+}
+
+/**
+ * Extracts concrete step/object needles from a quest-origin floor so `temporal-selector.js`
+ * can harvest non-adjacent step-completion floors (e.g. `铜钥匙`, `地下铁门`) in pure prose.
+ */
+export function extractQuestStepNeedles(text = '') {
+    const raw = String(text || '');
+    if (!raw || !FAST_QUEST_WISH_CUE_RE.test(raw)) return [];
+    const needles = [];
+    const seen = new Set();
+    const push = s => {
+        const c = String(s || '').trim();
+        if (c.length >= 2 && c.length <= 6 && !STEP_STOP_WORD_RE.test(c) && !seen.has(c)) {
+            seen.add(c);
+            needles.push(c);
+        }
+    };
+    NUMBERED_STEP_RE.lastIndex = 0;
+    let m;
+    while ((m = NUMBERED_STEP_RE.exec(raw))) {
+        for (const kw of extractStepKeywords(m[4] || '').slice(0, 3)) push(kw);
+    }
+    const wm = raw.match(WISH_CLAUSE_RE);
+    if (wm?.[1]) {
+        for (const kw of extractStepKeywords(wm[1]).slice(0, 2)) push(kw);
+    }
+    return needles.slice(0, 8);
+}
+
+function parseStepIndex(raw = '') {
+    const map = { '一': 1, '二': 2, '三': 3, '四': 4, '五': 5 };
+    return map[raw] || Number(raw) || 0;
+}
+
+/**
+ * Tracks multi-step tasks and unfulfilled wishes from live scoped prose (pure local, 0 LLM).
+ * - Separates `in_progress` vs `completed` vs `expired` vs `cancelled`.
+ * - NEVER marks an entire multi-step task completed after only 1 step.
+ * - NEVER invents an expiration date when no explicit deadline exists in story evidence.
+ */
+export function buildQuestAndWishLedger(records = [], {
+    knownPeople = [],
+    perspective = null,
+    scopedFacts = null,
+    forbiddenFloors = null,
+} = {}) {
+    const list = (Array.isArray(records) ? records : [])
+        .filter(r => r && Number.isInteger(Number(r.messageId ?? r.floor)) && String(r.bodyText || r.text || '').trim())
+        .map(r => ({
+            floor: Number(r.messageId ?? r.floor),
+            text: String(r.bodyText || r.text || '').replace(/<bakemono\b[^>]*>[\s\S]*?<\/bakemono\s*>/gi, '').trim(),
+            speaker: String(r.speaker || r.name || ''),
+        }))
+        .sort((a, b) => a.floor - b.floor);
+
+    if (!list.length || !list.some(item => FAST_QUEST_WISH_CUE_RE.test(item.text))) {
+        return { quests: [], wishes: [] };
+    }
+
+    const povInfo = isRestrictedPerspective(perspective) && scopedFacts
+        ? resolvePerspectivePeople(scopedFacts, perspective)
+        : null;
+    const povAliases = povInfo?.povAliases || [];
+    const forbSet = forbiddenFloors instanceof Set ? forbiddenFloors : null;
+    const allowedList = isRestrictedPerspective(perspective)
+        ? list.filter(item => {
+            if (forbSet && forbSet.has(item.floor)) return false;
+            return isAllowedForPerspective({ text: item.text, speaker: item.speaker }, perspective, {
+                knownPeople,
+                povAliases,
+                scopedFacts,
+            }).allowed;
+        })
+        : list;
+
+    const quests = [];
+    const wishes = [];
+
+    // Pass 1: discover multi-step quest declarations and unfulfilled wishes
+    for (const item of allowedList) {
+        const { floor, text } = item;
+        if (!FAST_QUEST_WISH_CUE_RE.test(text)) continue;
+        const participants = extractProseParticipants(text, knownPeople);
+        const delegateMatch = text.match(/(?:守灯人|看门人|渡船人|负责人|老镇长|老村长|镇长|村长|馆长|师傅|船长|老板|掌柜|长老|执事|院长|校长|先生|夫人|小姐)?([\u4e00-\u9fff]{2,3})(?:委托|拜托|请求|恳请|托付|交托|嘱托)([\u4e00-\u9fff]{2,3}?)(?=完成|去|修|找|救|买|送|取|拿|帮|替|给|把|将|前|来|到|[，,。：:；;\s]|$)/);
+        if (delegateMatch) {
+            for (const nm of [delegateMatch[1], delegateMatch[2]]) {
+                if (nm && !participants.includes(nm)) participants.push(nm);
+            }
+        }
+        const questGiver = participants[0] || (delegateMatch?.[1] || '');
+
+        // 1a. Multi-step quest extraction
+        const steps = [];
+        NUMBERED_STEP_RE.lastIndex = 0;
+        let m;
+        while ((m = NUMBERED_STEP_RE.exec(text))) {
+            const idx = parseStepIndex(m[1] || m[2] || m[3] || '');
+            const stepText = String(m[4] || '').trim().replace(/[，,；;。！？!]+$/, '');
+            if (idx > 0 && stepText.length >= 2 && !steps.some(s => s.index === idx)) {
+                steps.push({
+                    index: idx,
+                    text: stepText,
+                    keywords: extractStepKeywords(stepText),
+                    completed: false,
+                    completedFloor: null,
+                });
+            }
+        }
+        // Fallback for `先...再...最后...` multi-step delegation without explicit numbers
+        if (steps.length < 2 && SEQ_TASK_TRIGGER_RE.test(text)) {
+            const seqMatch = text.match(/先([^，,；;。！？!\n]{2,22})[，,；;]\s*(?:再|然后)([^，,；;。！？!\n]{2,22})(?:[，,；;]\s*(?:最后|再|然后)([^，,；;。！？!\n]{2,26}))?/);
+            if (seqMatch && seqMatch[1] && seqMatch[2]) {
+                [seqMatch[1], seqMatch[2], seqMatch[3]].filter(Boolean).forEach((seg, idx) => {
+                    const stepText = seg.trim();
+                    steps.push({
+                        index: idx + 1,
+                        text: stepText,
+                        keywords: extractStepKeywords(stepText),
+                        completed: false,
+                        completedFloor: null,
+                    });
+                });
+            }
+        }
+        if (steps.length >= 2) {
+            steps.sort((a, b) => a.index - b.index);
+            const dlMatch = text.match(EXPLICIT_DEADLINE_RE);
+            const explicitDeadline = dlMatch ? String(dlMatch[1] || dlMatch[2] || '').trim() : '';
+            const firstSent = (text.match(/^[^。！？!\n]+/)?.[0] || text).trim();
+            const introClause = firstSent.split(/[：:]/)[0]?.trim() || firstSent;
+            const motivation = introClause.slice(0, 64);
+            quests.push({
+                id: `quest:${floor}:${questGiver || 'task'}`,
+                originFloor: floor,
+                questGiver,
+                participants,
+                motivation,
+                steps,
+                explicitDeadline,
+                hasExplicitDeadline: Boolean(explicitDeadline),
+                status: 'in_progress',
+                statusFloor: floor,
+            });
+        }
+
+        // 1b. Unfulfilled wish extraction
+        const wishMatch = text.match(WISH_CLAUSE_RE);
+        if (wishMatch && wishMatch[1]) {
+            const wishText = String(wishMatch[1]).trim().replace(/[，,；;。！？!]+$/, '');
+            if (wishText.length >= 3) {
+                wishes.push({
+                    id: `wish:${floor}:${questGiver || 'wish'}`,
+                    originFloor: floor,
+                    holder: questGiver || participants[0] || '',
+                    participants,
+                    text: wishText,
+                    keywords: extractStepKeywords(wishText),
+                    fulfilled: false,
+                    fulfilledFloor: null,
+                });
+            }
+        }
+    }
+
+    if (!quests.length && !wishes.length) return { quests, wishes };
+
+    // Pass 2: track step completions, wish fulfillments, and explicit cancellations/expirations on later floors
+    // Clause-level negation guard (P1-5): evaluate each clause independently so a contrast tail
+    // ("成功取到了通行令，但还没来得及修好水闸") completes Step 1 without the trailing "还没" killing Step 1!
+    for (const item of allowedList) {
+        const { floor, text } = item;
+        const clauses = text.split(/[，,；;。！？!?\n]+/).map(s => s.trim()).filter(Boolean);
+        const positiveCompletedClauses = clauses.filter(c => STEP_COMPLETE_VERB_RE.test(c) && !STEP_NEGATED_RE.test(c));
+        for (const q of quests) {
+            if (floor <= q.originFloor) continue;
+            if (EXPLICIT_CANCELLED_RE.test(text) && q.participants.some(p => text.includes(p))) {
+                q.status = 'cancelled';
+                q.statusFloor = floor;
+                continue;
+            }
+            if (q.hasExplicitDeadline && EXPLICIT_EXPIRED_RE.test(text)) {
+                q.status = 'expired';
+                q.statusFloor = floor;
+                continue;
+            }
+            if (!positiveCompletedClauses.length) continue;
+            for (const step of q.steps) {
+                if (step.completed) continue;
+                for (const clause of positiveCompletedClauses) {
+                    const matchedKw = step.keywords.filter(kw => kw.length >= 2 && clause.includes(kw));
+                    if (matchedKw.length >= 1) {
+                        const strongMatch = matchedKw.some(kw => kw.length >= 3) || matchedKw.length >= 2;
+                        if (strongMatch) {
+                            step.completed = true;
+                            step.completedFloor = floor;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (q.status === 'in_progress' && q.steps.every(s => s.completed)) {
+                q.status = 'completed';
+                q.statusFloor = floor;
+            }
+        }
+        if (!positiveCompletedClauses.length) continue;
+        for (const w of wishes) {
+            if (floor <= w.originFloor || w.fulfilled) continue;
+            for (const clause of positiveCompletedClauses) {
+                const matchedKw = w.keywords.filter(kw => kw.length >= 2 && clause.includes(kw));
+                if (matchedKw.some(kw => kw.length >= 3) || matchedKw.length >= 2) {
+                    w.fulfilled = true;
+                    w.fulfilledFloor = floor;
+                    break;
+                }
+            }
+        }
+    }
+
+    return { quests, wishes };
 }

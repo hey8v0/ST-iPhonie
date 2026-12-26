@@ -209,7 +209,8 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
       try { journalNote = await journal.chatContextFor([c.name], {mode: 'character'}); } catch { /* optional */ }
     }
     const lifeNote = backend.lifeMemoryContext?.({audience: 'call', members: [c.name]}) || '';
-    const combinedJournal = [journalNote, lifeNote].filter(Boolean).join('\n\n');
+    const momentNote = await backend.momentsContextFor?.({audience: 'call', members: [c.name], user, max: 3}).catch(() => '') || '';
+    const combinedJournal = [journalNote, lifeNote, momentNote].filter(Boolean).join('\n\n');
     const timeMode = timeSyncMode(s);
     const storyTime = currentStoryTime() || c.storyTime || '';
     const prompt = buildCallRequest({exact: scopedExact, exactActive, prompts: s.promptRules, preset, mode, contact: c.contact, lines: c.lines, history, story: exactActive ? [] : scopedStory, recentAfterChat: scopedRecentAfterChat, journal: combinedJournal, user, userPersona: userPersona(),

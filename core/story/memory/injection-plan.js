@@ -335,10 +335,19 @@ export function planMemoryBudget({
     expressionMode = 'structured',
     wantsVerbatimQuote = false,
     ambiguityStatus = '',
+    verbatimNotice = '',
+    premiseCorrectionNotice = '',
     allowAtomicClip = false,
 } = {}) {
     const customTemplateMarkers = extractCustomTemplateBoundaryMarkers(template, fallbackTemplate);
-    const renderOpts = { expressionMode, wantsVerbatimQuote: Boolean(wantsVerbatimQuote), ambiguityStatus: String(ambiguityStatus || ''), customTemplateMarkers };
+    const renderOpts = {
+        expressionMode,
+        wantsVerbatimQuote: Boolean(wantsVerbatimQuote),
+        ambiguityStatus: String(ambiguityStatus || ''),
+        verbatimNotice: String(verbatimNotice || ''),
+        premiseCorrectionNotice: String(premiseCorrectionNotice || ''),
+        customTemplateMarkers,
+    };
     const renderHits = list => renderRecallPlan(list, renderOpts);
     const rawBudget = Number(memoryBudget);
     const unlimited = memoryBudget === 0 || (Number.isFinite(rawBudget) && rawBudget === 0);

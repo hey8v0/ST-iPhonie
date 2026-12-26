@@ -461,8 +461,13 @@ export function createJournalHost({
     }
 
     const manualStore = readManualStore();
+    let economyView = null;
+    if (includeStory) {
+      try { economyView = storyHost?.()?.getEconomyJournalView?.() || null; } catch { /* optional */ }
+    }
     const view = buildJournalView({
       mvu,
+      economyView,
       facts: storyFacts,
       manual: manualStore,
       roles,

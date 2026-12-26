@@ -15,8 +15,8 @@ const LETTER_SPANS = Object.freeze({day: ['明天', 1], three: ['三天后', 3],
 
 export function createExtraSheets(h) {
   const {
-    ctx, api, v, sheet, value, shown, groupName, myName, profile, voiceText,
-    threadAvatar, stamp, post, render, open, setSelecting, pickedMessages, chatTitle,
+    ctx, api, v, sheet, value, shown, groupName, myName, profile, voiceText, engine,
+    threadAvatar, stamp, post, render, open, leaveToList, setSelecting, pickedMessages, chatTitle,
     messageMenu, voiceTextSheet, callsSheet, bringSheet, setPace, avatarSheet, bubbleURL,
     getThread, getThreadId, getMode, getKnownThreads, setSettingsPaint
   } = h;
@@ -272,13 +272,34 @@ export function createExtraSheets(h) {
   function groupMembersSheet(base, action) {
     if (base.watch) return;
     const names = action === 'invite' ? api.chatContacts().map(c => c.name).filter(n => !base.members.includes(n)) : base.members;
-    const title = {invite: '邀请好友', remove: '移出成员', silence: '禁言'}[action];
-    const d = sheet(title, `<div class="pick-list">${names.map(n => `<label class="setting-row"><span>${esc(shown(n))}</span><input class="switch" type="checkbox" data-member="${esc(n)}" aria-label="选择 ${esc(n)}"></label>`).join('') || '<p class="hint">没有可选的好友</p>'}</div>${action === 'silence' ? field('时长', select('mute-duration', 600000, [[600000, '10 分钟'], [3600000, '1 小时'], [43200000, '12 小时'], [86400000, '1 天'], [0, '解除']])) : ''}<div class="actions">${btn('manage-save', '确定', 'primary')}</div>`, {
+    const title = {invite: '邀请好友进群', remove: '移出群成员', silence: '禁言'}[action];
+    const d = sheet(title, `<div class="pick-list">${names.map(n => `<label class="setting-row"><span>${esc(shown(n))}</span><input class="switch" type="checkbox" data-member="${esc(n)}" aria-label="选择 ${esc(n)}"></label>`).join('') || `<p class="hint">${action === 'invite' ? '已有联系人都在这个群里了' : '群里还没有可管理的成员'}</p>`}</div>`
+      + (action === 'invite' ? field('或直接输入新人名字（可选）', input('invite-new-names', '', 'text', 'maxlength="120" placeholder="例如：林深、小陈（顿号或逗号隔开，会自动加为联系人）"')) : '')
+      + (action === 'silence' ? field('时长', select('mute-duration', 600000, [[600000, '10 分钟'], [3600000, '1 小时'], [43200000, '12 小时'], [86400000, '1 天'], [0, '解除']])) : '')
+      + `<div class="actions">${btn('manage-save', '确定', 'primary')}</div>`, {
       'manage-save': async () => {
-        const chosen = [...d.body.querySelectorAll('[data-member]:checked')].map(e => e.dataset.member);
-        if (!chosen.length) { ctx.notify('请先选择好友'); return; }
+        const picked = [...d.body.querySelectorAll('[data-member]:checked')].map(e => e.dataset.member);
+        const newNames = action === 'invite'
+          ? String(d.body.querySelector('[data-field=invite-new-names]')?.value || '').split(/[、,，;；\n]+/).map(s => s.trim().slice(0, 40)).filter(Boolean)
+          : [];
+        const existingSet = new Set(api.chatContacts().map(c => c.name));
+        if (action === 'invite' && newNames.length && typeof api.saveContact === 'function') {
+          for (const n of newNames) {
+            if (!existingSet.has(n) && n !== 'me' && n !== myName()) {
+              try { api.saveContact({name: n, persona: ''}); existingSet.add(n); } catch { /* skip duplicate/invalid */ }
+            }
+          }
+        }
+        const chosen = [...new Set([...picked, ...newNames.filter(n => n !== 'me' && n !== myName() && !base.members.includes(n))])];
+        if (!chosen.length) { ctx.notify(action === 'invite' ? '请先选择好友或输入新人名字' : '请先选择成员'); return; }
         if (action === 'remove' && !await ctx.confirm('移出这些成员？', chosen.join('、'))) return;
-        await api.updateThread(base.id, {manage: {action, names: chosen, ...(action === 'silence' ? {duration: Number(value(d, 'mute-duration'))} : {})}});
+        const updated = await api.updateThread(base.id, {manage: {action, names: chosen, ...(action === 'silence' ? {duration: Number(value(d, 'mute-duration'))} : {})}});
+        if (action === 'invite' || action === 'remove') {
+          const all = await api.listThreads();
+          for (const t of chatWindows(all, base)) {
+            if (t.id !== base.id) await api.updateThread(t.id, {members: updated.members});
+          }
+        }
         d.close(); await render();
       }
     });
@@ -302,15 +323,69 @@ export function createExtraSheets(h) {
   }
 
   function groupSettingsSheet() {
-    const base = getThread(), row = (action, glyph, title, sub) => `<button type="button" class="list-row" data-menu="${action}">${icon(glyph)}<span><strong>${title}</strong><small>${esc(sub)}</small></span>${icon('next')}</button>`;
+    const base = getThread(), row = (action, glyph, title, sub, cls = '') => `<button type="button" class="list-row${cls ? ' ' + cls : ''}" data-menu="${action}">${icon(glyph)}<span><strong>${title}</strong>${sub ? `<small>${esc(sub)}</small>` : ''}</span>${icon('next')}</button>`;
+    const now = Date.now();
     const sceneSub = `${base.crowd ? '氛围大群 · ' : ''}${base.scene || '未设置背景，可写明群性质与常见路人'}`;
-    const d = ctx.dialog('群设置', `<div class="pick-list">${row('rename', 'edit', '群名', base.name)}${row('group-scene', 'book', '群背景与氛围', sceneSub)}${row('group-avatar', 'image', '群头像', '从内置头像库、相册选一张或上传，也可以换回成员拼的头像')}${row('group-notice', 'bell', '群公告', base.notice?.text || '还没有')}${row('group-nick', 'person', '我在本群的昵称', base.nicks?.me || '用你自己的名字')}${base.watch ? '' : row('invite', 'add', '邀请好友', '从联系人中选择') + row('remove', 'trash', '移出成员', '选择后确认一次') + row('silence', 'mute', '禁言', '选择成员和时长，或解除禁言')}</div>`);
+    const canRemove = base.members.length > (base.crowd ? 0 : 1);
+    const memberCells = base.members.map(n => {
+      const muted = (base.silenced?.[n] || 0) > now;
+      return `<div class="gm-cell"><span class="gm-av">${avatar(n, engine ? engine(n) : 'none', 44)}${muted ? `<span class="gm-muted" title="已禁言" aria-label="已禁言">${icon('mute')}</span>` : ''}</span><span class="gm-name">${esc(shown(n))}</span></div>`;
+    }).join('');
+    const memberGrid = `<div class="gm-section"><div class="gm-head"><span>群成员</span><small>${base.members.length} 人${base.watch ? ' · 旁观' : ''}</small></div>`
+      + `<div class="gm-grid">${memberCells}`
+      + (!base.watch ? `<button type="button" class="gm-cell gm-act" data-menu="invite" aria-label="邀请好友进群" title="邀请好友进群"><span class="gm-box">${icon('add')}</span></button>` : '')
+      + (!base.watch && canRemove ? `<button type="button" class="gm-cell gm-act" data-menu="remove" aria-label="移出群成员" title="移出群成员"><span class="gm-box">${icon('minus')}</span></button>` : '')
+      + `</div></div>`;
+    const leaveRows = base.watch
+      ? ''
+      : (base.left
+        ? row('rejoin-group', 'add', '重新加入群聊', '恢复在这个群里发言') + row('delete-group', 'trash', '删除群聊记录', '彻底删除该群所有聊天窗口', 'danger-text')
+        : row('leave-group', 'close', '退出群聊', '可选择保留聊天记录或一并删除', 'danger-text'));
+    const d = ctx.dialog('群设置', `${memberGrid}<div class="pick-list">${row('rename', 'edit', '群名', base.name)}${row('group-scene', 'book', '群背景与氛围', sceneSub)}${row('group-avatar', 'image', '群头像', '从内置头像库、相册选一张或上传，也可以换回成员拼的头像')}${row('group-notice', 'bell', '群公告', base.notice?.text || '还没有')}${row('group-nick', 'person', '我在本群的昵称', base.nicks?.me || '用你自己的名字')}${!base.watch && base.members.length ? row('silence', 'mute', '禁言', '选择成员和时长，或解除禁言') : ''}${leaveRows}</div>`);
     d.body.addEventListener('click', e => {
       const action = e.target.closest('[data-menu]')?.dataset.menu;
       if (!action) return;
       d.close();
       ctx.win.Promise.resolve().then(async () => {
         if (['invite', 'remove', 'silence'].includes(action)) groupMembersSheet(base, action);
+        if (action === 'rejoin-group') {
+          await api.updateThread(base.id, {manage: {action: 'rejoin', by: 'me'}});
+          const all = await api.listThreads();
+          for (const t of chatWindows(all, base)) if (t.id !== base.id) await api.updateThread(t.id, {left: false});
+          ctx.notify('已重新加入群聊');
+          await render();
+        }
+        if (action === 'leave-group') {
+          const ld = ctx.dialog(`退出群聊「${base.name}」`, `<p class="hint">退出后不会再收到这个群的新回复；联系人本身不受影响。</p><div class="pick-list">
+            <button type="button" class="list-row" data-leave-mode="keep">${icon('book')}<span><strong>退出并保留记录</strong><small>群聊会留在消息列表里（只读），随时可以重新加入</small></span>${icon('next')}</button>
+            <button type="button" class="list-row danger-text" data-leave-mode="delete">${icon('trash')}<span><strong>退出并删除记录</strong><small>删除这个群的全部聊天窗口和记录</small></span>${icon('next')}</button>
+          </div>`);
+          ld.body.addEventListener('click', async ev => {
+            const modeChoice = ev.target.closest('[data-leave-mode]')?.dataset.leaveMode;
+            if (!modeChoice) return;
+            ld.close();
+            if (modeChoice === 'keep') {
+              await api.updateThread(base.id, {manage: {action: 'leave', by: 'me'}});
+              const all = await api.listThreads();
+              for (const t of chatWindows(all, base)) if (t.id !== base.id) await api.updateThread(t.id, {left: true});
+              ctx.notify(`已退出「${base.name}」（保留聊天记录）`);
+              await render();
+            } else if (await ctx.confirm(`退出并删除「${base.name}」？`, '这个群的全部聊天记录会被删除，联系人不受影响。')) {
+              const all = await api.listThreads();
+              for (const t of chatWindows(all, base)) await api.deleteThread(t.id);
+              ctx.notify(`已退出并删除「${base.name}」`);
+              leaveToList?.();
+            }
+          });
+        }
+        if (action === 'delete-group') {
+          if (await ctx.confirm(`删除「${base.name}」的全部记录？`, '这个群的所有聊天窗口都会删除，联系人不受影响。')) {
+            const all = await api.listThreads();
+            for (const t of chatWindows(all, base)) await api.deleteThread(t.id);
+            ctx.notify(`已删除「${base.name}」`);
+            leaveToList?.();
+          }
+        }
         if (action === 'rename') {
           const r = ctx.dialog('改群名', `${field('群名', input('rename', base.name, 'text', 'maxlength="40"'))}<div class="actions">${btn('rename-save', '保存', 'primary')}</div>`);
           r.body.addEventListener('click', ev => { if (ev.target.closest('[data-action=rename-save]')) { const name = r.body.querySelector('[data-field=rename]').value; r.close(); api.listThreads().then(list => Promise.all(chatWindows(list, base).map(t => api.updateThread(t.id, {name})))).catch(err => ctx.notify(err.message)); } });

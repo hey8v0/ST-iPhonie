@@ -253,12 +253,15 @@ export class LocalLibrary {
  async #remove(name,id){identifier(id);return this.#mutate(({remove})=>remove(name,id),{});}
  async listNotes(){return this.#list('notes');}
  async saveNote(input){
-  fields(input,['id','title','text','remind','source']);
+  fields(input,['id','title','text','remind','source','space','save']);
   const id=this.#makeId(input.id),title=string(input.title??'','标题',200),text=string(input.text??'','备忘录',1_000_000);
   const remind=input.remind===undefined?undefined:noteRemind(input.remind), source=noteSource(input.source);
+  const space=input.space===undefined?undefined:string(String(input.space??''),'分区',300);
+  const save=input.save===undefined?undefined:string(String(input.save??''),'聊天存档',400);
   return this.#mutate(({rows,put})=>{
    const now=this.#time(),had=rows.notes.get(id),kept=remind===undefined?had?.remind:remind,origin=had?.source??source;
-   const row={id,title,text,createdAt:had?.createdAt??now,updatedAt:now,...(kept?{remind:kept}:{}),...(origin?{source:origin}:{})};
+   const keptSpace=space===undefined?had?.space:(space||undefined),keptSave=save===undefined?had?.save:(save||undefined);
+   const row={id,title,text,createdAt:had?.createdAt??now,updatedAt:now,...(kept?{remind:kept}:{}),...(origin?{source:origin}:{}),...(keptSpace?{space:keptSpace}:{}),...(keptSave?{save:keptSave}:{})};
    put('notes',row);return row;
   },{notes:[id]});
  }
@@ -442,7 +445,7 @@ export class LocalLibrary {
  #backupRow(name,row){
   if(!row||typeof row!=='object')throw fail('备份内容无效：'+name);
   const now=this.#time(),time=v=>Number.isFinite(v)&&v>0?v:now,dates={createdAt:time(row.createdAt),updatedAt:time(row.updatedAt)};
-  if(name==='notes'){const remind=noteRemind(row.remind),source=noteSource(row.source);return {id:identifier(row.id),title:string(row.title??'','标题',200),text:string(row.text??'','备忘录',1_000_000),...(remind?{remind}:{}),...(source?{source}:{}),...dates};}
+  if(name==='notes'){const remind=noteRemind(row.remind),source=noteSource(row.source),space=row.space?string(String(row.space),'分区',300):'',save=row.save?string(String(row.save),'聊天存档',400):'';return {id:identifier(row.id),title:string(row.title??'','标题',200),text:string(row.text??'','备忘录',1_000_000),...(remind?{remind}:{}),...(source?{source}:{}),...(space?{space}:{}),...(save?{save}:{}),...dates};}
   if(name==='books'){const book=normalizeBook(row.book);return {id:identifier(book.id),book,...dates};}
   if(name==='photos'||name==='references'){const media=name==='photos',blob=blobValue(row.blob,media?LIBRARY_LIMITS.photo:LIBRARY_LIMITS.reference,media?'图片':'参考音频',media?'image':'audio',row.name);return {id:identifier(row.id),name:string(row.name??(media?'图片':'reference.wav'),media?'图片名称':'音频名称',512,true),blob,type:blob.type,size:blob.size,...dates,...(media&&infoRows(row.info).length?{info:infoRows(row.info)}:{}),...(media&&packedMark(row.packed)?{packed:packedMark(row.packed)}:{}),...(media&&Number.isSafeInteger(row.packTried)&&row.packTried>0?{packTried:row.packTried}:{})};}
   if(name==='favorites'){if(!['fish','mini','eleven','mimo','doubao','custom'].includes(row.engine))throw fail('备份里的收藏语音引擎无效');const blob=blobValue(row.blob,LIBRARY_LIMITS.total,'音频','audio');return {id:identifier(row.id),requestKey:string(row.requestKey,'音频编号',512,true),role:string(row.role,'角色名',200,true),text:string(row.text,'原文',1_000_000,true),translation:string(row.translation??'','译文',1_000_000),engine:row.engine,model:string(row.model??'','模型',200),voice:string(row.voice??'','音色',512),blob,type:blob.type,size:blob.size,...dates};}

@@ -181,6 +181,20 @@ export function normalizeRoute(value) {
   if (list.length) route.aliases = list;
   else delete route.aliases;
  }
+ if (route.pronunciationGroups !== undefined) {
+  const clean = {};
+  if (route.pronunciationGroups && typeof route.pronunciationGroups === 'object' && !Array.isArray(route.pronunciationGroups)) {
+   for (const [gid, mode] of Object.entries(route.pronunciationGroups)) {
+    const id = String(gid ?? '').trim().slice(0, 80);
+    if (!id || id === '__proto__' || id === 'constructor' || id === 'prototype') continue;
+    if (mode !== 'on' && mode !== 'off') continue;
+    clean[id] = mode;
+    if (Object.keys(clean).length >= 120) break;
+   }
+  }
+  if (Object.keys(clean).length) route.pronunciationGroups = clean;
+  else delete route.pronunciationGroups;
+ }
  route.bindings = {};
  for (const engine of engines) {
   const binding = value.bindings?.[engine];

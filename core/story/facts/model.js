@@ -2,7 +2,7 @@
  * 剧情事实 (fact cards): the chat's semantic memory. Cards hold free-text fields per kind; 整理事实 rewrites the
  * cards a stage summary touched and records the diff so it can be undone. Pure: no DOM, no host, no persistence.
  */
-import { getHash } from '../shared/text.js';
+import { getHash, normalizeChineseWeekdays } from '../shared/text.js';
 import { parsePlaceParentChain, resolvePlaceHierarchyWith, buildPlaceTreeWith } from './place-hierarchy.js';
 import { EVIDENCE_VERIFICATION_LEVELS, verifyFieldEvidenceContent } from './evidence-verify.js';
 export { parsePlaceParentChain };
@@ -1216,11 +1216,34 @@ export function auditStaleFieldEvidence(facts, fingerprintForFloor) {
  * reflections, conflicts, and history entries using a verified monotonic `shiftMap` (`oldFloor -> newFloor`).
  * Cross-chat references (`sourceChatId` set) are left untouched; existing `stale` flags are never cleared here.
  */
-export function remapFactsFloorShifts(facts, shiftMap, { fingerprintForFloor = null } = {}) {
+export function remapFactsFloorShifts(facts, shiftMap, { fingerprintForFloor = null, deletedFloors = null } = {}) {
     if (!facts || typeof facts !== 'object' || !(shiftMap instanceof Map) || !shiftMap.size) {
         return { mutated: false, shiftedCount: 0 };
     }
     let shiftedCount = 0;
+    const deletedFloorSet = new Set(
+        Array.isArray(deletedFloors) || deletedFloors instanceof Set
+            ? [...deletedFloors].filter(Number.isInteger)
+            : [],
+    );
+    const downwardShifts = [];
+    for (const [oldFl, newFl] of shiftMap.entries()) {
+        if (Number.isInteger(oldFl) && Number.isInteger(newFl) && newFl < oldFl) {
+            downwardShifts.push([oldFl, newFl]);
+        }
+    }
+    // Under a strictly order-preserving shiftMap, any floor `fl` NOT mapped in `shiftMap`
+    // that lies within `[newFl, oldFl)` of a downward shift was deleted and overwritten by shifted-in floors.
+    const isFloorDeletedByShift = fl => {
+        if (!Number.isInteger(fl)) return false;
+        if (deletedFloorSet.has(fl)) return true;
+        if (shiftMap.has(fl)) return false;
+        for (let i = 0; i < downwardShifts.length; i++) {
+            const [oldFl, newFl] = downwardShifts[i];
+            if (newFl <= fl && fl < oldFl) return true;
+        }
+        return false;
+    };
     const fpCache = typeof fingerprintForFloor === 'function' ? new Map() : null;
     const getLiveFp = floor => {
         if (!fpCache) return null;
@@ -1301,6 +1324,21 @@ export function remapFactsFloorShifts(facts, shiftMap, { fingerprintForFloor = n
             }
         }
     };
+    const remapUserFieldFloorsMap = owner => {
+        const map = owner?.userFieldFloors;
+        if (!map || typeof map !== 'object') return;
+        for (const [k, v] of Object.entries(map)) {
+            if (!Number.isInteger(v)) continue;
+            if (shiftMap.has(v)) {
+                const next = shiftMap.get(v);
+                if (next !== v) { map[k] = next; shiftedCount += 1; }
+            } else if (isFloorDeletedByShift(v)) {
+                delete map[k];
+                shiftedCount += 1;
+            }
+        }
+        if (!Object.keys(map).length) delete owner.userFieldFloors;
+    };
 
     if (Number.isInteger(facts.lastIntegratedFloor) && shiftMap.has(facts.lastIntegratedFloor)) {
         facts.lastIntegratedFloor = mapFloor(facts.lastIntegratedFloor);
@@ -1311,6 +1349,7 @@ export function remapFactsFloorShifts(facts, shiftMap, { fingerprintForFloor = n
         if (Array.isArray(card.floors)) card.floors = remapFloorList(card.floors);
         if (Array.isArray(card.causalFloors)) card.causalFloors = remapFloorList(card.causalFloors);
         remapAsOfMap(card.asOf);
+        remapUserFieldFloorsMap(card);
         if (card.fieldEvidence && typeof card.fieldEvidence === 'object') {
             for (const ev of Object.values(card.fieldEvidence)) {
                 remapEvidenceObj(ev);
@@ -1359,6 +1398,15 @@ export function remapFactsFloorShifts(facts, shiftMap, { fingerprintForFloor = n
             if (!entry || typeof entry !== 'object') continue;
             if (Number.isInteger(entry.floorFrom) && shiftMap.has(entry.floorFrom)) entry.floorFrom = mapFloor(entry.floorFrom);
             if (Number.isInteger(entry.floorTo) && shiftMap.has(entry.floorTo)) entry.floorTo = mapFloor(entry.floorTo);
+            if (Number.isInteger(entry.floorAt)) {
+                if (shiftMap.has(entry.floorAt)) entry.floorAt = mapFloor(entry.floorAt);
+                else if (isFloorDeletedByShift(entry.floorAt)) { delete entry.floorAt; shiftedCount += 1; }
+            }
+            if (Array.isArray(entry.changes)) {
+                for (const ch of entry.changes) {
+                    if (ch?.metaBefore?.userFieldFloors) remapUserFieldFloorsMap(ch.metaBefore);
+                }
+            }
             if (Array.isArray(entry.sources)) {
                 for (const s of entry.sources) {
                     if (s && Number.isInteger(s.floorEnd) && shiftMap.has(s.floorEnd)) s.floorEnd = mapFloor(s.floorEnd);
@@ -1399,9 +1447,9 @@ const NON_NEGATING_STATUS_ADVERB_RE = /(?:不顾|不惜|毫不|无视|不管|无
 const NEGATED_STATUS_MARKER_RE = /(?:尚未|还未|还没|还没有|仍未|暂未|并未|没有|并未曾|未曾|绝未|远未|还没能|未能|未|不曾|没|不|\b(?:not|never|not\s+yet|still\s+not|yet\s+to)\b)/gi;
 const POSITIVE_OVERRIDE_AFTER_NEG_RE = /(?:已|已经|终于|现已|终究还是|最终还是|还是|仍然|还是按时|\b(?:already|finally|now)\b)/i;
 const OPEN_ASPECT_BEFORE_RE = /(?:正在|正准备|正打算|正试图|正尝试|尚待|有待|亟待|亟需|等待|待|准备|打算|计划|预计|拟于|拟在|将在|将于|即将|快要|将要|将|准备于|打算在|会在|还要|仍需|尚需|需要|试图|尝试|继续|部分|一半|半数|初步|只|仅|\b(?:being|pending|to\s+be|will|going\s+to|scheduled\s+to|in\s+progress|partially|half)\b)/i;
-const OPEN_ASPECT_AFTER_RE = /^(?:中|着|之中|当中|过程|度|了一半|一半|了部分|部分|了半数|半数|了大半|大半|了少半|少半|了少许|少许|了一点|了一小部分|了前[一二三两几]步|了第一阶段|进展|了?[一二三四五六七八九半]成)/;
+const OPEN_ASPECT_AFTER_RE = /^(?:中|着|之中|当中|过程|度|了一半|一半|了部分|部分|了半数|半数|了大半|大半|了少半|少半|了少许|少许|了一点|了一小部分|了前[一二三两几]步|了第[一二三四五六七八九十\d]+步|第[一二三四五六七八九十\d]+步|了步骤[一二三四五六七八九十\d]+|步骤[一二三四五六七八九十\d]+|了首步|首步|了第一阶段|进展|了?[一二三四五六七八九半]成)/;
 const OPEN_THREAD_OVERRIDE_RE = /^(?:未了|进行中|推进中|待办|待完成|待解决|待确认|待核查|未决|悬而未决|搁置中|有效|开启中|尚未开始|open|pending|ongoing|active|in\s+progress|incomplete|unfinished|unresolved|unfulfilled)$/i;
-const PARTIAL_ZH_RATIO_RE = /(?:[一二三四五六七八九半]成|一半|半数|大半|小半|少半|少许|部分|初步|第一阶段|前[一二三两几]步)/;
+const PARTIAL_ZH_RATIO_RE = /(?:[一二三四五六七八九半]成|一半|半数|大半|小半|少半|少许|部分|初步|第一阶段|前[一二三两几]步|第[一二三四五六七八九十\d]+步|步骤[一二三四五六七八九十\d]+|首步)/;
 
 function hasNegatedStatusPrefix(nearBefore) {
     const cleaned = String(nearBefore || '').replace(NON_NEGATING_STATUS_ADVERB_RE, '').trim();
@@ -1453,7 +1501,7 @@ export function isThreadStatusSettled(statusValue) {
             const nearBefore = clause.slice(Math.max(0, m.index - 12), m.index).trim();
             const after = clause.slice(m.index + m[0].length).trim();
             // Reject negated (including deadline/manner modifiers like "未按期完成"), ongoing/progressive,
-            // pending, prospective/future, or partial completion aspects ("已完成50%", "完成2/5").
+            // pending, prospective/future, or partial completion aspects ("已完成50%", "完成2/5", "第一步已完成").
             if (hasNegatedStatusPrefix(nearBefore)
                 || OPEN_ASPECT_BEFORE_RE.test(fullBefore)
                 || OPEN_ASPECT_AFTER_RE.test(after)
@@ -1470,6 +1518,47 @@ export function isThreadStatusSettled(statusValue) {
         }
     }
     return settled;
+}
+
+const EXPIRED_THREAD_STATUS_RE = /(?:已过期|过期|已逾期|逾期|超期|失效(?![于因])|\b(?:expired|overdue)\b)/i;
+const CANCELLED_THREAD_STATUS_RE = /(?:已取消|取消|作废|放弃|撤回|告吹|终止|\b(?:cancelled|canceled|abandoned)\b)/i;
+
+/**
+ * Classifies a thread card or status text cleanly into separated lifecycle states
+ * (`open` | `in_progress` | `completed` | `expired` | `cancelled`).
+ * - Partial step completions (e.g. "第一步已完成", "完成1/3") stay `in_progress`, NEVER `completed`.
+ * - `expired` is ONLY reported when explicitly marked expired/overdue (NEVER invented from passage of days without deadline evidence).
+ */
+export function classifyThreadLifecycleStatus(cardOrStatus) {
+    const isCard = Boolean(cardOrStatus && typeof cardOrStatus === 'object');
+    const statusRaw = isCard ? effectiveThreadStatus(cardOrStatus) : String(cardOrStatus || '').trim();
+    const contentRaw = isCard ? String(effectiveFieldValue(cardOrStatus, '内容') || '') : '';
+    const deadlineRaw = isCard ? String(effectiveFieldValue(cardOrStatus, '期限') || '').trim() : '';
+    const hasExplicitDeadline = Boolean(deadlineRaw && !/^(?:无|暂无|未知|未定|无期限)$/.test(deadlineRaw));
+    const settled = isThreadStatusSettled(statusRaw);
+
+    // Multi-step card guard: if content still explicitly lists unfinished steps alongside partial completion,
+    // never classify as `completed` unless the card itself is explicitly settled as all-done/expired/cancelled.
+    const contentHasRemainingStep = /(?:未完成|待完成|尚未完成|还未完成|还没完成|待办)/.test(contentRaw);
+    const statusIsPartial = hasPartialProgressIndicator(statusRaw) || /(?:进行中|推进中|部分完成|仅完成)/.test(statusRaw);
+
+    const wrap = state => ({ state, status: state, hasExplicitDeadline, deadline: deadlineRaw });
+    if (settled) {
+        if (EXPIRED_THREAD_STATUS_RE.test(statusRaw) && !hasNegatedStatusPrefix(statusRaw)) {
+            return wrap('expired');
+        }
+        if (CANCELLED_THREAD_STATUS_RE.test(statusRaw) && !hasNegatedStatusPrefix(statusRaw)) {
+            return wrap('cancelled');
+        }
+        if (!contentHasRemainingStep) {
+            return wrap('completed');
+        }
+        return wrap('in_progress');
+    }
+    if (statusIsPartial || contentHasRemainingStep || /(?:已取|已拿|已找|已完成第|已做到)/.test(`${statusRaw} ${contentRaw}`)) {
+        return wrap('in_progress');
+    }
+    return wrap('open');
 }
 const THREAD_SETTLEMENT_ACTION_RE = /(?:撕毁|毁掉|烧毁|查明|水落石出|真相大白|兑现|履行|完成|达成|结束|了结|放弃|作废|取消|解决|破案|揭穿|落幕|消散|已了)/;
 const NON_NEGATING_DISCOURSE_RE = /(?:不仅|不止|不但|不过|不久|不料|不禁|不由|不得不|无论|不管|非常|非凡|无意间|无疑)/g;
@@ -2457,6 +2546,14 @@ export function normalizeCard(value, index = 0) {
     for (const key of factFields[kind]) fields[key] = text(value.fields?.[key]);
     const aliases = [...new Set((Array.isArray(value.aliases) ? value.aliases : []).map(alias => text(alias, 200)).filter(alias => alias && normalizeName(alias) !== normalizeName(name)))];
     const userFields = [...new Set((Array.isArray(value.userFields) ? value.userFields : []).filter(key => factFields[kind].includes(key)))];
+    const rawUserFieldFloors = value.userFieldFloors && typeof value.userFieldFloors === 'object' ? value.userFieldFloors : null;
+    const userFieldFloors = {};
+    if (rawUserFieldFloors) {
+        for (const key of userFields) {
+            const fl = Number(rawUserFieldFloors[key]);
+            if (Number.isInteger(fl) && fl >= 0) userFieldFloors[key] = fl;
+        }
+    }
     const cardConfidence = typeof value.confidence === 'string' ? normalizeConfidence(value.confidence) : '';
     const fieldConfidence = normalizeFieldConfidence(
         value.fieldConfidence || (value.confidence && typeof value.confidence === 'object' ? value.confidence : null),
@@ -2507,6 +2604,7 @@ export function normalizeCard(value, index = 0) {
         statusBy: value.statusBy === 'user' ? 'user' : 'facts',
         pinned: !!value.pinned,
         userFields,
+        ...(Object.keys(userFieldFloors).length ? { userFieldFloors } : {}),
         updatedAt: typeof value.updatedAt === 'string' ? value.updatedAt : null,
         updatedBy: ['user', 'import', 'facts'].includes(value.updatedBy) ? value.updatedBy : 'facts',
         sourceStage: typeof value.sourceStage === 'string' ? value.sourceStage : null,
@@ -2843,7 +2941,7 @@ export function findCard(cards, name, kind = null) {
 // Fields that state what is the case now. Anything a character says, believes or guesses goes to the note field
 // instead, marked, so the model sees it as hearsay and the current state is not rewritten by it (except 认知, which
 // explicitly records a person's epistemic boundaries, secrets known, and misconceptions).
-export const currentStateFields = Object.freeze({ person: ['处境', '心境', '目标', '认知', '持有'], item: ['持有者'], relationship: ['当前关系'], thread: ['状态'], place: ['常在此处'] });
+export const currentStateFields = Object.freeze({ person: ['处境', '心境', '目标', '认知', '持有'], item: ['持有者'], relationship: ['当前关系'], thread: ['状态', '内容', '期限'], place: ['常在此处'] });
 export const noteFieldOf = Object.freeze({ person: '备注', item: '描述', relationship: '态度', thread: '内容', place: '描述', rule: '说明', note: '内容' });
 export const hearsayMarker = /【(?:声称|猜测|推测|传闻|已推翻|秘密)】|【[^】\n]{1,12}(?:认为|知道)】/;
 const escapeRegExp = value => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -3700,6 +3798,39 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
         const targetKind = card?.kind || kind;
         const { set: fields, clear } = cleanIncoming(targetKind, incoming.fields);
         const { set: added } = cleanIncoming(targetKind, incoming.add);
+        // Reconcile rescheduled/cancelled thread cards that arrived under a new title without shared aliases/triggers
+        // against a UNIQUE existing open thread card with matching participants & venue/time cue, avoiding duplicate competing appointments.
+        if (!card && targetKind === 'thread') {
+            const incText = normalizeChineseWeekdays([name, fields['内容'], fields['起因'], fields['结果'], fields['状态'], fields['期限']].filter(Boolean).join(' '));
+            const hasUpdateCue = /(?:原定|原本|原来|取消|作废|改到|改在|改至|改为|改期|推迟|延期|换到|改约|旧约|新约)/.test(incText);
+            const splitParts = raw => [...new Set(String(raw || '').split(/[与和跟同、,，/&+；;\s]+/).map(s => s.trim()).filter(s => s.length >= 2))];
+            const incParts = splitParts(fields['参与者']);
+            if (hasUpdateCue && incParts.length >= 2) {
+                const incPartSet = new Set(incParts.map(normalizeName));
+                const openThreads = facts.cards.filter(c => c && c.kind === 'thread' && isOpenThread(c) && !touched.has(c.id));
+                const partMatches = openThreads.filter(c => {
+                    const cParts = splitParts(effectiveFieldValue(c, '参与者')).map(normalizeName);
+                    return cParts.length >= 2 && cParts.length === incPartSet.size && cParts.every(p => incPartSet.has(p));
+                });
+                const cueTokensOf = c => {
+                    const raw = normalizeChineseWeekdays([c.name, effectiveFieldValue(c, '内容'), effectiveFieldValue(c, '期限'), ...(c.triggers || [])].filter(Boolean).join(' '));
+                    const toks = new Set();
+                    for (const wd of (raw.match(/周[一二三四五六日]/g) || [])) toks.add(wd);
+                    for (const pl of (raw.match(/(?:在|于|到|去)([\u4e00-\u9fa5]{2,5}?)(?:碰头|见面|会面|喝茶|相见|相约|见)/g) || [])) {
+                        const m = pl.match(/(?:在|于|到|去)([\u4e00-\u9fa5]{2,5}?)(?:碰头|见面|会面|喝茶|相见|相约|见)/);
+                        if (m?.[1] && m[1].length >= 2) toks.add(m[1]);
+                    }
+                    for (const tr of (c.triggers || [])) if (tr && tr.length >= 2) toks.add(normalizeChineseWeekdays(tr));
+                    return [...toks];
+                };
+                const cueMatched = partMatches.filter(c => cueTokensOf(c).some(tok => incText.includes(tok)));
+                if (cueMatched.length === 1) {
+                    card = cueMatched[0];
+                } else if (cueMatched.length === 0 && partMatches.length === 1 && /(?:旧约|原定|取消)/.test(incText)) {
+                    card = partMatches[0];
+                }
+            }
+        }
         // Hearsay in a current-state field moves to the note field, marked as it came.
         const note = noteFieldOf[targetKind];
         for (const key of currentStateFields[targetKind] || []) {
@@ -3889,6 +4020,7 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
             fieldConfidence: card.fieldConfidence ? { ...card.fieldConfidence } : null,
             fieldEvidence: card.fieldEvidence ? structuredClone(card.fieldEvidence) : null,
             userFields: [...(card.userFields || [])],
+            ...(card.userFieldFloors ? { userFieldFloors: { ...card.userFieldFloors } } : {}),
             asOf: { ...(card.asOf || {}) }, statusBy: card.statusBy,
         };
         const after = { ...card.fields };
@@ -3926,7 +4058,24 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
         const blockedConflictFields = new Set();
         const rejectedFields = new Set();
         for (const [key, value] of Object.entries(fields)) {
-            if (!overrideUser && card.userFields.includes(key) && card.fields[key] && card.fields[key] !== value) { kept.push(key); rejectedFields.add(key); continue; }
+            if (!overrideUser && card.userFields.includes(key) && card.fields[key] && card.fields[key] !== value) {
+                kept.push(key);
+                rejectedFields.add(key);
+                warnings.push(`「${card.name}」的${key}已手动锁定为「${clip(card.fields[key], 32)}」，保留锁定（本批提及「${clip(value, 32)}」）`);
+                const incomingEvFloor = Number.isInteger(incomingReliableFloors[key]) ? incomingReliableFloors[key] : (Number.isInteger(floorTo) ? floorTo : null);
+                const lockFl = Number.isInteger(card.userFieldFloors?.[key]) ? card.userFieldFloors[key] : null;
+                if (lockFl !== null && incomingEvFloor !== null && incomingEvFloor !== lockFl) {
+                    conflict({
+                        cardId: card.id,
+                        name: card.name,
+                        kind: card.kind,
+                        field: key,
+                        current: card.fields[key] || '',
+                        says: value,
+                    });
+                }
+                continue;
+            }
             if (isDisputedField(key) && card.fields[key] !== value) { blockedConflictFields.add(key); rejectedFields.add(key); continue; }
             if (stale(key, value)) { rejectedFields.add(key); continue; }
             // Semantic evidence verification gate:
@@ -5221,6 +5370,27 @@ export function applyFactsUpdate(facts, parsed, { trigger = 'facts', deep = fals
         if (!card) continue;
         let floors = [];
         try { floors = floorList(mentionFloors?.(card) || []); } catch { floors = []; }
+        if (!floors.length && card.kind === 'thread' && batchSourceTexts instanceof Map && batchSourceTexts.size) {
+            const cParts = String(card.fields?.['参与者'] || '').split(/[与和跟同、,，/&+；;\s]+/).map(s => s.trim()).filter(s => s.length >= 2);
+            const cBody = [card.fields?.['内容'], card.fields?.['期限'], ...(card.timeline || []).flatMap(t => [t.from, t.to])].filter(Boolean).join(' ');
+            const cCues = [...new Set([
+                ...(cBody.match(/(?:周|星期|礼拜)[一二三四五六日天]/g) || []),
+                ...[...cBody.matchAll(/(?:在|于|到|去)([\u4e00-\u9fa5]{2,5}?)(?:碰头|见面|会面|喝茶|相见|相约|见)/g)].map(m => m[1]),
+            ].filter(s => s && s.length >= 2))];
+            const matchedBatchFloors = [];
+            for (const [bFl, bTxt] of batchSourceTexts.entries()) {
+                if (!Number.isInteger(bFl) || !bTxt) continue;
+                const partHits = cParts.filter(p => bTxt.includes(p)).length;
+                const cueHits = cCues.filter(c => bTxt.includes(c)).length;
+                if ((cParts.length >= 2 && partHits >= 2) || (cueHits >= 1 && (partHits >= 1 || /(?:约|碰头|会面|见面|取消|改)/.test(bTxt)))) {
+                    matchedBatchFloors.push(bFl);
+                }
+            }
+            if (matchedBatchFloors.length) floors = floorList(matchedBatchFloors);
+        }
+        if (!floors.length && singleFloorBatch && Number.isInteger(floorTo) && floorTo >= 0 && (change.created || Object.keys(change.after || {}).length > 0)) {
+            floors = [floorTo];
+        }
         if (floors.length) {
             // What this 整理 added (and what the cap pushed out), so an undo takes exactly that back.
             const before = card.floors || [];
@@ -5313,7 +5483,13 @@ export function undoFactsUpdate(facts, entryId = null, now = new Date().toISOStr
             if (card.fieldEvidence && !Object.keys(card.fieldEvidence).length) delete card.fieldEvidence;
             continue;
         }
-        const editedSince = card.updatedBy === 'user';
+        const isUserEditEntry = entry.trigger === 'user';
+        const entryIdx = facts.history.indexOf(entry);
+        const laterUserEditExists = isUserEditEntry && facts.history.some((h, hi) =>
+            hi > entryIdx && h && !h.undone && h.trigger === 'user'
+            && Array.isArray(h.changes) && h.changes.some(c => c?.cardId === card.id),
+        );
+        const editedSince = isUserEditEntry ? laterUserEditExists : (card.updatedBy === 'user');
         for (const key of factFields[card.kind]) {
             const before = change.before?.[key] ?? '', after = change.after?.[key] ?? '';
             if (before === after) continue;
@@ -5324,7 +5500,7 @@ export function undoFactsUpdate(facts, entryId = null, now = new Date().toISOStr
             card.status = change.statusBefore;
         }
         if (change.metaBefore && !editedSince) {
-            const keepUserStatusBy = card.statusBy === 'user' && change.statusBefore === change.statusAfter;
+            const keepUserStatusBy = !isUserEditEntry && card.statusBy === 'user' && change.statusBefore === change.statusAfter;
             const prevUserStatusBy = card.statusBy;
             Object.assign(card, change.metaBefore, {
                 ...(change.metaBefore.aliases ? { aliases: [...change.metaBefore.aliases] } : {}),
@@ -5334,9 +5510,12 @@ export function undoFactsUpdate(facts, entryId = null, now = new Date().toISOStr
                 ...(change.metaBefore.fieldConfidence ? { fieldConfidence: { ...change.metaBefore.fieldConfidence } } : {}),
                 ...(change.metaBefore.fieldEvidence ? { fieldEvidence: structuredClone(change.metaBefore.fieldEvidence) } : {}),
                 ...(change.metaBefore.asOf ? { asOf: { ...change.metaBefore.asOf } } : {}),
+                ...(Array.isArray(change.metaBefore.userFields) ? { userFields: [...change.metaBefore.userFields] } : {}),
+                ...(change.metaBefore.userFieldFloors ? { userFieldFloors: { ...change.metaBefore.userFieldFloors } } : {}),
                 ...(change.metaBefore.floors ? { floors: [...change.metaBefore.floors] } : {}),
                 ...('pinned' in change.metaBefore ? { pinned: !!change.metaBefore.pinned } : {}),
             });
+            if (!change.metaBefore.userFieldFloors && card.userFieldFloors) delete card.userFieldFloors;
             if (keepUserStatusBy) card.statusBy = prevUserStatusBy;
             if ('causalFloors' in change.metaBefore && !change.metaBefore.causalFloors?.length) delete card.causalFloors;
             if ('relations' in change.metaBefore && !change.metaBefore.relations?.length) delete card.relations;
@@ -5544,10 +5723,27 @@ export function resolveConflict(facts, conflictId, choice, now = new Date().toIS
 // A user edit of one card: fields are the new values.
 // By default (legacy callers / conflict resolution), changed fields are locked in userFields;
 // callers passing lockChangedFields: false or explicit fieldLocks control lock state directly.
-export function editCard(facts, cardId, { name, aliases, triggers, relations, confidence, fieldConfidence, fieldEvidence, fields = {}, fieldLocks = null, lockChangedFields = true, status, pinned } = {}, now = new Date().toISOString()) {
+export function editCard(facts, cardId, { name, aliases, triggers, relations, confidence, fieldConfidence, fieldEvidence, fields = {}, fieldLocks = null, lockChangedFields = true, lockFloor = null, status, pinned } = {}, now = new Date().toISOString()) {
     const card = facts.cards.find(item => item.id === cardId);
     if (!card) return null;
     const before = { ...card.fields }, statusBefore = card.status;
+    const metaBefore = {
+        name: card.name,
+        aliases: [...(card.aliases || [])],
+        triggers: [...(card.triggers || [])],
+        triggersBy: card.triggersBy,
+        relations: Array.isArray(card.relations) ? card.relations.map(item => ({ ...item })) : undefined,
+        confidence: card.confidence,
+        fieldConfidence: card.fieldConfidence ? { ...card.fieldConfidence } : undefined,
+        fieldEvidence: card.fieldEvidence ? structuredClone(card.fieldEvidence) : undefined,
+        userFields: [...(card.userFields || [])],
+        userFieldFloors: card.userFieldFloors ? { ...card.userFieldFloors } : undefined,
+        statusBy: card.statusBy,
+        pinned: !!card.pinned,
+        updatedBy: card.updatedBy,
+        updatedAt: card.updatedAt,
+    };
+    const effectiveLockFloor = Number.isInteger(lockFloor) && lockFloor >= 0 ? lockFloor : null;
     if (typeof name === 'string' && text(name, 200)) card.name = text(name, 200);
     if (Array.isArray(aliases)) card.aliases = [...new Set(aliases.map(alias => text(alias, 200)).filter(alias => alias && normalizeName(alias) !== normalizeName(card.name)))];
     if (Array.isArray(triggers) && card.kind !== 'note') {
@@ -5580,7 +5776,14 @@ export function editCard(facts, cardId, { name, aliases, triggers, relations, co
         if (value === card.fields[key]) continue;
         card.fields[key] = value;
         const explicitLock = fieldLocks && typeof fieldLocks === 'object' && key in fieldLocks;
-        if (lockChangedFields !== false && !explicitLock && !card.userFields.includes(key)) card.userFields.push(key);
+        if (lockChangedFields !== false && !explicitLock && !card.userFields.includes(key)) {
+            card.userFields.push(key);
+            if (effectiveLockFloor !== null) {
+                card.userFieldFloors = { ...(card.userFieldFloors || {}), [key]: effectiveLockFloor };
+            }
+        } else if (lockChangedFields !== false && !explicitLock && card.userFields.includes(key) && effectiveLockFloor !== null) {
+            card.userFieldFloors = { ...(card.userFieldFloors || {}), [key]: effectiveLockFloor };
+        }
         if (card.fieldConfidence?.[key] && card.fieldConfidence[key] !== 'fact') {
             card.fieldConfidence = { ...card.fieldConfidence, [key]: 'fact' };
         }
@@ -5596,12 +5799,20 @@ export function editCard(facts, cardId, { name, aliases, triggers, relations, co
     }
     if (fieldLocks && typeof fieldLocks === 'object') {
         const nextLocked = new Set(Array.isArray(card.userFields) ? card.userFields : []);
+        const nextLockFloors = card.userFieldFloors ? { ...card.userFieldFloors } : {};
         for (const key of factFields[card.kind]) {
             if (!(key in fieldLocks)) continue;
-            if (fieldLocks[key] && card.fields[key]) nextLocked.add(key);
-            else nextLocked.delete(key);
+            if (fieldLocks[key] && card.fields[key]) {
+                nextLocked.add(key);
+                if (effectiveLockFloor !== null) nextLockFloors[key] = effectiveLockFloor;
+            } else {
+                nextLocked.delete(key);
+                delete nextLockFloors[key];
+            }
         }
         card.userFields = [...nextLocked];
+        if (Object.keys(nextLockFloors).length) card.userFieldFloors = nextLockFloors;
+        else delete card.userFieldFloors;
     }
     if ((status === 'active' || status === 'retired') && status !== card.status) { card.status = status; card.statusBy = 'user'; }
     if (typeof pinned === 'boolean') card.pinned = pinned;
@@ -5609,14 +5820,15 @@ export function editCard(facts, cardId, { name, aliases, triggers, relations, co
     card.updatedBy = 'user';
     facts.revision += 1;
     const entry = { id: `facts-${getHash(`${now}|${facts.revision}|${cardId}`)}`, at: now, trigger: 'user', stageHash: null, taskId: null,
-        changes: [{ cardId, kind: card.kind, name: card.name, created: false, before, after: { ...card.fields }, statusBefore, statusAfter: card.status, kept: [] }],
+        ...(effectiveLockFloor !== null ? { floorAt: effectiveLockFloor } : {}),
+        changes: [{ cardId, kind: card.kind, name: card.name, created: false, before, after: { ...card.fields }, statusBefore, statusAfter: card.status, metaBefore, kept: [] }],
         reflectionBefore: { ...facts.reflection }, reflectionAfter: null, warnings: [], undone: false };
     facts.history.push(entry);
     facts.history = facts.history.slice(-60);
     return card;
 }
 
-export function createCard(facts, { kind, name, aliases = [], triggers = [], relations = [], fields = {}, fieldLocks = null, lockChangedFields = true, pinned = false }, now = new Date().toISOString()) {
+export function createCard(facts, { kind, name, aliases = [], triggers = [], relations = [], fields = {}, fieldLocks = null, lockChangedFields = true, lockFloor = null, pinned = false }, now = new Date().toISOString()) {
     const card = normalizeCard({ kind, name, aliases, triggers, triggersBy: triggers?.length ? 'user' : 'facts', relations, fields, pinned, updatedAt: now, updatedBy: 'user' }, facts.cards.length);
     if (!card) return null;
     card.id = `fact-${getHash(`${kind}|${name}|${now}|${facts.cards.length}`)}`;
@@ -5627,9 +5839,14 @@ export function createCard(facts, { kind, name, aliases = [], triggers = [], rel
     } else {
         card.userFields = Object.keys(card.fields).filter(key => card.fields[key]);
     }
+    const effectiveLockFloor = Number.isInteger(lockFloor) && lockFloor >= 0 ? lockFloor : null;
+    if (effectiveLockFloor !== null && card.userFields.length) {
+        card.userFieldFloors = Object.fromEntries(card.userFields.map(key => [key, effectiveLockFloor]));
+    }
     facts.cards.push(card);
     facts.revision += 1;
     facts.history.push({ id: `facts-${getHash(`${now}|${facts.revision}|${card.id}`)}`, at: now, trigger: 'user', stageHash: null, taskId: null,
+        ...(effectiveLockFloor !== null ? { floorAt: effectiveLockFloor } : {}),
         changes: [{ cardId: card.id, kind: card.kind, name: card.name, created: true, before: null, after: { ...card.fields }, statusBefore: null, statusAfter: 'active', kept: [] }],
         reflectionBefore: { ...facts.reflection }, reflectionAfter: null, warnings: [], undone: false });
     facts.history = facts.history.slice(-60);
@@ -5697,7 +5914,12 @@ function mergeOneCardField(keep, remove, key, { isNote = false, now = '', entryI
         onBeforeChange?.(key, keep.fields[key] || '');
         keep.fields[key] = remove.fields[key];
         onAfterChange?.(key, keep.fields[key]);
-        if (remLocked && !keepLocked) keep.userFields.push(key);
+        if (remLocked && !keepLocked) {
+            keep.userFields.push(key);
+            if (Number.isInteger(remove.userFieldFloors?.[key])) {
+                keep.userFieldFloors = { ...(keep.userFieldFloors || {}), [key]: remove.userFieldFloors[key] };
+            }
+        }
         if (remove.fieldConfidence?.[key]) {
             keep.fieldConfidence = { ...(keep.fieldConfidence || {}), [key]: remove.fieldConfidence[key] };
         } else if (keep.fieldConfidence && key in keep.fieldConfidence) {
@@ -5718,6 +5940,9 @@ function mergeOneCardField(keep, remove, key, { isNote = false, now = '', entryI
     if (normalizeName(keepRaw) === normalizeName(remRaw)) {
         if (remLocked && !keepLocked) {
             keep.userFields.push(key);
+            if (Number.isInteger(remove.userFieldFloors?.[key])) {
+                keep.userFieldFloors = { ...(keep.userFieldFloors || {}), [key]: remove.userFieldFloors[key] };
+            }
             if (keep.fieldEvidence && key in keep.fieldEvidence) {
                 delete keep.fieldEvidence[key];
                 if (!Object.keys(keep.fieldEvidence).length) delete keep.fieldEvidence;

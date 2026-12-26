@@ -25,7 +25,7 @@ function checkedConnection(engine,connection,route,line,references,options){
  c.model=model;c.params={...P.defaults(engine),...c.params};
  if (Number.isFinite(route.bindings?.[engine]?.speed)) {
   const speed = roleSpeechSpeed({...route, engine, model}, c, options);
-  if (speed) c.params[speed.key] = engine === 'doubao' ? Math.round((speed.value - 1) * 100) : speed.value;
+  if (speed && speed.mode !== 'playback') c.params[speed.key] = engine === 'doubao' ? Math.round((speed.value - 1) * 100) : speed.value;
  }
  for(const field of P.catalogs[engine].groups.flatMap(group=>group.fields)){
   const value=c.params[field.key],invalid=()=>{throw Error(field.label+'格式无效，请检查此项设置');};
@@ -44,7 +44,7 @@ function checkedConnection(engine,connection,route,line,references,options){
  return c;
 }
 export function buildRequest(engine,connection,route,line,references=new Map(),options={}){line=speakable(line);// 心声/电话 are played, not read: off the emotion before the engine sees it.
- if(options?.pronunciation?.entries?.length&&typeof line?.text==='string'){const spoken=applyPronunciation(line.text,options.pronunciation,{role:route?.name||line?.role||'',language:route?.language||options.language||''});if(spoken!==line.text&&spoken.trim())line={...line,text:spoken};}
+ if(options?.pronunciation?.entries?.length&&typeof line?.text==='string'){const spoken=applyPronunciation(line.text,options.pronunciation,{role:route?.name||line?.role||'',language:route?.language||options.language||'',groupOverrides:route?.pronunciationGroups||null});if(spoken!==line.text&&spoken.trim())line={...line,text:spoken};}
  // 自己的接口: the user's templates (core/custom-voice.js).
  // One of several sets: the role's own, else the one in use. A set other than the first says which (its key is its own),
  // so a request of the first set is what it always was and its saved audio is still found.

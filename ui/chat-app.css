@@ -554,3 +554,39 @@ button.cmm-peg{cursor:pointer}
 .chat-board-stage .game-board.is-docked[data-board=hex] .chx-wrap{width:min(100%,286px);margin:0 auto}
 .chat-board-stage .game-board.is-docked[data-board=infinitettt] .board-grid{width:min(100%,172px,25dvh)}
 .chat-board-stage .game-board.is-docked[data-board=connect4] .c4-chat-grid{width:min(100%,248px,34dvh)}
+
+/* 群设置成员头像格（末位仅 + / - 图标按钮） */
+.gm-section{margin:0 0 12px;padding:12px;border-radius:16px;background:var(--card);border:1px solid var(--line)}
+.gm-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;font-size:12.5px;font-weight:800;color:var(--ink)}
+.gm-head small{font-size:11.5px;font-weight:600;color:var(--ink2)}
+.gm-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px 8px;align-items:start}
+.gm-cell{display:flex;flex-direction:column;align-items:center;gap:5px;min-width:0;padding:0;border:0;background:transparent;color:var(--ink);font:inherit}
+.gm-av{position:relative;display:inline-flex;align-items:center;justify-content:center}
+.gm-muted{position:absolute;right:-3px;bottom:-3px;width:18px;height:18px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:var(--card);border:1px solid var(--line);color:var(--ink2)}
+.gm-muted .icon{width:11px;height:11px}
+.gm-name{width:100%;font-size:11px;font-weight:600;line-height:1.25;color:var(--ink2);text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gm-act{cursor:pointer}
+.gm-box{width:44px;height:44px;border-radius:14px;display:inline-flex;align-items:center;justify-content:center;background:var(--card2);border:1.5px dashed var(--line);color:var(--ink2);transition:background .15s ease,border-color .15s ease,color .15s ease,transform .14s ease}
+.gm-box .icon{width:19px;height:19px}
+.gm-act:hover .gm-box,.gm-act:focus-visible .gm-box{border-color:var(--accent-btn);color:var(--accent-ink);background:var(--accent-soft)}
+.gm-act:active .gm-box{transform:scale(.94)}
+@media (max-width:340px){
+  .gm-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:10px 6px}
+}
+@media (prefers-reduced-motion:reduce){
+  .gm-box{transition:none}
+}
+
+/* 朋友圈可见范围与带进剧情 */
+.moment-vis-tag{display:inline-flex;align-items:center;gap:3px;margin-left:6px;padding:1px 6px;border-radius:999px;background:var(--accent-soft);color:var(--accent-ink);font-size:10.5px;font-weight:700;vertical-align:middle}
+.moment-vis-tag .icon{width:11px;height:11px;flex:none}
+.moment-bring-bar{display:flex;align-items:center;gap:6px;margin-top:6px;padding:6px 10px;border-radius:11px;background:var(--accent-soft);color:var(--accent-ink);font-size:12px;font-weight:700}
+.moment-bring-bar .icon{width:14px;height:14px;flex:none}
+.moment-bring-bar>span{flex:1;min-width:0;overflow-wrap:anywhere}
+.moment-bring-bar .text-button{padding:2px 6px;min-height:28px;font-size:12px}
+.moment-vis-pick{margin:10px 0 0}
+.vis-mode-list .vis-opt.is-on{background:var(--accent-soft)}
+.vis-mode-list .vis-opt.is-on .icon:last-child{color:var(--accent-ink)}
+.vis-people-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:12px 2px 6px;font-size:12.5px;font-weight:800;color:var(--ink)}
+.vis-people-tools{display:inline-flex;align-items:center;gap:4px}
+.vis-people-list{max-height:24vh;overflow-y:auto;-webkit-overflow-scrolling:touch}

@@ -5,6 +5,7 @@
  * Pure module: no DOM, no host, no persistence, 0 LLM requests.
  */
 import { normalizeLexicalText, scrubLexicalNoise, tokenizeBm25Text } from '../vector/bm25-index.js';
+import { normalizeChineseWeekdays } from '../shared/text.js';
 import { analyzeTemporalQueryIntent } from '../temporal/query-intent.js';
 import { cardSurfaceNames } from '../shared/entity-match.js';
 
@@ -16,7 +17,7 @@ const BRACKET_STORY_DIRECTIVE_RE = /[\(（]([^\)）]{3,120})[\)）]/g;
 
 const EXPLICIT_TOPIC_SWITCH_RE = /(?:换个话题|先不说这个|不说这个了|不提这个了|先不提这个|别提这个|不聊[^，,。！？!?\n]{0,8}了|别聊[^，,。！？!?\n]{0,8}了|别说这事|不说(?:这些|那些)?旧事|翻篇了|岔开话题|话说回来|对了[，,、\s]|顺便问|另外[，,、\s]|还有一件事|转眼来到|镜头转到|另一边[，,、\s]|回到正题|算了[，,\s]*(?:先)?(?:不提|不聊|别聊|别说|别想|去吃|去喝|先去|先回|明天再说|早点|歇|睡)|\b(?:never\s*mind|forget\s+(?:about\s+)?(?:it|that)|change\s+the\s+subject|drop\s+it|anyway[,\s]+let'?s)\b|もういいや|まあいいや|その話は(?:もう)?やめて|別の話[をに]しよう)/i;
 const SCENE_SHIFT_ACTION_RE = /(?:离开|走出|转身去了|来到|推开|走进|抵达|回到|赶往|前往)[\u4e00-\u9fff]{2,10}/;
-export const VERBATIM_QUOTE_RE = /(?:原话|怎么说的|怎么说来着|复述|一字不差|当时说了什么|那句话|说过什么|原句|原封不动|亲口说|字字|逐字|字样|台词|再(?:看|读|念|说|听)一遍|再重温|重新核对|再核对|里面刻的是什么|刻的是什么|刻着什么|刻了什么字|刻的什么(?:字)?|写的是什么|写着什么|写了什么字|写的什么(?:字)?|(?:的)?原文(?:是|怎么|[，,。！？!?\s]|$)|\b(?:exact\s+words|quote\s+the|what\s+did\s+[a-z]+\s+say|who\s+said|whispered|engraved\s+inside)\b|原話|何て言った|もう一度見せて)/i;
+export const VERBATIM_QUOTE_RE = /(?:原话|怎么说的|怎么说来着|复述|一字不差|当时说了什么|那句话|说过什么|原句|原封不动|亲口说|字字|逐字|字样|台词|后半句|下半句|下一句|后面那句|前半句|上一句|前面那句|全句|整句话|那句原话|再(?:看|读|念|说|听)一遍|再重温|重新核对|再核对|里面刻的是什么|刻的是什么|刻着什么|刻了什么字|刻的什么(?:字)?|写的是什么|写着什么|写了什么字|写的什么(?:字)?|(?:的)?原文(?:是|怎么|[，,。！？!?\s]|$)|\b(?:exact\s+words|quote\s+the|what\s+did\s+[a-z]+\s+say|who\s+said|whispered|engraved\s+inside|second\s+half|rest\s+of\s+the\s+(?:sentence|quote|line)|full\s+quote)\b|原話|何て言った|もう一度見せて)/i;
 const QUOTE_RECALL_CUE_RE = /(?:原话|说过|是谁说|哪句|这句|记得|原句|台词|讲过|写着|写的是|\b(?:said|quoted|whispered|written|told|exact\s+words|who\s+said)\b|言った|書いて|原話)/i;
 const EXPLICIT_FOLLOWUP_RE = /(?:再说说|详细说说|展开讲|具体怎么回事|具体一点|再确认|你确定|刚才说的|刚刚提的|继续讲|后来怎么|然后呢|后来呢|再后来|接着呢|结果呢|最后呢|\b(?:tell\s+me\s+more|what\s+happened\s+next|what\s+happened\s+after)\b|もう一度|詳しく)/i;
 
@@ -29,11 +30,12 @@ const FEMALE_PRONOUN_RE = /她(?:们|的|呢|知道|当时|后来|现在|还)?|\
 const MALE_PRONOUN_RE = /他(?:们|的|呢|知道|当时|后来|现在|还)?|\bhe\b|\bhim\b|\bhis\b|彼/i;
 const ITEM_OR_PLACE_ANAPHORA_RE = /(?:原来的那个|还是那个|那个东西|那件东西|那东西|那把|那枚|那块|那只|那封|那份|那个地方|那里|那儿|又是这里)/;
 
-const WAIT_OR_REACTION_ONLY_RE = /^(?:[我她他])?(?:静静|默默|轻轻|缓缓|只是|顺手|随手|抬头|抬起头|低头|低下头|皱眉|挑眉|抿了口茶|放下茶杯|倒了杯水|端起杯子|看着[他她你]|盯着[他她你]|等[他她你]开口|等[他她你]回答|等[他她你]说|仍然?等着[他她你]的?(?:回应|回答|回复)|沉默|没有说话|笑了笑|叹了口气|点点头|摇摇头|抱臂|靠在椅背上|坐回椅子上|收起手机|擦了擦手|揉了揉眉心|笨蛋|傻瓜|……)[\u4e00-\u9fff，,、。…\s]{0,28}$/;
+const WAIT_OR_REACTION_ONLY_RE = /^(?:[我她他])?(?:静静|默默|轻轻|微微|缓缓|只是|顺手|随手|抬头|抬起头|低头|低下头|皱眉|挑眉|抿了口茶|放下茶杯|倒了杯水|端起杯子|看着[他她你]|盯着[他她你]|等[他她你]开口|等[他她你]回答|等[他她你]说|仍然?等着[他她你]的?(?:回应|回答|回复)|沉默|没有说话|笑了笑|轻笑一声|叹了口气|点了点头|点点头|摇了摇头|摇摇头|眨了眨眼|眨眨眼|移开视线|嗯了一声|应了一声|抱臂|靠在椅背上|坐回椅子上|收起手机|擦了擦手|揉了揉眉心|笨蛋|傻瓜|……)[\u4e00-\u9fff，,、。…\s]{0,28}$/;
+const ASSISTANT_CLARIFICATION_ASK_RE = /(?:哪一?[个件把枚位种条只块张封份]|指的是(?:谁|什么|哪)|具体(?:是|指的?是?)哪|你说的是哪|你是说哪|问的是哪|指哪一?[个件把枚位种条只块]|不止一[个件把枚条只块]|\b(?:which\s+one|which\s+of\s+them|do\s+you\s+mean)\b)/i;
 const DAILY_GREETING_OR_CHORE_RE = /(?:早安|早上好|午安|下午好|晚上好|晚安|睡得还好|睡得好|睡觉|睡吧|吃饭|晚饭|午饭|早饭|吃什么|面条|热汤面|阳春面|混沌|馄饨|包子|豆浆|鲜肉包|喝茶|喝杯茶|泡茶|煮茶|倒茶|喝水|喝粥|喝咖啡|奶茶|排骨|时蔬|莲子羹|橘子|点心|散步|遛弯|天气|海风|起风|刮风|下雨了|雨停了|天冷|天热|保暖|添衣|加件衣|关窗|开窗|窗户关上|喝口热水|热茶|暖暖身|茶挺香|茶真香|真舒服|风景不错|挺安静|休息|歇会儿|歇一歇|辛苦了|好饿|饿了|烤点?面包|面包|吐司|洗洗睡|洗漱|晒太阳|海棠花|桂花|消消食|\b(?:good\s+morning|good\s+night|good\s+evening|sleep\s+well|breakfast|lunch|dinner|coffee|pastries|tea|soup|walk|stroll|nap|relax|peaceful\s+evening|sunny\s+afternoon|lovely\s+(?:weather|afternoon)|nice\s+day)\b|おはよう|おやすみ|朝ごはん|お昼|夕飯|ご飯|お茶|スープ|焼きパン|いい天気|休もう|静かな夜|食べに行こう|買い物)/i;
 const PROGRESSION_FOLLOWUP_RE = /^(?:那)?(?:后来呢|然后呢|再后来呢|接着呢|结果呢|最后呢|再之后呢|之后呢|然后怎么样了|结果怎样了|\bwhat\s+happened\s+(?:next|after\s+that)\b|その後どうなった(?:の)?)[？?！!。…\s]*$/i;
 
-const GENERIC_QUERY_STOP_RE = /(?:第[0-9一二三四五六七八九十百零两]+[日天夜回章幕楼次]|那[只架枚把件柄块颗串座根卷封张页本条副顶尊盏株棵朵盆个次天晚夜]|这[只架枚把件柄块颗串座根卷封张页本条副顶尊盏株棵朵盆个次天晚夜]|那我们|那你们|那他们|那她们|那咱们|那我|那你|我们|你们|他们|她们|咱们|自己|大家|安排|准备|筹备|换个话题|先不说这个|不说这个了|不提这个了|别提这个|岔开话题|话说回来|对了|顺便问|另外|还有一件事|转眼来到|镜头转到|另一边|回到正题|切回|全知视角|视角|现在|如今|目前|眼下|当前|此刻|今天|今晚|今早|今夜|明天|明早|昨晚|昨天|刚才|刚刚|这会儿|待会儿|一会儿|一会|那天|哪天|哪一天|哪些|几号|几次|几回|几件|几个|到底|究竟|分别|各自|藏在|藏着|放在|放着|在哪儿?|哪里|哪儿|去哪|哪了|什么地方|什么时候|何时|几时|多久|多长时间|多长|几久|多早|里面|内侧|背面|上面|下面|这里|那里|什么|时候|多少|是谁|哪位|归谁|在谁|谁手[里中]?|谁|保管|持有|有没有|还在|还有|好了|没好|伤势|关系|态度|下落|去向|怎么样|怎样|如何|最初|原先|原来|一开始|当初|当时|当年|从头到尾|后来|最后|最终|怎么|一步步|一路|流转|转手|变化|转折|经历|中间|中途|期间|每个阶段|各阶段|完整|梳理|说清楚|为什么(?:要|会|能)?|为何(?:要|会|能)?|原因|真相|真的|是不是|能否|可以|应该|告诉|知道|知晓|听说|记得|还记得|记不记得|确认|发生|情况|事情|问题|一下|一次|一起|之前|之后|以后|以前|曾经|已经|还是|难道|明明|不是|没有|从未|根本|其实|顺便|请问|问一下|想问|话题|期限|截止时间|时间|地点|经过|结果|细节|内容|过程|下场|结局|秘密|线索|日记|暗语|暗号|约定|忌讳|忌口|遗言|原话|意思|说法|传闻|谣传|实证|\b(?:what|which|who|whom|whose|where|when|why|how|did|do|does|is|are|was|were|be|been|being|have|has|had|can|could|will|would|shall|should|may|might|the|and|for|with|from|into|onto|about|that|this|these|those|there|here|then|back|now|still|originally|next|after|before|exact|words|quote|said|say|saying|told|tell|remind|remember|happened|happen|give|gave|kept|keep|put|hide|hid|hidden|find|found|diary|library|one|other|person|me|my|your|his|her|she|he|they|them|their|it|its|we|us|our|in|on|at|to|of|by|as|or|not|no|respectively|each)\b)/gi;
+const GENERIC_QUERY_STOP_RE = /(?:第[0-9一二三四五六七八九十百零两]+[日天夜回章幕楼次]|那[只架枚把件柄块颗串座根卷封张页本条副顶尊盏株棵朵盆个次场回天晚夜]|这[只架枚把件柄块颗串座根卷封张页本条副顶尊盏株棵朵盆个次场回天晚夜]|那我们|那你们|那他们|那她们|那咱们|那我|那你|我们|你们|他们|她们|咱们|自己|大家|安排|准备|筹备|换个话题|先不说这个|不说这个了|不提这个了|别提这个|岔开话题|话说回来|对了|顺便问|另外|还有一件事|转眼来到|镜头转到|另一边|回到正题|切回|全知视角|视角|现在|如今|目前|眼下|当前|此刻|今天|今晚|今早|今夜|明天|明早|昨晚|昨天|刚才|刚刚|这会儿|待会儿|一会儿|一会|那天|哪天|哪一天|哪些|几号|几次|几回|几件|几个|到底|究竟|分别|各自|藏在|藏着|放在|放着|在哪儿?|哪里|哪儿|去哪|哪了|什么地方|什么时候|何时|几时|多久|多长时间|多长|几久|多早|里面|内侧|背面|上面|下面|这里|那里|什么|时候|多少|是谁|哪位|归谁|在谁|谁手[里中]?|谁|保管|持有|有没有|还在|还有|好了|没好|伤势|关系|态度|下落|去向|怎么样|怎样|如何|最初|原先|原本|原来|一开始|当初|当时|当年|从头到尾|后来|最后|最终|怎么|一步步|一路|流转|转手|变化|转折|经历|中间|中途|期间|每个阶段|各阶段|完整|梳理|说清楚|为什么(?:要|会|能)?|为何(?:要|会|能)?|原因|真相|真的|是不是|能否|可以|应该|告诉|知道|知晓|听说|记得|还记得|记不记得|确认|发生|情况|事情|问题|一下|一次|一起|之前|之后|以后|以前|曾经|已经|还是|难道|明明|不是|没有|从未|根本|其实|顺便|请问|问一下|想问|话题|期限|截止时间|时间|地点|经过|结果|细节|内容|过程|下场|结局|秘密|线索|日记|暗语|暗号|约定|忌讳|忌口|遗言|原话|意思|说法|传闻|谣传|实证|\b(?:what|which|who|whom|whose|where|when|why|how|did|do|does|is|are|was|were|be|been|being|have|has|had|can|could|will|would|shall|should|may|might|the|and|for|with|from|into|onto|about|that|this|these|those|there|here|then|back|now|still|originally|next|after|before|exact|words|quote|said|say|saying|told|tell|remind|remember|happened|happen|give|gave|kept|keep|put|hide|hid|hidden|find|found|diary|library|one|other|person|me|my|your|his|her|she|he|they|them|their|it|its|we|us|our|in|on|at|to|of|by|as|or|not|no|respectively|each)\b)/gi;
 
 const SPECIFIC_EVENT_PREDICATE_RE = /(?:拍卖会?|成交|结婚|婚礼|离婚|暗杀|谋杀|毒杀|投毒|下毒|纵火|爆炸|炸毁|抢劫|劫持|绑架|流放|处决|私奔|生下|收养|拜师|断绝|签下|签署|销毁|烧毁|砸碎|沉海|沉进|沉入|坠崖|逃往|搬去|求婚|退婚|决斗|击毙|中枪|溺水|越狱|入狱|逮捕|起诉|赔偿|赔款|悬赏|竞拍|参展|熔铸|注射|输掉|举办|驾驶|着陆|迫降|太空站?|航天|火箭|陨石|外星|飞船|星际|核潜艇|核弹|并购|拆弹|十亿|百亿|亿万|火星|月球|南极|北极|莫奈|华尔街|亚马逊|威尼斯|撒哈拉|悉尼|巴黎|伦敦|东京|\b(?:rover|heist|martian|mars|eiffel|auction|wedding|assassination|murder|submarine|merger|bomb)\b)/i;
 
@@ -269,7 +271,7 @@ function extractDistinctQuestions(cleanText = '') {
  * and topic-overlap comparison).
  */
 export function extractConcretePredicateTerms(queryText = '', entityNames = []) {
-    let residual = String(queryText || '').toLowerCase();
+    let residual = normalizeChineseWeekdays(queryText).toLowerCase();
     const sortedNames = [...new Set((entityNames || []).map(n => String(n || '').trim().toLowerCase()).filter(n => n.length >= 2))]
         .sort((a, b) => b.length - a.length);
     for (const name of sortedNames) {
@@ -482,6 +484,53 @@ function resolveMultiTurnTopic({
     const earlierUserEntityNames = new Set(earlierUserEntities.map(e => e.name));
 
     const hasExplicitSwitch = EXPLICIT_TOPIC_SWITCH_RE.test(primaryClean);
+
+    // Phase C (C-01): Multi-turn clarification reply — when the immediately preceding assistant turn asked
+    // "你说的是哪一个？" / "具体是哪一件？" and the user supplies a concise identifying feature ("刻有三道横线的那个。"),
+    // preserve the prior unanswered question's intent WITHOUT marking a topic switch and WITHOUT diluting the new feature clue!
+    const assistantAskedClarification = Boolean(
+        recentAssistantClean
+        && ASSISTANT_CLARIFICATION_ASK_RE.test(recentAssistantClean)
+        && (/[?？]/.test(recentAssistantClean) || /(?:哪一?[个件把枚位种条只块]|不止一)/.test(recentAssistantClean)),
+    );
+    const CLARIFY_ABANDON_RE = /^(?:算了|算了吧|还是算了|罢了|没事了?|不用了?|不问了?|别问了?|忘了它|换一个)(?:[，,。！？!?\s]|$)/;
+    const isAbandoningClarification = CLARIFY_ABANDON_RE.test(primaryClean);
+    const isFreshStandaloneQuestion = Boolean(
+        /[?？]/.test(primaryClean)
+        && (
+            /(?:什么|哪儿|哪里|何时|几时|多少|为什么|为何|怎么了|颜色|名字|是谁)/.test(primaryClean)
+            || primaryEntities.some(e => !e.isHighFreq && !assistantEntityNames.has(e.name))
+        ),
+    );
+    if (isAbandoningClarification) {
+        result.topicSwitched = true;
+        result.topicSwitchReason = 'explicit_switch';
+        result.contextWeight = 0;
+        return result;
+    }
+    if (!disableTopicInheritance && assistantAskedClarification && !hasExplicitSwitch
+        && !isFreshStandaloneQuestion
+        && !DAILY_GREETING_OR_CHORE_RE.test(primaryClean)
+        && !WAIT_OR_REACTION_ONLY_RE.test(primaryClean)
+        && meaningful(primaryClean).length >= 2 && meaningful(primaryClean).length <= 32) {
+        const priorCandidates = [
+            ...(latestEarlierUser ? [latestEarlierUser] : []),
+            ...(Array.isArray(olderContextTurns) ? olderContextTurns.slice(-2).reverse() : []),
+        ].filter(Boolean);
+        const priorQuestion = priorCandidates.find(line =>
+            /[?？]/.test(line)
+            || /(?:谁|哪|什么|怎么|收着|拿着|保管|手里|下落|去向|在哪|归谁|给谁)/.test(line),
+        ) || '';
+        if (priorQuestion) {
+            result.inherited = true;
+            result.triggerPhrase = '澄清补充';
+            result.inheritedTopicText = priorQuestion.slice(0, 140);
+            result.sourceRole = 'clarification_reply';
+            result.contextWeight = 0.25;
+            return result;
+        }
+    }
+
     const hasDistinctNewEntity = primaryEntities.some(e => !e.isHighFreq && !assistantEntityNames.has(e.name));
     const sharesEntityWithAssistant = primaryEntities.some(e => assistantEntityNames.has(e.name));
     const overlapWithAssistant = recentAssistantClean ? lexicalOverlapRatio(primaryClean, recentAssistantClean) : 0;
@@ -873,6 +922,7 @@ export function analyzeMultiTurnQuery({
     const sceneBridgeActive = Boolean(
         sceneContinuity?.active === true
         && !topic.topicSwitched
+        && topic.sourceRole !== 'clarification_reply'
         && !negRes.topicDismissed
         && !ablation?.disableTopicInheritance
         && (!DAILY_GREETING_OR_CHORE_RE.test(primaryForAnalysis) || sceneContinuity?.discourseType === 'location_shift_continuation')
@@ -923,9 +973,11 @@ export function analyzeMultiTurnQuery({
         if (!seenEnt.has(k)) { seenEnt.add(k); allActiveEntities.push(e); }
     }
 
-    const temporalQueryInput = topic.inherited && (topic.inheritedEntities.length || topic.inheritedTopicText)
-        ? `${topic.inheritedEntities.map(e => e.name).join(' ')} ${topic.isProgressionFollowUp ? '后来流转变化经过' : ''} ${effectivePrimaryText}`.trim()
-        : effectivePrimaryText;
+    const temporalQueryInput = topic.sourceRole === 'clarification_reply'
+        ? `${effectivePrimaryText} ${topic.inheritedTopicText || ''}`.trim()
+        : (topic.inherited && (topic.inheritedEntities.length || topic.inheritedTopicText)
+            ? `${topic.inheritedEntities.map(e => e.name).join(' ')} ${topic.isProgressionFollowUp ? '后来流转变化经过' : ''} ${effectivePrimaryText}`.trim()
+            : effectivePrimaryText);
     const temporalIntent = analyzeTemporalQueryIntent(
         temporalQueryInput,
         {
@@ -1025,7 +1077,15 @@ export function analyzeMultiTurnQuery({
         if (effectivePrimaryText) pushQ(effectivePrimaryText, 1.0, 'primary');
     } else {
         // 1. Primary question / enriched inherited query
-        if (topic.inherited && topic.sourceRole === 'scene_continuity') {
+        if (topic.inherited && topic.sourceRole === 'clarification_reply') {
+            // Keep the newly supplied feature clue ("刻有三道横线的那个") at full 1.0 weight without dilution,
+            // plus a combined query carrying the clarified question intent ("如今由谁收着").
+            if (effectivePrimaryText) pushQ(effectivePrimaryText, 1.0, 'clarification_primary');
+            const combinedClarify = `${effectivePrimaryText} ${topic.inheritedTopicText || ''}`.trim().slice(0, 240);
+            if (combinedClarify && combinedClarify !== effectivePrimaryText) {
+                pushQ(combinedClarify, 0.94, 'clarification_combined');
+            }
+        } else if (topic.inherited && topic.sourceRole === 'scene_continuity') {
             // Scene continuity bridges ONLY verified anchor entity/object terms — NEVER a verbatim slice of a recent
             // turn that would self-match floor N-2 at 1.0 and crowd out distant historical evidence under a 2-floor window!
             const bridgeTermsStr = [...new Set([
@@ -1218,18 +1278,20 @@ export function analyzeMultiTurnQuery({
         weightedQueries: weightedQueries.slice(0, 7),
         primaryClues,
         weakClues,
-        evidenceQuery: topic.inherited && topic.sourceRole === 'scene_continuity'
-            ? [
-                [...new Set([...topic.inheritedEntities.map(e => e.name), ...(sceneContinuity?.bridgeEntities || [])])].slice(0, 3).join(' '),
-                effectivePrimaryText,
-            ].filter(Boolean).join(' ').trim()
-            : (topic.inherited && (topic.inheritedEntities.length || topic.inheritedTopicText)
+        evidenceQuery: topic.inherited && topic.sourceRole === 'clarification_reply'
+            ? `${effectivePrimaryText} ${topic.inheritedTopicText || ''}`.trim()
+            : (topic.inherited && topic.sourceRole === 'scene_continuity'
                 ? [
-                    topic.inheritedEntities.map(e => e.name).join(' '),
-                    topic.inheritedTopicText ? topic.inheritedTopicText.slice(0, 120) : '',
+                    [...new Set([...topic.inheritedEntities.map(e => e.name), ...(sceneContinuity?.bridgeEntities || [])])].slice(0, 3).join(' '),
                     effectivePrimaryText,
                 ].filter(Boolean).join(' ').trim()
-                : effectivePrimaryText),
+                : (topic.inherited && (topic.inheritedEntities.length || topic.inheritedTopicText)
+                    ? [
+                        topic.inheritedEntities.map(e => e.name).join(' '),
+                        topic.inheritedTopicText ? topic.inheritedTopicText.slice(0, 120) : '',
+                        effectivePrimaryText,
+                    ].filter(Boolean).join(' ').trim()
+                    : effectivePrimaryText)),
         recentContextForSelection: topic.topicSwitched ? '' : recentAssistantClean,
     };
 }
@@ -1323,11 +1385,11 @@ export function evaluateFalsePremiseDefense({
     }
 
     // Check predicate corroboration in top candidates, recent visible context, AND full BM25 corpus
-    const topCorpusText = candidates
+    const topCorpusText = normalizeChineseWeekdays(candidates
         .slice(0, 12)
         .map(c => normalizeLexicalText(`${c?.title || ''} ${c?.summaryText || c?.summary || ''} ${c?.bodyText || c?.text || ''}`))
-        .join('\n');
-    const recentVisibleNorm = normalizeLexicalText((recentBeforeLines || []).slice(-4).join('\n'));
+        .join('\n'));
+    const recentVisibleNorm = normalizeChineseWeekdays(normalizeLexicalText((recentBeforeLines || []).slice(-4).join('\n')));
 
     const unseenInCandidates = [];
     const unseenInWholeCorpus = [];

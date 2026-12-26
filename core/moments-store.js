@@ -2,7 +2,7 @@
 // Post: {id, author:'me'|name, text, at, source:'manual'|'auto'|'me'|'chat', photoId?, imageTags?, imageState?:'waiting'|'done'|'failed',
 //        imageNote?, imageVersions?:[photoId] (every picture drawn for it, to swipe through), likes:[name|'me'],
 //        comments:[{id, from:'me'|name, to?:'me'|name, text, at}]}
-import {MOMENTS_LIMITS} from './moments.js';
+import {MOMENTS_LIMITS, normalizeVisibility} from './moments.js';
 import {connectionLost, lostError, breath} from './idb.js';
 
 const fail = (message, code = 'INVALID') => Object.assign(new Error(message), {code});
@@ -31,6 +31,8 @@ function cleanPost(p, id, at, {stored = false} = {}) {
   if (p.imageNote) out.imageNote = clip(p.imageNote, 200);
   if (p.space) out.space = clip(p.space, 300);
   if (p.save) out.save = clip(p.save, 400);
+  const vis = normalizeVisibility(p.visibility);
+  if (vis) out.visibility = vis;
   out.likes = [...new Set((Array.isArray(p.likes) ? p.likes : []).map(person).filter(Boolean))].slice(0, 50);
   return out;
 }
@@ -138,6 +140,14 @@ export class MomentStore {
     return {post, comment: added};
   }
   async removeComment(id, commentId) { return this.#change(id, row => { row.comments = row.comments.filter(c => c.id !== commentId); }); }
+  /** Updates who can see a post ('all'/null clears the restriction back to public). */
+  async updateVisibility(id, visibility) {
+    return this.#change(id, row => {
+      const vis = normalizeVisibility(visibility);
+      if (vis) row.visibility = vis;
+      else delete row.visibility;
+    });
+  }
   /** The picture of a post: {photoId, imageState, imageNote, imageTags, imageVersions}. */
   async setImage(id, {photoId, imageState, imageNote, imageTags, imageVersions} = {}) {
     return this.#change(id, row => {

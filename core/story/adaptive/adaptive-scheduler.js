@@ -14,7 +14,9 @@
  */
 import { recallLimits } from '../vector/recall-plan.js';
 import { normalizeLexicalText, tokenizeBm25Text } from '../vector/bm25-index.js';
+import { normalizeChineseWeekdays } from '../shared/text.js';
 import { FACT_NATURES, isAllowedForPerspective, redactTextForPerspective } from '../temporal/conflict-epistemic.js';
+import { extractProseParticipants } from '../temporal/state-ledger.js';
 import { QUERY_INTENTS } from '../temporal/query-intent.js';
 import { MEMORY_NEED_LEVELS } from './memory-need-gate.js';
 import { milestoneCopy } from '../vector/milestone-time.js';
@@ -353,8 +355,23 @@ export function buildTraceableStateChainCandidate({
     if (ablation?.disableStateChain || !preferStateChain || !ledger?.chains?.size || !queryProfile) {
         return null;
     }
-    const qLower = normalizeLexicalText(queryProfile.evidenceQuery || queryProfile.effectivePrimaryText || '');
+    const rawQueryStr = String(queryProfile.evidenceQuery || queryProfile.effectivePrimaryText || '');
+    const qLower = normalizeLexicalText(rawQueryStr);
+    const qWeekNorm = normalizeLexicalText(normalizeChineseWeekdays(rawQueryStr));
     const activeNames = new Set((queryProfile.activeEntities || []).map(e => normalizeLexicalText(e.name)));
+    const allChainPeople = new Set([
+        ...(Array.isArray(ledger.knownPeople) ? ledger.knownPeople : []),
+        ...(Array.isArray(temporalGuard?.knownPeople) ? temporalGuard.knownPeople : []),
+    ].filter(p => p && p.length >= 2));
+    for (const c of ledger.chains.values()) {
+        if (c?.entityKind !== 'thread') continue;
+        for (const n of c.nodes || []) {
+            for (const p of n?.participants || []) if (p && p.length >= 2) allChainPeople.add(p);
+        }
+    }
+    const queryExplicitPeople = extractProseParticipants(rawQueryStr, [...allChainPeople], { includeQueryPairs: true })
+        .map(p => normalizeLexicalText(p))
+        .filter(Boolean);
 
     let bestChain = null;
     let bestMatchScore = 0;
@@ -372,6 +389,24 @@ export function buildTraceableStateChainCandidate({
         } else if (chain.entityKind === 'relationship') {
             const parts = nameNorm.split(/[与和跟同、,，/&+\s]+/).filter(p => p.length >= 2);
             if (parts.length >= 2 && parts.every(p => qLower.includes(p))) matchScore += 3;
+        } else if (chain.entityKind === 'thread') {
+            const parts = [...new Set((chain.nodes || []).flatMap(n => Array.isArray(n?.participants) ? n.participants : []))]
+                .map(p => normalizeLexicalText(p)).filter(p => p.length >= 2);
+            const partSet = new Set(parts);
+            const partHits = parts.filter(p => qLower.includes(p));
+            const hasDisjointQueryPeople = Boolean(
+                partSet.size > 0
+                && partHits.length === 0
+                && queryExplicitPeople.some(p => !partSet.has(p)),
+            );
+            if (parts.length >= 2 && parts.every(p => qLower.includes(p))) {
+                matchScore += 3;
+            } else if (!hasDisjointQueryPeople) {
+                const cues = [...new Set((chain.nodes || []).flatMap(n => [...(n?.places || []), ...(n?.timeCues || []).map(normalizeChineseWeekdays)]))]
+                    .map(c => normalizeLexicalText(c)).filter(c => c.length >= 2);
+                const hits = cues.filter(c => qWeekNorm.includes(c));
+                if (hits.length >= 1) matchScore += 2;
+            }
         }
         if (matchScore <= 0) continue;
 
@@ -384,7 +419,9 @@ export function buildTraceableStateChainCandidate({
             if (!n) continue;
             if (n.nature !== FACT_NATURES.CURRENT_STATE
                 && n.nature !== FACT_NATURES.SUPERSEDED_STATE
-                && n.nature !== FACT_NATURES.PERMANENT_EVENT) {
+                && n.nature !== FACT_NATURES.PERMANENT_EVENT
+                && n.isTerminalCancel !== true
+                && !(n.attribute === 'promise' && n.nature === FACT_NATURES.PLAN_OR_PROMISE)) {
                 continue;
             }
             const fl = Number(n.sourceFloor);
@@ -435,9 +472,11 @@ export function buildTraceableStateChainCandidate({
             .trim() || rawText;
         const clipped = val.length > 52 ? `${val.slice(0, 52)}…` : val;
         if (compactSteps.length && compactSteps[compactSteps.length - 1].val === clipped) continue;
-        const stageTag = n.nature === FACT_NATURES.CURRENT_STATE
-            ? '现状'
-            : (compactSteps.length === 0 ? '最初' : '经手/变化');
+        const stageTag = n.isTerminalCancel
+            ? '已取消'
+            : (n.nature === FACT_NATURES.CURRENT_STATE
+                ? '现状'
+                : (compactSteps.length === 0 ? '最初' : '经手/变化'));
         const rawStoryTime = String(n.storyTime || '').trim();
         const cleanTime = /^(?:第\s*\d+\s*楼|#\d+)$/.test(rawStoryTime) ? '' : rawStoryTime;
         const timeLabel = cleanTime || (compactSteps.length === 0 ? '早先' : '后来');

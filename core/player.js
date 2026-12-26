@@ -1,5 +1,5 @@
 import { buildRequest } from './providers.js';
-import { TTSParameters } from './parameters.js';
+import { TTSParameters, playbackRateFor } from './parameters.js';
 import { findRoute, roleVolume } from './routes.js';
 import { requestHash } from './cache.js';
 import { effectChain, lineEffect } from './voice-fx.js';
@@ -41,6 +41,9 @@ export class BrowserAudio {
   this.analyser = null;
   this.gain = null;
   this.source = null;
+  this.media = null;
+  this.mediaDirectVolume = false;
+  this.mediaLineGain = 1;
   this.finish = null;
   this.volume = 1;
   this.playEpoch = 0;
@@ -104,11 +107,87 @@ export class BrowserAudio {
    if (parameter.setTargetAtTime) parameter.setTargetAtTime(this.volume, this.context.currentTime, .015);
    else parameter.value = this.volume;
   }
+  if (this.media && this.mediaDirectVolume) {
+   try { this.media.volume = Math.min(1, Math.max(0, this.volume * this.mediaLineGain)); } catch {}
+  }
   return this.volume;
  }
  getVolume() { return this.volume; }
- /** effect: 'phone' | 'inner' | '' (core/voice-fx.js), put between the line and the volume; gain: per-character multiplier (0.2–2). */
- async play(blob, signal = new AbortController().signal, { effect = '', gain = 1, onStart } = {}) {
+ /** Pitch-preserving HTMLAudioElement playback routed through Web Audio when local playbackRate !== 1. */
+ #playWithMedia(blob, signal, epoch, ctx, { effect, lineMultiplier, rate, onStart }) {
+  return new Promise((resolve, reject) => {
+   const url = URL.createObjectURL(blob);
+   const el = new Audio(url);
+   el.preload = 'auto';
+   el.preservesPitch = true;
+   if ('mozPreservesPitch' in el) el.mozPreservesPitch = true;
+   if ('webkitPreservesPitch' in el) el.webkitPreservesPitch = true;
+   el.defaultPlaybackRate = rate;
+   el.playbackRate = rate;
+   let mediaSource = null, fx = null, lineGain = null, direct = false, settled = false;
+   const finish = error => {
+    if (settled) return;
+    settled = true;
+    signal.removeEventListener('abort', abort);
+    el.onended = null;
+    el.onerror = null;
+    try { el.pause(); } catch {}
+    try { el.removeAttribute?.('src'); el.load?.(); } catch {}
+    try { URL.revokeObjectURL(url); } catch {}
+    if (mediaSource) try { mediaSource.disconnect(); } catch {}
+    if (lineGain) try { lineGain.disconnect(); } catch {}
+    if (fx) { if (error) fx.dispose(); else setTimeout(() => fx.dispose(), fx.tail * 1000 + 200); }
+    if (this.media === el) { this.media = null; this.mediaDirectVolume = false; this.mediaLineGain = 1; }
+    if (this.finish === finish) this.finish = null;
+    if (error) reject(error); else resolve();
+   };
+   const abort = () => finish(stopped());
+   try {
+    if (typeof ctx.createMediaElementSource === 'function') {
+     try {
+      mediaSource = ctx.createMediaElementSource(el);
+      fx = effectChain(ctx, effect, this.gain);
+      lineGain = Math.abs(lineMultiplier - 1) > 0.001 && typeof ctx.createGain === 'function' ? ctx.createGain() : null;
+      const target = fx ? fx.input : this.gain;
+      if (lineGain) {
+       lineGain.gain.value = lineMultiplier;
+       mediaSource.connect(lineGain);
+       lineGain.connect(target);
+      } else {
+       mediaSource.connect(target);
+      }
+     } catch {
+      if (mediaSource) try { mediaSource.disconnect(); } catch {}
+      if (lineGain) try { lineGain.disconnect(); } catch {}
+      if (fx) try { fx.dispose(); } catch {}
+      mediaSource = null; lineGain = null; fx = null; direct = true;
+     }
+    } else {
+     direct = true;
+    }
+    if (direct) el.volume = Math.min(1, Math.max(0, this.volume * lineMultiplier));
+    this.media = el;
+    this.mediaDirectVolume = direct;
+    this.mediaLineGain = lineMultiplier;
+    this.finish = finish;
+    el.onended = () => finish();
+    el.onerror = () => finish(Object.assign(Error('media_playback_failed'), { code: 'MEDIA_FALLBACK' }));
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted || epoch !== this.playEpoch || ctx !== this.context) { abort(); return; }
+    Promise.resolve(el.play()).then(() => {
+     if (settled) return;
+     el.playbackRate = rate;
+     onStart?.();
+    }, err => {
+     if (settled) return;
+     if (err?.name === 'AbortError' || signal.aborted) finish(stopped());
+     else finish(Object.assign(Error(err?.message || 'media_playback_failed'), { code: err?.name === 'NotAllowedError' ? 'AUTOPLAY_BLOCKED' : 'MEDIA_FALLBACK', cause: err }));
+    });
+   } catch (error) { finish(error); }
+  });
+ }
+ /** effect: 'phone' | 'inner' | '' (core/voice-fx.js), put between the line and the volume; gain: per-character multiplier (0.2–2); playbackRate: local speed (0.5–2). */
+ async play(blob, signal = new AbortController().signal, { effect = '', gain = 1, playbackRate = 1, onStart } = {}) {
   signal.throwIfAborted();
   const ctx = this.context;
   if (!ctx || ctx.state !== 'running') throw Error('请再点一次播放，允许浏览器开启声音');
@@ -118,6 +197,19 @@ export class BrowserAudio {
    signal.throwIfAborted();
    if (epoch !== this.playEpoch || ctx !== this.context) throw stopped();
   };
+  const lineMultiplier = Number.isFinite(Number(gain)) ? Math.min(2.5, Math.max(0, Number(gain))) : 1;
+  const rate = Number.isFinite(Number(playbackRate)) ? Math.min(2, Math.max(0.5, Number(playbackRate))) : 1;
+  const useLocalRate = Math.abs(rate - 1) > 0.005;
+  if (useLocalRate && typeof Audio === 'function' && typeof URL?.createObjectURL === 'function') {
+   if(ctx.state!=='running'&&!this.pausedByUser){let timer;try{await Promise.race([ctx.resume(),new Promise(resolve=>{timer=setTimeout(resolve,2000);})]);}catch{}finally{clearTimeout(timer);}check();if(ctx.state!=='running')throw Error('音频设备已暂停或被系统打断，请回到页面再点一次播放');}
+   try {
+    return await this.#playWithMedia(blob, signal, epoch, ctx, { effect, lineMultiplier, rate, onStart });
+   } catch (error) {
+    if (error?.name === 'AbortError' || signal.aborted || epoch !== this.playEpoch || ctx !== this.context) throw error;
+    if (error?.code === 'AUTOPLAY_BLOCKED') throw Error('请再点一次播放，允许浏览器开启声音');
+    // Quirky/wrapped container that HTMLAudioElement refused: fall back to Web Audio decode below.
+   }
+  }
   let buffer;
   try {
    buffer = await this.warm(blob);
@@ -127,7 +219,6 @@ export class BrowserAudio {
   }
   check();
   if(ctx.state!=='running'&&!this.pausedByUser){let timer;try{await Promise.race([ctx.resume(),new Promise(resolve=>{timer=setTimeout(resolve,2000);})]);}catch{}finally{clearTimeout(timer);}check();if(ctx.state!=='running')throw Error('音频设备已暂停或被系统打断，请回到页面再点一次播放');}
-  const lineMultiplier = Number.isFinite(Number(gain)) ? Math.min(2.5, Math.max(0, Number(gain))) : 1;
   return new Promise((resolve, reject) => {
    const source = ctx.createBufferSource(), fx = effectChain(ctx, effect, this.gain);
    const lineGain = Math.abs(lineMultiplier - 1) > 0.001 && typeof ctx.createGain === 'function' ? ctx.createGain() : null;
@@ -152,6 +243,7 @@ export class BrowserAudio {
    };
    try {
     source.buffer = buffer;
+    if (useLocalRate && source.playbackRate) source.playbackRate.value = rate;
     const target = fx ? fx.input : this.gain;
     if (lineGain) {
      lineGain.gain.value = lineMultiplier;
@@ -210,13 +302,18 @@ export class BrowserAudio {
   this.lipPeak = Math.max(.3, shape.loud, (this.lipPeak ?? .6) * .997);
   return shape;
  }
- pause() { this.pausedByUser=true;return this.context?.suspend(); }
- resume() { this.pausedByUser=false;return this.context?.resume(); }
+ pause() { this.pausedByUser=true; try { this.media?.pause(); } catch {} return this.context?.suspend(); }
+ resume() { this.pausedByUser=false; const r = this.context?.resume(); if (this.media && this.media.paused) { try { Promise.resolve(this.media.play?.()).catch(() => {}); } catch {} } return r; }
  stop() {
   this.playEpoch++;
   if (this.source) {
    this.source.onended = null;
    try { this.source.stop(); } catch {}
+  }
+  if (this.media) {
+   this.media.onended = null;
+   this.media.onerror = null;
+   try { this.media.pause(); } catch {}
   }
   this.finish?.(stopped());
  }
@@ -531,7 +628,9 @@ export class DialoguePlayer {
     if (this.lookahead) this.ahead = this.makeAhead(this.index + 1, signal);
     if (!await this.waitForResume(epoch)) return;
     this.emit('playing', '正在播放 · ' + line.role + (fromCache ? ' · 缓存' : ''));
-    await this.sink.play(blob, signal, { effect: lineEffect(line), gain: roleVolume(route), onStart: this.onLineStart });
+    const fishSubscription = route.engine === 'fish' && TTSParameters.fishChannel(s.connections.fish, !!this.providers.fishMcp?.status().connected) === 'subscription';
+    const rate = playbackRateFor(effective, s.connections[route.engine], { fishSubscription });
+    await this.sink.play(blob, signal, { effect: lineEffect(line), gain: roleVolume(route), playbackRate: rate, onStart: this.onLineStart });
     if (!this.canContinue(epoch)) return;
     this.played.add(key);
     if (!await this.finishedLine(epoch)) return;

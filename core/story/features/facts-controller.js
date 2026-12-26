@@ -6,7 +6,7 @@ import { buildDeepFactsPrompt, buildFactsPrompt, effectiveFactsPrompt } from '..
 import { cleanFloorEvidenceText, selectBatchEvidenceExcerpts, selectEvidenceSnippets } from '../facts/evidence.js';
 import { findPotentialDuplicateCards } from '../vector/ppr-graph.js';
 import { storyTimeContext as defaultStoryTimeContext } from '../memory/story-state.js';
-import { getHash } from '../shared/text.js';
+import { getHash, normalizeChineseWeekdays } from '../shared/text.js';
 import { applyValidatedSummaryEnrichment, buildSummaryEnrichmentRequest, parseAndValidateSummaryEnrichment } from '../veins/llm-enrichment.js';
 
 // 整理事实 runs on its own cadence, not the chapter's: once `everySummaries` new 剧情摘要 have gathered, or after
@@ -358,7 +358,21 @@ export function createFactsController({
         const byHash = new Map(summaryEntries(state).map(entry => [entry.item.hash, entry]));
         const texts = sources.map(source => ({ floor: source.floorEnd, text: getBlockPlainText(byHash.get(source.hash)?.item.content || '') }))
             .filter(item => Number.isInteger(item.floor) && item.text);
-        return card => texts.filter(item => cardMentions(card, item.text) > 0 || cardTriggerHits(card, item.text) > 0).map(item => item.floor);
+        return card => texts.filter(item => {
+            if (cardMentions(card, item.text) > 0 || cardTriggerHits(card, item.text) > 0) return true;
+            if (card?.kind !== 'thread') return false;
+            const normText = normalizeChineseWeekdays(item.text);
+            const parts = String(card.fields?.['参与者'] || '').split(/[与和跟同、,，/&+；;\s]+/).map(s => s.trim()).filter(s => s.length >= 2);
+            const partHits = parts.filter(p => normText.includes(p)).length;
+            if (parts.length >= 2 && partHits >= 2 && /(?:约|碰头|会面|见面|取消|改|推迟|延期)/.test(normText)) return true;
+            const body = normalizeChineseWeekdays([card.fields?.['内容'], card.fields?.['期限']].filter(Boolean).join(' '));
+            const cues = [...new Set([
+                ...(body.match(/周[一二三四五六日]/g) || []),
+                ...[...body.matchAll(/(?:在|于|到|去)([\u4e00-\u9fa5]{2,5}?)(?:碰头|见面|会面|喝茶|相见|相约|见)/g)].map(m => m[1]),
+            ].filter(s => s && s.length >= 2))];
+            const cueHits = cues.filter(c => normText.includes(c)).length;
+            return cueHits >= 2 && /(?:约|碰头|会面|见面|取消|改|推迟|延期)/.test(normText);
+        }).map(item => item.floor);
     }
 
     // Whether the summaries a result was made from are still there at the text that was read. A held result whose
@@ -1588,7 +1602,11 @@ export function createFactsController({
         if (message) renderWorkbenchScope(workbenchRenderScopes.DRAFTS, message);
     }
     function saveCard(cardId, patch) {
-        const card = editCard(facts(getState()), cardId, patch, now());
+        const chatLen = Array.isArray(getChat?.()) ? getChat().length : 0;
+        const withFloor = patch && typeof patch === 'object' && patch.lockFloor === undefined && chatLen > 0
+            ? { ...patch, lockFloor: chatLen - 1 }
+            : patch;
+        const card = editCard(facts(getState()), cardId, withFloor, now());
         if (card) afterCardChange(`已保存「${card.name}」。`);
         return card;
     }

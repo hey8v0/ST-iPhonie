@@ -35,7 +35,7 @@ import {normalizeWebPage, normalizeSearchTrace} from './web-share.js';
 export const CHAT_STORE_LIMITS = Object.freeze({messages: 1000, text: 4000, members: 20, fileText: 30000, versions: 10, held: 50});
 export const MUTE_DURATIONS = Object.freeze({'600000': '10 分钟', '3600000': '1 小时', '43200000': '12 小时', '86400000': '1 天', '0': '解除'});
 export const cleanSilenced = (value, members) => Object.fromEntries(Object.entries(value && typeof value === 'object' ? value : {}).filter(([n, until]) => members.includes(n) && Number.isFinite(until) && until > 0));
-export const canGroupSpeak = (thread, name, now = Date.now()) => thread.type !== 'group' || name === 'me' || ((thread.crowd === true ? Boolean(String(name || '').trim()) : thread.members.includes(name)) && !(thread.silenced?.[name] > now));
+export const canGroupSpeak = (thread, name, now = Date.now()) => thread.type !== 'group' || (!thread.left && (name === 'me' || ((thread.crowd === true ? Boolean(String(name || '').trim()) : thread.members.includes(name)) && !(thread.silenced?.[name] > now))));
 /** A chat's last round: the contacts' messages after the user's last one (after: that message's id, '' at the start). */
 export function lastRound(messages) {
   const list = Array.isArray(messages) ? messages : [], at = list.findLastIndex(m => m.from === 'me' && m.kind !== 'system');
@@ -619,25 +619,43 @@ export class ChatStore {
     }
     return ids;
   }
-  async update(id, {name, members, pinned, muted, friend, blocked, befriended, story, open, label, notice, nicks, post, manage, crowd, scene, receipt = ''} = {}) {
+  async update(id, {name, members, pinned, muted, friend, blocked, befriended, story, open, label, notice, nicks, post, manage, crowd, scene, left, receipt = ''} = {}) {
     return this.#change(id, row => {
       if (received(row, receipt)) return;
       receive(row, receipt);
       if (manage) {
-        if (row.type !== 'group' || row.watch) throw fail('旁观群不能管理成员');
+        if (row.type !== 'group') throw fail('只有群聊才能管理成员');
         const chosen = [...new Set((manage.names || []).map(n => clip(n, 40).trim()).filter(Boolean))];
+        const by = clip(manage.by || 'me', 40).trim() || 'me';
+        if (row.watch && (by === 'me' || !['invite', 'leave'].includes(manage.action))) throw fail('旁观群不能管理成员');
         const now = this.#now(), notes = [];
         if (manage.action === 'invite') {
           const added = chosen.filter(n => n !== 'me' && !row.members.includes(n));
           if (row.members.length + added.length > CHAT_STORE_LIMITS.members) throw fail('群成员已达到上限');
           row.members.push(...added);
-          notes.push(...added.map(n => `你邀请 ${n} 加入了群聊`));
+          notes.push(...added.map(n => by === 'me' ? `你邀请 ${n} 加入了群聊` : `${by} 邀请 ${n} 加入了群聊`));
         } else if (manage.action === 'remove') {
           const removed = chosen.filter(n => row.members.includes(n));
           if (!row.crowd && row.members.length - removed.length < 1) throw fail('群里至少保留一位联系人');
           row.members = row.members.filter(n => !removed.includes(n));
           notes.push(...removed.map(n => `${n} 被移出了群聊`));
           for (const n of removed) { if (row.nicks) delete row.nicks[n]; }
+        } else if (manage.action === 'leave') {
+          if (by === 'me') {
+            if (row.watch) throw fail('旁观群里你本来就不在群里');
+            row.left = true;
+            notes.push('你退出了群聊');
+          } else {
+            if (!row.members.includes(by)) return;
+            if (!row.crowd && row.members.length <= 1) throw fail('群里至少保留一位联系人');
+            row.members = row.members.filter(n => n !== by);
+            if (row.nicks) delete row.nicks[by];
+            notes.push(`${by} 退出了群聊`);
+          }
+        } else if (manage.action === 'rejoin') {
+          if (row.watch) throw fail('旁观群无法加入');
+          delete row.left;
+          notes.push('你重新加入了群聊');
         } else if (manage.action === 'silence') {
           if (!Object.hasOwn(MUTE_DURATIONS, manage.duration)) throw fail('请选择禁言时长');
           row.silenced = {...row.silenced};
@@ -647,9 +665,10 @@ export class ChatStore {
           }
         } else throw fail('群管理操作无效');
         row.silenced = cleanSilenced(row.silenced, row.members);
-        row.messages.push(...notes.map((text, i) => cleanMessage({from: 'me', kind: 'notice', text}, this.#id(), now + i)));
+        row.messages.push(...notes.map((text, i) => cleanMessage({from: by === 'me' ? 'me' : by, kind: 'notice', text}, this.#id(), now + i)));
         row.updatedAt = now;
       }
+      if (left !== undefined && row.type === 'group') { if (left === true && !row.watch) row.left = true; else delete row.left; }
       // 群公告 (null takes it away) and 群昵称 (merged; an empty one taken away), groups only.
       if (notice !== undefined && row.type === 'group') { const n = cleanNotice(notice); if (n) row.notice = n; else delete row.notice; }
       if (crowd !== undefined && row.type === 'group') { if (crowd === true) row.crowd = true; else delete row.crowd; }
@@ -676,8 +695,9 @@ export class ChatStore {
       if (name !== undefined) row.name = clip(name, 40).trim() || row.name;
       if (members !== undefined && row.type === 'group') {
         const list = [...new Set(members.map(m => clip(m, 40).trim()).filter(Boolean))];
-        if (!row.crowd && list.length < 2) throw fail('群聊至少要选两个人');
+        if (!row.crowd && list.length < 1) throw fail('群聊至少要保留一位联系人');
         row.members = list.slice(0, CHAT_STORE_LIMITS.members);
+        row.silenced = cleanSilenced(row.silenced, row.members);
       }
       if (name !== undefined || members !== undefined) row.updatedAt = this.#now();
     });
@@ -1013,7 +1033,7 @@ export class ChatStore {
       if (!isCrowd && !members.length) throw fail('备份里有一段聊天没有聊天对象');
       if (isCrowd && !cleanName && !members.length) throw fail('备份里有一段氛围群缺少群名');
       const messages = (Array.isArray(t.messages) ? t.messages : []).slice(-CHAT_STORE_LIMITS.messages).map(m => cleanMessage(m, clip(m?.id || this.#id(), 512), Number.isFinite(m?.at) ? m.at : now));
-      const row = {scope: this.#scope, id: clip(t.id, 512), type: isGroup ? 'group' : 'dm', name: cleanName || members.join('、').slice(0, 40), members: isGroup ? members : [members[0]], pinned: t.pinned === true, muted: t.muted === true, ...(t.story === true ? {story: true} : {}), ...(Number.isFinite(t.openedAt) ? {openedAt: t.openedAt} : {}), ...(typeof t.label === 'string' && t.label.trim() ? {label: clip(t.label, 40).trim()} : {}), ...(isGroup && t.windowOf ? {windowOf: clip(t.windowOf, 512)} : {}), ...(isGroup ? {silenced: cleanSilenced(t.silenced, members)} : {}), ...(isGroup && t.watch === true ? {watch: true} : {}), ...(isCrowd ? {crowd: true} : {}), ...(cleanScene ? {scene: cleanScene} : {}), ...(isGroup && cleanNotice(t.notice) ? {notice: cleanNotice(t.notice)} : {}), ...(isGroup && Object.keys(cleanNicks(t.nicks)).length ? {nicks: cleanNicks(t.nicks)} : {}), ...(!isGroup && cleanPost(t.post).length ? {post: cleanPost(t.post)} : {}),
+      const row = {scope: this.#scope, id: clip(t.id, 512), type: isGroup ? 'group' : 'dm', name: cleanName || members.join('、').slice(0, 40), members: isGroup ? members : [members[0]], pinned: t.pinned === true, muted: t.muted === true, ...(t.story === true ? {story: true} : {}), ...(Number.isFinite(t.openedAt) ? {openedAt: t.openedAt} : {}), ...(typeof t.label === 'string' && t.label.trim() ? {label: clip(t.label, 40).trim()} : {}), ...(isGroup && t.windowOf ? {windowOf: clip(t.windowOf, 512)} : {}), ...(isGroup ? {silenced: cleanSilenced(t.silenced, members)} : {}), ...(isGroup && t.watch === true ? {watch: true} : {}), ...(isGroup && t.left === true && t.watch !== true ? {left: true} : {}), ...(isCrowd ? {crowd: true} : {}), ...(cleanScene ? {scene: cleanScene} : {}), ...(isGroup && cleanNotice(t.notice) ? {notice: cleanNotice(t.notice)} : {}), ...(isGroup && Object.keys(cleanNicks(t.nicks)).length ? {nicks: cleanNicks(t.nicks)} : {}), ...(!isGroup && cleanPost(t.post).length ? {post: cleanPost(t.post)} : {}),
         unread: Math.max(0, Math.min(CHAT_STORE_LIMITS.messages, Math.round(Number(t.unread)) || 0)), createdAt: Number.isFinite(t.createdAt) ? t.createdAt : now, updatedAt: Number.isFinite(t.updatedAt) ? t.updatedAt : now, messages, ...(t.space ? {space: clip(t.space, 300)} : {}), ...(t.save ? {save: clip(t.save, 400)} : {}), ...(!isGroup && cleanFriend(t.friend) ? {friend: cleanFriend(t.friend)} : {}), ...(!isGroup && cleanBlocked(t.blocked) ? {blocked: cleanBlocked(t.blocked)} : {}), ...(!isGroup && Number.isFinite(t.befriended) && t.befriended > 0 ? {befriended: t.befriended} : {})};
       if (Array.isArray(t.readMessages)) row.readMessages = messages.filter(m => t.readMessages.includes(m.id)).map(m => m.id);
       if (Array.isArray(t.phoneReceipts)) row.phoneReceipts = [...new Set(t.phoneReceipts.filter(k => typeof k === 'string' && k).map(k => clip(k, 600)))].slice(-500);

@@ -3,7 +3,7 @@ import {swipeRow, mountSwipeList} from './swipe-list.js';
 import {layerSort} from './layer-sort.js';
 import {layerTree, arrangeRows} from '../core/layers.js';
 import {lookTest} from '../core/draw.js';
-import {roleSpeechSpeed} from '../core/parameters.js';
+import {roleSpeechSpeed, fishChannel} from '../core/parameters.js';
 import {openCustomCatalog, modelPicker} from './custom-catalog.js';
 import {voiceModelControl, chooseVoiceModel, readVoiceModelChoices} from './voice-model-picker.js';
 import {voiceFromLink, customSetOf, customParams, customSlots, allowsAutoModel, AUTO_MODEL} from '../core/custom-voice.js';
@@ -206,9 +206,31 @@ export function rolesApp(ctx) {
   }
 
   const speedFor = (route, connection = api.getState().connections[route.engine]) => roleSpeechSpeed(route, connection, {
-    fishSubscription: route.engine === 'fish' && api.fishSubscriptionStatus?.()?.connected === true
+    fishSubscription: route.engine === 'fish' && fishChannel(connection, api.fishSubscriptionStatus?.()?.connected === true) === 'subscription'
   });
-  const speedLabel = speed => !speed ? '当前不可调' : speed.value === undefined ? '跟随引擎' : `${speed.value.toFixed(2)}×`;
+  const speedLabel = speed => {
+    if (!speed) return '当前不可调';
+    if (speed.mode === 'playback') {
+      if (speed.value !== undefined) return `${speed.value.toFixed(2)}×（插件）`;
+      if (speed.key) return Math.abs(speed.inherited - 1) >= 0.005 ? `跟随引擎（插件 ${speed.inherited.toFixed(2)}×）` : '跟随引擎（插件）';
+      return '1.00×（插件）';
+    }
+    return speed.value === undefined ? '跟随引擎' : `${speed.value.toFixed(2)}×`;
+  };
+  const speedHint = speed => {
+    if (!speed) return '';
+    if (speed.mode === 'playback') {
+      if (speed.key) return speed.value !== undefined
+        ? `插件本地变速不变调 · 引擎默认 ${speed.inherited.toFixed(2)}×`
+        : `Free 模型自动由插件本地变速不变调（当前跟随引擎 ${speed.inherited.toFixed(2)}×）`;
+      return speed.value !== undefined
+        ? '插件本地变速不变调 · 不重调语音接口'
+        : '该模型不支持接口调速，拖动滑块将由插件本地变速不变调';
+    }
+    return speed.value !== undefined
+      ? `引擎默认 ${speed.inherited.toFixed(2)}×`
+      : `当前跟随引擎（${speed.inherited.toFixed(2)}×）`;
+  };
   const volumePercent = route => Math.round(roleVolume(route) * 100);
   const auditionDrafts = new Map();
   const auditionKey = route => route?.id || 'new';
@@ -261,16 +283,51 @@ export function rolesApp(ctx) {
   function renderSpeedTune(route, connection) {
     const sp = speedFor(route, connection);
     if (!sp) {
-      const reason = route.engine === 'fish' ? '当前 Fish 网页订阅通道不提供原生语速。' : '当前引擎或模型不支持单独调速。';
-      return `<div class="role-tune-block"><div class="meter-label"><span>语速</span><output data-role-speed-label>当前不可调</output></div><p class="hint" style="margin:2px 0 0;padding:0">${esc(reason)}</p></div>`;
+      return '<div class="role-tune-block"><div class="meter-label"><span>语速</span><output data-role-speed-label>当前不可调</output></div><p class="hint" style="margin:2px 0 0;padding:0">当前引擎或模型不支持单独调速。</p></div>';
     }
     const isCustom = sp.value !== undefined;
     const shown = (isCustom ? sp.value : sp.inherited).toFixed(2);
-    return `<div class="role-tune-block">
-      <div class="field" style="margin:0"><div class="meter-label"><span>语速${help('单独微调这个角色说话的语速倍率；不调时默认跟随引擎语速。')}</span><output data-role-speed-label>${esc(speedLabel(sp))}</output></div>
+    const tip = sp.mode === 'playback'
+      ? '该模型不支持接口原生调速，小手机会在本地播放时变速不变调（不额外消耗语音额度）。'
+      : '单独微调这个角色说话的语速倍率；不调时默认跟随引擎语速。';
+    return `<div class="role-tune-block" data-role-speed-block>
+      <div class="field" style="margin:0"><div class="meter-label"><span>${sp.mode === 'playback' ? '语速（插件变速）' : '语速'}${help(tip)}</span><output data-role-speed-label>${esc(speedLabel(sp))}</output></div>
       <input class="slider" type="range" min="${sp.min}" max="${sp.max}" step="0.05" value="${shown}" data-role-speed="speed" data-id="${esc(route.id || 'new')}" aria-label="角色语速"></div>
-      <div class="role-tune-foot"><small class="hint" data-role-speed-hint>${isCustom ? `引擎默认 ${sp.inherited.toFixed(2)}×` : `当前跟随引擎（${sp.inherited.toFixed(2)}×）`}</small>${btn('role-speed-reset', '跟随引擎', 'text-button', isCustom ? '' : 'hidden')}</div>
+      <div class="role-tune-foot"><small class="hint" data-role-speed-hint>${esc(speedHint(sp))}</small>${btn('role-speed-reset', sp.key ? '跟随引擎' : '恢复 1.00×', 'text-button', isCustom ? '' : 'hidden')}</div>
     </div>`;
+  }
+
+  function roleDictSummary(route, groups = []) {
+    const ov = route?.pronunciationGroups || {};
+    const on = [], off = [];
+    for (const g of groups) {
+      if (ov[g.id] === 'on') on.push(g.name);
+      else if (ov[g.id] === 'off') off.push(g.name);
+    }
+    if (!on.length && !off.length) return '跟随全局';
+    const parts = [];
+    if (on.length) parts.push(`启用：${on.slice(0, 2).join('、')}${on.length > 2 ? ` 等 ${on.length} 组` : ''}`);
+    if (off.length) parts.push(`关闭：${off.slice(0, 2).join('、')}${off.length > 2 ? ` 等 ${off.length} 组` : ''}`);
+    return parts.join(' · ');
+  }
+  function roleDictSectionHTML(route) {
+    const dict = api.getState().pronunciation;
+    const groups = Array.isArray(dict?.groups) ? dict.groups : [];
+    if (!groups.length) return '';
+    const entries = Array.isArray(dict?.entries) ? dict.entries : [];
+    const counts = new Map();
+    for (const e of entries) if (e?.group) counts.set(e.group, (counts.get(e.group) || 0) + 1);
+    const ov = route?.pronunciationGroups || {};
+    const rows = groups.map(g => {
+      const mode = ov[g.id] === 'on' ? 'on' : ov[g.id] === 'off' ? 'off' : 'default';
+      const meta = `${g.enabled === false ? '全局已关' : '全局已开'} · ${counts.get(g.id) || 0} 条`;
+      const btnHtml = (m, label) => `<button type="button" data-role-dict-group="${esc(g.id)}" data-role-dict-mode="${m}" aria-pressed="${mode === m}">${label}</button>`;
+      return `<div class="role-dict-row"><div class="role-dict-copy"><strong>${esc(g.name)}</strong><small>${esc(meta)}</small></div><div class="segmented role-dict-seg" role="group" aria-label="${esc(g.name)} 对此角色生效方式">${btnHtml('default', '默认')}${btnHtml('on', '启用')}${btnHtml('off', '关闭')}</div></div>`;
+    }).join('');
+    return `<details data-group="role-dict"><summary>发音词典<small class="fold-note" data-role-dict-summary>${esc(roleDictSummary(route, groups))}</small></summary><div class="fold-body">
+      <p class="hint" style="margin:0 0 8px;padding:0">默认跟随分组的全局开关；设「启用」可让全局关闭的词典只对这个角色生效，设「关闭」可排除全局开启的分组。</p>
+      <div class="role-dict-list">${rows}</div>
+    </div></details>`;
   }
 
   function renderEditor() {
@@ -334,6 +391,7 @@ export function rolesApp(ctx) {
           ${modelField(r, c, schema)}
           ${languageField('language', r.language || '', true, typedLanguages(api.getState()))}
         </div></details>
+        ${roleDictSectionHTML(r)}
         <details data-group="role-persona"><summary>角色资料<small class="fold-note">${r.persona?.trim() ? r.persona.trim().length + ' 字' : '没写（读角色卡）'}</small></summary><div class="fold-body">${field('角色资料', textArea('persona', r.persona || '', 'rows="4" maxlength="4000" placeholder="例如：Hina，17 岁，学生会会长，嘴硬心软，和小春是青梅竹马"'), '聊天、论坛、朋友圈、查手机和电话写这个人时用的资料：身份、性格、说话方式、和谁是什么关系。\n\n酒馆里有这个人的角色卡时，不写也会读角色卡；写了就用这里的。没出场过、也没有角色卡的人（比如只在别的卡里出现的），在这里写几句，模型就不用凭空猜了。世界书照常按名字去找，最近的剧情也一直会带上。')}</div></details>
         <details data-group="role-look"><summary>外貌 tag<small class="fold-note">${esc((() => { const ap = activeAppearancePreset(r); const count = r.appearances?.length || 0; const head = ap ? `${ap.name}${count > 1 ? `（共 ${count} 套）` : ''}` : (r.appearance?.trim() ? r.appearance.trim().slice(0, 24) : '没写'); return head; })())}${r.negative?.trim() ? ' · 有固定负面' : ''}${r.ref ? ' · 有参考图' : ''}</small></summary><div class="fold-body">${appearancePresetsHTML(r)}${(() => { const appText = String(r.appearance || ''), appOver = appText.length > ROLE_PROMPT_LIMITS.appearance, negText = String(r.negative || ''), negOver = negText.length > ROLE_PROMPT_LIMITS.negative, countOf = (len, max) => len > max ? `${len.toLocaleString()} / ${max.toLocaleString()} 字符 · 超出上限` : `${len.toLocaleString()} 字符`; return `<div class="field"><div class="prompt-field-head"><span>外貌 tag${help('这个角色入画时会自动补上这些 tag，让长相保持一致。写英文 danbooru tag，逗号分隔，只写不会变的特征：1girl 或 1boy、发型发色、瞳色、体型、显眼的特征；衣服、表情、动作让模型按剧情写。已有作品里的角色，把识别 tag 放最前，比如 hatsune miku (vocaloid)。\n\n新角色第一次入画时，模型写的外貌会自动填到这里，可以随时改。')}</span><span class="prompt-field-tools"><output class="field-char-count" data-char-count="appearance"${appOver ? ' data-over="true"' : ''}>${countOf(appText.length, ROLE_PROMPT_LIMITS.appearance)}</output>${!(Array.isArray(r.appearances) && r.appearances.length) ? btn('look-add', icon('add') + '存多套', 'text-button', 'style="font-size:12.5px;padding:4px 6px"') : ''}</span></div>${textArea('appearance', appText, `class="code" rows="3" placeholder="例如 1girl, long silver hair, blue eyes, slender"${appOver ? ' aria-invalid="true"' : ''}`).replace(/aria-label="[^"]*"/, 'aria-label="外貌 tag"')}</div>
           ${toggle('storyAppearance', '外貌随剧情变化', r.storyAppearance === true, '默认关闭。开启后，正文配图会跟随剧情明确写出的发色、发长、发型、瞳色、体态和孕态变化。变化沿用在当前聊天的后续配图，角色页里保存的固定 tag 会保留。衣服和配饰仍在衣柜管理。漏掉变化时，可以重新规划对应的正文配图。固定参考图仍可能影响画出来的样子。')}
@@ -1007,7 +1065,15 @@ export function rolesApp(ctx) {
     }
     if (el.dataset.field === 'customModel') current.customModelSet=customSetOf(api.readState().connections.custom,current.model);
     if (el.dataset.field === 'voice') current.autoVoice = false;
-    if (el.dataset.field === 'model') v.root.querySelector('[data-role-speed-label]').textContent = speedLabel(speedFor(current));
+    if (el.dataset.field === 'model') {
+      const spNow = speedFor(current);
+      const spEl = v.root.querySelector('[data-role-speed-label]');
+      if (spEl) spEl.textContent = speedLabel(spNow);
+      const hintEl = v.root.querySelector('[data-role-speed-hint]');
+      if (hintEl) hintEl.textContent = speedHint(spNow);
+      const tuneEl = v.root.querySelector('[data-role-tune-label]');
+      if (tuneEl) tuneEl.textContent = tuneSummary(current);
+    }
     changed();
     if (el.dataset.field === 'name') { const n = v.root.querySelector('[data-id-name]'); if (n) n.textContent = el.value || '新角色'; }
     if (el.dataset.field === 'voice') { const n = v.root.querySelector('[data-id-voice]'); if (n) n.textContent = el.value ? voiceLabel(el.value) : '未选择'; }
@@ -1049,10 +1115,11 @@ export function rolesApp(ctx) {
     current.bindings ||= {};
     const binding = current.bindings[current.engine] ||= {voice: current.voice, model: current.model || ''};
     binding.speed = val;
+    const spNow = speedFor(current);
     const spEl = v.root.querySelector('[data-role-speed-label]');
-    if (spEl) spEl.textContent = `${val.toFixed(2)}×`;
+    if (spEl) spEl.textContent = speedLabel(spNow);
     const hintEl = v.root.querySelector('[data-role-speed-hint]');
-    if (hintEl) hintEl.textContent = `引擎默认 ${sp.inherited.toFixed(2)}×`;
+    if (hintEl) hintEl.textContent = speedHint(spNow);
     const resetBtn = v.root.querySelector('[data-action=role-speed-reset]');
     if (resetBtn) resetBtn.hidden = false;
     const tuneEl = v.root.querySelector('[data-role-tune-label]');
@@ -1073,9 +1140,25 @@ export function rolesApp(ctx) {
     if (resetBtn) resetBtn.hidden = pct === 100;
     changed();
   });
-  v.on('change', 'select[data-field]', el => { current[el.dataset.field] = el.value; changed(); if (el.dataset.field === 'model' && ['mimo','custom'].includes(current.engine)) render(); });
+  v.on('change', 'select[data-field]', el => { current[el.dataset.field] = el.value; changed(); if (el.dataset.field === 'model' && ['mimo','custom','fish','eleven'].includes(current.engine)) render(); });
   // A 参考图 whose files are gone (another tavern, a backup without them) shows as none.
   v.root.addEventListener('error', e => { if (e.target.matches?.('.role-ref img')) e.target.remove(); }, true);
+  v.on('click', '[data-role-dict-group]', el => {
+    if (!current) return;
+    const gid = el.dataset.roleDictGroup;
+    const mode = el.dataset.roleDictMode;
+    if (!gid || !['default', 'on', 'off'].includes(mode)) return;
+    const next = {...(current.pronunciationGroups || {})};
+    if (mode === 'default') delete next[gid];
+    else next[gid] = mode;
+    if (Object.keys(next).length) current.pronunciationGroups = next;
+    else delete current.pronunciationGroups;
+    const seg = el.closest('.role-dict-seg');
+    if (seg) for (const b of seg.querySelectorAll('[data-role-dict-mode]')) b.setAttribute('aria-pressed', String(b === el));
+    const sum = v.root.querySelector('[data-role-dict-summary]');
+    if (sum) sum.textContent = roleDictSummary(current, api.getState().pronunciation?.groups || []);
+    changed();
+  });
   v.on('click', '[data-action]', async el => {
     switch (el.dataset.action) {
       case 'role-speed': editSpeed(); break;
@@ -1086,10 +1169,11 @@ export function rolesApp(ctx) {
         const slider = v.root.querySelector('[data-role-speed]');
         if (slider && sp) { slider.value = sp.inherited.toFixed(2); slider.dispatchEvent(new ctx.win.Event('input', {bubbles: true})); }
         if (current.bindings?.[current.engine]) delete current.bindings[current.engine].speed;
+        const spNow = speedFor(current);
         const spEl = v.root.querySelector('[data-role-speed-label]');
-        if (spEl) spEl.textContent = speedLabel(speedFor(current));
+        if (spEl) spEl.textContent = speedLabel(spNow);
         const hintEl = v.root.querySelector('[data-role-speed-hint]');
-        if (hintEl && sp) hintEl.textContent = `当前跟随引擎（${sp.inherited.toFixed(2)}×）`;
+        if (hintEl && spNow) hintEl.textContent = speedHint(spNow);
         el.hidden = true;
         const tuneEl = v.root.querySelector('[data-role-tune-label]');
         if (tuneEl) tuneEl.textContent = tuneSummary(current);

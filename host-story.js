@@ -25,7 +25,26 @@ import { recallDisplayDetails } from './core/story/vector/recall-plan.js';
 import { createSummarySourceService } from './core/story/features/summary-source-service.js';
 import { createSharedInlineGenerationConfig, createSharedVectorConfig, isSmartMemoryEnhanced, isStateConfigNewerThanActive, markActiveConfigApplied, mergeSharedInlineGenerationConfig, mergeSharedVectorConfig, migrateLegacySmartEnhanceDefaults, readActiveConfig, sharedConfigVersion, shouldBootstrapSharedConfig, shouldSyncActiveConfig, SMART_ENHANCE_FLAG_KEYS, SMART_ENHANCE_MIGRATION_VERSION } from './core/story/core/config-sync.js';
 import { persistChatState, persistGlobalSettings } from './core/story/core/persistence.js';
-import { installCompactStateSerializer, stageFactWrite } from './core/story/core/persisted-chat-state.js';
+import { installCompactStateSerializer, stageEconomyWrite, stageFactWrite } from './core/story/core/persisted-chat-state.js';
+import { extractMvuFromChat, parseMvuState } from './core/journal/mvu-parser.js';
+import {
+  buildCarriedEconomySnapshot,
+  buildEconomyInspectorSummary,
+  buildEconomyJournalView,
+  createEmptyEconomyLedger,
+  exportEconomyBackup,
+  extractProseEconomyCandidates,
+  hasActiveEconomyState,
+  importEconomyBackup,
+  normalizeEconomyLedger,
+  parseInlineEconomyBlocks,
+  planAtomicEconomyCommit,
+  planEconomyAuthorityBinding,
+  planEconomyRetraction,
+  replayEconomyLedger,
+  stripEconomyBlocks,
+  syncMvuBindingSnapshots,
+} from './core/story/economy/index.js';
 import { createVectorSidecar } from './core/story/vector/sidecar.js';
 import { createSummaryRecoveryJournal } from './core/story/core/summary-recovery-journal.js';
 import { migrateGenerationPrompts, migrateInlineSummaryPrompt, migratePromptPresetTimelines, migrateTurnSummaryPrompt, migrateVectorQueryRewritePrompt } from './core/story/core/prompt-migrations.js';
@@ -91,8 +110,9 @@ import { roughTokens } from './core/ledger.js';
 import { buildContextXray } from './core/context-xray.js';
 import { correctSummaryVeinLink as correctVeinLink, querySummaryVeinsView, rejectSummaryVeinLink as rejectVeinLink, syncPlotVeinLinks } from './core/story/veins/plot-links.js';
 import { resolveValidEpistemicFactsForScope } from './core/story/veins/summary-events.js';
-import { resolveExplicitPerspective, resolvePerspectivePeople } from './core/story/shared/entity-match.js';
-import { extractEpistemicAudience, filterFactsForPerspective, filterSummariesForPerspective, PUBLIC_OUTSIDER_SENTINEL, redactTextForPerspective, resolveAudiencePeople, resolveEffectiveAudiencePerspectives } from './core/story/temporal/conflict-epistemic.js';
+import { isRestrictedPerspective, resolveExplicitPerspective, resolvePerspectivePeople } from './core/story/shared/entity-match.js';
+import { computeForbiddenFloorsForPerspective, extractEpistemicAudience, filterFactsForPerspective, filterSummariesForPerspective, PUBLIC_OUTSIDER_SENTINEL, redactTextForPerspective, resolveAudiencePeople, resolveEffectiveAudiencePerspectives } from './core/story/temporal/conflict-epistemic.js';
+import { buildGranularEpistemicState, HOST_LEAK_RISK_CHANNELS, projectEpistemicStateForPerspective } from './core/story/temporal/epistemic-ledger.js';
 import { createBm25Index, tokenizeBm25Text } from './core/story/vector/bm25-index.js';
 import { buildTemporalStateLedger } from './core/story/temporal/state-ledger.js';
 import { buildCardDossier, evaluateEpistemicForPerson, formatSearchHitReadableText, parseSummaryReadableMeta } from './core/story/shared/archive-view.js';
@@ -660,7 +680,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const oldRev = Number(oldState.persistenceRevision || 0);
     const newRev = Number(newState.persistenceRevision || 0);
     if (oldRev > newRev) {
-      for (const key of ['storySummaries', 'stageSummaries', 'epicSummaries', 'summaryOverlay', 'archiveView', 'drafts', 'history', 'coveredBlockHashes', 'coveredStageHashes', 'generatedMemory', 'injection', 'autoSummaryTransactions', 'facts', 'chronicle', 'chatGuard']) {
+      for (const key of ['storySummaries', 'stageSummaries', 'epicSummaries', 'summaryOverlay', 'archiveView', 'drafts', 'history', 'coveredBlockHashes', 'coveredStageHashes', 'generatedMemory', 'injection', 'autoSummaryTransactions', 'facts', 'economyLedger', 'chronicle', 'chatGuard']) {
         if (oldState[key] !== undefined) {
           newState[key] = clone(oldState[key]);
         }
@@ -1502,6 +1522,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     recordRequest: requestCounts.record,
     getSkippedFloorIds: () => sendTrim.skippedIds(),
     getChatIdentity,
+    getEconomyMvuSnapshot: messages => readLiveMvuSnapshot(messages),
     getExcludeMessageId: () => activeExcludeMessageId,
     getFactsHints: (state, text, options) => factsRecallHints(options?.scopedFacts || factsController.facts(state), text, options),
     getFactsState: state => factsController.facts(state),
@@ -1626,6 +1647,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     isRecallReady: (...args) => vectorMemoryService.isRecallReady(...args),
     getSkippedFloorIds: state => sendTrim.skippedIds(state),
     getChatIdentity,
+    getEconomyMvuSnapshot: messages => readLiveMvuSnapshot(messages),
     getExcludeMessageId: () => activeExcludeMessageId,
     getUserName: () => String(getCtx()?.name1 || '').trim(),
     onVectorHitsBudgeted: (state, keptHits) => vectorMemoryService.updatePendingDedupeHits?.(state, keptHits),
@@ -2037,6 +2059,665 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       };
     },
   });
+
+  function readLiveMvuSnapshot(chatList = getChat()) {
+    try {
+      const ext = extractMvuFromChat(chatList, getChatMetadata());
+      if (!ext || ext.source !== 'mvu' || !ext.current) {
+        return { available: false, statData: null, floor: -1, parsedItems: [], signature: 'nomvu' };
+      }
+      const userNameNow = String(getCtx()?.name1 || '').trim();
+      const parsed = parseMvuState(ext.current, ext.previous, {
+        userName: userNameNow,
+        floor: ext.floor,
+        source: 'mvu',
+      });
+      return {
+        available: true,
+        statData: ext.current,
+        floor: ext.floor,
+        parsedItems: Array.isArray(parsed?.items) ? parsed.items : [],
+        signature: `mvu:${ext.floor}:${getHash(JSON.stringify(ext.current))}`,
+      };
+    } catch {
+      return { available: false, statData: null, floor: -1, parsedItems: [], signature: 'nomvu' };
+    }
+  }
+
+  const economyCommitQueues = new Map();
+  let localEconomyOpCounter = 0;
+  function nextEconomyOpToken(state) {
+    localEconomyOpCounter += 1;
+    const seq = Number(state?.economyLedger?.nextSequence || 0);
+    return `${seq}-${localEconomyOpCounter}`;
+  }
+  function runSerializedEconomyCommit(chatKey, taskFn) {
+    const key = String(chatKey || 'default');
+    const prev = economyCommitQueues.get(key) || Promise.resolve();
+    const next = prev.catch(() => {}).then(taskFn);
+    const tail = next.then(() => {
+      if (economyCommitQueues.get(key) === tail) economyCommitQueues.delete(key);
+    }, () => {
+      if (economyCommitQueues.get(key) === tail) economyCommitQueues.delete(key);
+    });
+    economyCommitQueues.set(key, tail);
+    return next;
+  }
+
+  function buildLocalEconomySource(state, chat, { floor = null, operation = '', excerpt = '', manual = false, anchorOnly = false } = {}) {
+    const list = Array.isArray(chat) ? chat : [];
+    let resolvedFloor = Number.isInteger(floor) ? floor : (manual ? -1 : (list.length - 1));
+    if (resolvedFloor >= list.length) resolvedFloor = list.length - 1;
+    if (anchorOnly) {
+      return {
+        floor: resolvedFloor >= 0 ? resolvedFloor : -1,
+        messageId: 'manual',
+        swipeKey: '',
+        revision: '',
+        operation: String(operation || `manual-${resolvedFloor}-${state?.economyLedger?.nextSequence || 1}`),
+        ...(excerpt ? { excerpt: String(excerpt).slice(0, 200) } : {}),
+      };
+    }
+    if (resolvedFloor < 0 || !list[resolvedFloor]) {
+      return {
+        floor: -1,
+        messageId: manual ? 'manual' : 'floor:none',
+        swipeKey: '0',
+        revision: '',
+        operation: String(operation || `op-${nextEconomyOpToken(state)}`),
+        ...(excerpt ? { excerpt: String(excerpt).slice(0, 200) } : {}),
+      };
+    }
+    const msg = list[resolvedFloor];
+    const swipeKey = normalizeVariantKey(msg);
+    // P0-1 (D-02): Hash the full message text (including <economyEvents>/<storySettlement>) so editing
+    // only a structured settlement block changes `revision` and cleanly supersedes the prior event.
+    const revision = getHash(`${String(msg.mes || '')}|${swipeKey}|${!!msg.is_user}`);
+    const srcs = Array.isArray(state?.chronicle?.sources) ? state.chronicle.sources : [];
+    const chr = srcs[resolvedFloor]?.floor === resolvedFloor ? srcs[resolvedFloor] : srcs.find(s => s?.floor === resolvedFloor);
+    return {
+      floor: resolvedFloor,
+      messageId: String(chr?.id || msg.id || `floor:${resolvedFloor}`),
+      swipeKey,
+      revision,
+      operation: String(operation || `op-${resolvedFloor}-${state?.economyLedger?.nextSequence || 1}`),
+      ...(excerpt ? { excerpt: String(excerpt).slice(0, 200) } : {}),
+    };
+  }
+
+  function syncEconomyMvuIfPresent(state, chatList = getChat()) {
+    if (!state?.economyLedger || !Object.keys(state.economyLedger.bindings || {}).length) return false;
+    const mvuSnap = readLiveMvuSnapshot(chatList);
+    const synced = syncMvuBindingSnapshots(state.economyLedger, {
+      mvuStatData: mvuSnap.statData,
+      mvuParsedItems: mvuSnap.parsedItems,
+      mvuFloor: mvuSnap.floor,
+      mvuAvailable: mvuSnap.available,
+    });
+    if (synced.mutated) {
+      state.economyLedger = synced.ledger;
+      return true;
+    }
+    return false;
+  }
+
+  async function persistPlannedEconomyLedger(state, nextLedger, ownership, expectedChatScope, { requireDurable = true } = {}) {
+    const verifySameOwner = () => {
+      if (disposed || isConflicted() || !chatGate.isReady()) {
+        throw Object.assign(new Error('当前聊天尚未就绪或已切换，本次结算已中止'), { code: 'CHAT_SWITCHED' });
+      }
+      if (ownership?.hasOwner && !verifyCapturedOwnership(ownership).same) {
+        throw Object.assign(new Error('当前聊天已切换，本次结算结果已丢弃，未写入新档'), { code: 'CHAT_SWITCHED' });
+      }
+      if (expectedChatScope && getChatIdentity() !== expectedChatScope) {
+        throw Object.assign(new Error('当前聊天身份已变更，本次结算已中止'), { code: 'CHAT_SWITCHED' });
+      }
+      if (ensureState() !== state) {
+        throw Object.assign(new Error('当前聊天状态引用已变更，本次结算已中止'), { code: 'CHAT_SWITCHED' });
+      }
+    };
+
+    try {
+      verifySameOwner();
+      const saveRes = await saveChatConditional({
+        requireDurable,
+        stage: () => {
+          verifySameOwner();
+          return stageEconomyWrite(state, nextLedger);
+        },
+      });
+      if (!saveRes || (requireDurable && !saveRes.ok)) {
+        const switched = saveRes?.code === 'CHAT_SWITCHED' || saveRes?.code === 'CHAT_NOT_READY';
+        return {
+          ok: false,
+          code: switched ? 'CHAT_SWITCHED' : 'PERSISTENCE_FAILED',
+          retryable: !switched,
+          reason: saveRes?.reason || '持久化保存失败，本次结算整组未生效，可重试',
+        };
+      }
+      verifySameOwner();
+      state.economyLedger = nextLedger;
+      try {
+        saveState({ skipHostSave: true });
+      } catch { /* WAL best-effort after durable save */ }
+      syncInjection();
+      scheduleEmit({ scope: RENDER_SCOPES.ALL });
+      return { ok: true };
+    } catch (error) {
+      const code = error?.code === 'CHAT_SWITCHED' ? 'CHAT_SWITCHED' : 'PERSISTENCE_FAILED';
+      return {
+        ok: false,
+        code,
+        retryable: code !== 'CHAT_SWITCHED',
+        reason: String(error?.message || error || '持久化保存失败，本次结算未生效'),
+      };
+    }
+  }
+
+  async function commitEconomyAction(input, options = {}) {
+    syncIfChatDrifted();
+    const state = requireActive({ mutating: true });
+    const chatScope = getChatIdentity();
+    const ownership = captureCurrentOwnership();
+    const requireDurable = options.requireDurable !== false;
+    return runSerializedEconomyCommit(chatScope, async () => {
+      if (ownership?.hasOwner && !verifyCapturedOwnership(ownership).same) {
+        return { ok: false, status: 'rejected', code: 'CHAT_SWITCHED', retryable: false, reason: '当前聊天已切换，未执行结算' };
+      }
+      const liveState = ensureState();
+      if (liveState !== state || getChatIdentity() !== chatScope) {
+        return { ok: false, status: 'rejected', code: 'CHAT_SWITCHED', retryable: false, reason: '当前聊天已切换，未执行结算' };
+      }
+      const chat = getChat();
+      try { captureChronicle(liveState, chat); } catch {}
+      const mvuSnap = readLiveMvuSnapshot(chat);
+      const currentLedger = liveState.economyLedger
+        ? normalizeEconomyLedger(liveState.economyLedger, { chatScope })
+        : createEmptyEconomyLedger(chatScope);
+      const syncedMvu = syncMvuBindingSnapshots(currentLedger, {
+        mvuStatData: mvuSnap.statData,
+        mvuParsedItems: mvuSnap.parsedItems,
+        mvuFloor: mvuSnap.floor,
+        mvuAvailable: mvuSnap.available,
+      }).ledger;
+
+      const isManualOpening = options.manual === true
+        || input?.origin === 'manual'
+        || (options.floor === undefined && input?.source?.floor === undefined && ['wallet_init', 'wallet_set', 'item_init', 'item_set', 'actor_stats_init', 'clock_init', 'resource_init', 'template_apply'].includes(input?.action));
+      const explicitFloor = Number.isInteger(options.floor)
+        ? options.floor
+        : (Number.isInteger(input?.source?.floor) ? input.source.floor : null);
+      const localSource = buildLocalEconomySource(liveState, chat, {
+        floor: explicitFloor,
+        operation: options.operation || input?.source?.operation || input?.operation || '',
+        excerpt: options.excerpt || input?.source?.excerpt || '',
+        manual: isManualOpening && explicitFloor === null && !options.anchorOnly,
+        anchorOnly: options.anchorOnly === true,
+      });
+
+      const cleanInput = {
+        action: input?.action,
+        actor: input?.actor,
+        args: input?.args,
+        narrativeContext: input?.narrativeContext,
+        baseRevision: input?.baseRevision,
+        origin: options.origin || input?.origin || (isManualOpening ? 'manual' : 'story'),
+        authority: options.authority || input?.authority || (isManualOpening ? 'manual' : 'story'),
+      };
+
+      const planned = planAtomicEconomyCommit(syncedMvu, cleanInput, {
+        chatScope,
+        branch: String(getChatMetadata()?.main_chat ? (normalizeChatId(resolveChatId(getCtx())) || 'branch') : 'main'),
+        userName: String(getCtx()?.name1 || '').trim(),
+        source: localSource,
+        liveChat: chat,
+        chronicleSources: liveState.chronicle?.sources || null,
+        mvuStatData: mvuSnap.statData,
+        mvuParsedItems: mvuSnap.parsedItems,
+        mvuAvailable: mvuSnap.available,
+        mvuFloor: mvuSnap.floor,
+        origin: cleanInput.origin,
+        authority: cleanInput.authority,
+      });
+
+      if (planned.idempotent || planned.skippedByAuthority) {
+        if (planned.nextLedger !== currentLedger && (planned.skippedByAuthority || syncedMvu !== currentLedger)) {
+          liveState.economyLedger = planned.nextLedger;
+          try { saveState(); } catch {}
+        }
+        return planned;
+      }
+
+      if (!planned.ok) {
+        if (planned.mutated) {
+          const saved = await persistPlannedEconomyLedger(liveState, planned.nextLedger, ownership, chatScope, { requireDurable });
+          if (!saved.ok) {
+            return { ...planned, persistedPending: false, persistError: saved.reason };
+          }
+        } else if (planned.nextLedger && planned.nextLedger !== syncedMvu) {
+          // Record non-mutating audit reason (e.g. ignored dream/quote/question or rejected insufficient funds)
+          // for the inspection view without altering confirmed revision, wallets, or inventory.
+          liveState.economyLedger = {
+            ...syncedMvu,
+            auditLog: planned.nextLedger.auditLog,
+          };
+        }
+        return planned;
+      }
+
+      const persisted = await persistPlannedEconomyLedger(liveState, planned.nextLedger, ownership, chatScope, { requireDurable });
+      if (!persisted.ok) {
+        return {
+          ok: false,
+          status: 'failed',
+          code: persisted.code,
+          retryable: persisted.retryable,
+          reason: persisted.reason,
+          suggestion: '资产与库存均未发生变更，请在保存通道恢复后重试。',
+        };
+      }
+      return planned;
+    });
+  }
+
+  async function ingestTurnEconomyFromFloor(floorIndex = null, options = {}) {
+    syncIfChatDrifted();
+    const state = requireActive({ mutating: true });
+    const chat = getChat();
+    const targetFloor = Number.isInteger(floorIndex)
+      ? floorIndex
+      : (() => {
+        for (let i = chat.length - 1; i >= 0; i -= 1) {
+          if (chat[i] && !chat[i].is_system) return i;
+        }
+        return -1;
+      })();
+    if (targetFloor < 0 || !chat[targetFloor]) {
+      return { ok: true, floor: targetFloor, results: [], issues: [] };
+    }
+    // P0-4 (D-07): Never re-ingest carried-over tail floors already folded into `baseline.snapshot`!
+    const ecoBase = state.economyLedger?.baseline;
+    const inheritedTailCutoff = ecoBase?.inheritedFromSnapshot && Number.isInteger(ecoBase.inheritedTailMaxFloor)
+      ? ecoBase.inheritedTailMaxFloor
+      : -1;
+    if (inheritedTailCutoff >= 0 && targetFloor <= inheritedTailCutoff) {
+      return { ok: true, floor: targetFloor, skippedInheritedTail: true, results: [], issues: [] };
+    }
+    const msg = chat[targetFloor];
+    const text = String(msg.mes || '');
+    const parsed = parseInlineEconomyBlocks(text);
+    const results = [];
+    const issues = [...parsed.issues];
+    const chatScope = getChatIdentity();
+    const ownership = captureCurrentOwnership();
+
+    if (issues.length) {
+      await runSerializedEconomyCommit(chatScope, async () => {
+        const liveState = ensureState();
+        if (liveState !== state || (ownership?.hasOwner && !verifyCapturedOwnership(ownership).same)) return;
+        const cur = liveState.economyLedger
+          ? normalizeEconomyLedger(liveState.economyLedger, { chatScope })
+          : createEmptyEconomyLedger(chatScope);
+        const nextLedger = clone(cur);
+        const nowIso = new Date().toISOString();
+        let added = false;
+        for (let i = 0; i < issues.length; i += 1) {
+          const iss = issues[i];
+          const src = buildLocalEconomySource(liveState, chat, {
+            floor: targetFloor,
+            operation: `parse-issue-${targetFloor}-${i + 1}`,
+            excerpt: iss.excerpt || '',
+          });
+          const id = `ep-${getHash(`${iss.code}|${src.floor}|${src.swipeKey}|${src.revision}|${i}`)}`;
+          if (!nextLedger.pending.some(p => p.id === id)) {
+            nextLedger.pending.push({
+              id,
+              code: iss.code,
+              reason: iss.reason,
+              suggestion: iss.suggestion || '',
+              status: 'pending',
+              narrativeContext: 'current',
+              action: 'parse_inline_block',
+              args: {},
+              source: src,
+              createdAt: nowIso,
+              resolvedAt: '',
+            });
+            nextLedger.auditLog.push({
+              at: nowIso,
+              status: 'pending',
+              code: iss.code,
+              action: 'parse_inline_block',
+              reason: iss.reason,
+              source: src,
+            });
+            added = true;
+          }
+        }
+        if (added) {
+          nextLedger.revision = Number(cur.revision || 0) + 1;
+          await persistPlannedEconomyLedger(liveState, nextLedger, ownership, chatScope, {
+            requireDurable: options.requireDurable !== false,
+          });
+        }
+      });
+    }
+
+    for (const proposal of parsed.proposals) {
+      const res = await commitEconomyAction(proposal, {
+        floor: targetFloor,
+        operation: proposal.operation,
+        origin: 'inline_proposal',
+        authority: 'story',
+        requireDurable: options.requireDurable !== false,
+      });
+      results.push(res);
+    }
+
+    const shouldScanProse = !parsed.hasBlocks && !parsed.hasUnclosed && (
+      options.includeProseCandidates === true || state.economyLedger?.settings?.autoExtractProse === true
+    );
+    if (shouldScanProse) {
+      const candidates = extractProseEconomyCandidates(text, {
+        actor: options.actor || 'me',
+        defaultCurrency: options.defaultCurrency || '金币',
+      });
+      for (const cand of candidates) {
+        if (cand.narrativeContext !== 'current' || options.autoConfirmProse === true) {
+          const res = await commitEconomyAction(cand, {
+            floor: targetFloor,
+            operation: cand.operation,
+            excerpt: cand.excerpt || '',
+            origin: 'prose_candidate',
+            authority: 'story',
+            requireDurable: options.requireDurable !== false,
+          });
+          results.push(res);
+        } else {
+          await runSerializedEconomyCommit(chatScope, async () => {
+            const liveState = ensureState();
+            if (liveState !== state || (ownership?.hasOwner && !verifyCapturedOwnership(ownership).same)) return;
+            const cur = liveState.economyLedger
+              ? normalizeEconomyLedger(liveState.economyLedger, { chatScope })
+              : createEmptyEconomyLedger(chatScope);
+            const nextLedger = clone(cur);
+            const nowIso = new Date().toISOString();
+            const src = buildLocalEconomySource(liveState, chat, {
+              floor: targetFloor,
+              operation: cand.operation,
+              excerpt: cand.excerpt || '',
+            });
+            const id = `ep-${getHash(`PROSE_CANDIDATE|${src.floor}|${src.swipeKey}|${src.revision}|${cand.operation}`)}`;
+            if (!nextLedger.pending.some(p => p.id === id)) {
+              nextLedger.pending.push({
+                id,
+                code: 'PROSE_CANDIDATE_UNCONFIRMED',
+                reason: `自由正文检测到可能的资产变动（${cand.excerpt || cand.action}），默认需确认后才落账`,
+                suggestion: '核对数量与单价后确认结算，或忽略该候选。',
+                status: 'pending',
+                narrativeContext: 'current',
+                action: cand.action,
+                args: cand.args || {},
+                source: src,
+                createdAt: nowIso,
+                resolvedAt: '',
+              });
+              nextLedger.revision = Number(cur.revision || 0) + 1;
+              await persistPlannedEconomyLedger(liveState, nextLedger, ownership, chatScope, {
+                requireDurable: options.requireDurable !== false,
+              });
+            }
+          });
+        }
+      }
+    }
+
+    return { ok: true, floor: targetFloor, results, issues };
+  }
+
+  async function bindEconomyFieldAuthority(spec = {}, options = {}) {
+    syncIfChatDrifted();
+    const state = requireActive({ mutating: true });
+    const chatScope = getChatIdentity();
+    const ownership = captureCurrentOwnership();
+    const requireDurable = options.requireDurable !== false;
+    return runSerializedEconomyCommit(chatScope, async () => {
+      const liveState = ensureState();
+      if (liveState !== state || (ownership?.hasOwner && !verifyCapturedOwnership(ownership).same)) {
+        return { ok: false, code: 'CHAT_SWITCHED', reason: '当前聊天已切换，未更新字段绑定' };
+      }
+      const chat = getChat();
+      const mvuSnap = readLiveMvuSnapshot(chat);
+      const cur = liveState.economyLedger
+        ? normalizeEconomyLedger(liveState.economyLedger, { chatScope })
+        : createEmptyEconomyLedger(chatScope);
+      const synced = syncMvuBindingSnapshots(cur, {
+        mvuStatData: mvuSnap.statData,
+        mvuParsedItems: mvuSnap.parsedItems,
+        mvuFloor: mvuSnap.floor,
+        mvuAvailable: mvuSnap.available,
+      }).ledger;
+      const planned = planEconomyAuthorityBinding(synced, spec, {
+        chatScope,
+        currentFloor: Math.max(-1, chat.length - 1),
+        liveChat: chat,
+        chronicleSources: liveState.chronicle?.sources || null,
+        mvuStatData: mvuSnap.statData,
+        mvuParsedItems: mvuSnap.parsedItems,
+        mvuAvailable: mvuSnap.available,
+        mvuFloor: mvuSnap.floor,
+      });
+      if (!planned.ok) return planned;
+      const saved = await persistPlannedEconomyLedger(liveState, planned.nextLedger, ownership, chatScope, { requireDurable });
+      if (!saved.ok) return { ok: false, code: saved.code, retryable: saved.retryable, reason: saved.reason };
+      return planned;
+    });
+  }
+
+  async function retractEconomyEvent(eventId, options = {}) {
+    syncIfChatDrifted();
+    const state = requireActive({ mutating: true });
+    const chatScope = getChatIdentity();
+    const ownership = captureCurrentOwnership();
+    const requireDurable = options.requireDurable !== false;
+    return runSerializedEconomyCommit(chatScope, async () => {
+      const liveState = ensureState();
+      if (liveState !== state || (ownership?.hasOwner && !verifyCapturedOwnership(ownership).same)) {
+        return { ok: false, code: 'CHAT_SWITCHED', reason: '当前聊天已切换，未撤销结算记录' };
+      }
+      const chat = getChat();
+      const cur = liveState.economyLedger
+        ? normalizeEconomyLedger(liveState.economyLedger, { chatScope })
+        : createEmptyEconomyLedger(chatScope);
+      const planned = planEconomyRetraction(cur, eventId, {
+        reason: options.reason || '用户撤销',
+        floor: Number.isInteger(options.floor) ? options.floor : Math.max(-1, chat.length - 1),
+        chatScope,
+        liveChat: chat,
+        chronicleSources: liveState.chronicle?.sources || null,
+      });
+      if (!planned.ok || !planned.mutated) return planned;
+      const saved = await persistPlannedEconomyLedger(liveState, planned.nextLedger, ownership, chatScope, { requireDurable });
+      if (!saved.ok) return { ok: false, code: saved.code, retryable: saved.retryable, reason: saved.reason };
+      return planned;
+    });
+  }
+
+  async function resolvePendingEconomyItem(pendingId, { decision = 'ignore', correctionArgs = null, requireDurable = true } = {}) {
+    syncIfChatDrifted();
+    const state = requireActive({ mutating: true });
+    const chatScope = getChatIdentity();
+    const ownership = captureCurrentOwnership();
+    return runSerializedEconomyCommit(chatScope, async () => {
+      const liveState = ensureState();
+      if (liveState !== state || (ownership?.hasOwner && !verifyCapturedOwnership(ownership).same)) {
+        return { ok: false, code: 'CHAT_SWITCHED', reason: '当前聊天已切换' };
+      }
+      const cur = liveState.economyLedger
+        ? normalizeEconomyLedger(liveState.economyLedger, { chatScope })
+        : createEmptyEconomyLedger(chatScope);
+      const item = cur.pending.find(p => p.id === pendingId && p.status === 'pending');
+      if (!item) return { ok: false, code: 'PENDING_NOT_FOUND', reason: '未找到对应的待核实记录' };
+      const nowIso = new Date().toISOString();
+      if (decision === 'confirm') {
+        const chat = getChat();
+        const mvuSnap = readLiveMvuSnapshot(chat);
+        const planned = planAtomicEconomyCommit(cur, {
+          action: item.action,
+          args: correctionArgs && typeof correctionArgs === 'object' ? { ...item.args, ...correctionArgs } : item.args,
+          narrativeContext: 'current',
+          origin: 'manual',
+          authority: 'manual',
+        }, {
+          chatScope,
+          userName: String(getCtx()?.name1 || '').trim(),
+          source: item.source,
+          liveChat: chat,
+          chronicleSources: liveState.chronicle?.sources || null,
+          mvuStatData: mvuSnap.statData,
+          mvuParsedItems: mvuSnap.parsedItems,
+          mvuAvailable: mvuSnap.available,
+          mvuFloor: mvuSnap.floor,
+          origin: 'manual',
+          authority: 'manual',
+        });
+        if (!planned.ok) return planned;
+        const nextLedger = clone(planned.nextLedger);
+        const target = nextLedger.pending.find(p => p.id === pendingId);
+        if (target) { target.status = 'resolved'; target.resolvedAt = nowIso; }
+        const saved = await persistPlannedEconomyLedger(liveState, nextLedger, ownership, chatScope, { requireDurable });
+        if (!saved.ok) return { ok: false, code: saved.code, retryable: saved.retryable, reason: saved.reason };
+        return { ...planned, resolvedPendingId: pendingId };
+      }
+      const nextLedger = clone(cur);
+      const target = nextLedger.pending.find(p => p.id === pendingId);
+      if (target) {
+        target.status = decision === 'reject' ? 'ignored' : 'resolved';
+        target.resolvedAt = nowIso;
+      }
+      nextLedger.revision = Number(cur.revision || 0) + 1;
+      const saved = await persistPlannedEconomyLedger(liveState, nextLedger, ownership, chatScope, { requireDurable });
+      if (!saved.ok) return { ok: false, code: saved.code, retryable: saved.retryable, reason: saved.reason };
+      return { ok: true, resolvedPendingId: pendingId, status: target?.status || 'resolved' };
+    });
+  }
+
+  function getEconomyState({ asOfFloor = Infinity, includeAudit = false } = {}) {
+    if (!isActivated()) {
+      return replayEconomyLedger(createEmptyEconomyLedger(''), { asOfFloor });
+    }
+    const state = ensureState();
+    const chat = getChat();
+    const isHistorical = Number.isInteger(asOfFloor) && asOfFloor >= 0 && asOfFloor < chat.length - 1;
+    const mvuChatSlice = isHistorical ? chat.slice(0, asOfFloor + 1) : chat;
+    const mvuSnap = readLiveMvuSnapshot(mvuChatSlice);
+    if (!isHistorical) {
+      syncEconomyMvuIfPresent(state, chat);
+    }
+    const ledger = state.economyLedger
+      ? normalizeEconomyLedger(state.economyLedger, { chatScope: getChatIdentity() })
+      : createEmptyEconomyLedger(getChatIdentity());
+    const proj = replayEconomyLedger(ledger, {
+      asOfFloor,
+      liveChat: chat,
+      chronicleSources: state.chronicle?.sources || null,
+      chatScope: getChatIdentity(),
+      mvuStatData: mvuSnap.statData,
+      mvuParsedItems: mvuSnap.parsedItems,
+      mvuAvailable: mvuSnap.available,
+      mvuFloor: mvuSnap.floor,
+    });
+    return includeAudit ? { ...proj, auditLog: [...(ledger.auditLog || [])] } : proj;
+  }
+
+  function getEconomyJournalView({ asOfFloor = Infinity } = {}) {
+    if (!isActivated()) return buildEconomyJournalView(null);
+    const state = ensureState();
+    if (!hasActiveEconomyState(state.economyLedger)) return buildEconomyJournalView(null);
+    const proj = getEconomyState({ asOfFloor });
+    return buildEconomyJournalView(proj);
+  }
+
+  function getEconomyInspector({ asOfFloor = Infinity } = {}) {
+    if (!isActivated()) return buildEconomyInspectorSummary(null, null);
+    const state = ensureState();
+    const proj = getEconomyState({ asOfFloor });
+    return buildEconomyInspectorSummary(proj, state.economyLedger);
+  }
+
+  function exportEconomyBackupState() {
+    const state = requireActive({ mutating: false });
+    const ledger = state.economyLedger
+      ? normalizeEconomyLedger(state.economyLedger, { chatScope: getChatIdentity() })
+      : createEmptyEconomyLedger(getChatIdentity());
+    return exportEconomyBackup(ledger);
+  }
+
+  async function importEconomyBackupState(payload, { requireDurable = true } = {}) {
+    syncIfChatDrifted();
+    const state = requireActive({ mutating: true });
+    const chatScope = getChatIdentity();
+    const ownership = captureCurrentOwnership();
+    return runSerializedEconomyCommit(chatScope, async () => {
+      const liveState = ensureState();
+      if (liveState !== state || (ownership?.hasOwner && !verifyCapturedOwnership(ownership).same)) {
+        return { ok: false, code: 'CHAT_SWITCHED', reason: '当前聊天已切换，未导入账本' };
+      }
+      let imported;
+      try {
+        imported = importEconomyBackup(payload, { targetChatScope: chatScope });
+      } catch (error) {
+        return {
+          ok: false,
+          code: 'IMPORT_REJECTED',
+          reason: String(error?.message || error || '账本备份校验失败，已保留原存档'),
+        };
+      }
+      const saved = await persistPlannedEconomyLedger(liveState, imported, ownership, chatScope, { requireDurable });
+      if (!saved.ok) return { ok: false, code: saved.code, retryable: saved.retryable, reason: saved.reason };
+      return { ok: true, revision: imported.revision, projection: getEconomyState() };
+    });
+  }
+
+  async function applyEconomyTemplate(template, options = {}) {
+    const hasExplicitFloor = Number.isInteger(options.floor);
+    const liveState = isActivated() ? ensureState() : null;
+    return commitEconomyAction({
+      action: 'template_apply',
+      args: {
+        template,
+        overwriteNames: options.overwriteNames === true,
+        allowDowngrade: options.allowDowngrade === true,
+      },
+      origin: options.origin || 'manual',
+      authority: options.authority || 'manual',
+    }, {
+      ...(hasExplicitFloor ? { floor: options.floor, anchorOnly: true } : { manual: true }),
+      operation: options.operation || `template-apply-${template?.templateId || 'custom'}-v${template?.version || 1}-${nextEconomyOpToken(liveState)}`,
+      requireDurable: options.requireDurable !== false,
+    });
+  }
+
+  async function setEconomyFieldLock(fieldKey, locked = true, options = {}) {
+    const chat = getChat();
+    const liveState = isActivated() ? ensureState() : null;
+    const anchorFloor = Number.isInteger(options.floor) ? options.floor : Math.max(-1, chat.length - 1);
+    return commitEconomyAction({
+      action: 'field_lock_set',
+      args: {
+        fieldKey,
+        locked: locked !== false,
+        reason: options.reason || '',
+      },
+      origin: 'manual',
+      authority: 'manual',
+    }, {
+      floor: anchorFloor,
+      anchorOnly: true,
+      operation: options.operation || `lock-${fieldKey}-${locked ? 'on' : 'off'}-${nextEconomyOpToken(liveState)}`,
+      requireDurable: options.requireDurable !== false,
+    });
+  }
 
   const summaryTaskQueue = createSummaryTaskQueue({
         requestLog:backend?.requestLog,
@@ -2531,6 +3212,36 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       vectorDirtyReason: '收到新消息',
       render: true,
     });
+    // Phase D: per-turn settlement runs right on reply finalization (never waiting for batch fact consolidation).
+    try {
+      const latestState = ensureState();
+      const liveChat = getChat();
+      const latestAssistantFloor = (() => {
+        for (let i = liveChat.length - 1; i >= 0; i -= 1) {
+          if (liveChat[i] && !liveChat[i].is_user && !liveChat[i].is_system) return i;
+        }
+        return -1;
+      })();
+      if (latestAssistantFloor >= 0) {
+        const latestBase = latestState?.economyLedger?.baseline;
+        const carriedTailCutoff = latestBase?.inheritedFromSnapshot && Number.isInteger(latestBase.inheritedTailMaxFloor)
+          ? latestBase.inheritedTailMaxFloor
+          : -1;
+        const isCarriedTailFloor = carriedTailCutoff >= 0 && latestAssistantFloor <= carriedTailCutoff;
+        const latestText = String(liveChat[latestAssistantFloor]?.mes || '');
+        const hasInlineEco = /<(?:economyEvents|storySettlement)\b/i.test(latestText);
+        if (!isCarriedTailFloor && (hasInlineEco || latestState?.economyLedger?.settings?.autoExtractProse === true)) {
+          await ingestTurnEconomyFromFloor(latestAssistantFloor, { requireDurable: false });
+        } else if (hasActiveEconomyState(latestState?.economyLedger)) {
+          if (syncEconomyMvuIfPresent(latestState, liveChat)) {
+            syncInjection();
+            saveState();
+          }
+        }
+      }
+    } catch (error) {
+      backend?.reportDiagnostic?.('剧情资产回合结算', error, 'warn');
+    }
     if (deferredTurnTrigger === 'user' && Number.isInteger(deferredTurnFloorId)) {
       const targetFloor = deferredTurnFloorId;
       deferredTurnTrigger = null;
@@ -2698,8 +3409,12 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       state.chatGuard = nextGuard;
       scanBakemonoBlocks({ persist: false, render: false });
     }
+    if (hasActiveEconomyState(state.economyLedger)) {
+      try { syncEconomyMvuIfPresent(state, liveChat); } catch {}
+    }
     if (factsController.auditStaleEvidence(state)?.mutated && !isHostGenerating()) saveState();
     vectorMemoryService.markHierarchyFloorsDirty(state, messageIds);
+    vectorAutoRecall.cancel();
     cancelVectorRecall();
     invalidateRecallCache(state);
     markVectorIndexDirty('消息变更');
@@ -2720,7 +3435,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       const prevPruned = getChatMetadata()?.[STORY_STORAGE_KEY]?.chatGuard?.lastPrunedAt || null;
       const state = ensureState();
       if (type === 'swipe' || type === 'regenerate') {
-        try { vectorMemoryService.discardPendingDedupeTurn?.(state); } catch {}
+        try {
+          vectorMemoryService.rollbackPendingOrLastTurnForRetry?.(state, {
+            chatLen: Array.isArray(coreChat) ? coreChat.length : null,
+          });
+        } catch {}
       }
       const staleAudit = factsController.auditStaleEvidence(state);
       if ((state.chatGuard?.lastPrunedAt && state.chatGuard.lastPrunedAt !== prevPruned) || staleAudit?.mutated) {
@@ -6015,23 +6734,40 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       ? unique([...parseList(state.scanRules?.includeTags || ''), 'bakemono'])
       : [];
     const tailMessages = tailEntries.map(({ m }) => {
-      let mesText = String(m.mes || '');
+      let mesText = stripEconomyBlocks(String(m.mes || ''), { stripUnclosed: true });
       if (summaryTagsForTailStrip.length && !m.is_user) {
         const stripped = stripConfiguredTags(mesText, summaryTagsForTailStrip).trim();
         if (stripped) mesText = stripped;
       }
+      const cleanedSwipes = Array.isArray(m.swipes)
+        ? m.swipes.map(sw => stripEconomyBlocks(String(sw || ''), { stripUnclosed: true }))
+        : undefined;
       return {
         name: m.name,
         is_user: !!m.is_user,
         is_system: false,
         send_date: m.send_date || nowIso,
         mes: mesText,
+        ...(cleanedSwipes ? { swipes: cleanedSwipes, swipe_id: Number.isInteger(m.swipe_id) ? m.swipe_id : 0 } : {}),
         extra: m.extra?.sttts_pics ? { sttts_pics: clone(m.extra.sttts_pics) } : {},
       };
     });
 
     const carriedJournal = includeJournal && oldMeta?.stIphonieJournal && typeof oldMeta.stIphonieJournal === 'object'
       ? pruneCarriedJournalAfterFloor({ ...clone(oldMeta.stIphonieJournal), extractedFloor: -1, updatedAt: Date.now() }, cutoffFloor)
+      : null;
+
+    const oldMvuSnap = readLiveMvuSnapshot(eligibleChat);
+    const carriedEconomy = hasActiveEconomyState(state.economyLedger)
+      ? buildCarriedEconomySnapshot(state.economyLedger, {
+          asOfFloor: cutoffFloor !== null ? cutoffFloor : Infinity,
+          liveChat: eligibleChat,
+          chronicleSources: state.chronicle?.sources || null,
+          mvuStatData: oldMvuSnap.statData,
+          mvuParsedItems: oldMvuSnap.parsedItems,
+          mvuAvailable: oldMvuSnap.available,
+          sourceChatId: oldSourceChatId,
+        })
       : null;
 
     return {
@@ -6052,6 +6788,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       tailEntries,
       tailMessages,
       carriedJournal,
+      carriedEconomy,
     };
   }
 
@@ -6562,8 +7299,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const summaryCount = prepared.carriedSummaries.epic.length + prepared.carriedSummaries.stage.length + prepared.carriedSummaries.story.length;
     const factCount = (remappedFacts?.cards || []).filter(c => c && c.status !== 'retired').length;
     const hasJournal = Boolean(prepared.carriedJournal);
-    if (summaryCount === 0 && factCount === 0 && !hasJournal) {
-      throw new Error('当前窗口没有可打包的总结、事实卡或手账内容');
+    const hasEconomy = Boolean(prepared.carriedEconomy);
+    if (summaryCount === 0 && factCount === 0 && !hasJournal && !hasEconomy) {
+      throw new Error('当前窗口没有可打包的总结、事实卡、手账或资产账本内容');
     }
     const capsulePayload = {
       version: 1,
@@ -6579,6 +7317,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       summaries: prepared.carriedSummaries,
       facts: remappedFacts,
       journal: prepared.carriedJournal,
+      economy: prepared.carriedEconomy || null,
     };
     const persisted = writeCarryOverCapsule(capsulePayload);
     recordStoryDiagnostic('carry_capsule_packed', {
@@ -6634,7 +7373,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     );
     const wantFacts = Boolean(includeFacts) && Boolean(capsule.facts);
     const wantJournal = Boolean(includeJournal) && Boolean(capsule.journal);
-    if (!wantSummaries && !wantFacts && !wantJournal) {
+    const wantEconomy = Boolean(capsule.economy);
+    if (!wantSummaries && !wantFacts && !wantJournal && !wantEconomy) {
       throw new Error('请至少勾选一项胶囊内已有的记忆内容');
     }
 
@@ -6745,6 +7485,12 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         }
       }
 
+      if (capsule.economy && typeof capsule.economy === 'object') {
+        nextState.economyLedger = normalizeEconomyLedger(clone(capsule.economy), {
+          chatScope: getChatIdentity(),
+        });
+      }
+
       nextState.chatGuard = {
         ...(nextState.chatGuard || {}),
         ownerIntegrity: String(meta.integrity || '').trim(),
@@ -6840,6 +7586,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       tailEntries,
       tailMessages,
       carriedJournal,
+      carriedEconomy,
     } = await prepareCarryOverSource({
       includeFacts,
       includeSummaries,
@@ -6897,6 +7644,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
     // 3. Optionally bring the last N turns into the new chat first so anchor & chronicle reflect the settled chat
     const carriedFloorMap = new Map();
+    let carriedTailMaxFloor = -1;
     if (tailMessages.length && Array.isArray(newCtx?.chat)) {
       let baseNewFloor = 0;
       if (newCtx.chat.length <= 1) {
@@ -6906,6 +7654,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         baseNewFloor = newCtx.chat.length;
         newCtx.chat.push(...tailMessages);
       }
+      carriedTailMaxFloor = baseNewFloor + tailMessages.length - 1;
       tailEntries.forEach((entry, idx) => {
         if (Number.isInteger(entry.floorId)) carriedFloorMap.set(entry.floorId, baseNewFloor + idx);
       });
@@ -6939,6 +7688,16 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         carriedFloorMap,
         liveFpForNewFloor,
       });
+    }
+    if (carriedEconomy) {
+      const carriedNorm = normalizeEconomyLedger(clone(carriedEconomy), {
+        chatScope: getChatIdentity(),
+      });
+      if (carriedNorm.baseline?.inheritedFromSnapshot) {
+        carriedNorm.baseline.inheritedTailMaxFloor = carriedTailMaxFloor;
+        carriedNorm.baseline.floor = Math.max(0, carriedTailMaxFloor);
+      }
+      nextState.economyLedger = carriedNorm;
     }
     nextState.chatGuard = {
       ...(nextState.chatGuard || {}),
@@ -7212,14 +7971,30 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           return fBi.size >= 2 && (hits / fBi.size) >= 0.45;
         };
 
+        const audienceEpistemicState = resolved.mode !== 'omniscient' && resolved.perspectives.length
+          ? buildGranularEpistemicState({
+            chat,
+            scope,
+            scopedFacts,
+            summaryOverlay: state.summaryOverlay || null,
+            knownPeople: peopleInfo.knownPeople,
+          })
+          : null;
         const applySummaryPerspectives = list => {
           if (resolved.mode === 'omniscient' || !resolved.perspectives.length) return list;
           let cur = list;
           for (const pov of resolved.perspectives) {
-            cur = filterSummariesForPerspective(cur, { mode: 'character', character: pov.character }, {
+            const povObj = { mode: 'character', character: pov.character, ...(pov.characterId ? { characterId: pov.characterId } : {}) };
+            const povForb = computeForbiddenFloorsForPerspective(chat, povObj, {
+              knownPeople: peopleInfo.knownPeople,
+              povAliases: pov.povAliases,
+              scope,
+            }).forbiddenFloors;
+            cur = filterSummariesForPerspective(cur, povObj, {
               knownPeople: peopleInfo.knownPeople,
               povAliases: pov.povAliases,
               chat,
+              forbiddenFloors: povForb,
             });
             if (!cur.length) break;
           }
@@ -7230,8 +8005,6 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
                 const sameSource = Boolean((ep.summaryHash && item?.hash && ep.summaryHash === item.hash) || epFactMatchesText(ep, txt));
                 if (!sameSource) continue;
                 const verdicts = resolved.perspectives.map(pov => evaluateEpistemicFactForPov(ep, pov));
-                // If any POV is hidden or only partially informed (so full raw summary would expose hiddenPart),
-                // drop the raw summary here and let the structured partial/authorized channel deliver ONLY allowed parts!
                 if (verdicts.some(v => v.status === 'hidden' || v.status === 'partial')) return false;
               }
               return true;
@@ -7247,7 +8020,12 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         let safeFacts = scopedFacts;
         if (resolved.mode !== 'omniscient' && resolved.perspectives.length) {
           for (const pov of resolved.perspectives) {
-            safeFacts = filterFactsForPerspective(safeFacts, { mode: 'character', character: pov.character });
+            const povObj = { mode: 'character', character: pov.character, ...(pov.characterId ? { characterId: pov.characterId } : {}) };
+            safeFacts = filterFactsForPerspective(safeFacts, povObj, {
+              epistemicState: audienceEpistemicState,
+              chat,
+              scope,
+            });
           }
           // Strict participation guard for `thread` cards in cross-App audience projection:
           // empty `participants` must never be blindly treated as public info, and threads owned by
@@ -7547,6 +8325,18 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     scrollToFloor,
     exportConfig,
     importConfig,
+    commitEconomyAction,
+    ingestTurnEconomyFromFloor,
+    bindEconomyFieldAuthority,
+    retractEconomyEvent,
+    resolvePendingEconomyItem,
+    getEconomyState,
+    getEconomyJournalView,
+    getEconomyInspector,
+    applyEconomyTemplate,
+    setEconomyFieldLock,
+    exportEconomyBackup: exportEconomyBackupState,
+    importEconomyBackup: importEconomyBackupState,
     getSummaryVeins(summaryHashOrKey, { maxFloor = Infinity, perspective = undefined } = {}) {
       const state = ensureState();
       if (!state || state.vectorMemory?.summaryVeinsEnabled !== true) {
@@ -7598,6 +8388,184 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       }
       return res;
     },
+    async preparePerspectiveRequest({
+      perspective = null,
+      query = '',
+      includeRawText = true,
+      includeOmniscientBoundaries = true,
+      runRecall = true,
+      includePlaintextTrace = false,
+      applyToExtensionPrompts = false,
+      modelSelector = null,
+    } = {}) {
+      const state = ensureState();
+      const chat = getChat();
+      const rawMeta = getChatMetadata();
+      if (!state || !isActivated() || isRawStoredStateForeign(state, getCtx(), rawMeta, chat)) {
+        return {
+          ok: false,
+          reason: 'inactive_or_foreign',
+          perspective: perspective || { mode: 'omniscient' },
+          isolationMode: 'unavailable',
+          homonymAmbiguous: false,
+          observationLayer: 'unknown',
+          slots: { bakemono_memory: { chars: 0, text: '' }, bakemono_memory_facts: { chars: 0, text: '' } },
+          epistemicProjection: null,
+          recallTrace: null,
+          audit: { forbiddenFloors: [], hostLeakRisks: HOST_LEAK_RISK_CHANNELS },
+        };
+      }
+      const normalizedPov = resolveExplicitPerspective(null, { perspective });
+      const prevPov = state.vectorMemory?.temporalPerspective;
+      const prevOmniBound = state.vectorMemory?.includeOmniscientBoundaries;
+      const prevHits = Array.isArray(state.vectorMemory?.lastHits) ? [...state.vectorMemory.lastHits] : [];
+      const prevDisplay = state.vectorMemory?.lastDisplayRecall;
+      const prevTrace = state.vectorMemory?.lastRecallTrace;
+      const prevSkipped = state.vectorMemory?.lastRecallSkippedReason;
+      const prevEst = state.vectorMemory?.estimatedChars;
+      const prevQuery = state.vectorMemory?.lastRecallQuery;
+      const prevTempDiag = state.vectorMemory?.lastTemporalDiagnostics;
+      const prevAdaptDiag = state.vectorMemory?.lastAdaptiveDiagnostics;
+      const prevVerificationNotices = state.vectorMemory?.lastVerificationNotices ?? null;
+
+      try {
+        state.vectorMemory.temporalPerspective = normalizedPov || null;
+        state.vectorMemory.includeOmniscientBoundaries = !normalizedPov && includeOmniscientBoundaries === true;
+        if (runRecall && state.vectorMemory?.enabled === true) {
+          await vectorMemoryService.retrieveVectorMemoryHits(
+            String(query || '').trim(),
+            state,
+            {
+              perspective: normalizedPov || null,
+              previewOnly: !applyToExtensionPrompts,
+              includePlaintextTrace: includePlaintextTrace === true,
+              observationLayer: 'plugin_injection_payload',
+              ...(typeof modelSelector === 'function' ? { modelSelector } : {}),
+            },
+          );
+        }
+        const parts = injectionService.getInjectionMemoryParts(state);
+        const memRendered = state.injection?.enabled !== false
+          ? injectionService.renderInjectionContent(state, parts)
+          : '';
+        const factsRendered = state.injection?.enabled !== false
+          ? String(parts.sources?.facts || '')
+          : '';
+        if (applyToExtensionPrompts) {
+          injectionService.syncInjection();
+        }
+        const epProj = parts.epistemicProjection || (() => {
+          const scope = buildSourceValidityScope({ chat, state, chatIdentity: getChatIdentity() });
+          const rawScopedFacts = scope.buildScopedFactsState(state.facts);
+          const epState = buildGranularEpistemicState({
+            chat,
+            scope,
+            scopedFacts: rawScopedFacts,
+            summaryOverlay: state.summaryOverlay || null,
+          });
+          return projectEpistemicStateForPerspective(epState, normalizedPov, {
+            scopedFacts: rawScopedFacts,
+            includeOmniscientBoundaries: !normalizedPov && includeOmniscientBoundaries === true,
+          });
+        })();
+        const allowRaw = includeRawText === true;
+        const mask = (s, label) => (allowRaw ? s : (s ? `[脱敏预览·${label}共 ${s.length} 字]` : ''));
+        const forbiddenSet = new Set([
+          ...(Array.isArray(parts.forbiddenFloors) ? parts.forbiddenFloors : []),
+          ...(Array.isArray(state.vectorMemory?.lastRecallTrace?.perspectiveAudit?.forbiddenFloors)
+            ? state.vectorMemory.lastRecallTrace.perspectiveAudit.forbiddenFloors
+            : []),
+        ]);
+        const isolationMode = epProj?.isolationMode
+          || (!normalizedPov
+            ? 'soft_omniscient_annotated'
+            : (normalizedPov.mode === 'public_only'
+              ? 'hard_plugin_public_only'
+              : (normalizedPov.mode === 'group_intersection'
+                ? 'hard_plugin_group_intersection'
+                : 'hard_plugin_single_pov')));
+        const traceCopy = state.vectorMemory?.lastRecallTrace
+          ? { ...state.vectorMemory.lastRecallTrace }
+          : null;
+        return {
+          ok: true,
+          perspective: normalizedPov || { mode: 'omniscient' },
+          isolationMode,
+          homonymAmbiguous: Boolean(epProj?.homonymAmbiguous),
+          observationLayer: applyToExtensionPrompts ? 'extension_slot_applied' : 'plugin_injection_payload',
+          totalChars: memRendered.length + factsRendered.length,
+          estimatedTokens: roughTokens(memRendered + factsRendered),
+          slots: {
+            bakemono_memory: {
+              depth: normalizeInjectionDepth(state.injection?.depth, defaultState.injection.depth),
+              role: Number(state.injection?.role ?? PROMPT_ROLES.SYSTEM),
+              chars: memRendered.length,
+              text: mask(memRendered, '长期记忆'),
+            },
+            bakemono_memory_facts: {
+              depth: Number(parts.factsDepth ?? state.facts?.settings?.injectDepth ?? 2),
+              role: Number(state.injection?.role ?? PROMPT_ROLES.SYSTEM),
+              chars: factsRendered.length,
+              text: mask(factsRendered, '当前局面'),
+            },
+          },
+          epistemicProjection: epProj,
+          recallTrace: traceCopy,
+          audit: {
+            forbiddenFloors: [...forbiddenSet].sort((a, b) => a - b),
+            hostLeakRisks: HOST_LEAK_RISK_CHANNELS,
+          },
+        };
+      } finally {
+        if (!applyToExtensionPrompts) {
+          state.vectorMemory.temporalPerspective = prevPov;
+          state.vectorMemory.includeOmniscientBoundaries = prevOmniBound;
+          state.vectorMemory.lastHits = prevHits;
+          state.vectorMemory.lastDisplayRecall = prevDisplay;
+          state.vectorMemory.lastRecallTrace = prevTrace;
+          state.vectorMemory.lastRecallSkippedReason = prevSkipped;
+          state.vectorMemory.estimatedChars = prevEst;
+          state.vectorMemory.lastRecallQuery = prevQuery;
+          state.vectorMemory.lastTemporalDiagnostics = prevTempDiag;
+          state.vectorMemory.lastAdaptiveDiagnostics = prevAdaptDiag;
+          state.vectorMemory.lastVerificationNotices = prevVerificationNotices;
+        }
+      }
+    },
+    async prepareMultiPerspectiveRequests(perspectives = [], options = {}) {
+      const list = Array.isArray(perspectives) ? perspectives : [];
+      const requests = [];
+      for (const pov of list) {
+        const req = await this.preparePerspectiveRequest({
+          ...options,
+          perspective: pov,
+          applyToExtensionPrompts: false,
+        });
+        requests.push(req);
+      }
+      const totalChars = requests.reduce((sum, r) => sum + Number(r.totalChars || 0), 0);
+      const totalEstimatedTokens = requests.reduce((sum, r) => sum + Number(r.estimatedTokens || 0), 0);
+      return {
+        ok: true,
+        requests,
+        costDisclosure: {
+          extraPreparationLlmCalls: 0,
+          executionLlmCallMultiplier: requests.length,
+          totalPreparedChars: totalChars,
+          totalEstimatedInputTokens: totalEstimatedTokens,
+          perPerspective: requests.map(r => ({
+            perspective: r.perspective,
+            isolationMode: r.isolationMode,
+            chars: Number(r.totalChars || 0),
+            estimatedTokens: Number(r.estimatedTokens || 0),
+          })),
+          note: requests.length > 1
+            ? `本地准备分视角载荷不消耗额外模型请求（0 次）；实际分别发送给正文模型执行时，需要发起 ${requests.length} 次独立请求（约为单次共同视角或全知请求的 ${requests.length} 倍调用成本）。若只需共享公开信息，可选单次 group_intersection 请求。`
+            : '单视角请求无需额外倍增调用成本。',
+        },
+        hostLeakRisks: HOST_LEAK_RISK_CHANNELS,
+      };
+    },
     previewLocalInjection({ includeRawText = false } = {}) {
       const state = ensureState();
       if (!state || !isActivated()) {
@@ -7620,10 +8588,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       const factsRendered = state.injection?.enabled !== false
         ? String(parts.sources?.facts || '')
         : '';
-      const hasCaptured = Boolean(capturedLastPrompt?.raw);
-      const observationLayer = hasCaptured
-        ? 'captured_request_payload'
-        : ((memRendered || factsRendered) ? 'extension_slot_only' : 'unknown');
+      const hasCaptured = isCapturedPromptValidForCurrentChat();
+      // previewLocalInjection recomputes plugin extension slots locally on demand (never returns the raw
+      // captured host request itself), so its own observationLayer stays 'extension_slot_only' (or 'unknown'
+      // when empty), while capturedRequestPayloadPresent reports whether a valid capture exists for this chat.
+      const observationLayer = (memRendered || factsRendered) ? 'extension_slot_only' : 'unknown';
       const allowRaw = includeRawText === true;
       const mask = (s, label) => (allowRaw ? s : (s ? `[仅本地按需预览·${label}共 ${s.length} 字]` : ''));
       return {
@@ -7666,8 +8635,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       const extraSecrets = liveState
         ? collectStoryConfigSecrets({ automation: liveState.automation, vectorMemory: liveState.vectorMemory })
         : [];
-      snap.hasCapturedRequestPayload = Boolean(capturedLastPrompt?.raw);
-      snap.observationLayer = capturedLastPrompt?.raw
+      const hasValidCaptured = isCapturedPromptValidForCurrentChat();
+      snap.hasCapturedRequestPayload = hasValidCaptured;
+      snap.observationLayer = hasValidCaptured
         ? 'captured_request_payload'
         : (snap.injectionPreview || snap.vector?.lastInjectedMemoryText ? 'extension_slot_only' : 'unknown');
       return buildLocalDiagnosticReport({ snapshot: snap, includePrivateProse: includePrivateProse === true, extraSecrets });

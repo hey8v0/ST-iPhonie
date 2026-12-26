@@ -101,6 +101,8 @@ export interface Route {
     autoVoice?: boolean; autoName?: string; autoReason?: string;
     /** 别名: other names the story calls this role by; their lines use this voice. */
     aliases?: string[];
+    /** Per-role pronunciation dictionary group overrides ('on' forces enable, 'off' forces disable; omitted follows group global state). */
+    pronunciationGroups?: Record<string, 'on' | 'off'>;
     /** The cards this role is of. None: it is everyone's. */
     cards?: string[];
     /** What its 立绘, avatar and 备注 are kept under when it was made where its name was taken (another card has someone of that name). */
@@ -467,7 +469,7 @@ export interface SoundSettings { enabled: boolean; ambienceVolume: number; sfxVo
 export interface SoundRow { id: string; name: string; type: 'sfx' | 'ambience'; layer: '' | 'bed' | 'dot'; strength: '' | '轻' | '重'; source: 'mine' | 'eleven' | 'pack'; describe: string; seconds: number; mime: string; size: number; at: number; /** the shipped pack: original title and author */ credit?: string; }
 /** A name the story asked for that the library has none of. */
 export interface MissingSound { type: 'sfx' | 'ambience'; name: string; describe: string; count: number; at: number; }
-export interface MomentsSettings { auto: boolean; every: number; dailyMax: number; images: boolean; replyToMe: boolean; }
+export interface MomentsSettings { auto: boolean; every: number; dailyMax: number; images: boolean; replyToMe: boolean; toStory?: boolean; }
 /** The user in the chat app. name '' shows the tavern's persona name. */
 export interface ChatProfile { name: string; status: 'online' | 'qme' | 'busy' | 'away' | 'hidden'; statusText: string; signature: string; bubble: 'default' | 'candy' | 'mint' | 'night' | 'ink'; frame: 'none' | 'star' | 'cat' | 'flower' | 'halo'; background: 'none' | 'clouds' | 'stars' | 'grid' | 'sakura'; backgroundPhoto: string; }
 /** 论坛: a post by a character, a stranger (any screen name) or the user ('me'); heat is how many have looked. */
@@ -477,8 +479,9 @@ export interface ForumPost { id: string; kind: 'forum'; author: string; title: s
 export interface PeekSnapshot { id: string; kind: 'peek'; name: string; at: number; chats: Array<{ with: string; lines: Array<{ from: string; text: string }> }>; searches: string[]; notes: Array<{ title: string; text: string }>; photos: PeekPicture[]; cart: Array<{ name: string; price: number; note: string }>; calls?: Array<{ with: string; dir: 'in' | 'out' | 'missed'; long: string }>; events?: Array<{ when: string; what: string }>; songs?: Array<{ title: string; artist: string }>; wallpaper?: PeekPicture; }
 export interface PeekPicture { text: string; tags: string; photoId?: string; imageVersions?: string[]; state?: 'waiting' | 'done' | 'failed'; note?: string; }
 export interface MomentComment { id: string; from: string; to?: string; text: string; at: number; }
+export interface MomentVisibility { mode: 'all' | 'private' | 'only' | 'except'; names?: string[]; }
 /** author and comment names are 'me' for the user. */
-export interface MomentPost { id: string; author: string; text: string; at: number; source: 'manual' | 'auto' | 'me'; photoId?: string; imageTags?: string; imageCaption?: string; imageVersions?: string[]; imageState?: 'waiting' | 'done' | 'failed'; imageNote?: string; likes: string[]; comments: MomentComment[]; }
+export interface MomentPost { id: string; author: string; text: string; at: number; source: 'manual' | 'auto' | 'me' | 'chat'; photoId?: string; imageTags?: string; imageCaption?: string; imageVersions?: string[]; imageState?: 'waiting' | 'done' | 'failed'; imageNote?: string; visibility?: MomentVisibility; likes: string[]; comments: MomentComment[]; }
 /** 表情包: a picture on the web by name (the name is what the model writes). */
 export interface Sticker { name: string; url: string; }
 export interface WebPageShare {
@@ -594,7 +597,7 @@ export interface Theater { id: string; kind: 'theater'; form: 'script' | 'card' 
 export interface GeneratorDirection { title: string; text: string; }
 export interface ChatFriendState { by: 'me' | 'them'; at: number; requests: { text: string; at: number }[]; /** when the user last turned down a 好友申请 */ refused?: number; reason?: string; }
 export interface ChatThread {
-    space?: string; save?: string; story?: boolean; openedAt?: number; label?: string; windowOf?: string; watch?: boolean; crowd?: boolean; scene?: string;
+    space?: string; save?: string; story?: boolean; openedAt?: number; label?: string; windowOf?: string; watch?: boolean; left?: boolean; crowd?: boolean; scene?: string;
     notice?: {text: string; by: string; at: number}; nicks?: Record<string, string>;
     post?: Array<{id: string; from: string; text: string; sentAt: number; arriveAt: number}>;
  id: string; type: 'dm' | 'group'; name: string; members: string[]; silenced?: Record<string, number>; unread: number; pinned: boolean; muted: boolean; createdAt: number; updatedAt: number; messages: ChatMessage[]; friend?: ChatFriendState; /** 黑名单: what they sent meanwhile (held, never in the chat) and their 好友申请; refused: when the user last turned one down. The list carries count instead of held. */ blocked?: {at: number; held?: {kind: string; text: string; at: number}[]; count?: number; requests: {text: string; at: number}[]; refused?: number; reason?: string}; /** 重新回复的版本 of the last round: what the user's message it answers is, each version's messages, which one shows. */ alts?: {after: string; versions: ChatMessage[][]; shown: number}; }
@@ -1347,7 +1350,9 @@ export interface BackendFacade {
     listMoments(): Promise<MomentPost[]>;
     getMoment(id: string): Promise<MomentPost | null>;
     /** A post by the user. */
-    postMoment(post: { text: string; photoId?: string; imageCaption?: string }): Promise<MomentPost>;
+    postMoment(post: { text: string; photoId?: string; imageCaption?: string; visibility?: MomentVisibility | null }): Promise<MomentPost>;
+    /** Updates who can see an existing post (null or 'all' makes it public). */
+    updateMomentVisibility(id: string, visibility: MomentVisibility | null): Promise<MomentPost>;
     likeMoment(id: string, on?: boolean): Promise<MomentPost>;
     /** One of the pictures drawn for a post (its photoId or imageVersions) becomes the one shown. */
     momentsPickImage(id: string, photoId: string, replace?: boolean): Promise<unknown>;
@@ -1427,7 +1432,7 @@ export interface BackendFacade {
     chatUnread(): Promise<number>;
     /** watch (0.9.35): a 旁观群 — a group without the user, only looked on. crowd: a 氛围大群 allowing ambient speakers. */
     createThread(value: { type: 'dm' | 'group'; members: string[]; name?: string; watch?: boolean; crowd?: boolean; scene?: string; windowOf?: string }): Promise<ChatThread>;
-    updateThread(id: string, patch: { name?: string; members?: string[]; pinned?: boolean; muted?: boolean; watch?: boolean; crowd?: boolean; scene?: string; notice?: {text: string; by: string; at: number} | null; nicks?: Record<string, string | null>; story?: boolean; open?: boolean; label?: string; manage?: {action: 'invite' | 'remove' | 'silence'; names: string[]; duration?: number} }): Promise<ChatThread>;
+    updateThread(id: string, patch: { name?: string; members?: string[]; pinned?: boolean; muted?: boolean; watch?: boolean; left?: boolean; crowd?: boolean; scene?: string; notice?: {text: string; by: string; at: number} | null; nicks?: Record<string, string | null>; story?: boolean; open?: boolean; label?: string; manage?: {action: 'invite' | 'remove' | 'silence' | 'leave' | 'rejoin'; names?: string[]; by?: string; duration?: number} }): Promise<ChatThread>;
     deleteThread(id: string): Promise<boolean>;
     /** 记忆 of a chat (an empty book when nothing is written up yet). */
     memoryBook(threadId: string): Promise<MemoryBook>;
@@ -1639,6 +1644,12 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     /** Draws a post's picture; allowPaid lets it spend Anlas. */
     /** Draws a post's picture (again); tags: changed tags, kept for next time. The pictures before stay as versions. */
     momentsDrawImage(id: string, allowPaid?: boolean, tags?: string): Promise<string | null>;
+    /** Selects one moment to carry once into the next story reply. */
+    momentsBring(id: string): Promise<{ postId: string; space: string; text: string }>;
+    /** Currently pending moment to be carried into the next story reply, if any. */
+    momentsPendingBring(): { postId: string; space: string; text: string } | null;
+    /** Cancels a pending moment carry-over. */
+    momentsCancelBring(): boolean;
     /** True while a 朋友圈 request is running. */
     momentsBusy(): boolean;
     /** The call going on (or just ended), null when there is none. */
@@ -1732,6 +1743,13 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     inspectContextXray?(): Record<string, any>;
     storyGetFloor?(floor: number): { floor: number; name: string; isUser: boolean; hidden: boolean; text: string } | null;
     storyScrollFloor?(floor: number): boolean;
+    storyEconomyInspector?(): Record<string, any>;
+    storyEconomyCommit?(input?: Record<string, any>, options?: Record<string, any>): Promise<Record<string, any>>;
+    storyEconomyRetract?(eventId: string, options?: Record<string, any>): Promise<Record<string, any>>;
+    storyEconomySetLock?(fieldKey: string, locked?: boolean, options?: Record<string, any>): Promise<Record<string, any>>;
+    storyEconomyResolvePending?(pendingId: string, options?: Record<string, any>): Promise<Record<string, any>>;
+    storyEconomyExport?(): Record<string, any>;
+    storyEconomyImport?(payload: unknown): Promise<Record<string, any>>;
     storyExportConfig?(): string;
     storyImportConfig?(json: string): Promise<Record<string, any>>;
     /** 手账 App (host-journal.js): RPG HUD snapshot, queued one-shot story actions, manual entries, world calendar, on-demand extract & floor jump. */

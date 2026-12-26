@@ -40,6 +40,7 @@ export const MEMORY_NEED_LABELS = Object.freeze({
 });
 
 const DAILY_CHATTER_RE = /^(?:(?:早安|早上好|午安|下午好|晚上好|晚安|睡吧|睡觉吧|去睡了|去睡觉|睡得还好吗|睡得好吗|吃饭吧|去吃饭|吃什么|今晚吃什么|好饿|饿了|散步吧|出去走走|去散散步|逛逛|休息一下|累了|休息吧|嗯+|哦+|噢+|好(?:的|呀|吧|嘞|啊)?|行(?:吧|啊)?|可以|没问题|知道了|明白|明白了|收到|哈哈+|嘿嘿+|呵呵+|谢谢|多谢|辛苦了|辛苦你了|再见|拜拜|继续|往下写|接着写|天色不早了|今天天气真好|今天天气不错|喝杯茶|喝杯水|倒杯茶|坐下来休息|洗洗睡吧|慢慢吃|慢慢走|慢走|路上小心|注意安全|明天见)[，,、。！!？?~～\s「」『』“”"']*)+$|^(?:\s*["'「」『』“”]?\s*(?:good\s+(?:morning|afternoon|evening|night)|see\s+you\s+tomorrow|sweet\s+dreams|sleep\s+well|ready\s+for\s+(?:breakfast|lunch|dinner)|the\s+soup\s+tastes\s+great(?:\s+today)?|what\s+a\s+peaceful\s+evening|let'?s\s+(?:rest|eat|grab\s+(?:coffee|lunch|dinner|breakfast)))\b[^?!]{0,40}[.!?~"'」』”\s]*)+$|^(?:[「『“"]?\s*(?:おはよう|おやすみ|また明日ね?|よく眠れた|朝ごはん|いい天気だね?|少し休もう|静かな夜だね?|今日のスープ美味しいね?)[^？！?]{0,36}[。！!？?」』”\s]*)+$/i;
+const NEUTRAL_AMBIENT_MICRO_ACTION_RE = /^(?:[我她他])?(?:只是|轻轻|微微|默默|静静|缓缓|顺手|随手|漫不经心地)?(?:点了点头|点点头|摇了摇头|摇摇头|笑了笑|轻笑一声|叹了口气|眨了眨眼|眨眨眼|抿了口茶|放下茶杯|喝了口水|端起杯子|转过头|移开视线|坐了下来|站起身|整理了一下衣袖|嗯了一声|应了一声)[。…！!~～\s]*$/;
 const DAILY_ROUTINE_TOPICS_RE = /(?:睡觉|睡吧|睡得|睡醒|晚安|早安|早上好|下午好|晚上好|起床|刷牙|洗脸|洗澡|吃饭|晚饭|午饭|早饭|夜宵|喝茶|喝水|喝粥|喝咖啡|奶茶|热茶|热汤面|阳春面|鲜肉包|包子|豆浆|混沌|馄饨|莲子羹|排骨|时蔬|橘子|点心|散步|遛弯|逛街|消消食|晒太阳|天气|起风|刮风|下雨了|雨停了|天冷|天热|保暖|添衣|加件衣|关窗|开窗|窗户关上|喝口热水|暖暖身|茶挺香|茶真香|真舒服|风景不错|挺安静|真好吃|好香|鲜|歇会儿|歇着|休息|发呆|打哈欠|伸懒腰|盖好被子|关灯|吹灯|洗漱|辛苦|开心|笑死|桂花|海棠花|被子|衣领|果盘|闲书|游记|菌菇汤|清蒸鱼|拌面|\b(?:good\s+morning|good\s+night|sleep\s+well|breakfast|lunch|dinner|coffee|pastries|tea|soup|walk|stroll|nap|relax|rest|peaceful\s+evening|sunny\s+afternoon|quiet\s+afternoon|lovely|super\s+nice|rain\s+finally\s+stopped|see\s+you\s+tomorrow)\b|おはよう|おやすみ|朝ごはん|お昼|夕飯|ご飯|お茶|スープ|焼きパン|いい天気|休もう|静かな夜|食べに行こう|商店街|よく眠れた)/i;
 const HISTORICAL_POINTER_RE = /(?:当初|当年|那天|那晚|那夜|那次|当晚|当日|当天|那[七几三五十两一]分钟|以前|上次|上回|从前|过去|曾经|早先|之前|还记得|记不记得|记得|想起|提起|说起|约定|约好了|说好了|答应|承诺|发誓|立誓|秘密|真相|谎言|不在场|证据|拆穿|戳穿|失踪|案件|婚礼|典礼|来历|下落|线索|原因|起因|后果|原话|复述|流转|变化|转折|一步步|最初|原先|原来|一开始|从头到尾|后来|发生过(?:哪些|什么)?|哪些(?:关键)?(?:事件|大事)|完整回顾|回顾一下|总结一下|这半年来?|这几个月|这段时间以来|一路以来|为什么又|怎么又|又这样|还是原来|还是老样子|又来了|这次也是吗|又是这里|和那天一样|你忘了吗|\b(?:back\s+then|originally|remember|remind\s+me|promised|exact\s+words|what\s+happened|who\s+said|where\s+did|why\s+did|what\s+code|what\s+did)\b|覚えて|約束|以前|あの時|その後|またここ|どこに隠した|何だった|何が書いて|何番|何時|何階)/i;
 const GENERIC_TRANSITION_RARE_STOP_RE = /^(?:次日|第二天|隔天|隔日|翌日|清晨|清早|早晨|上午|正午|中午|午后|下午|傍晚|晚上|深夜|几天|数日|一周|半个|一个|月后|日常|照常|例行|常规|处理|文件|报表|季度|邮件|工作|上班|公司|办公|办公室|工位|值班|考勤|早会|例会)$/;
@@ -301,6 +302,34 @@ export function assessPreRetrievalMemoryNeed({
         };
     }
 
+    // Phase C (C-05): Neutral ambient micro-action ("她轻轻点了点头。", "他抿了口茶。") without any question,
+    // historical cue, entity, or unanswered prior question -> 0 extra historical recall (never stuff budget).
+    const lastBeforeLine = Array.isArray(recentBeforeLines) && recentBeforeLines.length
+        ? String(recentBeforeLines[recentBeforeLines.length - 1] || '')
+        : '';
+    const isNeutralMicroAction = Boolean(
+        (sceneContinuity?.discourseType === 'neutral_ambient_action' || NEUTRAL_AMBIENT_MICRO_ACTION_RE.test(text))
+        && !hasHistoricalPointer
+        && !hasRelationCause
+        && !hook.hasHook
+        && specificEntities.length === 0
+        && !queryProfile.wantsVerbatimQuote
+        && !queryProfile.hasQuestionMark
+        && !/[?？]/.test(lastBeforeLine),
+    );
+    if (isNeutralMicroAction) {
+        return {
+            level: MEMORY_NEED_LEVELS.NONE,
+            label: MEMORY_NEED_LABELS.none,
+            needScore: 0.06,
+            shouldRecall: false,
+            skipReason: '本轮为常规微动作承接，未指向历史事件，无需额外历史召回。',
+            reasons: ['中性微动作反馈，无历史指向'],
+            recentContextCoverage: Number(recentCoverage.toFixed(3)),
+            implicitHook: false,
+        };
+    }
+
     // Pure ambient physical reaction (no ?, no historical cue, no rare term, no inherited topic, no implicit loss/memory action cue) -> `none`
     const hasImplicitActionCue = IMPLICIT_ACTION_HOOK_RE.test(text);
     if (queryProfile.isActionOnly && !hasHistoricalPointer && !hasInheritedTopic && !hook.hasHook && !hasImplicitActionCue && specificEntities.length === 0 && compact.length <= 24) {
@@ -384,6 +413,7 @@ export function assessPostRetrievalNeed({
     queryProfile = null,
     groups = [],
     falsePremise = null,
+    temporalDiag = null,
     threshold = 0.45,
     ablation = {},
 } = {}) {
@@ -481,6 +511,15 @@ export function assessPostRetrievalNeed({
                 }
             }
         }
+    }
+
+    if (Array.isArray(temporalDiag?.featureAmbiguousItems) && temporalDiag.featureAmbiguousItems.length >= 2 && validGroups.length >= 1) {
+        return {
+            allowInject: true,
+            reason: '特征线索同时匹配多件历史物件，保留候选并提示确认。',
+            topCandidateScore: Number(topScore.toFixed(4)),
+            ambiguityStatus: 'ambiguous_multiple',
+        };
     }
 
     if (preNeed.level === MEMORY_NEED_LEVELS.RECENT_CONTINUATION && !preNeed.implicitHook) {

@@ -5,7 +5,11 @@ export const BLESSING = '恭喜发财，大吉大利';
 export const you = who => who === 'me' ? '你' : who;
 // 拍一拍后缀 (0.9.36): the patted one's own words come after.
 export const patText = (m, name = you) => `${name(m.from)} 拍了拍 ${name(m.target)}${m.suffix || ''}`;
-export const noticeText = (m, name = you) => name(m.from) + String(m.text).replaceAll('{对方}', () => name(m.target));
+const STANDALONE_NOTICE = /^(?:你(?:邀请|退出了群聊|重新加入了群聊)|.+ (?:邀请 .+ 加入了群聊|被移出了群聊|退出了群聊|被禁言 |的禁言解除了))/;
+export const noticeText = (m, name = you) => {
+  const body = String(m.text || '').replaceAll('{对方}', () => name(m.target));
+  return !m.target || STANDALONE_NOTICE.test(body) ? body : name(m.from) + body;
+};
 /** How long a voice message lasts, from its words (about five a second). */
 export const seconds = m => m.recording?.duration || m.voiceDuration || Math.max(1, Math.min(60, Math.round((m.text || '').length / 5)));
 export function preview(m, name = you) {

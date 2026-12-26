@@ -176,6 +176,7 @@ export function createAppsHost({context, settings, backend, memory = null, notic
       const remembered = [
         memory ? await memory.aboutPeople([name]).catch(() => '') : '',
         backend.lifeMemoryContext?.({audience: 'peek', members: [name]}) || '',
+        await backend.momentsContextFor?.({audience: 'peek', members: [name], user, max: 2}).catch(() => '') || '',
       ].filter(Boolean).join('\n\n');
       let before = keep ? (await backend.apps.get(peekId(name, key))) || (key ? await backend.apps.get(peekId(name)) : null) : null;
       const routes = backend.seen?.routes || settings().routes;

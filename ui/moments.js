@@ -3,8 +3,9 @@ import {replacePicture} from './replace-picture.js';
 // New posts, reactions and replies are generated in the tavern page (host-moments.js); this panel only shows them and
 // sends what the user does. It draws into the chat app's view, inside the frame the chat app gives it (tabs and all).
 import {rowWindow} from './row-window.js';
-import {esc, btn, empty, avatar, field, textArea, input, toggle, help} from './common.js';
+import {esc, btn, empty, avatar, field, textArea, input, toggle, help, menu} from './common.js';
 import {icon} from './icons.js';
+import {normalizeVisibility, visibilitySummary} from '../core/moments.js';
 import {previewBlob} from './thumbs.js';
 import {objectURLs} from './object-urls.js';
 import {pickReplacement} from './replacement-album.js';
@@ -39,6 +40,60 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
   const HEART_BURST_SVG = `<span class="moment-heart-burst" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none"><path d="M32 54S10 40.6 10 24.4A12.4 12.4 0 0 1 32 16.8a12.4 12.4 0 0 1 22 7.6C54 40.6 32 54 32 54Z" fill="#ff4d6d" stroke="#fff" stroke-width="2.6" stroke-linejoin="round"/><g stroke="#ffd166" stroke-width="2.6" stroke-linecap="round"><path d="M32 4v5"/><path d="M12 10l4 4"/><path d="M52 10l-4 4"/><path d="M4 28h5"/><path d="M55 28h5"/><path d="M14 48l3-3"/><path d="M50 48l-3-3"/></g></svg></span>`;
   const PTR_RING_SVG = `<svg class="ptr-ring" viewBox="0 0 28 28" fill="none" aria-hidden="true"><circle cx="14" cy="14" r="10.5" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3.4"/><circle cx="14" cy="14" r="4.2" stroke="currentColor" stroke-width="1.8"/><circle cx="14" cy="7.2" r="1.4" fill="currentColor"/><circle cx="14" cy="20.8" r="1.4" fill="currentColor"/><circle cx="7.2" cy="14" r="1.4" fill="currentColor"/><circle cx="20.8" cy="14" r="1.4" fill="currentColor"/></svg>`;
   const nameOf = who => who === 'me' ? me().name : who;
+  const pendingBring = () => { try { return api.momentsPendingBring?.() || null; } catch { return null; } };
+  const visModes = [
+    ['all', '公开', '所有好友都能看到，并可能点赞评论'],
+    ['private', '仅自己可见', '只留给自己看，不通知任何角色'],
+    ['only', '部分可见', '只有选中的好友能看到'],
+    ['except', '不给谁看', '选中的好友看不到这条动态'],
+  ];
+  function pickVisibility(initial = null, {over = true} = {}) {
+    return new Promise(resolve => {
+      const cur = normalizeVisibility(initial);
+      let pickMode = cur?.mode || 'all';
+      const chosen = new Set(cur?.names || []);
+      const contacts = (api.chatContacts?.() || []).map(c => c.name).filter(Boolean);
+      let settled = false;
+      const finish = val => { if (settled) return; settled = true; resolve(val); };
+      const drawBody = () => {
+        const needPeople = pickMode === 'only' || pickMode === 'except';
+        const modeRows = visModes.map(([m, label, sub]) => `<button type="button" class="list-row vis-opt${pickMode === m ? ' is-on' : ''}" data-vis-mode="${m}" aria-pressed="${pickMode === m}">${icon(m === 'private' ? 'lock' : m === 'all' ? 'eye' : 'person')}<span><strong>${esc(label)}</strong><small>${esc(sub)}</small></span>${pickMode === m ? icon('check') : ''}</button>`).join('');
+        const peopleHtml = needPeople
+          ? `<div class="vis-people-head"><span>${pickMode === 'only' ? '选择谁可以看' : '选择不给谁看'}</span>${contacts.length ? `<span class="vis-people-tools">${btn('vis-all', '全选', 'text-button small')}${btn('vis-none', '清空', 'text-button small')}</span>` : ''}</div>`
+            + (contacts.length
+              ? `<div class="pick-list vis-people-list">${contacts.map(n => `<label class="setting-row"><span>${esc(n)}</span><input class="switch" type="checkbox" data-vis-name="${esc(n)}" ${chosen.has(n) ? 'checked' : ''} aria-label="选择 ${esc(n)}"></label>`).join('')}</div>`
+              : '<p class="hint">还没有可选的联系人，请先在角色或聊天里添加联系人。</p>')
+          : '';
+        return `<div class="pick-list vis-mode-list">${modeRows}</div>${peopleHtml}<div class="actions">${btn('vis-ok', '确定', 'primary')}</div>`;
+      };
+      const d = ctx.dialog('谁可以看', drawBody(), {over});
+      d.onClose(() => finish(undefined));
+      d.body.addEventListener('change', e => {
+        const cb = e.target.closest('[data-vis-name]');
+        if (!cb) return;
+        const n = cb.dataset.visName;
+        if (cb.checked) chosen.add(n); else chosen.delete(n);
+      });
+      d.body.addEventListener('click', e => {
+        const mb = e.target.closest('[data-vis-mode]');
+        if (mb) {
+          pickMode = mb.dataset.visMode;
+          d.body.innerHTML = drawBody();
+          return;
+        }
+        const act = e.target.closest('[data-action]')?.dataset.action;
+        if (act === 'vis-all') { contacts.forEach(n => chosen.add(n)); d.body.innerHTML = drawBody(); return; }
+        if (act === 'vis-none') { chosen.clear(); d.body.innerHTML = drawBody(); return; }
+        if (act === 'vis-ok') {
+          if (pickMode === 'only' && !chosen.size) { ctx.notify('请至少选择一位可见的好友，或改选「仅自己可见」', {error: true}); return; }
+          if (pickMode === 'except' && !chosen.size) { finish(null); d.close(); return; }
+          const next = pickMode === 'all' ? null : pickMode === 'private' ? {mode: 'private'} : {mode: pickMode, names: [...chosen]};
+          finish(normalizeVisibility(next));
+          d.close();
+        }
+      });
+    });
+  }
   const urlFor = id => urls.load(id, async () => (await api.getPhoto(id))?.blob);
   // In the list a post shows its photo's middle-sized picture once one was made (ui/thumbs.js); opened, the photo itself.
   const listURL = id => shown.load(id, async () => (await previewBlob(api, id)) || await urlFor(id));
@@ -62,12 +117,16 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
   function post(p) {
     const liked = p.likes.includes('me');
     const likePop = liked && justLikedId === p.id && Date.now() - justLikedAt < 900;
+    const vis = normalizeVisibility(p.visibility);
+    const visLabel = visibilitySummary(vis);
+    const bringing = pendingBring()?.postId === p.id;
     const social = p.likes.length || p.comments.length
       ? `<div class="moment-social">${p.likes.length ? `<p class="moment-likes">${icon('heart', true)}${esc(p.likes.map(nameOf).join('、'))}</p>` : ''}${p.comments.map(c => `<button type="button" class="moment-comment" data-action="${c.from === 'me' ? 'm-my-comment' : 'm-comment'}" data-id="${esc(p.id)}" data-comment="${esc(c.id)}" data-to="${esc(c.from)}"><b>${esc(nameOf(c.from))}</b>${c.to ? ` 回复 <b>${esc(nameOf(c.to))}</b>` : ''}：${esc(c.text)}</button>`).join('')}</div>`
       : '';
     return `<article class="moment" data-id="${esc(p.id)}"><button type="button" class="moment-av" data-action="m-author" data-name="${esc(p.author)}" aria-label="只看 ${esc(nameOf(p.author))} 的动态">${face(p.author, 42)}</button>
       <div class="moment-body"><strong class="moment-name">${esc(nameOf(p.author))}</strong>${p.text ? `<p class="moment-text">${esc(p.text)}</p>` : ''}${picture(p)}
-        <div class="moment-meta"><time>${ago(p.at)}${p.source === 'chat' ? ' · 聊天时发的' : ''}</time><span class="moment-tools">${btn('m-like', icon('heart', liked), 'text-button moment-like-btn' + (likePop ? ' is-popping' : ''), `data-id="${esc(p.id)}" aria-pressed="${liked}" aria-label="${liked ? '取消点赞' : '点赞'}"`)}${btn('m-comment', icon('bubble'), 'text-button', `data-id="${esc(p.id)}" aria-label="评论"`)}${btn('m-post-menu', icon('more'), 'text-button', `data-id="${esc(p.id)}" aria-label="更多"`)}</span></div>
+        <div class="moment-meta"><time>${ago(p.at)}${p.source === 'chat' ? ' · 聊天时发的' : ''}${visLabel ? `<span class="moment-vis-tag" title="${esc(visLabel)}">${icon(vis?.mode === 'private' ? 'lock' : 'eyeClosed')}<span>${esc(visLabel)}</span></span>` : ''}</time><span class="moment-tools">${btn('m-like', icon('heart', liked), 'text-button moment-like-btn' + (likePop ? ' is-popping' : ''), `data-id="${esc(p.id)}" aria-pressed="${liked}" aria-label="${liked ? '取消点赞' : '点赞'}"`)}${btn('m-comment', icon('bubble'), 'text-button', `data-id="${esc(p.id)}" aria-label="评论"`)}${btn('m-post-menu', icon('more'), 'text-button', `data-id="${esc(p.id)}" aria-label="更多"`)}</span></div>
+        ${bringing ? `<div class="moment-bring-bar">${icon('book')}<span>这条动态会带进下一次正文</span>${btn('m-cancel-bring', '取消', 'text-button', `data-id="${esc(p.id)}"`)}</div>` : ''}
         ${social}</div></article>`;
   }
 
@@ -133,9 +192,11 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
   const replyOn = () => api.getState().moments.replyToMe !== false;
 
   function newPost() {
-    let chosen = '', caption = '';
+    let chosen = '', caption = '', visibility = null;
+    const visText = () => visibilitySummary(visibility) || '公开';
     const d = sheet('发动态', `${field('这一刻的想法', textArea('text', '', 'rows="4" maxlength="2000" placeholder="写点什么…"'))}
       <div data-moment-attach></div>
+      <div class="group moment-vis-pick"><button type="button" class="list-row" data-action="pick-visibility">${icon('lock')}<span><strong>谁可以看</strong><small data-vis-label>${esc(visText())}</small></span>${icon('next')}</button></div>
       <div class="actions">${btn('send-post', icon('send') + '发表', 'primary')}</div>`, {
       'pick-photo': async () => {
         caption = d.body.querySelector('[data-field=imageCaption]')?.value ?? caption;
@@ -143,14 +204,29 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
         if (id) { chosen = id; showPhoto(); }
       },
       'remove-photo': () => { chosen = ''; caption = ''; showPhoto(); },
+      'pick-visibility': async () => {
+        const picked = await pickVisibility(visibility, {over: true});
+        if (picked !== undefined && d.live) {
+          visibility = picked;
+          const lbl = d.body.querySelector('[data-vis-label]');
+          if (lbl) lbl.textContent = visText();
+        }
+      },
       'send-post': async () => {
         const text = d.body.querySelector('[data-field=text]').value.trim();
         const imageCaption = chosen ? (d.body.querySelector('[data-field=imageCaption]')?.value ?? caption).trim() : '';
         if (!text && !chosen) throw Error('写点什么，或者选一张照片');
-        const made = await api.postMoment({text, ...(chosen ? {photoId: chosen} : {}), ...(imageCaption ? {imageCaption} : {})});
+        const vis = normalizeVisibility(visibility);
+        const made = await api.postMoment({text, ...(chosen ? {photoId: chosen} : {}), ...(imageCaption ? {imageCaption} : {}), ...(vis ? {visibility: vis} : {})});
         d.close();
-        if (replyOn() && api.momentsReact) background(api.momentsReact(made.id), () => '朋友们看到了你的动态');
-        else render();
+        if (vis?.mode === 'private') {
+          await render();
+          ctx.notify('已发表（仅自己可见）');
+        } else if (replyOn() && api.momentsReact) {
+          background(api.momentsReact(made.id), () => vis ? `已发表（${visibilitySummary(vis)}）` : '朋友们看到了你的动态');
+        } else {
+          await render();
+        }
       }
     });
     function showPhoto() {
@@ -225,7 +301,8 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
         ${field('每几条正文回复发一次', input('every', m.every, 'number', 'min="1" max="100" step="1"'))}
         ${field('每天最多自动发几次', input('dailyMax', m.dailyMax, 'number', 'min="1" max="30" step="1"'))}
         ${toggle('images', '动态配图', m.images, '有画面感的动态会用绘图 App 里选的引擎画一张配图。只自动画不花钱的（NovelAI 免费档内、ComfyUI）；会扣 Anlas 或 GPT 要花钱的图，要你点一下确认。引擎没配好时只显示文字。')}
-        ${toggle('replyToMe', '角色回复我', m.replyToMe, '你发动态或评论后，角色会点赞、评论和回复（每次调用一次模型）。')}</div>
+        ${toggle('replyToMe', '角色回复我', m.replyToMe, '你发动态或评论后，角色会点赞、评论和回复（每次调用一次模型）。')}
+        ${toggle('toStory', '最近动态自动带进正文', m.toStory === true, '默认关闭。打开后，正文生成时会自动带上最近几条非私密朋友圈动态（尊重可见范围）；也可以随时对单条动态点「⋯ → 带进剧情」只带一次。')}</div>
       <div class="actions">${btn('edit-prompt', icon('edit') + '编辑聊天预设', 'secondary')}${help('动态怎么写，在预设 App 的聊天预设里：勾了「朋友圈」的规则就用在这里。')}</div>
       <div class="actions">${btn('clear-moments', icon('trash') + '清空动态', 'danger')}</div>`, {
       'edit-prompt': () => { d.close(); ctx.open('presets'); ctx.showPresetKind?.('chat'); },
@@ -256,7 +333,47 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
       } return true;
       case 'm-comment': commentOn(id, el.dataset.to || ''); return true;
       case 'm-my-comment': if (await ctx.confirm('删除这条评论？')) { await api.deleteMomentComment(id, el.dataset.comment); await render(); } return true;
-      case 'm-post-menu': if (await ctx.confirm('删除这条动态？', '点赞和评论会一起删除，配图还留在相册里。')) { await api.deleteMoment(id); await render(); } return true;
+      case 'm-cancel-bring':
+        if (api.momentsCancelBring) {
+          api.momentsCancelBring();
+          await render();
+          ctx.notify('已取消带进剧情');
+        }
+        return true;
+      case 'm-post-menu': {
+        if (!target) return true;
+        const bringing = pendingBring()?.postId === id;
+        const items = [
+          ...(api.momentsBring ? [bringing
+            ? {key: 'cancel-bring', icon: 'close', label: '取消带进剧情'}
+            : {key: 'bring', icon: 'book', label: '带进剧情'}] : []),
+          ...(target.author === 'me' && api.updateMomentVisibility ? [{key: 'visibility', icon: 'lock', label: '谁可以看'}] : []),
+          {key: 'delete', icon: 'trash', label: '删除动态', danger: true},
+        ];
+        const picked = await menu(ctx, '动态操作', items);
+        if (picked === 'bring') {
+          await api.momentsBring(id);
+          await render();
+          ctx.notify('这条动态会带进下一次正文');
+        } else if (picked === 'cancel-bring') {
+          api.momentsCancelBring?.();
+          await render();
+          ctx.notify('已取消带进剧情');
+        } else if (picked === 'visibility') {
+          const nextVis = await pickVisibility(target.visibility, {over: false});
+          if (nextVis !== undefined) {
+            await api.updateMomentVisibility(id, nextVis);
+            await render();
+            ctx.notify(`可见范围已改为「${visibilitySummary(nextVis) || '公开'}」`);
+          }
+        } else if (picked === 'delete') {
+          if (await ctx.confirm('删除这条动态？', '点赞和评论会一起删除，配图还留在相册里。')) {
+            await api.deleteMoment(id);
+            await render();
+          }
+        }
+        return true;
+      }
       case 'view-photo': {
         const img = el.querySelector('img');
         if (!target) return true;

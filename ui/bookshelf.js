@@ -13,6 +13,7 @@ import {openBook, bookImports, bookFileAccept, readerDefaults, annotationDue, na
   normalizeHighlights, toggleHighlight, normalizeAnnotations,
   cleanBookTitleMeta, spineDisplayTitle} from '../core/bookshelf.js';
 import {readingSend, readingSources, readingContext, readingThreadsKey} from '../core/reading-chat.js';
+import {activeSpace} from '../core/chat.js';
 import {swipeRow, mountSwipeList} from './swipe-list.js';
 import {layerSort} from './layer-sort.js';
 import {openReadingThreads} from './reading-threads.js';
@@ -1003,7 +1004,10 @@ export function bookshelfApp(ctx) {
     if (!book?.companion) { await pickCompanion(book); if (!book?.companion) return; }
     const target=book, source=reader, companion=target.companion;
     const contact=api.chatContacts().find(c=>c.name===companion);
-    const key=readingThreadsKey(companion, contact?.id);
+    const spaceNow=activeSpace(api.getState(), api.phoneSpace?.() || {});
+    const scopedKey=spaceNow && !spaceNow.pending ? readingThreadsKey(companion, contact?.id, spaceNow.key) : '';
+    const legacyKey=readingThreadsKey(companion, contact?.id);
+    const key=!scopedKey ? legacyKey : (Array.isArray(target.settings?.[scopedKey]?.rooms) || !spaceNow.first ? scopedKey : (Array.isArray(target.settings?.[legacyKey]?.rooms) ? legacyKey : scopedKey));
     await openReadingThreads(ctx,{book:target,key,companion,quote,visible,occasionalNotes:()=>book?.settings?.occasionalNotes===true,requestNote:()=>maybeNote({manual:true}),openSettings:()=>bookOptions(target.id,'together',{over:true}), async respond(messages,view,memoryText){
       const blob=target.type==='comic' ? await source.image((await source.chapter(view.chapter)).images[0]) : null;
       if(target.type==='comic' && !blob) throw Error('未读到这页漫画，可以重试');

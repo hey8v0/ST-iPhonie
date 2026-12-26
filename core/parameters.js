@@ -11,7 +11,7 @@ const rows=(key,label,columns,max,help='')=>({key,label,type:'rows',value:[],col
 const group=(id,title,fields)=>({id,title,fields});
 const refs=(key,label,id,version,optional=false)=>rows(key,label,[t(id,'词典 ID'),{...t(version,'版本 ID'),optional}],3,'最多三份，按添加顺序应用。');
 const fish={model:'s2.1-pro',models:['s3-pro','s3-pro-free','s2.1-pro','s2.1-pro-free','s2-pro','s1','drama-3'],source:'https://docs.fish.audio/api-reference/endpoint/openapi-v1/text-to-speech',groups:[
- group('common','常用设置',[n('prosody.speed','语速',1,.5,2,.05),n('prosody.volume','音量 · dB',0,undefined,undefined,.5,'0 保持原音量；官网未规定上下限。'),b('prosody.normalize_loudness','统一响度',true,'S2 系列有效；s1 接收但不生效。预览模型尚待核验。'),n('temperature','表现变化',.7,0,1,.05,'数值越高，表现越多变。'),n('top_p','采样多样性',.7,0,1,.05)]),
+ group('common','常用设置',[n('prosody.speed','语速',1,.5,2,.05,'Free 模型（如 s3-pro-free / s2.1-pro-free）会自动由插件本地变速不变调播放；付费模型仍由 Fish 接口生成。'),n('prosody.volume','音量 · dB',0,undefined,undefined,.5,'0 保持原音量；官网未规定上下限。'),b('prosody.normalize_loudness','统一响度',true,'S2 系列有效；s1 接收但不生效。预览模型尚待核验。'),n('temperature','表现变化',.7,0,1,.05,'数值越高，表现越多变。'),n('top_p','采样多样性',.7,0,1,.05)]),
  group('audio','音频输出',[s('format','音频格式','mp3',['mp3','wav','pcm','opus']),s('sample_rate','采样率',44100,[8000,16000,24000,32000,44100,48000]),s('mp3_bitrate','MP3 码率 · kbps',128,[64,128,192]),s('opus_bitrate','Opus 码率 · bps',-1000,[[-1000,'自动'],24000,32000,48000,64000],'兼容接口文档称 Opus 码率自动选择；原生字段是否覆盖需实测，当前请求省略。')]),
  group('generation','更多生成参数',[s('latency','延迟模式','normal',[['normal','质量优先'],['balanced','均衡'],['low','低延迟']]),n('chunk_length','分段长度',300,100,300,1),n('min_chunk_length','最小分段长度',50,0,100,1),n('max_new_tokens','每段生成上限',1024,undefined,undefined,1,'官网未规定上下限。'),n('repetition_penalty','重复惩罚',1.2,undefined,undefined,.05),n('early_stop_threshold','提前结束阈值',1,0,1,.05),b('normalize','规范数字与文字读法',true),b('condition_on_previous_chunks','沿用前段声音上下文',true),t('features','功能标记','每行一个，例如 quality-guard；是否生效由 Fish 后端决定。','lines')]),
  group('dictionary','发音词典',[s('dictionary_mode','词典方式','references',[['references','平台词典'],['inline','直接填写发音']]),refs('pronunciation_dictionary','平台词典','id','version'),rows('inline_dictionary','发音条目',[t('key','原词'),t('value','发音'),b('case_sensitive','区分大小写',false)],5000,'直接词典与平台词典二选一。')]),
@@ -104,17 +104,43 @@ function unavailable(key,f,c){const p=c.params,k=f.key;
  return '';
 }
 const SPEED_PARAMS = {fish: 'prosody.speed', mini: 'voice_setting.speed', eleven: 'voice_settings.speed', doubao: 'speech_rate'};
+/** Fish Audio free-tier models (e.g. s3-pro-free, s2.1-pro-free) take speed via local pitch-preserving playback. */
+export const isFishFreeModel = model => /(?:^|[-_])free$/i.test(String(model || '').trim());
 
-/** Role speed is an absolute rate, with the provider's own range and model restrictions. */
+/** Role speed is an absolute rate; models without native API speed auto-takeover via plugin local playback speed. */
 export function roleSpeechSpeed(route, connection, {fishSubscription = false} = {}) {
- const {engine} = route, key = SPEED_PARAMS[engine];
- if (!key || !connection || (engine === 'fish' && fishSubscription)) return null;
- const field = catalogs[engine].groups.flatMap(group => group.fields).find(field => field.key === key);
- if (unavailable(engine, field, {...connection, model: route.model || connection.model})) return null;
- const toRate = value => engine === 'doubao' ? (100 + value) / 100 : value;
- const min = toRate(field.min), max = toRate(field.max), configured = route.bindings?.[engine]?.speed;
- const value = Number.isFinite(configured) ? Math.max(min, Math.min(max, configured)) : undefined;
- return {key, min, max, inherited: toRate(connection.params?.[key] ?? field.value), value};
+ const engine = route?.engine;
+ if (!engine || !connection || !Object.hasOwn(catalogs, engine)) return null;
+ const model = route.model || connection.model;
+ const key = SPEED_PARAMS[engine] || '';
+ const configured = route.bindings?.[engine]?.speed;
+ const clamp = (v, min, max) => Math.max(min, Math.min(max, Math.round(v * 100) / 100));
+ const field = key ? catalogs[engine].groups.flatMap(group => group.fields).find(f => f.key === key) : null;
+ if (engine === 'fish' && !fishSubscription && isFishFreeModel(model) && field) {
+  const min = field.min, max = field.max;
+  const rawInherited = Number(connection.params?.[key] ?? field.value);
+  const inherited = Number.isFinite(rawInherited) ? clamp(rawInherited, min, max) : 1;
+  const value = Number.isFinite(configured) ? clamp(configured, min, max) : undefined;
+  return {key, min, max, inherited, value, mode: 'playback'};
+ }
+ if (field && !(engine === 'fish' && fishSubscription) && !unavailable(engine, field, {...connection, model})) {
+  const toRate = value => engine === 'doubao' ? (100 + value) / 100 : value;
+  const min = toRate(field.min), max = toRate(field.max);
+  const value = Number.isFinite(configured) ? clamp(configured, min, max) : undefined;
+  return {key, min, max, inherited: toRate(connection.params?.[key] ?? field.value), value, mode: 'api'};
+ }
+ const min = 0.5, max = 2;
+ const value = Number.isFinite(configured) ? clamp(configured, min, max) : undefined;
+ return {key: '', min, max, inherited: 1, value, mode: 'playback'};
+}
+
+/** Local playback speed multiplier for models handled by plugin playback takeover; 1 for native API speed models. */
+export function playbackRateFor(route, connection, options = {}) {
+ const sp = roleSpeechSpeed(route, connection, options);
+ if (!sp || sp.mode !== 'playback') return 1;
+ const rate = sp.value ?? sp.inherited ?? 1;
+ if (!Number.isFinite(rate) || Math.abs(rate - 1) < 0.005) return 1;
+ return Math.max(0.5, Math.min(2, Math.round(rate * 100) / 100));
 }
 
 /** Fish Audio's address, or the relay (中转) the user set: every Fish request (speech, voices, balance) goes there. */
@@ -166,7 +192,7 @@ function setPath(target,key,value){const parts=key.split('.');let node=target;fo
 const ELEVEN_DEFAULTS={apply_text_normalization:'auto',apply_language_text_normalization:false,use_pvc_as_ivc:false,enable_logging:true};
 function requestPreview(key,c,voice='角色音色 ID',text='雨还没停。再坐一会儿吧。',model=c.model){c=structuredClone(c);c.model=model;normalize(key,c);const values=activeParameters(key,c);let body={},query={};for(let [k,v] of Object.entries(values)){if(['dictionary_mode','inline_dictionary'].includes(k))continue;if(key==='eleven'&&Object.hasOwn(ELEVEN_DEFAULTS,k)&&ELEVEN_DEFAULTS[k]===v)continue;if(key==='eleven'&&['output_format','enable_logging','optimize_streaming_latency'].includes(k)){query[k]=v;continue;}const f=catalogs[key].groups.flatMap(g=>g.fields).find(f=>f.key===k);if(f?.type==='lines')v=String(v).split('\n').map(x=>x.trim()).filter(Boolean);setPath(body,k,v);}
  if(key==='doubao')return buildDoubaoRequest(c,{voice},{text});
- if(key==='fish'){if(c.params.dictionary_mode==='inline'&&c.params.inline_dictionary.length)body.pronunciation_dictionary=[{items:c.params.inline_dictionary}];if(body.references)body.references=body.references.map(r=>({audio:'[本地参考音频：'+r.audio+']',text:r.text}));const format=body.format;delete body.format;const compat={url:fishBase(c)+'/compat/v1/audio/speech',body:{model:'fish-audio/'+model,input:text,voice:body.references?'':voice,response_format:format,provider:{options:{'fish-audio':structuredClone(body)}}}};
+ if(key==='fish'){if(isFishFreeModel(model)&&body.prosody){delete body.prosody.speed;if(!Object.keys(body.prosody).length)delete body.prosody;}if(c.params.dictionary_mode==='inline'&&c.params.inline_dictionary.length)body.pronunciation_dictionary=[{items:c.params.inline_dictionary}];if(body.references)body.references=body.references.map(r=>({audio:'[本地参考音频：'+r.audio+']',text:r.text}));const format=body.format;delete body.format;const compat={url:fishBase(c)+'/compat/v1/audio/speech',body:{model:'fish-audio/'+model,input:text,voice:body.references?'':voice,response_format:format,provider:{options:{'fish-audio':structuredClone(body)}}}};
  // Fish's own /v1/tts: the model in a header, the same fields at the top (the compat request is kept for the cache).
  if(!fishNative({...c,model}))return compat;return {url:fishBase(c)+'/v1/tts',headers:{model},native:true,compat,body:{text,...(body.references||!voice?{}:{reference_id:voice}),format,...body}};}
  if(key==='mimo'){const mode=mimoMode(model),style=[mode==='design'?voice:'',c.params.style].map(x=>String(x||'').trim()).filter(Boolean).join('\n'),audio={format:'wav'};
@@ -237,4 +263,4 @@ function emotionTag(key,model,emotion,text){let word=String(emotion||'').trim();
  if(key==='fish'&&fishS1(model)){const w=word.toLowerCase();return FISH_S1_EMOTIONS.includes(w)||FISH_S1_TONES.includes(w)?`(${w}) ${text}`:text;}
  if(key==='fish'||key==='eleven'&&elevenTagged(model))return /^[a-z][a-z ,'-]{1,40}$/i.test(word)?`[${word.toLowerCase()}] ${text}`:text;
  return text;}
-export const TTSParameters={elevenBase,fishBase,fishOpenAI,fishNative,fishChannel,openaiSpeech,catalogs,defaults,allowed,unavailable,normalize,activeParameters,requestPreview,validate,tags,tagNote,miniEmotion,emotionTag,vocab:{FISH_DRAMA_PAIRS,FISH_DRAMA_SOUNDS,FISH_S1_EMOTIONS,FISH_S2_TONES,FISH_S2_SOUNDS,FISH_S1_TONES,FISH_S1_SOUNDS,MINI_SOUNDS,ELEVEN_TAGS,MIMO_STYLES,MIMO_SOUNDS,MIMO_VOICES},mimoMode};
+export const TTSParameters={elevenBase,fishBase,fishOpenAI,fishNative,fishChannel,isFishFreeModel,playbackRateFor,openaiSpeech,catalogs,defaults,allowed,unavailable,normalize,activeParameters,requestPreview,validate,tags,tagNote,miniEmotion,emotionTag,vocab:{FISH_DRAMA_PAIRS,FISH_DRAMA_SOUNDS,FISH_S1_EMOTIONS,FISH_S2_TONES,FISH_S2_SOUNDS,FISH_S1_TONES,FISH_S1_SOUNDS,MINI_SOUNDS,ELEVEN_TAGS,MIMO_STYLES,MIMO_SOUNDS,MIMO_VOICES},mimoMode};

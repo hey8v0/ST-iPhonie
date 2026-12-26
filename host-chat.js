@@ -7,7 +7,7 @@ import {roleStore, findRoute} from './core/routes.js';
 import {bubbleRequest, splitBubbleAnswer} from './core/bubble-css.js';
 import {coReadingHistory} from './core/reading-chat.js';
 import {currentDm, currentWindow, lastRound, chatWindows, LETTER_LIMITS, forwardLine, messageWords, canGroupSpeak} from './core/chats.js';
-import {exactBackground, buildChatRequest, parseChatReply, isValidCrowdSpeaker, findQuotedMessage, bringText, activeChatPreset, normalizeChatPreset, messageLine, scanTurns, cleanTagged, chatContacts, storyPhonePlan, phoneAfterRule, phoneParts, inSpace, STICKER_MOODS, contactStatus, letterRequest, letterText, timeSyncMode} from './core/chat.js';
+import {exactBackground, buildChatRequest, parseChatReply, isValidCrowdSpeaker, findQuotedMessage, bringText, activeChatPreset, normalizeChatPreset, messageLine, scanTurns, cleanTagged, chatContacts, storyPhonePlan, phoneAfterRule, phoneParts, inSpace, scopedContactKey, readScopedMap, STICKER_MOODS, contactStatus, letterRequest, letterText, timeSyncMode} from './core/chat.js';
 import {detectStoryAdvancement} from './core/prompt-time.js';
 import {worldInfoFor, loreTry, loreOptions} from './host-lore.js';
 import {pictureInputs, photoPicture, descriptionTagsRequest, englishTagsAnswer, hasEnglishTags, sizeFor} from './core/draw.js';
@@ -53,7 +53,14 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     return () => valid() && !backend.here?.()?.pending && (!bound || chatId() === id);
   }
   const requireChat = valid => { if (!valid()) throw stopped(); };
-  backend.subscribe?.(event => { if (event?.type === 'partition' || (event?.type === 'space' && ['card', 'chat'].includes(settings().chat?.partition))) for (const stop of stops.values()) stop.abort(); });
+  const peekTimers = new Map();
+  const clearPeekTimers = () => { for (const timer of peekTimers.values()) clearTimeout(timer); peekTimers.clear(); };
+  backend.subscribe?.(event => {
+    if (event?.type === 'partition' || (event?.type === 'space' && ['card', 'chat'].includes(settings().chat?.partition))) {
+      for (const stop of stops.values()) stop.abort();
+      clearPeekTimers();
+    }
+  });
   // 看图. A tavern connection sees when the tavern says so (its 发送内联图片, and a model it knows takes pictures); a
   // custom connection is tried. A model that failed with pictures and answered without them is not sent any again
   // until the page is reloaded.
@@ -143,14 +150,15 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
 
   /** What a person's things are kept under: their own key (同名角色 of other cards apart), else the name. */
   const ownOf = name => roleStore(findRoute(backend.seen?.routes || settings().routes, name)) || name;
+  const scopedOwnOf = name => scopedContactKey(ownOf(name), backend.spaceKey?.() || '');
   /** 状态和签名: what the people of a chat set themselves, and their signatures, as the request tells them. */
   function statusesOf(people) {
-    const saved = settings().chat.statusOf || {}, out = {};
-    for (const p of people) { const st = contactStatus(saved[ownOf(p.name)]); if (st.set || st.signature) out[p.name] = st; }
+    const saved = settings().chat.statusOf || {}, here = backend.here?.(), out = {};
+    for (const p of people) { const st = contactStatus(readScopedMap(saved, ownOf(p.name), here)); if (st.set || st.signature) out[p.name] = st; }
     return out;
   }
   /** 拍一拍后缀 (0.9.36): the words after a pat of this one ('me': the user's own). */
-  const suffixOf = name => name === 'me' ? settings().chat.profile?.patSuffix || '' : settings().chat.patOf?.[ownOf(name)] || '';
+  const suffixOf = name => name === 'me' ? settings().chat.profile?.patSuffix || '' : readScopedMap(settings().chat.patOf, ownOf(name), backend.here?.()) || '';
   /** Where the forum of a chat is (分区). */
   const forumSpaceOf = thread => { const s = settings(); return s.chat.partition === 'card' ? {key: thread.space || backend.cardKey()} : s.chat.partition === 'chat' ? backend.here() : null; };
 
@@ -374,11 +382,15 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       if (thread.friend?.by === 'me') throw Error(`你已经删除了${thread.members[0]}，在「联系人 → 新的朋友」里加回来才能聊天`);
       if (thread.friend?.by === 'them') throw Error(`${thread.members[0]}已经把你删了，先发送好友申请`);
       if (thread.blocked) throw Error(`你已把${thread.members[0]}拉黑了，移出黑名单才能聊天`);
+      if (thread.type === 'group' && thread.left) throw Error('你已退出这个群聊，重新加入后才能继续聊天');
       const s = settings(), preset = activeChatPreset(s.chat), people = members(thread, !scoped || sources.persona !== false), voiceFormat = backend.voiceFormat(), user = userName();
       // Voice switched off: nobody sends voice messages.
       if (s.general.voiceEnabled === false) for (const p of people) p.voice = false;
       if (!nudge) backend.emit('chat', {threadId, typing: true});
-      const peekKey = !scoped && thread.type === 'dm' ? ownOf(thread.members[0]) : '', peekedNow = peekKey ? s.chat.peeked?.[peekKey] : null;
+      const hereNow = backend.here?.();
+      const peekBase = !scoped && thread.type === 'dm' ? ownOf(thread.members[0]) : '';
+      const peekKey = peekBase ? scopedContactKey(peekBase, hereNow?.key || '') : '';
+      const peekedNow = peekBase ? readScopedMap(s.chat.peeked, peekBase, hereNow, { legacyFallback: false }) : null;
       let answer, searchOutcome = null;
       if (scoped) {
         const last = thread.messages.findLast(m => m.from === 'me' && m.kind === 'text');
@@ -439,7 +451,8 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
         }
         const remembered = memory ? (await memory.contextFor(thread, {query}).catch(() => ({text: ''}))).text : '';
         const lifeNote = !reading ? (backend.lifeMemoryContext?.({audience: 'chat', members: people.map(p => p.name)}) || '') : '';
-        const combinedMemory = [remembered, lifeNote].filter(Boolean).join('\n\n');
+        const momentNote = !reading ? (await backend.momentsContextFor?.({audience: 'chat', members: people.map(p => p.name), user, max: 3}).catch(() => '') || '') : '';
+        const combinedMemory = [remembered, lifeNote, momentNote].filter(Boolean).join('\n\n');
         const privateChats = thread.type === 'group' && promptOn(s.promptRules, 'knows') ? await memberChats(people, preset, query, user) : '';
         const wsCfg = normalizeWebSearch(s.chat?.webSearch);
         const wsMode = threadWebSearchMode(s.chat, thread.id);
@@ -454,7 +467,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
         if (settings().chat.withCoReading === true && thread.type === 'dm' && !nudge && !reading && preset.history > 0) {
           const contact = backend.contacts().find(c => c.name === thread.members[0]);
           if (contact) {
-            try { sharedReading = coReadingHistory(await backend.bookshelf.list(), contact, user, preset.history); }
+            try { sharedReading = coReadingHistory(await backend.bookshelf.list(), contact, user, preset.history, { space: backend.here?.() }); }
             catch (error) { backend.reportDiagnostic?.('聊天 · 共读对话', error, 'warn'); }
           }
         }
@@ -610,7 +623,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     const isKnownSpeaker = who => !knownSpeakers || knownSpeakers.has(who);
     for (const item of items) {
       requireChat(valid);
-      if (!canGroupSpeak(thread, item.from)) continue;
+      if (!canGroupSpeak(latest, item.from)) continue;
       // 「[删除好友]」: the contact deletes the user (private chats only; the user finds out on their next message).
       if (item.kind === 'unfriend') { if (thread.type === 'dm') cutting = true; continue; }
       // Answers to a 好友申请 (handled where it was asked), and a 好友申请 between friends: not messages.
@@ -649,15 +662,38 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
         }
         continue;
       }
+      // 角色自主退群 / 拉认识的联系人进群（仅群聊；多窗口同步 members）
+      if (item.kind === 'leave-group' || item.kind === 'invite-group') {
+        if (thread.type !== 'group' || !isKnownSpeaker(item.from)) continue;
+        if (item.kind === 'leave-group') {
+          if (!latest.members.includes(item.from)) continue;
+          if (!latest.crowd && latest.members.length <= 1) continue;
+          latest = await backend.chats.update(threadId, {manage: {action: 'leave', by: item.from}});
+          for (const t of chatWindows(await backend.threads(), latest)) {
+            if (t.id !== threadId) await backend.chats.update(t.id, {members: latest.members});
+          }
+        } else {
+          const user = userName(), blockedNames = new Set(await backend.blockedNames?.().catch(() => []) || []);
+          const known = new Set(backend.contacts().map(c => c.name));
+          const room = Math.max(0, 20 - latest.members.length);
+          const toAdd = (item.names || []).filter(n => n && n !== 'me' && n !== user && known.has(n) && !blockedNames.has(n) && !latest.members.includes(n)).slice(0, Math.min(3, room));
+          if (!toAdd.length) continue;
+          latest = await backend.chats.update(threadId, {manage: {action: 'invite', names: toAdd, by: item.from}});
+          for (const t of chatWindows(await backend.threads(), latest)) {
+            if (t.id !== threadId) await backend.chats.update(t.id, {members: latest.members});
+          }
+        }
+        continue;
+      }
       // 拍一拍后缀: kept as theirs; a pat carries the patted one's.
-      if (item.kind === 'pat-suffix') { if (isKnownSpeaker(item.from)) try { backend.saveChatOptions({patOf: {[ownOf(item.from)]: item.text}}); } catch { /* not worth a failed reply */ } continue; }
+      if (item.kind === 'pat-suffix') { if (isKnownSpeaker(item.from) && !backend.here?.()?.pending) try { backend.saveChatOptions({patOf: {[scopedOwnOf(item.from)]: item.text}}); } catch { /* not worth a failed reply */ } continue; }
       if (item.kind === 'pat') { const suffix = suffixOf(item.target); out.push({...item, ...(suffix ? {suffix} : {})}); continue; }
       // ---------- 0.9.35 ----------
       // 「[建群]」: a group of contacts (the user in it only when named), made after this reply.
       if (item.kind === 'group') { if (!making && isKnownSpeaker(item.from)) making = item; continue; }
       // 状态和签名: kept as theirs (shown on the phone, told to the next requests).
       if (item.kind === 'status' || item.kind === 'sign') {
-        if (isKnownSpeaker(item.from)) try { backend.saveChatOptions({statusOf: {[ownOf(item.from)]: item.kind === 'sign' ? {signature: item.text} : {status: item.status, text: item.text}}}); } catch { /* not worth a failed reply */ }
+        if (isKnownSpeaker(item.from) && !backend.here?.()?.pending) try { backend.saveChatOptions({statusOf: {[scopedOwnOf(item.from)]: item.kind === 'sign' ? {signature: item.text} : {status: item.status, text: item.text}}}); } catch { /* not worth a failed reply */ }
         continue;
       }
       // 小游戏对战: a move on the open board (when it is theirs to make), taking back their own last move, or giving up.
@@ -840,8 +876,15 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
   /** 「[备忘] 带伞｜明天 08:00」: a note in the user's 备忘录 (reminded at that time); the line the chat shows. */
   async function memo(item) {
     const at = remindAt(item.when), title = item.text.slice(0, 60);
+    const space = backend.cardKey?.() || '', save = backend.saveKey?.() || '';
     // (When it is reminded shows on the note by itself, worked out each time: 「今天」 written into the words would be wrong tomorrow.)
-    await backend.mutateLibrary('notes', 'saveNote', {title, text: `${item.from}帮你记的：${item.text}`, ...(at ? {remind: {at, from: item.from, done: false}} : {})});
+    await backend.mutateLibrary('notes', 'saveNote', {
+      title,
+      text: `${item.from}帮你记的：${item.text}`,
+      ...(at ? {remind: {at, from: item.from, done: false}} : {}),
+      ...(space ? {space} : {}),
+      ...(save ? {save} : {}),
+    });
     return {from: item.from, kind: 'notice', target: 'me', text: `帮{对方}记进了备忘录：${title}${at ? `（${remindLabel(at)} 提醒）` : ''}`};
   }
   /** 「[分享帖子] 标题」: the post of the forum here with that title (else the closest), as a card; words when there is none. */
@@ -865,6 +908,13 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
   }
   backend.subscribe?.(event => { if (event?.type === 'chat' && !event.typing && event.bring === undefined && pending && event.threadId === pending.threadId) checkPending().catch(() => {}); });
 
+  const pendingInSpace = () => {
+    if (!pending) return false;
+    const here = backend.here?.();
+    if (here?.pending) return false;
+    return !here || inSpace(pending, here);
+  };
+
   /** Prepares chat messages to be carried into the next story reply. */
   async function bring(threadId, ids) {
     const thread = await backend.chats.get(threadId);
@@ -875,7 +925,16 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     // A new choice takes the place of the one before (only one goes into the story), and so does its note.
     pending = null; keepBring();
     await dropNote(before);
-    pending = {threadId, name: thread.name, count: chosen.length, ids: chosen.map(m => m.id), text: bringText(preset, {thread, messages: chosen, user: userName(), timeMode: timeSyncMode(settings())})};
+    const space = thread.space || backend.cardKey?.() || '', save = thread.save || backend.saveKey?.() || '';
+    pending = {
+      threadId,
+      name: thread.name,
+      count: chosen.length,
+      ids: chosen.map(m => m.id),
+      ...(space ? {space} : {}),
+      ...(save ? {save} : {}),
+      text: bringText(preset, {thread, messages: chosen, user: userName(), timeMode: timeSyncMode(settings())}),
+    };
     keepBring();
     return {...pending, replaced: before ? before.count : 0};
   }
@@ -885,7 +944,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
    * chat once; the entry stays until the next inject() clears the sttts.entry.* keys.
    */
   function bringPlan(type, dryRun) {
-    if (!pending) return [];
+    if (!pendingInSpace()) return [];
     const i = activeChatPreset(settings().chat).injection, inChat = i.position === 'in_chat';
     const entry = {key: 'sttts.entry.bring', text: pending.text, position: {in_chat: 1, in_prompt: 0, before_prompt: 2}[i.position], depth: inChat ? i.depth : 0, role: inChat ? {system: 0, user: 1, assistant: 2}[i.role] : 0};
     if (type && !['quiet', 'impersonate'].includes(type) && !dryRun) {
@@ -1092,7 +1151,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
   const groupDescriptors = () => {
     const here = backend.here?.(), seen = new Set(), out = [];
     for (const g of groups) {
-      if (!inSpace(g, here) || !g.name || seen.has(g.name)) continue;
+      if (!inSpace(g, here) || !g.name || g.left || seen.has(g.name)) continue;
       seen.add(g.name);
       out.push({name: g.name, watch: g.watch === true, crowd: g.crowd === true, members: Array.isArray(g.members) ? g.members : [], scene: g.scene || ''});
     }
@@ -1599,7 +1658,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     const talked = done.groups || [];
     if (!cue && h >= 10 && h < 23 && talked.length < 3 && now.getTime() - Math.max(0, ...talked) >= 3 * 3600_000 && random() < 1 / 3) {
       const threads = await backend.threads();
-      const quietest = threads.filter(t => t.type === 'group' && currentWindow(threads, t)?.id === t.id && t.last && now.getTime() - (Number(t.last.at) || 0) >= 2 * 3600_000).sort((a, b) => (a.last.at || 0) - (b.last.at || 0))[0];
+      const quietest = threads.filter(t => t.type === 'group' && !t.left && currentWindow(threads, t)?.id === t.id && t.last && now.getTime() - (Number(t.last.at) || 0) >= 2 * 3600_000).sort((a, b) => (a.last.at || 0) - (b.last.at || 0))[0];
       if (quietest) {
         try { storage?.setItem(CLOCK_KEY, JSON.stringify({...done, groups: [...talked, now.getTime()]})); } catch { /* this session only */ }
         clockBusy = true;
@@ -1640,21 +1699,30 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
   let reminding = false;
   async function remindTick(now = Date.now()) {
     if (reminding) return 0;
+    const here = backend.here?.(), valid = chatGuard(true);
+    if (here?.pending) return 0;
     reminding = true;
     try {
       let said = 0;
-      for (const n of (await backend.library.listNotes()).filter(x => x.remind && !x.remind.done && x.remind.at <= now)) {
+      const due = (await backend.library.listNotes()).filter(x =>
+        x.remind && !x.remind.done && x.remind.at <= now
+        && (!here || ((x.space || x.save || x.remind.from) ? inSpace(x, here) : true))
+      );
+      for (const n of due) {
+        if (!valid()) break;
         await backend.mutateLibrary('notes', 'saveNote', {id: n.id, title: n.title, text: n.text, remind: {...n.remind, done: true}});
+        if (!valid()) break;
         if (now - n.remind.at > 12 * 3600_000) continue;
         said++;
         const from = n.remind.from || '';
         notice(`${from ? from + '提醒你' : '备忘录提醒'}：${n.title || n.text.slice(0, 40)}`);
         // In the chat with whoever wrote it down (not someone the user is not friends with now).
         if (from && backend.contacts().some(c => c.name === from)) {
-          const t = await dmWith(from).catch(() => null);
+          const t = await dmWith(from, valid).catch(() => null);
+          if (!valid()) break;
           if (t && !t.blocked && !t.friend) {
             await backend.chatMutate(t.id, () => backend.chats.append(t.id, [{from, kind: 'notice', target: 'me', text: `提醒{对方}：${n.title}`}]));
-            backend.emit('chat', {threadId: t.id, incoming: {from, text: `提醒：${n.title}`, kind: 'notice', count: 1}});
+            if (valid()) backend.emit('chat', {threadId: t.id, incoming: {from, text: `提醒：${n.title}`, kind: 'notice', count: 1}});
           }
         }
       }
@@ -1729,37 +1797,44 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
   // ---------- 查手机 × 聊天, 衣柜 × 聊天 (0.9.35) ----------
   // With 正文联动手机 on: the one whose phone was looked into may come to ask, a few minutes later (once; told in the next
   // private chat anyway); someone whose clothes changed in the story may send a picture asking how it looks.
-  const peekTimers = new Map();
   function peekLater(name, wait = (2 + random() * 4) * 60_000) {
-    const o = settings().chat.proactive || {};
-    if (!o.on || !promptOn(settings().promptRules, 'peek-notice') || peekTimers.has(name)) return false;
+    const o = settings().chat.proactive || {}, here = backend.here?.();
+    if (!o.on || here?.pending || !promptOn(settings().promptRules, 'peek-notice')) return false;
+    const timerKey = `${here?.key || ''}\u001f${name}`;
+    if (peekTimers.has(timerKey)) return false;
+    const valid = chatGuard(true);
     const timer = setTimeout(() => {
-      peekTimers.delete(name);
+      peekTimers.delete(timerKey);
+      if (!valid()) return;
       const now = settings().chat.proactive || {};
-      if (!settings().chat.peeked?.[ownOf(name)] || !now.on || (now.dailyMax > 0 && today().n >= now.dailyMax) || busy.size) return;
+      const peekEntry = readScopedMap(settings().chat.peeked, ownOf(name), backend.here?.(), { legacyFallback: false });
+      if (!peekEntry || !now.on || (now.dailyMax > 0 && today().n >= now.dailyMax) || busy.size) return;
       nudge({name, cue: 'peeked'}).catch(() => false);
     }, wait);
     timer?.unref?.();
-    peekTimers.set(name, timer);
+    peekTimers.set(timerKey, timer);
     return true;
   }
   backend.subscribe?.(event => { if (event?.type === 'peeked' && event.name) peekLater(event.name); });
   const OUTFIT_KEY = 'sttts.outfitAsked';
   /** changes: [{name, text}] — whose clothes the story changed. One of them a day each, after what the story itself sent. */
   async function outfitChanged(changes, {wait = 4000} = {}) {
-    const o = settings().chat.proactive || {}, user = userName();
-    if (!o.on || !Array.isArray(changes) || !changes.length || (o.dailyMax > 0 && today().n >= o.dailyMax)) return false;
-    const day = new Date().toDateString();
+    const valid = chatGuard(true), o = settings().chat.proactive || {}, user = userName();
+    if (!valid() || !o.on || !Array.isArray(changes) || !changes.length || (o.dailyMax > 0 && today().n >= o.dailyMax)) return false;
+    const day = new Date().toDateString(), spacePrefix = backend.spaceKey?.() || '';
+    const askId = name => spacePrefix ? `${spacePrefix}\u001f${name}` : name;
     let asked = {day, names: []};
     try { const saved = JSON.parse(storage?.getItem(OUTFIT_KEY) || 'null'); if (saved?.day === day && Array.isArray(saved.names)) asked = saved; } catch { /* none kept */ }
     const roles = new Set(backend.contacts().filter(c => c.source === 'role').map(c => c.name));
-    const change = changes.find(c => c.name !== user && roles.has(c.name) && !asked.names.includes(c.name));
+    const change = changes.find(c => c.name !== user && roles.has(c.name) && !asked.names.includes(askId(c.name)));
     if (!change) return false;
     if (wait) await new Promise(done => { const t = setTimeout(done, wait); t?.unref?.(); });
+    if (!valid()) return false;
     // The story sent something from them just now (with this reply): that is enough.
     const t = currentDm(await backend.threads(), change.name);
+    if (!valid()) return false;
     if (t?.last?.from === change.name && t.last.story && Date.now() - (t.last.at || 0) < 60_000) return false;
-    try { storage?.setItem(OUTFIT_KEY, JSON.stringify({day, names: [...asked.names, change.name]})); } catch { /* this visit only */ }
+    try { storage?.setItem(OUTFIT_KEY, JSON.stringify({day, names: [...asked.names, askId(change.name)]})); } catch { /* this visit only */ }
     return nudge({name: change.name, cue: 'outfit', outfit: change.text});
   }
 
@@ -1876,7 +1951,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     cancel: threadId => { stops.get(threadId)?.abort(); },
     seesPictures: () => sees(),
     typing: threadId => busy.has(threadId),
-    pendingBring: () => pending && {threadId: pending.threadId, name: pending.name, count: pending.count},
-    cancelBring: () => { const p = pending; pending = null; keepBring(); return dropNote(p).finally(() => { if (p) backend.emit('chat', {threadId: p.threadId, bring: false}); }); }
+    pendingBring: () => pendingInSpace() ? {threadId: pending.threadId, name: pending.name, count: pending.count} : null,
+    cancelBring: () => { if (!pendingInSpace()) return Promise.resolve(); const p = pending; pending = null; keepBring(); return dropNote(p).finally(() => { if (p) backend.emit('chat', {threadId: p.threadId, bring: false}); }); }
   };
 }

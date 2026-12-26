@@ -133,7 +133,7 @@ export function openPronunciationSheet(ctx, { onSaved = () => {} } = {}) {
     swipe?.dispose();
     swipe = null;
     if (!dict.entries.length) {
-      box.innerHTML = `<div class="dict-empty"><p>还没有发音词典条目</p><small>点右上角「＋」添加一条、批量粘贴，或导入词典包与已有引擎词典。</small><div class="actions">${btn('dict-first-add', icon('add') + '添加一条', 'primary small')}${btn('dict-first-import', icon('import') + '导入词典', 'secondary small')}</div></div>`;
+      box.innerHTML = '<div class="dict-empty"><p>还没有发音词典条目</p></div>';
       return;
     }
     const q = query.trim().toLowerCase();
@@ -263,6 +263,7 @@ export function openPronunciationSheet(ctx, { onSaved = () => {} } = {}) {
             ${roles.length ? roles.map(r => `<button type="button" class="combo-chip" data-pick-role="${esc(r)}" aria-pressed="${selRoles.has(r)}">${esc(r)}</button>`).join('') : '<small class="hint">还没有已配置角色，或手动在下方输入角色名。</small>'}
           </div>
           ${input('extra-roles', [...selRoles].filter(r => !roles.includes(r)).join('、'), 'text', 'placeholder="其他角色名，用逗号或顿号隔开"')}
+          <small class="hint">也可以直接在「角色」App 单个角色的编辑页里，为该角色单独设「启用 / 关闭」（优先级高于分组全局开关）。</small>
         </div>
         <div class="field"><span>仅对指定语言生效（不选＝全部语言）</span>
           <div class="dict-scope-chips" data-scope-langs>
@@ -485,8 +486,6 @@ export function openPronunciationSheet(ctx, { onSaved = () => {} } = {}) {
 
   d.overlay.addEventListener('click', e => {
     if (e.target.closest('[data-sheet-add]')) { e.preventDefault(); openAddMenu(); return; }
-    if (e.target.closest('[data-action="dict-first-add"]')) { openEntryEditor(''); return; }
-    if (e.target.closest('[data-action="dict-first-import"]')) { openImport(); return; }
     const gMore = e.target.closest('[data-group-more]');
     if (gMore) { e.preventDefault(); e.stopPropagation(); openGroupMenu(gMore.dataset.groupMore); return; }
   });

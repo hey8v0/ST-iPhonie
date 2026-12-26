@@ -8,10 +8,19 @@ import { resolveFactsInjectDepth } from '../facts/model.js';
 import { deriveSceneFrame } from '../facts/scene-frame.js';
 import { planStageInjection, stagesForInjection, recentStageCount, stageIndexLine, stageOnDemandConfigured } from '../memory/stage-on-demand.js';
 import { planMemoryBudget } from '../memory/injection-plan.js';
+import { matchesVerbatimAnchorText } from '../delivery/memory-expression.js';
 import { recallDisplayDetails } from '../vector/recall-plan.js';
-import { filterFactsForPerspective, filterSummariesForPerspective, prepareTemporallyConsistentFacts } from '../temporal/index.js';
-import { perspectiveCacheKey, resolveExplicitPerspective, resolvePerspectivePeople } from '../shared/entity-match.js';
+import {
+    buildGranularEpistemicState,
+    computeForbiddenFloorsForPerspective,
+    filterFactsForPerspective,
+    filterSummariesForPerspective,
+    prepareTemporallyConsistentFacts,
+    projectEpistemicStateForPerspective,
+} from '../temporal/index.js';
+import { isRestrictedPerspective, perspectiveCacheKey, resolveExplicitPerspective, resolvePerspectivePeople } from '../shared/entity-match.js';
 import { normalizeInjectionDepth } from '../shared/injection-template.js';
+import { hasActiveEconomyState, renderEconomyFactsSummary, replayEconomyLedger } from '../economy/index.js';
 
 export function createInjectionService({
     ensureState,
@@ -39,6 +48,7 @@ export function createInjectionService({
     getUserName = () => '',
     getExcludeMessageId = () => null,
     getChatIdentity = () => '',
+    getEconomyMvuSnapshot = null,
     onVectorHitsBudgeted = null,
 } = {}) {
     const baselineFactsCache = new WeakMap();
@@ -136,29 +146,102 @@ export function createInjectionService({
                         }
                     }
                 }
-                return { floorEnd, content: item.content, drifted: Boolean(status?.drift) };
+                return { floorEnd, floors, content: item.content, drifted: Boolean(status?.drift) };
             })
             .filter(Boolean);
         const rawScopedFacts = activeScope.buildScopedFactsState(state.facts);
         const validFloorHits = (floorHits || []).filter(hit => activeScope.validateRecallRecord(hit, { allowRecent: true }).valid);
         const explicitPov = resolveExplicitPerspective(state);
+        const rawPovObj = state?.vectorMemory?.temporalPerspective || state?.vectorMemory?.perspective || state?.perspective;
+        const includeOmniscientBoundaries = Boolean(
+            !explicitPov && (
+                state?.vectorMemory?.includeOmniscientBoundaries === true
+                || (rawPovObj && typeof rawPovObj === 'object' && rawPovObj.mode === 'omniscient' && rawPovObj.annotateBoundaries === true)
+            ),
+        );
+        const povPeopleInfo = isRestrictedPerspective(explicitPov)
+            ? resolvePerspectivePeople(rawScopedFacts, explicitPov)
+            : null;
+        const povFloorAudit = isRestrictedPerspective(explicitPov)
+            ? computeForbiddenFloorsForPerspective(messages, explicitPov, {
+                knownPeople: povPeopleInfo?.knownPeople || [],
+                povAliases: povPeopleInfo?.povAliases || [],
+                scopedFacts: rawScopedFacts,
+                scope: activeScope,
+            })
+            : null;
+        const forbiddenFloors = povFloorAudit?.forbiddenFloors || null;
+        const redactedFloors = povFloorAudit?.redactedFloors || null;
+        const epistemicState = (isRestrictedPerspective(explicitPov) || includeOmniscientBoundaries)
+            ? buildGranularEpistemicState({
+                chat: messages,
+                scope: activeScope,
+                scopedFacts: rawScopedFacts,
+                summaryOverlay: state.summaryOverlay || null,
+                knownPeople: povPeopleInfo?.knownPeople || [],
+            })
+            : null;
         const scopedFacts = state.vectorMemory?.temporalResolutionEnabled === true
             ? prepareTemporallyConsistentFacts(rawScopedFacts, {
                 recalledHits: validFloorHits,
                 perspective: explicitPov,
+                scope: activeScope,
+                chat: messages,
+                forbiddenFloors,
+                epistemicState,
             })
-            : (explicitPov ? filterFactsForPerspective(rawScopedFacts, explicitPov) : rawScopedFacts);
+            : (isRestrictedPerspective(explicitPov)
+                ? filterFactsForPerspective(rawScopedFacts, explicitPov, {
+                    forbiddenFloors,
+                    epistemicState,
+                    chat: messages,
+                    scope: activeScope,
+                })
+                : rawScopedFacts);
+        const epistemicProjection = epistemicState
+            ? projectEpistemicStateForPerspective(epistemicState, explicitPov, {
+                scopedFacts: rawScopedFacts,
+                includeOmniscientBoundaries,
+            })
+            : null;
+        const isRestrictedScenePov = isRestrictedPerspective(explicitPov);
+        const sceneExcludedFloors = new Set(forbiddenFloors || []);
+        if (isRestrictedScenePov && epistemicState?.unsentComms?.length) {
+            const allowedUnsentFloors = new Set(
+                (epistemicProjection?.unsentComms || []).map(u => u?.floor).filter(Number.isInteger),
+            );
+            for (const uc of epistemicState.unsentComms) {
+                if (Number.isInteger(uc?.floor) && !allowedUnsentFloors.has(uc.floor)) {
+                    sceneExcludedFloors.add(uc.floor);
+                }
+            }
+        }
+        const sceneMessages = isRestrictedScenePov
+            ? messages.map((msg, fl) => {
+                if (!msg) return msg;
+                if (sceneExcludedFloors.has(fl)) return { ...msg, mes: '' };
+                if (redactedFloors?.has(fl)) return { ...msg, mes: redactedFloors.get(fl) };
+                return msg;
+            })
+            : messages;
+        const safeRecentSceneSummaries = isRestrictedScenePov
+            ? recentSceneSummaries.filter(item => {
+                if (sceneExcludedFloors.has(item.floorEnd)) return false;
+                if (Array.isArray(item.floors) && item.floors.some(fl => sceneExcludedFloors.has(fl))) return false;
+                return true;
+            })
+            : recentSceneSummaries;
         const sceneFrame = scopedFacts?.settings?.enabled === false ? null : deriveSceneFrame({
-            chat: messages,
-            summaries: recentSceneSummaries,
+            chat: sceneMessages,
+            summaries: safeRecentSceneSummaries,
             facts: scopedFacts,
             userName,
             clockTime,
             lookbackFloors: Math.min(8, Math.max(4, recentFloors)),
         });
         const recentParts = {
-            scene: join(messages.slice(-2)),
-            recent: join(messages.slice(-lookback)),
+            scene: join(sceneMessages.slice(-2)),
+            recent: join(sceneMessages.slice(-lookback)),
             recalled: recallText(validFloorHits),
             recalledFloors: [...new Set(validFloorHits.flatMap(hit => (
                 Array.isArray(hit.sourceFloors) && hit.sourceFloors.length
@@ -179,13 +262,67 @@ export function createInjectionService({
         };
         const factsResult = renderFactsSection(state, recentParts);
         const hasCarriedCards = Array.isArray(scopedFacts?.cards) && scopedFacts.cards.some(card => card?.carriedOver === true);
-        const wrapped = wrapFactsInjection(factsResult?.text || '', {
+        const baseFactsBody = String(factsResult?.text || '').trim();
+        let ecoBlock = '';
+        if (hasActiveEconomyState(state.economyLedger)) {
+            const mvuSnap = typeof getEconomyMvuSnapshot === 'function' ? (getEconomyMvuSnapshot(messages) || null) : null;
+            const isRestrictedPov = Boolean(explicitPov && explicitPov.mode !== 'omniscient');
+            let ecoValidFloorsSet = null;
+            if (isRestrictedPov && forbiddenFloors instanceof Set && forbiddenFloors.size > 0) {
+                const maxFl = Number.isInteger(activeScope.effectiveMaxFloor)
+                    ? Math.min(activeScope.effectiveMaxFloor, Math.max(-1, messages.length - 1))
+                    : Math.max(-1, messages.length - 1);
+                ecoValidFloorsSet = new Set();
+                for (let fl = 0; fl <= maxFl; fl += 1) {
+                    if (!forbiddenFloors.has(fl)) ecoValidFloorsSet.add(fl);
+                }
+            }
+            const mvuFloorForbidden = Boolean(
+                isRestrictedPov
+                && forbiddenFloors instanceof Set
+                && Number.isInteger(mvuSnap?.floor)
+                && mvuSnap.floor >= 0
+                && forbiddenFloors.has(mvuSnap.floor),
+            );
+            const ecoProjection = replayEconomyLedger(state.economyLedger, {
+                asOfFloor: activeScope.effectiveMaxFloor,
+                ...(ecoValidFloorsSet ? { validFloorsSet: ecoValidFloorsSet } : {}),
+                liveChat: messages,
+                chronicleSources: state.chronicle?.sources || null,
+                chatScope: getChatIdentity?.() || state.economyLedger?.chatScope || '',
+                mvuStatData: mvuFloorForbidden ? null : (mvuSnap?.statData || null),
+                mvuParsedItems: mvuFloorForbidden ? null : (mvuSnap?.parsedItems || null),
+                mvuAvailable: !mvuFloorForbidden && Boolean(mvuSnap?.available),
+                mvuFloor: !mvuFloorForbidden && Number.isInteger(mvuSnap?.floor) ? mvuSnap.floor : -1,
+            });
+            const ecoBudget = Number.isFinite(Number(budgetCharsOverride)) && Number(budgetCharsOverride) > 0
+                ? Math.max(160, Math.min(900, Math.floor(Number(budgetCharsOverride) * 0.6)))
+                : 900;
+            ecoBlock = renderEconomyFactsSummary(ecoProjection, {
+                perspective: explicitPov,
+                forbiddenFloors,
+                maxChars: ecoBudget,
+            }).trim();
+        }
+        const epBlock = epistemicProjection?.text ? String(epistemicProjection.text).trim() : '';
+        const combinedFactsBody = [baseFactsBody, ecoBlock, epBlock].filter(Boolean).join('\n\n');
+        const wrapped = wrapFactsInjection(combinedFactsBody, {
             asOfFloor: scopedFacts?.lastIntegratedFloor,
             hasBuffer: !!(factsResult?.plan?.buffered > 0),
             crossStage: Boolean(state.carriedCrossStage && hasCarriedCards),
             carriedFrom: String(state.carriedFromCardName || '').trim(),
         });
-        return { text: wrapped, factsDepth, factsResult };
+        return { text: wrapped, factsDepth, factsResult, epistemicProjection, forbiddenFloors };
+    }
+
+    function computeEconomyCacheKey(state, messages) {
+        if (!hasActiveEconomyState(state?.economyLedger)) return 'eco0';
+        const rev = Number(state.economyLedger.revision || 0);
+        const activePending = (state.economyLedger.pending || []).filter(p => p?.status === 'pending');
+        const pendTag = activePending.length ? `p${activePending.length}:${activePending.at(-1)?.id || ''}` : 'p0';
+        const mvuSnap = typeof getEconomyMvuSnapshot === 'function' ? (getEconomyMvuSnapshot(messages) || null) : null;
+        const mvuTag = mvuSnap?.signature || (mvuSnap?.available ? `mvu:${mvuSnap.floor ?? -1}` : 'nomvu');
+        return `eco:${rev}:${pendTag}:${mvuTag}`;
     }
 
     function getBaselineFactsInfo(state, candidates, clockTime) {
@@ -193,9 +330,11 @@ export function createInjectionService({
         const messages = getChat?.() || [];
         const recentTailKey = messages.slice(-8).map(m => `${m?.swipe_id ?? ''}:${String(m?.mes || '').length}:${String(m?.mes || '').slice(0, 24)}`).join(',');
         const explicitPov = resolveExplicitPerspective(state);
-        const temporalKey = `${state.vectorMemory?.temporalResolutionEnabled === true ? 't1' : 't0'}:${perspectiveCacheKey(explicitPov)}`;
+        const omniBoundFlag = state?.vectorMemory?.includeOmniscientBoundaries === true ? 'ob1' : 'ob0';
+        const temporalKey = `${state.vectorMemory?.temporalResolutionEnabled === true ? 't1' : 't0'}:${perspectiveCacheKey(explicitPov)}:${omniBoundFlag}`;
         const guardKey = `${state.chatGuard?.highWaterLength || 0}:${state.chatGuard?.rollbackEvents?.length || 0}`;
-        const key = `${state.facts?.revision ?? 0}|${state.facts?.settings?.enabled !== false}|${state.facts?.cards?.length || 0}|${messages.length}|${candidates?.graph?.signature || ''}|${candidates?.scope?.historyAnchor || ''}|${candidates?.scope?.cleaningKey || ''}|${candidates?.scope?.excludeMessageId ?? ''}|${guardKey}|${recentTailKey}|${clockTime}|${state.carriedCrossStage ? 1 : 0}|${state.carriedFromCardName || ''}|${temporalKey}`;
+        const ecoKey = computeEconomyCacheKey(state, messages);
+        const key = `${state.facts?.revision ?? 0}|${state.facts?.settings?.enabled !== false}|${state.facts?.cards?.length || 0}|${messages.length}|${candidates?.graph?.signature || ''}|${candidates?.scope?.historyAnchor || ''}|${candidates?.scope?.cleaningKey || ''}|${candidates?.scope?.excludeMessageId ?? ''}|${guardKey}|${recentTailKey}|${clockTime}|${state.carriedCrossStage ? 1 : 0}|${state.carriedFromCardName || ''}|${temporalKey}|${ecoKey}`;
         const cached = baselineFactsCache.get(state);
         if (cached?.key === key) return cached;
         const { text, factsResult } = buildFactsSection(state, {
@@ -353,7 +492,8 @@ export function createInjectionService({
             ? `${state.vectorMemory.lastHits?.length || 0}:${Number(state.vectorMemory.estimatedChars || 0)}`
             : 'novec';
         const explicitPov = resolveExplicitPerspective(state);
-        const temporalKey = `${state.vectorMemory?.temporalResolutionEnabled === true ? 't1' : 't0'}:${perspectiveCacheKey(explicitPov)}`;
+        const omniBoundFlag = state?.vectorMemory?.includeOmniscientBoundaries === true ? 'ob1' : 'ob0';
+        const temporalKey = `${state.vectorMemory?.temporalResolutionEnabled === true ? 't1' : 't0'}:${perspectiveCacheKey(explicitPov)}:${omniBoundFlag}`;
         const guardKey = `${state.chatGuard?.highWaterLength || 0}:${state.chatGuard?.rollbackEvents?.length || 0}`;
         const cacheKey = `${candidates.graph.signature}|${candidates.scope?.historyAnchor || ''}|${candidates.scope?.cleaningKey || ''}|${candidates.scope?.excludeMessageId ?? ''}|${guardKey}|${memoryBudget}|${template}|${state.facts?.revision ?? 0}|${candidates.onDemandNow ? 1 : 0}|${hitsKey}|${temporalKey}`;
         if (!forVectorIndex) {
@@ -366,20 +506,28 @@ export function createInjectionService({
         const vectorPlaceholderChars = !forVectorIndex && state.vectorMemory?.enabled
             ? Math.max(0, Number(state.vectorMemory.estimatedChars || 0))
             : 0;
-        const scopedFactsForPlanPov = explicitPov && candidates.scope ? candidates.scope.buildScopedFactsState(state.facts) : state.facts;
-        const planPovPeople = explicitPov ? resolvePerspectivePeople(scopedFactsForPlanPov, explicitPov) : null;
+        const scopedFactsForPlanPov = isRestrictedPerspective(explicitPov) && candidates.scope ? candidates.scope.buildScopedFactsState(state.facts) : state.facts;
+        const planPovPeople = isRestrictedPerspective(explicitPov) ? resolvePerspectivePeople(scopedFactsForPlanPov, explicitPov) : null;
         const liveChatForPlan = getChat?.() || [];
-        const planEpicBlocks = explicitPov
-            ? filterSummariesForPerspective(candidates.activeEpicBlocks, explicitPov, { knownPeople: planPovPeople.knownPeople, povAliases: planPovPeople.povAliases, chat: liveChatForPlan })
+        const planForbiddenFloors = isRestrictedPerspective(explicitPov)
+            ? computeForbiddenFloorsForPerspective(liveChatForPlan, explicitPov, {
+                knownPeople: planPovPeople.knownPeople,
+                povAliases: planPovPeople.povAliases,
+                scopedFacts: scopedFactsForPlanPov,
+                scope: candidates.scope,
+            }).forbiddenFloors
+            : null;
+        const planEpicBlocks = isRestrictedPerspective(explicitPov)
+            ? filterSummariesForPerspective(candidates.activeEpicBlocks, explicitPov, { knownPeople: planPovPeople.knownPeople, povAliases: planPovPeople.povAliases, chat: liveChatForPlan, forbiddenFloors: planForbiddenFloors, scopedFacts: scopedFactsForPlanPov })
             : candidates.activeEpicBlocks;
-        const planStageBlocks = explicitPov
-            ? filterSummariesForPerspective(candidates.activeStageBlocks, explicitPov, { knownPeople: planPovPeople.knownPeople, povAliases: planPovPeople.povAliases, chat: liveChatForPlan })
+        const planStageBlocks = isRestrictedPerspective(explicitPov)
+            ? filterSummariesForPerspective(candidates.activeStageBlocks, explicitPov, { knownPeople: planPovPeople.knownPeople, povAliases: planPovPeople.povAliases, chat: liveChatForPlan, forbiddenFloors: planForbiddenFloors, scopedFacts: scopedFactsForPlanPov })
             : candidates.activeStageBlocks;
-        const planStoryBlocks = explicitPov
-            ? filterSummariesForPerspective(candidates.storyBlocks, explicitPov, { knownPeople: planPovPeople.knownPeople, povAliases: planPovPeople.povAliases, chat: liveChatForPlan })
+        const planStoryBlocks = isRestrictedPerspective(explicitPov)
+            ? filterSummariesForPerspective(candidates.storyBlocks, explicitPov, { knownPeople: planPovPeople.knownPeople, povAliases: planPovPeople.povAliases, chat: liveChatForPlan, forbiddenFloors: planForbiddenFloors, scopedFacts: scopedFactsForPlanPov })
             : candidates.storyBlocks;
-        const planStageIndex = explicitPov && candidates.stageIndex
-            ? filterSummariesForPerspective(String(candidates.stageIndex).split('\n'), explicitPov, { knownPeople: planPovPeople.knownPeople, povAliases: planPovPeople.povAliases }).join('\n')
+        const planStageIndex = isRestrictedPerspective(explicitPov) && candidates.stageIndex
+            ? filterSummariesForPerspective(String(candidates.stageIndex).split('\n'), explicitPov, { knownPeople: planPovPeople.knownPeople, povAliases: planPovPeople.povAliases, chat: liveChatForPlan, forbiddenFloors: planForbiddenFloors, scopedFacts: scopedFactsForPlanPov }).join('\n')
             : candidates.stageIndex;
         const planned = planMemoryBudget({
             enabled: true,
@@ -519,7 +667,7 @@ export function createInjectionService({
         const skippedFloors = getSkippedFloorIds?.(state) || new Set();
         // A chapter that came with a recalled floor is context: it does not name cards or point at every 线索 in it.
         const floorHits = state.vectorMemory?.enabled ? (state.vectorMemory.lastHits || []).filter(hit => hit.recallTier !== 'event') : [];
-        const { text: factsText, factsDepth, factsResult } = buildFactsSection(state, {
+        const { text: factsText, factsDepth, factsResult, epistemicProjection, forbiddenFloors: factsForbiddenFloors } = buildFactsSection(state, {
             graph,
             scope,
             coveredStories,
@@ -549,38 +697,86 @@ export function createInjectionService({
 
         const activePov = resolveExplicitPerspective(state);
         const liveChatForPov = getChat?.() || [];
-        const scopedFactsForPov = activePov && scope ? scope.buildScopedFactsState(state.facts) : state.facts;
-        const { knownPeople: povKnownPeople, povAliases } = activePov
+        const scopedFactsForPov = isRestrictedPerspective(activePov) && scope ? scope.buildScopedFactsState(state.facts) : state.facts;
+        const { knownPeople: povKnownPeople, povAliases } = isRestrictedPerspective(activePov)
             ? resolvePerspectivePeople(scopedFactsForPov, activePov)
             : { knownPeople: [], povAliases: [] };
-        const filteredEpicBlocks = activePov
-            ? filterSummariesForPerspective(activeEpicBlocks, activePov, { knownPeople: povKnownPeople, povAliases, chat: liveChatForPov })
+        const summaryForbiddenFloors = factsForbiddenFloors instanceof Set
+            ? factsForbiddenFloors
+            : (isRestrictedPerspective(activePov)
+                ? computeForbiddenFloorsForPerspective(liveChatForPov, activePov, {
+                    knownPeople: povKnownPeople,
+                    povAliases,
+                    scopedFacts: scopedFactsForPov,
+                    scope,
+                }).forbiddenFloors
+                : null);
+        const filteredEpicBlocks = isRestrictedPerspective(activePov)
+            ? filterSummariesForPerspective(activeEpicBlocks, activePov, { knownPeople: povKnownPeople, povAliases, chat: liveChatForPov, forbiddenFloors: summaryForbiddenFloors, scopedFacts: scopedFactsForPov })
             : activeEpicBlocks;
-        const filteredStageBlocks = activePov
-            ? filterSummariesForPerspective(activeStageBlocks, activePov, { knownPeople: povKnownPeople, povAliases, chat: liveChatForPov })
+        const filteredStageBlocks = isRestrictedPerspective(activePov)
+            ? filterSummariesForPerspective(activeStageBlocks, activePov, { knownPeople: povKnownPeople, povAliases, chat: liveChatForPov, forbiddenFloors: summaryForbiddenFloors, scopedFacts: scopedFactsForPov })
             : activeStageBlocks;
-        const filteredStoryBlocks = activePov
-            ? filterSummariesForPerspective(storyBlocks, activePov, { knownPeople: povKnownPeople, povAliases, chat: liveChatForPov })
+        const filteredStoryBlocks = isRestrictedPerspective(activePov)
+            ? filterSummariesForPerspective(storyBlocks, activePov, { knownPeople: povKnownPeople, povAliases, chat: liveChatForPov, forbiddenFloors: summaryForbiddenFloors, scopedFacts: scopedFactsForPov })
             : storyBlocks;
-        const filteredStageIndex = activePov && stageIndex
-            ? filterSummariesForPerspective(String(stageIndex).split('\n'), activePov, { knownPeople: povKnownPeople, povAliases }).join('\n')
+        const filteredStageIndex = isRestrictedPerspective(activePov) && stageIndex
+            ? filterSummariesForPerspective(String(stageIndex).split('\n'), activePov, { knownPeople: povKnownPeople, povAliases, chat: liveChatForPov, forbiddenFloors: summaryForbiddenFloors, scopedFacts: scopedFactsForPov }).join('\n')
             : stageIndex;
 
         const expressionMode = state.vectorMemory?.memoryExpressionMode === 'legacy' ? 'legacy' : 'structured';
+        const verifyNotices = state.vectorMemory?.lastVerificationNotices || null;
+        const verbatimNotice = String(verifyNotices?.verbatimNotice || '');
+        const premiseCorrectionNotice = String(verifyNotices?.premiseCorrectionNotice || '');
         const wantsVerbatimQuote = Boolean(
             state.vectorMemory?.lastAdaptiveDiagnostics?.wantsVerbatimQuote
-            || /(?:原话|怎么说的|怎么说来着|复述|一字不差|原句|台词|\b(?:exact\s+words|what\s+did\s+[a-z]+\s+say)\b)/i.test(String(state.vectorMemory?.lastRecallQuery || state.vectorMemory?.lastRewriteIntent || '')),
+            || verbatimNotice
+            || /(?:原话|怎么说的|怎么说来着|复述|一字不差|原句|台词|后半句|下半句|前半句|\b(?:exact\s+words|what\s+did\s+[a-z]+\s+say)\b)/i.test(String(state.vectorMemory?.lastRecallQuery || state.vectorMemory?.lastRewriteIntent || '')),
         );
         const ambiguityStatus = String(state.vectorMemory?.lastAdaptiveDiagnostics?.ambiguityStatus || '');
+        // Phase C (P1-1 / C-02): When a verbatim quote check failed because the live floor was edited/truncated/swiped,
+        // prevent stale direct-injected story/stage/epic summaries and stage index entries from resurrecting
+        // deleted wording or contradicting the `无可靠原句` verification notice during this turn.
+        let safeEpicBlocksForPlan = filteredEpicBlocks;
+        let safeStageBlocksForPlan = filteredStageBlocks;
+        let safeStoryBlocksForPlan = filteredStoryBlocks;
+        let safeStageIndexForPlan = filteredStageIndex;
+        if (verbatimNotice && (verifyNotices?.staleSummaryFloors?.length || verifyNotices?.verbatimAnchor)) {
+            const staleFlSet = new Set((verifyNotices.staleSummaryFloors || []).map(Number).filter(Number.isInteger));
+            const vAnchor = String(verifyNotices.verbatimAnchor || '');
+            const blockHitsStaleVerbatim = item => {
+                if (!item) return true;
+                const itemFloors = summarySourceFloors(item);
+                if (itemFloors.some(fl => staleFlSet.has(fl))) return true;
+                const st = Number(item.sourceStart), en = Number(item.sourceEnd);
+                if (Number.isInteger(st) && Number.isInteger(en) && st >= 0 && en >= st) {
+                    for (const fl of staleFlSet) {
+                        if (fl >= st && fl <= en) return true;
+                    }
+                }
+                if (vAnchor && matchesVerbatimAnchorText(item.content || item.text || '', vAnchor)) return true;
+                return false;
+            };
+            safeStoryBlocksForPlan = filteredStoryBlocks.filter(item => !blockHitsStaleVerbatim(item));
+            safeStageBlocksForPlan = filteredStageBlocks.filter(item => !blockHitsStaleVerbatim(item));
+            safeEpicBlocksForPlan = filteredEpicBlocks.filter(item => !blockHitsStaleVerbatim(item));
+            if (filteredStageIndex) {
+                safeStageIndexForPlan = String(filteredStageIndex)
+                    .split('\n')
+                    .filter(line => !(vAnchor && matchesVerbatimAnchorText(line, vAnchor)))
+                    .join('\n')
+                    .trim();
+            }
+        }
         const planned = planMemoryBudget({
             enabled: state.injection?.enabled !== false,
             memoryBudget,
             template,
             fallbackTemplate: defaultInjectionTemplate,
-            epicBlocks: filteredEpicBlocks,
-            stageBlocks: filteredStageBlocks,
-            storyBlocks: filteredStoryBlocks,
-            stageIndex: filteredStageIndex,
+            epicBlocks: safeEpicBlocksForPlan,
+            stageBlocks: safeStageBlocksForPlan,
+            storyBlocks: safeStoryBlocksForPlan,
+            stageIndex: safeStageIndexForPlan,
             timeText,
             factsText,
             vectorText: vectorSection,
@@ -591,6 +787,8 @@ export function createInjectionService({
             expressionMode,
             wantsVerbatimQuote,
             ambiguityStatus,
+            verbatimNotice,
+            premiseCorrectionNotice,
         });
 
         const { memory, sources, budget, plan } = planned;
@@ -681,9 +879,11 @@ export function createInjectionService({
             ? `${state.vectorMemory.lastHits?.length || 0}:${Number(state.vectorMemory.estimatedChars || 0)}`
             : 'novec';
         const explicitPov = resolveExplicitPerspective(state);
-        const temporalKey = `${state.vectorMemory?.temporalResolutionEnabled === true ? 't1' : 't0'}:${perspectiveCacheKey(explicitPov)}`;
+        const omniBoundFlag = state?.vectorMemory?.includeOmniscientBoundaries === true ? 'ob1' : 'ob0';
+        const temporalKey = `${state.vectorMemory?.temporalResolutionEnabled === true ? 't1' : 't0'}:${perspectiveCacheKey(explicitPov)}:${omniBoundFlag}`;
         const guardKey = `${state.chatGuard?.highWaterLength || 0}:${state.chatGuard?.rollbackEvents?.length || 0}`;
-        const cacheKey = `${graph.signature}|${scope?.historyAnchor || ''}|${scope?.cleaningKey || ''}|${scope?.excludeMessageId ?? ''}|${guardKey}|${memoryBudget}|${template}|${state.facts?.revision ?? 0}|${onDemandNow ? 1 : 0}|${hitsKey}|${temporalKey}`;
+        const ecoKey = computeEconomyCacheKey(state, liveChatForPov);
+        const cacheKey = `${graph.signature}|${scope?.historyAnchor || ''}|${scope?.cleaningKey || ''}|${scope?.excludeMessageId ?? ''}|${guardKey}|${memoryBudget}|${template}|${state.facts?.revision ?? 0}|${onDemandNow ? 1 : 0}|${hitsKey}|${temporalKey}|${ecoKey}`;
         lastRoundPlanCache.set(state, {
             key: cacheKey,
             value: {
@@ -716,6 +916,8 @@ export function createInjectionService({
             factsDepth,
             inlineValues,
             budget,
+            epistemicProjection,
+            forbiddenFloors: summaryForbiddenFloors ? [...summaryForbiddenFloors].sort((a, b) => a - b) : [],
             plan: {
                 ...plan,
                 onDemandStageHashes,

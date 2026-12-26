@@ -7,7 +7,7 @@ import {icon} from './icons.js';
 import {fly} from './carry.js';
 import {saveFile, downloadAction, shareFile, canShareFiles} from '../download.js';
 import {momentsPanel, momentsNew, momentsSeen} from './moments.js';
-import {PROFILE_STATUS, BUBBLES, FRAMES, BACKGROUNDS, contactStatus, statusText} from '../core/chat.js';
+import {PROFILE_STATUS, BUBBLES, FRAMES, BACKGROUNDS, contactStatus, statusText, activeSpace, readScopedMap} from '../core/chat.js';
 import {builtinAvatarById, releaseBuiltinAvatar} from '../core/builtin-avatars.js';
 import {BOARDS, BOARD_TYPES, cellsOf, cellName, chessStateOf, CHAT_MM_COLORS, quoridorStateOf, quoridorLegalMoves, quoridorCanWall, randomMMCode, formatMMCode} from '../core/board.js';
 import {legalMoves as chessLegalMoves, chessPieceSVG, pieceColor} from '../core/chess.js';
@@ -156,7 +156,8 @@ export function chatApp(ctx) {
     getThread: () => thread, getThreadId: () => threadId, setStick: on => { stick = on; }
   })));
   const extraSheets = () => (_extraSheets ||= import('./chat-extra-sheets.js').then(m => m.createExtraSheets({
-    ctx, api, v, sheet, value, shown, groupName, myName, profile, voiceText, threadAvatar, stamp, post, render, open,
+    ctx, api, v, sheet, value, shown, groupName, myName, profile, voiceText, engine, threadAvatar, stamp, post, render, open,
+    leaveToList: () => { mode = 'list'; threadId = null; thread = null; selecting = null; render(); },
     setSelecting: next => { selecting = next; }, pickedMessages, chatTitle, messageMenu, voiceTextSheet, callsSheet,
     bringSheet, setPace, avatarSheet, bubbleURL, getThread: () => thread, getThreadId: () => threadId,
     getMode: () => mode, getKnownThreads: () => knownThreads,
@@ -172,8 +173,9 @@ export function chatApp(ctx) {
   const starred = () => api.getState().chat.starred || [];
   /** A contact's one line: a manual contact's persona, or where a role comes from. */
   const signatureOf = c => c.source === 'manual' ? (c.persona || '还没有写人设').split('\n')[0].slice(0, 40) : c.voice ? '角色 · 能发语音消息' : '角色 · 还没有配音';
+  const curSpace = () => activeSpace(api.getState(), api.phoneSpace?.() || {});
   /** 状态和签名 (0.9.35): how a contact shows now — what they set themselves, else a guess by the time and their last message. */
-  const statusOf = (name, threads = knownThreads) => { const dm = currentDm(threads || [], name); return contactStatus(api.getState().chat.statusOf?.[ownKey(name)], {lastAt: dm?.last?.from === name ? dm.last.at : 0}); };
+  const statusOf = (name, threads = knownThreads) => { const dm = currentDm(threads || [], name); return contactStatus(readScopedMap(api.getState().chat.statusOf, ownKey(name), curSpace()), {lastAt: dm?.last?.from === name ? dm.last.at : 0}); };
   const statusDot = st => `<i class="qq-dot" data-status="${esc(st.status)}"></i>${esc(statusText(st))}`;
   /** A contact's line in 联系人: their status, and their signature (a manual contact's persona when they set none). */
   const contactLine = (c, threads) => { const st = statusOf(c.name, threads), sig = st.signature || (c.source === 'manual' ? signatureOf(c) : ''); return statusDot(st) + (sig ? ' · ' + esc(sig) : ''); };
@@ -275,7 +277,7 @@ export function chatApp(ctx) {
     const spark = t.type === 'dm' && t.streak >= 3 ? `<span class="spark" title="聊天火花：连续 ${t.streak} 天">${icon('flame')}${t.streak}</span>` : '';
     // A chat with words typed and not sent shows them, as phones do.
     const typed = draftOf(t.id).trim(), pvLine = typed ? `<em class="draft-mark">[草稿]</em>${esc(typed)}` : `${atMe}${esc(who + preview(last, you))}`;
-    const groupTag = t.type === 'group' ? (t.watch && t.crowd ? '旁观·氛围' : t.watch ? '旁观' : t.crowd ? '氛围' : '群') : '';
+    const groupTag = t.type === 'group' ? (t.left ? '已退群' : t.watch && t.crowd ? '旁观·氛围' : t.watch ? '旁观' : t.crowd ? '氛围' : '群') : '';
     const row = `<button class="conv${t.pinned ? ' pinned' : ''}" data-action="open" data-id="${esc(t.id)}" data-conv="${esc(t.id)}">${threadAvatar(t, 50)}<span class="grow"><span class="conv-top"><strong>${esc(t.type === 'group' ? t.name : shown(t.members[0] || t.name))}</strong>${t.type === 'group' ? `<span class="tag-s">${groupTag}</span>` : t.label ? `<span class="tag-s">${esc(t.label)}</span>` : ''}${t.type !== 'group' && t.blocked ? '<span class="tag-s tag-blocked">已拉黑</span>' : ''}${spark}<span class="conv-time">${last ? stamp(last.at) : ''}</span></span><span class="conv-bot"><span class="pv">${pvLine}</span>${t.muted ? `<span class="mute-ico" aria-label="免打扰">${icon('mute')}</span>` : ''}${badge}</span></span></button>`;
     const actions = [
       {key:'pin', label:t.pinned?'取消置顶':'置顶', icon:'pin'},
@@ -811,7 +813,9 @@ export function chatApp(ctx) {
     const voiced = thread.members.filter(n => contacts.find(c => c.name === n)?.voice).length;
     // 旁观群 / 氛围大群: describe member roster & mode concisely.
     const sub = group
-      ? (thread.crowd && thread.watch
+      ? (thread.left
+        ? '已退出群聊'
+        : thread.crowd && thread.watch
         ? `${thread.members.length ? `${thread.members.length} 位熟人 · ` : ''}旁观氛围群`
         : thread.crowd
           ? `${thread.members.length ? `${thread.members.length} 位熟人 · ` : ''}氛围大群`
@@ -819,7 +823,7 @@ export function chatApp(ctx) {
             ? `${thread.members.length} 人 · 你不在群里`
             : `${thread.members.length} 人 · ${voiced} 人能发语音`)
       : '';
-    const dmStatus = group ? null : contactStatus(api.getState().chat.statusOf?.[ownKey(thread.members[0])], {lastAt: Number.isFinite(thread.lastContactAt) ? thread.lastContactAt : (thread.messages.findLast(m => m.from === thread.members[0])?.at || 0)});
+    const dmStatus = group ? null : contactStatus(readScopedMap(api.getState().chat.statusOf, ownKey(thread.members[0]), curSpace()), {lastAt: Number.isFinite(thread.lastContactAt) ? thread.lastContactAt : (thread.messages.findLast(m => m.from === thread.members[0])?.at || 0)});
     const bring = pendingBring(), scroller = v.root.querySelector('.msgs'), atBottom = !scroller || distanceFromEnd(scroller) < 80;
     const focused = ctx.doc.activeElement?.dataset?.field === 'draft' && v.root.contains(ctx.doc.activeElement);
     // Navigating through existing history must not replay it as newly arriving replies.
@@ -885,12 +889,13 @@ export function chatApp(ctx) {
       <div class="msgs-wrap" data-bg="${esc(bg)}">${scene}<div class="msgs" role="log" aria-live="polite" data-keep-scroll="msgs-${esc(threadId)}"></div>${jumpChips()}</div>
       ${!group && thread.friend ? `<div class="friend-cut" role="status">${icon('alert')}<span>${thread.friend.by === 'me' ? `你已删除了${esc(thread.members[0])}` : `${esc(thread.members[0])}已把你从好友里删除了`}</span>${thread.friend.by === 'me' ? btn('refriend', '加回好友', 'chip-button', `data-id="${esc(thread.id)}"`) : btn('ask-friend', '发送好友申请', 'chip-button')}</div>` : ''}
       ${!group && thread.blocked ? `<div class="friend-cut is-blocked" role="status">${icon('alert')}<span>你已把${esc(shown(thread.members[0]))}拉黑${thread.blocked.held?.length ? ` · 拦截了 ${thread.blocked.held.length} 条` : ''}</span>${thread.blocked.held?.length ? btn('held', '拦截记录', 'chip-button') : ''}${btn('unblock', '移出黑名单', 'chip-button', `data-id="${esc(thread.id)}"`)}</div>` : ''}
+      ${group && thread.left ? `<div class="friend-cut" role="status">${icon('alert')}<span>你已退出这个群聊</span>${btn('rejoin-group', '重新加入', 'chip-button', `data-id="${esc(thread.id)}"`)}</div>` : ''}
       ${selecting
         ? (pickFor === 'delete'
           ? `<div class="select-bar chat-pick-bar pick-delete" role="toolbar" aria-label="选中的消息"><div class="select-head"><span>${selecting.size ? pickedLabel(selecting.size) : '点一条消息开始，再拖上下的条条多选'}</span><span class="pick-ends">${btn('pick-up', '到最早', 'text-button', selecting.size ? '' : 'disabled')}${btn('pick-down', '到最新', 'text-button', selecting.size ? '' : 'disabled')}</span></div>`
             + `<div class="select-acts">${[['forward-go', 'share', '转发', ''], ['image-go', 'image', '长图', ''], ['delete-go', 'trash', '删除', ' select-danger']].map(([action, ic, label, more]) => `<button type="button" class="select-act${more}" data-action="${action}"${selecting.size ? '' : ' disabled'}>${icon(ic)}<span>${label}</span></button>`).join('')}</div></div>`
           : `<div class="bring-bar"><span>${selecting.size ? pickedLabel(selecting.size) : '点一条消息开始，再拖上下的条条多选'}</span>${btn('bring-go', '带进下一次正文', 'primary', selecting.size ? '' : 'disabled')}</div>`)
-        : !group && thread.blocked ? '' : thread.watch ? watchBarHTML() : composerHTML()}
+        : (!group && thread.blocked) || (group && thread.left) ? '' : thread.watch ? watchBarHTML() : composerHTML()}
     </div>`, rowsWanted);
     const msgs = v.root.querySelector('.msgs');
     watchMessageList(msgs);
@@ -1488,7 +1493,7 @@ export function chatApp(ctx) {
     });
   }
   // 拍一拍后缀 (0.9.36): theirs goes with the pat.
-  const pat = name => { const suffix = api.getState().chat.patOf?.[ownKey(name)] || ''; return post([{from: 'me', kind: 'pat', target: name, ...(suffix ? {suffix} : {})}]); };
+  const pat = name => { const suffix = readScopedMap(api.getState().chat.patOf, ownKey(name), curSpace()) || ''; return post([{from: 'me', kind: 'pat', target: name, ...(suffix ? {suffix} : {})}]); };
   function choosePat() {
     if (thread.type !== 'group') return pat(thread.members[0]);
     const d = sheet('拍一拍', `<div class="pick-list">${thread.members.map(n => `<button class="list-row" data-action="pat-one" data-name="${esc(n)}">${avatar(n, engine(n), 36)}<span><strong>${esc(n)}</strong></span>${icon('hand')}</button>`).join('')}</div>`, {
@@ -2298,7 +2303,7 @@ export function chatApp(ctx) {
     const group = thread.type === 'group';
     const d = ctx.dialog(thread.name, `<div class="pick-list">
       ${live && !thread.watch ? `<button class="list-row" data-menu="reroll">${icon('refresh')}<span><strong>重新回复最后一轮</strong></span></button>` : ''}
-      ${group ? `<button class="list-row" data-menu="group-settings">${icon('group')}<span><strong>群设置</strong><small>群名、群头像、群公告、我在本群的昵称</small></span></button>` : ''}
+      ${group ? `<button class="list-row" data-menu="group-settings">${icon('group')}<span><strong>群设置</strong><small>成员、群名、群头像、群公告、退群</small></span></button>` : ''}
       <button class="list-row" data-menu="windows">${icon('layers')}<span><strong>聊天窗口</strong><small>${group ? '这个群' : '和' + esc(shown(thread.members[0]))}开好几个聊天，切换、新开、删除</small></span></button>
       <button class="list-row" data-menu="memory">${icon('book')}<span><strong>记忆</strong><small>更早的聊天整理成的摘要和总结，可以改</small></span></button>
       <button class="list-row" data-menu="chat-settings">${icon('sliders')}<span><strong>聊天设置</strong><small>${esc(settingsLine())}</small></span></button>
@@ -2628,6 +2633,19 @@ export function chatApp(ctx) {
         if (!id || !await ctx.confirm('移出黑名单？', '之后 TA 的消息和电话又能收到了；拦截记录会清掉。')) break;
         try { await api.unblockContact(id); ctx.notify('已移出黑名单'); render(); }
         catch (error) { ctx.notify(error.message, {error: true}); }
+        break;
+      }
+      case 'rejoin-group': {
+        const id = el.dataset.id || threadId;
+        const base = thread?.id === id ? thread : (await api.listThreads()).find(t => t.id === id);
+        if (!base || base.type !== 'group') break;
+        try {
+          await api.updateThread(base.id, {manage: {action: 'rejoin', by: 'me'}});
+          const all = await api.listThreads();
+          for (const t of chatWindows(all, base)) if (t.id !== base.id) await api.updateThread(t.id, {left: false});
+          ctx.notify('已重新加入群聊');
+          render();
+        } catch (error) { ctx.notify(error.message, {error: true}); }
         break;
       }
       // 拦截记录: what a blocked contact sent, newest first; it never went into the chat.

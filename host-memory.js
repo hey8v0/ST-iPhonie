@@ -15,11 +15,16 @@ const AUTO_STEPS = 2, MANUAL_STEPS = 12;
 export function createMemoryHost({context, settings, backend, notice = () => {}, storyHost = null}) {
   const busy = new Map(), status = new Map(), vectorRuns = new Map();
   let storyText = '', storyTimer = 0, storyRun = 0, storyError = '', storyDone = Promise.resolve(), storyFor = null, storyFinish = null, closed = false;
-  // Which card the story memory is for (the open character, or the group).
+  // Which card and active chat save the story memory is for (so switching saves on the same card invalidates cache immediately).
   const cardKey = () => { const ctx = context(); return ctx ? `${ctx.groupId || ''}|${ctx.name2 || ''}` : ''; };
+  const spaceIdentity = () => {
+    const here = backend.here?.();
+    if (here?.pending) return 'pending';
+    return here?.key || backend.saveKey?.() || backend.cardKey?.() || '';
+  };
   const currentTimeMode = () => timeSyncMode(settings());
   const timeOn = () => currentTimeMode() === 'real';
-  const storyKey = () => JSON.stringify([cardKey(), currentTimeMode()]);
+  const storyKey = () => JSON.stringify([cardKey(), spaceIdentity(), currentTimeMode()]);
   const userName = () => context()?.name1 || '我';
   const options = () => activeChatPreset(settings().chat).memory;
   const windowSize = () => activeChatPreset(settings().chat).history;
@@ -157,7 +162,7 @@ export function createMemoryHost({context, settings, backend, notice = () => {},
       storyTimer = 0;
       try {
         const o = options(), ctx = context();
-        if (!ctx) { put(''); return; }
+        if (!ctx || backend.here?.()?.pending) { put(''); return; }
         if (o.story) await moveOldSwitch(ctx);
         // 一直带着: the chats (of the card open now) the user marked, each with its written-up memory and every message
         // not written up yet, so nothing in between is missed; too many of those: the newest, and a write-up now.
@@ -232,7 +237,9 @@ export function createMemoryHost({context, settings, backend, notice = () => {},
   // The phone's chats change: worked out again (the tavern side calls refreshStory once the phone's data is open, and
   // when the open card or the settings change).
   const unsubscribe = backend.subscribe?.(event => {
-    if (event.type === 'settings') { if (storyFor !== storyKey()) refreshStory(0); }
+    if (event.type === 'settings' || event.type === 'space' || event.type === 'partition') {
+      if (storyFor !== storyKey()) { storyText = ''; refreshStory(0); }
+    }
     else if (event.type === 'chat' && !event.typing || event.type === 'memory' && event.reset) refreshStory();
   });
 

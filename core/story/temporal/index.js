@@ -13,9 +13,13 @@ export {
     FACT_NATURES,
     EVIDENCE_RELATIONS,
     TEMPORAL_TAGS,
+    UNDELIVERED_COMM_RE,
+    INNER_THOUGHT_RE,
     analyzeProseEpistemicProfile,
     extractEpistemicAudience,
     classifyEvidenceRelation,
+    expandPerspectiveViewers,
+    computeForbiddenFloorsForPerspective,
     redactTextForPerspective,
     isAllowedForPerspective,
     filterSummariesForPerspective,
@@ -25,6 +29,12 @@ export {
     resolveEffectiveAudiencePerspectives,
     filterTextForAudience,
 } from './conflict-epistemic.js';
+
+export {
+    HOST_LEAK_RISK_CHANNELS,
+    buildGranularEpistemicState,
+    projectEpistemicStateForPerspective,
+} from './epistemic-ledger.js';
 
 export {
     extractProseStateObservations,

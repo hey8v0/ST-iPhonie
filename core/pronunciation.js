@@ -156,9 +156,14 @@ export function arrangePronunciation(state, tree) {
   return normalizePronunciation({ groups, entries: ordered });
 }
 
-/** 判断某个分组对当前角色与语言是否生效。 */
-function groupMatchesContext(group, role, language) {
+/** 判断某个分组对当前角色与语言是否生效（单角色三态覆盖优先于分组全局开关与作用域）。 */
+function groupMatchesContext(group, role, language, groupOverrides = null) {
   if (!group) return true;
+  const ov = groupOverrides && typeof groupOverrides === 'object' && Object.hasOwn(groupOverrides, group.id)
+    ? groupOverrides[group.id]
+    : '';
+  if (ov === 'off') return false;
+  if (ov === 'on') return true;
   if (group.enabled === false) return false;
   if (Array.isArray(group.roles) && group.roles.length) {
     const who = String(role ?? '').trim().toLowerCase();
@@ -179,8 +184,11 @@ export function countActivePronunciation(state, context = null) {
   for (const e of dict.entries) {
     if (e.enabled === false) continue;
     const g = e.group ? gMap.get(e.group) : null;
-    if (g && g.enabled === false) continue;
-    if (context && g && !groupMatchesContext(g, context.role, context.language)) continue;
+    if (context && g) {
+      if (!groupMatchesContext(g, context.role, context.language, context.groupOverrides || null)) continue;
+    } else if (g && g.enabled === false) {
+      continue;
+    }
     active++;
   }
   return {
@@ -258,7 +266,7 @@ function replaceSpan(text, rules, re) {
  * 将统一发音词典应用到即将发给 TTS 的台词文本。
  * 单遍最长匹配、不级联二次替换；跳过 [标签]、<标签> 及已知 (声音/情绪) 标签。
  */
-export function applyPronunciation(text, dict, { role = '', language = '' } = {}) {
+export function applyPronunciation(text, dict, { role = '', language = '', groupOverrides = null } = {}) {
   if (typeof text !== 'string' || !text) return text;
   if (!dict || !Array.isArray(dict.entries) || !dict.entries.length) return text;
   const gMap = new Map((Array.isArray(dict.groups) ? dict.groups : []).map(g => [g.id, g]));
@@ -271,7 +279,7 @@ export function applyPronunciation(text, dict, { role = '', language = '' } = {}
     if (!find || !replace) continue;
     if (e.group) {
       const g = gMap.get(e.group);
-      if (g && !groupMatchesContext(g, role, language)) continue;
+      if (g && !groupMatchesContext(g, role, language, groupOverrides)) continue;
     }
     active.push({
       find,

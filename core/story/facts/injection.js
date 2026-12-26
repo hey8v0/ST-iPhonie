@@ -11,6 +11,7 @@
  */
 import { cardCausalFloors, cardEffectFloors, cardInvolvesPerson, cardMentions, cardTriggerHits, clip, effectiveFieldConfidence, effectiveFieldSegments, effectiveFieldValue, effectiveReflectionValue, effectiveRelationshipState, effectiveThreadStatus, effectiveTimelineFrom, factFields, factKindLabels, hearsayMarker, injectionBudget, isFieldEvidenceStale, isOpenThread, isUserPersonaCard, latestFloor, normalizeName, resolvePlaceHierarchy, segmentsMatchFieldText, storyOrder } from './model.js';
 import { formatSceneFrameLine } from './scene-frame.js';
+import { normalizeChineseWeekdays } from '../shared/text.js';
 
 // The section goes near the latest message as a block of its own (it changes from round to round, and whatever follows
 // a changed block in a prompt cannot be cached), so it stays modular and compact with zero empty XML tags.
@@ -218,7 +219,9 @@ export function renderFactCardShort(card, { hideUnrelatedPrivateCognition = fals
         const val = card.kind === 'thread' && key === '内容' ? clip(rendered, 64) : rendered;
         return `${key} ${val}`;
     }).join('；');
-    return `${cardHead(card)}${body ? '：' + body : ''}`;
+    const threadHistory = card.kind === 'thread' ? describeTimeline(card, { max: 2 }) : '';
+    const fullBody = [body, threadHistory].filter(Boolean).join('；');
+    return `${cardHead(card)}${fullBody ? '：' + fullBody : ''}`;
 }
 function renderOpenThreadBrief(card) {
     const rawAction = formatFieldValue(card, '内容');
@@ -318,11 +321,41 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
     const scenePeople = cards.filter(card => card.kind === 'person' && !isDeparted(card) && !isNonPresent(card) && !isLeftBehind(card)
         && (sceneMentionsForCard(card) > 0 || isUserInScene(card) || isFramePresent(card)));
     const involves = cardInvolvesPerson;
+    const threadQueryHintRe = /(?:约定|碰头|会面|见面|喝茶|改期|改到|取消|算不算|算数|原来|原先|最初|现在|改过几次|约的|约在)/;
+    const threadContextScore = (card, targetText) => {
+        if (card.kind !== 'thread' || !targetText) return 0;
+        const txt = normalizeChineseWeekdays(targetText);
+        const parts = String(effectiveFieldValue(card, '参与者') || '').split(/[与和跟同、,，/&+；;\s]+/).map(s => s.trim()).filter(s => s.length >= 2);
+        const partHits = parts.filter(p => txt.includes(p)).length;
+        const cardCorpus = normalizeChineseWeekdays([
+            card.name,
+            effectiveFieldValue(card, '内容'),
+            effectiveFieldValue(card, '期限'),
+            ...(card.timeline || []).flatMap(t => [t?.from, t?.to]),
+        ].filter(Boolean).join(' '));
+        const cues = new Set();
+        for (const wd of (cardCorpus.match(/周[一二三四五六日]/g) || [])) cues.add(wd);
+        for (const m of cardCorpus.matchAll(/(?:在|于|到|去)([\u4e00-\u9fa5]{2,5}?)(?:碰头|见面|会面|喝茶|相见|相约|见)/g)) {
+            if (m[1] && m[1].length >= 2) cues.add(m[1]);
+        }
+        for (const w of ['碰头', '会面', '见面', '喝茶', '约定']) {
+            if (cardCorpus.includes(w) && txt.includes(w)) cues.add(w);
+        }
+        const cueHits = [...cues].filter(c => txt.includes(c)).length;
+        if (parts.length >= 2 && partHits >= 2) return 2 + cueHits;
+        if (partHits >= 1 && cueHits >= 1) return 1 + cueHits;
+        if (cueHits >= 2) return cueHits;
+        if (threadQueryHintRe.test(scene) && cueHits >= 1) return 1;
+        return 0;
+    };
+    const sceneAsksThreadComparison = /(?:原来|原先|最初|现在|改到|改期|改过几次|还算|算不算|算数|约的哪里|约在哪|原本)/.test(scene);
     for (const card of cards) {
         if (card.kind === 'note') { if (card.status === 'active' && card.fields.内容) add(card, 'note', 'full', 1e7); continue; }
         const active = card.status === 'active';
         const inScene = sceneMentionsForCard(card), around = cardMentions(card, wide);
         const trigScene = active ? cardTriggerHits(card, scene) : 0, trigWide = active ? cardTriggerHits(card, wide) : 0;
+        const threadSceneMatch = card.kind === 'thread' ? threadContextScore(card, scene) : 0;
+        const threadWideMatch = card.kind === 'thread' ? threadContextScore(card, wide) : 0;
         if (active && card.pinned) add(card, 'scene', 'full', 1e6 + inScene);
         if (inScene && !isDeparted(card) && !isNonPresent(card) && !isLeftBehind(card) && !isNonActivePlace(card)) add(card, 'scene', 'full', (active ? 1e5 : 5e4) + inScene * 10 + around);
         else if (inScene && (isDeparted(card) || isNonPresent(card) || isLeftBehind(card) || isNonActivePlace(card))) add(card, 'related', 'short', 4.8e4 + inScene * 5 + around);
@@ -334,10 +367,14 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
             else if (parties === 1) add(card, 'related', 'short', 3e4);
         }
         if (!inScene && trigScene) add(card, 'related', 'short', 4.5e4 + trigScene * 5);
+        if (card.kind === 'thread' && (threadSceneMatch > 0 || (sceneAsksThreadComparison && (threadWideMatch > 0 || [...(card.floors || []), ...cardCausalFloors(card), ...cardEffectFloors(card)].some(floor => recalledFloors.has(floor)))))) {
+            add(card, 'related', sceneAsksThreadComparison && (card.timeline || []).length ? 'full' : 'short', 4.2e4 + threadSceneMatch * 10 + threadWideMatch * 5);
+        }
         if (isOpenThread(card) && scenePeople.some(person => involves(person, card))) add(card, 'related', 'short', 2e4 + around);
         if (card.kind === 'thread' && [...(card.floors || []), ...cardCausalFloors(card), ...cardEffectFloors(card)].some(floor => recalledFloors.has(floor))) add(card, 'related', 'short', 1.2e4 + around);
         if (around) add(card, 'related', 'short', (active ? 1e4 : 5e3) + around);
         else if (trigWide) add(card, 'related', 'short', 8e3 + trigWide);
+        else if (threadWideMatch >= 2) add(card, 'related', 'short', 7.5e3 + threadWideMatch);
     }
     // Hierarchical places: when a sub-location is active in the scene, pull its ancestor place cards into related
     // so the model always sees the full macro geographic context (大地点 → 中地点 → 小地点 → …).
@@ -363,7 +400,7 @@ export function renderFactsSection(facts, recent, { budgetChars = injectionBudge
         const key = `${entry.card.id}|${entry.level}|${entry.tier}`;
         if (!lines.has(key)) {
             lines.set(key, entry.level === 'full'
-                ? renderFactCardLine(entry.card, { timeline: 1 })
+                ? renderFactCardLine(entry.card, { timeline: entry.card.kind === 'thread' ? 2 : 1 })
                 : entry.level === 'brief'
                     ? renderOpenThreadBrief(entry.card)
                     : renderFactCardShort(entry.card, {

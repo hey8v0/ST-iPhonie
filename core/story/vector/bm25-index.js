@@ -79,6 +79,11 @@ export function tokenizeBm25Text(value = '', { scrub = true, includeShortUnigram
     if (!normalized) return [];
 
     const terms = [];
+    // Canonical Chinese weekday synonym tokens (星期五 / 礼拜五 <-> 周五, 周天 <-> 周日)
+    for (const wm of normalized.matchAll(/(?:星期|礼拜)([一二三四五六日天])/g)) {
+        terms.push(`周${wm[1] === '天' ? '日' : wm[1]}`);
+    }
+    if (normalized.includes('周天')) terms.push('周日');
     // Latin / numeric / hyphenated codes (e.g. locker-b7, B-17, silver-fox-92)
     for (const token of normalized.match(/[a-z0-9][a-z0-9_.-]+/g) || []) {
         terms.push(token);

@@ -94,6 +94,27 @@ export function computeHistoryLineageAnchor(chat = [], { excludeMessageId = null
     if (!effLen) return 'empty:0';
     const probes = new Set([0, 1, effLen - 1, Math.max(0, effLen - 2), effLen >> 2, effLen >> 1, (effLen * 3) >> 2]);
     const parts = [`len:${effLen}`, `ex:${!isTrailingExclude && excluded !== null ? excluded : ''}`];
+    // Fast zero-allocation FNV-1a rolling checksum over EVERY floor's swipe version, length, and boundary chars
+    // so mid-chat swipes or edits (e.g. floor 7 of 30) ALWAYS invalidate lineage caches immediately (< 0.3 ms at 20k floors).
+    let fp = 2166136261 >>> 0;
+    const mix = v => { fp = Math.imul(fp ^ (v & 0xffffffff), 16777619) >>> 0; };
+    for (let i = 0; i < effLen; i += 1) {
+        if (!isTrailingExclude && i === excluded) continue;
+        const m = list[i];
+        if (!m) { mix(i ^ 0x55aa); continue; }
+        const raw = String(m.mes || '');
+        const sw = Number(normalizeVariantKey(m)) || 0;
+        mix(i);
+        mix(sw + 1);
+        mix(raw.length);
+        mix((m.is_user ? 1 : 0) | (m.is_system ? 2 : 0) | (m.extra?.isHidden ? 4 : 0));
+        if (raw.length > 0) {
+            mix(raw.charCodeAt(0));
+            mix(raw.charCodeAt(raw.length >> 1));
+            mix(raw.charCodeAt(raw.length - 1));
+        }
+    }
+    parts.push(`fp:${fp.toString(36)}`);
     for (const idx of [...probes].sort((a, b) => a - b)) {
         if (idx < 0 || idx >= effLen || (!isTrailingExclude && idx === excluded)) continue;
         const m = list[idx];
@@ -868,6 +889,51 @@ export function buildSourceValidityScope({
             return fallbackTs;
         };
 
+        // Track per-field write provenance across non-undone history entries AND out-of-scope user edits
+        // (with explicit `floorAt > effectiveMaxFloor`) so revoking a future manual lock NEVER resurrects
+        // a `preLockBefore` value that itself originated from an out-of-scope future floor!
+        const historyFieldWritesByCardField = new Map();
+        const futureUserEditBeforeByCardField = new Map();
+        const historyList = Array.isArray(factsState.history) ? factsState.history : [];
+        for (let hi = 0; hi < historyList.length; hi += 1) {
+            const entry = historyList[hi];
+            if (!entry || entry.undone) continue;
+            const entryFlTo = parseFloorInt(entry.floorTo);
+            const entryFlFrom = parseFloorInt(entry.floorFrom);
+            const entryFlAt = parseFloorInt(entry.floorAt);
+            const writeFloor = entry.trigger === 'user' ? entryFlAt : (entryFlTo ?? entryFlFrom);
+            for (const ch of Array.isArray(entry.changes) ? entry.changes : []) {
+                if (!ch || !ch.cardId) continue;
+                if (ch.after && typeof ch.after === 'object') {
+                    for (const [fk, afterVal] of Object.entries(ch.after)) {
+                        const cleanAfter = String(afterVal || '').trim();
+                        if (!cleanAfter) continue;
+                        const beforeVal = ch.before && typeof ch.before === 'object' ? String(ch.before[fk] || '').trim() : '';
+                        if (!ch.created && beforeVal === cleanAfter) continue;
+                        const mapKey = `${ch.cardId}\0${fk}`;
+                        let list = historyFieldWritesByCardField.get(mapKey);
+                        if (!list) { list = []; historyFieldWritesByCardField.set(mapKey, list); }
+                        list.push({
+                            index: hi,
+                            floor: writeFloor,
+                            at: entry.at || '',
+                            trigger: entry.trigger || '',
+                            after: cleanAfter,
+                        });
+                    }
+                }
+                if (entry.trigger === 'user' && entryFlAt !== null && effectiveMaxFloor >= 0 && (entryFlAt > effectiveMaxFloor || entryFlAt === excluded) && ch.before && typeof ch.before === 'object') {
+                    for (const [fk, prevVal] of Object.entries(ch.before)) {
+                        const mapKey = `${ch.cardId}\0${fk}`;
+                        const existing = futureUserEditBeforeByCardField.get(mapKey);
+                        if (!existing || entryFlAt < existing.floorAt) {
+                            futureUserEditBeforeByCardField.set(mapKey, { index: hi, floorAt: entryFlAt, before: String(prevVal || '') });
+                        }
+                    }
+                }
+            }
+        }
+
         // Detect true rewind / out-of-range future cards across the facts deck:
         // Only tiny synthetic unit fixtures (`liveChatLen <= 6` with ZERO cards grounded in `0..effectiveMaxFloor`
         // and no rewind/future-timeline signal) are treated as legacy unverified milestone fixtures.
@@ -880,9 +946,13 @@ export function buildSourceValidityScope({
             const cAsOfFloors = typeof c.asOf === 'number'
                 ? [parseFloorInt(c.asOf)]
                 : Object.values(c.asOf || {}).map(parseFloorInt);
+            const cLockFloors = c.userFieldFloors && typeof c.userFieldFloors === 'object'
+                ? Object.values(c.userFieldFloors).map(parseFloorInt)
+                : [];
             const allCFl = [
                 ...extractCardDeclaredFloorList(c),
                 ...cAsOfFloors,
+                ...cLockFloors,
                 ...((Array.isArray(c.timeline) ? c.timeline : []).map(t => parseFloorInt(t?.floor))),
                 ...(historyCardFloors.get(c.id) ? [...historyCardFloors.get(c.id)] : []),
             ].filter(n => n !== null);
@@ -1202,6 +1272,14 @@ export function buildSourceValidityScope({
                     floorChecks.push({ fl: ifl, hasFp, verifiedLive: hasFp && isEvidenceVerifiedLive(item.toEvidence, ifl), ts: item.at || resolveFloorTimestamp(card, ifl, cardTs) });
                 }
             }
+            if (card.userFieldFloors && typeof card.userFieldFloors === 'object') {
+                for (const [lk, rawLfl] of Object.entries(card.userFieldFloors)) {
+                    const lfl = parseFloorInt(rawLfl);
+                    if (lfl !== null) {
+                        floorChecks.push({ fl: lfl, hasFp: false, verifiedLive: false, ts: resolveFieldTimestamp(card, lk, lfl, cardTs) });
+                    }
+                }
+            }
             if (!floorChecks.length && histBirth) {
                 floorChecks.push({ fl: histBirth.floor, hasFp: false, verifiedLive: false, ts: histBirth.at || cardTs });
             }
@@ -1293,13 +1371,150 @@ export function buildSourceValidityScope({
                 ? {}
                 : { ...asOfObj };
             const nextFieldEvidence = rawCardEvMap ? { ...rawCardEvMap } : undefined;
+            const scopedLockedFields = new Set(lockedFields);
+            const nextUserFieldFloors = card.userFieldFloors && typeof card.userFieldFloors === 'object' ? { ...card.userFieldFloors } : null;
+            let userLocksModified = false;
             const fieldList = [...new Set([...(factFields[card.kind] || []), ...Object.keys(nextFields)])];
             let survivingFieldCount = 0;
 
+            const resolvedTimelineFallbackValue = item => {
+                if (!item || !isTimelineItemActive(item, card)) return '';
+                if (item.past) return !item.fromEvidence?.stale ? String(item.from || '').trim() : '';
+                return !item.toEvidence?.stale ? String(item.to || '').trim() : '';
+            };
+            const TIMELINE_INCIDENT_OR_SECRET_RE = new RegExp(
+                `${CRITICAL_PLOT_TURN_RE.source}|失忆|昏迷|受伤|重伤|烫伤|划伤|中箭|骨折|失明|病发|入院|遇袭|遇刺|潜逃|失踪|被绑|丧生|断交|暴露|败露|戳穿|调包|失窃|篡改|密电|蚀脉|冰煞`,
+                'g',
+            );
+            const isTimelineFromSafeForRewind = fr => {
+                if (!fr || /^(?:无|暂无|未知|空|-)$/.test(fr) || textCitesOutOfScopeFloor(fr)) return false;
+                const liveText = getHistoricalCorpusNorm();
+                const futureText = getFutureCorpusNorm();
+                if (!cachedHasSubstantiveProse && !futureText) return true;
+                const frLower = fr.toLowerCase();
+                if (cachedHasSubstantiveProse) {
+                    for (const m of fr.matchAll(TIMELINE_INCIDENT_OR_SECRET_RE)) {
+                        if (!liveText.includes(m[0].toLowerCase())) return false;
+                    }
+                }
+                if (futureText) {
+                    const probeRuns = frLower.replace(CLAUSE_STOP_RE, ' ').match(/[\u4e00-\u9fff]{2,}|[a-z0-9_-]{3,}/gi) || [];
+                    if (probeRuns.some(r => !liveText.includes(r) && futureText.includes(r))) return false;
+                }
+                return true;
+            };
             const evaluateAndScopeSingleField = (key, currentVal, setVal) => {
                 if (!currentVal) return;
                 if (lockedFields.has(key)) {
-                    survivingFieldCount += 1;
+                    const explicitLockFl = parseFloorInt(card.userFieldFloors?.[key]);
+                    const histUserEdit = futureUserEditBeforeByCardField.get(`${card.id}\0${key}`) || null;
+                    const effectiveLockFl = explicitLockFl ?? histUserEdit?.floorAt ?? null;
+                    const lockIsOutOfScope = effectiveLockFl !== null && isFactFloorOutOfScope(effectiveLockFl, {
+                        hasFingerprint: false,
+                        timestamp: resolveFieldTimestamp(card, key, effectiveLockFl, cardTs),
+                        allowLegacyFuture: allowLegacyFutureForCard,
+                    });
+                    if (!lockIsOutOfScope) {
+                        survivingFieldCount += 1;
+                        return;
+                    }
+                    // Branch-scoped manual lock from a future floor must NEVER leak into an earlier rewound branch!
+                    scopedLockedFields.delete(key);
+                    if (nextUserFieldFloors) delete nextUserFieldFloors[key];
+                    userLocksModified = true;
+                    const fallbackItem = [...validTimeline].reverse().find(item =>
+                        item.field === key && Boolean(resolvedTimelineFallbackValue(item)),
+                    );
+                    const futureTimelineForLocked = removedFutureTimeline
+                        .filter(item => item.field === key)
+                        .sort((a, b) => (parseFloorInt(a.floor) ?? 0) - (parseFloorInt(b.floor) ?? 0));
+                    const safeFutureFrom = futureTimelineForLocked.find(item =>
+                        isTimelineFromSafeForRewind(String(item?.from || '').trim()),
+                    );
+                    // Validate pre-lock value provenance BEFORE ever adopting `histUserEdit.before`:
+                    // if the value before the future lock was itself written by an out-of-scope future floor
+                    // (e.g. out-of-order batch at floor 9 before a floor-10 lock, rewound to floor 5),
+                    // reject it and fall back strictly to verified in-scope history or clear the field!
+                    const fieldWrites = historyFieldWritesByCardField.get(`${card.id}\0${key}`) || [];
+                    const preLockRaw = histUserEdit && histUserEdit.before && !textCitesOutOfScopeFloor(histUserEdit.before)
+                        ? String(histUserEdit.before).trim()
+                        : '';
+                    let validatedPreLockBefore = '';
+                    let validatedPreLockFloor = null;
+                    if (preLockRaw && !futureTimelineForLocked.length) {
+                        const lockEntryIdx = Number.isInteger(histUserEdit?.index) ? histUserEdit.index : fieldWrites.length;
+                        const matchingWrite = [...fieldWrites]
+                            .reverse()
+                            .find(w => w.index < lockEntryIdx && w.after === preLockRaw);
+                        const cardAsOfFl = parseFloorInt(nextAsOf[key]);
+                        const writeOutByHist = matchingWrite
+                            ? (matchingWrite.floor !== null && isFactFloorOutOfScope(matchingWrite.floor, {
+                                hasFingerprint: false,
+                                timestamp: matchingWrite.at || cardTs,
+                                allowLegacyFuture: allowLegacyFutureForCard,
+                            }))
+                            : false;
+                        const writeOutByAsOf = !matchingWrite && cardAsOfFl !== null && isFactFloorOutOfScope(cardAsOfFl, {
+                            hasFingerprint: false,
+                            timestamp: resolveFieldTimestamp(card, key, cardAsOfFl, cardTs),
+                            allowLegacyFuture: allowLegacyFutureForCard,
+                        });
+                        const histWriteInScope = Boolean(
+                            matchingWrite
+                            && matchingWrite.floor !== null
+                            && !writeOutByHist,
+                        );
+                        if (!writeOutByHist && !writeOutByAsOf) {
+                            const hasCleanAsOf = histWriteInScope || (cardAsOfFl !== null && !writeOutByAsOf);
+                            if (isClauseGroundedForMixedCard(preLockRaw, card, {
+                                hasCleanHistoricalAsOf: hasCleanAsOf,
+                                isStaticField: STATIC_IDENTITY_FIELD_RE.test(key),
+                            })) {
+                                validatedPreLockBefore = preLockRaw;
+                                validatedPreLockFloor = histWriteInScope ? matchingWrite.floor : (cardAsOfFl !== null && !writeOutByAsOf ? cardAsOfFl : null);
+                            }
+                        }
+                        if (!validatedPreLockBefore) {
+                            const earlierValidWrite = [...fieldWrites]
+                                .reverse()
+                                .find(w => w.index < lockEntryIdx
+                                    && w.floor !== null
+                                    && !isFactFloorOutOfScope(w.floor, {
+                                        hasFingerprint: false,
+                                        timestamp: w.at || cardTs,
+                                        allowLegacyFuture: allowLegacyFutureForCard,
+                                    })
+                                    && !textCitesOutOfScopeFloor(w.after)
+                                    && isClauseGroundedForMixedCard(w.after, card, {
+                                        hasCleanHistoricalAsOf: true,
+                                        isStaticField: STATIC_IDENTITY_FIELD_RE.test(key),
+                                    }));
+                            if (earlierValidWrite) {
+                                validatedPreLockBefore = earlierValidWrite.after;
+                                validatedPreLockFloor = earlierValidWrite.floor;
+                            }
+                        }
+                    }
+                    const fallbackVal = resolvedTimelineFallbackValue(fallbackItem);
+                    if (fallbackVal) {
+                        setVal(fallbackVal);
+                        const fbFl = parseFloorInt(fallbackItem.floor);
+                        if (fbFl !== null) nextAsOf[key] = fbFl;
+                        else delete nextAsOf[key];
+                        survivingFieldCount += 1;
+                    } else if (safeFutureFrom?.from) {
+                        setVal(safeFutureFrom.from);
+                        delete nextAsOf[key];
+                        survivingFieldCount += 1;
+                    } else if (validatedPreLockBefore) {
+                        setVal(validatedPreLockBefore);
+                        if (validatedPreLockFloor !== null) nextAsOf[key] = validatedPreLockFloor;
+                        else delete nextAsOf[key];
+                        survivingFieldCount += 1;
+                    } else {
+                        setVal('');
+                        delete nextAsOf[key];
+                    }
                     return;
                 }
                 const ev = nextFieldEvidence?.[key];
@@ -1335,10 +1550,11 @@ export function buildSourceValidityScope({
                         survivingFieldCount += 1;
                     } else {
                         const fallbackItem = [...validTimeline].reverse().find(item =>
-                            item.field === key && isTimelineItemActive(item, card) && item.to && !item.toEvidence?.stale,
+                            item.field === key && Boolean(resolvedTimelineFallbackValue(item)),
                         );
-                        if (fallbackItem?.to) {
-                            setVal(fallbackItem.to);
+                        const fbVal = resolvedTimelineFallbackValue(fallbackItem);
+                        if (fbVal) {
+                            setVal(fbVal);
                             const fbFl = parseFloorInt(fallbackItem.floor);
                             if (fbFl !== null) nextAsOf[key] = fbFl;
                             else delete nextAsOf[key];
@@ -1458,36 +1674,14 @@ export function buildSourceValidityScope({
                 );
                 if (evOutOfScope) {
                     const fallbackItem = [...validTimeline].reverse().find(item =>
-                        item.field === key && isTimelineItemActive(item, card) && item.to && !item.toEvidence?.stale,
+                        item.field === key && Boolean(resolvedTimelineFallbackValue(item)),
                     );
-                    const TIMELINE_INCIDENT_OR_SECRET_RE = new RegExp(
-                        `${CRITICAL_PLOT_TURN_RE.source}|失忆|昏迷|受伤|重伤|烫伤|划伤|中箭|骨折|失明|病发|入院|遇袭|遇刺|潜逃|失踪|被绑|丧生|断交|暴露|败露|戳穿|调包|失窃|篡改|密电|蚀脉|冰煞`,
-                        'g',
-                    );
-                    const isTimelineFromSafeForRewind = fr => {
-                        if (!fr || /^(?:无|暂无|未知|空|-)$/.test(fr) || textCitesOutOfScopeFloor(fr)) return false;
-                        const liveText = getHistoricalCorpusNorm();
-                        const futureText = getFutureCorpusNorm();
-                        if (!cachedHasSubstantiveProse && !futureText) return true;
-                        const frLower = fr.toLowerCase();
-                        // 1) Any explicit incident / trauma / conflict / secret predicate in `from` MUST already exist in historical scope `0..effectiveMaxFloor`
-                        if (cachedHasSubstantiveProse) {
-                            for (const m of fr.matchAll(TIMELINE_INCIDENT_OR_SECRET_RE)) {
-                                if (!liveText.includes(m[0].toLowerCase())) return false;
-                            }
-                        }
-                        // 2) If future/excluded floors are visible (`futureText`), reject `from` values whose substantive tokens exist ONLY in future floors
-                        if (futureText) {
-                            const probeRuns = frLower.replace(CLAUSE_STOP_RE, ' ').match(/[\u4e00-\u9fff]{2,}|[a-z0-9_-]{3,}/gi) || [];
-                            if (probeRuns.some(r => !liveText.includes(r) && futureText.includes(r))) return false;
-                        }
-                        return true;
-                    };
                     const earliestFutureFrom = futureTimelineForKey.find(item =>
                         isTimelineFromSafeForRewind(String(item?.from || '').trim()),
                     );
-                    if (fallbackItem?.to) {
-                        setVal(fallbackItem.to);
+                    const fbVal = resolvedTimelineFallbackValue(fallbackItem);
+                    if (fbVal) {
+                        setVal(fbVal);
                         const fbFl = parseFloorInt(fallbackItem.floor);
                         if (fbFl !== null) nextAsOf[key] = fbFl;
                         else delete nextAsOf[key];
@@ -1603,10 +1797,10 @@ export function buildSourceValidityScope({
                 || validTimeline.length > 0
                 || validMilestones.length > 0
                 || validArchive.length > 0
-                || lockedFields.size > 0
-                || card.updatedBy === 'user';
+                || scopedLockedFields.size > 0
+                || (card.updatedBy === 'user' && !userLocksModified);
 
-            if (!anySurvivingOrigin || (!survivingFieldCount && !validMilestones.length && !validArchive.length && !lockedFields.size)) {
+            if (!anySurvivingOrigin || (!survivingFieldCount && !validMilestones.length && !validArchive.length && !scopedLockedFields.size)) {
                 continue;
             }
 
@@ -1614,6 +1808,8 @@ export function buildSourceValidityScope({
                 ...card,
                 ...nextTopLevelPatch,
                 status: nextStatus,
+                ...(userLocksModified ? { userFields: [...scopedLockedFields] } : {}),
+                ...(userLocksModified && nextUserFieldFloors ? (Object.keys(nextUserFieldFloors).length ? { userFieldFloors: nextUserFieldFloors } : { userFieldFloors: undefined }) : {}),
                 ...(nextAliases !== card.aliases ? { aliases: nextAliases } : {}),
                 ...(nextTriggers !== card.triggers ? { triggers: nextTriggers } : {}),
                 ...(nextRelations !== card.relations ? { relations: nextRelations } : {}),

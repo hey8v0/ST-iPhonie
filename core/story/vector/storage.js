@@ -94,6 +94,19 @@ function stripTransientHitFields(hit) {
     return rest;
 }
 
+function stripRecallTracePreview(trace) {
+    if (!trace || typeof trace !== 'object' || !('finalPayloadPreview' in trace)) return trace;
+    const { finalPayloadPreview: _dropPreview, ...safeTrace } = trace;
+    return safeTrace;
+}
+
+function stripDisplayRecallPreview(displayRecall) {
+    if (!displayRecall || typeof displayRecall !== 'object') return displayRecall;
+    const trace = displayRecall.recallTrace;
+    if (!trace || typeof trace !== 'object' || !('finalPayloadPreview' in trace)) return displayRecall;
+    return { ...displayRecall, recallTrace: stripRecallTracePreview(trace) };
+}
+
 export function serializeVectorMemory(vectorMemory) {
     // Records already stored in local IndexedDB or the tavern server sidecar stay out of the chat file.
     const records = vectorMemory?.records || [];
@@ -103,10 +116,21 @@ export function serializeVectorMemory(vectorMemory) {
     const serializedLastHits = Array.isArray(vectorMemory?.lastHits)
         ? vectorMemory.lastHits.map(stripTransientHitFields)
         : vectorMemory?.lastHits;
+    const serializedLastRecallTrace = stripRecallTracePreview(vectorMemory?.lastRecallTrace);
+    const serializedLastDisplayRecall = stripDisplayRecallPreview(vectorMemory?.lastDisplayRecall);
+    const { lastVerificationNotices: _dropVerifyNotices, ...baseWithoutTransient } = vectorMemory && typeof vectorMemory === 'object' ? vectorMemory : {};
+    const sanitizedBase = {
+        ...baseWithoutTransient,
+        lastHits: serializedLastHits,
+        ...(vectorMemory && 'lastRecallTrace' in vectorMemory ? { lastRecallTrace: serializedLastRecallTrace } : {}),
+        ...(vectorMemory && 'lastDisplayRecall' in vectorMemory ? { lastDisplayRecall: serializedLastDisplayRecall } : {}),
+        embeddingCache: {},
+    };
     if (hasRemoteMatch || hasLocalMatch) {
-        return { ...vectorMemory, lastHits: serializedLastHits, embeddingCache: {}, records: [] };
+        return { ...sanitizedBase, records: [] };
     }
-    return { ...vectorMemory, lastHits: serializedLastHits, embeddingCache: {},
+    return {
+        ...sanitizedBase,
         records: records.map(record => {
             if (record?.embeddingFormat === 'lexical-v1') {
                 const { embedding: _drop, ...rest } = record;
@@ -182,11 +206,19 @@ export function slimVectorMemoryForSave(vectorMemory = null, defaults = fallback
     if (vectorMemory.lastTemporalDiagnostics && typeof vectorMemory.lastTemporalDiagnostics === 'object') {
         vectorMemory.lastTemporalDiagnostics = slimTemporalDiag(vectorMemory.lastTemporalDiagnostics);
     }
+    if (vectorMemory.lastRecallTrace && typeof vectorMemory.lastRecallTrace === 'object') {
+        vectorMemory.lastRecallTrace = stripRecallTracePreview(vectorMemory.lastRecallTrace);
+    }
+    delete vectorMemory.lastVerificationNotices;
     if (vectorMemory.lastDisplayRecall && typeof vectorMemory.lastDisplayRecall === 'object') {
+        const safeDisplayTrace = vectorMemory.lastDisplayRecall.recallTrace && typeof vectorMemory.lastDisplayRecall.recallTrace === 'object'
+            ? stripRecallTracePreview(vectorMemory.lastDisplayRecall.recallTrace)
+            : undefined;
         vectorMemory.lastDisplayRecall = {
             ...vectorMemory.lastDisplayRecall,
             ...(vectorMemory.lastDisplayRecall.hierarchyDiagnostics ? { hierarchyDiagnostics: slimHierDiag(vectorMemory.lastDisplayRecall.hierarchyDiagnostics) } : {}),
             ...(vectorMemory.lastDisplayRecall.temporalDiagnostics ? { temporalDiagnostics: slimTemporalDiag(vectorMemory.lastDisplayRecall.temporalDiagnostics) } : {}),
+            ...(safeDisplayTrace ? { recallTrace: safeDisplayTrace } : {}),
             hits: Array.isArray(vectorMemory.lastDisplayRecall.hits)
                 ? vectorMemory.lastDisplayRecall.hits.map(hit => ({
                     ...hit,

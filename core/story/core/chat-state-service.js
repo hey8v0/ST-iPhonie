@@ -26,6 +26,14 @@ import { cardCausalFloors, cardMentions, normalizeFacts, remapFactsFloorShifts, 
 import { buildSourceValidityScope } from '../memory/source-validity.js';
 import { pruneSummaryOverlayForScope, remapSummaryOverlayFloorShifts } from '../veins/summary-events.js';
 import { migrateLegacySmartEnhanceDefaults } from './config-sync.js';
+import {
+    buildLiveFloorSnapshotMap,
+    hasActiveEconomyState,
+    isEventSourceActiveInLiveChat,
+    normalizeEconomyLedger,
+    rebaseEconomyLedgerForBranch,
+    remapEconomyFloorShifts,
+} from '../economy/index.js';
 
 export function ensureCurrentChatStateSlot({
     getChatMetadata,
@@ -204,6 +212,11 @@ export function createChatStateService({
                 }
             }
         }
+        if (state.economyLedger && typeof state.economyLedger === 'object') {
+            if ((state.economyLedger.events || []).some(ev => beyond(ev?.source?.floor))) return true;
+            if ((state.economyLedger.decisions || []).some(d => beyond(d?.floor))) return true;
+            if ((state.economyLedger.pending || []).some(p => beyond(p?.source?.floor))) return true;
+        }
         return false;
     }
 
@@ -332,6 +345,21 @@ export function createChatStateService({
                                 markDiverged(item.hash, ref.floor);
                             }
                         }
+                    }
+                }
+            }
+            // P0-2 (D-07): Check floor-bound economy events on branches (including equal-length forks where
+            // chronicle/summaries may not have diverged or been created yet).
+            if (isBranch && hasActiveEconomyState(state.economyLedger) && Array.isArray(state.economyLedger.events)) {
+                const ecoLiveMap = buildLiveFloorSnapshotMap(sourceChat, state.chronicle?.sources || null);
+                for (const ev of state.economyLedger.events) {
+                    if (!ev || ev.status !== 'confirmed') continue;
+                    const fl = Number(ev.source?.floor);
+                    if (!Number.isInteger(fl) || fl < 0) continue;
+                    if (fl > maxId) {
+                        diverged = true;
+                    } else if (!isEventSourceActiveInLiveChat(ev, ecoLiveMap, { asOfFloor: maxId })) {
+                        markDiverged(null, fl);
                     }
                 }
             }
@@ -472,6 +500,21 @@ export function createChatStateService({
                 keepIndependent: true,
             }).prunedCount;
         }
+        if (state.economyLedger && typeof state.economyLedger === 'object') {
+            if (hasActiveEconomyState(state.economyLedger)) {
+                const snap = state.economyLedger.baseline?.snapshot || {};
+                prunedCount += Math.max(
+                    1,
+                    (state.economyLedger.events?.length || 0)
+                    + Object.keys(snap.wallets || {}).length
+                    + Object.keys(snap.stacks || {}).length
+                    + Object.keys(snap.instances || {}).length
+                    + Object.keys(state.economyLedger.bindings || {}).length
+                    + (state.economyLedger.pending?.length || 0),
+                );
+            }
+            delete state.economyLedger;
+        }
         const parts = getInjectionMemoryParts(state);
         state.generatedMemory = parts.memory;
         state.injection.content = renderInjectionContent(state);
@@ -493,6 +536,7 @@ export function createChatStateService({
             || state.facts?.cards?.length
             || state.drafts?.length
             || state.chronicle?.sources?.length
+            || hasActiveEconomyState(state.economyLedger)
         );
         // Reloading a chat momentarily empties `chat` while keeping metadata: pause cleanup until floors arrive.
         if (chatLength === 0 && hasStoredMemory) {
@@ -540,6 +584,7 @@ export function createChatStateService({
             || (state.stageSummaries || []).some(s => s && !s.carriedOver && !s.metadata?.carriedOver)
             || (state.epicSummaries || []).some(s => s && !s.carriedOver && !s.metadata?.carriedOver)
             || (state.facts?.cards || []).some(c => c && !c.carriedOver && c.updatedBy !== 'user')
+            || hasActiveEconomyState(state.economyLedger)
         );
         const onlyHandwrittenOrEmpty = !hasAutoTimelineData && !explicitForeignOwner && !rawScopeMismatch;
 
@@ -588,7 +633,8 @@ export function createChatStateService({
                     const factsRes = remapFactsFloorShifts(state.facts, shiftMap, { fingerprintForFloor });
                     const stateRes = remapChronicleAndSummaryFloorShifts(state, shiftMap, sourceChat);
                     const overlayRes = remapSummaryOverlayFloorShifts(state.summaryOverlay, shiftMap);
-                    floorShiftApplied = Boolean(factsRes.mutated || stateRes.mutated || overlayRes.mutated);
+                    const ecoRes = state.economyLedger ? remapEconomyFloorShifts(state.economyLedger, shiftMap) : { mutated: false };
+                    floorShiftApplied = Boolean(factsRes.mutated || stateRes.mutated || overlayRes.mutated || ecoRes.mutated);
                 } else if (sourceChat.length > prevSources.length) {
                     syncChronicleSourcesTail(state, sourceChat);
                 }
@@ -623,6 +669,9 @@ export function createChatStateService({
                 state.storySummaries = structuredClone(existingCp.storySummaries);
                 state.stageSummaries = structuredClone(existingCp.stageSummaries);
                 state.epicSummaries = structuredClone(existingCp.epicSummaries);
+                if (existingCp.economyLedger !== undefined) {
+                    state.economyLedger = structuredClone(existingCp.economyLedger);
+                }
                 restoredPreRewindCheckpoint = true;
             }
             preRewindCheckpoints.delete(state);
@@ -641,16 +690,26 @@ export function createChatStateService({
                 storySummaries: structuredClone(state.storySummaries),
                 stageSummaries: structuredClone(state.stageSummaries),
                 epicSummaries: structuredClone(state.epicSummaries),
+                ...(state.economyLedger ? { economyLedger: structuredClone(state.economyLedger) } : {}),
             }
             : null;
 
         // Record `sanitizedChatLengths` BEFORE `sanitizeCurrentChatState` / `getInjectionMemoryParts`
         // because `getInjectionMemoryParts` -> `sendTrim.skippedIds()` re-enters `ensureState()`!
         sanitizedChatLengths.set(state, chatLength);
+        const liveEcoChatId = currentChatId || currentIntegrity;
+        const liveEcoScope = liveEcoChatId ? `${currentScope || 'character:unknown'}|chat:${liveEcoChatId}` : '';
+        const economyNeedsBranchRebase = Boolean(
+            hasActiveEconomyState(state.economyLedger)
+            && (
+                branchedCopy
+                || (liveEcoScope && state.economyLedger.chatScope && state.economyLedger.chatScope !== liveEcoScope)
+            ),
+        );
         let sanitized = false;
-        if (shouldSanitizeChatState(previousLength, chatLength) || branchCheck.diverged || (chatLength > 0 && hasOutOfRangeData(state, effectiveMaxId))) {
+        if (shouldSanitizeChatState(previousLength, chatLength) || branchCheck.diverged || economyNeedsBranchRebase || (chatLength > 0 && hasOutOfRangeData(state, effectiveMaxId))) {
             sanitized = sanitizeCurrentChatState(state, {
-                branchedCopy: branchedCopy || branchCheck.diverged,
+                branchedCopy: branchedCopy || branchCheck.diverged || economyNeedsBranchRebase,
                 cutoffFloor: effectiveMaxId,
                 divergedSummaryHashes: branchCheck.divergedSummaryHashes,
             });
@@ -813,6 +872,9 @@ export function createChatStateService({
         normalizeArrayFields(state.vectorMemory, ['records', 'lastHits', 'lastEmbeddingCandidates', 'lastRerankCandidates']);
         removeRpVectorCache(state.vectorMemory);
         ensureObjectField(state.vectorMemory, 'embeddingCache', {});
+        if (state.economyLedger && typeof state.economyLedger === 'object') {
+            state.economyLedger = normalizeEconomyLedger(state.economyLedger);
+        }
         ensureObjectField(state, 'chatGuard', defaultState.chatGuard);
         sanitizeChatStateWhenStructureChanges(state);
         if (!isDetachedChatState(state) && isChatReady?.() !== false) {
@@ -1310,6 +1372,25 @@ export function createChatStateService({
             }
         }
     
+        if (state.economyLedger && typeof state.economyLedger === 'object') {
+            const ctxNow = getContext?.() || {};
+            const liveChatIdNow = normalizeChatId(resolveChatId(ctxNow)) || String(ctxNow?.chatMetadata?.integrity || '').trim();
+            const liveScopeNow = resolveChatScope(ctxNow) || 'character:unknown';
+            const nextEcoScope = liveChatIdNow ? `${liveScopeNow}|chat:${liveChatIdNow}` : '';
+            const rebased = rebaseEconomyLedgerForBranch(state.economyLedger, {
+                maxFloor: maxId,
+                liveChat: messageMap.sourceChat,
+                chronicleSources: state.chronicle?.sources || null,
+                newChatScope: branchedCopy ? nextEcoScope : '',
+                branchName: branchedCopy ? (liveChatIdNow || 'branch') : '',
+                branchedCopy,
+            });
+            if (rebased.prunedCount > 0 || rebased.scopeRebound || (branchedCopy && nextEcoScope && rebased.ledger?.chatScope !== state.economyLedger.chatScope)) {
+                state.economyLedger = rebased.ledger;
+                prunedCount += Math.max(1, rebased.prunedCount);
+            }
+        }
+
         if (prunedCount > 0) {
             state.chatGuard = {
                 ...(state.chatGuard || {}),

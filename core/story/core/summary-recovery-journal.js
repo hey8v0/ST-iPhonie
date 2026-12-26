@@ -1,5 +1,6 @@
 const recoveryStateKeys = [
     'rpCore',
+    'economyLedger',
     'chronicle',
     'facts',
     'storySummaries',
@@ -22,6 +23,7 @@ const recoveryStateKeys = [
 
 const essentialRecoveryStateKeys = new Set([
     'rpCore',
+    'economyLedger',
     'chronicle',
     'facts',
     'storySummaries',

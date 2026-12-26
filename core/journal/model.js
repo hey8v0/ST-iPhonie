@@ -196,6 +196,7 @@ function questStatusFromText(raw) {
 /** Merges MVU, prose status, Story facts (optional), phone assets & manual entries into one clean RPG HUD snapshot. */
 export function buildJournalView({
   mvu = null,
+  economyView = null,
   facts = [],
   manual = null,
   roles = [],
@@ -211,12 +212,14 @@ export function buildJournalView({
   totalFloors = 0,
 } = {}) {
   const m = mvu?.hasData ? mvu : null;
+  const eco = economyView?.hasData ? economyView : null;
   const store = normalizeManualStore(manual);
   const factCards = Array.isArray(facts) ? facts : [];
   const roleList = Array.isArray(roles) ? roles : [];
   const wearList = Array.isArray(wears) ? wears : [];
 
   const sources = [];
+  if (eco) sources.push({ id: 'economy', label: `资产账本 · r${Number(eco.revision || 0)}` });
   if (m?.source === 'mvu') sources.push({ id: 'mvu', label: m.floor >= 0 ? `MVU · 第 ${m.floor + 1} 楼` : 'MVU 变量' });
   else if (m?.source === 'status') sources.push({ id: 'status', label: m.floor >= 0 ? `状态栏 · 第 ${m.floor + 1} 楼` : '正文状态栏' });
   if (factCards.length) sources.push({ id: 'story', label: `剧情 · ${factCards.length} 卡` });
@@ -425,40 +428,120 @@ export function buildJournalView({
     }
   }
 
-  // Items / Bag
+  // Items / Bag (Phase D: separate by holder & container, preserve 0 & unknown, respect authority precedence)
   const itemMap = new Map();
-  const addItem = ({ id, name, count = 1, owner = 'me', description = '', significance = '', isNew = false, source = 'mvu', manualId = '', evidenceFloors = [] }) => {
+  const authorityRankOf = src => (src === 'economy' ? 3 : src === 'mvu' ? 2 : src === 'status' ? 1 : 0);
+  const normalizeItemCount = (rawCount, fallback = 1) => {
+    if (rawCount === null) return null;
+    if (rawCount === undefined || rawCount === '') return fallback;
+    const n = Number(rawCount);
+    if (!Number.isFinite(n) || n < 0) return fallback;
+    return Math.floor(n);
+  };
+  const addItem = ({
+    id,
+    name,
+    count,
+    owner = 'me',
+    holder = '',
+    container = '背包',
+    containerId = 'bag',
+    kind = 'stack',
+    loan = null,
+    authority = '',
+    syncStatus = '',
+    sourceFloor = -1,
+    description = '',
+    significance = '',
+    isNew = false,
+    source = 'mvu',
+    manualId = '',
+    evidenceFloors = [],
+  }) => {
     const clean = clip(name, 60);
     const key = normName(clean);
     if (!key || (source !== 'manual' && isPlaceholderEntityName(clean))) return;
     const rawOwner = isUserName(owner, userName) ? 'me' : clip(owner, 40);
     const ownerChar = rawOwner && rawOwner !== 'me' ? findExistingChar(rawOwner) : null;
-    const ownerNorm = ownerChar ? ownerChar.name : rawOwner;
-    const existing = itemMap.get(key);
+    const ownerNorm = (ownerChar ? ownerChar.name : rawOwner) || 'me';
+    const rawHolder = holder ? (isUserName(holder, userName) ? 'me' : clip(holder, 40)) : ownerNorm;
+    const holderChar = rawHolder && rawHolder !== 'me' ? findExistingChar(rawHolder) : null;
+    const holderNorm = (holderChar ? holderChar.name : rawHolder) || ownerNorm;
+    const containerNorm = normName(containerId || container) || 'bag';
+    const mapKey = kind === 'instance' && id
+      ? `inst:${String(id)}`
+      : `${key}|${normName(holderNorm)}|${containerNorm}`;
+    const incomingRank = authorityRankOf(source);
+    const parsedCount = normalizeItemCount(count, source === 'story' ? null : 1);
+
+    const existing = itemMap.get(mapKey);
     if (existing) {
-      if (count > existing.count) existing.count = count;
-      if (!existing.description && description) existing.description = description;
-      if (!existing.significance && significance) existing.significance = significance;
-      if (existing.owner === 'me' && ownerNorm && ownerNorm !== 'me' && source === 'mvu') existing.owner = ownerNorm;
+      if (incomingRank > existing._authorityRank && parsedCount !== undefined) {
+        existing.count = parsedCount;
+        existing.unknown = parsedCount === null;
+        existing.exhausted = parsedCount === 0;
+        existing.usable = parsedCount !== null && parsedCount > 0;
+        existing._authorityRank = incomingRank;
+        if (authority) existing.authority = authority;
+        if (syncStatus) existing.syncStatus = syncStatus;
+        if (loan !== undefined) existing.loan = loan;
+      } else if (source === 'manual' && parsedCount !== null && existing.count !== parsedCount) {
+        // Preserve old manual record metadata without letting it overwrite an authoritative confirmed balance!
+        existing.manualRecordCount = parsedCount;
+      }
+      if (!existing.description && description) existing.description = clip(description, 220);
+      if (!existing.significance && significance) existing.significance = clip(significance, 160);
       if (isNew) existing.isNew = true;
       if (manualId) existing.manualId = manualId;
       existing.sources.add(source);
       if (evidenceFloors.length) existing.evidenceFloors.push(...evidenceFloors);
       return;
     }
-    itemMap.set(key, {
-      id: id || key,
+
+    // P1-4 (D-04): When a narrative story item card describes lore for an item already tracked by one or more
+    // high-authority entries (`economy` / `mvu`), enrich those entries instead of fabricating a fake `me count=1` row!
+    if (source === 'story') {
+      const highAuthSameName = [...itemMap.values()].filter(it => normName(it.name) === key && it._authorityRank >= 2);
+      if (highAuthSameName.length > 0) {
+        const holderMatches = highAuthSameName.filter(it => normName(it.holder || it.owner) === normName(holderNorm));
+        const targets = holderMatches.length > 0 ? holderMatches : highAuthSameName;
+        for (const target of targets) {
+          if (!target.description && description) target.description = clip(description, 220);
+          if (!target.significance && significance) target.significance = clip(significance, 160);
+          target.sources.add('story');
+          if (evidenceFloors.length) target.evidenceFloors.push(...evidenceFloors);
+        }
+        return;
+      }
+    }
+
+    const finalCount = parsedCount === null && source === 'story' ? 1 : parsedCount;
+    itemMap.set(mapKey, {
+      id: id || mapKey,
       name: clean,
-      count: Math.max(1, Number(count) || 1),
-      owner: ownerNorm || 'me',
+      kind,
+      count: finalCount,
+      unknown: finalCount === null,
+      exhausted: finalCount === 0,
+      usable: finalCount !== null && finalCount > 0,
+      owner: ownerNorm,
+      holder: holderNorm,
+      container: clip(container || '背包', 40) || '背包',
+      containerId: containerNorm,
+      ...(loan ? { loan } : {}),
+      ...(authority ? { authority } : {}),
+      ...(syncStatus ? { syncStatus } : {}),
+      ...(Number.isInteger(sourceFloor) && sourceFloor >= 0 ? { sourceFloor } : {}),
       description: clip(description, 220),
       significance: clip(significance, 160),
       isNew: !!isNew,
       manualId,
       evidenceFloors: [...evidenceFloors],
       sources: new Set([source]),
+      _authorityRank: incomingRank,
     });
   };
+  for (const it of (eco?.items || [])) addItem({ ...it, source: 'economy' });
   for (const it of (m?.items || [])) addItem({ ...it, source: m.source || 'mvu' });
   for (const card of factCards.filter(c => c?.kind === 'item')) {
     addItem({
@@ -576,12 +659,16 @@ export function buildJournalView({
   }
 
   // Finalize arrays & resolve cross-links on characters
-  const items = [...itemMap.values()].map(x => ({
-    ...x,
-    photoId: store.itemPhotos?.[normName(x.name)] || '',
-    sources: [...x.sources],
-    evidenceFloors: [...new Set(x.evidenceFloors)].sort((a, b) => b - a),
-  }));
+  const items = [...itemMap.values()].map(x => {
+    const { _authorityRank: _rank, ...rest } = x;
+    return {
+      ...rest,
+      photoId: store.itemPhotos?.[normName(x.name)] || '',
+      sources: [...x.sources],
+      evidenceFloors: [...new Set(x.evidenceFloors)].sort((a, b) => b - a),
+    };
+  });
+  const itemNamesSet = new Set(items.map(it => normName(it.name)).filter(Boolean));
   const quests = [...questMap.values()].map(x => ({
     ...x,
     sources: [...x.sources],
@@ -615,7 +702,7 @@ export function buildJournalView({
       const k = `${tk}:${r.rel}`;
       if (seenRel.has(k)) continue;
       seenRel.add(k);
-      const targetKind = resolvedChar ? 'char' : itemMap.has(tk) ? 'item' : placeMap.has(tk) ? 'place' : '';
+      const targetKind = resolvedChar ? 'char' : itemNamesSet.has(tk) ? 'item' : placeMap.has(tk) ? 'place' : '';
       uniqueRels.push({ target: targetName, rel: r.rel, targetKind, targetId: targetKind ? tk : '' });
     }
     const meters = dedupeByKey(c.meters);
@@ -639,7 +726,7 @@ export function buildJournalView({
     return score(b) - score(a);
   });
 
-  const hasContent = !!(m || factCards.length || store.items.length || store.quests.length || store.places.length || Object.keys(store.notes).length);
+  const hasContent = !!(eco || m || factCards.length || store.items.length || store.quests.length || store.places.length || Object.keys(store.notes).length);
 
   return {
     hasContent,
@@ -654,6 +741,7 @@ export function buildJournalView({
     items,
     quests,
     places,
+    ...(eco ? { economy: { wallets: eco.wallets, pending: eco.pending, recentChanges: eco.recentChanges, revision: eco.revision } } : {}),
     pendingActions: Array.isArray(pendingActions) ? pendingActions : [],
   };
 }
