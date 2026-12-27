@@ -3,14 +3,15 @@ import {SONG_KEYS, SING_NAMES, LYRIA_MODELS, REPLICATE_MODELS} from '../core/son
 import {createView, esc, engines, btn, field, input, select, textArea, toggle, heading, help, groupTitle, plate, menu} from './common.js';
 
 const TIERS = {0: '未订阅', 1: 'Tablet', 2: 'Scroll', 3: 'Opus'};
-import {fishAccount, fishAccountFacts, billingDate} from './fish-account.js';
+import {billingDate, fishAccount, fishAccountFacts} from './fish-account.js';
+import {openCustomPresetExportDialog, openCustomPresetImportDialog} from './engines-preset-dialogs.js';
+import {fishProbeReportHTML, customBalanceGroupHTML, pricedBalanceGroupHTML, extraParamsFoldHTML} from './engines-list-views.js';
 import {icon, spark} from './icons.js';
 import {swipeRow, mountSwipeList} from './swipe-list.js';
 import {layerSort} from './layer-sort.js';
 import {layerTree, tidyGroups, arrangeRows} from '../core/layers.js';
 import {fly, nudge} from './carry.js';
 import {lockSliders} from './slider-lock.js';
-import {saveFile} from '../download.js';
 import {openCustomCatalog, modelPicker} from './custom-catalog.js';
 import {openPronunciationSheet} from './pronunciation.js';
 import {countActivePronunciation} from '../core/pronunciation.js';
@@ -98,12 +99,6 @@ export function enginesApp(ctx) {
     return !!(String(p?.balanceUrl || '').trim() && parseBalanceCatalog(p?.balanceCatalog));
   };
   const customBalanceNeedsKey = params => /\{\{\s*(?:key|api_key)\s*\}\}/i.test([params?.headers, params?.balanceUrl].join('\n'));
-  const formatCustomAmount = (value, {prefix = '', unit = '', decimals = 2} = {}) => {
-    const n = Number(value);
-    const digits = Number.isInteger(decimals) ? Math.max(0, Math.min(4, decimals)) : 2;
-    const formatted = Number.isFinite(n) ? n.toLocaleString('zh-CN', {minimumFractionDigits: digits, maximumFractionDigits: digits}) : '—';
-    return `${prefix || ''}${formatted}${unit ? (prefix ? '' : ' ') + unit : ''}`;
-  };
   let fishCredits = {}, fishCreditLoad = 0, fishCreditRefreshQueued = false;
   const fishCreditText = () => fishCredits.loading ? '读取中…' : fishCredits.error ? '读取失败' : fishCredits.value?.remaining != null ? number(fishCredits.value.remaining) : fishCredits.value ? '未返回数值' : '—';
   const fishCreditNote = () => fishCredits.error || (fishCredits.value?.remaining === null ? '服务返回了积分明细，但没有可识别的剩余数值，可尝试刷新积分。' : '这里是 Fish 网页订阅积分，不是 API 美元余额；配音后自动更新。');
@@ -780,19 +775,7 @@ export function enginesApp(ctx) {
       ${relay ? field('中转接口格式', select('relayApi', fish.relayApi || 'fish', [['fish', 'Fish 官方路径（/compat/v1/audio/speech）'], ['openai', 'OpenAI 格式（/v1/audio/speech）']]), '保存中转或者测试连接时会自动认出来，一般不用自己选。\n\nOpenAI 格式的中转只收文字、音色 ID、模型和语速：情绪标签写在文字里，照样有效；没有音色列表（音色 ID 手动填）、不能带参考音频、看不到余额，温度等其他参数由中转决定。') : ''}
 `;
   }
-  function fishProbeReport(r, switched = '') {
-    const where = r.relay ? '中转' : 'Fish Audio', path = p => `「${esc(r.base)}${p}」`;
-    const speech = r.speech.status === 0 ? `✗ 连不上${where}：地址不对，或${r.relay ? '中转没有允许跨域（CORS）；酒馆用 HTTPS 打开时中转也要用 HTTPS' : '网络不通'}`
-      : [401, 403].includes(r.speech.status) ? `✗ ${where}拒绝了密钥（${r.speech.status}）：请填写${r.relay ? '中转要求的' : '正确的'}密钥`
-      : r.speech.status === 404 ? `✗ 合成接口 404：试过${path('/compat/v1/audio/speech')}${r.relay ? `和「${esc(r.openaiUrl || r.base + '/v1/audio/speech')}」` : ''}，${where}都不认。中转地址只填到这些路径前面为止；如果这个中转用的是别的路径，把它的说明发给插件作者。`
-      : r.speech.status === 402 ? `✓ 合成接口通了，但${where}说额度不够（402）`
-      : r.speech.status === 429 ? `✓ 合成接口通了，现在请求太多（429），稍后再试`
-      : r.speech.status >= 500 ? `✗ ${where}自己出错了（HTTP ${r.speech.status}），稍后再试或者问问站长`
-      : `✓ 合成接口通了（测试请求故意是空的，返回 ${r.speech.status} 是正常的）`;
-    const kind = switched ? `<p class="probe-line">✓ 这个中转是${switched === 'openai' ? ' OpenAI 格式（/v1/audio/speech）' : ' Fish 官方路径'}，已经自动切换</p>` : '';
-    const voices = (r.detected || r.api) === 'openai' ? '— 这种中转没有音色列表：在角色的「音色」里直接填 Fish 的音色 ID' : r.voices.ok ? '✓ 音色列表也能读' : r.voices.status === 0 ? '— 读不到音色列表（不影响合成，音色 ID 可以手动填）' : `— 音色列表返回 ${r.voices.status}（不影响合成，音色 ID 可以手动填）`;
-    return `<div class="group pad">${kind}<p class="probe-line">${speech}</p><p class="probe-line">${voices}</p></div>`;
-  }
+  const fishProbeReport = (r, switched = '') => fishProbeReportHTML(r, switched);
   /** Checks the relay and, when it speaks the other form, switches to it. Returns the form it switched to ('' if none). */
   async function detectFish() {
     const c = drafts.get('fish'), relay = api.getState().connections.fish.relay;
@@ -809,52 +792,10 @@ export function enginesApp(ctx) {
       if (!customHasBalance(c?.params)) return '';
       const key = balanceKey('custom'), saved = api.keyStatus('custom'), needsKey = customBalanceNeedsKey(c.params);
       const auth = checkCustomKeyAuthorization(c.params, c.params.balanceUrl, saved);
-      const canQuery = (!needsKey || saved) && auth.ok;
-      const entry = balances.get(key) || {}, b = entry.value;
-      const state = !auth.ok ? '需先确认新域名授权' : needsKey && !saved ? '填写密钥后可以查看' : entry.loading && !b ? '读取中' : entry.error && !b ? '读取失败' : '点右上角刷新查看';
-      const fmtStatus = s => ({active: '生效中', trialing: '试用中', past_due: '待付款', incomplete: '未完成付款', free_disabled: '免费额度已停用'}[String(s || '').toLowerCase()] || s || '');
-      const fmtTier = t => t ? t.charAt(0).toUpperCase() + t.slice(1).replace(/_/g, ' ') : '';
-      let rows;
-      if (b?.kind === 'balance') {
-        rows = `<div class="setting-row"><span>当前余额</span><strong>${esc(formatCustomAmount(b.value, b))}</strong></div>`
-          + (b.tier || b.status ? `<div class="setting-row"><span>账户状态</span><small>${esc([fmtTier(b.tier), fmtStatus(b.status)].filter(Boolean).join(' · '))}</small></div>` : '')
-          + (b.pending === true ? `<div class="setting-row"><span>结算状态</span><small>有待结算款项</small></div>` : '')
-          + (typeof b.free === 'boolean' ? `<div class="setting-row"><span>免费额度</span><small>${b.free ? '还有' : '没有或已用完'}</small></div>` : '');
-      } else if (b?.kind === 'quota') {
-        const ratio = b.limit ? Math.min(1, b.used / b.limit) : 0;
-        const unit = b.unit ? ' ' + b.unit : '';
-        rows = (b.tier || b.status ? `<div class="setting-row"><span>档位</span><small>${esc([fmtTier(b.tier), fmtStatus(b.status)].filter(Boolean).join(' · '))}</small></div>` : '')
-          + `<div class="field balance-meter"><div class="meter-label"><span>本期已用</span><output>${esc(number(b.used))}${b.limit ? ' / ' + esc(number(b.limit)) : ''}${esc(unit)}</output></div><span class="meter-track" role="img" aria-label="已用 ${Math.round(ratio * 100)}%"><i style="width:${(ratio * 100).toFixed(1)}%"></i></span></div>`
-          + `<div class="setting-row"><span>剩余额度</span><strong>${esc(number(b.left))}${esc(unit)}</strong></div>`
-          + (b.resetAt ? `<div class="setting-row"><span>下次重置</span><small>${esc(billingDate(b.resetAt) || '—')}</small></div>` : '');
-      } else if (b?.kind === 'usage') {
-        rows = `<div class="setting-row"><span>当前已用</span><strong>${esc(formatCustomAmount(b.used, b))}</strong></div>`
-          + (b.period ? `<div class="setting-row"><span>统计周期</span><small>${esc(b.period)}</small></div>` : '')
-          + (b.tier || b.status ? `<div class="setting-row"><span>账户状态</span><small>${esc([fmtTier(b.tier), fmtStatus(b.status)].filter(Boolean).join(' · '))}</small></div>` : '');
-      } else {
-        rows = `<div class="setting-row"><span>账户额度</span><small>${esc(state)}</small></div>`;
-      }
-      return '<section data-voice-balance-group>' + groupTitle('额度', help('按当前预设声明的余额接口读取（支持余额、额度进度、已用量三种模式）；配音后自动更新，查询失败不会影响正常配音。') + btn('refresh-balance', icon('refresh') + '刷新', 'chip-button', canQuery ? '' : 'disabled'))
-        + `<div class="group${b?.kind === 'quota' ? ' pad' : ''}">${rows}</div>${entry.error ? `<p class="error-copy hint">${esc(entry.error)}</p>` : ''}` + '</section>';
+      return customBalanceGroupHTML({ saved, needsKey, authOk: auth.ok, entry: balances.get(key) || {} });
     }
     if (!PRICED.includes(engine)) return '';
-    const saved = api.keyStatus(engine), entry = balances.get(engine) || {}, b = entry.value;
-    const state = !saved ? '填写密钥后可以查看' : entry.loading && !b ? '读取中' : entry.error && !b ? '读取失败' : '';
-    let rows;
-    if (b?.kind === 'characters') {
-      const ratio = b.limit ? Math.min(1, b.used / b.limit) : 0;
-      const status = {active: '生效中', trialing: '试用中', past_due: '待付款', incomplete: '未完成付款', free_disabled: '免费额度已停用'}[b.status] || '';
-      const tier = b.tier ? b.tier.charAt(0).toUpperCase() + b.tier.slice(1).replace(/_/g, ' ') : '未知';
-      rows = `<div class="setting-row"><span>档位</span><small>${esc(tier)}${status ? ' · ' + status : ''}</small></div>
-        <div class="field balance-meter"><div class="meter-label"><span>本期已用</span><output>${number(b.used)} / ${number(b.limit)}</output></div><span class="meter-track" role="img" aria-label="已用 ${Math.round(ratio * 100)}%"><i style="width:${(ratio * 100).toFixed(1)}%"></i></span></div>
-        <div class="setting-row"><span>剩余额度</span><strong>${number(b.left)}</strong></div>
-        <div class="setting-row"><span>下次重置</span><small>${b.resetAt ? billingDate(b.resetAt) || '—' : '—'}</small></div>`;
-    } else if (b?.kind === 'credit') {
-      rows = `<div class="setting-row"><span>API 余额</span><strong>$${b.credit.toFixed(2)}</strong></div>
-        <div class="setting-row"><span>免费额度</span><small>${b.free ? '还有' : '没有或已用完'}</small></div>`;
-    } else rows = `<div class="setting-row"><span>额度</span><small>${state || '—'}</small></div>`;
-    return '<section data-voice-balance-group>' + groupTitle('额度', help(engine === 'eleven' ? '每生成一句新语音后自动重新读取。ElevenLabs 按字符扣积分，v3/v4 等模型的倍率以官网为准。' : '每生成一句新语音后自动重新读取。金额是 Fish Audio 后台的 API 余额。') + btn('refresh-balance', icon('refresh') + '刷新', 'chip-button', saved ? '' : 'disabled'))
-      + `<div class="group${b?.kind === 'characters' ? ' pad' : ''}">${rows}</div>${entry.error ? `<p class="error-copy hint">${esc(entry.error)}</p>` : ''}` + '</section>';
+    return pricedBalanceGroupHTML({ engine, saved: api.keyStatus(engine), entry: balances.get(engine) || {} });
   }
 
   /** Fish: which way lines are paid for, as the page sees it. A connection saved before the choice existed has none,
@@ -1030,91 +971,25 @@ export function enginesApp(ctx) {
     changed();
   }
   function openCustomPresetExport() {
-    try {
-      if (dirty) { api.saveConnection('custom', draft()); dirty = false; }
-      const out = api.exportCustomPreset();
-      const d = ctx.dialog('导出语音预设', `<p class="help-copy">已按白名单重建：仅包含接口地址、请求格式、余额字段映射与高级参数定义；不包含 API 密钥、个人音色或你调整的参数值。</p>`
-        + (out.warnings.length ? `<div class="custom-report"><p>导出时已自动脱敏：</p><ul class="custom-steps">${out.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : '')
-        + `<div class="group pad">${field('预设 JSON', `<textarea class="code" rows="9" readonly data-preset-export-json spellcheck="false">${esc(out.json)}</textarea>`)}</div>`
-        + `<div class="actions">${btn('preset-copy', icon('copy') + '复制 JSON', 'secondary')}${btn('preset-download', icon('download') + '下载文件', 'primary')}</div>`);
-      d.body.addEventListener('click', async e => {
-        if (e.target.closest('[data-action=preset-copy]')) {
-          try { await ctx.win.navigator.clipboard.writeText(out.json); ctx.notify('已复制预设 JSON'); }
-          catch {
-            const box = d.body.querySelector('[data-preset-export-json]');
-            box?.select?.();
-            ctx.notify('请长按或 Ctrl+C 手动复制上方内容');
-          }
-        }
-        if (e.target.closest('[data-action=preset-download]')) {
-          try {
-            const blob = new ctx.win.Blob([out.json], {type: 'application/json'});
-            const name = await saveFile(ctx.doc, blob, (out.envelope.preset.id || 'custom-tts-preset') + '.json');
-            ctx.notify('已下载 ' + name);
-          } catch (error) { ctx.notify(error.message, {error: true}); }
-        }
-      });
-    } catch (error) { ctx.notify(error.message, {error: true}); }
+    openCustomPresetExportDialog({
+      ctx,
+      api,
+      flushDraft: () => { if (dirty) { api.saveConnection('custom', draft()); dirty = false; } },
+    });
   }
   function openCustomPresetImport() {
-    const d = ctx.dialog('导入语音预设', `<p class="help-copy">仅读取静态 JSON 预设定义，不执行脚本，导入后<strong>不会自动发起网络请求</strong>。更新已有预设时，你的音色、模型和已调参数会被保留。</p>`
-      + `<div class="group pad">${field('粘贴预设 JSON 或选择文件', `<textarea class="code" rows="7" data-preset-import-text placeholder="粘贴 st-iphonie-custom-tts-preset JSON 内容" spellcheck="false"></textarea>`)}`
-      + `<div class="actions">${btn('preset-pick-file', icon('import') + '选择 JSON 文件', 'secondary small')}${btn('preset-preview', '解析预览', 'secondary small')}</div>`
-      + `<input type="file" accept=".json,application/json" data-preset-file hidden></div>`
-      + `<div data-preset-import-preview></div>`);
-    let latestRaw = '';
-    const renderPreview = raw => {
-      const box = d.body.querySelector('[data-preset-import-preview]');
-      if (!box) return;
-      latestRaw = String(raw || '').trim();
-      if (!latestRaw) { box.innerHTML = ''; return; }
-      try {
-        const info = api.inspectCustomPresetImport(latestRaw);
-        const matchRow = info.matchingSet ? `匹配已有预设「${esc(info.matchingSet.name)}」${info.matchingSet.version ? `（当前 v${esc(info.matchingSet.version)}）` : ''}` : '';
-        box.innerHTML = `<div class="group pad" data-preset-preview-card>`
-          + `<div class="setting-row"><span>预设名称</span><strong>${esc(info.name)} · v${esc(info.templateVersion)}</strong></div>`
-          + `<div class="setting-row"><span>目标域名</span><small class="mono">${esc(info.origin || '—')}</small></div>`
-          + `<div class="setting-row"><span>附加能力</span><small>${esc([info.controlsCount ? `${info.controlsCount} 项高级参数` : '无额外高级参数', info.hasBalance ? '支持余额查询' : '不含余额查询'].join(' · '))}</small></div>`
-          + (info.note ? `<p class="hint" style="white-space:pre-line">${esc(info.note)}</p>` : '')
-          + (matchRow ? `<p class="hint">${matchRow}</p>` : '')
-          + (info.warnings.length ? `<div class="custom-report"><p>安全检查提示：</p><ul class="custom-steps">${info.warnings.map(w => `<li>${esc(w)}</li>`).join('')}</ul></div>` : '')
-          + (info.originChanged ? `<div class="custom-report bad" data-preset-origin-warning><p><strong>注意：接口域名已变化</strong></p><p class="hint">已保存密钥原授权给 <code>${esc(info.prevOrigin)}</code>，新预设指向 <code>${esc(info.origin)}</code>。更新后将暂停向新域名发送旧密钥，需你手动确认授权。</p></div>` : '')
-          + `<div class="actions">`
-          + (info.matchingSet ? btn('preset-apply-update', `更新「${esc(info.matchingSet.name)}」（保留配置）`, 'primary', `data-target="${esc(info.matchingSet.id)}"`) : info.activeSet ? btn('preset-apply-update', `更新当前「${esc(info.activeSet.name)}」（保留配置）`, 'secondary', `data-target="${esc(info.activeSet.id)}"`) : '')
-          + btn('preset-apply-new', '新建一套接口导入', info.matchingSet ? 'secondary' : 'primary')
-          + `</div></div>`;
-      } catch (error) {
-        box.innerHTML = `<div class="custom-report bad"><p>✗ ${esc(error.message)}</p></div>`;
-      }
-    };
-    const fileInput = d.body.querySelector('[data-preset-file]');
-    const textBox = d.body.querySelector('[data-preset-import-text]');
-    fileInput?.addEventListener('change', async () => {
-      const file = fileInput.files?.[0];
-      fileInput.value = '';
-      if (!file) return;
-      const text = await file.text();
-      if (textBox) textBox.value = text;
-      renderPreview(text);
-    });
-    textBox?.addEventListener('paste', () => ctx.win.setTimeout(() => { if (d.live && textBox.value.trim()) renderPreview(textBox.value); }, 0));
-    d.body.addEventListener('click', e => {
-      if (e.target.closest('[data-action=preset-pick-file]')) { fileInput?.click(); return; }
-      if (e.target.closest('[data-action=preset-preview]')) { renderPreview(textBox?.value || ''); return; }
-      const applyUpdate = e.target.closest('[data-action=preset-apply-update]');
-      const applyNew = e.target.closest('[data-action=preset-apply-new]');
-      if (!applyUpdate && !applyNew) return;
-      try {
-        const res = api.importCustomPreset(latestRaw || textBox?.value || '', applyNew ? {mode: 'new'} : {mode: 'update', targetSetId: applyUpdate.dataset.target || ''});
+    openCustomPresetImportDialog({
+      ctx,
+      api,
+      onImported: res => {
         drafts.delete('custom');
         customAddress = null; customFound = null; customNote = ''; dirty = false;
         balances.delete(balanceKey('custom'));
-        d.close();
         render();
         ctx.notify(res.originChanged
           ? `已更新预设定义；因域名变化，发送旧密钥前需确认授权`
           : res.mode === 'updated' ? '已更新预设定义，你的音色与已调参数均已保留' : `已导入新接口「${res.set?.name || '新预设'}」（未发起任何网络请求）`);
-      } catch (error) { ctx.notify(error.message, {error: true}); }
+      },
     });
   }
   /** Settings found or picked: replaces Preset Definition while preserving User Overrides & keyOrigin guard. */
@@ -1182,26 +1057,7 @@ export function enginesApp(ctx) {
     ctx.notify(`服务列出了 ${list.count} 个音色，角色 App 里能直接选`);
   }
 
-  function extraParamsFold(prefix, extraParams, isEmbed) {
-    const extra = normalizeExtraParams(extraParams);
-    const filled = countExtraParams(extra);
-    const bodyPlaceholder = isEmbed
-      ? 'YAML 或 JSON 对象，示例：\ndimensions: 1024\nencoding_format: float'
-      : 'YAML 或 JSON 对象，示例：\ntop_k: 20\nrepetition_penalty: 1.1';
-    const excludePlaceholder = isEmbed
-      ? 'YAML 数组或每行一个参数名，示例：\n- truncate'
-      : 'YAML 数组或每行一个参数名，示例：\n- frequency_penalty\n- presence_penalty';
-    const headerPlaceholder = 'YAML 或 JSON 对象，示例：\nCustomHeader: 自定义值\nAnotherHeader: 自定义值';
-    return `<details class="extra-params-fold" data-extra-fold="${prefix}">
-      <summary><span>附加参数</span><small data-extra-badge="${prefix}">${filled ? `已填 ${filled} 项` : '点击展开'}</small></summary>
-      <div class="extra-params-body">
-        <p class="hint">写法与酒馆原生 Custom 源的「附加参数」相同，支持 YAML 或 JSON，每套接口单独保存。</p>
-        ${field('包括主体参数', textArea(prefix + '-extra-includeBody', extra.includeBody || '', `rows="4" spellcheck="false" placeholder="${esc(bodyPlaceholder)}"`), '合并到请求主体 JSON 中的额外字段（YAML 或 JSON 对象）。')}
-        ${field('排除主体参数', textArea(prefix + '-extra-excludeBody', extra.excludeBody || '', `rows="3" spellcheck="false" placeholder="${esc(excludePlaceholder)}"`), '发送前从请求主体中删除的参数名（YAML 数组、JSON 数组或每行一个字段名）。')}
-        ${field('包括请求标头', textArea(prefix + '-extra-includeHeaders', extra.includeHeaders || '', `rows="3" spellcheck="false" placeholder="${esc(headerPlaceholder)}"`), '追加到 HTTP 请求头的自定义标头（YAML 或 JSON 对象）。')}
-      </div>
-    </details>`;
-  }
+  const extraParamsFold = (prefix, extraParams, isEmbed) => extraParamsFoldHTML(prefix, extraParams, isEmbed);
   function updateExtraParamField(prefix, fieldKey, rawValue, preset) {
     const next = {...(preset.extraParams || {}), [fieldKey]: rawValue};
     const cleaned = normalizeExtraParams(next);

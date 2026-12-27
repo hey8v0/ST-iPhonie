@@ -595,23 +595,67 @@ export class NovelAIClient {
     const reader = response.body?.getReader?.();
     if (!reader) return unzipFirstImage(await response.arrayBuffer());
     const steps = body.parameters.steps;
-    let held = new Uint8Array(0), final = null, failed = '', checked = false;
+    const chunks = [];
+    let total = 0, final = null, failed = '', checked = false;
+    const concatAll = () => {
+      if (chunks.length === 1) return chunks[0];
+      const out = new Uint8Array(total);
+      let off = 0;
+      for (const c of chunks) { out.set(c, off); off += c.byteLength; }
+      return out;
+    };
+    const peekByte = index => {
+      let left = index;
+      for (const c of chunks) {
+        if (left < c.byteLength) return c[left];
+        left -= c.byteLength;
+      }
+      return 0;
+    };
     for (;;) {
       const {done, value} = await reader.read();
       if (done) break;
-      const next = new Uint8Array(held.length + value.length);
-      next.set(held); next.set(value, held.length); held = next;
-      // A relay may answer the stream's address with the usual ZIP.
-      if (!checked && held.length >= 2) { checked = true; if (held[0] === 0x50 && held[1] === 0x4b) { for (;;) { const more = await reader.read(); if (more.done) break; const all = new Uint8Array(held.length + more.value.length); all.set(held); all.set(more.value, held.length); held = all; } return unzipFirstImage(held.buffer.slice(held.byteOffset, held.byteOffset + held.byteLength)); } }
-      while (held.length >= 4) {
-        const size = new DataView(held.buffer, held.byteOffset, 4).getUint32(0);
-        if (held.length < 4 + size) break;
-        const frame = unpack(held.subarray(4, 4 + size));
-        held = held.slice(4 + size);
+      if (!value?.byteLength) continue;
+      chunks.push(value);
+      total += value.byteLength;
+      // A relay may answer the stream's address with the usual ZIP; accumulate chunks linearly without O(n^2) copying.
+      if (!checked && total >= 2) {
+        checked = true;
+        if (peekByte(0) === 0x50 && peekByte(1) === 0x4b) {
+          for (;;) {
+            const more = await reader.read();
+            if (more.done) break;
+            if (!more.value?.byteLength) continue;
+            chunks.push(more.value);
+            total += more.value.byteLength;
+          }
+          const all = concatAll();
+          return unzipFirstImage(all.buffer.slice(all.byteOffset, all.byteOffset + all.byteLength));
+        }
+      }
+      if (total < 4) continue;
+      const firstSize = ((peekByte(0) << 24) | (peekByte(1) << 16) | (peekByte(2) << 8) | peekByte(3)) >>> 0;
+      if (total < 4 + firstSize) continue;
+      // Only materialize a contiguous buffer once at least one complete msgpack frame is ready.
+      const flat = concatAll();
+      let off = 0;
+      while (flat.byteLength - off >= 4) {
+        const size = new DataView(flat.buffer, flat.byteOffset + off, 4).getUint32(0);
+        if (flat.byteLength - off < 4 + size) break;
+        const frame = unpack(flat.subarray(off + 4, off + 4 + size));
+        off += 4 + size;
         const image = typeof frame?.image === 'string' ? Uint8Array.from(atob(frame.image), c => c.charCodeAt(0)) : frame?.image;
         if (frame?.event_type === 'error') failed = String(frame.message || 'NovelAI 没画成');
         else if (frame?.event_type === 'intermediate' && image) onFrame({image: new Blob([image], {type: pictureType(image)}), step: Number(frame.step_ix) || 0, steps});
         else if (frame?.event_type === 'final' && image) final = new Blob([image], {type: pictureType(image)});
+      }
+      chunks.length = 0;
+      if (off < flat.byteLength) {
+        const tail = flat.slice(off);
+        chunks.push(tail);
+        total = tail.byteLength;
+      } else {
+        total = 0;
       }
     }
     if (final) return final;

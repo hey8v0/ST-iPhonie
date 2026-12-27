@@ -16,7 +16,7 @@ export async function registerBilibiliModule(router, ctx) {
   ]);
   const session = createBiliSession({ cookies: ctx.cookies, fetcher: ctx.fetcher });
   const bili = createBiliApi({ session, cookies: ctx.cookies, fetcher: ctx.fetcher });
-  const extra = createBiliExtraApi({ session, fetcher: ctx.fetcher });
+  const extra = createBiliExtraApi({ session, fetcher: ctx.fetcher, lookup: ctx.lookup });
   const ffmpegAvailable = detectFfmpeg();
 
   // Auth & QR login
@@ -137,7 +137,7 @@ export async function registerBilibiliModule(router, ctx) {
           bvid = detail.bvid;
         }
         const hd = await extra.resolveDashHd({ bvid, aid: query.aid, cid, qn: Number(query.qn) || 80 });
-        await streamMuxedDash({ req, res, videoUrl: hd.videoUrl, audioUrl: hd.audioUrl });
+        await streamMuxedDash({ req, res, videoUrl: hd.videoUrl, audioUrl: hd.audioUrl, lookup: ctx.lookup });
         return;
       } catch {
         // Gracefully fall back to direct MP4 stream if DASH HD mux fails
@@ -162,6 +162,7 @@ export async function registerBilibiliModule(router, ctx) {
         onUpstreamError: (_u, status) => {
           if (status === 403 || status === 404 || status === 410) bili.invalidatePlayCache(media.cacheKey);
         },
+        lookup: ctx.lookup,
         fetcher: ctx.fetcher,
       });
     } catch (err) {
@@ -181,6 +182,7 @@ export async function registerBilibiliModule(router, ctx) {
           targetUrl: fallback.url,
           targetUrls: fallback.urls,
           contentType: 'video/mp4',
+          lookup: ctx.lookup,
           fetcher: ctx.fetcher,
         });
         return;
@@ -191,7 +193,7 @@ export async function registerBilibiliModule(router, ctx) {
 
   // Cover & avatar image proxy (adds Bilibili Referer so covers never break)
   router.get('/image', async ({ req, res, query }) => {
-    await proxyBiliImage({ req, res, targetUrl: query.url, fetcher: ctx.fetcher });
+    await proxyBiliImage({ req, res, targetUrl: query.url, lookup: ctx.lookup, fetcher: ctx.fetcher });
   });
 
   return {

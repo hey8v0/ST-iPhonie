@@ -15,7 +15,7 @@ function normalizeImg(url) {
   return s;
 }
 
-export function createBiliExtraApi({ session, fetcher = globalThis.fetch }) {
+export function createBiliExtraApi({ session, fetcher = globalThis.fetch, lookup = null }) {
   // ---------- Bangumi (番剧) ----------
   async function getBangumiList(page = 1) {
     const headers = await session.buildHeaders();
@@ -195,6 +195,8 @@ export function createBiliExtraApi({ session, fetcher = globalThis.fetch }) {
       fallbackContentType: url.pathname.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t',
       cacheControl: 'no-store',
       timeoutMs: 20000,
+      allowHosts: LIVE_STREAM_HOSTS,
+      lookup,
       fetcher,
     });
   }

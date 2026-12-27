@@ -97,13 +97,6 @@ export function createRouter(prefix = '') {
   const routes = [];
   const basePrefix = prefix ? '/' + String(prefix).replace(/^\/+|\/+$/g, '') : '';
 
-  function add(method, path, handler) {
-    const full = basePrefix + (path === '/' ? '' : '/' + String(path).replace(/^\/+/, ''));
-    const compiled = compilePattern(full || '/');
-    routes.push({ method: method.toUpperCase(), ...compiled, handler });
-    return api;
-  }
-
   function mount(subPrefix, subRouter) {
     const subBase = basePrefix + '/' + String(subPrefix).replace(/^\/+|\/+$/g, '');
     for (const r of subRouter._routes) {

@@ -54,6 +54,7 @@ export function createTurnProcessingController({
     callGenerationModel,
     extractTaggedContent,
     isChatReady = () => true,
+    getChatIdentity = () => '',
     captureOwnership = () => null,
     verifyOwnership = () => null,
     waitUntilIdle = null,
@@ -62,6 +63,23 @@ export function createTurnProcessingController({
 } = {}) {
     let inlineCaptureTimer = null;
     const healAttempts = new Map();
+    const MAX_HEAL_ATTEMPT_ENTRIES = 200;
+    function healAttemptKey(floorId, signature, targetState = ensureState()) {
+        const scope = String(
+            getChatIdentity?.()
+            || targetState?.chatGuard?.ownerChatId
+            || targetState?.chatGuard?.ownerIntegrity
+            || 'default',
+        );
+        return `${scope}|${floorId}|${signature}`;
+    }
+    function noteHealAttempt(key, count) {
+        healAttempts.delete(key);
+        healAttempts.set(key, count);
+        while (healAttempts.size > MAX_HEAL_ATTEMPT_ENTRIES) {
+            healAttempts.delete(healAttempts.keys().next().value);
+        }
+    }
     // Replies of older versions carry a <rpEvents> block; it is never summary material.
     const stripRpProtocol = text => String(text || '').replace(/<rpEvents\b[^>]*>[\s\S]*?(?:<\/rpEvents\s*>|$)/gi, '').trim();
 
@@ -561,7 +579,7 @@ export function createTurnProcessingController({
                         liveAfterCommit.turnSummary.lastRun = { status: 'done', messageId: floorId };
                     }
                 }
-                healAttempts.delete(`${floorId}|${signature}`);
+                healAttempts.delete(healAttemptKey(floorId, signature, liveAfterCommit));
                 saveState();
                 updateInjectionFromSummaries();
                 await saveChatConditional();
@@ -643,13 +661,13 @@ export function createTurnProcessingController({
             const blocks = buildTurnBlocksForTurn(turn, live);
             if (!blocks.length) continue;
             const { signature } = turnSignatureOf(blocks);
-            const attemptKey = `${floorId}|${signature}`;
+            const attemptKey = healAttemptKey(floorId, signature, live);
             const tried = healAttempts.get(attemptKey) || 0;
             if (tried >= MAX_HEAL_ATTEMPTS_PER_FLOOR) {
                 exhausted.push(floorId);
                 continue;
             }
-            healAttempts.set(attemptKey, tried + 1);
+            noteHealAttempt(attemptKey, tried + 1);
             try {
                 const res = await processTurnForFloor(turn, { manual: false, isHeal: true });
                 if (res?.status === 'done') {

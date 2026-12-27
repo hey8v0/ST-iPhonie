@@ -95,33 +95,58 @@ function countRecordChanges(records = [], baseline = null) {
 export function createLocalVectorStore(options = {}) {
     const maxChats = Math.max(4, Number(options.maxChats || 64));
     const dbName = String(options.dbName || 'bakemono-vector-sidecar-v1');
+    const retryDelayMs = Math.max(0, Number(options.retryDelayMs ?? 30000));
     let indexedDB;
     try { indexedDB = Object.hasOwn(options, 'indexedDB') ? options.indexedDB : globalThis.indexedDB; } catch {}
     let connection = null;
-    let unavailable = false;
+    let unavailableUntil = 0;
+
+    const isUnavailable = () => unavailableUntil > Date.now();
+    const markUnavailable = () => {
+        unavailableUntil = Date.now() + retryDelayMs;
+        connection = null;
+    };
 
     function open() {
-        if (!indexedDB || unavailable) return Promise.resolve(null);
-        if (!connection) connection = new Promise(resolve => {
-            let settled = false;
-            const finish = db => { if (!settled) { settled = true; clearTimeout(timer); resolve(db); } else db?.close(); };
-            const timer = setTimeout(() => { unavailable = true; finish(null); }, 1500);
-            try {
-                const request = indexedDB.open(dbName, 1);
-                request.onupgradeneeded = () => {
-                    const db = request.result;
-                    if (!db.objectStoreNames.contains('snapshots')) {
-                        const store = db.createObjectStore('snapshots', { keyPath: 'key' });
-                        store.createIndex('updatedAt', 'updatedAt');
-                    }
-                };
-                request.onsuccess = () => {
-                    request.result.onversionchange = () => { request.result.close(); unavailable = true; connection = null; };
-                    finish(request.result);
-                };
-                request.onerror = request.onblocked = () => { unavailable = true; finish(null); };
-            } catch { unavailable = true; finish(null); }
-        });
+        if (!indexedDB || isUnavailable()) return Promise.resolve(null);
+        if (!connection) {
+            const pending = new Promise(resolve => {
+                let settled = false;
+                const finish = db => { if (!settled) { settled = true; clearTimeout(timer); resolve(db); } else { try { db?.close(); } catch {} } };
+                const timer = setTimeout(() => {
+                    if (connection === pending) connection = null;
+                    markUnavailable();
+                    finish(null);
+                }, 1500);
+                try {
+                    const request = indexedDB.open(dbName, 1);
+                    request.onupgradeneeded = () => {
+                        const db = request.result;
+                        if (!db.objectStoreNames.contains('snapshots')) {
+                            const store = db.createObjectStore('snapshots', { keyPath: 'key' });
+                            store.createIndex('updatedAt', 'updatedAt');
+                        }
+                    };
+                    request.onsuccess = () => {
+                        const db = request.result;
+                        db.onversionchange = () => { try { db.close(); } catch {} markUnavailable(); };
+                        db.onclose = () => { if (connection === pending) connection = null; };
+                        unavailableUntil = 0;
+                        finish(db);
+                    };
+                    request.onerror = request.onblocked = () => {
+                        if (connection === pending) connection = null;
+                        markUnavailable();
+                        finish(null);
+                    };
+                } catch {
+                    if (connection === pending) connection = null;
+                    markUnavailable();
+                    finish(null);
+                }
+            });
+            connection = pending;
+        }
         return connection;
     }
 
@@ -131,14 +156,21 @@ export function createLocalVectorStore(options = {}) {
         return new Promise(resolve => {
             let result = null, settled = false, tx;
             const finish = value => { if (!settled) { settled = true; clearTimeout(timer); resolve(value); } };
-            const timer = setTimeout(() => { unavailable = true; try { tx?.abort(); } catch {} finish(null); }, 2500);
+            const timer = setTimeout(() => {
+                markUnavailable();
+                try { tx?.abort(); } catch {}
+                finish(null);
+            }, 2500);
             try {
                 tx = db.transaction('snapshots', mode);
                 const request = operation(tx.objectStore('snapshots'));
                 if (request) request.onsuccess = () => { result = request.result; };
                 tx.oncomplete = () => finish(result ?? true);
                 tx.onabort = tx.onerror = () => finish(null);
-            } catch { finish(null); }
+            } catch {
+                connection = null;
+                finish(null);
+            }
         });
     }
 
@@ -540,7 +572,9 @@ export function createVectorSidecar({
         })();
 
         loading.set(vectorMemory, run);
-        return run;
+        return run.finally(() => {
+            if (loading.get(vectorMemory) === run) loading.delete(vectorMemory);
+        });
     }
 
     return { save, saveLocal, load, cleanupRemote, clear, getPendingRemoteStatus };

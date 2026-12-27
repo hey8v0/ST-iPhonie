@@ -7,7 +7,8 @@
 // one in a thousand chunks of desert, a pool in a sandstone rim under a little roof, suspicious sand under its water.
 import {hash, rng} from './noise.js';
 import {ID, BLOCKS, MINY, HEIGHT, SEA, withMeta} from './blocks.js';
-import {landAt, worldOf, getBlock, setBlock, BIOMES} from './gen.js';
+import {landAt, worldOf, BIOMES} from './terrain.js';
+import {getBlock, setBlock} from './column.js';
 
 const REGION = 32 * 16, W = 21, Y0 = -14, H = 25;   // a pyramid: 21 × 21, from 14 under its floor to 10 over it
 const INSIDE = 0xFFFF;                               // air the building makes (its rooms, the shaft)

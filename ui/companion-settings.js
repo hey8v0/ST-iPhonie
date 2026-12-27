@@ -91,12 +91,19 @@ export function openCompanionSheet(ctx, { onChanged = () => {}, over = false } =
       <p class="hint" style="margin:0"><strong>最后一步：</strong>打开酒馆根目录 <code>config.yaml</code>，把 <code>enableServerPlugins</code> 改为 <code>true</code>，完全重启酒馆即可。</p>
     </div>`;
 
-    const customSection = `<details class="tool-fold" style="margin-top:10px"${cfg.url ? ' open' : ''}>
+    const hasToken = Boolean(api.keyStatus?.('companion'));
+    const tokenHint = hasToken ? (api.keyHint?.('companion') || '已保存') : '';
+    const customSection = `<details class="tool-fold" style="margin-top:10px"${(cfg.url || hasToken || health?.authRequired) ? ' open' : ''}>
       <summary>高级：独立后端地址（云酒馆 / 无法改 plugins 目录时用）</summary>
       <div class="group pad" style="margin-top:6px">
         ${field('独立服务地址（留空默认连本酒馆服务端插件）', input('comp-url', cfg.url || '', 'url', 'placeholder="例如 http://127.0.0.1:3789" autocomplete="off"'))}
         <p class="hint" style="margin:4px 0 8px">在 Termux 或电脑里运行 <code>node standalone.mjs 3789</code> 后可在此填入地址；日常用酒馆 plugins 模式请留空。</p>
-        <div class="actions" style="justify-content:flex-start">
+        ${field(
+          hasToken ? `独立访问令牌（末尾 ${tokenHint}）` : '独立访问令牌（可选）',
+          `<div class="music-selfhost">${input('comp-token', '', 'password', 'placeholder="监听 0.0.0.0 或开启 COMPANION_TOKEN 时填写" autocomplete="off"')}${btn('comp-save-token', '保存', 'secondary small')}${hasToken ? btn('comp-clear-token', '清除', 'secondary small') : ''}</div>`,
+          '仅独立模式启用令牌校验时需要；令牌保存在本机密钥库中，不会随普通设置导出。'
+        )}
+        <div class="actions" style="justify-content:flex-start;margin-top:8px">
           ${btn('comp-save-url', '保存地址并检测', 'primary small')}
           ${cfg.url ? btn('comp-clear-url', '恢复默认插件模式', 'secondary small') : ''}
         </div>
@@ -190,8 +197,20 @@ export function openCompanionSheet(ctx, { onChanged = () => {}, over = false } =
         const ttsUrl = (health?.base || '/api/plugins/st-iphonie-companion') + '/tts/v1/audio/speech';
         const ok = await copyText(ctx.win, ttsUrl);
         ctx.notify(ok ? '已复制免费 Edge-TTS 地址，可粘贴到「引擎 → 自己的接口」（音色填 zh-CN-XiaoxiaoNeural）' : '没能自动复制，请稍后重试', ok ? {} : { error: true });
+      } else if (act === 'comp-save-token') {
+        const tok = d.body.querySelector('[data-field=comp-token]')?.value.trim() || '';
+        if (!tok) { ctx.notify('请先粘贴独立访问令牌', { error: true }); return; }
+        api.setKey('companion', tok);
+        ctx.notify('独立访问令牌已保存');
+        await probe(true);
+      } else if (act === 'comp-clear-token') {
+        api.clearKey('companion');
+        ctx.notify('已清除独立访问令牌');
+        await probe(true);
       } else if (act === 'comp-save-url') {
         const val = d.body.querySelector('[data-field=comp-url]')?.value.trim() || '';
+        const typedTok = d.body.querySelector('[data-field=comp-token]')?.value.trim() || '';
+        if (typedTok) api.setKey('companion', typedTok);
         api.saveCompanion({ url: val });
         await probe(true);
       } else if (act === 'comp-clear-url') {

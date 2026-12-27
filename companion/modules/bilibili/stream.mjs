@@ -23,7 +23,7 @@ export const BILI_IMAGE_HOSTS = Object.freeze([
   '*.acgvideo.com',
 ]);
 
-export async function proxyBiliMedia({ req, res, targetUrl, targetUrls = null, contentType = 'video/mp4', forceContentType = '', onUpstreamError = null, fetcher = globalThis.fetch }) {
+export async function proxyBiliMedia({ req, res, targetUrl, targetUrls = null, contentType = 'video/mp4', forceContentType = '', onUpstreamError = null, lookup = null, fetcher = globalThis.fetch }) {
   const rawList = (Array.isArray(targetUrls) && targetUrls.length ? targetUrls : [targetUrl]).filter(Boolean);
   const safeUrls = [];
   for (const raw of rawList) {
@@ -52,12 +52,14 @@ export async function proxyBiliMedia({ req, res, targetUrl, targetUrls = null, c
     forceContentType,
     cacheControl: 'private, max-age=300',
     timeoutMs: 9000,
+    allowHosts: BILI_MEDIA_HOSTS,
+    lookup,
     onUpstreamError,
     fetcher,
   });
 }
 
-export async function proxyBiliImage({ req, res, targetUrl, fetcher = globalThis.fetch }) {
+export async function proxyBiliImage({ req, res, targetUrl, lookup = null, fetcher = globalThis.fetch }) {
   const normalized = String(targetUrl || '').trim().replace(/^\/\//, 'https://').replace(/^http:\/\//i, 'https://');
   const url = assertPublicUrl(normalized, { allowHosts: BILI_IMAGE_HOSTS });
   await pipeUpstreamStream({
@@ -71,7 +73,13 @@ export async function proxyBiliImage({ req, res, targetUrl, fetcher = globalThis
     },
     fallbackContentType: 'image/jpeg',
     cacheControl: 'public, max-age=86400',
+    extraResponseHeaders: {
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+    },
     timeoutMs: 15000,
+    allowHosts: BILI_IMAGE_HOSTS,
+    lookup,
     fetcher,
   });
 }

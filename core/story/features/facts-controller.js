@@ -40,6 +40,7 @@ export function createFactsController({
     // The model's context size in tokens (0 when it cannot be read), for the automatic injection budget.
     getContextTokens = () => 0,
     getUserName = () => '',
+    getChatIdentity = () => '',
     setTimer = (fn, ms) => setTimeout(fn, ms),
     clearTimer = id => clearTimeout(id),
     now = () => new Date().toISOString(),
@@ -68,6 +69,10 @@ export function createFactsController({
         return hash;
     };
     const ms = value => { const parsed = Date.parse(String(value || '')); return Number.isFinite(parsed) ? parsed : NaN; };
+    const resolveChatIdForState = target => {
+        const liveId = typeof getChatIdentity === 'function' ? String(getChatIdentity() || '').trim() : '';
+        return liveId || String(target?.chatId || '').trim();
+    };
 
     function facts(state = getState()) {
         if (!state.facts || state.facts.version !== 1 || !Array.isArray(state.facts.cards)) state.facts = normalizeFacts(state.facts);
@@ -626,7 +631,13 @@ export function createFactsController({
     // its floors; one older than the cursor (backfilled, or edited since it was read) is marked, and the model is
     // told not to turn the current state back to that time.
     const templateIsStock = state => effectiveFactsPrompt(state.generationPrompts?.facts) === effectiveFactsPrompt('');
-    const factStamp = f => getHash(JSON.stringify([f.revision, f.cards, f.reflection, f.conflicts, f.integrated, f.deepStageCursor]));
+    const canonicalJson = value => {
+        if (value === null || typeof value !== 'object') return JSON.stringify(value);
+        if (Array.isArray(value)) return '[' + value.map(item => item === undefined ? 'null' : canonicalJson(item)).join(',') + ']';
+        const keys = Object.keys(value).filter(k => value[k] !== undefined).sort();
+        return '{' + keys.map(k => JSON.stringify(k) + ':' + canonicalJson(value[k])).join(',') + '}';
+    };
+    const factStamp = f => getHash(canonicalJson([f?.revision ?? 0, f?.cards || [], f?.reflection || null, f?.conflicts || [], f?.integrated ?? null, f?.deepStageCursor ?? null]));
     const fault = (code, message, stage = 'validation') => Object.assign(new Error(message), { code, stage });
 
     function serializeQuarantinedOps(list = []) {
@@ -673,23 +684,47 @@ export function createFactsController({
     async function commitFacts(state, next, {task, removeDraft, addDraft} = {}) {
         const current = state.facts;
         if (!isChatReady() || !isSameSaveState(state, getState())) throw fault('chat_switched', '聊天已切换，结果未写入。');
-        if (addDraft) state.drafts = state.drafts.filter(d => d.id !== addDraft.id);
+        const hasDraft = (targetState, draft) => Boolean(draft && Array.isArray(targetState?.drafts)
+            && targetState.drafts.some(d => d === draft || (d?.id && draft.id && d.id === draft.id)));
+        const dropDraft = (targetState, draft) => {
+            if (!draft || !Array.isArray(targetState?.drafts)) return;
+            targetState.drafts = targetState.drafts.filter(d => d !== draft && (!draft.id || d?.id !== draft.id));
+        };
+        if (addDraft) dropDraft(state, addDraft);
         if (persistFacts) {
+            const initialLive = getState();
             const stamp = factStamp(current);
-            const verify = () => {
-                if (getState() !== state || !isChatReady() || stamp !== factStamp(state.facts))
-                    throw fault('stale_facts','正在保存时聊天或事实已变化，请重新检查。');
-                if (removeDraft && !state.drafts.includes(removeDraft)) throw fault('stale_source','草稿已移除。');
-                if (task?.metadata?.sourceFingerprint && sourceSignature(task,state) !== task.metadata.sourceFingerprint)
-                    throw fault('stale_source','材料已改变，未应用旧结果。');
-                if (task) checkMaterials(task,state);
-                if (removeDraft) checkMaterials(removeDraft,state);
+            const nextStamp = next ? factStamp(next) : '';
+            const verify = ({ postSave = false } = {}) => {
+                const live = getState();
+                if (!live || !isChatReady() || !isSameSaveState(state, live))
+                    throw fault('stale_facts', '正在保存时聊天或事实已变化，请重新检查。');
+                const liveFacts = live.facts || current;
+                const liveStamp = factStamp(liveFacts);
+                const swappedWithStaged = postSave && live !== initialLive && (next ? liveStamp === nextStamp : liveStamp === stamp);
+                if (liveStamp !== stamp && !swappedWithStaged)
+                    throw fault('stale_facts', '正在保存时聊天或事实已变化，请重新检查。');
+                if (removeDraft && !hasDraft(live, removeDraft) && !(postSave && live !== initialLive))
+                    throw fault('stale_source', '草稿已移除。');
+                if (task?.metadata?.sourceFingerprint && sourceSignature(task, live) !== task.metadata.sourceFingerprint)
+                    throw fault('stale_source', '材料已改变，未应用旧结果。');
+                if (task) checkMaterials(task, live);
+                if (removeDraft) checkMaterials(removeDraft, live);
             };
             const result = await persistFacts(state, {next, task, removeDraft, addDraft}, verify);
             if (!result?.ok || !result.durable) throw fault('save_failed',result?.reason || '酒馆没有确认保存，未应用整理结果。','save');
         }
-        if (addDraft) state.drafts.unshift(addDraft);
-        if (removeDraft) state.drafts = state.drafts.filter(d => d !== removeDraft);
+        const liveAfter = getState();
+        const applyDraftsTo = target => {
+            if (!target || typeof target !== 'object') return;
+            target.drafts = Array.isArray(target.drafts) ? target.drafts : [];
+            if (addDraft) {
+                dropDraft(target, addDraft);
+                target.drafts.unshift(addDraft);
+            }
+            if (removeDraft) dropDraft(target, removeDraft);
+        };
+        applyDraftsTo(state);
         if (next) {
             // Preserve references used by callers and the active projection.
             const prior = new Map(current.cards.map(c => [c.id,c]));
@@ -702,6 +737,10 @@ export function createFactsController({
             Object.assign(current,next);
             for (const k of Object.keys(current)) if (!(k in next)) delete current[k];
             state.facts = current;
+        }
+        if (liveAfter && liveAfter !== state && isSameSaveState(state, liveAfter)) {
+            applyDraftsTo(liveAfter);
+            if (next) liveAfter.facts = structuredClone(current);
         }
         if (task) task.metadata.persistence = persistFacts ? '已保存' : '已提交';
         if (!persistFacts) saveState();
@@ -774,7 +813,7 @@ export function createFactsController({
                 basePromptChars: draftPromptCheck.prompt.length + String(draftPromptCheck.systemPrompt || '').length,
                 maxTotalPromptChars,
                 chat: chatList,
-                chatId: String(state.chatId || ''),
+                chatId: resolveChatIdForState(state),
                 batchStamp: batchSig,
             })
             : { included: false, reason: 'custom_template_incompatible', mode: 'none', promptAddendum: '', extraInputChars: 0, extraOutputBudgetChars: 0, estimatedInputTokensDelta: 0, requestMeta: null };
@@ -1272,7 +1311,15 @@ export function createFactsController({
             ...(adapted.repairs.length ? { factsRepairsCount: adapted.repairs.length } : {}),
         };
         delete task.metadata.factsEvidence;
-        if (!isSameSaveState(state, getState())) return entry;
+        const postCommitState = getState();
+        if (!isSameSaveState(state, postCommitState)) return entry;
+        const liveTask = postCommitState !== state
+            ? (postCommitState.taskQueue || []).find(t => t && t.id === task.id)
+            : null;
+        if (liveTask) {
+            liveTask.metadata = { ...(liveTask.metadata || {}), ...task.metadata };
+            delete liveTask.metadata.factsEvidence;
+        }
         // Phase 4C: Parse & apply optional piggybacked summary enrichment in a strict fault-isolated block.
         // Failure here NEVER rolls back valid facts, NEVER overwrites original summaries, NEVER retries or stalls the queue!
         if (task.metadata?.summaryEnrichmentReq) {
@@ -1280,16 +1327,16 @@ export function createFactsController({
                 const enrichVerdict = parseAndValidateSummaryEnrichment(
                     rawResult,
                     task.metadata.summaryEnrichmentReq,
-                    state,
+                    postCommitState,
                     {
                         chat: getChat() || [],
-                        chatId: String(state.chatId || ''),
+                        chatId: resolveChatIdForState(postCommitState),
                         currentBatchStamp: String(task.metadata.factsBatch || ''),
                         cancelled: task.status === 'cancelled',
                     },
                 );
                 const appliedEnrich = enrichVerdict.ok
-                    ? applyValidatedSummaryEnrichment(state, enrichVerdict)
+                    ? applyValidatedSummaryEnrichment(postCommitState, enrichVerdict)
                     : { appliedCount: 0, touchedSummaryKeys: [] };
                 task.metadata.summaryEnrichmentMetrics = {
                     status: enrichVerdict.status,
@@ -1300,9 +1347,10 @@ export function createFactsController({
                     rejectedCodes: [...new Set(enrichVerdict.rejected.map(r => r.code).filter(Boolean))],
                     ...enrichVerdict.metrics,
                 };
-                if (state.vectorMemory) {
-                    state.vectorMemory.lastVeinsDiagnostics = {
-                        ...(state.vectorMemory.lastVeinsDiagnostics || {}),
+                if (liveTask?.metadata) liveTask.metadata.summaryEnrichmentMetrics = task.metadata.summaryEnrichmentMetrics;
+                if (postCommitState.vectorMemory) {
+                    postCommitState.vectorMemory.lastVeinsDiagnostics = {
+                        ...(postCommitState.vectorMemory.lastVeinsDiagnostics || {}),
                         lastEnrichment: task.metadata.summaryEnrichmentMetrics,
                     };
                 }
@@ -1314,16 +1362,19 @@ export function createFactsController({
                     detail: String(enrichErr?.message || '增强解析异常已隔离'),
                     appliedCount: 0,
                 };
+                if (liveTask?.metadata) liveTask.metadata.summaryEnrichmentMetrics = task.metadata.summaryEnrichmentMetrics;
             }
             delete task.metadata.summaryEnrichmentReq;
+            if (liveTask?.metadata) delete liveTask.metadata.summaryEnrichmentReq;
         }
-        try { onFactsMutated?.(state, { reason: 'consolidation' }); } catch {}
+        try { onFactsMutated?.(postCommitState, { reason: 'consolidation' }); } catch {}
         syncInjection();
         const labelPrefix = isDeep ? '深度整理完成' : '整理完成';
         const message = !entry?.changes.length && !entry?.reflectionAfter && !entry?.resolvedConflicts?.length
             ? (isDeep ? '深度整理完成：全局核对无须改动。' : `整理完成：卡片没有变化（${sources.length} 条摘要已记为整理过）。`)
             : `${labelPrefix}：${summarizeFactsChanges(entry)}。`;
         recordResult(task, entry, message, { repairs: adapted.repairs.length });
+        if (liveTask) recordResult(liveTask, entry, message, { repairs: adapted.repairs.length });
         renderWorkbenchScope(workbenchRenderScopes.DRAFTS, message);
         if (entry?.warnings.length) toastr.warning?.(entry.warnings.slice(0, 3).join('；'), '整理事实');
         // A backlog (an older chat, a long run with 整理 off) is worked through batch by batch, the way this one started.
@@ -1511,7 +1562,9 @@ export function createFactsController({
         if (entry && staleFloors.length) entry.warnings.push(`第 ${staleFloors.join('、')} 楼正文或回复版本在审阅期间已变化，基于该楼的自动裁决未应用，请重新核查`);
         pruneIntegrated(nextFacts, summaryEntries(state).map(item => item.item.hash));
         await commitFacts(state, nextFacts, { removeDraft: draft });
-        const sourceTask = state.taskQueue?.find(t => t.metadata?.factsDraftId === draftId);
+        const liveApplyState = getState();
+        const targetApplyState = liveApplyState && isSameSaveState(state, liveApplyState) ? liveApplyState : state;
+        const sourceTask = targetApplyState.taskQueue?.find(t => t.metadata?.factsDraftId === draftId);
         if (sourceTask) {
             delete sourceTask.metadata.factsDraftId;
             recordResult(sourceTask, entry, '草稿已应用 · ' + summarizeFactsChanges(entry || { changes: [] }), {
@@ -1521,21 +1574,21 @@ export function createFactsController({
             saveState();
         }
         // Phase 4C: When `review: true` draft is confirmed, apply any piggybacked `<summaryEnrichment>` in strict fault isolation!
-        if (draft.metadata?.summaryEnrichmentReq && isSameSaveState(state, getState())) {
+        if (draft.metadata?.summaryEnrichmentReq && isSameSaveState(state, liveApplyState)) {
             try {
                 const enrichVerdict = parseAndValidateSummaryEnrichment(
                     draft.content,
                     draft.metadata.summaryEnrichmentReq,
-                    state,
+                    targetApplyState,
                     {
                         chat: getChat() || [],
-                        chatId: String(state.chatId || ''),
+                        chatId: resolveChatIdForState(targetApplyState),
                         currentBatchStamp: String(draft.metadata.summaryEnrichmentBatchStamp || ''),
                         cancelled: false,
                     },
                 );
                 const appliedEnrich = enrichVerdict.ok
-                    ? applyValidatedSummaryEnrichment(state, enrichVerdict)
+                    ? applyValidatedSummaryEnrichment(targetApplyState, enrichVerdict)
                     : { appliedCount: 0, touchedSummaryKeys: [] };
                 const metrics = {
                     status: enrichVerdict.status,
@@ -1547,9 +1600,9 @@ export function createFactsController({
                     ...enrichVerdict.metrics,
                 };
                 if (sourceTask?.metadata) sourceTask.metadata.summaryEnrichmentMetrics = metrics;
-                if (state.vectorMemory) {
-                    state.vectorMemory.lastVeinsDiagnostics = {
-                        ...(state.vectorMemory.lastVeinsDiagnostics || {}),
+                if (targetApplyState.vectorMemory) {
+                    targetApplyState.vectorMemory.lastVeinsDiagnostics = {
+                        ...(targetApplyState.vectorMemory.lastVeinsDiagnostics || {}),
                         lastEnrichment: metrics,
                     };
                 }

@@ -2,9 +2,10 @@
 // 1. Built-in legal public-domain catalogs: Project Gutenberg (Gutendex EPUB/TXT) & Chinese Wikisource (公版古籍/名著 TXT).
 // 2. Universal OPDS 1.2 / 2.0 catalog parser & safe book download proxy (connects Calibre-Web, Komga, Kavita, NAS or any custom OPDS source).
 import { createHttpError } from '../../lib/router.mjs';
-import { assertPublicUrl, DEFAULT_UA, fetchJson, fetchWithTimeout } from '../../lib/http.mjs';
+import { assertPublicUrl, DEFAULT_UA, fetchJson, fetchSafeRedirect, readLimitedBytes } from '../../lib/http.mjs';
 
 const MAX_BOOK_BYTES = 50 * 1024 * 1024;
+const MAX_OPDS_BYTES = 5 * 1024 * 1024;
 
 function stripTags(raw, maxLen = 300) {
   return String(raw || '')
@@ -128,10 +129,20 @@ export async function registerBooksModule(router, ctx) {
     const target = assertPublicUrl(body?.url, { allowPrivate });
     const headers = { 'User-Agent': DEFAULT_UA, Accept: 'application/atom+xml, application/opds+json, application/xml, text/xml' };
     if (body?.authHeader) headers.Authorization = String(body.authHeader).slice(0, 500);
-    const res = await fetchWithTimeout(target.href, { headers, redirect: 'follow' }, 15000, ctx.fetcher);
+    const { res, finalUrl } = await fetchSafeRedirect(target.href, { headers }, {
+      timeoutMs: 15000,
+      allowPrivate,
+      fetcher: ctx.fetcher,
+      lookup: ctx.lookup,
+    });
     if (!res.ok) throw createHttpError(res.status, `书源返回 HTTP ${res.status}`);
     const ct = (res.headers.get('content-type') || '').toLowerCase();
-    const text = await res.text();
+    const { bytes } = await readLimitedBytes(res, MAX_OPDS_BYTES, {
+      truncate: false,
+      errorMessage: 'OPDS 书源目录体积超过 5MB 限制',
+    });
+    const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    const resolvedBase = finalUrl || target.href;
     if (ct.includes('json') || text.trim().startsWith('{')) {
       const data = JSON.parse(text);
       const books = (data.publications || []).map(p => ({
@@ -139,17 +150,17 @@ export async function registerBooksModule(router, ctx) {
         title: String(p.metadata?.title || ''),
         author: [].concat(p.metadata?.author || []).map(a => typeof a === 'string' ? a : a?.name).filter(Boolean).join(' / '),
         summary: String(p.metadata?.description || '').slice(0, 320),
-        cover: p.images?.[0]?.href ? new URL(p.images[0].href, target.href).href : '',
+        cover: p.images?.[0]?.href ? new URL(p.images[0].href, resolvedBase).href : '',
         formats: (p.links || []).filter(l => /epub|plain|cbz|zip/i.test(l.type || '')).map(l => ({
           ext: /epub/i.test(l.type) ? 'epub' : /plain/i.test(l.type) ? 'txt' : 'cbz',
           mime: l.type,
-          url: new URL(l.href, target.href).href,
+          url: new URL(l.href, resolvedBase).href,
         })),
       })).filter(b => b.title && b.formats.length);
-      return json({ ok: true, url: target.href, books, nav: [] });
+      return json({ ok: true, url: resolvedBase, books, nav: [] });
     }
-    const parsed = parseOpdsXml(text, target.href);
-    json({ ok: true, url: target.href, ...parsed });
+    const parsed = parseOpdsXml(text, resolvedBase);
+    json({ ok: true, url: resolvedBase, ...parsed });
   });
 
   // 3. Download book binary (EPUB / TXT / CBZ) cleanly for one-tap import into ST-iPhonie Bookshelf
@@ -173,10 +184,18 @@ export async function registerBooksModule(router, ctx) {
       return;
     }
 
-    const upstream = await fetchWithTimeout(target.href, { headers, redirect: 'follow' }, 30000, ctx.fetcher);
+    const { res: upstream } = await fetchSafeRedirect(target.href, { headers }, {
+      timeoutMs: 30000,
+      allowPrivate,
+      fetcher: ctx.fetcher,
+      lookup: ctx.lookup,
+    });
     if (!upstream.ok) throw createHttpError(upstream.status, `下载书籍失败（HTTP ${upstream.status}）`);
-    const buf = Buffer.from(await upstream.arrayBuffer());
-    if (buf.byteLength > MAX_BOOK_BYTES) throw createHttpError(413, '书籍超过 50MB 限制');
+    const { bytes } = await readLimitedBytes(upstream, MAX_BOOK_BYTES, {
+      truncate: false,
+      errorMessage: '书籍超过 50MB 限制',
+    });
+    const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     res.statusCode = 200;
     res.setHeader('Content-Type', upstream.headers.get('content-type') || 'application/octet-stream');
     res.setHeader('Content-Length', String(buf.byteLength));

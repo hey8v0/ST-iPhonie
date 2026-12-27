@@ -1,7 +1,8 @@
 // The host awaits this interceptor after the current input enters the chat and
 // before extension prompts are assembled. Quiet subrequests must not recurse.
 export function createVectorAutoRecall({ getState, retrieve, clear, cancelRecall, syncInjection, saveState,
-    refresh = () => {}, timeoutMs = 25000, setTimer = setTimeout, clearTimer = clearTimeout }) {
+    refresh = () => {}, isSameSaveState = (expected, current) => expected === current,
+    timeoutMs = 25000, setTimer = setTimeout, clearTimer = clearTimeout }) {
     let active = null, bindings = [];
     function cancel() {
         const previous = active; active = null;
@@ -25,7 +26,7 @@ export function createVectorAutoRecall({ getState, retrieve, clear, cancelRecall
             onStart: owns => { run.ownsRecall = owns; },
         };
         active = run;
-        const current = () => active === run && getState() === state && run.ownsRecall();
+        const current = () => active === run && isSameSaveState(state, getState()) && run.ownsRecall();
         clear('', state, { preserveDisplay: true }); syncInjection();
         let timer, aborted;
         try {
@@ -50,11 +51,11 @@ export function createVectorAutoRecall({ getState, retrieve, clear, cancelRecall
                     run.controller.signal.addEventListener('abort', aborted, { once: true });
                     timer = setTimer(() => reject(new Error('timeout')), 2000);
                 });
-                await Promise.race([retrieve('', state, {
+                await Promise.race([retrieve('', getState() || state, {
                     ...options, signal: run.controller.signal, localOnly: true, fallbackReason: reason,
                 }), stopLocal]);
             } catch {
-                if (current()) clear(`${reason}，本地检索也未完成，本轮未带入旧记忆。`, state);
+                if (current()) clear(`${reason}，本地检索也未完成，本轮未带入旧记忆。`, getState() || state);
                 run.controller.abort();
             }
         } finally {

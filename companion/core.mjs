@@ -1,5 +1,6 @@
 // Core runtime for ST-iPhonie Companion (hot-reloadable without restarting SillyTavern).
 // Registers built-in & future modules, exposes /health, /events (SSE), and /system/* management endpoints.
+import dns from 'node:dns';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createRouter, sendJson } from './lib/router.mjs';
@@ -8,8 +9,9 @@ import { createCookieStore } from './lib/cookies.mjs';
 import { createEventBus } from './lib/events.mjs';
 import { createScheduler } from './lib/scheduler.mjs';
 
-export async function createCompanionCore({ pluginRoot, dataDir, reloadCore, reloadToken = '', fetcher = globalThis.fetch } = {}) {
+export async function createCompanionCore({ pluginRoot, dataDir, reloadCore, reloadToken = '', fetcher = globalThis.fetch, lookup } = {}) {
   const root = path.resolve(pluginRoot);
+  const effectiveLookup = lookup !== undefined ? lookup : (fetcher === globalThis.fetch ? dns.lookup : null);
   const tokenQuery = reloadToken ? `?v=${encodeURIComponent(String(reloadToken))}` : '';
   const importFresh = relPath => import(`${pathToFileURL(path.join(root, relPath)).href}${tokenQuery}`);
   const importRel = (baseUrl, relPath) => {
@@ -40,6 +42,7 @@ export async function createCompanionCore({ pluginRoot, dataDir, reloadCore, rel
     events,
     scheduler,
     fetcher,
+    lookup: effectiveLookup,
     reloadToken,
     importRel,
     addCapabilities: list => {

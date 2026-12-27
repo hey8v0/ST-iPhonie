@@ -56,9 +56,11 @@ export function createMemoryOrchestrator({
     getMaterialBudget = () => 13000,
     getStageAutomationStatus = null,
     onDeferredWhileBusy = () => {},
+    isSameSaveState = (expected, current) => expected === current,
 } = {}) {
     const pendingAutoSummaries = new WeakSet();
     const pendingAutoEpics = new WeakSet();
+    const sameState = expected => Boolean(expected && isSameSaveState(expected, ensureState()));
     async function maybeRunAutoEpic() {
         if (!isChatReady()) return;
         const state = ensureState();
@@ -78,9 +80,17 @@ export function createMemoryOrchestrator({
             ? state.automation.lastEpicSignatures
             : {};
         const recordSig = (level, signature) => {
-            state.automation.lastEpicSignature = signature;
-            state.automation.lastEpicSignatures = { ...prevSigs, [level]: signature };
+            const live = sameState(state) ? ensureState() : state;
+            const nextSigs = { ...prevSigs, [level]: signature };
             prevSigs[level] = signature;
+            if (live?.automation) {
+                live.automation.lastEpicSignature = signature;
+                live.automation.lastEpicSignatures = nextSigs;
+            }
+            if (live !== state && state?.automation) {
+                state.automation.lastEpicSignature = signature;
+                state.automation.lastEpicSignatures = nextSigs;
+            }
             saveState();
         };
         pendingAutoEpics.add(state);
@@ -107,7 +117,7 @@ export function createMemoryOrchestrator({
                 }
                 const task = await generateEpicDraft({ automatic: true, sourceHashes: hashes, sourceLevel: level,
                     targetConfig: { mode: 'oldest', count, sourceMode: level === 1 ? 'stage' : 'epic' } });
-                if (!task || ensureState() !== state) return;
+                if (!task || !sameState(state)) return;
                 recordSig(level, signature);
                 return;
             }
@@ -165,7 +175,8 @@ export function createMemoryOrchestrator({
                     && preStatus.batchGaps.length <= 5
                 ) {
                     const healResult = await healMissingTurnSummaries(preStatus.batchGaps);
-                    if (ensureState() !== state) return;
+                    if (!sameState(state)) return;
+                    const liveAfterHeal = ensureState();
                     scanBakemonoBlocks({ persist: false });
                     if (healResult?.failed?.length || healResult?.exhausted?.length) {
                         const failedFloors = [
@@ -176,7 +187,8 @@ export function createMemoryOrchestrator({
                         const warnMsg = `${failedFloors}摘要自动补齐失败${reason}，自动阶段总结已暂停，请去剧情页查看。`;
                         renderWorkbenchScope(workbenchRenderScopes.AUTOMATION, warnMsg);
                         toastr.warning(warnMsg);
-                        state.automation.lastSignature = signature;
+                        if (liveAfterHeal?.automation) liveAfterHeal.automation.lastSignature = signature;
+                        if (liveAfterHeal !== state && state?.automation) state.automation.lastSignature = signature;
                         saveState();
                         return;
                     }
@@ -184,7 +196,8 @@ export function createMemoryOrchestrator({
                         const draftMsg = `已自动补出第 ${healResult.drafted.join('、')} 楼摘要草稿，审核保存后将继续自动阶段总结。`;
                         renderWorkbenchScope(workbenchRenderScopes.AUTOMATION, draftMsg);
                         toastr.info(draftMsg);
-                        state.automation.lastSignature = signature;
+                        if (liveAfterHeal?.automation) liveAfterHeal.automation.lastSignature = signature;
+                        if (liveAfterHeal !== state && state?.automation) state.automation.lastSignature = signature;
                         saveState();
                         return;
                     }
@@ -194,7 +207,7 @@ export function createMemoryOrchestrator({
                 }
                 const task = await generateStageDraft({ automatic: true });
                 // Validation/refusal before enqueue must not consume this trigger.
-                if (!task || ensureState() !== state) return;
+                if (!task || !sameState(state)) return;
             } else {
                 const status = typeof getStageAutomationStatus === 'function' ? getStageAutomationStatus(state) : null;
                 if (status && status.code !== 'remind') {
@@ -204,7 +217,9 @@ export function createMemoryOrchestrator({
                 renderWorkbenchScope(workbenchRenderScopes.AUTOMATION, `自动总结提醒：已有 ${targets.length} 个未总结片段。`);
                 toastr.info('已达到自动总结条件（当前为仅提醒模式），请手动生成阶段总结或改用自动生成草稿。', '剧情剪辑台');
             }
-            state.automation.lastSignature = signature;
+            const liveFinal = ensureState();
+            if (liveFinal?.automation) liveFinal.automation.lastSignature = signature;
+            if (liveFinal !== state && state?.automation) state.automation.lastSignature = signature;
             saveState();
         } finally {
             pendingAutoSummaries.delete(state);
@@ -247,7 +262,7 @@ export function createMemoryOrchestrator({
 
         if (options.turnOnly) {
             if (triggerMatches) await maybeRunTurnSummary();
-            if (ensureState() === state) await consolidateFacts();
+            if (sameState(state)) await consolidateFacts();
             syncInjection();
             if (options.render) scheduleRenderAll();
             return { index: floorIndex, plan };
@@ -256,7 +271,7 @@ export function createMemoryOrchestrator({
         if (options.captureInline !== false && plan.actions.captureInline) {
             await captureInlineGenerationFromLatestMessage();
         }
-        if (ensureState() !== state) return { index: floorIndex, plan };
+        if (!sameState(state)) return { index: floorIndex, plan };
         if (options.scheduleInlineCapture) {
             scheduleInlineGenerationCapture(reason);
         }
@@ -274,8 +289,8 @@ export function createMemoryOrchestrator({
         if (plan.actions.runStageAutomation) {
             await maybeRunAutoSummary();
         }
-        if (ensureState() === state) await maybeRunAutoEpic();
-        if (ensureState() === state) await consolidateFacts();
+        if (sameState(state)) await maybeRunAutoEpic();
+        if (sameState(state)) await consolidateFacts();
         if (plan.actions.balanceHiddenFloors) {
             scheduleAutoHideRecent(reason);
         }

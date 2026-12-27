@@ -1,11 +1,29 @@
 // Extensible foundation hooks for future modules:
-// - Namespaced persistent storage (/hooks/storage/:ns/:key) for future mini-games, big games & disk cache
+// - Namespaced persistent storage (/hooks/storage/:ns/:key) physically isolated under data/hooks/
 // - Push notification channel registry (/hooks/push/channels) & event dispatch ready for proactive char messages
+import path from 'node:path';
 import { createHttpError } from '../../lib/router.mjs';
+import { createStore } from '../../lib/store.mjs';
 
-const RESERVED_NS = new Set(['secrets', 'system']);
+const RESERVED_NS = new Set([
+  'secrets',
+  'system',
+  'vectors',
+  'push',
+  'storage',
+  'bilibili',
+  'music',
+  'books',
+  'snapshots',
+  'vault',
+  'voice',
+  'hooks',
+]);
 
 export async function registerHooksModule(router, ctx) {
+  // Physically isolate generic KV storage under <dataDir>/hooks/ so it can never touch core namespaces.
+  const hooksStore = createStore(path.join(ctx.store.root, 'hooks'));
+
   function assertNs(ns) {
     const clean = String(ns || '').trim();
     if (!clean || RESERVED_NS.has(clean.toLowerCase())) {
@@ -17,13 +35,13 @@ export async function registerHooksModule(router, ctx) {
   // Namespaced JSON KV storage (for future games, apps, state persistence)
   router.get('/storage/:ns', async ({ params, json }) => {
     const ns = assertNs(params.ns);
-    const keys = await ctx.store.listKeys(ns);
+    const keys = await hooksStore.listKeys(ns);
     json({ ok: true, namespace: ns, keys });
   });
 
   router.get('/storage/:ns/:key', async ({ params, json }) => {
     const ns = assertNs(params.ns);
-    const value = await ctx.store.readJson(ns, params.key, null);
+    const value = await hooksStore.readJson(ns, params.key, null);
     if (value === null) throw createHttpError(404, '未找到该条记录');
     json({ ok: true, namespace: ns, key: params.key, value });
   });
@@ -32,14 +50,14 @@ export async function registerHooksModule(router, ctx) {
     const ns = assertNs(params.ns);
     const body = await readJson(2 * 1024 * 1024);
     const value = Object.prototype.hasOwnProperty.call(body, 'value') ? body.value : body;
-    await ctx.store.writeJson(ns, params.key, value);
+    await hooksStore.writeJson(ns, params.key, value);
     ctx.events.emit(`storage.${ns}`, { key: params.key, action: 'put' });
     json({ ok: true, namespace: ns, key: params.key });
   });
 
   router.delete('/storage/:ns/:key', async ({ params, json }) => {
     const ns = assertNs(params.ns);
-    const removed = await ctx.store.deleteJson(ns, params.key);
+    const removed = await hooksStore.deleteJson(ns, params.key);
     ctx.events.emit(`storage.${ns}`, { key: params.key, action: 'delete' });
     json({ ok: true, namespace: ns, key: params.key, removed });
   });

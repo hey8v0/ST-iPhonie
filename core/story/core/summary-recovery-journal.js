@@ -130,6 +130,18 @@ function compactRecoveryTasks(value) {
         : task);
 }
 
+function hasLegacyTableDatabaseContent(value) {
+    if (!value || typeof value !== 'object') return false;
+    return Boolean(
+        (Array.isArray(value.tables) && value.tables.length > 0)
+        || (Array.isArray(value.editDrafts) && value.editDrafts.length > 0)
+        || (Array.isArray(value.history) && value.history.length > 0)
+        || (Array.isArray(value.undoStack) && value.undoStack.length > 0)
+        || (Array.isArray(value.redoStack) && value.redoStack.length > 0)
+        || (Array.isArray(value.rollbackHistory) && value.rollbackHistory.length > 0)
+    );
+}
+
 function compactRecoveryTableDatabase(value, recoveryLevel = 'full') {
     if (!value || typeof value !== 'object') return {};
     if (recoveryLevel !== 'essential') return value;
@@ -307,6 +319,8 @@ function makeRecoveryState(state, { clone = true, recoveryLevel = 'full' } = {})
     for (const key of recoveryStateKeys) {
         if (recoveryLevel === 'essential' && !essentialRecoveryStateKeys.has(key)) continue;
         const value = state?.[key];
+        // Skip retired empty tableDatabase shells in WAL serialization & hashing while preserving legacy saves that still carry tables.
+        if (key === 'tableDatabase' && !hasLegacyTableDatabaseContent(value)) continue;
         const selected = key === 'taskQueuePaused' ? value === true : key === 'history'
             ? compactRecoveryHistory(value)
             : key === 'taskQueue'

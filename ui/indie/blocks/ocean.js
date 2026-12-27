@@ -10,7 +10,8 @@
 // under the sand in one chunk in a hundred (always at the chunk's 9, 9).
 import {hash, rng} from './noise.js';
 import {ID, BLOCKS, SEA, MINY, HEIGHT, withMeta, WATERLOGGED} from './blocks.js';
-import {landAt, worldOf, getBlock, setBlock, BIOMES} from './gen.js';
+import {landAt, worldOf, BIOMES} from './terrain.js';
+import {getBlock, setBlock} from './column.js';
 
 // a cell the structure keeps clear: sea under the sea's top, air above it
 const INSIDE = 0xFFFF;

@@ -5,7 +5,8 @@
 // style. A building's floor height comes from the land's height at its middle, so every column draws it the same.
 import {hash, rng} from './noise.js';
 import {ID, withMeta, BLOCKS, SEA} from './blocks.js';
-import {landAt, worldOf, getBlock, setBlock, BIOMES} from './gen.js';
+import {landAt, worldOf, BIOMES} from './terrain.js';
+import {getBlock, setBlock} from './column.js';
 
 const REGION = 34 * 16;
 export const VILLAGE_BIOMES = {plains: 'plains', meadow: 'plains', desert: 'desert', savanna: 'savanna', taiga: 'taiga', snowy_plains: 'snowy'};

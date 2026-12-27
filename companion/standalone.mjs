@@ -4,10 +4,21 @@
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  createStandaloneHandler,
+  loadOrCreateStandaloneToken,
+  parseAllowedOrigins,
+} from './lib/standalone-auth.mjs';
 
 const PLUGIN_ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Math.max(1, Math.min(65535, Number(process.argv[2] || process.env.COMPANION_PORT || 3789)));
 const HOST = process.env.COMPANION_HOST || '127.0.0.1';
+const ALLOWED_ORIGINS = parseAllowedOrigins(process.env.COMPANION_ALLOWED_ORIGINS);
+const AUTH = loadOrCreateStandaloneToken({
+  dataDir: path.join(PLUGIN_ROOT, 'data'),
+  envToken: process.env.COMPANION_TOKEN,
+  bindHost: HOST,
+});
 
 let activeCore = null;
 let reloadSeq = 0;
@@ -25,37 +36,25 @@ async function loadCore() {
 
 await loadCore();
 
-const server = http.createServer((req, res) => {
-  const origin = req.headers.origin;
-  if (origin) {
-    res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, X-Companion-Token');
-    res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges');
-  }
-  if (req.method === 'OPTIONS') {
-    res.statusCode = 204;
-    res.end();
-    return;
-  }
-  // Support both root `/health` and `/api/plugins/st-iphonie-companion/health` prefixes seamlessly.
-  const prefix = '/api/plugins/st-iphonie-companion';
-  if (req.url && (req.url === prefix || req.url.startsWith(prefix + '/') || req.url.startsWith(prefix + '?'))) {
-    req.url = req.url.slice(prefix.length) || '/';
-  }
-  Promise.resolve(activeCore.handle(req, res)).catch(err => {
-    if (!res.headersSent && !res.writableEnded) {
-      res.statusCode = 500;
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.end(JSON.stringify({ ok: false, error: String(err?.message || 'Internal error') }));
-    }
-  });
+const handler = createStandaloneHandler({
+  getCore: () => activeCore,
+  bindHost: HOST,
+  allowedOrigins: ALLOWED_ORIGINS,
+  requireToken: AUTH.requireToken,
+  token: AUTH.token,
 });
+
+const server = http.createServer(handler);
 
 server.listen(PORT, HOST, () => {
   console.log(`[ST-iPhonie Companion Standalone] Listening on http://${HOST}:${PORT}`);
   console.log(`在 ST-iPhonie「设置 → 伴侣后端 → 独立地址」填写：http://${HOST}:${PORT}`);
+  if (AUTH.requireToken) {
+    console.log(`[安全提示] 当前模式已启用访问令牌校验（来源：${AUTH.source === 'env' ? 'COMPANION_TOKEN 环境变量' : AUTH.tokenFile}）`);
+    console.log(`[安全提示] 请在 ST-iPhonie「设置 → 伴侣后端 → 独立访问令牌」填入：${AUTH.token}`);
+  } else {
+    console.log('[安全提示] 当前仅监听本机回环并启用严格 Origin 白名单；如需额外令牌校验，可设置 COMPANION_TOKEN 环境变量。');
+  }
 });
 
 const shutdown = async () => {

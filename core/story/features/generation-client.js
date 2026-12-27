@@ -154,7 +154,7 @@ export function createGenerationClient({
         }
     }
     
-    async function readOpenAIStream(response, { trace = {}, onUsage, thinkingAdvice } = {}) {
+    async function readOpenAIStream(response, { trace = {}, onUsage, thinkingAdvice, trailingUsageTimeoutMs = 1500 } = {}) {
         if (!response.body?.getReader) {
             throw new Error('当前浏览器无法读取自定义 API 的流式响应，请改用非流式。');
         }
@@ -163,6 +163,8 @@ export function createGenerationClient({
         let buffer = '';
         let content = '';
         let finished = false;
+        let doneMarker = false;
+        let stopFinish = false;
         let usage = null;
         let thought = false;
         function readLine(line) {
@@ -170,7 +172,7 @@ export function createGenerationClient({
             if (!trimmed.startsWith('data:')) return;
             const payload = trimmed.slice(5).trim();
             if (!payload) return;
-            if (payload === '[DONE]') { finished = true; return; }
+            if (payload === '[DONE]') { doneMarker = true; finished = true; return; }
             let data;
             try { data = JSON.parse(payload); } catch {
                 if (/^[{[]/.test(payload)) throw new Error('自定义 API 流式数据不完整或格式错误，本次未作为完整摘要保存。');
@@ -183,21 +185,43 @@ export function createGenerationClient({
             if (chunkUsage) { usage = chunkUsage; onUsage?.(usage); }
             const reason = data?.choices?.[0]?.finish_reason;
             checkFinishReason(reason, usage, thinkingAdvice);
-            if (reason === 'stop') finished = true;
+            if (reason === 'stop') { stopFinish = true; finished = true; }
             content += modelAnswer(data, {chunk:true});
         }
+        let graceDeadline = 0;
+        const readNext = async () => {
+            if (!stopFinish || doneMarker) return await reader.read();
+            if (!graceDeadline) graceDeadline = Date.now() + Math.max(50, Number(trailingUsageTimeoutMs) || 1500);
+            const remain = graceDeadline - Date.now();
+            if (remain <= 0) return { done: true, timedOut: true };
+            let timer = null;
+            try {
+                return await Promise.race([
+                    reader.read(),
+                    new Promise(resolve => {
+                        timer = setTimeout(() => resolve({ done: true, timedOut: true }), remain);
+                        if (typeof timer?.unref === 'function') timer.unref();
+                    }),
+                ]);
+            } finally {
+                if (timer) clearTimeout(timer);
+            }
+        };
         try {
             while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                buffer += decoder.decode(value, { stream: true });
+                const step = await readNext();
+                if (step.timedOut) { await reader.cancel().catch(() => {}); break; }
+                if (step.done) break;
+                buffer += decoder.decode(step.value, { stream: true });
                 const lines = buffer.split(/\r?\n/);
                 buffer = lines.pop() || '';
                 for (const line of lines) readLine(line);
-                if (finished) { await reader.cancel(); break; }
+                if (doneMarker) { await reader.cancel().catch(() => {}); break; }
             }
-            buffer += decoder.decode();
-            for (const line of buffer.split(/\r?\n/)) readLine(line);
+            if (!doneMarker) {
+                buffer += decoder.decode();
+                for (const line of buffer.split(/\r?\n/)) readLine(line);
+            }
         } catch (error) {
             try { await reader.cancel(); } catch {}
             throw error;

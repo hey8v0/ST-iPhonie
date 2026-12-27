@@ -8,7 +8,8 @@
 // its own frame (the entrance towards −z) and turned to one of four ways.
 import {hash, rng} from './noise.js';
 import {ID, BLOCKS, SEA, MINY} from './blocks.js';
-import {landAt, worldOf, getBlock, setBlock, BIOMES} from './gen.js';
+import {landAt, worldOf, BIOMES} from './terrain.js';
+import {getBlock, setBlock} from './column.js';
 
 const REGION = 32 * 16, W = 58, H = 23;
 /** The monument's floor: 24 under the sea's top, as in the game (39). */

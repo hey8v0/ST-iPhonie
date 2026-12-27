@@ -117,6 +117,33 @@ import { createBm25Index, tokenizeBm25Text } from './core/story/vector/bm25-inde
 import { buildTemporalStateLedger } from './core/story/temporal/state-ledger.js';
 import { buildCardDossier, evaluateEpistemicForPerson, formatSearchHitReadableText, parseSummaryReadableMeta } from './core/story/shared/archive-view.js';
 import { isValidSouvenirId } from './core/story/shared/souvenir-art-catalog.js';
+import {
+  buildOverviewSections,
+  buildSnapshotDrafts,
+  buildSnapshotEpistemicByPerson,
+  buildSnapshotFactCards,
+  buildSnapshotFactKindsMeta,
+  buildSnapshotSettingsPayload,
+  buildSnapshotVectorProjection,
+  buildSummariesSnapshot as buildSummariesSnapshotPure,
+  collectScopedOverlayEntries as collectScopedOverlayEntriesPure,
+  resolveScopedEpistemicFacts as resolveScopedEpistemicFactsPure,
+} from './core/story/features/story-snapshot-builder.js';
+import {
+  applyCharacterRenameAlignment,
+  applyCrossStageFactsTransform,
+  applyCrossStageJournalTransform,
+  detectCharacterRenameCandidate,
+  mergeCarriedFactsIntoState,
+  mergeCarriedJournalIntoMeta,
+  mergeCarriedSummariesList,
+  normalizeCarryCutoffFloor,
+  pruneCarriedFactsAfterFloor,
+  pruneCarriedJournalAfterFloor,
+  remapCarriedFactsPayload,
+  summaryWithinCutoff,
+} from './core/story/features/carry-over-mapper.js';
+import { projectAudienceStoryMemory } from './core/story/features/audience-memory-formatter.js';
 
 export const STORY_STORAGE_KEY = 'bakemonoMemory';
 export const STORY_INJECTION_KEY = 'bakemono_memory';
@@ -307,15 +334,37 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     notifyHostIdleWaiters(resetGeneration);
   }
 
+  let pendingEmitDetail = null;
   const emitStory = (detail = {}) => {
     if (disposed) return;
     backend?.emit?.('story', { ...detail, at: Date.now() });
   };
   const scheduleEmit = (detail = {}) => {
-    if (disposed || emitTimer) return;
+    if (disposed) return;
+    const incoming = detail && typeof detail === 'object' ? detail : {};
+    if (!pendingEmitDetail) {
+      pendingEmitDetail = { ...incoming };
+    } else {
+      const prevScope = pendingEmitDetail.scope;
+      const nextScope = incoming.scope;
+      pendingEmitDetail = {
+        ...pendingEmitDetail,
+        ...incoming,
+        ...(prevScope === RENDER_SCOPES.ALL || nextScope === RENDER_SCOPES.ALL
+          ? { scope: RENDER_SCOPES.ALL }
+          : nextScope !== undefined
+            ? { scope: nextScope }
+            : prevScope !== undefined
+              ? { scope: prevScope }
+              : {}),
+      };
+    }
+    if (emitTimer) return;
     emitTimer = setTimeout(() => {
       emitTimer = null;
-      emitStory(detail);
+      const merged = pendingEmitDetail || {};
+      pendingEmitDetail = null;
+      emitStory(merged);
     }, 30);
   };
 
@@ -486,19 +535,42 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       setItem(key, value) {
         try {
           local.setItem(key, value);
-          account.removeItem(key);
         } catch (error) {
           const isQuota = error?.name === 'QuotaExceededError' || Number(error?.code) === 22 || Number(error?.code) === 1014;
           if (isQuota) throw error;
           try { local.removeItem(key); } catch {}
           account.setItem(key, value);
+          return;
         }
+        try { account.removeItem(key); } catch {}
       },
       removeItem(key) {
-        try { local.removeItem(key); } finally { account.removeItem(key); }
+        try { local.removeItem(key); } catch {}
+        try { account.removeItem(key); } catch {}
       },
       keys() {
-        return Array.from({ length: local.length }, (_, i) => local.key(i));
+        const merged = new Set();
+        try {
+          if (Number.isInteger(local.length) && typeof local.key === 'function') {
+            for (let i = 0; i < local.length; i++) {
+              const k = local.key(i);
+              if (typeof k === 'string') merged.add(k);
+            }
+          }
+        } catch {}
+        try {
+          if (typeof account.keys === 'function') {
+            for (const k of account.keys() || []) if (typeof k === 'string') merged.add(k);
+          } else if (Number.isInteger(account.length) && typeof account.key === 'function') {
+            for (let i = 0; i < account.length; i++) {
+              const k = account.key(i);
+              if (typeof k === 'string') merged.add(k);
+            }
+          } else {
+            for (const k of Object.keys(account)) merged.add(k);
+          }
+        } catch {}
+        return [...merged];
       },
     };
   }
@@ -566,24 +638,6 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     }
   }
 
-  function detectCharacterRenameCandidate(capsule, currentCardName, isGroup = false) {
-    if (isGroup || !capsule || !Array.isArray(capsule.facts?.cards)) return null;
-    const fromCard = String(capsule.sourceCardName || '').trim();
-    const toCard = String(currentCardName || '').trim();
-    const normFrom = normalizeName(fromCard);
-    const normTo = normalizeName(toCard);
-    if (!normFrom || !normTo || normFrom === normTo) return null;
-    const activePeople = capsule.facts.cards.filter(c => c && c.kind === 'person' && c.status !== 'retired');
-    if (activePeople.some(c => normalizeName(c.name) === normTo)) return null;
-    const matched = activePeople.find(c => normalizeName(c.name) === normFrom);
-    if (!matched) return null;
-    return {
-      cardId: matched.id,
-      fromName: matched.name,
-      toName: toCard,
-    };
-  }
-
   function inspectTargetExistingMemory(ctx = getCtx(), currentState = null) {
     const meta = ctx?.chatMetadata || null;
     const chatList = Array.isArray(ctx?.chat) ? ctx.chat : [];
@@ -603,10 +657,12 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       rawJournal
       && ((rawJournal.items || []).length || (rawJournal.quests || []).length || (rawJournal.places || []).length)
     );
+    const hasEconomy = Boolean(usableState?.economyLedger && hasActiveEconomyState(usableState.economyLedger));
     return {
       summaryCount,
       factCount,
-      hasMemory: summaryCount > 0 || factCount > 0,
+      hasEconomy,
+      hasMemory: summaryCount > 0 || factCount > 0 || hasEconomy,
       hasJournal,
       visibleMessages,
     };
@@ -1522,6 +1578,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     recordRequest: requestCounts.record,
     getSkippedFloorIds: () => sendTrim.skippedIds(),
     getChatIdentity,
+    isSameSaveState,
     getEconomyMvuSnapshot: messages => readLiveMvuSnapshot(messages),
     getExcludeMessageId: () => activeExcludeMessageId,
     getFactsHints: (state, text, options) => factsRecallHints(options?.scopedFacts || factsController.facts(state), text, options),
@@ -1605,6 +1662,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     getContext: getCtx,
     scanBakemonoBlocks,
     ensureState,
+    isSameSaveState,
+    isChatReady,
     blockTypes,
     getFiniteMessageIds,
     unique,
@@ -1968,6 +2027,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     callGenerationModel,
     extractTaggedContent,
     isChatReady,
+    getChatIdentity,
     captureOwnership: captureCurrentOwnership,
     verifyOwnership: verifyCapturedOwnership,
     waitUntilIdle: async ({ manual = false } = {}) => {
@@ -1987,6 +2047,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     getState: ensureState,
     getContextTokens: hostContextTokens,
     getUserName: () => String(getCtx()?.name1 || '').trim(),
+    getChatIdentity,
     getChat,
     isChatReady,
     isGenerating: isHostGenerating,
@@ -2001,10 +2062,10 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         verify();
         const result = await saveChatConditional({requireDurable:true, stage:() => {
           verify();
-          return stageFactWrite(state, write);
+          return stageFactWrite(ensureState(), write);
         }});
-        if (result?.ok && ensureState() === state) {
-          try { verify(); }
+        if (result?.ok && isSameSaveState(state, ensureState())) {
+          try { verify({ postSave: true }); }
           catch (error) {
             await saveChatConditional({requireDurable:true});
             throw error;
@@ -2172,9 +2233,11 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       if (expectedChatScope && getChatIdentity() !== expectedChatScope) {
         throw Object.assign(new Error('当前聊天身份已变更，本次结算已中止'), { code: 'CHAT_SWITCHED' });
       }
-      if (ensureState() !== state) {
+      const live = ensureState();
+      if (!isSameSaveState(state, live)) {
         throw Object.assign(new Error('当前聊天状态引用已变更，本次结算已中止'), { code: 'CHAT_SWITCHED' });
       }
+      return live;
     };
 
     try {
@@ -2182,8 +2245,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       const saveRes = await saveChatConditional({
         requireDurable,
         stage: () => {
-          verifySameOwner();
-          return stageEconomyWrite(state, nextLedger);
+          const live = verifySameOwner();
+          return stageEconomyWrite(live, nextLedger);
         },
       });
       if (!saveRes || (requireDurable && !saveRes.ok)) {
@@ -2195,8 +2258,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           reason: saveRes?.reason || '持久化保存失败，本次结算整组未生效，可重试',
         };
       }
-      verifySameOwner();
-      state.economyLedger = nextLedger;
+      const liveAfterSave = verifySameOwner();
+      liveAfterSave.economyLedger = nextLedger;
+      if (liveAfterSave !== state) state.economyLedger = nextLedger;
       try {
         saveState({ skipHostSave: true });
       } catch { /* WAL best-effort after durable save */ }
@@ -2225,7 +2289,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         return { ok: false, status: 'rejected', code: 'CHAT_SWITCHED', retryable: false, reason: '当前聊天已切换，未执行结算' };
       }
       const liveState = ensureState();
-      if (liveState !== state || getChatIdentity() !== chatScope) {
+      if (!isSameSaveState(state, liveState) || getChatIdentity() !== chatScope) {
         return { ok: false, status: 'rejected', code: 'CHAT_SWITCHED', retryable: false, reason: '当前聊天已切换，未执行结算' };
       }
       const chat = getChat();
@@ -2797,7 +2861,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   function scheduleMergeCheck(owner) {
     clearTimeout(mergeTimer);
     mergeTimer = setTimeout(async () => {
-      if (disposed || !isActivated() || !chatGate.isReady() || owner !== ensureState() || isConflicted()) return;
+      if (disposed || !isActivated() || !chatGate.isReady() || !isSameSaveState(owner, ensureState()) || isConflicted()) return;
       if (isHostGenerating()) {
         deferredWhileGenerating = true;
         return;
@@ -2822,6 +2886,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     resumeFacts: () => factsController.resume(),
     consolidateFacts: () => factsController.maybeRun({ trigger: 'auto' }),
     isChatReady,
+    isSameSaveState,
     ensureState,
     isBusy: () => isBusy,
     scanBakemonoBlocks,
@@ -2853,6 +2918,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   const vectorAutoRecall = createVectorAutoRecall({
     getState: ensureState,
+    isSameSaveState,
     retrieve: retrieveVectorMemoryHits,
     clear: clearVectorRecall,
     cancelRecall: cancelVectorRecall,
@@ -3020,30 +3086,52 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     if (token !== undefined && token !== dialogToken()) throw new Error('聊天已切换，请重新打开操作窗口。');
   }
 
-  function chatChanged() {
-    storyDialogEpoch++;
-    capturedLastPrompt = null;
-    if (lastVerifiedSnapshot) {
+  function teardownChatRuntime({
+    bumpDialog = true,
+    clearCapturedPrompt = false,
+    clearLastSnapshot = false,
+    resetBusy = true,
+    resetGeneration = true,
+    clearPrompts = true,
+  } = {}) {
+    if (bumpDialog) storyDialogEpoch++;
+    if (clearCapturedPrompt) capturedLastPrompt = null;
+    if (clearLastSnapshot) {
+      lastVerifiedSnapshot = null;
+    } else if (lastVerifiedSnapshot) {
       const verdict = verifyCapturedOwnership(lastVerifiedSnapshot.ownership);
       if (!verdict.same) lastVerifiedSnapshot = null;
     }
-    recordStoryDiagnostic('chat_changed_hook');
-    // Immediately cancel timers, in-flight requests, and stale prompts from the previous chat to prevent cross-chat leakage.
     clearTimeout(foregroundResumeTimer); foregroundResumeTimer = null;
-    clearTimeout(mergeTimer);
+    clearTimeout(mergeTimer); mergeTimer = null;
     clearTimeout(metadataSaveTimer); metadataSaveTimer = null; metadataSaveTimerOwner = null;
-    clearPostReplySettle({ resetGeneration: true });
+    clearPostReplySettle({ resetGeneration });
     foregroundResumeWhenIdle = false;
     factsController.clearIdle?.();
+    for (const id of factsTimers) clearTimeout(id);
+    factsTimers.clear();
     cancelAutoHideRecent?.();
     cancelInlineCapture?.();
     cancelVectorTimers?.();
     vectorMemoryService.cancelOverlayWarmup?.();
     summaryTaskQueue.resetRunning();
-    if (isBusy) setBusy(false);
+    if (resetBusy && isBusy) setBusy(false);
     activeExcludeMessageId = null;
     cancelVectorRecall();
-    clearAllStoryPrompts();
+    if (clearPrompts) clearAllStoryPrompts();
+  }
+
+  function chatChanged() {
+    recordStoryDiagnostic('chat_changed_hook');
+    // Immediately cancel timers, in-flight requests, and stale prompts from the previous chat to prevent cross-chat leakage.
+    teardownChatRuntime({
+      bumpDialog: true,
+      clearCapturedPrompt: true,
+      clearLastSnapshot: false,
+      resetBusy: true,
+      resetGeneration: true,
+      clearPrompts: true,
+    });
     chatGate.markLoaded();
     if (isConflicted()) {
       scheduleEmit({ scope: 'chat' });
@@ -3103,21 +3191,14 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       // If SillyTavern is in step 1 of a 2-step switch (`chat` is still empty and CHAT_CHANGED hasn't fired yet),
       // tear down old timers/prompts and mark gate unloaded rather than marking an empty mid-switch shell as ready.
       if (getChat().length === 0) {
-        capturedLastPrompt = null;
-        lastVerifiedSnapshot = null;
-        clearTimeout(foregroundResumeTimer); foregroundResumeTimer = null;
-    clearTimeout(mergeTimer);
-        clearTimeout(metadataSaveTimer); metadataSaveTimer = null;
-        clearPostReplySettle({ resetGeneration: true });
-        foregroundResumeWhenIdle = false;
-        factsController.clearIdle?.();
-        cancelAutoHideRecent?.();
-        cancelInlineCapture?.();
-        cancelVectorTimers?.();
-        summaryTaskQueue.resetRunning();
-        if (isBusy) setBusy(false);
-        cancelVectorRecall();
-        clearAllStoryPrompts();
+        teardownChatRuntime({
+          bumpDialog: true,
+          clearCapturedPrompt: true,
+          clearLastSnapshot: true,
+          resetBusy: true,
+          resetGeneration: true,
+          clearPrompts: true,
+        });
         chatGate.markSwitching();
         recordStoryDiagnostic('chat_drift_pending_load');
         return true;
@@ -3520,19 +3601,17 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   function dispose() {
     disposed = true;
-    clearTimeout(emitTimer); emitTimer = null;
-    clearTimeout(metadataSaveTimer); metadataSaveTimer = null; metadataSaveTimerOwner = null;
-    clearTimeout(foregroundResumeTimer); foregroundResumeTimer = null;
-    clearTimeout(mergeTimer);
-    clearPostReplySettle({ resetGeneration: true });
-    for (const id of factsTimers) clearTimeout(id);
-    factsTimers.clear();
-    cancelAutoHideRecent?.();
-    cancelInlineCapture?.();
-    cancelVectorTimers?.();
+    clearTimeout(emitTimer); emitTimer = null; pendingEmitDetail = null;
+    teardownChatRuntime({
+      bumpDialog: true,
+      clearCapturedPrompt: true,
+      clearLastSnapshot: true,
+      resetBusy: true,
+      resetGeneration: true,
+      clearPrompts: true,
+    });
     vectorMemoryService.clearHierarchyRuntimeCache?.();
     vectorAutoRecall.dispose();
-    clearAllStoryPrompts();
   }
 
   // ---- Bridge actions for staging/extension/ui/story.js ----
@@ -3555,128 +3634,17 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return state;
   }
 
-  function cleanSummaryTitle(rawTitle, content, fallbackLabel, { userTitle = '' } = {}) {
-    const manual = String(userTitle || '').trim();
-    if (manual) return manual;
-    const cleaned = String(rawTitle || '')
-      .replace(/^[\s\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]+/u, '')
-      .trim();
-    const titleChapter = cleaned.match(/『([^』\n]{2,60})』/);
-    if (titleChapter?.[1] && !/^(?:正文摘要|自定义名称|自定义标题)$/.test(titleChapter[1].trim())) {
-      return titleChapter[1].trim();
-    }
-    const core = cleaned
-      .replace(/^[\s\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F★☆👑🪐📋📖📚🎬🎞️]+/gu, '')
-      .replace(/^[【\[（(]+|[】\]）)]+$/g, '')
-      .trim();
-    const isGeneric = !core
-      || /^(?:剧情摘要|正文摘要|本轮摘要|阶段总结|多次总结|再总结|长期总览|纪元回溯|史诗简史|章节总结|剧集终了|本幕完|剧情记录|剧情长焦|摘要|总结)(?:草稿\s*\d*|[·・\-—:：\s/／]*(?:点击回看|点击展开|点击查看|展开查看|展开回看|长期总览|回顾|总览))?$/.test(core)
-      || (/(?:点击回看|点击展开|点击查看|展开回看|展开查看)/.test(core) && !/『[^』\n]+』|第[一二三四五六七八九十百千万零〇两\d]+\s*[卷章幕篇集回节楼]/.test(core));
-    if (isGeneric && content) {
-      const fromBlock = getBlockTitle(String(content), '');
-      if (fromBlock && fromBlock !== cleaned) {
-        const inner = fromBlock.match(/『([^』\n]{2,60})』/);
-        if (inner?.[1]) return inner[1].trim();
-        const fromCore = fromBlock
-          .replace(/^[\s\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F★☆👑🪐📋📖📚🎬🎞️]+/gu, '')
-          .replace(/^[【\[（(]+|[】\]）)]+$/g, '')
-          .trim();
-        if (fromCore && fromCore !== core && !/(?:点击回看|点击展开|点击查看)/.test(fromCore)) {
-          return fromBlock.trim();
-        }
-      }
-      for (const chapterMatch of String(content).matchAll(/『([^』\n]{2,60})』/g)) {
-        const candidate = String(chapterMatch[1] || '').trim();
-        if (candidate && !/^(?:正文摘要|自定义名称|自定义标题)$/.test(candidate)) return candidate;
-      }
-    }
-    return cleaned || fallbackLabel;
-  }
+  const collectScopedOverlayEntries = (state, activeScope = null) => collectScopedOverlayEntriesPure(state, {
+    activeScope,
+    chatList: getChat() || [],
+    chatIdentity: getChatIdentity(),
+  });
 
-  function cleanSectionPreview(text, max = 96) {
-    const noiseLine = /^(?:【剧情剪辑台[:：]|以下是记录的现状|以下为截至当前的剧情记录|以下内容是已经压缩|只作参考|[（(]【】里是传闻|剧情事实$|当前局面$|阶段[\/／]多次总结$|近期剧情摘要$)/;
-    const lines = String(text || '')
-      .split(/\r?\n/)
-      .map(line => line.replace(/^#{1,6}\s*/, '').trim())
-      .filter(line => line && !noiseLine.test(line));
-    const joined = (lines.length ? lines.join(' · ') : String(text || '').trim()).replace(/\s+/g, ' ');
-    return joined.length > max ? `${joined.slice(0, max)}…` : joined;
-  }
-
-  function collectScopedOverlayEntries(state, activeScope = null) {
-    const overlay = state?.summaryOverlay;
-    if (!overlay || typeof overlay !== 'object') return [];
-    const byMap = overlay.bySummary && typeof overlay.bySummary === 'object' ? overlay.bySummary : null;
-    const legacyMap = overlay.entries && typeof overlay.entries === 'object' ? overlay.entries : null;
-    const rawList = byMap && Object.keys(byMap).length
-      ? Object.values(byMap)
-      : (legacyMap ? Object.values(legacyMap) : []);
-    if (!rawList.length) return [];
-    const chatId = String(state.chatId || getChatIdentity() || '');
-    const maxFloor = Number.isInteger(activeScope?.effectiveMaxFloor) ? activeScope.effectiveMaxFloor : Infinity;
-    const chatList = getChat() || [];
-    const normSwipe = v => String(v ?? '').trim().replace(/^swipe:/i, '').split(':')[0];
-    return rawList.filter(ent => {
-      if (!ent || typeof ent !== 'object') return false;
-      if (ent.saveScope && chatId && ent.saveScope !== chatId) return false;
-      const isExternal = Boolean(ent.externalImport || ent.carriedOver);
-      if (!isExternal && Number.isFinite(maxFloor)) {
-        const pf = Number.isInteger(Number(ent.primaryFloor)) ? Number(ent.primaryFloor) : null;
-        if (pf !== null && pf > maxFloor) return false;
-        if (pf !== null && ent.swipeVariant && chatList[pf]) {
-          const liveSw = normSwipe(normalizeVariantKey(chatList[pf]));
-          if (liveSw && liveSw !== normSwipe(ent.swipeVariant)) return false;
-        }
-      }
-      return true;
-    });
-  }
-
-  function resolveScopedEpistemicFacts(state, activeScope = null) {
-    const rawMap = state?.summaryOverlay?.epistemicFacts;
-    const hasObjectEntries = Boolean(rawMap && typeof rawMap === 'object' && !Array.isArray(rawMap) && Object.keys(rawMap).length);
-    const hasLegacyArray = Boolean(Array.isArray(rawMap) && rawMap.length);
-    if (!hasObjectEntries && !hasLegacyArray) return [];
-    const chatList = getChat() || [];
-    const graph = resolveSummaryGraph(state);
-    const scope = activeScope || buildSourceValidityScope({
-      state,
-      chat: chatList,
-      chatIdentity: getChatIdentity(),
-      summaryGraph: graph,
-    });
-    const maxFloor = Number.isInteger(scope?.effectiveMaxFloor)
-      ? scope.effectiveMaxFloor
-      : (chatList.length ? chatList.length - 1 : -1);
-    const liveSwipeByFloor = new Map();
-    for (let fl = 0; fl <= maxFloor && fl < chatList.length; fl += 1) {
-      const msg = chatList[fl];
-      if (msg) liveSwipeByFloor.set(fl, normalizeVariantKey(msg));
-    }
-    const validSummaries = [
-      ...(state.storySummaries || []),
-      ...(state.stageSummaries || []),
-      ...(state.epicSummaries || []),
-      ...(state.blocks || []).filter(b => b && !b.isGeneratedSummary),
-    ].filter(item => item && scope.isSummaryValidForUse(item));
-
-    if (hasObjectEntries) {
-      return resolveValidEpistemicFactsForScope(state, {
-        maxFloor,
-        chatId: String(state.chatId || getChatIdentity() || ''),
-        validSummaries,
-        liveSwipeByFloor,
-      });
-    }
-    // Legacy array fixture compatibility (still respects rollback floor cap)
-    return rawMap.filter(ep => {
-      if (!ep || typeof ep !== 'object') return false;
-      const fl = Number.isInteger(Number(ep.factFloor)) ? Number(ep.factFloor)
-        : (Number.isInteger(Number(ep.learnedFloor)) ? Number(ep.learnedFloor)
-          : (Number.isInteger(Number(ep.floor)) ? Number(ep.floor) : null));
-      return fl === null || fl <= maxFloor;
-    });
-  }
+  const resolveScopedEpistemicFacts = (state, activeScope = null) => resolveScopedEpistemicFactsPure(state, {
+    activeScope,
+    chatList: getChat() || [],
+    chatIdentity: getChatIdentity(),
+  });
 
   function isCapturedPromptValidForCurrentChat() {
     if (!capturedLastPrompt?.raw) return false;
@@ -3692,107 +3660,17 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return true;
   }
 
-  function buildSummariesSnapshot(state, validityScope = null) {
-    const graph = resolveSummaryGraph(state);
-    const activeScope = validityScope || buildSourceValidityScope({
-      state,
-      chat: getChat() || [],
-      chatIdentity: getChatIdentity(),
-      summaryGraph: graph,
-    });
-    const isHiddenFutureSummary = item => {
-      if (!item || item.carriedOver || item.metadata?.carriedOver || item.externalImport || item.metadata?.externalImport) return false;
-      if (activeScope.effectiveMaxFloor < 0) return false;
-      const declared = collectSummaryDeclaredFloors(state, item, graph);
-      return declared.maxFloor !== null && declared.maxFloor > activeScope.effectiveMaxFloor;
-    };
-    const overlayEntries = collectScopedOverlayEntries(state, activeScope);
-    const overlayByHash = new Map();
-    for (const ent of overlayEntries) {
-      if (ent?.summaryHash) overlayByHash.set(ent.summaryHash, ent);
-      if (ent?.hash) overlayByHash.set(ent.hash, ent);
-    }
-    const toRow = (item, kind, fromFloor) => {
-      const status = getSummaryStatus(state, item, graph);
-      const hashMatches = item?.hash ? graph.byHash.get(item.hash) : null;
-      const node = (item?.id && graph.byKey.get(item.id)) || (hashMatches ? hashMatches.find(n => n.type === kind) : null);
-      const ids = getFiniteMessageIds(item.sourceMessageIds || (Number.isFinite(item.messageId) ? [item.messageId] : []));
-      const covered = kind === blockTypes.STORY
-        ? graph.coveredStoryHashes.has(item.hash)
-        : kind === blockTypes.STAGE
-          ? graph.coveredStageHashes.has(item.hash)
-          : graph.coveredEpicHashes.has(item.hash);
-      const level = getSummaryLevel(item);
-      const kindLabel = kind === blockTypes.EPIC ? getMultiSummaryLabel(level) : getKindLabel(kind);
-      const edgeChildHashes = node ? (graph.edges.get(node.key) || []).map(c => c.hash).filter(Boolean) : [];
-      const fallbackChildHashes = [...(item.sourceHashes || []), ...(item.sourceStageHashes || [])].filter(Boolean);
-      const childHashes = unique(edgeChildHashes.length ? edgeChildHashes : fallbackChildHashes);
-      const parentHashes = unique((node ? (graph.coveredBy.get(node.key) || []) : [])
-        .map(pk => graph.byKey.get(pk)?.hash)
-        .filter(Boolean));
-      const ovEnt = item?.hash ? overlayByHash.get(item.hash) : null;
-      const storyTime = String(ovEnt?.time || item.storyTime || '').trim();
-      const location = String(ovEnt?.location || item.location || '').trim();
-      const participants = Array.isArray(ovEnt?.participants) && ovEnt.participants.length
-        ? ovEnt.participants.map(p => (typeof p === 'string' ? { name: p, role: '' } : { name: String(p?.name || ''), role: String(p?.role || '') })).filter(p => p.name)
-        : [];
-      const chatListForRow = getChat() || [];
-      const rowSwipeVariants = unique(ids.map(fl => {
-        const msg = chatListForRow[fl];
-        return msg ? `${fl}:${getMessageVariantKey(msg)}` : '';
-      }).filter(Boolean));
-      const swipeVariant = rowSwipeVariants.join('|');
-      const sourceRevision = getHash(`${item.hash || ''}|${item.updatedAt || ''}|${swipeVariant}`);
-      return {
-        id: item.id || '',
-        key: node?.key || item.id || `${kind}:${item.hash}`,
-        hash: item.hash,
-        sourceRevision,
-        swipeVariant,
-        kind,
-        level,
-        kindLabel,
-        title: cleanSummaryTitle(item.title || getBlockTitle(item.content || '', kindLabel), item.content || '', kindLabel, { userTitle: item.metadata?.userTitle || '' }),
-        content: String(item.content || ''),
-        plain: toPlainPreview(getBlockPlainText(item.content || '') || stripHtml(item.content || ''), 240),
-        ...(storyTime ? { storyTime } : {}),
-        ...(location ? { location } : {}),
-        ...(participants.length ? { participants } : {}),
-        range: ids.length
-          ? formatSourceRange(ids)
-          : (item.externalImport || item.metadata?.externalImport
-            ? '外部导入'
-            : (item.carriedOver || item.metadata?.carriedOver ? '前情继承' : '')),
-        carriedOver: !!(item.carriedOver || item.metadata?.carriedOver),
-        externalImport: !!(item.externalImport || item.metadata?.externalImport),
-        sourceMessageIds: ids,
-        sourceStart: Number.isFinite(item.sourceStart) ? item.sourceStart : getSourceStart(ids),
-        sourceEnd: Number.isFinite(item.sourceEnd) ? item.sourceEnd : getSourceEnd(ids),
-        covered,
-        childHashes,
-        parentHashes,
-        valid: status.valid !== false,
-        statusReason: status.reason || '',
-        createdAt: item.createdAt || '',
-        updatedAt: item.updatedAt || '',
-        sourceKind: item.sourceKind || item.metadata?.sourceKind || '',
-        fromFloor,
-      };
-    };
-    const rows = (kind, saved) => {
-      const visibleSaved = saved.filter(item => !isHiddenFutureSummary(item));
-      const hashes = new Set(visibleSaved.map(item => item.hash));
-      return [
-        ...state.blocks.filter(block => block.type === kind && !hashes.has(block.hash) && !isHiddenFutureSummary(block)).map(block => toRow(block, kind, true)),
-        ...visibleSaved.map(item => toRow(item, kind, false)),
-      ].sort((a, b) => (a.sourceStart || 0) - (b.sourceStart || 0));
-    };
-    return {
-      story: rows(blockTypes.STORY, state.storySummaries || []),
-      stage: rows(blockTypes.STAGE, state.stageSummaries || []),
-      epic: rows(blockTypes.EPIC, state.epicSummaries || []),
-    };
-  }
+  const buildSummariesSnapshot = (state, validityScope = null) => buildSummariesSnapshotPure(state, {
+    validityScope,
+    chatList: getChat() || [],
+    chatIdentity: getChatIdentity(),
+    blockTypes,
+    getBlockTitle,
+    getBlockPlainText,
+    stripHtml,
+    toPlainPreview,
+    getMessageVariantKey,
+  });
 
   function listPresetsMeta() {
     ensureGlobalSettings();
@@ -3997,20 +3875,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const health = getOverviewHealth(agg, state);
     const recommendation = getOverviewRecommendation(state, floorIndex);
     const sources = overviewTokenManifest.getOverviewInjectionSources(state);
-    const sections = [
-      { key: 'facts', label: '剧情事实', text: sources.facts || '' },
-      { key: 'memory', label: '阶段/多次总结', text: sources.memory || '' },
-      { key: 'summary', label: '近期剧情摘要', text: sources.summary || '' },
-      { key: 'vector', label: '向量召回', text: sources.vector || '' },
-      { key: 'time', label: '时间锚点', text: sources.time || '' },
-      { key: 'rule', label: '注入框架与规则', text: sources.rule || '' },
-    ].map(section => ({
-      ...section,
-      preview: cleanSectionPreview(section.text),
-      tokens: roughTokens(section.text),
-      chars: section.text.length,
-    }));
-    const totalTokens = sections.reduce((sum, s) => sum + s.tokens, 0);
+    const { sections, totalTokens } = buildOverviewSections(sources);
     const sendTrimInfo = sendTrim.summary(null, state);
     const rawFactsData = factsController.facts(state);
     const snapshotScope = buildSourceValidityScope({
@@ -4053,30 +3918,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const hidePlan = getAutoHideRecentPlan(state.autoHideRecent?.preserveRecent ?? defaultState.autoHideRecent.preserveRecent, state);
     const vector = state.vectorMemory || defaultVectorMemory;
     const vectorSources = vectorMemoryService.getVectorSourceMessages(state);
-    const drafts = (state.drafts || []).map(draft => {
-      const kindLabel = draft.kind === blockTypes.FACTS ? '剧情事实草案' : getKindLabel(draft.kind);
-      const rawDraftTitle = draft.title || draft.metadata?.label || kindLabel;
-      return {
-        id: draft.id,
-        kind: draft.kind,
-        kindLabel,
-        title: draft.kind === blockTypes.FACTS
-          ? rawDraftTitle
-          : cleanSummaryTitle(rawDraftTitle, draft.content || '', kindLabel, { userTitle: draft.metadata?.lockTitle ? draft.title : '' }),
-        content: String(draft.content || ''),
-        range: formatSourceRange(getFiniteMessageIds(draft.sourceMessageIds || [])),
-        trigger: draft.trigger || 'manual',
-        createdAt: draft.createdAt || '',
-        inputError: String(draft.metadata?.inputError || ''),
-        isMissing: draft.trigger === 'missing_summary' || draft.trigger === 'missing_summary_batch' || draft.metadata?.isMissingSummary === true || draft.metadata?.appendMode === 'missing_summary',
-        isFacts: draft.kind === blockTypes.FACTS,
-        isPartialReview: Boolean(draft.metadata?.factsPartialReview),
-        factsValidCount: Number(draft.metadata?.factsValidCount) || 0,
-        factsPreviewSummary: draft.kind === blockTypes.FACTS && draft.metadata?.factsPreview ? summarizeFactsChanges(draft.metadata.factsPreview) : '',
-        factsRepairs: Array.isArray(draft.metadata?.factsRepairs) ? draft.metadata.factsRepairs : [],
-        factsQuarantined: Array.isArray(draft.metadata?.factsQuarantined) ? draft.metadata.factsQuarantined : [],
-      };
-    });
+    const drafts = buildSnapshotDrafts(state.drafts || [], { blockTypes, getBlockTitle });
     const tasks = (state.taskQueue || []).slice(-30).map(task => ({
       id: task.id,
       kind: task.kind,
@@ -4180,73 +4022,14 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         lastRequest: factsController.lastRequest(state),
         reflection: factsData.reflection || {},
         userName: String(ctx?.name1 || '').trim(),
-        epistemicByPerson: (() => {
-          const validEps = resolveScopedEpistemicFacts(state, snapshotScope);
-          if (!validEps.length) return {};
-          const povMode = explicitSnapshotPov ? 'character' : 'omniscient';
-          const map = {};
-          const personCards = (factsData.cards || []).filter(c => c && c.kind === 'person');
-          const pushEp = (name, entry) => {
-            const k = String(name || '').trim().toLowerCase();
-            if (!k) return;
-            if (!map[k]) map[k] = [];
-            if (map[k].some(x => x.status === entry.status && x.text === entry.text)) return;
-            if (map[k].length < 8) map[k].push(entry);
-          };
-          for (const card of personCards) {
-            const terms = [card.name, ...(Array.isArray(card.aliases) ? card.aliases : [])].filter(Boolean);
-            for (const ep of validEps) {
-              const ev = evaluateEpistemicForPerson(ep, terms, { perspectiveMode: povMode });
-              if (!ev) continue;
-              pushEp(card.name, { status: ev.status, text: ev.text, hiddenPart: ev.hiddenPart || '', floor: ev.floor });
-            }
-          }
-          // Also index any named knower not yet turned into a person card
-          for (const ep of validEps) {
-            const names = new Set([
-              ...(Array.isArray(ep.knowers) ? ep.knowers.map(k => k?.person) : []),
-              ...(Array.isArray(ep.knownBy) ? ep.knownBy : []),
-              ...(Array.isArray(ep.hiddenFrom) ? ep.hiddenFrom : []),
-              ...(Array.isArray(ep.partialKnowers) ? ep.partialKnowers.map(p => p?.character || p?.name) : []),
-            ].filter(Boolean));
-            for (const who of names) {
-              const ev = evaluateEpistemicForPerson(ep, [who], { perspectiveMode: povMode });
-              if (ev) pushEp(who, { status: ev.status, text: ev.text, hiddenPart: ev.hiddenPart || '', floor: ev.floor });
-            }
-          }
-          return map;
-        })(),
+        epistemicByPerson: buildSnapshotEpistemicByPerson(resolveScopedEpistemicFacts(state, snapshotScope), factsData.cards || [], { explicitSnapshotPov }),
         sceneFrame: {
           location: sceneFrame.location || '',
           locationPath: sceneFrame.locationPath || '',
           presentNames: sceneFrame.presentNames || [],
         },
-        kinds: factKinds.map(k => ({ id: k, label: factKindLabels[k], fields: factFields[k], hints: factFieldHints[k] })),
-        cards: (factsData.cards || []).map(card => ({
-          id: card.id,
-          kind: card.kind,
-          kindLabel: factKindLabels[card.kind] || card.kind,
-          name: card.name,
-          aliases: card.aliases || [],
-          triggers: card.triggers || [],
-          relations: card.relations || [],
-          fields: card.fields || {},
-          userFields: card.userFields || [],
-          confidence: card.confidence || '',
-          fieldConfidence: card.fieldConfidence || {},
-          fieldEvidence: card.fieldEvidence || {},
-          milestones: allCardMilestones(card),
-          status: card.status || 'active',
-          pinned: !!card.pinned,
-          carriedOver: !!card.carriedOver,
-          floors: card.floors || [],
-          evidenceFloors: card.evidenceFloors?.length ? card.evidenceFloors : (card.floors || []),
-          updatedAt: card.updatedAt || '',
-          updatedBy: card.updatedBy || '',
-          injected: plannedCardIds.has(card.id),
-          plannedInjected: plannedCardIds.has(card.id),
-          sentInjected: sentCardIds.has(card.id),
-        })),
+        kinds: buildSnapshotFactKindsMeta(),
+        cards: buildSnapshotFactCards(factsData.cards || [], { plannedCardIds, sentCardIds }),
         conflicts: Array.isArray(factsData.conflicts)
           ? factsData.conflicts.filter(item => item?.status === 'open')
           : factsController.openConflicts(state),
@@ -4254,197 +4037,27 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         canUndo: (factsData.history || []).some(item => !item.undone && item.trigger !== 'user'),
         legacy: factsController.legacySummary(state),
       },
-      vector: {
-        enabled: !!vector.enabled,
-        autoIndex: vector.autoIndex !== false,
-        autoRecall: vector.autoRecall !== false,
-        embeddingProvider: vector.embeddingProvider || 'local',
-        effectiveProvider: vector.embeddingProvider === 'phone'
-          ? (phoneEmbedBridge.isReady() ? 'phone' : 'local')
-          : (vector.embeddingProvider || 'local'),
-        queryMode: vector.queryMode || defaultVectorMemory.queryMode,
-        rerankEnabled: !!vector.rerankEnabled,
-        graphRecallEnabled: vector.graphRecallEnabled !== false,
-        sceneReadbackEnabled: !!vector.sceneReadbackEnabled,
-        hierarchyRecallEnabled: !!vector.hierarchyRecallEnabled,
-        temporalResolutionEnabled: !!vector.temporalResolutionEnabled,
-        adaptiveSchedulingEnabled: !!vector.adaptiveSchedulingEnabled,
-        summaryVeinsEnabled: !!vector.summaryVeinsEnabled,
-        smartEnhanceEnabled: isSmartMemoryEnhanced(vector),
-        recallStrategy: vector.recallStrategy === 'summary_first' ? 'summary_first' : 'balanced',
+      vector: buildSnapshotVectorProjection(state, vector, {
+        defaultVectorMemory,
+        phoneEmbedReady: phoneEmbedBridge.isReady(),
         hierarchyStats: vectorMemoryService.getHierarchyStats(state),
-        topK: vector.topK ?? defaultVectorMemory.topK,
-        maxInjectChars: vector.maxInjectChars ?? defaultVectorMemory.maxInjectChars,
-        minScore: vector.minScore ?? defaultVectorMemory.minScore,
-        keywordTriggers: vector.keywordTriggers || '',
-        dirty: !!vector.dirty,
-        dirtyReason: vector.dirtyReason || '',
         indexing: vectorMemoryService.isVectorIndexing(),
         progress: vectorMemoryService.getVectorIndexProgress(),
-        indexedCount: (vector.records || []).length || Number(vector.localSidecar?.count || vector.sidecar?.count || 0),
         sourceCount: vectorSources.length,
-        lastIndexAt: vector.lastIndexAt || '',
-        lastIndexError: vector.lastIndexError || '',
-        ...(() => {
-          const hasLiveHits = Array.isArray(vector.lastHits) && vector.lastHits.length > 0;
-          const liveSkipped = String(vector.lastRecallSkippedReason || '');
-          const isPostReplyReset = !hasLiveHits && (
-            !liveSkipped
-            || liveSkipped === '召回来源已变化，请刷新后重新召回。'
-            || liveSkipped.startsWith('索引待刷新：')
-            || liveSkipped === '正文仍在更新，待稳定后自动刷新索引。'
-          );
-          const displayRecall = vector.enabled && isPostReplyReset && vector.lastDisplayRecall
-            ? vector.lastDisplayRecall
-            : null;
-          const rawHits = displayRecall
-            ? (displayRecall.hits || [])
-            : ((vector.enabled && state.injection?.enabled !== false
-              ? (injectionService.getLastInjectedVectorHits(state) ?? vector.lastHits ?? vector.lastRecallHits)
-              : (vector.lastHits || vector.lastRecallHits)) || []);
-          return {
-            lastRecallAt: (displayRecall ? displayRecall.at : vector.lastRecallAt) || '',
-            lastRecallQuery: (displayRecall ? displayRecall.query : vector.lastRecallQuery) || '',
-            lastRewriteIntent: (displayRecall ? displayRecall.rewriteIntent : vector.lastRewriteIntent) || '',
-            recallDiagnostics: vector.enabled ? vector.lastDisplayRecall?.diagnostics || null : null,
-            lastRecallSkippedReason: displayRecall ? (displayRecall.skippedReason || '') : liveSkipped,
-            lastRecallReused: !!(displayRecall ? displayRecall.reused : (hasLiveHits && vector.lastDisplayRecall?.reused)),
-            graphFunnel: (displayRecall ? displayRecall.graphFunnel : vector.lastGraphFunnel) || null,
-            hierarchyDiagnostics: (displayRecall ? displayRecall.hierarchyDiagnostics : vector.lastHierarchyDiagnostics) || null,
-            temporalDiagnostics: (displayRecall ? displayRecall.temporalDiagnostics : vector.lastTemporalDiagnostics) || null,
-            adaptiveDiagnostics: (displayRecall ? displayRecall.adaptiveDiagnostics : vector.lastAdaptiveDiagnostics) || null,
-            recallTimings: (displayRecall ? displayRecall.timings : vector.lastRecallTimings) || null,
-            lastInjectedMemoryText: String(state.generatedMemory || ''),
-            lastRecallHits: vectorMemoryService.formatRecallHits(state, rawHits).map(hit => ({
-              id: hit.id,
-              title: hit.title || `楼层 #${hit.messageId}`,
-              messageId: hit.messageId,
-              score: hit.rerankScore ?? hit.score ?? 0,
-              similarity: hit.similarity ?? 0,
-              lexicalScore: hit.lexicalScore ?? 0,
-              graphScore: hit.graphScore ?? 0,
-              graphHops: hit.graphHops ?? 0,
-              graphPath: hit.graphPath || [],
-              graphPathText: hit.graphPathText || '',
-              ...(Number(hit.hierarchyScore || 0) > 0 || hit.hierarchyPathText ? {
-                hierarchyScore: Number(Number(hit.hierarchyScore || 0).toFixed(4)),
-                hierarchyPathText: hit.hierarchyPathText || '',
-                hierarchyReason: hit.hierarchyReason || '',
-                ...(hit.hierarchyExclusive === true ? { hierarchyExclusive: true } : {}),
-              } : {}),
-              ...(hit.temporalRole || hit.temporalTag || hit.temporalNote ? {
-                ...(hit.temporalRole ? { temporalRole: String(hit.temporalRole) } : {}),
-                ...(hit.temporalTag ? { temporalTag: String(hit.temporalTag) } : {}),
-                ...(hit.temporalNote ? { temporalNote: String(hit.temporalNote) } : {}),
-              } : {}),
-              preview: hit.preview || toPlainPreview(hit.text || '', 200),
-              text: hit.text || '',
-              ...recallDisplayDetails(hit),
-              matchedTerms: hit.matchedTerms || [],
-              matchedKeywords: hit.matchedKeywords || [],
-              decisionReason: hit.decisionReason || '',
-              recallTier: hit.recallTier || '',
-              ...(hit.budgetFallbackFromFull ? { budgetFallbackFromFull: true } : {}),
-              ...(hit.isFactMilestone ? { isFactMilestone: true, immutable: !!hit.immutable } : {}),
-              ...(hit.isDerivedStateChain ? { isDerivedStateChain: true } : {}),
-              ...(hit.isSceneReadback ? {
-                isSceneReadback: true,
-                anchorFloor: hit.anchorFloor,
-                sourceFloors: Array.isArray(hit.sourceFloors) ? [...hit.sourceFloors] : [],
-                sceneComplete: !!hit.sceneComplete,
-                ...(hit.degradedFromFullScene ? { degradedFromFullScene: true } : {}),
-                ...(hit.sceneReadback ? { sceneReadback: hit.sceneReadback } : {}),
-              } : {}),
-            })),
-          };
-        })(),
-      },
-      settings: {
-        workflowMode: state.workflowMode,
-        memoryStrategy: state.memoryStrategy,
-        scanRules: clone(state.scanRules || defaultScanRules),
-        turnSummary: clone(state.turnSummary || defaultState.turnSummary),
-        inlineGeneration: clone(state.inlineGeneration || defaultState.inlineGeneration),
-        automation: {
-        summarySource: state.automation?.summarySource,
-        epicMode: mergeMode(state.automation || {}),
-        enabled: Boolean(state.automation?.enabled ?? state.automation?.autoSummary),
-          autoSummary: Boolean(state.automation?.enabled ?? state.automation?.autoSummary),
-          mode: state.automation?.mode || (state.automation?.autoCommit ? 'commit_hide' : defaultAutomation.mode),
-          autoCommit: state.automation?.mode ? ['commit_hide', 'commit'].includes(state.automation.mode) : !!state.automation?.autoCommit,
-          hideOnCommit: state.automation?.hideOnCommit !== undefined ? !!state.automation.hideOnCommit : state.automation?.mode === 'commit_hide',
-          autoHideCovered: !!state.automation?.autoHideCovered,
-          autoHidePreserveRecent: state.automation?.autoHidePreserveRecent ?? defaultAutomation.autoHidePreserveRecent,
-          epicEnabled: state.automation?.epicEnabled !== false,
-          epicAfterStages: state.automation?.epicAfterStages ?? defaultAutomation.epicAfterStages,
-          triggerType: state.automation?.triggerType || 'floors',
-          floorInterval: state.automation?.floorInterval ?? defaultAutomation.floorInterval,
-          charInterval: state.automation?.charInterval ?? 6000,
-          stageBatchSize: state.automation?.stageBatchSize ?? 10,
-          epicBatchSize: state.automation?.epicBatchSize ?? 5,
-          apiProvider: state.automation?.apiProvider || 'tavern',
-          customApi: {
-            baseUrl: state.automation?.customApi?.baseUrl || '',
-            model: state.automation?.customApi?.model || '',
-            hasKey: Boolean(state.automation?.customApi?.apiKey),
-            viaTavern: !!state.automation?.customApi?.viaTavern,
-            disableThinking: state.automation?.customApi?.disableThinking !== false,
-            temperature: state.automation?.customApi?.temperature ?? defaultAutomation.customApi.temperature,
-            maxTokens: state.automation?.customApi?.maxTokens ?? defaultAutomation.customApi.maxTokens,
-          },
-        },
-        injection: clone(state.injection || defaultState.injection),
-        sendTrim: clone(state.sendTrim || defaultState.sendTrim),
-        autoHideRecent: clone(state.autoHideRecent || defaultState.autoHideRecent),
-        generationPrompts: {
-          summaryLength: state.generationPrompts?.summaryLength === 'standard'
-            ? 'balanced'
-            : (state.generationPrompts?.summaryLength || 'balanced'),
-          story: state.generationPrompts?.story || defaultStoryGenerationPrompt,
-          stage: state.generationPrompts?.stage || defaultStageGenerationPrompt,
-          epic: state.generationPrompts?.epic || defaultEpicGenerationPrompt,
-          facts: state.generationPrompts?.facts || defaultFactsPrompt,
-        },
-        facts: clone(factsData.settings),
-        vector: {
-          enabled: !!vector.enabled,
-          autoIndex: vector.autoIndex !== false,
-          autoRecall: vector.autoRecall !== false,
-          embeddingProvider: vector.embeddingProvider || 'local',
-          queryMode: vector.queryMode || defaultVectorMemory.queryMode,
-          queryRewriteProvider: vector.queryRewriteProvider || defaultVectorMemory.queryRewriteProvider,
-          rerankEnabled: !!vector.rerankEnabled,
-          graphRecallEnabled: vector.graphRecallEnabled !== false,
-          sceneReadbackEnabled: !!vector.sceneReadbackEnabled,
-          hierarchyRecallEnabled: !!vector.hierarchyRecallEnabled,
-          temporalResolutionEnabled: !!vector.temporalResolutionEnabled,
-          adaptiveSchedulingEnabled: !!vector.adaptiveSchedulingEnabled,
-          summaryVeinsEnabled: !!vector.summaryVeinsEnabled,
-          smartEnhanceEnabled: isSmartMemoryEnhanced(vector),
-          recallStrategy: vector.recallStrategy === 'summary_first' ? 'summary_first' : 'balanced',
-          topK: vector.topK ?? defaultVectorMemory.topK,
-          maxInjectChars: vector.maxInjectChars ?? defaultVectorMemory.maxInjectChars,
-          minScore: vector.minScore ?? defaultVectorMemory.minScore,
-          keywordTriggers: vector.keywordTriggers || '',
-          customApi: {
-            baseUrl: vector.customApi?.baseUrl || '',
-            model: vector.customApi?.model || '',
-            limits: normalizeEmbedLimits(vector.customApi?.limits),
-            hasKey: Boolean(vector.customApi?.apiKey),
-          },
-          queryCustomApi: {
-            baseUrl: vector.queryCustomApi?.baseUrl || '',
-            model: vector.queryCustomApi?.model || '',
-            hasKey: Boolean(vector.queryCustomApi?.apiKey),
-          },
-          rerankCustomApi: {
-          source: vector.rerankCustomApi?.source || (vector.rerankCustomApi?.baseUrl ? 'custom' : 'embedding'),
-            baseUrl: vector.rerankCustomApi?.baseUrl || '',
-            model: vector.rerankCustomApi?.model || '',
-            hasKey: Boolean(vector.rerankCustomApi?.apiKey),
-          },
-        },
-      },
+        lastInjectedHits: injectionService.getLastInjectedVectorHits(state),
+        formatRecallHits: (st, hits) => vectorMemoryService.formatRecallHits(st, hits),
+        toPlainPreview,
+      }),
+      settings: buildSnapshotSettingsPayload(state, factsData, vector, {
+        defaultState,
+        defaultScanRules,
+        defaultAutomation,
+        defaultVectorMemory,
+        defaultStoryGenerationPrompt,
+        defaultStageGenerationPrompt,
+        defaultEpicGenerationPrompt,
+        defaultFactsPrompt,
+      }),
     };
   }
 
@@ -4631,14 +4244,16 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   async function disableForChat() {
     const meta = getChatMetadata();
-    clearPostReplySettle();
+    teardownChatRuntime({
+      bumpDialog: true,
+      clearCapturedPrompt: false,
+      clearLastSnapshot: false,
+      resetBusy: true,
+      resetGeneration: false,
+      clearPrompts: true,
+    });
     if (meta?.[STORY_STORAGE_KEY]) {
       meta[STORY_STORAGE_KEY].disabledByUser = true;
-      cancelAutoHideRecent?.();
-      cancelInlineCapture?.();
-      cancelVectorTimers?.();
-      cancelVectorRecall();
-      clearAllStoryPrompts();
       await saveChatConditional();
     }
     emitStory({ scope: RENDER_SCOPES.ALL, activated: false });
@@ -5576,7 +5191,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
 
   async function deleteFactCard(id) {
     requireActive();
-    factsController.deleteCard(id);
+    await factsController.deleteCard(id, { confirmed: true });
     emitStory({ scope: RENDER_SCOPES.DRAFTS });
     return snapshot();
   }
@@ -6415,128 +6030,6 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   /**
    * 打包当前聊天的记忆快照，供「本卡开新窗」与「跨卡记忆胶囊」共用。
    */
-  function normalizeCarryCutoffFloor(maxFloor, chatLen) {
-    if (maxFloor === null || maxFloor === undefined || maxFloor === '') return null;
-    const n = Number(maxFloor);
-    if (!Number.isFinite(n) || n < 0) return null;
-    if (!chatLen || chatLen <= 0) return Math.floor(n);
-    return Math.min(chatLen - 1, Math.floor(n));
-  }
-
-  function summaryWithinCutoff(item, cutoffFloor) {
-    if (cutoffFloor === null || !item || typeof item !== 'object') return true;
-    const rawIds = getFiniteMessageIds(item.sourceMessageIds || (Number.isInteger(item.messageId) ? [item.messageId] : []));
-    const hasEnd = Number.isInteger(Number(item.sourceEnd)) && Number(item.sourceEnd) > 0;
-    const hasStart = Number.isInteger(Number(item.sourceStart)) && Number(item.sourceStart) > 0;
-    if (!rawIds.length && !hasEnd && !hasStart) {
-      return Boolean(item.carriedOver || item.externalImport || item.metadata?.carriedOver || item.metadata?.externalImport);
-    }
-    const maxFromIds = rawIds.length ? Math.max(...rawIds) : -1;
-    const end = Math.max(maxFromIds, hasEnd ? Number(item.sourceEnd) : -1, hasStart ? Number(item.sourceStart) : -1);
-    return end >= 0 && end <= cutoffFloor;
-  }
-
-  function pruneCarriedFactsAfterFloor(rawFacts, cutoffFloor) {
-    if (!rawFacts || typeof rawFacts !== 'object' || cutoffFloor === null) return rawFacts;
-    const f = clone(rawFacts);
-    const within = fl => !Number.isInteger(fl) || fl <= cutoffFloor;
-    const keepEvidence = (ev, locked = false) => {
-      if (!ev || typeof ev !== 'object') return null;
-      if (locked) return ev;
-      if (Number.isInteger(ev.floor) && ev.floor > cutoffFloor) return null;
-      const next = { ...ev };
-      if (Array.isArray(ev.sources)) {
-        next.sources = ev.sources.filter(s => s && within(s.floor));
-        if (ev.sources.length && !next.sources.length && !Number.isInteger(ev.floor)) return null;
-      }
-      if (Array.isArray(ev.segments)) {
-        next.segments = ev.segments
-          .filter(seg => seg && (seg.userLocked || within(seg.floor)))
-          .map(seg => Array.isArray(seg.sources)
-            ? { ...seg, sources: seg.sources.filter(s => s && (seg.userLocked || within(s.floor))) }
-            : seg);
-        if (ev.segments.length && !next.segments.length) return null;
-        const lastSeg = [...next.segments].reverse().find(seg => seg?.quote);
-        if (lastSeg?.quote) next.quote = lastSeg.quote;
-      }
-      return next;
-    };
-    if (f.reflection && typeof f.reflection === 'object' && f.reflection.evidence && typeof f.reflection.evidence === 'object') {
-      const nextRef = {};
-      for (const [k, ev] of Object.entries(f.reflection.evidence)) {
-        const kept = keepEvidence(ev, false);
-        if (kept) nextRef[k] = kept;
-      }
-      if (Object.keys(nextRef).length) f.reflection.evidence = nextRef;
-      else delete f.reflection.evidence;
-    }
-    if (Array.isArray(f.history)) {
-      f.history = f.history.filter(item => item && within(item.floor));
-    }
-    if (Array.isArray(f.conflicts)) {
-      f.conflicts = f.conflicts.filter(item => item && within(item.floor));
-    }
-    f.cards = (f.cards || []).map(card => {
-      if (!card || typeof card !== 'object') return null;
-      const origFloors = Array.isArray(card.floors) ? card.floors.filter(Number.isInteger) : [];
-      const keptFloors = origFloors.filter(within);
-      if (origFloors.length > 0 && keptFloors.length === 0 && !card.carriedOver && card.source !== 'user') return null;
-      const userFieldSet = new Set(Array.isArray(card.userFields) ? card.userFields : []);
-      const timeline = (Array.isArray(card.timeline) ? card.timeline : [])
-        .filter(t => t && within(t.floor))
-        .map(t => Array.isArray(t.floors) ? { ...t, floors: t.floors.filter(within) } : t);
-      const nextFields = { ...(card.fields || {}) };
-      const nextAsOf = {};
-      for (const [k, fl] of Object.entries(card.asOf || {})) {
-        if (Number.isInteger(fl) && fl > cutoffFloor) {
-          if (!userFieldSet.has(k)) {
-            const prev = [...timeline].reverse().find(t => t.field === k && String(t.to || '').trim());
-            if (prev) nextFields[k] = String(prev.to).trim();
-            else delete nextFields[k];
-          }
-        } else {
-          nextAsOf[k] = fl;
-        }
-      }
-      const nextEv = {};
-      for (const [k, ev] of Object.entries(card.fieldEvidence || {})) {
-        const kept = keepEvidence(ev, userFieldSet.has(k));
-        if (kept) nextEv[k] = kept;
-      }
-      const filterMs = list => (Array.isArray(list) ? list : [])
-        .filter(ms => ms && within(ms.floor))
-        .map(ms => keepEvidence(ms, ms.userLocked === true) || ms)
-        .filter(Boolean);
-      return {
-        ...card,
-        fields: nextFields,
-        floors: keptFloors,
-        causalFloors: (Array.isArray(card.causalFloors) ? card.causalFloors : []).filter(within),
-        asOf: nextAsOf,
-        timeline,
-        ...(card.fieldEvidence ? { fieldEvidence: nextEv } : {}),
-        ...(Array.isArray(card.milestones) ? { milestones: filterMs(card.milestones) } : {}),
-        ...(Array.isArray(card.milestoneArchive) ? { milestoneArchive: filterMs(card.milestoneArchive) } : {}),
-      };
-    }).filter(Boolean);
-    return f;
-  }
-
-  function pruneCarriedJournalAfterFloor(journal, cutoffFloor) {
-    if (!journal || typeof journal !== 'object' || cutoffFloor === null) return journal;
-    const within = e => {
-      if (!e || typeof e !== 'object') return false;
-      const fl = Number.isInteger(e.floor) ? e.floor : (Number.isInteger(e.sourceFloor) ? e.sourceFloor : null);
-      return fl === null || fl <= cutoffFloor;
-    };
-    return {
-      ...journal,
-      items: Array.isArray(journal.items) ? journal.items.filter(within) : journal.items,
-      quests: Array.isArray(journal.quests) ? journal.quests.filter(within) : journal.quests,
-      places: Array.isArray(journal.places) ? journal.places.filter(within) : journal.places,
-    };
-  }
-
   async function prepareCarryOverSource({
     includeFacts = true,
     includeSummaries = true,
@@ -6792,478 +6285,6 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     };
   }
 
-  function remapCarriedFactsPayload(rawCarriedFacts, {
-    oldSourceChatId,
-    getOldFloorFp,
-    getOldFloorStoryTime = () => '',
-    carriedFloorMap = new Map(),
-    liveFpForNewFloor = () => null,
-  } = {}) {
-    if (!rawCarriedFacts || typeof rawCarriedFacts !== 'object') return null;
-    const isEvidenceValidInOldChat = item => {
-      if (!item || typeof item !== 'object') return false;
-      if (item.stale === true) return false;
-      if (!Number.isInteger(item.floor)) return true;
-      const oldFp = typeof getOldFloorFp === 'function' ? getOldFloorFp(item.floor) : null;
-      if (!oldFp) return false;
-      if (item.textHash && oldFp.textHash !== item.textHash) return false;
-      if (typeof item.swipeKey === 'string' && item.swipeKey && !sameSwipeVariant(item.swipeKey, oldFp.swipeKey)) {
-        return false;
-      }
-      return true;
-    };
-    const remapEvidenceOrMilestone = item => {
-      if (!item || typeof item !== 'object') return item;
-      const next = { ...item };
-      if (Number.isInteger(next.floor)) {
-        const oldFloor = next.floor;
-        if (!next.storyTime && typeof getOldFloorStoryTime === 'function') {
-          const resolvedTime = getOldFloorStoryTime(oldFloor);
-          if (resolvedTime) next.storyTime = resolvedTime;
-        }
-        const validBeforeCarry = isEvidenceValidInOldChat(item);
-        if (carriedFloorMap.has(oldFloor)) {
-          const mappedFloor = carriedFloorMap.get(oldFloor);
-          const liveFp = liveFpForNewFloor(mappedFloor);
-          if (validBeforeCarry) {
-            next.floor = mappedFloor;
-            delete next.sourceChatId;
-            delete next.sourceFloor;
-            delete next.stale;
-            if (liveFp) {
-              next.textHash = liveFp.textHash;
-              next.swipeKey = liveFp.swipeKey;
-            }
-          } else {
-            // Evidence was already stale/mismatched against the edited old floor:
-            // never overwrite textHash/swipeKey with the edited floor's fingerprint,
-            // so invalidated evidence & milestones stay stale instead of resurrecting as verified facts.
-            next.stale = true;
-            const wouldAccidentalMatch = Boolean(
-              liveFp
-              && next.textHash
-              && liveFp.textHash === next.textHash
-              && (!next.swipeKey || sameSwipeVariant(next.swipeKey, liveFp.swipeKey))
-            );
-            if (wouldAccidentalMatch) {
-              next.sourceChatId = next.sourceChatId || oldSourceChatId;
-              next.sourceFloor = Number.isInteger(next.sourceFloor) ? next.sourceFloor : oldFloor;
-              next.floor = null;
-            } else {
-              next.floor = mappedFloor;
-              delete next.sourceChatId;
-              delete next.sourceFloor;
-            }
-          }
-        } else {
-          // Preserve origin chat + floor provenance without pointing to a nonexistent floor in the new chat,
-          // so carried-over verified evidence & milestones stay valid and recallable instead of turning stale.
-          next.sourceChatId = next.sourceChatId || oldSourceChatId;
-          next.sourceFloor = Number.isInteger(next.sourceFloor) ? next.sourceFloor : oldFloor;
-          next.floor = null;
-          if (!validBeforeCarry) next.stale = true;
-        }
-      }
-      return next;
-    };
-    const f = clone(rawCarriedFacts);
-    f.lastIntegratedFloor = -1;
-    f.integrated = {};
-    f.history = [];
-    f.conflicts = [];
-    f.doneStages = [];
-    f.deepDoneStages = [];
-    f.lastRunAt = null;
-    f.lastActivityAt = null;
-    // Never compare old-chat reflection floor numbers against new-chat floor numbers:
-    // remap only floors physically carried into the new chat, dropping unmapped old-chat floors.
-    if (f.reflection && typeof f.reflection === 'object') {
-      if (f.reflection.asOf && typeof f.reflection.asOf === 'object') {
-        const nextRefAsOf = {};
-        for (const [k, fl] of Object.entries(f.reflection.asOf)) {
-          if (Number.isInteger(fl) && carriedFloorMap.has(fl)) nextRefAsOf[k] = carriedFloorMap.get(fl);
-        }
-        if (Object.keys(nextRefAsOf).length) f.reflection.asOf = nextRefAsOf;
-        else delete f.reflection.asOf;
-      }
-      if (f.reflection.evidence && typeof f.reflection.evidence === 'object') {
-        const nextRefEv = {};
-        for (const [k, ev] of Object.entries(f.reflection.evidence)) {
-          if (!ev || typeof ev !== 'object') continue;
-          const nextEv = { ...ev };
-          if (Array.isArray(ev.sources)) {
-            nextEv.sources = ev.sources.map(remapEvidenceOrMilestone).filter(Boolean);
-          }
-          if (Array.isArray(ev.segments)) {
-            nextEv.segments = ev.segments.map(seg => {
-              if (!seg || typeof seg !== 'object') return seg;
-              const nextSeg = { ...seg };
-              if (Array.isArray(seg.sources)) {
-                nextSeg.sources = seg.sources.map(remapEvidenceOrMilestone).filter(Boolean);
-                if (nextSeg.sources.length && nextSeg.sources.every(s => s.stale)) nextSeg.stale = true;
-                else delete nextSeg.stale;
-              }
-              return nextSeg;
-            });
-          }
-          if (!nextEv.userLocked) {
-            if (Array.isArray(nextEv.segments) && nextEv.segments.length) {
-              if (nextEv.segments.every(s => s?.stale)) nextEv.stale = true;
-              else delete nextEv.stale;
-            } else if (Array.isArray(nextEv.sources) && nextEv.sources.length) {
-              if (nextEv.sources.every(s => s?.stale)) nextEv.stale = true;
-              else delete nextEv.stale;
-            }
-          }
-          nextRefEv[k] = nextEv;
-        }
-        if (Object.keys(nextRefEv).length) f.reflection.evidence = nextRefEv;
-        else delete f.reflection.evidence;
-      }
-    }
-    const remapFieldEvidenceEntry = (ev, locked = false) => {
-      if (!ev || typeof ev !== 'object') return ev;
-      const nextEv = remapEvidenceOrMilestone(ev);
-      if (Array.isArray(ev.sources) && ev.sources.length) {
-        nextEv.sources = ev.sources.map(remapEvidenceOrMilestone).filter(Boolean);
-        if (!locked && nextEv.sources.every(s => s?.stale === true)) nextEv.stale = true;
-        else delete nextEv.stale;
-      }
-      if (Array.isArray(ev.segments) && ev.segments.length) {
-        nextEv.segments = ev.segments.map(seg => {
-          if (!seg || typeof seg !== 'object') return seg;
-          const nextSeg = remapEvidenceOrMilestone(seg);
-          if (Array.isArray(seg.sources) && seg.sources.length) {
-            nextSeg.sources = seg.sources.map(remapEvidenceOrMilestone).filter(Boolean);
-            if (!locked && !nextSeg.userLocked && nextSeg.sources.every(s => s?.stale === true)) nextSeg.stale = true;
-            else delete nextSeg.stale;
-          }
-          if (locked || nextSeg.userLocked) delete nextSeg.stale;
-          return nextSeg;
-        });
-        const allSegsStale = !locked && nextEv.segments.every(s => s?.stale === true && !s?.userLocked);
-        const latestValidSeg = [...nextEv.segments].reverse().find(s => !(s?.stale === true && !s?.userLocked));
-        if (latestValidSeg?.quote) nextEv.quote = latestValidSeg.quote;
-        else if (allSegsStale) delete nextEv.quote;
-        if (allSegsStale) nextEv.stale = true;
-        else delete nextEv.stale;
-      }
-      return nextEv;
-    };
-    const remapMilestone = ms => {
-      const nextMs = remapFieldEvidenceEntry(ms, false);
-      if (nextMs && typeof nextMs === 'object') {
-        if (nextMs.fromEvidence && typeof nextMs.fromEvidence === 'object') {
-          nextMs.fromEvidence = remapFieldEvidenceEntry(nextMs.fromEvidence, nextMs.fromUserLocked === true);
-        }
-        const effBody = effectiveMilestoneText(nextMs);
-        if (effBody) nextMs.text = effBody;
-      }
-      return nextMs;
-    };
-    f.cards = (f.cards || []).map(card => {
-      const nextFloors = (card.floors || [])
-        .filter(fl => carriedFloorMap.has(fl))
-        .map(fl => carriedFloorMap.get(fl));
-      const nextCausal = (card.causalFloors || [])
-        .filter(fl => carriedFloorMap.has(fl))
-        .map(fl => carriedFloorMap.get(fl));
-      const nextAsOf = {};
-      for (const [k, fl] of Object.entries(card.asOf || {})) {
-        if (carriedFloorMap.has(fl)) nextAsOf[k] = carriedFloorMap.get(fl);
-      }
-      const userFieldSet = new Set(Array.isArray(card.userFields) ? card.userFields : []);
-      const nextFieldEvidence = card.fieldEvidence && typeof card.fieldEvidence === 'object'
-        ? Object.fromEntries(Object.entries(card.fieldEvidence).map(([k, ev]) => [k, remapFieldEvidenceEntry(ev, userFieldSet.has(k))]))
-        : undefined;
-      const nextMilestones = Array.isArray(card.milestones)
-        ? card.milestones.map(remapMilestone)
-        : undefined;
-      const nextMilestoneArchive = Array.isArray(card.milestoneArchive)
-        ? card.milestoneArchive.map(remapMilestone)
-        : undefined;
-      return {
-        ...card,
-        carriedOver: true,
-        floors: nextFloors,
-        asOf: nextAsOf,
-        causalFloors: nextCausal,
-        ...(nextFieldEvidence ? { fieldEvidence: nextFieldEvidence } : {}),
-        ...(nextMilestones ? { milestones: nextMilestones } : {}),
-        ...(nextMilestoneArchive ? { milestoneArchive: nextMilestoneArchive } : {}),
-        timeline: (card.timeline || []).map(t => {
-          const rawFloors = Array.isArray(t.floors) ? t.floors.filter(Number.isInteger) : [];
-          const mappedFloors = [];
-          const unmappedFloors = [];
-          for (const fl of rawFloors) {
-            if (carriedFloorMap.has(fl)) mappedFloors.push(carriedFloorMap.get(fl));
-            else unmappedFloors.push(fl);
-          }
-          const hasLocalFloor = Number.isInteger(t.floor) && carriedFloorMap.has(t.floor);
-          const mappedFloor = hasLocalFloor ? carriedFloorMap.get(t.floor) : null;
-          const nextT = {
-            ...t,
-            floor: mappedFloor,
-            past: true,
-          };
-          if (mappedFloors.length) {
-            nextT.floors = [...new Set(mappedFloors)].sort((a, b) => a - b);
-          } else {
-            delete nextT.floors;
-          }
-          const prevSourceFloors = Array.isArray(t.sourceFloors) ? t.sourceFloors.filter(Number.isInteger) : [];
-          const unmappedFloor = Number.isInteger(t.floor) && !hasLocalFloor ? t.floor : null;
-          const mergedSourceFloors = [...new Set([...prevSourceFloors, ...unmappedFloors, ...(unmappedFloor != null ? [unmappedFloor] : [])])].sort((a, b) => a - b);
-          if (mergedSourceFloors.length || t.sourceChatId) {
-            nextT.sourceChatId = t.sourceChatId || oldSourceChatId;
-            if (Number.isInteger(t.sourceFloor)) nextT.sourceFloor = t.sourceFloor;
-            else if (unmappedFloor != null) nextT.sourceFloor = unmappedFloor;
-            if (mergedSourceFloors.length) nextT.sourceFloors = mergedSourceFloors;
-          }
-          if (t.fromEvidence && typeof t.fromEvidence === 'object') {
-            nextT.fromEvidence = remapFieldEvidenceEntry(t.fromEvidence, t.fromUserLocked === true);
-          }
-          if (t.toEvidence && typeof t.toEvidence === 'object') {
-            nextT.toEvidence = remapFieldEvidenceEntry(t.toEvidence, t.toUserLocked === true);
-          }
-          return nextT;
-        }),
-      };
-    });
-    return f;
-  }
-
-  function applyCrossStageFactsTransform(factsPayload, { sourceChatId = '' } = {}) {
-    if (!factsPayload || typeof factsPayload !== 'object') return factsPayload;
-    const out = clone(factsPayload);
-    out.cards = (out.cards || []).map(card => {
-      if (!card || card.kind !== 'person') return card;
-      const userFieldSet = new Set(Array.isArray(card.userFields) ? card.userFields : []);
-      if (userFieldSet.has('处境')) return card;
-      const oldSituation = String(card.fields?.['处境'] || '').trim();
-      if (!oldSituation) return card;
-      const nextCard = { ...card, fields: { ...(card.fields || {}) } };
-      const oldEv = card.fieldEvidence?.['处境'];
-      const oldConf = card.fieldConfidence?.['处境'];
-      if (!oldEv?.stale) {
-        const timeline = Array.isArray(card.timeline) ? [...card.timeline] : [];
-        const alreadyArchived = timeline.some(t => t && t.field === '处境' && String(t.from || '').trim() === oldSituation && t.past === true);
-        if (!alreadyArchived) {
-          timeline.push({
-            field: '处境',
-            from: oldSituation,
-            to: '',
-            floor: null,
-            past: true,
-            ...(sourceChatId ? { sourceChatId } : {}),
-            ...(Number.isInteger(oldEv?.sourceFloor) ? { sourceFloor: oldEv.sourceFloor } : {}),
-            ...(oldEv && typeof oldEv === 'object' ? { fromEvidence: clone(oldEv) } : {}),
-            ...(oldConf ? { fromConfidence: oldConf } : {}),
-          });
-        }
-        nextCard.timeline = timeline;
-      }
-      delete nextCard.fields['处境'];
-      if (nextCard.fieldEvidence && typeof nextCard.fieldEvidence === 'object') {
-        nextCard.fieldEvidence = { ...nextCard.fieldEvidence };
-        delete nextCard.fieldEvidence['处境'];
-      }
-      if (nextCard.fieldConfidence && typeof nextCard.fieldConfidence === 'object') {
-        nextCard.fieldConfidence = { ...nextCard.fieldConfidence };
-        delete nextCard.fieldConfidence['处境'];
-      }
-      return nextCard;
-    });
-    return out;
-  }
-
-  function applyCharacterRenameAlignment(factsPayload, { fromName, toName } = {}) {
-    if (!factsPayload || typeof factsPayload !== 'object') return { facts: factsPayload, renamed: false };
-    const cleanFrom = String(fromName || '').trim();
-    const cleanTo = String(toName || '').trim();
-    const normFrom = normalizeName(cleanFrom);
-    const normTo = normalizeName(cleanTo);
-    if (!normFrom || !normTo || normFrom === normTo) return { facts: factsPayload, renamed: false };
-    const out = clone(factsPayload);
-    const cards = Array.isArray(out.cards) ? out.cards : [];
-    const activePeople = cards.filter(c => c && c.kind === 'person' && c.status !== 'retired');
-    if (activePeople.some(c => normalizeName(c.name) === normTo)) return { facts: out, renamed: false };
-    const targetPerson = activePeople.find(c => normalizeName(c.name) === normFrom);
-    if (!targetPerson) return { facts: out, renamed: false };
-    const prevName = targetPerson.name;
-    targetPerson.name = cleanTo;
-    const aliases = Array.isArray(targetPerson.aliases) ? [...targetPerson.aliases] : [];
-    if (!aliases.some(a => normalizeName(a) === normalizeName(prevName))) aliases.unshift(prevName);
-    targetPerson.aliases = aliases.filter(a => normalizeName(a) && normalizeName(a) !== normTo);
-    for (const card of cards) {
-      if (!card || card.kind !== 'relationship') continue;
-      if (typeof card.fields?.['双方'] === 'string' && card.fields['双方'].trim()) {
-        const parts = card.fields['双方'].split(/(\s*(?:与|和|、|&|\/)\s*)/);
-        let changed = false;
-        const nextParts = parts.map(part => {
-          if (normalizeName(part) === normFrom) { changed = true; return cleanTo; }
-          return part;
-        });
-        if (changed) card.fields['双方'] = nextParts.join('');
-      }
-      if (typeof card.name === 'string' && card.name.includes(prevName)) {
-        const relAliases = Array.isArray(card.aliases) ? [...card.aliases] : [];
-        if (!relAliases.some(a => normalizeName(a) === normalizeName(card.name))) relAliases.push(card.name);
-        card.name = card.name.split(prevName).join(cleanTo);
-        card.aliases = relAliases.filter(a => normalizeName(a) && normalizeName(a) !== normalizeName(card.name));
-      }
-    }
-    return { facts: out, renamed: true, fromName: prevName, toName: cleanTo };
-  }
-
-  function applyCrossStageJournalTransform(journalPayload) {
-    if (!journalPayload || typeof journalPayload !== 'object') return null;
-    const out = clone(journalPayload);
-    out.world = { time: '', weather: '', location: '' };
-    out.extractedFloor = -1;
-    delete out.extractedFloorAnchor;
-    if (Array.isArray(out.places)) {
-      out.places = out.places.map(p => (p && typeof p === 'object' ? { ...p, isCurrent: false } : p));
-    }
-    return out;
-  }
-
-  function mergeCarriedSummariesList(existingList = [], carriedList = []) {
-    const existing = Array.isArray(existingList) ? existingList : [];
-    const carried = Array.isArray(carriedList) ? carriedList : [];
-    if (!carried.length) return [...existing];
-    const existingHashes = new Set(existing.map(item => item?.hash).filter(Boolean));
-    const added = [];
-    const seen = new Set();
-    for (const item of carried) {
-      if (!item || !item.hash || existingHashes.has(item.hash) || seen.has(item.hash)) continue;
-      seen.add(item.hash);
-      added.push(clone(item));
-    }
-    return [...added, ...existing];
-  }
-
-  function mergeCarriedFactsIntoState(existingFacts, carriedFacts) {
-    const base = clone(existingFacts || {});
-    if (!Array.isArray(base.cards)) base.cards = [];
-    if (!carriedFacts || typeof carriedFacts !== 'object') return base;
-    const usedIds = new Set(base.cards.map(c => c?.id).filter(Boolean));
-    const findExistingCard = incoming => {
-      const nName = normalizeName(incoming?.name);
-      if (!nName) return null;
-      return base.cards.find(c => {
-        if (!c || c.kind !== incoming.kind) return false;
-        if (normalizeName(c.name) === nName) return true;
-        if (['person', 'place', 'item'].includes(c.kind) && Array.isArray(c.aliases)) {
-          return c.aliases.some(a => normalizeName(a) === nName);
-        }
-        return false;
-      }) || null;
-    };
-    for (const incoming of carriedFacts.cards || []) {
-      if (!incoming || typeof incoming !== 'object') continue;
-      const match = findExistingCard(incoming);
-      if (match) {
-        const lockedSet = new Set(Array.isArray(match.userFields) ? match.userFields : []);
-        if (!match.fields || typeof match.fields !== 'object') match.fields = {};
-        for (const [k, v] of Object.entries(incoming.fields || {})) {
-          if (lockedSet.has(k)) continue;
-          if (String(match.fields[k] || '').trim()) continue;
-          if (!String(v || '').trim()) continue;
-          match.fields[k] = v;
-          if (incoming.fieldEvidence?.[k]) {
-            if (!match.fieldEvidence || typeof match.fieldEvidence !== 'object') match.fieldEvidence = {};
-            match.fieldEvidence[k] = clone(incoming.fieldEvidence[k]);
-          }
-          if (incoming.fieldConfidence?.[k]) {
-            if (!match.fieldConfidence || typeof match.fieldConfidence !== 'object') match.fieldConfidence = {};
-            match.fieldConfidence[k] = incoming.fieldConfidence[k];
-          }
-        }
-        if (Array.isArray(incoming.aliases) && incoming.aliases.length) {
-          const curAliases = Array.isArray(match.aliases) ? [...match.aliases] : [];
-          for (const a of incoming.aliases) {
-            const na = normalizeName(a);
-            if (!na || na === normalizeName(match.name) || curAliases.some(x => normalizeName(x) === na)) continue;
-            curAliases.push(a);
-          }
-          match.aliases = curAliases;
-        }
-        if (Array.isArray(incoming.timeline) && incoming.timeline.length) {
-          const curTl = Array.isArray(match.timeline) ? [...match.timeline] : [];
-          const tlKey = t => `${t?.field || ''}|${t?.from || ''}|${t?.to || ''}|${t?.sourceChatId || ''}|${t?.sourceFloor ?? ''}`;
-          const seenTl = new Set(curTl.map(tlKey));
-          const prepended = [];
-          for (const t of incoming.timeline) {
-            const key = tlKey(t);
-            if (seenTl.has(key)) continue;
-            seenTl.add(key);
-            prepended.push({ ...clone(t), past: true });
-          }
-          match.timeline = [...prepended, ...curTl];
-        }
-        for (const listKey of ['milestones', 'milestoneArchive']) {
-          if (!Array.isArray(incoming[listKey]) || !incoming[listKey].length) continue;
-          const curList = Array.isArray(match[listKey]) ? [...match[listKey]] : [];
-          const msKey = m => `${m?.field || ''}|${m?.text || ''}|${m?.sourceChatId || ''}|${m?.sourceFloor ?? ''}`;
-          const seenMs = new Set(curList.map(msKey));
-          for (const m of incoming[listKey]) {
-            const key = msKey(m);
-            if (seenMs.has(key)) continue;
-            seenMs.add(key);
-            curList.push(clone(m));
-          }
-          match[listKey] = curList;
-        }
-      } else {
-        const copy = clone(incoming);
-        copy.carriedOver = true;
-        if (!copy.id || usedIds.has(copy.id)) {
-          copy.id = `carry-${getHash(`${copy.kind}|${copy.name}|${usedIds.size}`)}`;
-        }
-        usedIds.add(copy.id);
-        base.cards.push(copy);
-      }
-    }
-    if (carriedFacts.reflection && typeof carriedFacts.reflection === 'object') {
-      if (!base.reflection || typeof base.reflection !== 'object') base.reflection = {};
-      for (const k of ['mainline', 'arcs', 'tensions', 'threads']) {
-        if (!String(base.reflection[k] || '').trim() && String(carriedFacts.reflection[k] || '').trim()) {
-          base.reflection[k] = carriedFacts.reflection[k];
-          if (carriedFacts.reflection.evidence?.[k]) {
-            if (!base.reflection.evidence || typeof base.reflection.evidence !== 'object') base.reflection.evidence = {};
-            base.reflection.evidence[k] = clone(carriedFacts.reflection.evidence[k]);
-          }
-        }
-      }
-    }
-    return base;
-  }
-
-  function mergeCarriedJournalIntoMeta(existingJournal, carriedJournal) {
-    if (!carriedJournal || typeof carriedJournal !== 'object') return existingJournal;
-    if (!existingJournal || typeof existingJournal !== 'object') return clone(carriedJournal);
-    const merged = clone(existingJournal);
-    const mergeEntries = (cur = [], inc = [], isPlace = false) => {
-      const list = Array.isArray(cur) ? [...cur] : [];
-      const keyOf = e => normalizeName(e?.name || e?.title || e?.label || '');
-      const seen = new Set(list.map(keyOf).filter(Boolean));
-      for (const item of Array.isArray(inc) ? inc : []) {
-        if (!item || typeof item !== 'object') continue;
-        const k = keyOf(item);
-        if (k && seen.has(k)) continue;
-        if (k) seen.add(k);
-        list.push(isPlace ? { ...clone(item), isCurrent: false } : clone(item));
-      }
-      return list;
-    };
-    merged.items = mergeEntries(merged.items, carriedJournal.items, false);
-    merged.quests = mergeEntries(merged.quests, carriedJournal.quests, false);
-    merged.places = mergeEntries(merged.places, carriedJournal.places, true);
-    merged.updatedAt = Date.now();
-    return merged;
-  }
-
   /**
    * 方案 A：将当前窗口的长期记忆、事实卡与手账打包成跨卡「记忆胶囊」，
    * 玩家手动切换到目标角色卡（并选好开场白）后可一键承接，不触碰原聊天也不覆盖新卡开场白。
@@ -7272,11 +6293,12 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     includeFacts = true,
     includeSummaries = true,
     includeJournal = true,
+    includeEconomy = true,
     uncoveredMode = 'carry',
     crossStage = true,
     maxFloor = null,
   } = {}) {
-    if (!includeFacts && !includeSummaries && !includeJournal) {
+    if (!includeFacts && !includeSummaries && !includeJournal && !includeEconomy) {
       throw new Error('请至少勾选一项要打包的内容');
     }
     const prepared = await prepareCarryOverSource({
@@ -7299,7 +6321,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const summaryCount = prepared.carriedSummaries.epic.length + prepared.carriedSummaries.stage.length + prepared.carriedSummaries.story.length;
     const factCount = (remappedFacts?.cards || []).filter(c => c && c.status !== 'retired').length;
     const hasJournal = Boolean(prepared.carriedJournal);
-    const hasEconomy = Boolean(prepared.carriedEconomy);
+    const carriedEconomy = includeEconomy ? (prepared.carriedEconomy || null) : null;
+    const hasEconomy = Boolean(carriedEconomy);
     if (summaryCount === 0 && factCount === 0 && !hasJournal && !hasEconomy) {
       throw new Error('当前窗口没有可打包的总结、事实卡、手账或资产账本内容');
     }
@@ -7317,7 +6340,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       summaries: prepared.carriedSummaries,
       facts: remappedFacts,
       journal: prepared.carriedJournal,
-      economy: prepared.carriedEconomy || null,
+      economy: carriedEconomy,
     };
     const persisted = writeCarryOverCapsule(capsulePayload);
     recordStoryDiagnostic('carry_capsule_packed', {
@@ -7350,6 +6373,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     includeSummaries = true,
     includeFacts = true,
     includeJournal = true,
+    includeEconomy = true,
+    overwriteEconomy = false,
     crossStage = undefined,
     mode = 'auto',
     alignCharacterName = false,
@@ -7373,7 +6398,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     );
     const wantFacts = Boolean(includeFacts) && Boolean(capsule.facts);
     const wantJournal = Boolean(includeJournal) && Boolean(capsule.journal);
-    const wantEconomy = Boolean(capsule.economy);
+    const wantEconomy = Boolean(includeEconomy) && Boolean(capsule.economy && typeof capsule.economy === 'object');
     if (!wantSummaries && !wantFacts && !wantJournal && !wantEconomy) {
       throw new Error('请至少勾选一项胶囊内已有的记忆内容');
     }
@@ -7485,10 +6510,18 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         }
       }
 
-      if (capsule.economy && typeof capsule.economy === 'object') {
-        nextState.economyLedger = normalizeEconomyLedger(clone(capsule.economy), {
-          chatScope: getChatIdentity(),
-        });
+      let economyApplied = false;
+      let economyPreserved = false;
+      if (wantEconomy) {
+        const targetHasActiveEconomy = Boolean(nextState.economyLedger && hasActiveEconomyState(nextState.economyLedger));
+        if (effectiveMode === 'merge' && targetHasActiveEconomy && !overwriteEconomy) {
+          economyPreserved = true;
+        } else {
+          nextState.economyLedger = normalizeEconomyLedger(clone(capsule.economy), {
+            chatScope: getChatIdentity(),
+          });
+          economyApplied = true;
+        }
       }
 
       nextState.chatGuard = {
@@ -7540,6 +6573,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         uncoveredCarriedCount: wantSummaries ? summariesToApply.story.length : 0,
         factCount: factsToApply ? (factsToApply.cards || []).filter(c => c && c.status !== 'retired').length : 0,
         journalApplied: Boolean(journalToApply),
+        economyApplied,
+        economyPreserved,
         mode: effectiveMode,
         crossStage: effectiveCrossStage,
         renamedFrom,
@@ -7881,14 +6916,6 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         const scope = buildSourceValidityScope({ chat, state, chatIdentity, summaryGraph: graph });
         const scopedFacts = scope.buildScopedFactsState(state.facts);
         const peopleInfo = resolveAudiencePeople(scopedFacts);
-        const resolved = resolveEffectiveAudiencePerspectives(audience, peopleInfo);
-
-        const cleanMarkup = raw => String(raw || '')
-          .replace(/<bakemono[^>]*>|<\/bakemono>|<details[^>]*>|<\/details>|<summary[^>]*>[\s\S]*?<\/summary>/gi, '')
-          .replace(/<[^>]+>/g, '')
-          .replace(/\n{3,}/g, '\n\n')
-          .trim();
-
         const validEpics = (getActiveEpicMemoryBlocks(state) || []).filter(item => scope.isSummaryValidForUse(item));
         const epicCovered = getActiveCoveredStageHashes(state) || new Set();
         const validStages = (getStageMemoryBlocks(state, graph) || [])
@@ -7896,380 +6923,19 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         const validStories = (state.storySummaries || [])
           .filter(item => item && scope.isSummaryValidForUse(item))
           .filter(item => !validStages.some(st => Array.isArray(st.sourceStoryHashes) && st.sourceStoryHashes.includes(item.hash)));
-
-        const maxFloor = Number.isInteger(scope?.effectiveMaxFloor) ? scope.effectiveMaxFloor : (Array.isArray(chat) ? chat.length - 1 : -1);
-        const liveSwipeByFloor = new Map();
-        if (Array.isArray(chat)) {
-          for (let fl = 0; fl <= maxFloor && fl < chat.length; fl++) {
-            const msg = chat[fl];
-            if (msg) liveSwipeByFloor.set(fl, normalizeVariantKey(msg));
-          }
-        }
-        // P0-3: Runtime consumption of verified, scope-valid `summaryOverlay.epistemicFacts`
-        // (validates saveScope, factFloor/learnedFloor <= maxFloor, live summary revision, and swipe).
-        const validEpistemicFacts = (resolved.mode !== 'omniscient' && resolved.perspectives.length)
-          ? resolveValidEpistemicFactsForScope(state, {
-            maxFloor,
-            chatId: String(state.chatId || ''),
-            validSummaries: [...validStories, ...validStages, ...validEpics],
-            liveSwipeByFloor,
-          })
-          : [];
-        const evaluateEpistemicFactForPov = (ep, pov) => {
-          const isPublicOnly = resolved.mode === 'public_only' || pov.character === PUBLIC_OUTSIDER_SENTINEL;
-          const povSet = new Set([pov.character, ...(pov.povAliases || [])].map(normalizeName).filter(Boolean));
-          const nameHit = n => {
-            const nn = normalizeName(n);
-            return Boolean(nn && povSet.has(nn));
-          };
-          if (isPublicOnly) {
-            return ep.effectivePublic
-              ? { status: 'full', floor: ep.publicFloor, text: ep.fact, hiddenPart: '' }
-              : { status: 'hidden', floor: null, text: '', hiddenPart: ep.fact };
-          }
-          const matchedKnower = (ep.knowers || []).find(k => nameHit(k.person)) || null;
-          if (matchedKnower) {
-            if (matchedKnower.way === 'guessed' || matchedKnower.way === 'misled' || matchedKnower.scope === 'unaware' || matchedKnower.scope === 'misled') {
-              return ep.effectivePublic
-                ? { status: 'full', floor: ep.publicFloor, text: ep.fact, hiddenPart: '' }
-                : { status: 'hidden', floor: matchedKnower.learnedFloor, text: '', hiddenPart: matchedKnower.hiddenPart || ep.fact };
-            }
-            if (matchedKnower.scope === 'partial') {
-              return {
-                status: 'partial',
-                floor: matchedKnower.learnedFloor,
-                text: matchedKnower.knownPart || ep.fact,
-                hiddenPart: matchedKnower.hiddenPart || '',
-              };
-            }
-            return {
-              status: 'full',
-              floor: matchedKnower.learnedFloor,
-              text: matchedKnower.knownPart || ep.fact,
-              hiddenPart: '',
-            };
-          }
-          if ((ep.hiddenFrom || []).some(nameHit)) {
-            return ep.effectivePublic
-              ? { status: 'full', floor: ep.publicFloor, text: ep.fact, hiddenPart: '' }
-              : { status: 'hidden', floor: null, text: '', hiddenPart: ep.fact };
-          }
-          if (ep.effectivePublic) {
-            return { status: 'full', floor: ep.publicFloor, text: ep.fact, hiddenPart: '' };
-          }
-          return { status: 'hidden', floor: null, text: '', hiddenPart: ep.fact };
-        };
-        const epFactMatchesText = (ep, rawText) => {
-          const clean = String(rawText || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-          const factClean = String(ep.fact || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-          if (clean.length < 4 || factClean.length < 4) return false;
-          if (clean.includes(factClean)) return true;
-          const fBi = new Set();
-          for (let i = 0; i < factClean.length - 1; i++) fBi.add(factClean.slice(i, i + 2));
-          let hits = 0;
-          for (const bg of fBi) if (clean.includes(bg)) hits++;
-          return fBi.size >= 2 && (hits / fBi.size) >= 0.45;
-        };
-
-        const audienceEpistemicState = resolved.mode !== 'omniscient' && resolved.perspectives.length
-          ? buildGranularEpistemicState({
-            chat,
-            scope,
-            scopedFacts,
-            summaryOverlay: state.summaryOverlay || null,
-            knownPeople: peopleInfo.knownPeople,
-          })
-          : null;
-        const applySummaryPerspectives = list => {
-          if (resolved.mode === 'omniscient' || !resolved.perspectives.length) return list;
-          let cur = list;
-          for (const pov of resolved.perspectives) {
-            const povObj = { mode: 'character', character: pov.character, ...(pov.characterId ? { characterId: pov.characterId } : {}) };
-            const povForb = computeForbiddenFloorsForPerspective(chat, povObj, {
-              knownPeople: peopleInfo.knownPeople,
-              povAliases: pov.povAliases,
-              scope,
-            }).forbiddenFloors;
-            cur = filterSummariesForPerspective(cur, povObj, {
-              knownPeople: peopleInfo.knownPeople,
-              povAliases: pov.povAliases,
-              chat,
-              forbiddenFloors: povForb,
-            });
-            if (!cur.length) break;
-          }
-          if (validEpistemicFacts.length && cur.length) {
-            cur = cur.filter(item => {
-              const txt = cleanMarkup(item?.content || item?.text || '');
-              for (const ep of validEpistemicFacts) {
-                const sameSource = Boolean((ep.summaryHash && item?.hash && ep.summaryHash === item.hash) || epFactMatchesText(ep, txt));
-                if (!sameSource) continue;
-                const verdicts = resolved.perspectives.map(pov => evaluateEpistemicFactForPov(ep, pov));
-                if (verdicts.some(v => v.status === 'hidden' || v.status === 'partial')) return false;
-              }
-              return true;
-            });
-          }
-          return cur;
-        };
-
-        const safeEpics = applySummaryPerspectives(validEpics);
-        const safeStages = applySummaryPerspectives(validStages);
-        const safeStories = applySummaryPerspectives(validStories);
-
-        let safeFacts = scopedFacts;
-        if (resolved.mode !== 'omniscient' && resolved.perspectives.length) {
-          for (const pov of resolved.perspectives) {
-            const povObj = { mode: 'character', character: pov.character, ...(pov.characterId ? { characterId: pov.characterId } : {}) };
-            safeFacts = filterFactsForPerspective(safeFacts, povObj, {
-              epistemicState: audienceEpistemicState,
-              chat,
-              scope,
-            });
-          }
-          // Strict participation guard for `thread` cards in cross-App audience projection:
-          // empty `participants` must never be blindly treated as public info, and threads owned by
-          // other characters must not leak into an uninformed contact's DM/Call/Group/Forum prompt.
-          if (Array.isArray(safeFacts?.cards) && safeFacts.cards.length) {
-            const allCards = Array.isArray(scopedFacts?.cards) ? scopedFacts.cards : [];
-            const normKey = s => String(s || '').trim().toLowerCase();
-            const PUBLIC_THREAD_RE = /(?:公开|全员|全城|众人皆知|公告)/;
-            const SECRET_THREAD_RE = /(?:秘密|隐瞒|瞒着|暗中|密室|暗道|暗语|接头|血书|私下|背地里|绝不让|不让.{0,8}知)/;
-            const EXCLUSIVE_THREAD_RE = /(?:单独|独自|私自|亲自|专属|仅限)/;
-            const personFloorsByNorm = new Map();
-            for (const c of allCards) {
-              if (c?.kind !== 'person') continue;
-              const flSet = new Set((Array.isArray(c.floors) ? c.floors : []).map(Number).filter(Number.isInteger));
-              for (const nm of [c.name, ...(Array.isArray(c.aliases) ? c.aliases : [])]) {
-                const nk = normKey(nm);
-                if (nk) personFloorsByNorm.set(nk, flSet);
-              }
-            }
-            const keepThreadForPov = (card, pov) => {
-              const isPublicOnly = resolved.mode === 'public_only' || pov.character === '__PUBLIC_OUTSIDER__';
-              const povSet = new Set([pov.character, ...(pov.povAliases || [])].map(normKey).filter(Boolean));
-              const matchesPov = name => {
-                const nk = normKey(name);
-                return Boolean(nk && povSet.has(nk));
-              };
-              const fields = card.fields || {};
-              const vis = normKey(card.visibility || fields['可见范围'] || fields['范围']);
-              const combined = [card.name, fields['内容'], fields['说明'], fields['备注']].filter(Boolean).join(' ');
-              const combinedNorm = normKey(combined);
-              const isExplicitPublic = vis === 'public' || card.public === true || PUBLIC_THREAD_RE.test(combined);
-              const isExplicitSecret = vis === 'private' || vis === 'secret' || card.isSecret === true || SECRET_THREAD_RE.test(combined);
-              if (isPublicOnly) return isExplicitPublic && !isExplicitSecret;
-
-              const rawParts = [
-                ...(Array.isArray(card.participants) ? card.participants : typeof card.participants === 'string' ? [card.participants] : []),
-                fields['参与者'],
-                fields['人物'],
-              ].filter(Boolean).join('、');
-              const participants = rawParts.split(/[、,，/／\s;；|｜]+/).map(s => s.trim()).filter(Boolean);
-              if (participants.length > 0) {
-                if (participants.some(matchesPov)) return true;
-                return isExplicitPublic && !isExplicitSecret;
-              }
-              if (isExplicitPublic && !isExplicitSecret) return true;
-              const mentionsPov = [...povSet].some(a => a.length >= 2 && combinedNorm.includes(a));
-              if (mentionsPov && !isExplicitSecret) return true;
-              if (isExplicitSecret) return false;
-              const mentionsOtherKnown = (peopleInfo.knownPeople || []).some(p => {
-                const pn = normKey(p);
-                return pn.length >= 2 && !povSet.has(pn) && combinedNorm.includes(pn);
-              });
-              if (mentionsOtherKnown || EXCLUSIVE_THREAD_RE.test(combined)) return false;
-              // Conservative legacy fallback: only allow unmarked empty-participants thread if POV shares a recorded floor
-              const threadFloors = (Array.isArray(card.floors) ? card.floors : []).map(Number).filter(Number.isInteger);
-              const povFloors = personFloorsByNorm.get(normKey(pov.character));
-              if (threadFloors.length && povFloors && threadFloors.some(f => povFloors.has(f))) return true;
-              return false;
-            };
-            const origCardById = new Map(allCards.filter(c => c?.id).map(c => [c.id, c]));
-            const countNonEmptyFields = f => Object.values(f && typeof f === 'object' ? f : {}).filter(v => String(v ?? '').trim()).length;
-            safeFacts = {
-              ...safeFacts,
-              cards: safeFacts.cards.filter(card => {
-                if (!card) return false;
-                if (card.kind === 'thread' && !resolved.perspectives.every(pov => keepThreadForPov(card, pov))) {
-                  return false;
-                }
-                if (validEpistemicFacts.length && card.kind !== 'person') {
-                  const cardBlob = [card.name, ...Object.values(card.fields || {})].filter(Boolean).join(' ');
-                  for (const ep of validEpistemicFacts) {
-                    if (!epFactMatchesText(ep, cardBlob)) continue;
-                    const verdicts = resolved.perspectives.map(pov => evaluateEpistemicFactForPov(ep, pov));
-                    if (verdicts.some(v => v.status === 'hidden')) return false;
-                    if (verdicts.some(v => v.status === 'partial' && v.hiddenPart && cardBlob.includes(v.hiddenPart))) return false;
-                  }
-                }
-                // Drop skeleton cards whose fields are empty / completely redacted away by restricted-audience filtering,
-                // so a legitimately empty audience projection returns `status: 'empty'` instead of bare card headings.
-                const keptFields = countNonEmptyFields(card.fields);
-                const keptNotes = Array.isArray(card.notes) ? card.notes.filter(n => String(n?.text || n || '').trim()).length : 0;
-                const keptRels = Array.isArray(card.relations) ? card.relations.length : 0;
-                const keptTimeline = Array.isArray(card.timeline) ? card.timeline.length : 0;
-                if (keptFields === 0 && keptNotes === 0 && keptRels === 0 && keptTimeline === 0) {
-                  const orig = card.id ? origCardById.get(card.id) : null;
-                  if (card.kind !== 'thread' || (orig && countNonEmptyFields(orig.fields) > 0)) return false;
-                }
-                return true;
-              }),
-            };
-          }
-        }
-
-        const memSections = [];
-        if (safeEpics.length) {
-          const body = safeEpics.map(x => cleanMarkup(x.content || x.text)).filter(Boolean).join('\n\n');
-          if (body) memSections.push(`## 长期总览\n${body}`);
-        }
-        if (safeStages.length) {
-          const body = safeStages.map(x => cleanMarkup(x.content || x.text)).filter(Boolean).join('\n\n');
-          if (body) memSections.push(`## 阶段总结\n${body}`);
-        }
-        if (safeStories.length && (!safeStages.length || state.memoryStrategy === memoryStrategies.GENERIC)) {
-          const body = safeStories.slice(-12).map(x => cleanMarkup(x.content || x.text)).filter(Boolean).join('\n\n');
-          if (body) memSections.push(`## 剧情摘要\n${body}`);
-        }
-        // P0-3 & FC-2: Deliver verified structured epistemic knowledge (`summaryOverlay.epistemicFacts`) for authorized POVs
-        // (including order-independent intersection across multiple `partial` knowers in shared groups — if member A knows
-        // only time and member B knows only place with incomplete hiddenPart, NEITHER leaks to the other regardless of order!).
-        if (validEpistemicFacts.length && resolved.mode !== 'omniscient' && resolved.perspectives.length) {
-          const intersectPartialKnownParts = (partialTexts = []) => {
-            const splitAtomic = str => String(str || '')
-              .split(/[；;，,、。！？!?\n]+/)
-              .map(s => s.trim())
-              .filter(s => s.length >= 2);
-            const segLists = partialTexts.map(splitAtomic);
-            if (!segLists.length || segLists.some(l => !l.length)) return '';
-            if (segLists.length === 1) return segLists[0].join('；');
-            // Canonicalize list order so `[甲, 乙]` and `[乙, 甲]` always yield the exact same common core!
-            const sortedLists = [...segLists].sort((a, b) => a.join('|').localeCompare(b.join('|'), 'zh-Hans-CN'));
-            const normSeg = s => s.toLowerCase().replace(/[\s·・\-_]+/g, '');
-            const common = [];
-            const seenNorm = new Set();
-            for (const cand of sortedLists[0]) {
-              const cn = normSeg(cand);
-              if (!cn || seenNorm.has(cn)) continue;
-              let bestCore = cand;
-              let inAll = true;
-              for (let i = 1; i < sortedLists.length; i++) {
-                const match = sortedLists[i].find(other => {
-                  const on = normSeg(other);
-                  return on === cn || (on.length >= 4 && cn.includes(on)) || (cn.length >= 4 && on.includes(cn));
-                });
-                if (!match) { inAll = false; break; }
-                if (normSeg(match).length < normSeg(bestCore).length) bestCore = match;
-              }
-              if (inAll) {
-                seenNorm.add(normSeg(bestCore));
-                common.push(bestCore);
-              }
-            }
-            return common.join('；');
-          };
-          const existingCombined = memSections.join('\n');
-          const structuredLines = [];
-          for (const ep of validEpistemicFacts) {
-            const verdicts = resolved.perspectives.map(pov => evaluateEpistemicFactForPov(ep, pov));
-            if (verdicts.some(v => v.status === 'hidden')) continue;
-            const partialVerdicts = verdicts.filter(v => v.status === 'partial');
-            let deliverable = partialVerdicts.length
-              ? intersectPartialKnownParts(partialVerdicts.map(v => v.text || ''))
-              : ep.fact;
-            for (const v of verdicts) {
-              if (v.hiddenPart && deliverable.includes(v.hiddenPart)) {
-                deliverable = deliverable.split(v.hiddenPart).join('').replace(/[，,、；;\s]{2,}/g, '，').trim();
-              }
-            }
-            if (!deliverable || existingCombined.includes(deliverable)) continue;
-            const maxLearned = Math.max(ep.factFloor, ...verdicts.map(v => Number.isInteger(v.floor) ? v.floor : ep.factFloor));
-            structuredLines.push(`- 第 ${maxLearned} 楼已知：${deliverable}`);
-          }
-          if (structuredLines.length) {
-            memSections.push(`## 已知线索\n${structuredLines.slice(-8).join('\n')}`);
-          }
-        }
-        // Unconsolidated live disclosure bridge (bounded strictly by `scope.effectiveMaxFloor` and capped to 120
-        // uncovered floors so 24/25+ floor summary gaps never silently miss confessions while preventing unbounded scans):
-        // captures fresh genuine disclosures / confessions / slips / eavesdropping / public broadcasts that occurred AFTER
-        // the latest summarized floor while ignoring deceptions/hidden clauses and instantly reverting on rewind/delete/swipe.
-        if (resolved.mode !== 'omniscient' && resolved.mode !== 'public_only' && resolved.perspectives.length && Array.isArray(chat) && chat.length) {
-          const coveredMaxFloor = [...validStages, ...validStories].reduce((mx, item) => {
-            const ids = Array.isArray(item?.sourceMessageIds) ? item.sourceMessageIds.map(Number).filter(Number.isInteger) : [];
-            const end = Number.isInteger(Number(item?.sourceEnd)) ? Number(item.sourceEnd) : (ids.length ? Math.max(...ids) : -1);
-            return Math.max(mx, end);
-          }, -1);
-          const MAX_UNCOVERED_LIVE_EPISTEMIC_SCAN = 120;
-          const scanStart = Math.max(0, coveredMaxFloor + 1, maxFloor - (MAX_UNCOVERED_LIVE_EPISTEMIC_SCAN - 1));
-          const LIVE_DISCLOSE_CUE_RE = /(?:坦白|说漏嘴|告知了?|告诉了?|转告了?|透露|揭晓|澄清|和盘托出|偷听|旁听|窃听|当着[^，,。！？!?；;\n]{1,12}的面|亲眼(?:看见|目睹|发现)|亲耳听见|终于(?:得知|知道|明白)|全校广播|校园广播|公开(?:通知|宣布|公布)|【公告】)/;
-          const LIVE_PURE_DECEPTION_RE = /(?:故意骗|谎称|撒谎|编造|糊弄)(?!.*(?:坦白|说漏嘴|揭穿|拆穿|真相大白))/;
-          const liveDisclosures = [];
-          for (let fl = scanStart; fl <= maxFloor && fl < chat.length; fl++) {
-            const msg = chat[fl];
-            if (!msg || msg.is_system || msg.extra?.isHidden || !msg.mes) continue;
-            const plain = cleanMarkup(String(msg.mes).replace(/<bakemono\b[^>]*>[\s\S]*?<\/bakemono\s*>/gi, ''));
-            if (!plain || !LIVE_DISCLOSE_CUE_RE.test(plain) || LIVE_PURE_DECEPTION_RE.test(plain)) continue;
-            const aud = extractEpistemicAudience(plain, peopleInfo.knownPeople, { speaker: String(msg.name || '') });
-            const isPublicLive = aud.visibility === 'public' && !aud.isSecret;
-            if (!isPublicLive && !aud.disclosedTo.length) continue;
-            if (!isPublicLive) {
-              const allPovsDisclosed = resolved.perspectives.every(pov => {
-                const povSet = new Set([pov.character, ...(pov.povAliases || [])].map(normalizeName).filter(Boolean));
-                const isHidden = (aud.hiddenFrom || []).some(n => povSet.has(normalizeName(n)));
-                const isDisclosed = (aud.disclosedTo || []).some(n => povSet.has(normalizeName(n)));
-                return isDisclosed && !isHidden;
-              });
-              if (!allPovsDisclosed) continue;
-            }
-            let safeLine = plain;
-            let allowed = true;
-            for (const pov of resolved.perspectives) {
-              const red = redactTextForPerspective(safeLine, { mode: 'character', character: pov.character }, {
-                knownPeople: peopleInfo.knownPeople,
-                povAliases: pov.povAliases,
-                speaker: String(msg.name || ''),
-              });
-              if (!red.allowed || !String(red.text || '').trim()) { allowed = false; break; }
-              safeLine = String(red.text).trim();
-            }
-            if (allowed && safeLine) liveDisclosures.push(`- 第 ${fl} 楼：${safeLine.slice(0, 180)}`);
-          }
-          if (liveDisclosures.length) {
-            memSections.push(`## 近期已知进展\n${liveDisclosures.slice(-6).join('\n')}`);
-          }
-        }
-        const baseMem = memSections.join('\n\n').trim();
-
-        let factsText = '';
-        if (safeFacts?.settings?.enabled !== false && Array.isArray(safeFacts?.cards) && safeFacts.cards.length) {
-          const rendered = renderFactsSection(safeFacts, {
-            scene: chat.slice(-2).map(m => String(m?.mes || '')).join('\n'),
-            recent: chat.slice(-6).map(m => String(m?.mes || '')).join('\n'),
-            previewOnly: true,
-          });
-          factsText = cleanMarkup(rendered?.text || '');
-        }
-
-        let finalText = '';
-        if (!factsText) {
-          finalText = baseMem.length > cap ? '……' + baseMem.slice(-cap) : baseMem;
-        } else if (!baseMem) {
-          finalText = factsText.length > cap ? factsText.slice(0, cap) : factsText;
-        } else if (baseMem.length + 2 + factsText.length <= cap) {
-          finalText = `${baseMem}\n\n${factsText}`;
-        } else {
-          const factsCap = Math.min(factsText.length, Math.max(800, Math.floor(cap * 0.45)));
-          const baseCap = Math.max(0, cap - factsCap - 2);
-          const keptBase = baseCap > 0 ? (baseMem.length > baseCap ? '……' + baseMem.slice(-baseCap) : baseMem) : '';
-          const keptFacts = factsText.length > factsCap ? factsText.slice(0, factsCap) : factsText;
-          finalText = [keptBase, keptFacts].filter(Boolean).join('\n\n');
-        }
-        if (!finalText.trim()) {
-          return makeResult('empty', '', 'filtered_empty', { hasSummaries: false, hasFacts: false, chatIdentity });
-        }
-        return makeResult('ok', finalText, '', { hasSummaries: Boolean(baseMem), hasFacts: Boolean(factsText), chatIdentity });
+        return projectAudienceStoryMemory({
+          state,
+          chat,
+          chatIdentity,
+          audience,
+          cap,
+          scope,
+          scopedFacts,
+          peopleInfo,
+          validEpics,
+          validStages,
+          validStories,
+        });
       } catch (error) {
         return makeResult('error', '', String(error?.message || 'projection_error'), { chatIdentity });
       }

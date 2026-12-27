@@ -2,6 +2,7 @@
 // 1. Paid TTS voice cache mirror (/storage/voice/:key) so clearing browser cache NEVER loses generated audio.
 // 2. Large-file vault (/storage/vault/:bucket/:name) without SillyTavern's 50MB upload cap.
 // 3. Rolling 7-day snapshots (/storage/snapshots) with automatic scheduled retention pruning.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -107,10 +108,8 @@ export async function registerStorageModule(router, ctx) {
     const type = String(req.headers?.['content-type'] || 'audio/mpeg').split(';')[0].trim();
     const binPath = path.join(voiceDir, `${key}.bin`);
     const metaPath = path.join(voiceDir, `${key}.meta.json`);
-    const tmp = `${binPath}.tmp.${Date.now()}`;
-    await fsp.writeFile(tmp, buf);
-    await fsp.rename(tmp, binPath);
-    await fsp.writeFile(metaPath, JSON.stringify({ key, type, bytes: buf.byteLength, savedAt: Date.now() }) + '\n');
+    await ctx.store.writeAtomic(binPath, buf);
+    await ctx.store.writeAtomic(metaPath, JSON.stringify({ key, type, bytes: buf.byteLength, savedAt: Date.now() }) + '\n');
     json({ ok: true, key, bytes: buf.byteLength, type });
   });
 
@@ -156,9 +155,7 @@ export async function registerStorageModule(router, ctx) {
     const dir = path.join(vaultDir, bucket);
     await fsp.mkdir(dir, { recursive: true });
     const file = path.join(dir, name);
-    const tmp = `${file}.tmp.${Date.now()}`;
-    await fsp.writeFile(tmp, buf);
-    await fsp.rename(tmp, file);
+    await ctx.store.writeAtomic(file, buf);
     json({ ok: true, bucket, name, bytes: buf.byteLength });
   });
 
@@ -177,11 +174,12 @@ export async function registerStorageModule(router, ctx) {
   router.post('/snapshots', async ({ readJson, json }) => {
     const body = await readJson(30 * 1024 * 1024);
     const label = String(body?.label || 'auto').replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 32) || 'auto';
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
-    const id = `${stamp}_${label}`;
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 23);
+    const uniq = crypto.randomBytes(3).toString('hex');
+    const id = `${stamp}_${uniq}_${label}`;
     const file = path.join(snapDir, `${id}.json`);
     const payload = JSON.stringify({ id, label, createdAt: Date.now(), data: body?.data ?? body });
-    await fsp.writeFile(file, payload, 'utf8');
+    await ctx.store.writeAtomic(file, payload);
     await pruneSnapshots();
     ctx.events.emit('storage.snapshot', { id, bytes: Buffer.byteLength(payload) });
     json({ ok: true, id, bytes: Buffer.byteLength(payload) });
@@ -192,7 +190,10 @@ export async function registerStorageModule(router, ctx) {
     let raw;
     try { raw = await fsp.readFile(path.join(snapDir, `${id}.json`), 'utf8'); }
     catch { throw createHttpError(404, '快照不存在'); }
-    json({ ok: true, snapshot: JSON.parse(raw) });
+    let snapshot;
+    try { snapshot = JSON.parse(raw); }
+    catch { throw createHttpError(500, '快照文件已损坏，无法解析'); }
+    json({ ok: true, snapshot });
   });
 
   return {

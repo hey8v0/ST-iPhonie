@@ -25,7 +25,9 @@ export function createEventBus() {
   }
 
   function removeClient(client) {
+    if (!sseClients.has(client)) return;
     sseClients.delete(client);
+    try { client.cleanup?.(); } catch {}
     try { client.res.end(); } catch {}
     if (!sseClients.size && heartbeat) {
       clearInterval(heartbeat);
@@ -74,10 +76,19 @@ export function createEventBus() {
     const client = {
       res,
       topics: Array.isArray(topics) && topics.length ? new Set(topics) : null,
+      cleanup: null,
+    };
+    const onClose = () => removeClient(client);
+    client.cleanup = () => {
+      res.off?.('close', onClose);
+      res.off?.('error', onClose);
     };
     sseClients.add(client);
     ensureHeartbeat();
-    req.on?.('close', () => removeClient(client));
+    // Node 18+: req emits 'close' once the request body ends (immediately for GET), NOT when the client disconnects.
+    // Listen on res ('close'/'error') so SSE streams stay alive until the client actually drops or res closes.
+    res.on?.('close', onClose);
+    res.on?.('error', onClose);
     return () => removeClient(client);
   }
 
@@ -87,6 +98,7 @@ export function createEventBus() {
       heartbeat = null;
     }
     for (const client of [...sseClients]) {
+      try { client.cleanup?.(); } catch {}
       try { client.res.end(); } catch {}
     }
     sseClients.clear();

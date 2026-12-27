@@ -22,8 +22,35 @@ export function createArchiveController({
     // What this round sends of the chat (send-trim): the line under its switches.
     getSendTrimSummary = () => ({ text: '' }),
     getSkippedFloorIds = () => new Set(),
+    isSameSaveState = (expected, current) => expected === current,
+    isChatReady = () => true,
 } = {}) {
     let autoHideRecentTimer = null;
+
+    function toContiguousRanges(ids) {
+        const sorted = unique(ids).map(Number).filter(n => Number.isInteger(n) && n >= 0).sort((a, b) => a - b);
+        const ranges = [];
+        for (const id of sorted) {
+            const last = ranges[ranges.length - 1];
+            if (last && id === last[1] + 1) last[1] = id;
+            else ranges.push([id, id]);
+        }
+        return ranges;
+    }
+
+    async function applyBatchMessageHidden(expectedState, ids, unhide) {
+        const ranges = toContiguousRanges(ids);
+        for (const [start, end] of ranges) {
+            if (!isChatReady() || !isSameSaveState(expectedState, ensureState())) {
+                return { ok: false, live: null };
+            }
+            await hideChatMessageRange(start, end, unhide, { save: false, emit: false });
+        }
+        if (!isChatReady() || !isSameSaveState(expectedState, ensureState())) {
+            return { ok: false, live: null };
+        }
+        return { ok: true, live: ensureState() };
+    }
 
     function isCarriedOverSummary(item) {
         return !!(item?.carriedOver || item?.metadata?.carriedOver);
@@ -85,11 +112,10 @@ export function createArchiveController({
             }
         }
 
-        for (const messageId of messageIds) {
-            await hideChatMessageRange(messageId, messageId, false, { save: false, emit: false });
-        }
-
-        state.hiddenMessageIds = unique([...state.hiddenMessageIds, ...messageIds]);
+        const batch = await applyBatchMessageHidden(state, messageIds, false);
+        if (!batch.ok) return [];
+        const live = batch.live;
+        live.hiddenMessageIds = unique([...(live.hiddenMessageIds || []), ...messageIds]);
         await saveChatConditional();
         saveState();
         scanBakemonoBlocks({ persist: false });
@@ -154,11 +180,10 @@ export function createArchiveController({
             return;
         }
     
-        for (const messageId of messageIds) {
-            await hideChatMessageRange(messageId, messageId, true, { save: false, emit: false });
-        }
-    
-        state.hiddenMessageIds = [];
+        const batch = await applyBatchMessageHidden(state, messageIds, true);
+        if (!batch.ok) return;
+        const live = batch.live;
+        live.hiddenMessageIds = [];
         await saveChatConditional();
         saveState();
         scanBakemonoBlocks({ persist: false });
@@ -385,21 +410,27 @@ export function createArchiveController({
                 return;
             }
         }
-        for (const id of restoreIds) {
-            await hideChatMessageRange(id, id, true);
+        if (restoreIds.length) {
+            const restoreBatch = await applyBatchMessageHidden(state, restoreIds, true);
+            if (!restoreBatch.ok) return;
         }
-        for (const id of hideIds) {
-            await hideChatMessageRange(id, id, false);
+        let live = ensureState();
+        if (hideIds.length) {
+            const hideBatch = await applyBatchMessageHidden(state, hideIds, false);
+            if (!hideBatch.ok) return;
+            live = hideBatch.live;
+        } else if (!isChatReady() || !isSameSaveState(state, live)) {
+            return;
         }
-        state.hiddenMessageIds = unique([
-            ...state.hiddenMessageIds.filter(id => !restoreIds.includes(id)),
+        live.hiddenMessageIds = unique([
+            ...(live.hiddenMessageIds || []).filter(id => !restoreIds.includes(id)),
             ...hideIds,
         ]);
         const sourceChat = getContext()?.chat || getChat() || [];
-        const currentManaged = getFiniteMessageIds(state.autoHideRecent.managedMessageIds || [])
+        const currentManaged = getFiniteMessageIds(live.autoHideRecent.managedMessageIds || [])
             .filter(id => sourceChat?.[id]?.mes && !restoreIds.includes(id));
-        state.autoHideRecent.managedMessageIds = unique([...currentManaged, ...hideIds]);
-        state.autoHideRecent.lastRunAt = new Date().toISOString();
+        live.autoHideRecent.managedMessageIds = unique([...currentManaged, ...hideIds]);
+        live.autoHideRecent.lastRunAt = new Date().toISOString();
         await saveChatConditional();
         saveState();
         scanBakemonoBlocks({ persist: false });
@@ -409,7 +440,7 @@ export function createArchiveController({
             renderWorkbenchScope(workbenchRenderScopes.ARCHIVE, text);
             toastr.success(text);
         } else {
-            renderAutoHideRecentPanel(state);
+            renderAutoHideRecentPanel(live);
         }
     }
     
@@ -446,15 +477,15 @@ export function createArchiveController({
         if (!confirmed) {
             return;
         }
-        for (const id of ids) {
-            await hideChatMessageRange(id, id, false);
-        }
-        state.hiddenMessageIds = unique([...state.hiddenMessageIds, ...ids]);
+        const batch = await applyBatchMessageHidden(state, ids, false);
+        if (!batch.ok) return;
+        const live = batch.live;
+        live.hiddenMessageIds = unique([...(live.hiddenMessageIds || []), ...ids]);
         if (fromAuto) {
-            state.autoHideRecent.managedMessageIds = unique([...(state.autoHideRecent.managedMessageIds || []), ...ids]);
-            state.autoHideRecent.lastRunAt = new Date().toISOString();
+            live.autoHideRecent.managedMessageIds = unique([...(live.autoHideRecent.managedMessageIds || []), ...ids]);
+            live.autoHideRecent.lastRunAt = new Date().toISOString();
         } else {
-            state.customHiddenMessageIds = unique([...state.customHiddenMessageIds, ...ids]);
+            live.customHiddenMessageIds = unique([...(live.customHiddenMessageIds || []), ...ids]);
         }
         await saveChatConditional();
         saveState();
@@ -465,7 +496,7 @@ export function createArchiveController({
             renderWorkbenchScope(workbenchRenderScopes.ARCHIVE, text);
             toastr.success(text);
         } else {
-            renderAutoHideRecentPanel(state);
+            renderAutoHideRecentPanel(live);
         }
     }
     
@@ -494,7 +525,8 @@ export function createArchiveController({
         clearTimeout(autoHideRecentTimer);
         autoHideRecentTimer = setTimeout(async () => {
             autoHideRecentTimer = null;
-            if (ensureState() !== state || !state.autoHideRecent?.enabled) return;
+            const live = ensureState();
+            if (!isChatReady() || !isSameSaveState(state, live) || !live.autoHideRecent?.enabled) return;
             try {
                 await hideBeforeRecentMessages({ silent: true, fromAuto: true, reason });
             } catch (error) {
@@ -520,13 +552,13 @@ export function createArchiveController({
         if (!confirmed) {
             return;
         }
-        for (const id of ids) {
-            await hideChatMessageRange(id, id, true);
-        }
-        state.hiddenMessageIds = state.hiddenMessageIds.filter(id => !ids.includes(id));
-        state.autoHideRecent.enabled = false;
-        state.autoHideRecent.managedMessageIds = [];
-        state.autoHideRecent.lastRunAt = null;
+        const batch = await applyBatchMessageHidden(state, ids, true);
+        if (!batch.ok) return;
+        const live = batch.live;
+        live.hiddenMessageIds = (live.hiddenMessageIds || []).filter(id => !ids.includes(id));
+        live.autoHideRecent.enabled = false;
+        live.autoHideRecent.managedMessageIds = [];
+        live.autoHideRecent.lastRunAt = null;
         await saveChatConditional();
         saveState();
         scanBakemonoBlocks({ persist: false });
@@ -566,15 +598,15 @@ export function createArchiveController({
             return;
         }
     
-        for (const id of ids) {
-            await hideChatMessageRange(id, id, unhide);
-        }
+        const batch = await applyBatchMessageHidden(state, ids, unhide);
+        if (!batch.ok) return;
+        const live = batch.live;
         if (unhide) {
-            state.hiddenMessageIds = state.hiddenMessageIds.filter(id => !ids.includes(id));
-            state.customHiddenMessageIds = state.customHiddenMessageIds.filter(id => !ids.includes(id));
+            live.hiddenMessageIds = (live.hiddenMessageIds || []).filter(id => !ids.includes(id));
+            live.customHiddenMessageIds = (live.customHiddenMessageIds || []).filter(id => !ids.includes(id));
         } else {
-            state.hiddenMessageIds = unique([...state.hiddenMessageIds, ...ids]);
-            state.customHiddenMessageIds = unique([...state.customHiddenMessageIds, ...ids]);
+            live.hiddenMessageIds = unique([...(live.hiddenMessageIds || []), ...ids]);
+            live.customHiddenMessageIds = unique([...(live.customHiddenMessageIds || []), ...ids]);
         }
         await saveChatConditional();
         saveState();

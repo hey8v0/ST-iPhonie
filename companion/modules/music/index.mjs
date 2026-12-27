@@ -155,6 +155,7 @@ export async function registerMusicModule(router, ctx) {
       headers: resolved.headers || {},
       fallbackContentType: resolved.mime || 'audio/mpeg',
       cacheControl: 'private, max-age=300',
+      lookup: ctx.lookup,
       fetcher: ctx.fetcher,
     });
   });

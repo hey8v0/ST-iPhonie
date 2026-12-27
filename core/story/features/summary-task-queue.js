@@ -72,12 +72,34 @@ export function createSummaryTaskQueue({
         await processTaskQueue();
     }
     let savePending = false;
+    let savePendingVersion = 0;
+    function markCancelledTask(taskId) {
+        if (!taskId) return;
+        cancelledQueueTaskIds.delete(taskId);
+        cancelledQueueTaskIds.add(taskId);
+        while (cancelledQueueTaskIds.size > 200) {
+            cancelledQueueTaskIds.delete(cancelledQueueTaskIds.values().next().value);
+        }
+    }
     function saveSoon() {
         if (savePending) return;
+        const expectedState = ensureState();
+        const owner = captureOwnership();
+        const scheduledVersion = runVersion;
         savePending = true;
+        savePendingVersion = scheduledVersion;
         queueMicrotask(() => {
-            if (!savePending) return;
+            if (!savePending || savePendingVersion !== scheduledVersion || runVersion !== scheduledVersion) return;
             savePending = false;
+            if (!isChatReady()) return;
+            const live = ensureState();
+            if (live?.__detached) return;
+            if (owner) {
+                const verdict = verifyOwnership(owner);
+                if (verdict && !verdict.same) return;
+            } else if (live !== expectedState) {
+                return;
+            }
             saveState();
         });
     }
@@ -323,9 +345,16 @@ export function createSummaryTaskQueue({
                         requestLog?.annotate?.(trace.id, {parse:task.metadata.parse, validation:'通过', facts:task.metadata.result, persistence:task.metadata.persistence, local}, false, trace.extra);
                         if (!isCurrentRun()) return;
                         handled += 1;
-                        task.status = 'done';
-                        task.error = '';
-                        task.updatedAt = new Date().toISOString();
+                        const liveTask = state.taskQueue.find(item => item.id === task.id) || task;
+                        const nowIso = new Date().toISOString();
+                        for (const t of liveTask === task ? [task] : [task, liveTask]) {
+                            t.metadata = { ...(t.metadata || {}), ...(task.metadata || {}), phase: '完成' };
+                            delete t.metadata.errorCode;
+                            t.errorCode = '';
+                            t.status = 'done';
+                            t.error = '';
+                            t.updatedAt = nowIso;
+                        }
                         activeTask = null;
                         saveState();
                         renderTaskQueueProgress(`已处理任务：${task.label}`);
@@ -595,7 +624,10 @@ export function createSummaryTaskQueue({
         }
         if (isRunningTask) {
             activeController?.abort();
-            cancelledQueueTaskIds.add(task.id);
+            activeController = null;
+            activeState = null;
+            markCancelledTask(task.id);
+            savePending = false;
             runVersion += 1;
             isQueueRunning = false;
             setBusy(false);
@@ -648,12 +680,15 @@ export function createSummaryTaskQueue({
     }
 
     function cancelTasks(taskIds = []) {
-        for (const taskId of taskIds) cancelledQueueTaskIds.add(taskId);
+        for (const taskId of taskIds) markCancelledTask(taskId);
     }
 
     function resetRunning() {
         replies.clear();
         replay.clear();
+        retrying.clear();
+        cancelledQueueTaskIds.clear();
+        savePending = false;
         activeController?.abort();
         runVersion += 1;
         isQueueRunning = false;

@@ -10,30 +10,54 @@ export async function getEmbeddingCacheKey(space, text) {
 
 export function createEmbeddingCache(options = {}) {
     const maxEntries = Math.max(1, Number(options.maxEntries || 4096));
+    const retryDelayMs = Math.max(0, Number(options.retryDelayMs ?? 30000));
     let indexedDB;
     try { indexedDB = Object.hasOwn(options, 'indexedDB') ? options.indexedDB : globalThis.indexedDB; } catch {}
-    let connection;
+    let connection = null;
     let writes = 0;
-    let unavailable = false;
+    let unavailableUntil = 0;
+    const isUnavailable = () => unavailableUntil > Date.now();
+    const markUnavailable = () => {
+        unavailableUntil = Date.now() + retryDelayMs;
+        connection = null;
+    };
     function open() {
-        if (!indexedDB || unavailable) return Promise.resolve(null);
-        if (!connection) connection = new Promise(resolve => {
-            let settled = false;
-            const finish = db => { if (!settled) { settled = true; clearTimeout(timer); resolve(db); } else db?.close(); };
-            const timer = setTimeout(() => { unavailable = true; finish(null); }, 1500);
-            try {
-                const request = indexedDB.open('bakemono-vector-cache-v1', 1);
-                request.onupgradeneeded = () => {
-                    const store = request.result.createObjectStore('embeddings', { keyPath: 'key' });
-                    store.createIndex('createdAt', 'createdAt');
-                };
-                request.onsuccess = () => {
-                    request.result.onversionchange = () => { request.result.close(); unavailable = true; connection = null; };
-                    finish(request.result);
-                };
-                request.onerror = request.onblocked = () => { unavailable = true; finish(null); };
-            } catch { unavailable = true; finish(null); }
-        });
+        if (!indexedDB || isUnavailable()) return Promise.resolve(null);
+        if (!connection) {
+            const pending = new Promise(resolve => {
+                let settled = false;
+                const finish = db => { if (!settled) { settled = true; clearTimeout(timer); resolve(db); } else { try { db?.close(); } catch {} } };
+                const timer = setTimeout(() => {
+                    if (connection === pending) connection = null;
+                    markUnavailable();
+                    finish(null);
+                }, 1500);
+                try {
+                    const request = indexedDB.open('bakemono-vector-cache-v1', 1);
+                    request.onupgradeneeded = () => {
+                        const store = request.result.createObjectStore('embeddings', { keyPath: 'key' });
+                        store.createIndex('createdAt', 'createdAt');
+                    };
+                    request.onsuccess = () => {
+                        const db = request.result;
+                        db.onversionchange = () => { try { db.close(); } catch {} markUnavailable(); };
+                        db.onclose = () => { if (connection === pending) connection = null; };
+                        unavailableUntil = 0;
+                        finish(db);
+                    };
+                    request.onerror = request.onblocked = () => {
+                        if (connection === pending) connection = null;
+                        markUnavailable();
+                        finish(null);
+                    };
+                } catch {
+                    if (connection === pending) connection = null;
+                    markUnavailable();
+                    finish(null);
+                }
+            });
+            connection = pending;
+        }
         return connection;
     }
     async function transact(mode, operation) {
@@ -42,14 +66,21 @@ export function createEmbeddingCache(options = {}) {
         return new Promise(resolve => {
             let result = null, settled = false, tx;
             const finish = value => { if (!settled) { settled = true; clearTimeout(timer); resolve(value); } };
-            const timer = setTimeout(() => { unavailable = true; try { tx?.abort(); } catch {} finish(null); }, 1500);
+            const timer = setTimeout(() => {
+                markUnavailable();
+                try { tx?.abort(); } catch {}
+                finish(null);
+            }, 1500);
             try {
                 tx = db.transaction('embeddings', mode);
                 const request = operation(tx.objectStore('embeddings'));
                 if (request) request.onsuccess = () => { result = request.result; };
                 tx.oncomplete = () => finish(result ?? true);
                 tx.onabort = tx.onerror = () => finish(null);
-            } catch { finish(null); }
+            } catch {
+                connection = null;
+                finish(null);
+            }
         });
     }
     async function get(key) {

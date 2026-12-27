@@ -32,27 +32,40 @@ export function readManifest(dir) {
   }
 }
 
-/** Searches standard SillyTavern extension directories for a newer bundled ST-iPhonie/companion snapshot. */
+/** Searches standard SillyTavern extension directories (regardless of folder rename) for a newer bundled companion snapshot. */
 export function findBundledCompanion(pluginRoot) {
   const stRoot = path.resolve(pluginRoot, '..', '..');
-  const candidates = [
+  const candidateSet = new Set([
     path.join(stRoot, 'public', 'scripts', 'extensions', 'third-party', 'ST-iPhonie', 'companion'),
     path.join(stRoot, 'public', 'scripts', 'extensions', 'third-party', 'ST-TTS', 'companion'),
-  ];
+  ]);
+
+  const scanExtensionsParent = parentDir => {
+    try {
+      if (!fs.existsSync(parentDir)) return;
+      for (const entry of fs.readdirSync(parentDir, { withFileTypes: true })) {
+        if (!entry.isDirectory()) continue;
+        candidateSet.add(path.join(parentDir, entry.name, 'companion'));
+      }
+    } catch { /* ignore unreadable dirs */ }
+  };
+
+  scanExtensionsParent(path.join(stRoot, 'public', 'scripts', 'extensions', 'third-party'));
   const dataRoot = path.join(stRoot, 'data');
   try {
     if (fs.existsSync(dataRoot)) {
       for (const entry of fs.readdirSync(dataRoot, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
-        candidates.push(path.join(dataRoot, entry.name, 'extensions', 'ST-iPhonie', 'companion'));
-        candidates.push(path.join(dataRoot, entry.name, 'extensions', 'ST-TTS', 'companion'));
+        scanExtensionsParent(path.join(dataRoot, entry.name, 'extensions'));
+        scanExtensionsParent(path.join(dataRoot, entry.name, 'extensions', 'third-party'));
       }
     }
   } catch { /* ignore unreadable data subdirs */ }
 
   let best = null;
-  for (const dir of candidates) {
-    if (path.resolve(dir) === path.resolve(pluginRoot)) continue;
+  const resolvedRoot = path.resolve(pluginRoot);
+  for (const dir of candidateSet) {
+    if (path.resolve(dir) === resolvedRoot) continue;
     const m = readManifest(dir);
     if (!m || m.id !== 'st-iphonie-companion' || !m.version) continue;
     if (!best || compareSemver(m.version, best.version) > 0) {
@@ -62,22 +75,40 @@ export function findBundledCompanion(pluginRoot) {
   return best;
 }
 
-async function copyTreePreservingData(srcDir, dstDir) {
-  const entries = await fsp.readdir(srcDir, { withFileTypes: true });
+const PRESERVED_TOP_DIRS = new Set(['data', '.git', 'node_modules']);
+
+async function copyTreePreservingData(srcDir, dstDir, isRoot = true) {
+  const srcEntries = await fsp.readdir(srcDir, { withFileTypes: true });
+  const keepNames = new Set();
   let copied = 0;
-  for (const entry of entries) {
-    if (entry.name === 'data' || entry.name === '.git' || entry.name === 'node_modules') continue;
+
+  for (const entry of srcEntries) {
+    if (entry.name === '.git' || entry.name === 'node_modules' || (isRoot && entry.name === 'data')) continue;
+    keepNames.add(entry.name);
     const src = path.join(srcDir, entry.name);
     const dst = path.join(dstDir, entry.name);
     if (entry.isDirectory()) {
       await fsp.mkdir(dst, { recursive: true });
-      copied += await copyTreePreservingData(src, dst);
+      copied += await copyTreePreservingData(src, dst, false);
     } else if (entry.isFile()) {
       await fsp.mkdir(path.dirname(dst), { recursive: true });
       await fsp.copyFile(src, dst);
       copied++;
     }
   }
+
+  // Prune stale code files/dirs removed in newer versions while strictly preserving data/, .git/, node_modules/.
+  try {
+    const dstEntries = await fsp.readdir(dstDir, { withFileTypes: true });
+    for (const entry of dstEntries) {
+      if (isRoot && PRESERVED_TOP_DIRS.has(entry.name)) continue;
+      if (entry.name === '.git' || entry.name === 'node_modules') continue;
+      if (!keepNames.has(entry.name)) {
+        await fsp.rm(path.join(dstDir, entry.name), { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  } catch { /* dstDir may not have existed before copy */ }
+
   return copied;
 }
 

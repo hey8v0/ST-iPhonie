@@ -62,11 +62,49 @@ import { syncPlotVeinLinks, syncPlotVeinLinksAsync } from '../veins/plot-links.j
 import { createSceneContinuityStore } from '../delivery/scene-continuity.js';
 import {
     composeStructuredLongMemory,
-    detectPremiseAttributionCorrection,
     hasDirectQuoteOrSpeech,
     matchesVerbatimAnchorText,
     verifyVerbatimQuoteEvidence,
 } from '../delivery/memory-expression.js';
+import {
+    buildDisplayRecallSnapshot as buildDisplayRecallSnapshotPure,
+    formatRecallHitsWithChat,
+    serializeVectorRecallItem as serializeVectorRecallItemPure,
+} from '../vector/display-recall.js';
+import {
+    buildSavedFloorSummaryMapPure,
+    buildSourceDigest,
+    buildVectorFactMilestoneSources,
+    computeEventProjectionMemoKeyPure,
+    computeFloorSigHashes,
+    extractVectorSummaryTextPure,
+    fnv32Str,
+    fnvMixInt,
+    fnvStep,
+    getVectorBodyTextPure,
+    getVectorSummaryTagsPure,
+    makeVectorRecordSummaryPure,
+    splitTextIntoChunks as splitTextIntoChunksPure,
+} from '../vector/source-collector.js';
+import {
+    applyLocalLexicalRecords,
+    createIndexReuseMatcher,
+    planExtraIndexRecords,
+    planMessageIndexRecords,
+} from '../vector/index-planner.js';
+import {
+    applyMultiEventPrivacyIsolation,
+    applyOriginTimingCalibration,
+    applyRecentSetupDiscount,
+} from '../vector/retrieval-calibration.js';
+import {
+    buildRecallTracePayload,
+    collectRestoredRecallCandidates,
+    computeAdaptiveDiagnostics,
+    computeGraphFunnelDiagnostics,
+    computeHierarchyDiagnostics,
+    verifyRecallPlanOutput,
+} from '../vector/plan-diagnostics.js';
 
 const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
 const roundMs = value => Number(Math.max(0, Number(value) || 0).toFixed(2));
@@ -136,6 +174,7 @@ export function createVectorMemoryService({
     // The floors this round leaves out of what it sends (send-trim): the model does not see them, so recall may bring them.
     getSkippedFloorIds = () => new Set(),
     getChatIdentity = () => '',
+    isSameSaveState = (expected, current) => expected === current,
     getExcludeMessageId = () => null,
     formatApiFailure = response => `嵌入向量接口请求失败：${response.status} ${response.statusText}`,
     setTimer = globalThis.setTimeout,
@@ -146,6 +185,8 @@ export function createVectorMemoryService({
     yieldToUi = () => new Promise(resolve => setTimeout(resolve, 0)),
     waitForSourceSettle = () => new Promise(resolve => setTimeout(resolve, 350)),
 } = {}) {
+    const isSameState = expected => Boolean(expected && isSameSaveState(expected, ensureState()));
+    const resolveLiveState = expected => (isSameState(expected) ? ensureState() : null);
     let vectorIndexTimer = null;
     const recallPlans = new WeakMap();
     const lastAutoRecallCache = new WeakMap();
@@ -243,34 +284,37 @@ export function createVectorMemoryService({
         const runWarm = async () => {
             hierarchyWarmTimer = null;
             hierarchyWarmIdleId = null;
-            if (ensureState() !== state || hierarchyRebuildInFlight.has(state) || state.vectorMemory?.hierarchyRecallEnabled !== true) return;
+            const live = resolveLiveState(state);
+            if (!live || hierarchyRebuildInFlight.has(live) || hierarchyRebuildInFlight.has(state) || live.vectorMemory?.hierarchyRecallEnabled !== true) return;
             const ctrl = new AbortController();
             hierarchyWarmController = ctrl;
-            hierarchyRebuildInFlight.add(state);
+            hierarchyRebuildInFlight.add(live);
             try {
                 const rawChat = getContext().chat || getFallbackChat?.() || [];
-                const rt = getOrCreateHierarchyRuntime(state);
-                const warmScope = createValidityScope(state, { respectActiveExclude: false });
-                const rawFacts = getFactsState ? getFactsState(state) : state.facts;
+                const rt = getOrCreateHierarchyRuntime(live);
+                const warmScope = createValidityScope(live, { respectActiveExclude: false });
+                const rawFacts = getFactsState ? getFactsState(live) : live.facts;
                 const scopedFacts = warmScope.buildScopedFactsState(rawFacts);
                 const res = await syncHierarchyDirectory(rt, {
-                    state,
+                    state: live,
                     chat: rawChat,
                     chatIdentity: getChatIdentity?.() || '',
                     scope: warmScope,
                     scopedFacts,
                     getCleanedBody: (raw, s) => getVectorBodyText(raw, s),
                     signal: ctrl.signal,
-                    isCurrent: () => ensureState() === state && !ctrl.signal.aborted,
+                    isCurrent: () => isSameState(live) && !ctrl.signal.aborted,
                     timeBudgetMs,
                     yieldToUi,
                 });
-                if (!res.cancelled && res.runtime && ensureState() === state) {
-                    touchHierarchyRuntime(state, res.runtime);
-                    state.vectorMemory.hierarchyStats = res.stats;
+                const liveAfter = resolveLiveState(live);
+                if (!res.cancelled && res.runtime && liveAfter) {
+                    touchHierarchyRuntime(liveAfter, res.runtime);
+                    liveAfter.vectorMemory.hierarchyStats = res.stats;
+                    if (liveAfter !== state && state.vectorMemory) state.vectorMemory.hierarchyStats = res.stats;
                 }
             } catch {} finally {
-                hierarchyRebuildInFlight.delete(state);
+                hierarchyRebuildInFlight.delete(live);
                 if (hierarchyWarmController === ctrl) hierarchyWarmController = null;
             }
         };
@@ -299,14 +343,16 @@ export function createVectorMemoryService({
                 getCleanedBody: (raw, s) => getVectorBodyText(raw, s),
                 forceRebuild: Boolean(forceRebuild),
                 signal,
-                isCurrent: () => ensureState() === state && !signal?.aborted,
+                isCurrent: () => isSameState(state) && !signal?.aborted,
                 timeBudgetMs,
                 yieldToUi,
             });
             if (res.cancelled || !res.runtime) return getHierarchyStats(state);
-            touchHierarchyRuntime(state, res.runtime);
-            state.vectorMemory.hierarchyStats = res.stats;
-            if (invalidateCache !== false) invalidateRecallCache(state);
+            const liveAfter = resolveLiveState(state) || state;
+            touchHierarchyRuntime(liveAfter, res.runtime);
+            liveAfter.vectorMemory.hierarchyStats = res.stats;
+            if (liveAfter !== state && state.vectorMemory) state.vectorMemory.hierarchyStats = res.stats;
+            if (invalidateCache !== false) invalidateRecallCache(liveAfter);
             renderWorkbenchScope(workbenchRenderScopes.VECTOR, silent ? '' : `目录索引已重建：${res.stats.totalNodes} 个节点（${res.stats.lastBuildMs} ms）。`);
             if (!silent) {
                 toastr.success(`目录索引已安全重建：${res.stats.epicCount} 长篇 / ${res.stats.stageCount} 阶段 / ${res.stats.sceneCount} 场景。`);
@@ -328,29 +374,6 @@ export function createVectorMemoryService({
     const pausedIndexStates = new WeakSet();
     let cachedSourceState = null, cachedSourceRules = '', sourceTextCache = [];
     let cachedSourceView = null;
-    function fnv32Str(seed, text) {
-        let h = seed >>> 0;
-        const s = String(text ?? '');
-        for (let i = 0; i < s.length; i++) {
-            h ^= s.charCodeAt(i);
-            h = Math.imul(h, 0x01000193) >>> 0;
-        }
-        return h;
-    }
-    function fnvMixInt(h, n) {
-        h ^= (n >>> 0);
-        return Math.imul(h, 0x01000193) >>> 0;
-    }
-    function buildSourceDigest(count, firstId, lastId, h1, h2) {
-        return `src2:${count}:${firstId}:${lastId}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
-    }
-    function computeFloorSigHashes(messageId, variantKey, cleanedHash, summaryHash) {
-        const token = `${messageId}:${variantKey}:${cleanedHash}:${summaryHash}`;
-        return {
-            sigH1: fnv32Str(0x811c9dc5, token),
-            sigH2: fnv32Str(0x9e3779b1, token),
-        };
-    }
     const vectorEmbeddingRuntimeCache = new Map();
     function pruneVectorRuntimeCache(limit = 120) {
         while (vectorEmbeddingRuntimeCache.size > limit) {
@@ -421,15 +444,6 @@ export function createVectorMemoryService({
             }
         }
         if (removed) bucket.version = (bucket.version || 0) + 1;
-    }
-    function fnvStep(hash, text) {
-        let h = hash >>> 0;
-        const s = String(text ?? '');
-        for (let i = 0; i < s.length; i++) {
-            h ^= s.charCodeAt(i);
-            h = Math.imul(h, 0x01000193) >>> 0;
-        }
-        return h;
     }
     function getCardEmbeddingSignature(state, cardEmbeddings) {
         if (!cardEmbeddings || (cardEmbeddings instanceof Map ? !cardEmbeddings.size : !Object.keys(cardEmbeddings).length)) {
@@ -655,7 +669,7 @@ export function createVectorMemoryService({
                 missing.push({ id: item.id, sig: item.sig, key: cacheKey, text: item.text });
             }
         }
-        if (missing.length && !signal?.aborted && ensureState() === state && space === getEmbeddingSpaceKey(state)) {
+        if (missing.length && !signal?.aborted && isSameState(state) && space === getEmbeddingSpaceKey(state)) {
             const reusable = new Map();
             try {
                 await embedMissing(missing, state, {
@@ -666,7 +680,7 @@ export function createVectorMemoryService({
                     onBatch: async () => {},
                     expectedDimension: state.vectorMemory.records?.[0]?.embedding?.length || out.values().next().value?.length,
                     check: () => {
-                        if (signal?.aborted || ensureState() !== state || space !== getEmbeddingSpaceKey(state)) {
+                        if (signal?.aborted || !isSameState(state) || space !== getEmbeddingSpaceKey(state)) {
                             throw new Error('事实卡向量预热已中止。');
                         }
                     },
@@ -676,7 +690,7 @@ export function createVectorMemoryService({
                     console.warn('[BakemonoMemory] fact card embedding warm incomplete', error);
                 }
             }
-            if (!signal?.aborted && ensureState() === state && space === getEmbeddingSpaceKey(state)) {
+            if (!signal?.aborted && isSameState(state) && space === getEmbeddingSpaceKey(state)) {
                 for (const item of missing) {
                     const vec = item.embedding || reusable.get(item.key);
                     if (Array.isArray(vec) && vec.length) {
@@ -692,14 +706,15 @@ export function createVectorMemoryService({
     }
     function scheduleFactCardEmbeddingWarm(state = ensureState()) {
         cancelFactCardEmbeddingWarm();
-        if (!state || !usesRemoteEmbedding(state) || ensureState() !== state) return null;
+        if (!state || !usesRemoteEmbedding(state) || !isSameState(state)) return null;
         const controller = new AbortController();
         const space = getEmbeddingSpaceKey(state);
         const run = { controller, state, space, promise: null };
         cardWarmRun = run;
         run.promise = Promise.resolve().then(async () => {
-            if (controller.signal.aborted || ensureState() !== state || space !== getEmbeddingSpaceKey(state)) return null;
-            return await warmFactCardEmbeddings(state, { signal: controller.signal });
+            const live = resolveLiveState(state);
+            if (controller.signal.aborted || !live || space !== getEmbeddingSpaceKey(live)) return null;
+            return await warmFactCardEmbeddings(live, { signal: controller.signal });
         }).catch(error => {
             if (!controller.signal.aborted) {
                 console.warn('[BakemonoMemory] background fact card embedding warm skipped', error);
@@ -718,60 +733,37 @@ export function createVectorMemoryService({
     }
     
     function splitTextIntoChunks(text, chunkSize = defaultVectorMemory.chunkSize, overlap = defaultVectorMemory.overlap) {
-        const clean = normalizeLineEndings(stripHtml(text)).replace(/\n{3,}/g, '\n\n').trim();
-        if (!clean) {
-            return [];
-        }
-        const safeChunk = Math.max(240, Number(chunkSize || defaultVectorMemory.chunkSize));
-        const safeOverlap = Math.min(Math.max(0, Number(overlap || 0)), Math.floor(safeChunk / 2));
-        const chunks = [];
-        let start = 0;
-        while (start < clean.length) {
-            let end = Math.min(clean.length, start + safeChunk);
-            if (end < clean.length) {
-                const naturalBreak = Math.max(clean.lastIndexOf('\n', end), clean.lastIndexOf('。', end), clean.lastIndexOf('！', end), clean.lastIndexOf('？', end));
-                if (naturalBreak > start + safeChunk * 0.55) {
-                    end = naturalBreak + 1;
-                }
-            }
-            const chunk = clean.slice(start, end).trim();
-            if (chunk) {
-                chunks.push({ text: chunk, start, end });
-            }
-            if (end >= clean.length) {
-                break;
-            }
-            start = Math.max(end - safeOverlap, start + 1);
-        }
-        return chunks;
+        return splitTextIntoChunksPure(text, chunkSize, overlap, {
+            defaultChunkSize: defaultVectorMemory.chunkSize,
+            normalizeLineEndings,
+            stripHtml,
+        });
     }
-    
+
     function getVectorSummaryTags(state = ensureState()) {
-        const reserved = /^(content|thinking|think|reasoning|tableedit|tablethink|rpevents|rpstate)$/i;
-        return unique([...parseList(state.scanRules?.includeTags || ''), ...parseList(state.vectorMemory.summaryTags || defaultVectorMemory.summaryTags)].filter(tag => !reserved.test(tag)));
+        return getVectorSummaryTagsPure(state, { defaultVectorMemory, parseList, unique });
     }
-    
+
     function extractVectorSummaryText(text, state = ensureState()) {
-        const summaryTags = getVectorSummaryTags(state);
-        text = stripConfiguredTags(stripPostReplyTags(text), unique([...parseList(state.scanRules?.excludeTags || ''), ...parseList(state.vectorMemory.excludeTags || defaultVectorMemory.excludeTags), ...POST_REPLY_TAGS]), { unpaired: true });
-        const source = /<rpEvents\b/i.test(String(text || '')) ? stripConfiguredTags(text, ['rpEvents']) : text;
-        const blocks = extractConfiguredTagBlocks(source, summaryTags.length ? summaryTags : ['bakemono', 'summaryDraft'])
-            .map(block => block.content)
-            .filter(Boolean);
-        if (!blocks.length) {
-            return '';
-        }
-        return normalizeLineEndings(blocks.join('\n\n')).replace(/\n{3,}/g, '\n\n').trim();
+        return extractVectorSummaryTextPure(text, state, {
+            defaultVectorMemory,
+            parseList,
+            unique,
+            stripConfiguredTags,
+            extractConfiguredTagBlocks,
+            normalizeLineEndings,
+        });
     }
-    
+
     function getVectorBodyText(text, state = ensureState()) {
-        const excludeTags = unique([
-            ...parseList(state.scanRules?.excludeTags || ''),
-            ...parseList(state.vectorMemory.excludeTags || defaultVectorMemory.excludeTags),
-            ...POST_REPLY_TAGS,
-        ]);
-        const summaryTags = getVectorSummaryTags(state);
-        return normalizeLineEndings(stripHtml(stripConfiguredTags(stripPostReplyTags(text), unique([...excludeTags, ...summaryTags, 'script', 'style', 'rpEvents']), { unpaired: true }))).trim();
+        return getVectorBodyTextPure(text, state, {
+            defaultVectorMemory,
+            parseList,
+            unique,
+            stripConfiguredTags,
+            stripHtml,
+            normalizeLineEndings,
+        });
     }
     
     function resolveOutgoingRerollFloorId(coreChat, generationType = '') {
@@ -1223,7 +1215,7 @@ export function createVectorMemoryService({
         }
         const space = querySpaceKey(state);
         const assertCurrent = () => {
-            if (ensureState() !== state || querySpaceKey(state) !== space) throw new Error('聊天或向量配置已变化，请在当前聊天重试。');
+            if (!isSameState(state) || querySpaceKey(state) !== space) throw new Error('聊天或向量配置已变化，请在当前聊天重试。');
         };
         const items = [];
         for (const text of queries) {
@@ -1322,99 +1314,22 @@ export function createVectorMemoryService({
     }
     
     function makeVectorRecordSummary(text, maxChars = defaultVectorMemory.summaryMaxChars) {
-        const clean = normalizeLineEndings(stripHtml(text)).replace(/\n{3,}/g, '\n\n').trim();
-        if (!clean) {
-            return '';
-        }
-    
-        const hasSummaryEnvelope = /<bakemono\b|<summary\b|剧情摘要|阶段总结|多次总结|剧集终了|长期总览|纪元回溯|正文摘要/i.test(text);
-        const sectionLines = clean
-            .split(/\n+/)
-            .map(line => line.trim())
-            .filter(line => line.length >= 12)
-            .filter(line => (
-                /摘要|总结|事件|关系|线索|伏笔|暗线|第四面墙|角色|地点|时间/.test(line)
-                && (/[:：]|[【】\[\]]|^[-*➤]/.test(line) || /摘要|总结/.test(line))
-            ));
-    
-        if (sectionLines.length) {
-            return getClippedVectorText(sectionLines.slice(0, 8).join('\n'), Math.max(120, Number(maxChars || defaultVectorMemory.summaryMaxChars)));
-        }
-    
-        if (!hasSummaryEnvelope) {
-            return '';
-        }
-    
-        return getClippedVectorText(clean, Math.max(120, Number(maxChars || defaultVectorMemory.summaryMaxChars)));
+        return makeVectorRecordSummaryPure(text, maxChars, {
+            defaultSummaryMaxChars: defaultVectorMemory.summaryMaxChars,
+            normalizeLineEndings,
+            stripHtml,
+        });
     }
-    
+
     function computeVectorRerankScore(item, queries = [], state = ensureState()) {
         return computeHybridRerankScore(item, {
             keywordBoost: state.vectorMemory.keywordBoost ?? defaultVectorMemory.keywordBoost,
             explicitKeywordCount: parseList(state.vectorMemory.keywordTriggers).length,
         });
     }
-    
+
     function buildDisplayRecallSnapshot(state, hits = [], extra = {}) {
-        const list = Array.isArray(hits) ? hits : [];
-        return {
-            hits: list.map(hit => ({
-                id: hit.id,
-                title: hit.title || `楼层 #${hit.messageId}`,
-                messageId: hit.messageId,
-                score: hit.rerankScore ?? hit.score ?? 0,
-                rerankScore: hit.rerankScore ?? hit.score ?? 0,
-                similarity: hit.similarity ?? 0,
-                lexicalScore: hit.lexicalScore ?? 0,
-                graphScore: hit.graphScore ?? 0,
-                graphHops: hit.graphHops ?? 0,
-                graphPath: Array.isArray(hit.graphPath) ? hit.graphPath.slice(0, 6) : [],
-                graphPathText: typeof hit.graphPathText === 'string' ? hit.graphPathText : '',
-                ...(Number(hit.hierarchyScore || 0) > 0 || hit.hierarchyPathText ? {
-                    hierarchyScore: Number(Number(hit.hierarchyScore || 0).toFixed(4)),
-                    hierarchyPathText: String(hit.hierarchyPathText || ''),
-                    hierarchyReason: String(hit.hierarchyReason || ''),
-                    ...(hit.hierarchyExclusive === true ? { hierarchyExclusive: true } : {}),
-                } : {}),
-                ...(hit.temporalRole || hit.temporalTag || hit.temporalNote ? {
-                    ...(hit.temporalRole ? { temporalRole: String(hit.temporalRole) } : {}),
-                    ...(hit.temporalTag ? { temporalTag: String(hit.temporalTag) } : {}),
-                    ...(hit.temporalNote ? { temporalNote: String(hit.temporalNote) } : {}),
-                } : {}),
-                preview: hit.preview || toPlainPreview(hit.text || '', 200),
-                text: hit.text || '',
-                ...recallDisplayDetails(hit),
-                matchedTerms: Array.isArray(hit.matchedTerms) ? hit.matchedTerms.slice(0, 8) : [],
-                matchedKeywords: Array.isArray(hit.matchedKeywords) ? hit.matchedKeywords.slice(0, 8) : [],
-                decisionReason: hit.decisionReason || '',
-                recallTier: hit.recallTier || '',
-                ...(hit.budgetFallbackFromFull ? { budgetFallbackFromFull: true } : {}),
-                ...(hit.isFactMilestone ? { isFactMilestone: true, immutable: !!hit.immutable } : {}),
-                ...(hit.isDerivedStateChain ? { isDerivedStateChain: true } : {}),
-                ...(hit.isSceneReadback ? {
-                    isSceneReadback: true,
-                    anchorFloor: hit.anchorFloor,
-                    sourceFloors: Array.isArray(hit.sourceFloors) ? [...hit.sourceFloors] : [],
-                    sceneComplete: !!hit.sceneComplete,
-                    ...(hit.degradedFromFullScene ? { degradedFromFullScene: true } : {}),
-                    ...(hit.sceneReadback ? { sceneReadback: hit.sceneReadback } : {}),
-                } : {}),
-            })),
-            query: String(state.vectorMemory?.lastRecallQuery || ''),
-            rewriteIntent: String(state.vectorMemory?.lastRewriteIntent || ''),
-            diagnostics: extra.diagnostics || null,
-            graphFunnel: state.vectorMemory?.lastGraphFunnel ? { ...state.vectorMemory.lastGraphFunnel } : null,
-            hierarchyDiagnostics: state.vectorMemory?.lastHierarchyDiagnostics ? { ...state.vectorMemory.lastHierarchyDiagnostics } : null,
-            temporalDiagnostics: state.vectorMemory?.lastTemporalDiagnostics ? { ...state.vectorMemory.lastTemporalDiagnostics } : null,
-            adaptiveDiagnostics: state.vectorMemory?.lastAdaptiveDiagnostics ? { ...state.vectorMemory.lastAdaptiveDiagnostics } : null,
-            recallTrace: state.vectorMemory?.lastRecallTrace ? { ...state.vectorMemory.lastRecallTrace } : null,
-            timings: state.vectorMemory?.lastRecallTimings ? { ...state.vectorMemory.lastRecallTimings } : null,
-            skippedReason: extra.skippedReason !== undefined
-                ? String(extra.skippedReason || '')
-                : String(state.vectorMemory?.lastRecallSkippedReason || ''),
-            at: String(extra.at || state.vectorMemory?.lastRecallAt || new Date().toISOString()),
-            ...(extra.reused ? { reused: true } : {}),
-        };
+        return buildDisplayRecallSnapshotPure(state, hits, extra, { toPlainPreview });
     }
 
     function clearVectorRecall(reason = '', state = ensureState(), options = {}) {
@@ -1457,93 +1372,9 @@ export function createVectorMemoryService({
     }
     
     function serializeVectorRecallItem(item, options = {}) {
-        const score = Number((item.rerankScore ?? item.score ?? 0).toFixed(4));
-        const similarity = Number((item.embeddingScore ?? item.similarity ?? 0).toFixed(4));
-        return {
-            id: item.id,
-            kind: item.kind || 'message',
-            recallTier: options.recallTier || item.recallTier || '',
-            messageId: item.messageId,
-            chunkIndex: item.chunkIndex,
-            sourceTextStart: item.sourceTextStart,
-            sourceTextEnd: item.sourceTextEnd,
-            role: item.role,
-            isHidden: !!item.isHidden,
-            isSavedSummary: !!item.isSavedSummary,
-            ...(item.isEventProjection ? {
-                isEventProjection: true,
-                eventId: item.eventId || '',
-                summaryKey: item.summaryKey || '',
-                ...(item.sourceRevision ? { sourceRevision: item.sourceRevision } : {}),
-                ...(item.privacyRestricted ? { privacyRestricted: true } : {}),
-            } : {}),
-            ...(item.isFactMilestone ? { isFactMilestone: true, cardId: item.cardId || '', milestoneId: item.milestoneId || '', ...(item.milestoneBodyHash ? { milestoneBodyHash: item.milestoneBodyHash } : {}), ...(item.immutable ? { immutable: true } : {}) } : {}),
-            ...(item.isDerivedStateChain ? { isDerivedStateChain: true } : {}),
-            ...(item.isOpenMatter ? { isOpenMatter: true } : {}),
-            summaryType: item.summaryType || '',
-            guaranteed: item.guaranteed || '',
-            factsHint: !!item.factsHint,
-            causalHit: !!item.causalHit,
-            ...(item.causalExpansion ? { causalExpansion: true } : {}),
-            graphRelation: item.graphRelation === true,
-            ...(item.hierarchyRelation === true ? { hierarchyRelation: true } : {}),
-            ...(item.hierarchyGrounded === true ? { hierarchyGrounded: true } : {}),
-            ...(item.hierarchyExclusive === true ? { hierarchyExclusive: true } : {}),
-            ...(Number(item.hierarchyScore || 0) > 0 || item.hierarchyPathText ? {
-                hierarchyRank: Number(item.hierarchyRank || 0),
-                hierarchyScore: Number(Number(item.hierarchyScore || 0).toFixed(4)),
-                hierarchyPaths: Array.isArray(item.hierarchyPaths) ? item.hierarchyPaths.slice(0, 6) : [],
-                hierarchyPathText: String(item.hierarchyPathText || ''),
-                hierarchyReason: String(item.hierarchyReason || ''),
-            } : {}),
-            ...(item.temporalRole || item.temporalTag || item.temporalNote ? {
-                ...(item.temporalRole ? { temporalRole: String(item.temporalRole) } : {}),
-                ...(item.temporalTag ? { temporalTag: String(item.temporalTag) } : {}),
-                ...(item.temporalNote ? { temporalNote: String(item.temporalNote) } : {}),
-            } : {}),
-            lexicalEvidence: item.lexicalEvidence === true,
-            vectorEvidence: item.vectorEvidence === true,
-            ...(item.weakHintOnly ? { weakHintOnly: true } : {}),
-            ...(item.summaryText ? { summaryText: options.summaryTextLimit ? getClippedVectorText(item.summaryText, Number(options.summaryTextLimit)) : String(item.summaryText) } : {}),
-            ...(item.summaryTitle ? { summaryTitle: String(item.summaryTitle) } : {}),
-            ...(typeof item.summaryFallbackAllowed === 'boolean' ? { summaryFallbackAllowed: item.summaryFallbackAllowed } : {}),
-            ...(Number.isInteger(item.maxSummaryRecall) && item.maxSummaryRecall >= 0 ? { maxSummaryRecall: item.maxSummaryRecall } : {}),
-            ...(item.budgetFallbackFromFull ? { budgetFallbackFromFull: true } : {}),
-            ...(item.isSceneReadback ? {
-                isSceneReadback: true,
-                anchorFloor: item.anchorFloor,
-                sourceFloors: Array.isArray(item.sourceFloors) ? [...item.sourceFloors] : [],
-                sceneComplete: !!item.sceneComplete,
-                ...(item.degradedFromFullScene ? { degradedFromFullScene: true } : {}),
-                ...(item.sceneReadback ? { sceneReadback: item.sceneReadback } : {}),
-                ...(item.floorFingerprints ? { floorFingerprints: item.floorFingerprints } : {}),
-                ...(item.cleaningKey ? { cleaningKey: item.cleaningKey } : {}),
-                ...(item.historyAnchor ? { historyAnchor: item.historyAnchor } : {}),
-                ...(item.sourceChatIdentity ? { sourceChatIdentity: item.sourceChatIdentity } : {}),
-            } : {}),
-            title: item.title || `楼层 ${item.messageId}`,
-            text: getClippedVectorText(item.text || item.summary || '', Number(options.textLimit || 480)),
-            preview: toPlainPreview(item.preview || item.text || item.summary || '', Number(options.previewLimit || 220)),
-            matchedText: getClippedVectorText(item.matchedText || item.text || '', 360),
-            matchedChunks: item.matchedChunks || 1,
-            keywordHits: item.keywordHitsTotal || item.keywordHits || 0,
-            lexicalScore: Number((item.lexicalScore || 0).toFixed(4)),
-            graphScore: Number((item.graphScore || 0).toFixed(4)),
-            graphHops: Number.isInteger(item.graphHops) ? item.graphHops : 0,
-            graphPath: Array.isArray(item.graphPath) ? item.graphPath.slice(0, 6) : [],
-            graphPathText: typeof item.graphPathText === 'string' ? item.graphPathText : '',
-            matchedTerms: Array.isArray(item.matchedTerms) ? item.matchedTerms.slice(0, 8) : [],
-            matchedPhrases: Array.isArray(item.matchedPhrases) ? item.matchedPhrases.slice(0, 8) : [],
-            matchedKeywords: Array.isArray(item.matchedKeywords) ? item.matchedKeywords.slice(0, 8) : [],
-            decisionReason: item.decisionReason || '',
-            truncated: !!item.truncated,
-            score,
-            similarity,
-            rerankScore: Number((item.rerankScore ?? score).toFixed(4)),
-            ...(item.apiRerankScore != null ? { apiRerankScore: Number(Number(item.apiRerankScore).toFixed(4)) } : {}),
-        };
+        return serializeVectorRecallItemPure(item, options, { toPlainPreview });
     }
-    
+
     function getVectorFactMilestoneSources(state = ensureState(), options = {}) {
         const factsState = getFactsState ? getFactsState(state) : state?.facts;
         if (!factsState || factsState?.settings?.enabled === false) return [];
@@ -1553,127 +1384,20 @@ export function createVectorMemoryService({
             applyRecentWindow: false,
             preloadSources: false,
         });
-        const cards = Array.isArray(factsState.cards) ? factsState.cards : [];
         const context = getContext();
         const sourceChat = context.chat || getFallbackChat?.() || [];
-        const floorTimeCache = new Map();
-        const storyTimeForFloor = fl => {
-            if (!Number.isInteger(fl) || fl < 0) return '';
-            if (floorTimeCache.has(fl)) return floorTimeCache.get(fl);
-            const t = resolveFloorStoryTime(state, fl, sourceChat);
-            floorTimeCache.set(fl, t);
-            return t;
-        };
-        const sources = [];
-        for (const card of cards) {
-            // Historical memories stay recallable on-demand even after a character/entity is retired;
-            // only notes, deleted cards, and evidence-stale/out-of-scope milestones are excluded.
-            if (!card || card.kind === 'note' || !card.name) continue;
-            const list = allCardMilestones(card);
-            for (const ms of list) {
-                const scopedMs = scope.scopeMilestoneForUse ? scope.scopeMilestoneForUse(card, ms) : (scope.isMilestoneValidForUse(card, ms) ? ms : null);
-                if (!scopedMs) continue;
-                const rawBody = effectiveMilestoneText(scopedMs);
-                if (!rawBody) continue;
-                const fromStale = !!(ms.fromEvidence?.stale === true && !ms.fromUserLocked);
-                const floor = Number.isInteger(ms.floor) ? ms.floor : null;
-                const sourceFloor = Number.isInteger(ms.sourceFloor) ? ms.sourceFloor : null;
-                const isCarried = floor == null && sourceFloor != null;
-                const storyTime = milestoneTime(ms, storyTimeForFloor);
-                const lookup = isCarried ? () => '' : storyTimeForFloor;
-                const copy = value => milestoneCopy(value, floor ?? sourceFloor, lookup);
-                const body = copy(rawBody);
-                if (!body) continue;
-                const timeTag = storyTime
-                    ? (isCarried ? ` · 前情 ${storyTime}` : ` · ${storyTime}`)
-                    : (isCarried ? ' · 前情记忆' : (floor != null ? ' · 早先' : ''));
-                const titleTime = storyTime
-                    ? `（${isCarried ? `前情 ${storyTime}` : storyTime}）`
-                    : (isCarried ? '（前情）' : '');
-                const confTag = ms.confidence === 'guess' ? '【推测】' : (ms.confidence === 'claim' ? '【自述】' : '');
-                const isVerifiedProse = ms.excerptSource === 'prose' || (!ms.excerptSource && ms.verified === true);
-                const rawExcerpt = effectiveMilestoneExcerpt(ms);
-                const hideUnverifiedStaleFromExcerpt = fromStale && !isVerifiedProse && ms.from && String(rawExcerpt || '').includes(ms.from);
-                const effExcerpt = hideUnverifiedStaleFromExcerpt ? '' : copy(rawExcerpt);
-                const excerptTag = effExcerpt && !body.includes(effExcerpt)
-                    ? (isVerifiedProse ? `（原句：${effExcerpt}）` : `（整理时的说法，待核对：${effExcerpt}）`)
-                    : '';
-                const text = `${card.name}（${ms.field || '历程'}${timeTag}）：${confTag}${body}${excerptTag}`;
-                sources.push({
-                    id: `vec-ms-${card.id}-${ms.id}`,
-                    kind: 'summary',
-                    isFactMilestone: true,
-                    cardId: card.id,
-                    milestoneId: ms.id,
-                    milestoneBodyHash: getHash(rawBody),
-                    fromStale,
-                    immutable: !!ms.immutable,
-                    verified: !!ms.verified,
-                    confidence: ms.confidence || '',
-                    excerptSource: ms.excerptSource || '',
-                    ...(storyTime ? { storyTime } : {}),
-                    ...(ms.sourceChatId ? { sourceChatId: ms.sourceChatId } : {}),
-                    ...(sourceFloor != null ? { sourceFloor } : {}),
-                    cardRetired: card.status === 'retired',
-                    messageId: floor != null ? floor : -1,
-                    sourceMessageIds: floor != null ? [floor] : [],
-                    role: 'memory',
-                    isHidden: false,
-                    isSavedSummary: false,
-                    title: `历史里程碑：${card.name}·${ms.field || '历程'}${titleTime}`,
-                    text,
-                    summary: text,
-                    embedText: text,
-                    preview: toPlainPreview(text, 180),
-                    createdAt: ms.archivedAt || '',
-                });
-            }
-        }
-        return sources;
+        return buildVectorFactMilestoneSources({ state, factsState, scope, sourceChat, toPlainPreview });
     }
 
     function formatRecallHits(state, hits) {
         const chat = getContext().chat || getFallbackChat?.() || [];
-        const times = new Map();
-        const resolve = floor => {
-            if (!times.has(floor)) times.set(floor, resolveFloorStoryTime(state, floor, chat));
-            return times.get(floor);
-        };
-        return hits.map(hit => displayMilestoneHit(hit, resolve));
+        return formatRecallHitsWithChat(state, hits, chat);
     }
 
     const eventProjectionMemo = new WeakMap();
 
     function computeEventProjectionMemoKey(state, rawChat, explicitPov) {
-        const stories = Array.isArray(state?.storySummaries) ? state.storySummaries : [];
-        const blocks = Array.isArray(state?.blocks) ? state.blocks : [];
-        let h = 0x811c9dc5;
-        h = fnvMixInt(h, stories.length);
-        for (let i = 0; i < stories.length; i++) {
-            const s = stories[i];
-            const c = String(s?.content || '');
-            h = fnvMixInt(h, c.length);
-            if (c.length) {
-                h = fnvMixInt(h, c.charCodeAt(0));
-                h = fnvMixInt(h, c.charCodeAt(c.length >> 1));
-                h = fnvMixInt(h, c.charCodeAt(c.length - 1));
-            }
-            const fl = Array.isArray(s?.sourceMessageIds) ? s.sourceMessageIds.length : 0;
-            h = fnvMixInt(h, fl);
-        }
-        h = fnvMixInt(h, blocks.length);
-        for (let i = 0; i < blocks.length; i++) {
-            const b = blocks[i];
-            if (b?.isGeneratedSummary) continue;
-            const c = String(b?.content || '');
-            h = fnvMixInt(h, c.length);
-            if (c.length) h = fnvMixInt(h, c.charCodeAt(c.length >> 1));
-        }
-        const chatLen = Array.isArray(rawChat) ? rawChat.length : 0;
-        const factsRev = Number(state?.facts?.revision || 0);
-        const factsCardLen = Array.isArray(state?.facts?.cards) ? state.facts.cards.length : 0;
-        const overlayRev = Number(state?.summaryOverlay?.lastSyncRevision || 0);
-        return `${getChatIdentity?.() || ''}|${h.toString(36)}|c${chatLen}|f${factsRev}:${factsCardLen}|o${overlayRev}|p${perspectiveCacheKey(explicitPov)}`;
+        return computeEventProjectionMemoKeyPure(state, rawChat, explicitPov, getChatIdentity?.() || '');
     }
 
     function getVectorEventProjectionSources(state = ensureState(), options = {}) {
@@ -1912,38 +1636,13 @@ export function createVectorMemoryService({
     }
 
     function getSavedFloorSummaryMap(state = ensureState(), options = {}) {
-        const map = new Map();
         const context = getContext();
         const sourceChat = context.chat || getFallbackChat?.() || [];
-        for (const source of getVectorSavedSummarySources(state, options)) {
-            if (source.type !== blockTypes.STORY || !source.text || source.sourceEnd - source.sourceStart > 1) continue;
-            const ids = Array.isArray(source.sourceMessageIds)
-                ? source.sourceMessageIds.map(Number).filter(n => Number.isInteger(n) && n >= 0)
-                : [];
-            let floorId = null;
-            if (ids.length === 1) {
-                floorId = ids[0];
-            } else if (ids.length === 2) {
-                // Single-turn summary covering [userFloor, aiFloor]: bind to the assistant floor.
-                const aiIds = ids.filter(id => sourceChat[id] && !sourceChat[id].is_user);
-                if (aiIds.length === 1) {
-                    floorId = aiIds[0];
-                } else if (!sourceChat[ids[0]] && !sourceChat[ids[1]] && ids[1] - ids[0] === 1) {
-                    floorId = ids[1];
-                }
-            } else if (Number.isInteger(source.sourceStart) && source.sourceStart < Number.MAX_SAFE_INTEGER) {
-                if (source.sourceStart === source.sourceEnd) {
-                    floorId = Number(source.sourceStart);
-                } else if (Number.isInteger(source.sourceEnd) && source.sourceEnd - source.sourceStart === 1) {
-                    const a = Number(source.sourceStart), b = Number(source.sourceEnd);
-                    if (sourceChat[a]?.is_user && sourceChat[b] && !sourceChat[b].is_user) floorId = b;
-                }
-            }
-            if (Number.isInteger(floorId) && !map.has(floorId)) {
-                map.set(floorId, { text: source.text, title: source.title, hash: source.hash });
-            }
-        }
-        return map;
+        return buildSavedFloorSummaryMapPure({
+            savedSummarySources: getVectorSavedSummarySources(state, options),
+            sourceChat,
+            blockTypes,
+        });
     }
 
     function buildAutoRecallInputKey(state = ensureState(), options = {}) {
@@ -2007,27 +1706,35 @@ export function createVectorMemoryService({
         cancelHierarchyWarmup();
     }
     async function runSidecarSave(state, { forceRemote = false, allowEmptyCleanup = false } = {}) {
-        if (!vectorSidecar || !state || ensureState() !== state) return null;
-        if (waitsForSidecar(state)) {
+        const live = resolveLiveState(state);
+        if (!vectorSidecar || !live) return null;
+        if (waitsForSidecar(live)) {
             // Migrate legacy local-mode server files into IndexedDB once records finish loading, then clean up server files.
-            if (!usesRemoteEmbedding(state) && hasRemoteSidecarData(state.vectorMemory.sidecar) && !sidecarTried.has(state.vectorMemory)) {
-                void whenRecordsReady(state).then(() => {
-                    if (ensureState() === state) scheduleSidecarSave(state, { forceRemote, allowEmptyCleanup });
+            if (!usesRemoteEmbedding(live) && hasRemoteSidecarData(live.vectorMemory.sidecar) && !sidecarTried.has(live.vectorMemory)) {
+                void whenRecordsReady(live).then(() => {
+                    const currentLive = resolveLiveState(live);
+                    if (currentLive) scheduleSidecarSave(currentLive, { forceRemote, allowEmptyCleanup });
                 });
             }
             return null;
         }
         try {
-            const remoteEnabled = usesRemoteEmbedding(state);
-            const result = await vectorSidecar.save(state.vectorMemory, { remoteEnabled, forceRemote, allowEmptyCleanup });
-            if (ensureState() !== state) return result;
+            const remoteEnabled = usesRemoteEmbedding(live);
+            const result = await vectorSidecar.save(live.vectorMemory, { remoteEnabled, forceRemote, allowEmptyCleanup });
+            const liveAfter = resolveLiveState(live);
+            if (!liveAfter) return result;
+            if (liveAfter !== live && liveAfter.vectorMemory) {
+                liveAfter.vectorMemory.localSidecar = live.vectorMemory.localSidecar;
+                liveAfter.vectorMemory.sidecar = live.vectorMemory.sidecar;
+            }
             if (result?.changed) saveState();
             if (result?.deferred && result.waitMs > 0 && remoteEnabled) {
                 clearTimer(sidecarDeferredTimer);
                 const delay = Math.min(Math.max(result.waitMs, 5000), 60 * 60 * 1000);
                 sidecarDeferredTimer = setTimer(() => {
                     sidecarDeferredTimer = null;
-                    void runSidecarSave(state, { forceRemote: false });
+                    const nextLive = resolveLiveState(liveAfter);
+                    if (nextLive) void runSidecarSave(nextLive, { forceRemote: false });
                 }, delay);
             }
             return result;
@@ -2042,24 +1749,29 @@ export function createVectorMemoryService({
         clearTimer(sidecarSaveTimer);
         sidecarSaveTimer = setTimer(() => {
             sidecarSaveTimer = null;
-            void runSidecarSave(state, { forceRemote, allowEmptyCleanup });
+            const live = resolveLiveState(state);
+            if (live) void runSidecarSave(live, { forceRemote, allowEmptyCleanup });
         }, delayMs);
     }
     function flushSidecarSave(state = ensureState()) {
-        if (!vectorSidecar || !state || ensureState() !== state || waitsForSidecar(state)) return Promise.resolve(null);
-        if (!usesRemoteEmbedding(state)) return Promise.resolve(null);
-        const status = vectorSidecar.getPendingRemoteStatus?.(state.vectorMemory);
+        const live = resolveLiveState(state);
+        if (!vectorSidecar || !live || waitsForSidecar(live)) return Promise.resolve(null);
+        if (!usesRemoteEmbedding(live)) return Promise.resolve(null);
+        const status = vectorSidecar.getPendingRemoteStatus?.(live.vectorMemory);
         if (!status?.pending) return Promise.resolve(null);
         clearTimer(sidecarSaveTimer);
         sidecarSaveTimer = null;
         clearTimer(sidecarDeferredTimer);
         sidecarDeferredTimer = null;
-        return runSidecarSave(state, { forceRemote: true });
+        return runSidecarSave(live, { forceRemote: true });
     }
 
     function markVectorIndexDirty(reason = 'changed', state = ensureState()) {
         if (waitsForSidecar(state) && !sidecarTried.has(state.vectorMemory)) {
-            void whenRecordsReady(state).then(() => { if (ensureState() === state) markVectorIndexDirty(reason, state); });
+            void whenRecordsReady(state).then(() => {
+                const live = resolveLiveState(state);
+                if (live) markVectorIndexDirty(reason, live);
+            });
             return;
         }
         // Any chat/source mutation closes an active reroll exclusion window so stale hits never inject later.
@@ -2092,17 +1804,20 @@ export function createVectorMemoryService({
         }
         clearTimer(vectorIndexTimer);
         vectorIndexTimer = setTimer(async () => {
-            if (ensureState() !== state || pausedIndexStates.has(state) || state.vectorMemory.lastIndexError || indexRun?.state === state
-                || !state.vectorMemory.enabled || state.vectorMemory.autoIndex === false) return;
-            const configuration = indexConfigurationKey(state);
+            const live = resolveLiveState(state);
+            if (!live || pausedIndexStates.has(live) || pausedIndexStates.has(state) || live.vectorMemory.lastIndexError
+                || (indexRun && isSameSaveState(indexRun.state, live))
+                || !live.vectorMemory.enabled || live.vectorMemory.autoIndex === false) return;
+            const configuration = indexConfigurationKey(live);
             try {
                 await buildVectorMemoryIndex({ silent: true, reason });
             } catch (error) {
-                if (ensureState() !== state || pausedIndexStates.has(state) || configuration !== indexConfigurationKey(state)) return;
-                if (error.kind === 'dimension' && error.actualDimension) forceVectorRebuild.set(state, error.actualDimension);
-                state.vectorMemory.lastIndexError = '自动索引已暂停：上次请求未完成。请检查已保存配置后，点击“建立 / 刷新索引”重试。';
+                const liveErr = resolveLiveState(live);
+                if (!liveErr || pausedIndexStates.has(liveErr) || pausedIndexStates.has(state) || configuration !== indexConfigurationKey(liveErr)) return;
+                if (error.kind === 'dimension' && error.actualDimension) forceVectorRebuild.set(liveErr, error.actualDimension);
+                liveErr.vectorMemory.lastIndexError = '自动索引已暂停：上次请求未完成。请检查已保存配置后，点击“建立 / 刷新索引”重试。';
                 saveState();
-                renderWorkbenchScope(workbenchRenderScopes.VECTOR, state.vectorMemory.lastIndexError);
+                renderWorkbenchScope(workbenchRenderScopes.VECTOR, liveErr.vectorMemory.lastIndexError);
                 toastr.warning(`向量自动索引失败：${error?.message || error} 自动索引已暂停，请手动重试。`);
             }
         }, 1200);
@@ -2160,7 +1875,7 @@ export function createVectorMemoryService({
         const assertCurrent = () => {
             if (options.signal?.aborted) throw new Error('索引已暂停，已完成片段可在下次继续使用。');
             if (options.skipCurrentCheck) return;
-            if (ensureState() !== state || getEmbeddingSpaceKey(state) !== space || (options.space && options.space !== space)) throw new Error('聊天或向量配置已变化，请在当前聊天重试。');
+            if (!isSameState(state) || getEmbeddingSpaceKey(state) !== space || (options.space && options.space !== space)) throw new Error('聊天或向量配置已变化，请在当前聊天重试。');
         };
         assertCurrent();
         if (!noCache && Array.isArray(vectorEmbeddingRuntimeCache.get(cacheKey))) {
@@ -2314,51 +2029,55 @@ export function createVectorMemoryService({
         const normalizedExclude = Number.isInteger(excludeMessageId) && excludeMessageId >= 0 ? excludeMessageId : null;
         if (waitsForSidecar(state)) {
             await whenRecordsReady(state);
-            if (ensureState() !== state) return state.vectorMemory.records || [];
+            if (!isSameState(state)) return state.vectorMemory.records || [];
         }
+        const liveStart = resolveLiveState(state) || state;
         try {
-            if (auditStaleEvidence?.(state)?.mutated) saveState();
+            if (auditStaleEvidence?.(liveStart)?.mutated) saveState();
         } catch {}
-        removeRpVectorCache(state.vectorMemory);
-        if (silent && (pausedIndexStates.has(state) || state.vectorMemory.lastIndexError)) return state.vectorMemory.records || [];
+        removeRpVectorCache(liveStart.vectorMemory);
+        if (silent && (pausedIndexStates.has(liveStart) || pausedIndexStates.has(state) || liveStart.vectorMemory.lastIndexError)) return liveStart.vectorMemory.records || [];
         if (!silent) {
+            pausedIndexStates.delete(liveStart);
             pausedIndexStates.delete(state);
-            state.vectorMemory.lastIndexError = '';
-            if (rebuild) lastAutoRecallCache.delete(state);
+            liveStart.vectorMemory.lastIndexError = '';
+            if (rebuild) lastAutoRecallCache.delete(liveStart);
         }
-        if (indexRun && (indexRun.state !== state || indexRun.excludeMessageId !== normalizedExclude)) {
+        if (indexRun && (!isSameSaveState(indexRun.state, liveStart) || indexRun.excludeMessageId !== normalizedExclude)) {
             indexRun.controller.abort();
             indexRun = null;
         }
         if (indexRun) return indexRun.promise;
         const controller = new AbortController();
-        const run = { controller, state, excludeMessageId: normalizedExclude };
-        const configuration = indexConfigurationKey(state);
+        const run = { controller, state: liveStart, excludeMessageId: normalizedExclude };
+        const configuration = indexConfigurationKey(liveStart);
         indexRun = run;
         run.promise = (async () => {
             // Keep this build's completed embeddings across source-only retries.
             const reusable = new Map();
             for (let attempt = 0; attempt < 3; attempt++) {
                 try {
-                    if (configuration !== indexConfigurationKey(state)) throw new Error('向量配置已变化，本次索引未覆盖原索引。');
+                    const liveNow = resolveLiveState(liveStart);
+                    if (!liveNow || configuration !== indexConfigurationKey(liveNow)) throw new Error('向量配置已变化，本次索引未覆盖原索引。');
                     return await performIndexBuild({ silent, signal: controller.signal, reusable, configuration, excludeMessageId: normalizedExclude });
                 }
                 catch (error) {
-                    if (!(error instanceof VectorSourceChanged) || ensureState() !== state || controller.signal.aborted) throw error;
+                    if (!(error instanceof VectorSourceChanged) || !isSameState(liveStart) || controller.signal.aborted) throw error;
                     if (attempt < 2) {
                         await waitForSourceSettle();
-                        if (ensureState() !== state || controller.signal.aborted) throw new Error('索引已暂停或聊天已切换。');
+                        if (!isSameState(liveStart) || controller.signal.aborted) throw new Error('索引已暂停或聊天已切换。');
                         continue;
                     }
-                    deferSourceUpdate(state);
+                    deferSourceUpdate(resolveLiveState(liveStart) || liveStart);
                     return false;
                 }
             }
         })().catch(error => {
-            if (controller.signal.aborted && pausedIndexStates.has(state) && ensureState() === state) return false;
-            if (ensureState() === state && configuration === indexConfigurationKey(state) && !controller.signal.aborted) {
-                if (error.kind === 'dimension' && error.actualDimension) forceVectorRebuild.set(state, error.actualDimension);
-                state.vectorMemory.lastIndexError = '自动索引已暂停：上次请求未完成。请检查已保存配置后，点击“建立 / 刷新索引”重试。';
+            const liveErr = resolveLiveState(liveStart);
+            if (controller.signal.aborted && liveErr && (pausedIndexStates.has(liveErr) || pausedIndexStates.has(liveStart))) return false;
+            if (liveErr && configuration === indexConfigurationKey(liveErr) && !controller.signal.aborted) {
+                if (error.kind === 'dimension' && error.actualDimension) forceVectorRebuild.set(liveErr, error.actualDimension);
+                liveErr.vectorMemory.lastIndexError = '自动索引已暂停：上次请求未完成。请检查已保存配置后，点击“建立 / 刷新索引”重试。';
                 saveState();
             }
             throw error;
@@ -2488,142 +2207,40 @@ export function createVectorMemoryService({
         const targetDimension = isRemote ? forceVectorRebuild.get(state) : 0;
         const prevRecords = Array.isArray(state.vectorMemory.records) ? state.vectorMemory.records : [];
         const canIncrementalReuse = !targetDimension && state.vectorMemory.lastIndexedSpace === space && prevRecords.length > 0;
-        let prevById = null;
-        let reusablePopulated = false;
-        const ensurePrevById = () => {
-            if (prevById) return prevById;
-            prevById = new Map();
-            for (let i = 0; i < prevRecords.length; i++) {
-                const prev = prevRecords[i];
-                if (!isRemote) {
-                    if (prev?.embeddingFormat === 'lexical-v1' && canIncrementalReuse && prev.id && !prevById.has(prev.id)) {
-                        prevById.set(prev.id, prev);
-                    }
-                } else if (prev?.embeddingFormat === 'native-v1' && prev.embeddingKey && Array.isArray(prev.embedding) && prev.embedding.length) {
-                    reusable.set(prev.embeddingKey, prev.embedding);
-                    if (canIncrementalReuse && prev.id && !prevById.has(prev.id)) prevById.set(prev.id, prev);
-                }
-            }
-            reusablePopulated = true;
-            return prevById;
-        };
-        const ensureRemoteReusable = () => {
-            if (!isRemote || reusablePopulated) return;
-            for (let i = 0; i < prevRecords.length; i++) {
-                const prev = prevRecords[i];
-                if (prev?.embeddingFormat === 'native-v1' && prev.embeddingKey && Array.isArray(prev.embedding) && prev.embedding.length) {
-                    reusable.set(prev.embeddingKey, prev.embedding);
-                }
-            }
-            reusablePopulated = true;
-        };
-        let reused = 0;
+        const matcher = createIndexReuseMatcher({
+            prevRecords,
+            canIncrementalReuse,
+            isRemote,
+            reusable,
+            onReuseRemote: (key, emb) => vectorEmbeddingRuntimeCache.set(key, emb),
+        });
         const progress = { done: 0, total: 0 };
         if (indexRun?.state === state) indexRun.progress = progress;
-        const current = message => { if (signal.aborted || ensureState() !== state || space !== getEmbeddingSpaceKey(state)) throw new Error(message); };
+        const current = message => { if (signal.aborted || !isSameState(state) || space !== getEmbeddingSpaceKey(state)) throw new Error(message); };
         const report = async count => {
             progress.done += count;
-            renderWorkbenchScope(workbenchRenderScopes.VECTOR, `索引处理中：${progress.done} / ${progress.total} 段，复用 ${reused} 段。`);
+            renderWorkbenchScope(workbenchRenderScopes.VECTOR, `索引处理中：${progress.done} / ${progress.total} 段，复用 ${matcher.getStats().reused} 段。`);
             await yieldToUi();
         };
 
-        // Direct streaming incremental assembly: avoids allocating 20k throwaway record objects,
-        // 20k `toPlainPreview()` calls, 20k `Date.toISOString()` calls, and a 20k `prevById` Map
-        // whenever prefix records match positionally (e.g., normal append-only turns).
         const finalRecords = [];
         const dirtyRecords = [];
         const dirtySlots = [];
-        let dimensions = 0;
-        let prevCursor = 0;
         const summaryMax = Math.max(120, Number(state.vectorMemory.summaryMaxChars || defaultVectorMemory.summaryMaxChars));
         const nowIso = new Date().toISOString();
-        const expectedFormat = isRemote ? 'native-v1' : 'lexical-v1';
-
-        const tryReuseMessageRecord = (id, kind, messageId, title, text, summary, isHidden) => {
-            if (!canIncrementalReuse) return null;
-            let prev = prevCursor < prevRecords.length ? prevRecords[prevCursor] : null;
-            if (prev && prev.id === id) {
-                prevCursor++;
-            } else {
-                prev = ensurePrevById().get(id) || null;
-            }
-            if (!prev || prev.embeddingFormat !== expectedFormat) return null;
-            if (prev.text !== text || (prev.summary || '') !== summary || prev.title !== title
-                || prev.kind !== kind || prev.messageId !== messageId || !!prev.isHidden !== isHidden) {
-                return null;
-            }
-            if (isRemote) {
-                if (!Array.isArray(prev.embedding) || !prev.embedding.length || !prev.embeddingKey) return null;
-                if (dimensions && dimensions !== prev.embedding.length) return null;
-                dimensions = prev.embedding.length;
-                vectorEmbeddingRuntimeCache.set(prev.embeddingKey, prev.embedding);
-            }
-            reused++;
-            return prev;
-        };
 
         const sourceList = getVectorSourceSnapshot(state, indexScopeOpts).list;
-        for (let i = 0; i < sourceList.length; i++) {
-            const { message, messageId, variantKey, cleanedText, summaryText, msgRecordId, sumRecordId } = sourceList[i];
-            const fullText = String(cleanedText || '').trim();
-            const summaryContent = String(summaryText || '').trim();
-            if (!fullText && !summaryContent) continue;
-            const role = message.is_user ? 'user' : message.is_system ? 'hidden' : 'assistant';
-            const isHidden = !!message.is_system;
-            if (summaryContent) {
-                const id = sumRecordId || `vec-${getHash(`${messageId}|${variantKey}|summary|${summaryContent}`)}`;
-                const title = `${message.is_user ? '用户摘要' : message.is_system ? '隐藏摘要' : '助手摘要'} #${messageId}`;
-                const reusedRec = tryReuseMessageRecord(id, 'summary', messageId, title, summaryContent, summaryContent, isHidden);
-                if (reusedRec) {
-                    finalRecords.push(reusedRec);
-                } else {
-                    const embedText = isRemote ? summaryContent : getClippedVectorText(summaryContent, summaryMax);
-                    const rec = {
-                        id,
-                        kind: 'summary',
-                        messageId,
-                        chunkIndex: 0,
-                        role,
-                        isHidden,
-                        title,
-                        text: summaryContent,
-                        summary: summaryContent,
-                        preview: toPlainPreview(summaryContent, 180),
-                        embedText: String(embedText || ''),
-                        createdAt: nowIso,
-                    };
-                    dirtySlots.push(finalRecords.length);
-                    dirtyRecords.push(rec);
-                    finalRecords.push(rec);
-                }
-            }
-            if (fullText) {
-                const id = msgRecordId || `vec-${getHash(`${messageId}|${variantKey}|message|${fullText}`)}`;
-                const title = `${message.is_user ? '用户' : message.is_system ? '隐藏楼层' : '助手'} #${messageId}`;
-                const reusedRec = tryReuseMessageRecord(id, 'message', messageId, title, fullText, '', isHidden);
-                if (reusedRec) {
-                    finalRecords.push(reusedRec);
-                } else {
-                    const rec = {
-                        id,
-                        kind: 'message',
-                        messageId,
-                        chunkIndex: 0,
-                        role,
-                        isHidden,
-                        title,
-                        text: fullText,
-                        summary: '',
-                        preview: toPlainPreview(fullText, 180),
-                        embedText: fullText,
-                        createdAt: nowIso,
-                    };
-                    dirtySlots.push(finalRecords.length);
-                    dirtyRecords.push(rec);
-                    finalRecords.push(rec);
-                }
-            }
-        }
+        planMessageIndexRecords({
+            sourceList,
+            matcher,
+            isRemote,
+            summaryMax,
+            nowIso,
+            toPlainPreview,
+            finalRecords,
+            dirtyRecords,
+            dirtySlots,
+        });
 
         const extraCollected = [];
         for (const source of getVectorSavedSummarySources(state, indexScopeOpts)) {
@@ -2660,7 +2277,7 @@ export function createVectorMemoryService({
                 getSwipeKey: msg => (typeof getMessageVariantKey === 'function' ? getMessageVariantKey(msg) : ''),
                 scope: indexScopeOpts.validityScope,
                 signal,
-                isCurrent: () => !signal?.aborted && ensureState() === state && configuration === indexConfigurationKey(state),
+                isCurrent: () => !signal?.aborted && isSameState(state) && configuration === indexConfigurationKey(state),
                 timeBudgetMs: 12,
                 yieldToUi,
             });
@@ -2680,72 +2297,20 @@ export function createVectorMemoryService({
                 embedText: String(ms.embedText || ''),
             });
         }
-        for (let i = 0; i < extraCollected.length; i++) {
-            const rec = extraCollected[i];
-            let prev = null;
-            if (canIncrementalReuse) {
-                const cand = prevCursor < prevRecords.length ? prevRecords[prevCursor] : null;
-                if (cand && cand.id === rec.id) {
-                    prev = cand;
-                    prevCursor++;
-                } else {
-                    prev = ensurePrevById().get(rec.id) || null;
-                }
-            }
-            if (prev
-                && prev.embeddingFormat === expectedFormat
-                && prev.text === rec.text
-                && (prev.summary || '') === (rec.summary || '')
-                && prev.title === rec.title
-                && prev.kind === rec.kind
-                && prev.messageId === rec.messageId
-                && !!prev.isHidden === !!rec.isHidden
-                && (prev.milestoneBodyHash || '') === (rec.milestoneBodyHash || '')
-                && !!prev.immutable === !!rec.immutable
-                && !!prev.cardRetired === !!rec.cardRetired) {
-                if (!isRemote) {
-                    reused++;
-                    finalRecords.push(rec.isSavedSummary
-                        ? { ...prev, sourceStart: rec.sourceStart, sourceEnd: rec.sourceEnd, sourceMessageIds: rec.sourceMessageIds, ...(rec.externalImport ? { externalImport: true } : {}), ...(rec.carriedOver ? { carriedOver: true } : {}) }
-                        : prev);
-                } else if (Array.isArray(prev.embedding) && prev.embedding.length && (!dimensions || dimensions === prev.embedding.length)) {
-                    dimensions = prev.embedding.length;
-                    reused++;
-                    vectorEmbeddingRuntimeCache.set(prev.embeddingKey, prev.embedding);
-                    finalRecords.push(rec.isSavedSummary
-                        ? { ...prev, sourceStart: rec.sourceStart, sourceEnd: rec.sourceEnd, sourceMessageIds: rec.sourceMessageIds, ...(rec.externalImport ? { externalImport: true } : {}), ...(rec.carriedOver ? { carriedOver: true } : {}) }
-                        : prev);
-                } else {
-                    dirtySlots.push(finalRecords.length);
-                    dirtyRecords.push(rec);
-                    finalRecords.push(rec);
-                }
-            } else {
-                dirtySlots.push(finalRecords.length);
-                dirtyRecords.push(rec);
-                finalRecords.push(rec);
-            }
-        }
+        planExtraIndexRecords({ extraCollected, matcher, finalRecords, dirtyRecords, dirtySlots });
         current('索引已暂停或聊天配置已切换，已完成片段会在继续时复用。');
 
         if (!isRemote) {
-            for (let di = 0; di < dirtySlots.length; di++) {
-                const slot = dirtySlots[di];
-                const record = dirtyRecords[di];
-                const key = `lex:${getHash(record.embedText || '')}`;
-                delete record.embedText;
-                delete record.embedding;
-                Object.assign(record, { embeddingKey: key, embeddingFormat: 'lexical-v1' });
-                finalRecords[slot] = record;
-                if (di % 256 === 255) {
-                    current('聊天或向量配置已变化，本次索引未替换原数据。');
-                }
-            }
-            if (dirtySlots.length) current('聊天或向量配置已变化，本次索引未替换原数据。');
+            applyLocalLexicalRecords({
+                finalRecords,
+                dirtyRecords,
+                dirtySlots,
+                checkCurrent: () => current('聊天或向量配置已变化，本次索引未替换原数据。'),
+            });
             progress.total = finalRecords.length;
             progress.done = finalRecords.length;
         } else {
-            if (dirtySlots.length) ensureRemoteReusable();
+            if (dirtySlots.length) matcher.ensureRemoteReusable();
             const keys = new Map();
             for (let di = 0; di < dirtySlots.length; di++) {
                 const record = dirtyRecords[di];
@@ -2757,25 +2322,28 @@ export function createVectorMemoryService({
             const found = new Map(), missing = [];
             for (const [text, key] of keys) {
                 let embedding = reusable.get(key);
-                if (embedding && (!targetDimension || embedding.length === targetDimension)) { reused++; found.set(key, embedding); continue; }
+                if (embedding && (!targetDimension || embedding.length === targetDimension)) { matcher.addReused(1); found.set(key, embedding); continue; }
                 embedding = vectorEmbeddingRuntimeCache.get(key);
                 if (!Array.isArray(embedding) || (targetDimension && embedding.length !== targetDimension)) { try { embedding = await embeddingCache.get(key); } catch {} }
                 if (Array.isArray(embedding) && (!targetDimension || embedding.length === targetDimension)) found.set(key, embedding);
                 else missing.push({ key, text });
             }
             if (dirtySlots.length) current('聊天或向量配置已变化，本次索引未替换原数据。');
-            progress.total = reused + keys.size;
+            const statsBeforeRemote = matcher.getStats();
+            progress.total = statsBeforeRemote.reused + keys.size;
             progress.done = progress.total - missing.length;
             await embedMissing(missing, state, { signal, onBatch: report, reusable,
-                expectedDimension: targetDimension || dimensions || found.values().next().value?.length,
+                expectedDimension: targetDimension || statsBeforeRemote.dimensions || found.values().next().value?.length,
                 check: () => current('聊天或向量配置已变化，本次索引未替换原数据。') });
             for (const item of missing) found.set(item.key, item.embedding);
+            let dimensions = matcher.getStats().dimensions;
             for (let di = 0; di < dirtySlots.length; di++) {
                 const slot = dirtySlots[di];
                 const record = dirtyRecords[di];
                 const key = keys.get(record.embedText), embedding = found.get(key);
                 if (dimensions && dimensions !== embedding.length) throw Object.assign(new Error('接口返回的向量维度发生变化，本次未替换原索引。'), { kind: 'dimension' });
                 dimensions = embedding.length;
+                matcher.setDimensions(dimensions);
                 reusable.set(key, embedding);
                 vectorEmbeddingRuntimeCache.set(key, embedding);
                 delete record.embedText;
@@ -2783,35 +2351,43 @@ export function createVectorMemoryService({
                 finalRecords[slot] = record;
             }
         }
+        const reused = matcher.getStats().reused;
         const records = finalRecords;
         pruneVectorRuntimeCache();
 
-        if (signal.aborted || ensureState() !== state || configuration !== indexConfigurationKey(state)) {
+        const liveCommit = resolveLiveState(state);
+        if (signal.aborted || !liveCommit || configuration !== indexConfigurationKey(liveCommit)) {
             throw new Error('聊天或向量配置已变化，本次索引未覆盖原索引。');
         }
-        if (signature !== getVectorSourceSignature(state, indexScopeOpts)) throw new VectorSourceChanged('正文或索引参数已变化');
-        state.vectorMemory.records = records;
-        state.vectorMemory.lastIndexedSpace = space;
+        if (signature !== getVectorSourceSignature(liveCommit, indexScopeOpts)) throw new VectorSourceChanged('正文或索引参数已变化');
+        const indexedAtIso = new Date().toISOString();
+        const applyIndexedFields = target => {
+            target.vectorMemory.records = records;
+            target.vectorMemory.lastIndexedSpace = space;
+            target.vectorMemory.embeddingCache = {};
+            target.vectorMemory.lastIndexAt = indexedAtIso;
+            target.vectorMemory.lastIndexedSignature = signature;
+            // Prefix-only build during swipe/reroll must never claim the full chat is cleanly indexed.
+            target.vectorMemory.dirty = indexScopeOpts.excludeMessageId !== undefined;
+            target.vectorMemory.dirtyReason = indexScopeOpts.excludeMessageId !== undefined ? '待补建完整索引' : '';
+            if (String(target.vectorMemory.lastRecallSkippedReason || '').startsWith('索引待刷新：')
+                || target.vectorMemory.lastRecallSkippedReason === sourceUpdatingMessage) target.vectorMemory.lastRecallSkippedReason = '';
+        };
+        applyIndexedFields(liveCommit);
+        if (liveCommit !== state && state.vectorMemory) applyIndexedFields(state);
+        forceVectorRebuild.delete(liveCommit);
         forceVectorRebuild.delete(state);
-        if (indexRun?.state === state) indexRun.finished = true;
-        state.vectorMemory.embeddingCache = {};
-        state.vectorMemory.lastIndexAt = new Date().toISOString();
-        state.vectorMemory.lastIndexedSignature = signature;
-        // Prefix-only build during swipe/reroll must never claim the full chat is cleanly indexed.
-        state.vectorMemory.dirty = indexScopeOpts.excludeMessageId !== undefined;
-        state.vectorMemory.dirtyReason = indexScopeOpts.excludeMessageId !== undefined ? '待补建完整索引' : '';
-        if (String(state.vectorMemory.lastRecallSkippedReason || '').startsWith('索引待刷新：')
-            || state.vectorMemory.lastRecallSkippedReason === sourceUpdatingMessage) state.vectorMemory.lastRecallSkippedReason = '';
+        if (indexRun && isSameSaveState(indexRun.state, liveCommit)) indexRun.finished = true;
         if (vectorSidecar?.saveLocal) {
             try {
-                if (records.length) await vectorSidecar.saveLocal(state.vectorMemory);
-                else if (vectorSidecar.clear) await vectorSidecar.clear(state.vectorMemory);
+                if (records.length) await vectorSidecar.saveLocal(liveCommit.vectorMemory);
+                else if (vectorSidecar.clear) await vectorSidecar.clear(liveCommit.vectorMemory);
             } catch (error) {
                 console.warn('[BakemonoMemory] local vector cache could not be written', error);
             }
         }
         saveState();
-        scheduleSidecarSave(state, { forceRemote: !silent, allowEmptyCleanup: !records.length });
+        scheduleSidecarSave(liveCommit, { forceRemote: !silent, allowEmptyCleanup: !records.length });
         syncInjection();
         renderWorkbenchScope(workbenchRenderScopes.VECTOR, silent ? '' : `向量索引完成：${records.length} 个片段，复用 ${reused} 个。`);
         if (!silent) {
@@ -2819,8 +2395,8 @@ export function createVectorMemoryService({
         }
         // Decoupled, cancellable low-priority background warm so memory indexing finishes & notifies immediately.
         // Never warm remote fact-card embeddings during a temporary prefix-only swipe/reroll index build.
-        if (usesRemoteEmbedding(state) && indexScopeOpts.excludeMessageId === undefined && !signal?.aborted && ensureState() === state) {
-            scheduleFactCardEmbeddingWarm(state);
+        if (usesRemoteEmbedding(liveCommit) && indexScopeOpts.excludeMessageId === undefined && !signal?.aborted && isSameState(liveCommit)) {
+            scheduleFactCardEmbeddingWarm(liveCommit);
         }
         return records;
     }
@@ -2866,19 +2442,20 @@ export function createVectorMemoryService({
             try { await recallStep(options, '读取索引', 1800, () => whenRecordsReady(state)); }
             catch (error) { fallbackReason = `读取索引${error.recallTimeout ? '超时' : '失败'}，本轮使用本地关键词和关系召回。`; }
         }
-        if (startingRevision !== recallRevision || options.signal?.aborted || ensureState() !== state) return [];
+        if (startingRevision !== recallRevision || options.signal?.aborted || !isSameState(state)) return [];
+        const liveRecallState = resolveLiveState(state) || state;
         try {
-            if (auditStaleEvidence?.(state)?.mutated) saveState();
+            if (auditStaleEvidence?.(liveRecallState)?.mutated) saveState();
         } catch {}
-        removeRpVectorCache(state.vectorMemory);
+        removeRpVectorCache(liveRecallState.vectorMemory);
         cancelVectorRecall();
-        const requestRevision = recallRevision, configKey = recallConfigKey(state);
+        const requestRevision = recallRevision, configKey = recallConfigKey(liveRecallState);
         const controller = new AbortController();
         recallController = controller;
         const abort = () => controller.abort();
         if (options.signal?.aborted) abort();
         options.signal?.addEventListener('abort', abort, { once: true });
-        const ownsRequest = () => requestRevision === recallRevision && ensureState() === state && configKey === recallConfigKey(state);
+        const ownsRequest = () => requestRevision === recallRevision && isSameState(liveRecallState) && configKey === recallConfigKey(ensureState());
         const isCurrent = () => ownsRequest() && !controller.signal.aborted;
         options.onStart?.(ownsRequest);
         const step = { ...options, signal: controller.signal };
@@ -4252,340 +3829,33 @@ export function createVectorMemoryService({
         //   (`wantsVerbatimQuote`), safely isolate ONLY the prose paragraph(s)/sentence(s) matching the winning
         //   event projection while stripping all sibling & private paragraphs!
         if (state.vectorMemory?.summaryVeinsEnabled === true && state.summaryOverlay?.bySummary) {
-            const wantsVerbatimLocal = Boolean(
-                adaptiveQueryProfile?.wantsVerbatimQuote
-                || /(?:原话|怎么说的|怎么说来着|复述|一字不差|当时说了什么|那句话|说过什么|原句|原封不动|亲口说|字字|台词|\b(?:exact\s+words|what\s+did\s+[a-z]+\s+say|who\s+said)\b)/i.test(evidenceQuery || ''),
-            );
-            const matchedEventFloors = new Set();
-            const matchedEventSummaryHashes = new Set();
-            const bestPublicEventByFloor = new Map();
-            for (const g of groups) {
-                if (!g?.isEventProjection) continue;
-                const fls = Array.isArray(g.sourceMessageIds) && g.sourceMessageIds.length
-                    ? g.sourceMessageIds.map(Number).filter(Number.isInteger)
-                    : (Number.isInteger(Number(g.messageId)) ? [Number(g.messageId)] : []);
-                const gSc = Number(g.rerankScore ?? g.score ?? 0);
-                for (const fl of fls) {
-                    matchedEventFloors.add(fl);
-                    if (!g.privacyRestricted) {
-                        const prevBest = bestPublicEventByFloor.get(fl);
-                        if (!prevBest || gSc > Number(prevBest.rerankScore ?? prevBest.score ?? 0)) {
-                            bestPublicEventByFloor.set(fl, g);
-                        }
-                    }
-                }
-                if (g.memoryHash) matchedEventSummaryHashes.add(g.memoryHash);
-            }
-            if (matchedEventFloors.size || matchedEventSummaryHashes.size) {
-                const multiEventFloorSet = new Set();
-                const multiEventHashSet = new Set();
-                const multiEventEntryByFloor = new Map();
-                for (const entry of Object.values(state.summaryOverlay.bySummary)) {
-                    if (!entry || !Array.isArray(entry.eventIds) || entry.eventIds.length < 2) continue;
-                    if (entry.summaryHash) multiEventHashSet.add(entry.summaryHash);
-                    for (const fl of (entry.sourceFloors || [])) {
-                        if (Number.isInteger(fl)) {
-                            multiEventFloorSet.add(fl);
-                            multiEventEntryByFloor.set(fl, entry);
-                        }
-                    }
-                }
-
-                const bigramSetOf = raw => {
-                    const norm = String(raw || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
-                    const s = new Set();
-                    for (let i = 0; i < norm.length - 1; i += 1) s.add(norm.slice(i, i + 2));
-                    return s;
-                };
-                const overlapScore = (setA, setB) => {
-                    if (!setA.size || !setB.size) return 0;
-                    let hits = 0;
-                    for (const g of setA) if (setB.has(g)) hits += 1;
-                    return hits / Math.min(setA.size, setB.size);
-                };
-                const isolateMultiEventProse = (bodyText, floorNo) => {
-                    const winEv = bestPublicEventByFloor.get(floorNo);
-                    const entry = multiEventEntryByFloor.get(floorNo);
-                    if (!winEv || !entry || !bodyText) return '';
-                    const winBi = bigramSetOf(`${winEv.title || ''} ${winEv.text || ''}`);
-                    const queryBi = bigramSetOf(evidenceQuery || '');
-                    const siblingEvs = [];
-                    for (const evId of (entry.eventIds || [])) {
-                        if (evId === winEv.eventId) continue;
-                        const ev = state.summaryOverlay.events?.[evId];
-                        const src = (ev?.sources || []).find(s => s.summaryKey === entry.summaryKey);
-                        if (!ev || !src) continue;
-                        siblingEvs.push({
-                            privacyRestricted: Boolean(src.privacyRestricted),
-                            bi: bigramSetOf(`${ev.title || ''} ${src.evidenceSnippet || ev.overview || ''}`),
-                        });
-                    }
-                    const rawParas = String(bodyText).split(/\n+/).map(p => p.trim()).filter(Boolean);
-                    const units = rawParas.length >= 2
-                        ? rawParas
-                        : (String(bodyText).match(/[^。！？!?]+[。！？!?]?/g) || []).map(p => p.trim()).filter(Boolean);
-                    if (!units.length) return '';
-                    const SECRET_LINE_RE = /(?:暗中|私下|偷偷|悄悄|背地里|瞒着|隐瞒|绝不告诉|绝不让|不让.{1,8}(?:知道|知晓)|第四面墙|暗格)/;
-                    const kept = [];
-                    for (const u of units) {
-                        if (temporalGuard?.transformFloorText) {
-                            const safeU = temporalGuard.transformFloorText(floorNo, u, { text: u });
-                            if (!safeU) continue;
-                        }
-                        const uBi = bigramSetOf(u);
-                        const winOv = overlapScore(uBi, winBi);
-                        const qOv = overlapScore(uBi, queryBi);
-                        let maxSibOv = 0;
-                        let maxPrivSibOv = 0;
-                        for (const sib of siblingEvs) {
-                            const ov = overlapScore(uBi, sib.bi);
-                            if (ov > maxSibOv) maxSibOv = ov;
-                            if (sib.privacyRestricted && ov > maxPrivSibOv) maxPrivSibOv = ov;
-                        }
-                        if (maxPrivSibOv > 0.12 && maxPrivSibOv >= winOv * 0.7) continue;
-                        if (SECRET_LINE_RE.test(u) && !SECRET_LINE_RE.test(winEv.text || '') && maxPrivSibOv > 0) continue;
-                        if ((winOv >= 0.14 || qOv >= 0.18) && winOv >= maxSibOv * 0.85) {
-                            kept.push(u);
-                        }
-                    }
-                    return kept.join('\n').trim();
-                };
-
-                const nextGroups = [];
-                for (const g of groups) {
-                    if (g?.isEventProjection || g?.isFactMilestone || g?.isDerivedStateChain) {
-                        nextGroups.push(g);
-                        continue;
-                    }
-                    const fl = Number(g?.messageId);
-                    if (g?.isSavedSummary && g?.memoryHash && multiEventHashSet.has(g.memoryHash) && matchedEventSummaryHashes.has(g.memoryHash)) {
-                        continue;
-                    }
-                    if (!g?.isSavedSummary && Number.isInteger(fl) && multiEventFloorSet.has(fl) && matchedEventFloors.has(fl)) {
-                        if (wantsVerbatimLocal && g.bodyText) {
-                            const isolatedBody = isolateMultiEventProse(g.bodyText, fl);
-                            if (isolatedBody) {
-                                nextGroups.push({
-                                    ...g,
-                                    bodyText: isolatedBody,
-                                    text: isolatedBody,
-                                    summaryText: '',
-                                    summaryOnlyMatch: false,
-                                    multiEventVerbatimIsolated: true,
-                                });
-                            }
-                        }
-                        continue;
-                    }
-                    nextGroups.push(g);
-                }
-                groups = nextGroups;
-
-                // Sibling privacy isolation within the same multi-event summary:
-                // Whenever ANY non-private event on a multi-event floor matches the query, suppress privacy-restricted
-                // sibling events on the SAME summary unless the secret sibling has independent non-shared topic terms
-                // explicitly present in the query (outside `hiddenFrom`, public sibling terms, and shared floor location).
-                const bestPublicBySummary = new Map();
-                const publicTermsBySummary = new Map();
-                const publicTextBySummary = new Map();
-                const minPubScore = Math.min(limits.threshold * 0.7, 0.32);
-                for (const g of groups) {
-                    if (!g?.isEventProjection || !g.summaryKey || g.privacyRestricted) continue;
-                    const sc = Number(g.rerankScore ?? g.score ?? 0);
-                    const prev = bestPublicBySummary.get(g.summaryKey) || 0;
-                    if (sc > prev) {
-                        bestPublicBySummary.set(g.summaryKey, sc);
-                        publicTextBySummary.set(g.summaryKey, `${g.title || ''} ${g.text || ''}`.toLowerCase());
-                    }
-                    if (sc >= minPubScore) {
-                        let tSet = publicTermsBySummary.get(g.summaryKey);
-                        if (!tSet) { tSet = new Set(); publicTermsBySummary.set(g.summaryKey, tSet); }
-                        for (const t of [...(g.matchedTerms || []), ...(g.matchedKeywords || []), ...(g.matchedPhrases || []), ...(g.entities || [])]) {
-                            const norm = String(t || '').trim().toLowerCase();
-                            if (norm.length >= 2) tSet.add(norm);
-                        }
-                    }
-                }
-                if (bestPublicBySummary.size) {
-                    const qNorm = String(evidenceQuery || '').toLowerCase();
-                    groups = groups.filter(g => {
-                        if (!g?.isEventProjection || !g.privacyRestricted || !g.summaryKey) return true;
-                        const topPub = bestPublicBySummary.get(g.summaryKey) || 0;
-                        if (topPub < minPubScore) return true;
-                        const sc = Number(g.rerankScore ?? g.score ?? 0);
-                        const coveredTerms = publicTermsBySummary.get(g.summaryKey) || new Set();
-                        const pubText = publicTextBySummary.get(g.summaryKey) || '';
-                        const hiddenLower = new Set((g.hiddenFrom || []).map(v => String(v || '').toLowerCase()).filter(Boolean));
-                        const entry = state.summaryOverlay.bySummary[g.summaryKey];
-                        const locLower = String(entry?.location || '').toLowerCase();
-                        const ownTerms = [...(g.matchedTerms || []), ...(g.matchedKeywords || []), ...(g.matchedPhrases || []), ...(g.entities || [])]
-                            .map(t => String(t || '').trim().toLowerCase())
-                            .filter(t => t.length >= 2
-                                && !coveredTerms.has(t)
-                                && !pubText.includes(t)
-                                && !hiddenLower.has(t)
-                                && (!locLower || !locLower.includes(t)));
-                        const hasIndependentCue = ownTerms.some(t => qNorm.includes(t) && ![...hiddenLower].some(h => h.includes(t) || t.includes(h)));
-                        if (hasIndependentCue) return true;
-                        if (sc > topPub * 1.25 && sc >= limits.threshold) return true;
-                        return false;
-                    });
-                }
-            }
+            groups = applyMultiEventPrivacyIsolation(groups, {
+                summaryOverlay: state.summaryOverlay,
+                evidenceQuery,
+                adaptiveQueryProfile,
+                temporalGuard,
+                threshold: limits.threshold,
+            });
         }
 
-        // Under tight recent-context windows (e.g. contextWindowMessages <= 4), a brief unquoted setup line
-        // that JUST rolled outside the visible window (`liveChatLen - floor <= 6`, < 48 chars) can get an
-        // artificially inflated BM25 short-document score and crowd out distant historical answers when querying
-        // past events. Gently discount such ultra-recent transitional stubs whenever genuine older candidates exist.
         const winMsgs = Number(state.vectorMemory.contextWindowMessages ?? defaultVectorMemory.contextWindowMessages);
-        if (winMsgs <= 4 && liveChatLen > 14 && groups.length >= 2) {
-            const hasDistantHistorical = groups.some(g => {
-                const fl = Number(g?.messageId);
-                return !g?.isFactMilestone && Number.isInteger(fl) && (liveChatLen - fl) > 10 && Number(g.rerankScore ?? g.score ?? 0) >= Math.min(limits.threshold * 0.72, 0.32);
-            });
-            if (hasDistantHistorical) {
-                groups = groups.map(g => {
-                    if (!g || g.isSavedSummary || g.isFactMilestone || g.isDerivedStateChain || g.isEventProjection) return g;
-                    const fl = Number(g.messageId);
-                    const body = String(g.bodyText || g.text || '').trim();
-                    if (!Number.isInteger(fl) || (liveChatLen - fl) > 6 || body.length >= 48) return g;
-                    if (/[「『“"][^「」『』“”"]{3,}[」』”"]/.test(body)) return g;
-                    const baseSc = Number(g.rerankScore ?? g.score ?? 0);
-                    const nextSc = Number((baseSc * 0.68).toFixed(4));
-                    return { ...g, rerankScore: nextSc, score: nextSc, hybridScore: nextSc, recentSetupDiscounted: true };
-                });
-            }
-        }
+        groups = applyRecentSetupDiscount(groups, { winMsgs, liveChatLen, threshold: limits.threshold });
 
-        // Duration / start-time / origin-timing evidence calibration (purely structural, 0 hardcoding):
-        // When the user asks how long something took or when it began ("你准备了多久？", "什么时候种的？"),
-        // prioritize earliest origin/creation floors carrying temporal anchors (e.g. season/date) ahead of
-        // later completion/pickup floors or auxiliary helper floors that lack timing details, and rescue a
-        // matched fact card's earliest recallable origin floor when corroborated by the active scene topic.
-        const ORIGIN_TIMING_QUERY_RE = /(?:多久|多长时间|从什么时候(?:开始)?|什么时候(?:开始|做|准备|筹备|种|买|写|建|学|认识|见面|定制|制作)|何时(?:开始|种|做|准备|筹备)|准备了多久|做了多久|筹备了多久|\b(?:how\s+long|since\s+when|when\s+did\s+.*\s+(?:start|begin|make|plant|prepare))\b)/i;
-        const isDurationOrPrepQuery = ORIGIN_TIMING_QUERY_RE.test(evidenceQuery || primaryUserQuery || '');
-        const wantsOriginTiming = Boolean(
-            adaptiveQueryProfile?.temporalIntent?.primaryIntent === 'origin_state'
-            || isDurationOrPrepQuery,
-        );
-        if (wantsOriginTiming && groups.length) {
-            const ORIGIN_TEMPORAL_CUE_RE = /(?:深秋|初秋|早春|初春|仲夏|盛夏|初冬|深冬|寒冬|春天|夏天|秋天|冬天|去年|前年|半年前|几个月前|数月前|几周前|数日前|第[0-9一二三四五六七八九十]+[天日周月年]|[0-9一二三四五六七八九十]+月[0-9一二三四五六七八九十]+[日号])/;
-            const ORIGIN_ACTION_CUE_RE = /(?:亲手|制作|定制|种下|开始|动工|买下|建起|起草|初次|第一次|锻造|打造|缝制|编写)/;
-            const COMPLETION_OR_AUX_RE = /(?:取回|已取回|归还|交回|完成|结束|协助|帮忙|受托)/;
-
-            const existingFloorSet = new Set(
-                groups
-                    .filter(g => !g?.isSavedSummary && !g?.memoryHash && !g?.isFactMilestone && Number.isInteger(Number(g?.messageId)))
-                    .map(g => Number(g.messageId)),
-            );
-            const strongFloorSet = new Set(
-                groups
-                    .filter(g => !g?.isSavedSummary && !g?.memoryHash && !g?.isFactMilestone
-                        && Number.isInteger(Number(g?.messageId))
-                        && Number(g.rerankScore ?? g.score ?? 0) >= Math.min(limits.threshold * 0.72, 0.32))
-                    .map(g => Number(g.messageId)),
-            );
-            const cardOriginFloors = new Map(); // minFl -> peerScore
-            const cardsList = Array.isArray(factsState?.cards) ? factsState.cards : [];
-            // Only consult active query/retrieval queries (not stale multi-turn recent context when the user
-            // explicitly started a fresh origin question like "第一次见面") so unrelated item cards are never
-            // resurrected simply because a shared phrase appeared on one of their floors.
-            const topicHay = `${evidenceQuery || ''} ${queries.join(' ')}`.toLowerCase();
-            for (const card of cardsList) {
-                if (!card || card.kind === 'note' || !Array.isArray(card.floors) || card.floors.length < 2) continue;
-                const validFloors = [...new Set(card.floors.map(Number).filter(fl => Number.isInteger(fl) && turnScope.isFloorAllowedForRecall(fl) && !turnScope.isFloorRecentVisible(fl)))].sort((a, b) => a - b);
-                if (!validFloors.length) continue;
-                const hitsCardFloor = validFloors.some(fl => strongFloorSet.has(fl));
-                const cardNamed = card.name && topicHay.includes(String(card.name).toLowerCase());
-                if (!cardNamed && !(isDurationOrPrepQuery && hitsCardFloor)) continue;
-                const minFl = validFloors[0];
-                const basePeer = Math.max(
-                    limits.threshold,
-                    ...groups
-                        .filter(g => validFloors.includes(Number(g?.messageId)))
-                        .map(g => Number(g.rerankScore ?? g.score ?? 0)),
-                );
-                cardOriginFloors.set(minFl, Math.max(cardOriginFloors.get(minFl) || 0, basePeer));
-                if (!existingFloorSet.has(minFl)) {
-                    const body = String(bodies.get(minFl) || '').trim();
-                    if (!body) continue;
-                    if (temporalGuard?.isFloorAllowed && !temporalGuard.isFloorAllowed(minFl, { text: body })) continue;
-                    const rescuedText = temporalGuard?.transformFloorText ? temporalGuard.transformFloorText(minFl, body, {}) : body;
-                    if (!rescuedText) continue;
-                    // Require genuine topic/entity corroboration with either the matched card or active query/context.
-                    const bodyLower = rescuedText.toLowerCase();
-                    const sharesAnchor = (card.name && bodyLower.includes(String(card.name).toLowerCase()))
-                        || groups.some(g => validFloors.includes(Number(g?.messageId)) && Number(g.rerankScore ?? g.score ?? 0) >= Math.min(limits.threshold, 0.36));
-                    if (!sharesAnchor) continue;
-                    const recMatch = recallRecords.find(r => !r.isSavedSummary && !r.isFactMilestone && Number(r.messageId) === minFl);
-                    const savedSum = savedFloorSummaries?.get(minFl) || null;
-                    groups.push({
-                        ...(recMatch || {}),
-                        id: recMatch?.id || `origin-floor:${minFl}`,
-                        sourceGroup: `floor:${minFl}`,
-                        messageId: minFl,
-                        role: recMatch?.role || 'assistant',
-                        kind: 'message',
-                        bodyText: rescuedText,
-                        bodyTitle: `${recMatch?.role === 'user' ? '用户' : '助手'} #${minFl}`,
-                        summaryText: String(savedSum?.text || recMatch?.summary || '').trim(),
-                        summaryTitle: savedSum?.title || `摘要 #${minFl}`,
-                        text: rescuedText,
-                        matchedText: rescuedText,
-                        rerankScore: Number(Math.min(0.95, basePeer).toFixed(4)),
-                        score: Number(Math.min(0.95, basePeer).toFixed(4)),
-                        hybridScore: Number(Math.min(0.95, basePeer).toFixed(4)),
-                        lexicalEvidence: true,
-                        temporalGrounded: true,
-                        temporalRole: 'origin',
-                    });
-                    existingFloorSet.add(minFl);
-                }
-            }
-
-            // Compute earliest floor among grounded floor candidates with decent score
-            const groundedFloors = groups
-                .filter(g => !g?.isSavedSummary && !g?.memoryHash && !g?.isFactMilestone && g?.bodyText && Number.isInteger(Number(g.messageId)) && Number(g.rerankScore ?? g.score ?? 0) >= Math.min(limits.threshold * 0.6, 0.25))
-                .map(g => Number(g.messageId));
-            const minGroundedFloor = groundedFloors.length ? Math.min(...groundedFloors) : null;
-
-            groups = groups.map(g => {
-                if (!g || g.isSavedSummary || g.memoryHash || g.isFactMilestone || !g.bodyText || g.falsePremiseDowngraded) return g;
-                const fl = Number(g.messageId);
-                if (!Number.isInteger(fl)) return g;
-                const baseSc = Number(g.rerankScore ?? g.score ?? 0);
-                // Strictly gate origin-timing boosts to candidates that are ALREADY grounded in this query
-                // (or belong to a matched card's origin floor), so unrelated background floors carrying a
-                // season/day label (e.g. "第84天" daily log or an unrelated card floor) are NEVER promoted!
-                const isCardOrigin = cardOriginFloors.has(fl);
-                const isGroundedOriginCandidate = isCardOrigin
-                    || ((g.lexicalEvidence === true || g.vectorEvidence === true) && baseSc >= Math.min(limits.threshold * 0.65, 0.28));
-                if (!isGroundedOriginCandidate) return g;
-                const body = String(g.bodyText || '');
-                const hasTemp = ORIGIN_TEMPORAL_CUE_RE.test(body);
-                const hasOriginAct = ORIGIN_ACTION_CUE_RE.test(body);
-                const isEarliest = isCardOrigin || (minGroundedFloor !== null && fl === minGroundedFloor);
-                const isCompletionOrAux = COMPLETION_OR_AUX_RE.test(body) && !hasTemp && !hasOriginAct;
-                const effBase = (isCardOrigin && (hasTemp || hasOriginAct))
-                    ? Math.max(baseSc, cardOriginFloors.get(fl) || 0)
-                    : baseSc;
-                let delta = 0;
-                if (hasTemp && (isEarliest || hasOriginAct)) delta += 0.22;
-                else if (isEarliest && hasOriginAct) delta += 0.14;
-                else if (hasTemp && isCardOrigin) delta += 0.08;
-                if (isCompletionOrAux) delta -= 0.10;
-                if (!delta && effBase === baseSc) return g;
-                const nextSc = Number(Math.max(0.05, Math.min(0.99, effBase + delta)).toFixed(4));
-                return {
-                    ...g,
-                    rerankScore: nextSc,
-                    score: nextSc,
-                    hybridScore: nextSc,
-                    ...(delta > 0 ? { lexicalEvidence: true, temporalPriorityBucket: Math.max(Number(g.temporalPriorityBucket || 0), 2), temporalRole: g.temporalRole || 'origin' } : {}),
-                };
-            });
-        }
+        const originCalibration = applyOriginTimingCalibration(groups, {
+            evidenceQuery,
+            primaryUserQuery,
+            adaptiveQueryProfile,
+            queries,
+            factsState,
+            turnScope,
+            bodies,
+            temporalGuard,
+            recallRecords,
+            savedFloorSummaries,
+            threshold: limits.threshold,
+        });
+        groups = originCalibration.groups;
+        const wantsOriginTiming = originCalibration.wantsOriginTiming;
 
         // Phase 3C-1.4 & 3C-2 (experimental, default OFF): False-Premise Defense, Post-Retrieval Need Gate,
         // Multi-Turn Deduplication, Continuous Adaptive Budget, Traceable Compact State Chain & Dynamic Slot Competition.
@@ -5210,130 +4480,17 @@ export function createVectorMemoryService({
             preserveAdaptiveOrder: Boolean(plan.adaptiveEnabled && !plan.adaptiveAblation?.disableSlotCompetition),
         });
 
-        // Phase C (C-02 & C-03): Verbatim quote verification + false-attribution premise correction.
-        // - Verifies verbatim quotes strictly against live unmodified prose; never lets stale summaries
-        //   resurrect deleted/edited wording or masquerade as direct quotes.
-        // - Detects false person-object attribution (e.g. "许晴的银哨" when evidence shows "沈桥买银哨").
-        let verifiedHits = result.hits;
-        let finalRenderedText = result.text;
-        let verbatimNotice = '';
-        let premiseCorrectionNotice = '';
-        let verbatimAnchor = '';
-        let staleSummaryFloors = [];
-        if (effectivePlanConfig.wantsVerbatimQuote) {
-            const vCheck = verifyVerbatimQuoteEvidence({
-                queryText: queryTextForPlan,
-                hits: verifiedHits,
-                quotedSnippets: plan.quotedSnippets || [],
-            });
-            if (vCheck.checked && !vCheck.verified) {
-                verbatimNotice = vCheck.notice || '';
-                verbatimAnchor = vCheck.anchor || '';
-                const staleFlSet = new Set(Array.isArray(vCheck.staleSummaryFloors) ? vCheck.staleSummaryFloors : []);
-                // Also capture floors from saved summaries & fact milestones matching the anchor (including synonym abbreviations)
-                if (verbatimAnchor) {
-                    for (const list of [state.storySummaries, state.stageSummaries, state.epicSummaries]) {
-                        for (const item of Array.isArray(list) ? list : []) {
-                            if (!item || !matchesVerbatimAnchorText(item.content || item.text || '', verbatimAnchor)) continue;
-                            for (const fl of (Array.isArray(item.sourceMessageIds) ? item.sourceMessageIds : [])) {
-                                if (Number.isInteger(Number(fl))) staleFlSet.add(Number(fl));
-                            }
-                            if (Number.isInteger(Number(item.sourceStart)) && Number.isInteger(Number(item.sourceEnd))) {
-                                for (let fl = Number(item.sourceStart); fl <= Number(item.sourceEnd) && fl <= Number(item.sourceStart) + 24; fl += 1) {
-                                    staleFlSet.add(fl);
-                                }
-                            }
-                        }
-                    }
-                    for (const card of Array.isArray(state.facts?.cards) ? state.facts.cards : []) {
-                        for (const ms of allCardMilestones(card)) {
-                            const msBody = `${effectiveMilestoneText(ms) || ''} ${effectiveMilestoneExcerpt(ms) || ''}`;
-                            if (!matchesVerbatimAnchorText(msBody, verbatimAnchor)) continue;
-                            if (Number.isInteger(Number(ms.floor))) staleFlSet.add(Number(ms.floor));
-                            if (Number.isInteger(Number(ms.sourceFloor))) staleFlSet.add(Number(ms.sourceFloor));
-                        }
-                    }
-                }
-                staleSummaryFloors = [...staleFlSet];
-                verifiedHits = verifiedHits.filter(h => {
-                    if (!h) return false;
-                    const isVerbatim = !h.isDerivedStateChain && !h.isSavedSummary && !h.isFactMilestone && !h.isEventProjection
-                        && (h.recallTier === 'full' || h.isSceneReadback === true);
-                    if (isVerbatim) return true;
-                    const hFloors = [
-                        ...(Number.isInteger(Number(h.messageId)) ? [Number(h.messageId)] : []),
-                        ...(Array.isArray(h.sourceFloors) ? h.sourceFloors.map(Number).filter(Number.isInteger) : []),
-                        ...(Array.isArray(h.sourceMessageIds) ? h.sourceMessageIds.map(Number).filter(Number.isInteger) : []),
-                    ];
-                    if (hFloors.some(fl => staleFlSet.has(fl))) return false;
-                    if (verbatimAnchor && matchesVerbatimAnchorText(h.text || '', verbatimAnchor)) return false;
-                    return true;
-                });
-            } else if (!verifiedHits.length && /(?:原话|原句|一字不差|逐字|整句话|全句|那句原话|\b(?:exact\s+words|full\s+quote)\b)/i.test(queryTextForPlan)) {
-                const staleFlSet = new Set();
-                const qTerms = String(queryTextForPlan || '').replace(/[\s\p{P}\p{S}]+/gu, ' ').split(/\s+/).filter(Boolean);
-                const probeBigrams = [];
-                for (const seg of qTerms) {
-                    const clean = seg.replace(/(?:那天|当时|说的|原话|原句|是什么|怎么说|一字不差|请问)/g, '');
-                    for (let i = 0; i <= clean.length - 2; i += 2) {
-                        const bg = clean.slice(i, i + 2);
-                        if (bg.length === 2 && !probeBigrams.includes(bg)) probeBigrams.push(bg);
-                    }
-                }
-                for (const list of [state.storySummaries, state.stageSummaries, state.epicSummaries]) {
-                    for (const item of Array.isArray(list) ? list : []) {
-                        if (!item) continue;
-                        const content = String(item.content || item.text || '');
-                        if (!probeBigrams.some(bg => content.includes(bg))) continue;
-                        const itemFloors = summarySourceFloors(item);
-                        const st = Number(item.sourceStart), en = Number(item.sourceEnd);
-                        if (!itemFloors.length && Number.isInteger(st) && Number.isInteger(en) && st >= 0 && en >= st) {
-                            for (let fl = st; fl <= en && fl <= st + 24; fl += 1) itemFloors.push(fl);
-                        }
-                        if (itemFloors.length && !itemFloors.some(fl => hasDirectQuoteOrSpeech(liveChatForPlan[fl]?.mes || ''))) {
-                            for (const fl of itemFloors) staleFlSet.add(fl);
-                        }
-                    }
-                }
-                if (staleFlSet.size > 0) {
-                    verbatimNotice = '【原话核验】现存历史原文中未包含可核实的直接对话或原句引述，当前无可靠原句，请如实说明无可靠原句，切勿借用旧摘要冒充原话。';
-                    staleSummaryFloors = [...staleFlSet];
-                }
-            }
-        }
-        if (verifiedHits.length > 0 && queryTextForPlan) {
-            const pCheck = detectPremiseAttributionCorrection({
-                queryText: queryTextForPlan,
-                hits: verifiedHits,
-                knownPeople: plan.knownPeopleForVerify || [],
-                nonPersonNames: plan.nonPersonNamesForVerify || [],
-            });
-            if (pCheck.detected && pCheck.notice) {
-                premiseCorrectionNotice = pCheck.notice;
-            }
-        }
-        state.vectorMemory.lastVerificationNotices = (verbatimNotice || premiseCorrectionNotice)
-            ? {
-                verbatimNotice,
-                premiseCorrectionNotice,
-                verbatimAnchor,
-                staleSummaryFloors,
-            }
-            : null;
-        if (verbatimNotice || premiseCorrectionNotice || verifiedHits.length !== result.hits.length) {
-            finalRenderedText = composeStructuredLongMemory({
-                hits: verifiedHits,
-                options: {
-                    expressionMode: effectivePlanConfig.memoryExpressionMode,
-                    wantsVerbatimQuote: effectivePlanConfig.wantsVerbatimQuote,
-                    ambiguityStatus: effectivePlanConfig.ambiguityStatus,
-                    verbatimNotice,
-                    premiseCorrectionNotice,
-                },
-            });
-        }
-        result.hits = verifiedHits;
-        result.text = finalRenderedText;
+        const verified = verifyRecallPlanOutput({
+            state,
+            plan,
+            result,
+            effectivePlanConfig,
+            queryTextForPlan,
+            liveChatForPlan,
+        });
+        state.vectorMemory.lastVerificationNotices = verified.notices;
+        result.hits = verified.hits;
+        result.text = verified.text;
         state.vectorMemory.lastRerankCandidates = result.decisions.map(item => serializeVectorRecallItem(item, {
             recallTier: item.recallTier, previewLimit: 260, textLimit: 520,
         }));
@@ -5352,150 +4509,32 @@ export function createVectorMemoryService({
         }));
         state.vectorMemory.estimatedChars = result.text.length;
         state.vectorMemory.trimmedHitCount = result.decisions.filter(item => item.recallTier === 'dropped').length;
+        const sharedPlanOpts = {
+            isCurrent: hit => isRecallMemoryCurrent(hit, state, planScope),
+            events: stageEvents,
+            causalLinks: plan.causalLinks || [],
+            causalPool: plan.causalPool || null,
+            requireEvidence: !!plan.fallback,
+            sceneReadback: sceneReadbackConfig,
+        };
         if (plan.graphFunnelBase) {
-            const isGraphItem = item => Number(item?.graphScore || 0) > 0 || item?.graphRelation === true;
-            const anchorIdentityOf = hit => (
-                hit?.isSceneReadback && Number.isInteger(hit.anchorFloor)
-                    ? `floor:${hit.anchorFloor}`
-                    : (hit?.sourceGroup || hit?.id)
-            );
-            const sceneHits = result.hits.filter(hit => hit?.isSceneReadback);
-            const sceneReadbackCount = sceneHits.length;
-            const sceneExpandedFloorCount = sceneHits.reduce((sum, hit) => sum + Math.max(0, (hit.sourceFloors?.length || 1) - 1), 0);
-            const sceneReadbackComplete = sceneHits.some(hit => hit.sceneComplete === true);
-            const sceneReadbackFloors = sceneHits.flatMap(hit => Array.isArray(hit.sourceFloors) ? hit.sourceFloors : []);
-            const injectedCount = result.hits.filter(isGraphItem).length;
-            let pprExclusiveInjectedCount = 0;
-            let pprExclusiveRate = 0;
-            const apiRerankActive = !!plan.usedApiRerank;
-            const pprExclusiveBasis = apiRerankActive ? 'local_pre_rerank' : 'final';
-            if (Array.isArray(plan.baselineGroups)) {
-                const planOpts = {
-                    isCurrent: hit => isRecallMemoryCurrent(hit, state, planScope),
-                    events: stageEvents,
-                    causalLinks: plan.causalLinks || [],
-                    causalPool: plan.causalPool || null,
-                    requireEvidence: !!plan.fallback,
-                    sceneReadback: sceneReadbackConfig,
-                };
-                const baselineResult = selectRecallPlan(plan.baselineGroups, { ...defaultVectorMemory, ...state.vectorMemory }, planOpts);
-                const baselineInjectedKeys = new Set(baselineResult.hits.map(anchorIdentityOf));
-                if (apiRerankActive && Array.isArray(plan.localGroups)) {
-                    // Apples-to-apples local-stage PPR ablation (0 extra API rerank calls): compares local PPR plan
-                    // against local no-PPR baseline so external /v1/rerank reordering never inflates/distorts PPR attribution.
-                    const localPprResult = selectRecallPlan(plan.localGroups, { ...defaultVectorMemory, ...state.vectorMemory }, planOpts);
-                    const localPprExclusiveKeys = new Set();
-                    for (const hit of localPprResult.hits) {
-                        const key = anchorIdentityOf(hit);
-                        if (isGraphItem(hit) && !baselineInjectedKeys.has(key)) {
-                            localPprExclusiveKeys.add(key);
-                            pprExclusiveInjectedCount++;
-                        }
-                    }
-                    pprExclusiveRate = localPprResult.hits.length > 0
-                        ? Number((pprExclusiveInjectedCount / localPprResult.hits.length).toFixed(3))
-                        : 0;
-                    for (const hit of result.hits) {
-                        if (localPprExclusiveKeys.has(anchorIdentityOf(hit))) hit.pprExclusive = true;
-                    }
-                } else {
-                    for (const hit of result.hits) {
-                        if (isGraphItem(hit) && !baselineInjectedKeys.has(anchorIdentityOf(hit))) {
-                            hit.pprExclusive = true;
-                            pprExclusiveInjectedCount++;
-                        }
-                    }
-                    pprExclusiveRate = result.hits.length > 0
-                        ? Number((pprExclusiveInjectedCount / result.hits.length).toFixed(3))
-                        : 0;
-                }
-            }
-            const droppedGraph = result.decisions.filter(item => item.recallTier === 'dropped' && isGraphItem(item));
-            const droppedByBudgetCount = droppedGraph.filter(item => item.decisionReason?.startsWith('放不下')).length;
-            const droppedByLimitCount = droppedGraph.filter(item => /已满|已达最多召回条数上限/.test(item.decisionReason)).length;
-            const droppedOtherCount = droppedGraph.length - droppedByBudgetCount - droppedByLimitCount;
-            const hitCount = plan.graphFunnelBase.graphHitCount || 0;
-            const groupCount = plan.graphFunnelBase.groupKeptCount || 0;
-            // Use group-level denominator for groupInjectionRate & injectionRate so chunk merging is never misread as loss.
-            const groupInjectionRate = groupCount > 0 ? Number((injectedCount / groupCount).toFixed(3)) : 0;
-            state.vectorMemory.lastGraphFunnel = {
-                ...plan.graphFunnelBase,
-                injectedCount,
-                droppedByBudgetCount,
-                droppedByLimitCount,
-                droppedOtherCount,
-                groupInjectionRate,
-                injectionRate: groupInjectionRate,
-                recordInjectionRate: hitCount > 0 ? Number((injectedCount / hitCount).toFixed(3)) : 0,
-                budgetDropRate: groupCount > 0 ? Number((droppedByBudgetCount / groupCount).toFixed(3)) : 0,
-                pprExclusiveInjectedCount,
-                pprExclusiveRate,
-                pprExclusiveBasis,
-                apiRerankActive,
-                sceneReadbackCount,
-                sceneExpandedFloorCount,
-                sceneReadbackComplete,
-                sceneReadbackFloors,
-            };
+            state.vectorMemory.lastGraphFunnel = computeGraphFunnelDiagnostics({
+                state,
+                plan,
+                result,
+                defaultVectorMemory,
+                planOpts: sharedPlanOpts,
+            });
         }
         if (plan.hierarchyDiagBase) {
-            const isHierarchyItem = item => Number(item?.hierarchyScore || 0) > 0 || item?.hierarchyRelation === true;
-            const anchorIdentityOf = hit => (
-                hit?.isSceneReadback && Number.isInteger(hit.anchorFloor)
-                    ? `floor:${hit.anchorFloor}`
-                    : (hit?.sourceGroup || hit?.id)
-            );
-            const planOpts = {
-                isCurrent: hit => isRecallMemoryCurrent(hit, state, planScope),
-                events: stageEvents,
-                causalLinks: plan.causalLinks || [],
-                causalPool: plan.causalPool || null,
-                requireEvidence: !!plan.fallback,
-                sceneReadback: sceneReadbackConfig,
-            };
-            const preHierarchyInjectedKeys = new Set();
-            if (Array.isArray(plan.preHierarchyGroups)) {
-                const preResult = selectRecallPlan(plan.preHierarchyGroups, { ...defaultVectorMemory, ...state.vectorMemory }, planOpts);
-                for (const h of preResult.hits) preHierarchyInjectedKeys.add(anchorIdentityOf(h));
-            }
-            const exclusiveKeys = new Set();
-            let plannedInjectedCount = 0;
-            let plannedExclusiveInjectedCount = 0;
-            const compareHits = (plan.usedApiRerank && Array.isArray(plan.localGroups))
-                ? selectRecallPlan(plan.localGroups, { ...defaultVectorMemory, ...state.vectorMemory }, planOpts).hits
-                : result.hits;
-            for (const h of compareHits) {
-                if (!isHierarchyItem(h)) continue;
-                const key = anchorIdentityOf(h);
-                if (Array.isArray(plan.preHierarchyGroups) && !preHierarchyInjectedKeys.has(key)) {
-                    exclusiveKeys.add(key);
-                }
-            }
-            for (let i = 0; i < result.hits.length; i++) {
-                const h = result.hits[i];
-                if (!isHierarchyItem(h)) continue;
-                plannedInjectedCount += 1;
-                const isExcl = exclusiveKeys.has(anchorIdentityOf(h));
-                h.hierarchyExclusive = isExcl;
-                if (state.vectorMemory.lastHits[i]) state.vectorMemory.lastHits[i].hierarchyExclusive = isExcl;
-                if (isExcl) plannedExclusiveInjectedCount += 1;
-            }
-            const droppedHier = result.decisions.filter(item => item.recallTier === 'dropped' && isHierarchyItem(item));
-            const droppedByBudgetCount = droppedHier.filter(item => item.decisionReason?.startsWith('放不下')).length;
-            const droppedByLimitCount = droppedHier.filter(item => /已满|已达最多召回条数上限/.test(item.decisionReason)).length;
-            const totalInjected = result.hits.length;
-            state.vectorMemory.lastHierarchyDiagnostics = {
-                ...plan.hierarchyDiagBase,
-                plannedInjectedCount,
-                plannedExclusiveInjectedCount,
-                actualInjectedCount: plannedInjectedCount,
-                actualExclusiveInjectedCount: plannedExclusiveInjectedCount,
-                exclusiveContributionRate: totalInjected > 0 ? Number((plannedExclusiveInjectedCount / totalInjected).toFixed(3)) : 0,
-                droppedByBudgetCount,
-                droppedByLimitCount,
-                droppedOtherCount: Math.max(0, droppedHier.length - droppedByBudgetCount - droppedByLimitCount),
-                apiRerankActive: !!plan.usedApiRerank,
-            };
+            state.vectorMemory.lastHierarchyDiagnostics = computeHierarchyDiagnostics({
+                state,
+                plan,
+                result,
+                defaultVectorMemory,
+                planOpts: sharedPlanOpts,
+                lastHits: state.vectorMemory.lastHits,
+            });
         } else if (state.vectorMemory?.hierarchyRecallEnabled !== true) {
             state.vectorMemory.lastHierarchyDiagnostics = null;
         }
@@ -5511,96 +4550,14 @@ export function createVectorMemoryService({
             };
         } else if (state.vectorMemory?.temporalResolutionEnabled !== true) {
             state.vectorMemory.lastTemporalDiagnostics = null;
-        state.vectorMemory.lastRecallTrace = null;
+            state.vectorMemory.lastRecallTrace = null;
         }
         if (plan.adaptiveDiagBase) {
-            const hitsList = result.hits || [];
-            const channelContributions = {
-                bm25: hitsList.filter(h => Number(h?.lexicalScore || 0) > 0 || h?.lexicalEvidence === true).length,
-                vector: hitsList.filter(h => h?.vectorEvidence === true).length,
-                ppr: hitsList.filter(h => Number(h?.graphScore || 0) > 0 || h?.graphRelation === true).length,
-                hierarchy: hitsList.filter(h => Number(h?.hierarchyScore || 0) > 0 || h?.hierarchyRelation === true).length,
-                temporal: hitsList.filter(h => Boolean(h?.temporalRole || h?.temporalTag)).length,
-                stateChain: hitsList.filter(h => h?.isDerivedStateChain === true).length,
-                sceneReadback: hitsList.filter(h => h?.isSceneReadback === true).length,
-            };
-            state.vectorMemory.lastAdaptiveDiagnostics = {
-                ...plan.adaptiveDiagBase,
-                channelContributions,
-                selectedCount: hitsList.length,
-                actualInjectedCount: hitsList.length,
-                actualInjectedChars: result.text.length,
-                selectedSummary: hitsList.slice(0, 8).map(h => ({
-                    floor: Number.isInteger(Number(h.messageId)) ? Number(h.messageId) : null,
-                    tier: h.isDerivedStateChain ? 'state_chain' : (h.isSceneReadback ? 'scene' : (h.recallTier || 'summary')),
-                    title: h.title || '',
-                    score: Number(h.rerankScore ?? h.score ?? 0),
-                    reason: h.decisionReason || '',
-                })),
-                droppedCandidates: (result.decisions || [])
-                    .filter(d => d.recallTier === 'dropped')
-                    .slice(0, 10)
-                    .map(d => ({
-                        floor: Number.isInteger(Number(d.messageId)) ? Number(d.messageId) : null,
-                        title: d.title || '',
-                        score: Number(d.rerankScore ?? d.score ?? 0),
-                        reason: d.decisionReason || '',
-                    })),
-            };
+            state.vectorMemory.lastAdaptiveDiagnostics = computeAdaptiveDiagnostics({ plan, result });
         } else if (state.vectorMemory?.adaptiveSchedulingEnabled !== true) {
             state.vectorMemory.lastAdaptiveDiagnostics = null;
         }
-        const traceHits = result.hits || [];
-        const traceDropped = (result.decisions || []).filter(d => d.recallTier === 'dropped');
-        const droppedByBudget = traceDropped.filter(d => String(d.decisionReason || '').startsWith('放不下') || /已满|上限/.test(String(d.decisionReason || '')));
-        const droppedOther = traceDropped.filter(d => !droppedByBudget.includes(d));
-        state.vectorMemory.lastRecallTrace = {
-            requestId: plan.traceMeta?.requestId || `recall-${Date.now().toString(36)}`,
-            observationLayer: plan.traceMeta?.observationLayer || 'plugin_injection_payload',
-            userFloorPolicy: plan.traceMeta?.userFloorPolicy || {
-                includeUser: state.vectorMemory?.includeUser === true,
-                skippedUserFloorsCount: 0,
-                note: '',
-            },
-            sourcePresence: plan.traceMeta?.sourcePresence || { totalIndexed: 0, factCardsCount: 0, summariesCount: 0 },
-            successorLinks: Array.isArray(plan.temporalDiagBase?.successorLinks) ? plan.temporalDiagBase.successorLinks.slice(0, 12) : [],
-            selected: traceHits.slice(0, 10).map(h => ({
-                floor: Number.isInteger(Number(h.messageId)) ? Number(h.messageId) : null,
-                sourceFloors: Array.isArray(h.sourceFloors) ? [...h.sourceFloors] : [],
-                tier: h.isDerivedStateChain ? 'state_chain' : (h.isSceneReadback ? 'scene' : (h.recallTier || 'summary')),
-                role: h.temporalRole || '',
-                tag: h.temporalTag || '',
-                chars: String(h.text || '').length,
-                reason: h.decisionReason || '',
-            })),
-            filteredBy: Array.isArray(plan.traceMeta?.filteredBy) ? plan.traceMeta.filteredBy.slice(0, 16) : [],
-            perspectiveAudit: {
-                mode: plan.temporalGuard?.perspective?.mode || 'omniscient',
-                isolationMode: plan.temporalGuard?.perspective?.mode === 'public_only'
-                    ? 'hard_plugin_public_only'
-                    : (plan.temporalGuard?.perspective?.mode === 'group_intersection'
-                        ? 'hard_plugin_group_intersection'
-                        : (plan.temporalGuard?.perspective?.mode === 'character'
-                            ? 'hard_plugin_single_pov'
-                            : 'soft_omniscient_annotated')),
-                forbiddenFloors: plan.temporalGuard?.forbiddenFloors ? [...plan.temporalGuard.forbiddenFloors].sort((a, b) => a - b) : [],
-                hostLeakRisks: HOST_LEAK_RISK_CHANNELS,
-            },
-            droppedByBudget: droppedByBudget.slice(0, 10).map(d => ({
-                floor: Number.isInteger(Number(d.messageId)) ? Number(d.messageId) : null,
-                title: d.title || '',
-                score: Number(d.rerankScore ?? d.score ?? 0),
-                reason: d.decisionReason || '',
-            })),
-            droppedOther: droppedOther.slice(0, 10).map(d => ({
-                floor: Number.isInteger(Number(d.messageId)) ? Number(d.messageId) : null,
-                title: d.title || '',
-                score: Number(d.rerankScore ?? d.score ?? 0),
-                reason: d.decisionReason || '',
-            })),
-            finalPayloadChars: result.text.length,
-            ...(plan.includePlaintextTrace ? { finalPayloadPreview: result.text.slice(0, 2400) } : {}),
-        };
+        state.vectorMemory.lastRecallTrace = buildRecallTracePayload({ state, plan, result });
         plan.outputKey = recallOutputKey(state.vectorMemory.lastHits);
         return result.text;
     }
@@ -5660,69 +4617,11 @@ export function createVectorMemoryService({
                     },
                 });
             }
-            // Rebuild the saved selection against verified current sources, not
-            // a previously truncated preview. No new candidates are retrieved.
-            const byId = new Map(state.vectorMemory.records.map(record => [record.id, record]));
-            const byFloor = new Map();
-            for (const record of state.vectorMemory.records) {
-                if (!record.isSavedSummary && !record.isFactMilestone && record.kind !== 'summary' && !byFloor.has(Number(record.messageId))) {
-                    byFloor.set(Number(record.messageId), record);
-                }
-            }
-            // A chapter brought by a floor comes again from that floor; it did not match on its own.
-            // Persisted scene read-back hits map back to their verified live anchor record so they re-derive
-            // cleanly from live cleaned floors when sceneReadbackEnabled is on, or invalidate if any floor changed.
-            const candidates = [];
-            let restoredAnchorFloor = null;
-            let restoredExplicitBounds = null;
-            for (const hit of hits) {
-                if (hit.recallTier === 'event') continue;
-                if (hit.isSceneReadback && Array.isArray(hit.sourceFloors) && hit.sourceFloors.length) {
-                    if (!state.vectorMemory?.sceneReadbackEnabled) continue;
-                    if (!renderScope.validateRecallRecord(hit, { allowRecent: false }).valid) continue;
-                    const anchorRec = byFloor.get(Number(hit.anchorFloor));
-                    if (!anchorRec) continue;
-                    restoredAnchorFloor = Number(hit.anchorFloor);
-                    restoredExplicitBounds = hit.sceneComplete === true && hit.sceneReadback?.selectionReason === 'fixed_anchor_explicit_bounds'
-                        ? { start: Math.min(...hit.sourceFloors), end: Math.max(...hit.sourceFloors) }
-                        : null;
-                    candidates.push({
-                        ...anchorRec,
-                        score: hit.score,
-                        rerankScore: hit.rerankScore ?? hit.score,
-                        similarity: hit.similarity,
-                        lexicalEvidence: hit.lexicalEvidence === true,
-                        vectorEvidence: hit.vectorEvidence === true,
-                        graphScore: hit.graphScore || 0,
-                        graphRelation: hit.graphRelation === true,
-                        ...(hit.hierarchyRelation === true ? { hierarchyRelation: true } : {}),
-                        ...(hit.hierarchyGrounded === true ? { hierarchyGrounded: true } : {}),
-                        ...(Number(hit.hierarchyScore || 0) > 0 ? {
-                            hierarchyScore: hit.hierarchyScore,
-                            hierarchyPathText: hit.hierarchyPathText || '',
-                            hierarchyReason: hit.hierarchyReason || '',
-                            ...(hit.hierarchyExclusive === true ? { hierarchyExclusive: true } : {}),
-                        } : {}),
-                        ...(hit.temporalRole || hit.temporalTag || hit.temporalNote ? {
-                            ...(hit.temporalRole ? { temporalRole: String(hit.temporalRole) } : {}),
-                            ...(hit.temporalTag ? { temporalTag: String(hit.temporalTag) } : {}),
-                            ...(hit.temporalNote ? { temporalNote: String(hit.temporalNote) } : {}),
-                        } : {}),
-                    });
-                    continue;
-                }
-                if (!byId.has(hit.id)) continue;
-                const cand = {
-                    ...byId.get(hit.id),
-                    ...hit,
-                    kind: byId.get(hit.id).kind,
-                    text: byId.get(hit.id).text,
-                    summary: byId.get(hit.id).summary,
-                };
-                if (renderScope.validateRecallRecord(cand, { allowRecent: false }).valid) {
-                    candidates.push(cand);
-                }
-            }
+            const { candidates, restoredAnchorFloor, restoredExplicitBounds } = collectRestoredRecallCandidates({
+                state,
+                hits,
+                renderScope,
+            });
             const bodies = getVectorSourceSnapshot(state, activeExclude != null ? { excludeMessageId: activeExclude } : {}).bodies;
             const savedFloorSummaries = getSavedFloorSummaryMap(state, { excludeMessageId: activeExclude, validityScope: renderScope });
             let restoredGroups = groupRecallCandidates(candidates, state.vectorMemory.records, bodies, Math.max(1, candidates.length), state.vectorMemory, state.vectorMemory.lastQueries || [], { savedFloorSummaries });
@@ -5870,13 +4769,14 @@ export function createVectorMemoryService({
             overlayWarmController = controller;
             const targetChatId = getChatIdentity?.() || '';
             return Promise.resolve().then(async () => {
-                if (controller.signal.aborted || ensureState() !== st || (getChatIdentity?.() || '') !== targetChatId) return null;
-                return await syncPlotVeinLinksAsync(st, {
+                const liveWarm = resolveLiveState(st);
+                if (controller.signal.aborted || !liveWarm || (getChatIdentity?.() || '') !== targetChatId) return null;
+                return await syncPlotVeinLinksAsync(liveWarm, {
                     chat: getContext().chat || getFallbackChat?.() || [],
                     chatId: targetChatId,
                     getSwipeKey: msg => (typeof getMessageVariantKey === 'function' ? getMessageVariantKey(msg) : ''),
                     signal: controller.signal,
-                    isCurrent: () => !controller.signal.aborted && ensureState() === st && (getChatIdentity?.() || '') === targetChatId,
+                    isCurrent: () => !controller.signal.aborted && isSameState(liveWarm) && (getChatIdentity?.() || '') === targetChatId,
                     timeBudgetMs,
                     yieldToUi,
                 });

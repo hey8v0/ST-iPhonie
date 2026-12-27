@@ -1,5 +1,6 @@
 // Safe, path-traversal-proof, atomic JSON & binary persistence under <companionRoot>/data/.
 // Reusable by Bilibili, Music, future Game backends, and persistent storage/voice cache modules.
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -30,18 +31,32 @@ export function createStore(dataDir) {
 
   async function writeAtomic(filePath, data, { mode } = {}) {
     await fsp.mkdir(path.dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
-    await fsp.writeFile(tmp, data, mode ? { mode } : undefined);
-    await fsp.rename(tmp, filePath);
+    const tmp = `${filePath}.tmp.${process.pid}.${crypto.randomUUID()}`;
+    try {
+      await fsp.writeFile(tmp, data, mode ? { mode } : undefined);
+      await fsp.rename(tmp, filePath);
+    } catch (err) {
+      await fsp.unlink(tmp).catch(() => {});
+      throw err;
+    }
   }
 
   async function readJson(ns, key, fallback = null) {
     const file = resolveInside(ns, `${sanitizePart(key)}.json`);
+    let raw;
     try {
-      const raw = await fsp.readFile(file, 'utf8');
-      return JSON.parse(raw);
+      raw = await fsp.readFile(file, 'utf8');
     } catch (err) {
       if (err?.code === 'ENOENT') return fallback;
+      throw err;
+    }
+    try {
+      return JSON.parse(raw);
+    } catch (err) {
+      if (err instanceof SyntaxError) {
+        await fsp.rename(file, `${file}.corrupt.${Date.now()}`).catch(() => {});
+        return fallback;
+      }
       throw err;
     }
   }
@@ -96,6 +111,7 @@ export function createStore(dataDir) {
 
   return {
     root,
+    writeAtomic,
     readJson,
     writeJson,
     deleteJson,
