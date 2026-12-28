@@ -13,7 +13,7 @@
 @media (prefers-reduced-motion:reduce){.msg-found:before{display:none}}
 .conv-top{display:flex;align-items:center;gap:6px}
 .conv-top strong{font-size:16px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.conv-time{margin-left:auto;font-size:12px;color:var(--ink2);flex-shrink:0}
+.conv-time{margin-left:auto;font-size:12px;color:var(--ink2);flex-shrink:0;max-width:46%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .conv-bot{display:flex;align-items:center;gap:6px;margin-top:3px}
 .conv-bot .pv{flex:1;min-width:0;font-size:13px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .view.chat-mode{padding:0;overflow:hidden}

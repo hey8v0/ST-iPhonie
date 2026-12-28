@@ -732,8 +732,92 @@ export function rolesApp(ctx) {
       return;
     }
     let controller = null, sourceInfo = null, candidates = [], groupCandidates = [], extractStats = null, running = false;
+    const selectedEntries = new Map(); // bookName -> Set<entryId>
+    const expandedBooks = new Set();
+    const bookFilters = new Map(); // bookName -> query
+    let sourceOpts = {char: true, user: true, groups: true, appearance: true};
     const d = ctx.dialog('从人设和世界书提取角色', '<p class="hint">正在读取当前角色卡、用户人设和世界书…</p>');
     d.onClose(() => { controller?.abort(); controller = null; });
+
+    function initSourceSelection(src) {
+      selectedEntries.clear();
+      expandedBooks.clear();
+      bookFilters.clear();
+      sourceOpts = {
+        char: !!src.hasCharCard,
+        user: !!src.hasUserPersona,
+        groups: true,
+        appearance: true,
+      };
+      for (const b of src.books || []) {
+        const list = Array.isArray(b.entries) ? b.entries : [];
+        selectedEntries.set(b.name, new Set(b.defaultChecked ? list.map(e => e.id) : []));
+      }
+    }
+
+    function bookStats(b) {
+      const list = Array.isArray(b.entries) ? b.entries : [];
+      const picked = selectedEntries.get(b.name) || new Set();
+      let chars = 0, count = 0;
+      for (const e of list) {
+        if (picked.has(e.id)) { count++; chars += Number(e.chars) || 0; }
+      }
+      return {total: list.length || b.entryCount || 0, count, chars, all: list.length > 0 && count === list.length, partial: count > 0 && count < list.length};
+    }
+
+    function bookSubtitle(b) {
+      const from = (b.from || []).join(' / ') || '世界书';
+      const st = bookStats(b);
+      if (st.partial) return `${from} · 已选 ${st.count}/${st.total} 条 · 约 ${st.chars} 字`;
+      if (st.all && st.total > 0) return `${from} · 全部 ${st.total} 条 · 约 ${b.chars} 字`;
+      return `${from} · ${st.total} 条 · 约 ${b.chars} 字`;
+    }
+
+    function syncBookHeader(bookName) {
+      const b = (sourceInfo?.books || []).find(x => x.name === bookName);
+      if (!b) return;
+      const st = bookStats(b);
+      const wrap = [...d.body.querySelectorAll('[data-book-card]')].find(el => el.dataset.bookCard === bookName);
+      if (!wrap) return;
+      const box = wrap.querySelector('[data-src=book]');
+      if (box) {
+        box.checked = st.count > 0;
+        box.indeterminate = st.partial;
+      }
+      const sub = wrap.querySelector('[data-book-sub]');
+      if (sub) sub.textContent = bookSubtitle(b);
+    }
+
+    function entryRowsHTML(b) {
+      const list = Array.isArray(b.entries) ? b.entries : [];
+      const picked = selectedEntries.get(b.name) || new Set();
+      const q = String(bookFilters.get(b.name) || '').trim().toLowerCase();
+      const shown = q
+        ? list.filter(e => String(e.title || '').toLowerCase().includes(q)
+            || (Array.isArray(e.keys) && e.keys.some(k => String(k || '').toLowerCase().includes(q)))
+            || String(e.preview || '').toLowerCase().includes(q))
+        : list;
+      if (!shown.length) return '<p class="hint role-extract-entry-empty">没有匹配的条目</p>';
+      return shown.map(e => {
+        const meta = [`约 ${e.chars} 字`, ...(Array.isArray(e.keys) && e.keys.length ? [e.keys.slice(0, 3).join('、')] : [])].join(' · ');
+        return `<label class="role-extract-entry">
+          <input type="checkbox" data-src-entry data-book="${esc(b.name)}" value="${esc(e.id)}"${picked.has(e.id) ? ' checked' : ''}>
+          <span class="role-extract-entry-body">
+            <strong>${esc(e.title || '（未命名条目）')}</strong>
+            <small>${esc(meta)}</small>
+            ${e.preview ? `<span class="role-extract-entry-prev">${esc(e.preview)}</span>` : ''}
+          </span>
+        </label>`;
+      }).join('');
+    }
+
+    function renderBookEntriesPanel(bookName) {
+      const b = (sourceInfo?.books || []).find(x => x.name === bookName);
+      if (!b) return;
+      const wrap = [...d.body.querySelectorAll('[data-book-card]')].find(el => el.dataset.bookCard === bookName);
+      const listEl = wrap?.querySelector('[data-book-entry-list]');
+      if (listEl) listEl.innerHTML = entryRowsHTML(b);
+    }
 
     function renderSources(errorMsg = '') {
       if (!d.live || !sourceInfo) return;
@@ -743,23 +827,45 @@ export function rolesApp(ctx) {
       const sourceRow = (fieldName, title, sub, checked, disabled = false, value = '') =>
         `<label class="role-extract-source${disabled ? ' is-disabled' : ''}"><input type="checkbox" data-src="${esc(fieldName)}"${value ? ` value="${esc(value)}"` : ''}${checked && !disabled ? ' checked' : ''}${disabled ? ' disabled' : ''}><span><strong>${esc(title)}</strong><small>${esc(sub)}</small></span></label>`;
       const bookRows = src.books.length
-        ? src.books.map(b => sourceRow('book', b.name, `${(b.from || []).join(' / ') || '世界书'} · ${b.entryCount} 条 · ${b.chars} 字`, b.defaultChecked, false, b.name)).join('')
+        ? src.books.map(b => {
+            const st = bookStats(b);
+            const hasEntries = Array.isArray(b.entries) && b.entries.length > 0;
+            const isOpen = hasEntries && expandedBooks.has(b.name);
+            const filterVal = bookFilters.get(b.name) || '';
+            return `<div class="role-extract-book${isOpen ? ' is-open' : ''}" data-book-card="${esc(b.name)}">
+              <div class="role-extract-book-head">
+                <label class="role-extract-source">
+                  <input type="checkbox" data-src="book" value="${esc(b.name)}"${st.count > 0 ? ' checked' : ''}>
+                  <span><strong>${esc(b.name)}</strong><small data-book-sub>${esc(bookSubtitle(b))}</small></span>
+                </label>
+                ${hasEntries ? `<button type="button" class="chip-button role-extract-expand" data-action="toggle-book-entries" data-book="${esc(b.name)}" aria-expanded="${isOpen}">${icon(isOpen ? 'up' : 'down')}<span>${isOpen ? '收起' : '选条目'}</span></button>` : ''}
+              </div>
+              ${isOpen ? `<div class="role-extract-entries-panel">
+                <div class="role-extract-entries-tools">
+                  <input type="search" class="field-in role-extract-entry-search" data-book-filter="${esc(b.name)}" value="${esc(filterVal)}" placeholder="搜条目标题或关键词…" aria-label="搜索世界书条目">
+                  <span class="role-extract-links">${btn('book-entries-all', '全选', 'text-button', `data-book="${esc(b.name)}"`)}${btn('book-entries-none', '全不选', 'text-button', `data-book="${esc(b.name)}"`)}</span>
+                </div>
+                <div class="role-extract-entry-list" data-book-entry-list>${entryRowsHTML(b)}</div>
+              </div>` : ''}
+            </div>`;
+          }).join('')
         : '<p class="hint">当前聊天没有启用的世界书条目</p>';
       d.body.innerHTML = `<div class="role-extract-wrap">
         <div class="group role-extract-group">
-          ${sourceRow('char', `当前角色卡${src.cardName ? `（${src.cardName}）` : ''}`, src.hasCharCard ? `约 ${src.cardChars} 字` : '暂无角色卡内容', src.hasCharCard, !src.hasCharCard)}
-          ${sourceRow('user', `用户人设${src.userName ? `（${src.userName}）` : ''}`, src.hasUserPersona ? `约 ${src.userChars} 字` : '暂无用户人设内容', src.hasUserPersona, !src.hasUserPersona)}
+          ${sourceRow('char', `当前角色卡${src.cardName ? `（${src.cardName}）` : ''}`, src.hasCharCard ? `约 ${src.cardChars} 字` : '暂无角色卡内容', sourceOpts.char, !src.hasCharCard)}
+          ${sourceRow('user', `用户人设${src.userName ? `（${src.userName}）` : ''}`, src.hasUserPersona ? `约 ${src.userChars} 字` : '暂无用户人设内容', sourceOpts.user, !src.hasUserPersona)}
         </div>
-        <div class="role-extract-label">关联世界书（全局书默认不勾，可按需勾选）</div>
+        <div class="role-extract-label">关联世界书（可点「选条目」只勾需要的条目；全局书默认不勾）</div>
         <div class="group role-extract-group">${bookRows}</div>
         <div class="group role-extract-group">
-          ${sourceRow('groups', '顺便推荐相关群聊', '按人际关系一起生成普通群、旁观群和氛围大群，预览勾选后再建', true, false)}
-          ${sourceRow('appearance', '提取详细外貌 tag', '按性别、年龄、肤色、发色发型、瞳色、五官体型与固定标记完整生成；之前提取过的角色也可勾选补全或更新外貌', true, false)}
+          ${sourceRow('groups', '顺便推荐相关群聊', '按人际关系一起生成普通群、旁观群和氛围大群，预览勾选后再建', sourceOpts.groups, false)}
+          ${sourceRow('appearance', '提取详细外貌 tag', '按性别、年龄、肤色、发色发型、瞳色、五官体型与固定标记完整生成；之前提取过的角色也可勾选补全或更新外貌', sourceOpts.appearance, false)}
         </div>
         ${errorMsg ? `<p class="error-copy" role="alert">${esc(errorMsg)}</p>` : ''}
         <p class="hint">${hasAny ? '会调用 1 次当前文字模型，提取完成后可先预览勾选，再决定导入哪些角色和群聊。' : '当前没有可读取的角色卡、人设或世界书内容。'}</p>
         <div class="actions">${btn('run-extract', icon('wand') + '开始提取', 'primary', !hasAny || running ? 'disabled' : '')}</div>
       </div>`;
+      for (const b of src.books || []) syncBookHeader(b.name);
     }
 
     const canUpdateAppearance = r => !!(r?.exists && r.appearance);
@@ -859,13 +965,68 @@ export function rolesApp(ctx) {
       </div>`;
     }
 
+    d.body.addEventListener('input', e => {
+      const filterEl = e.target.closest('[data-book-filter]');
+      if (!filterEl) return;
+      const bookName = filterEl.dataset.bookFilter;
+      bookFilters.set(bookName, filterEl.value);
+      renderBookEntriesPanel(bookName);
+    });
     d.body.addEventListener('change', e => {
-      if (e.target.matches('[data-extract-pick], [data-extract-group]')) updateImportButton();
+      if (e.target.matches('[data-extract-pick], [data-extract-group]')) { updateImportButton(); return; }
+      if (e.target.matches('[data-src=char]')) { sourceOpts.char = e.target.checked; return; }
+      if (e.target.matches('[data-src=user]')) { sourceOpts.user = e.target.checked; return; }
+      if (e.target.matches('[data-src=groups]')) { sourceOpts.groups = e.target.checked; return; }
+      if (e.target.matches('[data-src=appearance]')) { sourceOpts.appearance = e.target.checked; return; }
+      if (e.target.matches('[data-src=book]')) {
+        const bookName = e.target.value;
+        const b = (sourceInfo?.books || []).find(x => x.name === bookName);
+        if (!b) return;
+        const next = new Set(e.target.checked ? (b.entries || []).map(x => x.id) : []);
+        selectedEntries.set(bookName, next);
+        syncBookHeader(bookName);
+        if (expandedBooks.has(bookName)) renderBookEntriesPanel(bookName);
+        return;
+      }
+      if (e.target.matches('[data-src-entry]')) {
+        const bookName = e.target.dataset.book;
+        const set = selectedEntries.get(bookName) || new Set();
+        if (e.target.checked) set.add(e.target.value); else set.delete(e.target.value);
+        selectedEntries.set(bookName, set);
+        syncBookHeader(bookName);
+      }
     });
     d.body.addEventListener('click', async e => {
       const b = e.target.closest('[data-action]');
       if (!b || b.disabled) return;
       const action = b.dataset.action;
+      if (action === 'toggle-book-entries') {
+        const bookName = b.dataset.book;
+        const prevScroll = d.body.scrollTop;
+        if (expandedBooks.has(bookName)) expandedBooks.delete(bookName); else expandedBooks.add(bookName);
+        renderSources();
+        d.body.scrollTop = prevScroll;
+        return;
+      }
+      if (action === 'book-entries-all' || action === 'book-entries-none') {
+        const bookName = b.dataset.book;
+        const book = (sourceInfo?.books || []).find(x => x.name === bookName);
+        if (!book) return;
+        const on = action === 'book-entries-all';
+        const set = selectedEntries.get(bookName) || new Set();
+        const q = String(bookFilters.get(bookName) || '').trim().toLowerCase();
+        const list = Array.isArray(book.entries) ? book.entries : [];
+        const targets = q
+          ? list.filter(item => String(item.title || '').toLowerCase().includes(q)
+              || (Array.isArray(item.keys) && item.keys.some(k => String(k || '').toLowerCase().includes(q)))
+              || String(item.preview || '').toLowerCase().includes(q))
+          : list;
+        for (const item of targets) { if (on) set.add(item.id); else set.delete(item.id); }
+        selectedEntries.set(bookName, set);
+        syncBookHeader(bookName);
+        renderBookEntriesPanel(bookName);
+        return;
+      }
       if (action === 'back-extract') { renderSources(); return; }
       if (action === 'extract-all' || action === 'extract-none') {
         const on = action === 'extract-all';
@@ -882,11 +1043,25 @@ export function rolesApp(ctx) {
       if (action === 'run-extract') {
         const includeChar = !!d.body.querySelector('[data-src=char]:checked');
         const includeUser = !!d.body.querySelector('[data-src=user]:checked');
-        const books = [...d.body.querySelectorAll('[data-src=book]:checked')].map(x => x.value);
         const includeAppearance = !!d.body.querySelector('[data-src=appearance]:checked');
         const includeGroups = !!d.body.querySelector('[data-src=groups]:checked');
+        sourceOpts = {char: includeChar, user: includeUser, groups: includeGroups, appearance: includeAppearance};
+        const books = [];
+        const bookEntries = {};
+        for (const book of sourceInfo?.books || []) {
+          const allEntries = Array.isArray(book.entries) ? book.entries : [];
+          const picked = selectedEntries.get(book.name) || new Set();
+          if (allEntries.length > 0) {
+            if (picked.size === 0) continue;
+            books.push(book.name);
+            if (picked.size < allEntries.length) bookEntries[book.name] = [...picked];
+          } else {
+            const box = [...d.body.querySelectorAll('[data-src=book]')].find(x => x.value === book.name);
+            if (box?.checked) books.push(book.name);
+          }
+        }
         if (!includeChar && !includeUser && !books.length) {
-          ctx.notify('请至少勾选一个读取来源', {error: true});
+          ctx.notify('请至少勾选一个读取来源或世界书条目', {error: true});
           return;
         }
         running = true;
@@ -894,7 +1069,7 @@ export function rolesApp(ctx) {
         b.disabled = true;
         b.textContent = includeGroups ? '正在读取并提取角色与群聊…' : '正在读取并提取…';
         try {
-          const result = await api.roleExtractRun({includeChar, includeUser, books, includeAppearance, includeGroups, signal: controller.signal});
+          const result = await api.roleExtractRun({includeChar, includeUser, books, ...(Object.keys(bookEntries).length ? {bookEntries} : {}), includeAppearance, includeGroups, signal: controller.signal});
           if (!d.live || v.disposed) return;
           candidates = Array.isArray(result?.roles) ? result.roles : [];
           groupCandidates = Array.isArray(result?.groups) ? result.groups : [];
@@ -988,6 +1163,7 @@ export function rolesApp(ctx) {
 
     try {
       sourceInfo = await api.roleExtractSources();
+      initSourceSelection(sourceInfo);
       renderSources();
     } catch (error) {
       if (d.live) d.body.innerHTML = `<p class="error-copy">${esc(error?.message || '读取人设与世界书失败')}</p>`;

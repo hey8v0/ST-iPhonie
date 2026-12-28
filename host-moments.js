@@ -165,7 +165,8 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
       const scopedStory = memory?.filterStoryLines ? memory.filterStoryLines(story, reactAudience) : filterStoryLinesForAudience(story, reactAudience, {knownPeople: viewers.map(p => p.name)});
       const memText = await remembered(crowd.map(p => p.name));
       const loreText = await lore(preset, crowd, scopedStory, [post.text, post.imageCaption || post.imageTags || ''].filter(Boolean));
-      const makeRequest = pic => buildMomentsRequest({prompts: settings().promptRules, preset, earlier: memory?.storyMemory(reactAudience) || '', mode: 'react', people: crowd, story: scopedStory, user, userPersona: userPersona(), post, memory: memText, lore: loreText, picture: pic});
+      const earlierText = memory?.storyMemory(reactAudience) || '';
+      const makeRequest = pic => buildMomentsRequest({prompts: settings().promptRules, preset, earlier: earlierText, mode: 'react', people: crowd, story: scopedStory, user, userPersona: userPersona(), post, memory: memText, lore: loreText, picture: pic});
       const found = parseMoments(await ask(ctx, makeRequest, picUrl), {names, user, mode: 'react'});
       return backend.momentsMutate(() => backend.moments.react(postId, found));
     });
@@ -190,7 +191,8 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
       const scopedStory = memory?.filterStoryLines ? memory.filterStoryLines(story, replyAudience) : filterStoryLinesForAudience(story, replyAudience, {knownPeople: viewers.map(p => p.name)});
       const memText = await remembered(crowd.map(p => p.name));
       const loreText = await lore(preset, crowd, scopedStory, [post.text, post.imageCaption || post.imageTags || '', comment.text].filter(Boolean));
-      const makeRequest = pic => buildMomentsRequest({prompts: settings().promptRules, preset, earlier: memory?.storyMemory(replyAudience) || '', mode: 'reply', people: crowd, story: scopedStory, user, userPersona: userPersona(), post, comment, memory: memText, lore: loreText, picture: pic});
+      const earlierText = memory?.storyMemory(replyAudience) || '';
+      const makeRequest = pic => buildMomentsRequest({prompts: settings().promptRules, preset, earlier: earlierText, mode: 'reply', people: crowd, story: scopedStory, user, userPersona: userPersona(), post, comment, memory: memText, lore: loreText, picture: pic});
       const found = parseMoments(await ask(ctx, makeRequest, picUrl), {names, user, mode: 'reply'});
       return backend.momentsMutate(() => backend.moments.react(postId, {comments: found.comments}));
     });

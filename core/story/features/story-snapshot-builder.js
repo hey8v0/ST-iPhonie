@@ -253,8 +253,8 @@ export function buildSummariesSnapshot(state, {
 export function buildOverviewSections(sources = {}) {
   const sections = [
     { key: 'facts', label: '剧情事实', text: sources.facts || '' },
-    { key: 'memory', label: '阶段/多次总结', text: sources.memory || '' },
-    { key: 'summary', label: '近期剧情摘要', text: sources.summary || '' },
+    { key: 'summary', label: '阶段/多次总结', text: sources.summary || '' },
+    { key: 'memory', label: '近期剧情摘要', text: sources.memory || '' },
     { key: 'vector', label: '向量召回', text: sources.vector || '' },
     { key: 'time', label: '时间锚点', text: sources.time || '' },
     { key: 'rule', label: '注入框架与规则', text: sources.rule || '' },

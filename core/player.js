@@ -27,6 +27,8 @@ export function halves(text) {
 export { audioKind, mp3FromFrame } from './audio-bytes.js';
 
 const stopped = () => new DOMException('已停止', 'AbortError');
+const FISH_FREE_MAX_CONCURRENCY = 5;
+const isRateLimitError = error => Boolean(error && (error.status === 429 || /\b429\b|请求太频繁|too many requests|rate limit/i.test(String(error.message || ''))));
 
 const copyLine = line => line ? { role: '', text: '', translation: '', emotion: '', ...structuredClone(line) } : null;
 function volumeValue(value) {
@@ -345,6 +347,8 @@ export class DialoguePlayer {
   this.played = new Set();
   // Lines being made now, by request key: playing a line that 提前生成 is still making waits for it, not pays twice.
   this.making = new Map();
+  this.aheadWindow = new Map();
+  this.fishFreeWindow = FISH_FREE_MAX_CONCURRENCY;
   this.readyAudio = new Map();
   this.readyBytes = 0;
   this.volume = volumeValue(sink.getVolume?.() ?? 1);
@@ -391,6 +395,7 @@ export class DialoguePlayer {
  stop(message = '已停止') {
   this.epoch++;
   this.ahead = null;
+  this.aheadWindow?.clear();
   this.controller?.abort();
   this.controller = null;
   this.sink.stop();
@@ -525,38 +530,154 @@ export class DialoguePlayer {
   }
   return { key, blob, fromCache, effective, request };
  }
+ isFishFreeLine(route, s) {
+  if (!route || route.engine !== 'fish') return false;
+  const conn = s?.connections?.fish;
+  const model = route.model || conn?.model || '';
+  if (!TTSParameters.isFishFreeModel(model)) return false;
+  return TTSParameters.fishChannel(conn, !!this.providers.fishMcp?.status().connected) !== 'subscription';
+ }
+ noteFishFreeRateLimit() {
+  this.fishFreeWindow = Math.max(1, this.fishFreeWindow > 3 ? 3 : this.fishFreeWindow - 1);
+ }
  /**
-  * 提前生成: makes these lines one after another and keeps them in the cache, plays nothing. Lines nobody has a voice
-  * for are left out. Stops when `signal` is aborted or valid() turns false; a failure ends it (thrown). Returns how
-  * many were made (not counting ones already in the cache).
+  * 提前生成: makes these lines and keeps them in the cache, plays nothing. Lines nobody has a voice
+  * for are left out. Fish Free lines run in a sliding concurrent pool (up to 5, with 429 backoff) while
+  * other engines stay sequential. Stops when `signal` is aborted or valid() turns false; a failure ends
+  * it (thrown). Returns how many were made (not counting ones already in the cache).
   */
  async prepare(lines, { valid = () => true, signal, each = () => {}, progress = () => {} } = {}) {
   let made = 0, ready = 0, skipped = 0;
-  for (const line of lines) {
+  const eligible = [];
+  for (const line of lines || []) {
    const s = this.settings();
-   if (signal?.aborted || !valid() || !s.general.cacheEnabled) break;
+   if (signal?.aborted || !valid() || !s.general.cacheEnabled) return made;
    if (line.narration) continue;
    const route = findRoute(s.routes, line.role);
-   if (!route?.voice?.trim() && !(route?.engine === 'fish' && s.connections.fish.params.references.length) && !(route?.engine === 'mini' && s.connections.mini.params.timbre_weights.length)) { progress({ready, skipped: ++skipped}); continue; }
-   const done = await this.make(line, route, s, signal || new AbortController().signal, () => {}, () => !signal?.aborted && valid());
-   if (!done) break;
-   try { await this.sink.warm?.(done.blob); } catch { /* Playback reports unsupported audio when requested. */ }
-   if (signal?.aborted || !valid()) break;
-   if (!done.fromCache) { made++; each(line); }
-   progress({ready: ++ready, skipped});
+   if (!route?.voice?.trim() && !(route?.engine === 'fish' && s.connections.fish.params.references.length) && !(route?.engine === 'mini' && s.connections.mini.params.timbre_weights.length)) {
+    progress({ready, skipped: ++skipped});
+    continue;
+   }
+   eligible.push({ line, fishFree: this.isFishFreeLine(route, s) });
   }
+  if (!eligible.length) return made;
+  const maxFishWorkers = Math.max(1, Math.min(FISH_FREE_MAX_CONCURRENCY, this.fishFreeWindow));
+  const hasFishFree = maxFishWorkers > 1 && eligible.some(item => item.fishFree);
+  if (!hasFishFree) {
+   for (const { line } of eligible) {
+    const s = this.settings();
+    if (signal?.aborted || !valid() || !s.general.cacheEnabled) break;
+    const route = findRoute(s.routes, line.role);
+    if (!route?.voice?.trim() && !(route?.engine === 'fish' && s.connections.fish.params.references.length) && !(route?.engine === 'mini' && s.connections.mini.params.timbre_weights.length)) { progress({ready, skipped: ++skipped}); continue; }
+    const done = await this.make(line, route, s, signal || new AbortController().signal, () => {}, () => !signal?.aborted && valid());
+    if (!done) break;
+    try { await this.sink.warm?.(done.blob); } catch { /* Playback reports unsupported audio when requested. */ }
+    if (signal?.aborted || !valid()) break;
+    if (!done.fromCache) { made++; each(line); }
+    progress({ready: ++ready, skipped});
+   }
+   return made;
+  }
+
+  const batchControl = new AbortController();
+  const onParentAbort = () => batchControl.abort();
+  if (signal?.aborted) batchControl.abort();
+  else signal?.addEventListener('abort', onParentAbort, { once: true });
+  let cursor = 0, firstError = null, activeWorkers = 0, nonFreeLock = Promise.resolve();
+  const runOne = async ({ line, fishFree }) => {
+   const s = this.settings();
+   if (batchControl.signal.aborted || !valid() || !s.general.cacheEnabled) return;
+   const route = findRoute(s.routes, line.role);
+   if (!route?.voice?.trim() && !(route?.engine === 'fish' && s.connections.fish.params.references.length) && !(route?.engine === 'mini' && s.connections.mini.params.timbre_weights.length)) {
+    progress({ready, skipped: ++skipped});
+    return;
+   }
+   const exec = async () => {
+    const done = await this.make(line, route, s, batchControl.signal, () => {}, () => !batchControl.signal.aborted && valid());
+    if (!done) return;
+    try { await this.sink.warm?.(done.blob); } catch { /* Playback reports unsupported audio when requested. */ }
+    if (batchControl.signal.aborted || !valid()) return;
+    if (!done.fromCache) { made++; each(line); }
+    progress({ready: ++ready, skipped});
+   };
+   try {
+    if (fishFree) {
+     await exec();
+    } else {
+     const prev = nonFreeLock;
+     let release;
+     nonFreeLock = new Promise(resolve => { release = resolve; });
+     await prev;
+     try { await exec(); } finally { release(); }
+    }
+   } catch (error) {
+    if (fishFree && isRateLimitError(error)) this.noteFishFreeRateLimit();
+    if (!firstError && !batchControl.signal.aborted) {
+     firstError = error;
+     batchControl.abort();
+    }
+   }
+  };
+  const worker = async () => {
+   while (!batchControl.signal.aborted && valid()) {
+    const limit = Math.max(1, Math.min(FISH_FREE_MAX_CONCURRENCY, this.fishFreeWindow));
+    if (activeWorkers > limit) return;
+    const item = eligible[cursor++];
+    if (!item) return;
+    await runOne(item);
+   }
+  };
+  try {
+   const count = Math.min(maxFishWorkers, eligible.length);
+   const pool = [];
+   for (let i = 0; i < count; i++) {
+    activeWorkers++;
+    pool.push(worker().finally(() => { activeWorkers--; }));
+   }
+   await Promise.all(pool);
+  } finally {
+   signal?.removeEventListener('abort', onParentAbort);
+  }
+  if (firstError) throw firstError;
   return made;
  }
- /** Starts making the line at `index` now (one ahead of the one about to play); null when there is nothing to make. */
+ /** Starts making the line at `index` now; null when there is nothing to make. */
  makeAhead(index, signal) {
   const line = this.queue[index], s = this.settingsOverride || this.settings();
   if (!line || (line.narration && s.narration?.voice !== 'role')) return null;
   const route = findRoute(s.routes, line.role);
   if (!route?.voice?.trim() && !(route?.engine === 'fish' && s.connections.fish.params.references.length) && !(route?.engine === 'mini' && s.connections.mini.params.timbre_weights.length)) return null;
+  const fishFree = this.isFishFreeLine(route, s);
   const made = this.make(line, route, s, signal, () => {}, () => !signal.aborted && this.valid());
-  made.catch(() => {});
+  made.catch(error => { if (fishFree && isRateLimitError(error)) this.noteFishFreeRateLimit(); });
   made.then(value => value && this.sink.warm?.(value.blob)).catch(() => {});
-  return { index, made };
+  return { index, made, fishFree };
+ }
+ /**
+  * Fills the sliding lookahead window starting at `startIndex`.
+  * Standard engines keep a single lookahead slot; Fish Free fills up to `maxAhead` concurrent slots
+  * (default 4 alongside the currently generating line, or 5 while playing) so ~23s latency overlaps cleanly.
+  */
+ fillLookahead(startIndex, signal, { maxAhead = 1, onlyFishFree = false } = {}) {
+  if (!this.lookahead || signal?.aborted) return;
+  for (const idx of [...this.aheadWindow.keys()]) {
+   if (idx < startIndex) this.aheadWindow.delete(idx);
+  }
+  const s = this.settingsOverride || this.settings();
+  const limit = Math.max(1, maxAhead);
+  for (let idx = startIndex; idx < this.queue.length && this.aheadWindow.size < limit; idx++) {
+   if (this.aheadWindow.has(idx)) continue;
+   const line = this.queue[idx];
+   if (!line || (line.narration && s.narration?.voice !== 'role')) continue;
+   const route = findRoute(s.routes, line.role);
+   if (!route?.voice?.trim() && !(route?.engine === 'fish' && s.connections.fish.params.references.length) && !(route?.engine === 'mini' && s.connections.mini.params.timbre_weights.length)) continue;
+   const fishFree = this.isFishFreeLine(route, s);
+   if (onlyFishFree && !fishFree) break;
+   if (this.aheadWindow.size > 0 && !fishFree) break;
+   const entry = this.makeAhead(idx, signal);
+   if (entry) this.aheadWindow.set(idx, entry);
+   if (!fishFree) break;
+  }
  }
  async finishedLine(epoch) {
   if (!this.canContinue(epoch)) return false;
@@ -612,20 +733,36 @@ export class DialoguePlayer {
      return;
     }
     this.pending = null;
+    const isCurrentFishFree = this.isFishFreeLine(route, s);
+    // Fish Free has ~23s fixed latency per line: kick off up to (fishFreeWindow - 1) lookahead lines
+    // concurrently right alongside the current line so total concurrency stays <= 5 and lines 2..5 finish together.
+    if (this.lookahead && isCurrentFishFree && this.fishFreeWindow > 1) {
+     this.fillLookahead(this.index + 1, signal, { maxAhead: this.fishFreeWindow - 1, onlyFishFree: true });
+    }
     // Made while the line before played (ahead): ready now. A failed one is tried again here, where its error shows.
-    const early = this.ahead?.index === this.index ? await this.ahead.made.catch(() => null) : null;
+    const slot = this.aheadWindow.get(this.index) || (this.ahead?.index === this.index ? this.ahead : null);
+    this.aheadWindow.delete(this.index);
     this.ahead = null;
+    const early = slot ? await slot.made.catch(() => null) : null;
     if (!this.canContinue(epoch)) return;
-    const made = early || await this.make(line, route, s, signal, (fromCache, key) => {
-     if (!this.canContinue(epoch)) return;
-     this.requestKey = key;
-     this.emit(this.phase === 'paused' ? 'paused' : 'generating', (fromCache ? '读取缓存 · ' : '正在生成 · ') + line.role);
-    }, () => this.canContinue(epoch));
+    let made;
+    try {
+     made = early || await this.make(line, route, s, signal, (fromCache, key) => {
+      if (!this.canContinue(epoch)) return;
+      this.requestKey = key;
+      this.emit(this.phase === 'paused' ? 'paused' : 'generating', (fromCache ? '读取缓存 · ' : '正在生成 · ') + line.role);
+     }, () => this.canContinue(epoch));
+    } catch (error) {
+     if (isCurrentFishFree && isRateLimitError(error)) this.noteFishFreeRateLimit();
+     throw error;
+    }
     if (!made || !this.canContinue(epoch)) return;
     const { key, blob, fromCache, effective, request } = made;
     this.requestKey = key;
     await this.prepared({ key, blob, line: copyLine(line), route: structuredClone(effective), request: structuredClone(request), fromCache });
-    if (this.lookahead) this.ahead = this.makeAhead(this.index + 1, signal);
+    if (this.lookahead) {
+     this.fillLookahead(this.index + 1, signal, { maxAhead: isCurrentFishFree ? this.fishFreeWindow : 1 });
+    }
     if (!await this.waitForResume(epoch)) return;
     this.emit('playing', '正在播放 · ' + line.role + (fromCache ? ' · 缓存' : ''));
     const fishSubscription = route.engine === 'fish' && TTSParameters.fishChannel(s.connections.fish, !!this.providers.fishMcp?.status().connected) === 'subscription';

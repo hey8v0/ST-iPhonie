@@ -184,7 +184,7 @@ export function searchThreads(threads, query, {limit = 60, around = 16, tail = 4
   found.sort((a, b) => b.m.at - a.m.at);
   return {total: found.length, hits: found.slice(0, limit).map(({t, m, words, at}) => {
     const from = Math.max(0, at - around), end = at + q.length;
-    return {thread: t.id, id: m.id, from: m.from, at: m.at, before: (from ? '…' : '') + words.slice(from, at), hit: words.slice(at, end), after: words.slice(end, end + tail)};
+    return {thread: t.id, id: m.id, from: m.from, at: m.at, ...(m.storyTime ? {storyTime: m.storyTime} : {}), before: (from ? '…' : '') + words.slice(from, at), hit: words.slice(at, end), after: words.slice(end, end + tail)};
   })};
 }
 /**
@@ -726,13 +726,13 @@ export class ChatStore {
     });
     return added;
   }
-  async saveRecording(threadId, {id, duration, text = '', quote, blob} = {}) {
+  async saveRecording(threadId, {id, duration, text = '', quote, blob, storyFloor, storyTime} = {}) {
     if (!/^[\w-]{1,80}$/.test(id || '') || !blob?.size || blob.size > RECORDING_LIMITS.bytes || !recordingFormat(blob.type)) throw fail('录音为空、过大或格式不受支持');
     return this.#change(threadId, (row, recordings) => {
       const receipt = 'recording:' + id;
       if (received(row, receipt) || this.#recordingIds(row).has(id)) return;
       if (row.blocked || row.friend || row.watch || !canGroupSpeak(row, 'me', this.#now())) throw fail('这段聊天现在不能发送语音');
-      this.#append(row, [{from:'me', kind:'voice', text, quote, recording:{id, duration}}], {read:true, receipt});
+      this.#append(row, [{from:'me', kind:'voice', text, quote, recording:{id, duration}, ...(Number.isInteger(storyFloor) ? {storyFloor} : {}), ...(storyTime ? {storyTime} : {})}], {read:true, receipt});
       recordings.put({scope:this.#scope, thread:row.id, id, blob});
     });
   }

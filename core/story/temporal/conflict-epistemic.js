@@ -1097,11 +1097,40 @@ const FAST_EPISTEMIC_FLOOR_CUE_RE = /(?:秘密|密室|私密|暗中|暗地里|�
  * bounded strictly by `scope.effectiveMaxFloor` so rolled-back/deleted/swiped floors NEVER pollute results.
  * Used to close synonym-paraphrase leaks across summaries, fact cards, timelines, reflections, and readback.
  */
+/**
+ * Single-pass pre-scan of candidate secret floors for a chat + knownPeople pool.
+ * Reused across multi-viewer intersections (e.g. Moments / group chat) so `<bakemono>` stripping
+ * and `extractEpistemicAudience` run at most ONCE per floor instead of once per viewer per tier.
+ */
+export function scanEpistemicCandidateFloors(chat = [], { knownPeople = [], scope = null } = {}) {
+    const list = Array.isArray(chat) ? chat : [];
+    if (!list.length) return [];
+    const maxFl = Number.isInteger(scope?.effectiveMaxFloor)
+        ? Math.min(list.length - 1, scope.effectiveMaxFloor)
+        : list.length - 1;
+    const excludedId = Number.isInteger(scope?.excludeMessageId) ? scope.excludeMessageId : null;
+    const out = [];
+    for (let fl = 0; fl <= maxFl; fl += 1) {
+        if (excludedId !== null && fl === excludedId) continue;
+        const msg = list[fl];
+        if (!msg || !msg.mes) continue;
+        if (scope && typeof scope.isFloorInLiveScope === 'function' && !scope.isFloorInLiveScope(fl)) continue;
+        const rawText = String(msg.mes || '').replace(/<bakemono\b[^>]*>[\s\S]*?<\/bakemono\s*>/gi, '').trim();
+        if (!rawText || !FAST_EPISTEMIC_FLOOR_CUE_RE.test(rawText)) continue;
+        const speaker = String(msg.name || '');
+        const aud = extractEpistemicAudience(rawText, knownPeople, { speaker });
+        if (!aud.isSecret) continue;
+        out.push({ fl, rawText, speaker });
+    }
+    return out;
+}
+
 export function computeForbiddenFloorsForPerspective(chat = [], perspective = null, {
     knownPeople = [],
     povAliases = [],
     scopedFacts = null,
     scope = null,
+    floorScanCache = null,
 } = {}) {
     const forbiddenFloors = new Set();
     const redactedFloors = new Map();
@@ -1114,23 +1143,17 @@ export function computeForbiddenFloorsForPerspective(chat = [], perspective = nu
     const peoplePool = knownPeople.length
         ? knownPeople
         : (scopedFacts ? resolvePerspectivePeople(scopedFacts, perspective).knownPeople : []);
-    const maxFl = Number.isInteger(scope?.effectiveMaxFloor)
-        ? Math.min(list.length - 1, scope.effectiveMaxFloor)
-        : list.length - 1;
-    const excludedId = Number.isInteger(scope?.excludeMessageId) ? scope.excludeMessageId : null;
-    for (let fl = 0; fl <= maxFl; fl += 1) {
-        if (excludedId !== null && fl === excludedId) continue;
-        const msg = list[fl];
-        if (!msg || !msg.mes) continue;
-        if (scope && typeof scope.isFloorInLiveScope === 'function' && !scope.isFloorInLiveScope(fl)) continue;
-        const rawText = String(msg.mes || '').replace(/<bakemono\b[^>]*>[\s\S]*?<\/bakemono\s*>/gi, '').trim();
-        if (!rawText || !FAST_EPISTEMIC_FLOOR_CUE_RE.test(rawText)) continue;
+    const candidates = Array.isArray(floorScanCache)
+        ? floorScanCache
+        : scanEpistemicCandidateFloors(list, { knownPeople: peoplePool, scope });
+    for (let i = 0; i < candidates.length; i += 1) {
+        const { fl, rawText, speaker } = candidates[i];
         let current = rawText;
         let allowedAll = true;
         let anyRedacted = false;
         for (const v of viewers) {
             const perm = isAllowedForPerspective(
-                { text: current, speaker: String(msg.name || '') },
+                { text: current, speaker },
                 v,
                 { knownPeople: peoplePool, povAliases: v.povAliases },
             );
@@ -1952,6 +1975,7 @@ export function filterSummariesForPerspective(blocks = [], perspective = null, {
     povAliases = [],
     chat = null,
     forbiddenFloors = null,
+    forbiddenAudit = null,
     scopedFacts = null,
 } = {}) {
     if (!Array.isArray(blocks) || !blocks.length || !isRestrictedPerspective(perspective)) {
@@ -1960,13 +1984,20 @@ export function filterSummariesForPerspective(blocks = [], perspective = null, {
     const viewers = expandPerspectiveViewers(perspective, { knownPeople, povAliases, scopedFacts });
     if (!viewers || !viewers.length) return blocks;
     if (viewers.length > 1) {
+        const floorScanCache = Array.isArray(chat) && chat.length
+            ? scanEpistemicCandidateFloors(chat, { knownPeople })
+            : null;
         let cur = blocks;
         for (const v of viewers) {
+            const vAudit = floorScanCache
+                ? computeForbiddenFloorsForPerspective(chat, v, { knownPeople, povAliases: v.povAliases, floorScanCache })
+                : null;
             cur = filterSummariesForPerspective(cur, v, {
                 knownPeople,
                 povAliases: v.povAliases,
                 chat,
                 forbiddenFloors,
+                forbiddenAudit: vAudit,
             });
             if (!cur.length) break;
         }
@@ -1977,7 +2008,14 @@ export function filterSummariesForPerspective(blocks = [], perspective = null, {
     const liveChat = Array.isArray(chat) ? chat : null;
     const forbiddenSet = forbiddenFloors instanceof Set ? new Set(forbiddenFloors) : new Set();
     const redactedMap = new Map();
-    if (liveChat) {
+    if (forbiddenAudit && (forbiddenAudit.forbiddenFloors instanceof Set || forbiddenAudit.redactedFloors instanceof Map)) {
+        if (forbiddenAudit.forbiddenFloors instanceof Set) {
+            for (const fl of forbiddenAudit.forbiddenFloors) forbiddenSet.add(fl);
+        }
+        if (forbiddenAudit.redactedFloors instanceof Map) {
+            for (const [fl, safeTxt] of forbiddenAudit.redactedFloors.entries()) redactedMap.set(fl, safeTxt);
+        }
+    } else if (liveChat) {
         const computed = computeForbiddenFloorsForPerspective(liveChat, activeViewer, {
             knownPeople,
             povAliases: activeAliases,
@@ -2131,6 +2169,7 @@ export function filterSummariesForPerspective(blocks = [], perspective = null, {
 export function filterFactsForPerspective(scopedFacts, perspective = null, {
     disclosureByTopic = null,
     forbiddenFloors = null,
+    forbiddenAudit = null,
     epistemicState = null,
     chat = null,
     scope = null,
@@ -2144,11 +2183,19 @@ export function filterFactsForPerspective(scopedFacts, perspective = null, {
         const groupEpistemicState = epistemicState && typeof epistemicState.projectCardField === 'function'
             ? { ...epistemicState, projectCardField: (card, key) => epistemicState.projectCardField(card, key, viewers) }
             : epistemicState;
+        const knownForScan = resolvePerspectivePeople(scopedFacts, perspective).knownPeople;
+        const floorScanCache = Array.isArray(chat) && chat.length
+            ? scanEpistemicCandidateFloors(chat, { knownPeople: knownForScan, scope })
+            : null;
         let cur = scopedFacts;
         for (const v of viewers) {
+            const vAudit = floorScanCache
+                ? computeForbiddenFloorsForPerspective(chat, v, { knownPeople: knownForScan, povAliases: v.povAliases, scope, floorScanCache })
+                : null;
             cur = filterFactsForPerspective(cur, v, {
                 disclosureByTopic,
                 forbiddenFloors: null,
+                forbiddenAudit: vAudit,
                 epistemicState: groupEpistemicState,
                 chat,
                 scope,
@@ -2179,7 +2226,14 @@ export function filterFactsForPerspective(scopedFacts, perspective = null, {
     const liveChat = Array.isArray(chat) ? chat : null;
     const forbiddenSet = forbiddenFloors instanceof Set ? new Set(forbiddenFloors) : new Set();
     const redactedMap = new Map();
-    if (liveChat) {
+    if (forbiddenAudit && (forbiddenAudit.forbiddenFloors instanceof Set || forbiddenAudit.redactedFloors instanceof Map)) {
+        if (forbiddenAudit.forbiddenFloors instanceof Set) {
+            for (const fl of forbiddenAudit.forbiddenFloors) forbiddenSet.add(fl);
+        }
+        if (forbiddenAudit.redactedFloors instanceof Map) {
+            for (const [fl, safeTxt] of forbiddenAudit.redactedFloors.entries()) redactedMap.set(fl, safeTxt);
+        }
+    } else if (liveChat) {
         const computed = computeForbiddenFloorsForPerspective(liveChat, activeViewer, {
             knownPeople,
             povAliases,

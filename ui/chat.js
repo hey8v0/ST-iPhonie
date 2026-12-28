@@ -7,7 +7,7 @@ import {icon} from './icons.js';
 import {fly} from './carry.js';
 import {saveFile, downloadAction, shareFile, canShareFiles} from '../download.js';
 import {momentsPanel, momentsNew, momentsSeen} from './moments.js';
-import {PROFILE_STATUS, BUBBLES, FRAMES, BACKGROUNDS, contactStatus, statusText, activeSpace, readScopedMap} from '../core/chat.js';
+import {PROFILE_STATUS, BUBBLES, FRAMES, BACKGROUNDS, contactStatus, statusText, activeSpace, readScopedMap, timeSyncMode} from '../core/chat.js';
 import {builtinAvatarById, releaseBuiltinAvatar} from '../core/builtin-avatars.js';
 import {BOARDS, BOARD_TYPES, cellsOf, cellName, chessStateOf, CHAT_MM_COLORS, quoridorStateOf, quoridorLegalMoves, quoridorCanWall, randomMMCode, formatMMCode} from '../core/board.js';
 import {legalMoves as chessLegalMoves, chessPieceSVG, pieceColor} from '../core/chess.js';
@@ -50,9 +50,23 @@ function stamp(at) {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 const dayLabel = at => { const s = stamp(at); return s.includes(':') ? '今天' : s; };
+// Compact story timestamp for conversation list rows while preserving era/fantasy labels intact.
+function compactStoryStamp(raw) {
+  const s = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  if (s.length <= 12) return s;
+  return s.replace(/^\d{4}\s*(?:年|[/-])\s*(?=\d{1,2}\s*(?:月|[/-]))/, '');
+}
 // A time between messages a while apart, as phones show it: the day first when it changes (today's just the time).
 const GAP = 5 * 60 * 1000;
-function timeLabel(m, prev) {
+function timeLabel(m, prev, {storyMode = false} = {}) {
+  if (storyMode) {
+    const curSt = String(m?.storyTime || '').trim();
+    if (curSt) {
+      const prevSt = String(prev?.storyTime || '').trim();
+      return !prev || prevSt !== curSt ? curSt : '';
+    }
+  }
   if (!prev || new Date(prev.at).toDateString() !== new Date(m.at).toDateString()) { const day = dayLabel(m.at); return day === '今天' ? clock(m.at) : `${day} ${clock(m.at)}`; }
   return m.at - prev.at >= GAP ? clock(m.at) : '';
 }
@@ -269,6 +283,17 @@ export function chatApp(ctx) {
   /** The 带进剧情 count; a choice already waiting is replaced by the new one (only one goes into the story). */
   const pickedLabel = n => { const before = pickFor === 'bring' && pendingBring(); return `已选 ${n} 条${before ? `（会替换之前选的 ${before.count} 条）` : ''}`; };
 
+  const isStoryTimeUI = () => timeSyncMode(api.readState()) === 'story';
+  const listTime = item => {
+    if (!item) return {text: '', title: ''};
+    if (isStoryTimeUI()) {
+      const st = String(item.storyTime || '').trim();
+      if (st) return {text: compactStoryStamp(st), title: st};
+    }
+    return {text: stamp(item.at), title: ''};
+  };
+  const chatTime = (m, prev) => timeLabel(m, prev, {storyMode: isStoryTimeUI()});
+
   // ---------- 消息 ----------
   function convRow(t, me) {
     const last = t.last, line = last && LINE_KINDS.includes(last.kind);
@@ -279,7 +304,8 @@ export function chatApp(ctx) {
     // A chat with words typed and not sent shows them, as phones do.
     const typed = draftOf(t.id).trim(), pvLine = typed ? `<em class="draft-mark">[草稿]</em>${esc(typed)}` : `${atMe}${esc(who + preview(last, you))}`;
     const groupTag = t.type === 'group' ? (t.left ? '已退群' : t.watch && t.crowd ? '旁观·氛围' : t.watch ? '旁观' : t.crowd ? '氛围' : '群') : '';
-    const row = `<button class="conv${t.pinned ? ' pinned' : ''}" data-action="open" data-id="${esc(t.id)}" data-conv="${esc(t.id)}">${threadAvatar(t, 50)}<span class="grow"><span class="conv-top"><strong>${esc(t.type === 'group' ? t.name : shown(t.members[0] || t.name))}</strong>${t.type === 'group' ? `<span class="tag-s">${groupTag}</span>` : t.label ? `<span class="tag-s">${esc(t.label)}</span>` : ''}${t.type !== 'group' && t.blocked ? '<span class="tag-s tag-blocked">已拉黑</span>' : ''}${spark}<span class="conv-time">${last ? stamp(last.at) : ''}</span></span><span class="conv-bot"><span class="pv">${pvLine}</span>${t.muted ? `<span class="mute-ico" aria-label="免打扰">${icon('mute')}</span>` : ''}${badge}</span></span></button>`;
+    const lt = listTime(last);
+    const row = `<button class="conv${t.pinned ? ' pinned' : ''}" data-action="open" data-id="${esc(t.id)}" data-conv="${esc(t.id)}">${threadAvatar(t, 50)}<span class="grow"><span class="conv-top"><strong>${esc(t.type === 'group' ? t.name : shown(t.members[0] || t.name))}</strong>${t.type === 'group' ? `<span class="tag-s">${groupTag}</span>` : t.label ? `<span class="tag-s">${esc(t.label)}</span>` : ''}${t.type !== 'group' && t.blocked ? '<span class="tag-s tag-blocked">已拉黑</span>' : ''}${spark}<span class="conv-time"${lt.title ? ` title="${esc(lt.title)}"` : ''}>${esc(lt.text)}</span></span><span class="conv-bot"><span class="pv">${pvLine}</span>${t.muted ? `<span class="mute-ico" aria-label="免打扰">${icon('mute')}</span>` : ''}${badge}</span></span></button>`;
     const actions = [
       {key:'pin', label:t.pinned?'取消置顶':'置顶', icon:'pin'},
       {key:'mute', label:t.muted?'取消免打扰':'免打扰', icon:'mute'},
@@ -294,7 +320,8 @@ export function chatApp(ctx) {
       const t = knownThreads.find(x => x.id === h.thread);
       if (!t) return '';
       const who = h.from === 'me' ? '我：' : t.type === 'group' ? shown(h.from) + '：' : '';
-      return `<button class="conv conv-hit" data-action="open-hit" data-id="${esc(t.id)}" data-mid="${esc(h.id)}">${threadAvatar(t, 42)}<span class="grow"><span class="conv-top"><strong>${esc(t.type === 'group' ? t.name : shown(t.members[0] || t.name))}</strong>${t.label ? `<span class="tag-s">${esc(t.label)}</span>` : ''}<span class="conv-time">${stamp(h.at)}</span></span><span class="conv-bot"><span class="pv">${esc(who + h.before)}<mark>${esc(h.hit)}</mark>${esc(h.after)}</span></span></span></button>`;
+      const ht = listTime(h);
+      return `<button class="conv conv-hit" data-action="open-hit" data-id="${esc(t.id)}" data-mid="${esc(h.id)}">${threadAvatar(t, 42)}<span class="grow"><span class="conv-top"><strong>${esc(t.type === 'group' ? t.name : shown(t.members[0] || t.name))}</strong>${t.label ? `<span class="tag-s">${esc(t.label)}</span>` : ''}<span class="conv-time"${ht.title ? ` title="${esc(ht.title)}"` : ''}>${esc(ht.text)}</span></span><span class="conv-bot"><span class="pv">${esc(who + h.before)}<mark>${esc(h.hit)}</mark>${esc(h.after)}</span></span></span></button>`;
     }).join('');
     if (rows) return groupTitle(total > list.length ? `聊天记录 · ${total} 条，这里是最新的 ${list.length} 条` : `聊天记录 · ${total} 条`) + `<div class="conv-list qq-list">${rows}</div>`;
     return listEmpty ? `<p class="hint">没有找到「${esc(search)}」</p>` : '';
@@ -631,12 +658,12 @@ export function chatApp(ctx) {
   function sameCluster(a, b) {
     if (!a || !b || LINE_KINDS.includes(a.kind) || LINE_KINDS.includes(b.kind)) return false;
     if (a.from !== b.from || a.reactions?.length) return false;
-    if (timeLabel(b, a)) return false;
+    if (chatTime(b, a)) return false;
     return Math.abs((b.at || 0) - (a.at || 0)) <= 120000;
   }
   function messageHTML(m, i, list) {
     const prev = i <= drawn.from ? null : list[i - 1], next = i + 1 < list.length ? list[i + 1] : null;
-    const when = timeLabel(m, prev), day = when ? `<div class="day">${esc(when)}</div>` : '';
+    const when = chatTime(m, prev), day = when ? `<div class="day">${esc(when)}</div>` : '';
     if (LINE_KINDS.includes(m.kind)) return day + lineHTML(m);
     const me = m.from === 'me', group = thread.type === 'group', picked = selecting?.has(m.id);
     const joinPrev = !selecting && sameCluster(prev, m), joinNext = !selecting && sameCluster(m, next);

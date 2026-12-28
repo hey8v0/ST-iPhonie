@@ -939,13 +939,23 @@ export async function comfyClips({fetch = globalThis.fetch, url, transport = 'ta
 async function comfyNode({fetch, url, transport, signal, node, what}) {
   return (await comfyJson({fetch, url, transport, signal, what, path: '/object_info/' + encodeURIComponent(node)})).data;
 }
-/** Reads JSON from ComfyUI the way chosen, then the other way: {data, way}. Reports why the chosen way failed. */
+/** Reads JSON from ComfyUI the way chosen, then the other way: {data, way}. Reports why both ways failed clearly. */
 async function comfyJson({fetch, url, transport, path, signal, what}) {
   if (!['tavern', 'direct'].includes(transport)) throw Error(what + '读取方式无效');
-  let first;
-  for (const way of transport === 'direct' ? ['direct', 'tavern'] : ['tavern', 'direct']) {
+  const order = transport === 'direct' ? ['direct', 'tavern'] : ['tavern', 'direct'];
+  const errors = [];
+  for (const way of order) {
     try { return {data: await comfyRead({fetch, endpoint: comfyUrl(url) + path, direct: way === 'direct', signal, what}), way}; }
-    catch (error) { if (signal?.aborted || error.empty) throw error; first ??= error; }
+    catch (error) {
+      if (signal?.aborted || error.empty) throw error;
+      errors.push({way, error});
+    }
+  }
+  const first = errors[0]?.error;
+  const second = errors[1]?.error;
+  if (first && second && second.message && second.message !== first.message) {
+    const label = w => w === 'direct' ? '浏览器直连' : '酒馆代理';
+    throw Error(`读不到 ComfyUI 的${what}（出图走酒馆专用接口不受影响）。已自动尝试两种方式均失败：\n· ${label(errors[0].way)}：${first.message}\n· ${label(errors[1].way)}：${second.message}\n也可以直接用「导入文件 (API)」或「从酒馆读取」。`);
   }
   throw first;
 }

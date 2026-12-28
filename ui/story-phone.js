@@ -103,7 +103,7 @@ export function storyLinkSheet(ctx, {onClose = () => {}, over = false, threadId 
       + groupTitle('正文 → 手机')
       + `<div class="group pad">${toggle('p-on', '正文里的事发到手机', o.on, '打开后，正文里有人用手机联系你——发消息、发照片、转账、发红包、送礼物、分享歌曲、打电话，或者发了朋友圈、在群里说话——这些事会真的出现在小手机上：消息进聊天，电话会响，动态进朋友圈。正文里只留一行「📱 谁给你发了消息」。\n\n照片：能出图时会画出来；没开出图就是一张文字照片，写着拍到了什么，以后也能点「画出来」。\n\n只有角色 App 里的角色和手机里的联系人能发；群消息只发到已经有的群。什么时候发、怎么发，在预设 App 的聊天预设里改「正文里主动发消息」这条规则（用在「正文」）。')}${proactiveFields}</div>`
       + groupTitle('时间同步')
-      + `<div class="group pad"><div class="field"><span>时间同步（仅发给模型）${help('只控制发给模型的时间戳，不改变手机界面显示。\n\n· 关闭（默认）：不附任何日期时刻，仅保留正文与手机聊天的先后顺序。\n· 跟随剧情时间：自动从剧情 App 或正文状态栏提取剧情内时间（如古风时辰、星历、第几天、现代日期等），标在发给模型的正文、聊天和通话里；没提取到就不硬猜。\n· 跟随现实时间：给正文（酒馆发送时间）、私聊、群聊、电话、带进正文及记忆整理统一附上真实日期与时分，并告知现在时间与隔了多久。规则文字可在「预设 → 系统提示词 → 现实时间」修改。')}</span>${popupSelect('time-sync', mode, TIME_SYNC_OPTIONS, '时间同步')}</div>${storyTimeCard}${realClockExtra}</div>`;
+      + `<div class="group pad"><div class="field"><span>时间同步${help('控制发给模型的时间戳与聊天界面的时间显示。\n\n· 关闭（默认）：发给模型时不附日期时刻，仅保留先后顺序；聊天列表和聊天窗口按现实时间显示。\n· 跟随剧情时间：自动从剧情 App 或正文状态栏提取剧情内时间（如古风时辰、星历、第几天、现代日期等），发给模型以及聊天列表、聊天窗口时间线都会同步显示剧情时间；没提取到或旧消息无剧情时间时回退现实时间。\n· 跟随现实时间：给正文（酒馆发送时间）、私聊、群聊、电话、带进正文及记忆整理统一附上真实日期与时分，并告知现在时间与隔了多久。规则文字可在「预设 → 系统提示词 → 现实时间」修改。')}</span>${popupSelect('time-sync', mode, TIME_SYNC_OPTIONS, '时间同步')}</div>${storyTimeCard}${realClockExtra}</div>`;
   };
   const picker = bindPopupSelect(d.body, (key, value) => {
     if (key !== 'time-sync') return;

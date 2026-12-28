@@ -368,7 +368,8 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
     // down along contiguous complete-floor variants (never slicing mid-sentence).
     let sceneReadbackSummary = null;
     let reservedComplementaryEntries = [];
-    if (sceneReadback?.enabled === true && sceneReadback.scope && maxFull > 0) {
+    // A confirmed change of plans is a direct answer. Don't spend its slot on neighbouring prose.
+    if (sceneReadback?.enabled === true && sceneReadback.scope && maxFull > 0 && !entries.some(entry => entry.group.revisedPlan)) {
         const sceneLiteralQuoteRe = /[「『“"][^「」『』“”"]{2,}[」』”"]/;
         const rankedPrimaryCandidates = entries
             .filter(entry => !entry.weakOnly && !entry.group?.dedupeSuppressFull && !entry.group?.isEchoQuestion && !entry.group?.multiEventVerbatimIsolated);
@@ -914,7 +915,7 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
             || bodyNeedsOriginProse,
         );
         const closeEnough = !!group.bodyText && !weakOnly && !apiVetoed && !subsumedPartialDecoy
-            && (group.rerankScore >= threshold || group.graphRelation || effectiveHierarchyRelation || effectiveTemporalGrounded
+            && (group.rerankScore >= threshold || group.graphRelation || effectiveHierarchyRelation || effectiveTemporalGrounded || group.directLocationEvidence
                 || (fromHints && textSupported && !group.summaryText)
                 || (renderOpts.wantsVerbatimQuote && (textSupported || bodyHasQuoteCue) && gFullScore >= summaryFloor)
                 || bodyNeedsOriginProse);
@@ -1018,7 +1019,7 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
                 && !group.multiEventVerbatimIsolated
                 && (fulls >= 1 || (Number.isFinite(cap) && group.bodyText.length > cap * 0.52 && group.summaryText.length < group.bodyText.length * 0.72)),
             );
-            if (group.dedupeSuppressFull) {
+            if (group.dedupeSuppressFull || group.supersededPlan) {
                 if (summaryEligible && !deferThisFull) options.push('summary');
             } else if ((group.dedupePreferSummary || preferSummaryForTightBreadth) && summaryEligible && !deferThisFull) {
                 options.push('summary');
@@ -1030,6 +1031,7 @@ export function selectRecallPlan(groups, config = {}, { isCurrent = () => true, 
         }
         if (!options.length) {
             drop(isChapter ? (strongChapter ? `整段已满 ${maxEvents} 段` : '这段总结不够像')
+                : group.supersededPlan ? '同一约定已有后续变更，优先带入改约记录'
                 : group.dedupeSuppressFull ? '近期已完整呈现该原文，避免连续回合重复注入'
                 : !group.summaryText && !group.bodyText ? '没有可用内容'
                 : !group.summaryText && seen.has(`text:${normalText(group.bodyText)}`) ? '相同内容已经带上'

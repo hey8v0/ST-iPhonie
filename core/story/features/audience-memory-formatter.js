@@ -14,6 +14,7 @@ import {
   PUBLIC_OUTSIDER_SENTINEL,
   redactTextForPerspective,
   resolveEffectiveAudiencePerspectives,
+  scanEpistemicCandidateFloors,
 } from '../temporal/conflict-epistemic.js';
 import { buildGranularEpistemicState } from '../temporal/epistemic-ledger.js';
 
@@ -164,21 +165,34 @@ export function projectAudienceStoryMemory({
     })
     : null;
 
-  const applySummaryPerspectives = list => {
-    if (resolved.mode === 'omniscient' || !resolved.perspectives.length) return list;
-    let cur = list;
-    for (const pov of resolved.perspectives) {
+  // Single-pass candidate floor pre-scan shared across all perspectives and all 4 filter passes
+  // (epics, stages, stories, facts), avoiding O(people * tiers * chat.length) main-thread freezes.
+  const floorScanCache = resolved.mode !== 'omniscient' && resolved.perspectives.length
+    ? scanEpistemicCandidateFloors(chat, { knownPeople: peopleInfo.knownPeople, scope })
+    : null;
+  const povEntries = resolved.mode !== 'omniscient' && resolved.perspectives.length
+    ? resolved.perspectives.map(pov => {
       const povObj = { mode: 'character', character: pov.character, ...(pov.characterId ? { characterId: pov.characterId } : {}) };
-      const povForb = computeForbiddenFloorsForPerspective(chat, povObj, {
+      const audit = computeForbiddenFloorsForPerspective(chat, povObj, {
         knownPeople: peopleInfo.knownPeople,
         povAliases: pov.povAliases,
         scope,
-      }).forbiddenFloors;
+        floorScanCache,
+      });
+      return { pov, povObj, audit };
+    })
+    : [];
+
+  const applySummaryPerspectives = list => {
+    if (resolved.mode === 'omniscient' || !povEntries.length || !list.length) return list;
+    let cur = list;
+    for (const { pov, povObj, audit } of povEntries) {
       cur = filterSummariesForPerspective(cur, povObj, {
         knownPeople: peopleInfo.knownPeople,
         povAliases: pov.povAliases,
         chat,
-        forbiddenFloors: povForb,
+        forbiddenFloors: audit.forbiddenFloors,
+        forbiddenAudit: audit,
       });
       if (!cur.length) break;
     }
@@ -202,13 +216,14 @@ export function projectAudienceStoryMemory({
   const safeStories = applySummaryPerspectives(validStories);
 
   let safeFacts = scopedFacts;
-  if (resolved.mode !== 'omniscient' && resolved.perspectives.length) {
-    for (const pov of resolved.perspectives) {
-      const povObj = { mode: 'character', character: pov.character, ...(pov.characterId ? { characterId: pov.characterId } : {}) };
+  if (resolved.mode !== 'omniscient' && povEntries.length) {
+    for (const { povObj, audit } of povEntries) {
       safeFacts = filterFactsForPerspective(safeFacts, povObj, {
         epistemicState: audienceEpistemicState,
         chat,
         scope,
+        forbiddenFloors: audit.forbiddenFloors,
+        forbiddenAudit: audit,
       });
     }
     if (Array.isArray(safeFacts?.cards) && safeFacts.cards.length) {

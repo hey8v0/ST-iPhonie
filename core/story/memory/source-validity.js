@@ -417,9 +417,21 @@ export function buildSourceValidityScope({
         return true;
     }
 
-    function isFloorHiddenDisallowed(floorId) {
+    const pluginHiddenFloors = new Set();
+    if (state) {
+        for (const id of [
+            ...(Array.isArray(state.hiddenMessageIds) ? state.hiddenMessageIds : []),
+            ...(Array.isArray(state.autoHideRecent?.managedMessageIds) ? state.autoHideRecent.managedMessageIds : []),
+        ]) {
+            const parsed = parseFloorInt(id);
+            if (parsed !== null) pluginHiddenFloors.add(parsed);
+        }
+    }
+
+    function isFloorHiddenDisallowed(floorId, { allowPluginArchived = false } = {}) {
         const id = parseFloorInt(floorId);
         if (includeHidden || id === null || id > effectiveMaxFloor) return false;
+        if (allowPluginArchived && pluginHiddenFloors.has(id)) return false;
         return liveChat[id]?.is_system === true;
     }
 
@@ -566,18 +578,67 @@ export function buildSourceValidityScope({
                 return { valid: false, reason: 'overlaps_excluded_range', declared };
             }
         }
+        const isAggregatedSummary = item.type === 'stage'
+            || item.type === 'epic'
+            || (Array.isArray(state?.stageSummaries) && state.stageSummaries.includes(item))
+            || (Array.isArray(state?.epicSummaries) && state.epicSummaries.includes(item));
+        const hiddenOpts = { allowPluginArchived: isAggregatedSummary };
         if (!includeHidden) {
-            if (declared.floors.some(isFloorHiddenDisallowed)) {
+            if (declared.floors.some(fl => isFloorHiddenDisallowed(fl, hiddenOpts))) {
                 return { valid: false, reason: 'source_floor_hidden', declared };
             }
             if (!declared.floors.length && declared.minFloor !== null && declared.maxFloor !== null) {
                 for (let fl = declared.minFloor; fl <= Math.min(declared.maxFloor, effectiveMaxFloor); fl++) {
-                    if (isFloorHiddenDisallowed(fl)) {
+                    if (isFloorHiddenDisallowed(fl, hiddenOpts)) {
                         return { valid: false, reason: 'source_range_hidden', declared };
                     }
                 }
             }
         }
+        const areAggregatedBackingFloorsIntact = () => {
+            if (!isAggregatedSummary) return false;
+            const checkFloors = declared.floors.length
+                ? declared.floors
+                : (declared.minFloor !== null && declared.maxFloor !== null && declared.maxFloor - declared.minFloor <= 200
+                    ? Array.from({ length: declared.maxFloor - declared.minFloor + 1 }, (_, idx) => declared.minFloor + idx)
+                    : []);
+            if (!checkFloors.length) return false;
+            const sumTime = String(item.updatedAt || item.createdAt || '');
+            for (const fl of checkFloors) {
+                if (fl < 0 || fl > effectiveMaxFloor || !liveChat[fl]) return false;
+                if (excluded !== null && fl === excluded) return false;
+                if (isFloorHiddenDisallowed(fl, hiddenOpts)) return false;
+                for (let i = 0; i < rollbackEvents.length; i++) {
+                    const ev = rollbackEvents[i];
+                    if (fl >= ev.floor && (!sumTime || !ev.at || sumTime <= String(ev.at))) return false;
+                }
+                if (floorMutations) {
+                    const mut = floorMutations[fl] || floorMutations[String(fl)];
+                    if (mut && mut.mutated === true && (!sumTime || !mut.at || sumTime <= String(mut.at))) return false;
+                }
+            }
+            const sourcesById = getChronicleSourcesById(state?.chronicle?.sources);
+            if (Array.isArray(item.provenance?.inputs)) {
+                for (const input of item.provenance.inputs) {
+                    if (!input || input.kind === 'summary') continue;
+                    const src = input.sourceId ? sourcesById.get(input.sourceId) : null;
+                    if (!src || src.ambiguous) return false;
+                    if (input.variant !== undefined && !sameVariant(src.variant, input.variant)) return false;
+                }
+            }
+            const link = item.hash ? state?.chronicle?.links?.[item.hash] : null;
+            if (Array.isArray(link?.refs)) {
+                for (const ref of link.refs) {
+                    const src = ref?.id ? sourcesById.get(ref.id) : null;
+                    if (!src || src.ambiguous || src.floor !== ref.floor) return false;
+                    const revOk = ref.memoryRevision
+                        ? src.memoryRevision === ref.memoryRevision
+                        : src.revision === ref.revision;
+                    if (!revOk) return false;
+                }
+            }
+            return true;
+        };
         if (status.drift) {
             const code = String(status.driftCode || '');
             // Pre-chronicle legacy summaries whose declared floors are still in range stay usable
@@ -605,6 +666,7 @@ export function buildSourceValidityScope({
                     for (const childRef of link.children) {
                         const matches = childRef?.hash ? (graph?.byHash?.get(childRef.hash) || []) : [];
                         if (matches.length !== 1) {
+                            if (matches.length === 0 && areAggregatedBackingFloorsIntact()) continue;
                             return { valid: false, reason: 'drift_legacy_child_missing', declared };
                         }
                         const child = matches[0];
@@ -621,6 +683,14 @@ export function buildSourceValidityScope({
                     }
                 }
                 return { valid: true, independent: false, reason: 'legacy_untracked_in_range', declared };
+            }
+            if (code === 'child_missing' && areAggregatedBackingFloorsIntact()) {
+                return { valid: true, independent: false, reason: 'aggregated_child_pruned_floors_intact', declared };
+            }
+            if (code === 'child_stale'
+                && !/(?:变体|原文有改动|原输入版本变化|来源缺失|已删除或来源缺失|来源身份不唯一)/.test(String(status.reason || ''))
+                && areAggregatedBackingFloorsIntact()) {
+                return { valid: true, independent: false, reason: 'aggregated_child_edited_floors_intact', declared };
             }
             if (code === 'source_missing' || code === 'child_missing' || code === 'child_stale'
                 || code === 'ambiguous_identity') {

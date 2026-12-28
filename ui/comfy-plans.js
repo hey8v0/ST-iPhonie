@@ -90,7 +90,7 @@ export function comfyPlans(ctx, render) {
             runs = recent.status === 'fulfilled' ? recent.value : [];
             const names = saved.status === 'fulfilled' ? saved.value : [], list = d.body.querySelector('[data-tavern-list]');
             const row = (attr, value, title) => `<button type="button" class="list-row" ${attr}="${esc(value)}"><span><strong>${esc(title)}</strong></span>${icon('next')}</button>`;
-            if (saved.status === 'rejected' && recent.status === 'rejected') { list.innerHTML = `<p class="hint error-copy">${esc(saved.reason?.message || '读不到 ComfyUI')}</p>`; break; }
+            if (saved.status === 'rejected' && recent.status === 'rejected') { list.innerHTML = `<p class="hint error-copy" style="white-space:pre-line">${esc(saved.reason?.message || recent.reason?.message || '读不到 ComfyUI')}</p>`; break; }
             list.innerHTML = (names.length ? groupTitle('存着的工作流') + `<div class="group">${names.map(n => row('data-saved', n, n.replace(/\.json$/i, ''))).join('')}</div>` : '')
               + (runs.length ? groupTitle('最近画过的') + `<div class="group">${runs.map((run, i) => row('data-run', i, run.label)).join('')}</div>` : '')
               || '<p class="hint">ComfyUI 里还没有存过工作流，也没有画过图。</p>';

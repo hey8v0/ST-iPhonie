@@ -74,11 +74,46 @@ export function createInjectionService({
         if (getChat && state.chronicle) refreshMemoryLinks(state, getChat());
         const graph = resolveSummaryGraph(state);
         const scope = buildValidityScope(state, graph, { respectActiveExclude, excludeMessageId });
-        const coveredStories = activeStoryCoverage(state);
+        const rawCoveredStories = activeStoryCoverage(state);
         const activeEpicBlocks = (getActiveEpicMemoryBlocks?.(state) || []).filter(item => scope.isSummaryValidForUse(item));
         const epicCoveredStageHashes = getActiveCoveredStageHashes?.(state) || new Set();
         const stageBlocks = stagesForInjection(state, getStageMemoryBlocks?.(state, graph) || [], epicCoveredStageHashes)
             .filter(item => scope.isSummaryValidForUse(item));
+        // Only mask underlying story summaries when their covering stage/epic actually survived validity checks,
+        // preventing a memory blackout if a stage summary is rejected while its in-range stories are still valid.
+        const coveredStories = new Set();
+        if (rawCoveredStories.size) {
+            const validUpperKeys = new Set();
+            for (const upper of [...activeEpicBlocks, ...stageBlocks]) {
+                if (upper?.id) validUpperKeys.add(upper.id);
+                if (upper?.hash) {
+                    const matched = (graph?.byHash?.get(upper.hash) || []);
+                    for (const n of matched) if (n?.key) validUpperKeys.add(n.key);
+                }
+            }
+            const reachesValidUpper = startKey => {
+                if (!startKey) return false;
+                const stack = [startKey];
+                const seen = new Set();
+                while (stack.length) {
+                    const cur = stack.pop();
+                    if (seen.has(cur)) continue;
+                    seen.add(cur);
+                    if (validUpperKeys.has(cur)) return true;
+                    for (const parentKey of graph?.coveredBy?.get(cur) || []) {
+                        if (!seen.has(parentKey)) stack.push(parentKey);
+                    }
+                }
+                return false;
+            };
+            for (const story of state.storySummaries || []) {
+                if (!story?.hash || !rawCoveredStories.has(story.hash)) continue;
+                const storyKey = story.id
+                    || (graph?.nodes || []).find(n => n.type === 'story' && n.hash === story.hash)?.key
+                    || `story:${story.hash}`;
+                if (reachesValidUpper(storyKey)) coveredStories.add(story.hash);
+            }
+        }
         const stagePlan = planStageInjection(state, stageBlocks);
         const onDemandNow = recallReady === null
             ? (stagePlan.onDemand.length > 0)

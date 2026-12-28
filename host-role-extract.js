@@ -41,16 +41,48 @@ export function createRoleExtractHost({context, settings, backend, loadLore = ()
     const extra = settings?.()?.chat?.presets?.find(p => p.id === settings()?.chat?.activePreset)?.loreExtraBooks || [];
     const books = await loreBooks(() => ctx, loadLore, {extra, full: true}).catch(() => []);
     return books.map(book => {
-      const entries = (book.entries || []).map(e => ({
-        book: book.name,
-        title: e.title,
-        content: subst(ctx, e.content || ''),
-      })).filter(e => e.content.trim());
+      const entries = (book.entries || []).map((e, idx) => {
+        const content = subst(ctx, e.content || '');
+        const cleanPreview = content.replace(/\s+/g, ' ').trim().slice(0, 80);
+        return {
+          id: String(e.id || `${book.name}::${idx}`),
+          book: book.name,
+          title: e.title,
+          keys: Array.isArray(e.keys) ? e.keys.slice(0, 6) : [],
+          chars: content.length,
+          preview: cleanPreview,
+          content,
+        };
+      }).filter(e => e.content.trim());
       const chars = entries.reduce((sum, e) => sum + e.content.length, 0);
       const from = Array.isArray(book.from) ? book.from : [];
       const globalOnly = from.length > 0 && from.every(w => w === '全局');
       return {name: book.name, from, entryCount: entries.length, chars, defaultChecked: !globalOnly, entries};
     }).filter(b => b.entryCount > 0);
+  }
+
+  function selectLoreEntries(allBooks, selectedBooks = [], bookEntries = null) {
+    const wanted = new Set(Array.isArray(selectedBooks) ? selectedBooks.map(String) : []);
+    const byBook = bookEntries && typeof bookEntries === 'object' ? bookEntries : null;
+    if (byBook) {
+      for (const [name, ids] of Object.entries(byBook)) {
+        if (Array.isArray(ids) && ids.length) wanted.add(String(name));
+      }
+    }
+    if (!wanted.size) return [];
+    const out = [];
+    for (const book of allBooks) {
+      if (!wanted.has(book.name)) continue;
+      if (byBook && Object.hasOwn(byBook, book.name)) {
+        const pickedIds = new Set((Array.isArray(byBook[book.name]) ? byBook[book.name] : []).map(String));
+        for (const entry of book.entries) {
+          if (pickedIds.has(entry.id)) out.push(entry);
+        }
+      } else {
+        out.push(...book.entries);
+      }
+    }
+    return out;
   }
 
   async function existingGroupNames() {
@@ -73,18 +105,22 @@ export function createRoleExtractHost({context, settings, backend, loadLore = ()
       userName: user.name,
       hasUserPersona: user.persona.length > 0,
       userChars: user.persona.length,
-      books: books.map(({entries, ...meta}) => meta),
+      books: books.map(({entries, ...meta}) => ({
+        ...meta,
+        entries: entries.map(({id, title, keys, chars, preview}) => ({id, title, keys, chars, preview})),
+      })),
     };
   }
 
   /** Reads selected sources, calls the text model once, and returns deduplicated candidate roles (and optional suggested groups). */
-  async function extract({includeChar = true, includeUser = true, books: selectedBooks = [], includeAppearance = false, includeGroups = false, signal} = {}) {
+  async function extract({includeChar = true, includeUser = true, books: selectedBooks = [], bookEntries = null, includeAppearance = false, includeGroups = false, signal} = {}) {
     const ctx = context();
     const cards = includeChar ? currentCards(ctx) : [];
     const user = currentUser(ctx);
-    const wanted = new Set(Array.isArray(selectedBooks) ? selectedBooks.map(String) : []);
-    const loreEntries = wanted.size
-      ? (await readBooks(ctx)).filter(b => wanted.has(b.name)).flatMap(b => b.entries)
+    const hasBooks = (Array.isArray(selectedBooks) && selectedBooks.length > 0)
+      || (bookEntries && typeof bookEntries === 'object' && Object.values(bookEntries).some(ids => Array.isArray(ids) && ids.length > 0));
+    const loreEntries = hasBooks
+      ? selectLoreEntries(await readBooks(ctx), selectedBooks, bookEntries)
       : [];
 
     const material = buildRoleExtractMaterial({
@@ -126,13 +162,14 @@ export function createRoleExtractHost({context, settings, backend, loadLore = ()
   }
 
   /** Matches existing contacts, character card, user persona, and world info to a user's natural-language group idea. */
-  async function suggestGroups({wish = '', includeChar = true, includeUser = true, books: selectedBooks = [], signal} = {}) {
+  async function suggestGroups({wish = '', includeChar = true, includeUser = true, books: selectedBooks = [], bookEntries = null, signal} = {}) {
     const ctx = context();
     const cards = includeChar ? currentCards(ctx) : [];
     const user = currentUser(ctx);
-    const wanted = new Set(Array.isArray(selectedBooks) ? selectedBooks.map(String) : []);
-    const loreEntries = wanted.size
-      ? (await readBooks(ctx)).filter(b => wanted.has(b.name)).flatMap(b => b.entries)
+    const hasBooks = (Array.isArray(selectedBooks) && selectedBooks.length > 0)
+      || (bookEntries && typeof bookEntries === 'object' && Object.values(bookEntries).some(ids => Array.isArray(ids) && ids.length > 0));
+    const loreEntries = hasBooks
+      ? selectLoreEntries(await readBooks(ctx), selectedBooks, bookEntries)
       : [];
     const material = buildRoleExtractMaterial({
       charCards: cards,

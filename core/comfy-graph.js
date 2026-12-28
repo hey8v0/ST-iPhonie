@@ -300,13 +300,34 @@ export function findRoles(text) {
     const i = graph[id]?.inputs || {}, guider = isLink(i.guider) ? (graph[String(i.guider[0])]?.inputs || {}) : i;
     return {positive: [guider.positive, guider.conditioning, guider.cond1, guider.cond].find(isLink), negative: [guider.negative, guider.cond2].find(isLink)};
   };
+  const SEED_KEYS = ['seed', 'noise_seed', 'seed_num', 'seed_value'];
+  const findSeedInput = id => {
+    for (const key of SEED_KEYS) {
+      const hit = part(id, key, key === 'noise_seed' ? ['noise'] : ['seed', 'noise']);
+      if (hit) return hit;
+    }
+    return null;
+  };
   const prompts = [], negatives = [];
   for (const id of samplers) {
     const c = conditioning(id);
     if (c.positive) prompts.push(...textsFrom(graph, c.positive, 'prompt'));
     if (c.negative) negatives.push(...textsFrom(graph, c.negative, 'negative_prompt'));
     // A sampler holding its words itself (loaders that are also text boxes come through the links above).
-    add('seed', part(id, 'seed', []) || part(id, 'noise_seed', ['noise']), 'number');
+    add('seed', findSeedInput(id), 'number');
+  }
+  // Standalone seed / noise generator nodes (e.g. RandomNoise, Seed (rgthree), CR Seed) whose output feeds a sampler
+  // or wildcard pipeline indirectly.
+  for (const [id, node] of Object.entries(graph)) {
+    const cls = String(node?.class_type || '');
+    if (!/(?:^|\W)(?:seed|randomnoise|seedgenerator)(?:\W|$)|seed\s*\(/i.test(cls)) continue;
+    const inputs = node?.inputs || {};
+    for (const key of SEED_KEYS) {
+      if (typeof inputs[key] === 'number' && Number.isInteger(inputs[key])) {
+        add('seed', {id, key}, 'number');
+        break;
+      }
+    }
   }
   const taken = new Set();
   for (const p of prompts) { taken.add(p.id + '.' + p.key); add('prompt', p); }
@@ -380,6 +401,32 @@ export function mapWorkflow(text, {prompt} = {}) {
   }
   if (loader) params.loader = loader;
   return {workflow: JSON.stringify(graph), params, mapped, needsPrompt: !roles.prompt};
+}
+
+/**
+ * Replaces literal numeric seed inputs in a ComfyUI API workflow that has no `%seed%` placeholder
+ * (e.g. workflows imported with pre-baked `%prompt%` or custom seed nodes), so random redraws never
+ * hit ComfyUI's execution cache and return the exact same image. Returns the original text unchanged
+ * if `%seed%` is already present or no numeric seed slot is found.
+ */
+export function randomizeWorkflowSeeds(text, seed) {
+  const raw = String(text || '');
+  if (!raw || /%seed%/.test(raw)) return raw;
+  const nextSeed = Math.floor(Number(seed));
+  if (!Number.isFinite(nextSeed) || nextSeed < 0) return raw;
+  let graph;
+  try { graph = graphOf(raw); } catch { return raw; }
+  const {roles} = findRoles(graph);
+  const places = Array.isArray(roles.seed) ? roles.seed : [];
+  let changed = false;
+  for (const {id, key} of places) {
+    const cur = graph[id]?.inputs?.[key];
+    if (typeof cur === 'number' && Number.isFinite(cur)) {
+      graph[id].inputs[key] = nextSeed;
+      changed = true;
+    }
+  }
+  return changed ? JSON.stringify(graph) : raw;
 }
 
 // ---------- every node, for the phone ----------

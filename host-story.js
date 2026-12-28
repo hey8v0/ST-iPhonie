@@ -1,3 +1,4 @@
+import { pruneSentExcerpts } from './core/story/delivery/prompt-overlap.js';
 import { runChatSwitchFlow } from './core/story/core/chat-switch.js';
 import {
   anchorMatchesChat,
@@ -4711,6 +4712,17 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     };
   }
 
+  function finalizeChatPrompt(payload) {
+    if (!Array.isArray(payload?.chat) || payload.dryRun) return;
+    const state = ensureState();
+    pruneSentExcerpts({
+      messages: payload.chat, chat: getChat(), state,
+      slot: getCtx().extensionPrompts?.[STORY_INJECTION_KEY],
+      hits: injectionService.getLastInjectedVectorHits(state),
+      render: memory => injectionService.renderInjectionContent(state, { memory }),
+    });
+  }
+
   function recordLastPrompt(payload) {
     if (!payload) return;
     const raw = Array.isArray(payload)
@@ -5846,8 +5858,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const sources = overviewTokenManifest.getOverviewInjectionSources(state);
     const items = [
       { key: 'facts', label: '剧情事实', text: sources.facts || '' },
-      { key: 'memory', label: '阶段/多次总结', text: sources.memory || '' },
-      { key: 'summary', label: '近期剧情摘要', text: sources.summary || '' },
+      { key: 'summary', label: '阶段/多次总结', text: sources.summary || '' },
+      { key: 'memory', label: '近期剧情摘要', text: sources.memory || '' },
       { key: 'vector', label: '向量召回', text: sources.vector || '' },
       { key: 'time', label: '时间锚点', text: sources.time || '' },
       { key: 'rule', label: '注入框架与规则', text: sources.rule || '' },
@@ -6789,6 +6801,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     generationEnded,
     generationStopped,
     noteCompletionSettingsReady,
+    finalizeChatPrompt,
     recordLastPrompt,
     intercept,
     foregroundResume: () => scheduleForegroundResume('返回前台'),
@@ -6884,12 +6897,19 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       const rawMeta = getChatMetadata();
       const state = rawMeta?.[STORY_STORAGE_KEY];
       const chat = getChat();
+      const chatIdentity = getChatIdentity();
       if (!state || isRawStoredStateForeign(state, getCtx(), rawMeta, chat)) {
         return { knownPeople: [], aliasesByName: new Map(), homonymNames: new Set(), boundNames: new Set() };
       }
-      const scope = buildSourceValidityScope({ chat, state, chatIdentity: getChatIdentity() });
+      const scope = buildSourceValidityScope({ chat, state, chatIdentity });
+      const peopleKey = `${chatIdentity}|${scope.historyAnchor}|${scope.cleaningKey}|${state.facts?.revision ?? 0}`;
+      if (this._audiencePeopleCache?.key === peopleKey) {
+        return this._audiencePeopleCache.value;
+      }
       const scopedFacts = scope.buildScopedFactsState(state.facts);
-      return resolveAudiencePeople(scopedFacts);
+      const value = resolveAudiencePeople(scopedFacts);
+      this._audiencePeopleCache = { key: peopleKey, value };
+      return value;
     },
     getStoryMemoryResultForAudience(audience = null, { cap = 4000 } = {}) {
       const makeResult = (status, text = '', reason = '', extra = {}) => ({
@@ -6914,6 +6934,23 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       try {
         const graph = resolveSummaryGraph(state);
         const scope = buildSourceValidityScope({ chat, state, chatIdentity, summaryGraph: graph });
+        const audKey = audience && typeof audience === 'object'
+          ? JSON.stringify([
+            audience.mode || '',
+            audience.character || '',
+            audience.characterId || '',
+            Array.isArray(audience.characters) ? [...new Set(audience.characters.map(String))].sort() : [],
+            audience.app || '',
+          ])
+          : String(audience || 'omniscient');
+        const overlaySig = state.summaryOverlay?.epistemicFacts && Object.keys(state.summaryOverlay.epistemicFacts).length
+          ? getHash(JSON.stringify(state.summaryOverlay.epistemicFacts))
+          : '0';
+        const projKey = `${chatIdentity}|${scope.historyAnchor}|${scope.cleaningKey}|${state.memoryStrategy || ''}|${state.facts?.revision ?? 0}:${state.facts?.cards?.length ?? 0}|${graph.signature}|${state.summaryOverlay?.lastSyncRevision ?? 0}:${overlaySig}|${cap}|${audKey}`;
+        const cache = (this._audienceProjCache ||= new Map());
+        if (cache.has(projKey)) {
+          return { ...cache.get(projKey) };
+        }
         const scopedFacts = scope.buildScopedFactsState(state.facts);
         const peopleInfo = resolveAudiencePeople(scopedFacts);
         const validEpics = (getActiveEpicMemoryBlocks(state) || []).filter(item => scope.isSummaryValidForUse(item));
@@ -6923,7 +6960,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         const validStories = (state.storySummaries || [])
           .filter(item => item && scope.isSummaryValidForUse(item))
           .filter(item => !validStages.some(st => Array.isArray(st.sourceStoryHashes) && st.sourceStoryHashes.includes(item.hash)));
-        return projectAudienceStoryMemory({
+        const projected = projectAudienceStoryMemory({
           state,
           chat,
           chatIdentity,
@@ -6936,6 +6973,9 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
           validStages,
           validStories,
         });
+        if (cache.size >= 24) cache.delete(cache.keys().next().value);
+        cache.set(projKey, projected);
+        return { ...projected };
       } catch (error) {
         return makeResult('error', '', String(error?.message || 'projection_error'), { chatIdentity });
       }

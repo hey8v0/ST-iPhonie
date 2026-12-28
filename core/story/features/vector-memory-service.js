@@ -8,6 +8,7 @@ import { createEmbeddingCache, getEmbeddingCacheKey } from '../vector/embedding-
 import { runApiRequest } from '../shared/request-policy.js';
 import { createBm25Index } from '../vector/bm25-index.js';
 import { enrichHybridLexicalScores } from '../vector/hybrid-retrieval.js';
+import { refineDirectEvidence } from '../vector/direct-evidence.js';
 import { groupRecallCandidates, markNamedRecords, recallLimits, recallTextEvidence, selectRecallPlan } from '../vector/recall-plan.js';
 import { buildCardSemanticText, runStoryPpr } from '../vector/ppr-graph.js';
 import { allCardMilestones, effectiveFieldValue, effectiveMilestoneExcerpt, effectiveMilestoneText, factFields, isTimelineItemActive } from '../facts/model.js';
@@ -4218,6 +4219,7 @@ export function createVectorMemoryService({
         state.vectorMemory.lastInferredKeywords = inferredKeywords;
         state.vectorMemory.lastFactsKeywords = factsKeywords;
         state.vectorMemory.lastFactsFloors = factsFloors;
+        groups = refineDirectEvidence(groups, String(explicitQuery || primaryUserLine || '').trim(), state.vectorMemory);
         const plan = {
             groups,
             localGroups,
