@@ -10,7 +10,7 @@
 // No DOM, storage or network here: the plans, the prompts, the parsers, the search and the texts sent to the model.
 import {promptText, promptOn} from './prompt-rules.js';
 import {messageLine} from './chat.js';
-import {filterTextForAudience} from './story/temporal/conflict-epistemic.js';
+import {filterTextForAudience} from './story/temporal/audience-filter.js';
 import {MEMORY_LIMITS, defaultMemory, normalizeMemory, clampMemoryCount as count} from './memory-settings.js';
 export {MEMORY_LIMITS, defaultMemory, normalizeMemory};
 /** Extension prompts of memory plugins the phone knows by name (any other can be picked by hand). */

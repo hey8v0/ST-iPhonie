@@ -337,7 +337,51 @@ export function musicApp(ctx) {
   }
   /** Only the now-playing card changes while a song plays (the lists keep their scroll and taps); a new song or the
    *  lyrics view opening builds it again, anything else is patched. */
+  function sleepLabel(sleep) {
+    if (!sleep || sleep.mode === 'off') return '未开启';
+    if (sleep.mode === 'track') return '播完当前这首后暂停';
+    const sec = Math.max(0, Math.ceil((Number(sleep.remainingMs) || 0) / 1000));
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    return h > 0 ? `还剩 ${h} 小时 ${String(m).padStart(2, '0')} 分后暂停` : `还剩 ${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')} 后暂停`;
+  }
+  function paintSleepSub() {
+    const sub = v.root.querySelector('[data-music-sleep-sub]');
+    if (sub) sub.textContent = sleepLabel(now()?.sleep);
+  }
+  function sleepDialog() {
+    const cur = now()?.sleep || {mode: 'off', minutes: 0};
+    const presets = [
+      ['off', '不开启', '正常持续播放'],
+      ['15', '15 分钟后暂停', '到点前最后 3 秒柔和淡出'],
+      ['30', '30 分钟后暂停', '到点前最后 3 秒柔和淡出'],
+      ['45', '45 分钟后暂停', '到点前最后 3 秒柔和淡出'],
+      ['60', '60 分钟后暂停', '到点前最后 3 秒柔和淡出'],
+      ['track', '播完当前这首后暂停', '放完正在播的这一首就停'],
+    ];
+    const isSelected = key => (key === 'off' && cur.mode === 'off')
+      || (key === 'track' && cur.mode === 'track')
+      || (cur.mode === 'timer' && String(cur.minutes) === key);
+    const applyChoice = val => {
+      if (!api.musicSleepTimer) { ctx.notify('在酒馆里打开小手机时才会自动定时暂停'); return; }
+      const next = api.musicSleepTimer(val === 'off' ? 0 : val === 'track' ? 'track' : Number(val));
+      paintSleepSub();
+      ctx.notify(next?.mode === 'off' ? '已关闭定时关闭' : next?.mode === 'track' ? '已设为播完这首后暂停' : `已设为 ${next.minutes} 分钟后暂停音乐`);
+    };
+    const d = ctx.dialog('定时关闭', `<div class="pick-list">${presets.map(([k, title, sub]) => `<button type="button" class="list-row" data-sleep-pick="${k}" aria-pressed="${isSelected(k)}">${icon(k === 'off' ? 'close' : 'clock')}<span><strong>${title}</strong><small>${sub}</small></span>${isSelected(k) ? icon('check') : ''}</button>`).join('')}</div>
+      <div class="group pad" style="margin-top:10px">${field('自定义分钟（1–720）', `<div style="display:flex;gap:8px;align-items:center">${input('sleep-custom', cur.mode === 'timer' && ![15, 30, 45, 60].includes(cur.minutes) ? String(cur.minutes) : '', 'number', 'min="1" max="720" step="1" placeholder="例如：20" style="flex:1"')}${btn('sleep-custom-go', '开启', 'primary small')}</div>`, '收起小手机悬浮窗后倒计时仍会在后台生效。')}</div>`);
+    d.body.addEventListener('click', e => {
+      const pick = e.target.closest('[data-sleep-pick]');
+      if (pick) { d.close(); applyChoice(pick.dataset.sleepPick); return; }
+      if (e.target.closest('[data-action=sleep-custom-go]')) {
+        const raw = Number(d.body.querySelector('[data-field=sleep-custom]')?.value);
+        if (!Number.isFinite(raw) || raw < 1 || raw > 720) { ctx.notify('请输入 1 到 720 之间的分钟数', {error: true}); return; }
+        d.close();
+        applyChoice(Math.round(raw));
+      }
+    });
+  }
   function refreshNow() {
+    if (mode === 'settings') { paintSleepSub(); return; }
     const card = v.root.querySelector('.music-now');
     if (!card || mode !== 'main') return;
     if (card.dataset.nowKey !== keyOf(now())) { const tpl = ctx.doc.createElement('template'); tpl.innerHTML = nowPlaying(); card.replaceWith(tpl.content.firstElementChild); follow = true; }
@@ -405,7 +449,8 @@ export function musicApp(ctx) {
       + `<div class="group pad"><div class="field"><div class="meter-label"><span>音量</span><output>${Math.round(s.volume * 100)}%</output></div><input class="slider" type="range" min="0" max="100" step="5" value="${Math.round(s.volume * 100)}" data-music-volume="volume" aria-label="音量"></div>
         ${toggle('duck', '说台词时调小', s.duck, '朗读台词时音乐自动变小，念完恢复。')}
         ${s.bgm !== 'off' ? toggle('taste', '点歌时参考我的歌单', s.taste, '每次随机挑歌单里的一些歌给剧情模型当口味参考，让它选风格相近的别的歌，每次都换不一样的；关掉就完全不带歌单。') : ''}
-        ${toggle('share', '角色会给你分享歌', s.share, '手机聊天里，角色偶尔会分享一首歌给你（一张歌曲卡片，点一下就放）；你自己放歌时，手机聊天里的角色也知道你在听什么（一起听；背景音乐不算，正文也不会知道，免得写进剧情）。')}</div>`
+        ${toggle('share', '角色会给你分享歌', s.share, '手机聊天里，角色偶尔会分享一首歌给你（一张歌曲卡片，点一下就放）；你自己放歌时，手机聊天里的角色也知道你在听什么（一起听；背景音乐不算，正文也不会知道，免得写进剧情）。')}</div>
+        <div class="group"><button type="button" class="list-row" data-action="sleep-timer">${icon('clock')}<span><strong>定时关闭</strong><small data-music-sleep-sub>${esc(sleepLabel(now()?.sleep))}</small></span>${icon('next')}</button></div>`
       + groupTitle('音源', help('插件不自带任何音源。音源是两个网址：一个用来搜歌（在放搜索词的地方写 {{query}}），一个用来取歌的播放链接（在放歌曲 ID 的地方写 {{id}}）；再告诉插件结果里列表、歌名、歌手、链接分别在哪（用点隔开的路径，比如 data.url）。\n\n音源不让网页直接读取时，会改用酒馆自带的代理（要在酒馆的 config.yaml 里把 enableCorsProxy 改成 true）。'))
       + `<div class="group">${s.sources.map((x, i) => `<div class="list-row music-source"><span><strong>${esc(x.name)}</strong><small>${esc(x.id === COMPANION_MUSIC_SOURCE_ID ? '伴侣后端 · 网易云 / QQ / 酷我 / 咪咕 / B 站 / 5sing / Jamendo' : (isGoMusic(x) ? 'Go Music · ' + x.base : x.search).replace(/^(Go Music · )?https?:\/\//, '$1').split('/')[0])}</small></span><input class="switch" type="checkbox" data-source-on="${i}" aria-label="启用 ${esc(x.name)}" ${x.enabled ? 'checked' : ''}>${btn('edit-source', icon('edit'), 'icon-button', `data-i="${i}" aria-label="编辑 ${esc(x.name)}"`)}</div>`).join('') || '<p class="hint" style="padding:12px 16px">还没有音源。</p>'}</div>
         <div class="actions" style="flex-wrap:wrap">${btn('add-source', icon('add') + '添加音源', 'secondary')}${s.sources.some(x => x.id === COMPANION_MUSIC_SOURCE_ID && x.enabled) ? '' : btn('enable-companion-music', icon('chain') + '接入伴侣多平台音源', 'primary')}</div>`);
@@ -824,6 +869,7 @@ export function musicApp(ctx) {
         break;
       }
       case 'settings': mode = 'settings'; render(); break;
+      case 'sleep-timer': sleepDialog(); break;
       case 'search': search(); break;
       case 'play': if (picked && el.dataset.list === 'library') { const s = shown[i]; if (s) { picked.has(s.id) ? picked.delete(s.id) : picked.add(s.id); redrawRows(); } break; }
         el.dataset.list === 'heard' ? play(heardTracks(), i, 'heard') : el.dataset.list === 'group' ? play(group.songs, i) : el.dataset.list === 'results' ? play(results, i) : play(shown, i, shelf || 'library'); break;

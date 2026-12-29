@@ -8,7 +8,8 @@ import {createStoryTools} from './host-tools.js';
 import {selectionMessage, validSelectionMessage} from './host-selection.js';
 import {findChatScroller, preserveChatScroll} from './host-scroll.js';
 import {collectChangedFloorIds, createViewportDecorator, createLongTaskMonitor, measureChatPerf, scheduleIdleTask} from './core/chat-perf.js';
-import {buildContextXray, normalizeWorldInfoEntries} from './core/context-xray.js';
+import {createContextCapture} from './host-context-capture.js';
+import {buildHostPanelBridge} from './host-panel-bridge.js';
 import './core/compat.js';
 import {withRoles, isNonStoryRole} from './core/routes.js';
 import {roleInSpace} from './core/chat.js';
@@ -22,11 +23,10 @@ import { renderPictures, parsePictures, markPictures, pictureMarks, unmarkPictur
 import { outgoingChat, storyReply, unbakeStaleDom } from './core/outgoing.js';
 import {renderPhoneNotes} from './core/phone-tags.js';
 import { createPictureHost } from './host-pictures.js';
-import { audioPlanRule } from './core/voice-plan.js';
+import { audioPlanRule, analyzeVoiceCoverage, resolveRoleLanguage } from './core/voice-plan.js';
 import {publicApi, closePublicApi, registerDrawCommand} from './host-public.js';
 import { createChatHost } from './host-chat.js';
 import { createMomentsHost } from './host-moments.js'; import { createWardrobeHost } from './host-wardrobe.js'; import { withoutOutfits } from './core/wardrobe.js'; import { createGeneratorHost } from './host-generator.js';
-import { loreBooks, loreNames } from './host-lore.js';
 import { createAppsHost } from './host-apps.js';
 import { createAssistantHost } from './host-assistant.js';
 import { createCallHost } from './host-call.js';
@@ -38,7 +38,6 @@ import { withMarks, lineEffect } from './core/voice-fx.js';
 import { createCallIsland } from './call-island.js';
 import { createMessageIsland } from './msg-island.js';
 import { createMusicHost } from './host-music.js';
-import { createHostBiliPlayer } from './host-bili-player.js';
 import { createMusicIsland } from './music-island.js';
 import { createVoiceIsland } from './voice-island.js';
 import { renderBgm, parseBgm } from './core/music.js';
@@ -47,22 +46,30 @@ import { createVnHost } from './host-vn.js';
 import { createBookHost } from './host-book.js';
 import { createBedtimeHost } from './host-bedtime.js';
 let bedtimeHost = null, stopChatClock = null;
-import { createStoryHost } from './host-story.js';
+import { createStoryHostLoader } from './core/story-host-loader.js';
 import { createJournalHost } from './host-journal.js';
-import { extractStoryTimeDetail, resolveStoryClock } from './core/story/facts/scene-frame.js';
-const RUNTIME_VERSION='1.1.60';
+import { extractStoryTimeDetail, resolveStoryClock } from './core/story-time-parse.js';
+const RUNTIME_VERSION='1.1.61';
 const base=new URL('.',import.meta.url),marker=globalThis.crypto?.randomUUID?.()||'unavailable';
-let stopDiagnostics=null,storyWork=null,viewportDecorator=null,longTaskMonitor=null,cancelIdleCover=null,lastContextCapture=null;
-function cleanupPerfAndXray(){viewportDecorator?.dispose?.();viewportDecorator=null;longTaskMonitor?.dispose?.();longTaskMonitor=null;cancelIdleCover?.();cancelIdleCover=null;lastContextCapture=null;}
-function captureWorldInfo(payload){const entries=normalizeWorldInfoEntries(payload);const cur=lastContextCapture||{at:0,raw:null,worldInfo:[],model:'',maxContext:0};lastContextCapture={...cur,worldInfo:entries,wiAt:Date.now()};}
-function captureMainPrompt(payload){if(!payload||payload.dryRun)return;const raw=Array.isArray(payload)?payload:Array.isArray(payload.chat)?payload.chat:Array.isArray(payload.messages)?payload.messages:typeof payload.prompt==='string'?payload.prompt:typeof payload==='string'?payload:null;if(!raw||(Array.isArray(raw)&&!raw.length)||(typeof raw==='string'&&!raw.trim()))return;const cur=lastContextCapture||{};const freshWi=cur.wiAt&&Date.now()-cur.wiAt<15000?cur.worldInfo||[]:[];lastContextCapture={at:Date.now(),raw:structuredClone(raw),worldInfo:freshWi,wiAt:cur.wiAt||0,model:String(payload.model||cur.model||''),maxContext:Number(payload.max_context||payload.maxContext||cur.maxContext||0)};}
-function captureMainSettings(payload){if(!payload||payload.type==='quiet')return;const cur=lastContextCapture||{at:0,raw:null,worldInfo:[]};lastContextCapture={...cur,model:String(payload.model||cur.model||''),maxContext:Number(payload.max_context||payload.maxContext||cur.maxContext||0)};}
-function collectPhonePrompts(){const ctx=context(),ext=ctx?.extensionPrompts||{};const out=[];for(const [key,entry] of Object.entries(ext)){if(!key.startsWith('sttts.entry.')&&key!=='stTtsBiliWatch')continue;const text=String(entry?.value||'').trim();if(!text)continue;const title=promptTitles.get(key)||'';out.push(title?{key,text,title}:{key,text});}return out;}
-function inspectContextXray(){const ctx=context(),ch=ctx?.characters?.[ctx?.characterId]||null;const storyInfo=storyHost?.getXraySources?.()||{storyActivated:false,storySources:null,sendTrim:null,maxContext:0,capturedLastPrompt:null};const rawPrompts=ctx?.itemizedPrompts,lastEntry=Array.isArray(rawPrompts)&&rawPrompts.length?rawPrompts.at(-1):null;const capturedRaw=lastContextCapture?.raw??storyInfo.capturedLastPrompt?.raw??null;const itemizedRaw=lastEntry?.rawPrompt??lastEntry?.prompt??lastEntry?.messages??null;const raw=capturedRaw??itemizedRaw??null;const captureSource=capturedRaw?'captured':(itemizedRaw?'itemized':'none');const maxCtx=lastContextCapture?.maxContext||storyInfo.maxContext||Number(ctx?.maxContext||ctx?.chatCompletionSettings?.openai_max_context||0);return buildContextXray({rawPrompt:raw,capturedAt:lastContextCapture?.at||storyInfo.capturedLastPrompt?.at||0,captureSource,model:lastContextCapture?.model||String(ctx?.chatCompletionSettings?.openai_model||''),maxContext:maxCtx,worldInfoEntries:lastContextCapture?.worldInfo||[],storyActivated:storyInfo.storyActivated,storySources:storyInfo.storySources,sendTrim:storyInfo.sendTrim,phonePrompts:collectPhonePrompts(),chat:Array.isArray(ctx?.chat)?ctx.chat:[],characterName:String(ch?.name||ctx?.name2||''),characterDescription:String(ch?.description||ch?.data?.description||''),userName:String(ctx?.name1||'')});}
+let stopDiagnostics=null,storyWork=null,viewportDecorator=null,longTaskMonitor=null,cancelIdleCover=null;
+const listeners=[],prompts=new Set(),promptTitles=new Map();
+const contextCapture=createContextCapture({context:()=>context(),promptTitles,getStoryHost:()=>storyHost});
+function cleanupPerfAndXray(){viewportDecorator?.dispose?.();viewportDecorator=null;longTaskMonitor?.dispose?.();longTaskMonitor=null;cancelIdleCover?.();cancelIdleCover=null;contextCapture.clear();}
+const captureWorldInfo=payload=>contextCapture.captureWorldInfo(payload);
+const captureMainPrompt=payload=>contextCapture.captureMainPrompt(payload);
+const captureMainSettings=payload=>contextCapture.captureMainSettings(payload);
+const inspectContextXray=()=>contextCapture.inspectContextXray();
 let active=false,hooked=false,settings,player,panel,frame,observer,bodyObserver,renderTimer,floating,lineRaf,lineMedia,playbackMessage,selectedMessage,backend,enabling;
 let songHost=null,musicHost=null,biliPlayerHost=null,musicIsland=null,voiceIsland=null,pendingApp=null,renderEpoch=0,pictures=null,chats=null,momentsHost=null,wardrobeHost=null,generatorHost=null,appsHost=null,assistantHost=null,callHost=null,callIsland=null,msgIsland=null,pendingThread=null,memoryHost=null,voiceHost=null,soundHost=null,pendingDraw=null,legacy=false;
 let voiceWindowMessage=null,voiceWindowTail=null;
-let dialogueMessage=null,dialogueRevision=0,speech=null,noteIsland=null,momentsWatch=null,vnHost=null,bookHost=null,storyTools=null,storyHost=null,journalHost=null,roleExtractHost=null,songHostPromise=null,roleExtractHostPromise=null;
+let dialogueMessage=null,dialogueRevision=0,speech=null,noteIsland=null,momentsWatch=null,vnHost=null,bookHost=null,storyTools=null,storyHost=null,journalHost=null,roleExtractHost=null,songHostPromise=null,roleExtractHostPromise=null,biliPlayerHostPromise=null;
+const currentStoryHost=()=>storyHost?.current()||null;
+async function ensureStoryHost(reason='demand'){
+ if(!active||!storyHost)throw Error('剧情服务未就绪');
+ const host=await storyHost.ensureLoaded({reason});
+ if(!host)throw Error('剧情服务未就绪');
+ return host;
+}
 async function ensureSongHost(){
  if(songHost)return songHost;
  if(!songHostPromise){const owner=backend;songHostPromise=import('./host-song.js').then(({createSongHost})=>{if(backend!==owner||!active)return null;songHost=createSongHost({context,settings:seen,backend,memory:memoryHost});return songHost;}).catch(err=>{songHostPromise=null;throw err;});}
@@ -73,11 +80,15 @@ async function ensureRoleExtractHost(){
  if(!roleExtractHostPromise){const owner=backend;roleExtractHostPromise=import('./host-role-extract.js').then(({createRoleExtractHost})=>{if(backend!==owner||!active)return null;roleExtractHost=createRoleExtractHost({context,settings:seen,backend});return roleExtractHost;}).catch(err=>{roleExtractHostPromise=null;throw err;});}
  const host=await roleExtractHostPromise;if(!host)throw Error('角色提取服务未就绪');return host;
 }
- const listeners=[],prompts=new Set(),promptTitles=new Map();
+async function ensureBiliPlayerHost(){
+ if(biliPlayerHost)return biliPlayerHost;
+ if(!biliPlayerHostPromise){const owner=backend;biliPlayerHostPromise=import('./host-bili-player.js').then(({createHostBiliPlayer})=>{if(backend!==owner||!active)return null;biliPlayerHost=createHostBiliPlayer({context,settings:seen,backend,notice,openPhone:app=>{pendingApp=app||'browser';openPanel();frame?.contentWindow?.stTtsOpenApp?.();}});return biliPlayerHost;}).catch(err=>{biliPlayerHostPromise=null;throw err;});}
+ const host=await biliPlayerHostPromise;if(!host)throw Error('悬浮播放器服务未就绪');return host;
+}
 const MANUAL_STORY_TIME_KEY='stIphonieManualStoryTime';
 const storyClock={
  floor(){const chat=context()?.chat;return Array.isArray(chat)&&chat.length?chat.length-1:-1;},
- floorDetail(floor){if(!Number.isInteger(floor)||floor<0)return {time:'',snippet:''};const chat=context()?.chat;const msg=Array.isArray(chat)?chat[floor]:null;if(msg?.mes){const live=extractStoryTimeDetail(msg.mes);if(live.time)return live;}return storyHost?.floorStoryTimeDetail?.(floor)||{time:storyHost?.floorStoryTime?.(floor)||'',snippet:''};},
+ floorDetail(floor){if(!Number.isInteger(floor)||floor<0)return {time:'',snippet:''};const chat=context()?.chat;const msg=Array.isArray(chat)?chat[floor]:null;if(msg?.mes){const live=extractStoryTimeDetail(msg.mes);if(live.time)return live;}const sh=currentStoryHost();return sh?.floorStoryTimeDetail?.(floor)||{time:sh?.floorStoryTime?.(floor)||'',snippet:''};},
  floorTime(floor){return storyClock.floorDetail(floor).time;},
  readManual(){const meta=context()?.chatMetadata||context()?.chat_metadata;const m=meta?.[MANUAL_STORY_TIME_KEY];return m&&typeof m==='object'&&typeof m.text==='string'&&m.text.trim()?m:null;},
  writeManual(entry){const ctx=context();const meta=ctx?.chatMetadata||ctx?.chat_metadata;if(!meta)return;if(entry){meta[MANUAL_STORY_TIME_KEY]=entry;}else{delete meta[MANUAL_STORY_TIME_KEY];}try{ctx?.saveMetadataDebounced?.();}catch{}},
@@ -141,7 +152,7 @@ function refreshSpace(){if(!active||!backend)return;clearTimeout(spaceRetry);con
  const follow=(attempt=0)=>{if(!active||!backend||turn!==spaceTurn)return;try{backend.setSpace(openSpace());if(!backend.here()?.pending){for(const id of [...awaitingStoryReplies.keys()]) processReceivedStoryReply(id);memoryHost?.refreshStory();tagSpeakers((context()?.chat||[]).slice(-200));inject();return;}}catch{backend.setSpace({key:'',name:'',members:[]});}
   // Bounded retries only; later host render/receive events can also finish loading the identity. Never invent a fallback key.
   if(attempt<20)spaceRetry=setTimeout(()=>follow(attempt+1),100);};follow();}
-function spaceChanged(){clearPrompts();injectedSpaceKey='';storyGeneration.drawTurn=null;awaitingStoryReplies.clear();for(const t of settleTimers)clearTimeout(t);settleTimers.clear();settleRetries.clear();for(const t of phoneSyncTimers.values())clearTimeout(t);phoneSyncTimers.clear();for(const t of healTimers.values())clearTimeout(t);healTimers.clear();viewportDecorator?.reset?.();lastContextCapture=null;chatIdentity?.change();chatIdentityHost?.change();refreshSpace();momentsHost?.storyReady?.().then(()=>{if(active)inject();}).catch(()=>{});}
+function spaceChanged(){clearPrompts();injectedSpaceKey='';storyGeneration.drawTurn=null;awaitingStoryReplies.clear();for(const t of settleTimers)clearTimeout(t);settleTimers.clear();settleRetries.clear();for(const t of phoneSyncTimers.values())clearTimeout(t);phoneSyncTimers.clear();for(const t of healTimers.values())clearTimeout(t);healTimers.clear();viewportDecorator?.reset?.();contextCapture.clear();chatIdentity?.change();chatIdentityHost?.change();refreshSpace();momentsHost?.storyReady?.().then(()=>{if(active)inject();}).catch(()=>{});}
 function pendingSpace(){if(backend?.here()?.pending)refreshSpace();}
 function tavernAvatars(){const ctx=context(),thumb=(type,file)=>typeof ctx?.getThumbnailUrl==='function'?ctx.getThumbnailUrl(type,file):`/thumbnail?type=${type}&file=${encodeURIComponent(file)}`,characters={};
  for(const c of ctx?.characters||[])if(c?.name&&c.avatar&&c.avatar!=='none'&&!characters[c.name])characters[c.name]=thumb('avatar',c.avatar);
@@ -175,6 +186,8 @@ function formats(){return knownFormats(settings);}
 // the lines are voiced after the reply, with the voice preset's prompt for the speakers of this chat.
 const storyFormat=()=>settings.presets.find(p=>p.id===settings.activePreset)?.format||DEFAULT_FORMAT;
 const voicePlan={wanted:()=>voiceOn()&&settings.general.voiceMode==='separate',has:text=>parsed(text).lines.length>0,format:storyFormat,
+ knownFormats:()=>formats(),
+ languageOf:role=>resolveRoleLanguage(role,seen()),
  rules:()=>{const only=speakers();return promptPlan(seen(),modelRules(seen(),only),only).map(p=>p.text).join('\n\n');},
  strip:text=>{const {lines}=parsed(text);let out='',at=0;for(const l of lines){out+=text.slice(at,l.start)+(l.tagOnly?'':'“'+l.translation+'”');at=l.end;}return out+text.slice(at);}};
 // What a reply shows: picture tags become placeholders, sound tags small chips (left out while 音效 is off), voice lines
@@ -192,7 +205,7 @@ const drawOn = () => settings?.draw?.enabled === true;
 const savedPicFilter = id => {
   if (drawOn()) return null;
   const pics = context()?.chat?.[id]?.extra?.sttts_pics;
-  return tag => tag.tagName === 'i-img' || hasSavedPicture(pics, tag.hash);
+  return tag => (tag.tagName === 'i-img' && Boolean(tag.spec)) || hasSavedPicture(pics, tag.hash);
 };
 function transform(text,marks=false,id){const cleanInput=typeof text==='string'&&text.includes('sttts-')?unbakeStaleDom(text):text;const hidden=settings?.general?.hideStoryWaves===true,compatGallery=settings?.draw?.compatGallery===true,keepPic=savedPicFilter(id);const prePic=phoneNote(withoutOutfits(cleanInput));let picOut;if(compatGallery){const all=parsePictures(prePic);lastPics=keepPic?all.filter(keepPic):all;picOut=keepPic?withoutPictures(prePic,{keep:keepPic}):withoutPictures(prePic);}else if(marks){const mp=markPictures(prePic,keepPic?{keep:keepPic}:undefined);lastPics=mp.tags;picOut=mp.text;}else{lastPics=[];picOut=renderPictures(prePic,marker,{passive:hidden,pictures:context()?.chat?.[id]?.extra?.sttts_pics||{},keep:keepPic});}const out=renderBgm(renderSounds(picOut,marker,!hidden&&soundsOn()),marker,!hidden&&settings?.music?.bgm&&settings.music.bgm!=='off');const p=parsed(out);lastRoles=p.lines.map(l=>l.role);
  // 心声 (its emotion says so, or the preset's marks wrap it) is shown in the story's italics, not as a quoted line.
@@ -366,19 +379,27 @@ async function generateFloorVoice(id) {
  let snap = currentMessage(id);
  if (!snap) throw Error('楼层内容已变化');
  let lines = messageLines(snap);
+ const coverage = (typeof analyzeVoiceCoverage === 'function' && typeof storyFormat === 'function' && typeof formats === 'function')
+  ? analyzeVoiceCoverage(snap.raw, storyFormat(), settings.narration, {knownFormats: formats()})
+  : {hasMissing: false};
+ const needsFill = !lines.length || (coverage.hasMissing && !pictures.isVoiceSettled?.(snap.message, snap.raw, snap.swipe));
  const controller = new AbortController(), {signal} = controller;
- const job = {id, controller, signal, snap: lines.length ? snap : null, total: lines.length, ready: 0, skipped: 0};
+ const job = {id, controller, signal, snap: lines.length && !needsFill ? snap : null, total: lines.length, ready: 0, skipped: 0};
  floorVoiceJob = job;
- notice(lines.length ? '开始生成这层的语音' : '正在标注这层的台词');
+ notice(!lines.length ? '正在标注这层的台词' : needsFill ? '正在补标漏配的台词并准备语音' : '开始生成这层的语音');
+ let fillRes = null;
  try {
-  if (!lines.length) {
+  if (needsFill) {
    const revision = replyRevision(context, id, settings.narration);
-   await pictures.voiceMessage(id);
+   fillRes = await pictures.voiceMessage(id, {mode: 'fill', detailed: true, allowEmpty: true});
    if (signal.aborted || !revision?.current()) return;
    snap = currentMessage(id);
    if (!snap) return;
    lines = messageLines(snap);
-   if (!lines.length) throw Error('这层还没有可配音的台词');
+   if (!lines.length) {
+    if (fillRes?.status === 'non_dialogue') { notice('这层楼没有需要配音的对白'); return; }
+    throw Error(fillRes?.error || '这层还没有可配音的台词');
+   }
    job.snap = snap;
    job.total = lines.length;
   }
@@ -389,7 +410,13 @@ async function generateFloorVoice(id) {
   if (signal.aborted || !valid()) return;
   if (job.ready + job.skipped < job.total) { notice(`已准备 ${job.ready}/${job.total} 句，可从楼层工具继续生成`); return; }
   const skipped = job.skipped ? `，跳过 ${job.skipped} 句未配置音色的台词` : '';
-  notice(job.ready ? (made ? `已准备 ${job.ready} 句语音` : '这层的语音已就绪') + skipped : '这层台词还没有配置音色');
+  const unmatchedNote = fillRes?.unmatched ? `（另有 ${fillRes.unmatched} 处候选未匹配，可重试补标）` : '';
+  const addedPrefix = fillRes?.voiced ? `已补标 ${fillRes.voiced} 句，` : '';
+  if (unmatchedNote) {
+   notice(`${addedPrefix}已准备 ${job.ready}/${job.total} 句语音${skipped}${unmatchedNote}`);
+  } else {
+   notice(job.ready ? addedPrefix + (made ? `已准备 ${job.ready} 句语音` : '这层的语音已就绪') + skipped : '这层台词还没有配置音色');
+  }
  } catch (error) {
   if (!signal.aborted) throw Error(`整楼语音未完成（${job.ready}/${job.total || '—'}） · ${error.message}`);
  } finally { if (floorVoiceJob === job) floorVoiceJob = null; }
@@ -920,228 +947,20 @@ function openGame(name){
  el.append(f);document.body.append(el);
  gameOverlay={el,stop:()=>window.removeEventListener('message',message)};return true;}
 function connect(source){
- if(!active||source!==frame?.contentWindow)throw Error('设置页面未连接');
- const owner=backend,api=owner.api();
- const check=()=>{if(!active||backend!==owner||owner.closed||source!==frame?.contentWindow)throw Error('设置页面已失效，请重新打开');};
- return Object.freeze({...api,
-  get defaultFormat(){return api.defaultFormat;},
-  get defaultVoicePreset(){return api.defaultVoicePreset;},
-  get picTagFormat(){return api.picTagFormat;},
-  save:(next,revision)=>{check();return api.save({...next,floating:settings.floating},revision);},
-  appendChat:(id,messages,options)=>{check();return api.appendChat(id,storyClock.stamp(messages),options);},
-  sendChatRecording:(id,value)=>{check();const stamped=storyClock.stamp([value||{kind:'voice'}])[0]||{};return api.sendChatRecording(id,{...(value||{}),...(Number.isInteger(stamped.storyFloor)?{storyFloor:stamped.storyFloor}:{}),...(stamped.storyTime?{storyTime:stamped.storyTime}:{})});},
-  close:()=>{check();panel?.close();},
-  latest:()=>{check();const snap=latestMessage();return {id:snap?.id??-1,lines:snap?parsed(snap.raw).lines:[]};},
-  currentDialogue:()=>{check();return currentDialogue();},
-  listDialogueReplies:()=>{check();return listDialogueReplies();},
-  selectDialogue:(id,token)=>{check();return selectDialogue(id,token);},
-  assistantPresets:()=>{check();return assistantHost.presets();},
-  tavernConnectionProfiles:()=>{check();try{const svc=context()?.ConnectionManagerRequestService;if(!svc?.getSupportedProfiles)return {available:false,profiles:[]};return {available:true,profiles:(svc.getSupportedProfiles()||[]).map(p=>({id:String(p?.id||''),name:String(p?.name||p?.id||''),api:String(p?.api||''),model:String(p?.model||'')})).filter(p=>p.id)};}catch{return {available:false,profiles:[]};}},
-  assistantReasoningFormat:()=>{check();return assistantHost.reasoningFormat();},
-  assistantDisplay:(text,role,depth)=>{check();return assistantHost.display(text,role,depth);},
-  assistantContext:()=>{check();return assistantHost.context();},
-  assistantMemoryTidy:id=>{check();return assistantHost.memoryTidy(id,{force:true});},
-  assistantMemoryStatus:id=>{check();return assistantHost.memoryStatus(id);},
-  assistantMemoryEdit:(id,node,text)=>{check();assistantHost.memoryCancel(id);return api.assistantMemoryEdit(id,node,text);},
-  assistantMemoryRemove:(id,node)=>{check();assistantHost.memoryCancel(id);return api.assistantMemoryRemove(id,node);},
-  assistantMemoryForget:id=>{check();assistantHost.memoryCancel(id);return api.assistantMemoryForget(id);},
-  assistantReply:(id,text,options)=>{check();return assistantHost.reply(id,text,options);},
-  assistantReroll:(id,mid,options)=>{check();return assistantHost.reroll(id,mid,options);},
-  assistantRedraw:(id,mid,options)=>{check();return assistantHost.redraw(id,mid,options);},
-  assistantReadFiles:async (files,options)=>{check();const {readAssistantFiles}=await import('./assistant-files.js');return readAssistantFiles(files,{chat:options?.chat===true});},
-  editAssistantMessage:(id,mid,text,expectedText)=>{check();assistantHost.cancel(id);return api.editAssistantMessage(id,mid,text,expectedText);},
-  deleteAssistantMessage:(id,mid)=>{check();assistantHost.cancel(id);return api.deleteAssistantMessage(id,mid);},
-  selectAssistantVariant:(id,mid,selected)=>{check();assistantHost.cancel(id);return api.selectAssistantVariant(id,mid,selected);},
-  assistantProgress:id=>{check();return assistantHost.progress(id);},
-  assistantBusy:id=>{check();return assistantHost.busy(id);},
-  assistantCancel:id=>{check();assistantHost.cancel(id);},
-  assistantDrawBlock:(id,block,options)=>{check();return assistantHost.drawBlock(id,block,options);},
-  deleteAssistantThread:id=>{check();assistantHost.cancel(id);return api.deleteAssistantThread(id);},
-  clearAssistantThread:id=>{check();assistantHost.cancel(id);return api.clearAssistantThread(id);},
-  speak:lines=>{check();playbackMessage=null;return api.speak(lines);},
-  songWrite:async form=>{check();return (await ensureSongHost()).write(form);},
-  songRewrite:async (id,wish)=>{check();return (await ensureSongHost()).rewrite(id,wish);},
-  songWriteFor:async (id,form)=>{check();return (await ensureSongHost()).writeFor(id,form);},
-  songBusy:()=>!!songHost?.busy(),
-  musicStatus:()=>{check();return musicHost.status();},
-  musicPlayList:(list,at,which)=>{check();return musicHost.playList(list,at,which);},
-  musicPlayFrom:which=>{check();return musicHost.playFrom(which);},
-  musicMode:mode=>{check();musicHost.setMode(mode);},
-  musicPlay:track=>{check();return musicHost.play(track);},
-  musicToggle:()=>{check();return musicHost.toggle();},
-  musicNext:()=>{check();return musicHost.next();},
-  musicPrev:()=>{check();return musicHost.prev();},
-  musicStop:()=>{check();musicHost.stop();},
-  musicSeek:seconds=>{check();musicHost.seek(Number(seconds));},
-  play:(id,line)=>{check();playMessage(id,line);},
-  audition:(route,options)=>{check();playbackMessage=null;api.audition(route,options);},
-  tavernCards:()=>{check();const ctx=context();return [...(ctx?.characters||[]).filter(c=>c?.avatar).map(c=>({key:'card:'+c.avatar,name:c.name||''})),...(ctx?.groups||[]).filter(g=>g?.id).map(g=>({key:'group:'+g.id,name:g.name||''}))];},
-  recentMessages:limit=>{check();return pictures.recentMessages(Math.min(60,Math.max(1,Number(limit)||8)));},
-  insertImage:(id,photoId)=>{check();return pictures.insertImage(id,photoId);},
-  suggestPrompt:()=>{check();return pictures.suggestPrompt();},
-  writePrompt:(idea,cast,options)=>{check();return pictures.writePrompt(idea,cast,options);},
-  chatDrawPersona:()=>{check();return String(context()?.powerUserSettings?.persona_description||'').trim().slice(0,1500);},
-  autoPickVoice:name=>{check();return voiceHost.pick(String(name||''),{force:true});},
-  roleExtractSources:async ()=>{check();return (await ensureRoleExtractHost()).sources();},
-  roleExtractRun:async options=>{check();return (await ensureRoleExtractHost()).extract(options||{});},
-  groupSuggestRun:async options=>{check();return (await ensureRoleExtractHost()).suggestGroups(options||{});},
-  soundState:()=>{check();return soundHost.state();},
-  soundListen:id=>{check();return soundHost.listen(String(id||''));},soundTakeListen:(key,blob)=>{check();return soundHost.listenTake(String(key||''),blob);},soundPrompt:input=>{check();return soundHost.prompt({text:String(input?.text||''),mode:input?.mode==='apply'?'apply':'english',hint:String(input?.hint||'')});},
-  soundStopAmbience:()=>{check();soundHost.stopAmbience();},
-  chatPictureStats:()=>{check();return pictures.pictureStats();},
-  restoreLatestPhoneText:()=>{check();return chats.restoreLatestPhoneText();},
-  planLatestPictures:()=>{check();return pictures.planLatest();},planLatestVoice:()=>{check();return pictures.voiceLatest();},
-  clearChatPictures:()=>{check();return pictures.clearPictures();},
-  takeDraw:()=>{check();const value=pendingDraw;pendingDraw=null;return value;},
-  summarizeReading:prompt=>{check();return backend.generateText(context(),{use:"memory",prompt,trimNames:false,responseLength:1200});},theaterRefineCast:prompt=>{check();return backend.generateText(context(),{use:"memory",prompt,trimNames:false,responseLength:2048});},readingReply:options=>{check();return chats.readingReply(options);},readingNote:options=>{check();return chats.readingNote(options||{});},chatReply:(threadId,options)=>{check();return chats.reply(threadId,{reading:String(options?.reading||'').slice(0,6000),sources:options?.sources,pageKey:options?.pageKey});},chatReroll:threadId=>{check();return chats.reroll(threadId);},bubbleRewrite:options=>{check();return chats.bubbleRewrite(options||{});},drawRoleSticker:options=>{check();return chats.drawRoleSticker(options||{});},chatCancel:threadId=>{check();chats.cancel(threadId);},
-  chatDrawPhoto:(threadId,messageId,allowPaid)=>{check();return chats.drawPhoto(threadId,messageId,{allowPaid:allowPaid===true});},
-  chatBring:(threadId,ids)=>{check();return chats.bring(threadId,ids);},
-  chatPendingBring:()=>{check();return chats.pendingBring();},
-  chatCancelBring:()=>{check();return chats.cancelBring();},
-  storyClockInfo:()=>{check();return storyClock.info();},
-  setManualStoryTime:(value,options)=>{check();return storyClock.setManual(value,options);},
-  storyFriendsStatus:()=>{check();return chats.storyFriendsStatus(speakers());},
-  chatTyping:threadId=>{check();return chats.typing(threadId);},
-  chatAskFriend:(threadId,text)=>{check();return chats.askFriend(threadId,text);},
-  chatSeesPictures:()=>{check();return chats.seesPictures();},
-  momentsRefresh:()=>{check();return momentsHost.refresh();},wardrobeInspect:options=>{check();return wardrobeHost.inspect(options);},wardrobeRecognizeBatch:ids=>{check();return wardrobeHost.recognizeBatch(ids);},wardrobeRecognize:(id,options)=>{check();return wardrobeHost.recognize(id,options);},wardrobeSuggest:options=>{check();return wardrobeHost.suggest(options||{});},wardrobeSaveOutfit:options=>{check();return wardrobeHost.saveOutfit(options||{});},wardrobeCardKey:()=>{check();const c=context();return c?.groupId ? "group:"+c.groupId : "card:"+(c?.characters?.[c.characterId]?.avatar || c?.name2 || "");},wardrobePresent:()=>{check();return wardrobeHost.present();},wardrobeStorySettings:enabled=>{check();return wardrobeHost.storySettings(enabled);},wardrobeDrawItems:options=>{check();return wardrobeHost.drawItems(options);},wardrobeDrawItem:options=>{check();return wardrobeHost.drawItem(options||{});},wardrobeTryOn:options=>{check();return wardrobeHost.tryOn(options||{});},generatorCard:()=>{check();return generatorHost.cardInfo();},generatorBusy:()=>{check();return generatorHost.busy();},generatorOpening:form=>{check();return generatorHost.opening(form||{});},generatorWriteOpening:(text,options)=>{check();return generatorHost.writeOpening(text,options||{});},generatorPersona:form=>{check();return generatorHost.persona(form||{});},generatorSavePersona:value=>{check();return generatorHost.savePersona(value||{});},generatorUsePersona:id=>{check();return generatorHost.usePersona(id);},generatorDirections:form=>{check();return generatorHost.directions(form||{});},generatorSteer:direction=>{check();return generatorHost.steer(direction||null);},generatorSteering:()=>{check();return generatorHost.steering();},generatorTheater:form=>{check();return generatorHost.theater(form||{});},generatorPlay:id=>{check();return generatorHost.playTheater(id);},
-  momentsReact:id=>{check();return momentsHost.react(id);},
-  momentsReply:(id,commentId)=>{check();return momentsHost.reply(id,commentId);},
-  momentsDrawImage:(id,allowPaid,tags)=>{check();return momentsHost.drawImage(id,{allowPaid,tags:typeof tags==='string'?tags:''});},
-  momentsBring:id=>{check();return momentsHost.bring(id);},
-  momentsPendingBring:()=>{check();return momentsHost.pendingBring();},
-  momentsCancelBring:()=>{check();return momentsHost.cancelBring();},
-  momentsBusy:()=>{check();return momentsHost.busy();},
-  forumRefresh:()=>{check();return appsHost.forumRefresh();},
-  forumReact:id=>{check();return appsHost.forumReact(id);},
-  forumReply:(id,replyId)=>{check();return appsHost.forumReply(id,replyId);},
-  forumDrawImage:(id,allowPaid,tags)=>{check();return appsHost.forumDrawImage(id,{allowPaid,tags:typeof tags==='string'?tags:''});},
-  forumBusy:()=>{check();return appsHost.busy('forum');},
-  peekLook:(name,keep)=>{check();return appsHost.peekLook(name,{keep:keep===true});},
-  memoryTidy:threadId=>{check();return memoryHost.tidy(threadId,{force:true});},
-  memoryStatus:threadId=>{check();return memoryHost.status(threadId);},
-  storyExactInfo:async preset=>{check();const {readStoryExact}=await import('./story-exact.js');const r=await readStoryExact(context,{...preset,lore:false});return {available:r.available,reason:r.reason,presetName:r.presetName,entries:r.entries.map(e=>({id:e.id,title:e.title,text:e.text.slice(0,160)}))};},
-  storySources:()=>{check();return memoryHost.storySources();},
-  storySnapshot:()=>{check();return storyHost.snapshot();},
-  storyActivate:mode=>{check();return storyHost.activate(mode);},
-  storyApplyMode:mode=>{check();return storyHost.applyMode(mode);},
-  storyDisable:()=>{check();return storyHost.disableForChat();},
-  storyCarryOverNewChat:options=>{check();return storyHost.carryOverToNewChat(options||{});},
-  storyPackCarryOver:options=>{check();return storyHost.packCarryOverCapsule(options||{});},
-  storyApplyCarryOver:options=>{check();return storyHost.applyCarryOverCapsule(options||{});},
-  storyClearCarryOver:()=>{check();return storyHost.clearCarryOverCapsule();},
-  storySaveSettings:patch=>{check();return storyHost.saveSettings(patch||{});},
-  storySavePreset:options=>{check();return storyHost.savePreset(options||{});},
-  storyApplyPreset:options=>{check();return storyHost.applyPreset(options||{});},
-  storyDeletePreset:id=>{check();return storyHost.deletePreset(String(id||''));},
-  storyScan:()=>{check();return storyHost.scanNow();},
-  storyPreviewGeneration:options=>{check();return storyHost.previewGeneration(options||{});},
-  storyGenerate:options=>{check();return storyHost.generateSummary(options||{});},
-  storyFetchModels:options=>{check();return storyHost.fetchModels(options||{});},
-        storyPreviewTags:options=>{check();return storyHost.previewTagRules(options);},
-        storySendPlan:()=>{check();return storyHost.sendPlan();},
-        storyTestModel:kind=>{check();return storyHost.testStoryModel(kind);},
-  storyPreviewBackfill:options=>{check();return storyHost.previewBackfill(options||{});},
-  storyBackfill:options=>{check();return storyHost.backfill(options||{});},
-  storyImportExternal:options=>{check();return storyHost.importExternalMemory(options||{});},
-  storyReviewDraft:options=>{check();return storyHost.reviewDraft(options||{});},
-  storyQueueAction:options=>{check();return storyHost.queueAction(options||{});},
-  storyEditSummary:options=>{check();return storyHost.editSummary(options||{});},
-  storyDeleteSummary:options=>{check();return storyHost.deleteSummary(options||{});},
-  storyUndoSummary:()=>{check();return storyHost.undoSummary();},
-  storyHideFloors:options=>{check();return storyHost.hideFloors(options||{});},
-  storyConsolidateFacts:options=>{check();return storyHost.consolidateFacts(options||{});},
-  storySaveFactCard:card=>{check();return storyHost.saveFactCard(card||{});},
-  storyDeleteFactCard:id=>{check();return storyHost.deleteFactCard(String(id||''));},
-  storyMergeFactCards:(targetId,sourceId)=>{check();return storyHost.mergeFactCards(String(targetId||''),String(sourceId||''));},
-  storyResolveFactConflict:(id,choice)=>{check();return storyHost.resolveFactConflict(String(id||''),choice);},
-  storyUndoFacts:()=>{check();return storyHost.undoFacts();},
-  storyFactCardHistory:id=>{check();return storyHost.factCardHistory(String(id||''));},
-  storyImportLegacyFacts:()=>{check();return storyHost.importLegacyFacts();},
-  storyVectorIndex:options=>{check();return storyHost.vectorIndex(options||{});},
-  storyVectorSearch:query=>{check();return storyHost.vectorSearch(String(query||''),{previewOnly:true});},
-  storyLocalSearch:query=>{check();return storyHost.localSearch(String(query||''));},
-  storyGetCardDossier:id=>{check();return storyHost.getCardDossier(String(id||''));},
-  storyToggleArchiveBookmark:options=>{check();return storyHost.toggleArchiveBookmark(options||{});},
-  storySetArchiveMotif:options=>{check();return storyHost.setArchiveMotif(options||{});},
-  storyInspectPrompt:()=>{check();return storyHost.inspectPrompt({rawPrompt:lastContextCapture?.raw,capturedAt:lastContextCapture?.at||0,model:lastContextCapture?.model||'',maxContext:lastContextCapture?.maxContext||0,worldInfoEntries:lastContextCapture?.worldInfo||[],phonePrompts:collectPhonePrompts()});},
-  inspectContextXray:()=>{check();return inspectContextXray();},
-  storyGetFloor:floor=>{check();return storyHost.getFloorExcerpt(Number(floor));},
-  storyScrollFloor:floor=>{check();return storyHost.scrollToFloor(Number(floor));},
-  storyEconomyInspector:()=>{check();return storyHost.getEconomyInspector();},
-  storyEconomyCommit:(input,options)=>{check();return storyHost.commitEconomyAction(input||{},options||{});},
-  storyEconomyRetract:(eventId,options)=>{check();return storyHost.retractEconomyEvent(String(eventId||''),options||{});},
-  storyEconomySetLock:(fieldKey,locked,options)=>{check();return storyHost.setEconomyFieldLock(String(fieldKey||''),locked!==false,options||{});},
-  storyEconomyResolvePending:(pendingId,options)=>{check();return storyHost.resolvePendingEconomyItem(String(pendingId||''),options||{});},
-  storyEconomyExport:()=>{check();return storyHost.exportEconomyBackup();},
-  storyEconomyImport:payload=>{check();return storyHost.importEconomyBackup(payload);},
-  storyGetSummaryVeins:(hash,opts)=>{check();return storyHost.getSummaryVeins(String(hash||''),opts||{});},
-  storyRejectVeinLink:(linkId,opts)=>{check();return storyHost.rejectSummaryVeinLink(String(linkId||''),opts||{});},
-  storyCorrectVeinLink:(linkId,patch)=>{check();return storyHost.correctSummaryVeinLink(String(linkId||''),patch||{});},
-  storyExportConfig:()=>{check();return storyHost.exportConfig();},
-  storyImportConfig:json=>{check();return storyHost.importConfig(json);},
-  journalSnapshot:()=>{check();return journalHost.snapshot();},
-  journalSetAction:options=>{check();return journalHost.setAction(options||{});},
-  journalClearActions:()=>{check();return journalHost.clearActions();},
-  journalSaveManual:payload=>{check();return journalHost.saveManual(payload||{});},
-  journalDeleteManual:(kind,id)=>{check();return journalHost.deleteManual(String(kind||''),String(id||''));},
-  journalSetItemPhoto:(name,photoId)=>{check();return journalHost.setItemPhoto(String(name||''),String(photoId||''));},
-  journalSetChatSync:enabled=>{check();return journalHost.setChatSync(enabled!==false);},
-  journalExtractFromStory:()=>{check();return journalHost.extractFromStory();},
-  journalCalendarSaveConfig:patch=>{check();return journalHost.calendarSaveConfig(patch||{});},
-  journalCalendarAdvance:opts=>{check();return journalHost.calendarAdvance(opts||{});},
-  journalCalendarSaveSchedule:item=>{check();return journalHost.calendarSaveSchedule(item||{});},
-  journalCalendarDeleteSchedule:id=>{check();return journalHost.calendarDeleteSchedule(String(id||''));},
-  journalCalendarToggleSchedule:id=>{check();return journalHost.calendarToggleSchedule(String(id||''));},
-  journalCalendarSavePlotline:item=>{check();return journalHost.calendarSavePlotline(item||{});},
-  journalCalendarDeletePlotline:id=>{check();return journalHost.calendarDeletePlotline(String(id||''));},
-  journalCalendarSaveInvite:item=>{check();return journalHost.calendarSaveInvite(item||{});},
-  journalCalendarUpdateInvite:(id,patch)=>{check();return journalHost.calendarUpdateInvite(String(id||''),patch||{});},
-  journalCalendarDeleteInvite:id=>{check();return journalHost.calendarDeleteInvite(String(id||''));},
-  journalCalendarSaveDateNote:(dateKey,note)=>{check();return journalHost.calendarSaveDateNote(String(dateKey||''),String(note||''));},
-  journalCalendarRollEvents:opts=>{check();return journalHost.calendarRollWorldEvents(opts||{});},
-  journalCalendarAiSetup:()=>{check();return journalHost.calendarAiSetup();},
-  journalJumpFloor:floor=>{check();return journalHost.jumpFloor(floor);},
-  peekBusy:()=>{check();return appsHost.busy('peek');},
-  peekDraw:(name,index,allowPaid,options={})=>{check();return appsHost.peekDraw(name,index,{...options,allowPaid:allowPaid===true});},
-  callStatus:()=>{check();return callHost.status();},
-  callDial:name=>{check();return callHost.dial(name);},
-  callAnswer:()=>{check();return callHost.answer();},
-  callDecline:()=>{check();return callHost.decline();},
-  callHangup:()=>{check();return callHost.hangup();},
-  callSay:text=>{check();return callHost.say(text);},
-  callReply:()=>{check();return callHost.reply();},
-  callRetry:()=>{check();return callHost.retry();},
-  callReplay:index=>{check();return callHost.replay(index);},
-  callLevel:()=>{check();return player?.sink?.loudness?.()??0;},
-  takeThread:()=>{check();const id=pendingThread;pendingThread=null;return id;},
-  takeApp:()=>{check();const name=pendingApp;pendingApp=null;return name;},
-   playFavorite:id=>{check();playbackMessage=null;return api.playFavorite(id);},
-  diagnose:()=>{check();return diagnose();},
-  tavernAvatars:()=>{check();return tavernAvatars();},
-  loreBooks:async options=>{check();return loreBooks(context,undefined,{full:options?.full===true,extra:Array.isArray(options?.extra)?options.extra:[]});},loreNames:async()=>{check();return loreNames();},loreTry:async input=>{check();return chats.loreTest(input&&typeof input==='object'?input:{});},
-  panelFloating:()=>{check();return !!panel?.classList.contains('floating');},
-  panelDrag:(phase,sx,sy)=>{check();return panelDrag(phase,sx,sy);},
-  panelSize:()=>{check();return panelSize();},
-  panelFull:(on,source)=>{check();return panelFull(on,source);},
-  panelSizeName:()=>{check();return PANEL_NAMES[place.size||'m'];},
-  userName:()=>{check();return context()?.name1||'';},
-  exportBackup:async(parts,options)=>{check();const manifest=await fetch(new URL('manifest.json',base)).then(r=>r.ok?r.json():null).catch(()=>null);return api.exportBackup(parts,manifest?.version||'',options);},
-  vnStart:from=>{check();return vnHost.open(from);},
-  // 绘本 (host-book.js): the open chat, its story, the text model, reading a page, a page's sound for an export.
-  bedtimeCreate:form=>{check();return bedtimeHost.create(form||{});},bedtimeSource:(id,chapter)=>{check();return bedtimeHost.source(id,chapter);},bedtimeRoles:()=>{check();return bedtimeHost.roles();},bedtimeStatus:()=>{check();return bedtimeHost.status();},bedtimePlay:(id,options)=>{check();return bedtimeHost.play(id,options);},bedtimeMix:options=>{check();return bedtimeHost.adjust(options);},bedtimeStop:()=>{check();return bedtimeHost.stop();},bedtimeAudio:id=>{check();return bedtimeHost.audio(id);},
-  bookInfo:()=>{check();return bookHost.info();},bookSource:(from,to)=>{check();return bookHost.source(Number(from)||0,to==null?Infinity:Number(to));},bookWrite:(system,user,options)=>{check();return bookHost.write(system,user,options||{});},bookMessages:()=>{check();return bookHost.messages();},bookReferences:options=>{check();return bookHost.references(options||{});},
-  bookRead:(lines,onLine)=>{check();playbackMessage=null;return bookHost.read(Array.isArray(lines)?structuredClone(lines):[],{onLine:typeof onLine==='function'?onLine:null});},bookSound:(kind,name)=>{check();return bookHost.sound(String(kind||''),String(name||''));},bookSounds:()=>{check();return bookHost.soundList();},bookAudio:lines=>{check();return bookHost.audio(Array.isArray(lines)?structuredClone(lines):[]);},bookNarration:()=>{check();return bookHost.narration();},bookStage:(id,at)=>{check();return bookHost.open(String(id||''),Number(at)||0);},
-  gameStart:name=>{check();return openGame(String(name));},
-  biliDock:payload=>{check();const snap=biliPlayerHost?.open(payload&&typeof payload==='object'?structuredClone(payload):{})||null;if(snap?.open&&panel?.open&&!panel.classList.contains('floating'))panel.close();return snap;},
-  biliState:()=>{check();return biliPlayerHost?.state()||null;},
-  biliControl:(action,value)=>{check();return biliPlayerHost?.control(String(action||''),value)||null;},
-  vnSprite:(name,blob,options)=>{check();const o=options||{};return vnHost.setSprite(name,blob,{look:String(o.look||''),outfit:String(o.outfit||''),seed:Number(o.seed),add:o.add===true,use:String(o.use||''),drop:typeof o.drop==='string'?o.drop:'',mix:typeof o.mix==='boolean'?o.mix:undefined,dropOutfit:o.dropOutfit===true});},
-  vnWear:()=>{check();return vnHost.wear();},
-  vnSetWear:(name,id)=>{check();return vnHost.setWear(name,id);},vnMoveFile:(blob,options)=>{check();const o=options||{};return vnHost.setMoveFile(blob||null,{id:String(o.id||''),...(o.label!=null?{label:String(o.label)}:{}),...(o.words!=null?{words:Array.isArray(o.words)?o.words.map(String):String(o.words)}:{}),remove:o.remove===true});},vnModel:(name,blob,options)=>{check();const o=options||{};return vnHost.setModel(name,blob||null,{id:String(o.id||''),...(o.use!==undefined?{use:String(o.use||'')}:{}),remove:o.remove===true,...(o.frame!=null?{frame:String(o.frame)}:{}),...(o.zoom!=null?{zoom:Number(o.zoom)}:{}),...(o.lift!=null?{lift:Number(o.lift)}:{}),...(o.map&&typeof o.map==='object'?{map:structuredClone(o.map)}:{}),...(Array.isArray(o.keep)?{keep:o.keep.map(String)}:{}),...(o.acts&&typeof o.acts==='object'?{acts:structuredClone(o.acts)}:{})});},
-  vnLastPick:name=>{check();return vnHost.lastPick(String(name||''));},
-  tagText:(text,mode,wish)=>{check();if(!['translate','revise'].includes(mode))throw Error('不认识的改法');return pictures.tagText(String(text||''),mode,String(wish||''));},
-  noteError:text=>{check();remember(text,'error');}
+ return buildHostPanelBridge(source,{
+  isActive:()=>active,getFrame:()=>frame,getBackend:()=>backend,getSettings:()=>settings,getPanel:()=>panel,getPlayer:()=>player,
+  context,storyClock,base,remember,latestMessage,parsed,currentDialogue,listDialogueReplies,selectDialogue,
+  playMessage,clearPlaybackMessage:()=>{playbackMessage=null;},speakers,
+  getAssistantHost:()=>assistantHost,ensureSongHost,getSongHost:()=>songHost,getMusicHost:()=>musicHost,
+  getPictures:()=>pictures,getVoiceHost:()=>voiceHost,ensureRoleExtractHost,getSoundHost:()=>soundHost,
+  getChats:()=>chats,getMomentsHost:()=>momentsHost,getWardrobeHost:()=>wardrobeHost,getGeneratorHost:()=>generatorHost,getAppsHost:()=>appsHost,
+  getMemoryHost:()=>memoryHost,getStoryLoader:()=>storyHost,currentStoryHost,ensureStoryHost,
+  contextCapture,getJournalHost:()=>journalHost,getCallHost:()=>callHost,getVnHost:()=>vnHost,getBedtimeHost:()=>bedtimeHost,
+  getBookHost:()=>bookHost,getBiliPlayerHost:()=>biliPlayerHost,ensureBiliPlayerHost,openGame,
+  takeDraw:()=>{const value=pendingDraw;pendingDraw=null;return value;},
+  takeThread:()=>{const id=pendingThread;pendingThread=null;return id;},
+  takeApp:()=>{const name=pendingApp;pendingApp=null;return name;},
+  diagnose,tavernAvatars,panelDrag,panelSize,panelFull,getPanelSizeName:()=>PANEL_NAMES[place.size||'m'],
  });
 }
 // Listened to in the capture phase, so a theme or extension that stops clicks inside messages cannot swallow it.
@@ -1203,9 +1022,9 @@ function syncFloating(){
  floating.update({phase:player.phase,message:player.message,engine:player.engine,speaker:player.speaker});
 }
 async function enableInternal(){if(active || window.frameElement?.hasAttribute('data-stip-tavern'))return;const ctx=context();// generateRaw joined the context in 1.13.2, which also ignores minimum_client_version: this keeps older taverns out.
- if(!ctx?.setExtensionPrompt||!ctx.generateRaw||!(ctx.messageFormatter?.addHook||ctx.messageFormatting)||!ctx.updateMessageBlock||!ctx.eventSource?.on||!ctx.eventSource?.removeListener||!ctx.eventTypes||!ctx.extensionSettings||!ctx.saveSettingsDebounced){notice('ST-iPhonie 需要 SillyTavern 1.13.2 或更新版本');return;}if(!globalThis.crypto?.getRandomValues||!globalThis.crypto?.randomUUID){notice('当前浏览器缺少随机数功能，请更新浏览器');return;}if(!globalThis.AudioContext){notice('当前浏览器没有网页音频（Web Audio）功能，不能播放语音；iPhone 需要 iOS 14.5 或更新');return;}speech=browserSpeech(window);backend=new TTSBackend({settings:ctx.extensionSettings[NAMESPACE],soundPack:new URL('sounds/',base).href,persist:storeSettings,notify:notice,change:status,unknown,speech,comfyPictures});stopDiagnostics?.();stopDiagnostics=installDiagnostics(window,(...args)=>backend?.reportDiagnostic(...args),{source:'小手机主页面',owned:text=>text.includes(base.href)});storyWork?.dispose();storyWork=storyIdle(window);cleanupPerfAndXray();longTaskMonitor=createLongTaskMonitor(window);viewportDecorator=createViewportDecorator({doc:document,win:window,scrollerOf:()=>findChatScroller(document,document.querySelector('#chat'))||document.querySelector('#chat'),onReveal:ids=>{if(active&&ids.size)queueRender(ids);}});settings=backend.settings;player=backend.player;chatIdentityHost=chatSaveHost({doc:document});chatIdentity=createChatSaveIdentity({context,card:openCard,readHeader:chatIdentityHost.readHeader,readPeers:chatIdentityHost.readPeers,chooseLegacy:chatIdentityHost.chooseLegacy,ready:()=>refreshSpace(),error:e=>{if(e?.code!=='CHAT_IDENTITY_CANCELLED')notice(e.message);}});pictures=createPictureHost({context,redrawMessage,settings:seen,backend,marker,scheduleRender,notice,voice:voicePlan,speakers,voiced:id=>{if(floorVoiceJob?.id!==id || floorVoiceJob.signal.aborted)prepareReply(id,voiceAhead([context()?.chat?.[id]]));},wardrobeTags:()=>wardrobeHost?.clothingTags?.()||null,wardrobeReady:()=>wardrobeHost?.ready?.()||Promise.resolve(null),phone:{wanted:()=>!!chats?.phoneAfter(),rule:()=>chats.phoneAfterPlan(speakers()),deliver:id=>chats.deliver(id)},audio:{soundsWanted:()=>soundsOn()&&settings?.sounds?.tagMode==='separate',bgmWanted:()=>!!(settings?.music?.bgm&&settings.music.bgm!=='off'&&settings?.music?.bgmTagMode==='separate'),soundsAvailable:()=>soundsOn(),bgmAvailable:()=>!!(settings?.music?.bgm&&settings.music.bgm!=='off'),rule:async({sounded,bgmed})=>{if(sounded&&soundHost?.reload)await soundHost.reload();return audioPlanRule({soundRule:sounded?(soundHost?.ruleText?.()||''):'',bgmRule:bgmed?(musicHost?.ruleText?.()||''):''});},applied:(id,{bgm,sounds})=>{if(sounds&&!vnHost?.showing){soundHost?.received?.(id);soundHost?.rendered?.(id);}if(bgm)musicHost?.rendered?.(id)?.catch?.(()=>{});}},openDraw:payload=>{pendingDraw=payload;openPanel();frame?.contentWindow?.stTtsOpenDraw?.();}});globalThis.stIphonie=publicApi({pictures,backend,open:app=>{pendingApp=app||null;openPanel();if(app)frame?.contentWindow?.stTtsOpenApp?.();},ask:async(title,text)=>{const c=SillyTavern.getContext?.();if(typeof c?.callGenericPopup!=='function')return globalThis.confirm(`${title}\n\n${text}`);const box=document.createElement('div');const h=document.createElement('h3');h.textContent=title;const p=document.createElement('p');p.textContent=text;box.append(h,p);return await c.callGenericPopup(box,c.POPUP_TYPE.CONFIRM)===c.POPUP_RESULT.AFFIRMATIVE;},voicedFloors});registerDrawCommand(ctx,()=>globalThis.stIphonie||null,notice);memoryHost=createMemoryHost({context,settings:()=>({...seen(),promptRules:settings.promptRules}),backend,notice,storyHost:()=>storyHost});voiceHost=createVoiceHost({context,settings:seen,backend,saidBy});soundHost=createSoundHost({context,settings:seen,backend,notice});callHost=createCallHost({context,settings:seen,backend,notice,ringing,memory:memoryHost,journal:{chatContextFor:(names,opts)=>journalHost?.chatContextFor?.(names,opts)||''},storyClock});callIsland=createCallIsland({status:()=>callHost.status(),phoneOpen:()=>!!panel?.open,open:()=>openPanel(),hangup:c=>c.state==='ringing'&&c.dir==='in'?callHost.decline():callHost.hangup(),say:text=>callHost.say(text),reply:()=>callHost.reply(),avatar:name=>{const ch=context()?.characters?.find(x=>x?.name===name);return ch?.avatar&&ch.avatar!=='none'?'/thumbnail?type=avatar&file='+encodeURIComponent(ch.avatar):'';}});backend.subscribe(e=>{if(e?.type==='call')callIsland?.refresh(e.call);});const tavernPic=name=>{const ch=context()?.characters?.find(x=>x?.name===name);return ch?.avatar&&ch.avatar!=='none'?'/thumbnail?type=avatar&file='+encodeURIComponent(ch.avatar):'';};msgIsland=createMessageIsland({load:id=>backend.getChatThread(id),phoneOpen:()=>!!panel?.open,openChat:id=>{pendingThread=id;openPanel();frame?.contentWindow?.stTtsOpenThread?.();},send:(id,text)=>backend.chatMutate(id,()=>backend.chats.append(id,storyClock.stamp([{from:'me',kind:'text',text}]),{read:true})),ask:id=>chats.reply(id),read:id=>backend.chatMutate(id,()=>backend.chats.markRead(id)),avatar:tavernPic,label:name=>settings?.chat?.remarks?.[name]||name});// 动态小窗: what is new in 朋友圈 while the phone is away; a tap opens the phone on 动态.
+ if(!ctx?.setExtensionPrompt||!ctx.generateRaw||!(ctx.messageFormatter?.addHook||ctx.messageFormatting)||!ctx.updateMessageBlock||!ctx.eventSource?.on||!ctx.eventSource?.removeListener||!ctx.eventTypes||!ctx.extensionSettings||!ctx.saveSettingsDebounced){notice('ST-iPhonie 需要 SillyTavern 1.13.2 或更新版本');return;}if(!globalThis.crypto?.getRandomValues||!globalThis.crypto?.randomUUID){notice('当前浏览器缺少随机数功能，请更新浏览器');return;}if(!globalThis.AudioContext){notice('当前浏览器没有网页音频（Web Audio）功能，不能播放语音；iPhone 需要 iOS 14.5 或更新');return;}speech=browserSpeech(window);backend=new TTSBackend({settings:ctx.extensionSettings[NAMESPACE],soundPack:new URL('sounds/',base).href,persist:storeSettings,notify:notice,change:status,unknown,speech,comfyPictures});stopDiagnostics?.();stopDiagnostics=installDiagnostics(window,(...args)=>backend?.reportDiagnostic(...args),{source:'小手机主页面',owned:text=>text.includes(base.href)});storyWork?.dispose();storyWork=storyIdle(window);cleanupPerfAndXray();longTaskMonitor=createLongTaskMonitor(window);viewportDecorator=createViewportDecorator({doc:document,win:window,scrollerOf:()=>findChatScroller(document,document.querySelector('#chat'))||document.querySelector('#chat'),onReveal:ids=>{if(active&&ids.size)queueRender(ids);}});settings=backend.settings;player=backend.player;chatIdentityHost=chatSaveHost({doc:document});chatIdentity=createChatSaveIdentity({context,card:openCard,readHeader:chatIdentityHost.readHeader,readPeers:chatIdentityHost.readPeers,chooseLegacy:chatIdentityHost.chooseLegacy,ready:()=>refreshSpace(),error:e=>{if(e?.code!=='CHAT_IDENTITY_CANCELLED')notice(e.message);}});pictures=createPictureHost({context,redrawMessage,settings:seen,backend,marker,scheduleRender,notice,voice:voicePlan,speakers,voiced:id=>{if(floorVoiceJob?.id!==id || floorVoiceJob.signal.aborted)prepareReply(id,voiceAhead([context()?.chat?.[id]]));},wardrobeTags:()=>wardrobeHost?.clothingTags?.()||null,wardrobeReady:()=>wardrobeHost?.ready?.()||Promise.resolve(null),phone:{wanted:()=>!!chats?.phoneAfter(),rule:()=>chats.phoneAfterPlan(speakers()),deliver:id=>chats.deliver(id)},audio:{soundsWanted:()=>soundsOn()&&settings?.sounds?.tagMode==='separate',bgmWanted:()=>!!(settings?.music?.bgm&&settings.music.bgm!=='off'&&settings?.music?.bgmTagMode==='separate'),soundsAvailable:()=>soundsOn(),bgmAvailable:()=>!!(settings?.music?.bgm&&settings.music.bgm!=='off'),rule:async({sounded,bgmed})=>{if(sounded&&soundHost?.reload)await soundHost.reload();return audioPlanRule({soundRule:sounded?(soundHost?.ruleText?.()||''):'',bgmRule:bgmed?(musicHost?.ruleText?.()||''):''});},applied:(id,{bgm,sounds})=>{if(sounds&&!vnHost?.showing){soundHost?.received?.(id);soundHost?.rendered?.(id);}if(bgm)musicHost?.rendered?.(id)?.catch?.(()=>{});}},openDraw:payload=>{pendingDraw=payload;openPanel();frame?.contentWindow?.stTtsOpenDraw?.();}});globalThis.stIphonie=publicApi({pictures,backend,open:app=>{pendingApp=app||null;openPanel();if(app)frame?.contentWindow?.stTtsOpenApp?.();},ask:async(title,text)=>{const c=SillyTavern.getContext?.();if(typeof c?.callGenericPopup!=='function')return globalThis.confirm(`${title}\n\n${text}`);const box=document.createElement('div');const h=document.createElement('h3');h.textContent=title;const p=document.createElement('p');p.textContent=text;box.append(h,p);return await c.callGenericPopup(box,c.POPUP_TYPE.CONFIRM)===c.POPUP_RESULT.AFFIRMATIVE;},voicedFloors});registerDrawCommand(ctx,()=>globalThis.stIphonie||null,notice);memoryHost=createMemoryHost({context,settings:()=>({...seen(),promptRules:settings.promptRules}),backend,notice,storyHost:currentStoryHost,ensureStoryHost:()=>storyHost?.ensureIfActive?.('memory_audience')});voiceHost=createVoiceHost({context,settings:seen,backend,saidBy});soundHost=createSoundHost({context,settings:seen,backend,notice});callHost=createCallHost({context,settings:seen,backend,notice,ringing,memory:memoryHost,journal:{chatContextFor:(names,opts)=>journalHost?.chatContextFor?.(names,opts)||''},storyClock});callIsland=createCallIsland({status:()=>callHost.status(),phoneOpen:()=>!!panel?.open,open:()=>openPanel(),hangup:c=>c.state==='ringing'&&c.dir==='in'?callHost.decline():callHost.hangup(),say:text=>callHost.say(text),reply:()=>callHost.reply(),avatar:name=>{const ch=context()?.characters?.find(x=>x?.name===name);return ch?.avatar&&ch.avatar!=='none'?'/thumbnail?type=avatar&file='+encodeURIComponent(ch.avatar):'';}});backend.subscribe(e=>{if(e?.type==='call')callIsland?.refresh(e.call);});const tavernPic=name=>{const ch=context()?.characters?.find(x=>x?.name===name);return ch?.avatar&&ch.avatar!=='none'?'/thumbnail?type=avatar&file='+encodeURIComponent(ch.avatar):'';};msgIsland=createMessageIsland({load:id=>backend.getChatThread(id),phoneOpen:()=>!!panel?.open,openChat:id=>{pendingThread=id;openPanel();frame?.contentWindow?.stTtsOpenThread?.();},send:(id,text)=>backend.chatMutate(id,()=>backend.chats.append(id,storyClock.stamp([{from:'me',kind:'text',text}]),{read:true})),ask:id=>chats.reply(id),read:id=>backend.chatMutate(id,()=>backend.chats.markRead(id)),avatar:tavernPic,label:name=>settings?.chat?.remarks?.[name]||name});// 动态小窗: what is new in 朋友圈 while the phone is away; a tap opens the phone on 动态.
  noteIsland=createNoteIsland({phoneOpen:()=>!!panel?.open,open:()=>{pendingApp='chat:moments';openPanel();frame?.contentWindow?.stTtsOpenApp?.();},avatar:tavernPic,label:name=>settings?.chat?.remarks?.[name]||name});momentsWatch=watchMoments({backend,notify:notes=>noteIsland?.show(notes)});
- backend.subscribe(e=>{if(e?.type==='partition')spaceChanged();});backend.subscribe(e=>{if(e?.type==='chat'&&e.friend)chats?.friendsReady?.().then(()=>{if(active)inject();}).catch(()=>{});if(e?.type!=='chat'||!msgIsland)return;if(e.incoming)msgIsland.show(e.threadId);else if(e.typing!==undefined)msgIsland.typing(e.threadId,e.typing);else msgIsland.changed(e.threadId);});chats=createChatHost({context,settings:seen,backend,notice,memory:memoryHost,journal:{chatContextFor:(names,opts)=>journalHost?.chatContextFor?.(names,opts)||''},storyClock,onPosts:posts=>momentsHost?.drawNew(posts),onCall:(name,reason)=>{try{callHost.ring(name,{reason});}catch{}}});stopChatClock=chats.startClock();momentsHost=createMomentsHost({context,settings:seen,backend,notice,memory:memoryHost,onStoryChange:()=>{if(active)inject();}});wardrobeHost=createWardrobeHost({context,settings:seen,backend,notice,onChange:list=>{chats?.outfitChanged(list).catch(()=>{});}});generatorHost=createGeneratorHost({context,settings:seen,backend,notice,memory:memoryHost});appsHost=createAppsHost({context,settings:seen,backend,memory:memoryHost,notice});musicHost=createMusicHost({context,settings:seen,backend,notice});biliPlayerHost=createHostBiliPlayer({context,settings:seen,backend,notice,openPhone:app=>{pendingApp=app||'browser';openPanel();frame?.contentWindow?.stTtsOpenApp?.();}});musicIsland=createMusicIsland({status:()=>musicHost.status(),phoneOpen:()=>!!panel?.open,callShown:()=>!!callIsland?.shown,open:()=>{pendingApp='music';openPanel();frame?.contentWindow?.stTtsOpenApp?.();},prev:()=>musicHost.prev(),toggle:()=>musicHost.toggle(),next:()=>musicHost.next()});backend.subscribe(e=>{if(e?.type==='music'||e?.type==='call'){musicIsland?.refresh();voiceIsland?.refresh();}});voiceIsland=createVoiceIsland({enabled:()=>settings.general.voiceIsland===true&&voiceOn(),latest:voiceWindowLines,now:()=>({id:playbackMessage?.id,index:player.queue[player.index]?.uiIndex,narration:player.queue[player.index]?.narration?player.queue[player.index].text:'',phase:player.phase,stepwise:!!player.stepwise,boundary:!!player.boundary}),playStep:playStepMessage,play:(id,i)=>playMessage(id,i),playAll:id=>playMessage(id),toggle:()=>player.toggle(),phoneOpen:()=>!!panel?.open,callShown:()=>!!callIsland?.shown});vnHost=createVnHost({context,settings:seen,backend,linesOf:id=>{const snap=currentMessage(id);return snap?messageLines(snap):[];},voiced:lineVoiced,play:playLine,narrate:narrateLine,sound:(id,index,o)=>soundHost?.stage(id,index,o).catch(()=>{}),music:(id,index)=>musicHost?.stage(id,index),sounds:soundsOn,musicOn:()=>settings?.music?.bgm==='auto',stop:()=>{if(['playing','generating','paused','waiting'].includes(player.phase))player.stop();},voiceOn,avatars:tavernAvatars,notice,closePanel:()=>{if(panel?.open)panel.close();},mouth:()=>player.sink.mouth?.()||null,onStageChange:syncVnStage});bedtimeHost=createBedtimeHost({context,settings:seen,backend,memory:memoryHost,storyContext:(ctx,options)=>assistantHost.storyContext(ctx,options)});bookHost=createBookHost({context,settings:seen,backend,sprite:(name,emotion)=>vnHost.bookSprite(name,emotion),sounds:()=>soundHost,closePanel:()=>{if(panel?.open)panel.close();},steps:id=>vnHost.bookSteps(id),lines:id=>{const snap=currentMessage(id);return snap?messageLines(snap).map((line,uiIndex)=>({...line,uiIndex})):[];},voiced:lineVoiced,speech,active:()=>active});assistantHost=createAssistantHost({context,settings:seen,backend,regex:await import('/scripts/extensions/regex/engine.js').catch(()=>null)});storyHost=createStoryHost({context,backend,notice});journalHost=createJournalHost({context,settings:seen,backend,storyHost:()=>storyHost,vnHost:()=>vnHost,storyClock,notice});backend.extraProtectedPhotos=()=>journalHost?.protectedPhotoIds?.()||[];await backend.initialize();memoryHost.refreshStory();momentsHost.storyReady().catch(()=>{});storyHost.initialize();chats.tidyNotes().catch(()=>{});backend.setSyncFiles(tavernFiles());backend.syncDeviceName=deviceName();if(backend.settings.sync.enabled)backend.syncNow().catch(()=>{});document.addEventListener('visibilitychange',flushSync);watchPanelLayout(true);ctx.extensionSettings[NAMESPACE]=structuredClone(settings);ctx.saveSettingsDebounced();active=true;lineMedia=matchMedia('(prefers-reduced-motion: reduce)');lineMedia.addEventListener('change',animateLines);document.addEventListener('visibilitychange',animateLines);globalThis.__stIphoniePanelBridge={connect};
+ backend.subscribe(e=>{if(e?.type==='partition')spaceChanged();});backend.subscribe(e=>{if(e?.type==='chat'&&e.friend)chats?.friendsReady?.().then(()=>{if(active)inject();}).catch(()=>{});if(e?.type!=='chat'||!msgIsland)return;if(e.incoming)msgIsland.show(e.threadId);else if(e.typing!==undefined)msgIsland.typing(e.threadId,e.typing);else msgIsland.changed(e.threadId);});chats=createChatHost({context,settings:seen,backend,notice,memory:memoryHost,journal:{chatContextFor:(names,opts)=>journalHost?.chatContextFor?.(names,opts)||''},storyClock,onPosts:posts=>momentsHost?.drawNew(posts),onCall:(name,reason)=>{try{callHost.ring(name,{reason});}catch{}}});stopChatClock=chats.startClock();momentsHost=createMomentsHost({context,settings:seen,backend,notice,memory:memoryHost,onStoryChange:()=>{if(active)inject();}});wardrobeHost=createWardrobeHost({context,settings:seen,backend,notice,onChange:list=>{chats?.outfitChanged(list).catch(()=>{});}});generatorHost=createGeneratorHost({context,settings:seen,backend,notice,memory:memoryHost});appsHost=createAppsHost({context,settings:seen,backend,memory:memoryHost,notice});musicHost=createMusicHost({context,settings:seen,backend,notice});musicIsland=createMusicIsland({status:()=>musicHost.status(),phoneOpen:()=>!!panel?.open,callShown:()=>!!callIsland?.shown,open:()=>{pendingApp='music';openPanel();frame?.contentWindow?.stTtsOpenApp?.();},prev:()=>musicHost.prev(),toggle:()=>musicHost.toggle(),next:()=>musicHost.next()});backend.subscribe(e=>{if(e?.type==='music'||e?.type==='call'){musicIsland?.refresh();voiceIsland?.refresh();}});voiceIsland=createVoiceIsland({enabled:()=>settings.general.voiceIsland===true&&voiceOn(),latest:voiceWindowLines,now:()=>({id:playbackMessage?.id,index:player.queue[player.index]?.uiIndex,narration:player.queue[player.index]?.narration?player.queue[player.index].text:'',phase:player.phase,stepwise:!!player.stepwise,boundary:!!player.boundary}),playStep:playStepMessage,play:(id,i)=>playMessage(id,i),playAll:id=>playMessage(id),toggle:()=>player.toggle(),phoneOpen:()=>!!panel?.open,callShown:()=>!!callIsland?.shown});vnHost=createVnHost({context,settings:seen,backend,linesOf:id=>{const snap=currentMessage(id);return snap?messageLines(snap):[];},voiced:lineVoiced,play:playLine,narrate:narrateLine,sound:(id,index,o)=>soundHost?.stage(id,index,o).catch(()=>{}),music:(id,index)=>musicHost?.stage(id,index),sounds:soundsOn,musicOn:()=>settings?.music?.bgm==='auto',stop:()=>{if(['playing','generating','paused','waiting'].includes(player.phase))player.stop();},voiceOn,avatars:tavernAvatars,notice,closePanel:()=>{if(panel?.open)panel.close();},mouth:()=>player.sink.mouth?.()||null,onStageChange:syncVnStage});bedtimeHost=createBedtimeHost({context,settings:seen,backend,memory:memoryHost,storyContext:(ctx,options)=>assistantHost.storyContext(ctx,options)});bookHost=createBookHost({context,settings:seen,backend,sprite:(name,emotion)=>vnHost.bookSprite(name,emotion),sounds:()=>soundHost,closePanel:()=>{if(panel?.open)panel.close();},steps:id=>vnHost.bookSteps(id),lines:id=>{const snap=currentMessage(id);return snap?messageLines(snap).map((line,uiIndex)=>({...line,uiIndex})):[];},voiced:lineVoiced,speech,active:()=>active});assistantHost=createAssistantHost({context,settings:seen,backend,regex:await import('/scripts/extensions/regex/engine.js').catch(()=>null)});storyHost=createStoryHostLoader({context,backend,notice,onError:(err,reason)=>backend?.reportDiagnostic?.('剧情模块加载',err,'warn',{reason})});storyHost.prewarm();journalHost=createJournalHost({context,settings:seen,backend,storyHost:currentStoryHost,vnHost:()=>vnHost,storyClock,notice});backend.extraProtectedPhotos=()=>journalHost?.protectedPhotoIds?.()||[];await backend.initialize();memoryHost.refreshStory();momentsHost.storyReady().catch(()=>{});storyHost.initialize();chats.tidyNotes().catch(()=>{});backend.setSyncFiles(tavernFiles());backend.syncDeviceName=deviceName();if(backend.settings.sync.enabled)backend.syncNow().catch(()=>{});document.addEventListener('visibilitychange',flushSync);watchPanelLayout(true);ctx.extensionSettings[NAMESPACE]=structuredClone(settings);ctx.saveSettingsDebounced();active=true;lineMedia=matchMedia('(prefers-reduced-motion: reduce)');lineMedia.addEventListener('change',animateLines);document.addEventListener('visibilitychange',animateLines);globalThis.__stIphoniePanelBridge={connect};
  legacy=!ctx.messageFormatter?.addHook;
  if(!hooked&&!legacy){const late=!!ctx.messageFormatter.stage?.AFTER_MARKDOWN;const allowMeta=meta=>{if(!active||meta.isUser||meta.isReasoning||meta.messageId<0)return false;const msg=context()?.chat?.[meta.messageId];return msg?storyReply(msg):!meta.isSystem;};ctx.messageFormatter.addHook((text,meta)=>{if(!allowMeta(meta))return text;try{const out=transform(text,late,Number(meta.messageId));if(late)markRoles.set(Number(meta.messageId),{roles:lastRoles,inner:lastInner,pics:lastPics});return out;}catch{return text;}},{stage:ctx.messageFormatter.stage.BEFORE_REGEX,order:ctx.messageFormatter.order?.EARLY??10});
  // A 前端美化 card's regex wraps runs of text: before it lines and pictures are invisible PUA marks, after Markdown they become waves and safe picture placeholders.
@@ -1217,7 +1036,7 @@ async function enableInternal(){if(active || window.frameElement?.hasAttribute('
  hooked=true;}
  const subscribe=(name,fn)=>{if(!name)return;ctx.eventSource.on(name,fn);listeners.push([ctx.eventSource,name,fn]);};subscribe(ctx.eventTypes.GENERATION_STARTED,(type,options,dryRun)=>{startStoryGeneration(type,options,dryRun);storyHost?.generationStarted?.(type,options,dryRun);});subscribe(ctx.eventTypes.GENERATION_ENDED,()=>{finishStoryGeneration();storyHost?.generationEnded?.();});subscribe(ctx.eventTypes.GENERATION_STOPPED,()=>finishStoryGeneration(true));if(ctx.eventTypes.CHAT_COMPLETION_SETTINGS_READY)subscribe(ctx.eventTypes.CHAT_COMPLETION_SETTINGS_READY,payload=>{captureMainSettings(payload);storyHost?.noteCompletionSettingsReady?.(payload);});if(ctx.eventTypes.WORLD_INFO_ACTIVATED)subscribe(ctx.eventTypes.WORLD_INFO_ACTIVATED,payload=>captureWorldInfo(payload));for(const event of ['MESSAGE_RECEIVED','CHARACTER_MESSAGE_RENDERED','GENERATION_ENDED'])subscribe(ctx.eventTypes[event],pendingSpace);subscribe(ctx.eventTypes.GENERATION_AFTER_COMMANDS,async(type,options,dryRun)=>{await Promise.allSettled([memoryHost?.storyReady(),momentsHost?.storyReady?.(),wardrobeHost?.storySettings(),chats?.friendsReady?.()]);inject(type,options,dryRun);});
  // Each new story reply counts toward automatic 朋友圈 posts (off unless the user turns it on).
- subscribe(ctx.eventTypes.MESSAGE_RECEIVED,id=>{const floorId=Number(id??(context()?.chat||[]).length-1);tagSpeakers((context()?.chat||[]).slice(-1));journalHost?.notifyStoryChanged();if(!hasActiveGenerationTurn(floorId))return;if(!vnHost?.showing)soundHost?.received(id??(context()?.chat||[]).length-1);if(settings.general.voiceMode!=='manual')prepareReply(id??(context()?.chat||[]).length-1,voiceAhead((context()?.chat||[]).slice(-1)));receiveStoryReply(id??(context()?.chat||[]).length-1);callHost?.storyReplied();wardrobeHost?.storyReplied(id??(context()?.chat||[]).length-1).catch(()=>{});storyHost?.scheduleMessageReceived?.();});subscribe(ctx.eventTypes.MESSAGE_SENT,()=>{storyHost?.messageSent().catch(error=>backend?.reportDiagnostic?.('剧情自动整理',error,'warn'));});subscribe(ctx.eventTypes.CHAT_CHANGED,()=>{spaceChanged();wardrobeHost?.refresh?.();storyHost?.chatChanged();journalHost?.notifyStoryChanged();});if(ctx.eventTypes.CHAT_LOADED)subscribe(ctx.eventTypes.CHAT_LOADED,()=>{storyHost?.chatLoaded();journalHost?.notifyStoryChanged();});spaceChanged();subscribe(ctx.eventTypes.CHAT_CHANGED,()=>soundHost?.chatChanged());soundHost.chatChanged();for(const event of ['MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],(...args)=>{if(event!=='MESSAGE_UPDATED')soundHost?.messageChanged(event==='MESSAGE_DELETED'?undefined:args[0]);storyHost?.messageChanged(event,args);journalHost?.notifyStoryChanged();});subscribe(ctx.eventTypes.GENERATION_STOPPED,()=>storyHost?.generationStopped());for(const event of ['CHAT_COMPLETION_PROMPT_READY','GENERATE_AFTER_COMBINE_PROMPTS'])if(ctx.eventTypes[event])subscribe(ctx.eventTypes[event],payload=>{if(payload&&!payload.dryRun){if(event==='CHAT_COMPLETION_PROMPT_READY')storyHost?.finalizeChatPrompt?.(payload);captureMainPrompt(payload);storyHost?.recordLastPrompt(payload);}});
+ subscribe(ctx.eventTypes.MESSAGE_RECEIVED,id=>{const floorId=Number(id??(context()?.chat||[]).length-1);tagSpeakers((context()?.chat||[]).slice(-1));journalHost?.notifyStoryChanged();if(!hasActiveGenerationTurn(floorId))return;if(!vnHost?.showing)soundHost?.received(id??(context()?.chat||[]).length-1);if(settings.general.voiceMode!=='manual')prepareReply(id??(context()?.chat||[]).length-1,voiceAhead((context()?.chat||[]).slice(-1)));receiveStoryReply(id??(context()?.chat||[]).length-1);callHost?.storyReplied();wardrobeHost?.storyReplied(id??(context()?.chat||[]).length-1).catch(()=>{});storyHost?.scheduleMessageReceived?.();});subscribe(ctx.eventTypes.MESSAGE_SENT,()=>{storyHost?.messageSent().catch(error=>backend?.reportDiagnostic?.('剧情自动整理',error,'warn'));});subscribe(ctx.eventTypes.CHAT_CHANGED,()=>{spaceChanged();wardrobeHost?.refresh?.();storyHost?.chatChanged();journalHost?.chatChanged?.();});if(ctx.eventTypes.CHAT_LOADED)subscribe(ctx.eventTypes.CHAT_LOADED,()=>{storyHost?.chatLoaded();journalHost?.notifyStoryChanged();});spaceChanged();subscribe(ctx.eventTypes.CHAT_CHANGED,()=>soundHost?.chatChanged());soundHost.chatChanged();for(const event of ['MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],(...args)=>{if(event!=='MESSAGE_UPDATED')soundHost?.messageChanged(event==='MESSAGE_DELETED'?undefined:args[0]);storyHost?.messageChanged(event,args);journalHost?.notifyStoryChanged();});subscribe(ctx.eventTypes.GENERATION_STOPPED,()=>storyHost?.generationStopped());for(const event of ['CHAT_COMPLETION_PROMPT_READY','GENERATE_AFTER_COMBINE_PROMPTS'])if(ctx.eventTypes[event])subscribe(ctx.eventTypes[event],payload=>{if(payload&&!payload.dryRun){if(event==='CHAT_COMPLETION_PROMPT_READY')storyHost?.finalizeChatPrompt?.(payload);captureMainPrompt(payload);storyHost?.recordLastPrompt(payload);}});
  // A message changed: what plays from a reply whose lines changed stops (the player's own check would at the next line);
  // an edit that left them (another plugin writing into the reply) and what plays from elsewhere (a call, a favourite) go on.
  for(const event of ['CHAT_CHANGED','MESSAGE_SWIPED','MESSAGE_EDITED','MESSAGE_UPDATED','MESSAGE_DELETED'])subscribe(ctx.eventTypes[event],arg=>{storyTools?.close();if(event==='CHAT_CHANGED'||(floorVoiceJob?.snap&&!unchanged(floorVoiceJob.snap)))floorVoiceJob?.controller.abort();if(event==='CHAT_CHANGED')interruptedReply=null;if(event==='CHAT_CHANGED'||player.phase!=='idle'&&!player.valid?.())player.stop('消息已变化');if(preparing&&(event==='CHAT_CHANGED'||(preparing.snap?!unchanged(preparing.snap):event!=='MESSAGE_EDITED'&&event!=='MESSAGE_UPDATED')))preparing.abort();const parsedArg=arg!==null&&arg!==undefined&&arg!==''&&typeof arg!=='boolean'?Number(arg):NaN;const targetId=(event==='MESSAGE_SWIPED'||event==='MESSAGE_EDITED'||event==='MESSAGE_UPDATED')&&Number.isInteger(parsedArg)&&parsedArg>=0?parsedArg:null;scheduleRender(targetId);if(targetId!==null)schedulePhoneSync(targetId);});for(const event of ['CHARACTER_MESSAGE_RENDERED','MESSAGE_RECEIVED'])subscribe(ctx.eventTypes[event],scheduleRender);subscribe(ctx.eventTypes.CHAT_CHANGED,()=>vnHost?.close());for(const event of ['GENERATION_STOPPED','GENERATION_ENDED'])subscribe(ctx.eventTypes[event],()=>vnHost?.ended());subscribe(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED,id=>{const staged=!!vnHost?.showing;vnHost?.rendered(id);if(!staged){soundHost?.rendered(id);musicHost?.rendered(id);}processReceivedStoryReply(Number(id));});
@@ -1230,13 +1049,13 @@ async function enableInternal(){if(active || window.frameElement?.hasAttribute('
  // 重新配音: the line's kept audio let go, and the line played: made anew.
  retake:async(line,snap,button)=>{await player.retake(line);playLine(snap.id,waveIndex(button));},
  // 给这层楼配音: any reply voiced again by the request 回复后单独配音 makes (not only the newest).
- canVoice:voiceOn,generateVoice:generateFloorVoice,voiceLabel:floorVoiceLabel,voice:async id=>{if(!voiceOn())throw Error('请先打开正文语音');const n=await pictures.voiceMessage(id);notice(n?`配好了 ${n} 句台词`:'这层楼里没有找到台词');},
+ canVoice:voiceOn,generateVoice:generateFloorVoice,voiceLabel:floorVoiceLabel,voice:async id=>{if(!voiceOn())throw Error('请先打开正文语音');const res=await pictures.voiceMessage(id,{mode:'revoice',detailed:true});if(res.voiced&&res.kept)notice(`已更新 ${res.voiced} 句台词，保留 ${res.kept} 句原有配音${res.unmatched?`（另有 ${res.unmatched} 项未匹配可重试）`:''}`);else if(res.voiced)notice(`配好了 ${res.voiced} 句台词${res.unmatched?`（另有 ${res.unmatched} 项未匹配可重试）`:''}`);else if(res.kept)notice(`未替换任何台词，已保留原有 ${res.kept} 句配音`);else notice('这层楼里没有找到台词');},
  dialogue:openVoiceWindow,drawLabel:()=>settings.draw.mode==='manual'?'给这层楼配图':'给这层楼生图',draw:id=>pictures.drawMessage(id),drawSelection:selected=>pictures.drawSelection(selected),drawState:()=>settings?.draw,pickStyle:(id,opts)=>{const next=backend.saveDraw({activeStyle:id,randomStyle:false});const s=next.styles.find(x=>x.id===id);if(s)notice(`${opts?.rolled?'随机抽到':'已切换'}画风：${s.name}`);return next;},toggleRandomStyle:on=>{const next=backend.saveDraw({randomStyle:!!on});notice(on?'已开启：每次正文生图随机换画风':'已关闭每次随机换画风');return next;},collectSelection:async ({snap, text})=>{
    await backend.mutateLibrary('notes','saveNote',{text,source:snap.source});
    notice('已收录到备忘录');
  },vn:id=>vnHost.open(id),resumeAt:resumeLine,playing:id=>playbackMessage?.id===id&&['playing','generating','paused','waiting'].includes(player.phase),stop:()=>player.stop(),play:id=>{if(!voiceOn())throw Error('请先打开正文语音');const snap=currentMessage(id);if(!snap||!messageLines(snap).length)throw Error('这层楼还没有配音台词');return playMessage(id);}}});
  document.addEventListener('click',click,true);document.addEventListener('keydown',keyUnlock,true);mountEntry();mountWand();syncFloating();attachBodyObserver();observer=new MutationObserver(chatChanged);const chat=document.querySelector('#chat');if(chat)observer.observe(chat,{childList:true,subtree:true});inject();rerender();}
 export function enable(){if(enabling)return enabling;enabling=enableInternal().finally(()=>{enabling=null;});return enabling;}
-export async function disable(){if(enabling)await enabling;stopDiagnostics?.();stopDiagnostics=null;if(!active)return;active=false;if(typeof cleanupPerfAndXray==='function')cleanupPerfAndXray();chatIdentity?.close();chatIdentity=null;chatIdentityHost?.close();chatIdentityHost=null;storyGeneration.running=false;storyGeneration.stopped=false;storyGeneration.drawTurn=null;awaitingStoryReplies.clear();for(const t of settleTimers)clearTimeout(t);settleTimers.clear();settleRetries.clear();for(const t of phoneSyncTimers.values())clearTimeout(t);phoneSyncTimers.clear();for(const t of healTimers.values())clearTimeout(t);healTimers.clear();storyWork?.dispose();storyWork=null;clearTimeout(spaceRetry);spaceTurn++;bedtimeHost?.close();bedtimeHost=null;bookHost?.close();bookHost=null;stopChatClock?.();stopChatClock=null;msgIsland?.dispose();msgIsland=null;callIsland?.dispose();callIsland=null;closeGame();renderEpoch++;cancelAnimationFrame(lineRaf);lineMedia?.removeEventListener('change',animateLines);document.removeEventListener('visibilitychange',animateLines);voiceWindowMessage=voiceWindowTail=null;playbackMessage=selectedMessage=dialogueMessage=null;dialogueRevision++;dialogueChoices.clear();healed.clear();readings.clear();framed.clear();markRoles.clear();player?.stop();clearPrompts();for(const [source,event,fn] of listeners)source.removeListener(event,fn);listeners.length=0;observer?.disconnect();observer=null;bodyObserver?.disconnect();bodyObserver=null;clearTimeout(renderTimer);renderTimer=0;if(typeof renderIds!=='undefined'){renderAll=false;vnRenderPending=false;renderIds.clear();}document.removeEventListener('click',click,true);document.removeEventListener('keydown',keyUnlock,true);document.removeEventListener('visibilitychange',flushSync);watchPanelLayout(false);document.querySelector('#sttts-extension-entry')?.remove();document.querySelector('#sttts-wand-entry')?.remove();floating?.destroy();floating=null;document.querySelectorAll('[data-sttts-owned="toolbar"]').forEach(el=>el.remove());panel?.remove();panel=frame=null;if(typeof restoreIsolatedHost==='function')restoreIsolatedHost();delete globalThis.__stIphoniePanelBridge;storyTools?.dispose();storyTools=null;preparing?.abort();floorVoiceJob?.controller.abort();floorVoiceJob=interruptedReply=null;vnHost?.dispose();vnHost=null;pictures=null;closePublicApi(globalThis.stIphonie);delete globalThis.stIphonie;chats?.dispose?.();chats=null;momentsHost?.dispose?.();momentsHost=null;wardrobeHost=null;generatorHost=null;appsHost=null;assistantHost?.close();assistantHost=null;songHost=null;songHostPromise=null;musicHost?.close();musicHost=null;biliPlayerHost?.dispose();biliPlayerHost=null;musicIsland?.dispose();musicIsland=null;voiceIsland?.dispose();voiceIsland=null;momentsWatch?.dispose();momentsWatch=null;noteIsland?.dispose();noteIsland=null;callHost?.dispose();callHost=null;memoryHost?.close();memoryHost=null;storyHost?.dispose();storyHost=null;journalHost?.dispose();journalHost=null;roleExtractHost=null;roleExtractHostPromise=null;voiceHost=null;soundHost?.close();soundHost=null;pendingDraw=null;const closingBackend=backend;backend=null;player=null;await closingBackend?.close();rerender();}
+export async function disable(){if(enabling)await enabling;stopDiagnostics?.();stopDiagnostics=null;if(!active)return;active=false;if(typeof cleanupPerfAndXray==='function')cleanupPerfAndXray();chatIdentity?.close();chatIdentity=null;chatIdentityHost?.close();chatIdentityHost=null;storyGeneration.running=false;storyGeneration.stopped=false;storyGeneration.drawTurn=null;awaitingStoryReplies.clear();for(const t of settleTimers)clearTimeout(t);settleTimers.clear();settleRetries.clear();for(const t of phoneSyncTimers.values())clearTimeout(t);phoneSyncTimers.clear();for(const t of healTimers.values())clearTimeout(t);healTimers.clear();storyWork?.dispose();storyWork=null;clearTimeout(spaceRetry);spaceTurn++;bedtimeHost?.close();bedtimeHost=null;bookHost?.close();bookHost=null;stopChatClock?.();stopChatClock=null;msgIsland?.dispose();msgIsland=null;callIsland?.dispose();callIsland=null;closeGame();renderEpoch++;cancelAnimationFrame(lineRaf);lineMedia?.removeEventListener('change',animateLines);document.removeEventListener('visibilitychange',animateLines);voiceWindowMessage=voiceWindowTail=null;playbackMessage=selectedMessage=dialogueMessage=null;dialogueRevision++;dialogueChoices.clear();healed.clear();readings.clear();framed.clear();markRoles.clear();player?.stop();clearPrompts();for(const [source,event,fn] of listeners)source.removeListener(event,fn);listeners.length=0;observer?.disconnect();observer=null;bodyObserver?.disconnect();bodyObserver=null;clearTimeout(renderTimer);renderTimer=0;if(typeof renderIds!=='undefined'){renderAll=false;vnRenderPending=false;renderIds.clear();}document.removeEventListener('click',click,true);document.removeEventListener('keydown',keyUnlock,true);document.removeEventListener('visibilitychange',flushSync);watchPanelLayout(false);document.querySelector('#sttts-extension-entry')?.remove();document.querySelector('#sttts-wand-entry')?.remove();floating?.destroy();floating=null;document.querySelectorAll('[data-sttts-owned="toolbar"]').forEach(el=>el.remove());panel?.remove();panel=frame=null;if(typeof restoreIsolatedHost==='function')restoreIsolatedHost();delete globalThis.__stIphoniePanelBridge;storyTools?.dispose();storyTools=null;preparing?.abort();floorVoiceJob?.controller.abort();floorVoiceJob=interruptedReply=null;vnHost?.dispose();vnHost=null;pictures=null;closePublicApi(globalThis.stIphonie);delete globalThis.stIphonie;chats?.dispose?.();chats=null;momentsHost?.dispose?.();momentsHost=null;wardrobeHost=null;generatorHost=null;appsHost=null;assistantHost?.close();assistantHost=null;songHost=null;songHostPromise=null;musicHost?.close();musicHost=null;biliPlayerHost?.dispose();biliPlayerHost=null;biliPlayerHostPromise=null;musicIsland?.dispose();musicIsland=null;voiceIsland?.dispose();voiceIsland=null;momentsWatch?.dispose();momentsWatch=null;noteIsland?.dispose();noteIsland=null;callHost?.dispose();callHost=null;memoryHost?.close();memoryHost=null;storyHost?.dispose();storyHost=null;journalHost?.dispose();journalHost=null;roleExtractHost=null;roleExtractHostPromise=null;voiceHost=null;soundHost?.close();soundHost=null;pendingDraw=null;const closingBackend=backend;backend=null;player=null;await closingBackend?.close();rerender();}
 export const dispose=disable;
 if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>enable().catch(e=>notice(e.message)),{once:true});else enable().catch(e=>notice(e.message));

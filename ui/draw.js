@@ -243,8 +243,13 @@ export function drawApp(ctx) {
   function sliderEnded() {
     if (redrawAfterSlider && !sliderHeld()) render();
   }
+  let dirtyHidden = false;
+  const isDrawHidden = () => v.root.hidden || (typeof ctx.visible === 'function' && !ctx.visible('draw'));
   async function render() {
     if (v.disposed || deferDraw()) return;
+    if (!busy) cancelPendingPreviews({clearDeferred: true});
+    if (isDrawHidden()) { dirtyHidden = true; return; }
+    dirtyHidden = false;
     if (workspaceReady) rememberWorkspace();
     const ticket = ++epoch, d = state(), e = d.engine, q = quote(), p = q.params, keyed = api.drawReady();
     // ComfyUI: the scheme in use, which parameters its workflow takes, and its LoRAs.
@@ -342,6 +347,11 @@ export function drawApp(ctx) {
     lockSliders(v.root, ctx.win, sliderEnded);
     for (const el of v.root.querySelectorAll('[data-field=idea],[data-field=char]')) grow(el);
     words.markAll(v.root);
+    if (busy && deferredPreview && !isDrawHidden()) {
+      const latest = deferredPreview;
+      deferredPreview = null;
+      showPreview(latest);
+    }
   }
   /** 随机提示词 while it is in use: drawn instead of what is written, until it is put in the box or let go. */
   const randomCard = () => `<div class="group pad random-card"><div class="row-heading"><strong style="flex:1">随机提示词</strong>${btn('random-prompt', icon('dice'), 'round-button', 'aria-label="再随机一个"')}${btn('random-use', '放进提示词', 'chip-button')}${btn('random-clear', icon('close'), 'text-button', 'aria-label="不用了"')}</div>
@@ -399,8 +409,12 @@ export function drawApp(ctx) {
     if (!budget) { for (const b of boxes) b.hidden = true; return; }
     const ticket = ++meterTicket;
     let count;
-    try { count = await loadCounter(budget.kind); } catch { for (const b of boxes) { b.hidden = false; b.textContent = '读不到分词表，暂时数不了 token'; } return; }
-    if (ticket !== meterTicket || v.disposed) return;
+    try { count = await loadCounter(budget.kind); } catch {
+      if (ticket !== meterTicket || v.disposed || isDrawHidden()) return;
+      for (const b of boxes) { b.hidden = false; b.textContent = '读不到分词表，暂时数不了 token'; }
+      return;
+    }
+    if (ticket !== meterTicket || v.disposed || isDrawHidden()) return;
     const st = style(), join = list => list.map(x => (x || '').trim()).filter(Boolean).join(', ');
     const sent = finalWords({prompt: join([st.artist, st.positive, randomText || prompt]), negative: join([st.negative, negative]), characters: randomChars || characters, params: state().params, chunks: state().chunks});
     const used = countPicture(count, {prompt: sent.prompt, negative: sent.negative, characters: sent.characters.map(c => ({prompt: c.prompt, negative: c.negative}))}, budget);
@@ -504,7 +518,17 @@ export function drawApp(ctx) {
     render();
     refreshSubscription();
   };
-  v.onDraw = event => {
+  v.onDraw = (event, {visible = true} = {}) => {
+    if (event.subscription) subscription = event.subscription;
+    if (event.queue) { queue = event.queue; cloudError = event.cloud || ''; }
+    if (!visible || isDrawHidden()) {
+      if (event.preview && busy) {
+        deferredPreview = event.preview;
+        dirtyHidden = true;
+      }
+      if (event.steps !== undefined || event.subscription || event.queue || event.vibes) dirtyHidden = true;
+      return;
+    }
     // A step of a picture: only its words change, nothing is redrawn under a finger.
     if (event.steps !== undefined || event.preview) {
       const busyLabel = v.root.querySelector('.canvas-busy');
@@ -512,13 +536,29 @@ export function drawApp(ctx) {
       if (event.preview) showPreview(event.preview);
       return;
     }
-    if (event.subscription) subscription = event.subscription;
-    if (event.queue) { queue = event.queue; cloudError = event.cloud || ''; }
     if (event.subscription || event.queue || event.vibes && tab === 'vibe') render();
   };
+  v.resume = () => {
+    if (v.disposed || isDrawHidden()) return;
+    if (dirtyHidden) { render(); return; }
+    const needUrl = pendingPictureUrl || targetPicture;
+    if (needUrl) {
+      const canvas = v.root.querySelector('.canvas-zoom');
+      const shownSrc = canvas?.querySelector('.canvas-final')?.getAttribute('src') || '';
+      if (canvas && shownSrc !== needUrl) {
+        pendingPictureUrl = '';
+        bringPicture(needUrl);
+      }
+    }
+    if (busy && deferredPreview) {
+      const latest = deferredPreview;
+      deferredPreview = null;
+      showPreview(latest);
+    }
+  };
   // Hold the displayed frame, one decode in flight and at most one newer frame.
-  let previewImage = null, pendingPreview = null, decodingPreview = false, previewTicket = 0;
-  let targetPicture = '', decodingPicture = null;
+  let previewImage = null, pendingPreview = null, deferredPreview = null, decodingPreview = false, previewTicket = 0;
+  let targetPicture = '', decodingPicture = null, pendingPictureUrl = '';
   function decodeCanvasImage(image, url) {
     if (typeof image.decode === 'function') {
       image.src = url;
@@ -530,9 +570,24 @@ export function drawApp(ctx) {
       image.src = url;
     });
   }
-  function discardPreview() {
+  function cancelPendingPreviews({clearDeferred = false} = {}) {
+    if (!clearDeferred && pendingPreview && busy) {
+      deferredPreview = pendingPreview.blob;
+      dirtyHidden = true;
+    }
     pendingPreview = null;
     previewTicket++;
+    if (clearDeferred) deferredPreview = null;
+  }
+  function cancelPendingPicture() {
+    if (decodingPicture) {
+      pendingPictureUrl = targetPicture || decodingPicture.url || '';
+      decodingPicture = null;
+      dirtyHidden = true;
+    }
+  }
+  function discardPreview() {
+    cancelPendingPreviews({clearDeferred: true});
     if (previewImage) {
       ctx.win.URL.revokeObjectURL(previewImage.src);
       previewImage.remove();
@@ -541,10 +596,24 @@ export function drawApp(ctx) {
   }
   function showPreview(blob) {
     if (!busy || v.disposed) return;
+    if (isDrawHidden()) {
+      deferredPreview = blob;
+      dirtyHidden = true;
+      return;
+    }
+    deferredPreview = null;
     pendingPreview = {blob, ticket: ++previewTicket};
     if (!decodingPreview) decodePreview();
   }
   async function decodePreview() {
+    if (!pendingPreview || !busy || v.disposed || isDrawHidden()) {
+      if (pendingPreview && busy && isDrawHidden()) {
+        deferredPreview = pendingPreview.blob;
+        dirtyHidden = true;
+      }
+      pendingPreview = null;
+      return;
+    }
     const {blob, ticket} = pendingPreview;
     pendingPreview = null;
     decodingPreview = true;
@@ -553,7 +622,7 @@ export function drawApp(ctx) {
     image.alt = '';
     try {
       await decodeCanvasImage(image, url);
-      const canvas = busy && !v.disposed && ticket === previewTicket && v.root.querySelector('.canvas-main');
+      const canvas = busy && !v.disposed && !isDrawHidden() && ticket === previewTicket && v.root.querySelector('.canvas-main');
       if (canvas) {
         if (previewImage) { ctx.win.URL.revokeObjectURL(previewImage.src); previewImage.remove(); }
         previewImage = image;
@@ -563,22 +632,51 @@ export function drawApp(ctx) {
     finally {
       if (previewImage !== image) ctx.win.URL.revokeObjectURL(url);
       decodingPreview = false;
-      if (pendingPreview && busy && !v.disposed) decodePreview();
+      if (pendingPreview && busy && !v.disposed && !isDrawHidden()) {
+        decodePreview();
+      } else if (pendingPreview) {
+        if (busy && isDrawHidden()) {
+          deferredPreview = pendingPreview.blob;
+          dirtyHidden = true;
+        }
+        pendingPreview = null;
+      }
     }
   }
   /** Leave the last frame in place until the new picture can actually be drawn. */
   async function bringPicture(url) {
+    if (v.disposed) return;
+    if (isDrawHidden()) {
+      pendingPictureUrl = url;
+      dirtyHidden = true;
+      return;
+    }
     if (decodingPicture?.url === url) return;
     const task = {url};
     decodingPicture = task;
+    pendingPictureUrl = url;
     const image = ctx.doc.createElement('img');
     image.className = 'canvas-final';
     image.alt = '生成的图片';
     try {
       await decodeCanvasImage(image, url);
-      if (v.disposed || targetPicture !== url || decodingPicture !== task) return;
+      if (v.disposed) return;
+      if (isDrawHidden()) {
+        pendingPictureUrl = targetPicture || url;
+        dirtyHidden = true;
+        return;
+      }
+      if (targetPicture !== url) return;
+      if (decodingPicture !== task) {
+        if (!decodingPicture && targetPicture === url) {
+          const curCanvas = v.root.querySelector('.canvas-zoom');
+          if (curCanvas && curCanvas.querySelector('.canvas-final')?.getAttribute('src') !== url) bringPicture(url);
+        }
+        return;
+      }
       const canvas = v.root.querySelector('.canvas-zoom');
       if (!canvas) return;
+      pendingPictureUrl = '';
       const streamed = !busy && previewImage;
       const previous = streamed || canvas.querySelector('.canvas-final');
       if (streamed) { previewImage = null; discardPreview(); }
@@ -605,9 +703,10 @@ export function drawApp(ctx) {
   const dispose = v.dispose;
   let viewer = null;
   v.back = () => { if (viewer?.open) { viewer.close(); return true; } return false; };
-  v.leave = () => { leftDraw = true; saveWorkspace(); };
+  v.suspend = () => { cancelPendingPreviews(); cancelPendingPicture(); };
+  v.leave = () => { leftDraw = true; cancelPendingPreviews(); cancelPendingPicture(); saveWorkspace(); };
   ctx.win.addEventListener('pagehide', saveWorkspace);
-  v.dispose = () => { saveWorkspace(); ctx.win.removeEventListener('pagehide', saveWorkspace); workspace.close(); epoch++; viewer?.close(); comfyRequest++; plans.dispose(); loras.dispose(); nodes.dispose(); words.dispose(); discardPreview(); for (const url of urls.values()) ctx.win.URL.revokeObjectURL(url); urls.clear(); dispose(); };
+  v.dispose = () => { saveWorkspace(); ctx.win.removeEventListener('pagehide', saveWorkspace); workspace.close(); epoch++; viewer?.close(); comfyRequest++; plans.dispose(); loras.dispose(); nodes.dispose(); words.dispose(); cancelPendingPicture(); pendingPictureUrl = ''; discardPreview(); for (const url of urls.values()) ctx.win.URL.revokeObjectURL(url); urls.clear(); dispose(); };
   for (const type of ['click', 'input', 'change']) v.root.addEventListener(type, rememberWorkspace, true);
 
   v.on('input', '[data-field]', el => {

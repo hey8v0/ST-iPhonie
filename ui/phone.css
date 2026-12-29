@@ -1299,11 +1299,7 @@ html{color-scheme:light dark!important;background:transparent}
 
 /* 个性装扮 chips and the shop */
 
-/* Drawing scheme controls reuse the phone's theme and compact cards. */
-.comfy-plan .row-heading{justify-content:space-between;margin-bottom:8px}
-.comfy-plan .row-heading strong{display:flex;align-items:center;gap:4px}
-
-.comfy-plan .save-state{margin-left:auto;white-space:nowrap}
+/* Drawing scheme controls reuse the phone's theme and compact cards. (draw-only rules moved to draw-app.css) */
 .comfy-note{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px;color:var(--ink2);margin:8px 0}
 .comfy-note.error-copy{color:var(--danger)}
 
@@ -1311,62 +1307,11 @@ html{color-scheme:light dark!important;background:transparent}
 .ledger-row b.in{color:#e0457b}
 .ledger-row b.out{color:var(--ink)}
 
-/* NovelAI: words suggested under a prompt box, people placed anywhere (V5), the picture on its way, the box to redraw */
-.word-suggest{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 2px;max-height:132px;overflow:auto}
-.word-suggest button{all:unset;box-sizing:border-box;display:inline-flex;align-items:baseline;gap:5px;min-height:32px;padding:5px 10px;border-radius:12px;background:var(--card2);color:var(--ink);font-size:12.5px;font-weight:600;cursor:pointer;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.word-suggest button:active{filter:brightness(.94)}
-.word-suggest button:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-.word-suggest small{font-size:10.5px;font-weight:500;color:var(--ink2)}
-.size-custom{align-items:center;gap:6px}
-.size-custom input{flex:1;min-width:0;width:0}
-.size-custom .chip-button{flex:none}
-
+/* Shared character row header (used by draw and journal). */
 .draw-char .row-heading .switch{flex:none}
 .draw-char .row-heading strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pos-free{position:relative;flex:none;width:168px;max-height:280px;align-self:flex-start;border-radius:12px;background:var(--card2);box-shadow:inset 0 0 0 1.5px var(--line);overflow:hidden;touch-action:none;cursor:crosshair}
-.pos-dot{position:absolute;width:20px;height:20px;margin:-10px 0 0 -10px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:11px;font-style:normal;font-weight:800;background:var(--line);color:var(--ink2);pointer-events:none}
-.pos-dot.on{background:var(--accent-btn);color:var(--on-accent);box-shadow:0 2px 6px rgba(0,0,0,.25)}
-.canvas-preview{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none}
-
-.ref-thumb{position:relative}
-.ref-focus{position:absolute;box-sizing:border-box;border:2px solid #ff2e6a;border-radius:3px;pointer-events:none}
-.mask-frame{position:relative}
-.mask-box{position:absolute;box-sizing:border-box;border:2px solid #ff2e6a;background:rgba(255,46,106,.12);border-radius:3px;pointer-events:none}
-.mask-box[hidden],.mask-context[hidden],.mask-size[hidden],.mask-tip[hidden]{display:none}
-.mask-context{display:flex;align-items:center;gap:8px;font-size:12px;flex:1;min-width:0}
-.mask-context input{flex:1;min-width:0}
-.mask-editor footer{flex-wrap:wrap}
-.mask-editor footer .segmented{flex:1 1 100%;margin:0}
-.mask-tip{margin:0;padding:0 14px 10px;font-size:12px;color:rgba(255,255,255,.72)}
-.pad-sides{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.pad-step{display:flex;align-items:center;justify-content:space-between;gap:6px}
-.pad-step output{font-variant-numeric:tabular-nums;font-weight:700}
-.pad-step .chip-button{min-width:40px;justify-content:center}
-.chunk-head{display:flex;align-items:center;justify-content:space-between;margin:0 2px 10px}
-.chunk-row{display:flex;align-items:center;gap:4px;padding-right:8px}
-.chunk-row .list-row{flex:1;min-width:0}
-.chunk-row small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* ComfyUI nodes: a card each, opened for its values */
+/* ComfyUI open link (shared by engines and draw). */
 .comfy-open{display:inline-flex;align-items:center;justify-content:center;text-decoration:none}
-
-.comfy-field-tools .file-pick{min-height:32px;padding:4px 12px;font-size:12.5px}
-
-/* ComfyUI LoRA list: one row each, changed in place */
-.lora-list{display:grid;gap:4px}
-.lora-row{display:grid;gap:4px;padding:8px 0;border-bottom:1px solid var(--line)}
-.lora-row:last-child{border-bottom:0}
-.lora-row.off .lora-head strong,.lora-row.off .lora-strength{opacity:.5}
-.lora-head{display:flex;align-items:center;gap:10px;min-width:0}
-.lora-head strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px}
-.lora-head .text-button{flex:none;min-height:32px;padding:4px 8px}
-.lora-head .text-button .icon{width:18px;height:18px}
-.lora-strength{display:grid;grid-template-columns:2.6em 1fr 3em;align-items:center;gap:8px;font-size:12px;color:var(--ink2)}
-.lora-strength output{text-align:right;font-variant-numeric:tabular-nums;font-weight:700;color:var(--ink)}
-.lora-list .slider,[data-lora-new]{accent-color:var(--e,var(--accent))}
-.lora-row.locked p{margin:0;padding:0}
-.lora-picks{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px;max-height:168px;overflow:auto}
-.lora-picks:empty{display:none}
-.lora-picks .chip-button{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* ---------- 记忆 of a chat (ui/chat-memory.js) ---------- */
 .mem-list{display:grid;gap:8px}
 .mem-node{border-radius:16px;background:var(--card);box-shadow:var(--shadow);padding:0 14px}
@@ -1391,40 +1336,9 @@ html{color-scheme:light dark!important;background:transparent}
 .mem-recall pre{margin:6px 0 0;white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:12.5px;line-height:1.55;color:var(--ink2);max-height:180px;overflow:auto}
 .danger-text{color:var(--danger)!important}
 
-/* ---------- NovelAI token budget under the drawing prompts (ui/draw.js, core/tokens.js) ---------- */
-.token-meter{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin:6px 0 2px;font-size:12px;color:var(--ink2)}
-.token-meter b{font:800 13px "JetBrains Mono",ui-monospace,Consolas,monospace;color:var(--ink)}
-.token-meter small{margin-left:auto;font-size:12px;font-weight:700}
-.token-bar{flex:1 0 100%;height:6px;border-radius:3px;background:var(--card2);overflow:hidden}
-.token-bar i{display:block;height:100%;border-radius:3px;background:var(--e-btn,var(--accent-btn));transition:width .25s}
-.token-meter[data-state=full] .token-bar i{background:linear-gradient(90deg,var(--e-btn,var(--accent-btn)),#3fbf7f)}
-.token-meter[data-state=full] small{color:#2f9e68}
-.token-meter[data-state=over] .token-bar i{background:var(--danger)}
-.token-meter[data-state=over] small,.token-meter[data-state=over] b{color:var(--danger)}
-/* ---------- Chat background scenes (ui/chat-scenes.js): a still picture behind the messages and a moving layer ---------- */
-
-/* 0.9.26: the notes over the messages (新消息 below while scrolled up, 未读 above when opened), the versions of the last round, a reply that did not come, 停止, a draft in the list, a note that opens its chat */
-
+/* NovelAI token budget & idea-box moved to draw-app.css; chat scenes moved to chat-app.css (R4-F). */
 .draft-mark{font-style:normal;color:var(--danger);margin-right:2px}
 .toast.tappable{cursor:pointer;pointer-events:auto}
-
-.cs-art{position:absolute;inset:0;overflow:hidden}
-.cs-sky{position:absolute;inset:0;width:100%;height:100%;display:block}
-.cs-top,.cs-ground{position:absolute;left:0;width:100%;height:auto;display:block;overflow:visible}
-.cs-top{top:0}
-.cs-ground{bottom:0}
-.cs-motion{position:absolute;inset:0;overflow:hidden;pointer-events:none}
-.cs-motion i,.cs-motion b{position:absolute;display:block;will-change:transform,opacity;animation-delay:var(--delay,0s)}
-@media (prefers-reduced-motion:reduce){.cs-motion{display:none}}
-
-/* Meteors of 流星雨: three, falling one after another across the sky. */
-@keyframes cs-fall{0%,70%{opacity:0;transform:rotate(-32deg) translateX(0)}74%{opacity:1}86%,100%{opacity:0;transform:rotate(-32deg) translateX(-260px)}}
-/* The same picture as the swatch in 个性装扮 and the shop. */
-
-/* A small ornament on the corner of your own bubbles (and on the swatch): one per look. */
-
-/* 想画什么 (ui/draw.js): grows with long requests instead of hiding them */
-.idea-box{width:100%;box-sizing:border-box;min-height:64px;max-height:260px;resize:vertical;line-height:1.55;field-sizing:content}
 /* 剧情记忆来源 in the chat preset (ui/presets.js) */
 .story-sources{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin-top:8px}
 .story-sources .story-source{display:flex;align-items:center;gap:10px;min-width:0;padding:9px 12px;border-radius:14px;background:var(--card2);cursor:pointer}
@@ -1857,169 +1771,29 @@ summary:has(.fold-note):after{margin-left:8px;flex-shrink:0}
 .me-pic{position:relative;display:inline-grid;border-radius:50%;padding:0}
 .me-pic-edit{position:absolute;right:-2px;bottom:-2px;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:var(--card);color:var(--accent-ink);box-shadow:var(--shadow)}
 .me-pic-edit svg{width:15px;height:15px}
-/* 聊天窗口：一个联系人的几段私聊 */
-.window-row{gap:6px}
-.window-open{flex:1;min-width:0;display:flex;align-items:center;gap:12px;text-align:left;color:inherit;padding:0}
-.window-open>span{min-width:0;flex:1}
-.window-open strong{display:block;font-size:15px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.window-open small{display:block;font-size:12px;margin-top:3px;color:var(--ink2)}
-.window-open>.icon{width:18px;height:18px;color:var(--ink2);flex:none}
-/* 游戏 (ui/games.js, ui/games/*) */
-
-:root:is([data-skin=sky],[data-skin=aero]) .game-card{
-  border:0;color:#fff;background:linear-gradient(150deg,var(--game-accent-light),var(--game-accent));
-  box-shadow:0 10px 22px -12px var(--game-accent),inset 0 0 0 1px rgba(255,255,255,.25);
-}
-:root:is([data-skin=sky],[data-skin=aero]) .game-card strong{text-shadow:0 1px 2px rgba(0,0,0,.18)}
-:root:is([data-skin=sky],[data-skin=aero]) .game-card small{color:rgba(255,255,255,.92)}
-:root:is([data-skin=sky],[data-skin=aero]) .game-icon{
-  min-width:42px;width:auto;padding:0 6px;background:rgba(255,255,255,.3);
-  color:inherit;font-size:24px;font-weight:900;line-height:1;
-}
-:root:is([data-skin=sky],[data-skin=aero]) .game-icon .icon{display:none}
-:root:is([data-skin=sky],[data-skin=aero]) .game-art{display:block}
-@media(prefers-reduced-motion:no-preference){:root:not(:is([data-skin=sky],[data-skin=aero])) .game-card{transition:transform .18s cubic-bezier(.2,.7,.3,1)}}
-
-.game-foot{text-align:center;margin-top:16px}
-.game-page{position:relative;display:flex;flex-direction:column;align-items:center;padding-top:6px}
-.game-title{align-self:flex-start;margin:2px 4px 8px;font-size:22px;font-weight:900;color:var(--ink)}
-.game-bar{align-self:stretch;display:flex;align-items:center;gap:8px;margin-bottom:12px}
-.game-score{display:flex;flex-direction:column;flex:1 1 0;min-width:0;max-width:110px;padding:6px 10px;border-radius:14px;background:var(--card);box-shadow:var(--shadow)}
-.game-score small{font-size:10.5px;font-weight:800;color:var(--ink2);letter-spacing:.06em}
-.game-score b{font-size:18px;font-weight:900;color:var(--ink);font-variant-numeric:tabular-nums}
-.game-bar .chip-button{margin-left:auto;flex:none;min-height:44px;padding:0 12px}
-.game-host{display:flex;flex-direction:column;align-items:center;gap:12px;width:100%;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
-.game-bar .game-sound{width:44px;min-width:44px;padding:0;display:grid;place-items:center}
-.game-bar .game-sound .icon{width:18px;height:18px}
-.game-bar .game-sound+.chip-button{margin-left:0}
-.game-canvas{display:block;border-radius:16px;box-shadow:var(--shadow)}
-.game-how{text-align:center;margin-top:14px}
-.game-status{margin:0;font-size:13px;font-weight:800;color:var(--ink2);text-align:center}
-
-.game-over{position:absolute;inset:0;z-index:3;display:grid;place-items:center;padding:20px;border-radius:24px;background:color-mix(in srgb,var(--bg) 62%,transparent);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}
-@supports not (color:color-mix(in srgb,#000,#fff)){.game-over{position:absolute;inset:0;z-index:3;display:grid;place-items:center;padding:20px;border-radius:24px;background:var(--bg);-webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px)}}
-.game-over[hidden]{display:none}
-.game-over-card{display:flex;flex-direction:column;align-items:center;gap:8px;min-width:220px;padding:22px;border-radius:24px;background:var(--card);box-shadow:var(--shadow);text-align:center}
-.game-over-card strong{font-size:22px;font-weight:900;color:var(--ink)}
-.game-over-card p{margin:0;color:var(--ink2);font-size:13.5px}
-.game-over-card .game-over-score{font-size:30px;font-weight:900;color:var(--accent-ink)}
-.game-over-card .actions{display:flex;gap:8px;margin-top:6px}
-/* the arrow pad */
-.game-pad{display:grid;grid-template-columns:repeat(3,58px);grid-template-rows:repeat(3,48px);gap:6px;justify-content:center}
-.pad-key{display:grid;place-items:center;border-radius:16px;background:var(--card);color:var(--accent-ink);box-shadow:var(--shadow);font-size:15px;font-weight:900;touch-action:none}
-.pad-key:active{transform:scale(.94);background:var(--accent-soft)}
-.pad-key svg{width:26px;height:26px}
-.pad-up{grid-area:1/2}.pad-left{grid-area:2/1}.pad-right{grid-area:2/3}.pad-down{grid-area:3/2}.pad-drop{grid-area:3/3}
-.game-pad.row{display:flex;gap:8px;width:100%;max-width:320px;justify-content:center}
-.game-pad.row .pad-key{flex:1;min-width:0;max-width:58px;height:50px;grid-area:auto}
-.game-pad.row .pad-left{order:1}.game-pad.row .pad-up{order:2}.game-pad.row .pad-down{order:3}.game-pad.row .pad-right{order:4}.game-pad.row .pad-drop{order:5}
-/* 2048 */
-.g2048{display:grid;grid-template-columns:repeat(4,1fr);grid-template-rows:repeat(4,1fr);gap:8px;width:min(100%,320px);aspect-ratio:1;padding:8px;border-radius:18px;background:#bbada0;touch-action:none}
-.t2048{display:grid;place-items:center;border-radius:10px;background:rgba(238,228,218,.35);font-size:28px;font-weight:900;color:#776e65;font-variant-numeric:tabular-nums}
-.t2048[data-big]{font-size:22px}
-.t2048.v2{background:#eee4da}.t2048.v4{background:#ede0c8}.t2048.v8{background:#f2b179;color:#fff}.t2048.v16{background:#f59563;color:#fff}.t2048.v32{background:#f67c5f;color:#fff}.t2048.v64{background:#f65e3b;color:#fff}
-.t2048.v128{background:#edcf72;color:#fff}.t2048.v256{background:#edcc61;color:#fff}.t2048.v512{background:#edc850;color:#fff}.t2048.v1024{background:#edc53f;color:#fff}.t2048.v2048{background:#edc22e;color:#fff}.t2048.v4096{background:#3c3a32;color:#fff}
-.t2048.new{animation:g-pop .18s ease-out}
-@keyframes g-pop{from{transform:scale(.4);opacity:.3}}
-/* 扫雷 (its cells only: a bare .mine also caught the user's own 回应 chip and letter card) */
-
-/* 记忆翻牌 */
-.memory{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;width:min(100%,320px)}
-.card-flip{aspect-ratio:3/4;display:grid;place-items:center;border-radius:14px;background:linear-gradient(150deg,#ff9cc0,#e8679a);box-shadow:var(--shadow);transition:transform .25s}
-.card-flip .card-face{font-size:30px;opacity:0;transition:opacity .15s}
-.card-flip.up{background:var(--card);transform:rotateY(180deg) scaleX(-1)}
-.card-flip.up .card-face{opacity:1}
-.card-flip.done{opacity:.55}
-/* 数字华容道 */
-.slide{display:grid;grid-template-columns:repeat(4,1fr);grid-template-rows:repeat(4,1fr);gap:8px;width:min(100%,320px);aspect-ratio:1;padding:8px;border-radius:18px;background:var(--card2);box-shadow:var(--shadow);touch-action:none}
-
-@media (prefers-reduced-motion:reduce){.t2048.new,.card-flip{animation:none;transition:none}}
-/* 画画 (ui/paint.js, ui/paint/*) */
-
-/* The side sliders (ui/paint.js draws them: an upright native range stays sideways in some WebViews). --v is 0–1. */
-
-/* 颜色 */
-
-/* 笔刷 */
-/* 笔刷库: groups down the left, the group's brushes on the right (as on Procreate). */
-.pb-lib{display:grid;grid-template-columns:minmax(64px,26%) 1fr;gap:10px;align-items:start}
-.pb-groups{position:sticky;top:0;display:flex;flex-direction:column;gap:4px}
-.pb-groups button,.pb-import{min-height:36px;padding:6px 10px;border-radius:11px;text-align:left;font-size:13px;font-weight:800;line-height:1.3;color:var(--ink);background:var(--card2);overflow-wrap:anywhere}
-.pb-groups button[aria-pressed=true]{color:var(--on-accent);background:var(--accent-btn)}
-.pb-import{display:flex;align-items:center;margin-top:6px;color:var(--accent-ink);background:var(--accent-soft)}
-.pb-list{min-width:0}
-
-.pb-list .actions{margin:0 0 6px}
-.pb-list .pick-list{margin:0}
-
-/* 图层 */
-
-/* 图层 panel (ui/paint/layers-panel.js) */
-.pl-head{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-bottom:8px}
-.pl-head .chip-button{min-width:44px;font-size:20px}
-.pl-list{display:flex;flex-direction:column;gap:6px}
-
-.pl-row.dragging[data-drag-count]::after,.sw-row.lifted[data-drag-count]::after{content:attr(data-drag-count);position:absolute;inset:5px 5px auto auto;display:grid;place-items:center;min-width:19px;height:19px;padding:0 4px;border-radius:999px;background:var(--accent-btn);color:var(--on-accent);font-size:11px;font-weight:700;pointer-events:none}
+/* Chat windows moved to chat-app.css; games moved to games-app.css; paint brushes & layers moved to paint-app.css (R4-F). */
+.sw-row.lifted[data-drag-count]::after{content:attr(data-drag-count);position:absolute;inset:5px 5px auto auto;display:grid;place-items:center;min-width:19px;height:19px;padding:0 4px;border-radius:999px;background:var(--accent-btn);color:var(--on-accent);font-size:11px;font-weight:700;pointer-events:none}
 /* A fixed-size edge under the moving face, so selecting more rows adds no moving layers. */
-.pl-row.dragging[data-drag-count] .pl-main::after,.sw-row.lifted[data-drag-count] .sw-main::after{
+.sw-row.lifted[data-drag-count] .sw-main::after{
   content:'';position:absolute;top:100%;inset-inline:9px;height:5px;box-sizing:border-box;
   border:1px solid var(--line);border-top:0;border-radius:0 0 8px 8px;background:var(--card2);pointer-events:none
 }
-.pl-row.dragging[data-drag-count]:not([data-drag-count="2"]) .pl-main::after,.sw-row.lifted[data-drag-count]:not([data-drag-count="2"]) .sw-main::after{
+.sw-row.lifted[data-drag-count]:not([data-drag-count="2"]) .sw-main::after{
   box-shadow:0 4px 0 -1px var(--card2),0 5px 0 -1px var(--line)
 }
 @media (prefers-reduced-motion:no-preference){
-  .pl-row.dragging[data-drag-count] .pl-main::after,.sw-row.lifted[data-drag-count] .sw-main::after{animation:drag-edge-lift .16s cubic-bezier(.2,.8,.25,1) both}
+  .sw-row.lifted[data-drag-count] .sw-main::after{animation:drag-edge-lift .16s cubic-bezier(.2,.8,.25,1) both}
   @keyframes drag-edge-lift{from{opacity:0;transform:translateY(-3px) scaleX(.96)}to{opacity:1;transform:none}}
 }
-.pl-list [data-layer-drop="before"]{box-shadow:inset 0 2px var(--accent)}
-.pl-list [data-layer-drop="after"]{box-shadow:inset 0 -2px var(--accent)}
-.pl-list [data-layer-drop="inside"]{box-shadow:inset 0 0 0 2px var(--accent)}
-
-.pl-under{position:absolute;inset:0 0 0 auto;display:flex}
-.pl-under button{width:56px;font-size:12.5px;font-weight:800;color:#fff;background:#8a93a6}
-.pl-under button:nth-child(2){background:#3a9cf0}
-.pl-under .pl-del{background:#e0465e}
-.pl-under button:disabled{opacity:.4}
-.pl-main{position:relative;display:flex;align-items:center;gap:10px;min-height:58px;padding:6px 10px;background:var(--card);transition:transform .22s cubic-bezier(.2,.8,.2,1);touch-action:pan-y;user-select:none;-webkit-user-select:none}
-
-.pl-clip{position:absolute;left:8px;font-weight:900;color:var(--accent-ink)}
-.pl-name{flex:1;min-width:0;display:grid}
-.pl-name strong{font-size:14px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pl-name small{font-size:11px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.pl-rename{height:30px;padding:0 8px;border-radius:8px;font:inherit;font-weight:800}
-.pl-mode{min-width:34px;height:30px;padding:0 6px;border-radius:9px;font-size:13px;font-weight:900;color:var(--accent-ink);background:var(--accent-soft)}
-.pl-eye{width:22px;height:22px;accent-color:var(--accent);flex:none}
-
-.pl-options{display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:6px}
-.pl-options button{min-height:38px;padding:0 4px;white-space:nowrap;border-radius:10px;font-size:12.5px;font-weight:800;color:var(--ink);background:var(--card)}
-.pl-options button[aria-pressed=true]{color:var(--on-accent);background:var(--accent-btn)}
-.pl-options button:disabled{opacity:.4}
-.pl-bg{background:none}
-.pl-bg .pl-main input[type=color]{width:44px;height:44px;padding:0;border:0;border-radius:8px;background:none;flex:none}
-/* 画画: the eyedropper on the side, the bar for 选区 and 变形, the colour dot dragged out as 油漆桶 */
-
-/* Narrow phones: every tool shrinks a little so 图层 and the colour dot stay on screen instead of scrolling off. */
-
-/* 画画 全屏 (ui/paint.js): the picture fills the window, without the phone around it. */
+/* 画画/阅读 全屏 (shared by paint.js & reading): the picture fills the window, without the phone around it. */
 :root:is([data-paint-full],[data-reading-full]) body{background:var(--page)}
 :root:is([data-paint-full],[data-reading-full]) .stage{padding:0}
 :root:is([data-paint-full],[data-reading-full]) .stage-bar,:root:is([data-paint-full],[data-reading-full]) .power-key,:root:is([data-paint-full],[data-reading-full]) .statusbar,:root:is([data-paint-full],[data-reading-full]) .pull-tab,:root:is([data-paint-full],[data-reading-full]) .island,:root:is([data-paint-full],[data-reading-full]) .home-indicator,:root:is([data-paint-full],[data-reading-full]) .app-nav{display:none!important}
 :root:is([data-paint-full],[data-reading-full]) .device{width:100%;max-width:none;flex:1;aspect-ratio:auto;border-radius:0;padding:0;background:none!important;box-shadow:none!important}
 :root:is([data-paint-full],[data-reading-full]) .screen{border-radius:0}
-/* 全屏: sheets open as small windows by their button (ui/paint.js popover), the picture still in sight. */
-
 @keyframes paint-pop-in{from{opacity:0;transform:scale(.96) translateY(-6px)}}
 
-/* 视觉小说 (ui/vn.js) */
-
-/* The card keeps its own buttons on every skin (a skin's glossy ones would hide the words). */
-
-.logs-tools{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px}.logs-tools input{flex:1;min-width:140px}.logs-actions{display:flex;align-items:center;gap:4px;justify-content:flex-end;margin-bottom:8px}
-.logs-actions .icon-btn{display:grid;place-items:center;width:40px;height:40px;border:0;border-radius:12px;color:var(--ink);background:var(--card2);cursor:pointer}.logs-actions .icon-btn[aria-pressed=true]{color:var(--accent-ink);background:var(--accent-soft)}
-.logs-levels small{margin-left:4px;opacity:.6}.log-list{background:#100e19;border-radius:18px;overflow:hidden;margin-top:12px}.log-row{width:100%;display:flex;align-items:center;gap:10px;border:0;border-bottom:1px solid #ffffff0c;background:none;color:#e9e5f4;text-align:left;padding:13px 12px;cursor:pointer}.log-row>span:nth-child(2){flex:1;min-width:0}.log-row strong,.log-row small{display:block;overflow-wrap:anywhere}.log-row small{color:#a7a0ba;font-size:11px;margin-top:4px}.log-row[data-level=warn] strong{color:#ffd283}.log-row[data-level=error] strong{color:#ff91a4}
-.log-code{margin:8px 0 0;padding:12px;border-radius:16px;background:#100e19;color:#d7cfe7;overflow:auto;max-height:65vh;font:12px/1.65 ui-monospace,Consolas,monospace;tab-size:2;user-select:text;-webkit-user-select:text}.log-code-line{display:flex;min-width:0;min-height:1.65em}.log-code code{flex:1;min-width:0;font:inherit;color:inherit;background:none;padding:0;white-space:pre-wrap;overflow-wrap:anywhere}.log-time{flex:none;font:11px/1.8 ui-monospace,Consolas,monospace;color:#877e9e;margin-right:12px}.logs-hide-time .log-time{display:none}.log-key{color:#bdb0ef}.log-string{color:#6be2a4}.log-number{color:#ffbd80}.log-literal{color:#82cfff}
-
+/* Logs styles moved to logs-app.css (R4-F). */
 [data-engine=doubao]{--e:var(--doubao);--e-ink:var(--doubao-ink);--e-soft:var(--doubao-soft);--e-btn:var(--doubao-btn);--e-on:var(--doubao-on)}
 
 .home-pages[data-swiping],.home-pages[data-swiping] *{user-select:none!important;-webkit-user-select:none!important;-webkit-user-drag:none!important;cursor:grabbing}
@@ -2035,8 +1809,7 @@ summary:has(.fold-note):after{margin-left:8px;flex-shrink:0}
 .key-box textarea.api-secret::placeholder{-webkit-text-security:none}
 
 /* Compact, anchored single-choice lists. */
-.popup-select{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:42px;min-width:130px;max-width:100%;padding:9px 12px;border:1px solid var(--line);border-radius:12px;background:var(--card2);color:var(--ink);font:inherit;text-align:left}.popup-select>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.popup-select>.icon{width:16px;height:16px;color:var(--ink2)}.popup-select[aria-expanded=true]{border-color:var(--accent)}.popup-select-menu{position:fixed;z-index:1000000;overflow:auto;overscroll-behavior:contain;padding:5px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);box-shadow:var(--shadow);touch-action:pan-y}.popup-select-menu button{display:flex;align-items:center;width:100%;min-height:42px;padding:10px 12px;border-radius:9px;text-align:left;font:inherit;font-size:14px}.popup-select-menu [aria-selected=true]{background:var(--accent-soft);color:var(--accent-ink);font-weight:800}.popup-select-menu [aria-selected=true]::after{content:'✓';margin-left:auto;padding-left:12px}.popup-select-menu button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}.prompt-rule-filter{display:flex;justify-content:flex-start;margin:12px 0}.pl-panel>.popup-select{width:100%}.pl-history{display:grid;place-items:center;width:34px;height:36px;color:var(--accent-ink)}.pl-history .icon{width:20px;height:20px}.pl-redo svg{transform:scaleX(-1)}.pl-head>.pl-history:nth-child(2){margin-right:auto}.pl-head .pl-selection-count{font-size:12px;color:var(--ink2)}.pl-head .chip-button{font-size:13px}.pl-head [data-pl=add]{font-size:20px}.pl-group-head{display:flex;align-items:center;gap:7px;min-height:44px;padding:4px 10px;border-radius:12px;background:var(--card2)}.pl-group-head strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}.pl-group-head button{display:grid;place-items:center;min-width:30px;min-height:32px}.pl-group-head .icon{width:18px;height:18px}.pl-group-head input{width:22px;height:22px;accent-color:var(--accent)}
-.pl-group-head .pl-group-rename{flex:1;min-width:0;width:0;padding:6px 8px;font-size:13px}
+.popup-select{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:42px;min-width:130px;max-width:100%;padding:9px 12px;border:1px solid var(--line);border-radius:12px;background:var(--card2);color:var(--ink);font:inherit;text-align:left}.popup-select>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.popup-select>.icon{width:16px;height:16px;color:var(--ink2)}.popup-select[aria-expanded=true]{border-color:var(--accent)}.popup-select-menu{position:fixed;z-index:1000000;overflow:auto;overscroll-behavior:contain;padding:5px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);box-shadow:var(--shadow);touch-action:pan-y}.popup-select-menu button{display:flex;align-items:center;width:100%;min-height:42px;padding:10px 12px;border-radius:9px;text-align:left;font:inherit;font-size:14px}.popup-select-menu [aria-selected=true]{background:var(--accent-soft);color:var(--accent-ink);font-weight:800}.popup-select-menu [aria-selected=true]::after{content:'✓';margin-left:auto;padding-left:12px}.popup-select-menu button:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}.prompt-rule-filter{display:flex;justify-content:flex-start;margin:12px 0}
 
 /* ---------- 滑动列表 (ui/swipe-list.js): rows that swipe like Procreate's layers ---------- */
 .sw-row{position:relative;overflow:hidden;--sw-p:0;--sw-r:0;isolation:isolate}
@@ -2156,23 +1929,8 @@ summary:has(.fold-note):after{margin-left:8px;flex-shrink:0}
 .sheet .group .sw-main{background:var(--card)}
 .sheet .group .sw-chosen .sw-main{background:color-mix(in srgb,var(--accent) 13%,var(--card))}
 @supports not (color:color-mix(in srgb,#000,#fff)){.sheet .group .sw-chosen .sw-main{background:var(--accent-soft)}}
-/* 图层面板: its swipe looks and moves like the other lists (ui/swipe-list.js): rounded tiles that pop out one after another. */
-
-.pl-under{gap:6px;padding:0 6px;align-items:center}
-.pl-under button{width:48px;height:calc(100% - 12px);min-height:40px;border-radius:14px;color:var(--accent-ink);background:var(--accent-soft);opacity:0;transform:translateX(18px) scale(.6);transition:transform .46s cubic-bezier(.2,1.35,.3,1),opacity .22s,filter .15s}
-.pl-under button:nth-child(2){background:var(--accent-soft)}
-.pl-under .pl-del{color:var(--on-danger,#fff);background:var(--danger)}
-
-.pl-under button:active{filter:brightness(.92)}
-.pl-main{transition:transform .5s cubic-bezier(.2,1.22,.32,1),background .2s}
-
+/* Paint layers & adjust sheet moved to paint-app.css (R4-F). */
 .sheet:focus{outline:none}
-/* 画画 · 调整: one line for each slider, the sheet low enough to watch the picture change above it. */
-.adjust-panel{display:grid;gap:2px;padding:4px 2px}
-.adjust-row{display:grid;grid-template-columns:3.4em 1fr 3.6em;align-items:center;gap:10px;min-height:38px;font-size:13px;font-weight:700;color:var(--ink)}
-.adjust-row output{font-size:12px;font-weight:700;color:var(--ink2);text-align:right;font-variant-numeric:tabular-nums}
-.adjust-row .slider{min-height:28px;margin:0}
-.adjust-actions{margin-top:6px}
 .sw-chosen.sw-drag .sw-check{background:color-mix(in srgb,var(--accent) calc((1 - var(--sw-r)) * 100%),transparent)}
 @supports not (color:color-mix(in srgb,#000,#fff)){.sw-chosen.sw-drag .sw-check{background:var(--accent)}}
 .sw-chosen.sw-drag .sw-check svg{opacity:calc(1 - var(--sw-r))}
@@ -2227,8 +1985,7 @@ summary:has(.fold-note):after{margin-left:8px;flex-shrink:0}
 
 /* 三消叠叠乐 */
 
-/* 挪车 */
-.parking{display:flex;flex-direction:column;align-items:center;gap:10px}
+/* 挪车 moved to games-app.css (R4-F). */
 
 /* 倒水排序 */
 
@@ -2269,27 +2026,6 @@ summary:has(.fold-note):after{margin-left:8px;flex-shrink:0}
 
 /* Also covers browsers without native inert; ui/inert.js guards focus and events. */
 .screen [inert]{pointer-events:none;user-select:none;-webkit-user-select:none}
-
-/* Align the information card with the selected layer and keep long prompts scrollable. */
-.style-fold{display:inline-flex;align-items:center;gap:8px;flex:none;min-height:44px;background:transparent;color:inherit;padding:0}
-
-.style-info-fields{min-height:0;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;padding:0 16px;scrollbar-width:thin}
-.style-facts{margin:0;padding:12px 0;display:grid;gap:8px}
-.style-facts>div{padding:10px 12px;border-radius:12px;background:var(--card2)}
-
-.style-facts dt{font-size:12px;font-weight:750;color:var(--accent-ink);margin:0 0 4px}
-.style-facts dd{margin:0;white-space:pre-wrap;font-size:14px;line-height:1.55}
-.style-binding{display:flex;gap:5px;flex-wrap:wrap}
-.style-binding span{background:var(--card);padding:3px 7px;border-radius:6px;font-size:12px;font-weight:650}
-.style-pack-count{margin:15px 0;font-size:14px;color:var(--ink2)}
-.style-info-footer{flex:none;display:flex;gap:7px;align-items:center;background:var(--card);border-top:1px solid var(--line);padding:10px 12px 15px}
-.style-info-footer>button{flex:1;min-width:0;min-height:42px;padding:6px;font-size:14px;line-height:1.25}
-.style-share svg{width:18px;height:18px}
-
 .friend-row .round-button{width:34px;height:34px;flex:0 0 34px}
-
-.sheet-header .style-list-info{margin-inline-start:auto;margin-inline-end:10px}
-.sheet-header .style-list-info + .sheet-add{margin-inline-start:0}
-.style-controls-help p{margin:0;line-height:1.55}
-.style-controls-help p + p{margin-top:12px}
+/* Draw style-detail & info sheet styles moved to draw-app.css (R4-F). */
 

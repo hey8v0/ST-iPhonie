@@ -4,7 +4,7 @@
  * `injection-service.js`, `temporal-selector.js`, and `conflict-epistemic.js`.
  * Pure: no DOM, no host, no persistence.
  */
-import { normalizeName } from '../facts/model.js';
+import { normalizeName } from '../facts/schema.js';
 
 const NON_CHARACTER_PERSPECTIVES = new Set([
     'omniscient',

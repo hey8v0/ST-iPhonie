@@ -18,7 +18,14 @@ export function curve(win, name) {
   const [spring, plain] = CURVES[name] || CURVES.soft;
   return spring && win.CSS?.supports?.('transition-timing-function', 'linear(0, 1)') ? spring : plain;
 }
-export const moving = win => typeof win.Element?.prototype?.animate === 'function' && !win.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+export function motionLevel(win) {
+  if (win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return 'reduce';
+  const mode = win?.document?.documentElement?.dataset?.motion;
+  if (mode === 'reduce' || mode === 'light') return mode;
+  return 'full';
+}
+export const isLightMotion = win => motionLevel(win) === 'light';
+export const moving = win => typeof win?.Element?.prototype?.animate === 'function' && motionLevel(win) !== 'reduce';
 
 /** Where `el` is inside `box`, measured now: {top, left, width, height, right, bottom} in box pixels. */
 export function within(el, box) {
@@ -49,6 +56,7 @@ export function islandIn(island, el) {
  */
 export function grow(win, el, from, {back = false, radius = 16, to = 0, duration = back ? 260 : 400, easing = back ? 'out' : 'soft', fade = back ? 0 : .6} = {}) {
   if (!moving(win)) return null;
+  const light = isLightMotion(win);
   const r = from?.getBoundingClientRect ? within(from, el) : from;
   if (!r || !visible(r)) return null;
   const W = r.box.width, H = r.box.height, s = Math.max(.02, r.width / W);
@@ -57,8 +65,10 @@ export function grow(win, el, from, {back = false, radius = 16, to = 0, duration
   const cut = Math.max(0, (H - r.height / s) / 2);
   const small = {transform: `translate(${dx}px,${dy}px) scale(${s})`, clipPath: `inset(${cut}px 0px ${cut}px 0px round ${radius / s}px)`, opacity: fade};
   const whole = {transform: 'translate(0px,0px) scale(1)', clipPath: `inset(0px 0px 0px 0px round ${to}px)`, opacity: 1};
+  const dur = light ? Math.max(110, Math.round(duration * .68)) : duration;
+  const ease = light ? 'out' : easing;
   try {
-    return el.animate(back ? [whole, {...small, opacity: fade || 0}] : [small, whole], {duration, easing: curve(win, easing), fill: back ? 'forwards' : 'none'});
+    return el.animate(back ? [whole, {...small, opacity: fade || 0}] : [small, whole], {duration: dur, easing: curve(win, ease), fill: back ? 'forwards' : 'none'});
   } catch { return null; }
 }
 /**
@@ -103,6 +113,7 @@ export function spring(t, {response = .5, damping = 1, velocity = 0} = {}) {
 }
 // Opening barely overshoots (the screen settles, it does not bounce); closing is critically damped, like iOS.
 const OPEN = {response: .42, damping: .9, duration: 520}, CLOSE = {response: .36, damping: 1, duration: 420};
+const OPEN_LIGHT = {response: .24, damping: 1, duration: 240}, CLOSE_LIGHT = {response: .21, damping: 1, duration: 200};
 const mix = (a, b, o) => a + (b - a) * o, clamp01 = n => Math.min(1, Math.max(0, n));
 /**
  * An app opens out of its icon and goes back into it: the app's window, already drawn at full size, grows from inside
@@ -139,31 +150,32 @@ export function launch(win, host, frame, from, {back = false, at = back ? 1 : 0,
     icon.style.cssText += `;position:absolute;left:${r.left}px;top:${r.top}px;width:${w}px;height:${h}px;margin:0;z-index:61;pointer-events:none;transition:none;animation:none`;
     host.append(icon);
   }
-  const {response, damping, duration} = back ? CLOSE : OPEN, to = back ? 0 : 1, span = to - at;
+  const light = isLightMotion(win);
+  const {response, damping, duration} = light ? (back ? CLOSE_LIGHT : OPEN_LIGHT) : (back ? CLOSE : OPEN), to = back ? 0 : 1, span = to - at;
   const velocity = Math.abs(span) > .001 ? speed / span : 0, place = t => mix(at, to, spring(t, {response, damping, velocity}));
-  const steps = Math.round(duration / 1000 * 60), grow = [], corners = [], fade = [], behind = [];
+  const steps = Math.max(12, Math.round(duration / 1000 * 60)), grow = [], corners = [], fade = [], behind = [];
   for (let i = 0; i <= steps; i++) {
     const o = i === steps ? to : place(i / steps * duration / 1000);
     const scale = mix(s0, 1, o), cx = mix(cx0, W / 2, o), cy = mix(cy0, H / 2, o);
     grow.push({transform: `translate(${cx - W * scale / 2}px,${cy - H * scale / 2}px) scale(${scale})`});
     corners.push({borderRadius: `${mix(iconRadius, screenRadius, clamp01(o)) / Math.max(.02, scale)}px`});
     fade.push({transform: `translate(${cx - cx0}px,${cy - cy0}px) scale(${mix(1, W / w, o)})`, opacity: clamp01(1 - o / .35)});
-    behind.push({transform: `scale(${mix(1, 1.12, clamp01(o))})`});
+    if (!light) behind.push({transform: `scale(${mix(1, 1.12, clamp01(o))})`});
   }
   const timing = {duration, easing: 'linear', fill: 'both'}, started = win.performance?.now?.() ?? Date.now();
   let moves;
   try {
     frame.style.transformOrigin = '0 0';
-    if (home) home.style.transformOrigin = `${cx0}px ${cy0}px`;
+    if (home && !light) home.style.transformOrigin = `${cx0}px ${cy0}px`;
     // The corners on their own: border-radius cannot run off the main thread, and sharing an animation with the
     // transform would keep the transform there too.
-    moves = [frame.animate(grow, timing), icon?.animate(fade, timing), home?.animate(behind, timing), frame.animate(corners, timing)].filter(Boolean);
-  } catch { icon?.remove(); return null; }
+    moves = [frame.animate(grow, timing), icon?.animate(fade, timing), !light ? home?.animate(behind, timing) : null, frame.animate(corners, timing)].filter(Boolean);
+  } catch { icon?.remove(); frame.style.transformOrigin = ''; if (home) home.style.transformOrigin = ''; return null; }
   let stopped = false;
   const elapsed = () => Math.min(duration, (win.performance?.now?.() ?? Date.now()) - started) / 1000;
   const tidy = () => { icon?.remove(); for (const a of moves) a.cancel(); frame.style.transformOrigin = ''; if (home) home.style.transformOrigin = ''; };
   return {
-    finished: moves[0].finished.then(() => true, () => false),
+    finished: moves[0].finished.then(() => true, () => { if (!stopped) { stopped = true; tidy(); } return false; }),
     /** How open the window is right now (0: the icon, 1: the whole screen). */
     openness() { const t = elapsed(); return t >= duration / 1000 ? to : place(t); },
     /** How fast it is opening (or, below 0, closing), in whole openings a second. */
@@ -176,13 +188,15 @@ export function fly(win, el, rect, {duration = 360, easing = 'bounce'} = {}) {
   if (!moving(win) || !rect?.width || !el) return null;
   const now = el.getBoundingClientRect();
   if (!now.width) return null;
+  const light = isLightMotion(win);
   const s = rect.width / now.width, dx = rect.left - now.left + (rect.width - now.width) / 2, dy = rect.top - now.top + (rect.height - now.height) / 2;
-  try { return el.animate([{transform: `translate(${dx}px,${dy}px) scale(${s})`}, {transform: 'none'}], {duration, easing: curve(win, easing)}); } catch { return null; }
+  try { return el.animate([{transform: `translate(${dx}px,${dy}px) scale(${s})`}, {transform: 'none'}], {duration: light ? Math.max(120, Math.round(duration * .68)) : duration, easing: curve(win, light ? 'out' : easing)}); } catch { return null; }
 }
 /** A short move on an element (keyframes), on a named curve; null when nothing moves. */
 export function nudge(win, el, frames, {duration = 420, easing = 'bounce', fill = 'none'} = {}) {
   if (!moving(win) || !el) return null;
-  try { return el.animate(frames, {duration, easing: curve(win, easing), fill}); } catch { return null; }
+  const light = isLightMotion(win);
+  try { return el.animate(frames, {duration: light ? Math.max(110, Math.round(duration * .68)) : duration, easing: curve(win, light ? 'out' : easing), fill}); } catch { return null; }
 }
 const pathShapes = new WeakMap();
 function drawPoints(el, points) {
@@ -199,9 +213,10 @@ export function morph(win, el, to, {response = .3, damping = .86, duration = 380
   if (!el) return null;
   const previous = pathShapes.get(el);
   previous?.cancel?.();
-  const preference = win.matchMedia?.('(prefers-reduced-motion: reduce)');
+  const mode = motionLevel(win);
   const from = previous?.points;
-  if (preference?.matches || typeof win.requestAnimationFrame !== 'function' || !to?.length || from?.length !== to.length) return null;
+  if (mode === 'reduce' || typeof win.requestAnimationFrame !== 'function' || !to?.length || from?.length !== to.length) return null;
+  if (mode === 'light') { response = .2; damping = 1; duration = Math.min(duration, 190); }
   if (from.every(([x, y], i) => x === to[i][0] && y === to[i][1])) return null;
   const rates = to.map((p, i) => {
     const span = [p[0] - from[i][0], p[1] - from[i][1]], d = span[0] * span[0] + span[1] * span[1];
@@ -227,7 +242,7 @@ export function morph(win, el, to, {response = .3, damping = .86, duration = 380
   function step(now) {
     if (!state.cancel) return;
     if (el.isConnected === false) { finish(false); return; }
-    if (now - started >= duration || preference?.matches) { finish(true); return; }
+    if (now - started >= duration || motionLevel(win) === 'reduce') { finish(true); return; }
     const dt = (now - lastAt) / 1000;
     if (dt > 0) {
       const points = at((now - started) / 1000);

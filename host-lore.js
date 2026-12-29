@@ -306,3 +306,68 @@ export async function loreBooks(context, load = defaultLoadWorldInfo, {extra = [
 
 /** The 世界书 options of a chat preset, for worldInfoFor. */
 export const loreOptions = preset => ({skipBooks: preset.loreSkipBooks || [], skipEntries: preset.loreSkipEntries || [], extraBooks: preset.loreExtraBooks || [], cleanTags: preset.cleanTags || [], max: preset.loreMax ?? LORE_MAX});
+
+/**
+ * Pure-local, 0-Token World Info lookup for one or more character names (for contact/group bio cards).
+ * Loads each active/extra book once and returns up to `perPerson` matching entries per name without invoking any LLM
+ * or mutating World Info activation state.
+ */
+export async function worldInfoEntriesForNames(context, names = [], {skipBooks = [], skipEntries = [], extraBooks = [], cleanTags = [], perPerson = 3, load = defaultLoadWorldInfo} = {}) {
+  const list = [...new Set((Array.isArray(names) ? names : [names]).map(n => String(n ?? '').trim()).filter(Boolean))];
+  const out = Object.fromEntries(list.map(n => [n, []]));
+  if (!list.length) return out;
+  const ctx = context?.();
+  if (!ctx || typeof ctx.loadWorldInfo !== 'function') return out;
+  let wi = null;
+  try { wi = await load(); } catch { /* fall back to card/chat/persona books */ }
+  const active = activeBooks(ctx, wi);
+  const bookNames = [...new Set([...active.keys(), ...(Array.isArray(extraBooks) ? extraBooks : []).filter(n => typeof n === 'string' && n.trim())])]
+    .filter(name => !skipBooks.includes(name));
+  if (!bookNames.length) return out;
+  const subst = value => {
+    const s = String(value ?? '');
+    try { return typeof ctx.substituteParams === 'function' ? ctx.substituteParams(s) : s; } catch { return s; }
+  };
+  const defaults = scanDefaults(wi);
+  const entries = [];
+  for (const book of bookNames) {
+    let data = null;
+    try { data = await ctx.loadWorldInfo(book); } catch { continue; }
+    for (const e of Object.values(data?.entries || {})) {
+      if (!e || e.disable || skipEntries.includes(entryId(book, e.uid))) continue;
+      const content = cleanTagged(subst(e.content || ''), cleanTags);
+      if (!content) continue;
+      const comment = subst(e.comment || '').trim();
+      const keys = [...(Array.isArray(e.key) ? e.key : []), ...(Array.isArray(e.keysecondary) ? e.keysecondary : [])]
+        .map(k => subst(k).trim()).filter(Boolean);
+      entries.push({book, title: comment || keys[0] || '世界书条目', comment, keys, content, entry: e});
+    }
+  }
+  for (const name of list) {
+    const lower = name.toLowerCase();
+    const short = name.length < 2;
+    const scored = [];
+    for (const item of entries) {
+      let score = 0;
+      const cLower = item.comment.toLowerCase();
+      if (cLower === lower) score = Math.max(score, 100);
+      else if (!short && cLower.includes(lower)) score = Math.max(score, 85);
+      for (const k of item.keys) {
+        const kl = k.toLowerCase();
+        if (kl === lower) { score = Math.max(score, 95); break; }
+        if (!short && (kl.includes(lower) || keyHit(name, k, item.entry, defaults))) score = Math.max(score, 75);
+      }
+      if (score > 0) scored.push({score, book: item.book, title: item.title, text: item.content.slice(0, 480)});
+    }
+    scored.sort((a, b) => b.score - a.score || a.text.length - b.text.length);
+    const seen = new Set();
+    for (const hit of scored) {
+      const sig = `${hit.title}|${hit.text.slice(0, 60)}`;
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      out[name].push({book: hit.book, title: hit.title, text: hit.text});
+      if (out[name].length >= perPerson) break;
+    }
+  }
+  return out;
+}

@@ -15,6 +15,7 @@ export function createMusicHost({context, settings, backend, notice = () => {}, 
   const isGoTrack = t => t?.origin !== 'file' && isGoMusic(opts().sources?.find(s => s.id === t?.source));
   const goStreamError = 'Go Music 已返回播放链接，但浏览器没能播放音频流。请检查 Go Music 服务和小手机之间的连接。';
   let audio = null, queue = [], index = -1, track = null, phase = 'idle', message = '', lyrics = [], ticket = 0, url = '', voiced = false, closed = false, lastEmit = 0;
+  let sleepMode = 'off', sleepEndsAt = 0, sleepMinutes = 0, sleepTimer = null, sleepFade = 1;
   // which list plays (歌单, 正文点的歌, both): after a song the story picked, the music goes on with it; the order
   // songs were played in at random (上一首 goes back through it)
   let from = '', shuffled = [];
@@ -42,6 +43,12 @@ export function createMusicHost({context, settings, backend, notice = () => {}, 
       // A song ends: 单曲循环 plays it again; otherwise the list goes on (after the story's song, the list last played,
       // or 正文点的歌)
       audio.addEventListener('ended', () => {
+        if (sleepMode === 'track') {
+          clearSleep(false);
+          set('paused');
+          notice('这首歌播完了，已定时暂停播放');
+          return;
+        }
         if (opts().mode === 'one') { audio.currentTime = 0; audio.play().catch(error => set('error', error.message || '续播失败')); return; }
         if (track?.from === 'bgm') { goOn().catch(e => notice(e.message)); return; }
         next(1, true);
@@ -53,7 +60,53 @@ export function createMusicHost({context, settings, backend, notice = () => {}, 
     }
     return audio;
   }
-  function level() { if (audio) audio.volume = Math.min(1, Math.max(0, (opts().volume ?? 0.6) * (voiced && opts().duck !== false ? DUCK : 1))); }
+  function level() { if (audio) audio.volume = Math.min(1, Math.max(0, (opts().volume ?? 0.6) * (voiced && opts().duck !== false ? DUCK : 1) * sleepFade)); }
+  function clearSleep(shouldEmit = true) {
+    if (sleepTimer) { clearInterval(sleepTimer); sleepTimer = null; }
+    sleepMode = 'off'; sleepEndsAt = 0; sleepMinutes = 0; sleepFade = 1;
+    level();
+    if (shouldEmit) emit();
+  }
+  function tickSleep() {
+    if (sleepMode !== 'timer' || closed) return;
+    const left = sleepEndsAt - Date.now();
+    if (left <= 0) {
+      const wasPlaying = phase === 'playing';
+      clearSleep(false);
+      if (audio && wasPlaying) { audio.pause(); set('paused'); }
+      else emit();
+      notice('定时关闭时间到，已暂停音乐');
+      return;
+    }
+    if (left <= 3000 && phase === 'playing') {
+      sleepFade = Math.max(0.05, left / 3000);
+      level();
+    } else if (sleepFade !== 1) {
+      sleepFade = 1;
+      level();
+    }
+    if (Date.now() - lastEmit >= 900) emit();
+  }
+  function setSleepTimer(option) {
+    clearSleep(false);
+    if (option === 'track') {
+      sleepMode = 'track';
+      emit();
+      return status().sleep;
+    }
+    const mins = typeof option === 'number' ? option : Number(option);
+    if (Number.isFinite(mins) && mins > 0) {
+      const clamped = Math.min(720, Math.max(1, Math.round(mins)));
+      sleepMode = 'timer';
+      sleepMinutes = clamped;
+      sleepEndsAt = Date.now() + clamped * 60000;
+      sleepTimer = setInterval(tickSleep, 250);
+      emit();
+      return status().sleep;
+    }
+    emit();
+    return status().sleep;
+  }
   // (background music, the story's song or the list going on after it, is not the user listening)
   const background = t => !!t && (t.from === 'bgm' || t.bg === true);
   function emit() { lastEmit = Date.now(); backend.listening = phase === 'playing' && track && !background(track) ? {title: track.title, artist: track.artist} : null; backend.emit('music', {status: true}); }
@@ -191,7 +244,7 @@ export function createMusicHost({context, settings, backend, notice = () => {}, 
     } else index = (index + step + queue.length) % queue.length;
     return start(queue[index]).catch(e => notice(e.message));
   }
-  function stop() { ticket++; audio?.pause(); if (audio) audio.removeAttribute('src'); if (url.startsWith('blob:')) URL.revokeObjectURL(url); url = ''; track = null; queue = []; index = -1; lyrics = []; set('idle'); }
+  function stop() { ticket++; if (sleepMode === 'track') clearSleep(false); else if (sleepFade !== 1) { sleepFade = 1; level(); } audio?.pause(); if (audio) audio.removeAttribute('src'); if (url.startsWith('blob:')) URL.revokeObjectURL(url); url = ''; track = null; queue = []; index = -1; lyrics = []; set('idle'); }
   function toggle() {
     if (!track || !audio) return Promise.resolve();
     if (phase === 'playing') { audio.pause(); set('paused'); return Promise.resolve(); }
@@ -246,12 +299,14 @@ export function createMusicHost({context, settings, backend, notice = () => {}, 
 
   function status() {
     const position = audio && Number.isFinite(audio.currentTime) ? audio.currentTime : 0, duration = audio && Number.isFinite(audio.duration) ? audio.duration : 0, at = lyricAt(lyrics, position);
+    const remainingMs = sleepMode === 'timer' ? Math.max(0, sleepEndsAt - Date.now()) : 0;
     return {phase, message, track: track ? {title: track.title, artist: track.artist, from: track.from || '', origin: track.origin || '', id: track.id || '', source: track.source || '', songId: track.songId || ''} : null,
       position, duration, volume: opts().volume ?? 0.6, queue: queue.length, index, mode: opts().mode || 'order', from,
-      lyric: at >= 0 ? lyrics[at].text : '', lyricIndex: at, lyrics: lyrics.map(l => ({at: l.at, text: l.text}))};
+      lyric: at >= 0 ? lyrics[at].text : '', lyricIndex: at, lyrics: lyrics.map(l => ({at: l.at, text: l.text})),
+      sleep: {mode: sleepMode, endsAt: sleepEndsAt, remainingMs, minutes: sleepMinutes}};
   }
   return {
-    playList, playFrom, next: () => next(1), prev: () => next(-1), toggle, stop, status, rendered, tap, stage, ruleText, promptPlan, level,
+    playList, playFrom, next: () => next(1), prev: () => next(-1), toggle, stop, status, setSleepTimer, rendered, tap, stage, ruleText, promptPlan, level,
     /** 顺序播放, 随机播放 or 单曲循环 (kept in the settings). */
     setMode(mode) { backend.saveMusic?.({mode}); emit(); },
     play: t => playList([t], 0),
@@ -260,6 +315,6 @@ export function createMusicHost({context, settings, backend, notice = () => {}, 
     seek(seconds) { if (audio && Number.isFinite(seconds)) { audio.currentTime = Math.max(0, seconds); emit(); } },
     /** The voice player's phase: music is turned down while a line is voiced. */
     voice(voicePhase) { const on = ['playing', 'generating'].includes(voicePhase); if (on !== voiced) { voiced = on; level(); } },
-    close() { closed = true; unsubscribe?.(); doc?.removeEventListener?.('sttts-sound', onSound); stop(); audio = null; },
+    close() { closed = true; clearSleep(false); unsubscribe?.(); doc?.removeEventListener?.('sttts-sound', onSound); stop(); audio = null; },
   };
 }

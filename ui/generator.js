@@ -478,7 +478,12 @@ export function generatorApp(ctx) {
   // What the tavern side says (writing, a 走向 used up by the story) and 小剧场 changed anywhere.
   v.onGenerator = event => { if ('busy' in event) busy = event.busy || ''; if ('steer' in event) steering = event.steer || null; render(); };
   v.onTheater = () => loadTheaters().catch(() => {});
-  v.refresh = () => { steering = quietly(() => api.generatorSteering(), null); return loadTheaters(); };
+  v.refresh = () => {
+    busy = quietly(() => api.generatorBusy(), '');
+    steering = quietly(() => api.generatorSteering(), null);
+    render();
+    return loadTheaters();
+  };
   const dispose = v.dispose;
   v.dispose = () => { theaterSwipe?.dispose(); theaterSwipe = null; themeObserver.disconnect(); win.removeEventListener('message', sized); dispose(); };
   busy = quietly(() => api.generatorBusy(), '');

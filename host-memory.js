@@ -12,7 +12,7 @@ import {formatChatTranscript} from './core/prompt-time.js';
 // when the user asks for it more.
 const AUTO_STEPS = 2, MANUAL_STEPS = 12;
 
-export function createMemoryHost({context, settings, backend, notice = () => {}, storyHost = null}) {
+export function createMemoryHost({context, settings, backend, notice = () => {}, storyHost = null, ensureStoryHost = null}) {
   const busy = new Map(), status = new Map(), vectorRuns = new Map();
   let storyText = '', storyTimer = 0, storyRun = 0, storyError = '', storyDone = Promise.resolve(), storyFor = null, storyFinish = null, closed = false;
   // Which card and active chat save the story memory is for (so switching saves on the same card invalidates cache immediately).
@@ -419,8 +419,12 @@ export function createMemoryHost({context, settings, backend, notice = () => {},
     return found;
   }
 
+  async function ensureStoryReady() {
+    if (closed || typeof ensureStoryHost !== 'function') return null;
+    try { return await ensureStoryHost(); } catch { return null; }
+  }
   return {
-    storyMemory, storyMemoryResult, storySources, filterStoryLines, filterExactMessages, deliverExactForAudience,
+    storyMemory, storyMemoryResult, storySources, filterStoryLines, filterExactMessages, deliverExactForAudience, ensureStoryReady,
     tidy, after, contextFor, aboutPeople, storyPlan, storyReady, refreshStory,
     status: threadId => ({...status.get(threadId), busy: busy.has(threadId), ...(storyError ? {storyError} : {})}),
     close() { closed = true; ++storyRun; clearTimeout(storyTimer); storyFinish?.(); storyFinish = null; unsubscribe?.(); }

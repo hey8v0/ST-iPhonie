@@ -73,6 +73,7 @@ export function createAppsHost({context, settings, backend, memory = null, notic
       const imagesOn = s.forum?.images !== false;
       const posts = await feed(), recent = posts.slice(0, 8), hot = (await backend.apps.get(hotId))?.topics || [];
       const forumAudience = {mode: 'public_only', characters: [], app: 'forum'};
+      await memory?.ensureStoryReady?.();
       const rawStory = await readStoryLines(ctx.chat, preset, user, settings().narration);
       const story = memory?.filterStoryLines ? memory.filterStoryLines(rawStory, forumAudience) : filterStoryLinesForAudience(rawStory, forumAudience, {knownPeople: everyone.map(p => p.name)});
       const crowd = pick(everyone, story, posts);
@@ -130,6 +131,7 @@ export function createAppsHost({context, settings, backend, memory = null, notic
       const post = await backend.apps.get(postId);
       if (!post) throw Error('这个帖子已经不在了');
       const forumAudience = {mode: 'public_only', characters: [], app: 'forum'};
+      await memory?.ensureStoryReady?.();
       const rawStory = await readStoryLines(ctx.chat, preset, user, settings().narration);
       const story = memory?.filterStoryLines ? memory.filterStoryLines(rawStory, forumAudience) : filterStoryLinesForAudience(rawStory, forumAudience, {knownPeople: everyone.map(p => p.name)});
       const crowd = pick(everyone, story, await feed());
@@ -148,6 +150,7 @@ export function createAppsHost({context, settings, backend, memory = null, notic
       if (!post || !mine) throw Error('这条回复已经不在了');
       // The post's author, whom the reply answers and who already spoke under it are in the answer's list.
       const forumAudience = {mode: 'public_only', characters: [], app: 'forum'};
+      await memory?.ensureStoryReady?.();
       const rawStory = await readStoryLines(ctx.chat, preset, user, settings().narration);
       const story = memory?.filterStoryLines ? memory.filterStoryLines(rawStory, forumAudience) : filterStoryLinesForAudience(rawStory, forumAudience, {knownPeople: everyone.map(p => p.name)});
       const crowd = pick(everyone, story, await feed(), [post.author, mine.to, ...post.replies.map(r => r.from)]);
@@ -171,6 +174,7 @@ export function createAppsHost({context, settings, backend, memory = null, notic
       const thread = currentDm(await backend.threads(), name);
       const history = thread ? (await backend.chats.get(thread.id)).messages.filter(m => m.kind !== 'system').slice(-20) : [];
       const peekAudience = {mode: 'character', character: name, characters: [name], app: 'peek'};
+      await memory?.ensureStoryReady?.();
       const rawStory = await readStoryLines(ctx.chat, preset, user, settings().narration);
       const story = memory?.filterStoryLines ? memory.filterStoryLines(rawStory, peekAudience) : filterStoryLinesForAudience(rawStory, peekAudience, {knownPeople: (backend.contacts?.() || []).map(c => c?.name).filter(Boolean)});
       const remembered = [

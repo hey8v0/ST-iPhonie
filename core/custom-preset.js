@@ -29,7 +29,7 @@ export const PRESET_DEF_KEYS = Object.freeze([
   'answer', 'path', 'pcmRate', 'langMap',
   'listUrl', 'listPath', 'voiceCatalog',
   'modelUrl', 'modelChoices', 'modelCatalog',
-  'balanceUrl', 'balanceCatalog', 'presetControls'
+  'balanceUrl', 'balanceCatalog', 'presetControls', 'emotionRule'
 ]);
 
 /** Validates a dot-delimited object path and returns its segments, rejecting prototype pollution keys. */
@@ -426,6 +426,11 @@ export function applyPresetDefinition(existingParams = {}, nextPreset = {}, {
   } else if (Object.prototype.hasOwnProperty.call(nextPreset, 'cloudModel')) {
     merged.cloudModel = String(nextPreset.cloudModel ?? '');
   }
+  if (preserveUserOverrides && sameTemplate && String(existingParams.emotionRule || '').trim()) {
+    merged.emotionRule = existingParams.emotionRule;
+  } else if (Object.prototype.hasOwnProperty.call(nextPreset, 'emotionRule')) {
+    merged.emotionRule = String(nextPreset.emotionRule ?? '');
+  }
 
   // Filter & retain user control overrides that remain valid under the updated preset controls.
   const nextControls = parsePresetControls(merged.presetControls);
@@ -579,7 +584,8 @@ export function exportCustomPreset(params = {}, {name = '', note = '', knownSecr
     modelCatalog: String(params.modelCatalog || '').trim(),
     balanceUrl: scrubUrlForExport(params.balanceUrl, secrets, warnings),
     balanceCatalog: String(params.balanceCatalog || '').trim(),
-    presetControls: controls.length ? JSON.stringify(controls, null, 2) : ''
+    presetControls: controls.length ? JSON.stringify(controls, null, 2) : '',
+    emotionRule: redactSecrets(String(params.emotionRule || '').trim().slice(0, 1500), secrets)
   };
   return {
     envelope: {kind: PRESET_KIND, schemaVersion: PRESET_SCHEMA_VERSION, preset},
@@ -654,6 +660,9 @@ export function parseCustomPresetImport(source) {
     if (o && mainOrigin && o !== mainOrigin) warnings.push(`${label}地址（${o}）与主接口域名（${mainOrigin}）不同，运行时不会向该域名发送密钥`);
   }
 
+  const rawEmotionRule = String(p.emotionRule ?? '').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/g, '').trim().slice(0, 1500);
+  if (/<\s*script\b|javascript\s*:/i.test(rawEmotionRule)) throw Error('预设的 AI 情绪提示词包含不允许的脚本内容');
+  const emotionRule = redactSecrets(rawEmotionRule, []);
   const templateId = String(p.id || p.templateId || '').trim().slice(0, 64);
   const templateVersion = String(p.version || p.templateVersion || '1.0.0').trim().slice(0, 24);
   const name = String(p.name || p.service || templateId || '导入的语音预设').trim().slice(0, 40);
@@ -679,7 +688,8 @@ export function parseCustomPresetImport(source) {
     modelCatalog,
     balanceUrl,
     balanceCatalog,
-    presetControls: controls.length ? JSON.stringify(controls, null, 2) : ''
+    presetControls: controls.length ? JSON.stringify(controls, null, 2) : '',
+    emotionRule
   };
   return {
     name,

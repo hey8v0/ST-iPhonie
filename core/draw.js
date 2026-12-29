@@ -880,30 +880,228 @@ export function cleanSuggestion(text) {
   const tagged = lines.filter(l => !/[一-鿿]{4,}/.test(l));
   return (tagged.length ? tagged : lines).join(', ').replace(/\s*,\s*/g, ', ').replace(/(, )+$/, '').trim();
 }
+const THINK_BLOCK_RE = /<(think|thinking|reasoning|thought|analysis|think_nya~?|report_nya~?)(?=[\s>/])[^>]*>[\s\S]*?<\/\1\s*>/gi;
+const PLANNED_IMG_TOKEN_RE = /<\s*(\/?)\s*(i-img|img)(?=[\s/>])([^<>]*)>|&lt;\s*(\/?)\s*(i-img|img)(?=(?:\s|\/|&gt;))((?:(?!&gt;)[\s\S]){0,400})&gt;|＜\s*(\/?)\s*(i-img|img)(?=[\s/＞])([^＜＞]*)＞/gi;
+const decodeImgEntities = s => String(s ?? '')
+  .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&#39;/g, "'").replace(/&amp;/gi, '&');
+const normalizeLineBreaks = s => String(s ?? '').replace(/\r\n?|\u2028|\u2029/g, '\n').replace(/[\u200B-\u200D\uFEFF]/g, '');
+const toHalfWidthAscii = s => String(s ?? '').replace(/[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
+
+function parsePositionValue(raw) {
+  const trimmed = String(raw ?? '').replace(/^[\s\u00A0\u3000]+|[\s\u00A0\u3000]+$/g, '');
+  if (!trimmed) return {present: false, valid: true, value: null, raw: ''};
+  const norm = toHalfWidthAscii(trimmed)
+    .replace(/^[【\[（(「『]+[\s\u00A0\u3000]*/, '')
+    .replace(/[\s\u00A0\u3000]*[】\]）)」』]+$/, '')
+    .trim();
+  const m = norm.match(/^(?:P\s*(\d+)(?:\s*(?:段|后|之后|后面|[（(][^）)\n]*[）)]))?|第\s*(\d+)\s*(?:段|节|行)?(?:\s*(?:后|之后|后面))?|(\d+)(?:\s*(?:段|后|之后|后面))?)$/i);
+  if (!m) return {present: true, valid: false, value: null, raw: trimmed};
+  const n = Number(m[1] || m[2] || m[3]);
+  if (!Number.isInteger(n) || n < 1) return {present: true, valid: false, value: null, raw: trimmed};
+  return {present: true, valid: true, value: n, raw: trimmed};
+}
+
+function extractPlannedCandidates(answer) {
+  const tokens = [];
+  let skippedHtmlImgCount = 0;
+  PLANNED_IMG_TOKEN_RE.lastIndex = 0;
+  let m;
+  while ((m = PLANNED_IMG_TOKEN_RE.exec(answer))) {
+    const escaped = m[5] !== undefined;
+    const closing = Boolean(m[1] || m[4] || m[7]);
+    const tag = String(m[2] || m[5] || m[8] || 'img').toLowerCase();
+    const rawAttrs = m[3] ?? m[6] ?? m[9] ?? '';
+    const attrs = escaped ? decodeImgEntities(rawAttrs) : rawAttrs;
+    tokens.push({
+      start: m.index,
+      end: m.index + m[0].length,
+      closing,
+      tag,
+      escaped,
+      isHtmlSrc: !closing && /\bsrc\s*=/i.test(attrs),
+      selfClosing: !closing && /\/\s*$/.test(attrs),
+    });
+  }
+  const candidates = [];
+  let openTok = null;
+  for (const tok of tokens) {
+    if (!tok.closing) {
+      if (tok.isHtmlSrc || tok.selfClosing) {
+        if (tok.isHtmlSrc) skippedHtmlImgCount++;
+        continue;
+      }
+      if (openTok) {
+        const seg = answer.slice(openTok.end, tok.start);
+        candidates.push({tag: openTok.tag, rawBody: openTok.escaped ? decodeImgEntities(seg) : seg, closed: false});
+      }
+      openTok = tok;
+    } else if (openTok) {
+      const seg = answer.slice(openTok.end, tok.start);
+      candidates.push({tag: openTok.tag, rawBody: (openTok.escaped || tok.escaped) ? decodeImgEntities(seg) : seg, closed: true});
+      openTok = null;
+    }
+  }
+  if (openTok) {
+    const seg = answer.slice(openTok.end);
+    candidates.push({tag: openTok.tag, rawBody: openTok.escaped ? decodeImgEntities(seg) : seg, closed: false});
+  }
+  return {candidates, skippedHtmlImgCount};
+}
+
+function splitPlannedBody(raw) {
+  const normalized = normalizeLineBreaks(raw);
+  const kept = [];
+  let position = {present: false, valid: true, value: null, raw: ''};
+  for (const piece of normalized.split(BLOCK_LINE_SPLIT)) {
+    const cleaned = cleanFieldLine(piece);
+    const posMatch = cleaned.match(/^位置\s*\d*\s*[:：]\s*(.*)$/);
+    if (posMatch) {
+      const parsed = parsePositionValue(posMatch[1]);
+      if (!position.present || (!position.valid && parsed.valid)) position = parsed;
+      continue;
+    }
+    kept.push(piece);
+  }
+  return {body: kept.join('\n').trim(), position};
+}
+
+function summarizePlanFailure(diag) {
+  switch (diag.failureCategory) {
+    case 'position_mapping_failed':
+      return diag.failureReason === 'no_story_paragraphs'
+        ? '当前楼层在正文范围与排除规则过滤后没有可插图的正文段落'
+        : '模型返回了画面块，但位置字段无法映射到当前楼层正文段落';
+    case 'model_truncated':
+      return '模型输出在出图块闭合前被长度上限截断，未能得到完整画面块';
+    case 'no_tags':
+      return '模型未返回任何 <img> / <i-img> 出图块';
+    case 'format_parse_failed':
+      return diag.failureReason === 'unclosed_tag_only'
+        ? '模型返回的出图块未闭合且不含可恢复的完整字段'
+        : '匹配到了出图块标签，但内部结构化字段解析失败';
+    case 'field_validation_failed':
+      return '出图块已解析，但缺少有效的场景、角色或描述字段';
+    default:
+      return '';
+  }
+}
+
 /** Puts planned blocks into the reply after their paragraphs. Blocks without a usable 位置 go after the last one. */
 export function insertPlanned(message, reply, scope = {}) {
   const source = String(message), paras = paragraphs(source, scope), blocks = [];
-  if (!paras.length) return {text: source, count: 0};
+  const rawReply = String(reply ?? '');
   // A model that thinks out loud may write sample blocks in its thinking: only the answer counts.
-  const answer = String(reply ?? '').replace(/<(think|thinking|reasoning)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
-  const bodies = [...answer.matchAll(/<(i-img|img)(?=[\s>])[^<>]*>((?:(?!<\/?(?:i-img|img)(?=[\s/>]))[\s\S])*?)<\/\1\s*>/gi)].map(m => ({tag:m[1].toLowerCase(),body:m[2]}));
-  // Cut off at the length limit: the last block, without its unfinished line, when it is the only one.
-  const open = !bodies.length && answer.match(/<(i-img|img)(?=[\s>])[^<>]*>((?:(?!<\/?(?:i-img|img)(?=[\s/>]))[\s\S])*)$/i);
-  if (open) bodies.push({tag:open[1].toLowerCase(),body:/\n\s*$/.test(open[2]) ? open[2] : open[2].replace(/\n[^\n]*$/, '')});
-  for (const {tag,body:raw} of bodies) {
-    const at = raw.match(/(?:^|\n)\s*位置\s*[:：]\s*P?\s*(\d+)/i);
-    const body = raw.replace(/(?:^|\n)\s*位置\s*[:：][^\n]*/i, '').trim();
+  const answer = normalizeLineBreaks(rawReply).replace(THINK_BLOCK_RE, '');
+  const {candidates, skippedHtmlImgCount} = extractPlannedCandidates(answer);
+  const closedCandidates = candidates.filter(c => c.closed);
+  const unclosedCandidates = candidates.filter(c => !c.closed);
+  const rejectedBlocks = [];
+  let parsedBlockCount = 0, validBlockCount = 0, recoveredOpenCount = 0;
+
+  // Independently inspect every extracted candidate: one broken or unclosed block never discards valid blocks.
+  // When no closed blocks exist at all, keep the existing safe recovery on the last unclosed block (dropping its unfinished last line).
+  const allowOpenRecovery = !closedCandidates.length && unclosedCandidates.length > 0;
+  const recoverableTarget = allowOpenRecovery ? unclosedCandidates[unclosedCandidates.length - 1] : null;
+
+  candidates.forEach((cand, idx) => {
+    const rawTrimmed = normalizeLineBreaks(cand.rawBody);
+    const {position: rawPos} = splitPlannedBody(rawTrimmed);
+    if (!cand.closed && cand !== recoverableTarget) {
+      rejectedBlocks.push({index: idx, tag: cand.tag, closed: false, positionRaw: rawPos.raw, reason: 'unclosed_tag', detail: '出图块未闭合（可能被长度上限截断），已跳过并保留其余完整画面块'});
+      return;
+    }
+    const candidateBody = cand.closed
+      ? rawTrimmed
+      : (/\n[\s\u00A0\u3000]*$/.test(rawTrimmed) ? rawTrimmed : rawTrimmed.replace(/\n[^\n]*$/, ''));
+    const {body, position} = splitPlannedBody(candidateBody);
+    if (!body) {
+      rejectedBlocks.push({
+        index: idx,
+        tag: cand.tag,
+        closed: cand.closed,
+        positionRaw: position.raw || rawPos.raw,
+        reason: cand.closed ? 'empty_body' : 'unclosed_tag',
+        detail: cand.closed ? '出图块正文为空' : '未闭合出图块去掉残缺末行后无有效字段',
+      });
+      return;
+    }
+    if (body.length > DRAW_PROMPT_LIMITS.picturePrompt) {
+      rejectedBlocks.push({index: idx, tag: cand.tag, closed: cand.closed, positionRaw: position.raw, reason: 'body_too_long', detail: `出图块超过长度上限（${body.length} > ${DRAW_PROMPT_LIMITS.picturePrompt}）`});
+      return;
+    }
     const spec = parseBlock(body);
-    if (!spec || !spec.tags && !spec.cast.length && !spec.nl) continue;
-    const index = Math.min(paras.length, Math.max(1, Number(at?.[1]) || paras.length)) - 1;
-    blocks.push({index: blocks.length, end: paras[index]?.end ?? source.length, text: `<${tag}>\n${body}\n</${tag}>`});
+    if (!spec) {
+      rejectedBlocks.push({index: idx, tag: cand.tag, closed: cand.closed, positionRaw: position.raw, reason: 'format_parse_failed', detail: '未能解析出画幅/场景/角色/描述等结构化字段'});
+      return;
+    }
+    parsedBlockCount++;
+    const hasScene = Boolean(spec.tags?.trim());
+    const hasNl = Boolean(spec.nl?.trim());
+    const hasUsableCast = spec.cast.some(c => Boolean(c.name && (c.tags?.trim() || c.nl?.trim() || hasScene || hasNl)));
+    if (!hasScene && !hasNl && !hasUsableCast) {
+      rejectedBlocks.push({index: idx, tag: cand.tag, closed: cand.closed, positionRaw: position.raw, reason: 'missing_visual_fields', detail: '缺少有效的场景、描述或角色画面内容'});
+      return;
+    }
+    validBlockCount++;
+    if (!paras.length) {
+      rejectedBlocks.push({index: idx, tag: cand.tag, closed: cand.closed, positionRaw: position.raw, reason: 'no_story_paragraphs', detail: '当前楼层正文范围过滤后无有效段落，无法映射插图位置'});
+      return;
+    }
+    if (position.present && !position.valid) {
+      rejectedBlocks.push({index: idx, tag: cand.tag, closed: cand.closed, positionRaw: position.raw, reason: 'invalid_position', detail: `位置字段无效（${position.raw}）`});
+      return;
+    }
+    if (!cand.closed) recoveredOpenCount++;
+    const index = Math.min(paras.length, Math.max(1, position.value || paras.length)) - 1;
+    blocks.push({index: blocks.length, end: paras[index]?.end ?? source.length, text: `<${cand.tag}>\n${body}\n</${cand.tag}>`});
+  });
+
+  let failureCategory = null, failureReason = null;
+  if (!blocks.length) {
+    if (!paras.length) {
+      failureCategory = 'position_mapping_failed';
+      failureReason = 'no_story_paragraphs';
+    } else if (!candidates.length) {
+      failureCategory = 'no_tags';
+      failureReason = 'no_img_tags';
+    } else if (validBlockCount > 0) {
+      failureCategory = 'position_mapping_failed';
+      failureReason = 'invalid_position';
+    } else if (parsedBlockCount > 0) {
+      failureCategory = 'field_validation_failed';
+      failureReason = 'missing_visual_fields';
+    } else if (!closedCandidates.length && unclosedCandidates.length > 0) {
+      failureCategory = 'format_parse_failed';
+      failureReason = 'unclosed_tag_only';
+    } else {
+      failureCategory = 'format_parse_failed';
+      failureReason = 'parse_failed';
+    }
   }
+  const diagnostics = {
+    rawReplyLength: rawReply.length,
+    paragraphCount: paras.length,
+    matchedTagCount: closedCandidates.length,
+    incompleteTagCount: unclosedCandidates.length,
+    recoveredOpenCount,
+    skippedHtmlImgCount,
+    parsedBlockCount,
+    validBlockCount,
+    insertedCount: blocks.length,
+    rejectedBlocks,
+    failureCategory,
+    failureReason,
+    summary: '',
+  };
+  diagnostics.summary = summarizePlanFailure(diagnostics);
+  if (!blocks.length) return {text: source, count: 0, diagnostics};
+
   let out = source;
   const places = new Map();
   for (const b of blocks) { if (!places.has(b.end)) places.set(b.end, []); places.get(b.end).push(b.text); }
   for (const [end, pictures] of [...places].sort((a, b) => b[0] - a[0]))
     out = out.slice(0, end) + '\n\n' + pictures.join('\n\n') + '\n' + out.slice(end);
-  return {text: out, count: blocks.length};
+  return {text: out, count: blocks.length, diagnostics};
 }
 /** Whether a stored sttts_pics map has at least one saved image URL for this picture hash. */
 export function hasSavedPicture(pictures, hash) {
@@ -941,10 +1139,20 @@ export function hashText(value) {
 }
 
 const FIELDS = {画幅: 'size', 尺寸: 'size', 场景: 'tags', 基础: 'tags', 描述: 'nl', 角色: 'cast', 人物: 'cast', 主角: 'primary', 新外貌: 'register', 登记: 'register', 外貌变化: 'appearance', 位置: 'at'};
-const BLOCK_LINE_SPLIT = /\r?\n|\s+(?=(?:画幅|尺寸|场景|基础|描述|角色|人物|主角|新外貌|登记|外貌变化|位置)\s*\d*\s*[:：])/;
+const BLOCK_LINE_SPLIT = /\n|[\t \u00A0\u3000]+(?=(?:\*\*|[【\[「『])?(?:画幅|尺寸|场景|基础|描述|角色|人物|主角|新外貌|登记|外貌变化|位置)\s*\d*\s*(?:\*\*|[】\]」』])?\s*[:：])/;
 const GRID_POS = /^[A-Ea-e][1-5]$/;
+const normalizeGridPos = value => toHalfWidthAscii(String(value || '').replace(/^[\s\u00A0\u3000]+|[\s\u00A0\u3000]+$/g, '')).toUpperCase();
+const isGridPos = value => GRID_POS.test(normalizeGridPos(value));
 const LOOSE_POS_WORD = /^(?:left|right|center|middle|top|bottom|far left|far right|左|右|中|中间|左侧|右侧|偏左|偏右)$/i;
-const split = value => value.split(/[|｜]/).map(x => x.trim());
+const split = value => value.split(/[|｜¦]/).map(x => x.replace(/^[\s\u00A0\u3000]+|[\s\u00A0\u3000]+$/g, ''));
+function cleanFieldLine(raw) {
+  let line = normalizeLineBreaks(raw).replace(/^[\s\u00A0\u3000]+|[\s\u00A0\u3000]+$/g, '');
+  line = line.replace(/^(?:[-•·]|\*(?!\*)|\d+[.、)）])[\s\u00A0\u3000]*/, '');
+  line = line
+    .replace(/^\*\*([^\s*:：|｜]{2,6}?)\s*([:：]?)\*\*\s*([:：]?)\s*/, (_, k, c1, c2) => (c1 || c2) ? `${k}：` : `**${k}** `)
+    .replace(/^[【\[「『]([^\s】\]」』:：|｜]{2,6}?)[】\]」』]\s*[:：]?\s*/, '$1：');
+  return line;
+}
 function looksLikeCharacterNl(part) {
   const s = String(part || '').trim();
   if (!s) return false;
@@ -960,17 +1168,17 @@ function parseCastColumns(value) {
   if (parts.length <= 2) return c;
   if (parts.length === 3) {
     const col2 = parts[2];
-    if (GRID_POS.test(col2)) c.position = col2.toUpperCase();
+    if (isGridPos(col2)) c.position = normalizeGridPos(col2);
     else if (looksLikeCharacterNl(col2)) c.nl = col2;
     else if (col2) c.negative = col2;
     return c;
   }
   if (parts.length === 4) {
     const col2 = parts[2], col3 = parts[3];
-    if (!col3 || GRID_POS.test(col3)) {
-      if (GRID_POS.test(col3)) c.position = col3.toUpperCase();
+    if (!col3 || isGridPos(col3)) {
+      if (isGridPos(col3)) c.position = normalizeGridPos(col3);
       if (col2) {
-        if (!c.position && GRID_POS.test(col2)) c.position = col2.toUpperCase();
+        if (!c.position && isGridPos(col2)) c.position = normalizeGridPos(col2);
         else if (looksLikeCharacterNl(col2)) c.nl = col2;
         else c.negative = col2;
       }
@@ -990,30 +1198,30 @@ function parseCastColumns(value) {
   // (also emitted by selectionBlock). Guard against a 4-column line with an accidental trailing pipe.
   if (parts.length === 5) {
     const [, , col2, col3, col4] = parts;
-    if (!col4 && GRID_POS.test(col3)) {
-      c.position = col3.toUpperCase();
+    if (!col4 && isGridPos(col3)) {
+      c.position = normalizeGridPos(col3);
       if (col2) {
         if (looksLikeCharacterNl(col2)) c.nl = col2;
         else c.negative = col2;
       }
       return c;
     }
-    if (!col3 && !col4 && GRID_POS.test(col2)) {
-      c.position = col2.toUpperCase();
+    if (!col3 && !col4 && isGridPos(col2)) {
+      c.position = normalizeGridPos(col2);
       return c;
     }
     c.nl = col2;
     c.negative = col3;
-    if (GRID_POS.test(col4)) c.position = col4.toUpperCase();
+    if (isGridPos(col4)) c.position = normalizeGridPos(col4);
     return c;
   }
   const posRaw = parts[parts.length - 1], negRaw = parts[parts.length - 2];
   c.nl = parts.slice(2, -2).filter(Boolean).join(', ');
-  if (!posRaw && GRID_POS.test(negRaw)) {
-    c.position = negRaw.toUpperCase();
+  if (!posRaw && isGridPos(negRaw)) {
+    c.position = normalizeGridPos(negRaw);
   } else {
     c.negative = negRaw;
-    if (GRID_POS.test(posRaw)) c.position = posRaw.toUpperCase();
+    if (isGridPos(posRaw)) c.position = normalizeGridPos(posRaw);
   }
   return c;
 }
@@ -1021,13 +1229,13 @@ function parseCastColumns(value) {
 export function parseBlock(body) {
   const spec = {size: '', tags: '', nl: '', cast: [], register: []};
   let found = false, list = '';
-  for (const raw of String(body).split(BLOCK_LINE_SPLIT)) {
+  for (const raw of normalizeLineBreaks(body).split(BLOCK_LINE_SPLIT)) {
     // 「- 」「1. 」 in front of a line, 「角色1」「角色 2」 as its name.
-    const line = raw.trim().replace(/^(?:[-*•·]|\d+[.、)）])\s*/, '');
-    const m = line.match(/^([^\s:：|｜\d]{2,4})\s*\d*\s*[:：]\s*(.*)$/);
+    const line = cleanFieldLine(raw);
+    const m = line.match(/^([^\s:：|｜¦\d]{2,4})\s*\d*\s*[:：]\s*(.*)$/);
     let key = m && FIELDS[m[1]], value = m ? m[2].trim() : '';
     // A person's line without the field name, under a 角色： (or 新外貌：) line of its own.
-    if (!key && list && /[|｜]/.test(line)) { key = list; value = line; }
+    if (!key && list && /[|｜¦]/.test(line)) { key = list; value = line; }
     if (!key) continue;
     found = true;
     list = (key === 'cast' || key === 'register') ? key : '';
@@ -1046,6 +1254,31 @@ export function parseBlock(body) {
   return found ? spec : null;
 }
 
+const PIC_INERT_ZONE_RE = /<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>|<!--[\s\S]*?-->/gi;
+const FOREIGN_IMG_ATTR_RE = /\b(?:src|srcset|data-[\w-]+|class|id|style|alt|title|width|height|loading|decoding|referrerpolicy|crossorigin|onerror|onload|onclick)\s*=/i;
+const FOREIGN_IMG_BODY_RE = /^(?:https?:\/\/|data:image\/|\/?user\/images\/|[^\s<>]+\.(?:png|jpe?g|webp|gif|svg|avif|bmp)(?:[?#][^\s<>]*)?$)/i;
+const FOREIGN_IMG_CODE_RE = /\{\{[\s\S]*?\}\}|\$\{[^}]*\}|[;{}]|=>/;
+function looksLikeForeignUnstructuredImg(tagName, attrs, rawBody) {
+  if (FOREIGN_IMG_ATTR_RE.test(attrs)) return true;
+  const trimmed = String(rawBody || '').trim();
+  if (!trimmed) return true;
+  if (FOREIGN_IMG_BODY_RE.test(trimmed)) return true;
+  if (FOREIGN_IMG_CODE_RE.test(trimmed)) return true;
+  if (tagName === 'img' && !/[a-z]/i.test(trimmed) && !/[|｜]/.test(trimmed)) {
+    const hanCount = (trimmed.match(/[\u4E00-\u9FFF]/g) || []).length;
+    if (hanCount >= 4 || /[。！？…：:；;]/.test(trimmed)) return true;
+  }
+  return false;
+}
+function inertPicRanges(source) {
+  const ranges = [];
+  if (!/<(?:script|style)\b|<!--/i.test(source)) return ranges;
+  PIC_INERT_ZONE_RE.lastIndex = 0;
+  let m;
+  while ((m = PIC_INERT_ZONE_RE.exec(source))) ranges.push([m.index, m.index + m[0].length]);
+  return ranges;
+}
+
 /**
  * Finds picture blocks: current blocks, <img>prompt|characters</img>, or <img prompt="…">. Images with src are left alone.
  * Each tag: {index, start, end, prompt (base tags), characters (names), hash, spec (block fields or null)}.
@@ -1053,7 +1286,10 @@ export function parseBlock(body) {
 export function parsePictures(message) {
   message = String(message);
   const tags = [];
+  const inert = inertPicRanges(message);
+  const inInert = at => inert.some(([a, b]) => at >= a && at < b);
   const pushPaired = (m, {decode = false} = {}) => {
+    if (inInert(m.index)) return;
     const tagName = String(m.groups.tag || 'img').toLowerCase();
     const attrs = decode ? m.groups.attrs.replace(/&quot;/gi, '"').replace(/&#39;/g, "'").replace(/&amp;/gi, '&') : m.groups.attrs;
     if (/\bsrc\s*=/i.test(attrs)) return;
@@ -1064,8 +1300,10 @@ export function parsePictures(message) {
     if (spec) { tags.push({start: m.index, end: m.index + m[0].length, tagName, prompt: spec.tags, who: spec.cast.map(c => c.name).join(','), spec, body: rawBody.trim()}); return; }
     // If body contains other HTML tags and is not a structured picture block, ignore it.
     if (/<[a-z/]/i.test(rawBody)) return;
+    const attrPrompt = attribute(attrs, 'prompt');
+    if (attrPrompt === null && looksLikeForeignUnstructuredImg(tagName, attrs, rawBody)) return;
     const [body, ...who] = rawBody.split(/[|｜]/);
-    tags.push({start: m.index, end: m.index + m[0].length, tagName, prompt: attribute(attrs, 'prompt') ?? body.trim(), who: attribute(attrs, 'characters') ?? who.join(',')});
+    tags.push({start: m.index, end: m.index + m[0].length, tagName, prompt: attrPrompt ?? body.trim(), who: attribute(attrs, 'characters') ?? who.join(',')});
   };
   for (const m of message.matchAll(FENCED_PAIRED)) pushPaired(m);
   for (const m of message.matchAll(PAIRED)) {
@@ -1077,7 +1315,7 @@ export function parsePictures(message) {
     pushPaired(m, {decode: true});
   }
   for (const m of message.matchAll(SINGLE)) {
-    if (tags.some(t => t.start <= m.index && m.index < t.end) || /\bsrc\s*=/i.test(m[1])) continue;
+    if (inInert(m.index) || tags.some(t => t.start <= m.index && m.index < t.end) || /\bsrc\s*=/i.test(m[1])) continue;
     const tagName = /^<i-img\b/i.test(m[0]) ? 'i-img' : 'img';
     tags.push({start: m.index, end: m.index + m[0].length, tagName, prompt: attribute(m[1], 'prompt'), who: attribute(m[1], 'characters') || ''});
   }

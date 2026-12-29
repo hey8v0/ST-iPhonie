@@ -3,7 +3,7 @@ import {filterStoryLinesForAudience} from './core/memory.js';
 // 朋友圈, tavern side. Posts, reactions and replies are generated separately from the story with the tavern's connected
 // model (generateRaw), like phone chat replies; nothing is written into the story. Pictures go through the drawing
 // queue and only when they are free (NovelAI's free tier); others wait for the user to ask.
-import {buildMomentsRequest, parseMoments, pickCrowd, activityNames, MOMENTS_LIMITS, canSeeMoment, canAudienceSeeMoment, formatMomentsForStory, normalizeVisibility} from './core/moments.js';
+import {buildMomentsRequest, parseMoments, pickCrowd, activityNames, MOMENTS_LIMITS, canSeeMoment, canAudienceSeeMoment, formatMomentsForStory, normalizeVisibility, momentInSpace} from './core/moments.js';
 import {inSpace, activeChatPreset, cleanTagged} from './core/chat.js';
 import {activeText} from './core/llm.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
@@ -77,7 +77,7 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
    *  (pick). */
   const people = () => backend.crowd().map(c => ({name: c.name, persona: c.persona, card: c.persona ? '' : card(c.name)}));
   /** The posts here, newest first. */
-  const here = async () => (await backend.moments.list()).filter(p => inSpace(p, backend.here()));
+  const here = async () => (await backend.moments.list()).filter(p => momentInSpace(p, backend.here(), settings()));
   /** Who this request names: everyone when they fit, else a turn of them (core/moments.js pickCrowd). */
   const pick = (everyone, story, posts, must = []) => {
     const crowd = pickCrowd(everyone, {limit: MOMENTS_LIMITS.people, must: must.filter(n => n && n !== 'me'), story, active: activityNames(posts.slice(0, 40))});
@@ -119,6 +119,7 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
   }
   // Who the user blocked (黑名单) neither posts nor comments: they cannot see the user's 朋友圈, nor the user theirs.
   const base = async () => {
+    if (backend.here?.()?.pending) throw Error('酒馆聊天标识尚未就绪，请等聊天加载完后再试');
     const s = settings(), preset = activeChatPreset(s.chat), out = new Set(await backend.blockedNames?.().catch(() => []) || []), everyone = people().filter(p => !out.has(p.name));
     if (!everyone.length) throw Error(out.size ? '能发朋友圈的人都在黑名单里' : '还没有能发朋友圈的人：先在角色 App 里添加角色，或在聊天里添加联系人');
     return {s, preset, everyone, user: userName()};
@@ -135,6 +136,7 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
       const momentsAudience = names.length === 1
         ? {mode: 'character', character: names[0], characters: names, app: 'moments_author'}
         : {mode: 'group_intersection', characters: names, app: 'moments_feed'};
+      await memory?.ensureStoryReady?.();
       const scopedStory = memory?.filterStoryLines ? memory.filterStoryLines(story, momentsAudience) : filterStoryLinesForAudience(story, momentsAudience, {knownPeople: everyone.map(p => p.name)});
       const request = buildMomentsRequest({prompts: settings().promptRules, preset, earlier: memory?.storyMemory(momentsAudience) || '', mode: 'posts', people: crowd, story: scopedStory, user, userPersona: userPersona(), recent, images: s.moments.images, memory: await remembered(crowd.map(p => p.name)), lore: await lore(preset, crowd, scopedStory, recent.map(p => `${p.author}: ${p.text}`))});
       const found = parseMoments(await ask(ctx, request), {names, user, mode: 'posts'});
@@ -154,6 +156,7 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
       const {preset, everyone, user} = await base();
       const rawPost = await backend.moments.get(postId);
       if (!rawPost) throw Error('这条动态已经不在了');
+      if (!momentInSpace(rawPost, backend.here?.(), settings())) throw Error('这条动态不在当前手机分区');
       const viewers = everyone.filter(p => canSeeMoment(rawPost, p.name));
       if (!viewers.length) return rawPost;
       const post = await enrichPost(rawPost);
@@ -162,6 +165,7 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
       const reactAudience = names.length === 1
         ? {mode: 'character', character: names[0], characters: names, app: 'moments_author'}
         : {mode: 'group_intersection', characters: names, app: 'moments_feed'};
+      await memory?.ensureStoryReady?.();
       const scopedStory = memory?.filterStoryLines ? memory.filterStoryLines(story, reactAudience) : filterStoryLinesForAudience(story, reactAudience, {knownPeople: viewers.map(p => p.name)});
       const memText = await remembered(crowd.map(p => p.name));
       const loreText = await lore(preset, crowd, scopedStory, [post.text, post.imageCaption || post.imageTags || ''].filter(Boolean));
@@ -177,6 +181,7 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
       const {preset, everyone, user} = await base();
       const rawPost = await backend.moments.get(postId), comment = rawPost?.comments.find(c => c.id === commentId);
       if (!rawPost || !comment) throw Error('这条评论已经不在了');
+      if (!momentInSpace(rawPost, backend.here?.(), settings())) throw Error('这条动态不在当前手机分区');
       const viewers = everyone.filter(p => canSeeMoment(rawPost, p.name));
       if (!viewers.length) return rawPost;
       const post = await enrichPost(rawPost);
@@ -188,6 +193,7 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
       const replyAudience = names.length === 1
         ? {mode: 'character', character: names[0], characters: names, app: 'moments_author'}
         : {mode: 'group_intersection', characters: names, app: 'moments_feed'};
+      await memory?.ensureStoryReady?.();
       const scopedStory = memory?.filterStoryLines ? memory.filterStoryLines(story, replyAudience) : filterStoryLinesForAudience(story, replyAudience, {knownPeople: viewers.map(p => p.name)});
       const memText = await remembered(crowd.map(p => p.name));
       const loreText = await lore(preset, crowd, scopedStory, [post.text, post.imageCaption || post.imageTags || '', comment.text].filter(Boolean));

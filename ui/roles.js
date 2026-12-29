@@ -29,7 +29,7 @@ export function rolesApp(ctx) {
   // A MiMo voice description can run to a few sentences: cards show its start, the editor shows it whole.
   // The 音色收藏夹's names by voice: read once per drawing of the list (each read of the settings copies all of them, and
   // asking once per role made the list slower with every role).
-  const poolNames = () => new Map(favorites().map(f => [poolKey(f), f.name]));
+  const poolNames = (st = null) => new Map(favorites(st).map(f => [poolKey(f), f.name]));
   const voiceLabel = (voice, pool = poolNames(), route = current) => {
     const key = route && favoriteKey(route.engine, voice, route.model);
     const selected = route?.voiceChoice;
@@ -37,10 +37,10 @@ export function rolesApp(ctx) {
     return name.length > 16 ? name.slice(0, 15) + '…' : name;
   };
   // 音色收藏夹 (stored as voicePool: 自动挑音色 picks from it first): voices kept with a name and a note of the user's own.
-  const favorites = () => api.getState().voicePool || [];
+  const favorites = (st = null) => (st || api.getState()).voicePool || [];
   const favoriteModel = (engine, model = '') => engine === 'custom' ? customSetOf(api.readState().connections.custom, model) : model;
   const favoriteKey = (engine, voice, model = current?.model || '') => poolKey({engine, voice, model: favoriteModel(engine, model)});
-  const isFavorite = (engine, voice, model) => favorites().some(f => poolKey(f) === favoriteKey(engine, voice, model));
+  const isFavorite = (engine, voice, model, st = null) => favorites(st).some(f => poolKey(f) === favoriteKey(engine, voice, model));
 
   // ---------- the list: rows that go the way Procreate's layers do ----------
   let listDrawn = '', query = '', filter = '', swipe = null, sort = null, seenCard = null;
@@ -69,8 +69,8 @@ export function rolesApp(ctx) {
       : '<small class="unset">待配音</small>'}</span></button>`, actions, {label: r.name});
   }
   const GROUP_ACTIONS = [{key: 'rename', label: '改名', icon: 'edit'}, {key: 'ungroup', label: '解散', icon: 'layers'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}];
-  function listRows() {
-    const state = api.getState(), pool = poolNames(), sp = {...space(), others: othersHere(state.routes)}, word = query.trim().toLowerCase();
+  function listRows(st = null) {
+    const state = st || api.getState(), pool = poolNames(state), sp = {...space(), others: othersHere(state.routes)}, word = query.trim().toLowerCase();
     const twin = r => state.routes.some(x => x.id !== r.id && x.name === r.name) ? cardLabel(r, state) : '';
     if (word || filter) {
       const shown = state.routes.filter(r => (!filter || FILTERS[filter][1](r, sp)) && (!word || [r.name, ...(r.aliases || []), r.voice ? voiceLabel(r.voice, pool, r) : ''].join(' ').toLowerCase().includes(word)));
@@ -85,17 +85,18 @@ export function rolesApp(ctx) {
     return (roles.length > 8 || query ? `<div class="field role-search"><input class="search" type="search" data-role-search value="${esc(query)}" placeholder="搜索名字、别名、音色" aria-label="搜索角色" autocomplete="off"></div>` : '')
       + ((roles.length > 3 || filter) && chips.length ? `<div class="grid-choices role-filters" role="group" aria-label="筛选">${chips.map(([key, label, n]) => `<button type="button" data-action="role-filter" data-key="${key}" aria-pressed="${filter === key}">${label} · ${n}</button>`).join('')}</div>` : '');
   }
-  function listHTML(rows = listRows()) {
-    const roles = api.getState().routes;
+  function listHTML(rows = null, st = null) {
+    const state = st || api.getState(), roles = state.routes;
+    const body = rows === null ? listRows(state) : rows;
     return heading('角色', help('给聊天里说话的角色配一个声音。也可以直接点聊天里的声波，遇到没配过的角色会带你来这里；点右上角「＋」可手动新增，或从角色卡、用户人设和世界书一键提取相关人物。') + btn('add-role', icon('add'), 'round-button', 'aria-label="新增角色"'), `Character · ${String(roles.length).padStart(2, '0')}`)
-      + poolGroup() + listTools(roles)
-      + (roles.length ? `<div class="group style-list role-list" data-role-list>${rows}</div>` : `<div class="actions">${btn('add-role', icon('add') + '新增角色', 'secondary')}</div>`);
+      + poolGroup(state) + listTools(roles)
+      + (roles.length ? `<div class="group style-list role-list" data-role-list>${body}</div>` : `<div class="actions">${btn('add-role', icon('add') + '新增角色', 'secondary')}</div>`);
   }
   /** Only the rows: typing in the search box keeps the keyboard up, and a moved row glides. */
   function paintRows() {
-    const list = v.root.querySelector('[data-role-list]'), rows = listRows();
+    const state = api.getState(), list = v.root.querySelector('[data-role-list]'), rows = listRows(state);
     if (list) list.innerHTML = rows;
-    listDrawn = listHTML(rows);
+    listDrawn = listHTML(rows, state);
   }
   /** The list as put in order. Drafts go along (one saved later would put its role back in the group it was in); a group opened or shut has already changed by itself, nothing needs drawing again for it. */
   function keepOrder(next) {
@@ -105,8 +106,9 @@ export function rolesApp(ctx) {
   function renderList() {
     if (v.root.querySelector('.role-list.sorting')) return;
     // Those met before there were groups go in the groups of their cards, once.
-    if (!api.getState().roleGroupsSorted) api.sortRolesByCard?.(api.tavernCards?.() || []);
-    const html = listHTML();
+    let state = api.getState();
+    if (!state.roleGroupsSorted) { api.sortRolesByCard?.(api.tavernCards?.() || []); state = api.getState(); }
+    const html = listHTML(null, state);
     // Reopening 角色 draws the list again only when something in it changed: with dozens of roles, drawing them all
     // again for nothing was most of the time it took. (A switch flipped but not saved still gets drawn again.)
     if (html === listDrawn && v.root.querySelector('[data-role-list]') && swipe && ![...v.root.querySelectorAll('input[type=checkbox]')].some(b => b.checked !== b.defaultChecked)) return;
@@ -200,8 +202,8 @@ export function rolesApp(ctx) {
     ctx.notify(failed ? `挑好了 ${done} 个，有的没挑成：${failed}` : `挑好了 ${done} 个`, failed ? {error: true} : undefined);
   }
   /** The 音色收藏夹, which 自动挑音色 picks from first (its switch is in 设置 → 正文 → 正文语音 since 0.9.31). */
-  function poolGroup() {
-    const pool = api.getState().voicePool || [];
+  function poolGroup(st = null) {
+    const pool = (st || api.getState()).voicePool || [];
     return `<div class="group"><button class="list-row" data-action="voice-pool"><span><strong>音色收藏夹</strong><small>${pool.length ? `${pool.length} 个音色 · 角色页填音色时可以直接选` : '还是空的：在「从列表选」里点 ♡，或在收藏夹里手动添加'}</small></span>${icon('next')}</button></div>`;
   }
 
@@ -310,8 +312,8 @@ export function rolesApp(ctx) {
     if (off.length) parts.push(`关闭：${off.slice(0, 2).join('、')}${off.length > 2 ? ` 等 ${off.length} 组` : ''}`);
     return parts.join(' · ');
   }
-  function roleDictSectionHTML(route) {
-    const dict = api.getState().pronunciation;
+  function roleDictSectionHTML(route, st = null) {
+    const dict = (st || api.getState()).pronunciation;
     const groups = Array.isArray(dict?.groups) ? dict.groups : [];
     if (!groups.length) return '';
     const entries = Array.isArray(dict?.entries) ? dict.entries : [];
@@ -333,9 +335,13 @@ export function rolesApp(ctx) {
   function renderEditor() {
     listDrawn = '';
     swipe?.dispose(); swipe = null;
-    const r = current, c = api.getState().connections[r.engine], schema = api.engineSchema(r.engine);
-    const saved = api.getState().routes.findIndex(x => x.id === r.id), pending = api.pendingRole() === r.name && !!r.name;
+    // Share one read-only snapshot across the synchronous role editor render.
+    const st = api.getState();
+    const r = current, c = st.connections[r.engine], schema = api.engineSchema(r.engine);
+    const saved = st.routes.findIndex(x => x.id === r.id), pending = api.pendingRole() === r.name && !!r.name;
     const voiced = !!r.voice, model = r.model || c.model;
+    const favList = favorites(st);
+    const hasEngineFavs = favList.some(f => f.engine === r.engine);
     const mimo = r.engine !== 'mimo' ? '' : /voicedesign$/.test(model) ? 'design' : /voiceclone$/.test(model) ? 'clone' : 'preset';
     v.draw(heading(r.id ? '角色配音' : '新增角色', '', 'Voice Route')
       + (pending ? `<div class="banner">${icon('alert')}<span>播放停在「${esc(r.name)}」这里，选好音色后可以继续。</span></div>` : '')
@@ -354,7 +360,7 @@ export function rolesApp(ctx) {
         </div>
         <div class="group pad">${field('角色名称', input('name', r.name, 'text', 'placeholder="与台词里的说话者一致"'))}
           ${field('别名', input('aliases', Array.isArray(r.aliases) ? r.aliases.join('、') : r.aliases || '', 'text', 'placeholder="正文里的其他叫法，用逗号隔开"'), '正文里有时写全名、有时只写名或姓，比如「夏尔」和「夏尔·凡多姆海恩」：把其他叫法填在这里，都用这个角色的音色，不会再多出一个角色。全名里带「·」的会自动认出来。')}
-          ${api.getState().roleGroups.length ? field('分组', select('group', r.group || '', [['', '不分组'], ...api.getState().roleGroups.map(g => [g.id, g.name])])) : ''}</div>
+          ${st.roleGroups.length ? field('分组', select('group', r.group || '', [['', '不分组'], ...st.roleGroups.map(g => [g.id, g.name])])) : ''}</div>
         ${groupTitle('引擎', help('每个角色按引擎记住音色、模型和自定义语速，切过去再切回来会恢复。'))}
         <div class="engine-tabs">${Object.entries(engines).map(([k, label]) => {
           const bound = k === r.engine ? r.voice : r.bindings?.[k]?.voice;
@@ -363,7 +369,7 @@ export function rolesApp(ctx) {
         ${groupTitle('声音')}
         <div class="group pad" data-engine="${r.engine}">
           <div class="voice-row"><span class="disc">${icon('wave')}</span><div>${voiced ? `<strong>${esc(voiceLabel(r.voice))}</strong><small class="mono">${esc(mimo === 'design' ? '音色设计' : r.voice)}</small>` : '<strong class="unset">还没有选择音色</strong><small>从列表或收藏夹选择，或在下面粘贴音色 ID</small>'}</div>${mimo === 'design' ? '' : btn('pick-voice', '从列表选', 'chip-button')}</div>
-          ${mimo !== 'design' && (voiced || favorites().some(f => f.engine === r.engine)) ? `<div class="actions fav-actions">${favorites().some(f => f.engine === r.engine) ? btn('pick-favorite', icon('heart', true) + '从收藏夹选', 'chip-button') : ''}${voiced ? (isFavorite(r.engine, r.voice) ? '<small class="hint">这个音色已收藏</small>' : btn('pool-add', icon('heart') + '收藏这个音色', 'text-button')) : ''}</div>` : ''}
+          ${mimo !== 'design' && (voiced || hasEngineFavs) ? `<div class="actions fav-actions">${hasEngineFavs ? btn('pick-favorite', icon('heart', true) + '从收藏夹选', 'chip-button') : ''}${voiced ? (isFavorite(r.engine, r.voice, undefined, st) ? '<small class="hint">这个音色已收藏</small>' : btn('pool-add', icon('heart') + '收藏这个音色', 'text-button')) : ''}</div>` : ''}
           ${mimo === 'design'
             ? field('音色描述', textArea('voice', r.voice, 'rows="3" placeholder="例如：二十岁出头的女生，声音清亮，带点慵懒，说话慢悠悠的"'), '用一到四句话描述：性别年龄、音色质感、情绪语气、语速节奏。不要写混响、回声这类后期效果，也不要写“普通”“正常”这种模糊的词。')
             : field(mimo === 'clone' ? '克隆样本' : r.engine === 'custom' ? '音色' : '音色 ID', input('voice', r.voice, 'text', `placeholder="${mimo === 'clone' ? '填克隆样本的名字，或从列表选择' : r.engine === 'custom' ? '音色的名字或者音色 ID，或从列表选择' : '粘贴音色 ID 或从列表选择'}" autocomplete="off"`), r.engine === 'custom' ? '「自己的接口」里添加过的音色写它的名字；没添加的，直接填服务认的音色 ID 就行（比如公益站音色页网址的最后一段，粘贴整个网址也可以）。服务列出了音色的，「从列表选」里都有。' : '')}
@@ -389,9 +395,9 @@ export function rolesApp(ctx) {
         </div></details>
         <details data-group="role-model"><summary>${modelTitle(r)}<small class="fold-note">${esc([modelNote(r), r.language ? languageName(r.language) : '跟随默认'].filter(Boolean).join(' · '))}</small></summary><div class="fold-body">
           ${modelField(r, c, schema)}
-          ${languageField('language', r.language || '', true, typedLanguages(api.getState()))}
+          ${languageField('language', r.language || '', true, typedLanguages(st))}
         </div></details>
-        ${roleDictSectionHTML(r)}
+        ${roleDictSectionHTML(r, st)}
         <details data-group="role-persona"><summary>角色资料<small class="fold-note">${r.persona?.trim() ? r.persona.trim().length + ' 字' : '没写（读角色卡）'}</small></summary><div class="fold-body">${field('角色资料', textArea('persona', r.persona || '', 'rows="4" maxlength="4000" placeholder="例如：Hina，17 岁，学生会会长，嘴硬心软，和小春是青梅竹马"'), '聊天、论坛、朋友圈、查手机和电话写这个人时用的资料：身份、性格、说话方式、和谁是什么关系。\n\n酒馆里有这个人的角色卡时，不写也会读角色卡；写了就用这里的。没出场过、也没有角色卡的人（比如只在别的卡里出现的），在这里写几句，模型就不用凭空猜了。世界书照常按名字去找，最近的剧情也一直会带上。')}</div></details>
         <details data-group="role-look"><summary>外貌 tag<small class="fold-note">${esc((() => { const ap = activeAppearancePreset(r); const count = r.appearances?.length || 0; const head = ap ? `${ap.name}${count > 1 ? `（共 ${count} 套）` : ''}` : (r.appearance?.trim() ? r.appearance.trim().slice(0, 24) : '没写'); return head; })())}${r.negative?.trim() ? ' · 有固定负面' : ''}${r.ref ? ' · 有参考图' : ''}</small></summary><div class="fold-body">${appearancePresetsHTML(r)}${(() => { const appText = String(r.appearance || ''), appOver = appText.length > ROLE_PROMPT_LIMITS.appearance, negText = String(r.negative || ''), negOver = negText.length > ROLE_PROMPT_LIMITS.negative, countOf = (len, max) => len > max ? `${len.toLocaleString()} / ${max.toLocaleString()} 字符 · 超出上限` : `${len.toLocaleString()} 字符`; return `<div class="field"><div class="prompt-field-head"><span>外貌 tag${help('这个角色入画时会自动补上这些 tag，让长相保持一致。写英文 danbooru tag，逗号分隔，只写不会变的特征：1girl 或 1boy、发型发色、瞳色、体型、显眼的特征；衣服、表情、动作让模型按剧情写。已有作品里的角色，把识别 tag 放最前，比如 hatsune miku (vocaloid)。\n\n新角色第一次入画时，模型写的外貌会自动填到这里，可以随时改。')}</span><span class="prompt-field-tools"><output class="field-char-count" data-char-count="appearance"${appOver ? ' data-over="true"' : ''}>${countOf(appText.length, ROLE_PROMPT_LIMITS.appearance)}</output>${!(Array.isArray(r.appearances) && r.appearances.length) ? btn('look-add', icon('add') + '存多套', 'text-button', 'style="font-size:12.5px;padding:4px 6px"') : ''}</span></div>${textArea('appearance', appText, `class="code" rows="3" placeholder="例如 1girl, long silver hair, blue eyes, slender"${appOver ? ' aria-invalid="true"' : ''}`).replace(/aria-label="[^"]*"/, 'aria-label="外貌 tag"')}</div>
           ${toggle('storyAppearance', '外貌随剧情变化', r.storyAppearance === true, '默认关闭。开启后，正文配图会跟随剧情明确写出的发色、发长、发型、瞳色、体态和孕态变化。变化沿用在当前聊天的后续配图，角色页里保存的固定 tag 会保留。衣服和配饰仍在衣柜管理。漏掉变化时，可以重新规划对应的正文配图。固定参考图仍可能影响画出来的样子。')}

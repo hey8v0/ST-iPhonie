@@ -229,3 +229,194 @@ button.chat-photo.described > .ph-art, button.chat-photo.described > .ph-cap { w
 @media (prefers-reduced-motion:reduce){
   .call-aura i,.call-av .avatar,.call-lines .cl.is-new{animation:none !important;transition:none !important}
 }
+
+/* === R5: Verified async completion feedback, left-edge swipe-back, keyboard breathing room & 3-tier motion preference === */
+.view,.sheet-body{scroll-padding-bottom:18px}
+
+[data-action-done="true"]{
+  position:relative;
+  border-color:var(--accent) !important;
+  box-shadow:0 0 0 2px var(--accent-soft);
+  transition:border-color .16s ease,box-shadow .16s ease,background-color .16s ease;
+}
+[data-action-done="true"]::after{
+  content:"✓";
+  display:inline-block;
+  margin-inline-start:5px;
+  font-weight:900;
+  color:currentColor;
+  animation:r5-done-pop .24s cubic-bezier(.22,1.18,.36,1) both;
+}
+@keyframes r5-done-pop{from{opacity:0;transform:scale(.6)}to{opacity:1;transform:none}}
+
+/* Left-edge swipe-back visual tracking */
+.app-frame.edge-swiping .app-window{
+  will-change:transform;
+  box-shadow:-8px 0 24px rgba(0,0,0,.18);
+  transition:none !important;
+}
+.app-frame.edge-settling .app-window{
+  transition:transform .24s cubic-bezier(.2,.9,.3,1);
+}
+
+/* 3-tier motion preference: light reduces blur, shadows, particles & large travel while keeping tactile press, toggles & completion feedback */
+:root[data-motion="light"] .wall-motion,
+:root[data-motion="light"] .call-motion,
+:root[data-motion="light"] .cs-motion,
+:root[data-motion="light"] .spotlight,
+:root[data-motion="light"] .ripple{display:none !important}
+:root[data-motion="light"] .overlay.top::before,
+:root[data-motion="light"] .overlay-out.top::before{
+  -webkit-backdrop-filter:none;backdrop-filter:none;
+  background:rgba(16,28,52,.46);
+}
+:root[data-motion="light"][data-theme="dark"] .overlay.top::before,
+:root[data-motion="light"][data-theme="dark"] .overlay-out.top::before{
+  background:rgba(6,12,24,.62);
+}
+/* Systematically disable GPU backdrop-filter across high-frequency chrome, sheets, bars, islands & app surfaces */
+:root[data-motion="light"] .phone-dock,
+:root[data-motion="light"] .home-close,
+:root[data-motion="light"] .island,
+:root[data-motion="light"] .island-card,
+:root[data-motion="light"] .statusbar,
+:root[data-motion="light"] .app-nav,
+:root[data-motion="light"] .overlay,
+:root[data-motion="light"] .overlay.top,
+:root[data-motion="light"] .overlay.top.pulling,
+:root[data-motion="light"] .sheet,
+:root[data-motion="light"] .sheet-header,
+:root[data-motion="light"] .widget,
+:root[data-motion="light"] .home .widget,
+:root[data-motion="light"] .home .icon-tile,
+:root[data-motion="light"] .screen[data-icon-style="glass"] .icon-tile,
+:root[data-motion="light"] .today-veil,
+:root[data-motion="light"] .today-search,
+:root[data-motion="light"] .today-edit,
+:root[data-motion="light"] .tw,
+:root[data-motion="light"] .call-mini,
+:root[data-motion="light"] .cl,
+:root[data-motion="light"] .call-say input,
+:root[data-motion="light"] .canvas-heart,
+:root[data-motion="light"] .canvas-busy,
+:root[data-motion="light"] .assistant-redraw,
+:root[data-motion="light"] .segmented.album-tabs,
+:root[data-motion="light"] .sw-bar,
+:root[data-motion="light"] .qq-tabs,
+:root[data-motion="light"] .select-bar,
+:root[data-motion="light"] .chat-thread .th-head,
+:root[data-motion="light"] .chat-thread .composer,
+:root[data-motion="light"] .chat-thread[data-tone="dark"] .day,
+:root[data-motion="light"] .view[data-app="journal"] .jn-camp-plate,
+:root[data-motion="light"] .view[data-app="journal"] .jn-hero-edit-tag,
+:root[data-motion="light"] .view[data-app="journal"] .jn-standing-plate,
+:root[data-motion="light"] .bs-pickbar,
+:root[data-motion="light"] .bs-aloud-bar,
+:root[data-motion="light"] .game-over,
+:root[data-motion="light"] .paint-side,
+:root[data-motion="light"] .reading-compare i b,
+:root[data-motion="light"] .bili-badge-tl,
+:root[data-motion="light"] .bili-badge-br,
+:root[data-motion="light"] .bili-fs-exit,
+:root[data-motion="light"] .bili-hud-center,
+:root[data-motion="light"] .view[data-app="vn"] .vn-hero-badge,
+:root[data-motion="light"][data-skin="aero"] .pocket-lip,
+:root[data-motion="light"][data-skin="aero"] .story-v3-scope .story-v3-archive,
+:root[data-motion="light"][data-skin="aero"] .story-v3-scope .story-ent-card,
+:root[data-motion="light"][data-skin="aero"] .story-v3-scope .story-ent-hero{
+  -webkit-backdrop-filter:none;backdrop-filter:none;
+}
+/* Readable, skin-aware non-blur fallback surfaces across Sky / Aero / Fresh × Day & Night */
+:root[data-motion="light"] .phone-dock{
+  background:var(--card);
+  background:color-mix(in srgb,var(--card) 84%,transparent);
+}
+:root[data-motion="light"][data-skin="aero"] .phone-dock{
+  background:var(--aero-gloss),var(--card);
+  background:var(--aero-gloss),color-mix(in srgb,var(--card) 86%,transparent);
+}
+:root[data-motion="light"][data-skin="fresh"] .phone-dock{
+  background:var(--card);
+  background:color-mix(in srgb,var(--card) 88%,transparent);
+}
+:root[data-motion="light"] .widget,
+:root[data-motion="light"] .tw,
+:root[data-motion="light"] .today-search,
+:root[data-motion="light"] .today-edit,
+:root[data-motion="light"] .call-mini,
+:root[data-motion="light"] .cl,
+:root[data-motion="light"] .call-say input,
+:root[data-motion="light"] .paint-side,
+:root[data-motion="light"] .view[data-app="journal"] .jn-camp-plate,
+:root[data-motion="light"] .view[data-app="journal"] .jn-hero-edit-tag,
+:root[data-motion="light"] .view[data-app="journal"] .jn-standing-plate{
+  background:var(--card);
+  background:color-mix(in srgb,var(--card) 93%,transparent);
+}
+:root[data-motion="light"][data-skin="aero"] .widget,
+:root[data-motion="light"][data-skin="aero"] .control-tile{
+  background:var(--aero-gloss),var(--card);
+}
+:root[data-motion="light"] .home-close{
+  background:var(--card);
+  background:color-mix(in srgb,var(--card) 82%,transparent);
+}
+:root[data-motion="light"] .screen[data-icon-style="glass"] .icon-tile{
+  background:rgba(255,255,255,.52);
+}
+:root[data-motion="light"][data-theme="dark"] .screen[data-icon-style="glass"] .icon-tile{
+  background:rgba(24,32,48,.72);
+}
+:root[data-motion="light"] .today-veil{
+  background:var(--bg);
+  background:color-mix(in srgb,var(--bg) 80%,transparent);
+}
+:root[data-motion="light"] .qq-tabs,
+:root[data-motion="light"] .select-bar,
+:root[data-motion="light"] .sw-bar,
+:root[data-motion="light"] .segmented.album-tabs{background:var(--card)}
+:root[data-motion="light"] .bs-aloud-bar{background:var(--paper)}
+:root[data-motion="light"] .canvas-busy{
+  background:var(--card2);
+  background:color-mix(in srgb,var(--card2) 90%,transparent);
+}
+:root[data-motion="light"] .game-over{
+  background:var(--bg);
+  background:color-mix(in srgb,var(--bg) 88%,transparent);
+}
+:root[data-motion="light"] .chat-thread[data-tone="dark"] .day,
+:root[data-motion="light"] .canvas-heart,
+:root[data-motion="light"] .assistant-redraw,
+:root[data-motion="light"] .reading-compare i b,
+:root[data-motion="light"] .bili-badge-tl,
+:root[data-motion="light"] .bili-badge-br,
+:root[data-motion="light"] .bili-fs-exit,
+:root[data-motion="light"] .bili-hud-center,
+:root[data-motion="light"] .view[data-app="vn"] .vn-hero-badge{
+  background:rgba(14,18,28,.8);
+}
+:root[data-motion="light"] .sheet,
+:root[data-motion="light"] .bank-card,
+:root[data-motion="light"] .widget{box-shadow:0 4px 12px rgba(0,0,0,.09)}
+:root[data-motion="light"] .overlay.top.settling .sheet{transition:transform .18s ease-out,opacity .16s ease-out}
+:root[data-motion="light"] .app-frame.edge-swiping .app-window{box-shadow:-4px 0 12px rgba(0,0,0,.1)}
+:root[data-motion="light"] .app-frame.edge-settling .app-window{transition:transform .16s ease-out}
+:root[data-motion="light"] .call-aura i{transition:opacity .14s ease,transform .14s ease}
+:root[data-motion="light"] .phone-skeleton::after{animation-duration:1.8s}
+:root[data-motion="light"] [data-action-done="true"]::after{animation:none}
+
+/* Explicit reduced motion state (matches prefers-reduced-motion) */
+:root[data-motion="reduce"] .wall-motion,
+:root[data-motion="reduce"] .call-motion,
+:root[data-motion="reduce"] .cs-motion,
+:root[data-motion="reduce"] .spotlight,
+:root[data-motion="reduce"] .ripple{display:none !important}
+:root[data-motion="reduce"] .app-frame.edge-settling .app-window,
+:root[data-motion="reduce"] .overlay.top.settling .sheet,
+:root[data-motion="reduce"] .overlay.top.settling::before,
+:root[data-motion="reduce"] .call-aura i,
+:root[data-motion="reduce"] .call-av .avatar,
+:root[data-motion="reduce"] .call-lines .cl.is-new,
+:root[data-motion="reduce"] [data-action-done="true"]::after,
+:root[data-motion="reduce"] button[aria-busy="true"]::after,
+:root[data-motion="reduce"] .phone-skeleton::after{animation:none !important;transition:none !important}

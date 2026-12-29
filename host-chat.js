@@ -354,6 +354,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
     const history = sources.history === true ? (thread?.messages || []).filter(m => m.kind !== 'system').slice(-preset.history) : [];
     const persona = sources.persona === false ? '' : person.persona || person.card;
     const readingAudience = {mode: 'character', character: person?.name || '', characters: person?.name ? [person.name] : [], app: 'reading'};
+    if (sources.story === true) await memory?.ensureStoryReady?.();
     // An exact saved prompt may already contain lore and character cards. Read visible story text independently
     // and strictly filter for the co-reading companion's audience before building story text or scanning world info.
     const rawRecent = sources.story === true ? await readStoryLines((context()?.chat || []).filter(m => !m?.extra?.isHidden),
@@ -416,6 +417,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
         const chatAudience = thread.type === 'group'
           ? {mode: 'group_intersection', characters: people.map(p => p.name), app: 'chat_group'}
           : {mode: 'character', character: people[0]?.name || thread.members[0] || '', characters: people.map(p => p.name), app: 'chat_dm'};
+        await memory?.ensureStoryReady?.();
         const exact = await exactFor(preset, chatAudience);
         const exactActive = Boolean(exact?.available);
         const recent = exactActive ? [] : await story(preset), forumSpace = forumSpaceOf(thread), watch = thread.type === 'group' && thread.watch === true;
@@ -1019,6 +1021,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       await backend.chatMutate(threadId, () => backend.chats.append(threadId, [{from: 'me', kind: 'system', text: `你发送了好友申请：「${said}」`}], {read: true}));
       backend.emit('chat', {threadId, typing: true});
       const askAudience = {mode: 'character', character: name, characters: [name], app: 'chat_dm'};
+      await memory?.ensureStoryReady?.();
       const exact = await exactFor(preset, askAudience), exactActive = Boolean(exact?.available), recent = exactActive ? [] : await story(preset);
       const remembered = memory ? (await memory.contextFor(thread, {query: said}).catch(() => ({text: ''}))).text : '';
       const askExact = exactActive ? scopeExact(exact, askAudience).messages : [];
@@ -1745,6 +1748,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
   async function writeLetter(thread, m, now) {
     const s = settings(), preset = activeChatPreset(s.chat), user = userName(), person = members(thread)[0];
     const letterAudience = {mode: 'character', character: person.name, characters: [person.name], app: 'chat_letter'};
+    await memory?.ensureStoryReady?.();
     const remembered = memory ? (await memory.contextFor(thread, {query: m.letter.text.slice(0, 200)}).catch(() => ({text: ''}))).text : '';
     const exact = await exactFor(preset, letterAudience), exactActive = Boolean(exact?.available), recent = exactActive ? [] : await story(preset), history = thread.messages.slice(-30);
     const letterRecent = scopeStoryLines(recent, letterAudience);

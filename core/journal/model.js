@@ -5,7 +5,9 @@
 
 import { extractJsonObjectSlice, hasUnclosedReasoningBlock, parseLooseObject } from '../story/shared/loose-json.js';
 import { isPlaceholderRole } from '../protocol.js';
-import { filterTextForAudience } from '../story/temporal/conflict-epistemic.js';
+import { filterTextForAudience } from '../story/temporal/audience-filter.js';
+import { buildBondGraph } from './bond-graph.js';
+export { buildBondGraph };
 import {
   emptyCalendarStore,
   normalizeCalendarStore,
@@ -26,6 +28,16 @@ const PLACEHOLDER_ENTITY_NAMES = new Set([
   '名称', '名字', '未知', '暂无', '无', '空', 'item', 'quest', 'place', 'location', 'name', 'unknown', 'none', 'null', 'na',
 ]);
 const TEMPLATE_TOKEN_RE = /^(?:\{\{?[^}]{1,28}\}?\}|<[^>]{1,28}>)$/;
+const NON_PERSON_CARD_EXACT_RE = /^(?:系统|旁白|主持人|叙事者|叙述者|裁判|上帝视角|世界|世界观|模拟器|剧场|小剧场|跑团|沙盒|游戏|剧本|规则|面板|助手|gm|dm|kp|pl|system|narrator|world|sandbox|simulator|game\s*master)$/i;
+const NON_PERSON_CARD_SUFFIX_RE = /(?:模拟器|仿真器|生成器|养成器|世界观|小剧场|文字冒险|冒险手册|角色扮演|扮演系统|攻略系统|养成系统|游戏系统|跑团系统|状态系统|系统面板|游戏面板|世界书|剧本杀|沙盒世界|rpg|trpg|simulator|emulator|sandbox|scenario|narrator|game\s*master)$/i;
+
+export function isNonPersonCardName(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return false;
+  const cleaned = s.replace(/[（(][^）)]*[）)]/g, '').replace(/[「」『』“”"'【】[\]·・\s]+/g, '');
+  if (!cleaned) return false;
+  return NON_PERSON_CARD_EXACT_RE.test(cleaned) || NON_PERSON_CARD_SUFFIX_RE.test(cleaned);
+}
 
 export function isPlaceholderJournalName(raw) {
   const s = String(raw || '').trim();
@@ -81,7 +93,7 @@ function pickDisplayName(currentName, incomingName) {
 export const JOURNAL_ACTION_MAX = 3;
 
 export function emptyManualStore() {
-  return { version: 1, updatedAt: 0, extractedFloor: -1, world: { time: '', weather: '', location: '' }, items: [], quests: [], places: [], notes: {}, itemPhotos: {}, calendar: emptyCalendarStore() };
+  return { version: 1, updatedAt: 0, extractedFloor: -1, world: { time: '', weather: '', location: '' }, items: [], quests: [], places: [], notes: {}, hiddenCharacters: [], itemPhotos: {}, calendar: emptyCalendarStore() };
 }
 
 export function normalizeManualStore(raw) {
@@ -135,6 +147,16 @@ export function normalizeManualStore(raw) {
       };
     }
   }
+  const hiddenCharacters = [];
+  const seenHidden = new Set();
+  for (const h of (Array.isArray(raw.hiddenCharacters) ? raw.hiddenCharacters : [])) {
+    const name = clip(h, 40);
+    const k = normName(name);
+    if (!k || seenHidden.has(k)) continue;
+    seenHidden.add(k);
+    hiddenCharacters.push(name);
+    if (hiddenCharacters.length >= 120) break;
+  }
   const itemPhotos = {};
   if (raw.itemPhotos && typeof raw.itemPhotos === 'object') {
     for (const [k, v] of Object.entries(raw.itemPhotos)) {
@@ -151,7 +173,7 @@ export function normalizeManualStore(raw) {
       weather: clip(raw.world?.weather || '', 40),
       location: clip(raw.world?.location || '', 60),
     },
-    items, quests, places, notes, itemPhotos,
+    items, quests, places, notes, hiddenCharacters, itemPhotos,
     calendar: normalizeCalendarStore(raw.calendar),
   };
 }
@@ -263,6 +285,16 @@ export function buildJournalView({
   };
 
   // Characters / Bonds (with smart short/full name alias merging — e.g. 夏尔 + 夏尔·凡多姆海恩)
+  const hiddenCharKeys = new Set((store.hiddenCharacters || []).map(normName).filter(Boolean));
+  const isHiddenChar = (name, aliases = null) => {
+    if (!hiddenCharKeys.size) return false;
+    const key = normName(name);
+    if (key && hiddenCharKeys.has(key)) return true;
+    if (aliases) {
+      for (const a of aliases) if (hiddenCharKeys.has(a)) return true;
+    }
+    return false;
+  };
   const charMap = new Map();
   const findRole = candidate => roleList.find(r => normName(r?.name) === normName(candidate))
     || roleList.find(r => isAliasMatch(candidate, r?.name))
@@ -415,16 +447,25 @@ export function buildJournalView({
     if (c && !c.sources.size) c.sources.add('role');
   }
   const isCardMainName = name => !!(cardName && !isGroupChat && !isUserName(cardName, userName)
+    && !isNonPersonCardName(cardName)
     && (normName(name) === normName(cardName) || isAliasMatch(name, cardName)));
-  // Ensure the active solo card's main character appears when present or when no MVU/story cast has superseded it
+  // Ensure the active solo card's main character appears when present or when no MVU/story cast has superseded it,
+  // unless the card name is clearly a simulator/system/world title rather than a character.
   if (cardName && !isGroupChat && !isUserName(cardName, userName)) {
     const existing = findExistingChar(cardName);
     const isWorldPlace = normName(cardName) === normName(world.location);
+    const isNonPerson = isNonPersonCardName(cardName) && !findRole(cardName);
     if (existing) {
       ensureChar(cardName);
-    } else if (!charMap.size || (!m && !factCards.length && !isWorldPlace)) {
+    } else if (!isNonPerson && (!charMap.size || (!m && !factCards.length && !isWorldPlace))) {
       const c = ensureChar(cardName);
       if (c && !c.sources.size) c.sources.add('card');
+    }
+  }
+  // Remove characters explicitly hidden from this chat's Journal (never deletes Role App or tavern data).
+  if (hiddenCharKeys.size) {
+    for (const [ck, c] of [...charMap.entries()]) {
+      if (isHiddenChar(c.name, c.aliases)) charMap.delete(ck);
     }
   }
 
@@ -738,6 +779,7 @@ export function buildJournalView({
     deltas: m?.deltas || [],
     otherGroups: m?.otherGroups || [],
     characters,
+    hiddenCharacters: [...(store.hiddenCharacters || [])],
     items,
     quests,
     places,
@@ -922,61 +964,6 @@ export function journalChatContext(view, memberNames = [], options = {}) {
   if (activeQuests.length) parts.push(`进行中目标：${activeQuests.map(q => q.name).join('、')}`);
   if (!parts.length) return '';
   return `【当前手账状态 · 仅作背景参考】\n${parts.join('\n')}`;
-}
-
-/** Builds a lightweight radial constellation graph centered on `focusId` (hero or character). */
-export function buildBondGraph(view, focusId = '') {
-  if (!view) return { center: { id: 'me', kind: 'hero', label: '我', sub: '' }, nodes: [], edges: [] };
-  const chars = view.characters || [];
-  const focusChar = focusId && focusId !== 'me' ? chars.find(c => c.id === focusId) : null;
-  const center = focusChar
-    ? { id: focusChar.id, kind: 'char', label: focusChar.name, sub: focusChar.primaryMeter?.display || focusChar.relation || '', sprite: focusChar.sprite || '', engine: focusChar.engine || 'none' }
-    : { id: 'me', kind: 'hero', label: view.userName || '我', sub: view.world?.location || '主角', sprite: '', engine: 'none' };
-
-  const nodes = [], edges = [], seen = new Set([`${center.kind}:${center.id}`]);
-  const addNode = (node, rel) => {
-    const k = `${node.kind}:${node.id}`;
-    if (seen.has(k) || nodes.length >= 8) return;
-    seen.add(k);
-    nodes.push(node);
-    edges.push({ to: node.id, toKind: node.kind, rel: clip(rel || '', 12) });
-  };
-
-  if (!focusChar) {
-    for (const c of chars.slice(0, 6)) {
-      const label = c.relation || (c.primaryMeter ? `${c.primaryMeter.label} ${c.primaryMeter.value}` : c.present ? '在场' : '同行');
-      addNode({ id: c.id, kind: 'char', label: c.name, sub: c.primaryMeter?.display || '', sprite: c.sprite || '', engine: c.engine || 'none' }, label);
-    }
-    if (view.world?.location) {
-      addNode({ id: normName(view.world.location), kind: 'place', label: view.world.location, sub: '当前所在' }, '身处');
-    }
-    for (const it of (view.items || []).filter(i => i.owner === 'me').slice(0, 2)) {
-      addNode({ id: it.id, kind: 'item', label: it.name, sub: it.count > 1 ? `×${it.count}` : '' }, '持有');
-    }
-  } else {
-    if (focusChar.relation || focusChar.primaryMeter) {
-      addNode({ id: 'me', kind: 'hero', label: view.userName || '我', sub: '主角' }, focusChar.relation || `${focusChar.primaryMeter.label} ${focusChar.primaryMeter.value}`);
-    }
-    for (const r of (focusChar.relations || [])) {
-      const targetKind = r.targetKind || 'other';
-      const targetChar = targetKind === 'char' ? chars.find(x => x.id === r.targetId) : null;
-      addNode({
-        id: r.targetId || normName(r.target),
-        kind: targetKind,
-        label: r.target,
-        sub: targetChar?.primaryMeter?.display || '',
-        sprite: targetChar?.sprite || '',
-        engine: targetChar?.engine || 'none',
-      }, r.rel);
-    }
-    if (focusChar.location) {
-      addNode({ id: normName(focusChar.location), kind: 'place', label: focusChar.location, sub: '所在' }, '位于');
-    }
-    for (const it of (view.items || []).filter(i => normName(i.owner) === normName(focusChar.name)).slice(0, 2)) {
-      addNode({ id: it.id, kind: 'item', label: it.name, sub: it.count > 1 ? `×${it.count}` : '' }, '持有');
-    }
-  }
-  return { center, nodes, edges };
 }
 
 /** One-shot system prompt injected into the next genuine story reply when the user queues actions from Journal. */

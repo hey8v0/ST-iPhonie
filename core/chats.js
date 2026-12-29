@@ -32,7 +32,7 @@ import {connectionLost, lostError, breath} from './idb.js';
 import {cleanBoard, BOARDS, BOARD_TYPES} from './board.js';
 import {normalizeWebPage, normalizeSearchTrace} from './web-share.js';
 
-export const CHAT_STORE_LIMITS = Object.freeze({messages: 1000, text: 4000, members: 20, fileText: 30000, versions: 10, held: 50});
+export const CHAT_STORE_LIMITS = Object.freeze({messages: 100000, hotMessages: 1000, archiveChunk: 500, text: 4000, members: 20, fileText: 30000, versions: 10, held: 50});
 export const MUTE_DURATIONS = Object.freeze({'600000': '10 分钟', '3600000': '1 小时', '43200000': '12 小时', '86400000': '1 天', '0': '解除'});
 export const cleanSilenced = (value, members) => Object.fromEntries(Object.entries(value && typeof value === 'object' ? value : {}).filter(([n, until]) => members.includes(n) && Number.isFinite(until) && until > 0));
 export const canGroupSpeak = (thread, name, now = Date.now()) => thread.type !== 'group' || (!thread.left && (name === 'me' || ((thread.crowd === true ? Boolean(String(name || '').trim()) : thread.members.includes(name)) && !(thread.silenced?.[name] > now))));
@@ -358,9 +358,46 @@ function indexedThread(row) {
     if (m?.kind === 'photo') for (const id of [m.photoId, ...(Array.isArray(m.imageVersions) ? m.imageVersions : [])]) if (typeof id === 'string' && id) photos.add(id);
   }
   for (const m of Array.isArray(row.messages) ? row.messages : []) if (typeof m?.story === 'string' && m.story) stories.add(m.story);
+  for (const id of Array.isArray(row._archivedPhotoRefs) ? row._archivedPhotoRefs : []) if (typeof id === 'string' && id) photos.add(id);
+  for (const st of Array.isArray(row._archivedStoryRefs) ? row._archivedStoryRefs : []) if (typeof st === 'string' && st) stories.add(st);
   row._photoRefs = [...photos].map(id => JSON.stringify([row.scope, id]));
   row._storyRefs = [...stories].map(id => JSON.stringify([row.scope, id]));
   return row;
+}
+function collectMessageMeta(messages, {recSet, photoSet, storySet}) {
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (m?.recording?.id) recSet.add(m.recording.id);
+    if (m?.kind === 'web') for (const id of [m.page?.coverId, m.page?.screenshotId]) if (typeof id === 'string' && id) photoSet.add(id);
+    if (m?.kind === 'photo') for (const id of [m.photoId, ...(Array.isArray(m.imageVersions) ? m.imageVersions : [])]) if (typeof id === 'string' && id) photoSet.add(id);
+    if (typeof m?.story === 'string' && m.story) storySet.add(m.story);
+  }
+}
+function recomputeArchiveMeta(row, chunks) {
+  const recSet = new Set(), photoSet = new Set(), storySet = new Set();
+  let count = 0, maxSeq = -1;
+  for (const ch of chunks) {
+    if (!Array.isArray(ch?.messages) || !ch.messages.length) continue;
+    count += ch.messages.length;
+    if (Number.isInteger(ch.seq) && ch.seq > maxSeq) maxSeq = ch.seq;
+    collectMessageMeta(ch.messages, {recSet, photoSet, storySet});
+  }
+  if (count > 0) {
+    row._archivedCount = count;
+    row._archiveSeq = Math.max(Number.isInteger(row._archiveSeq) ? row._archiveSeq : 0, maxSeq + 1);
+    if (recSet.size) row._archivedRecordings = [...recSet]; else delete row._archivedRecordings;
+    if (photoSet.size) row._archivedPhotoRefs = [...photoSet]; else delete row._archivedPhotoRefs;
+    if (storySet.size) row._archivedStoryRefs = [...storySet]; else delete row._archivedStoryRefs;
+  } else {
+    delete row._archivedCount;
+    delete row._archiveSeq;
+    delete row._archivedRecordings;
+    delete row._archivedPhotoRefs;
+    delete row._archivedStoryRefs;
+  }
+}
+function stripInternal(row) {
+  const {scope, _photoRefs, _storyRefs, _archivedCount, _archiveSeq, _archivedRecordings, _archivedPhotoRefs, _archivedStoryRefs, ...rest} = row;
+  return rest;
 }
 
 // Where the pages of a browser see that one of them wrote (a page with no storage of its own: only itself).
@@ -396,13 +433,18 @@ export class ChatStore {
     if (!this.#factory?.open) throw fail('浏览器不支持本地保存聊天记录，请检查存储权限', 'STORAGE_UNAVAILABLE');
     this.#opening ||= new Promise((resolve, reject) => {
       let abandoned = false;
-      const req = this.#factory.open('st-iphonie-chats-v1', 3);
+      const req = this.#factory.open('st-iphonie-chats-v1', 4);
       req.onupgradeneeded = event => {
         const store = req.result.objectStoreNames.contains('threads') ? req.transaction.objectStore('threads') : req.result.createObjectStore('threads', {keyPath: ['scope', 'id']});
         if (!store.indexNames.contains('scope')) store.createIndex('scope', 'scope');
         if (!store.indexNames.contains('photo-refs')) store.createIndex('photo-refs', '_photoRefs', {multiEntry: true});
         if (!store.indexNames.contains('story-refs')) store.createIndex('story-refs', '_storyRefs', {multiEntry: true});
         if (!req.result.objectStoreNames.contains('recordings')) req.result.createObjectStore('recordings', {keyPath:['scope', 'thread', 'id']});
+        if (!req.result.objectStoreNames.contains('archives')) {
+          const arch = req.result.createObjectStore('archives', {keyPath: ['scope', 'thread', 'seq']});
+          arch.createIndex('thread', ['scope', 'thread']);
+          arch.createIndex('scope', 'scope');
+        }
         if (event.oldVersion >= 2) return;
         const cursor = store.openCursor();
         cursor.onsuccess = () => { const row = cursor.result; if (row) { row.update(indexedThread(row.value)); row.continue(); } };
@@ -420,27 +462,30 @@ export class ChatStore {
     }).finally(() => { this.#opening = null; });
     return this.#opening;
   }
-  #tx(mode, work, recordings = false) {
-    const job = this.#run(mode, work, recordings);
+  #tx(mode, work, stores = false) {
+    const job = this.#run(mode, work, stores);
     if (mode === 'readwrite') { this.#writing.add(job); const over = () => this.#writing.delete(job); job.then(over, over); }
     return job;
   }
   // A dropped connection (iPhone Safari after the page sat in the background) is reopened once; nothing was written.
-  async #run(mode, work, recordings, again = true) {
+  async #run(mode, work, stores, again = true) {
     const db = await this.#open();
+    const want = Array.isArray(stores) ? stores : stores === true ? ['threads', 'recordings', 'archives'] : ['threads'];
     try {
       return await new Promise((resolve, reject) => {
         let result, own, tx, change = null;
-        try { tx = db.transaction(recordings ? ['threads', 'recordings'] : 'threads', mode); } catch (error) { reject(this.#closed ? fail('聊天记录已关闭', 'CLOSED') : lostError(error)); return; }
+        try { tx = db.transaction(want, mode); } catch (error) { reject(this.#closed ? fail('聊天记录已关闭', 'CLOSED') : lostError(error)); return; }
         const store = tx.objectStore('threads');
+        const recordings = want.includes('recordings') ? tx.objectStore('recordings') : null;
+        const archives = want.includes('archives') ? tx.objectStore('archives') : null;
         tx.oncomplete = () => { if (mode === 'readwrite') this.#wrote(change); resolve(result); };
         tx.onabort = () => reject(own || (connectionLost(tx.error) ? lostError(tx.error) : fail(tx.error?.name === 'QuotaExceededError' ? '设备存储空间不足，聊天没有保存' : '聊天记录没有保存，请重试', 'STORAGE')));
-        work(store, value => { result = value; }, error => { own = error; tx.abort(); }, fn => { change = fn; }, recordings ? tx.objectStore('recordings') : null);
+        work(store, value => { result = value; }, error => { own = error; tx.abort(); }, fn => { change = fn; }, recordings, archives);
       });
     } catch (error) {
       if (error?.code !== 'STORAGE_LOST' || this.#closed) throw error;
       if (this.#db === db) { try { db.close(); } catch {} this.#db = null; }
-      if (again) { await breath(); return this.#run(mode, work, recordings, false); }
+      if (again) { await breath(); return this.#run(mode, work, stores, false); }
       throw error;
     }
   }
@@ -448,79 +493,148 @@ export class ChatStore {
     const req = store.get([this.#scope, String(id)]);
     req.onsuccess = () => then(req.result || null);
   }
-  #public(row) {
+  #readArchives(archives, threadId, then) {
+    if (!archives) { then([]); return; }
+    const req = archives.index('thread').getAll([this.#scope, String(threadId)]);
+    req.onsuccess = () => then((req.result || []).sort((a, b) => (a.seq || 0) - (b.seq || 0)));
+  }
+  #deleteArchives(archives, threadId, then) {
+    if (!archives) { then?.(); return; }
+    const req = archives.index('thread').getAllKeys([this.#scope, String(threadId)]);
+    req.onsuccess = () => {
+      for (const key of req.result || []) archives.delete(key);
+      then?.();
+    };
+  }
+  #spillArchives(row, archives) {
+    if (!archives || !Array.isArray(row.messages) || row.messages.length <= CHAT_STORE_LIMITS.hotMessages) return;
+    let seq = Number.isInteger(row._archiveSeq) ? row._archiveSeq : 0;
+    let archivedCount = Number.isInteger(row._archivedCount) ? row._archivedCount : 0;
+    const recSet = new Set(row._archivedRecordings || []);
+    const photoSet = new Set(row._archivedPhotoRefs || []);
+    const storySet = new Set(row._archivedStoryRefs || []);
+    while (row.messages.length > CHAT_STORE_LIMITS.hotMessages) {
+      const chunk = row.messages.splice(0, CHAT_STORE_LIMITS.archiveChunk);
+      collectMessageMeta(chunk, {recSet, photoSet, storySet});
+      archives.put({scope: this.#scope, thread: row.id, seq, messages: chunk});
+      seq++;
+      archivedCount += chunk.length;
+    }
+    row._archiveSeq = seq;
+    row._archivedCount = archivedCount;
+    if (recSet.size) row._archivedRecordings = [...recSet]; else delete row._archivedRecordings;
+    if (photoSet.size) row._archivedPhotoRefs = [...photoSet]; else delete row._archivedPhotoRefs;
+    if (storySet.size) row._archivedStoryRefs = [...storySet]; else delete row._archivedStoryRefs;
+  }
+  #public(row, allMessages = null) {
     if (!row) return null;
-    const {scope, _photoRefs, _storyRefs, ...rest} = row;
+    const rest = stripInternal(row);
+    if (Array.isArray(allMessages)) rest.messages = allMessages;
     return structuredClone({pinned: false, muted: false, ...rest});
   }
   #meta(row) {
     if (!row) return null;
-    const {scope, _photoRefs, _storyRefs, messages, alts, readMessages, ...rest} = row;
+    const {messages, alts, readMessages, ...rest} = stripInternal(row);
     const all = Array.isArray(messages) ? messages : [];
+    const archived = Number.isInteger(row._archivedCount) ? row._archivedCount : 0;
     const out = structuredClone({pinned: false, muted: false, ...rest});
-    out.totalMessages = all.length;
+    out.totalMessages = archived + all.length;
     out.lastMessageId = all.length ? all[all.length - 1].id : null;
     out.partial = true;
     return out;
   }
-  #window(row, options = {}) {
-    if (!row) return null;
-    const all = Array.isArray(row.messages) ? row.messages : [];
-    const total = all.length;
-    const limit = Math.max(1, Math.min(5000, Math.round(Number(options?.limit) || 60)));
-    let start = Math.max(0, total - limit), end = total;
+  #canServeHotWindow(row, options = {}) {
+    const archived = Number.isInteger(row?._archivedCount) ? row._archivedCount : 0;
+    if (!archived) return true;
+    const hot = Array.isArray(row.messages) ? row.messages : [];
+    const limit = Math.max(1, Math.min(CHAT_STORE_LIMITS.messages, Math.round(Number(options?.limit) || 60)));
+    if (Number.isInteger(options?.startIndex) && options.startIndex >= 0) return options.startIndex >= archived;
+    if (options?.aroundId) {
+      const idx = hot.findIndex(m => m.id === String(options.aroundId));
+      const before = Math.min(5, Math.floor(limit / 4));
+      return idx >= before && (idx + limit < hot.length || hot.length >= limit);
+    }
     if (options?.beforeId) {
+      const idx = hot.findIndex(m => m.id === String(options.beforeId));
+      return idx >= limit;
+    }
+    if (options?.afterId) {
+      return hot.findIndex(m => m.id === String(options.afterId)) >= 0;
+    }
+    if (options?.startId) {
+      return hot.findIndex(m => m.id === String(options.startId)) >= 0;
+    }
+    if (options?.fromId) {
+      const idx = hot.findIndex(m => m.id === String(options.fromId));
+      return idx >= 0 && hot.length >= limit;
+    }
+    return hot.length >= limit;
+  }
+  #window(row, options = {}, fullMessages = null) {
+    if (!row) return null;
+    const hotOnly = fullMessages === null && Number.isInteger(row._archivedCount) && row._archivedCount > 0;
+    const offset = hotOnly ? row._archivedCount : 0;
+    const all = Array.isArray(fullMessages) ? fullMessages : (Array.isArray(row.messages) ? row.messages : []);
+    const localTotal = all.length;
+    const total = offset + localTotal;
+    const limit = Math.max(1, Math.min(CHAT_STORE_LIMITS.messages, Math.round(Number(options?.limit) || 60)));
+    let localStart = Math.max(0, localTotal - limit), localEnd = localTotal;
+    if (Number.isInteger(options?.startIndex) && options.startIndex >= 0) {
+      localStart = Math.max(0, Math.min(localTotal, options.startIndex - offset));
+      localEnd = Math.min(localTotal, localStart + limit);
+    } else if (options?.beforeId) {
       const idx = all.findIndex(m => m.id === String(options.beforeId));
-      if (idx >= 0) { end = idx; start = Math.max(0, end - limit); }
-      else { start = 0; end = 0; }
+      if (idx >= 0) { localEnd = idx; localStart = Math.max(0, localEnd - limit); }
+      else { localStart = 0; localEnd = 0; }
     } else if (options?.afterId) {
       const idx = all.findIndex(m => m.id === String(options.afterId));
-      if (idx >= 0) { start = Math.min(total, idx + 1); end = Math.min(total, start + limit); }
-      else { end = total; start = Math.max(0, total - limit); }
+      if (idx >= 0) { localStart = Math.min(localTotal, idx + 1); localEnd = Math.min(localTotal, localStart + limit); }
+      else { localEnd = localTotal; localStart = Math.max(0, localTotal - limit); }
     } else if (options?.aroundId) {
       const idx = all.findIndex(m => m.id === String(options.aroundId));
       if (idx >= 0) {
         const before = Math.min(5, Math.floor(limit / 4));
-        start = Math.max(0, idx - before);
-        end = Math.min(total, start + limit);
-        if (end === total) start = Math.max(0, total - limit);
+        localStart = Math.max(0, idx - before);
+        localEnd = Math.min(localTotal, localStart + limit);
+        if (localEnd === localTotal) localStart = Math.max(0, localTotal - limit);
       }
     } else if (options?.startId) {
       // Refresh an existing historical slice without adding the search context a second time.
       const idx = all.findIndex(m => m.id === String(options.startId));
-      const fallback = Number.isInteger(options.fallbackStart) ? options.fallbackStart : start;
-      start = idx >= 0 ? idx : Math.max(0, Math.min(fallback, start));
-      end = Math.min(total, start + limit);
+      const fallback = Number.isInteger(options.fallbackStart) ? Math.max(0, options.fallbackStart - offset) : localStart;
+      localStart = idx >= 0 ? idx : Math.max(0, Math.min(fallback, localStart));
+      localEnd = Math.min(localTotal, localStart + limit);
     } else if (options?.fromId) {
       const idx = all.findIndex(m => m.id === String(options.fromId));
-      end = total;
-      start = idx >= 0 ? Math.min(idx, Math.max(0, total - limit)) : Math.max(0, total - limit);
+      localEnd = localTotal;
+      localStart = idx >= 0 ? Math.min(idx, Math.max(0, localTotal - limit)) : Math.max(0, localTotal - limit);
     }
-    const lastMessageId = total ? all[total - 1].id : null;
+    const start = offset + localStart, end = offset + localEnd;
+    const lastMessageId = localTotal ? all[localTotal - 1].id : null;
     let lastContactAt = 0;
     if (row.type !== 'group' && row.members?.[0]) {
       const who = row.members[0];
-      for (let k = total - 1; k >= 0; k--) {
+      for (let k = localTotal - 1; k >= 0; k--) {
         if (all[k].from === who) { lastContactAt = all[k].at || 0; break; }
       }
     }
     let unreadAnchorId = null;
     if (row.unread > 0) {
       let left = row.unread;
-      for (let k = total - 1; k >= 0 && left > 0; k--) {
+      for (let k = localTotal - 1; k >= 0 && left > 0; k--) {
         const m = all[k];
         if (m.from !== 'me' && !['system', 'notice', 'recall'].includes(m.kind) && !--left) unreadAnchorId = m.id;
       }
     }
     const openBoards = [];
-    for (let k = 0; k < total; k++) {
-      if (k >= start && k < end) continue;
+    for (let k = 0; k < localTotal; k++) {
+      if (k >= localStart && k < localEnd) continue;
       const m = all[k];
       if (m.kind === 'game' && BOARD_TYPES.includes(m.game?.type) && m.game.open) openBoards.push(m);
     }
-    const {scope, _photoRefs, _storyRefs, messages, alts, readMessages, ...meta} = row;
+    const {messages, alts, readMessages, ...meta} = stripInternal(row);
     const out = structuredClone({pinned: false, muted: false, ...meta});
-    out.messages = structuredClone(all.slice(start, end));
+    out.messages = structuredClone(all.slice(localStart, localEnd));
     if (alts && end === total) {
       out.alts = structuredClone(alts);
       out.lastRoundAfter = lastRound(all).after;
@@ -540,9 +654,10 @@ export class ChatStore {
     return out;
   }
   #summary(row) {
-    const {scope, _photoRefs, _storyRefs, messages, alts, blocked, ...rest} = row;
+    const {messages, alts, blocked, ...rest} = stripInternal(row);
+    const archived = Number.isInteger(row._archivedCount) ? row._archivedCount : 0;
     // A blocked chat's 拦截记录 stays out of the list: only how much there is.
-    return structuredClone({pinned: false, muted: false, ...rest, ...(blocked ? {blocked: {at: blocked.at, requests: blocked.requests, count: blocked.held.length, ...refusedOf(blocked)}} : {}), count: messages.length, last: messages.filter(m => m.kind !== 'system').at(-1) || null, streak: this.#streak(messages)});
+    return structuredClone({pinned: false, muted: false, ...rest, ...(blocked ? {blocked: {at: blocked.at, requests: blocked.requests, count: blocked.held.length, ...refusedOf(blocked)}} : {}), count: archived + messages.length, last: messages.filter(m => m.kind !== 'system').at(-1) || null, streak: this.#streak(messages)});
   }
   #streak(messages) {
     const day = at => { const d = new Date(at); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()); };
@@ -575,13 +690,25 @@ export class ChatStore {
     return [...summaries.values()].sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map(t => structuredClone(t));
   }
   async get(id) {
-    return this.#tx('readonly', (store, done) => this.#get(store, id, row => done(this.#public(row))));
+    return this.#tx('readonly', (store, done, abort, after, recordings, archives) => this.#get(store, id, row => {
+      if (!row || !row._archivedCount) { done(this.#public(row)); return; }
+      this.#readArchives(archives, row.id, chunks => {
+        const all = [...chunks.flatMap(ch => ch.messages || []), ...(row.messages || [])];
+        done(this.#public(row, all));
+      });
+    }), ['threads', 'archives']);
   }
   async getMeta(id) {
     return this.#tx('readonly', (store, done) => this.#get(store, id, row => done(this.#meta(row))));
   }
   async getWindow(id, options = {}) {
-    return this.#tx('readonly', (store, done) => this.#get(store, id, row => done(this.#window(row, options))));
+    return this.#tx('readonly', (store, done, abort, after, recordings, archives) => this.#get(store, id, row => {
+      if (!row || this.#canServeHotWindow(row, options)) { done(this.#window(row, options)); return; }
+      this.#readArchives(archives, row.id, chunks => {
+        const all = [...chunks.flatMap(ch => ch.messages || []), ...(row.messages || [])];
+        done(this.#window(row, options, all));
+      });
+    }), ['threads', 'archives']);
   }
   async create({type = 'dm', name = '', members = [], space = '', save = '', windowOf = '', watch = false, crowd = false, scene = ''} = {}) {
     const isGroup = type === 'group', isCrowd = isGroup && crowd === true;
@@ -598,18 +725,22 @@ export class ChatStore {
     return this.#public(row);
   }
   async #change(id, change, receiptOnly = false) {
-    return this.#tx('readwrite', (store, done, abort, after, recordings) => this.#get(store, id, row => {
+    return this.#tx('readwrite', (store, done, abort, after, recordings, archives) => this.#get(store, id, row => {
       if (!row) { abort(fail('这段聊天已不存在', 'MISSING')); return; }
       const before = this.#recordingIds(row);
-      try { change(row, recordings); } catch (error) { abort(error); return; }
-      if (row.messages.length > CHAT_STORE_LIMITS.messages) row.messages = row.messages.slice(-CHAT_STORE_LIMITS.messages);
+      try { change(row, recordings, archives); } catch (error) { abort(error); return; }
+      this.#spillArchives(row, archives);
       if (before.size) {
         const kept = this.#recordingIds(row);
         for (const recording of before) if (!kept.has(recording)) recordings.delete([this.#scope, row.id, recording]);
       }
       store.put(indexedThread(row));
       after(list => list.set(row.id, this.#summary(row)));
-      done(receiptOnly ? {id: row.id, unread: row.unread} : this.#public(row));
+      if (receiptOnly || !row._archivedCount) { done(receiptOnly ? {id: row.id, unread: row.unread} : this.#public(row)); return; }
+      this.#readArchives(archives, row.id, chunks => {
+        const all = [...chunks.flatMap(ch => ch.messages || []), ...(row.messages || [])];
+        done(this.#public(row, all));
+      });
     }), true);
   }
   #recordingIds(row) {
@@ -617,6 +748,7 @@ export class ChatStore {
     for (const messages of [row.messages, ...(row.alts?.versions || [])]) {
       for (const message of messages) if (message.recording) ids.add(message.recording.id);
     }
+    for (const rid of Array.isArray(row._archivedRecordings) ? row._archivedRecordings : []) ids.add(rid);
     return ids;
   }
   async update(id, {name, members, pinned, muted, friend, blocked, befriended, story, open, label, notice, nicks, post, manage, crowd, scene, left, receipt = ''} = {}) {
@@ -780,7 +912,7 @@ export class ChatStore {
     // Anything coming after the last round ends its versions (it is no longer the last).
     if (added.some(m => m.kind !== 'system')) delete row.alts;
     if (!read) row.unread += added.filter(m => m.from !== 'me' && !['system', 'notice', 'recall'].includes(m.kind)).length;
-    else row.readMessages = [...new Set([...(row.readMessages || []), ...added.map(m => m.id)])].slice(-CHAT_STORE_LIMITS.messages);
+    else row.readMessages = [...new Set([...(row.readMessages || []), ...added.map(m => m.id)])].slice(-CHAT_STORE_LIMITS.hotMessages);
     row.updatedAt = now;
     return added;
   }
@@ -800,7 +932,7 @@ export class ChatStore {
       row.messages = [...row.messages.filter(m => !old.has(m.id)), ...added];
       if (versions.length > 1) row.alts = structuredClone({after: last.after, versions, shown: versions.length - 1}); else delete row.alts;
       if (!read) row.unread += added.filter(m => m.from !== 'me' && !['system', 'notice', 'recall'].includes(m.kind)).length;
-      else row.readMessages = [...new Set([...(row.readMessages || []), ...added.map(m => m.id)])].slice(-CHAT_STORE_LIMITS.messages);
+      else row.readMessages = [...new Set([...(row.readMessages || []), ...added.map(m => m.id)])].slice(-CHAT_STORE_LIMITS.hotMessages);
       row.updatedAt = now;
     });
   }
@@ -829,35 +961,56 @@ export class ChatStore {
    * of the currently displayed chat partition. Never creates/deletes messages. */
   async forgetPhotos(ids) {
     const gone = new Set(ids); if (!gone.size) return [];
-    return this.#tx('readwrite', (store, done, abort, after) => {
+    const scrubList = list => {
+      let touched = false;
+      for (const m of list || []) {
+        if (m.kind === 'web' && m.page && (gone.has(m.page.coverId) || gone.has(m.page.screenshotId))) {
+          if (gone.has(m.page.coverId)) m.page.coverId = '';
+          if (gone.has(m.page.screenshotId)) m.page.screenshotId = '';
+          m.updatedAt = Math.max(this.#now(), (m.updatedAt || m.at || 0) + 1);
+          touched = true;
+          continue;
+        }
+        if (m.kind !== 'photo' || ![m.photoId, ...(m.imageVersions || [])].some(id => gone.has(id))) continue;
+        const imageVersions = [...new Set([...(m.imageVersions || []), m.photoId].filter(id => id && !gone.has(id)))];
+        const photoId = gone.has(m.photoId) ? imageVersions.at(-1) || '' : m.photoId;
+        Object.assign(m, {imageVersions, imageState: photoId ? 'done' : 'failed', updatedAt: Math.max(this.#now(), (m.updatedAt || m.at || 0) + 1)});
+        if (photoId) { m.photoId = photoId; delete m.imageNote; }
+        else { delete m.photoId; m.imageNote = '图片已清理'; }
+        touched = true;
+      }
+      return touched;
+    };
+    return this.#tx('readwrite', (store, done, abort, after, recordings, archives) => {
       const keys = new Map(), changed = [], summaries = new Map(); let scans = gone.size;
       after(list => { for (const [id, summary] of summaries) list.set(id, summary); });
       const read = () => {
         let pending = keys.size; if (!pending) { done(changed); return; }
+        const finishOne = () => { if (!--pending) done(changed); };
         for (const key of keys.values()) {
           const req = store.get(key);
           req.onsuccess = () => {
-            const row = req.result; let touched = false;
-            if (row) {
-              for (const messages of [row.messages, ...(Array.isArray(row.alts?.versions) ? row.alts.versions : [])]) for (const m of messages || []) {
-                if (m.kind === 'web' && m.page && (gone.has(m.page.coverId) || gone.has(m.page.screenshotId))) {
-                  if (gone.has(m.page.coverId)) m.page.coverId = '';
-                  if (gone.has(m.page.screenshotId)) m.page.screenshotId = '';
-                  m.updatedAt = Math.max(this.#now(), (m.updatedAt || m.at || 0) + 1);
-                  touched = true;
-                  continue;
-                }
-                if (m.kind !== 'photo' || ![m.photoId, ...(m.imageVersions || [])].some(id => gone.has(id))) continue;
-                const imageVersions = [...new Set([...(m.imageVersions || []), m.photoId].filter(id => id && !gone.has(id)))];
-                const photoId = gone.has(m.photoId) ? imageVersions.at(-1) || '' : m.photoId;
-                Object.assign(m, {imageVersions, imageState: photoId ? 'done' : 'failed', updatedAt: Math.max(this.#now(), (m.updatedAt || m.at || 0) + 1)});
-                if (photoId) { m.photoId = photoId; delete m.imageNote; }
-                else { delete m.photoId; m.imageNote = '图片已清理'; }
-                touched = true;
-              }
-              if (touched) { store.put(indexedThread(row)); changed.push(row.id); summaries.set(row.id, this.#summary(row)); }
+            const row = req.result;
+            if (!row) { finishOne(); return; }
+            let touched = false;
+            for (const messages of [row.messages, ...(Array.isArray(row.alts?.versions) ? row.alts.versions : [])]) {
+              if (scrubList(messages)) touched = true;
             }
-            if (!--pending) done(changed);
+            const hasArchivedHit = Array.isArray(row._archivedPhotoRefs) && row._archivedPhotoRefs.some(id => gone.has(id));
+            if (!hasArchivedHit) {
+              if (touched) { store.put(indexedThread(row)); changed.push(row.id); summaries.set(row.id, this.#summary(row)); }
+              finishOne();
+              return;
+            }
+            this.#readArchives(archives, row.id, chunks => {
+              let archTouched = false;
+              for (const ch of chunks) {
+                if (scrubList(ch.messages)) { archives.put(ch); archTouched = true; }
+              }
+              if (archTouched) { recomputeArchiveMeta(row, chunks); touched = true; }
+              if (touched) { store.put(indexedThread(row)); changed.push(row.id); summaries.set(row.id, this.#summary(row)); }
+              finishOne();
+            });
           };
         }
       };
@@ -865,79 +1018,127 @@ export class ChatStore {
         const req = store.index('photo-refs').getAllKeys(JSON.stringify([this.#scope, id]));
         req.onsuccess = () => { for (const key of req.result) keys.set(JSON.stringify(key), key); if (!--scans) read(); };
       }
-    });
+    }, ['threads', 'archives']);
   }
   /** Only full threads containing messages from this story reply, scoped to this account. */
   async forStory(story) {
-    return this.#tx('readonly', (store, done) => {
+    return this.#tx('readonly', (store, done, abort, after, recordings, archives) => {
       const req = store.index('story-refs').getAll(JSON.stringify([this.#scope, story]));
-      req.onsuccess = () => done(req.result.map(row => this.#public(row)));
-    });
+      req.onsuccess = () => {
+        const rows = req.result || [];
+        if (!rows.some(r => r._archivedCount)) { done(rows.map(row => this.#public(row))); return; }
+        const out = new Array(rows.length);
+        let left = rows.length;
+        rows.forEach((row, i) => {
+          if (!row._archivedCount) { out[i] = this.#public(row); if (!--left) done(out); return; }
+          this.#readArchives(archives, row.id, chunks => {
+            out[i] = this.#public(row, [...chunks.flatMap(ch => ch.messages || []), ...(row.messages || [])]);
+            if (!--left) done(out);
+          });
+        });
+      };
+    }, ['threads', 'archives']);
   }
 
+  #applyMessagePatch(m, patch) {
+    m.updatedAt = Math.max(this.#now(), (m.updatedAt || m.at || 0) + 1);
+    if (patch.recall) {
+      for (const key of Object.keys(m)) if (!['id', 'from', 'at', 'updatedAt'].includes(key)) delete m[key];
+      Object.assign(m, {kind: 'recall', text: ''});
+      return;
+    }
+    // 消息回应: {react: {from, emoji}} — the same again takes it off, another emoji takes the place of theirs.
+    if (patch.react) {
+      if (['system', 'notice', 'pat', 'recall'].includes(m.kind)) throw fail('这条消息不能回应');
+      const from = clip(patch.react.from, 40).trim(), emoji = oneEmoji(patch.react.emoji), had = (m.reactions || []).find(r => r.from === from);
+      if (!from) throw fail('不知道是谁回应的');
+      const rest = (m.reactions || []).filter(r => r.from !== from);
+      m.reactions = cleanReactions(emoji && had?.emoji !== emoji ? [...rest, {from, emoji}] : rest);
+      if (!m.reactions.length) delete m.reactions;
+      return;
+    }
+    // 慢递信件: opened, answered.
+    if (patch.letter) {
+      if (m.kind !== 'letter') throw fail('这条消息不是信');
+      if (patch.letter.opened !== undefined) m.letter.opened = patch.letter.opened === true;
+      if (patch.letter.answered !== undefined) m.letter.answered = patch.letter.answered === true;
+      return;
+    }
+    // 群游戏: its state (a vote, a pick, a line of the chain), checked as a whole.
+    if (patch.game) {
+      if (m.kind !== 'game') throw fail('这条消息不是群游戏');
+      m.game = cleanGame({...m.game, ...patch.game, type: m.game.type});
+      m.text = gameTitle(m.game);
+      return;
+    }
+    if ('text' in patch) {
+      if (!EDITABLE_KINDS.includes(m.kind)) throw fail('这条消息不能编辑');
+      const text = clip(patch.text, CHAT_STORE_LIMITS.text).trim();
+      if (m.kind === 'web') {
+        m.page.note = text.slice(0, 400);
+        m.text = m.page.note || m.page.title || m.page.site;
+        return;
+      }
+      if (!text && m.kind !== 'photo' && !m.recording) throw fail('消息不能是空的');
+      m.text = text;
+      if (m.kind === 'voice' && 'translation' in patch) m.translation = clip(patch.translation, CHAT_STORE_LIMITS.text).trim();
+      return;
+    }
+    // A contact's photo: its drawing (photoId '' takes the picture away again).
+    if (m.kind === 'photo' && ['photoId', 'imageState', 'imageNote', 'imageTags', 'imageVersions'].some(k => k in patch)) {
+      if ('imageTags' in patch) m.imageTags = clip(patch.imageTags, 6000);
+      if ('imageVersions' in patch) m.imageVersions = [...new Set((Array.isArray(patch.imageVersions) ? patch.imageVersions : []).filter(x => typeof x === 'string' && x).map(x => clip(x, 512)))].slice(-100);
+      if ('photoId' in patch) { if (patch.photoId) m.photoId = clip(patch.photoId, 512); else delete m.photoId; }
+      if ('imageState' in patch) { if (['waiting', 'done', 'failed'].includes(patch.imageState)) m.imageState = patch.imageState; else delete m.imageState; }
+      if ('imageNote' in patch) { if (patch.imageNote) m.imageNote = clip(patch.imageNote, 200); else delete m.imageNote; }
+      return;
+    }
+    if (!STATES[m.kind]) throw fail('这条消息不能修改');
+    if (patch.state !== undefined) {
+      if (!STATES[m.kind].includes(patch.state)) throw fail('状态无效');
+      m.state = patch.state;
+    }
+    if (patch.openedBy !== undefined) m.openedBy = clip(patch.openedBy, 40);
+  }
   async updateMessage(id, messageId, patch = {}) {
-    return this.#change(id, row => {
-      const m = row.messages.find(x => x.id === messageId);
-      if (!m) throw fail('这条消息已不存在', 'MISSING');
-      m.updatedAt = Math.max(this.#now(), (m.updatedAt || m.at || 0) + 1);
-      if (patch.recall) {
-        for (const key of Object.keys(m)) if (!['id', 'from', 'at', 'updatedAt'].includes(key)) delete m[key];
-        Object.assign(m, {kind: 'recall', text: ''});
-        return;
-      }
-      // 消息回应: {react: {from, emoji}} — the same again takes it off, another emoji takes the place of theirs.
-      if (patch.react) {
-        if (['system', 'notice', 'pat', 'recall'].includes(m.kind)) throw fail('这条消息不能回应');
-        const from = clip(patch.react.from, 40).trim(), emoji = oneEmoji(patch.react.emoji), had = (m.reactions || []).find(r => r.from === from);
-        if (!from) throw fail('不知道是谁回应的');
-        const rest = (m.reactions || []).filter(r => r.from !== from);
-        m.reactions = cleanReactions(emoji && had?.emoji !== emoji ? [...rest, {from, emoji}] : rest);
-        if (!m.reactions.length) delete m.reactions;
-        return;
-      }
-      // 慢递信件: opened, answered.
-      if (patch.letter) {
-        if (m.kind !== 'letter') throw fail('这条消息不是信');
-        if (patch.letter.opened !== undefined) m.letter.opened = patch.letter.opened === true;
-        if (patch.letter.answered !== undefined) m.letter.answered = patch.letter.answered === true;
-        return;
-      }
-      // 群游戏: its state (a vote, a pick, a line of the chain), checked as a whole.
-      if (patch.game) {
-        if (m.kind !== 'game') throw fail('这条消息不是群游戏');
-        m.game = cleanGame({...m.game, ...patch.game, type: m.game.type});
-        m.text = gameTitle(m.game);
-        return;
-      }
-      if ('text' in patch) {
-        if (!EDITABLE_KINDS.includes(m.kind)) throw fail('这条消息不能编辑');
-        const text = clip(patch.text, CHAT_STORE_LIMITS.text).trim();
-        if (m.kind === 'web') {
-          m.page.note = text.slice(0, 400);
-          m.text = m.page.note || m.page.title || m.page.site;
-          return;
+    return this.#tx('readwrite', (store, done, abort, after, recordings, archives) => this.#get(store, id, row => {
+      if (!row) { abort(fail('这段聊天已不存在', 'MISSING')); return; }
+      const before = this.#recordingIds(row);
+      const hotHit = row.messages.find(x => x.id === messageId);
+      const finish = chunks => {
+        if (before.size) {
+          const kept = this.#recordingIds(row);
+          for (const recording of before) if (!kept.has(recording)) recordings.delete([this.#scope, row.id, recording]);
         }
-        if (!text && m.kind !== 'photo' && !m.recording) throw fail('消息不能是空的');
-        m.text = text;
-        if (m.kind === 'voice' && 'translation' in patch) m.translation = clip(patch.translation, CHAT_STORE_LIMITS.text).trim();
+        store.put(indexedThread(row));
+        after(list => list.set(row.id, this.#summary(row)));
+        if (chunks) {
+          done(this.#public(row, [...chunks.flatMap(ch => ch.messages || []), ...(row.messages || [])]));
+        } else if (row._archivedCount) {
+          this.#readArchives(archives, row.id, cs => done(this.#public(row, [...cs.flatMap(ch => ch.messages || []), ...(row.messages || [])])));
+        } else {
+          done(this.#public(row));
+        }
+      };
+      if (hotHit) {
+        try { this.#applyMessagePatch(hotHit, patch); } catch (error) { abort(error); return; }
+        finish(null);
         return;
       }
-      // A contact's photo: its drawing (photoId '' takes the picture away again).
-      if (m.kind === 'photo' && ['photoId', 'imageState', 'imageNote', 'imageTags', 'imageVersions'].some(k => k in patch)) {
-        if ('imageTags' in patch) m.imageTags = clip(patch.imageTags, 6000);
-        if ('imageVersions' in patch) m.imageVersions = [...new Set((Array.isArray(patch.imageVersions) ? patch.imageVersions : []).filter(x => typeof x === 'string' && x).map(x => clip(x, 512)))].slice(-100);
-        if ('photoId' in patch) { if (patch.photoId) m.photoId = clip(patch.photoId, 512); else delete m.photoId; }
-        if ('imageState' in patch) { if (['waiting', 'done', 'failed'].includes(patch.imageState)) m.imageState = patch.imageState; else delete m.imageState; }
-        if ('imageNote' in patch) { if (patch.imageNote) m.imageNote = clip(patch.imageNote, 200); else delete m.imageNote; }
-        return;
-      }
-      if (!STATES[m.kind]) throw fail('这条消息不能修改');
-      if (patch.state !== undefined) {
-        if (!STATES[m.kind].includes(patch.state)) throw fail('状态无效');
-        m.state = patch.state;
-      }
-      if (patch.openedBy !== undefined) m.openedBy = clip(patch.openedBy, 40);
-    });
+      if (!row._archivedCount) { abort(fail('这条消息已不存在', 'MISSING')); return; }
+      this.#readArchives(archives, row.id, chunks => {
+        let hitChunk = null, hitMsg = null;
+        for (const ch of chunks) {
+          const found = (ch.messages || []).find(x => x.id === messageId);
+          if (found) { hitChunk = ch; hitMsg = found; break; }
+        }
+        if (!hitMsg) { abort(fail('这条消息已不存在', 'MISSING')); return; }
+        try { this.#applyMessagePatch(hitMsg, patch); } catch (error) { abort(error); return; }
+        archives.put(hitChunk);
+        recomputeArchiveMeta(row, chunks);
+        finish(chunks);
+      });
+    }), true);
   }
   /** A 好友申请 from a contact the user deleted or blocked: kept with the chat until the user answers it. */
   async addRequest(id, texts, receipt = '') {
@@ -963,16 +1164,56 @@ export class ChatStore {
   }
   async removeMessages(id, ids, {withdrawn = false} = {}) {
     const drop = new Set(ids);
-    return this.#change(id, row => {
+    return this.#tx('readwrite', (store, done, abort, after, recordings, archives) => this.#get(store, id, row => {
+      if (!row) { abort(fail('这段聊天已不存在', 'MISSING')); return; }
+      const before = this.#recordingIds(row);
+      const removedHot = new Set();
       if (withdrawn && row.phoneReceipts) {
-        // A swipe may return to this text. Side-effect receipts (money, calls, etc.) must survive a withdrawal.
         const retract = new Set(row.messages.filter(m => drop.has(m.id) && m.kind === 'text').map(m => m.storyReceipt).filter(Boolean));
         row.phoneReceipts = row.phoneReceipts.filter(key => !retract.has(key));
       }
-      row.messages = row.messages.filter(m => !drop.has(m.id));
-      // The user's message the last round answered is gone: so are the round's other versions.
+      row.messages = row.messages.filter(m => {
+        if (drop.has(m.id)) { removedHot.add(m.id); return false; }
+        return true;
+      });
       if (row.alts && lastRound(row.messages).after !== row.alts.after) delete row.alts;
-    });
+      const finish = chunks => {
+        if (before.size) {
+          const kept = this.#recordingIds(row);
+          for (const recording of before) if (!kept.has(recording)) recordings.delete([this.#scope, row.id, recording]);
+        }
+        store.put(indexedThread(row));
+        after(list => list.set(row.id, this.#summary(row)));
+        if (chunks) done(this.#public(row, [...chunks.flatMap(ch => ch.messages || []), ...(row.messages || [])]));
+        else if (row._archivedCount) this.#readArchives(archives, row.id, cs => done(this.#public(row, [...cs.flatMap(ch => ch.messages || []), ...(row.messages || [])])));
+        else done(this.#public(row));
+      };
+      const remaining = [...drop].some(x => !removedHot.has(x));
+      if (!row._archivedCount || !remaining) { finish(null); return; }
+      this.#readArchives(archives, row.id, chunks => {
+        const keptChunks = [];
+        const retract = new Set();
+        for (const ch of chunks) {
+          const prevLen = (ch.messages || []).length;
+          const nextMsgs = (ch.messages || []).filter(m => {
+            if (drop.has(m.id)) {
+              if (withdrawn && m.kind === 'text' && m.storyReceipt) retract.add(m.storyReceipt);
+              return false;
+            }
+            return true;
+          });
+          if (nextMsgs.length !== prevLen) {
+            if (nextMsgs.length) { ch.messages = nextMsgs; archives.put(ch); keptChunks.push(ch); }
+            else archives.delete([this.#scope, row.id, ch.seq]);
+          } else if (nextMsgs.length) {
+            keptChunks.push(ch);
+          }
+        }
+        if (retract.size && row.phoneReceipts) row.phoneReceipts = row.phoneReceipts.filter(key => !retract.has(key));
+        recomputeArchiveMeta(row, keptChunks);
+        finish(keptChunks);
+      });
+    }), true);
   }
   async markRead(id, options = {}) {
     const hasUpTo = !!(options && typeof options === 'object' && Object.hasOwn(options, 'upTo'));
@@ -1003,20 +1244,41 @@ export class ChatStore {
     }, options?.receiptOnly === true);
   }
   async remove(id) {
-    return this.#tx('readwrite', (store, done, abort, after, recordings) => this.#get(store, id, row => {
+    return this.#tx('readwrite', (store, done, abort, after, recordings, archives) => this.#get(store, id, row => {
       if (row) for (const recording of this.#recordingIds(row)) recordings.delete([this.#scope, row.id, recording]);
-      store.delete([this.#scope, String(id)]);
-      after(list => list.delete(String(id)));
-      done(true);
+      this.#deleteArchives(archives, id, () => {
+        store.delete([this.#scope, String(id)]);
+        after(list => list.delete(String(id)));
+        done(true);
+      });
     }), true);
   }
   async unread() {
     return (await this.list()).reduce((n, t) => n + (t.muted ? 0 : t.unread), 0);
   }
-  /** Every thread with its messages, for a backup. */
+  /** Every thread with its full messages (including archived chunks), for a backup or search. */
   async exportThreads() {
-    const rows = await this.#tx('readonly', (store, done) => { const req = store.index('scope').getAll(this.#scope); req.onsuccess = () => done(req.result); });
-    return rows.map(row => this.#public(row));
+    return this.#tx('readonly', (store, done, abort, after, recordings, archives) => {
+      const req = store.index('scope').getAll(this.#scope);
+      req.onsuccess = () => {
+        const rows = req.result || [];
+        if (!rows.some(r => r._archivedCount)) { done(rows.map(row => this.#public(row))); return; }
+        const areq = archives.index('scope').getAll(this.#scope);
+        areq.onsuccess = () => {
+          const byThread = new Map();
+          for (const ch of areq.result || []) {
+            if (!byThread.has(ch.thread)) byThread.set(ch.thread, []);
+            byThread.get(ch.thread).push(ch);
+          }
+          done(rows.map(row => {
+            const chunks = byThread.get(row.id);
+            if (!chunks?.length) return this.#public(row);
+            chunks.sort((a, b) => (a.seq || 0) - (b.seq || 0));
+            return this.#public(row, [...chunks.flatMap(ch => ch.messages || []), ...(row.messages || [])]);
+          }));
+        };
+      };
+    }, ['threads', 'archives']);
   }
   /** Puts backup threads back with their ids, checked like new ones, in one transaction. replace: other threads go. */
   checkImport(threads) { this.#prepareThreads(threads); }
@@ -1046,31 +1308,64 @@ export class ChatStore {
   async importThreads(threads, {replace = false, merge} = {}) {
     const prepare = values => this.#prepareThreads(values);
     const rows = prepare(threads);
-    return this.#tx('readwrite', (store, done, abort, after, recordings) => {
+    return this.#tx('readwrite', (store, done, abort, after, recordings, archives) => {
       const discardLost = (old, next) => {
         const kept = next ? this.#recordingIds(next) : new Set();
         for (const recording of this.#recordingIds(old)) if (!kept.has(recording)) recordings.delete([this.#scope, old.id, recording]);
       };
+      const putWithArchives = row => {
+        this.#spillArchives(row, archives);
+        store.put(indexedThread(row));
+      };
       if (!replace) {
+        let pending = rows.length;
+        if (!pending) { done(0); return; }
         for (const row of rows) this.#get(store, row.id, old => {
-          if (old) discardLost(old, row);
-          store.put(indexedThread(row));
+          this.#deleteArchives(archives, row.id, () => {
+            if (old) discardLost(old, row);
+            putWithArchives(row);
+            if (!--pending) done(rows.length);
+          });
         });
-        done(rows.length);
         return;
       }
       const req = store.index('scope').getAll(this.#scope);
       req.onsuccess = () => {
-        try {
-          const incoming = merge ? prepare(merge(req.result.map(row => this.#public(row)))) : rows;
-          const next = new Map(incoming.map(row => [row.id, row]));
-          for (const row of req.result) {
-            discardLost(row, next.get(row.id));
-            if (!next.has(row.id)) store.delete([this.#scope, row.id]);
+        const existingRows = req.result || [];
+        const applyReplace = fullExisting => {
+          try {
+            const incoming = merge ? prepare(merge(fullExisting)) : rows;
+            const next = new Map(incoming.map(row => [row.id, row]));
+            const clearAll = archives.index('scope').getAllKeys(this.#scope);
+            clearAll.onsuccess = () => {
+              for (const key of clearAll.result || []) archives.delete(key);
+              for (const row of existingRows) {
+                discardLost(row, next.get(row.id));
+                if (!next.has(row.id)) store.delete([this.#scope, row.id]);
+              }
+              for (const row of next.values()) putWithArchives(row);
+              done(next.size);
+            };
+          } catch (error) { abort(error); }
+        };
+        if (!merge || !existingRows.some(r => r._archivedCount)) {
+          applyReplace(existingRows.map(row => this.#public(row)));
+          return;
+        }
+        const areq = archives.index('scope').getAll(this.#scope);
+        areq.onsuccess = () => {
+          const byThread = new Map();
+          for (const ch of areq.result || []) {
+            if (!byThread.has(ch.thread)) byThread.set(ch.thread, []);
+            byThread.get(ch.thread).push(ch);
           }
-          for (const row of next.values()) store.put(indexedThread(row));
-          done(next.size);
-        } catch (error) { abort(error); }
+          applyReplace(existingRows.map(row => {
+            const chunks = byThread.get(row.id);
+            if (!chunks?.length) return this.#public(row);
+            chunks.sort((a, b) => (a.seq || 0) - (b.seq || 0));
+            return this.#public(row, [...chunks.flatMap(ch => ch.messages || []), ...(row.messages || [])]);
+          }));
+        };
       };
     }, true);
   }
@@ -1078,21 +1373,5 @@ export class ChatStore {
 }
 
 // ---------- 聊天窗口 ----------
-const openedLast = (a, b) => Math.max(b.openedAt || 0, b.createdAt || 0) - Math.max(a.openedAt || 0, a.createdAt || 0);
-/** A contact's private chats (聊天窗口), the one in use first: the one opened (or started) last. */
-export function dmWindows(threads, name) {
-  return (threads || []).filter(t => t.type === 'dm' && t.members.length === 1 && t.members[0] === name).sort(openedLast);
-}
-/** The private chat with a contact that is in use, or undefined. */
-export const currentDm = (threads, name) => dmWindows(threads, name)[0];
-/** Which group a group chat is a window of: the first one's id (windowOf), kept when that one is deleted. */
-export const groupKey = t => t.windowOf || t.id;
-/** The 聊天窗口 a chat belongs with, the one in use first: a contact's private chats, or one group's windows. */
-export function chatWindows(threads, thread) {
-  if (thread?.type !== 'group') return dmWindows(threads, thread?.members?.[0]);
-  const key = groupKey(thread);
-  return (threads || []).filter(t => t.type === 'group' && groupKey(t) === key).sort(openedLast);
-}
-/** The window in use among a chat's windows, or undefined. */
-export const currentWindow = (threads, thread) => chatWindows(threads, thread)[0];
+export { dmWindows, currentDm, groupKey, chatWindows, currentWindow } from './chat-windows.js';
 

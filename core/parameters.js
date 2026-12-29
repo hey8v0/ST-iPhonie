@@ -58,7 +58,7 @@ const custom={model:'custom',models:['custom'],source:'',groups:[
    t('balanceUrl','余额查询地址','服务提供余额或用量查询的 GET 地址（留空不查询）。'),
    t('balanceCatalog','余额字段映射（JSON）','支持 balance（余额型）、quota（额度型）、usage（已用量型）。','textarea')
  ]),
- group('hidden','',[t('service','现在用的服务'),t('templateId','预设 ID'),t('templateVersion','预设版本'),t('presetControls','声明式高级参数'),t('controlValues','用户参数覆盖'),t('keyOrigin','密钥授权域名')])
+ group('hidden','',[t('service','现在用的服务'),t('templateId','预设 ID'),t('templateVersion','预设版本'),t('presetControls','声明式高级参数'),t('controlValues','用户参数覆盖'),t('keyOrigin','密钥授权域名'),t('emotionRule','AI 情绪提示词','','textarea')])
 ]};
 const doubao={model:'seed-tts-2.0',models:['seed-tts-2.0','seed-tts-1.0','seed-tts-1.0-concurr','seed-icl-2.0','seed-icl-1.0','seed-icl-1.0-concurr'],source:'https://docs.volcengine.com/docs/DoubaoVoice/HTTPChunkedSSEUnidirectionalStreaming-V3?lang=zh',groups:[
  group('connection','连接',[t('url','接口地址','默认借酒馆转发，酒馆要开着 enableCorsProxy（云酒馆找服务商开）；开不了就填自己搭的中转的完整地址，做法见使用说明「豆包语音」。豆包官方地址不能直接填，网页访问不了。'),t('appId','旧版 App ID（可不填）','新版控制台只需 API Key。旧版填 App ID，并把 Access Token 存在上面的密钥中。')]),
@@ -227,7 +227,7 @@ function tags(key,model){if(key==='fish'&&fishDirected(model))return [...FISH_DR
 const MINI_EMOTION_WORDS={happy:['happy','joyful','excited','cheerful','delighted','开心','高兴','快乐','喜悦','兴奋','愉快','欣喜','得意','雀跃','幸福','激动'],sad:['sad','upset','depressed','sorrowful','crying','难过','伤心','悲伤','沮丧','失落','委屈','哭泣','哽咽','低落','心疼'],angry:['angry','furious','annoyed','mad','生气','愤怒','恼火','不满','暴怒','气愤','不耐烦','烦躁'],fearful:['fearful','scared','afraid','nervous','anxious','害怕','恐惧','紧张','担心','不安','惊恐','慌张','焦虑'],disgusted:['disgusted','contemptuous','disdainful','厌恶','嫌弃','恶心','鄙视','轻蔑','不屑'],surprised:['surprised','shocked','astonished','惊讶','吃惊','震惊','意外','诧异','惊喜'],calm:['calm','gentle','neutral','soft','relaxed','平静','冷静','温柔','淡然','冷淡','平淡','轻声','温和','沉稳','认真','严肃'],fluent:['fluent','流畅','生动'],whisper:['whisper','whispering','whispers','低语','耳语','悄悄','小声']};
 /** One line for the engine card: how this model reads emotion and tags. */
 function tagNote(key,model){if(key==='doubao')return '合成 2.0：台词的情绪会作为语音指令发过去，像给配音演员说戏，如「用颤抖沙哑、带着哭腔，夹杂着质问的语气说」，不会读出来；只写了一个词（如「委屈」）时插件补成「用委屈的语气说」。原文里不放标签，用标点表达停顿和情绪。1.0 不支持语音指令。';
- if(key==='custom')return '台词的情绪不会写进台词里，要用就在请求体里写 {{emotion}}（比如接口有情绪参数时）。';
+ if(key==='custom')return '台词的情绪可通过请求体里的 {{emotion}} 发送；也可以在本页的「AI 情绪提示词」里自定义怎么让 AI 写情绪或语气标签。';
  if(key==='mimo')return '台词的情绪会自动写成句首的圆括号标签，如 (开心)，中文最准；原文里还可以在任意位置插方括号的细节标签，如 [轻笑]、[叹气]。'+(mimoMode(model)==='design'?'音色设计模型：角色的「音色」一栏写音色描述。':mimoMode(model)==='clone'?'声音克隆模型：角色的「音色」一栏写克隆样本的名字。':'');
  if(key==='mini')return '台词里的情绪会自动对应到下面这几个（中文也行）；对应不上时由模型自己判断。'+(model.startsWith('speech-2.8')?'原文里还能插下面这些圆括号语气声。':'');
  if(key==='eleven')return elevenTagged(model)?'原文里用方括号英文标签控制语气，如 [whispers]、[sarcastic]；台词的情绪会自动放在开头。'+(['eleven_v4','eleven_v4_turbo'].includes(model)?'v4 系列仅使用稳定性和音色相似度两项设置。':''):'这个模型不读语气标签，情绪靠措辞和标点表达。';

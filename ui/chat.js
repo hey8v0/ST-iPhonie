@@ -6,8 +6,8 @@ import {createView, esc, btn, field, input, textArea, select, toggle, heading, g
 import {icon} from './icons.js';
 import {fly} from './carry.js';
 import {saveFile, downloadAction, shareFile, canShareFiles} from '../download.js';
-import {momentsPanel, momentsNew, momentsSeen} from './moments.js';
-import {PROFILE_STATUS, BUBBLES, FRAMES, BACKGROUNDS, contactStatus, statusText, activeSpace, readScopedMap, timeSyncMode} from '../core/chat.js';
+import {momentsNew, momentsSeen} from './moments-seen.js';
+import {PROFILE_STATUS, BUBBLES, FRAMES, BACKGROUNDS, contactStatus, statusText, activeSpace, spaceOwnershipKey, readScopedMap, timeSyncMode} from '../core/chat.js';
 import {builtinAvatarById, releaseBuiltinAvatar} from '../core/builtin-avatars.js';
 import {BOARDS, BOARD_TYPES, cellsOf, cellName, chessStateOf, CHAT_MM_COLORS, quoridorStateOf, quoridorLegalMoves, quoridorCanWall, randomMMCode, formatMMCode} from '../core/board.js';
 import {legalMoves as chessLegalMoves, chessPieceSVG, pieceColor} from '../core/chess.js';
@@ -27,6 +27,8 @@ import {remindLabel} from '../core/remind.js';
 import {petLayer} from './chat-pets.js';
 import {eraseBefore} from '../core/text-edit.js';
 import {openAiGroupDialog as openAiGroupSheet} from './chat-ai-group-dialog.js';
+import {createChatGameSheets} from './chat-game-sheets.js';
+import {createChatSettingsSheets} from './chat-settings-sheets.js';
 export {preview};
 
 // Chat app, QQ style: 消息 (conversations, with search, 置顶 and 免打扰), 联系人 (特别关心, friends, groups, profile cards)
@@ -156,7 +158,7 @@ export function chatApp(ctx) {
   }
 
   // ---------- 宠物 (0.9.36): they live in the chats (ui/chat-pets.js) ----------
-  const pets = () => api.getState().chat.pets || {list: [], show: true};
+  const pets = (st = null) => (st || api.getState()).chat.pets || {list: [], show: true};
   const petsLayer = petLayer({win: ctx.win, doc: ctx.doc, pets, onCard: id => { commerceSheets().then(m => m.petCard(id)).catch(e => ctx.notify(e.message, {error: true})); }});
   const baseDispose = v.dispose.bind(v);
   v.dispose = () => { petsLayer.detach(); baseDispose(); };
@@ -171,13 +173,17 @@ export function chatApp(ctx) {
     getThread: () => thread, getThreadId: () => threadId, setStick: on => { stick = on; }
   })));
   const extraSheets = () => (_extraSheets ||= import('./chat-extra-sheets.js').then(m => m.createExtraSheets({
-    ctx, api, v, sheet, value, shown, groupName, myName, profile, voiceText, engine, threadAvatar, stamp, post, render, open,
+    ctx, api, v, sheet, value, shown, groupName, myName, myAvatar, ownKey, profile, voiceText, engine, threadAvatar, stamp, post, render, open, openDm,
+    openProfile: name => { profileOf = name; mode = 'profile'; render(); },
+    pat,
     leaveToList: () => { mode = 'list'; threadId = null; thread = null; selecting = null; render(); },
     setSelecting: next => { selecting = next; }, pickedMessages, chatTitle, messageMenu, voiceTextSheet, callsSheet,
     bringSheet, setPace, avatarSheet, bubbleURL, getThread: () => thread, getThreadId: () => threadId,
     getMode: () => mode, getKnownThreads: () => knownThreads,
     setSettingsPaint: (fn, expected) => { if (fn !== null || settingsPaint === expected) settingsPaint = fn; }
   })));
+  const groupHeadcount = t => t?.type === 'group' ? (Array.isArray(t.members) ? t.members.length : 0) + (!t.watch && !t.left ? 1 : 0) : 0;
+  const bioOf = (name, st = null) => { const b = (st || api.getState()).chat?.bios || {}; return String(b[ownKey(name)] ?? b[name] ?? '').trim(); };
 
   // ---------- The user (我) ----------
   const profile = () => api.readState().chat.profile;
@@ -185,16 +191,49 @@ export function chatApp(ctx) {
   let switchTimer = 0;
   const myAvatar = size => `<span class="me-av" data-frame="${esc(profile().frame)}" style="--s:${size}px">${avatar(myName(), 'none', size, 'me')}${pendant(profile().frame)}</span>`;
   const statusLine = () => { const p = profile(); return `<i class="qq-dot" data-status="${p.status}"></i>${esc(PROFILE_STATUS[p.status])}${p.statusText ? ' · ' + esc(p.statusText) : ''}`; };
-  const starred = () => api.getState().chat.starred || [];
+  const starred = (st = null) => (st || api.getState()).chat.starred || [];
   /** A contact's one line: a manual contact's persona, or where a role comes from. */
   const signatureOf = c => c.source === 'manual' ? (c.persona || '还没有写人设').split('\n')[0].slice(0, 40) : c.voice ? '角色 · 能发语音消息' : '角色 · 还没有配音';
-  const curSpace = () => activeSpace(api.getState(), api.phoneSpace?.() || {});
+  const curSpace = (st = null) => activeSpace(st || api.getState(), api.phoneSpace?.() || {});
+  const spaceToken = (st = null) => `${ctx.spaceSeq?.() ?? 0}\u0001${spaceOwnershipKey(st || api.getState(), api.phoneSpace?.() || {})}`;
   /** 状态和签名 (0.9.35): how a contact shows now — what they set themselves, else a guess by the time and their last message. */
-  const statusOf = (name, threads = knownThreads) => { const dm = currentDm(threads || [], name); return contactStatus(readScopedMap(api.getState().chat.statusOf, ownKey(name), curSpace()), {lastAt: dm?.last?.from === name ? dm.last.at : 0}); };
+  const statusOf = (name, threads = knownThreads, st = null, sp = null) => { const s = st || api.getState(); const dm = currentDm(threads || [], name); return contactStatus(readScopedMap(s.chat.statusOf, ownKey(name), sp || curSpace(s)), {lastAt: dm?.last?.from === name ? dm.last.at : 0}); };
   const statusDot = st => `<i class="qq-dot" data-status="${esc(st.status)}"></i>${esc(statusText(st))}`;
   /** A contact's line in 联系人: their status, and their signature (a manual contact's persona when they set none). */
-  const contactLine = (c, threads) => { const st = statusOf(c.name, threads), sig = st.signature || (c.source === 'manual' ? signatureOf(c) : ''); return statusDot(st) + (sig ? ' · ' + esc(sig) : ''); };
-  const moments = momentsPanel(ctx, {v, frame: html => frame(html), me: () => ({name: myName(), avatar: myAvatar}), visible: () => ctx.visible?.('chat') !== false && mode === 'list' && tab === 'moments'});
+  const contactLine = (c, threads, st = null, sp = null) => { const stInfo = statusOf(c.name, threads, st, sp), sig = stInfo.signature || (c.source === 'manual' ? signatureOf(c) : ''); return statusDot(stInfo) + (sig ? ' · ' + esc(sig) : ''); };
+  let momentsMod = null, momentsPromise = null, momentsFilter = '', momentsError = '';
+  function ensureMoments() {
+    if (momentsMod) return Promise.resolve(momentsMod);
+    if (!momentsPromise) {
+      momentsPromise = import('./moments.js').then(({momentsPanel}) => {
+        if (v.disposed) return null;
+        momentsMod = momentsPanel(ctx, {v, frame: html => frame(html), me: () => ({name: myName(), avatar: myAvatar}), visible: () => ctx.visible?.('chat') !== false && mode === 'list' && tab === 'moments'});
+        if (momentsFilter) momentsMod.only(momentsFilter);
+        momentsError = '';
+        return momentsMod;
+      }, err => {
+        momentsPromise = null;
+        momentsError = err?.message || '动态模块加载失败';
+        throw err;
+      });
+    }
+    return momentsPromise;
+  }
+  function renderMomentsTab(ticket) {
+    if (momentsMod) return counts().then(() => { if (!v.disposed && ticket === epoch && mode === 'list' && tab === 'moments') return momentsMod.render(); });
+    if (momentsError) {
+      v.draw(frame(`<div class="empty"><p>${esc(momentsError)}</p>${btn('retry-moments', '重试', 'secondary')}</div>`));
+      return Promise.resolve();
+    }
+    v.draw(frame('<div class="empty"><p>正在加载动态……</p></div>'));
+    return Promise.all([ensureMoments(), counts()]).then(([mod]) => {
+      if (!v.disposed && mod && ticket === epoch && mode === 'list' && tab === 'moments') return mod.render();
+    }, () => {
+      if (!v.disposed && ticket === epoch && mode === 'list' && tab === 'moments') {
+        v.draw(frame(`<div class="empty"><p>${esc(momentsError || '动态模块加载失败')}</p>${btn('retry-moments', '重试', 'secondary')}</div>`));
+      }
+    });
+  }
   /** A tab page with the tab bar under it. */
   function frame(html) {
     const tabs = [['msgs', '消息', 'chat'], ['contacts', '联系人', 'person'], ['moments', '动态', 'moments']];
@@ -217,11 +256,12 @@ export function chatApp(ctx) {
   };
   // A group's own picture when chosen ('g:' + window), else an automatic style-matched built-in group avatar
   // (or member-initial mosaic when defaultAvatars is off or 'text' was explicitly chosen).
-  const threadAvatar = (t, size = 48) => {
+  const threadAvatar = (t, size = 48, st = null) => {
     if (t.type !== 'group') return avatar(t.members[0], engine(t.members[0]), size);
+    const chat = (st || api.getState()).chat;
     const gKey = 'g:' + groupKey(t);
-    const chosen = api.getState().chat.avatars?.[gKey];
-    const useBuiltin = api.getState().chat.defaultAvatars !== false;
+    const chosen = chat.avatars?.[gKey];
+    const useBuiltin = chat.defaultAvatars !== false;
     if (chosen?.kind === 'text' || (!chosen && !useBuiltin)) return groupAvatar(t.members, size, t.name);
     const hint = [t.name, t.scene || '', t.watch ? '旁观' : '', t.crowd ? '氛围' : ''].filter(Boolean).join(' ');
     return avatar(t.name, 'none', size, gKey, {kind: 'group', hint});
@@ -239,13 +279,13 @@ export function chatApp(ctx) {
     // The first one: the model already took its time writing the reply.
     return Math.round(Math.min(first ? 1100 : 3000, Math.max(first ? 250 : 500, ms)));
   }
-  function track(list) {
+  function track(list, st = null) {
     if (pace.thread !== threadId) {
       ctx.win.clearTimeout(pace.timer);
       Object.assign(pace, {thread: threadId, seen: new Set(list.map(m => m.id)), hidden: new Set(), queue: [], timer: 0, fresh: null});
       return;
     }
-    const on = api.getState().chat.pace !== false;
+    const on = (st || api.getState()).chat.pace !== false;
     for (const m of list) {
       if (pace.seen.has(m.id)) continue;
       pace.seen.add(m.id);
@@ -295,7 +335,7 @@ export function chatApp(ctx) {
   const chatTime = (m, prev) => timeLabel(m, prev, {storyMode: isStoryTimeUI()});
 
   // ---------- 消息 ----------
-  function convRow(t, me) {
+  function convRow(t, me, st = null) {
     const last = t.last, line = last && LINE_KINDS.includes(last.kind);
     const who = line || !last ? '' : last.from === 'me' ? '我：' : t.type === 'group' ? shown(last.from) + '：' : '';
     const atMe = t.type === 'group' && t.unread && last && last.from !== 'me' && myNamesIn(t).some(name => String(last.text || '').includes('@' + name)) ? '<em class="at-me">[有人@我]</em>' : '';
@@ -305,7 +345,7 @@ export function chatApp(ctx) {
     const typed = draftOf(t.id).trim(), pvLine = typed ? `<em class="draft-mark">[草稿]</em>${esc(typed)}` : `${atMe}${esc(who + preview(last, you))}`;
     const groupTag = t.type === 'group' ? (t.left ? '已退群' : t.watch && t.crowd ? '旁观·氛围' : t.watch ? '旁观' : t.crowd ? '氛围' : '群') : '';
     const lt = listTime(last);
-    const row = `<button class="conv${t.pinned ? ' pinned' : ''}" data-action="open" data-id="${esc(t.id)}" data-conv="${esc(t.id)}">${threadAvatar(t, 50)}<span class="grow"><span class="conv-top"><strong>${esc(t.type === 'group' ? t.name : shown(t.members[0] || t.name))}</strong>${t.type === 'group' ? `<span class="tag-s">${groupTag}</span>` : t.label ? `<span class="tag-s">${esc(t.label)}</span>` : ''}${t.type !== 'group' && t.blocked ? '<span class="tag-s tag-blocked">已拉黑</span>' : ''}${spark}<span class="conv-time"${lt.title ? ` title="${esc(lt.title)}"` : ''}>${esc(lt.text)}</span></span><span class="conv-bot"><span class="pv">${pvLine}</span>${t.muted ? `<span class="mute-ico" aria-label="免打扰">${icon('mute')}</span>` : ''}${badge}</span></span></button>`;
+    const row = `<button class="conv${t.pinned ? ' pinned' : ''}" data-action="open" data-id="${esc(t.id)}" data-conv="${esc(t.id)}">${threadAvatar(t, 50, st)}<span class="grow"><span class="conv-top"><strong>${esc(t.type === 'group' ? t.name : shown(t.members[0] || t.name))}</strong>${t.type === 'group' ? `<span class="tag-s">${groupTag}</span>` : t.label ? `<span class="tag-s">${esc(t.label)}</span>` : ''}${t.type !== 'group' && t.blocked ? '<span class="tag-s tag-blocked">已拉黑</span>' : ''}${spark}<span class="conv-time"${lt.title ? ` title="${esc(lt.title)}"` : ''}>${esc(lt.text)}</span></span><span class="conv-bot"><span class="pv">${pvLine}</span>${t.muted ? `<span class="mute-ico" aria-label="免打扰">${icon('mute')}</span>` : ''}${badge}</span></span></button>`;
     const actions = [
       {key:'pin', label:t.pinned?'取消置顶':'置顶', icon:'pin'},
       {key:'mute', label:t.muted?'取消免打扰':'免打扰', icon:'mute'},
@@ -315,13 +355,14 @@ export function chatApp(ctx) {
     return swipeRow(t.id,row,actions,{label:t.name});
   }
   /** The messages found, under what the list found by name. */
-  function hitsHTML({hits: list, total}) {
+  function hitsHTML({hits: list, total}, st = null) {
+    const snap = st || api.getState();
     const rows = list.map(h => {
       const t = knownThreads.find(x => x.id === h.thread);
       if (!t) return '';
       const who = h.from === 'me' ? '我：' : t.type === 'group' ? shown(h.from) + '：' : '';
       const ht = listTime(h);
-      return `<button class="conv conv-hit" data-action="open-hit" data-id="${esc(t.id)}" data-mid="${esc(h.id)}">${threadAvatar(t, 42)}<span class="grow"><span class="conv-top"><strong>${esc(t.type === 'group' ? t.name : shown(t.members[0] || t.name))}</strong>${t.label ? `<span class="tag-s">${esc(t.label)}</span>` : ''}<span class="conv-time"${ht.title ? ` title="${esc(ht.title)}"` : ''}>${esc(ht.text)}</span></span><span class="conv-bot"><span class="pv">${esc(who + h.before)}<mark>${esc(h.hit)}</mark>${esc(h.after)}</span></span></span></button>`;
+      return `<button class="conv conv-hit" data-action="open-hit" data-id="${esc(t.id)}" data-mid="${esc(h.id)}">${threadAvatar(t, 42, snap)}<span class="grow"><span class="conv-top"><strong>${esc(t.type === 'group' ? t.name : shown(t.members[0] || t.name))}</strong>${t.label ? `<span class="tag-s">${esc(t.label)}</span>` : ''}<span class="conv-time"${ht.title ? ` title="${esc(ht.title)}"` : ''}>${esc(ht.text)}</span></span><span class="conv-bot"><span class="pv">${esc(who + h.before)}<mark>${esc(h.hit)}</mark>${esc(h.after)}</span></span></span></button>`;
     }).join('');
     if (rows) return groupTitle(total > list.length ? `聊天记录 · ${total} 条，这里是最新的 ${list.length} 条` : `聊天记录 · ${total} 条`) + `<div class="conv-list qq-list">${rows}</div>`;
     return listEmpty ? `<p class="hint">没有找到「${esc(search)}」</p>` : '';
@@ -341,6 +382,8 @@ export function chatApp(ctx) {
   async function renderMessages(ticket) {
     const [threads] = await Promise.all([api.listThreads(), counts()]);
     if (v.disposed || ticket !== epoch) return;
+    // Share one read-only snapshot across all rows in this synchronous list render.
+    const st = api.getState();
     knownThreads = threads;
     const q = search.trim().toLowerCase(), me = myName();
     // A chat with someone the user deleted is put away until they are added back.
@@ -360,9 +403,9 @@ export function chatApp(ctx) {
       + (bring ? `<div class="banner bring-banner">${icon('book')}<span>和${esc(bring.name)}的 ${bring.count} 条消息会带进下一次正文</span>${btn('cancel-bring', '取消', 'chip-button')}</div>` : '')
       + (cardAway.length ? `<div class="banner">${icon('person')}<span>已将 ${esc(cardAway.map(shown).join('、'))} 删好友（在「新的朋友」可加回）</span>${btn('new-friends', '去处理', 'chip-button')}</div>` : '')
       + (live ? '' : '<div class="banner">' + icon('alert') + '<span>在酒馆里打开小手机时，联系人才会回复。</span></div>')
-      + (rows.length ? `<div class="conv-list qq-list" data-conversations>${rows.map(t => convRow(t, me)).join('')}</div>` : q ? '' : empty('还没有聊天', '点右上角的加号，和角色私聊，或者拉一个群。联系人来自角色 App，也可以手动添加。', 'chat'))
+      + (rows.length ? `<div class="conv-list qq-list" data-conversations>${rows.map(t => convRow(t, me, st)).join('')}</div>` : q ? '' : empty('还没有聊天', '点右上角的加号，和角色私聊，或者拉一个群。联系人来自角色 App，也可以手动添加。', 'chat'))
       + (people.length ? groupTitle('联系人') + `<div class="group">${people.map(c => `<button class="list-row" data-action="dm-open" data-name="${esc(c.name)}">${avatar(c.name, c.engine, 40)}<span><strong>${esc(shown(c.name))}</strong><small>发消息</small></span>${icon('next')}</button>`).join('')}</div>` : '')
-      + (q ? `<div data-chat-hits>${known ? hitsHTML(hits.found) : ''}</div>` : '')));
+      + (q ? `<div data-chat-hits>${known ? hitsHTML(hits.found, st) : ''}</div>` : '')));
     const list=v.root.querySelector('[data-conversations]');
     if(list)conversationSwipe=mountSwipeList(list,{ctx,leftOnly:true,onAction:(action,id)=>changeConversation(action,id).catch(error=>ctx.notify(error.message))});
     if (q) findHits(q);
@@ -374,18 +417,20 @@ export function chatApp(ctx) {
   async function renderContactsTab(ticket) {
     const [threads] = await Promise.all([api.listThreads(), counts()]);
     if (v.disposed || ticket !== epoch) return;
+    // Share one read-only snapshot & space key across all contacts, starred rows, and groups.
+    const st = api.getState(), sp = curSpace(st);
     const cut = threads.filter(t => t.type === 'dm' && t.friend?.by === 'me' && stillHere(t.members[0])), away = new Set(cut.map(t => t.members[0]));
-    const contacts = api.chatContacts().filter(c => !away.has(c.name)), stars = starred(), groups = threads.filter(t => t.type === 'group' && currentWindow(threads, t)?.id === t.id);
+    const contacts = api.chatContacts().filter(c => !away.has(c.name)), stars = starred(st), groups = threads.filter(t => t.type === 'group' && currentWindow(threads, t)?.id === t.id);
     const blockedAsks = threads.filter(t => t.type === 'dm' && friendApplicationVisible(t) && t.friend?.by !== 'me' && stillHere(t.members[0]));
     const asks = cut.reduce((n, t) => n + (t.friend.requests?.length || t.blocked?.requests?.length ? 1 : 0), 0) + blockedAsks.filter(t => t.blocked.requests?.length).length;
-    const row = c => `<button class="list-row" data-action="profile" data-name="${esc(c.name)}">${avatar(c.name, c.engine, 42)}<span><strong>${esc(shown(c.name))}</strong><small>${contactLine(c, threads)}</small></span>${stars.includes(c.name) ? '<span class="star-mark" aria-label="特别关心">★</span>' : icon('next')}</button>`;
+    const row = c => `<button class="list-row" data-action="profile" data-name="${esc(c.name)}">${avatar(c.name, c.engine, 42)}<span><strong>${esc(shown(c.name))}</strong><small>${contactLine(c, threads, st, sp)}</small></span>${stars.includes(c.name) ? '<span class="star-mark" aria-label="特别关心">★</span>' : icon('next')}</button>`;
     const special = contacts.filter(c => stars.includes(c.name));
     v.draw(frame(heading('联系人', btn('contact-add', icon('add'), 'round-button', 'aria-label="添加联系人"'), 'Contacts')
       + (cut.length || blockedAsks.length ? `<div class="group"><button class="list-row" data-action="new-friends"><i class="friend-ico" aria-hidden="true">${icon('person')}</i><span><strong>新的朋友</strong><small>${asks ? `${asks} 个好友申请` : cut.length ? `删掉的好友（${cut.length}）可以在这里加回来` : '查看申请处理记录'}</small></span>${asks ? `<b class="badge friend-badge">${asks}</b>` : icon('next')}</button></div>` : '')
       + (special.length ? groupTitle('特别关心') + `<div class="group">${special.map(row).join('')}</div>` : '')
       + groupTitle(`好友 · ${contacts.length}`, help('角色 App 里的角色会自动出现在这里。开了「按角色卡分开」时，只有这张卡的角色、在这张卡的剧情里说过话或被提到的角色，以及在这张卡里加的联系人；别的角色点右上角的「＋」加进来。剧情之外的人（同学、店员、网友……）也在「＋」里手动添加，写上人设就能聊。'))
       + (contacts.length ? `<div class="group">${contacts.map(row).join('')}</div>` : '<p class="hint">还没有好友。</p>')
-      + (groups.length ? groupTitle(`群聊 · ${groups.length}`) + `<div class="group">${groups.map(t => `<button class="list-row" data-action="open" data-id="${esc(t.id)}">${threadAvatar(t, 42)}<span><strong>${esc(t.name)}</strong><small>${t.members.length} 人${t.watch ? ' · 旁观' : ''}</small></span>${icon('next')}</button>`).join('')}</div>` : '')));
+      + (groups.length ? groupTitle(`群聊 · ${groups.length}`) + `<div class="group">${groups.map(t => `<button class="list-row" data-action="open" data-id="${esc(t.id)}">${threadAvatar(t, 42, st)}<span><strong>${esc(t.name)}</strong><small>${groupHeadcount(t)} 人${t.watch ? ' · 旁观' : t.left ? ' · 已退群' : ''}</small></span>${icon('next')}</button>`).join('')}</div>` : '')));
   }
   /** ＋ in 联系人: a role from the 角色 App that is not here yet, or someone outside the story by hand. */
   function addContact() {
@@ -415,14 +460,29 @@ export function chatApp(ctx) {
     if (v.disposed || ticket !== epoch) return;
     const c = api.chatContacts().find(x => x.name === profileOf) || api.chatContacts(true).find(x => x.name === profileOf);
     if (!c) { mode = 'list'; return render(); }
+    const st = api.getState(), sp = curSpace(st), spTok = spaceToken(st), startTurn = spaceTurn;
     const dm = currentDm(threads, c.name), blocked = !!dm?.blocked;
-    const star = starred().includes(c.name), manual = c.source === 'manual' && api.getState().chat.contacts.find(x => x.name === c.name);
-    v.draw(`<div class="qq-card" data-engine="${c.engine}"><span class="qq-card-cover" aria-hidden="true"></span>${avatar(c.name, c.engine, 84)}<h2>${esc(shown(c.name))}</h2>${shown(c.name) !== c.name ? `<p class="qq-card-real">昵称：${esc(c.name)}</p>` : ''}<p class="qq-card-status">${statusDot(statusOf(c.name, threads))}</p><p>${esc(statusOf(c.name, threads).signature || signatureOf(c))}</p>
+    const star = starred(st).includes(c.name), manual = c.source === 'manual' && st.chat.contacts.find(x => x.name === c.name);
+    const savedBio = bioOf(c.name, st);
+    const profStatus = statusOf(c.name, threads, st, sp);
+    const fallbackIntro = savedBio || (c.persona ? c.persona.split(/\r?\n/)[0].trim().slice(0, 48) : '');
+    v.draw(`<div class="qq-card" data-engine="${c.engine}"><span class="qq-card-cover" aria-hidden="true"></span>${avatar(c.name, c.engine, 84)}<h2>${esc(shown(c.name))}</h2>${shown(c.name) !== c.name ? `<p class="qq-card-real">昵称：${esc(c.name)}</p>` : ''}<p class="qq-card-status">${statusDot(profStatus)}</p><p data-profile-bio-line>${esc(savedBio || profStatus.signature || signatureOf(c))}</p>
         <div class="qq-card-tags"><span class="chip">${c.source === 'role' ? '角色' : '手动联系人'}</span>${c.voice ? '<span class="chip">能发语音</span>' : ''}${star ? '<span class="chip">★ 特别关心</span>' : ''}</div></div>
       <div class="actions">${btn('profile-chat', icon('chat') + '发消息', 'primary')}${api.callDial && !blocked ? btn('profile-call', icon('phone') + '打电话', 'secondary') : ''}${btn('profile-moments', icon('moments') + 'TA 的动态', 'secondary')}</div>
-      <div class="group">${btn('remark', `${icon('edit')}<span><strong>设置备注</strong><small>${esc(remarks()[ownKey(c.name)] || '只有你看得到，聊天里显示这个名字')}</small></span>`, 'list-row')}${btn('avatar-pick', `${icon('image')}<span><strong>换头像</strong><small>${esc(avatarState(c.name))}</small></span>`, 'list-row', `data-key="${esc(c.name)}"`)}${btn('star', `${icon('star', star)}<span><strong>${star ? '取消特别关心' : '设为特别关心'}</strong><small>${star ? '现在排在联系人最上面' : 'TA 会排在联系人最上面'}</small></span>`, 'list-row')}${btn('person-look', `${icon('chat')}<span><strong>聊天装扮</strong><small>${esc(lookLine(c.name))}</small></span>`, 'list-row')}${btn('letters', `${icon('mail')}<span><strong>信件</strong><small>写给 TA 的信和 TA 的回信</small></span>`, 'list-row')}${c.source === 'role' ? btn('role-stickers', `${icon('smile')}<span><strong>专属表情包</strong><small>${ownStickers(c.name).length ? `${ownStickers(c.name).length} 个，聊天时 TA 自己会发` : '画一套，或者从相册里挑'}</small></span>`, 'list-row') : ''}${manual ? `<button class="list-row" data-action="contact-edit" data-id="${esc(manual.id)}">${icon('edit')}<span><strong>编辑资料和人设</strong></span></button>` : ''}</div>
+      <div class="group">${btn('profile-brief', `${icon('book')}<span><strong>人物简介</strong><small data-profile-brief-sub>${esc(fallbackIntro || '查看人设、剧情档案与世界书资料')}</small></span>${icon('next')}`, 'list-row')}${btn('remark', `${icon('edit')}<span><strong>设置备注</strong><small>${esc(remarks()[ownKey(c.name)] || '只有你看得到，聊天里显示这个名字')}</small></span>`, 'list-row')}${btn('avatar-pick', `${icon('image')}<span><strong>换头像</strong><small>${esc(avatarState(c.name))}</small></span>`, 'list-row', `data-key="${esc(c.name)}"`)}${btn('star', `${icon('star', star)}<span><strong>${star ? '取消特别关心' : '设为特别关心'}</strong><small>${star ? '现在排在联系人最上面' : 'TA 会排在联系人最上面'}</small></span>`, 'list-row')}${btn('person-look', `${icon('chat')}<span><strong>聊天装扮</strong><small>${esc(lookLine(c.name, st))}</small></span>`, 'list-row')}${btn('letters', `${icon('mail')}<span><strong>信件</strong><small>写给 TA 的信和 TA 的回信</small></span>`, 'list-row')}${c.source === 'role' ? btn('role-stickers', `${icon('smile')}<span><strong>专属表情包</strong><small>${ownStickers(c.name, st).length ? `${ownStickers(c.name, st).length} 个，聊天时 TA 自己会发` : '画一套，或者从相册里挑'}</small></span>`, 'list-row') : ''}${manual ? `<button class="list-row" data-action="contact-edit" data-id="${esc(manual.id)}">${icon('edit')}<span><strong>编辑资料和人设</strong></span></button>` : ''}</div>
       <div class="actions">${blocked ? btn('unblock', '移出黑名单', 'secondary', `data-id="${esc(dm.id)}"`) : btn('block', '加入黑名单', 'secondary')}${btn('unfriend', '删除好友', 'danger')}</div>`);
-    listeningOf(c.name).then(song => { const box = v.root.querySelector('.qq-card'); if (!song || !box || profileOf !== c.name || mode !== 'profile') return; box.insertAdjacentHTML('beforeend', `<button type="button" class="qq-listening" data-action="play-song" data-title="${esc(song.title)}" data-artist="${esc(song.artist)}">${icon('music')}<span>最近在听：${esc(song.title)}${song.artist ? ' - ' + esc(song.artist) : ''}</span></button>`); }).catch(() => {});
+    if (typeof api.contactBrief === 'function') {
+      api.contactBrief(c.name).then(brief => {
+        if (v.disposed || ticket !== epoch || spaceTurn !== startTurn || spaceToken() !== spTok || profileOf !== c.name || mode !== 'profile' || !brief?.headline) return;
+        const sub = v.root.querySelector('[data-profile-brief-sub]');
+        if (sub) sub.textContent = brief.headline;
+        if (!savedBio) {
+          const line = v.root.querySelector('[data-profile-bio-line]');
+          if (line && !statusOf(c.name, threads, st, sp).signature) line.textContent = brief.headline;
+        }
+      }).catch(() => {});
+    }
+    listeningOf(c.name).then(song => { const box = v.root.querySelector('.qq-card'); if (v.disposed || ticket !== epoch || spaceTurn !== startTurn || spaceToken() !== spTok || !song || !box || profileOf !== c.name || mode !== 'profile') return; box.insertAdjacentHTML('beforeend', `<button type="button" class="qq-listening" data-action="play-song" data-title="${esc(song.title)}" data-artist="${esc(song.artist)}">${icon('music')}<span>最近在听：${esc(song.title)}${song.artist ? ' - ' + esc(song.artist) : ''}</span></button>`); }).catch(() => {});
   }
   // 0.9.49: someone deleted in the 角色 App (or a contact removed) is gone from 新的朋友 too; their old chat stays as it was.
   const stillHere = name => (api.chatContacts?.(true) || []).some(c => c.name === name);
@@ -455,30 +515,32 @@ export function chatApp(ctx) {
     return (await api.getThread(t.id))?.messages.findLast(m => m.kind === 'song' && m.from === name)?.song || null;
   }
   /** The looks of one kind (气泡, 挂件, 背景): the free ones, then the shop's (one not bought yet shows its price). */
-  function decoChips(key, list, value) {
+  function decoChips(key, list, value, st = null) {
     const w = api.wallet();
+    const sets = key === 'bubble' ? bubbleSets(st) : [];
     // 自定义气泡: one more tile, the set worn (or how many there are) under it.
-    const worn = key === 'bubble' ? bubbleSets().find(s => s.id === wornSet(value)) : null, custom = key !== 'bubble' ? ''
-      : `<button type="button" class="deco custom-deco" data-action="me-custom" aria-pressed="${!!worn}"><span class="deco-sample" aria-hidden="true">${icon('edit')}</span><span>自定义</span><small class="deco-note">${worn ? esc(worn.name) : bubbleSets().length ? `${bubbleSets().length} 套` : '自己写 CSS'}</small></button>`;
+    const worn = key === 'bubble' ? sets.find(s => s.id === wornSet(value)) : null, custom = key !== 'bubble' ? ''
+      : `<button type="button" class="deco custom-deco" data-action="me-custom" aria-pressed="${!!worn}"><span class="deco-sample" aria-hidden="true">${icon('edit')}</span><span>自定义</span><small class="deco-note">${worn ? esc(worn.name) : sets.length ? `${sets.length} 套` : '自己写 CSS'}</small></button>`;
     return `<div class="deco-row">${[...Object.entries(list).map(([k, l]) => [k, l, null]), ...Object.entries(PREMIUM[key] || {}).map(([k, [l, price]]) => [k, l, price])].map(([k, l, price]) => { const owned = price === null || w.owned.includes(key + ':' + k); return `<button type="button" class="deco${price === null ? '' : ' premium'}" data-action="${owned ? 'me-set' : 'me-buy'}" data-key="${key}" data-value="${k}" data-name="${esc(l)}" data-price="${price ?? 0}" data-${key}="${k}" aria-pressed="${value === k}"><span class="deco-sample" aria-hidden="true">${key === 'frame' ? `<span class="me-av" data-frame="${esc(k)}" style="--s:36px"><span class="avatar none" style="--s:36px"></span>${pendant(k)}</span>` : key === 'background' ? sceneArt(k) : ''}</span><span>${l}</span>${price === null ? '' : `<small class="deco-price">${owned ? '已拥有' : '¥' + price}</small>`}</button>`; }).join('')}${custom}</div>`;
   }
-  const bubbleSets = () => api.getState().chat.bubbleSets || [];
+  const bubbleSets = (st = null) => (st || api.getState()).chat.bubbleSets || [];
   /** What the previews of 自定义气泡 look like: this chat's background and avatars. */
   function bubbleLook() {
     const p = profile(), bg = p.backgroundPhoto ? 'none' : p.background;
     return {bg, scene: chatScene(bg), me: myAvatar(34), them: avatar('TA', 'none', 34)};
   }
   /** Whose set is whose in a chat: mine (the user's bubbles here) and theirs(name); '' for none (the built-in looks). */
-  function bubbleSetsFor(t) {
-    const list = bubbleSets(), has = id => id && list.some(s => s.id === id) ? id : '', of = api.getState().chat.bubbleOf || {};
+  function bubbleSetsFor(t, st = null) {
+    const s = st || api.getState();
+    const list = bubbleSets(s), has = id => id && list.some(x => x.id === id) ? id : '', of = s.chat.bubbleOf || {};
     const worn = has(wornSet(profile().bubble)), own = name => has(of[ownKey(name)]);
     return {mine: (t.type !== 'group' && own(t.members[0])) || worn, theirs: name => own(name) || worn};
   }
   const DECOS = {bubble: ['聊天气泡', BUBBLES], frame: ['头像挂件', FRAMES], background: ['聊天背景', BACKGROUNDS]};
-  const decoName = key => { const p = profile(), [, list] = DECOS[key]; if (key === 'background' && p.backgroundPhoto) return '相册里的照片'; if (key === 'bubble' && wornSet(p.bubble)) return bubbleSets().find(s => s.id === wornSet(p.bubble))?.name || '默认'; return list[p[key]] || PREMIUM[key]?.[p[key]]?.[0] || p[key]; };
+  const decoName = (key, st = null) => { const p = profile(), [, list] = DECOS[key]; if (key === 'background' && p.backgroundPhoto) return '相册里的照片'; if (key === 'bubble' && wornSet(p.bubble)) return bubbleSets(st).find(s => s.id === wornSet(p.bubble))?.name || '默认'; return list[p[key]] || PREMIUM[key]?.[p[key]]?.[0] || p[key]; };
   /** 我: the card (tap the picture to change it), name and signature, and one row each for the rest. */
   function renderMe() {
-    const p = profile(), w = api.wallet();
+    const st = api.getState(), p = profile(), w = api.wallet();
     v.draw(heading('我', '', 'Me')
       + `<div class="qq-card me" data-bubble="${esc(p.bubble)}"><span class="qq-card-cover" aria-hidden="true"></span><button type="button" class="me-pic" data-action="avatar-pick" data-key="me" aria-label="换头像（${esc(avatarState('me'))}）">${myAvatar(84)}<span class="me-pic-edit" aria-hidden="true">${icon('image')}</span></button><h2>${esc(myName())}</h2><p>${esc(p.signature || '还没有个性签名')}</p><div class="qq-card-tags"><span class="chip">${statusLine()}</span></div></div>`
       + `<div class="group pad">${field('名字', input('me-name', p.name, 'text', `maxlength="40" placeholder="${esc(api.userName?.() || '我')}（跟随酒馆里的用户名）"`))}${field('个性签名', input('me-signature', p.signature, 'text', 'maxlength="80" placeholder="写一句话"'))}</div>
@@ -486,45 +548,29 @@ export function chatApp(ctx) {
       + groupTitle('钱包与商城')
       + `<div class="group"><button class="list-row" data-action="me-wallet">${icon('wallet')}<span><strong>钱包</strong><small>零钱 ¥${esc(yuan(w.balance))} · 明细和收到的礼物</small></span>${icon('next')}</button><button class="list-row" data-action="me-shop">${icon('shop')}<span><strong>商城</strong><small>更好看的气泡、挂件、背景，送给角色的礼物</small></span>${icon('next')}</button></div>`
       + groupTitle('个性装扮')
-      + `<div class="group">${Object.entries(DECOS).map(([key, [label]]) => `<button class="list-row" data-action="me-deco" data-key="${key}"><span><strong>${label}</strong><small>${esc(decoName(key))}</small></span>${icon('next')}</button>`).join('')}${toggle('me-eggs', '关键词彩蛋', p.eggs !== false, '消息里有「生日快乐」「晚安」「想你」「新年快乐」这类话时，聊天里飘过一阵小表情，两秒左右就没了。只在消息刚发出、刚收到时有，系统开了「减少动态效果」就不飘。')}</div>`
+      + `<div class="group">${Object.entries(DECOS).map(([key, [label]]) => `<button class="list-row" data-action="me-deco" data-key="${key}"><span><strong>${label}</strong><small>${esc(decoName(key, st))}</small></span>${icon('next')}</button>`).join('')}${toggle('me-eggs', '关键词彩蛋', p.eggs !== false, '消息里有「生日快乐」「晚安」「想你」「新年快乐」这类话时，聊天里飘过一阵小表情，两秒左右就没了。只在消息刚发出、刚收到时有，系统开了「减少动态效果」就不飘。')}</div>`
       + groupTitle('宠物')
       + `<div class="group"><button class="list-row" data-action="me-pets">${icon('paw')}<span><strong>我的宠物</strong><small>${esc(petsLine())}</small></span>${icon('next')}</button></div>`
       + groupTitle('聊天')
       // 0.9.36: every switch of how the chats go is in one sheet (also from a chat's 「⋯」).
       + `<div class="group"><button class="list-row" data-action="me-chat-settings">${icon('sliders')}<span><strong>聊天设置</strong><small>${esc(settingsLine())}</small></span>${icon('next')}</button></div>`);
   }
-  /** 状态: the five, and a few words of one's own. */
-  function statusSheet() {
-    const draw = () => { const p = profile(); return `<div class="deco-row">${Object.entries(PROFILE_STATUS).map(([k, l]) => `<button type="button" class="status-chip" data-action="me-set" data-key="status" data-value="${k}" aria-pressed="${p.status === k}"><i class="qq-dot" data-status="${k}"></i>${l}</button>`).join('')}</div>
-      ${field('自定义状态', input('me-statusText', p.statusText, 'text', 'maxlength="20" placeholder="例如：摸鱼中、在听歌"'))}`; };
-    const d = ctx.dialog('状态', draw());
-    d.body.addEventListener('click', e => { const b = e.target.closest('[data-action=me-set]'); if (!b) return; api.saveChatOptions({profile: {status: b.dataset.value}}); d.body.innerHTML = draw(); render(); });
-    d.body.addEventListener('change', e => { if (e.target.dataset.field !== 'me-statusText') return; try { api.saveChatOptions({profile: {statusText: e.target.value}}); render(); } catch (error) { ctx.notify(error.message, {error: true}); } });
-  }
-  /** 个性装扮 of one kind in a sheet: tap to put one on, buy one from the shop; the background can be a photo. */
-  function decoSheet(key) {
-    const [label, list] = DECOS[key];
-    const draw = () => { const p = profile(); return decoChips(key, list, p[key]) + (key === 'background' ? `<div class="actions">${btn('me-bg-photo', icon('image') + (p.backgroundPhoto ? '换一张照片当背景' : '用相册里的照片当背景'), 'secondary')}${p.backgroundPhoto ? btn('me-bg-clear', '不用照片', 'text-button') : ''}</div>` : ''); };
-    const d = ctx.dialog(label, draw());
-    d.body.addEventListener('click', async e => {
-      const b = e.target.closest('[data-action]');
-      if (!b) return;
-      const action = b.dataset.action;
-      try {
-        if (action === 'me-set') { api.saveChatOptions({profile: {[key]: b.dataset.value}}); d.body.innerHTML = draw(); render(); }
-        if (action === 'me-buy') {
-          const left = api.wallet().balance, price = Number(b.dataset.price);
-          if (!await ctx.confirm(`买下「${b.dataset.name}」？`, `¥${price}，零钱还有 ¥${yuan(left)}。买下以后一直能用。`)) return;
-          api.buyDecoration(key, b.dataset.value); api.saveChatOptions({profile: {[key]: b.dataset.value}});
-          render(); ctx.notify('买下并换上了');
-        }
-        if (action === 'me-bg-photo') { d.close(); await pickBackground(); }
-        if (action === 'me-custom') { d.close(); const {bubbleSetsSheet} = await bubblesMod(); bubbleSetsSheet(ctx, api, {look: bubbleLook(), changed: () => render()}); }
-        if (action === 'me-bg-clear') { api.saveChatOptions({profile: {backgroundPhoto: ''}}); d.body.innerHTML = draw(); render(); }
-      } catch (error) { ctx.notify(error.message, {error: true}); }
-    });
-  }
-
+  let _settingsSheets = null;
+  const settingsSheets = () => (_settingsSheets ||= createChatSettingsSheets({
+    ctx, api, DECOS, getThreadId: () => threadId,
+    resetToList: () => { mode = 'list'; threadId = null; render(); },
+    openContactsTab: () => { mode = 'list'; tab = 'contacts'; contactDraft = null; render(); },
+    profile, shown, avatar, avatarPicture, ownKey, preview, sheet, render, open, requestReply,
+    forgetGroupAvatar, voiceText, decoChips, bubbleLook, bubblesMod, pickBackground,
+  }));
+  const statusSheet = () => settingsSheets().statusSheet();
+  const decoSheet = key => settingsSheets().decoSheet(key);
+  const newChat = (group = false, watch = false) => settingsSheets().newChat(group, watch);
+  const windowsSheet = base => settingsSheets().windowsSheet(base);
+  const voiceTextSheet = options => settingsSheets().voiceTextSheet(options);
+  const avatarState = key => settingsSheets().avatarState(key);
+  const avatarSheet = (key, opts) => settingsSheets().avatarSheet(key, opts);
+  const callsSheet = options => settingsSheets().callsSheet(options);
   // ---------- Thread ----------
   function bodyHTML(m) {
     const mid = `data-mid="${esc(m.id)}"`;
@@ -670,7 +716,7 @@ export function chatApp(ctx) {
     const grp = joinPrev && joinNext ? 'mid' : joinPrev ? 'last' : joinNext ? 'first' : '';
     const quoted = m.quote ? `<span class="m-quote">${esc(you(m.quote.from))}：${esc(m.quote.text)}</span>` : '';
     const bset = me ? bsets.mine : bsets.theirs(m.from);
-    return day + (picked && m.id === edges.first ? rangeBar('start') : '') + `<div class="msg${me ? ' me' : ''}${m.id === pace.fresh ? ' fresh' : ''}" data-engine="${me ? 'none' : engine(m.from)}" data-kind="${m.kind}" data-mid="${esc(m.id)}"${grp ? ` data-grp="${grp}"` : ''}${bset ? ` data-bset="${esc(bset)}"` : ''}${picked ? ' data-picked' : ''}>${selecting ? '<span class="pick" aria-hidden="true"></span>' : ''}${me ? `<span class="me-side">${myAvatar(34)}</span>` : `<span class="pat-target" data-pat="${esc(m.from)}" title="双击拍一拍">${avatar(m.from, engine(m.from), 34)}</span>`}<div class="m-body">${group && !me ? `<span class="m-name">${esc(groupName(m.from))}</span>` : ''}${!me && m.searchTrace ? searchTraceHTML(m.searchTrace, m.id) : ''}${bodyHTML(m)}${quoted}${reactsHTML(m)}</div></div>` + (picked && m.id === edges.last ? rangeBar('end') : '');
+    return day + (picked && m.id === edges.first ? rangeBar('start') : '') + `<div class="msg${me ? ' me' : ''}${m.id === pace.fresh ? ' fresh' : ''}" data-engine="${me ? 'none' : engine(m.from)}" data-kind="${m.kind}" data-mid="${esc(m.id)}"${grp ? ` data-grp="${grp}"` : ''}${bset ? ` data-bset="${esc(bset)}"` : ''}${picked ? ' data-picked' : ''}>${selecting ? '<span class="pick" aria-hidden="true"></span>' : ''}${me ? `<span class="me-side">${myAvatar(34)}</span>` : `<span class="pat-target" data-pat="${esc(m.from)}" role="button" tabindex="0" aria-label="查看 ${esc(shown(m.from))} 的简介" title="单击看简介 · 双击拍一拍">${avatar(m.from, engine(m.from), 34)}</span>`}<div class="m-body">${group && !me ? `<span class="m-name">${esc(groupName(m.from))}</span>` : ''}${!me && m.searchTrace ? searchTraceHTML(m.searchTrace, m.id) : ''}${bodyHTML(m)}${quoted}${reactsHTML(m)}</div></div>` + (picked && m.id === edges.last ? rangeBar('end') : '');
   }
   /** 消息回应 under a message: each emoji once, how many put it, the user's own marked; a tap puts the user's on or off. */
   function reactsHTML(m) {
@@ -840,23 +886,25 @@ export function chatApp(ctx) {
     const group = thread.type === 'group', contacts = api.chatContacts(true);
     const voiced = thread.members.filter(n => contacts.find(c => c.name === n)?.voice).length;
     // 旁观群 / 氛围大群: describe member roster & mode concisely.
+    const groupCount = group ? groupHeadcount(thread) : 0;
     const sub = group
       ? (thread.left
         ? '已退出群聊'
         : thread.crowd && thread.watch
         ? `${thread.members.length ? `${thread.members.length} 位熟人 · ` : ''}旁观氛围群`
         : thread.crowd
-          ? `${thread.members.length ? `${thread.members.length} 位熟人 · ` : ''}氛围大群`
+          ? `${thread.members.length ? `含你共 ${groupCount} 位熟人 · ` : ''}氛围大群`
           : thread.watch
             ? `${thread.members.length} 人 · 你不在群里`
-            : `${thread.members.length} 人 · ${voiced} 人能发语音`)
+            : `${groupCount} 人 · ${voiced} 人能发语音`)
       : '';
-    const dmStatus = group ? null : contactStatus(readScopedMap(api.getState().chat.statusOf, ownKey(thread.members[0]), curSpace()), {lastAt: Number.isFinite(thread.lastContactAt) ? thread.lastContactAt : (thread.messages.findLast(m => m.from === thread.members[0])?.at || 0)});
+    const st = api.getState(), sp = curSpace(st);
+    const dmStatus = group ? null : contactStatus(readScopedMap(st.chat.statusOf, ownKey(thread.members[0]), sp), {lastAt: Number.isFinite(thread.lastContactAt) ? thread.lastContactAt : (thread.messages.findLast(m => m.from === thread.members[0])?.at || 0)});
     const bring = pendingBring(), scroller = v.root.querySelector('.msgs'), atBottom = !scroller || distanceFromEnd(scroller) < 80;
     const focused = ctx.doc.activeElement?.dataset?.field === 'draft' && v.root.contains(ctx.doc.activeElement);
     // Navigating through existing history must not replay it as newly arriving replies.
     if (jump || threadChanged || leavingHistory) pace.thread = null;
-    track(thread.messages);
+    track(thread.messages, st);
     const list = thread.messages.filter(m => !pace.hidden.has(m.id)), waiting = pace.queue[0];
     // Who the typing bubble is for: the next message waiting to show, or the contact while the reply is written.
     const typer = typing() || waiting ? (waiting?.from || (group ? '' : thread.members[0])) : null;
@@ -887,7 +935,7 @@ export function chatApp(ctx) {
     const roundAfter = thread.lastRoundAfter !== undefined ? thread.lastRoundAfter : round?.after;
     const versions = alts?.versions?.length > 1 && roundAfter === alts.after && round?.round?.length && typer === null && !selecting ? alts : null;
     const why = typer === null ? failed.get(threadId) : '';
-    bsets = bubbleSetsFor(thread);
+    bsets = bubbleSetsFor(thread, st);
     const custom = !!bsets.mine || thread.members.some(n => bsets.theirs(n));
     if (custom) bubblesMod().then(({syncBubbleCss}) => { if (!v.disposed) syncBubbleCss(ctx.doc, bubbleSets()); }).catch(() => {});
     const rowsWanted = [];
@@ -906,11 +954,11 @@ export function chatApp(ctx) {
     }
     const look = profile();
     // 每个人的聊天背景: a private chat with someone who has one shows theirs.
-    const own = group ? '' : api.getState().chat.bgOf?.[ownKey(thread.members[0])] || '', ownPhoto = own.startsWith('photo:') ? own.slice(6) : '';
+    const own = group ? '' : st.chat.bgOf?.[ownKey(thread.members[0])] || '', ownPhoto = own.startsWith('photo:') ? own.slice(6) : '';
     const bgPhoto = own ? ownPhoto : look.backgroundPhoto;
     const bg = bgPhoto ? 'photo' : own || look.background, scene = chatScene(bg);
     drawThread(`<div class="chat-thread${selecting ? ' selecting' : ''}" data-thread="${esc(threadId)}" data-bubble="${esc(bsets.mine ? 'custom' : look.bubble)}" data-bg="${esc(bg)}"${custom ? ' data-bsets' : ''}${scene ? ` data-scene data-tone="${sceneDark(bg) ? 'dark' : 'light'}"` : ''}>
-      <div class="th-head" data-engine="${group ? 'none' : engine(thread.members[0])}">${threadAvatar(thread, 38)}<div class="th-title"><strong>${esc(group ? thread.name : shown(thread.members[0] || thread.name))}</strong><small>${dmStatus ? statusDot(dmStatus) + (voiced ? '' : ' · 只发文字') : esc(sub)}</small></div>
+      <div class="th-head" data-engine="${group ? 'none' : engine(thread.members[0])}"><button type="button" class="th-head-btn" data-action="${group ? 'group-roster' : 'dm-brief'}" aria-label="${group ? '查看本群成员与简介' : '查看对方简介'}">${threadAvatar(thread, 38, st)}<div class="th-title"><strong>${esc(group ? thread.name : shown(thread.members[0] || thread.name))}</strong><small>${dmStatus ? statusDot(dmStatus) + (voiced ? '' : ' · 只发文字') : esc(sub)}</small></div></button>
         ${btn('bring', selecting ? '取消' : icon('book') + `<span class="bring-label">${thread.story ? '一直带着' : '带进剧情'}</span>`, 'chip-button', selecting ? '' : `aria-label="带进剧情" title="${thread.story ? '正文一直记得这段聊天' : '带进剧情'}"${thread.story ? ' data-on' : ''}`)}${!group && api.callDial && !thread.blocked ? btn('call', icon('phone'), 'round-button call-go', 'aria-label="语音通话"') : ''}${btn('thread-menu', icon('more'), 'round-button', 'aria-label="更多"')}</div>
       ${group && thread.notice && !noticeHidden(thread) ? `<div class="group-notice"><button type="button" class="gn-main" data-action="notice-open">${icon('bell')}<span class="gn-text">${esc(thread.notice.text)}</span></button>${btn('notice-hide', icon('close'), 'icon-button', 'aria-label="收起群公告"')}</div>` : ''}
       ${!selecting ? boardDockHTML() : ''}
@@ -1324,7 +1372,7 @@ export function chatApp(ctx) {
     if (mode === 'me') return renderMe();
     if (mode === 'contact-edit') return renderContactForm();
     if (mode === 'friends') return renderFriends(ticket);
-    const done = tab === 'contacts' ? renderContactsTab(ticket) : tab === 'moments' ? counts().then(() => { if (ticket === epoch) return moments.render(); }) : renderMessages(ticket);
+    const done = tab === 'contacts' ? renderContactsTab(ticket) : tab === 'moments' ? renderMomentsTab(ticket) : renderMessages(ticket);
     return back === null ? done : Promise.resolve(done).then(() => { if (ticket === epoch) v.root.scrollTop = back; });
   }
   /** at: a message to show in it (from a search), not the latest. */
@@ -1493,245 +1541,38 @@ export function chatApp(ctx) {
     });
   }
   async function shareSong() { return (await extraSheets()).shareSong(); }
-  /** A song written in a chat: played once it has been sung, else its page, to read and sing. False when its draft has gone. */
-  async function openWritten(song) {
-    const draft = await api.getSongDraft?.(song.draft).catch(() => null);
-    if (!draft) return false;
-    const made = draft.songs.length ? (await api.listSongs().catch(() => [])).find(s => s.id === draft.songs.at(-1)) : null;
-    if (made) { api.musicPlayList?.([made], 0, 'library').catch(error => ctx.notify(error.message, {error: true})); return true; }
-    ctx.showSongDraft?.(song.draft);
-    return true;
-  }
-  /** Someone in the chat writes a song: the text model writes it as them, and a card comes from them. It is sung from its page, and only then costs anything. */
-  function writeSong() {
-    const group = thread.type === 'group', remembered = api.getState().music.writing, id = threadId;
-    const d = sheet('写首歌', `${group ? field('谁写', `<span class="select"><select data-field="who" aria-label="谁写">${thread.members.map(n => `<option value="${esc(n)}">${esc(shown(n))}</option>`).join('')}</select></span>`) : ''}
-      ${field('写什么', textArea('about', '', 'rows="3" maxlength="2000" placeholder="比如：写写我们第一次见面那天。不填就让 TA 自己想"'))}
-      ${field('语言', input('language', remembered.language, 'text', 'maxlength="200"'))}
-      ${field('曲风', input('genre', remembered.genre, 'text', 'maxlength="200" placeholder="可以不填，TA 自己定"'))}
-      <div class="actions">${btn('song-write', icon('send') + '让 TA 写', 'primary')}</div>
-      <p class="hint">会调用一次文字模型。写好以后是一张歌卡，点开能看歌词、唱出来。</p>`, {
-      'song-write': () => {
-        if (!api.songWriteFor) throw Error('要在酒馆里打开小手机，才能让 TA 写');
-        const form = {...remembered, who: group ? value(d, 'who') : thread.members[0], about: value(d, 'about'), language: value(d, 'language'), genre: value(d, 'genre')};
-        d.close();
-        ctx.notify(`${shown(form.who)}在写了，写好了会发过来`);
-        api.songWriteFor(id, form).catch(error => ctx.notify(error.message, {error: true}));
-      }
-    });
-  }
-  // 拍一拍后缀 (0.9.36): theirs goes with the pat.
   const pat = name => { const suffix = readScopedMap(api.getState().chat.patOf, ownKey(name), curSpace()) || ''; return post([{from: 'me', kind: 'pat', target: name, ...(suffix ? {suffix} : {})}]); };
-  function choosePat() {
-    if (thread.type !== 'group') return pat(thread.members[0]);
-    const d = sheet('拍一拍', `<div class="pick-list">${thread.members.map(n => `<button class="list-row" data-action="pat-one" data-name="${esc(n)}">${avatar(n, engine(n), 36)}<span><strong>${esc(n)}</strong></span>${icon('hand')}</button>`).join('')}</div>`, {
-      'pat-one': async b => { d.close(); await pat(b.dataset.name); }
-    });
-  }
   const rollDice = () => post([{from: 'me', kind: 'dice', text: String(1 + Math.floor(Math.random() * 6))}]);
-
-  function boardDockHTML() {
-    if (!thread || thread.type !== 'dm') return '';
-    const isBoard = m => m.kind === 'game' && BOARD_TYPES.includes(m.game?.type);
-    const boardMap = new Map();
-    for (const m of thread.openBoards || []) if (isBoard(m)) boardMap.set(m.id, m);
-    for (const m of thread.messages) if (isBoard(m)) boardMap.set(m.id, m);
-    const openBoards = [...boardMap.values()].filter(m => m.game.open);
-    if (dockBoard.thread !== threadId) dockBoard = {thread: threadId, mid: null, open: false};
-    const dockedMsg = dockBoard.mid ? (boardMap.get(dockBoard.mid) || null) : null;
-    if (dockBoard.open && !dockedMsg) { dockBoard.open = false; dockBoard.mid = null; }
-    const pills = [...openBoards];
-    if (dockBoard.open && dockedMsg && !dockedMsg.game.open) pills.push(dockedMsg);
-    if (!pills.length) return '';
-    const pillsHTML = pills.map(bm => {
-      const g = bm.game;
-      const active = dockBoard.open && dockBoard.mid === bm.id;
-      const myTurn = g.open && g.turn === 'me' && !typing();
-      return `<button type="button" class="board-dock-pill${active ? ' is-active' : ''}${myTurn ? ' is-turn' : ''}" data-action="board-dock-toggle" data-mid="${esc(bm.id)}" aria-expanded="${active}" aria-pressed="${active}">${icon(boardIconName(g.type))}<span class="bdp-name">${esc(BOARDS[g.type].name)}</span><small class="bdp-state">${esc(boardShortState(g))}</small></button>`;
-    }).join('');
-    return `<div class="chat-board-dock${dockBoard.open ? ' is-open' : ''}">
-      <div class="chat-board-bar" role="region" aria-label="进行中的棋局"><div class="chat-board-pills" data-hscroll>${pillsHTML}</div>${dockBoard.open ? `<button type="button" class="board-dock-close" data-action="board-dock-close" aria-label="收起棋盘" title="收起棋盘">${icon('up')}</button>` : ''}</div>
-      ${dockBoard.open && dockedMsg ? `<div class="chat-board-stage">${gameHTML(dockedMsg, {dock: true})}</div>` : ''}
-    </div>`;
-  }
-  // ---------- 群游戏 / 棋盘渲染 (ui/chat-boards.js) ----------
   const gameHTML = (m, {dock = false} = {}) => renderGameCard(m, {
     dock, threadId, dockBoard, typing: typing(), name: n => n === 'me' ? myName() : shown(n),
     chessPick, quoridorTool, mmDrafts,
   });
-  /** 群游戏 from the + panel: which one. A card goes into the group and the group is asked to play (when it can answer). */
-  function gameSheet() {
-    const d = sheet('群游戏', `<div class="pick-list game-pick">
-      <button type="button" class="list-row" data-action="g-vote">${icon('vote')}<span><strong>投票</strong><small>一个问题，几个选项</small></span></button>
-      <button type="button" class="list-row" data-action="g-truth">${icon('dice')}<span><strong>真心话大冒险</strong><small>转盘抽一个人，也可能是你</small></span></button>
-      <button type="button" class="list-row" data-action="g-chain">${icon('chain')}<span><strong>接龙</strong><small>成语接龙或故事接龙</small></span></button></div>`, {
-      'g-vote': () => { d.close(); voteSheet(); },
-      'g-truth': async () => { d.close(); await spin(); },
-      'g-chain': () => { d.close(); chainSheet(); }
-    });
-  }
-  async function startGame(game) {
-    await post([{from: 'me', kind: 'game', game}]);
-    requestReply();
-  }
-  function voteSheet() {
-    let count = 2;
-    const optionsHTML = () => Array.from({length: count}, (_, i) => input('vote-opt-' + i, '', 'text', `maxlength="${GAME_LIMITS.option}" placeholder="选项 ${i + 1}" data-vote-opt`)).join('');
-    const d = sheet('发起投票', `${field('问题', input('vote-q', '', 'text', `maxlength="${GAME_LIMITS.question}" placeholder="比如：周末去哪玩？"`))}
-      <div class="field"><span>选项</span><div class="vote-inputs" data-vote-inputs>${optionsHTML()}</div></div>
-      <div class="actions">${btn('vote-more', icon('add') + '再加一个选项', 'text-button')}${btn('vote-go', '发起', 'primary')}</div>`, {
-      'vote-more': () => {
-        if (count >= GAME_LIMITS.options) { ctx.notify(`最多 ${GAME_LIMITS.options} 个选项`); return; }
-        const box = d.body.querySelector('[data-vote-inputs]'), kept = [...box.querySelectorAll('input')].map(x => x.value);
-        count++; box.innerHTML = optionsHTML();
-        [...box.querySelectorAll('input')].forEach((x, i) => { x.value = kept[i] || ''; });
-        box.querySelectorAll('input')[count - 1]?.focus();
-      },
-      'vote-go': async () => {
-        const question = value(d, 'vote-q'), options = [...d.body.querySelectorAll('[data-vote-opt]')].map(x => x.value.trim()).filter(Boolean);
-        if (!question) { ctx.notify('先写下要投什么'); return; }
-        if (new Set(options).size < 2) { ctx.notify('至少两个不一样的选项'); return; }
-        d.close();
-        await startGame({type: 'vote', question, options: [...new Set(options)], votes: [], open: true});
-      }
-    });
-  }
-  /** 真心话大冒险: the wheel lands on someone of the group, the user too. */
-  async function spin() {
-    if (thread?.type !== 'group') return;
-    const pool = [...thread.members, 'me'], target = pool[Math.floor(Math.random() * pool.length)];
-    await post([{from: 'me', kind: 'game', game: {type: 'truth', pool, target, choice: ''}}]);
-    requestReply();
-  }
-  function chainSheet() {
-    let mode = 'idiom';
-    const d = sheet('接龙', `<div class="segmented" role="group" aria-label="怎么接">${Object.entries(CHAIN_MODES).map(([k, t]) => `<button type="button" data-chain-mode="${k}" aria-pressed="${k === mode}">${t}</button>`).join('')}</div>
-      ${field('第一句', input('chain-first', '', 'text', `maxlength="${GAME_LIMITS.entry}" placeholder="比如：一马当先"`))}
-      <div class="actions">${btn('chain-go', '开始', 'primary')}</div>`, {
-      'chain-go': async () => {
-        const first = value(d, 'chain-first');
-        if (!first) { ctx.notify(mode === 'idiom' ? '先写一个成语' : '先写故事的第一句'); return; }
-        d.close();
-        await startGame({type: 'chain', mode, entries: [{from: 'me', text: first}], open: true});
-      }
-    });
-    d.body.addEventListener('click', e => {
-      const b = e.target.closest('[data-chain-mode]');
-      if (!b) return;
-      mode = b.dataset.chainMode;
-      for (const x of d.body.querySelectorAll('[data-chain-mode]')) x.setAttribute('aria-pressed', String(x === b));
-      d.body.querySelector('[data-field=chain-first]').placeholder = mode === 'idiom' ? '比如：一马当先' : '比如：那天放学，雨下得特别大';
-    });
-  }
-  /** 接一句: the user's line on the 接龙, then the group goes on. */
-  function chainLine(m) {
-    const g = m.game, last = g.entries.at(-1);
-    const d = sheet('接一句', `<p class="help-copy">接到：${esc(last.from === 'me' ? myName() : shown(last.from))}：${esc(last.text)}</p>${field(CHAIN_MODES[g.mode], input('chain-next', '', 'text', `maxlength="${GAME_LIMITS.entry}"`))}<div class="actions">${btn('chain-next-go', '接上', 'primary')}</div>`, {
-      'chain-next-go': async () => {
-        const text = value(d, 'chain-next');
-        if (!text) return;
-        d.close();
-        await api.updateChatMessage(threadId, m.id, {game: {entries: [...g.entries, {from: 'me', text}]}});
-        requestReply();
-      }
-    });
-  }
-
-  /** 小游戏对战 (0.9.35+): 9 two-player games in private chat with the contact, and who goes first. */
-  function playSheet() {
-    if (thread?.type !== 'dm') return;
-    const them = thread.members[0];
-    let first = 'me';
-    const d = sheet('小游戏', `<div class="segmented" role="group" aria-label="谁先下">${[['me', '我先'], ['them', `${shown(them)}先`]].map(([k, t]) => `<button type="button" data-play-first="${k}" aria-pressed="${k === first}">${esc(t)}</button>`).join('')}</div>
-      <div class="pick-list game-pick">
-      <button type="button" class="list-row" data-action="p-mastermind">${icon('arcmastermind')}<span><strong>超级密码机</strong><small>6色4位 LED 破译 · 猜 TA 密码或让 TA 猜你设的</small></span></button>
-      <button type="button" class="list-row" data-action="p-quoridor">${icon('arcquoridor')}<span><strong>步步为营</strong><small>7×7 筑墙迷宫竞速，每人 5 面木墙</small></span></button>
-      <button type="button" class="list-row" data-action="p-hex">${icon('archex')}<span><strong>蜂巢连棋</strong><small>7×7 六边形连通博弈，绝无平局</small></span></button>
-      <button type="button" class="list-row" data-action="p-connect4">${icon('board')}<span><strong>四子棋</strong><small>6×7 重力落子，四子连线即胜</small></span></button>
-      <button type="button" class="list-row" data-action="p-infinitettt">${icon('grid')}<span><strong>无限三子棋</strong><small>每人限留 3 颗子，永不平局</small></span></button>
-      <button type="button" class="list-row" data-action="p-chess">${icon('crown')}<span><strong>国际象棋</strong><small>标准 8×8 棋盘，完整规则对弈</small></span></button>
-      <button type="button" class="list-row" data-action="p-reversi">${icon('board')}<span><strong>黑白棋</strong><small>夹住对方棋子翻转，终局子多者胜</small></span></button>
-      <button type="button" class="list-row" data-action="p-gomoku">${icon('board')}<span><strong>五子棋</strong><small>九路棋盘，五个连成一线就赢</small></span></button>
-      <button type="button" class="list-row" data-action="p-ttt">${icon('grid')}<span><strong>井字棋</strong><small>三个连成一线就赢</small></span></button></div>`, {
-      'p-mastermind': async () => {
-        d.close();
-        if (first === 'me') await startBoard('mastermind', 'me', {secret: randomMMCode()});
-        else mastermindSecretSheet(them);
-      },
-      'p-quoridor': async () => { d.close(); await startBoard('quoridor', first === 'me' ? 'me' : them); },
-      'p-hex': async () => { d.close(); await startBoard('hex', first === 'me' ? 'me' : them); },
-      'p-connect4': async () => { d.close(); await startBoard('connect4', first === 'me' ? 'me' : them); },
-      'p-infinitettt': async () => { d.close(); await startBoard('infinitettt', first === 'me' ? 'me' : them); },
-      'p-chess': async () => { d.close(); await startBoard('chess', first === 'me' ? 'me' : them); },
-      'p-reversi': async () => { d.close(); await startBoard('reversi', first === 'me' ? 'me' : them); },
-      'p-gomoku': async () => { d.close(); await startBoard('gomoku', first === 'me' ? 'me' : them); },
-      'p-ttt': async () => { d.close(); await startBoard('ttt', first === 'me' ? 'me' : them); }
-    });
-    d.body.addEventListener('click', e => {
-      const b = e.target.closest('[data-play-first]');
-      if (!b) return;
-      first = b.dataset.playFirst;
-      for (const x of d.body.querySelectorAll('[data-play-first]')) x.setAttribute('aria-pressed', String(x === b));
-    });
-  }
-  function mastermindSecretSheet(them) {
-    let pick = [-1, -1, -1, -1];
-    const renderBody = () => `<p class="help-copy">挑 4 种不重复颜色作为秘密密码，让 ${esc(shown(them))} 在 7 次内破译！</p>
-      <div class="cmm-setup-slots">${pick.map((cid, i) => {
-        const col = cid >= 0 ? CHAT_MM_COLORS[cid] : null;
-        return `<button type="button" class="cmm-peg${col ? ' is-lit' : ''}" data-ms-slot="${i}"${col ? ` style="--cmm-c:${col.hex};--cmm-g:${col.glow}"` : ''}>${col ? col.sym : i + 1}</button>`;
-      }).join('')}</div>
-      <div class="cmm-pal">${CHAT_MM_COLORS.map(c => `<button type="button" class="cmm-sw${pick.includes(c.id) ? ' is-used' : ''}" data-ms-col="${c.id}" style="--cmm-c:${c.hex};--cmm-g:${c.glow}">${c.name}</button>`).join('')}<button type="button" class="cmm-sw cmm-clr" data-ms-rand="1">随机</button></div>
-      <div class="actions">${btn('ms-go', '锁定并开始', 'primary', pick.every(v => v >= 0) ? '' : 'disabled')}</div>`;
-    const d = sheet('设定密码', renderBody(), {
-      'ms-go': async () => {
-        if (!pick.every(v => v >= 0)) return;
-        d.close();
-        await startBoard('mastermind', them, {secret: pick.slice()});
-      }
-    });
-    d.body.addEventListener('click', e => {
-      const cBtn = e.target.closest('[data-ms-col]');
-      if (cBtn) {
-        const cid = Number(cBtn.dataset.msCol);
-        const dup = pick.indexOf(cid);
-        if (dup >= 0) pick[dup] = -1;
-        else { const empty = pick.indexOf(-1); if (empty >= 0) pick[empty] = cid; }
-        d.body.innerHTML = renderBody();
-        return;
-      }
-      const sBtn = e.target.closest('[data-ms-slot]');
-      if (sBtn) { pick[Number(sBtn.dataset.msSlot)] = -1; d.body.innerHTML = renderBody(); return; }
-      if (e.target.closest('[data-ms-rand]')) { pick = randomMMCode(); d.body.innerHTML = renderBody(); }
-    });
-  }
-  async function startBoard(type, first, extra = {}) {
-    if (thread?.type !== 'dm') return;
-    chessPick = null;
-    quoridorTool = 'move';
-    const tid = threadId;
-    let createdId = null;
-    await post([{from: 'me', kind: 'game', game: {type, them: thread.members[0], first, moves: [], ...extra}}], {
-      save: async (id, items) => {
-        const saved = await api.appendChat(id, items, {read: true});
-        const added = saved?.messages?.findLast?.(m => m.kind === 'game' && m.game?.type === type);
-        if (added?.id) {
-          createdId = added.id;
-          dockBoard = {thread: tid, mid: createdId, open: true};
-        }
-        return saved;
-      },
-    });
-    if (createdId && threadId === tid) render();
-    if (first !== 'me') requestReply();
-  }
+  let _gameSheets = null;
+  const gameSheets = () => (_gameSheets ||= createChatGameSheets({
+    ctx, api, getThread: () => thread, getThreadId: () => threadId, typing, myName, shown, avatar, engine,
+    pat, sheet, value, post, requestReply, render, getDockBoard: () => dockBoard, setDockBoard: v => { dockBoard = v; },
+    resetBoardTools: () => { chessPick = null; quoridorTool = 'move'; }, gameHTML,
+  }));
+  const openWritten = song => gameSheets().openWritten(song);
+  const writeSong = () => gameSheets().writeSong();
+  const choosePat = () => gameSheets().choosePat();
+  const boardDockHTML = () => gameSheets().boardDockHTML();
+  const gameSheet = () => gameSheets().gameSheet();
+  const startGame = game => gameSheets().startGame(game);
+  const voteSheet = () => gameSheets().voteSheet();
+  const spin = () => gameSheets().spin();
+  const chainSheet = () => gameSheets().chainSheet();
+  const chainLine = m => gameSheets().chainLine(m);
+  const playSheet = () => gameSheets().playSheet();
+  const mastermindSecretSheet = them => gameSheets().mastermindSecretSheet(them);
+  const startBoard = (type, first, extra) => gameSheets().startBoard(type, first, extra);
   // ---------- 慢递信件 / 穿搭 / 网页 / 装扮 / 表情包 / 红包 / 礼物 / 钱包 / 商城 / 合并转发 / 长图 (lazy-loaded) ----------
   const backgroundName = v => !v ? '' : v.startsWith('photo:') ? '相册照片' : BACKGROUNDS[v] || PREMIUM.background?.[v]?.[0] || v;
-  function lookLine(name) {
-    const chat = api.getState().chat, key = ownKey(name), set = bubbleSets().find(s => s.id === chat.bubbleOf?.[key]), bg = backgroundName(chat.bgOf?.[key]);
+  function lookLine(name, st = null) {
+    const s = st || api.getState(), chat = s.chat, key = ownKey(name), set = bubbleSets(s).find(x => x.id === chat.bubbleOf?.[key]), bg = backgroundName(chat.bgOf?.[key]);
     return set || bg ? [set && `气泡：${set.name}`, bg && `背景：${bg}`].filter(Boolean).join(' · ') : '跟我的一样';
   }
-  const ownStickers = name => api.getState().chat.roleStickers?.[ownKey(name)] || [];
+  const ownStickers = (name, st = null) => (st || api.getState()).chat.roleStickers?.[ownKey(name)] || [];
   const stickerImg = s => s.photoId ? `<img data-sticker-photo="${esc(s.photoId)}"${photoURLs.get(s.photoId) ? ` src="${esc(photoURLs.get(s.photoId))}"` : ''} alt="" draggable="false">` : `<img src="${esc(s.url)}" alt="" loading="lazy" referrerpolicy="no-referrer" draggable="false">`;
   const letterSheet = () => extraSheets().then(m => m.letterSheet());
   const letterView = (m, opts) => extraSheets().then(x => x.letterView(m, opts));
@@ -1879,41 +1720,6 @@ export function chatApp(ctx) {
     }
     requestReply();
   }
-  /** 发起私聊: one row per contact; 发起群聊 / 拉一个旁观群 (group): pick members (or enable 氛围大群 for 0–1 named contacts). */
-  function newChat(group = false, watch = false) {
-    const contacts = api.chatContacts();
-    const defaultCrowd = group && contacts.length < 2;
-    const d = ctx.dialog(watch ? '拉一个旁观群' : group ? '发起群聊' : '发起私聊', !group && !contacts.length
-      ? `<p class="help-copy">还没有联系人。在角色 App 里新增角色，或者手动添加一个联系人。</p><div class="actions">${btn('manage-contacts', icon('add') + '添加联系人', 'primary')}</div>`
-      : group
-      ? `${contacts.length ? `<div class="pick-list">${contacts.map(c => `<label class="setting-row"><span>${avatar(c.name, c.engine, 28)}${esc(shown(c.name))}</span><input class="switch" type="checkbox" data-member="${esc(c.name)}" aria-label="拉 ${esc(c.name)} 进群"></label>`).join('')}</div>` : '<p class="hint">当前还没有联系人；打开下方「氛围大群」可直接创建班级、部门或路人背景群。</p>'}
-        <div class="group pad">${toggle('group-crowd', '氛围大群', defaultCrowd, '允许未建卡的老师、班长、同学、同事等路人直接发言，可少于 2 位联系人甚至只填群名；不污染角色库。')}</div>
-        ${field('群名', input('group-name', '', 'text', 'maxlength="40" placeholder="普通群可不填，氛围群请填群名"'))}
-        ${field('群背景设定', textArea('group-scene', '', 'rows="2" maxlength="300" placeholder="可选，如：大一三班，有辅导员、班长和普通同学"'))}
-        <div class="actions">${btn('create-group', icon('group') + '建群', 'primary')}</div>`
-      : `<div class="pick-list">${contacts.map(c => `<button class="list-row" data-new-dm="${esc(c.name)}">${avatar(c.name, c.engine, 36)}<span><strong>${esc(shown(c.name))}</strong><small>${c.source === 'role' ? (c.voice ? '角色 · 能发语音' : '角色 · 只发文字') : '手动联系人'}</small></span>${icon('next')}</button>`).join('')}</div>`);
-    d.body.addEventListener('click', e => {
-      const b = e.target.closest('button');
-      if (!b) return;
-      ctx.win.Promise.resolve().then(async () => {
-        if (b.dataset.newDm) {
-          const existing = currentDm(await api.listThreads(), b.dataset.newDm);
-          const t = existing || await api.createThread({type: 'dm', members: [b.dataset.newDm]});
-          d.close(); open(t.id);
-        }
-        if (b.dataset.action === 'create-group') {
-          const members = [...d.body.querySelectorAll('[data-member]:checked')].map(x => x.dataset.member);
-          const crowd = !!d.body.querySelector('[data-field=group-crowd]')?.checked;
-          const scene = String(d.body.querySelector('[data-field=group-scene]')?.value || '').trim();
-          const t = await api.createThread({type: 'group', members, name: d.body.querySelector('[data-field=group-name]').value, ...(watch ? {watch: true} : {}), ...(crowd ? {crowd: true} : {}), ...(scene ? {scene} : {})});
-          d.close(); open(t.id);
-          if (watch) requestReply(t.id);
-        }
-        if (b.dataset.action === 'manage-contacts') { d.close(); mode = 'list'; tab = 'contacts'; contactDraft = null; render(); }
-      }).catch(error => ctx.notify(error.message));
-    });
-  }
-
   /** AI 按想法建群: natural-language group request matched against existing contacts, char card, user persona, and world info. */
   function openAiGroupDialog() {
     return openAiGroupSheet({
@@ -1922,128 +1728,6 @@ export function chatApp(ctx) {
       isDisposed: () => v.disposed,
       openThread: id => open(id),
       renderList: () => render(),
-    });
-  }
-  /**
-   * 聊天窗口 with one contact or one group, like the tavern's chats: each its own messages and memory. A tap opens one
-   * (and makes it the one in use: the list shows it, replies and calls go to it); 新开 starts an empty one; each can be
-   * renamed or deleted. Deleting a contact's last one leaves the contact, without a chat; a group's last one, the group.
-   */
-  async function windowsSheet(base) {
-    const group = base.type === 'group', name = base.members[0];
-    const d = ctx.dialog(group ? `「${base.name}」的聊天窗口` : `和${shown(name)}的聊天窗口`, '<p class="hint">正在读取……</p>', {add: '新开一个窗口'});
-    let swipe = null;
-    const paint = async () => {
-      const list = chatWindows(await api.listThreads(), base);
-      if (!d.live) return;
-      const when = at => at ? new Date(at).toLocaleString('zh-CN', {hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'}) : '';
-      // A tap opens one; swiped left 改名 / 删除.
-      d.body.innerHTML = `<div class="pick-list" data-window-list>${list.map((t, i) => swipeRow(t.id, `<div class="list-row">${icon(i === 0 ? 'check' : 'chat')}<span><strong>${esc(t.label || (t.last ? preview(t.last) : '空的窗口'))}</strong><small>${i === 0 ? '正在用 · ' : ''}${t.count} 条${t.last ? ' · ' + when(t.last.at) : ''}</small></span></div>`,
-        [{key: 'rename', label: '改名', icon: 'edit'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}], {label: t.label || ''})).join('')}</div>`;
-      swipe?.dispose();
-      swipe = mountSwipeList(d.body.querySelector('[data-window-list]'), {ctx,
-        onTap: id => run(async () => { d.close(); await api.updateThread(id, {open: true}); open(id); }),
-        onAction: (key, id) => run(() => key === 'rename' ? rename(id) : drop(id))});
-    };
-    const run = task => ctx.win.Promise.resolve().then(task).catch(error => ctx.notify(error.message, {error: true}));
-    const rename = async id => {
-      const t = (await api.listThreads()).find(x => x.id === id);
-      const r = ctx.dialog('窗口的名字', `${field('名字', input('window-label', t?.label || '', 'text', 'maxlength="40" placeholder="比如：第二周目、平行世界"'))}<div class="actions">${btn('window-label-save', '保存', 'primary')}</div>`);
-      r.body.addEventListener('click', async ev => { if (!ev.target.closest('[data-action=window-label-save]')) return; await api.updateThread(id, {label: r.body.querySelector('[data-field=window-label]').value}); r.close(); render(); windowsSheet(base); });
-    };
-    const drop = async id => {
-      const last = chatWindows(await api.listThreads(), base).length <= 1;
-      if (!await ctx.confirm(last && group ? '删除这个群聊？' : '删除这个聊天窗口？', last && group ? '这是群里最后一个窗口，删掉后这个群就没有了。' : '这个窗口里的聊天记录和记忆会删掉，别的窗口不受影响。')) return windowsSheet(base);
-      // Whether it was open is read first: a redraw after the delete leaves a missing chat for the list.
-      const wasOpen = id === threadId;
-      await api.deleteThread(id);
-      const next = currentWindow(await api.listThreads(), base);
-      if (!next && group) forgetGroupAvatar(base);
-      if (wasOpen) { if (next) open(next.id); else { mode = 'list'; threadId = null; render(); } }
-      else render();
-      if (next) windowsSheet(base);
-    };
-    d.onClose(() => swipe?.dispose());
-    // 「＋」 works at once, also before the list is read.
-    d.overlay.addEventListener('click', e => {
-      if (!e.target.closest('[data-sheet-add]')) return;
-      run(async () => {
-        d.close();
-        const now = chatWindows(await api.listThreads(), base)[0] || base;
-        const t = await api.createThread(group ? {type: 'group', members: now.members, name: now.name, windowOf: groupKey(base), ...(now.watch ? {watch: true} : {}), ...(now.crowd ? {crowd: true} : {}), ...(now.scene ? {scene: now.scene} : {})} : {type: 'dm', members: [name]});
-        open(t.id); ctx.notify('新开了一个聊天窗口');
-      });
-    });
-    await paint();
-  }
-  /** Options for voice messages in every chat: what 转文字 shows, and whether it happens by itself. */
-  /** options: {over} — on top of the sheet open now (聊天设置), which comes back when this one shuts. */
-  function voiceTextSheet(options = {}) {
-    const draw = () => {
-      const o = voiceText();
-      return `<p class="help-copy">语音消息平时只显示语音条，长按（电脑上右键）选「转文字」才显示文字。</p>
-        <div class="field"><span>转文字显示</span><div class="segmented" style="margin:0">${[['translation', '中文译文'], ['original', '原文'], ['both', '原文和译文']].map(([k, l]) => `<button data-action="vt-mode" data-mode="${k}" aria-pressed="${o.mode === k}">${l}</button>`).join('')}</div></div>
-        <div class="setting-row"><span>新旧语音都自动转文字</span><input class="switch" type="checkbox" data-field="vt-auto" aria-label="语音自动转文字" ${o.auto ? 'checked' : ''}></div>`;
-    };
-    const d = sheet('语音消息', `<div class="vt-body">${draw()}</div>`, {
-      'vt-mode': b => { api.saveChatOptions({voiceText: {mode: b.dataset.mode}}); d.body.querySelector('.vt-body').innerHTML = draw(); render(); }
-    }, options);
-    d.body.addEventListener('change', e => {
-      if (!e.target.matches('[data-field=vt-auto]')) return;
-      try { api.saveChatOptions({voiceText: {auto: e.target.checked}}); render(); } catch (error) { ctx.notify(error.message); }
-    });
-  }
-  /** Where an avatar comes from, in words. */
-  function avatarState(key) {
-    const chat = api.getState().chat || {};
-    const chosen = chat.avatars?.[ownKey(key)];
-    if (chosen?.kind === 'photo') return '用的是相册里的照片';
-    if (chosen?.kind === 'builtin') {
-      const item = builtinAvatarById(chosen.avatarId);
-      return item ? `用的是内置头像 · ${item.name}` : '用的是内置头像';
-    }
-    if (chosen?.kind === 'text') return '只显示文字';
-    if (avatarPicture(key)) return key === 'me' ? '用的是酒馆里当前人设的头像' : '用的是酒馆角色卡的头像';
-    return chat.defaultAvatars !== false ? '用的是内置默认头像（点此更换）' : '只显示文字（酒馆里没有这个头像）';
-  }
-  /** Picks an avatar for the user ('me'), a contact, or a group: built-in library, album photo, device image, tavern default, or plain text/mosaic. */
-  async function avatarSheet(key, {title = '', reset = '用酒馆的头像', textLabel = '只显示文字'} = {}) {
-    const who = key === 'me' ? '我' : key, store = ownKey(key);
-    const cur = api.getState().chat.avatars?.[store];
-    const {pickReplacement} = await import('./replacement-album.js');
-    const selected = await pickReplacement(ctx, api, {
-      title: title || `${who}的头像`, accept: 'image/*',
-      selected: cur?.kind === 'photo' ? cur.photoId : '',
-      selectedBuiltin: cur?.kind === 'builtin' ? cur.avatarId : '',
-      builtinAvatars: true,
-      actions: [{value:'tavern', label:reset}, {value:'text', label:textLabel}]
-    });
-    if (!selected) return;
-    let value;
-    if (typeof selected === 'string') value = {kind:'photo', photoId:selected};
-    else if (selected.builtinId) value = {kind:'builtin', avatarId:selected.builtinId};
-    else if (selected.action) value = selected.action === 'text' ? {kind:'text'} : null;
-    else {
-      if (!/^image\//.test(selected.type)) { ctx.notify('请选择图片文件'); return; }
-      const photo = await api.addPhoto({name:selected.name, blob:selected});
-      value = {kind:'photo', photoId:photo.id};
-    }
-    api.saveChatOptions({avatars: {[store]:value}});
-    ctx.notify('头像已换好');
-  }
-  /** 来电 options: characters calling by themselves (off by default), and how long a call rings. */
-  function callsSheet(options = {}) {
-    const o = () => api.getState().calls;
-    const draw = () => `<div class="setting-row"><span>角色自己打来${help('角色可以给你打语音电话：接通后用 TA 的音色说话，你打字回。打开这里后，每隔几条正文回复，角色可能会自己打来；不打开时，聊天里角色偶尔也会直接打过来（聊天预设的「打电话」规则）。每句话都要调用一次模型并生成语音。')}</span><input class="switch" type="checkbox" data-field="call-auto" aria-label="角色自己打来" ${o().auto ? 'checked' : ''}></div>
-      <div class="field"><span>每几条正文回复可能打来一次</span><input data-field="call-every" type="number" min="1" max="100" value="${o().every}"></div>
-      <div class="field"><span>每天最多</span><input data-field="call-dailyMax" type="number" min="1" max="10" value="${o().dailyMax}"></div>
-      <div class="field"><span>响铃多久算未接（秒）</span><input data-field="call-ring" type="number" min="15" max="60" value="${o().ring}"></div>
-      <div class="setting-row"><span class="switch-label">通话声音像听筒${help('打开时，通话里的声音过一遍电话的窄频，像从听筒里传出来；关掉就是原本的声音，和语音缓存里的一样。')}</span><input class="switch" type="checkbox" data-field="call-effect" aria-label="通话声音像听筒" ${o().effect !== false ? 'checked' : ''}></div>`;
-    const d = sheet('来电', `<div class="calls-body">${draw()}</div>`, {}, options);
-    d.body.addEventListener('change', e => {
-      const key = e.target.dataset.field?.replace(/^call-/, '');
-      if (!key) return;
-      try { api.saveCalls({[key]: key === 'auto' || key === 'effect' ? e.target.checked : Number(e.target.value)}); d.body.querySelector('.calls-body').innerHTML = draw(); } catch (error) { ctx.notify(error.message); }
     });
   }
   // ---------- Decorative companions & 聊天设置 & 群设置 & 通话记录 (lazy-loaded) ----------
@@ -2057,6 +1741,26 @@ export function chatApp(ctx) {
   }
   const chatSettingsSheet = () => extraSheets().then(x => x.chatSettingsSheet());
   const groupSettingsSheet = () => extraSheets().then(x => x.groupSettingsSheet());
+  const groupRosterSheet = () => extraSheets().then(x => x.groupRosterSheet());
+  const personBriefSheet = (name, opts) => extraSheets().then(x => x.personBriefSheet(name, opts));
+  async function jumpToEarliest() {
+    if (!threadId || reading) return;
+    const id = threadId, turn = spaceTurn, space = spaceKey(), ticket = epoch;
+    reading++;
+    try {
+      const page = await api.getThread(id, {limit: SHOWN, startIndex: 0});
+      if (ticket !== epoch || !canReadThread(id, turn, space) || page?.id !== id) return;
+      for (const m of page.messages || []) pace.seen.add(m.id);
+      thread = page;
+      drawn = {thread: id, count: page.messages.length, from: 0, first: page.messages[0]?.id ?? null};
+      older = {top: 0};
+      stick = false;
+      jump = null;
+      await render(true);
+    } catch (error) {
+      if (ticket === epoch) ctx.notify(error.message, {error: true});
+    } finally { reading--; }
+  }
   const noticeSheet = (base, editing = false) => extraSheets().then(x => x.noticeSheet(base, editing));
   const callLog = m => extraSheets().then(x => x.callLog(m));
   async function changeConversation(action,id){
@@ -2110,9 +1814,11 @@ export function chatApp(ctx) {
   }
   function threadMenu() {
     const group = thread.type === 'group';
+    const totalMsgs = Number.isFinite(thread.totalMessages) ? thread.totalMessages : thread.messages.length;
     const d = ctx.dialog(thread.name, `<div class="pick-list">
       ${live && !thread.watch ? `<button class="list-row" data-menu="reroll">${icon('refresh')}<span><strong>重新回复最后一轮</strong></span></button>` : ''}
-      ${group ? `<button class="list-row" data-menu="group-settings">${icon('group')}<span><strong>群设置</strong><small>成员、群名、群头像、群公告、退群</small></span></button>` : ''}
+      ${group ? `<button class="list-row" data-menu="group-settings">${icon('group')}<span><strong>群设置</strong><small>成员（${groupHeadcount(thread)} 人）、群名、群头像、群公告、退群</small></span></button>` : ''}
+      ${totalMsgs > SHOWN ? `<button class="list-row" data-menu="jump-earliest">${icon('back')}<span><strong>跳到最早消息</strong><small>共 ${totalMsgs} 条历史消息，直接翻到第 1 条</small></span></button>` : ''}
       <button class="list-row" data-menu="windows">${icon('layers')}<span><strong>聊天窗口</strong><small>${group ? '这个群' : '和' + esc(shown(thread.members[0]))}开好几个聊天，切换、新开、删除</small></span></button>
       <button class="list-row" data-menu="memory">${icon('book')}<span><strong>记忆</strong><small>更早的聊天整理成的摘要和总结，可以改</small></span></button>
       <button class="list-row" data-menu="chat-settings">${icon('sliders')}<span><strong>聊天设置</strong><small>${esc(settingsLine())}</small></span></button>
@@ -2123,7 +1829,9 @@ export function chatApp(ctx) {
       d.close();
       ctx.win.Promise.resolve().then(async () => {
         if (action === 'reroll') await reroll();
+        if (action === 'group-roster') groupRosterSheet();
         if (action === 'group-settings') groupSettingsSheet();
+        if (action === 'jump-earliest') await jumpToEarliest();
         if (action === 'chat-settings') chatSettingsSheet();
         if (action === 'rename') {
           const r = ctx.dialog('改群名', `${field('群名', input('rename', thread.name, 'text', 'maxlength="40"'))}<div class="actions">${btn('rename-save', '保存', 'primary')}</div>`);
@@ -2274,7 +1982,22 @@ export function chatApp(ctx) {
     poppedReact = had ? null : {mid, emoji, at: Date.now()};
     await api.updateChatMessage(threadId, mid, {react: {from: 'me', emoji}});
   }
-  v.on('dblclick', '[data-pat]', el => { if (!selecting) return pat(el.dataset.pat); });
+  let patTapTimer = 0;
+  v.on('click', '[data-pat]', el => {
+    if (selecting) return;
+    const who = el.dataset.pat;
+    ctx.win.clearTimeout(patTapTimer);
+    patTapTimer = ctx.win.setTimeout(() => { patTapTimer = 0; if (!v.disposed && !selecting) personBriefSheet(who); }, 230);
+  });
+  v.on('keydown', '[data-pat]', (el, e) => {
+    if (selecting || !['Enter', ' '].includes(e.key)) return;
+    e.preventDefault();
+    personBriefSheet(el.dataset.pat);
+  });
+  v.on('dblclick', '[data-pat]', el => {
+    ctx.win.clearTimeout(patTapTimer); patTapTimer = 0;
+    if (!selecting) return pat(el.dataset.pat);
+  });
   v.on('dblclick', '.msg[data-mid] .chat-bubble', (el, e) => {
     if (e.target.closest?.('a, summary, .chat-web-trace, .m-react')) return;
     quickReactBubble(el.closest('.msg[data-mid]'));
@@ -2358,7 +2081,10 @@ export function chatApp(ctx) {
   v.root.addEventListener('error', e => { if (e.target.tagName === 'IMG') e.target.closest?.('.chat-sticker, .sticker-cell')?.classList.add('broken'); }, true);
   v.on('click', '[data-action]', async el => {
     const action = el.dataset.action;
-    if (mode === 'list' && tab === 'moments' && await moments.click(el)) return;
+    if (mode === 'list' && tab === 'moments') {
+      if (action === 'retry-moments') { momentsError = ''; render(); return; }
+      if (momentsMod && await momentsMod.click(el)) return;
+    }
     // The click that ends a long-press on a conversation only opened its menu.
     // The click that ends a long-press only closes the press, it does not play or open anything.
     if (Date.now() - pressedAt < 700 && el.closest('.msg')) return;
@@ -2370,7 +2096,7 @@ export function chatApp(ctx) {
         if (tab !== el.dataset.tab) { v.root.dataset.switching = el.dataset.tab; ctx.win.clearTimeout(switchTimer); switchTimer = ctx.win.setTimeout(() => delete v.root.dataset.switching, 420); }
         // The tab lights up at once; the page follows when it is read.
         for (const b of v.root.querySelectorAll('.qq-tabs [data-tab]')) b.setAttribute('aria-pressed', String(b === el));
-        tab = el.dataset.tab; search = ''; if (tab === 'moments') moments.only(''); else moments.closeDock?.(); v.root.scrollTop = 0; render(); break;
+        tab = el.dataset.tab; search = ''; if (tab === 'moments') { momentsFilter = ''; momentsMod?.only(''); } else momentsMod?.closeDock?.(); v.root.scrollTop = 0; render(); break;
       }
       case 'open-hit': await open(el.dataset.id, el.dataset.mid); break;
       case 'open': {
@@ -2408,6 +2134,9 @@ export function chatApp(ctx) {
       case 'me-presets': ctx.open('presets'); ctx.showPresetKind?.('chat'); break;
       case 'dm-open': await openDm(el.dataset.name); break;
       case 'profile': profileOf = el.dataset.name; mode = 'profile'; render(); break;
+      case 'profile-brief': personBriefSheet(profileOf); break;
+      case 'group-roster': groupRosterSheet(); break;
+      case 'dm-brief': if (thread?.members?.[0]) personBriefSheet(thread.members[0]); break;
       case 'profile-chat': await openDm(profileOf); break;
       case 'song': { const m = thread?.messages.find(x => x.id === el.dataset.mid); if (m?.song?.draft && await openWritten(m.song)) break; if (m?.song) { ctx.notify(`正在找「${m.song.title}」……`); api.musicPlay?.({...m.song, from: 'share'}).catch(error => ctx.notify(error.message, {error: true})); } break; }
       case 'play-song': api.musicPlay?.({title: el.dataset.title, artist: el.dataset.artist, from: 'share'}).catch(error => ctx.notify(error.message, {error: true})); break;
@@ -2524,7 +2253,7 @@ export function chatApp(ctx) {
         });
         break;
       }
-      case 'profile-moments': mode = 'list'; tab = 'moments'; moments.only(profileOf); render(); break;
+      case 'profile-moments': mode = 'list'; tab = 'moments'; momentsFilter = profileOf; momentsMod?.only(profileOf); render(); break;
       case 'star': {
         const list = starred(), on = !list.includes(profileOf);
         api.saveChatOptions({starred: on ? [...list, profileOf] : list.filter(n => n !== profileOf)});
@@ -2922,7 +2651,7 @@ export function chatApp(ctx) {
     autoFor = null; pace.thread = null; pace.queue = []; pace.hidden.clear(); pace.timer = 0;
     mode = 'list'; tab = 'msgs'; threadId = thread = null; selecting = quote = panel = contactDraft = null;
     search = ''; searching = false; hits = jump = null; knownThreads = []; unreadTotal = freshMoments = 0;
-    drawn.thread = null; older = unreadMark = null; unseen = 0; farUp = false; poppedReact = null; left = null; rowCache.clear(); searchStatuses.clear(); photoURLs.clear(); bubbleURLs.clear(); petsLayer.detach(); moments.clear?.(); moments.only('');
+    drawn.thread = null; older = unreadMark = null; unseen = 0; farUp = false; poppedReact = null; left = null; rowCache.clear(); searchStatuses.clear(); photoURLs.clear(); bubbleURLs.clear(); petsLayer.detach(); momentsFilter = ''; momentsMod?.clear?.(); momentsMod?.only('');
     watchMessageList(null); v.root.classList.remove('chat-mode'); v.draw('');
     for (const d of [...dialogs]) d.close();
     return true;
@@ -3013,9 +2742,9 @@ export function chatApp(ctx) {
     render();
   };
   /** 动态, from the tavern page's 动态小窗. */
-  v.showMoments = () => { mode = 'list'; tab = 'moments'; threadId = null; search = ''; moments.only(''); v.root.scrollTop = 0; render(); };
+  v.showMoments = () => { mode = 'list'; tab = 'moments'; threadId = null; search = ''; momentsFilter = ''; momentsMod?.only(''); v.root.scrollTop = 0; render(); };
   const dispose = v.dispose;
-  v.dispose = () => { watchMessageList(null); recordingSheet?.close(); stopRecordingPlayback(); conversationSwipe?.dispose(); stopSpace?.(); ctx.win.clearTimeout(hitTimer); ctx.win.clearTimeout(autoTimer); ctx.win.clearTimeout(pace.timer); moments.dispose(); photoURLs.dispose(); bubbleURLs.dispose(); dispose(); };
+  v.dispose = () => { watchMessageList(null); ctx.win.clearTimeout(patTapTimer); recordingSheet?.close(); stopRecordingPlayback(); conversationSwipe?.dispose(); stopSpace?.(); ctx.win.clearTimeout(hitTimer); ctx.win.clearTimeout(autoTimer); ctx.win.clearTimeout(pace.timer); momentsMod?.dispose(); momentsMod = null; momentsPromise = null; photoURLs.dispose(); bubbleURLs.dispose(); dispose(); };
   Promise.resolve(render()).catch(error => { if (!v.disposed) ctx.notify(error.message, {error: true}); });
   return v;
 }

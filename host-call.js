@@ -161,6 +161,7 @@ export function createCallHost({context, settings, backend, notice, ringing = ()
     const history = nonSysHistory.slice(-CALL_LIMITS.history);
     const voiceFormat = backend.voiceFormat();
     const callAudience = {mode: 'character', character: c.name, characters: [c.name], app: 'call'};
+    await memory?.ensureStoryReady?.();
     const callPeopleFallback = {knownPeople: (backend.contacts?.() || []).map(x => x?.name).filter(Boolean)};
     const scopeLines = lines => (memory?.filterStoryLines ? memory.filterStoryLines(lines, callAudience) : filterStoryLinesForAudience(lines, callAudience, callPeopleFallback));
     const exact = preset.storyMode === 'exact'

@@ -34,6 +34,7 @@ export function createSongHost({context, settings, backend, memory = null}) {
     const songAudience = who
       ? {mode: 'character', character: who.name, characters: [who.name], app: 'song'}
       : {mode: 'omniscient', app: 'song_player'};
+    if (useStory) await memory?.ensureStoryReady?.();
     const rawStory = useStory ? await readStoryLines(ctx.chat, preset, user, settings().narration) : [];
     const story = who
       ? (memory?.filterStoryLines ? memory.filterStoryLines(rawStory, songAudience) : filterStoryLinesForAudience(rawStory, songAudience, {knownPeople: (backend.contacts?.() || []).map(c => c?.name).filter(Boolean)}))

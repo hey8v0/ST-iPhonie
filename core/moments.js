@@ -8,10 +8,10 @@
 //   【评论】名字：内容          a comment; 「名字 回复 名字：内容」 answers someone
 // The rules come from the chat preset: its rules marked for 朋友圈, plus its story length and posts per refresh.
 import {promptText} from './prompt-rules.js';
-import {plainStory} from './chat.js';
+import {plainStory, inSpace, roleInSpace} from './chat.js';
 import {isPlaceholderRole} from './protocol.js';
 import {parseTavernDate} from './prompt-time.js';
-import {extractStoryTimeFromText} from './story/facts/scene-frame.js';
+import {extractStoryTimeFromText} from './story-time-parse.js';
 
 export const MOMENTS_LIMITS = Object.freeze({posts: 300, comments: 60, text: 2000, people: 12, story: 40, perRefresh: 5, visibilityNames: 50});
 export const MOMENT_VISIBILITY_MODES = Object.freeze(['all', 'private', 'only', 'except']);
@@ -25,6 +25,26 @@ export function normalizeVisibility(raw) {
   const names = [...new Set((Array.isArray(raw.names) ? raw.names : []).map(n => String(n ?? '').slice(0, 40).trim()).filter(n => n && n !== 'me'))].slice(0, MOMENTS_LIMITS.visibilityNames);
   if (mode === 'except' && !names.length) return null;
   return {mode, names};
+}
+
+/**
+ * Whether a 朋友圈 post belongs to the active partition `space` (`null` when 分区 is off).
+ * When 分区 is on (`card` / `chat`), respects explicit `post.space` / `post.save`, and also blocks legacy untagged
+ * posts whose author is explicitly bound only to other card(s)/save(s) so card A's posts cannot leak into card B.
+ */
+export function momentInSpace(post, space, settings = null) {
+  if (!space) return true;
+  if (space.pending) return false;
+  if (!inSpace(post, space)) return false;
+  if (post?.space || post?.save || !post?.author || post.author === 'me' || !settings) return true;
+  if ((space.members || []).includes(post.author)) return true;
+  const routes = (settings.routes || []).filter(r => r?.name === post.author);
+  const taggedRoutes = routes.filter(r => Array.isArray(r.cards) && r.cards.length > 0);
+  if (taggedRoutes.length > 0) return taggedRoutes.some(r => roleInSpace(r, space));
+  const manuals = (settings.chat?.contacts || []).filter(c => c?.name === post.author);
+  const taggedManuals = manuals.filter(c => c.space || c.save);
+  if (taggedManuals.length > 0) return taggedManuals.some(c => inSpace(c, space));
+  return true;
 }
 
 /** Whether `name` (character name or 'me') is allowed to see `post`. */

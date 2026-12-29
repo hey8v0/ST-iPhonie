@@ -139,6 +139,8 @@ export interface GeneralSettings {
     waveformEnabled: boolean;
     /** Built-in wallpapers move slowly (clouds, stars, bubbles, leaves, fireflies). */
     wallpaperMotion?: boolean;
+    /** 3-tier global motion intensity preference ('system' follows prefers-reduced-motion; 'light' dials down heavy blur/particles/travel). */
+    motionLevel?: 'system' | 'full' | 'light';
     /** Story requests send older replies without voice tags (each line becomes its translation). */
     stripVoice?: boolean;
     /** Keep the newest voiced reply as it is, as an example of the format (off by default). */
@@ -1608,6 +1610,12 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     musicPrev(): Promise<void>;
     musicStop(): void;
     musicSeek(seconds: number): void;
+    /** 音乐定时关闭（0/'off' 关闭，'track' 播完当前这首暂停，正整数分钟定时暂停）。 */
+    musicSleepTimer?(option: number | 'off' | 'track'): { mode: 'off' | 'timer' | 'track'; endsAt: number; remainingMs: number; minutes: number };
+    /** 纯本地零 Token 批量读取人物简介（自定义简介、剧情档案、人设/角色卡、世界书匹配）。 */
+    contactBriefs?(names: string[]): Promise<Record<string, { name: string; bio: string; headline: string; persona: string; cardText: string; storySummary: { fields: Array<{ label: string; value: string }>; relations: string[] } | null; loreEntries: Array<{ book: string; title: string; text: string }> }>>;
+    /** 纯本地零 Token 读取单个人物简介。 */
+    contactBrief?(name: string): Promise<{ name: string; bio: string; headline: string; persona: string; cardText: string; storySummary: { fields: Array<{ label: string; value: string }>; relations: string[] } | null; loreEntries: Array<{ book: string; title: string; text: string }> }>;
     /** New 朋友圈 posts from the characters (one model request). */
     momentsRefresh(): Promise<MomentPost[]>;
     /** 衣柜 (tavern side): a piece's photo recognized by a model that sees; an outfit put together; a 试穿图 drawn (code 'PAID' with prompt until allowPaid). */
@@ -1693,6 +1701,7 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     storyExactInfo(preset?: object): Promise<{available: boolean; reason: string; presetName?: string; entries: Array<{id: string; title: string; text: string}>}>;
     storySources(): Array<{ key: string; name: string; chars: number; preview: string; picked: boolean; text?: string; position?: number; depth?: number; role?: number }>;
     /** 剧情 App (host-story.js): snapshot, activation, summaries, drafts, facts, vector recall, prompt inspection, settings. */
+    storyReady?(): Promise<boolean>;
     storySnapshot?(): Record<string, any>;
     storyActivate?(mode?: 'global' | 'auto' | 'tagged' | 'manual' | { mode?: 'global' | 'auto' | 'tagged' | 'manual'; autoActivateNewChats?: boolean }): Promise<Record<string, any>>;
     storyApplyMode?(mode: 'auto' | 'tagged' | 'manual'): Promise<Record<string, any>>;
@@ -1726,6 +1735,7 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     storyDeleteFactCard?(id: string): Promise<Record<string, any>>;
     storyMergeFactCards?(targetId: string, sourceId: string): Promise<Record<string, any>>;
     storyResolveFactConflict?(id: string, choice: 'accept' | 'keep'): Promise<Record<string, any>>;
+    storyResolveAllFactConflicts?(choice: 'accept' | 'keep'): Promise<Record<string, any>>;
     storyUndoFacts?(): Promise<Record<string, any>>;
     storyFactCardHistory?(id: string): Array<Record<string, any>>;
     storyImportLegacyFacts?(): Promise<Record<string, any>>;

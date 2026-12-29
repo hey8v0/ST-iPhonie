@@ -7,12 +7,13 @@
 
 import { createView, esc, btn, field, input, select, textArea, heading, empty, help, avatar } from './common.js';
 import { icon, spark } from './icons.js';
-import { currentDm } from '../core/chats.js';
-import { buildBondGraph } from '../core/journal/model.js';
+import { currentDm } from '../core/chat-windows.js';
+import { buildBondGraph } from '../core/journal/bond-graph.js';
 import { pickReplacement } from './replacement-album.js';
 import { objectURLs } from './object-urls.js';
 import { createJournalCalendarController } from './journal-calendar.js';
-import { openJournalDrawDialog } from './journal-draw.js';
+
+const openJournalDraw = (ctx, opts) => import('./journal-draw.js').then(({ openJournalDrawDialog }) => openJournalDrawDialog(ctx, opts));
 
 const PORTRAIT_KEY = 'st-iphonie-journal-portrait';
 const HERO_LOOKS_KEY = 'st-iphonie-journal-hero-looks';
@@ -555,7 +556,10 @@ export function journalApp(ctx) {
       <div class="jn-rpg-right">
         <div class="jn-rpg-head-row">
           <span class="jn-tag-diamond"><i></i>PROFILE</span>
-          ${!isSubpage ? `<button type="button" class="jn-expand-btn" data-action="open-char" data-id="${esc(c.id)}">全屏志${icon('next')}</button>` : ''}
+          <div class="jn-rpg-head-acts">
+            ${!isSubpage ? `<button type="button" class="jn-expand-btn" data-action="open-char" data-id="${esc(c.id)}">全屏志${icon('next')}</button>` : ''}
+            <button type="button" class="jn-expand-btn jn-hide-char-btn" data-action="hide-char" data-name="${esc(c.name)}" title="移出手账" aria-label="将 ${esc(c.name)} 移出手账">${icon('eyeClosed')}${isSubpage ? '<span>移出手账</span>' : ''}</button>
+          </div>
         </div>
         ${c.meters?.length ? `<div class="jn-meters">${c.meters.slice(0, 2).map(m => gaugeHTML(m, false)).join('')}</div>` : ''}
         ${hasMetaPills ? `<div class="jn-rpg-meta">
@@ -781,8 +785,34 @@ export function journalApp(ctx) {
     }).join('')}</div>`;
   }
 
+  function openHiddenCharsDialog() {
+    const list = snap?.hiddenCharacters || [];
+    if (!list.length) {
+      ctx.notify('当前聊天手账里没有已隐藏的人物');
+      return;
+    }
+    const d = ctx.dialog('已隐藏人物', `<div class="pick-list">
+      ${list.map(name => `<button type="button" class="list-row" data-restore-char="${esc(name)}">${icon('person')}<span><strong>${esc(name)}</strong><small>点此恢复到当前聊天的手账人物台</small></span></button>`).join('')}
+      ${list.length > 1 ? `<button type="button" class="list-row" data-restore-char="*">${icon('refresh')}<span><strong>恢复全部已隐藏人物</strong><small>将以上 ${list.length} 项全部放回手账</small></span></button>` : ''}
+    </div>`);
+    d.body.addEventListener('click', async e => {
+      const b = e.target.closest('[data-restore-char]');
+      if (!b) return;
+      const target = b.dataset.restoreChar || '';
+      d.close();
+      try {
+        snap = await api.journalSaveManual?.({ kind: 'restore-character', name: target });
+        ctx.notify(target === '*' ? '已恢复全部隐藏人物' : `已将「${target}」恢复到手账`);
+        render();
+      } catch (error) {
+        ctx.notify(error?.message || '恢复失败', { error: true });
+      }
+    });
+  }
+
   function openMenu() {
     const syncOn = snap?.chatSync === true;
+    const hiddenCount = (snap?.hiddenCharacters || []).length;
     const d = ctx.dialog('手账选项', `<div class="pick-list">
       <button type="button" class="list-row" data-menu="cal-config">
         ${icon('calendar')}<span><strong>剧情日历与历法设置</strong><small>切换公历/架空历法/副本倒计时，控制是否影响正文</small></span>
@@ -805,8 +835,10 @@ export function journalApp(ctx) {
       <button type="button" class="list-row" data-menu="add-item">${icon('plus')}<span><strong>手动记一件道具</strong><small>放进当前聊天的背包格子</small></span></button>
       <button type="button" class="list-row" data-menu="add-quest">${icon('flag')}<span><strong>手动记一条委托 / 线索</strong><small>贴到当前聊天的委托板</small></span></button>
       <button type="button" class="list-row" data-menu="add-place">${icon('pin')}<span><strong>手动记一个路标地点</strong><small>加入当前聊天的探索路标</small></span></button>
+      ${hiddenCount ? `<button type="button" class="list-row" data-menu="hidden-chars">${icon('eyeClosed')}<span><strong>已隐藏人物（${hiddenCount}）</strong><small>查看或恢复已移出手账的人物</small></span></button>` : ''}
       <button type="button" class="list-row" data-menu="refresh">${icon('refresh')}<span><strong>立即重新读取</strong><small>同步当前楼层 MVU 与剧情事实</small></span></button>
       <button type="button" class="list-row" data-menu="story">${icon('story')}<span><strong>打开剧情 App</strong><small>管理摘要、事实卡与向量检索</small></span></button>
+      <button type="button" class="list-row" data-menu="reset-journal">${icon('trash')}<span><strong>清空本聊天手账</strong><small>重置手账记录、日历与隐藏人物，不影响酒馆聊天与角色 App</small></span></button>
     </div>`);
     d.body.addEventListener('click', async e => {
       const b = e.target.closest('[data-menu]');
@@ -833,8 +865,19 @@ export function journalApp(ctx) {
       } else if (act === 'add-item') openManualDialog('item');
       else if (act === 'add-quest') openManualDialog('quest');
       else if (act === 'add-place') openManualDialog('place');
+      else if (act === 'hidden-chars') openHiddenCharsDialog();
       else if (act === 'refresh') { await load(); ctx.notify('手账已刷新'); }
       else if (act === 'story') ctx.open('story');
+      else if (act === 'reset-journal') {
+        if (!await ctx.confirm('清空当前聊天的手账记录？', '只重置当前聊天在手账里保存的物品、任务、地点、备注、日历与隐藏人物，不影响酒馆原聊天、MVU 变量与角色 App。')) return;
+        snap = await api.journalDeleteManual?.('reset', '');
+        activeCharId = '';
+        detailCharId = '';
+        graphFocus = 'me';
+        selectedItemId = '';
+        ctx.notify('已清空当前聊天手账');
+        render();
+      }
     });
   }
 
@@ -927,7 +970,7 @@ export function journalApp(ctx) {
       } else if (act === 'draw') {
         d.close();
         const heroRoute = (api.getState?.()?.routes || []).find(r => r.name === heroName || (r.aliases || []).includes(heroName));
-        openJournalDrawDialog(ctx, {
+        openJournalDraw(ctx, {
           target: 'hero',
           name: heroName,
           appearance: heroRoute?.appearance || '',
@@ -941,7 +984,7 @@ export function journalApp(ctx) {
             api.recordLifeEvent?.({ kind: 'photo', scope: 'public', text: `在手账给自己画了一张新立绘`, dedupKey: `hero-draw:${heroName}` });
             ctx.notify(scope === 'global' ? '已设为全局默认主角立绘（已加入相册保护）' : '已设为本聊天主角立绘（已加入相册保护）');
           },
-        });
+        }).catch(err => ctx.notify(err?.message || '绘图窗口加载失败', { error: true }));
       } else if (act === 'preview') {
         d.close();
         ctx.dialog(`${heroName} · 主角立绘`, `<img class="jn-sprite-preview" src="${esc(current.url)}" alt="${esc(heroName)}">`);
@@ -978,7 +1021,7 @@ export function journalApp(ctx) {
         ctx.notify(`已为「${name}」绑定道具图标`);
         render();
       } else if (mode === 'draw') {
-        openJournalDrawDialog(ctx, {
+        openJournalDraw(ctx, {
           target: 'item',
           name,
           desc,
@@ -993,7 +1036,7 @@ export function journalApp(ctx) {
             ctx.notify(`已为「${name}」应用透明底道具图标（已加入相册保护）`);
             render();
           },
-        });
+        }).catch(err => ctx.notify(err?.message || '绘图窗口加载失败', { error: true }));
       } else if (mode === 'clear') {
         snap = await api.journalSetItemPhoto?.(name, '');
         ctx.notify('已恢复默认纹章');
@@ -1149,7 +1192,7 @@ export function journalApp(ctx) {
         const cname = el.dataset.name || '';
         const ch = (snap?.characters || []).find(x => x.name === cname);
         const route = (api.getState?.()?.routes || []).find(r => r.name === cname || (r.aliases || []).includes(cname));
-        openJournalDrawDialog(ctx, {
+        openJournalDraw(ctx, {
           target: 'character',
           name: cname,
           appearance: route?.appearance || '',
@@ -1176,10 +1219,23 @@ export function journalApp(ctx) {
             api.recordLifeEvent?.({ kind: 'photo', scope: 'direct', actors: [cname], text: `在手账为${cname}画了一张新立绘`, dedupKey: `char-draw:${cname}` });
             ctx.notify(`已为「${cname}」应用新立绘`);
           },
-        });
+        }).catch(err => ctx.notify(err?.message || '绘图窗口加载失败', { error: true }));
         break;
       }
       case 'open-char': detailCharId = el.dataset.id; activeCharId = el.dataset.id; render(); break;
+      case 'hide-char': {
+        const name = String(el.dataset.name || '').trim();
+        if (!name) break;
+        if (!await ctx.confirm(`将「${name}」移出手账？`, '只在当前聊天的手账里隐藏，不影响酒馆原聊天和角色 App；之后可在右上角「⋯ → 已隐藏人物」里随时恢复。')) break;
+        snap = await api.journalDeleteManual?.('character', name);
+        const remaining = snap?.characters || [];
+        if (detailCharId && !remaining.some(x => x.id === detailCharId)) detailCharId = '';
+        if (activeCharId && !remaining.some(x => x.id === activeCharId)) activeCharId = remaining[0]?.id || '';
+        if (graphFocus !== 'me' && !remaining.some(x => x.id === graphFocus)) graphFocus = 'me';
+        ctx.notify(`已将「${name}」移出手账`);
+        render();
+        break;
+      }
       case 'go-calendar': tab = 'world'; worldSub = 'calendar'; detailCharId = ''; render(); break;
       case 'go-quests': tab = 'world'; worldSub = 'quests'; render(); break;
       case 'go-places': tab = 'world'; worldSub = 'places'; render(); break;

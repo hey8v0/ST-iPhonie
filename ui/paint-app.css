@@ -1,4 +1,62 @@
 /* Lazy-loaded app styles extracted from phone.css (paint). Preserves R09-D legacy color-mix fallbacks. */
+/* Brush library, layers panel, and adjust sheet styles moved from phone.css (R4-F, preserves cascade). */
+.pb-lib{display:grid;grid-template-columns:minmax(64px,26%) 1fr;gap:10px;align-items:start}
+.pb-groups{position:sticky;top:0;display:flex;flex-direction:column;gap:4px}
+.pb-groups button,.pb-import{min-height:36px;padding:6px 10px;border-radius:11px;text-align:left;font-size:13px;font-weight:800;line-height:1.3;color:var(--ink);background:var(--card2);overflow-wrap:anywhere}
+.pb-groups button[aria-pressed=true]{color:var(--on-accent);background:var(--accent-btn)}
+.pb-import{display:flex;align-items:center;margin-top:6px;color:var(--accent-ink);background:var(--accent-soft)}
+.pb-list{min-width:0}
+.pb-list .actions{margin:0 0 6px}
+.pb-list .pick-list{margin:0}
+.pl-head{display:flex;align-items:center;justify-content:flex-end;gap:10px;margin-bottom:8px}
+.pl-head .chip-button{min-width:44px;font-size:20px}
+.pl-list{display:flex;flex-direction:column;gap:6px}
+.pl-row.dragging[data-drag-count]::after{content:attr(data-drag-count);position:absolute;inset:5px 5px auto auto;display:grid;place-items:center;min-width:19px;height:19px;padding:0 4px;border-radius:999px;background:var(--accent-btn);color:var(--on-accent);font-size:11px;font-weight:700;pointer-events:none}
+.pl-row.dragging[data-drag-count] .pl-main::after{
+  content:'';position:absolute;top:100%;inset-inline:9px;height:5px;box-sizing:border-box;
+  border:1px solid var(--line);border-top:0;border-radius:0 0 8px 8px;background:var(--card2);pointer-events:none
+}
+.pl-row.dragging[data-drag-count]:not([data-drag-count="2"]) .pl-main::after{
+  box-shadow:0 4px 0 -1px var(--card2),0 5px 0 -1px var(--line)
+}
+@media (prefers-reduced-motion:no-preference){
+  .pl-row.dragging[data-drag-count] .pl-main::after{animation:drag-edge-lift .16s cubic-bezier(.2,.8,.25,1) both}
+}
+.pl-list [data-layer-drop="before"]{box-shadow:inset 0 2px var(--accent)}
+.pl-list [data-layer-drop="after"]{box-shadow:inset 0 -2px var(--accent)}
+.pl-list [data-layer-drop="inside"]{box-shadow:inset 0 0 0 2px var(--accent)}
+.pl-under{position:absolute;inset:0 0 0 auto;display:flex}
+.pl-under button{width:56px;font-size:12.5px;font-weight:800;color:#fff;background:#8a93a6}
+.pl-under button:nth-child(2){background:#3a9cf0}
+.pl-under .pl-del{background:#e0465e}
+.pl-under button:disabled{opacity:.4}
+.pl-main{position:relative;display:flex;align-items:center;gap:10px;min-height:58px;padding:6px 10px;background:var(--card);transition:transform .22s cubic-bezier(.2,.8,.2,1);touch-action:pan-y;user-select:none;-webkit-user-select:none}
+.pl-clip{position:absolute;left:8px;font-weight:900;color:var(--accent-ink)}
+.pl-name{flex:1;min-width:0;display:grid}
+.pl-name strong{font-size:14px;font-weight:800;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pl-name small{font-size:11px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pl-rename{height:30px;padding:0 8px;border-radius:8px;font:inherit;font-weight:800}
+.pl-mode{min-width:34px;height:30px;padding:0 6px;border-radius:9px;font-size:13px;font-weight:900;color:var(--accent-ink);background:var(--accent-soft)}
+.pl-eye{width:22px;height:22px;accent-color:var(--accent);flex:none}
+.pl-options{display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:6px}
+.pl-options button{min-height:38px;padding:0 4px;white-space:nowrap;border-radius:10px;font-size:12.5px;font-weight:800;color:var(--ink);background:var(--card)}
+.pl-options button[aria-pressed=true]{color:var(--on-accent);background:var(--accent-btn)}
+.pl-options button:disabled{opacity:.4}
+.pl-bg{background:none}
+.pl-bg .pl-main input[type=color]{width:44px;height:44px;padding:0;border:0;border-radius:8px;background:none;flex:none}
+.pl-panel>.popup-select{width:100%}.pl-history{display:grid;place-items:center;width:34px;height:36px;color:var(--accent-ink)}.pl-history .icon{width:20px;height:20px}.pl-redo svg{transform:scaleX(-1)}.pl-head>.pl-history:nth-child(2){margin-right:auto}.pl-head .pl-selection-count{font-size:12px;color:var(--ink2)}.pl-head .chip-button{font-size:13px}.pl-head [data-pl=add]{font-size:20px}.pl-group-head{display:flex;align-items:center;gap:7px;min-height:44px;padding:4px 10px;border-radius:12px;background:var(--card2)}.pl-group-head strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}.pl-group-head button{display:grid;place-items:center;min-width:30px;min-height:32px}.pl-group-head .icon{width:18px;height:18px}.pl-group-head input{width:22px;height:22px;accent-color:var(--accent)}
+.pl-group-head .pl-group-rename{flex:1;min-width:0;width:0;padding:6px 8px;font-size:13px}
+.pl-under{gap:6px;padding:0 6px;align-items:center}
+.pl-under button{width:48px;height:calc(100% - 12px);min-height:40px;border-radius:14px;color:var(--accent-ink);background:var(--accent-soft);opacity:0;transform:translateX(18px) scale(.6);transition:transform .46s cubic-bezier(.2,1.35,.3,1),opacity .22s,filter .15s}
+.pl-under button:nth-child(2){background:var(--accent-soft)}
+.pl-under .pl-del{color:var(--on-danger,#fff);background:var(--danger)}
+.pl-under button:active{filter:brightness(.92)}
+.pl-main{transition:transform .5s cubic-bezier(.2,1.22,.32,1),background .2s}
+.adjust-panel{display:grid;gap:2px;padding:4px 2px}
+.adjust-row{display:grid;grid-template-columns:3.4em 1fr 3.6em;align-items:center;gap:10px;min-height:38px;font-size:13px;font-weight:700;color:var(--ink)}
+.adjust-row output{font-size:12px;font-weight:700;color:var(--ink2);text-align:right;font-variant-numeric:tabular-nums}
+.adjust-row .slider{min-height:28px;margin:0}
+.adjust-actions{margin-top:6px}
 .paint-works{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
 .paint-work{position:relative;display:flex;flex-direction:column;gap:6px;min-width:0}
 .paint-thumb{display:grid;place-items:center;aspect-ratio:3/4;padding:8px;border-radius:18px;background:var(--card2);box-shadow:var(--shadow);overflow:hidden}

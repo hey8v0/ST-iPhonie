@@ -167,6 +167,53 @@ export function restoreScroll(container, saved, {restoreTop = true, restoreDetai
   }
 }
 
+const actionDoneTimers = new WeakMap();
+/** Briefly marks a button as completed after an async action genuinely succeeds. */
+export function markActionDone(el, {win = el?.ownerDocument?.defaultView, duration = 1400} = {}) {
+  if (!el || !el.isConnected) return;
+  const prev = actionDoneTimers.get(el);
+  if (prev) win?.clearTimeout?.(prev);
+  el.dataset.actionDone = 'true';
+  const timer = win?.setTimeout?.(() => {
+    actionDoneTimers.delete(el);
+    if (el.isConnected && el.dataset.actionDone === 'true') delete el.dataset.actionDone;
+  }, duration);
+  if (timer) actionDoneTimers.set(el, timer);
+}
+
+const imageSwapTokens = new WeakMap();
+/**
+ * Decode-before-swap helper: keeps the existing image on screen while pre-decoding `url`, and guarantees that stale
+ * slower decode tasks never overwrite a newer assignment on the same `<img>`.
+ */
+export function swapImageDecoded(win, img, url, {alt, onReady} = {}) {
+  if (!img) return Promise.resolve(false);
+  const token = (imageSwapTokens.get(img) || 0) + 1;
+  imageSwapTokens.set(img, token);
+  const commit = () => {
+    if (imageSwapTokens.get(img) !== token || !img.isConnected) return false;
+    if (img.getAttribute('src') !== url) img.src = url;
+    if (alt !== undefined) img.alt = alt;
+    img.hidden = false;
+    onReady?.(img);
+    return true;
+  };
+  if (!url) return Promise.resolve(false);
+  if (img.getAttribute('src') === url && img.complete) return Promise.resolve(commit());
+  const ImgCtor = win?.Image;
+  if (typeof ImgCtor !== 'function') return Promise.resolve(commit());
+  try {
+    const pre = new ImgCtor();
+    pre.src = url;
+    if (typeof pre.decode === 'function') {
+      return pre.decode().then(() => commit(), () => commit());
+    }
+    return Promise.resolve(commit());
+  } catch {
+    return Promise.resolve(commit());
+  }
+}
+
 export function createView(ctx, name) {
   const root = ctx.doc.createElement('section');
   root.className = 'view';
@@ -176,36 +223,55 @@ export function createView(ctx, name) {
   let disposed = false, backAt = 0, drawnPath = [];
   const parentPositions = new Map();
   // ---------- motion between drawings of the page ----------
-  const motionOn = () => typeof root.animate === 'function' && !ctx.win.matchMedia?.('(prefers-reduced-motion: reduce)').matches && root.isConnected;
+  const motionMode = () => {
+    if (ctx.win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return 'reduce';
+    const m = ctx.doc.documentElement.dataset.motion;
+    return m === 'reduce' || m === 'light' ? m : 'full';
+  };
+  const motionOn = () => typeof root.animate === 'function' && motionMode() !== 'reduce' && root.isConnected;
+  const isRowInView = (rect, box) => !box?.height || (rect.bottom >= box.top - 40 && rect.top <= box.bottom + 40);
   root.addEventListener('click', e => { if (e.target.closest?.(BACKWARD)) backAt = Date.now(); }, {capture: true, signal: controller.signal});
   function measure() {
-    const rows = new Map();
-    for (const el of root.querySelectorAll(KEYED)) { const k = keyOf(el); if (!rows.has(k)) rows.set(k, el.getBoundingClientRect()); if (rows.size > 80) break; }
+    const rows = new Map(), box = root.getBoundingClientRect();
+    for (const el of root.querySelectorAll(KEYED)) {
+      const k = keyOf(el);
+      if (rows.has(k)) continue;
+      const r = el.getBoundingClientRect();
+      if (!isRowInView(r, box)) continue;
+      rows.set(k, r);
+      if (rows.size > 60) break;
+    }
     return rows;
   }
-  /** Another page (its title changed): it slides in, from the left when going back. The same page: rows glide. */
+  /** Another page (its title changed): it slides in, from the left when going back. The same page: visible rows glide. */
   function settleMotion(before, title) {
+    const mode = motionMode();
+    if (mode === 'reduce') return;
+    const light = mode === 'light';
     const now = titleOf(root), screen = root.closest('.screen'), phoneBack = Number(screen?.dataset.navBack || 0);
     if (title && now && title !== now) {
       const dir = Date.now() - Math.max(backAt, phoneBack) < 600 ? -1 : 1;
-      root.animate([{transform: `translateX(${dir * 34}px)`, opacity: .35}, {transform: 'none', opacity: 1}], {duration: 340, easing: 'cubic-bezier(.2,.9,.25,1)'});
+      root.animate([{transform: `translateX(${dir * (light ? 16 : 34)}px)`, opacity: light ? .65 : .35}, {transform: 'none', opacity: 1}], {duration: light ? 180 : 340, easing: 'cubic-bezier(.2,.9,.25,1)'});
       return;
     }
     // The first drawing of an app comes in with its own entrance. A page with no title (聊天's list) is the same page if it still has rows it had.
     if (!title && ![...root.querySelectorAll(KEYED)].some(el => before.has(keyOf(el)))) return;
     let moved = 0;
-    const fresh = [], glides = [];
-    // Every row is measured first, then the ones that moved are set going: an animation started between two
-    // measurements made the browser lay the page out again for each row (0.9.39; a page of 300 rows took 80 ms here).
+    const fresh = [], glides = [], box = root.getBoundingClientRect();
+    // Every visible row is measured first, then the ones that moved are set going: off-screen rows are skipped.
     for (const el of root.querySelectorAll(KEYED)) {
+      const rect = el.getBoundingClientRect();
+      if (!isRowInView(rect, box)) continue;
       const was = before.get(keyOf(el));
       if (!was) { fresh.push(el); continue; }
-      const dy = was.top - el.getBoundingClientRect().top;
+      const dy = was.top - rect.top;
       if (Math.abs(dy) > 1 && moved++ < 60) glides.push([el, dy]);
     }
-    for (const [el, dy] of glides) el.animate([{transform: `translateY(${dy}px)`}, {transform: 'none'}], {duration: 420, easing: 'cubic-bezier(.2,1.15,.3,1)'});
-    // Rows that came (a new message, a song added): only a few, not a whole new list.
-    if (fresh.length && fresh.length <= 6) fresh.forEach((el, i) => el.animate([{opacity: 0, transform: 'translateY(10px) scale(.98)'}, {opacity: 1, transform: 'none'}], {duration: 320, delay: i * 40, easing: 'cubic-bezier(.2,.9,.25,1)', fill: 'backwards'}));
+    const glideDur = light ? 200 : 420;
+    const glideEase = light ? 'cubic-bezier(.23,1,.32,1)' : 'cubic-bezier(.2,1.15,.3,1)';
+    for (const [el, dy] of glides) el.animate([{transform: `translateY(${dy}px)`}, {transform: 'none'}], {duration: glideDur, easing: glideEase});
+    // Rows that came (a new message, a song added): only a few visible rows, not a whole new list.
+    if (fresh.length && fresh.length <= 6) fresh.forEach((el, i) => el.animate([{opacity: 0, transform: light ? 'translateY(4px)' : 'translateY(10px) scale(.98)'}, {opacity: 1, transform: 'none'}], {duration: light ? 170 : 320, delay: light ? 0 : i * 40, easing: 'cubic-bezier(.2,.9,.25,1)', fill: 'backwards'}));
   }
   const view = {
     root,
@@ -215,8 +281,8 @@ export function createView(ctx, name) {
     refresh() {},
     dispose() { disposed = true; controller.abort(); },
     get disposed() { return disposed; },
-    // Replaces the view content while keeping scroll position, open <details> groups and the scroll of inner lists
-    // marked data-keep-scroll.
+    // Replaces the view content while keeping scroll position, open <details> groups, selection/caret, and the scroll of
+    // inner lists marked data-keep-scroll.
     draw(html, restore) {
       const path = view.pagePath?.() ?? [];
       let shared = 0;
@@ -230,8 +296,13 @@ export function createView(ctx, name) {
       const saved = samePage ? position : shared === path.length ? parentPositions.get(shared) : null;
       if (!samePage) for (const depth of parentPositions.keys()) if (depth > shared || depth === path.length) parentPositions.delete(depth);
       const doc = root.ownerDocument, active = samePage && root.contains(doc.activeElement) ? doc.activeElement : null;
-      // The box being typed in stays the one with the cursor (a field saved when left redraws the page).
+      // The box being typed in stays the one with the cursor and selection range preserved.
       const focus = active?.dataset.field ? `[data-field="${active.dataset.field}"]` : active?.dataset.param ? `[data-param="${active.dataset.param}"]` : '';
+      const isTextControl = active && (/^(text|url|search|password)$/.test(active.type) || active.tagName === 'TEXTAREA');
+      let sel = null;
+      if (isTextControl) {
+        try { sel = {start: active.selectionStart, end: active.selectionEnd, dir: active.selectionDirection || 'none'}; } catch { sel = null; }
+      }
       const before = motionOn() ? measure() : null, title = before ? titleOf(root) : '';
       const wasEmpty = samePage && root.querySelector('.empty');
       root.innerHTML = html;
@@ -240,7 +311,17 @@ export function createView(ctx, name) {
       if (before) settleMotion(before, title);
       restoreScroll(root, saved);
       const again = focus && root.querySelector(focus);
-      if (again && again !== doc.activeElement) { again.focus({preventScroll: true}); if (/^(text|url|search|password)$/.test(again.type) || again.tagName === 'TEXTAREA') try { again.setSelectionRange(again.value.length, again.value.length); } catch { /* not a text box */ } }
+      if (again && again !== doc.activeElement) {
+        again.focus({preventScroll: true});
+        if (/^(text|url|search|password)$/.test(again.type) || again.tagName === 'TEXTAREA') {
+          try {
+            const len = again.value.length;
+            const s0 = Number.isInteger(sel?.start) ? Math.min(len, Math.max(0, sel.start)) : len;
+            const s1 = Number.isInteger(sel?.end) ? Math.min(len, Math.max(s0, sel.end)) : len;
+            again.setSelectionRange(s0, s1, sel?.dir || 'none');
+          } catch { /* not a text box */ }
+        }
+      }
     },
     on(type, selector, fn) {
       root.addEventListener(type, event => {
@@ -253,11 +334,21 @@ export function createView(ctx, name) {
         } catch (error) { failed(error); }
       }, {signal: controller.signal});
     },
-    async busy(el, task) {
+    async busy(el, task, {done = false} = {}) {
       if (el.disabled) return;
       el.disabled = true;
-      el.setAttribute('aria-busy','true');
-      try { return await task(); } finally { el.disabled = false; el.removeAttribute('aria-busy'); }
+      el.setAttribute('aria-busy', 'true');
+      delete el.dataset.actionDone;
+      let ok = false;
+      try {
+        const res = await task();
+        ok = res !== false;
+        return res;
+      } finally {
+        el.disabled = false;
+        el.removeAttribute('aria-busy');
+        if (done && ok && el.isConnected) markActionDone(el, {win: ctx.win});
+      }
     }
   };
   view.on('click', '[data-help]', el => ctx.help(el.dataset.help));

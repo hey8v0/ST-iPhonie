@@ -17,8 +17,14 @@ import {applyPresetControls, checkCustomKeyAuthorization, safeGetPath, safePathS
 const tidy = o => JSON.stringify(o, null, 2);
 export const AUTO_MODEL = '__auto__';
 const BREEZE_SUPPORTED_LANGUAGES = Object.freeze(['af','ar','bg','bn','bs','ca','cs','da','de','el','en','es','et','eu','fa','fi','fr','gl','he','hi','hu','id','is','it','ja','kn','ko','lt','mr','ms','ne','nl','no','pl','pt','ro','ru','sk','sl','sq','sv','sw','ta','te','th','tl','tr','uk','ur','vi','zh']);
+/** One-click AI emotion prompt templates for 自己的接口 (written into {{朗读规则}} per custom set). */
+export const CUSTOM_EMOTION_RULE_PRESETS = Object.freeze({
+  instruction: '情绪字段写成给配音演员的一句简短语气/情感指令（中文或英文均可，二十字以内，如「压低声音、带着试探和轻微笑意」「哽咽着强忍委屈」），插件会随情绪参数发给语音接口，不会读出来；不需要特殊语气时写「平静」。原文只写角色说出口的话，不加方括号或圆括号语气标签，用标点配合停顿。',
+  tags: '情绪字段写这一句的主情绪或语气（英文，如 sad、excited、warm and teasing）；原文里在语气变化或需要停顿出声的位置，可用方括号插入简短英文声音标签（如 [whispering]、[laughing]、[sighing]、[break]），一句不超过两三个，只描述声音不写动作。',
+  clear: ''
+});
 /** A format with what it does not say cleared, so nothing of the one used before is left behind. */
-export const catalogDefaults = {templateId:'', templateVersion:'', cloudModel:'', modelChoices:'', modelUrl:'', modelCatalog:'', voiceCatalog:'', balanceUrl:'', balanceCatalog:'', presetControls:''};
+export const catalogDefaults = {templateId:'', templateVersion:'', cloudModel:'', modelChoices:'', modelUrl:'', modelCatalog:'', voiceCatalog:'', balanceUrl:'', balanceCatalog:'', presetControls:'', emotionRule:''};
 const format = (service, base, more) => ({...catalogDefaults, service, method: 'POST', answer: 'audio', path: '', headers: '', before: '', body: '', bodyType: 'json', pcmRate: 24000, langMap: '', listUrl: '', listPath: '', url: base, ...more});
 /**
  * One-click formats of services people run: only the user's own address goes in. Which paths a service has tells them
@@ -42,6 +48,7 @@ export const CUSTOM_TEMPLATES = Object.freeze([
       voiceCatalog:tidy({id:'voice_id',name:'name',language:'labels.language',search:'search',cursor:'next_page_token',next:'next_page_token'}),
       balanceUrl:base+'/v1/user/subscription',
       balanceCatalog:tidy({kind:'quota',used:'character_count',limit:'character_limit',unit:'字符',resetAt:'next_character_count_reset_unix',resetUnit:'unix',tier:'tier',status:'status'}),
+      emotionRule:'情绪字段写一个描述声音的英文词或短语（如 excited、sarcastic、quietly curious）；使用支持语气标签的模型（如 eleven_v3 / eleven_v4）时，可在原文语气变化处加方括号英文声音标签（如 [whispers]、[laughs]、[sighs]），只描述声音不写动作，一句最多一两个；不支持标签的模型则用措辞和标点表达情绪。',
       presetControls:tidy([
         {id:'stability',label:'稳定性',type:'number',path:'voice_settings.stability',min:0,max:1,step:0.05,default:0.5,decimals:2,omitDefault:true,help:'数值越低越有表现力，越高越平稳。'},
         {id:'similarity_boost',label:'音色相似度',type:'number',path:'voice_settings.similarity_boost',min:0,max:1,step:0.05,default:0.75,decimals:2,omitDefault:true},
@@ -63,6 +70,7 @@ export const CUSTOM_TEMPLATES = Object.freeze([
       voiceCatalog:tidy({id:'voice_id',name:'name',language:'language_code',info:['language_code','gender','age','tone','accent'],search:'search',cursor:'next_page_token',next:'next_page_token'}),
       balanceUrl:base+'/v1/balance',
       balanceCatalog:tidy({kind:'balance',value:'balance',unit:'点数',decimals:2,pending:'settlement_pending'}),
+      emotionRule:CUSTOM_EMOTION_RULE_PRESETS.instruction,
       presetControls:tidy([
         {id:'speed',label:'语速',type:'number',path:'voice_settings.speed',min:0.5,max:2,step:0.05,default:1,unit:'x',decimals:2,omitDefault:true,help:'不改变音高的语速倍率（0.5–2.0）。'},
         {id:'volume',label:'音量',type:'number',path:'voice_settings.volume',min:0.05,max:2,step:0.05,default:1,unit:'x',decimals:2,omitDefault:true,help:'线性增益倍率；高于 1.0 可能轻微削波。'},
@@ -77,7 +85,8 @@ export const CUSTOM_TEMPLATES = Object.freeze([
       modelUrl:base+'/compat/v1/models',modelCatalog:tidy({path:'data',id:'id'}),
       listUrl:base+'/model?page_size=50',listPath:'items',voiceCatalog:tidy({id:'_id',name:'title',language:'languages',search:'title',page:'page_number',pageSize:50}),
       balanceUrl:base+'/wallet/self/api-credit?check_free_credit=true',
-      balanceCatalog:tidy({kind:'balance',value:'credit',prefix:'$',decimals:2,free:'has_free_credit'})})},
+      balanceCatalog:tidy({kind:'balance',value:'credit',prefix:'$',decimals:2,free:'has_free_credit'}),
+      emotionRule:'情绪字段写这一句的主情绪或语气（英文，如 sad、warm and teasing；使用 drama-3 / s3-pro 时也可写整句中文或英文表演提示）；原文里可在需要的位置用方括号插入声音或语气标签（如 [whispering]、[laughing]、[sighing]、[emphasis]、[break]），一句不超过三个，只描述声音不写动作。'})},
   {id: 'gpt-sovits', name: 'GPT-SoVITS（api_v2）', short: 'GPT-SoVITS', port: 9880, example: 'http://127.0.0.1:9880', paths: ['/set_gpt_weights'],
     note: '在 GPT-SoVITS 文件夹里运行 api_v2.py（默认端口 9880）。音色的「参考音频」填参考音频在那台电脑上的路径，再填参考文本和参考语言。它不带跨域许可，要开酒馆转发。',
     fill: base => format('GPT-SoVITS（api_v2）', base + '/tts', {before: `${base}/set_gpt_weights?weights_path={{model1}}\n${base}/set_sovits_weights?weights_path={{model2}}`,

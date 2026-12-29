@@ -27,7 +27,7 @@ export const factFieldHints = Object.freeze({
 });
 export const factConfidenceLevels = Object.freeze(['fact', 'claim', 'guess']);
 export const factConfidenceLabels = Object.freeze({ fact: '实锤', claim: '自述', guess: '推测' });
-export const factSettingKeys = Object.freeze(['version', 'enabled', 'auto', 'deepAuto', 'review', 'stageOnly', 'everySummaries', 'idleMinutes', 'budgetAuto', 'budgetRatio', 'budgetChars', 'maxCards', 'recentFloors', 'materialChars', 'injectReflection', 'injectAutoDepth', 'injectDepth']);
+export const factSettingKeys = Object.freeze(['version', 'enabled', 'auto', 'deepAuto', 'review', 'autoPreferNewer', 'stageOnly', 'everySummaries', 'idleMinutes', 'budgetAuto', 'budgetRatio', 'budgetChars', 'maxCards', 'recentFloors', 'materialChars', 'injectReflection', 'injectAutoDepth', 'injectDepth']);
 
 // settings.version 2: on by default (v1.32.0). Settings saved before that carry no version and get the new default once.
 // settings.version 3: the injection budget follows the model's context (v1.40.0).
@@ -38,7 +38,7 @@ export function createDefaultFactSettings() {
     // budgetAuto: inject up to budgetRatio % of the model's context; off: up to budgetChars characters.
     // injectAutoDepth: place the section right before the unconsolidated sent messages (capped at maxAutoInjectDepth); off: fixed injectDepth.
     // injectDepth: minimum/fallback messages before the latest one (0 = after the last, 999 = before the whole chat).
-    return { version: factSettingsVersion, enabled: true, auto: true, deepAuto: true, review: false, everySummaries: 6, idleMinutes: 0, budgetAuto: true, budgetRatio: 6, budgetChars: 6000,
+    return { version: factSettingsVersion, enabled: true, auto: true, deepAuto: true, review: false, autoPreferNewer: false, everySummaries: 6, idleMinutes: 0, budgetAuto: true, budgetRatio: 6, budgetChars: 6000,
         maxCards: 40, recentFloors: 6, materialChars: 24000, injectReflection: true, injectAutoDepth: true, injectDepth: 2 };
 }
 // The automatic budget in characters (Chinese text runs close to one token per character): never below `min`, never
@@ -106,6 +106,7 @@ export function normalizeFactSettings(value) {
     const budgetAuto = version >= 3 ? source.budgetAuto !== false : !(Number(source.budgetChars) && Number(source.budgetChars) !== 6000);
     const depth = source.injectDepth === '' || source.injectDepth == null ? NaN : Number(source.injectDepth);
     return { version: factSettingsVersion, enabled: version >= 2 ? !!source.enabled : defaults.enabled, auto: source.auto !== false, deepAuto: source.deepAuto !== false, review: !!source.review,
+        autoPreferNewer: !!source.autoPreferNewer,
         stageOnly: !!source.stageOnly, everySummaries: number('everySummaries', 1, 50), idleMinutes: 0,
         budgetAuto, budgetRatio: number('budgetRatio', 1, 30),
         budgetChars: number('budgetChars', 500, 60000), maxCards: number('maxCards', 5, 200), recentFloors: number('recentFloors', 1, 50),

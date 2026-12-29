@@ -5,9 +5,9 @@
 // 参数 for a drawn picture); down again hides them. 放大 opens the zoom viewer. Pictures load as they are needed: the
 // one shown and the ones beside it.
 import {icon} from './icons.js';
-import {esc} from './common.js';
+import {esc, swapImageDecoded} from './common.js';
 import {openImageViewer} from '../image-viewer.js';
-import {fly, moving as motionEnabled} from './carry.js';
+import {fly, moving as motionEnabled, motionLevel} from './carry.js';
 import {zoomPoint} from './album-zoom.js';
 
 const SLIDE = 100 / 3;
@@ -87,17 +87,41 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
     if (img.complete && img.naturalWidth) go(); else img.addEventListener('load', go, {once: true});
   }
   /** The three slides: the one before, this one, the one after; pictures further away are let go. */
+  const slotEpochs = [0, 0, 0];
   function fill() {
     const want = [at - 1, at, at + 1];
     want.forEach((i, slot) => {
-      const img = slots[slot], id = list[i];
+      const img = slots[slot], id = list[i], prevId = img.dataset.id;
+      const myEpoch = ++slotEpochs[slot];
       img.dataset.id = id || '';
       if (!id) { img.hidden = true; img.removeAttribute('src'); return; }
+      const apply = url => {
+        if (closed || slotEpochs[slot] !== myEpoch || img.dataset.id !== id) return;
+        const alt = names.get(id) || '';
+        swapImageDecoded(win, img, url, {
+          alt,
+          onReady: () => {
+            if (closed || slotEpochs[slot] !== myEpoch || img.dataset.id !== id) return;
+            if (id === list[at]) {
+              title(); grown(img); describe();
+              if (slot === 1) onDisplay?.(id, img);
+            }
+          },
+        });
+      };
       const ready = urls.get(id);
-      if (ready) { img.src = ready; img.hidden = false; img.alt = names.get(id) || ''; if(slot===1) onDisplay?.(id,img); }
-      else {
-        img.hidden = true;
-        ensure(id).then(url => { if (url && img.dataset.id === id) { img.src = url; img.hidden = false; img.alt = names.get(id) || ''; if (id === list[at]) { title(); grown(img); describe(); if(slot===1) onDisplay?.(id,img); } } }).catch(error => { if (!closed && id === list[at] && img.dataset.id === id && !failed.has(id)) { failed.add(id); ctx.notify(error.message || '这张照片暂时读不出来', {error: true}); } });
+      if (ready) {
+        apply(ready);
+      } else {
+        // Keep the existing image on screen when refreshing the same slot/id; hide only if switching to an unloaded slide.
+        if (prevId !== id && slot !== 1) img.hidden = true;
+        else if (prevId !== id && !img.getAttribute('src')) img.hidden = true;
+        ensure(id).then(url => { if (url) apply(url); }).catch(error => {
+          if (!closed && slotEpochs[slot] === myEpoch && id === list[at] && img.dataset.id === id && !failed.has(id)) {
+            failed.add(id);
+            ctx.notify(error.message || '这张照片暂时读不出来', {error: true});
+          }
+        });
       }
     });
     for (const [id, url] of urls) if (Math.abs(list.indexOf(id) - at) > 2) { win.URL.revokeObjectURL(url); urls.delete(id); }
@@ -207,7 +231,8 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
     const img = slots[1], target = to?.(list[at]);
     // A picture that never loaded still goes back the way it came (it may be mid-flight, or simply not decoded yet):
     // closing outright would make the pull-down feel like it dropped the page instead of putting it away.
-    if (win.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return close();
+    const mode = motionLevel(win);
+    if (mode === 'reduce') return close();
     // Keep the visible pose even when returning before the opening flight finishes.
     const current = win.getComputedStyle(img).transform;
     entryAnimation?.cancel();
@@ -216,7 +241,7 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
     root.toggleAttribute('data-leaving', true);
     root.removeAttribute('data-pulling');
     root.style.backgroundColor = 'rgba(0,0,0,0)';
-    if (target?.width > 0) {
+    if (target?.width > 0 && target?.height > 0) {
       // Where it sits untransformed, so the move lands on the square; then the pulled spot again, for the move to start from.
       const pulled = img.style.transform;
       img.style.transform = '';
@@ -226,8 +251,13 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
       img.style.transition = '';
       const k = Math.min(target.width / (r.width || 1), target.height / (r.height || 1));
       img.style.transform = `translate(${target.left + target.width / 2 - r.left - r.width / 2}px,${target.top + target.height / 2 - r.top - r.height / 2}px) scale(${k})`;
-    } else { img.style.transition = ''; img.style.transform = `translateY(${box().h * .4}px) scale(.7)`; img.style.opacity = '0'; }
-    win.setTimeout(close, 280);
+    } else {
+      // Source thumbnail missing or scrolled off-screen: fade out cleanly instead of jumping.
+      img.style.transition = mode === 'light' ? 'opacity .16s ease-out, transform .16s ease-out' : '';
+      img.style.transform = mode === 'light' ? 'scale(.94)' : `translateY(${box().h * .4}px) scale(.7)`;
+      img.style.opacity = '0';
+    }
+    win.setTimeout(close, mode === 'light' ? 180 : 280);
   }
   function zoom() {
     const img = slots[1];

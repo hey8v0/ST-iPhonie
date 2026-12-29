@@ -33,18 +33,15 @@ import {lootChest, lootItem, STEWS} from './loot.js';
 import {treasureNear, conduitFrame, wreckNear} from './ocean.js';
 import {Maps} from './maps.js';
 import {
-  CAGE_AXIS,
-  SIGN_INK,
-  SIGN_KIND,
-  axisTurns,
   createHudSprites,
   cutFrames,
-  darker,
   loadBlockSettings,
-  rgb,
   saveBlockSettings,
-  signFont,
 } from './hud-config.js';
+import {createWeatherSystem} from './weather.js';
+import {SIGN, createSignSystem} from './signs.js';
+import {POTS, POT_BREAKERS, createDecorSystem} from './decor.js';
+import {createSeaAndChestSystem} from './sea-chests.js';
 
 const $ = s => document.querySelector(s);
 const app = $('#app'), canvas = $('#view'), hud = $('#hud'), invRoot = $('#inv');
@@ -113,11 +110,12 @@ async function loadTextures() {
   }
   // the conduit's: its shell, cage and eyes; the water whirling round it, in frames (a pack's strip cut up)
   for (const k of CONDUIT_SKINS) { const img = skins?.[k] || ownConduitSkin(k); renderer.setImage(`mob:${k}`, img); skinSizes[k] = [img.width, img.height]; }
-  windFrames = {h: [], v: []};
+  const nextWindFrames = {h: [], v: []};
   for (const [dir, key] of [['h', 'conduit_wind'], ['v', 'conduit_wind_vertical']]) {
     const strip = skins?.[key], list = strip ? cutFrames(strip) : ownWind(dir === 'v');
-    list.forEach((img, i) => { const name = `conduit_wind_${dir}${i}`; renderer.setImage(`mob:${name}`, img); skinSizes[name] = [img.width, img.height]; windFrames[dir].push(name); });
+    list.forEach((img, i) => { const name = `conduit_wind_${dir}${i}`; renderer.setImage(`mob:${name}`, img); skinSizes[name] = [img.width, img.height]; nextWindFrames[dir].push(name); });
   }
+  seaChests.setWindFrames(nextWindFrames);
   // tropical fish: the large body and the patterns, the pack's or ours
   for (const k of FISH_SKINS) { const img = skins?.[k] || ownFishSkin(k); renderer.setImage(`mob:${k}`, img); skinSizes[k] = [img.width, img.height]; }
   // worn armour: the pack's pictures (leather there is grey, dyed its usual brown) or ours
@@ -490,270 +488,70 @@ function drinkMilk() {
   play('burp'); drawHud(true); drawEffects();
 }
 /** An effect from food (a golden apple's); 伤害吸收 gives its golden hearts at once (two a level). */
-// ---------- large chests ----------
-/** Chests of one kind: a chest joins a chest, a trapped chest a trapped chest (in water or not). */
-const sameChest = (n, b) => BLOCKS[n & 0xFFF].use === 'chest' && (BLOCKS[n & 0xFFF].rs || '') === (b.rs || '');
-/** Which half of a large chest a chest (b) put at (x, y, z) facing f makes (1 the left, 2 the right, as seen from in
- *  front) with a single chest of its kind and facing beside it; 0 when there is none. */
-function chestHalf(x, y, z, f, b) {
-  const [fx, fz] = DIR[f], lx = -fz, lz = fx;
-  for (const [dx, dz, half] of [[lx, lz, 2], [-lx, -lz, 1]]) {
-    const n = G.mirror.get(x + dx, y, z + dz);
-    if (sameChest(n, b) && (n >>> 12 & 3) === f && !(n >>> 14 & 3)) return half;
-  }
-  return 0;
-}
-/** A chest put down as a large chest's half: the other half becomes the other side, and the two share 54 slots (the
- *  left half's 27 first). */
-function pairChest(x, y, z) {
-  const v = G.mirror.get(x, y, z), meta = v >>> 12, half = meta >> 2 & 3;
-  if (half !== 1 && half !== 2) return;
-  const [fx, fz] = DIR[meta & 3], [sx, sz] = half === 1 ? [fz, -fx] : [-fz, fx], px = x + sx, pz = z + sz, pv = G.mirror.get(px, y, pz);
-  if (!sameChest(pv, BLOCKS[v & 0xFFF])) { setBlock(x, y, z, withMeta(v & 0xFFF, meta & 3)); return; }
-  setBlock(px, y, pz, withMeta(pv & 0xFFF, (pv >>> 12 & 3) | (3 - half) << 2));
-  const k = `${x},${y},${z}`, pk = `${px},${y},${pz}`, mine = G.tiles[k], other = G.tiles[pk] ||= {kind: 'chest', slots: lootOf(pk, px, y, pz) || new Array(27).fill(null)};
-  const [left, right] = half === 1 ? [mine, other] : [other, mine], slots = [...left.slots.slice(0, 27), ...right.slots.slice(0, 27)];
-  Object.assign(left, {slots, half: 'left', pair: half === 1 ? pk : k});
-  Object.assign(right, {slots, half: 'right', pair: half === 1 ? k : pk});
-}
-/** A large chest's half on its own again: its own 27 slots kept (the other half's to it, the other half a chest of its
- *  own with its 27). */
-function unpairChest(k, tile) {
-  const other = G.tiles[tile.pair], own = tile.half === 'left' ? tile.slots.slice(0, 27) : tile.slots.slice(27, 54);
-  if (other?.pair === k) {
-    other.slots = other.half === 'left' ? tile.slots.slice(0, 27) : tile.slots.slice(27, 54);
-    const [ox, oy, oz] = tile.pair.split(',').map(Number), ov = G.mirror.get(ox, oy, oz);
-    if (BLOCKS[ov & 0xFFF].use === 'chest') setBlock(ox, oy, oz, withMeta(ov & 0xFFF, ov >>> 12 & 3));
-    delete other.pair; delete other.half;
-  }
-  tile.slots = own.length === 27 ? own : new Array(27).fill(null); delete tile.pair; delete tile.half;
-}
-/** What a chest opens: its own 27, or a large chest's 54 (its two halves'); a half whose other half is gone is a
- *  chest of its own again. */
-function chestView(k, tile, t) {
-  if (!tile.pair) return tile;
-  if (G.tiles[tile.pair]?.pair === k && G.tiles[tile.pair].slots === tile.slots && (t.v >>> 14 & 3)) return {kind: 'chest', slots: tile.slots, title: '大型箱子'};
-  unpairChest(k, tile);
-  setBlock(t.x, t.y, t.z, withMeta(t.v & 0xFFF, t.v >>> 12 & 3));
-  return tile;
-}
-/** A chest the land was made with, opened (or broken) for the first time: its things from its loot table (null when it
- *  is not one). A treasure map in it leads to the buried treasure nearest the chest. */
-function lootOf(k, x, y, z) {
-  const table = G.loot[k];
-  if (!table) return null;
-  delete G.loot[k];
-  const seed = G.meta.seed;
-  return lootChest(table, seed, x, y, z, {map: () => { const t = treasureNear(seed, x, z); return t ? G.maps.treasure(seed, t) : null; }});
-}
-/** A block's colour for maps: its top picture's average (tinted as it is drawn). */
-function blockColor(id) {
-  const b = BLOCKS[id], name = b.tex?.top || b.tex?.all || b.tex?.side, d = built?.layers[LAYER[name]];
-  if (!d) return null;
-  let r = 0, g = 0, bl = 0, n = 0;
-  for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 8) { r += d[i]; g += d[i + 1]; bl += d[i + 2]; n++; }
-  if (!n) return null;
-  const tint = b.tint === 'grass' ? 0x91bd59 : b.tint === 'foliage' ? 0x77ab2f : b.tint?.startsWith?.('#') ? parseInt(b.tint.slice(1), 16) : 0xFFFFFF;
-  return [r / n * (tint >> 16 & 255) / 255, g / n * (tint >> 8 & 255) / 255, bl / n * (tint & 255) / 255];
-}
-/** The sea's things each tick: the compass and the clock turning, a map in hand drawn in and shown, conduits, the
- *  effects that change the body (jumping). */
-function seaTick() {
-  const b = G.body;
-  // the compass points to the world's spawn, the clock shows the time (the game's frames: the needle up when facing it,
-  // the dial at noon at 0); in the Nether both spin
-  if (G.dim === 'nether') { dials.compass = (dials.compass + 1 + (Math.random() < 0.4 ? 1 : 0)) % 32; dials.clock = (dials.clock + 3) % 64; }
-  else {
-    const dx = G.spawn.x - b.x, dz = G.spawn.z - b.z, fx = -Math.sin(b.yaw), fz = -Math.cos(b.yaw);
-    const rel = Math.atan2(dx * -fz + dz * fx, dx * fx + dz * fz);
-    dials.compass = ((Math.round(16 + rel / (Math.PI * 2) * 32) % 32) + 32) % 32;
-    dials.clock = Math.floor((((G.time - 6000) % 24000 + 24000) % 24000) / 24000 * 64) % 64;
-  }
-  b.jumpBoost = G.effects.jump_boost ? G.effects.jump_boost.amp + 1 : 0;
-  // a map in hand: drawn in round its holder, and shown
-  const s = held(), m = s?.id === 'filled_map' ? G.maps.get(s.map) : null;
-  if (m && m.dim === G.dim && G.ticks % 2 === 0) G.maps.explore(m, b.x, b.z, (x, y, z) => G.mirror.get(x, y, z), (x, z) => G.mirror.top(x, z));
-  showMap(m);
-  if (G.ticks % 40 === 0) conduitsTick();
-}
-/**
- * 冰霜行者 (the game's): walking on the ground, the still water just under the feet within 2 + the level (at most 16)
- * with air over it freezes into frosted ice, which melts again by itself (the world does that).
- */
-function frostWalk() {
-  const b = G.body, lv = enchOf(G.inv.worn(3), 'frost_walker');
-  if (!lv || !b.onGround || G.riding || G.dead) return;
-  const r = Math.min(16, 2 + lv), y = Math.floor(b.y + 0.01) - 1, bx = Math.floor(b.x), bz = Math.floor(b.z);
-  for (let dz = -r; dz <= r; dz++) for (let dx = -r; dx <= r; dx++) {
-    const x = bx + dx, z = bz + dz;
-    if (Math.hypot(x + 0.5 - b.x, y + 0.5 - b.y, z + 0.5 - b.z) > r) continue;
-    const v = G.mirror.get(x, y, z);
-    if ((v & 0xFFF) === ID.water && !(v >>> 12) && !G.mirror.get(x, y + 1, z)) setBlock(x, y, z, ID.frosted_ice);
-  }
-}
-/** Burning: the fire's own picture (as it flickers) over the bottom of the view, at both sides (the game's). */
-let fireShown = false, fireAt = -1;
-function fireView(on) {
-  const el = $('.fireview');
-  if (on !== fireShown) { el.style.display = on ? 'block' : 'none'; fireShown = on; fireAt = -1; }
-  const an = on && animFrames.find(a => a.layer === LAYER.fire_1);
-  if (!an || an.at < 0 || an.at === fireAt) return;
-  fireAt = an.at;
-  const n = built.size, img = new ImageData(new Uint8ClampedArray(an.frames[an.at]), n, n);
-  for (const c of el.querySelectorAll('canvas')) { if (c.width !== n) { c.width = n; c.height = n; } c.getContext('2d').putImageData(img, 0, 0); }
-}
-let mapShown = null, mapPaintAt = 0;
-// ---------- the conduit, drawn ----------
-let windFrames = {h: [], v: []};
-/**
- * The conduits near, as the game draws them: asleep, its shell, still; awake, a cage turning round a slanted line and
- * bobbing, an eye in it turned to the camera (open while it hunts a monster), and the water whirling round it in two
- * boxes (turned another way every 66 ticks, its picture going on every 3).
- */
-function conduitModels(view, a, light) {
-  const out = [], t = (G.ticks || 0) + a;
-  for (const [x, y, z, tile] of G.conduitList || []) {
-    const id = G.mirror.get(x, y, z) & 0xFFF;
-    if ((id !== ID.conduit && id !== ID.waterlogged_conduit) || Math.abs(x + 0.5 - view.x) > 96 || Math.abs(z + 0.5 - view.z) > 96) continue;
-    const L = [light(x, y, z)[0], 15], at = {x: x + 0.5 - view.x, y: y - view.y, z: z + 0.5 - view.z, yaw: 0};
-    const push = (model, skin, rot, pose = {}) => { if (skinSizes[skin]) out.push({skin, verts: new Float32Array(buildModel(model, rot, {...at, ...pose}, [], skinSizes[skin])), light: L, tint: [1, 1, 1], hurt: 0, white: 0}); };
-    const spin = (tile.rot || 0) + (tile.active && tile.awakeAt != null ? (t - tile.awakeAt) * -0.0375 : 0);
-    if (!tile.active) { push('conduit_shell', 'conduit_shell', {shell: [0, spin, 0]}); continue; }
-    const f = Math.sin(t * 0.1) / 2 + 0.5, lift = (f * f + f) * 0.2 - 0.2;
-    push('conduit_cage', 'conduit_cage', {cage: axisTurns(CAGE_AXIS, spin)}, {y: at.y + lift});
-    const phase = Math.floor((G.ticks || 0) / 66) % 3, frames = phase === 1 ? windFrames.v : windFrames.h, w = frames[Math.floor(t / 3) % Math.max(1, frames.length)];
-    if (w) {
-      push('conduit_wind', w, {wind: phase === 1 ? [Math.PI / 2, 0, 0] : phase === 2 ? [0, 0, Math.PI / 2] : [0, 0, 0]});
-      push('conduit_wind', w, {wind: [Math.PI, 0, Math.PI]}, {s: 0.875, y: at.y + 0.0625});
-    }
-    const ex = x + 0.5, ey = y + 0.5 + lift, ez = z + 0.5, dx = view.x - ex, dy = view.y - ey, dz = view.z - ez, l = Math.hypot(dx, dy, dz) || 1, s = 2 / 3;
-    push('conduit_eye', tile.hunting ? 'conduit_eye_open' : 'conduit_eye_closed', {eye: [Math.asin(-dy / l), 0, 0]}, {y: at.y + lift + 0.5 - s / 2, yaw: Math.atan2(-dx, -dz), s});
-  }
-  return out;
-}
-function showMap(m) {
-  const el = $('.mapview');
-  if (!m || paused || invUI.open || G.dead) { if (mapShown) { el.style.display = 'none'; mapShown = null; } return; }
-  if (mapShown !== m) { el.style.display = 'block'; mapShown = m; mapPaintAt = 0; }
-  if (performance.now() - mapPaintAt < 150) return;
-  mapPaintAt = performance.now();
-  const b = G.body;
-  G.maps.paint(el.querySelector('canvas').getContext('2d'), m, {x: b.x, z: b.z, yaw: b.yaw, dim: G.dim});
-}
-// ---------- conduits ----------
-/**
- * The game's conduits, every two seconds: one standing in water with water all round it and at least 16 blocks of
- * its frame works — 潮涌能量 for 13 seconds to the player within 16 blocks for every 7 of the frame, in the water or
- * the rain; with the whole frame (42) it also hurts the nearest monster in the water within 8 blocks.
- */
-function conduitsTick() {
-  const b = G.body, get = (x, y, z) => G.mirror.get(x, y, z), sky = (x, y, z) => G.mirror.light(Math.floor(x), Math.floor(y), Math.floor(z))[0] >= 15;
-  G.conduitList = [];
-  for (const [k, tile] of Object.entries(G.tiles)) {
-    if (tile.kind !== 'conduit') continue;
-    const [x, y, z] = k.split(',').map(Number);
-    G.conduitList.push([x, y, z, tile]);
-    if (!G.mirror.has(x, z) || Math.abs(x - b.x) > 128 || Math.abs(z - b.z) > 128) continue;
-    const id = G.mirror.get(x, y, z) & 0xFFF;
-    if (id !== ID.conduit && id !== ID.waterlogged_conduit) { delete G.tiles[k]; continue; }
-    const frame = conduitFrame(get, x, y, z), was = tile.active;
-    tile.active = frame >= 16;
-    if (tile.active && !was) play('bell');
-    // (its turning: kept where it stopped while it sleeps; whether it is after a monster: its eye open)
-    if (tile.active && (tile.awakeAt == null || tile.awakeAt > G.ticks)) tile.awakeAt = G.ticks;
-    if (!tile.active && was && tile.awakeAt != null) { tile.rot = (tile.rot || 0) + (G.ticks - tile.awakeAt) * -0.0375; delete tile.awakeAt; }
-    tile.hunting = false;
-    if (!tile.active) continue;
-    const cx = x + 0.5, cy = y + 0.5, cz = z + 0.5;
-    if (Math.hypot(b.x - cx, b.y + 0.9 - cy, b.z - cz) <= Math.floor(frame / 7) * 16 && (b.inWater || (fallsAt(Math.floor(b.x), Math.floor(b.z)) === 'rain' && sky(b.x, b.y + 1.6, b.z)))) giveEffect('conduit_power', 0, 260);
-    if (frame >= 42) {
-      let best = null, bd = 8;
-      for (const mob of G.mobs.list) { if (!mob.def.hostile || mob.dead || !mob.body?.inWater) continue; const d = Math.hypot(mob.x - cx, mob.y - cy, mob.z - cz); if (d < bd) { bd = d; best = mob; } }
-      if (best) { tile.hunting = true; G.mobs.hurt(best, 4, null, 'magic'); for (let t = 0; t <= 1; t += 0.2) G.ents.puff(cx + (best.x - cx) * t, cy + (best.y + 0.5 - cy) * t, cz + (best.z - cz) * t, 'swirl', 0x1DC2D1); }
-    }
-    // the sea's bits drift into it
-    for (let n = 0; n < 4; n++) { const a = Math.random() * Math.PI * 2, r = 1.5 + Math.random() * 2; G.ents.puff(cx + Math.cos(a) * r, cy + (Math.random() - 0.5) * 2, cz + Math.sin(a) * r, 'swirl', 0x8fd8ff); }
-  }
-}
-function giveEffect(id, amp, ticks) {
-  addEffect(G.effects, id, amp, ticks);
-  if (id === 'absorption') G.absorb = Math.max(G.absorb || 0, 4 * (amp + 1));
-  drawEffects();
-}
-// how fast each thrown thing leaves the hand, how much it rises over the aim, and how fast it falls (the game's, a tick)
-const THROWN = {splash_potion: [0.5, 0.1, 0.05], experience_bottle: [0.7, 0.2, 0.07], snowball: [1.5, 0, 0.03], egg: [1.5, 0, 0.03], ender_pearl: [1.5, 0, 0.03]};
-/** Something thrown the way the player looks: a splash potion, a bottle o' enchanting, a snowball, an egg. */
-function throwItem(s) {
-  const d = G.body.look(), eye = eyePos();
-  launch(s, eye[0] + d[0] * 0.3, eye[1] - 0.1, eye[2] + d[2] * 0.3, d);
-  Object.assign(G.thrown.at(-1), {owner: 'player', dim: G.dim});
-  G.swing = 6; play('throw');
-}
-/** One of a stack sent flying from a place along d (by the player, or a dispenser). */
-function launch(s, x, y, z, d) {
-  const [speed, up, g] = THROWN[s.id] || THROWN.snowball;
-  G.thrown.push({x, y, z, vx: d[0] * speed, vy: d[1] * speed + up, vz: d[2] * speed, g, s: {...s, n: 1}, age: 0});
-}
-/** Thrown things fly (falling a little), and land on a block or a mob. */
-function thrownTick() {
-  for (let i = G.thrown.length - 1; i >= 0; i--) {
-    const p = G.thrown[i];
-    p.vy -= p.g ?? 0.05; p.vx *= 0.99; p.vy *= 0.99; p.vz *= 0.99;
-    const len = Math.hypot(p.vx, p.vy, p.vz) || 1, hit = raycast(G.mirror, p.x, p.y, p.z, p.vx / len, p.vy / len, p.vz / len, len, false, true);
-    const mob = G.mobs.raycast(p.x, p.y, p.z, p.vx / len, p.vy / len, p.vz / len, len);
-    if (hit || mob || ++p.age > 200) {
-      const onMob = mob && (!hit || mob.t < hit.t), t = onMob ? mob.t : hit ? hit.t : len;
-      landed(p, p.x + p.vx / len * t, p.y + p.vy / len * t, p.z + p.vz / len * t, onMob ? mob.mob : null);
-      G.thrown.splice(i, 1); continue;
-    }
-    p.x += p.vx; p.y += p.vy; p.z += p.vz;
-  }
-}
-/**
- * Where a thrown thing comes down: a splash potion breaks over everyone within four blocks; a bottle o' enchanting
- * leaves 3–11 experience; a snowball or an egg breaks into bits, knocking a mob it hit back unhurt (a snowball hurts a
- * blaze); an egg hatches a chick one time in eight (four chicks one time in 32 of those).
- */
-function landed(p, x, y, z, mob) {
-  const id = p.s.id;
-  // an ender pearl takes its thrower there (just short of what it hit), with five points of a fall's harm
-  if (id === 'ender_pearl') {
-    G.ents.puff(x, y, z, 'portal'); soundAt('enderman_teleport', x, y, z);
-    if (p.owner !== 'player' || G.dead || p.dim !== G.dim) return;
-    const b = G.body, l = Math.hypot(p.vx, p.vz) || 1, at = {x: x - p.vx / l * 0.31, y: p.vy > 0 && !mob ? y - 1.81 : y, z: z - p.vz / l * 0.31};
-    Object.assign(b, at, {vx: 0, vy: 0, vz: 0, fall: 0}); Object.assign(b.prev, at);
-    hurt(5, '摔得太重了', null, 'fall');
-    return;
-  }
-  if (id === 'splash_potion') { splash(x, y, z, p.s.pot); return; }
-  if (id === 'experience_bottle') { G.ents.puff(x, y, z, 'shatter', 0x5a8cff); soundAt('glass', x, y, z); G.ents.xp(3 + Math.floor(Math.random() * 5) + Math.floor(Math.random() * 5), x, y + 0.2, z); return; }
-  G.ents.crumbs(x, y, z, id);
-  if (mob) G.mobs.hurt(mob, id === 'snowball' && mob.kind === 'blaze' ? 3 : 0, {x: x - p.vx, z: z - p.vz, player: true}, 'thrown');
-  if (id === 'egg' && Math.random() < 1 / 8) for (let k = Math.random() < 1 / 32 ? 4 : 1; k > 0; k--) G.mobs.add('chicken', x, y, z, {baby: true});
-}
-function splash(x, y, z, pot) {
-  G.ents.puff(x, y, z, 'shatter', potionColor(pot)); soundAt('glass', x, y, z);
-  const b = G.body, d = Math.hypot(b.x - x, b.y + 0.9 - y, b.z - z);
-  if (d < 4) applyPotion(G.effects, pot, {share: 1 - d / 4, heal: n => { G.health = Math.min(20, G.health + n); drawHud(true); }, harm: n => hurt(n, '被魔法杀死了', null, 'magic')});
-  // mobs: the instant ones (undead the other way round)
-  for (const m of G.mobs.list) {
-    const dm = Math.hypot(m.x - x, m.y + m.body.height / 2 - y, m.z - z);
-    if (m.dead || dm >= 4) continue;
-    applyPotion({}, pot, {share: 1 - dm / 4, heal: n => { if (m.def.undead) G.mobs.hurt(m, n, null, 'magic'); else m.health = Math.min(m.def.health, m.health + n); },
-      harm: n => { if (m.def.undead) m.health = Math.min(m.def.health, m.health + n); else G.mobs.hurt(m, n, null, 'magic'); }});
-  }
-  drawEffects();
-}
-let fxKey = '';
-/** The effects on the player, top right: a dot of its colour, its name and level, the time left. */
-function drawEffects() {
-  if (!G) return;
-  const list = Object.entries(G.effects), key = list.map(([id, e]) => `${id}${e.amp}${Math.ceil(e.t / 20)}`).join();
-  if (key === fxKey) return;
-  fxKey = key;
-  $('.effects').innerHTML = list.map(([id, e]) => { const c = EFFECTS[id], secs = Math.ceil(e.t / 20); return `<div class="fx${c.good ? '' : ' bad'}"><i style="background:#${c.color.toString(16).padStart(6, '0')}"></i>${c.zh}${levelName(e.amp)}<b>${c.instant ? '' : `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`}</b></div>`; }).join('');
-}
+// ---------- extracted subsystems (R4-F: weather, sea/chests, signs, decor) ----------
+const weatherSys = createWeatherSystem({
+  getG: () => G,
+  getSettings: () => settings,
+  rules: () => rules(),
+  difficulty: () => difficulty(),
+  setBlock: (x, y, z, v) => setBlock(x, y, z, v),
+  hurt: (n, msg, from, kind) => hurt(n, msg, from, kind),
+});
+const {environment, fallsAt, topAt, weatherTick, raindrops, strike, setFire, fireOn} = weatherSys;
 
+const seaChests = createSeaAndChestSystem({
+  getG: () => G,
+  getBuilt: () => built,
+  getSkinSizes: () => skinSizes,
+  getAnimFrames: () => animFrames,
+  getPaused: () => paused,
+  getInvUI: () => invUI,
+  $,
+  held: () => held(),
+  setBlock: (x, y, z, v) => setBlock(x, y, z, v),
+  drawHud: force => drawHud(force),
+  soundAt: (name, x, y, z) => soundAt(name, x, y, z),
+  hurt: (n, msg, from, kind) => hurt(n, msg, from, kind),
+  eyePos: () => eyePos(),
+  fallsAt,
+});
+const {
+  sameChest, chestHalf, pairChest, unpairChest, chestView, lootOf, blockColor,
+  seaTick, frostWalk, fireView, conduitModels, showMap, conduitsTick,
+  giveEffect, throwItem, launch, thrownTick, landed, splash, drawEffects,
+} = seaChests;
+
+const signSys = createSignSystem({
+  getG: () => G,
+  getRenderer: () => renderer,
+  getSkinSizes: () => skinSizes,
+  getPaused: () => paused,
+  getInvUI: () => invUI,
+  getChatEl: () => chatEl,
+  getInput: () => input,
+  $,
+  useUp: n => useUp(n),
+  setBlock: (x, y, z, v) => setBlock(x, y, z, v),
+});
+const {signsIn, signPose, signPicture, signModels, signSide, signUse, editSign, placeSign, placeHangingSign} = signSys;
+
+const decorSys = createDecorSystem({
+  getG: () => G,
+  getBuilt: () => built,
+  getInvUI: () => invUI,
+  held: () => held(),
+  useUp: n => useUp(n),
+  wearTool: n => wearTool(n),
+  setBlock: (x, y, z, v) => setBlock(x, y, z, v),
+  soundAt: (name, x, y, z) => soundAt(name, x, y, z),
+  drawHud: force => drawHud(force),
+  toast: msg => toast(msg),
+});
+const {
+  brushTick, brushStroke, brushesTick, brushThings,
+  potsIn, potSides, potUse, potDrops, potHit, potModels,
+  cartography, mapPicture, explorerMap, anvilUsed,
+} = decorSys;
 
 // ---------- difficulty, game rules, commands ----------
 const difficulty = () => G?.meta.difficulty || 'normal';
@@ -841,160 +639,6 @@ function openChat(start = '') {
   box.addEventListener('blur', () => setTimeout(close, 200));
 }
 
-// ---------- the day ----------
-/** Light and colours at a time (ticks, 24000 a day; 0 is sunrise). Rain and thunder darken the sky and the light. */
-function environment(time) {
-  // the Nether: no sky, no sun; dark red fog, and a little light everywhere (the game's ambient tenth)
-  if (G?.dim === 'nether') {
-    const fog = [0.2, 0.03, 0.03];
-    return {daylight: 0, skyTop: fog, horizon: fog, fog, glow: [1, 0.48, 0.18], glowAmt: 0, sunAngle: 0, sunDir: [0, -1, 0], stars: 0, skyLight: [1, 1, 1], cloudColor: fog, moonPhase: 0, cloudShift: 0, sunMoon: 0,
-      gamma: settings.gamma, wave: settings.wave, clouds: false, time: performance.now() / 1000, flicker: 0.92 + Math.sin(performance.now() / 90) * 0.03 + Math.sin(performance.now() / 37) * 0.02, nether: true, bright: 0.14};
-  }
-  const f = (time % 24000) / 24000, a = f * Math.PI * 2, el = Math.sin(a);
-  const w = G?.weather, rain = w?.rain || 0, thunder = w?.thunder || 0, flash = G?.flash > 0 ? 1 : 0;
-  // the game's: the light from the sky goes down to 11/16 in rain and again in a thunderstorm
-  const day = Math.max(0, Math.min(1, el * 2.2 + 0.45)) * (1 - rain * 5 / 16) * (1 - thunder * 5 / 16);
-  const lerp = (x, y, t) => x.map((v, i) => v + (y[i] - v) * t);
-  const grey = (c, k) => { const l = (c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11) * 0.6; return c.map(v => v * (1 - k) + l * k); };
-  const glowAmt = Math.max(0, 1 - Math.abs(el) * 3.2) * (Math.cos(a) > 0 ? 0.9 : 1) * (1 - rain);
-  let top = lerp([0.01, 0.015, 0.05], [0.47, 0.65, 1.0], day), horizon = lerp([0.03, 0.04, 0.09], [0.73, 0.83, 1.0], day);
-  horizon = lerp(horizon, [0.95, 0.55, 0.3], glowAmt * 0.55);
-  const b = G ? BIOMES[G.mirror.biome(Math.floor(G.body.x), Math.floor(G.body.z))] : null;
-  if (b?.dry) { top = lerp(top, [0.5, 0.68, 0.95], 0.3 * day); }
-  if (b?.cold) { top = lerp(top, [0.55, 0.68, 0.92], 0.25 * day); }
-  if (rain) { top = grey(top, rain * 0.75); horizon = grey(horizon, rain * 0.75); }
-  if (thunder) { top = grey(top, thunder * 0.5).map(v => v * (1 - thunder * 0.3)); horizon = grey(horizon, thunder * 0.5).map(v => v * (1 - thunder * 0.3)); }
-  // a lightning flash lights everything for a moment
-  if (flash) { top = lerp(top, [0.85, 0.87, 0.95], 0.75); horizon = lerp(horizon, [0.85, 0.87, 0.95], 0.75); }
-  const dayLit = flash ? 1 : day;
-  // 光影: some mornings (about half, each world its own) a mist lies in the low places, from before sunrise until the
-  // sun is well up, thinner or thicker
-  const tod = ((time % 24000) + 24000) % 24000, morning = Math.floor((time + 1500) / 24000);
-  let roll = Math.imul(morning ^ (G?.meta?.seed || 0), 0x2c1b3c6d) ^ 0x297a2d39; roll = (Math.imul(roll ^ (roll >>> 15), 0x85ebca6b) >>> 0) / 4294967296;
-  const lies = tod >= 22500 ? Math.min(1, (tod - 22500) / 1000) : tod < 3500 ? Math.min(1, (3500 - tod) / 2500) : 0;
-  const mist = roll < 0.5 ? (0.45 + roll * 1.1) * lies * (1 - rain) : 0;
-  // a rainbow for two minutes after a real rain has stopped (coming in over ten seconds, going over the last forty),
-  // while the sun is up; where it shows is the sky's affair (round the point opposite the sun, so not at noon)
-  const bowAge = G?.bowAt != null ? time - G.bowAt : 1e9, ease = (x, a, b) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-  const rainbow = bowAge >= 0 && bowAge < 2400 ? ease(bowAge, 0, 200) * (1 - ease(bowAge, 1600, 2400)) * Math.max(0, Math.min(1, el * 5)) * (1 - rain) : 0;
-  return {
-    daylight: dayLit, skyTop: top, horizon, fog: horizon, glow: [1, 0.48, 0.18], glowAmt, sunAngle: a, sunDir: [Math.cos(a), el, 0], stars: Math.max(0, 1 - day * 1.6) * (1 - rain),
-    skyLight: lerp([0.62, 0.68, 0.95], [1, 1, 1], dayLit).map((v, i) => v * (1 - glowAmt * 0.15 * (i === 2 ? 1 : 0))),
-    cloudColor: lerp([0.08, 0.09, 0.13], [1, 1, 1], day).map(v => v * (1 - rain * 0.45)), moonPhase: Math.floor(time / 24000) % 8, cloudShift: time * 0.03, sunMoon: 1 - rain,
-    gamma: settings.gamma, wave: settings.wave, clouds: settings.clouds, time: performance.now() / 1000, flicker: 0.92 + Math.sin(performance.now() / 90) * 0.03 + Math.sin(performance.now() / 37) * 0.02,
-    // for 光影: the storm, a lightning flash, and a snowy place (the aurora at night)
-    thunder, flash: !!flash, cold: !!b?.cold, mist, wet: G?.wet || 0, rainbow,
-  };
-}
-
-// ---------- weather ----------
-/** What falls on a column now: 'rain', 'snow' (cold places) or null (dry places, or no rain). */
-function fallsAt(x, z) {
-  if (!G || G.dim === 'nether' || G.weather.rain < 0.2) return null;
-  const b = BIOMES[G.mirror.biome(x, z)];
-  return b?.dry ? null : b?.cold ? 'snow' : 'rain';
-}
-/** The highest block that stops rain on a column (cached for a second), +1. */
-function topAt(x, z) {
-  const k = `${x},${z}`, c = G.tops.get(k);
-  if (c && G.ticks - c[1] < 20) return c[0];
-  let y = Math.min(MINY + HEIGHT - 1, Math.floor(G.body.y) + 40);
-  while (y > MINY && !G.mirror.get(x, y, z)) y--;
-  G.tops.set(k, [y + 1, G.ticks]);
-  return y + 1;
-}
-/** The game's cycle: clear for half a day to a week, rain for half a day to a day; thunder on its own clock, only while it rains. */
-function weatherTick() {
-  // no weather in the Nether
-  if (G.dim === 'nether') { setRain(0); if (G.flash > 0) G.flash--; return; }
-  const w = G.weather, rnd = n => Math.floor(Math.random() * n);
-  if (rules().doWeatherCycle) {
-    if (--w.thunderT <= 0) { w.thundering = !w.thundering; w.thunderT = w.thundering ? 3600 + rnd(12000) : 12000 + rnd(168000); }
-    if (--w.rainT <= 0) { w.raining = !w.raining; w.rainT = w.raining ? 12000 + rnd(12000) : 12000 + rnd(168000); }
-  }
-  const toward = (v, t) => v < t ? Math.min(t, v + 0.01) : Math.max(t, v - 0.01);
-  w.rain = toward(w.rain, w.raining ? 1 : 0); w.thunder = toward(w.thunder, w.raining && w.thundering ? 1 : 0);
-  if (G.tops.size > 4000) G.tops.clear();
-  if (G.flash > 0) G.flash--;
-  for (let i = G.bolts.length - 1; i >= 0; i--) if (--G.bolts[i].life <= 0) G.bolts.splice(i, 1);
-  // lightning now and then in a thunderstorm, somewhere it rains within 48 blocks
-  if (w.thunder > 0.9 && Math.random() < 1 / 300) {
-    const x = Math.floor(G.body.x + (Math.random() - 0.5) * 96), z = Math.floor(G.body.z + (Math.random() - 0.5) * 96);
-    if (G.mirror.has(x, z) && fallsAt(x, z) === 'rain') strike(x + 0.5, topAt(x, z), z + 0.5);
-  }
-  // the hiss of rain, quieter under a roof
-  const b = G.body, open = G.mirror.light(Math.floor(b.x), Math.floor(b.y + b.eye), Math.floor(b.z))[0] >= 14;
-  setRain(fallsAt(Math.floor(b.x), Math.floor(b.z)) === 'rain' ? w.rain * (open ? 1 : 0.3) : 0);
-  // how wet the ground is (光影: the puddles): wetting over half a minute of rain, drying over two minutes after it;
-  // not where it snows or never rains
-  const here = BIOMES[G.mirror.biome(Math.floor(b.x), Math.floor(b.z))], wetTo = here?.dry || here?.cold ? 0 : w.rain, wet = G.wet || 0;
-  G.wet = wetTo > wet ? Math.min(wetTo, wet + 1 / 600) : Math.max(wetTo, wet - 1 / 2400);
-  // a rainbow when a real rain has stopped
-  if (w.rain >= 0.5 && fallsAt(Math.floor(b.x), Math.floor(b.z)) === 'rain') G.rained = true;
-  if (G.rained && w.rain < 0.15) { G.rained = false; G.bowAt = G.time; }
-  if (w.rain > 0.2) raindrops(Math.round(w.rain * (6 + w.thunder * 3)));
-}
-/**
- * Raindrops landing round the player (the game's rain splashes): n places within ten blocks where rain reaches the
- * ground, a few drops jumping off the top of what is there (off water a lighter splash; plants let it through).
- */
-function raindrops(n) {
-  const bx = Math.floor(G.body.x), bz = Math.floor(G.body.z);
-  for (let tries = n * 3; n > 0 && tries > 0; tries--) {
-    const x = bx + Math.floor((Math.random() * 2 - 1) * 10), z = bz + Math.floor((Math.random() * 2 - 1) * 10);
-    if (!G.mirror.has(x, z) || fallsAt(x, z) !== 'rain') continue;
-    let y = topAt(x, z) - 1;
-    if (Math.abs(y - G.body.y) > 20) continue;
-    for (let k = 0; k < 4 && y > MINY; k++, y--) {
-      const v = G.mirror.get(x, y, z), id = v & 0xFFF;
-      if (!v) continue;
-      if (id === ID.water) { G.ents.drip(x + Math.random(), y + 0.88, z + Math.random(), true); break; }
-      const boxes = collisionBoxes(v);
-      if (!boxes?.length) continue;
-      const fx = Math.random(), fz = Math.random(), top = Math.max(...boxes.map(q => q[4]));
-      G.ents.drip(x + fx, y + Math.min(1, top), z + fz, false);
-      break;
-    }
-    n--;
-  }
-}
-/** A lightning strike: a bolt, a flash, thunder; what is within three blocks is hit. */
-function strike(x, y, z) {
-  G.bolts.push({x, y, z, life: 8, seed: 1 + Math.floor(Math.random() * 1e6)});
-  G.flash = 3;
-  const b = G.body, d = Math.hypot(b.x - x, b.z - z);
-  play('thunder', 0, Math.max(0.35, 1 - d / 96));
-  if (d < 3 && Math.abs(b.y - y) < 4) hurt(5, '被闪电击中了', null, 'lightning');
-  // fire where it strikes, and on normal and hard a few round it (the game's)
-  if (rules().doFireTick !== false) {
-    const fx = Math.floor(x), fy = Math.floor(y), fz = Math.floor(z), more = difficulty() === 'normal' || difficulty() === 'hard';
-    setFire(fx, fy, fz);
-    if (more) for (let k = 0; k < 4; k++) setFire(fx + Math.floor(Math.random() * 3) - 1, fy + Math.floor(Math.random() * 3) - 1, fz + Math.floor(Math.random() * 3) - 1);
-  }
-  for (const m of [...G.mobs.list]) {
-    if (m.dead || Math.hypot(m.x - x, m.z - z) >= 3 || Math.abs(m.y - y) >= 4) continue;
-    // a pig struck becomes a zombified piglin (the game's)
-    if (m.kind === 'pig') { G.mobs.list.splice(G.mobs.list.indexOf(m), 1); G.mobs.add('zombified_piglin', m.x, m.y, m.z, {yaw: m.yaw}); continue; }
-    G.mobs.hurt(m, 5, null, 'lightning'); m.fire = 160;
-  }
-}
-
-/** Fire put at (x, y, z) where it can be (the game's: only into air, over something solid or by something that
- *  burns); over soul sand it is soul fire. True if it was put. */
-function setFire(x, y, z) {
-  if (!G.mirror.has(x, z) || G.mirror.get(x, y, z)) return false;
-  const below = G.mirror.get(x, y - 1, z) & 0xFFF, soul = below === ID.soul_sand || below === ID.soul_soil;
-  const burns = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some(([dx, dy, dz]) => BLOCKS[G.mirror.get(x + dx, y + dy, z + dz) & 0xFFF]?.burn);
-  if (!soul && !BLOCKS[below]?.solid && !burns) return false;
-  setBlock(x, y, z, soul ? ID.soul_fire : ID.fire);
-  return true;
-}
-/** The fire burning on the face of a block aimed at (the game's: hitting the block puts it out): [x, y, z] or null. */
-function fireOn(t) {
-  const [dx, dy, dz] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]][t.face] || [0, 1, 0], v = G.mirror.get(t.x + dx, t.y + dy, t.z + dz) & 0xFFF;
-  return v === ID.fire || v === ID.soul_fire ? [t.x + dx, t.y + dy, t.z + dz] : null;
-}
-
 // ---------- held item, hotbar ----------
 const held = () => G.inv.slots[G.hot];
 const heldTool = () => { const s = held(); return s ? itemInfo(s.id)?.tool || null : null; };
@@ -1024,180 +668,6 @@ const CAMP = new Uint8Array(4096);
 for (const id of [ID.campfire, ID.soul_campfire, WATERLOGGED[ID.campfire], WATERLOGGED[ID.soul_campfire]]) CAMP[id] = 1;
 const campLit = v => CAMP[v & 0xFFF] && !(v >>> 12 & 4) && !BLOCKS[v & 0xFFF].water;
 const soulCamp = v => BLOCKS[v & 0xFFF].name.includes('soul_campfire');
-// ---------- signs ----------
-const SIGN = new Uint8Array(4096);
-for (const b of BLOCKS) if (SIGN_KIND[b.shape]) SIGN[b.id] = 1;
-/** The signs in a column the worker sent (as the campfires are kept). */
-function signsIn(m) {
-  const found = [];
-  m.sections.forEach((s, si) => { if (s) for (let i = 0; i < 4096; i++) if (SIGN[s[i] & 0xFFF]) found.push([m.cx * 16 + (i & 15), MINY + si * 16 + (i >> 8), m.cz * 16 + (i >> 4 & 15)]); });
-  const k = `${m.cx},${m.cz}`;
-  if (found.length) G.signs.set(k, found); else G.signs.delete(k);
-}
-/**
- * How a sign stands: the way its front faces ([dx, dz]), its middle as the board is drawn from, and whether it is on
- * a wall (the game's: standing, sixteen ways, the board over a post; on a wall, the board against it, lower down).
- */
-function signPose(x, y, z, v) {
-  const m = v >>> 12, shape = BLOCKS[v & 0xFFF].shape;
-  if (shape === 'sign') { const a = m * Math.PI / 8; return {model: 'sign', d: [-Math.sin(a), Math.cos(a)], at: [x + 0.5, y - 0.5, z + 0.5]}; }
-  if (shape === 'wall_sign') { const [sx, sz] = [[0, -1], [1, 0], [0, 1], [-1, 0]][m & 3]; return {model: 'wall_sign', d: [-sx, -sz], at: [x + 0.5 + sx * 0.4375, y - 0.8125, z + 0.5 + sz * 0.4375]}; }
-  // hanging: its top at the block's top; under less than a full block its chains meet in a V
-  if (shape === 'hanging_sign') {
-    const a = m * Math.PI / 8, above = G.mirror.get(x, y + 1, z), full = !!above && (collisionBoxes(above) || []).some(q => q[0] === 0 && q[2] === 0 && q[3] === 1 && q[5] === 1 && q[1] === 0);
-    return {model: full ? 'hanging_sign' : 'hanging_sign_v', d: [-Math.sin(a), Math.cos(a)], at: [x + 0.5, y - 0.875, z + 0.5]};
-  }
-  return {model: 'wall_hanging_sign', d: [[1, 0], [-1, 0], [0, 1], [0, -1]][m & 3], at: [x + 0.5, y - 0.875, z + 0.5]};
-}
-/** A side's words drawn for the board (192×96: two pixels to the game's text unit; four lines ten units apart). */
-const signPics = new Map();
-function signPicture(k, side, text, kind) {
-  const state = JSON.stringify(text) + kind.font, had = signPics.get(`${k}|${side}`);
-  if (had?.state === state) return had.name;
-  const c = had?.canvas || document.createElement('canvas'), g = c.getContext('2d'), [W, H] = kind.pic;
-  c.width = W; c.height = H; g.clearRect(0, 0, W, H);
-  g.font = signFont(kind.font); g.textAlign = 'center'; g.textBaseline = 'middle';
-  const ink = SIGN_INK[text.color] ?? 0, fill = text.glow ? (text.color === 'black' ? 0xf0ebcc : ink) : darker(ink);
-  text.lines.forEach((line, i) => {
-    if (!line) return;
-    const y = H / 2 + (i - 1.5) * kind.gap;
-    if (text.glow) { g.lineWidth = 4; g.strokeStyle = rgb(text.color === 'black' ? 0 : darker(ink)); g.strokeText(line, W / 2, y); }
-    g.fillStyle = rgb(fill); g.fillText(line, W / 2, y);
-  });
-  const name = `signtext:${k}:${side}`;
-  renderer.setImage(`mob:${name}`, c);
-  signPics.set(`${k}|${side}`, {state, canvas: c, name});
-  return name;
-}
-/** The signs near: the board (and post) in its wood, and the words on either side over it. */
-function signModels(view, light) {
-  const out = [];
-  for (const list of G.signs.values()) for (const [x, y, z] of list) {
-    const v = G.mirror.get(x, y, z), b = BLOCKS[v & 0xFFF];
-    if (!SIGN[v & 0xFFF] || Math.hypot(x + 0.5 - G.body.x, z + 0.5 - G.body.z) > 64) continue;
-    const kind = SIGN_KIND[b.shape], s = kind.s, k16 = s / 16, {model, d, at} = signPose(x, y, z, v), yaw = Math.atan2(-d[0], -d[1]), cy = Math.cos(yaw), sy = Math.sin(yaw), [sky, blk] = light(x, y, z);
-    const ox = at[0] - view.x, oy = at[1] - view.y, oz = at[2] - view.z, skin = `${kind.skin}_${b.signWood}`;
-    out.push({skin, verts: new Float32Array(buildModel(model, {}, {x: ox, y: oy, z: oz, yaw, s}, [], skinSizes[skin])), light: [sky, blk], tint: [1, 1, 1], hurt: 0, white: 0});
-    // the words: a sheet over each face of the board (the game's model space, as buildModel places it)
-    const tile = G.tiles[`${x},${y},${z}`];
-    if (tile?.kind !== 'sign') continue;
-    for (const [side, mz] of [['front', -1.12], ['back', 1.12]]) {
-      const text = tile[side];
-      if (!text?.lines.some(Boolean)) continue;
-      const name = signPicture(`${x},${y},${z}`, side, text, kind), place = (mx, my) => { const lx = -mx * k16, ly = (24 - my) * k16, lz = mz * k16; return [ox + lx * cy + lz * sy, oy + ly, oz - lx * sy + lz * cy]; };
-      // (read from in front of that side: the back's turned the other way)
-      const [bx0, by0, bx1, by1] = kind.board, L = side === 'front' ? bx0 : bx1, R = side === 'front' ? bx1 : bx0, corners = [[L, by0, 0, 0], [R, by0, 1, 0], [R, by1, 1, 1], [L, by1, 0, 1]], vs = [];
-      for (const order of [[0, 1, 2, 3], [3, 2, 1, 0]]) for (const i of order) { const [mx, my, u, w] = corners[i]; vs.push(...place(mx, my), u, w, 1); }
-      out.push({skin: name, verts: new Float32Array(vs), light: text.glow ? [15, 15] : [sky, blk], tint: [1, 1, 1], hurt: 0, white: 0, noShadow: true});
-    }
-  }
-  return out;
-}
-/** Which side of a sign the player is on: its front or its back. */
-function signSide(x, y, z, v) { const {d} = signPose(x, y, z, v); return (G.body.x - (x + 0.5)) * d[0] + (G.body.z - (z + 0.5)) * d[1] >= 0 ? 'front' : 'back'; }
-const DYES = ['white', 'orange', 'magenta', 'light_blue', 'yellow', 'lime', 'pink', 'gray', 'light_gray', 'cyan', 'purple', 'blue', 'brown', 'green', 'red', 'black'];
-/** Using a sign: a dye colours the words on the side the player is at, a glow ink sac makes them glow (an ink sac
- *  puts that out) — only where something is written; anything else opens that side to write on (the game's). */
-function signUse(t, s) {
-  const k = `${t.x},${t.y},${t.z}`, side = signSide(t.x, t.y, t.z, t.v), tile = G.tiles[k], text = tile?.[side];
-  const dye = s && DYES.find(c => s.id === `${c}_dye`);
-  if (text?.lines.some(Boolean) && (dye || s?.id === 'glow_ink_sac' || s?.id === 'ink_sac')) {
-    if (dye && text.color !== dye) text.color = dye;
-    else if (s.id === 'glow_ink_sac' && !text.glow) text.glow = true;
-    else if (s.id === 'ink_sac' && text.glow) text.glow = false;
-    else return;
-    useUp(); play(s.id === 'ink_sac' ? 'splash' : 'pop');
-    return;
-  }
-  editSign(k, side);
-}
-let signEl = null;
-/** Writing on a sign: its side's four lines over a picture of it (each only as long as fits; the sign shows them as
- *  they are typed). Enter goes to the next line, on the last one (or 完成) it is done; Esc is done too. */
-function editSign(k, side) {
-  if (!G || G.dead || paused || invUI.open || chatEl || signEl) return;
-  const [x, y, z] = k.split(',').map(Number), b = BLOCKS[G.mirror.get(x, y, z) & 0xFFF];
-  if (!SIGN[b.id]) return;
-  const tile = G.tiles[k] ||= {kind: 'sign'}, text = tile[side] ||= {lines: ['', '', '', ''], color: 'black', glow: false};
-  input.enabled = false; input.unlock();
-  const kind = SIGN_KIND[b.shape], hanging = kind.skin === 'hanging', el = signEl = document.createElement('div');
-  const wood = (hanging ? {oak: '#b49156', spruce: '#7c5c37', birch: '#c8b67e', jungle: '#b18559', acacia: '#ae5c3b', dark_oak: '#6f5232', mangrove: '#783a35', cherry: '#d79b9b', bamboo: '#d7c35c'}
-    : {oak: '#b8945f', spruce: '#82603a', birch: '#d7c185', jungle: '#b88764', acacia: '#ba6337', dark_oak: '#6a4628', mangrove: '#8a4440', cherry: '#e2b2a8', bamboo: '#d6c25a'})[b.signWood];
-  el.className = 'signedit';
-  el.innerHTML = `<div class="board" style="--wood:${wood}">${text.lines.map((l, i) => `<input type="text" autocomplete="off" spellcheck="false" data-i="${i}" aria-label="第 ${i + 1} 行">`).join('')}</div><button type="button">完成</button>`;
-  $('.chatlog').after(el);
-  const boxes = [...el.querySelectorAll('input')], g = document.createElement('canvas').getContext('2d');
-  g.font = signFont(kind.font);
-  const close = () => {
-    if (signEl !== el) return;
-    el.remove(); signEl = null;
-    if (!tile.front?.lines.some(Boolean) && !tile.back?.lines.some(Boolean)) delete G.tiles[k];
-    if (G && !paused && !G.dead) { input.enabled = true; if (input.mode !== 'touch') input.lock(); }
-  };
-  boxes.forEach((box, i) => {
-    box.value = text.lines[i];
-    box.addEventListener('input', () => { while (box.value && g.measureText(box.value).width > kind.limit) box.value = box.value.slice(0, -1); text.lines[i] = box.value; });
-    box.addEventListener('keydown', e => {
-      e.stopPropagation();
-      if (e.key === 'Escape' || (e.key === 'Enter' && i === 3)) { e.preventDefault(); close(); }
-      else if (e.key === 'Enter' || e.key === 'ArrowDown') { e.preventDefault(); boxes[(i + 1) % 4].focus(); }
-      else if (e.key === 'ArrowUp') { e.preventDefault(); boxes[(i + 3) % 4].focus(); }
-    });
-  });
-  el.querySelector('button').addEventListener('click', close);
-  setTimeout(() => boxes[0].focus(), 0);
-}
-/**
- * A sign put down: standing on the top of a block (turned to face the player, sixteen ways) or on the side of one
- * (against it); not under a ceiling, and only on something solid. Then it is written on. True if it was put.
- */
-function placeSign(t, b) {
-  if (b.shape === 'hanging_sign') return placeHangingSign(t, b);
-  if (t.face === 3) return false;
-  const [nx, ny, nz] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]][t.face], tb = BLOCKS[t.v & 0xFFF];
-  const into = tb.replace, x = into ? t.x : t.x + nx, y = into ? t.y : t.y + ny, z = into ? t.z : t.z + nz, here = G.mirror.get(x, y, z);
-  if (here && !BLOCKS[here & 0xFFF].replace) return false;
-  let v;
-  if (t.face === 2 || into) {
-    const under = G.mirror.get(x, y - 1, z);
-    if (!under || !BLOCKS[under & 0xFFF].solid) return false;
-    const deg = ((G.body.yaw * 180 / Math.PI) % 360 + 360) % 360;
-    v = withMeta(b.id, Math.floor(16 - deg / 22.5 + 0.5) & 15);
-  } else {
-    if (!tb.solid) return false;
-    v = withMeta(ID[b.wallSign], [3, 1, 0, 0, 0, 2][t.face]);
-  }
-  setBlock(x, y, z, v);
-  delete G.tiles[`${x},${y},${z}`];
-  setTimeout(() => editSign(`${x},${y},${z}`, 'front'), 0);
-  return true;
-}
-/**
- * A hanging sign put up: under a block (or a fence, a wall, a chain …) hanging on its chains — under a full block
- * turned the four ways nearest to facing the player, under anything else sixteen ways; on the side of a block, on a bar
- * out of it, its face across the way to the player. Not on a floor. Then it is written on.
- */
-function placeHangingSign(t, b) {
-  if (t.face === 2) return false;
-  const [nx, ny, nz] = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]][t.face], tb = BLOCKS[t.v & 0xFFF];
-  const x = t.x + nx, y = t.y + ny, z = t.z + nz, here = G.mirror.get(x, y, z), holds = tb.solid || ['fence', 'stonewall', 'chain', 'pane', 'gate'].includes(tb.shape);
-  if ((here && !BLOCKS[here & 0xFFF].replace) || !holds) return false;
-  let v;
-  if (t.face === 3) {
-    const full = (collisionBoxes(t.v) || []).some(q => q[0] === 0 && q[2] === 0 && q[3] === 1 && q[5] === 1 && q[1] === 0), deg = ((G.body.yaw * 180 / Math.PI) % 360 + 360) % 360;
-    let r = Math.floor(16 - deg / 22.5 + 0.5) & 15;
-    if (full && !G.body.sneaking) r = (Math.round(r / 4) * 4) & 15;
-    v = withMeta(b.id, r);
-  } else {
-    // its face looks across the bar, toward the player's side
-    const across = [[nz, -nx], [-nz, nx]], toPlayer = [G.body.x - (x + 0.5), G.body.z - (z + 0.5)], d = across[0][0] * toPlayer[0] + across[0][1] * toPlayer[1] >= 0 ? across[0] : across[1];
-    v = withMeta(ID[b.wallSign], [[1, 0], [-1, 0], [0, 1], [0, -1]].findIndex(([a, c]) => a === d[0] && c === d[1]));
-  }
-  setBlock(x, y, z, v);
-  delete G.tiles[`${x},${y},${z}`];
-  setTimeout(() => editSign(`${x},${y},${z}`, 'front'), 0);
-  return true;
-}
 /** The campfires in a column the worker sent (kept a column at a time; checked again as they are used). */
 function campfiresIn(m) {
   const found = [];
@@ -1563,146 +1033,6 @@ function platesTick() {
     if ((v >>> 12) !== want) { setBlock(p.x, p.y, p.z, withMeta(b.id, want)); if (!b.rail) soundAt('click', p.x + 0.5, p.y, p.z + 0.5); }
   }
 }
-// ---------- archaeology ----------
-/**
- * The brush (the game's): held use on a block brushes it, a stroke each half second — dust off the side brushed and a
- * sound — for ten seconds at most (then use must be pressed again). Each stroke on suspicious sand or gravel brushes it
- * a step further, ten in all (its picture changes at the first, third and sixth); the thing in it, chosen from its loot
- * table at the first stroke, shows more and more on that side, and at the tenth drops out there, the block plain sand
- * or gravel and the brush a point worn. Left two seconds it settles back, two strokes each fifth of a second.
- */
-function brushTick(brushing) {
-  if (!brushing || !G.target) { G.brushT = 0; return; }
-  if (++G.brushT > 200 || G.brushT % 10 !== 5) return;
-  const t = G.target, b = BLOCKS[t.v & 0xFFF], [nx, ny, nz] = FACES[t.face];
-  const kind = b.brushable || (/sand$/.test(b.name) ? 'sand' : b.name === 'gravel' ? 'gravel' : '');
-  soundAt(kind ? `brush_${kind}` : 'brush', t.x + 0.5, t.y + 0.5, t.z + 0.5);
-  G.ents.burst(t.x + nx * 0.55, t.y + ny * 0.55, t.z + nz * 0.55, t.v, 5);
-  if (b.brushable) brushStroke(t);
-}
-/** How brushed a suspicious block looks after its strokes (the game's: none; 1–2; 3–5; 6–9). */
-const dusted = n => n === 0 ? 0 : n < 3 ? 1 : n < 6 ? 2 : 3;
-function setDusted(x, y, z, v, n) { if ((v >>> 12 & 3) !== dusted(n)) setBlock(x, y, z, withMeta(v & 0xFFF, dusted(n))); }
-function brushStroke(t) {
-  const k = `${t.x},${t.y},${t.z}`, b = BLOCKS[t.v & 0xFFF];
-  const tile = G.tiles[k]?.kind === 'brush' ? G.tiles[k] : (G.tiles[k] = {kind: 'brush', count: 0});
-  // what is in it: from its loot table at the first stroke (one put there by hand holds nothing)
-  if (!('item' in tile)) { const table = G.loot[k]; delete G.loot[k]; tile.item = table ? lootItem(table, G.meta.seed, t.x, t.y, t.z) : null; }
-  tile.face ??= t.face;
-  tile.reset = G.ticks + 40;
-  G.brushes.add(k);
-  if (++tile.count < 10) { setDusted(t.x, t.y, t.z, t.v, tile.count); return; }
-  // brushed out: the thing drops on the side brushed, and the block is plain
-  delete G.tiles[k]; G.brushes.delete(k);
-  const [nx, ny, nz] = FACES[tile.face];
-  if (tile.item) G.ents.drop(tile.item, t.x + nx + 0.5, t.y + ny + 0.5, t.z + nz + 0.5, {still: true});
-  setBlock(t.x, t.y, t.z, b.brushable === 'gravel' ? ID.gravel : ID.sand);
-  G.ents.burst(t.x, t.y, t.z, t.v, 12);
-  soundAt('brush_done', t.x + 0.5, t.y + 0.5, t.z + 0.5);
-  wearTool();
-}
-/** Suspicious blocks left alone settle back (and those that are gone are forgotten). */
-function brushesTick() {
-  for (const k of G.brushes) {
-    const [x, y, z] = k.split(',').map(Number);
-    if (!G.mirror.has(x, z)) continue;
-    const tile = G.tiles[k], v = G.mirror.get(x, y, z);
-    if (tile?.kind !== 'brush' || !BLOCKS[v & 0xFFF].brushable) { if (tile?.kind === 'brush') delete G.tiles[k]; G.brushes.delete(k); continue; }
-    if (!tile.count || G.ticks < tile.reset) continue;
-    tile.count = Math.max(0, tile.count - 2); tile.reset = G.ticks + 4;
-    setDusted(x, y, z, v, tile.count);
-    if (!tile.count) { delete tile.face; G.brushes.delete(k); }
-  }
-}
-/** The things coming out of suspicious blocks as they are brushed: half size, turned, further out each step (the game's). */
-const brushVerts = new Map();
-let brushAtlas = null;
-function brushThings(light) {
-  if (brushAtlas !== built) { brushVerts.clear(); brushAtlas = built; }
-  const out = [];
-  for (const k of G.brushes) {
-    const tile = G.tiles[k], [x, y, z] = k.split(',').map(Number), v = G.mirror.get(x, y, z), stage = v >>> 12 & 3;
-    if (tile?.kind !== 'brush' || !tile.item || !stage || tile.face == null || !BLOCKS[v & 0xFFF].brushable) continue;
-    const F = tile.face, f = stage / 10 * 0.75, p = [0.5, 0.5, 0.5], [nx, ny, nz] = FACES[F];
-    if (F === 0) p[0] = 0.73 + f; else if (F === 1) p[0] = 0.25 - f; else if (F === 2) p[1] = 0.75 + f; else if (F === 3) p[1] = 0.27 - f; else if (F === 4) p[2] = 0.73 + f; else p[2] = 0.25 - f;
-    const [sky, blk] = light(x + nx, y + ny, z + nz), look = itemLook(tile.item.id, tile.item), key = `${tile.item.id}|${tile.item.pot || ''}|${sky}|${blk}`;
-    let vv = brushVerts.get(key);
-    if (!vv) {
-      vv = new Verts(look.cube ? 48 : 512);
-      if (look.cube) vv.cube(0.5, look.cube, sky * 17, blk * 17, 256, 32, look.tints); else if (look.over != null) vv.flatLook(0.5, look, sky * 17, blk * 17, 256, 32); else thickItem(vv, look.flat, look.tint, sky * 17, blk * 17);
-      brushVerts.set(key, vv);
-    }
-    out.push({verts: vv, x: x + p[0], y: y + p[1], z: z + p[2], model: mat.model(0.5, (86 + (F < 2 ? 90 : 0)) * Math.PI / 180)});
-  }
-  return out;
-}
-
-// ---------- decorated pots ----------
-// (the page keeps each pot's sides and what is in it, and draws it; it wobbles when used)
-const POTS = new Uint8Array(4096);
-for (const id of [ID.decorated_pot, WATERLOGGED[ID.decorated_pot]]) POTS[id] = 1;
-// what breaks a pot into its sides (the game's: swords, axes, pickaxes, shovels, hoes, the trident)
-const POT_BREAKERS = new Set(['sword', 'axe', 'pickaxe', 'shovel', 'hoe', 'trident']);
-/** The pots in a column the worker sent (as the signs are kept). */
-function potsIn(m) {
-  const found = [];
-  m.sections.forEach((s, si) => { if (s) for (let i = 0; i < 4096; i++) if (POTS[s[i] & 0xFFF]) found.push([m.cx * 16 + (i & 15), MINY + si * 16 + (i >> 8), m.cz * 16 + (i >> 4 & 15)]); });
-  const k = `${m.cx},${m.cz}`;
-  if (found.length) G.pots.set(k, found); else G.pots.delete(k);
-}
-/** A pot's four sides as items (brick for a blank one): back, left, right, front. */
-const potSides = sherds => [0, 1, 2, 3].map(i => sherds?.[i] || 'brick');
-/**
- * Using a pot (the game's): what is held goes in, one at a time, while it is empty or holds the same and has room — it
- * wobbles (in creative nothing is used up); with nothing that fits it shakes.
- */
-function potUse(t) {
-  const k = `${t.x},${t.y},${t.z}`, tile = G.tiles[k] ||= {kind: 'pot', slots: [null]}, s = held(), cur = tile.slots[0];
-  G.swing = 6;
-  if (s && (!cur || (same(cur, s) && cur.n < stackMax(cur.id)))) {
-    if (cur) cur.n++; else tile.slots[0] = {...s, n: 1};
-    if (G.mode !== 'creative') useUp();
-    tile.wobble = {at: G.ticks, up: true};
-    soundAt('pot_insert', t.x + 0.5, t.y + 0.5, t.z + 0.5);
-    G.ents.puff(t.x + 0.5, t.y + 1.3, t.z + 0.5, 'poof');
-    drawHud(true);
-  } else { tile.wobble = {at: G.ticks, up: false}; soundAt('pot_fail', t.x + 0.5, t.y + 0.5, t.z + 0.5); }
-}
-/** A pot broken: shattered (by a tool, an arrow) it falls apart into its sides; else it comes away whole. */
-function potDrops(tile, x, y, z, shatter) {
-  if (shatter) { for (const id of potSides(tile?.sherds)) G.ents.drop({id, n: 1}, x + 0.5, y + 0.5, z + 0.5); soundAt('pot_shatter', x + 0.5, y + 0.5, z + 0.5); }
-  else G.ents.drop({id: 'decorated_pot', n: 1, ...(tile?.sherds ? {sherds: [...tile.sherds]} : {})}, x + 0.5, y + 0.4, z + 0.5);
-}
-/** An arrow or a trident hitting a pot shatters it (what was in it falls out). */
-function potHit(x, y, z) {
-  const v = G.mirror.get(x, y, z);
-  if (!POTS[v & 0xFFF]) return;
-  const k = `${x},${y},${z}`, tile = G.tiles[k];
-  setBlock(x, y, z, BLOCKS[v & 0xFFF].water ? ID.water : 0);
-  potDrops(tile, x, y, z, true);
-  for (const s of tile?.slots || []) if (s) G.ents.drop(s, x + 0.5, y + 0.5, z + 0.5);
-  delete G.tiles[k];
-  G.ents.burst(x, y, z, v, 20);
-}
-/** The pots near, through the mob pipeline: their base and four sides, wobbling a moment after use (the game's wobbles). */
-function potModels(view, alpha, light) {
-  const out = [];
-  for (const list of G.pots.values()) for (const [x, y, z] of list) {
-    const v = G.mirror.get(x, y, z);
-    if (!POTS[v & 0xFFF] || Math.hypot(x + 0.5 - G.body.x, z + 0.5 - G.body.z) > 64) continue;
-    const tile = G.tiles[`${x},${y},${z}`], [sky, blk] = light(x, y, z), w = tile?.wobble;
-    const sides = potSides(tile?.sherds).map(id => id === 'brick' ? 'pot_side' : `pot_${id.replace('_pottery_sherd', '')}`);
-    let wob = null;
-    if (w) {
-      const tt = (G.ticks - w.at + (alpha || 0)) / (w.up ? 7 : 10), a = tt * Math.PI * 2;
-      if (tt > 1) delete tile.wobble;
-      else if (tt >= 0) wob = w.up ? [-1.5 * (Math.cos(a) + 0.5) * Math.sin(a / 2) * 0.015625, 0, Math.sin(a) * 0.015625] : [0, Math.sin(-tt * 3 * Math.PI) * 0.125 * (1 - tt), 0];
-    }
-    for (const [skin, verts] of potQuads(x - view.x, y - view.y, z - view.z, v >>> 12 & 3, sides, wob)) out.push({skin, verts, light: [sky, blk], tint: [1, 1, 1], hurt: 0, white: 0});
-  }
-  return out;
-}
-
 // ---------- tripwire ----------
 // (the world works out the hooks; the page sees what is on each string)
 const TRIP = new Uint8Array(4096);
@@ -2114,59 +1444,6 @@ function trapShut() {
   for (const [x, y, z] of G.trapped) G.worker.postMessage({type: 'trapped', x, y, z, n: 0});
   G.trapped = null;
 }
-// ---------- the cartography table ----------
-/**
- * What a map and what is put with it make at the cartography table (the game's): with an empty map, two of the map;
- * with paper, the map of four times the land round the same place (a step out, to 1:16 at most; blank till it is walked
- * again); with a glass pane, a copy locked as it is (never drawn in again). {out, how} — or {why} when it can't; make:
- * really make the new map (else only what would come out).
- */
-function cartography(a, b, make = false) {
-  const m = a?.id === 'filled_map' ? G.maps.get(a.map) : null;
-  if (!m || !b) return null;
-  if (b.id === 'map') return {out: {...a, n: 2}, how: 'copy'};
-  if (b.id === 'paper') {
-    if (m.locked) return {why: '锁定的地图不能再缩小'};
-    if (m.kind !== 'map') return {why: '这种地图不能缩小'};
-    if (m.scale >= 4) return {why: '已经缩到最小的比例了（1:16）'};
-    if (!make) return {out: {id: 'filled_map', n: 1, label: '地图'}, how: 'zoom', scale: m.scale + 1};
-    const z = G.maps.add(m.x, m.z, m.dim, m.scale + 1);
-    return {out: {id: 'filled_map', n: 1, map: z.id, label: `地图 #${z.id}`}, how: 'zoom'};
-  }
-  if (b.id === 'glass_pane') {
-    if (m.locked) return {why: '这张地图已经锁定了'};
-    if (!make) return {out: {...a, n: 1}, how: 'lock'};
-    const c = G.maps.copy(m.id, {locked: true});
-    return {out: {...a, n: 1, map: c.id, label: `${m.kind === 'map' ? `地图 #${c.id}` : a.label || '地图'}（已锁定）`}, how: 'lock'};
-  }
-  return null;
-}
-/** A map's picture (the cartography table shows it). */
-function mapPicture(s) {
-  const m = G.maps.get(s?.map), c = document.createElement('canvas');
-  if (!m) return '';
-  c.width = c.height = 128;
-  G.maps.paint(c.getContext('2d'), m, null);
-  return c.toDataURL();
-}
-/**
- * A cartographer's explorer map, made as it is bought: the coast round the ocean monument nearest the villager, the
- * monument marked (an empty map when there is none for thousands of blocks).
- */
-function explorerMap(s, v) {
-  const t = monumentNear(G.meta.seed, v.x, v.z);
-  return t ? G.maps.treasure(G.meta.seed, t, {scale: 2, mark: 'monument', label: s.label}) : {id: 'map', n: 1};
-}
-/** An anvil used: one time in eight-ish (12%) it wears a step (new → chipped → damaged → gone). */
-function anvilUsed() {
-  play('anvil');
-  const p = invUI.data?.pos;
-  if (!p || G.mode === 'creative' || Math.random() >= 0.12) return;
-  const v = G.mirror.get(p.x, p.y, p.z), next = {[ID.anvil]: ID.chipped_anvil, [ID.chipped_anvil]: ID.damaged_anvil, [ID.damaged_anvil]: 0}[v & 0xFFF];
-  if (next === undefined) return;
-  setBlock(p.x, p.y, p.z, next ? withMeta(next, v >>> 12) : 0);
-  if (!next) { play('anvil_break'); invUI.hide(); toast('铁砧碎了'); }
-}
 function openInventory() {
   if (!G || G.dead) return;
   input.enabled = false; input.unlock();
@@ -2448,7 +1725,7 @@ function tick() {
     const c = swirlColor(G.effects);
     if (c != null && G.view && G.ticks % 3 === 0 && !G.effects.invisibility) G.ents.puff(b.x + (Math.random() - 0.5) * 0.6, b.y + Math.random() * 1.8, b.z + (Math.random() - 0.5) * 0.6, 'swirl', c);
     if (G.ticks % 10 === 0) drawEffects();
-  } else if (fxKey) drawEffects();
+  } else if (seaChests.hasEffects()) drawEffects();
   thrownTick();
   seaTick();
   frostWalk();

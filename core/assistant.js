@@ -3,7 +3,7 @@
 import {promptText} from './prompt-rules.js';
 import {DEFAULT_FORMAT, isPlaceholderRole} from './protocol.js';
 import {languageName} from './languages.js';
-import {normalizeMemory} from './memory.js';
+import {normalizeMemory} from './memory-settings.js';
 
 // reply: what one answer of the assistant may hold (a whole widget's code can be long); text matches reply for long code/scripts,
 // and attachmentText gives attached code/document files extra headroom since attachments render as compact cards.

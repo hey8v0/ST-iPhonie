@@ -640,6 +640,14 @@ export function createFactsController({
     const factStamp = f => getHash(canonicalJson([f?.revision ?? 0, f?.cards || [], f?.reflection || null, f?.conflicts || [], f?.integrated ?? null, f?.deepStageCursor ?? null]));
     const fault = (code, message, stage = 'validation') => Object.assign(new Error(message), { code, stage });
 
+    // Purely cosmetic / auxiliary metadata format hiccups that never alter fact assertions or merge/conflict semantics:
+    // when manual review is off and valid fact updates exist, skip these automatically instead of interrupting players with raw JSON.
+    const AUTO_SKIP_MINOR_QUARANTINE_CODES = new Set([
+        'unknown_field_confidence', 'unknown_confidence', 'invalid_confidence', 'invalid_field_confidence',
+        'unknown_evidence_field', 'invalid_causes', 'invalid_cause_floor',
+        'invalid_relations', 'invalid_relation_item', 'invalid_relation_target', 'invalid_relation_rel',
+    ]);
+
     function serializeQuarantinedOps(list = []) {
         return (Array.isArray(list) ? list : []).map(op => ({
             id: op.id,
@@ -1229,7 +1237,14 @@ export function createFactsController({
         const remaining = Number(task.metadata?.factsRemaining) || 0;
         const floorFingerprint = floor => evidenceFloorFingerprint((getChat() || [])[floor], state.scanRules?.excludeTags);
         const batchSourceTexts = buildBatchSourceTexts(state, sources);
-        const needsQuarantineReview = adapted.verdict === 'partial_review' && adapted.quarantined.length > 0;
+        const hasMinorOnlyQuarantine = Boolean(
+            !current.settings.review
+            && adapted.verdict === 'partial_review'
+            && adapted.hasValidMutations
+            && adapted.quarantined.length > 0
+            && adapted.quarantined.every(op => AUTO_SKIP_MINOR_QUARANTINE_CODES.has(op.code)),
+        );
+        const needsQuarantineReview = adapted.verdict === 'partial_review' && adapted.quarantined.length > 0 && !hasMinorOnlyQuarantine;
         if (needsQuarantineReview && !createDraft) {
             throw fault('needs_review', `结果包含 ${adapted.quarantined.length} 条存疑操作（${adapted.quarantined[0]?.reason || '待核对'}），当前无草稿审核入口，未自动写入。`);
         }
@@ -1298,6 +1313,11 @@ export function createFactsController({
         const entryTrigger = isDeep ? (task.trigger === 'facts_deep_manual' ? 'deep_manual' : 'deep') : (task.trigger === 'facts_manual' ? 'manual' : 'facts');
         const nextFacts = structuredClone(current);
         const entry = applyFactsUpdate(nextFacts, parsed, { trigger: entryTrigger, deep: isDeep, deepStages, deepChunkProgress: isDeep ? deepChunkProgress : null, floorFrom, floorTo, taskId: task.id, sources, batchSourceTexts, mentionFloors: mentionFloorsFor(state, sources), evidence, evidenceFloors, fingerprintForFloor: floorFingerprint, now: now() });
+        if (entry && hasMinorOnlyQuarantine) {
+            const skippedMinor = serializeQuarantinedOps(adapted.quarantined);
+            entry.skippedQuarantined = skippedMinor.map(q => ({ path: q.path, type: q.type, summary: q.summary, reason: q.reason, code: q.code }));
+            entry.warnings.push(`已自动跳过 ${skippedMinor.length} 处辅助格式异常，其余有效记忆已正常保存`);
+        }
         const chunkAdvanced = !!(isDeep && deepChunkProgress && entry && !entry.noOp);
         if (entry && staleFloors.length) entry.warnings.push(`第 ${staleFloors.join('、')} 楼正文或回复版本在整理期间已变化，基于该楼的自动裁决未应用，请重新核查`);
         validateAppliedPlan(entry, diagnostic);
@@ -1715,6 +1735,20 @@ export function createFactsController({
         if (conflict) afterCardChange(choice === 'accept' ? `已采用材料的说法：「${conflict.name}」的${conflict.field}。` : `已保留「${conflict.name}」的现状。`);
         return conflict;
     }
+    function resolveAllConflicts(choice) {
+        const f = facts(getState());
+        const open = (f.conflicts || []).filter(item => item.status === 'open');
+        if (!open.length) return 0;
+        let settled = 0;
+        const ts = now();
+        for (const item of open) {
+            if (settleConflict(f, item.id, choice, ts)) settled += 1;
+        }
+        if (settled > 0) {
+            afterCardChange(choice === 'accept' ? `已按新剧情更新全部 ${settled} 处变动。` : `已保留全部 ${settled} 处原记录。`);
+        }
+        return settled;
+    }
     function cardHistory(cardId, state = getState()) {
         return [...facts(state).history].reverse().filter(entry => entry.changes?.some(change => change.cardId === cardId))
             .map(entry => ({ ...entry, changes: entry.changes.filter(change => change.cardId === cardId) }));
@@ -1760,5 +1794,5 @@ export function createFactsController({
 
     return { facts, checkMaterials, inspectSummaries, factStamp, pendingSummaries, unconsolidatedSummaries, pendingDeepStages, emptyPendingDeepStages, auditStaleEvidence, enqueueBatch, runBatch, maybeRun, maybeRunDeep, noteActivity, resume, clearIdle, onSummaryCommitted, runManual, runDeepManual, handleTaskResult, previewUpdate, reparseDraft, applyDraft, discardDraft,
         undoLast, updateSettings, saveCard, addCard, mergeInto, deleteCard, cardHistory, legacySummary, importLegacy, sourceSignature, blockedBatch, chatShorterThanProgress,
-        openConflicts, resolveConflict, injectionBudget, noteInjection, lastInjection, lastRequest };
+        openConflicts, resolveConflict, resolveAllConflicts, injectionBudget, noteInjection, lastInjection, lastRequest };
 }

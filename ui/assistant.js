@@ -3,7 +3,7 @@ import {swipeRow, mountSwipeList} from './swipe-list.js';
 import {openImageViewer} from '../image-viewer.js';
 import {viewerHeart} from './photo-heart.js';
 import {downloadAction, shareAction, saveFile} from '../download.js';
-import {ASSISTANT_FILE_ACCEPT} from '../assistant-files.js';
+import {ASSISTANT_FILE_ACCEPT} from '../core/assistant-file-types.js';
 import {ASSISTANT_IMAGE_SLOT, ASSISTANT_LIMITS, ASSISTANT_WANTS_MUSIC, assistantAttachments, assistantThoughts} from '../core/assistant.js';
 import {previewBlob} from './thumbs.js';
 import {songOf} from '../core/music.js';

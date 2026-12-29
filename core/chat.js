@@ -94,7 +94,7 @@ export function timeSyncMode(settingsOrChat, prompts = null) {
   return raw === 'story' ? 'story' : 'off';
 }
 export function defaultChat() {
-  return {presets: [{...structuredClone(DEFAULT_PRESET), memory: normalizeMemory()}], activePreset: 'default', contacts: [], voiceText: {...DEFAULT_VOICE_TEXT}, profile: normalizeProfile(), starred: [], avatars: {}, defaultAvatars: true, timeSync: 'off', syncFriends: true, partition: 'none', pace: true, wallet: defaultWallet(), stickers: [], proactive: normalizeProactive(), remarks: {}, netNames: {}, bubbleSets: [], bubbleOf: {}, roleStickers: {}, bgOf: {}, statusOf: {}, peeked: {}, autoReply: false, withCoReading: false, withLifeMemory: true, webSearch: defaultWebSearch(), patOf: {}, pets: normalizePets(), quickReactions: [...REACTIONS], netFace: 'initial'};
+  return {presets: [{...structuredClone(DEFAULT_PRESET), memory: normalizeMemory()}], activePreset: 'default', contacts: [], voiceText: {...DEFAULT_VOICE_TEXT}, profile: normalizeProfile(), starred: [], avatars: {}, defaultAvatars: true, timeSync: 'off', syncFriends: true, partition: 'none', pace: true, wallet: defaultWallet(), stickers: [], proactive: normalizeProactive(), remarks: {}, netNames: {}, bios: {}, bubbleSets: [], bubbleOf: {}, roleStickers: {}, bgOf: {}, statusOf: {}, peeked: {}, autoReply: false, withCoReading: false, withLifeMemory: true, webSearch: defaultWebSearch(), patOf: {}, pets: normalizePets(), quickReactions: [...REACTIONS], netFace: 'initial'};
 }
 
 const text = (value, max) => String(value ?? '').slice(0, max);
@@ -316,7 +316,7 @@ export function normalizeChat(value) {
   const presets = (Array.isArray(value.presets) && value.presets.length ? value.presets : base.presets).map(normalizeChatPreset);
   const contacts = (Array.isArray(value.contacts) ? value.contacts : []).slice(0, CHAT_LIMITS.contacts).map(normalizeContact).filter(c => c.name);
   const starred = [...new Set((Array.isArray(value.starred) ? value.starred : []).map(n => text(n, 40).trim()).filter(Boolean))].slice(0, CHAT_LIMITS.contacts);
-  return {presets, activePreset: presets.some(p => p.id === value.activePreset) ? value.activePreset : presets[0].id, contacts, voiceText: normalizeVoiceText(value.voiceText), profile: normalizeProfile(value.profile), wallet: normalizeWallet(value.wallet), starred, avatars: normalizeAvatars(value.avatars), defaultAvatars: value.defaultAvatars !== false, timeSync: TIME_SYNC_MODES.includes(value.timeSync) ? value.timeSync : base.timeSync, syncFriends: value.syncFriends !== false, partition: ['card', 'chat'].includes(value.partition) ? value.partition : 'none', ...(value.firstSaves && typeof value.firstSaves === 'object' ? {firstSaves: Object.fromEntries(Object.entries(value.firstSaves).filter(([, v]) => typeof v === 'string').slice(-500))} : {}), pace: value.pace !== false, stickers: normalizeStickers(value.stickers), proactive: normalizeProactive(value.proactive), remarks: normalizeNames(value.remarks, 20), netNames: normalizeNames(value.netNames, 30),
+  return {presets, activePreset: presets.some(p => p.id === value.activePreset) ? value.activePreset : presets[0].id, contacts, voiceText: normalizeVoiceText(value.voiceText), profile: normalizeProfile(value.profile), wallet: normalizeWallet(value.wallet), starred, avatars: normalizeAvatars(value.avatars), defaultAvatars: value.defaultAvatars !== false, timeSync: TIME_SYNC_MODES.includes(value.timeSync) ? value.timeSync : base.timeSync, syncFriends: value.syncFriends !== false, partition: ['card', 'chat'].includes(value.partition) ? value.partition : 'none', ...(value.firstSaves && typeof value.firstSaves === 'object' ? {firstSaves: Object.fromEntries(Object.entries(value.firstSaves).filter(([, v]) => typeof v === 'string').slice(-500))} : {}), pace: value.pace !== false, stickers: normalizeStickers(value.stickers), proactive: normalizeProactive(value.proactive), remarks: normalizeNames(value.remarks, 20), netNames: normalizeNames(value.netNames, 30), bios: normalizeNames(value.bios, 160),
     // 自定义气泡 (core/bubble-css.js): the sets, and whose set is whose.
     bubbleSets: normalizeBubbleSets(value.bubbleSets), bubbleOf: normalizeBubbleOf(value.bubbleOf), roleStickers: normalizeRoleStickers(value.roleStickers), bgOf: normalizeBgOf(value.bgOf),
     // 状态和签名, 查手机 × 聊天 (0.9.35).
@@ -593,6 +593,21 @@ export function activeSpace(settings, space) {
   if (!space?.key || space.pending || (how === 'chat' && !validChatSave(space.save))) return {...space, key: '', pending: true};
   if (how === 'card') return space;
   return {...space, key: `${space.key}#${space.save}`, card: space.key, first: settings.chat.firstSaves?.[space.key] === space.save};
+}
+/** Value-based ownership key for active partition/space so async UI callbacks compare by value, not object identity. */
+export function spaceOwnershipKey(settings, space) {
+  const mode = settings?.chat?.partition || 'none';
+  const raw = space && typeof space === 'object' ? space : {};
+  const active = activeSpace(settings || {chat: {partition: mode}}, raw);
+  return [
+    mode,
+    active ? '1' : '0',
+    active?.pending ? '1' : '0',
+    String(active?.key || ''),
+    String(raw.key || ''),
+    String(raw.save || ''),
+    active?.first ? '1' : '0',
+  ].join('\u0001');
 }
 /** Whether a role belongs to the space: by being tagged there (see tagRoles). */
 export const roleInSpace = (r, space) => !space?.pending && Array.isArray(r.cards) && (r.cards.includes(space.key) || (!!space.first && r.cards.includes(space.card)));

@@ -3,7 +3,7 @@
 // reads. The document itself is not kept.
 import {esc} from './common.js';
 import {icon} from './icons.js';
-import {ASSISTANT_FILE_ACCEPT} from '../assistant-files.js';
+import {ASSISTANT_FILE_ACCEPT} from '../core/assistant-file-types.js';
 import {CHAT_STORE_LIMITS} from '../core/chats.js';
 
 const PICTURE = /^image\/(png|jpeg|webp|gif|avif)$/;

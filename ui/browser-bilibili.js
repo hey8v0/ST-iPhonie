@@ -946,7 +946,7 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
     const curTime = Number(el?.currentTime) || 0;
     const wasPlaying = el ? !el.paused : true;
     stopMedia();
-    api.biliDock({
+    Promise.resolve(api.biliDock({
       video,
       pageIndex,
       currentTime: curTime,
@@ -964,7 +964,7 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       queuePage,
       queueHasMore,
       queueShuffled,
-    });
+    })).catch(err => ctx.notify(err?.message || '悬浮播放器加载失败', { error: true }));
     ctx.notify(minimized ? '已切到灵动纯音胶囊，收起小手机继续聊吧' : '已弹出悬浮小窗陪看，可自由拖动到任意角落边看边 RP');
   }
 

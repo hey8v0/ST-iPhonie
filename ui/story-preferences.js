@@ -141,6 +141,7 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
           <p class="story-inline-warn" data-facts-every-warn hidden></p>
         </div>
         ${toggle('factsReview', '更新卡片前先放入草稿审核', !!fs.review)}
+        ${toggle('factsAutoPreferNewer', '普通记录变化自动以新剧情为准（少弹确认）', !!fs.autoPreferNewer)}
         ${snap?.facts?.legacy?.available ? btn('import-legacy-facts', '导入旧版剧情状态/表格为卡片', 'secondary') : ''}
         </div>`),
       page('models',`${groupTitle('剧情整理')}${group('llm')}${groupTitle('记忆检索')}${group('embedding','rewrite','rerank')}
@@ -332,7 +333,7 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
         facts: {
           enabled: factsEnabled, auto: factsEnabled && factFrequency !== 'manual',
           stageOnly: false, deepAuto: true,
-          review: chk('factsReview'), everySummaries: clamp(val('factsEvery'),1,99),
+          review: chk('factsReview'), autoPreferNewer: chk('factsAutoPreferNewer'), everySummaries: clamp(val('factsEvery'),1,99),
           idleMinutes: 0, injectReflection: true,
         },
         vector: {

@@ -1,8 +1,7 @@
 import {ASSISTANT_LIMITS, assistantAttachments} from './core/assistant.js';
 import {CHAT_STORE_LIMITS} from './core/chats.js';
-
-export const ASSISTANT_FILE_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif,.txt,.md,.markdown,.json,.csv,.tsv,.xml,.html,.css,.js,.ts,.py,.yaml,.yml,.log,.pdf,.docx,.doc';
-const textExtension = /\.(?:txt|md|markdown|json|csv|tsv|xml|html?|css|[cm]?js|tsx?|jsx|py|ya?ml|log|ini|toml|sql|sh|bat|c|cpp|h|java|rs|go)$/i;
+import {ASSISTANT_FILE_ACCEPT, ASSISTANT_TEXT_EXTENSION as textExtension} from './core/assistant-file-types.js';
+export {ASSISTANT_FILE_ACCEPT};
 const limitText = (value, {max = ASSISTANT_LIMITS.attachmentText, truncate = false} = {}) => {
   if (!value.trim()) throw Error('文件里没有可提取的文字；扫描 PDF 请先做文字识别');
   if (truncate) return value.slice(0, max);

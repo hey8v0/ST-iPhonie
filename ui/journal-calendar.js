@@ -3,7 +3,7 @@
 
 import { esc, btn, field, input, select, textArea, empty } from './common.js';
 import { icon } from './icons.js';
-import { currentDm } from '../core/chats.js';
+import { currentDm } from '../core/chat-windows.js';
 import {
   CALENDAR_PRESETS,
   CALENDAR_SKELETONS,

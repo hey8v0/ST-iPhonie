@@ -239,7 +239,17 @@ export function notesApp(ctx) {
         : empty('随手记下这一刻', '自己随手记；聊天里 TA 也会帮你记下要做的事，到时间在手机上提醒你。备忘录不会写进提示词。', 'edit')));
   }
   v.back = () => { if (!current) return false; current = null; render().catch(e => ctx.notify(e.message)); return true; };
-  v.refresh = () => { if (!current) return render(); };
+  v.refresh = async () => {
+    if (!current) return render();
+    if (!current.id) return;
+    const targetId = current.id;
+    const listed = await api.listNotes().catch(() => null);
+    if (v.disposed || !listed || current?.id !== targetId) return;
+    if (!listed.some(n => n.id === targetId)) {
+      current = null;
+      return render();
+    }
+  };
   v.on('input', '[data-excerpt-search]', el => {
     excerptQuery = el.value;
     patchExcerptResults();

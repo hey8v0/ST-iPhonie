@@ -11,25 +11,22 @@ import { BOARDS, BOARD_TYPES } from './board.js';
 import { buildJournalDrawRequest } from './journal/draw-bridge.js';
 import { currentModel } from './model-files.js';
 import { MomentStore } from './moments-store.js';
-import { isGoMusic, GO_MUSIC, goUrl, goData, goErrorDetail, goItem, goSearchList, goSongs, goGroups, goCategories, goQrSession, goQrState, goLogins, goSongParams, readGoId, GO_PLATFORMS, GO_LOGINS, GO_LIMITS } from './go-music.js';
-import { normalizeCompanion, companionBase, companionEndpoint, companionMusicBase, isSameOriginCompanion, COMPANION_MUSIC_SOURCE_ID, COMPANION_MUSIC_PLATFORMS } from './companion.js';
-import { MUSIC_LIMITS, normalizeMusic, normalizeSource, validateSource, readSearch, readGroups, paged, PAGE_WAYS, withPages, readLink, missingLink, trialOnly, asChina, playable, onTavern, isAudio, fill as fillSource, pick as pickPath, GROUP_KINDS } from './music.js';
+import { companionEndpoint, isSameOriginCompanion } from './companion.js';
 import { AppStore } from './app-store.js';
 import { FORUM_LIMITS, normalizeForum, buildForumRequest, cleanPost as cleanForumPost, cleanReply as cleanForumReply, startingHeat } from './forum.js';
 import { buildPeekRequest, cleanPeek, peekId } from './peek.js';
 import { languageCode } from './languages.js';
-import { normalizeMoments, buildMomentsRequest, canAudienceSeeMoment, formatMomentsForPhone } from './moments.js';
+import { normalizeMoments, buildMomentsRequest, canAudienceSeeMoment, formatMomentsForPhone, momentInSpace } from './moments.js';
 import { normalizeCalls, buildCallRequest } from './call.js';
 import { normalizeText, activeText, customRequest, tavernProfileRequest, listModels, streamText, asMessages, tavernTextRequest, answerRoom, TEXT_PRESET_ID } from './llm.js';
 import { normalizeEmbed, activeEmbed, embedReady, embedTexts, rememberEmbeddingModels, EMBED_PRESET_ID } from './embed.js';
 import { rememberRecentModel } from './llm-catalog.js';
 import { bookId, emptyBook, cleanBook, removeNode, pruneBook } from './memory.js';
 import { normalizeMemoryBooks, normalizeAssistantThreads } from './data-transfer.js';
-import { normalizeSync, runSync, removeSync, joinGone, SYNC_PARTS, photoFile, partFile } from './sync.js';
-import { KEY_VAULT_FILE, deriveVaultMaterial, sealKeyVault, parseKeyVault, openKeyVault, inspectKeyVaultDoc, materialMatchesDoc, cleanVaultKeys, vaultCryptoAvailable } from './key-vault.js';
+import { SYNC_PARTS } from './sync.js';
 import { normalizePool } from './auto-voice.js';
 import { normalizePronunciation, arrangePronunciation as reorderPronunciation } from './pronunciation.js';
-import { BACKUP_PARTS, PART_STORES, ROW_PARTS, fieldsOf, writeBackup, readBackup, rowJSON, withBlobs, sealKeys, openKeys, backupPhotoRows } from './backup.js';
+import { BACKUP_PARTS } from './backup.js';
 import { DRAWN_SOURCES, FAVORITES, ALBUM_LIMITS, albumName, albumsInOrder } from './albums.js';
 import { paintStore } from './paint-store.js';
 import { Ledger } from './ledger.js';
@@ -60,6 +57,10 @@ import { installWardrobe } from './backend-wardrobe.js';
 import { installSounds } from './backend-sounds.js';
 import { installMusicLibrary } from './backend-music-library.js';
 import { installAssistant } from './backend-assistant.js';
+import { installSyncAndBackup, readSyncMemory, syncDeviceId } from './backend-sync-backup.js';
+import { installVibes } from './backend-vibes.js';
+import { installMusicSearch } from './backend-music-search.js';
+import { installCompanion } from './backend-companion.js';
 import {BookshelfStore} from './bookshelf.js';
 import { SONG_KEYS } from './song-engines.js';
 import { createStorageBudget } from './storage-budget.js';
@@ -70,75 +71,23 @@ import { NovelAIClient, relayUrl, FISH_PATHS, NAI_MODELS, NAI_MODEL_NAMES, NAI_S
 import { PIC_TAG_FORMAT, DEFAULT_DRAW_RULE, DRAW_COUNT_MAX, drawCast, defaultDraw, normalizeVibeSettings, applyImageConnection, tavernPicture } from './draw.js';
 import { normalizeBubbleSet, normalizeBubbleSets, normalizeBubbleOf, BUBBLE_LIMITS } from './bubble-css.js';
 import { normalizeStickers, defaultChat, normalizeChatPreset, normalizeContact, validateChatPreset, validateContact, chatContacts, inSpace, activeSpace, validChatSave, roleInSpace, buildChatRequest, activeChatPreset, normalizeVoiceText, normalizeProfile , normalizeAvatars, normalizeNames, normalizePatOf, normalizeProactive, normalizeRoleStickers, normalizeBgOf, normalizeStatusOf, normalizePeeked, normalizeQuickReactions, scopedContactKey } from './chat.js';
-import { normalizeWebSearch, publicWebUrl } from './web-share.js';
+import { normalizeWebSearch } from './web-share.js';
 import { normalizePets } from './pets.js';
 import { ChatStore, money, currentDm, searchThreads } from './chats.js';
 import { DrawQueue } from './draw-queue.js';
 import { CloudQueue, KeyHashQueue, newRoomCode, validRoom, sha256Hex } from './cloud-queue.js';
-import { vibeKey, vibeMode, vibeReady, readVibeFile, imageVibe, encodingVibe, mergeVibe, encodingFor, withEncoding, vibeSummary, vibeParameters, rawVibeParameters, encodingsOnly, embedVibeFile, embeddedVibeFile, singleFile, bundleFile, chatu8File, extracted as vibeExtracted, strength as vibeStrength, MAX_FREE_VIBES } from './vibes.js';
-/** musicFetch's answer when a 取歌地址 gave the song itself. */
-const AUDIO = Symbol('audio');
 // Low-frequency async helpers loaded on first use to shrink initial startup module graph.
-let _webClient = null, _looksMod = null, _audioJoin = null, _customDetect = null;
-const loadWebClient = () => (_webClient ||= import('./web-client.js'));
+let _looksMod = null, _audioJoin = null, _customDetect = null;
 const loadLooks = () => (_looksMod ||= import('./looks.js'));
 const loadAudioJoin = () => (_audioJoin ||= import('./audio-join.js'));
 const loadCustomDetect = () => (_customDetect ||= import('./custom-detect.js'));
 
 export const BACKEND_API_VERSION = '1.0.0';
 const ENGINES = ['fish', 'mini', 'eleven', 'mimo', 'doubao', 'custom'];
-/** A small JPEG data URI of a base64 picture, for the vibe list; '' where pictures cannot be drawn (no canvas). */
-async function vibeThumbnail(base64) {
-    try {
-        if (typeof createImageBitmap !== 'function' || !globalThis.document?.createElement) return '';
-        const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(base64), c => c.charCodeAt(0))]));
-        const scale = Math.min(1, 256 / Math.max(bitmap.width, bitmap.height)), canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(bitmap.width * scale)); canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-        canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height); bitmap.close?.();
-        return canvas.toDataURL('image/jpeg', 0.82);
-    } catch { return ''; }
-}
-/**
- * A vibe's picture kept small: the long side at most 1024px, as JPEG. The picture is only sent again to encode it for
- * another model or 提取信息量 (encodings already made are kept as they are), and a full-size PNG kept as base64 took
- * 1–2 MB a vibe. Returns the base64 unchanged when it is small already, when this one is not smaller, or without a canvas.
- */
-async function smallVibeImage(base64) {
-    try {
-        if (!base64 || base64.length < 300 * 1024 || typeof createImageBitmap !== 'function' || !globalThis.document?.createElement) return base64;
-        const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(base64), c => c.charCodeAt(0))]));
-        const scale = Math.min(1, 1024 / Math.max(bitmap.width, bitmap.height)), canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(bitmap.width * scale)); canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-        const g = canvas.getContext('2d');
-        g.fillStyle = '#fff'; g.fillRect(0, 0, canvas.width, canvas.height);
-        g.drawImage(bitmap, 0, 0, canvas.width, canvas.height); bitmap.close?.();
-        const small = canvas.toDataURL('image/jpeg', 0.92).replace(/^data:[^,]*,/, '');
-        return small && small.length < base64.length * 0.8 ? small : base64;
-    } catch { return base64; }
-}
-/** A vibe's picture as V3 takes it: fitted whole into 448×448 on black, as a PNG. Unchanged where there is no canvas. */
-async function rawVibeImage(base64) {
-    try {
-        if (typeof createImageBitmap !== 'function' || !globalThis.document?.createElement) return base64;
-        const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(base64), c => c.charCodeAt(0))]));
-        const canvas = document.createElement('canvas'), g = canvas.getContext('2d'), scale = Math.min(448 / bitmap.width, 448 / bitmap.height), w = bitmap.width * scale, h = bitmap.height * scale;
-        canvas.width = canvas.height = 448;
-        g.fillStyle = '#000'; g.fillRect(0, 0, 448, 448);
-        g.drawImage(bitmap, (448 - w) / 2, (448 - h) / 2, w, h); bitmap.close?.();
-        return canvas.toDataURL('image/png').replace(/^data:[^,]*,/, '');
-    } catch { return base64; }
-}
 /** The card a role was first met in (a 按聊天 mark, card#save, is not a card). */
 const firstCard = route => (Array.isArray(route.cards) ? route.cards.find(k => !k.includes('#')) : '') || '';
 const clone = value => structuredClone(value);
 // a 歌单 the user made was deleted meanwhile (in another tab, say)
-// Which documents of the apps' stores make up a part of a backup and of 保存到酒馆 (画画的作品 has a store of its own).
-const PART_KINDS = Object.freeze({ forum: ['forum', 'forum-hot'], peek: ['peek'], ledger: ['ledger'], wardrobe: WARDROBE_KINDS, theater: ['theater'], looks: ['look'], albums: ['album'], music: ['song', 'playlist', 'heard', 'draft'], sounds: ['sound'], games: ['gamesave'] });
-// the 大游戏 whose saves the phone keeps (方块世界's worlds are too big to carry; they stay in the browser)
-const GAME_SAVES = Object.freeze(['antarctic']);
-// The tavern takes 500 MB a request, and a file goes as base64.
-const tooBigToSync = work => (work?.bytes || 0) > 300 * 1024 * 1024;
-const BOOKSHELF_SYNC_FILE_MAX = 50 * 1024 * 1024;
 const assistantTransferRows = docs => normalizeAssistantThreads(docs.filter(row => row.kind === 'assistant').map(thread => ({...thread,
     memory: docs.find(row => row.id === bookId(thread.id) && row.memoryRevision === (thread.memoryRevision || 0)) || null,
 })));
@@ -243,7 +192,7 @@ export class TTSBackend {
         this.bookshelf = new BookshelfStore(this.settings.scope, {indexedDB});
         // 画画的作品: the phone draws in them; here they are only read and put back (backups, 保存到酒馆).
         this.paintWorks = paintStore({ indexedDB });
-        this.ledger = new Ledger({ store: this.apps, device: () => this.#device() });
+        this.ledger = new Ledger({ store: this.apps, device: () => syncDeviceId(this) });
         // 自带音效包: the folder of the plugin's sounds (sounds/pack.json lists them); '' when there is none (tests).
         this.soundPack = soundPack;
         this.packLoad = null;
@@ -253,6 +202,7 @@ export class TTSBackend {
         this.companionToken = '';
         // 分区: the tavern's open character card (or group), told by the tavern page (index.js).
         this.space = { key: '', name: '', members: [] };
+        this.spaceSeq = 0;
         this.subscription = null;
         // GPT 生图 and ComfyUI: the key of the GPT image engine; requests go out with these (tests pass their own).
         this.gptKey = '';
@@ -356,357 +306,13 @@ export class TTSBackend {
             if (record && !this.closed) { const audio = await this.base64(record.blob); if (!this.closed) this.providers.references.set(record.id, audio); }
         }
     }
-    // ---------- The apps' own rows in a backup and in 保存到酒馆 ----------
-    partStore(part) { return part === 'music' ? this.music : part === 'sounds' ? this.sounds : this.apps; }
-    async partRows(part) {
-        if (part === 'bookshelf') {
-            const out = [];
-            for (const row of await this.bookshelf.list()) { const file = await this.bookshelf.files.get(row.id); if (file?.blob) out.push({...row, blob: file.blob, cover: file.cover}); }
-            return out;
-        }
-        if (part === 'paint') return this.paintWorks.all();
-        if (part === 'ledger') await this.ledger.flush();
-        if (part === 'ledger' || part === 'peek' || part === 'looks' || part === 'albums' || part === 'wardrobe' || part === 'theater') return this.apps.listFrom(part + ':');
-        const kinds = PART_KINDS[part];
-        return (await this.partStore(part).list()).filter(row => kinds.includes(row.kind));
-    }
-    /**
-     * Puts a part's rows back, those of other kinds staying as they are. Another's rows are of no use here: checked for
-     * what the app needs to show them. replace: this part's rows now are only these; merge: makes the list when it is written.
-     */
-    async putPartRows(part, rows, { replace = false, merge } = {}) {
-        if (part === 'bookshelf') {
-            const clean = rows.filter(r => r?.kind === 'reading' && typeof r.id === 'string' && r.id.startsWith('reading:') && Array.isArray(r.chapters) && typeof r.blob?.arrayBuffer === 'function');
-            for (const row of clean) {
-                const {blob, cover, ...meta} = row;
-                await this.bookshelf.files.put([{id: row.id, kind: 'reading-file', at: row.at, blob, cover}]);
-                await this.bookshelf.meta.put([meta]);
-            }
-            if (replace) for (const row of await this.bookshelf.list()) if (!clean.some(r => r.id === row.id)) await this.bookshelf.remove(row.id);
-            return clean.length;
-        }
-        if (part === 'paint') return this.paintWorks.importWorks(rows.filter(row => row && typeof row.id === 'string' && Array.isArray(row.layers)), { replace });
-        const kinds = PART_KINDS[part], fileBacked = row => row.kind === 'sound' || row.kind === 'look' || (row.kind === 'song' && row.origin !== 'source');
-        const clean = rows.filter(row => row && typeof row.id === 'string' && kinds.includes(row.kind) && (merge || !fileBacked(row) || typeof row.blob?.arrayBuffer === 'function')), ids = new Set(clean.map(row => row.id));
-        const done = await this.partStore(part).transformKinds(kinds, old => merge ? merge(old) : replace ? clean : [...old.filter(row => !ids.has(row.id)), ...clean]);
-        return done.length;
-    }
+    // App rows, bookshelf sync, backup/restore & tavern sync: core/backend-sync-backup.js.
     /** Something that costs Anlas has gone through: the balance is read again in a moment, and what went goes in the 账本. */
     spentAnlas() {
         this.anlasDue = true;
         clearTimeout(this.anlasTimer);
         this.anlasTimer = setTimeout(() => { if (!this.closed) this.naiSubscription(true).catch(() => {}); }, 2500);
         this.anlasTimer.unref?.();
-    }
-    /** Tells the app a part's rows changed under it. */
-    partsChanged(part) {
-        if (part === 'music') this.emit('music', { library: true, heard: true });
-        else if (part === 'forum' || part === 'peek' || part === 'sounds' || part === 'ledger' || part === 'paint' || part === 'looks' || part === 'albums' || part === 'wardrobe' || part === 'theater' || part === 'bookshelf') this.emit(part, {});
-    }
-    /** Reads bookshelf rows for sync: always includes metadata/progress/notes; attaches binary book file when enabled & within cap. */
-    async syncBookshelfRows() {
-        const allowFiles = this.settings.sync.bookshelfFiles !== false;
-        const out = [];
-        for (const row of await this.bookshelf.list()) {
-            const file = await this.bookshelf.files.get(row.id).catch(() => null);
-            const hasFile = Boolean(file?.blob && file.blob.size > 0);
-            const syncFile = Boolean(allowFiles && hasFile && file.blob.size <= BOOKSHELF_SYNC_FILE_MAX);
-            out.push({
-                ...row,
-                fileSynced: syncFile,
-                ...(syncFile ? { fileMime: row.fileMime || file.blob.type || '', blob: file.blob, ...(file.cover ? { cover: file.cover } : {}) } : {}),
-            });
-        }
-        return out;
-    }
-    /** Writes synced bookshelf rows atomically: downloaded book files land first so immediate re-reads match hashes. */
-    async putBookshelfSyncRows(rows, { replace = false, merge } = {}) {
-        const allowFiles = this.settings.sync.bookshelfFiles !== false;
-        const validRow = r => r?.kind === 'reading' && typeof r.id === 'string' && r.id.startsWith('reading:') && Array.isArray(r.chapters);
-        const incoming = (rows || []).filter(validRow);
-        const existingFiles = new Map();
-        for (const row of await this.bookshelf.list()) {
-            const f = await this.bookshelf.files.get(row.id).catch(() => null);
-            if (f) existingFiles.set(row.id, f);
-        }
-        for (const row of incoming) {
-            if (typeof row.blob?.arrayBuffer !== 'function') continue;
-            const prev = existingFiles.get(row.id);
-            const entry = { id: row.id, kind: 'reading-file', at: row.at || Date.now(), blob: row.blob, ...(row.cover ? { cover: row.cover } : prev?.cover ? { cover: prev.cover } : {}) };
-            await this.bookshelf.files.put([entry]);
-            existingFiles.set(row.id, entry);
-        }
-        const strip = row => {
-            const { blob, cover, fileSynced, ...meta } = row;
-            return meta;
-        };
-        const withSyncFlag = row => {
-            const f = existingFiles.get(row.id);
-            const syncFile = Boolean(allowFiles && f?.blob && f.blob.size > 0 && f.blob.size <= BOOKSHELF_SYNC_FILE_MAX);
-            return { ...row, fileSynced: syncFile, ...(syncFile ? { fileMime: row.fileMime || f.blob.type || '', blob: f.blob } : {}) };
-        };
-        const ids = new Set(incoming.map(r => r.id));
-        const written = await this.bookshelf.meta.transformKinds(['reading'], old => {
-            const next = merge ? merge(old.map(withSyncFlag)) : replace ? incoming : [...old.filter(r => !ids.has(r.id)), ...incoming];
-            return next.filter(validRow).map(strip);
-        });
-        if (replace) {
-            const kept = new Set(written.map(r => r.id));
-            for (const id of existingFiles.keys()) if (!kept.has(id)) await this.bookshelf.files.remove(id).catch(() => {});
-        }
-        return written.length;
-    }
-    async addReadingBook(data, blob, cover) {
-        const row = await this.bookshelf.add(clone(data), blob, cover);
-        this.emit('bookshelf', {});
-        return row;
-    }
-    async updateReadingBook(id, patch) {
-        const row = await this.bookshelf.update(String(id), clone(patch));
-        this.emit('bookshelf', {});
-        return row;
-    }
-    async deleteReadingBook(id) {
-        const key = String(id);
-        this.noteGone('bookshelf', [key]);
-        await this.bookshelf.remove(key);
-        this.emit('bookshelf', {});
-    }
-    async updateReadingBooks(ids, patch) {
-        const rows = await this.bookshelf.updateMany(Array.isArray(ids) ? ids.map(String) : [], clone(patch || {}));
-        if (rows.length) this.emit('bookshelf', {});
-        return rows;
-    }
-    async deleteReadingBooks(ids) {
-        const list = Array.isArray(ids) ? ids.map(String).filter(Boolean) : [];
-        if (list.length) this.noteGone('bookshelf', list);
-        const gone = await this.bookshelf.removeMany(list);
-        if (gone) this.emit('bookshelf', {});
-        return gone;
-    }
-    /** What the backup page shows of the parts that are not simply counted. */
-    async backupCounts() {
-        this.assertOpen();
-        const bytes = rows => rows.reduce((n, row) => n + (row.blob?.size || row.size || row.bytes || 0), 0);
-        const [docs, music, sounds, works] = await Promise.all([this.apps.list(), this.music.list(), this.sounds.list('sound'), this.paintRows().catch(() => [])]);
-        const songs = music.filter(row => row.kind === 'song' && row.origin !== 'source'), looks = docs.filter(row => row.kind === 'look');
-        return { wardrobe: docs.filter(row => row.kind === 'wardrobe-item' || row.kind === 'wardrobe-set').length, theater: docs.filter(row => row.kind === 'theater').length, games: docs.filter(row => row.kind === 'gamesave').map(row => ({ game: row.game, day: Number(row.data?.day) || 0 })), looks: looks.length, lookBytes: bytes(looks), forum: docs.filter(row => row.kind === 'forum').length, peek: docs.filter(row => row.kind === 'peek').length, ledger: new Set(docs.filter(row => row.kind === 'ledger').map(row => row.day)).size, playlists: music.filter(row => row.kind === 'playlist').length, songs: songs.length, musicBytes: bytes(songs), sounds: sounds.length, soundBytes: bytes(sounds), works: works.length, workBytes: bytes(works) };
-    }
-    /** The works' list; one saved before it kept its size has its layers read for that. */
-    async paintRows() {
-        const works = await this.paintWorks.list();
-        for (const work of works) if (work.bytes === undefined) work.bytes = ((await this.paintWorks.get(work.id))?.layers || []).reduce((n, layer) => n + (layer.blob?.size || 0), 0);
-        return works;
-    }
-    /** A work of 画画 was saved or deleted in the phone. */
-    paintChanged(gone = []) { this.noteGone('paint', gone); this.scheduleSync(); }
-    /** 大游戏's save as the phone keeps it ({data, savedAt}, or null): the game keeps its own in the browser too, and
-     *  goes on with the later of the two (index.js hands them over). */
-    async gameSave(game) {
-        this.assertOpen();
-        const row = await this.apps.get('gamesave:' + String(game)).catch(() => null);
-        return row?.data && typeof row.data === 'object' ? { data: row.data, savedAt: Number(row.updatedAt) || 0 } : null;
-    }
-    /** Keeps a game's save (one a game; 保存到酒馆 and backups take it along). An older one than kept is left (a copy
-     *  arriving late, or from a device behind): false. */
-    async putGameSave(game, data, savedAt) {
-        this.assertOpen();
-        if (!GAME_SAVES.includes(game)) throw Error('没有这个游戏');
-        if (!data || typeof data !== 'object' || !Number.isFinite(data.day)) throw Error('存档格式不对');
-        if (JSON.stringify(data).length > 4 * 1024 * 1024) throw Error('存档太大了');
-        const at = Number(savedAt) || Date.now(), id = 'gamesave:' + game, old = await this.apps.get(id).catch(() => null);
-        if (old && (Number(old.updatedAt) || 0) > at) return false;
-        await this.apps.put([{ id, kind: 'gamesave', game, at, updatedAt: at, data }]);
-        this.emit('games', { game });
-        return true;
-    }
-    /** Human-readable owner label for each tavern file referenced by vn.cast, vn.moves, draw.styles and routes. */
-    vnFileOwner(path) {
-        const owners = [];
-        const has = value => value && castFiles(value).includes(path);
-        for (const [name, entry] of Object.entries(this.settings.vn?.cast || {})) {
-            if (!has(entry)) continue;
-            const model = (entry?.models || []).find(m => has(m));
-            if (model) { const tag = model.title || model.file || ''; owners.push(`角色「${name}」的模型${tag ? `「${tag}」` : ''}`); continue; }
-            const outfit = (entry?.outfits || []).find(o => has(o));
-            if (outfit) { owners.push(`角色「${name}」形象「${outfit.label || '未命名'}」的立绘`); continue; }
-            owners.push(`角色「${name}」的${/user\/files\//.test(path) ? '模型' : '立绘'}`);
-        }
-        for (const move of Array.isArray(this.settings.vn?.moves) ? this.settings.vn.moves : Object.values(this.settings.vn?.moves || {})) {
-            if (has(move)) owners.push(`视觉小说动作「${move?.name || move?.label || '自定义动作'}」`);
-        }
-        for (const style of this.settings.draw?.styles || []) {
-            if (style?.cover && has(style.cover)) owners.push(`画风「${style.name || '未命名'}」的效果图`);
-        }
-        for (const route of this.settings.routes || []) {
-            if (route?.ref && has(route.ref)) owners.push(`角色「${route.name || '未命名'}」的参考图`);
-        }
-        return owners.length ? [...new Set(owners)].join('、') : `文件 ${path}`;
-    }
-    /** A backup file of the chosen parts (core/backup.js BACKUP_PARTS). Keys and the account scope are never written. */
-    async exportBackup(parts = Object.keys(BACKUP_PARTS), version = '', { password = '', skipMissing = false } = {}) {
-        this.assertOpen();
-        const want = [...new Set(parts)].filter(part => BACKUP_PARTS[part]);
-        if (!want.length) throw Error('请至少选一项要备份的内容');
-        const stores = want.flatMap(part => PART_STORES[part]).filter(store => store !== 'photos');
-        const library = stores.length ? await this.library.exportRows(stores) : {};
-        if (want.includes('photos')) {
-            const files = this.settings.sync.enabled && this.syncFiles;
-            let manifest;
-            const recover = async row => {
-                if (!files?.read) return null;
-                try {
-                    manifest ??= Promise.resolve(files.read(partFile('photos'))).then(text => JSON.parse(text));
-                    const entries = await manifest;
-                    // Imported IDs can collide after filename sanitization. Accept only a unique, matching revision.
-                    const name = photoFile(row);
-                    const matches = entries.filter(entry => photoFile(entry) === name);
-                    const other = matches[0];
-                    if (matches.length !== 1 || !['id','type','size','createdAt','updatedAt'].every(key => row[key] === other[key])) return null;
-                    const file = await files.read(name, {blob: true});
-                    if (!file || !row.size || file.size !== row.size) return null;
-                    const bytes = new Uint8Array(await file.arrayBuffer());
-                    return bytes.length === row.size ? bytes : null;
-                } catch { return null; }
-            };
-            library.photos = backupPhotoRows(this.library, recover);
-        }
-        let settings = null;
-        if (want.includes('settings')) { settings = this.getState(); delete settings.scope; delete settings.floating; }
-        const chats = want.includes('chats') ? await this.chats.exportThreads() : null, moments = want.includes('moments') ? await this.moments.exportPosts() : null;
-        // Keys only with a password: sealed here, never written as they are.
-        let keys = null;
-        if (want.includes('keys')) { const all = Object.fromEntries(this.keyStore.load()); if (!Object.keys(all).length) throw Error('这台浏览器里还没有保存密钥，备份里不用带'); keys = await sealKeys(all, password); }
-        // Vibe groups live in the settings; they travel with the vibes too, so a backup of only the vibes keeps them.
-        const vibeGroups = want.includes('vibes') ? clone(this.settings.draw.vibe.groups) : null;
-        const memories = want.includes('memories') ? await this.exportChatMemories() : null;
-        const assistant = want.includes('assistant') ? await this.exportAssistantThreads() : null;
-        // The 视觉小说's 立绘 and 模型 are files in the tavern; the settings only name them. A backup carries the files.
-        let vnFiles = null;
-        const skipped = [];
-        if (want.includes('vnFiles')) {
-            const paths = castFiles([this.settings.vn.cast, this.settings.vn.moves, this.settings.draw.styles.map(s => s.cover || null), this.settings.routes.map(r => r.ref || null)]);
-            if (paths.length && !this.syncFiles?.readPath) throw Error('要在酒馆里打开小手机，才能把视觉小说的立绘和模型放进备份（不要的话把这一项关掉）');
-            vnFiles = [];
-            const missing = [];
-            for (const path of paths) {
-                let blob;
-                try { blob = await this.syncFiles.readPath(path); } catch (error) { throw Error(`备份没有完成：读不到${this.vnFileOwner(path)}（${path}，${message(error)}）`); }
-                if (!blob) { missing.push({ path, owner: this.vnFileOwner(path) }); continue; }
-                vnFiles.push({ path, blob });
-            }
-            if (missing.length && !skipMissing) {
-                const detail = missing.length === 1
-                    ? `${missing[0].owner}（${missing[0].path}）已不在酒馆里，请补回或清理该条目，或跳过缺失文件继续备份`
-                    : `有 ${missing.length} 个立绘或模型文件已不在酒馆里（${missing.slice(0, 3).map(m => m.owner).join('、')}${missing.length > 3 ? ' 等' : ''}），请补回或跳过缺失文件继续备份`;
-                throw Object.assign(Error(`备份没有完成：${detail}`), { code: 'MISSING_VN_FILES', missingFiles: missing });
-            }
-            skipped.push(...missing);
-        }
-        const rows = {};
-        for (const part of want) if (ROW_PARTS.includes(part)) rows[part] = await this.partRows(part);
-        if (want.includes('photos')) rows.albums = await this.partRows('albums').catch(error => {
-            throw Error('备份没有完成：无法读取相簿和收藏清单（' + (error.name || '读取异常') + '）');
-        });
-        const blob = await writeBackup({ version, settings, library, chats, moments, keys, vibeGroups, memories, assistant, vnFiles, rows });
-        const day = new Date(), pad = n => String(n).padStart(2, '0');
-        return { blob, name: `ST-iPhonie 备份 ${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`, ...(skipped.length ? { skipped } : {}) };
-    }
-    /** What a backup file holds, to show before restoring. */
-    async inspectBackup(file) {
-        this.assertOpen();
-        // Only what it holds: the pictures and songs are not read for this.
-        const backup = await readBackup(file, { wanted: new Set() });
-        return { version: backup.version, createdAt: backup.createdAt, summary: backup.summary };
-    }
-    /**
-     * Restores the chosen parts of a backup. replace: those kinds of data are emptied first; otherwise rows with the
-     * same id are overwritten and the rest kept. Settings are taken whole from the backup; keys, the account scope and
-     * the floating ball's place stay. Everything is checked before anything is written.
-     */
-    async importBackup(file, options = {}) {
-        this.assertOpen();
-        if (this.backupRestoring) throw Error('备份还在恢复，请稍等');
-        let finish;
-        const running = this.syncState.running;
-        this.backupRestoring = new Promise(resolve => { finish = resolve; });
-        clearTimeout(this.syncTimer);
-        try { if (running) await running.catch(() => {}); return await this.restoreBackup(file, options); }
-        finally { this.backupRestoring = null; finish(); this.scheduleSync(); }
-    }
-    async restoreBackup(file, { parts = [], replace = false, password = '' } = {}) {
-        this.assertOpen();
-        const want = new Set(parts.filter(part => BACKUP_PARTS[part])), done = {};
-        if (!want.size) throw Error('请至少选一项要恢复的内容');
-        const backup = await readBackup(file, { wanted: fieldsOf([...want]) });
-        if (want.has('moments') && backup.moments) this.moments.checkImport(backup.moments);
-        // Keys first: a wrong password stops the restore before anything else changes.
-        let keys = null;
-        if (want.has('keys') && backup.keys) keys = await openKeys(backup.keys, password);
-        let settings = null;
-        if (want.has('settings') && backup.settings) {
-            settings = normalizeSettings({ ...backup.settings, scope: this.settings.scope, floating: this.settings.floating });
-            settings = this.prepareSettings(settings);
-        }
-        // Validate selected payloads before writing files or replacing library rows.
-        if (want.has('chats') && backup.chats) this.chats.checkImport(backup.chats);
-        const libraryRows = {};
-        for (const part of want) for (const store of PART_STORES[part]) if (backup.library[store]) libraryRows[store] = backup.library[store];
-        this.library.checkImport(libraryRows);
-        if (want.has('memories') && backup.memories) normalizeMemoryBooks(backup.memories);
-        if (want.has('assistant') && backup.assistant) normalizeAssistantThreads(backup.assistant);
-        if (keys) for (const [engine, key] of Object.entries(keys)) {
-            keyCheck(engine); if (!String(key).trim()) throw Error('备份里有空密钥：' + engine); validateKey(engine, key);
-            if (engine === 'nai' || engine === 'gpt') this.assertImageIdle();
-        }
-        // The 视觉小说's files the tavern lacks (another tavern, or deleted since the backup) go back in first; where
-        // one lands elsewhere, the settings are pointed there.
-        let moved = null;
-        if (want.has('vnFiles') && backup.vnFiles?.length) {
-            if (!this.syncFiles?.writePath) throw Error('要在酒馆里打开小手机，才能恢复视觉小说的立绘和模型');
-            moved = {}; done.vnFiles = 0;
-            for (const f of backup.vnFiles) {
-                if (await this.syncFiles.hasPath(f.path).catch(() => false)) continue;
-                moved[tavernPicture(f.path)] = await this.syncFiles.writePath(f.path, f.blob);
-                done.vnFiles++;
-            }
-            if (settings) { settings.vn.cast = moveCastFiles(settings.vn.cast, moved); settings.vn.moves = moveCastFiles(settings.vn.moves, moved); if (settings.draw?.styles) settings.draw.styles = moveCastFiles(settings.draw.styles, moved); if (Array.isArray(settings.routes)) settings.routes = moveCastFiles(settings.routes, moved); }
-        }
-        const rows = {};
-        for (const part of want) for (const store of PART_STORES[part]) if (backup.library[store]) rows[store] = backup.library[store];
-        // One transaction for the library: photos land before the phone's look that uses them, references before the
-        // settings that point at them.
-        if (Object.keys(rows).length) {
-            Object.assign(done, await this.library.importRows(rows, { replace }));
-            for (const [part, values] of Object.entries(rows)) if (Object.hasOwn(SYNC_PARTS, part)) this.reviveSync(part, values.map(row => String(row.id)));
-        }
-        if (settings) { this.save(settings); done.settings = true; await this.loadReferences(); }
-        else if (moved && Object.entries(moved).some(([a, b]) => a !== b)) { this.saveVn({ cast: moveCastFiles(this.settings.vn.cast, moved), moves: moveCastFiles(this.settings.vn.moves, moved) }); const next = this.getState(); next.draw.styles = moveCastFiles(next.draw.styles, moved); next.routes = moveCastFiles(next.routes, moved); this.save(next); }
-        if (want.has('vibes') && backup.library.vibes) {
-            // The groups: replace takes the backup's; merge keeps the current ones and adds or overwrites by id.
-            const now = this.settings.draw.vibe, incoming = backup.vibeGroups || [];
-            const groups = replace ? incoming : [...now.groups.filter(g => !incoming.some(x => x?.id === g.id)), ...incoming];
-            this.saveDraw({ vibe: { groups } });
-            await this.loadVibes();
-            const use = this.settings.draw.vibe.use;
-            if (use.kind === 'vibe' && !this.vibes.has(use.id)) this.saveDraw({ vibe: { use: { kind: '', id: '' } } });
-            this.emit('draw', { vibes: true });
-            done.vibeGroups = this.settings.draw.vibe.groups.length;
-        }
-        if (want.has('chats') && backup.chats) { done.chats = await this.chats.importThreads(backup.chats, { replace }); this.reviveSync('chats', backup.chats.map(row => String(row.id))); this.emit('chat', { threadId: '' }); }
-        if (want.has('moments') && backup.moments) { done.moments = await this.moments.importPosts(backup.moments, { replace }); this.reviveSync('moments', backup.moments.map(row => String(row.id))); this.emit('moments', {}); }
-        if (want.has('memories') && backup.memories) done.memories = await this.importChatMemories(backup.memories, {replace, restoring: true});
-        if (want.has('assistant') && backup.assistant) done.assistant = await this.importAssistantThreads(backup.assistant, {replace, restoring: true});
-        for (const part of ROW_PARTS) {
-            if (!want.has(part === 'albums' ? 'photos' : part) || !backup.rows[part]) continue;
-            done[part] = await this.putPartRows(part, backup.rows[part], { replace });
-            this.reviveSync(part, backup.rows[part].map(row => String(row?.id)));
-            this.partsChanged(part);
-        }
-        if (keys) { let count = 0; for (const [engine, key] of Object.entries(keys)) { this.setKey(engine, key); count++; } await this.keyStore.flush?.({strict: true, engines: Object.keys(keys)}); done.keys = count; }
-        for (const collection of ['favorites', 'photos', 'notes', 'books']) if (collection in done) this.emit('library', { collection });
-        if ('phone' in done || 'photos' in done) this.emit('phone', { preferences: await this.getPhone() });
-        return done;
     }
     assertOpen() { if (this.closed) throw Error('插件已关闭，请重新打开设置'); }
     emit(type, data = {}) {
@@ -762,9 +368,13 @@ export class TTSBackend {
         if (expectedRevision !== undefined && expectedRevision !== this.revision) throw Error('配置已在别处修改，请重新读取后保存');
         const copy = this.prepareSettings(next);
         const imageChanged = JSON.stringify([copy.draw.connections, copy.draw.engine]) !== JSON.stringify([this.settings.draw.connections, this.settings.draw.engine]);
+        const partitionChanged = copy.chat?.partition !== this.settings.chat?.partition;
         // The host callback completes before the service acknowledges a new settings revision.
         this.persist(clone(copy));
         this.settings = copy;
+        if (partitionChanged) this.spaceSeq++;
+        this.stateOf = null;
+        this.stateJson = null;
         this.#syncCustomKeyOrigins();
         if (imageChanged) this.activateImageKeys();
         this.revision++;
@@ -810,6 +420,10 @@ export class TTSBackend {
         if ('voiceMode' in patch) {
             if (!['inline', 'separate', 'manual'].includes(patch.voiceMode)) throw Error('配音方式无效');
             next.general.voiceMode = patch.voiceMode;
+        }
+        if ('motionLevel' in patch) {
+            if (!['system', 'full', 'light'].includes(patch.motionLevel)) throw Error('动效强度无效');
+            next.general.motionLevel = patch.motionLevel;
         }
         if ('defaultLanguage' in patch) {
             if (typeof patch.defaultLanguage !== 'string' || !patch.defaultLanguage.trim() || patch.defaultLanguage.length > 40) throw Error('默认语言无效');
@@ -1544,462 +1158,7 @@ export class TTSBackend {
         return this.chatMutate(threadId, () => this.chats.append(threadId, [{ from: 'me', kind: 'notice', target: m.from, text }], { read: true }));
     }
 
-    // ---------- 保存到酒馆 ----------
-    /** The tavern's user files: {read(name, {blob}), write(name, data), remove(name)}. Without it, syncing is off. */
-    setSyncFiles(files) { this.syncFiles = files; }
-    #syncMemory(value) {
-        const key = 'st-iphonie-sync:' + this.settings.scope;
-        if (value !== undefined) this.syncMemoryLocal = {key, value: clone(value), dirty: true};
-        if (value === undefined && this.syncMemoryLocal?.key === key && this.syncMemoryLocal.dirty) return clone(this.syncMemoryLocal.value);
-        try {
-            const storage = this.syncStorage();
-            if (value === undefined) { const read = JSON.parse(storage?.getItem(key) || 'null') || {}; this.syncMemoryLocal = {key, value: read, dirty: false}; return read; }
-            if (storage) { storage.setItem(key, JSON.stringify(value)); this.syncMemoryLocal.dirty = false; }
-        } catch { /* private window: this device starts from the tavern's copy again next time */ }
-        return this.syncMemoryLocal?.key === key ? clone(this.syncMemoryLocal.value) : {};
-    }
-    #device() {
-        try {
-            const storage = this.syncStorage();
-            let id = storage?.getItem('st-iphonie-device');
-            if (!id) { id = crypto.randomUUID(); storage?.setItem('st-iphonie-device', id); }
-            return id;
-        } catch { return 'unknown'; }
-    }
-    /** Remembers deleted items (keys as in joinGone) so a sync does not bring them back from another device's copy. */
-    noteGone(part, keys, after = 0) {
-        const list = [...new Set((keys || []).map(String).filter(Boolean))];
-        if (!list.length) return;
-        const memory = this.#syncMemory(), parent = key => key.split('/')[0];
-        const now = Math.max(Date.now(), after + 1, ...list.map(key => Math.max(memory.revived?.[part]?.[parent(key)] || 0, memory.observedRevived?.[part]?.[parent(key)] || 0, memory.restores?.[part]?.[parent(key)] || 0) + 1));
-        const restores = clone(memory.restores || {});
-        for (const key of list) if (restores[part]) delete restores[part][key];
-        this.#syncMemory({ ...memory, restores, gone: joinGone([memory.gone, { [part]: Object.fromEntries(list.map(key => [key, now])) }], now) });
-    }
-    reviveSync(part, ids) {
-        const memory = this.#syncMemory(), restores = clone(memory.restores || {});
-        for (const id of new Set(ids.map(String))) {
-            const times = Object.entries(memory.gone?.[part] || {}).filter(([key]) => key === id || key.startsWith(id + '/')).map(([, at]) => at + 1);
-            (restores[part] ||= {})[id] = Math.max(Date.now(), (memory.revived?.[part]?.[id] || 0) + 1, (restores[part]?.[id] || 0) + 1, ...times);
-        }
-        this.#syncMemory({...memory, restores});
-    }
-    /** Runs a deletion of a part's items and remembers which went. */
-    async dropping(part, list, task) {
-        const before = new Set((await list()).map(x => String(x.id))), result = await task();
-        for (const x of await list()) before.delete(String(x.id));
-        this.noteGone(part, [...before]);
-        return result;
-    }
-    syncStatus() {
-        const { running, ...state } = this.syncState;
-        const mem = this.#syncMemory();
-        return clone({
-            enabled: this.settings.sync.enabled,
-            bookshelfFiles: this.settings.sync.bookshelfFiles !== false,
-            phoneAppearance: this.settings.sync.phoneAppearance === true,
-            keyVault: this.settings.sync.keyVault === true,
-            hintDismissed: this.settings.sync.hintDismissed === true,
-            available: !!this.syncFiles,
-            parts: SYNC_PARTS,
-            ...state,
-            memoryAt: mem.savedAt || 0,
-            vault: { ...this.vaultState, cryptoAvailable: vaultCryptoAvailable() },
-        });
-    }
-    saveSync(patch) {
-        const prev = this.settings.sync;
-        const next = this.getState();
-        next.sync = normalizeSync({ ...next.sync, ...(patch || {}) });
-        const saved = this.save(next).sync;
-        if (saved.enabled && (!prev.enabled || prev.bookshelfFiles !== saved.bookshelfFiles || prev.phoneAppearance !== saved.phoneAppearance)) this.scheduleSync(200);
-        this.emit('sync', this.syncStatus());
-        return saved;
-    }
-    /** Marks an engine key as changed locally so encrypted key vault syncs it when enabled. */
-    noteKeyChanged(engine) {
-        if (this.vaultApplying || this.closed) return;
-        if (engine) this.vaultDirtyEngines.add(String(engine));
-        if (!this.settings.sync.enabled || !this.settings.sync.keyVault || !this.syncFiles) return;
-        this.vaultState.pendingPush = true;
-        clearTimeout(this.vaultTimer);
-        this.vaultTimer = setTimeout(() => { this.syncKeyVaultNow().catch(() => {}); }, 1500);
-        this.vaultTimer.unref?.();
-        this.emit('sync', this.syncStatus());
-    }
-    #clearEngineKeys(engine) {
-        if (engine === 'llm') { this.storeTextKeys(new Map()); return; }
-        if (engine === 'custom') { this.storeCustomKeys(new Map()); return; }
-        if (engine === 'nai' || engine === 'gpt') { this.storeImageKeys(engine, new Map()); return; }
-        this.clearKey(engine);
-    }
-    async #applyVaultKeys(keys, { replace = false } = {}) {
-        const clean = cleanVaultKeys(keys);
-        const applied = [];
-        this.vaultApplying = true;
-        try {
-            if (replace) {
-                for (const engine of KEY_ENGINES) {
-                    if (!Object.hasOwn(clean, engine) && this.keyStore.load().has(engine)) this.#clearEngineKeys(engine);
-                }
-            }
-            for (const [engine, value] of Object.entries(clean)) {
-                this.setKey(engine, value);
-                applied.push(engine);
-            }
-            await this.keyStore.flush?.({ strict: true, engines: applied });
-        } finally {
-            this.vaultApplying = false;
-        }
-        return applied;
-    }
-    async #readRemoteKeyVault() {
-        if (!this.syncFiles) return null;
-        const raw = await this.syncFiles.read(KEY_VAULT_FILE);
-        if (raw === null || raw === undefined || !String(raw).trim()) return null;
-        return parseKeyVault(raw);
-    }
-    /** Inspects whether an encrypted key vault exists in the tavern without modifying local keys. */
-    async inspectKeyVault() {
-        this.assertOpen();
-        if (!this.syncFiles) return this.syncStatus().vault;
-        try {
-            const doc = await this.#readRemoteKeyVault();
-            const material = await this.keyStore.loadVaultMaterial?.().catch(() => null);
-            if (!doc) {
-                this.vaultState = { ...this.vaultState, hasRemote: false, needsUnlock: false, passwordChanged: false, remote: null, error: '', unlocked: Boolean(material) };
-            } else {
-                const meta = inspectKeyVaultDoc(doc);
-                const matches = materialMatchesDoc(material, doc);
-                this.vaultState = {
-                    ...this.vaultState,
-                    hasRemote: true,
-                    remote: meta,
-                    unlocked: matches,
-                    passwordChanged: Boolean(material && !matches),
-                    needsUnlock: !matches && meta.count > 0,
-                    error: '',
-                };
-            }
-        } catch (error) {
-            this.vaultState = { ...this.vaultState, error: error?.message || '无法读取酒馆加密密钥' };
-        }
-        this.emit('sync', this.syncStatus());
-        return this.syncStatus().vault;
-    }
-    /** Turns on encrypted key vault sync with a master password. Never overwrites a remote vault encrypted with a different password. */
-    async enableKeyVault(password) {
-        this.assertOpen();
-        if (!this.syncFiles) throw Error('在酒馆里打开小手机时才能加密同步密钥');
-        if (this.vaultRunning) await this.vaultRunning.catch(() => {});
-        clearTimeout(this.vaultTimer);
-        const remote = await this.#readRemoteKeyVault();
-        const localKeys = cleanVaultKeys(this.keyStore.load());
-        let material, mergedKeys = localKeys, restored = 0;
-        if (remote) {
-            let opened;
-            try { opened = await openKeyVault(remote, password); }
-            catch (error) {
-                if (error?.code === 'WRONG_PASSWORD') throw Error('酒馆里已存在用其他主密码加密的密钥。请先输入原主密码解锁，或先删除酒馆里的旧加密密钥后再重新设置。');
-                throw error;
-            }
-            material = opened.material;
-            mergedKeys = { ...opened.keys, ...localKeys };
-            const missingLocally = Object.fromEntries(Object.entries(opened.keys).filter(([engine]) => !Object.hasOwn(localKeys, engine)));
-            if (Object.keys(missingLocally).length) restored = (await this.#applyVaultKeys(missingLocally, { replace: false })).length;
-        } else {
-            material = await deriveVaultMaterial(password);
-        }
-        await this.keyStore.saveVaultMaterial?.(material);
-        const doc = await sealKeyVault(mergedKeys, material, { device: this.#device(), deviceName: this.syncDeviceName || '' });
-        await this.syncFiles.write(KEY_VAULT_FILE, JSON.stringify(doc));
-        const mem = this.#syncMemory();
-        this.#syncMemory({ ...mem, vaultAt: doc.updatedAt });
-        this.vaultDirtyEngines.clear();
-        const meta = inspectKeyVaultDoc(parseKeyVault(doc));
-        this.vaultState = { busy: false, unlocked: true, hasRemote: true, needsUnlock: false, passwordChanged: false, pendingPush: false, error: '', syncedAt: doc.updatedAt, remote: meta };
-        const next = this.getState();
-        next.sync = normalizeSync({ ...next.sync, enabled: true, keyVault: true });
-        this.save(next);
-        this.emit('sync', this.syncStatus());
-        return { count: Object.keys(mergedKeys).length, restored, status: this.syncStatus() };
-    }
-    /** Unlocks the encrypted key vault from the tavern with the master password and restores keys into this browser. */
-    async unlockKeyVault(password, { mode = 'merge' } = {}) {
-        this.assertOpen();
-        if (!this.syncFiles) throw Error('在酒馆里打开小手机时才能恢复加密密钥');
-        if (this.vaultRunning) await this.vaultRunning.catch(() => {});
-        clearTimeout(this.vaultTimer);
-        const remote = await this.#readRemoteKeyVault();
-        if (!remote) throw Error('酒馆里还没有加密保存的密钥');
-        const { keys, material } = await openKeyVault(remote, password);
-        const replace = mode === 'replace';
-        const localBefore = cleanVaultKeys(this.keyStore.load());
-        const applied = await this.#applyVaultKeys(keys, { replace });
-        await this.keyStore.saveVaultMaterial?.(material);
-        let syncedAt = remote.updatedAt;
-        let finalMeta = inspectKeyVaultDoc(remote);
-        // If merge kept extra local keys that weren't in remote, push the merged vault back once.
-        const extraLocal = !replace && Object.keys(localBefore).some(engine => !Object.hasOwn(keys, engine));
-        if (extraLocal) {
-            const merged = cleanVaultKeys(this.keyStore.load());
-            const doc = await sealKeyVault(merged, material, { device: this.#device(), deviceName: this.syncDeviceName || '' });
-            await this.syncFiles.write(KEY_VAULT_FILE, JSON.stringify(doc));
-            syncedAt = doc.updatedAt;
-            finalMeta = inspectKeyVaultDoc(parseKeyVault(doc));
-        }
-        const mem = this.#syncMemory();
-        this.#syncMemory({ ...mem, vaultAt: syncedAt });
-        this.vaultDirtyEngines.clear();
-        this.vaultState = { busy: false, unlocked: true, hasRemote: true, needsUnlock: false, passwordChanged: false, pendingPush: false, error: '', syncedAt, remote: finalMeta };
-        if (!this.settings.sync.keyVault) {
-            const next = this.getState();
-            next.sync = normalizeSync({ ...next.sync, keyVault: true });
-            this.save(next);
-        }
-        this.emit('sync', this.syncStatus());
-        return { restored: applied.length, engines: applied, status: this.syncStatus() };
-    }
-    /** Re-encrypts all local keys under a new master password with a fresh salt and uploads to the tavern. */
-    async changeKeyVaultPassword(newPassword) {
-        this.assertOpen();
-        if (!this.syncFiles) throw Error('在酒馆里打开小手机时才能更改加密密钥主密码');
-        if (this.vaultRunning) await this.vaultRunning.catch(() => {});
-        const remote = await this.#readRemoteKeyVault();
-        const existingMaterial = await this.keyStore.loadVaultMaterial?.().catch(() => null);
-        if (remote && !materialMatchesDoc(existingMaterial, remote) && remote.engines.length > 0) {
-            throw Error('请先输入当前主密码恢复酒馆里的密钥，再更改主密码（或先删除酒馆里的旧加密密钥）');
-        }
-        clearTimeout(this.vaultTimer);
-        const material = await deriveVaultMaterial(newPassword);
-        const localKeys = cleanVaultKeys(this.keyStore.load());
-        const doc = await sealKeyVault(localKeys, material, { device: this.#device(), deviceName: this.syncDeviceName || '' });
-        await this.syncFiles.write(KEY_VAULT_FILE, JSON.stringify(doc));
-        await this.keyStore.saveVaultMaterial?.(material);
-        const mem = this.#syncMemory();
-        this.#syncMemory({ ...mem, vaultAt: doc.updatedAt });
-        this.vaultDirtyEngines.clear();
-        this.vaultState = { busy: false, unlocked: true, hasRemote: true, needsUnlock: false, passwordChanged: false, pendingPush: false, error: '', syncedAt: doc.updatedAt, remote: inspectKeyVaultDoc(parseKeyVault(doc)) };
-        this.emit('sync', this.syncStatus());
-        return { count: Object.keys(localKeys).length, status: this.syncStatus() };
-    }
-    /** Turns off encrypted key vault sync (and optionally removes st-iphonie-keys.json from the tavern). Local keys stay untouched. */
-    async disableKeyVault({ removeRemote = false } = {}) {
-        this.assertOpen();
-        if (this.vaultRunning) await this.vaultRunning.catch(() => {});
-        clearTimeout(this.vaultTimer);
-        await this.keyStore.clearVaultMaterial?.();
-        if (removeRemote && this.syncFiles) await this.syncFiles.remove(KEY_VAULT_FILE).catch(() => {});
-        this.vaultDirtyEngines.clear();
-        const next = this.getState();
-        next.sync = normalizeSync({ ...next.sync, keyVault: false });
-        this.save(next);
-        this.vaultState = { ...this.vaultState, busy: false, unlocked: false, pendingPush: false, passwordChanged: false, error: '', ...(removeRemote ? { hasRemote: false, needsUnlock: false, remote: null, syncedAt: 0 } : {}) };
-        this.emit('sync', this.syncStatus());
-        return this.syncStatus();
-    }
-    /** Removes only st-iphonie-keys.json from the tavern; local keys stay untouched. */
-    async clearKeyVault() {
-        this.assertOpen();
-        if (!this.syncFiles) throw Error('在酒馆里打开小手机时才能删除酒馆里的加密密钥');
-        if (this.vaultRunning) await this.vaultRunning.catch(() => {});
-        clearTimeout(this.vaultTimer);
-        await this.syncFiles.remove(KEY_VAULT_FILE);
-        await this.keyStore.clearVaultMaterial?.();
-        this.vaultDirtyEngines.clear();
-        const mem = this.#syncMemory();
-        delete mem.vaultAt;
-        this.#syncMemory(mem);
-        this.vaultState = { busy: false, unlocked: false, hasRemote: false, needsUnlock: false, passwordChanged: false, pendingPush: false, error: '', syncedAt: 0, remote: null };
-        this.emit('sync', this.syncStatus());
-        return this.syncStatus();
-    }
-    /** Background/manual sync of st-iphonie-keys.json. Never blocks or breaks normal data sync. */
-    async syncKeyVaultNow({ pullOnly = false } = {}) {
-        if (this.closed || !this.syncFiles) return this.syncStatus().vault;
-        if (this.vaultRunning) return this.vaultRunning;
-        clearTimeout(this.vaultTimer);
-        this.vaultRunning = (async () => {
-            this.vaultState = { ...this.vaultState, busy: true, error: '' };
-            try {
-                const remote = await this.#readRemoteKeyVault();
-                const material = await this.keyStore.loadVaultMaterial?.().catch(() => null);
-                const enabled = this.settings.sync.enabled && this.settings.sync.keyVault;
-                const mem = this.#syncMemory();
-                const lastVaultAt = Number(mem.vaultAt) || 0;
-                if (!remote) {
-                    if (enabled && material && !pullOnly) {
-                        const localKeys = cleanVaultKeys(this.keyStore.load());
-                        const doc = await sealKeyVault(localKeys, material, { device: this.#device(), deviceName: this.syncDeviceName || '' });
-                        await this.syncFiles.write(KEY_VAULT_FILE, JSON.stringify(doc));
-                        this.#syncMemory({ ...this.#syncMemory(), vaultAt: doc.updatedAt });
-                        this.vaultDirtyEngines.clear();
-                        this.vaultState = { busy: false, unlocked: true, hasRemote: true, needsUnlock: false, passwordChanged: false, pendingPush: false, error: '', syncedAt: doc.updatedAt, remote: inspectKeyVaultDoc(parseKeyVault(doc)) };
-                    } else {
-                        this.vaultState = { ...this.vaultState, busy: false, hasRemote: false, needsUnlock: false, passwordChanged: false, remote: null, unlocked: Boolean(material) };
-                    }
-                    return this.syncStatus().vault;
-                }
-                const meta = inspectKeyVaultDoc(remote);
-                const matches = materialMatchesDoc(material, remote);
-                if (!matches) {
-                    this.vaultState = {
-                        ...this.vaultState,
-                        busy: false,
-                        unlocked: false,
-                        hasRemote: true,
-                        remote: meta,
-                        passwordChanged: Boolean(material),
-                        needsUnlock: meta.count > 0,
-                        error: '',
-                    };
-                    return this.syncStatus().vault;
-                }
-                // Matching cached non-extractable CryptoKey: decrypt & sync bidirectionally.
-                const { keys: remoteKeys } = await openKeyVault(remote, material);
-                const localKeys = cleanVaultKeys(this.keyStore.load());
-                const remoteNewer = remote.updatedAt > lastVaultAt;
-                const localDirty = this.vaultDirtyEngines.size > 0 || this.vaultState.pendingPush;
-                if (remoteNewer && !localDirty) {
-                    const same = JSON.stringify(Object.entries(localKeys).sort()) === JSON.stringify(Object.entries(remoteKeys).sort());
-                    if (!same) await this.#applyVaultKeys(remoteKeys, { replace: lastVaultAt > 0 });
-                    this.#syncMemory({ ...this.#syncMemory(), vaultAt: remote.updatedAt });
-                    this.vaultState = { busy: false, unlocked: true, hasRemote: true, needsUnlock: false, passwordChanged: false, pendingPush: false, error: '', syncedAt: remote.updatedAt, remote: meta };
-                } else if (enabled && !pullOnly && (localDirty || (remoteNewer && localDirty))) {
-                    let target = localKeys;
-                    if (remoteNewer) {
-                        target = { ...remoteKeys };
-                        for (const engine of this.vaultDirtyEngines) {
-                            if (Object.hasOwn(localKeys, engine)) target[engine] = localKeys[engine];
-                            else delete target[engine];
-                        }
-                        await this.#applyVaultKeys(target, { replace: true });
-                    }
-                    const doc = await sealKeyVault(target, material, { device: this.#device(), deviceName: this.syncDeviceName || '' });
-                    await this.syncFiles.write(KEY_VAULT_FILE, JSON.stringify(doc));
-                    this.#syncMemory({ ...this.#syncMemory(), vaultAt: doc.updatedAt });
-                    this.vaultDirtyEngines.clear();
-                    this.vaultState = { busy: false, unlocked: true, hasRemote: true, needsUnlock: false, passwordChanged: false, pendingPush: false, error: '', syncedAt: doc.updatedAt, remote: inspectKeyVaultDoc(parseKeyVault(doc)) };
-                } else {
-                    this.vaultState = { busy: false, unlocked: true, hasRemote: true, needsUnlock: false, passwordChanged: false, pendingPush: localDirty, error: '', syncedAt: Math.max(lastVaultAt, remote.updatedAt), remote: meta };
-                }
-                return this.syncStatus().vault;
-            } catch (error) {
-                this.vaultState = { ...this.vaultState, busy: false, error: error?.message || '加密密钥同步失败' };
-                return this.syncStatus().vault;
-            } finally {
-                this.vaultRunning = null;
-                if (!this.closed) this.emit('sync', this.syncStatus());
-            }
-        })();
-        return this.vaultRunning;
-    }
-    /** Syncs soon (changes come in bursts: a chat reply is several writes). */
-    scheduleSync(delay = 4000) {
-        if (this.backupRestoring) return;
-        if (!this.settings.sync.enabled || !this.syncFiles || this.closed) return;
-        clearTimeout(this.syncTimer);
-        this.syncState.pending = true;
-        if (this.syncState.busy) return;
-        this.syncTimer = setTimeout(() => { this.syncNow().catch(() => {}); }, delay);
-    }
-    /** Deletes the phone's copy in the tavern (this device keeps everything); the next sync starts from scratch. */
-    async clearSyncFiles() {
-        this.assertOpen();
-        if (!this.syncFiles) throw Error('在酒馆里打开小手机时才能删除酒馆里的那份');
-        if (this.syncState.running) await this.syncState.running.catch(() => {});
-        if (this.vaultRunning) await this.vaultRunning.catch(() => {});
-        clearTimeout(this.syncTimer);
-        clearTimeout(this.vaultTimer);
-        const removed = await removeSync(this.syncFiles);
-        this.#syncMemory({});
-        this.syncState = { ...this.syncState, pending: false, error: '', lastAt: 0, remote: null, lastResult: null };
-        this.vaultState = { ...this.vaultState, busy: false, hasRemote: false, needsUnlock: false, passwordChanged: false, pendingPush: false, remote: null, syncedAt: 0, error: '' };
-        this.emit('sync', this.syncStatus());
-        return removed;
-    }
-    /** One sync with the tavern: takes what changed there, writes what changed here. */
-    async syncNow({ deviceName = '' } = {}) {
-        this.assertOpen();
-        if (this.backupRestoring) { await this.backupRestoring; return this.syncNow({deviceName}); }
-        if (!this.syncFiles) throw Error('在酒馆里打开小手机时才能保存到酒馆');
-        if (this.syncState.busy) return this.syncState.running;
-        clearTimeout(this.syncTimer);
-        const stores = {
-            read: async part => part === 'bookshelf' ? this.syncBookshelfRows() : part === 'paint' ? (await this.paintRows()).filter(work => !tooBigToSync(work)) : PART_KINDS[part] ? this.partRows(part) : part === 'chats' ? this.chats.exportThreads() : part === 'moments' ? this.moments.exportPosts() : part === 'memories' ? this.exportChatMemories() : part === 'assistant' ? this.exportAssistantThreads() : (await this.library.exportRows([part]))[part],
-            write: async (part, items, options) => {
-                if (part === 'chats') await this.chats.importThreads(items, options);
-                else if (part === 'moments') await this.moments.importPosts(items, options);
-                else if (part === 'memories') await this.importChatMemories(items, {...options, notifySync: false});
-                else if (part === 'assistant') await this.importAssistantThreads(items, {...options, notifySync: false});
-                else if (part === 'bookshelf') await this.putBookshelfSyncRows(items, options);
-                else if (part === 'paint') {
-                    // What came from the tavern is a file of layers: opened before the store's transaction starts.
-                    const opened = await Promise.all(items.map(async row => row.blob ? { ...row, ...withBlobs(JSON.parse(await row.blob.text())), blob: undefined } : row));
-                    await this.paintWorks.importWorks(opened, { ...options, skip: tooBigToSync });
-                }
-                else if (PART_KINDS[part]) await this.putPartRows(part, items, options);
-                else await this.library.importRows({ [part]: items }, options);
-            },
-            fileBlob: async (part, row) => {
-                if (part === 'bookshelf') return row.blob || (await this.bookshelf.files.get(row.id))?.blob || null;
-                if (part !== 'paint') return row.blob;
-                const work = await this.paintWorks.get(row.id);
-                return new Blob([await rowJSON({ thumb: work?.thumb ?? row.thumb, layers: work?.layers || [] })], { type: 'application/json' });
-            },
-        };
-        this.syncState = { ...this.syncState, busy: true, pending: false, error: '' };
-        this.emit('sync', this.syncStatus());
-        this.syncState.running = (async () => {
-            try {
-                const syncParts = this.settings.sync.phoneAppearance ? [...Object.keys(SYNC_PARTS), 'phone'] : Object.keys(SYNC_PARTS);
-                const result = await runSync({ stores, files: this.syncFiles, memory: this.#syncMemory(), readGone: () => this.#syncMemory().gone, readRestores: () => this.#syncMemory().restores,
-                    onRevived: (revived, gone, observedRevived) => { const current = this.#syncMemory(); this.#syncMemory({...current, revived: joinGone([current.revived, revived]), gone: joinGone([current.gone, gone]), observedRevived}); },
-                    onPartApplied: (part, versions) => { const current = this.#syncMemory(); this.#syncMemory({...current, revived: joinGone([current.revived, {[part]: versions}])}); },
-                    device: this.#device(), deviceName: deviceName || this.syncDeviceName || '', parts: syncParts });
-                // Deletions made while it ran are kept too.
-                const prevMem = this.#syncMemory();
-                this.#syncMemory({ ...result.memory, ...(prevMem.vaultAt ? { vaultAt: prevMem.vaultAt } : {}), gone: joinGone([result.memory.gone, prevMem.gone]), revived: joinGone([result.memory.revived, prevMem.revived]) });
-                const preferences = [...result.pulled, ...result.merged].some(p => p === 'photos' || p === 'phone') ? await this.getPhone() : null;
-                this.syncState = { ...this.syncState, error: '', lastAt: Date.now(), remote: result.remote, lastResult: { pulled: result.pulled, pushed: result.pushed, merged: result.merged } };
-                // Only these refresh notifications came from syncing. User writes during network waits stay dirty.
-                for (const part of [...result.pulled, ...result.merged]) {
-                    if (part === 'vibes') await this.loadVibes();
-                    if (part === 'references') await this.loadReferences();
-                    this.syncApplying = true;
-                    try {
-                        if (part === 'chats') this.emit('chat', { threadId: '' });
-                        else if (part === 'moments') this.emit('moments', {});
-                        else if (part === 'memories') this.emit('memory', {threadId: '', reset: true});
-                        else if (part === 'assistant') this.emit('assistant', {threadId: '', restored: true});
-                        else if (part === 'vibes') this.emit('draw', { vibes: true });
-                        else if (part === 'references' || part === 'phone') {}
-                        else if (PART_KINDS[part] || part === 'paint' || part === 'bookshelf') this.partsChanged(part);
-                        else this.emit('library', { collection: part });
-                    } finally { this.syncApplying = false; }
-                }
-                if (preferences) {
-                    this.player.setVolume(preferences.volume);
-                    this.syncApplying = true;
-                    try { this.emit('phone', { preferences }); } finally { this.syncApplying = false; }
-                }
-                // Check / sync encrypted key vault safely without failing data sync.
-                await this.syncKeyVaultNow({ pullOnly: !this.settings.sync.keyVault }).catch(() => {});
-                return clone(result);
-            } catch (error) {
-                this.syncState = { ...this.syncState, busy: false, error: error.message || '同步失败' };
-                throw error;
-            } finally {
-                this.syncApplying = false;
-                this.syncState.busy = false;
-                delete this.syncState.running;
-                if (this.syncState.pending) this.scheduleSync(200);
-                this.emit('sync', this.syncStatus());
-            }
-        })();
-        return this.syncState.running;
-    }
-
+    // ---------- 保存到酒馆 & 加密密钥 (core/backend-sync-backup.js) ----------
     // ---------- 文字模型 ----------
     /** Text model options: {source:'tavern'|'custom', url, model, temperature, maxTokens}. */
     /** The text settings with a change applied: presets, active and source as given; url, model, temperature, maxTokens and name edit the preset in use. */
@@ -2026,13 +1185,14 @@ export class TTSBackend {
      * when the source is the tavern's model. request: {prompt, responseLength?, ...} as for generateRaw.
      */
     /** signal: the request is let go (停止回复). Kept out of the request log, which keeps copies of the request. */
-    async generateText(context, { use = 'other', signal, storyTrace, textPresetId = '', ...request }) {
+    async generateText(context, { use = 'other', signal, storyTrace, textPresetId = '', onMeta = null, ...request }) {
         const active = activeText(this.settings.text);
         const overridePreset = textPresetId
           ? (this.settings.text?.presets || []).find(p => p && p.id === textPresetId)
           : null;
         const current = overridePreset ? { source: 'custom', ...overridePreset } : active;
     let result;
+    const wantDetails = use === 'chat' || typeof onMeta === 'function';
     if (storyTrace) {
       const route = current.source !== 'custom' ? '酒馆主模型' : current.profile ? '连接配置' : current.proxy ? '酒馆转发' : '小手机直连';
       const log = this.requestLog, trace = storyTrace;
@@ -2054,8 +1214,10 @@ export class TTSBackend {
         log.annotate(trace.id, {error:error.message}, true);
         throw error;
       }
-    } else result = await this.requestLog.run('文字模型', {source: current.source, model: current.model, ...(current.proxy ? {proxy: true} : {}), ...(current.profile ? {profile: current.profile} : {}), ...(overridePreset ? {preset: overridePreset.name} : {}), ...request}, () => this.generateTextRaw(context, {...request, background: ['moments','forum'].includes(use)}, signal, use === 'chat', undefined, current));
-        const answer = typeof result === 'object' && result !== null ? String(result.text || '').trimEnd() + (/^(length|max_tokens|MAX_TOKENS)$/.test(result.meta?.finish || '') ? '（回复达到长度上限，末句可能未写完）' : '') : result;
+    } else result = await this.requestLog.run('文字模型', {source: current.source, model: current.model, ...(current.proxy ? {proxy: true} : {}), ...(current.profile ? {profile: current.profile} : {}), ...(overridePreset ? {preset: overridePreset.name} : {}), ...request}, () => this.generateTextRaw(context, {...request, background: ['moments','forum'].includes(use)}, signal, wantDetails, undefined, current));
+        const meta = typeof result === 'object' && result !== null ? (result.meta || null) : null;
+        if (typeof onMeta === 'function') { try { onMeta(meta); } catch {} }
+        const answer = typeof result === 'object' && result !== null ? String(result.text || '').trimEnd() + (use === 'chat' && /^(length|max_tokens|MAX_TOKENS)$/.test(meta?.finish || '') ? '（回复达到长度上限，末句可能未写完）' : '') : result;
         this.ledger.text(use, request.prompt, answer);
         return answer;
     }
@@ -2067,7 +1229,7 @@ export class TTSBackend {
         }
         if (!context?.generateRaw) throw Error('当前酒馆版本不支持后台生成');
         const valid = this.spaceGuard(), visit = this.space;
-        return (this.textTasks ||= new TextTasks()).run(() => this.generateTavernText(context, request, story, signal), {signal, background: request.background === true, valid: () => !this.closed && this.space === visit && valid()});
+        return (this.textTasks ||= new TextTasks()).run(() => this.generateTavernText(context, request, story, signal, details), {signal, background: request.background === true, valid: () => !this.closed && this.space === visit && valid()});
     }
     async waitForTavernIdle(context, { signal, maxWaitMs = 90000, pollMs = 250 } = {}) {
         const busy = () => Boolean(context && (
@@ -2112,7 +1274,7 @@ export class TTSBackend {
             timer = setTimeout(check, pollMs);
         });
     }
-    async generateTavernText(context, request, story, signal) {
+    async generateTavernText(context, request, story, signal, details = false) {
         // The chat-completion request the tavern builds is kept, so an empty answer can be asked again as a stream:
         // "假流式" channels only answer streamed requests, and the tavern's background generation never streams.
         // A length the task asks for replaces the tavern's own for that request: the tavern's, when longer, is kept.
@@ -2143,20 +1305,21 @@ export class TTSBackend {
     if (empty && story) {
       this.requestLog.annotate(story.trace.id, {generation:'空回复'}, true);
       story.trace.retry = '普通请求为空，改用流式';
-      return this.streamTavern(context, payload, this.requestLog.fetch(this.rawTextFetch, '剧情 · ' + (story.trace.label || story.trace.kind), {trace:story.trace}));
+      return this.streamTavern(context, payload, this.requestLog.fetch(this.rawTextFetch, '剧情 · ' + (story.trace.label || story.trace.kind), {trace:story.trace}), details);
     }
-        if (empty) { const id = this.requestLog.add('文字模型重试', {reason: '普通请求为空，改用流式'}, 'warn'); this.requestLog.finish(id, {retry: true}); return this.streamTavern(context, payload); }
+        if (empty) { const id = this.requestLog.add('文字模型重试', {reason: '普通请求为空，改用流式'}, 'warn'); this.requestLog.finish(id, {retry: true}); return this.streamTavern(context, payload, this.textFetch, details); }
     }
     /** Sends the tavern's chat-completion request again with streaming on, and reads the whole answer. */
-    async streamTavern(context, payload, send = this.textFetch) {
+    async streamTavern(context, payload, send = this.textFetch, details = false) {
         if (typeof context.getRequestHeaders !== 'function') throw Error('模型没有返回内容');
         let response;
         try { response = await send('/api/backends/chat-completions/generate', { method: 'POST', headers: context.getRequestHeaders(), cache: 'no-cache', body: JSON.stringify({ ...payload, stream: true }) }); }
         catch { throw Error('模型没有返回内容，改用流式请求也没连上'); }
         if (!response.ok) throw Error(`模型没有返回内容，改用流式请求也失败了（HTTP ${response.status}）`);
-        const text = await streamText(response);
+        const info = {};
+        const text = await streamText(response, info);
         if (!text.trim()) throw Error('模型没有返回内容（普通请求和流式请求都试过了）');
-        return text;
+        return details ? {text, meta: info.finish ? {finish: info.finish} : {}} : text;
     }
     // ---------- 向量模型 and 记忆 ----------
     embedWith(patch) {
@@ -2182,236 +1345,7 @@ export class TTSBackend {
         return saved;
     }
     embedReady() { return embedReady(this.settings.embed); }
-    /** Read a public page with the connected companion, falling back to the built-in reader. */
-    async visitWeb(url, options = {}) {
-        this.assertOpen();
-        const target = publicWebUrl(url, { publicOnly: true });
-        if (!target) throw Error('只能读取公开的 HTTP / HTTPS 网页地址');
-        const { signal, timeoutMs } = options;
-        let doc;
-        if (this.companionState?.connected && this.companionState.capabilities?.includes('proxy.fetch')) {
-            try {
-                const res = await this.companionRequest('/proxy/fetch', {
-                    method: 'POST', body: { url: target.href }, timeoutMs: timeoutMs || 14000, signal,
-                });
-                const finalUrl = publicWebUrl(res?.finalUrl || target.href, { publicOnly: true });
-                if (finalUrl && res?.ok !== false && res?.text?.trim()) {
-                    const { parseWebDocument } = await loadWebClient();
-                    doc = parseWebDocument(res.text, finalUrl.href);
-                }
-            } catch (err) {
-                if (signal?.aborted) throw err;
-            }
-        }
-        if (signal?.aborted) throw Error('已取消加载');
-        if (!doc) {
-            const { fetchWebHtml, parseWebDocument } = await loadWebClient();
-            const html = await fetchWebHtml(target.href, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal, timeoutMs });
-            doc = parseWebDocument(html, target.href);
-        }
-        if (options?.withTranscript && doc.media?.kind === 'youtube') {
-            const { fetchVideoTranscript } = await loadWebClient();
-            doc.captions = await fetchVideoTranscript(doc.media.videoId, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal });
-        }
-        return doc;
-    }
-    async searchWeb(query, options = {}) {
-        this.assertOpen();
-        const pref = this.settings.chat?.webSearch?.provider || 'auto';
-        const provider = options?.provider || pref;
-        if (provider === 'auto' && this.companionState?.connected && this.companionState.capabilities?.includes('proxy.search')) {
-            try {
-                const res = await this.companionRequest('/proxy/search', { params: { q: query }, timeoutMs: options?.timeoutMs || 12000 });
-                if (Array.isArray(res?.results) && res.results.length) {
-                    return { query: String(res.query || query), source: String(res.source || '伴侣搜索'), results: res.results };
-                }
-            } catch { /* fallback to built-in search */ }
-        }
-        const { searchWeb } = await loadWebClient();
-        return searchWeb(query, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, provider, braveKey: this.braveKey, signal: options?.signal, timeoutMs: options?.timeoutMs });
-    }
-    async webAsset(url, options = {}) {
-        this.assertOpen();
-        const { fetchWebAsset } = await loadWebClient();
-        const blob = await fetchWebAsset(url, { fetch: this.webFetch, tavernHeaders: this.tavernHeaders, signal: options?.signal });
-        if (blob) return blob;
-        if (this.companionState?.connected && this.companionState.capabilities?.includes('proxy.image')) {
-            try {
-                const target = companionEndpoint(this.settings.companion, '/proxy/image', { url });
-                const res = await this.webFetch(target, {
-                    credentials: isSameOriginCompanion(this.settings.companion) ? 'same-origin' : 'omit',
-                    signal: options?.signal,
-                });
-                if (res.ok) {
-                    const type = (res.headers?.get?.('content-type') || '').toLowerCase();
-                    if (type.startsWith('image/')) return await res.blob();
-                }
-            } catch { /* fallback exhausted */ }
-        }
-        return null;
-    }
-    saveCompanion(patch) {
-        this.assertOpen();
-        const prevUrl = this.settings.companion?.url || '';
-        const next = this.getState();
-        next.companion = normalizeCompanion({ ...next.companion, ...(patch && typeof patch === 'object' ? patch : {}) });
-        if (next.companion.url !== prevUrl) this.companionState = null;
-        this.save(next);
-        this.emit('companion', { settings: true });
-        return clone(next.companion);
-    }
-    companionHeaders(cfg = this.settings.companion) {
-        const same = isSameOriginCompanion(cfg);
-        return {
-            ...(same ? this.tavernHeaders() : {}),
-            ...(!same && this.companionToken ? { 'X-Companion-Token': this.companionToken } : {}),
-        };
-    }
-    async companionHealth({ force = false, timeoutMs = 4500 } = {}) {
-        this.assertOpen();
-        if (!force && this.companionState && Date.now() - this.companionState.checkedAt < 15000) {
-            return clone(this.companionState);
-        }
-        const cfg = this.settings.companion;
-        const base = companionBase(cfg);
-        const same = isSameOriginCompanion(cfg);
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(Error('连接伴侣后端超时')), timeoutMs);
-        try {
-            const res = await this.webFetch(companionEndpoint(cfg, '/health'), {
-                credentials: same ? 'same-origin' : 'omit',
-                headers: this.companionHeaders(cfg),
-                signal: controller.signal,
-            });
-            const text = await res.text();
-            let json = null;
-            try { json = JSON.parse(text); } catch { /* HTML 404 or non-JSON */ }
-            if (res.ok && json?.ok && json.id === 'st-iphonie-companion') {
-                this.companionState = {
-                    connected: true,
-                    base,
-                    checkedAt: Date.now(),
-                    version: String(json.version || '1.0.0'),
-                    protocolVersion: Number(json.protocolVersion || 1),
-                    node: String(json.node || ''),
-                    capabilities: Array.isArray(json.capabilities) ? json.capabilities : [],
-                    modules: Array.isArray(json.modules) ? json.modules : [],
-                    update: json.update || null,
-                    authRequired: false,
-                    error: '',
-                };
-            } else {
-                const authRequired = res.status === 401 || json?.authRequired === true;
-                this.companionState = {
-                    connected: false,
-                    base,
-                    checkedAt: Date.now(),
-                    version: '',
-                    protocolVersion: 0,
-                    node: '',
-                    capabilities: [],
-                    modules: [],
-                    update: null,
-                    authRequired,
-                    error: authRequired
-                        ? (json?.error || '独立伴侣后端需要访问令牌，请在下方「高级：独立后端地址 → 独立访问令牌」填写后重新检测')
-                        : res.status === 404
-                            ? '未检测到伴侣后端（请确认已放入 plugins/st-iphonie-companion 并开启 enableServerPlugins: true 后重启酒馆）'
-                            : (json?.error || `伴侣后端响应异常（HTTP ${res.status}）`),
-                };
-            }
-        } catch (err) {
-            this.companionState = {
-                connected: false,
-                base,
-                checkedAt: Date.now(),
-                version: '',
-                protocolVersion: 0,
-                node: '',
-                capabilities: [],
-                modules: [],
-                update: null,
-                authRequired: false,
-                error: err?.message || '无法连接伴侣后端',
-            };
-        } finally {
-            clearTimeout(timer);
-        }
-        this.emit('companion', { health: true });
-        return clone(this.companionState);
-    }
-    async companionRequest(routePath, { method = 'GET', params = null, body = undefined, timeoutMs = 18000, responseType = 'json', signal } = {}) {
-        this.assertOpen();
-        const cfg = this.settings.companion;
-        const same = isSameOriginCompanion(cfg);
-        const url = companionEndpoint(cfg, routePath, params);
-        const headers = this.companionHeaders(cfg);
-        const init = {
-            method: String(method || 'GET').toUpperCase(),
-            credentials: same ? 'same-origin' : 'omit',
-            headers,
-        };
-        if (body !== undefined && init.method !== 'GET' && init.method !== 'HEAD') {
-            headers['Content-Type'] = 'application/json';
-            init.body = typeof body === 'string' ? body : JSON.stringify(body);
-        }
-        const controller = new AbortController();
-        const cancel = () => controller.abort(Error('已取消加载'));
-        if (signal?.aborted) throw Error('已取消加载');
-        signal?.addEventListener?.('abort', cancel, { once: true });
-        const timer = setTimeout(() => controller.abort(Error('请求伴侣后端超时')), timeoutMs);
-        init.signal = controller.signal;
-        try {
-            const res = await this.webFetch(url, init);
-            if (!res.ok) {
-                const raw = await res.text().catch(() => '');
-                let json = null;
-                try { json = JSON.parse(raw); } catch { /* non-json */ }
-                const fallback404 = this.companionState?.connected
-                    ? `当前伴侣后端（v${this.companionState.version || '旧版'}）暂不支持该接口，请到「设置 → 伴侣后端」一键更新，若刚更新过请重启一次酒馆`
-                    : '伴侣后端未安装或版本过旧，请先安装/更新伴侣后端';
-                throw Error(json?.error || json?.msg || (res.status === 404 ? fallback404 : `伴侣后端错误（HTTP ${res.status}）`));
-            }
-            if (responseType === 'blob') return await res.blob();
-            const raw = await res.text();
-            let json = null;
-            try { json = JSON.parse(raw); } catch { /* non-json */ }
-            if (!json) throw Error('伴侣后端返回了非 JSON 响应');
-            return json;
-        } finally {
-            clearTimeout(timer);
-            signal?.removeEventListener?.('abort', cancel);
-        }
-    }
-    async companionUpdate({ action = 'update', prefer = 'auto' } = {}) {
-        this.assertOpen();
-        const res = action === 'reload'
-            ? await this.companionRequest('/system/reload', { method: 'POST', timeoutMs: 15000 })
-            : await this.companionRequest('/system/update', { method: 'POST', body: { prefer }, timeoutMs: 40000 });
-        await this.companionHealth({ force: true });
-        return res;
-    }
-    companionEnableMusic(enable = true) {
-        this.assertOpen();
-        const base = companionMusicBase(this.settings.companion);
-        const sources = clone(this.settings.music.sources || []);
-        const idx = sources.findIndex(s => s.id === COMPANION_MUSIC_SOURCE_ID);
-        if (!enable) {
-            if (idx >= 0) sources[idx].enabled = false;
-            return this.saveMusic({ sources });
-        }
-        const entry = {
-            id: COMPANION_MUSIC_SOURCE_ID,
-            name: '伴侣多平台音源',
-            kind: GO_MUSIC,
-            enabled: true,
-            base,
-            platforms: [...COMPANION_MUSIC_PLATFORMS],
-        };
-        if (idx >= 0) sources[idx] = { ...sources[idx], ...entry };
-        else sources.unshift(entry);
-        return this.saveMusic({ sources });
-    }
+    // Companion & web browsing/search: core/backend-companion.js.
     async embed(texts, draft = null, options = {}) {
         const cfg = activeEmbed(draft ? this.embedWith({ ...draft, enabled: true }) : this.settings.embed);
         const key = this.embedKeys.get(cfg.id) || '';
@@ -2458,7 +1392,7 @@ export class TTSBackend {
     async importAssistantThreads(rows, {replace = false, merge, restoring = false, notifySync = true} = {}) {
         const incoming = normalizeAssistantThreads(rows), changed = new Set(), removed = new Set();
         const restoringIds = new Set(restoring ? incoming.map(row => row.id) : []);
-        const gone = this.#syncMemory().gone?.assistant || {};
+        const gone = readSyncMemory(this).gone?.assistant || {};
         let removedAfter = 0;
         await this.apps.transformKinds(['assistant', 'memory', 'vectors'], docs => {
             const current = assistantTransferRows(docs), byId = new Map(docs.map(row => [row.id, row]));
@@ -2606,247 +1540,7 @@ export class TTSBackend {
         const map = new Map(this.imageKeys[engine]); map.delete(id); this.commitImageConnection(next, engine, map);
     }
     // ComfyUI, 绘图 settings, 画风, 绘图预设, the prompt preview and the NovelAI subscription: core/backend-draw.js.
-    // ---------- Vibes ----------
-    async loadVibes() { const rows = await this.library.listVibes(); this.vibes = new Map(rows.map(row => [row.id, { ...row.meta, id: row.id, name: row.name }])); }
-    listVibes() { return [...this.vibes.values()].map(clone); }
-    async vibeDoc(id) {
-        const row = await this.library.getVibe(id);
-        if (!row) throw Error('这个 Vibe 已经不在了');
-        try { return JSON.parse(await row.blob.text()); } catch { throw Error('这个 Vibe 的数据坏了，请删掉重新导入'); }
-    }
-    async changeVibe(id, change, {allowNew = false} = {}) {
-        this.vibeChanges ||= new Map();
-        const prior = this.vibeChanges.get(id) || Promise.resolve();
-        const task = prior.catch(() => {}).then(async () => this.storeVibe(await change(allowNew && !this.vibes.has(id) ? null : await this.vibeDoc(id))));
-        this.vibeChanges.set(id, task);
-        try { return await task; } finally { if (this.vibeChanges.get(id) === task) this.vibeChanges.delete(id); }
-    }
-    /** Import and editing share one queue per Vibe, including its first creation. */
-    async mergeImportedVibe(doc) {
-        let added = false;
-        await this.changeVibe(doc.id, latest => {
-            added = !latest;
-            return latest ? mergeVibe(latest, doc) : doc;
-        }, {allowNew: true});
-        return added;
-    }
-    /** Swappable in tests (no canvas there). */
-    shrinkVibeImage(base64) { return smallVibeImage(base64); }
-    async storeVibe(doc) {
-        if (!doc.thumbnail && doc.image) { const thumb = await vibeThumbnail(doc.image); if (thumb) doc = { ...doc, thumbnail: thumb }; }
-        // The picture is kept small; the vibe keeps its id (taken from the picture it was made from), so groups and
-        // a later import of the same picture still find it.
-        if (doc.image) { const small = await this.shrinkVibeImage(doc.image); if (small !== doc.image) doc = { ...doc, image: small }; }
-        const summary = vibeSummary(doc);
-        await this.library.saveVibe({ id: doc.id, name: doc.name, meta: summary, blob: new Blob([JSON.stringify(doc)], { type: 'application/json' }) });
-        this.vibes.set(doc.id, summary);
-        this.emit('draw', { vibes: true });
-        return summary;
-    }
-    /**
-     * Imports vibe files (.naiv4vibe, .naiv4vibebundle, 智绘姬 exports, which 全部导出 writes too) and pictures. A vibe
-     * already saved gains what it lacked (encodings, image); groups in the files become groups here.
-     * {added, updated, groups, errors: [{name, message}]}.
-     */
-    async importVibes(files) {
-        this.assertOpen();
-        const result = { added: 0, updated: 0, groups: 0, errors: [] }, groups = [];
-        for (const file of [...(files || [])]) {
-            const name = String(file?.name || 'vibe');
-            try {
-                // By how the name ends: x.naiv4vibebundle.png is a picture with a vibe in it.
-                const picture = !/\.naiv4vibe(bundle)?$/i.test(name) && (/^image\//.test(file.type || '') || /\.(png|jpe?g|webp|avif|gif)$/i.test(name));
-                const carried = picture ? await embeddedVibeFile(await file.arrayBuffer()).catch(() => null) : null;
-                const found = picture && !carried ? { vibes: [await imageVibe(name, await this.base64(file), '', this.settings.draw.params.model)], groups: [] } : await readVibeFile(name, carried || await file.text());
-                for (const doc of found.vibes) {
-                    if (await this.mergeImportedVibe(doc)) result.added++; else result.updated++;
-                }
-                groups.push(...found.groups);
-            } catch (error) { result.errors.push({ name, message: error.message }); }
-        }
-        if (groups.length) {
-            const next = this.getState(), taken = new Set(next.draw.vibe.groups.map(g => g.name));
-            for (const group of groups) {
-                const same = next.draw.vibe.groups.some(g => g.name === group.name && JSON.stringify(g.items.map(i => [i.vibe, i.strength])) === JSON.stringify(group.items.map(i => [i.id, i.strength])));
-                if (same) continue;
-                // A group of that name left empty (its vibes were deleted, to import them again): fill it rather than make a copy.
-                const empty = next.draw.vibe.groups.find(g => g.name === group.name && !g.items.length);
-                if (empty) { empty.items = group.items.map(i => ({ vibe: i.id, strength: i.strength })); result.groups++; continue; }
-                let name = group.name, n = 1;
-                while (taken.has(name)) name = `${group.name} (${++n})`;
-                taken.add(name);
-                next.draw.vibe.groups.push({ id: crypto.randomUUID(), name, items: group.items.map(i => ({ vibe: i.id, strength: i.strength })) });
-                result.groups++;
-            }
-            next.draw.vibe = normalizeVibeSettings(next.draw.vibe);
-            this.save(next);
-        }
-        this.emit('draw', { vibes: true });
-        return result;
-    }
-    /** Makes the pictures of the vibes saved before small (see smallVibeImage): {count, before, after} in bytes. */
-    async compactVibes() {
-        this.assertOpen();
-        const rows = await this.library.listVibes();
-        let count = 0;
-        for (const row of rows) {
-            const doc = await this.vibeDoc(row.id);
-            if (!doc.image) continue;
-            const small = await this.shrinkVibeImage(doc.image);
-            if (small === doc.image) continue;
-            await this.changeVibe(row.id, latest => ({...latest, image: latest.image === doc.image ? small : latest.image}));
-            count++;
-        }
-        const total = list => list.reduce((n, row) => n + (row.size || 0), 0);
-        this.emit('draw', { vibes: true });
-        return { count, before: total(rows), after: total(await this.library.listVibes()) };
-    }
-    /** A picture (PNG, as a Blob) with the vibes of exportVibes' target inside, where NovelAI's app reads them: {name, blob}. */
-    async embedVibes(target, picture, name = '') {
-        const file = await this.exportVibes(target), text = await file.blob.text();
-        const stem = String(name || '').replace(/\.[^.]+$/, '') || file.name.replace(/\.[^.]+$/, '');
-        return { name: `${stem}.${target.group ? 'naiv4vibebundle' : 'naiv4vibe'}.png`, blob: new Blob([embedVibeFile(await picture.arrayBuffer(), text)], { type: 'image/png' }) };
-    }
-    /** Vibes read from a picture's parameters (they are encodings there): kept, and used as a group, or added to the group in use. */
-    async importPictureVibes(list, { model, name = '读入的 Vibe', append = false } = {}) {
-        this.assertOpen();
-        const items = [];
-        if (!vibeKey(model)) model = 'nai-diffusion-4-5-full';
-        for (const [i, v] of (list || []).entries()) {
-            const doc = await encodingVibe(`${name} ${i + 1}`, v.encoding, model, v.ie, v.strength);
-            await this.mergeImportedVibe(doc);
-            items.push({ vibe: doc.id, strength: vibeStrength(v.strength) });
-        }
-        if (!items.length) return null;
-        const next = this.getState(), v = next.draw.vibe, using = append && v.use.kind === 'group' ? v.groups.find(g => g.id === v.use.id) : null;
-        if (using) { for (const item of items) if (!using.items.some(x => x.vibe === item.vibe)) using.items.push(item); }
-        else {
-            const taken = new Set(v.groups.map(g => g.name));
-            let groupName = name, n = 1;
-            while (taken.has(groupName)) groupName = `${name} (${++n})`;
-            const id = crypto.randomUUID();
-            v.groups.push({ id, name: groupName, items });
-            v.use = { kind: 'group', id };
-        }
-        v.enabled = true;
-        next.draw.vibe = normalizeVibeSettings(v);
-        this.save(next);
-        this.emit('draw', { vibes: true });
-        return items.length;
-    }
-    /** Renames a vibe, sets its own strength (used when it is used alone, and as the default when added to a group) or its 提取信息量. */
-    async updateVibe(id, patch = {}) {
-        const summary = await this.changeVibe(id, async doc => {
-            if ('name' in patch) { const name = String(patch.name || '').trim().slice(0, 80); if (!name) throw Error('请填写 Vibe 名字'); doc.name = name; }
-            if ('strength' in patch) doc.importInfo.strength = vibeStrength(patch.strength, doc.importInfo.strength);
-            if ('ie' in patch && vibeExtracted(patch.ie) !== doc.importInfo.information_extracted) {
-                // Without its picture a vibe has only the encodings it came with.
-                if (!doc.image) throw Error('这个 Vibe 没有原图，不能改提取信息量');
-                doc.importInfo.information_extracted = vibeExtracted(patch.ie); doc.importInfo.picked = true;
-            }
-            return doc;
-        });
-        this.emit('draw', { vibes: true });
-        return clone(summary);
-    }
-    /** Deletes a vibe, and takes it out of every group (and out of use). */
-    async deleteVibe(id) { await this.deleteVibes([id]); }
-    /** Deletes several vibes at once (one save, one redraw). Returns how many were deleted. */
-    async deleteVibes(ids) {
-        this.assertOpen();
-        const gone = new Set([...(ids || [])].map(String).filter(id => this.vibes.has(id)));
-        if (gone.size) this.assertImageIdle('删除 Vibe');
-        for (const id of gone) { await this.library.deleteVibe(id); this.vibes.delete(id); }
-        this.noteGone('vibes', [...gone]);
-        const next = this.getState(), v = next.draw.vibe;
-        for (const group of v.groups) group.items = group.items.filter(item => !gone.has(item.vibe));
-        if (v.use.kind === 'vibe' && gone.has(v.use.id)) v.use = { kind: '', id: '' };
-        this.save(next);
-        this.emit('draw', { vibes: true });
-        return gone.size;
-    }
-    /**
-     * A file to save: {vibe: id} → .naiv4vibe; {group: id} → .naiv4vibebundle; {all: true} → everything, in the 智绘姬 form.
-     * encodings: without the pictures, only what the model in use needs (it cannot be encoded again for anything else).
-     */
-    async exportVibes(target = {}) {
-        const safe = name => String(name).replace(/[\\/:*?"<>|]+/g, '_').slice(0, 60) || 'vibe';
-        const asked = async doc => {
-            if (!target.encodings) return doc;
-            const only = await encodingsOnly(doc, this.settings.draw.params.model);
-            if (!only) throw Error(`「${doc.name}」还没有当前模型和提取信息量的编码：先用它画一张，或者换成有编码的模型`);
-            return only;
-        };
-        if (target.vibe) { const doc = await asked(await this.vibeDoc(target.vibe)); // Not marked as JSON: saving would add .json after .naiv4vibe.
-            return { name: safe(doc.name) + '.naiv4vibe', blob: new Blob([singleFile(doc)], { type: 'application/octet-stream' }) }; }
-        if (target.group) {
-            const group = this.settings.draw.vibe.groups.find(g => g.id === target.group);
-            if (!group) throw Error('这个 Vibe 组已经不在了');
-            const entries = [];
-            for (const item of group.items) if (this.vibes.has(item.vibe)) entries.push({ doc: await asked(await this.vibeDoc(item.vibe)), strength: item.strength });
-            if (!entries.length) throw Error('这个组里没有 Vibe');
-            return { name: safe(group.name) + '.naiv4vibebundle', blob: new Blob([bundleFile(entries)], { type: 'application/octet-stream' }) };
-        }
-        const docs = new Map();
-        for (const id of this.vibes.keys()) docs.set(id, await this.vibeDoc(id));
-        if (!docs.size) throw Error('还没有 Vibe');
-        const groups = this.settings.draw.vibe.groups.map(g => ({ name: g.name, items: g.items.map(i => ({ id: i.vibe, strength: i.strength })) }));
-        return { name: `vibes-${new Date().toISOString().slice(0, 10)}.json`, blob: new Blob([chatu8File(groups, docs)], { type: 'application/json' }) };
-    }
-    /**
-     * The vibes a picture with this model would use (see VibePlan in ui/backend-client.d.ts). The free-tier guard keeps
-     * the first four; a vibe without an encoding for the model is encoded first (2 Anlas), or left out without a picture.
-     * V3 takes the pictures themselves: nothing is encoded, and a vibe without its picture is left out. One switched off
-     * in its group is not used.
-     */
-    vibePlan(model) {
-        const v = this.settings.draw.vibe, mode = vibeMode(model), empty = { on: false, model: !!mode, used: [], skipped: [], over: 0, encode: 0, extra: 0 };
-        if (!v.enabled || !v.use.kind) return empty;
-        const items = v.use.kind === 'group' ? (v.groups.find(g => g.id === v.use.id)?.items || []).filter(i => i.enabled !== false).map(i => ({ id: i.vibe, strength: i.strength }))
-            : [{ id: v.use.id, strength: this.vibes.get(v.use.id)?.strength ?? 0.6 }];
-        const key = vibeKey(model), used = [], skipped = [];
-        for (const item of items) {
-            const s = this.vibes.get(item.id);
-            if (!s) { skipped.push({ name: '已删除的 Vibe', why: 'missing' }); continue; }
-            if (!mode) { skipped.push({ name: s.name, why: 'model' }); continue; }
-            if (mode === 'raw') { if (s.image) used.push({ id: item.id, name: s.name, strength: item.strength, encode: false }); else skipped.push({ name: s.name, why: 'no-encoding' }); continue; }
-            const encoded = vibeReady(s, key);
-            if (!encoded && !s.image) { skipped.push({ name: s.name, why: 'no-encoding' }); continue; }
-            used.push({ id: item.id, name: s.name, strength: item.strength, encode: !encoded });
-        }
-        if (used.length > 16) used.length = 16;
-        const over = this.settings.draw.guard ? Math.max(0, used.length - MAX_FREE_VIBES) : 0;
-        if (over) used.length = MAX_FREE_VIBES;
-        return { on: true, model: !!mode, used, skipped, over, encode: used.filter(u => u.encode).length, extra: Math.max(0, used.length - MAX_FREE_VIBES) };
-    }
-    /** What a picture sends for its vibes: the encodings (encoded first where missing), or on V3 the pictures themselves. */
-    async vibeFields(used, model, signal) {
-        const normalize = this.settings.draw.vibe.normalize !== false;
-        if (vibeMode(model) === 'raw') {
-            const list = [];
-            for (const u of used) { const doc = await this.vibeDoc(u.id); list.push({ image: await rawVibeImage(doc.image), ie: doc.importInfo.information_extracted, strength: u.strength }); }
-            return rawVibeParameters(list, normalize);
-        }
-        return vibeParameters(await this.vibeEncodings(used, model, signal), normalize);
-    }
-    /** The encodings to send, encoding (and keeping) those missing for the model first. */
-    async vibeEncodings(used, model, signal) {
-        const key = vibeKey(model), list = [];
-        for (const u of used) {
-            let doc = await this.vibeDoc(u.id), encoding = encodingFor(doc, key);
-            if (!encoding) {
-                this.novelai.relay = this.settings.draw.relay.url;
-                encoding = await this.novelai.encodeVibe(doc.image, model, doc.importInfo.information_extracted, signal);
-                this.spentAnlas();
-                const ie = doc.importInfo.information_extracted;
-                await this.changeVibe(u.id, latest => withEncoding(latest, key, ie, encoding));
-                if (this.subscription) this.subscription.checkedAt = 0;
-                this.emit('draw', { vibes: true });
-            }
-            list.push({ encoding, strength: u.strength });
-        }
-        return list;
-    }
+    // ---------- Vibes (core/backend-vibes.js) ----------
     /** GPT and ComfyUI: GPT costs money on every picture (asked first unless 每张先问 is off); ComfyUI is the user's own. */
     engineQuote(engine, params) {
         const draw = this.settings.draw, orientation = orientationOf(Number(params?.width), Number(params?.height));
@@ -3118,11 +1812,11 @@ export class TTSBackend {
         if (patch?.proactive && typeof patch.proactive === 'object') next.chat.proactive = normalizeProactive({ ...next.chat.proactive, ...patch.proactive });
         if (Array.isArray(patch?.stickers)) next.chat.stickers = normalizeStickers(patch.stickers);
         if (patch?.partition !== undefined) { if (!['none', 'card', 'chat'].includes(patch.partition)) throw Error('分区方式无效'); next.chat.partition = patch.partition; queueMicrotask(() => this.emit('partition', {})); }
-        // remarks (备注) and netNames (网名): {name: other name | '' | null}; empty takes it away.
-        for (const key of ['remarks', 'netNames']) if (patch?.[key] && typeof patch[key] === 'object') {
+        // remarks (备注), netNames (网名), and bios (一句话简介): {name: value | '' | null}; empty takes it away.
+        for (const [key, maxLen] of [['remarks', 20], ['netNames', 30], ['bios', 160]]) if (patch?.[key] && typeof patch[key] === 'object') {
             const merged = { ...next.chat[key] };
             for (const [name, other] of Object.entries(patch[key])) { if (other) merged[name] = other; else delete merged[name]; }
-            next.chat[key] = normalizeNames(merged, key === 'remarks' ? 20 : 30);
+            next.chat[key] = normalizeNames(merged, maxLen);
         }
         // bubbleOf: {person: set id | null} — whose 自定义气泡 is whose (null: as the user's).
         if (patch?.bubbleOf && typeof patch.bubbleOf === 'object') {
@@ -3234,305 +1928,7 @@ export class TTSBackend {
     }
     // ---------- 音效 ----------
     /** {enabled, ambienceVolume, sfxVolume, vary, tapOnly, generate, versions}. */
-    // ---------- 音乐 ----------
-    /** Music options: {bgm, rule, volume, duck, share, sources}. Sources are checked before they are kept. */
-    saveMusic(patch) {
-        const next = this.getState(), allowed = ['bgm', 'bgmTagMode', 'rule', 'volume', 'duck', 'share', 'sources', 'mode', 'taste', 'writing', 'sing'];
-        const merged = { ...next.music, ...Object.fromEntries(Object.entries(patch || {}).filter(([key]) => allowed.includes(key))) };
-        if (patch?.sing) merged.sing = { ...next.music.sing, ...patch.sing };
-        if (Array.isArray(patch?.sources)) { if (patch.sources.length > MUSIC_LIMITS.sources) throw Error(`最多 ${MUSIC_LIMITS.sources} 个音源`); merged.sources = patch.sources.map((s, i) => validateSource(normalizeSource(s, i))); }
-        next.music = normalizeMusic(merged);
-        const saved = this.save(next).music;
-        this.emit('music', { settings: true });
-        return saved;
-    }
-    /** A web address read from the page, else (it does not allow pages to read it) through the tavern's own proxy. */
-    async musicFetch(url, as = 'json') {
-        const failure = async (response, raw) => {
-            let detail = '';
-            if (as === 'go-json') {
-                try { detail = goErrorDetail(JSON.parse(raw ?? await response.text())); } catch { /* may be an HTML error page */ }
-            }
-            return Object.assign(Error([`HTTP ${response.status}`, detail].filter(Boolean).join(' · ')), { status: response.status });
-        };
-        const read = async response => {
-            if (!response.ok) throw await failure(response);
-            // Asked for a link and given the song itself: no need to download it here.
-            if (as === 'link' && isAudio(response.headers?.get?.('content-type'))) { response.body?.cancel?.().catch?.(() => {}); return AUDIO; }
-            const raw = await response.text();
-            if (as === 'text') return raw;
-            if (as === 'link' && /^https?:\/\/\S+$/i.test(raw.trim())) return raw.trim();
-            try { return JSON.parse(raw); } catch { throw Error('音源返回的不是有效 JSON 或歌曲链接，请检查音源地址'); }
-        };
-        // A server plugin on the tavern itself: with the tavern's login and checks; there is no proxy to try then.
-        if (onTavern(url)) {
-            let response;
-            try { response = await this.musicTransport(url, { credentials: 'same-origin', headers: this.tavernHeaders() }); } catch { throw Error('连不上酒馆里的这个地址'); }
-            if (response.status === 404) throw Error('酒馆里没有这个地址：服务端插件装好了吗？（config.yaml 里 enableServerPlugins 要是 true，装完要完全重启酒馆）');
-            return read(response).catch(error => { throw Error(`酒馆里的音源回答 ${error.message}`); });
-        }
-        let direct;
-        try { direct = await this.musicTransport(url, { credentials: 'omit' }); }
-        catch {
-            const proxied = await this.musicTransport('/proxy/' + encodeURIComponent(url), { credentials: 'same-origin' }).catch(() => null);
-            if (!proxied) throw Error('连不上这个音源：网址不对，或者它不让网页直接读取，酒馆代理也连不上');
-            if (noTavernProxy(await proxied.clone().text().catch(() => ''))) throw Error('连不上这个音源：它不让网页直接读取，这个酒馆没有转发功能（TauriTavern 这类 App 酒馆现在没有）');
-            if (!proxied.ok) {
-                const said = await proxied.text().catch(() => '');
-                if (/CORS proxy is disabled/i.test(said)) throw Error('这个音源不让网页直接读取：可以在酒馆的 config.yaml 里把 enableCorsProxy 改成 true 再重启酒馆');
-                if (as === 'go-json') throw await failure(proxied, said);
-                throw Error(`音源回答 HTTP ${proxied.status}`);
-            }
-            return read(proxied);
-        }
-        return read(direct);
-    }
-    musicSource(id) {
-        // A draft can be tried without changing saved sources or notifying other views.
-        if (id && typeof id === 'object') return validateSource(normalizeSource(clone(id)));
-        const s = this.settings.music.sources.find(x => x.id === id);
-        if (!s) throw Error('这个音源已经不在了');
-        return clone(s);
-    }
-    /**
-     * Searches the enabled sources (or one) for songs ({songs: [{source, sourceName, id, title, artist}]}) or, with
-     * kind 'album' / 'artist', albums or artists ({groups: [{source, sourceName, kind, id, name, artist, count}]}) — on
-     * the sources that say how. page 0, 1, …: more is true when a source gave a full page. seen: 'source|id' of what
-     * was found already. An address with no {{offset}} / {{page}} in it may still give pages: after its first page the
-     * usual ways of asking for one are tried in turn (as groupSongs does), and the first that gives results not had yet
-     * is kept for that source and that kind of search; none does: the source is named in unpaged.
-     */
-    async searchMusic(query, sourceId = '', { kind = 'song', page = 0, seen } = {}) {
-        this.assertOpen();
-        const words = String(query || '').trim().slice(0, 100);
-        if (!words) throw Error(kind === 'album' ? '写一下专辑名' : kind === 'artist' ? '写一下歌手名' : '写一下想听的歌');
-        const all = sourceId && typeof sourceId === 'object' ? [this.musicSource(sourceId)] : clone(this.settings.music.sources.filter(s => sourceId ? s.id === sourceId : s.enabled));
-        if (!all.length) throw Error('还没有能用的音源：先在「音乐 → 设置 → 音源」里添加一个');
-        const key = GROUP_KINDS[kind] ? kind + 'Search' : 'search', sources = all.filter(s => isGoMusic(s) ? kind !== 'artist' && !!s.base : s[key]);
-        if (!sources.length) throw Error(`音源都不能搜${GROUP_KINDS[kind]}：在音源设置的「搜专辑、歌手和歌单」里填地址（自己搭的网易云后端会自动填好）`);
-        const songs = [], groups = [], errors = [], unpaged = [], at = { query: words, offset: page * 30, page: page + 1, limit: 30 };
-        const had = new Set((Array.isArray(seen) ? seen : []).map(String));
-        let more = false;
-        await Promise.all(sources.map(async s => {
-            try {
-                // Go Music: one answer from all its platforms, taken in turns so the first ones are not all from one.
-                if (isGoMusic(s)) {
-                    if (page > 0) return;
-                    const data = goData(await this.musicFetch(goUrl(s.base, 'music/search', { q: words, type: kind, sources: s.platforms }), 'go-json'));
-                    if (key === 'search') {
-                        const byPlatform = new Map();
-                        for (const song of goSongs(s, goSearchList(data, 'songs'))) byPlatform.set(song.platform, [...(byPlatform.get(song.platform) || []), song]);
-                        const lanes = [...byPlatform.values()];
-                        for (let i = 0; lanes.some(l => l.length > i) && songs.length < 150; i++) for (const lane of lanes) if (lane[i]) songs.push(lane[i]);
-                    }
-                    else groups.push(...goGroups(s, goSearchList(data, kind === 'album' ? 'albums' : 'playlists'), kind));
-                    return;
-                }
-                const read = json => (key === 'search' ? readSearch(s, json) : readGroups(s, json, kind)).map(x => ({ ...x, sourceName: s.name }));
-                let found = null;
-                if (paged(s[key]) || page === 0) found = read(await this.musicFetch(fillSource(s[key], at)));
-                else {
-                    const wayKey = s.id + '|' + key + '|' + s[key], known = (this.pageWays ||= new Map()).get(wayKey);
-                    for (const way of known ? [known] : PAGE_WAYS) {
-                        const got = await this.musicFetch(fillSource(withPages(s[key], way), at)).then(read).catch(() => null);
-                        const fresh = (got || []).filter(x => !had.has(x.source + '|' + x.id));
-                        if (fresh.length) { this.pageWays.set(wayKey, way); found = fresh; break; }
-                    }
-                    if (!found && !known) unpaged.push(s.name);
-                    found ||= [];
-                }
-                (key === 'search' ? songs : groups).push(...found);
-                if (found.length >= 20) more = true;
-            }
-            catch (error) { errors.push({ source: s.name, message: error.message }); }
-        }));
-        return key === 'search' ? { songs, errors, more, unpaged } : { groups, errors, more, unpaged };
-    }
-    /**
-     * The songs of an album, an artist or a playlist a search found: {songs, more} — page 0, 1, … of `limit` songs (at
-     * most MUSIC_LIMITS.bulk, for sources whose address says how many); offset: where the page starts, when the pages
-     * before were of another size; seen: the ids had already (for an address that does not say how its pages go).
-     *
-     * An address with no {{offset}} / {{page}} in it may still give pages: after its first page the usual ways of
-     * asking for one are tried in turn, and the first that gives songs not had yet is kept for that source while the
-     * tavern page is open (for that address: an address changed is tried again). None does: {songs: [], more: false,
-     * unpaged: true} — the first page is all there is.
-     */
-    async groupSongs(sourceId, kind, id, page = 0, { limit = 50, offset, seen } = {}) {
-        this.assertOpen();
-        const s = this.musicSource(sourceId);
-        if (isGoMusic(s)) {
-            const g = readGoId(id);
-            if (!g || !['album', 'playlist'].includes(kind)) throw Error(`这个音源不能取${GROUP_KINDS[kind] || '专辑'}里的歌`);
-            if (page > 0) return { songs: [], more: false };
-            const data = goData(await this.musicFetch(goUrl(s.base, kind === 'album' ? 'album/detail' : 'playlist/detail', { source: g.platform, id: g.id }), 'go-json'));
-            return { songs: goSongs(s, (Array.isArray(data) ? data : []).map(x => ({ ...x, source: x?.source || g.platform })), GO_LIMITS.songs), more: false };
-        }
-        const template = GROUP_KINDS[kind] ? s[kind + 'Songs'] : '';
-        if (!template) throw Error(`这个音源不能取${GROUP_KINDS[kind] || '专辑'}里的歌`);
-        const size = Math.max(1, Math.min(MUSIC_LIMITS.bulk, Math.floor(limit) || 50));
-        const get = async address => readSearch(s, await this.musicFetch(fillSource(address, { id, offset: offset ?? page * size, page: page + 1, limit: size })), s[kind + 'SongsPath'], size).map(x => ({ ...x, sourceName: s.name }));
-        if (paged(template) || page === 0) {
-            const songs = await get(template);
-            return { songs, more: songs.length >= Math.min(20, size) };
-        }
-        const had = new Set((Array.isArray(seen) ? seen : []).map(String)), key = sourceId + '|' + kind + '|' + template, known = (this.pageWays ||= new Map()).get(key);
-        for (const way of known ? [known] : PAGE_WAYS) {
-            const songs = await get(withPages(template, way)).catch(() => null), fresh = (songs || []).filter(x => !had.has(String(x.id)));
-            if (fresh.length) { this.pageWays.set(key, way); return { songs: fresh, more: songs.length >= Math.min(20, size) }; }
-        }
-        return { songs: [], more: false, unpaged: !known };
-    }
-    /** A playable link for a song of a source. */
-    async musicLink(sourceId, songId, hint = {}) {
-        this.assertOpen();
-        const s = this.musicSource(sourceId);
-        if (isGoMusic(s)) return this.goMusicLink(s, songId, hint);
-        const address = fillSource(s.url, { id: songId, title: hint.title, artist: hint.artist });
-        // The address itself is the song: played as it is (the tavern's own address stays as it is, the page's origin).
-        const own = () => onTavern(address) ? address : playable(address, globalThis.location?.protocol);
-        if (s.direct) return own();
-        let answer = await this.musicFetch(address, 'link');
-        if (answer === AUDIO) return own();
-        let link = readLink(s, answer);
-        // No link from a NeteaseCloudMusicApi-style backend: asked once more as a Chinese IP (core/music.js asChina).
-        const again = !link && asChina(address);
-        if (again) { const second = await this.musicFetch(again, 'link').catch(() => null); if (second === AUDIO) return playable(again, globalThis.location?.protocol); if (second) { const found = readLink(s, second); if (found) { link = found; answer = second; } } }
-        if (!link) throw Error(`「${s.name}」没有给出播放链接：${missingLink(s, answer)}`);
-        const out = playable(link, globalThis.location?.protocol);
-        // Only the 30-second preview: kept, so the player can say why the song stops (core/music.js trialOnly).
-        if (trialOnly(answer)) { this.trialLinks ??= new Set(); this.trialLinks.add(out); if (this.trialLinks.size > 50) this.trialLinks.delete(this.trialLinks.values().next().value); }
-        return out;
-    }
-    /** What to say when a link from musicLink plays (a Go Music song found on another platform), or ''. */
-    musicNote(link) { return this.musicNotes?.get(link) || ''; }
-    /** Whether a link from musicLink is only a 30-second preview (a 会员 song, the source not logged in). */
-    musicTrial(link) { return !!this.trialLinks?.has(link); }
-    async musicLyric(sourceId, songId, hint = {}) {
-        const s = this.musicSource(sourceId);
-        if (isGoMusic(s)) {
-            const song = readGoId(songId);
-            if (!song) return '';
-            try { const data = goData(await this.musicFetch(goUrl(s.base, 'music/lyric', { id: song.id, source: song.platform }))); return typeof data?.lyric === 'string' ? data.lyric.slice(0, 60000) : ''; } catch { return ''; }
-        }
-        if (!s.lyric) return '';
-        try { const value = pickPath(await this.musicFetch(fillSource(s.lyric, { id: songId, title: hint.title, artist: hint.artist })), s.lyricPath); return typeof value === 'string' ? value.slice(0, 60000) : ''; } catch { return ''; }
-    }
-    // ---------- Go Music (core/go-music.js) ----------
-    /** A Go Music source: saved (by id) or a draft being set up. */
-    goSource(id) {
-        const s = this.musicSource(id);
-        if (!isGoMusic(s)) throw Error('这不是 Go Music 音源');
-        return s;
-    }
-    /**
-     * Requests that send or answer with Cookies (the logins, 扫码): straight to the backend, else through the tavern's
-     * own proxy, and never into the request log — the backend names Cookies by platform, so the log would not hide them.
-     */
-    async goPrivate(url, init = {}) {
-        let response = null;
-        if (onTavern(url)) {
-            try { response = await this.assetFetch(url, { ...init, credentials: 'same-origin', headers: { ...this.tavernHeaders(), ...init.headers } }); }
-            catch { response = null; }
-            if (!response) throw Error('连不上酒馆伴侣音乐接口：请确认服务端伴侣插件已启动');
-        } else {
-            try { response = await this.assetFetch(url, { ...init, credentials: 'omit' }); }
-            catch { response = await this.assetFetch('/proxy/' + encodeURIComponent(url), { ...init, credentials: 'same-origin', headers: {...this.tavernHeaders(), ...init.headers} }).catch(() => null); }
-            if (!response) throw Error('连不上 Go Music：地址不对，或者后端没有开着');
-        }
-        let json = null;
-        try { json = await response.json(); } catch { /* not JSON */ }
-        if (!response.ok) throw Error(`音源后端回答：${String(json?.msg || json?.error || 'HTTP ' + response.status).slice(0, 200)}`);
-        return json;
-    }
-    /** Which platforms the backend holds a login for: {qq: true, …} (the Cookies stay with the backend). */
-    async goMusicQrSources(sourceId) {
-        this.assertOpen();
-        const data = goData(await this.goPrivate(goUrl(this.goSource(sourceId).base, 'system/qr_login/sources')));
-        if (!Array.isArray(data)) throw Error('音源没有返回扫码方式');
-        return data.map(row => typeof row === 'string' ? row : row?.source).filter(key => typeof key === 'string');
-    }
-    async goMusicLogins(sourceId) {
-        this.assertOpen();
-        return goLogins(await this.goPrivate(goUrl(this.goSource(sourceId).base, 'system/cookies')));
-    }
-    /** A Cookie the user pasted, sent on to the backend (empty: logged out there); the phone keeps nothing of it. */
-    async goMusicSetCookie(sourceId, platform, cookie) {
-        this.assertOpen();
-        const s = this.goSource(sourceId);
-        if (!GO_LOGINS.some(l => l.id === platform)) throw Error('这个平台不能登录');
-        const value = String(cookie ?? '').replace(/^\s*cookie\s*:\s*/i, '').trim().slice(0, 20000);
-        await this.goPrivate(goUrl(s.base, 'system/cookies'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ [platform]: value }) });
-        this.emit('music', { logins: true });
-        return this.goMusicLogins(sourceId);
-    }
-    /** 扫码登录 started: {key, url (to draw), image (the platform's own picture, when it gives one), expiresAt}. */
-    async goMusicQr(sourceId, way) {
-        this.assertOpen();
-        const s = this.goSource(sourceId);
-        const supported = way === 'soda' ? (await this.goMusicQrSources(sourceId).catch(() => [])).includes(way) : GO_LOGINS.some(l => l.qr.includes(way));
-        if (!supported) throw Error('这个平台不能扫码登录');
-        return goQrSession(goData(await this.goPrivate(goUrl(s.base, `system/qr_login/${way}`), { method: 'POST' })));
-    }
-    /** Where a 扫码登录 is ({status, message}); on success the backend has kept the login itself. */
-    async goMusicQrCheck(sourceId, way, key) {
-        this.assertOpen();
-        const s = this.goSource(sourceId), state = goQrState(goData(await this.goPrivate(goUrl(s.base, `system/qr_login/${way}`, { key }))));
-        if (state.status === 'success') this.emit('music', { logins: true });
-        return state;
-    }
-    /** The logged-in account's own playlists on a platform (我喜欢, made, kept), as groups to open or take in. */
-    async goMusicAccountLists(sourceId, platform) {
-        this.assertOpen();
-        const s = this.goSource(sourceId);
-        let json;
-        try { json = await this.musicFetch(goUrl(s.base, 'playlist/user', { source: platform, page: 1, limit: 100 })); }
-        catch (error) { if (/\b401\b/.test(error.message)) throw Error(`${GO_PLATFORMS[platform] || platform}还没登录：先登录再来读`); throw error; }
-        return goGroups(s, goData(json)?.playlists, 'playlist');
-    }
-    /** 发现: the backend's 推荐歌单 (what 'recommend'), its 歌单分类 ('categories') or a category's playlists ('category'). */
-    async goMusicDiscover(sourceId, { what = 'recommend', platform = '', category = '', page = 1 } = {}) {
-        this.assertOpen();
-        const s = this.goSource(sourceId);
-        if (what === 'categories') return goCategories(goData(await this.musicFetch(goUrl(s.base, 'playlist/categories', { sources: s.platforms }))));
-        if (what === 'category') return goGroups(s, goData(await this.musicFetch(goUrl(s.base, 'playlist/category', { source: platform, category_id: category, page: Math.max(1, Math.floor(page) || 1), limit: 30 })))?.playlists, 'playlist');
-        const recommended = goData(await this.musicFetch(goUrl(s.base, 'playlist/recommend', { sources: s.platforms })));
-        return goGroups(s, Array.isArray(recommended) ? recommended : recommended?.playlists, 'playlist');
-    }
-    /**
-     * Resolve the original link before playing through /stream, which handles the platform's referer.
-     * If the original lookup fails, /switch looks for the same song.
-     */
-    async goMusicLink(s, songId, hint = {}) {
-        const song = readGoId(songId), here = globalThis.location?.protocol;
-        if (!song) throw Error('这首歌的信息不全：重新搜一次再放');
-        const params = goSongParams(song, hint), platform = GO_PLATFORMS[song.platform] || song.platform;
-        let reason = '没有返回播放链接';
-        try {
-            const data = goData(await this.musicFetch(goUrl(s.base, 'music/url', params), 'go-json'));
-            if (typeof data?.url === 'string' && /^https?:\/\/\S+$/i.test(data.url.trim())) {
-                return playable(goUrl(s.base, 'music/stream', params), here);
-            }
-        } catch (error) { reason = error.message; }
-        let fallback = '别的平台也没找到能播放的版本';
-        if (String(params.name).trim()) {
-            try {
-                const other = goData(await this.musicFetch(goUrl(s.base, 'music/switch', { name: params.name, artist: params.artist, source: song.platform, duration: params.duration }), 'go-json'));
-                if (goItem(other)) {
-                    const match = goSongParams({ ...other, platform: other.source }, { title: other.name || params.name, artist: other.artist || params.artist });
-                    const out = playable(goUrl(s.base, 'music/stream', match), here);
-                    (this.musicNotes ??= new Map()).set(out, `「${params.name}」在${platform}放不了，换成了${GO_PLATFORMS[other.source] || other.source}的`);
-                    if (this.musicNotes.size > 50) this.musicNotes.delete(this.musicNotes.keys().next().value);
-                    return out;
-                }
-            } catch (error) {
-                if (error.status !== 404 || !/no (?:playable )?match$/i.test(error.message)) fallback = `换源失败（${error.message}）`;
-            }
-        } else {
-            fallback = '缺少歌名，无法换源';
-        }
-        throw Error(`Go Music 未能获取${platform}的播放链接（${reason}）。${fallback}`);
-    }
+    // ---------- 音乐 (core/backend-music-search.js) ----------
     // ---------- 朋友圈 ----------
     /** Moments options: {auto, every, dailyMax, images, replyToMe, toStory}. */
     saveMoments(patch) {
@@ -3555,6 +1951,9 @@ export class TTSBackend {
         const next = { key: String(space?.key || '').slice(0, 300), name: String(space?.name || '').slice(0, 80), members: (Array.isArray(space?.members) ? space.members : []).map(String).filter(Boolean).slice(0, 30), ...(space?.save ? { save: String(space.save) } : {}) };
         if (next.key === this.space.key && next.save === this.space.save && next.name === this.space.name && next.members.join('\n') === this.space.members.join('\n')) return;
         this.space = next;
+        this.spaceSeq++;
+        this.stateOf = null;
+        this.stateJson = null;
         // 按聊天: only a usable identity can claim the card's older things. Never shorten two saves into one.
         if (next.key && validChatSave(next.save) && this.settings.chat?.partition === 'chat' && !this.settings.chat.firstSaves?.[next.key]) {
             const state = this.getState();
@@ -3657,8 +2056,9 @@ export class TTSBackend {
             const kept = all.filter(eligible);
             return kept.length ? kept : all;
         }
+        if (here.pending) return [];
         const own = all.filter(c => eligible(c) && (c.source === 'manual' || (here.members || []).includes(c.name) || this.settings.routes.some(r => r.name === c.name && roleInSpace(r, here))));
-        return own.length ? own : all;
+        return own.length ? own : all.filter(eligible);
     }
     /** Who the user has blocked here (黑名单): they neither post nor comment in 朋友圈, and their posts stay out of sight. */
     async blockedNames() { return (await this.threads()).filter(t => t.type === 'dm' && t.blocked).map(t => t.members[0]); }
@@ -4724,7 +3124,7 @@ export class TTSBackend {
             deleteFavorite: id => this.mutateLibrary('favorites', 'deleteFavorite', id),
             listPhotos: () => this.library.listPhotos(), addPhoto: value => this.mutateLibrary('photos', 'addPhoto', value),
             getPhoto: id => this.library.getPhoto(id), photoThumb: id => this.photoThumb(id), photoThumbs: ids => this.library.getThumbs([...(ids || [])].map(String)), photoPreview: id => this.photoPreview(id), packablePhotos: days => this.packablePhotos(days), packPhotos: ids => this.packPhotos([...(ids || [])].map(String)), deletePhoto: id => this.deletePhotos([id]).then(n => n > 0), deletePhotos: ids => this.deletePhotos(ids),
-            listNotes: () => this.library.listNotes(), saveNote: value => this.mutateLibrary('notes', 'saveNote', value), deleteNote: id => this.mutateLibrary('notes', 'deleteNote', id),
+            listNotes: async () => { const here = this.here(), valid = this.spaceGuard(); const rows = await this.library.listNotes(); if (!valid()) return []; if (!here) return rows; return rows.filter(x => x?.source || !(x?.space || x?.save || x?.remind?.from) || inSpace(x, here)); }, saveNote: value => this.mutateLibrary('notes', 'saveNote', value), deleteNote: id => this.mutateLibrary('notes', 'deleteNote', id),
             listBooks: () => this.library.listBooks(), getBook: id => this.library.getBook(id), saveBook: (value, options) => this.mutateLibrary('books', 'saveBook', clone(value), clone(options || {})), deleteBook: id => this.mutateLibrary('books', 'deleteBook', id),
             getPhone: () => this.getPhone(), savePhone: patch => this.savePhone(patch), libraryStats: () => this.library.stats(), storageBudget: () => this.budget.read(),
             listAlbums: () => this.listAlbums(), favoritePhotoIds: () => this.favoritePhotoIds(), favoritePhotos: (ids, on) => this.favoritePhotos([...(ids || [])], on !== false), saveAlbum: value => this.saveAlbum(clone(value || {})), deleteAlbum: id => this.deleteAlbum(String(id)), addToAlbum: (id, ids) => this.addToAlbum(String(id), [...(ids || [])]), removeFromAlbum: (id, ids) => this.removeFromAlbum(String(id), [...(ids || [])]), arrangeAlbums: ids => this.arrangeAlbums([...(ids || [])]),
@@ -4767,7 +3167,7 @@ export class TTSBackend {
             saveText: patch => this.saveText(clone(patch)), setTextKey: (id, key) => this.setTextKey(id, key), clearTextKey: id => this.clearTextKey(id), textKeyHint: id => this.textKeyHint(id), textModels: draft => this.textModels(clone(draft || {})),
             syncStatus: () => this.syncStatus(), saveSync: patch => this.saveSync(clone(patch)), syncNow: () => this.syncNow().then(() => this.syncStatus()), clearSyncFiles: () => this.clearSyncFiles(),
             inspectKeyVault: () => this.inspectKeyVault(), enableKeyVault: password => this.enableKeyVault(String(password ?? '')), unlockKeyVault: (password, options) => this.unlockKeyVault(String(password ?? ''), clone(options || {})), changeKeyVaultPassword: password => this.changeKeyVaultPassword(String(password ?? '')), disableKeyVault: options => this.disableKeyVault(clone(options || {})), clearKeyVault: () => this.clearKeyVault(), syncKeyVaultNow: () => this.syncKeyVaultNow(),
-            listMoments: async () => { const here = this.here(); return (await this.moments.list()).filter(p => inSpace(p, here)); }, getMoment: id => this.moments.get(id),
+            listMoments: async () => { const here = this.here(); return (await this.moments.list()).filter(p => momentInSpace(p, here, this.seen)); }, getMoment: id => this.moments.get(id),
             postMoment: ({ text, photoId, imageCaption, visibility } = {}) => this.momentsMutate(async () => (await this.moments.add([{ author: 'me', source: 'me', text, photoId, ...(imageCaption ? { imageCaption } : {}), ...(visibility ? { visibility } : {}), ...this.spaceTag() }]))[0]),
             updateMomentVisibility: (id, visibility) => this.momentsMutate(() => this.moments.updateVisibility(id, visibility)),
             likeMoment: (id, on = true) => this.momentsMutate(() => this.moments.like(id, 'me', on)),
@@ -4907,7 +3307,7 @@ export class TTSBackend {
         const visible = [];
         for (const p of allPosts) {
             if (visible.length >= max) break;
-            if (!inSpace(p, here)) continue;
+            if (!momentInSpace(p, here, this.seen)) continue;
             if (Number.isFinite(p.at) && p.at < cutoff) continue;
             if (!canAudienceSeeMoment(p, list, { blocked: blockedSet })) continue;
             visible.push(p);
@@ -4962,3 +3362,7 @@ installWardrobe(TTSBackend);
 installSounds(TTSBackend);
 installMusicLibrary(TTSBackend);
 installAssistant(TTSBackend);
+installSyncAndBackup(TTSBackend);
+installVibes(TTSBackend);
+installMusicSearch(TTSBackend);
+installCompanion(TTSBackend);

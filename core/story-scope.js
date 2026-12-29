@@ -70,9 +70,9 @@ export function skippedRanges(raw, skip = NARRATION_SKIP, body = NARRATION_BODY)
   // Status panels written as [HUD_START]…[HUD_END] (any NAME_START / NAME_END pair).
   add(/\[([A-Za-z][\w-]*)_START\][\s\S]*?(?:\[\1_END\]|$)/g);
   // Preset thinking chains with optional ~ suffix (e.g. Meowssiah <think_nya~>...</think_nya~><!--</think>-->).
-  add(/<(?:think_nya|report_nya)~?(?=[\s>/])[^>]*>[\s\S]*?(?:<\/(?:think_nya|report_nya)~?\s*>(?:\s*<!--\s*<\/think>\s*-->)?|$)/gi);
+  add(/<(?:think_nya|report_nya)~?(?=[\s>/])(?:[^<>]*\/\s*>|[^<>]*>[\s\S]*?(?:<\/(?:think_nya|report_nya)~?\s*>(?:\s*<!--\s*<\/think>\s*-->)?|$))/gi);
   // Raw <think> that may close with </think>, <!--</think>-->, or be superseded by <think_nya>/<report_nya>.
-  add(/<think(?=[\s>/])[^>]*>[\s\S]*?(?:<\/think\s*>|<!--\s*<\/think>\s*-->|(?=<(?:think_nya|report_nya)~?(?:[\s>/]|$))|$)/gi);
+  add(/<think(?=[\s>/])(?:[^<>]*\/\s*>|[^<>]*>[\s\S]*?(?:<\/think\s*>|<!--\s*<\/think>\s*-->|(?=<(?:think_nya|report_nya)~?(?:[\s>/]|$))|$))/gi);
   // Thinking and the listed tags: to their end, or to the end of the reply when it was never closed; 「开头…结尾」
   // from its opening words to its closing ones.
   for (const tag of ['thinking', 'reasoning', 'thought', 'analysis', 'style', 'script', ...new Set([...text.matchAll(/<([\w一-鿿:-]+)(?=[\s>/])/g)].map(m=>m[1]).filter(name=>/^(?:bakemono|summary\w*|memory|abstract|comment|options?|choices?|branch\w*|table\w*|update\w*|var\w*|state\w*|status\w*|build|time|critique|grudge_board|parallel_world|turing_weather|userhave|sonnet|fiction_notice|math|whatneed|merge|改|女性生理|摘要|总结|选项)$/i.test(name))), ...cleanSkip(skip)]) {
@@ -92,7 +92,7 @@ export function skippedRanges(raw, skip = NARRATION_SKIP, body = NARRATION_BODY)
       continue;
     }
     if (tag.includes('…')) { const [open, close] = tag.split('…').map(escapeRe); add(new RegExp(`${open}[\\s\\S]*?(?:${close}|$)`, 'gi')); continue; }
-    const t = escapeRe(tag); add(new RegExp(`<${t}(?=[\\s>/])[^>]*>[\\s\\S]*?(?:<\\/${t}\\s*>|$)`, 'gi'));
+    const t = escapeRe(tag); add(new RegExp(`<${t}(?=[\\s>/])(?:[^<>]*\\/\\s*>|[^<>]*>[\\s\\S]*?(?:<\\/${t}\\s*>|$))`, 'gi'));
   }
   // From the start: the part that opens first (the longer one when two open together), then on from its end.
   const out = [], ahead = finds.map(() => undefined);
@@ -110,6 +110,7 @@ export function skippedRanges(raw, skip = NARRATION_SKIP, body = NARRATION_BODY)
   const story = [], names = cleanBody(body);
   if (!names.length) return out;
   for (const m of text.matchAll(new RegExp(`<(${names.map(escapeRe).join('|')})(?:\\s[^<>]*)?>`, 'gi'))) {
+    if (/\/\s*>$/.test(m[0])) continue;
     if (out.some(([a, b]) => m.index >= a && m.index < b) || (story.length && m.index < story.at(-1)[1])) continue;
     const close = new RegExp(`<\\/${m[1]}\\s*>`, 'gi');close.lastIndex = m.index + m[0].length;
     const end = close.exec(text);

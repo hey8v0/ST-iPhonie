@@ -7,9 +7,16 @@ const RIPPLE = '.list-row,.conv,.control-tile,.qq-tabs button,.deco,.tool';
 const SPOT = '.widget,.bank-card,.control-tile,.qq-card';
 
 const sliding = new WeakMap();
+const motionMode = win => {
+  if (win?.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return 'reduce';
+  const m = win?.document?.documentElement?.dataset?.motion;
+  return m === 'reduce' || m === 'light' ? m : 'full';
+};
 
 /** A copy of the chosen button's fill, under the buttons, carried from where it was (from) to the new one (to). */
 export function slidePill(win, bar, to, from) {
+  const mode = motionMode(win);
+  if (mode === 'reduce') return;
   const box = bar.getBoundingClientRect(), end = to.getBoundingClientRect();
   sliding.get(bar)?.();
   if (!end.width || !end.height || !from.width || !from.height || !box.width
@@ -34,7 +41,7 @@ export function slidePill(win, bar, to, from) {
   const animation = pill.animate([
     {transform: 'translate(' + dx + 'px,' + dy + 'px) scale(' + from.width / end.width + ',' + from.height / end.height + ')'},
     {transform: 'none'}
-  ], {duration: 210, easing: 'cubic-bezier(.22,.85,.25,1)', fill:'both'});
+  ], {duration: mode === 'light' ? 145 : 210, easing: 'cubic-bezier(.22,.85,.25,1)', fill:'both'});
   const finish = () => {
     if (sliding.get(bar) !== stop) return;
     sliding.delete(bar);
@@ -67,12 +74,13 @@ function foldNotes(doc, root) {
 }
 
 export function installMotion(win, mount, signal) {
-  const reduced = win.matchMedia('(prefers-reduced-motion: reduce)'), hover = win.matchMedia('(hover: hover) and (pointer: fine)');
+  const hover = win.matchMedia('(hover: hover) and (pointer: fine)');
+  const mode = () => motionMode(win);
   // ---------- notes: folded, and opened in place ----------
   foldNotes(win.document, mount);
   const SKIP_TAGS = new Set(['I', 'IMG', 'SVG', 'PATH', 'BR', 'HR', 'INPUT', 'BUTTON', 'AUDIO', 'VIDEO', 'CANVAS']);
   const SKIP_CLS = ['ripple', 'spotlight', 'seg-pill', 'qq-tab-ink', 'fast-scroll'];
-  let noteQueue = null, pendingChoice = null;
+  let noteQueue = null, pendingChoice = null, frame = 0, last = null;
   const flushNotes = () => {
     const batch = noteQueue;
     noteQueue = null;
@@ -92,8 +100,12 @@ export function installMotion(win, mount, signal) {
       }
     }
   });
-  watch.observe(mount, {childList: true, subtree: true, attributes:true, attributeFilter:['aria-pressed']});
-  signal?.addEventListener?.('abort', () => { watch.disconnect(); noteQueue = pendingChoice = null; });
+  watch.observe(mount, {childList: true, subtree: true, attributes:true, attributeFilter:['aria-pressed', 'aria-selected']});
+  signal?.addEventListener?.('abort', () => {
+    watch.disconnect();
+    noteQueue = pendingChoice = last = null;
+    if (frame) { win.cancelAnimationFrame(frame); frame = 0; }
+  });
   mount.addEventListener('click', e => {
     const chip = e.target.closest?.('.note-chip');
     if (!chip) return;
@@ -101,12 +113,14 @@ export function installMotion(win, mount, signal) {
     if (!note) return;
     chip.setAttribute('aria-expanded', String(open));
     note.hidden = !open;
-    if (open && !reduced.matches && typeof note.animate === 'function') note.animate([{opacity: 0, transform: 'translateY(-6px)'}, {opacity: 1, transform: 'none'}], {duration: 260, easing: 'cubic-bezier(.2,.9,.25,1)'});
+    const m = mode();
+    if (open && m !== 'reduce' && typeof note.animate === 'function') note.animate([{opacity: 0, transform: m === 'light' ? 'translateY(-3px)' : 'translateY(-6px)'}, {opacity: 1, transform: 'none'}], {duration: m === 'light' ? 160 : 260, easing: 'cubic-bezier(.2,.9,.25,1)'});
   }, {signal});
   // ---------- 展开 / 收起: a fold grows open and shrinks shut instead of jumping ----------
   mount.addEventListener('click', e => {
     const summary = e.target.closest?.('summary');
-    if (!summary || reduced.matches || e.defaultPrevented || e.target.closest('input,button,select,textarea,a,label') && e.target.closest('input,button,select,textarea,a,label') !== summary) return;
+    const m = mode();
+    if (!summary || m === 'reduce' || e.defaultPrevented || e.target.closest('input,button,select,textarea,a,label') && e.target.closest('input,button,select,textarea,a,label') !== summary) return;
     const fold = summary.parentElement;
     if (fold?.tagName !== 'DETAILS' || typeof fold.animate !== 'function' || fold.matches('[data-instant]')) return;
     // A menu that floats over the page (its content is placed absolutely) opens at once.
@@ -121,12 +135,14 @@ export function installMotion(win, mount, signal) {
     const edge = fold.offsetHeight - fold.clientHeight;
     const to = opening ? fold.offsetHeight : summary.offsetHeight + edge;
     fold.style.overflow = 'hidden';
-    const grow = fold._grow = fold.animate({height: [`${from}px`, `${to}px`]}, {duration: opening ? 210 : 155, easing: opening ? 'cubic-bezier(.2,1.05,.3,1)' : 'cubic-bezier(.4,0,.2,1)'});
+    const dur = m === 'light' ? (opening ? 130 : 105) : (opening ? 210 : 155);
+    const easing = m === 'light' ? 'cubic-bezier(.23,1,.32,1)' : (opening ? 'cubic-bezier(.2,1.05,.3,1)' : 'cubic-bezier(.4,0,.2,1)');
+    const grow = fold._grow = fold.animate({height: [`${from}px`, `${to}px`]}, {duration: dur, easing});
     const end = () => { if (fold._grow !== grow) return; fold._grow = null; fold.style.overflow = ''; if (!opening) fold.open = false; };
     grow.finished.then(end, () => { if (fold._grow === grow) fold.style.overflow = ''; });
   }, {signal});
   mount.addEventListener('pointerdown', e => {
-    if (reduced.matches || e.button > 0) return;
+    if (mode() !== 'full' || e.button > 0) return;
     let target = e.target.closest(RIPPLE);
     if (!target || target.disabled || !mount.contains(target)) return;
     if (target.matches('.qq-tabs button')) {
@@ -145,16 +161,17 @@ export function installMotion(win, mount, signal) {
     wave.addEventListener('animationend', () => wave.remove(), {once: true});
     win.setTimeout(() => wave.remove(), 900);
   }, {signal, passive: true});
-  // React to the final aria-pressed state in the same paint, including when an app redraws the buttons.
-  const bars = '.segmented,.size-chips,.draw-count';
-  const buttons = bar => [...bar.querySelectorAll('button[aria-pressed]')];
+  // React to the final aria-pressed / aria-selected state in the same paint, including when an app redraws the buttons.
+  const bars = '.segmented,.size-chips,.draw-count,.story-tabs,.engine-tabs';
+  const buttons = bar => [...bar.querySelectorAll('button[aria-pressed],button[aria-selected]')];
+  const isChosen = b => b.getAttribute('aria-pressed') === 'true' || b.getAttribute('aria-selected') === 'true';
   const words = bar => buttons(bar).map(button => button.textContent.trim()).join('|');
   mount.addEventListener('click', e => {
     pendingChoice = null;
-    const button = e.target.closest?.('button[aria-pressed]');
+    const button = e.target.closest?.('button[aria-pressed],button[aria-selected]');
     const bar = button?.closest(bars);
-    if (!bar || bar.hasAttribute('data-no-segment-motion') || button.disabled || reduced.matches || !mount.contains(bar)) return;
-    const choices = buttons(bar), old = choices.find(b => b.getAttribute('aria-pressed') === 'true');
+    if (!bar || bar.hasAttribute('data-no-segment-motion') || button.disabled || mode() === 'reduce' || !mount.contains(bar)) return;
+    const choices = buttons(bar), old = choices.find(isChosen);
     if (!old || old === button || typeof bar.animate !== 'function') return;
     const slot = choices.indexOf(button);
     const scope = bar.closest('.view,.overlay') || mount;
@@ -163,22 +180,22 @@ export function installMotion(win, mount, signal) {
     const from = (bar.querySelector('.seg-pill') || old).getBoundingClientRect();
     const expires = win.performance.now() + 600;
     pendingChoice = () => {
-      if (reduced.matches || win.performance.now() > expires) { pendingChoice = null; return; }
+      if (mode() === 'reduce' || win.performance.now() > expires) { pendingChoice = null; return; }
       const now = bar.isConnected ? bar : scope.querySelectorAll(bars)[group];
       const to = now && words(now) === sig && buttons(now)[slot];
-      if (!to || to.getAttribute('aria-pressed') !== 'true') return;
+      if (!to || !isChosen(to)) return;
       pendingChoice = null;
       slidePill(win, now, to, from);
     };
     queueMicrotask(() => pendingChoice?.());
   }, {signal, capture: true});
-  let frame = 0, last = null;
   mount.addEventListener('pointermove', e => {
-    if (reduced.matches || !hover.matches || e.pointerType !== 'mouse') return;
+    if (mode() !== 'full' || !hover.matches || e.pointerType !== 'mouse') return;
     last = e;
     if (frame) return;
     frame = win.requestAnimationFrame(() => {
       frame = 0;
+      if (!last) return;
       const target = last.target.closest?.(SPOT);
       if (!target) return;
       if (!target.querySelector(':scope>.spotlight')) target.insertAdjacentHTML('beforeend', '<span class="spotlight" aria-hidden="true"></span>');

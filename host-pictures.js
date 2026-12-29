@@ -16,13 +16,14 @@ import {storyScope, skippedRanges, mapStory, cleanBody, cleanSkip, NARRATION_BOD
 // When the last version is deleted the record becomes {removed: true, versions: []}, so it is not drawn again
 // automatically. Older records ({url, seed, …}) read as a single version.
 import {storyReply} from './core/outgoing.js';
-import {tavernPicture, sizeFor, parsePictures, pictureInputs, planRequest, planLength, tagTextRequest, tagTextAnswer, insertPlanned, withoutPictures, sameExact, suggestRequest, writeRequest, promptLength, readSuggestion, selectionRequest, selectionBlock, budgetNumbers, fillUpRequest, sameName, sentenceCount, PIC_MARK_RE, unmarkPictures} from './core/draw.js';
+import {tavernPicture, sizeFor, parsePictures, pictureInputs, paragraphs, planRequest, planLength, tagTextRequest, tagTextAnswer, insertPlanned, withoutPictures, sameExact, suggestRequest, writeRequest, promptLength, readSuggestion, selectionRequest, selectionBlock, budgetNumbers, fillUpRequest, sameName, sentenceCount, PIC_MARK_RE, unmarkPictures} from './core/draw.js';
 import {tokenBudget, loadCounter, countField, tagCost, estimateTokens} from './core/tokens.js';
 import {editTags} from './host-ask.js';
 import {downloadAction} from './download.js';
 import {plainStory, activeChatPreset} from './core/chat.js';
 import {worldInfoFor, loreOptions} from './host-lore.js';
-import {voicePlanBody, emptyVoiceBody, voicePlanRequest, combinedRequest, voicedRows, insertVoiced, audioPlanRequest, withAudio, audioSection, insertAudio} from './core/voice-plan.js';
+import {voicePlanBody, emptyVoiceBody, voicePlanRequest, combinedRequest, voicedRows, insertVoiced, audioPlanRequest, withAudio, audioSection, insertAudio, scanVoiceCandidates, analyzeVoiceCoverage, buildRevoiceProjection, resolveRoleLanguage, isStandardChineseLanguage} from './core/voice-plan.js';
+import {knownFormats, builtinVoiceFormat, DEFAULT_FORMAT, parseDialogue} from './core/protocol.js';
 import {parseBgm} from './core/music.js';
 import {parseSounds} from './core/sounds.js';
 import {withPhone, phoneSection} from './core/chat.js';
@@ -314,16 +315,104 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     }
     return out;
   }
-  /** The pictures of a reply asked for on their own: put in, asked once more when none came out. {text, count} */
+  const PICTURE_REPLY_LOG_LIMIT = 4000;
+  const isLengthFinish = reason => /^(?:length|max_tokens|MAX_TOKENS)$/i.test(String(reason || ''));
+  function refinePictureDiag(diag, finishReason = null) {
+    const base = diag ? {...diag} : {
+      rawReplyLength: 0, paragraphCount: 0, matchedTagCount: 0, incompleteTagCount: 0,
+      recoveredOpenCount: 0, skippedHtmlImgCount: 0, parsedBlockCount: 0, validBlockCount: 0,
+      insertedCount: 0, rejectedBlocks: [], failureCategory: null, failureReason: null, summary: '',
+    };
+    base.finishReason = finishReason || base.finishReason || null;
+    if (!base.insertedCount && isLengthFinish(base.finishReason) && base.incompleteTagCount > 0 && base.matchedTagCount === 0) {
+      base.failureCategory = 'model_truncated';
+      base.failureReason = 'length_limit';
+      base.summary = '模型输出达到长度上限，出图块闭合前被截断';
+    }
+    return base;
+  }
+  function pictureFailureMessage(diag, {retried = false} = {}) {
+    switch (diag?.failureCategory) {
+      case 'position_mapping_failed':
+        return diag.failureReason === 'no_story_paragraphs'
+          ? '当前楼层在正文范围与排除规则过滤后没有可插图的正文段落，请检查「设置 → 正文 → 正文范围与排除」或该楼层是否全在状态栏/代码块内'
+          : '模型返回了有效画面块，但位置字段无法映射到当前楼层正文段落，可以点「给这层楼生图」再试或查看日志';
+      case 'model_truncated':
+        return '模型回复在出图块闭合前达到长度上限被截断，未能得到完整画面块，可适当调大文字模型「最长回复」或减少单次出图数量后重试';
+      case 'format_parse_failed':
+        return '模型返回了出图块标签，但内部结构化字段解析失败，可以点「给这层楼生图」再试；逐画面拒绝原因可在小手机的「日志」App 里看';
+      case 'field_validation_failed':
+        return '模型返回了出图块，但缺少有效的场景、角色或描述字段，可以点「给这层楼生图」再试；逐画面拒绝原因可在小手机的「日志」App 里看';
+      case 'no_tags':
+        return retried
+          ? '模型连续两次未返回任何 <img> 出图块，可以点这层楼右边的小手机工具按钮「给这层楼生图」再试；模型具体回了什么可以在小手机的「日志」App 里看'
+          : '模型未返回任何 <img> 出图块，可以用「给这层楼生图」重试；模型具体回了什么可以在小手机的「日志」App 里看';
+      default:
+        return retried
+          ? '这次没有挑出画面（试了两次），可以点这层楼右边的小手机工具按钮「给这层楼生图」再试；模型具体回了什么可以在小手机的「日志」App 里看'
+          : '这次没有挑出画面，可以用「给这层楼生图」重试';
+    }
+  }
+  function pictureDiagnosticPayload(message, reply, diag, extra = {}) {
+    const raw = String(reply ?? '');
+    const preview = raw.slice(0, PICTURE_REPLY_LOG_LIMIT);
+    return {
+      message,
+      failureCategory: diag?.failureCategory ?? null,
+      failureReason: diag?.failureReason ?? null,
+      paragraphCount: diag?.paragraphCount ?? 0,
+      matchedTagCount: diag?.matchedTagCount ?? 0,
+      incompleteTagCount: diag?.incompleteTagCount ?? 0,
+      recoveredOpenCount: diag?.recoveredOpenCount ?? 0,
+      skippedHtmlImgCount: diag?.skippedHtmlImgCount ?? 0,
+      parsedBlockCount: diag?.parsedBlockCount ?? 0,
+      validBlockCount: diag?.validBlockCount ?? 0,
+      insertedCount: diag?.insertedCount ?? 0,
+      rejectedBlocks: diag?.rejectedBlocks ?? [],
+      rawReplyLength: diag?.rawReplyLength ?? raw.length,
+      replyLogLimit: PICTURE_REPLY_LOG_LIMIT,
+      replyLogLength: preview.length,
+      replyLogTruncated: raw.length > PICTURE_REPLY_LOG_LIMIT,
+      finishReason: diag?.finishReason ?? null,
+      ...extra,
+      reply: preview,
+    };
+  }
+  /** The pictures of a reply asked for on their own: put in, asked once more when none came out. {text, count, diagnostics} */
   async function planOnce(id, source, valid = () => true) {
-    let last = {text: source, count: 0};
+    const scope = settings().narration;
+    const paras = paragraphs(source, scope);
+    if (!paras.length) {
+      const diagnostics = refinePictureDiag({
+        rawReplyLength: 0, paragraphCount: 0, matchedTagCount: 0, incompleteTagCount: 0,
+        recoveredOpenCount: 0, skippedHtmlImgCount: 0, parsedBlockCount: 0, validBlockCount: 0,
+        insertedCount: 0, rejectedBlocks: [], failureCategory: 'position_mapping_failed',
+        failureReason: 'no_story_paragraphs', summary: '当前楼层在正文范围与排除规则过滤后没有可插图的正文段落',
+      });
+      backend.reportDiagnostic?.('正文出图', pictureDiagnosticPayload('正文范围过滤后没有可插图的正文段落，未请求模型', '', diagnostics, {
+        sourceLength: String(source ?? '').length,
+        bodyTags: cleanBody(scope?.body ?? NARRATION_BODY),
+        skipRules: cleanSkip(scope?.skip ?? NARRATION_SKIP),
+      }), 'warn');
+      return {text: source, count: 0, reply: '', diagnostics};
+    }
+    let last = {text: source, count: 0, reply: '', diagnostics: null};
     for (let round = 0; round < 2 && !last.count; round++) {
       const prompt = await pictureRequest(id, source);
       if (!valid()) throw new DOMException('回复已变化，已取消旧的配图任务', 'AbortError');
-      const reply = await backend.generateText(context(), {use: 'picture', prompt, trimNames: false, responseLength: planLength(settings(), activeDrawPreset().count)});
+      let replyMeta = null;
+      const reply = await backend.generateText(context(), {use: 'picture', prompt, trimNames: false, responseLength: planLength(settings(), activeDrawPreset().count), onMeta: m => { replyMeta = m; }});
       if (!valid()) throw new DOMException('回复已变化，旧结果未写入', 'AbortError');
-      last = {...insertPlanned(source, reply, settings().narration), reply};
-      if (!last.count) backend.reportDiagnostic?.('正文出图', {message: round ? '又试了一次，还是没有挑出画面' : '没有挑出画面，再试一次', reply: String(reply ?? '').slice(0, 2000)}, 'warn');
+      const planned = insertPlanned(source, reply, settings().narration);
+      const diagnostics = refinePictureDiag(planned.diagnostics, replyMeta?.finish || null);
+      last = {...planned, diagnostics, reply};
+      if (!last.count) {
+        const prefix = round ? '又试了一次，仍未得到可用画面' : '本次未得到可用画面，再试一次';
+        const msg = diagnostics.summary ? `${prefix}：${diagnostics.summary}` : (round ? '又试了一次，还是没有挑出画面' : '没有挑出画面，再试一次');
+        backend.reportDiagnostic?.('正文出图', pictureDiagnosticPayload(msg, reply, diagnostics, {round: round + 1}), 'warn');
+      } else if (diagnostics.rejectedBlocks.length > 0 || diagnostics.incompleteTagCount > 0) {
+        backend.reportDiagnostic?.('正文出图', pictureDiagnosticPayload(`已插入 ${last.count} 个画面，另有 ${diagnostics.rejectedBlocks.length} 个画面块未采用`, reply, diagnostics, {round: round + 1}), 'info');
+      }
     }
     return last;
   }
@@ -341,10 +430,10 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     try {
       const raw = message.mes, swipe = message.swipe_id, priorSwipe = message.swipes?.[swipe ?? 0];
       const source = force ? withoutPictures(raw) : raw;
-      const {text, count} = await planOnce(id, source, () => { const cur = context().chat[id]; return sameStoryMsg(cur, message) && cur.swipe_id === swipe; });
+      const {text, count, diagnostics} = await planOnce(id, source, () => { const cur = context().chat[id]; return sameStoryMsg(cur, message) && cur.swipe_id === swipe; });
       const liveTarget = context().chat[id];
       if (!sameStoryMsg(liveTarget, message) || liveTarget.swipe_id !== swipe) return false;
-      if (!count) throw Error('这次没有挑出画面（试了两次），可以点这层楼右边的小手机工具按钮「给这层楼生图」再试；模型具体回了什么可以在小手机的「日志」App 里看');
+      if (!count) throw Error(pictureFailureMessage(diagnostics, {retried: diagnostics?.failureReason !== 'no_story_paragraphs'}));
       liveTarget.mes = text;
       if (Array.isArray(message.swipes)) message.swipes[message.swipe_id ?? 0] = text;
       try { await ctx.saveChat(); }
@@ -363,50 +452,95 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
    * pictures in). force: do it again, replacing what is there. Returns what was done: {voiced, pictured}.
    */
   const pendingAnswers = new Map();
+  const settledVoice = new WeakMap();
   const scopeKey = () => JSON.stringify([voice?.format(), settings().activePreset, settings().narration?.body, settings().narration?.skip]);
+  const voiceKnownFormats = s => (typeof voice?.knownFormats === 'function' ? voice.knownFormats() : knownFormats(s));
+  const voiceLanguageOf = s => (typeof voice?.languageOf === 'function' ? voice.languageOf : role => resolveRoleLanguage(role, s));
+  const voiceSameLangAll = (s, format) => {
+    if (builtinVoiceFormat(format, false) !== DEFAULT_FORMAT) return false;
+    if (!isStandardChineseLanguage(s?.general?.defaultLanguage)) return false;
+    const routes = Array.isArray(s?.routes) ? s.routes : [];
+    return routes.every(r => !String(r?.language || '').trim() || isStandardChineseLanguage(r.language));
+  };
+  const settledSig = (raw, swipe, scope, key = scopeKey()) => `${swipe ?? 0}\u0001${key}\u0001${replyBody(raw, scope)}`;
+  const markVoiceSettled = (message, raw, swipe, scope, key = scopeKey()) => {
+    if (!message || typeof message !== 'object') return;
+    let set = settledVoice.get(message);
+    if (!set) settledVoice.set(message, set = new Set());
+    set.add(settledSig(raw, swipe, scope, key));
+    if (set.size > 8) set.delete(set.values().next().value);
+  };
+  const isVoiceSettled = (message, raw = message?.mes, swipe = message?.swipe_id, scope = settings().narration, key = scopeKey()) => {
+    const set = message && settledVoice.get(message);
+    return !!(set && set.has(settledSig(raw, swipe, scope, key)));
+  };
   const stage = (id, state, extra = {}, level = 'info') => backend.reportDiagnostic?.('正文配音与配图', {reply: id, state, ...extra}, level);
   function rememberAnswer(id, entry) {
     pendingAnswers.delete(id); pendingAnswers.set(id, entry);
     while (pendingAnswers.size > 8) pendingAnswers.delete(pendingAnswers.keys().next().value);
   }
-  function reusable(id, wantVoice, wantPictures, revoice, wantSounds = false, wantBgm = false) {
+  function reusable(id, wantVoice, wantPictures, revoice, wantSounds = false, wantBgm = false, fillOnly = false) {
     const e = pendingAnswers.get(id);
-    if (!e || (!!e.revoice !== revoice && e.writtenBody === undefined) || Date.now() > e.until || e.key !== scopeKey()
+    if (!e || (!!e.revoice !== revoice && e.writtenBody === undefined) || (!!e.fillOnly !== !!fillOnly && e.writtenBody === undefined)
+      || Date.now() > e.until || e.key !== scopeKey()
       || wantVoice && !e.wantVoice || wantPictures && !e.wantPictures
       || wantSounds && !e.wantSounds || wantBgm && !e.wantBgm) return null;
     const current = e.revision.current();
     return current && (e.revision.target() || e.writtenBody !== undefined && replyBody(current.mes, e.scope) === e.writtenBody) ? e : null;
   }
-  async function planReply(id, {voiced: wantVoice = false, pictured: wantPictures = false, sounded: wantSounds = false, bgmed: wantBgm = false, force = false, phoned = false, revoice = false}) {
+  async function planReply(id, {voiced: wantVoice = false, pictured: wantPictures = false, sounded: wantSounds = false, bgmed: wantBgm = false, force = false, phoned = false, revoice = false, fillOnly = false, allowEmpty = false}) {
     const ctx = context(), s = settings(), original = ctx.chat[id];
     const wantAudio = !!(wantSounds || wantBgm);
-    if (!storyReply(original) || (!wantVoice && !wantPictures && !wantAudio)) return {voiced: 0, pictured: 0, bgm: 0, sounds: 0};
+    if (!storyReply(original) || (!wantVoice && !wantPictures && !wantAudio)) return {voiced: 0, kept: 0, unmatched: 0, rejectedNonDialogue: 0, pictured: 0, bgm: 0, sounds: 0, status: 'idle', written: false};
     if (planning.has(id)) throw Error('这条回复正在处理，请稍后再试');
     planning.add(id);
-    const taskParts = [wantVoice ? '配音' : '', wantPictures ? '挑画面' : '', wantAudio ? (wantBgm && wantSounds ? '标注配乐与音效' : wantBgm ? '挑背景音乐' : '标注音效') : ''].filter(Boolean);
+    const taskParts = [wantVoice ? (fillOnly ? '补标配音' : '配音') : '', wantPictures ? '挑画面' : '', wantAudio ? (wantBgm && wantSounds ? '标注配乐与音效' : wantBgm ? '挑背景音乐' : '标注音效') : ''].filter(Boolean);
     notice(`正在给这条回复${taskParts.join('、')}……`);
-    let entry = reusable(id, wantVoice, wantPictures, revoice, wantSounds, wantBgm);
-    const voiceSource = (source, scope) => revoice && voice?.has(source) ? mapStory(source, scope, text => voice.strip(text)) : source;
-    const skip = () => { stage(id, '未写入：正文、聊天或分支已变化', {}, 'warn'); return {voiced: 0, pictured: 0, bgm: 0, sounds: 0, skipped: true}; };
+    let entry = reusable(id, wantVoice, wantPictures, revoice, wantSounds, wantBgm, fillOnly);
+    const skip = () => { stage(id, '未写入：正文、聊天或分支已变化', {}, 'warn'); return {voiced: 0, kept: 0, unmatched: 0, rejectedNonDialogue: 0, pictured: 0, bgm: 0, sounds: 0, skipped: true, status: 'skipped', written: false}; };
     const picturesAllowed = () => !phoned || settings().draw.mode !== 'manual';
     try {
       if (!entry) {
         const scope = structuredClone(s.narration), format = voice?.format(), key = scopeKey();
+        const kFormats = voiceKnownFormats(s);
         const revision = replyRevision(context, id, scope, () => backend.closed ? null : backend.space);
-        const source = voiceSource(force && wantPictures ? withoutPictures(original.mes) : original.mes, scope);
+        const baseRaw = force && wantPictures ? withoutPictures(original.mes) : original.mes;
+        let source = baseRaw, candidates = [];
+        if (wantVoice) {
+          if (revoice) {
+            const proj = buildRevoiceProjection(baseRaw, format, scope, {knownFormats: kFormats});
+            source = proj.stripped;
+          }
+          candidates = scanVoiceCandidates(source, format, scope, {knownFormats: kFormats}).candidates;
+        }
         const body = (wantVoice || (!wantPictures && wantAudio)) ? voicePlanBody(source, scope) : null;
         if (body) {
           const rawLength = String(original.mes ?? '').length;
           const reason = !rawLength ? '楼层原文为空' : revoice && body.length === 0 && source !== original.mes
             ? '清除旧配音标签后，正文范围内没有可配音的文字' : emptyVoiceBody;
           stage(id, body.length ? '已检查配音正文' : reason, {
-            rawLength, filteredLength: body.length, revoice,
+            rawLength, filteredLength: body.length, revoice, fillOnly: !!fillOnly, candidateCount: candidates.length,
             bodyTags: cleanBody(scope?.body ?? NARRATION_BODY), skipRules: cleanSkip(scope?.skip ?? NARRATION_SKIP),
           }, body.length ? 'info' : 'warn');
           if (!body.length) {
-            if (phoned || !wantVoice) return {voiced: 0, pictured: 0, bgm: 0, sounds: 0, skipped: true, reason};
+            if (phoned || !wantVoice || allowEmpty) return {voiced: 0, kept: 0, unmatched: 0, rejectedNonDialogue: 0, pictured: 0, bgm: 0, sounds: 0, skipped: true, status: 'empty_body', reason, written: false};
             throw Error(reason);
           }
+        }
+        if (wantPictures && !wantVoice && !wantAudio && !paragraphs(source, scope).length) {
+          const diagnostics = refinePictureDiag({
+            rawReplyLength: 0, paragraphCount: 0, matchedTagCount: 0, incompleteTagCount: 0,
+            recoveredOpenCount: 0, skippedHtmlImgCount: 0, parsedBlockCount: 0, validBlockCount: 0,
+            insertedCount: 0, rejectedBlocks: [], failureCategory: 'position_mapping_failed',
+            failureReason: 'no_story_paragraphs', summary: '当前楼层在正文范围与排除规则过滤后没有可插图的正文段落',
+          });
+          backend.reportDiagnostic?.('正文出图', pictureDiagnosticPayload('正文范围过滤后没有可插图的正文段落，未请求模型', '', diagnostics, {
+            sourceLength: String(source ?? '').length,
+            bodyTags: cleanBody(scope?.body ?? NARRATION_BODY),
+            skipRules: cleanSkip(scope?.skip ?? NARRATION_SKIP),
+          }), 'warn');
+          if (phoned || allowEmpty) return {voiced: 0, kept: 0, unmatched: 0, rejectedNonDialogue: 0, pictured: 0, bgm: 0, sounds: 0, skipped: true, status: 'empty_body', reason: diagnostics.summary, written: false};
+          throw Error(pictureFailureMessage(diagnostics));
         }
         const preset = s.draw.presets.find(p => p.id === s.draw.activePreset) || s.draw.presets[0];
         const pictures = wantPictures ? await pictureRequest(id, source) : null;
@@ -416,17 +550,20 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
           if (!wantVoice && !audioRule) return skip();
           wantPictures = false;
         }
-        if (!wantVoice && !wantPictures && !audioRule) return {voiced: 0, pictured: 0, bgm: 0, sounds: 0, written: false};
-        let asked = wantVoice && wantPictures ? combinedRequest({rules: voice.rules(), format, pictures})
-          : wantVoice ? voicePlanRequest({rules: voice.rules(), format, body, before: before(id)})
+        if (!wantVoice && !wantPictures && !audioRule) return {voiced: 0, kept: 0, unmatched: 0, rejectedNonDialogue: 0, pictured: 0, bgm: 0, sounds: 0, status: 'idle', written: false};
+        const sameLangAll = wantVoice ? voiceSameLangAll(s, format) : false;
+        let asked = wantVoice && wantPictures ? combinedRequest({rules: voice.rules(), format, pictures, candidates, fillOnly: !revoice && !!fillOnly, sameLanguageAll: sameLangAll})
+          : wantVoice ? voicePlanRequest({rules: voice.rules(), format, body, before: before(id), candidates, fillOnly: !revoice && !!fillOnly, sameLanguageAll: sameLangAll})
           : wantPictures ? pictures
           : audioPlanRequest({rule: audioRule, body, before: before(id)});
         if (audioRule && (wantVoice || wantPictures)) asked = withAudio(asked, audioRule);
         const prompt = withPhone(asked, phoneRule);
         const length = (wantVoice ? Math.min(3000, 400 + source.length * 2) : 0) + (wantPictures ? planLength(s, preset.count) : 0) + (audioRule ? 400 : 0) + (phoneRule ? 500 : 0);
         if (!revision?.target()) return skip();
-        const answer = await backend.generateText(ctx, {use: 'picture', prompt, trimNames: false, responseLength: Math.min(10000, length)});
-        entry = {revision, scope, format, answer, phoneRule, audioRule, key, wantVoice, wantPictures, wantSounds: !!(wantSounds && audioRule), wantBgm: !!(wantBgm && audioRule), force, revoice, until: Date.now() + 5 * 60000};
+        let answerMeta = null;
+        const answer = await backend.generateText(ctx, {use: 'picture', prompt, trimNames: false, responseLength: Math.min(10000, length), onMeta: m => { answerMeta = m; }});
+        if (!revision.target() || key !== scopeKey()) return skip();
+        entry = {revision, scope, format, knownFormats: kFormats, candidates, answer, answerFinish: answerMeta?.finish || null, phoneRule, audioRule, key, wantVoice, wantPictures, wantSounds: !!(wantSounds && audioRule), wantBgm: !!(wantBgm && audioRule), force, revoice, fillOnly: !!fillOnly, until: Date.now() + 5 * 60000};
         if (String(answer).length <= 512000) rememberAnswer(id, entry);
         stage(id, '模型已返回，等待匹配与写入');
       } else stage(id, '复用已返回结果，不重复请求模型');
@@ -442,32 +579,94 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         else { reply = ''; audioPart = split.audio || noPhone; }
       }
       const assemble = source => {
-        let text = voiceSource(force && wantPictures ? withoutPictures(source) : source, entry.scope), voiced = 0, pictured = 0, bgm = 0, sounds = 0;
-        if (wantPictures && picturesAllowed()) ({text, count: pictured} = insertPlanned(text, reply, entry.scope));
+        let text = force && wantPictures ? withoutPictures(source) : source;
+        let voiced = 0, kept = 0, unmatched = 0, rejectedNonDialogue = 0, voiceDiag = null, pictured = 0, picDiag = null, bgm = 0, sounds = 0;
+        if (wantPictures && picturesAllowed()) {
+          const pRes = insertPlanned(text, reply, entry.scope);
+          text = pRes.text; pictured = pRes.count; picDiag = refinePictureDiag(pRes.diagnostics, entry.answerFinish);
+        }
         if (audioPart && (entry.wantSounds || entry.wantBgm)) ({text, bgm, sounds} = insertAudio(text, audioPart, entry.scope, {allowBgm: entry.wantBgm, allowSounds: entry.wantSounds}));
-        if (wantVoice) ({text, count: voiced} = insertVoiced(text, reply, entry.format, entry.scope));
-        if (wantPictures && picturesAllowed() && !pictured && entry.extraReply) ({text, count: pictured} = insertPlanned(text, entry.extraReply, entry.scope));
-        return {text, voiced, pictured, bgm, sounds};
+        if (wantVoice) {
+          const vRes = insertVoiced(text, reply, entry.format, entry.scope, {
+            mode: entry.revoice ? 'revoice' : 'fill',
+            candidates: !entry.revoice ? entry.candidates : null,
+            languageOf: voiceLanguageOf(settings()),
+            knownFormats: entry.knownFormats,
+          });
+          text = vRes.text;
+          voiced = vRes.count;
+          kept = vRes.kept;
+          unmatched = vRes.unmatched;
+          rejectedNonDialogue = vRes.rejectedNonDialogue;
+          voiceDiag = vRes.diagnostics;
+        }
+        if (wantPictures && picturesAllowed() && !pictured && entry.extraReply) {
+          const pRes = insertPlanned(text, entry.extraReply, entry.scope);
+          text = pRes.text; pictured = pRes.count; picDiag = refinePictureDiag(pRes.diagnostics, entry.extraPicDiag?.finishReason || null);
+        } else if (wantPictures && picturesAllowed() && !pictured && entry.extraPicDiag) {
+          picDiag = entry.extraPicDiag;
+        }
+        return {text, voiced, kept, unmatched, rejectedNonDialogue, voiceDiag, pictured, picDiag, bgm, sounds};
       };
       let result = alreadyWritten ? {text: current.mes, ...entry.counts} : assemble(current.mes);
       if (!alreadyWritten && wantPictures && picturesAllowed() && !result.pictured && !entry.extraReply) {
         const extra = await planOnce(id, result.text, valid);
         entry.extraReply = extra.reply;
+        entry.extraPicDiag = extra.diagnostics || null;
         if (!valid()) return skip();
         current = entry.revision.target(); result = assemble(current.mes);
       }
       const candidates = wantVoice ? voicedRows(reply, entry.format).length : 0;
-      const quoted = wantVoice ? (storyScope(current.mes, entry.scope).masked.match(/[“「『"][^”」』"\n]+[”」』"]/g) || []).length : 0;
+      const quoted = wantVoice ? (entry.candidates?.length ?? 0) : 0;
+      const diag = result.voiceDiag || {};
+      const picDiag = result.picDiag || entry.extraPicDiag || null;
+      const judgedNonDialogue = Boolean(
+        wantVoice &&
+        !result.voiced &&
+        (diag.explicitWholeFloorEmpty || (diag.allCandidatesResolved && result.rejectedNonDialogue > 0 && !result.unmatched && !diag.invalidRows))
+      );
       const audioCount = (result.bgm || 0) + (result.sounds || 0);
       if (!result.voiced && !result.pictured && !audioCount && !sent) {
         pendingAnswers.delete(id);
-        if ((!wantVoice || (phoned && quoted === 0)) && !wantPictures) {
-          stage(id, '本次无需添加对白配音、背景音乐或音效', {quoted, bgm: 0, sounds: 0});
-          return {voiced: 0, pictured: 0, bgm: 0, sounds: 0, written: false};
+        if (judgedNonDialogue && current) markVoiceSettled(current, current.mes, current.swipe_id, entry.scope, entry.key);
+        if ((!wantVoice || judgedNonDialogue || (phoned && quoted === 0)) && !wantPictures) {
+          const status = judgedNonDialogue ? 'non_dialogue' : 'empty';
+          stage(id, '本次无需添加对白配音、背景音乐或音效', {quoted, kept: result.kept, rejectedNonDialogue: result.rejectedNonDialogue, bgm: 0, sounds: 0, status});
+          if (entry.revoice && result.kept > 0 && !allowEmpty) {
+            notice(`模型判定没有可替换的对白，已保留原有 ${result.kept} 句配音`);
+          }
+          return {voiced: 0, kept: result.kept, unmatched: 0, rejectedNonDialogue: result.rejectedNonDialogue, pictured: 0, bgm: 0, sounds: 0, status, written: false};
         }
-        if (wantPictures && !wantVoice && !picturesAllowed()) return {skipped: true};
-        stage(id, wantVoice ? (candidates ? '未匹配到正文台词：配音行有效，但在选定正文范围内找不到原句' : '模型返回中没有符合当前预设的配音行') : '未匹配到正文画面', {quoted, candidates, voiced: 0, pictured: 0}, 'warn');
-        throw Error(wantVoice ? '模型已返回，但这次没有匹配上正文台词，可用「整楼生成语音」重试；具体原因见日志' : '这次没有挑出画面，可以用「给这层楼生图」重试');
+        if (wantPictures && !wantVoice && !picturesAllowed()) return {voiced: 0, kept: 0, unmatched: 0, rejectedNonDialogue: 0, pictured: 0, bgm: 0, sounds: 0, skipped: true, status: 'skipped', written: false};
+        const reasonMsg = wantVoice
+          ? (diag.displayMismatch ? '模型改写了台词原文，已拒绝写入并保留原正文，可用「整楼生成语音」重试'
+            : diag.numericMismatch ? '模型改动了同语种台词里的数字或符号，已拒绝写入并保留原正文，可用「整楼生成语音」重试'
+            : diag.truncated ? '模型返回的朗读内容不完整（截断），已保留原正文，可用「整楼生成语音」重试'
+            : diag.roundtripFailed ? '模型返回的内容无法按当前配音格式回读，已保留原正文，可用「整楼生成语音」重试'
+            : diag.ambiguous ? '正文存在多句相同对白且模型未标编号，无法确定对应位置，已保留原正文，可重试'
+            : result.kept > 0 ? `模型未返回可用的台词替换，已保留原有 ${result.kept} 句配音，可重试`
+            : '模型已返回，但这次没有匹配上正文台词，可用「整楼生成语音」重试；具体原因见日志')
+          : pictureFailureMessage(picDiag, {retried: Boolean(entry.extraPicDiag && entry.extraPicDiag.failureReason !== 'no_story_paragraphs')});
+        stage(id, wantVoice ? (candidates ? '未匹配到正文台词：配音行有效，但未通过定位或完整性校验' : '模型返回中没有符合当前预设的配音行') : (picDiag?.summary ? `未匹配到正文画面：${picDiag.summary}` : '未匹配到正文画面'), {
+          quoted, candidates, voiced: 0, kept: result.kept, unmatched: result.unmatched,
+          truncated: diag.truncated || 0, ambiguous: diag.ambiguous || 0, invalidRows: diag.invalidRows || 0, pictured: 0,
+          ...(picDiag ? {
+            pictureFailureCategory: picDiag.failureCategory,
+            pictureFailureReason: picDiag.failureReason,
+            pictureParagraphCount: picDiag.paragraphCount,
+            pictureMatchedTags: picDiag.matchedTagCount,
+            pictureIncompleteTags: picDiag.incompleteTagCount,
+            pictureParsedBlocks: picDiag.parsedBlockCount,
+            pictureValidBlocks: picDiag.validBlockCount,
+            pictureRejectedBlocks: picDiag.rejectedBlocks,
+            pictureRawReplyLength: picDiag.rawReplyLength,
+            pictureFinishReason: picDiag.finishReason,
+          } : {}),
+        }, 'warn');
+        if (allowEmpty) {
+          return {voiced: 0, kept: result.kept, unmatched: result.unmatched || Math.max(1, quoted), rejectedNonDialogue: result.rejectedNonDialogue, pictured: 0, bgm: 0, sounds: 0, status: 'unmatched', written: false, error: reasonMsg};
+        }
+        throw Error(reasonMsg);
       }
       // Re-read the whole current reply: ignored panels belong to other tools and are never replaced by our snapshot.
       if (!alreadyWritten) {
@@ -475,8 +674,8 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         result = assemble(current.mes);
         if (sent && entry.phoneRule && phone?.wanted()) result.text += '\n' + sent;
       }
-      const prior = current.mes, swipe = current.swipe_id, {text, voiced, pictured, bgm = 0, sounds = 0} = result;
-      entry.writtenBody = replyBody(text, entry.scope); entry.counts = {voiced, pictured, bgm, sounds};
+      const prior = current.mes, swipe = current.swipe_id, {text, voiced, kept = 0, unmatched = 0, rejectedNonDialogue = 0, pictured, bgm = 0, sounds = 0} = result;
+      entry.writtenBody = replyBody(text, entry.scope); entry.counts = {voiced, kept, unmatched, rejectedNonDialogue, voiceDiag: result.voiceDiag, pictured, bgm, sounds};
       current.mes = text;
       if (Array.isArray(current.swipes)) current.swipes[swipe ?? 0] = text;
       try { await ctx.saveChat(); }
@@ -488,7 +687,33 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         throw Error('配音结果已保留，但正文没保存成功；用「整楼生成语音」可重试补写：' + error.message);
       }
       pendingAnswers.delete(id);
-      stage(id, '已写入并保存正文', {quoted, candidates, voiced, pictured, bgm, sounds});
+      const afterDiag = result.voiceDiag || {};
+      const parsedAfterActive = wantVoice ? parseDialogue(text, entry.format).length : 0;
+      const remainUnvoiced = wantVoice ? analyzeVoiceCoverage(text, entry.format, entry.scope, {knownFormats: entry.knownFormats}).unvoicedCount : 0;
+      if (
+        wantVoice &&
+        !unmatched &&
+        !afterDiag.invalidRows &&
+        !afterDiag.roundtripFailed &&
+        (voiced === 0 || parsedAfterActive >= voiced) &&
+        afterDiag.allCandidatesResolved === true &&
+        (remainUnvoiced === 0 || rejectedNonDialogue > 0 || afterDiag.explicitWholeFloorEmpty)
+      ) {
+        markVoiceSettled(current, text, swipe, entry.scope, entry.key);
+      }
+      const afterPicDiag = result.picDiag || entry.extraPicDiag || null;
+      stage(id, '已写入并保存正文', {
+        quoted, candidates, voiced, kept, unmatched, rejectedNonDialogue,
+        sameLanguageFixed: afterDiag.sameLanguageFixed || 0, pictured, bgm, sounds,
+        ...(wantPictures && afterPicDiag && (!pictured || afterPicDiag.rejectedBlocks?.length) ? {
+          pictureFailureCategory: afterPicDiag.failureCategory,
+          pictureMatchedTags: afterPicDiag.matchedTagCount,
+          pictureIncompleteTags: afterPicDiag.incompleteTagCount,
+          pictureValidBlocks: afterPicDiag.validBlockCount,
+          pictureRejectedBlocks: afterPicDiag.rejectedBlocks,
+          pictureFinishReason: afterPicDiag.finishReason,
+        } : {}),
+      });
       const now = entry.revision.current();
       if (now) {
         redrawMessage(id, now); scheduleRender([id]);
@@ -496,9 +721,18 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         if ((bgm || sounds) && audio?.applied) audio.applied(id, {bgm, sounds});
         if (voiced) lined(id);
       }
-      if (wantVoice && !voiced && (!phoned || quoted > 0)) notice((pictured ? '画面' : sent ? '手机消息' : '音效/配乐') + '已写入，台词这次没配上，可用「整楼生成语音」重试');
-      if (wantPictures && picturesAllowed() && !pictured) notice('台词已写入，画面这次没挑出，可用「给这层楼生图」重试');
-      return {voiced, pictured, bgm, sounds, written: true};
+      if (wantVoice && !voiced && !judgedNonDialogue && (!phoned || quoted > 0)) {
+        notice((pictured ? '画面' : sent ? '手机消息' : '音效/配乐') + '已写入，台词这次没配上，可用「整楼生成语音」重试');
+      } else if (wantVoice && voiced > 0 && entry.revoice && kept > 0) {
+        notice(`已更新 ${voiced} 句台词，保留 ${kept} 句原有配音${unmatched ? `（另有 ${unmatched} 项未匹配可重试）` : ''}`);
+      } else if (wantVoice && voiced > 0 && unmatched > 0) {
+        notice(`已配好 ${voiced} 句台词，另有 ${unmatched} 项未匹配，可用「整楼生成语音」重试`);
+      }
+      if (wantPictures && picturesAllowed() && !pictured) {
+        notice(afterPicDiag?.summary ? `台词已写入，但画面未插入（${afterPicDiag.summary}），可用「给这层楼生图」重试` : '台词已写入，画面这次没挑出，可用「给这层楼生图」重试');
+      }
+      const status = unmatched > 0 || (entry.revoice && kept > 0) ? 'partial' : 'complete';
+      return {voiced, kept, unmatched, rejectedNonDialogue, pictured, bgm, sounds, status, written: true};
     } finally { planning.delete(id); }
   }
 
@@ -537,7 +771,12 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     task.promise = Promise.resolve().then(async () => {
       const live = context().chat[id];
       if (!sameStoryMsg(live, message) || live.swipe_id !== task.swipe || !samePicChatId(context().getCurrentChatId?.() ?? context().chatId, chat)) return;
-      const wantVoice = !!voice?.wanted() && !voice.has(storyScope(live.mes, s.narration).masked);
+      const vFormat = voice?.format?.();
+      const vKnown = voiceKnownFormats(settings());
+      const coverage = voice?.wanted() ? analyzeVoiceCoverage(live.mes, vFormat, s.narration, {knownFormats: vKnown}) : null;
+      const settled = coverage ? isVoiceSettled(live, live.mes, live.swipe_id, s.narration) : true;
+      const wantVoice = Boolean(voice?.wanted() && !settled && (!coverage.hasAnyVoiced || coverage.hasMissing));
+      const voiceFillOnly = Boolean(wantVoice && coverage.hasAnyVoiced && coverage.hasMissing);
       const draw = settings().draw;
       const wantPictures = canDraw() && draw.enabled && draw.mode === 'separate' && !parsePictures(live.mes).length;
       const wantSounds = !!audio?.soundsWanted?.() && !parseSounds(live.mes).length;
@@ -549,7 +788,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
       }
       if (!wantVoice && !storyScope(live.mes, s.narration).masked.replace(/<[^>]+>/g, '').trim()) return;
       const result = wantVoice || wantPictures || wantSounds || wantBgm
-        ? await planReply(id, {voiced: wantVoice, pictured: wantPictures, sounded: wantSounds, bgmed: wantBgm, phoned: true})
+        ? await planReply(id, {voiced: wantVoice, pictured: wantPictures, sounded: wantSounds, bgmed: wantBgm, phoned: true, fillOnly: voiceFillOnly})
         : {written: true};
       task.state = result.written ? 'written' : 'skipped';
       if (result.written) { const now = context().chat[id]; task.raw = now?.mes; if(now) afterReplies.set(now,task); }
@@ -1073,7 +1312,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         : null;
       const tags = drawEnabled
         ? allTags
-        : allTags.filter(t => t.tagName === 'i-img' || !!shown(message, t.hash) || mountedHashes?.has(t.hash));
+        : allTags.filter(t => (t.tagName === 'i-img' && Boolean(t.spec)) || !!shown(message, t.hash) || mountedHashes?.has(t.hash));
       if (!tags.length) {
         if (hasGallery) element.querySelectorAll('[data-sttts-owned="pic-gallery"]').forEach(n => n.remove());
         continue;
@@ -1505,34 +1744,48 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     }
     throw Error('聊天里还没有角色的回复');
   }
-  /** A reply from a character (给这层楼配音): voice its lines again with 回复后单独配音's request, replacing the ones there. */
-  async function voiceMessage(id) {
+  /** A reply from a character: mode='fill' fills missing tags only; mode='revoice' (default) replaces matched spans while preserving omitted old tags. */
+  async function voiceMessage(id, {mode = 'revoice', detailed = false, allowEmpty = false} = {}) {
     const current = context().chat[id], task = current && afterReplies.get(current);
     if (task?.running) {
       const selected = replyRevision(context, id, settings().narration, () => backend.closed ? null : backend.space);
       const done = await task.promise.catch(() => null);
       const now = selected?.current();
       if (!now || (!selected.target() && !(done?.written && task.revision.current() === now && task.raw === now.mes))) throw Error('楼层内容已变化，请重新选择');
-      if (done?.voiced) return done.voiced;
+      if (done?.voiced) return detailed ? done : done.voiced;
     }
     const m = context().chat[id];
     if (!storyReply(m)) throw Error('这层楼不是角色的回复');
     if (!voice) throw Error('配音没有开');
-    const bundle = settings().general?.manualVoiceBundleAudio === true;
+    const s = settings();
+    const coverage = analyzeVoiceCoverage(m.mes, voice.format(), s.narration, {knownFormats: voiceKnownFormats(s)});
+    const isFill = mode === 'fill';
+    if (isFill && coverage.hasAnyVoiced && !coverage.hasMissing) {
+      const done = {voiced: 0, kept: coverage.voicedCount, unmatched: 0, rejectedNonDialogue: 0, status: 'complete', written: false};
+      return detailed ? done : 0;
+    }
+    const bundle = s.general?.manualVoiceBundleAudio === true;
     const wantSounds = !!audio?.soundsAvailable?.() && (bundle || !!audio?.soundsWanted?.()) && !parseSounds(m.mes).length;
     const wantBgm = !!audio?.bgmAvailable?.() && (bundle || !!audio?.bgmWanted?.()) && !parseBgm(m.mes).length;
-    // Strip only the working text; the live reply stays intact until a valid answer is committed.
-    const {voiced, skipped} = await planReply(id, {voiced: true, pictured: false, sounded: wantSounds, bgmed: wantBgm, revoice: !!voice.has(m.mes)});
-    if (skipped) throw Error('楼层内容已变化，请重新选择');
-    return voiced;
+    const res = await planReply(id, {
+      voiced: true,
+      pictured: false,
+      sounded: wantSounds,
+      bgmed: wantBgm,
+      revoice: !isFill && coverage.hasAnyVoiced,
+      fillOnly: isFill && coverage.hasAnyVoiced,
+      allowEmpty,
+    });
+    if (res.skipped) throw Error('楼层内容已变化，请重新选择');
+    return detailed ? res : res.voiced;
   }
   /** The newest reply from a character: voice its lines again (设置 → 正文 → 正文语音 → 给最新回复配音). */
-  async function voiceLatest() {
+  async function voiceLatest(opts = {}) {
     const chat = context().chat;
     for (let id = chat.length - 1; id >= 0; id--) {
       const m = chat[id];
       if (!storyReply(m)) continue;
-      return voiceMessage(id);
+      return voiceMessage(id, opts);
     }
     throw Error('聊天里还没有角色的回复');
   }
@@ -1572,5 +1825,5 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     }
     return true;
   }
-  return {drawFor, tagText, drawSelection, drawMessage, prepareReply, decorate, click, autoPictures, planPictures, planLatest, voiceLatest, voiceMessage, registerAppearances, recentMessages, insertImage, suggestPrompt, writePrompt, subscriptionLabel, pictureStats, clearPictures};
+  return {drawFor, tagText, drawSelection, drawMessage, prepareReply, decorate, click, autoPictures, planPictures, planLatest, voiceLatest, voiceMessage, isVoiceSettled, registerAppearances, recentMessages, insertImage, suggestPrompt, writePrompt, subscriptionLabel, pictureStats, clearPictures};
 }

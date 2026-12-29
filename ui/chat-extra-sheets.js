@@ -1,5 +1,7 @@
 // Lazy-loaded settings, group, forwarding, long-image, call-log, letter, song, outfit and web sheets for ui/chat.js.
 import {currentDm, chatWindows, currentWindow, groupKey, forwardLine, REACTIONS, FORWARD_LIMITS} from '../core/chats.js';
+import {spaceOwnershipKey} from '../core/chat.js';
+import {buildContactBrief} from '../core/contact-brief.js';
 import {esc, btn, field, input, textArea, select, toggle, groupTitle, avatar, copyText} from './common.js';
 import {songOf} from '../core/music.js';
 import {icon} from './icons.js';
@@ -15,11 +17,200 @@ const LETTER_SPANS = Object.freeze({day: ['明天', 1], three: ['三天后', 3],
 
 export function createExtraSheets(h) {
   const {
-    ctx, api, v, sheet, value, shown, groupName, myName, profile, voiceText, engine,
-    threadAvatar, stamp, post, render, open, leaveToList, setSelecting, pickedMessages, chatTitle,
+    ctx, api, v, sheet, value, shown, groupName, myName, myAvatar, ownKey, profile, voiceText, engine,
+    threadAvatar, stamp, post, render, open, openDm, openProfile, pat, leaveToList, setSelecting, pickedMessages, chatTitle,
     messageMenu, voiceTextSheet, callsSheet, bringSheet, setPace, avatarSheet, bubbleURL,
     getThread, getThreadId, getMode, getKnownThreads, setSettingsPaint
   } = h;
+
+  const groupHeadcount = t => t?.type === 'group' ? (Array.isArray(t.members) ? t.members.length : 0) + (!t.watch && !t.left ? 1 : 0) : 0;
+  function localBriefOf(name) {
+    const clean = String(name ?? '').trim();
+    const s = api.getState?.() || {};
+    const bios = s.chat?.bios || {};
+    const key = ownKey ? ownKey(clean) : clean;
+    const bio = String(bios[key] ?? bios[clean] ?? '').trim();
+    const c = (api.chatContacts?.(true) || []).find(x => x.name === clean);
+    const storyCards = (() => { try { return api.storySnapshot?.()?.facts?.cards || []; } catch { return []; } })();
+    return buildContactBrief({name: clean, bio, persona: c?.persona || '', storyCards});
+  }
+  const readSpaceSig = () => `${ctx.spaceSeq?.() ?? 0}\u0001${spaceOwnershipKey(api.getState?.() || {}, api.phoneSpace?.() || {})}`;
+  async function loadBriefs(names) {
+    const list = [...new Set((Array.isArray(names) ? names : [names]).map(n => String(n ?? '').trim()).filter(Boolean))];
+    if (!list.length) return {};
+    if (typeof api.contactBriefs === 'function') {
+      try {
+        const res = await api.contactBriefs(list);
+        if (res && typeof res === 'object') return res;
+      } catch (err) {
+        if (err?.code === 'STALE_CHAT_OWNER' || err?.cancelled) return null;
+        /* fall back to local brief on non-ownership errors */
+      }
+    }
+    return Object.fromEntries(list.map(n => [n, localBriefOf(n)]));
+  }
+  function personBriefSheet(name, {over = false, onBioSaved = null} = {}) {
+    const clean = String(name ?? '').trim();
+    if (!clean) return;
+    const allContacts = api.chatContacts?.(true) || [];
+    const c = allContacts.find(x => x.name === clean) || null;
+    const base = getThread?.();
+    const inGroup = base?.type === 'group';
+    const key = ownKey ? ownKey(clean) : clean;
+    let brief = localBriefOf(clean);
+    let editingBio = false;
+    let loading = typeof api.contactBriefs === 'function';
+
+    const displayName = shown(clean);
+    const nickInGroup = inGroup && base?.nicks?.[clean] ? base.nicks[clean] : '';
+    const renderBody = () => {
+      const tags = [
+        c ? (c.source === 'role' ? '角色' : '手动联系人') : '群友',
+        c?.voice ? '能发语音' : '',
+        nickInGroup && nickInGroup !== clean ? `群昵称：${nickInGroup}` : '',
+      ].filter(Boolean);
+      const bioVal = brief.bio || '';
+      const bioBlock = editingBio
+        ? `<div class="brief-bio-edit"><input class="field-in" type="text" data-field="brief-bio" maxlength="160" value="${esc(bioVal)}" placeholder="例如：char 的特助、大学同学…"><div class="brief-bio-acts">${btn('brief-bio-cancel', '取消', 'secondary small')}${btn('brief-bio-save', '保存简介', 'primary small')}</div></div>`
+        : `<div class="brief-bio-row"><div class="brief-bio-copy"><small>一句话简介</small><p>${esc(bioVal || brief.headline || '还没有简短介绍，点右侧写一句方便记住 TA')}</p></div>${btn('brief-bio-edit', icon('edit'), 'icon-button', 'aria-label="编辑一句话简介" title="编辑一句话简介"')}</div>`;
+      const sections = [];
+      if (brief.storySummary) {
+        const lines = [
+          ...(brief.storySummary.relations || []).map(r => `<p class="brief-line"><b>关系：</b>${esc(r)}</p>`),
+          ...(brief.storySummary.fields || []).map(f => `<p class="brief-line"><b>${esc(f.label)}：</b>${esc(f.value)}</p>`),
+        ].join('');
+        if (lines) sections.push(`<section class="brief-sec"><h4>${icon('book')}<span>剧情档案</span></h4>${lines}</section>`);
+      }
+      if (brief.persona) {
+        sections.push(`<section class="brief-sec"><h4>${icon('person')}<span>角色资料</span></h4><p class="brief-pre">${esc(brief.persona)}</p></section>`);
+      } else if (brief.cardText) {
+        sections.push(`<section class="brief-sec"><h4>${icon('person')}<span>角色卡设定</span></h4><p class="brief-pre">${esc(brief.cardText)}</p></section>`);
+      }
+      if (brief.loreEntries?.length) {
+        sections.push(`<section class="brief-sec"><h4>${icon('layers')}<span>世界书相关条目</span></h4>${brief.loreEntries.map(item => `<div class="brief-lore-item"><div class="brief-lore-head"><strong>${esc(item.title)}</strong>${item.book ? `<small>${esc(item.book)}</small>` : ''}</div><p class="brief-pre">${esc(item.text)}</p></div>`).join('')}</section>`);
+      }
+      const emptyHint = !sections.length
+        ? `<p class="hint" style="margin:6px 0 0">${loading ? '正在读取世界书与角色资料…' : '当前角色资料和世界书里暂未匹配到 TA 的详细介绍，可以在上方写一句简介备忘。'}</p>`
+        : '';
+      const acts = [
+        base && !base.watch && !base.left && pat ? btn('brief-pat', icon('hand') + '拍一拍', 'secondary') : '',
+        inGroup && c && openDm ? btn('brief-dm', icon('chat') + '发消息', 'primary') : '',
+        c && openProfile ? btn('brief-profile', icon('person') + '资料页', 'secondary') : '',
+      ].filter(Boolean).join('');
+      return `<div class="brief-card">
+        <div class="brief-head" data-engine="${c ? c.engine : (engine ? engine(clean) : 'none')}">
+          ${avatar(clean, c ? c.engine : (engine ? engine(clean) : 'none'), 56)}
+          <div class="brief-head-meta">
+            <strong>${esc(displayName)}</strong>
+            ${displayName !== clean ? `<small>原名：${esc(clean)}</small>` : ''}
+            <div class="brief-tags">${tags.map(t => `<span class="chip">${esc(t)}</span>`).join('')}</div>
+          </div>
+        </div>
+        <div class="brief-bio-box">${bioBlock}</div>
+        ${sections.join('')}${emptyHint}
+        ${acts ? `<div class="actions brief-acts">${acts}</div>` : ''}
+      </div>`;
+    };
+    const d = ctx.dialog(displayName, renderBody(), over ? {over: true} : undefined);
+    const startSpace = readSpaceSig();
+    const repaint = () => { if (d.live) d.body.innerHTML = renderBody(); };
+    if (loading) {
+      loadBriefs([clean]).then(map => {
+        loading = false;
+        if (!d.live || readSpaceSig() !== startSpace) return;
+        if (map && map[clean]) brief = map[clean];
+        if (!editingBio) repaint();
+      }).catch(() => { loading = false; if (d.live && readSpaceSig() === startSpace && !editingBio) repaint(); });
+    }
+    d.body.addEventListener('click', async e => {
+      const b = e.target.closest('[data-action]');
+      if (!b) return;
+      const act = b.dataset.action;
+      if (act === 'brief-bio-edit') {
+        editingBio = true;
+        repaint();
+        d.body.querySelector('[data-field=brief-bio]')?.focus();
+        return;
+      }
+      if (act === 'brief-bio-cancel') {
+        editingBio = false;
+        repaint();
+        return;
+      }
+      if (act === 'brief-bio-save') {
+        const nextBio = String(d.body.querySelector('[data-field=brief-bio]')?.value ?? '').trim();
+        try {
+          api.saveChatOptions({bios: {[key]: nextBio || null}});
+          brief = {...brief, bio: nextBio, headline: nextBio || localBriefOf(clean).headline || brief.headline};
+          editingBio = false;
+          repaint();
+          onBioSaved?.(clean, brief);
+          ctx.notify(nextBio ? '一句话简介已保存' : '已清除自定义简介');
+          render();
+        } catch (error) { ctx.notify(error.message, {error: true}); }
+        return;
+      }
+      if (act === 'brief-pat') { d.close(); pat?.(clean); return; }
+      if (act === 'brief-dm') { d.close(); await openDm?.(clean); return; }
+      if (act === 'brief-profile') { d.close(); openProfile?.(clean); return; }
+    });
+  }
+
+  function groupRosterSheet() {
+    const base = getThread?.();
+    if (!base || base.type !== 'group') return;
+    const members = Array.isArray(base.members) ? base.members : [];
+    const inGroup = !base.watch && !base.left;
+    const total = groupHeadcount(base);
+    const briefs = Object.fromEntries(members.map(n => [n, localBriefOf(n)]));
+    let loading = members.length > 0 && typeof api.contactBriefs === 'function';
+    const subTag = base.watch ? '旁观 · 你不在群里' : base.left ? '已退群' : '含你在内';
+    const renderBody = () => {
+      const meRow = inGroup
+        ? `<div class="list-row roster-row roster-me">${myAvatar ? myAvatar(40) : avatar(myName(), 'none', 40, 'me')}<span><strong>${esc(myName())}<span class="roster-me-pill">我</span></strong><small>${esc(profile?.()?.signature || '本群成员')}</small></span></div>`
+        : '';
+      const rows = members.map(n => {
+        const b = briefs[n];
+        const nick = base.nicks?.[n];
+        const display = shown(n);
+        const label = nick && nick !== display ? `${nick}（${display}）` : display;
+        const line = b?.headline || (loading ? '读取简介中…' : '点开查看 TA 的简介');
+        return `<button type="button" class="list-row roster-row" data-roster-member="${esc(n)}">${avatar(n, engine ? engine(n) : 'none', 40)}<span><strong>${esc(label)}</strong><small>${esc(line)}</small></span>${icon('next')}</button>`;
+      }).join('');
+      const emptyNote = !members.length && base.crowd
+        ? '<p class="hint" style="margin:8px 4px">这是氛围大群，除你之外目前没有固定熟人成员，群里的路人角色也会直接发言。</p>'
+        : '';
+      return `<div class="roster-head"><span>${esc(base.name)}</span><small>共 ${total} 人 · ${subTag}</small></div>
+        <div class="group">${meRow}${rows}</div>${emptyNote}
+        <div class="actions" style="margin-top:12px">${btn('roster-settings', icon('sliders') + '群设置与成员管理', 'secondary')}</div>`;
+    };
+    const d = ctx.dialog(`本群成员（${total} 人）`, renderBody());
+    const startSpace = readSpaceSig();
+    const repaint = () => { if (d.live) d.body.innerHTML = renderBody(); };
+    if (loading) {
+      loadBriefs(members).then(map => {
+        loading = false;
+        if (!d.live || readSpaceSig() !== startSpace) return;
+        if (map) Object.assign(briefs, map);
+        repaint();
+      }).catch(() => { loading = false; if (d.live && readSpaceSig() === startSpace) repaint(); });
+    }
+    d.body.addEventListener('click', e => {
+      const mBtn = e.target.closest('[data-roster-member]');
+      if (mBtn) {
+        const who = mBtn.dataset.rosterMember;
+        personBriefSheet(who, {
+          over: true,
+          onBioSaved: (savedName, nextBrief) => { briefs[savedName] = nextBrief; repaint(); },
+        });
+        return;
+      }
+      if (e.target.closest('[data-action=roster-settings]')) {
+        d.close();
+        groupSettingsSheet();
+      }
+    });
+  }
 
   async function shareSong() {
     const playing = (() => { try { const t = api.musicStatus?.()?.track; return t?.title && t.from !== 'bgm' ? t : null; } catch { return null; } })();
@@ -120,7 +311,7 @@ export function createExtraSheets(h) {
     const recent = threads.filter(t => t.id !== threadId && currentWindow(threads, t)?.id === t.id && !(t.type === 'dm' && away.has(t.members[0])));
     const others = api.chatContacts().filter(c => !away.has(c.name) && !threads.some(t => t.type === 'dm' && t.members[0] === c.name));
     const row = (key, face, name, sub) => `<button type="button" class="list-row" data-forward="${esc(key)}">${face}<span><strong>${esc(name)}</strong>${sub ? `<small>${esc(sub)}</small>` : ''}</span></button>`;
-    const d = ctx.dialog(`转发 ${picked.length} 条消息`, (recent.length ? groupTitle('最近聊天') + `<div class="group">${recent.map(t => row('t:' + t.id, threadAvatar(t, 38), t.type === 'group' ? t.name : shown(t.members[0]), t.type === 'group' ? `${t.members.length} 人的群` : '')).join('')}</div>` : '')
+    const d = ctx.dialog(`转发 ${picked.length} 条消息`, (recent.length ? groupTitle('最近聊天') + `<div class="group">${recent.map(t => row('t:' + t.id, threadAvatar(t, 38), t.type === 'group' ? t.name : shown(t.members[0]), t.type === 'group' ? `${groupHeadcount(t)} 人的群` : '')).join('')}</div>` : '')
       + (others.length ? groupTitle('联系人') + `<div class="group">${others.map(c => row('c:' + c.name, avatar(c.name, c.engine, 38), shown(c.name), '')).join('')}</div>` : '')
       + (recent.length || others.length ? '' : '<p class="hint">还没有别的聊天可以转发。</p>'));
     d.body.addEventListener('click', async e => {
@@ -327,12 +518,17 @@ export function createExtraSheets(h) {
     const now = Date.now();
     const sceneSub = `${base.crowd ? '氛围大群 · ' : ''}${base.scene || '未设置背景，可写明群性质与常见路人'}`;
     const canRemove = base.members.length > (base.crowd ? 0 : 1);
+    const inGroup = !base.watch && !base.left;
+    const totalCount = groupHeadcount(base);
+    const meCell = inGroup
+      ? `<div class="gm-cell gm-me"><span class="gm-av">${myAvatar ? myAvatar(44) : avatar(myName(), 'none', 44, 'me')}<span class="gm-me-tag">我</span></span><span class="gm-name">${esc(myName())}</span></div>`
+      : '';
     const memberCells = base.members.map(n => {
       const muted = (base.silenced?.[n] || 0) > now;
-      return `<div class="gm-cell"><span class="gm-av">${avatar(n, engine ? engine(n) : 'none', 44)}${muted ? `<span class="gm-muted" title="已禁言" aria-label="已禁言">${icon('mute')}</span>` : ''}</span><span class="gm-name">${esc(shown(n))}</span></div>`;
+      return `<button type="button" class="gm-cell gm-member" data-member-brief="${esc(n)}" aria-label="查看 ${esc(shown(n))} 的简介"><span class="gm-av">${avatar(n, engine ? engine(n) : 'none', 44)}${muted ? `<span class="gm-muted" title="已禁言" aria-label="已禁言">${icon('mute')}</span>` : ''}</span><span class="gm-name">${esc(shown(n))}</span></button>`;
     }).join('');
-    const memberGrid = `<div class="gm-section"><div class="gm-head"><span>群成员</span><small>${base.members.length} 人${base.watch ? ' · 旁观' : ''}</small></div>`
-      + `<div class="gm-grid">${memberCells}`
+    const memberGrid = `<div class="gm-section"><div class="gm-head"><span>群成员</span><small>${totalCount} 人${base.watch ? ' · 旁观' : base.left ? ' · 已退群' : ''}</small></div>`
+      + `<div class="gm-grid">${meCell}${memberCells}`
       + (!base.watch ? `<button type="button" class="gm-cell gm-act" data-menu="invite" aria-label="邀请好友进群" title="邀请好友进群"><span class="gm-box">${icon('add')}</span></button>` : '')
       + (!base.watch && canRemove ? `<button type="button" class="gm-cell gm-act" data-menu="remove" aria-label="移出群成员" title="移出群成员"><span class="gm-box">${icon('minus')}</span></button>` : '')
       + `</div></div>`;
@@ -343,6 +539,11 @@ export function createExtraSheets(h) {
         : row('leave-group', 'close', '退出群聊', '可选择保留聊天记录或一并删除', 'danger-text'));
     const d = ctx.dialog('群设置', `${memberGrid}<div class="pick-list">${row('rename', 'edit', '群名', base.name)}${row('group-scene', 'book', '群背景与氛围', sceneSub)}${row('group-avatar', 'image', '群头像', '从内置头像库、相册选一张或上传，也可以换回成员拼的头像')}${row('group-notice', 'bell', '群公告', base.notice?.text || '还没有')}${row('group-nick', 'person', '我在本群的昵称', base.nicks?.me || '用你自己的名字')}${!base.watch && base.members.length ? row('silence', 'mute', '禁言', '选择成员和时长，或解除禁言') : ''}${leaveRows}</div>`);
     d.body.addEventListener('click', e => {
+      const mb = e.target.closest('[data-member-brief]');
+      if (mb) {
+        personBriefSheet(mb.dataset.memberBrief, {over: true});
+        return;
+      }
       const action = e.target.closest('[data-menu]')?.dataset.menu;
       if (!action) return;
       d.close();
@@ -525,5 +726,5 @@ export function createExtraSheets(h) {
     d.onClose(() => stopReplay());
   }
 
-  return {shareSong, letterSheet, letterView, lettersSheet, outfitSheet, webSheet, forwardPicked, forwardSheet, longImage, reactionsSheet, patSuffixSheet, chatSettingsSheet, groupMembersSheet, noticeSheet, groupSettingsSheet, callLog};
+  return {shareSong, letterSheet, letterView, lettersSheet, outfitSheet, webSheet, forwardPicked, forwardSheet, longImage, reactionsSheet, patSuffixSheet, chatSettingsSheet, groupMembersSheet, noticeSheet, groupSettingsSheet, groupRosterSheet, personBriefSheet, callLog};
 }

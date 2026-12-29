@@ -26,26 +26,12 @@ import { recallDisplayDetails } from './core/story/vector/recall-plan.js';
 import { createSummarySourceService } from './core/story/features/summary-source-service.js';
 import { createSharedInlineGenerationConfig, createSharedVectorConfig, isSmartMemoryEnhanced, isStateConfigNewerThanActive, markActiveConfigApplied, mergeSharedInlineGenerationConfig, mergeSharedVectorConfig, migrateLegacySmartEnhanceDefaults, readActiveConfig, sharedConfigVersion, shouldBootstrapSharedConfig, shouldSyncActiveConfig, SMART_ENHANCE_FLAG_KEYS, SMART_ENHANCE_MIGRATION_VERSION } from './core/story/core/config-sync.js';
 import { persistChatState, persistGlobalSettings } from './core/story/core/persistence.js';
-import { installCompactStateSerializer, stageEconomyWrite, stageFactWrite } from './core/story/core/persisted-chat-state.js';
-import { extractMvuFromChat, parseMvuState } from './core/journal/mvu-parser.js';
-import {
-  buildCarriedEconomySnapshot,
-  buildEconomyInspectorSummary,
-  buildEconomyJournalView,
-  createEmptyEconomyLedger,
-  exportEconomyBackup,
-  extractProseEconomyCandidates,
-  hasActiveEconomyState,
-  importEconomyBackup,
-  normalizeEconomyLedger,
-  parseInlineEconomyBlocks,
-  planAtomicEconomyCommit,
-  planEconomyAuthorityBinding,
-  planEconomyRetraction,
-  replayEconomyLedger,
-  stripEconomyBlocks,
-  syncMvuBindingSnapshots,
-} from './core/story/economy/index.js';
+import { installCompactStateSerializer, stageFactWrite } from './core/story/core/persisted-chat-state.js';
+import { hasActiveEconomyState } from './core/story/economy/index.js';
+import { createStoryEconomyController } from './core/story/features/economy-controller.js';
+import { createStoryArchiveSearchController } from './core/story/features/story-archive-search.js';
+import { createStorySettingsController } from './core/story/features/story-settings-controller.js';
+import { createStoryCarryOverController } from './core/story/features/carry-over-controller.js';
 import { createVectorSidecar } from './core/story/vector/sidecar.js';
 import { createSummaryRecoveryJournal } from './core/story/core/summary-recovery-journal.js';
 import { migrateGenerationPrompts, migrateInlineSummaryPrompt, migratePromptPresetTimelines, migrateTurnSummaryPrompt, migrateVectorQueryRewritePrompt } from './core/story/core/prompt-migrations.js';
@@ -59,7 +45,7 @@ import { countKeywordHits, extractAllTaggedBlocks, extractConfiguredTagBlocks, e
 import { previewTags } from './core/story/shared/tag-preview.js';
 import { resolveSearchEndpoint } from './core/story/vector/search-endpoint.js';
 import { parseMissingSummaryBatchResult } from './core/story/summary/draft-parser.js';
-import { embedSpaceKey, normalizeEmbedLimits, rememberEmbeddingModels } from './core/embed.js';
+import { embedSpaceKey, rememberEmbeddingModels } from './core/embed.js';
 import { getMultiSummaryLabel, getNextMultiSummaryLevel, getSummaryKindLabel, getSummaryLevel, isActiveSummary } from './core/story/summary/levels.js';
 import { summaryLengthChars, summaryMaterialBudget } from './core/story/summary/length-target.js';
 import { inspectSummaryMaterials } from './core/story/summary/material-quality.js';
@@ -70,7 +56,7 @@ import { formatSourceRange, getBlockSortKey, getFiniteMessageIds, getSourceEnd, 
 import { defaultGenerationTargets, findTargetContinuityGaps, getSortedTargetBlocks, parseLooseNumberRange, partitionGenerationTargets, selectGenerationTargets } from './core/story/summary/target-selection.js';
 import { cosineSimilarity, createLocalEmbedding } from './core/story/vector/math.js';
 import { computeHybridRerankScore, selectHybridCandidates } from './core/story/vector/hybrid-retrieval.js';
-import { buildTavernCustomRequest, extractCustomModelIds, extractEmbeddingModelCandidates, extractRerankModelCandidates, formatApiFailure, getArkModelCatalog, getCustomChatCompletionsUrl, getCustomEmbeddingsUrl, getCustomModelsUrl, getCustomRerankUrl, getQianfanPersonalModelCatalog, getRecentModels, mergeModelCandidates, normalizeCustomApiBaseUrl, rememberRecentModel, tavernModelsUrl } from './core/story/vector/provider-config.js';
+import { buildTavernCustomRequest, extractCustomModelIds, extractEmbeddingModelCandidates, extractRerankModelCandidates, formatApiFailure, getArkModelCatalog, getCustomChatCompletionsUrl, getCustomEmbeddingsUrl, getCustomModelsUrl, getCustomRerankUrl, getQianfanPersonalModelCatalog, getRecentModels, mergeModelCandidates, normalizeCustomApiBaseUrl, tavernModelsUrl } from './core/story/vector/provider-config.js';
 import { extractChatCompletionText, parseVectorQueryRewritePayload } from './core/story/vector/query-parser.js';
 import { compactEmbedding, getClippedVectorText, slimVectorMemoryForSave } from './core/story/vector/storage.js';
 import { createSummaryMemoryModel } from './core/story/features/summary-memory-model.js';
@@ -85,14 +71,13 @@ import { createArchiveController } from './core/story/features/archive-controlle
 import { createMemoryOrchestrator, mergeMode } from './core/story/features/memory-orchestrator.js';
 import { createVectorAutoRecall } from './core/story/features/vector-auto-recall.js';
 import { createTurnProcessingController } from './core/story/features/turn-processing-controller.js';
-import { normalizeTurnSummaryTriggerTiming, shouldRunTurnProcessing } from './core/story/features/turn-trigger-policy.js';
+import { shouldRunTurnProcessing } from './core/story/features/turn-trigger-policy.js';
 import { createGenerationClient } from './core/story/features/generation-client.js';
 import { createSummaryDraftService } from './core/story/features/summary-draft-service.js';
 import { createContentBlockService } from './core/story/features/content-block-service.js';
 import { createScanController } from './core/story/features/scan-controller.js';
 import { createSummaryGenerationController, selectEpicSourcePool } from './core/story/features/summary-generation-controller.js';
 import { createSummaryBackfillController } from './core/story/features/summary-backfill-controller.js';
-import { distributeFloorIds, parseExternalMemoryInput } from './core/story/features/external-memory-import.js';
 import { collectStoryConfigSecrets, createConfigurationService, stripStoryConfigSecrets } from './core/story/features/configuration-service.js';
 import { createOverviewTokenManifest } from './core/story/features/overview-token-manifest.js';
 import { createWorkflowOverviewModel } from './core/story/features/workflow-overview-model.js';
@@ -114,10 +99,7 @@ import { resolveValidEpistemicFactsForScope } from './core/story/veins/summary-e
 import { isRestrictedPerspective, resolveExplicitPerspective, resolvePerspectivePeople } from './core/story/shared/entity-match.js';
 import { computeForbiddenFloorsForPerspective, extractEpistemicAudience, filterFactsForPerspective, filterSummariesForPerspective, PUBLIC_OUTSIDER_SENTINEL, redactTextForPerspective, resolveAudiencePeople, resolveEffectiveAudiencePerspectives } from './core/story/temporal/conflict-epistemic.js';
 import { buildGranularEpistemicState, HOST_LEAK_RISK_CHANNELS, projectEpistemicStateForPerspective } from './core/story/temporal/epistemic-ledger.js';
-import { createBm25Index, tokenizeBm25Text } from './core/story/vector/bm25-index.js';
-import { buildTemporalStateLedger } from './core/story/temporal/state-ledger.js';
-import { buildCardDossier, evaluateEpistemicForPerson, formatSearchHitReadableText, parseSummaryReadableMeta } from './core/story/shared/archive-view.js';
-import { isValidSouvenirId } from './core/story/shared/souvenir-art-catalog.js';
+import { evaluateEpistemicForPerson } from './core/story/shared/archive-view.js';
 import {
   buildOverviewSections,
   buildSnapshotDrafts,
@@ -130,20 +112,6 @@ import {
   collectScopedOverlayEntries as collectScopedOverlayEntriesPure,
   resolveScopedEpistemicFacts as resolveScopedEpistemicFactsPure,
 } from './core/story/features/story-snapshot-builder.js';
-import {
-  applyCharacterRenameAlignment,
-  applyCrossStageFactsTransform,
-  applyCrossStageJournalTransform,
-  detectCharacterRenameCandidate,
-  mergeCarriedFactsIntoState,
-  mergeCarriedJournalIntoMeta,
-  mergeCarriedSummariesList,
-  normalizeCarryCutoffFloor,
-  pruneCarriedFactsAfterFloor,
-  pruneCarriedJournalAfterFloor,
-  remapCarriedFactsPayload,
-  summaryWithinCutoff,
-} from './core/story/features/carry-over-mapper.js';
 import { projectAudienceStoryMemory } from './core/story/features/audience-memory-formatter.js';
 
 export const STORY_STORAGE_KEY = 'bakemonoMemory';
@@ -580,136 +548,6 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   const MAX_STORY_DIAGNOSTICS = 80;
   const stateOwners = new WeakMap();
   let lastVerifiedSnapshot = null;
-  let memoryCarryCapsule = null;
-  let cachedCarryCapsuleRaw = null;
-
-  function readCarryOverCapsule() {
-    const storage = getRecoveryStorage();
-    if (storage) {
-      try {
-        const raw = storage.getItem(STORY_CARRY_CAPSULE_KEY);
-        if (raw) {
-          if (raw === cachedCarryCapsuleRaw && memoryCarryCapsule) return memoryCarryCapsule;
-          const parsed = JSON.parse(raw);
-          if (parsed && typeof parsed === 'object' && parsed.version === 1) {
-            cachedCarryCapsuleRaw = raw;
-            memoryCarryCapsule = parsed;
-            return parsed;
-          }
-        } else if (!memoryCarryCapsule?._memoryOnly) {
-          cachedCarryCapsuleRaw = null;
-          memoryCarryCapsule = null;
-          return null;
-        }
-      } catch {
-        /* ignore corrupted storage and fall back to memory capsule if any */
-      }
-    }
-    return memoryCarryCapsule && memoryCarryCapsule.version === 1 ? memoryCarryCapsule : null;
-  }
-
-  function writeCarryOverCapsule(payload) {
-    const clean = { ...payload, version: 1 };
-    delete clean._memoryOnly;
-    const storage = getRecoveryStorage();
-    if (!storage) {
-      memoryCarryCapsule = { ...clean, _memoryOnly: true };
-      cachedCarryCapsuleRaw = null;
-      return true;
-    }
-    try {
-      const serialized = JSON.stringify(clean);
-      storage.setItem(STORY_CARRY_CAPSULE_KEY, serialized);
-      cachedCarryCapsuleRaw = serialized;
-      memoryCarryCapsule = clean;
-      return true;
-    } catch {
-      memoryCarryCapsule = { ...clean, _memoryOnly: true };
-      cachedCarryCapsuleRaw = null;
-      return false;
-    }
-  }
-
-  function deleteCarryOverCapsule() {
-    memoryCarryCapsule = null;
-    cachedCarryCapsuleRaw = null;
-    const storage = getRecoveryStorage();
-    if (storage) {
-      try { storage.removeItem(STORY_CARRY_CAPSULE_KEY); } catch { /* ignore */ }
-    }
-  }
-
-  function inspectTargetExistingMemory(ctx = getCtx(), currentState = null) {
-    const meta = ctx?.chatMetadata || null;
-    const chatList = Array.isArray(ctx?.chat) ? ctx.chat : [];
-    const visibleMessages = chatList.filter(m => m && !m.is_system && String(m.mes || '').trim()).length;
-    const rawStored = currentState || meta?.[STORY_STORAGE_KEY] || null;
-    const usableState = rawStored && typeof rawStored === 'object' && !isRawStoredStateForeign(rawStored, ctx, meta, chatList)
-      ? rawStored
-      : null;
-    const summaryCount = usableState
-      ? (usableState.epicSummaries || []).length + (usableState.stageSummaries || []).length + (usableState.storySummaries || []).length
-      : 0;
-    const factCount = usableState
-      ? (usableState.facts?.cards || []).filter(c => c && c.status !== 'retired').length
-      : 0;
-    const rawJournal = meta?.stIphonieJournal && typeof meta.stIphonieJournal === 'object' ? meta.stIphonieJournal : null;
-    const hasJournal = Boolean(
-      rawJournal
-      && ((rawJournal.items || []).length || (rawJournal.quests || []).length || (rawJournal.places || []).length)
-    );
-    const hasEconomy = Boolean(usableState?.economyLedger && hasActiveEconomyState(usableState.economyLedger));
-    return {
-      summaryCount,
-      factCount,
-      hasEconomy,
-      hasMemory: summaryCount > 0 || factCount > 0 || hasEconomy,
-      hasJournal,
-      visibleMessages,
-    };
-  }
-
-  function getCarryOverCapsuleSummary(ctx = getCtx(), currentState = null) {
-    const capsule = readCarryOverCapsule();
-    if (!capsule) return null;
-    const currentChatId = getChatIdentity();
-    const currentScope = resolveChatScope(ctx);
-    const isGroup = Boolean(ctx?.groupId !== undefined && ctx?.groupId !== null && ctx.groupId !== '');
-    const currentCardName = String(ctx?.name2 || ctx?.characters?.[ctx?.characterId]?.name || (isGroup ? '群聊' : '') || '').trim();
-    const epicCount = (capsule.summaries?.epic || []).length;
-    const stageCount = (capsule.summaries?.stage || []).length;
-    const uncoveredCount = (capsule.summaries?.story || []).length;
-    const summaryCount = epicCount + stageCount + uncoveredCount;
-    const factCount = (capsule.facts?.cards || []).filter(c => c && c.status !== 'retired').length;
-    const journalItemCount = (capsule.journal?.items || []).length;
-    const journalQuestCount = (capsule.journal?.quests || []).length;
-    const journalPlaceCount = (capsule.journal?.places || []).length;
-    return {
-      id: capsule.id || '',
-      createdAt: capsule.createdAt || '',
-      sourceCardName: capsule.sourceCardName || '原角色卡',
-      sourceChatId: capsule.sourceChatId || '',
-      sourceScope: capsule.sourceScope || '',
-      isSameChat: Boolean(currentChatId && capsule.sourceChatId && capsule.sourceChatId === currentChatId),
-      isSameCard: Boolean(currentScope && capsule.sourceScope && capsule.sourceScope === currentScope),
-      crossStage: capsule.crossStage !== false,
-      hasSummaries: summaryCount > 0,
-      hasFacts: factCount > 0,
-      hasJournal: Boolean(capsule.journal),
-      summaryCount,
-      stageCount: epicCount + stageCount,
-      uncoveredCount,
-      factCount,
-      journalItemCount,
-      journalQuestCount,
-      journalPlaceCount,
-      stagedBeforeCarry: Number(capsule.stagedBeforeCarry || 0),
-      persisted: capsule._memoryOnly !== true,
-      renameCandidate: detectCharacterRenameCandidate(capsule, currentCardName, isGroup),
-      targetExisting: inspectTargetExistingMemory(ctx, currentState),
-    };
-  }
-
   function recordStoryDiagnostic(stage, detail = {}) {
     const ownership = captureChatOwnership(getCtx(), getChatMetadata(), getChat());
     const safeDetail = detail && typeof detail === 'object' ? stripStoryConfigSecrets(detail) : {};
@@ -2122,667 +1960,43 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     },
   });
 
-  function readLiveMvuSnapshot(chatList = getChat()) {
-    try {
-      const ext = extractMvuFromChat(chatList, getChatMetadata());
-      if (!ext || ext.source !== 'mvu' || !ext.current) {
-        return { available: false, statData: null, floor: -1, parsedItems: [], signature: 'nomvu' };
-      }
-      const userNameNow = String(getCtx()?.name1 || '').trim();
-      const parsed = parseMvuState(ext.current, ext.previous, {
-        userName: userNameNow,
-        floor: ext.floor,
-        source: 'mvu',
-      });
-      return {
-        available: true,
-        statData: ext.current,
-        floor: ext.floor,
-        parsedItems: Array.isArray(parsed?.items) ? parsed.items : [],
-        signature: `mvu:${ext.floor}:${getHash(JSON.stringify(ext.current))}`,
-      };
-    } catch {
-      return { available: false, statData: null, floor: -1, parsedItems: [], signature: 'nomvu' };
-    }
-  }
-
-  const economyCommitQueues = new Map();
-  let localEconomyOpCounter = 0;
-  function nextEconomyOpToken(state) {
-    localEconomyOpCounter += 1;
-    const seq = Number(state?.economyLedger?.nextSequence || 0);
-    return `${seq}-${localEconomyOpCounter}`;
-  }
-  function runSerializedEconomyCommit(chatKey, taskFn) {
-    const key = String(chatKey || 'default');
-    const prev = economyCommitQueues.get(key) || Promise.resolve();
-    const next = prev.catch(() => {}).then(taskFn);
-    const tail = next.then(() => {
-      if (economyCommitQueues.get(key) === tail) economyCommitQueues.delete(key);
-    }, () => {
-      if (economyCommitQueues.get(key) === tail) economyCommitQueues.delete(key);
-    });
-    economyCommitQueues.set(key, tail);
-    return next;
-  }
-
-  function buildLocalEconomySource(state, chat, { floor = null, operation = '', excerpt = '', manual = false, anchorOnly = false } = {}) {
-    const list = Array.isArray(chat) ? chat : [];
-    let resolvedFloor = Number.isInteger(floor) ? floor : (manual ? -1 : (list.length - 1));
-    if (resolvedFloor >= list.length) resolvedFloor = list.length - 1;
-    if (anchorOnly) {
-      return {
-        floor: resolvedFloor >= 0 ? resolvedFloor : -1,
-        messageId: 'manual',
-        swipeKey: '',
-        revision: '',
-        operation: String(operation || `manual-${resolvedFloor}-${state?.economyLedger?.nextSequence || 1}`),
-        ...(excerpt ? { excerpt: String(excerpt).slice(0, 200) } : {}),
-      };
-    }
-    if (resolvedFloor < 0 || !list[resolvedFloor]) {
-      return {
-        floor: -1,
-        messageId: manual ? 'manual' : 'floor:none',
-        swipeKey: '0',
-        revision: '',
-        operation: String(operation || `op-${nextEconomyOpToken(state)}`),
-        ...(excerpt ? { excerpt: String(excerpt).slice(0, 200) } : {}),
-      };
-    }
-    const msg = list[resolvedFloor];
-    const swipeKey = normalizeVariantKey(msg);
-    // P0-1 (D-02): Hash the full message text (including <economyEvents>/<storySettlement>) so editing
-    // only a structured settlement block changes `revision` and cleanly supersedes the prior event.
-    const revision = getHash(`${String(msg.mes || '')}|${swipeKey}|${!!msg.is_user}`);
-    const srcs = Array.isArray(state?.chronicle?.sources) ? state.chronicle.sources : [];
-    const chr = srcs[resolvedFloor]?.floor === resolvedFloor ? srcs[resolvedFloor] : srcs.find(s => s?.floor === resolvedFloor);
-    return {
-      floor: resolvedFloor,
-      messageId: String(chr?.id || msg.id || `floor:${resolvedFloor}`),
-      swipeKey,
-      revision,
-      operation: String(operation || `op-${resolvedFloor}-${state?.economyLedger?.nextSequence || 1}`),
-      ...(excerpt ? { excerpt: String(excerpt).slice(0, 200) } : {}),
-    };
-  }
-
-  function syncEconomyMvuIfPresent(state, chatList = getChat()) {
-    if (!state?.economyLedger || !Object.keys(state.economyLedger.bindings || {}).length) return false;
-    const mvuSnap = readLiveMvuSnapshot(chatList);
-    const synced = syncMvuBindingSnapshots(state.economyLedger, {
-      mvuStatData: mvuSnap.statData,
-      mvuParsedItems: mvuSnap.parsedItems,
-      mvuFloor: mvuSnap.floor,
-      mvuAvailable: mvuSnap.available,
-    });
-    if (synced.mutated) {
-      state.economyLedger = synced.ledger;
-      return true;
-    }
-    return false;
-  }
-
-  async function persistPlannedEconomyLedger(state, nextLedger, ownership, expectedChatScope, { requireDurable = true } = {}) {
-    const verifySameOwner = () => {
-      if (disposed || isConflicted() || !chatGate.isReady()) {
-        throw Object.assign(new Error('当前聊天尚未就绪或已切换，本次结算已中止'), { code: 'CHAT_SWITCHED' });
-      }
-      if (ownership?.hasOwner && !verifyCapturedOwnership(ownership).same) {
-        throw Object.assign(new Error('当前聊天已切换，本次结算结果已丢弃，未写入新档'), { code: 'CHAT_SWITCHED' });
-      }
-      if (expectedChatScope && getChatIdentity() !== expectedChatScope) {
-        throw Object.assign(new Error('当前聊天身份已变更，本次结算已中止'), { code: 'CHAT_SWITCHED' });
-      }
-      const live = ensureState();
-      if (!isSameSaveState(state, live)) {
-        throw Object.assign(new Error('当前聊天状态引用已变更，本次结算已中止'), { code: 'CHAT_SWITCHED' });
-      }
-      return live;
-    };
-
-    try {
-      verifySameOwner();
-      const saveRes = await saveChatConditional({
-        requireDurable,
-        stage: () => {
-          const live = verifySameOwner();
-          return stageEconomyWrite(live, nextLedger);
-        },
-      });
-      if (!saveRes || (requireDurable && !saveRes.ok)) {
-        const switched = saveRes?.code === 'CHAT_SWITCHED' || saveRes?.code === 'CHAT_NOT_READY';
-        return {
-          ok: false,
-          code: switched ? 'CHAT_SWITCHED' : 'PERSISTENCE_FAILED',
-          retryable: !switched,
-          reason: saveRes?.reason || '持久化保存失败，本次结算整组未生效，可重试',
-        };
-      }
-      const liveAfterSave = verifySameOwner();
-      liveAfterSave.economyLedger = nextLedger;
-      if (liveAfterSave !== state) state.economyLedger = nextLedger;
-      try {
-        saveState({ skipHostSave: true });
-      } catch { /* WAL best-effort after durable save */ }
-      syncInjection();
-      scheduleEmit({ scope: RENDER_SCOPES.ALL });
-      return { ok: true };
-    } catch (error) {
-      const code = error?.code === 'CHAT_SWITCHED' ? 'CHAT_SWITCHED' : 'PERSISTENCE_FAILED';
-      return {
-        ok: false,
-        code,
-        retryable: code !== 'CHAT_SWITCHED',
-        reason: String(error?.message || error || '持久化保存失败，本次结算未生效'),
-      };
-    }
-  }
-
-  async function commitEconomyAction(input, options = {}) {
-    syncIfChatDrifted();
-    const state = requireActive({ mutating: true });
-    const chatScope = getChatIdentity();
-    const ownership = captureCurrentOwnership();
-    const requireDurable = options.requireDurable !== false;
-    return runSerializedEconomyCommit(chatScope, async () => {
-      if (ownership?.hasOwner && !verifyCapturedOwnership(ownership).same) {
-        return { ok: false, status: 'rejected', code: 'CHAT_SWITCHED', retryable: false, reason: '当前聊天已切换，未执行结算' };
-      }
-      const liveState = ensureState();
-      if (!isSameSaveState(state, liveState) || getChatIdentity() !== chatScope) {
-        return { ok: false, status: 'rejected', code: 'CHAT_SWITCHED', retryable: false, reason: '当前聊天已切换，未执行结算' };
-      }
-      const chat = getChat();
-      try { captureChronicle(liveState, chat); } catch {}
-      const mvuSnap = readLiveMvuSnapshot(chat);
-      const currentLedger = liveState.economyLedger
-        ? normalizeEconomyLedger(liveState.economyLedger, { chatScope })
-        : createEmptyEconomyLedger(chatScope);
-      const syncedMvu = syncMvuBindingSnapshots(currentLedger, {
-        mvuStatData: mvuSnap.statData,
-        mvuParsedItems: mvuSnap.parsedItems,
-        mvuFloor: mvuSnap.floor,
-        mvuAvailable: mvuSnap.available,
-      }).ledger;
-
-      const isManualOpening = options.manual === true
-        || input?.origin === 'manual'
-        || (options.floor === undefined && input?.source?.floor === undefined && ['wallet_init', 'wallet_set', 'item_init', 'item_set', 'actor_stats_init', 'clock_init', 'resource_init', 'template_apply'].includes(input?.action));
-      const explicitFloor = Number.isInteger(options.floor)
-        ? options.floor
-        : (Number.isInteger(input?.source?.floor) ? input.source.floor : null);
-      const localSource = buildLocalEconomySource(liveState, chat, {
-        floor: explicitFloor,
-        operation: options.operation || input?.source?.operation || input?.operation || '',
-        excerpt: options.excerpt || input?.source?.excerpt || '',
-        manual: isManualOpening && explicitFloor === null && !options.anchorOnly,
-        anchorOnly: options.anchorOnly === true,
-      });
-
-      const cleanInput = {
-        action: input?.action,
-        actor: input?.actor,
-        args: input?.args,
-        narrativeContext: input?.narrativeContext,
-        baseRevision: input?.baseRevision,
-        origin: options.origin || input?.origin || (isManualOpening ? 'manual' : 'story'),
-        authority: options.authority || input?.authority || (isManualOpening ? 'manual' : 'story'),
-      };
-
-      const planned = planAtomicEconomyCommit(syncedMvu, cleanInput, {
-        chatScope,
-        branch: String(getChatMetadata()?.main_chat ? (normalizeChatId(resolveChatId(getCtx())) || 'branch') : 'main'),
-        userName: String(getCtx()?.name1 || '').trim(),
-        source: localSource,
-        liveChat: chat,
-        chronicleSources: liveState.chronicle?.sources || null,
-        mvuStatData: mvuSnap.statData,
-        mvuParsedItems: mvuSnap.parsedItems,
-        mvuAvailable: mvuSnap.available,
-        mvuFloor: mvuSnap.floor,
-        origin: cleanInput.origin,
-        authority: cleanInput.authority,
-      });
-
-      if (planned.idempotent || planned.skippedByAuthority) {
-        if (planned.nextLedger !== currentLedger && (planned.skippedByAuthority || syncedMvu !== currentLedger)) {
-          liveState.economyLedger = planned.nextLedger;
-          try { saveState(); } catch {}
-        }
-        return planned;
-      }
-
-      if (!planned.ok) {
-        if (planned.mutated) {
-          const saved = await persistPlannedEconomyLedger(liveState, planned.nextLedger, ownership, chatScope, { requireDurable });
-          if (!saved.ok) {
-            return { ...planned, persistedPending: false, persistError: saved.reason };
-          }
-        } else if (planned.nextLedger && planned.nextLedger !== syncedMvu) {
-          // Record non-mutating audit reason (e.g. ignored dream/quote/question or rejected insufficient funds)
-          // for the inspection view without altering confirmed revision, wallets, or inventory.
-          liveState.economyLedger = {
-            ...syncedMvu,
-            auditLog: planned.nextLedger.auditLog,
-          };
-        }
-        return planned;
-      }
-
-      const persisted = await persistPlannedEconomyLedger(liveState, planned.nextLedger, ownership, chatScope, { requireDurable });
-      if (!persisted.ok) {
-        return {
-          ok: false,
-          status: 'failed',
-          code: persisted.code,
-          retryable: persisted.retryable,
-          reason: persisted.reason,
-          suggestion: '资产与库存均未发生变更，请在保存通道恢复后重试。',
-        };
-      }
-      return planned;
-    });
-  }
-
-  async function ingestTurnEconomyFromFloor(floorIndex = null, options = {}) {
-    syncIfChatDrifted();
-    const state = requireActive({ mutating: true });
-    const chat = getChat();
-    const targetFloor = Number.isInteger(floorIndex)
-      ? floorIndex
-      : (() => {
-        for (let i = chat.length - 1; i >= 0; i -= 1) {
-          if (chat[i] && !chat[i].is_system) return i;
-        }
-        return -1;
-      })();
-    if (targetFloor < 0 || !chat[targetFloor]) {
-      return { ok: true, floor: targetFloor, results: [], issues: [] };
-    }
-    // P0-4 (D-07): Never re-ingest carried-over tail floors already folded into `baseline.snapshot`!
-    const ecoBase = state.economyLedger?.baseline;
-    const inheritedTailCutoff = ecoBase?.inheritedFromSnapshot && Number.isInteger(ecoBase.inheritedTailMaxFloor)
-      ? ecoBase.inheritedTailMaxFloor
-      : -1;
-    if (inheritedTailCutoff >= 0 && targetFloor <= inheritedTailCutoff) {
-      return { ok: true, floor: targetFloor, skippedInheritedTail: true, results: [], issues: [] };
-    }
-    const msg = chat[targetFloor];
-    const text = String(msg.mes || '');
-    const parsed = parseInlineEconomyBlocks(text);
-    const results = [];
-    const issues = [...parsed.issues];
-    const chatScope = getChatIdentity();
-    const ownership = captureCurrentOwnership();
-
-    if (issues.length) {
-      await runSerializedEconomyCommit(chatScope, async () => {
-        const liveState = ensureState();
-        if (liveState !== state || (ownership?.hasOwner && !verifyCapturedOwnership(ownership).same)) return;
-        const cur = liveState.economyLedger
-          ? normalizeEconomyLedger(liveState.economyLedger, { chatScope })
-          : createEmptyEconomyLedger(chatScope);
-        const nextLedger = clone(cur);
-        const nowIso = new Date().toISOString();
-        let added = false;
-        for (let i = 0; i < issues.length; i += 1) {
-          const iss = issues[i];
-          const src = buildLocalEconomySource(liveState, chat, {
-            floor: targetFloor,
-            operation: `parse-issue-${targetFloor}-${i + 1}`,
-            excerpt: iss.excerpt || '',
-          });
-          const id = `ep-${getHash(`${iss.code}|${src.floor}|${src.swipeKey}|${src.revision}|${i}`)}`;
-          if (!nextLedger.pending.some(p => p.id === id)) {
-            nextLedger.pending.push({
-              id,
-              code: iss.code,
-              reason: iss.reason,
-              suggestion: iss.suggestion || '',
-              status: 'pending',
-              narrativeContext: 'current',
-              action: 'parse_inline_block',
-              args: {},
-              source: src,
-              createdAt: nowIso,
-              resolvedAt: '',
-            });
-            nextLedger.auditLog.push({
-              at: nowIso,
-              status: 'pending',
-              code: iss.code,
-              action: 'parse_inline_block',
-              reason: iss.reason,
-              source: src,
-            });
-            added = true;
-          }
-        }
-        if (added) {
-          nextLedger.revision = Number(cur.revision || 0) + 1;
-          await persistPlannedEconomyLedger(liveState, nextLedger, ownership, chatScope, {
-            requireDurable: options.requireDurable !== false,
-          });
-        }
-      });
-    }
-
-    for (const proposal of parsed.proposals) {
-      const res = await commitEconomyAction(proposal, {
-        floor: targetFloor,
-        operation: proposal.operation,
-        origin: 'inline_proposal',
-        authority: 'story',
-        requireDurable: options.requireDurable !== false,
-      });
-      results.push(res);
-    }
-
-    const shouldScanProse = !parsed.hasBlocks && !parsed.hasUnclosed && (
-      options.includeProseCandidates === true || state.economyLedger?.settings?.autoExtractProse === true
-    );
-    if (shouldScanProse) {
-      const candidates = extractProseEconomyCandidates(text, {
-        actor: options.actor || 'me',
-        defaultCurrency: options.defaultCurrency || '金币',
-      });
-      for (const cand of candidates) {
-        if (cand.narrativeContext !== 'current' || options.autoConfirmProse === true) {
-          const res = await commitEconomyAction(cand, {
-            floor: targetFloor,
-            operation: cand.operation,
-            excerpt: cand.excerpt || '',
-            origin: 'prose_candidate',
-            authority: 'story',
-            requireDurable: options.requireDurable !== false,
-          });
-          results.push(res);
-        } else {
-          await runSerializedEconomyCommit(chatScope, async () => {
-            const liveState = ensureState();
-            if (liveState !== state || (ownership?.hasOwner && !verifyCapturedOwnership(ownership).same)) return;
-            const cur = liveState.economyLedger
-              ? normalizeEconomyLedger(liveState.economyLedger, { chatScope })
-              : createEmptyEconomyLedger(chatScope);
-            const nextLedger = clone(cur);
-            const nowIso = new Date().toISOString();
-            const src = buildLocalEconomySource(liveState, chat, {
-              floor: targetFloor,
-              operation: cand.operation,
-              excerpt: cand.excerpt || '',
-            });
-            const id = `ep-${getHash(`PROSE_CANDIDATE|${src.floor}|${src.swipeKey}|${src.revision}|${cand.operation}`)}`;
-            if (!nextLedger.pending.some(p => p.id === id)) {
-              nextLedger.pending.push({
-                id,
-                code: 'PROSE_CANDIDATE_UNCONFIRMED',
-                reason: `自由正文检测到可能的资产变动（${cand.excerpt || cand.action}），默认需确认后才落账`,
-                suggestion: '核对数量与单价后确认结算，或忽略该候选。',
-                status: 'pending',
-                narrativeContext: 'current',
-                action: cand.action,
-                args: cand.args || {},
-                source: src,
-                createdAt: nowIso,
-                resolvedAt: '',
-              });
-              nextLedger.revision = Number(cur.revision || 0) + 1;
-              await persistPlannedEconomyLedger(liveState, nextLedger, ownership, chatScope, {
-                requireDurable: options.requireDurable !== false,
-              });
-            }
-          });
-        }
-      }
-    }
-
-    return { ok: true, floor: targetFloor, results, issues };
-  }
-
-  async function bindEconomyFieldAuthority(spec = {}, options = {}) {
-    syncIfChatDrifted();
-    const state = requireActive({ mutating: true });
-    const chatScope = getChatIdentity();
-    const ownership = captureCurrentOwnership();
-    const requireDurable = options.requireDurable !== false;
-    return runSerializedEconomyCommit(chatScope, async () => {
-      const liveState = ensureState();
-      if (liveState !== state || (ownership?.hasOwner && !verifyCapturedOwnership(ownership).same)) {
-        return { ok: false, code: 'CHAT_SWITCHED', reason: '当前聊天已切换，未更新字段绑定' };
-      }
-      const chat = getChat();
-      const mvuSnap = readLiveMvuSnapshot(chat);
-      const cur = liveState.economyLedger
-        ? normalizeEconomyLedger(liveState.economyLedger, { chatScope })
-        : createEmptyEconomyLedger(chatScope);
-      const synced = syncMvuBindingSnapshots(cur, {
-        mvuStatData: mvuSnap.statData,
-        mvuParsedItems: mvuSnap.parsedItems,
-        mvuFloor: mvuSnap.floor,
-        mvuAvailable: mvuSnap.available,
-      }).ledger;
-      const planned = planEconomyAuthorityBinding(synced, spec, {
-        chatScope,
-        currentFloor: Math.max(-1, chat.length - 1),
-        liveChat: chat,
-        chronicleSources: liveState.chronicle?.sources || null,
-        mvuStatData: mvuSnap.statData,
-        mvuParsedItems: mvuSnap.parsedItems,
-        mvuAvailable: mvuSnap.available,
-        mvuFloor: mvuSnap.floor,
-      });
-      if (!planned.ok) return planned;
-      const saved = await persistPlannedEconomyLedger(liveState, planned.nextLedger, ownership, chatScope, { requireDurable });
-      if (!saved.ok) return { ok: false, code: saved.code, retryable: saved.retryable, reason: saved.reason };
-      return planned;
-    });
-  }
-
-  async function retractEconomyEvent(eventId, options = {}) {
-    syncIfChatDrifted();
-    const state = requireActive({ mutating: true });
-    const chatScope = getChatIdentity();
-    const ownership = captureCurrentOwnership();
-    const requireDurable = options.requireDurable !== false;
-    return runSerializedEconomyCommit(chatScope, async () => {
-      const liveState = ensureState();
-      if (liveState !== state || (ownership?.hasOwner && !verifyCapturedOwnership(ownership).same)) {
-        return { ok: false, code: 'CHAT_SWITCHED', reason: '当前聊天已切换，未撤销结算记录' };
-      }
-      const chat = getChat();
-      const cur = liveState.economyLedger
-        ? normalizeEconomyLedger(liveState.economyLedger, { chatScope })
-        : createEmptyEconomyLedger(chatScope);
-      const planned = planEconomyRetraction(cur, eventId, {
-        reason: options.reason || '用户撤销',
-        floor: Number.isInteger(options.floor) ? options.floor : Math.max(-1, chat.length - 1),
-        chatScope,
-        liveChat: chat,
-        chronicleSources: liveState.chronicle?.sources || null,
-      });
-      if (!planned.ok || !planned.mutated) return planned;
-      const saved = await persistPlannedEconomyLedger(liveState, planned.nextLedger, ownership, chatScope, { requireDurable });
-      if (!saved.ok) return { ok: false, code: saved.code, retryable: saved.retryable, reason: saved.reason };
-      return planned;
-    });
-  }
-
-  async function resolvePendingEconomyItem(pendingId, { decision = 'ignore', correctionArgs = null, requireDurable = true } = {}) {
-    syncIfChatDrifted();
-    const state = requireActive({ mutating: true });
-    const chatScope = getChatIdentity();
-    const ownership = captureCurrentOwnership();
-    return runSerializedEconomyCommit(chatScope, async () => {
-      const liveState = ensureState();
-      if (liveState !== state || (ownership?.hasOwner && !verifyCapturedOwnership(ownership).same)) {
-        return { ok: false, code: 'CHAT_SWITCHED', reason: '当前聊天已切换' };
-      }
-      const cur = liveState.economyLedger
-        ? normalizeEconomyLedger(liveState.economyLedger, { chatScope })
-        : createEmptyEconomyLedger(chatScope);
-      const item = cur.pending.find(p => p.id === pendingId && p.status === 'pending');
-      if (!item) return { ok: false, code: 'PENDING_NOT_FOUND', reason: '未找到对应的待核实记录' };
-      const nowIso = new Date().toISOString();
-      if (decision === 'confirm') {
-        const chat = getChat();
-        const mvuSnap = readLiveMvuSnapshot(chat);
-        const planned = planAtomicEconomyCommit(cur, {
-          action: item.action,
-          args: correctionArgs && typeof correctionArgs === 'object' ? { ...item.args, ...correctionArgs } : item.args,
-          narrativeContext: 'current',
-          origin: 'manual',
-          authority: 'manual',
-        }, {
-          chatScope,
-          userName: String(getCtx()?.name1 || '').trim(),
-          source: item.source,
-          liveChat: chat,
-          chronicleSources: liveState.chronicle?.sources || null,
-          mvuStatData: mvuSnap.statData,
-          mvuParsedItems: mvuSnap.parsedItems,
-          mvuAvailable: mvuSnap.available,
-          mvuFloor: mvuSnap.floor,
-          origin: 'manual',
-          authority: 'manual',
-        });
-        if (!planned.ok) return planned;
-        const nextLedger = clone(planned.nextLedger);
-        const target = nextLedger.pending.find(p => p.id === pendingId);
-        if (target) { target.status = 'resolved'; target.resolvedAt = nowIso; }
-        const saved = await persistPlannedEconomyLedger(liveState, nextLedger, ownership, chatScope, { requireDurable });
-        if (!saved.ok) return { ok: false, code: saved.code, retryable: saved.retryable, reason: saved.reason };
-        return { ...planned, resolvedPendingId: pendingId };
-      }
-      const nextLedger = clone(cur);
-      const target = nextLedger.pending.find(p => p.id === pendingId);
-      if (target) {
-        target.status = decision === 'reject' ? 'ignored' : 'resolved';
-        target.resolvedAt = nowIso;
-      }
-      nextLedger.revision = Number(cur.revision || 0) + 1;
-      const saved = await persistPlannedEconomyLedger(liveState, nextLedger, ownership, chatScope, { requireDurable });
-      if (!saved.ok) return { ok: false, code: saved.code, retryable: saved.retryable, reason: saved.reason };
-      return { ok: true, resolvedPendingId: pendingId, status: target?.status || 'resolved' };
-    });
-  }
-
-  function getEconomyState({ asOfFloor = Infinity, includeAudit = false } = {}) {
-    if (!isActivated()) {
-      return replayEconomyLedger(createEmptyEconomyLedger(''), { asOfFloor });
-    }
-    const state = ensureState();
-    const chat = getChat();
-    const isHistorical = Number.isInteger(asOfFloor) && asOfFloor >= 0 && asOfFloor < chat.length - 1;
-    const mvuChatSlice = isHistorical ? chat.slice(0, asOfFloor + 1) : chat;
-    const mvuSnap = readLiveMvuSnapshot(mvuChatSlice);
-    if (!isHistorical) {
-      syncEconomyMvuIfPresent(state, chat);
-    }
-    const ledger = state.economyLedger
-      ? normalizeEconomyLedger(state.economyLedger, { chatScope: getChatIdentity() })
-      : createEmptyEconomyLedger(getChatIdentity());
-    const proj = replayEconomyLedger(ledger, {
-      asOfFloor,
-      liveChat: chat,
-      chronicleSources: state.chronicle?.sources || null,
-      chatScope: getChatIdentity(),
-      mvuStatData: mvuSnap.statData,
-      mvuParsedItems: mvuSnap.parsedItems,
-      mvuAvailable: mvuSnap.available,
-      mvuFloor: mvuSnap.floor,
-    });
-    return includeAudit ? { ...proj, auditLog: [...(ledger.auditLog || [])] } : proj;
-  }
-
-  function getEconomyJournalView({ asOfFloor = Infinity } = {}) {
-    if (!isActivated()) return buildEconomyJournalView(null);
-    const state = ensureState();
-    if (!hasActiveEconomyState(state.economyLedger)) return buildEconomyJournalView(null);
-    const proj = getEconomyState({ asOfFloor });
-    return buildEconomyJournalView(proj);
-  }
-
-  function getEconomyInspector({ asOfFloor = Infinity } = {}) {
-    if (!isActivated()) return buildEconomyInspectorSummary(null, null);
-    const state = ensureState();
-    const proj = getEconomyState({ asOfFloor });
-    return buildEconomyInspectorSummary(proj, state.economyLedger);
-  }
-
-  function exportEconomyBackupState() {
-    const state = requireActive({ mutating: false });
-    const ledger = state.economyLedger
-      ? normalizeEconomyLedger(state.economyLedger, { chatScope: getChatIdentity() })
-      : createEmptyEconomyLedger(getChatIdentity());
-    return exportEconomyBackup(ledger);
-  }
-
-  async function importEconomyBackupState(payload, { requireDurable = true } = {}) {
-    syncIfChatDrifted();
-    const state = requireActive({ mutating: true });
-    const chatScope = getChatIdentity();
-    const ownership = captureCurrentOwnership();
-    return runSerializedEconomyCommit(chatScope, async () => {
-      const liveState = ensureState();
-      if (liveState !== state || (ownership?.hasOwner && !verifyCapturedOwnership(ownership).same)) {
-        return { ok: false, code: 'CHAT_SWITCHED', reason: '当前聊天已切换，未导入账本' };
-      }
-      let imported;
-      try {
-        imported = importEconomyBackup(payload, { targetChatScope: chatScope });
-      } catch (error) {
-        return {
-          ok: false,
-          code: 'IMPORT_REJECTED',
-          reason: String(error?.message || error || '账本备份校验失败，已保留原存档'),
-        };
-      }
-      const saved = await persistPlannedEconomyLedger(liveState, imported, ownership, chatScope, { requireDurable });
-      if (!saved.ok) return { ok: false, code: saved.code, retryable: saved.retryable, reason: saved.reason };
-      return { ok: true, revision: imported.revision, projection: getEconomyState() };
-    });
-  }
-
-  async function applyEconomyTemplate(template, options = {}) {
-    const hasExplicitFloor = Number.isInteger(options.floor);
-    const liveState = isActivated() ? ensureState() : null;
-    return commitEconomyAction({
-      action: 'template_apply',
-      args: {
-        template,
-        overwriteNames: options.overwriteNames === true,
-        allowDowngrade: options.allowDowngrade === true,
-      },
-      origin: options.origin || 'manual',
-      authority: options.authority || 'manual',
-    }, {
-      ...(hasExplicitFloor ? { floor: options.floor, anchorOnly: true } : { manual: true }),
-      operation: options.operation || `template-apply-${template?.templateId || 'custom'}-v${template?.version || 1}-${nextEconomyOpToken(liveState)}`,
-      requireDurable: options.requireDurable !== false,
-    });
-  }
-
-  async function setEconomyFieldLock(fieldKey, locked = true, options = {}) {
-    const chat = getChat();
-    const liveState = isActivated() ? ensureState() : null;
-    const anchorFloor = Number.isInteger(options.floor) ? options.floor : Math.max(-1, chat.length - 1);
-    return commitEconomyAction({
-      action: 'field_lock_set',
-      args: {
-        fieldKey,
-        locked: locked !== false,
-        reason: options.reason || '',
-      },
-      origin: 'manual',
-      authority: 'manual',
-    }, {
-      floor: anchorFloor,
-      anchorOnly: true,
-      operation: options.operation || `lock-${fieldKey}-${locked ? 'on' : 'off'}-${nextEconomyOpToken(liveState)}`,
-      requireDurable: options.requireDurable !== false,
-    });
-  }
+  const {
+    readLiveMvuSnapshot,
+    syncEconomyMvuIfPresent,
+    commitEconomyAction,
+    ingestTurnEconomyFromFloor,
+    bindEconomyFieldAuthority,
+    retractEconomyEvent,
+    resolvePendingEconomyItem,
+    getEconomyState,
+    getEconomyJournalView,
+    getEconomyInspector,
+    exportEconomyBackupState,
+    importEconomyBackupState,
+    applyEconomyTemplate,
+    setEconomyFieldLock,
+  } = createStoryEconomyController({
+    getCtx,
+    getChat,
+    getChatMetadata,
+    getChatIdentity,
+    isDisposed: () => disposed,
+    isConflicted,
+    isActivated,
+    isChatReady: () => chatGate.isReady(),
+    syncIfChatDrifted,
+    ensureState,
+    requireActive,
+    captureCurrentOwnership,
+    verifyCapturedOwnership,
+    isSameSaveState,
+    saveChatConditional,
+    saveState,
+    syncInjection,
+    scheduleEmit,
+    renderScopeAll: RENDER_SCOPES.ALL,
+    clone,
+  });
 
   const summaryTaskQueue = createSummaryTaskQueue({
         requestLog:backend?.requestLog,
@@ -4088,373 +3302,78 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return snapshot();
   }
 
-  async function savePreset({ id = '', name = '', asGlobal = true, styleOnly = false, prompts = null } = {}) {
-    const state = requireActive();
-    ensureGlobalSettings();
-    const cleanName = String(name || '').trim();
-    const nowIso = new Date().toISOString();
-    if (styleOnly) {
-      const styleList = extensionSettingsProxy[STORY_STORAGE_KEY].areaPresets[areaPresetScopes.PROMPTS] || [];
-      if (id && isBuiltInPresetId(id)) throw new Error('内置风格不可覆盖，请另存为新风格');
-      const source = prompts && typeof prompts === 'object' ? prompts : {};
-      const nextPrompts = {
-        story: String(source.story ?? state.generationPrompts?.story ?? defaultStoryGenerationPrompt),
-        missing: String(source.missing ?? state.generationPrompts?.missing ?? defaultMissingSummaryPrompt),
-        stage: String(source.stage ?? state.generationPrompts?.stage ?? defaultStageGenerationPrompt),
-        epic: String(source.epic ?? state.generationPrompts?.epic ?? defaultEpicGenerationPrompt),
-        facts: String(source.facts ?? state.generationPrompts?.facts ?? defaultFactsPrompt),
-        summaryLength: String(source.summaryLength || state.generationPrompts?.summaryLength || 'balanced'),
-      };
-      const existing = id ? styleList.find(item => item.id === id) : null;
-      let saved;
-      if (existing) {
-        Object.assign(existing, {
-          name: cleanName || existing.name || '未命名风格',
-          prompts: nextPrompts,
-          updatedAt: nowIso,
-        });
-        saved = existing;
-      } else {
-        if (!cleanName) throw new Error('请给新风格起一个名字');
-        saved = {
-          id: makeAreaPresetId(areaPresetScopes.PROMPTS, cleanName),
-          name: cleanName,
-          prompts: nextPrompts,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        };
-        styleList.push(saved);
-      }
-      extensionSettingsProxy[STORY_STORAGE_KEY].areaPresets[areaPresetScopes.PROMPTS] = styleList;
-      setSelectedAreaPresetId(areaPresetScopes.PROMPTS, saved.id);
-      saveGlobalSettings();
-      emitStory({ scope: RENDER_SCOPES.SETTINGS });
-      return snapshot();
-    }
-    const presets = extensionSettingsProxy[STORY_STORAGE_KEY].promptPresets || [];
-    const payload = getConfigPayloadFromState(state);
-    const existing = id ? presets.find(item => item.id === id) : null;
-    if (existing && isBuiltInPresetId(existing.id)) {
-      throw new Error('内置预设不能直接覆盖，请点「存为新预设」另存一份。');
-    }
-    let saved;
-    if (existing) {
-      const prevId = existing.id;
-      const prevCreatedAt = existing.createdAt || nowIso;
-      Object.assign(existing, payload, {
-        id: prevId,
-        name: cleanName || existing.name || '未命名预设',
-        createdAt: prevCreatedAt,
-        updatedAt: nowIso,
-      });
-      saved = existing;
-    } else {
-      if (!cleanName) throw new Error('请给新预设起一个名字');
-      saved = {
-        ...payload,
-        id: makePresetId(cleanName),
-        name: cleanName,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-      presets.push(saved);
-    }
-    extensionSettingsProxy[STORY_STORAGE_KEY].promptPresets = presets;
-    setSelectedPromptPresetId(saved.id);
-    if (asGlobal) {
-      const active = setActiveGlobalConfig(saved);
-      markActiveConfigApplied(state, active);
-    }
-    saveGlobalSettings();
-    saveState({ skipHostSave: true });
-    await saveChatConditional();
-    emitStory({ scope: RENDER_SCOPES.SETTINGS });
-    return snapshot();
-  }
-
-  async function applyPreset({ id, asGlobal = true, styleOnly = false } = {}) {
-    const state = requireActive();
-    ensureGlobalSettings();
-    const presets = getPromptPresets() || [];
-    const stylePresets = getAreaPresets(areaPresetScopes.PROMPTS) || [];
-    const customStyle = stylePresets.find(item => item.id === id);
-    const preset = customStyle || presets.find(item => item.id === id);
-    if (!preset) throw new Error('找不到这套配置预设');
-    const style = Boolean(customStyle) || styleOnly || isBuiltInPresetId(id);
-    if (style) {
-      const prompts = { ...(preset.prompts || preset.generationPrompts || {}) };
-      for (const [key, field] of Object.entries({ story: 'story', missing: 'missing', stage: 'stage', epic: 'epic', facts: 'factsPrompt', summaryLength: 'summaryLength' })) {
-        if (preset[field]) prompts[key] = preset[field];
-      }
-      state.generationPrompts = { ...state.generationPrompts, ...prompts };
-      setSelectedAreaPresetId(areaPresetScopes.PROMPTS, preset.id);
-    } else {
-      applySharedConfigToState(preset, { state, skipScan: true });
-      setSelectedPromptPresetId(preset.id);
-    }
-    if (asGlobal && style) persistSharedConfigurationFromState(state);
-    else if (asGlobal) markActiveConfigApplied(state, setActiveGlobalConfig(preset));
-    saveGlobalSettings();
-    scanBakemonoBlocks({ persist: false, render: false });
-    syncInlineGenerationPrompts();
-    syncInjection();
-    saveState({ skipHostSave: true });
-    await saveChatConditional();
-    emitStory({ scope: RENDER_SCOPES.ALL });
-    return snapshot();
-  }
-
-  async function deletePreset(id) {
-    requireActive();
-    ensureGlobalSettings();
-    if (!id || isBuiltInPresetId(id)) throw new Error('内置预设不能删除');
-    const styleList = extensionSettingsProxy[STORY_STORAGE_KEY].areaPresets[areaPresetScopes.PROMPTS] || [];
-    const nextStyles = styleList.filter(item => item.id !== id);
-    if (nextStyles.length !== styleList.length) {
-      extensionSettingsProxy[STORY_STORAGE_KEY].areaPresets[areaPresetScopes.PROMPTS] = nextStyles;
-      if (getSelectedAreaPresetId(areaPresetScopes.PROMPTS) === id) {
-        setSelectedAreaPresetId(areaPresetScopes.PROMPTS, defaultGenericPromptPreset.id);
-      }
-      saveGlobalSettings();
-      emitStory({ scope: RENDER_SCOPES.SETTINGS });
-      return snapshot();
-    }
-    const presets = extensionSettingsProxy[STORY_STORAGE_KEY].promptPresets || [];
-    const next = presets.filter(item => item.id !== id);
-    if (next.length === presets.length) throw new Error('找不到要删除的预设');
-    extensionSettingsProxy[STORY_STORAGE_KEY].promptPresets = next;
-    if (getSelectedPromptPresetId() === id) {
-      setSelectedPromptPresetId(next[0]?.id || defaultPromptPreset.id);
-    }
-    saveGlobalSettings();
-    emitStory({ scope: RENDER_SCOPES.SETTINGS });
-    return snapshot();
-  }
-
-  async function applyMode(mode) {
-    const state = requireActive();
-    applyModeToState(state, mode);
-    scanBakemonoBlocks({ persist: false, render: false });
-    syncInjection();
-    saveState({ skipHostSave: true });
-    persistSharedConfigurationFromState(state);
-    await saveChatConditional();
-    emitStory({ scope: RENDER_SCOPES.ALL });
-    return snapshot();
-  }
-
-  async function disableForChat() {
-    const meta = getChatMetadata();
-    teardownChatRuntime({
-      bumpDialog: true,
-      clearCapturedPrompt: false,
-      clearLastSnapshot: false,
-      resetBusy: true,
-      resetGeneration: false,
-      clearPrompts: true,
-    });
-    if (meta?.[STORY_STORAGE_KEY]) {
-      meta[STORY_STORAGE_KEY].disabledByUser = true;
-      await saveChatConditional();
-    }
-    emitStory({ scope: RENDER_SCOPES.ALL, activated: false });
-    return snapshot();
-  }
-
-  async function saveSettings(patch = {}) {
-    if (patch.autoActivateNewChats !== undefined) {
-      setAutoActivatePreference(Boolean(patch.autoActivateNewChats), patch.autoActivateMode);
-    }
-    const patchKeys = Object.keys(patch).filter(k => k !== 'autoActivateNewChats' && k !== 'autoActivateMode');
-    if (!patchKeys.length && !isActivated()) {
-      emitStory({ scope: RENDER_SCOPES.SETTINGS });
-      return snapshot();
-    }
-    const state = requireActive();
-    let rescan = false;
-    let vectorDirty = false;
-    if (Object.values(outputModes).includes(patch.outputMode)) state.outputMode = patch.outputMode;
-    if (patch.workflowMode) { state.workflowMode = patch.workflowMode; rescan = true; }
-    if (patch.memoryStrategy) { state.memoryStrategy = patch.memoryStrategy; rescan = true; }
-    if (patch.stageSourceMode && Object.values(stageSourceModes).includes(patch.stageSourceMode)) { state.stageSourceMode = patch.stageSourceMode; rescan = true; }
-    if (patch.scanRules && typeof patch.scanRules === 'object') {
-      const before = state.scanRules;
-      state.scanRules = { ...before, ...patch.scanRules };
-      vectorDirty = before.includeTags !== state.scanRules.includeTags
-        || before.excludeTags !== state.scanRules.excludeTags
-        || (before.includeHidden !== false) !== (state.scanRules.includeHidden !== false);
-      rescan = true;
-    }
-    if (patch.turnSummary && typeof patch.turnSummary === 'object') {
-      const nextTurn = { ...state.turnSummary, ...patch.turnSummary };
-      if ('enabled' in patch.turnSummary && !('auto' in patch.turnSummary)) {
-        nextTurn.auto = Boolean(patch.turnSummary.enabled);
-      }
-      if ('triggerTiming' in patch.turnSummary) {
-        nextTurn.triggerTiming = normalizeTurnSummaryTriggerTiming(patch.turnSummary.triggerTiming);
-      }
-      if ('retryCount' in patch.turnSummary) {
-        const rawRetry = Number(patch.turnSummary.retryCount);
-        nextTurn.retryCount = Number.isFinite(rawRetry) ? Math.max(0, Math.min(3, Math.round(rawRetry))) : 2;
-      }
-      if ('autoHealGaps' in patch.turnSummary) {
-        nextTurn.autoHealGaps = patch.turnSummary.autoHealGaps !== false;
-      }
-      if (nextTurn.enabled && !state.turnSummary?.enabled && !('saveMode' in patch.turnSummary)) nextTurn.saveMode = 'commit';
-      delete nextTurn.mode;
-      state.turnSummary = nextTurn;
-    }
-    if (patch.inlineGeneration && typeof patch.inlineGeneration === 'object') {
-      state.inlineGeneration = { ...state.inlineGeneration, ...patch.inlineGeneration };
-    }
-    if (patch.automation && typeof patch.automation === 'object') {
-      const { customApi, ...rest } = patch.automation;
-      const nextAuto = { ...state.automation, ...rest };
-      if ('enabled' in rest || 'autoSummary' in rest) {
-        const on = Boolean('enabled' in rest ? rest.enabled : rest.autoSummary);
-        nextAuto.enabled = on;
-        nextAuto.autoSummary = on;
-      }
-      if ('mode' in rest && ['remind', 'draft', 'commit', 'commit_hide'].includes(rest.mode)) {
-        nextAuto.mode = rest.mode;
-        nextAuto.autoCommit = rest.mode === 'commit_hide' || rest.mode === 'commit';
-        if (!('hideOnCommit' in rest)) {
-          if (rest.mode === 'commit_hide') nextAuto.hideOnCommit = true;
-          else if (rest.mode === 'commit') nextAuto.hideOnCommit = false;
-        }
-      } else if ('autoCommit' in rest) {
-        nextAuto.autoCommit = !!rest.autoCommit;
-        nextAuto.mode = rest.autoCommit ? (nextAuto.hideOnCommit === false ? 'commit' : 'commit_hide') : (['commit_hide', 'commit'].includes(nextAuto.mode) ? 'draft' : (nextAuto.mode || 'draft'));
-      }
-      if ('hideOnCommit' in rest) {
-        nextAuto.hideOnCommit = Boolean(rest.hideOnCommit);
-      }
-      if ('autoHidePreserveRecent' in rest) {
-        nextAuto.autoHidePreserveRecent = Math.max(2, Math.min(200, Math.round(Number(rest.autoHidePreserveRecent) || 2)));
-      }
-      if ('epicEnabled' in rest) {
-        nextAuto.epicEnabled = rest.epicEnabled !== false;
-      }
-      if ('epicAfterStages' in rest) {
-        nextAuto.epicAfterStages = Math.max(2, Math.min(50, Math.round(Number(rest.epicAfterStages) || defaultAutomation.epicAfterStages)));
-      }
-      state.automation = nextAuto;
-      if (customApi && typeof customApi === 'object') {
-        const nextCustom = { ...state.automation.customApi, ...customApi };
-        if (customApi.apiKey === undefined) {
-          nextCustom.apiKey = normalizeCustomApiBaseUrl(nextCustom.baseUrl || '') === normalizeCustomApiBaseUrl(state.automation.customApi?.baseUrl || '')
-            ? (state.automation.customApi?.apiKey || '')
-            : '';
-        }
-        state.automation.customApi = nextCustom;
-        if (nextCustom.baseUrl && nextCustom.model) rememberRecentModel(nextCustom.baseUrl, nextCustom.model, 'chat');
-      }
-    }
-    if (patch.injection && typeof patch.injection === 'object') {
-      const nextInj = { ...state.injection, ...patch.injection };
-      if (patch.injection.stageOnDemand === undefined && state.injection?.stageOnDemand !== undefined) {
-        nextInj.stageOnDemand = state.injection.stageOnDemand;
-      }
-      if ('depth' in patch.injection) {
-        nextInj.depth = normalizeInjectionDepth(patch.injection.depth, defaultState.injection.depth);
-      }
-      state.injection = nextInj;
-      vectorDirty = true;
-    }
-    if (patch.sendTrim && typeof patch.sendTrim === 'object') {
-      state.sendTrim = { ...state.sendTrim, ...patch.sendTrim };
-    }
-    if (patch.autoHideRecent && typeof patch.autoHideRecent === 'object') {
-      const previous = state.autoHideRecent;
-      state.autoHideRecent = { ...previous, enabled: patch.autoHideRecent.enabled ?? previous.enabled,
-        preserveRecent: Math.max(2, Math.min(200, Math.round(Number(patch.autoHideRecent.preserveRecent ?? previous.preserveRecent) || 2))) };
-      if (!state.autoHideRecent.enabled) cancelAutoHideRecent();
-      else if (!previous.enabled || previous.preserveRecent !== state.autoHideRecent.preserveRecent) scheduleAutoHideRecent('settings');
-    }
-    if (patch.generationPrompts && typeof patch.generationPrompts === 'object') {
-      const nextPrompts = { ...state.generationPrompts, ...patch.generationPrompts };
-      if (nextPrompts.summaryLength === 'standard') nextPrompts.summaryLength = 'balanced';
-      state.generationPrompts = nextPrompts;
-    }
-    if (patch.facts && typeof patch.facts === 'object') {
-      factsController.updateSettings(patch.facts);
-    }
-    if (patch.vector && typeof patch.vector === 'object') {
-      const { customApi, queryCustomApi, rerankCustomApi, ...rest } = patch.vector;
-      if (typeof rest.rerankEnabled === 'boolean') {
-        rest.rerankMode = rest.rerankEnabled ? 'api' : 'hybrid';
-      }
-      const hasExplicitTier = Object.hasOwn(rest, 'maxSummaryRecall') || Object.hasOwn(rest, 'fullRecallCount');
-      if (hasExplicitTier) {
-        rest.explicitTierLimits = rest.maxSummaryRecall != null || rest.fullRecallCount != null;
-      } else if (Object.hasOwn(rest, 'topK')) {
-        // Updating Top-K from preferences unlocks legacy hidden tier caps so Top-K controls recall ceiling.
-        rest.maxSummaryRecall = null;
-        rest.fullRecallCount = null;
-        rest.explicitTierLimits = false;
-      }
-      if (typeof rest.smartEnhanceEnabled === 'boolean') {
-        const on = rest.smartEnhanceEnabled;
-        for (const key of SMART_ENHANCE_FLAG_KEYS) {
-          if (!Object.hasOwn(rest, key)) rest[key] = on;
-        }
-        delete rest.smartEnhanceEnabled;
-        rest.smartEnhanceVersion = SMART_ENHANCE_MIGRATION_VERSION;
-      }
-      if (SMART_ENHANCE_FLAG_KEYS.some(key => Object.hasOwn(rest, key))) {
-        rest.smartEnhanceVersion = SMART_ENHANCE_MIGRATION_VERSION;
-      }
-      state.vectorMemory = { ...state.vectorMemory, ...rest };
-      if (customApi && typeof customApi === 'object') {
-        const next = { ...state.vectorMemory.customApi, ...customApi };
-        if (customApi.limits !== undefined) next.limits = normalizeEmbedLimits(customApi.limits);
-        if (customApi.apiKey === undefined) {
-          next.apiKey = normalizeCustomApiBaseUrl(next.baseUrl || '') === normalizeCustomApiBaseUrl(state.vectorMemory.customApi?.baseUrl || '')
-            ? (state.vectorMemory.customApi?.apiKey || '')
-            : '';
-        }
-        state.vectorMemory.customApi = next;
-        if (next.baseUrl && next.model) rememberRecentModel(next.baseUrl, next.model, 'embedding');
-      }
-      if (queryCustomApi && typeof queryCustomApi === 'object') {
-        const next = { ...state.vectorMemory.queryCustomApi, ...queryCustomApi };
-        if (queryCustomApi.apiKey === undefined) {
-          next.apiKey = normalizeCustomApiBaseUrl(next.baseUrl || '') === normalizeCustomApiBaseUrl(state.vectorMemory.queryCustomApi?.baseUrl || '')
-            ? (state.vectorMemory.queryCustomApi?.apiKey || '')
-            : '';
-        }
-        state.vectorMemory.queryCustomApi = next;
-        const qUrl = next.baseUrl || state.vectorMemory.customApi?.baseUrl || phoneEmbedBridge.endpoint?.().baseUrl || '';
-        if (qUrl && next.model) rememberRecentModel(qUrl, next.model, 'chat');
-      }
-      if (rerankCustomApi && typeof rerankCustomApi === 'object') {
-        const next = { ...state.vectorMemory.rerankCustomApi, ...rerankCustomApi };
-        if (rerankCustomApi.apiKey === undefined) {
-          next.apiKey = normalizeCustomApiBaseUrl(next.baseUrl || '') === normalizeCustomApiBaseUrl(state.vectorMemory.rerankCustomApi?.baseUrl || '')
-            ? (state.vectorMemory.rerankCustomApi?.apiKey || '')
-            : '';
-        }
-        state.vectorMemory.rerankCustomApi = next;
-        const rUrl = next.baseUrl || state.vectorMemory.customApi?.baseUrl || phoneEmbedBridge.endpoint?.().baseUrl || '';
-        if (rUrl && next.model) rememberRecentModel(rUrl, next.model, 'rerank');
-      }
-      vectorDirty = true;
-    }
-    if (rescan) scanBakemonoBlocks({ persist: false, render: false });
-    if (vectorDirty || rescan) {
-      cancelVectorRecall();
-      invalidateRecallCache(state);
-    }
-    if (vectorDirty && state.vectorMemory?.enabled) markVectorIndexDirty('设置已变更', state);
-    else if (vectorDirty) vectorMemoryService.scheduleSidecarSave(state);
-    syncInlineGenerationPrompts();
-    syncInjection();
-    saveState({ skipHostSave: true });
-    persistSharedConfigurationFromState(state);
-    await saveChatConditional();
-    emitStory({ scope: RENDER_SCOPES.ALL });
-    return snapshot();
-  }
+  const {
+    savePreset,
+    applyPreset,
+    deletePreset,
+    applyMode,
+    disableForChat,
+    saveSettings,
+    exportConfig,
+    importConfig,
+  } = createStorySettingsController({
+    constants: {
+      storageKey: STORY_STORAGE_KEY,
+      renderScopes: RENDER_SCOPES,
+      areaPresetScopes,
+      defaultPrompts: {
+        story: defaultStoryGenerationPrompt,
+        missing: defaultMissingSummaryPrompt,
+        stage: defaultStageGenerationPrompt,
+        epic: defaultEpicGenerationPrompt,
+        facts: defaultFactsPrompt,
+      },
+      defaultAutomation,
+      defaultState,
+      defaultPromptPreset,
+      defaultGenericPromptPreset,
+    },
+    store: {
+      getExtensionRoot: () => extensionSettingsProxy,
+      getChatMetadata,
+      isActivated,
+      requireActive,
+      ensureGlobalSettings,
+      saveGlobalSettings,
+      setAutoActivatePreference,
+      saveState,
+      saveChatConditional,
+      snapshot,
+    },
+    presets: {
+      isBuiltInPresetId,
+      makeAreaPresetId,
+      makePresetId,
+      getPromptPresets,
+      getAreaPresets,
+      setSelectedAreaPresetId,
+      getSelectedAreaPresetId,
+      setSelectedPromptPresetId,
+      getSelectedPromptPresetId,
+    },
+    configSync: {
+      setActiveGlobalConfig,
+      getConfigPayloadFromState,
+      applySharedConfigToState,
+      persistSharedConfigurationFromState,
+      applyModeToState,
+      updateFactsSettings: patch => factsController.updateSettings(patch),
+    },
+    runtime: {
+      teardownChatRuntime,
+      scanBakemonoBlocks,
+      syncInlineGenerationPrompts,
+      syncInjection,
+      cancelAutoHideRecent,
+      scheduleAutoHideRecent,
+      cancelVectorRecall,
+      invalidateRecallCache,
+      markVectorIndexDirty,
+      scheduleSidecarSave: state => vectorMemoryService.scheduleSidecarSave(state),
+      getPhoneEmbedEndpoint: () => phoneEmbedBridge.endpoint?.() || null,
+    },
+    emitters: { emitStory, clone },
+  });
 
   async function scanNow() {
     const state = requireActive();
@@ -4834,6 +3753,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   } = {}) {
     const state = requireActive({ mutating: true });
     assertDialogOwner(chatToken);
+    const { distributeFloorIds, parseExternalMemoryInput } = await import('./core/story/features/external-memory-import.js');
     const parsed = parseExternalMemoryInput(text, { title, splitMode, maxChunkChars });
     if (parsed.error) throw new Error(parsed.error);
     if (!parsed.chunks.length) {
@@ -4954,7 +3874,8 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
   async function reviewDraft({ id, action, content } = {}) {
     let state = requireActive({ mutating: true });
     let reviewResult = { ok: true, action: String(action || ''), beforeCount: (state.drafts || []).length, committedCount: 0, remainingCount: (state.drafts || []).length };
-    if (action === 'applyAll') {
+    if (action === 'applyAll' || action === 'applyAllValid') {
+      const acceptValidOnly = action === 'applyAllValid';
       const owner = captureCurrentOwnership();
       const beforeIds = new Set((state.drafts || []).map(d => d.id));
       const beforeCount = beforeIds.size;
@@ -4967,7 +3888,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         const remaining = [...(state.drafts || [])].filter(d => beforeIds.has(d.id) && d.metadata?.appendMode !== 'missing_summary');
         for (const draft of remaining) {
           summaryReviewState(owner);
-          await commitDraft(draft.id, null, { callerReportsFailure: true });
+          await commitDraft(draft.id, null, { callerReportsFailure: true, ...(acceptValidOnly ? { acceptValidOnly: true } : {}) });
         }
         state = summaryReviewState(owner);
         const afterDrafts = Array.isArray(state.drafts) ? state.drafts : [];
@@ -4976,7 +3897,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         reviewResult = {
           ok: remainingFromBatch.length === 0 && committedCount > 0,
           partial: committedCount > 0 && remainingFromBatch.length > 0,
-          action: 'applyAll',
+          action,
           beforeCount,
           committedCount,
           remainingCount: afterDrafts.length,
@@ -5222,6 +4143,13 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return snapshot();
   }
 
+  async function resolveAllFactConflicts(choice) {
+    requireActive();
+    factsController.resolveAllConflicts(choice === 'accept' ? 'accept' : 'dismiss');
+    emitStory({ scope: RENDER_SCOPES.DRAFTS });
+    return snapshot();
+  }
+
   async function undoFacts() {
     requireActive();
     await factsController.undoLast();
@@ -5266,498 +4194,30 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
    * and scoped visible chat floors. Works even when vector memory is disabled,
    * never mutates vectorMemory state, and strictly obeys current rollback/branch scope.
    */
-  function localSearch(query = '') {
-    const state = requireActive();
-    const cleanQuery = String(query || '').trim();
-    if (!cleanQuery) {
-      return {
-        query: '',
-        hits: [],
-        localDirectSearch: true,
-        recallDiagnostics: null,
-        lastRecallSkippedReason: '',
-      };
-    }
-    const chatList = getChat() || [];
-    const scope = buildSourceValidityScope({
-      state,
-      chat: chatList,
-      chatIdentity: getChatIdentity(),
-    });
-    const summariesSnap = buildSummariesSnapshot(state, scope);
-    const scopedFacts = scope.buildScopedFactsState(factsController.facts(state));
-    const explicitPov = resolveExplicitPerspective(state);
-    const visibleFacts = explicitPov ? filterFactsForPerspective(scopedFacts, explicitPov) : scopedFacts;
-
-    // Optional direct floor lookup (`#42` or `第42楼`)
-    const floorPinMatch = cleanQuery.match(/^(?:#|第\s*)(\d+)\s*楼?$/);
-    const pinnedFloor = floorPinMatch ? Number(floorPinMatch[1]) : null;
-
-    const docs = [];
-    const summaryByFloor = new Map();
-    const allSums = [
-      ...(summariesSnap.story || []),
-      ...(summariesSnap.stage || []),
-      ...(summariesSnap.epic || []),
-    ].filter(r => r && r.valid !== false);
-
-    for (const row of allSums) {
-      const meta = parseSummaryReadableMeta(row);
-      const anchor = Number.isInteger(Number(row.sourceEnd)) && Number(row.sourceEnd) >= 0
-        ? Number(row.sourceEnd)
-        : (Number.isInteger(Number(row.sourceStart)) && Number(row.sourceStart) >= 0 ? Number(row.sourceStart) : -1);
-      if (row.kind === 'story' && anchor >= 0 && !summaryByFloor.has(anchor)) {
-        summaryByFloor.set(anchor, row);
-      }
-      docs.push({
-        id: `local:sum:${row.hash}`,
-        kind: 'summary',
-        recallTier: row.kind === 'story' ? 'summary' : 'event',
-        title: meta.cleanTitle || row.title || row.kindLabel,
-        text: meta.cleanBody,
-        preview: meta.excerpt.slice(0, 220),
-        messageId: anchor,
-        summaryHash: row.hash,
-        sourceFloors: Array.isArray(row.sourceMessageIds) ? [...row.sourceMessageIds] : [],
-        fields: {
-          title: meta.cleanTitle,
-          entities: [meta.location, meta.time, ...meta.participants.map(p => p.name)].filter(Boolean).join(' '),
-          body: meta.cleanBody,
-        },
-      });
-    }
-
-    for (const card of visibleFacts.cards || []) {
-      const fieldText = Object.entries(card.fields || {})
-        .filter(([, v]) => String(v || '').trim())
-        .map(([k, v]) => `${k}：${String(v).trim()}`)
-        .join('\n');
-      const msList = allCardMilestones(card);
-      const msText = msList.map(m => m.text).filter(Boolean).join('\n');
-      const fullText = [fieldText, msText].filter(Boolean).join('\n');
-      if (!fullText && !card.name) continue;
-      const evFloors = (card.evidenceFloors?.length ? card.evidenceFloors : (card.floors || []))
-        .map(Number)
-        .filter(n => Number.isInteger(n) && n >= 0);
-      docs.push({
-        id: `local:card:${card.id}`,
-        kind: 'fact',
-        recallTier: 'fact',
-        isFactMilestone: true,
-        title: `${factKindLabels[card.kind] || card.kind} · ${card.name}`,
-        text: fullText || card.name,
-        preview: formatSearchHitReadableText(fullText || card.name, { singleLine: true }).slice(0, 220),
-        messageId: evFloors.length ? Math.max(...evFloors) : -1,
-        cardId: card.id,
-        sourceFloors: evFloors,
-        fields: {
-          title: `${card.name} ${(card.aliases || []).join(' ')}`,
-          entities: `${card.name} ${(card.aliases || []).join(' ')} ${(card.triggers || []).join(' ')}`,
-          body: fullText,
-        },
-      });
-    }
-
-    // Bound visible prose floor scan to keep 10k+ floor chats instantaneous (< 25 ms)
-    const maxAllowedFloor = Number.isFinite(scope.effectiveMaxFloor) && scope.effectiveMaxFloor >= 0
-      ? Math.min(chatList.length - 1, scope.effectiveMaxFloor)
-      : chatList.length - 1;
-    const floorScanLimit = 1200;
-    const floorStart = Math.max(0, maxAllowedFloor - floorScanLimit + 1);
-    const excludeTagList = parseList(state.scanRules?.excludeTags || '');
-    for (let fl = floorStart; fl <= maxAllowedFloor; fl += 1) {
-      const msg = chatList[fl];
-      if (!msg || msg.is_system) continue;
-      const rawMes = String(msg.mes || '');
-      const stripped = excludeTagList.length ? stripConfiguredTags(rawMes, excludeTagList) : rawMes;
-      const cleanProse = formatSearchHitReadableText(stripped || rawMes);
-      if (!cleanProse) continue;
-      const sumRow = summaryByFloor.get(fl);
-      docs.push({
-        id: `local:floor:${fl}`,
-        kind: 'floor',
-        recallTier: 'full',
-        title: `第 ${fl} 楼 · ${String(msg.name || (msg.is_user ? '你' : '角色'))}`,
-        text: cleanProse,
-        preview: formatSearchHitReadableText(cleanProse, { singleLine: true }).slice(0, 220),
-        messageId: fl,
-        summaryHash: sumRow?.hash || '',
-        companionSummary: sumRow ? parseSummaryReadableMeta(sumRow).cleanBody : '',
-        sourceFloors: [fl],
-        fields: {
-          title: `${fl} ${msg.name || ''}`,
-          entities: String(msg.name || ''),
-          body: cleanProse.slice(0, 1200),
-        },
-      });
-    }
-
-    const qLower = cleanQuery.toLowerCase();
-    const rawKeywords = cleanQuery.split(/[\s，,。？！?!、；;：:（）()「」『』]+/).filter(k => k.length >= 2);
-    const searchTokens = [...new Set([...rawKeywords, ...tokenizeBm25Text(cleanQuery, { includeShortUnigrams: cleanQuery.length <= 4 })])];
-
-    const bm25 = createBm25Index();
-    const bm25Records = docs.map(d => ({
-      id: d.id,
-      title: d.fields.title || d.title || '',
-      summary: d.fields.entities || '',
-      text: d.fields.body || d.text || '',
-    }));
-    const bm25Scored = bm25.score(bm25Records, searchTokens, rawKeywords.length ? rawKeywords : [cleanQuery]);
-
-    const scored = [];
-    for (let i = 0; i < docs.length; i += 1) {
-      const d = docs[i];
-      const bRes = bm25Scored[i] || {};
-      const hay = `${d.title}\n${d.fields.entities}\n${d.text}`.toLowerCase();
-      let score = Number(bRes.bm25Score || 0) + Number(bRes.lexicalScore || 0) * 2.5;
-      const matched = [...(bRes.matchedKeywords || [])];
-      if (pinnedFloor !== null && (d.messageId === pinnedFloor || d.sourceFloors.includes(pinnedFloor))) {
-        score += 10;
-        matched.push(`第 ${pinnedFloor} 楼`);
-      }
-      if (hay.includes(qLower)) {
-        score += 4.5;
-        if (!matched.includes(cleanQuery)) matched.push(cleanQuery);
-      }
-      for (const kw of rawKeywords) {
-        if (hay.includes(kw.toLowerCase())) {
-          score += 1.6;
-          if (!matched.includes(kw)) matched.push(kw);
-        }
-      }
-      if (score <= 0) continue;
-      if (d.kind === 'summary') score *= 1.15;
-      else if (d.kind === 'fact') score *= 1.1;
-      scored.push({ doc: d, score, matched: matched.slice(0, 4) });
-    }
-
-    scored.sort((a, b) => b.score - a.score || (b.doc.messageId - a.doc.messageId));
-    const maxScore = scored[0]?.score || 1;
-    const deduped = [];
-    const seenKeys = new Set();
-    for (const item of scored) {
-      const d = item.doc;
-      const key = d.summaryHash ? `sum:${d.summaryHash}` : (d.cardId ? `card:${d.cardId}` : `fl:${d.messageId}`);
-      if (seenKeys.has(key)) continue;
-      seenKeys.add(key);
-      deduped.push({
-        id: d.id,
-        title: d.title,
-        messageId: d.messageId,
-        score: Number(Math.min(1, item.score / maxScore).toFixed(3)),
-        lexicalScore: Number(Math.min(1, item.score / maxScore).toFixed(3)),
-        similarity: 0,
-        graphScore: 0,
-        preview: d.preview,
-        text: d.text,
-        ...(d.companionSummary ? { companionSummary: d.companionSummary } : {}),
-        ...(d.summaryHash ? { summaryHash: d.summaryHash } : {}),
-        ...(d.cardId ? { cardId: d.cardId } : {}),
-        ...(d.isFactMilestone ? { isFactMilestone: true } : {}),
-        matchedTerms: item.matched,
-        matchedKeywords: item.matched,
-        decisionReason: '本地档案直搜（0 费用）',
-        recallTier: d.recallTier,
-        localDirectSearch: true,
-        sourceFloors: d.sourceFloors,
-      });
-      if (deduped.length >= 12) break;
-    }
-
-    return {
-      query: cleanQuery,
-      hits: deduped,
-      localDirectSearch: true,
-      recallDiagnostics: null,
-      lastRecallSkippedReason: '',
-    };
-  }
-
-  function normalizeArchiveViewState(state) {
-    if (!state || typeof state !== 'object') return { version: 1, bookmarks: {}, motifOverrides: {} };
-    if (!state.archiveView || typeof state.archiveView !== 'object') {
-      state.archiveView = { version: 1, bookmarks: {}, motifOverrides: {} };
-    }
-    if (!state.archiveView.bookmarks || typeof state.archiveView.bookmarks !== 'object') {
-      state.archiveView.bookmarks = {};
-    }
-    if (!state.archiveView.motifOverrides || typeof state.archiveView.motifOverrides !== 'object') {
-      state.archiveView.motifOverrides = {};
-    }
-    state.archiveView.version = 1;
-    return state.archiveView;
-  }
-
-  function resolveScopedArchiveView(state, summariesSnap, visibleCards = [], scope = null) {
-    const raw = state?.archiveView;
-    if (!raw || typeof raw !== 'object') {
-      return { version: 1, bookmarks: {}, motifOverrides: {} };
-    }
-    const curSaveScope = getChatIdentity();
-    const maxLiveFloor = Number.isInteger(scope?.effectiveMaxFloor)
-      ? scope.effectiveMaxFloor
-      : (Array.isArray(getChat()) && getChat().length ? getChat().length - 1 : -1);
-    const allRows = [
-      ...(summariesSnap?.story || []),
-      ...(summariesSnap?.stage || []),
-      ...(summariesSnap?.epic || []),
-    ].filter(r => r && r.valid !== false && r.hash);
-    const rowByKey = new Map();
-    const rowByHash = new Map();
-    for (const row of allRows) {
-      if (row.key) rowByKey.set(row.key, row);
-      if (row.hash) rowByHash.set(row.hash, row);
-    }
-    const validCardIds = new Set((visibleCards || []).filter(c => c && c.id).map(c => c.id));
-
-    const matchesSummaryEntry = (entryKey, entry) => {
-      if (!entry || typeof entry !== 'object') return null;
-      if (curSaveScope && entry.saveScope && entry.saveScope !== curSaveScope) return null;
-      const lookupKey = String(entry.summaryKey || entryKey || '').replace(/^summary:/, '');
-      const row = (lookupKey && rowByKey.get(lookupKey)) || (entry.summaryHash && rowByHash.get(entry.summaryHash)) || null;
-      if (!row || row.valid === false) return null;
-      if (entry.summaryHash && row.hash !== entry.summaryHash) return null;
-      if (entry.swipeVariant && row.swipeVariant && entry.swipeVariant !== row.swipeVariant) return null;
-      if (entry.sourceRevision && row.sourceRevision && entry.sourceRevision !== row.sourceRevision) return null;
-      const floors = Array.isArray(entry.sourceFloors) ? entry.sourceFloors.map(Number).filter(Number.isInteger) : [];
-      if (!row.carriedOver && !row.externalImport && maxLiveFloor >= 0 && floors.some(fl => fl > maxLiveFloor)) return null;
-      return row;
-    };
-
-    const validBookmarks = {};
-    for (const [k, entry] of Object.entries(raw.bookmarks || {})) {
-      const row = matchesSummaryEntry(k, entry);
-      if (!row) continue;
-      validBookmarks[row.key || row.hash] = {
-        summaryKey: row.key || row.hash,
-        summaryHash: row.hash,
-        sourceRevision: row.sourceRevision || '',
-        swipeVariant: row.swipeVariant || '',
-        createdAt: entry.createdAt || '',
-      };
-    }
-
-    const validOverrides = {};
-    for (const [k, entry] of Object.entries(raw.motifOverrides || {})) {
-      if (!entry || typeof entry !== 'object') continue;
-      if (curSaveScope && entry.saveScope && entry.saveScope !== curSaveScope) continue;
-      const motifId = String(entry.motifId || '').trim();
-      if (motifId !== 'none' && !isValidSouvenirId(motifId)) continue;
-      if (k.startsWith('card:')) {
-        const cid = k.slice(5);
-        if (!cid || !validCardIds.has(cid)) continue;
-        validOverrides[k] = { targetKey: k, motifId, updatedAt: entry.updatedAt || '' };
-        continue;
-      }
-      const row = matchesSummaryEntry(k, entry);
-      if (!row) continue;
-      const normalizedKey = `summary:${row.key || row.hash}`;
-      validOverrides[normalizedKey] = {
-        targetKey: normalizedKey,
-        summaryKey: row.key || row.hash,
-        summaryHash: row.hash,
-        sourceRevision: row.sourceRevision || '',
-        swipeVariant: row.swipeVariant || '',
-        motifId,
-        updatedAt: entry.updatedAt || '',
-      };
-    }
-    return { version: 1, bookmarks: validBookmarks, motifOverrides: validOverrides };
-  }
-
-  async function toggleArchiveBookmark({ summaryKey = '', summaryHash = '', sourceRevision = '', swipeVariant = '', sourceFloors = [] } = {}) {
-    const state = requireActive();
-    const av = normalizeArchiveViewState(state);
-    const chatList = getChat() || [];
-    const scope = buildSourceValidityScope({ state, chat: chatList, chatIdentity: getChatIdentity() });
-    const summariesSnap = buildSummariesSnapshot(state, scope);
-    const allRows = [...(summariesSnap.story || []), ...(summariesSnap.stage || []), ...(summariesSnap.epic || [])];
-    const row = allRows.find(r => r && r.valid !== false && ((summaryKey && r.key === summaryKey) || (summaryHash && r.hash === summaryHash))) || null;
-    if (!row) throw new Error('这条剧情摘要已失效或不存在，无法收藏');
-    const canonicalKey = row.key || row.hash;
-    const curSaveScope = getChatIdentity();
-    const existingKey = Object.keys(av.bookmarks).find(k => {
-      const ent = av.bookmarks[k];
-      return ent
-        && (k === canonicalKey || ent.summaryHash === row.hash)
-        && ent.summaryHash === row.hash
-        && (!ent.saveScope || !curSaveScope || ent.saveScope === curSaveScope)
-        && (!ent.swipeVariant || !row.swipeVariant || ent.swipeVariant === row.swipeVariant)
-        && (!ent.sourceRevision || !row.sourceRevision || ent.sourceRevision === row.sourceRevision);
-    }) || '';
-    let bookmarked = false;
-    if (existingKey) {
-      delete av.bookmarks[existingKey];
-      if (existingKey !== canonicalKey) delete av.bookmarks[canonicalKey];
-      bookmarked = false;
-    } else {
-      av.bookmarks[canonicalKey] = {
-        summaryKey: canonicalKey,
-        summaryHash: row.hash,
-        sourceRevision: row.sourceRevision || String(sourceRevision || ''),
-        swipeVariant: row.swipeVariant || String(swipeVariant || ''),
-        sourceFloors: Array.isArray(row.sourceMessageIds) && row.sourceMessageIds.length
-          ? [...row.sourceMessageIds]
-          : (Array.isArray(sourceFloors) ? sourceFloors.map(Number).filter(Number.isInteger) : []),
-        carriedOver: Boolean(row.carriedOver),
-        externalImport: Boolean(row.externalImport),
-        saveScope: curSaveScope,
-        createdAt: new Date().toISOString(),
-      };
-      bookmarked = true;
-    }
-    saveState();
-    emitStory({ scope: RENDER_SCOPES.SUMMARY });
-    return { bookmarked, snapshot: snapshot() };
-  }
-
-  async function setArchiveMotif({ targetKey = '', summaryKey = '', summaryHash = '', cardId = '', motifId = '', sourceRevision = '', swipeVariant = '', sourceFloors = [] } = {}) {
-    const state = requireActive();
-    const av = normalizeArchiveViewState(state);
-    const cleanMotif = String(motifId || '').trim();
-    if (cleanMotif && cleanMotif !== 'none' && !isValidSouvenirId(cleanMotif)) {
-      throw new Error('所选纪念插画不存在');
-    }
-    const curSaveScope = getChatIdentity();
-    if (cardId || String(targetKey).startsWith('card:')) {
-      const cid = String(cardId || String(targetKey).slice(5)).trim();
-      if (!cid) throw new Error('缺少目标档案卡 ID');
-      const key = `card:${cid}`;
-      if (!cleanMotif) {
-        delete av.motifOverrides[key];
-      } else {
-        av.motifOverrides[key] = {
-          targetKey: key,
-          motifId: cleanMotif,
-          saveScope: curSaveScope,
-          updatedAt: new Date().toISOString(),
-        };
-      }
-      saveState();
-      emitStory({ scope: RENDER_SCOPES.SUMMARY });
-      return { motifId: cleanMotif, snapshot: snapshot() };
-    }
-
-    const chatList = getChat() || [];
-    const scope = buildSourceValidityScope({ state, chat: chatList, chatIdentity: getChatIdentity() });
-    const summariesSnap = buildSummariesSnapshot(state, scope);
-    const allRows = [...(summariesSnap.story || []), ...(summariesSnap.stage || []), ...(summariesSnap.epic || [])];
-    const lookupKey = String(summaryKey || String(targetKey).replace(/^summary:/, '')).trim();
-    const row = allRows.find(r => r && r.valid !== false && ((lookupKey && r.key === lookupKey) || (summaryHash && r.hash === summaryHash))) || null;
-    if (!row) throw new Error('这条剧情摘要已失效或不存在，无法设置插画');
-    const canonicalSummaryKey = row.key || row.hash;
-    const key = `summary:${canonicalSummaryKey}`;
-    for (const oldKey of Object.keys(av.motifOverrides)) {
-      if (oldKey !== key && oldKey.startsWith('summary:') && av.motifOverrides[oldKey]?.summaryHash === row.hash) {
-        delete av.motifOverrides[oldKey];
-      }
-    }
-    if (!cleanMotif) {
-      delete av.motifOverrides[key];
-    } else {
-      av.motifOverrides[key] = {
-        targetKey: key,
-        summaryKey: canonicalSummaryKey,
-        summaryHash: row.hash,
-        sourceRevision: row.sourceRevision || String(sourceRevision || ''),
-        swipeVariant: row.swipeVariant || String(swipeVariant || ''),
-        sourceFloors: Array.isArray(row.sourceMessageIds) && row.sourceMessageIds.length
-          ? [...row.sourceMessageIds]
-          : (Array.isArray(sourceFloors) ? sourceFloors.map(Number).filter(Number.isInteger) : []),
-        carriedOver: Boolean(row.carriedOver),
-        externalImport: Boolean(row.externalImport),
-        motifId: cleanMotif,
-        saveScope: curSaveScope,
-        updatedAt: new Date().toISOString(),
-      };
-    }
-    saveState();
-    emitStory({ scope: RENDER_SCOPES.SUMMARY });
-    return { motifId: cleanMotif, snapshot: snapshot() };
-  }
-
-  /**
-   * On-demand read-only grounded story dossier for a single Archive card.
-   * Zero API calls; strictly respects rollback/branch scope and explicit POV.
-   */
-  function getCardDossier(cardId = '') {
-    const state = ensureState();
-    if (!state || !isActivated()) return null;
-    const chatList = getChat() || [];
-    const scope = buildSourceValidityScope({
-      state,
-      chat: chatList,
-      chatIdentity: getChatIdentity(),
-    });
-    const scopedFacts = scope.buildScopedFactsState(factsController.facts(state));
-    const explicitPov = resolveExplicitPerspective(state);
-    const visibleFacts = explicitPov ? filterFactsForPerspective(scopedFacts, explicitPov) : scopedFacts;
-    const card = (visibleFacts.cards || []).find(c => c.id === cardId);
-    if (!card) return null;
-
-    const summariesSnap = buildSummariesSnapshot(state, scope);
-    const validHashSet = new Set([
-      ...(summariesSnap.story || []),
-      ...(summariesSnap.stage || []),
-      ...(summariesSnap.epic || []),
-    ].filter(r => r && r.valid !== false && r.hash).map(r => r.hash));
-    const overlayEntries = collectScopedOverlayEntries(state, scope).filter(ent =>
-      !validHashSet.size || !ent.summaryHash || validHashSet.has(ent.summaryHash)
-    );
-    const validEpistemicFacts = resolveScopedEpistemicFacts(state, scope);
-
-    let stateLedger = null;
-    if (card.kind === 'item') {
-      try {
-        const candidateFloors = new Set([
-          ...(card.evidenceFloors || []),
-          ...(card.floors || []),
-          ...(card.milestones || []).map(m => Number(m.floor)),
-        ].map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < chatList.length));
-        const candidateRecords = [];
-        for (const fl of [...candidateFloors].slice(-24)) {
-          const msg = chatList[fl];
-          if (!msg || msg.is_system) continue;
-          candidateRecords.push({
-            messageId: fl,
-            bodyText: String(msg.mes || ''),
-            speaker: String(msg.name || ''),
-            role: msg.is_user ? 'user' : 'assistant',
-            swipeKey: getMessageVariantKey(msg),
-          });
-        }
-        stateLedger = buildTemporalStateLedger({
-          scopedFacts: visibleFacts,
-          candidateRecords,
-          perspective: explicitPov,
-          queryText: card.name,
-        });
-      } catch {}
-    }
-
-    const normalizedCard = {
-      ...card,
-      kindLabel: factKindLabels[card.kind] || card.kind,
-      milestones: allCardMilestones(card),
-      evidenceFloors: card.evidenceFloors?.length ? card.evidenceFloors : (card.floors || []),
-    };
-    const normalizedAllCards = (visibleFacts.cards || []).map(c => ({
-      ...c,
-      kindLabel: factKindLabels[c.kind] || c.kind,
-    }));
-
-    return buildCardDossier(normalizedCard, {
-      summaries: summariesSnap,
-      allCards: normalizedAllCards,
-      cardHistory: factCardHistory(card.id) || [],
-      overlayEntries,
-      epistemicFacts: validEpistemicFacts,
-      stateLedger,
-      userName: String(getCtx()?.name1 || '').trim(),
-      perspectiveMode: explicitPov ? 'character' : 'omniscient',
-    });
-  }
+  const {
+    localSearch,
+    resolveScopedArchiveView,
+    toggleArchiveBookmark,
+    setArchiveMotif,
+    getCardDossier,
+  } = createStoryArchiveSearchController({
+    getCtx,
+    getChat,
+    getChatIdentity,
+    isActivated,
+    ensureState,
+    requireActive,
+    getFacts: state => factsController.facts(state),
+    factCardHistory,
+    buildSummariesSnapshot,
+    collectScopedOverlayEntries,
+    resolveScopedEpistemicFacts,
+    getMessageVariantKey,
+    saveState,
+    emitStory,
+    snapshot,
+    renderScopeSummary: RENDER_SCOPES.SUMMARY,
+  });
 
   async function vectorSearch(query = '', { previewOnly = false, allowLocalFallback = false } = {}) {
     const state = requireActive();
@@ -5966,826 +4426,66 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     return true;
   }
 
-  function preserveImportedEndpoint(incomingApi, existingApi) {
-    if (!incomingApi || typeof incomingApi !== 'object') return incomingApi;
-    const next = clone(incomingApi);
-    const rawKey = typeof next.apiKey === 'string' ? next.apiKey.trim() : '';
-    const isRedacted = !rawKey || rawKey === '[已隐藏]' || rawKey === '[REDACTED]' || rawKey === '[REDACTED_CREDENTIAL]';
-    if (isRedacted) {
-      delete next.apiKey;
-      const incomingUrl = String(next.baseUrl || '').trim();
-      const existingUrl = String(existingApi?.baseUrl || '').trim();
-      const existingKey = String(existingApi?.apiKey || '').trim();
-      if (!incomingUrl && existingUrl && existingKey) {
-        next.baseUrl = existingUrl;
-        if (!String(next.model || '').trim() && String(existingApi?.model || '').trim()) {
-          next.model = existingApi.model;
-        }
-      }
-    }
-    return next;
-  }
-
-  function exportConfig(options = {}) {
-    const state = requireActive();
-    const payload = getConfigPayloadFromState(state);
-    const out = options?.includeSecrets === true ? payload : stripStoryConfigSecrets(payload);
-    return JSON.stringify(out, null, 2);
-  }
-
-  async function importConfig(jsonText) {
-    const state = requireActive();
-    let parsed;
-    try {
-      parsed = typeof jsonText === 'string' ? JSON.parse(jsonText) : clone(jsonText);
-    } catch {
-      throw new Error('配置内容不是有效的 JSON 格式');
-    }
-    if (!parsed || typeof parsed !== 'object') throw new Error('配置格式不正确');
-    const patch = {};
-    for (const key of ['stageSourceMode', 'outputMode', 'workflowMode', 'memoryStrategy', 'scanRules', 'turnSummary', 'inlineGeneration', 'automation', 'injection', 'sendTrim', 'autoHideRecent', 'generationPrompts']) {
-      if (parsed[key] !== undefined) patch[key] = clone(parsed[key]);
-    }
-    if (patch.automation?.customApi && typeof patch.automation.customApi === 'object') {
-      patch.automation = {
-        ...patch.automation,
-        customApi: preserveImportedEndpoint(patch.automation.customApi, state.automation?.customApi),
-      };
-    }
-    const flatPrompts = {};
-    for (const [srcKey, dstKey] of [['story', 'story'], ['missing', 'missing'], ['stage', 'stage'], ['epic', 'epic'], ['factsPrompt', 'facts'], ['summaryLength', 'summaryLength']]) {
-      if (typeof parsed[srcKey] === 'string' && parsed[srcKey].trim()) flatPrompts[dstKey] = parsed[srcKey];
-    }
-    if (Object.keys(flatPrompts).length) {
-      patch.generationPrompts = { ...(patch.generationPrompts || {}), ...flatPrompts };
-    }
-    if (parsed.factsSettings) patch.facts = clone(parsed.factsSettings);
-    else if (parsed.facts?.settings) patch.facts = clone(parsed.facts.settings);
-    else if (parsed.facts && typeof parsed.facts === 'object' && !Array.isArray(parsed.facts.cards)) patch.facts = clone(parsed.facts);
-    if (parsed.vectorMemory && typeof parsed.vectorMemory === 'object') {
-      const nextVec = clone(parsed.vectorMemory);
-      migrateLegacySmartEnhanceDefaults(nextVec);
-      if (nextVec.customApi && typeof nextVec.customApi === 'object') {
-        nextVec.customApi = preserveImportedEndpoint(nextVec.customApi, state.vectorMemory?.customApi);
-      }
-      if (nextVec.queryCustomApi && typeof nextVec.queryCustomApi === 'object') {
-        nextVec.queryCustomApi = preserveImportedEndpoint(nextVec.queryCustomApi, state.vectorMemory?.queryCustomApi);
-      }
-      if (nextVec.rerankCustomApi && typeof nextVec.rerankCustomApi === 'object') {
-        nextVec.rerankCustomApi = preserveImportedEndpoint(nextVec.rerankCustomApi, state.vectorMemory?.rerankCustomApi);
-      }
-      patch.vector = nextVec;
-    }
-    return await saveSettings(patch);
-  }
-
-  /**
-   * 打包当前聊天的记忆快照，供「本卡开新窗」与「跨卡记忆胶囊」共用。
-   */
-  async function prepareCarryOverSource({
-    includeFacts = true,
-    includeSummaries = true,
-    includeJournal = true,
-    keepRecentMessages = 0,
-    uncoveredMode = 'carry',
-    maxFloor = null,
-    sourceRangeLabel = '前情继承',
-  } = {}) {
-    const state = requireActive();
-    const oldCtx = getCtx();
-    const oldIdentity = getChatIdentity();
-    const oldMeta = getChatMetadata();
-    const oldChat = [...getChat()];
-    const cutoffFloor = normalizeCarryCutoffFloor(maxFloor, oldChat.length);
-    const effectiveRangeLabel = cutoffFloor !== null ? `${sourceRangeLabel}（截止第 ${cutoffFloor} 楼）` : sourceRangeLabel;
-    const nowIso = new Date().toISOString();
-    const isGroup = Boolean(oldCtx?.groupId !== undefined && oldCtx?.groupId !== null && oldCtx.groupId !== '');
-    const sourceCardName = String(
-      oldCtx?.name2
-      || oldCtx?.characters?.[oldCtx?.characterId]?.name
-      || (isGroup ? (oldCtx?.groups?.find?.(g => String(g?.id) === String(oldCtx.groupId))?.name || '群聊') : '')
-      || ''
-    ).trim();
-    const sourceScope = resolveChatScope(oldCtx);
-
-    // Always scan the current chat using the user's configured custom tags / rules so no custom summary blocks are missed.
-    scanBakemonoBlocks({ persist: false, render: false });
-
-    // Optional: consolidate uncovered recent summaries (including custom-tagged blocks) into stage summary before carrying over.
-    // Never mutate the original chat when branching from an intermediate cutoffFloor.
-    let stagedBeforeCarry = 0;
-    const normalizedUncoveredMode = (cutoffFloor === null && uncoveredMode === 'stage') ? 'stage' : 'carry';
-    if (includeSummaries && normalizedUncoveredMode === 'stage') {
-      const uncoveredBefore = getUnsummarizedStoryBlocks({ includeCovered: false });
-      if (uncoveredBefore.length > 0) {
-        const prevDraftIds = new Set((state.drafts || []).map(d => d.id));
-        const prevStageHashes = new Set((state.stageSummaries || []).map(s => s.hash));
-        const perBatch = Math.max(10, Number(state.generationTargets?.stage?.count || 10));
-        const targetConfig = {
-          mode: 'all',
-          batch: uncoveredBefore.length > perBatch,
-          count: perBatch,
-          includeCovered: false,
-          validOnly: true,
-        };
-        if (targetConfig.batch) await generateStageBatchTasks({ targetConfig });
-        else await generateStageDraft({ targetConfig });
-        await waitQueueIdle();
-        for (const draft of [...(state.drafts || [])]) {
-          if (!prevDraftIds.has(draft.id) && draft.kind === blockTypes.STAGE) {
-            await commitDraft(draft.id);
-          }
-        }
-        const addedStages = (state.stageSummaries || []).filter(s => s?.hash && !prevStageHashes.has(s.hash));
-        stagedBeforeCarry = addedStages.length;
-        if (!stagedBeforeCarry) {
-          throw new Error('阶段总结生成未完成，尚未开启新窗口（原聊天未受影响）。请检查文字模型配置后重试，或改选「一起原样带进新窗口」。');
-        }
-        saveState({ skipHostSave: true });
-        await saveChatConditional();
-      }
-    }
-
-    const configPayload = getConfigPayloadFromState(state);
-    const rawCarriedFacts = includeFacts
-      ? pruneCarriedFactsAfterFloor(clone(factsController.facts(state)), cutoffFloor)
-      : null;
-    const oldSourceChatId = String(oldIdentity || resolveChatId(oldCtx) || 'previous-chat').trim();
-    const oldExcludeTags = state.scanRules?.excludeTags;
-    // Lazily fingerprint only floors actually referenced by carried facts/evidence (O(referenced) instead of O(chat.length)).
-    const oldFloorFp = new Map();
-    const getOldFloorFp = fl => {
-      if (!Number.isInteger(fl) || fl < 0 || fl >= oldChat.length) return null;
-      if (oldFloorFp.has(fl)) return oldFloorFp.get(fl);
-      const msg = oldChat[fl];
-      if (!msg || typeof msg.mes !== 'string') {
-        oldFloorFp.set(fl, null);
-        return null;
-      }
-      const cleaned = cleanFloorEvidenceText(msg.mes, oldExcludeTags);
-      const rawId = msg.swipe_id ?? msg.swipeId;
-      let swipeKey = 'swipe:0';
-      if (Number.isInteger(rawId) && rawId >= 0) swipeKey = `swipe:${rawId}`;
-      else if (typeof rawId === 'string' && /^\d+$/.test(rawId.trim())) swipeKey = `swipe:${Number(rawId.trim())}`;
-      else if (Array.isArray(msg.swipes) && msg.swipes.length) {
-        const idx = msg.swipes.indexOf(msg.mes);
-        if (idx >= 0) swipeKey = `swipe:${idx}`;
-      }
-      const fp = { textHash: getHash(cleaned), swipeKey };
-      oldFloorFp.set(fl, fp);
-      return fp;
-    };
-    const oldFloorStoryTime = new Map();
-    const getOldFloorStoryTime = fl => {
-      if (!Number.isInteger(fl) || fl < 0 || fl >= oldChat.length) return '';
-      if (oldFloorStoryTime.has(fl)) return oldFloorStoryTime.get(fl);
-      const t = resolveFloorStoryTime(state, fl, oldChat);
-      oldFloorStoryTime.set(fl, t);
-      return t;
-    };
-
-    const carriedSummaries = { story: [], stage: [], epic: [] };
-    if (includeSummaries) {
-      const makeCarried = (item, kind) => {
-        const level = getSummaryLevel({ ...item, type: kind });
-        const content = String(item.content || '').trim();
-        if (!content) return null;
-        const hash = getHash(`carry|${kind}|${level}|${item.hash || content}`);
-        return {
-          id: `carry-${hash}`,
-          hash,
-          type: kind,
-          level,
-          title: item.title || '',
-          content,
-          carriedOver: true,
-          sourceMessageIds: [],
-          sourceHashes: [],
-          sourceStageHashes: [],
-          sourceStart: 0,
-          sourceEnd: 0,
-          createdAt: item.createdAt || nowIso,
-          updatedAt: nowIso,
-          metadata: { ...(item.metadata || {}), carriedOver: true, level, sourceRange: effectiveRangeLabel },
-        };
-      };
-      const allEpics = (getActiveEpicMemoryBlocks(state) || []).filter(item => summaryWithinCutoff(item, cutoffFloor));
-      const keptEpicCoveredStages = new Set();
-      for (const ep of allEpics) {
-        for (const h of [...(ep.sourceStageHashes || []), ...(ep.sourceHashes || [])]) {
-          if (h) keptEpicCoveredStages.add(h);
-        }
-      }
-      const epics = allEpics.map(item => makeCarried(item, blockTypes.EPIC)).filter(Boolean);
-      const stagesRaw = (getStageMemoryBlocks(state) || [])
-        .filter(item => summaryWithinCutoff(item, cutoffFloor))
-        .filter(item => !keptEpicCoveredStages.has(item.hash));
-      const stages = stagesRaw.map(item => makeCarried(item, blockTypes.STAGE)).filter(Boolean);
-      // Recompute covered story hashes strictly from kept epics/stages within cutoffFloor so a spanning
-      // excluded stage (e.g. 300-360 at cutoffFloor=340) never hides its valid <=340 L0 summaries.
-      const keptCoveredStoryHashes = new Set();
-      for (const st of [...allEpics, ...stagesRaw]) {
-        for (const h of st.sourceHashes || []) if (h) keptCoveredStoryHashes.add(h);
-      }
-      const allStoryCandidates = cutoffFloor !== null
-        ? [
-            ...(state.storySummaries || []),
-            ...((state.blocks || []).filter(b => b && b.type === blockTypes.STORY)),
-          ]
-        : getUnsummarizedStoryBlocks({ includeCovered: false });
-      const seenStory = new Set();
-      const uncoveredStories = allStoryCandidates
-        .filter(item => {
-          const content = String(item?.content || '').trim();
-          if (!content) return false;
-          if (cutoffFloor !== null) {
-            if (!summaryWithinCutoff(item, cutoffFloor)) return false;
-            if (item.hash && keptCoveredStoryHashes.has(item.hash)) return false;
-          }
-          const key = item.hash || content;
-          if (seenStory.has(key)) return false;
-          seenStory.add(key);
-          return true;
-        })
-        .slice(-60);
-      const stories = uncoveredStories.map(item => makeCarried(item, blockTypes.STORY)).filter(Boolean);
-      carriedSummaries.epic = epics;
-      carriedSummaries.stage = stages;
-      carriedSummaries.story = stories;
-    }
-
-    const eligibleChat = cutoffFloor !== null ? oldChat.slice(0, cutoffFloor + 1) : oldChat;
-    const recentN = Math.max(0, Math.min(12, Math.round(Number(keepRecentMessages) || 0)));
-    const tailEntries = recentN > 0
-      ? eligibleChat
-          .map((m, floorId) => ({ m, floorId }))
-          .filter(({ m }) => m && !m.is_system && String(m.mes || '').trim())
-          .slice(-recentN)
-      : [];
-    const tailFloorIdSet = new Set(tailEntries.map(e => e.floorId));
-    // If tail messages carry inline summary tags in TAGGED mode (or were already consolidated into a stage summary),
-    // avoid double-injecting the same floor summary in both carriedSummaries.story and the copied tail message text.
-    if (includeSummaries && tailFloorIdSet.size > 0 && configPayload.memoryStrategy !== memoryStrategies.GENERIC) {
-      carriedSummaries.story = carriedSummaries.story.filter(item => {
-        const origin = normalizedUncoveredMode !== 'stage'
-          ? getUnsummarizedStoryBlocks({ includeCovered: false }).find(b => item.hash === getHash(`carry|${blockTypes.STORY}|${item.level}|${b.hash || String(b.content || '').trim()}`))
-          : null;
-        if (!origin) return true;
-        const fIds = getFiniteMessageIds(origin.sourceMessageIds || (Number.isInteger(origin.messageId) ? [origin.messageId] : []));
-        return !(fIds.length > 0 && fIds.every(fid => tailFloorIdSet.has(fid) && origin.sourceKind === 'tag'));
-      });
-    }
-    const summaryTagsForTailStrip = stagedBeforeCarry > 0
-      ? unique([...parseList(state.scanRules?.includeTags || ''), 'bakemono'])
-      : [];
-    const tailMessages = tailEntries.map(({ m }) => {
-      let mesText = stripEconomyBlocks(String(m.mes || ''), { stripUnclosed: true });
-      if (summaryTagsForTailStrip.length && !m.is_user) {
-        const stripped = stripConfiguredTags(mesText, summaryTagsForTailStrip).trim();
-        if (stripped) mesText = stripped;
-      }
-      const cleanedSwipes = Array.isArray(m.swipes)
-        ? m.swipes.map(sw => stripEconomyBlocks(String(sw || ''), { stripUnclosed: true }))
-        : undefined;
-      return {
-        name: m.name,
-        is_user: !!m.is_user,
-        is_system: false,
-        send_date: m.send_date || nowIso,
-        mes: mesText,
-        ...(cleanedSwipes ? { swipes: cleanedSwipes, swipe_id: Number.isInteger(m.swipe_id) ? m.swipe_id : 0 } : {}),
-        extra: m.extra?.sttts_pics ? { sttts_pics: clone(m.extra.sttts_pics) } : {},
-      };
-    });
-
-    const carriedJournal = includeJournal && oldMeta?.stIphonieJournal && typeof oldMeta.stIphonieJournal === 'object'
-      ? pruneCarriedJournalAfterFloor({ ...clone(oldMeta.stIphonieJournal), extractedFloor: -1, updatedAt: Date.now() }, cutoffFloor)
-      : null;
-
-    const oldMvuSnap = readLiveMvuSnapshot(eligibleChat);
-    const carriedEconomy = hasActiveEconomyState(state.economyLedger)
-      ? buildCarriedEconomySnapshot(state.economyLedger, {
-          asOfFloor: cutoffFloor !== null ? cutoffFloor : Infinity,
-          liveChat: eligibleChat,
-          chronicleSources: state.chronicle?.sources || null,
-          mvuStatData: oldMvuSnap.statData,
-          mvuParsedItems: oldMvuSnap.parsedItems,
-          mvuAvailable: oldMvuSnap.available,
-          sourceChatId: oldSourceChatId,
-        })
-      : null;
-
-    return {
-      oldCtx,
-      oldIdentity,
-      oldMeta,
-      oldSourceChatId,
-      sourceCardName,
-      sourceScope,
-      nowIso,
-      stagedBeforeCarry,
-      cutoffFloor,
-      configPayload,
-      rawCarriedFacts,
-      getOldFloorFp,
-      getOldFloorStoryTime,
-      carriedSummaries,
-      tailEntries,
-      tailMessages,
-      carriedJournal,
-      carriedEconomy,
-    };
-  }
-
-  /**
-   * 方案 A：将当前窗口的长期记忆、事实卡与手账打包成跨卡「记忆胶囊」，
-   * 玩家手动切换到目标角色卡（并选好开场白）后可一键承接，不触碰原聊天也不覆盖新卡开场白。
-   */
-  async function packCarryOverCapsule({
-    includeFacts = true,
-    includeSummaries = true,
-    includeJournal = true,
-    includeEconomy = true,
-    uncoveredMode = 'carry',
-    crossStage = true,
-    maxFloor = null,
-  } = {}) {
-    if (!includeFacts && !includeSummaries && !includeJournal && !includeEconomy) {
-      throw new Error('请至少勾选一项要打包的内容');
-    }
-    const prepared = await prepareCarryOverSource({
-      includeFacts,
-      includeSummaries,
-      includeJournal,
-      keepRecentMessages: 0,
-      uncoveredMode,
-      maxFloor,
-      sourceRangeLabel: '前情继承（跨卡）',
-    });
-    const remappedFacts = prepared.rawCarriedFacts
-      ? remapCarriedFactsPayload(prepared.rawCarriedFacts, {
-          oldSourceChatId: prepared.oldSourceChatId,
-          getOldFloorFp: prepared.getOldFloorFp,
-          carriedFloorMap: new Map(),
-          liveFpForNewFloor: () => null,
-        })
-      : null;
-    const summaryCount = prepared.carriedSummaries.epic.length + prepared.carriedSummaries.stage.length + prepared.carriedSummaries.story.length;
-    const factCount = (remappedFacts?.cards || []).filter(c => c && c.status !== 'retired').length;
-    const hasJournal = Boolean(prepared.carriedJournal);
-    const carriedEconomy = includeEconomy ? (prepared.carriedEconomy || null) : null;
-    const hasEconomy = Boolean(carriedEconomy);
-    if (summaryCount === 0 && factCount === 0 && !hasJournal && !hasEconomy) {
-      throw new Error('当前窗口没有可打包的总结、事实卡、手账或资产账本内容');
-    }
-    const capsulePayload = {
-      version: 1,
-      id: `capsule-${getHash(`${prepared.oldSourceChatId}|${prepared.nowIso}|${summaryCount}|${factCount}`)}`,
-      createdAt: prepared.nowIso,
-      sourceChatId: prepared.oldSourceChatId,
-      sourceIdentity: prepared.oldIdentity,
-      sourceScope: prepared.sourceScope,
-      sourceCardName: prepared.sourceCardName || '原角色卡',
-      crossStage: Boolean(crossStage),
-      stagedBeforeCarry: prepared.stagedBeforeCarry,
-      config: stripStoryConfigSecrets(prepared.configPayload),
-      summaries: prepared.carriedSummaries,
-      facts: remappedFacts,
-      journal: prepared.carriedJournal,
-      economy: carriedEconomy,
-    };
-    const persisted = writeCarryOverCapsule(capsulePayload);
-    recordStoryDiagnostic('carry_capsule_packed', {
-      summaryCount,
-      factCount,
-      hasJournal,
-      crossStage: Boolean(crossStage),
-      persisted,
-    });
-    emitStory({ scope: RENDER_SCOPES.ALL, capsulePacked: true });
-    return {
-      capsule: getCarryOverCapsuleSummary(),
-      summaryCount,
-      stageCount: prepared.carriedSummaries.epic.length + prepared.carriedSummaries.stage.length,
-      uncoveredCarriedCount: prepared.carriedSummaries.story.length,
-      stagedBeforeCarry: prepared.stagedBeforeCarry,
-      factCount,
-      hasJournal,
-      persisted,
-    };
-  }
-
-  /**
-   * 方案 A：在目标角色卡的当前窗口承接已打包的跨卡「记忆胶囊」。
-   * - 绝不改动目标窗口的开场白或已有对话消息；
-   * - 目标窗口已有剧情记忆时默认安全合并（除非显式选择 mode: 'replace'）；
-   * - crossStage 模式下自动清空旧时间锚点与旧场景状态（将非锁定的旧「处境」归档进时间线），避免与新卡时间段设定冲突。
-   */
-  async function applyCarryOverCapsule({
-    includeSummaries = true,
-    includeFacts = true,
-    includeJournal = true,
-    includeEconomy = true,
-    overwriteEconomy = false,
-    crossStage = undefined,
-    mode = 'auto',
-    alignCharacterName = false,
-    keepCapsule = false,
-  } = {}) {
-    if (isConflicted()) throw new Error('检测到独立版「剧情剪辑台」正在运行，无法承接记忆');
-    if (!hasOpenChat()) throw new Error('请先打开目标角色卡的聊天窗口再承接记忆');
-    const capsule = readCarryOverCapsule();
-    if (!capsule) throw new Error('当前没有待承接的前情记忆胶囊，请先在原角色卡中打包');
-    chatGate.markLoadedIfSettled();
-    if (!chatGate.isReady()) throw new Error('当前聊天正在载入中，请稍候几秒再试');
-
-    const ctx = getCtx();
-    const meta = getChatMetadata();
-    if (!meta || typeof meta !== 'object') throw new Error('当前聊天元数据尚未就绪，请稍候再试');
-
-    const wantSummaries = Boolean(includeSummaries) && Boolean(
-      (capsule.summaries?.epic || []).length
-      || (capsule.summaries?.stage || []).length
-      || (capsule.summaries?.story || []).length
-    );
-    const wantFacts = Boolean(includeFacts) && Boolean(capsule.facts);
-    const wantJournal = Boolean(includeJournal) && Boolean(capsule.journal);
-    const wantEconomy = Boolean(includeEconomy) && Boolean(capsule.economy && typeof capsule.economy === 'object');
-    if (!wantSummaries && !wantFacts && !wantJournal && !wantEconomy) {
-      throw new Error('请至少勾选一项胶囊内已有的记忆内容');
-    }
-
-    const hadStoryKey = Object.prototype.hasOwnProperty.call(meta, STORY_STORAGE_KEY);
-    const prevStorySnapshot = hadStoryKey ? clone(meta[STORY_STORAGE_KEY]) : undefined;
-    const hadJournalKey = Object.prototype.hasOwnProperty.call(meta, 'stIphonieJournal');
-    const prevJournalSnapshot = hadJournalKey ? clone(meta.stIphonieJournal) : undefined;
-    const wasActivated = isActivated();
-
-    const targetExisting = inspectTargetExistingMemory(ctx);
-    const effectiveMode = !targetExisting.hasMemory
-      ? 'fresh'
-      : (mode === 'replace' ? 'replace' : 'merge');
-    const effectiveCrossStage = crossStage === undefined ? (capsule.crossStage !== false) : Boolean(crossStage);
-    const nowIso = new Date().toISOString();
-    const isGroup = Boolean(ctx?.groupId !== undefined && ctx?.groupId !== null && ctx.groupId !== '');
-    const currentCardName = String(ctx?.name2 || ctx?.characters?.[ctx?.characterId]?.name || (isGroup ? '群聊' : '') || '').trim();
-    const renameCandidate = alignCharacterName ? detectCharacterRenameCandidate(capsule, currentCardName, isGroup) : null;
-
-    let factsToApply = wantFacts ? clone(capsule.facts) : null;
-    if (factsToApply && effectiveCrossStage) {
-      factsToApply = applyCrossStageFactsTransform(factsToApply, { sourceChatId: capsule.sourceChatId || '' });
-    }
-    let renamedFrom = '';
-    let renamedTo = '';
-    if (factsToApply && renameCandidate) {
-      const aligned = applyCharacterRenameAlignment(factsToApply, {
-        fromName: renameCandidate.fromName,
-        toName: renameCandidate.toName,
-      });
-      factsToApply = aligned.facts;
-      if (aligned.renamed) {
-        renamedFrom = aligned.fromName;
-        renamedTo = aligned.toName;
-      }
-    }
-
-    const journalToApply = wantJournal
-      ? (effectiveCrossStage ? applyCrossStageJournalTransform(capsule.journal) : clone(capsule.journal))
-      : null;
-
-    const summariesToApply = wantSummaries ? clone(capsule.summaries) : { epic: [], stage: [], story: [] };
-
-    try {
-      const nextState = ensureState();
-      delete nextState.disabledByUser;
-      if (!wasActivated) {
-        const configToUse = getActiveGlobalConfig() || capsule.config;
-        if (configToUse) applySharedConfigToState(configToUse, { state: nextState, skipScan: true });
-      }
-      nextState.carriedOver = true;
-      nextState.carriedFromChatId = capsule.sourceIdentity || capsule.sourceChatId || '';
-      nextState.carriedFromCardName = capsule.sourceCardName || '';
-      nextState.carriedAt = nowIso;
-
-      if (effectiveMode === 'merge') {
-        nextState.carriedCrossStage = Boolean(nextState.carriedCrossStage || effectiveCrossStage);
-        if (wantSummaries) {
-          nextState.epicSummaries = mergeCarriedSummariesList(nextState.epicSummaries, summariesToApply.epic);
-          nextState.stageSummaries = mergeCarriedSummariesList(nextState.stageSummaries, summariesToApply.stage);
-          nextState.storySummaries = mergeCarriedSummariesList(nextState.storySummaries, summariesToApply.story);
-        }
-        if (factsToApply) {
-          const curFacts = factsController.facts(nextState);
-          nextState.facts = mergeCarriedFactsIntoState(curFacts, factsToApply);
-          nextState.facts.revision = Number(nextState.facts.revision || 0) + 1;
-        }
-        if (journalToApply) {
-          const mergedJournal = mergeCarriedJournalIntoMeta(meta.stIphonieJournal, journalToApply);
-          meta.stIphonieJournal = {
-            ...mergedJournal,
-            carriedOver: true,
-            ownerScope: resolveChatScope(ctx),
-            ownerChatId: resolveChatId(ctx),
-            ownerAnchor: computeChatAnchor(ctx?.chat),
-          };
-        }
-      } else {
-        nextState.carriedCrossStage = effectiveCrossStage;
-        nextState.epicSummaries = wantSummaries ? summariesToApply.epic : [];
-        nextState.stageSummaries = wantSummaries ? summariesToApply.stage : [];
-        nextState.storySummaries = wantSummaries ? summariesToApply.story : [];
-        if (factsToApply) {
-          const prevSettings = wasActivated && nextState.facts?.settings ? clone(nextState.facts.settings) : null;
-          nextState.facts = factsToApply;
-          if (prevSettings) nextState.facts.settings = prevSettings;
-          nextState.facts.revision = Number(nextState.facts.revision || 0) + 1;
-        } else if (effectiveMode === 'replace') {
-          const resetFacts = factsController.facts(nextState);
-          resetFacts.cards = [];
-          resetFacts.reflection = {};
-          resetFacts.conflicts = [];
-          resetFacts.history = [];
-          resetFacts.revision = Number(resetFacts.revision || 0) + 1;
-          nextState.facts = resetFacts;
-        }
-        if (effectiveCrossStage && nextState.chronicle && typeof nextState.chronicle === 'object') {
-          nextState.chronicle.clock = { label: '', date: '', precision: 'unknown' };
-        }
-        if (journalToApply) {
-          meta.stIphonieJournal = {
-            ...journalToApply,
-            carriedOver: true,
-            ownerScope: resolveChatScope(ctx),
-            ownerChatId: resolveChatId(ctx),
-            ownerAnchor: computeChatAnchor(ctx?.chat),
-          };
-        }
-      }
-
-      let economyApplied = false;
-      let economyPreserved = false;
-      if (wantEconomy) {
-        const targetHasActiveEconomy = Boolean(nextState.economyLedger && hasActiveEconomyState(nextState.economyLedger));
-        if (effectiveMode === 'merge' && targetHasActiveEconomy && !overwriteEconomy) {
-          economyPreserved = true;
-        } else {
-          nextState.economyLedger = normalizeEconomyLedger(clone(capsule.economy), {
-            chatScope: getChatIdentity(),
-          });
-          economyApplied = true;
-        }
-      }
-
-      nextState.chatGuard = {
-        ...(nextState.chatGuard || {}),
-        ownerIntegrity: String(meta.integrity || '').trim(),
-        ownerChatId: resolveChatId(ctx),
-        ownerScope: resolveChatScope(ctx),
-        ownerAnchor: computeChatAnchor(ctx?.chat),
-        carriedAt: nowIso,
-      };
-
-      syncInjection();
-      saveState({ skipHostSave: true });
-      const saveRes = await saveChatConditional({ requireDurable: true });
-      const hardFailure = !saveRes?.ok && saveRes?.code !== 'SAVE_DEFERRED_ONLY' && saveRes?.code !== 'SAVE_UNAVAILABLE';
-      if (hardFailure) {
-        if (hadStoryKey) meta[STORY_STORAGE_KEY] = prevStorySnapshot;
-        else delete meta[STORY_STORAGE_KEY];
-        if (hadJournalKey) meta.stIphonieJournal = prevJournalSnapshot;
-        else delete meta.stIphonieJournal;
-        if (wasActivated) syncInjection();
-        else clearAllStoryPrompts();
-        throw new Error(saveRes?.reason || '承接记忆保存失败，原胶囊已保留，请重试');
-      }
-
-      const shouldKeepCapsule = Boolean(keepCapsule) || !saveRes?.ok;
-      if (!shouldKeepCapsule) deleteCarryOverCapsule();
-
-      recordStoryDiagnostic('carry_capsule_applied', {
-        mode: effectiveMode,
-        crossStage: effectiveCrossStage,
-        wantSummaries,
-        wantFacts,
-        wantJournal,
-        renamed: Boolean(renamedTo),
-        keptCapsule: shouldKeepCapsule,
-      });
-
-      emitStory({ scope: RENDER_SCOPES.ALL, carriedOver: true, capsuleApplied: true });
-      if (journalToApply) {
-        try { backend?.emit?.('journal', { carriedOver: true }); } catch { /* ignore */ }
-      }
-      return {
-        snapshot: snapshot(),
-        summaryCount: wantSummaries
-          ? (summariesToApply.epic.length + summariesToApply.stage.length + summariesToApply.story.length)
-          : 0,
-        stageCount: wantSummaries ? (summariesToApply.epic.length + summariesToApply.stage.length) : 0,
-        uncoveredCarriedCount: wantSummaries ? summariesToApply.story.length : 0,
-        factCount: factsToApply ? (factsToApply.cards || []).filter(c => c && c.status !== 'retired').length : 0,
-        journalApplied: Boolean(journalToApply),
-        economyApplied,
-        economyPreserved,
-        mode: effectiveMode,
-        crossStage: effectiveCrossStage,
-        renamedFrom,
-        renamedTo,
-        keptCapsule: shouldKeepCapsule,
-      };
-    } catch (error) {
-      throw error;
-    }
-  }
-
-  function clearCarryOverCapsule() {
-    deleteCarryOverCapsule();
-    recordStoryDiagnostic('carry_capsule_cleared', {});
-    emitStory({ scope: RENDER_SCOPES.ALL, capsuleCleared: true });
-    return { cleared: true, snapshot: snapshot() };
-  }
-
-  /**
-   * 带着当前聊天的浓缩长期记忆与事实卡片，为当前角色/群聊开启一个全新清爽的聊天窗口。
-   * 原聊天完整留在历史记录中，新窗口以干净的楼层基线承接前情，不会再因为几百上千楼卡顿。
-   */
-  async function carryOverToNewChat({
-    includeFacts = true,
-    includeSummaries = true,
-    includeJournal = true,
-    keepRecentMessages = 2,
-    uncoveredMode = 'carry',
-    maxFloor = null,
-  } = {}) {
-    const {
-      oldCtx,
-      oldIdentity,
-      oldMeta,
-      oldSourceChatId,
-      nowIso,
-      stagedBeforeCarry,
-      cutoffFloor,
-      configPayload,
-      rawCarriedFacts,
-      getOldFloorFp,
-      getOldFloorStoryTime,
-      carriedSummaries,
-      tailEntries,
-      tailMessages,
-      carriedJournal,
-      carriedEconomy,
-    } = await prepareCarryOverSource({
-      includeFacts,
-      includeSummaries,
-      includeJournal,
-      keepRecentMessages,
-      uncoveredMode,
-      maxFloor,
-      sourceRangeLabel: '前情继承',
-    });
-
-    // 2. Ask SillyTavern to open a brand-new chat for the current character / group
-    const openNewChat = async () => {
-      if (typeof oldCtx?.doNewChat === 'function') {
-        await oldCtx.doNewChat({ deleteCurrentChat: false });
-        return true;
-      }
-      try {
-        const mod = await import('/script.js');
-        if (typeof mod?.doNewChat === 'function') {
-          await mod.doNewChat({ deleteCurrentChat: false });
-          return true;
-        }
-      } catch { /* fallback below */ }
-      if (typeof oldCtx?.executeSlashCommandsWithOptions === 'function') {
-        await oldCtx.executeSlashCommandsWithOptions('/newchat', { handleExecutionErrors: true });
-        return true;
-      }
-      if (typeof document !== 'undefined') {
-        const btnEl = document.querySelector('#option_start_new_chat');
-        if (btnEl) {
-          await new Promise(resolve => {
-            let done = false;
-            const finish = () => { if (!done) { done = true; resolve(); } };
-            const timer = setTimeout(finish, 2500);
-            const ev = oldCtx?.eventTypes?.CHAT_CHANGED;
-            const onChanged = () => { clearTimeout(timer); oldCtx?.eventSource?.removeListener?.(ev, onChanged); finish(); };
-            if (ev && oldCtx?.eventSource?.on) oldCtx.eventSource.on(ev, onChanged);
-            btnEl.click();
-          });
-          return true;
-        }
-      }
-      return false;
-    };
-
-    const opened = await openNewChat();
-    if (!opened) throw new Error('当前酒馆版本不支持自动新建聊天，请先手动新建聊天后再试');
-
-    const newCtx = getCtx();
-    const newIdentity = getChatIdentity();
-    const newMeta = getChatMetadata();
-    if (!newMeta || (oldIdentity && newIdentity && newIdentity === oldIdentity && newMeta === oldMeta)) {
-      throw new Error('未能切换到新聊天窗口，原聊天内容未做任何改动');
-    }
-
-    // 3. Optionally bring the last N turns into the new chat first so anchor & chronicle reflect the settled chat
-    const carriedFloorMap = new Map();
-    let carriedTailMaxFloor = -1;
-    if (tailMessages.length && Array.isArray(newCtx?.chat)) {
-      let baseNewFloor = 0;
-      if (newCtx.chat.length <= 1) {
-        newCtx.chat.splice(0, newCtx.chat.length, ...tailMessages);
-        baseNewFloor = 0;
-      } else {
-        baseNewFloor = newCtx.chat.length;
-        newCtx.chat.push(...tailMessages);
-      }
-      carriedTailMaxFloor = baseNewFloor + tailMessages.length - 1;
-      tailEntries.forEach((entry, idx) => {
-        if (Number.isInteger(entry.floorId)) carriedFloorMap.set(entry.floorId, baseNewFloor + idx);
-      });
-    }
-
-    // 4. Populate the brand-new chat with the clean carried-over memory
-    chatGate.markLoaded();
-    const nextState = ensureState();
-    delete nextState.disabledByUser;
-    applySharedConfigToState(configPayload, { state: nextState, skipScan: true });
-    nextState.carriedOver = true;
-    nextState.carriedFromChatId = oldIdentity;
-    nextState.carriedAt = nowIso;
-    nextState.epicSummaries = carriedSummaries.epic;
-    nextState.stageSummaries = carriedSummaries.stage;
-    nextState.storySummaries = carriedSummaries.story;
-    if (rawCarriedFacts) {
-      const excludeTags = nextState.scanRules?.excludeTags;
-      const liveFpForNewFloor = newFloor => {
-        const msg = Array.isArray(newCtx?.chat) ? newCtx.chat[newFloor] : null;
-        if (!msg || typeof msg.mes !== 'string') return null;
-        const cleaned = cleanFloorEvidenceText(msg.mes, excludeTags);
-        const rawId = msg.swipe_id ?? msg.swipeId;
-        const swipeKey = Number.isInteger(rawId) && rawId >= 0 ? `swipe:${rawId}` : 'swipe:0';
-        return { textHash: getHash(cleaned), swipeKey };
-      };
-      nextState.facts = remapCarriedFactsPayload(rawCarriedFacts, {
-        oldSourceChatId,
-        getOldFloorFp,
-        getOldFloorStoryTime,
-        carriedFloorMap,
-        liveFpForNewFloor,
-      });
-    }
-    if (carriedEconomy) {
-      const carriedNorm = normalizeEconomyLedger(clone(carriedEconomy), {
-        chatScope: getChatIdentity(),
-      });
-      if (carriedNorm.baseline?.inheritedFromSnapshot) {
-        carriedNorm.baseline.inheritedTailMaxFloor = carriedTailMaxFloor;
-        carriedNorm.baseline.floor = Math.max(0, carriedTailMaxFloor);
-      }
-      nextState.economyLedger = carriedNorm;
-    }
-    nextState.chatGuard = {
-      ...(nextState.chatGuard || {}),
-      ownerIntegrity: String(newMeta.integrity || '').trim(),
-      ownerChatId: resolveChatId(newCtx),
-      ownerScope: resolveChatScope(newCtx),
-      ownerAnchor: computeChatAnchor(newCtx?.chat),
-      carriedAt: nowIso,
-    };
-
-    if (carriedJournal) {
-      newMeta.stIphonieJournal = {
-        ...carriedJournal,
-        carriedOver: true,
-        ownerScope: resolveChatScope(newCtx),
-        ownerChatId: resolveChatId(newCtx),
-        ownerAnchor: computeChatAnchor(newCtx?.chat),
-      };
-    }
-
-    if (tailMessages.length && typeof newCtx?.reloadCurrentChat === 'function') {
-      saveState({ skipHostSave: true });
-      await saveChatConditional();
-      try { await newCtx.reloadCurrentChat(); } catch { /* ignore */ }
-      chatGate.markLoaded();
-    }
-
-    syncInjection();
-    saveState({ skipHostSave: true });
-    await saveChatConditional();
-    emitStory({ scope: RENDER_SCOPES.ALL, carriedOver: true });
-    return {
-      snapshot: snapshot(),
-      summaryCount: carriedSummaries.epic.length + carriedSummaries.stage.length + carriedSummaries.story.length,
-      stageCount: carriedSummaries.epic.length + carriedSummaries.stage.length,
-      uncoveredCarriedCount: carriedSummaries.story.length,
-      stagedBeforeCarry,
-      factCount: rawCarriedFacts?.cards?.length || 0,
-      tailCount: tailMessages.length,
-    };
-  }
+  const {
+    getCarryOverCapsuleSummary,
+    packCarryOverCapsule,
+    applyCarryOverCapsule,
+    clearCarryOverCapsule,
+    carryOverToNewChat,
+  } = createStoryCarryOverController({
+    constants: {
+      storageKey: STORY_STORAGE_KEY,
+      capsuleKey: STORY_CARRY_CAPSULE_KEY,
+      blockTypes,
+      renderScopes: RENDER_SCOPES,
+    },
+    env: {
+      getCtx,
+      getChat,
+      getChatMetadata,
+      getChatIdentity,
+      getRecoveryStorage,
+      hasOpenChat,
+      isConflicted,
+      isActivated,
+      isRawStoredStateForeign,
+      isChatReady: () => chatGate.isReady(),
+      markLoadedIfSettled: () => chatGate.markLoadedIfSettled(),
+      markLoaded: () => chatGate.markLoaded(),
+    },
+    store: {
+      ensureState,
+      requireActive,
+      getFacts: state => factsController.facts(state),
+      getActiveGlobalConfig,
+      getConfigPayloadFromState,
+      applySharedConfigToState,
+      saveState,
+      saveChatConditional,
+      snapshot,
+    },
+    summaries: {
+      scanBakemonoBlocks,
+      getUnsummarizedStoryBlocks,
+      getActiveEpicMemoryBlocks,
+      getStageMemoryBlocks,
+      generateStageBatchTasks,
+      generateStageDraft,
+      waitQueueIdle,
+      commitDraft,
+    },
+    runtime: {
+      readLiveMvuSnapshot,
+      syncInjection,
+      clearAllStoryPrompts,
+    },
+    emitters: {
+      recordStoryDiagnostic,
+      emitStory,
+      emitJournalCarriedOver: () => backend?.emit?.('journal', { carriedOver: true }),
+      clone,
+    },
+  });
 
   return {
     initialize,
@@ -7016,6 +4716,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     deleteFactCard,
     mergeFactCards,
     resolveFactConflict,
+    resolveAllFactConflicts,
     undoFacts,
     factCardHistory,
     importLegacyFacts,

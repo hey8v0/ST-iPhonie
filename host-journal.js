@@ -21,6 +21,7 @@ import {
   normalizeManualStore,
   buildJournalView,
   isPlaceholderJournalName,
+  isNonPersonCardName,
   journalActionPrompt,
   journalChatContext,
   buildJournalExtractPrompt,
@@ -140,13 +141,39 @@ export function createJournalHost({
     return m && typeof m === 'object' ? computeChatAnchor([null, m]) : '';
   };
 
+  function readMemoryManual(key, c, currentChatId, currentIntegrity, hasHostMeta) {
+    const rec = memoryManualByChat.get(key);
+    if (!rec) return emptyManualStore();
+    if (!hasHostMeta) return normalizeManualStore(rec.store);
+    const hasExplicitId = Boolean(currentChatId || currentIntegrity);
+    if (hasExplicitId) {
+      const idOk = !currentChatId || !rec.ownerChatId || sameNormalizedChatId(currentChatId, rec.ownerChatId);
+      const intOk = !currentIntegrity || !rec.ownerIntegrity || currentIntegrity === rec.ownerIntegrity;
+      return idOk && intOk ? normalizeManualStore(rec.store) : emptyManualStore();
+    }
+    // Unsaved chat without chatId or integrity: only reuse memory fallback if still the exact same chatMetadata object.
+    return rec.metaRef && rec.metaRef === c.chatMetadata ? normalizeManualStore(rec.store) : emptyManualStore();
+  }
+
+  function rememberManual(key, store, c) {
+    memoryManualByChat.set(key, {
+      store,
+      ownerChatId: normalizeChatId(resolveChatId(c)),
+      ownerIntegrity: String(c?.chatMetadata?.integrity || '').trim(),
+      metaRef: (c && typeof c.chatMetadata === 'object' && c.chatMetadata !== null) ? c.chatMetadata : null,
+    });
+  }
+
   function readManualStore() {
     const c = ctxOf(), key = chatKey(c);
-    const meta = c?.chatMetadata?.[META_KEY];
+    const hasHostMeta = Boolean(c && typeof c.chatMetadata === 'object' && c.chatMetadata !== null);
+    const meta = hasHostMeta ? c.chatMetadata[META_KEY] : null;
     const rawMeta = meta && typeof meta === 'object' ? meta : null;
+    const currentChatIdNow = normalizeChatId(resolveChatId(c));
+    const currentIntegrityNow = String(c?.chatMetadata?.integrity || '').trim();
     const store = rawMeta
       ? normalizeManualStore(rawMeta)
-      : normalizeManualStore(memoryManualByChat.get(key));
+      : readMemoryManual(key, c, currentChatIdNow, currentIntegrityNow, hasHostMeta);
     const chatLen = Array.isArray(c?.chat) ? c.chat.length : 0;
     // Pause sanitization while SillyTavern is mid-reload with an empty chat array so real data is never wiped.
     if (!c || (rawMeta && chatLen === 0)) {
@@ -228,7 +255,7 @@ export function createJournalHost({
         extractedFloorAnchor: '',
         ...(mainChat && (!currentChatId || !sameNormalizedChatId(mainChat, currentChatId)) ? { branchCleanedFor: currentChatId || mainChat } : {}),
       };
-      memoryManualByChat.set(key, store);
+      rememberManual(key, store, c);
       if (c && typeof c.chatMetadata === 'object' && c.chatMetadata !== null) {
         c.chatMetadata[META_KEY] = stamped;
         try { (c.saveMetadataDebounced || c.saveMetadata)?.call(c)?.catch?.(() => {}); } catch { /* ignore */ }
@@ -260,7 +287,7 @@ export function createJournalHost({
     const c = ctxOf(), key = chatKey(c);
     const currentChatId = normalizeChatId(resolveChatId(c));
     const mainChat = normalizeChatId(c?.chatMetadata?.main_chat);
-    memoryManualByChat.set(key, normalized);
+    rememberManual(key, normalized, c);
     if (c && typeof c.chatMetadata === 'object' && c.chatMetadata !== null) {
       c.chatMetadata[META_KEY] = {
         ...normalized,
@@ -438,9 +465,19 @@ export function createJournalHost({
       seenChatNames.add(n);
       chatNames.push(n);
     };
+    const activeCard = cardName();
+    const activeCardNorm = normRoleKey(activeCard);
+    const isExplicitRole = candidate => {
+      const k = normRoleKey(candidate);
+      return Boolean(k && roles.some(r => normRoleKey(r?.name) === k));
+    };
+    const skipSimulatorCardSpeaker = Boolean(!isGroupChat && activeCard && !isExplicitRole(activeCard) && isNonPersonCardName(activeCard));
     for (const msg of recentSlice) {
       if (!msg || msg.is_system || msg.is_user) continue;
-      if (msg.name) pushChatName(msg.name);
+      if (!msg.name) continue;
+      if (skipSimulatorCardSpeaker && normRoleKey(msg.name) === activeCardNorm) continue;
+      if (isNonPersonCardName(msg.name) && !isExplicitRole(msg.name)) continue;
+      pushChatName(msg.name);
     }
     for (const r of roles) {
       const rn = String(r?.name || '').trim();
@@ -705,6 +742,8 @@ export function createJournalHost({
     } else if (kind === 'note') {
       const name = clip(payload.name, 40);
       if (!name) throw Error('请填写角色名');
+      const nk = normRoleKey(name);
+      store.hiddenCharacters = (store.hiddenCharacters || []).filter(h => normRoleKey(h) !== nk);
       store.notes[name] = {
         situation: clip(payload.situation || '', 180),
         attitude: clip(payload.attitude || '', 120),
@@ -713,6 +752,14 @@ export function createJournalHost({
         memo: clip(payload.memo || '', 240),
         from: 'manual',
       };
+    } else if (kind === 'restore-character') {
+      const name = clip(payload.name || '', 40);
+      if (!name || name === '*') {
+        store.hiddenCharacters = [];
+      } else {
+        const nk = normRoleKey(name);
+        store.hiddenCharacters = (store.hiddenCharacters || []).filter(h => normRoleKey(h) !== nk);
+      }
     } else {
       throw Error('未知的手账记录类型');
     }
@@ -723,11 +770,31 @@ export function createJournalHost({
   }
 
   function deleteManual(kind, id) {
+    if (kind === 'reset') {
+      const fresh = emptyManualStore();
+      fresh.updatedAt = Date.now();
+      pendingByChat.delete(chatKey());
+      writeManualStore(fresh);
+      emit({ kind: 'manual' });
+      return snapshot();
+    }
     const store = readManualStore();
     if (kind === 'item') store.items = store.items.filter(x => x.id !== id);
     else if (kind === 'quest') store.quests = store.quests.filter(x => x.id !== id);
     else if (kind === 'place') store.places = store.places.filter(x => x.id !== id);
     else if (kind === 'note') delete store.notes[String(id || '')];
+    else if (kind === 'character') {
+      const name = clip(id || '', 40);
+      const nk = normRoleKey(name);
+      if (nk) {
+        const list = Array.isArray(store.hiddenCharacters) ? [...store.hiddenCharacters] : [];
+        if (!list.some(h => normRoleKey(h) === nk)) list.push(name);
+        store.hiddenCharacters = list.slice(0, 120);
+        for (const k of Object.keys(store.notes || {})) {
+          if (normRoleKey(k) === nk) delete store.notes[k];
+        }
+      }
+    }
     store.updatedAt = Date.now();
     writeManualStore(store);
     emit({ kind: 'manual' });
@@ -771,6 +838,7 @@ export function createJournalHost({
       merged.quests = [...prev.quests.filter(x => x.from === 'manual'), ...parsed.quests];
       merged.places = [...prev.places.filter(x => x.from === 'manual'), ...parsed.places];
       merged.notes = { ...parsed.notes };
+      merged.hiddenCharacters = [...(prev.hiddenCharacters || [])];
       merged.itemPhotos = { ...(prev.itemPhotos || {}) };
       merged.calendar = normalizeCalendarStore(prev.calendar);
       if (merged.calendar.aiSyncOnExtract && parsed.world?.weather) {
@@ -1050,6 +1118,13 @@ export function createJournalHost({
     emit({ kind: 'story' });
   }
 
+  function chatChanged() {
+    for (const [k, rec] of [...memoryManualByChat.entries()]) {
+      if (!rec?.ownerChatId && !rec?.ownerIntegrity) memoryManualByChat.delete(k);
+    }
+    emit({ kind: 'story' });
+  }
+
   function protectedPhotoIds() {
     const out = new Set();
     const collect = obj => {
@@ -1057,7 +1132,7 @@ export function createJournalHost({
       for (const pid of Object.values(obj)) if (typeof pid === 'string' && pid.trim()) out.add(pid.trim());
     };
     try { collect(ctxOf()?.chatMetadata?.[META_KEY]?.itemPhotos); } catch { /* ignore */ }
-    for (const store of memoryManualByChat.values()) collect(store?.itemPhotos);
+    for (const rec of memoryManualByChat.values()) collect(rec?.store?.itemPhotos);
     return [...out];
   }
 
@@ -1093,6 +1168,7 @@ export function createJournalHost({
     calendarAiSetup,
     jumpFloor,
     notifyStoryChanged,
+    chatChanged,
     protectedPhotoIds,
     dispose,
   };
