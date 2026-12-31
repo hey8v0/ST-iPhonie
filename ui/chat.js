@@ -1360,7 +1360,19 @@ export function chatApp(ctx) {
     syncSpace();
     conversationSwipe?.dispose();conversationSwipe=null;
     const ticket = ++epoch;
-    if (api.phoneSpace?.().pending) { watchMessageList(null); v.root.classList.remove('chat-mode', 'qq-mode'); return v.draw(empty('正在等待酒馆聊天', '聊天标识尚未就绪，暂不显示其他聊天的内容。加载完成后会自动跟随；若仍未恢复，请重新打开这段酒馆聊天。', 'chat')); }
+    if (api.phoneSpace?.().pending) {
+      watchMessageList(null);
+      v.root.classList.remove('chat-mode', 'qq-mode');
+      const sp = api.phoneSpace();
+      const reason = sp?.pendingReason || '聊天标识尚未就绪，暂不显示其他聊天的内容。加载完成后会自动跟随；若仍未恢复，请点下方按钮重试或重新打开这段酒馆聊天。';
+      const pendingButtons = [];
+      if (typeof api.resolvePendingSpace === 'function') {
+        pendingButtons.push(btn('space-retry', icon('refresh') + '重新核对', sp?.canFork ? 'secondary' : 'primary'));
+        if (sp?.canFork) pendingButtons.push(btn('space-fork', icon('add') + '为当前聊天单独开一部手机', 'primary'));
+      }
+      return v.draw(empty('正在等待酒馆聊天', reason, 'chat')
+        + (pendingButtons.length ? `<div class="chat-pending-actions">${pendingButtons.join('')}</div>` : ''));
+    }
     if (shownMode === 'list' && mode !== 'list') left = {tab, top: v.root.scrollTop};
     const back = shownMode !== 'list' && mode === 'list' && left?.tab === tab ? left.top : null;
     shownMode = mode;
@@ -2607,6 +2619,21 @@ export function chatApp(ctx) {
         render();
         break;
       }
+      case 'space-retry': {
+        const res = api.resolvePendingSpace?.('retry');
+        if (res?.ok) ctx.notify('已恢复当前聊天');
+        else ctx.notify('正在重新核对聊天归属…');
+        render();
+        break;
+      }
+      case 'space-fork': {
+        if (!await ctx.confirm('为当前聊天单独开一部手机？', '会给当前这段聊天分配全新的独立手机标识，原有存档的手机资料不会改动也不会串档。适合新开的存档点或分支在酒馆核对失败时继续使用。')) break;
+        const res = api.resolvePendingSpace?.('fork');
+        if (res?.ok) ctx.notify('已为当前聊天单独启用一部新手机');
+        else ctx.notify(res?.status?.error || '未能为当前聊天创建独立标识，请重新打开这段聊天后再试', {error: true});
+        render();
+        break;
+      }
       case 'contact-add': addContact(); break;
       case 'contact-edit': contactDraft = structuredClone(api.getState().chat.contacts.find(c => c.id === el.dataset.id)); mode = 'contact-edit'; render(); break;
       case 'contact-cancel': contactDraft = null; mode = 'list'; render(); break;
@@ -2657,7 +2684,7 @@ export function chatApp(ctx) {
     return true;
   }
   const stopSpace = api.subscribe?.(event => {
-    if (!v.disposed && ['space', 'partition', 'settings'].includes(event.type) && syncSpace()) {
+    if (!v.disposed && ['space', 'partition', 'settings'].includes(event.type) && (syncSpace() || (event.type === 'space' && api.phoneSpace?.()?.pending))) {
       if (isChatVisible()) Promise.resolve(render()).catch(error => ctx.notify(error.message));
       else dirtyChat = true;
     }

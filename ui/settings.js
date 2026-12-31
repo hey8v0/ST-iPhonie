@@ -894,7 +894,18 @@ export function settingsApp(ctx) {
         }
         break;
       case 'sync-clear': if (await ctx.confirm('删除酒馆里的那份？', '酒馆里存的聊天、相册、书架、外观、音乐、画画的作品和加密密钥都会删掉，别的设备再同步时就读不到了。这台设备上的内容不受影响；同步开着的话，之后会重新存一份。')) await clearTavernCopy(); break;
-      case 'sync-now': { const st = await api.syncNow(); const r = st.lastResult || {}; ctx.notify(r.pulled?.length || r.merged?.length ? '已读取别的设备的新内容' + (r.pushed?.length ? '，也保存了这里的改动' : '') : r.pushed?.length ? '已保存到酒馆' : '已经是最新的了'); await render(); break; }
+      case 'sync-now': {
+        const st = await api.syncNow();
+        const r = st.lastResult || {};
+        const baseMsg = r.pulled?.length || r.merged?.length
+          ? '已读取别的设备的新内容' + (r.pushed?.length ? '，也保存了这里的改动' : '')
+          : r.pushed?.length ? '已保存到酒馆' : '已经是最新的了';
+        const vault = st.vault || api.syncStatus?.()?.vault || {};
+        const vaultHint = !st.keyVault && !vault.hasRemote ? '（API 密钥需开启下方「加密同步密钥」才会随酒馆同步）' : '';
+        ctx.notify(baseMsg + vaultHint);
+        await render();
+        break;
+      }
       case 'make-backup':
         await v.busy(el, async () => {
           if (!passwordOk()) throw Error(backup.password.length < 6 ? '密码至少 6 位' : '两次输入的密码不一样');

@@ -1,4 +1,5 @@
 import {storyDrawSource, storyRefCandidates, activeStyle, pickRandomStyle, DRAW_PROMPT_LIMITS} from './core/draw.js';
+import {FAVORITES} from './core/albums.js';
 import {findChatScroller, preserveChatScroll} from './host-scroll.js';
 import {replacePicture,storyPickerContext} from './ui/replace-picture.js';
 import {replyBody, replyRevision, hasCompletionTag} from './core/reply-revision.js';
@@ -1440,9 +1441,58 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
     if (action === 'zoom' && pic) {
       let viewer; const swipe=message.swipe_id;
       const list = versionsOf(stored(message, tag.hash));
+      let customAlbums = [];
+      const reloadAlbums = async () => {
+        if (typeof backend.listAlbums !== 'function') { customAlbums = []; return customAlbums; }
+        const rows = await backend.listAlbums().catch(() => []);
+        customAlbums = (Array.isArray(rows) ? rows : []).filter(a => a && a.id && a.id !== FAVORITES);
+        return customAlbums;
+      };
+      const albumsForVersion = ver => {
+        const pid = ver?.photoId;
+        if (!pid) return [];
+        return customAlbums.filter(a => Array.isArray(a.photos) && a.photos.includes(pid));
+      };
       // Paging in the viewer also changes which version the chat shows.
       const pick = i => { if (i !== shown(message, tag.hash)?.index) { keep(message, tag.hash, list, i); saveSoon(); scheduleRender([id]); } };
       const canSwitchStyle = () => (settings()?.draw?.styles?.length || 0) >= 2 && typeof backend.saveDraw === 'function';
+      const canPickAlbum = () => typeof backend.listAlbums === 'function' && typeof backend.addToAlbum === 'function' && typeof backend.removeFromAlbum === 'function' && typeof backend.saveAlbum === 'function';
+      const openAlbumPanel = async (i, vctx, direct = false) => {
+        await reloadAlbums();
+        const {buildAlbumPicker} = await import('./host-album-picker.js');
+        const picker = buildAlbumPicker({
+          doc: document,
+          direct,
+          backLabel: direct ? '关闭' : '返回',
+          getAlbums: () => customAlbums,
+          isInAlbum: albumId => {
+            const pid = list[i]?.photoId;
+            return !!pid && Boolean(customAlbums.find(a => a.id === albumId)?.photos?.includes(pid));
+          },
+          onToggleAlbum: async (album, put) => {
+            const pid = await albumCopy(message, tag, list, i);
+            if (put) await backend.addToAlbum(album.id, [pid]);
+            else await backend.removeFromAlbum(album.id, [pid]);
+            await reloadAlbums();
+            vctx.paintActions();
+            notice(put ? `已放入相簿「${album.name}」` : `已移出相簿「${album.name}」`);
+          },
+          onCreateAlbum: async name => {
+            const created = await backend.saveAlbum({name});
+            try {
+              const pid = await albumCopy(message, tag, list, i);
+              await backend.addToAlbum(created.id, [pid]);
+              notice(`已新建相簿「${created.name}」并放入`);
+            } finally {
+              await reloadAlbums();
+              vctx.paintActions();
+            }
+          },
+          onBack: () => direct ? vctx.closeMenu() : vctx.back(),
+          onError: error => notice(error?.message || '操作失败'),
+        });
+        vctx.showPanel(picker.el, picker.focus);
+      };
       const openStylePanel = async vctx => {
         const {buildStylePicker} = await import('./host-style-picker.js');
         const picker = buildStylePicker({
@@ -1472,10 +1522,15 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
         });
         vctx.showPanel(picker.el, picker.focus);
       };
-      Promise.all([viewerCode(), Promise.resolve(backend.favoritePhotoIds?.()).catch(() => null)]).then(([{openImageViewer}, ids]) => (hearts = new Set(ids || []), viewer=openImageViewer({doc: document, from: source?.querySelector?.('img') || source,
+      Promise.all([viewerCode(), Promise.resolve(backend.favoritePhotoIds?.()).catch(() => null), reloadAlbums()]).then(([{openImageViewer}, ids]) => (hearts = new Set(ids || []), viewer=openImageViewer({doc: document, from: source?.querySelector?.('img') || source,
         gallery: {items: list.map(v => ({src: v.url, alt: tag.prompt, info: pictureInfo(v, tag)})), index: pic.index, onIndex: pick},
         actions: [
-          {label: i => list[i].photoId && hearts.has(list[i].photoId) ? '♥ 已收藏' : '♡ 收藏', run: i => toggleHeart(message, tag, list, i).then(() => false, error => { notice(error.message); return false; })},
+          {
+            label: i => list[i].photoId && hearts.has(list[i].photoId) ? '♥ 已收藏' : '♡ 收藏',
+            title: canPickAlbum() ? '点击收藏到 ♥，长按放入指定相簿' : '',
+            run: i => toggleHeart(message, tag, list, i).then(() => false, error => { notice(error.message); return false; }),
+            ...(canPickAlbum() ? {longPress: (i, vctx) => openAlbumPanel(i, vctx, true).then(() => false, error => { notice(error.message); return false; })} : {}),
+          },
           downloadAction(document, i => ({source: list[i].url, name: [(list[i].characters || []).join('、') || context()?.name2 || 'ST-iPhonie', list[i].seed].filter(v => v !== undefined && v !== '').join('_')}), notice),
           {label: '重画', run: () => act('redo', id, message, tag)}
         ],
@@ -1486,6 +1541,7 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
             {label: '在绘图中打开', run: () => act('open', id, message, tag)}
           ]},
           {group: '管理', items: [
+            ...(canPickAlbum() ? [{label: '放入相簿', sub: i => { const n = albumsForVersion(list[i]).length; return n ? `已在 ${n} 个相簿` : '不进 ♥ 收藏'; }, wide: true, run: (i, vctx) => openAlbumPanel(i, vctx, false).then(() => false, error => { notice(error.message); return false; })}] : []),
             {label: '替换图片', run: () => replacePicture(storyPickerContext(document, notice), backend.api(), () => viewer.close(), async photoId => {
               const photo = await backend.library.getPhoto(photoId);
               if (!photo?.blob) throw Error('图片已不存在');

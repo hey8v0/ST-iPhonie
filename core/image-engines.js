@@ -821,8 +821,58 @@ export function comfyPrompt({prompt = '', negative = '', characters = [], chunks
   return {prompt: finalPrompt, negative: negTags.join(', '), characters: expandedCharacters};
 }
 
+/**
+ * Expands ComfyUI frontend `%date:...%` tokens inside SaveImage/output `filename_prefix` values and strips
+ * OS-illegal path characters (such as `:` on Windows) while preserving `/` subdirectory separators.
+ * ComfyUI's browser UI expands `%date:...%` client-side, whereas its backend API takes the literal string
+ * and crashes on Windows with `[WinError 267]` if a colon remains.
+ */
+export function expandComfyFilenamePrefix(prefix, now = new Date()) {
+  const raw = String(prefix ?? '');
+  if (!/%date:[^%]+%/i.test(raw) && !/[:*?"<>|\x00-\x1f]/.test(raw)) return raw;
+  const d = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  const pad2 = n => String(n).padStart(2, '0');
+  const tokens = {
+    yyyy: String(d.getFullYear()),
+    yy: String(d.getFullYear()).slice(-2),
+    MM: pad2(d.getMonth() + 1),
+    dd: pad2(d.getDate()),
+    HH: pad2(d.getHours()),
+    hh: pad2(d.getHours()),
+    mm: pad2(d.getMinutes()),
+    ss: pad2(d.getSeconds()),
+  };
+  const expanded = raw.replace(/%date:([^%]+)%/gi, (_, fmt) =>
+    String(fmt).replace(/(yyyy|yy|MM|dd|HH|hh|mm|ss)/g, m => tokens[m] ?? m)
+  );
+  const segments = expanded
+    .replace(/\\/g, '/')
+    .split('/')
+    .map(seg => seg.replace(/[:*?"<>|\x00-\x1f]/g, '_').replace(/[. ]+$/g, '').trim())
+    .filter(seg => seg && seg !== '.' && seg !== '..');
+  return segments.join('/') || 'ST-iPhonie';
+}
+
+function normalizeWorkflowOutputPrefixes(text, now = new Date()) {
+  if (!text.includes('filename_prefix')) return text;
+  let graph;
+  try { graph = JSON.parse(text); } catch { return text; }
+  if (!graph || typeof graph !== 'object' || Array.isArray(graph)) return text;
+  let changed = false;
+  for (const node of Object.values(graph)) {
+    const cur = node?.inputs?.filename_prefix;
+    if (typeof cur !== 'string') continue;
+    const next = expandComfyFilenamePrefix(cur, now);
+    if (next !== cur) {
+      node.inputs.filename_prefix = next;
+      changed = true;
+    }
+  }
+  return changed ? JSON.stringify(graph) : text;
+}
+
 /** The workflow with every placeholder filled; a placeholder left over is named so the user can fix the workflow. */
-export function fillWorkflow(text, values) {
+export function fillWorkflow(text, values, now = new Date()) {
   let out = String(text || defaultWorkflow(values));
   for (const [name, value] of Object.entries(values)) out = out.replaceAll(`"%${name}%"`, () => JSON.stringify(value));
   // Words kept around the prompt ("worst quality, %negative_prompt%"), without a comma left hanging when there is nothing to add.
@@ -830,7 +880,7 @@ export function fillWorkflow(text, values) {
   out = out.replace(/%(prompt|negative_prompt)%/g, (mark, name) => Object.hasOwn(values, name) ? JSON.stringify(String(values[name])).slice(1, -1) : mark);
   const left = workflowPlaceholders(out);
   if (left.length) throw Error('工作流里有插件不认识的占位符：' + left.map(x => `%${x}%`).join('、') + '。请在 ComfyUI 里把它们换成具体的值');
-  return out;
+  return normalizeWorkflowOutputPrefixes(out, now);
 }
 export function comfyValues(c, {prompt, negative, width, height, seed}) {
   const used = workflowPlaceholders(c.workflow || defaultWorkflow(c));

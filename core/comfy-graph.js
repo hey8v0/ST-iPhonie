@@ -7,7 +7,7 @@ const isGraph = data => !!data && typeof data === 'object' && !Array.isArray(dat
 const graphOf = text => { const graph = typeof text === 'string' ? JSON.parse(text) : text; if (!graph || typeof graph !== 'object' || Array.isArray(graph)) throw Error('工作流格式不对'); return graph; };
 export const titleOf = (node, id, spec) => `${nameOf(node, spec)} #${id}`;
 // Node names as ComfyUI's Chinese interface has them, for the nodes nearly every workflow is made of.
-const NODE_NAMES = {CheckpointLoaderSimple: 'Checkpoint加载器（简易）', CheckpointLoader: 'Checkpoint加载器', UNETLoader: 'UNet加载器', UnetLoaderGGUF: 'UNet加载器（GGUF）', CLIPLoader: '加载CLIP', DualCLIPLoader: '双CLIP加载器', TripleCLIPLoader: '三CLIP加载器', VAELoader: '加载VAE', CLIPSetLastLayer: '设置CLIP最后一层', CLIPTextEncode: 'CLIP文本编码', CLIPTextEncodeSDXL: 'CLIP文本编码（SDXL）', CLIPTextEncodeFlux: 'CLIP文本编码（Flux）', ConditioningCombine: '条件合并', ConditioningZeroOut: '条件零化', ConditioningSetArea: '条件采样区域', FluxGuidance: 'Flux引导', KSampler: 'K采样器', KSamplerAdvanced: 'K采样器（高级）', SamplerCustom: '自定义采样器', SamplerCustomAdvanced: '自定义采样器（高级）', KSamplerSelect: 'K采样器选择', BasicScheduler: '基础调度器', BasicGuider: '基础引导器', CFGGuider: 'CFG引导器', RandomNoise: '随机噪波', EmptyLatentImage: '空Latent图像', EmptySD3LatentImage: '空Latent图像（SD3）', LatentUpscale: 'Latent缩放', LatentUpscaleBy: 'Latent按系数缩放', VAEDecode: 'VAE解码', VAEDecodeTiled: 'VAE解码（分块）', VAEEncode: 'VAE编码', ImageScale: '图像缩放', ImageScaleBy: '图像按系数缩放', UpscaleModelLoader: '放大模型加载器', ImageUpscaleWithModel: '使用模型放大图像', LoadImage: '加载图像', SaveImage: '保存图像', PreviewImage: '预览图像', ControlNetLoader: 'ControlNet加载器', ControlNetApply: '应用ControlNet', ControlNetApplyAdvanced: '应用ControlNet（高级）', ModelSamplingAuraFlow: '采样算法（AuraFlow）', ModelSamplingDiscrete: '采样算法（离散）', ModelSamplingFlux: '采样算法（Flux）', ModelSamplingSD3: '采样算法（SD3）'};
+const NODE_NAMES = {CheckpointLoaderSimple: 'Checkpoint加载器（简易）', CheckpointLoader: 'Checkpoint加载器', UNETLoader: 'UNet加载器', UnetLoaderGGUF: 'UNet加载器（GGUF）', Anima38BV2Loader: 'Anima 3.8B 加载器', AnimaQwen35Loader: 'Qwen3.5 4B 加载器（Anima）', Anima38BV2Prompt: 'Anima 3.8B 提示词编码', 'StringFunction|pysssss': '字符串拼接', 'easy positive': '正向提示词（Easy）', 'easy negative': '反向提示词（Easy）', CLIPLoader: '加载CLIP', DualCLIPLoader: '双CLIP加载器', TripleCLIPLoader: '三CLIP加载器', VAELoader: '加载VAE', CLIPSetLastLayer: '设置CLIP最后一层', CLIPTextEncode: 'CLIP文本编码', CLIPTextEncodeSDXL: 'CLIP文本编码（SDXL）', CLIPTextEncodeFlux: 'CLIP文本编码（Flux）', ConditioningCombine: '条件合并', ConditioningZeroOut: '条件零化', ConditioningSetArea: '条件采样区域', FluxGuidance: 'Flux引导', KSampler: 'K采样器', KSamplerAdvanced: 'K采样器（高级）', SamplerCustom: '自定义采样器', SamplerCustomAdvanced: '自定义采样器（高级）', KSamplerSelect: 'K采样器选择', BasicScheduler: '基础调度器', BasicGuider: '基础引导器', CFGGuider: 'CFG引导器', RandomNoise: '随机噪波', EmptyLatentImage: '空Latent图像', EmptySD3LatentImage: '空Latent图像（SD3）', LatentUpscale: 'Latent缩放', LatentUpscaleBy: 'Latent按系数缩放', VAEDecode: 'VAE解码', VAEDecodeTiled: 'VAE解码（分块）', VAEEncode: 'VAE编码', ImageScale: '图像缩放', ImageScaleBy: '图像按系数缩放', UpscaleModelLoader: '放大模型加载器', ImageUpscaleWithModel: '使用模型放大图像', LoadImage: '加载图像', SaveImage: '保存图像', PreviewImage: '预览图像', ControlNetLoader: 'ControlNet加载器', ControlNetApply: '应用ControlNet', ControlNetApplyAdvanced: '应用ControlNet（高级）', ModelSamplingAuraFlow: '采样算法（AuraFlow）', ModelSamplingDiscrete: '采样算法（离散）', ModelSamplingFlux: '采样算法（Flux）', ModelSamplingSD3: '采样算法（SD3）'};
 /** A title the user gave stays (any title in Chinese is theirs or their interface's); ComfyUI's English default does not. */
 function nameOf(node, spec) {
   const title = node?._meta?.title, type = node?.class_type || '节点';
@@ -234,17 +234,53 @@ const TEXT_KEYS = new Set(['text', 'text_g', 'text_l', 'clip_l', 't5xxl', 'clip_
 const NOT_THE_TEXT = new Set(['clip', 'model', 'vae', 'control_net', 'image', 'images', 'pixels', 'mask', 'clip_vision_output', 'style_model', 'latent_image', 'samples']);
 const placeholder = v => typeof v === 'string' && /^%[a-z_]+%$/.test(v);
 const SCALARS = ['value', 'text', 'string', 'seed', 'noise_seed', 'int', 'number', 'float', 'INT', 'STRING', 'FLOAT'];
+const CONCAT_SLOT_GROUPS = [
+  ['text_a', 'text_b', 'text_c', 'text_d'],
+  ['string_a', 'string_b', 'string_c', 'string_d'],
+  ['text_1', 'text_2', 'text_3', 'text_4'],
+  ['text1', 'text2', 'text3', 'text4'],
+];
+const CONCAT_TEXT_KEYS = new Set(CONCAT_SLOT_GROUPS.flat());
+const looksLikeBoilerplateTags = s => typeof s === 'string' && s.length < 220 && /\b(?:masterpiece|best quality|highres|newest|score_9|worst quality|lowres)\b/i.test(s);
+/** Picks the dynamic prompt slot on multi-part string concatenation nodes (e.g. StringFunction|pysssss). */
+function pickConcatStringSlot(graph, nodeId, inputs, depth) {
+  for (const group of CONCAT_SLOT_GROUPS) {
+    const keys = group.filter(k => Object.hasOwn(inputs, k) && (typeof inputs[k] === 'string' || isLink(inputs[k])));
+    if (keys.length < 2) continue;
+    if (keys.some(k => typeof inputs[k] === 'string' && /%(?:prompt|negative_prompt)%/.test(inputs[k]))) return null;
+    for (const k of [...keys].reverse()) {
+      if (!isLink(inputs[k])) continue;
+      const resolved = holder(graph, nodeId, k, 'string', depth + 1);
+      if (resolved) return resolved;
+    }
+    const literals = keys.filter(k => typeof inputs[k] === 'string');
+    if (!literals.length) continue;
+    const filled = literals.filter(k => inputs[k].trim().length > 0);
+    if (!filled.length) return {id: nodeId, key: literals[0]};
+    if (filled.length === 1) return {id: nodeId, key: filled[0]};
+    if (String(inputs.action || '').toLowerCase() === 'prepend') return {id: nodeId, key: filled[0]};
+    if (filled.length === 2 && looksLikeBoilerplateTags(inputs[filled[1]]) && !looksLikeBoilerplateTags(inputs[filled[0]])) {
+      return {id: nodeId, key: filled[0]};
+    }
+    return {id: nodeId, key: filled[filled.length - 1]};
+  }
+  return null;
+}
 /** The node and input that really hold a value, going up through primitive nodes. null when it is worked out, not kept. */
 export function holder(graph, id, key, want, depth = 0) {
   const value = graph[id]?.inputs?.[key];
   if (typeof value === want) return {id, key};
   if (!isLink(value) || depth > 8) return null;
-  const source = graph[String(value[0])], inputs = source?.inputs || {};
+  const sourceId = String(value[0]), source = graph[sourceId], inputs = source?.inputs || {};
   if (!source) return null;
   const direct = SCALARS.find(k => typeof inputs[k] === want || isLink(inputs[k]));
-  if (direct) return holder(graph, String(value[0]), direct, want, depth + 1);
+  if (direct) return holder(graph, sourceId, direct, want, depth + 1);
+  if (want === 'string') {
+    const concatSlot = pickConcatStringSlot(graph, sourceId, inputs, depth);
+    if (concatSlot) return concatSlot;
+  }
   const only = Object.keys(inputs).filter(k => typeof inputs[k] === want);
-  return only.length === 1 ? {id: String(value[0]), key: only[0]} : null;
+  return only.length === 1 ? {id: sourceId, key: only[0]} : null;
 }
 function textsFrom(graph, from, role, out = [], seen = new Set()) {
   const id = String(from[0]), node = graph[id], mark = id + ':' + from[1];
@@ -373,7 +409,13 @@ export const nodeTypes = text => [...new Set(Object.values(graphOf(text)).map(n 
 /** Every node that could take the prompt, for asking when none was found: [{id, key, title, text}]. */
 export function promptCandidates(text) {
   const graph = graphOf(text), out = [];
-  for (const [id, node] of Object.entries(graph)) for (const [key, value] of Object.entries(node?.inputs || {})) if (TEXT_KEYS.has(key) && typeof value === 'string') out.push({id, key, title: titleOf(node, id), text: value.slice(0, 80)});
+  for (const [id, node] of Object.entries(graph)) {
+    for (const [key, value] of Object.entries(node?.inputs || {})) {
+      if ((TEXT_KEYS.has(key) || CONCAT_TEXT_KEYS.has(key)) && typeof value === 'string') {
+        out.push({id, key, title: titleOf(node, id), text: value.slice(0, 80)});
+      }
+    }
+  }
   return out;
 }
 const ROLE_PARAM = {denoise: 'denoise', steps: 'steps', scale: 'scale', sampler: 'sampler', scheduler: 'scheduler', width: 'width', height: 'height', model: 'model', vae: 'vae', clip: 'clip', clip_type: 'clipType'};
@@ -396,6 +438,10 @@ export function mapWorkflow(text, {prompt} = {}) {
       if (role === 'clip_skip' && !(graph[id].inputs[key] < 0)) continue;
       const old = graph[id].inputs[key];
       graph[id].inputs[key] = role === 'negative_prompt' && String(old).trim() ? `${String(old).trim().replace(/,\s*$/, '')}, %negative_prompt%` : `%${role}%`;
+      // Clear stale cached output on StringFunction|pysssss so edited/mapped inputs aren't shadowed in the node inspector.
+      if ((role === 'prompt' || role === 'negative_prompt') && graph[id]?.class_type === 'StringFunction|pysssss' && typeof graph[id].inputs.result === 'string') {
+        graph[id].inputs.result = '';
+      }
     }
     mapped.push(role);
   }
@@ -493,7 +539,7 @@ export function switchNodesOff(text, ids = []) {
   }
   return JSON.stringify(graph);
 }
-export const FIELD_NAMES = {seed: '种子', noise_seed: '种子', steps: '步数', cfg: 'CFG', sampler_name: '采样器', scheduler: '噪声调度', denoise: '重绘幅度', width: '宽度', height: '高度', batch_size: '一次几张', text: '文字', ckpt_name: '模型', unet_name: '模型', vae_name: 'VAE', clip_name: 'CLIP', type: '类型', stop_at_clip_layer: 'CLIP 层', filename_prefix: '文件名开头', image: '图片', strength: '强度', strength_model: '强度', strength_clip: '文字强度', control_net_name: 'ControlNet', start_percent: '开始', end_percent: '结束', upscale_method: '放大方式', scale_by: '放大倍数', model_name: '模型', weight_dtype: '权重精度', crop: '裁剪', add_noise: '加噪', start_at_step: '从第几步', end_at_step: '到第几步', return_with_leftover_noise: '留下余噪', shift: 'Shift', guidance: '引导强度', lora_name: 'LoRA', model: '模型', clip: 'CLIP', vae: 'VAE', positive: '正向', negative: '反向', conditioning: '条件', latent_image: 'Latent', samples: 'Latent', images: '图片', mask: '遮罩', control_net: 'ControlNet', upscale_model: '放大模型'};
+export const FIELD_NAMES = {seed: '种子', noise_seed: '种子', steps: '步数', cfg: 'CFG', sampler_name: '采样器', scheduler: '噪声调度', denoise: '重绘幅度', width: '宽度', height: '高度', batch_size: '一次几张', text: '文字', text_a: '文本 A', text_b: '文本 B', text_c: '文本 C', prompt: '提示词', ckpt_name: '模型', unet_name: '模型', qwen35_model: 'Qwen3.5 模型', native_clip: '原生 CLIP', qwen35_clip: 'Qwen3.5 CLIP', vae_name: 'VAE', clip_name: 'CLIP', type: '类型', stop_at_clip_layer: 'CLIP 层', filename_prefix: '文件名开头', image: '图片', strength: '强度', strength_model: '强度', strength_clip: '文字强度', control_net_name: 'ControlNet', start_percent: '开始', end_percent: '结束', upscale_method: '放大方式', scale_by: '放大倍数', model_name: '模型', weight_dtype: '权重精度', crop: '裁剪', add_noise: '加噪', start_at_step: '从第几步', end_at_step: '到第几步', return_with_leftover_noise: '留下余噪', shift: 'Shift', guidance: '引导强度', lora_name: 'LoRA', model: '模型', clip: 'CLIP', vae: 'VAE', positive: '正向', negative: '反向', conditioning: '条件', latent_image: 'Latent', samples: 'Latent', images: '图片', mask: '遮罩', control_net: 'ControlNet', upscale_model: '放大模型'};
 /** A value that can follow the 参数 page instead of being fixed in the node: the placeholder it takes. */
 export function followName(key, type) {
   if (key === 'type') return type === 'CLIPLoader' ? 'clip_type' : '';

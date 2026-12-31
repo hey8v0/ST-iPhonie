@@ -127,12 +127,65 @@ export function createChatSaveIdentity({context, card, readHeader, readPeers = a
   }
   function failed(s, e) {
     if (!current(s)) return;
-    const last = failures.get(s.meta);failures.set(s.meta, {mark: s.mark, until: e.code === 'CHAT_IDENTITY_CANCELLED' ? Infinity : Date.now() + 1000});
+    const last = failures.get(s.meta);
+    failures.set(s.meta, {
+      mark: s.mark,
+      until: e?.code === 'CHAT_IDENTITY_CANCELLED' ? Infinity : Date.now() + 1000,
+      message: String(e?.message || '酒馆暂时无法核对聊天归属，请稍后重试'),
+      code: String(e?.code || ''),
+    });
     if (last?.mark !== s.mark) error(e);
   }
   function start(s, work) {
     const job = Promise.resolve().then(() => current(s) ? work() : '').then(token => { if (token) ready(); }, e => failed(s, e)).finally(() => { if (pending.get(s.meta)?.job === job) pending.delete(s.meta); });
     pending.set(s.meta, {mark: s.mark, job});
   }
-  return {read, change() { visit++; pending = new WeakMap(); failures = new WeakMap(); }, close() { closed = true; visit++; }};
+  function status() {
+    if (closed) return {state: 'idle', error: '', code: '', canRetry: false, canFork: false};
+    const s = snapshot();
+    if (!s) return {state: 'idle', error: '', code: '', canRetry: false, canFork: false};
+    const got = accepted.get(s.meta);
+    if (got?.mark === s.mark && got.id === s.id && got.card === s.card.key) return {state: 'ready', error: '', code: '', canRetry: false, canFork: false};
+    if (pending.get(s.meta)?.mark === s.mark) return {state: 'pending', error: '', code: '', canRetry: false, canFork: false};
+    const fail = failures.get(s.meta);
+    const validToken = Boolean(s.token && validChatSave(s.token));
+    const validOwner = s.meta[OWNER] === undefined || s.meta[OWNER] === null || Boolean(ownerOf(s.meta[OWNER]));
+    if (fail?.mark === s.mark) {
+      return {state: 'failed', error: fail.message || '', code: fail.code || '', canRetry: true, canFork: validToken && validOwner};
+    }
+    return {state: 'pending', error: '', code: '', canRetry: true, canFork: false};
+  }
+  function retry() {
+    if (closed) return '';
+    visit++;
+    pending = new WeakMap();
+    failures = new WeakMap();
+    const token = read();
+    if (token) ready();
+    return token;
+  }
+  /** Explicitly requested by the user after verification fails or is cancelled: isolates this chat with a fresh token without touching any other save. */
+  function forkCurrent() {
+    if (closed) return '';
+    const before = snapshot();
+    if (!before) return '';
+    const got = accepted.get(before.meta);
+    if (got?.mark === before.mark && got.id === before.id && got.card === before.card.key) return got.token;
+    if (!before.token || !validChatSave(before.token)) return '';
+    if (before.meta[OWNER] !== undefined && before.meta[OWNER] !== null && !ownerOf(before.meta[OWNER])) return '';
+    visit++;
+    pending = new WeakMap();
+    failures = new WeakMap();
+    const fresh = snapshot();
+    if (!fresh) return '';
+    try {
+      const token = commit(fresh, fork(fresh));
+      if (token) ready();
+      return token;
+    } catch (e) {
+      failed(fresh, e);
+      return '';
+    }
+  }
+  return {read, status, retry, forkCurrent, change() { visit++; pending = new WeakMap(); failures = new WeakMap(); }, close() { closed = true; visit++; }};
 }

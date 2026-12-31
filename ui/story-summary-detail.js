@@ -206,20 +206,36 @@ export function openSummaryDetailSheet(hash, {
   let built = buildDetailView();
   if (!built) return;
 
-  const d = openSheet(built.parsedMeta.cleanTitle || built.item.title || built.item.kindLabel, built.html, [], {
-    headerMoreLabel: '摘要操作',
+  const kindNameOf = item => {
+    const raw = String(item?.kindLabel || '').trim();
+    if (raw) return raw;
+    return getSummaryLevelMeta(Math.max(0, Number(item?.level ?? 0))).label || '剧情摘要';
+  };
+  const isHigherSummaryOf = item => Math.max(0, Number(item?.level ?? 0)) > 0 || item?.kind === 'stage' || item?.kind === 'epic';
+  const initKindName = kindNameOf(built.item);
+
+  const d = openSheet(built.parsedMeta.cleanTitle || built.item.title || initKindName, built.html, [], {
+    headerMoreLabel: `${initKindName}操作`,
     headerMore: async previewDialog => {
       const latest = buildDetailView() || built;
+      const kindName = kindNameOf(latest.item);
+      const isHigherSummary = isHigherSummaryOf(latest.item);
       const motifNote = latest.motif.hidden
         ? '当前已隐藏 · 点此自选或恢复自动'
         : (latest.motif.source === 'manual' ? `已自选：${latest.motif.label}` : `自动匹配：${latest.motif.label}`);
-      const choice = await menu(ctx, `${latest.parsedMeta.cleanTitle || latest.item.title || latest.item.kindLabel} · 操作`, [
+      const choice = await menu(ctx, `${latest.parsedMeta.cleanTitle || latest.item.title || kindName} · 操作`, [
         ...(latest.item.valid !== false && typeof ctx.api.storySetArchiveMotif === 'function'
           ? [{ key: 'motif', icon: 'paint', label: '更换纪念插画', note: motifNote }]
           : []),
-        ...(!latest.item.fromFloor ? [{ key: 'edit', icon: 'edit', label: '编辑摘要', note: '修改这条摘要的正文内容' }] : []),
+        ...(!latest.item.fromFloor ? [{ key: 'edit', icon: 'edit', label: `编辑${kindName}`, note: `修改这条${kindName}的正文内容` }] : []),
         { key: 'copy', icon: 'copy', label: '复制正文', note: '复制到剪贴板' },
-        ...(!latest.item.fromFloor ? [{ key: 'delete', icon: 'trash', label: '删除摘要', note: '从已保存记忆中移除', danger: true }] : []),
+        ...(!latest.item.fromFloor ? [{
+          key: 'delete',
+          icon: 'trash',
+          label: `删除${kindName}`,
+          note: isHigherSummary ? '仅删除这条总结，不影响下级摘要和正文' : '从已保存记忆中移除，不影响聊天正文',
+          danger: true,
+        }] : []),
       ], { over: true });
       if (!choice) return;
       if (choice === 'motif') {
@@ -249,11 +265,14 @@ export function openSummaryDetailSheet(hash, {
         openSummaryEditor(latest.item);
       } else if (choice === 'copy') {
         await copyText(ctx.win, curRawMode ? latest.rawReadable : latest.parsedMeta.cleanBody);
-        ctx.notify('已复制摘要内容');
+        ctx.notify(`已复制${kindName}内容`);
       } else if (choice === 'delete') {
-        if (!await ctx.confirm('删除这条摘要？', '删除后会从已保存记忆中移除，可在需要时重新补写。', { over: true }) || !previewDialog.live) return;
+        const confirmText = isHigherSummary
+          ? `仅删除这条${kindName}，不会删掉底层的普通剧情摘要或聊天正文，之后可以随时重新总结。`
+          : '删除后会从已保存记忆中移除，不影响聊天正文，可在需要时重新补写。';
+        if (!await ctx.confirm(`删除这条${kindName}？`, confirmText, { over: true }) || !previewDialog.live) return;
         await ctx.api.storyDeleteSummary({ hash });
-        ctx.notify('已删除摘要');
+        ctx.notify(`已删除${kindName}`);
         previewDialog.close();
         refresh();
       }

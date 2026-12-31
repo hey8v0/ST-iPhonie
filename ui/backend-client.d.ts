@@ -1375,7 +1375,7 @@ export interface BackendFacade {
     deleteForum(id: string): Promise<boolean>;
     clearForum(): Promise<number>;
     /** 分区: the character card open in the tavern ({key, name, members}) and whether 分区 is on. */
-    phoneSpace(): { key: string; name: string; members: string[]; save?: string; on: boolean; pending?: boolean };
+    phoneSpace(): { key: string; name: string; members: string[]; save?: string; on: boolean; pending?: boolean; pendingReason?: string; canRetry?: boolean; canFork?: boolean };
     /** The roles as the card open now sees them: of those sharing a name, only its own. */
     rolesHere(): Route[];
     /** 查手机 snapshots, newest first; one per character. */
@@ -1861,6 +1861,8 @@ export interface BackendAPI extends Omit<BackendFacade, 'exportBackup'> {
     biliDock?(payload: Record<string, unknown>): BiliHostPlayerState | null;
     biliState?(): BiliHostPlayerState | null;
     biliControl?(action: string, value?: unknown): BiliHostPlayerState | null;
+    /** Retries host chat identity verification or isolates the current pending chat into a fresh phone save. */
+    resolvePendingSpace?(action?: 'retry' | 'fork'): { ok: boolean; status?: { state: string; error: string; code: string; canRetry: boolean; canFork: boolean } | null };
     /** Remembers an error shown in the phone, for the self-check. */
     noteError(text: string): void;
 }

@@ -100,7 +100,7 @@ export function chatSaveHost({doc=document,fetcher=(...args)=>globalThis.fetch(.
   async function request(path,body,ctx,parse,signal){
     check(signal);const timeout=new AbortController(),timer=setTimeout(()=>timeout.abort(),15000);timer.unref?.();
     const abort=()=>timeout.abort();signal.addEventListener('abort',abort,{once:true});
-    try{const response=await fetcher(path,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json',...(ctx.getRequestHeaders?.()||{})},body:JSON.stringify(body),signal:timeout.signal});check(signal);if(!response.ok)throw Error('酒馆暂时无法核对聊天归属，请稍后重新打开聊天');const value=await parse(response);check(signal);return value;}
+    try{const response=await fetcher(path,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json',...(ctx.getRequestHeaders?.()||{})},body:JSON.stringify(body),signal:timeout.signal});check(signal);if(!response.ok)throw Object.assign(Error(`酒馆暂时无法核对聊天归属（${path} 返回 HTTP ${response.status}），请稍后重试`),{status:response.status,endpoint:path});const value=await parse(response);check(signal);return value;}
     finally{clearTimeout(timer);signal.removeEventListener('abort',abort);}
   }
   async function namesFor(card,ctx,signal){

@@ -104,6 +104,16 @@ const CSS = `
 .sttts-viewer-menu .sttts-sp-redraw-affix{flex-shrink:0;white-space:nowrap}
 .sttts-viewer-menu .sttts-sp-redraw-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sttts-viewer-menu .sttts-sp-redraw:hover{background:#78beff}
+.sttts-viewer-menu .sttts-ap-hint{margin:0;padding:0 2px;font-size:11.5px;line-height:1.45;color:rgba(255,255,255,.58);flex-shrink:0}
+.sttts-viewer-menu .sttts-ap-create{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.sttts-viewer-menu .sttts-ap-create input{flex:1;min-width:0;box-sizing:border-box;height:38px;padding:0 11px;border-radius:10px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.08);color:#fff;font:inherit;font-size:13px;outline:none}
+.sttts-viewer-menu .sttts-ap-create input::placeholder{color:rgba(255,255,255,.48)}
+.sttts-viewer-menu .sttts-ap-create input:focus{border-color:#7cc4ff;background:rgba(255,255,255,.13)}
+.sttts-viewer-menu .sttts-ap-submit{height:38px;min-width:0;padding:0 11px;border-radius:10px;background:#5aaeff;color:#081222;font-size:12.5px;font-weight:700;flex-shrink:0}
+.sttts-viewer-menu .sttts-ap-submit:hover{background:#78beff}
+.sttts-viewer-menu .sttts-ap-ic{width:28px;height:28px;border-radius:8px;background:rgba(255,255,255,.09);color:rgba(255,255,255,.82);display:inline-grid;place-items:center;flex-shrink:0}
+.sttts-viewer-menu .sttts-sp-row.is-active .sttts-ap-ic{background:rgba(124,196,255,.22);color:#9cd4ff}
+.sttts-viewer-menu .sttts-ap-add{flex-shrink:0;font-size:12px;font-weight:600;color:rgba(255,255,255,.64)}
 @media(max-width:480px){.sttts-viewer [data-v=full],.sttts-viewer [data-v=in],.sttts-viewer [data-v=out],.sttts-viewer output{display:none}}
 @media(max-width:360px){.sttts-viewer-bar button{min-width:34px;padding:0 9px;font-size:13px}}
 @media(prefers-reduced-motion:no-preference){.sttts-viewer img[data-animate]{transition:transform .3s cubic-bezier(.22,1,.36,1.08)}}
@@ -172,7 +182,12 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], mo
   bar.hidden = !barKept;
   root.toggleAttribute('data-nobar', !barKept);
   const paintActions = () => {
-    actions.forEach((a, i) => { root.querySelector(`[data-action="${i}"]`).textContent = typeof a.label === 'function' ? a.label(index) : a.label; });
+    actions.forEach((a, i) => {
+      const el = root.querySelector(`[data-action="${i}"]`);
+      if (!el) return;
+      el.textContent = typeof a.label === 'function' ? a.label(index) : a.label;
+      if (a.title) el.title = typeof a.title === 'function' ? a.title(index) : a.title;
+    });
     moreFlat.forEach((a, i) => {
       const el = root.querySelector(`[data-more-action="${i}"]`);
       if (!el) return;
@@ -191,6 +206,8 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], mo
   }
 
   let s = 1, tx = 0, ty = 0, fit = 1, base = 1, closed = false, opened = false, chrome = true, tapTimer = 0, wheelTimer = 0, pendingZoomRatio = 0;
+  let lpTimer = 0, lpResetTimer = 0, lpFired = false, lpDown = null;
+  const clearLongPress = () => { win.clearTimeout(lpTimer); lpTimer = 0; lpDown = null; };
   let start = expand ? null : from?.getBoundingClientRect?.();
   let nativeFull = false;
   const fullscreenChanged = () => {
@@ -302,7 +319,7 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], mo
   function close() {
     if (closed) return;
     closed = true;
-    win.clearTimeout(tapTimer); win.clearTimeout(wheelTimer);
+    win.clearTimeout(tapTimer); win.clearTimeout(wheelTimer); clearLongPress(); win.clearTimeout(lpResetTimer);
     doc.removeEventListener('fullscreenchange', fullscreenChanged);
     if (doc.fullscreenElement === root) doc.exitFullscreen?.()?.catch(() => {});
     root.remove();
@@ -493,6 +510,42 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], mo
   };
   root.addEventListener('pointerup', end);
   root.addEventListener('pointercancel', end);
+  const makeMenuCtx = onShow => ({
+    showPanel: (el, onFocus) => { onShow?.(); showMenuPanel(el, onFocus); },
+    back: () => backToMenuMain(),
+    closeMenu: () => setMenu(false),
+    close,
+    paintActions,
+  });
+  bar.addEventListener('pointerdown', e => {
+    const b = e.target.closest?.('button[data-action]');
+    if (!b || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    const action = actions[Number(b.dataset.action)];
+    if (typeof action?.longPress !== 'function') return;
+    clearLongPress();
+    lpFired = false;
+    lpDown = {id: e.pointerId, x: e.clientX, y: e.clientY};
+    lpTimer = win.setTimeout(async () => {
+      lpTimer = 0; lpDown = null; lpFired = true;
+      win.clearTimeout(lpResetTimer);
+      lpResetTimer = win.setTimeout(() => { lpFired = false; }, 700);
+      let openedSub = false;
+      const result = await action.longPress(index, makeMenuCtx(() => { openedSub = true; }));
+      if (!openedSub && result !== false) close();
+      else if (!openedSub) paintActions();
+    }, 450);
+  });
+  bar.addEventListener('pointermove', e => {
+    if (!lpDown || e.pointerId !== lpDown.id) return;
+    if (Math.hypot(e.clientX - lpDown.x, e.clientY - lpDown.y) > 12) clearLongPress();
+  });
+  bar.addEventListener('pointerup', clearLongPress);
+  bar.addEventListener('pointercancel', clearLongPress);
+  bar.addEventListener('pointerleave', clearLongPress);
+  bar.addEventListener('contextmenu', e => {
+    const b = e.target.closest?.('button[data-action]');
+    if (b && typeof actions[Number(b.dataset.action)]?.longPress === 'function') e.preventDefault();
+  });
   root.addEventListener('click', async e => {
     const b = e.target.closest('button');
     if (!b) return;
@@ -506,20 +559,14 @@ export function openImageViewer({doc = document, src, alt = '', actions = [], mo
     else if (v === 'out') zoomAt(s / 1.5, ...center(), true);
     else if (v === 'full') zoomAt(1, ...center(), true);
     else if (b.dataset.action !== undefined) {
+      if (lpFired) { lpFired = false; win.clearTimeout(lpResetTimer); return; }
       if (menuEl && !menuEl.hidden) setMenu(false);
       const result = await actions[Number(b.dataset.action)].run(index);
       if (result !== false) close(); else paintActions();
     } else if (b.dataset.moreAction !== undefined) {
       const action = moreFlat[Number(b.dataset.moreAction)];
       let openedSub = false;
-      const ctx = {
-        showPanel: (el, onFocus) => { openedSub = true; showMenuPanel(el, onFocus); },
-        back: () => backToMenuMain(),
-        closeMenu: () => setMenu(false),
-        close,
-        paintActions,
-      };
-      const result = await action.run(index, ctx);
+      const result = await action.run(index, makeMenuCtx(() => { openedSub = true; }));
       if (openedSub) return;
       if (result !== false) close();
       else { setMenu(false); paintActions(); }

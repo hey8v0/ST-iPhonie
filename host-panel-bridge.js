@@ -19,6 +19,7 @@ export function buildHostPanelBridge(source, deps) {
         getBookHost, getBiliPlayerHost, ensureBiliPlayerHost, openGame,
         takeDraw, takeThread, takeApp, diagnose, tavernAvatars,
         panelDrag, panelSize, panelFull, getPanelSizeName,
+        getChatIdentityStatus, resolvePendingSpace,
     } = deps;
 
     if (!isActive() || source !== getFrame()?.contentWindow) throw Error('设置页面未连接');
@@ -143,6 +144,20 @@ export function buildHostPanelBridge(source, deps) {
         get defaultVoicePreset() { return api.defaultVoicePreset; },
         get picTagFormat() { return api.picTagFormat; },
         save: (next, revision) => { check(); return api.save({ ...next, floating: getSettings().floating }, revision); },
+        phoneSpace: () => {
+            check();
+            const baseSpace = api.phoneSpace();
+            if (!baseSpace?.pending) return baseSpace;
+            const st = getChatIdentityStatus?.();
+            if (!st || (!st.error && !st.canRetry && !st.canFork)) return baseSpace;
+            return {
+                ...baseSpace,
+                ...(st.error ? { pendingReason: st.error } : {}),
+                ...(st.canRetry ? { canRetry: true } : {}),
+                ...(st.canFork ? { canFork: true } : {}),
+            };
+        },
+        resolvePendingSpace: action => { check(); return resolvePendingSpace ? resolvePendingSpace(String(action || 'retry')) : { ok: false, status: null }; },
         appendChat: (id, messages, options) => { check(); return api.appendChat(id, storyClock.stamp(messages), options); },
         sendChatRecording: (id, value) => { check(); const stamped = storyClock.stamp([value || { kind: 'voice' }])[0] || {}; return api.sendChatRecording(id, { ...(value || {}), ...(Number.isInteger(stamped.storyFloor) ? { storyFloor: stamped.storyFloor } : {}), ...(stamped.storyTime ? { storyTime: stamped.storyTime } : {}) }); },
         close: () => { check(); getPanel()?.close(); },
