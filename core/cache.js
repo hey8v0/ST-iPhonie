@@ -1,5 +1,5 @@
 import {sha256Hex} from './hash.js';
-import {connectionLost} from './idb.js';
+import {connectionLost, IDB_OPEN_TIMEOUT_MS, IDB_TX_TIMEOUT_MS, withIdbTimeout} from './idb.js';
 
 // The most it keeps (the oldest go first) when not told: core/storage-budget.js gives the share of this browser.
 const MAX_BYTES = 200 * 1024 * 1024;
@@ -30,41 +30,61 @@ function readSum(s, scope, then) {
  };
 }
 export class AudioCache {
- constructor(scope, notify = () => {}, factory = globalThis.indexedDB, {limit = async () => MAX_BYTES, keep = () => {}, mirror = null} = {}) { Object.assign(this, { scope, notify, factory, limit, keep, mirror, epoch: 0, db: null, failed: false, closed: false, _keys: null, _keysLoad: null }); }
+ constructor(scope, notify = () => {}, factory = globalThis.indexedDB, {limit = async () => MAX_BYTES, keep = () => {}, mirror = null, openTimeoutMs = IDB_OPEN_TIMEOUT_MS, txTimeoutMs = IDB_TX_TIMEOUT_MS} = {}) { Object.assign(this, { scope, notify, factory, limit, keep, mirror, openTimeoutMs, txTimeoutMs, epoch: 0, db: null, failed: false, closed: false, lastOpenError: null, _keys: null, _keysLoad: null }); }
  async room() { try { const n = await this.limit(); return Number.isFinite(n) && n > 0 ? n : MAX_BYTES; } catch { return MAX_BYTES; } }
  async open() {
   if (this.failed || this.closed) return null;
-  if (!this.db) this.db = new Promise((resolve, reject) => {
-   const request = this.factory.open('st-tts-audio-v1', 2);
+  if (!this.factory?.open) { this.failed = true; if (!this.closed) this.notify('本机无法保存语音缓存；仍可生成和播放'); return null; }
+  if (!this.db) {
    let settled = false;
-   const fail = error => { if (!settled) { settled = true; reject(error); } };
-   request.onupgradeneeded = event => {
-    const db = request.result, tx = request.transaction;
-    const audio = db.objectStoreNames.contains('audio') ? tx.objectStore('audio') : db.createObjectStore('audio', { keyPath: 'id' });
-    if (db.objectStoreNames.contains('meta')) return;
-    const meta = db.createObjectStore('meta', { keyPath: 'id' }), sums = db.createObjectStore('sums', { keyPath: 'scope' });
-    meta.createIndex('at', 'at'); meta.createIndex('scope', 'scope');
-    if (!event.oldVersion) return;
-    // From version 1: every line's size and time, once (the only time the audio itself is read through).
-    const totals = new Map(), cursor = audio.openCursor();
-    cursor.onsuccess = () => {
-     const c = cursor.result;
-     if (!c) { for (const [scope, t] of totals) sums.put({scope, ...t}); return; }
-     const row = c.value;
-     if (typeof row?.scope === 'string' && typeof row.id === 'string') {
-      const m = metaOf(row), t = totals.get(m.scope) || {bytes: 0, count: 0};
-      meta.put(m); t.bytes += m.size; t.count++; totals.set(m.scope, t);
-     }
-     c.continue();
+   const rawOpen = new Promise((resolve, reject) => {
+    let request;
+    try { request = this.factory.open('st-tts-audio-v1', 2); } catch (error) { reject(error); return; }
+    const fail = error => { if (!settled) { settled = true; reject(error); } };
+    request.onupgradeneeded = event => {
+     const db = request.result, tx = request.transaction;
+     const audio = db.objectStoreNames.contains('audio') ? tx.objectStore('audio') : db.createObjectStore('audio', { keyPath: 'id' });
+     if (db.objectStoreNames.contains('meta')) return;
+     const meta = db.createObjectStore('meta', { keyPath: 'id' }), sums = db.createObjectStore('sums', { keyPath: 'scope' });
+     meta.createIndex('at', 'at'); meta.createIndex('scope', 'scope');
+     if (!event.oldVersion) return;
+     // From version 1: every line's size and time, once (the only time the audio itself is read through).
+     const totals = new Map(), cursor = audio.openCursor();
+     cursor.onsuccess = () => {
+      const c = cursor.result;
+      if (!c) { for (const [scope, t] of totals) sums.put({scope, ...t}); return; }
+      const row = c.value;
+      if (typeof row?.scope === 'string' && typeof row.id === 'string') {
+       const m = metaOf(row), t = totals.get(m.scope) || {bytes: 0, count: 0};
+       meta.put(m); t.bytes += m.size; t.count++; totals.set(m.scope, t);
+      }
+      c.continue();
+     };
     };
-   };
-   request.onsuccess = () => {
-    if (settled || this.closed) { request.result.close(); if (!settled) { settled = true; resolve(null); } return; }
-    settled = true; const db = request.result; db.onversionchange = () => db.close(); db.onclose = () => { this.db = null; this._keys = null; this._keysLoad = null; }; resolve(db);
-   };
-   request.onerror = () => fail(request.error);
-   request.onblocked = () => fail(Error('缓存正在被另一个页面使用'));
-  }).catch(() => { this.failed = true; if (!this.closed) this.notify('本机无法保存语音缓存；仍可生成和播放'); return null; });
+    request.onsuccess = () => {
+     if (settled || this.closed) { request.result.close(); if (!settled) { settled = true; resolve(null); } return; }
+     settled = true; const db = request.result; db.onversionchange = () => db.close(); db.onclose = () => { this.db = null; this._keys = null; this._keysLoad = null; }; resolve(db);
+    };
+    request.onerror = () => fail(request.error);
+    request.onblocked = () => fail(Error('缓存正在被另一个页面使用'));
+   });
+   const pending = withIdbTimeout(rawOpen, this.openTimeoutMs, {
+    label: '语音缓存',
+    onTimeout: () => { settled = true; if (this.db === pending) this.db = null; },
+    onLate: db => { try { db?.close?.(); } catch {} },
+   }).catch(error => {
+    this.lastOpenError = error;
+    if (error?.code === 'STORAGE_TIMEOUT') {
+     // Transient hang: clear in-flight promise so a later call can cleanly retry once IndexedDB recovers.
+     if (this.db === pending) this.db = null;
+     return null;
+    }
+    this.failed = true;
+    if (!this.closed) this.notify('本机无法保存语音缓存；仍可生成和播放');
+    return null;
+   });
+   this.db = pending;
+  }
   return this.db;
  }
  // A dropped connection (iPhone Safari after the page sat in the background) is reopened once; nothing was written.
@@ -72,11 +92,20 @@ export class AudioCache {
  async transaction(mode, action, again = true) {
   const db = await this.open(); if (!db) return null;
   try {
-   return await new Promise((resolve, reject) => {
-    const tx = db.transaction(STORES, mode); let value;
+   let tx;
+   const txPromise = new Promise((resolve, reject) => {
+    tx = db.transaction(STORES, mode); let value;
     try { value = action(Object.fromEntries(STORES.map(name => [name, tx.objectStore(name)]))); } catch (error) { tx.abort(); reject(error); return; }
     tx.oncomplete = () => resolve(value && typeof value === 'object' && 'onsuccess' in value ? value.result : value);
     tx.onerror = () => reject(tx.error); tx.onabort = () => reject(tx.error || Error('缓存操作中止'));
+   });
+   return await withIdbTimeout(txPromise, this.txTimeoutMs, {
+    label: '语音缓存',
+    onTimeout: () => {
+     try { tx?.abort?.(); } catch {}
+     const cur = this.db;
+     if (cur) Promise.resolve(cur).then(opened => { if (opened === db) { try { db.close(); } catch {} this.db = null; } }, () => {});
+    },
    });
   } catch (error) {
    if (!again || this.closed || !connectionLost(error)) throw error;

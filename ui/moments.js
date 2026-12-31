@@ -285,6 +285,7 @@ export function momentsPanel(ctx, {v, frame, me, visible}) {
     });
     bar.addEventListener('submit', e => { e.preventDefault(); e.stopPropagation(); submitComment(); });
     bar.addEventListener('keydown', e => {
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
       if (e.key === 'Escape') { e.stopPropagation(); closeDock(); }
     });
     dockEl = bar;

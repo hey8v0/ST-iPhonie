@@ -229,38 +229,45 @@ function compactRecoverySummaryOverlay(value, recoveryLevel = 'full') {
     }
 
     // 4. Preserve ONLY non-local LLM/user enriched summary/event metadata (skip purely local rebuildable caches).
-    if (recoveryLevel !== 'essential') {
-        if (value.bySummary && typeof value.bySummary === 'object') {
-            let kept = 0;
-            for (const [key, entry] of Object.entries(value.bySummary)) {
-                if (kept >= 120) break;
-                if (!isIrreplaceableOverlaySummary(entry)) continue;
-                out.bySummary[key] = {
-                    summaryKey: entry.summaryKey || key,
-                    summaryHash: entry.summaryHash || '',
-                    summaryType: entry.summaryType || 'story',
-                    sourceRevision: entry.sourceRevision || '',
-                    sourceKind: entry.sourceKind || 'generic_summary',
-                    sourceFloors: Array.isArray(entry.sourceFloors) ? entry.sourceFloors.slice(0, 12) : [],
-                    primaryFloor: entry.primaryFloor ?? null,
-                    derivedBy: entry.derivedBy || 'llm',
-                    title: String(entry.title || '').slice(0, 48),
-                    eventIds: Array.isArray(entry.eventIds) ? entry.eventIds.slice(0, 12) : [],
-                    ...(entry.overview ? { overview: String(entry.overview).slice(0, 120) } : {}),
-                    ...(Array.isArray(entry.searchHints) && entry.searchHints.length ? { searchHints: entry.searchHints.slice(0, 8) } : {}),
-                    ...(Array.isArray(entry.verificationHints) && entry.verificationHints.length ? { verificationHints: entry.verificationHints.slice(0, 4) } : {}),
-                    ...(entry.enrichmentMeta ? { enrichmentMeta: entry.enrichmentMeta } : {}),
-                };
-                kept += 1;
-            }
+    // Even in 'essential' recovery mode, retain the most recent 40 irreplaceable LLM/user entries so paid work is never wiped.
+    const metaCap = recoveryLevel === 'essential' ? 40 : 120;
+    if (value.bySummary && typeof value.bySummary === 'object') {
+        const irreplaceableSummaries = Object.entries(value.bySummary)
+            .filter(([, entry]) => isIrreplaceableOverlaySummary(entry));
+        const keptEntries = irreplaceableSummaries.slice(-metaCap);
+        for (const [key, entry] of keptEntries) {
+            out.bySummary[key] = {
+                summaryKey: entry.summaryKey || key,
+                derivedBy: entry.derivedBy || 'llm',
+                ...(entry.summaryHash ? { summaryHash: entry.summaryHash } : {}),
+                ...(entry.summaryType && entry.summaryType !== 'story' ? { summaryType: entry.summaryType } : {}),
+                ...(entry.sourceRevision ? { sourceRevision: entry.sourceRevision } : {}),
+                ...(entry.sourceKind && entry.sourceKind !== 'generic_summary' ? { sourceKind: entry.sourceKind } : {}),
+                ...(Array.isArray(entry.sourceFloors) && entry.sourceFloors.length ? { sourceFloors: entry.sourceFloors.slice(0, 12) } : {}),
+                ...(entry.primaryFloor != null ? { primaryFloor: entry.primaryFloor } : {}),
+                ...(entry.title ? { title: String(entry.title).slice(0, 48) } : {}),
+                ...(Array.isArray(entry.eventIds) && entry.eventIds.length ? { eventIds: entry.eventIds.slice(0, 12) } : {}),
+                ...(entry.overview ? { overview: String(entry.overview).slice(0, 120) } : {}),
+                ...(Array.isArray(entry.searchHints) && entry.searchHints.length ? { searchHints: entry.searchHints.slice(0, 8) } : {}),
+                ...(Array.isArray(entry.verificationHints) && entry.verificationHints.length ? { verificationHints: entry.verificationHints.slice(0, 4) } : {}),
+                ...(entry.enrichmentMeta ? { enrichmentMeta: entry.enrichmentMeta } : {}),
+            };
         }
-        if (value.events && typeof value.events === 'object') {
-            let kept = 0;
-            for (const [evId, ev] of Object.entries(value.events)) {
-                if (kept >= 120) break;
-                if (!isIrreplaceableOverlayEvent(ev)) continue;
-                out.events[evId] = ev;
-                kept += 1;
+    }
+    if (value.events && typeof value.events === 'object') {
+        const irreplaceableEvents = Object.entries(value.events)
+            .filter(([, ev]) => isIrreplaceableOverlayEvent(ev));
+        for (const [evId, ev] of irreplaceableEvents.slice(-metaCap)) {
+            out.events[evId] = ev;
+        }
+    }
+    if (value.epistemicFacts && typeof value.epistemicFacts === 'object') {
+        const efCap = recoveryLevel === 'essential' ? 60 : 200;
+        const efEntries = Object.entries(value.epistemicFacts).filter(([, ef]) => ef && typeof ef === 'object');
+        if (efEntries.length) {
+            out.epistemicFacts = {};
+            for (const [efKey, ef] of efEntries.slice(-efCap)) {
+                out.epistemicFacts[efKey] = cloneSerializable(ef);
             }
         }
     }
@@ -280,6 +287,14 @@ function mergeRecoveredSummaryOverlay(currentOverlay, recoveredOverlay) {
         ...(base.events && typeof base.events === 'object' ? base.events : {}),
         ...(rec.events && typeof rec.events === 'object' ? rec.events : {}),
     };
+    const hasEpistemic = (base.epistemicFacts && typeof base.epistemicFacts === 'object')
+        || (rec.epistemicFacts && typeof rec.epistemicFacts === 'object');
+    const nextEpistemicFacts = hasEpistemic
+        ? {
+            ...(base.epistemicFacts && typeof base.epistemicFacts === 'object' ? base.epistemicFacts : {}),
+            ...(rec.epistemicFacts && typeof rec.epistemicFacts === 'object' ? rec.epistemicFacts : {}),
+        }
+        : undefined;
     const nextLinks = {};
     const isRejected = link => {
         if (!link || typeof link !== 'object') return true;
@@ -309,6 +324,7 @@ function mergeRecoveredSummaryOverlay(currentOverlay, recoveredOverlay) {
         links: nextLinks,
         rejectedLinks: nextRejected,
         userNotes: nextUserNotes,
+        ...(nextEpistemicFacts !== undefined ? { epistemicFacts: nextEpistemicFacts } : {}),
         lastSyncRevision: Math.max(0, Number(base.lastSyncRevision || 0)) + 1,
         linksSyncedRevision: null,
     };
@@ -319,6 +335,7 @@ function makeRecoveryState(state, { clone = true, recoveryLevel = 'full' } = {})
     for (const key of recoveryStateKeys) {
         if (recoveryLevel === 'essential' && !essentialRecoveryStateKeys.has(key)) continue;
         const value = state?.[key];
+        if (value === undefined) continue;
         // Skip retired empty tableDatabase shells in WAL serialization & hashing while preserving legacy saves that still carry tables.
         if (key === 'tableDatabase' && !hasLegacyTableDatabaseContent(value)) continue;
         const selected = key === 'taskQueuePaused' ? value === true : key === 'history'
@@ -346,6 +363,9 @@ function makeMessagePatches(chat, messageIds = []) {
         }));
 }
 
+export const DEFAULT_WAL_MAX_FULL_BYTES = 320 * 1024;
+export const DEFAULT_WAL_MAX_OTHER_CHATS = 3;
+
 export function createSummaryRecoveryJournal({
     storage = null,
     getStorage = null,
@@ -354,6 +374,8 @@ export function createSummaryRecoveryJournal({
     getChatScope = () => '',
     getChatAnchor = () => '',
     keyPrefix = 'bakemono-memory-summary-recovery-v1',
+    maxFullBytes = DEFAULT_WAL_MAX_FULL_BYTES,
+    maxOtherChats = DEFAULT_WAL_MAX_OTHER_CHATS,
 } = {}) {
     const baselineSignatures = new WeakMap();
     const pendingStateRevisions = new WeakMap();
@@ -407,17 +429,45 @@ export function createSummaryRecoveryJournal({
         }
     }
 
-    // Copies left by other chats stay until that chat is opened again, and they fill the browser's small local
-    // space. When the current chat's copy does not fit, those go first.
-    function dropOtherChats(target, key) {
+    function listOtherKeys(target, key) {
         let keys = [];
         try {
             keys = typeof target.keys === 'function' ? target.keys()
                 : Number.isInteger(target.length) && typeof target.key === 'function' ? Array.from({ length: target.length }, (_, i) => target.key(i)) : [];
         } catch { keys = []; }
-        const others = keys.filter(item => typeof item === 'string' && item.startsWith(keyPrefix + ':') && item !== key);
+        return keys.filter(item => typeof item === 'string' && item.startsWith(keyPrefix + ':') && item !== key);
+    }
+
+    // Copies left by other chats stay until that chat is opened again, and they fill the browser's small local
+    // space. When the current chat's copy does not fit, those go first.
+    function dropOtherChats(target, key) {
+        const others = listOtherKeys(target, key);
         for (const item of others) { try { target.removeItem(item); } catch { /* keep going */ } }
         return others.length;
+    }
+
+    // Proactively keep at most `keepCount` most recent other-chat WAL entries so shared localStorage never fills up.
+    function pruneOtherChats(target, key, keepCount = maxOtherChats) {
+        const cap = Math.max(0, Number.isFinite(Number(keepCount)) ? Math.floor(Number(keepCount)) : DEFAULT_WAL_MAX_OTHER_CHATS);
+        const others = listOtherKeys(target, key);
+        if (others.length <= cap) return 0;
+        const ranked = others.map(item => {
+            let ts = -1;
+            try {
+                const parsed = JSON.parse(target.getItem(item) || 'null');
+                const parsedTs = Date.parse(parsed?.updatedAt || '');
+                ts = Number.isFinite(parsedTs) ? parsedTs : 0;
+            } catch {
+                ts = -1;
+            }
+            return { item, ts };
+        });
+        ranked.sort((a, b) => b.ts - a.ts || a.item.localeCompare(b.item));
+        let removed = 0;
+        for (const entry of ranked.slice(cap)) {
+            try { target.removeItem(entry.item); removed++; } catch { /* keep going */ }
+        }
+        return removed;
     }
 
     function stage(state, chat = [], options = {}) {
@@ -446,9 +496,16 @@ export function createSummaryRecoveryJournal({
         const patchById = new Map((existing?.messagePatches || []).map(patch => [Number(patch.messageId), patch]));
         for (const patch of makeMessagePatches(chat, options.messageIds || [])) patchById.set(Number(patch.messageId), patch);
         const messagePatches = [...patchById.values()].sort((a, b) => a.messageId - b.messageId);
-        const preferredRecoveryLevel = existing?.recoveryLevel === 'essential' ? 'essential' : 'full';
-        const signature = makeSignature(state, messagePatches, preferredRecoveryLevel);
-        if (existing?.signature === signature && Number(existing?.revision || 0) === currentRevision) {
+        // Always attempt 'full' first so a transient payload spike never permanently locks WAL in 'essential' mode.
+        const buildSnapshot = recoveryLevel => {
+            const recoveryState = makeRecoveryState(state, { clone: false, recoveryLevel });
+            recoveryState.persistenceRevision = 0;
+            const sig = stableValueHash({ state: recoveryState, messagePatches });
+            return { recoveryState, sig };
+        };
+        const primary = buildSnapshot('full');
+        const signature = primary.sig;
+        if (existing?.recoveryLevel !== 'essential' && existing?.signature === signature && Number(existing?.revision || 0) === currentRevision) {
             return { status: 'unchanged', revision: currentRevision };
         }
         if (!existing && baselineSignatures.get(state) === signature) {
@@ -457,53 +514,100 @@ export function createSummaryRecoveryJournal({
 
         const revision = Math.max(currentRevision, Number(existing?.revision || 0)) + 1;
         const previousRevision = currentRevision;
+        const chatIdHash = stableHash(String(getChatId?.() || ''));
+        const chatIntegrity = String(getChatIntegrity?.() || '').trim();
+        const chatScope = String(getChatScope?.() || '').trim();
+        const chatAnchor = String(getChatAnchor?.() || '').trim();
+        const updatedAt = new Date().toISOString();
+        const assemblePayload = (recoveryLevel, snapshot) => ({
+            schemaVersion: 1,
+            recoveryLevel,
+            chatIdHash,
+            chatIntegrity,
+            chatScope,
+            chatAnchor,
+            revision,
+            signature: snapshot.sig,
+            updatedAt,
+            state: { ...snapshot.recoveryState, persistenceRevision: revision },
+            messagePatches,
+        });
+
+        let chosenLevel = 'full';
+        let serialized = JSON.stringify(assemblePayload('full', primary));
+        const byteCap = Number.isFinite(Number(maxFullBytes)) && Number(maxFullBytes) > 0 ? Number(maxFullBytes) : DEFAULT_WAL_MAX_FULL_BYTES;
+        if (serialized.length * 2 > byteCap) {
+            const compactSnap = buildSnapshot('essential');
+            if (existing?.recoveryLevel === 'essential' && existing?.signature === compactSnap.sig && Number(existing?.revision || 0) === currentRevision) {
+                return { status: 'unchanged', revision: currentRevision };
+            }
+            chosenLevel = 'essential';
+            serialized = JSON.stringify(assemblePayload('essential', compactSnap));
+        }
         state.persistenceRevision = revision;
-        const makePayload = recoveryLevel => {
-            const selectedState = makeRecoveryState(state, { clone: false, recoveryLevel });
-            selectedState.persistenceRevision = 0;
-            return {
-                schemaVersion: 1,
-                recoveryLevel,
-                chatIdHash: stableHash(String(getChatId?.() || '')),
-                chatIntegrity: String(getChatIntegrity?.() || '').trim(),
-                chatScope: String(getChatScope?.() || '').trim(),
-                chatAnchor: String(getChatAnchor?.() || '').trim(),
-                revision,
-                signature: stableValueHash({ state: selectedState, messagePatches }),
-                updatedAt: new Date().toISOString(),
-                state: { ...makeRecoveryState(state, { clone: false, recoveryLevel }), persistenceRevision: revision },
-                messagePatches,
-            };
+        pruneOtherChats(target, key, maxOtherChats);
+
+        const tryWriteLevel = (level, snapObj) => {
+            const data = JSON.stringify(assemblePayload(level, snapObj));
+            try { target.setItem(key, data); }
+            catch (writeErr) {
+                if (!isQuotaExceededError(writeErr) || !dropOtherChats(target, key)) throw writeErr;
+                target.setItem(key, data);
+            }
+            return true;
+        };
+        const buildBareSnapshot = () => {
+            const baseSnap = buildSnapshot('essential');
+            const bareState = {};
+            for (const k of ['storySummaries', 'stageSummaries', 'epicSummaries', 'facts', 'taskQueue', 'taskQueuePaused']) {
+                if (Object.hasOwn(baseSnap.state, k)) bareState[k] = baseSnap.state[k];
+            }
+            return { state: bareState, patches: baseSnap.patches, sig: `${baseSnap.sig}|bare` };
         };
 
-        const payload = makePayload(preferredRecoveryLevel);
         try {
-            target.setItem(key, JSON.stringify(payload));
+            try {
+                target.setItem(key, serialized);
+            } catch (writeError) {
+                if (chosenLevel === 'essential' && isQuotaExceededError(writeError) && dropOtherChats(target, key)) {
+                    target.setItem(key, serialized);
+                } else {
+                    throw writeError;
+                }
+            }
             pendingStateRevisions.set(state, revision);
-            return { status: preferredRecoveryLevel === 'essential' ? 'staged-compact' : 'staged', revision };
+            return { status: chosenLevel === 'essential' ? 'staged-compact' : 'staged', revision };
         } catch (error) {
-            if (preferredRecoveryLevel === 'full' && isQuotaExceededError(error)) {
-                const compact = JSON.stringify(makePayload('essential'));
-                try {
-                    try { target.setItem(key, compact); }
-                    catch (error) {
-                        if (!isQuotaExceededError(error) || !dropOtherChats(target, key)) throw error;
-                        target.setItem(key, compact);
+            if (isQuotaExceededError(error)) {
+                if (chosenLevel === 'full') {
+                    try {
+                        tryWriteLevel('essential', buildSnapshot('essential'));
+                        pendingStateRevisions.set(state, revision);
+                        return { status: 'staged-compact', revision };
+                    } catch (compactError) {
+                        if (!isQuotaExceededError(compactError)) {
+                            state.persistenceRevision = previousRevision;
+                            return { status: 'error', revision: previousRevision, error: compactError };
+                        }
                     }
+                }
+                // Final bare fallback: keep core summaries, facts, and task queue even when summaryOverlay/chronicle exceeds quota.
+                try {
+                    tryWriteLevel('bare', buildBareSnapshot());
                     pendingStateRevisions.set(state, revision);
                     return { status: 'staged-compact', revision };
-                } catch (compactError) {
+                } catch (bareError) {
                     state.persistenceRevision = previousRevision;
                     return {
-                        status: isQuotaExceededError(compactError) ? 'quota-exceeded' : 'error',
+                        status: isQuotaExceededError(bareError) ? 'quota-exceeded' : 'error',
                         revision: previousRevision,
-                        error: compactError,
+                        error: bareError,
                     };
                 }
             }
             state.persistenceRevision = previousRevision;
             return {
-                status: isQuotaExceededError(error) ? 'quota-exceeded' : 'error',
+                status: 'error',
                 revision: previousRevision,
                 error,
             };

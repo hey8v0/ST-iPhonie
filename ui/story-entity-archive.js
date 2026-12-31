@@ -79,9 +79,10 @@ function resolveCardSouvenir(snap, card) {
 }
 
 function renderSouvenirThumb(souvenir, usedMotifIds, className = 'story-ent-art') {
-  if (!souvenir || souvenir.hidden || !souvenir.id) return '';
-  usedMotifIds.push(souvenir.id);
-  return renderSouvenirSvg(souvenir.id, { className, tone: souvenir.tone || 'tone0' });
+  const motifId = souvenir?.motifId || souvenir?.id;
+  if (!souvenir || souvenir.hidden || !motifId) return '';
+  usedMotifIds.push(motifId);
+  return renderSouvenirSvg(motifId, { className, tone: souvenir.tone || 'tone0' });
 }
 
 function earliestLatestFromScenes(scenes = []) {
@@ -457,8 +458,9 @@ export function renderFullEntityArchiveHTML({
     if (!scenes.length) return emptyText ? `<div class="story-v3-empty">${esc(emptyText)}</div>` : '';
     return `<div class="story-v3-timeline">${scenes.map(sc => {
       const sv = resolveSceneSouvenir(snap, sc);
-      const artHtml = sv && !sv.hidden && sv.id
-        ? (usedMotifIds.push(sv.id), renderSouvenirSvg(sv.id, { className: 'story-v3-slip-art', tone: sv.tone || 'tone0' }))
+      const svMotif = sv?.motifId || sv?.id;
+      const artHtml = sv && !sv.hidden && svMotif
+        ? (usedMotifIds.push(svMotif), renderSouvenirSvg(svMotif, { className: 'story-v3-slip-art', tone: sv.tone || 'tone0' }))
         : '';
       const hasLocation = Boolean(sc.location);
       const headLeft = sc.time || sc.roleTag || formatFloorRef(sc);
@@ -584,8 +586,9 @@ export function renderFullEntityArchiveHTML({
     if (dossier?.linkedCards?.length) {
       const stampCards = dossier.linkedCards.map(lc => {
         const sv = resolveLinkSouvenir(snap, lc);
-        const art = sv && !sv.hidden && sv.id
-          ? (usedMotifIds.push(sv.id), renderSouvenirSvg(sv.id, { className: 'story-v3-stamp-art', tone: sv.tone || 'tone0' }))
+        const svMotif = sv?.motifId || sv?.id;
+        const art = sv && !sv.hidden && svMotif
+          ? (usedMotifIds.push(svMotif), renderSouvenirSvg(svMotif, { className: 'story-v3-stamp-art', tone: sv.tone || 'tone0' }))
           : '';
         return `<button type="button" class="story-v3-stamp-card" ${lc.cardId ? `data-ent-jump-card="${esc(lc.cardId)}"` : 'disabled'}>
           <div class="story-v3-postage" aria-hidden="true">${art || icon('book')}</div>

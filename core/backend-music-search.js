@@ -1,6 +1,7 @@
 // 音乐音源搜索、播放地址解析与 Go Music 后端交互 in the backend (core/backend.js).
 // Methods of TTSBackend kept in a dedicated module (installMusicSearch puts them on its prototype).
 import { noTavernProxy } from './proxy-url.js';
+import { companionBase, isSameOriginCompanion } from './companion.js';
 import {
     isGoMusic, goUrl, goData, goErrorDetail, goItem, goSearchList, goSongs, goGroups,
     goCategories, goQrSession, goQrState, goLogins, goSongParams, readGoId,
@@ -15,6 +16,61 @@ import {
 const clone = value => structuredClone(value);
 /** musicFetch's answer when a 取歌地址 gave the song itself. */
 const AUDIO = Symbol('audio');
+function companionHeadersForUrl(backend, url) {
+    const cfg = backend.settings?.companion;
+    if (!cfg || isSameOriginCompanion(cfg) || !backend.companionToken) return null;
+    try {
+        const targetOrigin = new URL(url).origin;
+        const compOrigin = new URL(companionBase(cfg)).origin;
+        if (targetOrigin === compOrigin) return backend.companionHeaders(cfg);
+    } catch { /* not an absolute URL matching standalone companion */ }
+    return null;
+}
+
+const mediaTicketCache = new WeakMap();
+async function companionStreamAuthParams(backend, targetUrl) {
+    const cfg = backend.settings?.companion;
+    if (!cfg || isSameOriginCompanion(cfg) || !backend.companionToken) return null;
+    let targetOrigin = '', compOrigin = '';
+    try {
+        targetOrigin = new URL(targetUrl).origin;
+        compOrigin = new URL(companionBase(cfg)).origin;
+    } catch { return null; }
+    if (!targetOrigin || targetOrigin !== compOrigin) return null;
+    const key = `${compOrigin}|/music/api/v1/music/stream`;
+    let map = mediaTicketCache.get(backend);
+    if (!map) { map = new Map(); mediaTicketCache.set(backend, map); }
+    const hit = map.get(key);
+    if (hit && hit.exp > Date.now() + 30_000) return { ticket: hit.ticket };
+    if (typeof backend.companionRequest === 'function') {
+        try {
+            const res = await backend.companionRequest('/proxy/ticket', {
+                method: 'POST',
+                body: { path: '/music/api/v1/music/stream' },
+                timeoutMs: 4000,
+            });
+            if (typeof res?.ticket === 'string' && res.ticket) {
+                map.set(key, { ticket: res.ticket, exp: Date.now() + Math.min(Number(res.expiresIn) || 240_000, 270_000) });
+                return { ticket: res.ticket };
+            }
+        } catch { /* fallback to first-party stream query token below */ }
+    }
+    return { token: backend.companionToken };
+}
+function appendStreamAuth(url, auth) {
+    if (!auth) return url;
+    try {
+        const u = new URL(url);
+        if (auth.ticket) u.searchParams.set('ticket', auth.ticket);
+        else if (auth.token) u.searchParams.set('token', auth.token);
+        return u.href;
+    } catch {
+        const sep = url.includes('?') ? '&' : '?';
+        if (auth.ticket) return `${url}${sep}ticket=${encodeURIComponent(auth.ticket)}`;
+        if (auth.token) return `${url}${sep}token=${encodeURIComponent(auth.token)}`;
+        return url;
+    }
+}
 
 class MusicSearchMethods {
     /** Music options: {bgm, rule, volume, duck, share, sources}. Sources are checked before they are kept. */
@@ -54,7 +110,8 @@ class MusicSearchMethods {
             return read(response).catch(error => { throw Error(`酒馆里的音源回答 ${error.message}`); });
         }
         let direct;
-        try { direct = await this.musicTransport(url, { credentials: 'omit' }); }
+        const compHeaders = companionHeadersForUrl(this, url);
+        try { direct = await this.musicTransport(url, { credentials: 'omit', ...(compHeaders ? { headers: compHeaders } : {}) }); }
         catch {
             const proxied = await this.musicTransport('/proxy/' + encodeURIComponent(url), { credentials: 'same-origin' }).catch(() => null);
             if (!proxied) throw Error('连不上这个音源：网址不对，或者它不让网页直接读取，酒馆代理也连不上');
@@ -218,7 +275,9 @@ class MusicSearchMethods {
             catch { response = null; }
             if (!response) throw Error('连不上酒馆伴侣音乐接口：请确认服务端伴侣插件已启动');
         } else {
-            try { response = await this.assetFetch(url, { ...init, credentials: 'omit' }); }
+            const compHeaders = companionHeadersForUrl(this, url);
+            const directHeaders = compHeaders ? { ...compHeaders, ...init.headers } : init.headers;
+            try { response = await this.assetFetch(url, { ...init, credentials: 'omit', ...(directHeaders ? { headers: directHeaders } : {}) }); }
             catch { response = await this.assetFetch('/proxy/' + encodeURIComponent(url), { ...init, credentials: 'same-origin', headers: { ...this.tavernHeaders(), ...init.headers } }).catch(() => null); }
             if (!response) throw Error('连不上 Go Music：地址不对，或者后端没有开着');
         }
@@ -293,7 +352,9 @@ class MusicSearchMethods {
         try {
             const data = goData(await this.musicFetch(goUrl(s.base, 'music/url', params), 'go-json'));
             if (typeof data?.url === 'string' && /^https?:\/\/\S+$/i.test(data.url.trim())) {
-                return playable(goUrl(s.base, 'music/stream', params), here);
+                const rawStream = playable(goUrl(s.base, 'music/stream', params), here);
+                const auth = await companionStreamAuthParams(this, rawStream);
+                return appendStreamAuth(rawStream, auth);
             }
         } catch (error) { reason = error.message; }
         let fallback = '别的平台也没找到能播放的版本';
@@ -302,7 +363,9 @@ class MusicSearchMethods {
                 const other = goData(await this.musicFetch(goUrl(s.base, 'music/switch', { name: params.name, artist: params.artist, source: song.platform, duration: params.duration }), 'go-json'));
                 if (goItem(other)) {
                     const match = goSongParams({ ...other, platform: other.source }, { title: other.name || params.name, artist: other.artist || params.artist });
-                    const out = playable(goUrl(s.base, 'music/stream', match), here);
+                    const rawStream = playable(goUrl(s.base, 'music/stream', match), here);
+                    const auth = await companionStreamAuthParams(this, rawStream);
+                    const out = appendStreamAuth(rawStream, auth);
                     (this.musicNotes ??= new Map()).set(out, `「${params.name}」在${platform}放不了，换成了${GO_PLATFORMS[other.source] || other.source}的`);
                     if (this.musicNotes.size > 50) this.musicNotes.delete(this.musicNotes.keys().next().value);
                     return out;

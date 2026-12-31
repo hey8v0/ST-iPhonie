@@ -28,7 +28,7 @@
 // notice (0.9.36, groups): 群公告 {text, by, at}; nicks: 群昵称 {name ('me' the user): nickname}.
 // post (0.9.36, private chats): letters on their way to the user — [{id, from, text, sentAt, arriveAt}], put in the chat
 // as a letter when they arrive.
-import {connectionLost, lostError, breath} from './idb.js';
+import {connectionLost, lostError, breath, IDB_OPEN_TIMEOUT_MS, IDB_TX_TIMEOUT_MS, withIdbTimeout} from './idb.js';
 import {cleanBoard, BOARDS, BOARD_TYPES} from './board.js';
 import {normalizeWebPage, normalizeSearchTrace} from './web-share.js';
 
@@ -351,11 +351,30 @@ function cleanAlts(a, makeId) {
 
 // Private lookup keys: one-time backfill on schema upgrade, then maintained with every thread write.
 // JSON tuple keys keep accounts and arbitrary photo/story IDs distinct without delimiter assumptions.
+function msgPhotoIds(m) {
+  const out = [];
+  if (!m || typeof m !== 'object') return out;
+  if (m.kind === 'web') {
+    for (const id of [m.page?.coverId, m.page?.screenshotId]) if (typeof id === 'string' && id) out.push(id);
+  } else if (m.kind === 'photo') {
+    for (const id of [m.photoId, ...(Array.isArray(m.imageVersions) ? m.imageVersions : [])]) if (typeof id === 'string' && id) out.push(id);
+  } else if (m.kind === 'sticker') {
+    if (typeof m.photoId === 'string' && m.photoId) out.push(m.photoId);
+  } else if (m.kind === 'outfit') {
+    if (typeof m.outfit?.photoId === 'string' && m.outfit.photoId) out.push(m.outfit.photoId);
+  } else if (m.kind === 'book') {
+    if (typeof m.book?.coverId === 'string' && m.book.coverId) out.push(m.book.coverId);
+  }
+  return out;
+}
+function utcDayOf(at) {
+  const d = new Date(at);
+  return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
+}
 function indexedThread(row) {
   const photos = new Set(), stories = new Set();
   for (const list of [row.messages, ...(Array.isArray(row.alts?.versions) ? row.alts.versions : [])]) for (const m of Array.isArray(list) ? list : []) {
-    if (m?.kind === 'web') for (const id of [m.page?.coverId, m.page?.screenshotId]) if (typeof id === 'string' && id) photos.add(id);
-    if (m?.kind === 'photo') for (const id of [m.photoId, ...(Array.isArray(m.imageVersions) ? m.imageVersions : [])]) if (typeof id === 'string' && id) photos.add(id);
+    for (const id of msgPhotoIds(m)) photos.add(id);
   }
   for (const m of Array.isArray(row.messages) ? row.messages : []) if (typeof m?.story === 'string' && m.story) stories.add(m.story);
   for (const id of Array.isArray(row._archivedPhotoRefs) ? row._archivedPhotoRefs : []) if (typeof id === 'string' && id) photos.add(id);
@@ -364,22 +383,27 @@ function indexedThread(row) {
   row._storyRefs = [...stories].map(id => JSON.stringify([row.scope, id]));
   return row;
 }
-function collectMessageMeta(messages, {recSet, photoSet, storySet}) {
+function collectMessageMeta(messages, {recSet, photoSet, storySet, mineDays, theirsDays, lastRef}) {
   for (const m of Array.isArray(messages) ? messages : []) {
     if (m?.recording?.id) recSet.add(m.recording.id);
-    if (m?.kind === 'web') for (const id of [m.page?.coverId, m.page?.screenshotId]) if (typeof id === 'string' && id) photoSet.add(id);
-    if (m?.kind === 'photo') for (const id of [m.photoId, ...(Array.isArray(m.imageVersions) ? m.imageVersions : [])]) if (typeof id === 'string' && id) photoSet.add(id);
+    for (const id of msgPhotoIds(m)) photoSet.add(id);
     if (typeof m?.story === 'string' && m.story) storySet.add(m.story);
+    if (m?.kind !== 'system' && lastRef) lastRef.value = m;
+    if (mineDays && theirsDays && !['system', 'notice', 'recall'].includes(m?.kind) && Number.isFinite(m?.at)) {
+      (m.from === 'me' ? mineDays : theirsDays).add(utcDayOf(m.at));
+    }
   }
 }
 function recomputeArchiveMeta(row, chunks) {
   const recSet = new Set(), photoSet = new Set(), storySet = new Set();
+  const mineDays = new Set(), theirsDays = new Set();
+  const lastRef = {value: null};
   let count = 0, maxSeq = -1;
   for (const ch of chunks) {
     if (!Array.isArray(ch?.messages) || !ch.messages.length) continue;
     count += ch.messages.length;
     if (Number.isInteger(ch.seq) && ch.seq > maxSeq) maxSeq = ch.seq;
-    collectMessageMeta(ch.messages, {recSet, photoSet, storySet});
+    collectMessageMeta(ch.messages, {recSet, photoSet, storySet, mineDays, theirsDays, lastRef});
   }
   if (count > 0) {
     row._archivedCount = count;
@@ -387,16 +411,22 @@ function recomputeArchiveMeta(row, chunks) {
     if (recSet.size) row._archivedRecordings = [...recSet]; else delete row._archivedRecordings;
     if (photoSet.size) row._archivedPhotoRefs = [...photoSet]; else delete row._archivedPhotoRefs;
     if (storySet.size) row._archivedStoryRefs = [...storySet]; else delete row._archivedStoryRefs;
+    if (lastRef.value) row._archivedLast = structuredClone(lastRef.value); else delete row._archivedLast;
+    const mDays = [...mineDays].sort((a, b) => b - a).slice(0, 60);
+    const tDays = [...theirsDays].sort((a, b) => b - a).slice(0, 60);
+    if (mDays.length || tDays.length) row._archivedStreakDays = {mine: mDays, theirs: tDays}; else delete row._archivedStreakDays;
   } else {
     delete row._archivedCount;
     delete row._archiveSeq;
     delete row._archivedRecordings;
     delete row._archivedPhotoRefs;
     delete row._archivedStoryRefs;
+    delete row._archivedLast;
+    delete row._archivedStreakDays;
   }
 }
 function stripInternal(row) {
-  const {scope, _photoRefs, _storyRefs, _archivedCount, _archiveSeq, _archivedRecordings, _archivedPhotoRefs, _archivedStoryRefs, ...rest} = row;
+  const {scope, _photoRefs, _storyRefs, _archivedCount, _archiveSeq, _archivedRecordings, _archivedPhotoRefs, _archivedStoryRefs, _archivedLast, _archivedStreakDays, ...rest} = row;
   return rest;
 }
 
@@ -405,13 +435,14 @@ const pageStorage = () => { try { return globalThis.localStorage || null; } catc
 const REVISIONS = new Map();
 
 export class ChatStore {
-  #scope; #factory; #now; #id; #storage; #db = null; #opening = null; #closed = false; #madeAt = 0;
+  #scope; #factory; #now; #id; #storage; #openTimeoutMs; #txTimeoutMs; #db = null; #opening = null; #closed = false; #madeAt = 0;
   // What the list shows of each thread, id → summary. Reading it from the store means reading every message of every chat, and the
   // phone asks for the list on every change of the settings; so it is kept, and follows the writes. #revision: what another page's
   // write would change. #day: a streak depends on the date. #writes: a read that overlapped a write is not kept.
   #summaries = null; #revision = ''; #day = ''; #writes = 0; #writing = new Set();
-  constructor(scope, {indexedDB = globalThis.indexedDB, now = Date.now, id = () => globalThis.crypto.randomUUID(), storage = pageStorage()} = {}) {
+  constructor(scope, {indexedDB = globalThis.indexedDB, now = Date.now, id = () => globalThis.crypto.randomUUID(), storage = pageStorage(), openTimeoutMs = IDB_OPEN_TIMEOUT_MS, txTimeoutMs = IDB_TX_TIMEOUT_MS} = {}) {
     this.#scope = String(scope); this.#factory = indexedDB; this.#now = now; this.#id = id; this.#storage = storage;
+    this.#openTimeoutMs = openTimeoutMs; this.#txTimeoutMs = txTimeoutMs;
   }
   #revisionNow(next) {
     const key = 'st-iphonie-chats-rev:' + this.#scope;
@@ -431,61 +462,78 @@ export class ChatStore {
     if (this.#closed) throw fail('聊天记录已关闭', 'CLOSED');
     if (this.#db) return this.#db;
     if (!this.#factory?.open) throw fail('浏览器不支持本地保存聊天记录，请检查存储权限', 'STORAGE_UNAVAILABLE');
-    this.#opening ||= new Promise((resolve, reject) => {
+    if (!this.#opening) {
       let abandoned = false;
-      const req = this.#factory.open('st-iphonie-chats-v1', 4);
-      req.onupgradeneeded = event => {
-        const store = req.result.objectStoreNames.contains('threads') ? req.transaction.objectStore('threads') : req.result.createObjectStore('threads', {keyPath: ['scope', 'id']});
-        if (!store.indexNames.contains('scope')) store.createIndex('scope', 'scope');
-        if (!store.indexNames.contains('photo-refs')) store.createIndex('photo-refs', '_photoRefs', {multiEntry: true});
-        if (!store.indexNames.contains('story-refs')) store.createIndex('story-refs', '_storyRefs', {multiEntry: true});
-        if (!req.result.objectStoreNames.contains('recordings')) req.result.createObjectStore('recordings', {keyPath:['scope', 'thread', 'id']});
-        if (!req.result.objectStoreNames.contains('archives')) {
-          const arch = req.result.createObjectStore('archives', {keyPath: ['scope', 'thread', 'seq']});
-          arch.createIndex('thread', ['scope', 'thread']);
-          arch.createIndex('scope', 'scope');
-        }
-        if (event.oldVersion >= 2) return;
-        const cursor = store.openCursor();
-        cursor.onsuccess = () => { const row = cursor.result; if (row) { row.update(indexedThread(row.value)); row.continue(); } };
-      };
-      req.onerror = () => reject(fail('无法打开聊天记录，请检查浏览器的存储权限', 'STORAGE_UNAVAILABLE'));
-      req.onblocked = () => { abandoned = true; reject(fail('另一个页面占用了聊天记录，请关闭旧页面后重试', 'STORAGE_BLOCKED')); };
-      req.onsuccess = () => {
-        if (abandoned || this.#closed) { req.result.close(); reject(fail('聊天记录已关闭', 'CLOSED')); return; }
-        this.#db = req.result;
-        const db = this.#db;
-        db.onversionchange = () => { db.close(); this.#summaries = null; if (this.#db === db) this.#db = null; };
-        db.onclose = () => { if (this.#db === db) this.#db = null; };
-        resolve(db);
-      };
-    }).finally(() => { this.#opening = null; });
+      const rawOpen = new Promise((resolve, reject) => {
+        let req;
+        try { req = this.#factory.open('st-iphonie-chats-v1', 4); } catch { reject(fail('无法打开聊天记录，请检查浏览器的存储权限', 'STORAGE_UNAVAILABLE')); return; }
+        req.onupgradeneeded = event => {
+          const store = req.result.objectStoreNames.contains('threads') ? req.transaction.objectStore('threads') : req.result.createObjectStore('threads', {keyPath: ['scope', 'id']});
+          if (!store.indexNames.contains('scope')) store.createIndex('scope', 'scope');
+          if (!store.indexNames.contains('photo-refs')) store.createIndex('photo-refs', '_photoRefs', {multiEntry: true});
+          if (!store.indexNames.contains('story-refs')) store.createIndex('story-refs', '_storyRefs', {multiEntry: true});
+          if (!req.result.objectStoreNames.contains('recordings')) req.result.createObjectStore('recordings', {keyPath:['scope', 'thread', 'id']});
+          if (!req.result.objectStoreNames.contains('archives')) {
+            const arch = req.result.createObjectStore('archives', {keyPath: ['scope', 'thread', 'seq']});
+            arch.createIndex('thread', ['scope', 'thread']);
+            arch.createIndex('scope', 'scope');
+          }
+          if (event.oldVersion >= 2) return;
+          const cursor = store.openCursor();
+          cursor.onsuccess = () => { const row = cursor.result; if (row) { row.update(indexedThread(row.value)); row.continue(); } };
+        };
+        req.onerror = () => reject(fail('无法打开聊天记录，请检查浏览器的存储权限', 'STORAGE_UNAVAILABLE'));
+        req.onblocked = () => { abandoned = true; reject(fail('另一个页面占用了聊天记录，请关闭旧页面后重试', 'STORAGE_BLOCKED')); };
+        req.onsuccess = () => {
+          if (abandoned || this.#closed) { req.result.close(); reject(fail('聊天记录已关闭', 'CLOSED')); return; }
+          this.#db = req.result;
+          const db = this.#db;
+          db.onversionchange = () => { db.close(); this.#summaries = null; if (this.#db === db) this.#db = null; };
+          db.onclose = () => { if (this.#db === db) this.#db = null; };
+          resolve(db);
+        };
+      });
+      const pending = withIdbTimeout(rawOpen, this.#openTimeoutMs, {
+        label: '聊天记录存储',
+        onTimeout: () => { abandoned = true; if (this.#opening === pending) this.#opening = null; },
+        onLate: db => { try { db?.close?.(); } catch {} },
+      }).finally(() => { if (this.#opening === pending) this.#opening = null; });
+      this.#opening = pending;
+    }
     return this.#opening;
   }
-  #tx(mode, work, stores = false) {
-    const job = this.#run(mode, work, stores);
+  #tx(mode, work, stores = false, timeoutMs = this.#txTimeoutMs) {
+    const job = this.#run(mode, work, stores, true, timeoutMs);
     if (mode === 'readwrite') { this.#writing.add(job); const over = () => this.#writing.delete(job); job.then(over, over); }
     return job;
   }
   // A dropped connection (iPhone Safari after the page sat in the background) is reopened once; nothing was written.
-  async #run(mode, work, stores, again = true) {
+  async #run(mode, work, stores, again = true, timeoutMs = this.#txTimeoutMs) {
     const db = await this.#open();
     const want = Array.isArray(stores) ? stores : stores === true ? ['threads', 'recordings', 'archives'] : ['threads'];
     try {
-      return await new Promise((resolve, reject) => {
-        let result, own, tx, change = null;
-        try { tx = db.transaction(want, mode); } catch (error) { reject(this.#closed ? fail('聊天记录已关闭', 'CLOSED') : lostError(error)); return; }
-        const store = tx.objectStore('threads');
+      const txHolder = {tx: null};
+      const txPromise = new Promise((resolve, reject) => {
+        let tx, result, own, change = null;
+        try { tx = db.transaction(want, mode); txHolder.tx = tx; } catch (error) { reject(this.#closed ? fail('聊天记录已关闭', 'CLOSED') : lostError(error)); return; }
+        const store = want.includes('threads') ? tx.objectStore('threads') : null;
         const recordings = want.includes('recordings') ? tx.objectStore('recordings') : null;
         const archives = want.includes('archives') ? tx.objectStore('archives') : null;
         tx.oncomplete = () => { if (mode === 'readwrite') this.#wrote(change); resolve(result); };
         tx.onabort = () => reject(own || (connectionLost(tx.error) ? lostError(tx.error) : fail(tx.error?.name === 'QuotaExceededError' ? '设备存储空间不足，聊天没有保存' : '聊天记录没有保存，请重试', 'STORAGE')));
         work(store, value => { result = value; }, error => { own = error; tx.abort(); }, fn => { change = fn; }, recordings, archives);
       });
+      return await withIdbTimeout(txPromise, timeoutMs, {
+        label: '聊天记录存储',
+        onTimeout: () => {
+          try { txHolder.tx?.abort?.(); } catch {}
+          if (this.#db === db) { try { db.close(); } catch {} this.#db = null; }
+        },
+      });
     } catch (error) {
       if (error?.code !== 'STORAGE_LOST' || this.#closed) throw error;
       if (this.#db === db) { try { db.close(); } catch {} this.#db = null; }
-      if (again) { await breath(); return this.#run(mode, work, stores, false); }
+      if (again) { await breath(); return this.#run(mode, work, stores, false, timeoutMs); }
       throw error;
     }
   }
@@ -513,9 +561,12 @@ export class ChatStore {
     const recSet = new Set(row._archivedRecordings || []);
     const photoSet = new Set(row._archivedPhotoRefs || []);
     const storySet = new Set(row._archivedStoryRefs || []);
+    const mineDays = new Set(row._archivedStreakDays?.mine || []);
+    const theirsDays = new Set(row._archivedStreakDays?.theirs || []);
+    const lastRef = {value: row._archivedLast || null};
     while (row.messages.length > CHAT_STORE_LIMITS.hotMessages) {
       const chunk = row.messages.splice(0, CHAT_STORE_LIMITS.archiveChunk);
-      collectMessageMeta(chunk, {recSet, photoSet, storySet});
+      collectMessageMeta(chunk, {recSet, photoSet, storySet, mineDays, theirsDays, lastRef});
       archives.put({scope: this.#scope, thread: row.id, seq, messages: chunk});
       seq++;
       archivedCount += chunk.length;
@@ -525,6 +576,10 @@ export class ChatStore {
     if (recSet.size) row._archivedRecordings = [...recSet]; else delete row._archivedRecordings;
     if (photoSet.size) row._archivedPhotoRefs = [...photoSet]; else delete row._archivedPhotoRefs;
     if (storySet.size) row._archivedStoryRefs = [...storySet]; else delete row._archivedStoryRefs;
+    if (lastRef.value) row._archivedLast = structuredClone(lastRef.value); else delete row._archivedLast;
+    const mDays = [...mineDays].sort((a, b) => b - a).slice(0, 60);
+    const tDays = [...theirsDays].sort((a, b) => b - a).slice(0, 60);
+    if (mDays.length || tDays.length) row._archivedStreakDays = {mine: mDays, theirs: tDays}; else delete row._archivedStreakDays;
   }
   #public(row, allMessages = null) {
     if (!row) return null;
@@ -656,15 +711,16 @@ export class ChatStore {
   #summary(row) {
     const {messages, alts, blocked, ...rest} = stripInternal(row);
     const archived = Number.isInteger(row._archivedCount) ? row._archivedCount : 0;
+    const hotLast = messages.filter(m => m.kind !== 'system').at(-1) || null;
     // A blocked chat's 拦截记录 stays out of the list: only how much there is.
-    return structuredClone({pinned: false, muted: false, ...rest, ...(blocked ? {blocked: {at: blocked.at, requests: blocked.requests, count: blocked.held.length, ...refusedOf(blocked)}} : {}), count: archived + messages.length, last: messages.filter(m => m.kind !== 'system').at(-1) || null, streak: this.#streak(messages)});
+    return structuredClone({pinned: false, muted: false, ...rest, ...(blocked ? {blocked: {at: blocked.at, requests: blocked.requests, count: blocked.held.length, ...refusedOf(blocked)}} : {}), count: archived + messages.length, last: hotLast || row._archivedLast || null, streak: this.#streak(messages, row._archivedStreakDays)});
   }
-  #streak(messages) {
-    const day = at => { const d = new Date(at); return Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()); };
-    const mine = new Set(), theirs = new Set();
-    for (const m of messages) if (!['system', 'notice', 'recall'].includes(m.kind)) (m.from === 'me' ? mine : theirs).add(day(m.at));
+  #streak(messages, archivedDays = null) {
+    const mine = new Set(Array.isArray(archivedDays?.mine) ? archivedDays.mine : []);
+    const theirs = new Set(Array.isArray(archivedDays?.theirs) ? archivedDays.theirs : []);
+    for (const m of messages) if (!['system', 'notice', 'recall'].includes(m.kind)) (m.from === 'me' ? mine : theirs).add(utcDayOf(m.at));
     const both = [...mine].filter(d => theirs.has(d)).sort((a, b) => b - a);
-    const today = day(this.#now()), DAY = 86400000;
+    const today = utcDayOf(this.#now()), DAY = 86400000;
     if (!both.length || today - both[0] > DAY) return 0;
     let n = 1;
     while (n < both.length && both[n - 1] - both[n] <= DAY + 3600000 && both[n - 1] - both[n] >= DAY - 3600000) n++;
@@ -834,28 +890,72 @@ export class ChatStore {
       if (name !== undefined || members !== undefined) row.updatedAt = this.#now();
     });
   }
-  /** Keep a generated letter and its answered marker in the same transaction; a full mailbox leaves both alone. */
+  /** Keep a generated letter and its answered marker in the same transaction (including archived chunks); a full mailbox leaves both alone. */
   async queueLetterReply(id, messageId, letter) {
-    return this.#change(id, row => {
-      const original = row.messages.find(m => m.id === messageId && m.from === 'me' && m.kind === 'letter');
-      if (!original || original.letter.answered || (row.post || []).length >= LETTER_LIMITS.post) return;
-      const post = cleanPost([...(row.post || []), letter]);
-      if (!post.some(l => l.id === letter.id)) throw fail('回信没有保存，请稍后重试');
-      row.post = post; original.letter.answered = true;
-      original.updatedAt = row.updatedAt = this.#now();
-    });
+    return this.#tx('readwrite', (store, done, abort, after, recordings, archives) => this.#get(store, id, row => {
+      if (!row) { abort(fail('这段聊天已不存在', 'MISSING')); return; }
+      const replyWithFull = () => {
+        if (!row._archivedCount) { done(this.#public(row)); return; }
+        this.#readArchives(archives, row.id, chunks => {
+          done(this.#public(row, [...chunks.flatMap(ch => ch.messages || []), ...(row.messages || [])]));
+        });
+      };
+      const apply = (original, hitChunk = null) => {
+        if (!original || !original.letter || original.letter.answered || (row.post || []).length >= LETTER_LIMITS.post) {
+          replyWithFull();
+          return;
+        }
+        let post;
+        try {
+          post = cleanPost([...(row.post || []), letter]);
+          if (!post.some(l => l.id === letter.id)) throw fail('回信没有保存，请稍后重试');
+        } catch (error) { abort(error); return; }
+        const now = this.#now();
+        row.post = post;
+        original.letter.answered = true;
+        original.updatedAt = row.updatedAt = now;
+        if (hitChunk) archives.put(hitChunk);
+        store.put(indexedThread(row));
+        after(list => list.set(row.id, this.#summary(row)));
+        replyWithFull();
+      };
+      const hot = (row.messages || []).find(m => m.id === messageId && m.from === 'me' && m.kind === 'letter');
+      if (hot || !row._archivedCount) { apply(hot); return; }
+      this.#readArchives(archives, row.id, chunks => {
+        let hit = null, hitChunk = null;
+        for (let i = chunks.length - 1; i >= 0; i--) {
+          const found = (chunks[i].messages || []).find(m => m.id === messageId && m.from === 'me' && m.kind === 'letter');
+          if (found) { hit = found; hitChunk = chunks[i]; break; }
+        }
+        apply(hit, hitChunk);
+      });
+    }), ['threads', 'archives']);
   }
-  /** Explicit recovery of previously delivered story text. The receipt and missing copy are checked together. */
+  /** Explicit recovery of previously delivered story text. The receipt and missing copy are checked together across hot + archived messages. */
   async restoreStoryText(id, message, receipt, occurrence) {
     let added = false;
-    await this.#change(id, row => {
-      if (!received(row,receipt) || row.blocked || row.friend || !canGroupSpeak(row,message.from)) return;
-      const copies = row.messages.filter(m => m.story===message.story && m.kind==='text' && m.from===message.from && m.text===message.text);
-      if (copies.some(m => m.storyReceipt===receipt) || copies.length>occurrence) return;
-      const now=this.#now();
-      row.messages.push(cleanMessage({...message,storyReceipt:receipt},this.#id(),now));
-      row.unread++; row.updatedAt=now; added=true;
-    });
+    await this.#tx('readwrite', (store, done, abort, after, recordings, archives) => this.#get(store, id, row => {
+      if (!row || !received(row, receipt) || row.blocked || row.friend || !canGroupSpeak(row, message.from)) { done(false); return; }
+      const matchesCopy = m => m.story === message.story && m.kind === 'text' && m.from === message.from && m.text === message.text;
+      const finish = archivedCopies => {
+        const copies = [...archivedCopies, ...row.messages.filter(matchesCopy)];
+        if (copies.some(m => m.storyReceipt === receipt) || copies.length > occurrence) { done(false); return; }
+        const now = this.#now();
+        row.messages.push(cleanMessage({...message, storyReceipt: receipt}, this.#id(), now));
+        row.unread++; row.updatedAt = now; added = true;
+        this.#spillArchives(row, archives);
+        store.put(indexedThread(row));
+        after(list => list.set(row.id, this.#summary(row)));
+        done(true);
+      };
+      const hasArchStory = row._archivedCount > 0 && Array.isArray(row._archivedStoryRefs) && row._archivedStoryRefs.includes(message.story);
+      if (!hasArchStory) { finish([]); return; }
+      this.#readArchives(archives, row.id, chunks => {
+        const archCopies = [];
+        for (const ch of chunks) for (const m of ch.messages || []) if (matchesCopy(m)) archCopies.push(m);
+        finish(archCopies);
+      });
+    }), ['threads', 'archives']);
     return added;
   }
   async saveRecording(threadId, {id, duration, text = '', quote, blob, storyFloor, storyTime} = {}) {
@@ -967,6 +1067,25 @@ export class ChatStore {
         if (m.kind === 'web' && m.page && (gone.has(m.page.coverId) || gone.has(m.page.screenshotId))) {
           if (gone.has(m.page.coverId)) m.page.coverId = '';
           if (gone.has(m.page.screenshotId)) m.page.screenshotId = '';
+          m.updatedAt = Math.max(this.#now(), (m.updatedAt || m.at || 0) + 1);
+          touched = true;
+          continue;
+        }
+        if (m.kind === 'sticker' && gone.has(m.photoId)) {
+          delete m.photoId;
+          m.imageNote = '图片已清理';
+          m.updatedAt = Math.max(this.#now(), (m.updatedAt || m.at || 0) + 1);
+          touched = true;
+          continue;
+        }
+        if (m.kind === 'outfit' && m.outfit && gone.has(m.outfit.photoId)) {
+          m.outfit.photoId = '';
+          m.updatedAt = Math.max(this.#now(), (m.updatedAt || m.at || 0) + 1);
+          touched = true;
+          continue;
+        }
+        if (m.kind === 'book' && m.book && gone.has(m.book.coverId)) {
+          m.book.coverId = '';
           m.updatedAt = Math.max(this.#now(), (m.updatedAt || m.at || 0) + 1);
           touched = true;
           continue;
@@ -1256,6 +1375,83 @@ export class ChatStore {
   async unread() {
     return (await this.list()).reduce((n, t) => n + (t.muted ? 0 : t.unread), 0);
   }
+  /** Every voice recording blob belonging to this scope, for backup and sync. */
+  async exportRecordings() {
+    const scopeRange = typeof globalThis.IDBKeyRange?.bound === 'function'
+      ? globalThis.IDBKeyRange.bound([this.#scope, '', ''], [this.#scope, '\uffff', '\uffff'])
+      : undefined;
+    return this.#tx('readonly', (store, done, abort, after, recordings) => {
+      const req = scopeRange ? recordings.getAll(scopeRange) : recordings.getAll();
+      req.onsuccess = () => {
+        const out = [];
+        for (const r of req.result || []) {
+          if (r?.scope !== this.#scope || !r.thread || !r.id || !r.blob?.size) continue;
+          const mime = r.blob.type || 'audio/webm';
+          out.push({
+            id: `${r.thread}/${r.id}`,
+            thread: String(r.thread),
+            recordingId: String(r.id),
+            type: mime,
+            mime,
+            size: r.blob.size,
+            blob: r.blob,
+          });
+        }
+        done(out);
+      };
+    }, ['recordings'], Math.max(this.#txTimeoutMs, 60000));
+  }
+  /** Restores voice recording blobs into this scope's recordings store. */
+  async importRecordings(rows, {replace = false, merge} = {}) {
+    const cleanRow = r => {
+      if (!r || typeof r !== 'object' || !(r.blob && typeof r.blob.arrayBuffer === 'function' && r.blob.size > 0 && r.blob.size <= RECORDING_LIMITS.bytes)) return null;
+      let thread = typeof r.thread === 'string' ? clip(r.thread, 512) : '';
+      let recordingId = typeof r.recordingId === 'string' ? clip(r.recordingId, 80) : '';
+      if ((!thread || !recordingId) && typeof r.id === 'string' && r.id.includes('/')) {
+        const idx = r.id.indexOf('/');
+        thread ||= clip(r.id.slice(0, idx), 512);
+        recordingId ||= clip(r.id.slice(idx + 1), 80);
+      }
+      if (!thread || !/^[\w-]{1,80}$/.test(recordingId)) return null;
+      const mime = r.blob.type || r.mime || r.type || 'audio/webm';
+      if (!recordingFormat(mime)) return null;
+      const blob = r.blob.type ? r.blob : r.blob.slice(0, r.blob.size, mime);
+      return {id: `${thread}/${recordingId}`, thread, recordingId, type: mime, mime, size: blob.size, blob};
+    };
+    const prepared = Array.isArray(rows) ? rows.map(cleanRow).filter(Boolean) : [];
+    const scopeRange = typeof globalThis.IDBKeyRange?.bound === 'function'
+      ? globalThis.IDBKeyRange.bound([this.#scope, '', ''], [this.#scope, '\uffff', '\uffff'])
+      : undefined;
+    return this.#tx('readwrite', (store, done, abort, after, recordings) => {
+      if (!replace && !merge) {
+        for (const r of prepared) recordings.put({scope: this.#scope, thread: r.thread, id: r.recordingId, blob: r.blob});
+        done(prepared.length);
+        return;
+      }
+      const req = scopeRange ? recordings.getAll(scopeRange) : recordings.getAll();
+      req.onsuccess = () => {
+        const existing = (req.result || []).filter(r => r?.scope === this.#scope && r.thread && r.id && r.blob?.size);
+        const existingPublic = existing.map(r => ({
+          id: `${r.thread}/${r.id}`,
+          thread: String(r.thread),
+          recordingId: String(r.id),
+          type: r.blob.type || 'audio/webm',
+          mime: r.blob.type || 'audio/webm',
+          size: r.blob.size,
+          blob: r.blob,
+        }));
+        const nextList = merge ? merge(existingPublic).map(cleanRow).filter(Boolean) : prepared;
+        const nextKeys = new Set(nextList.map(r => r.id));
+        if (replace) {
+          for (const old of existing) {
+            if (!nextKeys.has(`${old.thread}/${old.id}`)) recordings.delete([this.#scope, old.thread, old.id]);
+          }
+        }
+        for (const r of nextList) recordings.put({scope: this.#scope, thread: r.thread, id: r.recordingId, blob: r.blob});
+        done(nextList.length);
+      };
+    }, ['recordings'], Math.max(this.#txTimeoutMs, 60000));
+  }
   /** Every thread with its full messages (including archived chunks), for a backup or search. */
   async exportThreads() {
     return this.#tx('readonly', (store, done, abort, after, recordings, archives) => {
@@ -1278,7 +1474,7 @@ export class ChatStore {
           }));
         };
       };
-    }, ['threads', 'archives']);
+    }, ['threads', 'archives'], Math.max(this.#txTimeoutMs, 60000));
   }
   /** Puts backup threads back with their ids, checked like new ones, in one transaction. replace: other threads go. */
   checkImport(threads) { this.#prepareThreads(threads); }
@@ -1367,7 +1563,7 @@ export class ChatStore {
           }));
         };
       };
-    }, true);
+    }, true, Math.max(this.#txTimeoutMs, 60000));
   }
   close() { this.#closed = true; this.#summaries = null; this.#db?.close(); this.#db = null; }
 }

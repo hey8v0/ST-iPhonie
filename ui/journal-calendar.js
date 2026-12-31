@@ -19,7 +19,7 @@ import {
 } from '../core/journal/calendar.js';
 
 const INJECT_SHORT = {
-  off: '仅记录 · 0 tok',
+  off: '仅记录',
   ambient: '自然感知',
   director: '导演模式',
 };
@@ -138,7 +138,7 @@ export function createJournalCalendarController({
       <div class="jcal-hero-top">
         <div class="jcal-hero-meta">
           <span class="jn-pill accent">${esc(presetInfo.label)}${cal.guessed ? ' · 自动识别' : ''}</span>
-          <button type="button" class="jcal-inject-pill" data-mode="${esc(cal.injectMode || 'off')}" data-cal-act="cycle-inject" title="切换日历如何影响正文">${esc(INJECT_SHORT[cal.injectMode] || '仅记录 · 0 tok')}</button>
+          <button type="button" class="jcal-inject-pill" data-mode="${esc(cal.injectMode || 'off')}" data-cal-act="cycle-inject" title="切换日历如何影响正文">${esc(INJECT_SHORT[cal.injectMode] || '仅记录')}</button>
         </div>
         <button type="button" class="jcal-gear-btn" data-cal-act="open-config" aria-label="历法与同步设置" title="历法与正文同步设置">${icon('settings')}</button>
       </div>
@@ -588,7 +588,7 @@ export function createJournalCalendarController({
     const d = ctx.dialog('今日氛围小签', `<div class="group pad">
       ${field(cfg.envLabel || '环境状态', input('a-env', cal.atmosphere?.env || '', 'text', 'maxlength="48" placeholder="例如：微雨 / 魔力潮汐高涨 / 低辐射晴天"'))}
       ${field(cfg.omenLabel || '今日风向', input('a-omen', cal.atmosphere?.omen || '', 'text', 'maxlength="72" placeholder="例如：城门戒严 / 校园祭筹备热闹"'))}
-    </div><div class="savebar">${btn('a-save', '保存', 'primary')}</div>`);
+    </div><div class="actions">${btn('a-save', '保存', 'primary')}</div>`);
     d.body.addEventListener('click', async e => {
       if (!e.target.closest('[data-action=a-save]')) return;
       const env = d.body.querySelector('[data-field=a-env]')?.value ?? '';
@@ -623,7 +623,7 @@ export function createJournalCalendarController({
         <span><strong>每年重复</strong><small>适合生日与周年纪念日</small></span>
         <input type="checkbox" class="switch" data-field="s-annual"${preset.repeatAnnual ? ' checked' : ''}>
       </label>
-    </div><div class="savebar">${btn('s-save', '保存', 'primary')}</div>`);
+    </div><div class="actions">${btn('s-save', '保存', 'primary')}</div>`);
 
     d.body.addEventListener('click', async e => {
       if (!e.target.closest('[data-action=s-save]')) return;
@@ -668,7 +668,7 @@ export function createJournalCalendarController({
         ${field('约定地点', input('iv-place', preset.place || snap?.world?.location || '', 'text', 'maxlength="48"'))}
       </div>
       ${field('附言 / 约会细节（选填）', textArea('iv-note', preset.note || '', 'rows="2" maxlength="180" placeholder="想说的话或约定暗号"'))}
-    </div><div class="savebar">${btn('iv-save', '创建邀约卡', 'primary')}</div>`);
+    </div><div class="actions">${btn('iv-save', '创建邀约卡', 'primary')}</div>`);
 
     d.body.addEventListener('click', async e => {
       if (!e.target.closest('[data-action=iv-save]')) return;
@@ -714,7 +714,7 @@ export function createJournalCalendarController({
       ${field('幕后真相（默认收在剧透帷幕内）', textArea('p-truth', preset.truth || '', 'rows="3" maxlength="260" placeholder="真正的内幕或反派盘算"'))}
       ${field('已埋线索（选填）', input('p-clues', preset.clues || '', 'text', 'maxlength="200"'))}
       ${field('触发条件（选填）', input('p-trigger', preset.trigger || '', 'text', 'maxlength="160"'))}
-    </div><div class="savebar">${btn('p-save', '保存暗线', 'primary')}</div>`);
+    </div><div class="actions">${btn('p-save', '保存暗线', 'primary')}</div>`);
 
     d.body.addEventListener('click', async e => {
       if (!e.target.closest('[data-action=p-save]')) return;
@@ -748,7 +748,7 @@ export function createJournalCalendarController({
     const current = cal?.notesByDate?.[dateKey] || '';
     const d = ctx.dialog(`当日随笔 · ${formatCalendarDate(cal?.config, dateKey, { short: true })}`, `<div class="group pad">
       ${field('记下这一天发生的事或心情', textArea('dn-text', current, 'rows="4" maxlength="320" placeholder="留空保存即清除随笔"'))}
-    </div><div class="savebar">${btn('dn-save', '保存随笔', 'primary')}</div>`);
+    </div><div class="actions">${btn('dn-save', '保存随笔', 'primary')}</div>`);
     d.body.addEventListener('click', async e => {
       if (!e.target.closest('[data-action=dn-save]')) return;
       const text = d.body.querySelector('[data-field=dn-text]')?.value ?? '';
@@ -773,7 +773,7 @@ export function createJournalCalendarController({
       const cards = items.map((ev, idx) => `<div class="jcal-dice-card">
         <div class="jcal-dice-head">
           <span class="jn-pill accent">${esc(ev.tone || '偶发事件')}</span>
-          ${ev.from === 'ai' ? '<span class="jn-pill">AI 定制</span>' : '<span class="jn-pill">0 API 离线池</span>'}
+          ${ev.from === 'ai' ? '<span class="jn-pill">AI 定制</span>' : '<span class="jn-pill">本地灵感池</span>'}
         </div>
         <strong>${esc(ev.title)}</strong>
         <p>${esc(ev.detail)}</p>
@@ -905,7 +905,7 @@ export function createJournalCalendarController({
         const next = await api.journalCalendarSaveConfig?.({ injectMode: nextMode });
         if (next) setSnap(next);
         const info = CALENDAR_INJECT_MODES.find(m => m.key === nextMode);
-        ctx.notify(`日历影响正文：${info?.label || nextMode}（${nextMode === 'off' ? '0 Token' : nextMode === 'ambient' ? '轻量自然感知' : '含暗线与导演推进'}）`);
+        ctx.notify(`日历影响正文：${info?.label || nextMode}（${nextMode === 'off' ? '仅本地记录' : nextMode === 'ambient' ? '轻量自然感知' : '含暗线与导演推进'}）`);
         render();
         return true;
       }
@@ -930,6 +930,8 @@ export function createJournalCalendarController({
         return true;
       }
       case 'del-sch': {
+        const sch = (cal?.schedules || []).find(s => s.id === el.dataset.id);
+        if (!await ctx.confirm('删除这条日程？', sch?.title ? `将删除「${sch.title}」，操作不可撤销。` : '删除后不可撤销。')) return true;
         const next = await api.journalCalendarDeleteSchedule?.(el.dataset.id);
         if (next) setSnap(next);
         ctx.notify('已删除日程');
@@ -978,6 +980,8 @@ export function createJournalCalendarController({
         return true;
       }
       case 'del-invite': {
+        const iv = (cal?.invites || []).find(x => x.id === el.dataset.id);
+        if (!await ctx.confirm('删除这张邀约卡？', iv?.title ? `将删除「${iv.title}」，操作不可撤销。` : '删除后不可撤销。')) return true;
         const next = await api.journalCalendarDeleteInvite?.(el.dataset.id);
         if (next) setSnap(next);
         ctx.notify('已删除邀约卡');

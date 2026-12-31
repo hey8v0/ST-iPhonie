@@ -619,20 +619,24 @@ export class DialoguePlayer {
    }
   };
   const worker = async () => {
-   while (!batchControl.signal.aborted && valid()) {
-    const limit = Math.max(1, Math.min(FISH_FREE_MAX_CONCURRENCY, this.fishFreeWindow));
-    if (activeWorkers > limit) return;
-    const item = eligible[cursor++];
-    if (!item) return;
-    await runOne(item);
-   }
+   let counted = true;
+   const leave = () => { if (counted) { counted = false; activeWorkers--; } };
+   try {
+    while (!batchControl.signal.aborted && valid()) {
+     const limit = Math.max(1, Math.min(FISH_FREE_MAX_CONCURRENCY, this.fishFreeWindow));
+     if (activeWorkers > limit) { leave(); return; }
+     const item = eligible[cursor++];
+     if (!item) { leave(); return; }
+     await runOne(item);
+    }
+   } finally { leave(); }
   };
   try {
-   const count = Math.min(maxFishWorkers, eligible.length);
+   const count = Math.min(maxFishWorkers, Math.max(1, this.fishFreeWindow), eligible.length);
    const pool = [];
    for (let i = 0; i < count; i++) {
     activeWorkers++;
-    pool.push(worker().finally(() => { activeWorkers--; }));
+    pool.push(worker());
    }
    await Promise.all(pool);
   } finally {
@@ -785,6 +789,8 @@ export class DialoguePlayer {
  }
  fail(epoch, signal, error) {
   if (!this.current(epoch) || signal.aborted) return;
+  this.controller?.abort();
+  this.aheadWindow?.clear();
   if (this.valid()) this.onFailure?.(this.index, this.queue);
   this.onFailure = null;
   this.queue = [];

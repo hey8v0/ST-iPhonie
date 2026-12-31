@@ -77,3 +77,4 @@
 @media (prefers-reduced-motion:reduce){
   .set-check-pill,.set-tile{transition:none}
 }
+.partition-select{flex:none;width:112px}

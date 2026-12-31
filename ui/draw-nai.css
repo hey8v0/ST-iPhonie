@@ -102,8 +102,6 @@
 .director-tools button:disabled{opacity:.45}
 .draw-pixel-preview{display:grid;place-items:center;min-height:110px;padding:10px;border-radius:14px;background:var(--card2)}
 .draw-pixel-preview canvas{width:100%;height:220px;object-fit:contain;image-rendering:pixelated}
-.paint-base-footer{display:flex;justify-content:center;padding:8px 12px 12px;background:var(--card)}
-.paint-base-footer .primary{min-height:40px;width:min(100%,280px)}
 .draw-pose-preview{flex:none;display:grid;place-items:center;margin:0 18px;padding:6px;border:1px solid var(--line);border-radius:16px;background:var(--card2)}
 .draw-pose-preview canvas{display:block;width:auto;height:auto;max-width:100%;max-height:clamp(76px,22vh,220px);max-height:clamp(76px,22dvh,220px);background-position:center;background-size:100% 100%;border-radius:8px;touch-action:none;cursor:grab}
 .draw-pose-preview canvas:active{cursor:grabbing}
@@ -191,9 +189,6 @@
 .grid-entry .inline-row{display:flex;align-items:center;gap:4px}
 .grid-entry .select{flex:1;min-width:0}
 .grid-entry textarea,.grid-entry input[type=text]{width:100%;box-sizing:border-box}
-.grid-choices{display:flex;flex-wrap:wrap;gap:6px}
-.grid-choices button{min-height:32px;padding:4px 11px;border-radius:12px;background:var(--card2);color:var(--ink);font-size:12.5px;font-weight:700}
-.grid-choices button[aria-pressed=true]{background:var(--e-btn,var(--accent-btn));color:var(--e-on,var(--on-accent))}
 /* 读图 */
 .import-picture{display:grid;place-items:center;margin-bottom:10px}
 .import-picture img{max-width:min(220px,62%);max-height:220px;border-radius:14px;background:var(--card2)}
@@ -226,42 +221,6 @@
 .mask-look input[type=range]{width:96px}
 /* 窄屏时「生成（会扣 Anlas）」折成两行，不挤出屏幕 */
 [data-app=draw] .savebar>.primary{min-width:0;white-space:normal;line-height:1.15}
-.partition-select{flex:none;width:112px}
-/* 角色 App：列表是图层的样子 */
-.role-list.sorting{overflow:visible}
-.role-list .sw-row{content-visibility:auto;contain-intrinsic-size:auto 73px}
-.role-list .sw-row.style-group{contain-intrinsic-size:auto 68px}
-.role-list .style-group-row strong,.role-list .style-group-row small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.role-list .sw-row.lifted,.role-list.sorting .sw-row{content-visibility:visible}
-.role-row-text strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.role-row-text small{display:flex;align-items:center;gap:6px;white-space:nowrap}
-.role-voice{min-width:0;overflow:hidden;text-overflow:ellipsis}
-.role-row-text .auto-chip{margin:0;flex:none}
-.list-row.style-group-row>span.chip{flex:none}
-.role-search{margin:0 0 8px}
-.role-filters{margin:0 0 10px}
-.role-none{padding:14px}
-.role-try{align-items:center;margin-top:4px}
-.role-tried{margin-top:8px}
-.role-tried img{display:block;max-width:100%;max-height:320px;margin:0 auto;border-radius:14px}
-.role-ref{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.role-ref img{display:block;width:72px;height:72px;object-fit:cover;border-radius:12px;flex:none}
-.role-ref .actions{margin:0}
-/* 自己的接口：自动识别的结果 */
-.custom-report{margin:8px 0 12px;padding:10px 12px;border-radius:14px;background:var(--card2);font-size:13px;line-height:1.5}
-.custom-report p{margin:0}
-.custom-report .hint{margin-top:4px;white-space:pre-line}
-.custom-report.good{background:color-mix(in srgb,var(--accent) 12%,var(--card2))}
-@supports not (color:color-mix(in srgb,#000,#fff)){.custom-report.good{background:var(--accent-soft)}}
-.custom-report.bad{background:color-mix(in srgb,var(--danger) 10%,var(--card2))}
-@supports not (color:color-mix(in srgb,#000,#fff)){.custom-report.bad{background:var(--danger-soft)}}
-.custom-report .grid-choices,.custom-report .actions{margin-top:8px}
-.custom-report .actions{flex-wrap:wrap;align-items:center}
-.custom-report .actions button{flex:1 1 auto;min-height:40px;white-space:nowrap}
-.custom-report .actions .text-button{flex:0 0 auto;padding:8px 10px}
-.custom-report code{overflow-wrap:anywhere;word-break:break-word}
-.custom-now{margin:-4px 0 12px}
-.custom-services{margin-bottom:6px}
 /* 画风列表：和图层一样的卡片，左边是效果图（没有图也是同样大小的格子，排起来整齐），在用的整行换颜色 */
 .style-picker .style-list .sw-row{border-top:0;padding-bottom:6px;content-visibility:auto;contain-intrinsic-size:auto 88px}
 .style-picker .style-list .sw-row.style-group{contain-intrinsic-size:auto 68px}

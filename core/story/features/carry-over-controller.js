@@ -6,6 +6,7 @@ import { getSummaryLevel } from '../summary/levels.js';
 import { getFiniteMessageIds } from '../summary/source-metadata.js';
 import { cleanFloorEvidenceText } from '../facts/evidence.js';
 import { resolveFloorStoryTime } from '../facts/scene-frame.js';
+import { buildSourceValidityScope } from '../memory/source-validity.js';
 import { stripStoryConfigSecrets } from './configuration-service.js';
 import { buildCarriedEconomySnapshot, hasActiveEconomyState, normalizeEconomyLedger, stripEconomyBlocks } from '../economy/index.js';
 import {
@@ -266,9 +267,15 @@ export function createStoryCarryOverController({
       }
     }
 
+    const eligibleChat = cutoffFloor !== null ? oldChat.slice(0, cutoffFloor + 1) : oldChat;
     const configPayload = getConfigPayloadFromState(state);
+    const baseCarriedFacts = includeFacts
+      ? (cutoffFloor !== null
+        ? buildSourceValidityScope({ state, chat: oldChat, maxFloor: cutoffFloor }).buildScopedFactsState(clone(getFacts(state)))
+        : clone(getFacts(state)))
+      : null;
     const rawCarriedFacts = includeFacts
-      ? pruneCarriedFactsAfterFloor(clone(getFacts(state)), cutoffFloor)
+      ? pruneCarriedFactsAfterFloor(baseCarriedFacts, cutoffFloor)
       : null;
     const oldSourceChatId = String(oldIdentity || resolveChatId(oldCtx) || 'previous-chat').trim();
     const oldExcludeTags = state.scanRules?.excludeTags;
@@ -371,7 +378,6 @@ export function createStoryCarryOverController({
       carriedSummaries.story = stories;
     }
 
-    const eligibleChat = cutoffFloor !== null ? oldChat.slice(0, cutoffFloor + 1) : oldChat;
     const recentN = Math.max(0, Math.min(12, Math.round(Number(keepRecentMessages) || 0)));
     const tailEntries = recentN > 0
       ? eligibleChat
@@ -414,7 +420,11 @@ export function createStoryCarryOverController({
     });
 
     const carriedJournal = includeJournal && oldMeta?.stIphonieJournal && typeof oldMeta.stIphonieJournal === 'object'
-      ? pruneCarriedJournalAfterFloor({ ...clone(oldMeta.stIphonieJournal), extractedFloor: -1, updatedAt: Date.now() }, cutoffFloor)
+      ? {
+          ...pruneCarriedJournalAfterFloor(clone(oldMeta.stIphonieJournal), cutoffFloor),
+          extractedFloor: -1,
+          updatedAt: Date.now(),
+        }
       : null;
 
     const oldMvuSnap = readLiveMvuSnapshot(eligibleChat);

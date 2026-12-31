@@ -3,7 +3,7 @@
 //        imageNote?, imageVersions?:[photoId] (every picture drawn for it, to swipe through), likes:[name|'me'],
 //        comments:[{id, from:'me'|name, to?:'me'|name, text, at}]}
 import {MOMENTS_LIMITS, normalizeVisibility} from './moments.js';
-import {connectionLost, lostError, breath} from './idb.js';
+import {connectionLost, lostError, breath, IDB_OPEN_TIMEOUT_MS, IDB_TX_TIMEOUT_MS, withIdbTimeout} from './idb.js';
 
 const fail = (message, code = 'INVALID') => Object.assign(new Error(message), {code});
 const clip = (value, max) => String(value ?? '').slice(0, max);
@@ -33,46 +33,67 @@ function cleanPost(p, id, at, {stored = false} = {}) {
   if (p.save) out.save = clip(p.save, 400);
   const vis = normalizeVisibility(p.visibility);
   if (vis) out.visibility = vis;
+  if (Number.isFinite(p.visibilityUpdatedAt)) out.visibilityUpdatedAt = p.visibilityUpdatedAt;
   out.likes = [...new Set((Array.isArray(p.likes) ? p.likes : []).map(person).filter(Boolean))].slice(0, 50);
   return out;
 }
 
 export class MomentStore {
-  #scope; #factory; #now; #id; #db = null; #opening = null; #closed = false;
-  constructor(scope, {indexedDB = globalThis.indexedDB, now = Date.now, id = () => globalThis.crypto.randomUUID()} = {}) {
+  #scope; #factory; #now; #id; #openTimeoutMs; #txTimeoutMs; #db = null; #opening = null; #closed = false; #version = 0;
+  constructor(scope, {indexedDB = globalThis.indexedDB, now = Date.now, id = () => globalThis.crypto.randomUUID(), openTimeoutMs = IDB_OPEN_TIMEOUT_MS, txTimeoutMs = IDB_TX_TIMEOUT_MS} = {}) {
     this.#scope = String(scope); this.#factory = indexedDB; this.#now = now; this.#id = id;
+    this.#openTimeoutMs = openTimeoutMs; this.#txTimeoutMs = txTimeoutMs;
   }
+  get version() { return this.#version; }
   async #open() {
     if (this.#closed) throw fail('朋友圈已关闭', 'CLOSED');
     if (this.#db) return this.#db;
     if (!this.#factory?.open) throw fail('浏览器不支持本地保存朋友圈，请检查存储权限', 'STORAGE_UNAVAILABLE');
-    this.#opening ||= new Promise((resolve, reject) => {
-      const req = this.#factory.open('st-iphonie-moments-v1', 1);
-      req.onupgradeneeded = () => { const store = req.result.createObjectStore('posts', {keyPath: ['scope', 'id']}); store.createIndex('scope', 'scope'); };
-      req.onerror = () => reject(fail('无法打开朋友圈，请检查浏览器的存储权限', 'STORAGE_UNAVAILABLE'));
-      req.onblocked = () => reject(fail('另一个页面占用了朋友圈，请关闭旧页面后重试', 'STORAGE_BLOCKED'));
-      req.onsuccess = () => {
-        if (this.#closed) { req.result.close(); reject(fail('朋友圈已关闭', 'CLOSED')); return; }
-        this.#db = req.result;
-        const db = this.#db;
-        db.onversionchange = () => { db.close(); if (this.#db === db) this.#db = null; };
-        db.onclose = () => { if (this.#db === db) this.#db = null; };
-        resolve(db);
-      };
-    }).finally(() => { this.#opening = null; });
+    if (!this.#opening) {
+      let abandoned = false;
+      const rawOpen = new Promise((resolve, reject) => {
+        let req;
+        try { req = this.#factory.open('st-iphonie-moments-v1', 1); } catch (error) { reject(fail('无法打开朋友圈，请检查浏览器的存储权限', 'STORAGE_UNAVAILABLE')); return; }
+        req.onupgradeneeded = () => { const store = req.result.createObjectStore('posts', {keyPath: ['scope', 'id']}); store.createIndex('scope', 'scope'); };
+        req.onerror = () => reject(fail('无法打开朋友圈，请检查浏览器的存储权限', 'STORAGE_UNAVAILABLE'));
+        req.onblocked = () => { abandoned = true; reject(fail('另一个页面占用了朋友圈，请关闭旧页面后重试', 'STORAGE_BLOCKED')); };
+        req.onsuccess = () => {
+          if (abandoned || this.#closed) { req.result.close(); reject(fail('朋友圈已关闭', 'CLOSED')); return; }
+          this.#db = req.result;
+          const db = this.#db;
+          db.onversionchange = () => { db.close(); if (this.#db === db) this.#db = null; };
+          db.onclose = () => { if (this.#db === db) this.#db = null; };
+          resolve(db);
+        };
+      });
+      const pending = withIdbTimeout(rawOpen, this.#openTimeoutMs, {
+        label: '朋友圈存储',
+        onTimeout: () => { abandoned = true; if (this.#opening === pending) this.#opening = null; },
+        onLate: db => { try { db?.close?.(); } catch {} },
+      }).finally(() => { if (this.#opening === pending) this.#opening = null; });
+      this.#opening = pending;
+    }
     return this.#opening;
   }
   // A dropped connection (iPhone Safari after the page sat in the background) is reopened once; nothing was written.
   async #tx(mode, work, again = true) {
     const db = await this.#open();
     try {
-      return await new Promise((resolve, reject) => {
-        let result, own, tx;
+      let tx;
+      const txPromise = new Promise((resolve, reject) => {
+        let result, own;
         try { tx = db.transaction('posts', mode); } catch (error) { reject(this.#closed ? fail('朋友圈已关闭', 'CLOSED') : lostError(error)); return; }
         const store = tx.objectStore('posts');
-        tx.oncomplete = () => resolve(result);
+        tx.oncomplete = () => { if (mode === 'readwrite') this.#version++; resolve(result); };
         tx.onabort = () => reject(own || (connectionLost(tx.error) ? lostError(tx.error) : fail(tx.error?.name === 'QuotaExceededError' ? '设备存储空间不足，朋友圈没有保存' : '朋友圈没有保存，请重试', 'STORAGE')));
         work(store, value => { result = value; }, error => { own = error; tx.abort(); });
+      });
+      return await withIdbTimeout(txPromise, this.#txTimeoutMs, {
+        label: '朋友圈存储',
+        onTimeout: () => {
+          try { tx?.abort?.(); } catch {}
+          if (this.#db === db) { try { db.close(); } catch {} this.#db = null; }
+        },
       });
     } catch (error) {
       if (error?.code !== 'STORAGE_LOST' || this.#closed) throw error;
@@ -144,6 +165,7 @@ export class MomentStore {
   async updateVisibility(id, visibility) {
     return this.#change(id, row => {
       const vis = normalizeVisibility(visibility);
+      row.visibilityUpdatedAt = Math.max(this.#now(), (row.visibilityUpdatedAt || 0) + 1);
       if (vis) row.visibility = vis;
       else delete row.visibility;
     });

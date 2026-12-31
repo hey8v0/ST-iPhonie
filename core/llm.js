@@ -61,6 +61,11 @@ export function apiBase(url, proxy = false) {
   base = base.replace(/\/(chat\/completions|completions|models)$/i, '');
   if (proxyAddress(base)) return base;
   if (!/^https?:\/\/[^\s/]+/i.test(base)) throw Error('请填写接口地址，例如 https://api.openai.com/v1');
+  let parsed;
+  try { parsed = new URL(base); } catch { throw Error('请填写有效的接口地址，例如 https://api.openai.com/v1'); }
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+    throw Error('接口地址格式不安全（不能包含 user@host 凭据段），请填写完整的 http:// 或 https:// 地址');
+  }
   if (!proxy) return base;
   return proxyAddress('/proxy/' + base);
 }

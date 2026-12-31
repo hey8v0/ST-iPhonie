@@ -1086,11 +1086,22 @@ export function querySummaryVeinsView(state, summaryKeyOrHash, {
         };
     }
 
-    const povObj = typeof perspective === 'string'
-        ? (perspective.trim() && !/^(?:omniscient|all|auto|none|global)$/i.test(perspective.trim())
-            ? { mode: 'character', character: perspective.trim() }
-            : null)
-        : (perspective && typeof perspective === 'object' && perspective.mode === 'character' ? perspective : null);
+    const povObj = (() => {
+        if (!perspective) return null;
+        if (typeof perspective === 'string') {
+            const p = perspective.trim();
+            if (!p || /^(?:omniscient|all|auto|none|global)$/i.test(p)) return null;
+            return { mode: 'character', character: p };
+        }
+        if (typeof perspective === 'object') {
+            const mode = String(perspective.mode || '').trim().toLowerCase();
+            if (!mode || mode === 'omniscient' || mode === 'all' || mode === 'global') return null;
+            if (mode === 'character' || mode === 'group_intersection' || mode === 'public_only') return perspective;
+            return { mode: 'public_only' };
+        }
+        return { mode: 'public_only' };
+    })();
+    const effectiveScopedFacts = state?.facts || null;
 
     const cardPeople = (Array.isArray(state?.facts?.cards) ? state.facts.cards : [])
         .filter(c => {
@@ -1130,7 +1141,7 @@ export function querySummaryVeinsView(state, summaryKeyOrHash, {
                     : null,
             },
             povObj,
-            { knownPeople: effectiveKnownPeople, povAliases },
+            { knownPeople: effectiveKnownPeople, povAliases, scopedFacts: effectiveScopedFacts },
         );
         return Boolean(verdict?.allowed && !verdict?.redacted);
     };

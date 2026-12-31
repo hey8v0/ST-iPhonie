@@ -511,13 +511,27 @@ export function buildEventRecallProjections(state, {
     perspective = '',
     knownPeople = [],
     povAliases = [],
+    scopedFacts = null,
 } = {}) {
     const overlay = state?.summaryOverlay;
     if (!overlay || typeof overlay !== 'object' || !overlay.bySummary || !overlay.events) return [];
     const out = [];
-    const povObj = typeof perspective === 'string'
-        ? (perspective.trim() ? { mode: 'character', character: perspective.trim() } : null)
-        : (perspective && typeof perspective === 'object' && perspective.mode === 'character' ? perspective : null);
+    const povObj = (() => {
+        if (!perspective) return null;
+        if (typeof perspective === 'string') {
+            const p = perspective.trim();
+            if (!p || /^(?:omniscient|all|auto|none|global)$/i.test(p)) return null;
+            return { mode: 'character', character: p };
+        }
+        if (typeof perspective === 'object') {
+            const mode = String(perspective.mode || '').trim().toLowerCase();
+            if (!mode || mode === 'omniscient' || mode === 'all' || mode === 'global') return null;
+            if (mode === 'character' || mode === 'group_intersection' || mode === 'public_only') return perspective;
+            return { mode: 'public_only' };
+        }
+        return { mode: 'public_only' };
+    })();
+    const effectiveScopedFacts = scopedFacts || state?.facts || null;
 
     for (const entry of Object.values(overlay.bySummary)) {
         if (!entry || !Array.isArray(entry.eventIds) || !entry.eventIds.length) continue;
@@ -549,7 +563,7 @@ export function buildEventRecallProjections(state, {
                             : null,
                     },
                     povObj,
-                    { knownPeople, povAliases },
+                    { knownPeople, povAliases, scopedFacts: effectiveScopedFacts },
                 );
                 if (!verdict?.allowed) continue;
             }
@@ -566,7 +580,7 @@ export function buildEventRecallProjections(state, {
             // and under restricted POV only include searchHints that pass perspective checks.
             const safeHints = hasHints
                 ? (povObj
-                    ? entry.searchHints.filter(h => isAllowedForPerspective({ text: String(h || '') }, povObj, { knownPeople, povAliases })?.allowed)
+                    ? entry.searchHints.filter(h => isAllowedForPerspective({ text: String(h || '') }, povObj, { knownPeople, povAliases, scopedFacts: effectiveScopedFacts })?.allowed)
                     : entry.searchHints)
                 : [];
             const hintTail = safeHints.length ? ` ${safeHints.join(' ')}` : '';

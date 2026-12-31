@@ -272,8 +272,8 @@ export function createStoryHostLoader({
     const openIdx = !host ? findOpenPendingTurn(chatEpoch) : -1;
     const boundTurn = openIdx >= 0 ? pendingTurns[openIdx] : null;
     const loaded = host || await ensureLoaded({ reason: 'intercept' });
-    // Stale task after chat switch, dispose, or stop/end during lazy load exits silently without touching prompts.
-    if (disposed || !loaded || chatEpoch !== genEpoch || genCancelEpoch !== cancelEpochAtStart) {
+    // Stale task after chat switch, dispose, or stop/end of its bound generation turn exits silently without touching prompts.
+    if (disposed || !loaded || chatEpoch !== genEpoch || (boundTurn && genCancelEpoch !== cancelEpochAtStart)) {
       return;
     }
     if (boundTurn && (boundTurn.stopped || boundTurn.ended || terminatedTurnSeqs.has(boundTurn.seq))) {

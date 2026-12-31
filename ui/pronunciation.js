@@ -218,7 +218,7 @@ export function openPronunciationSheet(ctx, { onSaved = () => {} } = {}) {
       const act = e.target.closest('[data-action]')?.dataset.action;
       if (!act) return;
       if (act === 'dict-entry-del' && existing) {
-        if (!await ctx.confirm('删除这条发音？', `「${existing.find} → ${existing.replace}」会被移除。`)) return;
+        if (!await ctx.confirm('删除这条发音？', `「${existing.find} → ${existing.replace}」会被移除。`, { over: true })) return;
         const next = readDict();
         next.entries = next.entries.filter(x => x.id !== existing.id);
         saveDict(next);
@@ -409,7 +409,7 @@ export function openPronunciationSheet(ctx, { onSaved = () => {} } = {}) {
       const cur = readDict();
       const targetEntries = cur.entries.filter(e => goneE.has(e.id) || (e.group && goneG.has(e.group)));
       if (!targetEntries.length && !goneG.size) return;
-      if (!await ctx.confirm(targetEntries.length > 1 ? `删除这 ${targetEntries.length} 条发音？` : '删除这条发音？', goneG.size ? '所选分组里的条目会一起删除；只想拆开组，请点分组右侧「⋯」选「解散」。' : '删除后立即生效。')) return;
+      if (!await ctx.confirm(targetEntries.length > 1 ? `删除这 ${targetEntries.length} 条发音？` : '删除这条发音？', goneG.size ? '所选分组里的条目会一起删除；只想拆开组，请点分组右侧「⋯」选「解散」。' : '删除后立即生效。', { over: true })) return;
       cur.entries = cur.entries.filter(e => !goneE.has(e.id) && !(e.group && goneG.has(e.group)));
       cur.groups = cur.groups.filter(g => !goneG.has(g.id));
       saveDict(cur);
@@ -476,7 +476,7 @@ export function openPronunciationSheet(ctx, { onSaved = () => {} } = {}) {
       paint();
     } else if (pick === 'delete') {
       const targetEntries = cur.entries.filter(e => e.group === gid);
-      if (!await ctx.confirm(targetEntries.length > 1 ? `删除分组「${g.name}」？` : '删除这个分组？', '所选分组里的条目会一起删除；只想拆开组，请选「解散分组」。')) return;
+      if (!await ctx.confirm(targetEntries.length > 1 ? `删除分组「${g.name}」？` : '删除这个分组？', '所选分组里的条目会一起删除；只想拆开组，请选「解散分组」。', { over: true })) return;
       cur.entries = cur.entries.filter(e => e.group !== gid);
       cur.groups = cur.groups.filter(x => x.id !== gid);
       saveDict(cur);

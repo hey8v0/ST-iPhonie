@@ -295,7 +295,11 @@ export class Providers{
    if(response.status===504&&usesId(request)){await response.body?.cancel?.().catch(()=>{});throw Error('自己的接口那边排队太久：等了好几分钟还没做好，这句先跳过。过一会儿再播，会用同一个编号去要，不用重做');}
    answered=true;
    // A signed download URL can point at a separate media host. Service credentials belong to the API origin only.
-   const load = link => send(link, {method: 'GET', headers: upstreamOriginOf(link) === upstreamOriginOf(url) ? asked : {}});
+   const reqOrigin = customUpstreamOrigin(url);
+   const load = link => {
+    const linkOrigin = customUpstreamOrigin(link);
+    return send(link, {method: 'GET', headers: reqOrigin && linkOrigin && linkOrigin === reqOrigin ? asked : {}});
+   };
    const blob=await readCustomAnswer(response,request,{read:limitedBytes,load,wave:wavePCM,secrets:key?[key]:[]});
    this.unsettled.delete(which);
    try{this.onSpend?.('custom',setId);}catch{}
@@ -317,7 +321,11 @@ export class Providers{
   const key=this.customKey(set),keyOrigin=this.customKeyOrigin(set);
   const authFor=target=>{
    if(!key)return {};
-   if(keyOrigin&&!checkCustomKeyAuthorization({keyOrigin},target,true).ok)return {};
+   const auth=checkCustomKeyAuthorization({keyOrigin},target,true);
+   if(!auth.ok){
+    if(auth.code==='KEY_ORIGIN_INVALID')throw Object.assign(Error(auth.message),{code:auth.code});
+    return {};
+   }
    return customAuthHeaders(headerTemplate,key);
   };
   return {direct:(url,init={})=>this.fetcher(url,{credentials:'omit',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(init.mode?2500:6000),...init,...(init.mode?{}:{headers:{...authFor(url),...init.headers}})}),
@@ -349,10 +357,10 @@ export class Providers{
       if(options.cursor && token)query.set(options.cursor,token);
       if(options.page)query.set(options.page,String(page+1));
       const suffix=query.size?(address.includes('?')?'&':'?')+query:'';
-      const baseOrigin=params.url?upstreamOriginOf(params.url):'';
-      const targetOrigin=upstreamOriginOf(address);
-      // Never forward API credentials to an unrelated third-party domain.
-      const sameOrigin=!baseOrigin || !targetOrigin || baseOrigin===targetOrigin;
+      const baseOrigin=customUpstreamOrigin(params.url);
+      const targetOrigin=customUpstreamOrigin(address+suffix);
+      // Never forward API credentials unless both main and catalog URLs resolve to the same valid HTTP(S) origin.
+      const sameOrigin=Boolean(baseOrigin && targetOrigin && baseOrigin===targetOrigin);
       const headers=sameOrigin ? String(params.headers||'').split('\n').filter(line=>!/\{\{\s*model\??\s*\}\}/i.test(line)).join('\n') : '';
       const key=sameOrigin ? this.customKey(set) : '';
       const keyOrigin=sameOrigin ? this.customKeyOrigin(set,params) : '';
@@ -489,7 +497,7 @@ export class Providers{
   if(!address||!spec)return {engine:'custom',setId:set,kind:'unsupported',note:'当前接口不支持余额查询'};
   const baseOrigin=customUpstreamOrigin(params.url);
   const targetOrigin=customUpstreamOrigin(address);
-  if(baseOrigin&&targetOrigin&&baseOrigin!==targetOrigin)throw Error('余额查询地址与主接口域名不一致，为保护密钥未发送请求');
+  if(!baseOrigin||!targetOrigin||baseOrigin!==targetOrigin)throw Error('余额查询地址与主接口域名不一致或格式不安全，为保护密钥未发送请求');
   const key=this.customKey(set),keyOrigin=this.customKeyOrigin(set,params);
   const headers=String(params.headers||'').split('\n').filter(line=>!/\{\{\s*model\??\s*\}\}/i.test(line)).join('\n');
   const {url,init}=customInit({url:address,method:'GET',headers},key,{keyOrigin});

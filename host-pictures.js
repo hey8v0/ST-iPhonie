@@ -1590,17 +1590,25 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   /** Deletes every picture (all versions) of the open chat from the tavern; their tags show "点击生成" again. */
   async function clearPictures() {
     const ctx = context();
-    let count = 0, failed = 0;
-    for (const m of ctx.chat || []) {
+    const startChat = ctx.getCurrentChatId?.() ?? ctx.chatId;
+    const sameChat = () => (context().getCurrentChatId?.() ?? context().chatId) === startChat;
+    const targets = [...(ctx.chat || [])];
+    let count = 0, failed = 0, changed = false;
+    for (const m of targets) {
+      if (!sameChat()) break;
       const pics = m?.extra?.sttts_pics;
       if (!pics) continue;
       for (const record of Object.values(pics)) for (const version of versionsOf(record)) {
         try { await removeFile(version.url); count++; } catch { failed++; }
       }
+      if (!sameChat()) break;
       delete m.extra.sttts_pics;
+      changed = true;
     }
-    await ctx.saveChat();
-    scheduleRender();
+    if (changed && sameChat()) {
+      await context().saveChat();
+      scheduleRender();
+    }
     return {count, failed};
   }
 
@@ -1616,18 +1624,28 @@ export function createPictureHost({context, redrawMessage = (id, message) => con
   }
   async function insertImage(id, photoId) {
     const ctx = context(), message = ctx.chat[id];
+    const startChat = ctx.getCurrentChatId?.() ?? ctx.chatId;
+    const stillSame = () => {
+      const live = context();
+      return (live.getCurrentChatId?.() ?? live.chatId) === startChat && live.chat?.[id] === message;
+    };
     if (!message) throw Error('这条消息已经不存在');
     const photo = await backend.library.getPhoto(photoId);
     if (!photo) throw Error('图片已不在相册中');
+    if (!stillSame()) throw Error('聊天已切换，已取消插入图片');
     const url = await upload(photo.blob, 'st-iphonie-' + Date.now());
+    if (!stillSame()) {
+      await removeFile(url).catch(() => {});
+      throw Error('聊天已切换，已清理并取消插入图片');
+    }
     message.extra ??= {};
     if (!Array.isArray(message.extra.media)) message.extra.media = [];
     message.extra.inline_image = !(message.extra.media.length && !message.extra.inline_image);
     message.extra.media.push({url, type: 'image', title: photo.name, source: 'generated'});
     message.extra.media_index = message.extra.media.length - 1;
     const element = globalThis.$?.(`#chat .mes[mesid="${id}"]`);
-    if (element?.length && ctx.appendMediaToMessage) ctx.appendMediaToMessage(message, element);
-    await ctx.saveChat();
+    if (element?.length && context().appendMediaToMessage) context().appendMediaToMessage(message, element);
+    await context().saveChat();
     return {id, url};
   }
   /** One selected scene, inserted only after its original paragraph and only in its original reply version. */

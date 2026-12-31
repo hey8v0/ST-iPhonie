@@ -295,6 +295,7 @@ export function galleryApp(ctx) {
         {key: 'cover', icon: 'paint', label: '当效果图', more: true, run: async x => {
           const photo = await api.getPhoto(x);
           if (!photo?.blob) throw Error('这张照片已经不在了');
+          await ctx.ensureStyle?.('draw');
           const {coverFromAlbum} = await import('./draw-styles.js');
           coverFromAlbum(ctx, photo.blob, (photo.info || []).map(row => row[1]).join(' '));
         }},

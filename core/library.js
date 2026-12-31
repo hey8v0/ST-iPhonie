@@ -19,7 +19,7 @@
  * A photo's small picture for grids is kept apart (saveThumb, getThumbs; core/thumbnail.js makes them).
  * A photo's middle-sized picture for chat bubbles and posts is kept apart (savePreview), so no list reads it.
  */
-import {connectionLost, lostError, breath} from './idb.js';
+import {connectionLost, lostError, breath, IDB_OPEN_TIMEOUT_MS, IDB_TX_TIMEOUT_MS, withIdbTimeout} from './idb.js';
 import {normalizeWidgets} from './widgets.js';
 import {normalizeBook} from './book.js';
 import {cleanTheme} from './theme-colors.js';
@@ -116,10 +116,11 @@ function friendly(error){
  return fail('无法读写本地资料，请检查浏览器的存储权限后重试','STORAGE_UNAVAILABLE');
 }
 export class LocalLibrary {
- #scope; #factory; #now; #id; #limit; #keep; #db=null; #opening=null; #closed=false;
+ #scope; #factory; #now; #id; #limit; #keep; #openTimeoutMs; #txTimeoutMs; #db=null; #opening=null; #closed=false;
  // limit(): the bytes it may hold (core/storage-budget.js; LIBRARY_LIMITS.total when not told); keep(): asks the browser to keep it.
- constructor(scope,{indexedDB=globalThis.indexedDB,now=Date.now,id=()=>globalThis.crypto.randomUUID(),limit=async()=>LIBRARY_LIMITS.total,keep=()=>{}}={}){
+ constructor(scope,{indexedDB=globalThis.indexedDB,now=Date.now,id=()=>globalThis.crypto.randomUUID(),limit=async()=>LIBRARY_LIMITS.total,keep=()=>{},openTimeoutMs=IDB_OPEN_TIMEOUT_MS,txTimeoutMs=IDB_TX_TIMEOUT_MS}={}){
   this.#scope=string(scope,'账户编号',512,true);this.#factory=indexedDB;this.#now=now;this.#id=id;this.#limit=limit;this.#keep=keep;
+  this.#openTimeoutMs=openTimeoutMs;this.#txTimeoutMs=txTimeoutMs;
   if(typeof now!=='function'||typeof id!=='function')throw fail('本地资料配置无效');
  }
  #time(){const n=this.#now();if(!Number.isFinite(n)||n<0)throw fail('设备时间无效');return n;}
@@ -129,73 +130,89 @@ export class LocalLibrary {
   if(this.#closed)throw fail('本地资料已关闭','CLOSED');
   if(this.#db)return this.#db;
   if(!this.#factory?.open)throw fail('浏览器不支持本地资料保存，请检查存储权限','STORAGE_UNAVAILABLE');
-  if(!this.#opening)this.#opening=new Promise((resolve,reject)=>{
-   let req,settled=false;
-   const rejectOnce=e=>{if(!settled){settled=true;reject(friendly(e));}};
-   // Version 2 added the vibes store, 3 the books (绘本): an upgrade only creates the stores that are missing, the others keep their rows.
-   // 4 added 'sizes', each row's size on its own ({scope, store, id, bytes}), so a save no longer reads every picture and recording.
-   // 5 added 'meta', the picture and recording rows without their files ({scope, store, id, data}), so a list reads no
-   // files, and 'thumbs', the photos' small pictures for grids ({scope, id, type, bytes, w, h}).
-   // 6 added 'previews', the photos' middle-sized pictures for chat bubbles and posts ({scope, id, type, bytes, w, h}, or
-   // {scope, id, same: true} when the photo itself does as well), made when a photo is first shown there.
-   try{req=this.#factory.open('st-tts-library-v1',6);}catch(e){rejectOnce(e);return;}
-   req.onupgradeneeded=event=>{
-    const db=req.result,tx=req.transaction,old=event.oldVersion;
-    for(const name of STORES){if(db.objectStoreNames.contains(name))continue;const store=db.createObjectStore(name,{keyPath:['scope','id']});store.createIndex('scope','scope');}
-    // the rows there were, read once
-    const each=(names,fn)=>{for(const name of names){const cursor=tx.objectStore(name).openCursor();cursor.onsuccess=()=>{const c=cursor.result;if(!c)return;const row=c.value;if(typeof row?.scope==='string'&&typeof row.id==='string')fn(name,row);c.continue();};}};
-    if(!db.objectStoreNames.contains('sizes')){
-     const sizes=db.createObjectStore('sizes',{keyPath:['scope','store','id']});sizes.createIndex('scope','scope');
-     if(old)each(STORES,(name,row)=>sizes.put({scope:row.scope,store:name,id:row.id,bytes:sizeOf(row)}));
-    }
-    if(!db.objectStoreNames.contains('meta')){
-     db.createObjectStore('meta',{keyPath:['scope','store','id']}).createIndex('store',['scope','store']);
-     db.createObjectStore('thumbs',{keyPath:['scope','id']}).createIndex('scope','scope');
-     const meta=tx.objectStore('meta');
-     if(old)each(MEDIA,(name,row)=>meta.put(metaRow(row.scope,name,row)));
-    }
-    if(!db.objectStoreNames.contains('previews'))db.createObjectStore('previews',{keyPath:['scope','id']}).createIndex('scope','scope');
-   };
-   req.onerror=()=>rejectOnce(req.error);
-   req.onblocked=()=>rejectOnce(fail('另一个页面占用了本地资料，请关闭旧页面后重试','STORAGE_BLOCKED'));
-   req.onsuccess=()=>{
-    if(settled||this.#closed){req.result.close();rejectOnce(fail('本地资料已关闭','CLOSED'));return;}
-    settled=true;this.#db=req.result;
-    const db=this.#db;db.onversionchange=()=>{db.close();if(this.#db===db)this.#db=null;};db.onclose=()=>{if(this.#db===db)this.#db=null;};
-    resolve(db);
-   };
-  }).finally(()=>{this.#opening=null;});
+  if(!this.#opening){
+   let settled=false;
+   const rawOpen=new Promise((resolve,reject)=>{
+    let req;
+    const rejectOnce=e=>{if(!settled){settled=true;reject(friendly(e));}};
+    // Version 2 added the vibes store, 3 the books (绘本): an upgrade only creates the stores that are missing, the others keep their rows.
+    // 4 added 'sizes', each row's size on its own ({scope, store, id, bytes}), so a save no longer reads every picture and recording.
+    // 5 added 'meta', the picture and recording rows without their files ({scope, store, id, data}), so a list reads no
+    // files, and 'thumbs', the photos' small pictures for grids ({scope, id, type, bytes, w, h}).
+    // 6 added 'previews', the photos' middle-sized pictures for chat bubbles and posts ({scope, id, type, bytes, w, h}, or
+    // {scope, id, same: true} when the photo itself does as well), made when a photo is first shown there.
+    try{req=this.#factory.open('st-tts-library-v1',6);}catch(e){rejectOnce(e);return;}
+    req.onupgradeneeded=event=>{
+     const db=req.result,tx=req.transaction,old=event.oldVersion;
+     for(const name of STORES){if(db.objectStoreNames.contains(name))continue;const store=db.createObjectStore(name,{keyPath:['scope','id']});store.createIndex('scope','scope');}
+     // the rows there were, read once
+     const each=(names,fn)=>{for(const name of names){const cursor=tx.objectStore(name).openCursor();cursor.onsuccess=()=>{const c=cursor.result;if(!c)return;const row=c.value;if(typeof row?.scope==='string'&&typeof row.id==='string')fn(name,row);c.continue();};}};
+     if(!db.objectStoreNames.contains('sizes')){
+      const sizes=db.createObjectStore('sizes',{keyPath:['scope','store','id']});sizes.createIndex('scope','scope');
+      if(old)each(STORES,(name,row)=>sizes.put({scope:row.scope,store:name,id:row.id,bytes:sizeOf(row)}));
+     }
+     if(!db.objectStoreNames.contains('meta')){
+      db.createObjectStore('meta',{keyPath:['scope','store','id']}).createIndex('store',['scope','store']);
+      db.createObjectStore('thumbs',{keyPath:['scope','id']}).createIndex('scope','scope');
+      const meta=tx.objectStore('meta');
+      if(old)each(MEDIA,(name,row)=>meta.put(metaRow(row.scope,name,row)));
+     }
+     if(!db.objectStoreNames.contains('previews'))db.createObjectStore('previews',{keyPath:['scope','id']}).createIndex('scope','scope');
+    };
+    req.onerror=()=>rejectOnce(req.error);
+    req.onblocked=()=>rejectOnce(fail('另一个页面占用了本地资料，请关闭旧页面后重试','STORAGE_BLOCKED'));
+    req.onsuccess=()=>{
+     if(settled||this.#closed){req.result.close();rejectOnce(fail('本地资料已关闭','CLOSED'));return;}
+     settled=true;this.#db=req.result;
+     const db=this.#db;db.onversionchange=()=>{db.close();if(this.#db===db)this.#db=null;};db.onclose=()=>{if(this.#db===db)this.#db=null;};
+     resolve(db);
+    };
+   });
+   const pending=withIdbTimeout(rawOpen,this.#openTimeoutMs,{
+    label:'本地资料存储',
+    onTimeout:()=>{settled=true;if(this.#opening===pending)this.#opening=null;},
+    onLate:db=>{try{db?.close?.();}catch{}},
+   }).finally(()=>{if(this.#opening===pending)this.#opening=null;});
+   this.#opening=pending;
+  }
   return this.#opening;
  }
  // A dropped connection (iPhone Safari after the page sat in the background) is reopened once; nothing was written.
- async #run(work,again=true){
+ async #run(work,again=true,timeoutMs=this.#txTimeoutMs){
   const db=await this.#open();
-  try{return await work(db);}
-  catch(error){if(error?.code!=='STORAGE_LOST'||this.#closed)throw error;if(this.#db===db){try{db.close();}catch{}this.#db=null;}if(again){await breath();return this.#run(work,false);}throw error;}
+  try{
+   const txHolder={tx:null};
+   const trackTx=tx=>{txHolder.tx=tx;return tx;};
+   return await withIdbTimeout(work(db,trackTx),timeoutMs,{
+    label:'本地资料存储',
+    onTimeout:()=>{try{txHolder.tx?.abort?.();}catch{}if(this.#db===db){try{db.close();}catch{}this.#db=null;}},
+   });
+  }
+  catch(error){if(error?.code!=='STORAGE_LOST'||this.#closed)throw error;if(this.#db===db){try{db.close();}catch{}this.#db=null;}if(again){await breath();return this.#run(work,false,timeoutMs);}throw error;}
  }
- async #read(name,id,keysOnly=false){
-  return this.#run(db=>new Promise((resolve,reject)=>{
+ async #read(name,id,keysOnly=false,timeoutMs=this.#txTimeoutMs){
+  return this.#run((db,trackTx)=>new Promise((resolve,reject)=>{
    let tx,result;
    try{
-    tx=db.transaction(name,'readonly');const store=tx.objectStore(name);
+    tx=trackTx(db.transaction(name,'readonly'));const store=tx.objectStore(name);
     const req=keysOnly?store.index('scope').getAllKeys(this.#scope):id===undefined?store.index('scope').getAll(this.#scope):store.get(this.#key(id));
     req.onsuccess=()=>{result=req.result;};
    }
    catch(e){reject(friendly(e));return;}
    tx.oncomplete=()=>resolve(result);
    tx.onabort=()=>reject(friendly(tx.error));tx.onerror=()=>{};
-  }));
+  }),true,timeoutMs);
  }
  /**
   * One change, all or nothing. change({rows, put, remove}) sees rows[store]: has(id) for every row, get(id) for the rows
   * named in `need` ({store: [id, …]}; 'all' reads every row, for imports). The total size comes from 'sizes', so a
   * save reads only the rows it changes, not every picture and recording.
   */
- async #mutate(change,need='all'){
+ async #mutate(change,need='all',timeoutMs=this.#txTimeoutMs){
   const limit=await this.#room();this.#keep();
-  return this.#run(db=>new Promise((resolve,reject)=>{
+  return this.#run((db,trackTx)=>new Promise((resolve,reject)=>{
    let tx,result,ownError,pending=1;const rows={},ops=[],ledger=new Map(),key=(name,id)=>name+'\n'+id;
-   try{tx=db.transaction([...STORES,'sizes','meta','thumbs','previews'],'readwrite');}catch(e){reject(friendly(e));return;}
+   try{tx=trackTx(db.transaction([...STORES,'sizes','meta','thumbs','previews'],'readwrite'));}catch(e){reject(friendly(e));return;}
    tx.oncomplete=()=>resolve(structuredClone(result));
    tx.onabort=()=>reject(ownError||friendly(tx.error));tx.onerror=()=>{};
    for(const name of STORES)rows[name]=new RowView();
@@ -232,7 +249,7 @@ export class LocalLibrary {
     for(const id of ids){pending++;const req=tx.objectStore(name).get(this.#key(id));req.onsuccess=()=>{if(req.result)found(name,req.result);done();};}
    }
    done();
-  }));
+  }),true,timeoutMs);
  }
  async #list(name,metadata=false){
   const rows=metadata&&MEDIA.includes(name)?await this.#metaRows(name):(await this.#read(name)).map(row=>publicRow(row,metadata));
@@ -240,10 +257,10 @@ export class LocalLibrary {
  }
  /** The rows of a picture or recording store without their files ('meta'). */
  async #metaRows(name){
-  return this.#run(db=>new Promise((resolve,reject)=>{
+  return this.#run((db,trackTx)=>new Promise((resolve,reject)=>{
    let tx,rows=[];
    try{
-    tx=db.transaction(['meta'],'readonly');
+    tx=trackTx(db.transaction(['meta'],'readonly'));
     const req=tx.objectStore('meta').index('store').getAll([this.#scope,name]);req.onsuccess=()=>{rows=req.result.map(r=>r.data);};
    }catch(e){reject(friendly(e));return;}
    tx.oncomplete=()=>resolve(rows);
@@ -299,10 +316,10 @@ export class LocalLibrary {
  /** The small pictures of these photos, those made so far, read in one go: [{id, blob}]. */
  async getThumbs(ids){
   const list=[...ids].map(identifier);
-  return this.#run(db=>new Promise((resolve,reject)=>{
+  return this.#run((db,trackTx)=>new Promise((resolve,reject)=>{
    let tx;const out=[];
    try{
-    tx=db.transaction(['thumbs'],'readonly');const store=tx.objectStore('thumbs');
+    tx=trackTx(db.transaction(['thumbs'],'readonly'));const store=tx.objectStore('thumbs');
     for(const id of list){const req=store.get([this.#scope,id]);req.onsuccess=()=>{if(req.result)out.push({id,blob:new Blob([req.result.bytes],{type:req.result.type})});};}
    }catch(e){reject(friendly(e));return;}
    tx.oncomplete=()=>resolve(out);
@@ -329,9 +346,9 @@ export class LocalLibrary {
  }
  /** Puts a photo's smaller picture into `store` while the photo is there; resolves whether it was kept. */
  #keepFor(id,store,row){
-  return this.#run(db=>new Promise((resolve,reject)=>{
+  return this.#run((db,trackTx)=>new Promise((resolve,reject)=>{
    let tx,kept=false;
-   try{tx=db.transaction(['meta',store],'readwrite');const photo=tx.objectStore('meta').get([this.#scope,'photos',id]);photo.onsuccess=()=>{if(!photo.result)return;tx.objectStore(store).put({...row,scope:this.#scope,id});kept=true;};}
+   try{tx=trackTx(db.transaction(['meta',store],'readwrite'));const photo=tx.objectStore('meta').get([this.#scope,'photos',id]);photo.onsuccess=()=>{if(!photo.result)return;tx.objectStore(store).put({...row,scope:this.#scope,id});kept=true;};}
    catch(e){reject(friendly(e));return;}
    tx.oncomplete=()=>resolve(kept);tx.onabort=()=>reject(friendly(tx.error));tx.onerror=()=>{};
   }));
@@ -424,7 +441,7 @@ export class LocalLibrary {
  }
  async deleteVibe(id){return this.#remove('vibes',id);}
  /** Every row of the given stores with its blob, for a backup. */
- async exportRows(names=STORES){const out={};for(const name of names){if(!STORES.includes(name))throw fail('未知的资料类型：'+name);out[name]=(await this.#read(name)).map(row=>publicRow(row));}return out;}
+ async exportRows(names=STORES){const out={},bulkTimeout=Math.max(this.#txTimeoutMs,60000);for(const name of names){if(!STORES.includes(name))throw fail('未知的资料类型：'+name);out[name]=(await this.#read(name,undefined,false,bulkTimeout)).map(row=>publicRow(row));}return out;}
  /** Puts backup rows back with their ids and dates, checked like new ones, in one transaction (all or nothing).
   *  replace: the given stores are emptied first. A phone appearance pointing at a photo that is not there falls back
   *  to the default. Returns how many rows each store received. */
@@ -440,7 +457,7 @@ export class LocalLibrary {
    if(phone){const next={...publicRow(phone)};delete next.id;if(next.wallpaper.kind==='photo'&&!rows.photos.has(next.wallpaper.photoId))next.wallpaper=defaults().wallpaper;if(next.wallpaperNight?.kind==='photo'&&!rows.photos.has(next.wallpaperNight.photoId))delete next.wallpaperNight;next.icons={...next.icons};for(const [app,icon] of Object.entries(next.icons))if(icon.kind==='photo'&&!rows.photos.has(icon.photoId))delete next.icons[app];put('phone',{...next,id:'preferences'});if(clean.phone)counts.phone=1;}
    else if(clean.phone&&replace){remove('phone','preferences');counts.phone=0;}
    return counts;
-  });
+  },'all',Math.max(this.#txTimeoutMs,60000));
  }
  #backupRow(name,row){
   if(!row||typeof row!=='object')throw fail('备份内容无效：'+name);
@@ -457,10 +474,10 @@ export class LocalLibrary {
  async #room(){try{const n=await this.#limit();return Number.isFinite(n)&&n>0?n:LIBRARY_LIMITS.total;}catch{return LIBRARY_LIMITS.total;}}
  async stats(){
   const limit=await this.#room();
-  return this.#run(db=>new Promise((resolve,reject)=>{
+  return this.#run((db,trackTx)=>new Promise((resolve,reject)=>{
    let tx;const result={bytes:0,limit,notes:0,photos:0,favorites:0,references:0,vibes:0,books:0,sizes:Object.fromEntries(STORES.map(name=>[name,0]))};
    // from the sizes alone: the pictures and recordings are not read
-   try{tx=db.transaction('sizes','readonly');const req=tx.objectStore('sizes').index('scope').getAll(this.#scope);req.onsuccess=()=>{for(const r of req.result){if(!STORES.includes(r.store))continue;if(r.store!=='phone')result[r.store]++;result.sizes[r.store]+=r.bytes;result.bytes+=r.bytes;}};}
+   try{tx=trackTx(db.transaction('sizes','readonly'));const req=tx.objectStore('sizes').index('scope').getAll(this.#scope);req.onsuccess=()=>{for(const r of req.result){if(!STORES.includes(r.store))continue;if(r.store!=='phone')result[r.store]++;result.sizes[r.store]+=r.bytes;result.bytes+=r.bytes;}};}
    catch(e){reject(friendly(e));return;}
    tx.oncomplete=()=>resolve(structuredClone(result));tx.onabort=()=>reject(friendly(tx.error));tx.onerror=()=>{};
   }));

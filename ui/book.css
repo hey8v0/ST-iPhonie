@@ -126,3 +126,12 @@ button.bk-range-preview{width:100%;border:1px solid var(--line);cursor:pointer}
 .bt-lore-entry mark{background:var(--accent-soft);color:var(--accent-ink);border-radius:3px}
 .bt-entry-text{max-height:10.2em;box-sizing:content-box;overflow:auto;overscroll-behavior:contain;margin:0 0 12px;padding:10px 12px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;background:var(--card2);border-radius:10px}
 @media(prefers-reduced-motion:reduce){.bt-cover::before,.bt-player::before,.bt-dream .current{animation:none!important}.bt-dream header{transition:none}}
+/* Keep themed details frames and world-book rows styled cleanly even before Bookshelf is opened. */
+:root[data-skin] .bedtime-room details[data-bt-settings]{padding:4px 14px 12px}
+:root[data-skin] .bt-lore-list .bt-lore-entry{border-radius:0;box-shadow:none;background:transparent;padding:0 8px}
+.bt-lore-list .lore-book>summary>.sw-row{flex:1;min-width:0}
+.bt-book-head{display:flex;align-items:center;gap:10px;min-height:48px;padding-inline:4px 24px}
+.bt-book-head .row-text{flex:1;min-width:0;overflow-wrap:anywhere}
+.bt-lore-list .bt-book-head small{display:block}
+:root[data-skin=aero] .bedtime-room details[data-bt-settings]{box-sizing:border-box;padding:8px 16px 16px}
+:root[data-skin=aero] .bt-lore-list .bt-lore-entry{padding:2px 12px;box-shadow:none}

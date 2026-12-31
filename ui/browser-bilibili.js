@@ -7,7 +7,7 @@ import { btn, esc, field, menu, textArea } from './common.js';
 import { icon } from './icons.js';
 import { qrMatrix, qrSvg } from '../core/qr.js';
 import { saveFile } from '../download.js';
-import { companionBiliImage, companionBiliStream, formatDurationSec, formatPlayCount } from '../core/companion.js';
+import { companionBiliImage, companionBiliStream, companionBiliLiveStream, isSameOriginCompanion, formatDurationSec, formatPlayCount } from '../core/companion.js';
 import { openCompanionSheet } from './companion-settings.js';
 import { openShareWebSheet } from './web-share.js';
 
@@ -78,7 +78,35 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
   let preferHd = false;
 
   const cfg = () => api.getState().companion || {};
-  const imgSrc = raw => raw ? companionBiliImage(cfg(), raw) : '';
+  const mediaTickets = new Map();
+  const mediaAuth = routePath => {
+    const rec = mediaTickets.get(routePath);
+    if (rec && rec.exp > Date.now() + 15_000) return { ticket: rec.ticket };
+    return null;
+  };
+  async function refreshMediaTickets() {
+    const c = cfg();
+    if (isSameOriginCompanion(c) || typeof api.companionRequest !== 'function') {
+      mediaTickets.clear();
+      return;
+    }
+    const routes = ['/bilibili/image', '/bilibili/stream', '/bilibili/live/stream'];
+    await Promise.all(routes.map(async routePath => {
+      const prev = mediaTickets.get(routePath);
+      if (prev && prev.exp > Date.now() + 45_000) return;
+      try {
+        const res = await api.companionRequest('/proxy/ticket', {
+          method: 'POST',
+          body: { path: routePath },
+          timeoutMs: 4000,
+        });
+        if (typeof res?.ticket === 'string' && res.ticket) {
+          mediaTickets.set(routePath, { ticket: res.ticket, exp: Date.now() + Math.min(Number(res.expiresIn) || 240_000, 270_000) });
+        }
+      } catch { /* no token required or older companion */ }
+    }));
+  }
+  const imgSrc = raw => raw ? companionBiliImage(cfg(), raw, mediaAuth('/bilibili/image')) : '';
   const has1080p = () => Boolean(health?.capabilities?.includes('bilibili.1080p'));
   const queueDisplayTotal = () => Math.max(queue.length, queueTotal || 0);
 
@@ -137,9 +165,10 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
   function buildCurrentStreamSrc(mode) {
     if (!video) return '';
     const p = (video.pages || [])[pageIndex] || { page: 1, cid: video.cid || 0, part: '', epId: video.epId || 0 };
+    const auth = mediaAuth('/bilibili/stream') || {};
     return video.kind === 'bangumi' && p.epId
-      ? companionBiliStream(cfg(), { bvid: p.bvid || video.bvid, cid: p.cid || video.cid, mode, qn: preferHd ? 80 : 64 })
-      : companionBiliStream(cfg(), { bvid: video.bvid, aid: video.aid, cid: p.cid || video.cid, mode, qn: preferHd ? 80 : 64 });
+      ? companionBiliStream(cfg(), { bvid: p.bvid || video.bvid, cid: p.cid || video.cid, mode, qn: preferHd ? 80 : 64, ...auth })
+      : companionBiliStream(cfg(), { bvid: video.bvid, aid: video.aid, cid: p.cid || video.cid, mode, qn: preferHd ? 80 : 64, ...auth });
   }
 
   function updatePhoneMediaSession() {
@@ -1228,7 +1257,7 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
     if (viewMode === 'live' && liveRoom) {
       const cover = imgSrc(liveRoom.cover);
       const streamProxy = liveRoom.streamUrl
-        ? `/api/plugins/st-iphonie-companion/bilibili/live/stream?url=${encodeURIComponent(liveRoom.streamUrl)}`
+        ? companionBiliLiveStream(cfg(), liveRoom.streamUrl, mediaAuth('/bilibili/live/stream'))
         : '';
       container.innerHTML = `<div class="bili-shell">
         <div class="bili-top">
@@ -1502,12 +1531,18 @@ export function createBrowserBilibili({ ctx, container, onExit }) {
       await ensureHealth(false);
       if (disposed) return;
       if (health?.connected && health.capabilities?.includes('bilibili')) {
+        await refreshMediaTickets();
+        if (disposed) return;
         if (initialTarget?.bvid || initialTarget?.aid) await openVideo(initialTarget);
         else if (initialTarget?.query) { searchQuery = initialTarget.query; await loadFeed({ reset: true }); }
         else await loadFeed({ reset: true });
       } else {
         paint();
       }
+    },
+    exitFullscreen() {
+      if (fullscreen.active) fullscreen.exit();
+      container.querySelector('[data-bili-frame]')?.classList.remove('is-pseudo-fs');
     },
     back() {
       if (fullscreen.active) { fullscreen.exit(); return true; }

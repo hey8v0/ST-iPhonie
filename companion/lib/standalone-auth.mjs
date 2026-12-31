@@ -58,7 +58,38 @@ export function parseAllowedOrigins(raw) {
   return out;
 }
 
+const IPV4_LITERAL_RE = /^(?:\d{1,3}\.){3}\d{1,3}$/;
+const IPV6_LITERAL_RE = /^[0-9a-f:]+$/i;
+function isIpLiteral(host) {
+  const clean = String(host || '').trim().replace(/^\[|\]$/g, '');
+  if (!clean) return false;
+  if (IPV4_LITERAL_RE.test(clean)) return clean.split('.').every(n => Number(n) >= 0 && Number(n) <= 255);
+  return clean.includes(':') && IPV6_LITERAL_RE.test(clean);
+}
+
+function isHostAuthorized(reqHost, { bindHost = '', extraOrigins = [] } = {}) {
+  const reqHostname = extractHostname(reqHost);
+  const cleanBind = String(bindHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!reqHostname) {
+    // Reject empty or malformed Host headers (e.g. ":3789") on loopback-bound servers.
+    return Boolean(cleanBind && !isLoopbackHost(cleanBind));
+  }
+  if (isLoopbackHost(reqHostname)) return true;
+  const extraHosts = Array.isArray(extraOrigins)
+    ? extraOrigins.map(o => { try { return new URL(o).hostname.toLowerCase().replace(/^\[|\]$/g, ''); } catch { return ''; } }).filter(Boolean)
+    : [];
+  if (extraHosts.includes(reqHostname)) return true;
+  // Loopback-bound standalone server MUST reject non-loopback Host headers (DNS Rebinding protection).
+  if (cleanBind && isLoopbackHost(cleanBind)) return false;
+  if (cleanBind && cleanBind !== '0.0.0.0' && cleanBind !== '::' && cleanBind !== '*') {
+    return reqHostname === cleanBind;
+  }
+  return isIpLiteral(reqHostname);
+}
+
 export function isOriginAllowed(originHeader, { reqHost = '', bindHost = '', extraOrigins = [] } = {}) {
+  // Always guard Host header against DNS Rebinding on loopback-bound servers, even when Origin is absent.
+  if (reqHost && !isHostAuthorized(reqHost, { bindHost, extraOrigins })) return false;
   const raw = String(originHeader ?? '').trim();
   if (!raw) return true; // Non-CORS / same-origin direct request without Origin header
   if (raw === 'null') {
@@ -76,11 +107,12 @@ export function isOriginAllowed(originHeader, { reqHost = '', bindHost = '', ext
   const originHost = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (isLoopbackHost(originHost)) return true;
 
-  const reqHostname = extractHostname(reqHost);
-  if (reqHostname && originHost === reqHostname) return true;
-
   const cleanBind = String(bindHost || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (cleanBind && cleanBind !== '0.0.0.0' && cleanBind !== '::' && cleanBind !== '*' && originHost === cleanBind) {
+    return true;
+  }
+  const reqHostname = extractHostname(reqHost);
+  if (reqHostname && isIpLiteral(reqHostname) && originHost === reqHostname && (!cleanBind || !isLoopbackHost(cleanBind))) {
     return true;
   }
   return false;
@@ -152,7 +184,58 @@ export function createStandaloneHandler({
   requireToken = false,
   token = '',
 } = {}) {
+  // Short-lived scoped tickets so third-party sandboxed iframes (/proxy/browse) never receive the master token.
+  const scopedTickets = new Map();
+  const TICKET_TTL_MS = 5 * 60 * 1000;
+  const MAX_TICKETS = 256;
+  const pruneTickets = (now = Date.now()) => {
+    for (const [k, v] of scopedTickets) {
+      if (!v || v.exp <= now) scopedTickets.delete(k);
+    }
+    while (scopedTickets.size > MAX_TICKETS) {
+      const oldest = scopedTickets.keys().next().value;
+      if (oldest === undefined) break;
+      scopedTickets.delete(oldest);
+    }
+  };
+  const issueScopedTicket = (targetPath, targetUrl = '') => {
+    const cleanPath = String(targetPath || '/proxy/browse').replace(/\/+$/, '') || '/proxy/browse';
+    if (!QUERY_TOKEN_ALLOWED_PATHS.has(cleanPath)) return null;
+    const now = Date.now();
+    pruneTickets(now);
+    const id = crypto.randomBytes(24).toString('base64url');
+    scopedTickets.set(id, { path: cleanPath, url: String(targetUrl || ''), exp: now + TICKET_TTL_MS });
+    return { ticket: id, expiresIn: TICKET_TTL_MS };
+  };
+  const verifyScopedTicket = (ticketId, pathname, targetUrl = '') => {
+    const key = String(ticketId || '').trim();
+    if (!key) return false;
+    const rec = scopedTickets.get(key);
+    if (!rec) return false;
+    if (rec.exp <= Date.now()) { scopedTickets.delete(key); return false; }
+    if (rec.path !== pathname) return false;
+    if (rec.url && rec.url !== String(targetUrl || '')) return false;
+    return true;
+  };
+  const readSmallJsonBody = req => new Promise(resolve => {
+    if (req.body && typeof req.body === 'object') { resolve(req.body); return; }
+    let raw = '';
+    req.on?.('data', chunk => { if (raw.length < 16384) raw += String(chunk); });
+    req.on?.('end', () => { try { resolve(JSON.parse(raw || '{}')); } catch { resolve({}); } });
+    req.on?.('error', () => resolve({}));
+  });
+
   return (req, res) => {
+    // Block DNS Rebinding even when Origin header is absent (especially critical in default loopback no-token mode).
+    if ((!requireToken || isLoopbackHost(bindHost)) && !isHostAuthorized(req.headers?.host || '', { bindHost, extraOrigins: allowedOrigins })) {
+      sendRawJson(res, 403, {
+        ok: false,
+        code: 403,
+        error: 'Host 头不在允许的本地回环白名单中，已拒绝潜在 DNS Rebinding 访问',
+      });
+      return;
+    }
+
     const origin = req.headers?.origin;
     if (origin !== undefined) {
       if (!isOriginAllowed(origin, { reqHost: req.headers?.host, bindHost, extraOrigins: allowedOrigins })) {
@@ -177,20 +260,27 @@ export function createStandaloneHandler({
     }
 
     req.url = normalizeStandaloneUrl(req.url);
+    let pathname = '/';
+    let queryToken = '';
+    let queryTicket = '';
+    let queryTargetUrl = '';
+    try {
+      const parsed = new URL(req.url, 'http://companion.local');
+      pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+      queryToken = parsed.searchParams.get('token') || '';
+      queryTicket = parsed.searchParams.get('ticket') || '';
+      queryTargetUrl = parsed.searchParams.get('url') || '';
+    } catch {}
+    const method = String(req.method || 'GET').toUpperCase();
+    const headerToken = String(req.headers?.['x-companion-token'] || '').trim();
 
     if (requireToken) {
-      let pathname = '/';
-      let queryToken = '';
-      try {
-        const parsed = new URL(req.url, 'http://companion.local');
-        pathname = parsed.pathname.replace(/\/+$/, '') || '/';
-        queryToken = parsed.searchParams.get('token') || '';
-      } catch {}
-      const method = String(req.method || 'GET').toUpperCase();
-      const headerToken = String(req.headers?.['x-companion-token'] || '').trim();
-      const allowQueryToken = (method === 'GET' || method === 'HEAD') && QUERY_TOKEN_ALLOWED_PATHS.has(pathname);
-      const provided = headerToken || (allowQueryToken ? queryToken.trim() : '');
-      if (!timingSafeEqualStr(provided, token)) {
+      const allowQueryPath = (method === 'GET' || method === 'HEAD') && QUERY_TOKEN_ALLOWED_PATHS.has(pathname);
+      const validHeader = timingSafeEqualStr(headerToken, token);
+      const validTicket = allowQueryPath && verifyScopedTicket(queryTicket, pathname, queryTargetUrl);
+      // Never allow the master token in /proxy/browse query string (untrusted iframe JS can read location.search).
+      const validQueryMaster = allowQueryPath && pathname !== '/proxy/browse' && timingSafeEqualStr(queryToken.trim(), token);
+      if (!validHeader && !validTicket && !validQueryMaster) {
         sendRawJson(res, 401, {
           ok: false,
           code: 401,
@@ -199,6 +289,24 @@ export function createStandaloneHandler({
         });
         return;
       }
+    }
+
+    if (method === 'POST' && pathname === '/proxy/ticket') {
+      if (!requireToken) {
+        sendRawJson(res, 200, { ok: true, ticket: '', expiresIn: 0 });
+        return;
+      }
+      Promise.resolve(readSmallJsonBody(req)).then(body => {
+        const issued = issueScopedTicket(body?.path || '/proxy/browse', body?.url || '');
+        if (!issued) {
+          sendRawJson(res, 400, { ok: false, code: 400, error: '不支持为此路径签发临时浏览票据' });
+          return;
+        }
+        sendRawJson(res, 200, { ok: true, ...issued });
+      }).catch(() => {
+        sendRawJson(res, 400, { ok: false, code: 400, error: '无效的票据请求' });
+      });
+      return;
     }
 
     const core = typeof getCore === 'function' ? getCore() : null;

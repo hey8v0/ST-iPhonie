@@ -65,7 +65,7 @@ export function layerSort({ctx, list, tree, commit, paint, groupName, scroller =
       if (keep && value && entry && value !== entry.group.name) { entry.group.name = value; try { commit(next); } catch (error) { ctx.notify(error.message, {error: true}); } }
       paint();
     };
-    box.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); finish(true); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); } });
+    box.addEventListener('keydown', e => { if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return; if (e.key === 'Enter') { e.preventDefault(); finish(true); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); } });
     box.addEventListener('blur', () => finish(true));
   }
   /** The picked 画风 (and groups) in a new group, where the first of them was; its 画风 keep their order. */

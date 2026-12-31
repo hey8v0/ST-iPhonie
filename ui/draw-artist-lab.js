@@ -21,6 +21,7 @@ import {
   breedArtistString,
 } from '../core/artist-lab.js';
 import {esc, btn, field, toggle, empty, captureScroll, restoreScroll} from './common.js';
+import {IDB_OPEN_TIMEOUT_MS, IDB_TX_TIMEOUT_MS, withIdbTimeout} from '../core/idb.js';
 import {icon} from './icons.js';
 import {openImageViewer} from '../image-viewer.js';
 
@@ -60,54 +61,81 @@ const modelFamily = model => {
 
 // ---------- Persistence Helpers (IndexedDB primary + WeakMap memory + localStorage mirror) ----------
 
-function openStoreDb(win) {
+function openBoundedDb(win, dbName, storeName, label) {
   const idb = win?.indexedDB;
-  if (!idb) return Promise.resolve(null);
-  return new Promise(resolve => {
+  if (!idb?.open) return Promise.resolve(null);
+  let abandoned = false;
+  const raw = new Promise(resolve => {
     try {
-      const req = idb.open(STATE_DB_NAME, 1);
+      const req = idb.open(dbName, 1);
       req.onupgradeneeded = () => {
         const db = req.result;
-        if (!db.objectStoreNames.contains('state')) db.createObjectStore('state');
+        if (!db.objectStoreNames.contains(storeName)) db.createObjectStore(storeName);
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        if (abandoned) { try { db.close(); } catch {} resolve(null); return; }
+        resolve(db);
+      };
       req.onerror = () => resolve(null);
+      req.onblocked = () => { abandoned = true; resolve(null); };
     } catch {
       resolve(null);
     }
   });
+  return withIdbTimeout(raw, IDB_OPEN_TIMEOUT_MS, {
+    label,
+    onTimeout: () => { abandoned = true; },
+    onLate: db => { try { db?.close?.(); } catch {} },
+  }).catch(() => null);
+}
+
+function openStoreDb(win) {
+  return openBoundedDb(win, STATE_DB_NAME, 'state', '画师炼丹本地存储');
 }
 
 async function readIdbStore(win) {
   const db = await openStoreDb(win);
   if (!db) return null;
-  return new Promise(resolve => {
+  const txHolder = {tx: null};
+  const promise = new Promise(resolve => {
     try {
       const tx = db.transaction('state', 'readonly');
+      txHolder.tx = tx;
       const req = tx.objectStore('state').get('main');
-      req.onsuccess = () => { db.close(); resolve(req.result || null); };
-      req.onerror = () => { db.close(); resolve(null); };
+      req.onsuccess = () => { try { db.close(); } catch {} resolve(req.result || null); };
+      req.onerror = () => { try { db.close(); } catch {} resolve(null); };
     } catch {
-      db.close();
+      try { db.close(); } catch {}
       resolve(null);
     }
   });
+  return withIdbTimeout(promise, IDB_TX_TIMEOUT_MS, {
+    label: '画师炼丹本地存储',
+    onTimeout: () => { try { txHolder.tx?.abort?.(); } catch {} try { db.close(); } catch {} },
+  }).catch(() => null);
 }
 
 async function writeIdbStore(win, payload) {
   const db = await openStoreDb(win);
   if (!db) return false;
-  return new Promise(resolve => {
+  const txHolder = {tx: null};
+  const promise = new Promise(resolve => {
     try {
       const tx = db.transaction('state', 'readwrite');
+      txHolder.tx = tx;
       tx.objectStore('state').put(payload, 'main');
-      tx.oncomplete = () => { db.close(); resolve(true); };
-      tx.onerror = () => { db.close(); resolve(false); };
+      tx.oncomplete = () => { try { db.close(); } catch {} resolve(true); };
+      tx.onerror = tx.onabort = () => { try { db.close(); } catch {} resolve(false); };
     } catch {
-      db.close();
+      try { db.close(); } catch {}
       resolve(false);
     }
   });
+  return withIdbTimeout(promise, IDB_TX_TIMEOUT_MS, {
+    label: '画师炼丹本地存储',
+    onTimeout: () => { try { txHolder.tx?.abort?.(); } catch {} try { db.close(); } catch {} },
+  }).catch(() => false);
 }
 
 function slimSnapshot(data, savedAt) {
@@ -206,54 +234,52 @@ function writeWhitelist(win, list) {
 }
 
 function openDictDb(win) {
-  const idb = win?.indexedDB;
-  if (!idb) return Promise.resolve(null);
-  return new Promise(resolve => {
-    try {
-      const req = idb.open(DICT_DB_NAME, 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains('dicts')) db.createObjectStore('dicts');
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
+  return openBoundedDb(win, DICT_DB_NAME, 'dicts', '画师词典存储');
 }
 
 async function readCustomDict(win) {
   const db = await openDictDb(win);
   if (!db) return null;
-  return new Promise(resolve => {
+  const txHolder = {tx: null};
+  const promise = new Promise(resolve => {
     try {
       const tx = db.transaction('dicts', 'readonly');
+      txHolder.tx = tx;
       const req = tx.objectStore('dicts').get('extra');
-      req.onsuccess = () => { db.close(); resolve(req.result || null); };
-      req.onerror = () => { db.close(); resolve(null); };
+      req.onsuccess = () => { try { db.close(); } catch {} resolve(req.result || null); };
+      req.onerror = () => { try { db.close(); } catch {} resolve(null); };
     } catch {
-      db.close();
+      try { db.close(); } catch {}
       resolve(null);
     }
   });
+  return withIdbTimeout(promise, IDB_TX_TIMEOUT_MS, {
+    label: '画师词典存储',
+    onTimeout: () => { try { txHolder.tx?.abort?.(); } catch {} try { db.close(); } catch {} },
+  }).catch(() => null);
 }
 
 async function writeCustomDict(win, record) {
   const db = await openDictDb(win);
   if (!db) return false;
-  return new Promise(resolve => {
+  const txHolder = {tx: null};
+  const promise = new Promise(resolve => {
     try {
       const tx = db.transaction('dicts', 'readwrite');
+      txHolder.tx = tx;
       if (record) tx.objectStore('dicts').put(record, 'extra');
       else tx.objectStore('dicts').delete('extra');
-      tx.oncomplete = () => { db.close(); resolve(true); };
-      tx.onerror = () => { db.close(); resolve(false); };
+      tx.oncomplete = () => { try { db.close(); } catch {} resolve(true); };
+      tx.onerror = tx.onabort = () => { try { db.close(); } catch {} resolve(false); };
     } catch {
-      db.close();
+      try { db.close(); } catch {}
       resolve(false);
     }
   });
+  return withIdbTimeout(promise, IDB_TX_TIMEOUT_MS, {
+    label: '画师词典存储',
+    onTimeout: () => { try { txHolder.tx?.abort?.(); } catch {} try { db.close(); } catch {} },
+  }).catch(() => false);
 }
 
 async function copyText(ctx, text) {

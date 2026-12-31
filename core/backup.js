@@ -162,11 +162,13 @@ async function arrayJSON(rows) {
  *   rows?: {part: rows[]}} (vnFiles: the 视觉小说's 立绘 and 模型 files, which live in the tavern, not in the settings;
  *   rows: the parts in ROW_PARTS).
  */
-export async function writeBackup({version = '', settings = null, library = {}, chats = null, memories = null, assistant = null, moments = null, keys = null, vibeGroups = null, vnFiles = null, rows: more = {}}) {
+export async function writeBackup({version = '', settings = null, library = {}, chats = null, recordings = null, lifeMemory = null, memories = null, assistant = null, moments = null, keys = null, vibeGroups = null, vnFiles = null, rows: more = {}}) {
   const pieces = [JSON.stringify({app: 'ST-iPhonie', kind: 'backup', format: BACKUP_FORMAT, version, createdAt: Date.now()}).slice(0, -1), ',"data":{'];
   const fields = [];
   if (settings) fields.push(['settings', JSON.stringify(settings)]);
   if (chats) fields.push(['chats', await arrayJSON(chats)]);
+  if (recordings) fields.push(['recordings', await arrayJSON(recordings)]);
+  if (lifeMemory && typeof lifeMemory === 'object') fields.push(['lifeMemory', JSON.stringify(lifeMemory)]);
   if (memories !== null) fields.push(['memories', await arrayJSON(memoryRows(memories))]);
   if (assistant !== null) fields.push(['assistant', await arrayJSON(assistantRows(assistant))]);
   if (moments) fields.push(['moments', await arrayJSON(moments)]);
@@ -267,7 +269,7 @@ export async function walkBackup(chunks, wants = () => true) {
 }
 
 /** The fields of a backup's data that restoring these parts reads. */
-export const fieldsOf = parts => new Set(parts.flatMap(part => part === 'vibes' ? ['vibes', 'vibeGroups'] : part === 'photos' ? ['photos', 'albums'] : PART_STORES[part]?.length ? PART_STORES[part] : [part]));
+export const fieldsOf = parts => new Set(parts.flatMap(part => part === 'vibes' ? ['vibes', 'vibeGroups'] : part === 'photos' ? ['photos', 'albums'] : part === 'chats' ? ['chats', 'recordings', 'lifeMemory'] : part === 'moments' ? ['moments', 'lifeMemory'] : PART_STORES[part]?.length ? PART_STORES[part] : [part]));
 
 /** Reads a backup file back: {version, createdAt, settings, chats, memories, assistant, library: {store: rows[]}, rows: {part: rows[]}, summary}.
  *  Throws a plain Chinese message for files that are not ST-iPhonie backups. wanted: the fields to keep (fieldsOf);
@@ -299,6 +301,8 @@ export async function readBackup(file, {wanted = null} = {}) {
   }
   const settings = parsed.data.settings && typeof parsed.data.settings === 'object' ? parsed.data.settings : null;
   const chats = Array.isArray(parsed.data.chats) ? parsed.data.chats : null, moments = Array.isArray(parsed.data.moments) ? parsed.data.moments : null;
+  const recordings = Array.isArray(parsed.data.recordings) ? parsed.data.recordings : null;
+  const lifeMemory = parsed.data.lifeMemory && typeof parsed.data.lifeMemory === 'object' && !Array.isArray(parsed.data.lifeMemory) ? parsed.data.lifeMemory : null;
   const vibeGroups = library.vibes && Array.isArray(parsed.data.vibeGroups) ? parsed.data.vibeGroups : null;
   const files = Array.isArray(parsed.data.vnFiles) ? parsed.data.vnFiles : null;
   const vnFiles = files && kept('vnFiles') ? files.filter(f => typeof f?.path === 'string' && isBlob(f.blob)) : files;
@@ -317,5 +321,5 @@ export async function readBackup(file, {wanted = null} = {}) {
     ...Object.fromEntries(ROW_PARTS.map(part => [part, rows[part] ? rows[part].length : null])),
     keys: parsed.data.keys?.data ? (Array.isArray(parsed.data.keys.engines) ? parsed.data.keys.engines.length : 0) : null
   };
-  return {version: String(parsed.version || ''), createdAt: Number(parsed.createdAt) || 0, settings, chats, memories, assistant, moments, library, rows, vibeGroups, vnFiles, keys: parsed.data.keys?.data ? parsed.data.keys : null, summary};
+  return {version: String(parsed.version || ''), createdAt: Number(parsed.createdAt) || 0, settings, chats, recordings, lifeMemory, memories, assistant, moments, library, rows, vibeGroups, vnFiles, keys: parsed.data.keys?.data ? parsed.data.keys : null, summary};
 }

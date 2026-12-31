@@ -180,3 +180,18 @@
 .dict-legacy-bar small{font-size:11.5px;color:var(--ink2);line-height:1.35;overflow-wrap:anywhere}
 .dict-export-preview{width:100%;font-size:12px;line-height:1.45;resize:vertical}
 @media (max-width:340px){.dict-entry-card{flex-wrap:wrap}.dict-legacy-bar{flex-wrap:wrap}.dict-pair{font-size:13.5px}.dict-group-head .style-group-art{display:none}.dict-group-head{padding-left:6px}}
+/* 自己的接口：自动识别的结果（从 draw-nai.css 归位） */
+.custom-report{margin:8px 0 12px;padding:10px 12px;border-radius:14px;background:var(--card2);font-size:13px;line-height:1.5}
+.custom-report p{margin:0}
+.custom-report .hint{margin-top:4px;white-space:pre-line}
+.custom-report.good{background:color-mix(in srgb,var(--accent) 12%,var(--card2))}
+@supports not (color:color-mix(in srgb,#000,#fff)){.custom-report.good{background:var(--accent-soft)}}
+.custom-report.bad{background:color-mix(in srgb,var(--danger) 10%,var(--card2))}
+@supports not (color:color-mix(in srgb,#000,#fff)){.custom-report.bad{background:var(--danger-soft)}}
+.custom-report .grid-choices,.custom-report .actions{margin-top:8px}
+.custom-report .actions{flex-wrap:wrap;align-items:center}
+.custom-report .actions button{flex:1 1 auto;min-height:40px;white-space:nowrap}
+.custom-report .actions .text-button{flex:0 0 auto;padding:8px 10px}
+.custom-report code{overflow-wrap:anywhere;word-break:break-word}
+.custom-now{margin:-4px 0 12px}
+.custom-services{margin-bottom:6px}

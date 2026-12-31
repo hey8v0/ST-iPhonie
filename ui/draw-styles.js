@@ -104,7 +104,7 @@ export function styleSheets({ctx, state, styleId, style, render, shownPicture = 
           else if (key === 'ungroup') arrange(tree().flatMap(e => e.group?.id === gid ? e.styles.map(s => ({style: s})) : [e]));
           else if (key === 'delete') {
             if (entry.styles.length >= all().length) throw Error('至少要留一个画风');
-            if (!await ctx.confirm(`删除组「${entry.group.name}」？`, `里面的 ${entry.styles.length} 个画风会一起删掉。只想拆开组，用「解散」。`)) return;
+            if (!await ctx.confirm(`删除组「${entry.group.name}」？`, `里面的 ${entry.styles.length} 个画风会一起删掉。只想拆开组，用「解散」。`, {over: true})) return;
             api.deleteStyles(entry.styles); render(); again();
           }
           return;
@@ -117,7 +117,7 @@ export function styleSheets({ctx, state, styleId, style, render, shownPicture = 
           api.saveStyle({name: (target.name + ' 副本').slice(0, 40), artist: target.artist, positive: target.positive, negative: target.negative, params: target.params, cover: target.cover, after: target.id});
           flip(paint, before);
           ctx.notify('复制好了');
-        } else if (key === 'delete' && await ctx.confirm(`删除画风「${target.name}」？`, '其他画风保留。')) { api.deleteStyle(id); render(); again(); }
+        } else if (key === 'delete' && await ctx.confirm(`删除画风「${target.name}」？`, '其他画风保留。', {over: true})) { api.deleteStyle(id); render(); again(); }
       } catch (error) { ctx.notify(error.message, {error: true}); }
     }
     function previewImport(pack) {
@@ -184,7 +184,7 @@ export function styleSheets({ctx, state, styleId, style, render, shownPicture = 
         if (key !== 'delete') return;
         const styles = stylesOf(ids);
         if (styles.length >= all().length) throw Error('至少要留一个画风');
-        if (!await ctx.confirm(`删除这 ${styles.length} 个画风？`, '其他画风保留。')) return;
+        if (!await ctx.confirm(`删除这 ${styles.length} 个画风？`, '其他画风保留。', {over: true})) return;
         api.deleteStyles(styles); render(); again();
       }});
     list.addEventListener('keydown', e => {
@@ -290,7 +290,7 @@ export function styleSheets({ctx, state, styleId, style, render, shownPicture = 
           }
           // The question takes this sheet's place too: it comes back for the drawing.
           const ask = api.paidPrompt();
-          const yes = await ctx.confirm(ask.title, replacing ? ask.text + '\n生成的新图会取代目前的效果图。' : ask.text);
+          const yes = await ctx.confirm(ask.title, replacing ? ask.text + '\n生成的新图会取代目前的效果图。' : ask.text, {over: false});
           coverSheet(which, {drawing: yes});
         }
       } catch (error) { ctx.notify(error.message, {error: true}); }

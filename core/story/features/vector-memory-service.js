@@ -1460,11 +1460,14 @@ export function createVectorMemoryService({
             getSwipeKey: msg => (typeof getMessageVariantKey === 'function' ? getMessageVariantKey(msg) : ''),
             scope,
         });
-        const povPeople = explicitPov ? resolvePerspectivePeople(state.facts, explicitPov) : { knownPeople: [], povAliases: [] };
+        const scopedFacts = typeof scope?.buildScopedFactsState === 'function' ? scope.buildScopedFactsState(state.facts) : state.facts;
+        const povPeople = explicitPov ? resolvePerspectivePeople(scopedFacts, explicitPov) : { knownPeople: [], povAliases: [] };
         const projections = buildEventRecallProjections(state, {
+            maxFloor: Number.isFinite(scope?.effectiveMaxFloor) ? scope.effectiveMaxFloor : Infinity,
             perspective: explicitPov,
             knownPeople: povPeople.knownPeople,
             povAliases: povPeople.povAliases,
+            scopedFacts,
         });
         if (memoKey) {
             eventProjectionMemo.set(state, { key: computeEventProjectionMemoKey(state, rawChat, explicitPov), projections });

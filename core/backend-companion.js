@@ -67,9 +67,11 @@ class CompanionMethods {
         if (blob) return blob;
         if (this.companionState?.connected && this.companionState.capabilities?.includes('proxy.image')) {
             try {
-                const target = companionEndpoint(this.settings.companion, '/proxy/image', { url });
+                const cfg = this.settings.companion;
+                const target = companionEndpoint(cfg, '/proxy/image', { url });
                 const res = await this.webFetch(target, {
-                    credentials: isSameOriginCompanion(this.settings.companion) ? 'same-origin' : 'omit',
+                    credentials: isSameOriginCompanion(cfg) ? 'same-origin' : 'omit',
+                    headers: this.companionHeaders(cfg),
                     signal: options?.signal,
                 });
                 if (res.ok) {

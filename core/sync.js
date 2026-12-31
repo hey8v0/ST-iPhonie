@@ -27,7 +27,7 @@ import {sha256Hex} from './hash.js';
 import {KEY_VAULT_FILE} from './key-vault.js';
 
 export const SYNC_FORMAT = 3;
-export const SYNC_PARTS = Object.freeze({chats: '聊天记录', moments: '朋友圈', notes: '备忘录', photos: '相册', memories: '聊天记忆', assistant: '助手会话与记忆', forum: '论坛', peek: '查手机', books: '绘本', vibes: 'Vibe', favorites: '收藏的语音', references: '参考音频', music: '音乐', sounds: '音效', paint: '画画的作品', ledger: '账本', looks: '我的主题', albums: '相册的分类', games: '大游戏存档', wardrobe: '衣柜', theater: '小剧场', bookshelf: '书架'});
+export const SYNC_PARTS = Object.freeze({chats: '聊天记录', recordings: '语音录音', moments: '朋友圈', notes: '备忘录', photos: '相册', memories: '聊天记忆', assistant: '助手会话与记忆', forum: '论坛', peek: '查手机', books: '绘本', vibes: 'Vibe', favorites: '收藏的语音', references: '参考音频', music: '音乐', sounds: '音效', paint: '画画的作品', ledger: '账本', looks: '我的主题', albums: '相册的分类', games: '大游戏存档', wardrobe: '衣柜', theater: '小剧场', bookshelf: '书架'});
 export const OPTIONAL_SYNC_PARTS = Object.freeze({phone: '当前手机外观'});
 export const MANIFEST = 'st-iphonie-sync.json';
 export const partFile = part => `st-iphonie-${part}.json`;
@@ -35,11 +35,27 @@ const EXT = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'ima
 const packedAt = row => Number.isFinite(row?.packed?.at) ? row.packed.at : 0;
 export const photoFile = row => `st-iphonie-p-${String(row.id).replace(/[^a-zA-Z0-9_-]/g, '_')}${packedAt(row) ? '-c' + packedAt(row).toString(36) : ''}.${EXT[row.type] || 'png'}`;
 const plain = id => String(id).replace(/[^a-zA-Z0-9_-]/g, '_');
+const shortKeyHash = text => {
+  const s = String(text || '');
+  let h1 = 0x811c9dc5, h2 = 0x9e3779b1;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
+    h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
+  }
+  return h1.toString(16).padStart(8, '0') + (h2 >>> 16).toString(16).padStart(4, '0');
+};
 const SOUND_EXT = {'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/mp4': 'm4a', 'audio/x-m4a': 'm4a', 'audio/aac': 'aac', 'audio/flac': 'flac', 'audio/x-flac': 'flac', 'audio/wav': 'wav', 'audio/x-wav': 'wav', 'audio/ogg': 'ogg', 'audio/webm': 'webm', 'video/mp4': 'mp4', 'video/webm': 'webm', 'video/ogg': 'ogg'};
 const voiceFile = letter => row => `st-iphonie-${letter}-${plain(row.id)}.${SOUND_EXT[row.mime || row.type] || 'bin'}`;
 /** The file a row of a part has in the tavern, or null when it has none (a song from a music source, a 歌单). */
 export const FILES = Object.freeze({
   photos: photoFile,
+  recordings: row => {
+    const tid = plain(row.thread || '').replace(/^_+|_+$/g, '').slice(0, 14) || 't';
+    const rid = plain(row.recordingId || row.id || '').replace(/^_+|_+$/g, '').slice(0, 18) || 'r';
+    const tag = shortKeyHash(`${row.thread || ''}/${row.recordingId || row.id || ''}`);
+    return `st-iphonie-rec-${tid}-${rid}-${tag}.${SOUND_EXT[row.mime || row.type] || 'bin'}`;
+  },
   music: row => row.kind === 'song' && row.origin !== 'source' ? voiceFile('m')(row) : null,
   sounds: voiceFile('s'),
   favorites: voiceFile('f'),
@@ -87,7 +103,7 @@ function readPart(text, part) {
 export async function hashText(text) { return sha256Hex(text); }
 
 const GONE_DAYS = 90, GONE_MAX = 3000;
-const REMADE = new Set(['forum', 'peek', 'books', 'vibes', 'favorites', 'references', 'music', 'sounds', 'paint', 'ledger', 'looks', 'games', 'wardrobe', 'bookshelf', 'phone']);
+const REMADE = new Set(['recordings', 'forum', 'peek', 'books', 'vibes', 'favorites', 'references', 'music', 'sounds', 'paint', 'ledger', 'looks', 'games', 'wardrobe', 'bookshelf', 'phone']);
 /**
  * Deletions: {part: {key: at}}. The key is the item's id, or `itemId/childId` for a chat message or a post comment.
  * Joins several lists, keeps the last GONE_DAYS days and at most GONE_MAX keys a part (the newest).
@@ -178,8 +194,13 @@ export function mergePart(part, local, remote, gone = {}, revived = {}) {
       out.push({...base, ...((here.phoneReceipts || theirs.phoneReceipts) ? {phoneReceipts: [...new Set([...(here.phoneReceipts || []), ...(theirs.phoneReceipts || [])])].slice(-500)} : {}), messages, readMessages: messages.filter(m => read.has(m.id)).map(m => m.id), unread: incoming({messages}).filter(m => !read.has(m.id)).length});
     } else if (part === 'moments') {
       const image = (theirs.imageUpdatedAt || 0) > (here.imageUpdatedAt || 0) ? theirs : (here.imageUpdatedAt || 0) > (theirs.imageUpdatedAt || 0) ? here : null;
+      const visWinner = (theirs.visibilityUpdatedAt || 0) > (here.visibilityUpdatedAt || 0) ? theirs : (here.visibilityUpdatedAt || 0) > (theirs.visibilityUpdatedAt || 0) ? here : null;
       const row = {...here, ...theirs, likes: [...new Set([...(here.likes || []), ...(theirs.likes || [])])], comments: union(here.comments, theirs.comments).sort((a, b) => a.at - b.at), photoId: theirs.photoId || here.photoId};
       if (image) for (const key of ['photoId','imageVersions','imageRemoved','imageState','imageNote','imageTags','imageUpdatedAt']) { if (Object.hasOwn(image, key)) row[key] = image[key]; else delete row[key]; }
+      if (visWinner) {
+        if (Object.hasOwn(visWinner, 'visibility')) row.visibility = visWinner.visibility; else delete row.visibility;
+        if (Object.hasOwn(visWinner, 'visibilityUpdatedAt')) row.visibilityUpdatedAt = visWinner.visibilityUpdatedAt;
+      }
       out.push(row);
     } else if (wholePart(part)) out.push(newerWhole(here, theirs));
     else if (part === 'notes') out.push(newer(here, theirs, n => n.updatedAt));

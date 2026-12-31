@@ -412,10 +412,12 @@ export function vnApp(ctx) {
 
   // ---------- drawing ----------
   const paidLabel = () => api.getState().draw.engine === 'gpt' ? '要花钱' : '会扣 Anlas';
-  async function generate(name, l, {appearance, rule, extra} = {}) {
+  async function generate(name, l, {appearance, rule, extra, allowPaid = false, onKey = null} = {}) {
     const c = castOf(name), o = l.outfit ? setFor(c, l.outfit) : null, set = o || c, seed = l.id && set.seed >= 0 ? set.seed : -1;
     const request = api.vnSpriteRequest(name, {appearance: appearance ?? (o?.appearance || undefined), rule, extra: extra ?? l.tags, seed});
-    const result = await api.generateImage({...request, allowPaid: true, name: '立绘', key: 'vn:' + name + ':' + (l.outfit || '') + ':' + (l.id || 'base'), label: `立绘 · ${name}${o ? ' · ' + o.label : ''}${l.id ? ' · ' + l.label : ''}`});
+    const key = 'vn:' + name + ':' + (l.outfit || '') + ':' + (l.id || 'base');
+    onKey?.(key);
+    const result = await api.generateImage({...request, allowPaid, name: '立绘', key, label: `立绘 · ${name}${o ? ' · ' + o.label : ''}${l.id ? ' · ' + l.label : ''}`});
     const photo = await api.getPhoto(result.photoId);
     if (!photo?.blob) throw Error('画好了，但没在相册里找到这张图');
     return {blob: photo.blob, seed: result.seed};
@@ -424,9 +426,14 @@ export function vnApp(ctx) {
   function draw(name, l) {
     const c = castOf(name), o = l.outfit ? setFor(c, l.outfit) : null;
     const d = ctx.dialog(`画立绘 · ${name}${o ? ' · ' + o.label : ''} · ${l.label}`, '');
+    let closed = false, activeKey = '';
+    d.onClose(() => {
+      closed = true;
+      if (activeKey) { api.cancelDraw?.(activeKey); activeKey = ''; }
+    });
     let appearance = o?.appearance || c.appearance, rule = state().rule, extra = l.tags;
     const paint = () => {
-      const ready = api.drawReady(), request = api.vnSpriteRequest(name, {appearance, rule, extra}), paid = ready && api.drawQuote(request.params)?.free === false;
+      const ready = api.drawReady(), request = api.vnSpriteRequest(name, {appearance, rule, extra}), paid = ready && api.drawQuote(request.params, {refs: request.refs})?.free === false;
       d.body.innerHTML = `<div class="group pad">
         <div class="field"><span>外貌${help(o ? '这套形象的外貌，改了会记在这套形象里。' : '角色 App 里登记的外貌，只在这次生成用；想一直这样画，去角色 App 里改。')}</span><textarea data-field="vn-looks" rows="4" placeholder="比如 1girl, long black hair, red eyes, school uniform">${esc(appearance)}</textarea></div>
         ${l.id ? `<div class="field"><span>这张的${l.action ? '动作' : '表情'}</span><input data-field="vn-extra" value="${esc(extra)}"></div>` : ''}
@@ -440,33 +447,88 @@ export function vnApp(ctx) {
       if (!b) return;
       const val = k => d.body.querySelector(`[data-field=${k}]`)?.value;
       appearance = val('vn-looks') ?? appearance; rule = val('vn-rule-once') ?? rule; extra = val('vn-extra') ?? extra;
+      const request = api.vnSpriteRequest(name, {appearance, rule, extra});
+      let allowPaid = false;
+      if (api.drawQuote(request.params)?.free === false) {
+        if (!await ctx.confirm('确认生成这张立绘？', `当前绘图设置${paidLabel()}，是否继续？`, {over: true}) || closed || !d.live) return;
+        allowPaid = true;
+      }
       b.disabled = true; b.innerHTML = '<span class="vn-dots">正在画</span>';
       try {
-        const made = await generate(name, l, {appearance, rule, extra});
+        let made;
+        try {
+          made = await generate(name, l, {appearance, rule, extra, allowPaid, onKey: k => { activeKey = k; }});
+        } catch (error) {
+          if (error?.code === 'PAID' && !allowPaid && !closed && d.live) {
+            if (!await ctx.confirm('确认生成这张立绘？', error.message || `当前绘图设置${paidLabel()}，是否继续？`, {over: true}) || closed || !d.live) {
+              if (d.live) paint();
+              return;
+            }
+            made = await generate(name, l, {appearance, rule, extra, allowPaid: true, onKey: k => { activeKey = k; }});
+          } else {
+            throw error;
+          }
+        }
+        activeKey = '';
+        if (closed || !d.live) return;
         if (o && appearance.trim() !== o.appearance) try { changeOutfits(name, list => list.map(x => x.id === o.id ? {...x, appearance: appearance.trim()} : x)); } catch { /* kept for this picture only */ }
-        if (d.live) d.close();
+        d.close();
         review(name, made.blob, {look: l, seed: made.seed, again: () => draw(name, l)});
       } catch (error) {
+        activeKey = '';
         if (d.live) paint();
-        if (!error.cancelled) ctx.notify(error.message, {error: true});
+        if (!error.cancelled && !closed) ctx.notify(error.message, {error: true});
       }
     });
   }
+  let activeBatchKey = '';
+  const cancelBatchDraw = () => {
+    if (activeBatchKey) {
+      api.cancelDraw?.(activeBatchKey);
+      activeBatchKey = '';
+    }
+  };
   /** 画没画的表情: one after another, each with its background taken off as it comes; each can be redone later. */
   async function drawAll(name, outfit = '') {
     const c = castOf(name), set = setFor(c, outfit) || c, todo = looksOf(c, outfit).filter(l => l.id && !l.action && !l.sprite);
     if (!todo.length) return;
     if (!api.drawReady()) throw Error(api.drawMissing());
     const request = api.vnSpriteRequest(name, {appearance: outfit ? set.appearance || undefined : undefined, extra: todo[0].tags, seed: set.seed});
-    if (api.drawQuote(request.params)?.free === false && !await ctx.confirm(`画 ${todo.length} 张表情？`, `每张都${paidLabel()}。`)) return;
-    let done = 0;
-    for (const l of todo) {
-      ctx.notify(`正在画${name}的「${l.label}」（${done + 1}/${todo.length}）`);
-      const made = await generate(name, l);
-      await api.vnSprite(name, await processed(made.blob, {cut: true, strength: 40, taps: []}).then(trim), {look: l.id, outfit});
-      done++;
+    if (api.getState().draw.engine === 'nai' && api.drawQuote(request.params, {refs: request.refs})?.free === null) {
+      await api.naiSubscription?.().catch(() => null);
     }
-    ctx.notify(`画好了 ${done} 种表情，不满意的点开重画`);
+    let allowPaid = false;
+    if (api.drawQuote(request.params, {refs: request.refs})?.free === false) {
+      if (!await ctx.confirm(`画 ${todo.length} 张表情？`, `每张都${paidLabel()}。`, {over: true})) return;
+      allowPaid = true;
+    }
+    let done = 0;
+    try {
+      for (const l of todo) {
+        if (v.disposed) break;
+        ctx.notify(`正在画${name}的「${l.label}」（${done + 1}/${todo.length}）`);
+        let made;
+        try {
+          made = await generate(name, l, {allowPaid, onKey: k => { activeBatchKey = k; }});
+        } catch (error) {
+          if (error?.code === 'PAID' && !allowPaid && !v.disposed) {
+            if (!await ctx.confirm(`继续画剩余 ${todo.length - done} 张表情？`, error.message || `每张都${paidLabel()}。`, {over: true})) return;
+            allowPaid = true;
+            made = await generate(name, l, {allowPaid: true, onKey: k => { activeBatchKey = k; }});
+          } else {
+            throw error;
+          }
+        } finally {
+          activeBatchKey = '';
+        }
+        if (v.disposed) break;
+        await api.vnSprite(name, await processed(made.blob, {cut: true, strength: 40, taps: []}).then(trim), {look: l.id, outfit});
+        done++;
+      }
+    } finally {
+      activeBatchKey = '';
+    }
+    if (!v.disposed && done) ctx.notify(`画好了 ${done} 种表情，不满意的点开重画`);
   }
   function upload(name, l) {
     const input = ctx.doc.createElement('input');
@@ -622,6 +684,9 @@ export function vnApp(ctx) {
     else if (f === 'vn-rule') save({rule: e.target.value});
     else if (f === 'vn-body') { try { api.saveNarration({body: e.target.value}); } catch (error) { ctx.notify(error.message, {error: true}); } render(); }
   });
+  const baseDispose = v.dispose;
+  v.leave = () => { cancelBatchDraw(); };
+  v.dispose = () => { cancelBatchDraw(); baseDispose(); };
   v.refresh = render;
   render();
   return v;

@@ -91,3 +91,23 @@
   .role-dict-copy{flex:0 0 auto}
   .role-dict-seg{width:100%}
 }
+/* 角色 App：列表是图层的样子（从 draw-nai.css 归位） */
+.role-list.sorting{overflow:visible}
+.role-list .sw-row{content-visibility:auto;contain-intrinsic-size:auto 73px}
+.role-list .sw-row.style-group{contain-intrinsic-size:auto 68px}
+.role-list .style-group-row strong,.role-list .style-group-row small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.role-list .sw-row.lifted,.role-list.sorting .sw-row{content-visibility:visible}
+.role-row-text strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.role-row-text small{display:flex;align-items:center;gap:6px;white-space:nowrap}
+.role-voice{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.role-row-text .auto-chip{margin:0;flex:none}
+.list-row.style-group-row>span.chip{flex:none}
+.role-search{margin:0 0 8px}
+.role-filters{margin:0 0 10px}
+.role-none{padding:14px}
+.role-try{align-items:center;margin-top:4px}
+.role-tried{margin-top:8px}
+.role-tried img{display:block;max-width:100%;max-height:320px;margin:0 auto;border-radius:14px}
+.role-ref{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.role-ref img{display:block;width:72px;height:72px;object-fit:cover;border-radius:12px;flex:none}
+.role-ref .actions{margin:0}

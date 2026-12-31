@@ -76,11 +76,20 @@ export function openJournalDrawDialog(ctx, {
 
   function openPromptStep() {
     const d = ctx.dialog(targetTitles[target] || '手账一键出图', '');
+    let closed = false;
+    let activeJobKey = '';
+    d.onClose(() => {
+      closed = true;
+      if (activeJobKey) {
+        api.cancelDraw?.(activeJobKey);
+        activeJobKey = '';
+      }
+    });
     const paint = () => {
       if (!d.live) return;
       const ready = api.drawReady ? api.drawReady() : false;
       const req = buildReq();
-      const quote = ready && api.drawQuote ? api.drawQuote(req.params) : null;
+      const quote = ready && api.drawQuote ? api.drawQuote(req.params, { refs: req.refs }) : null;
       const paid = quote?.free === false;
 
       d.body.innerHTML = `<div class="jdraw-stack">
@@ -114,39 +123,63 @@ export function openJournalDrawDialog(ctx, {
       }
       if (btnEl.dataset.jdAct !== 'go') return;
 
-      const quote = api.drawQuote?.(req.params);
+      const confirmPaid = async detail => ctx.confirm(
+        `确认生成这张${target === 'item' ? '道具图标' : '手账立绘'}？`,
+        detail || `当前绘图设置${paidLabel()}，生成完成后将进入透明底预览并可一键应用到手账。`,
+        { over: true },
+      );
+      const quote = api.drawQuote?.(req.params, { refs: req.refs });
+      let allowPaid = false;
       if (quote?.free === false) {
-        const ok = await ctx.confirm(
-          `确认生成这张${target === 'item' ? '道具图标' : '手账立绘'}？`,
-          `当前绘图设置${paidLabel()}，生成完成后将进入透明底预览并可一键应用到手账。`,
-          { over: true },
-        );
-        if (!ok || !d.live) return;
+        const ok = await confirmPaid();
+        if (!ok || closed || !d.live) return;
+        allowPaid = true;
       }
 
       btnEl.disabled = true;
       btnEl.textContent = '正在绘制…';
+      const labelPrefix = target === 'item' ? '手账道具' : '手账立绘';
+      const jobKey = `journal:${target}:${name || 'default'}`;
+      activeJobKey = jobKey;
+      const runGenerate = paidFlag => api.generateImage({
+        ...req,
+        allowPaid: paidFlag,
+        temporary: true,
+        name: `${labelPrefix}-${name || target}`,
+        key: jobKey,
+        label: `${labelPrefix} · ${name || target}`,
+      });
       try {
-        const labelPrefix = target === 'item' ? '手账道具' : '手账立绘';
-        const made = await api.generateImage({
-          ...req,
-          allowPaid: true,
-          temporary: true,
-          name: `${labelPrefix}-${name || target}`,
-          key: `journal:${target}:${name || 'default'}`,
-          label: `${labelPrefix} · ${name || target}`,
-        });
+        let made;
+        try {
+          made = await runGenerate(allowPaid);
+        } catch (err) {
+          if (err?.code === 'PAID' && !allowPaid && !closed && d.live) {
+            const ok = await confirmPaid(err?.message || `当前绘图设置${paidLabel()}，是否继续生成？`);
+            if (!ok || closed || !d.live) {
+              if (d.live) paint();
+              return;
+            }
+            made = await runGenerate(true);
+          } else {
+            throw err;
+          }
+        }
+        if (closed || !d.live) return;
+        activeJobKey = '';
         let blob = made?.blob || null;
         if (!blob && made?.photoId) {
           const photo = await api.getPhoto?.(made.photoId);
           blob = photo?.blob || null;
         }
+        if (closed || !d.live) return;
         if (!blob) throw Error('画好了，但未能读取生成的图片数据');
-        if (d.live) d.close();
+        d.close();
         await openReviewStep(blob, { seed: made?.seed ?? -1, v5Transparent: !!req.v5Transparent });
       } catch (err) {
+        activeJobKey = '';
         if (d.live) paint();
-        if (!err?.cancelled) ctx.notify(err?.message || '生成失败', { error: true });
+        if (!err?.cancelled && !closed) ctx.notify(err?.message || '生成失败', { error: true });
       }
     });
   }

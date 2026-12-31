@@ -20,7 +20,7 @@
 .mc-land-restart{display:none;pointer-events:auto;border:1px solid rgba(255,255,255,.24);background:rgba(14,12,30,.84);color:#ffe082;font:600 12px/1 inherit;padding:6px 10px;border-radius:999px;cursor:pointer;min-height:32px}
 
 /* Fullscreen handheld rotated landscape mode inside the phone screen */
-.mc-stage.mc-landscape{position:fixed;z-index:80;left:50%;top:50%;width:var(--mc-sh,100dvh);height:var(--mc-sw,100dvw);max-width:none;aspect-ratio:auto;border-radius:0;border:0;transform:translate(-50%,-50%) rotate(90deg);background:#090714;box-shadow:none}
+.mc-stage.mc-landscape{position:fixed;z-index:48;left:50%;top:50%;width:var(--mc-sh,100dvh);height:var(--mc-sw,100dvw);max-width:none;aspect-ratio:auto;border-radius:0;border:0;transform:translate(-50%,-50%) rotate(90deg);background:#090714;box-shadow:none}
 @media (min-aspect-ratio:1/1){
   .mc-stage.mc-landscape{width:var(--mc-sw,100dvw);height:var(--mc-sh,100dvh);transform:translate(-50%,-50%)}
 }
@@ -66,7 +66,7 @@
 .arc-land-btn{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0 10px;border-radius:999px;border:1px solid rgba(255,255,255,.26);background:rgba(7,34,34,.86);color:#fff7df;font:700 12px/1 inherit;cursor:pointer;backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px)}
 .arc-land-btn svg{width:14px;height:14px}
 .arc-land-btn.arc-land-restart{color:#ffe082}
-.game-host .arc-field.arc-landscape{position:fixed;z-index:80;left:50%;top:50%;width:var(--arc-sw,100dvw);height:var(--arc-sh,100dvh);max-width:none;aspect-ratio:auto;border-radius:0;border:0;box-shadow:none;transform:translate(-50%,-50%);background:#0d2f32;display:flex;align-items:center;justify-content:center;padding:6px 12px;box-sizing:border-box;animation:none}
+.game-host .arc-field.arc-landscape{position:fixed;z-index:48;left:50%;top:50%;width:var(--arc-sw,100dvw);height:var(--arc-sh,100dvh);max-width:none;aspect-ratio:auto;border-radius:0;border:0;box-shadow:none;transform:translate(-50%,-50%);background:#0d2f32;display:flex;align-items:center;justify-content:center;padding:6px 12px;box-sizing:border-box;animation:none}
 .game-host .arc-field.arc-landscape.arc-rot90{width:var(--arc-sh,100dvh);height:var(--arc-sw,100dvw);transform:translate(-50%,-50%) rotate(90deg);padding:6px 24px}
 .game-host .arc-field.arc-landscape .arc-canvas-box{position:relative;flex:none;max-width:100%;max-height:100%;border-radius:14px;overflow:hidden;box-shadow:0 10px 28px rgba(0,0,0,.38),inset 0 0 0 1px rgba(255,255,255,.16)}
 .game-host .arc-field.arc-landscape .arc-land-bar{display:flex}

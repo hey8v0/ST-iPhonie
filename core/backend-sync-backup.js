@@ -294,6 +294,8 @@ class SyncAndBackupMethods {
         let settings = null;
         if (want.includes('settings')) { settings = this.getState(); delete settings.scope; delete settings.floating; }
         const chats = want.includes('chats') ? await this.chats.exportThreads() : null, moments = want.includes('moments') ? await this.moments.exportPosts() : null;
+        const recordings = want.includes('chats') ? await this.chats.exportRecordings() : null;
+        const lifeMemory = (want.includes('chats') || want.includes('moments')) ? (this.lifeMemory?.exportData?.() || null) : null;
         // Keys only with a password: sealed here, never written as they are.
         let keys = null;
         if (want.includes('keys')) { const all = Object.fromEntries(this.keyStore.load()); if (!Object.keys(all).length) throw Error('这台浏览器里还没有保存密钥，备份里不用带'); keys = await sealKeys(all, password); }
@@ -328,7 +330,7 @@ class SyncAndBackupMethods {
         if (want.includes('photos')) rows.albums = await this.partRows('albums').catch(error => {
             throw Error('备份没有完成：无法读取相簿和收藏清单（' + (error.name || '读取异常') + '）');
         });
-        const blob = await writeBackup({ version, settings, library, chats, moments, keys, vibeGroups, memories, assistant, vnFiles, rows });
+        const blob = await writeBackup({ version, settings, library, chats, recordings, lifeMemory, moments, keys, vibeGroups, memories, assistant, vnFiles, rows });
         const day = new Date(), pad = n => String(n).padStart(2, '0');
         return { blob, name: `ST-iPhonie 备份 ${day.getFullYear()}-${pad(day.getMonth() + 1)}-${pad(day.getDate())}`, ...(skipped.length ? { skipped } : {}) };
     }
@@ -413,7 +415,19 @@ class SyncAndBackupMethods {
             this.emit('draw', { vibes: true });
             done.vibeGroups = this.settings.draw.vibe.groups.length;
         }
-        if (want.has('chats') && backup.chats) { done.chats = await this.chats.importThreads(backup.chats, { replace }); this.reviveSync('chats', backup.chats.map(row => String(row.id))); this.emit('chat', { threadId: '' }); }
+        if (want.has('chats') && backup.chats) {
+            done.chats = await this.chats.importThreads(backup.chats, { replace });
+            this.reviveSync('chats', backup.chats.map(row => String(row.id)));
+            if (Array.isArray(backup.recordings) || replace) {
+                const recRows = Array.isArray(backup.recordings) ? backup.recordings : [];
+                done.recordings = await this.chats.importRecordings(recRows, { replace });
+                if (recRows.length) this.reviveSync('recordings', recRows.map(row => String(row.id)));
+            }
+            this.emit('chat', { threadId: '' });
+        }
+        if ((want.has('chats') || want.has('moments')) && backup.lifeMemory) {
+            this.lifeMemory?.importData?.(backup.lifeMemory, { replace });
+        }
         if (want.has('moments') && backup.moments) { done.moments = await this.moments.importPosts(backup.moments, { replace }); this.reviveSync('moments', backup.moments.map(row => String(row.id))); this.emit('moments', {}); }
         if (want.has('memories') && backup.memories) done.memories = await this.importChatMemories(backup.memories, { replace, restoring: true });
         if (want.has('assistant') && backup.assistant) done.assistant = await this.importAssistantThreads(backup.assistant, { replace, restoring: true });
@@ -760,9 +774,10 @@ class SyncAndBackupMethods {
         if (this.syncState.busy) return this.syncState.running;
         clearTimeout(this.syncTimer);
         const stores = {
-            read: async part => part === 'bookshelf' ? this.syncBookshelfRows() : part === 'paint' ? (await this.paintRows()).filter(work => !tooBigToSync(work)) : PART_KINDS[part] ? this.partRows(part) : part === 'chats' ? this.chats.exportThreads() : part === 'moments' ? this.moments.exportPosts() : part === 'memories' ? this.exportChatMemories() : part === 'assistant' ? this.exportAssistantThreads() : (await this.library.exportRows([part]))[part],
+            read: async part => part === 'bookshelf' ? this.syncBookshelfRows() : part === 'paint' ? (await this.paintRows()).filter(work => !tooBigToSync(work)) : PART_KINDS[part] ? this.partRows(part) : part === 'chats' ? this.chats.exportThreads() : part === 'recordings' ? this.chats.exportRecordings() : part === 'moments' ? this.moments.exportPosts() : part === 'memories' ? this.exportChatMemories() : part === 'assistant' ? this.exportAssistantThreads() : (await this.library.exportRows([part]))[part],
             write: async (part, items, options) => {
                 if (part === 'chats') await this.chats.importThreads(items, options);
+                else if (part === 'recordings') await this.chats.importRecordings(items, options);
                 else if (part === 'moments') await this.moments.importPosts(items, options);
                 else if (part === 'memories') await this.importChatMemories(items, { ...options, notifySync: false });
                 else if (part === 'assistant') await this.importAssistantThreads(items, { ...options, notifySync: false });
@@ -802,7 +817,7 @@ class SyncAndBackupMethods {
                     if (part === 'references') await this.loadReferences();
                     this.syncApplying = true;
                     try {
-                        if (part === 'chats') this.emit('chat', { threadId: '' });
+                        if (part === 'chats' || part === 'recordings') this.emit('chat', { threadId: '' });
                         else if (part === 'moments') this.emit('moments', {});
                         else if (part === 'memories') this.emit('memory', { threadId: '', reset: true });
                         else if (part === 'assistant') this.emit('assistant', { threadId: '', restored: true });

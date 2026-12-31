@@ -253,9 +253,9 @@ export function createStoryDialogs({
     const previewHtml = () => {
       if (parsedPreview.error) return `<span class="story-bf-err">${esc(parsedPreview.error)}</span>`;
       if (!parsedPreview.chunks.length) {
-        return '支持别的记忆插件导出的总结、Markdown 表格、世界书 JSON 或纯文本，<strong>0 API 消耗</strong>直接写入剧情记忆。';
+        return '支持别的记忆插件导出的总结、Markdown 表格、世界书 JSON 或纯文本，<strong>免费直接入库</strong>，不调用文字模型。';
       }
-      return `已识别 <strong>${esc(parsedPreview.formatLabel)}</strong> · 将拆成 <strong>${parsedPreview.chunks.length}</strong> 条摘要（约 ${esc(formatCharCount(parsedPreview.totalChars))}）· <strong>0 API 入库</strong>`;
+      return `已识别 <strong>${esc(parsedPreview.formatLabel)}</strong> · 将拆成 <strong>${parsedPreview.chunks.length}</strong> 条摘要（约 ${esc(formatCharCount(parsedPreview.totalChars))}）· <strong>免费直接入库</strong>`;
     };
 
     const d = openSheet('导入外部记忆', `<div class="story-sheet-stack">
@@ -273,7 +273,7 @@ export function createStoryDialogs({
         ['auto', '自动按章节与字数拆分（推荐）'],
         ['single', '合并为 1 条完整记忆'],
       ]))}
-      ${toggle('extConsolidate', '提炼新增记忆的事实卡（消耗 API）', false, '仅提炼本次新增的记忆。内容较多时会分批调用文字模型。')}
+      ${toggle('extConsolidate', '提炼新增记忆的事实卡（调用文字模型）', false, '仅提炼本次新增的记忆。内容较多时会分批调用文字模型。')}
     </div>`, [
       { label: '导入记忆', style: 'primary', disabled: true, onClick: async sheet => {
         if (running) return;
@@ -331,7 +331,7 @@ export function createStoryDialogs({
         ? '导入记忆'
         : consolidateFacts
           ? `导入 ${count} 条并提炼卡片`
-          : `导入 ${count} 条记忆（0 API）`;
+          : `导入 ${count} 条记忆（免费入库）`;
       d.setActionLabel(0, btnText, count === 0);
     };
 
@@ -401,12 +401,12 @@ export function createStoryDialogs({
       if (pv.error) return `<span class="story-bf-err">${esc(pv.error)}</span>`;
       if (!pv.floorCount) return '当前范围内没有待补写的楼层。';
       const avg = pv.avgFloorsPerBatch ? `（均 ${pv.avgFloorsPerBatch} 楼/批）` : '';
-      return `待补写 <strong>${pv.floorCount}</strong> 楼（约 ${esc(formatCharCount(pv.totalChars))}）→ 自适应拆成 <strong>${pv.batchCount}</strong> 批${avg}，预计 <strong>${pv.batchCount}</strong> 次 API${pv.rangeText ? `<span class="story-unit-note">覆盖范围：${esc(pv.rangeText)}</span>` : ''}`;
+      return `待补写 <strong>${pv.floorCount}</strong> 楼（约 ${esc(formatCharCount(pv.totalChars))}）→ 自适应拆成 <strong>${pv.batchCount}</strong> 批${avg}，预计 <strong>${pv.batchCount}</strong> 次模型调用${pv.rangeText ? `<span class="story-unit-note">覆盖范围：${esc(pv.rangeText)}</span>` : ''}`;
     };
 
     const d = openSheet('补写旧聊天摘要', `<div class="story-sheet-stack">
       ${field('补写方式', select('bfMode', defaultMode, [
-        ['backfill', '批量压缩（省 API）'],
+        ['backfill', '批量压缩（省模型调用）'],
         ['missing', '逐楼补写（按楼回写）'],
       ]))}
       ${field('楼层范围（留空补写全部缺失楼层）', input('bfRange', '', 'text', 'placeholder="例如 1-500，留空即全部"'))}
@@ -416,7 +416,7 @@ export function createStoryDialogs({
       </div>
       <div class="story-live-preview" data-bf-preview>${previewText(null)}</div>
       <button type="button" class="story-bf-tip-link" data-bf-jump-import>
-        ${icon('import')}<span>已有总结？导入外部记忆（0 API）</span>
+        ${icon('import')}<span>已有总结？免费导入外部记忆</span>
       </button>
     </div>`, [
       { label: '开始补写', style: 'primary', onClick: async sheet => {
@@ -651,7 +651,7 @@ export function createStoryDialogs({
     const clearCapBtn = sheet?.body?.querySelector('[data-co-clear-capsule]');
     if (clearCapBtn) {
       clearCapBtn.addEventListener('click', async () => {
-        if (!await ctx.confirm('清除暂存的前情记忆胶囊？', '清除后只移除暂存包，原聊天记录不受影响。')) return;
+        if (!await ctx.confirm('清除暂存的前情记忆胶囊？', '清除后只移除暂存包，原聊天记录不受影响。', { over: true })) return;
         await ctx.api.storyClearCarryOver();
         clearCapBtn.closest('.story-capsule-note')?.remove();
         ctx.notify('已清除前情记忆胶囊');
@@ -709,9 +709,10 @@ export function createStoryDialogs({
         if (hasExistingMemory && mode === 'replace') {
           const ok = await ctx.confirm(
             '确认覆盖当前聊天的剧情记忆？',
-            '当前聊天的已有总结与事实卡会被胶囊替换（正文消息与开场白完整保留）。'
+            '当前聊天的已有总结与事实卡会被胶囊替换（正文消息与开场白完整保留）。',
+            { over: true },
           );
-          if (!ok) return;
+          if (!ok || !dlg.live) return;
         }
         const crossStage = !!dlg.body.querySelector('[data-field="apCrossStage"]')?.checked;
         const alignCharacterName = renameCand ? !!dlg.body.querySelector('[data-field="apAlignName"]')?.checked : false;

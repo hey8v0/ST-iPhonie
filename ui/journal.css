@@ -215,7 +215,7 @@
   box-shadow:0 0 0 2.5px color-mix(in srgb, var(--jn-up) 25%, transparent);
   flex:none;
 }
-.view[data-app=journal] .jn-pill{
+.view[data-app=journal] .jn-pill,.sheet .jn-pill{
   display:inline-flex;
   align-items:center;
   gap:4px;
@@ -228,10 +228,10 @@
   box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--line) 75%, transparent);
   max-width:100%;
 }
-.view[data-app=journal] .jn-pill svg{width:11px;height:11px;flex:none}
-.view[data-app=journal] .jn-pill.accent{background:var(--accent-soft);color:var(--accent-ink);box-shadow:none}
-.view[data-app=journal] .jn-pill.solid{background:var(--accent-btn);color:var(--on-accent);box-shadow:none}
-.view[data-app=journal] .jn-pill.danger{background:color-mix(in srgb, var(--jn-down) 15%, var(--card));color:var(--jn-down);box-shadow:none}
+.view[data-app=journal] .jn-pill svg,.sheet .jn-pill svg{width:11px;height:11px;flex:none}
+.view[data-app=journal] .jn-pill.accent,.sheet .jn-pill.accent{background:var(--accent-soft);color:var(--accent-ink);box-shadow:none}
+.view[data-app=journal] .jn-pill.solid,.sheet .jn-pill.solid{background:var(--accent-btn);color:var(--on-accent);box-shadow:none}
+.view[data-app=journal] .jn-pill.danger,.sheet .jn-pill.danger{background:color-mix(in srgb, var(--jn-down) 15%, var(--card));color:var(--jn-down);box-shadow:none}
 
 /* Notched RPG Gauges */
 .view[data-app=journal] .jn-meters{display:grid;gap:7px}

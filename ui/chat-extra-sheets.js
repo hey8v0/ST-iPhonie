@@ -71,7 +71,7 @@ export function createExtraSheets(h) {
       ].filter(Boolean);
       const bioVal = brief.bio || '';
       const bioBlock = editingBio
-        ? `<div class="brief-bio-edit"><input class="field-in" type="text" data-field="brief-bio" maxlength="160" value="${esc(bioVal)}" placeholder="例如：char 的特助、大学同学…"><div class="brief-bio-acts">${btn('brief-bio-cancel', '取消', 'secondary small')}${btn('brief-bio-save', '保存简介', 'primary small')}</div></div>`
+        ? `<div class="brief-bio-edit"><input class="field-in" type="text" data-field="brief-bio" maxlength="160" value="${esc(bioVal)}" placeholder="例如：对方的特助、大学同学…"><div class="brief-bio-acts">${btn('brief-bio-cancel', '取消', 'secondary small')}${btn('brief-bio-save', '保存简介', 'primary small')}</div></div>`
         : `<div class="brief-bio-row"><div class="brief-bio-copy"><small>一句话简介</small><p>${esc(bioVal || brief.headline || '还没有简短介绍，点右侧写一句方便记住 TA')}</p></div>${btn('brief-bio-edit', icon('edit'), 'icon-button', 'aria-label="编辑一句话简介" title="编辑一句话简介"')}</div>`;
       const sections = [];
       if (brief.storySummary) {
@@ -323,7 +323,7 @@ export function createExtraSheets(h) {
         let to = name ? currentDm(await api.listThreads(), name) : threads.find(t => t.id === key.slice(2));
         if (!valid() || (!to && !name)) return;
         const toName = name ? shown(name) : to.type === 'group' ? to.name : shown(to.members[0]);
-        if (!await ctx.confirm(`转发给${toName}？`, `${picked.length} 条消息会作为一条聊天记录发过去，${to?.type === 'group' ? '群里的人' : 'TA'}能看到里面写了什么。`) || !valid()) return;
+        if (!await ctx.confirm(`转发给${toName}？`, `${picked.length} 条消息会作为一条聊天记录发过去，${to?.type === 'group' ? '群里的人' : 'TA'}能看到里面写了什么。`, {over: true}) || !valid()) return;
         if (!to) to = await api.createThread({type: 'dm', members: [name]});
         if (!to || !valid()) return;
         const items = picked.map(m => ({from: m.from === 'me' ? myName() : shown(m.from), text: forwardLine(m)})).filter(i => i.text.trim());
@@ -429,7 +429,7 @@ export function createExtraSheets(h) {
         ['cs-presets', 'edit', '聊天预设', '怎么回消息、朋友圈怎么发、电话里怎么说'],
       ];
       if (!switches) {
-        d.body.innerHTML = groupTitle('回复') + `<div class="group pad">${toggle('cs-auto', '自动回复', checks['cs-auto'], '打开后，你发完消息停下几秒，对方会自己回，不用点右下角的气泡；连着发好几条也行，你停下来才回。想马上让 TA 回，照样点气泡。每次回复是一次文字模型请求。')}${toggle('cs-pace', '逐条显示回复', checks['cs-pace'], '对方的消息像真人打字一样一条条出来；关掉就一次全显示。')}${toggle('cs-reading', '私聊参考共读对话', checks['cs-reading'], '开启后，角色回复私聊时，可以参考你们最近一起看书时聊过的内容。')}${toggle('cs-life', '跨 App 共同生活记忆', checks['cs-life'], '0 API 自动记住你们在手机里的共同生活（私聊下棋输赢、衣柜换装、书架共读、一起听歌看视频、日历邀约与小游戏新纪录），并严格遵守知情范围，只在聊天、通话、朋友圈和查手机里自然提起，不会串卡也不会泄密。')}${toggle('cs-default-avatars', '默认通用头像', checks['cs-default-avatars'], '没有酒馆头像的群聊、配角、氛围群路人、论坛网友和查手机联系人，自动分配固定且尽量不重样的内置头像；关闭后恢复首字圆圈与成员拼图。')}</div>`
+        d.body.innerHTML = groupTitle('回复') + `<div class="group pad">${toggle('cs-auto', '自动回复', checks['cs-auto'], '打开后，你发完消息停下几秒，对方会自己回，不用点右下角的气泡；连着发好几条也行，你停下来才回。想马上让 TA 回，照样点气泡。每次回复是一次文字模型请求。')}${toggle('cs-pace', '逐条显示回复', checks['cs-pace'], '对方的消息像真人打字一样一条条出来；关掉就一次全显示。')}${toggle('cs-reading', '私聊参考共读对话', checks['cs-reading'], '开启后，角色回复私聊时，可以参考你们最近一起看书时聊过的内容。')}${toggle('cs-life', '跨 App 共同生活记忆', checks['cs-life'], '本地自动记住你们在手机里的共同生活（私聊下棋输赢、衣柜换装、书架共读、一起听歌看视频、日历邀约与小游戏新纪录），不额外消耗对话接口，并严格遵守知情范围，只在聊天、通话、朋友圈和查手机里自然提起，不会串卡也不会泄密。')}${toggle('cs-default-avatars', '默认通用头像', checks['cs-default-avatars'], '没有酒馆头像的群聊、配角、氛围群路人、论坛网友和查手机联系人，自动分配固定且尽量不重样的内置头像；关闭后恢复首字圆圈与成员拼图。')}</div>`
           + groupTitle('更多') + '<div class="group">' + items.map(args => row(...args)).join('') + '</div>';
         switches = new Map(Array.from(d.body.querySelectorAll('input[data-field]'), el=>[el.dataset.field, el]));
         subtitles = new Map(Array.from(d.body.querySelectorAll('button[data-action]'), el=>[el.dataset.action, el.querySelector('small')]));
@@ -483,7 +483,7 @@ export function createExtraSheets(h) {
         }
         const chosen = [...new Set([...picked, ...newNames.filter(n => n !== 'me' && n !== myName() && !base.members.includes(n))])];
         if (!chosen.length) { ctx.notify(action === 'invite' ? '请先选择好友或输入新人名字' : '请先选择成员'); return; }
-        if (action === 'remove' && !await ctx.confirm('移出这些成员？', chosen.join('、'))) return;
+        if (action === 'remove' && (!await ctx.confirm('移出这些成员？', chosen.join('、'), {over: true}) || !d.live)) return;
         const updated = await api.updateThread(base.id, {manage: {action, names: chosen, ...(action === 'silence' ? {duration: Number(value(d, 'mute-duration'))} : {})}});
         if (action === 'invite' || action === 'remove') {
           const all = await api.listThreads();

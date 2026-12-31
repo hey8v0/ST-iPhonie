@@ -112,17 +112,30 @@ export function projectAudienceStoryMemory({
 
   const evaluateEpistemicFactForPov = (ep, pov) => {
     const isPublicOnly = resolved.mode === 'public_only' || pov.character === PUBLIC_OUTSIDER_SENTINEL;
-    const povSet = new Set([pov.character, ...(pov.povAliases || [])].map(normalizeName).filter(Boolean));
-    const nameHit = n => {
+    const unlockNames = pov.isHomonymCanonical
+      ? [...(pov.exclusiveAliases || []), ...(pov.characterId ? [pov.characterId] : [])]
+      : [pov.character, ...(pov.povAliases || []), ...(pov.characterId ? [pov.characterId] : [])];
+    const hideNames = pov.isHomonymCanonical
+      ? [pov.character, ...(pov.exclusiveAliases || [])]
+      : [pov.character, ...(pov.povAliases || [])];
+    const unlockSet = new Set(unlockNames.map(normalizeName).filter(Boolean));
+    const hideSet = new Set(hideNames.map(normalizeName).filter(Boolean));
+    const unlockHit = n => {
       const nn = normalizeName(n);
-      return Boolean(nn && povSet.has(nn));
+      return Boolean(nn && unlockSet.has(nn));
+    };
+    const hideHit = n => {
+      const nn = normalizeName(n);
+      return Boolean(nn && hideSet.has(nn));
     };
     if (isPublicOnly) {
       return ep.effectivePublic
         ? { status: 'full', floor: ep.publicFloor, text: ep.fact, hiddenPart: '' }
         : { status: 'hidden', floor: null, text: '', hiddenPart: ep.fact };
     }
-    const matchedKnower = (ep.knowers || []).find(k => nameHit(k.person)) || null;
+    const matchedKnower = (ep.knowers || []).find(k =>
+      (k.characterId && pov.characterId && String(k.characterId) === String(pov.characterId)) || unlockHit(k.person),
+    ) || null;
     if (matchedKnower) {
       if (matchedKnower.way === 'guessed' || matchedKnower.way === 'misled' || matchedKnower.scope === 'unaware' || matchedKnower.scope === 'misled') {
         return ep.effectivePublic
@@ -144,7 +157,7 @@ export function projectAudienceStoryMemory({
         hiddenPart: '',
       };
     }
-    if ((ep.hiddenFrom || []).some(nameHit)) {
+    if ((ep.hiddenFrom || []).some(hideHit)) {
       return ep.effectivePublic
         ? { status: 'full', floor: ep.publicFloor, text: ep.fact, hiddenPart: '' }
         : { status: 'hidden', floor: null, text: '', hiddenPart: ep.fact };
@@ -172,10 +185,17 @@ export function projectAudienceStoryMemory({
     : null;
   const povEntries = resolved.mode !== 'omniscient' && resolved.perspectives.length
     ? resolved.perspectives.map(pov => {
-      const povObj = { mode: 'character', character: pov.character, ...(pov.characterId ? { characterId: pov.characterId } : {}) };
+      const povObj = {
+        mode: 'character',
+        character: pov.character,
+        ...(pov.characterId ? { characterId: pov.characterId } : {}),
+        ...(pov.isHomonymCanonical ? { isHomonymCanonical: true } : {}),
+        ...(Array.isArray(pov.exclusiveAliases) ? { exclusiveAliases: pov.exclusiveAliases } : {}),
+      };
       const audit = computeForbiddenFloorsForPerspective(chat, povObj, {
         knownPeople: peopleInfo.knownPeople,
         povAliases: pov.povAliases,
+        scopedFacts,
         scope,
         floorScanCache,
       });
@@ -191,6 +211,7 @@ export function projectAudienceStoryMemory({
         knownPeople: peopleInfo.knownPeople,
         povAliases: pov.povAliases,
         chat,
+        scopedFacts,
         forbiddenFloors: audit.forbiddenFloors,
         forbiddenAudit: audit,
       });
@@ -233,17 +254,22 @@ export function projectAudienceStoryMemory({
       const SECRET_THREAD_RE = /(?:秘密|隐瞒|瞒着|暗中|密室|暗道|暗语|接头|血书|私下|背地里|绝不让|不让.{0,8}知)/;
       const EXCLUSIVE_THREAD_RE = /(?:单独|独自|私自|亲自|专属|仅限)/;
       const personFloorsByNorm = new Map();
+      const personFloorsById = new Map();
       for (const c of allCards) {
         if (c?.kind !== 'person') continue;
         const flSet = new Set((Array.isArray(c.floors) ? c.floors : []).map(Number).filter(Number.isInteger));
+        if (c.id) personFloorsById.set(String(c.id), flSet);
         for (const nm of [c.name, ...(Array.isArray(c.aliases) ? c.aliases : [])]) {
           const nk = normKey(nm);
-          if (nk) personFloorsByNorm.set(nk, flSet);
+          if (nk && !personFloorsByNorm.has(nk)) personFloorsByNorm.set(nk, flSet);
         }
       }
       const keepThreadForPov = (card, pov) => {
-        const isPublicOnly = resolved.mode === 'public_only' || pov.character === '__PUBLIC_OUTSIDER__';
-        const povSet = new Set([pov.character, ...(pov.povAliases || [])].map(normKey).filter(Boolean));
+        const isPublicOnly = resolved.mode === 'public_only' || pov.character === PUBLIC_OUTSIDER_SENTINEL;
+        const unlockList = pov.isHomonymCanonical
+          ? [...(pov.exclusiveAliases || [])]
+          : [pov.character, ...(pov.povAliases || [])];
+        const povSet = new Set(unlockList.map(normKey).filter(Boolean));
         const matchesPov = name => {
           const nk = normKey(name);
           return Boolean(nk && povSet.has(nk));
@@ -276,7 +302,9 @@ export function projectAudienceStoryMemory({
         });
         if (mentionsOtherKnown || EXCLUSIVE_THREAD_RE.test(combined)) return false;
         const threadFloors = (Array.isArray(card.floors) ? card.floors : []).map(Number).filter(Number.isInteger);
-        const povFloors = personFloorsByNorm.get(normKey(pov.character));
+        const povFloors = pov.characterId && personFloorsById.has(String(pov.characterId))
+          ? personFloorsById.get(String(pov.characterId))
+          : (!pov.isHomonymCanonical ? personFloorsByNorm.get(normKey(pov.character)) : null);
         if (threadFloors.length && povFloors && threadFloors.some(f => povFloors.has(f))) return true;
         return false;
       };
@@ -371,19 +399,27 @@ export function projectAudienceStoryMemory({
       if (!isPublicLive && !aud.disclosedTo.length) continue;
       if (!isPublicLive) {
         const allPovsDisclosed = resolved.perspectives.every(pov => {
-          const povSet = new Set([pov.character, ...(pov.povAliases || [])].map(normalizeName).filter(Boolean));
-          const isHidden = (aud.hiddenFrom || []).some(n => povSet.has(normalizeName(n)));
-          const isDisclosed = (aud.disclosedTo || []).some(n => povSet.has(normalizeName(n)));
+          const unlockNames = pov.isHomonymCanonical
+            ? [...(pov.exclusiveAliases || []), ...(pov.characterId ? [pov.characterId] : [])]
+            : [pov.character, ...(pov.povAliases || [])];
+          const hideNames = pov.isHomonymCanonical
+            ? [pov.character, ...(pov.exclusiveAliases || [])]
+            : [pov.character, ...(pov.povAliases || [])];
+          const unlockSet = new Set(unlockNames.map(normalizeName).filter(Boolean));
+          const hideSet = new Set(hideNames.map(normalizeName).filter(Boolean));
+          const isHidden = (aud.hiddenFrom || []).some(n => hideSet.has(normalizeName(n)));
+          const isDisclosed = (aud.disclosedTo || []).some(n => unlockSet.has(normalizeName(n)));
           return isDisclosed && !isHidden;
         });
         if (!allPovsDisclosed) continue;
       }
       let safeLine = plain;
       let allowed = true;
-      for (const pov of resolved.perspectives) {
-        const red = redactTextForPerspective(safeLine, { mode: 'character', character: pov.character }, {
+      for (const { pov, povObj } of povEntries) {
+        const red = redactTextForPerspective(safeLine, povObj, {
           knownPeople: peopleInfo.knownPeople,
           povAliases: pov.povAliases,
+          scopedFacts,
           speaker: String(msg.name || ''),
         });
         if (!red.allowed || !String(red.text || '').trim()) { allowed = false; break; }
@@ -399,9 +435,22 @@ export function projectAudienceStoryMemory({
 
   let factsText = '';
   if (safeFacts?.settings?.enabled !== false && Array.isArray(safeFacts?.cards) && safeFacts.cards.length) {
+    const forbiddenUnion = new Set();
+    for (const { audit } of povEntries) {
+      for (const fl of audit?.forbiddenFloors || []) forbiddenUnion.add(fl);
+    }
+    const cappedChat = Array.isArray(chat)
+      ? (Number.isInteger(maxFloor) && maxFloor >= 0 ? chat.slice(0, maxFloor + 1) : chat)
+      : [];
+    const safeVisibleChat = [];
+    for (let fl = 0; fl < cappedChat.length; fl++) {
+      const m = cappedChat[fl];
+      if (!m || m.is_system || m.extra?.isHidden || forbiddenUnion.has(fl)) continue;
+      safeVisibleChat.push(m);
+    }
     const rendered = renderFactsSection(safeFacts, {
-      scene: chat.slice(-2).map(m => String(m?.mes || '')).join('\n'),
-      recent: chat.slice(-6).map(m => String(m?.mes || '')).join('\n'),
+      scene: safeVisibleChat.slice(-2).map(m => String(m?.mes || '')).join('\n'),
+      recent: safeVisibleChat.slice(-6).map(m => String(m?.mes || '')).join('\n'),
       previewOnly: true,
     });
     factsText = cleanMarkup(rendered?.text || '');

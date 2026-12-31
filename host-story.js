@@ -3101,7 +3101,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
     const explicitSnapshotPov = resolveExplicitPerspective(state);
     const rawScopedFactsData = snapshotScope.buildScopedFactsState(rawFactsData);
     const factsData = explicitSnapshotPov
-      ? filterFactsForPerspective(rawScopedFactsData, explicitSnapshotPov)
+      ? filterFactsForPerspective(rawScopedFactsData, explicitSnapshotPov, { chat: getChat() || [], scope: snapshotScope })
       : rawScopedFactsData;
         const eligibility = factsController.inspectSummaries(state).report;
         const recentFactsTask = (state.taskQueue || []).filter(t => t.kind === blockTypes.FACTS)
@@ -3239,9 +3239,12 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         userName: String(ctx?.name1 || '').trim(),
         epistemicByPerson: buildSnapshotEpistemicByPerson(resolveScopedEpistemicFacts(state, snapshotScope), factsData.cards || [], { explicitSnapshotPov }),
         sceneFrame: {
+          time: sceneFrame.time || '',
           location: sceneFrame.location || '',
           locationPath: sceneFrame.locationPath || '',
           presentNames: sceneFrame.presentNames || [],
+          immediateState: sceneFrame.immediateState || '',
+          hasSignal: Boolean(sceneFrame.hasSignal),
         },
         kinds: buildSnapshotFactKindsMeta(),
         cards: buildSnapshotFactCards(factsData.cards || [], { plannedCardIds, sentCardIds }),
@@ -4522,7 +4525,7 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
       let scopedFacts = scope.buildScopedFactsState(state.facts);
       const explicitPov = resolveExplicitPerspective(state);
       if (explicitPov) {
-        scopedFacts = filterFactsForPerspective(scopedFacts, explicitPov);
+        scopedFacts = filterFactsForPerspective(scopedFacts, explicitPov, { chat, scope });
       }
       return Array.isArray(scopedFacts?.cards) ? scopedFacts.cards : [];
     },
@@ -4560,7 +4563,17 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
         })
         .slice(-80);
       const safeItems = explicitPov
-        ? filterSummariesForPerspective(inRange, explicitPov, { knownPeople, povAliases, chat })
+        ? (() => {
+            const forbiddenAudit = computeForbiddenFloorsForPerspective(chat, explicitPov, { knownPeople, povAliases, scope });
+            return filterSummariesForPerspective(inRange, explicitPov, {
+              knownPeople,
+              povAliases,
+              chat,
+              scopedFacts,
+              forbiddenFloors: forbiddenAudit.forbiddenFloors,
+              forbiddenAudit: explicitPov.mode === 'group_intersection' ? null : forbiddenAudit,
+            });
+          })()
         : inRange;
       return safeItems.map(item => ({
         id: String(item.id || ''),
@@ -4639,7 +4652,12 @@ export function createStoryHost({ context, backend, notice, fetchImpl = globalTh
             audience.mode || '',
             audience.character || '',
             audience.characterId || '',
-            Array.isArray(audience.characters) ? [...new Set(audience.characters.map(String))].sort() : [],
+            Array.isArray(audience.characters) ? audience.characters.map(String) : [],
+            Array.isArray(audience.characterIds) ? audience.characterIds.map(String) : [],
+            Array.isArray(audience.members)
+              ? audience.members.map(m => (typeof m === 'string' ? m : `${m?.character || m?.name || ''}:${m?.characterId || m?.id || ''}`)).sort()
+              : [],
+            audience.maxFloor ?? '',
             audience.app || '',
           ])
           : String(audience || 'omniscient');

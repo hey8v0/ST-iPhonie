@@ -157,7 +157,7 @@ export function createControlCenter({
       if (!body || body.scrollHeight <= body.clientHeight + 1) { gesture = {kind: 'close', x, y, d: sheet, ...meta}; if (touch) armTouchMove(true); }
       return;
     }
-    if (sheet || locked || target.closest('.stage-bar')) return;
+    if (sheet || locked || target.closest('.stage-bar,.arc-landscape,.mc-landscape,.is-pseudo-fs')) return;
     const top = y - screen.getBoundingClientRect().top;
     if (target.closest('.status-icons,.pull-tab') || top >= 0 && top < Math.max(34, $('.safe-probe').offsetHeight + 26)) { gesture = {kind: 'open', x, y, ...meta}; if (touch) armTouchMove(true); }
   }
@@ -245,7 +245,7 @@ export function createControlCenter({
  * scrollables, swipe rows, paint canvases, reading stages, album viewers and form fields, and cleans up all inline
  * transforms/listeners on cancel, hide, or dispose.
  */
-const EDGE_BACK_EXCLUDE = 'input,textarea,select,[contenteditable],canvas,.paint-edit,.paint-stage,.reading-stage,.album-viewer,.home-pages,[data-hscroll],.segmented,.story-tabs,.filter-row,.sl-art,.slider,.sw-row[data-swipe],.book-stage,.vn-stage';
+const EDGE_BACK_EXCLUDE = 'input,textarea,select,[contenteditable],canvas,.paint-edit,.paint-stage,.reading-stage,.album-viewer,.home-pages,[data-hscroll],.segmented,.story-tabs,.filter-row,.sl-art,.slider,.sw-row[data-swipe],.book-stage,.vn-stage,.arc-landscape,.mc-landscape,.is-pseudo-fs';
 export function installEdgeBack({
   win, doc, screen, frame, signal, motion,
   isDisposed, isPanelVisible, getActive, isLocked, getSheet, onBack,

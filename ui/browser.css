@@ -213,7 +213,7 @@
 .bili-fav-actions{flex:none;display:flex;align-items:center;gap:6px;padding:4px 10px 6px;flex-wrap:wrap}
 .bili-fav-play{display:inline-flex;align-items:center;gap:5px;min-height:32px;padding:0 11px;border:1px solid var(--line);border-radius:999px;background:var(--card);color:var(--ink);font-size:12px;font-weight:700;cursor:pointer}
 .bili-fav-play .icon{width:13px;height:13px;flex:none}
-.bili-fav-play.is-primary{background:var(--accent-btn);border-color:var(--accent-btn);color:#fff}
+.bili-fav-play.is-primary{background:var(--accent-btn);border-color:var(--accent-btn);color:var(--on-accent,#fff)}
 
 /* Featured hero + 2-column editorial magazine grid */
 .bili-scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;-webkit-overflow-scrolling:touch}
@@ -223,7 +223,7 @@
 .bili-hero-cover{position:relative;width:100%;aspect-ratio:16/9;background:#111;overflow:hidden}
 .bili-hero-cover img{width:100%;height:100%;object-fit:cover;display:block}
 .bili-badge-tl,.bili-badge-br{position:absolute;padding:2px 8px;border-radius:8px;font-size:11px;font-weight:700;backdrop-filter:blur(8px)}
-.bili-badge-tl{top:8px;left:8px;background:var(--accent-btn);color:#fff}
+.bili-badge-tl{top:8px;left:8px;background:var(--accent-btn);color:var(--on-accent,#fff)}
 .bili-badge-br{right:8px;bottom:8px;background:rgba(15,18,24,.72);color:#fff;font-variant-numeric:tabular-nums}
 .bili-hero-body{padding:10px 12px 11px}
 .bili-hero-body strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:14.5px;line-height:1.38;color:var(--ink)}
@@ -235,7 +235,7 @@
 .bili-card:active{transform:scale(.98)}
 .bili-card-cover{position:relative;width:100%;aspect-ratio:16/10;background:#111;overflow:hidden}
 .bili-card-cover img{width:100%;height:100%;object-fit:cover;display:block}
-.bili-live-dot{position:absolute;top:6px;left:6px;padding:1px 6px;border-radius:6px;background:var(--accent-btn);color:#fff;font-size:10px;font-weight:800;letter-spacing:.04em}
+.bili-live-dot{position:absolute;top:6px;left:6px;padding:1px 6px;border-radius:6px;background:var(--accent-btn);color:var(--on-accent,#fff);font-size:10px;font-weight:800;letter-spacing:.04em}
 .bili-card-stat,.bili-card-dur{position:absolute;bottom:5px;padding:1px 6px;border-radius:6px;background:rgba(15,18,24,.7);color:#fff;font-size:10.5px;line-height:1.35}
 .bili-card-stat{left:6px}
 .bili-card-dur{right:6px;font-variant-numeric:tabular-nums}
@@ -250,7 +250,7 @@
 .bili-cinema-frame>[data-bili-plane]{position:absolute;top:50%;left:50%;width:100%;height:100%;transform:translate(-50%,-50%)}
 .bili-cinema-frame{position:relative;width:100%;aspect-ratio:16/9;border-radius:16px;overflow:hidden;background:#0a0c10;border:1px solid var(--line);user-select:none;-webkit-user-select:none}
 .bili-cinema-frame:fullscreen{border-radius:0;border:0;width:100vw;height:100vh;aspect-ratio:auto}
-.bili-cinema-frame.is-pseudo-fs{position:fixed;inset:0;z-index:9999;width:100vw;height:100dvh;aspect-ratio:auto;border-radius:0;border:0;background:#000}
+.bili-cinema-frame.is-pseudo-fs{position:fixed;inset:0;z-index:48;width:100vw;height:100dvh;aspect-ratio:auto;border-radius:0;border:0;background:#000}
 .bili-video-el{width:100%;height:100%;display:block;background:#000;object-fit:contain}
 .bili-dm-layer{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:2}
 .bili-dm-layer[hidden]{display:none}
@@ -273,8 +273,17 @@
 .bili-hud-btn{flex:none;min-width:30px;min-height:30px;padding:0 5px;border:0;border-radius:8px;background:transparent;color:#fff;display:inline-flex;align-items:center;justify-content:center;gap:3px;font-size:11px;font-weight:700;cursor:pointer;touch-action:manipulation}
 .bili-hud-btn:active{background:rgba(255,255,255,.18)}
 .bili-hud-btn .icon{width:15px;height:15px;flex:none}
+.share-card{display:grid;grid-template-columns:52px minmax(0,1fr);gap:10px;align-items:center;padding:8px 10px 8px 8px;border:1px solid var(--line);border-radius:16px;background:var(--card);color:var(--ink);text-align:left;min-width:0}
+.share-card.web-card{grid-template-columns:44px minmax(0,1fr);gap:10px}
+.share-card.web-card .web-ico{width:44px;height:44px;border-radius:10px;display:grid;place-items:center;background:color-mix(in srgb,var(--accent-btn,#5b8fc4) 14%,var(--card2,#f2f5fa));color:var(--accent-ink,var(--accent-btn,#5b8fc4));flex-shrink:0}
+@supports not (color:color-mix(in srgb,#000,#fff)){.share-card.web-card .web-ico{background:var(--card2,#f2f5fa)}}
+.share-card.web-card img{width:44px;height:44px;border-radius:8px;object-fit:cover;flex-shrink:0;display:block}
+.share-text{display:grid;gap:2px;min-width:0}
+.share-text strong{font-size:13.5px;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.share-text small{font-size:11.5px;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.share-kind{font-size:10.5px;letter-spacing:.03em;color:var(--ink2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bili-hud-pill{padding:0 7px;min-height:26px;border-radius:999px;background:rgba(255,255,255,.14);color:rgba(255,255,255,.82)}
-.bili-hud-pill.is-on{background:var(--accent-btn,#5b8fc4);color:#fff}
+.bili-hud-pill.is-on{background:var(--accent-btn,#5b8fc4);color:var(--on-accent,#fff)}
 .bili-hud-time{font-size:10.5px;color:rgba(255,255,255,.88);font-variant-numeric:tabular-nums;white-space:nowrap;padding-inline:3px}
 @media (max-width:340px){.bili-hud-pill span{display:none}.bili-hud-time{font-size:10px}}
 @media (prefers-reduced-motion:reduce){.bili-vid-hud{transition:none}}
@@ -301,7 +310,7 @@
 .bili-tool-btn{display:inline-flex;align-items:center;gap:4px;min-height:32px;padding:0 10px;border:1px solid var(--line);border-radius:10px;background:var(--card);color:var(--ink);font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap}
 .bili-tool-btn .icon{width:13px;height:13px;flex:none}
 .bili-tool-btn.is-primary{background:var(--accent-soft);border-color:var(--accent-btn);color:var(--accent-ink)}
-.bili-tool-btn.is-on{background:var(--accent-btn);border-color:var(--accent-btn);color:#fff}
+.bili-tool-btn.is-on{background:var(--accent-btn);border-color:var(--accent-btn);color:var(--on-accent,#fff)}
 @media (max-width:330px){.bili-mode-seg button{padding:0 7px;font-size:11.5px}.bili-tool-btn{padding:0 8px;font-size:11.5px}}
 
 .bili-seg-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin:6px 10px 0;padding:3px;border-radius:12px;background:var(--card2);border:1px solid var(--line)}

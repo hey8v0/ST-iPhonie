@@ -170,3 +170,5 @@
 .pl-row.swiped .pl-under button:nth-child(1){transition-delay:70ms}
 .pl-row.swiped .pl-under button:nth-child(2){transition-delay:35ms}
 .pl-row.swiped .pl-main{border-radius:0 14px 14px 0;box-shadow:8px 0 20px -14px rgba(20,40,90,.5)}
+.paint-base-footer{display:flex;justify-content:center;padding:8px 12px 12px;background:var(--card)}
+.paint-base-footer .primary{min-height:40px;width:min(100%,280px)}

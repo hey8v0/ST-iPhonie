@@ -167,7 +167,7 @@ export class TTSBackend {
         this.library = library || new LocalLibrary(this.settings.scope, { indexedDB, limit: this.budget.library, keep: this.budget.keep });
         this.keyStore = keyStore || new KeyStore(this.settings.scope, { indexedDB, onError: message => this.notify(message) });
         this.novelai = novelai || new NovelAIClient();
-        this.lifeMemory = createLifeMemoryStore({ storage: (() => { try { return typeof syncStorage === 'function' ? syncStorage() : null; } catch { return null; } })() });
+        this.lifeMemory = createLifeMemoryStore({ scope: this.settings.scope, storage: (() => { try { return typeof syncStorage === 'function' ? syncStorage() : null; } catch { return null; } })() });
         this.requestLog = new RequestLog({change: () => this.emit('logs', {}), secrets: () => [
             ...this.keyStore.load().values(), ...(this.textKeys?.values() || []), ...(this.embedKeys?.values() || []), this.gptKey, this.braveKey, this.companionToken, this.novelai.key,
             ...(this.imageKeys?.nai?.values() || []), ...(this.imageKeys?.gpt?.values() || []),
@@ -286,13 +286,17 @@ export class TTSBackend {
     }
     async initialize() {
         this.assertOpen();
+        const hadKeys = this.keyStore?.load?.()?.size || 0;
+        const hadVibes = this.vibes.size;
         try { await this.keyStore.open?.(); this.#hydrateKeysFromStore(); }
         catch (error) { this.notify(error.message); }
+        if (!this.closed && (this.keyStore?.load?.()?.size || 0) !== hadKeys) this.emit('keys', { initialized: true });
         try {
             const phone = await this.library.getPhone();
             if (!this.closed) this.player.setVolume(phone.volume);
             await this.loadReferences();
             await this.loadVibes();
+            if (!this.closed && this.vibes.size !== hadVibes) this.emit('draw', { vibes: true });
             const vaultMaterial = await this.keyStore.loadVaultMaterial?.().catch(() => null);
             if (vaultMaterial && !this.closed) this.vaultState.unlocked = true;
         } catch (error) { this.notify(error.message); }
@@ -612,13 +616,15 @@ export class TTSBackend {
             const prevParams = next.connections.custom.params || {};
             const active = next.connections.custom.configs?.active || CUSTOM_DEFAULT;
             const hasKey = this.providers.customKeys.has(active);
-            const merged = { ...prevParams, ...clone(patch.params || {}) };
+            const safePatchParams = clone(patch.params || {});
+            // Never allow external saveConnection payloads to overwrite keyOrigin (only authorizeCustomKeyOrigin / setKey may bind it).
+            delete safePatchParams.keyOrigin;
+            const merged = { ...prevParams, ...safePatchParams };
             const prevOrigin = String(prevParams.keyOrigin || '').trim().toLowerCase() || customUpstreamOrigin(prevParams.url);
-            const nextOrigin = customUpstreamOrigin(merged.url);
-            const explicitOrigin = String(patch.params?.keyOrigin || '').trim().toLowerCase();
             if (hasKey) {
-                if (!prevOrigin && nextOrigin) merged.keyOrigin = nextOrigin;
-                else if (prevOrigin && nextOrigin && prevOrigin !== nextOrigin && explicitOrigin !== nextOrigin) merged.keyOrigin = prevOrigin;
+                // Preserve prevOrigin even if merged.url is cleared or malformed (blocks 2-step wipe bypass),
+                // and never auto-trust a new URL when prevOrigin was empty.
+                merged.keyOrigin = prevOrigin || '';
             } else {
                 merged.keyOrigin = '';
             }
@@ -795,7 +801,8 @@ export class TTSBackend {
         if (engine === 'custom') {
             const bulk = String(key).includes('\t');
             const active = this.customActive();
-            this.storeCustomKeys(bulk ? parseTextKeys(key) : new Map(this.providers.customKeys).set(active, validateKey('custom', key)));
+            const nextMap = bulk ? parseTextKeys(key) : new Map(this.providers.customKeys).set(active, validateKey('custom', key));
+            this.storeCustomKeys(nextMap);
             this.balances.delete(`custom:${active}`);
             if (!bulk) {
                 const origin = customUpstreamOrigin(this.settings.connections.custom?.params?.url);
@@ -806,6 +813,15 @@ export class TTSBackend {
                     if (set) set.params.keyOrigin = origin;
                     this.save(next);
                 }
+            } else {
+                const next = this.getState(), c = next.connections.custom;
+                let changed = false;
+                for (const preset of c.configs?.presets || []) {
+                    if (!nextMap.has(preset.id) || preset.params?.keyOrigin) continue;
+                    const o = customUpstreamOrigin(preset.params?.url);
+                    if (o) { preset.params.keyOrigin = o; changed = true; if (preset.id === active) c.params.keyOrigin = o; }
+                }
+                if (changed) this.save(next);
             }
             this.#syncCustomKeyOrigins();
             return;
@@ -3224,7 +3240,15 @@ export class TTSBackend {
                 if (patch.manage?.action === 'invite' && patch.manage.names?.some(n => !this.contacts().some(c => c.name === n))) throw Error('只能邀请联系人里的好友');
                 return this.chats.update(id, clone(patch));
             }),
-            deleteThread: id => this.chatMutate(id, async () => { const done = await this.chats.remove(id); this.noteGone('chats', [id]); await this.memoryForget(id).catch(() => {}); return done; }),
+            deleteThread: id => this.chatMutate(id, async () => {
+                const before = await this.chats.get(id).catch(() => null);
+                const recIds = (before?.messages || []).map(m => m?.recording?.id || m?.voice?.recording).filter(Boolean);
+                const done = await this.chats.remove(id);
+                this.noteGone('chats', [id]);
+                if (recIds.length) this.noteGone('recordings', [...new Set(recIds)].map(r => `${id}/${r}`));
+                await this.memoryForget(id).catch(() => {});
+                return done;
+            }),
             // 记忆: what a chat remembers; a summary can be corrected or deleted (what it covered is used again).
             memoryBook: threadId => this.memoryBook(threadId),
             memoryEdit: (threadId, nodeId, text) => { const value = String(text ?? '').trim(); if (value.length < 2) throw Error('写点内容再保存'); return this.memoryChange(threadId, book => { const node = book.nodes.find(n => n.id === nodeId); if (!node) throw Error('这条记忆已经不在了'); node.text = value; node.edited = true; return book; }); },
@@ -3247,10 +3271,26 @@ export class TTSBackend {
                 const blob = await this.chats.getRecording(id, recordingId);
                 return valid() ? blob : null;
             },
-            deleteChatMessages: (id, ids) => this.chatMutate(id, async () => { const before = await this.chats.get(id); const thread = await this.chats.removeMessages(id, clone(ids)); this.noteGone('chats', (ids || []).map(m => `${id}/${m}`)); await this.memoryAfterDelete(id, before, thread).catch(() => {}); return thread; }),
+            deleteChatMessages: (id, ids) => this.chatMutate(id, async () => {
+                const before = await this.chats.get(id);
+                const idSet = new Set((ids || []).map(String));
+                const goneRecs = (before?.messages || []).filter(m => idSet.has(String(m?.id))).map(m => m?.recording?.id || m?.voice?.recording).filter(Boolean);
+                const thread = await this.chats.removeMessages(id, clone(ids));
+                this.noteGone('chats', (ids || []).map(m => `${id}/${m}`));
+                if (goneRecs.length) this.noteGone('recordings', [...new Set(goneRecs)].map(r => `${id}/${r}`));
+                await this.memoryAfterDelete(id, before, thread).catch(() => {});
+                return thread;
+            }),
             updateChatMessage: (id, messageId, patch) => this.chatMutate(id, async () => {
                 const before = await this.chats.get(id).catch(() => null);
+                const prevMsg = before?.messages?.find(m => String(m?.id) === String(messageId));
+                const prevRec = prevMsg?.recording?.id || prevMsg?.voice?.recording || '';
                 const after = await this.chats.updateMessage(id, messageId, clone(patch || {}));
+                if (prevRec) {
+                    const nextMsg = after?.messages?.find(m => String(m?.id) === String(messageId));
+                    const nextRec = nextMsg?.recording?.id || nextMsg?.voice?.recording || '';
+                    if (!nextRec) this.noteGone('recordings', [`${id}/${prevRec}`]);
+                }
                 this.recordBoardFinishIfNew(before, after, messageId).catch(() => {});
                 return after;
             }),

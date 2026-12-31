@@ -273,17 +273,66 @@ export function createView(ctx, name) {
     // Rows that came (a new message, a song added): only a few visible rows, not a whole new list.
     if (fresh.length && fresh.length <= 6) fresh.forEach((el, i) => el.animate([{opacity: 0, transform: light ? 'translateY(4px)' : 'translateY(10px) scale(.98)'}, {opacity: 1, transform: 'none'}], {duration: light ? 170 : 320, delay: light ? 0 : i * 40, easing: 'cubic-bezier(.2,.9,.25,1)', fill: 'backwards'}));
   }
+  let isComposing = false, pendingDraw = null;
+  const escAttr = v => (typeof ctx.win?.CSS?.escape === 'function' ? ctx.win.CSS.escape(String(v)) : (typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(String(v)) : String(v).replace(/["\\]/g, '\\$&')));
+  root.addEventListener('compositionstart', () => { isComposing = true; }, {signal: controller.signal});
+  root.addEventListener('focusout', () => { isComposing = false; }, {signal: controller.signal});
+  root.addEventListener('compositionend', () => {
+    isComposing = false;
+    if (!pendingDraw || disposed) return;
+    const queued = pendingDraw;
+    // Defer via microtask so all view.on('compositionend') handlers run on the live input BEFORE any queued redraw,
+    // and preserve the newly committed IME value if the app did not already issue its own fresher draw().
+    queueMicrotask(() => {
+      if (disposed || isComposing || pendingDraw !== queued) return;
+      pendingDraw = null;
+      const doc = root.ownerDocument;
+      const activeEl = root.contains(doc.activeElement) ? doc.activeElement : null;
+      const isText = activeEl && (/^(text|url|search|password)$/.test(activeEl.type) || activeEl.tagName === 'TEXTAREA');
+      const liveValue = isText ? activeEl.value : null;
+      const liveFocus = activeEl?.dataset?.field
+        ? `[data-field="${escAttr(activeEl.dataset.field)}"]`
+        : activeEl?.dataset?.param
+          ? `[data-param="${escAttr(activeEl.dataset.param)}"]`
+          : activeEl?.hasAttribute?.('data-role-search')
+            ? '[data-role-search]'
+            : '';
+      const liveSel = isText ? (() => {
+        try { return { start: activeEl.selectionStart, end: activeEl.selectionEnd, dir: activeEl.selectionDirection || 'none' }; }
+        catch { return null; }
+      })() : null;
+      view.draw(queued[0], queued[1]);
+      if (liveValue !== null && liveFocus) {
+        const again = root.querySelector(liveFocus);
+        if (again && (/^(text|url|search|password)$/.test(again.type) || again.tagName === 'TEXTAREA') && again.value !== liveValue) {
+          again.value = liveValue;
+          try {
+            const len = again.value.length;
+            const s0 = Number.isInteger(liveSel?.start) ? Math.min(len, Math.max(0, liveSel.start)) : len;
+            const s1 = Number.isInteger(liveSel?.end) ? Math.min(len, Math.max(s0, liveSel.end)) : len;
+            again.setSelectionRange(s0, s1, liveSel?.dir || 'none');
+          } catch { /* not a text box */ }
+        }
+      }
+    });
+  }, {signal: controller.signal});
   const view = {
     root,
     back: null,
     // Apps with subpages can supply the current path, from the list to its active child.
     pagePath: null,
     refresh() {},
-    dispose() { disposed = true; controller.abort(); },
+    dispose() { disposed = true; pendingDraw = null; controller.abort(); },
     get disposed() { return disposed; },
     // Replaces the view content while keeping scroll position, open <details> groups, selection/caret, and the scroll of
     // inner lists marked data-keep-scroll.
     draw(html, restore) {
+      const doc = root.ownerDocument;
+      if (isComposing && root.contains(doc.activeElement)) {
+        pendingDraw = [html, restore];
+        return;
+      }
+      pendingDraw = null;
       const path = view.pagePath?.() ?? [];
       let shared = 0;
       while (shared < Math.min(path.length, drawnPath.length) && path[shared] === drawnPath[shared]) shared++;
@@ -295,9 +344,15 @@ export function createView(ctx, name) {
       }
       const saved = samePage ? position : shared === path.length ? parentPositions.get(shared) : null;
       if (!samePage) for (const depth of parentPositions.keys()) if (depth > shared || depth === path.length) parentPositions.delete(depth);
-      const doc = root.ownerDocument, active = samePage && root.contains(doc.activeElement) ? doc.activeElement : null;
+      const active = samePage && root.contains(doc.activeElement) ? doc.activeElement : null;
       // The box being typed in stays the one with the cursor and selection range preserved.
-      const focus = active?.dataset.field ? `[data-field="${active.dataset.field}"]` : active?.dataset.param ? `[data-param="${active.dataset.param}"]` : '';
+      const focus = active?.dataset.field
+        ? `[data-field="${escAttr(active.dataset.field)}"]`
+        : active?.dataset.param
+          ? `[data-param="${escAttr(active.dataset.param)}"]`
+          : active?.hasAttribute?.('data-role-search')
+            ? '[data-role-search]'
+            : '';
       const isTextControl = active && (/^(text|url|search|password)$/.test(active.type) || active.tagName === 'TEXTAREA');
       let sel = null;
       if (isTextControl) {

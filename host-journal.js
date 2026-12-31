@@ -83,12 +83,35 @@ export function createJournalHost({
 } = {}) {
   const pendingByChat = new Map();
   const memoryManualByChat = new Map();
+  const chatSyncMemByScope = new Map();
   let extracting = false;
   let disposed = false;
-  let chatSyncPref = (() => {
-    try { return globalThis.localStorage?.getItem?.(CHAT_SYNC_KEY) === '1'; }
-    catch { return false; }
-  })();
+
+  const chatSyncStorageKey = () => {
+    let scope = '';
+    try { scope = String(settings?.()?.scope || '').trim(); } catch { /* ignore */ }
+    return scope ? `${CHAT_SYNC_KEY}:${scope}` : CHAT_SYNC_KEY;
+  };
+  const readChatSyncPref = () => {
+    const key = chatSyncStorageKey();
+    if (chatSyncMemByScope.has(key)) return chatSyncMemByScope.get(key) === true;
+    try {
+      const storage = globalThis.localStorage;
+      if (storage?.getItem) {
+        const raw = storage.getItem(key);
+        if (raw === '1' || raw === '0') {
+          const val = raw === '1';
+          chatSyncMemByScope.set(key, val);
+          return val;
+        }
+        if (key !== CHAT_SYNC_KEY) {
+          const legacy = storage.getItem(CHAT_SYNC_KEY);
+          if (legacy === '1' || legacy === '0') return legacy === '1';
+        }
+      }
+    } catch { /* ignore */ }
+    return false;
+  };
 
   const ctxOf = () => { try { return context?.() || null; } catch { return null; } };
   const userName = () => {
@@ -227,13 +250,14 @@ export function createJournalHost({
     const extractedAnchorMismatch = Boolean(rawMeta?.extractedFloorAnchor && extractedAnchorNow && rawMeta.extractedFloorAnchor !== extractedAnchorNow && !rawMeta.carriedOver && !sameConfirmedChat);
     const branchNeedsReset = isBranchOwnerShift && store.extractedFloor >= 0 && (futureFloor || !rawMeta.extractedFloorAnchor || extractedAnchorMismatch);
 
-    if (scopeMismatch || anchorMismatch || futureFloor || extractedAnchorMismatch || branchNeedsReset) {
-      if (scopeMismatch) {
-        store.items = [];
-        store.quests = [];
-        store.places = [];
-        store.notes = {};
-        store.calendar = emptyCalendarStore();
+    const foreignChatLeak = Boolean(
+      scopeMismatch
+      || (rawMeta && !rawMeta.carriedOver && (anchorMismatch || (!mainChat && explicitOwnerDiffers)))
+    );
+
+    if (foreignChatLeak || futureFloor || extractedAnchorMismatch || branchNeedsReset) {
+      if (foreignChatLeak) {
+        Object.assign(store, emptyManualStore());
       } else {
         store.items = store.items.filter(x => x?.from === 'manual');
         store.quests = store.quests.filter(x => x?.from === 'manual');
@@ -596,26 +620,28 @@ export function createJournalHost({
         linkedThreads,
       },
       extracting,
-      chatSync: chatSyncPref,
+      chatSync: readChatSyncPref(),
       chatKey: activeKey,
     };
   }
 
   function setChatSync(enabled) {
-    chatSyncPref = enabled === true;
-    try { globalThis.localStorage?.setItem?.(CHAT_SYNC_KEY, chatSyncPref ? '1' : '0'); } catch { /* ignore */ }
+    const val = enabled === true;
+    const key = chatSyncStorageKey();
+    chatSyncMemByScope.set(key, val);
+    try { globalThis.localStorage?.setItem?.(key, val ? '1' : '0'); } catch { /* ignore */ }
     emit({ kind: 'prefs' });
-    return chatSyncPref;
+    return val;
   }
 
   async function chatContextFor(memberNames = [], options = {}) {
-    if (!chatSyncPref || disposed) return '';
+    if (!readChatSyncPref() || disposed) return '';
     try {
       const includeStory = options?.includeStory !== false;
       const view = await snapshot({ includeStory });
       let peopleInfo = null;
       try { peopleInfo = storyHost?.()?.getAudiencePeopleInfo?.() || null; } catch { peopleInfo = null; }
-      return chatSyncPref && !disposed ? journalChatContext(view, memberNames, { ...(peopleInfo || {}), ...(options || {}) }) : '';
+      return readChatSyncPref() && !disposed ? journalChatContext(view, memberNames, { ...(peopleInfo || {}), ...(options || {}) }) : '';
     } catch { return ''; }
   }
 

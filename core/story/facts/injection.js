@@ -268,13 +268,15 @@ const emptyPlan = budget => ({ budget, used: 0, full: [], short: [], named: [], 
 
 // `recent`: { scene, recent, recalled, unconsolidated, userName } (the latest floors, a few floors back, recalled old
 // summaries, new summaries not yet consolidated, and the active user persona name), or one string that counts as the scene.
-export function renderFactsSection(facts, recent, { budgetChars = injectionBudget(facts?.settings || {}, 0).chars, injectReflection = facts?.settings?.injectReflection !== false } = {}) {
+export function renderFactsSection(facts, recent, { budgetChars = injectionBudget(facts?.settings || {}, 0).chars, injectReflection = facts?.settings?.injectReflection !== false, includeSceneFrame = false } = {}) {
     if (!facts?.settings?.enabled) return { text: '', cards: [], omitted: 0, plan: emptyPlan(budgetChars) };
     const parts = recent && typeof recent === 'object' ? recent : { scene: String(recent || '') };
     const scene = String(parts.scene || ''), wide = [parts.scene, parts.recent, parts.recalled].filter(Boolean).join('\n');
     const userName = String(parts.userName || '').trim();
     const sceneFrame = parts.sceneFrame && typeof parts.sceneFrame === 'object' ? parts.sceneFrame : null;
-    const sceneFrameLine = formatSceneFrameLine(sceneFrame);
+    // Live scene frame is derived locally by regex for the UI overview slate & soft card ranking;
+    // do not inject guessed `当前场景帧：...` assertions into `<当前场景>` by default so prose stays authoritative.
+    const sceneFrameLine = includeSceneFrame === true ? formatSceneFrameLine(sceneFrame) : '';
     const presentSet = new Set((sceneFrame?.allPresentNames || sceneFrame?.presentNames || []).map(normalizeName).filter(Boolean));
     const departedSet = new Set((sceneFrame?.departedNames || []).map(normalizeName).filter(Boolean));
     const nonPresentSet = new Set([

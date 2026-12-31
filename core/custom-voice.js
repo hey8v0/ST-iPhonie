@@ -521,7 +521,7 @@ export function customInit(request, key = '', {audio = '', uploaded = '', id = c
   const combined = [request.headers || '', request.url || '', JSON.stringify(request.body ?? '')].join('\n');
   const needsKey = /\{\{\s*key\s*\}\}/.test(combined);
   if (needsKey && !String(key || '').trim()) throw Error('请先在引擎 App「自己的接口」中填写这套接口的 API Key');
-  if (key && keyOrigin) {
+  if (key) {
     const authCheck = checkCustomKeyAuthorization({keyOrigin}, request.url, true);
     if (!authCheck.ok) throw Object.assign(Error(authCheck.message), {code: authCheck.code, bound: authCheck.bound, current: authCheck.current});
   }

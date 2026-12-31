@@ -12,11 +12,14 @@ import {requestAssistantText, hasCompletionService, loadCompletionModule} from '
 import {pictureUrl} from './host-chat.js';
 
 export function createMomentsHost({context, settings, backend, notice, memory = null, storage = globalThis.localStorage, onStoryChange = null, ask: askVision = requestAssistantText, loadCompletion = loadCompletionModule, picture = pictureUrl}) {
-  // 记忆: what each of them talked about with the user in private (written-up layers only) + cross-app shared life memory.
-  const remembered = async names => [
-    memory ? await memory.aboutPeople(names).catch(() => '') : '',
-    backend.lifeMemoryContext?.({audience: 'moments', members: names}) || '',
-  ].filter(Boolean).join('\n\n');
+  // 记忆: private 1-on-1 memoryBooks only enter single-person audiences (never mixed into shared multi-person prompts).
+  const remembered = async names => {
+    const list = Array.isArray(names) ? names.filter(Boolean) : [];
+    return [
+      (memory && list.length === 1) ? await memory.aboutPeople(list).catch(() => '') : '',
+      backend.lifeMemoryContext?.({audience: 'moments', members: list}) || '',
+    ].filter(Boolean).join('\n\n');
+  };
   let busy = null, since = 0;
   const pending = new Map();
   const blind = new Set();
@@ -24,7 +27,16 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
   const loadBring = () => { try { const v = JSON.parse(storage?.getItem(BRING_KEY) || 'null'); return v?.postId && v?.text ? v : null; } catch { return null; } };
   let carried = loadBring();
   let cachedAutoPosts = [];
-  let cachedAutoSpace = '';
+  let cachedAutoSpace = null;
+  let cachedAutoSave = null;
+  let cachedAutoPartition = null;
+  let autoLoadRun = 0;
+  let momentsEventVersion = 0;
+  let autoLoadedKey = '';
+  let autoLoadedVersion = '';
+  let carriedVerifiedId = '';
+  let carriedVerifiedVersion = '';
+  let carriedVerifiedSpace = '';
   const keepBring = () => { try { if (carried) storage?.setItem(BRING_KEY, JSON.stringify(carried)); else storage?.removeItem(BRING_KEY); } catch { /* private mode */ } };
 
   const seeKey = ctx => {
@@ -250,14 +262,31 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
   };
 
   /** Preloads current-space recent public/scoped posts and validates any pending 「带进剧情」 post before sync inject(). */
-  async function storyReady() {
+  async function storyReady({force = false} = {}) {
+    const runId = ++autoLoadRun;
     const h = backend.here?.();
     const spaceKey = h?.key || '';
+    const saveKey = h?.save || '';
+    const stillHere = () => {
+      if (runId !== autoLoadRun) return false;
+      const cur = backend.here?.();
+      if (cur?.pending) return false;
+      return (cur?.key || '') === spaceKey && (cur?.save || '') === saveKey;
+    };
+    const storeVer = Number.isInteger(backend.moments?.version) ? backend.moments.version : -1;
+    const versionSig = `${storeVer}:${momentsEventVersion}`;
+    const toStory = settings().moments?.toStory === true;
+    const spaceSig = `${spaceKey}|${saveKey}|${settings().chat?.partition || 'none'}|${toStory ? '1' : '0'}`;
     try {
-      if (carried) {
-        const live = await backend.moments.get(carried.postId);
+      if (carried && (force || carriedVerifiedId !== carried.postId || carriedVerifiedVersion !== versionSig || carriedVerifiedSpace !== spaceSig)) {
+        const startCarriedId = carried.postId;
+        const live = await backend.moments.get(startCarriedId);
+        if (runId !== autoLoadRun || !carried || carried.postId !== startCarriedId) return;
         if (!live) {
           carried = null;
+          carriedVerifiedId = '';
+          carriedVerifiedVersion = versionSig;
+          carriedVerifiedSpace = spaceSig;
           keepBring();
           emit({bring: false});
         } else {
@@ -270,33 +299,56 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
           }
           if (carriedInSpace()) {
             const enriched = await enrichPost(live);
+            if (runId !== autoLoadRun || !carried || carried.postId !== startCarriedId) return;
             const refreshed = formatMomentsForStory([enriched], {user: userName(), single: true});
             if (refreshed && refreshed !== carried.text) {
               carried = {...carried, text: refreshed};
               keepBring();
             }
           }
+          carriedVerifiedId = carried.postId;
+          carriedVerifiedVersion = versionSig;
+          carriedVerifiedSpace = spaceSig;
         }
       }
       if (h?.pending) {
         cachedAutoPosts = [];
-        cachedAutoSpace = '';
+        cachedAutoSpace = null;
+        cachedAutoSave = null;
+        cachedAutoPartition = null;
+        autoLoadedKey = '';
+        autoLoadedVersion = '';
         return;
       }
-      if (settings().moments?.toStory === true) {
-        const [feed, blocked] = await Promise.all([here(), backend.blockedNames?.().catch(() => []) || []]);
+      if (!force && autoLoadedKey === spaceSig && autoLoadedVersion === versionSig) {
+        return;
+      }
+      const curPartition = settings().chat?.partition || 'none';
+      if (toStory) {
+        const [allPosts, blocked] = await Promise.all([backend.moments.list(), backend.blockedNames?.().catch(() => []) || []]);
+        if (!stillHere()) return;
+        const feed = allPosts.filter(p => momentInSpace(p, h, settings()));
         const blockedSet = new Set(blocked || []);
         const eligible = feed.filter(p => {
           if (p.author !== 'me' && blockedSet.has(p.author)) return false;
           const vis = normalizeVisibility(p.visibility);
           return vis?.mode !== 'private' && !(vis?.mode === 'only' && !vis.names?.length);
         }).slice(0, 3);
-        cachedAutoPosts = await Promise.all(eligible.map(enrichPost));
+        const enriched = await Promise.all(eligible.map(enrichPost));
+        if (!stillHere()) return;
+        cachedAutoPosts = enriched;
         cachedAutoSpace = spaceKey;
+        cachedAutoSave = saveKey;
+        cachedAutoPartition = curPartition;
       } else {
+        if (!stillHere()) return;
         cachedAutoPosts = [];
         cachedAutoSpace = spaceKey;
+        cachedAutoSave = saveKey;
+        cachedAutoPartition = curPartition;
       }
+      autoLoadedKey = spaceSig;
+      autoLoadedVersion = versionSig;
     } catch { /* keep last safe state */ }
   }
 
@@ -353,7 +405,8 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
         emit({bring: false});
       }
     }
-    if (settings().moments?.toStory === true && cachedAutoPosts.length && (!h || cachedAutoSpace === curSpace)) {
+    const curPartition = settings().chat?.partition || 'none';
+    if (settings().moments?.toStory === true && cachedAutoPosts.length && cachedAutoSpace === curSpace && cachedAutoSave === (h?.save || '') && cachedAutoPartition === curPartition) {
       const rest = cachedAutoPosts.filter(p => p.id !== carriedId);
       const text = formatMomentsForStory(rest, {user: userName(), single: false});
       if (text) out.push({key: 'sttts.entry.moments-auto', title: '朋友圈 · 最近动态', text, ...placement});
@@ -363,13 +416,24 @@ export function createMomentsHost({context, settings, backend, notice, memory = 
 
   const unsub = backend.subscribe?.(event => {
     if (event?.type === 'moments' && event.bring === undefined && event.busy === undefined) {
-      storyReady().then(() => onStoryChange?.()).catch(() => {});
+      momentsEventVersion++;
+      storyReady({force: true}).then(() => onStoryChange?.()).catch(() => {});
+    } else if (event?.type === 'partition' || (event?.type === 'chat' && (event.blocked !== undefined || event.friend !== undefined))) {
+      momentsEventVersion++;
     }
   });
   function dispose() {
+    autoLoadRun++;
     if (typeof unsub === 'function') unsub();
     cachedAutoPosts = [];
-    cachedAutoSpace = '';
+    cachedAutoSpace = null;
+    cachedAutoSave = null;
+    cachedAutoPartition = null;
+    autoLoadedKey = '';
+    autoLoadedVersion = '';
+    carriedVerifiedId = '';
+    carriedVerifiedVersion = '';
+    carriedVerifiedSpace = '';
   }
 
   return {refresh, react, reply, drawImage, drawNew, storyReplied, storyReady, bring, pendingBring, cancelBring, storyPlan, dispose, busy: () => !!busy};

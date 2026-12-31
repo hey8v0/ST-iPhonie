@@ -1113,7 +1113,18 @@ export function hasSavedPicture(pictures, hash) {
 /** The reply without picture blocks, for prompts ('strip' setting) and for planning again. */
 export function withoutPictures(message, {keep = null} = {}) {
   const source = String(message);
-  if (typeof keep !== 'function') return source.replace(IMG_BLOCK, m => /\bsrc\s*=/i.test(m) ? m : '').replace(/\n{3,}/g, '\n\n').trim();
+  if (typeof keep !== 'function') {
+    let out = source.replace(IMG_BLOCK, m => /\bsrc\s*=/i.test(m) ? m : '');
+    if (out.includes('&lt;')) {
+      const escapedTags = parsePictures(out);
+      if (escapedTags.length) {
+        let next = '', at = 0;
+        for (const tag of escapedTags) { next += out.slice(at, tag.start); at = tag.end; }
+        out = next + out.slice(at);
+      }
+    }
+    return out.replace(/\n{3,}/g, '\n\n').trim();
+  }
   const tags = parsePictures(source).filter(keep);
   if (!tags.length) return source;
   let out = '', at = 0;
@@ -1128,6 +1139,7 @@ const PAIRED = /<(?<tag>i-img|img)(?=[\s/>])(?<attrs>[^<>]*)>(?<body>(?:(?!(?:<\
 const ESCAPED_PAIRED = /&lt;(?<tag>i-img|img)(?=[\s/&])(?<attrs>(?:(?!&gt;)[\s\S])*)&gt;(?<body>(?:(?!&lt;\/?(?:i-img|img)(?=[\s/&]))[\s\S])*?)&lt;\/\k<tag>\s*&gt;/gi;
 const FENCED_PAIRED = /```(?:img|i-img|xml|html)?[ \t]*\r?\n\s*<(?<tag>i-img|img)(?=[\s/>])(?<attrs>[^<>]*)>(?<body>(?:(?!(?:<\/?(?:i-img|img)(?=[\s/>])))[\s\S])*?)<\/\k<tag>\s*>\s*\r?\n```/gi;
 const SINGLE = /<(?:i-img|img)(?=[\s/>])([^<>]*?)\/?>/gi;
+const ESCAPED_SINGLE = /&lt;(?:i-img|img)(?=[\s/&])((?:(?!&gt;)[\s\S])*?)\/?&gt;/gi;
 const attribute = (source, name) => {
   const m = source.match(new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|“([^”]*)”)`, 'i'));
   return m ? (m[1] ?? m[2] ?? m[3] ?? '').trim() : null;
@@ -1318,6 +1330,16 @@ export function parsePictures(message) {
     if (inInert(m.index) || tags.some(t => t.start <= m.index && m.index < t.end) || /\bsrc\s*=/i.test(m[1])) continue;
     const tagName = /^<i-img\b/i.test(m[0]) ? 'i-img' : 'img';
     tags.push({start: m.index, end: m.index + m[0].length, tagName, prompt: attribute(m[1], 'prompt'), who: attribute(m[1], 'characters') || ''});
+  }
+  if (message.includes('&lt;')) {
+    for (const m of message.matchAll(ESCAPED_SINGLE)) {
+      if (inInert(m.index) || tags.some(t => t.start <= m.index && m.index < t.end)) continue;
+      const attrs = m[1].replace(/&quot;/gi, '"').replace(/&#39;/g, "'").replace(/&amp;/gi, '&');
+      if (/\bsrc\s*=/i.test(attrs)) continue;
+      const tagName = /^&lt;i-img\b/i.test(m[0]) ? 'i-img' : 'img';
+      const prompt = attribute(attrs, 'prompt');
+      if (prompt) tags.push({start: m.index, end: m.index + m[0].length, tagName, prompt, who: attribute(attrs, 'characters') || ''});
+    }
   }
   const found = [];
   for (const tag of tags.sort((a, b) => a.start - b.start)) {

@@ -70,23 +70,64 @@ export function pruneCarriedFactsAfterFloor(rawFacts, cutoffFloor) {
     }
     return next;
   };
-  if (f.reflection && typeof f.reflection === 'object' && f.reflection.evidence && typeof f.reflection.evidence === 'object') {
-    const nextRef = {};
-    for (const [k, ev] of Object.entries(f.reflection.evidence)) {
-      const kept = keepEvidence(ev, false);
-      if (kept) nextRef[k] = kept;
+  const integratedBeyond = Number.isInteger(f.lastIntegratedFloor) && f.lastIntegratedFloor > cutoffFloor;
+  if (f.reflection && typeof f.reflection === 'object') {
+    const refUpdatedFloor = Number.isInteger(f.reflection.updatedFloor) ? f.reflection.updatedFloor : null;
+    const refAsOf = f.reflection.asOf && typeof f.reflection.asOf === 'object' ? f.reflection.asOf : null;
+    const refEv = f.reflection.evidence && typeof f.reflection.evidence === 'object' ? f.reflection.evidence : null;
+    const nextRefEv = {};
+    const nextRefAsOf = refAsOf ? { ...refAsOf } : null;
+    const reflectionFields = ['mainline', 'threads', 'arcs', 'tensions'];
+    for (const k of reflectionFields) {
+      const hadEv = Boolean(refEv && Object.prototype.hasOwnProperty.call(refEv, k) && refEv[k]);
+      const keptEv = hadEv ? keepEvidence(refEv[k], false) : null;
+      if (keptEv) nextRefEv[k] = keptEv;
+      const asOfFloor = refAsOf && Number.isInteger(refAsOf[k]) ? refAsOf[k] : null;
+      const hasValidAsOf = asOfFloor !== null && asOfFloor <= cutoffFloor;
+      const futureAsOf = asOfFloor !== null && asOfFloor > cutoffFloor;
+      const futureUpdatedWithoutEv = refUpdatedFloor !== null && refUpdatedFloor > cutoffFloor && !keptEv;
+      const integratedWithoutGround = integratedBeyond && !keptEv && !hasValidAsOf;
+      if ((hadEv && !keptEv) || futureAsOf || futureUpdatedWithoutEv || integratedWithoutGround) {
+        f.reflection[k] = '';
+        if (nextRefAsOf) delete nextRefAsOf[k];
+      }
     }
-    if (Object.keys(nextRef).length) f.reflection.evidence = nextRef;
-    else delete f.reflection.evidence;
+    if (refEv) {
+      for (const [k, ev] of Object.entries(refEv)) {
+        if (reflectionFields.includes(k)) continue;
+        const kept = keepEvidence(ev, false);
+        if (kept) nextRefEv[k] = kept;
+      }
+      if (Object.keys(nextRefEv).length) f.reflection.evidence = nextRefEv;
+      else delete f.reflection.evidence;
+    }
+    if (nextRefAsOf) {
+      if (Object.keys(nextRefAsOf).length) f.reflection.asOf = nextRefAsOf;
+      else delete f.reflection.asOf;
+    }
+    if (refUpdatedFloor !== null && refUpdatedFloor > cutoffFloor) {
+      f.reflection.updatedFloor = cutoffFloor;
+    }
   }
+  if (integratedBeyond) {
+    f.lastIntegratedFloor = cutoffFloor;
+  }
+  const itemWithinAllFloors = item => {
+    if (!item || typeof item !== 'object') return false;
+    for (const key of ['floor', 'floorTo', 'floorFrom', 'floorAt']) {
+      if (Number.isInteger(item[key]) && item[key] > cutoffFloor) return false;
+    }
+    return true;
+  };
   if (Array.isArray(f.history)) {
-    f.history = f.history.filter(item => item && within(item.floor));
+    f.history = f.history.filter(itemWithinAllFloors);
   }
   if (Array.isArray(f.conflicts)) {
-    f.conflicts = f.conflicts.filter(item => item && within(item.floor));
+    f.conflicts = f.conflicts.filter(itemWithinAllFloors);
   }
   f.cards = (f.cards || []).map(card => {
     if (!card || typeof card !== 'object') return null;
+    if (Number.isInteger(card.firstSeenFloor) && card.firstSeenFloor > cutoffFloor && !card.carriedOver && card.source !== 'user') return null;
     const origFloors = Array.isArray(card.floors) ? card.floors.filter(Number.isInteger) : [];
     const keptFloors = origFloors.filter(within);
     if (origFloors.length > 0 && keptFloors.length === 0 && !card.carriedOver && card.source !== 'user') return null;
@@ -94,23 +135,33 @@ export function pruneCarriedFactsAfterFloor(rawFacts, cutoffFloor) {
     const timeline = (Array.isArray(card.timeline) ? card.timeline : [])
       .filter(t => t && within(t.floor))
       .map(t => Array.isArray(t.floors) ? { ...t, floors: t.floors.filter(within) } : t);
-    const nextFields = { ...(card.fields || {}) };
-    const nextAsOf = {};
-    for (const [k, fl] of Object.entries(card.asOf || {})) {
-      if (Number.isInteger(fl) && fl > cutoffFloor) {
-        if (!userFieldSet.has(k)) {
-          const prev = [...timeline].reverse().find(t => t.field === k && String(t.to || '').trim());
-          if (prev) nextFields[k] = String(prev.to).trim();
-          else delete nextFields[k];
-        }
-      } else {
-        nextAsOf[k] = fl;
-      }
-    }
+    const origEv = card.fieldEvidence && typeof card.fieldEvidence === 'object' ? card.fieldEvidence : {};
     const nextEv = {};
-    for (const [k, ev] of Object.entries(card.fieldEvidence || {})) {
+    for (const [k, ev] of Object.entries(origEv)) {
       const kept = keepEvidence(ev, userFieldSet.has(k));
       if (kept) nextEv[k] = kept;
+    }
+    const nextFields = { ...(card.fields || {}) };
+    const nextAsOf = {};
+    const origAsOf = card.asOf && typeof card.asOf === 'object' ? card.asOf : {};
+    for (const [k, fl] of Object.entries(origAsOf)) {
+      if (!Number.isInteger(fl) || fl <= cutoffFloor) nextAsOf[k] = fl;
+    }
+    for (const k of Object.keys(nextFields)) {
+      if (userFieldSet.has(k)) continue;
+      const futureAsOf = Number.isInteger(origAsOf[k]) && origAsOf[k] > cutoffFloor;
+      const hadEvidence = Boolean(Object.prototype.hasOwnProperty.call(origEv, k) && origEv[k]);
+      const prunedAllEvidence = hadEvidence && !nextEv[k];
+      if (futureAsOf || prunedAllEvidence) {
+        const prev = [...timeline].reverse().find(t => t.field === k && String(t.to || '').trim());
+        if (prev) {
+          nextFields[k] = String(prev.to).trim();
+          if (Number.isInteger(prev.floor)) nextAsOf[k] = prev.floor;
+        } else {
+          delete nextFields[k];
+          delete nextAsOf[k];
+        }
+      }
     }
     const filterMs = list => (Array.isArray(list) ? list : [])
       .filter(ms => ms && within(ms.floor))
@@ -120,6 +171,7 @@ export function pruneCarriedFactsAfterFloor(rawFacts, cutoffFloor) {
       ...card,
       fields: nextFields,
       floors: keptFloors,
+      ...(Number.isInteger(card.lastFloor) ? { lastFloor: Math.min(card.lastFloor, cutoffFloor) } : {}),
       causalFloors: (Array.isArray(card.causalFloors) ? card.causalFloors : []).filter(within),
       asOf: nextAsOf,
       timeline,
@@ -133,17 +185,43 @@ export function pruneCarriedFactsAfterFloor(rawFacts, cutoffFloor) {
 
 export function pruneCarriedJournalAfterFloor(journal, cutoffFloor) {
   if (!journal || typeof journal !== 'object' || cutoffFloor === null) return journal;
+  const extractedBeyond = Number.isInteger(journal.extractedFloor) && journal.extractedFloor > cutoffFloor;
   const within = e => {
     if (!e || typeof e !== 'object') return false;
     const fl = Number.isInteger(e.floor) ? e.floor : (Number.isInteger(e.sourceFloor) ? e.sourceFloor : null);
-    return fl === null || fl <= cutoffFloor;
+    if (fl !== null) return fl <= cutoffFloor;
+    if (extractedBeyond && e.from === 'extract') return false;
+    return true;
   };
-  return {
+  const next = {
     ...journal,
     items: Array.isArray(journal.items) ? journal.items.filter(within) : journal.items,
     quests: Array.isArray(journal.quests) ? journal.quests.filter(within) : journal.quests,
     places: Array.isArray(journal.places) ? journal.places.filter(within) : journal.places,
   };
+  if (next.notes && typeof next.notes === 'object') {
+    const keptNotes = {};
+    for (const [k, v] of Object.entries(next.notes)) {
+      if (Number.isInteger(v?.floor) && v.floor > cutoffFloor) continue;
+      if (extractedBeyond && v?.from === 'extract' && !Number.isInteger(v?.floor)) continue;
+      keptNotes[k] = v;
+    }
+    next.notes = keptNotes;
+  }
+  if (next.calendar && typeof next.calendar === 'object') {
+    const cal = { ...next.calendar };
+    if (Array.isArray(cal.schedules)) cal.schedules = cal.schedules.filter(within);
+    if (Array.isArray(cal.invites)) cal.invites = cal.invites.filter(within);
+    if (Array.isArray(cal.plotlines)) cal.plotlines = cal.plotlines.filter(within);
+    next.calendar = cal;
+  }
+  if (extractedBeyond) {
+    next.extractedFloor = cutoffFloor;
+    if (next.world && typeof next.world === 'object') {
+      next.world = { time: '', weather: '', location: '' };
+    }
+  }
+  return next;
 }
 
 export function remapCarriedFactsPayload(rawCarriedFacts, {
@@ -607,6 +685,46 @@ export function mergeCarriedJournalIntoMeta(existingJournal, carriedJournal) {
   merged.items = mergeEntries(merged.items, carriedJournal.items, false);
   merged.quests = mergeEntries(merged.quests, carriedJournal.quests, false);
   merged.places = mergeEntries(merged.places, carriedJournal.places, true);
+  if (carriedJournal.calendar?.configured) {
+    if (!merged.calendar?.configured) {
+      merged.calendar = clone(carriedJournal.calendar);
+    } else {
+      const mergeCalList = (cur = [], inc = [], idFn) => {
+        const list = Array.isArray(cur) ? [...cur] : [];
+        const seen = new Set(list.map(idFn).filter(Boolean));
+        for (const item of Array.isArray(inc) ? inc : []) {
+          if (!item || typeof item !== 'object') continue;
+          const k = idFn(item);
+          if (k && seen.has(k)) continue;
+          if (k) seen.add(k);
+          list.push(clone(item));
+        }
+        return list;
+      };
+      merged.calendar = {
+        ...merged.calendar,
+        schedules: mergeCalList(merged.calendar.schedules, carriedJournal.calendar.schedules, s => s?.id || `${s?.dateKey || ''}|${normalizeName(s?.title || '')}`),
+        invites: mergeCalList(merged.calendar.invites, carriedJournal.calendar.invites, iv => iv?.id || `${iv?.dateKey || ''}|${normalizeName(iv?.title || '')}`),
+        plotlines: mergeCalList(merged.calendar.plotlines, carriedJournal.calendar.plotlines, pl => pl?.id || normalizeName(pl?.title || '')),
+      };
+    }
+  }
+  if (carriedJournal.notes && typeof carriedJournal.notes === 'object') {
+    const curNotes = merged.notes && typeof merged.notes === 'object' ? { ...merged.notes } : {};
+    const sigOf = v => normalizeName(`${v?.title || ''}|${v?.text || v?.memo || v?.situation || (typeof v === 'string' ? v : '')}`);
+    const seenSigs = new Set(Object.values(curNotes).map(sigOf).filter(Boolean));
+    for (const [k, v] of Object.entries(carriedJournal.notes)) {
+      if (v == null || Object.prototype.hasOwnProperty.call(curNotes, k)) continue;
+      const sig = sigOf(v);
+      if (sig && seenSigs.has(sig)) continue;
+      if (sig) seenSigs.add(sig);
+      curNotes[k] = clone(v);
+    }
+    merged.notes = curNotes;
+  }
+  if (carriedJournal.itemPhotos && typeof carriedJournal.itemPhotos === 'object') {
+    merged.itemPhotos = { ...clone(carriedJournal.itemPhotos), ...(merged.itemPhotos && typeof merged.itemPhotos === 'object' ? merged.itemPhotos : {}) };
+  }
   merged.updatedAt = Date.now();
   return merged;
 }

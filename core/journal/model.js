@@ -397,6 +397,14 @@ export function buildJournalView({
       }
       const c = ensureChar(card.name);
       if (!c) continue;
+      for (const al of (Array.isArray(card.aliases) ? card.aliases : [])) {
+        const cleanAl = clip(al, 40);
+        const normAl = normName(cleanAl);
+        if (normAl) {
+          c.aliases.add(normAl);
+          c.aliasNames.add(cleanAl);
+        }
+      }
       c.sources.add('story');
       for (const [fk, fv] of Object.entries(card.fields || {})) {
         if (fv && !c.facts[fk]) c.facts[fk] = String(fv);
@@ -462,10 +470,26 @@ export function buildJournalView({
       if (c && !c.sources.size) c.sources.add('card');
     }
   }
-  // Remove characters explicitly hidden from this chat's Journal (never deletes Role App or tavern data).
+  // Remove characters explicitly hidden from this chat's Journal (never deletes Role App or tavern data),
+  // and absorb their canonical/alias keys into hiddenCharKeys so places.people & bond-graph stay completely consistent.
+  const hiddenCharDisplay = [...(store.hiddenCharacters || [])];
   if (hiddenCharKeys.size) {
     for (const [ck, c] of [...charMap.entries()]) {
-      if (isHiddenChar(c.name, c.aliases)) charMap.delete(ck);
+      if (isHiddenChar(c.name, c.aliases)) {
+        const nk = normName(c.name);
+        if (nk) hiddenCharKeys.add(nk);
+        if (c.name && !hiddenCharDisplay.includes(c.name)) hiddenCharDisplay.push(c.name);
+        for (const al of c.aliases || []) {
+          const ak = normName(al);
+          if (ak) hiddenCharKeys.add(ak);
+        }
+        for (const al of c.aliasNames || []) {
+          const ak = normName(al);
+          if (ak) hiddenCharKeys.add(ak);
+          if (al && !hiddenCharDisplay.includes(al)) hiddenCharDisplay.push(al);
+        }
+        charMap.delete(ck);
+      }
     }
   }
 
@@ -653,16 +677,20 @@ export function buildJournalView({
 
   // Places / World
   const placeMap = new Map();
+  const filterVisiblePeople = list => (Array.isArray(list) ? list : [])
+    .filter(Boolean)
+    .filter(name => !hiddenCharKeys.has(normName(name)));
   const addPlace = ({ id, name, description = '', isCurrent = false, people = [], source = 'mvu', manualId = '', evidenceFloors = [] }) => {
     const clean = clip(name, 50);
     const key = normName(clean);
     if (!key || (source !== 'manual' && isPlaceholderEntityName(clean))) return;
     const cur = isCurrent || (!!world.location && normName(world.location) === key);
+    const visiblePeople = filterVisiblePeople(people);
     const existing = placeMap.get(key);
     if (existing) {
       if (!existing.description && description) existing.description = description;
       if (cur) existing.isCurrent = true;
-      existing.people = [...new Set([...existing.people, ...people])];
+      existing.people = [...new Set([...existing.people, ...visiblePeople])];
       if (manualId) existing.manualId = manualId;
       existing.sources.add(source);
       if (evidenceFloors.length) existing.evidenceFloors.push(...evidenceFloors);
@@ -673,7 +701,7 @@ export function buildJournalView({
       name: clean,
       description: clip(description, 220),
       isCurrent: cur,
-      people: people.filter(Boolean),
+      people: visiblePeople,
       manualId,
       evidenceFloors: [...evidenceFloors],
       sources: new Set([source]),
@@ -693,7 +721,7 @@ export function buildJournalView({
   for (const p of store.places) addPlace({ ...p, manualId: p.id, source: p.from || 'manual' });
   // Backfill characters currently at a known place
   for (const c of charMap.values()) {
-    if (!c.location) continue;
+    if (!c.location || hiddenCharKeys.has(normName(c.name))) continue;
     const pk = normName(c.location);
     if (!placeMap.has(pk)) addPlace({ name: c.location, people: [c.name], source: 'mvu' });
     else if (!placeMap.get(pk).people.includes(c.name)) placeMap.get(pk).people.push(c.name);
@@ -779,7 +807,7 @@ export function buildJournalView({
     deltas: m?.deltas || [],
     otherGroups: m?.otherGroups || [],
     characters,
-    hiddenCharacters: [...(store.hiddenCharacters || [])],
+    hiddenCharacters: hiddenCharDisplay,
     items,
     quests,
     places,
@@ -838,6 +866,41 @@ export function journalChatContext(view, memberNames = [], options = {}) {
     const visibleSchedules = todayItems.schedules.filter(s => {
       if (s.done) return false;
       if (!audience) return true;
+      const whoRaw = String(s.who || '').trim();
+      if (whoRaw && !JOURNAL_PUBLIC_PARTICIPANT_RE.test(whoRaw)) {
+        const userNorm = normName(view.userName || '我');
+        const knownTokenPool = new Set([
+          userNorm, normName('我'), normName('你'),
+          ...knownPeople.map(normName).filter(Boolean),
+          ...memberTokenSets.flatMap(m => [...m.tokens]),
+        ]);
+        const rawTokens = whoRaw
+          .split(/[、,，;；|｜/／&＆+＋\s]+/)
+          .map(s => s.trim())
+          .filter(Boolean);
+        // Only split on Chinese conjunctions (和/与/跟/同) when BOTH halves match known person names,
+        // so single names containing those characters (e.g. 金和、和泉、周同、陆与) are never mangled.
+        const splitWho = [];
+        for (const tok of rawTokens) {
+          const wholeNorm = normName(tok);
+          if (knownTokenPool.has(wholeNorm)) {
+            splitWho.push(wholeNorm);
+            continue;
+          }
+          const conjParts = tok.split(/[和与跟同]/).map(normName).filter(Boolean);
+          if (conjParts.length >= 2 && conjParts.every(p => knownTokenPool.has(p))) {
+            splitWho.push(...conjParts);
+          } else if (wholeNorm) {
+            splitWho.push(wholeNorm);
+          }
+        }
+        const whoParties = splitWho.filter(n => n && n !== userNorm && n !== normName('我') && n !== normName('你'));
+        if (whoParties.length) {
+          if (!memberTokenSets.length) return false;
+          const allInvolved = memberTokenSets.every(m => m.tokens.size > 0 && whoParties.some(p => m.tokens.has(p)));
+          if (!allInvolved) return false;
+        }
+      }
       return filterTextForAudience(`${s.title || ''} ${s.note || ''}`, audience, peopleInfo).allowed;
     }).slice(0, 2);
     const visibleInvites = todayItems.invites.filter(iv => {
@@ -858,7 +921,7 @@ export function journalChatContext(view, memberNames = [], options = {}) {
       ...visibleSchedules.map(s => s.title),
       ...visibleInvites.map(iv => `约定：${iv.title}`),
     ];
-    parts.push(pub.length ? `${calLine}（今日公开日程：${pub.join('、')}）` : calLine);
+    parts.push(pub.length ? `${calLine}（今日相关日程：${pub.join('、')}）` : calLine);
   }
   const chars = (view.characters || []).filter(c => !wanted.size || wanted.has(normName(c.name))).slice(0, 4);
   for (const c of chars) {

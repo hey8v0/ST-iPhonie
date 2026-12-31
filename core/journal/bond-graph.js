@@ -10,7 +10,9 @@ const clip = (s, max = 260) => {
 /** Builds a lightweight radial constellation graph centered on `focusId` (hero or character). */
 export function buildBondGraph(view, focusId = '') {
   if (!view) return { center: { id: 'me', kind: 'hero', label: '我', sub: '' }, nodes: [], edges: [] };
-  const chars = view.characters || [];
+  const hiddenKeys = new Set((view.hiddenCharacters || []).map(normName).filter(Boolean));
+  const isHiddenName = name => Boolean(name && hiddenKeys.has(normName(name)));
+  const chars = (view.characters || []).filter(c => c && !isHiddenName(c.name));
   const focusChar = focusId && focusId !== 'me' ? chars.find(c => c.id === focusId) : null;
   const center = focusChar
     ? { id: focusChar.id, kind: 'char', label: focusChar.name, sub: focusChar.primaryMeter?.display || focusChar.relation || '', sprite: focusChar.sprite || '', engine: focusChar.engine || 'none' }
@@ -41,8 +43,10 @@ export function buildBondGraph(view, focusId = '') {
       addNode({ id: 'me', kind: 'hero', label: view.userName || '我', sub: '主角' }, focusChar.relation || `${focusChar.primaryMeter.label} ${focusChar.primaryMeter.value}`);
     }
     for (const r of (focusChar.relations || [])) {
+      if (isHiddenName(r?.target)) continue;
       const targetKind = r.targetKind || 'other';
       const targetChar = targetKind === 'char' ? chars.find(x => x.id === r.targetId) : null;
+      if (targetKind === 'char' && !targetChar && r.targetId && hiddenKeys.size) continue;
       addNode({
         id: r.targetId || normName(r.target),
         kind: targetKind,

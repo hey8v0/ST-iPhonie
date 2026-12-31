@@ -97,6 +97,39 @@ export function storyApp(ctx) {
   let placeViewMode = 'tree';
   let vectorQuery = '';
   let vectorSearchHits = null;
+  const cssEsc = v => (typeof ctx.win?.CSS?.escape === 'function'
+    ? ctx.win.CSS.escape(String(v))
+    : (typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(String(v))
+      : String(v).replace(/["\\]/g, '\\$&')));
+  let confirmingInlineDiscard = false;
+  async function discardInlineEdit(mode, prevField = '') {
+    const target = mode === 'v3' ? personArchive : entityArchive;
+    if (!target?.editingField) return true;
+    const fieldName = prevField || target.editingField;
+    if (getInlineEditInfo(mode).dirty) {
+      if (confirmingInlineDiscard) return false;
+      confirmingInlineDiscard = true;
+      let ok = false;
+      try {
+        ok = await ctx.confirm('放弃未保存的编辑内容？', `字段「${fieldName}」还有未保存的修改。`, { over: true });
+      } finally {
+        confirmingInlineDiscard = false;
+      }
+      if (!ok || view.disposed) return false;
+    }
+    const curTarget = mode === 'v3' ? personArchive : entityArchive;
+    if (!curTarget?.editingField) return true;
+    curTarget.editingField = null;
+    const restoreObj = {
+      scrollTop: view.root.scrollTop,
+      focusSelector: fieldName ? `[data-${mode}-quick-edit="${cssEsc(fieldName)}"]` : '',
+    };
+    if (mode === 'v3') personArchivePendingRestore = restoreObj;
+    else entityArchivePendingRestore = restoreObj;
+    render();
+    return true;
+  }
   let vectorSearchReport = null;
   let proDiagOpen = false;
   let snap = null;
@@ -224,13 +257,7 @@ export function storyApp(ctx) {
   view.back = () => {
     if (entityArchive) {
       if (entityArchive.editingField) {
-        const prevField = entityArchive.editingField;
-        entityArchive.editingField = null;
-        entityArchivePendingRestore = {
-          scrollTop: view.root.scrollTop,
-          focusSelector: `[data-ent-quick-edit="${prevField}"]`,
-        };
-        render();
+        discardInlineEdit('ent', entityArchive.editingField);
         return true;
       }
       const current = entityArchive;
@@ -247,20 +274,14 @@ export function storyApp(ctx) {
       entityArchivePendingRestore = null;
       render();
       nextFrame(() => {
-        const el = view.root.querySelector(`[data-action="open-fact"][data-id="${originId}"]`);
+        const el = view.root.querySelector(`[data-action="open-fact"][data-id="${cssEsc(originId)}"]`);
         if (el) el.focus({ preventScroll: true });
       });
       return true;
     }
     if (!personArchive) return false;
     if (personArchive.editingField) {
-      const prevField = personArchive.editingField;
-      personArchive.editingField = null;
-      personArchivePendingRestore = {
-        scrollTop: view.root.scrollTop,
-        focusSelector: `[data-v3-quick-edit="${prevField}"]`,
-      };
-      render();
+      discardInlineEdit('v3', personArchive.editingField);
       return true;
     }
     const current = personArchive;
@@ -286,7 +307,7 @@ export function storyApp(ctx) {
       }
     }
     nextFrame(() => {
-      const el = view.root.querySelector(`[data-action="open-fact"][data-id="${originId}"]`);
+      const el = view.root.querySelector(`[data-action="open-fact"][data-id="${cssEsc(originId)}"]`);
       if (el) el.focus({ preventScroll: true });
     });
     return true;
@@ -598,8 +619,8 @@ export function storyApp(ctx) {
       ${renderCarryCapsuleBanner(s, { onboarding: false })}
       <div class="story-hero story-slate">
         <div class="story-slate-bar" aria-hidden="true">
-          <span class="story-slate-tag"><i class="story-rec-dot"></i>SCENE · 剧情剪辑台</span>
-          <span class="story-slate-take">${s.syncing ? 'SYNC · 同步中' : `COVER ${pct}%`}</span>
+          <span class="story-slate-tag"><i class="story-rec-dot"></i>剧情总览</span>
+          <span class="story-slate-take">${s.syncing ? '同步中' : `覆盖率 ${pct}%`}</span>
         </div>
         <div class="story-hero-head">
           <strong>${esc(s.syncing ? '正在同步当前存档状态…' : (ov.health?.title || '剧情记忆运行中'))}</strong>
@@ -607,7 +628,7 @@ export function storyApp(ctx) {
         </div>
         <div class="story-metrics">
           <div class="story-metric"><span class="story-metric-ico">${icon('layers')}</span><b>${covered}/${total}</b><small>已覆盖楼层</small></div>
-          <div class="story-metric"><span class="story-metric-ico">${icon('wave')}</span><b>${(ov.totalTokens || 0).toLocaleString()}</b><small>预计 token</small></div>
+          <div class="story-metric"><span class="story-metric-ico">${icon('wave')}</span><b>${(ov.totalTokens || 0).toLocaleString()}</b><small>预计字数/预算</small></div>
           <div class="story-metric"><span class="story-metric-ico">${icon('book')}</span><b>${(s.facts?.cards || []).filter(c => c.status === 'active').length}</b><small>活跃档案</small></div>
         </div>
         <div class="story-film-wrap">
@@ -995,7 +1016,7 @@ export function storyApp(ctx) {
 
     return `<section class="story-scene-slate" aria-label="故事近况">
       <div class="story-scene-slate-head">
-        <span class="story-scene-kicker"><i class="story-rec-dot" aria-hidden="true"></i>LIVE SCENE · 故事近况</span>
+        <span class="story-scene-kicker"><i class="story-rec-dot" aria-hidden="true"></i>当前现场 · 故事近况</span>
         ${presentNames.length ? `<span class="story-pill accent">${presentNames.length} 人在场</span>` : ''}
       </div>
       ${volumeRow}
@@ -1303,7 +1324,7 @@ export function storyApp(ctx) {
   function openSectionPreview(key) {
     const sec = (snap?.overview?.sections || []).find(item => item.key === key);
     if (!sec) return;
-    openSheet(`${sec.label}（约 ${sec.tokens} tokens）`, `<div class="story-sheet-stack">
+    openSheet(`${sec.label}（约 ${sec.tokens} 预算值）`, `<div class="story-sheet-stack">
       <pre class="story-code-box">${esc(sec.text)}</pre>
     </div>`, [
       { label: '复制内容', style: 'primary', onClick: async () => { await copyText(ctx.win, sec.text); ctx.notify('已复制'); } },
@@ -1925,7 +1946,7 @@ export function storyApp(ctx) {
       if (activePeekSheet?.dialog === d) activePeekSheet = null;
       if (originFocusCardId && !personArchive) {
         nextFrame(() => {
-          const el = view.root.querySelector(`[data-action="open-fact"][data-id="${originFocusCardId}"]`);
+          const el = view.root.querySelector(`[data-action="open-fact"][data-id="${cssEsc(originFocusCardId)}"]`);
           if (el) el.focus({ preventScroll: true });
         });
       }
@@ -2044,7 +2065,9 @@ export function storyApp(ctx) {
   }
 
   function openSummaryEditor(item) {
-    openSheet(`编辑 · ${item.title || item.kindLabel}`, `<div class="story-sheet-stack">
+    let saved = false;
+    const origText = String(item.content ?? '');
+    const d = openSheet(`编辑 · ${item.title || item.kindLabel}`, `<div class="story-sheet-stack">
       <div class="story-card-meta">
         <span class="story-pill accent">${esc(item.kindLabel)}</span>
         ${item.range ? `<span>${esc(item.range)}</span>` : ''}
@@ -2054,12 +2077,22 @@ export function storyApp(ctx) {
       { label: '保存修改', style: 'primary', onClick: async sheet => {
         const text = sheet.body.querySelector('[data-field="summaryText"]')?.value ?? '';
         await ctx.api.storyEditSummary({ hash: item.hash, content: text });
+        saved = true;
         ctx.notify('摘要已保存');
         sheet.close();
         refresh();
       } },
-      { label: '取消', style: 'secondary', onClick: sheet => sheet.close() },
-    ]);
+      { label: '取消', style: 'secondary', onClick: sheet => (sheet.requestClose ? sheet.requestClose(null) : sheet.close()) },
+    ], {
+      dialogOptions: {
+        beforeClose: async () => {
+          if (saved) return true;
+          const cur = d.body.querySelector('[data-field="summaryText"]')?.value ?? '';
+          if (cur === origText) return true;
+          return await ctx.confirm('放弃未保存的摘要修改？', '关闭后本次编辑的内容将不会保存。', { over: true });
+        },
+      },
+    });
   }
 
   function openFloorExcerptDialog(floorNum, quoteText = '', { over = false } = {}) {
@@ -2157,6 +2190,7 @@ export function storyApp(ctx) {
       </div>`;
     };
 
+    let dirty = false;
     const d = openSheet(existingCard ? `编辑 · ${existingCard.name}` : preset?.parentPath ? '新建下级地点' : '新建事实卡片', buildForm(), [
       { label: '保存', style: 'primary', onClick: async sheet => {
         const name = String(sheet.body.querySelector('[data-field="cardName"]')?.value || '').trim();
@@ -2188,25 +2222,38 @@ export function storyApp(ctx) {
           pinned: !!sheet.body.querySelector('[data-field="cardPinned"]')?.checked,
           status: sheet.body.querySelector('[data-field="cardEnded"]')?.checked ? 'retired' : 'active',
         });
+        dirty = false;
         ctx.notify('事实卡片已保存');
         sheet.close();
         refresh();
       } },
-      { label: '取消', style: 'secondary', onClick: sheet => sheet.close() },
-    ]);
+      { label: '取消', style: 'secondary', onClick: sheet => (sheet.requestClose ? sheet.requestClose(null) : sheet.close()) },
+    ], {
+      dialogOptions: {
+        beforeClose: async () => {
+          if (!dirty) return true;
+          return await ctx.confirm('放弃未保存的卡片修改？', '关闭后本次填写或修改的内容将不会保存。', { over: true });
+        },
+      },
+    });
+    d.body.addEventListener('input', () => { dirty = true; });
     d.body.addEventListener('change', e => {
       if (e.target.matches('[data-field="cardKind"]')) {
+        dirty = true;
         currentKind = e.target.value;
         d.setContent(buildForm());
       } else if (e.target.matches('[data-field="pickParentPlace"]')) {
         const parentInput = d.body.querySelector('[data-fact-field="所属"]');
-        if (parentInput && e.target.value) parentInput.value = e.target.value;
+        if (parentInput && e.target.value) { parentInput.value = e.target.value; dirty = true; }
+      } else if (!e.target.matches('[data-field="mergeTarget"]')) {
+        dirty = true;
       }
     });
     d.body.addEventListener('click', async e => {
       const lockBtn = e.target.closest('[data-editor-field-lock]');
       if (lockBtn) {
         e.preventDefault();
+        dirty = true;
         const nextLocked = lockBtn.dataset.locked !== '1';
         const fieldKey = lockBtn.dataset.editorFieldLock || '';
         lockBtn.dataset.locked = nextLocked ? '1' : '0';
@@ -2221,6 +2268,7 @@ export function storyApp(ctx) {
         const targetId = d.body.querySelector('[data-field="mergeTarget"]')?.value;
         if (!targetId) { ctx.notify('请先选择要合并进去的目标卡片', { error: true }); return; }
         await ctx.api.storyMergeFactCards(targetId, existingCard.id);
+        dirty = false;
         ctx.notify('已合并卡片');
         d.close();
         refresh();
@@ -2441,7 +2489,7 @@ export function storyApp(ctx) {
     const capShort = cap ? [cap.summaryCount ? `${cap.summaryCount}总结` : '', cap.factCount ? `${cap.factCount}卡` : '', cap.hasJournal ? '手账' : ''].filter(Boolean).join('/') : '';
     const items = [
       ...(cap && !cap.isSameChat ? [{ key: 'apply-capsule', icon: 'import', label: '承接前情记忆胶囊', note: `来自「${cap.sourceCardName}」${capShort ? ` · ${capShort}` : ''}` }] : []),
-      { key: 'import-external', icon: 'import', label: '导入外部记忆', note: '粘贴别的记忆库/世界书/表格，0 API 入库' },
+      { key: 'import-external', icon: 'import', label: '导入外部记忆', note: '粘贴别的记忆库/世界书/表格，本地直接入库' },
       { key: 'carry-over', icon: 'branch', label: '带着记忆开启新窗口 / 跨卡', note: '本卡重开新窗，或打包带去其他角色卡' },
       { key: 'settings', icon: 'sliders', label: '模式与设置', note: '配置预设、模型拉取与全聊天通用设置' },
       { key: 'inspector', icon: 'eye', label: '提示词检查器', note: '核对世界书命中、各模块占比与上一轮原文' },
@@ -2538,7 +2586,7 @@ export function storyApp(ctx) {
       { key: 'gen-epic', icon: 'book', label: '生成多次 / 再总结', note: '把多卷阶段总结继续向上合并' },
       { key: 'open-backfill', icon: 'wand', label: missing > 0 ? `补写旧聊天（缺 ${missing} 楼）` : '补写旧聊天', note: '批量补齐缺失楼层的摘要' },
       { key: 'open-drafts', icon: 'edit', label: draftsCount > 0 ? `草稿与任务队列（${draftsCount}）` : '草稿与任务队列', note: '查看待审核草稿与后台队列状态' },
-      { key: 'import-external', icon: 'import', label: '导入外部记忆', note: '粘贴别处记忆或世界书，0 API 入库' },
+      { key: 'import-external', icon: 'import', label: '导入外部记忆', note: '粘贴别处记忆或世界书，本地直接入库' },
       ...(savedCount > 0 ? [{ key: 'batch-delete', icon: 'trash', label: '批量多选删除', note: '勾选多条已保存摘要，或一键选中某楼之后的全部' }] : []),
       ...(s?.canUndoSummary ? [{ key: 'undo-summary', icon: 'undo', label: '撤回上一次总结保存', note: '恢复到上一次保存前的总结状态' }] : []),
     ]);
@@ -2880,15 +2928,17 @@ export function storyApp(ctx) {
 
   // ---- Person Archive V3 Full Subpage Interactions ----
   view.on('click', '[data-v3-full-back]', () => { view.back(); });
-  view.on('click', '[data-v3-back-to-list]', () => {
-    const prevId = personArchive?.cardId || '';
+  view.on('click', '[data-v3-back-to-list]', async () => {
+    if (personArchive?.editingField && !(await discardInlineEdit('v3', personArchive.editingField))) return;
+    if (!personArchive) return;
+    const prevId = personArchive.cardId || '';
     personArchive = null;
     lastPersonArchiveScopedHashes = [];
     personArchivePendingRestore = null;
     render();
     if (prevId) {
       nextFrame(() => {
-        const el = view.root.querySelector(`[data-action="open-fact"][data-id="${prevId}"]`);
+        const el = view.root.querySelector(`[data-action="open-fact"][data-id="${cssEsc(prevId)}"]`);
         if (el) el.focus({ preventScroll: true });
       });
     }
@@ -2911,15 +2961,17 @@ export function storyApp(ctx) {
       },
     });
   });
-  view.on('click', '[data-v3-tab]', el => {
+  view.on('click', '[data-v3-tab]', async el => {
     if (!personArchive) return;
     const nextTab = el.dataset.v3Tab || 'timeline';
     if (nextTab === personArchive.tab) return;
+    if (personArchive.editingField && !(await discardInlineEdit('v3', personArchive.editingField))) return;
+    if (!personArchive) return;
     personArchive.tab = nextTab;
     personArchive.editingField = null;
     personArchivePendingRestore = {
       scrollTop: Math.min(view.root.scrollTop, 160),
-      focusSelector: `[data-v3-tab="${nextTab}"]`,
+      focusSelector: `[data-v3-tab="${cssEsc(nextTab)}"]`,
     };
     render();
   });
@@ -2931,7 +2983,7 @@ export function storyApp(ctx) {
     personArchive.pageSize = 20;
     personArchivePendingRestore = {
       scrollTop: view.root.scrollTop,
-      focusSelector: `[data-v3-role-filter="${label}"]`,
+      focusSelector: `[data-v3-role-filter="${cssEsc(label)}"]`,
     };
     render();
   });
@@ -2971,11 +3023,13 @@ export function storyApp(ctx) {
     await toggleBookmarkForSummaryRow(row);
     personArchivePendingRestore = {
       scrollTop: curScroll,
-      focusSelector: `[data-v3-toggle-mark="${targetHash}"]`,
+      focusSelector: `[data-v3-toggle-mark="${cssEsc(targetHash)}"]`,
     };
     render();
   });
-  view.on('click', '[data-v3-open-scene]', el => {
+  view.on('click', '[data-v3-open-scene]', async el => {
+    if (!personArchive) return;
+    if (personArchive.editingField && !(await discardInlineEdit('v3', personArchive.editingField))) return;
     if (!personArchive) return;
     const targetHash = el.dataset.v3OpenScene;
     if (!targetHash) return;
@@ -2997,7 +3051,7 @@ export function storyApp(ctx) {
       openedFromPeek: personArchive.openedFromPeek,
       parentBackStack: personArchive.backStack,
       scrollTop: view.root.scrollTop,
-      focusSelector: `[data-v3-open-scene="${targetHash}"]`,
+      focusSelector: `[data-v3-open-scene="${cssEsc(targetHash)}"]`,
     };
     openSummaryDetail(targetHash, {
       backStack: [savedState],
@@ -3005,7 +3059,9 @@ export function storyApp(ctx) {
       scopedHashes: scoped,
     });
   });
-  view.on('click', '[data-v3-open-link]', el => {
+  view.on('click', '[data-v3-open-link]', async el => {
+    if (!personArchive) return;
+    if (personArchive.editingField && !(await discardInlineEdit('v3', personArchive.editingField))) return;
     if (!personArchive) return;
     const targetId = el.dataset.v3OpenLink;
     if (!targetId) return;
@@ -3024,7 +3080,7 @@ export function storyApp(ctx) {
       openedFromPeek: personArchive.openedFromPeek,
       parentBackStack: personArchive.backStack,
       scrollTop: view.root.scrollTop,
-      focusSelector: `[data-v3-open-link="${targetId}"]`,
+      focusSelector: `[data-v3-open-link="${cssEsc(targetId)}"]`,
     };
     if (target.kind === 'person') {
       if (target.id === personArchive.cardId) return;
@@ -3093,10 +3149,13 @@ export function storyApp(ctx) {
     return false;
   };
 
-  view.on('click', '[data-v3-quick-edit]', (el, e) => {
+  view.on('click', '[data-v3-quick-edit]', async (el, e) => {
     e?.stopPropagation?.();
     if (!personArchive) return;
-    personArchive.editingField = el.dataset.v3QuickEdit || null;
+    const nextField = el.dataset.v3QuickEdit || null;
+    if (personArchive.editingField && personArchive.editingField !== nextField && !(await discardInlineEdit('v3', personArchive.editingField))) return;
+    if (!personArchive) return;
+    personArchive.editingField = nextField;
     personArchivePendingRestore = {
       scrollTop: view.root.scrollTop,
       focusSelector: '[data-v3-edit-input]',
@@ -3131,25 +3190,14 @@ export function storyApp(ctx) {
   });
   view.on('click', '[data-v3-edit-cancel]', el => {
     if (!personArchive) return;
-    const prevField = el.dataset.v3EditCancel || personArchive.editingField || '';
-    personArchive.editingField = null;
-    personArchivePendingRestore = {
-      scrollTop: view.root.scrollTop,
-      focusSelector: prevField ? `[data-v3-quick-edit="${prevField}"]` : '',
-    };
-    render();
+    discardInlineEdit('v3', el.dataset.v3EditCancel || personArchive.editingField || '');
   });
   view.on('keydown', '[data-v3-edit-input],[data-v3-lock-toggle]', (el, e) => {
+    if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
     if (e.key === 'Escape' && personArchive?.editingField) {
       e.preventDefault();
       e.stopPropagation();
-      const prevField = personArchive.editingField;
-      personArchive.editingField = null;
-      personArchivePendingRestore = {
-        scrollTop: view.root.scrollTop,
-        focusSelector: `[data-v3-quick-edit="${prevField}"]`,
-      };
-      render();
+      discardInlineEdit('v3', personArchive.editingField);
     }
   });
   view.on('click', '[data-v3-edit-save]', async el => {
@@ -3165,7 +3213,7 @@ export function storyApp(ctx) {
       ctx.notify(`「${fieldKey}」未改动`);
       personArchivePendingRestore = {
         scrollTop: curScroll,
-        focusSelector: `[data-v3-quick-edit="${fieldKey}"]`,
+        focusSelector: `[data-v3-quick-edit="${cssEsc(fieldKey)}"]`,
       };
       render();
       return;
@@ -3185,7 +3233,7 @@ export function storyApp(ctx) {
       ctx.notify(inlineSaveToast(fieldKey, { textChanged: info.textChanged, lockChanged: info.lockChanged, actualLocked }));
       personArchivePendingRestore = {
         scrollTop: curScroll,
-        focusSelector: `[data-v3-quick-edit="${fieldKey}"]`,
+        focusSelector: `[data-v3-quick-edit="${cssEsc(fieldKey)}"]`,
       };
       render();
     } catch (error) {
@@ -3221,15 +3269,17 @@ export function storyApp(ctx) {
       },
     });
   });
-  view.on('click', '[data-ent-tab]', el => {
+  view.on('click', '[data-ent-tab]', async el => {
     if (!entityArchive) return;
     const nextTab = el.dataset.entTab || 'info';
     if (nextTab === entityArchive.tab) return;
+    if (entityArchive.editingField && !(await discardInlineEdit('ent', entityArchive.editingField))) return;
+    if (!entityArchive) return;
     entityArchive.tab = nextTab;
     entityArchive.editingField = null;
     entityArchivePendingRestore = {
       scrollTop: Math.min(view.root.scrollTop, 160),
-      focusSelector: `[data-ent-tab="${nextTab}"]`,
+      focusSelector: `[data-ent-tab="${cssEsc(nextTab)}"]`,
     };
     render();
   });
@@ -3239,7 +3289,9 @@ export function storyApp(ctx) {
     entityArchivePendingRestore = { scrollTop: view.root.scrollTop };
     render();
   });
-  view.on('click', '[data-ent-open-scene]', el => {
+  view.on('click', '[data-ent-open-scene]', async el => {
+    if (!entityArchive) return;
+    if (entityArchive.editingField && !(await discardInlineEdit('ent', entityArchive.editingField))) return;
     if (!entityArchive) return;
     const targetHash = el.dataset.entOpenScene;
     if (!targetHash) return;
@@ -3252,11 +3304,13 @@ export function storyApp(ctx) {
       placeEventsExpanded: entityArchive.placeEventsExpanded,
       parentBackStack: entityArchive.backStack,
       scrollTop: view.root.scrollTop,
-      focusSelector: `[data-ent-open-scene="${targetHash}"]`,
+      focusSelector: `[data-ent-open-scene="${cssEsc(targetHash)}"]`,
     };
     openSummaryDetail(targetHash, { backStack: [savedState] });
   });
-  view.on('click', '[data-ent-jump-card]', el => {
+  view.on('click', '[data-ent-jump-card]', async el => {
+    if (!entityArchive) return;
+    if (entityArchive.editingField && !(await discardInlineEdit('ent', entityArchive.editingField))) return;
     if (!entityArchive) return;
     const targetId = el.dataset.entJumpCard;
     if (!targetId || targetId === entityArchive.cardId) return;
@@ -3271,14 +3325,17 @@ export function storyApp(ctx) {
       placeEventsExpanded: entityArchive.placeEventsExpanded,
       parentBackStack: entityArchive.backStack,
       scrollTop: view.root.scrollTop,
-      focusSelector: `[data-ent-jump-card="${targetId}"]`,
+      focusSelector: `[data-ent-jump-card="${cssEsc(targetId)}"]`,
     };
     openFactPreview(target, { backStack: [savedState] });
   });
-  view.on('click', '[data-ent-quick-edit]', (el, e) => {
+  view.on('click', '[data-ent-quick-edit]', async (el, e) => {
     e?.stopPropagation?.();
     if (!entityArchive) return;
-    entityArchive.editingField = el.dataset.entQuickEdit || null;
+    const nextField = el.dataset.entQuickEdit || null;
+    if (entityArchive.editingField && entityArchive.editingField !== nextField && !(await discardInlineEdit('ent', entityArchive.editingField))) return;
+    if (!entityArchive) return;
+    entityArchive.editingField = nextField;
     entityArchivePendingRestore = {
       scrollTop: view.root.scrollTop,
       focusSelector: '[data-ent-edit-input]',
@@ -3318,25 +3375,14 @@ export function storyApp(ctx) {
   });
   view.on('click', '[data-ent-edit-cancel]', el => {
     if (!entityArchive) return;
-    const prevField = el.dataset.entEditCancel || entityArchive.editingField || '';
-    entityArchive.editingField = null;
-    entityArchivePendingRestore = {
-      scrollTop: view.root.scrollTop,
-      focusSelector: prevField ? `[data-ent-quick-edit="${prevField}"]` : '',
-    };
-    render();
+    discardInlineEdit('ent', el.dataset.entEditCancel || entityArchive.editingField || '');
   });
   view.on('keydown', '[data-ent-edit-input],[data-ent-lock-toggle]', (el, e) => {
+    if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
     if (e.key === 'Escape' && entityArchive?.editingField) {
       e.preventDefault();
       e.stopPropagation();
-      const prevField = entityArchive.editingField;
-      entityArchive.editingField = null;
-      entityArchivePendingRestore = {
-        scrollTop: view.root.scrollTop,
-        focusSelector: `[data-ent-quick-edit="${prevField}"]`,
-      };
-      render();
+      discardInlineEdit('ent', entityArchive.editingField);
     }
   });
   view.on('click', '[data-ent-edit-save]', async el => {
@@ -3352,7 +3398,7 @@ export function storyApp(ctx) {
       ctx.notify(`「${fieldKey}」未改动`);
       entityArchivePendingRestore = {
         scrollTop: curScroll,
-        focusSelector: `[data-ent-quick-edit="${fieldKey}"]`,
+        focusSelector: `[data-ent-quick-edit="${cssEsc(fieldKey)}"]`,
       };
       render();
       return;
@@ -3371,7 +3417,7 @@ export function storyApp(ctx) {
       ctx.notify(inlineSaveToast(fieldKey, { textChanged: info.textChanged, lockChanged: info.lockChanged, actualLocked }));
       entityArchivePendingRestore = {
         scrollTop: curScroll,
-        focusSelector: `[data-ent-quick-edit="${fieldKey}"]`,
+        focusSelector: `[data-ent-quick-edit="${cssEsc(fieldKey)}"]`,
       };
       render();
     } catch (error) {

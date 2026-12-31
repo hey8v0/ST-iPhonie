@@ -5,7 +5,7 @@ import {btn, copyText, createView, esc, field, heading, input, menu, toggle} fro
 import {icon} from './icons.js';
 import {mountSwipeList, swipeRow} from './swipe-list.js';
 import {detectMediaEmbed} from '../core/web-client.js';
-import {companionEndpoint, extractBiliTarget} from '../core/companion.js';
+import {companionEndpoint, isSameOriginCompanion, extractBiliTarget} from '../core/companion.js';
 import {publicWebUrl, sanitizeShareUrl} from '../core/web-share.js';
 import {createReaderLifecycle, highlightInReader, renderDocumentView, renderSearchView} from './browser-reader.js';
 import {createBrowserBilibili} from './browser-bilibili.js';
@@ -699,11 +699,27 @@ export function browserApp(ctx) {
     });
   }
 
-  function mountProxyFrame(entry, tab) {
+  async function mountProxyFrame(entry, tab) {
     readerLifecycle.dispose();
-    const proxyUrl = companionEndpoint(api.getState().companion, '/proxy/browse', {
+    const navSeq = loadSeq;
+    const compCfg = api.getState().companion;
+    let ticket = '';
+    if (!isSameOriginCompanion(compCfg) && typeof api.companionRequest === 'function') {
+      try {
+        const issued = await api.companionRequest('/proxy/ticket', {
+          method: 'POST',
+          body: {path: '/proxy/browse', url: entry.url},
+          timeoutMs: 6000,
+        });
+        if (issued?.ticket) ticket = String(issued.ticket);
+      } catch { /* fallback if companion does not require token */ }
+    }
+    // Abort stale frame mount if user switched tabs, navigated, returned home, or exited proxy mode while awaiting ticket.
+    if (view.disposed || onHome || navSeq !== loadSeq || tab !== activeTab() || tab.entries?.[tab.index] !== entry || tab.mode !== 'proxy') return;
+    const proxyUrl = companionEndpoint(compCfg, '/proxy/browse', {
       url: entry.url,
       desktop: tab.desktop ? '1' : '0',
+      ...(ticket ? {ticket} : {}),
     });
     const iframe = doc.createElement('iframe');
     iframe.title = entry.title || '伴侣原网页';
@@ -1446,6 +1462,7 @@ export function browserApp(ctx) {
     fullGeneration++;
     if (full) setFull(false);
     if (immersive) setImmersive(false);
+    biliMode?.exitFullscreen?.();
   };
   const baseDispose = view.dispose;
   view.dispose = () => {

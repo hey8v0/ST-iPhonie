@@ -141,19 +141,26 @@ export function createSheetManager({win, doc, screen, inert, motion, hideFastScr
       g = null;
       try { if (panel.hasPointerCapture?.(was.id)) panel.releasePointerCapture?.(was.id); } catch { /* synthetic */ }
       if (!was.on || !d.live) return;
+      const snapBack = () => {
+        const mode = motionMode();
+        if (mode === 'reduce') { clearDragVisuals(); return; }
+        panel.style.transition = mode === 'light' ? 'transform .16s ease-out' : 'transform .26s cubic-bezier(.2,1.08,.3,1)';
+        if (shade) shade.style.transition = mode === 'light' ? 'opacity .14s ease-out' : 'opacity .22s ease-out';
+        panel.style.transform = '';
+        if (shade) shade.style.opacity = '1';
+        win.clearTimeout(settleTimer);
+        settleTimer = win.setTimeout(() => { if (!g && d.live) clearDragVisuals(); }, mode === 'light' ? 190 : 300);
+      };
       const fresh = e.timeStamp - was.lastTime < 90;
       if (e.type === 'pointerup' && (was.dy > was.h * .28 || (fresh && was.v > .55 && was.dy > 20))) {
-        d.close(null, {from: was.dy});
+        if (typeof d.requestClose === 'function') {
+          Promise.resolve(d.requestClose(null, {from: was.dy})).then(closed => { if (!closed && d.live) snapBack(); });
+        } else {
+          d.close(null, {from: was.dy});
+        }
         return;
       }
-      const mode = motionMode();
-      if (mode === 'reduce') { clearDragVisuals(); return; }
-      panel.style.transition = mode === 'light' ? 'transform .16s ease-out' : 'transform .26s cubic-bezier(.2,1.08,.3,1)';
-      if (shade) shade.style.transition = mode === 'light' ? 'opacity .14s ease-out' : 'opacity .22s ease-out';
-      panel.style.transform = '';
-      if (shade) shade.style.opacity = '1';
-      win.clearTimeout(settleTimer);
-      settleTimer = win.setTimeout(() => { if (!g && d.live) clearDragVisuals(); }, mode === 'light' ? 190 : 300);
+      snapBack();
     };
     for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) panel.addEventListener(name, end);
     win.addEventListener('blur', cancelDrag);
@@ -165,7 +172,7 @@ export function createSheetManager({win, doc, screen, inert, motion, hideFastScr
    * over: this sheet goes on top of the one open, which is there again when this one closes. Any other sheet takes the
    * place of the one on top.
    */
-  function dialog(title, html, {top = false, add = '', over = false} = {}) {
+  function dialog(title, html, {top = false, add = '', over = false, beforeClose = null} = {}) {
     hideFastScroll();
     const cur = getSheet();
     const under = (over ? cur : cur?.under) || null;
@@ -176,13 +183,27 @@ export function createSheetManager({win, doc, screen, inert, motion, hideFastScr
     if (over) overlay.dataset.over = '';
     overlay.innerHTML = `<section class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}"><header class="sheet-header"><h2>${esc(title)}</h2>${add ? `<button type="button" class="sheet-add" data-sheet-add aria-label="${esc(add)}">${icon('add')}</button>` : ''}<button class="nav-button" data-sheet-close aria-label="关闭">${icon('close')}</button></header><div class="sheet-body">${html}</div></section>`;
     screen.append(overlay);
-    let live = true;
+    let live = true, closing = false;
     const callbacks = [];
     const result = {
       overlay, under,
       body: overlay.querySelector('.sheet-body'),
       get live() { return live; },
       onClose(fn) { callbacks.push(fn); },
+      async requestClose(value = null, opts = {}) {
+        if (!live || closing) return false;
+        if (typeof beforeClose === 'function') {
+          closing = true;
+          try {
+            const allowed = await beforeClose(value, result);
+            if (allowed === false || !live) return false;
+          } finally {
+            closing = false;
+          }
+        }
+        result.close(value, opts);
+        return true;
+      },
       close(value = null, {from = 0} = {}) {
         if (!live) return;
         live = false;
@@ -195,7 +216,7 @@ export function createSheetManager({win, doc, screen, inert, motion, hideFastScr
         if (focus?.isConnected && !focus.closest('[inert]')) focus.focus({preventScroll: true});
       }
     };
-    overlay.addEventListener('click', e => { if (e.target === overlay || e.target.closest('[data-sheet-close]')) result.close(null); });
+    overlay.addEventListener('click', e => { if (e.target === overlay || e.target.closest('[data-sheet-close]')) result.requestClose(null); });
     // An 「i」 inside a sheet opens its note right under the row (opening the 说明 sheet would close this one); again to fold it.
     overlay.addEventListener('click', e => {
       const info = e.target.closest('[data-help]');
@@ -228,7 +249,9 @@ export function createSheetManager({win, doc, screen, inert, motion, hideFastScr
 
   function confirm(title, text = '', options = {}) {
     return new Promise(resolve => {
-      const d = dialog(title, `<p class="help-copy" data-keep-hint>${esc(text)}</p><div class="actions"><button type="button" class="secondary" data-action="cancel">取消</button><button type="button" class="primary" data-action="confirm">确认</button></div>`, options);
+      const over = options.over !== undefined ? Boolean(options.over) : Boolean(getSheet()?.live);
+      const d = dialog(title, `<p class="help-copy" data-keep-hint>${esc(text)}</p><div class="actions"><button type="button" class="secondary" data-action="cancel">取消</button><button type="button" class="primary" data-action="confirm">确认</button></div>`, {...options, over});
+      d.overlay.dataset.confirm = '';
       d.onClose(value => resolve(value === true));
       d.body.addEventListener('click', e => {
         const action = e.target.closest('button')?.dataset.action;

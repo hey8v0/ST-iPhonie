@@ -1,5 +1,5 @@
 // Voice engines, NovelAI for drawing, and llm: the phone's own text model (an OpenAI-compatible API).
-import {connectionLost} from './idb.js';
+import {connectionLost, IDB_TX_TIMEOUT_MS, withIdbTimeout} from './idb.js';
 export const KEY_ENGINES=Object.freeze(['fish','mini','eleven','mimo','doubao','custom','nai','llm','gpt','embed','brave','stepfun','lyria','replicate','companion']);
 const engines=KEY_ENGINES;
 // Keys copied from web pages and chat apps often carry invisible characters (zero-width spaces, line breaks), full-width
@@ -49,8 +49,8 @@ export function storageFailure(error){
   :'浏览器不让保存密钥：可能是无痕窗口，或者禁用了这个网站的数据（Cookie 和网站数据）';
 }
 const KEY_DB='st-iphonie-keys',KEY_STORE='keys';
-const DEFAULT_OPEN_RETRIES=Object.freeze([120,280]),DEFAULT_OPEN_TIMEOUT=4000;
-const PERMANENT_OPEN_ERRORS=new Set(['SecurityError','NotAllowedError']);
+const DEFAULT_OPEN_RETRIES=Object.freeze([120,280]),DEFAULT_OPEN_TIMEOUT=2500;
+const PERMANENT_OPEN_ERRORS=new Set(['SecurityError','NotAllowedError','Timeout','TimeoutError']);
 const wait=ms=>new Promise(resolve=>{const t=setTimeout(resolve,ms);t.unref?.();});
 /**
  * Keys in their own IndexedDB database (not in localStorage: its ~5 MB per address is shared with the tavern and every
@@ -60,7 +60,7 @@ const wait=ms=>new Promise(resolve=>{const t=setTimeout(resolve,ms);t.unref?.();
  * A key that could not be written still works until the page is closed; onError says so.
  */
 export class KeyStore{
- constructor(scope,{indexedDB=globalThis.indexedDB,storage=()=>globalThis.localStorage,onError=()=>{},retryDelays=DEFAULT_OPEN_RETRIES,openTimeout=DEFAULT_OPEN_TIMEOUT}={}){this.scope=String(scope);this.factory=indexedDB;this.legacy=new LocalKeyStore(scope,storage);this.onError=onError;this.retryDelays=Array.isArray(retryDelays)?retryDelays.filter(n=>Number.isFinite(n)&&n>=0):DEFAULT_OPEN_RETRIES;this.openTimeout=Number.isFinite(openTimeout)&&openTimeout>=0?openTimeout:DEFAULT_OPEN_TIMEOUT;this.keys=new Map();this.failures=new Map();this.touched=new Set();this.db=null;this.opening=null;this.recovering=null;this.writing=Promise.resolve();this.fallback=false;this.fallbackReason='';this.closed=false;this.vaultMaterial=null;this.vaultLoaded=false;}
+ constructor(scope,{indexedDB=globalThis.indexedDB,storage=()=>globalThis.localStorage,onError=()=>{},retryDelays=DEFAULT_OPEN_RETRIES,openTimeout=DEFAULT_OPEN_TIMEOUT,txTimeout=IDB_TX_TIMEOUT_MS}={}){this.scope=String(scope);this.factory=indexedDB;this.legacy=new LocalKeyStore(scope,storage);this.onError=onError;this.retryDelays=Array.isArray(retryDelays)?retryDelays.filter(n=>Number.isFinite(n)&&n>=0):DEFAULT_OPEN_RETRIES;this.openTimeout=Number.isFinite(openTimeout)&&openTimeout>=0?openTimeout:DEFAULT_OPEN_TIMEOUT;this.txTimeout=Number.isFinite(txTimeout)&&txTimeout>=0?txTimeout:IDB_TX_TIMEOUT_MS;this.keys=new Map();this.failures=new Map();this.touched=new Set();this.db=null;this.opening=null;this.recovering=null;this.writing=Promise.resolve();this.fallback=false;this.fallbackReason='';this.closed=false;this.vaultMaterial=null;this.vaultLoaded=false;}
  open(){return this.opening??=this.#open();}
  status(){return {mode:this.fallback?'fallback':this.db?'indexedDB':'pending',fallback:this.fallback,canRetry:Boolean(this.factory?.open),reason:this.fallbackReason,failedEngines:[...this.failures.keys()],count:this.keys.size};}
  #connectOnce(version){
@@ -92,14 +92,15 @@ export class KeyStore{
     if(!this.db.objectStoreNames.contains(KEY_STORE)){const next=this.db.version+1;this.db.close();this.db=null;this.db=await this.#connectOnce(next);}
     if(this.closed){try{this.db.close();}catch{}this.db=null;return this;}
     this.#watch(this.db);
-    rows=await this.#run('readonly',store=>store.getAll());
+    const openReadTimeout=this.openTimeout>0?Math.min(this.txTimeout||this.openTimeout,this.openTimeout):this.txTimeout;
+    rows=await this.#run('readonly',store=>store.getAll(),openReadTimeout);
     lastError=null;
     break;
    }catch(error){
     try{this.db?.close();}catch{}
     this.db=null;
     lastError=error;
-    if(PERMANENT_OPEN_ERRORS.has(error?.name)||attempt===delays.length)break;
+    if(PERMANENT_OPEN_ERRORS.has(error?.name)||error?.code==='STORAGE_TIMEOUT'||attempt===delays.length)break;
    }
   }
   if(lastError)return this.#fallback(lastError,{silent});
@@ -222,11 +223,31 @@ export class KeyStore{
  close(){this.closed=true;this.db?.close();this.db=null;this.vaultMaterial=null;this.vaultLoaded=false;}
  #watch(db){db.onversionchange=()=>{db.close();if(this.db===db)this.db=null;};db.onclose=()=>{if(this.db===db)this.db=null;};}
  // A dropped connection (iPhone Safari or mobile WebView after backgrounding) is reopened once after a brief breath; nothing was written.
- async #run(mode,work){
+ async #run(mode,work,timeoutMs=this.txTimeout){
   if(!this.db&&!this.fallback)await this.#reconnect().catch(()=>{});
-  try{return await this.#once(mode,work);}
-  catch(error){if(!connectionLost(error)&&this.db)throw error;try{this.db?.close();}catch{}this.db=null;const pause=this.retryDelays[0]??0;if(pause>0)await wait(pause);await this.#reconnect();return this.#once(mode,work);}
+  try{return await this.#once(mode,work,timeoutMs);}
+  catch(error){if((!connectionLost(error)&&this.db)||error?.code==='STORAGE_TIMEOUT'||error?.name==='TimeoutError')throw error;try{this.db?.close();}catch{}this.db=null;const pause=this.retryDelays[0]??0;if(pause>0)await wait(pause);await this.#reconnect();return this.#once(mode,work,timeoutMs);}
  }
- #reconnect(){return new Promise((resolve,reject)=>{if(this.closed){reject(Error('密钥库已关闭'));return;}const req=this.factory.open(KEY_DB);req.onsuccess=()=>{const db=req.result;if(this.closed||!db.objectStoreNames.contains(KEY_STORE)){db.close();reject(Error('密钥库没有打开'));return;}this.db=db;this.#watch(db);resolve(db);};req.onerror=()=>reject(req.error);req.onblocked=()=>reject(Error('blocked'));});}
- #once(mode,work){return new Promise((resolve,reject)=>{if(!this.db){reject(Error('密钥库没有打开'));return;}let tx,result;try{tx=this.db.transaction(KEY_STORE,mode);const r=work(tx.objectStore(KEY_STORE));if(r&&'onsuccess' in r)r.onsuccess=()=>{result=r.result;};}catch(error){reject(error);return;}tx.oncomplete=()=>resolve(result);tx.onabort=tx.onerror=()=>reject(tx.error);});}
+ async #reconnect(){
+  if(this.closed)throw Error('密钥库已关闭');
+  const db=await this.#connectOnce(0);
+  if(this.closed||!db.objectStoreNames.contains(KEY_STORE)){try{db.close();}catch{}throw Error('密钥库没有打开');}
+  this.db=db;this.#watch(db);return db;
+ }
+ #once(mode,work,timeoutMs=this.txTimeout){
+  const db=this.db;
+  if(!db)return Promise.reject(Error('密钥库没有打开'));
+  const txHolder={tx:null};
+  const promise=new Promise((resolve,reject)=>{
+   let tx,result;
+   try{tx=db.transaction(KEY_STORE,mode);txHolder.tx=tx;const r=work(tx.objectStore(KEY_STORE));if(r&&'onsuccess' in r)r.onsuccess=()=>{result=r.result;};}
+   catch(error){reject(error);return;}
+   tx.oncomplete=()=>resolve(result);
+   tx.onabort=tx.onerror=()=>reject(tx.error||Error('密钥读写失败'));
+  });
+  return withIdbTimeout(promise,timeoutMs,{
+   label:'密钥库',
+   onTimeout:()=>{try{txHolder.tx?.abort?.();}catch{}if(this.db===db){try{db.close();}catch{}this.db=null;}},
+  });
+ }
 }

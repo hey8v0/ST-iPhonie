@@ -895,6 +895,9 @@ export function enginesApp(ctx) {
     if (!saved) return '';
     const auth = checkCustomKeyAuthorization(c.params, c.params.url, true);
     if (auth.ok) return '';
+    if (auth.code === 'KEY_ORIGIN_INVALID' || !auth.current) {
+      return `<div class="custom-report bad" data-custom-key-auth role="alert"><p><strong>已拦截密钥发送：接口地址格式不安全</strong></p><p class="hint">${esc(auth.message || '请填写完整的 http:// 或 https:// 地址，不能包含 user@host 或协议相对地址。')}</p><div class="actions">${btn('clear-key', icon('trash') + '清除旧密钥', 'text-button small')}</div></div>`;
+    }
     return `<div class="custom-report bad" data-custom-key-auth role="alert"><p><strong>已拦截密钥发送：接口域名已变化</strong></p><p class="hint">当前密钥授权给 <code>${esc(auth.bound)}</code>，新地址指向 <code>${esc(auth.current)}</code>。确认前不会向新域名发送已保存密钥，也不会绕过代理检查。</p><div class="actions">${btn('custom-authorize-origin', icon('unlock') + '确认授权新域名', 'secondary small')}${btn('clear-key', icon('trash') + '清除旧密钥', 'text-button small')}</div></div>`;
   }
   /** Collapsible AI emotion prompt rule for 自己的接口: overrides {{朗读规则}} for roles using this custom set. */

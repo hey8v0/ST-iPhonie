@@ -54,7 +54,7 @@ export function createChatSettingsSheets({
         if (action === 'me-set') { api.saveChatOptions({ profile: { [key]: b.dataset.value } }); d.body.innerHTML = draw(); render(); }
         if (action === 'me-buy') {
           const left = api.wallet().balance, price = Number(b.dataset.price);
-          if (!await ctx.confirm(`买下「${b.dataset.name}」？`, `¥${price}，零钱还有 ¥${yuan(left)}。买下以后一直能用。`)) return;
+          if (!await ctx.confirm(`买下「${b.dataset.name}」？`, `¥${price}，零钱还有 ¥${yuan(left)}。买下以后一直能用。`, {over: false})) return;
           api.buyDecoration(key, b.dataset.value); api.saveChatOptions({ profile: { [key]: b.dataset.value } });
           render(); ctx.notify('买下并换上了');
         }
@@ -122,7 +122,7 @@ export function createChatSettingsSheets({
     };
     const drop = async id => {
       const last = chatWindows(await api.listThreads(), base).length <= 1;
-      if (!await ctx.confirm(last && group ? '删除这个群聊？' : '删除这个聊天窗口？', last && group ? '这是群里最后一个窗口，删掉后这个群就没有了。' : '这个窗口里的聊天记录和记忆会删掉，别的窗口不受影响。')) return windowsSheet(base);
+      if (!await ctx.confirm(last && group ? '删除这个群聊？' : '删除这个聊天窗口？', last && group ? '这是群里最后一个窗口，删掉后这个群就没有了。' : '这个窗口里的聊天记录和记忆会删掉，别的窗口不受影响。', {over: false})) return windowsSheet(base);
       const wasOpen = id === getThreadId();
       await api.deleteThread(id);
       const next = currentWindow(await api.listThreads(), base);

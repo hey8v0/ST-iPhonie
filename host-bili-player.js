@@ -2,7 +2,7 @@ import { createBiliFullscreen } from './core/bili-fullscreen.js';
 // ST-iPhonie Original Floating PiP Card & Dynamic Audio Capsule on outer SillyTavern page.
 // Draggable anywhere on screen, inherits ST-iPhonie's own theme palette (no third-party pink clone look),
 // collapses to compact PiP or Dynamic Capsule so SillyTavern RP stays completely unobstructed.
-import { companionBiliImage, companionBiliStream, biliWatchingPrompt, formatDurationSec, formatPlayCount } from './core/companion.js';
+import { companionBiliImage, companionBiliStream, isSameOriginCompanion, biliWatchingPrompt, formatDurationSec, formatPlayCount } from './core/companion.js';
 
 const PROMPT_KEY = 'stTtsBiliWatch';
 const DANMAKU_LANES = 5;
@@ -219,11 +219,40 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     backend.emit?.('bili', { player: snapshot() });
   }
 
+  const hostMediaTickets = new Map();
+  function mediaAuth(routePath) {
+    const c = cfg();
+    if (isSameOriginCompanion(c)) return null;
+    const rec = hostMediaTickets.get(routePath);
+    if (rec && rec.exp > Date.now() + 15_000) return { ticket: rec.ticket };
+    return backend?.companionToken ? { token: backend.companionToken } : null;
+  }
+  function warmHostMediaTickets() {
+    const c = cfg();
+    if (isSameOriginCompanion(c) || typeof backend?.companionRequest !== 'function') {
+      hostMediaTickets.clear();
+      return;
+    }
+    for (const routePath of ['/bilibili/image', '/bilibili/stream']) {
+      const prev = hostMediaTickets.get(routePath);
+      if (prev && prev.exp > Date.now() + 45_000) continue;
+      backend.companionRequest('/proxy/ticket', { method: 'POST', body: { path: routePath }, timeoutMs: 4000 })
+        .then(res => {
+          if (typeof res?.ticket === 'string' && res.ticket) {
+            hostMediaTickets.set(routePath, { ticket: res.ticket, exp: Date.now() + Math.min(Number(res.expiresIn) || 240_000, 270_000) });
+          }
+        }).catch(() => {});
+    }
+  }
+  function hostImgSrc(raw) {
+    return raw ? companionBiliImage(cfg(), raw, mediaAuth('/bilibili/image')) : '';
+  }
+
   function updateMediaSession() {
     const ms = win?.navigator?.mediaSession;
     if (!ms || !state.video) return;
     try {
-      const cover = state.video.cover ? companionBiliImage(cfg(), state.video.cover) : '';
+      const cover = state.video.cover ? hostImgSrc(state.video.cover) : '';
       if (typeof win.MediaMetadata === 'function') {
         ms.metadata = new win.MediaMetadata({
           title: state.video.title || '放映室',
@@ -251,6 +280,7 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     const page = currentPage();
     return companionBiliStream(cfg(), {
       bvid: state.video.bvid, aid: state.video.aid, cid: page.cid || state.video.cid, mode,
+      ...(mediaAuth('/bilibili/stream') || {}),
     });
   }
 
@@ -566,7 +596,7 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
       mediaEl = null;
       safeStop(prev, { preserveAudioEl: state.audioOnly || bgAudioActive });
     }
-    const cover = state.video.cover ? companionBiliImage(cfg(), state.video.cover) : '';
+    const cover = state.video.cover ? hostImgSrc(state.video.cover) : '';
     if (state.audioOnly) {
       teardownBgAudio({ syncToVideo: false });
       stage.innerHTML = `<div class="st-bili-audio-box">
@@ -985,7 +1015,7 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
     if (miniSub) miniSub.textContent = `${state.audioOnly ? '纯音听' : '浮窗中'}${qNote}${state.chatTogether ? ' · 陪聊' : ''}`;
     const miniCover = root.querySelector('[data-bili-mini-cover]');
     if (miniCover) {
-      const src = v.cover ? companionBiliImage(cfg(), v.cover) : '';
+      const src = v.cover ? hostImgSrc(v.cover) : '';
       miniCover.hidden = !src;
       if (src) miniCover.src = src;
     }
@@ -1213,6 +1243,7 @@ export function createHostBiliPlayer({ context, settings, backend, notice = () =
 
   function open(payload = {}) {
     if (disposed) return null;
+    warmHostMediaTickets();
     const saved = cfg();
     state.open = true;
     state.docked = true;

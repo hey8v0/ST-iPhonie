@@ -24,7 +24,7 @@
   :root:not([data-floating]) .phone-dock .app-icon{min-height:46px}
   :root:not([data-floating]) .dots{padding:2px 0 4px}
   :root:not([data-floating]) .app-nav{height:calc(env(safe-area-inset-top,0px) + 44px);padding:env(safe-area-inset-top,0px) max(8px,env(safe-area-inset-right,0px)) 0 max(8px,env(safe-area-inset-left,0px))}
-  :root:not([data-floating]) .view{padding:0 max(18px,env(safe-area-inset-right,0px)) 28px max(18px,env(safe-area-inset-left,0px))}
+  :where(:root:not([data-floating])) .view{padding:0 max(18px,env(safe-area-inset-right,0px)) 28px max(18px,env(safe-area-inset-left,0px))}
   :root:not([data-floating]) .view:before{top:-44px}
   :root:not([data-floating]) .page-heading{margin:0 4px 12px}
   :root:not([data-floating]) .island{top:calc(env(safe-area-inset-top,0px) + 4px);display:none;box-shadow:0 8px 20px -6px rgba(0,0,0,.5)}

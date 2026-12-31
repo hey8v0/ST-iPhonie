@@ -34,9 +34,7 @@ function actorMatches(eventActor, memberName) {
   const a = normActor(eventActor);
   const b = normActor(memberName);
   if (!a || !b) return false;
-  if (a === b) return true;
-  if (a.length >= 2 && b.length >= 2 && (a.startsWith(b) || b.startsWith(a))) return true;
-  return false;
+  return a === b;
 }
 
 function relativeTimeLabel(at, now = Date.now()) {
@@ -75,26 +73,46 @@ export function normalizeLifeEvent(raw, { space = 'default', now = Date.now() } 
 /**
  * Space-scoped ring-buffered life memory store backed by optional Web Storage (with safe memory fallback).
  */
-export function createLifeMemoryStore({ storage = null, now = () => Date.now() } = {}) {
+export function createLifeMemoryStore({ storage = null, scope = '', now = () => Date.now() } = {}) {
+  const cleanScope = String(scope || '').trim();
+  const storageKey = cleanScope ? `${STORAGE_KEY}:${cleanScope}` : STORAGE_KEY;
   const spaces = new Map(); // spaceKey -> { updatedAt, events: LifeEvent[] }
+
+  function ingestObject(parsed, { replace = false } = {}) {
+    if (replace) spaces.clear();
+    if (!parsed || typeof parsed !== 'object') return;
+    for (const [k, entry] of Object.entries(parsed)) {
+      if (!entry || !Array.isArray(entry.events)) continue;
+      const cleanEvents = entry.events
+        .map(e => normalizeLifeEvent(e, { space: k, now: e?.at || now() }))
+        .filter(Boolean)
+        .slice(-MAX_EVENTS_PER_SPACE);
+      if (!cleanEvents.length) continue;
+      const prev = spaces.get(k);
+      if (!prev || replace) {
+        spaces.set(k, { updatedAt: Number(entry.updatedAt) || cleanEvents.at(-1).at, events: cleanEvents });
+      } else {
+        const byId = new Map(prev.events.map(e => [e.id, e]));
+        for (const e of cleanEvents) byId.set(e.id, e);
+        const merged = [...byId.values()].sort((a, b) => a.at - b.at).slice(-MAX_EVENTS_PER_SPACE);
+        spaces.set(k, { updatedAt: Math.max(prev.updatedAt || 0, Number(entry.updatedAt) || 0, merged.at(-1)?.at || 0), events: merged });
+      }
+    }
+  }
 
   function load() {
     if (!storage) return;
     try {
-      const raw = storage.getItem(STORAGE_KEY);
-      if (!raw) return;
-      const parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object') return;
-      for (const [k, entry] of Object.entries(parsed)) {
-        if (!entry || !Array.isArray(entry.events)) continue;
-        const cleanEvents = entry.events
-          .map(e => normalizeLifeEvent(e, { space: k, now: e?.at || now() }))
-          .filter(Boolean)
-          .slice(-MAX_EVENTS_PER_SPACE);
-        if (cleanEvents.length) {
-          spaces.set(k, { updatedAt: Number(entry.updatedAt) || cleanEvents.at(-1).at, events: cleanEvents });
-        }
+      let raw = storage.getItem(storageKey);
+      let migrated = false;
+      if (!raw && cleanScope) {
+        // Seamless one-time migration from legacy unscoped key when scoped key does not exist yet.
+        const legacy = storage.getItem(STORAGE_KEY);
+        if (legacy) { raw = legacy; migrated = true; }
       }
+      if (!raw) return;
+      ingestObject(JSON.parse(raw), { replace: true });
+      if (migrated && spaces.size) persist();
     } catch { /* ignore corrupted storage */ }
   }
 
@@ -108,8 +126,22 @@ export function createLifeMemoryStore({ storage = null, now = () => Date.now() }
       }
       const out = {};
       for (const [k, v] of spaces.entries()) out[k] = v;
-      storage.setItem(STORAGE_KEY, JSON.stringify(out));
+      storage.setItem(storageKey, JSON.stringify(out));
     } catch { /* ignore quota / private-mode storage failures */ }
+  }
+
+  function exportData() {
+    const out = {};
+    for (const [k, v] of spaces.entries()) {
+      out[k] = { updatedAt: v.updatedAt, events: v.events.map(e => ({ ...e, actors: [...e.actors] })) };
+    }
+    return out;
+  }
+
+  function importData(data, { replace = false } = {}) {
+    ingestObject(data, { replace });
+    persist();
+    return spaces.size;
   }
 
   load();
@@ -169,7 +201,12 @@ export function createLifeMemoryStore({ storage = null, now = () => Date.now() }
     const all = list(space, { limit: MAX_EVENTS_PER_SPACE }).filter(ev => ev.at >= cutoff);
     if (!all.length) return [];
     const memberList = (Array.isArray(members) ? members : []).map(x => String(x || '').trim()).filter(Boolean);
-    const involvesAnyMember = ev => ev.actors.some(a => memberList.some(m => actorMatches(a, m)));
+    const directAllowed = ev => {
+      if (!memberList.length || !ev.actors.length) return false;
+      if (memberList.length === 1) return ev.actors.some(a => actorMatches(a, memberList[0]));
+      // Group / multi-member audience: EVERY member present must be a participant of this direct private event.
+      return memberList.every(m => ev.actors.some(a => actorMatches(a, m)));
+    };
 
     const picked = [];
     let publicCount = 0;
@@ -180,7 +217,7 @@ export function createLifeMemoryStore({ storage = null, now = () => Date.now() }
       if (ev.scope === 'private') continue;
 
       if (audience === 'peek') {
-        if (ev.scope === 'direct' && involvesAnyMember(ev)) {
+        if (ev.scope === 'direct' && directAllowed(ev)) {
           picked.push(ev);
         } else if (ev.scope === 'public' && publicCount < maxPublicForPeek) {
           picked.push(ev);
@@ -190,7 +227,7 @@ export function createLifeMemoryStore({ storage = null, now = () => Date.now() }
       }
 
       if (audience === 'moments') {
-        if (ev.scope === 'public' || (ev.scope === 'direct' && involvesAnyMember(ev))) {
+        if (ev.scope === 'public' || (ev.scope === 'direct' && directAllowed(ev))) {
           picked.push(ev);
         }
         continue;
@@ -198,7 +235,7 @@ export function createLifeMemoryStore({ storage = null, now = () => Date.now() }
 
       // 'chat' | 'call'
       if (ev.scope === 'direct') {
-        if (involvesAnyMember(ev)) picked.push(ev);
+        if (directAllowed(ev)) picked.push(ev);
       } else if (ev.scope === 'public') {
         picked.push(ev);
       }
@@ -206,7 +243,7 @@ export function createLifeMemoryStore({ storage = null, now = () => Date.now() }
     return picked;
   }
 
-  return { record, list, clear, forAudience };
+  return { record, list, clear, forAudience, exportData, importData, storageKey };
 }
 
 /**

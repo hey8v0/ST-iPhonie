@@ -195,13 +195,13 @@ export function chunkSheet({ctx, api, onPick}) {
           if (!entry) return;
           if (key === 'rename') rename(gid);
           else if (key === 'ungroup') arrange(tree().flatMap(e => e.group?.id === gid ? e.styles.map(s => ({style: s})) : [e]));
-          else if (key === 'delete' && await ctx.confirm(`删除分类「${entry.group.name}」？`, `里面的 ${entry.styles.length} 个片段会一起删掉。只想拆开，用「解散」。`)) { const gone = new Set(entry.styles); save(draw().chunks.filter(c => !gone.has(c.id))); flip(paint); }
+          else if (key === 'delete' && await ctx.confirm(`删除分类「${entry.group.name}」？`, `里面的 ${entry.styles.length} 个片段会一起删掉。只想拆开，用「解散」。`, {over: true})) { const gone = new Set(entry.styles); save(draw().chunks.filter(c => !gone.has(c.id))); flip(paint); }
           return;
         }
         const c = draw().chunks.find(x => x.id === id);
         if (!c) return;
         if (key === 'edit') open(c);
-        else if (key === 'delete' && await ctx.confirm(`删除片段「${c.name}」？`, '提示词里写着它的地方会照原样发出去。')) { save(draw().chunks.filter(x => x.id !== id)); flip(paint); }
+        else if (key === 'delete' && await ctx.confirm(`删除片段「${c.name}」？`, '提示词里写着它的地方会照原样发出去。', {over: true})) { save(draw().chunks.filter(x => x.id !== id)); flip(paint); }
       } catch (error) { ctx.notify(error.message, {error: true}); }
     },
     bulk: [{key: 'group', label: '建分类', icon: 'layers'}, {key: 'delete', label: '删除', icon: 'trash', danger: true}],
@@ -209,7 +209,7 @@ export function chunkSheet({ctx, api, onPick}) {
       if (key === 'group') return makeGroup(ids);
       if (key !== 'delete') return;
       const gone = new Set(ids.flatMap(id => id.startsWith('g:') ? tree().find(e => e.group?.id === id.slice(2))?.styles || [] : [id]));
-      if (!await ctx.confirm(`删除这 ${gone.size} 个片段？`, '提示词里写着它们的地方会照原样发出去。')) return;
+      if (!await ctx.confirm(`删除这 ${gone.size} 个片段？`, '提示词里写着它们的地方会照原样发出去。', {over: true})) return;
       save(draw().chunks.filter(c => !gone.has(c.id))); flip(paint);
     }});
   d.onClose?.(() => swipe.dispose());

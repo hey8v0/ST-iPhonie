@@ -71,13 +71,16 @@ export function companionMusicBase(cfg) {
   return companionEndpoint(cfg, '/music');
 }
 
-export function companionBiliImage(cfg, rawUrl) {
+export function companionBiliImage(cfg, rawUrl, auth = null) {
   const clean = String(rawUrl || '').trim();
   if (!clean) return '';
-  return companionEndpoint(cfg, '/bilibili/image', { url: clean });
+  return companionEndpoint(cfg, '/bilibili/image', {
+    url: clean,
+    ...(auth?.ticket ? { ticket: auth.ticket } : auth?.token ? { token: auth.token } : {}),
+  });
 }
 
-export function companionBiliStream(cfg, { bvid = '', aid = 0, cid = 0, mode = 'video', qn = 64 } = {}) {
+export function companionBiliStream(cfg, { bvid = '', aid = 0, cid = 0, mode = 'video', qn = 64, ticket = '', token = '' } = {}) {
   const norm = mode === 'audio' ? 'audio' : mode === 'audio_mp4' ? 'audio_mp4' : mode === 'hd' ? 'hd' : 'video';
   return companionEndpoint(cfg, '/bilibili/stream', {
     ...(bvid ? { bvid } : {}),
@@ -85,6 +88,16 @@ export function companionBiliStream(cfg, { bvid = '', aid = 0, cid = 0, mode = '
     ...(cid ? { cid } : {}),
     mode: norm,
     qn,
+    ...(ticket ? { ticket } : token ? { token } : {}),
+  });
+}
+
+export function companionBiliLiveStream(cfg, rawUrl, auth = null) {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return '';
+  return companionEndpoint(cfg, '/bilibili/live/stream', {
+    url: clean,
+    ...(auth?.ticket ? { ticket: auth.ticket } : auth?.token ? { token: auth.token } : {}),
   });
 }
 

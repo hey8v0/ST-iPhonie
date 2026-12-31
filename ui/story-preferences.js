@@ -421,13 +421,21 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
         button.disabled = true;
         try {
           if (!await save(sheet)) return;
+          dirty = false;
           ctx.notify('剧情设置已保存');
           sheet.close();
           refresh();
         } finally { button.disabled = false; }
       }},
-      {label:'关闭',onClick:sheet=>sheet.close()},
-    ]);
+      {label:'关闭',onClick:sheet=>sheet.requestClose ? sheet.requestClose(null) : sheet.close()},
+    ], {
+      dialogOptions: {
+        beforeClose: async () => {
+          if (!dirty) return true;
+          return await ctx.confirm('放弃未保存的设置？', '关闭后会丢弃本次修改。可以取消，先保存设置。', { over: true });
+        },
+      },
+    });
     const root = d.body.querySelector('.story-preferences');
     const scroller = d.body.querySelector('[data-sheet-content]');
     const header = d.overlay.querySelector('.sheet-header h2');
@@ -807,16 +815,18 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
           if (presetAct === 'apply') {
             if (!selectedId) throw new Error('请先选择一套预设');
             await ctx.api.storyApplyPreset({ id: selectedId, asGlobal: true });
+            dirty = false;
             ctx.notify('已切换配置预设并同步为全聊天通用');
             d.close();
             refresh();
           } else if (presetAct === 'save-new') {
-            openSavePresetDialog(() => save(d), () => { d.close(); });
+            openSavePresetDialog(() => save(d), () => { dirty = false; d.close(); });
           } else if (presetAct === 'update') {
             if (!selectedId) throw new Error('请先选择要更新的自定义预设');
             if (!await ctx.confirm('覆盖这套剧情预设？', '这套已保存的预设会换成现在的设置，并应用到使用全局配置的聊天。', {over: true}) || !d.live) return;
             if (!await save(d)) return;
             await ctx.api.storySavePreset({ id: selectedId, asGlobal: true });
+            dirty = false;
             ctx.notify('已更新当前预设并同步为全局配置');
             d.close();
             refresh();
@@ -824,6 +834,7 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
             if (!selectedId) throw new Error('请先选择要删除的预设');
             if (!await ctx.confirm('删除这套配置预设？', '只删除预设条目，不会影响已生成的剧情记忆。',{over:true})) return;
             await ctx.api.storyDeletePreset(selectedId);
+            dirty = false;
             ctx.notify('预设已删除');
             d.close();
             refresh();
@@ -835,6 +846,7 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
       }
       if (e.target.closest('[data-action="import-legacy-facts"]')) {
         await ctx.api.storyImportLegacyFacts();
+        dirty = false;
         ctx.notify('旧版数据已导入为事实卡片');
         d.close();
         refresh();
@@ -847,10 +859,11 @@ export function showStorySettings({ctx,snap,openSheet,refresh,openArchiveDialog,
         await copyText(ctx.win, json);
         ctx.notify('配置 JSON 已复制到剪贴板');
       } else if (cfg === 'import') {
-        openImportConfigDialog(() => d.close());
+        openImportConfigDialog(() => { dirty = false; d.close(); });
       } else if (cfg === 'disable') {
         if (!await ctx.confirm('在当前聊天停用「剧情」？', '停用后不再向本聊天注入提示词或自动总结，已有数据会保留，随时可以重新开启。',{over:true})) return;
         await ctx.api.storyDisable();
+        dirty = false;
         ctx.notify('已在当前聊天停用「剧情」');
         d.close();
         refresh();

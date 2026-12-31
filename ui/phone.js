@@ -71,6 +71,7 @@ const APP_STYLES = {
   paint: ['paint-app.css', 'phone'],
   notes: ['notes-app.css', false],
   forum: ['forum-app.css', false],
+  guide: ['guide.css', false],
 };
 const APP_STYLE_TIMEOUT_MS = 2500;
 const APP_STYLE_RETRY_MS = 2000;
@@ -297,7 +298,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   const routeFor = name => findRoute(roleList(), name);
   const engineOf = name => { const r = routeFor(name); return r?.voice ? r.engine : 'none'; };
   let spaceSeq = 0, lastPartition = api.getState().chat?.partition || 'none';
-  const ctx = {api, doc, win, notify, dialog, confirm, help, lock, open, routeFor, engineOf, previewSide: side => previewSide(side), openPendingRole: name => openPendingRole(name), visible: isVisible, spaceSeq: () => spaceSeq,
+  const ctx = {api, doc, win, notify, dialog, confirm, help, lock, open, ensureStyle: name => ensureAppStyle(doc, name, win), routeFor, engineOf, previewSide: side => previewSide(side), openPendingRole: name => openPendingRole(name), visible: isVisible, spaceSeq: () => spaceSeq,
     editEngine: id => withView('engines', v => v.edit?.(id)), showSongDraft: id => { open('music'); withView('music', v => v.showDraft?.(id)); }, showPresetKind: kind => withView('presets', v => v.showKind?.(kind)), openDraw: request => { open('draw'); withView('draw', v => v.load?.(request)); },
     paintBase: (picture, done) => {
       open('paint');
@@ -660,7 +661,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     hideFastScroll();
     // The page an app draws next comes in from the left (ui/common.js).
     screen.dataset.navBack = String(Date.now());
-    if (sheet) { if (!sheet.onBack?.()) sheet.close(null); return; }
+    if (sheet) { if (!sheet.onBack?.()) { if (typeof sheet.requestClose === 'function') sheet.requestClose(null); else sheet.close(null); } return; }
     if (locked) { unlock(); return; }
     if (active && views.get(active)?.back?.()) return;
     if (returnStack.length) {
@@ -676,6 +677,10 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
     hideFastScroll();
     edgeBack?.cancel?.();
     closeSheets();
+    for (const overlayEl of screen.querySelectorAll('.album-viewer, .mask-editor')) {
+      overlayEl.querySelector('[data-close],[data-action="cancel"],[aria-label="关闭"],[aria-label="取消"]')?.click();
+      if (overlayEl.isConnected) overlayEl.remove();
+    }
     if (active) views.get(active)?.leave?.();
     locked = true;
     syncWallpaper();
@@ -1096,6 +1101,7 @@ export function createPhoneApp({window: win, api, mount = win.document.getElemen
   doc.addEventListener('keydown', e => {
     if (!typing(e.target) || e.key === 'Tab' || e.key === 'Escape') doc.documentElement.dataset.keyboard = 'true';
     if (e.key === 'Escape') {
+      if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
       e.preventDefault();
       if (sheet || locked || active) back(); else api.close();
     }

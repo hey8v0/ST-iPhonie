@@ -398,9 +398,10 @@ export function buildSourceValidityScope({
         const strippedTrim = stripPostReplyTags(rawTrim).trim();
         const rawHash = getHash(rawTrim);
         const strippedHash = getHash(strippedTrim);
+        const msgTripleHash = getHash(`${m.mes || ''}|${m.swipe_id ?? ''}|${!!m.is_user}`);
         const revOk = Boolean(
-            (srcEntry.revision && (srcEntry.revision === rawHash || srcEntry.revision === strippedHash))
-            || (srcEntry.memoryRevision && (srcEntry.memoryRevision === strippedHash || srcEntry.memoryRevision === rawHash)),
+            (srcEntry.revision && (srcEntry.revision === msgTripleHash || srcEntry.revision === rawHash || srcEntry.revision === strippedHash))
+            || (srcEntry.memoryRevision && (srcEntry.memoryRevision === strippedHash || srcEntry.memoryRevision === rawHash || srcEntry.memoryRevision === msgTripleHash)),
         );
         const variantOk = srcEntry.variant === undefined || srcEntry.variant === '' || sameVariant(String(srcEntry.variant), normalizeVariantKey(m));
         const ok = Boolean(revOk && variantOk);
@@ -446,20 +447,23 @@ export function buildSourceValidityScope({
                 : true;
         }
         // Live cryptographically verified evidence (textHash + swipeKey match live chat at `fl`)
-        // or restored original chronicle floor survives earlier rewind/deletion watermarks.
-        if (verifiedLive || isChronicleFloorIntactLive(fl)) return false;
+        // survives earlier rewind/deletion/mutation watermarks.
+        if (verifiedLive) return false;
+        // Un-fingerprinted legacy local auto-facts on a floor whose text/swipe was replaced after creation
+        // MUST stay isolated even if `chronicle.sources[fl]` was refreshed to the new swiped variant.
+        if (!ignoreMutation && !hasFingerprint && floorMutations) {
+            const mut = floorMutations[fl] || floorMutations[String(fl)];
+            if (mut && mut.mutated === true && (!timestamp || !mut.at || String(timestamp) <= String(mut.at))) {
+                return true;
+            }
+        }
+        // Restored original chronicle floor (not mutated) survives earlier rewind/deletion watermarks.
+        if (isChronicleFloorIntactLive(fl)) return false;
         // Discrete truncation events: each deletion records its OWN (cutoffFloor, timestamp) pair,
         // never merging an older floor with a later deletion's timestamp.
         for (let i = 0; i < rollbackEvents.length; i++) {
             const ev = rollbackEvents[i];
             if (fl >= ev.floor && (!timestamp || !ev.at || String(timestamp) <= String(ev.at))) {
-                return true;
-            }
-        }
-        // Un-fingerprinted legacy local auto-facts on a floor whose text/swipe was replaced after creation.
-        if (!ignoreMutation && !hasFingerprint && floorMutations) {
-            const mut = floorMutations[fl] || floorMutations[String(fl)];
-            if (mut && mut.mutated === true && (!timestamp || !mut.at || String(timestamp) <= String(mut.at))) {
                 return true;
             }
         }
@@ -1248,6 +1252,9 @@ export function buildSourceValidityScope({
                         if (sp.length >= 2 && futureText.includes(sp)) return false;
                     }
                 }
+            }
+            if (isStaticField && hasCleanHistoricalAsOf && totalUncoveredChars <= 2) {
+                return true;
             }
             return totalCoveredChars >= 2 && totalUncoveredChars <= 2;
         };

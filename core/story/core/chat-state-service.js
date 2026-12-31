@@ -121,14 +121,51 @@ export function createChatStateService({
     const sanitizedChatLengths = new WeakMap();
     const lastFullChatDigests = new WeakMap();
     const preRewindCheckpoints = new WeakMap();
+    const floorDigestCache = new WeakMap();
+    const fnvMixText = (hash, text) => {
+        let h = hash;
+        const s = String(text || '');
+        for (let i = 0; i < s.length; i += 1) {
+            h ^= s.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+        }
+        return h;
+    };
+    const getFloorDigest = m => {
+        if (!m || typeof m !== 'object') return 0x811c9dc5;
+        const name = String(m.name || '');
+        const isUser = Boolean(m.is_user);
+        const isSystem = Boolean(m.is_system);
+        const swipeId = String(m.swipe_id ?? m.swipeId ?? '');
+        const mes = String(m.mes || '');
+        const cached = floorDigestCache.get(m);
+        if (cached && cached.name === name && cached.isUser === isUser && cached.isSystem === isSystem && cached.swipeId === swipeId && cached.mes === mes) {
+            return cached.hash;
+        }
+        let h = 2166136261;
+        h = fnvMixText(h, name);
+        h = Math.imul(h ^ 0x1e, 16777619);
+        h = Math.imul(h ^ (isUser ? 1 : 0), 16777619);
+        h = Math.imul(h ^ (isSystem ? 2 : 0), 16777619);
+        h = Math.imul(h ^ 0x1d, 16777619);
+        h = fnvMixText(h, swipeId);
+        h = Math.imul(h ^ 0x1f, 16777619);
+        h = fnvMixText(h, mes);
+        const hash = h >>> 0;
+        floorDigestCache.set(m, { name, isUser, isSystem, swipeId, mes, hash });
+        return hash;
+    };
     const computeExactTimelineDigest = chatArr => {
         if (!Array.isArray(chatArr) || !chatArr.length) return '';
-        const parts = new Array(chatArr.length);
+        let h1 = Math.imul(2166136261 ^ chatArr.length, 16777619);
+        let h2 = 0x9e3779b9 ^ chatArr.length;
         for (let i = 0; i < chatArr.length; i += 1) {
-            const m = chatArr[i];
-            parts[i] = m ? `${m.name || ''}\0${!!m.is_user}\0${m.mes || ''}` : '';
+            const fh = getFloorDigest(chatArr[i]);
+            h1 = Math.imul(h1 ^ (fh ^ (i + 1)), 16777619);
+            h2 = Math.imul(h2 ^ fh, 2246822519);
+            h2 ^= (h2 >>> 13);
         }
-        return getHash(parts.join('\x01'));
+        return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
     };
     const normalizedFactsSet = new WeakSet();
     const isAlreadyNormalizedFacts = facts => Boolean(
@@ -552,7 +589,7 @@ export function createChatStateService({
         const currentLooseAnchor = computeLooseChatAnchor(sourceChat);
         const currentFloor1Id = floorIdentityAnchor(sourceChat, 1);
         const mainChat = normalizeChatId(rawMeta?.main_chat);
-        const guard = state.chatGuard && typeof state.chatGuard === 'object' ? state.chatGuard : (state.chatGuard = {});
+        let guard = state.chatGuard && typeof state.chatGuard === 'object' ? state.chatGuard : (state.chatGuard = {});
         const guardChatId = normalizeChatId(guard.ownerChatId);
         const isMetadataBranch = Boolean(mainChat && (!currentChatId || !sameNormalizedChatId(mainChat, currentChatId)));
         const uncleanedMetadataBranch = isMetadataBranch && normalizeChatId(guard.branchCleanedFor) !== (currentChatId || mainChat);
@@ -612,6 +649,8 @@ export function createChatStateService({
                 lastPrunedReason: '检测到当前聊天与旧存档不属于同一对话，已自动清理串入的旧记忆与剧情事实',
             };
             if (isChatReady?.() !== false) saveState();
+            preRewindCheckpoints.delete(state);
+            lastFullChatDigests.delete(state);
             sanitizedChatLengths.set(state, chatLength);
             return;
         }
@@ -650,6 +689,12 @@ export function createChatStateService({
                 if (currentFloor1Id) guard.ownerFloorIdAnchor = currentFloor1Id;
                 if (floorShiftApplied) saveState();
             }
+            if (chatLength > 0) {
+                lastFullChatDigests.set(state, {
+                    length: chatLength,
+                    digest: computeExactTimelineDigest(sourceChat),
+                });
+            }
             return;
         }
         const branchCheck = detectBranchDivergence(state, sourceChat, { isBranch: branchedCopy });
@@ -658,30 +703,75 @@ export function createChatStateService({
         // If returning to the exact pre-rewind non-diverged timeline (same chat, same length & exact message digest,
         // no mid-chat floor shift, and no new facts revision written on an alternate continuation), restore checkpoint cleanly!
         let restoredPreRewindCheckpoint = false;
-        const existingCp = preRewindCheckpoints.get(state);
+        let cpMap = preRewindCheckpoints.get(state) || null;
         if (floorShiftApplied || branchedCopy || branchCheck.diverged) {
             preRewindCheckpoints.delete(state);
-        } else if (existingCp && chatLength === existingCp.length) {
+            cpMap = null;
+        } else if (cpMap && cpMap.has(chatLength)) {
+            const existingCp = cpMap.get(chatLength);
             const curDigest = computeExactTimelineDigest(sourceChat);
-            if (curDigest && curDigest === existingCp.digest && (state.facts?.revision ?? 0) === existingCp.postSanitizeFactsRevision) {
+            const curRev = state.facts?.revision ?? 0;
+            if (curDigest && curDigest === existingCp.digest && curRev === existingCp.postSanitizeFactsRevision) {
                 state.facts = structuredClone(existingCp.facts);
                 normalizedFactsSet.add(state.facts);
                 state.storySummaries = structuredClone(existingCp.storySummaries);
                 state.stageSummaries = structuredClone(existingCp.stageSummaries);
                 state.epicSummaries = structuredClone(existingCp.epicSummaries);
+                if (Array.isArray(existingCp.coveredBlockHashes)) {
+                    state.coveredBlockHashes = structuredClone(existingCp.coveredBlockHashes);
+                }
+                if (Array.isArray(existingCp.coveredStageHashes)) {
+                    state.coveredStageHashes = structuredClone(existingCp.coveredStageHashes);
+                }
+                if (existingCp.summaryOverlay !== undefined) {
+                    state.summaryOverlay = structuredClone(existingCp.summaryOverlay);
+                }
+                if (existingCp.archiveView !== undefined) {
+                    state.archiveView = structuredClone(existingCp.archiveView);
+                }
                 if (existingCp.economyLedger !== undefined) {
                     state.economyLedger = structuredClone(existingCp.economyLedger);
                 }
+                if (existingCp.chatGuard && typeof existingCp.chatGuard === 'object') {
+                    const liveGuard = state.chatGuard && typeof state.chatGuard === 'object' ? state.chatGuard : {};
+                    const restoredGuard = structuredClone(existingCp.chatGuard);
+                    if (liveGuard.ownerIntegrity) restoredGuard.ownerIntegrity = liveGuard.ownerIntegrity;
+                    if (liveGuard.ownerChatId) restoredGuard.ownerChatId = liveGuard.ownerChatId;
+                    if (liveGuard.ownerScope) restoredGuard.ownerScope = liveGuard.ownerScope;
+                    if (liveGuard.ownerAnchor) restoredGuard.ownerAnchor = liveGuard.ownerAnchor;
+                    restoredGuard.lastKnownLength = chatLength;
+                    state.chatGuard = restoredGuard;
+                    guard = state.chatGuard;
+                }
+                if (Array.isArray(existingCp.chronicleSources)) {
+                    state.chronicle = state.chronicle && typeof state.chronicle === 'object' ? state.chronicle : {};
+                    state.chronicle.sources = structuredClone(existingCp.chronicleSources);
+                }
                 restoredPreRewindCheckpoint = true;
+                const restoredRev = state.facts?.revision ?? 0;
+                cpMap.delete(chatLength);
+                for (const [lenKey, cp] of cpMap.entries()) {
+                    if (lenKey <= chatLength) {
+                        cpMap.delete(lenKey);
+                    } else if (cp.postSanitizeFactsRevision === curRev) {
+                        cp.postSanitizeFactsRevision = restoredRev;
+                    }
+                }
+                if (!cpMap.size) { preRewindCheckpoints.delete(state); cpMap = null; }
+            } else {
+                // Alternate continuation at same length: discard this and longer checkpoints so alternate branch cannot restore stale memory.
+                for (const lenKey of [...cpMap.keys()]) {
+                    if (lenKey >= chatLength) cpMap.delete(lenKey);
+                }
+                if (!cpMap.size) { preRewindCheckpoints.delete(state); cpMap = null; }
             }
-            preRewindCheckpoints.delete(state);
         }
 
         const prevFull = lastFullChatDigests.get(state);
         const shouldSnapshotPreRewind = !floorShiftApplied && !branchedCopy && !branchCheck.diverged
             && Number.isInteger(previousLength) && chatLength > 0 && chatLength < previousLength
-            && prevFull && prevFull.length === previousLength
-            && (!existingCp || previousLength >= existingCp.length);
+            && prevFull && prevFull.length === previousLength;
+        const preSanitizeFactsRevision = state.facts?.revision ?? 0;
         const pendingPreRewindBase = shouldSnapshotPreRewind
             ? {
                 length: previousLength,
@@ -690,7 +780,13 @@ export function createChatStateService({
                 storySummaries: structuredClone(state.storySummaries),
                 stageSummaries: structuredClone(state.stageSummaries),
                 epicSummaries: structuredClone(state.epicSummaries),
+                coveredBlockHashes: structuredClone(state.coveredBlockHashes || []),
+                coveredStageHashes: structuredClone(state.coveredStageHashes || []),
+                ...(state.summaryOverlay ? { summaryOverlay: structuredClone(state.summaryOverlay) } : {}),
+                ...(state.archiveView ? { archiveView: structuredClone(state.archiveView) } : {}),
                 ...(state.economyLedger ? { economyLedger: structuredClone(state.economyLedger) } : {}),
+                ...(state.chatGuard ? { chatGuard: structuredClone(state.chatGuard) } : {}),
+                ...(Array.isArray(state.chronicle?.sources) ? { chronicleSources: structuredClone(state.chronicle.sources) } : {}),
             }
             : null;
 
@@ -713,16 +809,34 @@ export function createChatStateService({
                 cutoffFloor: effectiveMaxId,
                 divergedSummaryHashes: branchCheck.divergedSummaryHashes,
             });
+            const postRev = state.facts?.revision ?? 0;
+            if (cpMap && !branchedCopy && !branchCheck.diverged && Number.isInteger(previousLength) && chatLength < previousLength) {
+                for (const cp of cpMap.values()) {
+                    if (cp.postSanitizeFactsRevision === preSanitizeFactsRevision) {
+                        cp.postSanitizeFactsRevision = postRev;
+                    }
+                }
+            }
             if (pendingPreRewindBase) {
-                preRewindCheckpoints.set(state, {
+                if (!cpMap) {
+                    cpMap = new Map();
+                    preRewindCheckpoints.set(state, cpMap);
+                }
+                cpMap.set(pendingPreRewindBase.length, {
                     ...pendingPreRewindBase,
-                    postSanitizeFactsRevision: state.facts?.revision ?? 0,
+                    postSanitizeFactsRevision: postRev,
                 });
+                if (cpMap.size > 6) {
+                    const keys = [...cpMap.keys()].sort((a, b) => a - b);
+                    while (cpMap.size > 6 && keys.length) cpMap.delete(keys.shift());
+                }
             }
         } else if (restoredPreRewindCheckpoint) {
             const parts = getInjectionMemoryParts(state);
             state.generatedMemory = parts.memory;
             state.injection.content = renderInjectionContent(state);
+            sanitized = true;
+            if (isChatReady?.() !== false) saveState();
         }
         if (!branchedCopy && !branchCheck.diverged && chatLength > 0) {
             lastFullChatDigests.set(state, {

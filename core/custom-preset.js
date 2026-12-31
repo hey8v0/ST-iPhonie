@@ -98,16 +98,31 @@ export function checkCustomKeyAuthorization(params, targetUrl, hasKey = true) {
   if (!hasKey) return {ok: true, bound: String(params?.keyOrigin || '').toLowerCase(), current: customUpstreamOrigin(targetUrl)};
   const bound = String(params?.keyOrigin || '').trim().toLowerCase();
   const current = customUpstreamOrigin(targetUrl);
-  if (bound && current && bound !== current) {
+  if (!current) {
+    return {
+      ok: false,
+      code: 'KEY_ORIGIN_INVALID',
+      reason: 'invalid_origin',
+      bound,
+      boundOrigin: bound,
+      current: '',
+      currentOrigin: '',
+      message: '接口地址格式不安全或缺少合法协议与域名（例如包含 user@host、协议相对地址或非法协议），为防止 API Key 泄露已拒绝发送请求。请填写完整的 http:// 或 https:// 地址。'
+    };
+  }
+  if (bound && bound !== current) {
     return {
       ok: false,
       code: 'KEY_ORIGIN_MISMATCH',
+      reason: 'origin_mismatch',
       bound,
+      boundOrigin: bound,
       current,
+      currentOrigin: current,
       message: `接口域名已从「${bound}」变为「${current}」，为防止 API Key 泄露给其他服务器，已暂停携带密钥请求。请在引擎页确认授权新域名，或重新填写密钥。`
     };
   }
-  return {ok: true, bound, current};
+  return {ok: true, bound, boundOrigin: bound, current, currentOrigin: current};
 }
 
 /** Validates and normalizes a declarative presetControls list (JSON string or array). */
@@ -443,14 +458,15 @@ export function applyPresetDefinition(existingParams = {}, nextPreset = {}, {
   }
   merged.controlValues = Object.keys(keptOverrides).length ? JSON.stringify(keptOverrides) : '';
 
-  // Domain-bound key security: if a saved key already exists and the upstream origin changed,
-  // keep the previous authorized origin so runtime blocks sending the key until user explicitly confirms.
+  // Domain-bound key security: if a saved key already exists and the upstream origin changed, became invalid,
+  // or was previously unbound while importing an external preset URL, never silently trust the new origin.
   let originChanged = false;
-  if (hasSavedKey && prevOrigin && nextOrigin && prevOrigin !== nextOrigin) {
+  if (hasSavedKey && prevOrigin && (!nextOrigin || prevOrigin !== nextOrigin)) {
     merged.keyOrigin = prevOrigin;
     originChanged = true;
   } else if (hasSavedKey && !prevOrigin && nextOrigin) {
-    merged.keyOrigin = nextOrigin;
+    merged.keyOrigin = '';
+    originChanged = true;
   } else {
     merged.keyOrigin = String(existingParams.keyOrigin || '');
   }

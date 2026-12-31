@@ -74,14 +74,21 @@ export function journalApp(ctx) {
   let loadEpoch = 0;
   const itemUrls = objectURLs(win, { max: 80 });
 
+  const scopedKey = base => {
+    const sc = String(api.getState?.()?.scope || '').trim();
+    return sc ? `${base}:${sc}` : base;
+  };
   const readPortraitMode = () => {
-    try { return win.localStorage.getItem(PORTRAIT_KEY) === 'avatar' ? 'avatar' : 'sprite'; }
-    catch { return 'sprite'; }
+    try {
+      const k = scopedKey(PORTRAIT_KEY);
+      const val = win.localStorage.getItem(k) ?? (k !== PORTRAIT_KEY ? win.localStorage.getItem(PORTRAIT_KEY) : null);
+      return val === 'avatar' ? 'avatar' : 'sprite';
+    } catch { return 'sprite'; }
   };
   let portraitMode = readPortraitMode();
   const setPortraitMode = mode => {
     portraitMode = mode === 'avatar' ? 'avatar' : 'sprite';
-    try { win.localStorage.setItem(PORTRAIT_KEY, portraitMode); } catch { /* ignore */ }
+    try { win.localStorage.setItem(scopedKey(PORTRAIT_KEY), portraitMode); } catch { /* ignore */ }
   };
 
   const normalizeLook = raw => {
@@ -93,12 +100,14 @@ export function journalApp(ctx) {
   };
   const readHeroLooks = () => {
     try {
-      const parsed = JSON.parse(win.localStorage.getItem(HERO_LOOKS_KEY) || '{}');
+      const k = scopedKey(HERO_LOOKS_KEY);
+      const raw = win.localStorage.getItem(k) ?? (k !== HERO_LOOKS_KEY ? win.localStorage.getItem(HERO_LOOKS_KEY) : null);
+      const parsed = JSON.parse(raw || '{}');
       const byChat = {};
       if (parsed?.byChat && typeof parsed.byChat === 'object') {
-        for (const [k, val] of Object.entries(parsed.byChat)) {
+        for (const [ck, val] of Object.entries(parsed.byChat)) {
           const clean = normalizeLook(val);
-          if (k && clean) byChat[k] = clean;
+          if (ck && clean) byChat[ck] = clean;
         }
       }
       const recent = Array.isArray(parsed?.recent)
@@ -116,7 +125,7 @@ export function journalApp(ctx) {
       state.byChat = Object.fromEntries(entries.slice(0, HERO_CHATS_LIMIT));
     }
     state.recent = (state.recent || []).filter(x => x && x.kind !== 'avatar').slice(0, HERO_RECENT_LIMIT);
-    try { win.localStorage.setItem(HERO_LOOKS_KEY, JSON.stringify(state)); } catch { /* ignore */ }
+    try { win.localStorage.setItem(scopedKey(HERO_LOOKS_KEY), JSON.stringify(state)); } catch { /* ignore */ }
   };
   const activeChatKey = () => String(snap?.chatKey || lastChatKey || '').trim();
   const lookUrlOf = entry => {
@@ -300,7 +309,7 @@ export function journalApp(ctx) {
           <strong>${icon('pin')}<span>${esc(loc)}</span>${metaParts ? `<em>${esc(metaParts)}</em>` : ''}</strong>
         </div>
       </div>
-      <button type="button" class="jn-hud-cal-btn" data-action="go-calendar" aria-label="打开剧情日历">${icon('calendar')}<span>${esc(calShort)}</span></button>
+      ${!(tab === 'world' && worldSub === 'calendar') ? `<button type="button" class="jn-hud-cal-btn" data-action="go-calendar" aria-label="打开剧情日历">${icon('calendar')}<span>${esc(calShort)}</span></button>` : ''}
     </div>`;
   }
 
@@ -818,7 +827,7 @@ export function journalApp(ctx) {
         ${icon('calendar')}<span><strong>剧情日历与历法设置</strong><small>切换公历/架空历法/副本倒计时，控制是否影响正文</small></span>
       </button>
       <button type="button" class="list-row" data-menu="cal-dice">
-        ${icon('dice')}<span><strong>世界事件骰子</strong><small>0 API 离线摇 3 条偶发事件，或让 AI 结合剧情定制</small></span>
+        ${icon('dice')}<span><strong>世界事件骰子</strong><small>免接口本地摇 3 条偶发事件，或让 AI 结合剧情定制</small></span>
       </button>
       <button type="button" class="list-row" data-menu="hero-look">
         ${icon('person')}<span><strong>主角立绘设置</strong><small>支持全局默认或按当前聊天单独设置，换卡互不干扰</small></span>
@@ -870,6 +879,14 @@ export function journalApp(ctx) {
       else if (act === 'story') ctx.open('story');
       else if (act === 'reset-journal') {
         if (!await ctx.confirm('清空当前聊天的手账记录？', '只重置当前聊天在手账里保存的物品、任务、地点、备注、日历与隐藏人物，不影响酒馆原聊天、MVU 变量与角色 App。')) return;
+        const ck = activeChatKey();
+        if (ck) {
+          const looks = readHeroLooks();
+          if (looks.byChat && Object.hasOwn(looks.byChat, ck)) {
+            delete looks.byChat[ck];
+            saveHeroLooks(looks);
+          }
+        }
         snap = await api.journalDeleteManual?.('reset', '');
         activeCharId = '';
         detailCharId = '';
@@ -1067,7 +1084,7 @@ export function journalApp(ctx) {
          ${field('认知秘密（选填）', input('m-secret', preset.secret || '', 'text', 'maxlength="160" placeholder="TA 知道但别人不知道的事"'))}
          ${field('手账备注', textArea('m-memo', preset.memo || '', 'rows="3" maxlength="240"'))}`;
 
-    const d = ctx.dialog(titles[kind] || '记一笔', `<div class="group pad">${body}</div><div class="savebar">${btn('m-save', '保存', 'primary')}</div>`);
+    const d = ctx.dialog(titles[kind] || '记一笔', `<div class="group pad">${body}</div><div class="actions">${btn('m-save', '保存', 'primary')}</div>`);
     d.body.addEventListener('click', async e => {
       if (!e.target.closest('[data-action=m-save]')) return;
       const val = k => d.body.querySelector(`[data-field=${k}]`)?.value ?? '';

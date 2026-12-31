@@ -16,12 +16,63 @@ export const lostError = cause => Object.assign(new Error(`${LOST_MESSAGE}。重
 /** A moment before reconnecting: WebKit's storage process may be starting again. */
 export const breath = () => new Promise(resolve => setTimeout(resolve, 150));
 
+export const IDB_OPEN_TIMEOUT_MS = 4000;
+export const IDB_TX_TIMEOUT_MS = 6000;
+
+export function timeoutError(label = '本地存储') {
+  return Object.assign(
+    new Error(`${label}一直没有回应（可能是浏览器后台挂起或被另一标签页占用），请稍后重试或刷新页面`),
+    {code: 'STORAGE_TIMEOUT', name: 'TimeoutError'},
+  );
+}
+
+/** Races an IndexedDB open/transaction promise against a bounded timeout so hung WebKit IDB never deadlocks callers. */
+export async function withIdbTimeout(promise, ms, {label = '本地存储', onTimeout = null, onLate = null} = {}) {
+  if (!(Number.isFinite(ms) && ms > 0)) return promise;
+  let timer = null, timedOut = false;
+  const watched = Promise.resolve(promise).then(
+    value => {
+      if (timedOut && typeof onLate === 'function') { try { onLate(value); } catch {} }
+      return value;
+    },
+    err => {
+      if (timedOut) return undefined;
+      throw err;
+    },
+  );
+  try {
+    return await Promise.race([
+      watched,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          try { onTimeout?.(); } catch {}
+          reject(timeoutError(label));
+        }, ms);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
+}
+
 const STORES = {'st-tts-library-v1': '资料库（相册、收藏、备忘录）', 'st-tts-audio-v1': '语音缓存', 'st-iphonie-chats-v1': '聊天记录', 'st-iphonie-moments-v1': '朋友圈', 'st-iphonie-apps-v1': '论坛、查手机、账本', 'st-iphonie-memory-v1': '记忆', 'st-iphonie-sounds-v1': '音效', 'st-iphonie-music-v1': '音乐和写的歌', 'st-iphonie-paint': '画画的作品'};
 const within = async (work, ms = 4000, onLate = () => {}) => {
   let timer, expired = false;
-  const watched = Promise.resolve(work).then(value => { if (expired) onLate(value); return value; });
-  try { return await Promise.race([watched, new Promise((_, reject) => { timer = setTimeout(() => { expired = true; reject(Object.assign(Error('一直没有回应'), {name: 'Timeout'})); }, ms); })]); }
-  finally { clearTimeout(timer); }
+  const watched = Promise.resolve(work).then(
+    value => { if (expired) onLate(value); return value; },
+    err => { if (expired) return undefined; throw err; },
+  );
+  try {
+    return await Promise.race([
+      watched,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => { expired = true; reject(Object.assign(Error('一直没有回应'), {name: 'Timeout'})); }, ms);
+        timer.unref?.();
+      }),
+    ]);
+  } finally { clearTimeout(timer); }
 };
 const done = request => new Promise((resolve, reject) => { request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); });
 /** Opens a store as it is, or null when there is none. It is never made here: an empty one under that name would stay without its tables. */
