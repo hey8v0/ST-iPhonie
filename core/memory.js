@@ -10,6 +10,7 @@
 // No DOM, storage or network here: the plans, the prompts, the parsers, the search and the texts sent to the model.
 import {promptText, promptOn} from './prompt-rules.js';
 import {messageLine} from './chat.js';
+import {formatStoryStamp} from './prompt-time.js';
 import {filterTextForAudience} from './story/temporal/audience-filter.js';
 import {MEMORY_LIMITS, defaultMemory, normalizeMemory, clampMemoryCount as count} from './memory-settings.js';
 export {MEMORY_LIMITS, defaultMemory, normalizeMemory};
@@ -437,11 +438,19 @@ const clip = (value, max) => String(value ?? '').slice(0, max);
 export function cleanBook(b, at = Date.now()) {
   const threadId = clip(b?.threadId, 512);
   if (!threadId) throw Error('不知道是哪段聊天的记忆');
-  const nodes = (Array.isArray(b.nodes) ? b.nodes : []).slice(-MEMORY_LIMITS.nodes).map(n => ({
-    id: clip(n?.id, 100) || crypto.randomUUID(), level: count(n?.level, [0, 9], 0), text: clip(n?.text, MEMORY_LIMITS.text).trim(),
-    from: Number(n?.from) || 0, to: Number(n?.to) || 0, count: count(n?.count, [0, 100000], 0),
-    covers: (Array.isArray(n?.covers) ? n.covers : []).map(x => clip(x, 100)).slice(0, 50), coveredBy: clip(n?.coveredBy, 100), at: Number(n?.at) || at, ...(n?.edited ? {edited: true} : {})
-  })).filter(n => n.text);
+  const cleanFloor = v => Number.isInteger(v) && v >= 0 ? v : null;
+  const nodes = (Array.isArray(b.nodes) ? b.nodes : []).slice(-MEMORY_LIMITS.nodes).map(n => {
+    const storyFrom = clip(n?.storyFrom, 48).trim(), storyTo = clip(n?.storyTo, 48).trim();
+    const floorFrom = cleanFloor(n?.floorFrom), floorTo = cleanFloor(n?.floorTo);
+    return {
+      id: clip(n?.id, 100) || crypto.randomUUID(), level: count(n?.level, [0, 9], 0), text: clip(n?.text, MEMORY_LIMITS.text).trim(),
+      from: Number(n?.from) || 0, to: Number(n?.to) || 0, count: count(n?.count, [0, 100000], 0),
+      covers: (Array.isArray(n?.covers) ? n.covers : []).map(x => clip(x, 100)).slice(0, 50), coveredBy: clip(n?.coveredBy, 100), at: Number(n?.at) || at,
+      ...(storyFrom ? {storyFrom} : {}), ...(storyTo ? {storyTo} : {}),
+      ...(floorFrom !== null ? {floorFrom} : {}), ...(floorTo !== null ? {floorTo} : {}),
+      ...(n?.edited ? {edited: true} : {}),
+    };
+  }).filter(n => n.text);
   const ids = new Set(nodes.map(n => n.id));
   for (const n of nodes) { if (n.coveredBy && !ids.has(n.coveredBy)) n.coveredBy = ''; n.covers = n.covers.filter(x => ids.has(x)); }
   return {id: bookId(threadId), kind: 'memory', threadId, name: clip(b.name, 60), at, through: clip(b.through, 512), throughAt: Number(b.throughAt) || 0, nodes};
@@ -481,10 +490,22 @@ export function nextMerge(book, {stage = 5, epic = 4} = {}) {
 export function addNode(book, node, {through = null} = {}) {
   const out = structuredClone(book), id = crypto.randomUUID(), at = Date.now();
   const covers = (node.covers || []).filter(x => out.nodes.some(n => n.id === x));
-  const from = covers.length ? Math.min(...covers.map(x => out.nodes.find(n => n.id === x).from)) : node.from;
-  const to = covers.length ? Math.max(...covers.map(x => out.nodes.find(n => n.id === x).to)) : node.to;
-  const total = covers.length ? covers.reduce((s, x) => s + (out.nodes.find(n => n.id === x).count || 0), 0) : node.count;
-  out.nodes.push({id, level: node.level, text: clip(node.text, MEMORY_LIMITS.text).trim(), from, to, count: total, covers, coveredBy: '', at});
+  const coveredNodes = covers.map(x => out.nodes.find(n => n.id === x)).sort((a, b) => a.from - b.from);
+  const from = coveredNodes.length ? Math.min(...coveredNodes.map(n => n.from)) : node.from;
+  const to = coveredNodes.length ? Math.max(...coveredNodes.map(n => n.to)) : node.to;
+  const total = coveredNodes.length ? coveredNodes.reduce((s, n) => s + (n.count || 0), 0) : node.count;
+  const storyFrom = clip(coveredNodes.length ? (coveredNodes.find(n => n.storyFrom)?.storyFrom || '') : node.storyFrom, 48).trim();
+  const storyTo = clip(coveredNodes.length ? ([...coveredNodes].reverse().find(n => n.storyTo || n.storyFrom)?.storyTo || [...coveredNodes].reverse().find(n => n.storyFrom)?.storyFrom || '') : node.storyTo, 48).trim();
+  const floors = coveredNodes.length
+    ? coveredNodes.flatMap(n => [n.floorFrom, n.floorTo].filter(v => Number.isInteger(v) && v >= 0))
+    : [node.floorFrom, node.floorTo].filter(v => Number.isInteger(v) && v >= 0);
+  const floorFrom = floors.length ? Math.min(...floors) : null;
+  const floorTo = floors.length ? Math.max(...floors) : null;
+  out.nodes.push({
+    id, level: node.level, text: clip(node.text, MEMORY_LIMITS.text).trim(), from, to, count: total, covers, coveredBy: '', at,
+    ...(storyFrom ? {storyFrom} : {}), ...(storyTo ? {storyTo} : {}),
+    ...(floorFrom !== null ? {floorFrom} : {}), ...(floorTo !== null ? {floorTo} : {}),
+  });
   for (const n of out.nodes) if (covers.includes(n.id)) n.coveredBy = id;
   if (through) { out.through = through.id; out.throughAt = through.at; }
   out.at = at;
@@ -527,18 +548,25 @@ export function pruneBook(book, gone, left) {
 const pad = n => String(n).padStart(2, '0');
 export function day(at) { const d = new Date(at); return `${d.getMonth() + 1}月${d.getDate()}日`; }
 export function span(from, to) { const a = day(from), b = day(to); return a === b ? a : `${a}–${b}`; }
+const storySpanOf = n => {
+  const a = String(n?.storyFrom || '').trim(), b = String(n?.storyTo || '').trim();
+  if (a && b) return a === b ? a : `${a}–${b}`;
+  return a || b || '';
+};
 const clock = at => { const d = new Date(at); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 /** Messages as lines, with the date written where a new day starts and the time on each line. */
-export function transcript(messages, user, {timestamps = true} = {}) {
-  let last = '';
+export function transcript(messages, user, {timestamps = true, storyTimestamps = false} = {}) {
+  let last = '', lastStory = '';
   const out = [];
   for (const m of messages) {
     const line = messageLine(m, user);
     if (!line) continue;
-    if (!timestamps) { out.push(line); continue; }
+    const storyTag = storyTimestamps ? formatStoryStamp(m?.storyTime) : '';
+    const storyPrefix = storyTag && storyTag !== lastStory ? (lastStory = storyTag, `${storyTag} `) : '';
+    if (!timestamps) { out.push(`${storyPrefix}${line}`); continue; }
     const today = day(m.at);
     if (today !== last) { out.push(`【${today}】`); last = today; }
-    out.push(`${clock(m.at)} ${line}`);
+    out.push(`${clock(m.at)} ${storyPrefix}${line}`);
   }
   return out.join('\n');
 }
@@ -551,12 +579,17 @@ export function buildMemoryRequest({prompts = {}, level, messages = [], nodes = 
   const where = group ? `群聊「${who}」` : `${user}和${who}的手机聊天`;
   const timestamps = promptOn(prompts, 'now');
   if (level === 0) {
+    const storyTimestamps = (messages || []).some(m => String(m?.storyTime || '').trim());
     return [{role: 'system', content: promptText(prompts, 'memory', 'system', {'摘要': true, '哪里': where})},
-      {role: 'user', content: `聊天记录：\n${transcript(messages, user, {timestamps})}`}];
+      {role: 'user', content: `聊天记录：\n${transcript(messages, user, {timestamps, storyTimestamps})}`}];
   }
   const system = promptText(prompts, 'memory', 'system', {'哪里': where, '下一层': levelName(level - 1), '这一层': levelName(level), '字数': level === 1 ? '300 到 700 字' : '400 到 900 字'});
   return [{role: 'system', content: system},
-    {role: 'user', content: nodes.map(n => `【${levelName(n.level)}${timestamps ? ' · ' + span(n.from, n.to) : ''}】\n${n.text}`).join('\n\n')}];
+    {role: 'user', content: nodes.map(n => {
+      const sSpan = storySpanOf(n);
+      const label = timestamps ? span(n.from, n.to) : sSpan;
+      return `【${levelName(n.level)}${label ? ' · ' + label : ''}】\n${n.text}`;
+    }).join('\n\n')}];
 }
 /** The written text: think blocks, code fences and a stray heading line dropped. */
 export function parseMemory(reply) {
@@ -567,7 +600,7 @@ export function parseMemory(reply) {
 }
 
 /** What goes into a request: the roots, oldest first, under a heading. Too long: the newest low-level ones wait out. */
-export function memoryText(book, {who = '', cap = MEMORY_LIMITS.cap, timestamps = true} = {}) {
+export function memoryText(book, {who = '', cap = MEMORY_LIMITS.cap, timestamps = true, currentStoryFloor = -1} = {}) {
   const list = roots(book);
   if (!list.length) return '';
   const keep = new Set();
@@ -577,7 +610,16 @@ export function memoryText(book, {who = '', cap = MEMORY_LIMITS.cap, timestamps 
     if (used + cost > cap && keep.size) continue;
     keep.add(n.id); used += cost;
   }
-  return `【${who}的长期记忆】（更早的聊天整理成的，按时间排；最近的聊天记录另外附上）\n` + list.filter(n => keep.has(n.id)).map(n => `- ${levelName(n.level)}${timestamps ? '（' + span(n.from, n.to) + '）' : ''}：${n.text}`).join('\n');
+  const tagOf = n => {
+    const sSpan = storySpanOf(n);
+    if (timestamps) return `（${span(n.from, n.to)}${sSpan ? ` · 剧情时间：${sSpan}` : ''}）`;
+    if (sSpan) return `（剧情时间：${sSpan}）`;
+    if (Number.isInteger(currentStoryFloor) && currentStoryFloor >= 0 && Number.isInteger(n.floorTo) && currentStoryFloor - n.floorTo >= 4) {
+      return `（约 ${currentStoryFloor - n.floorTo} 轮正文前）`;
+    }
+    return '';
+  };
+  return `【${who}的长期记忆】（更早的聊天整理成的，按时间排；最近的聊天记录另外附上）\n` + list.filter(n => keep.has(n.id)).map(n => `- ${levelName(n.level)}${tagOf(n)}：${n.text}`).join('\n');
 }
 
 // ---------- 想起来的旧聊天: local search (BM25) and embedding similarity ----------

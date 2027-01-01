@@ -18,7 +18,7 @@ import {normalizeBubbleSets, normalizeBubbleOf} from './bubble-css.js';
 import {BOARDS, BOARD_TYPES, boardText, cellName, boardLegalHint, activeBoardMessage, formatMMCode} from './board.js';
 import {ownerName} from './wardrobe.js';
 import {normalizePets} from './pets.js';
-import {formatStoryLine, formatChatTranscript} from './prompt-time.js';
+import {formatStoryLine, formatChatTranscript, formatPhoneTranscriptForStory} from './prompt-time.js';
 
 const PERIODS = [[5, '凌晨'], [8, '早上'], [11, '上午'], [13, '中午'], [17, '下午'], [19, '傍晚'], [24, '晚上']];
 /** How long `ms` is, said the way people say it: 40 分钟, 3 个小时, 2 天, 3 个月. */
@@ -1259,10 +1259,15 @@ export function wholeChatLine(text) {
 }
 
 /** The text injected into the next story reply when the user brings chat messages into the story. */
-export function bringText(preset, {thread, messages, user = '我', timeMode = 'off'}) {
+export function bringText(preset, {thread, messages, user = '我', timeMode = 'off', currentStoryFloor = -1, currentStoryTime = ''}) {
   const partner = thread.type === 'group' ? thread.name : thread.members[0] || thread.name;
-  const lines = formatChatTranscript(messages, user, timeMode, messageLine);
-  return fill(preset.bring, {'用户': user, '对象': partner, '聊天记录': lines});
+  const hasStoryAnchor = (messages || []).some(m => String(m?.storyTime || '').trim() || Number.isInteger(m?.storyFloor) || m?.story !== undefined);
+  const lines = hasStoryAnchor && timeMode !== 'real'
+    ? formatPhoneTranscriptForStory(messages, user, {mode: timeMode, currentFloor: currentStoryFloor, currentStoryTime, lineFn: messageLine})
+    : formatChatTranscript(messages, user, timeMode, messageLine);
+  const base = fill(preset.bring, {'用户': user, '对象': partner, '聊天记录': lines});
+  if (!hasStoryAnchor || !currentStoryTime || timeMode === 'real') return base;
+  return `${base}\n（当前正文时间：${currentStoryTime}；若上述手机聊天发生在更早日期或较早轮次，请按之前/昨天的往事自然衔接，不要当成今天刚发生）`;
 }
 
 /** Removes voice/picture tags and markup from a story message, for the chat prompt. Code blocks, styles and scripts

@@ -301,7 +301,7 @@ export function settingsApp(ctx) {
     }
     if (!st.enabled && !st.hintDismissed) {
       out.push(`<div class="set-sync-card" data-sync-hint>
-        <div class="set-sync-head"><span class="set-sync-ico" aria-hidden="true">${icon('upload')}</span><div class="set-sync-copy"><strong>开启「保存到酒馆」，清缓存不丢资料</strong><small>聊天、相册、备忘录、书架、手机外观等目前只存在浏览器里，清空网站数据会丢失。开启后自动同步到酒馆账号文件夹。</small></div></div>
+        <div class="set-sync-head"><span class="set-sync-ico" aria-hidden="true">${icon('upload')}</span><div class="set-sync-copy"><strong>开启「保存到酒馆」，清缓存不丢资料</strong><small>画风/画师串、预设、工作流与基础设置已默认自动双存到本机与酒馆独立文件；聊天、相册、小剧场等开启后也会同步到酒馆账号文件夹。</small></div></div>
         <div class="set-sync-acts">${btn('sync-quick-enable', icon('check') + '一键开启', 'primary')}${btn('sync-dismiss-hint', '暂不提醒', 'secondary')}</div>
       </div>`);
     }
@@ -331,7 +331,7 @@ export function settingsApp(ctx) {
       vault.unlocked ? btn('vault-change-password', '改密码', 'chip-button', vault.busy ? 'disabled' : '') : '',
       vault.hasRemote ? btn('vault-clear', icon('trash') + '删云端密钥', 'chip-button', vault.busy ? 'disabled' : '') : '',
     ].filter(Boolean).join('');
-    return toggle('syncEnabled', '保存到酒馆', st.enabled, '聊天和记忆、助手会话与记忆、朋友圈、论坛、查手机、备忘录、相册与分类、绘本、书架、Vibe、收藏的语音、参考音频、音乐、音效、画画的作品、账本、衣柜、小剧场、我的主题和大游戏存档，都会存进酒馆里你账号的文件夹（data/你的用户名/user/files）。换一台设备、换个浏览器打开酒馆，小手机里的东西都还在；清了浏览器数据也不会丢。\n\n有改动几秒后自动保存，打开小手机时自动读取别的设备的新内容。两台设备都改了同一段聊天或同一条朋友圈时，会合并成一份（消息和评论都保留）；只有一边改过就直接用那一边的。\n\n语音缓存和本地向量检索缓存不存（需要时会自动重建）；当前手机外观和 API 密钥可按需开启下方的「同步当前手机外观」与「加密同步密钥」。\n\n想删掉酒馆里存的那份：存储空间 → 酒馆里存的那份。')
+    return toggle('syncEnabled', '保存到酒馆', st.enabled, '画风/画师串、预设、工作流、角色路由与基础设置已默认自动双存到本机和酒馆独立文件（st-iphonie-settings.json），不占酒馆 settings.json 体积也不怕被清理工具误清。\n\n开启本开关后，聊天和记忆、助手会话与记忆、朋友圈、论坛、查手机、备忘录、相册与分类、绘本、书架、Vibe、收藏的语音、参考音频、音乐、音效、画画的作品、账本、衣柜、小剧场、我的主题和大游戏存档，也会一并存进酒馆里你账号的文件夹（data/你的用户名/user/files）。换一台设备、换个浏览器打开酒馆，小手机里的东西都还在；清了浏览器数据也不会丢。\n\n有改动几秒后自动保存，打开小手机时自动读取别的设备的新内容。两台设备都改了同一段聊天或同一条朋友圈时，会合并成一份（消息和评论都保留）；只有一边改过就直接用那一边的。\n\n语音缓存和本地向量检索缓存不存（需要时会自动重建）；当前手机外观和 API 密钥可按需开启下方的「同步当前手机外观」与「加密同步密钥」。\n\n想删掉酒馆里存的那份：存储空间 → 酒馆里存的那份。')
       + (st.enabled ? `<div class="setting-row"><span class="row-text"><strong data-sync-state>${esc(state)}</strong>${remote ? `<small>${esc(remote)}</small>` : ''}</span>${btn('sync-now', icon('refresh') + '立即同步', 'chip-button', st.busy || !st.available ? 'disabled' : '')}</div>`
         + toggle('syncPhoneAppearance', '同步当前手机外观', st.phoneAppearance === true, '开启后，当前正在用的壁纸（含日夜壁纸）、自定义配色、应用图标、桌面小组件、锁屏开关与播放音量也会同步到酒馆，清空浏览器缓存后自动恢复。\n\n如果电脑和手机希望各自使用不同的壁纸和音量，可以关闭此项（「我的主题」仍会同步）。')
         + toggle('syncBookshelfFiles', '同步书架原书文件', st.bookshelfFiles !== false, '书架的书目、阅读进度、书签、书摘和页边批注始终会同步。开启此项后，单个 50 MB 以内的原书文件（TXT / EPUB / 漫画）也会一起存进酒馆，清空浏览器缓存或换设备后可直接继续读；如果导入了很多大体积漫画，可以关闭以节省酒馆空间。')
@@ -617,7 +617,8 @@ export function settingsApp(ctx) {
           ${bentoTile('story-phone', 'chat', '正文和手机', storyLinkNote(s, storyThreads), storyPhoneOn)}
         </div>
         <div class="group">${toggle('voiceIsland', '台词小窗', s.general.voiceIsland === true, '在酒馆页面上浮一个小窗，列出最新一条回复里的台词，点哪句念哪句（再点暂停），「整条」从头念到尾。正文里的声波点不到时（比如手机上在看视觉小说，立绘盖住了正文）、或者想按自己的节奏一句句听时打开。可以拖到不挡视线的地方；✕ 收起到下一条回复。')}</div>
-        <details data-group="voice-more"><summary>更多<small class="fold-note">输出标签、按钮、声波、音量</small></summary><div class="fold-body">
+        <details data-group="voice-more"><summary>更多<small class="fold-note">摘要美化、标签、按钮、声波、音量</small></summary><div class="fold-body">
+          ${toggle('summaryCard', '正文摘要美化（杂志版）', s.general.summaryCard !== false, '自动把正文里的 <bakemono> 剧情摘要、阶段总结与长期总览渲染成杂志风分栏折叠卡片（新旧 5/6 栏兼容，全局复用一份样式，不污染正文数据）。如果你已在酒馆装了同类正则会自动避让，不冲突；想看原始折叠块可关闭。')}
           ${toggle('shortTags', '使用小手机短标签', s.general.shortTags === true, '新输出使用 i-img、i-tts 和 iphonie。关闭可沿用 img、tts 和 phone。已有楼层始终兼容，自定义格式按预设输出。')}
           ${toggle('hideStoryWaves', '隐藏正文点击按钮', s.general.hideStoryWaves === true, '正文不插入声波、图片操作、音效和音乐按钮，已生成的图片仍显示。楼层工具栏也隐藏。可在小手机的「听取」里播放，在绘图和视觉小说 App 继续操作，适合与美化卡一起使用。')}
           ${toggle('storyTools', '楼层工具按钮', s.general.storyTools !== false, '每层回复右侧的工具按钮，可给这层楼生图、配音或打开视觉小说等。开启「隐藏正文点击按钮」时，楼层工具也会暂时停用。', {disabled: s.general.hideStoryWaves === true})}
@@ -699,7 +700,7 @@ export function settingsApp(ctx) {
       return;
     }
     // (正文语音's and 正文出图's switches are in their sheets.)
-    if (['shortTags', 'hideStoryWaves', 'storyTools', 'voiceIsland', 'floatingEnabled', 'waveformEnabled', 'cacheEnabled', 'wallpaperMotion'].includes(key)) api.updateGeneral({[key]: el.checked});
+    if (['summaryCard', 'shortTags', 'hideStoryWaves', 'storyTools', 'voiceIsland', 'floatingEnabled', 'waveformEnabled', 'cacheEnabled', 'wallpaperMotion'].includes(key)) api.updateGeneral({[key]: el.checked});
     else if (key === 'volume') await api.setVolume(Number(el.value) / 100);
     else if (key === 'lockOnOpen') await api.savePhone({lockOnOpen: el.checked});
     else if (key === 'partition') { api.saveChatOptions({partition: el.value}); ctx.notify({card: '已按角色卡分开', chat: '已按聊天分开：开新聊天就是一部新手机'}[el.value] || '已关闭分区，所有内容一起显示'); }

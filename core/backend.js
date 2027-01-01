@@ -46,6 +46,7 @@ import { applyPresetDefinition, checkCustomKeyAuthorization, customUpstreamOrigi
 import { arrangeRows, tidyGroups } from './layers.js';
 import { DEFAULT_PROMPT, DEFAULT_FORMAT, builtinVoiceFormat, promptPlan, validatePreset, parseDialogue, isPlaceholderRole, knownFormats } from './protocol.js';
 import { normalizeMarks, withMarks } from './voice-fx.js';
+import { isDoubaoV3 } from './doubao.js';
 import { TTSParameters, FISH_API, tauriTavern } from './parameters.js';
 import { KeyStore, KEY_ENGINES, keyTail, keyFingerprint, validateKey, parseTextKeys, joinTextKeys } from './keys.js';
 const hintTail = key => key ? keyTail(key) || '••••' : '';
@@ -412,7 +413,7 @@ export class TTSBackend {
     updateGeneral(patch) {
         if (!patch || typeof patch !== 'object') throw Error('设置格式无效');
         const next = this.getState();
-        for (const key of ['voiceEnabled', 'hideStoryWaves', 'storyTools', 'selectionCollect', 'cacheEnabled', 'floatingEnabled', 'waveformEnabled', 'wallpaperMotion', 'stripVoice', 'voiceExample', 'autoVoice', 'voiceIsland', 'pregenerate', 'manualVoiceBundleAudio']) if (key in patch) {
+        for (const key of ['voiceEnabled', 'hideStoryWaves', 'storyTools', 'selectionCollect', 'summaryCard', 'cacheEnabled', 'floatingEnabled', 'waveformEnabled', 'wallpaperMotion', 'stripVoice', 'voiceExample', 'autoVoice', 'voiceIsland', 'pregenerate', 'manualVoiceBundleAudio']) if (key in patch) {
             if (typeof patch[key] !== 'boolean') throw Error('开关设置无效'); next.general[key] = patch[key];
         }
         // 配音方式: the story model writes the voice tags itself ('inline'), or they are added after the reply ('separate').
@@ -2868,7 +2869,8 @@ export class TTSBackend {
             ...(field.key === 'references' ? { help: '参考音频保存在当前浏览器，按酒馆账户隔离。' } : {}),
             ...(field.key === 'samples' ? { help: '上传 mp3 或 wav（编码后不超过 10 MB），起个名字，角色的音色填这个名字。保存在当前浏览器，按酒馆账户隔离。' } : {}),
         })) }));
-        return { engine, ...catalog, connection: current, tags: TTSParameters.tags(engine, current.model), tagNote: TTSParameters.tagNote(engine, current.model), sounds: current.model === 's1' && engine === 'fish' ? [...TTSParameters.vocab.FISH_S1_TONES, ...TTSParameters.vocab.FISH_S1_SOUNDS] : [], sourceDate: engine==='doubao'?'2026-10-18':'2026-09-30' };
+        const source = engine === 'doubao' && isDoubaoV3(current.model) ? 'https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-intro?lang=zh' : catalog.source;
+        return { engine, ...catalog, source, connection: current, tags: TTSParameters.tags(engine, current.model), tagNote: TTSParameters.tagNote(engine, current.model), sounds: current.model === 's1' && engine === 'fish' ? [...TTSParameters.vocab.FISH_S1_TONES, ...TTSParameters.vocab.FISH_S1_SOUNDS] : [], sourceDate: engine==='doubao'?(isDoubaoV3(current.model)?'2026-12-31':'2026-10-18'):'2026-09-30' };
     }
     audioInfo(audio) {
         return { key: audio.key, line: clone(audio.line), route: clone(audio.route), bytes: audio.blob.size, fromCache: audio.fromCache };

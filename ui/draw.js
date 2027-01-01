@@ -685,6 +685,7 @@ export function drawApp(ctx) {
         if (streamed) { streamed.remove(); ctx.win.URL.revokeObjectURL(streamed.src); }
         return;
       }
+      previous.getAnimations?.().forEach(a => a.cancel());
       previous.className = 'canvas-under';
       previous.alt = '';
       canvas.prepend(previous);
@@ -699,6 +700,56 @@ export function drawApp(ctx) {
     } finally {
       if (decodingPicture === task) decodingPicture = null;
     }
+  }
+  function resultMetaText(shown) {
+    if (!shown) return '';
+    return [shown.tool ? (shown.prompt || '') : shown.params.model, shown.styleName || '', `${shown.params.width}×${shown.params.height}`, shown.params.steps ? shown.params.steps + ' 步' : '', shown.seed >= 0 ? '种子 ' + shown.seed : ''].filter(Boolean).join(' · ');
+  }
+  function paintResultPinUI() {
+    const shown = results[current];
+    for (const t of v.root.querySelectorAll('.canvas-side .thumb[data-index]')) {
+      const idx = Number(t.dataset.index), r = results[idx];
+      if (!r) continue;
+      const isPinned = pinned.has(r.photoId);
+      t.toggleAttribute('data-pinned', isPinned);
+      t.setAttribute('aria-label', `第 ${idx + 1} 张${isPinned ? '，已固定' : ''}`);
+    }
+    const actionsEl = v.root.querySelector('.draw-result-actions');
+    if (actionsEl && shown) {
+      actionsEl.innerHTML = btn('pin-result', icon('tack') + (pinned.has(shown.photoId) ? '已固定' : '固定这张'), 'chip-button', `aria-pressed="${pinned.has(shown.photoId)}"`)
+        + (pinned.size >= 2 ? btn('compare-results', icon('layers') + `对比 ${pinned.size} 张`, 'chip-button') : '');
+    }
+  }
+  /** Switches the active result in place without rebuilding the page or re-decoding side thumbnails. */
+  async function selectResult(index) {
+    if (!Number.isInteger(index) || index < 0 || index >= results.length) return;
+    if (index === current) return;
+    const prev = current;
+    current = index;
+    const shown = results[current];
+    const canvasMain = v.root.querySelector('.canvas-main');
+    const canvasZoom = canvasMain?.querySelector('.canvas-zoom');
+    if (!shown || !canvasMain || !canvasZoom || !v.root.querySelector('.canvas-side')) {
+      await render();
+      return;
+    }
+    if (workspaceReady) rememberWorkspace();
+    const ticket = ++epoch;
+    const main = await urlFor(shown.photoId);
+    if (v.disposed || ticket !== epoch) return;
+    if (!main) { await render(); return; }
+    const p = shown.params || quote().params;
+    canvasMain.style.aspectRatio = `${p.width}/${p.height}`;
+    for (const t of v.root.querySelectorAll('.canvas-side .thumb[data-index]')) {
+      const idx = Number(t.dataset.index);
+      if (idx === prev || idx === current) t.setAttribute('aria-pressed', String(idx === current));
+    }
+    paintHearts();
+    const metaEl = v.root.querySelector('.canvas-meta');
+    if (metaEl) metaEl.textContent = resultMetaText(shown);
+    paintResultPinUI();
+    targetPicture = main;
+    if (canvasZoom.querySelector('.canvas-final')?.getAttribute('src') !== main) bringPicture(main);
   }
   const dispose = v.dispose;
   let viewer = null;
@@ -821,14 +872,16 @@ export function drawApp(ctx) {
       }
       case 'random-use': prompt = randomText; if (randomChars) characters = randomChars; randomText = ''; randomChars = null; render(); break;
       case 'random-clear': randomText = ''; randomChars = null; render(); break;
-      case 'thumb': current = index; render(); break;
+      case 'thumb': await selectResult(index); break;
       case 'pin-result': {
         const id = results[current]?.photoId;
         if (!id) break;
         if (pinned.has(id)) pinned.delete(id);
         else if (pinned.size < MAX_PINS) pinned.add(id);
         else { ctx.notify(`最多固定 ${MAX_PINS} 张，先取消固定一张`); break; }
-        render();
+        if (workspaceReady) rememberWorkspace();
+        if (v.root.querySelector('.draw-result-actions')) paintResultPinUI();
+        else render();
         break;
       }
       case 'compare-results': await comparePictures(); break;

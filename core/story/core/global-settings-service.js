@@ -1,6 +1,8 @@
 import { refreshBuiltInThemePresets, retireBuiltInThemePresets } from '../theme/theme-schema.js';
 import { migrateLegacyRuleDefaults } from '../config/legacy-rule-defaults.js';
 import { migrateLegacySmartEnhanceDefaults } from './config-sync.js';
+import { migrateGenerationPrompts, migrateInlineSummaryPrompt } from './prompt-migrations.js';
+import { migrateBuiltInStructuredPrompt } from '../shared/prompt-utils.js';
 
 export function createGlobalSettingsService({
     extensionSettings,
@@ -140,7 +142,21 @@ export function createGlobalSettingsService({
         }
         if (settings.activeConfig.inlineGeneration) {
             settings.activeConfig.inlineGeneration = createSharedInlineGenerationConfig(settings.activeConfig.inlineGeneration);
+            migrateInlineSummaryPrompt(settings.activeConfig.inlineGeneration, defaultInlineSummaryPrompt, migrateBuiltInStructuredPrompt);
         }
+        migrateGenerationPrompts(settings.activeConfig, {
+            story: defaultStoryGenerationPrompt,
+            missing: defaultMissingSummaryPrompt,
+            stage: defaultStageGenerationPrompt,
+            epic: defaultEpicGenerationPrompt,
+            genericStory: defaultGenericStoryGenerationPrompt,
+            genericStage: defaultGenericStageGenerationPrompt,
+            genericEpic: defaultGenericEpicGenerationPrompt,
+        }, {
+            migrateBuiltInStructuredPrompt,
+            migrateStagePromptTimeSpan,
+            migrateEpicPromptTimeSpan,
+        });
         migrateBuiltInInjectionDefaults(settings.activeConfig.injection, legacyInjectionTemplate, defaultInjectionTemplate);
         if (!extensionSettings[storageKey].areaPresets || typeof extensionSettings[storageKey].areaPresets !== 'object') {
             extensionSettings[storageKey].areaPresets = {};

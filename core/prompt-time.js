@@ -91,6 +91,66 @@ export function formatChatTranscript(messages, user, mode = 'off', lineFn = m =>
   return out.join('\n');
 }
 
+/** Extracts the integer story floor anchored to a phone message, or null when absent. */
+export function messageStoryFloor(m) {
+  if (!m || typeof m !== 'object') return null;
+  if (Number.isInteger(m.storyFloor) && m.storyFloor >= 0) return m.storyFloor;
+  if (Number.isInteger(m.story) && m.story >= 0) return m.story;
+  if (typeof m.story === 'string' && /\|\d+$/.test(m.story)) {
+    const n = Number(m.story.slice(m.story.lastIndexOf('|') + 1));
+    if (Number.isInteger(n) && n >= 0) return n;
+  }
+  return null;
+}
+
+/** Extracts optional in-story time & floor bounds from a batch of phone messages. */
+export function storyRangeOfMessages(messages = []) {
+  const times = (messages || []).map(m => String(m?.storyTime || '').trim()).filter(Boolean);
+  const floors = (messages || []).map(messageStoryFloor).filter(v => v !== null);
+  return {
+    ...(times.length ? {storyFrom: times[0], storyTo: times.at(-1)} : {}),
+    ...(floors.length ? {floorFrom: Math.min(...floors), floorTo: Math.max(...floors)} : {}),
+  };
+}
+
+/**
+ * Formats phone messages injected into the main story prompt so earlier-day or earlier-floor phone chats
+ * are clearly anchored in story time without leaking real-world timestamps or breaking explicit mode='off' / mode='real'.
+ */
+export function formatPhoneTranscriptForStory(messages, user, {mode = 'off', currentFloor = -1, currentStoryTime = '', lineFn = m => String(m?.text || ''), floorGapMin = 4} = {}) {
+  const out = [];
+  let lastTag = '';
+  const curTimeClean = String(currentStoryTime || '').trim();
+  for (const m of messages || []) {
+    const line = lineFn(m, user);
+    if (!line) continue;
+    if (mode === 'real') {
+      const realStamp = promptStamp(m, 'real');
+      out.push(realStamp ? `${realStamp} ${line}` : line);
+      continue;
+    }
+    const storyStamp = formatStoryStamp(m?.storyTime);
+    const floor = messageStoryFloor(m);
+    const gap = Number.isInteger(currentFloor) && currentFloor >= 0 && floor !== null ? currentFloor - floor : -1;
+    let tag = '';
+    if (mode === 'story') {
+      tag = storyStamp || (gap >= floorGapMin ? `[约 ${gap} 轮正文前]` : '');
+    } else if (gap >= floorGapMin) {
+      const msgTime = String(m?.storyTime || '').trim();
+      tag = msgTime && (!curTimeClean || msgTime !== curTimeClean)
+        ? `[较早剧情：${msgTime}，约 ${gap} 轮正文前]`
+        : `[约 ${gap} 轮正文前]`;
+    }
+    if (tag && tag !== lastTag) {
+      out.push(`${tag} ${line}`);
+      lastTag = tag;
+    } else {
+      out.push(line);
+    }
+  }
+  return out.join('\n');
+}
+
 /**
  * Checks whether main-story floors have advanced after the anchor message in a phone thread.
  * Shared by phone chat (`host-chat.js`) and phone calls (`host-call.js`).

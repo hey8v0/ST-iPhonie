@@ -6,13 +6,13 @@ import {embedSpaceKey} from './core/embed.js';
 import {currentDm} from './core/chats.js';
 import {nextBatch, nextMerge, addNode, buildMemoryRequest, parseMemory, memoryText, chunks, recall, recallText, textKey, transcript, roots, storyMemoryText, filterStoryLinesForAudience, filterExactMessagesForAudience, scopeExactMessagesForAudience, STORY_DELIVERY_STATUS, unwritten, STORY_MEMORY} from './core/memory.js';
 import {activeChatPreset, messageLine, timeSyncMode} from './core/chat.js';
-import {formatChatTranscript} from './core/prompt-time.js';
+import {formatPhoneTranscriptForStory, storyRangeOfMessages} from './core/prompt-time.js';
 
 // How many requests one go may make: after a reply only a little (a long backlog is caught up over several replies),
 // when the user asks for it more.
 const AUTO_STEPS = 2, MANUAL_STEPS = 12;
 
-export function createMemoryHost({context, settings, backend, notice = () => {}, storyHost = null, ensureStoryHost = null}) {
+export function createMemoryHost({context, settings, backend, notice = () => {}, storyHost = null, ensureStoryHost = null, storyClock = null}) {
   const busy = new Map(), status = new Map(), vectorRuns = new Map();
   let storyText = '', storyTimer = 0, storyRun = 0, storyError = '', storyDone = Promise.resolve(), storyFor = null, storyFinish = null, closed = false;
   // Which card and active chat save the story memory is for (so switching saves on the same card invalidates cache immediately).
@@ -24,7 +24,13 @@ export function createMemoryHost({context, settings, backend, notice = () => {},
   };
   const currentTimeMode = () => timeSyncMode(settings());
   const timeOn = () => currentTimeMode() === 'real';
-  const storyKey = () => JSON.stringify([cardKey(), spaceIdentity(), currentTimeMode()]);
+  const currentStoryFloor = () => {
+    if (storyClock?.floor) return storyClock.floor();
+    const chat = context()?.chat;
+    return Array.isArray(chat) && chat.length ? chat.length - 1 : -1;
+  };
+  const currentStoryTime = () => String(storyClock?.latestTime?.() || '').trim();
+  const storyKey = () => JSON.stringify([cardKey(), spaceIdentity(), currentTimeMode(), currentStoryFloor(), currentStoryTime()]);
   const userName = () => context()?.name1 || '我';
   const options = () => activeChatPreset(settings().chat).memory;
   const windowSize = () => activeChatPreset(settings().chat).history;
@@ -51,7 +57,7 @@ export function createMemoryHost({context, settings, backend, notice = () => {},
           const prompt = buildMemoryRequest(batch.length ? {prompts: settings().promptRules, level: 0, messages: batch, user, who: name, group} : {prompts: settings().promptRules, level: merge.level, nodes: merge.nodes, user, who: name, group});
           const text = parseMemory(await backend.generateText(context(), {use: 'memory', prompt, trimNames: false}));
           await backend.memoryChange(threadId, current => batch.length
-            ? addNode(current, {level: 0, text, from: batch[0].at, to: batch.at(-1).at, count: batch.length}, {through: batch.at(-1)})
+            ? addNode(current, {level: 0, text, from: batch[0].at, to: batch.at(-1).at, count: batch.length, ...storyRangeOfMessages(batch)}, {through: batch.at(-1)})
             // The nodes merged may have been deleted or merged meanwhile: only those still open are covered.
             : addNode(current, {level: merge.level, text, covers: merge.nodes.map(n => n.id).filter(id => roots(current).some(r => r.id === id))}), name, book);
           written++;
@@ -109,7 +115,7 @@ export function createMemoryHost({context, settings, backend, notice = () => {},
    * What a chat remembers, for a request: the written-up layers and, when `query` (the latest messages) is given, the
    * older messages that match it. thread: the chat (with messages). Returns {text, used} — '' when memory is off.
    */
-  async function contextFor(thread, {query = '', cap, recallCount, record = true} = {}) {
+  async function contextFor(thread, {query = '', cap, recallCount, record = true, currentStoryFloor: storyFloor = -1} = {}) {
     const o = options();
     if (!o.enabled || !thread) return {text: '', used: null};
     const name = who(thread), book = await backend.memoryBook(thread.id);
@@ -120,7 +126,7 @@ export function createMemoryHost({context, settings, backend, notice = () => {},
       if (pieces.length) found = recall(pieces, query, {limit, vectors: await vectors(thread.id, pieces, query)});
     }
     const timestamps = timeOn();
-    const kept = memoryText(book, {who: thread.type === 'group' ? `群聊「${name}」` : `和${name}`, timestamps, ...(cap ? {cap} : {})});
+    const kept = memoryText(book, {who: thread.type === 'group' ? `群聊「${name}」` : `和${name}`, timestamps, currentStoryFloor: storyFloor, ...(cap ? {cap} : {})});
     const text = [kept, recallText(found, {who: thread.type === 'group' ? '群里' : `和${name}`, messages: thread.messages, user: userName(), timestamps})].filter(Boolean).join('\n\n');
     const used = {at: Date.now(), nodes: roots(book).length, recalled: found.map(p => ({from: p.from, to: p.to, score: p.score, text: p.text.slice(0, 300)})), vector: found.some(p => p.semantic !== null)};
     if (record) note(thread.id, {used});
@@ -149,8 +155,10 @@ export function createMemoryHost({context, settings, backend, notice = () => {},
   function refreshStory(delay = 300) {
     if (closed) return;
     clearTimeout(storyTimer); storyFinish?.();
-    const key = storyKey(), mode = currentTimeMode(), timestamps = mode === 'real';
-    const formatRecent = list => mode === 'story' ? formatChatTranscript(list, userName(), 'story', messageLine) : transcript(list, userName(), {timestamps});
+    const key = storyKey(), mode = currentTimeMode(), curFloor = currentStoryFloor(), curTime = currentStoryTime();
+    const formatRecent = list => mode === 'real'
+      ? transcript(list, userName(), {timestamps: true})
+      : formatPhoneTranscriptForStory(list, userName(), {mode, currentFloor: curFloor, currentStoryTime: curTime, lineFn: messageLine});
     if (storyFor !== key) storyText = '';
     storyFor = key;
     // Only the latest run writes: an older one still reading (for the card open before) would put back its answer.
@@ -174,7 +182,7 @@ export function createMemoryHost({context, settings, backend, notice = () => {},
           const thread = await backend.chats.get(row.id);
           if (!thread) continue;
           const name = who(thread), group = thread.type === 'group';
-          const {text} = await contextFor(thread, {cap: budget, recallCount: 0, record: false});
+          const {text} = await contextFor(thread, {cap: budget, recallCount: 0, record: false, currentStoryFloor: curFloor});
           const fresh = unwritten(thread, o.enabled ? await backend.memoryBook(thread.id) : null).filter(m => m.kind !== 'system');
           const kept = [];
           for (let i = fresh.length - 1, size = 0; i >= 0; i--) {
@@ -188,7 +196,8 @@ export function createMemoryHost({context, settings, backend, notice = () => {},
           const recent = kept.length ? `【${user}和${group ? `群聊「${name}」` : name}在手机上${text ? '后来' : ''}的聊天${kept.length < fresh.length ? `（最近 ${kept.length} 条）` : ''}】\n${formatRecent(kept)}` : '';
           if (text || recent) parts.push([text, recent].filter(Boolean).join('\n'));
         }
-        put(parts.length ? `【小手机】（${user}和角色们在手机上聊过的事，角色都记得；剧情里自然提起就好，不用复述）\n${parts.join('\n\n')}` : '');
+        const nowNote = curTime && (mode === 'story' || curFloor >= 4) ? `；当前正文时间：${curTime}` : '';
+        put(parts.length ? `【小手机】（${user}和角色们在手机上聊过的事，角色都记得；剧情里自然提起就好，不用复述${nowNote}。注意区分先后时间：早于当前正文日期或更早轮次的手机聊天属于之前/昨天的往事，已经买完、做完或见过的事按过往已完成处理，不要当成今天刚发生）\n${parts.join('\n\n')}` : '');
         if (run === storyRun) storyError = '';
       } catch (error) { put(''); if (run === storyRun) storyError = error.message; }
       finally { finish(); if (storyFinish === finish) storyFinish = null; }

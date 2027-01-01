@@ -941,7 +941,7 @@ export function createChatHost({context, settings, backend, notice = () => {}, m
       ids: chosen.map(m => m.id),
       ...(space ? {space} : {}),
       ...(save ? {save} : {}),
-      text: bringText(preset, {thread, messages: chosen, user: userName(), timeMode: timeSyncMode(settings())}),
+      text: bringText(preset, {thread, messages: chosen, user: userName(), timeMode: timeSyncMode(settings()), currentStoryFloor: currentStoryFloor(), currentStoryTime: currentStoryTime()}),
     };
     keepBring();
     return {...pending, replaced: before ? before.count : 0};

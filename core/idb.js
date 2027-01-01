@@ -57,7 +57,7 @@ export async function withIdbTimeout(promise, ms, {label = '本地存储', onTim
   }
 }
 
-const STORES = {'st-tts-library-v1': '资料库（相册、收藏、备忘录）', 'st-tts-audio-v1': '语音缓存', 'st-iphonie-chats-v1': '聊天记录', 'st-iphonie-moments-v1': '朋友圈', 'st-iphonie-apps-v1': '论坛、查手机、账本', 'st-iphonie-memory-v1': '记忆', 'st-iphonie-sounds-v1': '音效', 'st-iphonie-music-v1': '音乐和写的歌', 'st-iphonie-paint': '画画的作品'};
+const STORES = {'st-iphonie-settings-v1': '基础设置与画风预设', 'st-tts-library-v1': '资料库（相册、收藏、备忘录）', 'st-tts-audio-v1': '语音缓存', 'st-iphonie-chats-v1': '聊天记录', 'st-iphonie-moments-v1': '朋友圈', 'st-iphonie-apps-v1': '论坛、查手机、账本', 'st-iphonie-memory-v1': '记忆', 'st-iphonie-sounds-v1': '音效', 'st-iphonie-music-v1': '音乐和写的歌', 'st-iphonie-paint': '画画的作品'};
 const within = async (work, ms = 4000, onLate = () => {}) => {
   let timer, expired = false;
   const watched = Promise.resolve(work).then(

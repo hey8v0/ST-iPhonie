@@ -1,4 +1,4 @@
-import {buildDoubaoRequest} from './doubao.js';
+import {buildDoubaoRequest, isDoubaoV3, DOUBAO_V2_DEFAULT_URL} from './doubao.js';
 import {proxyAddress} from './proxy-url.js';
 'use strict';
 // Official TTS parameter snapshot: 2026-09-30 (Eleven v4 added 2026-09-28). See research/engine-parameters/README.md.
@@ -60,16 +60,18 @@ const custom={model:'custom',models:['custom'],source:'',groups:[
  ]),
  group('hidden','',[t('service','现在用的服务'),t('templateId','预设 ID'),t('templateVersion','预设版本'),t('presetControls','声明式高级参数'),t('controlValues','用户参数覆盖'),t('keyOrigin','密钥授权域名'),t('emotionRule','AI 情绪提示词','','textarea')])
 ]};
-const doubao={model:'seed-tts-2.0',models:['seed-tts-2.0','seed-tts-1.0','seed-tts-1.0-concurr','seed-icl-2.0','seed-icl-1.0','seed-icl-1.0-concurr'],source:'https://docs.volcengine.com/docs/DoubaoVoice/HTTPChunkedSSEUnidirectionalStreaming-V3?lang=zh',groups:[
- group('connection','连接',[t('url','接口地址','默认借酒馆转发，酒馆要开着 enableCorsProxy（云酒馆找服务商开）；开不了就填自己搭的中转的完整地址，做法见使用说明「豆包语音」。豆包官方地址不能直接填，网页访问不了。'),t('appId','旧版 App ID（可不填）','新版控制台只需 API Key。旧版填 App ID，并把 Access Token 存在上面的密钥中。')]),
- group('audio','声音',[s('format','音频格式','mp3',[['mp3','MP3'],['pcm','PCM（自动封装 WAV）']]),s('sample_rate','采样率',24000,[8000,16000,22050,24000,32000,44100,48000].map(v=>[v,String(v)])),n('speech_rate','语速',0,-50,100,1),n('loudness_rate','音量',0,-50,100,1),n('pitch','音调',0,-12,12,1)]),
- group('style','语气',[t('context','语音指令','仅合成 2.0 和复刻 2.0 表现力版支持。可写「你可以说得温柔一点吗」。台词情绪会附在指令里，不当作正文朗读。'),s('cloneModel','复刻 2.0 效果','seed-tts-2.0-standard',[['seed-tts-2.0-standard','标准'],['seed-tts-2.0-expressive','表现力增强']])]),
- group('voices','自己的音色',[rows('voices','音色',[t('name','名字'),t('id','音色 ID')],200,'从火山控制台音色库复制 ID；模型版本需与音色对应。复刻音色也可添加。')])
+const doubao={model:'seed-tts-2.0',models:['doubao-seed-tts-3.0','seed-tts-2.0','seed-tts-1.0','seed-tts-1.0-concurr','seed-icl-2.0','seed-icl-1.0','seed-icl-1.0-concurr'],source:'https://docs.volcengine.com/docs/DoubaoVoice/HTTPChunkedSSEUnidirectionalStreaming-V3?lang=zh',groups:[
+ group('connection','连接',[t('url','接口地址','默认借酒馆转发，酒馆要开着 enableCorsProxy（云酒馆找服务商开）；选 3.0 时会自动切到 3.0 的转发地址。开不了转发就填自己搭的中转地址，做法见使用说明「豆包语音」。豆包官方地址不能直接填，网页访问不了。'),t('appId','旧版 App ID（可不填）','新版控制台与 3.0 只需 API Key。1.0/2.0 旧版填 App ID，并把 Access Token 存在上面的密钥中。')]),
+ group('audio','声音',[s('format','音频格式','mp3',[['mp3','MP3'],['pcm','PCM（自动封装 WAV）'],['ogg_opus','OGG Opus（3.0）']]),s('sample_rate','采样率',24000,[8000,16000,22050,24000,32000,44100,48000].map(v=>[v,String(v)])),n('speech_rate','语速',0,-50,100,1),n('loudness_rate','音量',0,-50,100,1),n('pitch','音调',0,-12,12,1)]),
+ group('style','语气',[t('context','语音指令','支持合成 3.0、合成 2.0 和复刻 2.0 表现力版。可写「你可以说得温柔一点吗」。台词情绪会附在指令里，不当作正文朗读。'),b('enable_inline_tag','3.0 情感与副语言标签',true,'允许在台词中使用 [开心]、[叹气]、[laughs] 等 3.0 行内标签。'),b('fidelity_boost','3.0 高保真模式',true,'开启时音质更稳，支持 36 个核心标签；关闭时首包更快，并解锁全部 82 个情感与副语言标签。'),b('similarity_boost','3.0 复刻相似度增强',false,'仅 3.0 复刻音色（S_ 开头）支持。'),b('dialect_boost','3.0 方言增强',false,'开启后会结合首条语音指令增强方言表现力。'),s('cloneModel','复刻 2.0 效果','seed-tts-2.0-standard',[['seed-tts-2.0-standard','标准'],['seed-tts-2.0-expressive','表现力增强']])]),
+ group('voices','自己的音色',[rows('voices','音色',[t('name','名字'),t('id','音色 ID')],200,'从火山控制台音色库复制 ID；模型版本需与音色对应（3.0 需使用 multi_*_v3_uranus_bigtts 或 3.0 复刻 S_ 音色）。')])
 ]};
 const catalogs={fish,mini,eleven,mimo,doubao,custom};
-function defaults(key){const value = Object.fromEntries(catalogs[key].groups.flatMap(g=>g.fields.map(f=>[f.key,structuredClone(f.value)])));if(key==='doubao')value.url='/proxy/https://openspeech.bytedance.com/api/v3/tts/unidirectional';return value;}
+function defaults(key){const value = Object.fromEntries(catalogs[key].groups.flatMap(g=>g.fields.map(f=>[f.key,structuredClone(f.value)])));if(key==='doubao')value.url=DOUBAO_V2_DEFAULT_URL;return value;}
 function allowed(key,field,c){let list=field.options||[];const p=c.params;
  if(key==='fish'&&field.key==='sample_rate'){const rates=p.format==='mp3'?[32000,44100]:p.format==='opus'?[48000]:[8000,16000,24000,32000,44100];list=list.filter(([v])=>rates.includes(v));}
+ if(key==='doubao'&&field.key==='format'&&!isDoubaoV3(c.model))list=list.filter(([v])=>v!=='ogg_opus');
+ if(key==='doubao'&&field.key==='sample_rate'&&p.format==='ogg_opus')list=list.filter(([v])=>v===48000);
  if(key==='mini'&&field.key==='voice_setting.emotion'&&!c.model.startsWith('speech-2.6'))list=list.filter(([v])=>!['fluent','whisper'].includes(v));
  if(key==='mini'&&field.key==='language_boost'&&/^speech-0/.test(c.model))list=list.filter(([v])=>!['Persian','Filipino','Tamil'].includes(v));
  if(key==='mini'&&field.key==='audio_setting.sample_rate'&&p['audio_setting.format'].startsWith('pcmu'))list=list.filter(([v])=>v===8000);
@@ -78,6 +80,12 @@ function allowed(key,field,c){let list=field.options||[];const p=c.params;
  return list;
 }
 function unavailable(key,f,c){const p=c.params,k=f.key;
+ if(key==='doubao'){
+  const v3=isDoubaoV3(c.model);
+  if(['enable_inline_tag','fidelity_boost','similarity_boost','dialect_boost'].includes(k)&&!v3)return '仅豆包 3.0（doubao-seed-tts-3.0）支持。';
+  if(k==='appId'&&v3)return '豆包 3.0 仅使用控制台 API Key（X-Api-Key），无需填写旧版 App ID。';
+  if(k==='cloneModel'&&v3)return '仅复刻 2.0（seed-icl-2.0）使用。';
+ }
  if(key==='fish'){
   if(k==='prosody.normalize_loudness'&&!c.model.startsWith('s2'))return '该模型未确认支持响度统一。';
   if(k==='mp3_bitrate'&&p.format!=='mp3')return '仅 MP3 使用。';
@@ -157,7 +165,7 @@ export function setFishCompat(ids){const next=new Set((ids||[]).map(id=>String(i
 export const fishNative=c=>!fishOpenAI(c)&&!fishCompat.has(c?.model);
 /** 豆包's server lets no web page ask it (no CORS): through the tavern's proxy, or through a relay of one's own. */
 export const DOUBAO_PROXY_NOTE='这个酒馆关着转发（enableCorsProxy），豆包的服务器又不让网页直接访问，所以连不上。两个办法任选一个：① 请酒馆的管理员（云酒馆就找服务商）在 config.yaml 里把 enableCorsProxy 改成 true，再重启酒馆；② 自己搭一个中转，把地址填进豆包的「接口地址」，做法在使用说明的「豆包语音」里。';
-export const DOUBAO_DIRECT_NOTE='豆包的服务器不让网页直接访问，「接口地址」不能直接填 openspeech.bytedance.com：改回默认的 /proxy/https://openspeech.bytedance.com/api/v3/tts/unidirectional（酒馆要开着 enableCorsProxy），或者填自己搭的中转，做法在使用说明的「豆包语音」里。';
+export const DOUBAO_DIRECT_NOTE='豆包的服务器不让网页直接访问，「接口地址」不能直接填 openspeech.bytedance.com 或 voice.cn-beijing.volces.com：改回默认的 /proxy/https://openspeech.bytedance.com/api/v3/tts/unidirectional（3.0 会自动切到对应的转发地址，酒馆要开着 enableCorsProxy），或者填自己搭的中转，做法在使用说明的「豆包语音」里。';
 export const DOUBAO_RELAY_NOTE='连不上「接口地址」里的中转：地址填错了、中转没开、网络不通（workers.dev 在国内常常打不开，要绑自己的域名），或者中转没加跨域许可（CORS）。使用说明「豆包语音」里的中转已经加好了。';
 export const DOUBAO_PROXY_PAGE='酒馆的转发返回的是网页而不是声音：这个酒馆没有能用的转发（TauriTavern 这类手机酒馆 App 没有这个功能）。在豆包的「接口地址」填自己搭的中转，做法在使用说明的「豆包语音」里。';
 /** 自己的接口 could not be reached, and this tavern has no proxy to try. */
@@ -216,17 +224,21 @@ const MINI_SOUNDS=['laughs','chuckle','coughs','clear-throat','groans','breath',
 const ELEVEN_TAGS=['laughs','laughs harder','starts laughing','whispers','sighs','exhales','sarcastic','curious','excited','crying','mischievously','shouting','nervous','sad','angry'];
 const MIMO_STYLES=['开心','悲伤','愤怒','恐惧','惊讶','兴奋','委屈','平静','冷漠','怅然','欣慰','无奈','愧疚','释然','嫉妒','厌倦','忐忑','动情','温柔','高冷','活泼','严肃','慵懒','俏皮','深沉','干练','凌厉'];
 const MIMO_SOUNDS=['吸气','深呼吸','叹气','长叹一口气','喘息','屏息','紧张','害怕','激动','疲惫','撒娇','心虚','震惊','不耐烦','颤抖','声音颤抖','变调','破音','鼻音','气声','沙哑','笑','轻笑','大笑','冷笑','抽泣','呜咽','哽咽','嚎啕大哭'];
+// Official Doubao Seed-TTS 3.0 core closed-set inline tags (36 tags supported in fidelity_boost=true; 82 when false).
+const DOUBAO_V3_CONTROL_TAGS=['开心','兴奋','伤心','生气','紧张','恐惧','恐慌','惊讶','厌恶','耳语','大喊','咕哝','疲惫','边哭边说','声音颤抖','讽刺','结巴','挫败','急切无助'];
+const DOUBAO_V3_SOUND_TAGS=['笑声','轻笑','咯咯笑','抽泣','轻蔑哼声','叹气','喘息','喘鸣','清嗓','咳嗽','呻吟','抽鼻子','打喷嚏','打哈欠','深吸气','倒吸气','急促呼气'];
 const fishS1=model=>model==='s1';
 const elevenTagged=model=>/^eleven_v[34]/.test(model);
 // Drama 3 (https://docs.fish.audio/features/text-to-speech/drama-3.md): a direction in square brackets in plain words, in
 // any language, before the words it is for; sounds and pauses in brackets where they happen; paired tags for some words.
 const FISH_DRAMA_PAIRS=['whisper','emphasis','soft','fast','slow','stress','forceful'],FISH_DRAMA_SOUNDS=['sigh','small laugh','shaky breath','pause','gasp','sniff'];
 const fishDirected=model=>['drama-3','s3-pro','s3-pro-free'].includes(model);
-function tags(key,model){if(key==='fish'&&fishDirected(model))return [...FISH_DRAMA_SOUNDS.map(x=>'['+x+']'),...FISH_DRAMA_PAIRS.map(x=>'<'+x+'>…</'+x+'>')];return key==='doubao'?['一整句语音指令，如「用颤抖沙哑、带着哭腔的语气说」']:key==='custom'?[]:key==='mimo'?MIMO_STYLES:key==='mini'?['happy','sad','angry','fearful','disgusted','surprised','calm',...(model.startsWith('speech-2.6')?['fluent','whisper']:[])]:key==='eleven'?(elevenTagged(model)?ELEVEN_TAGS:['通过文字和标点表达情绪']):fishS1(model)?FISH_S1_EMOTIONS:[...FISH_S1_EMOTIONS,...FISH_S2_TONES,...FISH_S2_SOUNDS].map(x=>'['+x+']');}
+function tags(key,model){if(key==='fish'&&fishDirected(model))return [...FISH_DRAMA_SOUNDS.map(x=>'['+x+']'),...FISH_DRAMA_PAIRS.map(x=>'<'+x+'>…</'+x+'>')];if(key==='doubao'&&isDoubaoV3(model))return [...DOUBAO_V3_CONTROL_TAGS,...DOUBAO_V3_SOUND_TAGS].map(x=>'['+x+']');return key==='doubao'?['一整句语音指令，如「用颤抖沙哑、带着哭腔的语气说」']:key==='custom'?[]:key==='mimo'?MIMO_STYLES:key==='mini'?['happy','sad','angry','fearful','disgusted','surprised','calm',...(model.startsWith('speech-2.6')?['fluent','whisper']:[])]:key==='eleven'?(elevenTagged(model)?ELEVEN_TAGS:['通过文字和标点表达情绪']):fishS1(model)?FISH_S1_EMOTIONS:[...FISH_S1_EMOTIONS,...FISH_S2_TONES,...FISH_S2_SOUNDS].map(x=>'['+x+']');}
 // What the 情绪 field of a line may say, in Chinese or English, and the MiniMax emotion it means.
 const MINI_EMOTION_WORDS={happy:['happy','joyful','excited','cheerful','delighted','开心','高兴','快乐','喜悦','兴奋','愉快','欣喜','得意','雀跃','幸福','激动'],sad:['sad','upset','depressed','sorrowful','crying','难过','伤心','悲伤','沮丧','失落','委屈','哭泣','哽咽','低落','心疼'],angry:['angry','furious','annoyed','mad','生气','愤怒','恼火','不满','暴怒','气愤','不耐烦','烦躁'],fearful:['fearful','scared','afraid','nervous','anxious','害怕','恐惧','紧张','担心','不安','惊恐','慌张','焦虑'],disgusted:['disgusted','contemptuous','disdainful','厌恶','嫌弃','恶心','鄙视','轻蔑','不屑'],surprised:['surprised','shocked','astonished','惊讶','吃惊','震惊','意外','诧异','惊喜'],calm:['calm','gentle','neutral','soft','relaxed','平静','冷静','温柔','淡然','冷淡','平淡','轻声','温和','沉稳','认真','严肃'],fluent:['fluent','流畅','生动'],whisper:['whisper','whispering','whispers','低语','耳语','悄悄','小声']};
 /** One line for the engine card: how this model reads emotion and tags. */
-function tagNote(key,model){if(key==='doubao')return '合成 2.0：台词的情绪会作为语音指令发过去，像给配音演员说戏，如「用颤抖沙哑、带着哭腔，夹杂着质问的语气说」，不会读出来；只写了一个词（如「委屈」）时插件补成「用委屈的语气说」。原文里不放标签，用标点表达停顿和情绪。1.0 不支持语音指令。';
+function tagNote(key,model){if(key==='doubao'&&isDoubaoV3(model))return '合成 3.0：台词的情绪会放进 voice_settings.instructions 作为语音指令，不会读出来；原文里还可以直接插入半角方括号的情感与副语言标签，如 [耳语]、[轻笑]、[叹气]、[边哭边说]（也支持英文如 [laughs]、[sighs]）。高保真模式支持 36 个核心标签，关闭高保真后支持全部 82 个标签。3.0 仅支持 3.0 专属音色（multi_*_v3_uranus_bigtts）或 3.0 复刻音色。';
+ if(key==='doubao')return '合成 2.0：台词的情绪会作为语音指令发过去，像给配音演员说戏，如「用颤抖沙哑、带着哭腔，夹杂着质问的语气说」，不会读出来；只写了一个词（如「委屈」）时插件补成「用委屈的语气说」。原文里不放标签，用标点表达停顿和情绪。1.0 不支持语音指令。';
  if(key==='custom')return '台词的情绪可通过请求体里的 {{emotion}} 发送；也可以在本页的「AI 情绪提示词」里自定义怎么让 AI 写情绪或语气标签。';
  if(key==='mimo')return '台词的情绪会自动写成句首的圆括号标签，如 (开心)，中文最准；原文里还可以在任意位置插方括号的细节标签，如 [轻笑]、[叹气]。'+(mimoMode(model)==='design'?'音色设计模型：角色的「音色」一栏写音色描述。':mimoMode(model)==='clone'?'声音克隆模型：角色的「音色」一栏写克隆样本的名字。':'');
  if(key==='mini')return '台词里的情绪会自动对应到下面这几个（中文也行）；对应不上时由模型自己判断。'+(model.startsWith('speech-2.8')?'原文里还能插下面这些圆括号语气声。':'');
@@ -263,4 +275,4 @@ function emotionTag(key,model,emotion,text){let word=String(emotion||'').trim();
  if(key==='fish'&&fishS1(model)){const w=word.toLowerCase();return FISH_S1_EMOTIONS.includes(w)||FISH_S1_TONES.includes(w)?`(${w}) ${text}`:text;}
  if(key==='fish'||key==='eleven'&&elevenTagged(model))return /^[a-z][a-z ,'-]{1,40}$/i.test(word)?`[${word.toLowerCase()}] ${text}`:text;
  return text;}
-export const TTSParameters={elevenBase,fishBase,fishOpenAI,fishNative,fishChannel,isFishFreeModel,playbackRateFor,openaiSpeech,catalogs,defaults,allowed,unavailable,normalize,activeParameters,requestPreview,validate,tags,tagNote,miniEmotion,emotionTag,vocab:{FISH_DRAMA_PAIRS,FISH_DRAMA_SOUNDS,FISH_S1_EMOTIONS,FISH_S2_TONES,FISH_S2_SOUNDS,FISH_S1_TONES,FISH_S1_SOUNDS,MINI_SOUNDS,ELEVEN_TAGS,MIMO_STYLES,MIMO_SOUNDS,MIMO_VOICES},mimoMode};
+export const TTSParameters={elevenBase,fishBase,fishOpenAI,fishNative,fishChannel,isFishFreeModel,playbackRateFor,openaiSpeech,catalogs,defaults,allowed,unavailable,normalize,activeParameters,requestPreview,validate,tags,tagNote,miniEmotion,emotionTag,vocab:{FISH_DRAMA_PAIRS,FISH_DRAMA_SOUNDS,FISH_S1_EMOTIONS,FISH_S2_TONES,FISH_S2_SOUNDS,FISH_S1_TONES,FISH_S1_SOUNDS,MINI_SOUNDS,ELEVEN_TAGS,MIMO_STYLES,MIMO_SOUNDS,MIMO_VOICES,DOUBAO_V3_CONTROL_TAGS,DOUBAO_V3_SOUND_TAGS},mimoMode};

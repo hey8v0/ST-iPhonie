@@ -247,6 +247,15 @@ export const POST_REPLY_TAGS = Object.freeze([
     'sfx', 'ambience', 'bgm', 'i-img', 'phone', 'iphone', 'iphonie', 'outfit', 'economyEvents', 'storySettlement',
 ]);
 
+// Strips ST-iPhonie / structured picture-prompt blocks while keeping genuine HTML <img src="..."> tags intact.
+const PICTURE_PROMPT_FIELD_START_RE = /^\s*(?:[-•·*]\s*)?(?:\*\*)?(?:位置|画幅|尺寸|场景|基础|描述|角色|人物|主角|新外貌|登记|外貌变化)(?:\*\*)?\s*[:：]/;
+const FENCED_PIC_PROMPT_RE = /(?:[ \t]*\r?\n)?```(?:img|i-img|xml|html)?[ \t]*\r?\n\s*<(img|i-img|img-prompt|img_prompt)(?=[\s/>])([^<>]*)>([\s\S]*?)<\/\1\s*>\s*\r?\n```/gi;
+const PAIRED_PIC_PROMPT_RE = /(?:[ \t]*\r?\n)?<(img|img-prompt|img_prompt)(?=[\s/>])([^<>]*)>((?:(?!<\/?(?:img|img-prompt|img_prompt)(?=[\s/>]))[\s\S])*?)<\/\1\s*>/gi;
+const ESCAPED_PIC_PROMPT_RE = /(?:[ \t]*\r?\n)?&lt;(i-img|img|img-prompt|img_prompt)(?=[\s/&])((?:(?!&gt;)[\s\S])*)&gt;((?:(?!&lt;\/?(?:i-img|img|img-prompt|img_prompt)(?=[\s/&]))[\s\S])*?)&lt;\/\1\s*&gt;/gi;
+const SINGLE_PIC_PROMPT_RE = /(?:[ \t]*\r?\n)?<(?:i-img|img)(?=[\s/>])([^<>]*\bprompt\s*=[^<>]*)\/?>/gi;
+const ESCAPED_SINGLE_PIC_PROMPT_RE = /(?:[ \t]*\r?\n)?&lt;(?:i-img|img)(?=[\s/&])((?:(?!&gt;)[\s\S])*\bprompt\s*=(?:(?!&gt;)[\s\S])*)\/?&gt;/gi;
+const TRAILING_UNCLOSED_IMG_PROMPT_RE = /(?:[ \t]*\r?\n)?<img(?=[\s>])([^<>]*)>([\s\S]*)$/i;
+
 /**
  * Strips tags injected asynchronously after a story reply finishes (separate voice, sound, BGM, picture planning,
  * phone delivery, wardrobe tags, inline economy settlement blocks) while keeping dialogue text intact even for tag-only voice formats.
@@ -254,6 +263,15 @@ export const POST_REPLY_TAGS = Object.freeze([
 export function stripPostReplyTags(text) {
     let out = String(text || '');
     if (!out) return '';
+    // Strip picture-prompt blocks (<img>...</img>, <img prompt="...">, fenced or HTML-escaped) without touching real HTML <img src="...">.
+    out = out.replace(FENCED_PIC_PROMPT_RE, (full, tag, attrs) => /\bsrc\s*=/i.test(attrs || '') ? full : '');
+    out = out.replace(PAIRED_PIC_PROMPT_RE, (full, tag, attrs) => tag.toLowerCase() === 'img' && /\bsrc\s*=/i.test(attrs || '') ? full : '');
+    out = out.replace(ESCAPED_PIC_PROMPT_RE, (full, tag, attrs) => tag.toLowerCase() === 'img' && /\bsrc\s*=/i.test(attrs || '') ? full : '');
+    out = out.replace(SINGLE_PIC_PROMPT_RE, (full, attrs) => /\bsrc\s*=/i.test(attrs || '') ? full : '');
+    out = out.replace(ESCAPED_SINGLE_PIC_PROMPT_RE, (full, attrs) => /\bsrc\s*=/i.test(attrs || '') ? full : '');
+    out = out.replace(TRAILING_UNCLOSED_IMG_PROMPT_RE, (full, attrs, body) => (
+        !/\bsrc\s*=/i.test(attrs || '') && PICTURE_PROMPT_FIELD_START_RE.test(body || '') ? '' : full
+    ));
     // Strip optional newline right before standalone post-reply tags so appended `\n<sfx>...` restores exact prose.
     out = out.replace(/(?:[ \t]*\r?\n)?<(sfx|ambience|bgm|i-img|phone|iphone|iphonie|outfit|economyEvents|storySettlement)(?=\s|>)[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
     out = stripConfiguredTags(out, POST_REPLY_TAGS, { unpaired: true });

@@ -49,7 +49,8 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
     ${behind.length ? `<section class="album-more" aria-label="更多" hidden>${behind.map(actionButton).join('')}</section>` : ''}
     <section class="album-info" aria-label="照片信息" hidden></section>`;
   host.append(root);
-  const track = root.querySelector('.album-track'), stage = root.querySelector('.album-stage'), slots = [...root.querySelectorAll('.album-slide img')], sheet = root.querySelector('.album-info'), moreBox = root.querySelector('.album-more');
+  const track = root.querySelector('.album-track'), stage = root.querySelector('.album-stage'), sheet = root.querySelector('.album-info'), moreBox = root.querySelector('.album-more');
+  let slides = [...root.querySelectorAll('.album-slide')], slots = slides.map(s => s.querySelector('img'));
   function setMore(open) {
     if (!moreBox) return;
     moreBox.hidden = !open;
@@ -87,14 +88,41 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
     if (img.complete && img.naturalWidth) go(); else img.addEventListener('load', go, {once: true});
   }
   /** The three slides: the one before, this one, the one after; pictures further away are let go. */
-  const slotEpochs = [0, 0, 0];
+  let slotEpochs = [0, 0, 0];
+  function rotateSlides(step) {
+    if (slides.length !== 3 || (step !== 1 && step !== -1)) return;
+    if (step === 1) {
+      track.append(slides[0]);
+      slides = [slides[1], slides[2], slides[0]];
+      slots = [slots[1], slots[2], slots[0]];
+      slotEpochs = [slotEpochs[1], slotEpochs[2], slotEpochs[0]];
+    } else {
+      track.prepend(slides[2]);
+      slides = [slides[2], slides[0], slides[1]];
+      slots = [slots[2], slots[0], slots[1]];
+      slotEpochs = [slotEpochs[2], slotEpochs[0], slotEpochs[1]];
+    }
+    slides.forEach((slide, i) => { slide.dataset.slot = String(i); });
+  }
   function fill() {
+    track.classList.remove('dragging', 'settle');
+    track.style.transform = root.classList.contains('reading-comic') ? '' : `translateX(-${SLIDE}%)`;
     const want = [at - 1, at, at + 1];
     want.forEach((i, slot) => {
-      const img = slots[slot], id = list[i], prevId = img.dataset.id;
+      const slide = slides[slot], img = slots[slot], id = list[i], prevId = img.dataset.id;
       const myEpoch = ++slotEpochs[slot];
       img.dataset.id = id || '';
+      if (prevId !== (id || '')) slide.querySelector('.comic-live-frame')?.remove();
       if (!id) { img.hidden = true; img.removeAttribute('src'); return; }
+      const ready = urls.get(id);
+      if (prevId === id && ready && img.getAttribute('src') === ready && !img.hidden) {
+        img.alt = names.get(id) || '';
+        if (slot === 1 && id === list[at]) {
+          title(); grown(img); describe();
+          onDisplay?.(id, img);
+        }
+        return;
+      }
       const apply = url => {
         if (closed || slotEpochs[slot] !== myEpoch || img.dataset.id !== id) return;
         const alt = names.get(id) || '';
@@ -109,7 +137,6 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
           },
         });
       };
-      const ready = urls.get(id);
       if (ready) {
         apply(ready);
       } else {
@@ -125,8 +152,6 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
       }
     });
     for (const [id, url] of urls) if (Math.abs(list.indexOf(id) - at) > 2) { win.URL.revokeObjectURL(url); urls.delete(id); }
-    track.classList.remove('dragging', 'settle');
-    track.style.transform = root.classList.contains('reading-comic') ? '' : `translateX(-${SLIDE}%)`;
     for (const img of slots) { img.style.transform = ''; img.style.transition = ''; }
     z = 1; zx = 0; zy = 0; root.removeAttribute('data-zoomed');
     title(); describe(); paintSwitches();
@@ -143,7 +168,7 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
     const rows = [['名字', names.get(id)], ['尺寸', img.naturalWidth && !img.hidden ? `${img.naturalWidth} × ${img.naturalHeight}` : ''], ['大小', d.size ? bytes(d.size) : ''], ['存入', d.createdAt ? when(d.createdAt) : ''], ...(infos.get(id) || [])];
     sheet.innerHTML = `<dl>${rows.filter(([, v]) => v !== undefined && v !== null && String(v).trim()).map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
   }
-  slots[1].addEventListener('load', describe);
+  for (const img of slots) img.addEventListener('load', () => { if (img === slots[1]) describe(); });
   /** Opens or shuts the details; the photo moves up and shrinks to the room above them. */
   function setInfo(open) {
     info = open;
@@ -167,7 +192,7 @@ export function openAlbum({ctx, host, ids, index = 0, load, actions = [], from =
     track.classList.add('settle');
     track.style.transform = root.classList.contains('reading-comic') ? `translateX(${-step * SLIDE}%)` : `translateX(-${SLIDE * (1 + step)}%)`;
     let done = false;
-    const finish = () => { if (done || closed) return; done = true; track.classList.remove('settle', 'dragging'); at = next; moving = false; fill(); };
+    const finish = () => { if (done || closed) return; done = true; track.classList.remove('settle', 'dragging'); rotateSlides(step); at = next; moving = false; fill(); };
     track.addEventListener('transitionend', finish, {once: true});
     win.setTimeout(finish, 320);
   }
